@@ -18,7 +18,14 @@ import contextlib
 import dataclasses
 import enum
 import inspect
-from typing import Any, Callable, Protocol, get_type_hints, runtime_checkable
+from typing import (
+    Any,
+    Callable,
+    ClassVar,
+    Protocol,
+    get_type_hints,
+    runtime_checkable,
+)
 
 import mujoco
 from mujoco.studio import sim
@@ -359,9 +366,10 @@ class LoadModelEvent(Event):
   * **Model hot reload** (``--hot_reload=all`` or ``=model``): when the shown
     model file, one of its dependencies, or a file passed to
     ``ViewerHandle.set_model(watch=...)`` is saved, ``ViewerHandle.sync`` calls
-    ``reload()``, as above. Saving a sim plugin's own code dispatches
-    ``HotReloadEvent`` instead; the plugin calls ``reload()`` from its handler
-    to rebuild its scene (see the example below).
+    ``reload(keep_state=True)``, as above but the simulation carries on from
+    where it was (see ``ViewerHandle.reload``). Saving a sim plugin's own code
+    dispatches ``HotReloadEvent`` instead; the plugin calls ``reload()`` from
+    its handler to rebuild its scene (see the example below).
 
   A sim plugin that builds a model in Python handles ``LoadModelEvent`` to
   build and publish the model, and ``HotReloadEvent`` to rebuild it when its
@@ -651,6 +659,113 @@ class BuildGuiEvent(Event):
   """Lifecycle event dispatched on every frame on the viewer side to build ImGui elements."""
 
 
+# Builds a hosted GUI's interior widgets inside the container its host opened.
+BuildGuiFn = Callable[[], None]
+
+
+class GuiShapeHint(enum.Enum):
+  """Advisory shape hint for an app-hosted GUI panel.
+
+  Hosts may use this hint to pick an initial dock pane or container proportion
+  (for example, docking tall panels on a side pane, wide panels in a horizontal
+  strip, and floating square panels). Leaving the hint unset (`None`) lets the
+  host apply its own default placement.
+  """
+
+  TALL = 'tall'
+  WIDE = 'wide'
+  SQUARE = 'square'
+
+
+@dataclasses.dataclass
+class HostedGui:
+  """State of an app-hosted Dear ImGui GUI.
+
+  The viewer creates a `HostedGui` the first time a given ID is submitted via
+  `submit_hosted_gui`, refreshes `name`, `description`, and `shape_hint` on
+  subsequent frames, and removes it from `viewer.hosted_guis` on any frame
+  where no plugin submits it while keeping its `open` state if submitted again
+  later.
+
+  Attributes:
+    name: Dear ImGui label/ID string.
+    open: Whether this hosted GUI is shown; apps toggle this in menus,
+      checkboxes, or container close buttons.
+    description: Optional short description shown by hosts in tooltips,
+      headers, or menus.
+    shape_hint: Optional advisory shape hint (`GuiShapeHint.TALL`, `WIDE`, or
+      `SQUARE`), or `None` to use the host's default placement.
+  """
+
+  name: str
+  open: bool = True
+  description: str = ''
+  shape_hint: GuiShapeHint | None = None
+
+  @property
+  def id(self) -> str:
+    """Stable Dear ImGui ID (the part after `###`, or `name` itself)."""
+    return self.name.split('###', 1)[-1]
+
+  @property
+  def label(self) -> str:
+    """Visible Dear ImGui label (the part before `##`, or `name` itself)."""
+    return self.name.split('##', 1)[0]
+
+
+@dataclasses.dataclass(frozen=True)
+class HostGuiEvent(Event):
+  """Lifecycle event dispatched after BuildGuiEvent to host plugin GUIs.
+
+  Handlers should pair `Begin*`/`End*` and `Push*`/`Pop*` calls in straight-line
+  code around `build(gui)`, not in `try`/`finally`: if a hot-reloaded plugin
+  raises while it builds, the viewer closes everything left open in the frame.
+
+  Attributes:
+    guis: Hosted GUIs submitted during this frame's `BuildGuiEvent`, in
+      submission order. Application plugins claim entries via `claim(...)` or
+      `claim_all()` and invoke `build(gui)` inside whatever Dear ImGui
+      container they choose (docked window, tile, tab, collapsing header, child
+      pane, modal, or menu). Any entry left unclaimed after all handlers run is
+      rendered by the viewer in a fallback floating window.
+  """
+
+  guis: tuple[HostedGui, ...] = ()
+  _claimed: set[int] = dataclasses.field(
+      default_factory=set, init=False, repr=False, compare=False
+  )
+  _build_fn: Callable[[HostedGui], None] | None = dataclasses.field(
+      default=None, repr=False, compare=False
+  )
+
+  def is_claimed(self, gui: HostedGui) -> bool:
+    """Returns whether `gui` has already been claimed."""
+    return id(gui) in self._claimed
+
+  @property
+  def unclaimed(self) -> tuple[HostedGui, ...]:
+    """Unclaimed `guis` in submission order without claiming them."""
+    return tuple(g for g in self.guis if not self.is_claimed(g))
+
+  def claim(self, gui: HostedGui) -> bool:
+    """Marks `gui` as claimed; returns False if already claimed."""
+    gid = id(gui)
+    if gid in self._claimed:
+      return False
+    self._claimed.add(gid)
+    return True
+
+  def claim_all(self) -> tuple[HostedGui, ...]:
+    """Claims and returns all unclaimed `guis` in submission order."""
+    return tuple(g for g in self.guis if self.claim(g))
+
+  def build(self, gui: HostedGui) -> None:
+    """Claims `gui` (if unclaimed) and runs its builder callback."""
+    self.claim(gui)
+    if self._build_fn is not None:
+      self._build_fn(gui)
+
+
 @dataclasses.dataclass(frozen=True)
 class MjOptionSnapshot(Snapshot):
   """Bidirectional snapshot carrying mjOption state between sim and viewer."""
@@ -745,6 +860,57 @@ class HotReloadEvent(Event):
   plugins: tuple[Any, ...]
 
 
+class ReloadStatus(enum.Enum):
+  """How loading or reloading a plugin module or the model went."""
+
+  OK = 'ok'
+  # The previous code or model stays in use.
+  FAILED = 'failed'
+  # The edit cannot be applied to the running process.
+  RESTART_REQUIRED = 'restart_required'
+
+
+@dataclasses.dataclass(frozen=True)
+class ReloadStatusEvent(Event):
+  """Reports how loading or reloading a plugin module or the model file went.
+
+  For code that shows the outcome somewhere other than the log (a status page,
+  an editor, an agent). Viewer and sim plugins all receive every status, so one
+  handler in one plugin is enough. A status holds until the next one with the
+  same ``name``: ``OK`` after ``FAILED`` means the problem is fixed.
+
+  * **Plugin modules** (with hot reload on): ``FAILED`` when reloading a saved
+    module raised, or a handler of one of its reloaded plugins raised (once per
+    handler and reload); ``RESTART_REQUIRED`` when a framework module was
+    edited, or a plugin class was renamed, removed or changed in a way that
+    cannot be swapped in.
+  * **The model** (hot reload on or off): each time ``ViewerHandle`` loads a
+    model file, reported under the name ``ReloadStatusEvent.MODEL``. A model
+    that a sim plugin builds in Python is not reported.
+
+  A handler tells the two apart by the name::
+
+    if event.name == messages.ReloadStatusEvent.MODEL:
+      ...  # The model file.
+    else:
+      ...  # The plugin module called event.name.
+
+  Attributes:
+    MODEL: The ``name`` that model-file loads are reported under. It is not a
+      valid module name, so it cannot clash with a plugin module such as a
+      user's ``model.py``.
+    name: The module's name, or ``MODEL`` for the model file.
+    status: How it went.
+    details: The error or the reason; empty for ``OK``.
+  """
+
+  MODEL: ClassVar[str] = '<model>'
+
+  name: str
+  status: ReloadStatus
+  details: str = ''
+
+
 # ---------------------------------------------------------------------------
 # Message handling decorator.
 # ---------------------------------------------------------------------------
@@ -767,6 +933,7 @@ class Priority(enum.IntEnum):
   same priority, their relative order is undefined.
   """
 
+  LOWEST = 0  # For catch-all designated host handlers (e.g. HostGuiEvent).
   INTERNAL = 1  # For built-in handlers.
   LIBRARY = 10  # For library extensions.
   USER = 100  # For user extensions. Default when no priority is specified.

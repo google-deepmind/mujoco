@@ -32,12 +32,28 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include "role_transitions.h"
 #include "state_payload.h"
 #include "web_client_websocket.h"
 
 namespace mujoco::studio {
+
+// How a spectating page drives its camera. Values >= kSpecCamModelBase select
+// the fixed model camera at index (mode - kSpecCamModelBase).
+enum SpectatorCamMode {
+  kSpecCamTumble = 0,     // Orbit around the lookat point with the mouse.
+  kSpecCamWasd = 1,       // Fly camera: WASD/QE moves, mouse drag turns.
+  kSpecCamFollow = 2,     // Follow the controller's camera.
+  kSpecCamModelBase = 3,  // First fixed camera defined in the model.
+};
+
+// Resolves a camera selector string ("tumble", "wasd"/"free",
+// "follow"/"controller", or an exact model camera name) into a
+// SpectatorCamMode value, or -1 if unrecognized.
+int ResolveSpectatorCameraMode(std::string_view spec,
+                               std::span<const std::string> model_cameras);
 
 // Custom WebSocket close codes in range 4xxx.
 inline constexpr int kWsCloseControllerTaken = 4001;  // /ui: other tab controls
@@ -60,8 +76,9 @@ struct SessionView {
   int queue_pos = 0;  // 1-based position in the control queue; 0 = unqueued.
   int queue_len = 0;
   int max_spectators = 0;
-  int camera_mode = 0;  // [SpectatorCamMode].
-  int fps_cap = 60;     // 30, 60, 120, or 0 (Uncapped).
+  int camera_mode = kSpecCamTumble;  // [SpectatorCamMode] or model camera idx.
+  std::span<const std::string> model_cameras;  // Display names for 0..ncam-1.
+  int fps_cap = 60;                            // 30, 60, 120, or 0 (Uncapped).
   int retry_count = 0;
   bool have_remote_frame = false;
   bool is_downloading = true;
@@ -76,7 +93,7 @@ class SessionActions {
   virtual void StealControl() = 0;
   virtual void ReleaseControl() = 0;
   virtual void SetCameraMode(int mode) = 0;  // mode is [SpectatorCamMode].
-  virtual void SetFpsCap(int fps_cap) = 0;  // 30, 60, 120, or 0 (Uncapped).
+  virtual void SetFpsCap(int fps_cap) = 0;   // 30, 60, 120, or 0 (Uncapped).
 };
 
 // Server membership broadcast sent as a text frame on /state whenever viewers,
@@ -121,6 +138,8 @@ class Session : public SessionActions {
     virtual void ConnectRemoteUi() = 0;
     // Role transition: drop the stream when spectating
     virtual void ShutdownRemoteUi() = 0;
+    // Role transition notification (e.g. controlling -> spectating).
+    virtual void OnRoleChanged(SessionRole role) {}
     // Spectator camera mode change.
     virtual void SetCameraMode(int mode) = 0;
     // Client framerate cap change (30, 60, 120, or 0 for Uncapped).

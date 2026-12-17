@@ -559,6 +559,41 @@ class MuJoCoBindingsTest(parameterized.TestCase):
     np.testing.assert_allclose(data.tendon('t_plastic').plastic, [0.1, 0.3])
     np.testing.assert_allclose(model.key('k0').plastic, [0.25, 0.15, 0.35])
 
+  def test_named_indexing_capstan(self):
+    model = mujoco.MjModel.from_xml_string("""
+    <mujoco>
+      <worldbody>
+        <site name="a" pos="-1 0 0"/>
+        <site name="b" pos="0 0 1"/>
+        <body pos="1 0 0">
+          <joint type="slide"/>
+          <geom size=".1"/>
+          <site name="c"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="t_cap" stiffness="10" tensionref="last">
+          <site site="a"/>
+          <site site="b" capstan="0.5"/>
+          <site site="c"/>
+        </spatial>
+      </tendon>
+    </mujoco>
+    """)
+    data = mujoco.MjData(model)
+    view = model.tendon('t_cap')
+    attrs = sorted(
+        a
+        for a in dir(view)
+        if any(k in a for k in ('tensionref', 'capadr', 'capnum', 'slipadr'))
+    )
+    self.assertEqual(attrs, ['capadr', 'capnum', 'slipadr', 'tensionref'])
+    self.assertEqual(view.tensionref[0], int(mujoco.mjtTendonRef.mjTENREF_LAST))
+    self.assertEqual(view.capadr[0], 0)
+    self.assertEqual(view.capnum[0], 1)
+    self.assertEqual(view.slipadr[0], 0)
+    self.assertEqual(data.tendon('t_cap').tref.shape, (1,))
+
   def test_named_indexing_body_repr_in_data(self):
     view_repr = repr(self.data.body('mybox'))
     self.assertStartsWith(view_repr, '<_MjDataBodyViews')
@@ -1466,6 +1501,9 @@ Euler integrator, semi-implicit in velocity.
     np.testing.assert_allclose(mujoco.mjMAXVAL, 1e10, rtol=1e-6)
     np.testing.assert_allclose(mujoco.mjMINVAL, 1e-15, rtol=1e-6)
 
+  def test_int_constants(self):
+    self.assertEqual(mujoco.mjMAXCAPBEND, 8)
+
   def test_string_constants(self):
     self.assertLen(mujoco.mjDISABLESTRING, mujoco.mjtDisableBit.mjNDISABLE)
     self.assertLen(mujoco.mjENABLESTRING, mujoco.mjtEnableBit.mjNENABLE)
@@ -1488,7 +1526,8 @@ Euler integrator, semi-implicit in velocity.
     self.assertEqual(mujoco.mjtEnableBit.mjENBL_OVERRIDE, 1 << 0)
     self.assertEqual(mujoco.mjtEnableBit.mjENBL_ENERGY, 1 << 1)
     self.assertEqual(mujoco.mjtEnableBit.mjENBL_FWDINV, 1 << 2)
-    self.assertEqual(mujoco.mjtEnableBit.mjNENABLE, 8)
+    self.assertEqual(mujoco.mjtEnableBit.mjENBL_PRIMALNOSLIP, 1 << 8)
+    self.assertEqual(mujoco.mjtEnableBit.mjNENABLE, 9)
     self.assertEqual(mujoco.mjtGeom.mjGEOM_PLANE, 0)
     self.assertEqual(mujoco.mjtGeom.mjGEOM_HFIELD, 1)
     self.assertEqual(mujoco.mjtGeom.mjGEOM_SPHERE, 2)

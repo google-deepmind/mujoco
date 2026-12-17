@@ -23,7 +23,7 @@
 #include <string>
 #include <vector>
 
-#include <mujoco/mujoco.h>
+#include <mujoco/mjmodel.h>
 #include "user/user_util.h"
 #include "tinyxml2.h"
 
@@ -32,7 +32,9 @@ void mjCopyError(char* dst, const char* src, int maxlen);
 
 using tinyxml2::XMLElement;
 
-static constexpr int kDefaultUnauthoredValue = -12345;
+inline constexpr int         kDefaultUnauthoredValue = -12345;
+inline constexpr const char* kCubeFileAttrs[6]       = {
+    "fileright", "fileleft", "fileup", "filedown", "filefront", "fileback"};
 
 XMLElement* FirstChildElement(XMLElement* e, const char* name = nullptr);
 XMLElement* NextSiblingElement(XMLElement* e, const char* name = nullptr);
@@ -94,8 +96,6 @@ class mjXSchema {
 
   std::vector<ParsedConstraint> constraints_;  // pre-parsed presence constraints
   tinyxml2::XMLElement* CheckConstraints(tinyxml2::XMLElement* elem, std::string& error_out) const;
-
-  std::string error_;  // error from constructor
 };
 
 
@@ -295,7 +295,7 @@ class mjXUtil {
                             std::string  name,
                             const mjMap* map,
                             int          mapsz,
-                            int*         data,
+                            const int*   data,
                             int          ndata,
                             int          def = kDefaultUnauthoredValue);
 

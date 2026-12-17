@@ -614,5 +614,94 @@ TEST_F(EngineUtilBlasTest, MjuSqrMatTDExact) {
   }
 }
 
+TEST_F(EngineUtilBlasTest, SmallVecOverlapExact) {
+  auto eq = [](const mjtNum* a, const mjtNum* b, int n) {
+    return std::memcmp(a, b, n * sizeof(mjtNum)) == 0;
+  };
+  const mjtNum base[12] = {1.5,  -2.25, 3.75, -4.5, 5.125, -6.5,
+                           7.25, -8.75, 9.5,  -1.0, 2.5,   -3.25};
+  const mjtNum scl = -1.375;
+
+  // mju_copy3 forward/backward shifted overlap matches disjoint
+  for (int off : {-1, 0, 1}) {
+    mjtNum buf[12];
+    std::memcpy(buf, base, sizeof(base));
+    mju_copy3(buf + 2 + off, buf + 2);
+    EXPECT_TRUE(eq(buf + 2 + off, base + 2, 3)) << "copy3 off=" << off;
+  }
+
+  // mju_copy9 forward/backward shifted overlap matches disjoint
+  for (int off : {-4, -2, -1, 0, 1, 2, 4}) {
+    mjtNum buf[20] = {0};
+    mju_copy9(buf + 5, base + 2);
+    mju_copy9(buf + 5 + off, buf + 5);
+    EXPECT_TRUE(eq(buf + 5 + off, base + 2, 9)) << "copy9 off=" << off;
+  }
+
+  // 3D buffered elementwise ops: res overlaps inputs by -1, 0, +1, +2
+  const mjtNum* a = base + 2;
+  const mjtNum* b = base + 5;
+  mjtNum ref_scl[3], ref_add[3], ref_sub[3], ref_addscl[3];
+  mju_scl3(ref_scl, a, scl);
+  mju_add3(ref_add, a, b);
+  mju_sub3(ref_sub, a, b);
+  mju_addScl3(ref_addscl, a, b, scl);
+
+  for (int off : {-1, 0, 1, 2}) {
+    mjtNum buf[12];
+    std::memcpy(buf, base, sizeof(base));
+    mju_scl3(buf + 2 + off, buf + 2, scl);
+    EXPECT_TRUE(eq(buf + 2 + off, ref_scl, 3)) << "scl3 off=" << off;
+
+    std::memcpy(buf, base, sizeof(base));
+    mju_add3(buf + 2 + off, buf + 2, b);
+    EXPECT_TRUE(eq(buf + 2 + off, ref_add, 3)) << "add3 off=" << off;
+
+    std::memcpy(buf, base, sizeof(base));
+    mju_sub3(buf + 2 + off, buf + 2, b);
+    EXPECT_TRUE(eq(buf + 2 + off, ref_sub, 3)) << "sub3 off=" << off;
+
+    std::memcpy(buf, base, sizeof(base));
+    mju_addScl3(buf + 2 + off, buf + 2, b, scl);
+    EXPECT_TRUE(eq(buf + 2 + off, ref_addscl, 3)) << "addScl3 off=" << off;
+
+    std::memcpy(buf, base, sizeof(base));
+    mju_add3(buf + 5 + off, a, buf + 5);
+    EXPECT_TRUE(eq(buf + 5 + off, ref_add, 3)) << "add3 vec2 off=" << off;
+
+    std::memcpy(buf, base, sizeof(base));
+    mju_sub3(buf + 5 + off, a, buf + 5);
+    EXPECT_TRUE(eq(buf + 5 + off, ref_sub, 3)) << "sub3 vec2 off=" << off;
+
+    std::memcpy(buf, base, sizeof(base));
+    mju_addScl3(buf + 5 + off, a, buf + 5, scl);
+    EXPECT_TRUE(eq(buf + 5 + off, ref_addscl, 3)) << "addScl3 vec2 off=" << off;
+  }
+
+  // in-place 3D accumulators with shifted self-overlap
+  for (int off : {-2, -1, 0, 1, 2}) {
+    mjtNum r_add[3], r_sub[3], r_ascl[3];
+    mju_copy3(r_add, base + 2 + off);
+    mju_copy3(r_sub, base + 2 + off);
+    mju_copy3(r_ascl, base + 2 + off);
+    mju_addTo3(r_add, base + 2);
+    mju_subFrom3(r_sub, base + 2);
+    mju_addToScl3(r_ascl, base + 2, scl);
+
+    mjtNum buf[12];
+    std::memcpy(buf, base, sizeof(base));
+    mju_addTo3(buf + 2 + off, buf + 2);
+    EXPECT_TRUE(eq(buf + 2 + off, r_add, 3)) << "addTo3 off=" << off;
+
+    std::memcpy(buf, base, sizeof(base));
+    mju_subFrom3(buf + 2 + off, buf + 2);
+    EXPECT_TRUE(eq(buf + 2 + off, r_sub, 3)) << "subFrom3 off=" << off;
+
+    std::memcpy(buf, base, sizeof(base));
+    mju_addToScl3(buf + 2 + off, buf + 2, scl);
+    EXPECT_TRUE(eq(buf + 2 + off, r_ascl, 3)) << "addToScl3 off=" << off;
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

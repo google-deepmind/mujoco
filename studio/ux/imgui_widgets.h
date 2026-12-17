@@ -81,11 +81,14 @@ inline void CenteredBanner(const char* text, const ImVec4& color) {
 
 // FontAwesome icon codes.
 static constexpr const char ICON_FA_ADJUST[] = "\xEF\x81\x82";
+static constexpr const char ICON_FA_ANCHOR[] = "\xEF\x84\xBD";
 static constexpr const char ICON_FA_ARROWS[] = "\xEF\x81\x87";
 static constexpr const char ICON_FA_CAMERA[] = "\xEF\x80\xBD";
 static constexpr const char ICON_FA_CARET_LEFT[] = "\xEF\x83\x99";
 static constexpr const char ICON_FA_CARET_RIGHT[] = "\xEF\x83\x9A";
 static constexpr const char ICON_FA_CHECK_SQUARE_O[] = "\xEF\x81\x9D";
+static constexpr const char ICON_FA_CHEVRON_LEFT[] = "\xEF\x81\x93";
+static constexpr const char ICON_FA_CHEVRON_RIGHT[] = "\xEF\x81\x94";
 static constexpr const char ICON_FA_CIRCLE_O[] = "\xEF\x84\x8C";
 static constexpr const char ICON_FA_CIRCLE[] = "\xEF\x84\x91";
 static constexpr const char ICON_FA_COMMENT[] = "\xEF\x83\xA5";
@@ -94,12 +97,15 @@ static constexpr const char ICON_FA_CROSSHAIRS[] = "\xEF\x81\x9B";
 static constexpr const char ICON_FA_DIAMOND[] = "\xEF\x88\x99";
 static constexpr const char ICON_FA_DOWNLOAD[] = "\xEF\x80\x99";
 static constexpr const char ICON_FA_EJECT[] = "\xEF\x81\x92";
+static constexpr const char ICON_FA_ELLIPSIS_V[] = "\xEF\x85\x82";
 static constexpr const char ICON_FA_EXCLAMATION_TRIANGLE[] = "\xEF\x81\xB1";
 static constexpr const char ICON_FA_FAST_FORWARD[] = "\xEF\x81\x90";
 static constexpr const char ICON_FA_FLASK[] = "\xEF\x83\x83";
+static constexpr const char ICON_FA_INFO_CIRCLE[] = "\xEF\x81\x9A";
 static constexpr const char ICON_FA_MAGIC[] = "\xEF\x83\x90";
 static constexpr const char ICON_FA_MOON[] = "\xEF\x86\x86";
 static constexpr const char ICON_FA_PAINT_BRUSH[] = "\xEF\x87\xBC";
+static constexpr const char ICON_FA_PARAGRAPH[] = "\xEF\x87\x9D";
 static constexpr const char ICON_FA_PAUSE[] = "\xEF\x81\x8C";
 static constexpr const char ICON_FA_PLAY[] = "\xEF\x81\x8B";
 static constexpr const char ICON_FA_PLUS[] = "\xEF\x81\xA7";
@@ -108,6 +114,7 @@ static constexpr const char ICON_FA_REPEAT[] = "\xEF\x80\x9E";
 static constexpr const char ICON_FA_SQUARE_O[] = "\xEF\x87\x9B";
 static constexpr const char ICON_FA_SUN[] = "\xEF\x86\x85";
 static constexpr const char ICON_FA_TACHOMETER[] = "\xEF\x83\xA4";
+static constexpr const char ICON_FA_TIMES_CIRCLE[] = "\xEF\x81\x97";
 static constexpr const char ICON_FA_TRASH_CAN[] = "\xEF\x87\xB8";
 static constexpr const char ICON_FA_UNDO[] = "\xEF\x83\xA2";
 static constexpr const char ICON_FA_UPLOAD[] = "\xEF\x82\x93";
@@ -578,6 +585,26 @@ bool ImGui_ButtonToggle(const char* label, T* boolean, const ImVec2& size = ImVe
   return false;
 }
 
+// Compact icon-only (or short-label) toolbar toggle that flips *boolean and
+// highlights using the theme's active button color while on (unlike
+// ImGui_ButtonToggle's checkbox-styled panel button or ImGui_ColorButton's
+// caller-managed custom-accent button).
+template <typename T>
+bool ImGui_IconToggle(const char* label, T* boolean, const ImVec2& size = ImVec2(0, 0)) {
+  static_assert(std::is_integral_v<T>, "Toggle only supports integral types.");
+
+  ScopedStyle style;
+  if (*boolean) {
+    style.Color(ImGuiCol_Button, ImGuiCol_ButtonActive);
+    style.Color(ImGuiCol_ButtonHovered, ImGuiCol_ButtonActive);
+  }
+  if (ImGui::Button(label, size)) {
+    *boolean = !(*boolean);
+    return true;
+  }
+  return false;
+}
+
 template <typename T>
 bool ImGui_SwitchToggle(const char* label, T* boolean, const ImVec2& size = ImVec2(0, 0)) {
   static_assert(std::is_integral_v<T>, "Toggle only supports integral types.");
@@ -731,11 +758,12 @@ bool ImGui_LogStepper(const char* name, T* value, ImGuiOpts<T> opts = {}) {
   return changed;
 }
 
-// Returns true if the given chord is has _just_ been pressed in this frame.
+// Returns true if the given chord has _just_ been pressed in this frame and
+// has not been claimed by an active widget or focused ImGui::Shortcut().
 // (This is opposed to "Pressed" which means the chord is active, i.e. the user
 // is holding down the keys.)
 inline bool ImGui_IsChordJustPressed(ImGuiKeyChord chord) {
-  return ImGui::IsKeyChordPressed(chord, 0);
+  return ImGui::IsKeyChordPressed(chord, ImGuiInputFlags_None, ImGuiKeyOwner_NoOwner);
 }
 
 // Stateful button that displays the given color when active, and shows a

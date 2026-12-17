@@ -27,6 +27,8 @@ set(MUJOCO_XML_SRCS
     xml_numeric_format.h
     xml_native_writer.cc
     xml_native_writer.h
+    xml_shortcut.cc
+    xml_shortcut.h
     xml_urdf.cc
     xml_urdf.h
     xml_util.cc

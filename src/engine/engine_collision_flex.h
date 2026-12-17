@@ -42,7 +42,7 @@ int mjc_cellRangeShared(const int lo1[3], const int hi1[3], const int lo2[3],
 
 // return 1 if elements e1 and e2 of flex f are driven by a common node of its
 // interpolation grid
-int mjc_ElemSharedNode(const mjModel* m, int f, int e1, int e2);
+int mjc_elemSharedNode(const mjModel* m, int f, int e1, int e2);
 
 // test two elems for collision, return number of contacts
 int mjc_ElemElem(const mjModel* m, mjData* d, mjPreContact* con, int f1, int e1,

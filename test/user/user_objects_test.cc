@@ -1673,6 +1673,374 @@ TEST_F(MjCHFieldTest, OverflowCustomFile) {
   mj_deleteVFS(vfs.get());
 }
 
+TEST_F(MjCHFieldTest, FromBuiltinTextures) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad_a" type="2d" builtin="gradient" width="7" height="5"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="grad_b" type="2d" builtin="gradient" width="7" height="5"
+        rgb1="1 0.2 0.8" rgb2="0.1 0.9 0" mark="edge" markrgb="1 1 1"/>
+      <texture name="grad_same" type="2d" builtin="gradient" width="7" height="5"
+        rgb1="0.3 0.3 0.3" rgb2="0.3 0.3 0.3" mark="random" random="0.5"
+        markrgb="1 0 0"/>
+      <texture name="chk" type="2d" builtin="checker" width="5" height="3"/>
+      <texture name="flt" type="2d" builtin="flat" width="5" height="3"
+        rgb1="0.9 0.1 0.2"/>
+      <hfield name="hf_grad_a" texture="grad_a" size="2 3 1 0.1"/>
+      <hfield name="hf_grad_b" texture="grad_b" size="2 3 1 0.1"/>
+      <hfield name="hf_grad_same" texture="grad_same" size="2 3 1 0.1"/>
+      <hfield name="hf_chk" texture="chk" size="2 3 1 0.1"/>
+      <hfield name="hf_flt" texture="flt" size="2 3 1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="g1" type="hfield" hfield="hf_grad_a"/>
+      <frame scale="2 2 2">
+        <geom name="g2" type="hfield" hfield="hf_grad_a"/>
+      </frame>
+    </worldbody>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+
+  // gradient: asymmetric dims (nrow=5, ncol=7), center=0, corners=1, smooth
+  // float32
+  int id_a = mj_name2id(model.get(), mjOBJ_HFIELD, "hf_grad_a");
+  int id_b = mj_name2id(model.get(), mjOBJ_HFIELD, "hf_grad_b");
+  int id_same = mj_name2id(model.get(), mjOBJ_HFIELD, "hf_grad_same");
+  ASSERT_GE(id_a, 0);
+  ASSERT_GE(id_b, 0);
+  ASSERT_GE(id_same, 0);
+  EXPECT_EQ(model->hfield_nrow[id_a], 5);
+  EXPECT_EQ(model->hfield_ncol[id_a], 7);
+  const float* data_a = model->hfield_data + model->hfield_adr[id_a];
+  const float* data_b = model->hfield_data + model->hfield_adr[id_b];
+  const float* data_same = model->hfield_data + model->hfield_adr[id_same];
+  EXPECT_FLOAT_EQ(data_a[2 * 7 + 3], 0.0f);  // center
+  EXPECT_FLOAT_EQ(data_a[0], 1.0f);          // corner
+  EXPECT_FLOAT_EQ(data_a[4 * 7 + 6], 1.0f);  // opposite corner
+  EXPECT_FLOAT_EQ(data_a[1 * 7 + 3], 0.5f);  // interior (pos = 0)
+  EXPECT_FLOAT_EQ(data_a[2 * 7 + 4],
+                  static_cast<float>(0.5 * (1.0 - 1.0 / std::sqrt(5.0))));
+
+  // RGB colors and marks must not affect scalar elevation
+  for (int i = 0; i < 35; i++) {
+    EXPECT_FLOAT_EQ(data_b[i], data_a[i]);
+    EXPECT_FLOAT_EQ(data_same[i], data_a[i]);
+  }
+
+  // checker: odd 5x3 distinguishes bottom-to-top row flip from value inversion
+  // and column reversal
+  int id_chk = mj_name2id(model.get(), mjOBJ_HFIELD, "hf_chk");
+  ASSERT_GE(id_chk, 0);
+  EXPECT_EQ(model->hfield_nrow[id_chk], 3);
+  EXPECT_EQ(model->hfield_ncol[id_chk], 5);
+  const float* data_chk = model->hfield_data + model->hfield_adr[id_chk];
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 5; c++) {
+      // image top-left (r_img < 1, c < 2) is 0; bottom-to-top flips r_img = 2-r
+      bool img_top = (2 - r) < 1;
+      float expected = (img_top != (c < 2)) ? 1.0f : 0.0f;
+      EXPECT_FLOAT_EQ(data_chk[r * 5 + c], expected) << "r=" << r << " c=" << c;
+    }
+  }
+
+  // flat: constant 0 with no NaN
+  int id_flt = mj_name2id(model.get(), mjOBJ_HFIELD, "hf_flt");
+  ASSERT_GE(id_flt, 0);
+  EXPECT_EQ(model->hfield_nrow[id_flt], 3);
+  EXPECT_EQ(model->hfield_ncol[id_flt], 5);
+  const float* data_flt = model->hfield_data + model->hfield_adr[id_flt];
+  for (int i = 0; i < 15; i++) {
+    EXPECT_FLOAT_EQ(data_flt[i], 0.0f);
+  }
+
+  // scaled frame created a second compiled instance of hf_grad_a with scaled
+  // size
+  EXPECT_EQ(model->nhfield, 6);
+  int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "g1");
+  int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "g2");
+  ASSERT_GE(g1, 0);
+  ASSERT_GE(g2, 0);
+  int inst_id = model->geom_dataid[g2];
+  EXPECT_NE(inst_id, model->geom_dataid[g1]);
+  EXPECT_MJTNUM_EQ(model->hfield_size[4 * inst_id + 0], 4.0);
+  EXPECT_MJTNUM_EQ(model->hfield_size[4 * inst_id + 1], 6.0);
+  const float* data_inst = model->hfield_data + model->hfield_adr[inst_id];
+  for (int i = 0; i < 35; i++) {
+    EXPECT_FLOAT_EQ(data_inst[i], data_a[i]);
+  }
+}
+
+TEST_F(MjCHFieldTest, FromTextureErrors) {
+  auto expect_xml_error = [](const char* xml, const char* substr,
+                             mjVFS* vfs = nullptr) {
+    std::array<char, 1024> error;
+    MjModelPtr model =
+        LoadModelFromString(xml, error.data(), error.size(), vfs);
+    EXPECT_THAT(model.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr(substr));
+  };
+
+  // missing texture
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" texture="missing" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "texture 'missing' not found in hfield");
+
+  // non-2d texture (cube)
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="cube" type="cube" builtin="gradient" width="4"/>
+      <hfield name="hf" texture="cube" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "must have type '2d'");
+
+  // non-2d texture (skybox)
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="sky" type="skybox" builtin="gradient" width="4"/>
+      <hfield name="hf" texture="sky" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "must have type '2d'");
+
+  // non-builtin texture (file)
+  static constexpr unsigned char png1x1[] = {
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+      0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xf8, 0xdf, 0xc0, 0x00,
+      0x00, 0x04, 0x01, 0x01, 0x80, 0xfb, 0xd7, 0xcb, 0xf1, 0x00, 0x00, 0x00,
+      0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+  auto vfs = std::make_unique<mjVFS>();
+  mj_defaultVFS(vfs.get());
+  ASSERT_EQ(mj_addBufferVFS(vfs.get(), "img.png", png1x1, sizeof(png1x1)), 0);
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="img" type="2d" file="img.png"/>
+      <hfield name="hf" texture="img" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "must be a builtin texture", vfs.get());
+  mj_deleteVFS(vfs.get());
+
+  // dimensions < 2
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="thin" type="2d" builtin="gradient" width="1" height="4"/>
+      <hfield name="hf" texture="thin" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "hfield dimensions must be at least 2");
+
+  // non-builtin texture (user buffer) via C spec API, including when builtin is
+  // also set (buffer takes precedence over builtin in mjCTexture::Compile)
+  for (mjtBuiltin builtin : {mjBUILTIN_NONE, mjBUILTIN_GRADIENT}) {
+    mjSpec* spec = mj_makeSpec();
+    mjsTexture* tex = mjs_addTexture(spec, nullptr);
+    mjs_setName(tex->element, "buf");
+    tex->type = mjTEXTURE_2D;
+    tex->builtin = builtin;
+    tex->width = 2;
+    tex->height = 2;
+    tex->nchannel = 3;
+    std::vector<std::byte> px(12, std::byte{128});
+    mjs_setBuffer(tex->data, px.data(), px.size());
+    mjsHField* hf = mjs_addHField(spec);
+    mjs_setName(hf->element, "hf");
+    mjs_setString(hf->texture, "buf");
+    hf->size[0] = hf->size[1] = hf->size[2] = hf->size[3] = 1.0;
+    EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+    EXPECT_THAT(mjs_getError(spec), HasSubstr("must be a builtin texture"));
+    mj_deleteSpec(spec);
+  }
+
+  // one-sided or too-small nrow/ncol with texture
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="8" height="8"/>
+      <hfield name="hf" texture="grad" nrow="4" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "both nrow and ncol");
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="8" height="8"/>
+      <hfield name="hf" texture="grad" ncol="4" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "both nrow and ncol");
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="8" height="8"/>
+      <hfield name="hf" texture="grad" nrow="1" ncol="4" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "hfield dimensions must be at least 2");
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="8" height="8"/>
+      <hfield name="hf" texture="grad" nrow="-2" ncol="4" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "hfield dimensions must be at least 2");
+
+  // mutual exclusion and invalid nrow/ncol via C spec API
+  for (int mode = 0; mode < 4; mode++) {
+    mjSpec* spec = mj_makeSpec();
+    mjsTexture* tex = mjs_addTexture(spec, nullptr);
+    mjs_setName(tex->element, "grad");
+    tex->type = mjTEXTURE_2D;
+    tex->builtin = mjBUILTIN_GRADIENT;
+    tex->width = 4;
+    tex->height = 4;
+    mjsHField* hf = mjs_addHField(spec);
+    mjs_setName(hf->element, "hf");
+    mjs_setString(hf->texture, "grad");
+    hf->size[0] = hf->size[1] = hf->size[2] = hf->size[3] = 1.0;
+    const char* expected = nullptr;
+    if (mode == 0) {
+      mjs_setString(hf->file, "dummy.png");
+      expected = "both file and texture";
+    } else if (mode == 1) {
+      hf->nrow = 4;
+      expected = "both nrow and ncol";
+    } else if (mode == 2) {
+      hf->nrow = 1;
+      hf->ncol = 4;
+      expected = "hfield dimensions must be at least 2";
+    } else {
+      const float elev[4] = {0, 1, 2, 3};
+      mjs_setFloat(hf->userdata, elev, 4);
+      expected = "from texture and manually";
+    }
+    EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+    EXPECT_THAT(mjs_getError(spec), HasSubstr(expected));
+    mj_deleteSpec(spec);
+  }
+}
+
+TEST_F(MjCHFieldTest, FromTextureExplicitSize) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="g_hi" type="2d" builtin="gradient" width="32" height="32"/>
+      <texture name="g_lo" type="2d" builtin="gradient" width="7" height="5"/>
+      <texture name="g_1x1" type="2d" builtin="gradient" width="1" height="1"/>
+      <texture name="c_hi" type="2d" builtin="checker" width="32" height="32"/>
+      <texture name="c_lo" type="2d" builtin="checker" width="6" height="4"/>
+      <texture name="f_hi" type="2d" builtin="flat" width="16" height="16"/>
+      <texture name="f_lo" type="2d" builtin="flat" width="5" height="4"/>
+      <hfield name="hf_g_sub" texture="g_hi" nrow="5" ncol="7"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_g_ref" texture="g_lo" size="1 1 1 0.1"/>
+      <hfield name="hf_g_same" texture="g_hi" nrow="32" ncol="32"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_g_full" texture="g_hi" size="1 1 1 0.1"/>
+      <hfield name="hf_g_up" texture="g_1x1" nrow="5" ncol="7"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_c_sub" texture="c_hi" nrow="4" ncol="6"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_c_ref" texture="c_lo" size="1 1 1 0.1"/>
+      <hfield name="hf_f_sub" texture="f_hi" nrow="4" ncol="5"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_f_ref" texture="f_lo" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  for (auto [sub, ref] : std::array<std::pair<const char*, const char*>, 5>{{
+           {"hf_g_sub", "hf_g_ref"},
+           {"hf_g_same", "hf_g_full"},
+           {"hf_g_up", "hf_g_ref"},
+           {"hf_c_sub", "hf_c_ref"},
+           {"hf_f_sub", "hf_f_ref"},
+       }}) {
+    int a = mj_name2id(m.get(), mjOBJ_HFIELD, sub);
+    int b = mj_name2id(m.get(), mjOBJ_HFIELD, ref);
+    ASSERT_GE(a, 0) << sub;
+    ASSERT_GE(b, 0) << ref;
+    ASSERT_EQ(m->hfield_nrow[a], m->hfield_nrow[b]) << sub;
+    ASSERT_EQ(m->hfield_ncol[a], m->hfield_ncol[b]) << sub;
+    int n = m->hfield_nrow[a] * m->hfield_ncol[a];
+    for (int i = 0; i < n; i++) {
+      EXPECT_FLOAT_EQ(m->hfield_data[m->hfield_adr[a] + i],
+                      m->hfield_data[m->hfield_adr[b] + i])
+          << sub << "[" << i << "]";
+    }
+  }
+}
+
+TEST_F(MjCHFieldTest, FromTextureAttachNamespace) {
+  static constexpr char child_xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="5" height="3"/>
+      <hfield name="hf" texture="grad" size="1 1 1 0.1"/>
+    </asset>
+    <worldbody>
+      <body name="b">
+        <geom type="hfield" hfield="hf"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  mjSpec* child =
+      mj_parseXMLString(child_xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(child, NotNull()) << error.data();
+  mjSpec* parent = mj_makeSpec();
+  mjsFrame* frame = mjs_addFrame(mjs_findBody(parent, "world"), nullptr);
+  ASSERT_THAT(mjs_attach(frame->element, child->element, "pre_", "_suf"),
+              NotNull())
+      << mjs_getError(parent);
+
+  mjsHField* attached_hf =
+      mjs_asHField(mjs_findElement(parent, mjOBJ_HFIELD, "pre_hf_suf"));
+  ASSERT_THAT(attached_hf, NotNull());
+  EXPECT_STREQ(mjs_getString(attached_hf->texture), "pre_grad_suf");
+
+  mjModel* model = mj_compile(parent, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(parent);
+  int id = mj_name2id(model, mjOBJ_HFIELD, "pre_hf_suf");
+  ASSERT_GE(id, 0);
+  EXPECT_EQ(model->hfield_nrow[id], 3);
+  EXPECT_EQ(model->hfield_ncol[id], 5);
+  EXPECT_FLOAT_EQ(model->hfield_data[model->hfield_adr[id] + 1 * 5 + 2], 0.0f);
+  mj_deleteModel(model);
+  mj_deleteSpec(parent);
+  mj_deleteSpec(child);
+}
+
 // ------------- test textures -------------------------------------------------
 
 using MjCTextureTest = MujocoTest;
@@ -1689,6 +2057,86 @@ TEST_F(MjCTextureTest, TexturesLoad) {
   std::array<char, 1024> error;
   MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
   ASSERT_THAT(m.get(), NotNull()) << error.data();
+}
+
+TEST_F(MjCTextureTest, Builtin2DByteExact) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="flt" type="2d" builtin="flat" width="3" height="2"
+        rgb1="0.2 0.4 0.8" rgb2="1 1 1"/>
+      <texture name="chk" type="2d" builtin="checker" width="5" height="3"
+        rgb1="0.1 0.2 0.3" rgb2="0.7 0.8 0.9"/>
+      <texture name="grad" type="2d" builtin="gradient" width="5" height="3"
+        rgb1="0.2 0.5 0.8" rgb2="0.9 0.4 0.1" mark="edge" markrgb="0 1 0"/>
+      <texture name="grad_prec" type="2d" builtin="gradient" width="5"
+        height="5" rgb1="0 0 0" rgb2="0.50889937 0.50889937 0.50889937"/>
+      <hfield name="hf_prec" texture="grad_prec" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  // flat: every pixel is rgb1
+  int id_flt = mj_name2id(m.get(), mjOBJ_TEXTURE, "flt");
+  ASSERT_GE(id_flt, 0);
+  const mjtByte* px_flt = m->tex_data + m->tex_adr[id_flt];
+  for (int i = 0; i < 6; i++) {
+    EXPECT_EQ(px_flt[3 * i + 0], (mjtByte)(255 * 0.2));
+    EXPECT_EQ(px_flt[3 * i + 1], (mjtByte)(255 * 0.4));
+    EXPECT_EQ(px_flt[3 * i + 2], (mjtByte)(255 * 0.8));
+  }
+
+  // checker (odd 5x3): top-left (r<1, c<2) and bottom-right (r>=1, c>=2) = rgb1
+  int id_chk = mj_name2id(m.get(), mjOBJ_TEXTURE, "chk");
+  ASSERT_GE(id_chk, 0);
+  const mjtByte* px_chk = m->tex_data + m->tex_adr[id_chk];
+  const double rgb1[3] = {0.1, 0.2, 0.3};
+  const double rgb2[3] = {0.7, 0.8, 0.9};
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 5; c++) {
+      const double* col = ((r < 1) == (c < 2)) ? rgb1 : rgb2;
+      for (int j = 0; j < 3; j++) {
+        EXPECT_EQ(px_chk[3 * (r * 5 + c) + j], (mjtByte)(255 * col[j]));
+      }
+    }
+  }
+
+  // gradient (5x3) with edge mark: center is rgb1, border is markrgb (0,255,0)
+  int id_grad = mj_name2id(m.get(), mjOBJ_TEXTURE, "grad");
+  ASSERT_GE(id_grad, 0);
+  const mjtByte* px_grad = m->tex_data + m->tex_adr[id_grad];
+  EXPECT_EQ(px_grad[0], 0);
+  EXPECT_EQ(px_grad[1], 255);
+  EXPECT_EQ(px_grad[2], 0);
+  int center = 3 * (1 * 5 + 2);
+  EXPECT_EQ(px_grad[center + 0], (mjtByte)(255 * 0.2));
+  EXPECT_EQ(px_grad[center + 1], (mjtByte)(255 * 0.5));
+  EXPECT_EQ(px_grad[center + 2], (mjtByte)(255 * 0.8));
+
+  // gradient (5x5) stays byte-identical to double-precision Sigmoid even when
+  // also backing an hfield (rounding Sigmoid to float flips (1, 1) to 100)
+  int id_prec = mj_name2id(m.get(), mjOBJ_TEXTURE, "grad_prec");
+  ASSERT_GE(id_prec, 0);
+  const mjtByte* px_prec = m->tex_data + m->tex_adr[id_prec];
+  const double corr = 1.0 / std::sqrt(2.0);
+  for (int r = 0; r < 5; r++) {
+    double y = 1.0 - 2.0 * r / 4.0;
+    for (int c = 0; c < 5; c++) {
+      double x = 2.0 * c / 4.0 - 1.0;
+      double pos = 2 * std::sqrt(x * x + y * y) - 1;
+      double alpha = std::clamp(
+          0.5 * (1 + pos / std::sqrt(1 + pos * pos) / corr), 0.0, 1.0);
+      mjtByte expected = (mjtByte)(255 * (alpha * 0.50889937));
+      for (int j = 0; j < 3; j++) {
+        EXPECT_EQ(px_prec[3 * (r * 5 + c) + j], expected)
+            << "r=" << r << " c=" << c << " j=" << j;
+      }
+    }
+  }
+  EXPECT_EQ(px_prec[3 * (1 * 5 + 1) + 0], 99);
 }
 
 TEST_F(MjCTextureTest, BuiltinMustHaveThreeChannels) {
@@ -1869,6 +2317,25 @@ TEST_F(CameraSpecTest, FovyLimits) {
   EXPECT_THAT(m.get(), IsNull()) << error.data();
   EXPECT_THAT(error.data(), HasSubstr("fovy too large"));
   EXPECT_THAT(error.data(), HasSubstr("line 6"));
+}
+
+TEST_F(CameraSpecTest, FovyErrorFormatsDouble) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <geom size="1"/>
+        <camera name="wide" fovy="180.5"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(
+      error.data(),
+      HasSubstr("fovy too large in camera 'wide' (id = 0, value = 180.5)"));
 }
 
 TEST_F(CameraSpecTest, DuplicatedFocalIgnorePixel) {
@@ -2919,6 +3386,263 @@ TEST_F(TendonTest,
   mj_deleteSpec(parent);
 }
 
+TEST_F(TendonTest, ActuatorArmatureRejectsGeomWrappingTendon) {
+  for (const char* geom_type : {"sphere", "cylinder"}) {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <worldbody>
+        <site name="s0" pos="-0.12 0 0.9"/>
+        <body name="link" pos="0 0 1">
+          <joint name="j1" axis="0 1 0"/>
+          <geom type="capsule" fromto="0 0 0 0 0 -0.3" size="0.02"/>
+          <geom name="wrap" type=")") +
+                      geom_type +
+                      R"(" size="0.06 0.06" pos="0 0 -0.15"/>
+          <site name="s2" pos="0.12 0 -0.25"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="wrap_ten">
+          <site site="s0"/>
+          <geom geom="wrap"/>
+          <site site="s2"/>
+        </spatial>
+      </tendon>
+      <actuator>
+        <motor name="wrap_act" tendon="wrap_ten" armature="0.05"/>
+      </actuator>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull()) << geom_type;
+    EXPECT_THAT(error.data(), HasSubstr("wrap_ten"));
+    EXPECT_THAT(error.data(), HasSubstr("wrap_act"));
+    EXPECT_THAT(error.data(), HasSubstr("geom wrapping"));
+  }
+
+  // spool wrap with actuator armature is also rejected
+  {
+    static constexpr char xml_spool[] = R"(
+    <mujoco>
+      <worldbody>
+        <site name="s0" pos="0.2 0 0"/>
+        <body name="drum">
+          <joint name="j1"/>
+          <geom name="g" type="cylinder" size="0.05 0.05"/>
+          <site name="s1" pos="0.05 0 0"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="spool_ten">
+          <site site="s1"/>
+          <geom geom="g" turns="1"/>
+          <site site="s0"/>
+        </spatial>
+      </tendon>
+      <actuator>
+        <motor name="spool_act" tendon="spool_ten" armature="0.05"/>
+      </actuator>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml_spool, error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr("spool_ten"));
+    EXPECT_THAT(error.data(), HasSubstr("spool_act"));
+    EXPECT_THAT(error.data(), HasSubstr("geom wrapping"));
+  }
+
+  // control: zero actuator armature on geom-wrapping tendon compiles
+  {
+    static constexpr char xml_ok[] = R"(
+    <mujoco>
+      <worldbody>
+        <site name="s0" pos="-0.12 0 0.9"/>
+        <body name="link" pos="0 0 1">
+          <joint name="j1" axis="0 1 0"/>
+          <geom type="capsule" fromto="0 0 0 0 0 -0.3" size="0.02"/>
+          <geom name="wrap" size="0.06" pos="0 0 -0.15"/>
+          <site name="s2" pos="0.12 0 -0.25"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="wrap_ten">
+          <site site="s0"/>
+          <geom geom="wrap"/>
+          <site site="s2"/>
+        </spatial>
+      </tendon>
+      <actuator>
+        <motor name="wrap_act" tendon="wrap_ten"/>
+      </actuator>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml_ok, error.data(), error.size());
+    EXPECT_THAT(m.get(), NotNull()) << error.data();
+  }
+}
+
+TEST_F(TendonTest, TendonArmatureWarnsOnMultiBranchAndMultiTree) {
+  const std::vector<std::pair<const char*, const char*>> warned = {
+      // spatial tendon with own armature spanning sibling branches
+      {"cross_spatial", R"(
+      <mujoco>
+        <worldbody>
+          <body name="base">
+            <joint name="j0"/>
+            <geom size="0.05"/>
+            <body name="armA" pos="0.1 0 0">
+              <joint name="jA" axis="0 1 0"/>
+              <geom size="0.05"/>
+              <site name="sA" pos="0.2 0 0"/>
+            </body>
+            <body name="armB" pos="-0.1 0 0">
+              <joint name="jB" axis="1 0 0"/>
+              <geom size="0.05"/>
+              <site name="sB" pos="-0.2 0 0"/>
+            </body>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="cross_spatial" armature="0.8">
+            <site site="sA"/>
+            <site site="sB"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+      )"},
+      // fixed tendon with own armature spanning two trees
+      {"two_tree_fixed", R"(
+      <mujoco>
+        <worldbody>
+          <body>
+            <joint name="j1" type="slide"/>
+            <geom size="0.1"/>
+          </body>
+          <body>
+            <joint name="j2" type="slide"/>
+            <geom size="0.1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <fixed name="two_tree_fixed" armature="1.0">
+            <joint joint="j1" coef="1"/>
+            <joint joint="j2" coef="-1"/>
+          </fixed>
+        </tendon>
+      </mujoco>
+      )"},
+      // actuator armature on sibling-branch fixed tendon
+      {"act_fixed", R"(
+      <mujoco>
+        <worldbody>
+          <body name="base">
+            <joint name="j0"/>
+            <geom size="0.05"/>
+            <body name="a" pos="0.1 0 0">
+              <joint name="jA"/>
+              <geom size="0.05"/>
+            </body>
+            <body name="b" pos="-0.1 0 0">
+              <joint name="jB"/>
+              <geom size="0.05"/>
+            </body>
+          </body>
+        </worldbody>
+        <tendon>
+          <fixed name="act_fixed">
+            <joint joint="jA" coef="1"/>
+            <joint joint="jB" coef="1"/>
+          </fixed>
+        </tendon>
+        <actuator>
+          <motor tendon="act_fixed" armature="0.5"/>
+        </actuator>
+      </mujoco>
+      )"},
+  };
+  for (const auto& [name, xml] : warned) {
+    mock_warning_handler.ExpectWarnings(
+        "inertial coupling between branches is not modeled");
+    std::array<char, 1024> error;
+    mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+    ASSERT_THAT(spec, NotNull()) << name << ": " << error.data();
+    mjModel* m = mj_compile(spec, nullptr);
+    ASSERT_THAT(m, NotNull()) << name << ": " << mjs_getError(spec);
+    EXPECT_EQ(mjs_numWarnings(spec), 1) << name;
+    EXPECT_THAT(mjs_getWarning(spec, 0), HasSubstr(name));
+    EXPECT_THAT(mjs_getWarning(spec, 0),
+                HasSubstr("inertial coupling between branches is not modeled"));
+    mj_deleteModel(m);
+    mj_deleteSpec(spec);
+
+    MjModelPtr m2 = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(m2.get(), NotNull()) << name << ": " << error.data();
+    EXPECT_THAT(error.data(), HasSubstr(name));
+    EXPECT_THAT(error.data(),
+                HasSubstr("inertial coupling between branches is not modeled"));
+    testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+  }
+
+  // controls: single-chain armature tendons and zero-armature multi-branch
+  // tendons compile without warning
+  {
+    static constexpr char xml[] = R"(
+    <mujoco>
+      <worldbody>
+        <body name="base">
+          <joint name="j0"/>
+          <geom size="0.05"/>
+          <site name="s0"/>
+          <body name="a" pos="0.1 0 0">
+            <joint name="jA"/>
+            <geom size="0.05"/>
+            <site name="sA"/>
+          </body>
+          <body name="b" pos="-0.1 0 0">
+            <joint name="jB"/>
+            <geom size="0.05"/>
+            <site name="sB"/>
+          </body>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="chain_spatial" armature="0.5">
+          <site site="s0"/>
+          <site site="sA"/>
+        </spatial>
+        <fixed name="chain_fixed" armature="0.5">
+          <joint joint="j0" coef="1"/>
+          <joint joint="jA" coef="1"/>
+        </fixed>
+        <spatial name="cross_no_arm">
+          <site site="sA"/>
+          <site site="sB"/>
+        </spatial>
+        <fixed name="cross_fixed_no_arm">
+          <joint joint="jA" coef="1"/>
+          <joint joint="jB" coef="1"/>
+        </fixed>
+      </tendon>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+    ASSERT_THAT(spec, NotNull()) << error.data();
+    mjModel* m = mj_compile(spec, nullptr);
+    ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(mjs_numWarnings(spec), 0);
+    mj_deleteModel(m);
+    mj_deleteSpec(spec);
+
+    MjModelPtr m2 = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(m2.get(), NotNull()) << error.data();
+    EXPECT_STREQ(error.data(), "");
+  }
+}
+
 // a two-cylinder chain; each test replaces one attribute or element to make it
 // invalid
 static constexpr char kChainXml[] = R"(
@@ -3704,6 +4428,216 @@ TEST_F(TendonTest, ChainRotatedAxesRoundTrip) {
   MjModelPtr reloaded =
       LoadModelFromString(saved.c_str(), error.data(), error.size());
   EXPECT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << saved;
+}
+
+// a wrapping chain whose side site or non-adjacent segment falls within
+// 1e-3 rad of a cylinder center emits a compile warning naming the side site
+// or offending segment; offsetting it clears the warning, and single geoms do
+// not trigger it
+TEST_F(TendonTest, ChainCollinearSideSiteWarning) {
+  auto compile_spec = [](const char* xml,
+                         const std::vector<const char*>& expected) {
+    char error[1024] = "";
+    mjSpec* spec = mj_parseXMLString(xml, nullptr, error, sizeof(error));
+    EXPECT_THAT(spec, NotNull()) << error;
+    if (!spec) return;
+    mjModel* m = mj_compile(spec, nullptr);
+    EXPECT_THAT(m, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(mjs_numWarnings(spec), static_cast<int>(expected.size()));
+    for (int i = 0;
+         i < mjs_numWarnings(spec) && i < static_cast<int>(expected.size());
+         i++) {
+      std::string msg = mjs_getWarning(spec, i);
+      EXPECT_EQ(msg.substr(0, msg.find('\n')), expected[i]);
+    }
+    if (m) mj_deleteModel(m);
+    mj_deleteSpec(spec);
+  };
+
+  // spool + idler with side site directly opposite drum center (adjacent)
+  mock_warning_handler.ExpectWarnings("collinear");
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <body name="shaft" pos="-.25 0 .5">
+        <joint type="hinge" axis="0 -1 0"/>
+        <geom name="drum" type="cylinder" size=".08 .02" zaxis="0 1 0"/>
+        <site name="anc" pos="0 0 .08"/>
+      </body>
+      <geom name="idler" type="cylinder" pos=".25 0 .5"
+            size=".08 .02" zaxis="0 1 0"/>
+      <site name="side" pos=".42 0 .5"/>
+      <site name="eye" pos="0 0 .42"/>
+    </worldbody>
+    <tendon>
+      <spatial name="belt">
+        <site site="anc"/>
+        <geom geom="drum" turns="5"/>
+        <geom geom="idler" sidesite="side"/>
+        <site site="eye"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {"tendon 'belt' (id = 0): wrapping chain side site 'side' of "
+                "geom 'idler' at pos 2 is nearly collinear with a chain "
+                "segment in qpos0; offset it off the line of centers"});
+  testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+
+  // plain 2-cylinder chain with both side sites on the centerline (adjacent)
+  mock_warning_handler.ExpectWarnings("collinear");
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <geom name="c1" type="cylinder" pos="0 0 0" size=".08 .04"/>
+      <geom name="c2" type="cylinder" pos=".5 0 0" size=".05 .04"/>
+      <site name="s0" pos=".25 -.1 0"/>
+      <site name="ss1" pos="-.15 0 0"/>
+      <site name="ss2" pos=".62 0 0"/>
+      <site name="s1" pos=".25 -.1 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="plain">
+        <site site="s0"/>
+        <geom geom="c1" sidesite="ss1"/>
+        <geom geom="c2" sidesite="ss2"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {"tendon 'plain' (id = 0): wrapping chain side site 'ss1' of "
+                "geom 'c1' at pos 1 is nearly collinear with a chain segment "
+                "in qpos0; offset it off the line of centers",
+                "tendon 'plain' (id = 0): wrapping chain side site 'ss2' of "
+                "geom 'c2' at pos 2 is nearly collinear with a chain segment "
+                "in qpos0; offset it off the line of centers"});
+  testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+
+  // non-adjacent segment q = 2 (pos 2 -> pos 3) collinear with c1 (pos 1):
+  // warning names segment endpoints instead of c1's own side site
+  mock_warning_handler.ExpectWarnings("collinear");
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <geom name="c1" type="cylinder" pos="0 0 0" size=".08 .04"/>
+      <geom name="c2" type="cylinder" pos=".5 .05 0" size=".05 .04"/>
+      <site name="s0" pos="-.3 .1 0"/>
+      <site name="ss1" pos="0 .15 0"/>
+      <site name="ss2" pos=".5 -.1 0"/>
+      <site name="s1" pos="-.4 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="nonadj">
+        <site site="s0"/>
+        <geom geom="c1" sidesite="ss1"/>
+        <geom geom="c2" sidesite="ss2"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {"tendon 'nonadj' (id = 0): wrapping chain segment between pos "
+                "2 and pos 3 is nearly collinear with the center of geom 'c1' "
+                "at pos 1 in qpos0; offset a segment endpoint off the line of "
+                "centers"});
+  testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+
+  // offsetting segment endpoint s1 clears the non-adjacent warning
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <geom name="c1" type="cylinder" pos="0 0 0" size=".08 .04"/>
+      <geom name="c2" type="cylinder" pos=".5 .05 0" size=".05 .04"/>
+      <site name="s0" pos="-.3 .1 0"/>
+      <site name="ss1" pos="0 .15 0"/>
+      <site name="ss2" pos=".5 -.1 0"/>
+      <site name="s1" pos="-.4 .01 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="nonadj">
+        <site site="s0"/>
+        <geom geom="c1" sidesite="ss1"/>
+        <geom geom="c2" sidesite="ss2"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {});
+
+  // spool + 2-idler non-adjacent segment q = 0 (pos 1 -> pos 2) collinear with
+  // idler c2 (pos 3)
+  mock_warning_handler.ExpectWarnings("collinear");
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <body name="shaft">
+        <joint type="hinge" axis="0 0 1"/>
+        <geom name="drum" type="cylinder" size=".08 .04"/>
+        <site name="anc" pos="0 .08 0"/>
+      </body>
+      <geom name="c1" type="cylinder" pos=".5 .05 0" size=".05 .04"/>
+      <geom name="c2" type="cylinder" pos=".25 0 0" size=".05 .04"/>
+      <site name="ss1" pos=".5 -.1 0"/>
+      <site name="ss2" pos=".25 .15 0"/>
+      <site name="s1" pos=".25 .3 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="spool_nonadj">
+        <site site="anc"/>
+        <geom geom="drum" turns="5"/>
+        <geom geom="c1" sidesite="ss1"/>
+        <geom geom="c2" sidesite="ss2"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {"tendon 'spool_nonadj' (id = 0): wrapping chain segment "
+                "between pos 1 and pos 2 is nearly collinear with the center "
+                "of geom 'c2' at pos 3 in qpos0; offset a segment endpoint off "
+                "the line of centers"});
+  testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+
+  // offset > 1e-3 rad clears the warning (0.005 / 0.17 = 0.029 rad)
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <body name="shaft" pos="-.25 0 .5">
+        <joint type="hinge" axis="0 -1 0"/>
+        <geom name="drum" type="cylinder" size=".08 .02" zaxis="0 1 0"/>
+        <site name="anc" pos="0 0 .08"/>
+      </body>
+      <geom name="idler" type="cylinder" pos=".25 0 .5"
+            size=".08 .02" zaxis="0 1 0"/>
+      <site name="side" pos=".42 0 .505"/>
+      <site name="eye" pos="0 0 .42"/>
+    </worldbody>
+    <tendon>
+      <spatial name="belt">
+        <site site="anc"/>
+        <geom geom="drum" turns="5"/>
+        <geom geom="idler" sidesite="side"/>
+        <site site="eye"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {});
+
+  // single-cylinder near-2*pi wrap (1e-7 rad) must not trigger a chain warning
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <geom name="c" type="cylinder" size="1 .1"/>
+      <site name="a" pos="1 -1e-7 0"/>
+      <site name="b" pos="1 1e-7 0"/>
+      <site name="side" pos="-2 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <geom geom="c" sidesite="side"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {});
 }
 
 TEST_F(TendonTest, ChainBallJoint) {
@@ -5247,6 +6181,340 @@ TEST_F(MujocoTest, OptionSolMix) {
   EXPECT_EQ(LoadModelFromString("<mujoco><option solmix='bogus'/></mujoco>",
                                 error.data(), error.size()),
             nullptr);
+}
+
+TEST_F(MujocoTest, FreeJointLimitedWarnsUnlessInherited) {
+  std::array<char, 1024> error;
+  auto compile = [&](const char* xml, int expected_warnings) {
+    mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+    ASSERT_THAT(spec, NotNull()) << error.data();
+    mjModel* m = mj_compile(spec, nullptr);
+    ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(m->jnt_limited[0], 0);
+    ASSERT_EQ(mjs_numWarnings(spec), expected_warnings);
+    if (expected_warnings > 0) {
+      EXPECT_THAT(mjs_getWarning(spec, 0),
+                  HasSubstr("free joint cannot be limited"));
+    }
+    mj_deleteModel(m);
+    mj_deleteSpec(spec);
+  };
+
+  compile(R"(
+    <mujoco>
+      <default><joint limited="true"/></default>
+      <worldbody>
+        <body>
+          <joint name="root" type="free"/>
+          <geom size=".1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+          0);
+  compile(R"(
+    <mujoco>
+      <default><default class="c"><joint limited="true"/></default></default>
+      <worldbody>
+        <body childclass="c">
+          <joint name="root" type="free"/>
+          <geom size=".1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+          0);
+  mock_warning_handler.ExpectWarnings("free joint cannot be limited");
+  compile(R"(
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint name="root" type="free" limited="true"/>
+          <geom size=".1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+          1);
+}
+
+TEST_F(MujocoTest, CapstanCompileErrors) {
+  auto make_xml = [](const char* ten_attrs, const char* path,
+                     const char* extra_body = "", const char* act = "") {
+    return std::string(R"(
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint name="j" type="slide" axis="0 0 1"/>
+          <geom size=".05"/>
+          <site name="s0" pos="-1 0 0"/>
+        </body>
+        <site name="peg" pos="0 0 1"/>
+        <site name="s1" pos="1 0 0"/>
+        <site name="s2" pos="2 0 0"/>)") +
+           extra_body + R"(
+      </worldbody>
+      <tendon>
+        <spatial name="rope" )" +
+           ten_attrs + ">" + path + R"(
+        </spatial>
+      </tendon>)" +
+           act + "</mujoco>";
+  };
+  auto expect_err = [](const std::string& xml, const char* substr) {
+    char error[1024] = "";
+    EXPECT_THAT(LoadModelFromString(xml.c_str(), error, sizeof(error)).get(),
+                IsNull())
+        << substr;
+    EXPECT_THAT(error, HasSubstr(substr));
+  };
+
+  expect_err(
+      make_xml(
+          R"(stiffness="10")",
+          R"(<site site="s0"/><site site="peg" capstan="-0.1"/><site site="s1"/>)"),
+      "capstan");
+  expect_err(
+      make_xml(
+          R"(stiffness="10")",
+          R"(<site site="s0" capstan="0.2"/><site site="peg"/><site site="s1"/>)"),
+      "endpoints");
+  expect_err(
+      make_xml(
+          R"(stiffness="10")",
+          R"(<site site="s0"/><site site="peg"/><site site="s1" capstan="0.2"/>)"),
+      "endpoints");
+  expect_err(
+      make_xml(
+          R"(stiffness="10")",
+          R"(<site site="s0"/><site site="peg" capstan="0.3"/><site site="s1"/>)"
+          R"(<pulley divisor="2"/><site site="s1"/><site site="s2"/>)"),
+      "pulley");
+  expect_err(
+      make_xml(
+          R"(limited="true" range="0 3")",
+          R"(<site site="s0"/><site site="peg" capstan="0.3"/><site site="s1"/>)"),
+      "tendon 'rope' (id = 0): capstan friction requires nonzero stiffness or "
+      "a tendon-transmission actuator (limit-only tendons are not supported)");
+  expect_err(
+      make_xml(
+          R"(stiffness="10")",
+          R"(<site site="s0"/><site site="peg" capstan="1e11"/><site site="s1"/>)"),
+      "capstan must be in [0,");
+
+  // spool wrap with capstan rejected
+  expect_err(
+      make_xml(
+          R"(stiffness="10")",
+          R"(<site site="a"/><geom geom="cyl" turns="2" capstan="0.2"/><site site="s1"/>)",
+          R"(<body pos="-2 0 0"><joint type="hinge" axis="0 0 1"/>)"
+          R"(<geom name="cyl" type="cylinder" size="0.05 0.1"/>)"
+          R"(<site name="a" pos="0.05 0 0"/></body>)"),
+      "spool");
+
+  // 8 mixed geom+site frictional bends allowed; 9 rejected
+  auto make_mixed_xml = [](int ngeoms, int nsites) {
+    std::string body = R"(<site name="s0"/>)", path = R"(<site site="s0"/>)";
+    for (int k = 0; k < ngeoms; k++) {
+      std::string g = "g" + std::to_string(k), p = "p" + std::to_string(k);
+      body += "<geom name=\"" + g + "\" size=\"0.05\" pos=\"" +
+              std::to_string(0.2 * (k + 1)) + " 0 0\"/>";
+      body += "<site name=\"" + p + "\" pos=\"" +
+              std::to_string(0.2 * (k + 1) + 0.1) + " 0 0\"/>";
+      path += "<geom geom=\"" + g + "\" capstan=\"0.1\"/>";
+      path +=
+          "<site site=\"" + p + (k < nsites ? "\" capstan=\"0.1\"/>" : "\"/>");
+    }
+    return "<mujoco><worldbody>" + body +
+           R"(<site name="se" pos="2 0 0"/></worldbody><tendon><spatial stiffness="10">)" +
+           path + R"(<site site="se"/></spatial></tendon></mujoco>)";
+  };
+  char err[1024] = "";
+  MjModelPtr m8 =
+      LoadModelFromString(make_mixed_xml(4, 4).c_str(), err, sizeof(err));
+  ASSERT_THAT(m8.get(), NotNull()) << err;
+  EXPECT_EQ(m8->ncap, 8);
+  expect_err(make_mixed_xml(5, 4), "at most 8 frictional bends");
+
+  // capstan == mjMAXVAL compiles and round-trips through MJB
+  std::string at_max = make_xml(
+      R"(stiffness="10")",
+      R"(<site site="s0"/><site site="peg" capstan="1e10"/><site site="s1"/>)");
+  MjModelPtr mmax = LoadModelFromString(at_max.c_str(), err, sizeof(err));
+  ASSERT_THAT(mmax.get(), NotNull()) << err;
+  std::vector<char> buf(mj_sizeModel(mmax.get()));
+  mj_saveModel(mmax.get(), nullptr, buf.data(), buf.size());
+  MjModelPtr mload(mj_loadModelBuffer(buf.data(), buf.size()));
+  ASSERT_THAT(mload.get(), NotNull());
+  EXPECT_EQ(mload->wrap_capstan[1], static_cast<mjtNum>(1e10));
+
+  // mjSpec errors: NaN, Inf, > FLT_MAX, invalid tensionref, fixed tendon
+  mjSpec* s = mj_parseXMLString(at_max.c_str(), nullptr, err, sizeof(err));
+  ASSERT_THAT(s, NotNull()) << err;
+  mjsTendon* ten = mjs_asTendon(mjs_firstElement(s, mjOBJ_TENDON));
+  mjsWrap* w1 = mjs_getWrap(ten, 1);
+  for (double bad : {std::numeric_limits<double>::quiet_NaN(),
+                     std::numeric_limits<double>::infinity(), 1e40}) {
+    w1->capstan = bad;
+    EXPECT_THAT(mj_compile(s, nullptr), IsNull());
+    EXPECT_THAT(mjs_getError(s), HasSubstr("capstan"));
+  }
+  w1->capstan = 0.2;
+  ten->tensionref = static_cast<mjtTendonRef>(3);
+  EXPECT_THAT(mj_compile(s, nullptr), IsNull());
+  EXPECT_THAT(mjs_getError(s), HasSubstr("tensionref"));
+  ten->tensionref = mjTENREF_MEAN;
+  mjsTendon* tf = mjs_addTendon(s, nullptr);
+  tf->stiffness[0] = 10;
+  mjs_wrapJoint(tf, "j", 1.0)->capstan = 0.2;
+  EXPECT_THAT(mj_compile(s, nullptr), IsNull());
+  EXPECT_THAT(mjs_getError(s), HasSubstr("capstan"));
+  mj_deleteSpec(s);
+
+  // valid tension sources: actuator only, stiffnesspoly only, or capstan=0
+  static constexpr char kValidXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="0 0 1"/>
+        <geom size=".05"/>
+        <site name="s0" pos="-1 0 0"/>
+      </body>
+      <site name="peg" pos="0 0 1"/>
+      <site name="s1" pos="1 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="act_only">
+        <site site="s0"/>
+        <site site="peg" capstan="0.3"/>
+        <site site="s1"/>
+      </spatial>
+      <spatial stiffness="0 5 0">
+        <site site="s0"/>
+        <site site="peg" capstan="0.3"/>
+        <site site="s1"/>
+      </spatial>
+      <spatial>
+        <site site="s0"/>
+        <site site="peg" capstan="0"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor tendon="act_only"/>
+    </actuator>
+  </mujoco>)";
+  MjModelPtr mv = LoadModelFromString(kValidXml, err, sizeof(err));
+  ASSERT_THAT(mv.get(), NotNull()) << err;
+  EXPECT_EQ(mv->ncap, 2);
+}
+
+TEST_F(MujocoTest, CapstanXmlAndSpecRoundTrip) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <tendon tensionref="first"/>
+      <default class="last_ref">
+        <tendon tensionref="last"/>
+      </default>
+    </default>
+    <worldbody>
+      <body pos="-0.6 0 0">
+        <joint type="hinge" axis="0 1 0"/>
+        <geom name="spool" type="cylinder" size="0.1 0.1" euler="90 0 0"/>
+        <site name="anchor" pos="0 0 0.1"/>
+      </body>
+      <geom name="idler0" type="cylinder" pos="-0.2 0 0.25" size="0.08 0.1"
+            euler="90 0 0"/>
+      <site name="side0" pos="-0.2 0 0.4"/>
+      <geom name="idler1" type="cylinder" pos="0.2 0 0.25" size="0.08 0.1"
+            euler="90 0 0"/>
+      <site name="side1" pos="0.2 0 0.4"/>
+      <site name="mid" pos="0.5 0 0"/>
+      <geom name="sph" type="sphere" pos="0.8 0 0.2" size="0.08"/>
+      <site name="sph_side" pos="0.8 0 0.35"/>
+      <site name="end" pos="1.1 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="t_first" stiffness="50">
+        <site site="anchor"/>
+        <geom geom="spool" turns="1"/>
+        <geom geom="idler0" sidesite="side0" capstan="0.35"/>
+        <geom geom="idler1" sidesite="side1" capstan="0.25"/>
+        <site site="mid" capstan="0.15"/>
+        <geom geom="sph" sidesite="sph_side" capstan="0.45"/>
+        <site site="end"/>
+      </spatial>
+      <spatial class="last_ref" stiffness="50">
+        <site site="anchor"/>
+        <site site="mid" capstan="0.6"/>
+        <site site="end"/>
+      </spatial>
+      <spatial tensionref="mean" stiffness="50">
+        <site site="anchor"/>
+        <site site="mid" capstan="0.2"/>
+        <site site="end"/>
+      </spatial>
+    </tendon>
+  </mujoco>)";
+
+  char error[1024] = "";
+  const mjtNum tol = MjTol(1e-12, 1e-6);
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error, sizeof(error));
+  ASSERT_THAT(spec, NotNull()) << error;
+  MjModelPtr m1(mj_compile(spec, nullptr));
+  ASSERT_THAT(m1.get(), NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(m1->ncap, 6);
+  EXPECT_EQ(m1->tendon_tensionref[0], mjTENREF_FIRST);
+  EXPECT_EQ(m1->tendon_tensionref[1], mjTENREF_LAST);
+  EXPECT_EQ(m1->tendon_tensionref[2], mjTENREF_MEAN);
+  EXPECT_EQ(m1->wrap_type[1], mjWRAP_SPOOL);
+  EXPECT_EQ(m1->wrap_capstan[1], 0);
+  EXPECT_NEAR(m1->wrap_capstan[2], 0.35, tol);
+  EXPECT_NEAR(m1->wrap_capstan[4], 0.15, tol);
+  EXPECT_NEAR(m1->wrap_capstan[5], 0.45, tol);
+
+  // XML round trip
+  std::string saved(8192, '\0');
+  EXPECT_EQ(
+      mj_saveXMLString(spec, saved.data(), saved.size(), error, sizeof(error)),
+      0)
+      << error;
+  MjModelPtr m2 = LoadModelFromString(saved.c_str(), error, sizeof(error));
+  ASSERT_THAT(m2.get(), NotNull()) << error;
+  EXPECT_EQ(m2->ncap, m1->ncap);
+  EXPECT_EQ(m2->nJtenslip, m1->nJtenslip);
+  for (int i = 0; i < 3; i++) {
+    EXPECT_EQ(m2->tendon_tensionref[i], m1->tendon_tensionref[i]);
+  }
+  for (int i = 0; i < m1->nwrap; i++) {
+    EXPECT_NEAR(m2->wrap_capstan[i], m1->wrap_capstan[i], tol);
+  }
+
+  // spec copy, mutate, recompile, copyBack (both geom and site wraps)
+  mjSpec* copy = mj_copySpec(spec);
+  ASSERT_THAT(copy, NotNull());
+  mjsTendon* ten = mjs_asTendon(mjs_findElement(copy, mjOBJ_TENDON, "t_first"));
+  ASSERT_THAT(ten, NotNull());
+  ten->tensionref = mjTENREF_LAST;
+  mjs_getWrap(ten, 2)->capstan = 0.6;
+  mjs_getWrap(ten, 4)->capstan = 0.75;
+  MjModelPtr m3(mj_compile(copy, nullptr));
+  ASSERT_THAT(m3.get(), NotNull()) << mjs_getError(copy);
+  EXPECT_EQ(m3->tendon_tensionref[0], mjTENREF_LAST);
+  EXPECT_NEAR(m3->wrap_capstan[2], 0.6, tol);
+  EXPECT_NEAR(m3->wrap_capstan[4], 0.75, tol);
+
+  m3->tendon_tensionref[0] = mjTENREF_MEAN;
+  m3->wrap_capstan[2] = 0.2;
+  m3->wrap_capstan[4] = 0.25;
+  EXPECT_EQ(mj_copyBack(copy, m3.get()), 1);
+  EXPECT_EQ(ten->tensionref, mjTENREF_MEAN);
+  EXPECT_NEAR(mjs_getWrap(ten, 2)->capstan, 0.2, tol);
+  EXPECT_NEAR(mjs_getWrap(ten, 4)->capstan, 0.25, tol);
+
+  mj_deleteSpec(copy);
+  mj_deleteSpec(spec);
 }
 
 }  // namespace

@@ -204,6 +204,23 @@ class InitEvent(messages.Event):
 
 
 @dataclasses.dataclass
+class HostedGuiConfig:
+  """Per-hosted-GUI startup visibility and dock override for `studio_app.App`.
+
+  Attributes:
+    open: Optional initial visibility override (`None` keeps the plugin's own
+      default).
+    dock: Optional initial dock slot override (`'right'`, `'left'`, `'bottom'`,
+      `'profiler'`, `'floating'`, or any `ux.get_dock_nodes()` name; `None`
+      falls back to the panel's `GuiShapeHint` or
+      `Config.hosted_gui_default_dock`).
+  """
+
+  open: bool | None = None
+  dock: str | None = None
+
+
+@dataclasses.dataclass
 class Config:
   """Configures the studio_app App.
 
@@ -220,6 +237,12 @@ class Config:
   show_view_gizmo: bool = True
   show_status_bar: bool = True
   show_inspector: bool = True
+  # Per-hosted-GUI startup visibility and dock overrides keyed by name or ###id.
+  hosted_guis: dict[str, HostedGuiConfig] = dataclasses.field(
+      default_factory=dict
+  )
+  # Default dock target for hosted GUIs without an explicit dock override.
+  hosted_gui_default_dock: str = 'right'
 
 
 # Sim-side plugins that back App's step control and history scrubbing UI.
@@ -268,10 +291,17 @@ class App(plugin.ViewerPlugin):
     self.theme = ux.load_theme()
     self.config = config or Config()
     self.status = 'Ready'
+    self._workspace_rect: tuple[float, float, float, float] | None = None
+    self._dock_nodes: dict[str, int] = {}
+    self._applied_open_overrides: set[str] = set()
+    self._focused_hosted_guis: set[str] = set()
+    self._floating_gui_offsets: dict[str, int] = {}
     self._reset_app_state()
 
   @messages.handler(priority=messages.Priority.CRITICAL)
   def _on_viewer_init(self, _: plugin.ViewerInitEvent) -> None:
+    # Register as the viewer's single designated host plugin.
+    self.viewer.gui_host = self
     # Creating the web viewer configures the web server's logger.
     install_console_hooks()
     self.theme = ux.load_settings(def_theme=self.theme)
@@ -654,12 +684,92 @@ class App(plugin.ViewerPlugin):
     window = self.viewer.status_bar_window
     return window[3] if window is not None else 0.0
 
+  def _hosted_gui_config(self, gui: plugin.HostedGui) -> HostedGuiConfig | None:
+    """Returns the `HostedGuiConfig` matching `gui` by name or ###id."""
+    return self.config.hosted_guis.get(gui.name) or self.config.hosted_guis.get(
+        gui.id
+    )
+
+  def _hosted_gui_dock_slot(self, gui: plugin.HostedGui) -> str:
+    """Returns the initial dock slot name for `gui`."""
+    # Explicit Config override wins; otherwise map shape_hint, else default.
+    cfg = self._hosted_gui_config(gui)
+    if cfg is not None and cfg.dock is not None:
+      return cfg.dock
+    if gui.shape_hint in (
+        plugin.GuiShapeHint.TALL,
+        plugin.GuiShapeHint.SQUARE,
+    ):
+      return 'right'
+    if gui.shape_hint == plugin.GuiShapeHint.WIDE:
+      return 'bottom'
+    return self.config.hosted_gui_default_dock
+
+  def _build_hosted_gui(
+      self, event: messages.HostGuiEvent, gui: plugin.HostedGui
+  ) -> None:
+    """Hosts a plugin `HostedGui` in a Studio docked or floating window."""
+    if not gui.open:
+      return
+
+    # Resolve the target dock slot (override, shape hint, or default).
+    slot = self._hosted_gui_dock_slot(gui)
+    dock_id = self._dock_nodes.get(slot, 0)
+
+    # Apply initial dock or cascaded floating position using FirstUseEver so
+    # user rearrangements saved in the .ini file always win on restart.
+    if dock_id:
+      imgui.SetNextWindowDockID(dock_id, imgui.Cond.FirstUseEver)
+      # Bring newly docked hosted panels to front once so they do not start
+      # buried behind built-in tabs such as Inspector.
+      if gui.id not in self._focused_hosted_guis:
+        self._focused_hosted_guis.add(gui.id)
+        imgui.SetNextWindowFocus()
+    elif self._workspace_rect is not None:
+      wx, wy, _, _ = self._workspace_rect
+      slot_index = self._floating_gui_offsets.setdefault(
+          gui.id, len(self._floating_gui_offsets)
+      )
+      offset = 12.0 + 28.0 * (slot_index % 8)
+      imgui.SetNextWindowPos(
+          imgui.Vec2(wx + offset, wy + offset), imgui.Cond.FirstUseEver
+      )
+
+    # Open the host window and run the plugin's widget callback when visible.
+    expanded, gui.open = imgui.Begin(gui.name, gui.open)
+    if expanded:
+      event.build(gui)
+    imgui.End()
+
+  def _build_host_menus_gui(self, guis: tuple[plugin.HostedGui, ...]) -> None:
+    """Appends the Plugins and Help menus to the main menu bar.
+
+    These are built while hosting rather than in `build_gui` so that the
+    Plugins menu lists the hosted GUIs managed by `studio_app.App` on this
+    frame.
+
+    Args:
+      guis: The hosted GUIs claimed by `studio_app.App` on this frame.
+    """
+    # Append to the main menu bar already started by build_gui.
+    if not imgui.BeginMainMenuBar():
+      return
+    if guis and imgui.BeginMenu('Plugins'):
+      for item in guis:
+        if imgui.MenuItem(item.name, '', item.open):
+          item.open = not item.open
+        if item.description:
+          imgui.SetItemTooltip(item.description)
+      imgui.EndMenu()
+    if imgui.BeginMenu('Help'):
+      version = f'Version {mujoco.mj_versionString()}'
+      imgui.MenuItem(version)
+      imgui.EndMenu()
+    imgui.EndMainMenuBar()
+
   def build_gui(self) -> None:
     """Emit full Studio UI."""
-    # TODO(matijak): Consider adding a PreBuildGuiEvent and moving the theme and
-    # dockspace setup below into a handler for it. That would guarantee the
-    # dockspace exists before any plugin's BuildGuiEvent handler submits
-    # windows, instead of relying on App's Priority.CRITICAL.
+    # Set up theme, dockspace, and top-level chrome before user plugins run.
     ux.setup_theme(self.theme)
     self.viewer.show_status_bar = self.config.show_status_bar
     status_bar_height = self._status_bar_bottom_inset() or (
@@ -669,6 +779,15 @@ class App(plugin.ViewerPlugin):
         show_toolbar=self.config.show_toolbar,
         status_bar_height=status_bar_height,
     )
+    # Cache workspace bounds and dock node aliases for _on_host_gui.
+    self._workspace_rect = workspace_rect
+    nodes = ux.get_dock_nodes()
+    self._dock_nodes = {
+        **nodes,
+        'left': nodes.get('options', 0),
+        'right': nodes.get('inspector', 0),
+        'bottom': nodes.get('console', 0),
+    }
 
     io = imgui.GetIO()
     if io.WantSaveIniSettings:
@@ -721,10 +840,7 @@ class App(plugin.ViewerPlugin):
           if changed:
             self.viewer.dispatch(plugin.ThemeEvent(theme=theme))
           imgui.EndMenu()
-        if imgui.BeginMenu('Help'):
-          version = f'Version {mujoco.mj_versionString()}'
-          imgui.MenuItem(version)
-          imgui.EndMenu()
+        # The Plugins and Help menus are appended by _build_host_menus_gui.
         imgui.EndMainMenuBar()
 
       # -- Tool Bar -----------------------------------------------------------
@@ -961,3 +1077,21 @@ class App(plugin.ViewerPlugin):
   @messages.handler(priority=messages.Priority.CRITICAL)
   def _on_build_gui(self, _: messages.BuildGuiEvent) -> None:
     self.build_gui()
+
+  @messages.handler(priority=messages.Priority.LOWEST)
+  def _on_host_gui(self, event: messages.HostGuiEvent) -> None:
+    # Claim any hosted GUIs left unclaimed by cooperating plugins.
+    hosted = event.claim_all()
+
+    # Apply startup visibility overrides before the menu shows the open flags.
+    for gui in hosted:
+      if gui.id not in self._applied_open_overrides:
+        self._applied_open_overrides.add(gui.id)
+        cfg = self._hosted_gui_config(gui)
+        if cfg is not None and cfg.open is not None:
+          gui.open = cfg.open
+
+    # Build the Plugins/Help menus first so toggles take effect on this frame.
+    self._build_host_menus_gui(hosted)
+    for gui in hosted:
+      self._build_hosted_gui(event, gui)

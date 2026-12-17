@@ -16,8 +16,8 @@
 <mujoco model="Pinch">
   <include file="scene.xml"/>
 
-  <!-- Side-by-side comparison of standard (efc, blue) vs. passive (green) flex contact on a
-       two-finger pinch-and-lift of a 2D cloth. Lower `lift`, close `grasp`, then raise `lift`. -->
+  <!-- Two-finger pinch-and-lift of a 2D cloth with elliptic friction cones.
+       Lower `lift`, close `grasp`, then raise `lift`. -->
   <option timestep="0.002" cone="elliptic" impratio="10" integrator="discrete" solver="Newton"/>
 
   <size memory="20M"/>
@@ -28,81 +28,58 @@
     <default class="finger">
       <joint type="slide" range="0 0.098" damping="2"/>
       <geom type="capsule" fromto="0 -0.055 0 0 0.055 0" size="0.010" mass="0.08"
-            rgba=".88 .62 .18 1" condim="3" friction="0.8"/>
+            rgba=".18 .20 .23 1" condim="3" friction="0.8"/>
     </default>
-    <default class="strut">
-      <geom type="box" size="0.007 0.014 0.055" mass="0" rgba=".42 .45 .50 1"
-            contype="0" conaffinity="0"/>
+    <default class="jaw">
+      <geom type="box" mass="0" rgba=".62 .66 .72 1" contype="0" conaffinity="0"/>
     </default>
   </default>
 
   <worldbody>
-    <!-- Small central ridges so the cloths naturally form a graspable crest -->
-    <geom name="ridge_efc" type="capsule" fromto="0 -0.36 0.014 0 -0.20 0.014" size="0.014"
-          rgba=".35 .38 .42 1" condim="1"/>
-    <geom name="ridge_passive" type="capsule" fromto="0 0.20 0.014 0 0.36 0.014" size="0.014"
-          rgba=".35 .38 .42 1" condim="1"/>
+    <!-- Small central ridge so the cloth naturally forms a graspable crest -->
+    <geom name="ridge" type="capsule" fromto="0 -0.08 0.014 0 0.08 0.014" size="0.014"
+          rgba=".32 .35 .40 1" condim="1"/>
 
     <body name="gripper" pos="0 0 0.20">
       <joint name="lift" type="slide" axis="0 0 1" range="-0.03 0.40" damping="20"/>
-      <geom name="rail" type="box" size="0.02 0.36 0.015" pos="0 0 0.02" mass="0.4"
-            rgba=".28 .30 .34 1" contype="0" conaffinity="0"/>
-
-      <!-- Standard (efc) gripper at y = -0.28 -->
-      <geom name="head_efc" type="box" size="0.12 0.035 0.018" pos="0 -0.28 0" mass="0.2"
-            rgba=".22 .52 .86 1" contype="0" conaffinity="0"/>
-      <body name="left_efc" pos="-0.11 -0.28 -0.144" childclass="finger">
-        <joint name="left_slide_efc" axis="1 0 0"/>
-        <geom class="strut" pos="-0.006 0 0.072"/>
-        <geom name="pad_left_efc"/>
+      <!-- Wrist mount and parallel-jaw actuator housing -->
+      <geom name="wrist" type="cylinder" size="0.020 0.035" pos="0 0 0.045" mass="0"
+            rgba=".30 .34 .40 1" contype="0" conaffinity="0"/>
+      <geom name="head" type="box" size="0.125 0.030 0.020" pos="0 0 0" mass="0.2"
+            rgba=".22 .25 .30 1" contype="0" conaffinity="0"/>
+      <geom name="rail" type="box" size="0.118 0.012 0.007" pos="0 0 -0.026" mass="0"
+            rgba=".52 .56 .62 1" contype="0" conaffinity="0"/>
+      <body name="left" pos="-0.11 0 -0.144" childclass="finger">
+        <joint name="left_slide" axis="1 0 0"/>
+        <geom class="jaw" size="0.011 0.020 0.010" pos="-0.008 0 0.114"/>
+        <geom class="jaw" size="0.007 0.018 0.054" pos="-0.008 0 0.062"/>
+        <geom class="jaw" size="0.005 0.048 0.006" pos="-0.006 0 0.009"/>
+        <geom name="pad_left"/>
       </body>
-      <body name="right_efc" pos="0.11 -0.28 -0.144" childclass="finger">
-        <joint name="right_slide_efc" axis="-1 0 0"/>
-        <geom class="strut" pos="0.006 0 0.072"/>
-        <geom name="pad_right_efc"/>
-      </body>
-
-      <!-- Passive gripper at y = +0.28 -->
-      <geom name="head_passive" type="box" size="0.12 0.035 0.018" pos="0 0.28 0" mass="0.2"
-            rgba=".20 .68 .35 1" contype="0" conaffinity="0"/>
-      <body name="left_passive" pos="-0.11 0.28 -0.144" childclass="finger">
-        <joint name="left_slide_passive" axis="1 0 0"/>
-        <geom class="strut" pos="-0.006 0 0.072"/>
-        <geom name="pad_left_passive"/>
-      </body>
-      <body name="right_passive" pos="0.11 0.28 -0.144" childclass="finger">
-        <joint name="right_slide_passive" axis="-1 0 0"/>
-        <geom class="strut" pos="0.006 0 0.072"/>
-        <geom name="pad_right_passive"/>
+      <body name="right" pos="0.11 0 -0.144" childclass="finger">
+        <joint name="right_slide" axis="-1 0 0"/>
+        <geom class="jaw" size="0.011 0.020 0.010" pos="0.008 0 0.114"/>
+        <geom class="jaw" size="0.007 0.018 0.054" pos="0.008 0 0.062"/>
+        <geom class="jaw" size="0.005 0.048 0.006" pos="0.006 0 0.009"/>
+        <geom name="pad_right"/>
       </body>
     </body>
 
-    <!-- Standard (efc) cloth -->
-    <flexcomp name="cloth_efc" type="grid" dim="2" count="9 9 1" spacing="0.04 0.04 0.04"
-              pos="0 -0.28 0.036" radius="0.006" mass="0.12" rgba=".22 .52 .86 1">
-      <contact selfcollide="auto" passive="false" condim="3" friction="0.8"/>
-      <elasticity young="3e3" poisson="0.2" thickness="1.5e-3" elastic2d="both" damping="0.01"/>
-    </flexcomp>
-
-    <!-- Passive cloth -->
-    <flexcomp name="cloth_passive" type="grid" dim="2" count="9 9 1" spacing="0.04 0.04 0.04"
-              pos="0 0.28 0.036" radius="0.006" mass="0.12" rgba=".20 .68 .35 1">
-      <contact selfcollide="auto" passive="true" condim="3" friction="0.8"/>
+    <flexcomp name="cloth" type="grid" dim="2" count="9 9 1" spacing="0.04 0.04 0.04"
+              pos="0 0 0.036" radius="0.006" mass="0.12" rgba=".22 .52 .86 1">
+      <contact selfcollide="auto" condim="3" friction="0.8"/>
       <elasticity young="3e3" poisson="0.2" thickness="1.5e-3" elastic2d="both" damping="0.01"/>
     </flexcomp>
   </worldbody>
 
   <equality>
-    <joint joint1="right_slide_efc" joint2="left_slide_efc"/>
-    <joint joint1="right_slide_passive" joint2="left_slide_passive"/>
+    <joint joint1="right_slide" joint2="left_slide"/>
   </equality>
 
   <tendon>
     <fixed name="grasp">
-      <joint joint="left_slide_efc" coef="0.5"/>
-      <joint joint="right_slide_efc" coef="0.5"/>
-      <joint joint="left_slide_passive" coef="0.5"/>
-      <joint joint="right_slide_passive" coef="0.5"/>
+      <joint joint="left_slide" coef="0.5"/>
+      <joint joint="right_slide" coef="0.5"/>
     </fixed>
   </tendon>
 

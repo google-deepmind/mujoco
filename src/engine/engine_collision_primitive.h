@@ -24,16 +24,6 @@
 extern "C" {
 #endif
 
-// compute the barycentric weights w of the closest point on triangle ABC to p
-void mjc_triWeights(mjtNum w[3], const mjtNum p[3], const mjtNum a[3], const mjtNum b[3],
-                    const mjtNum c[3]);
-
-// compute the barycentric weights w = {s1, t1, s2, t2} in [0, 1] of the closest points
-// A + s*(B - A) on segment AB and C + t*(D - C) on segment CD;
-// return the number of closest point pairs (1, or 2 if parallel)
-int mjc_segWeights(mjtNum w[4], const mjtNum a[3], const mjtNum b[3], const mjtNum c[3],
-                   const mjtNum d[3]);
-
 // vertex capacity of the polygons clipped by mjc_clipHalfPlane: a 4-gon clipped by 4 half-planes
 // has at most 8 vertices, a triangle clipped by 6 half-planes at most 9
 #define mjBOXBOX_MAXVERT 12

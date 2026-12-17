@@ -292,6 +292,12 @@ def model_residual(
     # handle all resampling, etc.
     if modify_residual is not None:
       params.update_from_vector(models_x[i])
+      # Keep callbacks without a sensor_weights argument working by default.
+      weight_kwargs = (
+          {"sensor_weights": sensor_weights}
+          if sensor_weights is not None
+          else {}
+      )
       res, pred_sensordata, measured_sensordata = modify_residual(
           params,
           pred_sensordata,
@@ -299,6 +305,7 @@ def model_residual(
           model,
           return_pred_all,
           state=pred_state,
+          **weight_kwargs,
       )
 
     # If the user does not pass a residual function, resample

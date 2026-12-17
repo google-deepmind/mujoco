@@ -231,31 +231,53 @@ endforeach()
 list(APPEND MUJOCO_FILAMENT_ASSET_FILES "${OUTPUT_ASSETS_DIR}/ibl.ktx")
 
 add_custom_target(mujoco_filament_assets DEPENDS ${MUJOCO_FILAMENT_ASSET_FILES})
-add_dependencies(${MUJOCO_FILAMENT_TARGET_NAME} mujoco_filament_assets)
 
-if(NOT EMSCRIPTEN)
-    if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS)
-        add_custom_command(
-            TARGET ${MUJOCO_FILAMENT_TARGET_NAME}
-            POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory
-                $<TARGET_FILE_DIR:${MUJOCO_FILAMENT_TARGET_NAME}>/Resources/assets
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                ${MUJOCO_FILAMENT_ASSET_FILES}
-                $<TARGET_FILE_DIR:${MUJOCO_FILAMENT_TARGET_NAME}>/Resources/assets
-            COMMAND_EXPAND_LISTS
-        )
+if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS)
+    add_dependencies(${MUJOCO_FILAMENT_TARGET_NAME} mujoco_filament_assets)
+    add_custom_command(
+        TARGET ${MUJOCO_FILAMENT_TARGET_NAME}
+        POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            $<TARGET_FILE_DIR:${MUJOCO_FILAMENT_TARGET_NAME}>/Resources/assets
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${MUJOCO_FILAMENT_ASSET_FILES}
+            $<TARGET_FILE_DIR:${MUJOCO_FILAMENT_TARGET_NAME}>/Resources/assets
+        COMMAND_EXPAND_LISTS
+    )
+else()
+    # Stage Filament shaders and IBL once into the runtime assets directory so
+    # mujoco_filament, mujoco_studio_assets, and sample/render do not race
+    # writing the same files under parallel Ninja builds (especially on Windows).
+    set(FILAMENT_RUNTIME_ASSETS_DIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/assets")
+    add_custom_target(
+        mujoco_filament_runtime_assets
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${FILAMENT_RUNTIME_ASSETS_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${MUJOCO_FILAMENT_ASSET_FILES}
+            "${FILAMENT_RUNTIME_ASSETS_DIR}"
+        COMMAND_EXPAND_LISTS
+        COMMENT "Staging Filament assets into ${FILAMENT_RUNTIME_ASSETS_DIR}"
+    )
+    add_dependencies(mujoco_filament_runtime_assets mujoco_filament_assets)
+    if(EMSCRIPTEN)
+        add_dependencies(${MUJOCO_FILAMENT_TARGET_NAME} mujoco_filament_assets)
     else()
-        add_custom_command(
-            TARGET ${MUJOCO_FILAMENT_TARGET_NAME}
-            POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory
-                $<TARGET_FILE_DIR:${MUJOCO_FILAMENT_TARGET_NAME}>/assets
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                ${MUJOCO_FILAMENT_ASSET_FILES}
-                $<TARGET_FILE_DIR:${MUJOCO_FILAMENT_TARGET_NAME}>/assets
-            COMMAND_EXPAND_LISTS
-        )
+        add_dependencies(${MUJOCO_FILAMENT_TARGET_NAME} mujoco_filament_runtime_assets)
+        if(NOT WIN32)
+            # On POSIX, libmujoco_filament lives under CMAKE_LIBRARY_OUTPUT_DIRECTORY
+            # (which may be a multiarch subdir like lib/x86_64-linux-gnu); also stage
+            # assets next to the library so module-relative lookup always succeeds.
+            add_custom_command(
+                TARGET ${MUJOCO_FILAMENT_TARGET_NAME}
+                POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory
+                    $<TARGET_FILE_DIR:${MUJOCO_FILAMENT_TARGET_NAME}>/assets
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    ${MUJOCO_FILAMENT_ASSET_FILES}
+                    $<TARGET_FILE_DIR:${MUJOCO_FILAMENT_TARGET_NAME}>/assets
+                COMMAND_EXPAND_LISTS
+            )
+        endif()
         install(
             FILES ${MUJOCO_FILAMENT_ASSET_FILES}
             DESTINATION "${CMAKE_INSTALL_BINDIR}/assets"

@@ -35,7 +35,7 @@ SPECS = [
     ('mjsCamera',   'Body', True,  'cameras',    'mjOBJ_CAMERA'),
     ('mjsFrame',    'Body', True,  'frames',     'mjOBJ_FRAME'),
     ('mjsLight',    'Body', True,  'lights',     'mjOBJ_LIGHT'),
-    ('mjsFlex',     'Spec', False, 'flexes',     'mjOBJ_FLEX'),
+    ('mjsFlex',     'Spec', True,  'flexes',     'mjOBJ_FLEX'),
     ('mjsMesh',     'Spec', True,  'meshes',     'mjOBJ_MESH'),
     ('mjsSkin',     'Spec', False, 'skins',      'mjOBJ_SKIN'),
     ('mjsHField',   'Spec', False, 'hfields',    'mjOBJ_HFIELD'),
@@ -638,10 +638,15 @@ def generate_add() -> None:
     # function definition and call to mjs_add_
     if parent == 'Spec':
       if default:
+        add_call = (
+            'AddFlexWithDefault(self.ptr, default_)'
+            if key == 'mjsFlex'
+            else f'mjs_add{elem}(self.ptr, default_)'
+        )
         code = f"""
           {'mj' + parent}.def("add_{elemlower}", []({'Mj' + parent}& self,
             raw::MjsDefault* default_{args}) -> raw::{titlecase}* {{
-            auto out = mjs_add{elem}(self.ptr, default_);
+            auto out = {add_call};
         """
       else:
         code = f"""

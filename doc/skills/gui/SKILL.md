@@ -3,11 +3,11 @@ name: mujoco-gui
 description: >-
   Dear ImGui and ImPlot user interface design for MuJoCo Studio and MuJoCo
   viewer plugins (C++ ux/ components and Python ViewerPlugin build_gui panels):
-  immediate-mode widget layout, multi-row widget/column alignment (Tables API),
-  tooltip length and aspect ratio, build_gui vs render separation, ID stack
-  rules (## label disambiguation vs ### seed reset override), list
-  virtualization (ImGuiListClipper), theming, and input capture
-  (WantCaptureKeyboard). Use only when building, aligning, styling, or
+  immediate-mode layout, Tables API alignment, tooltip formatting, usability and
+  interaction guidelines (NN/g heuristics, status/mode clarity, safe defaults,
+  touch/responsive ergonomics), build_gui vs render separation, ID stack rules
+  (## vs ###), ImGuiListClipper virtualization, theming, and
+  WantCaptureKeyboard. Use only when building, reviewing, aligning, styling, or
   debugging MuJoCo Studio UI, mobile/HUD or responsive Studio layouts, or Dear
   ImGui widgets and ImPlot charts inside MuJoCo Studio, MuJoCo viewer plugins,
   or MuJoCo/robotics simulation and control tools. Don't use for
@@ -444,3 +444,150 @@ locate the corresponding feature implementation:
     `imgui.SetKeyboardFocusHere()` immediately before the `imgui.InputText` or
     `InputTextWithHint` call so the input field receives focus immediately
     without requiring a manual click.
+
+## 10. Usability & Interaction Design (NN/g)
+
+Apply these general Nielsen Norman Group (NN/g) usability principles when
+designing or reviewing Studio panels and companion touch interfaces.
+
+### Status, Controls & Error Prevention
+
+-   **Pair color with text or shape**: Never rely on color alone to convey
+    status; pair color with words, icons, or distinct shapes so states stay
+    legible in grayscale and color-vision deficiency. Keep status colors and
+    terminology uniform across desktop panels and touch surfaces.
+-   **Respect human response-time limits**: Keep direct manipulation feedback
+    under 0.1 s, show an explicit working indicator past 1 s, and show progress
+    or honest staleness past 10 s (never leave a live indicator active after
+    updates stall).
+-   **Avoid ambiguous state-switch buttons**: Do not force users to guess
+    whether a single icon or label shows the current state or the next action;
+    separate live status from the button or use an explicit action verb. Phrase
+    toggle labels positively for the On state (avoid negations or questions).
+-   **Use sibling contrast for small exclusive choices**: For 2–4 mutually
+    exclusive options, prefer touching segmented buttons or radio groups over a
+    lone toggle or blind cycle button—seeing the unselected sibling(s) right
+    beside the active one makes the current selection unmistakable by contrast.
+-   **Prevent mode errors**: Favor modeless workflows or spring-loaded
+    (press-and-hold) modes that auto-revert on release. When a sticky mode is
+    unavoidable, give it unmistakable visual signaling and a one-step exit
+    (such as Esc).
+-   **Honest affordances, safe defaults & destructive separation**: Interactive
+    controls should look clickable and read-only indicators should not. Start
+    consequential controls in a safe idle state and constrain invalid inputs.
+    Keep destructive actions spatially and visually separated from routine
+    controls (avoid loud primary fills at rest), and prefer Undo or reversible
+    actions over confirmation dialogs; if an irreversible action requires a
+    modal, default focus to Cancel.
+
+### Clarity, Stability & Ergonomics
+
+-   **Plain language & high signal-to-noise**: Speak the user's domain with
+    specific action verbs rather than internal identifiers or generic "OK"
+    buttons. Minimalism in expert tools trims decorative dividers, redundant
+    labels, and unused debug readouts without hiding primary controls.
+-   **Label non-universal icons**: Let only universal icons (close, help,
+    search, play/pause) stand alone; pair other icons with visible text. If
+    narrow width forces an icon-only fallback, add a desktop hover tooltip and
+    never rely on hover-only meaning on touchscreens.
+-   **Actionable error messages**: Show faults next to the problem in plain
+    language without blaming the user, paired with a direct recovery control.
+    Avoid flashing validation errors before the user interacts.
+-   **Protect spatial memory**: Anchor recurring chrome and controls in
+    consistent positions and keep layout widths stable across state transitions
+    so repeat users rely on muscle memory instead of re-scanning.
+-   **Hide vs. disable deliberately & use tooltips to clarify**: Hide controls
+    irrelevant to the current workflow stage; when keeping a control
+    visible-but-disabled to preserve spatial stability or alignment, explain
+    why via adjacent text (essential on touch) or a disabled-state tooltip
+    (desktop). Use tooltips for icons, disabled reasons, or truncated strings;
+    never repeat visible labels verbatim or gate essential steps behind hover.
+-   **Progressive disclosure & non-modal help**: Keep primary controls flat and
+    tuck secondary setup, advanced options, or reference docs into collapsible
+    sections or non-modal windows so users can read help while still
+    interacting with the 3D scene.
+-   **Fitts's Law & touch targets**: Make frequent or urgent controls larger
+    and closer to natural pointer or thumb reach, and keep destructive actions
+    farther away. On touchscreens, keep hit targets at least ~1 cm (~44–48 px)
+    with clear inter-control spacing to prevent mis-taps.
+
+### Dear ImGui UX Pitfalls
+
+-   **`AlwaysAutoResize`, constraints & layout tables**: Pair
+    `AlwaysAutoResize` with
+    `SetNextWindowSizeConstraints(Vec2(w, 0), Vec2(w, max_h))` so collapsible
+    windows shrink height cleanly without collapsing width or overflowing.
+    Inside `AlwaysAutoResize` windows, avoid `TableFlags.SizingStretchProp`
+    with unweighted stretch columns (can trigger a frame-1 `0/0` NaN under
+    UBSan; use `SizingStretchSame` or explicit positive weights), and avoid
+    driving layout widths from `GetContentRegionAvail().x` (prevents floating
+    windows from shrinking and oscillates with scrollbars when docked; gate
+    stretching on `IsWindowDocked()` and measure docked width via
+    `GetWindowSize().x - 2 * WindowPadding.x`).
+-   **Disabled custom draw-list widgets**: `GetStyleColorVec4`,
+    `ColorConvertFloat4ToU32`, and raw `IM_COL32` constants skip `style.Alpha`;
+    pass draw-list colors through `GetColorU32(...)` so `BeginDisabled` dimming
+    applies automatically without double-dimming (scale alpha manually only
+    outside `BeginDisabled`). Pass `HoveredFlags.AllowWhenDisabled` to
+    `IsItemHovered` so disabled tooltips still appear.
+-   **Scoped borders & active icon toggles**: Pushing `Col.Border` before
+    `BeginChild` leaks into child widgets and tooltips—immediately re-push the
+    normal border color inside `BeginChild`, and pop button border pushes
+    before `IsItemHovered` or `SetTooltip`. For active icon toggles, pin both
+    `Col.Button` and `Col.ButtonHovered` to `Col.ButtonActive` while active so
+    hovering does not wash out the active state.
+-   **Segmented controls, tabs, wrapping & headless tests**:
+    `SameLine(0.0, -1.0)` resets to default spacing—overlap shared 1 px borders
+    with `SameLine(0.0, 0.0)`, `SetCursorPosX(GetCursorPosX() - 1.0)`, and
+    `RoundCornersLeft` / `RoundCornersRight`. `TabItemFlags.SetSelected` queues
+    the tab switch for the next frame, so wait to apply any pending
+    `SetNextItemOpen` for a collapsible section inside that tab until
+    `BeginTabItem` returns true. Because `TextDisabled` does not wrap, push
+    `Col.Text` to `Col.TextDisabled` around `TextWrapped`. Keep window and tab
+    IDs unique (duplicates silently merge widgets), and verify layout and
+    sizing with headless `CreateContext()` UI tests rather than pure mocks.
+
+### Further Reading (NN/g)
+
+-   [10 Usability Heuristics](https://www.nngroup.com/articles/ten-usability-heuristics/)
+    — Run a broad usability review on a new or redesigned panel.
+-   [Visibility of System Status](https://www.nngroup.com/articles/visibility-system-status/)
+    — Design connection, simulation, or live-telemetry status readouts.
+-   [Response Time Limits](https://www.nngroup.com/articles/response-times-3-important-limits/)
+    — Decide when an action needs instant feedback, a spinner, or progress and
+    staleness cues.
+-   [Visual Indicators](https://www.nngroup.com/articles/visual-indicators-differentiators/)
+    — Communicate status redundantly with text, icons, or shape instead of
+    color alone.
+-   [Modes in User Interfaces](https://www.nngroup.com/articles/modes/) — Weigh
+    modeless workflows and spring-loaded holds against sticky modes.
+-   [State-Switch Controls](https://www.nngroup.com/articles/state-switch-buttons/)
+    — Fix single-button toggles that blur current state and next action.
+-   [Toggle-Switch Guidelines](https://www.nngroup.com/articles/toggle-switch-guidelines/)
+    — Choose between switches, checkboxes, and radio/segmented controls and
+    write positive On-state labels.
+-   [Icon Usability](https://www.nngroup.com/articles/icon-usability/) — Decide
+    when an icon can stand alone vs. when it needs a visible text label.
+-   [Button States](https://www.nngroup.com/articles/button-states-communicate-interaction/)
+    — Design default, hover, active, and disabled states and choose between
+    hiding and disabling controls.
+-   [Tooltip Guidelines](https://www.nngroup.com/articles/tooltip-guidelines/) —
+    Decide what belongs in a tooltip vs. inline text (see §7 for wrapping).
+-   [Proximity of Consequential Options](https://www.nngroup.com/articles/proximity-consequential-options/)
+    — Separate destructive or high-impact buttons from routine controls.
+-   [Confirmation Dialogs](https://www.nngroup.com/articles/confirmation-dialog/)
+    — Choose Undo over modals and configure safe defaults when a prompt is
+    unavoidable.
+-   [Error-Message Guidelines](https://www.nngroup.com/articles/error-message-guidelines/)
+    — Write plain-language fault messages paired with direct recovery actions.
+-   [Spatial Memory](https://www.nngroup.com/articles/spatial-memory/) — Keep
+    chrome and control positions stable across states and resizes.
+-   [Progressive Disclosure](https://www.nngroup.com/articles/progressive-disclosure/)
+    — Separate everyday controls from advanced settings and reference detail.
+-   [Modal & Nonmodal Dialogs](https://www.nngroup.com/articles/modal-nonmodal-dialog/)
+    — Keep Help, inspectors, and palettes non-modal so users can interact with
+    the scene live.
+-   [Touch Targets](https://www.nngroup.com/articles/touch-target-size/) &
+    [Fitts's Law](https://www.nngroup.com/articles/fitts-law/) — Size and space
+    frequent pointer or touchscreen targets and place urgent controls within
+    reach.

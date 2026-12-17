@@ -76,7 +76,7 @@ def apply_bias(
     bias: Parameter whose ``.value`` is added to the sensor columns.
   """
   indices = ts.get_indices(sensor_name)[1]
-  data_out = ts.data.copy()
+  data_out = ts.data.astype(np.result_type(ts.data, bias.value), copy=True)
   data_out[..., indices] += bias.value
   return timeseries.TimeSeries(ts.times, data_out, ts.signal_mapping)
 
@@ -94,7 +94,7 @@ def apply_gain(
     gain: Parameter whose ``.value`` multiplies the sensor columns.
   """
   indices = ts.get_indices(sensor_name)[1]
-  data_out = ts.data.copy()
+  data_out = ts.data.astype(np.result_type(ts.data, gain.value), copy=True)
   data_out[..., indices] *= gain.value
   return timeseries.TimeSeries(ts.times, data_out, ts.signal_mapping)
 
@@ -118,7 +118,9 @@ def apply_delay(
   )
   ts_sensor_delayed = ts_sensor.resample(ts.times - delay.value)
 
-  data_out = ts.data.copy()
+  data_out = ts.data.astype(
+      np.result_type(ts.data, ts_sensor_delayed.data), copy=True
+  )
   data_out[:, indices] = ts_sensor_delayed.data
 
   return timeseries.TimeSeries(ts.times, data_out, ts.signal_mapping)
@@ -178,13 +180,13 @@ def apply_delayed_ts_window(
   )
 
 
-def _build_per_column_delays(
+def build_per_column_delays(
     ts: timeseries.TimeSeries,
     default_delay: float,
-    sensor_delays: dict[str, float] | None,
+    sensor_delays: Mapping[str, float] | None,
     predicted_data: bool,
 ) -> list[float]:
-  """Build a per-column delay list, shared by both implementations."""
+  """Build a per-column delay list from default and per-sensor delays."""
   delays = [default_delay] * ts.data.shape[1]
   if sensor_delays is None:
     sensor_delays = {}
@@ -232,7 +234,7 @@ def apply_resample_and_delay(
     sensor_delays: Optional per-sensor delay overrides.
     predicted_data: If True, negate delays (shift predicted to match measured).
   """
-  delays = _build_per_column_delays(
+  delays = build_per_column_delays(
       ts, default_delay, sensor_delays, predicted_data
   )
 
@@ -316,10 +318,17 @@ def normalize_residual(
     residual: np.ndarray,
     measured_data: np.ndarray,
 ) -> np.ndarray:
-  """Normalize the residual by the standard deviation of the measured data.
+  """Normalize each residual channel by ``||measured_data||_2 / sqrt(2)``.
+
+  Channels with no measured signal have no scale to normalize by, so their
+  residuals are left unscaled.
 
   Args:
     residual: Residual array, shape ``(n_timesteps, n_sensors)``.
     measured_data: Measured data array, same shape as *residual*.
+
+  Returns:
+    Normalized residual array with the same shape as *residual*.
   """
-  return residual / (np.linalg.norm(measured_data, axis=0) / np.sqrt(2))
+  scale = np.linalg.norm(measured_data, axis=0) / np.sqrt(2)
+  return residual / np.where(scale == 0, 1.0, scale)

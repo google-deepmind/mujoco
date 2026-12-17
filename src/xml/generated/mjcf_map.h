@@ -204,6 +204,14 @@ inline constexpr mjMap equality_map[] = {
 };
 inline constexpr int equality_sz = 8;
 
+// enum tendonref
+inline constexpr mjMap tendonref_map[] = {
+  {"mean",   mjTENREF_MEAN},
+  {"first",  mjTENREF_FIRST},
+  {"last",   mjTENREF_LAST},
+};
+inline constexpr int tendonref_sz = 3;
+
 // enum texture
 inline constexpr mjMap texture_map[] = {
   {"2d",      mjTEXTURE_2D},
@@ -519,6 +527,14 @@ inline constexpr mjMap flexeq_map[] = {
   {"strain",  3},
 };
 inline constexpr int flexeq_sz = 3;
+
+// enum adhesionside
+inline constexpr mjMap adhesionside_map[] = {
+  {"both",  0},
+  {"pos",   1},
+  {"neg",   2},
+};
+inline constexpr int adhesionside_sz = 3;
 // clang-format on
 
 #endif  // MUJOCO_SRC_XML_GENERATED_MJCF_MAP_H_

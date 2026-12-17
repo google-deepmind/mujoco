@@ -89,8 +89,9 @@ when your task touches these areas:
     `.. _StudioDiffSync:`, `.. _StudioPriorities:`, `.. _StudioHotReload:`) —
     Authoring `ViewerPlugin` & `SimPlugin` extensions, `viewer.extra_geoms`
     (`MjvGeom`) vs `mujoco.mjrf`, full Viewer & Sim lifecycle event tables
-    (including `HotReloadEvent`), `send_if_changes` diff sync, handler
-    priorities, and `--hot_reload`.
+    (including `HotReloadEvent` and `ReloadStatusEvent`, which is new after
+    MuJoCo 4.1.0), `send_if_changes` diff sync, handler priorities, and
+    `--hot_reload`.
 -   **[studio/cpp.rst](../../studio/cpp.rst)** (`.. _StudioCppLauncher:`,
     `.. _StudioCppPlugins:`, `.. _StudioLiveCpp:`) — C++ `LaunchStudio`,
     `LauncherConfig`, `GuiPlugin` / `ScenePlugin` / `ModelPlugin` /
@@ -297,6 +298,15 @@ To step and pace physics directly in the caller loop instead, omit
 `StepControl()` and step after `model, data = handle.sync(model, data)` (see
 `python/mujoco/sample/studio/custom_sim_loop.py`).
 
+To end the loop from another thread (an HTTP handler, a watchdog timer), call
+`handle.request_stop()` rather than closing the handle there: the next
+`handle.is_running()` closes it on the loop's own thread, so sim plugins still
+get `ExitEvent`. `request_stop()` is new in the first release after MuJoCo
+4.1.0; on 4.1.0 and earlier, have the other thread set a `threading.Event` and
+loop on `while handle.is_running() and not stop.is_set():` inside the `with`
+block so `__exit__` still closes the handle on the loop thread and sim plugins
+still get `ExitEvent`.
+
 ## 3. Plugin & Messaging Essentials
 
 All cross-thread communication in `messages.py` uses two channel base classes
@@ -431,8 +441,8 @@ self.handle.batch = batch_source.MjBatchSource(batch, active_sim=0)
     `body_mass` and `body_inertia`, call `batch.set_const()`.
 -   **Custom or GPU backends (`BatchSource`)**: Implement
     `batch_source.BatchSource` (`nsim`, `active_sim`, and `states`, plus
-    optional `model_fields`, `status`, `set_active_sim`, `apply_state`,
-    `reset`, `apply_opt`, and `set_keyframe` hooks). See
+    optional `default_shown_nsim`, `model_fields`, `status`, `set_active_sim`,
+    `apply_state`, `reset`, `apply_opt`, and `set_keyframe` hooks). See
     `python/mujoco/sample/studio/batch_sims.py` for a runnable hot-reloadable
     example.
 
@@ -501,6 +511,15 @@ time-to-visual-feedback** rather than upfront batch verification:
     and uncaught thread exceptions are captured into the Studio Console
     (`ux.console_gui`). Scripts and tests can inspect captured host logs
     programmatically via `ux.get_console_lines()` and `ux.get_console_counts()`.
+    A plugin that needs the *outcome* of a hot reload or model-file load
+    (reloaded, failed, or restart required) should handle
+    `messages.ReloadStatusEvent` instead of parsing console text.
+    `ReloadStatusEvent` is new in the first release after MuJoCo 4.1.0; on
+    4.1.0 and earlier, `[Studio hot reload]` records on
+    `mujoco.studio.hot_reload` cover plugin module reloads only; model-file
+    load failures log `'Loading %r failed; keeping the previous model.'` on
+    `mujoco.studio.viewer_handle` (without that prefix), and successful
+    model-file loads dispatch `ModelEvent` and `PostModelEvent`.
 -   **Browser Logs (`WebViewer` / `MuJoCo Live`)**: Client-side WebGL, WASM, or
     WebSocket errors appear only in the browser developer console. Inspect them
     via the `chrome-devtools` MCP (`list_console_messages`) when available, or

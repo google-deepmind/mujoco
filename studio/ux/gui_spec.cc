@@ -494,6 +494,7 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       FIELD(inertia, "inertia type (convex, legacy, exact, shell)");
       FIELD(smoothnormal, "do not exclude large-angle faces from normals");
       FIELD(needsdf, "compute sdf from mesh");
+      FIELD(needhull, "compute convex hull from mesh");
       FIELD(maxhullvert, "maximum vertex count for the convex hull");
       FIELD(material, "name of material");
       FIELD(info, "message appended to compiler errors");
@@ -504,6 +505,7 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       mjsHField* ref = mjs_asHField(ref_element);
       FIELD(content_type, "content type of file");
       FIELD(file, "file: (nrow, ncol, [elevation data])");
+      FIELD(texture, "builtin 2D texture for elevation data");
       FIELD(size, "hfield size (ignore referencing geom size)");
       FIELD(nrow, "number of rows");
       FIELD(ncol, "number of columns");
@@ -533,12 +535,14 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       FIELD(solimp, "solver impedance");
       FIELD(margin, "margin for contact detection");
       FIELD(gap, "additional contact detection buffer");
+      FIELD(adhesion, "peak adhesive stress (N/m^2)");
+      FIELD(adhesionside, "adhesive side; 0: both, 1: pos (+n), 2: neg (-n)");
+      FIELD(ipc, "enable IPC for this flex; 0: false, 1: true");
       FIELD(dim, "element dimensionality");
       FIELD(radius, "radius around primitive element");
       FIELD(size, "vertex bounding box half sizes in qpos0");
       FIELD(flatskin, "render flex skin with flat shading");
       FIELD(selfcollide, "mode for flex self collision");
-      FIELD(passive, "mode for passive collisions");
       FIELD(activelayers, "number of active element layers in 3D");
       FIELD(group, "group for visualization");
       FIELD(edgestiffness, "edge stiffness");

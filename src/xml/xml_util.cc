@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "xml/xml_util.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <climits>
@@ -21,7 +23,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
-#include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -35,12 +36,14 @@
 #include <utility>
 #include <vector>
 
-#include <mujoco/mujoco.h>
+#include <mujoco/mjmodel.h>
+#include <mujoco/mjplugin.h>
+#include <mujoco/mjspec.h>
+#include <mujoco/mujoco.h>  // for mju_getXMLDependencies (keep on export)
 #include "cc/array_safety.h"
 #include "engine/engine_util_errmem.h"
 #include "user/user_resource.h"
 #include "user/user_util.h"
-#include "xml/xml_util.h"
 #include "xml/xml_numeric_format.h"
 #include "tinyxml2.h"
 
@@ -58,7 +61,7 @@ using tinyxml2::XMLElement;
 namespace mju = ::mujoco::util;
 
 template <typename T>
-static optional<T> ParseInfOrNan(const string& s) {
+optional<T> ParseInfOrNan(const string& s) {
   const char* str = s.c_str();
   if constexpr (std::is_floating_point_v<T>) {
     T sign = 1;
@@ -199,7 +202,8 @@ void AccumulateFiles(std::unordered_set<string>& files,
   std::stack<std::pair<XMLElement*, FilePath>>   elements;
   elements.push({root, model_dir});
   while (!elements.empty()) {
-    auto [elem, dir] = elements.top();
+    XMLElement* elem = elements.top().first;
+    FilePath    dir  = std::move(elements.top().second);
     elements.pop();
 
     if (!std::strcmp(elem->Value(), "include")) {
@@ -282,12 +286,13 @@ void AccumulateFiles(std::unordered_set<string>& files,
       if (file_attr.has_value()) { hfield_files.insert(file_attr->Str()); }
       continue;
     } else if (!std::strcmp(elem->Value(), "texture")) {
-      static const char* attributes[] =
-          {"file", "fileright", "fileup", "fileleft", "filedown", "filefront", "fileback"};
-      for (const auto& attribute : attributes) {
-        auto file_attr = mjXUtil::ReadAttrFile(elem, attribute, nullptr);
-        if (file_attr.has_value()) { texture_files.insert(file_attr->Str()); }
-      }
+      auto read_tex_file = [&](const char* attr) {
+        if (auto file_attr = mjXUtil::ReadAttrFile(elem, attr, nullptr)) {
+          texture_files.insert(file_attr->Str());
+        }
+      };
+      read_tex_file("file");
+      for (const char* attr : kCubeFileAttrs) { read_tex_file(attr); }
     }
 
     XMLElement* child = elem->FirstChildElement();
@@ -370,33 +375,24 @@ mjXError::mjXError(const XMLElement* elem, const char* msg, const char* str, int
 }
 
 
-//---------------------------------- class mjXSchema implementation --------------------------------
-
-XMLElement* FirstChildElement(XMLElement* e, const char* name) {
-  XMLElement* child = e->FirstChildElement();
-  for (; child; child = child->NextSiblingElement()) {
-    if (!std::strcmp(child->Name(), "include")) {
-      XMLElement* temp = FirstChildElement(child, name);
-      if (temp) { return temp; }
-      continue;
-    }
-
-    if (!name || !std::strcmp(child->Name(), name)) { return child; }
-  }
-  return nullptr;
-}
-
-XMLElement* NextSiblingElement(XMLElement* e, const char* name) {
-  XMLElement* elem = e->NextSiblingElement();
-  for (; elem; elem = elem->NextSiblingElement()) {
+static XMLElement* FindMatchingSibling(XMLElement* start, const char* name) {
+  for (XMLElement* elem = start; elem; elem = elem->NextSiblingElement()) {
     if (!std::strcmp(elem->Name(), "include")) {
-      XMLElement* temp = FirstChildElement(elem, name);
-      if (temp) { return temp; }
+      if (XMLElement* nested = FirstChildElement(elem, name)) { return nested; }
       continue;
     }
 
     if (!name || !std::strcmp(elem->Name(), name)) { return elem; }
   }
+  return nullptr;
+}
+
+XMLElement* FirstChildElement(XMLElement* e, const char* name) {
+  return FindMatchingSibling(e->FirstChildElement(), name);
+}
+
+XMLElement* NextSiblingElement(XMLElement* e, const char* name) {
+  if (XMLElement* found = FindMatchingSibling(e->NextSiblingElement(), name)) { return found; }
 
   XMLElement* parent = e->Parent()->ToElement();
   if (parent && !std::strcmp(parent->Name(), "include")) {
@@ -405,6 +401,9 @@ XMLElement* NextSiblingElement(XMLElement* e, const char* name) {
 
   return nullptr;
 }
+
+
+//---------------------------------- class mjXSchema implementation --------------------------------
 
 // quoted list of constraint bundles: 'a' or ('a', 'b'), comma-joined
 static string BundleList(const vector<vector<string>>& bundles) {
@@ -560,7 +559,7 @@ XMLElement* mjXSchema::CheckConstraints(XMLElement* elem, string& error_out) con
 
 // get error message from schema construction
 string mjXSchema::GetError() const {
-  return error_;
+  return "";
 }
 
 
@@ -949,7 +948,7 @@ template optional<unsigned char> mjXUtil::ReadAttrNum(XMLElement* elem,
 
 // read attribute "attr" of element "elem"
 //  "len" is the number of floats or doubles to be read
-//  the content is returned in "text", the numeric data in "data"
+//  the numeric data is returned in "data" ("text" is unused)
 //  return number of elements found
 template <typename T>
 int mjXUtil::ReadAttr(XMLElement* elem,
@@ -1107,16 +1106,10 @@ int mjXUtil::MapValues(
   int                count = 0;
 
   while (strm >> key) {
-    if (found_keys.count(key)) {
-      throw mjXError(elem, "duplicate keyword: '%s'", key.c_str());
-      return 0;
-    }
+    if (found_keys.count(key)) { throw mjXError(elem, "duplicate keyword: '%s'", key.c_str()); }
 
     int value = FindKey(map, mapSz, key);
-    if (value == -1) {
-      throw mjXError(elem, "invalid keyword: '%s'", key.c_str());
-      return 0;
-    }
+    if (value == -1) { throw mjXError(elem, "invalid keyword: '%s'", key.c_str()); }
 
     found_keys.insert(key);
     data[count++] = value;
@@ -1168,6 +1161,39 @@ static void WriteNumber(stringstream& stream, T number) {
 }
 
 
+// format array of numbers using XML precision rules (snapping sub-1e-12*max_abs entries to 0
+// at normal precision, optionally wrapping every ncol values)
+template <typename T>
+static string FormatNumbers(const T* data, size_t n, int precision, int ncol = 0) {
+  stringstream stream;
+  if (precision > 0) { stream.precision(precision); }
+
+  T max_abs = 0;
+  if constexpr (std::is_floating_point_v<T>) {
+    if (precision > 0 && precision <= 12) {
+      for (size_t i = 0; i < n; i++) { max_abs = std::max(max_abs, std::abs(data[i])); }
+    }
+  }
+
+  for (size_t i = 0; i < n; i++) {
+    if (ncol && (i % ncol) == 0) {
+      stream << "\n            ";
+    } else if (i > 0) {
+      stream << " ";
+    }
+    T val = data[i];
+    if constexpr (std::is_floating_point_v<T>) {
+      if (precision > 0 && precision <= 12 && max_abs > 0 && std::abs(val) <= 1e-12 * max_abs) {
+        val = 0;
+      }
+    }
+    WriteNumber(stream, val);
+  }
+
+  return stream.str();
+}
+
+
 // write attribute
 template <typename T>
 void mjXUtil::WriteAttr(
@@ -1180,9 +1206,7 @@ void mjXUtil::WriteAttr(
   }
 
   // increase precision for testing; precision 0 writes numbers exactly
-  stringstream stream;
-  const int    precision = mujoco::_mjPRIVATE__get_xml_precision();
-  if (precision > 0) { stream.precision(precision); }
+  const int precision = mujoco::_mjPRIVATE__get_xml_precision();
 
   // skip default attributes: values which are the defaults to roundoff, or which are the defaults
   // if numbers are written exactly
@@ -1195,30 +1219,8 @@ void mjXUtil::WriteAttr(
     while (n > 0 && data[n - 1] == def[n - 1]) { n--; }
   }
 
-  // process all numbers
-  T max_abs = 0;
-  if constexpr (std::is_floating_point_v<T>) {
-    if (precision > 0 && precision <= 12) {
-      for (int i = 0; i < n; i++) { max_abs = std::max(max_abs, std::abs(data[i])); }
-    }
-  }
-
-  for (int i = 0; i < n; i++) {
-    // add space between numbers
-    if (i > 0) { stream << " "; }
-
-    // append number
-    T val = data[i];
-    if constexpr (std::is_floating_point_v<T>) {
-      if (precision > 0 && precision <= 12 && max_abs > 0 && std::abs(val) <= 1e-12 * max_abs) {
-        val = 0;
-      }
-    }
-    WriteNumber(stream, val);
-  }
-
-  // set attribute as string
-  WriteAttrTxt(elem, name, stream.str());
+  // format and set attribute as string
+  WriteAttrTxt(elem, name, FormatNumbers(data, n, precision));
 }
 
 
@@ -1242,33 +1244,7 @@ template void mjXUtil::WriteAttr(XMLElement*          elem,
 // write vector of numbers to string, as WriteAttr writes them
 template <typename T>
 void mjXUtil::Vector2String(string& txt, const vector<T>& vec, int ncol) {
-  stringstream strm;
-  const int    precision = mujoco::_mjPRIVATE__get_xml_precision();
-  if (precision > 0) { strm.precision(precision); }
-
-  T max_abs = 0;
-  if constexpr (std::is_floating_point_v<T>) {
-    if (precision > 0 && precision <= 12) {
-      for (size_t i = 0; i < vec.size(); i++) { max_abs = std::max(max_abs, std::abs(vec[i])); }
-    }
-  }
-
-  for (size_t i = 0; i < vec.size(); i++) {
-    if (ncol && (i % ncol) == 0) {
-      strm << "\n            ";
-    } else if (i > 0) {
-      strm << " ";
-    }
-    T val = vec[i];
-    if constexpr (std::is_floating_point_v<T>) {
-      if (precision > 0 && precision <= 12 && max_abs > 0 && std::abs(val) <= 1e-12 * max_abs) {
-        val = 0;
-      }
-    }
-    WriteNumber(strm, val);
-  }
-
-  txt = strm.str();
+  txt = FormatNumbers(vec.data(), vec.size(), mujoco::_mjPRIVATE__get_xml_precision(), ncol);
 }
 
 
@@ -1299,7 +1275,7 @@ void mjXUtil::WriteVector(XMLElement*           elem,
                           string                name,
                           const vector<double>& vec,
                           const vector<double>& def) {
-  // proceed only if non-zero found
+  // proceed only if different from default
   bool ok = false;
   for (size_t i = 0; i < vec.size(); i++) {
     if (vec[i] != def[i]) {
@@ -1344,8 +1320,13 @@ void mjXUtil::WriteAttrKey(
 
 
 // write attribute- space-separated keywords
-void mjXUtil::WriteAttrKeys(
-    XMLElement* elem, string name, const mjMap* map, int mapsz, int* data, int ndata, int def) {
+void mjXUtil::WriteAttrKeys(XMLElement*  elem,
+                            string       name,
+                            const mjMap* map,
+                            int          mapsz,
+                            const int*   data,
+                            int          ndata,
+                            int          def) {
   if (ndata <= 0) { return; }
 
   // skip default

@@ -460,11 +460,28 @@ void SceneView::Render(filament::Renderer* renderer,
   for (int i = 0; i < num_reflective; ++i) {
     Renderable* renderable =
         Renderable::downcast(reflection_mgr_->GetRenderable(i));
-    const mat4 transform(renderable->GetTransform());
+    mat4 transform(renderable->GetTransform());
+
+    // A box mirror reflects at its front face (local +Z), not its center.
+    if (renderable->GetGeomType() == mjGEOM_BOX) {
+      transform[3].xyz += transform[2].xyz;
+    }
     SetupReflectionCamera(transform, camera_, reflect_camera_);
 
     // Hide reflective surface from its own reflection pass.
     std::uint8_t prev_layer_mask = renderable->SetLayerMask(kLayerMask_None);
+
+    // Hide geoms entirely behind the mirror. The clip plane keeps a sliver
+    // behind the mirror (see SetupReflectionCamera) that grows with camera
+    // distance and would otherwise show geoms flush against the mirror's back.
+    const double3 normal = normalize(transform[2].xyz);
+    const double4 plane(normal, -dot(normal, transform[3].xyz));
+    std::vector<std::pair<Renderable*, std::uint8_t>> hidden_behind;
+    for (Renderable* other : renderables_) {
+      if (other != renderable && other->IsBehindPlane(plane)) {
+        hidden_behind.emplace_back(other, other->SetLayerMask(kLayerMask_None));
+      }
+    }
 
     // Render the reflection to its render target.
     viewport.left = 0;
@@ -475,7 +492,10 @@ void SceneView::Render(filament::Renderer* renderer,
     renderer->render(reflect_view_);
     reflect_view_->setRenderTarget(nullptr);
 
-    // Restore the reflective surface.
+    // Restore the behind-mirror geometry and the reflective surface.
+    for (const auto& [other, mask] : hidden_behind) {
+      other->SetLayerMask(mask);
+    }
     renderable->SetLayerMask(prev_layer_mask);
   }
   for (int i = 0; i < num_reflective; ++i) {

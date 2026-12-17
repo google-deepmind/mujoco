@@ -21,6 +21,13 @@ from mujoco.studio import messages
 Handler = Callable[..., Any]
 # Maps a plugin and one of its handlers to the callable actually registered.
 HandlerWrapper = Callable[[Any, Handler], Handler]
+# Maps a plugin, a deferred zero-arg callback, and a stable name to a wrapped
+# callable (e.g. to isolate hot-reloaded hosted-GUI builders).
+CallbackWrapper = Callable[[Any, Callable[[], None], str], Callable[[], None]]
+
+
+class HandledPluginError(Exception):
+  """Raised after a wrapped deferred callback already logged its exception."""
 
 
 class PrioritizedHandler(NamedTuple):
@@ -69,15 +76,24 @@ class PluginRegistry:
     self.handlers: dict[Any, list[PrioritizedHandler]] = (
         collections.defaultdict(list)
     )
+    self._callback_wrapper: CallbackWrapper | None = None
     self.rebuild_handlers()
 
-  def rebuild_handlers(self, wrap: HandlerWrapper | None = None) -> None:
+  def rebuild_handlers(
+      self,
+      wrap: HandlerWrapper | None = None,
+      *,
+      wrap_callback: CallbackWrapper | None = None,
+  ) -> None:
     """Discovers and registers handlers for all plugins in ``self.plugins``.
 
     Args:
       wrap: Optional ``wrap(plugin, handler)`` returning the callable to
         register in place of ``handler`` (e.g. to log its exceptions).
+      wrap_callback: Optional ``wrap_callback(plugin, fn, name)`` wrapping
+        deferred callbacks (such as hosted-GUI builders) owned by a plugin.
     """
+    self._callback_wrapper = wrap_callback
     handlers = collections.defaultdict(list)
     for obj in self.plugins:
       for info, bound_method in _discover_handlers(obj):
@@ -87,8 +103,29 @@ class PluginRegistry:
         )
     self.handlers = handlers
 
-  def dispatch(self, message: Any) -> None:
-    """Dispatches a message to registered handlers in priority order."""
+  def wrap_callback(
+      self, plugin: Any, fn: Callable[[], None], name: str
+  ) -> Callable[[], None]:
+    """Wraps a plugin's deferred callback if a callback wrapper is installed."""
+    if self._callback_wrapper is None or plugin is None:
+      return fn
+    return self._callback_wrapper(plugin, fn, name)
+
+  def dispatch(
+      self,
+      message: Any,
+      *,
+      on_handled_error: Callable[[], None] | None = None,
+  ) -> None:
+    """Dispatches a message to registered handlers in priority order.
+
+    Args:
+      message: The message instance to dispatch.
+      on_handled_error: Optional zero-argument recovery callback invoked if a
+        handler raises `HandledPluginError`. When provided, each failing
+        handler is isolated so remaining handlers still run; when `None`,
+        `HandledPluginError` propagates to the caller.
+    """
     # Collect all matching handlers for the given message class and all its
     # ancestors/superclasses.
     message_handlers: list[PrioritizedHandler] = []
@@ -98,6 +135,14 @@ class PluginRegistry:
     # Sort by priority; higher values execute first.
     message_handlers.sort(key=lambda item: item.priority, reverse=True)
     for _, handler in message_handlers:
-      if handler(message):
-        # Handler returned True to consume the message; stop dispatching.
-        return
+      try:
+        if handler(message):
+          # Handler returned True to consume the message; stop dispatching.
+          return
+      except HandledPluginError:
+        if on_handled_error is None:
+          raise
+        # Unwind the failing handler's ImGui state and continue to remaining
+        # handlers (such as the designated host at Priority.LOWEST) so one
+        # broken cooperating plugin does not skip the rest of the frame.
+        on_handled_error()

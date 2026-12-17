@@ -3,7 +3,7 @@
 Example models demonstrating MuJoCo's [deformable objects](https://mujoco.readthedocs.io/en/latest/modeling.html#cdeformable)
 authored with [`<flexcomp>`](https://mujoco.readthedocs.io/en/latest/XMLreference.html#body-flexcomp) across 1D rods
 and cables, 2D cloths and shells, 3D continuum solids, interpolated reduced-DOF meshes, and contact modes including
-passive flex contact and [IPC contact](https://mujoco.readthedocs.io/en/latest/XMLreference.html#option-flag-ipc).
+standard constraint contact and [IPC contact](https://mujoco.readthedocs.io/en/latest/XMLreference.html#option-flag-ipc).
 
 Click any image to open the model in the browser viewer at [live.mujoco.org](https://live.mujoco.org).
 
@@ -37,7 +37,7 @@ Click any image to open the model in the browser viewer at [live.mujoco.org](htt
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/drape.xml" title="Open drape.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/drape.png" width="32%"></a>
 </p>
 <p float="left">
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/pinch.xml" title="Open pinch.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/pinch.png" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/pinch.xml" title="Open pinch.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/pinch_v2.png" width="32%"></a>
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/poncho.xml" title="Open poncho.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/poncho.png" width="32%"></a>
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/poncho_edgeequality.xml" title="Open poncho_edgeequality.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/poncho_edgeequality.png" width="32%"></a>
 </p>
@@ -51,13 +51,17 @@ Click any image to open the model in the browser viewer at [live.mujoco.org](htt
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/pancake.xml" title="Open pancake.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/pancake.png" width="32%"></a>
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/cloth_sdf.xml" title="Open cloth_sdf.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/cloth_sdf.png" width="32%"></a>
 </p>
+<p float="left">
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/tape_peel.xml" title="Open tape_peel.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/tape_peel.webp" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/tape_lift.xml" title="Open tape_lift.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/tape_lift.webp" width="32%"></a>
+</p>
 
 | Model | Elasticity / contact | DOFs | Timestep | Description |
 | --- | --- | --- | --- | --- |
 | [`bag.xml`](bag.xml) | `elastic2d="both"`, IPC | 2049 | 2 ms | Liner bag on a rigid-flex bin with a ribbon drawstring sliding inside a stitched sleeve; raise `pull` to cinch |
 | [`bag_hoop.xml`](bag_hoop.xml) | `elastic2d="both"`, IPC | 2049 | 2 ms | Variant of `bag.xml` suspended from a capsule hoop so the bag and contents stay fully visible |
-| [`drape.xml`](drape.xml) | `elastic2d="both"`, `passive="true"` | 1521 | 2 ms | Three `13 × 13` cloths draped over a sphere with passive cloth–cloth, self-, and sphere contacts |
-| [`pinch.xml`](pinch.xml) | `elastic2d="both"`, `efc` vs. passive | 491 | 2 ms | Side-by-side comparison of standard constraint (blue) and passive (green) contact on a cloth pinch-and-lift |
+| [`drape.xml`](drape.xml) | `elastic2d="both"` | 1521 | 2 ms | Three `13 × 13` cloths draped over a sphere with cloth–cloth, self-, and sphere contacts |
+| [`pinch.xml`](pinch.xml) | `elastic2d="both"`, elliptic cones | 246 | 2 ms | Two-finger pinch-and-lift of a 2D cloth with elliptic friction cones |
 | [`poncho.xml`](poncho.xml) | `elastic2d="both"` | 1458 | 5 ms | Direct-mesh 2D poncho draping over a static humanoid mannequin (`mannequin.xml`) |
 | [`poncho_edgeequality.xml`](poncho_edgeequality.xml) | `elastic2d="bend"`, edge equalities | 1458 | 5 ms | Same poncho using inextensible edge equalities with bend-only shell elasticity |
 | [`basket.xml`](basket.xml) | `type="box"`, `elastic2d="bend"`, edge equalities | 1050 | 1 ms | Hollow `8 × 8 × 8` box shell catching 45 falling spheres |
@@ -66,6 +70,27 @@ Click any image to open the model in the browser viewer at [live.mujoco.org](htt
 | [`plate.xml`](plate.xml) | `type="grid"`, `elastic2d="bend"`, edge equalities | 768 | 2 ms | Stiff `16 × 16` bending plate dropping onto an angled mocap capsule |
 | [`pancake.xml`](pancake.xml) | `type="disc"`, `elastic2d="bend"`, edge equalities | 243 | 1 ms | Circular `9 × 9` disc shell settling onto the floor |
 | [`cloth_sdf.xml`](cloth_sdf.xml) | `type="grid"`, edge equalities, SDF plugin | 198 | 2 ms | `8 × 8` cloth draping over a `mujoco.sdf.torus` signed-distance-field geom while cradling a sphere |
+| [`bowl_sdf.xml`](bowl_sdf.xml) | `elastic2d="both"` + 3D `dof="trilinear"`, SDF plugin, IPC | 894 | 2 ms | Two layered cloths and a 3D trilinear soft ball dropping into a concave `mujoco.sdf.bowl` SDF under IPC |
+| [`tape_peel.xml`](tape_peel.xml) | `elastic2d="both"` + 3D `dof="trilinear"`, IPC adhesion | 332 | 2 ms | One-sided 2D adhesive tape peeling progressively at 90° off a firm anchored elastomer pad, pulling a localized elastic ridge |
+| [`tape_lift.xml`](tape_lift.xml) | `elastic2d="both"` + 3D `dof="trilinear"`, IPC adhesion | 367 | 2 ms | Flex-to-flex adhesive pickup of a deformable rubber cube by a thin 2D tape strip with partial peel and draping tail |
+
+## Concave assemblies and IPC
+
+Examples combining `rigid="true"` concave housings with multi-cell `dof="trilinear"` cantilevered spring latches under
+[IPC contact](https://mujoco.readthedocs.io/en/latest/XMLreference.html#option-flag-ipc) for intersection-free 1:1
+hardware-scale connector insertion, latching, and release without convex decomposition or SDFs.
+
+<p float="left">
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/osfp.xml" title="Open osfp.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/osfp.webp" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/usbc.xml" title="Open usbc.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/usbc.webp" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/rj45.xml" title="Open rj45.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/rj45.webp" width="32%"></a>
+</p>
+
+| Model | Discretization | Elasticity / contact | DOFs | Timestep | Description |
+| --- | --- | --- | --- | --- | --- |
+| [`osfp.xml`](osfp.xml) | Rigid cage, plug, and cam wedges + twin `4 × 1 × 1` `dof="trilinear"` side latches | Cantilevered spring tabs, IPC | 100 | 2 ms | 1:1 OSFP-800G transceiver (`22.58 × 13.00 mm` nose in `22.85 × 13.50 mm` cage): `9.6 N` insert, holds `130 N` latched tug, `11.3 N` pull-tab cam release |
+| [`usbc.xml`](usbc.xml) | Rigid cage, tongue, and hollow barrel + twin `4 × 1 × 1` `dof="trilinear"` retention springs | Cantilevered side detents, IPC | 99 | 2 ms | 1:1 USB-IF Type-C plug (`8.25 × 2.40 mm` shell in `8.34 × 2.56 mm` cage over `0.70 mm` tongue, `0.045 mm` Y clearance): `7.7 N` insert, `11.3 N` extract |
+| [`rj45.xml`](rj45.xml) | Rigid cutaway jack, plug body, and plunger + `4 × 1 × 1` `dof="trilinear"` clip | Cantilevered bending clip, IPC | 52 | 2 ms | 1:1 IEC 60603-7 RJ45 plug (`11.68 × 6.60 mm`) with bending latch snapping behind catch lip (`5.1 N` insert, holds `60 N` tug, thumb-depressed release) |
 
 ## Soft grippers and strain constraints
 
@@ -84,7 +109,7 @@ Click any image to open the model in the browser viewer at [live.mujoco.org](htt
 | [`gripper.xml`](gripper.xml) | Full 3D mesh (`cap.obj`) | Edge equalities | 1047 | 2 ms | Parallel gripper with full-DOF soft fingertip pads grasping a box |
 | [`gripper_trilinear.xml`](gripper_trilinear.xml) | 3D `dof="trilinear"` (1 cell/pad) | Continuum elasticity | 33 | 2 ms | Same gripper with reduced single-cell trilinear pads (33 vs. 1047 DOFs) |
 | [`gripper_2d.xml`](gripper_2d.xml) | Direct 2D mesh, `dof="2d"` | Edge equalities | 201 | 2 ms | Planar Fin Ray skeleton fingers with tapered walls and ribs conforming around a cylinder |
-| [`hollow_vs_solid.xml`](hollow_vs_solid.xml) | 3D `dof="trilinear"` (`6 × 1 × 6` cells) | `equality="strain"` vs. `+ elastic2d="bend"` | 594 | 2 ms | Side-by-side grippers squeezing strain-constrained solid vs. shell-bending multicell blocks |
+| [`hollow_vs_solid.xml`](hollow_vs_solid.xml) | 3D `dof="trilinear"` (`6 × 1 × 6` cells) | `equality="strain"` vs. `elastic2d="both"` | 594 | 2 ms | Side-by-side grippers squeezing strain-constrained solid vs. thin-shell multicell blocks |
 | [`strain.xml`](strain.xml) | 3D `dof="trilinear"` (4 pads) | `equality="strain"` | 54 | 2 ms | Four cantilevered trilinear pads with strain equality constraints supporting a dropped box |
 
 ## Interpolated mesh flexes (Stanford bunny)
@@ -108,7 +133,7 @@ interpolation order, cell subdivision, UV texturing, and thin-shell elasticity.
 | [`bunny_with_uv.xml`](bunny_with_uv.xml) | `dof="trilinear"` (1 cell) | Continuum elasticity | 25 | 1 ms | Single-cell trilinear bunny with UV texture (`bunny_with_uv.obj` and `sponge.png`) |
 | [`bunny_multicell.xml`](bunny_multicell.xml) | `dof="trilinear"` (`3 × 3 × 3` cells) | Continuum elasticity | 178 | 2 ms | Multicell trilinear grid enabling localized indentation under the press |
 | [`bunny_quadratic.xml`](bunny_quadratic.xml) | `dof="quadratic"` (1 cell) | Continuum elasticity | 82 | 0.5 ms | Single-cell 27-node quadratic interpolation capturing smooth curvature |
-| [`bunny_shell.xml`](bunny_shell.xml) | `dof="trilinear"` (`3 × 3 × 3` cells) | `elastic2d="bend"`, `equality="strain"` | 169 | 2 ms | Thin-shell multicell bunny with strain constraints and shell bending |
+| [`bunny_shell.xml`](bunny_shell.xml) | `dof="trilinear"` (`3 × 3 × 3` cells) | `elastic2d="both"` | 169 | 2 ms | Thin-shell multicell bunny with shrink-wrapped triangle cage elasticity |
 
 ## 3D continuum blocks and spheres
 
@@ -157,9 +182,13 @@ descriptions and material parameters.
 * [`scene.xml`](scene.xml): common lighting, skybox, ground plane, and `asset/` compiler paths included by most scenes.
 * [`mannequin.xml`](mannequin.xml): static humanoid rig included by [`poncho.xml`](poncho.xml) and
   [`poncho_edgeequality.xml`](poncho_edgeequality.xml).
-* `asset/`: shared meshes (`bunny.obj`, `bunny_with_uv.obj`, `cap.obj`) and texture (`sponge.png`).
+* `asset/`: shared meshes (`bunny.obj`, `bunny_with_uv.obj`, `cap.obj`, `osfp_*.obj`, `rj45_*.obj`, `usbc_*.obj`)
+  and texture (`sponge.png`).
 
 ## Changelog
 
+* 15-12-2026: Added `bowl_sdf.xml`.
+* 10-12-2026: Added `tape_peel.xml` and `tape_lift.xml`.
+* 04-12-2026: Added `osfp.xml`, `usbc.xml`, and `rj45.xml`.
 * 03-12-2026: Added `knot.xml`.
 * 02-12-2026: Initial README with preview images and live viewer links.

@@ -3,7 +3,7 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//:build_defs.bzl", "MJ_ROOT", "mujoco_test_tags")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts", "mujoco_test_tags")
 load("//plugin:mujoco_plugin.bzl", "mujoco_plugin")
 
 licenses(["notice"])
@@ -37,7 +37,8 @@ cc_library(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     visibility = [
         "//test:__subpackages__",
@@ -64,7 +65,8 @@ cc_library(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     visibility = [
         "//test:__subpackages__",
@@ -84,7 +86,8 @@ cc_library(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     visibility = [
         "//test:__subpackages__",
@@ -102,7 +105,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     tags = mujoco_test_tags,
     deps = [
@@ -121,7 +125,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     tags = mujoco_test_tags,
     deps = [
@@ -139,7 +144,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     tags = mujoco_test_tags,
     deps = [
@@ -157,7 +163,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     tags = mujoco_test_tags,
     deps = [
@@ -174,7 +181,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/testdata:model",
@@ -232,7 +240,8 @@ cc_library(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = ["//:mujoco"],
     alwayslink = True,
@@ -252,7 +261,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [":mujoco_plugin_test_plugin"],
     dynamic_deps = ["//:mujoco_shared"],

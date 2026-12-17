@@ -25,195 +25,46 @@
 
 //-------------------------- name functions --------------------------------------------------------
 // get number of objects and name addresses for given object type
-static int _getnumadr(const mjModel* m, mjtObj type, int** padr, int* mapadr) {
+static int getNumAdr(const mjModel* m, mjtObj type, const int** padr, int* mapadr) {
   int num = -1;
   // map address starts at the end, subtract with explicit switch fallthrough below
   *mapadr = m->nnames_map;
 
+#define OBJ_CASE(ENUM, count, adr)         \
+  case ENUM:                               \
+    *mapadr -= mjLOAD_MULTIPLE*(count);    \
+    if (num < 0) {                         \
+      *padr = (adr);                       \
+      num = (count);                       \
+    }                                      \
+    mjFALLTHROUGH
+
   // get address list and size for object type
   switch (type) {
-  case mjOBJ_BODY:
-  case mjOBJ_XBODY:
-    *mapadr -= mjLOAD_MULTIPLE*m->nbody;
-    *padr = m->name_bodyadr;
-    num = m->nbody;
-    mjFALLTHROUGH;
-
-  case mjOBJ_JOINT:
-    *mapadr -= mjLOAD_MULTIPLE*m->njnt;
-    if (num < 0) {
-      *padr = m->name_jntadr;
-      num = m->njnt;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_GEOM:
-    *mapadr -= mjLOAD_MULTIPLE*m->ngeom;
-    if (num < 0) {
-      *padr = m->name_geomadr;
-      num = m->ngeom;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_SITE:
-    *mapadr -= mjLOAD_MULTIPLE*m->nsite;
-    if (num < 0) {
-      *padr = m->name_siteadr;
-      num = m->nsite;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_CAMERA:
-    *mapadr -= mjLOAD_MULTIPLE*m->ncam;
-    if (num < 0) {
-      *padr = m->name_camadr;
-      num = m->ncam;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_LIGHT:
-    *mapadr -= mjLOAD_MULTIPLE*m->nlight;
-    if (num < 0) {
-      *padr = m->name_lightadr;
-      num = m->nlight;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_FLEX:
-    *mapadr -= mjLOAD_MULTIPLE*m->nflex;
-    if (num < 0) {
-      *padr = m->name_flexadr;
-      num =  m->nflex;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_MESH:
-    *mapadr -= mjLOAD_MULTIPLE*m->nmesh;
-    if (num < 0) {
-      *padr = m->name_meshadr;
-      num =  m->nmesh;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_SKIN:
-    *mapadr -= mjLOAD_MULTIPLE*m->nskin;
-    if (num < 0) {
-      *padr = m->name_skinadr;
-      num = m->nskin;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_HFIELD:
-    *mapadr -= mjLOAD_MULTIPLE*m->nhfield;
-    if (num < 0) {
-      *padr = m->name_hfieldadr;
-      num = m->nhfield;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_TEXTURE:
-    *mapadr -= mjLOAD_MULTIPLE*m->ntex;
-    if (num < 0) {
-      *padr = m->name_texadr;
-      num = m->ntex;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_MATERIAL:
-    *mapadr -= mjLOAD_MULTIPLE*m->nmat;
-    if (num < 0) {
-      *padr = m->name_matadr;
-      num = m->nmat;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_PAIR:
-    *mapadr -= mjLOAD_MULTIPLE*m->npair;
-    if (num < 0) {
-      *padr = m->name_pairadr;
-      num = m->npair;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_EXCLUDE:
-    *mapadr -= mjLOAD_MULTIPLE*m->nexclude;
-    if (num < 0) {
-      *padr = m->name_excludeadr;
-      num = m->nexclude;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_EQUALITY:
-    *mapadr -= mjLOAD_MULTIPLE*m->neq;
-    if (num < 0) {
-      *padr = m->name_eqadr;
-      num = m->neq;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_TENDON:
-    *mapadr -= mjLOAD_MULTIPLE*m->ntendon;
-    if (num < 0) {
-      *padr = m->name_tendonadr;
-      num = m->ntendon;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_ACTUATOR:
-    *mapadr -= mjLOAD_MULTIPLE*m->nactuator;
-    if (num < 0) {
-      *padr = m->name_actuatoradr;
-      num = m->nactuator;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_SENSOR:
-    *mapadr -= mjLOAD_MULTIPLE*m->nsensor;
-    if (num < 0) {
-      *padr = m->name_sensoradr;
-      num = m->nsensor;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_NUMERIC:
-    *mapadr -= mjLOAD_MULTIPLE*m->nnumeric;
-    if (num < 0) {
-      *padr = m->name_numericadr;
-      num = m->nnumeric;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_TEXT:
-    *mapadr -= mjLOAD_MULTIPLE*m->ntext;
-    if (num < 0) {
-      *padr = m->name_textadr;
-      num = m->ntext;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_TUPLE:
-    *mapadr -= mjLOAD_MULTIPLE*m->ntuple;
-    if (num < 0) {
-      *padr = m->name_tupleadr;
-      num = m->ntuple;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_KEY:
-    *mapadr -= mjLOAD_MULTIPLE*m->nkey;
-    if (num < 0) {
-      *padr = m->name_keyadr;
-      num = m->nkey;
-    }
-    mjFALLTHROUGH;
-
-  case mjOBJ_PLUGIN:
-    *mapadr -= mjLOAD_MULTIPLE*m->nplugin;
-    if (num < 0) {
-      *padr = m->name_pluginadr;
-      num = m->nplugin;
-    }
-    mjFALLTHROUGH;
+  case mjOBJ_BODY:  // same as XBODY
+  OBJ_CASE(mjOBJ_XBODY,    m->nbody,     m->name_bodyadr);
+  OBJ_CASE(mjOBJ_JOINT,    m->njnt,      m->name_jntadr);
+  OBJ_CASE(mjOBJ_GEOM,     m->ngeom,     m->name_geomadr);
+  OBJ_CASE(mjOBJ_SITE,     m->nsite,     m->name_siteadr);
+  OBJ_CASE(mjOBJ_CAMERA,   m->ncam,      m->name_camadr);
+  OBJ_CASE(mjOBJ_LIGHT,    m->nlight,    m->name_lightadr);
+  OBJ_CASE(mjOBJ_FLEX,     m->nflex,     m->name_flexadr);
+  OBJ_CASE(mjOBJ_MESH,     m->nmesh,     m->name_meshadr);
+  OBJ_CASE(mjOBJ_SKIN,     m->nskin,     m->name_skinadr);
+  OBJ_CASE(mjOBJ_HFIELD,   m->nhfield,   m->name_hfieldadr);
+  OBJ_CASE(mjOBJ_TEXTURE,  m->ntex,      m->name_texadr);
+  OBJ_CASE(mjOBJ_MATERIAL, m->nmat,      m->name_matadr);
+  OBJ_CASE(mjOBJ_PAIR,     m->npair,     m->name_pairadr);
+  OBJ_CASE(mjOBJ_EXCLUDE,  m->nexclude,  m->name_excludeadr);
+  OBJ_CASE(mjOBJ_EQUALITY, m->neq,       m->name_eqadr);
+  OBJ_CASE(mjOBJ_TENDON,   m->ntendon,   m->name_tendonadr);
+  OBJ_CASE(mjOBJ_ACTUATOR, m->nactuator, m->name_actuatoradr);
+  OBJ_CASE(mjOBJ_SENSOR,   m->nsensor,   m->name_sensoradr);
+  OBJ_CASE(mjOBJ_NUMERIC,  m->nnumeric,  m->name_numericadr);
+  OBJ_CASE(mjOBJ_TEXT,     m->ntext,     m->name_textadr);
+  OBJ_CASE(mjOBJ_TUPLE,    m->ntuple,    m->name_tupleadr);
+  OBJ_CASE(mjOBJ_KEY,      m->nkey,      m->name_keyadr);
+  OBJ_CASE(mjOBJ_PLUGIN,   m->nplugin,   m->name_pluginadr);
 
   default:
     if (num < 0) {
@@ -222,8 +73,10 @@ static int _getnumadr(const mjModel* m, mjtObj type, int** padr, int* mapadr) {
     }
   }
 
+#undef OBJ_CASE
   return num;
 }
+
 
 // get string hash, see http://www.cse.yorku.ca/~oz/hash.html
 uint64_t mj_hashString(const char* s, uint64_t n) {
@@ -235,14 +88,15 @@ uint64_t mj_hashString(const char* s, uint64_t n) {
   return h % n;
 }
 
+
 // get id of object with the specified mjtObj type and name,
 // returns -1 if id not found
 int mj_name2id(const mjModel* m, int type, const char* name) {
   int mapadr;
-  int* adr = 0;
+  const int* adr = 0;
 
   // get number of objects and name addresses
-  int num = mjLOAD_MULTIPLE*_getnumadr(m, type, &adr, &mapadr);
+  int num = mjLOAD_MULTIPLE*getNumAdr(m, type, &adr, &mapadr);
 
   // search
   if (num) {    // look up at hash address
@@ -250,7 +104,7 @@ int mj_name2id(const mjModel* m, int type, const char* name) {
     uint64_t i = hash;
 
     do {
-      int j = m->names_map[mapadr + i];
+      int j = m->names_map[mapadr+i];
       if (j < 0) {
         return -1;
       }
@@ -258,7 +112,7 @@ int mj_name2id(const mjModel* m, int type, const char* name) {
       if (!strncmp(name, m->names+adr[j], m->nnames-adr[j])) {
         return j;
       }
-      if ((++i) == num)i = 0;
+      if ((++i) == num) i = 0;
     } while (i != hash);
   }
   return -1;
@@ -269,10 +123,10 @@ int mj_name2id(const mjModel* m, int type, const char* name) {
 // returns NULL if name not found
 const char* mj_id2name(const mjModel* m, int type, int id) {
   int mapadr;
-  int* adr = 0;
+  const int* adr = 0;
 
   // get number of objects and name addresses
-  int num = _getnumadr(m, type, &adr, &mapadr);
+  int num = getNumAdr(m, type, &adr, &mapadr);
 
   // id is in [0, num) and the found name is not the empty string "\0"
   if (id >= 0 && id < num && m->names[adr[id]]) {

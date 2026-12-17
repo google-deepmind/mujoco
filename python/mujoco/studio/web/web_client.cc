@@ -77,25 +77,21 @@ extern "C" GLenum __wrap_glGetError(void) { return GL_NO_ERROR; }
 
 using ::mujoco::studio::DisconnectNotice;
 using ::mujoco::studio::GuiTheme;
+using ::mujoco::studio::kSpecCamFollow;
+using ::mujoco::studio::kSpecCamModelBase;
+using ::mujoco::studio::kSpecCamTumble;
+using ::mujoco::studio::kSpecCamWasd;
 using ::mujoco::studio::OpenWebSocket;
 using ::mujoco::studio::ParseTheme;
 using ::mujoco::studio::RemoteUi;
 using ::mujoco::studio::RemoteUiState;
+using ::mujoco::studio::ResolveSpectatorCameraMode;
 using ::mujoco::studio::RoleWindow;
 using ::mujoco::studio::Session;
 using ::mujoco::studio::SessionRole;
 using ::mujoco::studio::SessionView;
 using ::mujoco::studio::StatePayloadView;
 using ::mujoco::studio::ThemeKey;
-
-// How a spectating page drives its camera. The free modes control the local
-// camera directly; kSpecCamFollow mirrors the controller's camera from the
-// state broadcast.
-enum SpectatorCamMode {
-  kSpecCamTumble = 0,  // Orbit around the lookat point with the mouse.
-  kSpecCamWasd,        // Fly camera: WASD/QE moves, mouse drag turns.
-  kSpecCamFollow,      // Follow the controller's camera.
-};
 
 // Byte-rate telemetry shown in the role window.
 struct Telemetry {
@@ -128,6 +124,7 @@ class AppCallbacks final : public RemoteUi::Callbacks,
   void OnModelChanged(uint32_t model_crc32) override;
   void ConnectRemoteUi() override;
   void ShutdownRemoteUi() override;
+  void OnRoleChanged(SessionRole role) override;
   void SetCameraMode(int mode) override;
   void SetFpsCap(int fps_cap) override;
 };
@@ -152,6 +149,10 @@ struct App {
   // camera mode and the controller, which maps input with the viewer's input
   // state from the latest payload and sends the moved camera back.
   int spectator_cam_mode = kSpecCamTumble;
+  std::vector<std::string> model_cameras;
+  // Model camera name requested via ?camera=... or by picking a model camera,
+  // re-resolved against model_cameras whenever a model loads.
+  std::string requested_camera_name;
   mujoco::studio::ViewerInputState viewer_input;
   bool view_mouse_focus = false;   // The 3D view has the mouse (drag) focus.
   bool pinch_mouse_focus = false;  // The 3D view has the multi-touch focus.
@@ -369,23 +370,62 @@ void ApplyBatchFields(const std::byte* data, size_t size) {
   ResetBatchFieldsRetry();
 }
 
-void SetSpectatorCameraMode(int mode) {
-  if (mode == g_app.spectator_cam_mode) {
+std::vector<std::string> CollectModelCameras(const mjModel* model) {
+  std::vector<std::string> cameras;
+  if (!model) return cameras;
+  cameras.reserve(model->ncam);
+  for (int i = 0; i < model->ncam; ++i) {
+    const char* name = mj_id2name(model, mjOBJ_CAMERA, i);
+    if (name != nullptr && name[0] != '\0') {
+      cameras.emplace_back(name);
+    } else {
+      cameras.push_back("Camera " + std::to_string(i));
+    }
+  }
+  return cameras;
+}
+
+void ApplySpectatorCameraMode(const mjModel* model) {
+  if (!model) return;
+  if (g_app.spectator_cam_mode >= kSpecCamModelBase &&
+      g_app.spectator_cam_mode - kSpecCamModelBase >= model->ncam) {
+    g_app.spectator_cam_mode = kSpecCamTumble;
+  }
+  if (g_app.session.Role() == SessionRole::kControlling) {
     return;
+  }
+  if (g_app.spectator_cam_mode == kSpecCamTumble) {
+    mujoco::studio::SetCamera(model, &g_app.camera,
+                              mujoco::studio::kTumbleCameraIdx);
+  } else if (g_app.spectator_cam_mode == kSpecCamWasd) {
+    mujoco::studio::SetCamera(model, &g_app.camera,
+                              mujoco::studio::kFreeCameraIdx);
+  } else if (g_app.spectator_cam_mode >= kSpecCamModelBase) {
+    const int cam_id = g_app.spectator_cam_mode - kSpecCamModelBase;
+    mujoco::studio::SetCamera(model, &g_app.camera, cam_id);
+  }
+  // kSpecCamFollow: the next state payload restores the controller's camera.
+}
+
+void SetSpectatorCameraMode(int mode) {
+  const int max_mode =
+      kSpecCamModelBase + static_cast<int>(g_app.model_cameras.size()) - 1;
+  if (mode < 0 || mode > max_mode) {
+    return;
+  }
+  if (mode < kSpecCamModelBase) {
+    g_app.requested_camera_name.clear();
+    if (mode == g_app.spectator_cam_mode) {
+      return;
+    }
+  } else {
+    g_app.requested_camera_name = g_app.model_cameras[mode - kSpecCamModelBase];
   }
   g_app.spectator_cam_mode = mode;
   if (!g_app.model_holder || !g_app.model_holder->ok()) {
     return;
   }
-  const mjModel* model = g_app.model_holder->model();
-  if (mode == kSpecCamTumble) {
-    mujoco::studio::SetCamera(model, &g_app.camera,
-                              mujoco::studio::kTumbleCameraIdx);
-  } else if (mode == kSpecCamWasd) {
-    mujoco::studio::SetCamera(model, &g_app.camera,
-                              mujoco::studio::kFreeCameraIdx);
-  }
-  // kSpecCamFollow: the next state payload restores the controller's camera.
+  ApplySpectatorCameraMode(g_app.model_holder->model());
 }
 
 // Moves g_app.camera from this frame's mouse drags/wheel and WASD/QE keys with
@@ -477,14 +517,30 @@ bool MoveLocalCamera(const mjModel* model, bool wasd, bool viewer_mouse_focus,
   return moved;
 }
 
-// Local camera control for a spectating page in a free camera mode. The
-// controller moves its camera in HandleControllerCameraInput instead.
+// Local camera control for a spectating page: keyboard shortcuts switch
+// cameras in any mode, while mouse/touch and WASD movement apply only in the
+// free modes. The controller moves its camera in HandleControllerCameraInput
+// instead.
 void HandleSpectatorCameraInput() {
-  if (g_app.spectator_cam_mode == kSpecCamFollow) {
-    return;
-  }
   if (!g_app.model_holder || !g_app.model_holder->ok() ||
       g_app.download_status.is_downloading) {
+    return;
+  }
+  if (!ImGui::GetIO().WantCaptureKeyboard) {
+    const int max_mode =
+        kSpecCamModelBase + static_cast<int>(g_app.model_cameras.size()) - 1;
+    if (mujoco::studio::ImGui_IsChordJustPressed(ImGuiKey_Escape)) {
+      SetSpectatorCameraMode(kSpecCamTumble);
+    } else if (mujoco::studio::ImGui_IsChordJustPressed(
+                   ImGuiKey_LeftBracket)) {
+      SetSpectatorCameraMode(std::max(0, g_app.spectator_cam_mode - 1));
+    } else if (mujoco::studio::ImGui_IsChordJustPressed(
+                   ImGuiKey_RightBracket)) {
+      SetSpectatorCameraMode(std::min(max_mode, g_app.spectator_cam_mode + 1));
+    }
+  }
+  if (g_app.spectator_cam_mode == kSpecCamFollow ||
+      g_app.spectator_cam_mode >= kSpecCamModelBase) {
     return;
   }
   const mjModel* model = g_app.model_holder->model();
@@ -633,6 +689,14 @@ void AppCallbacks::ConnectRemoteUi() {
 
 void AppCallbacks::ShutdownRemoteUi() { g_app.remote_ui.Shutdown(); }
 
+void AppCallbacks::OnRoleChanged(SessionRole role) {
+  if (role == SessionRole::kSpectating && g_app.initial_model_loaded &&
+      g_app.spectator_cam_mode >= kSpecCamModelBase && g_app.model_holder &&
+      g_app.model_holder->ok()) {
+    ApplySpectatorCameraMode(g_app.model_holder->model());
+  }
+}
+
 void AppCallbacks::SetCameraMode(int mode) { SetSpectatorCameraMode(mode); }
 
 void AppCallbacks::SetFpsCap(int fps_cap) {
@@ -668,6 +732,7 @@ void BuildBrowserGui() {
   view.have_remote_frame = g_app.remote_ui.RemoteDrawData() != nullptr;
   view.seconds_since_last_payload = stale_sec;
   view.camera_mode = g_app.spectator_cam_mode;
+  view.model_cameras = g_app.model_cameras;
   view.fps_cap = g_app.fps_cap;
   view.is_downloading = g_app.download_status.is_downloading;
   view.bytes_downloaded = g_app.download_status.bytes_downloaded;
@@ -977,6 +1042,13 @@ void MainLoopImpl() {
         }
         if (adopt_camera) {
           g_app.camera = rs.camera;
+        } else if (g_app.session.Role() == SessionRole::kSpectating &&
+                   g_app.spectator_cam_mode >= kSpecCamModelBase) {
+          const int cam_id = g_app.spectator_cam_mode - kSpecCamModelBase;
+          if (cam_id < model->ncam && (g_app.camera.type != mjCAMERA_FIXED ||
+                                       g_app.camera.fixedcamid != cam_id)) {
+            mujoco::studio::SetCamera(model, &g_app.camera, cam_id);
+          }
         }
         g_app.perturb = rs.perturb;
         g_app.vis_options = rs.vis_options;
@@ -1160,6 +1232,8 @@ void SetupScene(mjModel* m) {
   // Upload any CPU-buffered streamed UI textures without GPU handles yet.
   g_app.remote_ui.UpdateTextures();
 
+  g_app.model_cameras = CollectModelCameras(m);
+
   // Only initialize default camera/perturb/vis_options on the initial model
   // load; on subsequent model reloads, keep the current camera and visual
   // state streamed from the Python viewer so the view does not snap to the
@@ -1175,6 +1249,32 @@ void SetupScene(mjModel* m) {
     } else {
       mjv_defaultFreeCamera(m, &g_app.camera);
     }
+  }
+
+  // Resolve any requested model camera (from ?camera=... or a previous model's
+  // selection) against the loaded model's cameras, without letting built-in
+  // mode names shadow model cameras named e.g. "follow" or "free".
+  if (m && !g_app.requested_camera_name.empty()) {
+    auto it = std::find(g_app.model_cameras.begin(), g_app.model_cameras.end(),
+                        g_app.requested_camera_name);
+    if (it != g_app.model_cameras.end()) {
+      g_app.spectator_cam_mode =
+          kSpecCamModelBase +
+          static_cast<int>(it - g_app.model_cameras.begin());
+      ApplySpectatorCameraMode(m);
+    } else if (g_app.initial_model_loaded &&
+               g_app.spectator_cam_mode >= kSpecCamModelBase) {
+      g_app.spectator_cam_mode = kSpecCamTumble;
+      ApplySpectatorCameraMode(m);
+    }
+  } else if (m && g_app.spectator_cam_mode >=
+                      kSpecCamModelBase +
+                          static_cast<int>(g_app.model_cameras.size())) {
+    g_app.spectator_cam_mode = kSpecCamTumble;
+    ApplySpectatorCameraMode(m);
+  } else if (m && !g_app.initial_model_loaded &&
+             g_app.spectator_cam_mode == kSpecCamWasd) {
+    ApplySpectatorCameraMode(m);
   }
 }
 
@@ -1512,11 +1612,40 @@ void StartApp() {
   }
   g_app.callbacks.SetFpsCap(saved_fps_cap);
 
+  const char* url_cam = emscripten_run_script_string(
+      "(function() { try { return "
+      "new URLSearchParams(window.location.search).get('camera') || ''; "
+      "} catch (e) { return ''; } })()");
+  if (url_cam != nullptr && url_cam[0] != '\0') {
+    const int resolved =
+        ResolveSpectatorCameraMode(url_cam, g_app.model_cameras);
+    if (resolved >= 0) {
+      g_app.spectator_cam_mode = resolved;
+    } else {
+      g_app.requested_camera_name = url_cam;
+    }
+  }
+
   // Connect /state first so the server can reject surplus browsers before this
   // page fetches /model or tries to claim /ui.
   g_app.session.Connect(OpenWebSocket(WsUrl("/state")));
 
   emscripten_set_main_loop(MainLoop, 0, 0);
+}
+
+emscripten::val GetModelCameras() {
+  emscripten::val arr = emscripten::val::array();
+  for (size_t i = 0; i < g_app.model_cameras.size(); ++i) {
+    arr.set(i, g_app.model_cameras[i]);
+  }
+  return arr;
+}
+
+bool SetSpectatorCamera(std::string spec) {
+  const int resolved = ResolveSpectatorCameraMode(spec, g_app.model_cameras);
+  if (resolved < 0) return false;
+  SetSpectatorCameraMode(resolved);
+  return true;
 }
 
 int main(int argc, char** argv) {
@@ -1556,4 +1685,11 @@ EMSCRIPTEN_BINDINGS(web_client_bindings) {
 
   // Clears the downloading flag when the initial /model fetch fails.
   emscripten::function("onModelDownloadFailed", &OnModelDownloadFailed);
+
+  // Returns the display names of all cameras defined in the loaded model.
+  emscripten::function("getModelCameras", &GetModelCameras);
+
+  // Selects a spectator camera mode ("tumble", "wasd", "follow", or an exact
+  // model camera name). Returns false if unrecognized.
+  emscripten::function("setSpectatorCamera", &SetSpectatorCamera);
 }

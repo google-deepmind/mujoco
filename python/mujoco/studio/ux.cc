@@ -239,6 +239,32 @@ void InitUx(py::module_& m) {
       "hidden). Returns (x, y, w, h) of the central workspace area.");
 
   m.def(
+      "get_dock_nodes",
+      []() {
+        mujoco::studio::DockNodes nodes;
+        {
+          py::gil_scoped_release no_gil;
+          nodes = mujoco::studio::GetDockNodes();
+        }
+        // Omit zero (absent) dock IDs from the returned dict.
+        py::dict result;
+        auto add = [&](const char* key, ImGuiID id) {
+          if (id != 0) result[py::str(key)] = id;
+        };
+        add("root", nodes.root);
+        add("main", nodes.main);
+        add("options", nodes.options);
+        add("inspector", nodes.inspector);
+        add("properties", nodes.properties);
+        add("console", nodes.console);
+        add("profiler", nodes.profiler);
+        return result;
+      },
+      "Returns a dict mapping standard Studio dock node names ('root', 'main', "
+      "'options', 'inspector', 'properties', 'console', 'profiler') to their "
+      "non-zero Dear ImGui dock IDs.");
+
+  m.def(
       "step_control_gui",
       [](mujoco::studio::StepControl* step_control, UxState& ux_state) {
         py::gil_scoped_release no_gil;

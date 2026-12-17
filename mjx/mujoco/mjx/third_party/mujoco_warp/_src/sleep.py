@@ -19,14 +19,17 @@ import warp as wp
 
 from mujoco.mjx.third_party.mujoco_warp._src import support
 from mujoco.mjx.third_party.mujoco_warp._src import types
+from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import ContactType
 from mujoco.mjx.third_party.mujoco_warp._src.types import DeterminismType
 from mujoco.mjx.third_party.mujoco_warp._src.types import DisableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import EqType
 from mujoco.mjx.third_party.mujoco_warp._src.types import IntegratorType
 from mujoco.mjx.third_party.mujoco_warp._src.types import ObjType
+from mujoco.mjx.third_party.mujoco_warp._src.types import SensorType
 from mujoco.mjx.third_party.mujoco_warp._src.types import SleepPolicy
 from mujoco.mjx.third_party.mujoco_warp._src.types import SleepState
+from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType
 from mujoco.mjx.third_party.mujoco_warp._src.types import WrapType
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import cache_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import event_scope
@@ -218,6 +221,67 @@ def _update_sleep_dofs(has_woke: bool = False, deterministic: bool = False):
   return kernel
 
 
+@cache_kernel
+def _update_awake_treepairs(has_woke: bool = False, if_uninitialized: bool = False):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    nxn_treepair_body: wp.array[wp.vec2i],
+    nxn_treepair_adr: wp.array[int],
+    # Data in:
+    body_awake_in: wp.array2d[int],
+    # In:
+    woke_in: wp.array[int],
+    # Data out:
+    nxn_awake_tp_count_out: wp.array[int],
+    nxn_awake_tp_id_out: wp.array2d[int],
+    nxn_awake_tp_prefix_out: wp.array2d[int],
+  ):
+    worldid = wp.tid()
+    if wp.static(has_woke):
+      if woke_in[0] == 0:
+        return
+    if wp.static(if_uninitialized):
+      if nxn_awake_tp_count_out[worldid] >= 0:
+        return
+    ntreepair = nxn_treepair_body.shape[0]
+    count = int(0)
+    total = int(0)
+    nxn_awake_tp_prefix_out[worldid, 0] = 0
+    for tp in range(ntreepair):
+      bodies = nxn_treepair_body[tp]
+      if body_awake_in[worldid, bodies[0]] == SleepState.AWAKE or body_awake_in[worldid, bodies[1]] == SleepState.AWAKE:
+        nxn_awake_tp_id_out[worldid, count] = tp
+        total += nxn_treepair_adr[tp + 1] - nxn_treepair_adr[tp]
+        count += 1
+        nxn_awake_tp_prefix_out[worldid, count] = total
+    nxn_awake_tp_count_out[worldid] = count
+
+  return kernel
+
+
+@event_scope
+def update_awake_treepairs(
+  m: types.Model,
+  d: types.Data,
+  woke: Optional[wp.array] = None,
+  if_uninitialized: bool = False,
+):
+  """Compacts awake NxN tree-pair slices into per-world prefix sums."""
+  if d.nxn_awake_tp_id.shape[1] == 0 or m.nxn_treepair_body.shape[0] == 0:
+    return
+  if m.nxn_treepair_body.shape[0] > d.nxn_awake_tp_id.shape[1]:
+    return
+  has_woke = woke is not None
+  woke_arr = woke if woke is not None else d.nacon
+  wp.launch(
+    _update_awake_treepairs(has_woke, if_uninitialized),
+    dim=d.nworld,
+    inputs=[m.nxn_treepair_body, m.nxn_treepair_adr, d.body_awake, woke_arr],
+    outputs=[d.nxn_awake_tp_count, d.nxn_awake_tp_id, d.nxn_awake_tp_prefix],
+  )
+
+
 @event_scope
 def update_sleep(
   m: types.Model,
@@ -275,6 +339,8 @@ def update_sleep(
     outputs=[d.nv_awake, d.dof_awake_ind],
   )
 
+  update_awake_treepairs(m, d, woke=woke)
+
 
 @wp.func
 def _wake_tree(
@@ -306,6 +372,8 @@ def _wake_tree(
 
     tree_asleep_out[worldid, current] = wakeval
     nwoke += 1
+    if next_tree == current:
+      break
     current = next_tree
     if current == treeid:
       break
@@ -318,10 +386,10 @@ def _tree_can_sleep(
   # Model:
   nbody: int,
   body_treeid: wp.array[int],
-  dof_length: wp.array[float],
+  dof_length: wp.array2d[float],
   tree_dofadr: wp.array[int],
   tree_dofnum: wp.array[int],
-  tree_sleep_policy: wp.array[int],
+  tree_sleep_policy: wp.array2d[int],
   # Data in:
   qvel_in: wp.array2d[float],
   qfrc_applied_in: wp.array2d[float],
@@ -331,7 +399,7 @@ def _tree_can_sleep(
   treeid: int,
   sleep_tolerance: float,
 ) -> bool:
-  policy = tree_sleep_policy[treeid]
+  policy = tree_sleep_policy[worldid % tree_sleep_policy.shape[0], treeid]
   if policy == SleepPolicy.AUTO_NEVER:
     return False
 
@@ -351,10 +419,11 @@ def _tree_can_sleep(
       return False
 
   # check qvel
+  dof_length_id = worldid % dof_length.shape[0]
   for d in range(dofnum):
     dof_idx = dofadr + d
     v = qvel_in[worldid, dof_idx]
-    weight = dof_length[dof_idx]
+    weight = dof_length[dof_length_id, dof_idx]
     if sleep_tolerance > 0.0:
       if wp.abs(weight * v) >= sleep_tolerance:
         return False
@@ -371,10 +440,10 @@ def _wake_kernel(
   nbody: int,
   ntree: int,
   body_treeid: wp.array[int],
-  dof_length: wp.array[float],
+  dof_length: wp.array2d[float],
   tree_dofadr: wp.array[int],
   tree_dofnum: wp.array[int],
-  tree_sleep_policy: wp.array[int],
+  tree_sleep_policy: wp.array2d[int],
   # Data in:
   qvel_in: wp.array2d[float],
   qfrc_applied_in: wp.array2d[float],
@@ -490,9 +559,49 @@ def _wake_non_metric_flex(
 
 
 @wp.func
-def _flex_contact_body(
+def _body_wakeval(
   # Model:
   body_treeid: wp.array[int],
+  # Data in:
+  tree_asleep_in: wp.array2d[int],
+  body_awake_in: wp.array2d[int],
+  # In:
+  worldid: int,
+  bodyid: int,
+) -> int:
+  """Returns negative wakeval if bodyid is awake, else 0."""
+  if body_awake_in[worldid, bodyid] == SleepState.AWAKE:
+    t = body_treeid[bodyid]
+    return tree_asleep_in[worldid, t] if t >= 0 else K_AWAKE_VAL
+  return 0
+
+
+@wp.func
+def _wake_body_tree(
+  # Model:
+  ntree: int,
+  body_treeid: wp.array[int],
+  # Data in:
+  tree_awake_in: wp.array2d[int],
+  # In:
+  worldid: int,
+  bodyid: int,
+  wakeval: int,
+  # Data out:
+  tree_asleep_out: wp.array2d[int],
+) -> bool:
+  """Wakes bodyid's dynamic tree if currently asleep."""
+  t = body_treeid[bodyid]
+  if t >= 0 and tree_awake_in[worldid, t] == 0:
+    return _wake_tree(ntree, worldid, t, wakeval, tree_asleep_out) > 0
+  return False
+
+
+@wp.func
+def _contact_side_wakeval(
+  # Model:
+  body_treeid: wp.array[int],
+  geom_bodyid: wp.array[int],
   flex_dim: wp.array[int],
   flex_interp: wp.array[int],
   flex_nodeadr: wp.array[int],
@@ -502,29 +611,88 @@ def _flex_contact_body(
   flex_nodebodyid: wp.array[int],
   flex_vertbodyid: wp.array[int],
   flex_elem: wp.array[int],
+  # Data in:
+  tree_asleep_in: wp.array2d[int],
+  body_awake_in: wp.array2d[int],
   # In:
+  worldid: int,
+  g: int,
   f: int,
   elem: int,
   vert: int,
 ) -> int:
-  if vert >= 0 and flex_interp[f] == 0:
-    return flex_vertbodyid[flex_vertadr[f] + vert]
-  if elem >= 0 and flex_interp[f] == 0:
+  """Returns negative wakeval if any body on one contact side is awake, else 0."""
+  if g >= 0:
+    return _body_wakeval(body_treeid, tree_asleep_in, body_awake_in, worldid, geom_bodyid[g])
+  if flex_interp[f] == 0 and vert >= 0:
+    b = flex_vertbodyid[flex_vertadr[f] + vert]
+    return _body_wakeval(body_treeid, tree_asleep_in, body_awake_in, worldid, b)
+  wakeval = int(0)
+  if flex_interp[f] == 0 and elem >= 0:
     dim = flex_dim[f]
     edata = flex_elemdataadr[f] + elem * (dim + 1)
     vadr = flex_vertadr[f]
     for j in range(dim + 1):
       b = flex_vertbodyid[vadr + flex_elem[edata + j]]
-      if body_treeid[b] >= 0:
-        return b
-    return flex_vertbodyid[vadr + flex_elem[edata]]
-  nodenum = flex_nodenum[f]
+      wakeval = wp.min(wakeval, _body_wakeval(body_treeid, tree_asleep_in, body_awake_in, worldid, b))
+    return wakeval
   nadr = flex_nodeadr[f]
-  for j in range(nodenum):
+  for j in range(flex_nodenum[f]):
     b = flex_nodebodyid[nadr + j]
-    if body_treeid[b] >= 0:
-      return b
-  return flex_nodebodyid[nadr]
+    wakeval = wp.min(wakeval, _body_wakeval(body_treeid, tree_asleep_in, body_awake_in, worldid, b))
+  return wakeval
+
+
+@wp.func
+def _wake_contact_side(
+  # Model:
+  ntree: int,
+  body_treeid: wp.array[int],
+  geom_bodyid: wp.array[int],
+  flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_nodeadr: wp.array[int],
+  flex_nodenum: wp.array[int],
+  flex_vertadr: wp.array[int],
+  flex_elemdataadr: wp.array[int],
+  flex_nodebodyid: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  flex_elem: wp.array[int],
+  # Data in:
+  tree_awake_in: wp.array2d[int],
+  # In:
+  worldid: int,
+  g: int,
+  f: int,
+  elem: int,
+  vert: int,
+  wakeval: int,
+  # Data out:
+  tree_asleep_out: wp.array2d[int],
+) -> bool:
+  """Wakes all sleeping trees on one side of a contact."""
+  if g >= 0:
+    b = geom_bodyid[g]
+    return _wake_body_tree(ntree, body_treeid, tree_awake_in, worldid, b, wakeval, tree_asleep_out)
+  if flex_interp[f] == 0 and vert >= 0:
+    b = flex_vertbodyid[flex_vertadr[f] + vert]
+    return _wake_body_tree(ntree, body_treeid, tree_awake_in, worldid, b, wakeval, tree_asleep_out)
+  woke = bool(False)
+  if flex_interp[f] == 0 and elem >= 0:
+    dim = flex_dim[f]
+    edata = flex_elemdataadr[f] + elem * (dim + 1)
+    vadr = flex_vertadr[f]
+    for j in range(dim + 1):
+      b = flex_vertbodyid[vadr + flex_elem[edata + j]]
+      if _wake_body_tree(ntree, body_treeid, tree_awake_in, worldid, b, wakeval, tree_asleep_out):
+        woke = True
+    return woke
+  nadr = flex_nodeadr[f]
+  for j in range(flex_nodenum[f]):
+    b = flex_nodebodyid[nadr + j]
+    if _wake_body_tree(ntree, body_treeid, tree_awake_in, worldid, b, wakeval, tree_asleep_out):
+      woke = True
+  return woke
 
 
 @wp.kernel
@@ -561,190 +729,235 @@ def _wake_collision_kernel(
   if conid >= nacon_in[0]:
     return
   ctype = contact_type_in[conid]
-  if ctype != 0 and not (ctype & (ContactType.CONSTRAINT | ContactType.PASSIVE)):
+  if not (ctype & ContactType.CONSTRAINT):
     return
 
   geom_pair = contact_geom_in[conid]
   g1 = geom_pair[0]
   g2 = geom_pair[1]
+  worldid = contact_worldid_in[conid]
 
   if g1 >= 0 and g2 >= 0:
     b1 = geom_bodyid[g1]
     b2 = geom_bodyid[g2]
-  else:
-    if contact_flex_in.shape[0] == 0:
+    tree1 = body_treeid[b1]
+    tree2 = body_treeid[b2]
+
+    if tree1 < 0 or tree2 < 0:
+      tree = tree2 if tree1 < 0 else tree1
+      b = b1 if tree1 < 0 else b2
+      if tree >= 0 and tree_awake_in[worldid, tree] == 0 and body_awake_in[worldid, b] == SleepState.AWAKE:
+        if _wake_tree(ntree, worldid, tree, K_AWAKE_VAL, tree_asleep_out) > 0:
+          woke_out[0] = 1
       return
-    flex_pair = contact_flex_in[conid]
-    elem_pair = contact_elem_in[conid]
-    vert_pair = contact_vert_in[conid]
-    if (g1 < 0 and flex_pair[0] < 0) or (g2 < 0 and flex_pair[1] < 0):
+
+    awake1 = tree_awake_in[worldid, tree1]
+    awake2 = tree_awake_in[worldid, tree2]
+
+    if awake1 == 1 and awake2 == 1:
       return
-    b1 = (
-      geom_bodyid[g1]
-      if g1 >= 0
-      else _flex_contact_body(
-        body_treeid,
-        flex_dim,
-        flex_interp,
-        flex_nodeadr,
-        flex_nodenum,
-        flex_vertadr,
-        flex_elemdataadr,
-        flex_nodebodyid,
-        flex_vertbodyid,
-        flex_elem,
-        flex_pair[0],
-        elem_pair[0],
-        vert_pair[0],
-      )
-    )
-    b2 = (
-      geom_bodyid[g2]
-      if g2 >= 0
-      else _flex_contact_body(
-        body_treeid,
-        flex_dim,
-        flex_interp,
-        flex_nodeadr,
-        flex_nodenum,
-        flex_vertadr,
-        flex_elemdataadr,
-        flex_nodebodyid,
-        flex_vertbodyid,
-        flex_elem,
-        flex_pair[1],
-        elem_pair[1],
-        vert_pair[1],
-      )
-    )
-  tree1 = body_treeid[b1]
-  tree2 = body_treeid[b2]
-  worldid = contact_worldid_in[conid]
 
-  if tree1 < 0 or tree2 < 0:
-    tree = tree2 if tree1 < 0 else tree1
-    b = b1 if tree1 < 0 else b2
-    if tree >= 0 and tree_awake_in[worldid, tree] == 0 and body_awake_in[worldid, b] == SleepState.AWAKE:
-      if _wake_tree(ntree, worldid, tree, K_AWAKE_VAL, tree_asleep_out) > 0:
-        woke_out[0] = 1
+    if awake1 == 0 and awake2 == 0:
+      return
+
+    # wake sleeping tree
+    sleeping_tree = tree2 if awake1 == 1 else tree1
+    wakeval = tree_asleep_out[worldid, tree1] if awake1 == 1 else tree_asleep_out[worldid, tree2]
+
+    if _wake_tree(ntree, worldid, sleeping_tree, wakeval, tree_asleep_out) > 0:
+      woke_out[0] = 1
     return
 
-  awake1 = tree_awake_in[worldid, tree1]
-  awake2 = tree_awake_in[worldid, tree2]
-
-  if awake1 == 1 and awake2 == 1:
+  if contact_flex_in.shape[0] == 0:
+    return
+  flex_pair = contact_flex_in[conid]
+  elem_pair = contact_elem_in[conid]
+  vert_pair = contact_vert_in[conid]
+  if (g1 < 0 and flex_pair[0] < 0) or (g2 < 0 and flex_pair[1] < 0):
     return
 
-  if awake1 == 0 and awake2 == 0:
-    return
-
-  # wake sleeping tree
-  sleeping_tree = tree2 if awake1 == 1 else tree1
-  wakeval = tree_asleep_out[worldid, tree1] if awake1 == 1 else tree_asleep_out[worldid, tree2]
-
-  if _wake_tree(ntree, worldid, sleeping_tree, wakeval, tree_asleep_out) > 0:
-    woke_out[0] = 1
-
-
-@wp.kernel
-def _wake_tendon_kernel(
-  # Model:
-  ntree: int,
-  ntendon: int,
-  opt_integrator: int,
-  opt_disableflags: int,
-  body_treeid: wp.array[int],
-  jnt_bodyid: wp.array[int],
-  geom_bodyid: wp.array[int],
-  site_bodyid: wp.array[int],
-  tendon_adr: wp.array[int],
-  tendon_num: wp.array[int],
-  tendon_actuatorid: wp.array[int],
-  tendon_limited: wp.array[int],
-  tendon_range: wp.array2d[wp.vec2],
-  tendon_margin: wp.array2d[float],
-  tendon_stiffness: wp.array2d[float],
-  tendon_stiffnesspoly: wp.array2d[wp.vec2],
-  tendon_damping: wp.array2d[float],
-  tendon_dampingpoly: wp.array2d[wp.vec2],
-  tendon_frictionloss: wp.array2d[float],
-  wrap_type: wp.array[int],
-  wrap_objid: wp.array[int],
-  # Data in:
-  ten_length_in: wp.array2d[float],
-  tree_awake_in: wp.array2d[int],
-  # Data out:
-  tree_asleep_out: wp.array2d[int],
-  # Out:
-  woke_out: wp.array[int],
-):
-  worldid, tenid = wp.tid()
-
-  adr = tendon_adr[tenid]
-  num = tendon_num[tenid]
-
-  # Pass 1: Check if any tree involved in the tendon is awake
-  any_awake = int(0)
-  wakeval = int(K_AWAKE_VAL)
-
-  for i in range(num):
-    idx = adr + i
-    t_type = wrap_type[idx]
-    t_objid = wrap_objid[idx]
-    t = int(-1)
-    if t_type == WrapType.JOINT:
-      t = body_treeid[jnt_bodyid[t_objid]]
-    elif t_type == WrapType.SITE:
-      t = body_treeid[site_bodyid[t_objid]]
-    elif t_type == WrapType.SPHERE or t_type == WrapType.CYLINDER or t_type == WrapType.SPOOL:
-      t = body_treeid[geom_bodyid[t_objid]]
-
-    if t >= 0:
-      if tree_awake_in[worldid, t] == 1:
-        any_awake = 1
-        val = tree_asleep_out[worldid, t]
-        if val < wakeval:
-          wakeval = val
-
-  # Pass 2: Wake sleeping trees if limit, frictionloss, or discrete metric is active
-  if any_awake == 1:
-    has_limit = (
-      not (opt_disableflags & DisableBit.CONSTRAINT)
-      and not (opt_disableflags & DisableBit.LIMIT)
-      and _tendon_limit_active(tendon_limited, tendon_range, tendon_margin, ten_length_in, worldid, tenid)
-    )
-    has_friction = (
-      not (opt_disableflags & DisableBit.CONSTRAINT)
-      and not (opt_disableflags & DisableBit.FRICTIONLOSS)
-      and tendon_frictionloss[worldid % tendon_frictionloss.shape[0], tenid] > 0.0
-    )
-    is_metric = opt_integrator == IntegratorType.DISCRETE and support.eff_tendon_possible(
-      opt_disableflags,
-      tendon_actuatorid,
-      tendon_stiffness,
-      tendon_stiffnesspoly,
-      tendon_damping,
-      tendon_dampingpoly,
+  wakevals = wp.vec2i(0, 0)
+  for side in range(2):
+    wakevals[side] = _contact_side_wakeval(
+      body_treeid,
+      geom_bodyid,
+      flex_dim,
+      flex_interp,
+      flex_nodeadr,
+      flex_nodenum,
+      flex_vertadr,
+      flex_elemdataadr,
+      flex_nodebodyid,
+      flex_vertbodyid,
+      flex_elem,
+      tree_asleep_out,
+      body_awake_in,
       worldid,
-      tenid,
+      geom_pair[side],
+      flex_pair[side],
+      elem_pair[side],
+      vert_pair[side],
     )
-    if has_limit or has_friction or is_metric:
-      for i in range(num):
-        idx = adr + i
-        t_type = wrap_type[idx]
-        t_objid = wrap_objid[idx]
-        t = int(-1)
-        if t_type == WrapType.JOINT:
-          t = body_treeid[jnt_bodyid[t_objid]]
-        elif t_type == WrapType.SITE:
-          t = body_treeid[site_bodyid[t_objid]]
-        elif t_type == WrapType.SPHERE or t_type == WrapType.CYLINDER or t_type == WrapType.SPOOL:
-          t = body_treeid[geom_bodyid[t_objid]]
 
-        if t >= 0:
-          if tree_awake_in[worldid, t] == 0:
-            if _wake_tree(ntree, worldid, t, wakeval, tree_asleep_out) > 0:
-              woke_out[0] = 1
+  # wake all sleeping trees on the side contacting an awake body or flex
+  for side in range(2):
+    other = 1 - side
+    if wakevals[side] < 0:
+      if _wake_contact_side(
+        ntree,
+        body_treeid,
+        geom_bodyid,
+        flex_dim,
+        flex_interp,
+        flex_nodeadr,
+        flex_nodenum,
+        flex_vertadr,
+        flex_elemdataadr,
+        flex_nodebodyid,
+        flex_vertbodyid,
+        flex_elem,
+        tree_awake_in,
+        worldid,
+        geom_pair[other],
+        flex_pair[other],
+        elem_pair[other],
+        vert_pair[other],
+        wakevals[side],
+        tree_asleep_out,
+      ):
+        woke_out[0] = 1
+
+
+@cache_kernel
+def _wake_tendon_kernel(has_capstan: bool = False):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    ntree: int,
+    opt_integrator: int,
+    opt_disableflags: int,
+    body_treeid: wp.array[int],
+    jnt_bodyid: wp.array[int],
+    geom_bodyid: wp.array[int],
+    site_bodyid: wp.array[int],
+    tendon_adr: wp.array[int],
+    tendon_num: wp.array[int],
+    tendon_capadr: wp.array[int],
+    tendon_capnum: wp.array[int],
+    tendon_slipadr: wp.array[int],
+    tendon_actuatorid: wp.array[int],
+    tendon_treenum: wp.array[int],
+    tendon_treeid: wp.array[wp.vec2i],
+    ten_J_rownnz: wp.array[int],
+    tendon_limited: wp.array[int],
+    tendon_range: wp.array2d[wp.vec2],
+    tendon_margin: wp.array2d[float],
+    tendon_stiffness: wp.array2d[float],
+    tendon_stiffnesspoly: wp.array2d[wp.vec2],
+    tendon_damping: wp.array2d[float],
+    tendon_dampingpoly: wp.array2d[wp.vec2],
+    tendon_frictionloss: wp.array2d[float],
+    wrap_type: wp.array[int],
+    wrap_objid: wp.array[int],
+    # Data in:
+    ten_Jslip_in: wp.array2d[float],
+    ten_length_in: wp.array2d[float],
+    cap_beta_in: wp.array2d[float],
+    tree_awake_in: wp.array2d[int],
+    # Data out:
+    tree_asleep_out: wp.array2d[int],
+    # Out:
+    woke_out: wp.array[int],
+  ):
+    worldid, tenid = wp.tid()
+
+    adr = tendon_adr[tenid]
+    num = tendon_num[tenid]
+
+    # Pass 1: Check if any tree involved in the tendon is awake
+    any_awake = int(0)
+    wakeval = int(K_AWAKE_VAL)
+
+    for i in range(num):
+      idx = adr + i
+      t_type = wrap_type[idx]
+      t_objid = wrap_objid[idx]
+      t = int(-1)
+      if t_type == WrapType.JOINT:
+        t = body_treeid[jnt_bodyid[t_objid]]
+      elif t_type == WrapType.SITE:
+        t = body_treeid[site_bodyid[t_objid]]
+      elif t_type == WrapType.SPHERE or t_type == WrapType.CYLINDER or t_type == WrapType.SPOOL:
+        t = body_treeid[geom_bodyid[t_objid]]
+
+      if t >= 0:
+        if tree_awake_in[worldid, t] == 1:
+          any_awake = 1
+          val = tree_asleep_out[worldid, t]
+          if val < wakeval:
+            wakeval = val
+
+    # Pass 2: Wake sleeping trees if limit, frictionloss, capstan, or discrete metric is active
+    if any_awake == 1:
+      has_limit = (
+        not (opt_disableflags & DisableBit.CONSTRAINT)
+        and not (opt_disableflags & DisableBit.LIMIT)
+        and _tendon_limit_active(tendon_limited, tendon_range, tendon_margin, ten_length_in, worldid, tenid)
+      )
+      has_capstan_active = bool(False)
+      if wp.static(has_capstan):
+        # Match C mj_wakeTendon (engine_sleep.c): gate capstan wake on two-tree tendons with
+        # opposite awake states (models with treenum > 2 mark all trees AUTO_NEVER in mj_setConst).
+        if (
+          tendon_treenum[tenid] == 2
+          and not (opt_disableflags & DisableBit.CONSTRAINT)
+          and not (opt_disableflags & DisableBit.FRICTIONLOSS)
+          and tendon_capnum[tenid] > 0
+        ):
+          tid = tendon_treeid[tenid]
+          if tree_awake_in[worldid, tid[0]] != tree_awake_in[worldid, tid[1]]:
+            capadr = tendon_capadr[tenid]
+            capnum = tendon_capnum[tenid]
+            slipadr = tendon_slipadr[tenid]
+            nnz = ten_J_rownnz[tenid]
+            for b in range(capnum):
+              if support.capstan_bend_active(ten_Jslip_in, cap_beta_in, worldid, capadr, slipadr, nnz, b):
+                has_capstan_active = True
+                break
+      has_friction = (
+        not (opt_disableflags & DisableBit.CONSTRAINT)
+        and not (opt_disableflags & DisableBit.FRICTIONLOSS)
+        and (tendon_frictionloss[worldid % tendon_frictionloss.shape[0], tenid] > 0.0 or has_capstan_active)
+      )
+      is_metric = opt_integrator == IntegratorType.DISCRETE and support.eff_tendon_possible(
+        opt_disableflags,
+        tendon_actuatorid,
+        tendon_stiffness,
+        tendon_stiffnesspoly,
+        tendon_damping,
+        tendon_dampingpoly,
+        worldid,
+        tenid,
+      )
+      if has_limit or has_friction or is_metric:
+        for i in range(num):
+          idx = adr + i
+          t_type = wrap_type[idx]
+          t_objid = wrap_objid[idx]
+          t = int(-1)
+          if t_type == WrapType.JOINT:
+            t = body_treeid[jnt_bodyid[t_objid]]
+          elif t_type == WrapType.SITE:
+            t = body_treeid[site_bodyid[t_objid]]
+          elif t_type == WrapType.SPHERE or t_type == WrapType.CYLINDER or t_type == WrapType.SPOOL:
+            t = body_treeid[geom_bodyid[t_objid]]
+
+          if t >= 0:
+            if tree_awake_in[worldid, t] == 0:
+              if _wake_tree(ntree, worldid, t, wakeval, tree_asleep_out) > 0:
+                woke_out[0] = 1
+
+  return kernel
 
 
 @wp.func
@@ -873,6 +1086,7 @@ def _wake_equality_kernel(
   # Data in:
   eq_active_in: wp.array2d[bool],  # kernel_analyzer: ignore
   tree_awake_in: wp.array2d[int],
+  body_awake_in: wp.array2d[int],
   # Data out:
   tree_asleep_out: wp.array2d[int],  # kernel_analyzer: ignore
   # Out:
@@ -888,22 +1102,25 @@ def _wake_equality_kernel(
   id2 = eq_obj2id[eqid]
 
   if eqtype == EqType.CONNECT or eqtype == EqType.WELD or eqtype == EqType.JOINT:
-    tree1 = int(-1)
-    tree2 = int(-1)
+    body1 = int(-1)
+    body2 = int(-1)
 
     if eqtype == EqType.CONNECT or eqtype == EqType.WELD:
       if eq_objtype[eqid] == ObjType.BODY:
-        tree1 = body_treeid[id1]
-        tree2 = body_treeid[id2]
+        body1 = id1
+        body2 = id2
       else:
-        tree1 = body_treeid[site_bodyid[id1]]
-        tree2 = body_treeid[site_bodyid[id2]]
+        body1 = site_bodyid[id1]
+        body2 = site_bodyid[id2]
     elif eqtype == EqType.JOINT:
-      tree1 = body_treeid[jnt_bodyid[id1]] if id1 >= 0 else -1
-      tree2 = body_treeid[jnt_bodyid[id2]] if id2 >= 0 else -1
+      body1 = jnt_bodyid[id1] if id1 >= 0 else -1
+      body2 = jnt_bodyid[id2] if id2 >= 0 else -1
 
-    s1 = tree_awake_in[worldid, tree1] if tree1 >= 0 else SleepState.STATIC
-    s2 = tree_awake_in[worldid, tree2] if tree2 >= 0 else SleepState.STATIC
+    tree1 = body_treeid[body1] if body1 >= 0 else -1
+    tree2 = body_treeid[body2] if body2 >= 0 else -1
+
+    s1 = tree_awake_in[worldid, tree1] if tree1 >= 0 else (body_awake_in[worldid, body1] if body1 >= 0 else SleepState.STATIC)
+    s2 = tree_awake_in[worldid, tree2] if tree2 >= 0 else (body_awake_in[worldid, body2] if body2 >= 0 else SleepState.STATIC)
 
     if s1 != SleepState.ASLEEP and s2 != SleepState.ASLEEP:
       return
@@ -1151,11 +1368,10 @@ def wake_tendon(m: types.Model, d: types.Data, woke: Optional[wp.array] = None):
   if woke is None:
     woke = wp.empty(1, dtype=int)
   wp.launch(
-    _wake_tendon_kernel,
+    _wake_tendon_kernel(bool(m.ncap)),
     dim=(d.nworld, m.ntendon),
     inputs=[
       m.ntree,
-      m.ntendon,
       m.opt.integrator,
       m.opt.disableflags,
       m.body_treeid,
@@ -1164,7 +1380,13 @@ def wake_tendon(m: types.Model, d: types.Data, woke: Optional[wp.array] = None):
       m.site_bodyid,
       m.tendon_adr,
       m.tendon_num,
+      m.tendon_capadr,
+      m.tendon_capnum,
+      m.tendon_slipadr,
       m.tendon_actuatorid,
+      m.tendon_treenum,
+      m.tendon_treeid,
+      m.ten_J_rownnz,
       m.tendon_limited,
       m.tendon_range,
       m.tendon_margin,
@@ -1175,7 +1397,9 @@ def wake_tendon(m: types.Model, d: types.Data, woke: Optional[wp.array] = None):
       m.tendon_frictionloss,
       m.wrap_type,
       m.wrap_objid,
+      d.ten_Jslip,
       d.ten_length,
+      d.cap_beta,
       d.tree_awake,
     ],
     outputs=[d.tree_asleep, woke],
@@ -1221,6 +1445,7 @@ def wake_equality(m: types.Model, d: types.Data, woke: Optional[wp.array] = None
       m.flex_rodedge_jnt,
       d.eq_active,
       d.tree_awake,
+      d.body_awake,
     ],
     outputs=[d.tree_asleep, woke],
   )
@@ -1231,10 +1456,10 @@ def _sweep_awake_trees(  # kernel_analyzer: ignore
   # Model:
   nbody: int,
   body_treeid: wp.array[int],
-  dof_length: wp.array[float],
+  dof_length: wp.array2d[float],
   tree_dofadr: wp.array[int],
   tree_dofnum: wp.array[int],
-  tree_sleep_policy: wp.array[int],
+  tree_sleep_policy: wp.array2d[int],
   # Data in:
   nefc_in: wp.array[int],
   nisland_in: wp.array[int],
@@ -1318,6 +1543,7 @@ def _build_cycles(  # kernel_analyzer: ignore
   tree_asleep_out: wp.array2d[int],  # kernel_analyzer: ignore
   qvel_out: wp.array2d[float],  # kernel_analyzer: ignore
   qacc_out: wp.array2d[float],  # kernel_analyzer: ignore
+  qacc_smooth_out: wp.array2d[float],  # kernel_analyzer: ignore
   # Out:
   nslept_out: wp.array[int],
 ):
@@ -1348,6 +1574,7 @@ def _build_cycles(  # kernel_analyzer: ignore
           for d in range(dofnum):
             qvel_out[worldid, dofadr + d] = 0.0
             qacc_out[worldid, dofadr + d] = 0.0
+            qacc_smooth_out[worldid, dofadr + d] = 0.0
 
       if first_tree != -1:
         tree_asleep_out[worldid, prev_tree] = first_tree
@@ -1365,6 +1592,7 @@ def _build_cycles(  # kernel_analyzer: ignore
         for d in range(dofnum):
           qvel_out[worldid, dofadr + d] = 0.0
           qacc_out[worldid, dofadr + d] = 0.0
+          qacc_smooth_out[worldid, dofadr + d] = 0.0
 
   if asleep_any != 0:
     nslept_out[0] = 1
@@ -1460,7 +1688,238 @@ def sleep(m: types.Model, d: types.Data) -> wp.array:
       d.tree_asleep,
       d.qvel,
       d.qacc,
+      d.qacc_smooth,
       nslept,
     ],
   )
   return nslept
+
+
+@wp.func
+def _tendon_sleep_state(
+  # Model:
+  tendon_treenum: wp.array[int],
+  tendon_treeid: wp.array[wp.vec2i],
+  # Data in:
+  tree_awake_in: wp.array2d[int],
+  # In:
+  worldid: int,
+  tenid: int,
+) -> int:
+  treenum = tendon_treenum[tenid]
+  if treenum == 1:
+    return int(SleepState.AWAKE) if tree_awake_in[worldid, tendon_treeid[tenid][0]] != 0 else int(SleepState.ASLEEP)
+  if treenum == 2:
+    tid = tendon_treeid[tenid]
+    if tree_awake_in[worldid, tid[0]] != 0 or tree_awake_in[worldid, tid[1]] != 0:
+      return int(SleepState.AWAKE)
+    return int(SleepState.ASLEEP)
+  return int(SleepState.STATIC) if treenum == 0 else int(SleepState.AWAKE)
+
+
+@wp.func
+def _subtree_sleep_state(
+  # Model:
+  body_subtreenum: wp.array[int],
+  # Data in:
+  body_awake_in: wp.array2d[int],
+  # In:
+  worldid: int,
+  bodyid: int,
+) -> int:
+  state = body_awake_in[worldid, bodyid]
+  if state != int(SleepState.STATIC):
+    return state
+
+  has_asleep = bool(False)
+  for b in range(bodyid + 1, bodyid + body_subtreenum[bodyid]):
+    b_state = body_awake_in[worldid, b]
+    if b_state == int(SleepState.AWAKE):
+      return int(SleepState.AWAKE)
+    if b_state == int(SleepState.ASLEEP):
+      has_asleep = True
+  return int(SleepState.ASLEEP) if has_asleep else int(SleepState.STATIC)
+
+
+@wp.func
+def _obj_sleep_state(
+  # Model:
+  jnt_bodyid: wp.array[int],
+  geom_bodyid: wp.array[int],
+  site_bodyid: wp.array[int],
+  cam_bodyid: wp.array[int],
+  light_bodyid: wp.array[int],
+  tendon_treenum: wp.array[int],
+  tendon_treeid: wp.array[wp.vec2i],
+  actuator_trntype: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  # Data in:
+  tree_awake_in: wp.array2d[int],
+  body_awake_in: wp.array2d[int],
+  # In:
+  worldid: int,
+  objtype: int,
+  objid: int,
+) -> int:
+  if objtype == int(ObjType.BODY) or objtype == int(ObjType.XBODY):
+    return body_awake_in[worldid, objid]
+  if objtype == int(ObjType.JOINT):
+    return body_awake_in[worldid, jnt_bodyid[objid]]
+  if objtype == int(ObjType.SITE):
+    return body_awake_in[worldid, site_bodyid[objid]]
+  if objtype == int(ObjType.GEOM):
+    return body_awake_in[worldid, geom_bodyid[objid]]
+  if objtype == int(ObjType.CAMERA):
+    return body_awake_in[worldid, cam_bodyid[objid]]
+  if objtype == int(ObjType.LIGHT):
+    return body_awake_in[worldid, light_bodyid[objid]]
+  if objtype == int(ObjType.MESH):
+    return int(SleepState.STATIC)
+  if objtype == int(ObjType.TENDON):
+    return _tendon_sleep_state(tendon_treenum, tendon_treeid, tree_awake_in, worldid, objid)
+  if objtype == int(ObjType.ACTUATOR):
+    trntype = actuator_trntype[objid]
+    trnid = actuator_trnid[objid]
+    if trntype == int(TrnType.JOINT) or trntype == int(TrnType.JOINTINPARENT):
+      return body_awake_in[worldid, jnt_bodyid[trnid[0]]]
+    if trntype == int(TrnType.TENDON):
+      return _tendon_sleep_state(tendon_treenum, tendon_treeid, tree_awake_in, worldid, trnid[0])
+    if trntype == int(TrnType.SLIDERCRANK):
+      s1 = body_awake_in[worldid, site_bodyid[trnid[0]]]
+      s2 = body_awake_in[worldid, site_bodyid[trnid[1]]]
+      return int(SleepState.AWAKE) if (s1 == int(SleepState.AWAKE) or s2 == int(SleepState.AWAKE)) else int(SleepState.ASLEEP)
+    if trntype == int(TrnType.SITE):
+      s1 = body_awake_in[worldid, site_bodyid[trnid[0]]]
+      if trnid[1] == -1:
+        return s1
+      s2 = body_awake_in[worldid, site_bodyid[trnid[1]]]
+      if s1 == int(SleepState.AWAKE) or s2 == int(SleepState.AWAKE):
+        return int(SleepState.AWAKE)
+      return (
+        int(SleepState.ASLEEP) if (s1 == int(SleepState.ASLEEP) or s2 == int(SleepState.ASLEEP)) else int(SleepState.STATIC)
+      )
+    if trntype == int(TrnType.BODY):
+      return body_awake_in[worldid, trnid[0]]
+  # ObjType.FLEX and unwrapped TrnType variants (e.g. mjTRN_SO3) default to AWAKE.
+  return int(SleepState.AWAKE)
+
+
+@wp.func
+def sensor_sleep_state(
+  # Model:
+  body_mass: wp.array2d[float],
+  body_subtreemass: wp.array2d[float],
+  jnt_bodyid: wp.array[int],
+  geom_bodyid: wp.array[int],
+  site_bodyid: wp.array[int],
+  cam_bodyid: wp.array[int],
+  light_bodyid: wp.array[int],
+  tendon_treenum: wp.array[int],
+  tendon_treeid: wp.array[wp.vec2i],
+  actuator_trntype: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  sensor_type: wp.array[int],
+  sensor_objtype: wp.array[int],
+  sensor_objid: wp.array[int],
+  sensor_reftype: wp.array[int],
+  sensor_refid: wp.array[int],
+  body_subtreenum: wp.array[int],
+  # Data in:
+  tree_awake_in: wp.array2d[int],
+  body_awake_in: wp.array2d[int],
+  # In:
+  worldid: int,
+  sensorid: int,
+) -> int:
+  """Return sensor sleep state (AWAKE or ASLEEP), matching MuJoCo C sensorSleepState."""
+  st = sensor_type[sensorid]
+  objtype = sensor_objtype[sensorid]
+  reftype = sensor_reftype[sensorid]
+  objid = sensor_objid[sensorid]
+  refid = sensor_refid[sensorid]
+
+  if st == int(SensorType.USER) or st == int(SensorType.RANGEFINDER):
+    return int(SleepState.AWAKE)
+  if st == int(SensorType.CONTACT) and (objtype == int(ObjType.SITE) or reftype == int(ObjType.SITE)):
+    return int(SleepState.AWAKE)
+  if st == int(SensorType.TACTILE):
+    s_ref = _obj_sleep_state(
+      jnt_bodyid,
+      geom_bodyid,
+      site_bodyid,
+      cam_bodyid,
+      light_bodyid,
+      tendon_treenum,
+      tendon_treeid,
+      actuator_trntype,
+      actuator_trnid,
+      tree_awake_in,
+      body_awake_in,
+      worldid,
+      reftype,
+      refid,
+    )
+    return int(SleepState.ASLEEP) if s_ref == int(SleepState.ASLEEP) else int(SleepState.AWAKE)
+
+  use_obj_subtree = (st == int(SensorType.CONTACT) and objtype == int(ObjType.XBODY)) or (
+    st == int(SensorType.INSIDESITE) and objtype == int(ObjType.XBODY)
+  )
+  if (
+    not use_obj_subtree
+    and st == int(SensorType.INSIDESITE)
+    and objtype == int(ObjType.BODY)
+    and objid > 0
+    and body_mass[worldid % body_mass.shape[0], objid] < MJ_MINVAL
+    and body_subtreemass[worldid % body_subtreemass.shape[0], objid] >= MJ_MINVAL
+  ):
+    use_obj_subtree = True
+
+  if use_obj_subtree:
+    s_obj = _subtree_sleep_state(body_subtreenum, body_awake_in, worldid, objid)
+  else:
+    s_obj = _obj_sleep_state(
+      jnt_bodyid,
+      geom_bodyid,
+      site_bodyid,
+      cam_bodyid,
+      light_bodyid,
+      tendon_treenum,
+      tendon_treeid,
+      actuator_trntype,
+      actuator_trnid,
+      tree_awake_in,
+      body_awake_in,
+      worldid,
+      objtype,
+      objid,
+    )
+
+  if st == int(SensorType.CONTACT) and reftype == int(ObjType.XBODY):
+    s_ref = _subtree_sleep_state(body_subtreenum, body_awake_in, worldid, refid)
+  else:
+    s_ref = _obj_sleep_state(
+      jnt_bodyid,
+      geom_bodyid,
+      site_bodyid,
+      cam_bodyid,
+      light_bodyid,
+      tendon_treenum,
+      tendon_treeid,
+      actuator_trntype,
+      actuator_trnid,
+      tree_awake_in,
+      body_awake_in,
+      worldid,
+      reftype,
+      refid,
+    )
+
+  if objtype == int(ObjType.UNKNOWN) and reftype == int(ObjType.UNKNOWN):
+    return int(SleepState.AWAKE)
+  if objtype == int(ObjType.UNKNOWN):
+    return int(SleepState.ASLEEP) if s_ref == int(SleepState.ASLEEP) else int(SleepState.AWAKE)
+  if reftype == int(ObjType.UNKNOWN):
+    return int(SleepState.ASLEEP) if s_obj == int(SleepState.ASLEEP) else int(SleepState.AWAKE)
+  if s_obj == int(SleepState.AWAKE) or s_ref == int(SleepState.AWAKE):
+    return int(SleepState.AWAKE)
+  return int(SleepState.ASLEEP)

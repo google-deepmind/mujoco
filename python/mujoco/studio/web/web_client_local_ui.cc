@@ -532,32 +532,62 @@ void RoleWindow::DrawRoleChip(const SessionView& view) {
 
 // The spectator's camera: a combo drawn as plain text (no arrow; the hover
 // highlight is affordance enough) followed by the word "camera", so it
-// reads "Controller camera". Sized to its widest option so nothing shifts
-// on selection. The indices are [SpectatorCamMode].
-// TODO(matijak): Use the studio camera-selection UI here in future, so
-// a spectator can also pick any camera defined in the model.
+// reads "Controller camera" or "wrist_cam camera". Lists the built-in free
+// and follow modes followed by any fixed cameras defined in the model.
 void RoleWindow::DrawCameraToken(const SessionView& view,
                                  SessionActions& actions, bool compact) {
   static constexpr const char* kModes[] = {"Tumble", "WASD", "Controller"};
   static constexpr const char* kCompactModes[] = {"Tumble", "WASD", "Follow"};
-  constexpr int kNumModes = 3;
+  constexpr int kNumBuiltInModes = kSpecCamModelBase;
+  const int num_model_cams = static_cast<int>(view.model_cameras.size());
+  const int num_total = kNumBuiltInModes + num_model_cams;
   const char* const* preview_modes = compact ? kCompactModes : kModes;
+  const int current = std::clamp(view.camera_mode, 0, num_total - 1);
+
+  const char* preview_label =
+      current < kNumBuiltInModes
+          ? preview_modes[current]
+          : view.model_cameras[current - kSpecCamModelBase].c_str();
+  const char* full_label =
+      current < kNumBuiltInModes
+          ? kModes[current]
+          : view.model_cameras[current - kSpecCamModelBase].c_str();
+
+  // Size to at least the widest built-in mode so switching built-in modes does
+  // not shift the bar, growing for longer model camera names up to a safe cap
+  // (in compact portrait viewports, stay within the built-in width so the role
+  // bar never overflows).
   float widest = 0.0f;
-  for (int i = 0; i < kNumModes; ++i) {
+  for (int i = 0; i < kNumBuiltInModes; ++i) {
     widest = std::max(widest, ImGui::CalcTextSize(preview_modes[i]).x);
   }
+  const float max_text_w = compact ? widest : Px(180.0f);
+  const float text_w = std::min(
+      max_text_w, std::max(widest, ImGui::CalcTextSize(preview_label).x));
   ImGui::SetNextItemWidth(
-      std::ceil(widest + 2.0f * ImGui::GetStyle().FramePadding.x));
-  const int current = std::clamp(view.camera_mode, 0, kNumModes - 1);
-  if (ImGui::BeginCombo("##camera", preview_modes[current],
+      std::ceil(text_w + 2.0f * ImGui::GetStyle().FramePadding.x));
+
+  if (ImGui::BeginCombo("##camera", preview_label,
                         ImGuiComboFlags_NoArrowButton)) {
-    for (int i = 0; i < kNumModes; ++i) {
+    for (int i = 0; i < kNumBuiltInModes; ++i) {
       if (ImGui::Selectable(kModes[i], i == current)) {
         actions.SetCameraMode(i);
       }
     }
+    if (num_model_cams > 0) {
+      ImGui::Separator();
+      for (int i = 0; i < num_model_cams; ++i) {
+        ImGui::PushID(i);
+        const int mode = kSpecCamModelBase + i;
+        if (ImGui::Selectable(view.model_cameras[i].c_str(), mode == current)) {
+          actions.SetCameraMode(mode);
+        }
+        ImGui::PopID();
+      }
+    }
     ImGui::EndCombo();
   }
+  ImGui::SetItemTooltip("Camera: %s", full_label);
   if (!compact) {
     ImGui::SameLine(0.0f, Px(4.0f));
     ImGui::AlignTextToFramePadding();

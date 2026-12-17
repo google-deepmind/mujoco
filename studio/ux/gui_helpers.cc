@@ -22,7 +22,7 @@
 
 #include <mujoco/mjxmacro.h>
 #include <mujoco/mujoco.h>
-#include "engine/engine_vis_visualize.h"
+#include "engine/engine_vis_camera.h"
 
 namespace mujoco::studio {
 

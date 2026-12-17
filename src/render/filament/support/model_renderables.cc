@@ -14,6 +14,7 @@
 
 #include "render/filament/support/model_renderables.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -251,6 +252,14 @@ void ModelRenderables::UpdateQuality() {
       SetGeomMesh(sites_[i].get(), model_resources_, type, model->site_dataid[i]);
     }
   }
+  for (int i = 0; i < model->nflex; ++i) {
+    if (model->flex_dim[i] == 1 && !flex_box_mesh_[i]) {
+      for (auto& edge : flexes_[i]) {
+        mjrf_setRenderableGeomMesh(edge.get(), mjGEOM_CAPSULE, nstack, nslice,
+                                   1);
+      }
+    }
+  }
   for (auto& [_, pair] : slider_cranks_) {
     mjrf_setRenderableGeomMesh(pair[0].get(), mjGEOM_CYLINDER, nstack, nslice,
                                nquad);
@@ -339,7 +348,8 @@ void ModelRenderables::Update(const mjData* data) {
           for (auto& edge : edges) {
             mjrf_setRenderableGeomMesh(edge.get(),
                                        is_box ? mjGEOM_BOX : mjGEOM_CAPSULE,
-                                       is_box ? 1 : 4, is_box ? 1 : 8, 1);
+                                       is_box ? 1 : numstacks_,
+                                       is_box ? 1 : numslices_, 1);
           }
           flex_box_mesh_[i] = is_box;
         }
@@ -571,7 +581,8 @@ void ModelRenderables::AddFlexGeoms() {
         auto renderable = CreateRenderable(ctx, params);
         mjrf_setRenderableGeomMesh(renderable.get(),
                                    is_box ? mjGEOM_BOX : mjGEOM_CAPSULE,
-                                   is_box ? 1 : 4, is_box ? 1 : 8, 1);
+                                   is_box ? 1 : numstacks_,
+                                   is_box ? 1 : numslices_, 1);
         mjrf_setRenderableSize(renderable.get(), size);
         mjrf_setRenderableMaterial(renderable.get(), &material);
         parts.push_back(std::move(renderable));
@@ -734,8 +745,13 @@ void ModelRenderables::UpdateSpatialTendons(const mjData* data, int tendon_id) {
 
   // Gather the points that define the tendon. We'll use a simple cache to avoid
   // excessive reallocations.
+  const float* rgba = model->tendon_rgba + (4 * tendon_id);
+  const bool defgray = model->tendon_matid[tendon_id] == -1 && rgba[0] == 0.5 &&
+                       rgba[1] == 0.5 && rgba[2] == 0.5 && rgba[3] == 1;
   point_cache_.clear();
-  GatherSpatialTendonPoints(model, data, tendon_id, point_cache_);
+  tension_cache_.clear();
+  GatherSpatialTendonPoints(model, data, tendon_id, point_cache_,
+                            defgray ? &tension_cache_ : nullptr);
 
   // Tendons are composed on N "segments" represented by cylinder geoms.
   // We adjust the number of segments we need to match the number of points.
@@ -749,14 +765,15 @@ void ModelRenderables::UpdateSpatialTendons(const mjData* data, int tendon_id) {
   }
 
   mjrfMaterial material = GetMaterial(mjOBJ_TENDON, tendon_id, data);
+  const float base_rgb[3] = {material.color[0], material.color[1],
+                             material.color[2]};
 
-  // If tendon has no explicit color then color it using limit impedance. We
-  // use the model color not the material color since the material color may
-  // have been overridden.
-  const float* rgba = model->tendon_rgba + (4 * tendon_id);
-  if (model->tendon_matid[tendon_id] == -1 && rgba[0] == 0.5 &&
-      rgba[1] == 0.5 && rgba[2] == 0.5 && rgba[3] == 1) {
-    mjtNum imp = 0;
+  // If tendon has no explicit color then color it using capstan tension (per
+  // segment, below) and limit impedance. We use the model color not the
+  // material color since the material color may have been overridden.
+  mjtNum imp = 0;
+  const float* constraint = model->vis.rgba.constraint;
+  if (defgray) {
     int efc_start = data->ne + data->nf;
     int efc_end = efc_start + data->nl;
     for (int k = efc_start; k < efc_end; k++) {
@@ -766,7 +783,6 @@ void ModelRenderables::UpdateSpatialTendons(const mjData* data, int tendon_id) {
       }
     }
     const float scale = (1 - imp);
-    const float* constraint = model->vis.rgba.constraint;
     material.color[0] = scale * material.color[0] + imp * constraint[0];
     material.color[1] = scale * material.color[1] + imp * constraint[1];
     material.color[2] = scale * material.color[2] + imp * constraint[2];
@@ -780,6 +796,9 @@ void ModelRenderables::UpdateSpatialTendons(const mjData* data, int tendon_id) {
     }
   }
 
+  const bool has_cap = !tension_cache_.empty();
+  const double tref = has_cap ? data->ten_tref[tendon_id] : 0.0;
+  const double inv_ln2 = has_cap ? 1.0 / std::log(2.0) : 0.0;
   const float3 offset = ReadFloat3(vopts_.offset);
   for (int i = 0; i < point_cache_.size(); i += 2) {
     mjrfRenderable* renderable = segments[i / 2].get();
@@ -787,6 +806,21 @@ void ModelRenderables::UpdateSpatialTendons(const mjData* data, int tendon_id) {
     const float3 p0 = point_cache_[i + 0].xyz + offset;
     const float3 p1 = point_cache_[i + 1].xyz + offset;
     Connect(renderable, p0, p1, width);
+    // Capstan tension: mix towards actuatorpositive above the reference tension
+    // and towards actuatornegative below, saturating at a factor of 2, then
+    // apply the limit color.
+    if (has_cap) {
+      float u = static_cast<float>(std::clamp(
+          std::log(static_cast<double>(tension_cache_[i / 2]) / tref) * inv_ln2,
+          -1.0, 1.0));
+      const float* tgt = u < 0 ? model->vis.rgba.actuatornegative
+                               : model->vis.rgba.actuatorpositive;
+      float a = std::abs(u);
+      for (int k = 0; k < 3; ++k) {
+        float c = (1 - a) * base_rgb[k] + a * tgt[k];
+        material.color[k] = (1 - imp) * c + imp * constraint[k];
+      }
+    }
     mjrf_setRenderableMaterial(renderable, &material);
   }
 }

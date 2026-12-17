@@ -14,6 +14,8 @@
 
 #include "studio/ux/gui.h"
 
+#include <string>
+
 #include "testing/base/public/gunit.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -135,6 +137,87 @@ TEST(GuiTest, ConfigureDockingLayoutReservesStatusBarHeight) {
   const float full_h = measure_dock_height(0.0f);
   EXPECT_FLOAT_EQ(measure_dock_height(-10.0f), full_h);
   EXPECT_FLOAT_EQ(measure_dock_height(40.0f), full_h - 40.0f);
+}
+
+TEST(GuiTest, GetDockNodesReturnsFreshAndIniRestoredNodes) {
+  ImGuiContext* ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
+  ImGui::NewFrame();
+  ConfigureDockingLayout(/*show_toolbar=*/false);
+  const DockNodes fresh = GetDockNodes();
+  // Open built-in panes so their DockIds are persisted when saving INI.
+  ImGui::Begin("Options");
+  ImGui::End();
+  ImGui::Begin("Inspector");
+  ImGui::End();
+  ImGui::Begin("Properties");
+  ImGui::End();
+  ImGui::Begin("Console");
+  ImGui::End();
+  ImGui::Begin("Profiler");
+  ImGui::End();
+  ImGui::EndFrame();
+
+  EXPECT_NE(fresh.root, 0u);
+  EXPECT_NE(fresh.main, 0u);
+  EXPECT_NE(fresh.options, 0u);
+  EXPECT_NE(fresh.inspector, 0u);
+  EXPECT_NE(fresh.properties, 0u);
+  EXPECT_NE(fresh.console, 0u);
+  EXPECT_NE(fresh.profiler, 0u);
+  EXPECT_NE(fresh.options, fresh.inspector);
+  EXPECT_NE(fresh.inspector, fresh.console);
+
+  const std::string ini = ImGui::SaveIniSettingsToMemory();
+  ImGui::DestroyContext(ctx);
+
+  // Reloading from saved INI skips `first_time` in ConfigureDockingLayout;
+  // GetDockNodes() must still resolve every pane dock ID.
+  ImGuiContext* restored_ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
+  ImGui::LoadIniSettingsFromMemory(ini.c_str(), ini.size());
+  ImGui::NewFrame();
+  ConfigureDockingLayout(/*show_toolbar=*/false);
+  const DockNodes restored = GetDockNodes();
+  ImGui::EndFrame();
+
+  EXPECT_EQ(restored.root, fresh.root);
+  EXPECT_EQ(restored.main, fresh.main);
+  EXPECT_EQ(restored.options, fresh.options);
+  EXPECT_EQ(restored.inspector, fresh.inspector);
+  EXPECT_EQ(restored.properties, fresh.properties);
+  EXPECT_EQ(restored.console, fresh.console);
+  EXPECT_EQ(restored.profiler, fresh.profiler);
+  ImGui::DestroyContext(restored_ctx);
+}
+
+TEST(GuiTest, GetDockNodesResolvesUnopenedBuiltInPanesAfterIniReload) {
+  ImGuiContext* ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
+  ImGui::NewFrame();
+  ConfigureDockingLayout(/*show_toolbar=*/false);
+  const DockNodes fresh = GetDockNodes();
+  // Match default Studio startup: Console and Profiler are never opened.
+  ImGui::Begin("Options");
+  ImGui::End();
+  ImGui::Begin("Inspector");
+  ImGui::End();
+  ImGui::EndFrame();
+
+  const std::string ini = ImGui::SaveIniSettingsToMemory();
+  ImGui::DestroyContext(ctx);
+
+  ImGuiContext* restored_ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
+  ImGui::LoadIniSettingsFromMemory(ini.c_str(), ini.size());
+  ImGui::NewFrame();
+  ConfigureDockingLayout(/*show_toolbar=*/false);
+  const DockNodes restored = GetDockNodes();
+  ImGui::EndFrame();
+
+  EXPECT_NE(restored.console, 0u);
+  EXPECT_NE(restored.profiler, 0u);
+  EXPECT_EQ(restored.options, fresh.options);
+  EXPECT_EQ(restored.inspector, fresh.inspector);
+  EXPECT_EQ(restored.console, fresh.console);
+  EXPECT_EQ(restored.profiler, fresh.profiler);
+  ImGui::DestroyContext(restored_ctx);
 }
 
 }  // namespace

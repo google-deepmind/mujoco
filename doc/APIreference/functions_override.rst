@@ -85,7 +85,7 @@ it:
   set if the new range would be inferred otherwise.
 - A stiffness or damping of a joint with :ref:`springdamper<body-joint-springdamper>`, and a control or activation
   range which was inherited with :ref:`inheritrange<actuator-position-inheritrange>`, are written in its place.
-- Elevation data of a height field which was read from a file is written in place of the file.
+- Elevation data of a height field which was read from a file or texture is written in place of it.
 - The relative pose of a :ref:`weld<equality-weld>` between bodies which is marked by a nonzero
   ``mjModel.eq_data[11]`` is written as computed, with a zero quaternion.
 
@@ -164,7 +164,9 @@ while mj_inverse maps from acceleration to force. Mathematically these functions
 numerically this may not always be the case because the forward dynamics rely on a constraint optimization algorithm
 which is usually terminated early. The difference between the results of forward and inverse dynamics can be computed
 with the function :ref:`mj_compareFwdInv`, which can be thought of as another solver accuracy check (as well as a
-general sanity check).
+general sanity check). With actuator-driven tendons that have :ref:`capstan friction<CCapstan>`, :ref:`mj_inverse`
+reads ``mjData.actuator_force`` as given rather than computing actuation, so call :ref:`mj_fwdActuation` (or
+:ref:`mj_forward`) first.
 
 The skip version of :ref:`mj_forward` and :ref:`mj_inverse` are useful for example when qpos was unchanged but qvel was
 changed (usually in the context of finite differencing). Then there is no point repeating the computations that only
@@ -234,6 +236,15 @@ Sub-tree linear velocity and angular momentum: compute ``subtree_linvel``, ``sub
 This function is triggered automatically if the subtree :ref:`velocity<sensor-subtreelinvel>` or
 :ref:`momentum<sensor-subtreeangmom>` sensors are present in the model.
 It is also triggered for :ref:`user sensors<sensor-user>` of :ref:`stage<sensor-user-needstage>` "vel".
+
+.. _mj_fwdAcceleration:
+
+Add up all non-constraint forces into ``qfrc_smooth`` and compute the unconstrained acceleration ``qacc_smooth``.
+
+:ref:`mj_forward` and :ref:`mj_step` do not compute ``qacc_smooth`` or ``efc_b`` on constrained
+:ref:`discrete<geIntegration>` Newton and CG steps (see :ref:`Warmstart<soWarmstart>`) and set both to zero. To get
+``qacc_smooth`` in that case, call :ref:`mj_fwdAcceleration` after :ref:`mj_forward`; it always computes it (and
+``efc_b`` is then ``J * qacc_smooth - efc_aref``, e.g., via :ref:`mj_mulJacVec`).
 
 .. _mj_rne:
 
@@ -1489,10 +1500,10 @@ nothing is discarded.
 Merge the textures and meshes of the spec which would compile to the same asset: textures with the same resolved file
 or buffer and the same parameters, meshes with the same resolved file or arrays and the same parameters, names
 excluded. The first asset of each group keeps its name, every reference to the others (materials, lights, geoms, sites,
-default classes, sensors, tuples) is rewritten to it, and the others are deleted as by :ref:`mjs_delete`, so pointers
-to them are no longer valid. An unnamed asset is left alone, as is a mesh with a plugin. Nothing is read from disk: a
-model which attaches the same sub-model several times is merged without its asset files. Returns the number of assets
-merged, 0 if the spec is unchanged, or -1 on error, in which case nothing is merged.
+height fields, default classes, sensors, tuples) is rewritten to it, and the others are deleted as by
+:ref:`mjs_delete`, so pointers to them are no longer valid. An unnamed asset is left alone, as is a mesh with a plugin.
+Nothing is read from disk: a model which attaches the same sub-model several times is merged without its asset files.
+Returns the number of assets merged, 0 if the spec is unchanged, or -1 on error, in which case nothing is merged.
 
 .. _mjs_adoptInertial:
 
@@ -1508,14 +1519,23 @@ To read an inferred inertial without adopting it, compile and look it up in :ref
 .. _mjs_makeFlex:
 
 Create a :ref:`flexcomp<body-flexcomp>` in ``body`` and return the resulting flex; the arguments correspond to the
-flexcomp attributes. If ``file`` is the name of an existing :ref:`mesh asset<asset-mesh>`, the flexcomp uses that mesh as
-with the :ref:`mesh<body-flexcomp-mesh>` attribute, otherwise ``file`` is the name of a mesh file. The flexcomp is
-expanded immediately, so later changes to the mesh asset do not affect the created flex.
+flexcomp attributes. The created flex inherits default properties from ``body``'s default class (falling back to
+``main``); passing a negative or ``NaN`` ``radius``, or a negative ``flatskin`` or ``elastic2d``, keeps the inherited
+default value. On ``box``, ``cylinder``, and 3D ``grid`` flexcomps, flat shading is still auto-enabled unless
+``flatskin`` is passed explicitly (non-negative) or set via XML ``<default><flex flatskin="..."/>``. If ``file`` is
+the name of an existing :ref:`mesh asset<asset-mesh>`, the flexcomp uses that mesh as with the
+:ref:`mesh<body-flexcomp-mesh>` attribute, otherwise ``file`` is the name of a mesh file. The flexcomp is expanded
+immediately, so later changes to the mesh asset do not affect the created flex.
+
+.. _mjs_makeFlexDefault:
+
+Same as :ref:`mjs_makeFlex`, using ``def`` as the flex's default class when non-null (without changing ``body``'s
+default class for generated child bodies or joints).
 
 .. _mjs_makeMesh:
 
 Generate a built-in procedural mesh of type :ref:`mjtMeshBuiltin` with the given parameters. Returns 0 on success; on
-failure, returns a nonzero value and sets the error of the spec. The parameters of the sphere, hemisphere, cone,
+failure, returns -1 and sets the error of the spec. The parameters of the sphere, hemisphere, cone,
 supersphere, supertorus, wedge and plate types are those of the corresponding :ref:`mesh/builtin<asset-mesh-builtin>`
 attribute. The procedural types below generate the same shapes as the corresponding :ref:`flexcomp<body-flexcomp>`
 types; their nodes are stored in double precision in ``usernode``.

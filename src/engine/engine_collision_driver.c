@@ -22,6 +22,7 @@
 #include <mujoco/mjmacro.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
+#include <mujoco/mjtype.h>
 #include "engine/engine_callback.h"
 #include "engine/engine_collision_continuous.h"
 #include "engine/engine_collision_convex.h"
@@ -30,7 +31,6 @@
 #include "engine/engine_collision_nonconvex.h"
 #include "engine/engine_collision_primitive.h"
 #include "engine/engine_collision_sdf.h"
-#include "engine/engine_thread.h"
 #include "engine/engine_core_constraint.h"
 #include "engine/engine_core_util.h"
 #include "engine/engine_crossplatform.h"
@@ -40,10 +40,10 @@
 #include "engine/engine_simd.h"
 #include "engine/engine_sleep.h"
 #include "engine/engine_sort.h"
+#include "engine/engine_thread.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
-#include "engine/engine_util_sparse.h"
 #include "engine/engine_util_spatial.h"
 
 
@@ -92,13 +92,10 @@ int mj_maxContact(const mjModel* m, int g1, int g2, int has_margin) {
     if (type1 == mjGEOM_PLANE || type2 == mjGEOM_PLANE) {
       return 4;
     }
-    if (type1 == mjGEOM_MESH || type2 == mjGEOM_MESH) {
-      return mjMAXCONPAIR;
-    }
     if (type1 == mjGEOM_HFIELD || type2 == mjGEOM_HFIELD) {
       return 0;
     }
-    return mjMIN(mjMAXCONPAIR, mjMAX(0, m->opt.sdf_initpoints));
+    return mjMAXCONPAIR;
   }
 
   if (type1 == mjGEOM_HFIELD || type2 == mjGEOM_HFIELD) {
@@ -208,7 +205,7 @@ static inline size_t alignArena(mjData* d, size_t alignment) {
 }
 
 
-// plane to geom_center squared distance, g1 is a plane
+// plane to geom_center signed distance, g1 is a plane
 static inline mjtNum planeGeomDist(const mjModel* m, const mjData* d, int g1, int g2) {
   const mjtNum* mat1 = d->geom_xmat + 9*g1;
   mjtNum norm[3] = {mat1[2], mat1[5], mat1[8]};
@@ -360,9 +357,10 @@ static inline mjtNum pairMinSize(const mjModel* m, int g1, int g2) {
 // return step sweep distance if geom g moves faster than min_size
 static mjtNum geomStepSweep(const mjModel* m, const mjData* d, int g, mjtNum min_size,
                             mjtNum dx[3], mjtNum dw[3]) {
-  if (dx) mji_zero3(dx);
-  if (dw) mji_zero3(dw);
-  if (g < 0 || m->geom_type[g] == mjGEOM_PLANE || !mjc_GeomSupported(m->geom_type[g])) {
+  if (dx) mju_zero3(dx);
+  if (dw) mju_zero3(dw);
+  if (g < 0 || m->geom_type[g] == mjGEOM_PLANE || m->geom_type[g] == mjGEOM_SDF ||
+      !mjc_GeomSupported(m->geom_type[g])) {
     return 0;
   }
   mjtNum dx_copy[3], dw_copy[3];
@@ -374,51 +372,66 @@ static mjtNum geomStepSweep(const mjModel* m, const mjData* d, int g, mjtNum min
     return 0;
   }
 
-  if (dx) mji_copy3(dx, dx_copy);
-  if (dw) mji_copy3(dw, dw_copy);
+  if (dx) mju_copy3(dx, dx_copy);
+  if (dw) mju_copy3(dw, dw_copy);
   return s;
 }
 
 
-// return 1 if any geom in body pair (b1, b2) sweeps past the pair's minimum geom half-thickness
-static int bodyPairHasFastGeom(const mjModel* m, const mjData* d, int b1, int b2) {
-  int adr1 = m->body_geomadr[b1], num1 = m->body_geomnum[b1];
-  int adr2 = m->body_geomadr[b2], num2 = m->body_geomnum[b2];
-  mjtNum min_size = mjMAXVAL;
-  for (int i = 0; i < num1; i++) {
-    int g = adr1 + i;
-    if ((!mjcb_contactfilter && filterGeomBody(m, g, b2)) ||
-        m->geom_type[g] == mjGEOM_PLANE || !mjc_GeomSupported(m->geom_type[g])) {
+// update min_size with the minimum half-thickness of supported non-plane geoms on body b vs other
+static mjtNum bodyMinGeomSize(const mjModel* m, int b, int other, mjtNum min_size) {
+  int adr = m->body_geomadr[b], num = m->body_geomnum[b];
+  for (int i=0; i < num; i++) {
+    int g = adr + i;
+    if ((!mjcb_contactfilter && filterGeomBody(m, g, other)) ||
+        m->geom_type[g] == mjGEOM_PLANE || m->geom_type[g] == mjGEOM_SDF ||
+        !mjc_GeomSupported(m->geom_type[g])) {
       continue;
     }
     min_size = mju_min(min_size, geomMinSize(m, g));
   }
-  for (int i = 0; i < num2; i++) {
-    int g = adr2 + i;
-    if ((!mjcb_contactfilter && filterGeomBody(m, g, b1)) ||
-        m->geom_type[g] == mjGEOM_PLANE || !mjc_GeomSupported(m->geom_type[g])) {
-      continue;
-    }
-    min_size = mju_min(min_size, geomMinSize(m, g));
-  }
-  if (min_size >= mjMAXVAL) {
-    return 0;
-  }
-  for (int i = 0; i < num1; i++) {
-    int g = adr1 + i;
-    if ((mjcb_contactfilter || !filterGeomBody(m, g, b2)) &&
-        geomStepSweep(m, d, g, min_size, NULL, NULL) > 0) {
-      return 1;
-    }
-  }
-  for (int i = 0; i < num2; i++) {
-    int g = adr2 + i;
-    if ((mjcb_contactfilter || !filterGeomBody(m, g, b1)) &&
+  return min_size;
+}
+
+
+// return 1 if any unfiltered geom on body b (against other) sweeps past min_size
+static int bodyHasFastGeom(const mjModel* m, const mjData* d, int b, int other, mjtNum min_size) {
+  int adr = m->body_geomadr[b], num = m->body_geomnum[b];
+  for (int i=0; i < num; i++) {
+    int g = adr + i;
+    if ((mjcb_contactfilter || !filterGeomBody(m, g, other)) &&
         geomStepSweep(m, d, g, min_size, NULL, NULL) > 0) {
       return 1;
     }
   }
   return 0;
+}
+
+
+// return 1 if any geom in body pair (b1, b2) sweeps past the pair's minimum geom half-thickness
+static int bodyPairHasFastGeom(const mjModel* m, const mjData* d, int b1, int b2) {
+  mjtNum min_size = bodyMinGeomSize(m, b1, b2, mjMAXVAL);
+  min_size = bodyMinGeomSize(m, b2, b1, min_size);
+  if (min_size >= mjMAXVAL) {
+    return 0;
+  }
+  return bodyHasFastGeom(m, d, b1, b2, min_size) || bodyHasFastGeom(m, d, b2, b1, min_size);
+}
+
+
+// return 1 if swept bounding sphere of geom g lies strictly past margin of plane gplane
+static inline int filterPlaneSwept(const mjModel* m, const mjData* d, int gplane, int g,
+                                   const mjtNum dx[3], mjtNum sweep, mjtNum margin) {
+  if (m->geom_type[gplane] != mjGEOM_PLANE || m->geom_rbound[g] <= 0) {
+    return 0;
+  }
+  mjtNum dist = planeGeomDist(m, d, gplane, g);
+  if (sweep > 0) {
+    const mjtNum* mat = d->geom_xmat + 9*gplane;
+    mjtNum n[3] = {mat[2], mat[5], mat[8]};
+    dist = mju_min(dist, dist + mju_dot3(n, dx));
+  }
+  return dist > margin + m->geom_rbound[g];
 }
 
 
@@ -432,7 +445,7 @@ static inline int filterSphereStatic(const mjModel* m, const mjData* d,
   if (r1 > 0 && r2 > 0) {
     mjtNum bound = r1 + r2 + margin;
     mjtNum dif[3];
-    mji_sub3(dif, d->geom_xpos + 3*g2, d->geom_xpos + 3*g1);
+    mju_sub3(dif, d->geom_xpos + 3*g2, d->geom_xpos + 3*g1);
     return mju_dot3(dif, dif) > bound*bound;
   }
 
@@ -448,7 +461,7 @@ static inline int filterSphereStatic(const mjModel* m, const mjData* d,
 
 
 // filter contact based on bounding sphere test (swept over step for fast geoms)
-static int mj_filterSphere(const mjModel* m, mjData* d, int g1, int g2, mjtNum margin) {
+static int mj_filterSphere(const mjModel* m, const mjData* d, int g1, int g2, mjtNum margin) {
   // static bounding sphere test when speculative collisions are disabled
   if (!speculativeEnabled(m)) {
     return filterSphereStatic(m, d, g1, g2, margin);
@@ -480,34 +493,13 @@ static int mj_filterSphere(const mjModel* m, mjData* d, int g1, int g2, mjtNum m
 
     // tau is the minimum of |diff + t*v|^2 on the line segment [0, 1]
     mjtNum tau = (vv > mjMINVAL) ? mju_clip(-mju_dot3(diff, v) / vv, 0.0, 1.0) : 0.0;
-    mji_addScl3(closest, diff, v, tau);
+    mju_addScl3(closest, diff, v, tau);
     return mju_dot3(closest, closest) > bound * bound;
   }
 
   // one geom is a plane
-  if (m->geom_type[g1] == mjGEOM_PLANE && m->geom_rbound[g2] > 0) {
-    mjtNum dist = planeGeomDist(m, d, g1, g2);
-    if (s2 > 0) {
-      const mjtNum* mat1 = d->geom_xmat + 9*g1;
-      mjtNum n1[3] = {mat1[2], mat1[5], mat1[8]};
-      dist = mju_min(dist, dist + mju_dot3(n1, dx2));
-    }
-    if (dist > margin + m->geom_rbound[g2]) {
-      return 1;
-    }
-  }
-  if (m->geom_type[g2] == mjGEOM_PLANE && m->geom_rbound[g1] > 0) {
-    mjtNum dist = planeGeomDist(m, d, g2, g1);
-    if (s1 > 0) {
-      const mjtNum* mat2 = d->geom_xmat + 9*g2;
-      mjtNum n2[3] = {mat2[2], mat2[5], mat2[8]};
-      dist = mju_min(dist, dist + mju_dot3(n2, dx1));
-    }
-    if (dist > margin + m->geom_rbound[g1]) {
-      return 1;
-    }
-  }
-  return 0;
+  return filterPlaneSwept(m, d, g1, g2, dx2, s2, margin) ||
+         filterPlaneSwept(m, d, g2, g1, dx1, s1, margin);
 }
 
 
@@ -571,7 +563,7 @@ static int hasAwakeDofs(const mjModel* m, const mjData* d, int bf, int sleep_fil
 
 
 // return 1 if element is active, 0 otherwise
-int mj_isElemActive(const mjModel* m, int f, int e) {
+static int mj_isElemActive(const mjModel* m, int f, int e) {
   if (m->flex_dim[f] < 3) {
     return 1;
   } else {
@@ -626,7 +618,7 @@ typedef struct {
   int node2;
 } mjCollisionTree;
 
-// binary search between two bodyflex trees
+// dual-tree BVH traversal between two bodyflex trees
 static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int bf1, int bf2,
                            int merged, int startadr, int pairadr, int group,
                            mjCollisionTree* stack, int max_stack);
@@ -718,6 +710,7 @@ static inline int pairCompare(const mjcPair* p1, const mjcPair* p2, void* contex
   return 0;
 }
 
+
 // define pairSort function for sorting collision pairs
 mjSORT(pairSort, mjcPair, pairCompare);
 
@@ -735,9 +728,15 @@ static void pushPairArena(mjData* d, mjcPairArena* arena, const mjcPair* pair) {
 }
 
 
+// return number of candidate pairs currently stored in arena
+static inline int arenaPairCount(const mjData* d, const mjcPairArena* arena) {
+  return (int)((d->parena - arena->parena) / sizeof(mjcPair));
+}
+
+
 // assign a shared filter group to arena pairs from start to the current end when >= 2 pairs exist
 static inline void assignGroup(mjData* d, mjcPairArena* arena, int start) {
-  int end = (int)((d->parena - arena->parena) / sizeof(mjcPair));
+  int end = arenaPairCount(d, arena);
   if (end - start >= 2) {
     int grp = arena->ngroup++;
     mjcPair* pairs = (mjcPair*)((char*)d->arena + arena->parena);
@@ -771,6 +770,42 @@ static inline int canAllocPairs(const mjData* d, const mjcPairArena* arena, size
 }
 
 
+// expand a heightfield subgrid into virtual triangular prism pairs, or fall back to *pair
+static void pushHFieldPrisms(const mjModel* m, mjData* d, mjcPairArena* arena,
+                             mjcPair* pair, int* sub_g, int ghfield, int maxcon,
+                             int rmin, int rmax, int cmin, int cmax, mjtNum zmin,
+                             int assign_group) {
+  size_t max_prism = 2 * (size_t)(rmax - rmin) * (size_t)(cmax - cmin);
+  if (!canAllocPairs(d, arena, max_prism, maxcon)) {
+    // fall back to single unexpanded pair to avoid arena/stack blowup
+    pushPairArena(d, arena, pair);
+    return;
+  }
+  int start = arenaPairCount(d, arena);
+  int hid = m->geom_dataid[ghfield];
+  int ncol = m->hfield_ncol[hid];
+  mjtNum size2 = m->hfield_size[4*hid+2];
+  const float* hdata = m->hfield_data + m->hfield_adr[hid];
+
+  for (int r=rmin; r < rmax; r++) {
+    for (int c=cmin; c < cmax; c++) {
+      int mask = mjc_hfieldCellMask(hdata, ncol, size2, r, c, zmin);
+      if (mask & 1) {
+        *sub_g = mjc_hfieldPrismId(r, c, 0, ncol - 1);
+        pushPairArena(d, arena, pair);
+      }
+      if (mask & 2) {
+        *sub_g = mjc_hfieldPrismId(r, c, 1, ncol - 1);
+        pushPairArena(d, arena, pair);
+      }
+    }
+  }
+  if (assign_group) {
+    assignGroup(d, arena, start);
+  }
+}
+
+
 // push a geom-geom collision pair (or expand piece pairs) onto the arena
 static void pushGeomGeom(const mjModel* m, mjData* d, mjcPairArena* arena,
                          int g1, int g2, int ipair) {
@@ -788,7 +823,6 @@ static void pushGeomGeom(const mjModel* m, mjData* d, mjcPairArena* arena,
   pair.geom_geom.g1 = g1;
   pair.geom_geom.g2 = g2;
   pair.geom_geom.ipair = ipair;
-  pair.geom_geom.spec = 0;
 
   // expand heightfield vs convex geom into virtual triangular prism piece pairs
   if (mjCOLLISIONFUNC[type1][type2] == mjc_ConvexHField) {
@@ -798,32 +832,8 @@ static void pushGeomGeom(const mjModel* m, mjData* d, mjcPairArena* arena,
     if (!mjc_hfieldSubgridGeom(m, d, g1, g2, margin, &rmin, &rmax, &cmin, &cmax, &zmin)) {
       return;
     }
-    size_t max_prism = 2 * (size_t)(rmax - rmin) * (size_t)(cmax - cmin);
-    if (!canAllocPairs(d, arena, max_prism, mjc_maxContacts(m, type1, type2))) {
-      // fall back to single unexpanded pair (serial mjc_ConvexHField) to avoid arena/stack blowup
-      pushPairArena(d, arena, &pair);
-      return;
-    }
-    int start = (int)((d->parena - arena->parena) / sizeof(mjcPair));
-    int hid = m->geom_dataid[g1];
-    int ncol = m->hfield_ncol[hid];
-    mjtNum size2 = m->hfield_size[4*hid + 2];
-    const float* hdata = m->hfield_data + m->hfield_adr[hid];
-
-    for (int r = rmin; r < rmax; r++) {
-      for (int c = cmin; c < cmax; c++) {
-        int mask = mjc_hfieldCellMask(hdata, ncol, size2, r, c, zmin);
-        if (mask & 1) {
-          pair.geom_geom.sub_g1 = mjc_hfieldPrismId(r, c, 0, ncol - 1);
-          pushPairArena(d, arena, &pair);
-        }
-        if (mask & 2) {
-          pair.geom_geom.sub_g1 = mjc_hfieldPrismId(r, c, 1, ncol - 1);
-          pushPairArena(d, arena, &pair);
-        }
-      }
-    }
-    assignGroup(d, arena, start);
+    pushHFieldPrisms(m, d, arena, &pair, &pair.geom_geom.sub_g1, g1,
+                     mjc_maxContacts(m, type1, type2), rmin, rmax, cmin, cmax, zmin, 1);
     return;
   }
 
@@ -831,11 +841,9 @@ static void pushGeomGeom(const mjModel* m, mjData* d, mjcPairArena* arena,
 }
 
 
-// flex with few dofs (rigid or non-passive interpolated): its contacts can be reduced to
-// mjMAXCONPAIR; passive penalty contacts are kept because each carries its own force and solver
-// cost is independent of contact count (aggregated in efm_conK)
+// flex with few dofs (rigid or interpolated): its contacts can be reduced to mjMAXCONPAIR
 static inline int flexReducible(const mjModel* m, int f) {
-  return m->flex_rigid[f] || (m->flex_interp[f] && !mj_effFlexContactPossible(m, f));
+  return m->flex_rigid[f] || m->flex_interp[f];
 }
 
 
@@ -865,7 +873,6 @@ static void pushGeomElem(const mjModel* m, mjData* d, mjcPairArena* arena,
   pair.geom_elem.g = g;
   pair.geom_elem.f = f;
   pair.geom_elem.e = e;
-  pair.geom_elem.sub_g = -1;
 
   // expand heightfield vs flex element into virtual triangular prism piece pairs
   if (m->geom_type[g] == mjGEOM_HFIELD) {
@@ -887,34 +894,8 @@ static void pushGeomElem(const mjModel* m, mjData* d, mjcPairArena* arena,
     if (!mjc_hfieldSubgridElem(m, d, g, f, e, dist_bound, &rmin, &rmax, &cmin, &cmax, &zmin)) {
       return;
     }
-    size_t max_prism = 2 * (size_t)(rmax - rmin) * (size_t)(cmax - cmin);
-    if (!canAllocPairs(d, arena, max_prism, 1)) {
-      // fall back to single unexpanded pair (serial hfield-elem loop) to avoid arena/stack blowup
-      pushPairArena(d, arena, &pair);
-      return;
-    }
-    int start = (int)((d->parena - arena->parena) / sizeof(mjcPair));
-    int hid = m->geom_dataid[g];
-    int ncol = m->hfield_ncol[hid];
-    mjtNum size2 = m->hfield_size[4*hid + 2];
-    const float* hdata = m->hfield_data + m->hfield_adr[hid];
-
-    for (int r = rmin; r < rmax; r++) {
-      for (int c = cmin; c < cmax; c++) {
-        int mask = mjc_hfieldCellMask(hdata, ncol, size2, r, c, zmin);
-        if (mask & 1) {
-          pair.geom_elem.sub_g = mjc_hfieldPrismId(r, c, 0, ncol - 1);
-          pushPairArena(d, arena, &pair);
-        }
-        if (mask & 2) {
-          pair.geom_elem.sub_g = mjc_hfieldPrismId(r, c, 1, ncol - 1);
-          pushPairArena(d, arena, &pair);
-        }
-      }
-    }
-    if (group < 0) {
-      assignGroup(d, arena, start);
-    }
+    pushHFieldPrisms(m, d, arena, &pair, &pair.geom_elem.sub_g, g, 1,
+                     rmin, rmax, cmin, cmax, zmin, group < 0);
     return;
   }
 
@@ -923,7 +904,8 @@ static void pushGeomElem(const mjModel* m, mjData* d, mjcPairArena* arena,
 
 
 // push an elem-elem collision pair onto the arena
-static void pushElemElem(mjData* d, mjcPairArena* arena, int f1, int e1, int f2, int e2, int group) {
+static void pushElemElem(mjData* d, mjcPairArena* arena, int f1, int e1,
+                         int f2, int e2, int group) {
   mjcPair pair;
   defaultPair(&pair, mjCPAIR_ELEM_ELEM);
   pair.group = group;
@@ -939,8 +921,25 @@ static void pushElemElem(mjData* d, mjcPairArena* arena, int f1, int e1, int f2,
 static void pushSelfElemElem(const mjModel* m, mjData* d, mjcPairArena* arena,
                              int f, int e1, int e2, int group) {
   // interpolated flex: skip elements driven by a common grid node
-  if (mjc_ElemSharedNode(m, f, e1, e2)) {
-    return;
+  if (m->flex_interp[f]) {
+    if (mjc_elemSharedNode(m, f, e1, e2)) {
+      return;
+    }
+  } else {
+    // skip elements sharing a vertex body before allocating a pair slot on the arena
+    int dim = m->flex_dim[f];
+    const int* edata = m->flex_elem + m->flex_elemdataadr[f];
+    const int* edata1 = edata + e1*(dim + 1);
+    const int* edata2 = edata + e2*(dim + 1);
+    const int* bdata = m->flex_vertbodyid + m->flex_vertadr[f];
+    for (int i1 = 0; i1 <= dim; i1++) {
+      int b1 = bdata[edata1[i1]];
+      for (int i2 = 0; i2 <= dim; i2++) {
+        if (b1 == bdata[edata2[i2]]) {
+          return;
+        }
+      }
+    }
   }
   pushElemElem(d, arena, f, e1, f, e2, group);
 }
@@ -1086,7 +1085,7 @@ void mj_collision(const mjModel* m, mjData* d) {
       }
     }
 
-    // under the ipc flag the IPC step resolves two dim-2 flexes itself
+    // under the ipc flag the IPC step resolves IPC-owned flex pairs itself
     if (bf1 >= nbody && bf2 >= nbody && mjc_ipcOwnsFlexFlex(m, bf1 - nbody, bf2 - nbody)) {
       continue;
     }
@@ -1185,7 +1184,7 @@ void mj_collision(const mjModel* m, mjData* d) {
         int f = bf2 - nbody;
 
         // process body geoms
-        for (int g=m->body_geomadr[bf1]; g < geomadr_end1; g++) {
+        for (int g=geomadr1; g < geomadr_end1; g++) {
           // bitmask filtering at the geom-flex level
           if (filterGeomFlex(m, g, f)) {
             continue;
@@ -1205,7 +1204,7 @@ void mj_collision(const mjModel* m, mjData* d) {
 
           // SDF special processing
           if (m->geom_type[g] == mjGEOM_SDF) {
-            if (m->flex_dim[f] == 2) {
+            if (m->flex_dim[f] == 2 || m->flex_dim[f] == 3) {
               pushGeomFlex(d, &arena, g, f, group);
             }
             continue;
@@ -1258,10 +1257,10 @@ void mj_collision(const mjModel* m, mjData* d) {
       // under the ipc flag the IPC step resolves an IPC-owned flex's self-contact itself
       if (mjc_ipcOwnsFlexFlex(m, f, f)) continue;
 
-      // active element collisions; for an interpolated flex with at most 2 cells along every
-      // axis, all cells are neighbors, so every pair is excluded by mjc_ElemSharedNode
+      // active element collisions; for a volumetric interpolated flex with at most 2 cells along
+      // every axis, all cells are neighbors, so every pair is excluded by mjc_elemSharedNode
       const int* cellnum = m->flex_cellnum + 3*f;
-      int all_excluded = m->flex_interp[f] && cellnum[0] <= 2 && cellnum[1] <= 2 &&
+      int all_excluded = m->flex_interp[f] > 0 && cellnum[0] <= 2 && cellnum[1] <= 2 &&
                          cellnum[2] <= 2;
       if (m->flex_selfcollide[f] != mjFLEXSELF_NONE && !all_excluded) {
         int group = flexReducible(m, f) ? arena.ngroup++ : -1;
@@ -1270,9 +1269,9 @@ void mj_collision(const mjModel* m, mjData* d) {
         if (!mjDISABLED(mjDSBL_MIDPHASE) &&
             m->flex_selfcollide[f] != mjFLEXSELF_NARROW &&
             (m->flex_bvhadr[f] >= 0 ||
-             (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_interp[f]))) {
+             (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_interp[f] > 0))) {
           // select midphase mode
-          if (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_interp[f]) {
+          if (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_interp[f] > 0) {
             mj_collideFlexCellPairs(m, d, &arena, f, group);
           } else if (m->flex_selfcollide[f] == mjFLEXSELF_BVH ||
                      (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_dim[f] == 3)) {
@@ -1300,7 +1299,7 @@ void mj_collision(const mjModel* m, mjData* d) {
   }
 
   // warn if candidate pairs overflowed the arena
-  int npair_arena = (int)((d->parena - arena.parena) / sizeof(mjcPair));
+  int npair_arena = arenaPairCount(d, &arena);
   if (arena.npair > npair_arena) {
     mj_warning(d, mjWARN_CONTACTFULL, arena.npair);
   }
@@ -1394,19 +1393,55 @@ static inline void initOBBFrame(mjOBBFrame* f,
   if (xmat1) {
     mulMatTVec3(f->t1, xmat1, dp);
   } else {
-    mji_copy3(f->t1, dp);
+    mju_copy3(f->t1, dp);
   }
   if (xmat2) {
     mulMatTVec3(f->t2, xmat2, dp);
   } else {
-    mji_copy3(f->t2, dp);
+    mju_copy3(f->t2, dp);
   }
 }
 
 
+#ifdef mjUSESINGLE
+// test separation along a non-infinite face normal of a plane-containing box (mask != 0):
+// use endpoint-interval form when s >= 0.5*|c| so c + s cancels +-0.5*mjMAXVAL cleanly,
+// keeping center-subtraction on small far-from-origin axes (|c| >> s) to avoid inward rounding.
+// guarded to mjUSESINGLE: in f32 ulp(5e9f) = 512 m, whereas in f64 ulp(5e9) ~= 0.95 um and the
+// extra mask dispatch causes the compiler to de-inline sepOBBAxes1/2 from mj_collideTree.
+static inline int sepPlaneAxis(mjtNum p, mjtNum c, mjtNum s, mjtNum bound) {
+  if (s >= (mjtNum)0.5*mju_abs(c)) {
+    mjtNum dhi = p - (c + s);
+    mjtNum dlo = (c - s) - p;
+    return mjMAX(dhi, dlo) > bound;
+  }
+  return s + bound < mju_abs(p - c);
+}
+#endif
+
+
 // test separation along box 1's face normals: |t1 + R*c2 - c1| > s1 + |R|*s2 + margin
+#ifdef mjUSESINGLE
+static inline int sepOBBAxes1(const mjtNum r[3][3], const mjtNum ar[3][3], const mjtNum t1[3],
+                              const mjtNum aabb1[6], const mjtNum aabb2[6], mjtNum margin,
+                              int mask1) {
+  if (mjUNLIKELY(mask1)) {
+    for (int i=0; i < 3; i++) {
+      if (mask1 & (1 << i)) {
+        continue;
+      }
+      mjtNum rc2 = r[i][0]*aabb2[0] + r[i][1]*aabb2[1] + r[i][2]*aabb2[2];
+      mjtNum rs2 = ar[i][0]*aabb2[3] + ar[i][1]*aabb2[4] + ar[i][2]*aabb2[5];
+      if (sepPlaneAxis(t1[i] + rc2, aabb1[i], aabb1[3+i], rs2 + margin)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+#else
 static inline int sepOBBAxes1(const mjtNum r[3][3], const mjtNum ar[3][3], const mjtNum t1[3],
                               const mjtNum aabb1[6], const mjtNum aabb2[6], mjtNum margin) {
+#endif
   for (int i=0; i < 3; i++) {
     mjtNum rc2 = r[i][0]*aabb2[0] + r[i][1]*aabb2[1] + r[i][2]*aabb2[2];
     mjtNum dist = (t1[i] + rc2) - aabb1[i];
@@ -1420,8 +1455,27 @@ static inline int sepOBBAxes1(const mjtNum r[3][3], const mjtNum ar[3][3], const
 
 
 // test separation along box 2's face normals: |t2 - R^T*c1 + c2| > s2 + |R^T|*s1 + margin
+#ifdef mjUSESINGLE
+static inline int sepOBBAxes2(const mjtNum r[3][3], const mjtNum ar[3][3], const mjtNum t2[3],
+                              const mjtNum aabb1[6], const mjtNum aabb2[6], mjtNum margin,
+                              int mask2) {
+  if (mjUNLIKELY(mask2)) {
+    for (int i=0; i < 3; i++) {
+      if (mask2 & (1 << i)) {
+        continue;
+      }
+      mjtNum rtc1 = r[0][i]*aabb1[0] + r[1][i]*aabb1[1] + r[2][i]*aabb1[2];
+      mjtNum rs1 = ar[0][i]*aabb1[3] + ar[1][i]*aabb1[4] + ar[2][i]*aabb1[5];
+      if (sepPlaneAxis(rtc1 - t2[i], aabb2[i], aabb2[3+i], rs1 + margin)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+#else
 static inline int sepOBBAxes2(const mjtNum r[3][3], const mjtNum ar[3][3], const mjtNum t2[3],
                               const mjtNum aabb1[6], const mjtNum aabb2[6], mjtNum margin) {
+#endif
   for (int i=0; i < 3; i++) {
     mjtNum rtc1 = r[0][i]*aabb1[0] + r[1][i]*aabb1[1] + r[2][i]*aabb1[2];
     mjtNum dist = (t2[i] - rtc1) + aabb2[i];
@@ -1447,12 +1501,20 @@ static inline int collideOBBFrame(const mjtNum aabb1[6], const mjtNum aabb2[6],
   }
 
   // check intersections along box 1's face normals (skip if box 2 is infinite)
+#ifdef mjUSESINGLE
+  if (!mask2 && sepOBBAxes1(f->r, f->ar, f->t1, aabb1, aabb2, margin, mask1)) {
+#else
   if (!mask2 && sepOBBAxes1(f->r, f->ar, f->t1, aabb1, aabb2, margin)) {
+#endif
     return 0;
   }
 
   // check intersections along box 2's face normals (skip if box 1 is infinite)
+#ifdef mjUSESINGLE
+  if (!mask1 && sepOBBAxes2(f->r, f->ar, f->t2, aabb1, aabb2, margin, mask2)) {
+#else
   if (!mask1 && sepOBBAxes2(f->r, f->ar, f->t2, aabb1, aabb2, margin)) {
+#endif
     return 0;
   }
 
@@ -1491,7 +1553,11 @@ static inline int collideOBBLeaf(const mjtNum aabb1[6], const mjtNum aabb2[6],
   if (!mask2) {
     mjtNum t1[3];
     mulMatTVec3(t1, xmat1, dp);
+#ifdef mjUSESINGLE
+    if (sepOBBAxes1(f->r, f->ar, t1, aabb1, aabb2, margin, mask1)) {
+#else
     if (sepOBBAxes1(f->r, f->ar, t1, aabb1, aabb2, margin)) {
+#endif
       return 0;
     }
   }
@@ -1500,7 +1566,11 @@ static inline int collideOBBLeaf(const mjtNum aabb1[6], const mjtNum aabb2[6],
   if (!mask1) {
     mjtNum t2[3];
     mulMatTVec3(t2, xmat2, dp);
+#ifdef mjUSESINGLE
+    if (sepOBBAxes2(f->r, f->ar, t2, aabb1, aabb2, margin, mask2)) {
+#else
     if (sepOBBAxes2(f->r, f->ar, t2, aabb1, aabb2, margin)) {
+#endif
       return 0;
     }
   }
@@ -1521,24 +1591,58 @@ static inline int collideOBBAABB(const mjtNum aabb1[6], const mjtNum xpos1[3],
   // check intersections along box 1's face normals
   if (!mask2) {
     mjtNum dp[3] = {aabb2[0] - xpos1[0], aabb2[1] - xpos1[1], aabb2[2] - xpos1[2]};
-    for (int i=0; i < 3; i++) {
-      mjtNum m0 = xmat1[0+i], m1 = xmat1[3+i], m2 = xmat1[6+i];
-      mjtNum dist = (m0*dp[0] + m1*dp[1] + m2*dp[2]) - aabb1[i];
-      mjtNum rs2 = mju_abs(m0)*aabb2[3] + mju_abs(m1)*aabb2[4] + mju_abs(m2)*aabb2[5];
-      if (aabb1[3+i] + rs2 + margin < mju_abs(dist)) {
-        return 0;
+#ifdef mjUSESINGLE
+    if (mjUNLIKELY(mask1)) {
+      for (int i=0; i < 3; i++) {
+        if (mask1 & (1 << i)) {
+          continue;
+        }
+        mjtNum m0 = xmat1[0+i], m1 = xmat1[3+i], m2 = xmat1[6+i];
+        mjtNum p2 = m0*dp[0] + m1*dp[1] + m2*dp[2];
+        mjtNum rs2 = mju_abs(m0)*aabb2[3] + mju_abs(m1)*aabb2[4] + mju_abs(m2)*aabb2[5];
+        if (sepPlaneAxis(p2, aabb1[i], aabb1[3+i], rs2 + margin)) {
+          return 0;
+        }
+      }
+    } else
+#endif
+    {
+      for (int i=0; i < 3; i++) {
+        mjtNum m0 = xmat1[0+i], m1 = xmat1[3+i], m2 = xmat1[6+i];
+        mjtNum dist = (m0*dp[0] + m1*dp[1] + m2*dp[2]) - aabb1[i];
+        mjtNum rs2 = mju_abs(m0)*aabb2[3] + mju_abs(m1)*aabb2[4] + mju_abs(m2)*aabb2[5];
+        if (aabb1[3+i] + rs2 + margin < mju_abs(dist)) {
+          return 0;
+        }
       }
     }
   }
 
   // check intersections along box 2's world axes
   if (!mask1) {
-    for (int i=0; i < 3; i++) {
-      const mjtNum* row = xmat1 + 3*i;
-      mjtNum wc1 = xpos1[i] + row[0]*aabb1[0] + row[1]*aabb1[1] + row[2]*aabb1[2];
-      mjtNum rs1 = mju_abs(row[0])*aabb1[3] + mju_abs(row[1])*aabb1[4] + mju_abs(row[2])*aabb1[5];
-      if (aabb2[3+i] + rs1 + margin < mju_abs(aabb2[i] - wc1)) {
-        return 0;
+#ifdef mjUSESINGLE
+    if (mjUNLIKELY(mask2)) {
+      for (int i=0; i < 3; i++) {
+        if (mask2 & (1 << i)) {
+          continue;
+        }
+        const mjtNum* row = xmat1 + 3*i;
+        mjtNum wc1 = xpos1[i] + row[0]*aabb1[0] + row[1]*aabb1[1] + row[2]*aabb1[2];
+        mjtNum rs1 = mju_abs(row[0])*aabb1[3] + mju_abs(row[1])*aabb1[4] + mju_abs(row[2])*aabb1[5];
+        if (sepPlaneAxis(wc1, aabb2[i], aabb2[3+i], rs1 + margin)) {
+          return 0;
+        }
+      }
+    } else
+#endif
+    {
+      for (int i=0; i < 3; i++) {
+        const mjtNum* row = xmat1 + 3*i;
+        mjtNum wc1 = xpos1[i] + row[0]*aabb1[0] + row[1]*aabb1[1] + row[2]*aabb1[2];
+        mjtNum rs1 = mju_abs(row[0])*aabb1[3] + mju_abs(row[1])*aabb1[4] + mju_abs(row[2])*aabb1[5];
+        if (aabb2[3+i] + rs1 + margin < mju_abs(aabb2[i] - wc1)) {
+          return 0;
+        }
       }
     }
   }
@@ -1570,19 +1674,19 @@ int mj_collideOBB(const mjtNum aabb1[6], const mjtNum aabb2[6],
   if (*initialize) {
     initOBBFrame(&f, xpos1, xmat1, xpos2, xmat2);
     for (int i=0; i < 3; i++) {
-      mji_copy3(product + 0 + 3*i, f.r[i]);
-      mji_copy3(product + 9 + 3*i, f.ar[i]);
+      mju_copy3(product + 0 + 3*i, f.r[i]);
+      mju_copy3(product + 9 + 3*i, f.ar[i]);
     }
-    mji_copy3(offset + 0, f.t1);
-    mji_copy3(offset + 3, f.t2);
+    mju_copy3(offset + 0, f.t1);
+    mju_copy3(offset + 3, f.t2);
     *initialize = 0;
   } else {
     for (int i=0; i < 3; i++) {
-      mji_copy3(f.r[i],  product + 0 + 3*i);
-      mji_copy3(f.ar[i], product + 9 + 3*i);
+      mju_copy3(f.r[i],  product + 0 + 3*i);
+      mju_copy3(f.ar[i], product + 9 + 3*i);
     }
-    mji_copy3(f.t1, offset + 0);
-    mji_copy3(f.t2, offset + 3);
+    mju_copy3(f.t1, offset + 0);
+    mju_copy3(f.t2, offset + 3);
   }
 
   return collideOBBFrame(aabb1, aabb2, margin, &f);
@@ -1611,16 +1715,14 @@ static mjNOINLINE void bvhStackError(void) {
 
 
 // sort n > 1 candidate pairs starting at start_pair
-static mjNOINLINE void sortTreePairs(const mjModel* m, mjData* d, mjcPairArena* arena,
-                                     int start_pair, int n) {
+static mjNOINLINE void sortTreePairs(mjData* d, mjcPairArena* arena, int start_pair, int n) {
   // insertion sort for small pair counts (avoids stack allocation)
-  void* ctx = (void*)m;
   mjcPair* pairs = (mjcPair*) ((char*) d->arena + arena->parena) + start_pair;
   if (n <= 8) {
     for (int i=1; i < n; i++) {
       mjcPair tmp = pairs[i];
       int j = i - 1;
-      while (j >= 0 && pairCompare(pairs + j, &tmp, ctx) > 0) {
+      while (j >= 0 && pairCompare(pairs + j, &tmp, NULL) > 0) {
         pairs[j+1] = pairs[j];
         j--;
       }
@@ -1632,12 +1734,22 @@ static mjNOINLINE void sortTreePairs(const mjModel* m, mjData* d, mjcPairArena* 
   // merge sort for larger pair counts
   mj_markStack(d);
   mjcPair* buf = mjSTACKALLOC(d, n, mjcPair);
-  pairSort(pairs, buf, n, ctx);
+  pairSort(pairs, buf, n, NULL);
   mj_freeStack(d);
 }
 
 
-// binary search between two bodyflex trees
+// return maximum geom gap over body b (clamped below at 0)
+static inline mjtNum bodyMaxGap(const mjModel* m, int b) {
+  mjtNum gap = 0;
+  for (int g=m->body_geomadr[b]; g < m->body_geomadr[b]+m->body_geomnum[b]; g++) {
+    gap = mju_max(gap, m->geom_gap[g]);
+  }
+  return gap;
+}
+
+
+// dual-tree BVH traversal between two bodyflex trees
 //  body:flex pairs of geom g are in filter group: group + g - body_geomadr[bf1]
 static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int bf1, int bf2,
                            int merged, int startadr, int pairadr, int group,
@@ -1672,12 +1784,18 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
   // intermediate-level margin (hoisted out of traversal loop)
   mjtNum mid_margin;
   if (isbody1 && isbody2) {
-    mid_margin = mj_assignMargin(m, m->body_margin[bf1] + m->body_margin[bf2]);
+    mid_margin = mjENABLED(mjENBL_OVERRIDE)
+                 ? m->opt.o_margin + bodyMaxGap(m, bf1) + bodyMaxGap(m, bf2)
+                 : m->body_margin[bf1] + m->body_margin[bf2];
   } else if (isbody1) {
-    mid_margin = mj_assignMargin(m, m->body_margin[bf1] + m->flex_margin[f2]) + m->flex_gap[f2];
+    mid_margin = mjENABLED(mjENBL_OVERRIDE)
+                 ? m->opt.o_margin + bodyMaxGap(m, bf1) + m->flex_gap[f2]
+                 : m->body_margin[bf1] + m->flex_margin[f2] + m->flex_gap[f2];
   } else {
-    mid_margin = mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]) +
-                 (bf1 != bf2 ? m->flex_gap[f1] + m->flex_gap[f2] : 0);
+    mid_margin = bf1 != bf2
+                 ? mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]) +
+                   m->flex_gap[f1] + m->flex_gap[f2]
+                 : 0;
   }
 
   // used with rotated bounding boxes (when bodies are involved)
@@ -1697,7 +1815,7 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
 
   int nstack = 1;
   stack[0].node1 = stack[0].node2 = 0;
-  int start_pair = (int)((d->parena - arena->parena) / sizeof(mjcPair));
+  int start_pair = arenaPairCount(d, arena);
 
   // for body:flex, if dof-less body has planes, call pushGeomFlex
   if (isbody1 && !isbody2 && m->body_dofnum[m->body_weldid[bf1]] == 0) {
@@ -1714,7 +1832,8 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
   if (isbody1 && !isbody2) {
     for (int i=geomadr1; i < geomadr1+m->body_geomnum[bf1]; i++) {
       if (m->geom_type[i] == mjGEOM_SDF) {
-        if (m->flex_dim[f2] == 2 && !filterGeomFlex(m, i, f2)) {
+        if ((m->flex_dim[f2] == 2 || m->flex_dim[f2] == 3) && !filterGeomFlex(m, i, f2) &&
+            !mjc_ipcOwnsFlexGeom(m, f2, i)) {
           pushGeomFlex(d, arena, i, f2, geomGroup(group, i, geomadr1));
         }
       }
@@ -1792,8 +1911,8 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
               pushGeomGeom(m, d, arena, nodeid1, nodeid2, -1);
             }
             if (mark_active) {
-              d->bvh_active[node1 + bvhadr1] = true;
-              d->bvh_active[node2 + bvhadr2] = true;
+              d->bvh_active[node1+bvhadr1] = true;
+              d->bvh_active[node2+bvhadr2] = true;
             }
           }
         }
@@ -1810,13 +1929,21 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
 
     // body : flex
     else if (isbody1) {
+      // prune flex subtree if leaf geom cannot collide with flex bitmask, or is a plane/SDF when
+      // not marking active BVH nodes (planes/SDFs never generate leaf contacts)
+      if (isleaf1 &&
+          (filterGeomFlex(m, nodeid1, f2) ||
+           (!mark_active && (m->geom_type[nodeid1] == mjGEOM_PLANE ||
+                             m->geom_type[nodeid1] == mjGEOM_SDF)))) {
+        continue;
+      }
+
       // both are leaves
       if (isleaf1 && isleaf2) {
         mjtNum margin = mj_assignMargin(m, m->geom_margin[nodeid1] + m->flex_margin[f2]);
         mjtNum gap = m->geom_gap[nodeid1] + m->flex_gap[f2];
 
-        if (!filterGeomFlex(m, nodeid1, f2) &&
-            !filterSphereBox(d->geom_xpos + 3*nodeid1, m->geom_rbound[nodeid1] + margin + gap,
+        if (!filterSphereBox(d->geom_xpos + 3*nodeid1, m->geom_rbound[nodeid1] + margin + gap,
                              bvh2 + 6*node2)) {
           if (collideOBBAABB(m->geom_aabb + 6*nodeid1, d->geom_xpos + 3*nodeid1,
                              d->geom_xmat + 9*nodeid1, bvh2 + 6*node2, margin + gap)) {
@@ -1824,20 +1951,16 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
             if (m->geom_type[nodeid1] != mjGEOM_PLANE &&
                 m->geom_type[nodeid1] != mjGEOM_SDF) {
               if (!mjc_ipcOwnsFlexGeom(m, f2, nodeid1)) {
-                pushGeomElem(m, d, arena, nodeid1, f2, nodeid2, geomGroup(group, nodeid1, geomadr1));
+                pushGeomElem(m, d, arena, nodeid1, f2, nodeid2,
+                             geomGroup(group, nodeid1, geomadr1));
               }
             }
             if (mark_active) {
-              d->bvh_active[node1 + bvhadr1] = true;
-              d->bvh_active[node2 + bvhadr2] = true;
+              d->bvh_active[node1+bvhadr1] = true;
+              d->bvh_active[node2+bvhadr2] = true;
             }
           }
         }
-        continue;
-      }
-
-      // prune flex subtree if leaf geom cannot collide with flex bitmask
-      if (isleaf1 && filterGeomFlex(m, nodeid1, f2)) {
         continue;
       }
     }
@@ -1866,8 +1989,8 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
             pushSelfElemElem(m, d, arena, f1, nodeid1, nodeid2, group);
           }
           if (mark_active && d->parena > parena_old) {
-            d->bvh_active[node1 + bvhadr1] = true;
-            d->bvh_active[node2 + bvhadr2] = true;
+            d->bvh_active[node1+bvhadr1] = true;
+            d->bvh_active[node2+bvhadr2] = true;
           }
         }
         continue;
@@ -1894,8 +2017,8 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
     }
 
     if (mark_active) {
-      d->bvh_active[node1 + bvhadr1] = true;
-      d->bvh_active[node2 + bvhadr2] = true;
+      d->bvh_active[node1+bvhadr1] = true;
+      d->bvh_active[node2+bvhadr2] = true;
     }
 
     // keep traversing the tree: expand node1 or node2
@@ -1944,10 +2067,10 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
   }
 
   // sort pairs generated by this tree collision
-  int end_pair = (int)((d->parena - arena->parena) / sizeof(mjcPair));
+  int end_pair = arenaPairCount(d, arena);
   int n = end_pair - start_pair;
   if (n > 1) {
-    sortTreePairs(m, d, arena, start_pair, n);
+    sortTreePairs(d, arena, start_pair, n);
   }
 
   if (local_stack) {
@@ -2063,12 +2186,13 @@ static void flexAAMM(mjtNum aamm[6], const mjtNum* vbase, int flex_vertnum,
 
 
 // make AAMM (xmin[3], xmax[3]) for one bodyflex, in the frame whose axes are the rows of sap_frame
-static void makeAAMM(const mjModel* m, mjData* d,
+static void makeAAMM(const mjModel* m, const mjData* d,
                      mjtNum* x_min, mjtNum* y_min, mjtNum* z_min,
                      mjtNum* x_max, mjtNum* y_max, mjtNum* z_max,
                      int bf, const mjSAPFrame* sap_frame) {
   mjtNum aamm[6] = {0};
-  mjtNum override_margin = mjENABLED(mjENBL_OVERRIDE) ? 0.5 * m->opt.o_margin : 0;
+  int is_override = mjENABLED(mjENBL_OVERRIDE);
+  mjtNum override_margin = is_override ? m->opt.o_margin/2 : 0;
 
   // body
   if (bf < m->nbody) {
@@ -2087,8 +2211,8 @@ static void makeAAMM(const mjModel* m, mjData* d,
       if (!has_filter && !geomCollidable(m, geom)) {
         continue;
       }
-      mjtNum margin = override_margin ? override_margin
-                                      : m->geom_margin[geom] + m->geom_gap[geom];
+      mjtNum margin = is_override ? override_margin : m->geom_margin[geom];
+      margin = mju_max(0, margin + m->geom_gap[geom]);
 
       const mjtNum* aabb = m->geom_aabb + 6*geom;
       const mjtNum* size = m->geom_aabb + 6*geom + 3;
@@ -2190,8 +2314,8 @@ static void makeAAMM(const mjModel* m, mjData* d,
     }
 
     // correct for flex radius and margin
-    mjtNum margin = override_margin ? override_margin
-                                    : m->flex_margin[f] + m->flex_gap[f];
+    mjtNum margin = is_override ? override_margin : m->flex_margin[f];
+    margin = mju_max(0, margin + m->flex_gap[f]);
     mjtNum box[2];
     mjtNum pad = mj_rodBoxSize(m, f, box) ? mju_max(m->flex_radius[f], mju_norm(box, 2))
                                           : m->flex_radius[f];
@@ -2267,7 +2391,8 @@ static inline int SAPcmp(const mjtSAP* obj1, const mjtSAP* obj2, void* context) 
   }
 }
 
-// define SAPsort function for sorting SAP sorting
+
+// define SAPsort function for sorting SAP endpoints
 mjSORT(SAPsort, mjtSAP, SAPcmp);
 
 
@@ -2407,6 +2532,21 @@ static inline void sapFinishOrdered(mjPacked32* pair, int start, int end, int id
 }
 
 
+// swap-remove expired entry idx from mj_SAP active interval arrays
+static inline void sapSwapRemove(float* act_xmax, mjtNum* act_ymin, mjtNum* act_ymax,
+                                 mjtNum* act_zmin, mjtNum* act_zmax, uint32_t* act_id,
+                                 int idx, int last) {
+  if (idx < last) {
+    act_xmax[idx] = act_xmax[last];
+    act_ymin[idx] = act_ymin[last];
+    act_ymax[idx] = act_ymax[last];
+    act_zmin[idx] = act_zmin[last];
+    act_zmax[idx] = act_zmax[last];
+    act_id[idx] = act_id[last];
+  }
+}
+
+
 // given list of axis-aligned bounding boxes in AAMM (min[3], max[3]) format,
 // return number of pairs that can collide, using sweep-and-prune along
 // specified x axis (0, 1 or 2). If active is non-NULL, pairs where neither
@@ -2509,14 +2649,7 @@ static int mj_SAP(mjData* d, const mjtNum* aamm, const mjtByte* active, int n, i
       if (exp_mask) {
         int k = j + mju_ctz64((uint64_t)exp_mask);
         cnt--;
-        if (k < cnt) {
-          act_xmax[k] = act_xmax[cnt];
-          act_ymin[k] = act_ymin[cnt];
-          act_ymax[k] = act_ymax[cnt];
-          act_zmin[k] = act_zmin[cnt];
-          act_zmax[k] = act_zmax[cnt];
-          act_id[k] = act_id[cnt];
-        }
+        sapSwapRemove(act_xmax, act_ymin, act_ymax, act_zmin, act_zmax, act_id, k, cnt);
         continue;
       }
 
@@ -2550,14 +2683,7 @@ static int mj_SAP(mjData* d, const mjtNum* aamm, const mjtByte* active, int n, i
     while (j < cnt) {
       if (act_xmax[j] < x2_min) {
         cnt--;
-        if (j < cnt) {
-          act_xmax[j] = act_xmax[cnt];
-          act_ymin[j] = act_ymin[cnt];
-          act_ymax[j] = act_ymax[cnt];
-          act_zmin[j] = act_zmin[cnt];
-          act_zmax[j] = act_zmax[cnt];
-          act_id[j] = act_id[cnt];
-        }
+        sapSwapRemove(act_xmax, act_ymin, act_ymax, act_zmin, act_zmax, act_id, j, cnt);
         continue;
       }
 
@@ -2600,6 +2726,21 @@ static int mj_SAP(mjData* d, const mjtNum* aamm, const mjtByte* active, int n, i
 }
 
 
+// run sweep-and-prune, erroring on invalid inputs and clamping with a warning on pair overflow
+static int runSAP(mjData* d, const mjtNum* aamm, const mjtByte* active, int n, int axis,
+                  int ordered, mjPacked32* pair, int maxpair) {
+  int npair = mj_SAP(d, aamm, active, n, axis, ordered, pair, maxpair);
+  if (npair < 0) {
+    mjERROR("SAP failed");
+  }
+  if (npair > maxpair) {
+    mj_warning(d, mjWARN_CONTACTFULL, maxpair);
+    npair = maxpair;
+  }
+  return npair;
+}
+
+
 // accumulator for shifted single-pass covariance (s[6]: 00, 01, 02, 11, 12, 22)
 typedef struct {
   mjtNum p0[3];   // shift origin (first point)
@@ -2613,7 +2754,7 @@ typedef struct {
 static inline void addShiftedCov(mjCovAccum* acc, const mjtNum p[3]) {
   // first point sets shift origin
   if (!acc->cnt) {
-    mji_copy3(acc->p0, p);
+    mju_copy3(acc->p0, p);
   }
 
   // accumulate shifted point
@@ -2705,7 +2846,7 @@ static int makeSAPFrame(const mjModel* m, const mjData* d, mjSAPFrame* sap_frame
   mjtNum dmax = mju_max(C[0], mju_max(C[3], C[5]));
   mjtNum off = mju_max(mju_abs(C[1]), mju_max(mju_abs(C[2]), mju_abs(C[4])));
   int best_axis = (C[0] >= C[3] && C[0] >= C[5]) ? 0 : (C[3] >= C[5] ? 1 : 2);
-  if (dmax <= mjMINVAL || off <= 0.1*dmax) {
+  if (dmax <= mjMINVAL || off <= (mjtNum)0.1*dmax) {
     initIdentitySAPFrame(sap_frame);
     return best_axis;
   }
@@ -2757,20 +2898,20 @@ static int makeSAPFrame(const mjModel* m, const mjData* d, mjSAPFrame* sap_frame
   mjtNum ax = mju_abs(e0[0]), ay = mju_abs(e0[1]), az = mju_abs(e0[2]);
   int min_axis = (ax <= ay && ax <= az) ? 0 : (ay <= az ? 1 : 2);
   u[min_axis] = 1;
-  mji_addToScl3(u, e0, -e0[min_axis]);
+  mju_addToScl3(u, e0, -e0[min_axis]);
   mju_normalize3(u);
 
   // power iteration on D for secondary axis e1
   mjtNum e1[3];
-  mji_copy3(e1, u);
+  mju_copy3(e1, u);
   for (int iter=0; iter < 2; iter++) {
     mulSym3Vec(e1, D, e1);
   }
 
   // re-orthogonalize e1 against e0
-  mji_addToScl3(e1, e0, -mju_dot3(e1, e0));
-  if (!(mju_normalize3(e1) >= 1e-6)) {
-    mji_copy3(e1, u);
+  mju_addToScl3(e1, e0, -mju_dot3(e1, e0));
+  if (!(mju_normalize3(e1) >= (mjtNum)1e-6)) {
+    mju_copy3(e1, u);
   }
 
   // complete right-handed orthonormal frame: e2 = e0 x e1
@@ -2778,9 +2919,9 @@ static int makeSAPFrame(const mjModel* m, const mjData* d, mjSAPFrame* sap_frame
   mji_cross(e2, e0, e1);
 
   // store frame rows and preloaded columns
-  mji_copy3(sap_frame->frame + 0, e0);
-  mji_copy3(sap_frame->frame + 3, e1);
-  mji_copy3(sap_frame->frame + 6, e2);
+  mju_copy3(sap_frame->frame + 0, e0);
+  mju_copy3(sap_frame->frame + 3, e1);
+  mju_copy3(sap_frame->frame + 6, e2);
   sap_frame->c0 = v4_set(e0[0], e1[0], e2[0], 0);
   sap_frame->c1 = v4_set(e0[1], e1[1], e2[1], 0);
   sap_frame->c2 = v4_set(e0[2], e1[2], e2[2], 0);
@@ -2797,6 +2938,7 @@ static inline int mjPacked32cmp(const mjPacked32* i, const mjPacked32* j, void* 
   if (i->lo > j->lo) return 1;
   return 0;
 }
+
 
 // define bfsort function for sorting bodyflex pairs
 mjSORT(bfsort, mjPacked32, mjPacked32cmp);
@@ -2929,19 +3071,29 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nbody_awake < nbody;
   int has_filter = (mjcb_contactfilter != NULL);
 
+  // nothing can collide when all trees are asleep and there are no mocap bodies
+  if (sleep_filter && !d->ntree_awake && !m->nmocap) {
+    return 0;
+  }
+
   mj_markStack(d);
   mjtByte* skip_sap = mjSTACKALLOC(d, nbody, mjtByte);
   memset(skip_sap, 0, nbody);
 
-  // init with pairs involving always-colliding bodies
-  for (int b1=0; b1 < nbody; b1++) {
+  // init with pairs involving always-colliding bodies (static or mocap, never asleep)
+  int nb1 = sleep_filter ? d->nbody_awake : nbody;
+  for (int i1=0; i1 < nb1; i1++) {
+    int b1 = sleep_filter ? d->body_awake_ind[i1] : i1;
     if (!collidable(m, b1) || !alwaysColliding(m, b1)) {
       continue;
     }
     skip_sap[b1] = 1;
 
-    // add b1:b2 pairs that are not welded together
-    for (int b2=0; b2 < nbody; b2++) {
+    // add b1:b2 pairs that are not welded together; world-static b1 skips sleeping b2
+    int filter_b2 = sleep_filter && !m->body_weldid[b1];
+    int nb2 = filter_b2 ? d->nbody_awake : nbody;
+    for (int i2=0; i2 < nb2; i2++) {
+      int b2 = filter_b2 ? d->body_awake_ind[i2] : i2;
       if (!collidable(m, b2) ||
           filterBodyPair(m, d, b1, b2, dsbl_filterparent, sleep_filter)) {
         continue;
@@ -3002,14 +3154,7 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
       int maxsappair = ncollide*(ncollide-1)/2;
       mjPacked32* sappair = mjSTACKALLOC(d, maxsappair, mjPacked32);
       const mjtByte* sap_active = (nactive < ncollide) ? active : NULL;
-      int nsappair = mj_SAP(d, aamm, sap_active, ncollide, sap_axis, 0, sappair, maxsappair);
-      if (nsappair < 0) {
-        mjERROR("SAP failed");
-      }
-      if (nsappair > maxsappair) {
-        mj_warning(d, mjWARN_CONTACTFULL, maxsappair);
-        nsappair = maxsappair;
-      }
+      int nsappair = runSAP(d, aamm, sap_active, ncollide, sap_axis, 0, sappair, maxsappair);
 
       // filter SAP pairs, convert to bodyflex pairs
       for (int i=0; i < nsappair; i++) {
@@ -3085,7 +3230,7 @@ static void mj_setContact(const mjModel* m, const mjData* d, mjContact* con,
   mju_makeFrame(con->frame);
 
   // compute relative surface velocity in contact frame: (tangent1, tangent2, spin)
-  mji_zero3(con->surfacevel);
+  mju_zero3(con->surfacevel);
   if (m->flg_surfacevel) {
     mjtNum svel[3] = {0, 0, 0}, sang[3] = {0, 0, 0};
     int active = 0;
@@ -3107,8 +3252,8 @@ static void mj_setContact(const mjModel* m, const mjData* d, mjContact* con,
       mjtNum sgn = side ? 1 : -1;
       mjtNum vw[3], ww[3];
       mj_geomSurfaceVelocity(m, d, g, con->pos, vw, ww);
-      mji_addToScl3(svel, vw, sgn);
-      mji_addToScl3(sang, ww, sgn);
+      mju_addToScl3(svel, vw, sgn);
+      mju_addToScl3(sang, ww, sgn);
     }
     if (active) {
       con->surfacevel[0] = mju_dot3(con->frame + 3, svel);
@@ -3134,6 +3279,8 @@ typedef struct {
   int* nconbuffer;          // contact count for each collision pair
   char* epabuffer;          // buffer for nativeccd
   int ccd_size;             // size of nativeccd buffer
+  char* sdfbuffer;          // buffer for SDF narrowphase
+  size_t sdf_size;          // size of SDF narrowphase buffer
   mjcPair* pairbuffer;      // collision pairs
   int npair;                // number of collision pairs
   int chunksize;            // number of pairs to process per task
@@ -3151,10 +3298,7 @@ static inline int pairMaxContact(const mjModel* m, const mjcPair* pair) {
       if (pair->geom_geom.sub_g1 >= 0 || pair->geom_geom.sub_g2 >= 0) {
         return mjc_maxContacts(m, m->geom_type[g1], m->geom_type[g2]);
       }
-      int ipair = pair->geom_geom.ipair;
-      mjtNum margin = getMargin(m, g1, g2, ipair);
-      mjtNum gap = getGap(m, g1, g2, ipair);
-      return mj_maxContact(m, g1, g2, margin + gap > 0);
+      return mj_maxContact(m, g1, g2, /*has_margin=*/0);
     }
 
     case mjCPAIR_GEOM_FLEX: {
@@ -3193,6 +3337,9 @@ static inline int pairMaxContact(const mjModel* m, const mjcPair* pair) {
       int dim1 = m->flex_dim[f1];
       int dim2 = m->flex_dim[f2];
       if (dim1 == 1 && dim2 == 1 && mj_rodBoxSize(m, f1, NULL) && mj_rodBoxSize(m, f2, NULL)) {
+        return mjMAXCONPAIR;
+      }
+      if ((dim1 == 1 && dim2 == 2) || (dim1 == 2 && dim2 == 1)) {
         return mjMAXCONPAIR;
       }
       return (dim1 == 1 && dim2 == 1) ? 2 : 1;
@@ -3254,10 +3401,12 @@ static inline int pairNeedsCCD(const mjModel* m, const mjcPair* pair, int user_c
 }
 
 
+// worker task computing narrowphase contacts for one chunk of pairs
 static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id, int idx) {
   mjContactArg* conargs = (mjContactArg*)arg;
   mjPreContact* conbuffer = conargs->conbuffer;
   char* epabuffer = conargs->epabuffer;
+  char* sdfbuffer = conargs->sdfbuffer;
   int chunksize = conargs->chunksize;
   int globalidx = chunksize * idx;
   mjcPair* pair = conargs->pairbuffer + globalidx;
@@ -3269,6 +3418,9 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
 
   if (epabuffer) {
     mjc_setCCDBuffer(epabuffer + thread_id * conargs->ccd_size);
+  }
+  if (sdfbuffer) {
+    mjc_setSdfBuffer(sdfbuffer + thread_id * conargs->sdf_size);
   }
   for (int i = 0; i < n; i++) {
     int conpos = pair[i].conpos;
@@ -3309,7 +3461,7 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
           // CCD finds a surface hit)
           int active = 0;
           for (int k = 0; k < ncon[i]; k++) {
-            if (conbuffer[conpos + k].dist < margin) {
+            if (conbuffer[conpos+k].dist < margin) {
               active = 1;
               break;
             }
@@ -3361,12 +3513,12 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
         int e1 = pair[i].elem_elem.e1;
         int f2 = pair[i].elem_elem.f2;
         int e2 = pair[i].elem_elem.e2;
-        mjtNum margin = mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]);
-        mjtNum gap = m->flex_gap[f1] + m->flex_gap[f2];
-        if (f1 == f2) {
-          margin = 0;
+        mjtNum margin = 0;
+        if (f1 != f2) {
+          margin = mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]) +
+                   m->flex_gap[f1] + m->flex_gap[f2];
         }
-        ncon[i] = mjc_ElemElem(m, d, conbuffer + conpos, f1, e1, f2, e2, margin + gap);
+        ncon[i] = mjc_ElemElem(m, d, conbuffer + conpos, f1, e1, f2, e2, margin);
         break;
       }
 
@@ -3384,6 +3536,9 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
   }
   if (epabuffer) {
     mjc_setCCDBuffer(NULL);
+  }
+  if (sdfbuffer) {
+    mjc_setSdfBuffer(NULL);
   }
 }
 
@@ -3438,7 +3593,7 @@ static int addPairContacts(const mjModel* m, mjData* d, const mjPreContact* prec
         mju_copy(solimp, m->pair_solimp + mjNIMP * ipair, mjNIMP);
         mju_copy(friction, m->pair_friction + 5 * ipair, 5);
         adhesion = m->pair_adhesion[ipair];
-        if (m->pair_solreffriction[mjNREF * ipair] || m->pair_solreffriction[mjNREF * ipair + 1]) {
+        if (m->pair_solreffriction[mjNREF*ipair] || m->pair_solreffriction[mjNREF*ipair+1]) {
           mju_copy(solreffriction, m->pair_solreffriction + mjNREF * ipair, mjNREF);
         }
       } else {
@@ -3474,9 +3629,9 @@ static int addPairContacts(const mjModel* m, mjData* d, const mjPreContact* prec
 
   for (int i = 0; i < ncon; i++) {
     con[i].dist = precon[i].dist;
-    mji_copy3(con[i].pos, precon[i].pos);
-    mji_copy3(con[i].frame + 0, precon[i].normal);
-    mji_copy3(con[i].frame + 3, precon[i].tangent);
+    mju_copy3(con[i].pos, precon[i].pos);
+    mju_copy3(con[i].frame + 0, precon[i].normal);
+    mju_copy3(con[i].frame + 3, precon[i].tangent);
 
     con[i].geom[0] = g1;
     con[i].geom[1] = g2;
@@ -3494,17 +3649,828 @@ static int addPairContacts(const mjModel* m, mjData* d, const mjPreContact* prec
 }
 
 
+#ifdef mjUSESINGLE
+static const mjtNum kAnalyticFlexDedupEps = 1e-5f;
+static const mjtNum kMinFlexDedupPosTol = 1e-5f;
+#else
+static const mjtNum kAnalyticFlexDedupEps = 1e-10;
+static const mjtNum kMinFlexDedupPosTol = 1e-9;
+#endif
+static const mjtNum kFlexDedupNormalCos = (mjtNum)0.99;
+// spherical vertex caps tolerate slightly larger GJK/EPA tangent wobble at sharp collider apices
+static const mjtNum kFlexDedupVertNormalCos = (mjtNum)0.9;
+
+typedef enum {
+  mjFLEXFEAT_VERT = 0,
+  mjFLEXFEAT_BOXROD,
+  mjFLEXFEAT_EDGE,
+  mjFLEXFEAT_FACE,
+  mjFLEXFEAT_INTERIOR,
+} mjtFlexFeatKind;
+
+typedef struct {
+  int kind;
+  int v[4];     // sorted local vertex ids of active feature (all element verts if INTERIOR)
+  int sv[4];    // sorted local vertex ids of the full element for order-invariant tie-breaks
+  mjtNum len;   // characteristic feature length for witness proximity matching
+} mjFlexFeat;
+
+typedef struct {
+  uint64_t hash;
+  int slot;
+  int next;
+  int e0;
+  int e1;
+  int sub_g;
+  mjtNum dist;
+  mjtNum pos[3];
+  mjtNum cmp_n[3];
+  mjtNum q0[3];
+  mjtNum q1[3];
+  mjFlexFeat f0;
+  mjFlexFeat f1;
+} mjFlexDedupEntry;
+
+
+// insertion-sort n <= 4 vertex indices ascending
+static inline void sortVerts4(int v[4], int n) {
+  for (int i = 1; i < n; i++) {
+    int key = v[i], j = i - 1;
+    while (j >= 0 && v[j] > key) {
+      v[j + 1] = v[j];
+      j--;
+    }
+    v[j + 1] = key;
+  }
+  for (int i = n; i < 4; i++) {
+    v[i] = -1;
+  }
+}
+
+
+// classify a reconstructed flex witness point q into its canonical topological feature
+static void classifyFlexFeature(const mjModel* m, const mjData* d, int f, int e,
+                                int is_boxrod, mjtNum rod_half, const mjtNum q[3],
+                                mjtNum eps, mjFlexFeat* out) {
+  int dim = m->flex_dim[f];
+  int vertadr = m->flex_vertadr[f];
+  const mjtNum* vert = d->flexvert_xpos + 3 * vertadr;
+  int vid[4];
+  mjtNum w[4];
+  int nw = mj_elemVertWeight(m, d, f, e, -1, q, vid, w);
+
+  int cnt = 0;
+  for (int k = 0; k < nw; k++) {
+    int lv = vid[k] - vertadr;
+    out->sv[k] = lv;
+    if (w[k] > eps) {
+      out->v[cnt++] = lv;
+    }
+  }
+  sortVerts4(out->sv, nw);
+  sortVerts4(out->v, cnt);
+
+  if (cnt == 1) {
+    if (is_boxrod) {
+      out->kind = mjFLEXFEAT_BOXROD;
+      mjtNum seg = mju_dist3(vert + 3 * out->sv[0], vert + 3 * out->sv[1]);
+      out->len = mjMAX(seg, 2 * rod_half);
+    } else {
+      out->kind = mjFLEXFEAT_VERT;
+      out->len = 0;
+    }
+  } else if (cnt == 2 && dim >= 2) {
+    out->kind = mjFLEXFEAT_EDGE;
+    out->len = mju_dist3(vert + 3 * out->v[0], vert + 3 * out->v[1]);
+  } else if (cnt == 3 && dim == 3) {
+    out->kind = mjFLEXFEAT_FACE;
+    mjtNum d01 = mju_dist3(vert + 3 * out->v[0], vert + 3 * out->v[1]);
+    mjtNum d12 = mju_dist3(vert + 3 * out->v[1], vert + 3 * out->v[2]);
+    mjtNum d20 = mju_dist3(vert + 3 * out->v[2], vert + 3 * out->v[0]);
+    out->len = mjMAX(d01, mjMAX(d12, d20));
+  } else {
+    out->kind = mjFLEXFEAT_INTERIOR;
+    for (int k = 0; k < 4; k++) {
+      out->v[k] = out->sv[k];
+    }
+    out->len = 0;
+  }
+}
+
+
+// lexicographic comparison of two 4-element integer arrays
+static inline int cmpInt4(const int a[4], const int b[4]) {
+  for (int k = 0; k < 4; k++) {
+    if (a[k] != b[k]) {
+      return a[k] < b[k] ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+
+// lexicographic comparison of canonical topological flex features
+static inline int flexFeatCompare(const mjFlexFeat* a, const mjFlexFeat* b) {
+  if (a->kind != b->kind) {
+    return a->kind < b->kind ? -1 : 1;
+  }
+  return cmpInt4(a->v, b->v);
+}
+
+
+// hash a canonical topological feature into running 64-bit state
+static inline uint64_t flexFeatHash(uint64_t h, const mjFlexFeat* f) {
+  h ^= (uint64_t)(uint32_t)f->kind + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+  for (int k = 0; k < 4; k++) {
+    h ^= (uint64_t)(uint32_t)f->v[k] + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+  }
+  return h;
+}
+
+
+// return 1 if witnesses match within scaled tolerance for non-vertex shared features
+static inline int flexFeatPosMatch(const mjFlexFeat* a, const mjtNum qa[3],
+                                   const mjFlexFeat* b, const mjtNum qb[3], mjtNum eps) {
+  if (a->kind == mjFLEXFEAT_VERT || a->kind == mjFLEXFEAT_INTERIOR) {
+    return 1;
+  }
+  mjtNum tol = mjMAX(eps * mjMAX(a->len, b->len), kMinFlexDedupPosTol);
+  mjtNum dx = qa[0] - qb[0], dy = qa[1] - qb[1], dz = qa[2] - qb[2];
+  return dx*dx + dy*dy + dz*dz <= tol*tol;
+}
+
+
+// return 1 if 2D flex vs cylinder/ellipsoid pair needs deferred normal fixing
+static inline int needsFlexFixNormal(const mjModel* m, int g, int f) {
+  return m->flex_dim[f] == 2 &&
+         (m->geom_type[g] == mjGEOM_CYLINDER || m->geom_type[g] == mjGEOM_ELLIPSOID);
+}
+
+
+// extract grouping key (geom, flex0, flex1) for a geom-elem or elem-elem pair
+static inline void flexPairKey(const mjcPair* p, int* g, int* f0, int* f1) {
+  int is_ee = (p->type == mjCPAIR_ELEM_ELEM);
+  *g = is_ee ? -1 : p->geom_elem.g;
+  *f0 = is_ee ? p->elem_elem.f1 : p->geom_elem.f;
+  *f1 = is_ee ? p->elem_elem.f2 : -1;
+}
+
+
+// compare emitting flex collision pair indices by (type, geom, flex0, flex1, index)
+static inline int flexPairIndexCompare(const int* i1, const int* i2, void* context) {
+  const mjcPair* pairs = (const mjcPair*)context;
+  const mjcPair* p1 = pairs + *i1;
+  const mjcPair* p2 = pairs + *i2;
+  if (p1->type != p2->type) {
+    return p1->type < p2->type ? -1 : 1;
+  }
+  int g1, f10, f11, g2, f20, f21;
+  flexPairKey(p1, &g1, &f10, &f11);
+  flexPairKey(p2, &g2, &f20, &f21);
+  if (g1 != g2) {
+    return g1 < g2 ? -1 : 1;
+  }
+  if (f10 != f20) {
+    return f10 < f20 ? -1 : 1;
+  }
+  if (f11 != f21) {
+    return f11 < f21 ? -1 : 1;
+  }
+  return (*i1 < *i2) ? -1 : (*i1 > *i2);
+}
+
+mjSORT(flexPairIndexSort, int, flexPairIndexCompare);
+
+
+// deduplicate equivalent precontacts emitted across adjacent flex elements
+static void dedupFlexPreContacts(const mjModel* m, mjData* d, mjContactArg* arg) {
+  // gather emitting flex pairs so split filter groups or interleaved flex ids deduplicate together
+  int nemit = 0;
+  int total_flex_con = 0;
+  for (int k = 0; k < arg->npair; k++) {
+    int type = arg->pairbuffer[k].type;
+    if ((type == mjCPAIR_GEOM_ELEM || type == mjCPAIR_ELEM_ELEM) && arg->nconbuffer[k] > 0) {
+      nemit++;
+      total_flex_con += arg->nconbuffer[k];
+    }
+  }
+  if (nemit == 0) {
+    return;
+  }
+
+  // low stack skips dedup (diverges from Warp), emitting mjWARN_CONTACTFULL below instead of aborting
+  size_t order_bytes = mj_stackFrameBytes() +
+                       mj_stackBytes((size_t)nemit * sizeof(int), _Alignof(int));
+  if (mj_stackBytesAvailable(d) < order_bytes) {
+    goto fix_all_normals;
+  }
+  mj_markStack(d);
+  int* order = mjSTACKALLOC(d, nemit, int);
+  int nidx = 0;
+  int sorted = 1;
+  for (int k = 0; k < arg->npair; k++) {
+    int type = arg->pairbuffer[k].type;
+    if ((type == mjCPAIR_GEOM_ELEM || type == mjCPAIR_ELEM_ELEM) && arg->nconbuffer[k] > 0) {
+      if (nidx > 0 && sorted &&
+          flexPairIndexCompare(order + nidx - 1, &k, arg->pairbuffer) > 0) {
+        sorted = 0;
+      }
+      order[nidx++] = k;
+    }
+  }
+  if (!sorted) {
+    // keep arg->pairbuffer untouched because filterPreContacts requires contiguous increasing groups
+    if (mj_stackBytesAvailable(d) < order_bytes) {
+      mj_freeStack(d);
+      goto fix_all_normals;
+    }
+    mj_markStack(d);
+    int* sortbuf = mjSTACKALLOC(d, nemit, int);
+    flexPairIndexSort(order, sortbuf, nemit, arg->pairbuffer);
+    mj_freeStack(d);
+  }
+
+  int warned = 0;
+  int start = 0;
+  while (start < nemit) {
+    const mjcPair* p0 = arg->pairbuffer + order[start];
+    int is_elem_elem = (p0->type == mjCPAIR_ELEM_ELEM);
+    int g, fl0, fl1;
+    flexPairKey(p0, &g, &fl0, &fl1);
+    int end = start;
+    int run_ncon = 0;
+    while (end < nemit) {
+      const mjcPair* pe = arg->pairbuffer + order[end];
+      int ge, fe0, fe1;
+      flexPairKey(pe, &ge, &fe0, &fe1);
+      if (pe->type != p0->type || ge != g || fe0 != fl0 || fe1 != fl1) {
+        break;
+      }
+      run_ncon += arg->nconbuffer[order[end]];
+      end++;
+    }
+    int fix_normal = !is_elem_elem && !mjDISABLED(mjDSBL_NATIVECCD) &&
+                     needsFlexFixNormal(m, g, fl0);
+    if (end - start <= 1) {
+      goto apply_fix_normal;
+    }
+
+    int analytic;
+    if (is_elem_elem) {
+      // 1D:{1D,2D,3D} and 2D:2D use analytic colliders (degenerate CCD fallbacks keep this path)
+      analytic = (m->flex_dim[fl0] == 1 || m->flex_dim[fl1] == 1) ||
+                 (m->flex_dim[fl0] == 2 && m->flex_dim[fl1] == 2);
+    } else {
+      int type = m->geom_type[g];
+      analytic = (m->flex_dim[fl0] <= 2) &&
+                 (type == mjGEOM_SPHERE || type == mjGEOM_CAPSULE || type == mjGEOM_BOX);
+    }
+    mjtNum rod_size0[2] = {0, 0}, rod_size1[2] = {0, 0};
+    int has_boxrod0 = analytic && m->flex_dim[fl0] == 1 && mj_rodBoxSize(m, fl0, rod_size0);
+    int has_boxrod1 = is_elem_elem && analytic && m->flex_dim[fl1] == 1 &&
+                      mj_rodBoxSize(m, fl1, rod_size1);
+    // GJK/EPA witnesses on curved surfaces converge tangentially as sqrt(ccd_tolerance)
+    mjtNum eps = analytic ? kAnalyticFlexDedupEps
+                          : mjMIN((mjtNum)1e-2, 2 * mju_sqrt(m->opt.ccd_tolerance));
+
+    size_t nbucket = 16;
+    while (nbucket < 2 * (size_t)run_ncon) {
+      nbucket <<= 1;
+    }
+    size_t run_bytes = mj_stackFrameBytes() +
+                       mj_stackBytes(nbucket * sizeof(int), _Alignof(int)) +
+                       mj_stackBytes((size_t)run_ncon * sizeof(mjFlexDedupEntry),
+                                     _Alignof(mjFlexDedupEntry)) +
+                       mj_stackBytes((size_t)run_ncon * sizeof(mjtByte), _Alignof(mjtByte));
+    // low stack skips dedup (diverges from Warp) instead of aborting
+    if (nbucket > ((size_t)1 << 30) || mj_stackBytesAvailable(d) < run_bytes) {
+      if (!warned) {
+        mj_warning(d, mjWARN_CONTACTFULL, run_ncon);
+        warned = 1;
+      }
+      goto apply_fix_normal;
+    }
+
+    mj_markStack(d);
+    int* head = mjSTACKALLOC(d, (int)nbucket, int);
+    mjFlexDedupEntry* entries = mjSTACKALLOC(d, run_ncon, mjFlexDedupEntry);
+    mjtByte* keep = mjSTACKALLOC(d, run_ncon, mjtByte);
+    memset(head, -1, sizeof(int) * nbucket);
+    memset(keep, 1, run_ncon);
+
+    int nentry = 0;
+    int dropped = 0;
+    int slot = 0;
+    for (int oi = start; oi < end; oi++) {
+      int k = order[oi];
+      int nc = arg->nconbuffer[k];
+      const mjcPair* pk = arg->pairbuffer + k;
+      int e0 = is_elem_elem ? pk->elem_elem.e1 : pk->geom_elem.e;
+      int e1 = is_elem_elem ? pk->elem_elem.e2 : -1;
+      int sub_g = is_elem_elem ? -1 : pk->geom_elem.sub_g;
+      mjtNum bp[3], bm[9], bs[3];
+      int box0 = has_boxrod0 && mj_rodBoxElem(m, d, fl0, e0, bp, bm, bs);
+      int box1 = has_boxrod1 && mj_rodBoxElem(m, d, fl1, e1, bp, bm, bs);
+      mjtNum r0 = box0 ? 0 : m->flex_radius[fl0];
+      mjtNum r1 = is_elem_elem ? (box1 ? 0 : m->flex_radius[fl1]) : 0;
+      const mjPreContact* precon = arg->conbuffer + pk->conpos;
+
+      for (int c = 0; c < nc; c++, slot++) {
+        mjFlexDedupEntry cur;
+        cur.slot = slot;
+        cur.next = -1;
+        cur.e0 = e0;
+        cur.e1 = e1;
+        cur.sub_g = sub_g;
+        cur.dist = precon[c].dist;
+        mju_copy3(cur.pos, precon[c].pos);
+        mju_copy3(cur.cmp_n, precon[c].normal);
+
+        if (!is_elem_elem) {
+          mju_addScl3(cur.q0, cur.pos, cur.cmp_n, r0 + (mjtNum)0.5 * cur.dist);
+          classifyFlexFeature(m, d, fl0, e0, box0, rod_size0[0], cur.q0, eps, &cur.f0);
+          if (cur.f0.kind == mjFLEXFEAT_INTERIOR) {
+            continue;
+          }
+          cur.hash = flexFeatHash(0, &cur.f0);
+        } else {
+          mju_addScl3(cur.q0, cur.pos, cur.cmp_n, -(r0 + (mjtNum)0.5 * cur.dist));
+          mju_addScl3(cur.q1, cur.pos, cur.cmp_n, r1 + (mjtNum)0.5 * cur.dist);
+          classifyFlexFeature(m, d, fl0, e0, box0, rod_size0[0], cur.q0, eps, &cur.f0);
+          classifyFlexFeature(m, d, fl1, e1, box1, rod_size1[0], cur.q1, eps, &cur.f1);
+          if (cur.f0.kind == mjFLEXFEAT_INTERIOR && cur.f1.kind == mjFLEXFEAT_INTERIOR) {
+            continue;
+          }
+          // canonicalize self-collision feature order so (e1, e2) matches (e2, e1)
+          if (fl0 == fl1 && flexFeatCompare(&cur.f1, &cur.f0) < 0) {
+            mjFlexFeat tf = cur.f0;
+            cur.f0 = cur.f1;
+            cur.f1 = tf;
+            mjtNum tq[3];
+            mju_copy3(tq, cur.q0);
+            mju_copy3(cur.q0, cur.q1);
+            mju_copy3(cur.q1, tq);
+            mju_scl3(cur.cmp_n, cur.cmp_n, -1);
+          }
+          cur.hash = flexFeatHash(flexFeatHash(0, &cur.f0), &cur.f1);
+        }
+
+        int bucket = (int)(cur.hash & (uint64_t)(nbucket - 1));
+        cur.next = head[bucket];
+        head[bucket] = nentry;
+        entries[nentry++] = cur;
+      }
+    }
+
+    // sphere/capsule normals are arbitrary when the centerline coincides with the flex element
+    int sphere_cap = !is_elem_elem && analytic && !has_boxrod0 &&
+                     (m->geom_type[g] == mjGEOM_SPHERE || m->geom_type[g] == mjGEOM_CAPSULE);
+    mjtNum degen_dist = sphere_cap
+                            ? kMinFlexDedupPosTol - m->geom_size[3*g] - m->flex_radius[fl0]
+                            : 0;
+
+    // single-pass all-pairs dominance is order-invariant (matches Warp); a dominated entry can
+    // still suppress a third neighbor outside the survivor's equivalence cone
+    for (int i = 0; i < nentry; i++) {
+      const mjFlexDedupEntry* a = entries + i;
+      int pure_vert = a->f0.kind == mjFLEXFEAT_VERT &&
+                      (!is_elem_elem || a->f1.kind == mjFLEXFEAT_VERT);
+      // widen the vertex normal cone only for non-analytic CCD contacts where apex normals wobble
+      mjtNum min_cos = (pure_vert && !analytic) ? kFlexDedupVertNormalCos : kFlexDedupNormalCos;
+      int bucket = (int)(a->hash & (uint64_t)(nbucket - 1));
+      for (int bi = head[bucket]; bi >= 0; bi = entries[bi].next) {
+        if (bi == i) {
+          continue;
+        }
+        const mjFlexDedupEntry* ent = entries + bi;
+        if (ent->hash != a->hash) {
+          continue;
+        }
+        if (!is_elem_elem) {
+          if (ent->e0 == a->e0 && ent->sub_g == a->sub_g) {
+            continue;
+          }
+        } else if ((ent->e0 == a->e0 && ent->e1 == a->e1) ||
+                   (fl0 == fl1 && ent->e0 == a->e1 && ent->e1 == a->e0)) {
+          continue;
+        }
+        if (ent->dist > a->dist) {
+          continue;
+        }
+        if (flexFeatCompare(&ent->f0, &a->f0) != 0 ||
+            (is_elem_elem && flexFeatCompare(&ent->f1, &a->f1) != 0)) {
+          continue;
+        }
+        // require aligned contact normals (n_a' * n_b above threshold; wider on spherical vertices)
+        if (!(sphere_cap && ent->dist <= degen_dist && a->dist <= degen_dist) &&
+            mju_dot3(ent->cmp_n, a->cmp_n) <= min_cos) {
+          continue;
+        }
+        if (!flexFeatPosMatch(&ent->f0, ent->q0, &a->f0, a->q0, eps) ||
+            (is_elem_elem && !flexFeatPosMatch(&ent->f1, ent->q1, &a->f1, a->q1, eps))) {
+          continue;
+        }
+        int cmp = (ent->dist < a->dist) ? -1 : cmpInt4(ent->f0.sv, a->f0.sv);
+        if (!cmp && is_elem_elem) cmp = cmpInt4(ent->f1.sv, a->f1.sv);
+        for (int k = 0; !cmp && k < 3; k++) {
+          if (ent->pos[k] != a->pos[k]) cmp = ent->pos[k] < a->pos[k] ? -1 : 1;
+        }
+        for (int k = 0; !cmp && k < 3; k++) {
+          if (ent->cmp_n[k] != a->cmp_n[k]) cmp = ent->cmp_n[k] < a->cmp_n[k] ? -1 : 1;
+        }
+        if (cmp < 0 || (cmp == 0 && ent->slot < a->slot)) {
+          keep[a->slot] = 0;
+          dropped = 1;
+          break;
+        }
+      }
+    }
+
+    if (dropped) {
+      slot = 0;
+      for (int oi = start; oi < end; oi++) {
+        int k = order[oi];
+        int conpos = arg->pairbuffer[k].conpos;
+        int new_ncon = 0;
+        for (int c = 0; c < arg->nconbuffer[k]; c++, slot++) {
+          if (keep[slot]) {
+            if (new_ncon != c) {
+              arg->conbuffer[conpos + new_ncon] = arg->conbuffer[conpos + c];
+            }
+            new_ncon++;
+          }
+        }
+        arg->nconbuffer[k] = new_ncon;
+      }
+    }
+
+    mj_freeStack(d);
+
+  apply_fix_normal:
+    if (fix_normal) {
+      for (int oi = start; oi < end; oi++) {
+        int k = order[oi];
+        const mjcPair* pk = arg->pairbuffer + k;
+        for (int c = 0; c < arg->nconbuffer[k]; c++) {
+          mjc_fixNormal(m, d, arg->conbuffer + pk->conpos + c, g, -1);
+        }
+      }
+    }
+    start = end;
+  }
+
+  mj_freeStack(d);
+  return;
+
+fix_all_normals:
+  mj_warning(d, mjWARN_CONTACTFULL, total_flex_con);
+  // still apply deferred cylinder/ellipsoid normal adjustment when low stack bypasses dedup
+  if (!mjDISABLED(mjDSBL_NATIVECCD)) {
+    for (int k = 0; k < arg->npair; k++) {
+      const mjcPair* pk = arg->pairbuffer + k;
+      if (pk->type == mjCPAIR_GEOM_ELEM && arg->nconbuffer[k] > 0 &&
+          needsFlexFixNormal(m, pk->geom_elem.g, pk->geom_elem.f)) {
+        for (int c = 0; c < arg->nconbuffer[k]; c++) {
+          mjc_fixNormal(m, d, arg->conbuffer + pk->conpos + c, pk->geom_elem.g, -1);
+        }
+      }
+    }
+  }
+}
+
+
+// return 1 if two collision pairs in the same group represent adjacent pieces
+static inline int arePairsAdjacent(const mjModel* m, const mjcPair* a, const mjcPair* b) {
+  if (a->type != b->type) {
+    return 0;
+  }
+  if (a->type == mjCPAIR_GEOM_GEOM) {
+    return mjc_isAdjacent(m, a->geom_geom.g1, a->geom_geom.sub_g1, b->geom_geom.sub_g1) &&
+           mjc_isAdjacent(m, a->geom_geom.g2, a->geom_geom.sub_g2, b->geom_geom.sub_g2);
+  }
+  if (a->type == mjCPAIR_GEOM_ELEM) {
+    return a->geom_elem.e == b->geom_elem.e &&
+           mjc_isAdjacent(m, a->geom_elem.g, a->geom_elem.sub_g, b->geom_elem.sub_g);
+  }
+  return 0;
+}
+
+
+// fold pre-contact b into one of the n kept pre-contacts in a if it duplicates one; return 1 if so
+static inline int dedupeIntoContacts(mjPreContact* a, int n, const mjPreContact* b,
+                                     mjtNum tol2, int adjacent) {
+  for (int j = 0; j < n; j++) {
+    if (mjc_dedupePreContact(a + j, b, tol2, adjacent)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
+// return heightfield prism id for an expanded geom-geom or geom-elem pair
+static inline int hfieldPairPrism(const mjcPair* p) {
+  return p->type == mjCPAIR_GEOM_GEOM ? p->geom_geom.sub_g1 : p->geom_elem.sub_g;
+}
+
+
+// deduplicate precontacts of an expanded heightfield prism run in [start, end) whose pairs are
+// sorted by increasing prism id; a prism (r, c, tri) only shares edges or vertices with earlier
+// prisms in cells (r - 1, c - 1), (r - 1, c), (r - 1, c + 1) if tri = 1, (r, c - 1), and (r, c)
+// if tri = 1, so two monotonic cursors sweep that window in O(n) without allocation; return new
+// total count
+static int dedupeHFieldContacts(const mjModel* m, mjContactArg* arg, int start, int end,
+                                int g, mjtNum tol2) {
+  const mjcPair* pairbuffer = arg->pairbuffer;
+  int nc = m->hfield_ncol[m->geom_dataid[g]] - 1;
+
+  int count = 0;
+  int prev = start;  // first pair in the row r - 1 window
+  int curr = start;  // first pair in the row r window
+  for (int k = start; k < end; k++) {
+    int ncon = arg->nconbuffer[k];
+    if (!ncon) {
+      continue;
+    }
+
+    int r, c, tri;
+    mjc_hfieldPrismCoords(hfieldPairPrism(pairbuffer + k), nc, &r, &c, &tri);
+    int c_lo = c > 0 ? c - 1 : 0;
+    int c_hi = c + tri < nc ? c + tri : nc - 1;
+    int prev_max = -1;
+    if (r > 0) {
+      int prev_min = mjc_hfieldPrismId(r - 1, c_lo, 0, nc);
+      prev_max = mjc_hfieldPrismId(r - 1, c_hi, 1, nc);
+      while (prev < k && hfieldPairPrism(pairbuffer + prev) < prev_min) {
+        prev++;
+      }
+    }
+    int curr_min = mjc_hfieldPrismId(r, c_lo, 0, nc);
+    while (curr < k && hfieldPairPrism(pairbuffer + curr) < curr_min) {
+      curr++;
+    }
+
+    int conpos = pairbuffer[k].conpos;
+    mjPreContact* con = arg->conbuffer + conpos;
+    int kept = 0;
+    for (int i = 0; i < ncon; i++) {
+      // earlier kept contacts of this prism and of adjacent prisms in rows r - 1 and r
+      int dup = dedupeIntoContacts(con, kept, con + i, tol2, 1);
+      for (int p = prev; !dup && p < k && hfieldPairPrism(pairbuffer + p) <= prev_max; p++) {
+        dup = dedupeIntoContacts(arg->conbuffer + pairbuffer[p].conpos, arg->nconbuffer[p],
+                                 con + i, tol2, 1);
+      }
+      for (int p = curr; !dup && p < k; p++) {
+        dup = dedupeIntoContacts(arg->conbuffer + pairbuffer[p].conpos, arg->nconbuffer[p],
+                                 con + i, tol2, 1);
+      }
+      if (!dup) {
+        if (kept != i) {
+          con[kept] = con[i];
+          if (arg->flexbuffer) {
+            arg->flexbuffer[conpos + kept] = arg->flexbuffer[conpos + i];
+          }
+        }
+        kept++;
+      }
+    }
+    arg->nconbuffer[k] = kept;
+    count += kept;
+  }
+  return count;
+}
+
+
+// return 1 if [start, end) is an expanded heightfield-vs-geom prism group sorted by prism id
+static inline int isSortedHFieldGroup(const mjModel* m, const mjContactArg* arg,
+                                      int start, int end) {
+  for (int k = start; k < end; k++) {
+    const mjcPair* p = arg->pairbuffer + k;
+    if (p->type != mjCPAIR_GEOM_GEOM || p->geom_geom.sub_g1 < 0 || p->geom_geom.sub_g2 >= 0 ||
+        m->geom_type[p->geom_geom.g1] != mjGEOM_HFIELD) {
+      return 0;
+    }
+    if (k > start && p->geom_geom.sub_g1 <= p[-1].geom_geom.sub_g1) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+
+// return 1 if [start, end) is a heightfield-vs-elem group whose per-element expanded prism runs
+// are sorted by increasing prism id
+static inline int isSortedHFieldElemGroup(const mjModel* m, const mjContactArg* arg,
+                                          int start, int end) {
+  for (int k = start; k < end; k++) {
+    const mjcPair* p = arg->pairbuffer + k;
+    if (p->type != mjCPAIR_GEOM_ELEM || m->geom_type[p->geom_elem.g] != mjGEOM_HFIELD) {
+      return 0;
+    }
+    if (k > start && p->geom_elem.sub_g >= 0) {
+      const mjcPair* prev = p - 1;
+      if (prev->geom_elem.g == p->geom_elem.g &&
+          prev->geom_elem.f == p->geom_elem.f &&
+          prev->geom_elem.e == p->geom_elem.e &&
+          prev->geom_elem.sub_g >= 0 &&
+          p->geom_elem.sub_g <= prev->geom_elem.sub_g) {
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
+
+// deduplicate coincident precontacts across adjacent pieces in [start, end), return new total count
+static int dedupeContacts(const mjModel* m, mjData* d, mjContactArg* arg,
+                          int start, int end, int count) {
+  // heightfield-vs-geom prism groups: O(n) neighbor-window sweep
+  if (isSortedHFieldGroup(m, arg, start, end)) {
+    const mjcPair* p0 = arg->pairbuffer + start;
+    mjtNum tol2 = mjc_dedupeTol2(m->geom_rbound[p0->geom_geom.g1],
+                                 m->geom_rbound[p0->geom_geom.g2]);
+    return dedupeHFieldContacts(m, arg, start, end, p0->geom_geom.g1, tol2);
+  }
+
+  // heightfield-vs-elem groups: O(n) neighbor-window sweep per contiguous (g, f, e) run
+  if (isSortedHFieldElemGroup(m, arg, start, end)) {
+    int new_total = 0;
+    const mjcPair* pairbuffer = arg->pairbuffer;
+    int k = start;
+    while (k < end) {
+      const mjcPair* p = pairbuffer + k;
+      if (p->geom_elem.sub_g < 0) {
+        new_total += arg->nconbuffer[k];
+        k++;
+        continue;
+      }
+      int run_end = k + 1;
+      while (run_end < end &&
+             pairbuffer[run_end].geom_elem.sub_g >= 0 &&
+             pairbuffer[run_end].geom_elem.g == p->geom_elem.g &&
+             pairbuffer[run_end].geom_elem.f == p->geom_elem.f &&
+             pairbuffer[run_end].geom_elem.e == p->geom_elem.e) {
+        run_end++;
+      }
+      const mjtNum* eaabb = d->flexelem_aabb +
+                            6*(m->flex_elemadr[p->geom_elem.f] + p->geom_elem.e);
+      mjtNum re = mju_max(mju_max(eaabb[3], eaabb[4]), eaabb[5]);
+      mjtNum elem_tol2 = mjc_dedupeTol2(m->geom_rbound[p->geom_elem.g], re);
+      new_total += dedupeHFieldContacts(m, arg, k, run_end, p->geom_elem.g, elem_tol2);
+      k = run_end;
+    }
+    return new_total;
+  }
+
+  const mjcPair* p0 = arg->pairbuffer + start;
+  mjtNum tol2 = 0;
+  if (p0->type == mjCPAIR_GEOM_GEOM) {
+    tol2 = mjc_dedupeTol2(m->geom_rbound[p0->geom_geom.g1], m->geom_rbound[p0->geom_geom.g2]);
+  } else if (p0->type == mjCPAIR_GEOM_ELEM) {
+    const mjtNum* eaabb = d->flexelem_aabb +
+                          6*(m->flex_elemadr[p0->geom_elem.f] + p0->geom_elem.e);
+    mjtNum re = mju_max(mju_max(eaabb[3], eaabb[4]), eaabb[5]);
+    tol2 = mjc_dedupeTol2(m->geom_rbound[p0->geom_elem.g], re);
+  } else {
+    tol2 = mjc_dedupeTol2(1, 1);
+  }
+
+  mj_markStack(d);
+  mjPreContact** cons = mjSTACKALLOC(d, count, mjPreContact*);
+  int* pairs = mjSTACKALLOC(d, count, int);
+  mjtByte* drop = mjSTACKALLOC(d, count, mjtByte);
+  memset(drop, 0, count);
+  const mjcPair* pairbuffer = arg->pairbuffer;
+
+  int idx = 0;
+  for (int k = start; k < end; k++) {
+    int conpos = pairbuffer[k].conpos;
+    for (int c = 0; c < arg->nconbuffer[k]; c++, idx++) {
+      cons[idx] = arg->conbuffer + conpos + c;
+      pairs[idx] = k;
+    }
+  }
+
+  for (int i = 0; i < count; i++) {
+    if (drop[i]) {
+      continue;
+    }
+    for (int j = i + 1; j < count; j++) {
+      if (drop[j]) {
+        continue;
+      }
+
+      // cheap position rejection before the adjacency lookup
+      mjtNum tmp[3];
+      mju_sub3(tmp, cons[i]->pos, cons[j]->pos);
+      if (mju_dot3(tmp, tmp) > tol2) {
+        continue;
+      }
+      int adjacent = arePairsAdjacent(m, pairbuffer + pairs[i], pairbuffer + pairs[j]);
+      if (mjc_dedupePreContact(cons[i], cons[j], tol2, adjacent)) {
+        drop[j] = 1;
+      }
+    }
+  }
+
+  int new_total = 0;
+  idx = 0;
+  for (int k = start; k < end; k++) {
+    int conpos = pairbuffer[k].conpos;
+    int new_ncon = 0;
+    for (int c = 0; c < arg->nconbuffer[k]; c++, idx++) {
+      if (!drop[idx]) {
+        if (new_ncon != c) {
+          arg->conbuffer[conpos + new_ncon] = arg->conbuffer[conpos + c];
+          if (arg->flexbuffer) {
+            arg->flexbuffer[conpos + new_ncon] = arg->flexbuffer[conpos + c];
+          }
+        }
+        new_ncon++;
+      }
+    }
+    arg->nconbuffer[k] = new_ncon;
+    new_total += new_ncon;
+  }
+  mj_freeStack(d);
+  return new_total;
+}
+
+
+// resolve negative nconbuffer sentinels (rejected prism fallbacks) so nconbuffer[i] >= 0 for all
+// downstream passes: if every prism in a group (or per contiguous (g, f, e) run within a reducible
+// flex group, or an ungrouped pair) rejected, restore the single deepest uncorrected fallback
+static void resolveRejectedPreContacts(mjContactArg* arg) {
+  int i = 0;
+  while (i < arg->npair) {
+    const mjcPair* p0 = arg->pairbuffer + i;
+    int group = p0->group;
+    if (group < 0) {
+      if (arg->nconbuffer[i] < 0) {
+        arg->nconbuffer[i] = 1;
+      }
+      i++;
+      continue;
+    }
+    int is_geom_elem = (p0->type == mjCPAIR_GEOM_ELEM);
+    int count = 0;
+    int best_rej = -1;
+    mjtNum best_rej_dist = mjMAXVAL;
+    int j = i;
+    while (j < arg->npair && arg->pairbuffer[j].group == group) {
+      const mjcPair* pj = arg->pairbuffer + j;
+      if (is_geom_elem &&
+          (pj->type != mjCPAIR_GEOM_ELEM ||
+           pj->geom_elem.g != p0->geom_elem.g ||
+           pj->geom_elem.f != p0->geom_elem.f ||
+           pj->geom_elem.e != p0->geom_elem.e)) {
+        break;
+      }
+      if (arg->nconbuffer[j] < 0) {
+        mjtNum dist = arg->conbuffer[pj->conpos].dist;
+        if (best_rej < 0 || dist < best_rej_dist) {
+          best_rej = j;
+          best_rej_dist = dist;
+        }
+        arg->nconbuffer[j] = 0;
+      } else {
+        count += arg->nconbuffer[j];
+      }
+      j++;
+    }
+    if (count == 0 && best_rej >= 0) {
+      arg->nconbuffer[best_rej] = 1;
+    }
+    i = j;
+  }
+}
+
+
 // filter precontacts across a group of collision pairs down to mjMAXCONPAIR
 // the pairs of a group are contiguous, the first one is at start
-// removes unselected precontacts in-place, resets group to -1, and updates nconbuffer
-static inline void filterPreContacts(mjData* d, mjContactArg* arg, int start, int group) {
-  // find the end of the group, reset group and count precontacts
+// deduplicates adjacent-seam precontacts, removes unselected precontacts in-place,
+// resets group to -1, and updates nconbuffer
+static inline void filterPreContacts(const mjModel* m, mjData* d, mjContactArg* arg,
+                                     int start, int group) {
+  // find the end of the group, reset group, and count total contacts
   int end = start;
   int count = 0;
+  int is_piece_group = 0;
   while (end < arg->npair && arg->pairbuffer[end].group == group) {
+    const mjcPair* p = arg->pairbuffer + end;
+    if ((p->type == mjCPAIR_GEOM_GEOM && (p->geom_geom.sub_g1 >= 0 || p->geom_geom.sub_g2 >= 0)) ||
+        (p->type == mjCPAIR_GEOM_ELEM && p->geom_elem.sub_g >= 0)) {
+      is_piece_group = 1;
+    }
     arg->pairbuffer[end].group = -1;
     count += arg->nconbuffer[end];
     end++;
+  }
+
+  // deduplicate coincident contacts across adjacent pieces before capping to mjMAXCONPAIR
+  if (is_piece_group && count > 1) {
+    count = dedupeContacts(m, d, arg, start, end, count);
   }
 
   // if total contacts <= mjMAXCONPAIR, return
@@ -3527,7 +4493,7 @@ static inline void filterPreContacts(mjData* d, mjContactArg* arg, int start, in
   for (int k = start; k < end; k++) {
     int conpos = arg->pairbuffer[k].conpos;
     for (int c = 0; c < arg->nconbuffer[k]; c++, idx++) {
-      mjtNum dist = -arg->conbuffer[conpos + c].dist;
+      mjtNum dist = -arg->conbuffer[conpos+c].dist;
       if (dist > bestdist) {
         bestdist = dist;
         best = idx;
@@ -3584,9 +4550,9 @@ static inline void filterPreContacts(mjData* d, mjContactArg* arg, int start, in
     for (int c = 0; c < arg->nconbuffer[k]; c++, idx++) {
       if (selected[idx]) {
         if (new_ncon != c) {
-          arg->conbuffer[conpos + new_ncon] = arg->conbuffer[conpos + c];
+          arg->conbuffer[conpos+new_ncon] = arg->conbuffer[conpos+c];
           if (arg->flexbuffer) {
-            arg->flexbuffer[conpos + new_ncon] = arg->flexbuffer[conpos + c];
+            arg->flexbuffer[conpos+new_ncon] = arg->flexbuffer[conpos+c];
           }
         }
         new_ncon++;
@@ -3616,6 +4582,7 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
   int maxcon = 0;
   int has_flex = 0;
   int has_ccd = 0;
+  int has_sdf = 0;
   int user_collider = !isDefaultCollisionFunc();
   for (int i = 0; i < npair; i++) {
     pairbuffer[i] = buffer[i];
@@ -3623,6 +4590,14 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
     maxcon += pairMaxContact(m, buffer + i);
     if (buffer[i].type == mjCPAIR_GEOM_FLEX) {
       has_flex = 1;
+      if (m->geom_type[buffer[i].geom_flex.g] == mjGEOM_SDF) {
+        has_sdf = 1;
+      }
+    } else if (buffer[i].type == mjCPAIR_GEOM_GEOM &&
+               m->geom_type[buffer[i].geom_geom.g2] == mjGEOM_SDF &&
+               m->geom_type[buffer[i].geom_geom.g1] != mjGEOM_PLANE &&
+               m->geom_type[buffer[i].geom_geom.g1] != mjGEOM_HFIELD) {
+      has_sdf = 1;
     }
     if (!has_ccd && pairNeedsCCD(m, buffer + i, user_collider)) {
       has_ccd = 1;
@@ -3635,6 +4610,7 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
     int nmeshdegmax = mjDISABLED(mjDSBL_MULTICCD) ? 0 : m->nmeshdegmax;
     ccd_size = mjc_ccdSize(npolygonmax, nmeshdegmax, m->opt.ccd_iterations);
   }
+  size_t sdf_size = has_sdf ? mjc_sdfBufferSize() : 0;
 
   // buffer data has been copied to metadata on the stack;
   // reclaim arena space so contacts can overwrite the buffer region
@@ -3642,6 +4618,7 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
 
   mjContactArg arg;
   arg.ccd_size = ccd_size;
+  arg.sdf_size = sdf_size;
   arg.pairbuffer = pairbuffer;
   arg.nconbuffer = mjSTACKALLOC(d, npair, int);
   arg.conbuffer = mjSTACKALLOC(d, maxcon, mjPreContact);
@@ -3651,13 +4628,24 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
   arg.maxcon = maxcon;
   arg.user_collider = user_collider;
 
-  // dispatch narrowphase to threads with local stack allocation for EPA
+  // dispatch narrowphase to threads with local stack allocation for EPA and SDF scratch
   {
     mj_markStack(d);
     int nactive = (nchunk < 2) ? 1 : nthread;
     arg.epabuffer = has_ccd ? mj_stackAllocByte(d, ccd_size * nactive, sizeof(mjtNum)) : NULL;
+    arg.sdfbuffer = has_sdf ? mj_stackAllocByte(d, sdf_size * nactive, sizeof(mjtNum)) : NULL;
     mju_dispatch(m, d, collisionTask, &arg, nchunk);
     mj_freeStack(d);
+  }
+
+  // resolve rejected-prism fallback sentinels before any post-narrowphase passes
+  if (m->nhfield > 0) {
+    resolveRejectedPreContacts(&arg);
+  }
+
+  // deduplicate equivalent shared-feature contacts across adjacent flex elements
+  if (m->nflex > 0) {
+    dedupFlexPreContacts(m, d, &arg);
   }
 
   // filter contact groups and compute total unclamped contact demand
@@ -3670,7 +4658,7 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
         mjERROR("filter group %d is not contiguous", pairbuffer[i].group);
       }
       lastgroup = pairbuffer[i].group;
-      filterPreContacts(d, &arg, i, pairbuffer[i].group);
+      filterPreContacts(m, d, &arg, i, pairbuffer[i].group);
     }
     total_demand += arg.nconbuffer[i];
   }
@@ -3724,12 +4712,12 @@ static void mj_collideFlexSAPPairs(const mjModel* m, mjData* d, mjcPairArena* ar
   for (int i=0; i < nactive; i++) {
     const mjtNum* center = elemaabb+6*elid[i];
     const mjtNum* radius = elemaabb+6*elid[i]+3;
-    aamm[nactive*0 + i] = center[0] - radius[0];
-    aamm[nactive*1 + i] = center[1] - radius[1];
-    aamm[nactive*2 + i] = center[2] - radius[2];
-    aamm[nactive*3 + i] = center[0] + radius[0];
-    aamm[nactive*4 + i] = center[1] + radius[1];
-    aamm[nactive*5 + i] = center[2] + radius[2];
+    aamm[nactive*0+i] = center[0] - radius[0];
+    aamm[nactive*1+i] = center[1] - radius[1];
+    aamm[nactive*2+i] = center[2] - radius[2];
+    aamm[nactive*3+i] = center[0] + radius[0];
+    aamm[nactive*4+i] = center[1] + radius[1];
+    aamm[nactive*5+i] = center[2] + radius[2];
   }
 
   // select largest axis from flex bvh
@@ -3739,14 +4727,7 @@ static void mj_collideFlexSAPPairs(const mjModel* m, mjData* d, mjcPairArena* ar
   // call SAP; hard limit on number of pairs to avoid out-of-memory
   int maxsappair = mjMIN(nactive*(nactive-1)/2, 1000000);
   mjPacked32* sappair = mjSTACKALLOC(d, maxsappair, mjPacked32);
-  int nsappair = mj_SAP(d, aamm, NULL, nactive, axis, 1, sappair, maxsappair);
-  if (nsappair < 0) {
-    mjERROR("SAP failed");
-  }
-  if (nsappair > maxsappair) {
-    mj_warning(d, mjWARN_CONTACTFULL, maxsappair);
-    nsappair = maxsappair;
-  }
+  int nsappair = runSAP(d, aamm, NULL, nactive, axis, 1, sappair, maxsappair);
 
   // push SAP pairs
   for (int i=0; i < nsappair; i++) {
@@ -3773,7 +4754,7 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
   }
 
   mj_markStack(d);
-  int start_pair = (int)((d->parena - arena->parena) / sizeof(mjcPair));
+  int start_pair = arenaPairCount(d, arena);
 
   // compute cell range [lo, hi] once per vertex
   int* vert_lo = mjSTACKALLOC(d, 3*nvert, int);
@@ -3800,21 +4781,21 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
     int v0 = edata[0];
     int elo[3], ehi[3];
     for (int k = 0; k < 3; k++) {
-      elo[k] = vert_lo[3*v0 + k];
-      ehi[k] = vert_hi[3*v0 + k];
+      elo[k] = vert_lo[3*v0+k];
+      ehi[k] = vert_hi[3*v0+k];
     }
     int c = (elo[0]*ny + elo[1])*nz + elo[2];
     for (int i = 1; i <= dim; i++) {
       int v = edata[i];
       for (int k = 0; k < 3; k++) {
-        elo[k] = mjMIN(elo[k], vert_lo[3*v + k]);
-        ehi[k] = mjMAX(ehi[k], vert_hi[3*v + k]);
+        elo[k] = mjMIN(elo[k], vert_lo[3*v+k]);
+        ehi[k] = mjMAX(ehi[k], vert_hi[3*v+k]);
       }
     }
     elem_cell[e] = c;
     for (int k = 0; k < 3; k++) {
-      elem_lo[3*e + k] = elo[k];
-      elem_hi[3*e + k] = ehi[k];
+      elem_lo[3*e+k] = elo[k];
+      elem_hi[3*e+k] = ehi[k];
     }
     cell_count[c]++;
     nactive++;
@@ -3853,18 +4834,18 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
       int cx = c / (ny * nz);
       int cy = (c / nz) % ny;
       int cz = c % nz;
-      cell_coord[3*slot + 0] = cx;
-      cell_coord[3*slot + 1] = cy;
-      cell_coord[3*slot + 2] = cz;
-      cell_lo[3*slot + 0] = cx;
-      cell_lo[3*slot + 1] = cy;
-      cell_lo[3*slot + 2] = cz;
-      cell_hi[3*slot + 0] = cx;
-      cell_hi[3*slot + 1] = cy;
-      cell_hi[3*slot + 2] = cz;
+      cell_coord[3*slot+0] = cx;
+      cell_coord[3*slot+1] = cy;
+      cell_coord[3*slot+2] = cz;
+      cell_lo[3*slot+0] = cx;
+      cell_lo[3*slot+1] = cy;
+      cell_lo[3*slot+2] = cz;
+      cell_hi[3*slot+0] = cx;
+      cell_hi[3*slot+1] = cy;
+      cell_hi[3*slot+2] = cz;
       for (int k = 0; k < 3; k++) {
-        cell_min[3*slot + k] = mjMAXVAL;
-        cell_max[3*slot + k] = -mjMAXVAL;
+        cell_min[3*slot+k] = mjMAXVAL;
+        cell_max[3*slot+k] = -mjMAXVAL;
       }
       slot++;
     } else {
@@ -3884,19 +4865,19 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
     int s = cell_slot[c];
     cell_elems[cell_cursor[s]++] = e;
     for (int k = 0; k < 3; k++) {
-      cell_lo[3*s + k] = mjMIN(cell_lo[3*s + k], elem_lo[3*e + k]);
-      cell_hi[3*s + k] = mjMAX(cell_hi[3*s + k], elem_hi[3*e + k]);
+      cell_lo[3*s+k] = mjMIN(cell_lo[3*s+k], elem_lo[3*e+k]);
+      cell_hi[3*s+k] = mjMAX(cell_hi[3*s+k], elem_hi[3*e+k]);
       mjtNum center = elemaabb[6*e + k];
       mjtNum radius = elemaabb[6*e + 3 + k];
-      cell_min[3*s + k] = mju_min(cell_min[3*s + k], center - radius);
-      cell_max[3*s + k] = mju_max(cell_max[3*s + k], center + radius);
+      cell_min[3*s+k] = mju_min(cell_min[3*s+k], center - radius);
+      cell_max[3*s+k] = mju_max(cell_max[3*s+k], center + radius);
     }
   }
 
   for (int s = 0; s < nnonempty; s++) {
     for (int k = 0; k < 3; k++) {
-      cell_aabb[6*s + k] = 0.5 * (cell_max[3*s + k] + cell_min[3*s + k]);
-      cell_aabb[6*s + 3 + k] = 0.5 * (cell_max[3*s + k] - cell_min[3*s + k]);
+      cell_aabb[6*s + k] = (cell_max[3*s + k] + cell_min[3*s + k])/2;
+      cell_aabb[6*s + 3 + k] = (cell_max[3*s + k] - cell_min[3*s + k])/2;
     }
   }
 
@@ -3906,9 +4887,10 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
     const int* lo1 = cell_lo + 3*s1;
     const int* hi1 = cell_hi + 3*s1;
     const mjtNum* aabb1 = cell_aabb + 6*s1;
-    int start1 = cell_offset[s1], end1 = cell_offset[s1 + 1];
+    int start1 = cell_offset[s1], end1 = cell_offset[s1+1];
 
-    // elements in the same cell s1 share a node via their first vertex (both have vert_lo == coord1)
+    // elements in the same cell s1 share a node via their first vertex
+    // (both have vert_lo == coord1)
     for (int s2 = s1 + 1; s2 < nnonempty; s2++) {
       const int* coord2 = cell_coord + 3*s2;
 
@@ -3927,7 +4909,7 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
       const int* hi2 = cell_hi + 3*s2;
       int disjoint = !mjc_cellRangeShared(lo1, hi1, lo2, hi2);
 
-      int start2 = cell_offset[s2], end2 = cell_offset[s2 + 1];
+      int start2 = cell_offset[s2], end2 = cell_offset[s2+1];
       for (int i1 = start1; i1 < end1; i1++) {
         int e1 = cell_elems[i1];
         const mjtNum* eaabb1 = elemaabb + 6*e1;
@@ -3965,12 +4947,10 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
   }
 
   // sort pairs generated by this flex self-collision
-  int end_pair = (int)((d->parena - arena->parena) / sizeof(mjcPair));
+  int end_pair = arenaPairCount(d, arena);
   int n = end_pair - start_pair;
   if (n > 1) {
-    mjcPair* buf = mjSTACKALLOC(d, n, mjcPair);
-    mjcPair* pairs = (mjcPair*) ((char*) d->arena + arena->parena);
-    pairSort(pairs + start_pair, buf, n, (void*)m);
+    sortTreePairs(d, arena, start_pair, n);
   }
 
   mj_freeStack(d);

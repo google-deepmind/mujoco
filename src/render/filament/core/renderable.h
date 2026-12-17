@@ -26,6 +26,7 @@
 #include <math/mat3.h>
 #include <math/mat4.h>
 #include <math/vec3.h>
+#include <math/vec4.h>
 #include <utils/Entity.h>
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
@@ -98,6 +99,13 @@ class Renderable : public mjrfRenderable {
   // Returns true if this renderable is an infinite plane (a square and a
   // horizon disk, see SetPartTransform).
   bool IsInfinitePlane() const { return infinite_plane_; }
+
+  // Returns the geom type of this renderable.
+  mjtGeom GetGeomType() const { return geom_type_; }
+
+  // Returns true if every part's bounds lie strictly on the negative side of the
+  // world-space plane (n, w), i.e. dot(n, x) + w < 0 for every point x.
+  bool IsBehindPlane(const filament::math::double4& plane);
 
   // Sets the layer mask for this renderable. Layer masks can be used to
   // show/hide groups of renderables in scenes. Returns the previous layer mask.

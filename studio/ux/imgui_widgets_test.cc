@@ -468,5 +468,54 @@ TEST_F(ImGuiTouchWidgetsTest, AtomicOffscreenCancelAndHitTestImGuiWindowsRespect
   ImGui::Render();
 }
 
+TEST(ImGuiWidgetsTest, IsChordJustPressedRespectsFocusedShortcutOwnership) {
+  InitTestImGuiContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(640.0f, 480.0f);
+
+  bool shortcut_fired = false;
+  auto draw_focused_window = [&]() {
+    ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(200.0f, 120.0f), ImGuiCond_Always);
+    if (ImGui::Begin("FocusedPanel")) {
+      if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_C,
+                          ImGuiInputFlags_RouteFocused | ImGuiInputFlags_RouteFromRootWindow)) {
+        shortcut_fired = true;
+      }
+    }
+    ImGui::End();
+  };
+
+  // Focus the window and register the Ctrl+C shortcut route on frame 1.
+  ImGui::NewFrame();
+  draw_focused_window();
+  ImGui::Render();
+
+  // Unclaimed Space chord is visible to global chord checks.
+  io.AddKeyEvent(ImGuiKey_Space, true);
+  ImGui::NewFrame();
+  EXPECT_TRUE(ImGui_IsChordJustPressed(ImGuiKey_Space));
+  draw_focused_window();
+  ImGui::Render();
+  io.AddKeyEvent(ImGuiKey_Space, false);
+  ImGui::NewFrame();
+  draw_focused_window();
+  ImGui::Render();
+
+  // Claimed Ctrl+C chord is suppressed in ImGui_IsChordJustPressed and fires the Shortcut.
+  io.AddKeyEvent(ImGuiMod_Ctrl, true);
+  ImGui::NewFrame();
+  draw_focused_window();
+  ImGui::Render();
+  io.AddKeyEvent(ImGuiKey_C, true);
+  ImGui::NewFrame();
+  EXPECT_FALSE(ImGui_IsChordJustPressed(ImGuiMod_Ctrl | ImGuiKey_C));
+  draw_focused_window();
+  ImGui::Render();
+  EXPECT_TRUE(shortcut_fired);
+
+  ImGui::DestroyContext();
+}
+
 }  // namespace
 }  // namespace mujoco::studio

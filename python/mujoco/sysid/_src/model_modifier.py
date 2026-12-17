@@ -26,24 +26,9 @@ import numpy as np
 
 
 def remove_visuals(in_spec: mujoco.MjSpec) -> mujoco.MjSpec:
-  """Remove visual elements from a Spec."""
+  """Remove visual-only elements while preserving the physical model."""
   spec = in_spec.copy()
-  all_geoms = spec.worldbody.find_all("geom")
-  for geom in all_geoms:
-    if geom.contype == 0 and geom.conaffinity == 0:
-      if geom.type == mujoco.mjtGeom.mjGEOM_MESH and geom.meshname:
-        meshname = geom.meshname
-        mesh = spec.mesh(meshname)
-        if mesh:  # multiple geoms can ref same mesh.
-          spec.delete(mesh)
-      spec.delete(geom)
-
-  for mat in spec.materials:
-    spec.delete(mat)
-  for tex in spec.textures:
-    spec.delete(tex)
-
-  spec.compile()  # TODO(b/0): is this compile necessary?
+  spec.discard_visual()
   return spec
 
 
@@ -60,10 +45,14 @@ def _get_obj_or_raise(spec: mujoco.MjSpec, obj_type: str, obj_name: str) -> Any:
 def apply_param_modifiers_spec(
     params: ParameterDict, spec: mujoco.MjSpec
 ) -> mujoco.MjSpec:
-  for key in params.keys():
-    param = params[key]
-    if not param.frozen:
-      param.apply_modifier(spec)
+  """Returns a copy of ``spec`` with every modifier applied.
+
+  Working on a copy keeps the caller's spec pristine, so modifiers that edit
+  in place (e.g. ``*=``) never compound across builds.
+  """
+  spec = spec.copy()
+  for param in params.values():
+    param.apply_modifier(spec)
   return spec
 
 

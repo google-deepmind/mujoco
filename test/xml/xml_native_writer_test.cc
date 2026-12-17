@@ -19,10 +19,12 @@
   #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <clocale>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -1805,6 +1807,12 @@ TEST_F(XMLWriterTest, WritesFlexYield) {
       <flexcomp name="box" type="grid" count="2 2 2" spacing=".1 .1 .1" dim="3">
         <elasticity young="1000" yield="0.05"/>
       </flexcomp>
+      <flexcomp name="rod1" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0.01"/>
+      </flexcomp>
+      <flexcomp name="rod2" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0 0.006"/>
+      </flexcomp>
     </worldbody>
   </mujoco>
   )";
@@ -1813,11 +1821,13 @@ TEST_F(XMLWriterTest, WritesFlexYield) {
   ASSERT_THAT(model.get(), NotNull());
 
   // yield strains are saved as one value if it gives the bending yield strain
-  // (equal in 2D, zero in 3D), else as two, and zeros not at all
+  // (equal in 1D and 2D, zero in 3D), else as two, and zeros not at all
   std::string saved_xml = SaveAndReadXml(model.get());
   EXPECT_THAT(saved_xml, HasSubstr("yield=\"0.02\""));
   EXPECT_THAT(saved_xml, HasSubstr("yield=\"0 0.004\""));
   EXPECT_THAT(saved_xml, HasSubstr("yield=\"0.05\""));
+  EXPECT_THAT(saved_xml, HasSubstr("yield=\"0.01\""));
+  EXPECT_THAT(saved_xml, HasSubstr("yield=\"0 0.006\""));
   EXPECT_THAT(saved_xml, Not(HasSubstr("yield=\"0\"")));
 
   char error[1024];
@@ -1947,6 +1957,241 @@ TEST_F(XMLWriterTest, WritesHfieldRejectsMismatchedElevation) {
             -1);
   EXPECT_THAT(error.data(), HasSubstr("elevation data length must match"));
   mj_deleteSpec(spec);
+}
+
+TEST_F(XMLWriterTest, WritesHfieldTexture) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="5" height="3"/>
+      <hfield name="hf" texture="grad" size="0.5 0.5 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  // authored save omits nrow/ncol/elevation and preserves texture
+  spec->compiler.savecompiled = 0;
+  std::array<char, 4096> authored_xml;
+  ASSERT_EQ(mj_saveXMLString(spec, authored_xml.data(), authored_xml.size(),
+                             error.data(), error.size()),
+            0)
+      << error.data();
+  EXPECT_THAT(authored_xml.data(), HasSubstr("texture=\"grad\""));
+  EXPECT_THAT(authored_xml.data(), Not(HasSubstr("nrow=")));
+  EXPECT_THAT(authored_xml.data(), Not(HasSubstr("elevation=")));
+
+  // compiled save and round-trip produce identical elevation data
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  std::string saved = SaveAndReadXml(model.get());
+  EXPECT_THAT(saved, HasSubstr("texture=\"grad\""));
+  EXPECT_THAT(saved, Not(HasSubstr("nrow=")));
+  EXPECT_THAT(saved, Not(HasSubstr("elevation=")));
+
+  MjModelPtr reloaded =
+      LoadModelFromString(saved.c_str(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data();
+  ASSERT_EQ(reloaded->hfield_nrow[0], model->hfield_nrow[0]);
+  ASSERT_EQ(reloaded->hfield_ncol[0], model->hfield_ncol[0]);
+  int n = model->hfield_nrow[0] * model->hfield_ncol[0];
+  for (int i = 0; i < n; i++) {
+    EXPECT_THAT(reloaded->hfield_data[i], FloatEq(model->hfield_data[i]));
+  }
+  mj_deleteSpec(spec);
+}
+
+TEST_F(XMLWriterTest, WritesHfieldTextureExplicitSize) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="hi" type="2d" builtin="gradient" width="32" height="32"/>
+      <hfield name="hf_sub" texture="hi" nrow="6" ncol="8" size="1 1 1 0.1"/>
+      <hfield name="hf_same" texture="hi" nrow="32" ncol="32" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+
+  for (int savecompiled : {0, 1}) {
+    spec->compiler.savecompiled = savecompiled;
+    std::array<char, 8192> buf;
+    ASSERT_EQ(mj_saveXMLString(spec, buf.data(), buf.size(), error.data(),
+                               error.size()),
+              0)
+        << error.data();
+    std::string out(buf.data());
+    auto tag_for = [&](const char* name) {
+      size_t p = out.find(name);
+      if (p == std::string::npos) return std::string();
+      return out.substr(out.rfind('<', p),
+                        out.find('>', p) - out.rfind('<', p) + 1);
+    };
+    std::string sub_tag = tag_for("name=\"hf_sub\"");
+    EXPECT_THAT(sub_tag, HasSubstr("nrow=\"6\""));
+    EXPECT_THAT(sub_tag, HasSubstr("ncol=\"8\""));
+    std::string same_tag = tag_for("name=\"hf_same\"");
+    if (savecompiled == 0) {
+      EXPECT_THAT(same_tag, HasSubstr("nrow=\"32\""));
+      EXPECT_THAT(same_tag, HasSubstr("ncol=\"32\""));
+    } else {
+      EXPECT_THAT(same_tag, Not(HasSubstr("nrow=")));
+      EXPECT_THAT(same_tag, Not(HasSubstr("ncol=")));
+    }
+    MjModelPtr reloaded =
+        LoadModelFromString(out.c_str(), error.data(), error.size());
+    ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << out;
+    ASSERT_EQ(reloaded->nhfielddata, m->nhfielddata);
+    EXPECT_EQ(std::memcmp(reloaded->hfield_data, m->hfield_data,
+                          m->nhfielddata * sizeof(float)),
+              0);
+  }
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(XMLWriterTest, WritesHfieldTextureCopyBack) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="5" height="3"/>
+      <hfield name="hf" texture="grad" size="0.5 0.5 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+
+  // mutate hfield_data (preserving [0, 1] range) and copy back to spec
+  int n = m->hfield_nrow[0] * m->hfield_ncol[0];
+  ASSERT_EQ(n, 15);
+  std::vector<float> edited(n, 0.25f);
+  edited[0] = 0.0f;
+  edited[n - 1] = 1.0f;
+  std::copy(edited.begin(), edited.end(), m->hfield_data);
+
+  ASSERT_EQ(mj_copyBack(spec, m), 1) << mjs_getError(spec);
+  mjsHField* hf = mjs_asHField(mjs_findElement(spec, mjOBJ_HFIELD, "hf"));
+  ASSERT_THAT(hf, NotNull());
+  EXPECT_STREQ(mjs_getString(hf->texture), "");
+  EXPECT_EQ(hf->nrow, 3);
+  EXPECT_EQ(hf->ncol, 5);
+
+  // recompile after copy-back succeeds with the edited elevations
+  mjModel* recompiled = mj_compile(spec, nullptr);
+  ASSERT_THAT(recompiled, NotNull()) << mjs_getError(spec);
+  EXPECT_THAT(AsVector(recompiled->hfield_data, n), ElementsAreArray(edited));
+
+  // saving authored and compiled XML emits elevation= and drops texture=
+  for (int savecompiled : {0, 1}) {
+    spec->compiler.savecompiled = savecompiled;
+    std::array<char, 4096> xml_buf;
+    ASSERT_EQ(mj_saveXMLString(spec, xml_buf.data(), xml_buf.size(),
+                               error.data(), error.size()),
+              0)
+        << error.data();
+    EXPECT_THAT(xml_buf.data(), Not(HasSubstr("texture=\"grad\"")));
+    EXPECT_THAT(xml_buf.data(), HasSubstr("elevation="));
+    MjModelPtr reloaded =
+        LoadModelFromString(xml_buf.data(), error.data(), error.size());
+    ASSERT_THAT(reloaded.get(), NotNull()) << error.data();
+    EXPECT_THAT(AsVector(reloaded->hfield_data, n), ElementsAreArray(edited));
+  }
+
+  mj_deleteModel(recompiled);
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+
+  // mj_saveLastXML (via SaveAndReadXml) also drops texture= after mutation
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  std::copy(edited.begin(), edited.end(), model->hfield_data);
+  std::string saved = SaveAndReadXml(model.get());
+  EXPECT_THAT(saved, Not(HasSubstr("texture=\"grad\"")));
+  EXPECT_THAT(saved, HasSubstr("elevation="));
+  MjModelPtr reloaded =
+      LoadModelFromString(saved.c_str(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data();
+  EXPECT_THAT(AsVector(reloaded->hfield_data, n), ElementsAreArray(edited));
+}
+
+TEST_F(XMLWriterTest, WritesScaledHfieldTextureCopyBack) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="5" height="3"/>
+      <hfield name="hf" texture="grad" size="0.5 0.5 1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <frame scale="2 2 2">
+        <geom type="hfield" hfield="hf"/>
+      </frame>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+  ASSERT_EQ(m->nhfield, 2);
+
+  int n = m->hfield_nrow[0] * m->hfield_ncol[0];
+  std::vector<float> edited(n, 0.25f);
+  edited[0] = 0.0f;
+  edited[n - 1] = 1.0f;
+  for (int i = 0; i < m->nhfield; i++) {
+    std::copy(edited.begin(), edited.end(), m->hfield_data + m->hfield_adr[i]);
+  }
+
+  // savecompiled without recompiling must drop texture= on all scaled copies
+  ASSERT_EQ(mj_copyBack(spec, m), 1) << mjs_getError(spec);
+  spec->compiler.savecompiled = 1;
+  std::array<char, 8192> xml_buf;
+  ASSERT_EQ(mj_saveXMLString(spec, xml_buf.data(), xml_buf.size(), error.data(),
+                             error.size()),
+            0)
+      << error.data();
+  EXPECT_THAT(xml_buf.data(), Not(HasSubstr("texture=\"grad\"")));
+  EXPECT_THAT(xml_buf.data(), HasSubstr("elevation="));
+  MjModelPtr reloaded =
+      LoadModelFromString(xml_buf.data(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data();
+  ASSERT_EQ(reloaded->nhfield, 2);
+  for (int i = 0; i < reloaded->nhfield; i++) {
+    EXPECT_THAT(AsVector(reloaded->hfield_data + reloaded->hfield_adr[i], n),
+                ElementsAreArray(edited));
+  }
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+
+  // mj_saveLastXML without recompiling also drops texture= on scaled instances
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_EQ(model->nhfield, 2);
+  for (int i = 0; i < model->nhfield; i++) {
+    std::copy(edited.begin(), edited.end(),
+              model->hfield_data + model->hfield_adr[i]);
+  }
+  std::string saved = SaveAndReadXml(model.get());
+  EXPECT_THAT(saved, Not(HasSubstr("texture=\"grad\"")));
+  EXPECT_THAT(saved, HasSubstr("elevation="));
+  reloaded = LoadModelFromString(saved.c_str(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data();
+  for (int i = 0; i < reloaded->nhfield; i++) {
+    EXPECT_THAT(AsVector(reloaded->hfield_data + reloaded->hfield_adr[i], n),
+                ElementsAreArray(edited));
+  }
 }
 
 TEST_F(XMLWriterTest, WritesLight) {
@@ -3269,6 +3514,71 @@ TEST_F(AsWrittenTest, SavesWhatWasCopiedBack) {
   mj_deleteSpec(reloaded);
   mj_deleteModel(model);
   mj_deleteSpec(spec);
+}
+
+// Compiled XML writes use the compiled wrap capstan value (not uncompiled
+// edits on mjsWrap::capstan), while authored writes use the spec value.
+TEST_F(XMLWriterTest, CapstanCompiledWriteUsesCompiledValue) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body pos="-1 0 0">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size=".05"/>
+        <site name="s0"/>
+      </body>
+      <site name="mid" pos="0 0 .5"/>
+      <geom name="cyl" type="cylinder" pos=".5 0 .5" size=".05 .05"
+            zaxis="0 1 0"/>
+      <site name="side" pos=".5 0 .7"/>
+      <site name="s1" pos="1 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="t" stiffness="100">
+        <site site="s0"/>
+        <site site="mid" capstan="0.3"/>
+        <geom geom="cyl" sidesite="side" capstan="0.4"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+
+  // mutate spec.capstan without recompiling; compiled values stay 0.3 / 0.4
+  mjsTendon* ten = mjs_asTendon(mjs_findElement(spec, mjOBJ_TENDON, "t"));
+  ASSERT_THAT(ten, NotNull());
+  mjs_getWrap(ten, 1)->capstan = 0.9;
+  mjs_getWrap(ten, 2)->capstan = 0.8;
+
+  std::string saved = SaveAndReadXml(spec);
+  EXPECT_THAT(saved, HasSubstr(R"(site="mid" capstan="0.3")"));
+  EXPECT_THAT(saved, HasSubstr(R"(geom="cyl" sidesite="side" capstan="0.4")"));
+  EXPECT_THAT(saved, Not(HasSubstr("0.9")));
+  EXPECT_THAT(saved, Not(HasSubstr("0.8")));
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+
+  // authored (saveaswritten) write reflects mjsWrap::capstan edits
+  mjSpec* spec_w = ParseAsWritten(xml);
+  ASSERT_THAT(spec_w, NotNull());
+  mjModel* model_w = mj_compile(spec_w, nullptr);
+  ASSERT_THAT(model_w, NotNull()) << mjs_getError(spec_w);
+  mjsTendon* ten_w = mjs_asTendon(mjs_findElement(spec_w, mjOBJ_TENDON, "t"));
+  ASSERT_THAT(ten_w, NotNull());
+  mjs_getWrap(ten_w, 1)->capstan = 0.9;
+  mjs_getWrap(ten_w, 2)->capstan = 0.8;
+  std::string saved_w = SaveAndReadXml(spec_w);
+  EXPECT_THAT(saved_w, HasSubstr(R"(site="mid" capstan="0.9")"));
+  EXPECT_THAT(saved_w,
+              HasSubstr(R"(geom="cyl" sidesite="side" capstan="0.8")"));
+
+  mj_deleteModel(model_w);
+  mj_deleteSpec(spec_w);
 }
 
 // an inertial which compilation does not use is saved as it was written
@@ -4935,6 +5245,25 @@ TEST_F(XMLWriterTest, OptionSolMixRoundTrip) {
 
   mj_deleteModel(model);
   mj_deleteSpec(spec);
+}
+
+TEST_F(XMLWriterTest, FullFloatPrecisionRestoresPrevious) {
+  const int initial = _mjPRIVATE__get_xml_precision();
+  {
+    ExactFloatPrecision exact;
+    EXPECT_EQ(_mjPRIVATE__get_xml_precision(), 0);
+    {
+      FullFloatPrecision full;
+      EXPECT_EQ(_mjPRIVATE__get_xml_precision(), 17);
+      {
+        FullFloatPrecision nested_full;
+        EXPECT_EQ(_mjPRIVATE__get_xml_precision(), 17);
+      }
+      EXPECT_EQ(_mjPRIVATE__get_xml_precision(), 17);
+    }
+    EXPECT_EQ(_mjPRIVATE__get_xml_precision(), 0);
+  }
+  EXPECT_EQ(_mjPRIVATE__get_xml_precision(), initial);
 }
 
 }  // namespace

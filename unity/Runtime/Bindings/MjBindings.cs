@@ -44,6 +44,7 @@ public const double mjMAXIMP = 0.9999;
 public const int mjMAXCONPAIR = 50;
 public const int mjMAXTREEDEPTH = 50;
 public const int mjMAXFLEXNODES = 27;
+public const int mjMAXCAPBEND = 8;
 public const int mjMINAWAKE = 10;
 public const int mjNEQDATA = 12;
 public const int mjNDYN = 10;
@@ -124,7 +125,7 @@ public const int mjSC_IN = 1;
 public const int mjSC_OUT = 2;
 public const int mjSC_INOUT = 3;
 public const bool THIRD_PARTY_MUJOCO_MUJOCO_H_ = true;
-public const int mjVERSION_HEADER = 4001001;
+public const int mjVERSION_HEADER = 4002001;
 
 
 // ------------------------------------Enums------------------------------------
@@ -160,7 +161,8 @@ public enum mjtEnableBit : int{
   mjENBL_DIAGEXACT = 32,
   mjENBL_IPC = 64,
   mjENBL_SPECULATIVE = 128,
-  mjNENABLE = 8,
+  mjENBL_PRIMALNOSLIP = 256,
+  mjNENABLE = 9,
 }
 public enum mjtJoint : int{
   mjJNT_FREE = 0,
@@ -266,6 +268,11 @@ public enum mjtEq : int{
 public enum mjtTendon : int{
   mjTENDON_FIXED = 0,
   mjTENDON_SPATIAL = 1,
+}
+public enum mjtTendonRef : int{
+  mjTENREF_MEAN = 0,
+  mjTENREF_FIRST = 1,
+  mjTENREF_LAST = 2,
 }
 public enum mjtWrap : int{
   mjWRAP_NONE = 0,
@@ -523,6 +530,7 @@ public enum mjtConstraint : int{
   mjCNSTR_CONTACT_FRICTIONLESS = 5,
   mjCNSTR_CONTACT_PYRAMIDAL = 6,
   mjCNSTR_CONTACT_ELLIPTIC = 7,
+  mjCNSTR_FRICTION_CAPSTAN = 8,
 }
 public enum mjtConstraintState : int{
   mjCNSTRSTATE_SATISFIED = 0,
@@ -1134,12 +1142,11 @@ public unsafe struct mjModel_ {
   public UInt64 nflexelemdata;
   public UInt64 nflexstiffness;
   public UInt64 nflexbending;
-  public UInt64 nefm0dof;
-  public UInt64 nefm0L;
   public UInt64 nefmCvert;
   public UInt64 nflexelemedge;
   public UInt64 nflexshelldata;
   public UInt64 nflexcell;
+  public UInt64 nflexcagevert;
   public UInt64 nflextexcoord;
   public UInt64 nJfe;
   public UInt64 nmesh;
@@ -1148,6 +1155,8 @@ public unsafe struct mjModel_ {
   public UInt64 nmeshtexcoord;
   public UInt64 nmeshface;
   public UInt64 nmeshgraph;
+  public UInt64 nmeshhullvert;
+  public UInt64 nmeshhullblk;
   public UInt64 nmeshpoly;
   public UInt64 nmeshpolyvert;
   public UInt64 nmeshpolymap;
@@ -1168,6 +1177,8 @@ public unsafe struct mjModel_ {
   public UInt64 ntendon;
   public UInt64 nJten;
   public UInt64 nwrap;
+  public UInt64 ncap;
+  public UInt64 nJtenslip;
   public UInt64 nsensor;
   public UInt64 nnumeric;
   public UInt64 nnumericdata;
@@ -1379,13 +1390,16 @@ public unsafe struct mjModel_ {
   public double* flex_gap;
   public int* flex_selfcollide;
   public int* flex_activelayers;
-  public int* flex_passive;
+  public double* flex_adhesion;
+  public int* flex_adhesionside;
+  public byte* flex_ipc;
   public int* flex_dim;
   public int* flex_matid;
   public int* flex_group;
   public int* flex_interp;
   public int* flex_cellnum;
   public int* flex_celladr;
+  public int* flex_cagevertadr;
   public int* flex_nodeadr;
   public int* flex_nodenum;
   public int* flex_vertadr;
@@ -1407,6 +1421,9 @@ public unsafe struct mjModel_ {
   public int* flex_vertbodyid;
   public int* flex_vertcell;
   public byte* flex_cellempty;
+  public byte* flex_cagediag;
+  public int* flex_vertnode;
+  public double* flex_vertweight;
   public int* flex_edge;
   public int* flex_edgeflap;
   public int* flex_elem;
@@ -1426,11 +1443,6 @@ public unsafe struct mjModel_ {
   public double* flex_size;
   public double* flex_stiffness;
   public double* flex_bending;
-  public int* efm0_dofid;
-  public int* efm0_L_rownnz;
-  public int* efm0_L_rowadr;
-  public int* efm0_L_colind;
-  public double* efm0_L;
   public int* efmC_perm;
   public double* flex_damping;
   public double* flex_yield;
@@ -1461,6 +1473,7 @@ public unsafe struct mjModel_ {
   public int* mesh_texcoordadr;
   public int* mesh_texcoordnum;
   public int* mesh_graphadr;
+  public int* mesh_hullvertadr;
   public int* mesh_extrema;
   public float* mesh_vert;
   public float* mesh_normal;
@@ -1469,6 +1482,9 @@ public unsafe struct mjModel_ {
   public int* mesh_facenormal;
   public int* mesh_facetexcoord;
   public int* mesh_graph;
+  public int* mesh_hullblk;
+  public float* mesh_hulledge_vert;
+  public int* mesh_hulledge_id;
   public double* mesh_scale;
   public double* mesh_pos;
   public double* mesh_quat;
@@ -1550,8 +1566,12 @@ public unsafe struct mjModel_ {
   public double* eq_solimp;
   public double* eq_data;
   public int* tendon_type;
+  public int* tendon_tensionref;
   public int* tendon_adr;
   public int* tendon_num;
+  public int* tendon_capadr;
+  public int* tendon_capnum;
+  public int* tendon_slipadr;
   public int* tendon_matid;
   public int* tendon_actuatorid;
   public int* tendon_group;
@@ -1586,6 +1606,8 @@ public unsafe struct mjModel_ {
   public int* wrap_type;
   public int* wrap_objid;
   public double* wrap_prm;
+  public double* wrap_capstan;
+  public int* cap_tendonid;
   public int* actuator_trntype;
   public int* actuator_dyntype;
   public int* actuator_gaintype;
@@ -5885,9 +5907,12 @@ public unsafe struct mjData_ {
   public int* ten_wrapadr;
   public int* ten_wrapnum;
   public double* ten_J;
+  public double* ten_Jslip;
   public double* ten_length;
   public int* wrap_obj;
   public double* wrap_xpos;
+  public double* cap_beta;
+  public double* cap_weight;
   public double* actuator_length;
   public int* moment_rownnz;
   public int* moment_rowadr;
@@ -5925,6 +5950,7 @@ public unsafe struct mjData_ {
   public double* qfrc_actuator;
   public double* qfrc_smooth;
   public double* qacc_smooth;
+  public double* ten_tref;
   public double* qfrc_constraint;
   public double* qfrc_inverse;
   public double* cacc;
