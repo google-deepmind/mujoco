@@ -602,8 +602,7 @@ TEST_F(CoreConstraintTest, ConstraintUpdateImpl) {
         mj_constraintUpdate_impl(ne, nf, efcnum, d2->iefc_D + adr,
                                  d2->iefc_R + adr, d2->iefc_frictionloss + adr,
                                  jari, d2->iefc_type + adr, d2->iefc_id + adr,
-                                 d2->contact, nullptr, nullptr, nullptr,
-                                 nullptr, state, force, &cost2i);
+                                 d2->contact, state, force, &cost2i);
 
         // compare nefc vectors
         for (int c = 0; c < efcnum; c++) {
@@ -677,8 +676,7 @@ TEST_F(CoreConstraintTest, ConstraintUpdateEllipticBatchMatchesScalar) {
   mjtNum cost = 0;
   mj_constraintUpdate_impl(0, 0, nefc, D.data(), R.data(), floss.data(),
                            jar.data(), type.data(), id.data(), con.data(),
-                           nullptr, nullptr, nullptr, nullptr, state.data(),
-                           force.data(), &cost);
+                           state.data(), force.data(), &cost);
 
   // scalar reference: leading rows via contact == nullptr fast path,
   // then one cone per call
@@ -686,16 +684,14 @@ TEST_F(CoreConstraintTest, ConstraintUpdateEllipticBatchMatchesScalar) {
   std::vector<mjtNum> force_ref(nefc, -1);
   mjtNum cost_ref = 0, c = 0;
   mj_constraintUpdate_impl(0, 0, kLead, D.data(), R.data(), floss.data(),
-                           jar.data(), type.data(), id.data(), nullptr, nullptr,
-                           nullptr, nullptr, nullptr, state_ref.data(),
-                           force_ref.data(), &c);
+                           jar.data(), type.data(), id.data(), nullptr,
+                           state_ref.data(), force_ref.data(), &c);
   cost_ref += c;
   for (int k = 0; k < ncon; k++) {
     int a = adr[k];
     mj_constraintUpdate_impl(0, 0, dims[k], D.data() + a, R.data() + a,
                              floss.data() + a, jar.data() + a, type.data() + a,
-                             id.data() + a, con.data(), nullptr, nullptr,
-                             nullptr, nullptr, state_ref.data() + a,
+                             id.data() + a, con.data(), state_ref.data() + a,
                              force_ref.data() + a, &c);
     cost_ref += c;
   }
@@ -714,8 +710,7 @@ TEST_F(CoreConstraintTest, ConstraintUpdateEllipticBatchMatchesScalar) {
   std::vector<mjtNum> force_nocost(nefc, -1);
   mj_constraintUpdate_impl(0, 0, nefc, D.data(), R.data(), floss.data(),
                            jar.data(), type.data(), id.data(), con.data(),
-                           nullptr, nullptr, nullptr, nullptr, state.data(),
-                           force_nocost.data(), nullptr);
+                           state.data(), force_nocost.data(), nullptr);
   EXPECT_EQ(force_nocost, force);
 
   // NaN parity: leading non-elliptic row and batched dim=3 cones propagate NaN
@@ -727,11 +722,11 @@ TEST_F(CoreConstraintTest, ConstraintUpdateEllipticBatchMatchesScalar) {
     int s_batch = -1, s_ref = -1;
     mjtNum f_batch = 0, f_ref = 0, c_batch = 0, c_ref = 0;
     mj_constraintUpdate_impl(0, 0, 1, &d_lead, &r_lead, &fl_lead, &j_lead,
-                             &t_lead, &id_lead, con.data(), nullptr, nullptr,
-                             nullptr, nullptr, &s_batch, &f_batch, &c_batch);
+                             &t_lead, &id_lead, con.data(), &s_batch, &f_batch,
+                             &c_batch);
     mj_constraintUpdate_impl(0, 0, 1, &d_lead, &r_lead, &fl_lead, &j_lead,
-                             &t_lead, &id_lead, nullptr, nullptr, nullptr,
-                             nullptr, nullptr, &s_ref, &f_ref, &c_ref);
+                             &t_lead, &id_lead, nullptr, &s_ref, &f_ref,
+                             &c_ref);
     EXPECT_EQ(s_batch, mjCNSTRSTATE_QUADRATIC);
     EXPECT_EQ(s_batch, s_ref);
     EXPECT_TRUE(std::isnan(f_batch));
@@ -751,14 +746,13 @@ TEST_F(CoreConstraintTest, ConstraintUpdateEllipticBatchMatchesScalar) {
     mjtNum cb = 0, cr = 0;
     mj_constraintUpdate_impl(0, 0, kN, dn.data(), rn.data(), fn.data(),
                              jn.data(), tn.data(), idn.data(), con.data(),
-                             nullptr, nullptr, nullptr, nullptr, sb.data(),
-                             fb.data(), &cb);
+                             sb.data(), fb.data(), &cb);
     for (int k = 0; k < 4; k++) {
       int a = 3 * k;
-      mj_constraintUpdate_impl(
-          0, 0, 3, dn.data() + a, rn.data() + a, fn.data() + a, jn.data() + a,
-          tn.data() + a, idn.data() + a, con.data(), nullptr, nullptr, nullptr,
-          nullptr, sr.data() + a, fr.data() + a, &cr);
+      mj_constraintUpdate_impl(0, 0, 3, dn.data() + a, rn.data() + a,
+                               fn.data() + a, jn.data() + a, tn.data() + a,
+                               idn.data() + a, con.data(), sr.data() + a,
+                               fr.data() + a, &cr);
       if (k < 3) {
         EXPECT_TRUE(std::isnan(cr)) << "cone " << k;
       }
@@ -932,8 +926,7 @@ TEST_F(CoreConstraintTest, ConstraintUpdateEllipticSimdMatchesScalar) {
   mjtNum cost = 0, cost_ref = 0;
   mj_constraintUpdate_impl(kNe, kNf, nefc, D.data(), R.data(), floss.data(),
                            jar.data(), type.data(), id.data(), con.data(),
-                           nullptr, nullptr, nullptr, nullptr, state.data(),
-                           force.data(), &cost);
+                           state.data(), force.data(), &cost);
   ConstraintUpdateScalarRef(kNe, kNf, nefc, D.data(), R.data(), floss.data(),
                             jar.data(), type.data(), id.data(), con.data(),
                             state_ref.data(), force_ref.data(), &cost_ref);
@@ -949,8 +942,7 @@ TEST_F(CoreConstraintTest, ConstraintUpdateEllipticSimdMatchesScalar) {
   std::vector<mjtNum> force_nc(nefc, -1);
   mj_constraintUpdate_impl(kNe, kNf, nefc, D.data(), R.data(), floss.data(),
                            jar.data(), type.data(), id.data(), con.data(),
-                           nullptr, nullptr, nullptr, nullptr, state_nc.data(),
-                           force_nc.data(), nullptr);
+                           state_nc.data(), force_nc.data(), nullptr);
   EXPECT_EQ(state_nc, state);
   EXPECT_EQ(std::memcmp(force_nc.data(), force.data(), nefc * sizeof(mjtNum)),
             0);

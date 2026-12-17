@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -492,10 +493,10 @@ class mjCBase : public mjCBase_ {
   virtual void ResetId() { id = -1; }
 
   // increment, read, and decrement reference count; deletes this when count reaches zero
-  virtual void AddRef() { ++refcount; }
-  virtual int  GetRef() const { return refcount; }
+  virtual void AddRef() { refcount.fetch_add(1, std::memory_order_relaxed); }
+  virtual int  GetRef() const { return refcount.load(std::memory_order_acquire); }
   virtual void Release() {
-    if (--refcount == 0) { delete this; }
+    if (refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) { delete this; }
   }
 
   // Set and get user payload
@@ -508,7 +509,7 @@ class mjCBase : public mjCBase_ {
   mjCBase(const mjCBase& other);  // copy constructor
 
   // reference count for allowing deleting an attached object
-  int refcount = 1;
+  std::atomic<int> refcount{1};
 
   // Arbitrary user value that cleans up the data when destroyed.
   struct UserValue {
@@ -1712,9 +1713,11 @@ class mjCHField_ : public mjCBase {
 
   std::string        file_;
   std::string        content_type_;
+  std::string        texture_;
   std::vector<float> userdata_;
   std::string        spec_file_;
   std::string        spec_content_type_;
+  std::string        spec_texture_;
   std::vector<float> spec_userdata_;
 
  public:
@@ -1740,6 +1743,7 @@ class mjCHField : public mjCHField_, private mjsHField {
 
   void CopyFromSpec(void);
   void PointToLocal(void);
+  void NameSpace(const mjCModel* m);
 
   std::string File() const { return file_; }
   std::string ResolvedFilePath() const;  // modelfiledir + meshdir + file
@@ -1763,6 +1767,8 @@ class mjCTexture_ : public mjCBase {
  protected:
   std::vector<std::byte> data_;       // texture data (rgb, roughness, etc.)
   std::vector<std::byte> spec_data_;  // texture data given by the user
+  std::vector<float>     scalar_;     // 2D builtin scalar field in [0, 1], kept when needed
+  bool                   need_scalar_ = false;
 
   std::string              file_;
   std::string              content_type_;
@@ -1775,6 +1781,7 @@ class mjCTexture_ : public mjCBase {
 
 class mjCTexture : public mjCTexture_, private mjsTexture {
   friend class mjCDef;
+  friend class mjCHField;
   friend class mjCModel;
   friend class mjXReader;
   friend class mjXWriter;
@@ -1796,11 +1803,14 @@ class mjCTexture : public mjCTexture_, private mjsTexture {
   // what compilation reads from the spec, names excluded: the key of mjs_dedupAssets
   std::string AssetKey() const;
 
-  std::string              File() const { return file_; }
-  std::string              ResolvedFilePath() const;  // modelfiledir + texturedir + file
-  std::string              get_content_type() const { return content_type_; }
-  std::vector<std::string> get_cubefiles() const { return cubefiles_; }
-  bool                     ByReference() const { return byref_; }
+  std::string               File() const { return file_; }
+  std::string               ResolvedFilePath() const;  // modelfiledir + texturedir + file
+  std::string               get_content_type() const { return content_type_; }
+  std::vector<std::string>  get_cubefiles() const { return cubefiles_; }
+  bool                      ByReference() const { return byref_; }
+  void                      SetNeedScalar(bool need_scalar) { need_scalar_ = need_scalar; }
+  const std::vector<float>& ScalarData() const { return scalar_; }
+  void                      EvalScalar2D(int w, int h, std::vector<float>& out) const;
 
   // decode a texture file as compilation stores it: a PNG to the given channels, a KTX as the raw
   // blob of height 1, which requires channels 1; obj is only for error messages and may be null
@@ -2540,27 +2550,27 @@ class mjCDef : public mjsElement {
   mjsDefault spec;
   mjCModel*  model;  // pointer to model that owns object
 
-  void AddRef() { ++refcount; }
-  int  GetRef() const { return refcount; }
+  void AddRef() { refcount.fetch_add(1, std::memory_order_relaxed); }
+  int  GetRef() const { return refcount.load(std::memory_order_acquire); }
   void Release() {
-    if (--refcount == 0) { delete this; }
+    if (refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) { delete this; }
   }
 
  private:
-  int         refcount = 1;
-  mjCJoint    joint_;
-  mjCGeom     geom_;
-  mjCSite     site_;
-  mjCCamera   camera_;
-  mjCLight    light_;
-  mjCFlex     flex_;
-  mjCMesh     mesh_;
-  mjCTexture  texture_;
-  mjCMaterial material_;
-  mjCPair     pair_;
-  mjCEquality equality_;
-  mjCTendon   tendon_;
-  mjCActuator actuator_;
+  std::atomic<int> refcount{1};
+  mjCJoint         joint_;
+  mjCGeom          geom_;
+  mjCSite          site_;
+  mjCCamera        camera_;
+  mjCLight         light_;
+  mjCFlex          flex_;
+  mjCMesh          mesh_;
+  mjCTexture       texture_;
+  mjCMaterial      material_;
+  mjCPair          pair_;
+  mjCEquality      equality_;
+  mjCTendon        tendon_;
+  mjCActuator      actuator_;
 };
 
 #endif  // MUJOCO_SRC_USER_USER_OBJECTS_H_

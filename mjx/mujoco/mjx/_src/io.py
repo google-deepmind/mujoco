@@ -236,6 +236,17 @@ def _wp_to_np_type(wp_field: Any, name: str = '') -> Any:
   if isinstance(wp_field, tuple) and isinstance(wp_field[0], wp.array):
     return tuple(_wp_to_np_type(f, name) for f in wp_field)
   if isinstance(wp_field, tuple) and isinstance(
+      wp_field[0], mjwp_types.LaneSet
+  ):
+    return tuple(
+        mjxw.types.LaneSet(
+            wp_field[i].lane.numpy(),
+            wp_field[i].ancestorid.numpy(),
+            wp_field[i].group,
+        )
+        for i in range(len(wp_field))
+    )
+  if isinstance(wp_field, tuple) and isinstance(
       wp_field[0], mjwp_types.TileSet
   ):
     return tuple(
@@ -592,6 +603,9 @@ def _put_model_warp(
     if k == 'geom_dataid' and field.ndim > 1:
       # Batched geom_dataid is not supported in MJX.
       field = field[0]
+    if k == 'flg_gravcomp':
+      # mjx.Model.flg_gravcomp is a Python bool; Warp stores a 1-element array.
+      field = bool(field[0])
     fields[k] = field
 
   impl_fields = {}
@@ -935,7 +949,11 @@ def _make_data_warp(
     field = _get_nested_attr(dw, k, split='__')
     field = _wp_to_np_type(field)
     if mjxw.types._BATCH_DIM['Data'][k]:  # pylint: disable=protected-access
-      field = field.reshape(field.shape[1:])
+      field = (
+          field.reshape(field.shape[1:])
+          if field.shape[0] > 0
+          else np.zeros(field.shape[1:], dtype=field.dtype)
+      )
     impl_fields[k] = field
 
   data = types.Data(
@@ -1388,7 +1406,11 @@ def _put_data_warp(
     field = _get_nested_attr(dw, k, split='__')
     field = _wp_to_np_type(field)
     if mjxw.types._BATCH_DIM['Data'][k]:  # pylint: disable=protected-access
-      field = field.reshape(field.shape[1:])
+      field = (
+          field.reshape(field.shape[1:])
+          if field.shape[0] > 0
+          else np.zeros(field.shape[1:], dtype=field.dtype)
+      )
     impl_fields[k] = field
 
   data = types.Data(

@@ -524,12 +524,18 @@ def create_ray_pipeline(scene: OptixScene, geom_ray_types: Tuple[int, ...]):
     mesh_bvh_id: wp.array[wp.uint64],
     mesh_bvh_rot: wp.array[wp.mat33],
     hfield_bvh_id: wp.array[wp.uint64],
+    mask: wp.array2d[bool],
+    mask_id: wp.array[int],
     # Out:
     dist_out: wp.array2d[float],
     geomid_out: wp.array2d[int],
     normal_out: wp.array2d[wp.vec3],
   ):
     worldid, rayid = wp.tid()
+    if mask.shape[0] > 0:
+      mid = mask_id[rayid] if mask_id.shape[0] > 0 else rayid
+      if not mask[worldid, mid]:
+        return
     ngeom = geom_type.shape[0]
 
     ray_origin = pnt[worldid % pnt.shape[0], rayid]

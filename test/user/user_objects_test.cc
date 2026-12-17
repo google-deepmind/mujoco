@@ -1673,6 +1673,374 @@ TEST_F(MjCHFieldTest, OverflowCustomFile) {
   mj_deleteVFS(vfs.get());
 }
 
+TEST_F(MjCHFieldTest, FromBuiltinTextures) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad_a" type="2d" builtin="gradient" width="7" height="5"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="grad_b" type="2d" builtin="gradient" width="7" height="5"
+        rgb1="1 0.2 0.8" rgb2="0.1 0.9 0" mark="edge" markrgb="1 1 1"/>
+      <texture name="grad_same" type="2d" builtin="gradient" width="7" height="5"
+        rgb1="0.3 0.3 0.3" rgb2="0.3 0.3 0.3" mark="random" random="0.5"
+        markrgb="1 0 0"/>
+      <texture name="chk" type="2d" builtin="checker" width="5" height="3"/>
+      <texture name="flt" type="2d" builtin="flat" width="5" height="3"
+        rgb1="0.9 0.1 0.2"/>
+      <hfield name="hf_grad_a" texture="grad_a" size="2 3 1 0.1"/>
+      <hfield name="hf_grad_b" texture="grad_b" size="2 3 1 0.1"/>
+      <hfield name="hf_grad_same" texture="grad_same" size="2 3 1 0.1"/>
+      <hfield name="hf_chk" texture="chk" size="2 3 1 0.1"/>
+      <hfield name="hf_flt" texture="flt" size="2 3 1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="g1" type="hfield" hfield="hf_grad_a"/>
+      <frame scale="2 2 2">
+        <geom name="g2" type="hfield" hfield="hf_grad_a"/>
+      </frame>
+    </worldbody>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+
+  // gradient: asymmetric dims (nrow=5, ncol=7), center=0, corners=1, smooth
+  // float32
+  int id_a = mj_name2id(model.get(), mjOBJ_HFIELD, "hf_grad_a");
+  int id_b = mj_name2id(model.get(), mjOBJ_HFIELD, "hf_grad_b");
+  int id_same = mj_name2id(model.get(), mjOBJ_HFIELD, "hf_grad_same");
+  ASSERT_GE(id_a, 0);
+  ASSERT_GE(id_b, 0);
+  ASSERT_GE(id_same, 0);
+  EXPECT_EQ(model->hfield_nrow[id_a], 5);
+  EXPECT_EQ(model->hfield_ncol[id_a], 7);
+  const float* data_a = model->hfield_data + model->hfield_adr[id_a];
+  const float* data_b = model->hfield_data + model->hfield_adr[id_b];
+  const float* data_same = model->hfield_data + model->hfield_adr[id_same];
+  EXPECT_FLOAT_EQ(data_a[2 * 7 + 3], 0.0f);  // center
+  EXPECT_FLOAT_EQ(data_a[0], 1.0f);          // corner
+  EXPECT_FLOAT_EQ(data_a[4 * 7 + 6], 1.0f);  // opposite corner
+  EXPECT_FLOAT_EQ(data_a[1 * 7 + 3], 0.5f);  // interior (pos = 0)
+  EXPECT_FLOAT_EQ(data_a[2 * 7 + 4],
+                  static_cast<float>(0.5 * (1.0 - 1.0 / std::sqrt(5.0))));
+
+  // RGB colors and marks must not affect scalar elevation
+  for (int i = 0; i < 35; i++) {
+    EXPECT_FLOAT_EQ(data_b[i], data_a[i]);
+    EXPECT_FLOAT_EQ(data_same[i], data_a[i]);
+  }
+
+  // checker: odd 5x3 distinguishes bottom-to-top row flip from value inversion
+  // and column reversal
+  int id_chk = mj_name2id(model.get(), mjOBJ_HFIELD, "hf_chk");
+  ASSERT_GE(id_chk, 0);
+  EXPECT_EQ(model->hfield_nrow[id_chk], 3);
+  EXPECT_EQ(model->hfield_ncol[id_chk], 5);
+  const float* data_chk = model->hfield_data + model->hfield_adr[id_chk];
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 5; c++) {
+      // image top-left (r_img < 1, c < 2) is 0; bottom-to-top flips r_img = 2-r
+      bool img_top = (2 - r) < 1;
+      float expected = (img_top != (c < 2)) ? 1.0f : 0.0f;
+      EXPECT_FLOAT_EQ(data_chk[r * 5 + c], expected) << "r=" << r << " c=" << c;
+    }
+  }
+
+  // flat: constant 0 with no NaN
+  int id_flt = mj_name2id(model.get(), mjOBJ_HFIELD, "hf_flt");
+  ASSERT_GE(id_flt, 0);
+  EXPECT_EQ(model->hfield_nrow[id_flt], 3);
+  EXPECT_EQ(model->hfield_ncol[id_flt], 5);
+  const float* data_flt = model->hfield_data + model->hfield_adr[id_flt];
+  for (int i = 0; i < 15; i++) {
+    EXPECT_FLOAT_EQ(data_flt[i], 0.0f);
+  }
+
+  // scaled frame created a second compiled instance of hf_grad_a with scaled
+  // size
+  EXPECT_EQ(model->nhfield, 6);
+  int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "g1");
+  int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "g2");
+  ASSERT_GE(g1, 0);
+  ASSERT_GE(g2, 0);
+  int inst_id = model->geom_dataid[g2];
+  EXPECT_NE(inst_id, model->geom_dataid[g1]);
+  EXPECT_MJTNUM_EQ(model->hfield_size[4 * inst_id + 0], 4.0);
+  EXPECT_MJTNUM_EQ(model->hfield_size[4 * inst_id + 1], 6.0);
+  const float* data_inst = model->hfield_data + model->hfield_adr[inst_id];
+  for (int i = 0; i < 35; i++) {
+    EXPECT_FLOAT_EQ(data_inst[i], data_a[i]);
+  }
+}
+
+TEST_F(MjCHFieldTest, FromTextureErrors) {
+  auto expect_xml_error = [](const char* xml, const char* substr,
+                             mjVFS* vfs = nullptr) {
+    std::array<char, 1024> error;
+    MjModelPtr model =
+        LoadModelFromString(xml, error.data(), error.size(), vfs);
+    EXPECT_THAT(model.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr(substr));
+  };
+
+  // missing texture
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" texture="missing" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "texture 'missing' not found in hfield");
+
+  // non-2d texture (cube)
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="cube" type="cube" builtin="gradient" width="4"/>
+      <hfield name="hf" texture="cube" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "must have type '2d'");
+
+  // non-2d texture (skybox)
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="sky" type="skybox" builtin="gradient" width="4"/>
+      <hfield name="hf" texture="sky" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "must have type '2d'");
+
+  // non-builtin texture (file)
+  static constexpr unsigned char png1x1[] = {
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+      0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xf8, 0xdf, 0xc0, 0x00,
+      0x00, 0x04, 0x01, 0x01, 0x80, 0xfb, 0xd7, 0xcb, 0xf1, 0x00, 0x00, 0x00,
+      0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+  auto vfs = std::make_unique<mjVFS>();
+  mj_defaultVFS(vfs.get());
+  ASSERT_EQ(mj_addBufferVFS(vfs.get(), "img.png", png1x1, sizeof(png1x1)), 0);
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="img" type="2d" file="img.png"/>
+      <hfield name="hf" texture="img" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "must be a builtin texture", vfs.get());
+  mj_deleteVFS(vfs.get());
+
+  // dimensions < 2
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="thin" type="2d" builtin="gradient" width="1" height="4"/>
+      <hfield name="hf" texture="thin" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "hfield dimensions must be at least 2");
+
+  // non-builtin texture (user buffer) via C spec API, including when builtin is
+  // also set (buffer takes precedence over builtin in mjCTexture::Compile)
+  for (mjtBuiltin builtin : {mjBUILTIN_NONE, mjBUILTIN_GRADIENT}) {
+    mjSpec* spec = mj_makeSpec();
+    mjsTexture* tex = mjs_addTexture(spec, nullptr);
+    mjs_setName(tex->element, "buf");
+    tex->type = mjTEXTURE_2D;
+    tex->builtin = builtin;
+    tex->width = 2;
+    tex->height = 2;
+    tex->nchannel = 3;
+    std::vector<std::byte> px(12, std::byte{128});
+    mjs_setBuffer(tex->data, px.data(), px.size());
+    mjsHField* hf = mjs_addHField(spec);
+    mjs_setName(hf->element, "hf");
+    mjs_setString(hf->texture, "buf");
+    hf->size[0] = hf->size[1] = hf->size[2] = hf->size[3] = 1.0;
+    EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+    EXPECT_THAT(mjs_getError(spec), HasSubstr("must be a builtin texture"));
+    mj_deleteSpec(spec);
+  }
+
+  // one-sided or too-small nrow/ncol with texture
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="8" height="8"/>
+      <hfield name="hf" texture="grad" nrow="4" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "both nrow and ncol");
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="8" height="8"/>
+      <hfield name="hf" texture="grad" ncol="4" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "both nrow and ncol");
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="8" height="8"/>
+      <hfield name="hf" texture="grad" nrow="1" ncol="4" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "hfield dimensions must be at least 2");
+  expect_xml_error(R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="8" height="8"/>
+      <hfield name="hf" texture="grad" nrow="-2" ncol="4" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )",
+                   "hfield dimensions must be at least 2");
+
+  // mutual exclusion and invalid nrow/ncol via C spec API
+  for (int mode = 0; mode < 4; mode++) {
+    mjSpec* spec = mj_makeSpec();
+    mjsTexture* tex = mjs_addTexture(spec, nullptr);
+    mjs_setName(tex->element, "grad");
+    tex->type = mjTEXTURE_2D;
+    tex->builtin = mjBUILTIN_GRADIENT;
+    tex->width = 4;
+    tex->height = 4;
+    mjsHField* hf = mjs_addHField(spec);
+    mjs_setName(hf->element, "hf");
+    mjs_setString(hf->texture, "grad");
+    hf->size[0] = hf->size[1] = hf->size[2] = hf->size[3] = 1.0;
+    const char* expected = nullptr;
+    if (mode == 0) {
+      mjs_setString(hf->file, "dummy.png");
+      expected = "both file and texture";
+    } else if (mode == 1) {
+      hf->nrow = 4;
+      expected = "both nrow and ncol";
+    } else if (mode == 2) {
+      hf->nrow = 1;
+      hf->ncol = 4;
+      expected = "hfield dimensions must be at least 2";
+    } else {
+      const float elev[4] = {0, 1, 2, 3};
+      mjs_setFloat(hf->userdata, elev, 4);
+      expected = "from texture and manually";
+    }
+    EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+    EXPECT_THAT(mjs_getError(spec), HasSubstr(expected));
+    mj_deleteSpec(spec);
+  }
+}
+
+TEST_F(MjCHFieldTest, FromTextureExplicitSize) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="g_hi" type="2d" builtin="gradient" width="32" height="32"/>
+      <texture name="g_lo" type="2d" builtin="gradient" width="7" height="5"/>
+      <texture name="g_1x1" type="2d" builtin="gradient" width="1" height="1"/>
+      <texture name="c_hi" type="2d" builtin="checker" width="32" height="32"/>
+      <texture name="c_lo" type="2d" builtin="checker" width="6" height="4"/>
+      <texture name="f_hi" type="2d" builtin="flat" width="16" height="16"/>
+      <texture name="f_lo" type="2d" builtin="flat" width="5" height="4"/>
+      <hfield name="hf_g_sub" texture="g_hi" nrow="5" ncol="7"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_g_ref" texture="g_lo" size="1 1 1 0.1"/>
+      <hfield name="hf_g_same" texture="g_hi" nrow="32" ncol="32"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_g_full" texture="g_hi" size="1 1 1 0.1"/>
+      <hfield name="hf_g_up" texture="g_1x1" nrow="5" ncol="7"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_c_sub" texture="c_hi" nrow="4" ncol="6"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_c_ref" texture="c_lo" size="1 1 1 0.1"/>
+      <hfield name="hf_f_sub" texture="f_hi" nrow="4" ncol="5"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_f_ref" texture="f_lo" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  for (auto [sub, ref] : std::array<std::pair<const char*, const char*>, 5>{{
+           {"hf_g_sub", "hf_g_ref"},
+           {"hf_g_same", "hf_g_full"},
+           {"hf_g_up", "hf_g_ref"},
+           {"hf_c_sub", "hf_c_ref"},
+           {"hf_f_sub", "hf_f_ref"},
+       }}) {
+    int a = mj_name2id(m.get(), mjOBJ_HFIELD, sub);
+    int b = mj_name2id(m.get(), mjOBJ_HFIELD, ref);
+    ASSERT_GE(a, 0) << sub;
+    ASSERT_GE(b, 0) << ref;
+    ASSERT_EQ(m->hfield_nrow[a], m->hfield_nrow[b]) << sub;
+    ASSERT_EQ(m->hfield_ncol[a], m->hfield_ncol[b]) << sub;
+    int n = m->hfield_nrow[a] * m->hfield_ncol[a];
+    for (int i = 0; i < n; i++) {
+      EXPECT_FLOAT_EQ(m->hfield_data[m->hfield_adr[a] + i],
+                      m->hfield_data[m->hfield_adr[b] + i])
+          << sub << "[" << i << "]";
+    }
+  }
+}
+
+TEST_F(MjCHFieldTest, FromTextureAttachNamespace) {
+  static constexpr char child_xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="5" height="3"/>
+      <hfield name="hf" texture="grad" size="1 1 1 0.1"/>
+    </asset>
+    <worldbody>
+      <body name="b">
+        <geom type="hfield" hfield="hf"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  mjSpec* child =
+      mj_parseXMLString(child_xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(child, NotNull()) << error.data();
+  mjSpec* parent = mj_makeSpec();
+  mjsFrame* frame = mjs_addFrame(mjs_findBody(parent, "world"), nullptr);
+  ASSERT_THAT(mjs_attach(frame->element, child->element, "pre_", "_suf"),
+              NotNull())
+      << mjs_getError(parent);
+
+  mjsHField* attached_hf =
+      mjs_asHField(mjs_findElement(parent, mjOBJ_HFIELD, "pre_hf_suf"));
+  ASSERT_THAT(attached_hf, NotNull());
+  EXPECT_STREQ(mjs_getString(attached_hf->texture), "pre_grad_suf");
+
+  mjModel* model = mj_compile(parent, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(parent);
+  int id = mj_name2id(model, mjOBJ_HFIELD, "pre_hf_suf");
+  ASSERT_GE(id, 0);
+  EXPECT_EQ(model->hfield_nrow[id], 3);
+  EXPECT_EQ(model->hfield_ncol[id], 5);
+  EXPECT_FLOAT_EQ(model->hfield_data[model->hfield_adr[id] + 1 * 5 + 2], 0.0f);
+  mj_deleteModel(model);
+  mj_deleteSpec(parent);
+  mj_deleteSpec(child);
+}
+
 // ------------- test textures -------------------------------------------------
 
 using MjCTextureTest = MujocoTest;
@@ -1689,6 +2057,86 @@ TEST_F(MjCTextureTest, TexturesLoad) {
   std::array<char, 1024> error;
   MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
   ASSERT_THAT(m.get(), NotNull()) << error.data();
+}
+
+TEST_F(MjCTextureTest, Builtin2DByteExact) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="flt" type="2d" builtin="flat" width="3" height="2"
+        rgb1="0.2 0.4 0.8" rgb2="1 1 1"/>
+      <texture name="chk" type="2d" builtin="checker" width="5" height="3"
+        rgb1="0.1 0.2 0.3" rgb2="0.7 0.8 0.9"/>
+      <texture name="grad" type="2d" builtin="gradient" width="5" height="3"
+        rgb1="0.2 0.5 0.8" rgb2="0.9 0.4 0.1" mark="edge" markrgb="0 1 0"/>
+      <texture name="grad_prec" type="2d" builtin="gradient" width="5"
+        height="5" rgb1="0 0 0" rgb2="0.50889937 0.50889937 0.50889937"/>
+      <hfield name="hf_prec" texture="grad_prec" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  // flat: every pixel is rgb1
+  int id_flt = mj_name2id(m.get(), mjOBJ_TEXTURE, "flt");
+  ASSERT_GE(id_flt, 0);
+  const mjtByte* px_flt = m->tex_data + m->tex_adr[id_flt];
+  for (int i = 0; i < 6; i++) {
+    EXPECT_EQ(px_flt[3 * i + 0], (mjtByte)(255 * 0.2));
+    EXPECT_EQ(px_flt[3 * i + 1], (mjtByte)(255 * 0.4));
+    EXPECT_EQ(px_flt[3 * i + 2], (mjtByte)(255 * 0.8));
+  }
+
+  // checker (odd 5x3): top-left (r<1, c<2) and bottom-right (r>=1, c>=2) = rgb1
+  int id_chk = mj_name2id(m.get(), mjOBJ_TEXTURE, "chk");
+  ASSERT_GE(id_chk, 0);
+  const mjtByte* px_chk = m->tex_data + m->tex_adr[id_chk];
+  const double rgb1[3] = {0.1, 0.2, 0.3};
+  const double rgb2[3] = {0.7, 0.8, 0.9};
+  for (int r = 0; r < 3; r++) {
+    for (int c = 0; c < 5; c++) {
+      const double* col = ((r < 1) == (c < 2)) ? rgb1 : rgb2;
+      for (int j = 0; j < 3; j++) {
+        EXPECT_EQ(px_chk[3 * (r * 5 + c) + j], (mjtByte)(255 * col[j]));
+      }
+    }
+  }
+
+  // gradient (5x3) with edge mark: center is rgb1, border is markrgb (0,255,0)
+  int id_grad = mj_name2id(m.get(), mjOBJ_TEXTURE, "grad");
+  ASSERT_GE(id_grad, 0);
+  const mjtByte* px_grad = m->tex_data + m->tex_adr[id_grad];
+  EXPECT_EQ(px_grad[0], 0);
+  EXPECT_EQ(px_grad[1], 255);
+  EXPECT_EQ(px_grad[2], 0);
+  int center = 3 * (1 * 5 + 2);
+  EXPECT_EQ(px_grad[center + 0], (mjtByte)(255 * 0.2));
+  EXPECT_EQ(px_grad[center + 1], (mjtByte)(255 * 0.5));
+  EXPECT_EQ(px_grad[center + 2], (mjtByte)(255 * 0.8));
+
+  // gradient (5x5) stays byte-identical to double-precision Sigmoid even when
+  // also backing an hfield (rounding Sigmoid to float flips (1, 1) to 100)
+  int id_prec = mj_name2id(m.get(), mjOBJ_TEXTURE, "grad_prec");
+  ASSERT_GE(id_prec, 0);
+  const mjtByte* px_prec = m->tex_data + m->tex_adr[id_prec];
+  const double corr = 1.0 / std::sqrt(2.0);
+  for (int r = 0; r < 5; r++) {
+    double y = 1.0 - 2.0 * r / 4.0;
+    for (int c = 0; c < 5; c++) {
+      double x = 2.0 * c / 4.0 - 1.0;
+      double pos = 2 * std::sqrt(x * x + y * y) - 1;
+      double alpha = std::clamp(
+          0.5 * (1 + pos / std::sqrt(1 + pos * pos) / corr), 0.0, 1.0);
+      mjtByte expected = (mjtByte)(255 * (alpha * 0.50889937));
+      for (int j = 0; j < 3; j++) {
+        EXPECT_EQ(px_prec[3 * (r * 5 + c) + j], expected)
+            << "r=" << r << " c=" << c << " j=" << j;
+      }
+    }
+  }
+  EXPECT_EQ(px_prec[3 * (1 * 5 + 1) + 0], 99);
 }
 
 TEST_F(MjCTextureTest, BuiltinMustHaveThreeChannels) {

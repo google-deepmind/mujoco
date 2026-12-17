@@ -61,79 +61,46 @@ static mjtNum boxProjection(mjtNum point[3], const mjtNum box[6]) {
 }
 
 
-// find the octree leaf containing the point p, return the index of the leaf and
-// populate the weights of the interpolated function (if w is not null) and of
-// its gradient (if dw is not null) using the vertices as degrees of freedom for
-// trilinear interpolation.
-static int findOct(mjtNum w[8], mjtNum dw[8][3], const mjtNum* oct_aabb,
-                   const int* oct_child, const mjtNum p[3]) {
-  int stack = 0;
+// find the octree leaf containing point p, optionally starting at subtree hint start_node
+// (0 = root, must be >= 0). relies on the invariant (enforced by mj_validateReferences) that every
+// node is either a leaf (oct_child[8*node] < 0) or has all 8 children populated.
+static int findOctLeafFrom(const mjtNum* oct_aabb, const int* oct_child,
+                           int start_node, const mjtNum p[3]) {
 #ifdef mjUSESINGLE
   mjtNum eps = 1e-5;
 #else
   mjtNum eps = 1e-8;
 #endif
-  int niter = 100;
+  int node = start_node;
+  if (node > 0) {
+    const mjtNum* box = oct_aabb + 6*node;
+    if (p[0] <= box[0] - box[3] + eps || p[0] >= box[0] + box[3] - eps ||
+        p[1] <= box[1] - box[4] + eps || p[1] >= box[1] + box[4] - eps ||
+        p[2] <= box[2] - box[5] + eps || p[2] >= box[2] + box[5] - eps) {
+      node = 0;
+    }
+  }
+  if (node == 0) {
+    if (p[0] + eps < oct_aabb[0] - oct_aabb[3] || p[0] - eps > oct_aabb[0] + oct_aabb[3] ||
+        p[1] + eps < oct_aabb[1] - oct_aabb[4] || p[1] - eps > oct_aabb[1] + oct_aabb[4] ||
+        p[2] + eps < oct_aabb[2] - oct_aabb[5] || p[2] - eps > oct_aabb[2] + oct_aabb[5]) {
+      mju_error("Node not found");  // SHOULD NOT OCCUR
+      return -1;
+    }
+  }
 
-  while (niter-- > 0) {
-    int node = stack;
-    mjtNum vmin[3], vmax[3];
-
-    if (node == -1) {  // SHOULD NOT OCCUR
+  for (int niter = 0; niter < 100; niter++) {
+    const int* ch = oct_child + 8*node;
+    if (ch[0] < 0) {
+      return node;
+    }
+    const mjtNum* c = oct_aabb + 6*node;
+    int idx = (p[0] >= c[0]) | ((p[1] >= c[1]) << 1) | ((p[2] >= c[2]) << 2);
+    node = ch[idx];
+    if (node < 0) {  // SHOULD NOT OCCUR
       mju_error("Invalid node number");
       return -1;
     }
-
-    for (int j = 0; j < 3; j++) {
-      vmin[j] = oct_aabb[6*node+j] - oct_aabb[6*node+3+j];
-      vmax[j] = oct_aabb[6*node+j] + oct_aabb[6*node+3+j];
-    }
-
-    // check if the point is inside the aabb of the octree node
-    if (p[0] + eps < vmin[0] || p[0] - eps > vmax[0] ||
-        p[1] + eps < vmin[1] || p[1] - eps > vmax[1] ||
-        p[2] + eps < vmin[2] || p[2] - eps > vmax[2]) {
-      break;
-    }
-
-    mjtNum coord[3] = {(p[0] - vmin[0]) / (vmax[0] - vmin[0]),
-                       (p[1] - vmin[1]) / (vmax[1] - vmin[1]),
-                       (p[2] - vmin[2]) / (vmax[2] - vmin[2])};
-
-    // check if the node is a leaf
-    if (oct_child[8*node+0] == -1 && oct_child[8*node+1] == -1 &&
-        oct_child[8*node+2] == -1 && oct_child[8*node+3] == -1 &&
-        oct_child[8*node+4] == -1 && oct_child[8*node+5] == -1 &&
-        oct_child[8*node+6] == -1 && oct_child[8*node+7] == -1) {
-      mjtNum inv_cell[3] = {1 / (vmax[0] - vmin[0]),
-                            1 / (vmax[1] - vmin[1]),
-                            1 / (vmax[2] - vmin[2])};
-      for (int j = 0; j < 8; j++) {
-        if (w) {
-          w[j] = (j & 1 ? coord[0] : 1 - coord[0]) *
-                 (j & 2 ? coord[1] : 1 - coord[1]) *
-                 (j & 4 ? coord[2] : 1 - coord[2]);
-        }
-        if (dw) {
-          dw[j][0] = (j & 1 ? 1 : -1) *
-                     (j & 2 ? coord[1] : 1 - coord[1]) *
-                     (j & 4 ? coord[2] : 1 - coord[2]) * inv_cell[0];
-          dw[j][1] = (j & 1 ? coord[0] : 1 - coord[0]) *
-                     (j & 2 ? 1 : -1) *
-                     (j & 4 ? coord[2] : 1 - coord[2]) * inv_cell[1];
-          dw[j][2] = (j & 1 ? coord[0] : 1 - coord[0]) *
-                     (j & 2 ? coord[1] : 1 - coord[1]) *
-                     (j & 4 ? 1 : -1) * inv_cell[2];
-        }
-      }
-      return node;
-    }
-
-    // compute which of 8 children to visit next
-    int x = coord[0] < 0.5f ? 0 : 1;
-    int y = coord[1] < 0.5f ? 0 : 1;
-    int z = coord[2] < 0.5f ? 0 : 1;
-    stack = oct_child[8 * node + 4*z + 2*y + x];
   }
 
   mju_error("Node not found");  // SHOULD NOT OCCUR
@@ -141,11 +108,13 @@ static int findOct(mjtNum w[8], mjtNum dw[8][3], const mjtNum* oct_aabb,
 }
 
 
-// sdf
-static mjtNum oct_distance(const mjModel* m, const mjtNum p[3], int meshid) {
+// evaluate signed distance (and optional gradient when dist <= max_dist) from mesh octree
+static mjtNum oct_distGradFrom(const mjModel* m, mjtNum grad[3], const mjtNum p[3],
+                               int meshid, mjtNum max_dist, int start_node) {
   int octadr = m->mesh_octadr[meshid];
   if (octadr < 0) {
     mjERROR("Octree not found in mesh %d", meshid);
+    if (grad) mju_zero3(grad);
     return 0;
   }
 
@@ -153,68 +122,68 @@ static mjtNum oct_distance(const mjModel* m, const mjtNum p[3], int meshid) {
   const mjtNum* oct_aabb = m->oct_aabb + 6*octadr;
   const mjtNum* oct_coeff = m->oct_coeff + 8*octadr;
 
-  mjtNum w[8];
-  mjtNum sdf = 0;
   mjtNum point[3] = {p[0], p[1], p[2]};
   mjtNum boxDist = boxProjection(point, oct_aabb);
-  int node = findOct(w, NULL, oct_aabb, oct_child, point);
+  int node = findOctLeafFrom(oct_aabb, oct_child, boxDist > 0 ? 0 : start_node, point);
   if (node < 0) {
+    if (grad) mju_zero3(grad);
     return 0;
   }
-  for (int i = 0; i < 8; ++i) {
-    sdf += w[i] * oct_coeff[8*node+i];
+
+  const mjtNum* box = oct_aabb + 6*node;
+  const mjtNum* cf = oct_coeff + 8*node;
+  mjtNum inv_cell[3] = {(mjtNum)0.5 / box[3], (mjtNum)0.5 / box[4], (mjtNum)0.5 / box[5]};
+  mjtNum u0 = (point[0] - (box[0] - box[3])) * inv_cell[0];
+  mjtNum u1 = (point[1] - (box[1] - box[4])) * inv_cell[1];
+  mjtNum u2 = (point[2] - (box[2] - box[5])) * inv_cell[2];
+  mjtNum v0 = 1 - u0, v1 = 1 - u1, v2 = 1 - u2;
+
+  mjtNum c00 = cf[0]*v0 + cf[1]*u0;
+  mjtNum c10 = cf[2]*v0 + cf[3]*u0;
+  mjtNum c01 = cf[4]*v0 + cf[5]*u0;
+  mjtNum c11 = cf[6]*v0 + cf[7]*u0;
+  mjtNum c0 = c00*v1 + c10*u1;
+  mjtNum c1 = c01*v1 + c11*u1;
+  mjtNum sdf = c0*v2 + c1*u2;
+  mjtNum dist = boxDist > 0 ? sdf + boxDist : sdf;
+
+  if (grad) {
+    if (dist > max_dist) {
+      mju_zero3(grad);
+    } else if (boxDist <= 0) {
+      mjtNum dx00 = cf[1] - cf[0], dx10 = cf[3] - cf[2];
+      mjtNum dx01 = cf[5] - cf[4], dx11 = cf[7] - cf[6];
+      grad[0] = ((dx00*v1 + dx10*u1)*v2 + (dx01*v1 + dx11*u1)*u2) * inv_cell[0];
+      grad[1] = ((c10 - c00)*v2 + (c11 - c01)*u2) * inv_cell[1];
+      grad[2] = (c1 - c0) * inv_cell[2];
+    } else {
+      // finite difference in the exterior (reuse dist as center evaluation)
+#ifdef mjUSESINGLE
+      mjtNum eps = 1e-4f;
+#else
+      mjtNum eps = 1e-8;
+#endif
+      mjtNum px[3] = {p[0]+eps, p[1], p[2]};
+      mjtNum py[3] = {p[0], p[1]+eps, p[2]};
+      mjtNum pz[3] = {p[0], p[1], p[2]+eps};
+      grad[0] = (oct_distGradFrom(m, NULL, px, meshid, mjMAXVAL, 0) - dist) / eps;
+      grad[1] = (oct_distGradFrom(m, NULL, py, meshid, mjMAXVAL, 0) - dist) / eps;
+      grad[2] = (oct_distGradFrom(m, NULL, pz, meshid, mjMAXVAL, 0) - dist) / eps;
+    }
   }
-  return boxDist > 0 ? sdf + boxDist : sdf;
+  return dist;
+}
+
+
+// sdf
+static mjtNum oct_distance(const mjModel* m, const mjtNum p[3], int meshid) {
+  return oct_distGradFrom(m, NULL, p, meshid, mjMAXVAL, 0);
 }
 
 
 // gradient of sdf
 static void oct_gradient(const mjModel* m, mjtNum grad[3], const mjtNum point[3], int meshid) {
-  mju_zero3(grad);
-  mjtNum p[3] = {point[0], point[1], point[2]};
-
-  int octadr = m->mesh_octadr[meshid];
-  if (octadr < 0) {
-    mjERROR("Octree not found in mesh %d", meshid);
-    return;
-  }
-
-  const int* oct_child = m->oct_child + 8*octadr;
-  const mjtNum* oct_aabb = m->oct_aabb + 6*octadr;
-  const mjtNum* oct_coeff = m->oct_coeff + 8*octadr;
-
-  // analytic in the interior
-  if (boxProjection(p, oct_aabb) <= 0) {
-    mjtNum dw[8][3];
-    int node = findOct(NULL, dw, oct_aabb, oct_child, p);
-    if (node < 0) {
-      return;
-    }
-    for (int i = 0; i < 8; ++i) {
-      grad[0] += dw[i][0] * oct_coeff[8*node+i];
-      grad[1] += dw[i][1] * oct_coeff[8*node+i];
-      grad[2] += dw[i][2] * oct_coeff[8*node+i];
-    }
-    return;
-  }
-
-  // finite difference in the exterior
-#ifdef mjUSESINGLE
-  mjtNum eps = 1e-4f;
-#else
-  mjtNum eps = 1e-8;
-#endif
-  mjtNum dist0 = oct_distance(m, point, meshid);
-  mjtNum pointX[3] = {point[0]+eps, point[1], point[2]};
-  mjtNum distX = oct_distance(m, pointX, meshid);
-  mjtNum pointY[3] = {point[0], point[1]+eps, point[2]};
-  mjtNum distY = oct_distance(m, pointY, meshid);
-  mjtNum pointZ[3] = {point[0], point[1], point[2]+eps};
-  mjtNum distZ = oct_distance(m, pointZ, meshid);
-
-  grad[0] = (distX - dist0) / eps;
-  grad[1] = (distY - dist0) / eps;
-  grad[2] = (distZ - dist0) / eps;
+  oct_distGradFrom(m, grad, point, meshid, mjMAXVAL, 0);
 }
 
 
@@ -685,6 +654,21 @@ static inline void sdfGeomGrad(mjtNum grad[3], const mjModel* m, const mjData* d
 }
 
 
+// evaluate signed distance and (when dist <= max_dist) gradient of geom sg in a single lookup
+static inline mjtNum sdfGeomDistGradFrom(mjtNum grad[3], const mjModel* m, const mjData* d,
+                                         const SdfGeom* sg, const mjtNum p[3], mjtNum max_dist,
+                                         int start_node) {
+  if (sg->type == mjGEOM_SDF && sg->plugin == NULL) {
+    return oct_distGradFrom(m, grad, p, sg->id, max_dist, start_node);
+  }
+  mjtNum dist = geomDistance(m, d, sg->plugin, sg->id, p, sg->type);
+  if (grad && !mju_isBad(dist) && dist <= max_dist) {
+    geomGradient(grad, m, d, sg->plugin, sg->id, p, sg->type);
+  }
+  return dist;
+}
+
+
 // return 1 if all 3 components of v are finite and within [-mjMAXVAL, mjMAXVAL]
 static inline int isValidVec3(const mjtNum v[3]) {
   return !mju_isBad(v[0]) && !mju_isBad(v[1]) && !mju_isBad(v[2]);
@@ -810,19 +794,39 @@ static void pushSeed(SdfSeedBuf* buf, const SdfSeed* item) {
 }
 
 
-// damped Newton projection of x onto phi_sg = 0; returns 1 if converged within tol_out
-static int projectToSurface(const mjModel* m, const mjData* d, const SdfGeom* sg,
-                            mjtNum x[3], mjtNum r_ref, mjtNum max_step, int max_it,
-                            mjtNum tol_out) {
-  mjtNum phi = sdfGeomDist(m, d, sg, x);
-  if (mju_isBad(phi)) {
-    return 0;
+// damped Newton projection of x onto phi_sg = 0. if phi_in is non-NULL, uses *phi_in (and g_in
+// when non-NULL) on entry instead of re-evaluating; g_in and g_out may alias. start_node is an
+// optional octree subtree hint (0 = root, must be >= 0). updates x and g_out (if non-NULL) and
+// returns 1 if converged within tol_out.
+static int projectToSurfaceFrom(const mjModel* m, const mjData* d, const SdfGeom* sg,
+                                mjtNum x[3], const mjtNum* phi_in, const mjtNum g_in[3],
+                                mjtNum r_ref, mjtNum max_step, int max_it, mjtNum tol_out,
+                                int start_node, mjtNum g_out[3]) {
+  int free_grad = (sg->type == mjGEOM_SDF && sg->plugin == NULL);
+  mjtNum tol = (mjtNum)1e-5 * r_ref;
+  mjtNum phi = 0;
+  mjtNum g[3] = {0, 0, 0};
+  int have_g = 0;
+
+  if (phi_in) {
+    phi = *phi_in;
+    if (g_in) {
+      mju_copy3(g, g_in);
+      have_g = 1;
+    }
+  } else {
+    phi = free_grad ? oct_distGradFrom(m, g, x, sg->id, mjMAXVAL, start_node)
+                    : sdfGeomDist(m, d, sg, x);
+    if (mju_isBad(phi)) {
+      return 0;
+    }
+    have_g = free_grad;
   }
 
-  mjtNum tol = (mjtNum)1e-5 * r_ref;
   for (int it = 0; it < max_it && mju_abs(phi) > tol; it++) {
-    mjtNum g[3];
-    sdfGeomGrad(g, m, d, sg, x);
+    if (!have_g) {
+      sdfGeomGrad(g, m, d, sg, x);
+    }
     if (!isValidVec3(g)) {
       return 0;
     }
@@ -831,12 +835,30 @@ static int projectToSurface(const mjModel* m, const mjData* d, const SdfGeom* sg
       return 0;
     }
     mji_addToScl3(x, g, -mju_clip(phi / g2, -max_step, max_step));
-    phi = sdfGeomDist(m, d, sg, x);
+    if (free_grad) {
+      int more_it = (it + 1 < max_it);
+      int need_g = more_it || (g_out != NULL);
+      mjtNum grad_lim = more_it ? mjMAXVAL : tol_out;
+      phi = oct_distGradFrom(m, need_g ? g : NULL, x, sg->id, grad_lim, start_node);
+      have_g = need_g;
+    } else {
+      phi = sdfGeomDist(m, d, sg, x);
+      have_g = 0;
+    }
     if (mju_isBad(phi)) {
       return 0;
     }
   }
-  return mju_abs(phi) <= tol_out;
+  if (mju_abs(phi) > tol_out) {
+    return 0;
+  }
+  if (g_out) {
+    if (!have_g) {
+      sdfGeomGrad(g, m, d, sg, x);
+    }
+    mju_copy3(g_out, g);
+  }
+  return 1;
 }
 
 
@@ -864,11 +886,10 @@ static int queryTargetDistGrad(const mjModel* m, const mjData* d, const SdfGeom*
     return 1;
   }
 
-  mjtNum dist = sdfGeomDist(m, d, dst, p_dst);
+  mjtNum dist = sdfGeomDistGradFrom(g_out, m, d, dst, p_dst, max_dist, 0);
   if (mju_isBad(dist) || dist > max_dist) {
     return 0;
   }
-  sdfGeomGrad(g_out, m, d, dst, p_dst);
   if (!isValidVec3(g_out) || mju_normalize3(g_out) < mjMINVAL) {
     return 0;
   }
@@ -899,12 +920,13 @@ static void setSeedContact(SdfSeed* sc, const SdfGeom* dst, const mjtNum p_dst[3
 }
 
 
-// evaluate a surface seed (x_src, n_src) on src against dst target and push if within margin+pad
+// evaluate a surface seed (x_src, n_src) on src against dst target and push if within margin+pad;
+// src_oct_hint is an optional octree node index on src containing x_src (0 = root, must be >= 0)
 static void evalSeedAgainstTarget(const mjModel* m, const mjData* d,
                                   const SdfGeom* src, const SdfGeom* dst, const BoxCull* cull,
                                   const mjtNum x_src_in[3], const mjtNum n_src_in[3],
                                   mjtNum h_local, mjtNum r_ref, mjtNum margin, int n_polish,
-                                  int is_side2, SdfSeedBuf* buf) {
+                                  int is_side2, int src_oct_hint, SdfSeedBuf* buf) {
   mjtNum x_src[3], n_src[3], p_dst[3];
   mju_copy3(x_src, x_src_in);
   mju_copy3(n_src, n_src_in);
@@ -931,21 +953,25 @@ static void evalSeedAgainstTarget(const mjModel* m, const mjData* d,
 
   // for SDF sources (MC crease burrs / coarse octree nodes), verify x_src lies on phi_src = 0
   if (src->type == mjGEOM_SDF) {
-    mjtNum phi_s = sdfGeomDist(m, d, src, x_src);
+    mjtNum gs[3];
+    int free_grad = (src->plugin == NULL);
+    mjtNum phi_s = free_grad ? oct_distGradFrom(m, gs, x_src, src->id, mjMAXVAL, src_oct_hint)
+                             : sdfGeomDist(m, d, src, x_src);
     if (mju_isBad(phi_s)) {
       return;
     }
     if (mju_abs(phi_s) > (mjtNum)1e-4 * r_ref) {
       mjtNum max_step = h_local > mjMINVAL ? (mjtNum)0.5 * h_local : (mjtNum)0.05 * r_ref;
-      if (!projectToSurface(m, d, src, x_src, r_ref, max_step, 3, (mjtNum)2e-4 * r_ref)) {
+      if (!projectToSurfaceFrom(m, d, src, x_src, &phi_s, free_grad ? gs : NULL, r_ref,
+                                max_step, 3, (mjtNum)2e-4 * r_ref, src_oct_hint, gs)) {
         return;
       }
-      mjtNum gs[3];
-      sdfGeomGrad(gs, m, d, src, x_src);
       if (isValidVec3(gs) && mju_normalize3(gs) >= mjMINVAL) mju_copy3(n_src, gs);
       mji_mulMatVec3(p_dst, cull->rot, x_src);
       mju_addTo3(p_dst, cull->trans);
-      if (!queryTargetDistGrad(m, d, dst, p_dst, max_dist, r_ref, &dist, g_dst) || !(dist < qm)) {
+      mjtNum eff_qm = (buf->count >= buf->cap && buf->worst_dist < qm) ? buf->worst_dist : qm;
+      mjtNum qmax = is_bvh_dst ? max_dist : eff_qm;
+      if (!queryTargetDistGrad(m, d, dst, p_dst, qmax, r_ref, &dist, g_dst) || !(dist < eff_qm)) {
         return;
       }
     }
@@ -1043,7 +1069,7 @@ static void seedPrimitiveAgainstSdf(const mjModel* m, const mjData* d,
                      dir[2] / mju_max(rz, mjMINVAL)};
       mju_normalize3(n);
       evalSeedAgainstTarget(m, d, src, dst, cull, x, n, h_est, r_ref, margin, n_polish,
-                            is_side2, buf);
+                            is_side2, 0, buf);
     }
     break;
   }
@@ -1062,7 +1088,7 @@ static void seedPrimitiveAgainstSdf(const mjModel* m, const mjData* d,
             x[a1] = (-1 + 2 * (mjtNum)i / (ng - 1)) * sz[a1];
             x[a2] = (-1 + 2 * (mjtNum)j / (ng - 1)) * sz[a2];
             evalSeedAgainstTarget(m, d, src, dst, cull, x, n, h_est, r_ref, margin, n_polish,
-                                  is_side2, buf);
+                                  is_side2, 0, buf);
           }
         }
       }
@@ -1082,7 +1108,7 @@ static void seedPrimitiveAgainstSdf(const mjModel* m, const mjData* d,
         mjtNum n[3] = {mju_cos(th), mju_sin(th), 0};
         mjtNum x[3] = {r * n[0], r * n[1], z};
         evalSeedAgainstTarget(m, d, src, dst, cull, x, n, h_est, r_ref, margin, n_polish,
-                              is_side2, buf);
+                              is_side2, 0, buf);
       }
     }
     const mjtNum s45 = (mjtNum)0.7071067811865475;
@@ -1090,7 +1116,7 @@ static void seedPrimitiveAgainstSdf(const mjModel* m, const mjData* d,
       mjtNum npole[3] = {0, 0, (mjtNum)sgn};
       mjtNum xpole[3] = {0, 0, sgn * (hl + (src->type == mjGEOM_CAPSULE ? r : 0))};
       evalSeedAgainstTarget(m, d, src, dst, cull, xpole, npole, h_est, r_ref, margin, n_polish,
-                            is_side2, buf);
+                            is_side2, 0, buf);
       for (int k = 0; k < nring; k++) {
         mjtNum th = 2 * pi * k / nring, c = mju_cos(th), s = mju_sin(th);
         mjtNum n[3] = {src->type == mjGEOM_CAPSULE ? s45 * c : 0,
@@ -1100,7 +1126,7 @@ static void seedPrimitiveAgainstSdf(const mjModel* m, const mjData* d,
                        src->type == mjGEOM_CAPSULE ? r * n[1] : r * s,
                        sgn * hl + (src->type == mjGEOM_CAPSULE ? r * n[2] : 0)};
         evalSeedAgainstTarget(m, d, src, dst, cull, x, n, h_est, r_ref, margin, n_polish,
-                              is_side2, buf);
+                              is_side2, 0, buf);
       }
     }
     break;
@@ -1174,7 +1200,7 @@ static void seedGeomAgainstTarget(const mjModel* m, mjData* d,
         if (best_v >= 0) {
           int nbefore = buf->count;
           evalSeedAgainstTarget(m, d, src, dst, &cull, pts[best_v], fn, 0, r_ref, margin, 0,
-                                is_side2, buf);
+                                is_side2, 0, buf);
           if (bvh_active && buf->count > nbefore) bvh_active[u] = true;
         }
         continue;
@@ -1220,15 +1246,14 @@ static void seedGeomAgainstTarget(const mjModel* m, mjData* d,
       if (cmin > r_node || cmax < -r_node) continue;
 
       const int* ch = oct_child + 8*u;
-      int has_child = 0;
-      for (int j = 0; j < 8; j++) has_child |= (ch[j] >= 0);
+      int has_child = (ch[0] >= 0);
 
       if (!has_child || depth >= kOctStopDepth) {
         mjtNum x_src[3], n_src[3];
         if (cmin <= 0 && cmax >= 0 && octNodeZeroSample(x_src, n_src, box, cf)) {
           mjtNum h_node = 2 * mju_max(box[3], mju_max(box[4], box[5]));
           evalSeedAgainstTarget(m, d, src, dst, &cull, x_src, n_src, h_node, r_ref, margin,
-                                n_polish, is_side2, buf);
+                                n_polish, is_side2, u, buf);
         }
         continue;
       }
@@ -1266,7 +1291,7 @@ static void seedGeomAgainstTarget(const mjModel* m, mjData* d,
         if (bvhSubtreeSample(x_src, n_src, m, src->meshid, u)) {
           mjtNum h_eff = mju_max(2*max_h, (mjtNum)0.5 * h_target);
           evalSeedAgainstTarget(m, d, src, dst, &cull, x_src, n_src, h_eff, r_ref, margin,
-                                n_polish, is_side2, buf);
+                                n_polish, is_side2, 0, buf);
         }
         continue;
       }
@@ -1355,7 +1380,9 @@ static void polishSeed(const mjModel* m, const mjData* d,
       mjtNum d0_2 = mju_dot3(dx0, dx0);
       if (d0_2 > tr_rad2) mju_addScl3(xc, x_src0, dx0, tr_rad / mju_sqrt(d0_2));
 
-      if (!projectToSurface(m, d, src, xc, r_ref, (mjtNum)0.5 * h_s, 2, (mjtNum)2e-4 * r_ref)) {
+      int src_free_grad = (src->type == mjGEOM_SDF && src->plugin == NULL);
+      if (!projectToSurfaceFrom(m, d, src, xc, NULL, NULL, r_ref, (mjtNum)0.5 * h_s, 2,
+                                (mjtNum)2e-4 * r_ref, 0, src_free_grad ? nsc : NULL)) {
         continue;
       }
       mju_sub3(dx0, xc, x_src0);
@@ -1368,7 +1395,9 @@ static void polishSeed(const mjModel* m, const mjData* d,
         continue;
       }
 
-      sdfGeomGrad(nsc, m, d, src, xc);
+      if (!src_free_grad) {
+        sdfGeomGrad(nsc, m, d, src, xc);
+      }
       if (!isValidVec3(nsc) || mju_normalize3(nsc) < mjMINVAL ||
           mju_dot3(nsc, n_src0) < (mjtNum)0.25) {
         continue;

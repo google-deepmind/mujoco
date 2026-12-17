@@ -23,7 +23,6 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
-
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -39,14 +38,19 @@ _c = mjwarp.Contact(
 _e = mjwarp.Constraint(
     **{f.name: None for f in dataclasses.fields(mjwarp.Constraint) if f.init}
 )
+_ig = mjwp_types.IslandGroups(**{
+    f.name: None for f in dataclasses.fields(mjwp_types.IslandGroups) if f.init
+})
 _cb = mjwp_types.Callback(
     **{f.name: None for f in dataclasses.fields(mjwp_types.Callback) if f.init}
 )
+
 
 @ffi.format_args_for_warp
 def _kinematics_shim(
     # Model
     nworld: int,
+    block_dim: mjwp_types.BlockDim,
     body_branch_start: wp.array[int],
     body_branches: wp.array[int],
     body_ipos: wp.array2d[wp.vec3],
@@ -58,6 +62,7 @@ def _kinematics_shim(
     body_pos: wp.array2d[wp.vec3],
     body_quat: wp.array2d[wp.quat],
     body_rootid: wp.array[int],
+    body_treeid: wp.array[int],
     body_weldid: wp.array[int],
     geom_bodyid: wp.array[int],
     geom_pos: wp.array2d[wp.vec3],
@@ -66,6 +71,7 @@ def _kinematics_shim(
     jnt_pos: wp.array2d[wp.vec3],
     jnt_qposadr: wp.array[int],
     jnt_type: wp.array[int],
+    kinematics_lanes: tuple[mjwp_types.LaneSet, ...],
     nbody: int,
     nbranch: int,
     ngeom: int,
@@ -74,6 +80,7 @@ def _kinematics_shim(
     site_bodyid: wp.array[int],
     site_pos: wp.array2d[wp.vec3],
     site_quat: wp.array2d[wp.quat],
+    opt__enableflags: int,
     # Data
     geom_xpos: wp.array2d[wp.vec3],
     geom_xquat: wp.array2d[wp.quat],
@@ -82,6 +89,7 @@ def _kinematics_shim(
     qpos: wp.array2d[float],
     site_xpos: wp.array2d[wp.vec3],
     site_xquat: wp.array2d[wp.quat],
+    tree_awake: wp.array2d[int],
     xanchor: wp.array2d[wp.vec3],
     xaxis: wp.array2d[wp.vec3],
     xipos: wp.array2d[wp.vec3],
@@ -93,6 +101,8 @@ def _kinematics_shim(
   _m.callback = _cb
   _d.efc = _e
   _d.contact = _c
+  _d.island_groups = _ig
+  _m.block_dim = block_dim
   _m.body_branch_start = body_branch_start
   _m.body_branches = body_branches
   _m.body_ipos = body_ipos
@@ -104,6 +114,7 @@ def _kinematics_shim(
   _m.body_pos = body_pos
   _m.body_quat = body_quat
   _m.body_rootid = body_rootid
+  _m.body_treeid = body_treeid
   _m.body_weldid = body_weldid
   _m.geom_bodyid = geom_bodyid
   _m.geom_pos = geom_pos
@@ -112,10 +123,12 @@ def _kinematics_shim(
   _m.jnt_pos = jnt_pos
   _m.jnt_qposadr = jnt_qposadr
   _m.jnt_type = jnt_type
+  _m.kinematics_lanes = kinematics_lanes
   _m.nbody = nbody
   _m.nbranch = nbranch
   _m.ngeom = ngeom
   _m.nsite = nsite
+  _m.opt.enableflags = opt__enableflags
   _m.qpos0 = qpos0
   _m.site_bodyid = site_bodyid
   _m.site_pos = site_pos
@@ -127,6 +140,7 @@ def _kinematics_shim(
   _d.qpos = qpos
   _d.site_xpos = site_xpos
   _d.site_xquat = site_xquat
+  _d.tree_awake = tree_awake
   _d.xanchor = xanchor
   _d.xaxis = xaxis
   _d.xipos = xipos
@@ -186,6 +200,7 @@ def _kinematics_jax_impl(m: types.Model, d: types.Data):
           'site_quat',
           'site_xpos',
           'site_xquat',
+          'tree_awake',
           'xanchor',
           'xaxis',
           'xipos',
@@ -210,6 +225,7 @@ def _kinematics_jax_impl(m: types.Model, d: types.Data):
   )
   out = jf(
       d.qpos.shape[0],
+      m._impl.block_dim,
       m._impl.body_branch_start,
       m._impl.body_branches,
       m.body_ipos,
@@ -221,6 +237,7 @@ def _kinematics_jax_impl(m: types.Model, d: types.Data):
       m.body_pos,
       m.body_quat,
       m.body_rootid,
+      m.body_treeid,
       m.body_weldid,
       m.geom_bodyid,
       m.geom_pos,
@@ -229,6 +246,7 @@ def _kinematics_jax_impl(m: types.Model, d: types.Data):
       m.jnt_pos,
       m.jnt_qposadr,
       m.jnt_type,
+      m._impl.kinematics_lanes,
       m.nbody,
       m._impl.nbranch,
       m.ngeom,
@@ -237,6 +255,7 @@ def _kinematics_jax_impl(m: types.Model, d: types.Data):
       m.site_bodyid,
       m.site_pos,
       m.site_quat,
+      m.opt.enableflags,
       d.geom_xpos,
       d._impl.geom_xquat,
       d.mocap_pos,
@@ -244,6 +263,7 @@ def _kinematics_jax_impl(m: types.Model, d: types.Data):
       d.qpos,
       d.site_xpos,
       d._impl.site_xquat,
+      d._impl.tree_awake,
       d.xanchor,
       d.xaxis,
       d.xipos,
@@ -286,6 +306,7 @@ def kinematics_vmap(
 def _tendon_shim(
     # Model
     nworld: int,
+    block_dim: mjwp_types.BlockDim,
     body_dofadr: wp.array[int],
     body_dofnum: wp.array[int],
     body_jntadr: wp.array[int],
@@ -353,6 +374,8 @@ def _tendon_shim(
   _m.callback = _cb
   _d.efc = _e
   _d.contact = _c
+  _d.island_groups = _ig
+  _m.block_dim = block_dim
   _m.body_dofadr = body_dofadr
   _m.body_dofnum = body_dofnum
   _m.body_jntadr = body_jntadr
@@ -484,6 +507,7 @@ def _tendon_jax_impl(m: types.Model, d: types.Data):
   )
   out = jf(
       d.qpos.shape[0],
+      m._impl.block_dim,
       m.body_dofadr,
       m.body_dofnum,
       m.body_jntadr,
@@ -581,18 +605,22 @@ def _com_pos_shim(
     body_inertia: wp.array2d[wp.vec3],
     body_mass: wp.array2d[float],
     body_rootid: wp.array[int],
+    body_subtree_treeid: wp.array[int],
     body_subtreemass: wp.array2d[float],
     body_subtreenum: wp.array[int],
     body_tree: tuple[wp.array[int], ...],
+    body_treeid: wp.array[int],
     jnt_bodyid: wp.array[int],
     jnt_dofadr: wp.array[int],
     jnt_type: wp.array[int],
     nbody: int,
     njnt: int,
+    opt__enableflags: int,
     # Data
     cdof: wp.array2d[wp.spatial_vector],
     cinert: wp.array2d[mjwp_types.vec10],
     subtree_com: wp.array2d[wp.vec3],
+    tree_awake: wp.array2d[int],
     xanchor: wp.array2d[wp.vec3],
     xaxis: wp.array2d[wp.vec3],
     xipos: wp.array2d[wp.vec3],
@@ -603,20 +631,25 @@ def _com_pos_shim(
   _m.callback = _cb
   _d.efc = _e
   _d.contact = _c
+  _d.island_groups = _ig
   _m.body_inertia = body_inertia
   _m.body_mass = body_mass
   _m.body_rootid = body_rootid
+  _m.body_subtree_treeid = body_subtree_treeid
   _m.body_subtreemass = body_subtreemass
   _m.body_subtreenum = body_subtreenum
   _m.body_tree = body_tree
+  _m.body_treeid = body_treeid
   _m.jnt_bodyid = jnt_bodyid
   _m.jnt_dofadr = jnt_dofadr
   _m.jnt_type = jnt_type
   _m.nbody = nbody
   _m.njnt = njnt
+  _m.opt.enableflags = opt__enableflags
   _d.cdof = cdof
   _d.cinert = cinert
   _d.subtree_com = subtree_com
+  _d.tree_awake = tree_awake
   _d.xanchor = xanchor
   _d.xaxis = xaxis
   _d.xipos = xipos
@@ -645,6 +678,7 @@ def _com_pos_jax_impl(m: types.Model, d: types.Data):
           'cdof',
           'cinert',
           'subtree_com',
+          'tree_awake',
           'xanchor',
           'xaxis',
           'xipos',
@@ -660,17 +694,21 @@ def _com_pos_jax_impl(m: types.Model, d: types.Data):
       m.body_inertia,
       m.body_mass,
       m.body_rootid,
+      m._impl.body_subtree_treeid,
       m.body_subtreemass,
       m._impl.body_subtreenum,
       m._impl.body_tree,
+      m.body_treeid,
       m.jnt_bodyid,
       m.jnt_dofadr,
       m.jnt_type,
       m.nbody,
       m.njnt,
+      m.opt.enableflags,
       d.cdof,
       d._impl.cinert,
       d.subtree_com,
+      d._impl.tree_awake,
       d.xanchor,
       d.xaxis,
       d.xipos,

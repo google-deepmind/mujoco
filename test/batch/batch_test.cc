@@ -1665,8 +1665,6 @@ TEST_F(BatchTest, StepStage) {
     for (int i = 0; i < kNsim; ++i) batch.Row(i)[qvel] = 1;
     MjDataPtr d = MakeData(model);
     for (int stage : {mjSTAGE_VEL, mjSTAGE_NONE}) {
-      std::vector<mjtNum> before(mjb_state(b),
-                                 mjb_state(b) + kNsim * mjb_nstate(b));
       ASSERT_EQ(mjb_step(b, nullptr, 0, 2, stage), 0);
       for (int i = 0; i < kNsim; ++i) {
         mj_setState(m, d.get(), batch.Row(i), mjSTATE_INTEGRATION);

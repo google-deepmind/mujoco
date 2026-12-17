@@ -615,6 +615,7 @@ typedef struct mjsHField_ {        // height field specification
   mjsElement* element;             // element type
   mjString* content_type;          // content type of file
   mjString* file;                  // file: (nrow, ncol, [elevation data])
+  mjString* texture;               // builtin 2D texture for elevation data
   double size[4];                  // hfield size (ignore referencing geom size)
   int nrow;                        // number of rows
   int ncol;                        // number of columns

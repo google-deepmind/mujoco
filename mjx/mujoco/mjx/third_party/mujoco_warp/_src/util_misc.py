@@ -30,6 +30,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import TendonType
 from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType
 from mujoco.mjx.third_party.mujoco_warp._src.types import WrapType
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec10
+from mujoco.mjx.third_party.mujoco_warp._src.types import vec12
 
 
 @wp.func
@@ -1332,6 +1333,14 @@ def _sigmoid(x: float) -> float:
 
 
 @wp.func
+def actuator_disabled(disableactuator: int, group: int) -> bool:
+  """Returns True if the actuator group is disabled, matching mj_actuatorDisabled."""
+  if group < 0 or group > 30:
+    return False
+  return (disableactuator & (1 << group)) != 0
+
+
+@wp.func
 def muscle_dynamics_timescale(dctrl: float, tau_act: float, tau_deact: float, smooth_width: float) -> float:
   """Muscle time constant with optional smoothing."""
   # hard switching
@@ -1608,6 +1617,15 @@ def inside_geom(pos: wp.vec3, mat: wp.mat33, size: wp.vec3, geomtype: int, point
 
 
 @wp.func
+def equality_polynomial(data: vec12, x: float) -> tuple[float, float]:
+  """Returns a joint or tendon equality's polynomial value and slope."""
+  # Horner's method for polynomials
+  value = data[0] + x * (data[1] + x * (data[2] + x * (data[3] + x * data[4])))
+  slope = data[1] + x * (2.0 * data[2] + x * (3.0 * data[3] + x * 4.0 * data[4]))
+  return value, slope
+
+
+@wp.func
 def _poly_force(linear: float, poly: wp.vec2, x: float, flg_odd: int) -> float:
   x_val = wp.where(flg_odd == 1, wp.abs(x), x)
   res = linear
@@ -1802,7 +1820,7 @@ def tendon_damping_total(
 @wp.func
 def tendon_cable(
   # In:
-  tendon_type: int,
+  ttype: int,
   lower: float,
   upper: float,
   length: float,
@@ -1828,7 +1846,7 @@ def tendon_cable(
     dTdx: derivative of T w.r.t. tendon length
     dTdv: derivative of T w.r.t. tendon velocity
   """
-  is_cable = tendon_type == TendonType.SPATIAL and lower == 0.0 and upper > 0.0
+  is_cable = ttype == TendonType.SPATIAL and lower == 0.0 and upper > 0.0
   frc = float(0.0)
   frc_spring = float(0.0)
   frc_damper = float(0.0)

@@ -367,13 +367,26 @@ def safe_div(x: Any, y: Any) -> Any:
   return x / wp.where(y != 0.0, y, types.MJ_MINVAL)
 
 
+# TODO(team): Remove once the minimum warp-lang version includes NVIDIA/warp#2291
+# (verify its !(ret <= kEps) guard matches x > 0.0 expectations when removing).
+@wp.func
+def safe_sqrt(x: float) -> float:
+  """Returns sqrt(x) with a zero adjoint at x == 0."""
+  return wp.sqrt(x)
+
+
+@wp.func_grad(safe_sqrt)
+def _adj_safe_sqrt(x: float, adj_ret: float):
+  if x > 0.0:
+    wp.adjoint[x] += adj_ret / (2.0 * wp.sqrt(x))
+
+
 @wp.func
 def upper_tri_index(n: int, i: int, j: int) -> int:
   """Returns index of a_ij = a_ji in upper triangular matrix (excluding diagonal)."""
   return (i * (2 * n - i - 3)) // 2 + j - 1
 
 
-@wp.func
 def upper_trid_index(n: int, i: int, j: int) -> int:
   """Returns index of a_ij = a_ji in upper triangular matrix (including diagonal)."""
   if j < i:

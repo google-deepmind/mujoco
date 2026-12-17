@@ -29,6 +29,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import DisableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import EnableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import IntegratorType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
+from mujoco.mjx.third_party.mujoco_warp._src.types import mat66
 
 wp.set_module_options({"enable_backward": False, "default_grid_stride": False})
 
@@ -125,6 +126,9 @@ def discrete_acc(m: Model, d: Data, qacc: wp.array2d[float]):
     d: The data object containing the current state and output arrays.
     qacc: Acceleration.
   """
+  if m.opt.enableflags & EnableBit.IPC:
+    raise ValueError("discrete inverse dynamics is not supported with flag ipc")
+
   qfrc = wp.empty((d.nworld, m.nv), dtype=float)
 
   if m.opt.integrator == IntegratorType.RK4:
@@ -164,7 +168,8 @@ def discrete_acc(m: Model, d: Data, qacc: wp.array2d[float]):
   elif m.opt.integrator == IntegratorType.IMPLICIT:
     # set qLU = M - dt * qDeriv, in scratch: d.qLU holds the forward factorization
     qLU = wp.empty((d.nworld, m.nD), dtype=float)
-    forward.implicit_qlu(m, d, qLU)
+    free_block = wp.empty((d.nworld, m.body_freeadr.size), dtype=mat66)
+    forward.implicit_qlu(m, d, qLU, free_block)
 
     # set qfrc = qLU * qacc
     wp.launch(
@@ -173,15 +178,16 @@ def discrete_acc(m: Model, d: Data, qacc: wp.array2d[float]):
       inputs=[m.D_rownnz, m.D_rowadr, m.D_colind, qLU, d.qacc],
       outputs=[qfrc],
     )
-    forward.implicit_free_body(m, d, d.qacc, qfrc, solve=False)
+    forward.implicit_free_body(m, d, free_block, d.qacc, qfrc, solve=False)
   elif m.opt.integrator == IntegratorType.IMPLICITFAST:
     qDeriv = wp.empty((d.nworld, m.nC), dtype=float)
-    derivative.deriv_smooth_vel(m, d, qDeriv)
+    free_block = wp.empty((d.nworld, m.body_freeadr.size), dtype=mat66)
+    derivative.deriv_smooth_vel(m, d, qDeriv, free_block)
     mul_m(m, d, qfrc, d.qacc, M=qDeriv)
 
     # standalone free bodies: overwrite block rows with the unsymmetric local product,
     # including the bias (gyroscopic) derivative
-    forward.implicit_free_body(m, d, d.qacc, qfrc, solve=False)
+    forward.implicit_free_body(m, d, free_block, d.qacc, qfrc, solve=False)
   elif m.opt.integrator == IntegratorType.DISCRETE:
     # Under discrete, qacc is already the discrete step map: INVDISCRETE is implied.
     wp.copy(qacc, d.qacc)
@@ -249,8 +255,17 @@ def inv_constraint(m: Model, d: Data):
 def inverse(m: Model, d: Data):
   """Inverse dynamics."""
   forward.check_discrete(m)
-  forward.fwd_position(m, d)
-  sensor.sensor_pos(m, d)
+  energy = bool(m.opt.enableflags & EnableBit.ENERGY)
+  e_kinetic_in_pos = energy and not (m.opt.disableflags & DisableBit.SENSOR) and m.sensor_e_kinetic
+
+  # inv_constraint reads the rows in world order
+  forward.fwd_position_rows(m, d, True, False)
+  if energy:
+    sensor.energy_pos(m, d)
+    if e_kinetic_in_pos:
+      sensor.energy_vel(m, d)
+  sensor.sensor_pos(m, d, skip_energy_pos=energy, skip_energy_vel=e_kinetic_in_pos)
+
   is_discrete = m.opt.integrator == IntegratorType.DISCRETE
   forward.fwd_velocity(
     m,
@@ -258,6 +273,8 @@ def inverse(m: Model, d: Data):
     skip_com_vel=forward.needs_eq_com_vel(m) and not bool(m.opt.enableflags & EnableBit.SLEEP),
   )
   sensor.sensor_vel(m, d)
+  if energy and not e_kinetic_in_pos:
+    sensor.energy_vel(m, d)
 
   invdiscrete = (m.opt.enableflags & EnableBit.INVDISCRETE) or is_discrete
   if invdiscrete:
@@ -276,7 +293,7 @@ def inverse(m: Model, d: Data):
 
   if is_discrete:
     derivative.eff_mul_m(m, d, d.qfrc_inverse, d.qacc)
-    forward._launch_discrete_free_gyro(m, d, d.qfrc_inverse, d.qacc, True)
+    forward.launch_discrete_free_gyro(m, d, d.qfrc_inverse, d.qacc, True)
     wp.launch(
       _qfrc_inverse_discrete,
       dim=(d.nworld, m.nv),

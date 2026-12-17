@@ -194,6 +194,7 @@ def _compute_bvh_bounds(
   enabled_geom_ids: wp.array[int],
   mesh_bounds_size: wp.array[wp.vec3],
   hfield_bounds_size: wp.array[wp.vec3],
+  hfield_bounds_zcenter: wp.array[float],
   # Out:
   lower_out: wp.array[wp.vec3],
   upper_out: wp.array[wp.vec3],
@@ -232,7 +233,7 @@ def _compute_bvh_bounds(
     did = geom_dataid[worldid % geom_dataid.shape[0], geom_id]
     if did >= 0:
       size = hfield_bounds_size[did]
-      hfield_center = pos + rot[:, 2] * size[2]
+      hfield_center = pos + rot[:, 2] * hfield_bounds_zcenter[did]
       lower_bound, upper_bound = _compute_box_bounds(hfield_center, rot, size)
     else:
       lower_bound = pos
@@ -345,6 +346,7 @@ def build_scene_bvh(mjm: mujoco.MjModel, mjd: mujoco.MjData, rc: RenderContext, 
       rc.enabled_geom_ids,
       rc.mesh_bounds_size,
       rc.hfield_bounds_size,
+      rc.hfield_bounds_zcenter,
       rc.lower,
       rc.upper,
       rc.group,
@@ -401,6 +403,7 @@ def refit_scene_bvh(m: Model, d: Data, rc: RenderContext):
       rc.enabled_geom_ids,
       rc.mesh_bounds_size,
       rc.hfield_bounds_size,
+      rc.hfield_bounds_zcenter,
       rc.lower,
       rc.upper,
       rc.group,
@@ -541,11 +544,12 @@ def _optimize_hfield_mesh(
   sz_scale: float,
   width: float,
   height: float,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, dict[tuple[int, int], int]]:
   """Greedy meshing for heightfield optimization.
 
   Merges coplanar adjacent cells into larger rectangles to
-  reduce triangle and vertex count.
+  reduce triangle and vertex count. Also returns the (row, col) -> vertex index map of the emitted
+  grid vertices.
   """
   points_map = {}
   points_list = []
@@ -657,7 +661,51 @@ def _optimize_hfield_mesh(
       # Tri 2: TL, BR, BL
       indices_list.extend([idx_tl, idx_br, idx_bl])
 
-  return np.array(points_list, dtype=np.float32), np.array(indices_list, dtype=np.int32)
+  return np.array(points_list, dtype=np.float32), np.array(indices_list, dtype=np.int32), points_map
+
+
+def _add_hfield_base(
+  points: np.ndarray,
+  indices: np.ndarray,
+  points_map: dict[tuple[int, int], int],
+  nr: int,
+  nc: int,
+  base: float,
+) -> tuple[np.ndarray, np.ndarray]:
+  """Closes the heightfield surface into the solid prism that mj_ray intersects.
+
+  MuJoCo treats a heightfield as a solid: a base box from -size[3] to 0 plus side walls that rise
+  to the elevation profile along the border. The walls reuse the border vertices of the top surface
+  mesh, so the top and bottom seams have no T-junctions, and the bottom face is a fan from its
+  center over the same perimeter. The perimeter runs counterclockwise seen from +z, so the
+  winding below is outward without per-triangle checks.
+  """
+  # border vertices emitted by _optimize_hfield_mesh, without repeating the corners
+  loop = (
+    [(0, c) for c in range(nc - 1)]  # front, c ascending
+    + [(r, nc - 1) for r in range(nr - 1)]  # right, r ascending
+    + [(nr - 1, c) for c in range(nc - 1, 0, -1)]  # back, c descending
+    + [(r, 0) for r in range(nr - 1, 0, -1)]  # left, r descending
+  )
+  top_idx = np.array([points_map[rc] for rc in loop if rc in points_map], dtype=np.int32)
+  m = top_idx.shape[0]
+
+  n_pts = points.shape[0]
+  bot_pts = points[top_idx].copy()
+  bot_pts[:, 2] = -base
+  bot_idx = np.arange(n_pts, n_pts + m, dtype=np.int32)
+  center_idx = n_pts + m
+  next_k = (np.arange(m) + 1) % m
+
+  # outward-wound wall quads (2 triangles per edge) and bottom fan (1 triangle per edge)
+  t0, t1 = top_idx, top_idx[next_k]
+  b0, b1 = bot_idx, bot_idx[next_k]
+  wall_tris = np.stack([t0, b0, b1, t0, b1, t1], axis=1).reshape(-1)
+  bot_tris = np.stack([np.full(m, center_idx, dtype=np.int32), b1, b0], axis=1).reshape(-1)
+
+  points = np.vstack([points, bot_pts, np.array([[0.0, 0.0, -base]], dtype=np.float32)])
+  indices = np.concatenate([indices, wall_tris, bot_tris]).astype(np.int32)
+  return points, indices
 
 
 def build_hfield_bvh(
@@ -665,8 +713,11 @@ def build_hfield_bvh(
   hfieldid: int,
   constructor: str = "sah",
   leaf_size: int = 2,
-) -> tuple[wp.Mesh, wp.vec3]:
-  """Create a Warp mesh BVH from heightfield data."""
+) -> tuple[wp.Mesh, wp.vec3, float]:
+  """Create a Warp mesh BVH from heightfield data.
+
+  Returns the mesh, the half-extents of its bounding box and the local z of the box center.
+  """
   nr = mjm.hfield_nrow[hfieldid]
   nc = mjm.hfield_ncol[hfieldid]
   sz = np.asarray(mjm.hfield_size[hfieldid], dtype=np.float32)
@@ -677,7 +728,7 @@ def build_hfield_bvh(
   width = 0.5 * max(nc - 1, 1)
   height = 0.5 * max(nr - 1, 1)
 
-  points, indices = _optimize_hfield_mesh(
+  points, indices, points_map = _optimize_hfield_mesh(
     data,
     nr,
     nc,
@@ -687,9 +738,13 @@ def build_hfield_bvh(
     width,
     height,
   )
+  points, indices = _add_hfield_base(points, indices, points_map, nr, nc, float(sz[3]))
+
+  # tight local bounds; x and y are centered on the geom frame, z is offset by z_center
   pmin = np.min(points, axis=0)
   pmax = np.max(points, axis=0)
   half = 0.5 * (pmax - pmin)
+  z_center = float(0.5 * (pmin[2] + pmax[2]))
 
   points = wp.array(points, dtype=wp.vec3)
   indices = wp.array(indices, dtype=wp.int32)
@@ -701,7 +756,7 @@ def build_hfield_bvh(
     bvh_leaf_size=leaf_size,
   )
 
-  return mesh, half
+  return mesh, half, z_center
 
 
 @cache_kernel

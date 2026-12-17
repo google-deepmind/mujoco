@@ -237,6 +237,53 @@ def test_arm_recover_armature():
     assert (result_dir / "arm.xml").exists()
 
 
+def test_save_results_writes_the_identified_model(tmp_path):
+  """Saved XML reflects opt_params even when spec starts at another value."""
+  spec, initial_state, control_ts, sensor_ts = _generate_data(
+      SPRING_MASS_XML,
+      ctrl_fn=lambda t: (
+          5.0 * np.sin(2 * np.pi * 1.5 * t) + 3.0 * np.sin(2 * np.pi * 3.7 * t)
+      ).reshape(-1, 1),
+      duration=1.0,
+  )
+  # Give the caller's spec a different initial mass from the true mass (1.0).
+  spec.body("ball").mass = 2.0
+  spec.compile()
+
+  params = sysid.ParameterDict()
+  params.add(
+      sysid.Parameter(
+          "mass",
+          nominal=2.0,
+          min_value=0.3,
+          max_value=3.0,
+          modifier=lambda s, p: setattr(s.body("ball"), "mass", p.value[0]),
+      )
+  )
+  ms = sysid.ModelSequences(
+      "spring_mass", spec, "measured", initial_state, control_ts, sensor_ts
+  )
+  residual_fn = sysid.build_residual_fn(models_sequences=[ms], n_threads=1)
+  opt_params, opt_result = sysid.optimize(
+      initial_params=params,
+      residual_fn=residual_fn,
+      optimizer="mujoco",
+      verbose=False,
+      max_iters=30,
+  )
+
+  sysid.save_results(
+      tmp_path, [ms], params, opt_params, opt_result, residual_fn
+  )
+
+  saved = mujoco.MjSpec.from_file(
+      (tmp_path / "spring_mass.xml").as_posix()
+  ).compile()
+  identified = sysid.apply_param_modifiers(opt_params, spec)
+  np.testing.assert_allclose(saved.body_mass, identified.body_mass, rtol=1e-6)
+  assert not np.allclose(saved.body_mass, spec.compile().body_mass)
+
+
 def _rank_1_residual_fn(x, p):
   # Residual depends only on x[0]: J = [[1, 0], [2, 0]] is 2x2 rank 1.
   del p

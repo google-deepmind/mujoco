@@ -1457,5 +1457,90 @@ TEST_F(MjcConvexTest, HFieldLargeMarginCliffNoPlateauProjection) {
   EXPECT_LT(data->contact[0].frame[2], 0.6);
 }
 
+TEST_F(MjcConvexTest, HFieldIdentityMatchesGeneral) {
+  // mjc_center identity fast path vs general matrix multiply, plus rotated mat.
+  mjCCDObj obj = {};
+  obj.geom = -1;
+  obj.site = -1;
+  obj.geom_type = mjGEOM_HFIELD;
+  const mjtNum prism[18] = {
+      mjtNum(-0.3), mjtNum(-0.2), mjtNum(-0.1), mjtNum(0.4),  mjtNum(-0.2),
+      mjtNum(-0.1), mjtNum(-0.3), mjtNum(0.5),  mjtNum(-0.1), mjtNum(-0.3),
+      mjtNum(-0.2), mjtNum(0.07), mjtNum(0.4),  mjtNum(-0.2), mjtNum(0.23),
+      mjtNum(-0.3), mjtNum(0.5),  mjtNum(0.31),
+  };
+  mju_copy(obj.data.hfield.prism, prism, 18);
+  obj.pos[0] = mjtNum(0.25);
+  obj.pos[1] = mjtNum(-0.35);
+  obj.pos[2] = mjtNum(0.15);
+  obj.mat[0] = obj.mat[4] = obj.mat[8] = 1;
+
+  mjtNum lcen[3] = {0, 0, 0};
+  for (int i = 0; i < 6; ++i) {
+    mju_addTo3(lcen, prism + 3 * i);
+  }
+  mju_scl3(lcen, lcen, static_cast<mjtNum>(1.0 / 6.0));
+
+  mjtNum got[3], ref[3];
+  mjc_center(got, &obj);
+  mju_mulMatVec3(ref, obj.mat, lcen);
+  mju_addTo3(ref, obj.pos);
+  for (int k = 0; k < 3; ++k) {
+    EXPECT_EQ(got[k], ref[k]);
+  }
+
+  mjtNum qn[4] = {mjtNum(0.8), mjtNum(0.3), mjtNum(-0.4), mjtNum(0.331662479)};
+  mju_normalize4(qn);
+  mju_quat2Mat(obj.mat, qn);
+  mjc_center(got, &obj);
+  mju_mulMatVec3(ref, obj.mat, lcen);
+  mju_addTo3(ref, obj.pos);
+  for (int k = 0; k < 3; ++k) {
+    EXPECT_EQ(got[k], ref[k]);
+  }
+
+  // mjc_initHFieldPrism -> mjc_prismSupportIdentity vs mjc_prismSupport via
+  // public mj_collision against a strictly orthogonal 180-deg-Z mirror.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="0.5 0.4 0.3 0.1"
+              elevation="0.0 0.8 0.4 1.0"/>
+    </asset>
+    <worldbody>
+      <geom name="g_id" type="hfield" hfield="hf" pos="0.2 -0.3 0.1"
+            contype="1" conaffinity="1"/>
+      <geom name="g_rot" type="hfield" hfield="hf" pos="-0.2 0.3 0.1"
+            quat="0 0 0 1" contype="2" conaffinity="2"/>
+      <body name="b_id" pos="-0.05 -0.05 0.32">
+        <freejoint/>
+        <geom type="capsule" size="0.06 0.08" contype="1" conaffinity="1"/>
+      </body>
+      <body name="b_rot" pos="0.05 0.05 0.32">
+        <freejoint/>
+        <geom type="capsule" size="0.06 0.08" contype="2" conaffinity="2"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(kXml);
+  ASSERT_THAT(m, NotNull());
+  MjDataPtr d = MakeData(m);
+  mj_kinematics(m.get(), d.get());
+  mj_collision(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 2);
+  int g_id = mj_name2id(m.get(), mjOBJ_GEOM, "g_id");
+  const mjContact& c_id =
+      (d->contact[0].geom[0] == g_id) ? d->contact[0] : d->contact[1];
+  const mjContact& c_rot =
+      (d->contact[0].geom[0] == g_id) ? d->contact[1] : d->contact[0];
+  EXPECT_EQ(c_id.dist, c_rot.dist);
+  EXPECT_EQ(c_id.pos[0], -c_rot.pos[0]);
+  EXPECT_EQ(c_id.pos[1], -c_rot.pos[1]);
+  EXPECT_EQ(c_id.pos[2], c_rot.pos[2]);
+  EXPECT_EQ(c_id.frame[0], -c_rot.frame[0]);
+  EXPECT_EQ(c_id.frame[1], -c_rot.frame[1]);
+  EXPECT_EQ(c_id.frame[2], c_rot.frame[2]);
+}
+
 }  // namespace
 }  // namespace mujoco

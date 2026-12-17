@@ -13,6 +13,7 @@
 # limitations under the License.
 # ==============================================================================
 
+import functools
 from typing import Optional, Tuple
 
 import warp as wp
@@ -1014,24 +1015,24 @@ def mul_m_indices(entry: wp.uint64):
   return wp.int32(entry), wp.int32(entry >> wp.uint64(32))
 
 
-@cache_kernel
-def mul_m_kernel(check_skip: bool):
-  @wp.kernel(module="unique", grid_stride=False)
-  def _mul_m(
+@functools.lru_cache(maxsize=None)
+def mul_m_kernel_func(check_skip: bool):
+  @wp.func
+  def mul_m_kernel_fn(
     # Model:
     M_mulm_rowadr: wp.array[int],
     M_mulm_entry: wp.array[wp.uint64],
     # Data in:
     M_in: wp.array2d[float],
     # In:
+    worldid: int,
+    dofid: int,
     vec: wp.array2d[float],
     skip: wp.array[bool],
     # Out:
     res: wp.array2d[float],
   ):
     """Sparse matmul: one thread per DOF, gather-based (no atomics)."""
-    worldid, dofid = wp.tid()
-
     if wp.static(check_skip):
       if skip[worldid]:
         return
@@ -1046,34 +1047,30 @@ def mul_m_kernel(check_skip: bool):
 
     res[worldid, dofid] = acc
 
-  return _mul_m
+  return mul_m_kernel_fn
 
 
 @cache_kernel
-def mul_m_dense(nv: int, check_skip: bool):
+def mul_m_kernel(check_skip: bool):
+  mul_m_kernel_fn = mul_m_kernel_func(check_skip)
+
   @wp.kernel(module="unique", grid_stride=False)
-  def _mul_m_dense(
+  def _mul_m(
+    # Model:
+    M_mulm_rowadr: wp.array[int],
+    M_mulm_entry: wp.array[wp.uint64],
     # Data in:
-    M_in: wp.array3d[float],  # kernel_analyzer: ignore
+    M_in: wp.array2d[float],
     # In:
     vec: wp.array2d[float],
     skip: wp.array[bool],
     # Out:
     res: wp.array2d[float],
   ):
-    """Dense matmul for the compact active-DOF inertia block (nworld, nv, nv)."""
-    worldid, i = wp.tid()
+    worldid, dofid = wp.tid()
+    mul_m_kernel_fn(M_mulm_rowadr, M_mulm_entry, M_in, worldid, dofid, vec, skip, res)
 
-    if wp.static(check_skip):
-      if skip[worldid]:
-        return
-
-    acc = float(0.0)
-    for j in range(wp.static(nv)):
-      acc += M_in[worldid, i, j] * vec[worldid, j]
-    res[worldid, i] = acc
-
-  return _mul_m_dense
+  return _mul_m
 
 
 @event_scope
@@ -1101,21 +1098,12 @@ def mul_m(
   if M is None:
     M = d.M
 
-  if M.ndim == 3:
-    # Dense compact active-DOF block (nworld, nv, nv) used by the compact solver.
-    wp.launch(
-      mul_m_dense(m.nv, check_skip),
-      dim=(d.nworld, m.nv),
-      inputs=[M, vec, skip],
-      outputs=[res],
-    )
-  else:
-    wp.launch(
-      mul_m_kernel(check_skip),
-      dim=(d.nworld, m.nv),
-      inputs=[m.M_mulm_rowadr, m.M_mulm_entry, M, vec, skip],
-      outputs=[res],
-    )
+  wp.launch(
+    mul_m_kernel(check_skip),
+    dim=(d.nworld, m.nv),
+    inputs=[m.M_mulm_rowadr, m.M_mulm_entry, M, vec, skip],
+    outputs=[res],
+  )
 
 
 @wp.kernel

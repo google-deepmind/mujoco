@@ -428,6 +428,11 @@ void mjc_triWeights(mjtNum w[3], const mjtNum p[3], const mjtNum a[3], const mjt
 int mjc_segWeights(mjtNum w[4], const mjtNum a[3], const mjtNum b[3], const mjtNum c[3],
                    const mjtNum d[3]);
 
+// compute centered weights w = {u1, v1, u2, v2} in [-1, 1] of the closest points
+// u*a1 and rel + v*a2 on two centered segments; return pair count (1, or 2 if parallel)
+int mjc_segWeightsCentered(mjtNum w[4], const mjtNum a1[3], const mjtNum a2[3],
+                           const mjtNum rel[3]);
+
 
 // return 1 if vec1==vec2, 0 otherwise
 static inline

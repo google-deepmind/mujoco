@@ -359,6 +359,7 @@
     X   ( mjsElement*,  element,      1 ) \
     X   ( mjString*,    content_type, 1 ) \
     X   ( mjString*,    file,         1 ) \
+    X   ( mjString*,    texture,      1 ) \
     XVEC( double,       size,         4 ) \
     X   ( int,          nrow,         1 ) \
     X   ( int,          ncol,         1 ) \

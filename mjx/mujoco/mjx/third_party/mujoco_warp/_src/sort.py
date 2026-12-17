@@ -131,10 +131,14 @@ class _BlockKeys:
   inverse: wp.array2d[int]
 
 
+# Written inline, Warp emits this literal as an int32 and Clang warns on every CPU compile.
+_SIGN_BIT = wp.constant(wp.uint32(0x80000000))
+
+
 @wp.func
 def float_key(bits: wp.uint32) -> wp.uint32:
   """Total ordering of float bits, including signed zero and NaNs."""
-  return wp.where((bits & wp.uint32(0x80000000)) != wp.uint32(0), ~bits, bits ^ wp.uint32(0x80000000))
+  return wp.where((bits & _SIGN_BIT) != wp.uint32(0), ~bits, bits ^ _SIGN_BIT)
 
 
 @wp.func
@@ -1237,13 +1241,12 @@ def constraints(m: types.Model, d: types.Data, nnz: wp.array | None = None):
     inputs=[d.nf, d.dof_frictionadr, count, inverse],
     outputs=[d.dof_frictionadr],
   )
-  if d.capblock_efcadr.size:
-    wp.launch(
-      _remap_capstan,
-      dim=d.capblock_efcadr.shape,
-      inputs=[d.nf, d.capblock_efcadr, count, inverse],
-      outputs=[d.capblock_efcadr],
-    )
+  wp.launch(
+    _remap_capstan,
+    dim=d.capblock_efcadr.shape,
+    inputs=[d.nf, d.capblock_efcadr, count, inverse],
+    outputs=[d.capblock_efcadr],
+  )
 
   # Every row field moves through one packed copy: one launch out and one launch back, instead of a
   # copy of the whole array and a launch per field.

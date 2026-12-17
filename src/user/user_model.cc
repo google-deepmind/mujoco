@@ -2087,6 +2087,19 @@ void mjCModel::IndexAssets() {
       }
     }
   }
+
+  // textures referenced in hfields
+  for (int i = 0; i < hfields_.size(); i++) {
+    mjCHField* hfield = hfields_[i];
+    if (!hfield->spec_texture_.empty()) {
+      mjCTexture* tex = static_cast<mjCTexture*>(require(hfield,
+                                                         i,
+                                                         mjOBJ_TEXTURE,
+                                                         hfield->spec_texture_,
+                                                         "texture '%s' not found in hfield %d"));
+      if (hfield->spec.nrow == 0 && hfield->spec.ncol == 0) { tex->SetNeedScalar(true); }
+    }
+  }
 }
 
 
@@ -5391,11 +5404,13 @@ int mjCModel::DiscardVisual(const mjVFS* vfs) {
   }
 
   // a mesh is kept if a geom which is kept or a site uses it, or if another element refers to
-  // it; a material or texture only if a sensor or tuple refers to it, see above
+  // it; a material only if a sensor or tuple refers to it; a texture if a sensor, tuple, or
+  // height field refers to it
   for (const mjCGeom* geom : geoms_) {
     if (keepgeom[geom->id]) { keep(mjOBJ_MESH, geom->get_meshname()); }
   }
   for (const mjCSite* site : sites_) { keep(mjOBJ_MESH, site->get_meshname()); }
+  for (const mjCHField* hfield : hfields_) { keep(mjOBJ_TEXTURE, hfield->spec_texture_); }
 
   // bodies which infer their inertia from geoms and lose a geom which is counted for it
   auto counted = [&](const mjCBody* body, const mjCGeom* geom) {
@@ -5620,6 +5635,10 @@ int mjCModel::DedupAssets() {
     texture(l->spec_texture_);
     texture(l->texture_);
   };
+  auto hfield = [&](mjCHField* h) {
+    texture(h->spec_texture_);
+    texture(h->texture_);
+  };
   auto geom = [&](mjCGeom* g) {
     mesh(g->spec_meshname_);
     mesh(g->meshname_);
@@ -5632,6 +5651,8 @@ int mjCModel::DedupAssets() {
   };
   for (mjCMaterial* mat : materials_) { material(mat); }
   for (mjCLight* l : lights_) { light(l); }
+  for (mjCHField* h : hfields_) { hfield(h); }
+  for (mjCHField* h : hfieldinstances_) { hfield(h); }
   for (mjCGeom* g : geoms_) { geom(g); }
   for (mjCSite* s : sites_) { site(s); }
   for (mjCDef* def : defaults_) {
@@ -6751,6 +6772,7 @@ void mjCModel::CompileTree(const mjVFS* vfs, bool textures, bool keyframes) {
 
   // map names to asset references, and give each use the instance of its asset at its scale
   for (mjCMesh* mesh : meshes_) { mesh->SetNeedSDF(false); }
+  for (mjCTexture* tex : textures_) { tex->SetNeedScalar(false); }
   IndexAssets();
   MakeInstances(/*reuse=*/!compileassets);
   if (compileassets) {
@@ -7974,8 +7996,8 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
   }
 
   // heightfield: the model holds the elevation data scaled to [0, 1]. Data which the spec gives
-  // stays as it was given unless the model changed it, and data which was read from a file is
-  // then given in place of the file. A height field which is used at several scales is written
+  // stays as it was given unless the model changed it, and data which was read from a file or
+  // texture is then given in place of it. A height field which is used at several scales is written
   // once, from its instances, which must then agree
   const std::vector<mjCHField*> hfields = CompiledHFields();
   for (int i = 0; i < nhfield; i++) {
@@ -8008,15 +8030,19 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
     }
     if (write) {
       Back(ph->data.data(), model, n);
-      if (tospec && !ph->primary_) {
+      if (tospec) {
         ph->userdata_ = ph->data;
         ph->file_.clear();
         ph->content_type_.clear();
-        ph->spec_userdata_ = ph->data;
-        ph->spec_file_.clear();
-        ph->spec_content_type_.clear();
-        ph->spec.nrow = ph->nrow;
-        ph->spec.ncol = ph->ncol;
+        ph->texture_.clear();
+        if (!ph->primary_) {
+          ph->spec_userdata_ = ph->data;
+          ph->spec_file_.clear();
+          ph->spec_content_type_.clear();
+          ph->spec_texture_.clear();
+          ph->spec.nrow = ph->nrow;
+          ph->spec.ncol = ph->ncol;
+        }
       } else if (!ph->userdata_.empty()) {
         ph->userdata_ = ph->data;
       }
