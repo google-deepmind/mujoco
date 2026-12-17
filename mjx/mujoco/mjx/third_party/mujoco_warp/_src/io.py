@@ -1255,7 +1255,9 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     if (int(mjm.geom_contype[gi]) | int(mjm.geom_conaffinity[gi])) == 0:
       continue
     gt = int(mjm.geom_type[gi])
-    if gt == int(mujoco.mjtGeom.mjGEOM_CAPSULE):
+    if gt == int(mujoco.mjtGeom.mjGEOM_SPHERE):
+      ipc_max_ngv += 1
+    elif gt == int(mujoco.mjtGeom.mjGEOM_CAPSULE):
       ipc_max_ngv += 2
       ipc_max_nge += 1
     elif gt == int(mujoco.mjtGeom.mjGEOM_BOX):
