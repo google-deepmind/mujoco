@@ -2500,8 +2500,70 @@ def _zero_sensor(
   sensordata_out[worldid, out_adr[worldid % out_adr.shape[0], sensorid]] = 0.0
 
 
+@wp.func
+def _contact_bodyid(
+  # Model:
+  body_treeid: wp.array[int],
+  geom_bodyid: wp.array[int],
+  flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_nodeadr: wp.array[int],
+  flex_nodenum: wp.array[int],
+  flex_vertadr: wp.array[int],
+  flex_elemdataadr: wp.array[int],
+  flex_nodebodyid: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  flex_elem: wp.array[int],
+  # Data in:
+  contact_flex_in: wp.array[wp.vec2i],
+  contact_elem_in: wp.array[wp.vec2i],
+  contact_vert_in: wp.array[wp.vec2i],
+  # In:
+  conid: int,
+  side: int,
+  geomid: int,
+) -> int:
+  """Return body id for a contact side (0 or 1), resolving flex contacts."""
+  if geomid >= 0:
+    return geom_bodyid[geomid]
+
+  # Resolve representative flex body, matching mj_flexBody.
+  f = contact_flex_in[conid][side]
+  if flex_interp[f] == 0:
+    vert = contact_vert_in[conid][side]
+    if vert >= 0:
+      return flex_vertbodyid[flex_vertadr[f] + vert]
+
+    elem = contact_elem_in[conid][side]
+    if elem >= 0:
+      dim = flex_dim[f]
+      edata = flex_elemdataadr[f] + elem * (dim + 1)
+      vadr = flex_vertadr[f]
+      # Return the first dynamic vertex body, else fall back to the first vertex body.
+      vbody0 = flex_vertbodyid[vadr + flex_elem[edata]]
+      if body_treeid[vbody0] >= 0:
+        return vbody0
+      for j in range(1, dim + 1):
+        b = flex_vertbodyid[vadr + flex_elem[edata + j]]
+        if body_treeid[b] >= 0:
+          return b
+      return vbody0
+
+  # Interpolated flex: return the first dynamic node body, else the first node body.
+  nadr = flex_nodeadr[f]
+  nbody0 = flex_nodebodyid[nadr]
+  if body_treeid[nbody0] >= 0:
+    return nbody0
+  nodenum = flex_nodenum[f]
+  for j in range(1, nodenum):
+    b = flex_nodebodyid[nadr + j]
+    if body_treeid[b] >= 0:
+      return b
+  return nbody0
+
+
 @cache_kernel
-def _sensor_touch(deterministic: bool = False):
+def _sensor_touch(has_flex: bool, deterministic: bool = False):
   module_options = {"enable_backward": False}
   if deterministic:
     module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
@@ -2510,10 +2572,20 @@ def _sensor_touch(deterministic: bool = False):
   def kernel(
     # Model:
     opt_cone: int,
+    body_treeid: wp.array[int],
     geom_bodyid: wp.array[int],
     site_type: wp.array[int],
     site_bodyid: wp.array[int],
     site_size: wp.array2d[wp.vec3],
+    flex_dim: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_nodeadr: wp.array[int],
+    flex_nodenum: wp.array[int],
+    flex_vertadr: wp.array[int],
+    flex_elemdataadr: wp.array[int],
+    flex_nodebodyid: wp.array[int],
+    flex_vertbodyid: wp.array[int],
+    flex_elem: wp.array[int],
     sensor_objid: wp.array[int],
     sensor_touch_adr: wp.array[int],
     # Data in:
@@ -2523,6 +2595,9 @@ def _sensor_touch(deterministic: bool = False):
     contact_frame_in: wp.array[wp.mat33],
     contact_dim_in: wp.array[int],
     contact_geom_in: wp.array[wp.vec2i],
+    contact_flex_in: wp.array[wp.vec2i],
+    contact_elem_in: wp.array[wp.vec2i],
+    contact_vert_in: wp.array[wp.vec2i],
     contact_efc_address_in: wp.array2d[int],
     contact_worldid_in: wp.array[int],
     efc_force_in: wp.array2d[float],
@@ -2538,6 +2613,11 @@ def _sensor_touch(deterministic: bool = False):
     if conid >= nacon_in[0]:
       return
 
+    # skip excluded and non-constraint contacts before loading world or body metadata
+    efc_address0 = contact_efc_address_in[conid, 0]
+    if efc_address0 < 0:
+      return
+
     sensorid = sensor_touch_adr[sensortouchadrid]
     worldid = contact_worldid_in[conid]
     if sensor_compute.shape[0] > 0 and not sensor_compute[worldid, sensorid]:
@@ -2551,11 +2631,33 @@ def _sensor_touch(deterministic: bool = False):
 
     # contacting bodies
     geom = contact_geom_in[conid]
-    conbody = wp.vec2i(geom_bodyid[geom[0]], geom_bodyid[geom[1]])
+    if wp.static(has_flex):
+      conbody = wp.vec2i(0, 0)
+      for side in range(2):
+        conbody[side] = _contact_bodyid(
+          body_treeid,
+          geom_bodyid,
+          flex_dim,
+          flex_interp,
+          flex_nodeadr,
+          flex_nodenum,
+          flex_vertadr,
+          flex_elemdataadr,
+          flex_nodebodyid,
+          flex_vertbodyid,
+          flex_elem,
+          contact_flex_in,
+          contact_elem_in,
+          contact_vert_in,
+          conid,
+          side,
+          geom[side],
+        )
+    else:
+      conbody = wp.vec2i(geom_bodyid[geom[0]], geom_bodyid[geom[1]])
 
     # select contacts involving sensorized body
-    efc_address0 = contact_efc_address_in[conid, 0]
-    if efc_address0 >= 0 and (bodyid == conbody[0] or bodyid == conbody[1]):
+    if bodyid == conbody[0] or bodyid == conbody[1]:
       # get contact normal force
       normalforce = efc_force_in[worldid, efc_address0]
 
@@ -2864,7 +2966,7 @@ def _check_match(body_parentid: wp.array[int], body: int, geom: int, objtype: in
 
 
 @cache_kernel
-def _contact_match_builder(warn_overflow: int, deterministic: bool = False):
+def _contact_match_builder(warn_overflow: int, has_flex: bool, deterministic: bool = False):
   module_options = {"enable_backward": False}
   if deterministic:
     module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
@@ -2875,9 +2977,19 @@ def _contact_match_builder(warn_overflow: int, deterministic: bool = False):
     opt_cone: int,
     opt_contact_sensor_maxmatch: int,
     body_parentid: wp.array[int],
+    body_treeid: wp.array[int],
     geom_bodyid: wp.array[int],
     site_type: wp.array[int],
     site_size: wp.array2d[wp.vec3],
+    flex_dim: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_nodeadr: wp.array[int],
+    flex_nodenum: wp.array[int],
+    flex_vertadr: wp.array[int],
+    flex_elemdataadr: wp.array[int],
+    flex_nodebodyid: wp.array[int],
+    flex_vertbodyid: wp.array[int],
+    flex_elem: wp.array[int],
     sensor_objtype: wp.array[int],
     sensor_objid: wp.array[int],
     sensor_reftype: wp.array[int],
@@ -2892,6 +3004,9 @@ def _contact_match_builder(warn_overflow: int, deterministic: bool = False):
     contact_friction_in: wp.array[vec5],
     contact_dim_in: wp.array[int],
     contact_geom_in: wp.array[wp.vec2i],
+    contact_flex_in: wp.array[wp.vec2i],
+    contact_elem_in: wp.array[wp.vec2i],
+    contact_vert_in: wp.array[wp.vec2i],
     contact_efc_address_in: wp.array2d[int],
     contact_worldid_in: wp.array[int],
     contact_type_in: wp.array[int],
@@ -2947,8 +3062,33 @@ def _contact_match_builder(warn_overflow: int, deterministic: bool = False):
       geom = contact_geom_in[contactid]
       geom1 = geom[0]
       geom2 = geom[1]
-      body1 = geom_bodyid[geom1]
-      body2 = geom_bodyid[geom2]
+      if wp.static(has_flex):
+        conbody = wp.vec2i(0, 0)
+        for side in range(2):
+          conbody[side] = _contact_bodyid(
+            body_treeid,
+            geom_bodyid,
+            flex_dim,
+            flex_interp,
+            flex_nodeadr,
+            flex_nodenum,
+            flex_vertadr,
+            flex_elemdataadr,
+            flex_nodebodyid,
+            flex_vertbodyid,
+            flex_elem,
+            contact_flex_in,
+            contact_elem_in,
+            contact_vert_in,
+            contactid,
+            side,
+            geom[side],
+          )
+        body1 = conbody[0]
+        body2 = conbody[1]
+      else:
+        body1 = geom_bodyid[geom1]
+        body2 = geom_bodyid[geom2]
 
       # check match of sensor objects with contact objects
       match11 = _check_match(body_parentid, body1, geom1, objtype, objid)
@@ -3330,15 +3470,25 @@ def _eval_sensor_contact(
     sensor_contact_matchid.fill_(-1)
     sensor_contact_criteria.fill_(1.0e32)
     wp.launch(
-      _contact_match_builder(int(m.opt.warn_overflow), bool(m.opt.deterministic & DeterminismType.ATOMICS)),
+      _contact_match_builder(int(m.opt.warn_overflow), bool(m.nflex > 0), bool(m.opt.deterministic & DeterminismType.ATOMICS)),
       dim=(ncontact, d.naconmax),
       inputs=[
         m.opt.cone,
         maxmatch,
         m.body_parentid,
+        m.body_treeid,
         m.geom_bodyid,
         m.site_type,
         m.site_size,
+        m.flex_dim,
+        m.flex_interp,
+        m.flex_nodeadr,
+        m.flex_nodenum,
+        m.flex_vertadr,
+        m.flex_elemdataadr,
+        m.flex_nodebodyid,
+        m.flex_vertbodyid,
+        m.flex_elem,
         m.sensor_objtype,
         m.sensor_objid,
         m.sensor_reftype,
@@ -3352,6 +3502,9 @@ def _eval_sensor_contact(
         d.contact.friction,
         d.contact.dim,
         d.contact.geom,
+        d.contact.flex,
+        d.contact.elem,
+        d.contact.vert,
         d.contact.efc_address,
         d.contact.worldid,
         d.contact.type,
@@ -3432,14 +3585,24 @@ def _compute_sensor_acc(
         outputs=[sensordata_out],
       )
       wp.launch(
-        _sensor_touch(bool(m.opt.deterministic & DeterminismType.ATOMICS)),
+        _sensor_touch(bool(m.nflex > 0), bool(m.opt.deterministic & DeterminismType.ATOMICS)),
         dim=(d.naconmax, m.sensor_touch_adr.size),
         inputs=[
           m.opt.cone,
+          m.body_treeid,
           m.geom_bodyid,
           m.site_type,
           m.site_bodyid,
           m.site_size,
+          m.flex_dim,
+          m.flex_interp,
+          m.flex_nodeadr,
+          m.flex_nodenum,
+          m.flex_vertadr,
+          m.flex_elemdataadr,
+          m.flex_nodebodyid,
+          m.flex_vertbodyid,
+          m.flex_elem,
           m.sensor_objid,
           m.sensor_touch_adr,
           d.site_xpos,
@@ -3448,6 +3611,9 @@ def _compute_sensor_acc(
           d.contact.frame,
           d.contact.dim,
           d.contact.geom,
+          d.contact.flex,
+          d.contact.elem,
+          d.contact.vert,
           d.contact.efc_address,
           d.contact.worldid,
           d.efc.force,
