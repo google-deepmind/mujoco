@@ -33,6 +33,11 @@ Python bindings
 
 Bug fixes
 ^^^^^^^^^
+- Fixed precision loss in capsule--capsule and sphere--capsule collisions under large common translations in MuJoCo
+  (especially ``mjUSESINGLE``) and MuJoCo Warp. Previously, closest points and segment endpoints were constructed in
+  world coordinates, which could round away small gaps or overlaps and flip contact detection; closest points are now
+  solved in centered local coordinates (`mujoco_warp#2169 <https://github.com/google-deepmind/mujoco_warp/pull/2169>`__,
+  thanks to :github:user:`M-Colley`).
 - Fixed :ref:`mj_camlight` freezing ``trackcom`` and ``targetbodycom`` cameras and lights on or targeting static bodies
   when sleep is enabled (and updated their sleep state tracking, also in MuJoCo Warp).
 - Fixed ``mujoco.sysid.apply_param_modifiers_spec`` mutating the caller's ``MjSpec`` in place and
