@@ -114,6 +114,7 @@ class FakeModelServer {
       url,
       params,
       priority: init.priority,
+      cache: init.cache,
       aborted: false,
     };
     this.requests.push(record);
@@ -613,7 +614,7 @@ describe("createModelLoader parallel download and generation guards", () => {
   });
 });
 
-describe("createModelLoader retries and failure handling", () => {
+describe("createModelLoader retries, integrity guards, and failure handling", () => {
   test("retries transient HTTP 500 on a chunk and reports retry count", async () => {
     const server = new FakeModelServer();
     const wasm = new FakeWasmModule();
@@ -635,6 +636,54 @@ describe("createModelLoader retries and failure handling", () => {
       wasm.progressEvents.some((p) => p.retries === 1),
       true,
     );
+  });
+
+  test("rejects and retries a truncated 200 OK chunk body instead of corrupting the model", async () => {
+    const server = new FakeModelServer();
+    const wasm = new FakeWasmModule();
+    const bundle = makePatternBytes(12000, 9);
+    const crc = 909;
+    server.setCurrentModel(crc, bundle);
+    wasm.registerExpectedCrc(bundle, crc);
+    server.injectNext(
+      (r) => r.params.get("offset_bytes") === "0",
+      () => makeResponse(200, bundle.subarray(0, 500)),
+    );
+    const { loader } = createTestLoader(server, wasm);
+
+    await loader.reloadModel(crc);
+
+    const chunk0Reqs = server.requests.filter(
+      (r) => r.params.get("offset_bytes") === "0",
+    );
+    assert.equal(chunk0Reqs.length, 2);
+    assert.equal(chunk0Reqs[0].cache, undefined);
+    assert.equal(chunk0Reqs[1].cache, "reload");
+    assert.equal(wasm.parsedBundles.length, 1);
+    assert.deepEqual(wasm.parsedBundles[0].bytes, bundle);
+    assert.equal(
+      wasm.progressEvents.some((p) => p.retries === 1),
+      true,
+    );
+  });
+
+  test("rejects and retries an oversized 200 OK chunk body instead of overwriting adjacent chunks", async () => {
+    const server = new FakeModelServer();
+    const wasm = new FakeWasmModule();
+    const bundle = makePatternBytes(12000, 15);
+    const crc = 1515;
+    server.setCurrentModel(crc, bundle);
+    wasm.registerExpectedCrc(bundle, crc);
+    server.injectNext(
+      (r) => r.params.get("offset_bytes") === "0",
+      () => makeResponse(200, new Uint8Array(2500).fill(0xff)),
+    );
+    const { loader } = createTestLoader(server, wasm);
+
+    await loader.reloadModel(crc);
+
+    assert.equal(wasm.parsedBundles.length, 1);
+    assert.deepEqual(wasm.parsedBundles[0].bytes, bundle);
   });
 
   test("stops immediately without retries on 503 session full or 404 for explicit CRC", async () => {

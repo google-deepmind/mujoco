@@ -414,10 +414,14 @@
                   await sleep(chunkRetryDelayMs * attempt);
                   if (stopped()) return;
                 }
-                const resp = await fetchFn(url, {
+                const fetchInit = {
                   priority: job.priority,
                   signal: signal,
-                });
+                };
+                // Bypass the browser HTTP cache on retries so a cached
+                // truncated immutable response is re-fetched from the server.
+                if (attempt > 0) fetchInit.cache = "reload";
+                const resp = await fetchFn(url, fetchInit);
                 if (resp.status === 503 || (resp.status === 404 && crc)) {
                   gone = true;
                   return;
@@ -425,6 +429,17 @@
                 if (!resp.ok) continue;
                 const buffer = await resp.arrayBuffer();
                 if (stopped()) return;
+                if (buffer.byteLength !== chunk.size) {
+                  log.warn(
+                    "[model] chunk",
+                    index,
+                    "size mismatch: expected",
+                    chunk.size,
+                    "got",
+                    buffer.byteLength,
+                  );
+                  continue;
+                }
                 bytes.set(new Uint8Array(buffer), chunk.offset);
                 job.bytesDownloaded += chunk.size;
                 reportProgress(job);
