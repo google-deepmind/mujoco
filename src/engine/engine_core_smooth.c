@@ -412,6 +412,27 @@ void mj_comPos(const mjModel* m, mjData* d) {
 }
 
 
+// return 1 if a camera or light is guaranteed stationary; static *COM subtrees may still move
+static inline int camLightSkip(const mjData* d, int id, int id1, mjtCamLight mode) {
+  if (d->body_awake[id] == mjS_AWAKE) {
+    return 0;
+  }
+
+  switch (mode) {
+  case mjCAMLIGHT_FIXED:
+  case mjCAMLIGHT_TRACK:
+    return 1;
+  case mjCAMLIGHT_TRACKCOM:
+    return d->body_awake[id] == mjS_ASLEEP;
+  case mjCAMLIGHT_TARGETBODY:
+    return id1 < 0 || d->body_awake[id1] != mjS_AWAKE;
+  case mjCAMLIGHT_TARGETBODYCOM:
+    return id1 < 0 || d->body_awake[id1] == mjS_ASLEEP;
+  }
+  return 0;
+}
+
+
 // compute camera and light positions and orientations
 void mj_camlight(const mjModel* m, mjData* d) {
   int ncam = m->ncam, nlight = m->nlight;
@@ -419,15 +440,14 @@ void mj_camlight(const mjModel* m, mjData* d) {
 
   // compute Cartesian positions and orientations of cameras
   for (int i=0; i < ncam; i++) {
-    // get camera body id and target body id
+    // get camera body id, target body id, and mode
     int id = m->cam_bodyid[i];
     int id1 = m->cam_targetbodyid[i];
+    mjtCamLight mode = (mjtCamLight) m->cam_mode[i];
 
-    // skip camera if both body and target body are asleep or static
-    if (sleep_filter && d->body_awake[id] != mjS_AWAKE) {
-      if (id1 < 0 || d->body_awake[id1] != mjS_AWAKE) {
-        continue;
-      }
+    // skip camera if its reference bodies are asleep or static (static subtrees may still move)
+    if (sleep_filter && camLightSkip(d, id, id1, mode)) {
+      continue;
     }
 
     // default processing for fixed mode
@@ -435,7 +455,7 @@ void mj_camlight(const mjModel* m, mjData* d) {
                     m->cam_pos+3*i, m->cam_quat+4*i, id, 0);
 
     // adjust for mode
-    switch ((mjtCamLight) m->cam_mode[i]) {
+    switch (mode) {
     case mjCAMLIGHT_FIXED:
       break;
     case mjCAMLIGHT_TRACK:
@@ -490,15 +510,14 @@ void mj_camlight(const mjModel* m, mjData* d) {
 
   // compute Cartesian positions and directions of lights
   for (int i=0; i < nlight; i++) {
-    // get light body id and target body id
+    // get light body id, target body id, and mode
     int id = m->light_bodyid[i];
     int id1 = m->light_targetbodyid[i];
+    mjtCamLight mode = (mjtCamLight) m->light_mode[i];
 
-    // skip light if both body and target body are asleep or static
-    if (sleep_filter && d->body_awake[id] != mjS_AWAKE) {
-      if (id1 < 0 || d->body_awake[id1] != mjS_AWAKE) {
-        continue;
-      }
+    // skip light if its reference bodies are asleep or static (static subtrees may still move)
+    if (sleep_filter && camLightSkip(d, id, id1, mode)) {
+      continue;
     }
 
     // default processing for fixed mode
@@ -506,7 +525,7 @@ void mj_camlight(const mjModel* m, mjData* d) {
     mju_rotVecQuat(d->light_xdir+3*i, m->light_dir+3*i, d->xquat+4*id);
 
     // adjust for mode
-    switch ((mjtCamLight) m->light_mode[i]) {
+    switch (mode) {
     case mjCAMLIGHT_FIXED:
       break;
     case mjCAMLIGHT_TRACK:

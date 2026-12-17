@@ -33,6 +33,8 @@ Python bindings
 
 Bug fixes
 ^^^^^^^^^
+- Fixed :ref:`mj_camlight` freezing ``trackcom`` and ``targetbodycom`` cameras and lights on or targeting static bodies
+  when sleep is enabled (and updated their sleep state tracking, also in MuJoCo Warp).
 - Fixed ``mujoco.sysid.apply_param_modifiers_spec`` mutating the caller's ``MjSpec`` in place and
   ``mujoco.sysid.save_results`` writing the initial spec instead of the identified parameters.
 - Stopped mapping ``newton:contactAdhesion`` (a distance) to and from :ref:`geom/adhesion<body-geom-adhesion>` (a

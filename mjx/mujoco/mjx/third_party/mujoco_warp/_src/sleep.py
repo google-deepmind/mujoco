@@ -20,6 +20,7 @@ import warp as wp
 from mujoco.mjx.third_party.mujoco_warp._src import support
 from mujoco.mjx.third_party.mujoco_warp._src import types
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
+from mujoco.mjx.third_party.mujoco_warp._src.types import CamLightType
 from mujoco.mjx.third_party.mujoco_warp._src.types import ContactType
 from mujoco.mjx.third_party.mujoco_warp._src.types import DeterminismType
 from mujoco.mjx.third_party.mujoco_warp._src.types import DisableBit
@@ -1742,17 +1743,52 @@ def _subtree_sleep_state(
 
 
 @wp.func
+def _camlight_sleep_state(
+  # Model:
+  body_subtreenum: wp.array[int],
+  # Data in:
+  body_awake_in: wp.array2d[int],
+  # In:
+  worldid: int,
+  bodyid: int,
+  targetid: int,
+  mode: int,
+) -> int:
+  if mode == int(CamLightType.TRACKCOM):
+    s = _subtree_sleep_state(body_subtreenum, body_awake_in, worldid, bodyid)
+  else:
+    s = body_awake_in[worldid, bodyid]
+  if s == int(SleepState.AWAKE):
+    return int(SleepState.AWAKE)
+  if targetid >= 0 and (mode == int(CamLightType.TARGETBODY) or mode == int(CamLightType.TARGETBODYCOM)):
+    if mode == int(CamLightType.TARGETBODYCOM):
+      s1 = _subtree_sleep_state(body_subtreenum, body_awake_in, worldid, targetid)
+    else:
+      s1 = body_awake_in[worldid, targetid]
+    if s1 == int(SleepState.AWAKE):
+      return int(SleepState.AWAKE)
+    if s1 == int(SleepState.ASLEEP):
+      return int(SleepState.ASLEEP)
+  return s
+
+
+@wp.func
 def _obj_sleep_state(
   # Model:
   jnt_bodyid: wp.array[int],
   geom_bodyid: wp.array[int],
   site_bodyid: wp.array[int],
+  cam_mode: wp.array[int],
   cam_bodyid: wp.array[int],
+  cam_targetbodyid: wp.array[int],
+  light_mode: wp.array[int],
   light_bodyid: wp.array[int],
+  light_targetbodyid: wp.array[int],
   tendon_treenum: wp.array[int],
   tendon_treeid: wp.array[wp.vec2i],
   actuator_trntype: wp.array[int],
   actuator_trnid: wp.array[wp.vec2i],
+  body_subtreenum: wp.array[int],
   # Data in:
   tree_awake_in: wp.array2d[int],
   body_awake_in: wp.array2d[int],
@@ -1770,9 +1806,13 @@ def _obj_sleep_state(
   if objtype == int(ObjType.GEOM):
     return body_awake_in[worldid, geom_bodyid[objid]]
   if objtype == int(ObjType.CAMERA):
-    return body_awake_in[worldid, cam_bodyid[objid]]
+    return _camlight_sleep_state(
+      body_subtreenum, body_awake_in, worldid, cam_bodyid[objid], cam_targetbodyid[objid], cam_mode[objid]
+    )
   if objtype == int(ObjType.LIGHT):
-    return body_awake_in[worldid, light_bodyid[objid]]
+    return _camlight_sleep_state(
+      body_subtreenum, body_awake_in, worldid, light_bodyid[objid], light_targetbodyid[objid], light_mode[objid]
+    )
   if objtype == int(ObjType.MESH):
     return int(SleepState.STATIC)
   if objtype == int(ObjType.TENDON):
@@ -1812,8 +1852,12 @@ def sensor_sleep_state(
   jnt_bodyid: wp.array[int],
   geom_bodyid: wp.array[int],
   site_bodyid: wp.array[int],
+  cam_mode: wp.array[int],
   cam_bodyid: wp.array[int],
+  cam_targetbodyid: wp.array[int],
+  light_mode: wp.array[int],
   light_bodyid: wp.array[int],
+  light_targetbodyid: wp.array[int],
   tendon_treenum: wp.array[int],
   tendon_treeid: wp.array[wp.vec2i],
   actuator_trntype: wp.array[int],
@@ -1847,12 +1891,17 @@ def sensor_sleep_state(
       jnt_bodyid,
       geom_bodyid,
       site_bodyid,
+      cam_mode,
       cam_bodyid,
+      cam_targetbodyid,
+      light_mode,
       light_bodyid,
+      light_targetbodyid,
       tendon_treenum,
       tendon_treeid,
       actuator_trntype,
       actuator_trnid,
+      body_subtreenum,
       tree_awake_in,
       body_awake_in,
       worldid,
@@ -1881,12 +1930,17 @@ def sensor_sleep_state(
       jnt_bodyid,
       geom_bodyid,
       site_bodyid,
+      cam_mode,
       cam_bodyid,
+      cam_targetbodyid,
+      light_mode,
       light_bodyid,
+      light_targetbodyid,
       tendon_treenum,
       tendon_treeid,
       actuator_trntype,
       actuator_trnid,
+      body_subtreenum,
       tree_awake_in,
       body_awake_in,
       worldid,
@@ -1901,12 +1955,17 @@ def sensor_sleep_state(
       jnt_bodyid,
       geom_bodyid,
       site_bodyid,
+      cam_mode,
       cam_bodyid,
+      cam_targetbodyid,
+      light_mode,
       light_bodyid,
+      light_targetbodyid,
       tendon_treenum,
       tendon_treeid,
       actuator_trntype,
       actuator_trnid,
+      body_subtreenum,
       tree_awake_in,
       body_awake_in,
       worldid,
