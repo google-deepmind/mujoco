@@ -4586,6 +4586,7 @@ def _write_filtered_contacts(
     geom_friction: wp.array2d[wp.vec3],
     geom_margin: wp.array2d[float],
     geom_gap: wp.array2d[float],
+    geom_adhesion: wp.array2d[float],
     flex_condim: wp.array[int],
     flex_priority: wp.array[int],
     flex_solref: wp.array[wp.vec2],
@@ -4627,6 +4628,7 @@ def _write_filtered_contacts(
     contact_worldid_out: wp.array[int],
     contact_type_out: wp.array[int],
     contact_geomcollisionid_out: wp.array[int],
+    contact_adhesion_out: wp.array[float],
     nacon_out: wp.array[int],
     overflow_out: wp.array[int],
   ):
@@ -4653,24 +4655,29 @@ def _write_filtered_contacts(
     solref = wp.vec2(0.0, 0.0)
     solimp = vec5(0.0, 0.0, 0.0, 0.0, 0.0)
     friction = vec5(0.0, 0.0, 0.0, 0.0, 0.0)
+    use_geom_adhesion = bool(False)
 
     if geomid >= 0:
       flexid = cand_flex[i][1]
       geom_margin_val = geom_margin[worldid % geom_margin.shape[0], geomid]
       tri_margin = flex_margin[flexid]
       margin = geom_margin_val + tri_margin
+      geom_prio = geom_priority[geomid]
+      flex_prio = flex_priority[flexid]
+      # flex has zero adhesion in mj_contactParam; geom applies unless flex has higher priority
+      use_geom_adhesion = geom_prio >= flex_prio
 
       condim, gap, solref, solimp, friction = _mix_flex_contact_params(
         opt_fricmix,
         opt_solmix,
         geom_condim[geomid],
-        geom_priority[geomid],
+        geom_prio,
         geom_solref[worldid % geom_solref.shape[0], geomid],
         geom_solimp[worldid % geom_solimp.shape[0], geomid],
         geom_friction[worldid % geom_friction.shape[0], geomid],
         geom_gap[worldid % geom_gap.shape[0], geomid],
         flex_condim[flexid],
-        flex_priority[flexid],
+        flex_prio,
         flex_solref[flexid],
         flex_solimp[flexid],
         flex_friction[flexid],
@@ -4711,7 +4718,8 @@ def _write_filtered_contacts(
         condim = mixed_condim
 
     # contacts beyond the margin are inactive, see mj_collision
-    if cand_dist[i] >= margin + gap:
+    dist = cand_dist[i]
+    if dist >= margin + gap:
       return
 
     id_ = wp.atomic_add(nacon_out, 0, 1)  # kernel_analyzer: ignore[atomic]
@@ -4725,7 +4733,14 @@ def _write_filtered_contacts(
       wp.atomic_or(overflow_out, worldid, wp.static(OverflowType.NARROWPHASE))
       return
 
-    contact_dist_out[id_] = cand_dist[i]
+    adhesion = float(0.0)
+    if use_geom_adhesion:
+      adhesion = geom_adhesion[worldid % geom_adhesion.shape[0], geomid]
+      # in-gap adhesive contacts have no surface contact and reduce to normal-only (mj_setContact)
+      if adhesion != 0.0 and dist >= margin:
+        condim = 1
+
+    contact_dist_out[id_] = dist
     contact_pos_out[id_] = cand_pos[i]
     nrm = cand_nrm[i]
     if wp.static(has_cylinder_geom or has_ellipsoid_geom):
@@ -4759,6 +4774,7 @@ def _write_filtered_contacts(
       contact_efc_address_out[id_, k] = -1
     contact_type_out[id_] = int(ContactType.CONSTRAINT)
     contact_geomcollisionid_out[id_] = 0
+    contact_adhesion_out[id_] = adhesion
 
   return kernel
 
@@ -5489,6 +5505,7 @@ def _filter_and_write_contacts_body(
       m.geom_friction,
       m.geom_margin,
       m.geom_gap,
+      m.geom_adhesion,
       m.flex_condim,
       m.flex_priority,
       m.flex_solref,
@@ -5529,6 +5546,7 @@ def _filter_and_write_contacts_body(
       d.contact.worldid,
       d.contact.type,
       d.contact.geomcollisionid,
+      d.contact.adhesion,
       d.nacon,
       d.overflow,
     ],
