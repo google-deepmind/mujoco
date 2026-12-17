@@ -2228,10 +2228,11 @@ static void flexAAMM(mjtNum aamm[6], const mjtNum* vbase, int flex_vertnum,
 
 
 // make AAMM (xmin[3], xmax[3]) for one bodyflex, in the frame whose axes are the rows of sap_frame
-static void makeAAMM(const mjModel* m, const mjData* d,
-                     mjtNum* x_min, mjtNum* y_min, mjtNum* z_min,
-                     mjtNum* x_max, mjtNum* y_max, mjtNum* z_max,
-                     int bf, const mjSAPFrame* sap_frame, const mjcSpecCache* spec) {
+static mjALWAYS_INLINE void makeAAMM(const mjModel* m, const mjData* d,
+                                     mjtNum* x_min, mjtNum* y_min, mjtNum* z_min,
+                                     mjtNum* x_max, mjtNum* y_max, mjtNum* z_max,
+                                     int bf, const mjSAPFrame* sap_frame,
+                                     const mjcSpecCache* spec) {
   mjtNum aamm[6] = {0};
   int is_override = mjENABLED(mjENBL_OVERRIDE);
   mjtNum override_margin = is_override ? m->opt.o_margin/2 : 0;
@@ -2387,6 +2388,63 @@ static void makeAAMM(const mjModel* m, const mjData* d,
   *x_max = aamm[3];
   *y_max = aamm[4];
   *z_max = aamm[5];
+}
+
+
+// conservative bounds (min[3], max[3]) of a body's AAMM in sap_frame, cheaper than makeAAMM:
+// every geom interval of makeAAMM lies within the projection of the geom's bounding sphere, grown
+// by its margin and speculative sweep, so the AAMM lies within the projection of the world box
+// around those spheres; slack covers makeAAMM's rounding pad and the rounding of both
+// computations; return 0 if the body has no collidable geom
+static int boundAAMM(const mjModel* m, const mjData* d, int body, const mjSAPFrame* sap_frame,
+                     const mjcSpecCache* spec, mjtNum bound[6]) {
+  int is_override = mjENABLED(mjENBL_OVERRIDE);
+  mjtNum override_margin = is_override ? m->opt.o_margin/2 : 0;
+  int adr = m->body_geomadr[body], num = m->body_geomnum[body];
+
+  // world box around the grown bounding spheres
+  mjtNum wmin[3], wmax[3];
+  int first = 1;
+  for (int i=0; i < num; i++) {
+    int geom = adr + i;
+    if (!geomCollidable(m, geom)) {
+      continue;
+    }
+    mjtNum margin = is_override ? override_margin : m->geom_margin[geom];
+    mjtNum r = m->geom_rbound[geom] + mju_max(0, margin + m->geom_gap[geom]);
+    if (spec && spec->sweeps[geom].sweep > 0) {
+      r += mju_norm3(spec->sweeps[geom].dx);
+    }
+    const mjtNum* xpos = d->geom_xpos + 3*geom;
+    for (int k=0; k < 3; k++) {
+      mjtNum lo = xpos[k] - r, hi = xpos[k] + r;
+      wmin[k] = first ? lo : mju_min(wmin[k], lo);
+      wmax[k] = first ? hi : mju_max(wmax[k], hi);
+    }
+    first = 0;
+  }
+  if (first) {
+    return 0;
+  }
+
+  // project center and half-sizes onto the frame axes, pad by slack
+  mjtNum c[3], h[3];
+  for (int k=0; k < 3; k++) {
+    c[k] = (wmin[k] + wmax[k]) / 2;
+    h[k] = (wmax[k] - wmin[k]) / 2;
+  }
+  const mjtNum* f = sap_frame->frame;
+  for (int j=0; j < 3; j++) {
+    mjtNum cj = c[j], hj = h[j];
+    if (!sap_frame->axis_aligned) {
+      cj = f[3*j]*c[0] + f[3*j+1]*c[1] + f[3*j+2]*c[2];
+      hj = mju_abs(f[3*j])*h[0] + mju_abs(f[3*j+1])*h[1] + mju_abs(f[3*j+2])*h[2];
+    }
+    mjtNum slack = 3 * mjAAMM_EPS * (1 + mju_abs(cj) + hj);
+    bound[j]   = cj - hj - slack;
+    bound[j+3] = cj + hj + slack;
+  }
+  return 1;
 }
 
 
@@ -3099,6 +3157,109 @@ static mjNOINLINE int bfRadixSort(mjData* d, mjPacked32* pair, mjPacked32* buf, 
 }
 
 
+// return 1 if AAMMs a and b (min[3], max[3]) are separated under the comparisons of mj_SAP: float
+// on the sweep axis, mjtNum on the others
+static inline int separateAAMM(const mjtNum a[6], const mjtNum b[6], int axis) {
+  if ((float)a[axis+3] < (float)b[axis] || (float)b[axis+3] < (float)a[axis]) {
+    return 1;
+  }
+  for (int j=0; j < 3; j++) {
+    if (j != axis && (a[j] > b[j+3] || b[j] > a[j+3])) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
+// passive cull before SAP: a SAP pair needs an active entry, so a passive body whose AAMM, or
+// bounds containing it (boundAAMM), is separated from the hull of all active AAMMs under the
+// comparisons of mj_SAP cannot be in any pair; compact bfid and active in place, keeping order,
+// and write exact column-major AAMMs of the kept entries to aamm (6*n); return the number of kept
+// entries; mj_SAP then returns exactly the pairs it would without culling
+static mjNOINLINE int cullPassive(const mjModel* m, mjData* d, int* bfid, mjtByte* active, int n,
+                                  mjtNum* aamm, const mjSAPFrame* sap_frame, int axis,
+                                  const mjcSpecCache* spec) {
+  int nbody = m->nbody;
+  mj_markStack(d);
+  mjtNum* box = mjSTACKALLOC(d, 6*n, mjtNum);
+  mjtByte* keep = mjSTACKALLOC(d, n, mjtByte);
+
+  // exact AAMMs of active entries and flexes, hull of the active ones
+  mjtNum hull[6];
+  int first = 1, bad = 0;
+  for (int i=0; i < n; i++) {
+    keep[i] = active[i] || bfid[i] >= nbody;
+    if (!keep[i]) {
+      continue;
+    }
+    mjtNum* b = box + 6*i;
+    makeAAMM(m, d, b, b+1, b+2, b+3, b+4, b+5, bfid[i], sap_frame, spec);
+    if (!active[i]) {
+      continue;
+    }
+    for (int j=0; j < 3; j++) {
+      bad |= (b[j] != b[j]) || (b[j+3] != b[j+3]);
+      hull[j]   = first ? b[j]   : mju_min(hull[j], b[j]);
+      hull[j+3] = first ? b[j+3] : mju_max(hull[j+3], b[j+3]);
+    }
+    first = 0;
+  }
+
+  // passive bodies: keep those that meet the hull; keep all if an active AAMM is NaN
+  for (int i=0; i < n; i++) {
+    if (keep[i]) {
+      continue;
+    }
+    mjtNum* b = box + 6*i;
+    int sep;
+
+    // few geoms: test the exact AAMM
+    if (m->body_geomnum[bfid[i]] <= 2) {
+      makeAAMM(m, d, b, b+1, b+2, b+3, b+4, b+5, bfid[i], sap_frame, spec);
+      sep = !bad && separateAAMM(b, hull, axis);
+    }
+
+    // many geoms: test cheaper bounds first, compute the exact AAMM only if kept
+    else {
+      mjtNum bound[6];
+      sep = !bad && boundAAMM(m, d, bfid[i], sap_frame, spec, bound) &&
+            separateAAMM(bound, hull, axis);
+      if (!sep) {
+        makeAAMM(m, d, b, b+1, b+2, b+3, b+4, b+5, bfid[i], sap_frame, spec);
+      }
+    }
+    keep[i] = !sep;
+  }
+
+  // compact kept entries in order
+  int nkeep = 0;
+  for (int i=0; i < n; i++) {
+    if (keep[i]) {
+      bfid[nkeep] = bfid[i];
+      active[nkeep] = active[i];
+      box[6*nkeep+0] = box[6*i+0];
+      box[6*nkeep+1] = box[6*i+1];
+      box[6*nkeep+2] = box[6*i+2];
+      box[6*nkeep+3] = box[6*i+3];
+      box[6*nkeep+4] = box[6*i+4];
+      box[6*nkeep+5] = box[6*i+5];
+      nkeep++;
+    }
+  }
+
+  // write column-major AAMMs
+  for (int i=0; i < nkeep; i++) {
+    for (int j=0; j < 6; j++) {
+      aamm[j*nkeep + i] = box[6*i + j];
+    }
+  }
+
+  mj_freeStack(d);
+  return nkeep;
+}
+
+
 // return 1 if body b is paired against all collidable bodies/flexes without SAP, 0 otherwise
 static inline int alwaysColliding(const mjModel* m, int b) {
   return (b == 0 && m->body_geomnum[b] > 0) ||
@@ -3182,20 +3343,31 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
     int sap_axis = makeSAPFrame(m, d, &sap_frame, has_filter);
 
     if (sap_axis >= 0) {
-      // allocate and construct AAMMs for collidable only
+      // allocate AAMMs for collidable only
+      // aamm is column-major (grouped per-axis rather than per-box for better cache locality)
       mjtNum* aamm = mjSTACKALLOC(d, 6*ncollide, mjtNum);
-      for (int i=0; i < ncollide; i++) {
-        // aamm is column-major (grouped per-axis rather than per-box for better cache locality)
-        makeAAMM(m, d, aamm + 0*ncollide + i,
-                       aamm + 1*ncollide + i,
-                       aamm + 2*ncollide + i,
-                       aamm + 3*ncollide + i,
-                       aamm + 4*ncollide + i,
-                       aamm + 5*ncollide + i, bfid[i], &sap_frame, spec);
+
+      // passive cull: compact out passive bodies that cannot pair with any active entry, when
+      // most entries are passive (sleeping or static)
+      if (nactive > 0 && 2*nactive < ncollide && !has_filter) {
+        ncollide = cullPassive(m, d, bfid, active, ncollide, aamm, &sap_frame, sap_axis, spec);
       }
 
-      // call SAP (pass active mask only when passive entries exist)
-      int maxsappair = ncollide*(ncollide-1)/2;
+      // construct AAMMs
+      else {
+        for (int i=0; i < ncollide; i++) {
+          makeAAMM(m, d, aamm + 0*ncollide + i,
+                         aamm + 1*ncollide + i,
+                         aamm + 2*ncollide + i,
+                         aamm + 3*ncollide + i,
+                         aamm + 4*ncollide + i,
+                         aamm + 5*ncollide + i, bfid[i], &sap_frame, spec);
+        }
+      }
+
+      // call SAP (pass active mask only when passive entries exist); the cull can leave a single
+      // entry, for which mj_SAP returns 0 pairs but still needs room for one
+      int maxsappair = mjMAX(1, ncollide*(ncollide-1)/2);
       mjPacked32* sappair = mjSTACKALLOC(d, maxsappair, mjPacked32);
       const mjtByte* sap_active = (nactive < ncollide) ? active : NULL;
       int nsappair = runSAP(d, aamm, sap_active, ncollide, sap_axis, 0, sappair, maxsappair);
