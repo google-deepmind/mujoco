@@ -118,7 +118,6 @@ class AppCallbacks final : public RemoteUi::Callbacks,
   void OnTheme(std::string_view theme) override;
 
   // Session::Callbacks
-  void OnSessionAccepted() override;
   bool ReadyForPayload() override;
   void OnPayload(const StatePayloadView& view) override;
   void OnModelChanged(uint32_t model_crc32) override;
@@ -271,7 +270,8 @@ void ApplyStatePayload(const StatePayloadView& view) {
   // Physics state. While a new model is downloading, buffer it unconditionally
   // (the current model's state size is the old model's); MainLoopImpl checks
   // the size against the model actually in use right before mj_setState.
-  if (view.physics != nullptr && !g_app.download_status.is_downloading) {
+  if (view.physics != nullptr && g_app.initial_model_loaded &&
+      !g_app.download_status.is_downloading) {
     mjModel* model = g_app.model_holder->model();
     const size_t expected_bytes =
         mj_stateSize(model, view.physics_spec) * sizeof(mjtNum);
@@ -641,26 +641,8 @@ void AppCallbacks::OnTheme(std::string_view theme_name) {
 
 constexpr double kInitialModelRetryDelayMs = 2000.0;
 
-void StartInitialModelDownload() {
-  g_app.next_initial_model_retry_ms = 0.0;
-  g_app.download_status = ModelDownloadStatus{};
-  g_app.download_status.is_downloading = true;
-  EM_ASM({ reloadModel(0); });
-}
-
-void AppCallbacks::OnSessionAccepted() {
-  // Fetch the initial model only after the server admits this browser on
-  // /state so surplus browsers never download /model bytes.
-  if (!g_app.initial_model_loaded && !g_app.download_status.is_downloading) {
-    StartInitialModelDownload();
-  }
-}
-
 bool AppCallbacks::ReadyForPayload() {
-  // Accept payloads once the real model is loaded, or while the initial model
-  // is downloading so the first state frame is buffered for paused simulations.
-  return (g_app.initial_model_loaded || g_app.download_status.is_downloading) &&
-         g_app.model_holder && g_app.model_holder->ok();
+  return g_app.model_holder && g_app.model_holder->ok();
 }
 
 void AppCallbacks::OnPayload(const StatePayloadView& view) {
@@ -669,11 +651,13 @@ void AppCallbacks::OnPayload(const StatePayloadView& view) {
 
 void AppCallbacks::OnModelChanged(uint32_t model_crc32) {
   // Mark downloading immediately so the main loop stops applying state updates
-  // to the old model while the new one downloads asynchronously. The page
-  // loads the bundle from its cache when it was prefetched (synchronously, so
-  // the payload that announced the change already applies to the new model),
-  // and fetches it by crc32 otherwise. The crc32 crosses as a signed int; the
-  // page restores the unsigned value.
+  // to the old (or placeholder) model while the new one downloads
+  // asynchronously. The page loads the bundle from its cache when it was
+  // prefetched (synchronously, so the payload that announced the switch
+  // already applies to the new model), and fetches it by crc32 otherwise. The
+  // crc32 crosses as a signed int; the page restores the unsigned value.
+  g_app.next_initial_model_retry_ms = 0.0;
+  g_app.download_status = ModelDownloadStatus{};
   g_app.download_status.is_downloading = true;
   g_app.state_queue.Clear();
   g_app.batch.ClearStates();
@@ -925,8 +909,10 @@ void MainLoopImpl() {
       g_app.session.SessionAccepted() &&
       g_app.next_initial_model_retry_ms > 0.0 &&
       emscripten_get_now() >= g_app.next_initial_model_retry_ms) {
-    LOG(Info, "Retrying initial model download...");
-    StartInitialModelDownload();
+    if (std::optional<uint32_t> crc = g_app.session.ModelCrc32()) {
+      LOG(Info, "Retrying initial model download...");
+      g_app.callbacks.OnModelChanged(*crc);
+    }
   }
 
   // Pass the remote UI (/ui) WebSocket state to the session state machine.
@@ -1442,10 +1428,8 @@ void OnModelDownloadFailed() {
   if (g_app.initial_model_loaded) return;
   g_app.download_status.is_downloading = false;
   g_app.state_queue.Clear();
-  if (g_app.session.SessionAccepted()) {
-    g_app.next_initial_model_retry_ms =
-        emscripten_get_now() + kInitialModelRetryDelayMs;
-  }
+  g_app.next_initial_model_retry_ms =
+      emscripten_get_now() + kInitialModelRetryDelayMs;
 }
 
 void FinishModelLoad() {

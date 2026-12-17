@@ -274,6 +274,7 @@
     let prefetching = false;
     let foregroundLoads = 0;
     const inflightDownloads = new Map(); // crc32 -> download job
+    let activeForegroundJob = null;
     let loadGeneration = 0;
 
     function cacheModel(crc, bytes) {
@@ -310,12 +311,15 @@
     // A download in progress. A background prefetch and a foreground load
     // of the same bundle share one job (see downloadModel): `report` says
     // whether its progress drives the DOWNLOADING bar, `priority` is the
-    // fetch priority for the requests still to be issued, and the counters
-    // let a foreground load that joins late pick up the progress so far.
-    function newDownloadJob(report) {
+    // fetch priority for the requests still to be issued, `controller`
+    // aborts superseded foreground downloads, and the counters let a
+    // foreground load that joins late pick up the progress so far.
+    function newDownloadJob(crc, report) {
       return {
+        crc: crc,
         report: report,
         priority: report ? "high" : "low",
+        controller: new AbortController(),
         bytesDownloaded: 0,
         totalBytes: 0,
         retries: 0,
@@ -334,15 +338,29 @@
       }
     }
 
+    function setActiveForegroundJob(job) {
+      if (activeForegroundJob && activeForegroundJob !== job) {
+        if (
+          inflightDownloads.get(activeForegroundJob.crc) === activeForegroundJob
+        ) {
+          inflightDownloads.delete(activeForegroundJob.crc);
+        }
+        activeForegroundJob.controller.abort();
+      }
+      activeForegroundJob = job;
+    }
+
     // Parallel chunked model download.
     //
-    // Returns the bytes on success, null on failure, and undefined when the
-    // server no longer has the bundle or refuses it because the session is
-    // full.
+    // Returns the bytes on success, null on failure, and undefined when
+    // aborted or when the server no longer has the bundle or refuses it
+    // because the session is full.
     async function fetchModelChunked(crc, job) {
+      const signal = job.controller.signal;
       try {
         const totalSizeResp = await fetchFn(modelUrl(crc, "total_bytes"), {
           priority: job.priority,
+          signal: signal,
         });
         if (
           totalSizeResp.status === 503 ||
@@ -352,6 +370,7 @@
         }
         if (!totalSizeResp.ok) return null;
         const totalSizeData = await totalSizeResp.json();
+        if (signal.aborted) return undefined;
         const totalSize = totalSizeData.total_bytes;
         if (!Number.isInteger(totalSize) || totalSize <= 0) return null;
 
@@ -371,8 +390,10 @@
         // Bounded-parallelism worker pool with per-chunk retries.
         let nextIndex = 0;
         let errors = 0;
+        let gone = false;
+        const stopped = () => signal.aborted || gone;
         async function worker() {
-          while (nextIndex < chunks.length) {
+          while (nextIndex < chunks.length && !stopped()) {
             const index = nextIndex++;
             const chunk = chunks[index];
             const url = modelUrl(
@@ -380,27 +401,41 @@
               "offset_bytes=" + chunk.offset + "&size_bytes=" + chunk.size,
             );
             let ok = false;
-            for (let attempt = 0; attempt <= maxChunkRetries; attempt++) {
+            for (
+              let attempt = 0;
+              attempt <= maxChunkRetries && !stopped();
+              attempt++
+            ) {
               try {
                 if (attempt > 0) {
                   if (attempt > job.retries) job.retries = attempt;
                   reportProgress(job);
                   log.log("[model] chunk", index, "retry", attempt);
                   await sleep(chunkRetryDelayMs * attempt);
+                  if (stopped()) return;
                 }
-                const resp = await fetchFn(url, { priority: job.priority });
+                const resp = await fetchFn(url, {
+                  priority: job.priority,
+                  signal: signal,
+                });
+                if (resp.status === 503 || (resp.status === 404 && crc)) {
+                  gone = true;
+                  return;
+                }
                 if (!resp.ok) continue;
                 const buffer = await resp.arrayBuffer();
+                if (stopped()) return;
                 bytes.set(new Uint8Array(buffer), chunk.offset);
                 job.bytesDownloaded += chunk.size;
                 reportProgress(job);
                 ok = true;
                 break;
               } catch (e) {
+                if (stopped()) return;
                 log.warn("[model] chunk", index, "attempt", attempt, e);
               }
             }
-            if (!ok) {
+            if (!ok && !stopped()) {
               log.error(
                 "[model] chunk",
                 index,
@@ -417,9 +452,11 @@
           workers.push(worker());
         }
         await Promise.all(workers);
+        if (stopped()) return undefined;
         if (errors > 0) return null;
         return bytes;
       } catch (e) {
+        if (signal.aborted) return undefined;
         log.error("[model] chunked fetch failed:", e);
         return null;
       }
@@ -427,16 +464,20 @@
 
     // Single-fetch fallback if chunked download using fetchModelChunked() fails.
     async function fetchModelSingle(crc, job) {
+      const signal = job.controller.signal;
       try {
         const resp = await fetchFn(modelUrl(crc, ""), {
           priority: job.priority,
+          signal: signal,
         });
         if (!resp.ok) return null;
         const buffer = await resp.arrayBuffer();
+        if (signal.aborted) return null;
         job.bytesDownloaded = job.totalBytes = buffer.byteLength;
         reportProgress(job);
         return new Uint8Array(buffer);
       } catch (e) {
+        if (signal.aborted) return null;
         log.error("[model] single fetch failed:", e);
         return null;
       }
@@ -451,36 +492,48 @@
     // one promotes it: the progress bar starts from the bytes already
     // downloaded, and the remaining chunks and retries fetch at high
     // priority (requests already issued keep the priority they were sent
-    // with).
+    // with). Starting a foreground download for a different bundle aborts
+    // any superseded foreground job.
     function downloadModel(crc, report) {
       let job = crc ? inflightDownloads.get(crc) : undefined;
-      if (job) {
-        if (report && !job.report) {
-          job.report = true;
-          job.priority = "high";
-          reportProgress(job);
+      if (job && !job.controller.signal.aborted) {
+        if (report) {
+          if (!job.report) {
+            job.report = true;
+            job.priority = "high";
+            reportProgress(job);
+          }
+          setActiveForegroundJob(job);
         }
         return job.promise;
       }
-      job = newDownloadJob(report);
+      job = newDownloadJob(crc, report);
+      if (report) setActiveForegroundJob(job);
+      if (crc) inflightDownloads.set(crc, job);
       job.promise = downloadModelOnce(crc, job);
-      if (crc) {
-        inflightDownloads.set(crc, job);
-        job.promise.finally(() => inflightDownloads.delete(crc));
-      }
+      job.promise.finally(() => {
+        if (activeForegroundJob === job) activeForegroundJob = null;
+        if (crc && inflightDownloads.get(crc) === job) {
+          inflightDownloads.delete(crc);
+        }
+      });
       return job.promise;
     }
 
     async function downloadModelOnce(crc, job) {
+      const signal = job.controller.signal;
       for (let attempt = 0; attempt < maxDownloadAttempts; attempt++) {
+        if (signal.aborted) return null;
         if (attempt > 0) {
           log.log("[model] retrying chunked download, attempt", attempt + 1);
           await sleep(downloadRetryDelayMs * attempt);
+          if (signal.aborted) return null;
         }
         const bytes = await fetchModelChunked(crc, job);
-        if (bytes === undefined) return null; // Gone, or session full.
+        if (bytes === undefined) return null; // Aborted, gone, or session full.
         if (bytes) return bytes;
       }
+      if (signal.aborted) return null;
       log.error(
         "[model] all chunked download attempts failed; trying single-fetch",
       );
@@ -507,22 +560,23 @@
       }
     }
 
-    // Called from C++ (via EM_ASM) when the Python side swaps the model,
-    // with the new model's crc32 from the state payload, and once at
-    // startup without one (whatever /model serves now). A cached bundle
-    // loads synchronously, so the state payload that announced the switch
-    // already applies to the new model; anything else downloads first. Only
-    // the latest request loads: a download the model changed away from
-    // mid-flight is dropped. The server never evicts the current model, so a
-    // crc32 it does not have means the model changed again, and the request
-    // that follows takes over.
+    // Called from C++ (via EM_ASM) on the first state payload and whenever
+    // the Python side swaps the model, with the bundle's crc32. A cached
+    // bundle loads synchronously, so the state payload that announced the
+    // switch already applies to the new model; anything else downloads first.
+    // Only the latest request loads: a download the model changed away from
+    // mid-flight is aborted and dropped. The server never evicts the current
+    // model, so a crc32 it does not have means the model changed again, and
+    // the request that follows takes over.
     async function reloadModel(crc) {
       crc = (crc || 0) >>> 0; // C++ passes the uint32 as a signed int.
       const generation = ++loadGeneration;
       const startMs = now();
       let bytes = crc ? cachedModel(crc) : null;
       const cached = bytes !== null;
-      if (!cached) {
+      if (cached) {
+        setActiveForegroundJob(null);
+      } else {
         foregroundLoads++;
         try {
           bytes = await downloadModel(crc, true);
@@ -530,9 +584,10 @@
           foregroundLoads--;
         }
         if (!bytes) {
+          if (generation !== loadGeneration) return;
           log.error("[model] could not download model", crc);
           const mod = getModule();
-          if (generation === loadGeneration && mod && mod.onModelDownloadFailed) {
+          if (mod && mod.onModelDownloadFailed) {
             mod.onModelDownloadFailed();
           }
           return;

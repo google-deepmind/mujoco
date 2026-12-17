@@ -91,7 +91,6 @@ class FakeStateWebSocket : public WebSocket {
 
 class FakeSessionCallbacks : public Session::Callbacks {
  public:
-  void OnSessionAccepted() override { ++session_accepted_calls; }
   bool ReadyForPayload() override { return ready_for_payload; }
 
   void OnPayload(const StatePayloadView& view) override {
@@ -110,7 +109,6 @@ class FakeSessionCallbacks : public Session::Callbacks {
   }
   void SetCameraMode(int mode) override { last_camera_mode = mode; }
 
-  int session_accepted_calls = 0;
   int payload_count = 0;
   uint32_t last_payload_crc = 0;
   int model_changed_count = 0;
@@ -258,7 +256,9 @@ TEST_F(WebClientSessionTest, HandlesStatePayloadsAcksAndModelReloads) {
 
   EXPECT_EQ(callbacks_.payload_count, 1);
   EXPECT_EQ(callbacks_.last_payload_crc, 111u);
-  EXPECT_EQ(callbacks_.model_changed_count, 0);
+  EXPECT_EQ(callbacks_.model_changed_count, 1);
+  EXPECT_EQ(callbacks_.last_model_changed_crc, 111u);
+  EXPECT_EQ(session_.ModelCrc32(), 111u);
   EXPECT_DOUBLE_EQ(session_.LastMessageTime(), 105.0);
   EXPECT_EQ(session_.ConsumeByteCount(), payload1.size());
   EXPECT_EQ(session_.ConsumeByteCount(), 0u);
@@ -267,19 +267,21 @@ TEST_F(WebClientSessionTest, HandlesStatePayloadsAcksAndModelReloads) {
   EXPECT_EQ(ws->sent_text[0], "state_ack");
   EXPECT_EQ(ws->sent_text[1], "heartbeat");
 
-  // Changing model_crc32 triggers OnModelChanged() once and still delivers the
-  // new model's initial state payload.
+  // Repeating the same model_crc32 does not re-trigger OnModelChanged(), and
+  // changing model_crc32 triggers it once while delivering all payloads.
   ws->sent_text.clear();
+  ws->PushBinary(MakeStatePayload(/*model_crc32=*/111));
   ws->PushBinary(MakeStatePayload(/*model_crc32=*/222));
   ws->PushBinary(MakeStatePayload(/*model_crc32=*/222));
   g_fake_now = 110.0;
   session_.Update();
-  EXPECT_EQ(callbacks_.model_changed_count, 1);
+  EXPECT_EQ(callbacks_.model_changed_count, 2);
   EXPECT_EQ(callbacks_.last_model_changed_crc, 222u);
-  EXPECT_EQ(callbacks_.payload_count, 3);
+  EXPECT_EQ(session_.ModelCrc32(), 222u);
+  EXPECT_EQ(callbacks_.payload_count, 4);
   EXPECT_EQ(callbacks_.last_payload_crc, 222u);
   EXPECT_EQ(ws->sent_text,
-            (std::vector<std::string>{"state_ack", "state_ack"}));
+            (std::vector<std::string>{"state_ack", "state_ack", "state_ack"}));
 }
 
 TEST_F(WebClientSessionTest,
@@ -321,21 +323,21 @@ TEST_F(WebClientSessionTest,
 }
 
 TEST_F(WebClientSessionTest,
-       SessionAcceptedFiresOncePerConnectionAndGatesInitialUiClaim) {
+       SessionAcceptedGatesInitialUiClaimAndRejectsFullSessions) {
   // A connection closed as full before delivering any message neither accepts
-  // the session nor attempts to claim /ui.
+  // the session nor attempts to claim /ui or load a model.
   FakeStateWebSocket* rejected = ConnectSocket();
   rejected->state = ReadyState::kClosed;
   rejected->close_code = kWsCloseSessionFull;
   rejected->close_reason = "session full";
   session_.Update();
-  EXPECT_EQ(callbacks_.session_accepted_calls, 0);
+  EXPECT_EQ(callbacks_.model_changed_count, 0);
   EXPECT_EQ(callbacks_.connect_ui_calls, 0);
   EXPECT_FALSE(session_.SessionAccepted());
   EXPECT_EQ(session_.ServerCloseCode(), kWsCloseSessionFull);
 
-  // Once a later connection is accepted with no controller (role=none),
-  // OnSessionAccepted fires once and the session claims /ui.
+  // Once a later connection is accepted with no controller (role=none), the
+  // session claims /ui while waiting for the first state payload's model CRC.
   FakeStateWebSocket* accepted = ConnectSocket();
   EXPECT_FALSE(session_.SessionAccepted());
   accepted->PushText(
@@ -343,7 +345,7 @@ TEST_F(WebClientSessionTest,
   accepted->PushText(
       "viewers=1;role=none;queue_pos=0;queue_len=0;max_spectators=0");
   session_.Update();
-  EXPECT_EQ(callbacks_.session_accepted_calls, 1);
+  EXPECT_EQ(callbacks_.model_changed_count, 0);
   EXPECT_EQ(callbacks_.connect_ui_calls, 1);
   EXPECT_TRUE(session_.SessionAccepted());
   EXPECT_EQ(session_.Role(), SessionRole::kClaiming);
@@ -364,8 +366,8 @@ TEST_F(WebClientSessionTest,
   spec_ws->PushText(
       "viewers=2;role=spectator;queue_pos=0;queue_len=0;max_spectators=8");
   spec_session.Update();
-  EXPECT_EQ(spec_callbacks.session_accepted_calls, 1);
   EXPECT_EQ(spec_callbacks.connect_ui_calls, 0);
+  EXPECT_TRUE(spec_session.SessionAccepted());
   EXPECT_EQ(spec_session.Role(), SessionRole::kSpectating);
 }
 

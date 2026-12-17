@@ -40,6 +40,12 @@ function createDeferred() {
   return { promise, resolve, reject };
 }
 
+function abortError() {
+  const err = new Error("The operation was aborted");
+  err.name = "AbortError";
+  return err;
+}
+
 function makeResponse(status, body, headersObj = {}) {
   const normalized = new Map();
   for (const [k, v] of Object.entries(headersObj)) {
@@ -70,7 +76,7 @@ class FakeModelServer {
   constructor() {
     this.models = new Map(); // crc -> Uint8Array
     this.currentCrc = 0;
-    this.requests = []; // { url, params, priority }
+    this.requests = []; // { url, params, priority, aborted }
     this.activeChunkRequests = 0;
     this.maxConcurrentChunks = 0;
     this._gates = []; // { match, entered, release }
@@ -86,8 +92,8 @@ class FakeModelServer {
     this.models.set(crc, bytes);
   }
 
-  // Pauses the next matching request until `release()` is called. Returns
-  // `{ entered, release }`.
+  // Pauses the next matching request until `release()` is called (or its
+  // AbortSignal fires). Returns `{ entered, release }`.
   pauseNext(match) {
     const entered = createDeferred();
     const release = createDeferred();
@@ -108,8 +114,14 @@ class FakeModelServer {
       url,
       params,
       priority: init.priority,
+      aborted: false,
     };
     this.requests.push(record);
+    const signal = init.signal;
+    if (signal?.aborted) {
+      record.aborted = true;
+      throw abortError();
+    }
 
     if (isChunk) {
       this.activeChunkRequests++;
@@ -121,12 +133,29 @@ class FakeModelServer {
     try {
       // Yield once so concurrent workers actually overlap like real I/O.
       await Promise.resolve();
+      if (signal?.aborted) {
+        record.aborted = true;
+        throw abortError();
+      }
 
       const gateIndex = this._gates.findIndex((g) => g.match(record));
       if (gateIndex !== -1) {
         const gate = this._gates.splice(gateIndex, 1)[0];
         gate.entered.resolve(record);
-        await gate.release.promise;
+        await new Promise((resolve, reject) => {
+          const onAbort = () => {
+            record.aborted = true;
+            reject(abortError());
+          };
+          if (signal) {
+            if (signal.aborted) return onAbort();
+            signal.addEventListener("abort", onAbort, { once: true });
+          }
+          gate.release.promise.then(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          });
+        });
       }
 
       const faultIndex = this._faults.findIndex((f) => f.match(record));
@@ -467,6 +496,81 @@ describe("createModelLoader parallel download and generation guards", () => {
       String(unsignedCrc),
     );
     assert.deepEqual(loader.cachedModel(unsignedCrc), bundle);
+  });
+
+  test("aborts superseded foreground download on model swap or cache hit", async () => {
+    const server = new FakeModelServer();
+    const wasm = new FakeWasmModule();
+    const bundleA = makePatternBytes(18000, 12);
+    const bundleB = makePatternBytes(18000, 34);
+    const bundleC = makePatternBytes(12000, 56);
+    const crcA = 1212;
+    const crcB = 3434;
+    const crcC = 5656;
+    server.setCurrentModel(crcA, bundleA);
+    server.addCachedModel(crcB, bundleB);
+    wasm.registerExpectedCrc(bundleA, crcA);
+    wasm.registerExpectedCrc(bundleB, crcB);
+    wasm.registerExpectedCrc(bundleC, crcC);
+    const { loader } = createTestLoader(server, wasm);
+    loader.cacheModel(crcC, bundleC);
+
+    // Swap A -> B while A is mid-download: A's in-flight chunk aborts and B loads.
+    const aGate = server.pauseNext(
+      (r) =>
+        r.params.get("crc32") === String(crcA) && r.params.has("offset_bytes"),
+    );
+    const aPromise = loader.reloadModel(crcA);
+    const pausedAReq = await aGate.entered;
+
+    const bGate = server.pauseNext(
+      (r) =>
+        r.params.get("crc32") === String(crcB) && r.params.has("offset_bytes"),
+    );
+    const bPromise = loader.reloadModel(crcB);
+    const pausedBReq = await bGate.entered;
+
+    // Switch to cached C while B is mid-download: B aborts and C loads synchronously.
+    await loader.reloadModel(crcC);
+    await Promise.all([aPromise, bPromise]);
+
+    assert.equal(pausedAReq.aborted, true);
+    assert.equal(pausedBReq.aborted, true);
+    assert.equal(wasm.parsedBundles.length, 1);
+    assert.equal(wasm.parsedBundles[0].crc, crcC);
+    assert.equal(wasm.downloadFailures, 0);
+  });
+
+  test("rapid A -> B -> A reload starts a fresh download instead of rejoining aborted job A", async () => {
+    const server = new FakeModelServer();
+    const wasm = new FakeWasmModule();
+    const bundleA = makePatternBytes(18000, 14);
+    const bundleB = makePatternBytes(18000, 28);
+    const crcA = 1414;
+    const crcB = 2828;
+    server.setCurrentModel(crcA, bundleA);
+    server.addCachedModel(crcB, bundleB);
+    wasm.registerExpectedCrc(bundleA, crcA);
+    wasm.registerExpectedCrc(bundleB, crcB);
+    const { loader } = createTestLoader(server, wasm);
+
+    const a1Gate = server.pauseNext(
+      (r) =>
+        r.params.get("crc32") === String(crcA) && r.params.has("offset_bytes"),
+    );
+    const a1Promise = loader.reloadModel(crcA);
+    const pausedA1Req = await a1Gate.entered;
+
+    // Synchronously switch A -> B -> A before job A1's finally cleanup runs.
+    const bPromise = loader.reloadModel(crcB);
+    const a2Promise = loader.reloadModel(crcA);
+    await Promise.all([a1Promise, bPromise, a2Promise]);
+
+    assert.equal(pausedA1Req.aborted, true);
+    assert.equal(wasm.parsedBundles.length, 1);
+    assert.equal(wasm.parsedBundles[0].crc, crcA);
+    assert.deepEqual(wasm.parsedBundles[0].bytes, bundleA);
+    assert.equal(wasm.downloadFailures, 0);
   });
 
   test("drops stale downloaded bundle if superseded during post-download paint delay", async () => {
