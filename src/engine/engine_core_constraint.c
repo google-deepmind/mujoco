@@ -3734,14 +3734,25 @@ static int countContact(const mjModel* m, mjData* d, int* nnz) {
 
 // pre-count Y_rownnz, Y_rowadr, return total nonzeros nY
 //   Y has the sparsity of J * inv(L'), where L is the Cholesky factor of M
+//   rows in one supernode of J (J_rowsuper) have the same J pattern, hence the same Y pattern
 static int countY(int* Y_rownnz, int* Y_rowadr, int nefc, int nv,
                   const int* J_rownnz, const int* J_rowadr, const int* J_colind,
+                  const int* J_rowsuper,
                   const int* M_rownnz, const int* M_rowadr, const int* M_colind,
                   int* marker) {
   mju_fillInt(marker, -1, nv);
 
   Y_rowadr[0] = 0;
   for (int r=0; r < nefc; r++) {
+    // same J pattern as the previous row: same count
+    if (r > 0 && J_rowsuper[r-1] > 0) {
+      Y_rownnz[r] = Y_rownnz[r-1];
+      if (r < nefc - 1) {
+        Y_rowadr[r+1] = Y_rowadr[r] + Y_rownnz[r];
+      }
+      continue;
+    }
+
     int nnz = 0;  // nonzeros in row r of Y
 
     // traverse row r of J in reverse, count unique nonzeros
@@ -3784,9 +3795,36 @@ static int countY(int* Y_rownnz, int* Y_rowadr, int nefc, int nv,
 static void fillY(mjtNum* Y, int* Y_colind,
                   const int* Y_rownnz, const int* Y_rowadr, int nefc,
                   const mjtNum* J, const int* J_rownnz, const int* J_rowadr,
-                  const int* J_colind,
+                  const int* J_colind, const int* J_rowsuper,
                   const int* M_rownnz, const int* M_rowadr, const int* M_colind) {
   for (int r=0; r < nefc; r++) {
+    // same J pattern as the previous row (J supernode): copy its Y pattern, then place the
+    // values of J at their columns and 0 elsewhere, as the chain below does. The columns of J
+    // are a subset of the columns of Y, both ascending
+    if (r > 0 && J_rowsuper[r-1] > 0) {
+      int nnz = Y_rownnz[r];
+      int adr = Y_rowadr[r];
+      mju_copyInt(Y_colind + adr, Y_colind + Y_rowadr[r-1], nnz);
+      if (Y) {
+        int adrJ = J_rowadr[r];
+        int nnzJ = J_rownnz[r];
+        int k = 0;
+        for (int i=0; i < nnz; i++) {
+          if (k < nnzJ && J_colind[adrJ + k] == Y_colind[adr + i]) {
+            Y[adr + i] = J[adrJ + k++];
+          } else {
+            Y[adr + i] = 0;
+          }
+        }
+
+        // all of J placed: SHOULD NOT OCCUR
+        if (k != nnzJ) {
+          mjERROR("J pattern not contained in Y pattern on row %d", r);
+        }
+      }
+      continue;
+    }
+
     // init row
     int end = Y_rowadr[r] + Y_rownnz[r];
     int adrJ = J_rowadr[r];
@@ -3839,33 +3877,147 @@ static void fillY(mjtNum* Y, int* Y_colind,
 }
 
 
+// max number of rows of one J supernode back-substituted together in backsubY
+#define mjMAXYBATCH 8
+
 // in-place sparse back-substitution:  Y <- Y * M^{-1/2}
+//   work: dense scratch of size nv*mjMAXYBATCH, need not be initialized; if NULL, each row is
+//   updated by sparse merges (mju_addToSclSparseInc)
+//
+// Each row of Y is scattered into work, back-substituted there with direct indexing, and gathered
+// back. The pattern of a row of Y is closed under the ancestors of its dofs (countY), and every
+// update of column j goes to the ancestors of j, so it lands on a column of the row: each element
+// receives the same updates, in the same order and with the same arithmetic, as a sparse merge
+// (mju_addToSclSparseInc) into the row would apply, and the result is the same bit for bit. Rows of
+// one J supernode share the pattern of Y and are done together, up to mjMAXYBATCH at a time; each
+// element still receives exactly its own sequence of operations, and a zero is skipped per row.
 static void backsubY(mjtNum* restrict Y, const int* restrict Y_rownnz,
                      const int* restrict Y_rowadr, const int* restrict Y_colind,
+                     const int* restrict J_rowsuper,
                      int nefc, const mjtNum* restrict qLD,
                      const int* restrict M_rownnz, const int* restrict M_rowadr,
-                     const int* restrict M_colind, const mjtNum* restrict sqrtInvD) {
-  for (int r=0; r < nefc; r++) {
-    int nnzY = Y_rownnz[r];
-    int adrY = Y_rowadr[r];
+                     const int* restrict M_colind, const mjtNum* restrict sqrtInvD,
+                     mjtNum* restrict work) {
+  // no scratch: sparse merges, one row at a time
+  if (!work) {
+    for (int r=0; r < nefc; r++) {
+      int nnzY = Y_rownnz[r];
+      int adrY = Y_rowadr[r];
 
-    // Y(r,:) <- inv(L') * Y(r,:), exploit sparsity of input vector
-    for (int i=adrY + nnzY-1; i >= adrY; i--) {
-      mjtNum val = Y[i];
-      if (val == 0) {
-        continue;
+      // Y(r,:) <- inv(L') * Y(r,:), exploit sparsity of input vector
+      for (int i=adrY + nnzY-1; i >= adrY; i--) {
+        mjtNum val = Y[i];
+        if (val == 0) {
+          continue;
+        }
+        int j = Y_colind[i];
+        int adrM = M_rowadr[j];
+        mju_addToSclSparseInc(Y + adrY, qLD + adrM,
+                              nnzY, Y_colind + adrY,
+                              M_rownnz[j]-1, M_colind + adrM, -val);
       }
-      int j = Y_colind[i];
-      int adrM = M_rowadr[j];
-      mju_addToSclSparseInc(Y + adrY, qLD + adrM,
-                            nnzY, Y_colind + adrY,
-                            M_rownnz[j]-1, M_colind + adrM, -val);
+
+      // Y(r,:) <- sqrt(inv(D)) * Y(r,:)
+      for (int i=adrY; i < adrY + nnzY; i++) {
+        int j = Y_colind[i];
+        Y[i] *= sqrtInvD[j];
+      }
+    }
+    return;
+  }
+
+  int ns;  // rows in the current batch, set in the loop
+  for (int r=0; r < nefc; r += ns) {
+    ns = mjMIN(1 + J_rowsuper[r], mjMAXYBATCH);
+    int nnzY = Y_rownnz[r];
+    const int* restrict ind = Y_colind + Y_rowadr[r];
+
+    // one row: work[col]
+    if (ns == 1) {
+      mjtNum* restrict y = Y + Y_rowadr[r];
+      for (int i=0; i < nnzY; i++) {
+        work[ind[i]] = y[i];
+      }
+
+      // Y(r,:) <- inv(L') * Y(r,:), exploit sparsity of input vector
+      for (int i=nnzY-1; i >= 0; i--) {
+        int j = ind[i];
+        mjtNum val = work[j];
+        if (val == 0) {
+          continue;
+        }
+        mjtNum scl = -val;
+        int adrM = M_rowadr[j];
+        int nnzM = M_rownnz[j] - 1;
+        const int* restrict indM = M_colind + adrM;
+        const mjtNum* restrict valM = qLD + adrM;
+        for (int k=0; k < nnzM; k++) {
+          work[indM[k]] += scl * valM[k];
+        }
+      }
+
+      // Y(r,:) <- sqrt(inv(D)) * Y(r,:)
+      for (int i=0; i < nnzY; i++) {
+        int j = ind[i];
+        y[i] = work[j] * sqrtInvD[j];
+      }
+      continue;
     }
 
-    // Y(r,:) <- sqrt(inv(D)) * Y(r,:)
-    for (int i=adrY; i < adrY + nnzY; i++) {
-      int j = Y_colind[i];
-      Y[i] *= sqrtInvD[j];
+    // ns rows with the same pattern: work[col*mjMAXYBATCH + s]
+    for (int s=0; s < ns; s++) {
+      const mjtNum* restrict y = Y + Y_rowadr[r+s];
+      for (int i=0; i < nnzY; i++) {
+        work[ind[i]*mjMAXYBATCH + s] = y[i];
+      }
+    }
+
+    // Y(r+s,:) <- inv(L') * Y(r+s,:), all rows of the batch at once
+    for (int i=nnzY-1; i >= 0; i--) {
+      int j = ind[i];
+      int adrM = M_rowadr[j];
+      int nnzM = M_rownnz[j] - 1;
+      if (nnzM <= 0) {
+        continue;
+      }
+      const int* restrict indM = M_colind + adrM;
+      const mjtNum* restrict valM = qLD + adrM;
+
+      // scale per row, skip the rows whose value is zero
+      mjtNum scl[mjMAXYBATCH];
+      int allnz = 1;
+      for (int s=0; s < ns; s++) {
+        mjtNum val = work[j*mjMAXYBATCH + s];
+        scl[s] = -val;
+        allnz &= (val != 0);
+      }
+      if (allnz) {
+        for (int k=0; k < nnzM; k++) {
+          mjtNum* restrict w = work + indM[k]*mjMAXYBATCH;
+          mjtNum q = valM[k];
+          for (int s=0; s < ns; s++) {
+            w[s] += scl[s] * q;
+          }
+        }
+      } else {
+        for (int s=0; s < ns; s++) {
+          if (scl[s] == 0) {
+            continue;
+          }
+          for (int k=0; k < nnzM; k++) {
+            work[indM[k]*mjMAXYBATCH + s] += scl[s] * valM[k];
+          }
+        }
+      }
+    }
+
+    // Y(r+s,:) <- sqrt(inv(D)) * Y(r+s,:)
+    for (int s=0; s < ns; s++) {
+      mjtNum* restrict y = Y + Y_rowadr[r+s];
+      for (int i=0; i < nnzY; i++) {
+        int j = ind[i];
+        y[i] = work[j*mjMAXYBATCH + s] * sqrtInvD[j];
+      }
     }
   }
 }
@@ -4001,7 +4153,7 @@ static void makeYSymbolic(const mjModel* m, mjData* d) {
     mj_markStack(d);
     int* marker = mjSTACKALLOC(d, nv, int);
     d->nY = countY(d->efc_Y_rownnz, d->efc_Y_rowadr, nefc, nv,
-                   d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind,
+                   d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind, d->efc_J_rowsuper,
                    m->M_rownnz, m->M_rowadr, m->M_colind, marker);
     mj_freeStack(d);
 
@@ -4018,7 +4170,7 @@ static void makeYSymbolic(const mjModel* m, mjData* d) {
     // Classic integrators fill it in the numeric phase which follows immediately
     if (mj_isMetric(m)) {
       fillY(NULL, d->efc_Y_colind, d->efc_Y_rownnz, d->efc_Y_rowadr, nefc,
-            NULL, d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind,
+            NULL, d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind, d->efc_J_rowsuper,
             m->M_rownnz, m->M_rowadr, m->M_colind);
     }
   }
@@ -4069,13 +4221,19 @@ static void makeYNumeric(const mjModel* m, mjData* d, int flg_diagexact) {
   if (mj_isSparse(m)) {
     // fill in Y column indices, copy values from J (reconstructs every slot: re-entrant)
     fillY(d->efc_Y, d->efc_Y_colind, d->efc_Y_rownnz, d->efc_Y_rowadr, nefc,
-          d->efc_J, d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind,
+          d->efc_J, d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind, d->efc_J_rowsuper,
           m->M_rownnz, m->M_rowadr, m->M_colind);
 
-    // in-place sparse back-substitution:  Y <- Y * M^-1/2
+    // in-place sparse back-substitution:  Y <- Y * M^-1/2, with dense scratch if the stack has
+    // room for it (the result is the same either way)
+    mjtNum* work = NULL;
+    if (mj_stackBytesAvailable(d) >=
+        mj_stackBytes(sizeof(mjtNum) * nv * mjMAXYBATCH, _Alignof(mjtNum))) {
+      work = mjSTACKALLOC(d, nv * mjMAXYBATCH, mjtNum);
+    }
     backsubY(d->efc_Y, d->efc_Y_rownnz, d->efc_Y_rowadr,
-             d->efc_Y_colind, nefc,
-             factor, m->M_rownnz, m->M_rowadr, m->M_colind, sqrtInvD);
+             d->efc_Y_colind, d->efc_J_rowsuper, nefc,
+             factor, m->M_rownnz, m->M_rowadr, m->M_colind, sqrtInvD, work);
 
     // overwrite diagA with exact diagonal: diagA[i] = ||Y_i||^2
     if (flg_diagexact) {
@@ -4240,6 +4398,107 @@ static void makeARNumeric(const mjModel* m, mjData* d) {
 }
 
 
+// AR = Y*Y' + diag(R), symbolic and numeric phase in one call, sparse: used where both phases
+// run together (classic integrators). The symbolic phase is that of makeARSymbolic, with the same
+// arena and stack allocations in the same order. The numeric phase then reuses its transposed
+// pattern of Y and its diagonal positions, instead of transposing Y again and scanning each row
+// of AR for its diagonal, and gives the values of makeARNumeric. It runs only if the stack has
+// room for all it needs while the pattern is still on it; otherwise makeARNumeric runs instead,
+// so that a model short of memory behaves exactly as before
+static void makeARSparse(const mjModel* m, mjData* d) {
+  int nefc = d->nefc, nv = m->nv;
+
+  // Y supernodes are identical to J supernodes
+  const int* Y_rowsuper = d->efc_J_rowsuper;
+
+  mj_markStack(d);
+
+  // Y transposed, pattern and row supernodes
+  int* YT_rownnz = mjSTACKALLOC(d, nv, int);
+  int* YT_rowadr = mjSTACKALLOC(d, nv, int);
+  int* YT_colind = mjSTACKALLOC(d, d->nY, int);
+  int* YT_rowsuper = mjSTACKALLOC(d, nv, int);
+  mju_transposeSparse(NULL, NULL, nefc, nv,
+                      YT_rownnz, YT_rowadr, YT_colind, YT_rowsuper,
+                      d->efc_Y_rownnz, d->efc_Y_rowadr, d->efc_Y_colind, Y_rowsuper);
+
+  // allocate AR row nonzeros and addresses on arena
+  d->efc_AR_rownnz = mj_arenaAllocByte(d, sizeof(int) * nefc, _Alignof(int));
+  d->efc_AR_rowadr = mj_arenaAllocByte(d, sizeof(int) * nefc, _Alignof(int));
+  if (!d->efc_AR_rownnz || !d->efc_AR_rowadr) {
+    cnstrFull(d);
+    mj_freeStack(d);
+    return;
+  }
+
+  int* diagind = mjSTACKALLOC(d, nefc, int);
+  d->nA = mju_sqrMatTDSparseSymbolic(
+      d->efc_AR_rownnz, d->efc_AR_rowadr, NULL, diagind,
+      nv, nefc, YT_rownnz, YT_rowadr, YT_colind, YT_rowsuper,
+      d->efc_Y_rownnz, d->efc_Y_rowadr, d->efc_Y_colind, Y_rowsuper, d);
+
+  // allocate A values and column indices on arena
+  d->efc_AR = mj_arenaAllocByte(d, sizeof(mjtNum) * d->nA, _Alignof(mjtNum));
+  d->efc_AR_colind = mj_arenaAllocByte(d, sizeof(int) * d->nA, _Alignof(int));
+  if (!d->efc_AR || !d->efc_AR_colind) {
+    cnstrFull(d);
+    mj_freeStack(d);
+    return;
+  }
+
+  // A = Y * Y': symbolic phase, with the diagonal positions
+  mju_sqrMatTDSparseSymbolic(
+      d->efc_AR_rownnz, d->efc_AR_rowadr, d->efc_AR_colind, diagind,
+      nv, nefc, YT_rownnz, YT_rowadr, YT_colind, YT_rowsuper,
+      d->efc_Y_rownnz, d->efc_Y_rowadr, d->efc_Y_colind, Y_rowsuper, d);
+
+  // no room for the values of Y transposed and the numeric phase next to the pattern: separate
+  // numeric phase, exactly as without this function
+  size_t need = mj_stackBytes(sizeof(mjtNum) * d->nY, _Alignof(mjtNum)) +
+                mj_stackBytes(sizeof(int) * nv, _Alignof(int)) +
+                mju_sqrMatTDSparseNumericStackBytes(nefc);
+  if (mj_stackBytesAvailable(d) < need) {
+    mj_freeStack(d);
+    makeARNumeric(m, d);
+    return;
+  }
+
+  // values of Y transposed, into the pattern above: rows of Y in ascending order, as
+  // mju_transposeSparse places them
+  mjtNum* YT = mjSTACKALLOC(d, d->nY, mjtNum);
+  int* cursor = mjSTACKALLOC(d, nv, int);
+  mju_copyInt(cursor, YT_rowadr, nv);
+  for (int r=0; r < nefc; r++) {
+    int adr = d->efc_Y_rowadr[r];
+    int end = adr + d->efc_Y_rownnz[r];
+    for (int i=adr; i < end; i++) {
+      YT[cursor[d->efc_Y_colind[i]]++] = d->efc_Y[i];
+    }
+  }
+
+  // an empty row has no diagonal (-1): use the position makeARNumeric's scan finds for it
+  for (int i=0; i < nefc; i++) {
+    if (diagind[i] < 0) {
+      diagind[i] = d->efc_AR_rowadr[i];
+    }
+  }
+
+  // A = Y * Y': numeric phase
+  mju_sqrMatTDSparseNumeric(
+      d->efc_AR, nefc, d->efc_AR_rownnz, d->efc_AR_rowadr,
+      d->efc_AR_colind, diagind, YT, YT_rownnz, YT_rowadr,
+      YT_colind, d->efc_Y, d->efc_Y_rownnz, d->efc_Y_rowadr,
+      d->efc_Y_colind, Y_rowsuper, NULL, d);
+
+  // AR = A + diag(R)
+  for (int i=0; i < nefc; i++) {
+    d->efc_AR[diagind[i]] += d->efc_R[i];
+  }
+
+  mj_freeStack(d);
+}
+
+
 // compute efc_Y, optionally efc_diagA, optionally efc_AR
 void mj_projectConstraint(const mjModel* m, mjData* d) {
   int nefc = d->nefc;
@@ -4286,9 +4545,13 @@ void mj_projectConstraint(const mjModel* m, mjData* d) {
 
   // assemble AR for dual solver
   if (isDual && d->nefc) {
-    makeARSymbolic(m, d);
-    if (d->nefc) {
-      makeARNumeric(m, d);
+    if (mj_isSparse(m)) {
+      makeARSparse(m, d);
+    } else {
+      makeARSymbolic(m, d);
+      if (d->nefc) {
+        makeARNumeric(m, d);
+      }
     }
   }
 }
