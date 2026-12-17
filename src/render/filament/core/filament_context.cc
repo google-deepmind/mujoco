@@ -131,15 +131,22 @@ mjrfFrameHandle FilamentContext::Render(
 
   ValidateSwapChains(requests);
 
+  // In the order the scenes first appear, so that every build of a frame
+  // prepares them, and creates their material instances, in the same order.
+  std::vector<mjrfScene*> scenes;
   std::unordered_map<mjrfScene*, std::vector<const mjrfRenderRequest*>>
       scene_to_requests;
   for (const mjrfRenderRequest& request : requests) {
-    scene_to_requests[request.scene].push_back(&request);
+    auto& scene_requests = scene_to_requests[request.scene];
+    if (scene_requests.empty()) {
+      scenes.push_back(request.scene);
+    }
+    scene_requests.push_back(&request);
   }
 
   material_manager_->PrepareToRender();
-  for (auto& [scene, requests] : scene_to_requests) {
-    SceneView::downcast(scene)->PrepareToRender(requests);
+  for (mjrfScene* scene : scenes) {
+    SceneView::downcast(scene)->PrepareToRender(scene_to_requests[scene]);
   }
   material_manager_->RemoveUnusedMaterials();
 
