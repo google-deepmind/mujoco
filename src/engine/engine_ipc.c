@@ -3056,42 +3056,6 @@ void mj_ipc(const mjModel* m, mjData* d) {
   // seeded from the first broad phase below, then replaced by each merge
   ipcCon* aset = NULL;
   int naset = 0;
-  // static-geom sharp features (vertices, edges), collected once per step
-  int gvcap = 1, gecap = 1;
-  for (int gi=0; gi < m->ngeom; gi++) {
-    if (m->geom_contype[gi] == 0 && m->geom_conaffinity[gi] == 0) continue;
-    if (m->body_weldid[m->geom_bodyid[gi]] != 0) continue;  // static geoms only
-    int type = m->geom_type[gi];
-    if (type == mjGEOM_SPHERE) {
-      gvcap += 1;  // the center
-    } else if (type == mjGEOM_CAPSULE) {
-      gvcap += 2;  // the axis endpoints
-      gecap += 1;  // the axis
-    } else if (type == mjGEOM_BOX) {
-      gvcap += 8;
-      gecap += 12;
-    } else if (type == mjGEOM_MESH) {
-      int mid = m->geom_dataid[gi];
-      gvcap += m->mesh_vertnum[mid];
-      int pa = m->mesh_polyadr[mid], pn = m->mesh_polynum[mid];
-      for (int p=0; p < pn; p++)
-        gecap += m->mesh_polyvertnum[pa + p];  // upper bound (pre-dedup)
-    }
-  }
-  int ngv = 0, nge = 0;
-  mjtNum* gv = mjSTACKALLOC(d, 3 * gvcap, mjtNum);
-  mjtNum* ge = mjSTACKALLOC(d, 6 * gecap, mjtNum);
-  int* gvgeom = mjSTACKALLOC(d, gvcap, int);  // the owning geom of each feature (its masks)
-  int* gegeom = mjSTACKALLOC(d, gecap, int);
-  for (int gi=0; gi < m->ngeom; gi++) {
-    if (m->geom_contype[gi] == 0 && m->geom_conaffinity[gi] == 0) continue;
-    if (m->body_weldid[m->geom_bodyid[gi]] != 0) continue;  // static geoms only
-    int nv0 = ngv, ne0 = nge;
-    ngv += mjc_GeomVerts(m, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi, gv + 3 * ngv);
-    nge += mjc_GeomEdges(m, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi, ge + 6 * nge);
-    for (int c=nv0; c < ngv; c++) gvgeom[c] = gi;
-    for (int c=ne0; c < nge; c++) gegeom[c] = gi;
-  }
   // the tangents over the model's dofs, as end velocities: the iterate w, the committed wfree,
   // the free-flight predictor wtil = v + h*qacc_smooth, the line-search trial wn, the proposal
   // wprop, the direction ddw, and a scratch for the trees' configuration. The step starts at
@@ -3253,9 +3217,21 @@ void mj_ipc(const mjModel* m, mjData* d) {
   ipc_tm = ipc_tick(d, ipc_tm, mjTIMER_ADVANCE);
   mjcCandTopo ctopo;
   mjc_candTopoInit(m, d, &ctopo, nfv, fidx, pjnv, flist, fxadr, nfd);
+  // reserve static-geom sharp-feature buffers on the outer stack frame; mjc_candidatesTopo
+  // populates them lazily and append-only on overlap so feature indices in aset stay immutable
+  int gvcap = 1, gecap = 1;
+  if (!mjc_candTopoGeomCap(m, &ctopo, &gvcap, &gecap)) {
+    mj_freeStack(d);
+    mjERROR("IPC static-geom feature buffer size overflow");
+  }
+  mjtNum* gv = mjSTACKALLOC(d, (size_t)3 * (size_t)gvcap, mjtNum);
+  mjtNum* ge = mjSTACKALLOC(d, (size_t)6 * (size_t)gecap, mjtNum);
+  int* gvgeom = mjSTACKALLOC(d, (size_t)gvcap, int);  // the owning geom of each feature (its masks)
+  int* gegeom = mjSTACKALLOC(d, (size_t)gecap, int);
+  mjc_candTopoBindGeomBuf(&ctopo, gv, ge, gvgeom, gegeom, gvcap, gecap);
   size_t cand_off = d->parena;
   mjcFlexPair* cand;
-  int ncand = mjc_candidatesTopo(m, d, x, gv, ge, gvgeom, gegeom, ngv, nge, cand_rad, thresh,
+  int ncand = mjc_candidatesTopo(m, d, x, gv, ge, gvgeom, gegeom, 0, 0, cand_rad, thresh,
                                  threshGeom, xold, xtil, cand_ghat, nfv, npt, fidx, pjnv, flist,
                                  fxadr, nfd, pt2flex, &ctopo, &cand);
   ipc_tm = ipc_tickCol(d, ipc_tm, mjTIMER_COL_BROAD);
@@ -3950,7 +3926,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
       ipc_adhUpdateReach(m, adh, d->flexvert_lambda, crad_adh, &cand_ghat, &thresh, &threshGeom);
     }
     size_t loop_cand_off = d->parena;
-    ncand = mjc_candidatesTopo(m, d, xfree, gv, ge, gvgeom, gegeom, ngv, nge, cand_rad, thresh,
+    ncand = mjc_candidatesTopo(m, d, xfree, gv, ge, gvgeom, gegeom, 0, 0, cand_rad, thresh,
                                thresh, xfree, x, cand_ghat, nfv, npt, fidx, pjnv, flist, fxadr,
                                nfd, pt2flex, &ctopo, &cand);
     ipc_tm = ipc_tickCol(d, ipc_tm, mjTIMER_COL_BROAD);

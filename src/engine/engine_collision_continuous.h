@@ -69,7 +69,7 @@ typedef struct mjcFlexPair_ {
 mjtNum mjc_standoff(mjtNum band, mjtNum cap);
 
 // the involved free-point indices of a pair (up to 4), for iterating its vertices
-int mjc_pairVerts(int* v, const mjcFlexPair* pair);
+MJAPI int mjc_pairVerts(int* v, const mjcFlexPair* pair);
 
 // per-pair detection band: min over the pair's flex radii and `band` (see the header note on
 // midsurface gaps for why the radii enter the band and not the gap)
@@ -125,20 +125,45 @@ typedef struct {
 // into the same frame before each call's inner scratch mark).
 typedef struct {
   int nfd, nfv, maxbvh, maxel, maxen;
-  char* fdyn;            // 1 if flex k has any dynamic vertex                               (nfd)
-  char* is_surf;         // 1 if point lies on surface (NULL if no dim-3 flex)               (nfv)
-  char* fok;             // static flex-pair filter (masks, selfcollide, static-static)  (nfd*nfd)
-  char* fok_live;        // per-call active flex-pair filter after root-AABB cull        (nfd*nfd)
-  char* geom_live;       // per-call flag: flex k has overlapping static geom features       (nfd)
-  int* vcell_lo;         // per-point cell range lo (NULL if no interp self-col)           (3*nfv)
-  int* vcell_hi;         // per-point cell range hi (NULL if no interp self-col)           (3*nfv)
-  int* ptbody;           // body of each point (-1 for interpolated flexes)              (npt_all)
-  mjtNum* dl;            // per-point sweep travel scratch                                   (nfv)
-  mjtNum* fsweep;        // per-flex max travel scratch                                      (nfd)
-  mjtNum* fstale;        // per-flex max BVH staleness scratch                               (nfd)
-  mjtNum* rmax;          // per-flex max vertex radius scratch                               (nfd)
-  mjtNum* fbox;          // per-flex dynamic vert box [c(3), h(3), marg] (<0 if none)      (7*nfd)
-  mjcCandSurf* surf;     // per-flex surface tables                                          (nfd)
+  int nsg;                // eligible static collidable geoms (strictly ascending geom id)
+  char has_sg_index;      // 1 if sg_gv*/sg_ge* index the current call's gv/ge buffers
+  char lazy_geom;         // 1 if gv_buf/ge_buf are populated lazily on demand (append-only)
+  char any_non1d;         // 1 if any dynamic flex has dim != 1
+  char* fdyn;             // 1 if flex k has any dynamic vertex                              (nfd)
+  char* is_surf;          // 1 if point lies on surface (NULL if no dim-3 flex)              (nfv)
+  char* fok;              // static flex-pair filter (masks, selfcollide, static-static) (nfd*nfd)
+  char* fok_live;         // per-call active flex-pair filter after root-AABB cull       (nfd*nfd)
+  char* geom_live;        // per-call flag: flex k has overlapping static geom features      (nfd)
+  int* vcell_lo;          // per-point cell range lo (NULL if no interp self-col)          (3*nfv)
+  int* vcell_hi;          // per-point cell range hi (NULL if no interp self-col)          (3*nfv)
+  int* ptbody;            // body of each point (-1 for interpolated flexes)             (npt_all)
+  mjtNum* dl;             // per-point sweep travel scratch                                  (nfv)
+  mjtNum* fsweep;         // per-flex max travel scratch                                     (nfd)
+  mjtNum* fstale;         // per-flex max BVH staleness scratch                              (nfd)
+  mjtNum* rmax;           // per-flex max vertex radius scratch                              (nfd)
+  mjtNum* fbox;           // per-flex dynamic vert box [c(3), h(3), marg] (<0 if none)     (7*nfd)
+  mjtNum* fboxG;          // per-flex static-geom BVH reach scratch                          (nfd)
+  mjtNum* fgeps;          // per-flex static-geom rounding slack (<0 if ineligible)          (nfd)
+  int* fg_cnt;            // per-flex overlapping static-geom count / write cursor           (nfd)
+  mjcCandSurf* surf;      // per-flex surface tables                                         (nfd)
+  int* sg_id;             // model geom id of each static geom (NULL if nsg == 0)            (nsg)
+  unsigned char* sg_type; // geom type of each static geom                                   (nsg)
+  int* sg_ct;             // geom contype                                                    (nsg)
+  int* sg_ca;             // geom conaffinity                                                (nsg)
+  mjtNum* sg_aabb;        // cached world AABB [c(3), h(3)] (zeroed for planes)            (6*nsg)
+  mjtNum* sg_eps;         // per-geom conservative rounding slack                            (nsg)
+  int* sg_gvadr;          // start index in gv buffer                                        (nsg)
+  int* sg_gvnum;          // extracted/indexed vertex feature count                          (nsg)
+  int* sg_geadr;          // start index in ge buffer                                        (nsg)
+  int* sg_genum;          // extracted/indexed edge feature count                            (nsg)
+  char* sg_extracted;     // 1 if features are populated in gv/ge                            (nsg)
+  int* sg_live;           // per-call scratch: static geoms hitting >= 1 dynamic flex        (nsg)
+  mjtNum* gv_buf;         // bound lazy geom-vertex buffer (caller-owned)
+  mjtNum* ge_buf;         // bound lazy geom-edge buffer (caller-owned)
+  int* gvgeom_buf;        // bound lazy geom-vertex owner buffer (caller-owned)
+  int* gegeom_buf;        // bound lazy geom-edge owner buffer (caller-owned)
+  int ngv_cur, nge_cur;   // current lazy feature counts (monotonically appended)
+  int gv_cap, ge_cap;     // capacities of gv_buf/ge_buf
 } mjcCandTopo;
 
 // initialize per-step broad-phase topology on the caller's mjData stack frame
@@ -146,7 +171,17 @@ MJAPI void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int 
                             const int* fidx, const int* pjnv, const int* flist, const int* fxadr,
                             int nfd);
 
-// mjc_candidates reusing a per-step mjcCandTopo (caller's stack frame stays active across calls)
+// compute upper-bound feature buffer capacities (gvcap, gecap, each >= 1) for topo's eligible
+// static geoms; returns 1 on success or 0 on integer/size overflow
+int mjc_candTopoGeomCap(const mjModel* m, const mjcCandTopo* topo, int* gvcap, int* gecap);
+
+// bind caller-allocated feature buffers to topo for lazy, append-only static-geom extraction
+MJAPI void mjc_candTopoBindGeomBuf(mjcCandTopo* topo, mjtNum* gv, mjtNum* ge, int* gvgeom,
+                                   int* gegeom, int gvcap, int gecap);
+
+// mjc_candidates reusing a per-step mjcCandTopo (caller's stack frame stays active across calls);
+// when external gvgeom/gegeom are sorted and eligible, coordinates are assumed to match
+// d->geom_xpos and m->geom_aabb
 MJAPI int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNum* gv,
                              const mjtNum* ge, const int* gvgeom, const int* gegeom, int ngv,
                              int nge, const mjtNum* radii, mjtNum thresh, mjtNum threshGeom,
@@ -154,6 +189,8 @@ MJAPI int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const
                              const int* fidx, const int* pjnv, const int* flist, const int* fxadr,
                              int nfd, const int* pt2flex, mjcCandTopo* topo, mjcFlexPair** cand);
 
+// when external gvgeom/gegeom are sorted and eligible, coordinates are assumed to match
+// d->geom_xpos and m->geom_aabb
 MJAPI int mjc_candidates(const mjModel* m, mjData* d, const mjtNum* x, const mjtNum* gv,
                          const mjtNum* ge, const int* gvgeom, const int* gegeom, int ngv, int nge,
                          const mjtNum* radii, mjtNum thresh, mjtNum threshGeom,
