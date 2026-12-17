@@ -29,14 +29,6 @@
 extern "C" {
 #endif
 
-#ifndef mjPRINTFLIKE
-  #if defined(__GNUC__)
-    #define mjPRINTFLIKE(n, m) __attribute__((format(printf, n, m)))
-  #else
-    #define mjPRINTFLIKE(n, m)
-  #endif  // __GNUC__
-#endif  // mjPRINTFLIKE
-
 
 //------------------------------ file operations ---------------------------------------------------
 
