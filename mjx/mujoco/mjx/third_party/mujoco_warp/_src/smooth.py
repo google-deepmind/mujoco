@@ -2160,6 +2160,7 @@ def _cfrc_subtree(enable_sleep: bool = False):
     # Model:
     body_treeid: wp.array[int],
     body_subtreenum: wp.array[int],
+    body_subtree_treeid: wp.array[int],
     # Data in:
     tree_awake_in: wp.array2d[int],
     # In:
@@ -2172,11 +2173,16 @@ def _cfrc_subtree(enable_sleep: bool = False):
     if bodyid == 0:  # summed from the tree roots in _cfrc_world
       return
     if wp.static(enable_sleep):
-      if _tree_asleep(tree_awake_in, worldid, body_treeid[bodyid]):
+      subtree_treeid = body_subtree_treeid[bodyid]
+      if _tree_asleep(tree_awake_in, worldid, subtree_treeid):
         return
 
     frc = cfrc_body_in[worldid, bodyid]
     for j in range(bodyid + 1, bodyid + body_subtreenum[bodyid]):
+      if wp.static(enable_sleep):
+        # Skip sleeping descendants under static bodies spanning multiple trees, matching mj_rne.
+        if subtree_treeid < 0 and _tree_asleep(tree_awake_in, worldid, body_treeid[j]):
+          continue
       frc += cfrc_body_in[worldid, j]
     cfrc_int_out[worldid, bodyid] = frc
 
@@ -2236,7 +2242,7 @@ def _rne_cfrc(m: Model, d: Data, flg_cfrc_ext: bool = False, cfrc_body: Optional
   wp.launch(
     _cfrc_subtree(enable_sleep),
     dim=(d.nworld, m.nbody),
-    inputs=[m.body_subtree_treeid, m.body_subtreenum, d.tree_awake, cfrc_body],
+    inputs=[m.body_treeid, m.body_subtreenum, m.body_subtree_treeid, d.tree_awake, cfrc_body],
     outputs=[d.cfrc_int],
   )
   if m.nbody > 1 and m.body_tree[1].shape[0] > WORLD_SUM_BLOCK:
