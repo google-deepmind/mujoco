@@ -14,13 +14,23 @@
 # ==============================================================================
 """Class for coordinating the rendering of scenes to render targets."""
 
-from collections.abc import Buffer
 import dataclasses
-from typing import Any, Protocol
+import sys
+from typing import Any, Protocol, TypeGuard, cast
 
 import mujoco
 from mujoco import mjrf
 import numpy as np
+
+if sys.version_info >= (3, 12):
+  from collections.abc import Buffer  # pylint: disable=g-import-not-at-top
+else:
+  # collections.abc.Buffer was added in Python 3.12. Before that, there is no
+  # type that describes every object implementing the buffer protocol (e.g.
+  # np.ndarray, array.array), so fall back to Any rather than an incomplete
+  # union. This alias is only used in type annotations; _is_buffer detects
+  # buffers at runtime without it.
+  Buffer = Any
 
 
 class SupportsDLPack(Protocol):
@@ -36,11 +46,24 @@ class SupportsDLPack(Protocol):
 BufferType = Buffer | SupportsDLPack
 
 
+def _is_buffer(obj: Any) -> TypeGuard[Buffer]:
+  """Returns whether obj implements the buffer protocol."""
+  # Probe the buffer protocol directly rather than with isinstance(), which
+  # cannot detect buffer objects such as numpy arrays before Python 3.12.
+  try:
+    # Release the temporary view explicitly instead of relying on refcounting.
+    with memoryview(obj):
+      pass
+  except TypeError:
+    return False
+  return True
+
+
 def _extract_buffer(buffer: BufferType) -> Buffer:
   """Extracts a writable CPU buffer from a Buffer or DLPack object."""
-  if isinstance(buffer, Buffer):
+  if _is_buffer(buffer):
     return buffer
-  return np.from_dlpack(buffer, copy=False)
+  return np.from_dlpack(cast(SupportsDLPack, buffer), copy=False)
 
 
 def _format_info(pixel_format: mjrf.PixelFormat) -> tuple[int, np.dtype]:

@@ -105,6 +105,9 @@ Bug fixes
 - Stopped mapping ``newton:contactAdhesion`` (a distance) to and from :ref:`geom/adhesion<body-geom-adhesion>` (a
   force) in the OpenUSD decoder and exporter; previously, authored values were copied directly despite incompatible
   units (:issue:`3472`, reported by :github:user:`andrewkaufman`).
+- Fixed an ``ImportError`` when importing ``mujoco.rendering.filament.renderer`` on Python 3.11. Previously, the module
+  imported ``collections.abc.Buffer``, which only exists in Python 3.12 and later (:issue:`3726`, reported by
+  :github:user:`wpumacay`). Based on a fix by :github:user:`guptaishaan`.
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------
