@@ -130,17 +130,20 @@ class SignalTransform:
     return resolved
 
   def _compute_delay_bounds(
-      self, ts: timeseries.TimeSeries
+      self, ts: timeseries.TimeSeries, params: parameter.ParameterDict
   ) -> tuple[float, float]:
     """Compute bounds for the delays actually applied to signal columns."""
     sensor_names = self._get_sensor_names(ts)
     min_delays: dict[str, float] = {}
     max_delays: dict[str, float] = {}
-    for pattern, _, param in self._delays:
+    for pattern, param_name, _ in self._delays:
+      param = params[param_name]
+      lower = param.value if param.frozen else param.min_value
+      upper = param.value if param.frozen else param.max_value
       for name in sensor_names:
         if fnmatch(name, pattern):
-          min_delays[name] = float(param.min_value[0])
-          max_delays[name] = float(param.max_value[0])
+          min_delays[name] = float(lower[0])
+          max_delays[name] = float(upper[0])
 
     # Use the same column expansion as interpolation, including zero-delay
     # columns and aliases whose values are replaced by a later mapping.
@@ -256,7 +259,9 @@ class SignalTransform:
 
     # 1. Resolve delays and compute bounds.
     sensor_delays = self._resolve_delays(sensor_names, params)
-    min_delay, max_delay = self._compute_delay_bounds(sensordata_predicted)
+    min_delay, max_delay = self._compute_delay_bounds(
+        sensordata_predicted, params
+    )
 
     # 2. Window measured data.
     sensordata_measured = signal_modifier.apply_delayed_ts_window(

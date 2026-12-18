@@ -15,6 +15,7 @@
 """Tests for signal_modifier and SignalTransform."""
 
 import mujoco
+from mujoco import sysid
 from mujoco.sysid._src import optimize
 from mujoco.sysid._src import parameter
 from mujoco.sysid._src import signal_modifier
@@ -24,7 +25,6 @@ from mujoco.sysid._src.parameter import ParameterDict
 from mujoco.sysid._src.signal_transform import SignalTransform
 import numpy as np
 import pytest
-
 
 # ===========================================================================
 # Helpers
@@ -410,7 +410,9 @@ class TestDelayBounds:
     delay_param = Parameter("delay", [0.01], [-0.02], [0.05])
     transform.delay("*_pos", delay_param)
 
-    min_d, max_d = transform._compute_delay_bounds(_make_transform_sensor_ts())
+    min_d, max_d = transform._compute_delay_bounds(
+        _make_transform_sensor_ts(), _make_pdict(delay_param)
+    )
     assert min_d == pytest.approx(-0.02)
     assert max_d == pytest.approx(0.05)
 
@@ -421,7 +423,9 @@ class TestDelayBounds:
     transform.delay("*_pos", delay_param)
     transform.delay("*_vel", delay_param)
 
-    min_d, max_d = transform._compute_delay_bounds(_make_transform_sensor_ts())
+    min_d, max_d = transform._compute_delay_bounds(
+        _make_transform_sensor_ts(), _make_pdict(delay_param)
+    )
     assert min_d == pytest.approx(-0.01)
     assert max_d == pytest.approx(0.05)
 
@@ -675,3 +679,119 @@ def test_shared_column_bounds_follow_the_applied_alias():
   )
   np.testing.assert_array_equal(observed.times, times)
   np.testing.assert_array_equal(residual, np.zeros((5, 1)))
+
+
+@pytest.mark.parametrize("delay_value", [-1.0, 0.0, 1.0])
+@pytest.mark.parametrize("registered_frozen", [False, True])
+def test_frozen_delay_uses_current_parameter_values(
+    delay_value, registered_frozen
+):
+  times = np.arange(5, dtype=float)
+  predicted = timeseries.TimeSeries.from_custom_map(
+      times, times[:, None], ["a"]
+  )
+  measured = timeseries.TimeSeries.from_custom_map(
+      times + delay_value, times[:, None], ["a"]
+  )
+  delay = Parameter("delay", 0.0, -10.0, 10.0, frozen=registered_frozen)
+  transform = SignalTransform(normalize=False)
+  transform.delay("*", delay)
+  current_params = _make_pdict(delay).copy()
+  current_params["delay"].value[:] = delay_value
+  current_params["delay"].frozen = True
+
+  residual, pred, observed = transform.apply(
+      current_params,
+      predicted,
+      measured,
+      mujoco.MjModel.from_xml_string("<mujoco/>"),
+      return_pred_all=True,
+  )
+
+  np.testing.assert_array_equal(observed.times, measured.times)
+  np.testing.assert_array_equal(pred.data, measured.data)
+  np.testing.assert_array_equal(residual, np.zeros((5, 1)))
+  np.testing.assert_array_equal(delay.value, [0.0])
+  assert delay.frozen == registered_frozen
+
+
+@pytest.mark.parametrize("delay_value", [-0.01, 0.0, 0.01])
+def test_optimize_gain_with_frozen_delay(arm_model, delay_value):
+  times = np.arange(21) * arm_model.opt.timestep
+  control = timeseries.TimeSeries(
+      times, np.full((len(times), arm_model.nu), 0.1)
+  )
+  data = mujoco.MjData(arm_model)
+  initial_state = sysid.create_initial_state(
+      arm_model, data.qpos, data.qvel, data.act
+  )
+  predicted = sysid.sysid_rollout(arm_model, data, control, initial_state)[
+      0
+  ].sensordata
+  measured = timeseries.TimeSeries(
+      predicted.times + delay_value,
+      predicted.data * 1.5,
+      predicted.signal_mapping,
+  )
+  delay = Parameter("delay", 0.0, -1.0, 1.0)
+  gain = Parameter("gain", 1.0, 0.5, 2.0)
+  transform = SignalTransform(normalize=False)
+  transform.delay("*", delay)
+  transform.gain("*", gain, target="predicted")
+  params = _make_pdict(delay, gain).copy()
+  params["delay"].value[:] = delay_value
+  params["delay"].frozen = True
+
+  def residual_fn(x, current_params):
+    current_params.update_from_vector(x)
+    values, pred, observed = transform.apply(
+        current_params, predicted, measured, arm_model, return_pred_all=True
+    )
+    return [values.ravel()], [pred], [observed]
+
+  optimized, result = optimize.optimize(
+      params, residual_fn, optimizer="scipy", verbose=False
+  )
+
+  assert result.success
+  assert optimized.size == 1
+  assert optimized["delay"].frozen
+  np.testing.assert_array_equal(optimized["delay"].value, [delay_value])
+  np.testing.assert_allclose(optimized["gain"].value, [1.5], atol=1e-8)
+  np.testing.assert_allclose(result.fun, 0.0, atol=1e-8)
+
+
+@pytest.mark.parametrize("free_value", [-0.5, 0.0, 1.0])
+def test_mixed_frozen_and_free_delays_preserve_active_bounds(free_value):
+  times = np.arange(5, dtype=float)
+  mapping = {
+      "first": (timeseries.SignalType.CustomObs, np.array([0])),
+      "alias": (timeseries.SignalType.CustomObs, np.array([0])),
+      "free": (timeseries.SignalType.CustomObs, np.array([1])),
+  }
+  predicted = timeseries.TimeSeries(
+      times, np.column_stack([times, 2 * times]), mapping
+  )
+  measured = timeseries.TimeSeries(
+      times, np.column_stack([times - 0.25, 2 * (times - free_value)]), mapping
+  )
+  fixed = Parameter("fixed", 0.25, -10.0, 10.0, frozen=True)
+  free = Parameter("free", free_value, -0.5, 1.0)
+  unused = Parameter("unused", 99.0, -100.0, 100.0, frozen=True)
+  transform = SignalTransform(normalize=False)
+  transform.delay("*", fixed)
+  transform.delay("free", free)
+  transform.delay("first", unused)
+
+  residual, _, observed = transform.apply(
+      _make_pdict(fixed, free, unused),
+      predicted,
+      measured,
+      mujoco.MjModel.from_xml_string("<mujoco/>"),
+      return_pred_all=True,
+  )
+
+  # The later alias replaces "first" at column expansion. Only the free
+  # parameter's declared range, rather than its current value, crops the data.
+  np.testing.assert_array_equal(observed.times, [1.0, 2.0, 3.0])
+  np.testing.assert_allclose(residual, np.zeros((3, 2)), atol=1e-14)
