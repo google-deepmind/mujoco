@@ -35,11 +35,13 @@ def _linear_problem(size):
 
   def residual(x, current_params):
     calls["residual"] += 1
-    current_params.update_from_vector(x)
-    return [matrix @ current_params.as_vector() - matrix @ expected], None, None
+    columns = x.reshape(size, -1)
+    current_params.update_from_vector(columns[:, -1])
+    r = matrix @ (columns - expected[:, None])
+    return [r if x.ndim > 1 else r.ravel()], None, None
 
-  def jacobian(x):
-    del x
+  def jacobian(x, r=None):
+    del x, r
     calls["jacobian"] += 1
     return matrix
 
@@ -107,20 +109,119 @@ def test_scipy_backend_options_override_defaults():
   assert result.nfev == 1
 
 
-def test_scipy_parallel_fd_backend_rejects_jacobian():
-  """The backend that computes its own Jacobian refuses a caller's ``jac``."""
-  params, residual, jacobian, _, calls = _linear_problem(2)
+@pytest.mark.parametrize(
+    "optimizer,extra_kwargs,match",
+    [
+        ("scipy_parallel_fd", {"jac": "2-point"}, "scipy_parallel_fd"),
+        ("unknown", {}, "Unsupported optimizer"),
+    ],
+)
+@pytest.mark.parametrize("all_frozen", [False, True])
+def test_optimize_validates_args_before_residual_calls(
+    optimizer, extra_kwargs, match, all_frozen
+):
+  """Invalid optimizer arguments fail before conditioning or residual calls."""
+  params, residual, _, _, calls = _linear_problem(2)
+  if all_frozen:
+    params["values"].frozen = True
 
-  with pytest.raises(ValueError, match="scipy_parallel_fd"):
+  with pytest.raises(ValueError, match=match):
     optimize.optimize(
         params,
         residual,
-        optimizer="scipy_parallel_fd",
+        optimizer=optimizer,
         verbose=False,
-        jac=jacobian,
+        check_conditioning=True,
+        **extra_kwargs,
     )
 
   assert calls["residual"] == 0
+
+
+def test_optimize_all_frozen_returns_empty_result():
+  params, residual, _, _, calls = _linear_problem(2)
+  params["values"].frozen = True
+
+  _, result = optimize.optimize(params, residual, verbose=False)
+
+  assert calls["residual"] == 0
+  assert result.x.shape == (0,)
+  assert result.fun.shape == (0,)
+  assert result.jac.shape == (0, 0)
+  assert result.grad.shape == (0,)
+
+
+@pytest.mark.parametrize(
+    "optimizer,use_analytic_jac",
+    [
+        ("mujoco", False),
+        ("mujoco", True),
+        ("scipy", False),
+        ("scipy_parallel_fd", False),
+    ],
+)
+def test_backends_return_uniform_result_fields(
+    optimizer, use_analytic_jac, capsys
+):
+  params, residual, jacobian, expected, calls = _linear_problem(2)
+  kwargs = {"jacobian": jacobian} if use_analytic_jac else {}
+
+  fitted, result = optimize.optimize(
+      params,
+      residual,
+      optimizer=optimizer,
+      verbose=False,
+      check_conditioning=True,
+      **kwargs,
+  )
+
+  assert not capsys.readouterr().out
+  np.testing.assert_array_equal(params.as_vector(), np.zeros(2))
+  np.testing.assert_allclose(fitted.as_vector(), expected, atol=1e-6)
+  np.testing.assert_allclose(result.fun, 0.0, atol=1e-6)
+  assert result.fun.shape == (3,)
+  if use_analytic_jac:
+    assert calls["jacobian"] > 0
+  np.testing.assert_allclose(result.jac, jacobian(result.x), atol=1e-6)
+  assert result.grad.shape == (2,)
+  np.testing.assert_allclose(result.grad, 0.0, atol=1e-6)
+  if optimizer == "mujoco":
+    assert result.extras["objective"]
+    assert np.shape(result.extras["candidate"][-1]) == (2,)
+    _, init_res = optimize.optimize(
+        params, residual, optimizer="mujoco", verbose=False, max_iters=0
+    )
+    expected_r0 = residual(params.as_vector(), params.copy())[0][0]
+    np.testing.assert_allclose(init_res.fun, expected_r0, atol=1e-12)
+    np.testing.assert_allclose(
+        init_res.grad, init_res.jac.T @ expected_r0, atol=1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    "x0,lo,hi,expect_warning",
+    [
+        (0.0, 0.0, np.inf, True),
+        (2.0, 0.0, np.inf, False),
+        (0.0, -np.inf, np.inf, False),
+        (0.0, -np.inf, 0.0, True),
+    ],
+)
+def test_at_bound_warning_with_unbounded_sides(
+    x0, lo, hi, expect_warning, caplog
+):
+  params = parameter.ParameterDict()
+  params.add(parameter.Parameter("p", x0, lo, hi))
+  with caplog.at_level("WARNING", logger="absl"):
+    optimize.optimize(
+        params,
+        lambda x, p: ([x - 1.0], None, None),
+        optimizer="scipy",
+        verbose=False,
+    )
+
+  warned = any("box bound" in record.message for record in caplog.records)
+  assert warned is expect_warning
 
 
 def test_calculate_intervals_is_accurate_for_ill_conditioned_jacobian():
@@ -227,3 +328,20 @@ def test_calculate_intervals_thresholds_by_parameter_row():
   _, intervals = optimize.calculate_intervals([np.ones(4)], jac)
   assert np.isfinite(intervals[0])
   assert np.isinf(intervals[1]) and np.isinf(intervals[2])
+
+
+@pytest.mark.parametrize("optimizer", ["mujoco", "scipy", "scipy_parallel_fd"])
+@pytest.mark.parametrize("check_conditioning", [False, True])
+def test_optimize_rejects_nonfinite_initial_residual(
+    optimizer, check_conditioning
+):
+  params = parameter.ParameterDict()
+  params.add(parameter.Parameter("p", 0.0, -1.0, 1.0))
+  with pytest.raises(ValueError, match="initial parameters"):
+    optimize.optimize(
+        params,
+        lambda x, p: ([np.array([np.nan, 0.0])], None, None),
+        optimizer=optimizer,
+        verbose=False,
+        check_conditioning=check_conditioning,
+    )

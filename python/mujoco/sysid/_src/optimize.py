@@ -25,6 +25,16 @@ import numpy as np
 import scipy.optimize as scipy_optimize
 import scipy.special
 
+_DEFAULT_FD_EPS = np.finfo(np.float64).eps ** 0.5
+
+
+def _check_finite_initial_residual(r: np.ndarray) -> None:
+  if not np.all(np.isfinite(r)):
+    raise ValueError(
+        "The residual is not finite at the initial parameters (e.g. a rollout"
+        " diverged); choose a different starting point."
+    )
+
 
 def _warn_if_ill_conditioned(
     initial_params: parameter.ParameterDict,
@@ -48,14 +58,15 @@ def _warn_if_ill_conditioned(
     return np.concatenate(residuals)
 
   if eps is None:
-    eps = np.finfo(np.float64).eps ** 0.5
+    eps = _DEFAULT_FD_EPS
   r0 = f(x0).reshape(-1, 1)
+  _check_finite_initial_residual(r0)
   jac = np.asarray(
       mujoco_minimize.jacobian_fd(
           residual=f,
           x=x0.reshape(-1, 1),
           r=r0,
-          eps=eps,  # pyrefly: ignore[bad-argument-type]
+          eps=np.float64(eps),
           n_res=0,
           bounds=[bounds[0].reshape(-1, 1), bounds[1].reshape(-1, 1)],
       )[0],
@@ -92,17 +103,11 @@ def _scipy_least_squares(
   }
 
   if use_mujoco_jac:
-    if "jac" in kwargs:
-      raise ValueError(
-          "The 'scipy_parallel_fd' optimizer computes the Jacobian with MuJoCo"
-          " finite differences and does not accept 'jac'. Use"
-          " optimizer='scipy' to pass a Jacobian."
-      )
     # This is the default step size for finite difference used in
     # scipy's least_squares and mujoco's minimize finite difference
     # https://github.com/scipy/scipy/blob/91e18f3bd355477b
     # 8b7747ec82d70ac98ffd2422/scipy/optimize/_numdiff.py#L404
-    eps = np.finfo(np.float64).eps ** 0.5
+    eps = _DEFAULT_FD_EPS
     if "diff_step" in kwargs:
       eps = kwargs.pop("diff_step")
 
@@ -138,7 +143,7 @@ def _mujoco_least_squares(
   its docstring (notably ``x_scale``).
   """
   if kwargs.pop("verbose", True):
-    verbose = mujoco_minimize.Verbosity.FULLITER
+    verbose = mujoco_minimize.Verbosity.ITER
   else:
     verbose = mujoco_minimize.Verbosity.SILENT
   max_iter = kwargs.pop("max_iters", 200)
@@ -152,16 +157,33 @@ def _mujoco_least_squares(
       **kwargs,
   )
 
-  extras = {}
-  if verbose == mujoco_minimize.Verbosity.FULLITER:
-    extras["objective"] = [entry.objective for entry in log]
-    extras["candidate"] = [entry.candidate[:, 0] for entry in log]
+  # Jacobian and gradient at the solution, as Verbosity.FULLITER computes them,
+  # without keeping every iteration's Jacobian.
+  x_col = x.reshape(-1, 1)
+  r = residual_fn(x_col)
+  if kwargs.get("jacobian") is not None:
+    jac = kwargs["jacobian"](x_col, r)
+  else:
+    jac, _ = mujoco_minimize.jacobian_fd(
+        residual=residual_fn,
+        x=x_col,
+        r=r,
+        eps=np.float64(kwargs.get("eps", _DEFAULT_FD_EPS)),
+        n_res=0,
+        bounds=[bounds[0].reshape(-1, 1), bounds[1].reshape(-1, 1)],
+    )
+  norm = kwargs.get("norm", mujoco_minimize.Quadratic())
+  grad, _ = norm.grad_hess(r, jac)
 
   return scipy_optimize.OptimizeResult(
       x=x,
-      jac=log[-1].jacobian,
-      grad=log[-1].grad,
-      extras=extras,
+      fun=r.ravel(),
+      jac=jac,
+      grad=grad.ravel(),
+      extras={
+          "objective": [entry.objective for entry in log],
+          "candidate": [entry.candidate[:, 0] for entry in log],
+      },
   )
 
 
@@ -173,21 +195,25 @@ def _dispatch_optimizer(
     **kwargs,
 ) -> scipy_optimize.OptimizeResult:
   """Dispatch to the appropriate least-squares backend."""
+  checked = False
+
+  def checked_residual_fn(x):
+    nonlocal checked
+    r = residual_fn(x)
+    if not checked:
+      checked = True
+      _check_finite_initial_residual(r)
+    return r
+
   if optimizer in ["scipy", "scipy_parallel_fd"]:
     return _scipy_least_squares(
         x0,
-        residual_fn,
+        checked_residual_fn,
         bounds,
         use_mujoco_jac=optimizer == "scipy_parallel_fd",
         **kwargs,
     )
-  elif optimizer == "mujoco":
-    return _mujoco_least_squares(x0, residual_fn, bounds, **kwargs)
-  else:
-    raise ValueError(
-        f"Unsupported optimizer: '{optimizer}'. Expected one of: 'scipy',"
-        " 'scipy_parallel_fd', or 'mujoco'."
-    )
+  return _mujoco_least_squares(x0, checked_residual_fn, bounds, **kwargs)
 
 
 def optimize(
@@ -206,7 +232,8 @@ def optimize(
       returned by :func:`build_residual_fn`.
     optimizer: Backend — ``"mujoco"`` (default), ``"scipy"``, or
       ``"scipy_parallel_fd"`` (scipy with MuJoCo finite-difference Jacobian).
-    verbose: If True, log parameter comparison table after optimization.
+    verbose: If True, enable backend iteration logging and log the parameter
+      comparison table after optimization.
     check_conditioning: If True, estimate ``cond(J^T J)`` at the starting
       point and emit a warning if it suggests numerical ill-conditioning.
       Costs one extra finite-difference Jacobian.
@@ -214,8 +241,6 @@ def optimize(
       take precedence over the defaults set by this function. Common ones:
 
       * ``max_iters``: maximum number of optimizer iterations.
-      * ``verbose``: per-backend verbosity flag (separate from this
-        function's ``verbose``).
       * ``loss``: scipy loss function name (scipy backends only).
       * ``x_scale``: per-parameter scaling, forwarded to the backend; see
         :func:`scipy.optimize.least_squares` and
@@ -228,8 +253,21 @@ def optimize(
 
   Returns:
     ``(opt_params, opt_result)`` — the optimized ParameterDict and a
-    ``scipy.optimize.OptimizeResult`` with at least ``x``, ``jac``, ``grad``.
+    ``scipy.optimize.OptimizeResult`` with at least ``x``, ``fun``, ``jac``,
+    ``grad``.
   """
+  if optimizer not in ("scipy", "scipy_parallel_fd", "mujoco"):
+    raise ValueError(
+        f"Unsupported optimizer: '{optimizer}'. Expected one of: 'scipy',"
+        " 'scipy_parallel_fd', or 'mujoco'."
+    )
+  if optimizer == "scipy_parallel_fd" and "jac" in optimizer_kwargs:
+    raise ValueError(
+        "The 'scipy_parallel_fd' optimizer computes the Jacobian with MuJoCo"
+        " finite differences and does not accept 'jac'. Use"
+        " optimizer='scipy' to pass a Jacobian."
+    )
+
   x0 = initial_params.as_vector()
   bounds = initial_params.get_bounds()
   opt_params = initial_params.copy()
@@ -242,6 +280,7 @@ def optimize(
     )
     return opt_params, scipy_optimize.OptimizeResult(
         x=x0,
+        fun=np.zeros(0),
         jac=np.zeros((0, x0.shape[0])),
         grad=np.zeros_like(x0),
         extras={},
@@ -249,18 +288,19 @@ def optimize(
 
   if check_conditioning:
     _warn_if_ill_conditioned(
-        initial_params, residual_fn, eps=optimizer_kwargs.get("diff_step"),
+        initial_params,
+        residual_fn,
+        eps=optimizer_kwargs.get(
+            "eps" if optimizer == "mujoco" else "diff_step"
+        ),
     )
 
   # Warn if any non-frozen parameter component starts at (or essentially at)
   # a box bound. Only meaningful when x0 is feasible; otherwise the user is
   # already outside the constraint set and the optimizer will clip first.
   lo, hi = bounds
-  rng = hi - lo
-  safe_rng = np.where(rng > 0, rng, 1.0)
-  in_bounds = (x0 >= lo) & (x0 <= hi)
-  near_bound = ((x0 - lo) <= 1e-3 * safe_rng) | ((hi - x0) <= 1e-3 * safe_rng)
-  at_bound = in_bounds & near_bound & (rng > 0)
+  moved = initial_params.copy().move_off_bounds().as_vector()
+  at_bound = (x0 >= lo) & (x0 <= hi) & (moved != x0)
   if at_bound.any():
     logging.warning(
         "%d of %d non-frozen parameter components start at (or essentially "
@@ -276,7 +316,12 @@ def optimize(
     return np.concatenate(residuals)
 
   opt_result = _dispatch_optimizer(
-      x0, optimized_residual_fn, bounds, optimizer, **optimizer_kwargs
+      x0,
+      optimized_residual_fn,
+      bounds,
+      optimizer,
+      verbose=verbose,
+      **optimizer_kwargs,
   )
 
   opt_params.update_from_vector(opt_result.x)

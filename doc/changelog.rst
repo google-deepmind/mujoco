@@ -113,6 +113,10 @@ System Identification
 - Fixed ``mujoco.sysid.SignalTransform`` aligning signals and ``sensor_weights`` by index instead of by sensor name.
 - Fixed ``mujoco.sysid.calculate_intervals`` on ill-conditioned, rank-deficient, zero-residual, and low-DOF problems;
   previously, it could return inaccurate or negative covariance and ``NaN`` confidence intervals.
+- Fixed ``mujoco.sysid.optimize`` ignoring ``verbose`` for backend output and falsely warning that parameters with
+  infinite bounds start at a bound. It now raises ``ValueError`` on a non-finite initial residual (previously,
+  ``optimizer="mujoco"`` ran on silently), and ``optimizer="mujoco"`` now also returns ``fun`` and a 1-D ``grad``
+  (previously ``(n, 1)``).
 
 Bug fixes
 ^^^^^^^^^
