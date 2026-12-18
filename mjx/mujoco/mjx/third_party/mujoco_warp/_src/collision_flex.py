@@ -13,8 +13,6 @@
 # limitations under the License.
 """Flex collision detection (geom vs flex triangles)."""
 
-import dataclasses
-
 import warp as wp
 
 from mujoco.mjx.third_party.mujoco_warp._src import collision_primitive_core
@@ -22,6 +20,8 @@ from mujoco.mjx.third_party.mujoco_warp._src import sort
 from mujoco.mjx.third_party.mujoco_warp._src import support
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_owns_flex_flex
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_owns_flex_geom
+from mujoco.mjx.third_party.mujoco_warp._src.collision_core import CollisionContext
+from mujoco.mjx.third_party.mujoco_warp._src.collision_core import FlexWorkspace
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import Geom
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import flex_bvh_refit
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import mix_friction
@@ -46,6 +46,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import EnableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
 from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType
+from mujoco.mjx.third_party.mujoco_warp._src.types import SleepState
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat23
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat63
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec5
@@ -74,6 +75,9 @@ _FLEX_DEDUP_NORMAL_COS: float = 0.99
 # non-analytic vertex caps tolerate slightly larger GJK/EPA tangent wobble at sharp collider apices
 _FLEX_DEDUP_VERT_NORMAL_COS: float = 0.9
 _INF_VERT: int = 2147483647
+# Sleep mask bits per (world, body/flex): a pair collides iff (s1 | s2) == _AWAKE_NOW.
+_AWAKE_NOW: int = 1
+_AWAKE_PREV: int = 2
 
 _vec_bvh_stack = wp.types.vector(length=_FLEX_BVH_STACK_SIZE, dtype=int)
 
@@ -295,6 +299,143 @@ def _triangle_sat_separated(
         return True
 
   return False
+
+
+@wp.func
+def _flex_has_awake_dofs(
+  # Model:
+  body_treeid: wp.array[int],
+  jnt_bodyid: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_nodeadr: wp.array[int],
+  flex_nodenum: wp.array[int],
+  flex_vertadr: wp.array[int],
+  flex_vertnum: wp.array[int],
+  flex_nodebodyid: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  flex_rod_has_twist: wp.array[bool],
+  flex_rod_edgeadr: wp.array[int],
+  flex_rod_edgenum: wp.array[int],
+  flex_rodedge_jnt: wp.array[int],
+  # In:
+  awake: wp.array2d[int],
+  worldid: int,
+  flexid: int,
+) -> bool:
+  """Returns True if a flex has any awake dynamic body (matching hasAwakeDofs)."""
+  if flex_interp[flexid] != 0:
+    adr = flex_nodeadr[flexid]
+    for i in range(flex_nodenum[flexid]):
+      b = flex_nodebodyid[adr + i]
+      if b >= 0 and body_treeid[b] >= 0 and awake[worldid, b] == int(SleepState.AWAKE):
+        return True
+  else:
+    adr = flex_vertadr[flexid]
+    for i in range(flex_vertnum[flexid]):
+      b = flex_vertbodyid[adr + i]
+      if b >= 0 and body_treeid[b] >= 0 and awake[worldid, b] == int(SleepState.AWAKE):
+        return True
+
+  if flex_rod_has_twist[flexid]:
+    eadr = flex_rod_edgeadr[flexid]
+    for e in range(flex_rod_edgenum[flexid]):
+      j = flex_rodedge_jnt[eadr + e]
+      if j >= 0:
+        b = jnt_bodyid[j]
+        if b >= 0 and body_treeid[b] >= 0 and awake[worldid, b] == int(SleepState.AWAKE):
+          return True
+
+  return False
+
+
+@cache_kernel
+def _compute_bodyflex_awake(incremental: bool, check_woke: bool):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    nbody: int,
+    body_treeid: wp.array[int],
+    jnt_bodyid: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_nodeadr: wp.array[int],
+    flex_nodenum: wp.array[int],
+    flex_vertadr: wp.array[int],
+    flex_vertnum: wp.array[int],
+    flex_nodebodyid: wp.array[int],
+    flex_vertbodyid: wp.array[int],
+    flex_rod_has_twist: wp.array[bool],
+    flex_rod_edgeadr: wp.array[int],
+    flex_rod_edgenum: wp.array[int],
+    flex_rodedge_jnt: wp.array[int],
+    # Data in:
+    body_awake_in: wp.array2d[int],
+    # In:
+    awake_prev_in: wp.array2d[int],
+    woke_in: wp.array[int],
+    # Out:
+    bodyflex_awake_out: wp.array2d[int],
+  ):
+    """Packs current and prior hasAwakeDofs bits for bodies and flexes."""
+    worldid, bfid = wp.tid()
+    if wp.static(check_woke):
+      if woke_in[0] == 0:
+        # Mark all entries as already visited so downstream flex kernels exit immediately.
+        bodyflex_awake_out[worldid, bfid] = _AWAKE_PREV
+        return
+
+    mask = int(0)
+    if bfid < nbody:
+      if body_treeid[bfid] >= 0:
+        if body_awake_in[worldid, bfid] == int(SleepState.AWAKE):
+          mask = _AWAKE_NOW
+        if wp.static(incremental):
+          if awake_prev_in[worldid, bfid] == int(SleepState.AWAKE):
+            mask = mask | _AWAKE_PREV
+    else:
+      flexid = bfid - nbody
+      if _flex_has_awake_dofs(
+        body_treeid,
+        jnt_bodyid,
+        flex_interp,
+        flex_nodeadr,
+        flex_nodenum,
+        flex_vertadr,
+        flex_vertnum,
+        flex_nodebodyid,
+        flex_vertbodyid,
+        flex_rod_has_twist,
+        flex_rod_edgeadr,
+        flex_rod_edgenum,
+        flex_rodedge_jnt,
+        body_awake_in,
+        worldid,
+        flexid,
+      ):
+        mask = _AWAKE_NOW
+      if wp.static(incremental):
+        if _flex_has_awake_dofs(
+          body_treeid,
+          jnt_bodyid,
+          flex_interp,
+          flex_nodeadr,
+          flex_nodenum,
+          flex_vertadr,
+          flex_vertnum,
+          flex_nodebodyid,
+          flex_vertbodyid,
+          flex_rod_has_twist,
+          flex_rod_edgeadr,
+          flex_rod_edgenum,
+          flex_rodedge_jnt,
+          awake_prev_in,
+          worldid,
+          flexid,
+        ):
+          mask = mask | _AWAKE_PREV
+
+    bodyflex_awake_out[worldid, bfid] = mask
+
+  return kernel
 
 
 @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
@@ -1603,7 +1744,12 @@ def _fix_ellipsoid_normal(
 
 
 @cache_kernel
-def _flex_plane_narrowphase(warn_overflow: int, enable_ipc: bool = False, has_flex_rod_box: bool = True):
+def _flex_plane_narrowphase(
+  warn_overflow: int,
+  enable_ipc: bool = False,
+  has_flex_rod_box: bool = True,
+  enable_sleep: bool = False,
+):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
@@ -1656,6 +1802,7 @@ def _flex_plane_narrowphase(warn_overflow: int, enable_ipc: bool = False, has_fl
     flex_rod_tail_loc_in: wp.array3d[wp.vec3],
     # In:
     max_candidates: int,
+    bodyflex_awake_in: wp.array2d[int],
     # Data out:
     overflow_out: wp.array[int],
     # Out:
@@ -1672,6 +1819,10 @@ def _flex_plane_narrowphase(warn_overflow: int, enable_ipc: bool = False, has_fl
     worldid, vertid = wp.tid()
 
     flexid = flex_vertflexid[vertid]
+    if wp.static(enable_sleep):
+      f_awake = bodyflex_awake_in[worldid, body_weldid.shape[0] + flexid]
+      if (f_awake & _AWAKE_PREV) != 0:
+        return
     radius = flex_radius[flexid]
     flex_margin_val = flex_margin[flexid] + flex_gap[flexid]
     local_vertid = vertid - flex_vertadr[flexid]
@@ -1704,6 +1855,10 @@ def _flex_plane_narrowphase(warn_overflow: int, enable_ipc: bool = False, has_fl
       g_conaffinity = geom_conaffinity[geomid]
       if not ((g_contype & f_conaffinity) or (f_contype & g_conaffinity)):
         continue
+
+      if wp.static(enable_sleep):
+        if (f_awake | bodyflex_awake_in[worldid, geom_bodyid[geomid]]) != _AWAKE_NOW:
+          continue
 
       if wp.static(enable_ipc):
         if ipc_owns_flex_geom(body_weldid, geom_type, geom_bodyid, geom_dataid, flex_dim, worldid, flexid, geomid):
@@ -1989,7 +2144,7 @@ def _flex_bvh_leaf(
 
 
 @cache_kernel
-def _flex_bvh_query(is_self: bool, warn_overflow: int, enable_sat: bool, split_depth: int):
+def _flex_bvh_query(is_self: bool, warn_overflow: int, enable_sat: bool, split_depth: int, enable_sleep: bool = False):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
@@ -2023,6 +2178,7 @@ def _flex_bvh_query(is_self: bool, warn_overflow: int, enable_sat: bool, split_d
     bvh_lower_in: wp.array2d[wp.vec3],
     bvh_upper_in: wp.array2d[wp.vec3],
     max_pairs: int,
+    bodyflex_awake_in: wp.array2d[int],
     # Data out:
     ncollision_out: wp.array[int],
     overflow_out: wp.array[int],
@@ -2044,6 +2200,15 @@ def _flex_bvh_query(is_self: bool, warn_overflow: int, enable_sat: bool, split_d
         return
     elif flexid1 >= nflex - 1:
       return
+
+    if wp.static(enable_sleep):
+      flex_offset = bodyflex_awake_in.shape[1] - nflex
+      f1_awake = bodyflex_awake_in[worldid, flex_offset + flexid1]
+      if wp.static(is_self):
+        if f1_awake != _AWAKE_NOW:
+          return
+      elif (f1_awake & _AWAKE_PREV) != 0:
+        return
 
     elem1 = flex_elemadr[flexid1] + e1
     lower1 = bvh_lower_in[worldid, nodeid1]
@@ -2070,6 +2235,9 @@ def _flex_bvh_query(is_self: bool, warn_overflow: int, enable_sat: bool, split_d
       q_upper1 = upper1
       pair_margin = float(0.0)
       if not wp.static(is_self):
+        if wp.static(enable_sleep):
+          if (f1_awake | bodyflex_awake_in[worldid, flex_offset + flexid2]) != _AWAKE_NOW:
+            continue
         if _flex_element_aabb_filter(
           flex_aabb_min_in[worldid, flexid1],
           flex_aabb_max_in[worldid, flexid1],
@@ -3257,6 +3425,7 @@ def _flex_narrowphase_elem_detect(
   has_flex_rod_box: bool,
   enable_ipc: bool = False,
   grid_stride: bool = False,
+  enable_sleep: bool = False,
 ):
   @wp.kernel(module="unique", enable_backward=False, grid_stride=grid_stride)
   def kernel(
@@ -3335,6 +3504,7 @@ def _flex_narrowphase_elem_detect(
     max_candidates: int,
     nthread_in: int,
     claim_mask: int,
+    bodyflex_awake_in: wp.array2d[int],
     # Data out:
     overflow_out: wp.array[int],
     # Out:
@@ -3354,6 +3524,10 @@ def _flex_narrowphase_elem_detect(
     worldid, elemid = wp.tid()
 
     flexid = flex_elemflexid[elemid]
+    if wp.static(enable_sleep):
+      f_awake = bodyflex_awake_in[worldid, body_weldid.shape[0] + flexid]
+      if (f_awake & _AWAKE_PREV) != 0:
+        return
     f_dim = flex_dim[flexid]
 
     # skip inactive elements of 3D flexes, see mj_isElemActive
@@ -3549,6 +3723,10 @@ def _flex_narrowphase_elem_detect(
       b = geom_bodyid[geomid]
       if b >= 0 and (b == b0 or b == b1 or b == b2 or b == b3):
         continue
+
+      if wp.static(enable_sleep):
+        if (f_awake | bodyflex_awake_in[worldid, b]) != _AWAKE_NOW:
+          continue
 
       geom_margin_val = geom_margin[worldid % geom_margin.shape[0], geomid] + geom_gap[worldid % geom_gap.shape[0], geomid]
       margin = geom_margin_val + elem_margin
@@ -5218,49 +5396,6 @@ def flex_broadphase_aabb(m: Model, d: Data):
   )
 
 
-@dataclasses.dataclass
-class FlexWorkspace:
-  """GPU workspace buffers for flex collision detection, EPA CCD, and contact filtering."""
-
-  # Candidate buffers
-  dist: wp.array
-  pos: wp.array
-  nrm: wp.array
-  geom: wp.array
-  flex: wp.array
-  elem: wp.array
-  vert: wp.array
-  worldid: wp.array
-  ncand: wp.array
-
-  # Filtering & FPS buffers
-  filter_key: wp.array
-  filter_val: wp.array
-  cand_active: wp.array
-
-  # Rod box buffers
-  rod_box: wp.array
-  rod_box_pos: wp.array
-  rod_box_mat: wp.array
-  rod_box_size: wp.array
-
-  # EPA Narrowphase buffers
-  epa_vert: wp.array
-  epa_vert_index: wp.array
-  epa_face: wp.array
-  epa_pr: wp.array
-  epa_norm2: wp.array
-  epa_horizon: wp.array
-
-  # Optional FPS & CCD buffers
-  cand_active_sorted: wp.array | None = None
-  flex_group_bounds: wp.array | None = None
-  flex_fps_min_dist: wp.array | None = None
-  flex_num_groups: wp.array | None = None
-  nccd: wp.array | None = None
-  nthread: int = 0  # the EPA kernels' threads when they stride with a row each, else 0
-
-
 _GRID_BLOCKS = 16  # (blocks of _GRID_BLOCK_DIM per SM: fewer, a tail of uneven indices; more, memory)
 _GRID_BLOCK_DIM = 256
 
@@ -5292,7 +5427,7 @@ def _allocate_flex_workspace(m: Model, d: Data) -> FlexWorkspace:
   # a row per thread of the kernels running EPA, if they have fewer threads than candidates
   nthread = _flex_threads(d) if has_epa and _flex_threads(d) < d.naccdmax else 0
   capacity = nthread or (d.naccdmax if has_epa else 1)
-  nccd = wp.zeros(1, dtype=int) if needs_nccd else None
+  nccd = wp.empty(1, dtype=int) if needs_nccd else None
 
   # only 1D box rods need per-element rod box buffers
   rod_shape = (d.nworld, m.nflexelem) if ((has_elem_geom or has_bvh_collide) and m.has_flex_rod_box) else (1, 1)
@@ -5314,6 +5449,35 @@ def _allocate_flex_workspace(m: Model, d: Data) -> FlexWorkspace:
     flex_group_bounds = None
     flex_fps_min_dist = None
     flex_num_groups = None
+
+  # Pre-allocate 2D vertex-claim, BVH, and sleep scratch so incremental passes stay capture-safe.
+  use_vert_claim = bool(
+    has_elem_geom and m.has_2d_flex and not (m.flex_geom_id.size == 1 and (m.has_cylinder_geom or m.has_ellipsoid_geom))
+  )
+  if use_vert_claim:
+    claim_size = 1 << max(4, (2 * max(1, d.naconmax) - 1).bit_length())
+    claim_mask = claim_size - 1
+    vert_claim_key = wp.empty(claim_size, dtype=wp.uint64)
+    vert_claim_win = wp.empty(claim_size, dtype=wp.uint64)
+    cand_claim_slot = wp.empty(d.naconmax, dtype=int)
+  else:
+    claim_mask = 0
+    vert_claim_key = wp.empty(1, dtype=wp.uint64) if has_elem_geom else None
+    vert_claim_win = wp.empty(1, dtype=wp.uint64)
+    cand_claim_slot = wp.empty(1, dtype=int)
+
+  enable_ipc = bool(m.opt.enableflags & EnableBit.IPC)
+  has_non_ipc_flex = not enable_ipc or m.has_0d_flex or m.has_1d_flex or m.has_3d_flex
+  if has_bvh_collide and m.nbvhdynamic > 0 and has_non_ipc_flex:
+    bvh_lower = wp.empty((d.nworld, m.nbvhdynamic), dtype=wp.vec3)
+    bvh_upper = wp.empty((d.nworld, m.nbvhdynamic), dtype=wp.vec3)
+    workspace_verts = wp.empty((nthread or d.naconmax) * 8, dtype=wp.vec3)
+  else:
+    bvh_lower = None
+    bvh_upper = None
+    workspace_verts = None
+
+  bodyflex_awake = wp.empty((d.nworld, m.nbody + m.nflex), dtype=int) if (m.opt.enableflags & EnableBit.SLEEP) else None
 
   return FlexWorkspace(
     dist=wp.empty(d.naconmax, dtype=float),
@@ -5344,7 +5508,24 @@ def _allocate_flex_workspace(m: Model, d: Data) -> FlexWorkspace:
     epa_horizon=wp.empty(shape=(capacity, MJ_MAX_EPAHORIZON), dtype=int),
     nccd=nccd,
     nthread=nthread,
+    vert_claim_key=vert_claim_key,
+    vert_claim_win=vert_claim_win,
+    cand_claim_slot=cand_claim_slot,
+    claim_mask=claim_mask,
+    bvh_lower=bvh_lower,
+    bvh_upper=bvh_upper,
+    workspace_verts=workspace_verts,
+    bodyflex_awake=bodyflex_awake,
   )
+
+
+def prepare_flex_context(m: Model, d: Data, ctx: CollisionContext):
+  """Allocates flex collision scratch buffers on ctx for reuse across sleeping passes."""
+  if m.nflex == 0 or m.nflexelem == 0:
+    return
+  if not (m.has_flex_geom_contact or m.has_flex_selfcollide or m.has_flex_flex_contact):
+    return
+  ctx.flex_ws = _allocate_flex_workspace(m, d)
 
 
 def _run_filter_flex_fps(m: Model, ws: FlexWorkspace, canonical_ties: bool):
@@ -5559,12 +5740,8 @@ def _filter_and_write_contacts(
   ws: FlexWorkspace,
   enable_fps: bool = False,
   has_vert_claim: bool = False,
-  vert_claim_win: wp.array | None = None,
-  cand_claim_slot: wp.array | None = None,
 ):
   """Deduplicates candidates, optionally applies FPS filtering, and writes contacts to d.contact."""
-  claim_win = vert_claim_win if vert_claim_win is not None else wp.empty(1, dtype=wp.uint64)
-  claim_slot = cand_claim_slot if cand_claim_slot is not None else wp.empty(1, dtype=int)
   if _can_capture_if(m, ws.ncand):
     wp.capture_if(
       ws.ncand,
@@ -5574,8 +5751,8 @@ def _filter_and_write_contacts(
       ws=ws,
       enable_fps=enable_fps,
       has_vert_claim=has_vert_claim,
-      claim_win=claim_win,
-      claim_slot=claim_slot,
+      claim_win=ws.vert_claim_win,
+      claim_slot=ws.cand_claim_slot,
     )
   else:
     _filter_and_write_contacts_body(
@@ -5584,8 +5761,8 @@ def _filter_and_write_contacts(
       ws,
       enable_fps=enable_fps,
       has_vert_claim=has_vert_claim,
-      claim_win=claim_win,
-      claim_slot=claim_slot,
+      claim_win=ws.vert_claim_win,
+      claim_slot=ws.cand_claim_slot,
     )
 
 
@@ -5599,8 +5776,9 @@ def _detect_plane_flex_candidates(
     return
 
   enable_ipc = bool(m.opt.enableflags & EnableBit.IPC)
+  enable_sleep = bool(m.opt.enableflags & EnableBit.SLEEP)
   wp.launch(
-    _flex_plane_narrowphase(int(m.opt.warn_overflow), enable_ipc, bool(m.has_flex_rod_box)),
+    _flex_plane_narrowphase(int(m.opt.warn_overflow), enable_ipc, bool(m.has_flex_rod_box), enable_sleep),
     dim=(d.nworld, m.nflexvert),
     inputs=[
       m.qpos0,
@@ -5650,6 +5828,7 @@ def _detect_plane_flex_candidates(
       d.flex_rod_frame0_ref,
       d.flex_rod_tail_loc,
       d.naconmax,
+      ws.bodyflex_awake,
     ],
     outputs=[
       d.overflow,
@@ -5680,7 +5859,11 @@ def _detect_elem_geom_candidates(
     return
   epa_iterations = m.opt.ccd_iterations
 
+  if ws.nccd is not None:
+    ws.nccd.zero_()
+
   enable_ipc = bool(m.opt.enableflags & EnableBit.IPC)
+  enable_sleep = bool(m.opt.enableflags & EnableBit.SLEEP)
   block_dim, max_blocks = _flex_grid(ws.nthread) if ws.nthread else (None, 0)
   wp.launch(
     _flex_narrowphase_elem_detect(
@@ -5693,6 +5876,7 @@ def _detect_elem_geom_candidates(
       bool(m.has_flex_rod_box),
       enable_ipc,
       ws.nthread > 0,
+      enable_sleep,
     ),
     dim=(d.nworld, m.nflexelem),
     max_blocks=max_blocks,
@@ -5770,6 +5954,7 @@ def _detect_elem_geom_candidates(
       d.naconmax,
       ws.nthread or 1,
       claim_mask,
+      ws.bodyflex_awake,
     ],
     outputs=[
       d.overflow,
@@ -5789,10 +5974,17 @@ def _detect_elem_geom_candidates(
   )
 
 
-def _flex_bvh_update(m: Model, d: Data) -> tuple[wp.array, wp.array]:
+def _flex_bvh_update(
+  m: Model,
+  d: Data,
+  bvh_bounds: tuple[wp.array, wp.array] | None = None,
+) -> tuple[wp.array, wp.array]:
   """Refits the flex BVHs to the current element AABBs, leaves first then by decreasing depth."""
-  bvh_lower = wp.empty((d.nworld, m.nbvhdynamic), dtype=wp.vec3)
-  bvh_upper = wp.empty((d.nworld, m.nbvhdynamic), dtype=wp.vec3)
+  if bvh_bounds is None:
+    bvh_lower = wp.empty((d.nworld, m.nbvhdynamic), dtype=wp.vec3)
+    bvh_upper = wp.empty((d.nworld, m.nbvhdynamic), dtype=wp.vec3)
+  else:
+    bvh_lower, bvh_upper = bvh_bounds
 
   wp.launch(
     _flex_bvh_leaf,
@@ -5921,30 +6113,14 @@ def _flex_geom_collision(
   # Plane collisions (flex vertices vs infinite planes)
   _detect_plane_flex_candidates(m, d, ws)
 
-  # Allocate transient 2D vertex-claim hash table inline to avoid overflowing ws before sorting.
-  use_vert_claim = bool(
-    m.has_flex_elem_geom_contact
-    and m.has_2d_flex
-    and m.flex_geom_id.size > 0
-    and not (m.flex_geom_id.size == 1 and (m.has_cylinder_geom or m.has_ellipsoid_geom))
-  )
-  vert_claim_win = None
-  cand_claim_slot = None
   if m.has_flex_elem_geom_contact and m.flex_geom_id.size > 0:
-    if use_vert_claim:
-      claim_size = 1 << max(4, (2 * max(1, d.naconmax) - 1).bit_length())
-      claim_mask = claim_size - 1
-      vert_claim_key = wp.full(claim_size, 0xFFFFFFFFFFFFFFFF, dtype=wp.uint64)
-      vert_claim_win = wp.full(claim_size, 0xFFFFFFFFFFFFFFFF, dtype=wp.uint64)
-      cand_claim_slot = wp.full(d.naconmax, -1, dtype=int)
-    else:
-      claim_mask = 0
-      vert_claim_key = wp.empty(1, dtype=wp.uint64)
-      vert_claim_win = wp.empty(1, dtype=wp.uint64)
-      cand_claim_slot = wp.empty(1, dtype=int)
+    if ws.claim_mask > 0:
+      ws.vert_claim_key.fill_(0xFFFFFFFFFFFFFFFF)
+      ws.vert_claim_win.fill_(0xFFFFFFFFFFFFFFFF)
+      ws.cand_claim_slot.fill_(-1)
 
     # 1D cable, 2D cloth, and 3D softbody element collisions (elements vs rigid geoms)
-    _detect_elem_geom_candidates(m, d, ws, claim_mask, vert_claim_key, vert_claim_win, cand_claim_slot)
+    _detect_elem_geom_candidates(m, d, ws, ws.claim_mask, ws.vert_claim_key, ws.vert_claim_win, ws.cand_claim_slot)
 
   # Contact writing pass
   _filter_and_write_contacts(
@@ -5952,9 +6128,7 @@ def _flex_geom_collision(
     d,
     ws,
     enable_fps=m.has_reducible_flex,
-    has_vert_claim=use_vert_claim,
-    vert_claim_win=vert_claim_win,
-    cand_claim_slot=cand_claim_slot,
+    has_vert_claim=ws.claim_mask > 0,
   )
 
 
@@ -5990,8 +6164,9 @@ def _flex_bvh_collision(
   ):
     split_depth += 1
 
+  enable_sleep = bool(m.opt.enableflags & EnableBit.SLEEP)
   wp.launch(
-    _flex_bvh_query(is_self, int(m.opt.warn_overflow), enable_sat, split_depth),
+    _flex_bvh_query(is_self, int(m.opt.warn_overflow), enable_sat, split_depth, enable_sleep),
     dim=(d.nworld, m.flex_bvh_leaf.size, 1 << split_depth),
     inputs=[
       m.nbvhstatic,
@@ -6022,6 +6197,7 @@ def _flex_bvh_collision(
       bvh_lower,
       bvh_upper,
       d.naconmax,
+      ws.bodyflex_awake,
     ],
     outputs=[
       d.ncollision,
@@ -6032,7 +6208,6 @@ def _flex_bvh_collision(
     block_dim=m.block_dim.flex_bvh_query,
   )
 
-  workspace_verts = wp.empty((ws.nthread or d.naconmax) * 8, dtype=wp.vec3)
   if _can_capture_if(m, d.ncollision):
     wp.capture_if(
       d.ncollision,
@@ -6041,16 +6216,23 @@ def _flex_bvh_collision(
       d=d,
       ctx=ctx,
       ws=ws,
-      workspace_verts=workspace_verts,
+      workspace_verts=ws.workspace_verts,
     )
   else:
-    _run_flex_narrowphase(m, d, ctx, ws, workspace_verts)
+    _run_flex_narrowphase(m, d, ctx, ws, ws.workspace_verts)
 
   _filter_and_write_contacts(m, d, ws, enable_fps=m.has_reducible_flex_pair)
 
 
 @event_scope
-def flex_collision(m: Model, d: Data, ctx, enable_sat: bool | None = None):
+def flex_collision(
+  m: Model,
+  d: Data,
+  ctx: CollisionContext,
+  enable_sat: bool | None = None,
+  awake_prev: wp.array | None = None,
+  woke: wp.array | None = None,
+):
   """Runs collision detection for all flex collisions."""
   if m.nflex == 0 or m.nflexelem == 0:
     return
@@ -6064,7 +6246,35 @@ def flex_collision(m: Model, d: Data, ctx, enable_sat: bool | None = None):
   if not (m.has_flex_geom_contact or m.has_flex_selfcollide or m.has_flex_flex_contact):
     return
 
-  ws = _allocate_flex_workspace(m, d)
+  ws = ctx.flex_ws if ctx.flex_ws is not None else _allocate_flex_workspace(m, d)
+
+  if m.opt.enableflags & EnableBit.SLEEP:
+    incremental = awake_prev is not None
+    check_woke = incremental and (woke is not None)
+    wp.launch(
+      _compute_bodyflex_awake(incremental, check_woke),
+      dim=(d.nworld, m.nbody + m.nflex),
+      inputs=[
+        m.nbody,
+        m.body_treeid,
+        m.jnt_bodyid,
+        m.flex_interp,
+        m.flex_nodeadr,
+        m.flex_nodenum,
+        m.flex_vertadr,
+        m.flex_vertnum,
+        m.flex_nodebodyid,
+        m.flex_vertbodyid,
+        m.flex_rod_has_twist,
+        m.flex_rod_edgeadr,
+        m.flex_rod_edgenum,
+        m.flex_rodedge_jnt,
+        d.body_awake,
+        awake_prev if awake_prev is not None else d.body_awake,
+        woke if woke is not None else d.nacon,
+      ],
+      outputs=[ws.bodyflex_awake],
+    )
 
   if m.has_flex_rod_box and (
     (m.flex_geom_id.size > 0 and m.has_flex_elem_geom_contact)
@@ -6119,7 +6329,7 @@ def flex_collision(m: Model, d: Data, ctx, enable_sat: bool | None = None):
     or not has_non_ipc_flex
   ):
     return
-  bvh_bounds = _flex_bvh_update(m, d)
+  bvh_bounds = _flex_bvh_update(m, d, (ws.bvh_lower, ws.bvh_upper))
 
   # 2. Flex Self-Collision (Broadphase and Narrowphase)
   _flex_bvh_collision(m, d, ctx, ws, is_self=True, bvh_bounds=bvh_bounds, enable_sat=enable_sat)

@@ -842,6 +842,57 @@ def contact_params(
 
 
 @dataclasses.dataclass
+class FlexWorkspace:
+  """GPU workspace buffers for flex collision detection, EPA CCD, and contact filtering."""
+
+  # Candidate buffers
+  dist: wp.array
+  pos: wp.array
+  nrm: wp.array
+  geom: wp.array
+  flex: wp.array
+  elem: wp.array
+  vert: wp.array
+  worldid: wp.array
+  ncand: wp.array
+
+  # Filtering & FPS buffers
+  filter_key: wp.array
+  filter_val: wp.array
+  cand_active: wp.array
+
+  # Rod box buffers
+  rod_box: wp.array
+  rod_box_pos: wp.array
+  rod_box_mat: wp.array
+  rod_box_size: wp.array
+
+  # EPA Narrowphase buffers
+  epa_vert: wp.array
+  epa_vert_index: wp.array
+  epa_face: wp.array
+  epa_pr: wp.array
+  epa_norm2: wp.array
+  epa_horizon: wp.array
+
+  # Optional FPS, CCD, vertex-claim, BVH, and sleep buffers
+  cand_active_sorted: wp.array | None = None
+  flex_group_bounds: wp.array | None = None
+  flex_fps_min_dist: wp.array | None = None
+  flex_num_groups: wp.array | None = None
+  nccd: wp.array | None = None
+  nthread: int = 0  # the EPA kernels' threads when they stride with a row each, else 0
+  vert_claim_key: wp.array | None = None
+  vert_claim_win: wp.array | None = None
+  cand_claim_slot: wp.array | None = None
+  claim_mask: int = 0
+  bvh_lower: wp.array | None = None
+  bvh_upper: wp.array | None = None
+  workspace_verts: wp.array | None = None
+  bodyflex_awake: wp.array | None = None
+
+
+@dataclasses.dataclass
 class CollisionContext:
   """Collision driver intermediate arrays.
 
@@ -911,6 +962,7 @@ class CollisionContext:
     epa_simplex2: GJK simplex vertices on geom 2          (4, naccdmax)
     epa_simplex_index1: simplex vertex indices on geom 1  (naccdmax,)
     epa_simplex_index2: simplex vertex indices on geom 2  (naccdmax,)
+    flex_ws: pre-allocated flex collision scratch buffers (or None)
   """
 
   collision_pair: wp.array
@@ -975,6 +1027,7 @@ class CollisionContext:
   epa_simplex2: wp.array = None
   epa_simplex_index1: wp.array = None
   epa_simplex_index2: wp.array = None
+  flex_ws: FlexWorkspace | None = None
 
 
 @wp.func
