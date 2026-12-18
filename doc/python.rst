@@ -1029,7 +1029,7 @@ To run the bindings' tests from the root of the cloned repository, use ``bazel t
 
 The Bazel build supports the Python versions listed in ``MODULE.bazel``, and installs the bindings' PyPI dependencies
 from ``pypi.org``. It covers the core bindings and offscreen rendering (``mujoco.Renderer`` and the GL contexts, see
-:ref:`PyRender`); the interactive viewer, MJX, and the USD exporter are not yet supported.
+:ref:`PyRender`); the interactive viewer, MuJoCo Studio, ``sysid``, MJX, and the USD exporter are not yet supported.
 
 
 .. _PyModule:

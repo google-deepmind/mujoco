@@ -202,7 +202,7 @@ The main targets are:
   like the one built with CMake, exports only the MuJoCo API. Add it to the ``dynamic_deps`` of a ``cc_binary`` or
   ``cc_shared_library`` that depends on ``@mujoco`` to link MuJoCo dynamically, for example to share one copy of MuJoCo
   with the Python bindings.
-- ``@mujoco//plugin/<name>:register``, where ``<name>`` is ``actuator``, ``elasticity``, ``sdf`` or ``sensor``: the
+- ``@mujoco//plugin/<name>:register``, where ``<name>`` is ``actuator``, ``sdf`` or ``sensor``: the
   bundled plugins, which register themselves when linked in.
 - ``@mujoco//python/mujoco``: the Python bindings, see :ref:`PyBuildBazel`.
 
@@ -227,7 +227,11 @@ The library links against ``@mujoco//:mujoco_shared`` and exports no symbols; lo
        deps = [":my_plugin_lib"],
    )
 
-To use single-precision floating point (``mjUSESINGLE``), build with ``--@mujoco//:single_precision``.
+To use single-precision floating point (``mjUSESINGLE``), build with ``--@mujoco//:single_precision``. On x86-64, AVX
+is enabled by default (matching CMake's ``MUJOCO_ENABLE_AVX``); pass ``--@mujoco//:enable_avx=false`` for pre-AVX CPUs.
+When building from the MuJoCo repository, ``.bazelrc`` also defines opt-in optimization presets: ``--config=release``
+combined with ``--config=thin_lto`` (Apple Clang), ``--config=thin_lto_lld`` (Linux Clang + LLD), or ``--config=lto``
+(GCC).
 
 The Bazel build is tested on Linux and macOS, and covers the MuJoCo library, ``simulate``, the plugins, the samples and
 the core Python bindings.
