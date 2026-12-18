@@ -599,8 +599,8 @@ def _make_cast_ray(
   """Build closest-hit or shadow-ray traversal specialized to the scene and backend."""
   ray_primitive = make_ray_primitive(geom_ray_types)
   # Extract scalar fields so cast_ray's closure does not retain OptixScene.
-  optix_extent, optix_grid, optix_planes, has_optix_flexes = (
-    (optix.extent, optix.grid, optix.planes, len(optix.flexes) > 0) if optix is not None else (0.0, 0, (), False)
+  optix_center, optix_grid, optix_planes, has_optix_flexes = (
+    (optix.center, optix.grid, optix.planes, len(optix.flexes) > 0) if optix is not None else (wp.vec3(0.0), 0, (), False)
   )
   wo = render_optix.get_wo() if optix is not None else None
 
@@ -639,6 +639,7 @@ def _make_cast_ray(
     ray_dir_world: wp.vec3,
     max_dist: float,
     cull_backfaces: bool,
+    optix_extent: wp.array[float],
   ) -> Tuple[int, float, wp.vec3, float, float, int, int]:
     dist = max_dist
     normal = wp.vec3(0.0, 0.0, 0.0)
@@ -649,10 +650,17 @@ def _make_cast_ray(
     geom_mesh_id = int(-1)
 
     if wp.static(wo is not None):
-      # Intersect the world's cell before traversing, including rays from cameras outside it.
-      intersects_cell, tmin, tmax = render_optix.cell_range(ray_origin_world, ray_dir_world, max_dist, wp.static(optix_extent))
-
-      origin = ray_origin_world + world_offset(worldid, wp.static(optix_grid), wp.static(3.0 * optix_extent))
+      local_origin = ray_origin_world - wp.static(optix_center)
+      if wp.static(optix_grid > 1):
+        # Intersect the world's cell before traversing, including rays from cameras outside it.
+        extent = optix_extent[0]
+        intersects_cell, tmin, tmax = render_optix.cell_range(local_origin, ray_dir_world, max_dist, extent)
+        origin = local_origin + world_offset(worldid, wp.static(optix_grid), 3.0 * extent)
+      else:
+        intersects_cell = max_dist >= 0.0
+        tmin = float(0.0)
+        tmax = wp.max(0.0, max_dist)
+        origin = local_origin
 
       if intersects_cell:
         if wp.static(first_hit):
@@ -935,6 +943,7 @@ def _make_compute_lighting(cast_ray_first_hit: wp.Function) -> wp.Function:
     enable_specular: bool,
     default_attenuation: bool,
     has_spot: bool,
+    optix_extent: wp.array[float],
   ) -> Tuple[wp.vec3, wp.vec3]:
     diff_rgb = wp.vec3(0.0)
     spec_rgb = wp.vec3(0.0)
@@ -1010,6 +1019,7 @@ def _make_compute_lighting(cast_ray_first_hit: wp.Function) -> wp.Function:
         L,
         max_t,
         cull_backfaces,
+        optix_extent,
       )
 
       if shadow_geom_id != -1:
@@ -1166,6 +1176,7 @@ def _build_megakernel(nlight: int, rc: RenderContext, block_dim: int = 0):
     splat_rgba: wp.array[wp.vec4],
     splat_bvh_id: wp.uint64,
     splat_group_root: wp.array[int],
+    optix_extent: wp.array[float],
     # Out:
     rgb_out: wp.array2d[wp.uint32],
     depth_out: wp.array2d[float],
@@ -1366,6 +1377,7 @@ def _build_megakernel(nlight: int, rc: RenderContext, block_dim: int = 0):
         ray_dir_world,
         max_cam_dist,
         wp.static(rc_static["enable_backface_culling"]),
+        optix_extent,
       )
       if wp.static(rc_static["zfar"] > 0.0):
         if geom_id != -1 and (dist * -ray_dir_local_cam[2]) > wp.static(rc_static["zfar"]) - znear_cam:
@@ -1598,6 +1610,7 @@ def _build_megakernel(nlight: int, rc: RenderContext, block_dim: int = 0):
           wp.static(rc_static["enable_specular"]),
           wp.static(rc_static["light_attenuation_is_default"]),
           wp.static(rc_static["has_spot_lights"]),
+          optix_extent,
         )
         result = result + wp.cw_mul(base_color, diff_rgb) + spec_rgb
 
@@ -1653,6 +1666,7 @@ def _build_megakernel(nlight: int, rc: RenderContext, block_dim: int = 0):
           wp.static(rc_static["enable_specular"]),
           True,
           False,
+          optix_extent,
         )
         result = result + wp.cw_mul(base_color, hl_diff) + hl_spec
 
@@ -1774,6 +1788,7 @@ def render(m: Model, d: Data, rc: RenderContext):
     rc.splat_rgba,
     rc.splat_bvh_id,
     rc.splat_group_root,
+    rc.optix.cell_extent if rc.optix is not None else wp.empty(0, dtype=float),
   ]
   outputs = [
     rc.rgb_data,

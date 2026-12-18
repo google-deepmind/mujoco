@@ -1406,6 +1406,7 @@ def rays(
           flg_static,
           bodyexclude,
           rc.bvh_id,
+          rc.optix.cell_extent,
           rc.mesh_bvh_id,
           rc.mesh_bvh_rot,
           rc.hfield_bvh_id,

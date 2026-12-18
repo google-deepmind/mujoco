@@ -3456,7 +3456,11 @@ class OptixScene:
                            instances of analytic geoms scale to their bounds (0 if unused)
     instances: OptiX instance records (nworld, nenabled geom)
     ias: instance acceleration structure over all worlds (warp_optix.Accel)
-    extent: half-size of the region each world's bounded geometry and rays occupy
+    center: world-space center of each world's cell (from mjStatistic.center)
+    extent: minimum half-size of the region each world's bounded geometry and rays occupy
+    cell_extent: current shared half-size of each world's cell on device (1,); expands to the
+                 farthest visible bounded geom or flex vertex within the float32 grid bound, so a
+                 far outlier in one world widens spacing and reduces float32 precision for siblings
     planes: enabled plane geom ids, which cast_ray intersects without the IAS
     grid: worlds per axis of the cubic world grid
     write_instances: kernel writing `instances` from the current geom poses
@@ -3472,7 +3476,9 @@ class OptixScene:
   primitive_traversable: int
   instances: wp.array2d
   ias: object
+  center: wp.vec3
   extent: float
+  cell_extent: wp.array
   planes: tuple
   grid: int
   write_instances: wp.Kernel
