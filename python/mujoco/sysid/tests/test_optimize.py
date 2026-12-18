@@ -121,3 +121,109 @@ def test_scipy_parallel_fd_backend_rejects_jacobian():
     )
 
   assert calls["residual"] == 0
+
+
+def test_calculate_intervals_is_accurate_for_ill_conditioned_jacobian():
+  """Intervals and covariance come from the SVD of J, not eig(J^T J)."""
+  rng = np.random.default_rng(0)
+  u, _ = np.linalg.qr(rng.standard_normal((50, 2)))
+  angle = 0.3
+  v = np.array(
+      [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+  )
+  singular_values = np.array([1.0, 1e-7])
+  r = rng.standard_normal(50)
+
+  _, reference = optimize.calculate_intervals([r], u @ v.T)
+  cov, intervals = optimize.calculate_intervals(
+      [r], u @ np.diag(singular_values) @ v.T
+  )
+
+  # Same residual and dof, so the ratio is sqrt(diag((J^T J)^-1)).
+  expected_ratio = np.sqrt((v**2 / singular_values**2).sum(axis=1))
+  np.testing.assert_allclose(intervals / reference, expected_ratio, rtol=1e-6)
+  s2 = np.dot(r, r) / (r.size - 2)
+  expected_cov = s2 * ((v / singular_values) @ (v / singular_values).T)
+  np.testing.assert_allclose(cov, expected_cov, rtol=1e-6)
+
+
+def test_calculate_intervals_rank_deficient_covariance_is_accurate():
+  """Null singular values do not corrupt identifiable entries of Sigma_X."""
+  rng = np.random.default_rng(1)
+  col_dup = rng.standard_normal((50, 1))
+  cols_id = rng.standard_normal((50, 2))
+  jac = np.hstack([col_dup, col_dup, cols_id])
+  r = rng.standard_normal(50)
+
+  cov, intervals = optimize.calculate_intervals([r], jac)
+  assert np.all(np.isinf(intervals[:2]))
+  assert np.all(np.isfinite(intervals[2:]))
+
+  # Identifiable sub-block (params 2, 3) matches the reduced full-rank problem
+  # scaled to the same dof = 50 - 4.
+  s2 = np.dot(r, r) / (r.size - jac.shape[1])
+  jac_reduced = np.hstack([col_dup, cols_id])
+  expected_id_cov = s2 * np.linalg.inv(jac_reduced.T @ jac_reduced)[1:, 1:]
+  np.testing.assert_allclose(cov[2:, 2:], expected_id_cov, rtol=1e-10)
+
+  # Covariance floor scales with s_max (scale-invariant on small Jacobians).
+  cov_small, intervals_small = optimize.calculate_intervals(
+      [np.ones(3)], 1e-10 * np.array([[1.0, 0.0], [0.0, 0.0], [0.0, 0.0]])
+  )
+  assert np.isfinite(intervals_small[0]) and np.isinf(intervals_small[1])
+  assert cov_small[1, 1] > cov_small[0, 0] * 1e14
+
+
+def test_calculate_intervals_without_residual_dof():
+  for residuals, jac in [
+      ([np.array([0.1, 0.2])], np.eye(2)),  # dof == 0
+      ([np.array([0.1, 0.2])], np.ones((2, 3))),  # dof < 0
+  ]:
+    covariance, intervals = optimize.calculate_intervals(residuals, jac)
+    assert covariance.shape == (jac.shape[1], jac.shape[1])
+    assert np.all(np.isnan(covariance))
+    assert np.all(np.isinf(intervals))
+
+
+def test_calculate_intervals_wide_jacobian():
+  """Full Vt when J.shape[0] < n_params < final_r.size avoids shape errors."""
+  jac = np.array([[1.0, 0.0, 0.0], [0.0, 2.0, 0.0]])
+  residuals = [np.zeros(10)]
+  cov, intervals = optimize.calculate_intervals(residuals, jac)
+  assert cov.shape == (3, 3)
+  assert np.isinf(intervals[2])
+  assert np.all(intervals[:2] == 0.0)
+
+
+def test_calculate_intervals_zero_jacobian_no_warning():
+  """A zero Jacobian avoids 0/0 warnings and returns infinite intervals."""
+  for residuals in [[np.array([0.1, 0.2, 0.3])], [np.zeros(3)]]:
+    with np.errstate(divide="raise", invalid="raise"):
+      covariance, intervals = optimize.calculate_intervals(
+          residuals, np.zeros((3, 2))
+      )
+    assert covariance.shape == (2, 2)
+    assert np.all(np.isinf(intervals))
+
+  # Zero residual with rank-deficient J avoids 0 * inf -> nan.
+  jac_rank1 = np.array([[1.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]])
+  with np.errstate(divide="raise", invalid="raise"):
+    _, zero_r_intervals = optimize.calculate_intervals([np.zeros(4)], jac_rank1)
+  assert zero_r_intervals[0] == 0.0
+  assert np.isinf(zero_r_intervals[1])
+
+
+def test_calculate_intervals_thresholds_by_parameter_row():
+  """v_zero_thresh scales by parameter row V[j, :], not column V[:, j]."""
+  # sqrt(0.5) * v_zero_thresh < eps < c * v_zero_thresh separates row vs col.
+  eps = 0.85e-8
+  c = np.sqrt(1.0 - eps**2)
+  s2 = np.sqrt(0.5)
+  v0 = np.array([0.0, s2, s2])
+  v1 = np.array([c, -eps * s2, eps * s2])
+  # Null vector v2 = v0 x v1 = [eps, c*s2, -c*s2]: row 0 max is c ~= 1
+  # (eps / c < 1e-8 -> finite); col 0 max is s2 (eps / s2 > 1e-8 -> inf).
+  jac = np.vstack([2.0 * v0, v1, np.zeros((2, 3))])
+  _, intervals = optimize.calculate_intervals([np.ones(4)], jac)
+  assert np.isfinite(intervals[0])
+  assert np.isinf(intervals[1]) and np.isinf(intervals[2])

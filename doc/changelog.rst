@@ -64,8 +64,8 @@ Studio
   plane position, and opacity controls in the Visualization panel), supporting both ``mjGEOM_SDF`` geoms and
   octree-compiled meshes, and added ``sdf_axis``, ``sdf_position``, and ``sdf_opacity`` to :ref:`mjvOption`.
 
-Python bindings
-^^^^^^^^^^^^^^^
+System Identification
+^^^^^^^^^^^^^^^^^^^^^
 
 .. admonition:: Breaking API changes
    :class: attention
@@ -83,6 +83,12 @@ Python bindings
 
      **Migration:** Pass ``target="both"`` explicitly to preserve the previous behavior.
 
+- Fixed ``mujoco.sysid.apply_param_modifiers_spec`` mutating the caller's ``MjSpec`` in place and
+  ``mujoco.sysid.save_results`` writing the initial spec instead of the identified parameters.
+- Fixed ``mujoco.sysid.SignalTransform`` aligning signals and ``sensor_weights`` by index instead of by sensor name.
+- Fixed ``mujoco.sysid.calculate_intervals`` on ill-conditioned, rank-deficient, zero-residual, and low-DOF problems;
+  previously, it could return inaccurate or negative covariance and ``NaN`` confidence intervals.
+
 Bug fixes
 ^^^^^^^^^
 - Fixed precision loss in capsule--capsule and sphere--capsule collisions under large common translations in MuJoCo
@@ -92,12 +98,9 @@ Bug fixes
   thanks to :github:user:`M-Colley`).
 - Fixed :ref:`mj_camlight` freezing ``trackcom`` and ``targetbodycom`` cameras and lights on or targeting static bodies
   when sleep is enabled (and updated their sleep state tracking, also in MuJoCo Warp).
-- Fixed ``mujoco.sysid.apply_param_modifiers_spec`` mutating the caller's ``MjSpec`` in place and
-  ``mujoco.sysid.save_results`` writing the initial spec instead of the identified parameters.
 - Stopped mapping ``newton:contactAdhesion`` (a distance) to and from :ref:`geom/adhesion<body-geom-adhesion>` (a
   force) in the OpenUSD decoder and exporter; previously, authored values were copied directly despite incompatible
   units (:issue:`3472`, reported by :github:user:`andrewkaufman`).
-- Fixed ``mujoco.sysid.SignalTransform`` aligning signals and ``sensor_weights`` by index instead of by sensor name.
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------

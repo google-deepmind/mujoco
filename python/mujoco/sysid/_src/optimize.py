@@ -305,13 +305,19 @@ def calculate_intervals(
     residuals_star: List of residual arrays at the optimum.
     J: Jacobian matrix at the optimum, shape ``(n_residuals, n_params)``.
     alpha: Significance level for the confidence intervals.
-    lambda_zero_thresh: Threshold below which eigenvalues are treated as zero.
+    lambda_zero_thresh: Relative threshold on eigenvalues (s^2) of J^T J below
+      which they are treated as zero.
     v_zero_thresh: Threshold below which eigenvector elements are treated as
       zero.
 
   Returns:
     ``(Sigma_X, intervals)`` — the parameter covariance matrix and the
-    half-width confidence intervals for each parameter.
+    half-width confidence intervals for each parameter. For unidentifiable
+    parameters, ``intervals`` is ``inf``, whereas ``Sigma_X`` is computed with
+    floored singular values so those rows/columns remain finite (large for
+    nonzero residuals, ``0`` for zero residuals); check ``intervals`` before
+    reading ``Sigma_X`` directly. When residual degrees of freedom are
+    ``<= 0``, ``Sigma_X`` is ``NaN`` and ``intervals`` is ``inf``.
   """
   if J is None or J.size == 0:
     return np.empty((0, 0)), np.empty((0,))
@@ -321,54 +327,64 @@ def calculate_intervals(
   # remaining variance in the residual is due to sensor noise.
   # Dividing by n - p is an unbiased estimate of the noise.
   final_r = np.concatenate(residuals_star)
-  s2 = np.dot(final_r, final_r) / (final_r.size - J.shape[1])
-  H = J.T @ J
+  n_params = J.shape[1]
+  dof = final_r.size - n_params
+  if dof <= 0:  # No residual degrees of freedom to estimate the noise from.
+    return np.full((n_params, n_params), np.nan), np.full(n_params, np.inf)
+  s2 = np.dot(final_r, final_r) / dof
 
-  # Calculate the diagonals of the inverse of H
+  # Calculate the diagonals of the inverse of H = J^T J
   # using the observation that division by zero
   # of eig(H) close to zero is canceled by numerically
-  # zero elements of the eigenvectors
+  # zero elements of the eigenvectors.
   # That is numerically zero eigenvalues only
   # cause a confidence bound to be infinite if that eigenvalue
-  # has a numerically non-zero effect on the considered parameter
-  lamb, V = np.linalg.eigh(H)
-  lamb_max = np.max(lamb)
+  # has a numerically non-zero effect on the considered parameter.
+  # H = J^T J = V diag(s^2) V^T from the SVD of J, avoiding forming J^T J and
+  # squaring cond(J). Callers using return_pred_all=True can pass residuals
+  # longer than J.shape[0], so J.shape[0] < n_params is reachable when dof > 0
+  # and needs full_matrices=True to get a full (n_params, n_params) Vt.
+  _, s_svd, Vt = np.linalg.svd(
+      np.asarray(J, dtype=float), full_matrices=(J.shape[0] < n_params)
+  )
+  s = np.zeros(n_params)
+  s[: s_svd.size] = s_svd
+  V = Vt.T
+  s_max = s[0]  # np.linalg.svd returns singular values in descending order.
+  s_zero_thresh = np.sqrt(lambda_zero_thresh) * s_max
   diag_inv_H = []
-  for j in range(H.shape[0]):
+  for j in range(n_params):
     inv_H_jj = 0.0
-    v_j_max = np.max(np.abs(V[:, j]))
-    for i in range(H.shape[0]):
-      lambda_i = lamb[i]
-      if lambda_i / lamb_max < lambda_zero_thresh:
-        lambda_i = 0.0
+    v_j_max = np.max(np.abs(V[j, :]))  # Row j: parameter j's components.
+    for i in range(n_params):
+      s_i = 0.0 if (s_max == 0 or s[i] < s_zero_thresh) else s[i]
 
       v_j_i = V[j, i]
       if np.abs(v_j_i / v_j_max) < v_zero_thresh:
         v_j_i = 0.0
 
-      if lambda_i == 0.0 and v_j_i != 0.0:
+      if s_i == 0.0 and v_j_i != 0.0:
         inv_H_jj += np.inf
-      elif lambda_i == 0.0 and v_j_i == 0.0:
+      elif s_i == 0.0 and v_j_i == 0.0:
         pass
       else:
-        inv_H_jj += v_j_i**2 / lambda_i
+        inv_H_jj += (v_j_i / s_i) ** 2
     diag_inv_H.append(inv_H_jj)
   diag_inv_H = np.array(diag_inv_H)
 
-  # In general eigenvalue decomposition should be more accurate
-  # than calculating the inverse of H using a general method
   # TODO(levi): expand the eigenvalue/eigenvector element
-  # cancelation above to the full inverse matrix
-  # inv_H = V @ np.diag(np.divide(
-  #     1, lamb, out=np.inf*np.zeros_like(lamb),
-  #     where=lamb != 0.0)) @ V.T
-  lamb[lamb == 0] = lambda_zero_thresh
-  inv_H = V @ np.diag(1 / lamb) @ V.T
-  # print('inv test')
-  # print(np.diag(inv_H @ H))
-  # print(np.diag(np.linalg.inv(H) @ H)))
+  # cancelation above to the full inverse matrix.
+  # Floor near-zero singular values at the same relative threshold so roundoff
+  # in null-space singular values (~eps * s_max) does not corrupt Sigma_X for
+  # identifiable parameters.
+  s_floor = s_zero_thresh if s_max > 0 else np.sqrt(lambda_zero_thresh)
+  s_safe = np.maximum(s, s_floor)
+  V_scaled = V / s_safe
+  inv_H = V_scaled @ V_scaled.T
   Sigma_X = s2 * inv_H
-  intervals = np.sqrt(diag_inv_H * s2) * scipy.special.stdtrit(
-      final_r.size - J.shape[1], 1 - alpha / 2
+  inf = np.isinf(diag_inv_H)
+  intervals = np.full(diag_inv_H.shape, np.inf)
+  intervals[~inf] = np.sqrt(diag_inv_H[~inf] * s2) * scipy.special.stdtrit(
+      dof, 1 - alpha / 2
   )
   return Sigma_X, intervals
