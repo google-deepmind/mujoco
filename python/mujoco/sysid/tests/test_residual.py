@@ -79,6 +79,48 @@ def gain_problem():
   return sequence, params, residual_fn
 
 
+@pytest.mark.parametrize("optimizer", ["scipy", "scipy_parallel_fd", "mujoco"])
+def test_conditioning_keeps_initial_parameters(gain_problem, optimizer):
+  _, params, residual_fn = gain_problem
+  initial = params.as_vector().copy()
+  options = {} if optimizer == "mujoco" else {"diff_step": 0.05}
+
+  fitted, _ = sysid.optimize(
+      params,
+      residual_fn,
+      optimizer=optimizer,
+      check_conditioning=True,
+      verbose=False,
+      **options,
+  )
+
+  np.testing.assert_array_equal(params.as_vector(), initial)
+  np.testing.assert_allclose(fitted.as_vector(), [1.5], atol=1e-6)
+
+
+def test_failed_conditioning_keeps_initial_parameters(gain_problem):
+  _, params, residual_fn = gain_problem
+  initial = params.as_vector().copy()
+
+  def failing_residual(x, working_params):
+    result = residual_fn(x, working_params)
+    if not np.array_equal(x.ravel(), initial):
+      raise RuntimeError("perturbed model could not be evaluated")
+    return result
+
+  with pytest.raises(RuntimeError, match="perturbed model"):
+    sysid.optimize(
+        params,
+        failing_residual,
+        optimizer="scipy",
+        check_conditioning=True,
+        diff_step=0.05,
+        verbose=False,
+    )
+
+  np.testing.assert_array_equal(params.as_vector(), initial)
+
+
 def test_return_pred_all_override_does_not_change_captured_default(
     gain_problem,
 ):
