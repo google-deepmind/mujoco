@@ -36,6 +36,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import vec5
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec8
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec8i
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec_pluginattr
+from mujoco.mjx.third_party.mujoco_warp._src.warp_util import cache_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import event_scope
 
 wp.set_module_options({"enable_backward": False, "default_grid_stride": False})
@@ -43,6 +44,7 @@ wp.set_module_options({"enable_backward": False, "default_grid_stride": False})
 _MAX_SEEDS_PER_SIDE = 96
 _MAX_SDF_SEEDS = 2 * _MAX_SEEDS_PER_SIDE
 _MAX_SDF_CAND = 64
+_MAX_SENSOR_CAND = 12
 _MAX_SDF_POLISH = 3
 _OCT_STOP_DEPTH = 4
 _OCT_COARSE_CUT = 48
@@ -1553,25 +1555,6 @@ def _prim_geom_dist(sg: SdfGeom, p: wp.vec3) -> float:
   return -MJ_MAXVAL
 
 
-@wp.func
-def _detect_margin_and_sensor(
-  # Model:
-  geom_margin: wp.array2d[float],
-  geom_gap: wp.array2d[float],
-  pair_margin: wp.array2d[float],
-  pair_gap: wp.array2d[float],
-  # In:
-  geoms: wp.vec2i,
-  pairid: wp.vec2i,
-  worldid: int,
-) -> Tuple[int, float]:
-  """Returns (is_sensor, detect_margin) without running full material mixing."""
-  if pairid[1] >= 0:
-    return 1, MJ_MAXVAL
-  margin, gap = contact_margin_gap(geom_margin, geom_gap, pair_margin, pair_gap, geoms, pairid[0], worldid)
-  return 0, margin + gap
-
-
 @wp.kernel
 def _sdf_seed_oct_prim(
   # Model:
@@ -1602,6 +1585,7 @@ def _sdf_seed_oct_prim(
   nsdf_in: wp.array[int],
   sdf_collisionid_in: wp.array[int],
   n_polish: int,
+  sensor_pass: int,
   deterministic: int,
   # Out:
   sdf_nseed_out: wp.array[int],
@@ -1618,6 +1602,8 @@ def _sdf_seed_oct_prim(
   lane = tid - side * _SEED_LANES_PER_SIDE
 
   contact_tid = sdf_collisionid_in[sdfid]
+  if contact_tid < 0:
+    return
   geoms = collision_pair_in[contact_tid]
   src_g = geoms[0] if side == 0 else geoms[1]
   src_type = geom_type[src_g]
@@ -1626,10 +1612,18 @@ def _sdf_seed_oct_prim(
   if src_type == GeomType.SDF and geom_plugin_index[src_g] != -1:
     return
 
+  pairid = collision_pairid_in[contact_tid]
+  if sensor_pass == 0:
+    if pairid[0] < -1:
+      return
+  elif pairid[1] < 0:
+    return
+
   worldid = collision_worldid_in[contact_tid]
-  is_sensor, detect_margin = _detect_margin_and_sensor(
-    geom_margin, geom_gap, pair_margin, pair_gap, geoms, collision_pairid_in[contact_tid], worldid
-  )
+  detect_margin = float(MJ_MAXVAL)
+  if sensor_pass == 0:
+    margin, gap = contact_margin_gap(geom_margin, geom_gap, pair_margin, pair_gap, geoms, pairid[0], worldid)
+    detect_margin = margin + gap
 
   sg1 = _init_sdf_geom(
     geom_type,
@@ -1664,7 +1658,7 @@ def _sdf_seed_oct_prim(
     geoms[1],
   )
 
-  if is_sensor == 0:
+  if sensor_pass == 0:
     pair_cull = _init_box_cull(sg2, sg1, wp.max(0.0, detect_margin), 1)
     if not _box_cull_overlaps(pair_cull, sg2.aabb_center, sg2.aabb_half):
       return
@@ -1673,8 +1667,8 @@ def _sdf_seed_oct_prim(
   dst = sg2 if side == 0 else sg1
   r_ref = _pair_r_ref(sg1.rbound, sg2.rbound)
   max_pad = 0.015 * r_ref if n_polish > 0 else 0.0
-  aabb_pad = (wp.max(0.0, detect_margin) + max_pad) if is_sensor == 0 else 0.0
-  cull = _init_box_cull(src, dst, aabb_pad, 0 if is_sensor != 0 else 1)
+  aabb_pad = (wp.max(0.0, detect_margin) + max_pad) if sensor_pass == 0 else 0.0
+  cull = _init_box_cull(src, dst, aabb_pad, 0 if sensor_pass != 0 else 1)
   side_cnt_idx = 2 * sdfid + side
 
   # path B: analytic primitive source
@@ -1692,7 +1686,7 @@ def _sdf_seed_oct_prim(
     h_est = 0.25 * r_ref
     for idx in range(lane, npts, _SEED_LANES_PER_SIDE):
       xs, ns = _primitive_sample(src.geom_type, sz, idx)
-      if is_sensor != 0 and _sensor_faces_dst(dst, cull, xs, ns) == 0:
+      if sensor_pass != 0 and _sensor_faces_dst(dst, cull, xs, ns) == 0:
         continue
       _push_raw_seed(
         oct_child,
@@ -1758,7 +1752,7 @@ def _sdf_seed_oct_prim(
     rn2 = wp.length(bh2)
     if cmin2 > rn2 or cmax2 < -rn2:
       continue
-    if is_sensor == 0 and dst_is_prim != 0 and is_leaf_top == 0:
+    if sensor_pass == 0 and dst_is_prim != 0 and is_leaf_top == 0:
       d_c2 = _prim_geom_dist(dst, cull.rot * bc2 + cull.trans)
       if d_c2 > detect_margin + 1.25 * rn2 + max_pad:
         continue
@@ -1783,7 +1777,7 @@ def _sdf_seed_oct_prim(
         rn3 = wp.length(bh3)
         if cmin3 > rn3 or cmax3 < -rn3:
           continue
-        if is_sensor == 0 and dst_is_prim != 0:
+        if sensor_pass == 0 and dst_is_prim != 0:
           d_c3 = _prim_geom_dist(dst, cull.rot * bc3 + cull.trans)
           if d_c3 > detect_margin + 1.25 * rn3 + max_pad:
             continue
@@ -1805,7 +1799,7 @@ def _sdf_seed_oct_prim(
         cmin4, cmax4 = _oct_node_minmax(cf4)
         if cmin4 <= 0.0 and cmax4 >= 0.0:
           ok_s, xs, ns = _oct_node_zero_sample(bc4, bh4, cf4)
-          if ok_s != 0 and (is_sensor == 0 or _sensor_faces_dst(dst, cull, xs, ns) != 0):
+          if ok_s != 0 and (sensor_pass == 0 or _sensor_faces_dst(dst, cull, xs, ns) != 0):
             h_node = 2.0 * wp.max(bh4)
             _push_raw_seed(
               oct_child,
@@ -1865,6 +1859,7 @@ def _sdf_seed_bvh(
   nsdf_in: wp.array[int],
   sdf_collisionid_in: wp.array[int],
   n_polish: int,
+  sensor_pass: int,
   # Out:
   sdf_nseed_out: wp.array[int],
   sdf_seed_xsrc_out: wp.array[wp.vec3],
@@ -1880,6 +1875,8 @@ def _sdf_seed_bvh(
   lane = tid - side * _SEED_LANES_PER_SIDE
 
   contact_tid = sdf_collisionid_in[sdfid]
+  if contact_tid < 0:
+    return
   geoms = collision_pair_in[contact_tid]
   src_g = geoms[0] if side == 0 else geoms[1]
   src_type = geom_type[src_g]
@@ -1888,10 +1885,18 @@ def _sdf_seed_bvh(
   if is_mesh == 0 and is_plugin_sdf == 0:
     return
 
+  pairid = collision_pairid_in[contact_tid]
+  if sensor_pass == 0:
+    if pairid[0] < -1:
+      return
+  elif pairid[1] < 0:
+    return
+
   worldid = collision_worldid_in[contact_tid]
-  is_sensor, detect_margin = _detect_margin_and_sensor(
-    geom_margin, geom_gap, pair_margin, pair_gap, geoms, collision_pairid_in[contact_tid], worldid
-  )
+  detect_margin = float(MJ_MAXVAL)
+  if sensor_pass == 0:
+    margin, gap = contact_margin_gap(geom_margin, geom_gap, pair_margin, pair_gap, geoms, pairid[0], worldid)
+    detect_margin = margin + gap
 
   sg1 = _init_sdf_geom(
     geom_type,
@@ -1926,7 +1931,7 @@ def _sdf_seed_bvh(
     geoms[1],
   )
 
-  if is_sensor == 0:
+  if sensor_pass == 0:
     pair_cull = _init_box_cull(sg2, sg1, wp.max(0.0, detect_margin), 1)
     if not _box_cull_overlaps(pair_cull, sg2.aabb_center, sg2.aabb_half):
       return
@@ -1940,8 +1945,8 @@ def _sdf_seed_bvh(
   r_ref = _pair_r_ref(sg1.rbound, sg2.rbound)
   h_target = r_ref / 12.0
   max_pad = 0.015 * r_ref if n_polish > 0 else 0.0
-  aabb_pad = (wp.max(0.0, detect_margin) + (0.0 if is_mesh != 0 else max_pad)) if is_sensor == 0 else 0.0
-  cull = _init_box_cull(src, dst, aabb_pad, 0 if is_sensor != 0 else 1)
+  aabb_pad = (wp.max(0.0, detect_margin) + (0.0 if is_mesh != 0 else max_pad)) if sensor_pass == 0 else 0.0
+  cull = _init_box_cull(src, dst, aabb_pad, 0 if sensor_pass != 0 else 1)
   side_cnt_idx = 2 * sdfid + side
 
   # 5-level binary BVH split across 32 lanes (shared between mesh BVH and plugin MC-mesh BVH)
@@ -1995,13 +2000,13 @@ def _sdf_seed_bvh(
         continue
       fn = fn / fn_len
       cen = (va + vb + vc) * (1.0 / 3.0)
-      if is_sensor != 0 and _sensor_faces_dst(dst, cull, cen, fn) == 0:
+      if sensor_pass != 0 and _sensor_faces_dst(dst, cull, cen, fn) == 0:
         continue
       # pick deepest of centroid + 3 vertices (centroid first avoids shared-vertex ties)
-      best_d = MJ_MAXVAL if is_sensor != 0 else detect_margin
+      best_d = MJ_MAXVAL if sensor_pass != 0 else detect_margin
       best_pt = cen
       found = int(0)
-      pad_m = wp.max(0.0, detect_margin) if is_sensor == 0 else 0.0
+      pad_m = wp.max(0.0, detect_margin) if sensor_pass == 0 else 0.0
       for vi in range(4):
         pt = cen if vi == 0 else (va if vi == 1 else (vb if vi == 2 else vc))
         p_dst = cull.rot * pt + cull.trans
@@ -2043,7 +2048,7 @@ def _sdf_seed_bvh(
         bvhadr,
         cur,
       )
-      if ok_b != 0 and (is_sensor == 0 or _sensor_faces_dst(dst, cull, xs, ns) != 0):
+      if ok_b != 0 and (sensor_pass == 0 or _sensor_faces_dst(dst, cull, xs, ns) != 0):
         h_eff = wp.max(2.0 * wp.max(bh), 0.5 * h_target)
         _push_raw_seed(
           oct_child,
@@ -2113,6 +2118,7 @@ def _sdf_seed_eval(
   sdf_nseed_in: wp.array[int],
   sdf_seed_h_in: wp.array[float],
   n_polish: int,
+  sensor_pass: int,
   # Out:
   sdf_seed_pos_out: wp.array[wp.vec3],
   sdf_seed_normal_out: wp.array[wp.vec3],
@@ -2133,9 +2139,12 @@ def _sdf_seed_eval(
   contact_tid = sdf_collisionid_in[sdfid]
   geoms = collision_pair_in[contact_tid]
   worldid = collision_worldid_in[contact_tid]
-  is_sensor, detect_margin = _detect_margin_and_sensor(
-    geom_margin, geom_gap, pair_margin, pair_gap, geoms, collision_pairid_in[contact_tid], worldid
-  )
+  detect_margin = float(MJ_MAXVAL)
+  if sensor_pass == 0:
+    margin, gap = contact_margin_gap(
+      geom_margin, geom_gap, pair_margin, pair_gap, geoms, collision_pairid_in[contact_tid][0], worldid
+    )
+    detect_margin = margin + gap
 
   sg1 = _init_sdf_geom(
     geom_type,
@@ -2176,9 +2185,9 @@ def _sdf_seed_eval(
   r_ref = _pair_r_ref(sg1.rbound, sg2.rbound)
   h_local = sdf_seed_h_in[slot]
   pad_cand = wp.min(0.15 * h_local, 0.015 * r_ref) if (n_polish > 0 and src.geom_type != GeomType.MESH) else 0.0
-  qm = MJ_MAXVAL if is_sensor != 0 else (detect_margin + pad_cand)
+  qm = MJ_MAXVAL if sensor_pass != 0 else (detect_margin + pad_cand)
   if dst_is_bvh_mesh != 0:
-    max_dist = MJ_MAXVAL if is_sensor != 0 else wp.max(wp.max(0.0, qm), 0.25 * r_ref)
+    max_dist = MJ_MAXVAL if sensor_pass != 0 else wp.max(wp.max(0.0, qm), 0.25 * r_ref)
   else:
     max_dist = qm
 
@@ -2207,7 +2216,7 @@ def _sdf_seed_eval(
       max_dist,
       r_ref,
     )
-    if ok == 0 or (is_sensor == 0 and not (dist_q < qm)):
+    if ok == 0 or (sensor_pass == 0 and not (dist_q < qm)):
       sdf_seed_dist_out[slot] = MJ_MAXVAL
       return
     dist = dist_q
@@ -2293,6 +2302,7 @@ def _sdf_select(
   sdf_seed_normal_in: wp.array[wp.vec3],
   sdf_seed_dist_in: wp.array[float],
   cand_cap: int,
+  sensor_pass: int,
   # Out:
   sdf_seed_mind2_out: wp.array[float],
   sdf_total_cand_out: wp.array[int],
@@ -2316,9 +2326,12 @@ def _sdf_select(
   contact_tid = sdf_collisionid_in[sdfid]
   geoms = collision_pair_in[contact_tid]
   worldid = collision_worldid_in[contact_tid]
-  is_sensor, detect_margin = _detect_margin_and_sensor(
-    geom_margin, geom_gap, pair_margin, pair_gap, geoms, collision_pairid_in[contact_tid], worldid
-  )
+  detect_margin = float(MJ_MAXVAL)
+  if sensor_pass == 0:
+    margin, gap = contact_margin_gap(
+      geom_margin, geom_gap, pair_margin, pair_gap, geoms, collision_pairid_in[contact_tid][0], worldid
+    )
+    detect_margin = margin + gap
 
   rb_id = worldid % geom_rbound.shape[0]
   r1 = geom_rbound[rb_id, geoms[0]]
@@ -2345,12 +2358,12 @@ def _sdf_select(
         best_p = p
         best_n = sdf_seed_normal_in[k]
         has_best = 1
-    if _is_valid_num(d) and (d < detect_margin if is_sensor == 0 else d < MJ_MAXVAL):
+    if _is_valid_num(d) and d < detect_margin:
       sdf_seed_mind2_out[k] = MJ_MAXVAL
       n_act += 1
     else:
       sdf_seed_mind2_out[k] = -1.0
-      if is_sensor == 0 and _is_valid_num(d) and d < MJ_MAXVAL:
+      if sensor_pass == 0 and _is_valid_num(d) and d < MJ_MAXVAL:
         n_near += 1
 
   if has_best != 0:
@@ -2364,9 +2377,10 @@ def _sdf_select(
 
   local_cand = _vec_cand_idx()
   ncand = int(0)
-  act_budget = wp.min(_MAX_SDF_CAND, k_max + 8)
+  act_budget = _MAX_SENSOR_CAND if sensor_pass != 0 else wp.min(_MAX_SDF_CAND, k_max + 8)
   if n_act > 0:
     for s in range(act_budget):
+      # Sensor pass selects the closest distinct clusters instead of spreading via FPS.
       idx = _fps_next_pick(
         seed_base,
         n0,
@@ -2374,7 +2388,7 @@ def _sdf_select(
         0,
         0,
         r_merge2,
-        1 if s == 0 else 0,
+        1 if (s == 0 or sensor_pass != 0) else 0,
         sdf_cand_idx_out,
         sdf_seed_pos_in,
         sdf_seed_normal_in,
@@ -2469,6 +2483,7 @@ def _sdf_polish(
   sdf_seed_h_in: wp.array[float],
   n_polish: int,
   cand_cap: int,
+  sensor_pass: int,
   # Out:
   sdf_seed_pos_out: wp.array[wp.vec3],
   sdf_seed_normal_out: wp.array[wp.vec3],
@@ -2486,9 +2501,12 @@ def _sdf_polish(
   contact_tid = sdf_collisionid_in[sdfid]
   geoms = collision_pair_in[contact_tid]
   worldid = collision_worldid_in[contact_tid]
-  is_sensor, detect_margin = _detect_margin_and_sensor(
-    geom_margin, geom_gap, pair_margin, pair_gap, geoms, collision_pairid_in[contact_tid], worldid
-  )
+  detect_margin = float(MJ_MAXVAL)
+  if sensor_pass == 0:
+    margin, gap = contact_margin_gap(
+      geom_margin, geom_gap, pair_margin, pair_gap, geoms, collision_pairid_in[contact_tid][0], worldid
+    )
+    detect_margin = margin + gap
 
   sg1 = _init_sdf_geom(
     geom_type,
@@ -2534,7 +2552,7 @@ def _sdf_polish(
   tr_rad = 4.0 * h_s
   tr_rad2 = tr_rad * tr_rad
   if dst_is_bvh_mesh != 0:
-    max_dist = MJ_MAXVAL if is_sensor != 0 else wp.max(wp.max(detect_margin + tr_rad, 0.0), 0.25 * r_ref)
+    max_dist = MJ_MAXVAL if sensor_pass != 0 else wp.max(wp.max(detect_margin + tr_rad, 0.0), 0.25 * r_ref)
   else:
     max_dist = MJ_MAXVAL
   face_lim = -0.25 if dst_is_bvh_mesh != 0 else 0.25
@@ -2647,226 +2665,317 @@ def _sdf_polish(
   sdf_seed_dist_out[idx] = dist
 
 
-@wp.kernel
-def _sdf_reduce_emit(
-  # Model:
-  opt_fricmix: int,
-  opt_solmix: int,
-  geom_type: wp.array[int],
-  geom_condim: wp.array[int],
-  geom_priority: wp.array[int],
-  geom_solref: wp.array2d[wp.vec2],
-  geom_solimp: wp.array2d[vec5],
-  geom_aabb: wp.array3d[wp.vec3],
-  geom_rbound: wp.array2d[float],
-  geom_friction: wp.array2d[wp.vec3],
-  geom_margin: wp.array2d[float],
-  geom_gap: wp.array2d[float],
-  geom_adhesion: wp.array2d[float],
-  pair_dim: wp.array[int],
-  pair_solref: wp.array2d[wp.vec2],
-  pair_solreffriction: wp.array2d[wp.vec2],
-  pair_solimp: wp.array2d[vec5],
-  pair_margin: wp.array2d[float],
-  pair_gap: wp.array2d[float],
-  pair_adhesion: wp.array2d[float],
-  pair_friction: wp.array2d[vec5],
-  # Data in:
-  geom_xquat_in: wp.array2d[wp.quat],
-  naconmax_in: int,
-  # In:
-  collision_pair_in: wp.array[wp.vec2i],
-  collision_pairid_in: wp.array[wp.vec2i],
-  collision_worldid_in: wp.array[int],
-  nsdf_in: wp.array[int],
-  sdf_collisionid_in: wp.array[int],
-  sdf_nseed_in: wp.array[int],
-  sdf_cand_start_in: wp.array[int],
-  sdf_ncand_in: wp.array[int],
-  sdf_cand_idx_in: wp.array[int],
-  sdf_seed_pos_in: wp.array[wp.vec3],
-  sdf_seed_normal_in: wp.array[wp.vec3],
-  sdf_seed_dist_in: wp.array[float],
-  use_cand: int,
-  # Data out:
-  contact_dist_out: wp.array[float],
-  contact_pos_out: wp.array[wp.vec3],
-  contact_frame_out: wp.array[wp.mat33],
-  contact_includemargin_out: wp.array[float],
-  contact_friction_out: wp.array[vec5],
-  contact_solref_out: wp.array[wp.vec2],
-  contact_solreffriction_out: wp.array[wp.vec2],
-  contact_solimp_out: wp.array[vec5],
-  contact_dim_out: wp.array[int],
-  contact_geom_out: wp.array[wp.vec2i],
-  contact_efc_address_out: wp.array2d[int],
-  contact_worldid_out: wp.array[int],
-  contact_type_out: wp.array[int],
-  contact_geomcollisionid_out: wp.array[int],
-  contact_adhesion_out: wp.array[float],
-  nacon_out: wp.array[int],
-  # Out:
-  sdf_seed_xsrc_out: wp.array[wp.vec3],
-  sdf_seed_mind2_out: wp.array[float],
-):
-  """Phase 2c: final FPS reduction, contactTol dedup, and contact emission per SDF pair."""
-  sdfid = wp.tid()
-  if sdfid >= nsdf_in[0]:
-    return
+@cache_kernel
+def _sdf_reduce_emit(sensor_pass: bool):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    opt_fricmix: int,
+    opt_solmix: int,
+    geom_type: wp.array[int],
+    geom_condim: wp.array[int],
+    geom_priority: wp.array[int],
+    geom_solref: wp.array2d[wp.vec2],
+    geom_solimp: wp.array2d[vec5],
+    geom_aabb: wp.array3d[wp.vec3],
+    geom_rbound: wp.array2d[float],
+    geom_friction: wp.array2d[wp.vec3],
+    geom_margin: wp.array2d[float],
+    geom_gap: wp.array2d[float],
+    geom_adhesion: wp.array2d[float],
+    pair_dim: wp.array[int],
+    pair_solref: wp.array2d[wp.vec2],
+    pair_solreffriction: wp.array2d[wp.vec2],
+    pair_solimp: wp.array2d[vec5],
+    pair_margin: wp.array2d[float],
+    pair_gap: wp.array2d[float],
+    pair_adhesion: wp.array2d[float],
+    pair_friction: wp.array2d[vec5],
+    # Data in:
+    geom_xquat_in: wp.array2d[wp.quat],
+    naconmax_in: int,
+    # In:
+    collision_pair_in: wp.array[wp.vec2i],
+    collision_pairid_in: wp.array[wp.vec2i],
+    collision_worldid_in: wp.array[int],
+    nsdf_in: wp.array[int],
+    sdf_nseed_in: wp.array[int],
+    sdf_cand_start_in: wp.array[int],
+    sdf_ncand_in: wp.array[int],
+    sdf_cand_idx_in: wp.array[int],
+    sdf_seed_pos_in: wp.array[wp.vec3],
+    sdf_seed_normal_in: wp.array[wp.vec3],
+    sdf_seed_dist_in: wp.array[float],
+    use_cand: int,
+    # Data out:
+    contact_dist_out: wp.array[float],
+    contact_pos_out: wp.array[wp.vec3],
+    contact_frame_out: wp.array[wp.mat33],
+    contact_includemargin_out: wp.array[float],
+    contact_friction_out: wp.array[vec5],
+    contact_solref_out: wp.array[wp.vec2],
+    contact_solreffriction_out: wp.array[wp.vec2],
+    contact_solimp_out: wp.array[vec5],
+    contact_dim_out: wp.array[int],
+    contact_geom_out: wp.array[wp.vec2i],
+    contact_efc_address_out: wp.array2d[int],
+    contact_worldid_out: wp.array[int],
+    contact_type_out: wp.array[int],
+    contact_geomcollisionid_out: wp.array[int],
+    contact_adhesion_out: wp.array[float],
+    nacon_out: wp.array[int],
+    # Out:
+    sdf_collisionid_out: wp.array[int],
+    sdf_seed_xsrc_out: wp.array[wp.vec3],
+    sdf_seed_mind2_out: wp.array[float],
+  ):
+    """Phase 2c: final FPS reduction, contactTol dedup, and contact emission per SDF pair."""
+    sdfid = wp.tid()
+    if sdfid >= nsdf_in[0]:
+      return
 
-  seed_base = sdfid * _MAX_SDF_SEEDS
-  use_cand_pair = int(1) if (use_cand != 0 and sdf_ncand_in[sdfid] >= 0) else int(0)
-  n0 = wp.min(sdf_nseed_in[2 * sdfid], _MAX_SEEDS_PER_SIDE)
-  n1 = wp.min(sdf_nseed_in[2 * sdfid + 1], _MAX_SEEDS_PER_SIDE)
-  n_total = n0 + n1
-  start = sdf_cand_start_in[sdfid] if use_cand_pair != 0 else 0
-  n_items = sdf_ncand_in[sdfid] if use_cand_pair != 0 else n_total
-  if n_items <= 0:
-    return
+    seed_base = sdfid * _MAX_SDF_SEEDS
+    use_cand_pair = int(1) if (use_cand != 0 and sdf_ncand_in[sdfid] >= 0) else int(0)
+    n0 = wp.min(sdf_nseed_in[2 * sdfid], _MAX_SEEDS_PER_SIDE)
+    n1 = wp.min(sdf_nseed_in[2 * sdfid + 1], _MAX_SEEDS_PER_SIDE)
+    n_total = n0 + n1
+    start = sdf_cand_start_in[sdfid] if use_cand_pair != 0 else 0
+    n_items = sdf_ncand_in[sdfid] if use_cand_pair != 0 else n_total
+    if n_items <= 0:
+      return
 
-  contact_tid = sdf_collisionid_in[sdfid]
-  geoms = collision_pair_in[contact_tid]
-  worldid = collision_worldid_in[contact_tid]
-  _g, margin, gap, condim, friction, solref, solreffriction, solimp, adhesion = contact_params(
-    opt_fricmix,
-    opt_solmix,
-    geom_condim,
-    geom_priority,
-    geom_solref,
-    geom_solimp,
-    geom_friction,
-    geom_margin,
-    geom_gap,
-    geom_adhesion,
-    pair_dim,
-    pair_solref,
-    pair_solreffriction,
-    pair_solimp,
-    pair_margin,
-    pair_gap,
-    pair_adhesion,
-    pair_friction,
-    collision_pair_in,
-    collision_pairid_in,
-    contact_tid,
-    worldid,
-  )
-  is_sensor = int(1) if collision_pairid_in[contact_tid][1] >= 0 else int(0)
-  detect_margin = MJ_MAXVAL if is_sensor != 0 else (margin + gap)
-
-  rb_id = worldid % geom_rbound.shape[0]
-  r1 = geom_rbound[rb_id, geoms[0]]
-  r2 = geom_rbound[rb_id, geoms[1]]
-  r_ref = _pair_r_ref(r1, r2)
-  tol = _contact_tol(r1, r2)
-  r_merge = wp.max(tol, 0.03 * r_ref)
-  k_max = MJ_MAXCONPAIR
-
-  n_valid = int(0)
-  best_d = float(MJ_MAXVAL)
-  best_p = wp.vec3(MJ_MAXVAL)
-  best_n = wp.vec3(0.0)
-  for j in range(n_items):
-    if use_cand_pair == 0:
-      k = seed_base + (j if j < n0 else _MAX_SEEDS_PER_SIDE + j - n0)
+    contact_tid = sdf_collisionid_out[sdfid]
+    geoms = collision_pair_in[contact_tid]
+    pairid = collision_pairid_in[contact_tid]
+    worldid = collision_worldid_in[contact_tid]
+    if wp.static(sensor_pass):
+      # Emit only the single minimum-distance valid seed as a sensor-only contact.
+      best_d = float(MJ_MAXVAL)
+      best_p = wp.vec3(MJ_MAXVAL)
+      best_n = wp.vec3(0.0)
+      has_best = int(0)
+      for j in range(n_items):
+        if use_cand_pair == 0:
+          k = seed_base + (j if j < n0 else _MAX_SEEDS_PER_SIDE + j - n0)
+        else:
+          k = sdf_cand_idx_in[start + j]
+        d = sdf_seed_dist_in[k]
+        if _is_valid_num(d) and d < MJ_MAXVAL and (has_best == 0 or d <= best_d):
+          p = sdf_seed_pos_in[k]
+          if has_best == 0 or d < best_d or _vec3_less(p, best_p):
+            n = sdf_seed_normal_in[k]
+            n_len = wp.length(n)
+            if _is_valid_vec3(n) and n_len >= MJ_MINVAL:
+              best_d = d
+              best_p = p
+              best_n = n / n_len
+              has_best = 1
+      if has_best != 0:
+        _g, margin, gap, condim, friction, solref, solreffriction, solimp, adhesion = contact_params(
+          opt_fricmix,
+          opt_solmix,
+          geom_condim,
+          geom_priority,
+          geom_solref,
+          geom_solimp,
+          geom_friction,
+          geom_margin,
+          geom_gap,
+          geom_adhesion,
+          pair_dim,
+          pair_solref,
+          pair_solreffriction,
+          pair_solimp,
+          pair_margin,
+          pair_gap,
+          pair_adhesion,
+          pair_friction,
+          collision_pair_in,
+          collision_pairid_in,
+          contact_tid,
+          worldid,
+        )
+        write_contact(
+          naconmax_in,
+          0,
+          best_d,
+          best_p,
+          make_frame(best_n),
+          margin,
+          gap,
+          condim,
+          friction,
+          solref,
+          solreffriction,
+          solimp,
+          adhesion,
+          geoms,
+          wp.vec2i(-2, pairid[1]),
+          worldid,
+          contact_dist_out,
+          contact_pos_out,
+          contact_frame_out,
+          contact_includemargin_out,
+          contact_friction_out,
+          contact_solref_out,
+          contact_solreffriction_out,
+          contact_solimp_out,
+          contact_dim_out,
+          contact_geom_out,
+          contact_efc_address_out,
+          contact_worldid_out,
+          contact_type_out,
+          contact_geomcollisionid_out,
+          contact_adhesion_out,
+          nacon_out,
+        )
     else:
-      k = sdf_cand_idx_in[start + j]
-    d = sdf_seed_dist_in[k]
-    if _is_valid_num(d) and (d < detect_margin if is_sensor == 0 else d < MJ_MAXVAL):
-      sdf_seed_mind2_out[k] = MJ_MAXVAL
-      p = sdf_seed_pos_in[k]
-      if n_valid == 0 or d < best_d or (d == best_d and _vec3_less(p, best_p)):
-        best_d = d
-        best_p = p
-        best_n = sdf_seed_normal_in[k]
-      n_valid += 1
-    else:
-      sdf_seed_mind2_out[k] = -1.0
-  if n_valid == 0:
-    return
+      _g, margin, gap, condim, friction, solref, solreffriction, solimp, adhesion = contact_params(
+        opt_fricmix,
+        opt_solmix,
+        geom_condim,
+        geom_priority,
+        geom_solref,
+        geom_solimp,
+        geom_friction,
+        geom_margin,
+        geom_gap,
+        geom_adhesion,
+        pair_dim,
+        pair_solref,
+        pair_solreffriction,
+        pair_solimp,
+        pair_margin,
+        pair_gap,
+        pair_adhesion,
+        pair_friction,
+        collision_pair_in,
+        collision_pairid_in,
+        contact_tid,
+        worldid,
+      )
 
-  w_tan = wp.min(
-    _min_tangent_half_width(geom_type, geom_aabb, geom_rbound, geom_xquat_in, worldid, geoms[0], best_n),
-    _min_tangent_half_width(geom_type, geom_aabb, geom_rbound, geom_xquat_in, worldid, geoms[1], best_n),
-  )
-  if w_tan < MJ_MAXVAL:
-    r_merge = wp.max(tol, wp.min(r_merge, 0.8 * w_tan))
-  r_merge2 = r_merge * r_merge
+      detect_margin = margin + gap
 
-  emitted = _vec_conpair()
-  cnt = int(0)
-  for s in range(k_max):
-    idx = _fps_next_pick(
-      seed_base,
-      n0,
-      n_items,
-      start,
-      use_cand_pair,
-      r_merge2,
-      1 if s == 0 else 0,
-      sdf_cand_idx_in,
-      sdf_seed_pos_in,
-      sdf_seed_normal_in,
-      sdf_seed_dist_in,
-      sdf_seed_mind2_out,
-    )
-    if idx < 0:
-      break
+      rb_id = worldid % geom_rbound.shape[0]
+      r1 = geom_rbound[rb_id, geoms[0]]
+      r2 = geom_rbound[rb_id, geoms[1]]
+      r_ref = _pair_r_ref(r1, r2)
+      tol = _contact_tol(r1, r2)
+      r_merge = wp.max(tol, 0.03 * r_ref)
+      k_max = MJ_MAXCONPAIR
 
-    dist = sdf_seed_dist_in[idx]
-    pos = sdf_seed_pos_in[idx]
-    norm = sdf_seed_normal_in[idx]
-    n_len = wp.length(norm)
-    if not _is_valid_vec3(norm) or n_len < MJ_MINVAL:
-      continue
-    norm = norm / n_len
+      n_valid = int(0)
+      best_d = float(MJ_MAXVAL)
+      best_p = wp.vec3(MJ_MAXVAL)
+      best_n = wp.vec3(0.0)
+      for j in range(n_items):
+        if use_cand_pair == 0:
+          k = seed_base + (j if j < n0 else _MAX_SEEDS_PER_SIDE + j - n0)
+        else:
+          k = sdf_cand_idx_in[start + j]
+        d = sdf_seed_dist_in[k]
+        if _is_valid_num(d) and d < detect_margin:
+          sdf_seed_mind2_out[k] = MJ_MAXVAL
+          p = sdf_seed_pos_in[k]
+          if n_valid == 0 or d < best_d or (d == best_d and _vec3_less(p, best_p)):
+            best_d = d
+            best_p = p
+            best_n = sdf_seed_normal_in[k]
+          n_valid += 1
+        else:
+          sdf_seed_mind2_out[k] = -1.0
+      if n_valid == 0:
+        return
 
-    surf = pos - norm * (0.5 * dist)
-    dup = int(0)
-    for ej in range(cnt):
-      if wp.length(surf - sdf_seed_xsrc_out[emitted[ej]]) < tol:
-        dup = 1
-        break
-    if dup != 0:
-      continue
+      w_tan = wp.min(
+        _min_tangent_half_width(geom_type, geom_aabb, geom_rbound, geom_xquat_in, worldid, geoms[0], best_n),
+        _min_tangent_half_width(geom_type, geom_aabb, geom_rbound, geom_xquat_in, worldid, geoms[1], best_n),
+      )
+      if w_tan < MJ_MAXVAL:
+        r_merge = wp.max(tol, wp.min(r_merge, 0.8 * w_tan))
+      r_merge2 = r_merge * r_merge
 
-    sdf_seed_xsrc_out[idx] = surf
-    emitted[cnt] = idx
-    cnt += 1
-    write_contact(
-      naconmax_in,
-      0,
-      dist,
-      pos,
-      make_frame(norm),
-      margin,
-      gap,
-      condim,
-      friction,
-      solref,
-      solreffriction,
-      solimp,
-      adhesion,
-      geoms,
-      collision_pairid_in[contact_tid],
-      worldid,
-      contact_dist_out,
-      contact_pos_out,
-      contact_frame_out,
-      contact_includemargin_out,
-      contact_friction_out,
-      contact_solref_out,
-      contact_solreffriction_out,
-      contact_solimp_out,
-      contact_dim_out,
-      contact_geom_out,
-      contact_efc_address_out,
-      contact_worldid_out,
-      contact_type_out,
-      contact_geomcollisionid_out,
-      contact_adhesion_out,
-      nacon_out,
-    )
+      emitted = _vec_conpair()
+      cnt = int(0)
+      for s in range(k_max):
+        idx = _fps_next_pick(
+          seed_base,
+          n0,
+          n_items,
+          start,
+          use_cand_pair,
+          r_merge2,
+          1 if s == 0 else 0,
+          sdf_cand_idx_in,
+          sdf_seed_pos_in,
+          sdf_seed_normal_in,
+          sdf_seed_dist_in,
+          sdf_seed_mind2_out,
+        )
+        if idx < 0:
+          break
+
+        dist = sdf_seed_dist_in[idx]
+        pos = sdf_seed_pos_in[idx]
+        norm = sdf_seed_normal_in[idx]
+        n_len = wp.length(norm)
+        if not _is_valid_vec3(norm) or n_len < MJ_MINVAL:
+          continue
+        norm = norm / n_len
+
+        surf = pos - norm * (0.5 * dist)
+        dup = int(0)
+        for ej in range(cnt):
+          if wp.length(surf - sdf_seed_xsrc_out[emitted[ej]]) < tol:
+            dup = 1
+            break
+        if dup != 0:
+          continue
+
+        sdf_seed_xsrc_out[idx] = surf
+        emitted[cnt] = idx
+        cnt += 1
+        write_contact(
+          naconmax_in,
+          0,
+          dist,
+          pos,
+          make_frame(norm),
+          margin,
+          gap,
+          condim,
+          friction,
+          solref,
+          solreffriction,
+          solimp,
+          adhesion,
+          geoms,
+          pairid,
+          worldid,
+          contact_dist_out,
+          contact_pos_out,
+          contact_frame_out,
+          contact_includemargin_out,
+          contact_friction_out,
+          contact_solref_out,
+          contact_solreffriction_out,
+          contact_solimp_out,
+          contact_dim_out,
+          contact_geom_out,
+          contact_efc_address_out,
+          contact_worldid_out,
+          contact_type_out,
+          contact_geomcollisionid_out,
+          contact_adhesion_out,
+          nacon_out,
+        )
+
+      if cnt > 0 and pairid[1] >= 0:
+        # Mark dual pair satisfied so the sensor fallback pass skips it.
+        sdf_collisionid_out[sdfid] = -1
+
+  return kernel
 
 
 def _nsdf_max(m: Model, d: Data) -> int:
@@ -2908,41 +3017,17 @@ def prepare_sdf_context(m: Model, d: Data, ctx: CollisionContext):
   ctx.sdf_cand_pair = wp.empty(cand_cap, dtype=int)
 
 
-@event_scope
-def sdf_narrowphase(m: Model, d: Data, ctx: CollisionContext):
-  max_sdf_pairs, _, _ = _sdf_pool_sizes(m, d)
-  if max_sdf_pairs == 0:
-    return
-
-  if ctx.sdf_collisionid is None or ctx.sdf_nseed is None or ctx.sdf_collisionid.shape[0] < max_sdf_pairs:
-    prepare_sdf_context(m, d, ctx)
-
-  cand_cap = ctx.sdf_cand_idx.shape[0]
-  n_polish = min(m.opt.sdf_iterations, _MAX_SDF_POLISH) if m.opt.sdf_iterations > 0 else 0
-  deterministic = 1 if (m.opt.deterministic & DeterminismType.CONTACTS) else 0
-  warn_overflow = bool(m.opt.warn_overflow & OverflowType.NARROWPHASE)
-  ntypes = len(GeomType)
-  has_bvh_source = (
-    int(m.geom_pair_type_count[upper_trid_index(ntypes, GeomType.MESH.value, GeomType.SDF.value)]) > 0 or m.nplugin > 0
-  )
-
-  # list active SDF candidates and reset per-side seed/candidate counts
-  ctx.nsdf.zero_()
-  wp.launch(
-    _sdf_candidates,
-    dim=d.naconmax,
-    inputs=[
-      m.geom_type,
-      d.naconmax,
-      d.ncollision,
-      max_sdf_pairs,
-      ctx.collision_pair,
-      ctx.collision_worldid,
-      warn_overflow,
-    ],
-    outputs=[d.overflow, ctx.nsdf, ctx.sdf_collisionid, ctx.sdf_nseed, ctx.sdf_ncand],
-  )
-
+def _run_sdf_pass(
+  m: Model,
+  d: Data,
+  ctx: CollisionContext,
+  max_sdf_pairs: int,
+  cand_cap: int,
+  n_polish: int,
+  has_bvh_source: bool,
+  sensor_pass: int,
+  deterministic: int,
+):
   # Phase 1a (stackless): 64-way parallel octree-SDF and analytic-primitive seeding
   wp.launch(
     _sdf_seed_oct_prim,
@@ -2973,6 +3058,7 @@ def sdf_narrowphase(m: Model, d: Data, ctx: CollisionContext):
       ctx.nsdf,
       ctx.sdf_collisionid,
       n_polish,
+      sensor_pass,
       deterministic,
     ],
     outputs=[
@@ -3021,6 +3107,7 @@ def sdf_narrowphase(m: Model, d: Data, ctx: CollisionContext):
         ctx.nsdf,
         ctx.sdf_collisionid,
         n_polish,
+        sensor_pass,
       ],
       outputs=[
         ctx.sdf_nseed,
@@ -3069,6 +3156,7 @@ def sdf_narrowphase(m: Model, d: Data, ctx: CollisionContext):
       ctx.sdf_nseed,
       ctx.sdf_seed_h,
       n_polish,
+      sensor_pass,
     ],
     outputs=[
       ctx.sdf_seed_pos,
@@ -3104,6 +3192,7 @@ def sdf_narrowphase(m: Model, d: Data, ctx: CollisionContext):
         ctx.sdf_seed_normal,
         ctx.sdf_seed_dist,
         cand_cap,
+        sensor_pass,
       ],
       outputs=[
         ctx.sdf_seed_mind2,
@@ -3157,13 +3246,14 @@ def sdf_narrowphase(m: Model, d: Data, ctx: CollisionContext):
         ctx.sdf_seed_h,
         n_polish,
         cand_cap,
+        sensor_pass,
       ],
       outputs=[ctx.sdf_seed_pos, ctx.sdf_seed_normal, ctx.sdf_seed_dist],
     )
 
   # Phase 2c: final FPS reduction, contactTol deduplication, and contact emission
   wp.launch(
-    _sdf_reduce_emit,
+    _sdf_reduce_emit(bool(sensor_pass)),
     dim=max_sdf_pairs,
     inputs=[
       m.opt.fricmix,
@@ -3193,7 +3283,6 @@ def sdf_narrowphase(m: Model, d: Data, ctx: CollisionContext):
       ctx.collision_pairid,
       ctx.collision_worldid,
       ctx.nsdf,
-      ctx.sdf_collisionid,
       ctx.sdf_nseed,
       ctx.sdf_cand_start,
       ctx.sdf_ncand,
@@ -3220,7 +3309,52 @@ def sdf_narrowphase(m: Model, d: Data, ctx: CollisionContext):
       d.contact.geomcollisionid,
       d.contact.adhesion,
       d.nacon,
+      ctx.sdf_collisionid,
       ctx.sdf_seed_xsrc,
       ctx.sdf_seed_mind2,
     ],
   )
+
+
+@event_scope
+def sdf_narrowphase(m: Model, d: Data, ctx: CollisionContext):
+  max_sdf_pairs, _, _ = _sdf_pool_sizes(m, d)
+  if max_sdf_pairs == 0:
+    return
+
+  if ctx.sdf_collisionid is None or ctx.sdf_nseed is None or ctx.sdf_collisionid.shape[0] < max_sdf_pairs:
+    prepare_sdf_context(m, d, ctx)
+
+  cand_cap = ctx.sdf_cand_idx.shape[0]
+  n_polish = min(m.opt.sdf_iterations, _MAX_SDF_POLISH) if m.opt.sdf_iterations > 0 else 0
+  deterministic = 1 if (m.opt.deterministic & DeterminismType.CONTACTS) else 0
+  warn_overflow = bool(m.opt.warn_overflow & OverflowType.NARROWPHASE)
+  ntypes = len(GeomType)
+  has_bvh_source = (
+    int(m.geom_pair_type_count[upper_trid_index(ntypes, GeomType.MESH.value, GeomType.SDF.value)]) > 0 or m.nplugin > 0
+  )
+
+  # list active SDF candidates and reset per-side seed/candidate counts
+  ctx.nsdf.zero_()
+  wp.launch(
+    _sdf_candidates,
+    dim=d.naconmax,
+    inputs=[
+      m.geom_type,
+      d.naconmax,
+      d.ncollision,
+      max_sdf_pairs,
+      ctx.collision_pair,
+      ctx.collision_worldid,
+      warn_overflow,
+    ],
+    outputs=[d.overflow, ctx.nsdf, ctx.sdf_collisionid, ctx.sdf_nseed, ctx.sdf_ncand],
+  )
+
+  # Run physics contacts first so collision sensors cannot starve or alter active manifolds.
+  _run_sdf_pass(m, d, ctx, max_sdf_pairs, cand_cap, n_polish, has_bvh_source, 0, deterministic)
+  if m.nsensorcollision > 0:
+    # Re-run only sensor-only pairs and dual pairs that emitted no physics contacts.
+    ctx.sdf_nseed.zero_()
+    sensor_cand_cap = min(cand_cap, max_sdf_pairs * _MAX_SENSOR_CAND, d.nworld * int(m.nsensorcollision) * _MAX_SENSOR_CAND)
+    _run_sdf_pass(m, d, ctx, max_sdf_pairs, sensor_cand_cap, n_polish, has_bvh_source, 1, deterministic)
