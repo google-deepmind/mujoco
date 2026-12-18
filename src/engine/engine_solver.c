@@ -1624,7 +1624,7 @@ static void solPGS(const mjModel* m, mjData* d, int island,
       }
 
       if (restart) {
-        nesterov_k = 0;
+        nesterov_k = 1;  // one plain sweep (beta = 0) before extrapolating again
       } else {
         nesterov_k++;
       }

@@ -15,6 +15,10 @@ Engine
 - Added support for 0D particle flexes (``dim="0"`` on :ref:`flexcomp<body-flexcomp>` and :ref:`flex<deformable-flex>`),
   providing sphere-cloud collision with primitives, meshes, SDFs, and other flexes, :math:`O(N)` spatial-hash self- and
   cross-flex collision, sphere rendering in classic OpenGL and Filament, and MJWarp parity.
+- Updated the :ref:`PGS solver<soPGS>` to take one plain sweep (:math:`\beta = 0`) after an adaptive Nesterov restart
+  instead of two (previously, resetting the counter to 0 skipped extrapolation for two sweeps), speeding up benchmarked
+  PGS scenes by ~1.8-2.5% in double precision; existing PGS trajectories can change slightly. Also documented PGS
+  Nesterov acceleration and cited `Mazhar et al. (2015) <https://doi.org/10.1145/2735627>`__ (APGD) as related work.
 
 Compiler
 ^^^^^^^^
