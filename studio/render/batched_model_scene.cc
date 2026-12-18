@@ -30,6 +30,7 @@
 #include "render/filament/support/model_lights.h"
 #include "render/filament/support/model_renderables.h"
 #include "render/filament/support/model_resources.h"
+#include "studio/render/sdf_section.h"
 #include "studio/sim/batch_view.h"
 #include "studio/sim/batched_model.h"
 #include "studio/ux/interaction.h"
@@ -172,6 +173,7 @@ BatchedModelScene::BatchedModelScene(mjrfContext* ctx, mjrfScene* scene, mjModel
       model_lights_(scene, &model_resources_),
       model_renderables_(std::in_place, scene, &model_resources_),
       model_decorations_(ctx, scene, model),
+      sdf_section_(ctx, scene, model),
       draw_text_at_fn_(std::move(draw_text_at_fn)) {
   float clear_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
   const int id = mj_name2id(model, mjOBJ_NUMERIC, "filament.clear_color");
@@ -205,6 +207,7 @@ std::optional<mjrCamera> BatchedModelScene::SyncPrimary(
 
   model_decorations_.Update(data, vis_options, perturb, camera, viewport,
                             /*draw_text_at_fn=*/nullptr, extra_geoms);
+  sdf_section_.Update(data, vis_options);
   if (draw_text_at_fn_ && camera && viewport.height > 0) {
     const float aspect = static_cast<float>(viewport.width) / static_cast<float>(viewport.height);
     mjrCamera gl_camera = ViewCamera(model, data, camera, aspect);

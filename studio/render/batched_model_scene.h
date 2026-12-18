@@ -28,6 +28,7 @@
 #include "render/filament/support/model_lights.h"
 #include "render/filament/support/model_renderables.h"
 #include "render/filament/support/model_resources.h"
+#include "studio/render/sdf_section.h"
 #include "studio/sim/batch_view.h"
 
 namespace mujoco::studio {
@@ -98,6 +99,7 @@ class BatchedModelScene {
   ModelLights model_lights_;
   std::optional<ModelRenderables> model_renderables_;
   ModelDecorations model_decorations_;
+  SdfSection sdf_section_;
   DrawTextAtFn draw_text_at_fn_;
   std::unique_ptr<mjData, DataDeleter> scratch_data_;
   std::vector<Sim> sims_;  // one per sim; the active one's is unused

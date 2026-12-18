@@ -24,7 +24,9 @@
 #include "testing/base/public/gunit.h"
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
+#include "render/filament/support/mesh_util.h"
 #include "render/filament/support/renderer.h"
+#include "studio/render/batched_model_scene.h"
 #include "studio/render/model_scene.h"
 #include "studio/sim/model_holder.h"
 
@@ -368,6 +370,32 @@ TEST_F(SdfSectionTest, ModelSceneSyncRendersSdfSection) {
   const auto back_pixels = RenderScene(m, d, "bottom");
   const auto back_hole = SampleWorldXY(back_pixels, 0.0, 0.0);
   EXPECT_GT(back_hole[0], back_hole[2] + 20);
+}
+
+TEST_F(SdfSectionTest, BatchedModelSceneSyncRendersSdfSection) {
+  auto holder = LoadXml(kTorusXml);
+  ASSERT_NE(holder, nullptr);
+  mjModel* m = holder->model();
+  mjData* d = holder->data();
+  mj_forward(m, d);
+
+  mjrfScene* scene = renderer_->GetScene("studio");
+  BatchedModelScene batched_scene(renderer_->GetContext(), scene, m);
+
+  vis_options_.flags[mjVIS_SDF] = 1;
+  vis_options_.sdf_axis = 2;
+  vis_options_.sdf_position = 0.5f;
+  vis_options_.sdf_opacity = 0.8f;
+
+  batched_scene.Sync(m, d, {0, 0, kSize, kSize}, &vis_options_, nullptr, &camera_, {}, nullptr);
+  const auto pixels = RenderScene(m, d);
+  const auto hole = SampleWorldXY(pixels, 0.0, 0.0);
+  EXPECT_GT(hole[0], hole[2] + 20);
+}
+
+TEST_F(SdfSectionTest, CreateDoubleSidedQuadRejectsNonPositiveResolution) {
+  EXPECT_EQ(CreateDoubleSidedQuad(renderer_->GetContext(), 0), nullptr);
+  EXPECT_EQ(CreateDoubleSidedQuad(renderer_->GetContext(), -4), nullptr);
 }
 
 }  // namespace

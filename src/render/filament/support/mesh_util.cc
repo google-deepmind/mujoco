@@ -667,6 +667,9 @@ UniquePtr<mjrfMesh> CreateDiscMesh(mjrfContext* ctx, float inner_radius,
 }
 
 UniquePtr<mjrfMesh> CreateDoubleSidedQuad(mjrfContext* ctx, int resolution) {
+  if (resolution <= 0) {
+    return {nullptr, nullptr};
+  }
   const float uv_min = 0.5f / static_cast<float>(resolution);
   const float uv_max = 1.0f - uv_min;
 
