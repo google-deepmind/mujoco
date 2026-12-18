@@ -1083,11 +1083,24 @@ TEST_F(MjCollisionBoxTest, ZeroRadiusCableThroughBox) {
   model->flex_radius[0] = kRadius;
   mj_forward(model.get(), data.get());
   ASSERT_EQ(data->ncon, ncon);
-  for (int i = 0; i < ncon; i++) {
-    EXPECT_NEAR(contact[i].dist, data->contact[i].dist + kRadius, MjTol(1e-12, 1e-6));
+
+  // a rounding tie can give the contact at a vertex shared by two elements to
+  // either one, so pair each contact with an unused one that matches
+  auto match = [&](const mjContact& a, const mjContact& b) {
+    bool same = mju_abs(a.dist - (b.dist + kRadius)) <= MjTol(1e-12, 1e-6);
     for (int j = 0; j < 3; j++) {
-      EXPECT_NEAR(contact[i].frame[j], data->contact[i].frame[j], MjTol(1e-5, 5e-3));
+      same = same && mju_abs(a.frame[j] - b.frame[j]) <= MjTol(1e-5, 5e-3);
     }
+    return same;
+  };
+  std::vector<bool> used(ncon, false);
+  for (int i = 0; i < ncon; i++) {
+    int k = 0;
+    while (k < ncon && (used[k] || !match(contact[i], data->contact[k]))) {
+      k++;
+    }
+    ASSERT_LT(k, ncon) << "no remaining match for contact " << i;
+    used[k] = true;
   }
 }
 
