@@ -47,11 +47,33 @@ const char* ThemeKey(GuiTheme theme);
 // Parses a lowercase theme key, or std::nullopt if unrecognized.
 std::optional<GuiTheme> ParseTheme(std::string_view key);
 
+// Returns the linearized sRGB (WCAG) relative luminance of `color` in [0, 1].
+float RelativeLuminance(const ImVec4& color);
+
+// Returns true when the active ImGui style has a light window background
+// (relative luminance > 0.214, matching 50% sRGB gray). Returns false if no
+// ImGui context is current.
+bool HasLightBackground();
+
 // Returns the themed text color for a MuJoCo log level. Debug and info read
 // directly from the active ImGui style (ImGuiCol_TextDisabled / ImGuiCol_Text);
 // warnings and errors adapt to the active theme's window background luminance
 // because Dear ImGui has no dedicated warning or error color slot.
 ImVec4 LogLevelColor(mjtLogLevel level);
+
+// Theme-adapted foreground and interactive background colors for a quiet
+// tinted action button (keeping the default resting ImGuiCol_Button fill).
+struct ButtonColors {
+  ImVec4 text;
+  ImVec4 hover;
+  ImVec4 active;
+};
+
+// Returns theme-adapted colors for a quiet green positive action button.
+ButtonColors PositiveButtonColors();
+
+// Returns theme-adapted colors for a quiet red destructive action button.
+ButtonColors DestructiveButtonColors();
 }  // namespace mujoco::studio
 
 #endif  // MUJOCO_STUDIO_UX_THEME_H_

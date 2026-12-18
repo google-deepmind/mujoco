@@ -16,6 +16,7 @@
 
 #include <array>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <string>
@@ -35,6 +36,7 @@
 #include <mujoco/studio/ux/console.h>
 #include <mujoco/studio/ux/gui.h>
 #include <mujoco/studio/ux/gui_helpers.h>
+#include <mujoco/studio/ux/imgui_widgets.h>
 #include <mujoco/studio/ux/interaction.h>
 #include <mujoco/studio/ux/picture_gui.h>
 #include <mujoco/studio/ux/status_bar.h>
@@ -127,6 +129,26 @@ bool UnwindImGuiFrame() {
   return true;
 }
 
+using RgbaTuple = std::tuple<float, float, float, float>;
+using ButtonColorTuple = std::tuple<RgbaTuple, RgbaTuple, RgbaTuple>;
+
+RgbaTuple ColorTuple(const ImVec4& c) {
+  return {c.x, c.y, c.z, c.w};
+}
+
+ButtonColorTuple ButtonColorTuples(const mujoco::studio::ButtonColors& c) {
+  return {ColorTuple(c.text), ColorTuple(c.hover), ColorTuple(c.active)};
+}
+
+// Reports a bad radio selection to Python; the C++ widgets abort on one.
+void CheckRadioSelection(int selected, size_t count) {
+  if (selected < 0 || static_cast<size_t>(selected) >= count) {
+    throw py::index_error("selected index " + std::to_string(selected) +
+                          " is not one of the " + std::to_string(count) +
+                          " segments");
+  }
+}
+
 }  // namespace
 
 namespace mujoco::python::studio {
@@ -185,6 +207,15 @@ void InitUx(py::module_& m) {
       py::arg("theme"), "Set up Dear ImGui visual theme.");
 
   m.def(
+      "has_light_background",
+      []() {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::HasLightBackground();
+      },
+      "Returns True when the active ImGui style has a light background "
+      "(False if no ImGui context is current).");
+
+  m.def(
       "log_level_color",
       [](int level) {
         if (level < mjLOG_DEBUG || level > mjLOG_ERROR) {
@@ -192,12 +223,177 @@ void InitUx(py::module_& m) {
                                 std::to_string(level));
         }
         py::gil_scoped_release no_gil;
-        const ImVec4 c =
-            mujoco::studio::LogLevelColor(static_cast<mjtLogLevel>(level));
-        return std::make_tuple(c.x, c.y, c.z, c.w);
+        return ColorTuple(
+            mujoco::studio::LogLevelColor(static_cast<mjtLogLevel>(level)));
       },
       py::arg("level"),
       "Returns the theme-adapted RGBA color (r, g, b, a) for an mjtLogLevel.");
+
+  py::class_<mujoco::studio::ButtonColors>(m, "ButtonColors")
+      .def_property_readonly(
+          "text",
+          [](const mujoco::studio::ButtonColors& c) {
+            return ColorTuple(c.text);
+          },
+          "Text RGBA color tuple.")
+      .def_property_readonly(
+          "hover",
+          [](const mujoco::studio::ButtonColors& c) {
+            return ColorTuple(c.hover);
+          },
+          "Hover background RGBA color tuple.")
+      .def_property_readonly(
+          "active",
+          [](const mujoco::studio::ButtonColors& c) {
+            return ColorTuple(c.active);
+          },
+          "Active background RGBA color tuple.")
+      .def(
+          "__eq__",
+          [](const mujoco::studio::ButtonColors& a,
+             const mujoco::studio::ButtonColors& b) {
+            return ButtonColorTuples(a) == ButtonColorTuples(b);
+          },
+          py::is_operator());
+
+  m.def(
+      "positive_button_colors",
+      []() {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::PositiveButtonColors();
+      },
+      "Returns ButtonColors (text, hover, active RGBA tuples) for a quiet "
+      "green button.");
+
+  m.def(
+      "destructive_button_colors",
+      []() {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::DestructiveButtonColors();
+      },
+      "Returns ButtonColors (text, hover, active RGBA tuples) for a quiet "
+      "red button.");
+
+  m.def(
+      "text_disabled",
+      [](const std::string& text, bool wrapped) {
+        py::gil_scoped_release no_gil;
+        mujoco::studio::ImGui_TextDisabled(text.c_str(), wrapped);
+      },
+      py::arg("text"), py::kw_only(), py::arg("wrapped") = false,
+      "Draws muted text using ImGui's TextDisabled color.");
+
+  m.def(
+      "set_item_tooltip",
+      [](const std::string& text, bool immediate) {
+        py::gil_scoped_release no_gil;
+        mujoco::studio::ImGui_SetItemTooltip(text.c_str(), immediate);
+      },
+      py::arg("text"), py::kw_only(), py::arg("immediate") = false,
+      "Shows a tooltip when the previous item is hovered, even if that item "
+      "is disabled; with immediate it appears without ImGui's hover delay.");
+
+  m.def(
+      "shortcut_button",
+      [](const std::string& id, const std::string& label,
+         const std::string& shortcut, const std::string& icon, float pad_x) {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::ImGui_ShortcutButton(
+            id.c_str(), label.c_str(), shortcut.c_str(), icon.c_str(), pad_x);
+      },
+      py::arg("id"), py::arg("label"), py::kw_only(), py::arg("shortcut") = "",
+      py::arg("icon") = "", py::arg("pad_x") = 6.0f,
+      "Draws a full-width, frame-height button with optional left icon, "
+      "label, and right-aligned shortcut pill. Returns True when clicked.");
+
+  py::class_<mujoco::studio::RadioSegment>(m, "RadioSegment")
+      .def(py::init<std::string, std::string, std::string, bool>(),
+           py::arg("label") = "", py::arg("tooltip") = "",
+           py::arg("disabled_tooltip") = "", py::arg("enabled") = true)
+      .def_readwrite("label", &mujoco::studio::RadioSegment::label)
+      .def_readwrite("tooltip", &mujoco::studio::RadioSegment::tooltip)
+      .def_readwrite("disabled_tooltip",
+                     &mujoco::studio::RadioSegment::disabled_tooltip)
+      .def_readwrite("enabled", &mujoco::studio::RadioSegment::enabled);
+
+  m.def(
+      "segmented_radio",
+      [](const std::string& id,
+         const std::vector<mujoco::studio::RadioSegment>& segments,
+         int selected) {
+        CheckRadioSelection(selected, segments.size());
+        py::gil_scoped_release no_gil;
+        const bool changed = mujoco::studio::ImGui_SegmentedRadio(
+            id.c_str(), segments, &selected);
+        return std::make_tuple(changed, selected);
+      },
+      py::arg("id"), py::arg("segments"), py::arg("selected"),
+      "Draws the segments as a row of joined text buttons, exactly one of "
+      "which is selected. Clicking an enabled segment selects it. Returns "
+      "(changed, selected).");
+
+  m.def(
+      "segmented_icon_radio",
+      [](const std::string& id,
+         const std::vector<mujoco::studio::RadioSegment>& segments,
+         int selected, std::pair<float, float> size, py::function draw_icon) {
+        CheckRadioSelection(selected, segments.size());
+        if (!(size.first > 0.0f && size.second > 0.0f)) {
+          throw py::value_error("size dimensions must be positive");
+        }
+        // The GIL is held throughout: draw_icon calls back into Python.
+        // Capture any exception instead of unwinding through the C++ widget
+        // library, which may be built with exceptions disabled, and let the
+        // radio finish closing its ImGui group and ID scopes first.
+        std::exception_ptr callback_error;
+        const bool changed = mujoco::studio::ImGui_SegmentedIconRadio(
+            id.c_str(), segments, &selected, ImVec2(size.first, size.second),
+            [&draw_icon, &callback_error](int index, const ImRect& rect,
+                                          ImU32 fg, ImU32 bg) {
+              if (callback_error) return;
+              try {
+                draw_icon(index, std::make_pair(rect.Min.x, rect.Min.y),
+                          std::make_pair(rect.Max.x, rect.Max.y), fg, bg);
+              } catch (...) {
+                callback_error = std::current_exception();
+              }
+            });
+        if (callback_error) {
+          std::rethrow_exception(callback_error);
+        }
+        return std::make_tuple(changed, selected);
+      },
+      py::arg("id"), py::arg("segments"), py::arg("selected"), py::arg("size"),
+      py::arg("draw_icon"),
+      "Like segmented_radio, but every segment has the given (width, height) "
+      "size and is painted by draw_icon(index, rect_min, rect_max, fg, bg). "
+      "The rect corners are (x, y) tuples; fg and bg are packed ImGui colors "
+      "for the content and for the segment's fill. Returns (changed, "
+      "selected).");
+
+  m.def(
+      "title_bar_icon_button",
+      [](const std::string& id, const std::string& icon, bool active,
+         const std::string& tooltip) {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::ImGui_TitleBarIconButton(
+            id.c_str(), icon.c_str(), active, tooltip.c_str());
+      },
+      py::arg("id"), py::arg("icon"), py::kw_only(), py::arg("active") = false,
+      py::arg("tooltip") = "",
+      "Draws a compact square icon button on the right edge of the current "
+      "window's title bar (or dock tab bar when docked), beside any close "
+      "button. Returns True when clicked.");
+
+  // FontAwesome 4 glyphs from Studio's bundled icon font (imgui_widgets.h).
+  m.attr("ICON_FA_CHEVRON_LEFT") = mujoco::studio::ICON_FA_CHEVRON_LEFT;
+  m.attr("ICON_FA_CHEVRON_RIGHT") = mujoco::studio::ICON_FA_CHEVRON_RIGHT;
+  m.attr("ICON_FA_COMMENT") = mujoco::studio::ICON_FA_COMMENT;
+  m.attr("ICON_FA_DESKTOP") = mujoco::studio::ICON_FA_DESKTOP;
+  m.attr("ICON_FA_EXCLAMATION_TRIANGLE") =
+      mujoco::studio::ICON_FA_EXCLAMATION_TRIANGLE;
+  m.attr("ICON_FA_PHOTO_CAMERA") = mujoco::studio::ICON_FA_PHOTO_CAMERA;
+  m.attr("ICON_FA_QUESTION_CIRCLE") = mujoco::studio::ICON_FA_QUESTION_CIRCLE;
 
   m.def(
       "set_imgui_context",
@@ -999,7 +1195,6 @@ void InitUx(py::module_& m) {
       },
       py::arg("sources"), py::arg("pips"));
 }
-
 }  // namespace mujoco::python::studio
 
 #ifndef MUJOCO_STUDIO_COMBINED_MODULE
