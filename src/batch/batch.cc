@@ -865,8 +865,8 @@ struct mjBatch_ {
     mjtNum* loaded_row = loaded[t].data();
     mj_getState(m, d, loaded_row, mjSTATE_INTEGRATION);
     const mjtNum* row = State(i);
-    // with a tree asleep only ctrl may differ: applied forces wake trees in mj_wake, which runs
-    // in the position stage
+    // with a tree asleep only ctrl may differ: applied forces wake trees in mj_wakePerturbed, which
+    // runs in the position stage
     bool asleep = (m->opt.enableflags & mjENBL_SLEEP) && d->ntree_awake < m->ntree;
     int  end    = asleep ? input_adr + m->nu : input_end;
     if (std::memcmp(loaded_row, row, sizeof(mjtNum) * input_adr) ||

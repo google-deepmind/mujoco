@@ -531,6 +531,11 @@ MJAPI void mj_setState(const mjModel* m, mjData* d, const mjtNum* state, int sig
 // Copy state from src to dst.
 MJAPI void mj_copyState(const mjModel* m, const mjData* src, mjData* dst, int sig);
 
+// Wake sleeping trees associated with an object (mjtObj) on the next position stage,
+// or reset their sleep countdown if already awake.
+// Return the number of sleeping trees newly scheduled to wake.
+MJAPI int mj_wake(const mjModel* m, mjData* d, int type, int id);
+
 // Read ctrl value for actuator at given time.
 // Returns pointer to ctrl (no history) or history buffer (exact match),
 // or NULL if interpolation performed (writes to result).

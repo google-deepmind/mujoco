@@ -2099,8 +2099,9 @@ void NoiseGui(StepControl* step_control) {
 }
 
 // Slider row with a clipped label and a right-aligned reset button; the
-// button is disabled while the value is at its reset target.
-static void SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtNum max,
+// button is disabled while the value is at its reset target. Returns true if
+// the user changed the value via the slider or reset button.
+static bool SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtNum max,
                                mjtNum reset) {
   const float btn = ImGui::GetFrameHeight();
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
@@ -2109,7 +2110,7 @@ static void SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtN
   ImGui::SetNextItemWidth(usable * 0.5f);
   char hidden[104];
   std::snprintf(hidden, sizeof(hidden), "##%s", name);
-  ImGui_Slider(hidden, value, min, max);
+  bool changed = ImGui_Slider(hidden, value, min, max);
   ImGui::SameLine();
   const ImVec2 clip_min = ImGui::GetCursorScreenPos();
   const ImVec2 clip_max(ImGui::GetWindowPos().x + usable_end, clip_min.y + ImGui::GetFrameHeight());
@@ -2119,8 +2120,10 @@ static void SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtN
   ImGui::BeginDisabled(*value == reset);
   if (ImGui_ResetButton(name)) {
     *value = reset;
+    changed = true;
   }
   ImGui::EndDisabled();
+  return changed;
 }
 
 void JointsGui(const mjModel* model, const mjData* data, const mjvOption* vis_options) {
@@ -2161,7 +2164,22 @@ void JointsGui(const mjModel* model, const mjData* data, const mjvOption* vis_op
 
 void ControlsGui(const mjModel* model, mjData* data, const mjvOption* vis_options) {
   if (ImGui::Button("Clear All")) {
-    mj_resetCtrl(model, data);
+    if (model->nu > 0 && (model->opt.enableflags & mjENBL_SLEEP)) {
+      std::vector<mjtNum> prev_ctrl(data->ctrl, data->ctrl + model->nu);
+      mj_resetCtrl(model, data);
+      for (int i = 0; i < model->nactuator; ++i) {
+        int uadr = model->actuator_ctrladr[i];
+        int unum = model->actuator_ctrlnum[i];
+        for (int k = 0; k < unum; ++k) {
+          if (data->ctrl[uadr + k] != prev_ctrl[uadr + k]) {
+            mj_wake(model, data, mjOBJ_ACTUATOR, i);
+            break;
+          }
+        }
+      }
+    } else {
+      mj_resetCtrl(model, data);
+    }
   }
 
   char name[100];
@@ -2200,7 +2218,9 @@ void ControlsGui(const mjModel* model, mjData* data, const mjvOption* vis_option
         min = model->actuator_ctrlrange[2 * j + 0];
         max = model->actuator_ctrlrange[2 * j + 1];
       }
-      SliderRowWithReset(name, &data->ctrl[j], min, max, mju_clip(0.0, min, max));
+      if (SliderRowWithReset(name, &data->ctrl[j], min, max, mju_clip(0.0, min, max))) {
+        mj_wake(model, data, mjOBJ_ACTUATOR, i);
+      }
     }
   }
 }

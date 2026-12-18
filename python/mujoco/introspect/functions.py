@@ -2860,6 +2860,34 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
          ),
          doc='Copy state from src to dst.',
      )),
+    ('mj_wake',
+     FunctionDecl(
+         name='mj_wake',
+         return_type=ValueType(name='int'),
+         parameters=(
+             FunctionParameterDecl(
+                 name='m',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjModel', is_const=True),
+                 ),
+             ),
+             FunctionParameterDecl(
+                 name='d',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjData'),
+                 ),
+             ),
+             FunctionParameterDecl(
+                 name='type',
+                 type=ValueType(name='int'),
+             ),
+             FunctionParameterDecl(
+                 name='id',
+                 type=ValueType(name='int'),
+             ),
+         ),
+         doc='Wake sleeping trees associated with an object (mjtObj) on the next position stage, or reset their sleep countdown if already awake. Return the number of sleeping trees newly scheduled to wake.',  # pylint: disable=line-too-long
+     )),
     ('mj_readCtrl',
      FunctionDecl(
          name='mj_readCtrl',

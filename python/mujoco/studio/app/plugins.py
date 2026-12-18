@@ -960,7 +960,10 @@ class App(plugin.ViewerPlugin):
         if imgui.TreeNodeEx('Controls', node_flags):
           with self.viewer.send_if_changes(
               lambda: messages.StateEvent.from_data(
-                  self.model, self.data, int(mujoco.mjtState.mjSTATE_CTRL)
+                  self.model,
+                  self.data,
+                  int(mujoco.mjtState.mjSTATE_CTRL),
+                  wake_ctrl=True,
               ),
           ):
             ux.controls_gui(self.model, self.data, self.viewer.vis_options)

@@ -772,25 +772,34 @@ class ViewerHandle:
       state_sig: int,
       *,
       forward: bool = False,
+      wake_ctrl: bool = False,
   ) -> None:
     """Applies a state array to sim data and optionally runs mj_forward."""
     if self.model is not None and self.data is not None:
       state_size = mujoco.mj_stateSize(self.model, state_sig)
       if len(state) == state_size:
-        mujoco.mj_setState(self.model, self.data, state, state_sig)
+        messages.apply_state(
+            self.model, self.data, state, state_sig, wake_ctrl=wake_ctrl
+        )
         if forward:
           mujoco.mj_forward(self.model, self.data)
 
-  def _apply_batch_state(self, state: np.ndarray, state_sig: int) -> None:
+  def _apply_batch_state(
+      self, state: np.ndarray, state_sig: int, *, wake_ctrl: bool = False
+  ) -> None:
     matched = self._matching_batch()
     if matched is not None:
       batch, model, data = matched
-      batch.apply_state(model, data, state, state_sig)
+      batch.apply_state(model, data, state, state_sig, wake_ctrl=wake_ctrl)
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_state(self, event: messages.StateEvent) -> bool:
-    self._set_state(event.state, event.state_sig, forward=True)
-    self._apply_batch_state(event.state, event.state_sig)
+    self._set_state(
+        event.state, event.state_sig, forward=True, wake_ctrl=event.wake_ctrl
+    )
+    self._apply_batch_state(
+        event.state, event.state_sig, wake_ctrl=event.wake_ctrl
+    )
     return True
 
   @messages.handler(priority=messages.Priority.INTERNAL)

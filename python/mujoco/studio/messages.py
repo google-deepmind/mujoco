@@ -300,6 +300,7 @@ class StateEvent(Event):
 
   state: np.ndarray
   state_sig: int
+  wake_ctrl: bool = False
 
   @classmethod
   def from_data(
@@ -307,18 +308,51 @@ class StateEvent(Event):
       model: mujoco.MjModel,
       data: mujoco.MjData,
       state_sig: int,
+      *,
+      wake_ctrl: bool = False,
   ) -> 'StateEvent | None':
     """Packs the selected components of ``data`` into a ``StateEvent``."""
     if not state_sig:
       return None
-    return cls(state=_get_state(model, data, state_sig), state_sig=state_sig)
+    return cls(
+        state=_get_state(model, data, state_sig),
+        state_sig=state_sig,
+        wake_ctrl=wake_ctrl,
+    )
 
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, StateEvent):
       return NotImplemented
-    return self.state_sig == other.state_sig and np.array_equal(
-        self.state, other.state
+    return (
+        self.state_sig == other.state_sig
+        and self.wake_ctrl == other.wake_ctrl
+        and np.array_equal(self.state, other.state)
     )
+
+
+def apply_state(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    state: np.ndarray,
+    state_sig: int,
+    *,
+    wake_ctrl: bool = False,
+) -> None:
+  """Applies `state` via `mj_setState`, optionally waking changed actuators."""
+  prev_ctrl = (
+      data.ctrl.copy()
+      if wake_ctrl
+      and (model.opt.enableflags & int(mujoco.mjtEnableBit.mjENBL_SLEEP))
+      else None
+  )
+  mujoco.mj_setState(model, data, state, state_sig)
+  if prev_ctrl is not None:
+    changed = data.ctrl != prev_ctrl
+    for i in range(model.nactuator):
+      adr = int(model.actuator_ctrladr[i])
+      num = int(model.actuator_ctrlnum[i])
+      if num > 0 and np.any(changed[adr : adr + num]):
+        mujoco.mj_wake(model, data, int(mujoco.mjtObj.mjOBJ_ACTUATOR), i)
 
 
 @dataclasses.dataclass(frozen=True)

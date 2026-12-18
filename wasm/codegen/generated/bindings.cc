@@ -2062,6 +2062,10 @@ std::string mj_versionString_wrapper() {
   return std::string(mj_versionString());
 }
 
+int mj_wake_wrapper(const MjModel& m, MjData& d, int type, int id) {
+  return mj_wake(m.get(), d.get(), type, id);
+}
+
 void mjd_inverseFD_wrapper(const MjModel& m, MjData& d, mjtNum eps, mjtBool flg_actuation, const val& DfDq, const val& DfDv, const val& DfDa, const val& DsDq, const val& DsDv, const val& DsDa, const val& DmDq) {
   UNPACK_NULLABLE_VALUE(mjtNum, DfDq);
   UNPACK_NULLABLE_VALUE(mjtNum, DfDv);
@@ -6601,6 +6605,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   function("mj_transmission", &mj_transmission_wrapper);
   function("mj_version", &mj_version);
   function("mj_versionString", &mj_versionString_wrapper);
+  function("mj_wake", &mj_wake_wrapper);
   function("mjd_inverseFD", &mjd_inverseFD_wrapper);
   function("mjd_quatIntegrate", &mjd_quatIntegrate_wrapper);
   function("mjd_subQuat", &mjd_subQuat_wrapper);

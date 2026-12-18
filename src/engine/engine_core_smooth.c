@@ -199,7 +199,7 @@ static void mj_kinematics1(const mjModel* m, mjData* d) {
         continue;
       }
 
-      // mismatch: mark the tree for waking later (in mj_wake)
+      // mismatch: mark the tree for waking later (in mj_wakePerturbed)
       else {
         d->tree_awake[m->body_treeid[i]] = 1;
       }
@@ -297,7 +297,7 @@ static void mj_kinematics2(const mjModel* m, mjData* d) {
 // forward kinematics
 void mj_kinematics(const mjModel* m, mjData* d) {
   mj_kinematics1(m, d);
-  if (mj_wake(m, d)) {
+  if (mj_wakePerturbed(m, d)) {
     mj_updateSleep(m, d);
   }
   mj_kinematics2(m, d);

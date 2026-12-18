@@ -4122,6 +4122,7 @@ void mj_extractState(const mjModel* m, const mjtNum* src, int srcsig,
                      mjtNum* dst, int dstsig);
 void mj_setState(const mjModel* m, mjData* d, const mjtNum* state, int sig);
 void mj_copyState(const mjModel* m, const mjData* src, mjData* dst, int sig);
+int mj_wake(const mjModel* m, mjData* d, int type, int id);
 const mjtNum* mj_readCtrl(const mjModel* m, const mjData* d, int id, mjtNum time,
                           mjtNum* result, int interp);
 const mjtNum* mj_readSensor(const mjModel* m, const mjData* d, int id, mjtNum time,

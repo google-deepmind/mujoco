@@ -63,7 +63,7 @@ void FwdKinematicsWithStatic(const mjModel* model, mjData* data) {
     }
   }
   mj_fwdKinematics(model, data);
-  // If mj_wake / mj_wakeTendon called mj_updateSleep, static bodies were reset
+  // If mj_wakePerturbed / mj_wakeTendon called mj_updateSleep, static bodies were reset
   // to mjS_STATIC before mj_kinematics2 and mj_camlight ran; re-run once so
   // static geoms, sites, cameras and lights also reflect the new model fields.
   if (!static_bodies.empty() && data->body_awake[static_bodies[0]] == mjS_STATIC) {

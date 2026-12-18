@@ -1525,9 +1525,11 @@ cc_library(
     deps = [
         ":engine_core_util",
         ":engine_crossplatform",
+        ":engine_memory",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
+        "//:libmujoco_hdrs",
         "//:mjdata_hdrs",
         "//:mjmodel_hdrs",
         "//:mjtype_hdrs",

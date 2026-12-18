@@ -399,6 +399,28 @@ Copy concatenated state components specified by ``sig`` from  ``state`` into ``d
 
 Copy state from src to dst.
 
+.. _mj_wake:
+
+`mj_wake <#mj_wake>`__
+~~~~~~~~~~~~~~~~~~~~~~
+
+.. mujoco-include:: mj_wake
+
+Wake sleeping trees associated with an object of :ref:`mjtObj` type ``type`` and index ``id`` on the next
+:ref:`position stage <piStages>` (using the ``-0.0`` velocity sentinel described in :ref:`siSleepWaking`), or reset
+their sleep countdown if already awake. Because waking takes effect on the next :ref:`mj_kinematics` call, this
+function is safe to call anywhere in the simulation loop, including inside :ref:`mjcb_control` or between
+:ref:`mj_step1` and :ref:`mj_step2`.
+
+Supported object types are ``mjOBJ_BODY``, ``mjOBJ_XBODY``, ``mjOBJ_JOINT``, ``mjOBJ_DOF``, ``mjOBJ_GEOM``,
+``mjOBJ_SITE``, ``mjOBJ_TENDON``, ``mjOBJ_ACTUATOR``, ``mjOBJ_EQUALITY``, ``mjOBJ_FLEX``, and ``mjOBJ_MODEL`` (which
+wakes all trees in the model and ignores ``id``). Static objects and tendons spanning more than two trees are no-ops.
+Fails with :ref:`mju_error` if ``type`` is unsupported or ``id`` is out of range.
+
+Returns the number of sleeping trees newly scheduled to wake (including other trees in the same sleeping island, counted
+once per island), or ``0`` if :ref:`sleep <option-flag-sleep>` is disabled or all associated trees are already awake or
+scheduled to wake.
+
 .. _mj_readCtrl:
 
 `mj_readCtrl <#mj_readCtrl>`__

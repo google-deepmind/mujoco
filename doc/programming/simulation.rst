@@ -1448,6 +1448,8 @@ criteria:
   a non-zero value, for example when perturbing the model interactively during simulation.
   Note that the check is performed by bytewise comparison to 0, so setting an associated element to
   the floating point value ``-0.0`` will wake the island but have no other side-effects.
+- :ref:`mj_wake` is called on an object associated with the island (or with ``mjOBJ_MODEL`` to wake all trees), which
+  sets the ``-0.0`` sentinel above when the tree is asleep and resets its sleep countdown when already awake.
 - It comes into contact with an awake tree. Waking due to contact leads to collision detection being run *twice*, but
   only on the timestep when it occurs. This is required in order to detect contacts inside the island and between the
   island and the world, which were skipped in the first run when it was deemed asleep.
@@ -1473,8 +1475,10 @@ Notes
   is marked as asleep, the computation required to wake it is no longer performed. Even if it were performed (i.e. if
   actuation forces were always computed for all actuators, regardless of their sleep state), this computation happens in
   acceleration/force stage, by which time it is already too late to wake a tree, since waking must happen in the
-  position stage. Therefore, if a tree with actuators is allowed to sleep, waking must be done manually by touching the
-  associated velocities or forces, as described above.
+  position stage. Therefore, if a tree with actuators is allowed to sleep, waking must be done manually by calling
+  :ref:`mj_wake` (or touching the associated velocities or forces, as described above). For example, the interactive
+  control sliders (and their reset and Clear All buttons) in :ref:`MuJoCo Studio<Studio>` and
+  :ref:`Simulate<saSimulate>` call :ref:`mj_wake` when controls are edited.
 
 **Sleeping sensors**
   For most sensors, we can skip the computation of their values when their associated objects are asleep, reporting the
