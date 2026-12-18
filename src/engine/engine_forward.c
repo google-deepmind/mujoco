@@ -1488,6 +1488,12 @@ void mj_fwdConstraint(const mjModel* m, mjData* d) {
 }
 
 
+// forward constraint with explicit skip_smooth policy
+void mj_fwdConstraintSkip(const mjModel* m, mjData* d, int skip_smooth) {
+  fwdConstraintChecked(m, d, skip_smooth);
+}
+
+
 //-------------------------- state advancement and integration -------------------------------------
 
 // return 1 if sensor i is due for delayed history insertion at d->time

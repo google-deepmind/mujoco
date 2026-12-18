@@ -4790,17 +4790,12 @@ static int effSkipUnconstrainedOK(const mjModel* m, const mjData* d) {
 }
 
 
-// return smooth-solve skip mode for constrained discrete primal solvers (Newton and CG):
-//   0: compute full qacc_smooth and efc_b (normal warmstart)
-//   1: skip all awake DOFs (every awake DOF in a constrained island, or monolithic solve)
-//   2: skip constrained islands (island_nefc > 0) and solve remaining awake unconstrained
-//      backbone-only DOFs via the already-factored qH/qLD backbone
-int mj_effSkipQaccSmooth(const mjModel* m, const mjData* d) {
+// return 1 if solver options and flex topology allow skipping qacc_smooth (shared by
+// mj_effSkipQaccSmooth and mj_ipc's deferred post-friction solve)
+int mj_effCanSkipQaccSmooth(const mjModel* m, const mjData* d) {
   if (!d->efm_active || (m->opt.solver != mjSOL_NEWTON && m->opt.solver != mjSOL_CG) ||
-      mjDISABLED(mjDSBL_WARMSTART) || mj_isIPC(m) ||
-      m->opt.iterations <= 0 || d->nefc == 0 ||
-      (m->opt.noslip_iterations > 0 && !mjENABLED(mjENBL_PRIMALNOSLIP)) ||
-      !effHasCoupling(m)) {
+      mjDISABLED(mjDSBL_WARMSTART) || m->opt.iterations <= 0 ||
+      (m->opt.noslip_iterations > 0 && !mjENABLED(mjENBL_PRIMALNOSLIP))) {
     return 0;
   }
   // 1D bending rods have O(N^4) conditioning under CG's diagonal preconditioner, whereas their
@@ -4813,6 +4808,19 @@ int mj_effSkipQaccSmooth(const mjModel* m, const mjData* d) {
         return 0;
       }
     }
+  }
+  return 1;
+}
+
+
+// return smooth-solve skip mode for constrained discrete primal solvers (Newton and CG):
+//   0: compute full qacc_smooth and efc_b (normal warmstart)
+//   1: skip all awake DOFs (every awake DOF in a constrained island, or monolithic solve)
+//   2: skip constrained islands (island_nefc > 0) and solve remaining awake unconstrained
+//      backbone-only DOFs via the already-factored qH/qLD backbone
+int mj_effSkipQaccSmooth(const mjModel* m, const mjData* d) {
+  if (!mj_effCanSkipQaccSmooth(m, d) || mj_isIPC(m) || d->nefc == 0 || !effHasCoupling(m)) {
+    return 0;
   }
   if (!mjDISABLED(mjDSBL_ISLAND) && d->nisland > 0 && !mj_effCGMonolithic(m, d, m->opt.solver)) {
     int nv_expected = mjENABLED(mjENBL_SLEEP) ? d->nv_awake : m->nv;

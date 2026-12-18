@@ -7976,5 +7976,147 @@ TEST_F(IpcTest, UnstablePredictorAbortsBeforeBroadphase) {
   }
 }
 
+// Deferring the post-friction mj_effSolve (warmstart enabled) matches the eager
+// solve (warmstart disabled) under both Newton and CG, including the lazy
+// fallback when a resting contact lifts off with nefc == 0.
+TEST_F(IpcTest, DeferredFrictionSmoothMatchesEager) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" iterations="1000"
+            tolerance="1e-12" gravity="5 0 -9.81">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="5 5 .1" friction="0.6" condim="3"/>
+      <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
+                spacing=".04 .04 1" radius=".004" mass=".09" pos="0 0 .001">
+        <elasticity young="1e4" damping="0.01" thickness="0.005"/>
+        <contact selfcollide="none" friction="0.6" condim="3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  for (int solver : {mjSOL_NEWTON, mjSOL_CG}) {
+    MjModelPtr m_def(Load(xml));
+    MjModelPtr m_eag(Load(xml));
+    ASSERT_THAT(m_def.get(), NotNull());
+    m_def->opt.solver = solver;
+    m_eag->opt.solver = solver;
+    m_eag->opt.disableflags |= mjDSBL_WARMSTART;
+    if (sizeof(mjtNum) == 4) {
+      m_def->opt.tolerance = 1e-5;
+      m_eag->opt.tolerance = 1e-5;
+    }
+
+    MjDataPtr d_def(mj_makeData(m_def.get()));
+    MjDataPtr d_eag(mj_makeData(m_eag.get()));
+    mj_forward(m_def.get(), d_def.get());
+    mj_forward(m_eag.get(), d_eag.get());
+
+    // Phase 1: sustained sliding friction with active contacts (nefc > 0).
+    for (int step = 0; step < 30; step++) {
+      mj_step(m_def.get(), d_def.get());
+      mj_step(m_eag.get(), d_eag.get());
+    }
+    EXPECT_EQ(d_def->pstack, 0);
+    EXPECT_EQ(d_def->warning[mjWARN_BADQACC].number, 0);
+    EXPECT_EQ(d_def->warning[mjWARN_INERTIA].number, 0);
+    mjtNum max_lam = 0;
+    for (int i = 0; i < m_def->nflexvert; i++) {
+      max_lam = std::max(max_lam, d_def->flexvert_lambda[i]);
+    }
+    ASSERT_GT(max_lam, 0);
+    const mjtNum q_tol = MjTol(1e-8, 1e-3);
+    const mjtNum v_tol = MjTol(1e-6, 1e-2);
+    for (int i = 0; i < m_def->nq; i++) {
+      EXPECT_NEAR(d_def->qpos[i], d_eag->qpos[i], q_tol);
+    }
+    for (int i = 0; i < m_def->nv; i++) {
+      EXPECT_NEAR(d_def->qvel[i], d_eag->qvel[i], v_tol);
+      EXPECT_NEAR(d_def->qacc_smooth[i], d_eag->qacc_smooth[i], v_tol);
+      EXPECT_MJTNUM_EQ(d_def->efm_c[i], 0);
+    }
+
+    // Phase 2: sudden upward pull lifts the cloth off while seeded lambda > 0
+    // still emits resting friction rows, exercising the lazy nefc == 0 solve.
+    m_def->opt.gravity[2] = 1e4;
+    m_eag->opt.gravity[2] = 1e4;
+    mj_step(m_def.get(), d_def.get());
+    mj_step(m_eag.get(), d_eag.get());
+    EXPECT_EQ(d_def->nefc, 0);
+    EXPECT_EQ(d_def->pstack, 0);
+    EXPECT_EQ(d_def->warning[mjWARN_BADQACC].number, 0);
+    EXPECT_EQ(d_def->warning[mjWARN_INERTIA].number, 0);
+    mjtNum fx_total = 0;
+    for (int i = 0; i < m_def->nq; i++) {
+      EXPECT_NEAR(d_def->qpos[i], d_eag->qpos[i], q_tol);
+    }
+    for (int i = 0; i < m_def->nv; i++) {
+      EXPECT_NEAR(d_def->qvel[i], d_eag->qvel[i], v_tol);
+      EXPECT_NEAR(d_def->qacc_smooth[i], d_eag->qacc_smooth[i], v_tol);
+      if (i % 3 == 0) fx_total += d_def->qfrc_constraint[i];
+    }
+    EXPECT_LT(fx_total, -0.01);  // lagged friction still opposed the slide
+  }
+}
+
+// Non-rigid 1D bending rods stay on the eager post-friction mj_effSolve path
+// under CG (matching mj_effSkipQaccSmooth), so warmstart() runs and rejects a
+// poor qacc_warmstart in favor of the solved post-friction qacc_smooth.
+TEST_F(IpcTest, DeferredFrictionSmoothKeepsEagerFor1DBendingRodCG) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" solver="CG" iterations="500"
+            tolerance="1e-10" gravity="5 0 -9.81">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="5 5 .1" friction="0.6" condim="3"/>
+      <flexcomp name="rod" type="grid" dim="1" count="8 1 1" spacing=".04 1 1"
+                radius=".004" mass=".1" pos="0 0 .0045">
+        <elasticity young="1e5"/>
+        <contact selfcollide="none" friction="0.6" condim="3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr m_ws(Load(xml));
+  MjModelPtr m_nows(Load(xml));
+  ASSERT_THAT(m_ws.get(), NotNull());
+  ASSERT_GE(m_ws->flex_bendingadr[0], 0);
+  EXPECT_FALSE(m_ws->flex_rigid[0]);
+  m_nows->opt.disableflags |= mjDSBL_WARMSTART;
+  if (sizeof(mjtNum) == 4) {
+    m_ws->opt.tolerance = 1e-5;
+    m_nows->opt.tolerance = 1e-5;
+  }
+
+  MjDataPtr d_nows(mj_makeData(m_nows.get()));
+  for (int step = 0; step < 20; step++) {
+    mj_step(m_nows.get(), d_nows.get());
+  }
+  mjtNum max_lam = 0;
+  for (int i = 0; i < m_nows->nflexvert; i++) {
+    max_lam = std::max(max_lam, d_nows->flexvert_lambda[i]);
+  }
+  ASSERT_GT(max_lam, 0);
+
+  MjDataPtr d_ws(mj_makeData(m_ws.get()));
+  mj_copyData(d_ws.get(), m_ws.get(), d_nows.get());
+  for (int i = 0; i < m_ws->nv; i++) {
+    d_ws->qacc_warmstart[i] = 1e4;
+  }
+  mj_step(m_ws.get(), d_ws.get());
+  mj_step(m_nows.get(), d_nows.get());
+  EXPECT_EQ(d_ws->solver_niter[0], d_nows->solver_niter[0]);
+  for (int i = 0; i < m_ws->nq; i++) {
+    EXPECT_MJTNUM_EQ(d_ws->qpos[i], d_nows->qpos[i]);
+  }
+  for (int i = 0; i < m_ws->nv; i++) {
+    EXPECT_MJTNUM_EQ(d_ws->qvel[i], d_nows->qvel[i]);
+    EXPECT_MJTNUM_EQ(d_ws->qacc_warmstart[i], 1e4);
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

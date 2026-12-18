@@ -2085,6 +2085,27 @@ static inline mjtNum ipc_candAdhRange(const mjModel* m, const ipcAdh* adh, const
 }
 
 
+// solve effective-metric smooth acceleration: (M + S)*qacc_smooth = qfrc_smooth + efm_c + efm_ca
+static void ipc_solveSmooth(const mjModel* m, mjData* d) {
+  mj_markStack(d);
+  mjtNum* qfrc_eff = mjSTACKALLOC(d, m->nv, mjtNum);
+  mju_add(qfrc_eff, d->qfrc_smooth, d->efm_c, m->nv);
+  if (d->efm_ca) mju_addTo(qfrc_eff, d->efm_ca, m->nv);
+  mj_effSolve(m, d, d->qacc_smooth, qfrc_eff);
+  mj_freeStack(d);
+}
+
+
+// non-Gauss terms of the merit at (xt, qacc): native constraints, contact, and adhesion
+static mjtNum ipc_nonGaussMerit(const mjModel* m, mjData* d, const mjtNum* xt, const mjtNum* qacc,
+                                const mjtNum* xfree, mjtNum h, int nefc_qp, const ipcCon* acon,
+                                int nacon, const mjtNum* adh_fmax, const mjtNum* adh_da) {
+  return ipc_efcCost(m, d, qacc, h, nefc_qp) +
+         ipc_contactCost(xt, xfree, acon, nacon) +
+         ipc_adhesionCost(xt, xfree, acon, nacon, adh_fmax, adh_da);
+}
+
+
 // the merit at a trial state (tangent wt, its world points xt): the solve's objective
 static mjtNum ipc_merit(const mjModel* m, mjData* d, const mjtNum* xt, const mjtNum* wt,
                         const char* own, const mjtNum* xfree, mjtNum h, int nefc_qp,
@@ -2093,9 +2114,8 @@ static mjtNum ipc_merit(const mjModel* m, mjData* d, const mjtNum* xt, const mjt
   mj_markStack(d);
   mjtNum* qacc = mjSTACKALLOC(d, m->nv, mjtNum);
   ipc_tangentQacc(m, d, wt, own, h, qacc);
-  mjtNum E = ipc_gaussCost(m, d, qacc, h) + ipc_efcCost(m, d, qacc, h, nefc_qp) +
-             ipc_contactCost(xt, xfree, acon, nacon) +
-             ipc_adhesionCost(xt, xfree, acon, nacon, adh_fmax, adh_da);
+  mjtNum E = ipc_gaussCost(m, d, qacc, h) +
+             ipc_nonGaussMerit(m, d, xt, qacc, xfree, h, nefc_qp, acon, nacon, adh_fmax, adh_da);
   mj_freeStack(d);
   return E;
 }
@@ -3350,6 +3370,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
   mjtNum* qacc_smooth_saved = NULL;
   mjtNum* adh_fmax0 = NULL;
   mjtNum* adh_da0 = NULL;
+  int fric_skipped = 0;
   ipc_tm = ipc_tick(d, ipc_tm, mjTIMER_ADVANCE);
   if (naset) {
     ipc_ensureInterpVerts(m, inp, aset, naset, pt2flex, pt2vg, mass);
@@ -3373,23 +3394,29 @@ void mj_ipc(const mjModel* m, mjData* d) {
     }
     if (ipc_friction(m, d, aset, naset, dofadr, pbody, pjnv, pjadr, pjdof, pjac, pt2flex, flist,
                      flist1d, pt2vg, inp, adh_fmax0, adh_da0)) {
-      mj_markStack(d);
-      mjtNum* qfrc_eff = mjSTACKALLOC(d, m->nv, mjtNum);
-      mju_add(qfrc_eff, d->qfrc_smooth, d->efm_c, m->nv);
-      if (d->efm_ca) mju_addTo(qfrc_eff, d->efm_ca, m->nv);
-      mj_effSolve(m, d, d->qacc_smooth, qfrc_eff);
-      mj_freeStack(d);
-      for (int i=0; i < m->nv; i++)
-        wtil[i] = own[i] ? d->qvel[i] + h * d->qacc_smooth[i] : 0;
-      ipc_points(m, d, wtil, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
-                 isflexdof, wtmp, inp, xtil);
-      // w is still 0 here (naset > 0 -> ncand > 0); when npa > 0, restore tree poses to q_n
-      if (!npa) {
-        for (int i=0; i < 3 * nstate; i++)
-          x[i] = xold[i];
+      // Defer the post-friction mj_effSolve when the primal solver starts from qacc_warmstart:
+      // working-set seeding uses the pre-friction xtil (omitted violated pairs are re-admitted
+      // after each solve), the merit line search uses exact force-form Gauss differences without
+      // a*, and any nefc == 0 inner solve triggers ipc_solveSmooth lazily. Requiring nown == m->nv
+      // keeps qacc_smooth unread on tangent and commit projections; mj_effCanSkipQaccSmooth shares
+      // the solver-option and CG 1D-bending-rod guards with mj_effSkipQaccSmooth.
+      if (mj_effCanSkipQaccSmooth(m, d) && nown == m->nv &&
+          !(mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv)) {
+        fric_skipped = 1;
       } else {
-        ipc_points(m, d, w, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
-                   isflexdof, wtmp, inp, x);
+        ipc_solveSmooth(m, d);
+        for (int i=0; i < m->nv; i++)
+          wtil[i] = own[i] ? d->qvel[i] + h * d->qacc_smooth[i] : 0;
+        ipc_points(m, d, wtil, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
+                   isflexdof, wtmp, inp, xtil);
+        // w is still 0 here (naset > 0 -> ncand > 0); when npa > 0, restore tree poses to q_n
+        if (!npa) {
+          for (int i=0; i < 3 * nstate; i++)
+            x[i] = xold[i];
+        } else {
+          ipc_points(m, d, w, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
+                     isflexdof, wtmp, inp, x);
+        }
       }
       // refresh metric lower-triangle/scratch reserve after lagged friction rows joined efm_con
       if (d->efm_active) {
@@ -3517,12 +3544,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
         if (nsoft > 0 && m->nv > 0) {
           if (d->efm_active) {
             mju_addTo(d->efm_c, qfrc_soft, m->nv);
-            mj_markStack(d);
-            mjtNum* qfrc_eff = mjSTACKALLOC(d, m->nv, mjtNum);
-            mju_add(qfrc_eff, d->qfrc_smooth, d->efm_c, m->nv);
-            if (d->efm_ca) mju_addTo(qfrc_eff, d->efm_ca, m->nv);
-            mj_effSolve(m, d, d->qacc_smooth, qfrc_eff);
-            mj_freeStack(d);
+            ipc_solveSmooth(m, d);
           } else {
             mju_addTo(d->qfrc_smooth, qfrc_soft, m->nv);
             mj_solveM(m, d, d->qacc_smooth, d->qfrc_smooth, 1);
@@ -3730,7 +3752,13 @@ void mj_ipc(const mjModel* m, mjData* d) {
         ipc_efcPublish(m, d, &saved, npair, esnpt, esbase, esw, esD, esref, esxadr, esxnum, esxdof,
                        esxval);
         ipc_tm = ipc_tick(d, ipc_tm, mjTIMER_CONSTRAINT);
-        mj_fwdConstraint(m, d);  // monolithic primal solve (islands disabled under IPC)
+        if (fric_skipped && !nsoft && d->nefc == 0) {
+          ipc_solveSmooth(m, d);
+          if (qacc_smooth_base) mju_copy(qacc_smooth_base, d->qacc_smooth, m->nv);
+          fric_skipped = 0;
+        }
+        // monolithic primal solve (islands disabled under IPC)
+        mj_fwdConstraintSkip(m, d, fric_skipped && !nsoft && d->nefc > 0);
         ipc_tm = mjcb_time ? mj_callTime() : 0;
         ipc_efcRowForce(m, d, saved.nefc, qfrc_rows);  // the pairs' share of the solve's force
         if (nsoft > 0 && m->nv > 0) mju_addTo(qfrc_rows, qfrc_soft, m->nv);
@@ -3853,7 +3881,25 @@ void mj_ipc(const mjModel* m, mjData* d) {
           x[i] = xprop[i];
         last_ls_alpha = 1.0;
       } else {
-        mjtNum E0 = ipc_merit(m, d, x, w, own, xfree, h, nefc_qp, wcon, wncon, adh_fmax, adh_da);
+        mjtNum *qacc0 = NULL, *g0 = NULL, *qacc_tr = NULL, *da = NULL, *Mda = NULL;
+        mjtNum E0 = 0, lin = 0, quad = 0;
+        if (fric_skipped) {
+          mj_markStack(d);
+          qacc0 = mjSTACKALLOC(d, m->nv, mjtNum);
+          g0 = mjSTACKALLOC(d, m->nv, mjtNum);
+          qacc_tr = mjSTACKALLOC(d, m->nv, mjtNum);
+          da = mjSTACKALLOC(d, m->nv, mjtNum);
+          Mda = mjSTACKALLOC(d, m->nv, mjtNum);
+          ipc_tangentQacc(m, d, w, own, h, qacc0);
+          mj_mulM(m, d, g0, qacc0);
+          mj_effMulAdd(m, d, g0, qacc0, /*flg_contact=*/1);
+          for (int i=0; i < m->nv; i++) {
+            g0[i] -= d->qfrc_smooth[i] + d->efm_c[i] + (d->efm_ca ? d->efm_ca[i] : 0);
+          }
+          E0 = ipc_nonGaussMerit(m, d, x, qacc0, xfree, h, nefc_qp, wcon, wncon, adh_fmax, adh_da);
+        } else {
+          E0 = ipc_merit(m, d, x, w, own, xfree, h, nefc_qp, wcon, wncon, adh_fmax, adh_da);
+        }
         mjtNum alpha = 1.0;
         // monotone decrease with slop, up to 8 halvings, always accepting the final trial
         for (int ls=0; ls < 8; ls++) {
@@ -3867,10 +3913,31 @@ void mj_ipc(const mjModel* m, mjData* d) {
             ipc_points(m, d, wn, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
                        isflexdof, wtmp, inp, xn);
           }
-          mjtNum Etr = ipc_merit(m, d, xn, wn, own, xfree, h, nefc_qp, wcon, wncon, adh_fmax,
-                                 adh_da);
-          if (Etr <= E0 + (mjtNum)1e-12) break;
+          mjtNum dE;
+          if (fric_skipped) {
+            ipc_tangentQacc(m, d, wn, own, h, qacc_tr);
+            if (ls == 0) {
+              // wn = w + alpha*ddw on all owned DOFs (nown == m->nv), so da scales linearly
+              // with alpha and backtracking halvings reuse lin and quad without re-multiplying
+              mju_sub(da, qacc_tr, qacc0, m->nv);
+              mj_mulM(m, d, Mda, da);
+              mj_effMulAdd(m, d, Mda, da, /*flg_contact=*/1);
+              lin = mju_dot(da, g0, m->nv);
+              quad = mju_dot(da, Mda, m->nv) / 2;
+            }
+            mjtNum dEg = h * h * alpha * (lin + alpha * quad);
+            mjtNum Etr_c = ipc_nonGaussMerit(m, d, xn, qacc_tr, xfree, h, nefc_qp, wcon, wncon,
+                                             adh_fmax, adh_da);
+            dE = dEg + (Etr_c - E0);
+          } else {
+            dE = ipc_merit(m, d, xn, wn, own, xfree, h, nefc_qp, wcon, wncon, adh_fmax, adh_da) -
+                 E0;
+          }
+          if (dE <= (mjtNum)1e-12) break;
           alpha /= 2;
+        }
+        if (fric_skipped) {
+          mj_freeStack(d);
         }
         mju_copy(w, wn, m->nv);  // always accept the final trial
         for (int i=0; i < 3 * nstate; i++)
