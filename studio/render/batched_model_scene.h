@@ -50,9 +50,6 @@ class BatchedModelScene {
             const mjvPerturb* perturb, mjvCamera* camera, std::span<const mjvGeom> extra_geoms,
             const BatchView* batch);
 
-  // Returns the headlight intensity computed for the current scene lights.
-  float GetHeadlightIntensity() const { return model_lights_.GetHeadlightIntensity(); }
-
  private:
   struct Sim {
     // Heap-allocated because ModelRenderables and ModelDecorations are

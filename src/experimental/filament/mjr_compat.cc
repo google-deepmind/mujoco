@@ -100,10 +100,12 @@ void CompatContext::Render(const mjrRect& viewport, const mjvScene* scene) {
 
   render_opts_.skybox.enable = (draw_mode_ == mjDRAW_MODE_DEFAULT && scene->flags[mjRND_SKYBOX]);
   render_opts_.haze.enable = (draw_mode_ == mjDRAW_MODE_DEFAULT && scene->flags[mjRND_HAZE]);
-  render_opts_.headlight.enable = scene_bridge_->IsHeadlightEnabled();
-  render_opts_.headlight.intensity = scene_bridge_->GetHeadlightIntensity();
+
+  mjrf_defaultHeadlightOpts(&render_opts_.headlight);
   const float* color = scene_bridge_->GetHeadlightColor();
-  render_opts_.headlight.intensity *= (color[0] + color[1] +  color[2]) / 3.0f;
+  const float intensity_multiplier = (color[0] + color[1] + color[2]) / 3.0f;
+  render_opts_.headlight.enable = intensity_multiplier > 0.0f;
+  render_opts_.headlight.intensity *= intensity_multiplier;
 
   if (framebuffer_ == mjFB_WINDOW) {
     mjrfRenderRequest req;

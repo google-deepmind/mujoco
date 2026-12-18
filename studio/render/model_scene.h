@@ -41,8 +41,6 @@ class ModelScene {
   void Sync(const mjModel* model, mjData* data, mjrRect viewport, const mjvOption* vis_options,
             const mjvPerturb* perturb, mjvCamera* camera, std::span<const mjvGeom> extra_geoms);
 
-  float GetHeadlightIntensity() { return model_lights_->GetHeadlightIntensity(); }
-
  private:
   mjrfScene* scene_;
   std::unique_ptr<ModelResources> model_resources_;
