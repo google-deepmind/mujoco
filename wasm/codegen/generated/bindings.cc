@@ -4607,7 +4607,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjVIS_FLEXSKIN", mjVIS_FLEXSKIN)
     .value("mjVIS_BODYBVH", mjVIS_BODYBVH)
     .value("mjVIS_MESHBVH", mjVIS_MESHBVH)
-    .value("mjVIS_SDFITER", mjVIS_SDFITER)
+    .value("mjVIS_SDF", mjVIS_SDF)
     .value("mjNVISFLAG", mjNVISFLAG);
   enum_<mjtWarning>("mjtWarning")
     .value("mjWARN_INERTIA", mjWARN_INERTIA)
@@ -6391,6 +6391,9 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("jointgroup", &MjvOption::jointgroup)
     .property("label", &MjvOption::label, &MjvOption::set_label)
     .property("offset", &MjvOption::offset)
+    .property("sdf_axis", &MjvOption::sdf_axis, &MjvOption::set_sdf_axis)
+    .property("sdf_opacity", &MjvOption::sdf_opacity, &MjvOption::set_sdf_opacity)
+    .property("sdf_position", &MjvOption::sdf_position, &MjvOption::set_sdf_position)
     .property("sitegroup", &MjvOption::sitegroup)
     .property("skingroup", &MjvOption::skingroup)
     .property("tendongroup", &MjvOption::tendongroup);

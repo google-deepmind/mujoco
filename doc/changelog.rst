@@ -51,6 +51,22 @@ Rendering
   (:ref:`metallic<asset-material-metallic>`, :ref:`roughness<asset-material-roughness>`) works with ``type="cube"``
   base-color textures instead of silently dropping the cubemap texture.
 
+Studio
+^^^^^^
+.. admonition:: Breaking API changes
+   :class: attention
+
+   - Renamed the unused ``mjVIS_SDFITER`` visualization flag to :ref:`mjVIS_SDF<mjtVisFlag>` (preserving the
+     ``mjtVisFlag`` slot; hidden in Simulate) and updated its :ref:`mjVISSTRING` label.
+
+     **Migration:** Rename as follows:
+     |br| ``mjVIS_SDFITER`` → :ref:`mjVIS_SDF<mjtVisFlag>`
+     |br| ``"SDF iters"`` → ``"SDF"``
+
+- Added textured SDF cross-section visualization to Studio (toggled via ``SDF`` in Visualization Flags, with axis,
+  plane position, and opacity controls in the Visualization panel), supporting both ``mjGEOM_SDF`` geoms and
+  octree-compiled meshes, and added ``sdf_axis``, ``sdf_position``, and ``sdf_opacity`` to :ref:`mjvOption`.
+
 Python bindings
 ^^^^^^^^^^^^^^^
 

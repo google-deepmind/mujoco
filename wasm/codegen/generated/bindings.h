@@ -2214,6 +2214,24 @@ struct MjvOption {
   emscripten::val offset() const {
     return emscripten::val(emscripten::typed_memory_view(3, ptr_->offset));
   }
+  int sdf_axis() const {
+    return ptr_->sdf_axis;
+  }
+  void set_sdf_axis(int value) {
+    ptr_->sdf_axis = value;
+  }
+  float sdf_position() const {
+    return ptr_->sdf_position;
+  }
+  void set_sdf_position(float value) {
+    ptr_->sdf_position = value;
+  }
+  float sdf_opacity() const {
+    return ptr_->sdf_opacity;
+  }
+  void set_sdf_opacity(float value) {
+    ptr_->sdf_opacity = value;
+  }
 
  private:
   mjvOption* ptr_;

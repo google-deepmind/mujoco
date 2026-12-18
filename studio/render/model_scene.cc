@@ -24,6 +24,7 @@
 #include "render/filament/support/model_lights.h"
 #include "render/filament/support/model_renderables.h"
 #include "render/filament/support/model_resources.h"
+#include "studio/render/sdf_section.h"
 #include "studio/ux/interaction.h"
 
 namespace mujoco::studio {
@@ -35,6 +36,7 @@ ModelScene::ModelScene(mjrfContext* ctx, mjrfScene* scene, mjModel* model,
   model_lights_ = std::make_unique<ModelLights>(scene, model_resources_.get());
   model_renderables_ = std::make_unique<ModelRenderables>(scene, model_resources_.get());
   model_decorations_ = std::make_unique<ModelDecorations>(ctx, scene, model);
+  sdf_section_ = std::make_unique<SdfSection>(ctx, scene, model);
 
   float clear_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
   const int id = mj_name2id(model, mjOBJ_NUMERIC, "filament.clear_color");
@@ -68,6 +70,7 @@ void ModelScene::Sync(const mjModel* model, mjData* data, mjrRect viewport,
 
   model_decorations_->Update(data, vis_options, perturb, camera, viewport,
                              /*draw_text_at_fn=*/nullptr, extra_geoms);
+  sdf_section_->Update(data, vis_options);
   if (draw_text_at_fn_ && camera && viewport.height > 0) {
     const float aspect = static_cast<float>(viewport.width) / static_cast<float>(viewport.height);
     model_decorations_->ProjectLabels(ViewCamera(model, data, camera, aspect), viewport,

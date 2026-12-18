@@ -11321,6 +11321,21 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  ),
                  doc='offset added to rendered positions',
              ),
+             StructFieldDecl(
+                 name='sdf_axis',
+                 type=ValueType(name='int'),
+                 doc='SDF cross-section normal axis in local frame (0=X, 1=Y, 2=Z)',  # pylint: disable=line-too-long
+             ),
+             StructFieldDecl(
+                 name='sdf_position',
+                 type=ValueType(name='float'),
+                 doc='normalized SDF cross-section position in [0, 1]',
+             ),
+             StructFieldDecl(
+                 name='sdf_opacity',
+                 type=ValueType(name='float'),
+                 doc='SDF cross-section opacity in [0, 1]',
+             ),
          ),
      )),
     ('mjvScene',

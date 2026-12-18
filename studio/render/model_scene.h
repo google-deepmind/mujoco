@@ -25,6 +25,7 @@
 #include "render/filament/support/model_lights.h"
 #include "render/filament/support/model_renderables.h"
 #include "render/filament/support/model_resources.h"
+#include "studio/render/sdf_section.h"
 
 namespace mujoco::studio {
 
@@ -48,6 +49,7 @@ class ModelScene {
   std::unique_ptr<ModelLights> model_lights_;
   std::unique_ptr<ModelRenderables> model_renderables_;
   std::unique_ptr<ModelDecorations> model_decorations_;
+  std::unique_ptr<SdfSection> sdf_section_;
   DrawTextAtFn draw_text_at_fn_;
 };
 

@@ -783,7 +783,7 @@ public enum mjtVisFlag : int{
   mjVIS_FLEXSKIN = 27,
   mjVIS_BODYBVH = 28,
   mjVIS_MESHBVH = 29,
-  mjVIS_SDFITER = 30,
+  mjVIS_SDF = 30,
   mjNVISFLAG = 31,
 }
 public enum mjtRndFlag : int{
@@ -6186,6 +6186,9 @@ public unsafe struct mjvOption_ {
   public int bvh_depth;
   public int flex_layer;
   public fixed float offset[3];
+  public int sdf_axis;
+  public float sdf_position;
+  public float sdf_opacity;
 }
 
 [StructLayout(LayoutKind.Sequential)]

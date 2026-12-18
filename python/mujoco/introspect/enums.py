@@ -1020,7 +1020,7 @@ ENUMS: Mapping[str, EnumDecl] = dict([
              ('mjVIS_FLEXSKIN', 27),
              ('mjVIS_BODYBVH', 28),
              ('mjVIS_MESHBVH', 29),
-             ('mjVIS_SDFITER', 30),
+             ('mjVIS_SDF', 30),
              ('mjNVISFLAG', 31),
          ]),
      )),

@@ -1421,6 +1421,9 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(frame);
   X(bvh_depth);
   X(flex_layer);
+  X(sdf_axis);
+  X(sdf_position);
+  X(sdf_opacity);
 #undef X
 
 #define X(var) DefinePyArray(mjvOption, #var, &MjvOptionWrapper::var)

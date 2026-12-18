@@ -98,7 +98,7 @@ const char* mjVISSTRING[mjNVISFLAG][3] = {
   {"Flex Skin",       "1", ""},
   {"Body Tree",       "0", "`"},
   {"Mesh Tree",       "0", "\\"},
-  {"SDF iters",       "0", ""}
+  {"SDF",             "0", ""}
 };
 
 
@@ -340,6 +340,9 @@ void mjv_defaultOption(mjvOption* vopt) {
 
   vopt->bvh_depth = 1;
   vopt->flex_layer = 0;
+  vopt->sdf_axis = 2;
+  vopt->sdf_position = 0.5f;
+  vopt->sdf_opacity = 0.75f;
 }
 
 

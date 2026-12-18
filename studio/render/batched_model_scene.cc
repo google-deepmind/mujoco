@@ -125,7 +125,9 @@ bool OptionsEqual(const mjvOption& a, const mjvOption& b) {
          std::memcmp(a.flexgroup, b.flexgroup, sizeof(a.flexgroup)) == 0 &&
          std::memcmp(a.skingroup, b.skingroup, sizeof(a.skingroup)) == 0 &&
          std::memcmp(a.flags, b.flags, sizeof(a.flags)) == 0 && a.bvh_depth == b.bvh_depth &&
-         a.flex_layer == b.flex_layer && OffsetsEqual(a.offset, b.offset);
+         a.flex_layer == b.flex_layer && OffsetsEqual(a.offset, b.offset) &&
+         a.sdf_axis == b.sdf_axis && a.sdf_position == b.sdf_position &&
+         a.sdf_opacity == b.sdf_opacity;
 }
 
 // Packs supported fields from `batch.model_fields` into `out` for change

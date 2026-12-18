@@ -42,7 +42,7 @@ namespace {
 // sizes so any ABI padding drift fails at compile time.
 static_assert(sizeof(mjtNum) == 8 && alignof(mjtNum) == 8);
 static_assert(sizeof(mjrfRenderOpts) == 428);
-static_assert(kRenderStateSize == 1752);
+static_assert(kRenderStateSize == 1764);
 static_assert(sizeof(mjvGeom) == 256);
 
 // Appends raw bytes to the payload buffer.

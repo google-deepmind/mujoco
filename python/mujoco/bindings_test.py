@@ -1894,6 +1894,20 @@ Euler integrator, semi-implicit in velocity.
     option.offset = [1, 2, 3]
     np.testing.assert_array_equal(copy.copy(option).offset, [1, 2, 3])
 
+  def test_mjv_option_sdf(self):
+    option = mujoco.MjvOption()
+    self.assertEqual(option.flags[mujoco.mjtVisFlag.mjVIS_SDF], 0)
+    self.assertEqual(option.sdf_axis, 2)
+    self.assertAlmostEqual(option.sdf_position, 0.5)
+    self.assertAlmostEqual(option.sdf_opacity, 0.75)
+    option.sdf_axis = 0
+    option.sdf_position = 0.25
+    option.sdf_opacity = 0.6
+    copied = copy.copy(option)
+    self.assertEqual(copied.sdf_axis, 0)
+    self.assertAlmostEqual(copied.sdf_position, 0.25)
+    self.assertAlmostEqual(copied.sdf_opacity, 0.6)
+
   def test_mjv_scene(self):
     scene = mujoco.MjvScene(model=self.model, maxgeom=100)
     # scene.geoms is a fixed-length tuple of length maxgeom.

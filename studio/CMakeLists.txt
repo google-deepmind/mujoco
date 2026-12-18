@@ -39,6 +39,8 @@ target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
         render/batched_model_scene.h
         render/model_scene.cc
         render/model_scene.h
+        render/sdf_section.cc
+        render/sdf_section.h
         sim/batch_view.h
         sim/batched_model.cc
         sim/batched_model.h

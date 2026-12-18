@@ -962,6 +962,7 @@ void MakeRenderingSection(mj::Simulate* sim, const mjModel* m) {
       {mjITEM_END}
   };
   for (int i = 0; i < mjNVISFLAG; i++) {
+    if (i == mjVIS_SDF) { continue; }
     // set name
     mju::strcpy_arr(defFlag[0].name, mjVISSTRING[i][0]);
 

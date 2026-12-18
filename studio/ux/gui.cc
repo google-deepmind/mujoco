@@ -1737,6 +1737,11 @@ void VisualizationGui(mjModel* model, mjvOption* vis_options, mjvCamera* camera,
   ImGui::SliderInt("Tree depth", &vis_options->bvh_depth, 0, 20);
   ImGui::SliderInt("Flex layer", &vis_options->flex_layer, 0, 10);
 
+  const char* axes[] = {"X", "Y", "Z"};
+  ImGui::Combo("SDF axis", &vis_options->sdf_axis, axes, IM_ARRAYSIZE(axes));
+  ImGui::SliderFloat("SDF plane", &vis_options->sdf_position, 0.0f, 1.0f, "%.2f");
+  ImGui::SliderFloat("SDF opacity", &vis_options->sdf_opacity, 0.0f, 1.0f, "%.2f");
+
   if (SectionHeader("Headlight")) {
     const char* opts[] = {"Off", "On", "Auto"};
     ImGui::Combo("Active", &vis.headlight.active, opts, IM_ARRAYSIZE(opts));

@@ -3494,7 +3494,7 @@ typedef enum mjtVisFlag_ {        // flags enabling model element visualization
   mjVIS_FLEXSKIN,                 // flex smooth skin (disables the rest)
   mjVIS_BODYBVH,                  // body bounding volume hierarchy
   mjVIS_MESHBVH,                  // mesh bounding volume hierarchy
-  mjVIS_SDFITER,                  // iterations of SDF gradient descent
+  mjVIS_SDF,                      // SDF cross-section
 
   mjNVISFLAG                      // number of visualization flags
 } mjtVisFlag;
@@ -3635,6 +3635,9 @@ typedef struct mjvOption_ {          // abstract visualization options
   int      bvh_depth;                // depth of the bounding volume hierarchy to be visualized
   int      flex_layer;               // element layer to be visualized for 3D flex
   float    offset[3];                // offset added to rendered positions
+  int      sdf_axis;                 // SDF cross-section normal axis in local frame (0=X, 1=Y, 2=Z)
+  float    sdf_position;             // normalized SDF cross-section position in [0, 1]
+  float    sdf_opacity;              // SDF cross-section opacity in [0, 1]
 } mjvOption;
 typedef struct mjvScene_ {        // abstract scene passed to OpenGL renderer
   // abstract geoms
@@ -3857,7 +3860,7 @@ const char* mjVISSTRING[mjNVISFLAG][3] = {
   {"Flex Skin",       "1", ""},
   {"Body Tree",       "0", "`"},
   {"Mesh Tree",       "0", "\\"},
-  {"SDF iters",       "0", ""}
+  {"SDF",             "0", ""}
 };
 const char* mjRNDSTRING[mjNRNDFLAG][3] = {
   {"Shadow",          "1", "S"},
