@@ -3267,6 +3267,29 @@ static inline int alwaysColliding(const mjModel* m, int b) {
 }
 
 
+// construct the AAMMs of the SAP entries; when most entries are passive (sleeping or static), first
+// compact out the passive bodies that cannot pair with any active entry; return the number of
+// entries; kept out of line: with the cull inlined into mj_broadphase, clang compiled the
+// broadphase of models that never cull (e.g. adhesion/sand_castle.xml) about 3% slower
+static mjNOINLINE int makeAAMMs(const mjModel* m, mjData* d, int* bfid, mjtByte* active,
+                                int ncollide, int nactive, int has_filter, mjtNum* aamm,
+                                const mjSAPFrame* sap_frame, int sap_axis,
+                                const mjcSpecCache* spec) {
+  if (nactive > 0 && 2*nactive < ncollide && !has_filter) {
+    return cullPassive(m, d, bfid, active, ncollide, aamm, sap_frame, sap_axis, spec);
+  }
+  for (int i=0; i < ncollide; i++) {
+    makeAAMM(m, d, aamm + 0*ncollide + i,
+                   aamm + 1*ncollide + i,
+                   aamm + 2*ncollide + i,
+                   aamm + 3*ncollide + i,
+                   aamm + 4*ncollide + i,
+                   aamm + 5*ncollide + i, bfid[i], sap_frame, spec);
+  }
+  return ncollide;
+}
+
+
 // broadphase collision detector
 static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int maxpair,
                          const mjcSpecCache* spec) {
@@ -3347,23 +3370,9 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
       // aamm is column-major (grouped per-axis rather than per-box for better cache locality)
       mjtNum* aamm = mjSTACKALLOC(d, 6*ncollide, mjtNum);
 
-      // passive cull: compact out passive bodies that cannot pair with any active entry, when
-      // most entries are passive (sleeping or static)
-      if (nactive > 0 && 2*nactive < ncollide && !has_filter) {
-        ncollide = cullPassive(m, d, bfid, active, ncollide, aamm, &sap_frame, sap_axis, spec);
-      }
-
-      // construct AAMMs
-      else {
-        for (int i=0; i < ncollide; i++) {
-          makeAAMM(m, d, aamm + 0*ncollide + i,
-                         aamm + 1*ncollide + i,
-                         aamm + 2*ncollide + i,
-                         aamm + 3*ncollide + i,
-                         aamm + 4*ncollide + i,
-                         aamm + 5*ncollide + i, bfid[i], &sap_frame, spec);
-        }
-      }
+      // construct AAMMs, culling passive bodies that cannot pair
+      ncollide = makeAAMMs(m, d, bfid, active, ncollide, nactive, has_filter, aamm, &sap_frame,
+                           sap_axis, spec);
 
       // call SAP (pass active mask only when passive entries exist); the cull can leave a single
       // entry, for which mj_SAP returns 0 pairs but still needs room for one
