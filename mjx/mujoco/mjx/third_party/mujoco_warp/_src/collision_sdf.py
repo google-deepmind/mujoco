@@ -339,7 +339,8 @@ def _find_oct_leaf(
   """
   if root < 0:
     return -1
-  eps = 1e-6
+  # Match MuJoCo C single-precision (mjUSESINGLE) tolerance.
+  eps = 1e-5
   bc = oct_aabb[root, 0]
   bh = oct_aabb[root, 1]
   if (
@@ -369,33 +370,24 @@ def _find_oct_leaf(
 @wp.func
 def box_project(center: wp.vec3, half_size: wp.vec3, xyz: wp.vec3) -> Tuple[float, wp.vec3]:
   r = xyz - center
-  q = wp.vec3(wp.abs(r[0]) - half_size[0], wp.abs(r[1]) - half_size[1], wp.abs(r[2]) - half_size[2])
+  q = wp.abs(r) - half_size
 
   if q[0] <= 0.0 and q[1] <= 0.0 and q[2] <= 0.0:
     return 0.0, xyz
 
-  else:
-    dist_sqr = 0.0
-    eps = 1e-4
-    point = wp.vec3(xyz[0], xyz[1], xyz[2])
+  dist_sqr = float(0.0)
+  point = wp.vec3(xyz)
 
-    # clamp: far from the box the subtraction cancels, error ~ulp(|r|) can exceed eps in float32
-    if q[0] >= 0.0:
-      dist_sqr += q[0] * q[0]
-      p0 = point[0] - (q[0] + eps) if r[0] > 0.0 else point[0] + (q[0] + eps)
-      point = wp.vec3(wp.clamp(p0, center[0] - half_size[0], center[0] + half_size[0]), point[1], point[2])
+  # clamp: far from the box the subtraction cancels, error ~ulp(|r|) can exceed eps in float32
+  for i in range(3):
+    if q[i] >= 0.0:
+      dist_sqr += q[i] * q[i]
+      # Match MuJoCo C's 1e-6 offset, capped at half the extent to avoid overshooting thin boxes.
+      eps = wp.min(1e-6, 0.5 * half_size[i])
+      pi = point[i] - (q[i] + eps) if r[i] > 0.0 else point[i] + (q[i] + eps)
+      point[i] = wp.clamp(pi, center[i] - half_size[i], center[i] + half_size[i])
 
-    if q[1] >= 0.0:
-      dist_sqr += q[1] * q[1]
-      p1 = point[1] - (q[1] + eps) if r[1] > 0.0 else point[1] + (q[1] + eps)
-      point = wp.vec3(point[0], wp.clamp(p1, center[1] - half_size[1], center[1] + half_size[1]), point[2])
-
-    if q[2] >= 0.0:
-      dist_sqr += q[2] * q[2]
-      p2 = point[2] - (q[2] + eps) if r[2] > 0.0 else point[2] + (q[2] + eps)
-      point = wp.vec3(point[0], point[1], wp.clamp(p2, center[2] - half_size[2], center[2] + half_size[2]))
-
-    return wp.sqrt(dist_sqr), point
+  return wp.sqrt(dist_sqr), point
 
 
 @wp.func
@@ -469,22 +461,23 @@ def _oct_dist_grad_box(
   dist = dist0 + (c0 * v2 + c1 * u[2])
   if dist > max_dist:
     return dist, wp.vec3(0.0)
-  if dist0 <= 0.0:
-    dx00 = cf[1] - cf[0]
-    dx10 = cf[3] - cf[2]
-    dx01 = cf[5] - cf[4]
-    dx11 = cf[7] - cf[6]
-    gx = ((dx00 * v1 + dx10 * u[1]) * v2 + (dx01 * v1 + dx11 * u[1]) * u[2]) * inv_cell[0]
-    gy = ((c10 - c00) * v2 + (c11 - c01) * u[2]) * inv_cell[1]
-    gz = (c1 - c0) * inv_cell[2]
-    return dist, wp.vec3(gx, gy, gz)
-  # finite difference in the exterior (reuse dist as center evaluation)
-  h = 1e-4
-  g = wp.vec3(0.0)
-  for axis in range(3):
-    delta = wp.vec3(h if axis == 0 else 0.0, h if axis == 1 else 0.0, h if axis == 2 else 0.0)
-    g[axis] = (_oct_dist_box(oct_child, oct_aabb, oct_coeff, center, half_size, xyz + delta, root) - dist) / h
-  return dist, g
+  dx00 = cf[1] - cf[0]
+  dx10 = cf[3] - cf[2]
+  dx01 = cf[5] - cf[4]
+  dx11 = cf[7] - cf[6]
+  gx = ((dx00 * v1 + dx10 * u[1]) * v2 + (dx01 * v1 + dx11 * u[1]) * u[2]) * inv_cell[0]
+  gy = ((c10 - c00) * v2 + (c11 - c01) * u[2]) * inv_cell[1]
+  gz = (c1 - c0) * inv_cell[2]
+  grad = wp.vec3(gx, gy, gz)
+  if dist0 > 0.0:
+    # Exact gradient of dist0 + oct(proj) instead of C's FD; avoids float32 face-crossing errors.
+    r = xyz - center
+    q = wp.abs(r) - half_size
+    inv_dist0 = 1.0 / dist0
+    for i in range(3):
+      if q[i] > 0.0:
+        grad[i] = (q[i] if r[i] > 0.0 else -q[i]) * inv_dist0
+  return dist, grad
 
 
 @wp.func
