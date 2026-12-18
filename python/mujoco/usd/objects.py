@@ -18,12 +18,7 @@ import abc
 import collections
 from typing import Any, Dict, Optional, Sequence, Tuple
 
-import mujoco
-import mujoco.usd.shapes as shapes_module
-import mujoco.usd.utils as utils_module
 import numpy as np
-
-
 # TODO: b/288149332 - Remove once USD Python Binding works well with pytype.
 from pxr import Gf
 from pxr import Sdf
@@ -32,6 +27,10 @@ from pxr import Usd
 from pxr import UsdGeom
 from pxr import UsdShade
 from pxr import Vt
+
+import mujoco
+import mujoco.usd.shapes as shapes_module
+import mujoco.usd.utils as utils_module
 
 
 class USDObject(abc.ABC):
@@ -372,7 +371,7 @@ class USDPrimitiveMesh(USDObject):
     )
     texture_type = geom_rgb_texture[1] if geom_rgb_texture else None
     _, prim_mesh = shapes_module.mesh_factory(self.mesh_config, texture_type)
-    prim_mesh.translate(-prim_mesh.get_center())
+    prim_mesh.translate(-prim_mesh.get_bounds_center())
     return prim_mesh
 
   def _get_uv_geometry(self):
@@ -495,7 +494,7 @@ class USDTendon(USDObject):
       mesh_name, prim_mesh = shapes_module.mesh_factory(
           part_config, texture_type
       )
-      prim_mesh.translate(-prim_mesh.get_center())
+      prim_mesh.translate(-prim_mesh.get_bounds_center())
       mesh_parts[mesh_name] = prim_mesh
     return mesh_parts
 
