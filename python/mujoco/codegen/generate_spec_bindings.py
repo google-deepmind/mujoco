@@ -106,6 +106,16 @@ def _value_binding_code(
       self.{fullvarname}.active = {varname}.active;
       if (self.{fullvarname}.info && {varname}.info) *self.{fullvarname}.info = *{varname}.info;
     }}"""
+  elif field.name == 'mjsCompiler':
+    setter = f"""[]({rawclassname}& self, {fulltype} {varname}) {{
+      mjString* meshdir = self.{fullvarname}.meshdir;
+      mjString* texturedir = self.{fullvarname}.texturedir;
+      self.{fullvarname} = {varname};
+      self.{fullvarname}.meshdir = meshdir;
+      self.{fullvarname}.texturedir = texturedir;
+      if (self.{fullvarname}.meshdir && {varname}.meshdir) *self.{fullvarname}.meshdir = *{varname}.meshdir;
+      if (self.{fullvarname}.texturedir && {varname}.texturedir) *self.{fullvarname}.texturedir = *{varname}.texturedir;
+    }}"""
   elif is_enum:
     setter = f"""[]({rawclassname}& self, int {varname}) {{
       self.{fullvarname}{element} = static_cast<{field.name}>({varname}){element};
@@ -195,23 +205,27 @@ def _array_binding_code(
     return f"""\
   {classname}.def_property(
     "{varname}",
-    []({rawclassname}& self) -> MjTypeVec<char> {{
-      return MjTypeVec<char>(self.{fullvarname}, {field.extents[0]});
-    }},
-    []({rawclassname}& self, py::object rhs) {{
-      char buf[{field.extents[0]}] = {{}};
-      int i = 0;
-      for (auto val : rhs) {{
-        if (i >= {field.extents[0]}) {{
-          throw py::value_error(
-              "{varname} may have at most {field.extents[0]} characters");
+    py::cpp_function(
+      []({rawclassname}& self) -> MjTypeVec<char> {{
+        return MjTypeVec<char>(self.{fullvarname}, {field.extents[0]});
+      }},
+      py::return_value_policy::move, py::keep_alive<0, 1>()),
+    py::cpp_function(
+      []({rawclassname}& self, py::object rhs) {{
+        char buf[{field.extents[0]}] = {{}};
+        int i = 0;
+        for (auto val : rhs) {{
+          if (i >= {field.extents[0]}) {{
+            throw py::value_error(
+                "{varname} may have at most {field.extents[0]} characters");
+          }}
+          buf[i++] = py::cast<char>(val);
         }}
-        buf[i++] = py::cast<char>(val);
-      }}
-      for (int j = 0; j < {field.extents[0]}; ++j) {{
-        self.{fullvarname}[j] = buf[j];
-      }}
-    }}, py::return_value_policy::move);"""
+        for (int j = 0; j < {field.extents[0]}; ++j) {{
+          self.{fullvarname}[j] = buf[j];
+        }}
+      }},
+      py::is_setter()));"""
   # all other array types
   return f"""\
   {classname}.def_property(
@@ -236,16 +250,28 @@ def _ptr_binding_code(
     fullvarname = 'ptr->' + varname
   if vartype == 'mjsElement':  # this is ignored by the caller
     return 'mjsElement'
-  if vartype.startswith('mjs'):  # for structs, use the value case
-    return _value_binding_code(field.inner_type, classname, varname)  # pyrefly: ignore[bad-argument-type]
+  if vartype.startswith('mjs'):  # read-only pointer to owned sub-element
+    fulltype = vartype.replace('mjs', 'raw::Mjs') + '*'
+    return (
+        f'{classname}.def_property_readonly("{varname}",'
+        f' []({rawclassname}& self) -> {fulltype} {{'
+        f' return self.{fullvarname};'
+        ' }, py::return_value_policy::reference_internal);'
+    )
   elif vartype == 'mjString':  # C++ string -> Python string
     return f"""\
   {classname}.def_property(
       "{varname}",
-      []({rawclassname}& self) -> std::string_view {{
+      []({rawclassname}& self) -> std::optional<std::string_view> {{
+        if (!self.{fullvarname}) {{
+          return std::nullopt;
+        }}
         return *self.{fullvarname};
       }},
       []({rawclassname}& self, std::string_view {varname}) {{
+        if (!self.{fullvarname}) {{
+          throw py::value_error("{varname} is not available on this object.");
+        }}
         *(self.{fullvarname}) = {varname};
     }});"""
   elif (  # C++ vectors of values -> custom array
@@ -257,17 +283,21 @@ def _ptr_binding_code(
     return f"""\
   {classname}.def_property(
     "{varname}",
-    []({rawclassname}& self) -> MjTypeVec<{vartype}> {{
-        return MjTypeVec<{vartype}>(self.{fullvarname}->data(),
-                                    self.{fullvarname}->size());
+    py::cpp_function(
+      []({rawclassname}& self) -> MjTypeVec<{vartype}> {{
+        return MjTypeVec<{vartype}>(self.{fullvarname});
       }},
-    []({rawclassname}& self, py::object rhs) {{
-        self.{fullvarname}->clear();
-        self.{fullvarname}->reserve(py::len(rhs));
+      py::return_value_policy::move, py::keep_alive<0, 1>()),
+    py::cpp_function(
+      []({rawclassname}& self, py::object rhs) {{
+        std::vector<{vartype}> tmp;
+        tmp.reserve(py::len(rhs));
         for (auto val : rhs) {{
-          self.{fullvarname}->push_back(py::cast<{vartype}>(val));
-      }}
-    }}, py::return_value_policy::move);"""
+          tmp.push_back(py::cast<{vartype}>(val));
+        }}
+        *self.{fullvarname} = std::move(tmp);
+      }},
+      py::is_setter()));"""
   elif vartype == 'mjByteVec':
     return f"""\
   {classname}.def_property(
@@ -277,12 +307,13 @@ def _ptr_binding_code(
                                                      self.{fullvarname}->size());
     }},
     []({rawclassname}& self, py::bytes rhs) {{
-      self.{fullvarname}->clear();
       std::string_view rhs_view = py::cast<std::string_view>(rhs);
-      self.{fullvarname}->reserve(rhs_view.length());
+      std::vector<std::byte> tmp;
+      tmp.reserve(rhs_view.length());
       for (char val : rhs_view) {{
-        self.{fullvarname}->push_back(static_cast<std::byte>(val));
+        tmp.push_back(static_cast<std::byte>(val));
       }}
+      *self.{fullvarname} = std::move(tmp);
     }}, py::return_value_policy::move);"""
   elif vartype == 'mjStringVec':
     # Special case for material.textures: must be exactly mjNTEXROLE size
@@ -290,11 +321,13 @@ def _ptr_binding_code(
       return f"""\
   {classname}.def_property(
     "{varname}",
-    []({rawclassname}& self) -> MjTypeVec<std::string> {{
-        return MjTypeVec<std::string>(self.{fullvarname}->data(),
-                                      self.{fullvarname}->size());
+    py::cpp_function(
+      []({rawclassname}& self) -> MjTypeVec<std::string> {{
+        return MjTypeVec<std::string>(self.{fullvarname});
       }},
-    []({rawclassname}& self, py::object rhs) {{
+      py::return_value_policy::move, py::keep_alive<0, 1>()),
+    py::cpp_function(
+      []({rawclassname}& self, py::object rhs) {{
         if (py::len(rhs) != mjNTEXROLE) {{
           throw pybind11::value_error(
               "material.textures must have exactly " + std::to_string(mjNTEXROLE) +
@@ -302,34 +335,47 @@ def _ptr_binding_code(
               "Assign a list of " + std::to_string(mjNTEXROLE) + " texture names " +
               "(use empty strings '' for unused slots).");
         }}
-        self.{fullvarname}->clear();
-        self.{fullvarname}->reserve(mjNTEXROLE);
+        mjStringVec tmp;
+        tmp.reserve(mjNTEXROLE);
         for (auto val : rhs) {{
-          self.{fullvarname}->push_back(py::cast<std::string>(val));
-      }}
-    }}, py::return_value_policy::move);"""
+          tmp.push_back(py::cast<std::string>(val));
+        }}
+        if (tmp.size() != mjNTEXROLE) {{
+          throw pybind11::value_error(
+              "material.textures must have exactly " + std::to_string(mjNTEXROLE) +
+              " elements, got " + std::to_string(tmp.size()) + ". " +
+              "Assign a list of " + std::to_string(mjNTEXROLE) + " texture names " +
+              "(use empty strings '' for unused slots).");
+        }}
+        *self.{fullvarname} = std::move(tmp);
+      }},
+      py::is_setter()));"""
     # Default case for other mjStringVec properties
     return f"""\
   {classname}.def_property(
     "{varname}",
-    []({rawclassname}& self) -> MjTypeVec<std::string> {{
-        return MjTypeVec<std::string>(self.{fullvarname}->data(),
-                                      self.{fullvarname}->size());
+    py::cpp_function(
+      []({rawclassname}& self) -> MjTypeVec<std::string> {{
+        return MjTypeVec<std::string>(self.{fullvarname});
       }},
-    []({rawclassname}& self, py::object rhs) {{
-        self.{fullvarname}->clear();
+      py::return_value_policy::move, py::keep_alive<0, 1>()),
+    py::cpp_function(
+      []({rawclassname}& self, py::object rhs) {{
+        mjStringVec tmp;
         if (py::isinstance<py::str>(rhs)) {{
           auto s = py::cast<std::string>(rhs);
           if (!s.empty()) {{
-            self.{fullvarname}->push_back(std::move(s));
+            tmp.push_back(std::move(s));
           }}
-          return;
+        }} else {{
+          tmp.reserve(py::len(rhs));
+          for (auto val : rhs) {{
+            tmp.push_back(py::cast<std::string>(val));
+          }}
         }}
-        self.{fullvarname}->reserve(py::len(rhs));
-        for (auto val : rhs) {{
-          self.{fullvarname}->push_back(py::cast<std::string>(val));
-      }}
-    }}, py::return_value_policy::move);"""
+        *self.{fullvarname} = std::move(tmp);
+      }},
+      py::is_setter()));"""
   elif 'VecVec' in vartype:  # C++ vector of vectors -> Python list of lists
     vartype = vartype.replace('mj', '').replace('VecVec', '').lower()
     return f"""\
@@ -347,12 +393,12 @@ def _ptr_binding_code(
         return list;
       }},
     []({rawclassname}& self, py::object rhs) {{
-        self.{fullvarname}->clear();
-        self.{fullvarname}->reserve(py::len(rhs));
+        std::vector<std::vector<{vartype}>> tmp;
+        tmp.reserve(py::len(rhs));
         for (auto inner_list : rhs) {{
-          auto inner_vec = py::cast<std::vector<{vartype}>>(inner_list);
-          self.{fullvarname}->push_back(inner_vec);
+          tmp.push_back(py::cast<std::vector<{vartype}>>(inner_list));
         }}
+        *self.{fullvarname} = std::move(tmp);
     }}, py::return_value_policy::reference_internal);"""
 
   raise NotImplementedError(
@@ -389,7 +435,7 @@ def generate_add() -> None:
   """Generate add constructors with optional keyword arguments."""
   for key, parent, default, listname, objtype in SPECS_ADD:
 
-    def _field(f: ast_nodes.StructFieldDecl):
+    def _field(f: ast_nodes.StructFieldDecl, struct_key: str):
       if f.type == ast_nodes.PointerType(
           inner_type=ast_nodes.ValueType(name='mjsElement')
       ):
@@ -452,6 +498,15 @@ def generate_add() -> None:
       elif f.type == ast_nodes.PointerType(
           inner_type=ast_nodes.ValueType(name='mjStringVec')
       ):
+        if struct_key == 'mjsMaterial' and f.name == 'textures':
+          return (
+              f'set_material_textures(out->{f.name}, {f.name});',
+              'material_textures',
+              f.name,
+              'list[str]',
+              f'std::optional<std::vector<std::string>>& {f.name}',
+              f'py::arg("{f.name}") = py::none()',
+          )
         return (
             f'set_str_vec(out->{f.name}, {f.name});',
             'str_vec',
@@ -529,7 +584,7 @@ def generate_add() -> None:
               f'py::object& {f.name}',
               f'py::arg("{f.name}") = py::none()',
           )
-        if key == 'mjsFrame' and f.name == 'scale':
+        if struct_key == 'mjsFrame' and f.name == 'scale':
           return (
               (
                   f'set_array_broadcast(out->{f.name}, {f.name},'
@@ -601,7 +656,7 @@ def generate_add() -> None:
       py_args = ['py::arg("name") = py::none()']
 
     for field in structs.STRUCTS[key].fields:
-      line, set_type, name, type_name, cpp_arg, py_arg = _field(field)  # pyrefly: ignore[bad-argument-type]
+      line, set_type, name, type_name, cpp_arg, py_arg = _field(field, key)  # pyrefly: ignore[bad-argument-type]
       if line:
         code_field = code_field + '\n        ' + line
         set_types.append(set_type)
@@ -643,9 +698,19 @@ def generate_add() -> None:
             if key == 'mjsFlex'
             else f'mjs_add{elem}(self.ptr, default_)'
         )
+        pre_check = ''
+        if key == 'mjsMaterial':
+          pre_check = """
+            if (textures.has_value() && textures->size() != mjNTEXROLE) {
+              throw pybind11::value_error(
+                  "material.textures must have exactly " + std::to_string(mjNTEXROLE) +
+                  " elements, got " + std::to_string(textures->size()) + ". " +
+                  "Assign a list of " + std::to_string(mjNTEXROLE) + " texture names " +
+                  "(use empty strings '' for unused slots).");
+            }"""
         code = f"""
           {'mj' + parent}.def("add_{elemlower}", []({'Mj' + parent}& self,
-            raw::MjsDefault* default_{args}) -> raw::{titlecase}* {{
+            raw::MjsDefault* default_{args}) -> raw::{titlecase}* {{{pre_check}
             auto out = {add_call};
         """
       else:
@@ -658,6 +723,12 @@ def generate_add() -> None:
         code = f"""
           {'mjs' + parent}.def("add_{elemlower}", []({'raw::Mjs' + parent}& self,
             raw::MjsFrame* parentframe_{args}) -> raw::{titlecase}* {{
+            if (parentframe_ &&
+                (!parentframe_->element ||
+                 mjs_getParent(parentframe_->element) != &self)) {{
+              throw pybind11::value_error(
+                  "parentframe does not belong to this body.");
+            }}
             auto out = mjs_add{elem}(&self, parentframe_);
         """
       else:
@@ -671,14 +742,22 @@ def generate_add() -> None:
         code = f"""
           {'mjs' + parent}.def("add_{elemlower}", []({'raw::Mjs' + parent}& self,
             raw::MjsFrame* parentframe_{args}) -> raw::{titlecase}* {{
-            raw::MjsBody* body = mjs_getParent(self.element);
+            raw::MjsBody* body =
+                self.element ? mjs_getParent(self.element) : nullptr;
+            if (!body) {{
+              throw pybind11::value_error("Frame has no parent body.");
+            }}
             auto out = mjs_add{elem}(body, &self);
         """
       else:
         code = f"""
           {'mjs' + parent}.def("add_{elemlower}", []({'raw::Mjs' + parent}& self,
             raw::MjsDefault* default_{args}) -> raw::{titlecase}* {{
-            raw::MjsBody* body = mjs_getParent(self.element);
+            raw::MjsBody* body =
+                self.element ? mjs_getParent(self.element) : nullptr;
+            if (!body) {{
+              throw pybind11::value_error("Frame has no parent body.");
+            }}
             auto out = mjs_add{elem}(body, default_);
             mjs_setFrame(out->element, &self);
         """
@@ -741,10 +820,12 @@ def generate_add() -> None:
           code += """\n
           auto set_plugin = [](raw::MjsPlugin& plugin, const std::optional<raw::MjsPlugin>& input) {
             if (input.has_value()) {
-              plugin.name = input->name;
-              plugin.plugin_name = input->plugin_name;
+              if (plugin.name && input->name) *plugin.name = *input->name;
+              if (plugin.plugin_name && input->plugin_name) {
+                *plugin.plugin_name = *input->plugin_name;
+              }
               plugin.active = input->active;
-              plugin.info = input->info;
+              if (plugin.info && input->info) *plugin.info = *input->info;
             }
           };
           """
@@ -752,7 +833,25 @@ def generate_add() -> None:
           code += """\n
           auto set_string = [](std::basic_string<char>* des, const std::optional<std::string>& str) {
             if (str.has_value()) {
+              if (!des) {
+                throw pybind11::value_error("string field is not available on this object.");
+              }
               *des = str.value();
+            }
+          };
+          """
+        elif t == 'material_textures':
+          code += """\n
+          auto set_material_textures = [](auto&& des, const std::optional<std::vector<std::string>>& vec) {
+            if (vec.has_value()) {
+              if (vec->size() != mjNTEXROLE) {
+                throw pybind11::value_error(
+                    "material.textures must have exactly " + std::to_string(mjNTEXROLE) +
+                    " elements, got " + std::to_string(vec->size()) + ". " +
+                    "Assign a list of " + std::to_string(mjNTEXROLE) + " texture names " +
+                    "(use empty strings '' for unused slots).");
+              }
+              *des = *vec;
             }
           };
           """
@@ -966,16 +1065,18 @@ def generate_add() -> None:
     code += f"""\n
       mjSpec.def_property_readonly(
         "{listname}",
-        [](MjSpec& self) -> py::list {{
+        [](py::handle self) -> py::list {{
+          auto& spec = py::cast<MjSpec&>(self);
           py::list list;
-          raw::MjsElement* el = mjs_firstElement(self.ptr, {objtype});
+          raw::MjsElement* el = mjs_firstElement(spec.ptr, {objtype});
           while (el) {{
-            list.append(mjs_as{key[3:]}(el));
-            el = mjs_nextElement(self.ptr, el);
+            list.append(py::cast(
+                mjs_as{key[3:]}(el),
+                py::return_value_policy::reference_internal, self));
+            el = mjs_nextElement(spec.ptr, el);
           }}
           return list;
-        }},
-        py::return_value_policy::reference_internal);
+        }});
     """
 
     print(code)
@@ -1005,6 +1106,7 @@ def generate_signature() -> None:
     code = f"""\n
       {key}.def_property_readonly("signature",
       [](raw::{titlecase}& self) -> uint64_t {{
+        RequireAttachedElement(self.element);
         return mjs_getSpec(self.element)->element->signature;
       }});
     """
@@ -1034,12 +1136,24 @@ def generate_name() -> None:
       continue
     elem = key.removeprefix('mjs')
     titlecase = 'Mjs' + elem
+    if key == 'mjsDefault':
+      guard = (
+          'if (!self.element) {'
+          ' throw pybind11::value_error('
+          '"Element is not attached to a spec."); }'
+      )
+    else:
+      guard = 'RequireAttachedElement(self.element);'
     code = f"""\n
       {key}.def_property("name",
       [](raw::{titlecase}& self) -> std::string* {{
+        if (!self.element) {{
+          throw pybind11::value_error("Element is not attached to a spec.");
+        }}
         return mjs_getName(self.element);
       }},
       [](raw::{titlecase}& self, std::string& name) -> void {{
+        {guard}
         if (mjs_setName(self.element, name.c_str())) {{
           throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }}
@@ -1056,6 +1170,9 @@ def generate_compiler() -> None:
     code = f"""\n
       {key}.def_property_readonly("compiler",
       [](raw::{titlecase}& self) -> raw::MjsCompiler& {{
+        if (!self.element) {{
+          throw pybind11::value_error("Element is not attached to a spec.");
+        }}
         ::mjsCompiler* compiler = mjs_getCompiler(self.element);
         if (!compiler) {{
           throw pybind11::value_error("Element is not attached to a spec.");

@@ -111,6 +111,33 @@ raw::MjsFlex* AddFlexWithDefault(raw::MjSpec* spec,
   }
   return mjs_addFlexDefault(spec, default_);
 }
+
+void RequireAttachedElement(const raw::MjsElement* el) {
+  // Embedded plugins have el == nullptr, while spec.copy() copies mjCPlugin
+  // via CopyPlugin/CopyExplicitPlugin which sets model without setting
+  // compiler, so attached copied plugins have mjs_getCompiler(el) == nullptr.
+  if (!el || (el->elemtype != mjOBJ_PLUGIN && !mjs_getCompiler(el))) {
+    throw pybind11::value_error("Element is not attached to a spec.");
+  }
+}
+
+void SetFrameImpl(raw::MjsElement* el, raw::MjsFrame& frame) {
+  RequireAttachedElement(el);
+  if (!frame.element || !mjs_getParent(frame.element)) {
+    throw pybind11::value_error("Frame has no parent body.");
+  }
+  if (el->elemtype == mjOBJ_FRAME) {
+    for (const raw::MjsFrame* cur = &frame; cur;
+         cur = cur->element ? mjs_getFrame(cur->element) : nullptr) {
+      if (cur->element == el) {
+        throw pybind11::value_error("Frame cycle detected.");
+      }
+    }
+  }
+  if (mjs_setFrame(el, &frame) != 0) {
+    throw pybind11::value_error(mjs_getError(mjs_getSpec(el)));
+  }
+}
 }  // namespace
 
 template <typename LoadFunc>
@@ -145,66 +172,100 @@ static raw::MjSpec* LoadSpecFileImpl(const std::string& filename,
 
 template <typename T>
 struct MjTypeVec {
-  MjTypeVec(T* data, int size) : ptr(data), size(size) {}
-  T* ptr;
-  int size;
+  struct Iterator {
+    using iterator_category = std::input_iterator_tag;
+    using value_type = T;
+    using difference_type = std::ptrdiff_t;
+    using pointer = const T*;
+    using reference = const T&;
+
+    const MjTypeVec* vec;
+    int index;
+
+    const T& operator*() const { return vec->data()[index]; }
+    Iterator& operator++() {
+      ++index;
+      return *this;
+    }
+    bool operator==(const Iterator& other) const {
+      if (other.index < 0) return index >= vec->size();
+      if (index < 0) return other.index >= vec->size();
+      return index == other.index;
+    }
+    bool operator!=(const Iterator& other) const { return !(*this == other); }
+  };
+
+  MjTypeVec(T* data, int size) : ptr(data), fixed_size(size) {}
+  explicit MjTypeVec(std::vector<T>* vec) : vec(vec) {}
+
+  T* data() const { return vec ? vec->data() : ptr; }
+  int size() const { return vec ? static_cast<int>(vec->size()) : fixed_size; }
+
+  std::vector<T>* vec = nullptr;
+  T* ptr = nullptr;
+  int fixed_size = 0;
 };
 
 template <typename T>
 void DefineArray(py::module& m, const std::string& typestr) {
   using Class = MjTypeVec<T>;
+  using Iterator = typename Class::Iterator;
   py::class_<Class>(m, typestr.c_str())
-      .def(py::init([](T* data, int size) { return Class(data, size); }))
       .def("__getitem__",
            [](Class& v, int i) {
-             if (i < 0 || i >= v.size) {
+             if (i < 0 || i >= v.size()) {
                throw py::index_error("Index out of range.");
              }
-             return v.ptr[i];
+             return v.data()[i];
            })
       .def("__setitem__",
            [](Class& v, int i, T c) {
-             if (i < 0 || i >= v.size) {
+             if (i < 0 || i >= v.size()) {
                throw py::index_error("Index out of range.");
              }
-             v.ptr[i] = std::move(c);
+             v.data()[i] = std::move(c);
            })
-      .def("__len__", [](Class& v) { return v.size; })
+      .def("__len__", [](Class& v) { return v.size(); })
       .def(
           "__iter__",
-          [](Class& v) { return py::make_iterator(v.ptr, v.ptr + v.size); },
+          [](Class& v) {
+            return py::make_iterator(Iterator{&v, 0}, Iterator{&v, -1});
+          },
           py::keep_alive<0, 1>(), py::return_value_policy::reference_internal);
 };
 
-py::list FindAllImpl(raw::MjsBody& body, mjtObj objtype, bool recursive) {
+py::list FindAllImpl(py::handle self, mjtObj objtype, bool recursive) {
+  auto& body = py::cast<raw::MjsBody&>(self);
+  RequireAttachedElement(body.element);
   py::list list;
   raw::MjsElement* el = mjs_firstChild(&body, objtype, recursive);
   std::string error = mjs_getError(mjs_getSpec(body.element));
   if (!el && !error.empty()) {
     throw pybind11::value_error(error);
   }
+  constexpr auto policy = py::return_value_policy::reference_internal;
   while (el) {
     switch (objtype) {
       case mjOBJ_BODY:
-        list.append(mjs_asBody(el));
+        list.append(py::cast(mjs_asBody(el), policy, self));
         break;
       case mjOBJ_CAMERA:
-        list.append(mjs_asCamera(el));
+        list.append(py::cast(mjs_asCamera(el), policy, self));
         break;
       case mjOBJ_FRAME:
-        list.append(mjs_asFrame(el));
+        list.append(py::cast(mjs_asFrame(el), policy, self));
         break;
       case mjOBJ_GEOM:
-        list.append(mjs_asGeom(el));
+        list.append(py::cast(mjs_asGeom(el), policy, self));
         break;
       case mjOBJ_JOINT:
-        list.append(mjs_asJoint(el));
+        list.append(py::cast(mjs_asJoint(el), policy, self));
         break;
       case mjOBJ_LIGHT:
-        list.append(mjs_asLight(el));
+        list.append(py::cast(mjs_asLight(el), policy, self));
         break;
       case mjOBJ_SITE:
-        list.append(mjs_asSite(el));
+        list.append(py::cast(mjs_asSite(el), policy, self));
         break;
       default:
         // this should never happen
@@ -776,6 +837,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
           if (!frame_ptr) {
             throw pybind11::value_error("Frame not found.");
           }
+          RequireAttachedElement(frame_ptr->element);
           if (mjs_getSpec(frame_ptr->element) != self.ptr) {
             throw pybind11::value_error(
                 "Frame spec does not match parent spec.");
@@ -793,6 +855,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
           if (!site_ptr) {
             throw pybind11::value_error("Site not found.");
           }
+          RequireAttachedElement(site_ptr->element);
           if (mjs_getSpec(site_ptr->element) != self.ptr) {
             throw pybind11::value_error(
                 "Site spec does not match parent spec.");
@@ -882,10 +945,10 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjSpec.def_static(
       "resolve_orientation",
       [](bool degree, const MjTypeVec<char>& sequence,
-         const raw::MjsOrientation* orientation) -> std::array<double, 4> {
+         const raw::MjsOrientation& orientation) -> std::array<double, 4> {
         std::array<double, 4> quat = {0, 0, 0, 0};
         const char* err = mjs_resolveOrientation(quat.data(), degree,
-                                                 sequence.ptr, orientation);
+                                                 sequence.data(), &orientation);
         if (err) {
           throw pybind11::value_error(err);
         }
@@ -948,28 +1011,24 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       },
       py::return_value_policy::reference_internal);
   mjsBody.def("set_frame", [](raw::MjsBody& self, raw::MjsFrame& frame) {
-    if (mjs_setFrame(self.element, &frame) != 0) {
-      throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
-    }
+    SetFrameImpl(self.element, frame);
   });
   mjsBody.def_property(
       "classname",
       [](raw::MjsBody& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsBody& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         mjs_setDefault(self.element, &default_);
       },
       py::return_value_policy::reference_internal);
+  mjsBody.def("find_all", [](py::handle self, mjtObj objtype) -> py::list {
+    return FindAllImpl(self, objtype, true);
+  });
   mjsBody.def(
-      "find_all",
-      [](raw::MjsBody& self, mjtObj objtype) -> py::list {
-        return FindAllImpl(self, objtype, true);
-      },
-      py::return_value_policy::reference_internal);
-  mjsBody.def(
-      "find_all",
-      [](raw::MjsBody& self, std::string& name) -> py::list {
+      "find_all", [](py::handle self, std::string& name) -> py::list {
         mjtObj objtype = mjOBJ_UNKNOWN;
         if (name == "body") {
           objtype = mjOBJ_BODY;
@@ -991,8 +1050,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
               "joint, light, camera.");
         }
         return FindAllImpl(self, objtype, true);
-      },
-      py::return_value_policy::reference_internal);
+      });
   mjsBody.def(
       "make_flex",
       [](raw::MjsBody& self, const std::string& name,
@@ -1134,12 +1192,9 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         return mjs_asBody(mjs_nextChild(&self, child.element, false));
       },
       py::return_value_policy::reference_internal);
-  mjsBody.def_property_readonly(
-      "bodies",
-      [](raw::MjsBody& self) -> py::list {
-        return FindAllImpl(self, mjOBJ_BODY, false);
-      },
-      py::return_value_policy::reference_internal);
+  mjsBody.def_property_readonly("bodies", [](py::handle self) -> py::list {
+    return FindAllImpl(self, mjOBJ_BODY, false);
+  });
   mjsBody.def(
       "first_camera",
       [](raw::MjsBody& self) -> raw::MjsCamera* {
@@ -1152,12 +1207,9 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         return mjs_asCamera(mjs_nextChild(&self, child.element, false));
       },
       py::return_value_policy::reference_internal);
-  mjsBody.def_property_readonly(
-      "cameras",
-      [](raw::MjsBody& self) -> py::list {
-        return FindAllImpl(self, mjOBJ_CAMERA, false);
-      },
-      py::return_value_policy::reference_internal);
+  mjsBody.def_property_readonly("cameras", [](py::handle self) -> py::list {
+    return FindAllImpl(self, mjOBJ_CAMERA, false);
+  });
   mjsBody.def(
       "first_light",
       [](raw::MjsBody& self) -> raw::MjsLight* {
@@ -1170,12 +1222,9 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         return mjs_asLight(mjs_nextChild(&self, child.element, false));
       },
       py::return_value_policy::reference_internal);
-  mjsBody.def_property_readonly(
-      "lights",
-      [](raw::MjsBody& self) -> py::list {
-        return FindAllImpl(self, mjOBJ_LIGHT, false);
-      },
-      py::return_value_policy::reference_internal);
+  mjsBody.def_property_readonly("lights", [](py::handle self) -> py::list {
+    return FindAllImpl(self, mjOBJ_LIGHT, false);
+  });
   mjsBody.def(
       "first_joint",
       [](raw::MjsBody& self) -> raw::MjsJoint* {
@@ -1188,12 +1237,9 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         return mjs_asJoint(mjs_nextChild(&self, child.element, false));
       },
       py::return_value_policy::reference_internal);
-  mjsBody.def_property_readonly(
-      "joints",
-      [](raw::MjsBody& self) -> py::list {
-        return FindAllImpl(self, mjOBJ_JOINT, false);
-      },
-      py::return_value_policy::reference_internal);
+  mjsBody.def_property_readonly("joints", [](py::handle self) -> py::list {
+    return FindAllImpl(self, mjOBJ_JOINT, false);
+  });
   mjsBody.def(
       "first_geom",
       [](raw::MjsBody& self) -> raw::MjsGeom* {
@@ -1206,12 +1252,9 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         return mjs_asGeom(mjs_nextChild(&self, child.element, false));
       },
       py::return_value_policy::reference_internal);
-  mjsBody.def_property_readonly(
-      "geoms",
-      [](raw::MjsBody& self) -> py::list {
-        return FindAllImpl(self, mjOBJ_GEOM, false);
-      },
-      py::return_value_policy::reference_internal);
+  mjsBody.def_property_readonly("geoms", [](py::handle self) -> py::list {
+    return FindAllImpl(self, mjOBJ_GEOM, false);
+  });
   mjsBody.def(
       "first_site",
       [](raw::MjsBody& self) -> raw::MjsSite* {
@@ -1224,12 +1267,9 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         return mjs_asSite(mjs_nextChild(&self, child.element, false));
       },
       py::return_value_policy::reference_internal);
-  mjsBody.def_property_readonly(
-      "sites",
-      [](raw::MjsBody& self) -> py::list {
-        return FindAllImpl(self, mjOBJ_SITE, false);
-      },
-      py::return_value_policy::reference_internal);
+  mjsBody.def_property_readonly("sites", [](py::handle self) -> py::list {
+    return FindAllImpl(self, mjOBJ_SITE, false);
+  });
   mjsBody.def(
       "first_frame",
       [](raw::MjsBody& self) -> raw::MjsFrame* {
@@ -1242,12 +1282,9 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         return mjs_asFrame(mjs_nextChild(&self, child.element, false));
       },
       py::return_value_policy::reference_internal);
-  mjsBody.def_property_readonly(
-      "frames",
-      [](raw::MjsBody& self) -> py::list {
-        return FindAllImpl(self, mjOBJ_FRAME, false);
-      },
-      py::return_value_policy::reference_internal);
+  mjsBody.def_property_readonly("frames", [](py::handle self) -> py::list {
+    return FindAllImpl(self, mjOBJ_FRAME, false);
+  });
   mjsBody.def_property_readonly(
       "parent",
       [](raw::MjsBody& self) -> raw::MjsBody* {
@@ -1295,9 +1332,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
     }
   });
   mjsFrame.def("set_frame", [](raw::MjsFrame& self, raw::MjsFrame& frame) {
-    if (mjs_setFrame(self.element, &frame) != 0) {
-      throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
-    }
+    SetFrameImpl(self.element, frame);
   });
   mjsFrame.def_property_readonly(
       "parent",
@@ -1310,6 +1345,8 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       [](raw::MjsFrame& self, raw::MjsBody& body,
          std::optional<std::string>& prefix,
          std::optional<std::string>& suffix) -> raw::MjsBody* {
+        RequireAttachedElement(self.element);
+        RequireAttachedElement(body.element);
         const char* p = prefix.has_value() ? prefix.value().c_str() : "";
         const char* s = suffix.has_value() ? suffix.value().c_str() : "";
         auto new_body = mjs_attach(self.element, body.element, p, s);
@@ -1335,9 +1372,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
     }
   });
   mjsGeom.def("set_frame", [](raw::MjsGeom& self, raw::MjsFrame& frame) {
-    if (mjs_setFrame(self.element, &frame) != 0) {
-      throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
-    }
+    SetFrameImpl(self.element, frame);
   });
   mjsGeom.def_property_readonly(
       "parent",
@@ -1348,9 +1383,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsGeom.def_property(
       "classname",
       [](raw::MjsGeom& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsGeom& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         mjs_setDefault(self.element, &default_);
       },
       py::return_value_policy::reference_internal);
@@ -1368,9 +1405,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
     }
   });
   mjsJoint.def("set_frame", [](raw::MjsJoint& self, raw::MjsFrame& frame) {
-    if (mjs_setFrame(self.element, &frame) != 0) {
-      throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
-    }
+    SetFrameImpl(self.element, frame);
   });
   mjsJoint.def_property_readonly(
       "parent",
@@ -1381,9 +1416,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsJoint.def_property(
       "classname",
       [](raw::MjsJoint& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsJoint& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         mjs_setDefault(self.element, &default_);
       },
       py::return_value_policy::reference_internal);
@@ -1401,9 +1438,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
     }
   });
   mjsSite.def("set_frame", [](raw::MjsSite& self, raw::MjsFrame& frame) {
-    if (mjs_setFrame(self.element, &frame) != 0) {
-      throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
-    }
+    SetFrameImpl(self.element, frame);
   });
   mjsSite.def_property_readonly(
       "parent",
@@ -1414,9 +1449,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsSite.def_property(
       "classname",
       [](raw::MjsSite& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsSite& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         mjs_setDefault(self.element, &default_);
       },
       py::return_value_policy::reference_internal);
@@ -1425,6 +1462,8 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       [](raw::MjsSite& self, raw::MjsBody& body,
          std::optional<std::string>& prefix,
          std::optional<std::string>& suffix) -> raw::MjsBody* {
+        RequireAttachedElement(self.element);
+        RequireAttachedElement(body.element);
         const char* p = prefix.has_value() ? prefix.value().c_str() : "";
         const char* s = suffix.has_value() ? suffix.value().c_str() : "";
         auto new_body = mjs_attach(self.element, body.element, p, s);
@@ -1450,9 +1489,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
     }
   });
   mjsCamera.def("set_frame", [](raw::MjsCamera& self, raw::MjsFrame& frame) {
-    if (mjs_setFrame(self.element, &frame) != 0) {
-      throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
-    }
+    SetFrameImpl(self.element, frame);
   });
   mjsCamera.def_property_readonly(
       "parent",
@@ -1463,9 +1500,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsCamera.def_property(
       "classname",
       [](raw::MjsCamera& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsCamera& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         mjs_setDefault(self.element, &default_);
       },
       py::return_value_policy::reference_internal);
@@ -1483,9 +1522,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
     }
   });
   mjsLight.def("set_frame", [](raw::MjsLight& self, raw::MjsFrame& frame) {
-    if (mjs_setFrame(self.element, &frame) != 0) {
-      throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
-    }
+    SetFrameImpl(self.element, frame);
   });
   mjsLight.def_property_readonly(
       "parent",
@@ -1496,9 +1533,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsLight.def_property(
       "classname",
       [](raw::MjsLight& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsLight& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         mjs_setDefault(self.element, &default_);
       },
       py::return_value_policy::reference_internal);
@@ -1518,9 +1557,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsMaterial.def_property(
       "classname",
       [](raw::MjsMaterial& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsMaterial& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         mjs_setDefault(self.element, &default_);
       },
       py::return_value_policy::reference_internal);
@@ -1534,85 +1575,95 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsMesh.def_property(
       "classname",
       [](raw::MjsMesh& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsMesh& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         mjs_setDefault(self.element, &default_);
       },
       py::return_value_policy::reference_internal);
   mjsMesh.def(
       "make_wedge",
-      [](raw::MjsMesh* self, std::array<int, 2>& resolution,
+      [](raw::MjsMesh& self, std::array<int, 2>& resolution,
          std::array<double, 2>& fov, double gamma) {
+        RequireAttachedElement(self.element);
         double params[5] = {static_cast<double>(resolution[0]),
                             static_cast<double>(resolution[1]), fov[0], fov[1],
                             gamma};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_WEDGE, params, 5)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_WEDGE, params, 5)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("resolution") = std::array<int, 2>{0, 0},
       py::arg("fov") = std::array<double, 2>{0, 0}, py::arg("gamma") = 0);
   mjsMesh.def(
       "make_sphere",
-      [](raw::MjsMesh* self, int subdivision) {
+      [](raw::MjsMesh& self, int subdivision) {
+        RequireAttachedElement(self.element);
         double params[1] = {static_cast<double>(subdivision)};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_SPHERE, params, 1)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_SPHERE, params, 1)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("subdivision"));
   mjsMesh.def(
       "make_hemisphere",
-      [](raw::MjsMesh* self, int resolution) {
+      [](raw::MjsMesh& self, int resolution) {
+        RequireAttachedElement(self.element);
         double params[1] = {static_cast<double>(resolution)};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_HEMISPHERE, params, 1)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_HEMISPHERE, params, 1)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("resolution"));
   mjsMesh.def(
       "make_cone",
-      [](raw::MjsMesh* self, int nedge, double radius) {
+      [](raw::MjsMesh& self, int nedge, double radius) {
+        RequireAttachedElement(self.element);
         double params[2] = {static_cast<double>(nedge), radius};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_CONE, params, 2)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_CONE, params, 2)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("nedge"), py::arg("radius"));
   mjsMesh.def(
       "make_supersphere",
-      [](raw::MjsMesh* self, int resolution, double e, double n) {
+      [](raw::MjsMesh& self, int resolution, double e, double n) {
+        RequireAttachedElement(self.element);
         double params[3] = {static_cast<double>(resolution), e, n};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_SUPERSPHERE, params, 3)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_SUPERSPHERE, params, 3)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("resolution"), py::arg("e"), py::arg("n"));
   mjsMesh.def(
       "make_supertorus",
-      [](raw::MjsMesh* self, int resolution, double radius, double s,
+      [](raw::MjsMesh& self, int resolution, double radius, double s,
          double t) {
+        RequireAttachedElement(self.element);
         double params[4] = {static_cast<double>(resolution), radius, s, t};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_SUPERTORUS, params, 4)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_SUPERTORUS, params, 4)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("resolution"), py::arg("radius"), py::arg("s"), py::arg("t"));
   mjsMesh.def(
       "make_plate",
-      [](raw::MjsMesh* self, std::array<int, 2>& resolution) {
+      [](raw::MjsMesh& self, std::array<int, 2>& resolution) {
+        RequireAttachedElement(self.element);
         double params[2] = {static_cast<double>(resolution[0]),
                             static_cast<double>(resolution[1])};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_PLATE, params, 2)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_PLATE, params, 2)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("resolution") = std::array<int, 2>{0, 0});
   mjsMesh.def(
       "make_grid",
-      [](raw::MjsMesh* self, std::vector<int> count,
+      [](raw::MjsMesh& self, std::vector<int> count,
          std::vector<double> spacing, int dim) {
+        RequireAttachedElement(self.element);
         if (count.size() != 3 || spacing.size() != 3) {
           throw pybind11::value_error("count and spacing must have 3 elements");
         }
@@ -1620,15 +1671,16 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
             static_cast<double>(count[0]), static_cast<double>(count[1]),
             static_cast<double>(count[2]), spacing[0], spacing[1], spacing[2],
             static_cast<double>(dim)};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_GRID, params, 7)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_GRID, params, 7)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("count"), py::arg("spacing"), py::arg("dim") = 3);
   mjsMesh.def(
       "make_box",
-      [](raw::MjsMesh* self, std::vector<int> count,
+      [](raw::MjsMesh& self, std::vector<int> count,
          std::vector<double> spacing, int dim) {
+        RequireAttachedElement(self.element);
         if (count.size() != 3 || spacing.size() != 3) {
           throw pybind11::value_error("count and spacing must have 3 elements");
         }
@@ -1636,15 +1688,16 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
             static_cast<double>(count[0]), static_cast<double>(count[1]),
             static_cast<double>(count[2]), spacing[0], spacing[1], spacing[2],
             static_cast<double>(dim)};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_BOX, params, 7)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_BOX, params, 7)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("count"), py::arg("spacing"), py::arg("dim") = 3);
   mjsMesh.def(
       "make_cylinder",
-      [](raw::MjsMesh* self, std::vector<int> count,
+      [](raw::MjsMesh& self, std::vector<int> count,
          std::vector<double> spacing, int dim) {
+        RequireAttachedElement(self.element);
         if (count.size() != 3 || spacing.size() != 3) {
           throw pybind11::value_error("count and spacing must have 3 elements");
         }
@@ -1652,15 +1705,16 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
             static_cast<double>(count[0]), static_cast<double>(count[1]),
             static_cast<double>(count[2]), spacing[0], spacing[1], spacing[2],
             static_cast<double>(dim)};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_CYLINDER, params, 7)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_CYLINDER, params, 7)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("count"), py::arg("spacing"), py::arg("dim") = 3);
   mjsMesh.def(
       "make_ellipsoid",
-      [](raw::MjsMesh* self, std::vector<int> count,
+      [](raw::MjsMesh& self, std::vector<int> count,
          std::vector<double> spacing, int dim) {
+        RequireAttachedElement(self.element);
         if (count.size() != 3 || spacing.size() != 3) {
           throw pybind11::value_error("count and spacing must have 3 elements");
         }
@@ -1668,15 +1722,16 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
             static_cast<double>(count[0]), static_cast<double>(count[1]),
             static_cast<double>(count[2]), spacing[0], spacing[1], spacing[2],
             static_cast<double>(dim)};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_ELLIPSOID, params, 7)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_ELLIPSOID, params, 7)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("count"), py::arg("spacing"), py::arg("dim") = 3);
   mjsMesh.def(
       "make_square",
-      [](raw::MjsMesh* self, std::vector<int> count,
+      [](raw::MjsMesh& self, std::vector<int> count,
          std::vector<double> spacing) {
+        RequireAttachedElement(self.element);
         if (count.size() < 2 || spacing.size() < 2) {
           throw pybind11::value_error(
               "count and spacing must have at least 2 elements");
@@ -1686,15 +1741,16 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         double params[6] = {
             static_cast<double>(count[0]), static_cast<double>(count[1]),
             static_cast<double>(c2), spacing[0], spacing[1], s2};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_SQUARE, params, 6)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_SQUARE, params, 6)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("count"), py::arg("spacing"));
   mjsMesh.def(
       "make_disc",
-      [](raw::MjsMesh* self, std::vector<int> count,
+      [](raw::MjsMesh& self, std::vector<int> count,
          std::vector<double> spacing) {
+        RequireAttachedElement(self.element);
         if (count.size() < 2 || spacing.size() < 2) {
           throw pybind11::value_error(
               "count and spacing must have at least 2 elements");
@@ -1704,8 +1760,8 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         double params[6] = {
             static_cast<double>(count[0]), static_cast<double>(count[1]),
             static_cast<double>(c2), spacing[0], spacing[1], s2};
-        if (mjs_makeMesh(self, mjMESH_BUILTIN_DISC, params, 6)) {
-          throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
+        if (mjs_makeMesh(&self, mjMESH_BUILTIN_DISC, params, 6)) {
+          throw pybind11::value_error(mjs_getError(mjs_getSpec(self.element)));
         }
       },
       py::arg("count"), py::arg("spacing"));
@@ -1717,9 +1773,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsPair.def_property(
       "classname",
       [](raw::MjsPair& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsPair& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         mjs_setDefault(self.element, &default_);
       },
       py::return_value_policy::reference_internal);
@@ -1731,9 +1789,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsEquality.def_property(
       "classname",
       [](raw::MjsEquality& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsEquality& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         mjs_setDefault(self.element, &default_);
       },
       py::return_value_policy::reference_internal);
@@ -1745,9 +1805,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsActuator.def_property(
       "classname",
       [](raw::MjsActuator& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsActuator& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         mjs_setDefault(self.element, &default_);
       },
       py::return_value_policy::reference_internal);
@@ -1920,26 +1982,26 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
 
   // ============================= MJSWRAP =====================================
   mjsWrap.def_property_readonly(
-      "target",
-      [](raw::MjsWrap& self) -> py::object {
-        raw::MjsElement* target = mjs_getWrapTarget(&self);
+      "target", [](py::handle self) -> py::object {
+        auto& wrap = py::cast<raw::MjsWrap&>(self);
+        raw::MjsElement* target = mjs_getWrapTarget(&wrap);
         if (!target) {
           return py::none();
         }
+        constexpr auto policy = py::return_value_policy::reference_internal;
         switch (target->elemtype) {
           case mjOBJ_SITE:
-            return py::cast(mjs_asSite(target));
+            return py::cast(mjs_asSite(target), policy, self);
           case mjOBJ_GEOM:
-            return py::cast(mjs_asGeom(target));
+            return py::cast(mjs_asGeom(target), policy, self);
           case mjOBJ_JOINT:
-            return py::cast(mjs_asJoint(target));
+            return py::cast(mjs_asJoint(target), policy, self);
           default:
             throw pybind11::value_error("Unsupported wrap target type: " +
                                         std::to_string(target->elemtype));
         }
         return py::none();
-      },
-      py::return_value_policy::reference_internal);
+      });
 
   mjsWrap.def_property_readonly(
       "sidesite",
@@ -1976,33 +2038,39 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsTendon.def(
       "default",
       [](raw::MjsTendon& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       py::return_value_policy::reference_internal);
   mjsTendon.def_property_readonly(
-      "path", [](raw::MjsTendon& self) { return MjsTendonPath{&self}; },
-      py::return_value_policy::reference_internal);
+      "path", py::cpp_function(
+                  [](raw::MjsTendon& self) { return MjsTendonPath{&self}; },
+                  py::return_value_policy::move, py::keep_alive<0, 1>()));
   mjsTendon.def(
       "wrap_site",
       [](raw::MjsTendon& self, std::string& name) {
+        RequireAttachedElement(self.element);
         return mjs_wrapSite(&self, name.c_str());
       },
       py::return_value_policy::reference_internal);
   mjsTendon.def(
       "wrap_geom",
       [](raw::MjsTendon& self, std::string& name, std::string& sidesite) {
+        RequireAttachedElement(self.element);
         return mjs_wrapGeom(&self, name.c_str(), sidesite.c_str());
       },
       py::return_value_policy::reference_internal);
   mjsTendon.def(
       "wrap_joint",
       [](raw::MjsTendon& self, std::string& name, double coef) {
+        RequireAttachedElement(self.element);
         return mjs_wrapJoint(&self, name.c_str(), coef);
       },
       py::return_value_policy::reference_internal);
   mjsTendon.def(
       "wrap_pulley",
       [](raw::MjsTendon& self, double divisor) {
+        RequireAttachedElement(self.element);
         return mjs_wrapPulley(&self, divisor);
       },
       py::return_value_policy::reference_internal);
@@ -2024,9 +2092,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsFlex.def_property(
       "classname",
       [](raw::MjsFlex& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsFlex& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         if (!DefaultBelongsToSpec(mjs_getSpec(self.element), &default_)) {
           throw pybind11::value_error("default does not belong to this spec");
         }
@@ -2057,9 +2127,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsTexture.def_property(
       "classname",
       [](raw::MjsTexture& self) -> raw::MjsDefault* {
+        RequireAttachedElement(self.element);
         return mjs_getDefault(self.element);
       },
       [](raw::MjsTexture& self, raw::MjsDefault& default_) -> void {
+        RequireAttachedElement(self.element);
         mjs_setDefault(self.element, &default_);
       },
       py::return_value_policy::reference_internal);
@@ -2100,17 +2172,16 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   });
 
   // ============================= MJSPLUGIN ===================================
-  mjsPlugin.def_property(
-      "id", [](raw::MjsPlugin& self) -> int { return mjs_getId(self.element); },
-      [](raw::MjsPlugin& self, raw::MjsPlugin* other) {
-        self.element = other->element;
-      });
+  mjsPlugin.def_property_readonly("id", [](raw::MjsPlugin& self) -> int {
+    return mjs_getId(self.element);
+  });
   mjSpec.def("delete", [](MjSpec& self, raw::MjsPlugin& obj) {
     mjs_delete(self.ptr, obj.element);
   });
   mjsPlugin.def_property(
       "config",
       [](raw::MjsPlugin& self) -> py::dict {
+        RequireAttachedElement(self.element);
         const std::map<std::string, std::string, std::less<>>* config_attribs =
             static_cast<const std::map<std::string, std::string, std::less<>>*>(
                 mjs_getPluginAttributes(&self));
@@ -2121,6 +2192,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         return config;
       },
       [](raw::MjsPlugin& self, py::dict& config) {
+        RequireAttachedElement(self.element);
         std::map<std::string, std::string, std::less<>> config_attribs;
         for (const auto& [key, value] : config) {
           std::string key_str = key.cast<std::string>();
