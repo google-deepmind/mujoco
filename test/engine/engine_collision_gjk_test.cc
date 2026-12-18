@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <random>
 #include <string>
@@ -157,6 +158,29 @@ int Penetration(mjCCDStatus& status, mjtNum& depth, std::vector<mjtNum>& dir,
 
   // no contacts
   return 0;
+}
+
+// build whitespace-separated vertex string for a 32x32 UV sphere mesh
+std::string MakeUvSphereVerts(double radius) {
+  std::string out;
+  out.reserve(40000);
+  constexpr int kGrid = 32;
+  char buf[96];
+  for (int p = 0; p < kGrid; ++p) {
+    float theta = static_cast<float>(p * mjPI / (kGrid - 1));
+    float st = std::sin(theta);
+    float ct = std::cos(theta);
+    for (int a = 0; a < kGrid; ++a) {
+      float phi = static_cast<float>(a * 2.0 * mjPI / (kGrid - 1));
+      int n = std::snprintf(buf, sizeof(buf), "%s%.8g %.8g %.8g",
+                            out.empty() ? "" : " ", radius * st * std::cos(phi),
+                            radius * st * std::sin(phi), radius * ct);
+      if (n > 0) {
+        out.append(buf, n);
+      }
+    }
+  }
+  return out;
 }
 
 using MjGjkTest = MujocoTest;
@@ -4164,6 +4188,145 @@ TEST_F(MjGjkTest, EdgeClipSingleEndpointMarginPrune) {
     EXPECT_NEAR(pos[1], -sign * static_cast<mjtNum>(1.0), MjTol(1e-3, 1e-2))
         << "sign=" << sign;
     EXPECT_LT(dist, 0) << "sign=" << sign;
+  }
+}
+
+TEST_F(MjGjkTest, UvSphereHillclimbOverlap) {
+  // UV-sphere meshes at pole-aligned rotations stall float32 hillclimbing on
+  // dot-product rounding ties without edge-difference tie-breaking.
+  std::string v2 = MakeUvSphereVerts(2.0);
+  std::string v1 = MakeUvSphereVerts(1.0);
+  std::string xml = std::string(R"(
+  <mujoco>
+    <compiler inertiafromgeom="false"/>
+    <asset>
+      <mesh name="m2" vertex=")") +
+                    v2 + R"("/>
+      <mesh name="m1" vertex=")" +
+                    v1 + R"("/>
+    </asset>
+    <worldbody>
+      <body name="a">
+        <freejoint/>
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <geom name="g2" type="mesh" mesh="m2"/>
+      </body>
+      <body name="b">
+        <freejoint/>
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <geom name="g1" type="mesh" mesh="m1"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  const int m2 = mj_name2id(model.get(), mjOBJ_MESH, "m2");
+  const int m1 = mj_name2id(model.get(), mjOBJ_MESH, "m1");
+  ASSERT_GE(model->mesh_graphadr[m2], 0);
+  ASSERT_GE(model->mesh_graphadr[m1], 0);
+  ASSERT_GE(model->mesh_hullvertadr[m2], 0);
+  ASSERT_GE(model->mesh_hullvertadr[m1], 0);
+  MjDataPtr data = MakeData(model);
+
+  const int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "g2");
+  const int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "g1");
+  // 32x32 UV-sphere tessellation departs from ideal sphere radius by ~0.016.
+  constexpr mjtNum kTessTol = static_cast<mjtNum>(0.025);
+
+  const struct {
+    double rz_deg;
+    double ry_deg;
+    double py;
+  } cases[] = {
+      {86.0, 52.0, -1.0},
+      {64.0, 151.0, 1.0},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.rz_deg);
+    mj_resetData(model.get(), data.get());
+    mjtNum az[3] = {0, 0, 1}, ay[3] = {0, 1, 0};
+    mjtNum qz[4], qy[4];
+    mju_axisAngle2Quat(qz, az, static_cast<mjtNum>(c.rz_deg * mjPI / 180.0));
+    mju_axisAngle2Quat(qy, ay, static_cast<mjtNum>(c.ry_deg * mjPI / 180.0));
+    data->qpos[1] = static_cast<mjtNum>(c.py);
+    mju_mulQuat(data->qpos + 3, qz, qy);
+    mj_kinematics(model.get(), data.get());
+
+    mjCCDStatus status = {};
+    std::vector<mjtNum> dir, pos;
+    mjtNum dist = 0;
+    int ncons = Penetration(status, dist, dir, pos, model, data, g2, g1);
+    ASSERT_EQ(ncons, 1);
+    EXPECT_EQ(status.nx, 1);
+    EXPECT_EQ(status.epa_status, mjEPA_SUCCESS);
+    EXPECT_NEAR(dist, -2.0, kTessTol);
+    EXPECT_GT(-c.py * status.normal[1], 0.99);
+  }
+}
+
+TEST_F(MjGjkTest, HillclimbRoundingTieBreak) {
+  // On a flat cap z=+1 of a 24-gon prism, a 1e-8 tilt changes dot(dir, v)
+  // below float32 rounding (1.0f + 1e-8f == 1.0f), stalling absolute-dot
+  // hillclimbing at the seed vertex without edge-difference tie-breaking.
+  constexpr int kSides = 24;
+  std::string verts;
+  char buf[96];
+  for (int k = 0; k < kSides; ++k) {
+    double a = 2.0 * mjPI * k / kSides;
+    double x = std::cos(a);
+    double y = std::sin(a);
+    for (double z : {-1.0, 1.0}) {
+      int n = std::snprintf(buf, sizeof(buf), "%s%.8g %.8g %.8g",
+                            verts.empty() ? "" : " ", x, y, z);
+      if (n > 0) {
+        verts.append(buf, n);
+      }
+    }
+  }
+  std::string xml = std::string(R"(
+  <mujoco>
+    <asset>
+      <mesh name="prism" vertex=")") +
+                    verts + R"("/>
+    </asset>
+    <worldbody>
+      <geom name="g" type="mesh" mesh="prism"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  const int mid = mj_name2id(model.get(), mjOBJ_MESH, "prism");
+  ASSERT_GE(model->mesh_graphadr[mid], 0);
+  ASSERT_GE(model->mesh_hullvertadr[mid], 0);
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  const int g = mj_name2id(model.get(), mjOBJ_GEOM, "g");
+  mjCCDObj obj;
+  mjc_initCCDObj(&obj, model.get(), data.get(), g, 0);
+  ASSERT_NE(obj.data.mesh.graph, nullptr);
+
+  constexpr mjtNum kTilt = static_cast<mjtNum>(1e-8);
+  const struct {
+    mjtNum dir[3];
+    mjtNum expected[3];
+  } cases[] = {
+      {{kTilt, 0, 1}, {1, 0, 1}},
+      {{-kTilt, 0, 1}, {-1, 0, 1}},
+      {{0, kTilt, 1}, {0, 1, 1}},
+      {{0, -kTilt, 1}, {0, -1, 1}},
+  };
+  for (const auto& c : cases) {
+    for (bool cold : {false, true}) {
+      if (cold) obj.meshindex = -1;
+      mjtNum res[3];
+      obj.support(res, &obj, c.dir);
+      EXPECT_NEAR(res[0], c.expected[0], MjTol(1e-6, 1e-6));
+      EXPECT_NEAR(res[1], c.expected[1], MjTol(1e-6, 1e-6));
+      EXPECT_NEAR(res[2], c.expected[2], MjTol(1e-6, 1e-6));
+    }
   }
 }
 }  // namespace mujoco

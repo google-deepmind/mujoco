@@ -450,20 +450,15 @@ static void mjc_meshSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
 }
 
 
-// mesh support function via hill climbing
-static void mjc_hillclimbSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
+// rotate dir to local frame and return initial hillclimb vertex (dot product in max)
+static inline int hillclimbSeed(mjtNum local_dir[3], mjtNum* max,
+                                const mjCCDObj* obj, const mjtNum dir[3]) {
   int numvert = obj->data.mesh.graph[0];
   const int* vert_globalid = obj->data.mesh.graph + 2 + numvert;
   const float* verts = obj->data.mesh.vert;
-  const int* hullblk = obj->data.mesh.hullblk;
-  const float* edgevert = obj->data.mesh.hulledge_vert;
-  const int* edgeid = obj->data.mesh.hulledge_id;
-  const mjtNum* pos = obj->pos;
-  const mjtNum* mat = obj->mat;
 
   // rotate dir to geom local frame
-  mjtNum local_dir[3];
-  mulMatTVec3(local_dir, mat, dir);
+  mulMatTVec3(local_dir, obj->mat, dir);
 
   // map continuous direction to discrete 3x3x3 grid (-1, 0, 1) indices
   int cx = (local_dir[0] > (mjtNum)0.4) - (local_dir[0] < -(mjtNum)0.4) + 1;
@@ -473,14 +468,115 @@ static void mjc_hillclimbSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[
 
   // warm start: pick the better of cached vertex vs grid seed; cold start: grid seed
   int imax = obj->meshindex >= 0 ? obj->meshindex : grid_idx;
-  mjtNum max = dot3f(local_dir, verts + 3*vert_globalid[imax]);
+  mjtNum best = dot3f(local_dir, verts + 3*vert_globalid[imax]);
   if (grid_idx != imax) {
     mjtNum seed_dot = dot3f(local_dir, verts + 3*vert_globalid[grid_idx]);
-    if (seed_dot > max) {
-      max = seed_dot;
+    if (seed_dot > best) {
+      best = seed_dot;
       imax = grid_idx;
     }
   }
+  *max = best;
+  return imax;
+}
+
+
+// record hillclimb support vertex and transform to global frame
+static inline void hillclimbFinish(mjtNum res[3], mjCCDObj* obj,
+                                   const mjtNum local_dir[3], int imax) {
+  int numvert = obj->data.mesh.graph[0];
+  const int* vert_globalid = obj->data.mesh.graph + 2 + numvert;
+  const float* verts = obj->data.mesh.vert;
+
+  // record vertex index of maximum (local id)
+  obj->meshindex = imax;
+
+  // get resulting support vertex
+  obj->vertindex = imax = meshOutlineSupport(obj, local_dir, vert_globalid[imax]);
+  mjtNum local_res[3] = {
+    (mjtNum)verts[3*imax + 0],
+    (mjtNum)verts[3*imax + 1],
+    (mjtNum)verts[3*imax + 2]
+  };
+
+  // transform result to global frame
+  mjc_localToGlobal(res, obj->mat, local_res, obj->pos);
+}
+
+
+#ifdef mjUSESINGLE
+// mesh support function via hill climbing using edge differences to avoid float32 rounding ties
+static void mjc_hillclimbSupportSingle(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
+  int numvert = obj->data.mesh.graph[0];
+  const int* vert_globalid = obj->data.mesh.graph + 2 + numvert;
+  const float* verts = obj->data.mesh.vert;
+  const int* hullblk = obj->data.mesh.hullblk;
+  const float* edgevert = obj->data.mesh.hulledge_vert;
+  const int* edgeid = obj->data.mesh.hulledge_id;
+
+  mjtNum local_dir[3], max;
+  int imax = hillclimbSeed(local_dir, &max, obj, dir);
+
+  // hillclimb until no change using 4-wide SoA edge blocks and relative edge differences
+  mjtNum4 dx = v4_splat(local_dir[0]);
+  mjtNum4 dy = v4_splat(local_dir[1]);
+  mjtNum4 dz = v4_splat(local_dir[2]);
+  int prev, tie_steps = 0;
+  const float* vc = verts + 3*vert_globalid[imax];
+  do {
+    prev = imax;
+    mjtNum4 vcx = v4_splat(vc[0]);
+    mjtNum4 vcy = v4_splat(vc[1]);
+    mjtNum4 vcz = v4_splat(vc[2]);
+    mjtNum best_delta = 0;
+    mjtNum4 vbest = v4_splat(best_delta);
+    int b0 = hullblk[2*prev];
+    int b1 = hullblk[2*prev+1];
+    for (int b=b0; b < b1; b++) {
+      const float* ev = edgevert + 12*(mjtSize)b;
+      mjtNum4 ex = v4_sub(v4_load_f32(ev + 0), vcx);
+      mjtNum4 ey = v4_sub(v4_load_f32(ev + 4), vcy);
+      mjtNum4 ez = v4_sub(v4_load_f32(ev + 8), vcz);
+      mjtNum4 vdelta = v4_add(v4_add(v4_mul(dx, ex), v4_mul(dy, ey)), v4_mul(dz, ez));
+
+      // update only if a lane beats best_delta (padded owner-vertex lanes give delta == 0)
+      if (v4_any(v4_cmpgt(vdelta, vbest))) {
+        mjtNum deltas[4];
+        v4_store(deltas, vdelta);
+        const int* ids = edgeid + 4*(mjtSize)b;
+        for (int k=0; k < 4; k++) {
+          if (deltas[k] > best_delta) {
+            best_delta = deltas[k];
+            imax = ids[k];
+          }
+        }
+        vbest = v4_splat(best_delta);
+      }
+    }
+    if (imax != prev) {
+      vc = verts + 3*vert_globalid[imax];
+      mjtNum dnew = dot3f(local_dir, vc);
+
+      // cap non-increasing tie steps to prevent rounding cycles on flat faces
+      if (dnew > max) {
+        max = dnew;
+      } else if (++tie_steps >= numvert) {
+        break;
+      }
+    }
+  } while (imax != prev);
+
+  hillclimbFinish(res, obj, local_dir, imax);
+}
+#else
+// mesh support function via hill climbing
+static void mjc_hillclimbSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
+  const int* hullblk = obj->data.mesh.hullblk;
+  const float* edgevert = obj->data.mesh.hulledge_vert;
+  const int* edgeid = obj->data.mesh.hulledge_id;
+
+  mjtNum local_dir[3], max;
+  int imax = hillclimbSeed(local_dir, &max, obj, dir);
 
   // hillclimb until no change using 4-wide SoA edge blocks
   // scalar equivalent: dot3f(local_dir, edge_vert[k]) > max
@@ -516,18 +612,9 @@ static void mjc_hillclimbSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[
     }
   } while (imax != prev);
 
-  // record vertex index of maximum (local id)
-  obj->meshindex = imax;
-
-  // get resulting support vertex
-  obj->vertindex = imax = meshOutlineSupport(obj, local_dir, vert_globalid[imax]);
-  local_dir[0] = (mjtNum)verts[3*imax + 0];
-  local_dir[1] = (mjtNum)verts[3*imax + 1];
-  local_dir[2] = (mjtNum)verts[3*imax + 2];
-
-  // transform result to global frame
-  mjc_localToGlobal(res, mat, local_dir, pos);
+  hillclimbFinish(res, obj, local_dir, imax);
 }
+#endif  // mjUSESINGLE
 
 
 // prism support function
@@ -857,7 +944,11 @@ static void mjc_initCCDObjSupport(mjCCDObj* obj, const mjModel* m, int dataid) {
         obj->data.mesh.hullblk = m->mesh_hullblk + 2*(mjtSize)hvadr;
         obj->data.mesh.hulledge_vert = m->mesh_hulledge_vert;
         obj->data.mesh.hulledge_id = m->mesh_hulledge_id;
+#ifdef mjUSESINGLE
+        obj->support = mjc_hillclimbSupportSingle;
+#else
         obj->support = mjc_hillclimbSupport;
+#endif
       }
       obj->data.mesh.vert = m->mesh_vert + 3*vertadr;
       obj->data.mesh.nvert = nvert;

@@ -124,21 +124,36 @@ def mesh_outline_support(geom: Geom, local_dir: wp.vec3, vertid: int) -> int:
 def hillclimb_hull(geom: Geom, local_dir: wp.vec3, imax: int, max_dist: float) -> int:
   """Returns the local id of the hull vertex furthest along local_dir, starting from imax.
 
-  Walks 4-wide SoA neighbor blocks (x0..3, y0..3, z0..3); tail lanes repeat the owner vertex,
-  which never beats max_dist.
+  Walks 4-wide SoA neighbor blocks (x0..3, y0..3, z0..3) using edge differences relative to
+  the current vertex so float32 dot-product rounding ties do not stall on near-coincident
+  vertices. Tail lanes repeat the owner vertex (zero edge difference), which never beats
+  best_delta.
   """
+  numvert = geom.graph[geom.graphadr]
+  vc = geom.graphvert[geom.vertadr + imax]
   prev = int(-1)
+  tie_steps = int(0)
   while imax != prev:
     prev = imax
-    blk = geom.hullblk[geom.hullvertadr + imax]
+    best_delta = float(0.0)
+    blk = geom.hullblk[geom.hullvertadr + prev]
     for b in range(blk[0], blk[1]):
       ev = geom.hulledge_vert[b]
-      ids = geom.hulledge_id[b]
       for k in range(4):
-        dist = wp.dot(local_dir, wp.vec3(ev[k], ev[4 + k], ev[8 + k]))
-        if dist > max_dist:
-          max_dist = dist
-          imax = ids[k]
+        delta = wp.dot(local_dir, wp.vec3(ev[k], ev[4 + k], ev[8 + k]) - vc)
+        if delta > best_delta:
+          best_delta = delta
+          imax = geom.hulledge_id[b][k]
+    if imax != prev:
+      vc = geom.graphvert[geom.vertadr + imax]
+      dnew = wp.dot(local_dir, vc)
+      # cap non-increasing tie steps to prevent rounding cycles on flat faces
+      if dnew > max_dist:
+        max_dist = dnew
+      else:
+        tie_steps += 1
+        if tie_steps >= numvert:
+          break
   return imax
 
 
