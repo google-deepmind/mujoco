@@ -352,6 +352,90 @@ static int wakeNonMetricFlex(const mjModel* m, mjData* d, int flg_wake) {
 }
 
 
+// wake all sleeping trees of flex f if any dynamic tree is awake, return number of woke trees;
+// if use_asleep is set, read live tree_asleep (< 0) instead of the pre-call tree_awake snapshot;
+// if has_asleep is non-NULL, set *has_asleep = 1 when flex f remains completely asleep
+static int wakeFlexTrees(const mjModel* m, mjData* d, int f, const char* reason,
+                         int use_asleep, int* has_asleep) {
+  const int* bodyid;
+  int num;
+  int total = flexBodySlice(m, f, &bodyid, &num);
+
+  // check if any dynamic tree is awake and track most-awake countdown and first sleeping index
+  int any_awake = 0, wakeval = 0, first_asleep = -1;
+  for (int j=0; j < total; j++) {
+    int b = flexBodyAt(m, f, bodyid, num, j);
+    int treeid = b >= 0 ? m->body_treeid[b] : -1;
+    if (treeid < 0) {
+      continue;
+    }
+    int asleep = d->tree_asleep[treeid];
+    int awake = use_asleep ? (asleep < 0) : d->tree_awake[treeid];
+    if (awake) {
+      any_awake = 1;
+      wakeval = mjMIN(wakeval, asleep);
+    } else if (first_asleep < 0) {
+      first_asleep = j;
+    }
+  }
+
+  // flex remains completely asleep
+  if (!any_awake) {
+    if (has_asleep && first_asleep >= 0) {
+      *has_asleep = 1;
+    }
+    return 0;
+  }
+
+  // all dynamic trees are already awake
+  if (first_asleep < 0) {
+    return 0;
+  }
+
+  // wake all sleeping islands spanned by the flex
+  int nwoke = 0;
+  for (int j=first_asleep; j < total; j++) {
+    int b = flexBodyAt(m, f, bodyid, num, j);
+    int treeid = b >= 0 ? m->body_treeid[b] : -1;
+    if (treeid >= 0 && d->tree_asleep[treeid] >= 0) {
+      nwoke += mj_wakeIsland(d->tree_asleep, m->ntree, treeid, wakeval, reason, d->time);
+    }
+  }
+  return nwoke;
+}
+
+
+// under metric integrators, wake all sleeping trees of any partially-awake metric-coupled flex
+// (and, when flg_eq is set, active flex equalities), return number of woke trees
+// (mirrors mj_island's flex tree union so metric rows never couple awake and sleeping DOFs)
+static int wakeMetricFlex(const mjModel* m, mjData* d, int flg_eq) {
+  if (!mj_isMetric(m)) {
+    return 0;
+  }
+  int nwoke = 0, pass, any_asleep;
+  do {
+    pass = 0;
+    any_asleep = 0;
+    for (int f=0; f < m->nflex; f++) {
+      if (mj_effFlexPossible(m, f)) {
+        pass += wakeFlexTrees(m, d, f, "flex metric", /*use_asleep=*/1, &any_asleep);
+      }
+    }
+    if (flg_eq) {
+      for (int i=0; i < m->neq; i++) {
+        if (d->eq_active[i] &&
+            (m->eq_type[i] == mjEQ_FLEX || m->eq_type[i] == mjEQ_FLEXSTRAIN)) {
+          pass += wakeFlexTrees(m, d, m->eq_obj1id[i], "flex equality",
+                                /*use_asleep=*/1, &any_asleep);
+        }
+      }
+    }
+    nwoke += pass;
+  } while (pass && any_asleep);
+  return nwoke;
+}
+
+
 // wake sleeping trees due to changes by user, return number of woke trees
 int mj_wakePerturbed(const mjModel* m, mjData* d) {
   int ntree = m->ntree, nwoke = 0;
@@ -371,18 +455,28 @@ int mj_wakePerturbed(const mjModel* m, mjData* d) {
   }
 
   // sweep over trees, wake if required
+  int any_awake = 0, any_asleep = 0;
   for (int i=0; i < ntree; i++) {
     int asleep = d->tree_asleep[i] >= 0;
 
     // awake: nothing to do
     if (!asleep) {
+      any_awake = 1;
       continue;
     }
 
     // if awake flag disagrees with tree_asleep or tree cannot sleep: wake up
     if (d->tree_awake[i] || !treeCanSleep(m, d, i, 0)) {
       nwoke += mj_wakeIsland(d->tree_asleep, ntree, i, kAwake, "perturbation", d->time);
+      any_awake = 1;
+    } else {
+      any_asleep = 1;
     }
+  }
+
+  // wake metric-coupled flexes as a unit after user perturbations
+  if (m->nflex && any_awake && any_asleep) {
+    nwoke += wakeMetricFlex(m, d, /*flg_eq=*/0);
   }
 
   return nwoke;
@@ -435,6 +529,11 @@ int mj_wakeCollision(const mjModel* m, mjData* d) {
     int sleeping_tree = awake1 ? tree2 : tree1;
     int wakeval = awake1 ? d->tree_asleep[tree1] : d->tree_asleep[tree2];
     nwoke += mj_wakeIsland(d->tree_asleep, ntree, sleeping_tree, wakeval, "contact", d->time);
+  }
+
+  // wake metric-coupled flexes as a unit after collision wakes
+  if (nwoke && m->nflex && d->ntree_awake + nwoke < ntree) {
+    nwoke += wakeMetricFlex(m, d, /*flg_eq=*/0);
   }
 
   return nwoke;
@@ -531,11 +630,17 @@ int mj_wakeTendon(const mjModel* m, mjData* d) {
     }
   }
 
+  // wake metric-coupled flexes as a unit after tendon wakes
+  if (nwoke && m->nflex && d->ntree_awake + nwoke < m->ntree) {
+    nwoke += wakeMetricFlex(m, d, /*flg_eq=*/0);
+  }
+
   return nwoke;
 }
 
 
-// wake sleeping trees with an equality to a waking tree, return number of woke trees
+// wake sleeping trees with an equality or metric-coupled flex to a waking tree,
+// return number of woke trees
 int mj_wakeEquality(const mjModel* m, mjData* d) {
   int neq = m->neq, nwoke = 0;
 
@@ -580,36 +685,9 @@ int mj_wakeEquality(const mjModel* m, mjData* d) {
       continue;
 
     case mjEQ_FLEX:
-    case mjEQ_FLEXSTRAIN: {
-      int f = id1;
-      const int* bodyid;
-      int num;
-      int total = flexBodySlice(m, f, &bodyid, &num);
-
-      // check if any dynamic tree is awake and track most-awake countdown
-      int any_awake = 0, wakeval = 0;
-      for (int j = 0; j < total; j++) {
-        int b = flexBodyAt(m, f, bodyid, num, j);
-        int treeid = b >= 0 ? m->body_treeid[b] : -1;
-        if (treeid >= 0 && d->tree_awake[treeid]) {
-          any_awake = 1;
-          wakeval = mjMIN(wakeval, d->tree_asleep[treeid]);
-        }
-      }
-
-      // wake all sleeping islands spanned by the flex
-      if (any_awake) {
-        for (int j = 0; j < total; j++) {
-          int b = flexBodyAt(m, f, bodyid, num, j);
-          int treeid = b >= 0 ? m->body_treeid[b] : -1;
-          if (treeid >= 0 && d->tree_asleep[treeid] >= 0) {
-            nwoke += mj_wakeIsland(d->tree_asleep, m->ntree, treeid, wakeval,
-                                   "flex equality", d->time);
-          }
-        }
-      }
+    case mjEQ_FLEXSTRAIN:
+      nwoke += wakeFlexTrees(m, d, id1, "flex equality", /*use_asleep=*/0, NULL);
       continue;
-    }
 
     default:
       continue;
@@ -652,6 +730,11 @@ int mj_wakeEquality(const mjModel* m, mjData* d) {
     // one is asleep and one is awake, wake the sleeping tree
     int sleeping_tree = s1 == mjS_ASLEEP ? tree1 : tree2;
     nwoke += mj_wakeIsland(d->tree_asleep, m->ntree, sleeping_tree, kAwake, "equality", d->time);
+  }
+
+  // wake metric-coupled flexes as a unit after equality wakes
+  if (m->nflex && d->ntree_awake + nwoke < m->ntree) {
+    nwoke += wakeMetricFlex(m, d, /*flg_eq=*/1);
   }
 
   return nwoke;

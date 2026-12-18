@@ -3986,13 +3986,13 @@ def fwd_position_rows(m: Model, d: Data, factorize: bool, island_rows: bool):
       collision_driver.collision(m, d)
 
   if sleep_enabled:
-    if m.neq > 0:
-      woke_eq = wp.zeros(1, dtype=int) if m.opt.graph_conditional else None
+    if m.neq > 0 or (m.has_flex_stiff and m.opt.integrator == IntegratorType.DISCRETE):
+      woke_eq = wp.zeros(1, dtype=int)
       sleep.wake_equality(m, d, woke=woke_eq)
-      if woke_eq is not None:
+      if m.opt.graph_conditional:
         wp.capture_if(woke_eq, on_true=sleep.update_sleep, m=m, d=d)
       else:
-        sleep.update_sleep(m, d)
+        sleep.update_sleep(m, d, woke=woke_eq)
 
   # Connect/weld Jdot*v reads cvel and cdof_dot while constructing acceleration targets.
   if needs_eq_com_vel(m):
