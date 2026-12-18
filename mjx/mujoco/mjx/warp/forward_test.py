@@ -357,6 +357,42 @@ class StepTest(parameterized.TestCase):
       tu.assert_attr_eq(dx, d, 'mocap_quat')
       tu.assert_attr_eq(dx, d, 'sensordata')
 
+  def test_forward_sensor_types_above_int32_cpu(self):
+    """Tests sensors whose mjtSensor values do not fit an int32 bitmask."""
+    if not _FORCE_TEST:
+      if not mjxw.WARP_INSTALLED:
+        self.skipTest('Warp not installed.')
+
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <geom type="plane" size="1 1 .1"/>
+          <body name="ball" pos="0 0 .05">
+            <freejoint/>
+            <geom size=".1"/>
+          </body>
+        </worldbody>
+        <sensor>
+          <contact body1="ball"/>
+          <framelinvel objtype="body" objname="ball"/>
+        </sensor>
+      </mujoco>
+    """)
+    self.assertGreaterEqual(int(mujoco.mjtSensor.mjSENS_FRAMELINVEL), 31)
+    self.assertGreaterEqual(int(mujoco.mjtSensor.mjSENS_CONTACT), 32)
+    d = mujoco.MjData(m)
+    d.qvel[:3] = [0.3, -0.2, 0.1]
+    mujoco.mj_forward(m, d)
+
+    cpu_device = jax.devices('cpu')[0]
+    with jax.enable_x64(False):
+      mx = mjx.put_model(m, impl='warp', device=cpu_device)
+      dx = mjx.make_data(m, impl='warp', device=cpu_device)
+      dx = dx.replace(qvel=jp.array(d.qvel, dtype=jp.float32))
+      dx = jax.jit(forward.forward)(mx, dx)
+
+    tu.assert_attr_eq(dx, d, 'sensordata')
+
   def test_step_leading_dim_mismatch(self):
     if not _FORCE_TEST:
       if not mjxw.WARP_INSTALLED:

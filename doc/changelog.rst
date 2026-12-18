@@ -173,6 +173,9 @@ Bug fixes
   :github:user:`wpumacay`). Based on a fix by :github:user:`guptaishaan`.
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
+- Fixed MJX with ``impl="warp"`` raising ``OverflowError`` when tracing models with a sensor whose :ref:`mjtSensor`
+  value is 31 or higher (for example, contact or frame velocity sensors) with ``jax_enable_x64`` disabled
+  (:issue:`4164`).
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------

@@ -18,8 +18,10 @@ import os
 from unittest import mock
 
 from absl.testing import absltest
+import jax
 from mujoco.mjx._src import io
 import mujoco.mjx.warp as mjxw
+import numpy as np
 
 
 try:
@@ -70,6 +72,42 @@ class FfiTest(absltest.TestCase):
         # A different tuple arity changes the signature and PyTree cache key.
         wrapper_b((1, 2, 3))
         self.assertEqual(jax_callable.call_count, 3)
+
+  def test_wide_static_ints_reach_callback(self):
+    if not _FORCE_TEST:
+      if not mjxw.WARP_INSTALLED:
+        self.skipTest('Warp not installed.')
+
+    def func(mask: int, output: int):
+      del mask, output
+
+    calls = []
+
+    # JAX types Python int operands as int32 unless x64 is enabled. Record
+    # what the Warp callable is invoked with instead of tracing a real target.
+    def create_callable(*args, **kwargs):
+      del args, kwargs
+      return lambda *flat_args: calls.append(flat_args)
+
+    with mock.patch.object(ffi, '_JAX_CALLABLE_VARIADIC_TUPLE_REGISTRY', {}):
+      with mock.patch.object(
+          ffi.wp, 'jax_callable', side_effect=create_callable
+      ):
+        wrapper = ffi.jax_callable_variadic_tuple(func)
+        for value in (5, -7, True, 1 << 31, 1 << 42, (1 << 64) - 1):
+          wrapper(value)
+
+    mask_args = [flat_args[0] for flat_args in calls]
+    # Values that fit in int32 are forwarded unchanged.
+    self.assertIs(mask_args[0], 5)
+    self.assertIs(mask_args[1], -7)
+    self.assertIs(mask_args[2], True)
+    # Wider values become NumPy scalars that keep every bit.
+    for arg, expected in zip(mask_args[3:], (1 << 31, 1 << 42, (1 << 64) - 1)):
+      self.assertIsInstance(arg, np.integer)
+      self.assertEqual(int(arg), expected)
+      with jax.enable_x64(False):
+        jax.typeof(arg)  # Must not raise OverflowError.
 
 
 if __name__ == '__main__':
