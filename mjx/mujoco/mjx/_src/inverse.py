@@ -18,6 +18,7 @@ from jax import numpy as jp
 from mujoco.mjx._src import constraint
 from mujoco.mjx._src import derivative
 from mujoco.mjx._src import forward
+from mujoco.mjx._src import passive
 from mujoco.mjx._src import sensor
 from mujoco.mjx._src import smooth
 from mujoco.mjx._src import solver
@@ -40,13 +41,16 @@ def discrete_acc(m: Model, d: Data) -> Data:
     )
   elif m.opt.integrator == IntegratorType.EULER:
     dsbl_eulerdamp = m.opt.disableflags & DisableBit.EULERDAMP
-    no_dof_damping = (m.dof_damping == 0).all()
+    no_dof_damping = (m.dof_damping == 0).all() & (m.dof_dampingpoly == 0).all()
     if dsbl_eulerdamp or no_dof_damping:
       return d
 
     # set qfrc = (M + h*diag(B)) * qacc
     qfrc = support.mul_m(m, d, d.qacc)
-    qfrc += m.opt.timestep * m.dof_damping * d.qacc
+    dof_damping = passive.poly_force_deriv(
+        m.dof_damping, m.dof_dampingpoly, d.qvel, True
+    )
+    qfrc += m.opt.timestep * dof_damping * d.qacc
   elif m.opt.integrator == IntegratorType.IMPLICITFAST:
     qm = support.full_m(m, d)
 
