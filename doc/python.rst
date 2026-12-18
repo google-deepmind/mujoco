@@ -528,6 +528,7 @@ Here is a minimal example for rendering an mjModel with the filament renderer:
          target="out",
          camera=mujoco.mjv_camera2GLCamera(model, data, vcam),
      )
+     mjrf.model_render_opts(view.render_opts, model)
 
      # render the scene; blocks until the render has completed writing to the render target
      r.render([view])

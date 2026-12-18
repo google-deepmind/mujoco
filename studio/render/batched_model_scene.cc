@@ -170,8 +170,7 @@ BatchedModelScene::BatchedModelScene(mjrfContext* ctx, mjrfScene* scene, mjModel
       model_lights_(scene, &model_resources_),
       model_renderables_(std::in_place, scene, &model_resources_),
       model_decorations_(ctx, scene, model),
-      draw_text_at_fn_(std::move(draw_text_at_fn)),
-      offsamples_(model->vis.quality.offsamples) {
+      draw_text_at_fn_(std::move(draw_text_at_fn)) {
   float clear_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
   const int id = mj_name2id(model, mjOBJ_NUMERIC, "filament.clear_color");
   if (id >= 0 && model->numeric_size[id] == 4) {
@@ -181,17 +180,11 @@ BatchedModelScene::BatchedModelScene(mjrfContext* ctx, mjrfScene* scene, mjModel
     }
   }
   mjrf_setClearColor(ctx, &clear_color[0]);
-  mjrf_configureSceneFromModel(scene, model);
 }
 
 std::optional<mjrCamera> BatchedModelScene::SyncPrimary(
     const mjModel* model, mjData* data, mjrRect viewport, const mjvOption* vis_options,
     const mjvPerturb* perturb, mjvCamera* camera, std::span<const mjvGeom> extra_geoms) {
-  if (model->vis.quality.offsamples != offsamples_) {
-    offsamples_ = model->vis.quality.offsamples;
-    mjrf_setSceneMsaa(scene_, offsamples_);
-  }
-
   if (vis_options) {
     model_lights_.SetOptions(*vis_options);
     model_renderables_->SetOptions(*vis_options);

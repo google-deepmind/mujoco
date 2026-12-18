@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "studio/sim/batch_view.h"
 #include "studio/sim/batched_model.h"
@@ -93,7 +94,11 @@ TEST_F(StatePayloadTest, RoundTripsBlocksFromUnalignedBuffer) {
   mjv_defaultOption(&vis_options);
   vis_options.frame = mjFRAME_WORLD;
 
-  const std::vector<uint8_t> render_flags = {1, 0, 1};
+  mjrfRenderOpts render_opts{};
+  render_opts.headlight.enable = true;
+  render_opts.headlight.intensity = 1234.5f;
+  render_opts.shadow.type = mjSHADOW_TYPE_SOFT;
+  const int32_t draw_mode = mjDRAW_MODE_WIREFRAME;
   mjvGeom extra_geom{};
   extra_geom.type = mjGEOM_SPHERE;
 
@@ -140,8 +145,8 @@ TEST_F(StatePayloadTest, RoundTripsBlocksFromUnalignedBuffer) {
   const std::vector<std::byte> full_payload = SerializeStatePayload(
       /*model_crc32=*/0x12345678u, spec_sig, physics.data(),
       physics.size() * sizeof(mjtNum), camera, perturb, vis_options,
-      model_->opt, model_->vis, model_->stat, render_flags, &extra_geom, 1,
-      viewer_input, extra_blocks);
+      model_->opt, model_->vis, model_->stat, render_opts, draw_mode,
+      &extra_geom, 1, viewer_input, extra_blocks);
 
   // Shift by 1 byte so every multi-byte field in the buffer is unaligned.
   std::vector<std::byte> unaligned(full_payload.size() + 1, std::byte{0xAA});
@@ -163,9 +168,10 @@ TEST_F(StatePayloadTest, RoundTripsBlocksFromUnalignedBuffer) {
   EXPECT_DOUBLE_EQ(rs.camera.distance, 4.5);
   EXPECT_EQ(rs.perturb.select, 1);
   EXPECT_EQ(rs.vis_options.frame, mjFRAME_WORLD);
-  EXPECT_EQ(rs.render_flags[0], 1);
-  EXPECT_EQ(rs.render_flags[1], 0);
-  EXPECT_EQ(rs.render_flags[2], 1);
+  EXPECT_TRUE(rs.render_opts.headlight.enable);
+  EXPECT_FLOAT_EQ(rs.render_opts.headlight.intensity, 1234.5f);
+  EXPECT_EQ(rs.render_opts.shadow.type, mjSHADOW_TYPE_SOFT);
+  EXPECT_EQ(rs.draw_mode, mjDRAW_MODE_WIREFRAME);
 
   ASSERT_EQ(view.extra_geom_count, 1u);
   mjvGeom decoded_geom{};
@@ -244,10 +250,10 @@ TEST_F(StatePayloadTest, RejectsMalformedAndMismatchedPayloads) {
   mjvOption vis_options{};
   const mjtNum physics[1] = {1.0};
 
-  const std::vector<std::byte> valid =
-      SerializeStatePayload(1u, mjSTATE_QPOS, physics, sizeof(physics), camera,
-                            perturb, vis_options, model_->opt, model_->vis,
-                            model_->stat, {}, nullptr, 0, ViewerInputState{});
+  const std::vector<std::byte> valid = SerializeStatePayload(
+      1u, mjSTATE_QPOS, physics, sizeof(physics), camera, perturb, vis_options,
+      model_->opt, model_->vis, model_->stat, mjrfRenderOpts{},
+      mjDRAW_MODE_DEFAULT, nullptr, 0, ViewerInputState{});
 
   StatePayloadView view;
   // Truncated header and truncated body.
@@ -270,8 +276,9 @@ TEST_F(StatePayloadTest, RejectsMalformedAndMismatchedPayloads) {
   const uint8_t bad_phys[sizeof(int32_t) + 3] = {};
   const auto corrupt_phys = SerializeStatePayload(
       1u, mjSTATE_QPOS, physics, sizeof(physics), camera, perturb, vis_options,
-      model_->opt, model_->vis, model_->stat, {}, nullptr, 0,
-      ViewerInputState{}, {{kTagPhysicsState, bad_phys, sizeof(bad_phys)}});
+      model_->opt, model_->vis, model_->stat, mjrfRenderOpts{},
+      mjDRAW_MODE_DEFAULT, nullptr, 0, ViewerInputState{},
+      {{kTagPhysicsState, bad_phys, sizeof(bad_phys)}});
   EXPECT_FALSE(
       ParseStatePayload(corrupt_phys.data(), corrupt_phys.size(), &view));
 

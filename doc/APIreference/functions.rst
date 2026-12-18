@@ -3651,24 +3651,6 @@ Removes the renderable from the scene.
 
 Sets the skybox (cube texture) for the scene.
 
-.. _mjrf_configureSceneFromModel:
-
-`mjrf_configureSceneFromModel <#mjrf_configureSceneFromModel>`__
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. mujoco-include:: mjrf_configureSceneFromModel
-
-Configures the scene based on the parameters in an mjModel.
-
-.. _mjrf_setSceneMsaa:
-
-`mjrf_setSceneMsaa <#mjrf_setSceneMsaa>`__
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. mujoco-include:: mjrf_setSceneMsaa
-
-Sets the number of multi-sample anti-aliasing samples; values <= 1 disable MSAA.
-
 .. _mjrf_defaultLightParams:
 
 `mjrf_defaultLightParams <#mjrf_defaultLightParams>`__

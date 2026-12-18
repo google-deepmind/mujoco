@@ -31,8 +31,6 @@ namespace mujoco::studio {
 ModelScene::ModelScene(mjrfContext* ctx, mjrfScene* scene, mjModel* model,
                        DrawTextAtFn draw_text_at_fn)
     : scene_(scene), draw_text_at_fn_(std::move(draw_text_at_fn)) {
-  offsamples_ = model->vis.quality.offsamples;
-
   model_resources_ = std::make_unique<ModelResources>(model, ctx);
   model_lights_ = std::make_unique<ModelLights>(scene, model_resources_.get());
   model_renderables_ = std::make_unique<ModelRenderables>(scene, model_resources_.get());
@@ -47,17 +45,11 @@ ModelScene::ModelScene(mjrfContext* ctx, mjrfScene* scene, mjModel* model,
     }
   }
   mjrf_setClearColor(ctx, &clear_color[0]);
-  mjrf_configureSceneFromModel(scene, model);
 }
 
 void ModelScene::Sync(const mjModel* model, mjData* data, mjrRect viewport,
                       const mjvOption* vis_options, const mjvPerturb* perturb, mjvCamera* camera,
                       std::span<const mjvGeom> extra_geoms) {
-  if (model->vis.quality.offsamples != offsamples_) {
-    offsamples_ = model->vis.quality.offsamples;
-    mjrf_setSceneMsaa(scene_, offsamples_);
-  }
-
   if (vis_options) {
     model_lights_->SetOptions(*vis_options);
     model_renderables_->SetOptions(*vis_options);

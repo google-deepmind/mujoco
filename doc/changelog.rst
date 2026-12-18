@@ -25,6 +25,22 @@ Compiler
 
 Rendering
 ^^^^^^^^^
+.. admonition:: Breaking API changes
+   :class: attention
+
+   - Replaced the individual rendering options on :ref:`mjrfRenderRequest` (``post_processing``, ``reflections``,
+     ``shadows``, ``skybox``, ``haze``, ``headlight``, ``headlight_color``, and ``headlight_intensity``) with an
+     embedded :ref:`mjrfRenderOpts` struct (``mjrf.RenderRequest.render_opts`` / ``mjrf.RenderOpts`` in Python). This
+     also removes ``mjrf_configureSceneFromModel`` (``Scene.configure_from_model``) and ``mjrf_setSceneMsaa``
+     (``Scene.set_msaa``), as all rendering options are now configured per-request rather than per-scene.
+
+     **Migration:** Replace ``mjrf_configureSceneFromModel`` with :ref:`mjrf_modelRenderOpts`
+     (``mjrf.model_render_opts`` in Python) to initialize ``request.render_opts`` on each :ref:`mjrfRenderRequest`
+     (``mjrf.RenderRequest``). Move per-request option overrides and MSAA settings previously passed to
+     ``mjrf_setSceneMsaa`` onto the corresponding fields of :ref:`mjrfRenderOpts` (for example
+     ``render_opts.antialiasing.msaa_samples``, ``render_opts.shadow.type``, ``render_opts.headlight.enable``, and
+     ``render_opts.headlight.intensity``).
+
 - Added ``pbr_cube``, ``pbr_cube_transparent``, and ``pbr_cube_reflect`` Filament materials so scalar PBR
   (:ref:`metallic<asset-material-metallic>`, :ref:`roughness<asset-material-roughness>`) works with ``type="cube"``
   base-color textures instead of silently dropping the cubemap texture.
@@ -1709,7 +1725,7 @@ Filament Rendering
 
    35. :commit:`e71e9f6db` Removed the ``filament.msaa.enabled`` custom flag; multi-sample anti-aliasing is now
        controlled by :ref:`visual/quality/offsamples<visual-quality-offsamples>` (``<= 1`` disables MSAA) and can be
-       changed at runtime with :ref:`mjrf_setSceneMsaa`.
+       changed at runtime with ``mjrf_setSceneMsaa``.
 
    36. :commit:`6c2137fe0` Removed ``mjrf_DEBUG_drawImguiEditor`` from the public API; the ImGui scene editor is an
        internal debugging aid for MuJoCo Studio.

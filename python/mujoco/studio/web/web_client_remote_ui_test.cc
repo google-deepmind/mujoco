@@ -31,6 +31,7 @@
 #include <gtest/gtest.h>
 #include "absl/log/check.h"
 #include <imgui.h>
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "studio/ux/gui.h"
 #include "state_payload.h"
@@ -933,7 +934,13 @@ TEST_F(RemoteUiTest, StateQueueSynchronizesFullPayloadAndBoundsLatency) {
     mjOption opt{};
     mjVisual vis{};
     mjStatistic stat{};
-    std::vector<uint8_t> rflags(mjNRNDFLAG, 0);
+    mjrfRenderOpts render_opts{};
+    render_opts.headlight.enable = (ngeom % 2 == 1);
+    render_opts.headlight.intensity = static_cast<float>(azimuth * 100.0);
+    render_opts.shadow.type =
+        (ngeom % 2 == 0) ? mjSHADOW_TYPE_NONE : mjSHADOW_TYPE_SOFT;
+    const int32_t draw_mode =
+        (ngeom % 2 == 0) ? mjDRAW_MODE_WIREFRAME : mjDRAW_MODE_DEFAULT;
     std::vector<mjvGeom> geoms(ngeom);
     for (int i = 0; i < ngeom; ++i) {
       geoms[i].objid = 100 + i;
@@ -944,7 +951,8 @@ TEST_F(RemoteUiTest, StateQueueSynchronizesFullPayloadAndBoundsLatency) {
                                             static_cast<uint32_t>(azimuth)};
     return SerializeStatePayload(
         /*model_crc32=*/42u, spec, physics, sizeof(physics), cam, pert, vopt,
-        opt, vis, stat, rflags, geoms.data(), geoms.size(), viewer_input);
+        opt, vis, stat, render_opts, draw_mode, geoms.data(), geoms.size(),
+        viewer_input);
   };
 
   const std::vector<std::byte> b1 = make_payload(1.0, 10.0, 7, 15.0, 1);
@@ -971,6 +979,10 @@ TEST_F(RemoteUiTest, StateQueueSynchronizesFullPayloadAndBoundsLatency) {
   EXPECT_THAT(out.state, testing::ElementsAre(1.0, 10.0));
   ASSERT_TRUE(out.has_render_state);
   EXPECT_DOUBLE_EQ(out.render_state.camera.azimuth, 15.0);
+  EXPECT_TRUE(out.render_state.render_opts.headlight.enable);
+  EXPECT_FLOAT_EQ(out.render_state.render_opts.headlight.intensity, 1500.0f);
+  EXPECT_EQ(out.render_state.render_opts.shadow.type, mjSHADOW_TYPE_SOFT);
+  EXPECT_EQ(out.render_state.draw_mode, mjDRAW_MODE_DEFAULT);
   EXPECT_EQ(out.viewer_input.camera_generation, 15u);
   ASSERT_EQ(out.extra_geoms.size(), 1u);
   EXPECT_EQ(out.extra_geoms[0].objid, 100);
@@ -980,6 +992,10 @@ TEST_F(RemoteUiTest, StateQueueSynchronizesFullPayloadAndBoundsLatency) {
   EXPECT_THAT(out.state, testing::ElementsAre(2.0, 20.0));
   ASSERT_TRUE(out.has_render_state);
   EXPECT_DOUBLE_EQ(out.render_state.camera.azimuth, 30.0);
+  EXPECT_FALSE(out.render_state.render_opts.headlight.enable);
+  EXPECT_FLOAT_EQ(out.render_state.render_opts.headlight.intensity, 3000.0f);
+  EXPECT_EQ(out.render_state.render_opts.shadow.type, mjSHADOW_TYPE_NONE);
+  EXPECT_EQ(out.render_state.draw_mode, mjDRAW_MODE_WIREFRAME);
   EXPECT_EQ(out.viewer_input.camera_generation, 30u);
   ASSERT_EQ(out.extra_geoms.size(), 2u);
   EXPECT_EQ(out.extra_geoms[1].objid, 101);

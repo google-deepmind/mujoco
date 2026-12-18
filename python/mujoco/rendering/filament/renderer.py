@@ -103,14 +103,9 @@ class View:
   viewport: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
   camera: mjrf.Camera | mujoco.MjvGLCamera | None = None
   draw_mode: mjrf.DrawMode = mjrf.DrawMode.DRAW_MODE_DEFAULT
-  post_processing: bool = True
-  reflections: bool = True
-  shadows: bool = True
-  skybox: bool = True
-  haze: bool = True
-  headlight: bool = False
-  headlight_color: tuple[float, float, float] = (1.0, 1.0, 1.0)
-  headlight_intensity: float = 0.0
+  render_opts: mjrf.RenderOpts = dataclasses.field(
+      default_factory=mjrf.RenderOpts
+  )
 
 
 class Renderer:
@@ -213,14 +208,7 @@ class Renderer:
       req.viewport.width = int(view.viewport[2] * read.size[0])
       req.viewport.height = int(view.viewport[3] * read.size[1])
       req.draw_mode = view.draw_mode
-      req.post_processing = view.post_processing
-      req.reflections = view.reflections
-      req.shadows = view.shadows
-      req.skybox = view.skybox
-      req.haze = view.haze
-      req.headlight = view.headlight
-      req.headlight_color = view.headlight_color
-      req.headlight_intensity = view.headlight_intensity
+      req.render_opts = view.render_opts
       requests.append(req)
 
     frame = self._ctx.render(requests, reads.values())

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "role_transitions.h"
 #include "state_payload.h"
@@ -128,11 +129,11 @@ std::vector<std::byte> MakeStatePayload(uint32_t model_crc32) {
   mjOption opt{};
   mjVisual vis{};
   mjStatistic stat{};
-  std::vector<uint8_t> render_flags(mjNRNDFLAG, 0);
+  mjrfRenderOpts render_opts{};
   return SerializeStatePayload(model_crc32, mjSTATE_INTEGRATION, physics,
                                sizeof(physics), camera, perturb, vis_options,
-                               opt, vis, stat, render_flags, nullptr, 0,
-                               ViewerInputState{});
+                               opt, vis, stat, render_opts, mjDRAW_MODE_DEFAULT,
+                               nullptr, 0, ViewerInputState{});
 }
 
 class WebClientSessionTest : public ::testing::Test {

@@ -314,18 +314,7 @@ typedef struct mjrfRenderRequest_ {
   mjrRect viewport;               // viewport (rect area) into which to render
   mjrfRenderTarget* target;       // target used for rendering (or nullptr for window rendering)
   int draw_mode;                  // method to use for drawing objects [mjrDrawMode]
-  mjtBool post_processing;        // enable post processing, enabled by default
-  mjtBool reflections;            // enable reflections, enabled by default
-  mjtBool shadows;                // enable shadows, enabled by default
-  mjtBool skybox;                 // enable skybox rendering, enabled by default
-  mjtBool haze;                   // enable horizon haze, enabled by default
-
-  // The headlight is a directional light aligned with this request's camera. It
-  // is a property of the request rather than of the scene, so that a scene
-  // rendered from several cameras is not lit by any one of them.
-  mjtBool headlight;              // enable the headlight, disabled by default
-  float headlight_color[3];       // headlight color, RGB
-  float headlight_intensity;      // headlight intensity, in lux
+  mjrfRenderOpts render_opts;     // additional rendering options [mjrfRenderOpts]
 } mjrfRenderRequest;
 
 // Initializes the mjrfRenderRequest to default values.
@@ -492,12 +481,6 @@ MJRFAPI void mjrf_removeSceneRenderable(mjrfScene* scene, mjrfRenderable* render
 
 // Sets the skybox (cube texture) for the scene.
 MJRFAPI void mjrf_setSceneSkybox(mjrfScene* scene, const mjrfTexture* texture);
-
-// Configures the scene based on the parameters in an mjModel.
-MJRFAPI void mjrf_configureSceneFromModel(mjrfScene* scene, const mjModel* model);
-
-// Sets the number of multi-sample anti-aliasing samples; values <= 1 disable MSAA.
-MJRFAPI void mjrf_setSceneMsaa(mjrfScene* scene, int samples);
 
 // Parameters for creating a light (mjrfLight).
 typedef struct mjrfLightParams_ {

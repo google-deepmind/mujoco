@@ -51,6 +51,7 @@
 #include <string_view>
 #include <vector>
 
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "studio/sim/batch_view.h"
 #include "studio/sim/batched_model.h"
@@ -200,7 +201,8 @@ struct StateBlock {
 // of the physics state
 constexpr size_t kRenderStateSize =
     sizeof(mjvCamera) + sizeof(mjvPerturb) + sizeof(mjvOption) +
-    sizeof(mjOption) + sizeof(mjVisual) + sizeof(mjStatistic) + mjNRNDFLAG;
+    sizeof(mjOption) + sizeof(mjVisual) + sizeof(mjStatistic) +
+    sizeof(mjrfRenderOpts) + sizeof(int32_t);
 
 // Maximum number of extra geoms serialized per frame. Bounds the shared
 // memory buffer the StateServer allocates; WebViewer truncates longer lists.
@@ -216,8 +218,8 @@ std::vector<std::byte> SerializeStatePayload(
     uint32_t model_crc32, int32_t physics_spec, const void* physics,
     size_t physics_bytes, const mjvCamera& camera, const mjvPerturb& perturb,
     const mjvOption& vis_options, const mjOption& opt, const mjVisual& vis,
-    const mjStatistic& stat, const std::vector<uint8_t>& render_flags,
-    const mjvGeom* extra_geoms, size_t extra_geom_count,
+    const mjStatistic& stat, const mjrfRenderOpts& render_opts,
+    int32_t draw_mode, const mjvGeom* extra_geoms, size_t extra_geom_count,
     const ViewerInputState& viewer_input,
     const std::vector<StateBlock>& extra_blocks = {});
 
@@ -343,7 +345,8 @@ struct RenderStateView {
   mjOption opt;
   mjVisual vis;
   mjStatistic stat;
-  uint8_t render_flags[mjNRNDFLAG];
+  mjrfRenderOpts render_opts;
+  int32_t draw_mode;
 };
 
 // Decodes a render state block produced by the serializer. `data` must hold

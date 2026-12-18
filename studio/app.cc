@@ -47,7 +47,6 @@
 #include "webp/types.h"
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
-#include "render/filament/core/imgui_editor.h"
 #include "render/filament/support/imgui_bridge.h"
 #include "render/filament/support/renderer.h"
 #include "studio/hal/graphics_mode.h"
@@ -169,9 +168,8 @@ App::App(Config config)
   mjv_defaultPerturb(&perturb_);
   mjv_defaultCamera(&camera_);
   mjv_defaultOption(&vis_options_);
-  for (int i = 0; i < mjNRNDFLAG; i++) {
-    render_flags_[i] = (mjRNDSTRING[i][1][0] == '1');
-  }
+  mjrf_defaultRenderOpts(&render_opts_);
+
   std::memset(&plugin_scene_, 0, sizeof(mjvScene));
   mjv_makeScene(nullptr, &plugin_scene_, 2000);
 
@@ -597,33 +595,8 @@ Renderer::View App::GetSceneView() {
   Renderer::View view;
   view.scene = renderer_->GetSceneHandle("studio");
   view.camera = ViewCamera(model(), data(), &camera_, window_->GetDrawableAspectRatio());
-  if (render_flags_[mjRND_SEGMENT]) {
-    if (render_flags_[mjRND_IDCOLOR]) {
-      view.draw_mode = mjDRAW_MODE_SEGMENTATION_BY_ID;
-    } else {
-      view.draw_mode = mjDRAW_MODE_SEGMENTATION_BY_COLOR;
-    }
-  } else if (render_flags_[mjRND_DEPTH]) {
-    view.draw_mode = mjDRAW_MODE_DEPTH;
-  } else if (render_flags_[mjRND_WIREFRAME]) {
-    view.draw_mode = mjDRAW_MODE_WIREFRAME;
-  } else if (vis_options_.flags[mjVIS_ISLAND]) {
-    view.draw_mode = mjDRAW_MODE_ISLANDS;
-  } else {
-    view.draw_mode = mjDRAW_MODE_DEFAULT;
-  }
-  view.haze = render_flags_[mjRND_HAZE];
-  view.skybox = render_flags_[mjRND_SKYBOX];
-  view.shadows = render_flags_[mjRND_SHADOW];
-  view.reflections = render_flags_[mjRND_REFLECTION];
-  view.post_processing = render_flags_[mjRND_POST_PROCESSING];
-  if (model()->vis.headlight.active) {
-    view.headlight = Renderer::View::Headlight();
-    view.headlight->color[0] = model()->vis.headlight.diffuse[0];
-    view.headlight->color[1] = model()->vis.headlight.diffuse[1];
-    view.headlight->color[2] = model()->vis.headlight.diffuse[2];
-    view.headlight->intensity = model_scene_->GetHeadlightIntensity();
-  }
+  view.draw_mode = draw_mode_;
+  view.render_opts = render_opts_;
   return view;
 }
 
@@ -634,9 +607,8 @@ Renderer::View App::GetUxView() {
 
   Renderer::View view;
   view.scene = renderer_->GetSceneHandle("ux");
-  view.shadows = false;
-  view.reflections = false;
-  view.post_processing = false;
+  view.render_opts.post_processing = false;
+  view.render_opts.shadow.type = mjSHADOW_TYPE_NONE;
   view.camera.orthographic = true;
   view.camera.pos[0] = 0.0f;
   view.camera.pos[1] = 0.0f;
@@ -694,6 +666,7 @@ void App::BuildModel(const BuildModelInfo& info) {
     last_buffer_.clear();
     last_content_type_.clear();
     OnModelLoaded("", kEmptyModel);
+    mjrf_modelRenderOpts(&render_opts_, model());
     spec_editor_.Reset(*spec());
   } else if (std::holds_alternative<FileModel>(info)) {
     auto& load = std::get<FileModel>(info);
@@ -709,6 +682,7 @@ void App::BuildModel(const BuildModelInfo& info) {
       last_content_type_.clear();
       RestoreKeyframeSelection(saved_key);
       OnModelLoaded(load.filepath, kModelFromFile);
+      mjrf_modelRenderOpts(&render_opts_, model());
       if (spec()) {
         spec_editor_.Reset(*spec());
       } else {
@@ -742,6 +716,7 @@ void App::BuildModel(const BuildModelInfo& info) {
       last_content_type_ = std::string(load.content_type);
       RestoreKeyframeSelection(saved_key);
       OnModelLoaded(load.name, kModelFromFile);
+      mjrf_modelRenderOpts(&render_opts_, model());
     } else {
       SetLoadError(std::string(model_holder_->error()));
     }
@@ -1144,7 +1119,8 @@ void App::HandleKeyboardEvents() {
   } else if (ImGui_IsChordJustPressed(ImGuiKey_C)) {
     ToggleFlag(vis_options_.flags[mjVIS_CONTACTPOINT]);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_N)) {
-    ToggleFlag(vis_options_.flags[mjVIS_ISLAND]);
+    draw_mode_ = draw_mode_ == mjDRAW_MODE_ISLANDS ? mjDRAW_MODE_DEFAULT : mjDRAW_MODE_ISLANDS;
+    vis_options_.flags[mjVIS_ISLAND] = (draw_mode_ == mjDRAW_MODE_ISLANDS ? 1 : 0);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_F)) {
     ToggleFlag(vis_options_.flags[mjVIS_CONTACTFORCE]);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_P)) {
@@ -1158,7 +1134,8 @@ void App::HandleKeyboardEvents() {
   } else if (!is_freecam_wasd && ImGui_IsChordJustPressed(ImGuiKey_D)) {
     ToggleFlag(vis_options_.flags[mjVIS_STATIC]);
   } else if (!is_freecam_wasd && ImGui_IsChordJustPressed(ImGuiKey_W)) {
-    ToggleFlag(render_flags_[mjRND_WIREFRAME]);
+    draw_mode_ = draw_mode_ == mjDRAW_MODE_WIREFRAME ? mjDRAW_MODE_DEFAULT : mjDRAW_MODE_WIREFRAME;
+    vis_options_.flags[mjVIS_ISLAND] = (draw_mode_ == mjDRAW_MODE_ISLANDS ? 1 : 0);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Semicolon)) {
     ToggleFlag(vis_options_.flags[mjVIS_SKIN]);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_GraveAccent)) {
@@ -1513,29 +1490,6 @@ void App::BuildGui() {
     ImGui::End();
   }
 
-  mjrfScene* scene = renderer_->GetScene("studio");
-  if (scene) {
-    if (ImGui::BeginMainMenuBar()) {
-      if (ImGui::BeginMenu("Plugins")) {
-        if (ImGui::MenuItem("Filament", "", tmp_.filament_editor)) {
-          tmp_.filament_editor = !tmp_.filament_editor;
-        }
-        ImGui::EndMenu();
-      }
-      ImGui::EndMainMenuBar();
-    }
-    if (tmp_.filament_editor) {
-      if (ImGui::Begin("Filament", &tmp_.filament_editor)) {
-        ImGuiContext* imgui_ctx = ImGui::GetCurrentContext();
-        ImGuiMemAllocFunc alloc_fn = nullptr;
-        ImGuiMemFreeFunc free_fn = nullptr;
-        void* user_data = nullptr;
-        ImGui::GetAllocatorFunctions(&alloc_fn, &free_fn, &user_data);
-        DrawSceneEditor(scene, imgui_ctx, alloc_fn, free_fn, user_data);
-      }
-      ImGui::End();
-    }
-  }
   ForEachPlugin<GuiPlugin>([](auto* plugin) {
     if (!plugin->update) {
       return;
@@ -1686,10 +1640,10 @@ void App::ModelOptionsGui() {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
-
+    RenderOptsGui(&render_opts_, &draw_mode_);
+    vis_options_.flags[mjVIS_ISLAND] = (draw_mode_ == mjDRAW_MODE_ISLANDS ? 1 : 0);
+    RenderingGui(model(), &vis_options_, nullptr, min_width);
     ImGui::PopID();
-
-    RenderingGui(model(), &vis_options_, render_flags_, min_width);
     ImGui::TreePop();
   }
   ImGui::EndChild();

@@ -142,7 +142,8 @@ struct App {
   mjvPerturb perturb;
   mjvCamera camera;
   mjvOption vis_options;
-  mjtByte render_flags[mjNRNDFLAG];
+  mjrDrawMode draw_mode = mjDRAW_MODE_DEFAULT;
+  mjrfRenderOpts render_opts;
 
   // Local camera control (MoveLocalCamera): shared by spectators in a free
   // camera mode and the controller, which maps input with the viewer's input
@@ -785,33 +786,8 @@ static mujoco::Renderer::View GetSceneView() {
   }
   view.rel_viewport[1] = (viewport.bottom + 0.5f) / height;
   view.rel_viewport[3] = (viewport.height + 0.5f) / height;
-  if (g_app.render_flags[mjRND_SEGMENT]) {
-    if (g_app.render_flags[mjRND_IDCOLOR]) {
-      view.draw_mode = mjDRAW_MODE_SEGMENTATION_BY_ID;
-    } else {
-      view.draw_mode = mjDRAW_MODE_SEGMENTATION_BY_COLOR;
-    }
-  } else if (g_app.render_flags[mjRND_DEPTH]) {
-    view.draw_mode = mjDRAW_MODE_DEPTH;
-  } else if (g_app.render_flags[mjRND_WIREFRAME]) {
-    view.draw_mode = mjDRAW_MODE_WIREFRAME;
-  } else if (g_app.vis_options.flags[mjVIS_ISLAND]) {
-    view.draw_mode = mjDRAW_MODE_ISLANDS;
-  } else {
-    view.draw_mode = mjDRAW_MODE_DEFAULT;
-  }
-  view.shadows = g_app.render_flags[mjRND_SHADOW];
-  view.reflections = g_app.render_flags[mjRND_REFLECTION];
-  view.skybox = g_app.render_flags[mjRND_SKYBOX];
-  view.haze = g_app.render_flags[mjRND_HAZE];
-  view.post_processing = g_app.render_flags[mjRND_POST_PROCESSING];
-  if (model->vis.headlight.active) {
-    view.headlight = mujoco::Renderer::View::Headlight();
-    view.headlight->color[0] = model->vis.headlight.diffuse[0];
-    view.headlight->color[1] = model->vis.headlight.diffuse[1];
-    view.headlight->color[2] = model->vis.headlight.diffuse[2];
-    view.headlight->intensity = g_app.model_scene->GetHeadlightIntensity();
-  }
+  view.draw_mode = g_app.draw_mode;
+  view.render_opts = g_app.render_opts;
   return view;
 }
 
@@ -821,11 +797,8 @@ static mujoco::Renderer::View GetUxView() {
 
   mujoco::Renderer::View view;
   view.scene = g_app.renderer->GetSceneHandle("ux");
-  view.shadows = false;
-  view.reflections = false;
-  view.skybox = false;
-  view.haze = false;
-  view.post_processing = false;
+  view.render_opts.post_processing = false;
+  view.render_opts.shadow.type = mjSHADOW_TYPE_NONE;
   view.camera.orthographic = true;
   view.camera.pos[0] = 0.0f;
   view.camera.pos[1] = 0.0f;
@@ -1041,7 +1014,8 @@ void MainLoopImpl() {
         model->opt = rs.opt;
         model->vis = rs.vis;
         model->stat = rs.stat;
-        memcpy(g_app.render_flags, rs.render_flags, mjNRNDFLAG);
+        g_app.render_opts = rs.render_opts;
+        g_app.draw_mode = static_cast<mjrDrawMode>(rs.draw_mode);
       }
       if (!g_app.scratch_state.state.empty()) {
         const size_t expected_size =
@@ -1213,6 +1187,7 @@ void SetupScene(mjModel* m) {
         [](const char* text, float x, float y, float z) {
           mujoco::studio::DrawTextAtInRect(text, x, y, z, g_app.scene_rect);
         });
+    mjrf_modelRenderOpts(&g_app.render_opts, m);
   }
 
   // Upload any CPU-buffered streamed UI textures without GPU handles yet.
@@ -1547,10 +1522,7 @@ void StartApp() {
   // The local UI's theme from the first frame: the one this browser last
   // chose, or dark.
   ApplyTheme(LoadTheme());
-
-  for (int i = 0; i < mjNRNDFLAG; i++) {
-    g_app.render_flags[i] = (mjRNDSTRING[i][1][0] == '1');
-  }
+  mjrf_defaultRenderOpts(&g_app.render_opts);
 
   mjrfContextConfig renderer_config;
   mjrf_defaultContextConfig(&renderer_config);

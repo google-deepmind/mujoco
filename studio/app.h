@@ -182,7 +182,6 @@ class App {
     bool editor_panel = false;
     bool full_screen = false;
     bool style_editor = false;
-    bool filament_editor = false;
     bool imgui_demo = false;
     bool implot_demo = false;
     float editor_split = -1;
@@ -362,7 +361,8 @@ class App {
   mjvPerturb perturb_;
   mjvOption vis_options_;
   mjvScene plugin_scene_;
-  mjtByte render_flags_[mjNRNDFLAG];
+  mjrDrawMode draw_mode_ = mjDRAW_MODE_DEFAULT;
+  mjrfRenderOpts render_opts_;
 
   std::vector<std::string> search_paths_;
 

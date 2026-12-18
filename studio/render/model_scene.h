@@ -49,7 +49,6 @@ class ModelScene {
   std::unique_ptr<ModelRenderables> model_renderables_;
   std::unique_ptr<ModelDecorations> model_decorations_;
   DrawTextAtFn draw_text_at_fn_;
-  int offsamples_ = -1;
 };
 
 }  // namespace mujoco::studio

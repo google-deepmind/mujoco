@@ -67,13 +67,14 @@ void MaterialManager::RemoveUnusedMaterials() {
 
 static MaterialManager::MaterialKey BuildMaterialKey(
     MaterialManager::MaterialType material_type, mjtGeom geom_type,
-    const mjrfMaterial& material) {
+    mjrColorSpace rgb_color_type, const mjrfMaterial& material) {
   // Normally, hashing the struct by memory would be a problem because of
   // padding and other uninitialized data. However, we do a memset(0) on the
   // entire structure in mjr_defaultMaterial so this should be safe.
   uint64_t key = StructHash(material);
   Combine(key, &geom_type);
   Combine(key, &material_type);
+  Combine(key, &rgb_color_type);
   Combine(key, material.color_texture);
   Combine(key, material.opacity_texture);
   Combine(key, material.normal_texture);
@@ -193,7 +194,7 @@ MaterialManager::MaterialType MaterialManager::GetMaterialType(
 
 MaterialManager::MaterialKey MaterialManager::PrepareMaterialInstance(
     const mjrfMaterial& material, mjrDrawMode draw_mode, mjtGeom geom_type,
-    const Mesh* mesh) {
+    const Mesh* mesh, mjrColorSpace rgb_color_type) {
   ObjectManager::MaterialType type;
   if (material.selected) {
     type = ObjectManager::kOutlineFlatten;
@@ -207,13 +208,14 @@ MaterialManager::MaterialKey MaterialManager::PrepareMaterialInstance(
     type = GetMaterialType(material, mesh);
   }
 
-  const MaterialKey key = BuildMaterialKey(type, geom_type, material);
+  const MaterialKey key =
+      BuildMaterialKey(type, geom_type, rgb_color_type, material);
 
   auto it = instances_.find(key);
   if (it == instances_.end()) {
     filament::MaterialInstance* instance =
         object_mgr_->GetMaterial(type)->createInstance();
-    UpdateMaterialInstance(instance, material);
+    UpdateMaterialInstance(instance, material, rgb_color_type);
     if (geom_type == mjGEOM_PLANE || geom_type == mjGEOM_TRIANGLE) {
       instance->setCullingMode(filament::MaterialInstance::CullingMode::NONE);
     }
@@ -236,12 +238,9 @@ const filament::MaterialInstance* MaterialManager::GetInstance(MaterialKey key) 
   return it->second;
 }
 
-void MaterialManager::SetBaseColorType(filament::RgbaType base_color_type) {
-  base_color_type_ = base_color_type;
-}
-
 void MaterialManager::UpdateMaterialInstance(
-    filament::MaterialInstance* instance, const mjrfMaterial& material) {
+    filament::MaterialInstance* instance, const mjrfMaterial& material,
+    mjrColorSpace rgb_color_type) {
   if (material.scissor[2] != 0 && material.scissor[3] != 0) {
     instance->setScissor(material.scissor[0], material.scissor[1],
                          material.scissor[2], material.scissor[3]);
@@ -249,7 +248,10 @@ void MaterialManager::UpdateMaterialInstance(
 
   const filament::Material* fmaterial = instance->getMaterial();
   if (fmaterial->hasParameter("BaseColorFactor")) {
-    instance->setParameter("BaseColorFactor", base_color_type_,
+    const filament::RgbaType base_color_type =
+        rgb_color_type == mjCOLORSPACE_LINEAR ? filament::RgbaType::LINEAR
+                                              : filament::RgbaType::sRGB;
+    instance->setParameter("BaseColorFactor", base_color_type,
                            ReadFloat4(material.color));
   }
   if (fmaterial->hasParameter("HazeColor")) {

@@ -40,6 +40,7 @@ from typing import Any
 import warnings
 
 import mujoco
+from mujoco import mjrf
 from mujoco.studio import messages
 from mujoco.studio import plugin
 from mujoco.studio import sim
@@ -404,6 +405,9 @@ class App(plugin.ViewerPlugin):
     if inputs.handle_vis_options_keyboard_events(
         self.viewer.vis_options, is_freecam_wasd
     ):
+      return
+
+    if inputs.handle_draw_mode_keyboard_events(self.viewer, is_freecam_wasd):
       return
 
     if inputs.handle_miscellaneous_keyboard_events(self):
@@ -911,7 +915,13 @@ class App(plugin.ViewerPlugin):
           ux.rendering_gui(
               self.model,
               self.viewer.vis_options,
-              self.viewer.render_flags,
+          )
+          self.viewer.draw_mode = ux.render_opts_gui(
+              self.viewer.render_opts,
+              self.viewer.draw_mode,
+          )
+          self.viewer.vis_options.flags[mujoco.mjtVisFlag.mjVIS_ISLAND] = (
+              1 if self.viewer.draw_mode == mjrf.DrawMode.DRAW_MODE_ISLANDS else 0
           )
           imgui.TreePop()
         if imgui.TreeNodeEx('Visibility Groups', node_flags):

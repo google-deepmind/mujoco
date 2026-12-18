@@ -27,6 +27,7 @@
 #include <imgui_internal.h>
 #include <implot.h>
 #include <implot_internal.h>
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include <mujoco/studio/sim/sim_history.h>
 #include <mujoco/studio/sim/step_control.h>
@@ -513,21 +514,23 @@ void InitUx(py::module_& m) {
   m.def(
       "rendering_gui",
       [](const mujoco::python::MjModelWrapper& model,
-         mujoco::python::MjvOptionWrapper& vis_options,
-         RenderFlags& render_flags) {
+         mujoco::python::MjvOptionWrapper& vis_options) {
         py::gil_scoped_release no_gil;
-        mjtByte flags[mjNRNDFLAG] = {0};
-        for (int i = 0; i < mjNRNDFLAG; ++i) {
-          flags[i] = render_flags.flags[i];
-        }
-        mujoco::studio::RenderingGui(model.get(), vis_options.get(), flags,
+        mujoco::studio::RenderingGui(model.get(), vis_options.get(), nullptr,
                                      150.0f);
-        for (int i = 0; i < mjNRNDFLAG; ++i) {
-          render_flags.flags[i] = flags[i];
-        }
       },
-      py::arg("model"), py::arg("vis_options"), py::arg("render_flags"),
-      "Render the rendering settings UI. Modifies render_flags in place.");
+      py::arg("model"), py::arg("vis_options"),
+      "Render the rendering settings UI.");
+
+  m.def(
+      "render_opts_gui",
+      [](mjrfRenderOpts& render_opts, mjrDrawMode draw_mode) -> mjrDrawMode {
+        py::gil_scoped_release no_gil;
+        mujoco::studio::RenderOptsGui(&render_opts, &draw_mode);
+        return draw_mode;
+      },
+      py::arg("render_opts"), py::arg("draw_mode"),
+      "Render the render options UI. Returns the new draw mode.");
 
   m.def(
       "groups_gui",
