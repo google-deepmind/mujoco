@@ -342,7 +342,8 @@ static inline int speculativeEnabled(const mjModel* m) {
 
 // cached per-step speculative collision motion data
 typedef struct {
-  const mjcGeomSweep* sweeps;  // per-geom step motion (ngeom)
+  const mjcGeomSweep* sweeps;    // per-geom step motion (ngeom)
+  const mjtNum* body_max_sweep;  // per-body max geom sweep (nbody)
 } mjcSpecCache;
 
 
@@ -365,49 +366,6 @@ static inline mjtNum pairMinSize(const mjModel* m, int g1, int g2) {
 static inline mjtNum geomSweepIfFast(const mjcSpecCache* spec, int g, mjtNum min_size) {
   mjtNum s = spec->sweeps[g].sweep;
   return (s > 0 && s >= min_size) ? s : 0;
-}
-
-
-// update min_size with the minimum half-thickness of supported non-plane geoms on body b vs other
-static mjtNum bodyMinGeomSize(const mjModel* m, int b, int other, mjtNum min_size) {
-  int adr = m->body_geomadr[b], num = m->body_geomnum[b];
-  for (int i=0; i < num; i++) {
-    int g = adr + i;
-    if ((!mjcb_contactfilter && filterGeomBody(m, g, other)) ||
-        m->geom_type[g] == mjGEOM_PLANE || m->geom_type[g] == mjGEOM_SDF ||
-        !mjc_GeomSupported(m->geom_type[g])) {
-      continue;
-    }
-    min_size = mju_min(min_size, geomMinSize(m, g));
-  }
-  return min_size;
-}
-
-
-// return 1 if any unfiltered geom on body b (against other) sweeps past min_size
-static int bodyHasFastGeom(const mjModel* m, int b, int other, mjtNum min_size,
-                           const mjcSpecCache* spec) {
-  int adr = m->body_geomadr[b], num = m->body_geomnum[b];
-  for (int i=0; i < num; i++) {
-    int g = adr + i;
-    if ((mjcb_contactfilter || !filterGeomBody(m, g, other)) &&
-        geomSweepIfFast(spec, g, min_size) > 0) {
-      return 1;
-    }
-  }
-  return 0;
-}
-
-
-// return 1 if any geom in body pair (b1, b2) sweeps past the pair's minimum geom half-thickness
-static int bodyPairHasFastGeom(const mjModel* m, int b1, int b2, const mjcSpecCache* spec) {
-  mjtNum min_size = bodyMinGeomSize(m, b1, b2, mjMAXVAL);
-  min_size = bodyMinGeomSize(m, b2, b1, min_size);
-  if (min_size >= mjMAXVAL) {
-    return 0;
-  }
-  return bodyHasFastGeom(m, b1, b2, min_size, spec) ||
-         bodyHasFastGeom(m, b2, b1, min_size, spec);
 }
 
 
@@ -452,24 +410,10 @@ static inline int filterSphereStatic(const mjModel* m, const mjData* d,
 }
 
 
-// filter contact based on bounding sphere test (swept over step for fast geoms)
-static int mj_filterSphere(const mjModel* m, const mjData* d, int g1, int g2, mjtNum margin,
-                           const mjcSpecCache* spec) {
-  // static bounding sphere test when speculative collisions are disabled
-  if (!spec) {
-    return filterSphereStatic(m, d, g1, g2, margin);
-  }
-
-  // look up cached step sweep distance for each geom
-  mjtNum min_size = pairMinSize(m, g1, g2);
-  mjtNum s1 = geomSweepIfFast(spec, g1, min_size);
-  mjtNum s2 = geomSweepIfFast(spec, g2, min_size);
-
-  // no sweeping motion needed, check distance between centers
-  if (s1 == 0 && s2 == 0) {
-    return filterSphereStatic(m, d, g1, g2, margin);
-  }
-
+// filter contact based on swept bounding sphere test for fast geoms (s1 > 0 or s2 > 0)
+static inline int filterSphereSwept(const mjModel* m, const mjData* d, int g1, int g2,
+                                    mjtNum margin, const mjcSpecCache* spec,
+                                    mjtNum s1, mjtNum s2) {
   static const mjtNum zero3[3] = {0, 0, 0};
   const mjtNum* dx1 = s1 > 0 ? spec->sweeps[g1].dx : zero3;
   const mjtNum* dx2 = s2 > 0 ? spec->sweeps[g2].dx : zero3;
@@ -496,6 +440,28 @@ static int mj_filterSphere(const mjModel* m, const mjData* d, int g1, int g2, mj
   // one geom is a plane
   return filterPlaneSwept(m, d, g1, g2, dx2, s2, margin) ||
          filterPlaneSwept(m, d, g2, g1, dx1, s1, margin);
+}
+
+
+// filter contact based on bounding sphere test (swept over step for fast geoms)
+static int mj_filterSphere(const mjModel* m, const mjData* d, int g1, int g2, mjtNum margin,
+                           const mjcSpecCache* spec) {
+  // static bounding sphere test when speculative collisions are disabled
+  if (!spec) {
+    return filterSphereStatic(m, d, g1, g2, margin);
+  }
+
+  // look up cached step sweep distance for each geom
+  mjtNum min_size = pairMinSize(m, g1, g2);
+  mjtNum s1 = geomSweepIfFast(spec, g1, min_size);
+  mjtNum s2 = geomSweepIfFast(spec, g2, min_size);
+
+  // no sweeping motion needed, check distance between centers
+  if (s1 == 0 && s2 == 0) {
+    return filterSphereStatic(m, d, g1, g2, margin);
+  }
+
+  return filterSphereSwept(m, d, g1, g2, margin, spec, s1, s2);
 }
 
 
@@ -617,7 +583,7 @@ typedef struct {
 // dual-tree BVH traversal between two bodyflex trees
 static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int bf1, int bf2,
                            int merged, int startadr, int pairadr, int group,
-                           mjCollisionTree* stack, int max_stack);
+                           mjCollisionTree* stack, int max_stack, const mjcSpecCache* spec);
 
 // struct for storing pair of 16-bit unsigned integers
 typedef struct {
@@ -1053,6 +1019,7 @@ void mj_collision(const mjModel* m, mjData* d) {
     mjcGeomSweep* sweeps = mjSTACKALLOC(d, m->ngeom, mjcGeomSweep);
     mjc_geomStepMotionAll(m, d, m->opt.timestep, mjcb_contactfilter == NULL, sweeps);
     spec_cache.sweeps = sweeps;
+    spec_cache.body_max_sweep = NULL;
     spec = &spec_cache;
   }
 
@@ -1157,9 +1124,9 @@ void mj_collision(const mjModel* m, mjData* d) {
     }
 
     // process bodyflex pair: midphase
-    else if (!mjDISABLED(mjDSBL_MIDPHASE) && bvh1 >= 0 && bvh2 >= 0 &&
-             !(spec && isbody1 && isbody2 && bodyPairHasFastGeom(m, bf1, bf2, spec))) {
-      // lazily allocate reusable stack sized for the two largest body BVHs
+    else if (!mjDISABLED(mjDSBL_MIDPHASE) && bvh1 >= 0 && bvh2 >= 0) {
+      // lazily allocate reusable stack sized for the two largest body BVHs, and per-body max
+      // sweeps for speculative midphase margin inflation
       if (isbody1 && isbody2 && !body_stack) {
         // TODO(b/273737633): Store bvh max depths to make this bound tighter.
         int top1 = 0, top2 = 0;
@@ -1174,6 +1141,25 @@ void mj_collision(const mjModel* m, mjData* d) {
         }
         body_max_stack = top1 + top2;
         body_stack = mjSTACKALLOC(d, body_max_stack, mjCollisionTree);
+
+        if (spec) {
+          mjtNum* body_max_sweep = mjSTACKALLOC(d, nbody, mjtNum);
+          mju_zero(body_max_sweep, nbody);
+          int has_filter = (mjcb_contactfilter != NULL);
+          for (int b=1; b < nbody; b++) {
+            if (m->body_weldid[b] != 0 && m->body_bvhadr[b] >= 0) {
+              int adr = m->body_geomadr[b], end = adr + m->body_geomnum[b];
+              mjtNum max_s = 0;
+              for (int g=adr; g < end; g++) {
+                if (has_filter || geomCollidable(m, g)) {
+                  max_s = mju_max(max_s, spec->sweeps[g].sweep);
+                }
+              }
+              body_max_sweep[b] = max_s;
+            }
+          }
+          spec_cache.body_max_sweep = body_max_sweep;
+        }
       }
 
       // filter groups for reducible flexes: one per geom for body:flex, one for flex:flex
@@ -1189,7 +1175,8 @@ void mj_collision(const mjModel* m, mjData* d) {
       }
       mj_collideTree(m, d, &arena, bf1, bf2, merged, startadr, pairadr, group,
                      isbody1 && isbody2 ? body_stack : NULL,
-                     isbody1 && isbody2 ? body_max_stack : 0);
+                     isbody1 && isbody2 ? body_max_stack : 0,
+                     isbody1 && isbody2 ? spec : NULL);
     }
 
     // process bodyflex pair: all-to-all
@@ -1275,6 +1262,7 @@ void mj_collision(const mjModel* m, mjData* d) {
     }
   }
   mj_freeStack(d);
+  spec_cache.body_max_sweep = NULL;
 
   // finish merging predefined geom pairs
   for (; pairadr < npair; pairadr++) {
@@ -1313,7 +1301,7 @@ void mj_collision(const mjModel* m, mjData* d) {
             mj_collideFlexCellPairs(m, d, &arena, f, group);
           } else if (m->flex_selfcollide[f] == mjFLEXSELF_BVH ||
                      (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_dim[f] == 3)) {
-            mj_collideTree(m, d, &arena, nbody+f, nbody+f, 0, 0, 0, group, NULL, 0);
+            mj_collideTree(m, d, &arena, nbody+f, nbody+f, 0, 0, 0, group, NULL, 0, NULL);
           } else {
             mj_collideFlexSAPPairs(m, d, &arena, f, group);
           }
@@ -1795,7 +1783,7 @@ static inline mjtNum bodyMaxGap(const mjModel* m, int b) {
 //  body:flex pairs of geom g are in filter group: group + g - body_geomadr[bf1]
 static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int bf1, int bf2,
                            int merged, int startadr, int pairadr, int group,
-                           mjCollisionTree* stack, int max_stack) {
+                           mjCollisionTree* stack, int max_stack, const mjcSpecCache* spec) {
   int nbody = m->nbody, nbvhstatic = m->nbvhstatic;
   mjtBool isbody1 = (bf1 < nbody);
   mjtBool isbody2 = (bf2 < nbody);
@@ -1823,12 +1811,16 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
   int body1_same_rot = isbody1 ? bodyMatchesInertiaRot(m, bf1) : 0;
   int body2_same_rot = isbody2 ? bodyMatchesInertiaRot(m, bf2) : 0;
 
+  // speculative sweep padding for body:body pairs (0 when neither body moves)
+  mjtNum pair_sweep = (spec && spec->body_max_sweep && isbody1 && isbody2)
+                      ? spec->body_max_sweep[bf1] + spec->body_max_sweep[bf2] : 0;
+
   // intermediate-level margin (hoisted out of traversal loop)
   mjtNum mid_margin;
   if (isbody1 && isbody2) {
-    mid_margin = mjENABLED(mjENBL_OVERRIDE)
-                 ? m->opt.o_margin + bodyMaxGap(m, bf1) + bodyMaxGap(m, bf2)
-                 : m->body_margin[bf1] + m->body_margin[bf2];
+    mid_margin = (mjENABLED(mjENBL_OVERRIDE)
+                  ? m->opt.o_margin + bodyMaxGap(m, bf1) + bodyMaxGap(m, bf2)
+                  : m->body_margin[bf1] + m->body_margin[bf2]) + pair_sweep;
   } else if (isbody1) {
     mid_margin = mjENABLED(mjENBL_OVERRIDE)
                  ? m->opt.o_margin + bodyMaxGap(m, bf1) + m->flex_gap[f2]
@@ -1924,11 +1916,27 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
           continue;
         }
 
-        // filter by bounding sphere, then OBB
-        // caller guarantees !bodyPairHasFastGeom when speculative is enabled
+        // filter by bounding sphere, then OBB (swept sphere only when either geom is fast)
         mjtNum margin = mj_assignMargin(m, m->geom_margin[nodeid1] + m->geom_margin[nodeid2]);
         mjtNum gap = m->geom_gap[nodeid1] + m->geom_gap[nodeid2];
         mjtNum bound = margin + gap;
+        if (pair_sweep > 0) {
+          mjtNum min_size = pairMinSize(m, nodeid1, nodeid2);
+          mjtNum s1 = geomSweepIfFast(spec, nodeid1, min_size);
+          mjtNum s2 = geomSweepIfFast(spec, nodeid2, min_size);
+          if (s1 > 0 || s2 > 0) {
+            if (!filterSphereSwept(m, d, nodeid1, nodeid2, bound, spec, s1, s2)) {
+              if (!has_filter || !mj_callContactFilter(m, d, nodeid1, nodeid2)) {
+                pushGeomGeom(m, d, arena, nodeid1, nodeid2, -1);
+              }
+              if (mark_active) {
+                d->bvh_active[node1+bvhadr1] = true;
+                d->bvh_active[node2+bvhadr2] = true;
+              }
+            }
+            continue;
+          }
+        }
         if (!filterSphereStatic(m, d, nodeid1, nodeid2, bound)) {
           // bounding sphere test is strictly tighter than OBB for sphere-sphere and plane-sphere
           int skip_obb = bound >= 0 && (

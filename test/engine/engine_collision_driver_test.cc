@@ -3619,29 +3619,37 @@ TEST_F(MjCollisionTest, MidphaseLeafBitmaskPrunesSubtree) {
 }
 
 TEST_F(MjCollisionTest, SpeculativeFastGeomIgnoresNonCollidingGeoms) {
-  // Tiny visual-only geom (1e-4) must not shrink min_size in
-  // bodyPairHasFastGeom and disable BVH midphase under speculative CCD.
+  // A non-colliding geom with a large sweep (even when populated in the sweep
+  // cache via an explicit <pair>) must not inflate body_max_sweep and defeat
+  // midphase BVH pruning for the body's collidable geoms.
   static constexpr char kXml[] = R"(
   <mujoco>
-    <option timestep="0.01">
+    <option timestep="0.01" gravity="0 0 0">
       <flag speculative="enable"/>
     </option>
     <visual>
       <global bvactive="true"/>
     </visual>
     <worldbody>
+      <geom name="dummy" pos="50 0 0" size="0.1" contype="0" conaffinity="0"/>
       <body name="a">
         <freejoint/>
-        <geom name="a_tiny_vis" size="0.0001" contype="0" conaffinity="0"/>
+        <geom name="a_far_vis" pos="20 0 0" size="0.1"
+              contype="0" conaffinity="0"/>
         <geom name="a_col0" pos="-0.2 0 0" size="0.1"/>
         <geom name="a_col1" pos="0.2 0 0" size="0.1"/>
       </body>
       <body name="b" pos="0 0 0.15">
         <freejoint/>
-        <geom name="b_col0" pos="-0.2 0 0" size="0.1"/>
-        <geom name="b_col1" pos="0.2 0 0" size="0.1"/>
+        <geom name="b_near0" pos="-0.2 0 0" size="0.1"/>
+        <geom name="b_near1" pos="0.2 0 0" size="0.1"/>
+        <geom name="b_far0" pos="-0.2 1.5 0" size="0.1"/>
+        <geom name="b_far1" pos="0.2 1.5 0" size="0.1"/>
       </body>
     </worldbody>
+    <contact>
+      <pair geom1="a_far_vis" geom2="dummy"/>
+    </contact>
   </mujoco>
   )";
   char error[1024];
@@ -3649,14 +3657,39 @@ TEST_F(MjCollisionTest, SpeculativeFastGeomIgnoresNonCollidingGeoms) {
   ASSERT_THAT(m.get(), NotNull()) << error;
   MjDataPtr d = MakeData(m);
 
-  // step sweep = 0.01 * 1.0 = 0.01: > 1e-4 (tiny visual) and < 0.1 (colliders)
-  d->qvel[2] = 1.0;
+  // Spin body a around z at 10 rad/s: a_far_vis at x=20 sweeps ~2.0 m (enough
+  // to overlap b's far subtree at y=1.5 if leaked into body_max_sweep), while
+  // a_col0/a_col1 at |x|=0.2 sweep only ~0.02 m.
+  d->qvel[5] = 10.0;
   mj_forward(m.get(), d.get());
-  EXPECT_THAT(
-      colliding_pairs(m.get(), d.get()),
-      ElementsAre(GeomPair("a_col0", "b_col0"), GeomPair("a_col1", "b_col1")));
-  int body_a = mj_name2id(m.get(), mjOBJ_BODY, "a");
-  EXPECT_TRUE(d->bvh_active[m->body_bvhadr[body_a]]);
+  EXPECT_THAT(colliding_pairs(m.get(), d.get()),
+              ElementsAre(GeomPair("a_col0", "b_near0"),
+                          GeomPair("a_col1", "b_near1")));
+
+  // Verify body b's BVH ran and pruned the internal node covering
+  // b_far0/b_far1.
+  int body_b = mj_name2id(m.get(), mjOBJ_BODY, "b");
+  int bvhadr_b = m->body_bvhadr[body_b];
+  int bvhnum_b = m->body_bvhnum[body_b];
+  ASSERT_GE(bvhadr_b, 0);
+  EXPECT_TRUE(d->bvh_active[bvhadr_b]);
+  int g_far0 = mj_name2id(m.get(), mjOBJ_GEOM, "b_far0");
+  int g_far1 = mj_name2id(m.get(), mjOBJ_GEOM, "b_far1");
+  int found_far_parent = 0;
+  for (int i = 0; i < bvhnum_b; i++) {
+    int c0 = m->bvh_child[2 * (bvhadr_b + i)];
+    int c1 = m->bvh_child[2 * (bvhadr_b + i) + 1];
+    if (c0 >= 0 && c1 >= 0) {
+      int id0 = m->bvh_nodeid[bvhadr_b + c0];
+      int id1 = m->bvh_nodeid[bvhadr_b + c1];
+      if ((id0 == g_far0 && id1 == g_far1) ||
+          (id0 == g_far1 && id1 == g_far0)) {
+        found_far_parent = 1;
+        EXPECT_FALSE(d->bvh_active[bvhadr_b + i]);
+      }
+    }
+  }
+  EXPECT_EQ(found_far_parent, 1);
 }
 
 TEST_F(MjCollisionTest, SpeculativeCachedMotionArticulatedAndExplicitPair) {
@@ -3781,6 +3814,110 @@ TEST_F(MjCollisionTest, SpeculativeFastGeomMeetsSlowMovingGeom) {
   mj_forward(m.get(), d.get());
   EXPECT_THAT(colliding_pairs(m.get(), d.get()),
               testing::Contains(GeomPair("fast", "slow")));
+}
+
+TEST_F(MjCollisionTest, SpeculativeFastBodyUsesMidphaseBvh) {
+  // Fast multi-geom body approaching a multi-geom world body must keep midphase
+  // BVH enabled: nearby thin wall is caught without tunneling while distant
+  // static geoms are pruned by the sweep-padded BVH.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0">
+      <flag speculative="enable"/>
+    </option>
+    <visual>
+      <global bvactive="true"/>
+    </visual>
+    <worldbody>
+      <geom name="near_wall" type="box" size="0.5 0.5 0.01" pos="0 0 0"/>
+      <geom name="far_a" type="box" size="0.2 0.2 0.2" pos="10 0 0"/>
+      <geom name="far_b" type="box" size="0.2 0.2 0.2" pos="11 0 0"/>
+      <geom name="far_c" type="box" size="0.2 0.2 0.2" pos="-10 0 0"/>
+      <geom name="far_d" type="box" size="0.2 0.2 0.2" pos="-11 0 0"/>
+      <body name="fast_body" pos="0 0 0.25">
+        <freejoint/>
+        <geom name="ball1" type="sphere" size="0.03" pos="-0.05 0 0" mass="1"/>
+        <geom name="ball2" type="sphere" size="0.03" pos="0.05 0 0" mass="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_GE(m->body_bvhadr[0], 0);
+  MjDataPtr d = MakeData(m);
+
+  d->qvel[2] = -50.0;
+  mj_step(m.get(), d.get());
+
+  // Both spheres on fast_body caught near_wall and did not tunnel past z = 0.
+  EXPECT_GT(d->qpos[2], 0.01);
+
+  // Re-evaluate at the high-speed state to inspect midphase BVH activity.
+  mj_resetData(m.get(), d.get());
+  d->qvel[2] = -50.0;
+  mj_forward(m.get(), d.get());
+  EXPECT_THAT(colliding_pairs(m.get(), d.get()),
+              ElementsAre(GeomPair("ball1", "near_wall"),
+                          GeomPair("ball2", "near_wall")));
+
+  int bvhadr0 = m->body_bvhadr[0];
+  int bvhnum0 = m->body_bvhnum[0];
+  EXPECT_TRUE(d->bvh_active[bvhadr0]);
+  int g_far_a = mj_name2id(m.get(), mjOBJ_GEOM, "far_a");
+  int g_far_c = mj_name2id(m.get(), mjOBJ_GEOM, "far_c");
+  int found = 0;
+  for (int i = 0; i < bvhnum0; i++) {
+    int nodeid = m->bvh_nodeid[bvhadr0 + i];
+    if (nodeid == g_far_a || nodeid == g_far_c) {
+      found++;
+      EXPECT_FALSE(d->bvh_active[bvhadr0 + i]);
+    }
+  }
+  EXPECT_EQ(found, 2);
+}
+
+TEST_F(MjCollisionTest, SpeculativeMidphaseBvhFastMeetsSlow) {
+  // Two multi-geom bodies close a 0.04 gap in one step: one moves 0.03 (past
+  // its 0.025 half-size), the other moves 0.02 toward it. Midphase BVH must run
+  // and must not prune the pair at the leaf OBB check.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0">
+      <flag speculative="enable"/>
+    </option>
+    <visual>
+      <global bvactive="true"/>
+    </visual>
+    <worldbody>
+      <body name="fast_body" pos="0 0 0.045">
+        <freejoint/>
+        <geom name="fast" type="box" size="0.025 0.025 0.025"/>
+        <geom name="fast_aux" type="box" size="0.025 0.025 0.025" pos="2 0 0"/>
+      </body>
+      <body name="slow_body" pos="0 0 -0.045">
+        <freejoint/>
+        <geom name="slow" type="box" size="0.025 0.025 0.025"/>
+        <geom name="slow_aux" type="box" size="0.025 0.025 0.025" pos="-2 0 0"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_GE(m->body_bvhadr[1], 0);
+  ASSERT_GE(m->body_bvhadr[2], 0);
+  MjDataPtr d = MakeData(m);
+
+  d->qvel[2] = -3.0;
+  d->qvel[8] = 2.0;
+  mj_forward(m.get(), d.get());
+  EXPECT_THAT(colliding_pairs(m.get(), d.get()),
+              testing::Contains(GeomPair("fast", "slow")));
+  EXPECT_TRUE(d->bvh_active[m->body_bvhadr[1]]);
+  EXPECT_TRUE(d->bvh_active[m->body_bvhadr[2]]);
 }
 
 TEST_F(MjCollisionTest, BroadphaseSleepMocapAndStaticPlanes) {
