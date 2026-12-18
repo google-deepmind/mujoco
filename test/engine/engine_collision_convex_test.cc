@@ -17,6 +17,7 @@
 #include "src/engine/engine_collision_convex.h"
 
 #include <cmath>
+#include <cstdio>
 #include <random>
 #include <string>
 #include <string_view>
@@ -1540,6 +1541,217 @@ TEST_F(MjcConvexTest, HFieldIdentityMatchesGeneral) {
   EXPECT_EQ(c_id.frame[0], -c_rot.frame[0]);
   EXPECT_EQ(c_id.frame[1], -c_rot.frame[1]);
   EXPECT_EQ(c_id.frame[2], c_rot.frame[2]);
+}
+
+mjContact SingleForwardContact(const char* xml) {
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  EXPECT_THAT(model, NotNull()) << error;
+  if (!model) return {};
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  EXPECT_EQ(data->ncon, 1);
+  return data->ncon > 0 ? data->contact[0] : mjContact{};
+}
+
+// Verify outward unit normal n at point p satisfies the ellipsoid KKT
+// condition: q_i = s_i^2 * n_i / ||s .* n|| lies on the surface with (p - q)
+// parallel to n (same sign outside, opposite inside).
+void ExpectEllipsoidNormalKkt(const mjtNum s[3], const mjtNum p[3],
+                              const mjtNum n[3], bool outside, mjtNum tol) {
+  mjtNum q2 = (p[0] / s[0]) * (p[0] / s[0]) + (p[1] / s[1]) * (p[1] / s[1]) +
+              (p[2] / s[2]) * (p[2] / s[2]);
+  if (outside) {
+    ASSERT_GT(q2, 1.0);
+  } else {
+    ASSERT_LT(q2, 1.0);
+  }
+  mjtNum sn = mju_sqrt(s[0] * s[0] * n[0] * n[0] + s[1] * s[1] * n[1] * n[1] +
+                       s[2] * s[2] * n[2] * n[2]);
+  mjtNum q[3] = {s[0] * s[0] * n[0] / sn, s[1] * s[1] * n[1] / sn,
+                 s[2] * s[2] * n[2] / sn};
+  mjtNum diff[3];
+  mju_sub3(diff, p, q);
+  mjtNum diff_norm = mju_norm3(diff);
+  ASSERT_GT(diff_norm, 0);
+  mjtNum dot = mju_dot3(diff, n);
+  if (outside) {
+    EXPECT_GT(dot, 0);
+  } else {
+    EXPECT_LT(dot, 0);
+  }
+  mjtNum cross[3];
+  mju_cross(cross, diff, n);
+  EXPECT_LT(mju_norm3(cross) / diff_norm, tol);
+}
+
+TEST_F(MjcConvexTest, FlexCylinderCapNormal) {
+  // Cap contacts deeper than the 5% length guard used to turn sideways when
+  // dst_flat > dst_round/4 under the inverted ratio test.
+  static constexpr char cap_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="cylinder" size="1.0 0.1"/>
+      <flexcomp name="cap" type="direct" dim="2" radius="0.002" mass="1"
+                point="0.69 0.67 0.08  0.695 0.665 0.08  0.695 0.675 0.08"
+                element="0 1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  mjContact c = SingleForwardContact(cap_xml);
+  mjtNum dst_flat = mju_abs(static_cast<mjtNum>(0.1) - mju_abs(c.pos[2]));
+  mjtNum dst_round = mju_abs(static_cast<mjtNum>(1.0) - mju_norm(c.pos, 2));
+  EXPECT_LT(mju_abs(c.pos[2]), static_cast<mjtNum>(0.95 * 0.1));
+  EXPECT_GT(dst_flat, dst_round / 4);
+  EXPECT_LT(dst_flat, dst_round);
+  EXPECT_NEAR(c.frame[0], 0.0, MjTol(5e-5, 5e-5));
+  EXPECT_NEAR(c.frame[1], 0.0, MjTol(5e-5, 5e-5));
+  EXPECT_NEAR(c.frame[2], 1.0, MjTol(1e-9, 1e-6));
+
+  // Near-axis cap contact on a tall cylinder preserves the +Z cap normal.
+  static constexpr char axis_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="cylinder" size="0.2 1.0"/>
+      <flexcomp name="axis" type="direct" dim="2" radius="0.001" mass="1"
+                point="-0.001 -0.001 0.85  0.001 -0.001 0.85  0 0.001 0.85"
+                element="0 1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  c = SingleForwardContact(axis_xml);
+  dst_flat = mju_abs(static_cast<mjtNum>(1.0) - mju_abs(c.pos[2]));
+  dst_round = mju_abs(static_cast<mjtNum>(0.2) - mju_norm(c.pos, 2));
+  EXPECT_LT(mju_abs(c.pos[2]), static_cast<mjtNum>(0.95));
+  EXPECT_GT(dst_flat, dst_round / 4);
+  EXPECT_LT(dst_flat, dst_round);
+  EXPECT_NEAR(c.frame[0], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(c.frame[1], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(c.frame[2], 1.0, MjTol(1e-12, 1e-6));
+}
+
+TEST_F(MjcConvexTest, FlexCylinderSideNormal) {
+  // Round-wall contact at least 4x closer to the side wall gets the analytic XY
+  // radial normal.
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="cylinder" size="1.0 0.1"/>
+      <flexcomp name="side" type="direct" dim="2" radius="0.002" mass="1"
+                point="0.594 0.792 0  0.594 0.792 0.01  0.606 0.808 0"
+                element="0 1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  mjContact c = SingleForwardContact(xml);
+  mjtNum r = mju_norm(c.pos, 2);
+  mjtNum dst_flat = mju_abs(static_cast<mjtNum>(0.1) - mju_abs(c.pos[2]));
+  mjtNum dst_round = mju_abs(static_cast<mjtNum>(1.0) - r);
+  EXPECT_GE(dst_flat, 4 * dst_round);
+  EXPECT_NEAR(c.frame[0], c.pos[0] / r, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(c.frame[1], c.pos[1] / r, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(c.frame[2], 0.0, MjTol(1e-12, 1e-6));
+}
+
+TEST_F(MjcConvexTest, FlexEllipsoidOutsideScaleInvariance) {
+  // Outside ellipsoid normal projection used to exit early at small scales.
+  static constexpr char kTemplate[] = R"(
+  <mujoco>
+    <option ccd_tolerance="%.12g"/>
+    <worldbody>
+      <geom type="ellipsoid" size="%.12g %.12g %.12g" margin="%.12g"/>
+      <flexcomp name="fl" type="direct" dim="2" radius="%.12g" mass="1"
+                point="%.12g %.12g 0  %.12g %.12g %.12g  %.12g %.12g %.12g"
+                element="0 1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+
+  mjtNum ref_n[3] = {0, 0, 0};
+  bool have_ref = false;
+  for (double s : {1.0, 1e-2, 1e-3, 1e-4, 1e2}) {
+    SCOPED_TRACE(s);
+    char xml[1024];
+    std::snprintf(xml, sizeof(xml), kTemplate, 1e-6 * s, s, 0.3 * s, 0.3 * s,
+                  0.5 * s, 0.05 * s, 0.8 * s, 0.5 * s, 0.85 * s, 0.55 * s,
+                  -0.02 * s, 0.85 * s, 0.55 * s, 0.02 * s);
+    mjContact c = SingleForwardContact(xml);
+    const mjtNum size[3] = {static_cast<mjtNum>(s),
+                            static_cast<mjtNum>(0.3 * s),
+                            static_cast<mjtNum>(0.3 * s)};
+    ExpectEllipsoidNormalKkt(size, c.pos, c.frame, /*outside=*/true,
+                             MjTol(1e-9, 1e-5));
+    if (!have_ref) {
+      mju_copy3(ref_n, c.frame);
+      have_ref = true;
+    } else {
+      EXPECT_NEAR(c.frame[0], ref_n[0], MjTol(1e-12, 5e-3));
+      EXPECT_NEAR(c.frame[1], ref_n[1], MjTol(1e-12, 5e-3));
+      EXPECT_NEAR(c.frame[2], ref_n[2], MjTol(1e-12, 5e-3));
+    }
+  }
+
+  // Strong aspect ratio (1000:1) used to stall even at unit max semi-axis.
+  static constexpr char thin_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="ellipsoid" size="1 0.001 0.001" margin="0.005"/>
+      <flexcomp name="fl" type="direct" dim="2" radius="0.0005" mass="1"
+                point="0.99 0.002 -0.0002  0.99 0.002 0.0002  0.991 0.0025 0"
+                element="0 1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  mjContact c = SingleForwardContact(thin_xml);
+  const mjtNum thin_size[3] = {1, static_cast<mjtNum>(0.001),
+                               static_cast<mjtNum>(0.001)};
+  ExpectEllipsoidNormalKkt(thin_size, c.pos, c.frame, /*outside=*/true,
+                           MjTol(5e-5, 1e-3));
+}
+
+TEST_F(MjcConvexTest, FlexEllipsoidInsideScaleInvariance) {
+  // Inside ray-projection SQP used to bail out at large scales (S >= 1e8).
+  static constexpr char kTemplate[] = R"(
+  <mujoco>
+    <option ccd_tolerance="%.12g"/>
+    <worldbody>
+      <geom type="ellipsoid" size="%.12g %.12g %.12g"/>
+      <flexcomp name="fl" type="direct" dim="2" radius="%.12g" mass="1"
+                point="%.12g %.12g %.12g  %.12g %.12g %.12g  %.12g %.12g %.12g"
+                element="0 1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+
+  mjtNum ref_n[3] = {0, 0, 0};
+  bool have_ref = false;
+  for (double s : {1.0, 1e-4, 1e4, 1e8}) {
+    SCOPED_TRACE(s);
+    char xml[1024];
+    std::snprintf(xml, sizeof(xml), kTemplate, 1e-6 * s, s, 0.4 * s, 0.3 * s,
+                  0.005 * s, 0.6 * s, 0.2 * s, 0.1 * s, 0.65 * s, 0.2 * s,
+                  0.1 * s, 0.6 * s, 0.22 * s, 0.12 * s);
+    mjContact c = SingleForwardContact(xml);
+    const mjtNum size[3] = {static_cast<mjtNum>(s),
+                            static_cast<mjtNum>(0.4 * s),
+                            static_cast<mjtNum>(0.3 * s)};
+    ExpectEllipsoidNormalKkt(size, c.pos, c.frame, /*outside=*/false,
+                             MjTol(5e-6, 5e-5));
+    if (!have_ref) {
+      mju_copy3(ref_n, c.frame);
+      have_ref = true;
+    } else {
+      EXPECT_NEAR(c.frame[0], ref_n[0], MjTol(1e-12, 2e-2));
+      EXPECT_NEAR(c.frame[1], ref_n[1], MjTol(1e-12, 2e-2));
+      EXPECT_NEAR(c.frame[2], ref_n[2], MjTol(1e-12, 2e-2));
+    }
+  }
 }
 
 }  // namespace

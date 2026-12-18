@@ -1393,7 +1393,7 @@ int mjc_ConvexHField(const mjModel* m, mjData* d, mjPreContact* con, int g1, int
 
 //--------------------------- fix contact frame normal ---------------------------------------------
 
-// compute normal for point inside ellipsoid, using ray-projection SQP
+// compute normal for point inside unit-scaled ellipsoid, using ray-projection SQP
 static int mjc_ellipsoidInside(mjtNum nrm[3], const mjtNum pos[3], const mjtNum size[3]) {
   // algorithm constants
   const int maxiter = 30;
@@ -1448,7 +1448,7 @@ static int mjc_ellipsoidInside(mjtNum nrm[3], const mjtNum pos[3], const mjtNum 
 }
 
 
-// compute normal for point outside ellipsoid, using diagonal QCQP
+// compute normal for point outside unit-scaled ellipsoid, using diagonal QCQP
 static int mjc_ellipsoidOutside(mjtNum nrm[3], const mjtNum pos[3], const mjtNum size[3]) {
   // algorithm constants
   const int maxiter = 30;
@@ -1456,30 +1456,32 @@ static int mjc_ellipsoidOutside(mjtNum nrm[3], const mjtNum pos[3], const mjtNum
 
   // precompute quantities
   mjtNum S2[3] = {size[0]*size[0], size[1]*size[1], size[2]*size[2]};
-  mjtNum PS2[3] = {pos[0]*pos[0]*S2[0], pos[1]*pos[1]*S2[1], pos[2]*pos[2]*S2[2]};
+  mjtNum minS2 = mju_min(S2[0], mju_min(S2[1], S2[2]));
+  mjtNum PS[3] = {pos[0]*size[0], pos[1]*size[1], pos[2]*size[2]};
 
   // main iteration
   mjtNum la = 0;
-  int iter;
-  for (iter=0; iter < maxiter; iter++) {
-    // precompute 1/(s^2+la)
+  for (int iter=0; iter < maxiter; iter++) {
+    // precompute 1/(s^2+la) and pos*s/(s^2+la)
     mjtNum R[3] = {1/(S2[0]+la), 1/(S2[1]+la), 1/(S2[2]+la)};
+    mjtNum U[3] = {PS[0]*R[0], PS[1]*R[1], PS[2]*R[2]};
+    mjtNum U2[3] = {U[0]*U[0], U[1]*U[1], U[2]*U[2]};
 
     // value
-    mjtNum val = PS2[0]*R[0]*R[0] + PS2[1]*R[1]*R[1] + PS2[2]*R[2]*R[2] - 1;
+    mjtNum val = U2[0] + U2[1] + U2[2] - 1;
     if (val < tolerance) {
       break;
     }
 
     // derivative
-    mjtNum deriv = -2*(PS2[0]*R[0]*R[0]*R[0] + PS2[1]*R[1]*R[1]*R[1] + PS2[2]*R[2]*R[2]*R[2]);
+    mjtNum deriv = -2*(U2[0]*R[0] + U2[1]*R[1] + U2[2]*R[2]);
     if (deriv > -mjMINVAL) {
       break;
     }
 
-    // delta
+    // delta (relative to smallest denominator s^2+la)
     mjtNum delta = -val/deriv;
-    if (delta < tolerance) {
+    if (delta < tolerance*(minS2 + la)) {
       break;
     }
 
@@ -1499,8 +1501,6 @@ static int mjc_ellipsoidOutside(mjtNum nrm[3], const mjtNum pos[3], const mjtNum
 
 // fix normals if required
 void mjc_fixNormal(const mjModel* m, const mjData* d, mjPreContact* con, int g1, int g2) {
-  mjtNum dst1, dst2;
-
   // get geom ids and types
   int gid[2] = {g1, g2};
   mjtGeom type[2];
@@ -1572,37 +1572,47 @@ void mjc_fixNormal(const mjModel* m, const mjData* d, mjPreContact* con, int g1,
         processed[i] = 1;
         break;
 
-      case mjGEOM_ELLIPSOID:
+      case mjGEOM_ELLIPSOID: {
+        // rescale pos and size by max semi-axis for scale invariance
+        mjtNum maxsize = mju_max(size[0], mju_max(size[1], size[2]));
+        if (maxsize < mjMINVAL) {
+          break;
+        }
+        mjtNum inv = 1/maxsize;
+        mjtNum s[3], p[3];
+        mju_scl3(s, size, inv);
+        mju_scl3(p, pos1, inv);
+
         // guard against invalid ellipsoid size (just in case)
-        if (size[0] < mjMINVAL || size[1] < mjMINVAL || size[2] < mjMINVAL) {
+        if (s[0] < mjMINVAL || s[1] < mjMINVAL || s[2] < mjMINVAL) {
           break;
         }
 
         // compute elliptic distance^2
-        dst1 = pos1[0]*pos1[0]/(size[0]*size[0]) +
-               pos1[1]*pos1[1]/(size[1]*size[1]) +
-               pos1[2]*pos1[2]/(size[2]*size[2]);
+        mjtNum dst1 = p[0]*p[0]/(s[0]*s[0]) + p[1]*p[1]/(s[1]*s[1]) + p[2]*p[2]/(s[2]*s[2]);
 
         // dispatch to inside or outside solver
         if (dst1 <= 1) {
-          processed[i] = mjc_ellipsoidInside(nrm, pos1, size);
+          processed[i] = mjc_ellipsoidInside(nrm, p, s);
         } else {
-          processed[i] = mjc_ellipsoidOutside(nrm, pos1, size);
+          processed[i] = mjc_ellipsoidOutside(nrm, p, s);
         }
         break;
+      }
 
-      case mjGEOM_CYLINDER:
+      case mjGEOM_CYLINDER: {
         // skip if within 5% length of flat wall
         if (mju_abs(pos1[2]) > (mjtNum)0.95*size[1]) {
           break;
         }
 
-        // compute distances to flat and round wall
-        dst1 = mju_abs(size[1]-mju_abs(pos1[2]));
-        dst2 = mju_abs(size[0]-mju_norm(pos1, 2));
+        // compute radial distance and distances to flat and round wall
+        mjtNum r = mju_norm(pos1, 2);
+        mjtNum dst1 = mju_abs(size[1]-mju_abs(pos1[2]));
+        mjtNum dst2 = mju_abs(size[0]-r);
 
-        // require 4x closer to round than flat wall
-        if (dst1 < dst2/4) {
+        // require non-zero radius and 4x closer to round than flat wall
+        if (r < mjMINVAL || dst1 < 4*dst2) {
           break;
         }
 
@@ -1612,6 +1622,7 @@ void mjc_fixNormal(const mjModel* m, const mjData* d, mjPreContact* con, int g1,
         nrm[2] = 0;
         processed[i] = 1;
         break;
+      }
 
       default:
         // do nothing: only sphere, capsule, ellipsoid and cylinder are processed

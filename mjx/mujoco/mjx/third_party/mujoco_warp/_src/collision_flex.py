@@ -1681,9 +1681,10 @@ def _fix_cylinder_normal(
   # keep the collider normal near the flat wall, unless 4x closer to the round wall
   if wp.abs(pos1[2]) > 0.95 * gsize[1]:
     return normal
+  r = wp.sqrt(pos1[0] * pos1[0] + pos1[1] * pos1[1])
   dst1 = wp.abs(gsize[1] - wp.abs(pos1[2]))
-  dst2 = wp.abs(gsize[0] - wp.sqrt(pos1[0] * pos1[0] + pos1[1] * pos1[1]))
-  if dst1 < 0.25 * dst2:
+  dst2 = wp.abs(gsize[0] - r)
+  if r < MJ_MINVAL or dst1 < 4.0 * dst2:
     return normal
   return grot @ wp.normalize(wp.vec3(pos1[0], pos1[1], 0.0))
 
@@ -1698,12 +1699,18 @@ def _fix_ellipsoid_normal(
   normal: wp.vec3,
 ) -> wp.vec3:
   """Analytic ellipsoid normal for ellipsoid : 2D flex contacts (MuJoCo C mjc_fixNormal)."""
-  if gsize[0] < MJ_MINVAL or gsize[1] < MJ_MINVAL or gsize[2] < MJ_MINVAL:
+  maxsize = wp.max(gsize[0], wp.max(gsize[1], gsize[2]))
+  if maxsize < MJ_MINVAL:
     return normal
 
-  pos1 = wp.transpose(grot) @ (pos - gpos)
+  inv = 1.0 / maxsize
+  s = gsize * inv
+  if s[0] < MJ_MINVAL or s[1] < MJ_MINVAL or s[2] < MJ_MINVAL:
+    return normal
+
+  pos1 = (wp.transpose(grot) @ (pos - gpos)) * inv
   nrm = wp.transpose(grot) @ normal
-  s2 = wp.cw_mul(gsize, gsize)
+  s2 = wp.cw_mul(s, s)
   s2_inv = wp.vec3(1.0 / s2[0], 1.0 / s2[1], 1.0 / s2[2])
   dst1 = pos1[0] * pos1[0] * s2_inv[0] + pos1[1] * pos1[1] * s2_inv[1] + pos1[2] * pos1[2] * s2_inv[2]
 
@@ -1734,23 +1741,21 @@ def _fix_ellipsoid_normal(
     return grot @ wp.normalize(nrm)
 
   # diagonal QCQP for point outside ellipsoid (mjc_ellipsoidOutside)
-  ps2 = wp.vec3(pos1[0] * pos1[0] * s2[0], pos1[1] * pos1[1] * s2[1], pos1[2] * pos1[2] * s2[2])
+  min_s2 = wp.min(s2[0], wp.min(s2[1], s2[2]))
+  ps = wp.cw_mul(pos1, s)
   la = float(0.0)
   for _ in range(30):
-    r0 = safe_div(1.0, s2[0] + la)
-    r1 = safe_div(1.0, s2[1] + la)
-    r2 = safe_div(1.0, s2[2] + la)
-    r0_2 = r0 * r0
-    r1_2 = r1 * r1
-    r2_2 = r2 * r2
-    val = ps2[0] * r0_2 + ps2[1] * r1_2 + ps2[2] * r2_2 - 1.0
+    r = wp.vec3(safe_div(1.0, s2[0] + la), safe_div(1.0, s2[1] + la), safe_div(1.0, s2[2] + la))
+    u = wp.cw_mul(ps, r)
+    u2 = wp.cw_mul(u, u)
+    val = u2[0] + u2[1] + u2[2] - 1.0
     if val < 1e-6:
       break
-    deriv = -2.0 * (ps2[0] * r0_2 * r0 + ps2[1] * r1_2 * r1 + ps2[2] * r2_2 * r2)
+    deriv = -2.0 * wp.dot(u2, r)
     if deriv > -MJ_MINVAL:
       break
     delta = -val / deriv
-    if delta < 1e-6:
+    if delta < 1e-6 * (min_s2 + la):
       break
     la += delta
 
