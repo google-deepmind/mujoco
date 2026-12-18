@@ -15,6 +15,11 @@ Engine
 - Added support for 0D particle flexes (``dim="0"`` on :ref:`flexcomp<body-flexcomp>` and :ref:`flex<deformable-flex>`),
   providing sphere-cloud collision with primitives, meshes, SDFs, and other flexes, :math:`O(N)` spatial-hash self- and
   cross-flex collision, sphere rendering in classic OpenGL and Filament, and MJWarp parity.
+- Added the :ref:`implicitfrictionloss<option-flag-implicitfrictionloss>` enable flag
+  (:ref:`mjENBL_IMPLICITFRICTIONLOSS<mjtEnableBit>`), which integrates friction loss of joints and tendons as an
+  implicit damper with the same creep. Newton and CG need fewer iterations on models with many friction-loss joints, and
+  the rows take the same form under all integrators, including ``discrete``; held joints resist sudden changes of load
+  less. Also available in MJX; not yet in MuJoCo Warp (:issue:`4127`).
 
 Compiler
 ^^^^^^^^

@@ -2686,8 +2686,9 @@ typedef enum mjtEnableBit {       // enable optional feature bitflags
   mjENBL_IPC          = 1<<6,     // deprecated: override flex_ipc=0 (use per-flex ipc="true")
   mjENBL_SPECULATIVE  = 1<<7,     // speculative contacts
   mjENBL_PRIMALNOSLIP = 1<<8,     // primal NoSlip solver for Newton and CG
+  mjENBL_IMPLICITFRICTIONLOSS = 1<<9,  // frictionloss as an implicit damper with the same creep
 
-  mjNENABLE           = 9         // number of enable flags
+  mjNENABLE           = 10        // number of enable flags
 } mjtEnableBit;
 typedef enum mjtJoint {           // type of degree of freedom
   mjJNT_FREE          = 0,        // global position and orientation (quat)       (7)
@@ -3784,7 +3785,8 @@ const char* mjENABLESTRING[mjNENABLE] = {
   "DiagExact",
   "IPC",
   "Speculative",
-  "PrimalNoSlip"
+  "PrimalNoSlip",
+  "ImplicitFrictionLoss"
 };
 const char* mjTIMERSTRING[mjNTIMER]= {
   "step",

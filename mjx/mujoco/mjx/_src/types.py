@@ -90,12 +90,14 @@ class EnableBit(enum.IntFlag):
     INVDISCRETE: discrete-time inverse dynamics
     SLEEP: sleeping
     IPC: IPC flex contact mode of the discrete integrator
+    IMPLICITFRICTIONLOSS: frictionloss as an implicit damper with the same creep
   """
 
   INVDISCRETE = mujoco.mjtEnableBit.mjENBL_INVDISCRETE
   # unsupported: OVERRIDE, ENERGY, FWDINV, ISLAND, DIAGEXACT, SPECULATIVE, PRIMALNOSLIP
   SLEEP = mujoco.mjtEnableBit.mjENBL_SLEEP
   IPC = mujoco.mjtEnableBit.mjENBL_IPC
+  IMPLICITFRICTIONLOSS = mujoco.mjtEnableBit.mjENBL_IMPLICITFRICTIONLOSS
 
 
 class JointType(enum.IntEnum):

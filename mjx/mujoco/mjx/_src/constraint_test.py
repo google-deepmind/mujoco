@@ -85,6 +85,23 @@ class ConstraintTest(parameterized.TestCase):
           'efc_frictionloss',
       )
 
+  def test_implicitfrictionloss(self):
+    m = test_util.load_test_file('constraints.xml')
+    m.opt.enableflags |= (
+        mujoco.mjtEnableBit.mjENBL_IMPLICITFRICTIONLOSS
+    )
+    # joint: default timeconst below 2 * timestep; tendon: direct format
+    m.tendon_solref_fri[0] = (-1000, -50)
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, 0)
+    d.qvel[:] *= 1e-2
+    mujoco.mj_forward(m, d)
+    dx = mjx.make_constraint(mjx.put_model(m), mjx.put_data(m, d))
+
+    order = test_util.efc_order(m, d, dx)
+    _assert_eq(d.efc_aref, dx._impl.efc_aref[order][: d.nefc], 'efc_aref')
+    _assert_eq(d.efc_D, dx._impl.efc_D[order][: d.nefc], 'efc_D')
+
   def test_disable_refsafe(self):
     m = test_util.load_test_file('constraints.xml')
 
