@@ -47,7 +47,8 @@ class EnumsTest(absltest.TestCase):
                                           ('mjENBL_IPC', 1<<6),
                                           ('mjENBL_SPECULATIVE', 1<<7),
                                           ('mjENBL_PRIMALNOSLIP', 1<<8),
-                                          ('mjNENABLE', 9)))
+                                          ('mjENBL_IMPLICITFRICTIONLOSS', 1<<9),
+                                          ('mjNENABLE', 10)))
 
   # values mostly increment by one with occasional overrides
   def test_mjtGeom(self):  # pylint: disable=invalid-name

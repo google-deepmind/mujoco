@@ -112,15 +112,16 @@ inline constexpr mjMap kDisableFlags[] = {
 };
 
 inline constexpr mjMap kEnableFlags[] = {
-    {"override",     mjENBL_OVERRIDE    },
-    {"energy",       mjENBL_ENERGY      },
-    {"fwdinv",       mjENBL_FWDINV      },
-    {"invdiscrete",  mjENBL_INVDISCRETE },
-    {"sleep",        mjENBL_SLEEP       },
-    {"diagexact",    mjENBL_DIAGEXACT   },
-    {"ipc",          mjENBL_IPC         },
-    {"speculative",  mjENBL_SPECULATIVE },
-    {"primalnoslip", mjENBL_PRIMALNOSLIP},
+    {"override",             mjENBL_OVERRIDE            },
+    {"energy",               mjENBL_ENERGY              },
+    {"fwdinv",               mjENBL_FWDINV              },
+    {"invdiscrete",          mjENBL_INVDISCRETE         },
+    {"sleep",                mjENBL_SLEEP               },
+    {"diagexact",            mjENBL_DIAGEXACT           },
+    {"ipc",                  mjENBL_IPC                 },
+    {"speculative",          mjENBL_SPECULATIVE         },
+    {"primalnoslip",         mjENBL_PRIMALNOSLIP        },
+    {"implicitfrictionloss", mjENBL_IMPLICITFRICTIONLOSS},
 };
 
 #endif  // MUJOCO_SRC_XML_XML_BASE_H_

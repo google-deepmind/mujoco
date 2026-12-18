@@ -2935,6 +2935,7 @@ static void mj_makeImpedance(const mjModel* m, mjData* d) {
   // hoist model-wide options outside the constraint loop
   int metric = mj_isMetric(m);
   int refsafe = !mjDISABLED(mjDSBL_REFSAFE);
+  int creep = mjENABLED(mjENBL_IMPLICITFRICTIONLOSS);
   mjtNum h = m->opt.timestep;
   mjtNum h2 = h*h;
   mjtNum min_ref0 = 2*h;
@@ -3100,16 +3101,30 @@ static void mj_makeImpedance(const mjModel* m, mjData* d) {
     // get imp and impP
     mjtNum imp, impP;
     getimpedance(solimp, pos, efc_margin[i], c_flat, c_a, c_b, &imp, &impP);
-    mjtNum om_imp = 1 - imp;
 
     // per-constraint K, B (hoisted out of j < dim; friction: K = 0)
     mjtNum K0 = is_friction ? 0 : c_K;
     mjtNum B0 = c_B;
 
+    // implicitfrictionloss: keep the creep time R/(diagApprox*B), damp implicitly with B = 1/h.
+    // Implicit damping is stable at any timeconst, so the creep ignores refsafe
+    int creep_row = creep && (tp == mjCNSTR_FRICTION_DOF || tp == mjCNSTR_FRICTION_TENDON);
+    if (creep_row) {
+      mjtNum B_creep = B0;
+      if (raw_sr[0] > 0 && raw_sr[1] > 0) {
+        B_creep = 2 / mju_max(mjMINVAL, solimp[1]*raw_sr[0]);
+      }
+      mjtNum s = 1 / mju_max(mjMINVAL, h*B_creep);
+      B0 = 1 / mju_max(mjMINVAL, h);
+      imp = mju_min(mjMAXIMP, mju_max(mjMINIMP, imp / (imp + s*(1 - imp))));
+    }
+    mjtNum om_imp = 1 - imp;
+
     // discrete: implicit row factor and refsafe clamping (hoisted out of j < dim)
     mjtNum f_unclamped = 1, f0 = 1;
     if (metric) {
-      f0 = f_unclamped = 1 + h*B0 + h2*K0*imp;
+      // implicitfrictionloss rows are already implicit
+      f0 = f_unclamped = creep_row ? 1 : 1 + h*B0 + h2*K0*imp;
 
       // refsafe: a contact or limit row whose spring the step cannot resolve
       // (h^2*K*I > 1) rebounds on impact with restitution (h^2*K*I - 1)/f. Replace it
@@ -4401,7 +4416,12 @@ void mj_referenceConstraint(const mjModel* m, mjData* d) {
   // implicit rows: divide by the factor which scaled the row weight in mj_makeImpedance;
   // weight and reference are one identity, neither is valid alone
   if (metric) {
+    int creep = mjENABLED(mjENBL_IMPLICITFRICTIONLOSS);
     for (int i=0; i < nefc; i++) {
+      int tp = d->efc_type[i];
+      if (creep && (tp == mjCNSTR_FRICTION_DOF || tp == mjCNSTR_FRICTION_TENDON)) {
+        continue;  // implicitfrictionloss rows are already implicit
+      }
       d->efc_aref[i] /= implicitFactor(KBIP + 4*i, h);
     }
   }

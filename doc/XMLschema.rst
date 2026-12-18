@@ -203,6 +203,9 @@
             .. grid-item::
                :ref:`primalnoslip<option-flag-primalnoslip>`
 
+            .. grid-item::
+               :ref:`implicitfrictionloss<option-flag-implicitfrictionloss>`
+
 
    .. dropdown:: :ref:`compiler<compiler>` |*|
 

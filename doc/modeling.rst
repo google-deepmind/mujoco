@@ -420,6 +420,8 @@ violation: :math:`r \equiv 0`. This simplifies the constraint model (see also :r
 - In the direct :at:`solref` format, the damping (second value) is used but the stiffness (first value) is ignored.
 - :math:`d_\mathrm{w}` (:at:`solimp[1]`) still affects the damping :math:`b` as a scaling denominator
   (:eq:`eq:solref_standard`, :eq:`eq:solref_direct`), even though it does not affect the impedance.
+- With the :ref:`implicitfrictionloss<option-flag-implicitfrictionloss>` flag, friction loss of joints and tendons keeps
+  only the creep time constant of these parameters and damps implicitly with :math:`b = 1/h`.
 
 See :ref:`slow slippage<CSlowSlippage>` for the implications of this model for exact sticking and practical guidance.
 
