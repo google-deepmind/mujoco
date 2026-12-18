@@ -695,7 +695,6 @@ if(MUJOCO_PYTHON_BUILD_CORE)
   target_link_libraries(
     _specs
     PRIVATE mujoco
-            Eigen3::Eigen
             errors_header
             raw
             structs_header
