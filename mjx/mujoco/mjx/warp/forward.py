@@ -197,6 +197,7 @@ def _forward_shim(
     eq_type: wp.array[int],
     eq_wld_adr: wp.array[int],
     flex_activelayers: wp.array[int],
+    flex_adhesion: wp.array[float],
     flex_bending: wp.array[float],
     flex_bendingadr: wp.array[int],
     flex_bvh_leaf: wp.array[int],
@@ -1026,6 +1027,7 @@ def _forward_shim(
   _m.eq_type = eq_type
   _m.eq_wld_adr = eq_wld_adr
   _m.flex_activelayers = flex_activelayers
+  _m.flex_adhesion = flex_adhesion
   _m.flex_bending = flex_bending
   _m.flex_bendingadr = flex_bendingadr
   _m.flex_bvh_leaf = flex_bvh_leaf
@@ -2812,6 +2814,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.eq_type,
       m._impl.eq_wld_adr,
       m._impl.flex_activelayers,
+      m._impl.flex_adhesion,
       m._impl.flex_bending,
       m._impl.flex_bendingadr,
       m._impl.flex_bvh_leaf,
@@ -3860,6 +3863,7 @@ def _step_shim(
     eq_type: wp.array[int],
     eq_wld_adr: wp.array[int],
     flex_activelayers: wp.array[int],
+    flex_adhesion: wp.array[float],
     flex_bending: wp.array[float],
     flex_bendingadr: wp.array[int],
     flex_bvh_leaf: wp.array[int],
@@ -4718,6 +4722,7 @@ def _step_shim(
   _m.eq_type = eq_type
   _m.eq_wld_adr = eq_wld_adr
   _m.flex_activelayers = flex_activelayers
+  _m.flex_adhesion = flex_adhesion
   _m.flex_bending = flex_bending
   _m.flex_bendingadr = flex_bendingadr
   _m.flex_bvh_leaf = flex_bvh_leaf
@@ -6569,6 +6574,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.eq_type,
       m._impl.eq_wld_adr,
       m._impl.flex_activelayers,
+      m._impl.flex_adhesion,
       m._impl.flex_bending,
       m._impl.flex_bendingadr,
       m._impl.flex_bvh_leaf,

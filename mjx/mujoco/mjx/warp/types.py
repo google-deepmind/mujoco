@@ -360,6 +360,7 @@ class ModelWarp(PyTreeNode):
   eq_ten_adr: np.ndarray
   eq_wld_adr: np.ndarray
   flex_activelayers: np.ndarray
+  flex_adhesion: np.ndarray
   flex_bending: np.ndarray
   flex_bendingadr: np.ndarray
   flex_bvh_leaf: np.ndarray
@@ -1381,6 +1382,7 @@ _NDIM = {
         'eq_wld_adr': 1,
         'exclude_signature': 1,
         'flex_activelayers': 1,
+        'flex_adhesion': 1,
         'flex_bending': 1,
         'flex_bendingadr': 1,
         'flex_bvh_leaf': 1,
@@ -2398,6 +2400,7 @@ _BATCH_DIM = {
         'eq_wld_adr': False,
         'exclude_signature': False,
         'flex_activelayers': False,
+        'flex_adhesion': False,
         'flex_bending': False,
         'flex_bendingadr': False,
         'flex_bvh_leaf': False,

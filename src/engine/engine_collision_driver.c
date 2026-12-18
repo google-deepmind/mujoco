@@ -1834,7 +1834,7 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
                  ? m->opt.o_margin + bodyMaxGap(m, bf1) + m->flex_gap[f2]
                  : m->body_margin[bf1] + m->flex_margin[f2] + m->flex_gap[f2];
   } else {
-    mid_margin = bf1 != bf2
+    mid_margin = (bf1 != bf2 || m->flex_dim[f1] == 0)
                  ? mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]) +
                    m->flex_gap[f1] + m->flex_gap[f2]
                  : 0;
@@ -2015,13 +2015,12 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
       }
 
       // both are leaves: same box filter as mjc_ElemElem (margin and gap ignored in
-      // self-collisions), bitmask filter applied earlier
+      // self-collisions for dim >= 1), bitmask filter applied earlier
       if (isleaf1 && isleaf2) {
-        mjtNum margin = 0;
-        if (bf1 != bf2) {
-          margin = mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]) +
-                   m->flex_gap[f1] + m->flex_gap[f2];
-        }
+        mjtNum margin = (bf1 != bf2 || m->flex_dim[f1] == 0)
+                        ? mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]) +
+                          m->flex_gap[f1] + m->flex_gap[f2]
+                        : 0;
         if (!filterBoxScalar(d->flexelem_aabb + 6*(m->flex_elemadr[f1] + nodeid1),
                              d->flexelem_aabb + 6*(m->flex_elemadr[f2] + nodeid2), margin)) {
           size_t parena_old = d->parena;
@@ -3586,11 +3585,10 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
         int e1 = pair[i].elem_elem.e1;
         int f2 = pair[i].elem_elem.f2;
         int e2 = pair[i].elem_elem.e2;
-        mjtNum margin = 0;
-        if (f1 != f2) {
-          margin = mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]) +
-                   m->flex_gap[f1] + m->flex_gap[f2];
-        }
+        mjtNum margin = (f1 != f2 || m->flex_dim[f1] == 0)
+                        ? mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]) +
+                          m->flex_gap[f1] + m->flex_gap[f2]
+                        : 0;
         ncon[i] = mjc_ElemElem(m, d, conbuffer + conpos, f1, e1, f2, e2, margin);
         break;
       }
@@ -3695,7 +3693,9 @@ static int addPairContacts(const mjModel* m, mjData* d, const mjPreContact* prec
       e1 = pair->elem_elem.e1;
       f2 = pair->elem_elem.f2;
       e2 = pair->elem_elem.e2;
-      margin = (f1 == f2) ? 0 : mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]);
+      margin = (f1 != f2 || m->flex_dim[f1] == 0)
+               ? mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2])
+               : 0;
       mj_contactParam(m, &condim, solref, solimp, friction, &adhesion, -1, -1, f1, f2);
       break;
   }
@@ -4784,15 +4784,21 @@ static void mj_collideFlexSAPPairs(const mjModel* m, mjData* d, mjcPairArena* ar
   // allocate and construct AAMMs for active elements
   mjtNum* aamm = mjSTACKALLOC(d, 6*nactive, mjtNum);
   const mjtNum* elemaabb = d->flexelem_aabb + 6*m->flex_elemadr[f];
+  mjtNum pad = (m->flex_dim[f] == 0)
+               ? (mj_assignMargin(m, 2 * m->flex_margin[f]) + 2 * m->flex_gap[f]) / 2
+               : 0;
+  if (pad < 0) {
+    pad = 0;
+  }
   for (int i=0; i < nactive; i++) {
     const mjtNum* center = elemaabb+6*elid[i];
     const mjtNum* radius = elemaabb+6*elid[i]+3;
-    aamm[nactive*0+i] = center[0] - radius[0];
-    aamm[nactive*1+i] = center[1] - radius[1];
-    aamm[nactive*2+i] = center[2] - radius[2];
-    aamm[nactive*3+i] = center[0] + radius[0];
-    aamm[nactive*4+i] = center[1] + radius[1];
-    aamm[nactive*5+i] = center[2] + radius[2];
+    aamm[nactive*0+i] = center[0] - radius[0] - pad;
+    aamm[nactive*1+i] = center[1] - radius[1] - pad;
+    aamm[nactive*2+i] = center[2] - radius[2] - pad;
+    aamm[nactive*3+i] = center[0] + radius[0] + pad;
+    aamm[nactive*4+i] = center[1] + radius[1] + pad;
+    aamm[nactive*5+i] = center[2] + radius[2] + pad;
   }
 
   // select largest axis from flex bvh
@@ -5062,8 +5068,9 @@ static void mj_collideFlexHashPairs(const mjModel* m, mjData* d, mjcPairArena* a
     return;
   }
 
-  // self-collision ignores margin and gap, so cutoff is 2 * radius
-  mjtNum cutoff = 2 * m->flex_radius[f];
+  // 0D self-collision honors margin and gap (no mesh adjacency)
+  mjtNum margin = mj_assignMargin(m, 2 * m->flex_margin[f]) + 2 * m->flex_gap[f];
+  mjtNum cutoff = 2 * m->flex_radius[f] + margin;
   if (cutoff <= 0) {
     return;
   }

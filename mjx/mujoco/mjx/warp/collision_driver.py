@@ -64,6 +64,7 @@ def _collision_shim(
     bvh_child: wp.array[wp.vec2i],
     bvh_nodeid: wp.array[int],
     flex_activelayers: wp.array[int],
+    flex_adhesion: wp.array[float],
     flex_bvh_leaf: wp.array[int],
     flex_bvh_tree: tuple[wp.array[int], ...],
     flex_bvhadr: wp.array[int],
@@ -305,6 +306,7 @@ def _collision_shim(
   _m.bvh_child = bvh_child
   _m.bvh_nodeid = bvh_nodeid
   _m.flex_activelayers = flex_activelayers
+  _m.flex_adhesion = flex_adhesion
   _m.flex_bvh_leaf = flex_bvh_leaf
   _m.flex_bvh_tree = flex_bvh_tree
   _m.flex_bvhadr = flex_bvhadr
@@ -712,6 +714,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.bvh_child,
       m._impl.bvh_nodeid,
       m._impl.flex_activelayers,
+      m._impl.flex_adhesion,
       m._impl.flex_bvh_leaf,
       m._impl.flex_bvh_tree,
       m._impl.flex_bvhadr,

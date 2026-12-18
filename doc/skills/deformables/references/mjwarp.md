@@ -96,8 +96,9 @@ skips, default `make_data` flex buffer heuristics, or supported flex features
     by `bag.xml`, `bag_hoop.xml`, `bowl_sdf.xml`, `knot.xml`,
     `model/plastic/cable_knot.xml`, `model/plastic/paperclip.xml`, `osfp.xml`,
     `rj45.xml`, `tape_lift.xml`, `tape_peel.xml`, `usbc.xml`), IPC on 1D/3D or
-    interpolated 2D flexes, IPC flex adhesion (`flex_adhesion`,
-    `flex_adhesionside`), and IPC with capstan friction (deprecated
+    interpolated 2D flexes, IPC flex adhesion (`flex_adhesion` is supported only
+    for `dim="0"` contact cohesion; `flex_adhesionside` and `dim >= 2` IPC
+    adhesion remain unsupported), and IPC with capstan friction (deprecated
     `<flag ipc="enable"/>` / `mjENBL_IPC` is supported for non-interpolated
     `dim="2"` flexes; 1D-only scenes skip IPC when `has_2d_flex` is false), flex
     vs. `SDF` (`cloth_sdf.xml`, `bowl_sdf.xml`) or `HField` geoms,

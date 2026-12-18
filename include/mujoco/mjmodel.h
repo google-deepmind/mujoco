@@ -358,7 +358,7 @@ typedef struct mjModel_ {
 
   mjtBool flg_gravcomp;           // whether any body has nonzero gravcomp
   mjtBool flg_surfacevel;         // whether any geom has nonzero surfacevel
-  mjtBool flg_adhesion;           // whether any geom or pair has nonzero adhesion
+  mjtBool flg_adhesion;           // whether any geom, pair, or 0D flex has nonzero adhesion
 
   // ------------------------------- options and statistics
 

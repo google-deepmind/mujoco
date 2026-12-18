@@ -1856,8 +1856,15 @@ evenly across particles. Because free particles do not rotate, torsional and rol
 ``condim="3"`` for sliding friction, or :ref:`replicate<replicate>` with free bodies when individual grain spin and
 rolling resistance are important.
 
-Self-collision ignores :ref:`margin<flex-contact-margin>` and :ref:`gap<flex-contact-gap>` (matching higher-dimensional
-flexes), and ``selfcollide="auto"`` uses an :math:`O(N)` uniform spatial hash for both self- and cross-flex 0D
+Unlike higher-dimensional flexes, 0D particles have no mesh adjacency, so self-collision honors both
+:ref:`margin<flex-contact-margin>` and :ref:`gap<flex-contact-gap>` (matching cross-flex and geom contacts). Setting
+:ref:`adhesion<flex-contact-adhesion>` (in :math:`\text{N/m}^2`) adds a per-particle contact adhesive force of
+:math:`\text{adhesion} \cdot \pi r^2` (in N) through MuJoCo's translated friction cone (Mohr--Coulomb cohesion, matching
+:ref:`geom/adhesion<body-geom-adhesion>` priority and summation rules, as in `sand_castle.xml
+<https://github.com/google-deepmind/mujoco/blob/main/model/flex/sand_castle.xml>`__); in-gap adhesive pairs remain
+active as normal-only (``condim="1"``) tensile bridges. Because bulk cohesive stress scales with :math:`\rho g H`
+independently of grain radius :math:`r`, values around :math:`\rho g H` hold a cohesive mound of height :math:`H`.
+``selfcollide="auto"`` uses an :math:`O(N)` uniform spatial hash for both self- and cross-flex 0D
 collisions. Setting ``rigid="true"`` binds all particles to a single parent body as a rigid sphere-cloud collider.
 Because 0D flexes have no edges or continua, interpolated :ref:`dof<body-flexcomp-dof>`,
 :ref:`elasticity<flex-elasticity>`, :ref:`edge<flex-edge>` stiffness/damping/equality, ``yield``, ``pingrid`` /

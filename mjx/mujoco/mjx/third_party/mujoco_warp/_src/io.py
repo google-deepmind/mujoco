@@ -1130,6 +1130,12 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     m.flexvert_weight0 = np.zeros(mjm.nflexvert, dtype=np.float32)
     m.flexelem_weight0 = np.zeros(mjm.nflexelem, dtype=np.float32)
   # TODO(team): remove once mujoco >= 4.1.1 is required.
+  if m.flex_adhesion is None:
+    m.flex_adhesion = np.zeros(mjm.nflex, dtype=np.float32)
+  # TODO(team): remove once mujoco >= 4.2.1 is required.
+  if not m.flg_adhesion and mjm.nflex > 0 and np.any((mjm.flex_dim == 0) & (np.asarray(m.flex_adhesion) != 0)):
+    m.flg_adhesion = True
+  # TODO(team): remove once mujoco >= 4.1.1 is required.
   if m.tendon_capadr is None:
     m.ncap = 0
     m.nJtenslip = 0

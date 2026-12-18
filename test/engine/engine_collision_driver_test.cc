@@ -8691,5 +8691,326 @@ TEST_F(MjCollisionTest, BroadphaseSkipsNonCollidableBodies) {
   EXPECT_EQ(d->ncon, 1);
 }
 
+// Verify dim=0 flex_adhesion sets flg_adhesion, scales stress by pi*r^2,
+// follows mj_contactParam priority/sum mixing, and leaves non-IPC dim>=1 alone.
+TEST_F(MjCollisionTest, FlexDim0AdhesionParamsAndMixing) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <!-- Self-collision: 2 * 100 * pi * 0.02^2 -->
+      <flexcomp name="self" type="direct" dim="0" radius="0.02"
+                point="0 0 0  0.03 0 0">
+        <contact selfcollide="auto" adhesion="100" condim="3"/>
+      </flexcomp>
+
+      <!-- Equal-priority cross-flex dim=0 vs dim=0 -->
+      <flexcomp name="a" type="direct" dim="0" radius="0.02" point="1 0 0">
+        <contact adhesion="100" priority="1"/>
+      </flexcomp>
+      <flexcomp name="b" type="direct" dim="0" radius="0.03" point="1.04 0 0">
+        <contact adhesion="200" priority="1"/>
+      </flexcomp>
+
+      <!-- Priority override cross-flex: hi (priority=2) wins over lo -->
+      <flexcomp name="hi" type="direct" dim="0" radius="0.02" point="2 0 0">
+        <contact adhesion="50" priority="2"/>
+      </flexcomp>
+      <flexcomp name="lo" type="direct" dim="0" radius="0.03" point="2.04 0 0">
+        <contact adhesion="500" priority="1"/>
+      </flexcomp>
+
+      <!-- Equal-priority geom (N) + dim=0 flex (N/m^2 * pi * r^2) -->
+      <geom name="g_eq" type="sphere" size="0.05" pos="3 0 0"
+            adhesion="0.25" priority="1"/>
+      <flexcomp name="p_geq" type="direct" dim="0" radius="0.02"
+                point="3.06 0 0">
+        <contact adhesion="100" priority="1"/>
+      </flexcomp>
+
+      <!-- Higher-priority non-stick geom disables adhesion -->
+      <geom name="g_ns" type="sphere" size="0.05" pos="4 0 0"
+            adhesion="0" priority="3"/>
+      <flexcomp name="p_gns" type="direct" dim="0" radius="0.02"
+                point="4.06 0 0">
+        <contact adhesion="100" priority="1"/>
+      </flexcomp>
+
+      <!-- dim=0 vs non-IPC dim=2: only dim=0 contributes -->
+      <flexcomp name="tri" type="direct" dim="2" radius="0.01"
+                point="5 -0.1 0  5.1 0.1 0  4.9 0.1 0" element="0 1 2">
+        <contact adhesion="999"/>
+      </flexcomp>
+      <flexcomp name="p_tri" type="direct" dim="0" radius="0.02"
+                point="5 0 0.02">
+        <contact adhesion="150"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  EXPECT_EQ(m->flg_adhesion, 1);
+
+  MjDataPtr d = MakeData(m);
+  mj_fwdPosition(m.get(), d.get());
+
+  auto fid = [&](const char* name) {
+    return mj_name2id(m.get(), mjOBJ_FLEX, name);
+  };
+  auto gid = [&](const char* name) {
+    return mj_name2id(m.get(), mjOBJ_GEOM, name);
+  };
+  auto find_ff = [&](int f1, int f2) -> const mjContact* {
+    for (int i = 0; i < d->ncon; ++i) {
+      const mjContact& c = d->contact[i];
+      if ((c.flex[0] == f1 && c.flex[1] == f2) ||
+          (c.flex[0] == f2 && c.flex[1] == f1)) {
+        return &c;
+      }
+    }
+    return nullptr;
+  };
+  auto find_gf = [&](int g, int f) -> const mjContact* {
+    for (int i = 0; i < d->ncon; ++i) {
+      const mjContact& c = d->contact[i];
+      if (c.geom[0] == g && c.flex[1] == f) return &c;
+    }
+    return nullptr;
+  };
+
+  const mjtNum tol = MjTol(1e-12, 1e-6);
+  const mjtNum f02 = mjPI * 0.02 * 0.02;
+  const mjtNum f03 = mjPI * 0.03 * 0.03;
+
+  const mjContact* c_self = find_ff(fid("self"), fid("self"));
+  ASSERT_THAT(c_self, NotNull());
+  EXPECT_NEAR(c_self->adhesion, 2 * 100 * f02, tol);
+  EXPECT_EQ(c_self->dim, 3);
+
+  const mjContact* c_ab = find_ff(fid("a"), fid("b"));
+  ASSERT_THAT(c_ab, NotNull());
+  EXPECT_NEAR(c_ab->adhesion, 100 * f02 + 200 * f03, tol);
+
+  const mjContact* c_hl = find_ff(fid("hi"), fid("lo"));
+  ASSERT_THAT(c_hl, NotNull());
+  EXPECT_NEAR(c_hl->adhesion, 50 * f02, tol);
+
+  const mjContact* c_geq = find_gf(gid("g_eq"), fid("p_geq"));
+  ASSERT_THAT(c_geq, NotNull());
+  EXPECT_NEAR(c_geq->adhesion, 0.25 + 100 * f02, tol);
+
+  const mjContact* c_gns = find_gf(gid("g_ns"), fid("p_gns"));
+  ASSERT_THAT(c_gns, NotNull());
+  EXPECT_EQ(c_gns->adhesion, 0);
+
+  const mjContact* c_tri = find_ff(fid("tri"), fid("p_tri"));
+  ASSERT_THAT(c_tri, NotNull());
+  EXPECT_NEAR(c_tri->adhesion, 150 * f02, tol);
+
+  // Non-IPC dim=2 flex alone must not set flg_adhesion or emit adhesion.
+  static constexpr char kDim2Only[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1"/>
+      <flexcomp name="tri" type="direct" dim="2" radius="0.02"
+                point="-0.1 0 0.01  0.1 0 0.01  0 0.1 0.01" element="0 1 2">
+        <contact adhesion="500"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m2 = LoadModelFromString(kDim2Only, error, sizeof(error));
+  ASSERT_THAT(m2.get(), NotNull()) << error;
+  EXPECT_EQ(m2->flg_adhesion, 0);
+  MjDataPtr d2 = MakeData(m2);
+  mj_fwdPosition(m2.get(), d2.get());
+  ASSERT_GT(d2->ncon, 0);
+  for (int i = 0; i < d2->ncon; ++i) {
+    EXPECT_EQ(d2->contact[i].adhesion, 0);
+  }
+}
+
+// Verify dim=0 self-collision honors both margin and gap across all 4
+// selfcollide modes: adhesive in-gap contacts stay active with dim=1, while dry
+// in-gap contacts are detected as excluded (exclude=1) and positive margin
+// sets includemargin=2*margin.
+TEST_F(MjCollisionTest, FlexDim0AdhesionSelfGapAndModes) {
+  auto make_xml = [](const char* mode, const char* margin, const char* gap,
+                     const char* adhesion) {
+    // r = 0.02 -> 2*r = 0.04.
+    // Pair (0,1): spacing 0.035 -> dist = -0.005 (penetrating).
+    // Pair (2,3): spacing 0.044 -> dist = +0.004.
+    // Pair (4,5): spacing 0.055 -> dist = +0.015.
+    std::string xml = R"(
+    <mujoco>
+      <worldbody>
+        <flexcomp name="pts" type="direct" dim="0" radius="0.02"
+                  point="0 0 0     0.035 0 0
+                         1 0 0     1.044 0 0
+                         2 0 0     2.055 0 0">
+          <contact selfcollide=")";
+    xml += mode;
+    xml += R"(" condim="3" margin=")";
+    xml += margin;
+    xml += R"(" gap=")";
+    xml += gap;
+    xml += R"(" adhesion=")";
+    xml += adhesion;
+    xml += R"("/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    return xml;
+  };
+
+  const mjtNum expected_adh = 2 * 250 * mjPI * 0.02 * 0.02;
+  const mjtNum tol = MjTol(1e-12, 1e-6);
+  for (const char* mode : {"auto", "narrow", "bvh", "sap"}) {
+    char error[1024];
+    // Adhesive with margin=0, gap=0.005 -> cutoff 2*gap = 0.01.
+    std::string wet_xml = make_xml(mode, "0", "0.005", "250");
+    MjModelPtr mw = LoadModelFromString(wet_xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(mw.get(), NotNull()) << mode << ": " << error;
+    EXPECT_EQ(mw->flg_adhesion, 1);
+    MjDataPtr dw = MakeData(mw);
+    mj_fwdPosition(mw.get(), dw.get());
+    ASSERT_EQ(dw->ncon, 2) << mode;
+
+    bool saw_pen = false, saw_gap = false;
+    for (int i = 0; i < dw->ncon; ++i) {
+      const mjContact& c = dw->contact[i];
+      int e1 = std::min(c.elem[0], c.elem[1]);
+      int e2 = std::max(c.elem[0], c.elem[1]);
+      EXPECT_EQ(c.includemargin, 0) << mode;
+      EXPECT_EQ(c.exclude, 0) << mode;
+      EXPECT_NEAR(c.adhesion, expected_adh, tol) << mode;
+      if (e1 == 0 && e2 == 1) {
+        saw_pen = true;
+        EXPECT_NEAR(c.dist, -0.005, tol) << mode;
+        EXPECT_EQ(c.dim, 3) << mode;
+      } else if (e1 == 2 && e2 == 3) {
+        saw_gap = true;
+        EXPECT_NEAR(c.dist, 0.004, tol) << mode;
+        EXPECT_EQ(c.dim, 1) << mode;
+      }
+    }
+    EXPECT_TRUE(saw_pen && saw_gap) << mode;
+
+    // Dry with margin=0, gap=0.005 -> in-gap pair (2,3) detected as excluded.
+    std::string dry_xml = make_xml(mode, "0", "0.005", "0");
+    MjModelPtr md = LoadModelFromString(dry_xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(md.get(), NotNull()) << mode << ": " << error;
+    EXPECT_EQ(md->flg_adhesion, 0);
+    MjDataPtr dd = MakeData(md);
+    mj_fwdPosition(md.get(), dd.get());
+    ASSERT_EQ(dd->ncon, 2) << mode;
+    for (int i = 0; i < dd->ncon; ++i) {
+      const mjContact& c = dd->contact[i];
+      int e1 = std::min(c.elem[0], c.elem[1]);
+      EXPECT_EQ(c.includemargin, 0) << mode;
+      EXPECT_EQ(c.adhesion, 0) << mode;
+      EXPECT_EQ(c.exclude, (e1 == 2) ? 1 : 0) << mode;
+    }
+
+    // Dry with margin=0.003, gap=0.003 -> includemargin=0.006, cutoff=0.012:
+    // pair (2,3) at dist=0.004 is active (exclude=0), pair (4,5) outside.
+    std::string margin_xml = make_xml(mode, "0.003", "0.003", "0");
+    MjModelPtr mm =
+        LoadModelFromString(margin_xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(mm.get(), NotNull()) << mode << ": " << error;
+    MjDataPtr dm = MakeData(mm);
+    mj_fwdPosition(mm.get(), dm.get());
+    ASSERT_EQ(dm->ncon, 2) << mode;
+    for (int i = 0; i < dm->ncon; ++i) {
+      EXPECT_NEAR(dm->contact[i].includemargin, 0.006, tol) << mode;
+      EXPECT_EQ(dm->contact[i].exclude, 0) << mode;
+      EXPECT_EQ(dm->contact[i].dim, 3) << mode;
+    }
+  }
+}
+
+// Verify qfrc_adhesion (dense vs sparse, disableflag), mj_contactForce, and
+// physical suspension of a cohesive particle against gravity.
+TEST_F(MjCollisionTest, FlexDim0AdhesionForcesAndHold) {
+  auto make_pair_xml = [](const char* jacobian, const char* adhesion) {
+    // 2 particles, total mass 0.02 -> 0.01 kg each (weight ~0.0981 N).
+    // Particle 0 is pinned at origin; particle 1 hangs in-gap below it:
+    // r = 0.02, gap = 0.005, z1 = -0.044 -> dist = +0.004 < 2*gap = 0.01.
+    // With adhesion = 200 N/m^2: a = 2 * 200 * pi * 0.02^2 ~ 0.5027 N > mg.
+    std::string xml = R"(
+    <mujoco>
+      <option timestep="0.001" gravity="0 0 -9.81" jacobian=")";
+    xml += jacobian;
+    xml += R"("/>
+      <worldbody>
+        <flexcomp name="pts" type="direct" dim="0" radius="0.02" mass="0.02"
+                  point="0 0 0  0 0 -0.044">
+          <pin id="0"/>
+          <contact selfcollide="auto" gap="0.005" adhesion=")";
+    xml += adhesion;
+    xml += R"("/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    return xml;
+  };
+
+  const mjtNum expected_adh = 2 * 200 * mjPI * 0.02 * 0.02;
+  const mjtNum tol = MjTol(1e-10, 1e-5);
+  mjtNum qfrc_dense[3] = {0, 0, 0};
+  for (const char* jac : {"dense", "sparse"}) {
+    char error[1024];
+    std::string xml = make_pair_xml(jac, "200");
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << jac << ": " << error;
+    ASSERT_EQ(m->nv, 3);
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 1) << jac;
+    EXPECT_EQ(d->contact[0].dim, 1) << jac;
+    EXPECT_NEAR(d->qfrc_adhesion[0], 0, tol) << jac;
+    EXPECT_NEAR(d->qfrc_adhesion[1], 0, tol) << jac;
+    // Normal points from particle 0 to particle 1 (-z), so adhesion pulls +z.
+    EXPECT_NEAR(d->qfrc_adhesion[2], expected_adh, tol) << jac;
+    if (std::string(jac) == "dense") {
+      mju_copy3(qfrc_dense, d->qfrc_adhesion);
+    } else {
+      for (int k = 0; k < 3; ++k) {
+        EXPECT_NEAR(d->qfrc_adhesion[k], qfrc_dense[k], tol);
+      }
+    }
+
+    // Disabling contacts clears qfrc_adhesion.
+    m->opt.disableflags |= mjDSBL_CONTACT;
+    mj_forward(m.get(), d.get());
+    EXPECT_EQ(d->qfrc_adhesion[2], 0) << jac;
+  }
+
+  // Step wet vs dry under gravity: wet stays attached and carries tension.
+  char error[1024];
+  std::string wet_xml = make_pair_xml("dense", "200");
+  MjModelPtr mw = LoadModelFromString(wet_xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(mw.get(), NotNull()) << error;
+  MjDataPtr dw = MakeData(mw);
+  for (int step = 0; step < 200; ++step) {
+    mj_step(mw.get(), dw.get());
+  }
+  mj_forward(mw.get(), dw.get());
+  ASSERT_EQ(dw->ncon, 1);
+  mjtNum cforce[6] = {0};
+  mj_contactForce(mw.get(), dw.get(), 0, cforce);
+  EXPECT_LT(cforce[0], -0.05);  // tensile normal force holding particle weight
+  EXPECT_GT(dw->flexvert_xpos[5], -0.05);  // stays attached near z = -0.04
+
+  std::string dry_xml = make_pair_xml("dense", "0");
+  MjModelPtr md = LoadModelFromString(dry_xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(md.get(), NotNull()) << error;
+  MjDataPtr dd = MakeData(md);
+  for (int step = 0; step < 200; ++step) {
+    mj_step(md.get(), dd.get());
+  }
+  EXPECT_LT(dd->flexvert_xpos[5], -0.2);  // falls freely under gravity
+}
+
 }  // namespace
 }  // namespace mujoco

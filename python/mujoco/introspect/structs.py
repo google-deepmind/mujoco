@@ -1466,7 +1466,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='flg_adhesion',
                  type=ValueType(name='mjtBool'),
-                 doc='whether any geom or pair has nonzero adhesion',
+                 doc='whether any geom, pair, or 0D flex has nonzero adhesion',
              ),
              StructFieldDecl(
                  name='opt',

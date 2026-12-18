@@ -14,7 +14,11 @@ Engine
 ^^^^^^
 - Added support for 0D particle flexes (``dim="0"`` on :ref:`flexcomp<body-flexcomp>` and :ref:`flex<deformable-flex>`),
   providing sphere-cloud collision with primitives, meshes, SDFs, and other flexes, :math:`O(N)` spatial-hash self- and
-  cross-flex collision, sphere rendering in classic OpenGL and Filament, and MJWarp parity.
+  cross-flex collision (honoring :ref:`margin<flex-contact-margin>` and :ref:`gap<flex-contact-gap>` in 0D
+  self-collision), Mohr--Coulomb contact adhesion via :ref:`adhesion<flex-contact-adhesion>` (in :math:`\text{N/m}^2`,
+  scaled by :math:`\pi r^2` per particle), sphere rendering in classic OpenGL and Filament, MJWarp parity, and the
+  `pour.xml <https://github.com/google-deepmind/mujoco/blob/main/model/flex/pour.xml>`__ and
+  `sand_castle.xml <https://github.com/google-deepmind/mujoco/blob/main/model/flex/sand_castle.xml>`__ example models.
 - Updated the :ref:`PGS solver<soPGS>` to take one plain sweep (:math:`\beta = 0`) after an adaptive Nesterov restart
   instead of two (previously, resetting the counter to 0 skipped extrapolation for two sweeps), speeding up benchmarked
   PGS scenes by ~1.8-2.5% in double precision; existing PGS trajectories can change slightly. Also documented PGS

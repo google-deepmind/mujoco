@@ -303,6 +303,16 @@ void mj_mixSolImp(mjtNum solimp[mjNIMP], const mjtNum solimp1[mjNIMP],
 }
 
 
+// compute per-particle adhesive force (N) for a flex contact side (0 for dim >= 1)
+static inline mjtNum flexContactAdhesion(const mjModel* m, int f) {
+  if (f < 0 || m->flex_dim[f] != 0) {
+    return 0;
+  }
+  mjtNum r = m->flex_radius[f];
+  return m->flex_adhesion[f] * (mjtNum)mjPI * r * r;
+}
+
+
 // compute contact condim, solref, solimp, friction, adhesion
 void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* solimp,
                      mjtNum* friction, mjtNum* adhesion, int g1, int g2, int f1, int f2) {
@@ -314,7 +324,7 @@ void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* soli
   const mjtNum* solref1 =   (f1 < 0) ? m->geom_solref+g1*mjNREF : m->flex_solref+f1*mjNREF;
   const mjtNum* solimp1 =   (f1 < 0) ? m->geom_solimp+g1*mjNIMP : m->flex_solimp+f1*mjNIMP;
   const mjtNum* friction1 = (f1 < 0) ? m->geom_friction+g1*3    : m->flex_friction+f1*3;
-  mjtNum adhesion1 =        (f1 < 0) ? m->geom_adhesion[g1]     : 0;
+  mjtNum adhesion1 =        (f1 < 0) ? m->geom_adhesion[g1]     : flexContactAdhesion(m, f1);
 
   // get parameters from geom2 or flex2
   int priority2 =           (f2 < 0) ? m->geom_priority[g2]     : m->flex_priority[f2];
@@ -322,7 +332,7 @@ void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* soli
   const mjtNum* solref2 =   (f2 < 0) ? m->geom_solref+g2*mjNREF : m->flex_solref+f2*mjNREF;
   const mjtNum* solimp2 =   (f2 < 0) ? m->geom_solimp+g2*mjNIMP : m->flex_solimp+f2*mjNIMP;
   const mjtNum* friction2 = (f2 < 0) ? m->geom_friction+g2*3    : m->flex_friction+f2*3;
-  mjtNum adhesion2 =        (f2 < 0) ? m->geom_adhesion[g2]     : 0;
+  mjtNum adhesion2 =        (f2 < 0) ? m->geom_adhesion[g2]     : flexContactAdhesion(m, f2);
 
   // different priority: copy from item with higher priority
   if (priority1 > priority2) {
@@ -4338,7 +4348,7 @@ static void addSurfaceVel(const mjModel* m, mjData* d) {
 // bias aref of adhesive contact rows: makes the compression branch of the net
 // force-penetration curve independent of adhesion (exact translated-cone semantics)
 static void mj_adhesionRef(const mjModel* m, mjData* d) {
-  // no adhesion on any geom or pair: quick return
+  // no adhesion on any geom, pair, or 0D flex: quick return
   if (!m->flg_adhesion) {
     return;
   }

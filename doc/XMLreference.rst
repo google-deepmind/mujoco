@@ -5027,21 +5027,36 @@ extensions specific to flexes.
 .. _flex-contact-adhesion:
 
 :at:`adhesion`: :at-val:`real, "0"`
-   Peak adhesive stress (in :math:`\text{N/m}^2`) for IPC flex adhesion. Requires :ref:`ipc="true"<flex-contact-ipc>`
-   (or the deprecated :ref:`option/flag/ipc<option-flag-ipc>`) and is ignored otherwise; applies only to IPC-supported ``dim >= 2``
-   flexes (2D shells and interpolated 3D flexes, not 1D rods or non-interpolated 3D flexes). When positive, activates
-   a piecewise-quadratic cohesive potential across a detachment zone of width :ref:`gap<flex-contact-gap>` beyond the
-   contact standoff (defaulting to twice the IPC detection band when :at:`gap` is ``0``), and couples tangential shear
-   adhesion into lagged Coulomb friction when ``condim >= 3``. Adhesion applies against static geoms
-   (``body_weldid == 0``) and other flexes (not moving rigid bodies), latches upon physical contact, and exerts zero
-   attractive force on approach before contact is established. Contact :ref:`priority<flex-contact-priority>` is
-   respected as in standard contact parameter mixing: a higher-priority geom or flex overrides the lower-priority
-   surface (so a non-stick release liner with higher ``priority`` and ``adhesion="0"`` disables adhesion), while equal
-   priorities sum flex and geom forces on flex--geom pairs (``flex_adhesion * area + geom_adhesion``, where
-   :ref:`geom/adhesion<body-geom-adhesion>` is a mesh-dependent per-vertex force in N using
-   :ref:`geom/gap<body-geom-gap>` as its detachment range, while ``flex_adhesion`` is stress in :math:`\text{N/m}^2`
-   multiplied by dual vertex area) and take the stronger surface on flex--flex pairs. Note that setting :at:`gap` also
-   expands non-IPC contact detection buffers for the flex.
+   Peak adhesive stress (in :math:`\text{N/m}^2`) for IPC flex adhesion and 0D particle-flex cohesion.
+
+   - For **0D particle flexes** (``dim="0"``), each particle contributes a normal adhesive force of
+     ``flex_adhesion * pi * radius^2`` (in N) to standard constraint-solver contacts (translated friction cone, matching
+     :ref:`geom/adhesion<body-geom-adhesion>`): higher :ref:`priority<flex-contact-priority>` overrides the
+     lower-priority partner (so ``adhesion="0"`` with higher priority creates a non-stick surface), while equal
+     priorities sum the two contributions (including ``geom_adhesion + flex_adhesion * pi * radius^2`` on geom--flex
+     pairs and ``2 * flex_adhesion * pi * radius^2`` on same-flex particle pairs). Because 0D particles have no mesh
+     adjacency, self-collision honors both :ref:`margin<flex-contact-margin>` and :ref:`gap<flex-contact-gap>` (like
+     cross-flex and geom contacts); in-gap adhesive contacts (``includemargin <= dist < includemargin + gap_pair``,
+     i.e. ``includemargin + 2 * gap`` on same-flex pairs) remain active as normal-only tensile bridges (``condim="1"``).
+     Scaling stress by :math:`\pi r^2` keeps bulk cohesive
+     strength invariant to grain size: as a rule of thumb, choose ``adhesion`` on the order of :math:`\rho g H` to
+     support a cohesive column of height :math:`H` (and :math:`c \gtrsim \frac{2}{3}\rho g r` to suspend a single grain
+     under gravity, since :math:`2 c \pi r^2 \gtrsim \frac{4}{3}\pi r^3 \rho g`).
+   - For **higher-dimensional flexes** (``dim >= 1``), requires :ref:`ipc="true"<flex-contact-ipc>`
+     (or the deprecated :ref:`option/flag/ipc<option-flag-ipc>`) and is ignored otherwise; applies only to IPC-supported
+     ``dim >= 2`` flexes (2D shells and interpolated 3D flexes, not 1D rods or non-interpolated 3D flexes). When
+     positive, activates a piecewise-quadratic cohesive potential across a detachment zone of width
+     :ref:`gap<flex-contact-gap>` beyond the contact standoff (defaulting to twice the IPC detection band when :at:`gap`
+     is ``0``), and couples tangential shear adhesion into lagged Coulomb friction when ``condim >= 3``. Adhesion
+     applies against static geoms (``body_weldid == 0``) and other flexes (not moving rigid bodies), latches upon
+     physical contact, and exerts zero attractive force on approach before contact is established. Contact
+     :ref:`priority<flex-contact-priority>` is respected as in standard contact parameter mixing: a higher-priority geom
+     or flex overrides the lower-priority surface (so a non-stick release liner with higher ``priority`` and
+     ``adhesion="0"`` disables adhesion), while equal priorities sum flex and geom forces on flex--geom pairs
+     (``flex_adhesion * area + geom_adhesion``, where :ref:`geom/adhesion<body-geom-adhesion>` is a mesh-dependent
+     per-vertex force in N using :ref:`geom/gap<body-geom-gap>` as its detachment range, while ``flex_adhesion`` is
+     stress in :math:`\text{N/m}^2` multiplied by dual vertex area) and take the stronger surface on flex--flex pairs.
+     Note that setting :at:`gap` also expands non-IPC contact detection buffers for the flex.
 
 .. _flex-contact-adhesionside:
 

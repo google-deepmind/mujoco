@@ -3478,8 +3478,8 @@ int mjc_ElemElem(const mjModel* m, mjData* d, mjPreContact* con, int f1, int e1,
   int dim1 = m->flex_dim[f1], dim2 = m->flex_dim[f2];
   int ncon = 0;
 
-  // ignore margin and gap in self-collisions
-  if (f1 == f2) {
+  // ignore margin and gap in self-collisions of dim >= 1 flexes
+  if (f1 == f2 && dim1 > 0) {
     margin = 0;
   }
 

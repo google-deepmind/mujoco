@@ -9,9 +9,14 @@ Click any image to open the model in the browser viewer at [live.mujoco.org](htt
 
 ## 0D particles
 
+<p float="left">
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/sand_castle.xml" title="Open sand_castle.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/sand_castle.webp" width="32%"></a>
+</p>
+
 | Model | Contact | DOFs | Timestep | Description |
 | --- | --- | --- | --- | --- |
 | [`pour.xml`](pour.xml) | `dim="0"`, O(N) spatial hash (`selfcollide="auto"`) | 958 | 2 ms | 319 granular beads pouring from a tilting translucent beaker into a receiving glass beaker |
+| [`sand_castle.xml`](sand_castle.xml) | `dim="0"`, `selfcollide="auto"`, Mohr–Coulomb `adhesion` | 1944 | 4 ms | Three 6×6×6 particle cubes (`0`, `80`, `300 Pa`) dropped onto 28° ramps: dry avalanches, damp slumps, wet stands intact |
 
 ## 1D rods, cables, and knots
 
