@@ -4732,13 +4732,14 @@ def fwd_actuation(m: Model, d: Data):
     else:
       ctrl = d.ctrl
 
-    if m.callback.act_dyn:
+    has_act_dyn = bool(m.na and m.callback.act_dyn)
+    if has_act_dyn:
       # clear act_dot and run user dynamics before force evaluation so actearly reads act_dot
       d.act_dot.zero_()
       m.callback.act_dyn(m, d)
 
     wp.launch(
-      _actuator_force(bool(m.opt.disableactuator), bool(m.callback.act_dyn)),
+      _actuator_force(bool(m.opt.disableactuator), has_act_dyn),
       dim=(d.nworld, m.nactuator),
       inputs=[
         m.na,

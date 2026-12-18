@@ -1514,7 +1514,7 @@ The following callbacks are available:
      - Custom passive forces, writes to ``Data.qfrc_passive``
    * - ``act_dyn``
      - Custom actuator dynamics, writes to ``Data.act_dot``; runs once on a zeroed buffer before built-in actuators are
-       evaluated
+       evaluated (only ``DynType.USER`` slots are preserved; writes to built-in actuator slots are overwritten)
    * - ``act_gain``
      - Custom actuator gains, writes to ``Data.actuator_force``
    * - ``act_bias``

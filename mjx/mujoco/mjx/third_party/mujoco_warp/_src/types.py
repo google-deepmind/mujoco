@@ -1381,7 +1381,8 @@ class Callback:
     passive: custom passive forces, writes to ``Data.qfrc_passive``
     control: custom control laws, writes to ``Data.ctrl``
     act_dyn: custom actuator dynamics, writes to ``Data.act_dot``; runs once on a zeroed buffer
-      before built-in actuators are evaluated
+      before built-in actuators are evaluated (only ``DynType.USER`` slots are preserved; writes
+      to built-in actuator slots are overwritten)
     act_gain: custom actuator gains, writes to ``Data.actuator_force``
     act_bias: custom actuator biases, writes to ``Data.actuator_force``
     sensor: custom sensors, writes to ``Data.sensordata``
@@ -1458,7 +1459,7 @@ class Model:
     nsensor: number of sensors
     nkey: number of keyframes
     nmocap: number of mocap bodies
-    nplugin: number of plugin instances
+    nplugin: number of geom plugin instances
     nplastic: number of plastic reference elements
     nJmom: number of non-zeros in actuator_moment
     npolygonmax: maximum number of verts per polygon
