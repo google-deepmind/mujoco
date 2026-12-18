@@ -778,6 +778,7 @@ ENUMS: Mapping[str, EnumDecl] = dict([
              ('mjMARK_EDGE', 1),
              ('mjMARK_CROSS', 2),
              ('mjMARK_RANDOM', 3),
+             ('mjMARK_CONTOUR', 4),
          ]),
      )),
     ('mjtLimited',

@@ -1975,16 +1975,16 @@ different texture types require different parameters, only a subset of the attri
 texture. Provisions are provided for loading cube and skybox textures from individual image files.
 
 Two file formats are supported for loading textures: PNG and KTX. The loader will use the extension of the file name to
-determine which format to use. Alternatively, the content_type attribute can be used to specify the format explicitly.
-Only ``image/png`` and ``image/ktx`` are supported.
+determine which format to use. Alternatively, the :ref:`content_type<asset-texture-content_type>` attribute can be used
+to specify the format explicitly. Only ``image/png`` and ``image/ktx`` are supported.
 
 .. _asset-texture-name:
 
 :at:`name`: :at-val:`string, optional`
    As with all other assets, a texture must have a name in order to be referenced. However if the texture is loaded from
-   a single file with the file attribute, the explicit name can be omitted and the file name (without the path and
-   extension) becomes the texture name. If the name after parsing is empty and the texture type is not "skybox", the
-   compiler will generate an error.
+   a single file with the :ref:`file<asset-texture-file>` attribute, the explicit name can be omitted and the file name
+   (without the path and extension) becomes the texture name. If the name after parsing is empty and the texture type is
+   not "skybox", the compiler will generate an error.
 
 .. _asset-texture-class:
 
@@ -1997,21 +1997,24 @@ Only ``image/png`` and ``image/ktx`` are supported.
    This attribute determines how the texture is represented and mapped to objects. It also determines which of the
    remaining attributes are relevant. The keywords have the following meaning:
 
-   The **cube** type has the effect of shrink-wrapping a texture cube over an object. Apart from
-   the adjustment provided by the texuniform attribute of :ref:`material <asset-material>`, the process is automatic.
-   Internally the GPU constructs a ray from the center of the object to each pixel (or rather fragment), finds the
-   intersection of this ray with the cube surface (the cube and the object have the same center), and uses the
+   The **cube** type has the effect of shrink-wrapping a texture cube over an object. Apart from the adjustment provided
+   by the :ref:`texuniform<asset-material-texuniform>` attribute of :ref:`material <asset-material>`, the process is
+   automatic. Internally the GPU constructs a ray from the center of the object to each pixel (or rather fragment),
+   finds the intersection of this ray with the cube surface (the cube and the object have the same center), and uses the
    corresponding texture color. The six square images defining the cube can be the same or different; if they are the
    same, only one copy is stored in mjModel. There are four mechanisms for specifying the texture data:
 
-   #. Single file (PNG or KTX) specified with the file attribute, containing a square image which is repeated on each
-      side of the cube. This is the most common approach. If for example the goal is to create the appearance of wood,
-      repeating the same image on all sides is sufficient.
+   #. Single file (PNG or KTX) specified with the :ref:`file<asset-texture-file>` attribute, containing a square image
+      which is repeated on each side of the cube. This is the most common approach. If for example the goal is to create
+      the appearance of wood, repeating the same image on all sides is sufficient.
    #. Single file containing a composite image from which the six squares are extracted by the compiler. The layout of
-      the composite image is determined by the gridsize and gridlayout attributes.
-   #. Six separate files specified with the attributes fileright, fileleft etc, each containing one square image.
-   #. Procedural texture generated internally. The type of procedural texture is determined by the builtin attribute.
-      The texture data also depends on a number of parameters documented below.
+      the composite image is determined by the :ref:`gridsize<asset-texture-gridsize>` and
+      :ref:`gridlayout<asset-texture-gridlayout>` attributes.
+   #. Six separate files specified with the attributes :ref:`fileright<asset-texture-fileright>`,
+      :ref:`fileleft<asset-texture-fileleft>` etc, each containing one square image.
+   #. Procedural texture generated internally. The type of procedural texture is determined by the
+      :ref:`builtin<asset-texture-builtin>` attribute. The texture data also depends on a number of parameters
+      documented below.
 
    The **skybox** type is very similar to cube mapping, and in fact the texture data is specified in exactly the same
    way. The only difference is that the visualizer uses the first such texture defined in the model to render a skybox.
@@ -2025,8 +2028,8 @@ Only ``image/png`` and ``image/ktx`` are supported.
    the object surface using the local XY coordinates of the geom, effectively projecting the texture along the Z axis.
    This sort of mapping is only suitable for planes and height fields, since their top surfaces always face the Z axis.
    2d textures can be rectangular, unlike the sides of cube textures which must be square. The scaling can be controlled
-   with the texrepeat attribute of :ref:`material <asset-material>`. The data can be loaded from a single file or
-   created procedurally.
+   with the :ref:`texrepeat<asset-material-texrepeat>` attribute of :ref:`material <asset-material>`. The data can be
+   loaded from a single file or created procedurally.
 
 .. _asset-texture-colorspace:
 
@@ -2034,18 +2037,19 @@ Only ``image/png`` and ``image/ktx`` are supported.
    This attribute determines the color space of the texture. The default value ``auto`` means that the color space will
    be determined from the image file itself.  If no color space is defined in the file, then ``linear`` is assumed.
 
-.. _asset-texture-content_type:
-
-:at:`content_type`: :at-val:`string, optional`
-   If the file attribute is specified, then this sets the
-   `Media Type <https://www.iana.org/assignments/media-types/media-types.xhtml>`_ (formerly known as MIME types) of the
-   file to be loaded. Any filename extensions will be ignored.  Currently ``image/png`` and ``image/ktx`` are supported.
-
 .. _asset-texture-file:
 
 :at:`file`: :at-val:`string, optional`
-   If this attribute is specified, and the builtin attribute below is set to "none", the texture data is loaded from a
-   single file. See the texturedir attribute of :ref:`compiler <compiler>` regarding the file path.
+   If this attribute is specified, and the :ref:`builtin<asset-texture-builtin>` attribute below is set to "none", the
+   texture data is loaded from a single file. See the :ref:`texturedir<compiler-texturedir>` attribute of
+   :ref:`compiler <compiler>` regarding the file path.
+
+.. _asset-texture-content_type:
+
+:at:`content_type`: :at-val:`string, optional`
+   If the :ref:`file<asset-texture-file>` attribute is specified, then this sets the
+   `Media Type <https://www.iana.org/assignments/media-types/media-types.xhtml>`_ (formerly known as MIME types) of the
+   file to be loaded. Any filename extensions will be ignored.  Currently ``image/png`` and ``image/ktx`` are supported.
 
 .. _asset-texture-gridsize:
 
@@ -2070,13 +2074,14 @@ Only ``image/png`` and ``image/ktx`` are supported.
    available online as composite images, but they do not use the same convention, which is why we have designed a
    flexible mechanism for decoding them. The string specified here must be composed of characters from the set {'.',
    'R', 'L', 'U', 'D', 'F', 'B'}. The number of characters must equal the product of the two grid sizes. Setting
-   :at:`gridsize` to a value that differs from the inherited default without specifying :at:`gridlayout` resets
-   :at:`gridlayout` to all ``'.'``. The grid is scanned in row-major order. The '.' character denotes an unused cell.
-   The other characters are the first letters of Right, Left, Up, Down, Front, Back; see below for coordinate frame
-   description. If the symbol for a given side appears more than once, the last definition is used. If a given side is
-   omitted, it is filled with the color specified by the rgb1 attribute. For example, the desert landscape below can be
-   loaded as a skybox or a cube map using gridsize = "3 4" and gridlayout = ".U..LFRB.D.." The full-resolution image
-   file without the markings can be downloaded `here <_static/desert.png>`__.
+   :ref:`gridsize<asset-texture-gridsize>` to a value that differs from the inherited default without specifying
+   ``gridlayout`` resets ``gridlayout`` to all ``'.'``. The grid is scanned in row-major order. The '.' character
+   denotes an unused cell. The other characters are the first letters of Right, Left, Up, Down, Front, Back; see below
+   for coordinate frame description. If the symbol for a given side appears more than once, the last definition is used.
+   If a given side is omitted, it is filled with the color specified by the :ref:`rgb1<asset-texture-rgb1>` attribute.
+   For example, the desert landscape below can be loaded as a skybox or a cube map using gridsize = "3 4" and
+   gridlayout = ".U..LFRB.D.." The full-resolution image file without the markings can be downloaded
+   `here <_static/desert.png>`__.
 
 .. _asset-texture-fileright:
 
@@ -2091,86 +2096,19 @@ Only ``image/png`` and ``image/ktx`` are supported.
 .. _asset-texture-fileback:
 
 :at:`fileright`, :at:`fileleft`, :at:`fileup`, :at:`filedown`, :at:`filefront`, :at:`fileback` : string, optional
-   These attributes are used to load the six sides of a cube or skybox texture from separate files, but only if the file
-   attribute is omitted and the builtin attribute is set to "none". If any one of these attributes are omitted, the
-   corresponding side is filled with the color specified by the rgb1 attribute. The coordinate frame here is unusual.
-   When a skybox is viewed with the default free camera in its initial configuration, the Right, Left, Up, Down sides
-   appear where one would expect them. The Back side appears in front of the viewer, because the viewer is in the middle
-   of the box and is facing its back. There is however a complication. In MuJoCo the +Z axis points up, while existing
-   skybox textures (which are non-trivial to design) tend to assume that the +Y axis points up. Changing coordinates
-   cannot be done by merely renaming files; instead one would have to transpose and/or mirror some of the images. To
-   avoid this complication, we render the skybox rotated by 90 deg around the +X axis, in violation of our convention.
-   However we cannot do the same for regular objects. Thus the mapping of skybox and cube textures on regular objects,
-   expressed in the local frame of the object, is as follows:
+   These attributes are used to load the six sides of a cube or skybox texture from separate files, but only if the
+   :ref:`file<asset-texture-file>` attribute is omitted and the :ref:`builtin<asset-texture-builtin>` attribute is set
+   to "none". If any one of these attributes are omitted, the corresponding side is filled with the color specified by
+   the :ref:`rgb1<asset-texture-rgb1>` attribute. The coordinate frame here is unusual. When a skybox is viewed with the
+   default free camera in its initial configuration, the Right, Left, Up, Down sides appear where one would expect them.
+   The Back side appears in front of the viewer, because the viewer is in the middle of the box and is facing its back.
+   There is however a complication. In MuJoCo the +Z axis points up, while existing skybox textures (which are
+   non-trivial to design) tend to assume that the +Y axis points up. Changing coordinates cannot be done by merely
+   renaming files; instead one would have to transpose and/or mirror some of the images. To avoid this complication, we
+   render the skybox rotated by 90 deg around the +X axis, in violation of our convention. However we cannot do the same
+   for regular objects. Thus the mapping of skybox and cube textures on regular objects, expressed in the local frame of
+   the object, is as follows:
    Right = +X, Left = -X, Up = +Y, Down = -Y, Front = +Z, Back = -Z.
-
-.. _asset-texture-builtin:
-
-:at:`builtin`: :at-val:`[none, gradient, checker, flat], "none"`
-   This and the remaining attributes control the generation of procedural textures. If the value of this attribute is
-   different from "none", the texture is treated as procedural and any file names are ignored. The keywords have the
-   following meaning:
-
-   **gradient**
-      Generates a color gradient from rgb1 to rgb2. The interpolation in color space is done through
-      a sigmoid function. For cube and skybox textures the gradient is along the +Y axis, i.e., from top to bottom for
-      skybox rendering.
-
-   **checker**
-      Generates a 2-by-2 checker pattern with alternating colors given by rgb1 and rgb2. This is suitable for rendering
-      ground planes and also for marking objects with rotational symmetries. Note that 2d textures can be scaled so as
-      to repeat the pattern as many times as necessary. For cube and skybox textures, the checker pattern is painted on
-      each side of the cube.
-
-   **flat**
-      Fills the entire texture with rgb1, except for the bottom face of cube and skybox textures which is
-      filled with rgb2.
-
-.. _asset-texture-rgb1:
-
-:at:`rgb1`: :at-val:`real(3), "0.8 0.8 0.8"`
-   The first color used for procedural texture generation. This color is also used to fill missing sides of cube and
-   skybox textures loaded from files. The components of this and all other RGB(A) vectors should be in the range [0 1].
-
-.. _asset-texture-rgb2:
-
-:at:`rgb2`: :at-val:`real(3), "0.5 0.5 0.5"`
-   The second color used for procedural texture generation.
-
-.. _asset-texture-mark:
-
-:at:`mark`: :at-val:`[none, edge, cross, random], "none"`
-   Procedural textures can be marked with the markrgb color, on top of the colors determined by the builtin type. "edge"
-   means that the edges of all texture images are marked. "cross" means that a cross is marked in the middle of each
-   image. "random" means that randomly chosen pixels are marked. All markings are either one or two pixels wide, thus
-   the markings may appear larger and more diffuse on smaller textures.
-
-.. _asset-texture-markrgb:
-
-:at:`markrgb`: :at-val:`real(3), "0 0 0"`
-   The color used for procedural texture markings.
-
-.. _asset-texture-random:
-
-:at:`random`: :at-val:`real, "0.01"`
-   When the mark attribute is set to "random", this attribute determines the probability of turning on each pixel. Note
-   that larger textures have more pixels, and the probability here is applied independently to each pixel -- thus the
-   texture size and probability need to be adjusted jointly. Together with a gradient skybox texture, this can create
-   the appearance of a night sky with stars. The random number generator is initialized with a fixed seed.
-
-.. _asset-texture-width:
-
-:at:`width`: :at-val:`int, "0"`
-   The width of a procedural texture, i.e., the number of columns in the image. Larger values usually result in higher
-   quality images, although in some cases (e.g. checker patterns) small values are sufficient. For textures loaded from
-   files, this attribute is ignored.
-
-.. _asset-texture-height:
-
-:at:`height`: :at-val:`int, "0"`
-   The height of the procedural texture, i.e., the number of rows in the image. For cube and skybox textures, this
-   attribute is ignored and the height is set to 6 times the width. For textures loaded from files, this attribute is
-   ignored.
 
 .. _asset-texture-hflip:
 
@@ -2198,6 +2136,121 @@ Only ``image/png`` and ``image/ktx`` are supported.
    texture to be by reference whatever the policy says, and is a compile error for a texture which cannot be: one which
    is procedural, given as a buffer or as six separate files, flipped, a composite grid, or whose file is served from
    memory by a :ref:`virtual file system<Virtualfilesystem>`.
+
+.. _asset-texture-builtin:
+
+:at:`builtin`: :at-val:`[none, gradient, checker, flat], "none"`
+   This and the remaining attributes control the generation of procedural textures. If the value of this attribute is
+   different from "none", the texture is treated as procedural and any file names are ignored. The keywords have the
+   following meaning:
+
+   **gradient**
+      Generates a color gradient from :ref:`rgb1<asset-texture-rgb1>` to :ref:`rgb2<asset-texture-rgb2>`. The
+      interpolation in color space is done through a sigmoid function. For cube and skybox textures the gradient is
+      along the +Y axis, i.e., from top to bottom for skybox rendering.
+
+   **checker**
+      Generates a 2-by-2 checker pattern with alternating colors given by :ref:`rgb1<asset-texture-rgb1>` and
+      :ref:`rgb2<asset-texture-rgb2>`. This is suitable for rendering ground planes and also for marking objects with
+      rotational symmetries. Note that 2d textures can be scaled so as to repeat the pattern as many times as necessary.
+      For cube and skybox textures, the checker pattern is painted on each side of the cube.
+
+   **flat**
+      Fills the entire texture with :ref:`rgb1<asset-texture-rgb1>`, except for the bottom face of cube and skybox
+      textures which is filled with :ref:`rgb2<asset-texture-rgb2>`.
+
+.. _asset-texture-width:
+
+:at:`width`: :at-val:`int, "0"`
+   The width of a procedural texture, i.e., the number of columns in the image. Larger values usually result in higher
+   quality images, although in some cases (e.g. checker patterns) small values are sufficient. For textures loaded from
+   files, this attribute is ignored.
+
+.. _asset-texture-height:
+
+:at:`height`: :at-val:`int, "0"`
+   The height of the procedural texture, i.e., the number of rows in the image. For cube and skybox textures, this
+   attribute is ignored and the height is set to 6 times the :ref:`width<asset-texture-width>`. For textures loaded from
+   files, this attribute is ignored.
+
+.. _asset-texture-rgb1:
+
+:at:`rgb1`: :at-val:`real(3), "0.8 0.8 0.8"`
+   The first color used for procedural texture generation. This color is also used to fill missing sides of cube and
+   skybox textures loaded from files. The components of this and all other RGB(A) vectors should be in the range [0 1].
+
+.. _asset-texture-rgb2:
+
+:at:`rgb2`: :at-val:`real(3), "0.5 0.5 0.5"`
+   The second color used for procedural texture generation.
+
+.. _asset-texture-colors:
+
+:at:`colors`: :at-val:`real(3*k), optional`
+   Multi-stop RGB color ramp for procedural textures, given as a sequence of ``k >= 2`` RGB triples with components in
+   ``[0, 1]``. When specified, overrides :ref:`rgb1<asset-texture-rgb1>` and :ref:`rgb2<asset-texture-rgb2>` and
+   interpolates across stops in Oklab color space (treating RGB components as linear unless
+   :ref:`colorspace<asset-texture-colorspace>` is ``"sRGB"``). The scalar parameter maps ``0`` to the ``rgb1`` end and
+   ``1`` to the ``rgb2`` end: for ``gradient``, this is the sigmoid-mapped scalar from center to edge for ``2d`` and
+   from ``+Y`` (top) to bottom for ``cube``/``skybox``; ``checker`` and ``flat`` only sample ``0`` and ``1`` (using only
+   the first and last colors and ignoring intermediate stops, and ``2d`` ``flat`` uses only the first). ``colors`` does
+   not replace ``rgb1`` when filling omitted faces of file-backed ``cube``/``skybox`` textures. Legacy two-color
+   ``rgb1``/``rgb2`` interpolation remains linear RGB when ``colors`` is omitted; pass ``colors=""`` to clear an
+   inherited default.
+
+.. _asset-texture-stops:
+
+:at:`stops`: :at-val:`real(k), optional`
+   Non-decreasing stop positions in ``[0, 1]`` corresponding to the ``k`` RGB triples in
+   :ref:`colors<asset-texture-colors>`. Requires ``colors`` and must have length ``k``. When omitted, stops are spaced
+   evenly from ``0`` to ``1``. Values below the first stop or above the last stop clamp to the endpoint colors; equal
+   adjacent stops create sharp color bands. Overriding a non-empty inherited ``colors`` with a different length clears
+   inherited ``stops`` unless ``stops`` is also given; pass ``stops=""`` to clear an inherited default explicitly.
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/color_ramps_light.png
+      :width: 90%
+      :align: center
+      :class: only-light
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/color_ramps.xml
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/color_ramps_dark.png
+      :width: 90%
+      :align: center
+      :class: only-dark
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/color_ramps.xml
+
+.. _asset-texture-mark:
+
+:at:`mark`: :at-val:`[none, edge, cross, random, contour], "none"`
+   Procedural textures can be marked with the :ref:`markrgb<asset-texture-markrgb>` color, on top of the colors
+   determined by the :ref:`builtin<asset-texture-builtin>` type. "edge" means that the edges of all texture images are
+   marked. "cross" means that a cross is marked in the middle of each image. "random" means that randomly chosen pixels
+   are marked (controlled by :ref:`random<asset-texture-random>`). "contour" draws 1-pixel iso-value contour lines
+   across 10 evenly spaced elevation bands of the underlying scalar field (marks affect only the rendered RGB texture,
+   never :ref:`height field<asset-hfield-texture>` elevation). All other markings are either one or two pixels wide,
+   thus the markings may appear larger and more diffuse on smaller textures. See
+   `model/texture/ <https://github.com/google-deepmind/mujoco/tree/main/model/texture/>`__ for example models.
+
+   .. figure:: https://www.gstatic.com/mujoco/model/texture/texture_marks.png
+      :width: 100%
+      :align: center
+
+      The four non-empty ``mark`` modes on a ``128 x 128`` 2D ``gradient`` texture (``markrgb="0.98 0.97 0.94"``,
+      default ``random="0.01"``), shown with nearest-neighbor upscaling so 1-texel marks remain visible.
+
+.. _asset-texture-markrgb:
+
+:at:`markrgb`: :at-val:`real(3), "0 0 0"`
+   The color used for procedural texture markings.
+
+.. _asset-texture-random:
+
+:at:`random`: :at-val:`real, "0.01"`
+   When the :ref:`mark<asset-texture-mark>` attribute is set to "random", this attribute determines the probability of
+   turning on each pixel. Note that larger textures have more pixels, and the probability here is applied independently
+   to each pixel -- thus the texture size and probability need to be adjusted jointly. Together with a gradient skybox
+   texture, this can create the appearance of a night sky with stars. The random number generator is initialized with a
+   fixed seed.
 
 
 .. _asset-material:
@@ -10638,6 +10691,10 @@ if omitted.
 .. _default-texture-rgb1:
 
 .. _default-texture-rgb2:
+
+.. _default-texture-colors:
+
+.. _default-texture-stops:
 
 .. _default-texture-mark:
 

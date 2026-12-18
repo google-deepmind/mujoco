@@ -595,6 +595,8 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       FIELD(mark, "mark type (mjtMark)");
       FIELD(rgb1, "first color for builtin");
       FIELD(rgb2, "second color for builtin");
+      FIELD(colors, "multi-stop RGB color ramp (3*k values, k >= 2)");
+      FIELD(stops, "stop positions in [0, 1] matching colors");
       FIELD(markrgb, "mark color");
       FIELD(random, "probability of random dots");
       FIELD(height, "height in pixels (square for cube and skybox)");

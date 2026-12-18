@@ -626,6 +626,7 @@ public enum mjtMark : int{
   mjMARK_EDGE = 1,
   mjMARK_CROSS = 2,
   mjMARK_RANDOM = 3,
+  mjMARK_CONTOUR = 4,
 }
 public enum mjtLimited : int{
   mjLIMITED_FALSE = 0,

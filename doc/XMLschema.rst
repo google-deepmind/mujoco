@@ -615,6 +615,12 @@
                :ref:`rgb2<asset-texture-rgb2>`
 
             .. grid-item::
+               :ref:`colors<asset-texture-colors>`
+
+            .. grid-item::
+               :ref:`stops<asset-texture-stops>`
+
+            .. grid-item::
                :ref:`mark<asset-texture-mark>`
 
             .. grid-item::
@@ -5428,6 +5434,12 @@
 
             .. grid-item::
                :ref:`rgb2<default-texture-rgb2>`
+
+            .. grid-item::
+               :ref:`colors<default-texture-colors>`
+
+            .. grid-item::
+               :ref:`stops<default-texture-stops>`
 
             .. grid-item::
                :ref:`mark<default-texture-mark>`

@@ -601,9 +601,27 @@ void mjXReader::OneSkin(XMLElement* elem, mjsSkin* skin, const mjVFS* vfs) {
 void mjXReader::OneTexture(XMLElement* elem, mjsTexture* texture, const mjVFS* vfs) {
   string text;
   int    inherited_gridsize[2] = {texture->gridsize[0], texture->gridsize[1]};
+  size_t inherited_ncolors     = texture->colors->size();
 
   // mechanical attributes
   ReadAttrTable(elem, texture, texture->element, kTextureAttrs, kTextureAttrsN);
+
+  // clear inherited colors/stops on explicit empty attributes; reset stale inherited stops when
+  // colors changes length from a non-empty inherited default without an explicit stops attribute
+  auto clear_if_empty = [&](const char* attr, mjDoubleVec* dst) {
+    const char* s = elem->Attribute(attr);
+    if (s && string_view(s).find_first_not_of(" \t\r\n") == string_view::npos) {
+      mjs_setDouble(dst, nullptr, 0);
+    }
+  };
+  clear_if_empty("colors", texture->colors);
+  clear_if_empty("stops", texture->stops);
+  if (!elem->Attribute("stops") &&
+      elem->Attribute("colors") &&
+      inherited_ncolors > 0 &&
+      texture->colors->size() != inherited_ncolors) {
+    mjs_setDouble(texture->stops, nullptr, 0);
+  }
 
   // file, resolved against the texture directory
   auto file = ReadAttrFile(elem, "file", vfs, TextureDir());

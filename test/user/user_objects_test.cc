@@ -2139,6 +2139,439 @@ TEST_F(MjCTextureTest, Builtin2DByteExact) {
   EXPECT_EQ(px_prec[3 * (1 * 5 + 1) + 0], 99);
 }
 
+TEST_F(MjCTextureTest, ColorRampOklab2D) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="legacy" type="2d" builtin="gradient" width="5" height="5"
+        rgb1="0 0 1" rgb2="1 1 0"/>
+      <texture name="oklab" type="2d" builtin="gradient" width="5" height="5"
+        colors="0 0 1  1 1 0"/>
+      <texture name="oklab_srgb" type="2d" builtin="gradient" width="5" height="5"
+        colorspace="sRGB" colors="0 0 1  1 1 0"/>
+      <texture name="oklab_srgb_mid" type="2d" builtin="gradient" width="5"
+        height="5" colorspace="sRGB" colors="0 0 0  0.02 0.4 0.8  1 1 1"/>
+      <texture name="three" type="2d" builtin="gradient" width="5" height="5"
+        colors="0 0 1  0 1 0  1 0 0" stops="0 0.5 1"/>
+      <texture name="clamped" type="2d" builtin="gradient" width="5" height="5"
+        colors="0.2 0.4 0.6  0.8 0.6 0.4" stops="0.25 0.75"/>
+      <texture name="hardband" type="2d" builtin="gradient" width="5" height="5"
+        colors="0 0 1  0 0 1  1 0 0  1 0 0" stops="0 0.5 0.5 1"/>
+      <texture name="chk_ramp" type="2d" builtin="checker" width="4" height="4"
+        rgb1="1 1 1" rgb2="1 1 1" colors="0.2 0 0  0 0.6 0  0 0 0.8"/>
+      <texture name="flt_ramp" type="2d" builtin="flat" width="4" height="4"
+        rgb1="1 1 1" colors="0.4 0.2 0.8  0 0 0"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  auto px = [&](const char* name, int r, int c) {
+    int id = mj_name2id(m.get(), mjOBJ_TEXTURE, name);
+    EXPECT_GE(id, 0) << name;
+    int w = m->tex_width[id];
+    return m->tex_data + m->tex_adr[id] + 3 * (r * w + c);
+  };
+
+  // for 5x5 gradient: center (2,2) has t=0, midpoint (2,3) has x=0.5,y=0 ->
+  // pos=0 -> t=0.5 exactly, corner (0,0) has t=1
+  const mjtByte* ok_c = px("oklab", 2, 2);
+  const mjtByte* ok_m = px("oklab", 2, 3);
+  const mjtByte* ok_e = px("oklab", 0, 0);
+  EXPECT_EQ(ok_c[0], 0);
+  EXPECT_EQ(ok_c[1], 0);
+  EXPECT_EQ(ok_c[2], 255);
+  EXPECT_EQ(ok_e[0], 255);
+  EXPECT_EQ(ok_e[1], 255);
+  EXPECT_EQ(ok_e[2], 0);
+
+  // Oklab blue->yellow midpoint avoids neutral gray (127,127,127) and matches
+  // linear colorspace by default
+  const mjtByte* leg_m = px("legacy", 2, 3);
+  EXPECT_EQ(leg_m[0], 127);
+  EXPECT_EQ(leg_m[1], 127);
+  EXPECT_EQ(leg_m[2], 127);
+  EXPECT_LT(ok_m[0], 95);
+  EXPECT_GT(ok_m[2], ok_m[1]);
+  EXPECT_GT(ok_m[1], ok_m[0]);
+
+  // colorspace="sRGB" applies the sRGB transfer curve and differs at the
+  // midpoint
+  const mjtByte* srgb_m = px("oklab_srgb", 2, 3);
+  EXPECT_GT(srgb_m[1], 170);
+  EXPECT_NE(srgb_m[1], ok_m[1]);
+  EXPECT_EQ(px("oklab_srgb", 2, 2)[2], 255);
+  EXPECT_EQ(px("oklab_srgb", 0, 0)[0], 255);
+
+  // non-0/1 sRGB midpoint covers both linear (<= 0.04045) and power branches
+  const mjtByte* srgb_mid = px("oklab_srgb_mid", 2, 3);
+  EXPECT_EQ(srgb_mid[0], 5);
+  EXPECT_EQ(srgb_mid[1], 102);
+  EXPECT_EQ(srgb_mid[2], 204);
+
+  // 3-stop ramp hits exact green at t=0.5
+  const mjtByte* th_m = px("three", 2, 3);
+  EXPECT_EQ(th_m[0], 0);
+  EXPECT_EQ(th_m[1], 255);
+  EXPECT_EQ(th_m[2], 0);
+
+  // clamped stops: t=0 clamps to first color (51,102,153), t=1 to last
+  // (204,153,102)
+  EXPECT_EQ(px("clamped", 2, 2)[0], 51);
+  EXPECT_EQ(px("clamped", 2, 2)[1], 102);
+  EXPECT_EQ(px("clamped", 2, 2)[2], 153);
+  EXPECT_EQ(px("clamped", 0, 0)[0], 204);
+  EXPECT_EQ(px("clamped", 0, 0)[1], 153);
+  EXPECT_EQ(px("clamped", 0, 0)[2], 102);
+
+  // hard band with repeated stop 0.5: t=0 is blue, t=1 is red, t=0.5 stays
+  // valid
+  EXPECT_EQ(px("hardband", 2, 2)[2], 255);
+  EXPECT_EQ(px("hardband", 0, 0)[0], 255);
+  EXPECT_EQ(px("hardband", 2, 3)[0], 0);
+  EXPECT_EQ(px("hardband", 2, 3)[2], 255);
+  EXPECT_EQ(px("hardband", 1, 1)[0], 255);
+  EXPECT_EQ(px("hardband", 1, 1)[1], 0);
+  EXPECT_EQ(px("hardband", 1, 1)[2], 0);
+
+  // checker and flat override rgb1/rgb2 with colors[0] and colors.back()
+  EXPECT_EQ(px("chk_ramp", 0, 0)[0], 51);
+  EXPECT_EQ(px("chk_ramp", 0, 0)[2], 0);
+  EXPECT_EQ(px("chk_ramp", 0, 2)[0], 0);
+  EXPECT_EQ(px("chk_ramp", 0, 2)[2], 204);
+  EXPECT_EQ(px("flt_ramp", 0, 0)[0], 102);
+  EXPECT_EQ(px("flt_ramp", 0, 0)[1], 51);
+  EXPECT_EQ(px("flt_ramp", 0, 0)[2], 204);
+}
+
+TEST_F(MjCTextureTest, ColorRampCubeAndSkybox) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="sky" type="skybox" builtin="gradient" width="5"
+        colors="0 0 1  0 1 0  1 0 0" stops="0 0.5 1"/>
+      <texture name="cube_flt" type="cube" builtin="flat" width="4"
+        rgb1="0.2 0.4 0.6" rgb2="0.8 0.2 0.1"/>
+      <texture name="cube_chk" type="cube" builtin="checker" width="4"
+        rgb1="0.2 0.4 0.6" rgb2="0.8 0.2 0.1"/>
+      <texture name="cube_flt_ramp" builtin="flat" width="4"
+        colors="0.2 0 0  0 0.6 0  0 0 0.8"/>
+      <texture name="cube_chk_ramp" builtin="checker" width="4"
+        colors="0.2 0 0  0 0.6 0  0 0 0.8"/>
+      <texture name="cube_w1" builtin="gradient" width="1"
+        colors="0 0 1  1 0 0"/>
+      <texture name="cube_prec" type="cube" builtin="gradient" width="5"
+        rgb1="0.09762761 0.09762761 0.09762761" rgb2="0 0 0"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  // skybox: up face (2) center -> t=0 (blue), side face (0) midrow (r=2) ->
+  // elside=0 -> t=0.5 (green), down face (3) center -> t=1 (red)
+  int id_sky = mj_name2id(m.get(), mjOBJ_TEXTURE, "sky");
+  ASSERT_GE(id_sky, 0);
+  int w = m->tex_width[id_sky];
+  int ww = w * w;
+  const mjtByte* sky = m->tex_data + m->tex_adr[id_sky];
+  const mjtByte* up_c = sky + 3 * (2 * ww + 2 * w + 2);
+  const mjtByte* side_m = sky + 3 * (0 * ww + 2 * w + 2);
+  const mjtByte* dn_c = sky + 3 * (3 * ww + 2 * w + 2);
+  EXPECT_EQ(up_c[0], 0);
+  EXPECT_EQ(up_c[1], 0);
+  EXPECT_EQ(up_c[2], 255);
+  EXPECT_EQ(side_m[0], 0);
+  EXPECT_EQ(side_m[1], 255);
+  EXPECT_EQ(side_m[2], 0);
+  EXPECT_EQ(dn_c[0], 255);
+  EXPECT_EQ(dn_c[1], 0);
+  EXPECT_EQ(dn_c[2], 0);
+
+  // legacy cube flat: face 0..2,4..5 are rgb1, face 3 (down) is rgb2
+  int id_flt = mj_name2id(m.get(), mjOBJ_TEXTURE, "cube_flt");
+  ASSERT_GE(id_flt, 0);
+  const mjtByte* cflt = m->tex_data + m->tex_adr[id_flt];
+  EXPECT_EQ(cflt[0], (mjtByte)(255 * 0.2));
+  EXPECT_EQ(cflt[3 * (3 * 16) + 0], (mjtByte)(255 * 0.8));
+
+  // legacy cube checker: face 0 top-left is rgb1, face 4 top-left is rgb2
+  int id_chk = mj_name2id(m.get(), mjOBJ_TEXTURE, "cube_chk");
+  ASSERT_GE(id_chk, 0);
+  const mjtByte* cchk = m->tex_data + m->tex_adr[id_chk];
+  EXPECT_EQ(cchk[0], (mjtByte)(255 * 0.2));
+  EXPECT_EQ(cchk[3 * (4 * 16) + 0], (mjtByte)(255 * 0.8));
+
+  // legacy cube gradient stays byte-identical to double-precision Sigmoid
+  // (rounding 1 - Sigmoid(elside) to float flips side face (1, 1) from 17 to
+  // 16)
+  int id_prec = mj_name2id(m.get(), mjOBJ_TEXTURE, "cube_prec");
+  ASSERT_GE(id_prec, 0);
+  const mjtByte* cprec = m->tex_data + m->tex_adr[id_prec];
+  const double corr = 1.0 / std::sqrt(2.0);
+  auto sigmoid = [corr](double pos) {
+    return std::clamp(0.5 * (1 + pos / std::sqrt(1 + pos * pos) / corr), 0.0,
+                      1.0);
+  };
+  for (int r = 0; r < 5; r++) {
+    double y = 1.0 - 2.0 * r / 4.0;
+    for (int c = 0; c < 5; c++) {
+      double x = 2.0 * c / 4.0 - 1.0;
+      double elside =
+          std::asin(y / std::sqrt(1 + x * x + y * y)) / (0.5 * mjPI);
+      double elup =
+          1 - std::acos(1.0 / std::sqrt(1 + x * x + y * y)) / (0.5 * mjPI);
+      mjtByte eside = (mjtByte)(255 * (sigmoid(elside) * 0.09762761));
+      mjtByte eup = (mjtByte)(255 * (sigmoid(elup) * 0.09762761));
+      mjtByte edown = (mjtByte)(255 * (sigmoid(-elup) * 0.09762761));
+      int idx = r * 5 + c;
+      EXPECT_EQ(cprec[3 * (0 * 25 + idx)], eside);
+      EXPECT_EQ(cprec[3 * (1 * 25 + idx)], eside);
+      EXPECT_EQ(cprec[3 * (2 * 25 + idx)], eup);
+      EXPECT_EQ(cprec[3 * (3 * 25 + idx)], edown);
+      EXPECT_EQ(cprec[3 * (4 * 25 + idx)], eside);
+      EXPECT_EQ(cprec[3 * (5 * 25 + idx)], eside);
+    }
+  }
+  EXPECT_EQ(cprec[3 * (0 * 25 + 1 * 5 + 1)], 17);
+
+  // cube flat and checker with colors sample only endpoints (0 and 1)
+  int id_flt_r = mj_name2id(m.get(), mjOBJ_TEXTURE, "cube_flt_ramp");
+  ASSERT_GE(id_flt_r, 0);
+  const mjtByte* cflt_r = m->tex_data + m->tex_adr[id_flt_r];
+  EXPECT_EQ(cflt_r[0], 51);
+  EXPECT_EQ(cflt_r[2], 0);
+  EXPECT_EQ(cflt_r[3 * (3 * 16) + 0], 0);
+  EXPECT_EQ(cflt_r[3 * (3 * 16) + 2], 204);
+
+  int id_chk_r = mj_name2id(m.get(), mjOBJ_TEXTURE, "cube_chk_ramp");
+  ASSERT_GE(id_chk_r, 0);
+  const mjtByte* cchk_r = m->tex_data + m->tex_adr[id_chk_r];
+  EXPECT_EQ(cchk_r[0], 51);
+  EXPECT_EQ(cchk_r[2], 0);
+  EXPECT_EQ(cchk_r[3 * 2 + 2], 204);
+  EXPECT_EQ(cchk_r[3 * (4 * 16) + 0], 0);
+  EXPECT_EQ(cchk_r[3 * (4 * 16) + 2], 204);
+
+  // width="1" cube gradient avoids 0/0: up (2) is blue, down (3) is red
+  int id_w1 = mj_name2id(m.get(), mjOBJ_TEXTURE, "cube_w1");
+  ASSERT_GE(id_w1, 0);
+  const mjtByte* cw1 = m->tex_data + m->tex_adr[id_w1];
+  EXPECT_EQ(cw1[3 * 2 + 0], 0);
+  EXPECT_EQ(cw1[3 * 2 + 2], 255);
+  EXPECT_EQ(cw1[3 * 3 + 0], 255);
+  EXPECT_EQ(cw1[3 * 3 + 2], 0);
+  EXPECT_GT(cw1[0], 0);
+  EXPECT_GT(cw1[2], 0);
+}
+
+TEST_F(MjCTextureTest, ColorRampErrors) {
+  auto expect_err = [](const char* xml, const char* substr) {
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr(substr));
+  };
+
+  expect_err(R"(
+  <mujoco>
+    <asset>
+      <texture name="t" type="2d" builtin="gradient" width="4" height="4"
+        stops="0 1"/>
+    </asset>
+  </mujoco>
+  )",
+             "requires 'colors'");
+
+  expect_err(R"(
+  <mujoco>
+    <asset>
+      <texture name="t" type="2d" builtin="gradient" width="4" height="4"
+        colors="0 0 1"/>
+    </asset>
+  </mujoco>
+  )",
+             "at least 2 RGB triples");
+
+  expect_err(R"(
+  <mujoco>
+    <asset>
+      <texture name="t" type="2d" builtin="gradient" width="4" height="4"
+        colors="0 0 1  1 0 0  0.5"/>
+    </asset>
+  </mujoco>
+  )",
+             "at least 2 RGB triples");
+
+  expect_err(R"(
+  <mujoco>
+    <asset>
+      <texture name="t" type="2d" builtin="gradient" width="4" height="4"
+        colors="0 0 1  1.5 0 0"/>
+    </asset>
+  </mujoco>
+  )",
+             "values must be in [0, 1]");
+
+  expect_err(R"(
+  <mujoco>
+    <asset>
+      <texture name="t" type="2d" builtin="gradient" width="4" height="4"
+        colors="-0.1 0 1  1 0 0"/>
+    </asset>
+  </mujoco>
+  )",
+             "values must be in [0, 1]");
+
+  expect_err(R"(
+  <mujoco>
+    <asset>
+      <texture name="t" type="2d" builtin="gradient" width="4" height="4"
+        colors="0 0 1  0 1 0  1 0 0" stops="0 1"/>
+    </asset>
+  </mujoco>
+  )",
+             "must match number of colors");
+
+  expect_err(R"(
+  <mujoco>
+    <asset>
+      <texture name="t" type="2d" builtin="gradient" width="4" height="4"
+        colors="0 0 1  1 0 0" stops="-0.1 1"/>
+    </asset>
+  </mujoco>
+  )",
+             "values must be in [0, 1]");
+
+  expect_err(R"(
+  <mujoco>
+    <asset>
+      <texture name="t" type="2d" builtin="gradient" width="4" height="4"
+        colors="0 0 1  1 0 0" stops="0 1.1"/>
+    </asset>
+  </mujoco>
+  )",
+             "values must be in [0, 1]");
+
+  expect_err(R"(
+  <mujoco>
+    <asset>
+      <texture name="t" type="2d" builtin="gradient" width="4" height="4"
+        colors="0 0 1  0 1 0  1 0 0" stops="0 0.8 0.2"/>
+    </asset>
+  </mujoco>
+  )",
+             "must be non-decreasing");
+
+  // NaN in colors and stops via C spec API (avoids ReadAttrVec XML warning)
+  for (bool in_stops : {false, true}) {
+    mjSpec* spec = mj_makeSpec();
+    mjsTexture* tex = mjs_addTexture(spec, nullptr);
+    mjs_setName(tex->element, "t");
+    tex->type = mjTEXTURE_2D;
+    tex->builtin = mjBUILTIN_GRADIENT;
+    tex->width = tex->height = 4;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    double colors[6] = {0, 0, 1, in_stops ? 1.0 : nan, 0, 0};
+    mjs_setDouble(tex->colors, colors, 6);
+    if (in_stops) {
+      double stops[2] = {0, nan};
+      mjs_setDouble(tex->stops, stops, 2);
+    }
+    EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+    EXPECT_THAT(mjs_getError(spec), HasSubstr("values must be in [0, 1]"));
+    mj_deleteSpec(spec);
+  }
+}
+
+TEST_F(MjCTextureTest, ContourMark) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad_plain" type="2d" builtin="gradient" width="33"
+        height="33" rgb1="0 0 1" rgb2="0 1 0"/>
+      <texture name="grad_cnt" type="2d" builtin="gradient" width="33"
+        height="33" colors="0 0 1  0 1 0" mark="contour" markrgb="1 0 0"/>
+      <texture name="flt_cnt" type="2d" builtin="flat" width="8" height="8"
+        rgb1="0 0 1" mark="contour" markrgb="1 0 0"/>
+      <texture name="chk_cnt" type="2d" builtin="checker" width="6" height="4"
+        rgb1="0 0 1" rgb2="0 1 0" mark="contour" markrgb="1 0 0"/>
+      <texture name="sky_cnt" type="skybox" builtin="gradient" width="17"
+        rgb1="0 0 1" rgb2="0 1 0" mark="contour" markrgb="1 0 0"/>
+      <hfield name="hf_plain" texture="grad_plain" size="1 1 1 0.1"/>
+      <hfield name="hf_cnt" texture="grad_cnt" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  auto is_red = [](const mjtByte* p) {
+    return p[0] == 255 && p[1] == 0 && p[2] == 0;
+  };
+
+  // gradient 33x33: contours appear, symmetric, center and corners unmarked
+  int id_g = mj_name2id(m.get(), mjOBJ_TEXTURE, "grad_cnt");
+  ASSERT_GE(id_g, 0);
+  const mjtByte* g = m->tex_data + m->tex_adr[id_g];
+  int marked = 0;
+  for (int r = 0; r < 33; r++) {
+    for (int c = 0; c < 33; c++) {
+      bool cur = is_red(g + 3 * (r * 33 + c));
+      bool lr = is_red(g + 3 * (r * 33 + (32 - c)));
+      bool tb = is_red(g + 3 * ((32 - r) * 33 + c));
+      EXPECT_EQ(cur, lr);
+      EXPECT_EQ(cur, tb);
+      marked += cur;
+    }
+  }
+  EXPECT_GT(marked, 50);
+  EXPECT_FALSE(is_red(g + 3 * (16 * 33 + 16)));  // center
+  EXPECT_FALSE(is_red(g));                       // corner
+
+  // flat produces zero contour pixels
+  int id_f = mj_name2id(m.get(), mjOBJ_TEXTURE, "flt_cnt");
+  ASSERT_GE(id_f, 0);
+  const mjtByte* f = m->tex_data + m->tex_adr[id_f];
+  for (int i = 0; i < 64; i++) {
+    EXPECT_FALSE(is_red(f + 3 * i));
+  }
+
+  // checker 6x4: uphill pixels (t=1) adjacent to t=0 are marked; interior is
+  // not
+  int id_c = mj_name2id(m.get(), mjOBJ_TEXTURE, "chk_cnt");
+  ASSERT_GE(id_c, 0);
+  const mjtByte* chk = m->tex_data + m->tex_adr[id_c];
+  EXPECT_FALSE(is_red(chk + 3 * (0 * 6 + 2)));  // t=0 next to seam
+  EXPECT_TRUE(is_red(chk + 3 * (0 * 6 + 3)));   // t=1 next to seam
+  EXPECT_FALSE(is_red(chk + 3 * (0 * 6 + 5)));  // t=1 interior
+
+  // skybox gradient has contour lines on side faces
+  int id_s = mj_name2id(m.get(), mjOBJ_TEXTURE, "sky_cnt");
+  ASSERT_GE(id_s, 0);
+  const mjtByte* sky = m->tex_data + m->tex_adr[id_s];
+  int sky_marked = 0;
+  for (int i = 0; i < 17 * 17; i++) {
+    sky_marked += is_red(sky + 3 * i);
+  }
+  EXPECT_GT(sky_marked, 17);
+
+  // hfield elevation is completely unaffected by colors/stops and
+  // mark="contour"
+  int hf_p = mj_name2id(m.get(), mjOBJ_HFIELD, "hf_plain");
+  int hf_c = mj_name2id(m.get(), mjOBJ_HFIELD, "hf_cnt");
+  ASSERT_GE(hf_p, 0);
+  ASSERT_GE(hf_c, 0);
+  for (int i = 0; i < 33 * 33; i++) {
+    EXPECT_FLOAT_EQ(m->hfield_data[m->hfield_adr[hf_c] + i],
+                    m->hfield_data[m->hfield_adr[hf_p] + i]);
+  }
+}
+
 TEST_F(MjCTextureTest, BuiltinMustHaveThreeChannels) {
   for (int nchannel : {1, 4}) {
     mjSpec* spec = mj_makeSpec();

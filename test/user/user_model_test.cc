@@ -2994,6 +2994,33 @@ TEST_F(DedupAssetsTest, DedupAssetsRewritesHfieldTexture) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(DedupAssetsTest, DedupAssetsDistinguishesColorRamps) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="r1" type="2d" builtin="gradient" width="8" height="8"
+        colors="0 0 1  1 1 0" stops="0 1"/>
+      <texture name="r1_dup" type="2d" builtin="gradient" width="8" height="8"
+        colors="0 0 1  1 1 0" stops="0 1"/>
+      <texture name="r_diff_color" type="2d" builtin="gradient" width="8"
+        height="8" colors="0 0 1  1 0 0" stops="0 1"/>
+      <texture name="r_diff_stop" type="2d" builtin="gradient" width="8"
+        height="8" colors="0 0 1  1 1 0" stops="0.2 0.8"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  EXPECT_EQ(mjs_dedupAssets(spec), 1) << mjs_getError(spec);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "r1"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "r1_dup"), IsNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "r_diff_color"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "r_diff_stop"), NotNull());
+  mj_deleteSpec(spec);
+}
+
 // with strippath, the files of a resource provider keep their paths, so files
 // with the same base name are distinct
 TEST_F(DedupAssetsTest, DedupAssetsKeepsProviderFiles) {

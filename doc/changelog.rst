@@ -28,6 +28,27 @@ Engine
 
 Compiler
 ^^^^^^^^
+- Added :ref:`colors<asset-texture-colors>` and :ref:`stops<asset-texture-stops>` (interpolated in Oklab) plus
+  ``mark="contour"`` (:ref:`mjMARK_CONTOUR<mjtMark>`) to procedural :ref:`textures<asset-texture>`
+  (``mjsTexture.colors``, ``mjsTexture.stops``), supporting multi-stop color ramps and iso-value contour lines across
+  2D, cube, and skybox builtins. See
+  `model/texture/ <https://github.com/google-deepmind/mujoco/tree/main/model/texture/>`__ for example models.
+
+  .. image:: https://www.gstatic.com/mujoco/model/texture/cube_ramps.png
+     :align: left
+     :width: 45%
+     :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/cube_ramps.xml
+
+  .. image:: https://www.gstatic.com/mujoco/model/texture/skybox_sunset.png
+     :align: right
+     :width: 45%
+     :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/skybox_sunset.xml
+
+  .. container:: custom-clear
+
+     .. raw:: html
+
+        <div style="clear: both;"></div>
 - Added :ref:`texture<asset-hfield-texture>` to :ref:`hfield<asset-hfield>` (``mjsHField.texture``), allowing height
   fields to source float32 elevation data directly from 2D :ref:`builtin textures<asset-texture>` before RGB
   colorization and marks, with optional :ref:`nrow<asset-hfield-nrow>` and :ref:`ncol<asset-hfield-ncol>` overrides

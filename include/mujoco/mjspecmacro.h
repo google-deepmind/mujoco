@@ -397,6 +397,8 @@
     X   ( mjtMark,        mark,         1  ) \
     XVEC( double,         rgb1,         3  ) \
     XVEC( double,         rgb2,         3  ) \
+    X   ( mjDoubleVec*,   colors,       1  ) \
+    X   ( mjDoubleVec*,   stops,        1  ) \
     XVEC( double,         markrgb,      3  ) \
     X   ( double,         random,       1  ) \
     X   ( int,            height,       1  ) \

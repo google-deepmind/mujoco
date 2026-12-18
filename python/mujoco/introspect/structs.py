@@ -9567,6 +9567,20 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='second color for builtin',
              ),
              StructFieldDecl(
+                 name='colors',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjDoubleVec'),
+                 ),
+                 doc='multi-stop RGB color ramp (3*k values, k >= 2)',
+             ),
+             StructFieldDecl(
+                 name='stops',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjDoubleVec'),
+                 ),
+                 doc='stop positions in [0, 1] matching colors (optional)',
+             ),
+             StructFieldDecl(
                  name='markrgb',
                  type=ArrayType(
                      inner_type=ValueType(name='double'),

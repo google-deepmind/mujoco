@@ -277,7 +277,9 @@
                 <attribute name="builtin" type="keyword" valid_values="none gradient checker flat"/>
                 <attribute name="rgb1" type="array" array_type="float" array_size="3" default="0.8 0.8 0.8"/>
                 <attribute name="rgb2" type="array" array_type="float" array_size="3" default="0.5 0.5 0.5"/>
-                <attribute name="mark" type="keyword" valid_values="none edge cross random"/>
+                <attribute name="colors" type="array" array_type="float"/>
+                <attribute name="stops" type="array" array_type="float"/>
+                <attribute name="mark" type="keyword" valid_values="none edge cross random contour"/>
                 <attribute name="markrgb" type="array" array_type="float" array_size="3"/>
                 <attribute name="random" type="float" default="0.01"/>
                 <attribute name="width" type="int"/>
@@ -752,7 +754,9 @@
             <attribute name="builtin" type="keyword" valid_values="none gradient checker flat"/>
             <attribute name="rgb1" type="array" array_type="float" array_size="3" default="0.8 0.8 0.8"/>
             <attribute name="rgb2" type="array" array_type="float" array_size="3" default="0.5 0.5 0.5"/>
-            <attribute name="mark" type="keyword" valid_values="none edge cross random"/>
+            <attribute name="colors" type="array" array_type="float"/>
+            <attribute name="stops" type="array" array_type="float"/>
+            <attribute name="mark" type="keyword" valid_values="none edge cross random contour"/>
             <attribute name="markrgb" type="array" array_type="float" array_size="3"/>
             <attribute name="random" type="float" default="0.01"/>
             <attribute name="width" type="int"/>
@@ -1330,7 +1334,9 @@
             <attribute name="builtin" type="keyword" valid_values="none gradient checker flat"/>
             <attribute name="rgb1" type="array" array_type="float" array_size="3" default="0.8 0.8 0.8"/>
             <attribute name="rgb2" type="array" array_type="float" array_size="3" default="0.5 0.5 0.5"/>
-            <attribute name="mark" type="keyword" valid_values="none edge cross random"/>
+            <attribute name="colors" type="array" array_type="float"/>
+            <attribute name="stops" type="array" array_type="float"/>
+            <attribute name="mark" type="keyword" valid_values="none edge cross random contour"/>
             <attribute name="markrgb" type="array" array_type="float" array_size="3"/>
             <attribute name="random" type="float" default="0.01"/>
             <attribute name="width" type="int"/>

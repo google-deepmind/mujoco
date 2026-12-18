@@ -5907,10 +5907,14 @@ void mjCTexture::PointToLocal() {
   spec.data         = &spec_data_;
   spec.content_type = &spec_content_type_;
   spec.cubefiles    = &spec_cubefiles_;
+  spec.colors       = &spec_colors_;
+  spec.stops        = &spec_stops_;
   spec.info         = &info;
   file              = nullptr;
   content_type      = nullptr;
   cubefiles         = nullptr;
+  colors            = nullptr;
+  stops             = nullptr;
   data              = nullptr;
 }
 
@@ -5921,7 +5925,7 @@ void mjCTexture::PointToLocal() {
 std::string mjCTexture::AssetKey() const {
 #define X(type, name, dim) +1
 #define XVEC(type, name, dim) +1
-  static_assert((0 MJSTEXTURE_FIELDS) == 22,
+  static_assert((0 MJSTEXTURE_FIELDS) == 24,
                 "a field was added to mjsTexture: decide whether AssetKey reads it");
 #undef X
 #undef XVEC
@@ -5939,6 +5943,10 @@ std::string mjCTexture::AssetKey() const {
   mjuu_addkey(key, s.mark);
   mjuu_addkey(key, s.rgb1);
   mjuu_addkey(key, s.rgb2);
+  mjuu_addkey(key, spec_colors_.size());
+  for (double v : spec_colors_) { mjuu_addkey(key, v); }
+  mjuu_addkey(key, spec_stops_.size());
+  for (double v : spec_stops_) { mjuu_addkey(key, v); }
   mjuu_addkey(key, s.markrgb);
   mjuu_addkey(key, s.random);
   mjuu_addkey(key, s.height);
@@ -5960,6 +5968,8 @@ void mjCTexture::CopyFromSpec() {
   file_         = spec_file_;
   content_type_ = spec_content_type_;
   cubefiles_    = spec_cubefiles_;
+  colors_       = spec_colors_;
+  stops_        = spec_stops_;
 
   // the buffer given by the user, if any; otherwise Compile fills the data
   data_ = spec_data_;
@@ -6060,31 +6070,146 @@ void FillBuiltin2DFace(std::byte*      rgb,
   }
 }
 
+
+// sRGB transfer functions (IEC 61966-2-1)
+double SrgbToLinear(double c) {
+  return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+}
+
+
+double LinearToSrgb(double c) {
+  c = std::clamp(c, 0.0, 1.0);
+  return c <= 0.0031308 ? 12.92 * c : 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
+}
+
+
+// Oklab color coordinates (Bjorn Ottosson, 2020)
+struct Oklab {
+  double L, a, b;
+};
+
+
+Oklab RgbToOklab(double r, double g, double b, bool is_srgb) {
+  if (is_srgb) {
+    r = SrgbToLinear(r);
+    g = SrgbToLinear(g);
+    b = SrgbToLinear(b);
+  }
+  double l  = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b;
+  double m  = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b;
+  double s  = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b;
+  double l_ = std::cbrt(l);
+  double m_ = std::cbrt(m);
+  double s_ = std::cbrt(s);
+  return {
+      0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+      1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+      0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
+  };
+}
+
+
+void OklabToRgb(double L, double a, double b, bool is_srgb, double rgb[3]) {
+  double l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  double m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  double s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+  double l  = l_ * l_ * l_;
+  double m  = m_ * m_ * m_;
+  double s  = s_ * s_ * s_;
+  double r  = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  double g  = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  double bl = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+  if (is_srgb) {
+    rgb[0] = LinearToSrgb(r);
+    rgb[1] = LinearToSrgb(g);
+    rgb[2] = LinearToSrgb(bl);
+  } else {
+    rgb[0] = std::clamp(r, 0.0, 1.0);
+    rgb[1] = std::clamp(g, 0.0, 1.0);
+    rgb[2] = std::clamp(bl, 0.0, 1.0);
+  }
+}
+
+
+std::byte DoubleToByteRound(double c) {
+  return static_cast<std::byte>(std::clamp<int>(static_cast<int>(std::lround(255.0 * c)), 0, 255));
+}
+
+
+// colorize a scalar field in [0, 1] using a multi-stop Oklab color ramp
+void ColorizeRamp(std::byte*                 rgb,
+                  const std::vector<float>&  scalar,
+                  const std::vector<double>& colors,
+                  const std::vector<double>& stops,
+                  bool                       is_srgb) {
+  const size_t        ncolor = colors.size() / 3;
+  std::vector<Oklab>  lab(ncolor);
+  std::vector<double> pos(ncolor);
+  for (size_t k = 0; k < ncolor; k++) {
+    lab[k] = RgbToOklab(colors[3 * k + 0], colors[3 * k + 1], colors[3 * k + 2], is_srgb);
+    pos[k] = stops.empty() ? static_cast<double>(k) / static_cast<double>(ncolor - 1) : stops[k];
+  }
+
+  for (size_t i = 0; i < scalar.size(); i++) {
+    double t = scalar[i];
+    if (t <= pos.front()) {
+      for (int j = 0; j < 3; j++) { rgb[3 * i + j] = DoubleToByteRound(colors[j]); }
+      continue;
+    }
+    if (t >= pos.back()) {
+      for (int j = 0; j < 3; j++) {
+        rgb[3 * i + j] = DoubleToByteRound(colors[3 * (ncolor - 1) + j]);
+      }
+      continue;
+    }
+    // endpoint checks guarantee pos[hi - 1] < t <= pos[hi], so repeated stops pick the left color
+    auto   it = std::lower_bound(pos.begin() + 1, pos.end(), t);
+    size_t hi = static_cast<size_t>(it - pos.begin());
+    size_t lo = hi - 1;
+    double u  = (t - pos[lo]) / (pos[hi] - pos[lo]);
+    double out[3];
+    OklabToRgb((1.0 - u) * lab[lo].L + u * lab[hi].L,
+               (1.0 - u) * lab[lo].a + u * lab[hi].a,
+               (1.0 - u) * lab[lo].b + u * lab[hi].b,
+               is_srgb,
+               out);
+    for (int j = 0; j < 3; j++) { rgb[3 * i + j] = DoubleToByteRound(out[j]); }
+  }
+}
+
+
+// draw 1-pixel uphill contour lines where adjacent pixels cross a quantized scalar level
+void DrawContourMarks(
+    std::byte* rgb, const float* scalar, const std::byte* RGBm, int width, int height) {
+  constexpr int kDefaultContourLevels = 10;
+  auto          level                 = [](float t) -> int {
+    int l = static_cast<int>(std::floor(t * kDefaultContourLevels));
+    return std::clamp(l, 0, kDefaultContourLevels - 1);
+  };
+  for (int r = 0; r < height; r++) {
+    for (int c = 0; c < width; c++) {
+      int  l    = level(scalar[(size_t)r * width + c]);
+      bool edge = (c > 0 && l > level(scalar[(size_t)r * width + (c - 1)])) ||
+                  (c + 1 < width && l > level(scalar[(size_t)r * width + (c + 1)])) ||
+                  (r > 0 && l > level(scalar[(size_t)(r - 1) * width + c])) ||
+                  (r + 1 < height && l > level(scalar[(size_t)(r + 1) * width + c]));
+      if (edge) { memcpy(rgb + 3 * ((size_t)r * width + c), RGBm, 3); }
+    }
+  }
+}
+
+
+// validate pixel count and zero-allocate a float32 scalar buffer
+void AllocateScalar(const mjCBase* obj, std::int64_t npix, std::vector<float>& out) {
+  if (npix <= 0 || static_cast<std::uint64_t>(npix) > out.max_size()) {
+    throw mjCError(obj, "Builtin texture too large");
+  }
+  try {
+    out.assign(static_cast<size_t>(npix), 0.0f);
+  } catch (const std::bad_alloc&) { throw mjCError(obj, "Could not allocate memory for texture"); }
+}
+
 }  // namespace
-
-
-// interpolate between colors based on value in (-1, +1)
-static void interp(std::byte* rgb, const double* rgb1, const double* rgb2, double pos) {
-  BlendRgb(rgb, rgb1, rgb2, Sigmoid(pos));
-}
-
-
-// make checker pattern for one side
-static void checker(
-    std::byte* rgb, const std::byte* RGB1, const std::byte* RGB2, int width, int height) {
-  for (int r = 0; r < height / 2; r++) {
-    for (int c = 0; c < width / 2; c++) { memcpy(rgb + 3 * (r * width + c), RGB1, 3); }
-  }
-  for (int r = height / 2; r < height; r++) {
-    for (int c = width / 2; c < width; c++) { memcpy(rgb + 3 * (r * width + c), RGB1, 3); }
-  }
-  for (int r = 0; r < height / 2; r++) {
-    for (int c = width / 2; c < width; c++) { memcpy(rgb + 3 * (r * width + c), RGB2, 3); }
-  }
-  for (int r = height / 2; r < height; r++) {
-    for (int c = 0; c < width / 2; c++) { memcpy(rgb + 3 * (r * width + c), RGB2, 3); }
-  }
-}
 
 
 // draw edge or cross mark on one RGB texture face
@@ -6137,15 +6262,8 @@ static void FillUndefinedCubeFaces(std::vector<std::byte>& data,
 
 // evaluate the 2D builtin scalar field in [0, 1] directly at (w, h)
 void mjCTexture::EvalScalar2D(int w, int h, std::vector<float>& out) const {
-  const std::int64_t npix_i64 = static_cast<std::int64_t>(w) * h;
-  if (w < 1 || h < 1 || npix_i64 <= 0 || static_cast<std::uint64_t>(npix_i64) > out.max_size()) {
-    throw mjCError(this, "Builtin texture too large");
-  }
-  try {
-    out.assign(static_cast<size_t>(npix_i64), 0.0f);
-  } catch (const std::bad_alloc& e) {
-    throw mjCError(this, "Could not allocate memory for texture");
-  }
+  if (w < 1 || h < 1) { throw mjCError(this, "Builtin texture too large"); }
+  AllocateScalar(this, static_cast<std::int64_t>(w) * h, out);
   FillBuiltin2DFace(nullptr, out.data(), w, h, builtin, rgb1, rgb2, nullptr, nullptr);
 }
 
@@ -6159,25 +6277,26 @@ void mjCTexture::Builtin2D(void) {
     RGBm[j] = (std::byte)(255 * markrgb[j]);
   }
 
-  // allocate float32 scalar field only when requested (e.g. by a height field)
-  const std::int64_t npix_i64 = static_cast<std::int64_t>(width) * height;
-  const size_t       npix     = static_cast<size_t>(npix_i64);
-  float*             scalar   = nullptr;
-  if (need_scalar_) {
-    if (npix_i64 <= 0 || static_cast<std::uint64_t>(npix_i64) > scalar_.max_size()) {
-      throw mjCError(this, "Builtin texture too large");
-    }
-    try {
-      scalar_.assign(npix, 0.0f);
-    } catch (const std::bad_alloc& e) {
-      throw mjCError(this, "Could not allocate memory for texture");
-    }
-    scalar = scalar_.data();
+  // allocate float32 scalar field only when needed (hfield, color ramp, or contour marks)
+  const bool          use_ramp    = !colors_.empty();
+  const bool          want_scalar = need_scalar_ || use_ramp || mark == mjMARK_CONTOUR;
+  std::vector<float>  local_scalar;
+  std::vector<float>* scalar_vec = nullptr;
+  float*              scalar     = nullptr;
+  if (want_scalar) {
+    scalar_vec = need_scalar_ ? &scalar_ : &local_scalar;
+    AllocateScalar(this, static_cast<std::int64_t>(width) * height, *scalar_vec);
+    scalar = scalar_vec->data();
   }
+  std::byte* rgb = use_ramp ? nullptr : data_.data();
 
   //------------------ face
 
-  FillBuiltin2DFace(data_.data(), scalar, width, height, builtin, rgb1, rgb2, RGB1, RGB2);
+  FillBuiltin2DFace(rgb, scalar, width, height, builtin, rgb1, rgb2, RGB1, RGB2);
+
+  if (use_ramp) {
+    ColorizeRamp(data_.data(), *scalar_vec, colors_, stops_, colorspace == mjCOLORSPACE_SRGB);
+  }
 
   //------------------ marks
 
@@ -6190,81 +6309,132 @@ void mjCTexture::Builtin2D(void) {
   else if (mark == mjMARK_RANDOM && random > 0) {
     randomdot(data_.data(), markrgb, width, height, random);
   }
+
+  // contour lines
+  else if (mark == mjMARK_CONTOUR) {
+    DrawContourMarks(data_.data(), scalar, RGBm, width, height);
+  }
 }
 
 
 // make builtin: Cube
 void mjCTexture::BuiltinCube(void) {
-  std::byte RGB1[3], RGB2[3], RGBm[3], RGBi[3];
-  int       w = width;
+  int w = width;
   if (w > std::numeric_limits<int>::max() / w) {
     throw mjCError(this, "Cube texture width is too large.");
   }
-  mjtSize ww = width * width;
+  mjtSize ww = (mjtSize)w * (mjtSize)w;
 
-  // convert fixed colors
+  std::byte RGB1[3], RGB2[3], RGBm[3];
   for (int j = 0; j < 3; j++) {
     RGB1[j] = (std::byte)(255 * rgb1[j]);
     RGB2[j] = (std::byte)(255 * rgb2[j]);
     RGBm[j] = (std::byte)(255 * markrgb[j]);
   }
 
+  // allocate float32 scalar field only when needed (color ramp or contour marks)
+  const bool         use_ramp    = !colors_.empty();
+  const bool         want_scalar = use_ramp || mark == mjMARK_CONTOUR;
+  std::vector<float> scalar_vec;
+  float*             scalar = nullptr;
+  if (want_scalar) {
+    AllocateScalar(this, 6 * static_cast<std::int64_t>(ww), scalar_vec);
+    scalar = scalar_vec.data();
+  }
+  std::byte* rgb = use_ramp ? nullptr : data_.data();
+
   //------------------ faces
 
   // gradient
   if (builtin == mjBUILTIN_GRADIENT) {
-    if (ww > std::numeric_limits<std::int64_t>::max() / 18) {
-      throw mjCError(this, "Gradient texture width is too large.");
-    }
+    std::byte RGBi[3];
     for (int r = 0; r < w; r++) {
+      double y = w > 1 ? 1.0 - 2.0 * r / ((double)(w - 1)) : 0.0;
       for (int c = 0; c < w; c++) {
         // compute normalized pixel coordinates
-        double x = 2 * c / ((double)(w - 1)) - 1;
-        double y = 1 - 2 * r / ((double)(w - 1));
+        double x = w > 1 ? 2.0 * c / ((double)(w - 1)) - 1.0 : 0.0;
 
         // compute normalized elevation for sides and up/down
-        double elside = asin(y / sqrt(1 + x * x + y * y)) / (0.5 * mjPI);
-        double elup   = 1 - acos(1.0 / sqrt(1 + x * x + y * y)) / (0.5 * mjPI);
+        double  elside = asin(y / sqrt(1 + x * x + y * y)) / (0.5 * mjPI);
+        double  elup   = 1 - acos(1.0 / sqrt(1 + x * x + y * y)) / (0.5 * mjPI);
+        double  aside  = Sigmoid(elside);
+        double  aup    = Sigmoid(elup);
+        double  adown  = Sigmoid(-elup);
+        mjtSize idx    = (mjtSize)r * w + c;
 
-        // set sides
-        interp(RGBi, rgb1, rgb2, elside);
-        memcpy(data_.data() + 0 * 3 * ww + 3 * (r * w + c), RGBi, 3);  // 0: right
-        memcpy(data_.data() + 1 * 3 * ww + 3 * (r * w + c), RGBi, 3);  // 1: left
-        memcpy(data_.data() + 4 * 3 * ww + 3 * (r * w + c), RGBi, 3);  // 4: front
-        memcpy(data_.data() + 5 * 3 * ww + 3 * (r * w + c), RGBi, 3);  // 5: back
+        if (rgb) {
+          // set sides
+          BlendRgb(RGBi, rgb1, rgb2, aside);
+          memcpy(rgb + 0 * 3 * ww + 3 * idx, RGBi, 3);  // 0: right
+          memcpy(rgb + 1 * 3 * ww + 3 * idx, RGBi, 3);  // 1: left
+          memcpy(rgb + 4 * 3 * ww + 3 * idx, RGBi, 3);  // 4: front
+          memcpy(rgb + 5 * 3 * ww + 3 * idx, RGBi, 3);  // 5: back
 
-        // set up and down
-        interp(data_.data() + 2 * 3 * ww + 3 * (r * w + c), rgb1, rgb2, elup);   // 2: up
-        interp(data_.data() + 3 * 3 * ww + 3 * (r * w + c), rgb1, rgb2, -elup);  // 3: down
+          // set up and down
+          BlendRgb(rgb + 2 * 3 * ww + 3 * idx, rgb1, rgb2, aup);    // 2: up
+          BlendRgb(rgb + 3 * 3 * ww + 3 * idx, rgb1, rgb2, adown);  // 3: down
+        }
+        if (scalar) {
+          float tside          = (float)(1.0 - aside);
+          scalar[0 * ww + idx] = tside;                 // 0: right
+          scalar[1 * ww + idx] = tside;                 // 1: left
+          scalar[2 * ww + idx] = (float)(1.0 - aup);    // 2: up
+          scalar[3 * ww + idx] = (float)(1.0 - adown);  // 3: down
+          scalar[4 * ww + idx] = tside;                 // 4: front
+          scalar[5 * ww + idx] = tside;                 // 5: back
+        }
       }
     }
   }
 
   // checker
   else if (builtin == mjBUILTIN_CHECKER) {
-    checker(data_.data() + 0 * 3 * ww, RGB1, RGB2, w, w);
-    checker(data_.data() + 1 * 3 * ww, RGB1, RGB2, w, w);
-    checker(data_.data() + 2 * 3 * ww, RGB1, RGB2, w, w);
-    checker(data_.data() + 3 * 3 * ww, RGB1, RGB2, w, w);
-    checker(data_.data() + 4 * 3 * ww, RGB2, RGB1, w, w);
-    checker(data_.data() + 5 * 3 * ww, RGB2, RGB1, w, w);
-  }
-
-  // flat
-  else if (builtin == mjBUILTIN_FLAT) {
     for (int r = 0; r < w; r++) {
+      bool top = r < w / 2;
       for (int c = 0; c < w; c++) {
-        // set sides and up
-        memcpy(data_.data() + 0 * 3 * ww + 3 * (r * w + c), RGB1, 3);
-        memcpy(data_.data() + 1 * 3 * ww + 3 * (r * w + c), RGB1, 3);
-        memcpy(data_.data() + 2 * 3 * ww + 3 * (r * w + c), RGB1, 3);
-        memcpy(data_.data() + 4 * 3 * ww + 3 * (r * w + c), RGB1, 3);
-        memcpy(data_.data() + 5 * 3 * ww + 3 * (r * w + c), RGB1, 3);
-
-        // set down
-        memcpy(data_.data() + 3 * 3 * ww + 3 * (r * w + c), RGB2, 3);
+        bool    alt = (top != (c < w / 2));
+        mjtSize idx = (mjtSize)r * w + c;
+        if (rgb) {
+          const std::byte* c0 = alt ? RGB2 : RGB1;
+          const std::byte* c1 = alt ? RGB1 : RGB2;
+          memcpy(rgb + 0 * 3 * ww + 3 * idx, c0, 3);
+          memcpy(rgb + 1 * 3 * ww + 3 * idx, c0, 3);
+          memcpy(rgb + 2 * 3 * ww + 3 * idx, c0, 3);
+          memcpy(rgb + 3 * 3 * ww + 3 * idx, c0, 3);
+          memcpy(rgb + 4 * 3 * ww + 3 * idx, c1, 3);
+          memcpy(rgb + 5 * 3 * ww + 3 * idx, c1, 3);
+        }
+        if (scalar) {
+          float t0             = alt ? 1.0f : 0.0f;
+          float t1             = alt ? 0.0f : 1.0f;
+          scalar[0 * ww + idx] = t0;
+          scalar[1 * ww + idx] = t0;
+          scalar[2 * ww + idx] = t0;
+          scalar[3 * ww + idx] = t0;
+          scalar[4 * ww + idx] = t1;
+          scalar[5 * ww + idx] = t1;
+        }
       }
     }
+  }
+
+  // flat: sides and up are rgb1 (scalar 0.0f), down is rgb2 (scalar 1.0f)
+  else if (builtin == mjBUILTIN_FLAT) {
+    if (rgb) {
+      for (mjtSize i = 0; i < ww; i++) {
+        memcpy(rgb + 0 * 3 * ww + 3 * i, RGB1, 3);
+        memcpy(rgb + 1 * 3 * ww + 3 * i, RGB1, 3);
+        memcpy(rgb + 2 * 3 * ww + 3 * i, RGB1, 3);
+        memcpy(rgb + 3 * 3 * ww + 3 * i, RGB2, 3);
+        memcpy(rgb + 4 * 3 * ww + 3 * i, RGB1, 3);
+        memcpy(rgb + 5 * 3 * ww + 3 * i, RGB1, 3);
+      }
+    }
+    if (scalar) { std::fill(scalar + 3 * ww, scalar + 4 * ww, 1.0f); }
+  }
+
+  if (use_ramp) {
+    ColorizeRamp(data_.data(), scalar_vec, colors_, stops_, colorspace == mjCOLORSPACE_SRGB);
   }
 
   //------------------ marks
@@ -6277,6 +6447,13 @@ void mjCTexture::BuiltinCube(void) {
   // random dots
   else if (mark == mjMARK_RANDOM && random > 0) {
     randomdot(data_.data(), markrgb, w, height, random);
+  }
+
+  // contour lines
+  else if (mark == mjMARK_CONTOUR) {
+    for (mjtSize j = 0; j < 6; j++) {
+      DrawContourMarks(data_.data() + j * 3 * ww, scalar + j * ww, RGBm, w, w);
+    }
   }
 }
 
@@ -6739,6 +6916,39 @@ void mjCTexture::Compile(const mjVFS* vfs) {
   else if (builtin != mjBUILTIN_NONE) {
     // builtin textures are generated with 3 channels
     if (nchannel != 3) { throw mjCError(this, "builtin textures must have 3 channels"); }
+
+    // validate multi-stop color ramp if specified
+    if (!stops_.empty() && colors_.empty()) {
+      throw mjCError(this, "texture 'stops' requires 'colors'");
+    }
+    if (!colors_.empty()) {
+      if (colors_.size() < 6 || colors_.size() % 3 != 0) {
+        throw mjCError(this, "texture 'colors' must contain at least 2 RGB triples (3*k values)");
+      }
+      for (double v : colors_) {
+        if (!(v >= 0.0 && v <= 1.0)) {
+          throw mjCError(this, "texture 'colors' values must be in [0, 1]");
+        }
+      }
+      size_t ncolor = colors_.size() / 3;
+      if (!stops_.empty()) {
+        if (stops_.size() != ncolor) {
+          throw mjCError(this,
+                         "texture 'stops' length (%d) must match number of colors (%d)",
+                         nullptr,
+                         (int)stops_.size(),
+                         (int)ncolor);
+        }
+        for (size_t i = 0; i < ncolor; i++) {
+          if (!(stops_[i] >= 0.0 && stops_[i] <= 1.0)) {
+            throw mjCError(this, "texture 'stops' values must be in [0, 1]");
+          }
+          if (i > 0 && stops_[i] < stops_[i - 1]) {
+            throw mjCError(this, "texture 'stops' must be non-decreasing");
+          }
+        }
+      }
+    }
 
     // check width
     if (width < 1) { throw mjCError(this, "Invalid width of builtin texture"); }

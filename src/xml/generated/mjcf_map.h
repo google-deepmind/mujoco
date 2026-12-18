@@ -239,12 +239,13 @@ inline constexpr int builtin_sz = 4;
 
 // enum mark
 inline constexpr mjMap mark_map[] = {
-  {"none",    mjMARK_NONE},
-  {"edge",    mjMARK_EDGE},
-  {"cross",   mjMARK_CROSS},
-  {"random",  mjMARK_RANDOM},
+  {"none",     mjMARK_NONE},
+  {"edge",     mjMARK_EDGE},
+  {"cross",    mjMARK_CROSS},
+  {"random",   mjMARK_RANDOM},
+  {"contour",  mjMARK_CONTOUR},
 };
-inline constexpr int mark_sz = 4;
+inline constexpr int mark_sz = 5;
 
 // enum actuatortype
 inline constexpr mjMap actuatortype_map[] = {

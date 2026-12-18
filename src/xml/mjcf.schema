@@ -266,6 +266,7 @@ enum mark : mjtMark {
   edge     = mjMARK_EDGE
   cross    = mjMARK_CROSS
   random   = mjMARK_RANDOM
+  contour  = mjMARK_CONTOUR
 }
 
 enum actuatortype : mjtActuator {   # the element an actuator is written with
@@ -1003,6 +1004,8 @@ element texture : mjsTexture {
   builtin            : enum<builtin>
   rgb1               : double[3] = {0.8, 0.8, 0.8} (dim=1)
   rgb2               : double[3] = {0.5, 0.5, 0.5} (dim=1)
+  colors             : double[] (dim=1)
+  stops              : double[] (dim=1)
   mark               : enum<mark>
   markrgb            : double[3] (dim=1)
   random             : double = 0.01 (dim=1)

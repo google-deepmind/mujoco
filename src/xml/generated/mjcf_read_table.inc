@@ -279,6 +279,8 @@ inline constexpr mjXAttr kTextureAttrs[] = {
   {"builtin", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsTexture, builtin), builtin_map, builtin_sz},
   {"rgb1", mjXAttr::kDouble, 3, true, false, false, false, (int)offsetof(mjsTexture, rgb1)},
   {"rgb2", mjXAttr::kDouble, 3, true, false, false, false, (int)offsetof(mjsTexture, rgb2)},
+  {"colors", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsTexture, colors)},
+  {"stops", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsTexture, stops)},
   {"mark", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsTexture, mark), mark_map, mark_sz},
   {"markrgb", mjXAttr::kDouble, 3, true, false, false, false, (int)offsetof(mjsTexture, markrgb)},
   {"random", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsTexture, random)},

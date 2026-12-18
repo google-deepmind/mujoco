@@ -236,6 +236,10 @@
      - :math:`1`
    * - :ref:`asset/texture/rgb2<asset-texture-rgb2>`
      - :math:`1`
+   * - :ref:`asset/texture/colors<asset-texture-colors>`
+     - :math:`1`
+   * - :ref:`asset/texture/stops<asset-texture-stops>`
+     - :math:`1`
    * - :ref:`asset/texture/markrgb<asset-texture-markrgb>`
      - :math:`1`
    * - :ref:`asset/texture/random<asset-texture-random>`

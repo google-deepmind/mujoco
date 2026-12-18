@@ -1773,9 +1773,13 @@ class mjCTexture_ : public mjCBase {
   std::string              file_;
   std::string              content_type_;
   std::vector<std::string> cubefiles_;
+  std::vector<double>      colors_;
+  std::vector<double>      stops_;
   std::string              spec_file_;
   std::string              spec_content_type_;
   std::vector<std::string> spec_cubefiles_;
+  std::vector<double>      spec_colors_;
+  std::vector<double>      spec_stops_;
   bool                     byref_ = false;  // compiled by reference: no payload in the model
 };
 
@@ -1803,14 +1807,16 @@ class mjCTexture : public mjCTexture_, private mjsTexture {
   // what compilation reads from the spec, names excluded: the key of mjs_dedupAssets
   std::string AssetKey() const;
 
-  std::string               File() const { return file_; }
-  std::string               ResolvedFilePath() const;  // modelfiledir + texturedir + file
-  std::string               get_content_type() const { return content_type_; }
-  std::vector<std::string>  get_cubefiles() const { return cubefiles_; }
-  bool                      ByReference() const { return byref_; }
-  void                      SetNeedScalar(bool need_scalar) { need_scalar_ = need_scalar; }
-  const std::vector<float>& ScalarData() const { return scalar_; }
-  void                      EvalScalar2D(int w, int h, std::vector<float>& out) const;
+  std::string                File() const { return file_; }
+  std::string                ResolvedFilePath() const;  // modelfiledir + texturedir + file
+  std::string                get_content_type() const { return content_type_; }
+  std::vector<std::string>   get_cubefiles() const { return cubefiles_; }
+  const std::vector<double>& get_colors() const { return colors_; }
+  const std::vector<double>& get_stops() const { return stops_; }
+  bool                       ByReference() const { return byref_; }
+  void                       SetNeedScalar(bool need_scalar) { need_scalar_ = need_scalar; }
+  const std::vector<float>&  ScalarData() const { return scalar_; }
+  void                       EvalScalar2D(int w, int h, std::vector<float>& out) const;
 
   // decode a texture file as compilation stores it: a PNG to the given channels, a KTX as the raw
   // blob of height 1, which requires channels 1; obj is only for error messages and may be null

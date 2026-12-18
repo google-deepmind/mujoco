@@ -849,9 +849,28 @@ void mjXWriter::OneTexture(XMLElement* elem, const mjCTexture* texture, mjCDef* 
           ? string(ncells, '.')
           : string(deftex->gridlayout, std::min<size_t>(ncells, strnlen(deftex->gridlayout, 12)));
 
+  const auto& colors    = Pick(authored_, texture->spec.colors, texture->get_colors());
+  const auto& stops     = Pick(authored_, texture->spec.stops, texture->get_stops());
+  const auto& defcolors = Pick(authored_, deftex->colors, def->Texture().get_colors());
+  const std::vector<double> empty_stops;
+  const bool  colors_len_differs = !defcolors.empty() && colors.size() != defcolors.size();
+  const auto& defstops =
+      colors_len_differs ? empty_stops : Pick(authored_, deftex->stops, def->Texture().get_stops());
+  auto write_ramp_attr =
+      [&](const char* attr, const std::vector<double>& val, const std::vector<double>& defval) {
+        if (val == defval) { return; }
+        if (!val.empty()) {
+          WriteAttrTxt(elem, attr, Numbers(val));
+        } else {
+          elem->SetAttribute(attr, "");
+        }
+      };
+
   // defaults: what differs from the parent class
   if (writingdefaults) {
     WriteAttrTable(elem, values, deftex, kTextureAttrs, kTextureAttrsN);
+    write_ramp_attr("colors", colors, defcolors);
+    write_ramp_attr("stops", stops, defstops);
     if (gridlayout != defgridlayout) { WriteAttrTxt(elem, "gridlayout", gridlayout); }
     return;
   }
@@ -874,6 +893,8 @@ void mjXWriter::OneTexture(XMLElement* elem, const mjCTexture* texture, mjCDef* 
     WriteAttrKey(elem, "mark", mark_map, mark_sz, values->mark, deftex->mark);
     WriteAttr(elem, "rgb1", 3, values->rgb1, deftex->rgb1);
     WriteAttr(elem, "rgb2", 3, values->rgb2, deftex->rgb2);
+    write_ramp_attr("colors", colors, defcolors);
+    write_ramp_attr("stops", stops, defstops);
     WriteAttr(elem, "markrgb", 3, values->markrgb, deftex->markrgb);
     WriteAttr(elem, "random", 1, &values->random, &deftex->random);
     WriteAttrInt(elem, "width", values->width, deftex->width);

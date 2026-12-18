@@ -4305,7 +4305,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjMARK_NONE", mjMARK_NONE)
     .value("mjMARK_EDGE", mjMARK_EDGE)
     .value("mjMARK_CROSS", mjMARK_CROSS)
-    .value("mjMARK_RANDOM", mjMARK_RANDOM);
+    .value("mjMARK_RANDOM", mjMARK_RANDOM)
+    .value("mjMARK_CONTOUR", mjMARK_CONTOUR);
   enum_<mjtMeshBuiltin>("mjtMeshBuiltin")
     .value("mjMESH_BUILTIN_NONE", mjMESH_BUILTIN_NONE)
     .value("mjMESH_BUILTIN_SPHERE", mjMESH_BUILTIN_SPHERE)
@@ -6236,6 +6237,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("info", &MjsText::info, &MjsText::set_info, reference());
   emscripten::class_<MjsTexture>("MjsTexture")
     .property("builtin", &MjsTexture::builtin, &MjsTexture::set_builtin)
+    .property("colors", &MjsTexture::colors, reference())
     .property("colorspace", &MjsTexture::colorspace, &MjsTexture::set_colorspace)
     .property("content_type", &MjsTexture::content_type, &MjsTexture::set_content_type, reference())
     .property("cubefiles", &MjsTexture::cubefiles, reference())
@@ -6254,6 +6256,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("random", &MjsTexture::random, &MjsTexture::set_random)
     .property("rgb1", &MjsTexture::rgb1)
     .property("rgb2", &MjsTexture::rgb2)
+    .property("stops", &MjsTexture::stops, reference())
     .property("type", &MjsTexture::type, &MjsTexture::set_type)
     .property("vflip", &MjsTexture::vflip, &MjsTexture::set_vflip)
     .property("width", &MjsTexture::width, &MjsTexture::set_width);

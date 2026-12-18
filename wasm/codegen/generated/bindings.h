@@ -3612,6 +3612,12 @@ struct MjsTexture {
   emscripten::val rgb2() const {
     return emscripten::val(emscripten::typed_memory_view(3, ptr_->rgb2));
   }
+  mjDoubleVec &colors() const {
+    return *(ptr_->colors);
+  }
+  mjDoubleVec &stops() const {
+    return *(ptr_->stops);
+  }
   emscripten::val markrgb() const {
     return emscripten::val(emscripten::typed_memory_view(3, ptr_->markrgb));
   }

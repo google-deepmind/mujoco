@@ -224,6 +224,7 @@
       <xs:enumeration value="edge"/>
       <xs:enumeration value="cross"/>
       <xs:enumeration value="random"/>
+      <xs:enumeration value="contour"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -1373,6 +1374,8 @@
     <xs:attribute name="builtin" type="kw_builtin"/>
     <xs:attribute name="rgb1" type="double3" default="0.8 0.8 0.8"/>
     <xs:attribute name="rgb2" type="double3" default="0.5 0.5 0.5"/>
+    <xs:attribute name="colors" type="doublelist"/>
+    <xs:attribute name="stops" type="doublelist"/>
     <xs:attribute name="mark" type="kw_mark"/>
     <xs:attribute name="markrgb" type="double3"/>
     <xs:attribute name="random" type="xs:double" default="0.01"/>
@@ -2136,6 +2139,8 @@
     <xs:attribute name="builtin" type="kw_builtin"/>
     <xs:attribute name="rgb1" type="double3" default="0.8 0.8 0.8"/>
     <xs:attribute name="rgb2" type="double3" default="0.5 0.5 0.5"/>
+    <xs:attribute name="colors" type="doublelist"/>
+    <xs:attribute name="stops" type="doublelist"/>
     <xs:attribute name="mark" type="kw_mark"/>
     <xs:attribute name="markrgb" type="double3"/>
     <xs:attribute name="random" type="xs:double" default="0.01"/>
