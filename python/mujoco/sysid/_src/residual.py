@@ -28,8 +28,8 @@ from mujoco.sysid._src import parameter
 from mujoco.sysid._src import signal_modifier
 from mujoco.sysid._src import timeseries
 from mujoco.sysid._src.trajectory import ModelSequences
-from mujoco.sysid._src.trajectory import SystemTrajectory
 from mujoco.sysid._src.trajectory import sysid_rollout
+from mujoco.sysid._src.trajectory import SystemTrajectory
 import numpy as np
 
 _NUM_CPUS: int = os.cpu_count() or 1
@@ -290,7 +290,7 @@ def model_residual(
     pred_state = pred_traj.state.data
 
     rollout_state_ts = timeseries.TimeSeries(
-        times=pred_state[:, 0],
+        times=pred_traj.state.times,
         data=pred_state[:, 1:],
         signal_mapping=rollout_state_mapping,
     )
@@ -351,11 +351,20 @@ def model_residual(
             measured_sensordata.signal_mapping,
         )
 
+      # Weights follow the measured layout; unknown keys raise ValueError.
+      weights = signal_modifier.resolve_sensor_weights(
+          measured_sensordata.signal_mapping,
+          sensor_weights,
+          measured_sensordata.data.shape[1],
+          valid_names=(
+              rollout_signal_mapping.keys() | rollout_state_mapping.keys()
+          ),
+      )
       res = signal_modifier.weighted_diff(
           predicted_data=pred_sensordata.data,
           measured_data=measured_sensordata.data,
           model=model,
-          sensor_weights=sensor_weights,
+          sensor_weights=weights,
       )
       res = signal_modifier.normalize_residual(res, measured_sensordata.data)
 
@@ -394,7 +403,7 @@ def build_residual_fn(**captured_kwargs):
 
       residual_fn = build_residual_fn(
           models_sequences=seqs,
-          signal_transform=transform,
+          modify_residual=transform.apply,
       )
       opt_params, result = optimize(params, residual_fn)
   """

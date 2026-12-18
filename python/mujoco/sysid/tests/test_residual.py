@@ -401,3 +401,104 @@ def test_custom_modify_residual_distinct_3d_signal_mappings():
   res = residual_fn(np.zeros(0), sysid.ParameterDict())[0][0]
   assert res.shape == (len(measured) * 3,)
   np.testing.assert_allclose(res, 0.0, atol=1e-12)
+
+
+_SLIDE_XML = """
+<mujoco>
+  <option timestep="0.01" gravity="0 0 0"/>
+  <worldbody>
+    <body name="mass">
+      <joint name="slide" type="slide" axis="1 0 0"/>
+      <geom size="0.1" mass="1"/>
+    </body>
+  </worldbody>
+  <actuator><motor name="motor" joint="slide"/></actuator>
+  <sensor>
+    <jointpos name="position" joint="slide"/>
+    <jointvel name="velocity" joint="slide"/>
+  </sensor>
+</mujoco>
+"""
+
+
+def _slide_rollout(model, n_steps=6):
+  initial_state = sysid.create_initial_state(
+      model, np.array([0.2]), np.array([0.1])
+  )
+  times = np.arange(n_steps) * model.opt.timestep
+  control = sysid.TimeSeries(times, np.full((n_steps, 1), 0.5))
+  predicted = sysid.sysid_rollout(
+      model, mujoco.MjData(model), control, initial_state
+  )[0]
+  return initial_state, control, predicted.sensordata
+
+
+def test_default_residual_weights_follow_measured_layout():
+  model = mujoco.MjModel.from_xml_string(_SLIDE_XML)
+  initial_state, control, predicted = _slide_rollout(model)
+  measured = sysid.TimeSeries.from_names(
+      predicted.times,
+      np.column_stack([predicted.data[:, 1] + 1.0, predicted.data[:, 0] + 2.0]),
+      model,
+      names=["velocity", "position"],
+  )
+  trajectory = sysid.SystemTrajectory(
+      model, control, measured, initial_state, state=None
+  )
+
+  res, _, _ = residual.model_residual(
+      np.zeros(0),
+      sysid.ParameterDict(),
+      lambda _: model,
+      trajectory,
+      n_threads=1,
+      sensor_weights={"position": 5.0},
+  )
+
+  scale = np.linalg.norm(measured.data, axis=0) / np.sqrt(2)
+  expected = np.column_stack(
+      [np.ones(len(measured)), np.full(len(measured), 10.0)]
+  )
+  np.testing.assert_allclose(res.reshape(-1, 2), expected / scale, atol=1e-12)
+
+
+def test_shared_column_sensor_weights_not_clobbered():
+  """Absent alias sharing a column must not overwrite a set sensor weight."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <worldbody><body><joint name="j"/><geom size="0.1"/></body></worldbody>
+    <sensor>
+      <jointpos name="s1" joint="j"/>
+      <jointpos name="s2" joint="j"/>
+    </sensor>
+  </mujoco>
+  """)
+  model = spec.compile()
+  initial_state = sysid.create_initial_state(model, np.array([0.2]))
+  times = np.arange(5) * model.opt.timestep
+  control = sysid.TimeSeries(times, np.zeros((5, 0)))
+  shared_map = {
+      "s1": (sysid.SignalType.MjSensor, np.array([0])),
+      "s2": (sysid.SignalType.MjSensor, np.array([0])),
+  }
+  measured = sysid.TimeSeries(times, np.ones((5, 1)), shared_map)
+  seq = sysid.ModelSequences(
+      "m",
+      spec,
+      "s",
+      initial_state,
+      control,
+      measured,
+      allow_missing_sensors=True,
+  )
+  r_unw = sysid.build_residual_fn(models_sequences=[seq], n_threads=1)(
+      np.zeros(0), sysid.ParameterDict()
+  )[0][0]
+  r_w = sysid.build_residual_fn(
+      models_sequences=[seq], n_threads=1, sensor_weights={"s1": 3.0}
+  )(np.zeros(0), sysid.ParameterDict())[0][0]
+  np.testing.assert_allclose(r_w, 3.0 * r_unw)
+  with pytest.raises(ValueError, match="Unknown sensor weight"):
+    sysid.build_residual_fn(
+        models_sequences=[seq], n_threads=1, sensor_weights={"s1_typo": 3.0}
+    )(np.zeros(0), sysid.ParameterDict())
