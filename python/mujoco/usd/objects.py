@@ -242,6 +242,7 @@ class USDMesh(USDObject):
         [3 for _ in range(mesh_facenum)]
     )
     self.usd_mesh.GetFaceVertexIndicesAttr().Set(mesh_face)
+    self._set_refinement_properties(self.usd_prim)
 
     if (
         geom.matid != -1
