@@ -9149,5 +9149,126 @@ TEST_F(MjCollisionTest, FlexDim0AdhesionForcesAndHold) {
   EXPECT_LT(dd->flexvert_xpos[5], -0.2);  // falls freely under gravity
 }
 
+TEST_F(MjCollisionTest, FilterPreContactsTieBreak) {
+  // Flat box on a flat regular heightfield cut to mjMAXCONPAIR contacts:
+  // tiny rounding-level horizontal shifts must not flip the selected contact
+  // set or cause discontinuous qacc jumps.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <size memory="20M"/>
+    <asset>
+      <hfield name="hf" nrow="31" ncol="31" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body name="box" pos="0.0031 0.0047 0.0499" euler="0 0 17">
+        <freejoint/>
+        <geom name="b" type="box" size="0.2 0.2 0.05" density="500"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, mjMAXCONPAIR);
+
+  std::vector<mjtNum> base_qpos(d->qpos, d->qpos + m->nq);
+  std::vector<mjtNum> base_qacc(d->qacc, d->qacc + m->nv);
+  std::vector<mjtNum> base_pos(3 * d->ncon);
+  for (int i = 0; i < d->ncon; ++i) {
+    mju_copy3(base_pos.data() + 3 * i, d->contact[i].pos);
+  }
+
+  const mjtNum dl = MjEps(1e-10, 1e-6);
+  for (int sgn : {-1, 1}) {
+    mj_resetData(m.get(), d.get());
+    mju_copy(d->qpos, base_qpos.data(), m->nq);
+    d->qpos[0] += sgn * dl;
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, mjMAXCONPAIR);
+    mjtNum max_pos_diff = 0;
+    for (int i = 0; i < d->ncon; ++i) {
+      max_pos_diff = mju_max(
+          max_pos_diff, mju_dist3(d->contact[i].pos, base_pos.data() + 3 * i));
+    }
+    EXPECT_LE(max_pos_diff, MjTol(1e-8, 1e-4));
+    mjtNum max_qacc_diff = 0;
+    for (int i = 0; i < m->nv; ++i) {
+      max_qacc_diff =
+          mju_max(max_qacc_diff, mju_abs(d->qacc[i] - base_qacc[i]));
+    }
+    EXPECT_LE(max_qacc_diff, MjTol(1e-5, 1e-2));
+  }
+
+  // Verify far world coordinates preserve exact tie-breaking invariance.
+  static constexpr char kFarXml[] = R"(
+  <mujoco>
+    <size memory="20M"/>
+    <asset>
+      <hfield name="hf" nrow="31" ncol="31" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf" pos="100 -50 10"/>
+      <body name="box" pos="100.0031 -49.9953 10.0499">
+        <freejoint/>
+        <geom name="b" type="box" size="0.2 0.2 0.05" density="500"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr mf = LoadModelFromString(kFarXml, error, sizeof(error));
+  ASSERT_THAT(mf.get(), NotNull()) << error;
+  MjDataPtr df = MakeData(mf);
+  mj_forward(mf.get(), df.get());
+  ASSERT_EQ(df->ncon, mjMAXCONPAIR);
+  std::vector<mjtNum> far_qpos(df->qpos, df->qpos + mf->nq);
+  std::vector<mjtNum> far_pos(3 * df->ncon);
+  for (int i = 0; i < df->ncon; ++i) {
+    mju_copy3(far_pos.data() + 3 * i, df->contact[i].pos);
+  }
+  const mjtNum dl_far = MjEps(1e-10, 1e-5);
+  mj_resetData(mf.get(), df.get());
+  mju_copy(df->qpos, far_qpos.data(), mf->nq);
+  df->qpos[0] += dl_far;
+  mj_forward(mf.get(), df.get());
+  ASSERT_EQ(df->ncon, mjMAXCONPAIR);
+  for (int i = 0; i < df->ncon; ++i) {
+    EXPECT_LE(mju_dist3(df->contact[i].pos, far_pos.data() + 3 * i),
+              MjTol(1e-8, 1e-3));
+  }
+
+  // Verify tilted box still selects the genuinely deepest contact (no washout).
+  static constexpr char kTiltXml[] = R"(
+  <mujoco>
+    <size memory="20M"/>
+    <asset>
+      <hfield name="hf" nrow="41" ncol="41" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body name="box" pos="0 0 0.047" euler="0 0.2 0">
+        <freejoint/>
+        <geom name="b" type="box" size="0.2 0.2 0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr mt = LoadModelFromString(kTiltXml, error, sizeof(error));
+  ASSERT_THAT(mt.get(), NotNull()) << error;
+  MjDataPtr dt = MakeData(mt);
+  mj_forward(mt.get(), dt.get());
+  ASSERT_EQ(dt->ncon, mjMAXCONPAIR);
+  mjtNum deepest_x = 0;
+  mjtNum min_dist = mjMAXVAL;
+  for (int i = 0; i < dt->ncon; ++i) {
+    if (dt->contact[i].dist < min_dist) {
+      min_dist = dt->contact[i].dist;
+      deepest_x = dt->contact[i].pos[0];
+    }
+  }
+  // +Y tilt pushes +X edge downward into the hfield.
+  EXPECT_GT(deepest_x, 0.15);
+}
+
 }  // namespace
 }  // namespace mujoco

@@ -129,6 +129,8 @@ Bug fixes
 - Fixed an ``ImportError`` when importing ``mujoco.rendering.filament.renderer`` on Python 3.11. Previously, the module
   imported ``collections.abc.Buffer``, which only exists in Python 3.12 and later (:issue:`3726`, reported by
   :github:user:`wpumacay`). Based on a fix by :github:user:`guptaishaan`.
+- Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
+  floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------

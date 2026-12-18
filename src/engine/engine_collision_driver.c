@@ -4528,6 +4528,171 @@ static void resolveRejectedPreContacts(mjContactArg* arg) {
 }
 
 
+// subsample precontacts in [start, end) down to mjMAXCONPAIR via furthest-point sampling
+static mjNOINLINE void subsamplePreContacts(mjData* d, mjContactArg* arg,
+                                            int start, int end, int count) {
+  mj_markStack(d);
+  mjtNum* min_dist = mjSTACKALLOC(d, count, mjtNum);
+  mjtNum* px = mjSTACKALLOC(d, count, mjtNum);
+  mjtNum* py = mjSTACKALLOC(d, count, mjtNum);
+  mjtNum* pz = mjSTACKALLOC(d, count, mjtNum);
+
+  // compute bounding box and max depth for tie-breaking
+  mjtNum bmin[3] = { mjMAXVAL,  mjMAXVAL,  mjMAXVAL};
+  mjtNum bmax[3] = {-mjMAXVAL, -mjMAXVAL, -mjMAXVAL};
+  mjtNum maxdepth = -mjMAXVAL;
+  mjtNum absmax = 0;
+  int best = -1;
+  int idx = 0;
+  for (int k = start; k < end; k++) {
+    int conpos = arg->pairbuffer[k].conpos;
+    int ncon = arg->nconbuffer[k];
+    for (int c = 0; c < ncon; c++, idx++) {
+      const mjPreContact* con = arg->conbuffer + conpos + c;
+      min_dist[idx] = mjMAXVAL;
+      mjtNum pos_x = con->pos[0];
+      mjtNum pos_y = con->pos[1];
+      mjtNum pos_z = con->pos[2];
+      px[idx] = pos_x;
+      py[idx] = pos_y;
+      pz[idx] = pos_z;
+      mjtNum depth = -con->dist;
+      if (depth > maxdepth) {
+        maxdepth = depth;
+        best = idx;
+      }
+      if (pos_x < bmin[0]) bmin[0] = pos_x;
+      if (pos_x > bmax[0]) bmax[0] = pos_x;
+      if (pos_y < bmin[1]) bmin[1] = pos_y;
+      if (pos_y > bmax[1]) bmax[1] = pos_y;
+      if (pos_z < bmin[2]) bmin[2] = pos_z;
+      if (pos_z > bmax[2]) bmax[2] = pos_z;
+      mjtNum ax = mju_abs(pos_x), ay = mju_abs(pos_y), az = mju_abs(pos_z);
+      if (ax > absmax) absmax = ax;
+      if (ay > absmax) absmax = ay;
+      if (az > absmax) absmax = az;
+    }
+  }
+
+  mjtNum span = mju_dist3(bmax, bmin);
+  mjtNum scale = mju_max(span, absmax);
+  const mjtNum rel_tol = sizeof(mjtNum) == sizeof(double) ? (mjtNum)1e-12 : (mjtNum)1e-5f;
+  mjtNum pos_tol = rel_tol * scale;
+  mjtNum depth_tol = rel_tol * mju_max(mju_abs(maxdepth), scale);
+
+  // start with earliest pre-contact within tolerance of the deepest penetration
+  if (best > 0 && depth_tol > 0) {
+    mjtNum depth_thresh = maxdepth - depth_tol;
+    idx = 0;
+    for (int k = start; k < end && idx < best; k++) {
+      int conpos = arg->pairbuffer[k].conpos;
+      int ncon = arg->nconbuffer[k];
+      for (int c = 0; c < ncon && idx < best; c++, idx++) {
+        if (-arg->conbuffer[conpos+c].dist >= depth_thresh) {
+          best = idx;
+          break;
+        }
+      }
+    }
+  }
+
+  // greedy furthest-point selection (ties within tolerance keep earliest candidate)
+  // selected contacts are marked with min_dist[i] = -1
+  int nselected = 0;
+  while (best >= 0) {
+    min_dist[best] = -1;
+    if (++nselected == mjMAXCONPAIR) {
+      break;
+    }
+    mjtNum bx = px[best];
+    mjtNum by = py[best];
+    mjtNum bz = pz[best];
+    mjtNum4 vbx = v4_splat(bx);
+    mjtNum4 vby = v4_splat(by);
+    mjtNum4 vbz = v4_splat(bz);
+    mjtNum4 vmax = v4_splat(-1);
+
+    int i = 0;
+    for (; i + 4 <= count; i += 4) {
+      mjtNum4 dx = v4_sub(v4_load(px + i), vbx);
+      mjtNum4 dy = v4_sub(v4_load(py + i), vby);
+      mjtNum4 dz = v4_sub(v4_load(pz + i), vbz);
+      mjtNum4 d2 = v4_add(v4_add(v4_mul(dx, dx), v4_mul(dy, dy)), v4_mul(dz, dz));
+      mjtNum4 md = v4_min(d2, v4_load(min_dist + i));
+      v4_store(min_dist + i, md);
+      vmax = v4_max(md, vmax);
+    }
+    mjtNum max_d2 = hmax4(vmax);
+    for (; i < count; i++) {
+      mjtNum dx = px[i] - bx;
+      mjtNum dy = py[i] - by;
+      mjtNum dz = pz[i] - bz;
+      mjtNum d2 = dx*dx + dy*dy + dz*dz;
+      mjtNum md = min_dist[i];
+      if (d2 < md) {
+        md = d2;
+        min_dist[i] = md;
+      }
+      if (md > max_d2) {
+        max_d2 = md;
+      }
+    }
+
+    int nextbest = -1;
+    if (max_d2 >= 0) {
+      mjtNum thresh = max_d2;
+      if (pos_tol > 0) {
+        mjtNum max_d = mju_sqrt(max_d2);
+        thresh = (max_d > pos_tol) ? (max_d - pos_tol) * (max_d - pos_tol) : 0;
+        if (thresh > max_d2) {
+          thresh = max_d2;
+        }
+      }
+      mjtNum4 vthresh = v4_splat(thresh);
+      int j = 0;
+      for (; j + 4 <= count; j += 4) {
+        int mask = v4_movemask(v4_cmpge(v4_load(min_dist + j), vthresh));
+        if (mask) {
+          nextbest = j + ((mask & 1) ? 0 : (mask & 2) ? 1 : (mask & 4) ? 2 : 3);
+          break;
+        }
+      }
+      if (nextbest < 0) {
+        for (; j < count; j++) {
+          if (min_dist[j] >= thresh) {
+            nextbest = j;
+            break;
+          }
+        }
+      }
+    }
+
+    best = nextbest;
+  }
+
+  // compact selected precontacts in-place and update nconbuffer
+  idx = 0;
+  for (int k = start; k < end; k++) {
+    int conpos = arg->pairbuffer[k].conpos;
+    int new_ncon = 0;
+    for (int c = 0; c < arg->nconbuffer[k]; c++, idx++) {
+      if (min_dist[idx] < 0) {
+        if (new_ncon != c) {
+          arg->conbuffer[conpos+new_ncon] = arg->conbuffer[conpos+c];
+          if (arg->flexbuffer) {
+            arg->flexbuffer[conpos+new_ncon] = arg->flexbuffer[conpos+c];
+          }
+        }
+        new_ncon++;
+      }
+    }
+    arg->nconbuffer[k] = new_ncon;
+  }
+
+  mj_freeStack(d);
+}
+
+
 // filter precontacts across a group of collision pairs down to mjMAXCONPAIR
 // the pairs of a group are contiguous, the first one is at start
 // deduplicates adjacent-seam precontacts, removes unselected precontacts in-place,
@@ -4559,90 +4724,7 @@ static inline void filterPreContacts(const mjModel* m, mjData* d, mjContactArg* 
     return;
   }
 
-  mj_markStack(d);
-  mjtByte* selected = mjSTACKALLOC(d, count, mjtByte);
-  mjtNum* min_dist = mjSTACKALLOC(d, count, mjtNum);
-  memset(selected, 0, count);
-  for (int i = 0; i < count; i++) {
-    min_dist[i] = mjMAXVAL;
-  }
-
-  // start with deepest penetrating pre-contact (skip uninitialized pre-contacts)
-  int best = -1, best_k = -1, best_c = -1;
-  mjtNum bestdist = -mjMAXVAL;
-  int idx = 0;
-  for (int k = start; k < end; k++) {
-    int conpos = arg->pairbuffer[k].conpos;
-    for (int c = 0; c < arg->nconbuffer[k]; c++, idx++) {
-      mjtNum dist = -arg->conbuffer[conpos+c].dist;
-      if (dist > bestdist) {
-        bestdist = dist;
-        best = idx;
-        best_k = k;
-        best_c = c;
-      }
-    }
-  }
-
-  // greedy furthest-point selection
-  int nselected = 0;
-  while (nselected < mjMAXCONPAIR && best >= 0) {
-    selected[best] = 1;
-    const mjtNum* bestpos = arg->conbuffer[arg->pairbuffer[best_k].conpos + best_c].pos;
-
-    int nextbest = -1, nextbest_k = -1, nextbest_c = -1;
-    mjtNum nextbestdist = -1;
-    idx = 0;
-    for (int k = start; k < end; k++) {
-      int conpos = arg->pairbuffer[k].conpos;
-      for (int c = 0; c < arg->nconbuffer[k]; c++, idx++) {
-        if (selected[idx]) {
-          continue;
-        }
-
-        const mjtNum* pos = arg->conbuffer[conpos + c].pos;
-        mjtNum dx = pos[0] - bestpos[0];
-        mjtNum dy = pos[1] - bestpos[1];
-        mjtNum dz = pos[2] - bestpos[2];
-        mjtNum d2 = dx*dx + dy*dy + dz*dz;
-        if (d2 < min_dist[idx]) {
-          min_dist[idx] = d2;
-        }
-        if (min_dist[idx] > nextbestdist) {
-          nextbestdist = min_dist[idx];
-          nextbest = idx;
-          nextbest_k = k;
-          nextbest_c = c;
-        }
-      }
-    }
-
-    nselected++;
-    best = nextbest;
-    best_k = nextbest_k;
-    best_c = nextbest_c;
-  }
-
-  // compact selected precontacts in-place and update nconbuffer
-  idx = 0;
-  for (int k = start; k < end; k++) {
-    int conpos = arg->pairbuffer[k].conpos;
-    int new_ncon = 0;
-    for (int c = 0; c < arg->nconbuffer[k]; c++, idx++) {
-      if (selected[idx]) {
-        if (new_ncon != c) {
-          arg->conbuffer[conpos+new_ncon] = arg->conbuffer[conpos+c];
-          if (arg->flexbuffer) {
-            arg->flexbuffer[conpos+new_ncon] = arg->flexbuffer[conpos+c];
-          }
-        }
-        new_ncon++;
-      }
-    }
-    arg->nconbuffer[k] = new_ncon;
-  }
-
-  mj_freeStack(d);
+  subsamplePreContacts(d, arg, start, end, count);
 }
 
 
