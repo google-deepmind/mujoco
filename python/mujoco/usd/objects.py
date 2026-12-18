@@ -271,9 +271,7 @@ class USDMesh(USDObject):
   def _get_uv_geometry(self):
     mesh_texcoord_adr_from = self.model.mesh_texcoordadr[self.dataid]
     mesh_texcoord_adr_to = (
-        self.model.mesh_texcoordadr[self.dataid + 1]
-        if self.dataid < self.model.nmesh - 1
-        else len(self.model.mesh_texcoord)
+        mesh_texcoord_adr_from + self.model.mesh_texcoordnum[self.dataid]
     )
     mesh_texcoord = self.model.mesh_texcoord[
         mesh_texcoord_adr_from:mesh_texcoord_adr_to
