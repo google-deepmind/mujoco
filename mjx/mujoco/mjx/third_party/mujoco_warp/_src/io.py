@@ -4732,8 +4732,9 @@ def reset_data(m: types.Model, d: types.Data, reset: Optional[wp.array] = None):
         return
 
     solver_niter_out[worldid] = 0
-    if worldid == 0:
-      nacon_out[0] = 0
+    if wp.static(reset is None):
+      if worldid == 0:
+        nacon_out[0] = 0
     ne_out[worldid] = 0
     nf_out[worldid] = 0
     nl_out[worldid] = 0
@@ -4826,11 +4827,12 @@ def reset_data(m: types.Model, d: types.Data, reset: Optional[wp.array] = None):
     if conid >= nacon_in[0]:
       return
 
-    worldid = contact_worldid_out[conid]
     if wp.static(reset is not None):
-      if worldid >= 0:
-        if not reset_in[worldid]:
-          return
+      worldid = contact_worldid_out[conid]
+      if worldid < 0:
+        return
+      if not reset_in[worldid]:
+        return
 
     contact_dist_out[conid] = 0.0
     contact_pos_out[conid] = wp.vec3(0.0)
@@ -4843,14 +4845,18 @@ def reset_data(m: types.Model, d: types.Data, reset: Optional[wp.array] = None):
     contact_dim_out[conid] = 0
     contact_geom_out[conid] = wp.vec2i(0, 0)
     if contact_flex_out.shape[0] > 0:
-      contact_flex_out[conid] = wp.vec2i(0, 0)
+      contact_flex_out[conid] = wp.vec2i(-1, -1)
     if contact_elem_out.shape[0] > 0:
-      contact_elem_out[conid] = wp.vec2i(0, 0)
+      contact_elem_out[conid] = wp.vec2i(-1, -1)
     if contact_vert_out.shape[0] > 0:
-      contact_vert_out[conid] = wp.vec2i(0, 0)
+      contact_vert_out[conid] = wp.vec2i(-1, -1)
     for i in range(nefcaddress):
       contact_efc_address_out[conid, i] = -1
-    contact_worldid_out[conid] = 0
+    if wp.static(reset is not None):
+      # Mark reset slots inactive inside [0, nacon) since nacon is preserved.
+      contact_worldid_out[conid] = -1
+    else:
+      contact_worldid_out[conid] = 0
     contact_type_out[conid] = 0
     contact_geomcollisionid_out[conid] = 0
     contact_adhesion_out[conid] = 0.0
@@ -5156,38 +5162,39 @@ def reset_data_keyframe(m: types.Model, d: types.Data, key: int | wp.array):
     if not wp.types.type_is_int(key.dtype):
       raise ValueError(f"key array must be of integer type, got {key.dtype}.")
     key_input = key
+
+    # Worlds whose keyframe index is out of bounds are left untouched.
+    @wp.kernel(module="unique", enable_backward=False)
+    def valid_key_mask(
+      # Model:
+      nkey: int,
+      # In:
+      key_in: wp.array[int],
+      # Out:
+      mask_out: wp.array[bool],
+    ):
+      worldid = wp.tid()
+      key = key_in[worldid]
+      mask_out[worldid] = key >= 0 and key < nkey
+
+    reset_mask = wp.empty(d.nworld, dtype=bool)
+    wp.launch(
+      valid_key_mask,
+      dim=d.nworld,
+      inputs=[m.nkey, key_input],
+      outputs=[reset_mask],
+    )
   elif isinstance(key, (int, np.integer)):
     key = int(key)
     if key < 0 or key >= m.nkey:
       raise ValueError(f"key ({key}) must be in [0, {m.nkey}).")
     key_input = wp.full(d.nworld, key, dtype=int)
+    reset_mask = None
   else:
     raise ValueError(f"key must be an int or a wp.array, got {type(key)}.")
 
-  # Worlds whose keyframe index is out of bounds are left untouched.
-  @wp.kernel(module="unique", enable_backward=False)
-  def valid_key_mask(
-    # Model:
-    nkey: int,
-    # In:
-    key_in: wp.array[int],
-    # Out:
-    mask_out: wp.array[bool],
-  ):
-    worldid = wp.tid()
-    key = key_in[worldid]
-    mask_out[worldid] = key >= 0 and key < nkey
-
-  reset_mask = wp.empty(d.nworld, dtype=bool)
-  wp.launch(
-    valid_key_mask,
-    dim=d.nworld,
-    inputs=[m.nkey, key_input],
-    outputs=[reset_mask],
-  )
-
-  # Call normal reset using the mask
-  reset_data(m, d, reset_mask)
+  # Pass reset=None for scalar keys so full-reset state (nacon, island_order) is cleared.
+  reset_data(m, d, reset=reset_mask)
 
   # Set time, qpos, qvel, act, ctrl, mocap_pos, mocap_quat, plastic from the keyframe.
   @wp.kernel(module="unique", enable_backward=False)
@@ -5222,8 +5229,9 @@ def reset_data_keyframe(m: types.Model, d: types.Data, key: int | wp.array):
   ):
     worldid = wp.tid()
 
-    if not reset_in[worldid]:
-      return
+    if wp.static(reset_mask is not None):
+      if not reset_in[worldid]:
+        return
 
     key = key_in[worldid]
     time_out[worldid] = key_time[key]
@@ -5260,7 +5268,7 @@ def reset_data_keyframe(m: types.Model, d: types.Data, key: int | wp.array):
       m.key_ctrl,
       m.key_plastic,
       key_input,
-      reset_mask,
+      reset_mask if reset_mask is not None else wp.empty(0, dtype=bool),
     ],
     outputs=[
       d.time,

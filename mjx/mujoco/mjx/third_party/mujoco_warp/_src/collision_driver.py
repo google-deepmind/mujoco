@@ -1325,6 +1325,9 @@ def _contact_surfacevel(
     return
 
   worldid = contact_worldid_in[conid]
+  if worldid < 0:
+    contact_surfacevel_out[conid] = wp.vec3(0.0)
+    return
   sv_id = worldid % geom_surfacevel.shape[0]
   sv0 = geom_surfacevel[sv_id, g0] if g0 >= 0 else vec6(0.0)
   sv1 = geom_surfacevel[sv_id, g1] if g1 >= 0 else vec6(0.0)
