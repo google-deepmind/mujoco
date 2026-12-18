@@ -155,6 +155,19 @@ def construct_ts_from_defaults(
   return selected_measured_sensordata, ts_predicted_data
 
 
+def _mappings_equal(
+    a: timeseries.SignalMappingType | None,
+    b: timeseries.SignalMappingType | None,
+) -> bool:
+  if a is b:
+    return True
+  if a is None or b is None or a.keys() != b.keys():
+    return False
+  return all(
+      a[k][0] == b[k][0] and np.array_equal(a[k][1], b[k][1]) for k in a
+  )
+
+
 # Lowest level residual function, works on one model
 def model_residual(
     x: np.ndarray,
@@ -346,7 +359,9 @@ def model_residual(
       )
       res = signal_modifier.normalize_residual(res, measured_sensordata.data)
 
-    if pred_sensordata.signal_mapping != measured_sensordata.signal_mapping:
+    if not _mappings_equal(
+        pred_sensordata.signal_mapping, measured_sensordata.signal_mapping
+    ):
       raise ValueError(
           "The observation mapping between the measured data and predicted"
           " rollout data is not the same. You have not modified the observation"

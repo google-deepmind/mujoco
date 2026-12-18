@@ -25,7 +25,6 @@ from mujoco.sysid._src.signal_transform import SignalTransform
 import numpy as np
 import pytest
 
-
 # ===========================================================================
 # Helpers
 # ===========================================================================
@@ -559,8 +558,8 @@ def test_fused_gain_and_bias_match_reference(dtype):
   bias = Parameter("bias", 0.25, 0.0, 2.0)
   params = ParameterDict({"gain": gain, "bias": bias})
   transform = SignalTransform()
-  transform.gain("selected", gain)
-  transform.bias("selected", bias)
+  transform.gain("selected", gain, target="measured")
+  transform.bias("selected", bias, target="measured")
 
   actual = transform._apply_gains_biases(series, "measured", params)
   expected = transform._apply_gains_biases_reference(series, "measured", params)
@@ -598,7 +597,11 @@ def test_undelayed_columns_bound_the_common_window(delay, map_second_column):
       mujoco.MjModel.from_xml_string("<mujoco/>"),
       return_pred_all=True,
   )
-  expected_times = np.arange(1, 5) if delay > 0 else np.arange(4)
+  if map_second_column:
+    expected_times = np.arange(1, 5) if delay > 0 else np.arange(4)
+  else:
+    # Unmapped columns are dropped, leaving only the delayed channel "a".
+    expected_times = times + delay
   np.testing.assert_array_equal(observed.times, expected_times)
   np.testing.assert_array_equal(pred.times, expected_times)
   np.testing.assert_allclose(residual, 0, atol=1e-14)
@@ -675,3 +678,260 @@ def test_shared_column_bounds_follow_the_applied_alias():
   )
   np.testing.assert_array_equal(observed.times, times)
   np.testing.assert_array_equal(residual, np.zeros((5, 1)))
+
+
+def _arm_predicted_and_reversed_measured(arm_model):
+  """Predicted in model order; measured = predicted + offset, names reversed."""
+  times = np.linspace(0.0, 1.0, 11)
+  predicted = timeseries.TimeSeries.from_names(
+      times,
+      np.random.default_rng(0).standard_normal((11, arm_model.nsensordata)),
+      arm_model,
+  )
+  names = list(predicted.signal_mapping)[::-1]
+  offsets = {name: float(i + 1) for i, name in enumerate(names)}
+  measured = timeseries.TimeSeries.from_names(
+      times,
+      np.column_stack([
+          predicted.data[:, predicted.get_indices(n)[1][0]] + offsets[n]
+          for n in names
+      ]),
+      arm_model,
+      names=names,
+  )
+  return predicted, measured, offsets
+
+
+def test_signal_transform_aligns_predicted_to_measured_layout(arm_model):
+  """Residual columns, weights and enabled sensors follow measured names."""
+  predicted, measured, offsets = _arm_predicted_and_reversed_measured(arm_model)
+  transform = SignalTransform(normalize=False)
+  transform.set_sensor_weights({"joint1_pos": 10.0})
+
+  res, pred_out, meas_out = transform.apply(
+      ParameterDict(), predicted, measured, arm_model, return_pred_all=False
+  )
+  for name, offset in offsets.items():
+    weight = 10.0 if name == "joint1_pos" else 1.0
+    cols = measured.get_indices(name)[1]
+    np.testing.assert_allclose(res[:, cols], weight * offset)
+    np.testing.assert_allclose(
+        meas_out.data[:, cols] - pred_out.data[:, cols], offset
+    )
+
+  transform.enable_sensors(["joint1_pos", "joint3_vel"])
+  res, pred_out, meas_out = transform.apply(
+      ParameterDict(), predicted, measured, arm_model, return_pred_all=False
+  )
+  assert list(meas_out.signal_mapping) == ["joint1_pos", "joint3_vel"]
+  assert list(pred_out.signal_mapping) == ["joint1_pos", "joint3_vel"]
+  for name in ("joint1_pos", "joint3_vel"):
+    weight = 10.0 if name == "joint1_pos" else 1.0
+    np.testing.assert_allclose(
+        res[:, meas_out.get_indices(name)[1]], weight * offsets[name]
+    )
+
+
+def test_signal_transform_accepts_measured_subset(arm_model):
+  predicted, measured, offsets = _arm_predicted_and_reversed_measured(arm_model)
+  subset = timeseries.TimeSeries.slice_by_name(
+      measured, ["joint2_torque", "joint4_pos"]
+  )
+  res, _, _ = SignalTransform(normalize=False).apply(
+      ParameterDict(), predicted, subset, arm_model, return_pred_all=False
+  )
+  np.testing.assert_allclose(
+      res[:, subset.get_indices("joint4_pos")[1]], offsets["joint4_pos"]
+  )
+  np.testing.assert_allclose(
+      res[:, subset.get_indices("joint2_torque")[1]], offsets["joint2_torque"]
+  )
+
+
+def test_signal_transform_gain_and_bias_default_to_predicted(arm_model):
+  times = np.linspace(0.0, 1.0, 11)
+  predicted = timeseries.TimeSeries.from_names(
+      times,
+      np.random.default_rng(1).standard_normal((11, arm_model.nsensordata)),
+      arm_model,
+  )
+  measured = timeseries.TimeSeries.from_names(
+      times, 1.5 * predicted.data + 0.2, arm_model
+  )
+  gain = Parameter("gain", 1.5, 0.5, 2.0)
+  bias = Parameter("bias", 0.2, -1.0, 1.0)
+  transform = SignalTransform(normalize=False)
+  transform.gain("*", gain)
+  transform.bias("*", bias)
+
+  res, _, _ = transform.apply(
+      _make_pdict(gain, bias), predicted, measured, arm_model, False
+  )
+  np.testing.assert_allclose(res, 0.0, atol=1e-12)
+
+
+def test_signal_transform_partial_column_mapping(arm_model):
+  """Unmapped columns in measured.data do not read uninitialized indices."""
+  predicted, measured, offsets = _arm_predicted_and_reversed_measured(arm_model)
+  # Build measured data with extra unmapped columns interleaved.
+  c0 = measured.data[:, measured.get_indices("joint1_pos")[1][0]]
+  c2 = measured.data[:, measured.get_indices("joint3_vel")[1][0]]
+  padded = np.column_stack([c0, np.full_like(c0, 999.0), c2, np.zeros_like(c0)])
+  partial_mapping = {
+      "joint1_pos": (timeseries.SignalType.MjSensor, np.array([0])),
+      "joint3_vel": (timeseries.SignalType.MjSensor, np.array([2])),
+  }
+  partial_meas = timeseries.TimeSeries(measured.times, padded, partial_mapping)
+
+  res, pred_out, meas_out = SignalTransform(normalize=False).apply(
+      ParameterDict(), predicted, partial_meas, arm_model, return_pred_all=False
+  )
+  assert res.shape == (len(measured.times), 2)
+  assert list(meas_out.signal_mapping) == ["joint1_pos", "joint3_vel"]
+  assert list(pred_out.signal_mapping) == ["joint1_pos", "joint3_vel"]
+  np.testing.assert_allclose(
+      res[:, meas_out.get_indices("joint1_pos")[1]], offsets["joint1_pos"]
+  )
+  np.testing.assert_allclose(
+      res[:, meas_out.get_indices("joint3_vel")[1]], offsets["joint3_vel"]
+  )
+
+
+def test_signal_transform_enable_sensors_shared_columns_and_empty():
+  """Step 7 matches slice_by_name column order and handles empty sensors."""
+  times = np.arange(4, dtype=float)
+  mapping = {
+      "ab": (timeseries.SignalType.CustomObs, np.array([0, 1])),
+      "b": (timeseries.SignalType.CustomObs, np.array([1])),
+      "a": (timeseries.SignalType.CustomObs, np.array([0])),
+  }
+  predicted = timeseries.TimeSeries(
+      times, np.column_stack([np.zeros(4), np.zeros(4)]), mapping
+  )
+  measured = timeseries.TimeSeries(
+      times, np.column_stack([np.ones(4), np.full(4, 2.0)]), mapping
+  )
+  model = mujoco.MjModel.from_xml_string("<mujoco/>")
+
+  transform = SignalTransform(normalize=False)
+  transform.enable_sensors(["b", "a"])
+  res, pred_out, meas_out = transform.apply(
+      ParameterDict(), predicted, measured, model, return_pred_all=False
+  )
+  np.testing.assert_allclose(res, meas_out.data - pred_out.data)
+  np.testing.assert_allclose(res[:, meas_out.get_indices("a")[1]], 1.0)
+  np.testing.assert_allclose(res[:, meas_out.get_indices("b")[1]], 2.0)
+
+  transform.enable_sensors([])
+  res_empty, pred_empty, meas_empty = transform.apply(
+      ParameterDict(), predicted, measured, model, return_pred_all=False
+  )
+  assert res_empty.shape == (4, 0)
+  assert pred_empty.data.shape == (4, 0)
+  assert meas_empty.data.shape == (4, 0)
+
+
+def test_signal_transform_mapping_edge_cases_and_shared_weights():
+  """Tests mapping guards and shared-column sensor_weights preservation."""
+  times = np.arange(4, dtype=float)
+  model = mujoco.MjModel.from_xml_string("<mujoco/>")
+  mapping = {
+      "s1": (timeseries.SignalType.CustomObs, np.array([0])),
+      "s2": (timeseries.SignalType.CustomObs, np.array([0])),
+  }
+  pred_ok = timeseries.TimeSeries(times, np.zeros((4, 1)), mapping)
+  meas_ok = timeseries.TimeSeries(times, np.ones((4, 1)), mapping)
+
+  # Shared column weight must not be overwritten by later alias not in weights.
+  res, _, _ = SignalTransform(normalize=False).apply(
+      ParameterDict(),
+      pred_ok,
+      meas_ok,
+      model,
+      False,
+      sensor_weights={"s1": 10.0},
+  )
+  np.testing.assert_allclose(res, 10.0)
+
+  # Typo'd weight keys raise ValueError; valid model keys absent from measured
+  # subset are ignored cleanly.
+  with pytest.raises(ValueError, match="Unknown sensor weight"):
+    SignalTransform(normalize=False).apply(
+        ParameterDict(),
+        pred_ok,
+        meas_ok,
+        model,
+        False,
+        sensor_weights={"s1_typo": 10.0},
+    )
+  meas_sub = timeseries.TimeSeries(
+      times, np.ones((4, 1)), {"s1": mapping["s1"]}
+  )
+  res_sub, _, _ = SignalTransform(normalize=False).apply(
+      ParameterDict(),
+      pred_ok,
+      meas_sub,
+      model,
+      False,
+      sensor_weights={"s1": 3.0, "s2": 9.0},
+  )
+  np.testing.assert_allclose(res_sub, 3.0)
+
+  # Enabled sensors absent from the measured data are named up front, unless
+  # return_pred_all skips the slicing.
+  transform = SignalTransform(normalize=False)
+  transform.enable_sensors(["s1", "s2"])
+  with pytest.raises(ValueError, match=r"measured data: \['s2'\]"):
+    transform.apply(ParameterDict(), pred_ok, meas_sub, model, False)
+  transform.apply(ParameterDict(), pred_ok, meas_sub, model, True)
+
+  # Measured-only mapping (predicted.signal_mapping=None) raises ValueError.
+  pred_unmapped = timeseries.TimeSeries(times, np.zeros((4, 1)))
+  with pytest.raises(ValueError, match="signal_mapping"):
+    SignalTransform().apply(
+        ParameterDict(), pred_unmapped, meas_ok, model, False
+    )
+
+  # Unmapped measured data with mismatched column count raises ValueError.
+  for width in (0, 2):
+    meas_bad_w = timeseries.TimeSeries(times, np.zeros((4, width)))
+    with pytest.raises(ValueError, match="width"):
+      SignalTransform().apply(
+          ParameterDict(), pred_ok, meas_bad_w, model, False
+      )
+
+  # Empty measured mapping ({}) stays empty rather than falling back via `or`.
+  meas_empty_map = timeseries.TimeSeries(times, np.ones((4, 1)), {})
+  res_0, pred_0, meas_0 = SignalTransform(normalize=False).apply(
+      ParameterDict(), pred_ok, meas_empty_map, model, False
+  )
+  assert res_0.shape == (4, 0)
+  assert pred_0.data.shape == (4, 0)
+  assert meas_0.data.shape == (4, 0)
+
+
+def test_signal_transform_enable_sensors_3d_mapping_equality():
+  """3-D sensors with enable_sensors avoid ndarray truthiness error."""
+  times = np.arange(4, dtype=float)
+  mapping = {
+      "acc": (timeseries.SignalType.CustomObs, np.array([0, 1, 2])),
+      "pos": (timeseries.SignalType.CustomObs, np.array([3])),
+  }
+  pred = timeseries.TimeSeries(times, np.zeros((4, 4)), mapping)
+  meas = timeseries.TimeSeries(times, np.ones((4, 4)), mapping)
+  model = mujoco.MjModel.from_xml_string("<mujoco/>")
+  transform = SignalTransform(normalize=False)
+  transform.enable_sensors(["acc"])
+  res, pred_out, meas_out = transform.apply(
+      ParameterDict(), pred, meas, model, return_pred_all=False
+  )
+  assert pred_out.signal_mapping is not None
+  assert meas_out.signal_mapping is not None
+  assert (
+      list(pred_out.signal_mapping) == list(meas_out.signal_mapping) == ["acc"]
+  )
+  assert pred_out.signal_mapping["acc"][0] == meas_out.signal_mapping["acc"][0]
+  np.testing.assert_array_equal(
+      pred_out.signal_mapping["acc"][1], meas_out.signal_mapping["acc"][1]
+  )
+  np.testing.assert_allclose(res, 1.0)

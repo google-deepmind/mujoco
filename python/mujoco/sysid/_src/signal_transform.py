@@ -35,11 +35,13 @@ class SignalTransform:
     transform = SignalTransform()
     transform.delay("*_pos", params["delay_pos"])
     transform.delay("*_torque", params["delay_torque"])
-    transform.gain("*_torque", params["torque_scale"], target="predicted")
+    transform.gain("*_torque", params["torque_scale"])
     transform.enable_sensors(cfg.sensors_enabled)
 
   The ``apply`` method has the same signature as ``ModifyResidualFn`` and can
-  be passed directly to ``build_residual_fn(signal_transform=transform)``.
+  be passed directly as ``build_residual_fn(modify_residual=transform.apply)``.
+  Signals are matched by name, so the measured data may hold any subset of the
+  model's sensors in any order.
   """
 
   def __init__(self, normalize: bool = True):
@@ -63,14 +65,16 @@ class SignalTransform:
       self,
       pattern: str,
       param: parameter.Parameter,
-      target: str = "both",
+      target: str = "predicted",
   ) -> None:
     """Register a multiplicative gain for sensors matching *pattern*.
 
     Args:
       pattern: fnmatch pattern matched against sensor names.
       param: Parameter whose ``.value`` is the gain factor.
-      target: One of ``"predicted"``, ``"measured"``, or ``"both"``.
+      target: One of ``"predicted"`` (default), ``"measured"``, or ``"both"``.
+        ``"both"`` is degenerate: without ``normalize`` the gain scales the
+        residual and is driven toward zero; under ``normalize`` it cancels.
     """
     if target not in ("predicted", "measured", "both"):
       raise ValueError(
@@ -82,14 +86,16 @@ class SignalTransform:
       self,
       pattern: str,
       param: parameter.Parameter,
-      target: str = "both",
+      target: str = "predicted",
   ) -> None:
     """Register an additive bias for sensors matching *pattern*.
 
     Args:
       pattern: fnmatch pattern matched against sensor names.
       param: Parameter whose ``.value`` is the additive bias.
-      target: One of ``"predicted"``, ``"measured"``, or ``"both"``.
+      target: One of ``"predicted"`` (default), ``"measured"``, or ``"both"``.
+        ``"both"`` is degenerate: the bias cancels without ``normalize``; under
+        ``normalize`` it is pushed to a bound to grow the normalization scale.
     """
     if target not in ("predicted", "measured", "both"):
       raise ValueError(
@@ -252,7 +258,55 @@ class SignalTransform:
       and the (possibly sliced) predicted/measured TimeSeries.
     """
     del state  # Part of ModifyResidualFn signature but unused here.
-    sensor_names = self._get_sensor_names(sensordata_predicted)
+    # Work in the measured layout: gather predicted columns by name. Measured
+    # data without a mapping is in model sensor order.
+    if sensordata_predicted.signal_mapping is None:
+      raise ValueError("sensordata_predicted must have a signal_mapping.")
+    pred_names = sensordata_predicted.signal_mapping.keys()
+    if sensordata_measured.signal_mapping is None:
+      if (
+          sensordata_measured.data.shape[1]
+          != sensordata_predicted.data.shape[1]
+      ):
+        raise ValueError(
+            "Unmapped sensordata_measured width"
+            f" ({sensordata_measured.data.shape[1]}) must match"
+            f" sensordata_predicted ({sensordata_predicted.data.shape[1]})."
+        )
+      mapping = sensordata_predicted.signal_mapping
+    else:
+      mapping = sensordata_measured.signal_mapping
+    cols = np.full(sensordata_measured.data.shape[1], -1, dtype=int)
+    for name, (_, indices) in mapping.items():
+      pred_indices = sensordata_predicted.get_indices(name)[1]
+      if len(pred_indices) != len(indices):
+        raise ValueError(
+            f"Signal '{name}' width mismatch: measured has {len(indices)}"
+            f" columns, predicted has {len(pred_indices)}."
+        )
+      cols[indices] = pred_indices
+    keep = np.flatnonzero(cols >= 0)
+    if len(keep) < len(cols):
+      remap = np.full(len(cols), -1, dtype=int)
+      remap[keep] = np.arange(len(keep))
+      mapping = {n: (t, remap[idx]) for n, (t, idx) in mapping.items()}
+      cols = cols[keep]
+      meas_data = sensordata_measured.data[:, keep]
+    else:
+      meas_data = sensordata_measured.data
+    sensordata_predicted = timeseries.TimeSeries(
+        sensordata_predicted.times, sensordata_predicted.data[:, cols], mapping
+    )
+    sensordata_measured = timeseries.TimeSeries(
+        sensordata_measured.times, meas_data, mapping
+    )
+    sensor_names = list(mapping)
+    if not return_pred_all and self._enabled_sensors is not None:
+      missing = [n for n in self._enabled_sensors if n not in mapping]
+      if missing:
+        raise ValueError(
+            f"Enabled sensor(s) missing from measured data: {missing}"
+        )
 
     # 1. Resolve delays and compute bounds.
     sensor_delays = self._resolve_delays(sensor_names, params)
@@ -284,8 +338,13 @@ class SignalTransform:
         sensordata_measured, "measured", params
     )
 
-    # 5. Weighted diff.
-    weights = sensor_weights or self._sensor_weights
+    # 5. Weighted diff, placing weights by name and rejecting unknown keys.
+    weight_map = (
+        self._sensor_weights if sensor_weights is None else sensor_weights
+    )
+    weights = signal_modifier.resolve_sensor_weights(
+        mapping, weight_map, len(cols), valid_names=pred_names
+    )
     res = signal_modifier.weighted_diff(
         predicted_data=sensordata_predicted.data,
         measured_data=sensordata_measured.data,
@@ -297,17 +356,17 @@ class SignalTransform:
     if self.normalize:
       res = signal_modifier.normalize_residual(res, sensordata_measured.data)
 
-    # 7. Slice to enabled sensors.
+    # 7. Slice to enabled sensors via slice_by_name for identical column order.
     if not return_pred_all and self._enabled_sensors is not None:
-      indices = signal_modifier.get_sensor_indices(model, self._enabled_sensors)
-      sensordata_predicted = timeseries.TimeSeries(
-          sensordata_predicted.times,
-          sensordata_predicted.data[:, indices],
+      res = timeseries.TimeSeries.slice_by_name(
+          timeseries.TimeSeries(sensordata_measured.times, res, mapping),
+          self._enabled_sensors,
+      ).data
+      sensordata_measured = timeseries.TimeSeries.slice_by_name(
+          sensordata_measured, self._enabled_sensors
       )
-      sensordata_measured = timeseries.TimeSeries(
-          sensordata_measured.times,
-          sensordata_measured.data[:, indices],
+      sensordata_predicted = timeseries.TimeSeries.slice_by_name(
+          sensordata_predicted, self._enabled_sensors
       )
-      res = res[:, indices]
 
     return res, sensordata_predicted, sensordata_measured

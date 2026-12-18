@@ -63,6 +63,11 @@ Python bindings
      **Migration:** Set ``inertiafromgeom="auto"`` (or ``"false"`` with an explicit ``<inertial>``) when identifying
      body inertia.
 
+   - Changed the default ``target`` in ``mujoco.sysid.SignalTransform.gain`` and ``mujoco.sysid.SignalTransform.bias``
+     from ``"both"`` to ``"predicted"``.
+
+     **Migration:** Pass ``target="both"`` explicitly to preserve the previous behavior.
+
 Bug fixes
 ^^^^^^^^^
 - Fixed precision loss in capsule--capsule and sphere--capsule collisions under large common translations in MuJoCo
@@ -77,6 +82,7 @@ Bug fixes
 - Stopped mapping ``newton:contactAdhesion`` (a distance) to and from :ref:`geom/adhesion<body-geom-adhesion>` (a
   force) in the OpenUSD decoder and exporter; previously, authored values were copied directly despite incompatible
   units (:issue:`3472`, reported by :github:user:`andrewkaufman`).
+- Fixed ``mujoco.sysid.SignalTransform`` aligning signals and ``sensor_weights`` by index instead of by sensor name.
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------
