@@ -5210,7 +5210,10 @@ void mjCCamera::PointToLocal() {
 
 void mjCCamera::NameSpace(const mjCModel* m) {
   mjCBase::NameSpace(m);
-  if (!spec_targetbody_.empty()) { spec_targetbody_ = m->prefix + spec_targetbody_ + m->suffix; }
+  // the world body keeps its name
+  if (!spec_targetbody_.empty() && spec_targetbody_ != "world") {
+    spec_targetbody_ = m->prefix + spec_targetbody_ + m->suffix;
+  }
 }
 
 
@@ -5437,7 +5440,10 @@ void mjCLight::PointToLocal() {
 
 void mjCLight::NameSpace(const mjCModel* m) {
   mjCBase::NameSpace(m);
-  if (!spec_targetbody_.empty()) { spec_targetbody_ = m->prefix + spec_targetbody_ + m->suffix; }
+  // the world body keeps its name
+  if (!spec_targetbody_.empty() && spec_targetbody_ != "world") {
+    spec_targetbody_ = m->prefix + spec_targetbody_ + m->suffix;
+  }
   if (!spec_texture_.empty()) { spec_texture_ = m->prefix + spec_texture_ + m->suffix; }
 }
 
@@ -8931,7 +8937,9 @@ void mjCActuator::NameSpace(const mjCModel* m) {
   if (!plugin_instance_name.empty()) {
     plugin_instance_name = m->prefix + plugin_instance_name + m->suffix;
   }
-  if (!spec_target_.empty()) { spec_target_ = m->prefix + spec_target_ + m->suffix; }
+  // the world body keeps its name; self-attach does not copy the elements which act on it
+  bool world = model != m && spec.trntype == mjTRN_BODY && spec_target_ == "world";
+  if (!spec_target_.empty() && !world) { spec_target_ = m->prefix + spec_target_ + m->suffix; }
   if (!spec_refsite_.empty()) { spec_refsite_ = m->prefix + spec_refsite_ + m->suffix; }
   if (!spec_slidersite_.empty()) { spec_slidersite_ = m->prefix + spec_slidersite_ + m->suffix; }
 }
@@ -9820,6 +9828,8 @@ void mjCSensor::NameSpace(const mjCModel* m) {
   }
   prefix = m->prefix;
   suffix = m->suffix;
+  // the world body keeps its name; self-attach does not copy the sensors which refer to it
+  keepworld_ = model != m;
 }
 
 
@@ -9838,10 +9848,13 @@ void mjCSensor::CopyPlugin() {
 
 
 void mjCSensor::ResolveReferences(const mjCModel* m) {
-  obj      = nullptr;
-  ref      = nullptr;
-  objname_ = prefix + objname_ + suffix;
-  refname_ = prefix + refname_ + suffix;
+  obj           = nullptr;
+  ref           = nullptr;
+  auto is_world = [this](mjtObj type, const std::string& name) {
+    return keepworld_ && (type == mjOBJ_BODY || type == mjOBJ_XBODY) && name == "world";
+  };
+  if (!is_world(objtype, objname_)) { objname_ = prefix + objname_ + suffix; }
+  if (!is_world(reftype, refname_)) { refname_ = prefix + refname_ + suffix; }
 
   // get references using the namespace
   if (objtype != mjOBJ_UNKNOWN) { obj = m->FindObject(objtype, objname_); }

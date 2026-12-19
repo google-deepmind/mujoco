@@ -3845,6 +3845,8 @@ TEST_F(MujocoTest, AttachWorldAndSelfReferences) {
       <body name="body">
         <joint type="slide"/>
         <geom size=".1"/>
+        <camera mode="targetbody" target="world"/>
+        <light mode="targetbody" target="world"/>
       </body>
       <flexcomp name="cable" type="grid" count="3 1 1" spacing=".1 .1 .1"
                 dim="1" mass=".1" radius=".01">
@@ -3866,6 +3868,21 @@ TEST_F(MujocoTest, AttachWorldAndSelfReferences) {
         <element objtype="tuple" objname="tuple"/>
       </tuple>
     </custom>
+    <deformable>
+      <skin name="skin" vertex="0 0 0 1 0 0 0 1 0" face="0 1 2">
+        <bone body="world" bindpos="0 0 0" bindquat="1 0 0 0" vertid="0"
+              vertweight="1"/>
+        <bone body="body" bindpos="0 0 0" bindquat="1 0 0 0" vertid="1 2"
+              vertweight="1 1"/>
+      </skin>
+    </deformable>
+    <actuator>
+      <adhesion body="world" ctrlrange="0 1"/>
+    </actuator>
+    <sensor>
+      <subtreecom body="world"/>
+      <framepos objtype="xbody" objname="world"/>
+    </sensor>
   </mujoco>)";
 
   std::array<char, 1000> er;
@@ -3889,10 +3906,42 @@ TEST_F(MujocoTest, AttachWorldAndSelfReferences) {
   EXPECT_THAT(AsVector(model->eq_obj2id, 2), ElementsAre(0, body));
   ASSERT_EQ(model->ntuple, 1);
   EXPECT_THAT(AsVector(model->tuple_objid, 3), ElementsAre(body, 0, 0));
+  ASSERT_EQ(model->ncam, 1);
+  EXPECT_EQ(model->cam_targetbodyid[0], 0);
+  ASSERT_EQ(model->nlight, 1);
+  EXPECT_EQ(model->light_targetbodyid[0], 0);
+  ASSERT_EQ(model->nu, 1);
+  EXPECT_EQ(model->actuator_trnid[0], 0);
+  ASSERT_EQ(model->nsensor, 2);
+  EXPECT_THAT(AsVector(model->sensor_objid, 2), ElementsAre(0, 0));
+  ASSERT_EQ(model->nskin, 1);
+  EXPECT_THAT(AsVector(model->skin_bonebodyid, 2), ElementsAre(0, body));
 
   mj_deleteModel(model);
   mj_deleteSpec(parent);
   mj_deleteSpec(child);
+}
+
+// replicating bodies does not add copies of the sensors of the world body
+TEST_F(MujocoTest, ReplicateKeepsWorldSensors) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <replicate count="3" offset="1 0 0">
+        <body name="body">
+          <geom size=".1"/>
+        </body>
+      </replicate>
+    </worldbody>
+    <sensor>
+      <subtreecom body="world"/>
+    </sensor>
+  </mujoco>)";
+
+  std::array<char, 1000> er;
+  MjModelPtr model = LoadModelFromString(xml, er.data(), er.size());
+  ASSERT_THAT(model, NotNull()) << er.data();
+  EXPECT_EQ(model->nsensor, 1);
 }
 
 // deleting a body deletes the skins, flexes and tuples which reference it, and

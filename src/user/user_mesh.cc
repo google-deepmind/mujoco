@@ -3615,7 +3615,10 @@ void mjCSkin::PointToLocal() {
 
 void mjCSkin::NameSpace(const mjCModel* m) {
   mjCBase::NameSpace(m);
-  for (auto& bname : spec_bodyname_) { bname = m->prefix + bname + m->suffix; }
+  // the world body keeps its name; self-attach does not copy the skins which are bound to it
+  for (auto& bname : spec_bodyname_) {
+    if (model == m || bname != "world") { bname = m->prefix + bname + m->suffix; }
+  }
   bone_prefix_ = m->prefix + bone_prefix_;
   bone_suffix_ = bone_suffix_ + m->suffix;
   if (!spec_material_.empty() && model != m) {
