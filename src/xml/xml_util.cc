@@ -167,6 +167,14 @@ optional<FilePath> ParseXMLResource(const string& filename, tinyxml2::XMLDocumen
   return resource_dir;
 }
 
+// Returns true if the resource `filename` can be opened.
+bool ResourceExists(const string& filename) {
+  mjResource* resource = mju_openResource("", filename.c_str(), nullptr, nullptr, 0);
+  if (resource == nullptr) { return false; }
+  mju_closeResource(resource);
+  return true;
+}
+
 void AccumulateFiles(std::unordered_set<string>& files,
                      XMLElement*                 root,
                      const FilePath&             model_dir) {
@@ -174,31 +182,40 @@ void AccumulateFiles(std::unordered_set<string>& files,
   optional<FilePath> mesh_dir;
   optional<FilePath> texture_dir;
   std::set<string>   model_files;
-  std::set<string>   texture_files;
-  std::set<string>   mesh_files;
-  std::set<string>   hfield_files;
 
-  auto accumulate_files = [&](const std::set<string>& candidate_files, optional<FilePath> prefix) {
-    for (const auto& file : candidate_files) {
+  // Asset files, each paired with the directory of the included file that
+  // references it, or an empty string if the main file does.
+  using AssetSet = std::set<std::pair<string, string>>;
+  AssetSet texture_files;
+  AssetSet mesh_files;
+  AssetSet hfield_files;
+
+  auto accumulate_files = [&](const AssetSet& candidate_files, optional<FilePath> prefix) {
+    for (const auto& [file, include_dir] : candidate_files) {
       if (file.empty()) { continue; }
       FilePath file_with_prefix =
           !prefix.has_value() ? FilePath(file) : prefix.value() + FilePath(file);
-      if (file_with_prefix.IsAbs()) {
-        files.insert(file_with_prefix.Str());
-      } else {
-        // Else insert dir_path / prefix / file.
-        auto full_path = model_dir + file_with_prefix;
-        files.insert(full_path.Str());
+      // Use dir_path / prefix / file, unless the prefixed path is absolute.
+      FilePath full_path =
+          file_with_prefix.IsAbs() ? file_with_prefix : model_dir + file_with_prefix;
+
+      // As in ResolveFilePath, an asset of an included file which is not found
+      // there is looked up relative to the included file's directory. If it is
+      // in neither place, report the first path.
+      if (!include_dir.empty() && !FilePath(file).IsAbs() && !ResourceExists(full_path.Str())) {
+        FilePath include_path = FilePath(include_dir) + FilePath(file);
+        if (ResourceExists(include_path.Str())) { full_path = include_path; }
       }
+      files.insert(full_path.Str());
     }
   };
 
   // Included files are part of the model: ExpandIncludeXML in xml.cc copies
   // the included file's elements into the including document, where they are
   // read as if written in place of the <include>. They are walked here the
-  // same way, so the model's <compiler> directories apply to them and their
-  // assets are relative to the model directory. Each element is paired with
-  // the directory of its file, for looking up nested includes.
+  // same way, so the model's <compiler> directories apply to them. Each element
+  // is paired with the directory of its file, for looking up nested includes
+  // and assets which are not in the model directory.
   vector<std::unique_ptr<tinyxml2::XMLDocument>> included;
   std::stack<std::pair<XMLElement*, FilePath>>   elements;
   elements.push({root, model_dir});
@@ -206,6 +223,9 @@ void AccumulateFiles(std::unordered_set<string>& files,
     XMLElement* elem = elements.top().first;
     FilePath    dir  = std::move(elements.top().second);
     elements.pop();
+
+    // Only elements of included files have an include directory.
+    const string file_dir = elem->GetDocument() != root->GetDocument() ? dir.Str() : "";
 
     if (!std::strcmp(elem->Value(), "include")) {
       // include elements don't have children.
@@ -279,17 +299,17 @@ void AccumulateFiles(std::unordered_set<string>& files,
                !std::strcmp(elem->Value(), "skin")) {
       // mesh elements don't have children.
       auto file_attr = mjXUtil::ReadAttrFile(elem, "file", nullptr);
-      if (file_attr.has_value()) { mesh_files.insert(file_attr->Str()); }
+      if (file_attr.has_value()) { mesh_files.insert({file_attr->Str(), file_dir}); }
       continue;
     } else if (!std::strcmp(elem->Value(), "hfield")) {
       // hfield elements don't have children.
       auto file_attr = mjXUtil::ReadAttrFile(elem, "file", nullptr);
-      if (file_attr.has_value()) { hfield_files.insert(file_attr->Str()); }
+      if (file_attr.has_value()) { hfield_files.insert({file_attr->Str(), file_dir}); }
       continue;
     } else if (!std::strcmp(elem->Value(), "texture")) {
       auto read_tex_file = [&](const char* attr) {
         if (auto file_attr = mjXUtil::ReadAttrFile(elem, attr, nullptr)) {
-          texture_files.insert(file_attr->Str());
+          texture_files.insert({file_attr->Str(), file_dir});
         }
       };
       read_tex_file("file");
