@@ -214,7 +214,7 @@ public class MjScene : MonoBehaviour {
     var positions = new Dictionary<MjBaseJoint, double[]>();
     var velocities = new Dictionary<MjBaseJoint, double[]>();
     foreach (var joint in joints) {
-      if (joint.QposAddress > -1) { // newly added components shouldn't be cached
+      if (joint.isActiveAndEnabled && joint.QposAddress > -1) { // newly added components shouldn't be cached
         switch (Model->jnt_type[joint.MujocoId]) {
           default:
           case (int)MujocoLib.mjtJoint.mjJNT_HINGE:
@@ -266,42 +266,43 @@ public class MjScene : MonoBehaviour {
 
     // for joints that persisted, set state of the new MuJoCo scene according to the cached state
     foreach (var joint in joints) {
-      try {
-        var position = positions[joint]; // this will fail for new joints, hence try/catch
-        var velocity = velocities[joint];
-        switch (Model->jnt_type[joint.MujocoId]) {
-          default:
-          case (int)MujocoLib.mjtJoint.mjJNT_HINGE:
-          case (int)MujocoLib.mjtJoint.mjJNT_SLIDE:
-            Data->qpos[joint.QposAddress] = position[0];
-            Data->qvel[joint.DofAddress] = velocity[0];
-            break;
-          case (int)MujocoLib.mjtJoint.mjJNT_BALL:
-            Data->qpos[joint.QposAddress] = position[0];
-            Data->qpos[joint.QposAddress+1] = position[1];
-            Data->qpos[joint.QposAddress+2] = position[2];
-            Data->qpos[joint.QposAddress+3] = position[3];
-            Data->qvel[joint.DofAddress] = velocity[0];
-            Data->qvel[joint.DofAddress+1] = velocity[1];
-            Data->qvel[joint.DofAddress+2] = velocity[2];
-            break;
-          case (int)MujocoLib.mjtJoint.mjJNT_FREE:
-            Data->qpos[joint.QposAddress] = position[0];
-            Data->qpos[joint.QposAddress+1] = position[1];
-            Data->qpos[joint.QposAddress+2] = position[2];
-            Data->qpos[joint.QposAddress+3] = position[3];
-            Data->qpos[joint.QposAddress+4] = position[4];
-            Data->qpos[joint.QposAddress+5] = position[5];
-            Data->qpos[joint.QposAddress+6] = position[6];
-            Data->qvel[joint.DofAddress] = velocity[0];
-            Data->qvel[joint.DofAddress+1] = velocity[1];
-            Data->qvel[joint.DofAddress+2] = velocity[2];
-            Data->qvel[joint.DofAddress+3] = velocity[3];
-            Data->qvel[joint.DofAddress+4] = velocity[4];
-            Data->qvel[joint.DofAddress+5] = velocity[5];
-            break;
-        }
-      } catch {}
+      if (joint == null || !joint.isActiveAndEnabled ||
+          !positions.TryGetValue(joint, out var position) ||
+          !velocities.TryGetValue(joint, out var velocity)) {
+        continue;
+      }
+      switch (Model->jnt_type[joint.MujocoId]) {
+        default:
+        case (int)MujocoLib.mjtJoint.mjJNT_HINGE:
+        case (int)MujocoLib.mjtJoint.mjJNT_SLIDE:
+          Data->qpos[joint.QposAddress] = position[0];
+          Data->qvel[joint.DofAddress] = velocity[0];
+          break;
+        case (int)MujocoLib.mjtJoint.mjJNT_BALL:
+          Data->qpos[joint.QposAddress] = position[0];
+          Data->qpos[joint.QposAddress+1] = position[1];
+          Data->qpos[joint.QposAddress+2] = position[2];
+          Data->qpos[joint.QposAddress+3] = position[3];
+          Data->qvel[joint.DofAddress] = velocity[0];
+          Data->qvel[joint.DofAddress+1] = velocity[1];
+          Data->qvel[joint.DofAddress+2] = velocity[2];
+          break;
+        case (int)MujocoLib.mjtJoint.mjJNT_FREE:
+          Data->qpos[joint.QposAddress] = position[0];
+          Data->qpos[joint.QposAddress+1] = position[1];
+          Data->qpos[joint.QposAddress+2] = position[2];
+          Data->qpos[joint.QposAddress+3] = position[3];
+          Data->qpos[joint.QposAddress+4] = position[4];
+          Data->qpos[joint.QposAddress+5] = position[5];
+          Data->qpos[joint.QposAddress+6] = position[6];
+          Data->qvel[joint.DofAddress] = velocity[0];
+          Data->qvel[joint.DofAddress+1] = velocity[1];
+          Data->qvel[joint.DofAddress+2] = velocity[2];
+          Data->qvel[joint.DofAddress+3] = velocity[3];
+          Data->qvel[joint.DofAddress+4] = velocity[4];
+          Data->qvel[joint.DofAddress+5] = velocity[5];
+          break;
+      }
     }
     // update mj transforms:
     MujocoLib.mj_kinematics(Model, Data);
