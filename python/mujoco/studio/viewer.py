@@ -98,6 +98,7 @@ def main() -> None:
       help=(
           "What is reloaded when modified. Options are '', 'plugins', 'model',"
           " 'all', 'Plugin1,Plugin2,...'. Default is '', meaning nothing."
+          ' Studio catches and reports handler errors in watched plugins.'
       ),
   )
   args, _ = parser.parse_known_args()

@@ -21,8 +21,8 @@ from mujoco.studio import messages
 Handler = Callable[..., Any]
 # Maps a plugin and one of its handlers to the callable actually registered.
 HandlerWrapper = Callable[[Any, Handler], Handler]
-# Maps a plugin, a deferred zero-arg callback, and a stable name to a wrapped
-# callable (e.g. to isolate hot-reloaded hosted-GUI builders).
+# Maps a plugin (or None if unowned), a deferred zero-arg callback, and a
+# stable name to a wrapped callable (e.g. to isolate hosted-GUI builders).
 CallbackWrapper = Callable[[Any, Callable[[], None], str], Callable[[], None]]
 
 
@@ -76,6 +76,7 @@ class PluginRegistry:
     self.handlers: dict[Any, list[PrioritizedHandler]] = (
         collections.defaultdict(list)
     )
+    self.wrapper_owner: object | None = None
     self._callback_wrapper: CallbackWrapper | None = None
     self.rebuild_handlers()
 
@@ -84,6 +85,7 @@ class PluginRegistry:
       wrap: HandlerWrapper | None = None,
       *,
       wrap_callback: CallbackWrapper | None = None,
+      owner: object | None = None,
   ) -> None:
     """Discovers and registers handlers for all plugins in ``self.plugins``.
 
@@ -92,7 +94,9 @@ class PluginRegistry:
         register in place of ``handler`` (e.g. to log its exceptions).
       wrap_callback: Optional ``wrap_callback(plugin, fn, name)`` wrapping
         deferred callbacks (such as hosted-GUI builders) owned by a plugin.
+      owner: Identifies the caller that installed these wrappers.
     """
+    self.wrapper_owner = owner
     self._callback_wrapper = wrap_callback
     handlers = collections.defaultdict(list)
     for obj in self.plugins:
@@ -107,7 +111,7 @@ class PluginRegistry:
       self, plugin: Any, fn: Callable[[], None], name: str
   ) -> Callable[[], None]:
     """Wraps a plugin's deferred callback if a callback wrapper is installed."""
-    if self._callback_wrapper is None or plugin is None:
+    if self._callback_wrapper is None:
       return fn
     return self._callback_wrapper(plugin, fn, name)
 

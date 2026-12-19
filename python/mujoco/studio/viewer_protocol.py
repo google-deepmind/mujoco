@@ -185,8 +185,9 @@ class Viewer(abc.ABC):
     self._hosted_gui_active_event: messages.HostGuiEvent | None = None
     self._hosted_gui_warned_duplicates: set[str] = set()
     if config.hot_reload:
-      # Process-wide; also covers the sim's plugins.
+      # Process-wide; also covers viewers constructed outside the launchers.
       hot_reload.enable(config.hot_reload)
+    hot_reload.register(self.plugins, self)
 
   def close(self) -> None:
     """Closes the viewer, sends an exit event and shuts down the endpoint."""
@@ -440,7 +441,7 @@ class Viewer(abc.ABC):
     }
     by_id = {id(sub.gui): sub for sub in submissions}
 
-    # Wrap callbacks on demand so hot-reloaded plugins stay isolated from hosts.
+    # A panel follows its own hot-reload setting, not its host's.
     def build_one(gui: messages.HostedGui) -> None:
       if self._hosted_gui_active_event is not host_event:
         raise RuntimeError(

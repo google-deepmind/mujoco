@@ -256,7 +256,7 @@ duplicates them in its **Plugins** menu—only ``Robot Suite`` is hosted as a si
 .. note::
    In a ``HostGuiEvent`` handler, pair each ``Begin*`` / ``End*`` and ``Push*`` / ``Pop*`` call in straight-line code
    around ``event.build(gui)``. Do not put the closing call in a ``try`` / ``finally`` block or a context manager that
-   closes on error. If a hot-reloaded plugin raises while it builds, the viewer closes everything left open in the
+   closes on error. If a watched plugin raises while it builds, the viewer closes everything left open in the
    frame, so a closing call that still runs would close something twice and Dear ImGui would abort.
 
 .. _StudioViewerBestPractices:
@@ -502,7 +502,7 @@ events to ``ViewerPlugin`` instances in chronological order:
        connected browsers download it in the background, so the later ``ModelEvent`` switches without a download.
    * - ``HotReloadEvent(plugins)``
      - Dispatched between frames when :ref:`hot reload <StudioHotReload>` swaps modified plugin classes.
-   * - ``ReloadStatusEvent(name, status, details)``
+   * - ``ReloadStatusEvent(name, status, details, handler)``
      - Reports how loading or reloading a plugin module or the model file went: ``OK``, ``FAILED``, or
        ``RESTART_REQUIRED``. Viewer and simulation plugins receive the same statuses.
    * - ``UpdateEvent()``
@@ -554,7 +554,7 @@ events to ``SimPlugin`` instances in chronological order:
    * - ``HotReloadEvent(plugins)``
      - Dispatched inside ``handle.sync()`` when :ref:`hot reload <StudioHotReload>` swaps modified simulation plugin
        classes.
-   * - ``ReloadStatusEvent(name, status, details)``
+   * - ``ReloadStatusEvent(name, status, details, handler)``
      - Dispatched inside ``handle.sync()`` for each plugin module that was reloaded, failed to reload, or needs a
        restart, and wherever ``ViewerHandle`` loads a model file or fails to: on startup, UI Reload, file
        drag-and-drop, and model file hot-reload. Handle it to show these outcomes somewhere other than the Studio
@@ -687,6 +687,11 @@ restarting the process:
   ``handle.reload(keep_state=True)``.
 - **Fixed boundary & error recovery**: Framework modules, ``__main__``, the C++ binary, and the set of registered plugin
   instances are fixed across reloads. Syntax, import, or model compilation errors leave the previous code and model
-  running and retry on the next save; exceptions raised by a swapped plugin's handlers are logged once to the Studio
-  Console rather than terminating the loop. Each of these outcomes, and each edit that cannot be applied without a
-  restart, is also dispatched to plugins as a ``ReloadStatusEvent``.
+  running and retry on the next save. Studio reports these outcomes and edits that require a restart through
+  ``ReloadStatusEvent``.
+- **Handler errors**: Studio catches and reports exceptions in plugins it watches for hot reload. Errors in other
+  plugins propagate normally. For example, ``--hot_reload=model,MyScene`` watches the model files and catches
+  handler errors in ``MyScene`` only. A hosted panel follows its own plugin's setting, not its host's.
+  Studio skips a failed panel until reload. A failed scene builder prevents the default file loader from taking
+  over. A successful retry reports ``OK`` for that handler. Catching an exception does not undo changes the handler
+  made before it raised.

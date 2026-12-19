@@ -499,11 +499,9 @@ time-to-visual-feedback** rather than upfront batch verification:
 -   **Keep `Begin`/`End` and `Push*`/`Pop*` Calls Balanced**: Dear ImGui
     asserts at frame end on a missing `End()`, `PopStyleVar()`, or
     `PopStyleColor()` and aborts the whole viewer process, not just the plugin.
--   **Rely on Error Isolation & Stay Strictly On-Task**: Syntax, import, model
-    compile, and handler errors retain the last working state without crashing
-    the session—if an edit ever breaks isolation and crashes the viewer, track
-    down and fix that gap, and always ask the user before taking detours from
-    the requested feature.
+-   **Handler errors**: Studio catches and reports exceptions in handlers of
+    watched plugins. For example, `--hot_reload=model,MyScene,MyPanel` watches
+    the model files and only the `MyScene` and `MyPanel` plugin classes.
 
 ### Programmatic Host & Browser Console Inspection
 
@@ -513,9 +511,12 @@ time-to-visual-feedback** rather than upfront batch verification:
     programmatically via `ux.get_console_lines()` and `ux.get_console_counts()`.
     A plugin that needs the *outcome* of a hot reload or model-file load
     (reloaded, failed, or restart required) should handle
-    `messages.ReloadStatusEvent` instead of parsing console text.
-    `ReloadStatusEvent` is new in the first release after MuJoCo 4.1.0; on
-    4.1.0 and earlier, `[Studio hot reload]` records on
+    `messages.ReloadStatusEvent` instead of parsing console text. A nonempty
+    `getattr(event, 'handler', '')` identifies a runtime failure or a successful
+    scene builder retry. Clear only that handler's error on a retry, not other
+    failures in the module.
+    `ReloadStatusEvent` is new in MuJoCo 4.2.0 (the `handler` field is new after
+    4.2.0); on 4.1.0 and earlier, `[Studio hot reload]` records on
     `mujoco.studio.hot_reload` cover plugin module reloads only; model-file
     load failures log `'Loading %r failed; keeping the previous model.'` on
     `mujoco.studio.viewer_handle` (without that prefix), and successful
