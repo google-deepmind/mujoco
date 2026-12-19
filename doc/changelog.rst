@@ -108,6 +108,15 @@ Rendering
 
 Studio
 ^^^^^^
+- Unified INI settings persistence across C++ Studio and Python ``studio_app``, adding ``--ini_path`` and
+  ``--default_ini_path`` CLI flags (and matching ``App::Config``, ``LauncherConfig``, and ``studio_app.Config`` fields)
+  and renaming the default user config file from ``~/.mujoco.ini`` to ``~/.mujoco_studio.ini``. Passing an empty
+  ``ini_path`` now disables user-file reads and writes in both apps, ``default_ini_path`` provides a read-only fallback
+  layout loaded when no user file exists or after **View → Reset Config**, and both apps share window layout, theme,
+  thread count, plugin visibility, and collapsing-header state.
+
+  **Migration:** Move ``~/.mujoco.ini`` to ``~/.mujoco_studio.ini`` to carry over an existing saved Studio layout and
+  theme.
 - Added textured SDF cross-section visualization to Studio (toggled via ``SDF`` in Visualization Flags, with axis,
   plane position, and opacity controls in the Visualization panel), supporting both ``mjGEOM_SDF`` geoms and
   octree-compiled meshes, and added ``sdf_axis``, ``sdf_position``, and ``sdf_opacity`` to :ref:`mjvOption`.

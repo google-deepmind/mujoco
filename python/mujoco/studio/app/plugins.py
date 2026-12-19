@@ -244,6 +244,12 @@ class Config:
   )
   # Default dock target for hosted GUIs without an explicit dock override.
   hosted_gui_default_dock: str = 'right'
+  # User-local .ini file path for saving/loading layout, theme, and UI state
+  # (leading '~' is expanded; '' disables user-file reads and writes).
+  ini_path: str = ux.DEFAULT_INI_PATH
+  # Optional read-only fallback .ini file (e.g. checked in after View -> Save
+  # Config) loaded when ini_path is empty, missing, or blank; never overwritten.
+  default_ini_path: str = ''
 
 
 # Sim-side plugins that back App's step control and history scrubbing UI.
@@ -289,15 +295,50 @@ class App(plugin.ViewerPlugin):
   def __init__(self, config: Config | None = None) -> None:
     install_console_hooks()
     self._model_path: str | None = None
-    self.theme = ux.load_theme()
     self.config = config or Config()
+    self._ini = ux.IniSettings(
+        self.config.ini_path, self.config.default_ini_path
+    )
+    self.theme = ux.GuiTheme.LIGHT
     self.status = 'Ready'
     self._workspace_rect: tuple[float, float, float, float] | None = None
     self._dock_nodes: dict[str, int] = {}
-    self._applied_open_overrides: set[str] = set()
+    self._last_hosted_open: dict[str, bool] = {}
+    self._initial_hosted_open: dict[str, bool] = {}
     self._focused_hosted_guis: set[str] = set()
     self._floating_gui_offsets: dict[str, int] = {}
-    self._reset_app_state()
+    self.step_control_state = sim.StepControl()
+    self.ux_state = ux.UxState()
+    self._shown_ids_edit_text: str | None = None
+
+  def _apply_loaded_settings(self) -> None:
+    """Applies `[Studio][UX]` settings from `self._ini` (or defaults)."""
+    self.theme = self._ini.get_theme(ux.GuiTheme.LIGHT)
+    self.ux_state.nthread = max(0, int(self._ini.get('UX', 'nthread', 0)))
+
+  def _save_settings(self) -> None:
+    self._ini.set_theme(self.theme)
+    self._ini.set('UX', 'nthread', self.ux_state.nthread)
+    self._ini.save()
+
+  def _reset_config(self) -> None:
+    self._ini.reset()
+    # Clear cached layout state so _on_host_gui on the reset frame neither uses
+    # stale pre-reset dock IDs nor falls back to floating placement before the
+    # next frame rebuilds the dockspace.
+    self._dock_nodes.clear()
+    self._workspace_rect = None
+    self._last_hosted_open.clear()
+    self._focused_hosted_guis.clear()
+    self._floating_gui_offsets.clear()
+
+    # Update self.theme first so _on_theme skips _save_settings and leaves the
+    # reset ini file clean while still notifying listeners.
+    prev_theme = self.theme
+    self._apply_loaded_settings()
+    ux.setup_theme(self.theme)
+    if self.theme != prev_theme:
+      self.viewer.dispatch(plugin.ThemeEvent(theme=self.theme))
 
   @messages.handler(priority=messages.Priority.CRITICAL)
   def _on_viewer_init(self, _: plugin.ViewerInitEvent) -> None:
@@ -305,7 +346,15 @@ class App(plugin.ViewerPlugin):
     self.viewer.gui_host = self
     # Creating the web viewer configures the web server's logger.
     install_console_hooks()
-    self.theme = ux.load_settings(def_theme=self.theme)
+
+    # Load saved settings before notifying plugins; _on_viewer_init runs outside
+    # _send_if_changes, so forward a non-default thread count to the sim.
+    self._ini.load()
+    self._apply_loaded_settings()
+    if self.ux_state.nthread > 0:
+      self.viewer.send_to_sim(
+          messages.ThreadPoolEvent(nthread=self.ux_state.nthread)
+      )
     ux.setup_theme(self.theme)
     self.viewer.dispatch(plugin.ThemeEvent(theme=self.theme))
     self.align_camera()
@@ -313,17 +362,19 @@ class App(plugin.ViewerPlugin):
 
   def _reset_app_state(self) -> None:
     """Resets studio_app state (step control, ux)."""
+    prev_nthread = self.ux_state.nthread
     self.step_control_state = sim.StepControl()
     self.ux_state = ux.UxState()
-    self._shown_ids_edit_text: str | None = None
-    if self._viewer is not None:
-      self.align_camera()
+    self.ux_state.nthread = prev_nthread
+    self._shown_ids_edit_text = None
+    self.align_camera()
 
   def _reload_app_state(self, model: mujoco.MjModel) -> None:
     """Reloads studio_app state, keeping step control, speed, and camera."""
     old = self.ux_state
     self.ux_state = ux.UxState()
     self.ux_state.speed_index = old.speed_index
+    self.ux_state.nthread = old.nthread
     camera = self.viewer.camera
     tracks_missing_body = (
         camera.type == int(mujoco.mjtCamera.mjCAMERA_TRACKING)
@@ -793,11 +844,6 @@ class App(plugin.ViewerPlugin):
         'bottom': nodes.get('console', 0),
     }
 
-    io = imgui.GetIO()
-    if io.WantSaveIniSettings:
-      ux.save_settings(self.theme)
-      io.WantSaveIniSettings = False
-
     with self._send_if_changes():
       # -- Main menu bar ------------------------------------------------------
       if imgui.BeginMainMenuBar():
@@ -809,16 +855,9 @@ class App(plugin.ViewerPlugin):
           imgui.EndMenu()
         if imgui.BeginMenu('View'):
           if imgui.MenuItem('Save Config'):
-            ux.save_settings(self.theme)
+            self._save_settings()
           if imgui.MenuItem('Reset Config'):
-            ux.reset_config()
-            prev_theme = self.theme
-            # Update self.theme first so _on_theme skips save_settings and
-            # leaves the reset ini file clean while still notifying listeners.
-            self.theme = ux.load_settings(def_theme=ux.GuiTheme.LIGHT)
-            ux.setup_theme(self.theme)
-            if self.theme != prev_theme:
-              self.viewer.dispatch(plugin.ThemeEvent(theme=self.theme))
+            self._reset_config()
           imgui.Separator()
           if imgui.MenuItem('Options', 'Tab', self.config.show_options):
             self.config.show_options = not self.config.show_options
@@ -1068,10 +1107,15 @@ class App(plugin.ViewerPlugin):
       self._reload_app_state(event.model)
     else:
       self._reset_app_state()
+    # A new model replaces the sim's mjData, so reapply a saved thread count.
+    if self.ux_state.nthread > 0:
+      self.viewer.send_to_sim(
+          messages.ThreadPoolEvent(nthread=self.ux_state.nthread)
+      )
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_exit(self, _: messages.ExitEvent) -> None:
-    ux.save_settings(self.theme)
+    self._save_settings()
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_theme(self, event: plugin.ThemeEvent) -> None:
@@ -1081,7 +1125,7 @@ class App(plugin.ViewerPlugin):
       return
     self.theme = event.theme
     ux.setup_theme(self.theme)
-    ux.save_settings(self.theme)
+    self._save_settings()
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_update(self, _: messages.UpdateEvent) -> None:
@@ -1096,15 +1140,34 @@ class App(plugin.ViewerPlugin):
     # Claim any hosted GUIs left unclaimed by cooperating plugins.
     hosted = event.claim_all()
 
-    # Apply startup visibility overrides before the menu shows the open flags.
+    # Apply the startup Config override, then any saved [Studio][Plugins] state
+    # on top of the panel's initial default, once (and again after reset).
     for gui in hosted:
-      if gui.id not in self._applied_open_overrides:
-        self._applied_open_overrides.add(gui.id)
+      if gui.id not in self._last_hosted_open:
+        initial_open = self._initial_hosted_open.setdefault(gui.id, gui.open)
         cfg = self._hosted_gui_config(gui)
-        if cfg is not None and cfg.open is not None:
-          gui.open = cfg.open
+        default_open = (
+            cfg.open
+            if cfg is not None and cfg.open is not None
+            else initial_open
+        )
+        gui.open = bool(self._ini.get('Plugins', gui.id, default_open))
+        self._last_hosted_open[gui.id] = gui.open
+        self._ini.set('Plugins', gui.id, gui.open)
 
     # Build the Plugins/Help menus first so toggles take effect on this frame.
     self._build_host_menus_gui(hosted)
     for gui in hosted:
       self._build_hosted_gui(event, gui)
+      if gui.open != self._last_hosted_open[gui.id]:
+        self._last_hosted_open[gui.id] = gui.open
+        self._ini.set('Plugins', gui.id, gui.open)
+        imgui.GetIO().WantSaveIniSettings = True
+
+    # Restore pending collapsing-header state after all windows are submitted
+    # (matching C++ App::BuildGui), before honoring WantSaveIniSettings.
+    self._ini.apply_window_state_storage()
+    io = imgui.GetIO()
+    if io.WantSaveIniSettings:
+      self._save_settings()
+      io.WantSaveIniSettings = False

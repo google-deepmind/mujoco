@@ -83,7 +83,12 @@ or configure engine logging. ``studio_app.App`` also registers as ``viewer.gui_h
 :ref:`app-hosted GUIs <StudioHostedGui>`: it places ``TALL``, ``SQUARE``, or unspecified panels on the right pane and
 ``WIDE`` panels on the bottom console pane (bringing newly docked panels to the front on first sight), exposes toggles
 (with description tooltips) in a **Plugins** menu, accepts startup visibility and dock overrides (including
-``dock='floating'``) through ``studio_app.Config``, and respects user rearrangements saved in the ``.ini`` file.
+``dock='floating'``) through ``studio_app.Config``, and shares the same ``.ini`` persistence layer as the C++ Studio
+application (saving window/dock layout, theme, thread count, hosted panel open state, and collapsing-header state). By
+default settings live in ``~/.mujoco_studio.ini``; pass ``ini_path=''`` to disable user-file persistence, or ship a checked-in
+layout saved with **View → Save Config** via ``studio_app.Config(default_ini_path=...)`` (optionally paired with an
+app-specific ``ini_path`` or ``--ini_path`` / ``--default_ini_path`` on the CLI): it loads whenever ``ini_path`` is
+empty, missing, or cleared by **View → Reset Config**, and is never overwritten.
 
 .. _StudioSceneOverlays:
 

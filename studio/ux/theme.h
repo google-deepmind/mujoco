@@ -28,10 +28,12 @@
 namespace mujoco::studio {
 
 // Standard default UX themes for MuJoCo applications.
+// Explicit values are persisted in Studio INI files ([Studio][UX] theme=); do
+// not renumber or reuse them.
 enum class GuiTheme {
-  kLight,
-  kDark,
-  kClassic,
+  kLight = 0,
+  kDark = 1,
+  kClassic = 2,
 };
 
 // Updates the ImGui internal style state to match the requested theme. Sizes

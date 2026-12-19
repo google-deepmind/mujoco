@@ -42,21 +42,6 @@ namespace mujoco::studio {
 // expand/collapse arrow.
 bool SectionHeader(const char* label, ImGuiTreeNodeFlags flags = 0, float arrow_scale = 0.55f);
 
-// Returns the default INI settings file path (~/.mujoco.ini).
-std::string GetDefaultIniPath();
-
-// Loads the GUI theme from an INI file (defaults to ~/.mujoco.ini if empty).
-GuiTheme LoadTheme(const std::string& ini_path = "", GuiTheme def_theme = GuiTheme::kLight);
-
-// Loads settings from an INI file into ImGui and returns the loaded theme.
-GuiTheme LoadSettings(const std::string& ini_path = "", GuiTheme def_theme = GuiTheme::kLight);
-
-// Saves settings (including ImGui state and theme) to an INI file.
-void SaveSettings(GuiTheme theme, const std::string& ini_path = "");
-
-// Resets configuration INI file.
-void ResetConfig(const std::string& ini_path = "");
-
 // Rescales all dock node widths by the given ratio.
 void RescaleDock(float ratio);
 

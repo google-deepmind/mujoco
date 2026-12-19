@@ -20,10 +20,8 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
-#include <sstream>
 #include <string>
 #include <type_traits>
-#include <unordered_map>
 #include <vector>
 
 #include <imgui.h>
@@ -33,38 +31,6 @@
 #include "studio/ux/theme.h"
 
 namespace mujoco::studio {
-
-void AppendIniSection(std::string& ini, const std::string& section, const KeyValues& key_values) {
-  if (section.front() != '[' || section.back() != ']') {
-    mju_error("Section must be enclosed in square brackets.");
-  }
-  ini += "\n" + std::string(section) + "\n";
-  for (auto& [key, value] : key_values) {
-    ini += key + "=" + value + "\n";
-  }
-}
-
-KeyValues ReadIniSection(const std::string& contents, const std::string& section) {
-  if (section.front() != '[' || section.back() != ']') {
-    mju_error("Section must be enclosed in square brackets.");
-  }
-  bool in_section = false;
-
-  KeyValues key_values;
-  std::istringstream f(contents);
-  std::string line;
-  while (std::getline(f, line)) {
-    if (line[0] == '[') {
-      in_section = (line == section);
-    } else if (in_section) {
-      std::string::size_type pos = line.find('=');
-      if (pos != std::string::npos) {
-        key_values[line.substr(0, pos)] = line.substr(pos + 1);
-      }
-    }
-  }
-  return key_values;
-}
 
 ImGui_DataPtrTable::ImGui_DataPtrTable(float w1, float w2) {
   ImGui::BeginTable("##PropertiesTable", 2, ImGuiTableFlags_RowBg);

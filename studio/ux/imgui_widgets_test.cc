@@ -194,7 +194,7 @@ TEST(DrawTextAtTest, HandlesNonZeroRectOffsetsMultipleRectsAndInvalidInputs) {
 }
 
 TEST(DrawTextAtTest, IgnoresPreExistingIniEntryAndNeverPersistsLabelsWindow) {
-  // 1. Pre-load a stale small [Window][labels] entry (simulating a poisoned ~/.mujoco.ini).
+  // 1. Pre-load a stale small [Window][labels] entry (simulating a poisoned ~/.mujoco_studio.ini).
   InitTestImGuiContext();
   static constexpr char kStaleIni[] =
       "[Window][labels]\n"

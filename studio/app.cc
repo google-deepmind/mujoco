@@ -41,7 +41,6 @@
 #include <vector>
 
 #include <imgui.h>
-#include <imgui_internal.h>
 #include <implot.h>
 #include "webp/encode.h"
 #include "webp/types.h"
@@ -62,6 +61,7 @@
 #include "studio/ux/gui_helpers.h"
 #include "studio/ux/gui_spec.h"
 #include "studio/ux/imgui_widgets.h"
+#include "studio/ux/ini_settings.h"
 #include "studio/ux/interaction.h"
 #include "studio/ux/picture_gui.h"
 #include "studio/ux/plugin.h"
@@ -155,12 +155,17 @@ static constexpr const char* ICON_UNDO_SPEC = ICON_FA_UNDO;
 static constexpr const char* ICON_REDO_SPEC = ICON_FA_REPEAT;
 
 App::App(Config config)
-    : app_title_(std::move(config.title)), ini_path_(std::move(config.ini_path)) {
+    : app_title_(std::move(config.title)),
+      initial_theme_(config.initial_theme),
+      ini_settings_({
+          .ini_path = std::move(config.ini_path),
+          .default_ini_path = std::move(config.default_ini_path),
+      }) {
   Console::Init();
   SwitchGraphicsMode(config.width, config.height, config.gfx_mode);
 
-  if (config.initial_theme.has_value()) {
-    ui_.theme = *config.initial_theme;
+  if (initial_theme_.has_value()) {
+    ui_.theme = *initial_theme_;
   }
 
   ImPlot::CreateContext();
@@ -178,6 +183,8 @@ App::App(Config config)
   step_control_.SetPreStepCallback([this](const mjModel* m, mjData* d) { PreStep(m, d); });
   step_control_.SetPostStepCallback([this](const mjModel* m, mjData* d) { PostStep(m, d); });
 
+  ForEachPlugin<GuiPlugin>(
+      [&](auto* plugin) { initial_plugin_active_.emplace(plugin->name, plugin->active); });
   LoadSettings();
 
 #ifndef __EMSCRIPTEN__
@@ -1185,91 +1192,51 @@ void App::HandleKeyboardEvents() {
   }
 }
 
+void App::ApplyLoadedSettings() {
+  ui_.theme = ini_settings_.GetTheme(ui_.theme);
+  ui_.font_scale = std::clamp(
+      static_cast<float>(ini_settings_.Get("UX", "font_scale", ui_.font_scale)), 0.5f, 3.0f);
+  ui_.window_width = static_cast<int>(ini_settings_.Get("UX", "window_width", ui_.window_width));
+  ui_.window_height = static_cast<int>(ini_settings_.Get("UX", "window_height", ui_.window_height));
+  ui_.nthread = std::max(0, static_cast<int>(ini_settings_.Get("UX", "nthread", ui_.nthread)));
+  ForEachPlugin<GuiPlugin>([&](auto* plugin) {
+    plugin->active = ini_settings_.Get("Plugins", plugin->name, plugin->active) != 0;
+  });
+}
+
 void App::LoadSettings() {
-  if (!ini_path_.empty()) {
-    std::string settings = LoadText(ini_path_);
-    if (!settings.empty()) {
-      ui_.FromDict(ReadIniSection(settings, "[Studio][UX]"));
-      ImGui::LoadIniSettingsFromMemory(settings.data(), settings.size());
-
-      KeyValues plugin_names = ReadIniSection(settings, "[Studio][Plugins]");
-      ForEachPlugin<GuiPlugin>([&](auto* plugin) {
-        auto it = plugin_names.find(plugin->name);
-        if (it != plugin_names.end()) {
-          plugin->active = std::stoi(it->second) != 0;
-        }
-      });
-
-      // Applied later: the owning windows do not exist until first submitted.
-      window_state_storage_ = ReadIniSection(settings, "[Studio][WindowStateStorage]");
-    }
-  }
-}
-
-// Key for one entry in state storage; the window name locates its owner on
-// load.
-static std::string WindowStateStorageKey(const char* window_name, ImGuiID id) {
-  char id_str[16];
-  std::snprintf(id_str, sizeof(id_str), "%08X", id);
-  return std::string(window_name) + "/" + id_str;
-}
-
-void App::ApplyWindowStateStorage() {
-  for (auto it = window_state_storage_.begin(); it != window_state_storage_.end();) {
-    const std::string::size_type sep = it->first.rfind('/');
-    if (sep == std::string::npos) {
-      it = window_state_storage_.erase(it);
-      continue;
-    }
-    // Child windows are "<parent>/<child>_<id>": id follows the last '/'.
-    ImGuiWindow* window = ImGui::FindWindowByName(it->first.substr(0, sep).c_str());
-    if (window == nullptr) {
-      ++it;  // Window not submitted yet; try again next frame.
-      continue;
-    }
-    // Windows that opt out of saved settings may keep non-boolean state in their storage.
-    if (window->Flags & ImGuiWindowFlags_NoSavedSettings) {
-      it = window_state_storage_.erase(it);
-      continue;
-    }
-    const ImGuiID id = std::strtoul(it->first.c_str() + sep + 1, nullptr, 16);
-    window->StateStorage.SetInt(id, std::stoi(it->second) != 0);
-    it = window_state_storage_.erase(it);
+  if (ini_settings_.Load()) {
+    ApplyLoadedSettings();
   }
 }
 
 void App::SaveSettings() {
-  if (!ini_path_.empty()) {
-    std::string settings = ImGui::SaveIniSettingsToMemory();
-    if (window_) {
-      ui_.window_width = window_->GetWidth();
-      ui_.window_height = window_->GetHeight();
-    }
-    AppendIniSection(settings, "[Studio][UX]", ui_.ToDict());
+  ui_.window_width = window_->GetWidth();
+  ui_.window_height = window_->GetHeight();
+  ini_settings_.SetTheme(ui_.theme);
+  ini_settings_.Set("UX", "font_scale", ui_.font_scale);
+  ini_settings_.Set("UX", "window_width", ui_.window_width);
+  ini_settings_.Set("UX", "window_height", ui_.window_height);
+  ini_settings_.Set("UX", "nthread", ui_.nthread);
+  ForEachPlugin<GuiPlugin>(
+      [&](auto* plugin) { ini_settings_.Set("Plugins", plugin->name, plugin->active); });
+  ini_settings_.Save();
+}
 
-    KeyValues plugin_names;
-    ForEachPlugin<GuiPlugin>(
-        [&](auto* plugin) { plugin_names[plugin->name] = std::to_string((int)plugin->active); });
-    AppendIniSection(settings, "[Studio][Plugins]", plugin_names);
-
-    // Pending entries first, so state for windows never opened this session is
-    // not dropped, then let the live windows override. Merge into a local copy:
-    // window_state_storage_ must stay pending-only, or a stale value could
-    // re-apply over a newer toggle.
-    KeyValues window_state_storage = window_state_storage_;
-    ImGuiContext& g = *ImGui::GetCurrentContext();
-    for (ImGuiWindow* window : g.Windows) {
-      if (window->Flags & ImGuiWindowFlags_NoSavedSettings) {
-        continue;
-      }
-      for (const ImGuiStoragePair& pair : window->StateStorage.Data) {
-        window_state_storage[WindowStateStorageKey(window->Name, pair.key)] =
-            std::to_string(pair.val_i);
-      }
-    }
-    AppendIniSection(settings, "[Studio][WindowStateStorage]", window_state_storage);
-
-    SaveText(settings, ini_path_);
+void App::ResetSettings() {
+  const int prev_nthread = ui_.nthread;
+  ini_settings_.Reset();
+  ui_ = UiState();
+  if (initial_theme_.has_value()) {
+    ui_.theme = *initial_theme_;
+  }
+  ForEachPlugin<GuiPlugin>([&](auto* plugin) {
+    const auto it = initial_plugin_active_.find(plugin->name);
+    plugin->active = it != initial_plugin_active_.end() ? it->second : false;
+  });
+  ApplyLoadedSettings();
+  if (ui_.nthread != prev_nthread) {
+    tmp_.update_threadpool = true;
   }
 }
 
@@ -1514,7 +1481,7 @@ void App::BuildGui() {
   // This frame's windows are submitted, so pending state storage can be
   // restored. Must precede the save below, which would otherwise write the
   // defaults.
-  ApplyWindowStateStorage();
+  ini_settings_.ApplyWindowStateStorage();
 
   ImGuiIO& io = ImGui::GetIO();
   if (io.WantSaveIniSettings) {
@@ -2226,8 +2193,7 @@ void App::MainMenuGui() {
         SaveSettings();
       }
       if (ImGui::MenuItem("Reset Config")) {
-        ResetConfig(ini_path_);
-        LoadSettings();
+        ResetSettings();
       }
       ImGui::Separator();
 
@@ -2408,24 +2374,5 @@ void App::FileDialogGui() {
     ImGui::OpenPopup("FileDialog");
     window_->DisableWindowResizing();
   }
-}
-
-App::UiState::Dict App::UiState::ToDict() const {
-  return {
-      {"theme", std::to_string(static_cast<int>(theme))},
-      {"font_scale", std::to_string(font_scale)},
-      {"window_width", std::to_string(window_width)},
-      {"window_height", std::to_string(window_height)},
-      {"nthread", std::to_string(nthread)},
-  };
-}
-
-void App::UiState::FromDict(const Dict& dict) {
-  *this = UiState();
-  theme = ReadIniValue(dict, "theme", theme);
-  window_width = ReadIniValue(dict, "window_width", window_width);
-  window_height = ReadIniValue(dict, "window_height", window_height);
-  font_scale = ReadIniValue(dict, "font_scale", font_scale);
-  nthread = ReadIniValue(dict, "nthread", nthread);
 }
 }  // namespace mujoco::studio

@@ -26,7 +26,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -125,41 +124,12 @@ static constexpr const char ICON_FA_TRASH_CAN[] = "\xEF\x87\xB8";
 static constexpr const char ICON_FA_UNDO[] = "\xEF\x83\xA2";
 static constexpr const char ICON_FA_UPLOAD[] = "\xEF\x82\x93";
 
-using KeyValues = std::unordered_map<std::string, std::string>;
-
 // This is a workaround to fix compilation on gcc <= 12 and clang <= 16
 template <typename T>
 struct dependent_false : std::false_type {};
 
 template <typename T>
 bool ImGui_Checkbox(const char* name, T& value);
-
-// Appends key/value pairs to an Ini file.
-void AppendIniSection(std::string& ini, const std::string& section, const KeyValues& key_values);
-
-// Reads key/value pairs from an Ini file section.
-KeyValues ReadIniSection(const std::string& contents, const std::string& section);
-
-template <typename T>
-T ReadIniValue(const KeyValues& key_values, const std::string& key, T def) {
-  auto iter = key_values.find(key);
-  if (iter == key_values.end()) {
-    return def;
-  }
-  if constexpr (std::is_same_v<T, int>) {
-    return std::stoi(iter->second);
-  } else if constexpr (std::is_same_v<T, float>) {
-    return std::stof(iter->second);
-  } else if constexpr (std::is_same_v<T, double>) {
-    return std::stod(iter->second);
-  } else if constexpr (std::is_same_v<T, std::string>) {
-    return iter->second;
-  } else if constexpr (std::is_enum_v<T>) {
-    return static_cast<T>(std::stoi(iter->second));
-  } else {
-    static_assert(dependent_false<T>::value, "Unsupported type");
-  }
-}
 
 enum class ScopedFont {
   kDefault = 0,

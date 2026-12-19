@@ -22,7 +22,6 @@
 #include <iterator>
 #include <limits>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -147,79 +146,6 @@ bool SectionHeader(const char* label, ImGuiTreeNodeFlags flags, float arrow_scal
   ImGui::RenderText(ImVec2(cursor_before.x + text_offset_x, cursor_before.y + pad_y), label);
 
   return is_open;
-}
-
-std::string GetDefaultIniPath() {
-  const char* home = std::getenv("HOME");
-  if (!home) {
-    home = std::getenv("USERPROFILE");
-  }
-  return std::string(home ? home : ".") + "/.mujoco.ini";
-}
-
-GuiTheme LoadTheme(const std::string& ini_path, GuiTheme def_theme) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  const std::string settings = LoadText(path);
-  if (settings.empty()) {
-    return def_theme;
-  }
-  KeyValues ux_section = ReadIniSection(settings, "[Studio][UX]");
-  return ReadIniValue(ux_section, "theme", def_theme);
-}
-
-GuiTheme LoadSettings(const std::string& ini_path, GuiTheme def_theme) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  const std::string settings = LoadText(path);
-  if (settings.empty()) {
-    return def_theme;
-  }
-  KeyValues ux_section = ReadIniSection(settings, "[Studio][UX]");
-  GuiTheme theme = ReadIniValue(ux_section, "theme", def_theme);
-  if (ImGui::GetCurrentContext() != nullptr) {
-    ImGui::LoadIniSettingsFromMemory(settings.data(), settings.size());
-  }
-  return theme;
-}
-
-void SaveSettings(GuiTheme theme, const std::string& ini_path) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  const std::string existing = LoadText(path);
-  std::string settings;
-  if (ImGui::GetCurrentContext() != nullptr) {
-    settings = ImGui::SaveIniSettingsToMemory();
-  }
-
-  // Preserve existing [Studio][UX] keys while updating theme.
-  KeyValues ux_dict = ReadIniSection(existing, "[Studio][UX]");
-  ux_dict["theme"] = std::to_string(static_cast<int>(theme));
-  AppendIniSection(settings, "[Studio][UX]", ux_dict);
-
-  // Preserve other Studio custom sections (e.g. [Studio][Plugins],
-  // [Studio][WindowStateStorage]).
-  std::istringstream f(existing);
-  std::string line;
-  std::vector<std::string> custom_sections;
-  while (std::getline(f, line)) {
-    if (!line.empty() && line.front() == '[' && line.back() == ']') {
-      if (line.rfind("[Studio]", 0) == 0 && line != "[Studio][UX]") {
-        if (std::find(custom_sections.begin(), custom_sections.end(), line) ==
-            custom_sections.end()) {
-          custom_sections.push_back(line);
-        }
-      }
-    }
-  }
-  for (const auto& sec : custom_sections) {
-    KeyValues kv = ReadIniSection(existing, sec);
-    AppendIniSection(settings, sec, kv);
-  }
-
-  SaveText(settings, path);
-}
-
-void ResetConfig(const std::string& ini_path) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  SaveText("\n\n", path);
 }
 
 void RescaleDock(float ratio) {

@@ -37,6 +37,7 @@
 #include <mujoco/studio/ux/gui.h>
 #include <mujoco/studio/ux/gui_helpers.h>
 #include <mujoco/studio/ux/imgui_widgets.h>
+#include <mujoco/studio/ux/ini_settings.h>
 #include <mujoco/studio/ux/interaction.h>
 #include <mujoco/studio/ux/picture_gui.h>
 #include <mujoco/studio/ux/status_bar.h>
@@ -147,6 +148,46 @@ void CheckRadioSelection(int selected, size_t count) {
                           " is not one of the " + std::to_string(count) +
                           " segments");
   }
+}
+
+// Binds mujoco::studio::IniSettings.
+void RegisterIniSettings(py::module_& m) {
+  using mujoco::studio::IniSettings;
+  const auto no_gil = py::call_guard<py::gil_scoped_release>();
+
+  m.attr("DEFAULT_INI_PATH") = std::string(mujoco::studio::kDefaultIniPath);
+
+  py::class_<IniSettings>(
+      m, "IniSettings",
+      "Shared INI persistence for Dear ImGui layout and [Studio][*] sections.")
+      .def(py::init([](std::string ini_path, std::string default_ini_path) {
+             return IniSettings({
+                 .ini_path = std::move(ini_path),
+                 .default_ini_path = std::move(default_ini_path),
+             });
+           }),
+           py::arg("ini_path") = std::string(mujoco::studio::kDefaultIniPath),
+           py::arg("default_ini_path") = "")
+      .def("load", &IniSettings::Load, no_gil,
+           "Loads settings from ini_path or default_ini_path; returns True if "
+           "loaded.")
+      .def("save", &IniSettings::Save, no_gil,
+           "Writes Dear ImGui layout and Studio sections to ini_path.")
+      .def("reset", &IniSettings::Reset, no_gil,
+           "Deletes ini_path, clears open-window state, and reloads any "
+           "fallback.")
+      .def("apply_window_state_storage", &IniSettings::ApplyWindowStateStorage,
+           no_gil,
+           "Applies pending collapsing-header state to submitted windows.")
+      .def("get", &IniSettings::Get, py::arg("section"), py::arg("key"),
+           py::arg("default"),
+           "Returns a numeric value from [Studio][section], or default.")
+      .def("set", &IniSettings::Set, py::arg("section"), py::arg("key"),
+           py::arg("value"), "Stores a numeric value in [Studio][section].")
+      .def("get_theme", &IniSettings::GetTheme, py::arg("default"),
+           "Returns the theme from [Studio][UX], or default.")
+      .def("set_theme", &IniSettings::SetTheme, py::arg("theme"),
+           "Stores the theme in [Studio][UX].");
 }
 
 }  // namespace
@@ -583,45 +624,7 @@ void InitUx(py::module_& m) {
       },
       py::arg("theme"), "Render the Theme menu. Returns (changed, theme).");
 
-  m.def("get_default_ini_path", &mujoco::studio::GetDefaultIniPath,
-        "Returns the default INI configuration file path (~/.mujoco.ini).");
-
-  m.def(
-      "load_theme",
-      [](const std::string& ini_path, mujoco::studio::GuiTheme def_theme) {
-        py::gil_scoped_release no_gil;
-        return mujoco::studio::LoadTheme(ini_path, def_theme);
-      },
-      py::arg("ini_path") = "",
-      py::arg("def_theme") = mujoco::studio::GuiTheme::kLight,
-      "Loads the GUI theme from an INI file.");
-
-  m.def(
-      "load_settings",
-      [](const std::string& ini_path, mujoco::studio::GuiTheme def_theme) {
-        py::gil_scoped_release no_gil;
-        return mujoco::studio::LoadSettings(ini_path, def_theme);
-      },
-      py::arg("ini_path") = "",
-      py::arg("def_theme") = mujoco::studio::GuiTheme::kLight,
-      "Loads settings and theme from an INI file into ImGui.");
-
-  m.def(
-      "save_settings",
-      [](mujoco::studio::GuiTheme theme, const std::string& ini_path) {
-        py::gil_scoped_release no_gil;
-        mujoco::studio::SaveSettings(theme, ini_path);
-      },
-      py::arg("theme"), py::arg("ini_path") = "",
-      "Saves settings and theme to an INI file.");
-
-  m.def(
-      "reset_config",
-      [](const std::string& ini_path) {
-        py::gil_scoped_release no_gil;
-        mujoco::studio::ResetConfig(ini_path);
-      },
-      py::arg("ini_path") = "", "Resets the configuration INI file.");
+  RegisterIniSettings(m);
 
   m.def(
       "label_selection_gui",
