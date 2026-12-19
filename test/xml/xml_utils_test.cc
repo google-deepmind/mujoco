@@ -188,6 +188,184 @@ TEST_F(MujocoTest, GetXMLDependenciesExpandsIncludesIntoTheModel) {
   memxml::g_files = nullptr;
 }
 
+// A valid mesh file, for tests that also load the model.
+constexpr char kTetrahedronObj[] =
+    "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n"
+    "f 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
+
+// Serves `files` from memory under the "assetxml" prefix and returns the
+// dependencies of assetxml:/model.xml. If `check_load` is true, also checks
+// that the model loads, i.e. that the loader finds its assets in `files`.
+std::vector<std::string> GetModelDependencies(
+    const std::map<std::string, std::string>& files, bool check_load = false) {
+  memxml::g_files = &files;
+  mjpResourceProvider provider = {
+      .prefix = "assetxml",
+      .open = memxml::Open,
+      .read = memxml::Read,
+      .close = memxml::Close,
+  };
+  EXPECT_GT(mjp_registerProvider(&provider), 0);
+
+  mjStringVec dependencies;
+  mju_getXMLDependencies("assetxml:/model.xml", &dependencies);
+
+  if (check_load) {
+    char error[1024] = "";
+    mjModel* model =
+        mj_loadXML("assetxml:/model.xml", nullptr, error, sizeof(error));
+    EXPECT_NE(model, nullptr) << error;
+    mj_deleteModel(model);
+  }
+
+  memxml::g_files = nullptr;
+  return {dependencies.begin(), dependencies.end()};
+}
+
+// An asset of an included file that is not in the model directory is found in
+// the included file's directory, as in the loader.
+TEST_F(MujocoTest, GetXMLDependenciesResolvesAssetsRelativeToInclude) {
+  const std::map<std::string, std::string> files = {
+      {"assetxml:/model.xml",
+       "<mujoco>\n"
+       "  <include file=\"parts/arm.xml\"/>\n"
+       "  <worldbody><geom type=\"mesh\" mesh=\"arm\"/></worldbody>\n"
+       "</mujoco>"},
+      {"assetxml:/parts/arm.xml",
+       "<mujoco>\n"
+       "  <asset><mesh name=\"arm\" file=\"arm.obj\"/></asset>\n"
+       "</mujoco>"},
+      {"assetxml:/parts/arm.obj", kTetrahedronObj},
+  };
+  EXPECT_THAT(GetModelDependencies(files, /*check_load=*/true),
+              testing::UnorderedElementsAre("assetxml:/model.xml",
+                                            "assetxml:/parts/arm.xml",
+                                            "assetxml:/parts/arm.obj"));
+}
+
+// The include directory is used for every kind of asset file.
+TEST_F(MujocoTest, GetXMLDependenciesResolvesAllAssetTypesRelativeToInclude) {
+  const std::map<std::string, std::string> files = {
+      {"assetxml:/model.xml",
+       "<mujoco><include file=\"parts/arm.xml\"/></mujoco>"},
+      {"assetxml:/parts/arm.xml",
+       "<mujoco>\n"
+       "  <asset>\n"
+       "    <mesh name=\"m\" file=\"m.obj\"/>\n"
+       "    <skin name=\"s\" file=\"s.skn\"/>\n"
+       "    <hfield name=\"h\" size=\"1 1 1 1\" file=\"h.png\"/>\n"
+       "    <texture name=\"t\" type=\"2d\" file=\"t.png\"/>\n"
+       "    <texture name=\"c\" type=\"cube\" fileup=\"up.png\"/>\n"
+       "  </asset>\n"
+       "  <worldbody>\n"
+       "    <flexcomp name=\"f\" type=\"mesh\" file=\"f.obj\"/>\n"
+       "  </worldbody>\n"
+       "</mujoco>"},
+      {"assetxml:/parts/m.obj", "unused"},
+      {"assetxml:/parts/s.skn", "unused"},
+      {"assetxml:/parts/h.png", "unused"},
+      {"assetxml:/parts/t.png", "unused"},
+      {"assetxml:/parts/up.png", "unused"},
+      {"assetxml:/parts/f.obj", "unused"},
+  };
+  EXPECT_THAT(
+      GetModelDependencies(files),
+      testing::UnorderedElementsAre(
+          "assetxml:/model.xml", "assetxml:/parts/arm.xml",
+          "assetxml:/parts/m.obj", "assetxml:/parts/s.skn",
+          "assetxml:/parts/h.png", "assetxml:/parts/t.png",
+          "assetxml:/parts/up.png", "assetxml:/parts/f.obj"));
+}
+
+// If the file is in both directories, the model directory wins.
+TEST_F(MujocoTest, GetXMLDependenciesPrefersModelDirOverIncludeDir) {
+  const std::map<std::string, std::string> files = {
+      {"assetxml:/model.xml",
+       "<mujoco><include file=\"parts/arm.xml\"/></mujoco>"},
+      {"assetxml:/parts/arm.xml",
+       "<mujoco>\n"
+       "  <asset><mesh name=\"arm\" file=\"arm.obj\"/></asset>\n"
+       "</mujoco>"},
+      {"assetxml:/arm.obj", kTetrahedronObj},
+      {"assetxml:/parts/arm.obj", kTetrahedronObj},
+  };
+  EXPECT_THAT(GetModelDependencies(files, /*check_load=*/true),
+              testing::UnorderedElementsAre("assetxml:/model.xml",
+                                            "assetxml:/parts/arm.xml",
+                                            "assetxml:/arm.obj"));
+}
+
+// Files with the same name in different include directories are different
+// dependencies.
+TEST_F(MujocoTest, GetXMLDependenciesSameAssetNameInDifferentIncludes) {
+  const std::map<std::string, std::string> files = {
+      {"assetxml:/model.xml",
+       "<mujoco>\n"
+       "  <include file=\"left/arm.xml\"/>\n"
+       "  <include file=\"right/arm.xml\"/>\n"
+       "</mujoco>"},
+      {"assetxml:/left/arm.xml",
+       "<mujoco>\n"
+       "  <asset><mesh name=\"left\" file=\"arm.obj\"/></asset>\n"
+       "</mujoco>"},
+      {"assetxml:/right/arm.xml",
+       "<mujoco>\n"
+       "  <asset><mesh name=\"right\" file=\"arm.obj\"/></asset>\n"
+       "</mujoco>"},
+      {"assetxml:/left/arm.obj", kTetrahedronObj},
+      {"assetxml:/right/arm.obj", kTetrahedronObj},
+  };
+  EXPECT_THAT(GetModelDependencies(files, /*check_load=*/true),
+              testing::UnorderedElementsAre(
+                  "assetxml:/model.xml", "assetxml:/left/arm.xml",
+                  "assetxml:/right/arm.xml", "assetxml:/left/arm.obj",
+                  "assetxml:/right/arm.obj"));
+}
+
+// With nested includes, only the directory of the innermost included file is
+// used, and the compiler's meshdir does not apply to it.
+TEST_F(MujocoTest, GetXMLDependenciesNestedIncludeWithMeshdir) {
+  const std::map<std::string, std::string> files = {
+      {"assetxml:/model.xml",
+       "<mujoco>\n"
+       "  <compiler meshdir=\"meshes\"/>\n"
+       "  <include file=\"parts/arm.xml\"/>\n"
+       "</mujoco>"},
+      {"assetxml:/parts/arm.xml",
+       "<mujoco>\n"
+       "  <include file=\"hand/hand.xml\"/>\n"
+       "  <asset><mesh name=\"arm\" file=\"arm.obj\"/></asset>\n"
+       "</mujoco>"},
+      {"assetxml:/parts/hand/hand.xml",
+       "<mujoco>\n"
+       "  <asset><mesh name=\"hand\" file=\"hand.obj\"/></asset>\n"
+       "</mujoco>"},
+      {"assetxml:/meshes/arm.obj", kTetrahedronObj},
+      {"assetxml:/parts/hand/hand.obj", kTetrahedronObj},
+  };
+  EXPECT_THAT(GetModelDependencies(files, /*check_load=*/true),
+              testing::UnorderedElementsAre(
+                  "assetxml:/model.xml", "assetxml:/parts/arm.xml",
+                  "assetxml:/parts/hand/hand.xml", "assetxml:/meshes/arm.obj",
+                  "assetxml:/parts/hand/hand.obj"));
+}
+
+// Assets of the main file have no include directory: a missing one is reported
+// in meshdir, even if the model directory has a file with that name.
+TEST_F(MujocoTest, GetXMLDependenciesNoFallbackOutsideIncludes) {
+  const std::map<std::string, std::string> files = {
+      {"assetxml:/model.xml",
+       "<mujoco>\n"
+       "  <compiler meshdir=\"meshes\"/>\n"
+       "  <asset><mesh name=\"arm\" file=\"arm.obj\"/></asset>\n"
+       "</mujoco>"},
+      {"assetxml:/arm.obj", kTetrahedronObj},
+  };
+  EXPECT_THAT(GetModelDependencies(files),
+              testing::UnorderedElementsAre("assetxml:/model.xml",
+                                            "assetxml:/meshes/arm.obj"));
+}
+
 TEST_F(MujocoTest, GetXMLDependenciesHandlesCyclicIncludes) {
   const std::map<std::string, std::string> files = {
       {"cycxml:/a.xml",
