@@ -43,6 +43,62 @@ static const char* const kCylinderBoxPath =
 
 using MjcConvexTest = MujocoTest;
 
+TEST_F(MjcConvexTest, NegativeMarginEllipsoidPair) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom name="a" type="ellipsoid" size=".010 .008 .012"/>
+      </body>
+      <body pos=".018 0 0">
+        <freejoint/>
+        <geom name="b" type="ellipsoid" size=".009 .007 .011"/>
+      </body>
+    </worldbody>
+    <contact>
+      <pair geom1="a" geom2="b" margin="-.004"/>
+    </contact>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+
+  // Less than the allowed penetration: no contact or contact constraint.
+  mj_forward(model.get(), data.get());
+  EXPECT_EQ(data->ncon, 0);
+  EXPECT_EQ(data->nefc, 0);
+
+  // More than the allowed penetration: preserve the geometric distance.
+  data->qpos[7] = .013;
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_NEAR(data->contact[0].dist,
+              mj_geomDistance(model.get(), data.get(), 0, 1, .1, nullptr),
+              MjTol(1e-6, 1e-5));
+
+  // The gap retains an inactive contact outside the force margin.
+  model->pair_gap[0] = .002;
+  data->qpos[7] = .016;
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_EQ(data->contact[0].efc_address, -1);
+  EXPECT_EQ(data->nefc, 0);
+  EXPECT_NEAR(data->contact[0].dist,
+              mj_geomDistance(model.get(), data.get(), 0, 1, .1, nullptr),
+              MjTol(1e-6, 1e-5));
+
+  // A positive margin still uses native CCD's inflated geometry.
+  model->pair_gap[0] = 0;
+  model->pair_margin[0] = .001;
+  data->qpos[7] = .018;
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_NEAR(data->contact[0].dist, -.001, MjTol(5e-6, 5e-5));
+}
+
 TEST_F(MjcConvexTest, FramelessContact) {
   const std::string xml_path = GetTestDataFilePath(kFramelessContactPath);
   char error[1024];
