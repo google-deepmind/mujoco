@@ -66,12 +66,10 @@ static mjSpec* MakeSimpleSpec() {
 }
 
 static std::string SanitizePathForTestName(const std::string& path) {
-  fs::path p(path);
-  std::string name = p.stem().string();
-  std::string full_name = p.string();
+  std::string_view full_name = path;
   for (std::string_view marker : {"third_party/mujoco/", "_main/"}) {
     size_t pos = full_name.find(marker);
-    if (pos != std::string::npos) {
+    if (pos != std::string_view::npos) {
       full_name = full_name.substr(pos + marker.size());
       break;
     }
@@ -148,7 +146,8 @@ TEST_F(MjzEncoderTest, EncodeReturnsPositiveByteCount) {
 
 TEST_F(MjzEncoderTest, AssetNamedModelXmlDoesNotReplaceRoot) {
   const std::string image_path = GetTestDataFilePath("xml/testdata/hfield.png");
-  mjResource* image = mju_openResource("", image_path.c_str(), nullptr, nullptr, 0);
+  mjResource* image =
+      mju_openResource("", image_path.c_str(), nullptr, nullptr, 0);
   ASSERT_THAT(image, NotNull());
   const void* image_bytes = nullptr;
   int image_size = mju_readResource(image, &image_bytes);
@@ -159,8 +158,9 @@ TEST_F(MjzEncoderTest, AssetNamedModelXmlDoesNotReplaceRoot) {
     mjVFS vfs;
     mj_defaultVFS(&vfs);
     ASSERT_EQ(mj_addBufferVFS(&vfs, "model.xml", image_bytes, image_size), 0);
-    const std::string xml = std::string("<mujoco><compiler texturedir='") +
-        directory + R"('/><asset><texture name="tex" type="2d" file="model.xml"
+    const std::string xml =
+        std::string("<mujoco><compiler texturedir='") + directory +
+        R"('/><asset><texture name="tex" type="2d" file="model.xml"
         content_type="image/png"/></asset></mujoco>)";
     char error[1024] = {};
     mjSpec* spec = mj_parseXMLString(xml.c_str(), &vfs, error, sizeof(error));
@@ -177,14 +177,18 @@ TEST_F(MjzEncoderTest, AssetNamedModelXmlDoesNotReplaceRoot) {
 
     mjVFS decoded_vfs;
     mj_defaultVFS(&decoded_vfs);
-    ASSERT_EQ(mj_addBufferVFS(&decoded_vfs, "model.mjz", resource.data, nbytes), 0);
-    mjSpec* decoded = mj_parse("model.mjz", nullptr, &decoded_vfs, error, sizeof(error));
+    ASSERT_EQ(mj_addBufferVFS(&decoded_vfs, "model.mjz", resource.data, nbytes),
+              0);
+    mjSpec* decoded =
+        mj_parse("model.mjz", nullptr, &decoded_vfs, error, sizeof(error));
     ASSERT_THAT(decoded, NotNull()) << error;
     mjModel* decoded_model = mj_compile(decoded, &decoded_vfs);
     ASSERT_THAT(decoded_model, NotNull()) << mjs_getError(decoded);
     EXPECT_EQ(model->ntex, decoded_model->ntex);
     ASSERT_EQ(model->ntexdata, decoded_model->ntexdata);
-    EXPECT_EQ(std::memcmp(model->tex_data, decoded_model->tex_data, model->ntexdata), 0);
+    EXPECT_EQ(
+        std::memcmp(model->tex_data, decoded_model->tex_data, model->ntexdata),
+        0);
 
     mj_deleteModel(decoded_model);
     mj_deleteSpec(decoded);
@@ -1165,7 +1169,15 @@ TEST_F(MjzEncoderTest, RoundTripWithRepeatedSeparators) {
 
 class MjzEncoderParameterizedTest
     : public MujocoTest,
-      public ::testing::WithParamInterface<std::string> {};
+      public ::testing::WithParamInterface<std::string> {
+ protected:
+  void SetUp() override {
+    if (absl::StrContains(GetParam(), "ten_armature_offtree.xml")) {
+      mock_warning_handler.ExpectWarnings(
+          "inertial coupling between branches is not modeled");
+    }
+  }
+};
 
 TEST_P(MjzEncoderParameterizedTest, WriteReadCompare) {
   mujoco::FullFloatPrecision increase_precision;

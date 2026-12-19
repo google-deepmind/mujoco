@@ -173,6 +173,109 @@ class ConstraintTest(parameterized.TestCase):
     _assert_eq(d.efc_pos, dx._impl.efc_pos[order][: d.nefc], 'efc_pos')
     _assert_eq(d.efc_margin, dx._impl.efc_margin[order][: d.nefc], 'efc_margin')
 
+  def test_capstan_constraint(self):
+    """Tests capstan constraint rows, Tref refresh, and disable flags vs C."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 -10"/>
+        <worldbody>
+          <body pos="-1 0 0">
+            <joint type="slide" axis="-1 0 0" frictionloss="0.3"/>
+            <geom size="0.05" mass="1"/>
+            <site name="s0" pos="0 0 0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <body pos="1 0 0">
+            <joint type="slide" axis="1 0 0"/>
+            <geom size="0.05" mass="1"/>
+            <site name="s1" pos="0 0 0"/>
+          </body>
+          <site name="w0" pos="3 0 0"/>
+          <site name="wpeg" pos="4 0 1"/>
+          <body pos="5 0 0">
+            <joint type="slide" axis="0 0 -1"/>
+            <geom size="0.05" mass="1"/>
+            <site name="ws1" pos="0 0 0"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="elastic" stiffness="200" damping="5"
+                   springlength="2.0" frictionloss="0.1">
+            <site site="s0"/>
+            <site site="peg" capstan="0.5"/>
+            <site site="s1"/>
+          </spatial>
+          <spatial name="cable" stiffness="300" damping="2"
+                   springlength="0 3.0">
+            <site site="s0"/>
+            <site site="peg" capstan="0.4"/>
+            <site site="s1"/>
+          </spatial>
+          <spatial name="zeroslip" stiffness="100" springlength="2.0"
+                   tensionref="last">
+            <site site="w0"/>
+            <site site="wpeg" capstan="0.5"/>
+            <site site="ws1"/>
+          </spatial>
+        </tendon>
+        <actuator>
+          <motor name="act" tendon="elastic" gear="1"/>
+        </actuator>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.qpos[1] = 0.4
+    d.qvel[:] = [0.2, -0.3, 0.1]
+    d.ctrl[0] = -15.0
+    mujoco.mj_forward(m, d)
+
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+    dx = mjx.fwd_position(mx, dx)
+    dx = mjx.fwd_velocity(mx, dx)
+    dx = mjx.fwd_actuation(mx, dx)
+    dx = constraint.capstan_refresh_tref(mx, dx)
+
+    # Active rows in MJX match C rows (zeroslip row has J=0 so is masked out).
+    # Both C and MJX order FRICTION_DOF, FRICTION_TENDON, FRICTION_CAPSTAN.
+    c_j = d.efc_J.reshape((-1, m.nv))
+    self.assertEqual(d.nf, 4)  # 1 dof + 1 tendon + 2 active capstan
+    self.assertEqual(dx._impl.nf, 5)  # +1 static zero-slip capstan row
+    # Verify exact row-by-row match by matching (type, id)
+    c_map = {
+        (int(d.efc_type[r]), int(d.efc_id[r])): r for r in range(d.nefc)
+    }
+    cap_adr = constraint.capstan_efc_adr(mx, dx)
+    for b in range(m.ncap):
+      r_mjx = cap_adr + b
+      key = (int(mujoco.mjtConstraint.mjCNSTR_FRICTION_CAPSTAN), b)
+      if key in c_map:
+        r_c = c_map[key]
+        _assert_eq(c_j[r_c], dx._impl.efc_J[r_mjx], f'efc_J cap {b}')
+        _assert_eq(d.efc_D[r_c], dx._impl.efc_D[r_mjx], f'efc_D cap {b}')
+        _assert_eq(
+            d.efc_aref[r_c], dx._impl.efc_aref[r_mjx], f'efc_aref cap {b}'
+        )
+        _assert_eq(
+            d.efc_frictionloss[r_c],
+            dx._impl.efc_frictionloss[r_mjx],
+            f'efc_frictionloss cap {b}',
+        )
+        self.assertEqual(float(dx._impl.efc_frictionloss[r_mjx]), 0.0)
+      else:
+        np.testing.assert_array_equal(dx._impl.efc_J[r_mjx], 0.0)
+    _assert_eq(d.ten_tref, dx._impl.ten_tref, 'ten_tref')
+    _assert_eq(
+        d.ten_tref[m.cap_tendonid],
+        constraint.capstan_tref(mx, dx),
+        'capstan_tref',
+    )
+
+    # Disabling FRICTIONLOSS removes all friction rows (including capstan)
+    m.opt.disableflags |= mjx.DisableBit.FRICTIONLOSS
+    _, nf, _, _ = constraint.counts(constraint.make_efc_type(m))
+    self.assertEqual(nf, 0)
+
 
 if __name__ == '__main__':
   absltest.main()

@@ -44,4 +44,15 @@
   #define MJLOCAL MUJOCO_HELPER_DLL_LOCAL
 #endif
 
+#ifdef MJRF_STATIC
+  // static library
+  #define MJRFAPI
+#else
+  #ifdef MUJOCO_FILAMENT_DLL_EXPORTS
+    #define MJRFAPI MUJOCO_HELPER_DLL_EXPORT
+  #else
+    #define MJRFAPI MUJOCO_HELPER_DLL_IMPORT
+  #endif
+#endif
+
 #endif  // MUJOCO_MJEXPORT_H_

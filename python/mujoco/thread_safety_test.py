@@ -204,5 +204,52 @@ class ReentrancyTest(absltest.TestCase):
     mujoco.set_mjcb_passive(None)
 
 
+class ErrorInitTest(absltest.TestCase):
+  """Tests concurrent ErrorBase::GetPyExc initialization alongside GC."""
+
+  def test_concurrent_fatal_error_with_gc(self):
+    """Concurrent first FatalError across threads with GC must not deadlock."""
+    import gc  # pylint: disable=g-import-not-at-top
+
+    model = mujoco.MjModel.from_xml_string(_CONTACT_XML)
+    datas = [mujoco.MjData(model) for _ in range(_NUM_THREADS)]
+    barrier = threading.Barrier(_NUM_THREADS + 1)
+    stop = threading.Event()
+    errors = []
+
+    def gc_loop():
+      barrier.wait()
+      while not stop.is_set():
+        gc.collect()
+        stop.wait(0.001)
+
+    def worker(tid):
+      try:
+        barrier.wait()
+        for _ in range(50):
+          try:
+            mujoco._functions._realloc_con_efc(datas[tid], 10**8, 10**8)
+            errors.append(AssertionError("expected FatalError"))
+          except mujoco.FatalError as exc:
+            if type(exc) is not mujoco.FatalError:  # pylint: disable=unidiomatic-typecheck
+              errors.append(AssertionError(f"unexpected type: {type(exc)}"))
+      except Exception as e:  # pylint: disable=broad-except
+        errors.append(e)
+
+    gc_thread = threading.Thread(target=gc_loop)
+    threads = [
+        threading.Thread(target=worker, args=(tid,))
+        for tid in range(_NUM_THREADS)
+    ]
+    gc_thread.start()
+    for t in threads:
+      t.start()
+    for t in threads:
+      t.join()
+    stop.set()
+    gc_thread.join()
+    self.assertEmpty(errors, f"Errors in concurrent FatalError init: {errors}")
+
+
 if __name__ == "__main__":
   absltest.main()

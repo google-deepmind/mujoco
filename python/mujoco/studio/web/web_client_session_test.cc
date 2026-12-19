@@ -22,7 +22,9 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
+#include "role_transitions.h"
 #include "state_payload.h"
 #include "web_client_websocket.h"
 
@@ -57,8 +59,6 @@ class FakeStateWebSocket : public WebSocket {
     sent_text.emplace_back(text);
     return true;
   }
-
-  std::vector<Bytes> TakeMessages() override { return {}; }
 
   std::vector<Frame> TakeFrames() override {
     std::vector<Frame> out;
@@ -105,6 +105,9 @@ class FakeSessionCallbacks : public Session::Callbacks {
   }
   void ConnectRemoteUi() override { ++connect_ui_calls; }
   void ShutdownRemoteUi() override { ++shutdown_ui_calls; }
+  void OnRoleChanged(SessionRole role) override {
+    role_changes.push_back(role);
+  }
   void SetCameraMode(int mode) override { last_camera_mode = mode; }
 
   int payload_count = 0;
@@ -113,6 +116,7 @@ class FakeSessionCallbacks : public Session::Callbacks {
   uint32_t last_model_changed_crc = 0;
   int connect_ui_calls = 0;
   int shutdown_ui_calls = 0;
+  std::vector<SessionRole> role_changes;
   int last_camera_mode = -1;
   bool ready_for_payload = true;
 };
@@ -125,11 +129,11 @@ std::vector<std::byte> MakeStatePayload(uint32_t model_crc32) {
   mjOption opt{};
   mjVisual vis{};
   mjStatistic stat{};
-  std::vector<uint8_t> render_flags(mjNRNDFLAG, 0);
+  mjrfRenderOpts render_opts{};
   return SerializeStatePayload(model_crc32, mjSTATE_INTEGRATION, physics,
                                sizeof(physics), camera, perturb, vis_options,
-                               opt, vis, stat, render_flags, nullptr, 0,
-                               ViewerInputState{});
+                               opt, vis, stat, render_opts, mjDRAW_MODE_DEFAULT,
+                               nullptr, 0, ViewerInputState{});
 }
 
 class WebClientSessionTest : public ::testing::Test {
@@ -253,7 +257,9 @@ TEST_F(WebClientSessionTest, HandlesStatePayloadsAcksAndModelReloads) {
 
   EXPECT_EQ(callbacks_.payload_count, 1);
   EXPECT_EQ(callbacks_.last_payload_crc, 111u);
-  EXPECT_EQ(callbacks_.model_changed_count, 0);
+  EXPECT_EQ(callbacks_.model_changed_count, 1);
+  EXPECT_EQ(callbacks_.last_model_changed_crc, 111u);
+  EXPECT_EQ(session_.ModelCrc32(), 111u);
   EXPECT_DOUBLE_EQ(session_.LastMessageTime(), 105.0);
   EXPECT_EQ(session_.ConsumeByteCount(), payload1.size());
   EXPECT_EQ(session_.ConsumeByteCount(), 0u);
@@ -262,19 +268,21 @@ TEST_F(WebClientSessionTest, HandlesStatePayloadsAcksAndModelReloads) {
   EXPECT_EQ(ws->sent_text[0], "state_ack");
   EXPECT_EQ(ws->sent_text[1], "heartbeat");
 
-  // Changing model_crc32 triggers OnModelChanged() once and still delivers the
-  // new model's initial state payload.
+  // Repeating the same model_crc32 does not re-trigger OnModelChanged(), and
+  // changing model_crc32 triggers it once while delivering all payloads.
   ws->sent_text.clear();
+  ws->PushBinary(MakeStatePayload(/*model_crc32=*/111));
   ws->PushBinary(MakeStatePayload(/*model_crc32=*/222));
   ws->PushBinary(MakeStatePayload(/*model_crc32=*/222));
   g_fake_now = 110.0;
   session_.Update();
-  EXPECT_EQ(callbacks_.model_changed_count, 1);
+  EXPECT_EQ(callbacks_.model_changed_count, 2);
   EXPECT_EQ(callbacks_.last_model_changed_crc, 222u);
-  EXPECT_EQ(callbacks_.payload_count, 3);
+  EXPECT_EQ(session_.ModelCrc32(), 222u);
+  EXPECT_EQ(callbacks_.payload_count, 4);
   EXPECT_EQ(callbacks_.last_payload_crc, 222u);
   EXPECT_EQ(ws->sent_text,
-            (std::vector<std::string>{"state_ack", "state_ack"}));
+            (std::vector<std::string>{"state_ack", "state_ack", "state_ack"}));
 }
 
 TEST_F(WebClientSessionTest,
@@ -313,6 +321,123 @@ TEST_F(WebClientSessionTest,
   session_.Update();
   EXPECT_EQ(session_.ServerCloseCode(), 0);
   EXPECT_TRUE(session_.ServerCloseReason().empty());
+}
+
+TEST_F(WebClientSessionTest,
+       SessionAcceptedGatesInitialUiClaimAndRejectsFullSessions) {
+  // A connection closed as full before delivering any message neither accepts
+  // the session nor attempts to claim /ui or load a model.
+  FakeStateWebSocket* rejected = ConnectSocket();
+  rejected->state = ReadyState::kClosed;
+  rejected->close_code = kWsCloseSessionFull;
+  rejected->close_reason = "session full";
+  session_.Update();
+  EXPECT_EQ(callbacks_.model_changed_count, 0);
+  EXPECT_EQ(callbacks_.connect_ui_calls, 0);
+  EXPECT_FALSE(session_.SessionAccepted());
+  EXPECT_EQ(session_.ServerCloseCode(), kWsCloseSessionFull);
+
+  // Once a later connection is accepted with no controller (role=none), the
+  // session claims /ui while waiting for the first state payload's model CRC.
+  FakeStateWebSocket* accepted = ConnectSocket();
+  EXPECT_FALSE(session_.SessionAccepted());
+  accepted->PushText(
+      "viewers=1;role=none;queue_pos=0;queue_len=0;max_spectators=0");
+  accepted->PushText(
+      "viewers=1;role=none;queue_pos=0;queue_len=0;max_spectators=0");
+  session_.Update();
+  EXPECT_EQ(callbacks_.model_changed_count, 0);
+  EXPECT_EQ(callbacks_.connect_ui_calls, 1);
+  EXPECT_TRUE(session_.SessionAccepted());
+  EXPECT_EQ(session_.Role(), SessionRole::kClaiming);
+
+  // Closing the accepted socket clears SessionAccepted() until a new socket is
+  // accepted.
+  accepted->state = ReadyState::kClosed;
+  session_.Update();
+  EXPECT_FALSE(session_.SessionAccepted());
+
+  // A brand-new session that is accepted directly as a spectator settles
+  // without ever attempting to open /ui.
+  FakeSessionCallbacks spec_callbacks;
+  Session spec_session(spec_callbacks, &FakeClock);
+  auto spec_ws_owner = std::make_unique<FakeStateWebSocket>();
+  FakeStateWebSocket* spec_ws = spec_ws_owner.get();
+  spec_session.Connect(std::move(spec_ws_owner));
+  spec_ws->PushText(
+      "viewers=2;role=spectator;queue_pos=0;queue_len=0;max_spectators=8");
+  spec_session.Update();
+  EXPECT_EQ(spec_callbacks.connect_ui_calls, 0);
+  EXPECT_TRUE(spec_session.SessionAccepted());
+  EXPECT_EQ(spec_session.Role(), SessionRole::kSpectating);
+}
+
+TEST_F(WebClientSessionTest, ParsesMaxSpectatorsAndClampsNegativeValues) {
+  FakeStateWebSocket* ws = ConnectSocket();
+
+  // Host disabled spectators (max_spectators=0).
+  ws->PushText(
+      "viewers=1;role=controller;queue_pos=0;queue_len=0;max_spectators=0");
+  session_.Update();
+  SessionView view;
+  session_.FillView(&view);
+  EXPECT_EQ(view.max_spectators, 0);
+
+  // Explicit positive limit.
+  ws->PushText(
+      "viewers=1;role=controller;queue_pos=0;queue_len=0;max_spectators=4");
+  session_.Update();
+  session_.FillView(&view);
+  EXPECT_EQ(view.max_spectators, 4);
+
+  // Negative limits clamp to 0.
+  ws->PushText(
+      "viewers=1;role=controller;queue_pos=0;queue_len=0;max_spectators=-3");
+  session_.Update();
+  session_.FillView(&view);
+  EXPECT_EQ(view.max_spectators, 0);
+}
+
+TEST(SpectatorCameraResolveTest, ResolvesBuiltInAndExactModelNames) {
+  const std::vector<std::string> cams = {"overhead", "wrist_left", "Camera 2"};
+  EXPECT_EQ(ResolveSpectatorCameraMode("tumble", cams), kSpecCamTumble);
+  EXPECT_EQ(ResolveSpectatorCameraMode("wasd", cams), kSpecCamWasd);
+  EXPECT_EQ(ResolveSpectatorCameraMode("free", cams), kSpecCamWasd);
+  EXPECT_EQ(ResolveSpectatorCameraMode("follow", cams), kSpecCamFollow);
+  EXPECT_EQ(ResolveSpectatorCameraMode("controller", cams), kSpecCamFollow);
+
+  EXPECT_EQ(ResolveSpectatorCameraMode("overhead", cams), kSpecCamModelBase);
+  EXPECT_EQ(ResolveSpectatorCameraMode("wrist_left", cams),
+            kSpecCamModelBase + 1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("Camera 2", cams),
+            kSpecCamModelBase + 2);
+
+  // Numeric strings only match if a camera is literally named that string.
+  EXPECT_EQ(ResolveSpectatorCameraMode("0", cams), -1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("2", cams), -1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("missing", cams), -1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("", cams), -1);
+
+  const std::vector<std::string> numeric_named_cams = {"overhead", "0"};
+  EXPECT_EQ(ResolveSpectatorCameraMode("0", numeric_named_cams),
+            kSpecCamModelBase + 1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("1", numeric_named_cams), -1);
+}
+
+TEST_F(WebClientSessionTest, NotifiesOnRoleTransitionsToSpectating) {
+  session_.HandleRemoteUiState(RemoteUiState::kOpen, 0);
+  EXPECT_EQ(callbacks_.role_changes,
+            (std::vector<SessionRole>{SessionRole::kControlling}));
+
+  // Repeated open frames do not re-fire OnRoleChanged.
+  session_.HandleRemoteUiState(RemoteUiState::kOpen, 0);
+  EXPECT_EQ(callbacks_.role_changes.size(), 1u);
+
+  // Releasing control notifies kSpectating immediately.
+  session_.ReleaseControl();
+  EXPECT_EQ(callbacks_.role_changes,
+            (std::vector<SessionRole>{SessionRole::kControlling,
+                                      SessionRole::kSpectating}));
 }
 
 }  // namespace

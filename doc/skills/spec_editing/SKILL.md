@@ -12,8 +12,11 @@ description: >-
   MJCF/MjSpec
   models, adding bodies/geoms/actuators, and attaching sub-models.
   Don't use for designing custom non-MuJoCo XML/scene-graph APIs when MuJoCo
-  `MjSpec` is not used, stepping simulations (mujoco-python), or rendering
+  `MjSpec` is not used, deformable flex/cloth/cable modeling
+  (mujoco-deformables), stepping simulations (mujoco-python), or rendering
   (mujoco-rendering).
+metadata:
+  publisher: google
 ---
 
 # MuJoCo Spec Editing: Building & Modifying Models
@@ -40,6 +43,9 @@ description: >-
 >
 > **Related skills:**
 >
+> -   [mujoco-deformables](../deformables/SKILL.md) — Deformable `<flexcomp>`,
+>     `<flex>`, and `<skin>` modeling (1D rods, 2D cloth/shells, 3D FEM soft
+>     bodies, and attachments).
 > -   [mujoco-python](../python/SKILL.md) — Simulation lifecycle, stepping, and
 >     diagnostics.
 > -   [mujoco-rendering](../rendering/SKILL.md) — Offscreen image rendering and
@@ -277,16 +283,18 @@ other_geom.classname = rubber
 ### Baseline Tuning Overrides (`<option>` & Root `<default>`)
 
 Several internal defaults (`Euler`, `pyramidal` cones with `impratio=1`, soft
-`solref="0.02 1"`, zero joint `armature`/`damping`) are kept for backwards
-compatibility rather than new robotics models. Override them at the top of a
-project (full rationale and priority-ordered parameter guide in
+`solref="0.02 1"`, `fricmix="max"`, `solmix="average"`, zero joint `armature`/`damping`) are kept
+for backwards compatibility rather than new robotics models. Override them at
+the top of a project (full rationale and priority-ordered parameter guide in
 [modeling.rst](../../modeling.rst), `.. _CTuning:`, `.. _CTuningDefaults:`,
 `.. _CTuningGlobal:`, `.. _CTuningModel:`):
 
 ```python
 spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST  # DISCRETE for flex elasticity
 spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
+spec.option.solmix = mujoco.mjtSolMix.mjSOLMIX_SERIES
 spec.option.impratio = 10.0
+spec.option.fricmix = mujoco.mjtFricMix.mjFRICMIX_GEOMETRIC
 
 spec.default.geom.solref = [0.005, 1.0]                 # Keep solref[0] >= 2 * timestep
 spec.default.joint.armature = 0.01                      # Reflected rotor inertia (I_rotor * N^2)
@@ -333,11 +341,16 @@ finger.add_geom(
 )
 ```
 
+Equal-priority contacts combine friction element-wise via `option.fricmix`
+(`max` by default; `geometric` and `min` also supported), unless one geom has
+higher `priority`.
+
 For contact softness, solver impedance/reference tuning (`solref`, `solimp`,
-`priority`/mixing), and why parent-child geoms omit collisions by default, read
-[modeling.rst](../../modeling.rst) (`.. _CTuning:`, `.. _CTuningModel:`,
-`.. _CSolver:`, `.. _CContact:`) and [overview.rst](../../overview.rst)
-(`.. _SurprisingCollisions:`, `.. _Soft:`, `.. _Units:`).
+`fricmix`, `solmix`, `priority`/mixing), and why parent-child geoms omit collisions by
+default, read [modeling.rst](../../modeling.rst) (`.. _CTuning:`,
+`.. _CTuningModel:`, `.. _CSolver:`, `.. _CContact:`) and
+[overview.rst](../../overview.rst) (`.. _SurprisingCollisions:`, `.. _Soft:`,
+`.. _Units:`).
 
 ## 8. Procedural Meshes, Materials & Sensors
 
@@ -384,17 +397,10 @@ spec.add_sensor(name='torso_gyro', type=mujoco.mjtSensor.mjSENS_GYRO,
     mass/Hessian arrowhead in $O(N)$ with zero fill-in rather than $O(N^3)$.
     Static geoms on `worldbody` have 0 DOFs and are unaffected — see the full
     derivation in [modeling.rst](../../modeling.rst) (`.. _CBodyOrdering:`).
-5.  **Never add `<freejoint/>` (or joints) to the parent body of an unpinned
-    `<flexcomp>`**:
-    For `<flexcomp>` with `dof="full"`, `"trilinear"`, or `"quadratic"`
-    and `rigid="false"`, unpinned vertices/nodes already carry 3 orthogonal
-    slide joints providing full 3D motion. Do not add joints or a dummy
-    `<inertial/>` on the parent body unless at least one vertex/node is pinned
-    via `<pin>`, `rigid="true"`, or `dof="radial"` / `"2d"`. Reposition an
-    unpinned `<flexcomp>` via static parent `pos`/`quat` at compile time or
-    slide-joint `qpos` offsets at runtime — see
-    [modeling.rst](../../modeling.rst) (`.. _CDeformable:`) and
-    [XMLreference.rst](../../XMLreference.rst) (`.. _body-flexcomp:`).
+5.  **Never add joints (including `<freejoint/>`) to the parent body of an
+    unpinned `<flexcomp>`** (except `dof="2d"` or `"radial"`). See
+    [mujoco-deformables](../deformables/SKILL.md) for all `<flexcomp>`, `<pin>`,
+    and `<elasticity>` rules.
 
 ## 10. Reference Models & Key References
 
@@ -406,11 +412,12 @@ existing models:
 -   **Built-in showcase models (`../../../model/`, or online at
     https://github.com/google-deepmind/mujoco/tree/main/model)**:
     `model/humanoid/`, `model/tendon_arm/arm26.xml`, `model/car/car.xml`,
-    `model/slider_crank/slider_crank.xml`, `model/flex/` (`bag.xml`,
-    `jelly.xml`, `drape.xml`, `poncho.xml`), `model/replicate/`
-    (`newton_cradle.xml`, `particle.xml`, `bunnies.xml`), `model/plugin/`
-    (actuator, sensor, SDF), `model/tactile/`, `model/adhesion/`,
-    `model/sleep/`, `model/speculative/`, and `model/plastic/`.
+    `model/slider_crank/slider_crank.xml`, `model/flex/` (cables, cloth, soft
+    bodies — see [mujoco-deformables](../deformables/SKILL.md)),
+    `model/replicate/` (`newton_cradle.xml`, `particle.xml`, `bunnies.xml`),
+    `model/plugin/` (actuator, sensor, SDF), `model/tactile/`,
+    `model/adhesion/`, `model/sleep/`, `model/speculative/`, and
+    `model/plastic/`.
 -   **MuJoCo Menagerie ([models.rst](../../models.rst), `.. _Menagerie:`)**:
     Production robot descriptions (Franka Panda/FR3, UR5e/UR10e, Unitree
     G1/H1/Go2, Spot, Barkour, Shadow Hand, Robotiq 2F-85, ALOHA 2, Skydio X2,

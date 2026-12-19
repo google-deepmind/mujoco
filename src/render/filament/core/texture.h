@@ -16,11 +16,12 @@
 #define MUJOCO_SRC_RENDER_FILAMENT_CORE_TEXTURE_H_
 
 #include <cstdint>
+
 #include <filament/Engine.h>
 #include <filament/Texture.h>
 #include <math/vec3.h>
 #include <mujoco/mjrfilament.h>
-#include "render/filament/core/types.h"
+#include "render/filament/private/types.h"
 
 // Functions for creating filament textures.
 namespace mujoco {
@@ -34,6 +35,9 @@ class Texture : public mjrfTexture {
     bool color_attachment;
     bool depth_attachment;
   };
+
+  // Validates the given texture config, emitting mju_warning on failure.
+  static bool ValidateConfig(const mjrfTextureConfig& config);
 
   // Creates a texture with the given data.
   Texture(filament::Engine* engine, const mjrfTextureConfig& config,

@@ -103,8 +103,6 @@ void AccumulateFiles(std::unordered_set<std::string> &files,
   std::vector<std::string> mesh_files;
   std::vector<std::string> hfield_files;
 
-  const std::string parent_dir = TfNormPath(TfGetPathName(resolved_path));
-
   auto accumulate_files = [&](const std::vector<std::string> &candidate_files,
                               const char *prefix_path) {
     for (const auto &file : candidate_files) {

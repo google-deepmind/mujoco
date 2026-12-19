@@ -16,12 +16,14 @@
 #define MUJOCO_SRC_ENGINE_ENGINE_UTIL_SPARSE_H_
 
 #include <stdint.h>
-#include <string.h>
 
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjtype.h>
-#include "engine/engine_util_sparse_avx.h"
+#include "engine/engine_crossplatform.h"  // IWYU pragma: export
+#include "engine/engine_inline.h"
+#include "engine/engine_simd.h"
+#include "engine/engine_util_misc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,9 +36,9 @@ MJAPI mjtNum mju_dotSparse2(const mjtNum* vec1, const int* ind1, int nnz1,
                             const mjtNum* vec2, const int* ind2, int nnz2);
 
 // dot-productX3, first vector is sparse; supernode of size 3
-void mju_dotSparseX3(mjtNum* res0, mjtNum* res1, mjtNum* res2,
-                     const mjtNum* vec10, const mjtNum* vec11, const mjtNum* vec12,
-                     const mjtNum* vec2, int nnz1, const int* ind1);
+MJAPI void mju_dotSparseX3(mjtNum* res0, mjtNum* res1, mjtNum* res2,
+                           const mjtNum* vec10, const mjtNum* vec11, const mjtNum* vec12,
+                           const mjtNum* vec2, int nnz1, const int* ind1);
 
 // convert matrix from dense to sparse
 //  nnz is size of res and colind, return 1 if too small, 0 otherwise
@@ -94,9 +96,9 @@ void mju_combineSparseInc(mjtNum* dst, const mjtNum* src, int n, mjtNum a, mjtNu
                           int dst_nnz, int src_nnz, const int* dst_ind, const int* src_ind);
 
 // dst += scl * src, only at common non-zero indices
-void mju_addToSclSparseInc(mjtNum* dst, const mjtNum* src,
-                           int nnzdst, const int* inddst,
-                           int nnzsrc, const int* indsrc, mjtNum scl);
+MJAPI void mju_addToSclSparseInc(mjtNum* dst, const mjtNum* src,
+                                 int nnzdst, const int* inddst,
+                                 int nnzsrc, const int* indsrc, mjtNum scl);
 
 // add to sparse matrix: dst = dst + scl*src, return nnz of result
 int mju_addToSparseMat(mjtNum* dst, const mjtNum* src, int n, int nrow, mjtNum scl,
@@ -107,10 +109,14 @@ int mju_addToSparseMat(mjtNum* dst, const mjtNum* src, int n, int nrow, mjtNum s
 int mju_addChains(int* res, int n, int NV1, int NV2,
                   const int* chain1, const int* chain2);
 
-// transpose sparse matrix, optionally compute row supernodes
+// transpose sparse matrix, optionally compute output row supernodes and use input row supernodes
+//   if res is NULL: pattern-only (populate res_colind without copying values)
+//   if res_rownnz is NULL: skip counting pass (and res_rowsuper); res_rowadr must hold
+//     packed, zero-based precomputed row starts on entry (used as write cursors and restored)
 MJAPI void mju_transposeSparse(mjtNum* res, const mjtNum* mat, int nr, int nc,
-                               int* res_rownnz, int* res_rowadr, int* res_colind, int* res_rowsuper,
-                               const int* rownnz, const int* rowadr, const int* colind);
+                               int* res_rownnz, int* res_rowadr, int* res_colind,
+                               int* res_rowsuper, const int* rownnz, const int* rowadr,
+                               const int* colind, const int* rowsuper);
 
 // construct row supernodes
 MJAPI void mju_superSparse(int nr, int* rowsuper,
@@ -174,24 +180,6 @@ MJAPI void mju_blockDiag(mjtNum* res, const mjtNum* mat, int nc_mat, int nc_res,
                          const int* block_nr, const int* block_nc,
                          const int* block_r, const int* block_c);
 
-// extract a single block of a sparse matrix
-MJAPI void mju_blockSparse(
-  mjtNum* res, int* res_rownnz, int* res_rowadr, int* res_colind,
-  const mjtNum* mat, const int* rownnz, const int* rowadr, const int* colind,
-  int nr,
-  const int* perm_r, const int* perm_c,
-  int col_offset, int res_offset,
-  mjtNum* res2, const mjtNum* mat2);
-
-// block-diagonalize a sparse matrix
-MJAPI void mju_blockDiagSparse(
-  mjtNum* res, int* res_rownnz, int* res_rowadr, int* res_colind,
-  const mjtNum* mat, const int* rownnz, const int* rowadr, const int* colind,
-  int nr, int nb,
-  const int* perm_r, const int* perm_c,
-  const int* block_r, const int* block_c,
-  mjtNum* res2, const mjtNum* mat2);
-
 // sort sparse row (colind, val) of length nnz ascending by colind
 MJAPI void mju_sortSparseRow(int nnz, int* colind, mjtNum* val);
 
@@ -210,145 +198,54 @@ MJAPI int mju_minDegree(int* bperm, uint64_t* adj, int nb, const int* bsz,
                         size_t* nL_out, mjtSize* flops_out, mjtSize max_flops,
                         int* deg_scratch, uint64_t* nz_bits);
 
-// ------------------------------ inlined functions ------------------------------------------------
+// build gather indices mapping src to res, assumes pattern(res) \subseteq pattern(src)
+MJAPI void mju_sparseMap(int* map, int nr,
+                         const int* res_rowadr, const int* res_rownnz, const int* res_colind,
+                         const int* src_rowadr, const int* src_rownnz, const int* src_colind);
 
-// count set bits in 64-bit integer
-static inline
-int mju_popcount64(uint64_t x) {
-#if defined(__GNUC__) || defined(__clang__)
-  return __builtin_popcountll(x);
-#else
-  x = x - ((x >> 1) & 0x5555555555555555ULL);
-  x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
-  x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
-  return (int)((x * 0x0101010101010101ULL) >> 56);
-#endif
-}
+// build masked-gather map to copy a lower-triangular src into symmetric res
+//  `cursor` is a preallocated buffer of size `nr`
+MJAPI void mju_lower2SymMap(int* map, int nr,
+                            const int* res_rowadr, const int* res_rownnz, const int* res_colind,
+                            const int* src_rowadr, const int* src_rownnz, const int* src_colind,
+                            int* cursor);
 
-// count trailing zeros in 64-bit integer
-static inline
-int mju_ctz64(uint64_t x) {
-#if defined(__GNUC__) || defined(__clang__)
-  return __builtin_ctzll(x);
-#else
-  int b = 0;
-  while (!((x >> b) & 1ULL)) b++;
-  return b;
-#endif
-}
+
+//------------------------------- inlined functions ------------------------------------------------
+
 
 // dot-product, first vector is sparse
 static inline
 mjtNum mju_dotSparse(const mjtNum* vec1, const mjtNum* vec2, int nnz1, const int* ind1) {
-#ifdef mjUSEAVX
-  return mju_dotSparse_avx(vec1, vec2, nnz1, ind1);
-#else
   int i = 0;
   mjtNum res = 0;
   int n_4 = nnz1 - 4;
-  mjtNum res0 = 0;
-  mjtNum res1 = 0;
-  mjtNum res2 = 0;
-  mjtNum res3 = 0;
 
-  for (; i <= n_4; i+=4) {
-    res0 += vec1[i+0] * vec2[ind1[i+0]];
-    res1 += vec1[i+1] * vec2[ind1[i+1]];
-    res2 += vec1[i+2] * vec2[ind1[i+2]];
-    res3 += vec1[i+3] * vec2[ind1[i+3]];
+  // vector part
+  if (n_4 >= 0) {
+    mjtNum4 sum = v4_mul(v4_load(vec1),
+                         v4_set(vec2[ind1[0]], vec2[ind1[1]], vec2[ind1[2]], vec2[ind1[3]]));
+    for (i = 4; i <= n_4; i += 4) {
+      mjtNum4 v2 = v4_set(vec2[ind1[i+0]], vec2[ind1[i+1]], vec2[ind1[i+2]], vec2[ind1[i+3]]);
+      sum = v4_add(sum, v4_mul(v4_load(vec1 + i), v2));
+    }
+    res = v4_sum(sum);
   }
 
-  res = (res0 + res2) + (res1 + res3);
-
-  // scalar part
-  for (; i < nnz1; i++) {
+  // scalar part (at most 3 remaining elements, left-to-right)
+  int rem = nnz1 - i;
+  if (rem >= 1) {
     res += vec1[i] * vec2[ind1[i]];
+    if (rem >= 2) {
+      res += vec1[i+1] * vec2[ind1[i+1]];
+      if (rem >= 3) {
+        res += vec1[i+2] * vec2[ind1[i+2]];
+      }
+    }
   }
 
   return res;
-#endif  // mjUSEAVX
 }
-
-
-
-// return 1 if vec1==vec2, 0 otherwise
-static inline
-int mju_compare(const int* vec1, const int* vec2, int n) {
-#ifdef mjUSEAVX
-  return mju_compare_avx(vec1, vec2, n);
-#else
-  return !memcmp(vec1, vec2, n*sizeof(int));
-#endif  // mjUSEAVX
-}
-
-
-
-// merge unique sorted integers, merge array must be large enough (not checked for)
-static inline
-int mj_mergeSorted(int* merge, const int* chain1, int n1, const int* chain2, int n2) {
-  // special case: one or both empty
-  if (n1 == 0) {
-    if (n2 == 0) {
-      return 0;
-    }
-    memcpy(merge, chain2, n2 * sizeof(int));
-    return n2;
-  } else if (n2 == 0) {
-    memcpy(merge, chain1, n1 * sizeof(int));
-    return n1;
-  }
-
-  // special case: identical pattern
-  if (n1 == n2 && mju_compare(chain1, chain2, n1)) {
-    memcpy(merge, chain1, n1 * sizeof(int));
-    return n1;
-  }
-
-  // merge while both chains are non-empty
-  int i = 0, j = 0, k = 0;
-  while (i < n1 && j < n2) {
-    int c1 = chain1[i];
-    int c2 = chain2[j];
-
-    if (c1 < c2) {
-      merge[k++] = c1;
-      i++;
-    } else if (c1 > c2) {
-      merge[k++] = c2;
-      j++;
-    } else {  // c1 == c2
-      merge[k++] = c1;
-      i++;
-      j++;
-    }
-  }
-
-  // copy remaining
-  if (i < n1) {
-    memcpy(merge + k, chain1 + i, (n1 - i)*sizeof(int));
-    k += n1 - i;
-  } else if (j < n2) {
-    memcpy(merge + k, chain2 + j, (n2 - j)*sizeof(int));
-    k += n2 - j;
-  }
-
-  return k;
-}
-
-
-
-// res = res*scl1 + vec*scl2
-static inline
-void mju_addToSclScl(mjtNum* res, const mjtNum* vec, mjtNum scl1, mjtNum scl2, int n) {
-#ifdef mjUSEAVX
-  mju_addToSclScl_avx(res, vec, scl1, scl2, n);
-#else
-  for (int i=0; i < n; i++) {
-    res[i] = res[i]*scl1 + vec[i]*scl2;
-  }
-#endif  // mjUSEAVX
-}
-
 
 
 // combine two sparse vectors: dst = a*dst + b*src, return nnz of result
