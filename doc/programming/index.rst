@@ -123,6 +123,12 @@ target directory.
 #. If desired, proceed to building the Python bindings - see
    :ref:`PyBuild`.
 
+For shared-library builds on Linux and non-framework macOS, CMake also installs ``mujoco.pc``. Use
+``pkg-config --cflags --libs mujoco`` to get the compiler and linker flags for a C or C++ client.
+For a custom install prefix, if ``pkg-config`` cannot find MuJoCo, add the directory containing
+``mujoco.pc`` (the configured library directory's ``pkgconfig`` subdirectory) to ``PKG_CONFIG_PATH``.
+Run ``pkg-config --modversion mujoco`` to check that it finds the expected installation.
+
 **Notes:**
 
 - To optimize runtime performance build with ``-DCMAKE_BUILD_TYPE=Release``.
