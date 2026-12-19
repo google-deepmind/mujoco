@@ -28,7 +28,7 @@ cc_library(
     hdrs = ["glfw_adapter.h"],
     conlyopts = ["-std=c11"],
     cxxopts = ["-std=c++20"],
-    visibility = ["//visibility:private"],
+    visibility = ["//visibility:public"],
     deps = [
         ":glfw_dispatch",
         ":platform_ui_adapter",

@@ -18,6 +18,7 @@ from mujoco.studio.app import inputs
 from mujoco.studio.app import plugins
 from mujoco.studio.app.plugins import App
 from mujoco.studio.app.plugins import Config
+from mujoco.studio.app.plugins import HostedGuiConfig
 from mujoco.studio.app.plugins import InitEvent
 from mujoco.studio.app.plugins import install_console_hooks
 from mujoco.studio.app.plugins import SIM_PLUGINS
@@ -25,6 +26,7 @@ from mujoco.studio.app.plugins import SIM_PLUGINS
 __all__ = [
     'App',
     'Config',
+    'HostedGuiConfig',
     'InitEvent',
     'SIM_PLUGINS',
     'inputs',

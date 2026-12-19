@@ -23,6 +23,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
@@ -33,34 +34,35 @@ namespace mujoco {
 // Creates and owns meshes and textures read from an mjModel.
 class ModelResources {
  public:
-  ModelResources(const mjModel* model, mjrfContext* ctx);
+  MJRFAPI ModelResources(const mjModel* model, mjrfContext* ctx);
+  ~ModelResources() = default;
 
   // Uploads a new mesh from the model with the given id.
-  void UploadMesh(const mjModel* model, int id);
+  MJRFAPI void UploadMesh(const mjModel* model, int id);
 
   // Uploads a new texture from the model with the given id.
-  void UploadTexture(const mjModel* model, int id);
+  MJRFAPI void UploadTexture(const mjModel* model, int id);
 
   // Uploads a new height field from the model with the given id.
-  void UploadHeightField(const mjModel* model, int id);
+  MJRFAPI void UploadHeightField(const mjModel* model, int id);
 
   // Returns the mjModel mesh with the given data_id. The data_id is the
   // mesh_id * 2 of the mesh in the mjModel.
-  const mjrfMesh* GetMesh(int data_id) const;
+  MJRFAPI const mjrfMesh* GetMesh(int data_id) const;
 
   // Returns the mjModel convex hulll mesh with the given data_id. The data_id
   // is the (mesh_id * 2) + 1 of the mesh in the mjModel.
-  const mjrfMesh* GetConvexHull(int data_id) const;
+  MJRFAPI const mjrfMesh* GetConvexHull(int data_id) const;
 
   // Returns the mjModel height field mesh with the given id.
-  const mjrfMesh* GetHeightField(int hfield_id) const;
+  MJRFAPI const mjrfMesh* GetHeightField(int hfield_id) const;
 
   // Returns the mjModel texture with the given id, or nullptr if it has none,
   // e.g. a by-reference texture that could not be loaded.
-  const mjrfTexture* GetTexture(int tex_id) const;
+  MJRFAPI const mjrfTexture* GetTexture(int tex_id) const;
 
   // Returns the skybox texture in the mjModel.
-  const mjrfTexture* GetSkyboxTexture() const;
+  MJRFAPI const mjrfTexture* GetSkyboxTexture() const;
 
   // Returns the mjrfContext used by the ModelResources.
   mjrfContext* GetContext() const { return ctx_; }

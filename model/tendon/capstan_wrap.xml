@@ -1,0 +1,165 @@
+<mujoco model="capstan_wrap">
+  <!-- Capstan friction with continuously adjustable wrap angle.
+
+       A heavy green load (3 units) and a light ivory counterweight (1 unit) hang across a fixed
+       capstan post (mu = 0.55). Drag the wrap slider left to swing the frictionless idler arm up
+       and shrink the wrap angle from 161.7 to 41.7 deg. The load holds still until the arm passes
+       the coral threshold tick at theta = ln(3)/mu = 114.4 deg, then slides down; swing the arm
+       back right mid-fall to catch it again. Keyframes: hold, threshold, slip, min_wrap. -->
+  <compiler angle="radian"/>
+
+  <option timestep="0.002" integrator="discrete" noslip_iterations="40">
+    <flag primalnoslip="enable"/>
+  </option>
+
+  <statistic center="0.09 0 0.76" extent="1.38"/>
+
+  <visual>
+    <global azimuth="90" elevation="-8" offwidth="1280" offheight="720"/>
+    <headlight ambient="0.26 0.26 0.28" diffuse="0.26 0.26 0.26" specular="0.08 0.08 0.08"/>
+    <rgba haze="0.69 0.74 0.80 1"/>
+    <quality shadowsize="4096"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.48 0.62 0.78"
+             rgb2="0.69 0.74 0.80" width="32" height="512"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.72 0.74 0.77"
+             rgb2="0.67 0.69 0.72" width="512" height="512"/>
+    <material name="ground" texture="grid" texrepeat="2 2" texuniform="true" reflectance="0.05"
+              specular="0.1" shininess="0.2" roughness="0.88" metallic="0.0"/>
+    <material name="frame" rgba="0.28 0.33 0.40 1" specular="0.2" shininess="0.3"
+              roughness="0.58" metallic="0.10"/>
+    <material name="metal" rgba="0.54 0.58 0.64 1" specular="0.3" shininess="0.4"
+              roughness="0.52" metallic="0.18"/>
+    <material name="load" rgba="0.30 0.43 0.36 1" specular="0.22" shininess="0.32"
+              roughness="0.48" metallic="0.0"/>
+    <material name="ivory" rgba="0.86 0.86 0.84 1" specular="0.12" shininess="0.2"
+              roughness="0.72" metallic="0.0"/>
+    <material name="accent" rgba="0.92 0.33 0.18 1" specular="0.25" shininess="0.35"
+              roughness="0.45" metallic="0.0"/>
+    <material name="dark" rgba="0.17 0.19 0.23 1" specular="0.15" shininess="0.25"
+              roughness="0.68" metallic="0.0"/>
+  </asset>
+
+  <default>
+    <geom contype="0" conaffinity="0"/>
+    <site group="3" size="0.008" rgba="0.3 0.9 0.3 0.5"/>
+    <default class="tick">
+      <geom type="box" size="0.0035 0.002 0.015" material="dark"/>
+    </default>
+    <default class="arc">
+      <geom type="capsule" size="0.003" material="metal"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="key" type="directional" pos="1.2 -1.5 2.8" dir="-0.35 0.45 -0.82"
+           diffuse="0.90 0.88 0.84" specular="0.20 0.20 0.20"/>
+    <geom name="ground" type="plane" size="0 0 0.05" material="ground" contype="1" conaffinity="1"/>
+
+    <!-- stand and landing pad (separated in y to avoid overlap) -->
+    <geom name="base" type="box" pos="0 0.115 0.012" size="0.24 0.048 0.012" material="frame"/>
+    <geom name="pad" type="box" pos="-0.10 0 0.008" size="0.08 0.062 0.008" material="dark"
+          contype="1" conaffinity="1"/>
+    <geom name="pillar" type="capsule" fromto="0 0.095 0.02 0 0.095 1.18" size="0.025"
+          material="frame"/>
+    <geom name="hub_neck" type="cylinder" pos="0 0.058 1.18" zaxis="0 1 0" size="0.034 0.037"
+          material="frame"/>
+
+    <!-- fixed capstan post (r = 0.10 m); front marks show entry and theta* = 114.4 deg liftoff -->
+    <geom name="post" type="cylinder" pos="0 0 1.18" zaxis="0 1 0" size="0.10 0.024"
+          material="frame"/>
+    <geom name="post_bolt" type="cylinder" pos="0 0 1.18" zaxis="0 1 0" size="0.024 0.028"
+          material="metal"/>
+    <geom name="entry_mark" type="box" pos="-0.080 -0.025 1.18" size="0.018 0.0015 0.003"
+          material="metal"/>
+    <geom name="thresh_post" type="box" pos="0.0331 -0.025 1.2528" euler="0 0.4267 0"
+          size="0.004 0.0015 0.018" material="accent"/>
+    <site name="post_side" pos="-0.06 0 1.32"/>
+
+    <!-- rear protractor arc (phi = 30..150 deg at r = 0.22 m); coral tick at theta* = 114.4 deg -->
+    <geom class="arc" fromto="0 0.060 1.18 0.1100 0.060 1.3705"/>
+    <geom class="arc" fromto="0 0.060 1.18 0.1100 0.060 0.9895"/>
+    <geom class="arc" fromto="0.1100 0.060 1.3705 0.1685 0.060 1.3214"/>
+    <geom class="arc" fromto="0.1685 0.060 1.3214 0.2067 0.060 1.2552"/>
+    <geom class="arc" fromto="0.2067 0.060 1.2552 0.2200 0.060 1.1800"/>
+    <geom class="arc" fromto="0.2200 0.060 1.1800 0.2067 0.060 1.1048"/>
+    <geom class="arc" fromto="0.2067 0.060 1.1048 0.1685 0.060 1.0386"/>
+    <geom class="arc" fromto="0.1685 0.060 1.0386 0.1100 0.060 0.9895"/>
+    <geom class="tick" pos="0.1100 0.055 1.3705" euler="0 0.5236 0"/>
+    <geom class="tick" pos="0.1685 0.055 1.3214" euler="0 0.8727 0"/>
+    <geom class="tick" pos="0.2067 0.055 1.2552" euler="0 1.2217 0"/>
+    <geom class="tick" pos="0.2200 0.055 1.1800" euler="0 1.5708 0"/>
+    <geom class="tick" pos="0.2067 0.055 1.1048" euler="0 1.9199 0"/>
+    <geom class="tick" pos="0.1685 0.055 1.0386" euler="0 2.2689 0"/>
+    <geom class="tick" pos="0.1100 0.055 0.9895" euler="0 2.6180 0"/>
+    <geom name="thresh_tick" type="box" pos="0.2195 0.054 1.1304" euler="0 1.7929 0"
+          size="0.0055 0.0025 0.038" material="accent"/>
+
+    <!-- heavy load (3 kg = 3 visual units) -->
+    <body name="load" pos="-0.10 0 0.72">
+      <joint name="load" type="slide" axis="0 0 1" range="-0.61 0.24" damping="0.35"/>
+      <geom name="load_box" type="box" size="0.048 0.040 0.096" material="load" mass="3.0"
+            contype="1" conaffinity="1"/>
+      <geom name="seam1" type="box" pos="0 0 0.032" size="0.049 0.041 0.0022" material="dark"
+            mass="0"/>
+      <geom name="seam2" type="box" pos="0 0 -0.032" size="0.049 0.041 0.0022" material="dark"
+            mass="0"/>
+      <site name="load_hook" pos="0 0 0.096"/>
+    </body>
+
+    <!-- orbiting arm carrying smooth frictionless idler peg; q = 0 is max wrap (161.7 deg) -->
+    <body name="arm" pos="0 0 1.18">
+      <joint name="wrap" type="hinge" axis="0 1 0" range="-2.0944 0.02" damping="0.8"/>
+      <geom name="arm_bar" type="capsule" fromto="0 0.036 0 0.16000 0.036 -0.27713" size="0.010"
+            material="metal" mass="0.15"/>
+      <geom name="arm_pin" type="cylinder" pos="0.16000 0.008 -0.27713" zaxis="0 1 0"
+            size="0.012 0.033" material="frame" mass="0"/>
+
+      <body name="idler_mount" pos="0.16000 0 -0.27713">
+        <joint name="level" type="hinge" axis="0 -1 0" damping="0.05"/>
+        <geom name="idler" type="cylinder" zaxis="0 1 0" size="0.035 0.020" material="metal"
+              mass="0.08"/>
+        <site name="idler_side" pos="0.02 0 0.06"/>
+
+        <!-- light counterweight (1 kg = 1 visual unit) -->
+        <body name="light" pos="0.035 0 -0.74">
+          <joint name="light" type="slide" axis="0 0 1" range="-0.24 0.64" damping="0.15"/>
+          <geom name="light_box" type="box" size="0.048 0.040 0.032" material="ivory" mass="1.0"
+                contype="1" conaffinity="1"/>
+          <site name="light_hook" pos="0 0 0.032"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <equality>
+    <joint joint1="level" joint2="wrap" solref="0.005 1"/>
+  </equality>
+
+  <tendon>
+    <spatial name="rope" stiffness="6000" damping="30" springlength="0 1.6754"
+             solreffriction="0.004 1" solimpfriction="0.99 0.999" width="0.009">
+      <site site="load_hook"/>
+      <geom geom="post" sidesite="post_side" capstan="0.55"/>
+      <geom geom="idler" sidesite="idler_side"/>
+      <site site="light_hook"/>
+    </spatial>
+  </tendon>
+
+  <actuator>
+    <position name="wrap" joint="wrap" kp="600" kv="50" ctrllimited="true" ctrlrange="-2.0944 0"/>
+  </actuator>
+
+  <keyframe>
+    <key name="hold" qpos="0.000220 0.001949 0.001949 0.000639"
+         qvel="0 0 0 0" ctrl="0"/>
+    <key name="threshold" qpos="0.000006 -0.759247 -0.759247 -0.048551"
+         qvel="0 0 0 0" ctrl="-0.763979"/>
+    <key name="slip" qpos="-0.320504 -1.029329 -1.029327 0.253888"
+         qvel="-0.566950 -0.000034 -0.000032 0.565972" ctrl="-1.034505"/>
+    <key name="min_wrap" qpos="-0.608071 -2.092431 -2.092431 0.473810"
+         qvel="0 0 0 0" ctrl="-2.0944"/>
+  </keyframe>
+</mujoco>

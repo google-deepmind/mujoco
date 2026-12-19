@@ -116,6 +116,15 @@ class _FunctionFieldUsageVisitor(ast.NodeVisitor):
       return
     attr_parts.reverse()
     full_attribute_str = '__'.join(attr_parts)
+    if full_attribute_str == 'island_groups':
+      # island.group_buffers aliases d.island_groups to a local variable and
+      # mutates its array buffers in place.
+      for name, info in self._mjwarp_field_info.items():
+        if name.startswith('island_groups__'):
+          self.data_fields.add(name)
+          if 'array' in info.expected_type:
+            self.data_out_fields.add(name)
+      return
     field_info = self._mjwarp_field_info.get(full_attribute_str)
     if field_info is None:
       return
@@ -289,6 +298,7 @@ def get_mjwarp_field_info(
       'opt': 'Option',
       'efc': 'Constraint',
       'contact': 'Contact',
+      'island_groups': 'IslandGroups',
   }
   type_classes = get_cls_type_annotations(src)
 

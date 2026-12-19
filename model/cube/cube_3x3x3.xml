@@ -1,9 +1,7 @@
 <mujoco model="Cube 3x3x3">
   <compiler autolimits="true" texturedir="assets"/>
 
-  <option timestep="0.01" integrator="implicitfast"/>
-
-  <size memory="600K"/>
+  <option timestep="0.002" integrator="discrete" cone="elliptic"/>
 
   <visual>
     <global azimuth="180" elevation="-20"/>
@@ -13,201 +11,1636 @@
   <statistic meansize="0.0087" extent="0.1"/>
 
   <default>
-    <geom mass="0.00253704"/>
-    <motor ctrlrange="-0.05 0.05"/>
-    <default class="cubelet">
-      <joint type="ball" armature="0.0001" damping="0.0005" frictionloss="0.001"/>
-      <geom type="mesh" condim="1" mesh="cubelet" euler="0 0 90"/>
+    <default class="cube_motor">
+      <motor ctrlrange="-0.45 0.45"/>
     </default>
-    <default class="core">
-      <geom type="sphere" contype="0" conaffinity="0" group="4" size="0.01"/>
+    <default class="cube_material">
+      <texture type="cube" rgb1="0 0 0" gridsize="3 4" colorspace="sRGB"/>
+      <material specular="0.30" shininess="0.45"/>
+    </default>
+    <default class="cubelet">
+      <joint type="ball" armature="6e-05" damping="0.0022"/>
+      <geom type="mesh" mesh="cubelet" group="2" contype="0" conaffinity="0" mass="0"/>
+    </default>
+    <default class="center_joint">
+      <joint type="hinge" armature="0.00079" damping="0.0165" frictionloss="0.0101"
+             solreffriction="0.0040 1.00" solimpfriction="0.990 0.997 0.0003 0.5 2"/>
+    </default>
+    <default class="corner_joint">
+      <joint type="ball" armature="6e-05" damping="0.0072"/>
+    </default>
+    <default class="outer_shell">
+      <geom type="mesh" group="3" contype="1" conaffinity="1"
+            friction="0.462 0.0238 0.0012" solref="0.0050 1.20"
+            solimp="0.95 0.995 0.0005 0.5 2" rgba="0.28 0.62 0.88 0.42"/>
+      <default class="center_col">
+        <geom mesh="center_col_oct" pos="0 0 -0.0001085" condim="4"
+              friction="0.386 0.0285 0.0014" solref="0.0048 1.22"
+              solimp="0.97 0.996 0.0004 0.5 2" mass="0.00195"/>
+      </default>
+      <default class="edge_col">
+        <geom mesh="edge_col_ch" pos="-0.0001085 -0.0001085 0" mass="0.00305"/>
+      </default>
+      <default class="corner_col">
+        <geom mesh="corner_col" pos="-0.0001085 -0.0001085 -0.0001085" mass="0.00412"/>
+      </default>
+    </default>
+    <default class="seam_glide">
+      <pair friction="0.1525 0.1525 0.001 0.0001 0.0001"
+            solref="0.0056 1.04" solimp="0.955 0.995 0.00034 0.5 2"/>
+    </default>
+    <default class="seam_glide_ce">
+      <pair friction="0.0885 0.0885 0.001 0.0001 0.0001"
+            solref="0.0056 1.04" solimp="0.955 0.995 0.00034 0.5 2"/>
+    </default>
+    <default class="internal">
+      <geom group="4" contype="0" conaffinity="0" condim="1" mass="0" rgba="0 0 0 0"/>
+      <default class="core">
+        <geom type="sphere" size="0.0122" mass="0.0158" rgba="0.30 0.82 0.48 0.55"/>
+      </default>
+      <default class="center_drive">
+        <geom type="box" pos="0 0 -0.006" size="0.009482 0.009482 0.0022"/>
+      </default>
+      <default class="corner_retainer">
+        <geom type="box" pos="-0.000408 -0.000408 -0.000408"
+              size="0.00927 0.00927 0.00927"/>
+      </default>
+      <default class="internal_drive_pin">
+        <geom type="sphere" size="0.003595"/>
+        <default class="edge_pin0">
+          <geom pos="-0.006042 -0.006042 -0.006"/>
+        </default>
+        <default class="edge_pin1">
+          <geom pos="-0.006042 -0.006042 0.006"/>
+        </default>
+      </default>
+      <default class="internal_drive_wing">
+        <geom type="capsule" size="0.003595"/>
+        <default class="edge_wing0">
+          <geom fromto="0.005185 -0.00562 -0.005846 0.005185 -0.00562 0.005846"/>
+        </default>
+        <default class="edge_wing1">
+          <geom fromto="-0.00562 0.005185 -0.005846 -0.00562 0.005185 0.005846"/>
+        </default>
+      </default>
+      <default class="center_skirt">
+        <geom type="sphere" pos="0 0 -0.00027" size="0.009575"/>
+      </default>
+      <default class="detent_cam_core">
+        <geom type="box"/>
+      </default>
+      <default class="detent_cam_corner">
+        <geom type="sphere" size="0.0007129"/>
+        <default class="corner_cam0">
+          <geom pos="-0.01912 -0.00672 -0.00672"/>
+        </default>
+        <default class="corner_cam1">
+          <geom pos="-0.00672 -0.01912 -0.00672"/>
+        </default>
+        <default class="corner_cam2">
+          <geom pos="-0.00672 -0.00672 -0.01912"/>
+        </default>
+      </default>
+      <default class="detent_vseat">
+        <geom type="sphere" size="0.0044124"/>
+        <pair condim="1" solref="0.0182 0.72" solimp="0.9961 0.9968 0.00055 0.5 2"/>
+        <default class="corner_vseat0">
+          <geom pos="-0.01674 -0.00492 -0.00492"/>
+        </default>
+        <default class="corner_vseat1">
+          <geom pos="-0.00492 -0.01674 -0.00492"/>
+        </default>
+        <default class="corner_vseat2">
+          <geom pos="-0.00492 -0.00492 -0.01674"/>
+        </default>
+      </default>
+    </default>
+    <default class="internal_drive_pin_pair">
+      <pair condim="1" solref="0.0040 1.06" solimp="0.992 0.9985 0.00015 0.5 2"/>
+    </default>
+    <default class="internal_drive_wing_pair">
+      <pair condim="1" margin="1.9e-06" solref="0.0040 1.02"
+            solimp="0.992 0.9985 0.00015 0.5 2"/>
+    </default>
+    <default class="center_skirt_pair">
+      <pair condim="1" solref="0.0052 1.14" solimp="0.85 0.9965 0.00045 0.56 2"/>
+    </default>
+    <default class="detent_cam_pair">
+      <pair condim="1" solref="0.0222 0.75" solimp="0.9902 0.9911 0.0008 0.5 2"/>
     </default>
   </default>
 
   <asset>
     <texture type="skybox" builtin="gradient" width="512" height="512"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....F......" file="white.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....B......" file="yellow.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....D......" file="red.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....U......" file="orange.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....R......" file="blue.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....L......" file="green.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....DF....." file="red_white.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....UF....." file="orange_white.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....RF....." file="blue_white.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....LF....." file="green_white.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....DB....." file="red_yellow.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....UB....." file="orange_yellow.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....RB....." file="blue_yellow.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....LB....." file="green_yellow.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....UD....." file="orange_red.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....RD....." file="blue_red.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....LD....." file="green_red.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....RU....." file="blue_orange.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....LU....." file="green_orange.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....RDF...." file="blue_red_white.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....LDF...." file="green_red_white.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....RUF...." file="blue_orange_white.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....LUF...." file="green_orange_white.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....RDB...." file="blue_red_yellow.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....LDB...." file="green_red_yellow.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....RUB...." file="blue_orange_yellow.png"/>
-    <texture rgb1="0 0 0" gridsize="3 4" gridlayout=".....LUB...." file="green_orange_yellow.png"/>
-    <material name="white" texture="white"/>
-    <material name="yellow" texture="yellow"/>
-    <material name="red" texture="red"/>
-    <material name="orange" texture="orange"/>
-    <material name="blue" texture="blue"/>
-    <material name="green" texture="green"/>
-    <material name="red_white" texture="red_white"/>
-    <material name="orange_white" texture="orange_white"/>
-    <material name="blue_white" texture="blue_white"/>
-    <material name="green_white" texture="green_white"/>
-    <material name="red_yellow" texture="red_yellow"/>
-    <material name="orange_yellow" texture="orange_yellow"/>
-    <material name="blue_yellow" texture="blue_yellow"/>
-    <material name="green_yellow" texture="green_yellow"/>
-    <material name="orange_red" texture="orange_red"/>
-    <material name="blue_red" texture="blue_red"/>
-    <material name="green_red" texture="green_red"/>
-    <material name="blue_orange" texture="blue_orange"/>
-    <material name="green_orange" texture="green_orange"/>
-    <material name="blue_red_white" texture="blue_red_white"/>
-    <material name="green_red_white" texture="green_red_white"/>
-    <material name="blue_orange_white" texture="blue_orange_white"/>
-    <material name="green_orange_white" texture="green_orange_white"/>
-    <material name="blue_red_yellow" texture="blue_red_yellow"/>
-    <material name="green_red_yellow" texture="green_red_yellow"/>
-    <material name="blue_orange_yellow" texture="blue_orange_yellow"/>
-    <material name="green_orange_yellow" texture="green_orange_yellow"/>
-    <mesh name="cubelet" scale="1e-3 1e-3 1e-3"
-          vertex="8.075   9.5    -8.075  -8.075   9.5    -8.075   8.075   9.5     8.075
-                 -8.075   9.5     8.075  -9.5     8.075  -8.075  -9.5    -8.075  -8.075
-                 -9.5     8.075   8.075  -9.5    -8.075   8.075   8.075  -9.5    -8.075
-                  8.075  -9.5     8.075  -8.075  -9.5    -8.075  -8.075  -9.5     8.075
-                  9.5     8.075   8.075   9.5    -8.075   8.075   9.5     8.075  -8.075
-                  9.5    -8.075  -8.075   8.075   8.075   9.5    -8.075   8.075   9.5
-                  8.075  -8.075   9.5    -8.075  -8.075   9.5     8.075  -8.075  -9.5
-                 -8.075  -8.075  -9.5     8.075   8.075  -9.5    -8.075   8.075  -9.5"/>
+    <texture class="cube_material" gridlayout=".....F......" file="white.png"/>
+    <texture class="cube_material" gridlayout=".....F......" file="yellow.png"/>
+    <texture class="cube_material" gridlayout=".....F......" file="red.png"/>
+    <texture class="cube_material" gridlayout=".....F......" file="orange.png"/>
+    <texture class="cube_material" gridlayout=".....F......" file="blue.png"/>
+    <texture class="cube_material" gridlayout=".....F......" file="green.png"/>
+    <texture class="cube_material" gridlayout=".....RU....." file="red_white.png"/>
+    <texture class="cube_material" gridlayout=".....RU....." file="orange_white.png"/>
+    <texture class="cube_material" gridlayout=".....RU....." file="blue_white.png"/>
+    <texture class="cube_material" gridlayout=".....RU....." file="green_white.png"/>
+    <texture class="cube_material" gridlayout=".....RU....." file="red_yellow.png"/>
+    <texture class="cube_material" gridlayout=".....RU....." file="orange_yellow.png"/>
+    <texture class="cube_material" gridlayout=".....RU....." file="blue_yellow.png"/>
+    <texture class="cube_material" gridlayout=".....RU....." file="green_yellow.png"/>
+    <texture class="cube_material" gridlayout=".....UD....." file="orange_red.png"/>
+    <texture class="cube_material" gridlayout=".....UR....." file="blue_red.png"/>
+    <texture class="cube_material" gridlayout=".....UR....." file="green_red.png"/>
+    <texture class="cube_material" gridlayout=".....UR....." file="blue_orange.png"/>
+    <texture class="cube_material" gridlayout=".....UR....." file="green_orange.png"/>
+    <texture class="cube_material" gridlayout=".....URF...." file="blue_red_white.png"/>
+    <texture class="cube_material" gridlayout=".....RUF...." file="green_red_white.png"/>
+    <texture class="cube_material" gridlayout=".....RUF...." file="blue_orange_white.png"/>
+    <texture class="cube_material" gridlayout=".....URF...." file="green_orange_white.png"/>
+    <texture class="cube_material" gridlayout=".....RUF...." file="blue_red_yellow.png"/>
+    <texture class="cube_material" gridlayout=".....URF...." file="green_red_yellow.png"/>
+    <texture class="cube_material" gridlayout=".....URF...." file="blue_orange_yellow.png"/>
+    <texture class="cube_material" gridlayout=".....RUF...." file="green_orange_yellow.png"/>
+    <material name="white" class="cube_material" texture="white"/>
+    <material name="yellow" class="cube_material" texture="yellow"/>
+    <material name="red" class="cube_material" texture="red"/>
+    <material name="orange" class="cube_material" texture="orange"/>
+    <material name="blue" class="cube_material" texture="blue"/>
+    <material name="green" class="cube_material" texture="green"/>
+    <material name="red_white" class="cube_material" texture="red_white"/>
+    <material name="orange_white" class="cube_material" texture="orange_white"/>
+    <material name="blue_white" class="cube_material" texture="blue_white"/>
+    <material name="green_white" class="cube_material" texture="green_white"/>
+    <material name="red_yellow" class="cube_material" texture="red_yellow"/>
+    <material name="orange_yellow" class="cube_material" texture="orange_yellow"/>
+    <material name="blue_yellow" class="cube_material" texture="blue_yellow"/>
+    <material name="green_yellow" class="cube_material" texture="green_yellow"/>
+    <material name="orange_red" class="cube_material" texture="orange_red"/>
+    <material name="blue_red" class="cube_material" texture="blue_red"/>
+    <material name="green_red" class="cube_material" texture="green_red"/>
+    <material name="blue_orange" class="cube_material" texture="blue_orange"/>
+    <material name="green_orange" class="cube_material" texture="green_orange"/>
+    <material name="blue_red_white" class="cube_material" texture="blue_red_white"/>
+    <material name="green_red_white" class="cube_material" texture="green_red_white"/>
+    <material name="blue_orange_white" class="cube_material" texture="blue_orange_white"/>
+    <material name="green_orange_white" class="cube_material" texture="green_orange_white"/>
+    <material name="blue_red_yellow" class="cube_material" texture="blue_red_yellow"/>
+    <material name="green_red_yellow" class="cube_material" texture="green_red_yellow"/>
+    <material name="blue_orange_yellow" class="cube_material" texture="blue_orange_yellow"/>
+    <material name="green_orange_yellow" class="cube_material" texture="green_orange_yellow"/>
+    <mesh name="cubelet" inertia="convex" vertex="
+      -0.009380 -0.007930 -0.007930   -0.007930 -0.009380 -0.007930
+      -0.007930 -0.007930 -0.009380   -0.008655 -0.008655 -0.008655
+       0.007930 -0.007930 -0.009380    0.009380 -0.007930 -0.007930
+       0.007930 -0.009380 -0.007930    0.008655 -0.008655 -0.008655
+      -0.009380 -0.007930  0.007930    0.009380 -0.007930  0.007930
+       0.007930 -0.009380  0.007930    0.007930 -0.007930  0.009380
+      -0.007930 -0.009380  0.007930   -0.007930 -0.007930  0.009380
+       0.008655 -0.008655  0.008655   -0.008655 -0.008655  0.008655
+      -0.007930  0.007930 -0.009380    0.007930  0.007930 -0.009380
+      -0.009380  0.007930  0.007930   -0.009380  0.007930 -0.007930
+      -0.008655  0.008655 -0.008655   -0.007930  0.009380 -0.007930
+       0.009380  0.007930  0.007930    0.007930  0.009380 -0.007930
+       0.009380  0.007930 -0.007930    0.008655  0.008655 -0.008655
+      -0.007930  0.007930  0.009380   -0.008655  0.008655  0.008655
+      -0.007930  0.009380  0.007930    0.007930  0.007930  0.009380
+       0.008655  0.008655  0.008655    0.007930  0.009380  0.007930
+    "/>
+    <mesh name="center_col_oct" inertia="convex" vertex="
+       0.0094350  0.0086350 -0.0094885    0.0086350  0.0094350 -0.0094885
+      -0.0086350  0.0094350 -0.0094885   -0.0094350  0.0086350 -0.0094885
+      -0.0094350 -0.0086350 -0.0094885   -0.0086350 -0.0094350 -0.0094885
+       0.0086350 -0.0094350 -0.0094885    0.0094350 -0.0086350 -0.0094885
+       0.0094350  0.0086350  0.0094120    0.0086350  0.0094350  0.0094120
+      -0.0086350  0.0094350  0.0094120   -0.0094350  0.0086350  0.0094120
+      -0.0094350 -0.0086350  0.0094120   -0.0086350 -0.0094350  0.0094120
+       0.0086350 -0.0094350  0.0094120    0.0094350 -0.0086350  0.0094120
+       0.0000000  0.0000000  0.0094885
+    "/>
+    <mesh name="edge_col_ch" inertia="convex" vertex="
+      -0.0094885 -0.0090885 -0.0088770   -0.0094885 -0.0090885  0.0088770
+      -0.0094885  0.0090885 -0.0088770   -0.0094885  0.0090885  0.0088770
+      -0.0090885 -0.0094885 -0.0088770   -0.0090885 -0.0094885  0.0088770
+      -0.0090885 -0.0090885 -0.0094770   -0.0090885 -0.0090885  0.0094770
+      -0.0090885  0.0090885 -0.0094770   -0.0090885  0.0090885  0.0094770
+      -0.0090885  0.0094120 -0.0088770   -0.0090885  0.0094120  0.0088770
+       0.0090885 -0.0094885 -0.0088770    0.0090885 -0.0094885  0.0088770
+       0.0090885 -0.0090885 -0.0094770    0.0090885 -0.0090885  0.0094770
+       0.0090885  0.0090885 -0.0094770    0.0090885  0.0090885  0.0094770
+       0.0090885  0.0094120 -0.0088770    0.0090885  0.0094120  0.0088770
+       0.0094120 -0.0090885 -0.0088770    0.0094120 -0.0090885  0.0088770
+       0.0094120  0.0090885 -0.0088770    0.0094120  0.0090885  0.0088770
+       0.0094885  0.0000000  0.0000000    0.0000000  0.0094885  0.0000000
+    "/>
+    <mesh name="corner_col" inertia="convex" vertex="
+      -0.0094885 -0.0094885 -0.0094885   -0.0094885 -0.0094885  0.0094120
+      -0.0094885  0.0094120 -0.0094885   -0.0094885  0.0094120  0.0094120
+       0.0094120 -0.0094885 -0.0094885    0.0094120 -0.0094885  0.0094120
+       0.0094120  0.0094120 -0.0094885    0.0094120  0.0094120  0.0094120
+       0.0094885  0.0034400  0.0034400    0.0034400  0.0094885  0.0034400
+       0.0034400  0.0034400  0.0094885
+    "/>
   </asset>
 
   <worldbody>
     <light pos="0 0 1"/>
     <body name="core" childclass="cubelet">
-      <geom class="core"/>
+      <geom name="core_hub" class="core"/>
+      <geom name="cam_core_x" class="detent_cam_core" size="0.01202 0.0116669 0.0116669"/>
+      <geom name="cam_core_y" class="detent_cam_core" size="0.0116669 0.01202 0.0116669"/>
+      <geom name="cam_core_z" class="detent_cam_core" size="0.0116669 0.0116669 0.01202"/>
+      <geom name="vcam_pX_pY" class="detent_vseat" pos="0.0082 0.0082 0"/>
+      <geom name="vcam_nY_pX" class="detent_vseat" pos="0.0082 -0.0082 0"/>
+      <geom name="vcam_pX_pZ" class="detent_vseat" pos="0.0082 0 0.0082"/>
+      <geom name="vcam_nZ_pX" class="detent_vseat" pos="0.0082 0 -0.0082"/>
+      <geom name="vcam_nX_pY" class="detent_vseat" pos="-0.0082 0.0082 0"/>
+      <geom name="vcam_nX_nY" class="detent_vseat" pos="-0.0082 -0.0082 0"/>
+      <geom name="vcam_nX_pZ" class="detent_vseat" pos="-0.0082 0 0.0082"/>
+      <geom name="vcam_nX_nZ" class="detent_vseat" pos="-0.0082 0 -0.0082"/>
+      <geom name="vcam_pY_pZ" class="detent_vseat" pos="0 0.0082 0.0082"/>
+      <geom name="vcam_nZ_pY" class="detent_vseat" pos="0 0.0082 -0.0082"/>
+      <geom name="vcam_nY_pZ" class="detent_vseat" pos="0 -0.0082 0.0082"/>
+      <geom name="vcam_nY_nZ" class="detent_vseat" pos="0 -0.0082 -0.0082"/>
+
       <body name="pX">
-        <joint name="pX" type="hinge" axis="1 0 0"/>
-        <geom material="red" pos="0.019 0 0"/>
+        <joint name="pX" class="center_joint" axis="1 0 0"/>
+        <frame pos="0.01912 0 0" quat="0 1 0 1">
+          <geom name="pX_vis" material="red"/>
+          <geom name="pX_col" class="center_col"/>
+          <geom name="pX_drive" class="center_drive"/>
+          <geom name="pX_skirt" class="center_skirt"/>
+        </frame>
       </body>
       <body name="nX">
-        <joint name="nX" type="hinge" axis="-1 0 0"/>
-        <geom material="orange" pos="-0.019 0 0"/>
+        <joint name="nX" class="center_joint" axis="-1 0 0"/>
+        <frame pos="-0.01912 0 0" quat="1 0 -1 0">
+          <geom name="nX_vis" material="orange"/>
+          <geom name="nX_col" class="center_col"/>
+          <geom name="nX_drive" class="center_drive"/>
+          <geom name="nX_skirt" class="center_skirt"/>
+        </frame>
       </body>
       <body name="pY">
-        <joint name="pY" type="hinge" axis="0 1 0"/>
-        <geom material="blue" pos="0 0.019 0"/>
+        <joint name="pY" class="center_joint" axis="0 1 0"/>
+        <frame pos="0 0.01912 0" quat="-0.5 0.5 0.5 0.5">
+          <geom name="pY_vis" material="blue"/>
+          <geom name="pY_col" class="center_col"/>
+          <geom name="pY_drive" class="center_drive"/>
+          <geom name="pY_skirt" class="center_skirt"/>
+        </frame>
       </body>
       <body name="nY">
-        <joint name="nY" type="hinge" axis="0 -1 0"/>
-        <geom material="green" pos="0 -0.019 0"/>
+        <joint name="nY" class="center_joint" axis="0 -1 0"/>
+        <frame pos="0 -0.01912 0" quat="0.5 0.5 -0.5 0.5">
+          <geom name="nY_vis" material="green"/>
+          <geom name="nY_col" class="center_col"/>
+          <geom name="nY_drive" class="center_drive"/>
+          <geom name="nY_skirt" class="center_skirt"/>
+        </frame>
       </body>
       <body name="pZ">
-        <joint name="pZ" type="hinge" axis="0 0 1"/>
-        <geom material="white" pos="0 0 0.019"/>
+        <joint name="pZ" class="center_joint" axis="0 0 1"/>
+        <frame pos="0 0 0.01912">
+          <geom name="pZ_vis" material="white"/>
+          <geom name="pZ_col" class="center_col"/>
+          <geom name="pZ_drive" class="center_drive"/>
+          <geom name="pZ_skirt" class="center_skirt"/>
+        </frame>
       </body>
       <body name="nZ">
-        <joint name="nZ" type="hinge" axis="0 0 -1"/>
-        <geom material="yellow" pos="0 0 -0.019"/>
+        <joint name="nZ" class="center_joint" axis="0 0 -1"/>
+        <frame pos="0 0 -0.01912" quat="0 1 0 0">
+          <geom name="nZ_vis" material="yellow"/>
+          <geom name="nZ_col" class="center_col"/>
+          <geom name="nZ_drive" class="center_drive"/>
+          <geom name="nZ_skirt" class="center_skirt"/>
+        </frame>
       </body>
+
       <body name="pX_pY">
         <joint name="pX_pY"/>
-        <geom material="blue_red" pos="0.019 0.019 0"/>
+        <frame pos="0.01912 0.01912 0">
+          <geom name="pX_pY_vis" material="blue_red"/>
+          <geom name="pX_pY_col" class="edge_col"/>
+          <geom name="pX_pY_wing0" class="edge_wing0"/>
+          <geom name="pX_pY_wing1" class="edge_wing1"/>
+          <geom name="pX_pY_drive0" class="edge_pin0"/>
+          <geom name="pX_pY_drive1" class="edge_pin1"/>
+        </frame>
       </body>
       <body name="nY_pX">
         <joint name="nY_pX"/>
-        <geom material="green_red" pos="0.019 -0.019 0"/>
+        <frame pos="0.01912 -0.01912 0" quat="0 1 0 0">
+          <geom name="nY_pX_vis" material="green_red"/>
+          <geom name="nY_pX_col" class="edge_col"/>
+          <geom name="nY_pX_wing0" class="edge_wing0"/>
+          <geom name="nY_pX_wing1" class="edge_wing1"/>
+          <geom name="nY_pX_drive0" class="edge_pin0"/>
+          <geom name="nY_pX_drive1" class="edge_pin1"/>
+        </frame>
       </body>
       <body name="pX_pZ">
         <joint name="pX_pZ"/>
-        <geom material="red_white" pos="0.019 0 0.019"/>
+        <frame pos="0.01912 0 0.01912" quat="1 1 0 0">
+          <geom name="pX_pZ_vis" material="red_white"/>
+          <geom name="pX_pZ_col" class="edge_col"/>
+          <geom name="pX_pZ_wing0" class="edge_wing0"/>
+          <geom name="pX_pZ_wing1" class="edge_wing1"/>
+          <geom name="pX_pZ_drive0" class="edge_pin0"/>
+          <geom name="pX_pZ_drive1" class="edge_pin1"/>
+        </frame>
       </body>
       <body name="nZ_pX">
         <joint name="nZ_pX"/>
-        <geom material="red_yellow" pos="0.019 0 -0.019"/>
+        <frame pos="0.01912 0 -0.01912" quat="1 -1 0 0">
+          <geom name="nZ_pX_vis" material="red_yellow"/>
+          <geom name="nZ_pX_col" class="edge_col"/>
+          <geom name="nZ_pX_wing0" class="edge_wing0"/>
+          <geom name="nZ_pX_wing1" class="edge_wing1"/>
+          <geom name="nZ_pX_drive0" class="edge_pin0"/>
+          <geom name="nZ_pX_drive1" class="edge_pin1"/>
+        </frame>
       </body>
       <body name="nX_pY">
         <joint name="nX_pY"/>
-        <geom material="blue_orange" pos="-0.019 0.019 0"/>
+        <frame pos="-0.01912 0.01912 0" quat="0 0 1 0">
+          <geom name="nX_pY_vis" material="blue_orange"/>
+          <geom name="nX_pY_col" class="edge_col"/>
+          <geom name="nX_pY_wing0" class="edge_wing0"/>
+          <geom name="nX_pY_wing1" class="edge_wing1"/>
+          <geom name="nX_pY_drive0" class="edge_pin0"/>
+          <geom name="nX_pY_drive1" class="edge_pin1"/>
+        </frame>
       </body>
       <body name="nX_nY">
         <joint name="nX_nY"/>
-        <geom material="green_orange" pos="-0.019 -0.019 0"/>
+        <frame pos="-0.01912 -0.01912 0" quat="0 0 0 1">
+          <geom name="nX_nY_vis" material="green_orange"/>
+          <geom name="nX_nY_col" class="edge_col"/>
+          <geom name="nX_nY_wing0" class="edge_wing0"/>
+          <geom name="nX_nY_wing1" class="edge_wing1"/>
+          <geom name="nX_nY_drive0" class="edge_pin0"/>
+          <geom name="nX_nY_drive1" class="edge_pin1"/>
+        </frame>
       </body>
       <body name="nX_pZ">
         <joint name="nX_pZ"/>
-        <geom material="orange_white" pos="-0.019 0 0.019"/>
+        <frame pos="-0.01912 0 0.01912" quat="0 0 1 1">
+          <geom name="nX_pZ_vis" material="orange_white"/>
+          <geom name="nX_pZ_col" class="edge_col"/>
+          <geom name="nX_pZ_wing0" class="edge_wing0"/>
+          <geom name="nX_pZ_wing1" class="edge_wing1"/>
+          <geom name="nX_pZ_drive0" class="edge_pin0"/>
+          <geom name="nX_pZ_drive1" class="edge_pin1"/>
+        </frame>
       </body>
       <body name="nX_nZ">
         <joint name="nX_nZ"/>
-        <geom material="orange_yellow" pos="-0.019 0 -0.019"/>
+        <frame pos="-0.01912 0 -0.01912" quat="0 0 1 -1">
+          <geom name="nX_nZ_vis" material="orange_yellow"/>
+          <geom name="nX_nZ_col" class="edge_col"/>
+          <geom name="nX_nZ_wing0" class="edge_wing0"/>
+          <geom name="nX_nZ_wing1" class="edge_wing1"/>
+          <geom name="nX_nZ_drive0" class="edge_pin0"/>
+          <geom name="nX_nZ_drive1" class="edge_pin1"/>
+        </frame>
       </body>
       <body name="pY_pZ">
         <joint name="pY_pZ"/>
-        <geom material="blue_white" pos="0 0.019 0.019"/>
+        <frame pos="0 0.01912 0.01912" quat="0.5 0.5 0.5 0.5">
+          <geom name="pY_pZ_vis" material="blue_white"/>
+          <geom name="pY_pZ_col" class="edge_col"/>
+          <geom name="pY_pZ_wing0" class="edge_wing0"/>
+          <geom name="pY_pZ_wing1" class="edge_wing1"/>
+          <geom name="pY_pZ_drive0" class="edge_pin0"/>
+          <geom name="pY_pZ_drive1" class="edge_pin1"/>
+        </frame>
       </body>
       <body name="nZ_pY">
         <joint name="nZ_pY"/>
-        <geom material="blue_yellow" pos="0 0.019 -0.019"/>
+        <frame pos="0 0.01912 -0.01912" quat="0.5 -0.5 -0.5 0.5">
+          <geom name="nZ_pY_vis" material="blue_yellow"/>
+          <geom name="nZ_pY_col" class="edge_col"/>
+          <geom name="nZ_pY_wing0" class="edge_wing0"/>
+          <geom name="nZ_pY_wing1" class="edge_wing1"/>
+          <geom name="nZ_pY_drive0" class="edge_pin0"/>
+          <geom name="nZ_pY_drive1" class="edge_pin1"/>
+        </frame>
       </body>
       <body name="nY_pZ">
         <joint name="nY_pZ"/>
-        <geom material="green_white" pos="0 -0.019 0.019"/>
+        <frame pos="0 -0.01912 0.01912" quat="-0.5 -0.5 0.5 0.5">
+          <geom name="nY_pZ_vis" material="green_white"/>
+          <geom name="nY_pZ_col" class="edge_col"/>
+          <geom name="nY_pZ_wing0" class="edge_wing0"/>
+          <geom name="nY_pZ_wing1" class="edge_wing1"/>
+          <geom name="nY_pZ_drive0" class="edge_pin0"/>
+          <geom name="nY_pZ_drive1" class="edge_pin1"/>
+        </frame>
       </body>
       <body name="nY_nZ">
         <joint name="nY_nZ"/>
-        <geom material="green_yellow" pos="0 -0.019 -0.019"/>
+        <frame pos="0 -0.01912 -0.01912" quat="-0.5 0.5 -0.5 0.5">
+          <geom name="nY_nZ_vis" material="green_yellow"/>
+          <geom name="nY_nZ_col" class="edge_col"/>
+          <geom name="nY_nZ_wing0" class="edge_wing0"/>
+          <geom name="nY_nZ_wing1" class="edge_wing1"/>
+          <geom name="nY_nZ_drive0" class="edge_pin0"/>
+          <geom name="nY_nZ_drive1" class="edge_pin1"/>
+        </frame>
       </body>
+
       <body name="pX_pY_pZ">
-        <joint name="pX_pY_pZ"/>
-        <geom material="blue_red_white" pos="0.019 0.019 0.019"/>
+        <joint name="pX_pY_pZ" class="corner_joint"/>
+        <frame pos="0.01912 0.01912 0.01912">
+          <geom name="pX_pY_pZ_vis" material="blue_red_white"/>
+          <geom name="pX_pY_pZ_col" class="corner_col"/>
+          <geom name="pX_pY_pZ_retainer" class="corner_retainer"/>
+          <geom name="pX_pY_pZ_cam0" class="corner_cam0"/>
+          <geom name="pX_pY_pZ_cam1" class="corner_cam1"/>
+          <geom name="pX_pY_pZ_cam2" class="corner_cam2"/>
+          <geom name="pX_pY_pZ_vc0" class="corner_vseat0"/>
+          <geom name="pX_pY_pZ_vc1" class="corner_vseat1"/>
+          <geom name="pX_pY_pZ_vc2" class="corner_vseat2"/>
+        </frame>
       </body>
       <body name="nZ_pX_pY">
-        <joint name="nZ_pX_pY"/>
-        <geom material="blue_red_yellow" pos="0.019 0.019 -0.019"/>
+        <joint name="nZ_pX_pY" class="corner_joint"/>
+        <frame pos="0.01912 0.01912 -0.01912" quat="0 1 1 0">
+          <geom name="nZ_pX_pY_vis" material="blue_red_yellow"/>
+          <geom name="nZ_pX_pY_col" class="corner_col"/>
+          <geom name="nZ_pX_pY_retainer" class="corner_retainer"/>
+          <geom name="nZ_pX_pY_cam0" class="corner_cam0"/>
+          <geom name="nZ_pX_pY_cam1" class="corner_cam1"/>
+          <geom name="nZ_pX_pY_cam2" class="corner_cam2"/>
+          <geom name="nZ_pX_pY_vc0" class="corner_vseat0"/>
+          <geom name="nZ_pX_pY_vc1" class="corner_vseat1"/>
+          <geom name="nZ_pX_pY_vc2" class="corner_vseat2"/>
+        </frame>
       </body>
       <body name="nY_pX_pZ">
-        <joint name="nY_pX_pZ"/>
-        <geom material="green_red_white" pos="0.019 -0.019 0.019"/>
+        <joint name="nY_pX_pZ" class="corner_joint"/>
+        <frame pos="0.01912 -0.01912 0.01912" quat="1 0 0 -1">
+          <geom name="nY_pX_pZ_vis" material="green_red_white"/>
+          <geom name="nY_pX_pZ_col" class="corner_col"/>
+          <geom name="nY_pX_pZ_retainer" class="corner_retainer"/>
+          <geom name="nY_pX_pZ_cam0" class="corner_cam0"/>
+          <geom name="nY_pX_pZ_cam1" class="corner_cam1"/>
+          <geom name="nY_pX_pZ_cam2" class="corner_cam2"/>
+          <geom name="nY_pX_pZ_vc0" class="corner_vseat0"/>
+          <geom name="nY_pX_pZ_vc1" class="corner_vseat1"/>
+          <geom name="nY_pX_pZ_vc2" class="corner_vseat2"/>
+        </frame>
       </body>
       <body name="nY_nZ_pX">
-        <joint name="nY_nZ_pX"/>
-        <geom material="green_red_yellow" pos="0.019 -0.019 -0.019"/>
+        <joint name="nY_nZ_pX" class="corner_joint"/>
+        <frame pos="0.01912 -0.01912 -0.01912" quat="0 1 0 0">
+          <geom name="nY_nZ_pX_vis" material="green_red_yellow"/>
+          <geom name="nY_nZ_pX_col" class="corner_col"/>
+          <geom name="nY_nZ_pX_retainer" class="corner_retainer"/>
+          <geom name="nY_nZ_pX_cam0" class="corner_cam0"/>
+          <geom name="nY_nZ_pX_cam1" class="corner_cam1"/>
+          <geom name="nY_nZ_pX_cam2" class="corner_cam2"/>
+          <geom name="nY_nZ_pX_vc0" class="corner_vseat0"/>
+          <geom name="nY_nZ_pX_vc1" class="corner_vseat1"/>
+          <geom name="nY_nZ_pX_vc2" class="corner_vseat2"/>
+        </frame>
       </body>
       <body name="nX_pY_pZ">
-        <joint name="nX_pY_pZ"/>
-        <geom material="blue_orange_white" pos="-0.019 0.019 0.019"/>
+        <joint name="nX_pY_pZ" class="corner_joint"/>
+        <frame pos="-0.01912 0.01912 0.01912" quat="1 0 0 1">
+          <geom name="nX_pY_pZ_vis" material="blue_orange_white"/>
+          <geom name="nX_pY_pZ_col" class="corner_col"/>
+          <geom name="nX_pY_pZ_retainer" class="corner_retainer"/>
+          <geom name="nX_pY_pZ_cam0" class="corner_cam0"/>
+          <geom name="nX_pY_pZ_cam1" class="corner_cam1"/>
+          <geom name="nX_pY_pZ_cam2" class="corner_cam2"/>
+          <geom name="nX_pY_pZ_vc0" class="corner_vseat0"/>
+          <geom name="nX_pY_pZ_vc1" class="corner_vseat1"/>
+          <geom name="nX_pY_pZ_vc2" class="corner_vseat2"/>
+        </frame>
       </body>
       <body name="nX_nZ_pY">
-        <joint name="nX_nZ_pY"/>
-        <geom material="blue_orange_yellow" pos="-0.019 0.019 -0.019"/>
+        <joint name="nX_nZ_pY" class="corner_joint"/>
+        <frame pos="-0.01912 0.01912 -0.01912" quat="0 0 1 0">
+          <geom name="nX_nZ_pY_vis" material="blue_orange_yellow"/>
+          <geom name="nX_nZ_pY_col" class="corner_col"/>
+          <geom name="nX_nZ_pY_retainer" class="corner_retainer"/>
+          <geom name="nX_nZ_pY_cam0" class="corner_cam0"/>
+          <geom name="nX_nZ_pY_cam1" class="corner_cam1"/>
+          <geom name="nX_nZ_pY_cam2" class="corner_cam2"/>
+          <geom name="nX_nZ_pY_vc0" class="corner_vseat0"/>
+          <geom name="nX_nZ_pY_vc1" class="corner_vseat1"/>
+          <geom name="nX_nZ_pY_vc2" class="corner_vseat2"/>
+        </frame>
       </body>
       <body name="nX_nY_pZ">
-        <joint name="nX_nY_pZ"/>
-        <geom material="green_orange_white" pos="-0.019 -0.019 0.019"/>
+        <joint name="nX_nY_pZ" class="corner_joint"/>
+        <frame pos="-0.01912 -0.01912 0.01912" quat="0 0 0 1">
+          <geom name="nX_nY_pZ_vis" material="green_orange_white"/>
+          <geom name="nX_nY_pZ_col" class="corner_col"/>
+          <geom name="nX_nY_pZ_retainer" class="corner_retainer"/>
+          <geom name="nX_nY_pZ_cam0" class="corner_cam0"/>
+          <geom name="nX_nY_pZ_cam1" class="corner_cam1"/>
+          <geom name="nX_nY_pZ_cam2" class="corner_cam2"/>
+          <geom name="nX_nY_pZ_vc0" class="corner_vseat0"/>
+          <geom name="nX_nY_pZ_vc1" class="corner_vseat1"/>
+          <geom name="nX_nY_pZ_vc2" class="corner_vseat2"/>
+        </frame>
       </body>
       <body name="nX_nY_nZ">
-        <joint name="nX_nY_nZ"/>
-        <geom material="green_orange_yellow" pos="-0.019 -0.019 -0.019"/>
+        <joint name="nX_nY_nZ" class="corner_joint"/>
+        <frame pos="-0.01912 -0.01912 -0.01912" quat="0 1 -1 0">
+          <geom name="nX_nY_nZ_vis" material="green_orange_yellow"/>
+          <geom name="nX_nY_nZ_col" class="corner_col"/>
+          <geom name="nX_nY_nZ_retainer" class="corner_retainer"/>
+          <geom name="nX_nY_nZ_cam0" class="corner_cam0"/>
+          <geom name="nX_nY_nZ_cam1" class="corner_cam1"/>
+          <geom name="nX_nY_nZ_cam2" class="corner_cam2"/>
+          <geom name="nX_nY_nZ_vc0" class="corner_vseat0"/>
+          <geom name="nX_nY_nZ_vc1" class="corner_vseat1"/>
+          <geom name="nX_nY_nZ_vc2" class="corner_vseat2"/>
+        </frame>
       </body>
     </body>
   </worldbody>
 
+  <!-- Contact cross-products invariant under all cube moves (1054 pairs) + 12 center excludes:
+       detents: 3x24 core-corner cams (72) + 12x24 v-seats (288); drives: 6x24 pins (144) +
+       8x24 wings (192) + 8x6 skirts (48); outer seams: 120 center-other + 190 edge/corner. -->
+  <contact>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="pX_pY_pZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="pX_pY_pZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="pX_pY_pZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="pX_pY_pZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="pX_pY_pZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="pX_pY_pZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="pX_pY_pZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="pX_pY_pZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="pX_pY_pZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nZ_pX_pY_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nZ_pX_pY_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nZ_pX_pY_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nZ_pX_pY_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nZ_pX_pY_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nZ_pX_pY_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nZ_pX_pY_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nZ_pX_pY_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nZ_pX_pY_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nY_pX_pZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nY_pX_pZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nY_pX_pZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nY_pX_pZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nY_pX_pZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nY_pX_pZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nY_pX_pZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nY_pX_pZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nY_pX_pZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nY_nZ_pX_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nY_nZ_pX_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nY_nZ_pX_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nY_nZ_pX_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nY_nZ_pX_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nY_nZ_pX_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nY_nZ_pX_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nY_nZ_pX_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nY_nZ_pX_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nX_pY_pZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nX_pY_pZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nX_pY_pZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nX_pY_pZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nX_pY_pZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nX_pY_pZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nX_pY_pZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nX_pY_pZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nX_pY_pZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nX_nZ_pY_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nX_nZ_pY_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nX_nZ_pY_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nX_nZ_pY_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nX_nZ_pY_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nX_nZ_pY_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nX_nZ_pY_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nX_nZ_pY_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nX_nZ_pY_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nX_nY_pZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nX_nY_pZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nX_nY_pZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nX_nY_pZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nX_nY_pZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nX_nY_pZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nX_nY_pZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nX_nY_pZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nX_nY_pZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nX_nY_nZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nX_nY_nZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_x" geom2="nX_nY_nZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nX_nY_nZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nX_nY_nZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_y" geom2="nX_nY_nZ_cam2"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nX_nY_nZ_cam0"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nX_nY_nZ_cam1"/>
+    <pair class="detent_cam_pair" geom1="cam_core_z" geom2="nX_nY_nZ_cam2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="pX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="pX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="pX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nZ_pX_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nZ_pX_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nZ_pX_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nY_pX_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nY_pX_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nY_pX_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nY_nZ_pX_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nY_nZ_pX_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nY_nZ_pX_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nX_nZ_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nX_nZ_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nX_nZ_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nX_nY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nX_nY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nX_nY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nX_nY_nZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nX_nY_nZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pY" geom2="nX_nY_nZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="pX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="pX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="pX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nZ_pX_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nZ_pX_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nZ_pX_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nY_pX_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nY_pX_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nY_pX_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nY_nZ_pX_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nY_nZ_pX_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nY_nZ_pX_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nX_nZ_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nX_nZ_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nX_nZ_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nX_nY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nX_nY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nX_nY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nX_nY_nZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nX_nY_nZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pX" geom2="nX_nY_nZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="pX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="pX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="pX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nZ_pX_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nZ_pX_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nZ_pX_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nY_pX_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nY_pX_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nY_pX_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nY_nZ_pX_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nY_nZ_pX_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nY_nZ_pX_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nX_nZ_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nX_nZ_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nX_nZ_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nX_nY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nX_nY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nX_nY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nX_nY_nZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nX_nY_nZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pX_pZ" geom2="nX_nY_nZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="pX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="pX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="pX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nZ_pX_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nZ_pX_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nZ_pX_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nY_pX_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nY_pX_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nY_pX_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nY_nZ_pX_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nY_nZ_pX_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nY_nZ_pX_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nX_nZ_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nX_nZ_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nX_nZ_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nX_nY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nX_nY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nX_nY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nX_nY_nZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nX_nY_nZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pX" geom2="nX_nY_nZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="pX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="pX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="pX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nZ_pX_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nZ_pX_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nZ_pX_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nY_pX_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nY_pX_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nY_pX_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nY_nZ_pX_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nY_nZ_pX_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nY_nZ_pX_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nX_nZ_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nX_nZ_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nX_nZ_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nX_nY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nX_nY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nX_nY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nX_nY_nZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nX_nY_nZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pY" geom2="nX_nY_nZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="pX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="pX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="pX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nZ_pX_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nZ_pX_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nZ_pX_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nY_pX_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nY_pX_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nY_pX_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nY_nZ_pX_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nY_nZ_pX_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nY_nZ_pX_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nX_nZ_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nX_nZ_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nX_nZ_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nX_nY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nX_nY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nX_nY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nX_nY_nZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nX_nY_nZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nY" geom2="nX_nY_nZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="pX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="pX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="pX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nZ_pX_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nZ_pX_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nZ_pX_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nY_pX_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nY_pX_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nY_pX_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nY_nZ_pX_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nY_nZ_pX_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nY_nZ_pX_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nX_nZ_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nX_nZ_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nX_nZ_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nX_nY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nX_nY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nX_nY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nX_nY_nZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nX_nY_nZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_pZ" geom2="nX_nY_nZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="pX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="pX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="pX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nZ_pX_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nZ_pX_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nZ_pX_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nY_pX_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nY_pX_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nY_pX_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nY_nZ_pX_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nY_nZ_pX_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nY_nZ_pX_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nX_nZ_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nX_nZ_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nX_nZ_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nX_nY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nX_nY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nX_nY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nX_nY_nZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nX_nY_nZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nX_nZ" geom2="nX_nY_nZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="pX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="pX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="pX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nZ_pX_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nZ_pX_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nZ_pX_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nY_pX_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nY_pX_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nY_pX_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nY_nZ_pX_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nY_nZ_pX_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nY_nZ_pX_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nX_nZ_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nX_nZ_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nX_nZ_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nX_nY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nX_nY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nX_nY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nX_nY_nZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nX_nY_nZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_pY_pZ" geom2="nX_nY_nZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="pX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="pX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="pX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nZ_pX_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nZ_pX_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nZ_pX_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nY_pX_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nY_pX_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nY_pX_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nY_nZ_pX_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nY_nZ_pX_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nY_nZ_pX_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nX_nZ_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nX_nZ_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nX_nZ_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nX_nY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nX_nY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nX_nY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nX_nY_nZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nX_nY_nZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nZ_pY" geom2="nX_nY_nZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="pX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="pX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="pX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nZ_pX_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nZ_pX_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nZ_pX_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nY_pX_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nY_pX_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nY_pX_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nY_nZ_pX_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nY_nZ_pX_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nY_nZ_pX_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nX_nZ_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nX_nZ_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nX_nZ_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nX_nY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nX_nY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nX_nY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nX_nY_nZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nX_nY_nZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_pZ" geom2="nX_nY_nZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="pX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="pX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="pX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nZ_pX_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nZ_pX_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nZ_pX_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nY_pX_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nY_pX_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nY_pX_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nY_nZ_pX_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nY_nZ_pX_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nY_nZ_pX_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nX_pY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nX_pY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nX_pY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nX_nZ_pY_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nX_nZ_pY_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nX_nZ_pY_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nX_nY_pZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nX_nY_pZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nX_nY_pZ_vc2"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nX_nY_nZ_vc0"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nX_nY_nZ_vc1"/>
+    <pair class="detent_vseat" geom1="vcam_nY_nZ" geom2="nX_nY_nZ_vc2"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pY_drive0" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pY_drive1" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pX_drive0" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pX_drive1" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pZ_drive0" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pZ_drive1" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pX_drive0" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pX_drive1" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pY_drive0" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pY_drive1" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nY_drive0" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nY_drive1" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pZ_drive0" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pZ_drive1" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nZ_drive0" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nZ_drive1" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pY_pZ_drive0" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pY_pZ_drive1" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pY_drive0" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pY_drive1" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pZ_drive0" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pZ_drive1" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_nZ_drive0" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_nZ_drive1" geom2="pX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pY_drive0" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pY_drive1" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pX_drive0" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pX_drive1" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pZ_drive0" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pZ_drive1" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pX_drive0" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pX_drive1" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pY_drive0" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pY_drive1" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nY_drive0" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nY_drive1" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pZ_drive0" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pZ_drive1" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nZ_drive0" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nZ_drive1" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pY_pZ_drive0" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pY_pZ_drive1" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pY_drive0" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pY_drive1" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pZ_drive0" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pZ_drive1" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_nZ_drive0" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_nZ_drive1" geom2="nX_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pY_drive0" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pY_drive1" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pX_drive0" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pX_drive1" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pZ_drive0" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pZ_drive1" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pX_drive0" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pX_drive1" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pY_drive0" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pY_drive1" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nY_drive0" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nY_drive1" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pZ_drive0" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pZ_drive1" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nZ_drive0" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nZ_drive1" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pY_pZ_drive0" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pY_pZ_drive1" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pY_drive0" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pY_drive1" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pZ_drive0" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pZ_drive1" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_nZ_drive0" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_nZ_drive1" geom2="pY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pY_drive0" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pY_drive1" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pX_drive0" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pX_drive1" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pZ_drive0" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pZ_drive1" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pX_drive0" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pX_drive1" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pY_drive0" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pY_drive1" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nY_drive0" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nY_drive1" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pZ_drive0" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pZ_drive1" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nZ_drive0" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nZ_drive1" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pY_pZ_drive0" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pY_pZ_drive1" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pY_drive0" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pY_drive1" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pZ_drive0" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pZ_drive1" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_nZ_drive0" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_nZ_drive1" geom2="nY_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pY_drive0" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pY_drive1" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pX_drive0" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pX_drive1" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pZ_drive0" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pZ_drive1" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pX_drive0" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pX_drive1" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pY_drive0" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pY_drive1" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nY_drive0" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nY_drive1" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pZ_drive0" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pZ_drive1" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nZ_drive0" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nZ_drive1" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pY_pZ_drive0" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pY_pZ_drive1" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pY_drive0" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pY_drive1" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pZ_drive0" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pZ_drive1" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_nZ_drive0" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_nZ_drive1" geom2="pZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pY_drive0" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pY_drive1" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pX_drive0" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pX_drive1" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pZ_drive0" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pX_pZ_drive1" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pX_drive0" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pX_drive1" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pY_drive0" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pY_drive1" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nY_drive0" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nY_drive1" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pZ_drive0" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_pZ_drive1" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nZ_drive0" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nX_nZ_drive1" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pY_pZ_drive0" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="pY_pZ_drive1" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pY_drive0" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nZ_pY_drive1" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pZ_drive0" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_pZ_drive1" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_nZ_drive0" geom2="nZ_drive"/>
+    <pair class="internal_drive_pin_pair" geom1="nY_nZ_drive1" geom2="nZ_drive"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing0" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing1" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing0" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing1" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing0" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing1" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing0" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing1" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing0" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing1" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing0" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing1" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing0" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing1" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing0" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing1" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing0" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing1" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing0" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing1" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing0" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing1" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing0" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing1" geom2="pX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing0" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing1" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing0" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing1" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing0" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing1" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing0" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing1" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing0" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing1" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing0" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing1" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing0" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing1" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing0" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing1" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing0" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing1" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing0" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing1" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing0" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing1" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing0" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing1" geom2="nZ_pX_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing0" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing1" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing0" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing1" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing0" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing1" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing0" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing1" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing0" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing1" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing0" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing1" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing0" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing1" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing0" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing1" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing0" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing1" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing0" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing1" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing0" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing1" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing0" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing1" geom2="nY_pX_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing0" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing1" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing0" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing1" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing0" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing1" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing0" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing1" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing0" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing1" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing0" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing1" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing0" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing1" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing0" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing1" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing0" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing1" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing0" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing1" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing0" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing1" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing0" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing1" geom2="nY_nZ_pX_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing0" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing1" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing0" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing1" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing0" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing1" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing0" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing1" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing0" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing1" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing0" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing1" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing0" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing1" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing0" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing1" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing0" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing1" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing0" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing1" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing0" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing1" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing0" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing1" geom2="nX_pY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing0" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing1" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing0" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing1" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing0" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing1" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing0" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing1" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing0" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing1" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing0" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing1" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing0" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing1" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing0" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing1" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing0" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing1" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing0" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing1" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing0" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing1" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing0" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing1" geom2="nX_nZ_pY_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing0" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing1" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing0" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing1" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing0" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing1" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing0" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing1" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing0" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing1" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing0" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing1" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing0" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing1" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing0" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing1" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing0" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing1" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing0" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing1" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing0" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing1" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing0" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing1" geom2="nX_nY_pZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing0" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pY_wing1" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing0" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pX_wing1" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing0" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pX_pZ_wing1" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing0" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pX_wing1" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing0" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pY_wing1" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing0" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nY_wing1" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing0" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_pZ_wing1" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing0" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nX_nZ_wing1" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing0" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="pY_pZ_wing1" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing0" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nZ_pY_wing1" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing0" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_pZ_wing1" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing0" geom2="nX_nY_nZ_retainer"/>
+    <pair class="internal_drive_wing_pair" geom1="nY_nZ_wing1" geom2="nX_nY_nZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pX_skirt" geom2="pX_pY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nX_skirt" geom2="pX_pY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pY_skirt" geom2="pX_pY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nY_skirt" geom2="pX_pY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pZ_skirt" geom2="pX_pY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nZ_skirt" geom2="pX_pY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pX_skirt" geom2="nZ_pX_pY_retainer"/>
+    <pair class="center_skirt_pair" geom1="nX_skirt" geom2="nZ_pX_pY_retainer"/>
+    <pair class="center_skirt_pair" geom1="pY_skirt" geom2="nZ_pX_pY_retainer"/>
+    <pair class="center_skirt_pair" geom1="nY_skirt" geom2="nZ_pX_pY_retainer"/>
+    <pair class="center_skirt_pair" geom1="pZ_skirt" geom2="nZ_pX_pY_retainer"/>
+    <pair class="center_skirt_pair" geom1="nZ_skirt" geom2="nZ_pX_pY_retainer"/>
+    <pair class="center_skirt_pair" geom1="pX_skirt" geom2="nY_pX_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nX_skirt" geom2="nY_pX_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pY_skirt" geom2="nY_pX_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nY_skirt" geom2="nY_pX_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pZ_skirt" geom2="nY_pX_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nZ_skirt" geom2="nY_pX_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pX_skirt" geom2="nY_nZ_pX_retainer"/>
+    <pair class="center_skirt_pair" geom1="nX_skirt" geom2="nY_nZ_pX_retainer"/>
+    <pair class="center_skirt_pair" geom1="pY_skirt" geom2="nY_nZ_pX_retainer"/>
+    <pair class="center_skirt_pair" geom1="nY_skirt" geom2="nY_nZ_pX_retainer"/>
+    <pair class="center_skirt_pair" geom1="pZ_skirt" geom2="nY_nZ_pX_retainer"/>
+    <pair class="center_skirt_pair" geom1="nZ_skirt" geom2="nY_nZ_pX_retainer"/>
+    <pair class="center_skirt_pair" geom1="pX_skirt" geom2="nX_pY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nX_skirt" geom2="nX_pY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pY_skirt" geom2="nX_pY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nY_skirt" geom2="nX_pY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pZ_skirt" geom2="nX_pY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nZ_skirt" geom2="nX_pY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pX_skirt" geom2="nX_nZ_pY_retainer"/>
+    <pair class="center_skirt_pair" geom1="nX_skirt" geom2="nX_nZ_pY_retainer"/>
+    <pair class="center_skirt_pair" geom1="pY_skirt" geom2="nX_nZ_pY_retainer"/>
+    <pair class="center_skirt_pair" geom1="nY_skirt" geom2="nX_nZ_pY_retainer"/>
+    <pair class="center_skirt_pair" geom1="pZ_skirt" geom2="nX_nZ_pY_retainer"/>
+    <pair class="center_skirt_pair" geom1="nZ_skirt" geom2="nX_nZ_pY_retainer"/>
+    <pair class="center_skirt_pair" geom1="pX_skirt" geom2="nX_nY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nX_skirt" geom2="nX_nY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pY_skirt" geom2="nX_nY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nY_skirt" geom2="nX_nY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pZ_skirt" geom2="nX_nY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nZ_skirt" geom2="nX_nY_pZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pX_skirt" geom2="nX_nY_nZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nX_skirt" geom2="nX_nY_nZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pY_skirt" geom2="nX_nY_nZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nY_skirt" geom2="nX_nY_nZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="pZ_skirt" geom2="nX_nY_nZ_retainer"/>
+    <pair class="center_skirt_pair" geom1="nZ_skirt" geom2="nX_nY_nZ_retainer"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="pX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nY_pX_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="pX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nZ_pX_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nX_nY_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pX_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="pX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nY_pX_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="pX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nZ_pX_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nX_nY_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nX_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="pX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nY_pX_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="pX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nZ_pX_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nX_nY_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pY_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="pX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nY_pX_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="pX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nZ_pX_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nX_nY_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nY_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="pX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nY_pX_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="pX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nZ_pX_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nX_nY_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="pZ_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="pX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nY_pX_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="pX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nZ_pX_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nX_nY_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide_ce" geom1="nZ_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nY_pX_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="pX_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nZ_pX_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nX_pY_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nX_nY_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nX_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="pX_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nZ_pX_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nX_pY_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nX_nY_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nX_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nZ_pX_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nX_pY_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nX_nY_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nX_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pZ_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nX_pY_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nX_nY_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nX_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nX_nY_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nX_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pY_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="nX_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nY_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="nX_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pZ_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_col" geom2="pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="pY_pZ_col" geom2="nZ_pY_col"/>
+    <pair class="seam_glide" geom1="pY_pZ_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide" geom1="pY_pZ_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide" geom1="pY_pZ_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="pY_pZ_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="pY_pZ_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="pY_pZ_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="pY_pZ_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="pY_pZ_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="pY_pZ_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="pY_pZ_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pY_col" geom2="nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pY_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pY_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pY_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="nZ_pY_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pY_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="nZ_pY_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pY_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nZ_pY_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pY_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nY_pZ_col" geom2="nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nY_pZ_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pZ_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="nY_pZ_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pZ_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="nY_pZ_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pZ_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nY_pZ_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pZ_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nY_nZ_col" geom2="pX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_nZ_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="nY_nZ_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_nZ_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="nY_nZ_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_nZ_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nY_nZ_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_nZ_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_pZ_col" geom2="nZ_pX_pY_col"/>
+    <pair class="seam_glide" geom1="pX_pY_pZ_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_pZ_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="pX_pY_pZ_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_pZ_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="pX_pY_pZ_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="pX_pY_pZ_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_pY_col" geom2="nY_pX_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_pY_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_pY_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_pY_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_pY_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nZ_pX_pY_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_pZ_col" geom2="nY_nZ_pX_col"/>
+    <pair class="seam_glide" geom1="nY_pX_pZ_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_pZ_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nY_pX_pZ_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_pX_pZ_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nY_nZ_pX_col" geom2="nX_pY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_nZ_pX_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nY_nZ_pX_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nY_nZ_pX_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_pY_pZ_col" geom2="nX_nZ_pY_col"/>
+    <pair class="seam_glide" geom1="nX_pY_pZ_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_pY_pZ_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_pY_col" geom2="nX_nY_pZ_col"/>
+    <pair class="seam_glide" geom1="nX_nZ_pY_col" geom2="nX_nY_nZ_col"/>
+    <pair class="seam_glide" geom1="nX_nY_pZ_col" geom2="nX_nY_nZ_col"/>
+    <exclude body1="pX" body2="pY"/>
+    <exclude body1="pX" body2="nY"/>
+    <exclude body1="pX" body2="pZ"/>
+    <exclude body1="pX" body2="nZ"/>
+    <exclude body1="nX" body2="pY"/>
+    <exclude body1="nX" body2="nY"/>
+    <exclude body1="nX" body2="pZ"/>
+    <exclude body1="nX" body2="nZ"/>
+    <exclude body1="pY" body2="pZ"/>
+    <exclude body1="pY" body2="nZ"/>
+    <exclude body1="nY" body2="pZ"/>
+    <exclude body1="nY" body2="nZ"/>
+  </contact>
+
   <actuator>
-    <motor name="red" joint="pX"/>
-    <motor name="orange" joint="nX"/>
-    <motor name="blue" joint="pY"/>
-    <motor name="green" joint="nY"/>
-    <motor name="white" joint="pZ"/>
-    <motor name="yellow" joint="nZ"/>
+    <motor name="red" class="cube_motor" joint="pX"/>
+    <motor name="orange" class="cube_motor" joint="nX"/>
+    <motor name="blue" class="cube_motor" joint="pY"/>
+    <motor name="green" class="cube_motor" joint="nY"/>
+    <motor name="white" class="cube_motor" joint="pZ"/>
+    <motor name="yellow" class="cube_motor" joint="nZ"/>
   </actuator>
 </mujoco>

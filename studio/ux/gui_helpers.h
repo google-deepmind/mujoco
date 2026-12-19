@@ -21,10 +21,6 @@
 
 namespace mujoco::studio {
 
-// Save/load for simple ascii files.
-void SaveText(const std::string& contents, const std::string& filename);
-std::string LoadText(const std::string& filename);
-
 // Returns a pointer to the value of the given field in the given data.
 // Returns nullptr if the field is not found or the index is out of bounds.
 const void* GetValue(const mjModel* model, const mjData* data, const char* field, int index);

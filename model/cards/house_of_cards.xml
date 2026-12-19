@@ -17,11 +17,13 @@
        bounces this thin stack apart), over-damped (dampratio 3): the ringing
        of a critically damped contact is what eventually topples the apex
        tent, and with it damped the house stands at timesteps up to 3 ms.
-       noslip_iterations=2 removes the slow frictional creep; with the
-       full-footprint boxes and the pre-settled base it no longer overshoots.
-       It is also the only thing here that costs real time: set noslip to 0
-       for real-time simulation, at the price of some creep. -->
-  <option timestep="2e-3" integrator="implicitfast" density="1.225" viscosity="1.8e-5" cone="elliptic" impratio="10" noslip_iterations="2"/>
+       noslip_iterations=2 with proximal NoSlip removes the slow frictional
+       creep while avoiding the dual AR matrix; with the full-footprint boxes
+       and the pre-settled base it no longer overshoots. Set noslip to 0 for
+       faster simulation, at the price of some creep. -->
+  <option timestep="2e-3" integrator="implicitfast" density="1.225" viscosity="1.8e-5" cone="elliptic" impratio="10" noslip_iterations="2">
+    <flag primalnoslip="enable"/>
+  </option>
 
   <asset>
     <texture name="ibl" type="cube" builtin="gradient" rgb1=".25 .3 .4" rgb2=".5 .45 .4" width="32" height="32"/>
