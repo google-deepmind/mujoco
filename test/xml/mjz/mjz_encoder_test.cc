@@ -795,8 +795,6 @@ TEST_F(MjzEncoderTest, AttachedSpecsWithCollidingAssetNames) {
   mj_deleteSpec(child_b);
 }
 
-// --- Fake resource provider for URI stripping tests ---
-
 const char* kBoxObj = R"(
 v 0 0 0
 v 1 0 0
@@ -819,6 +817,82 @@ f 3 8 7
 f 4 1 5
 f 4 5 8
 )";
+
+TEST_F(MjzEncoderTest, RoundTripPreservesColonPathResolution) {
+  const char* tetra = R"(
+v 0 0 0
+v 1 0 0
+v 0 1 0
+v 0 0 1
+f 1 3 2
+f 1 2 4
+f 1 4 3
+f 2 3 4
+)";
+  struct PathCase {
+    const char* file;
+    const char* source;
+    const char* other;
+  };
+  const PathCase cases[] = {
+      {"part:box.obj", "assets/part:box.obj", "part:box.obj"},
+      {"C:/box.obj", "C:/box.obj", "assets/C:/box.obj"},
+  };
+  for (const PathCase& path : cases) {
+    SCOPED_TRACE(path.file);
+    mjVFS source_vfs;
+    mj_defaultVFS(&source_vfs);
+    ASSERT_EQ(mj_addBufferVFS(&source_vfs, path.source, kBoxObj,
+                              std::strlen(kBoxObj)),
+              0);
+
+    // distinguish exact paths so the VFS basename fallback cannot mask a wrong
+    // lookup
+    ASSERT_EQ(
+        mj_addBufferVFS(&source_vfs, path.other, tetra, std::strlen(tetra)), 0);
+    const std::string xml =
+        "<mujoco><compiler meshdir=\"assets\"/><asset><mesh name=\"box\" "
+        "file=\"" +
+        std::string(path.file) +
+        "\"/></asset><worldbody><geom type=\"mesh\" "
+        "mesh=\"box\"/></worldbody></mujoco>";
+    char error[1024] = {0};
+    mjSpec* spec =
+        mj_parseXMLString(xml.c_str(), &source_vfs, error, sizeof(error));
+    ASSERT_THAT(spec, NotNull()) << error;
+    mjModel* model = mj_compile(spec, &source_vfs);
+    ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+    ASSERT_EQ(model->nmeshvert, 8);
+    ASSERT_EQ(model->nmeshface, 12);
+
+    const std::string out_path = testing::TempDir() + "/mjz_colon_paths.mjz";
+    ASSERT_GT(mj_encode(spec, model, out_path.c_str(), nullptr, &source_vfs,
+                        error, sizeof(error)),
+              0)
+        << error;
+    mj_deleteVFS(&source_vfs);
+
+    mjVFS decode_vfs;
+    mj_defaultVFS(&decode_vfs);
+    mjSpec* decoded =
+        mj_parse(out_path.c_str(), nullptr, &decode_vfs, error, sizeof(error));
+    ASSERT_THAT(decoded, NotNull()) << error;
+    mjModel* decoded_model = mj_compile(decoded, &decode_vfs);
+    ASSERT_THAT(decoded_model, NotNull()) << mjs_getError(decoded);
+    EXPECT_EQ(decoded_model->nmesh, model->nmesh);
+    EXPECT_EQ(decoded_model->nmeshvert, model->nmeshvert);
+    EXPECT_EQ(decoded_model->nmeshface, model->nmeshface);
+
+    mj_deleteModel(decoded_model);
+    mj_deleteSpec(decoded);
+    mj_deleteVFS(&decode_vfs);
+    fs::remove(out_path);
+    mj_deleteModel(model);
+    mj_deleteSpec(spec);
+  }
+}
+
+// --- Fake resource provider for URI stripping tests ---
 
 // Static STL data served by the fake provider.
 static std::vector<char> g_fake_data;
