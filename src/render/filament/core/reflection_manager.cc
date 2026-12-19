@@ -60,9 +60,11 @@ void ReflectionManager::Register(mjrfRenderable* renderable, const Mesh* mesh,
   material.reflection_normal[0] = refl_normal.x;
   material.reflection_normal[1] = refl_normal.y;
   material.reflection_normal[2] = refl_normal.z;
+  const auto rgb_color_type =
+      static_cast<mjrColorSpace>(request->render_opts.material.rgb_color_type);
   const MaterialManager::MaterialKey material_key =
       material_mgr_->PrepareMaterialInstance(material, draw_mode, geom_type,
-                                             mesh);
+                                             mesh, rgb_color_type);
   entries_.push_back({.renderable = renderable, .material_key = material_key});
 }
 

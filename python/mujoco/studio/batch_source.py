@@ -68,6 +68,11 @@ class BatchSource(Protocol):
     """Global simulation index mirrored into `(model, data)`, or `None`."""
     ...
 
+  @property
+  def default_shown_nsim(self) -> int:
+    """Number of simulations streamed initially, before viewer selection."""
+    return DEFAULT_NSIM
+
   def states(
       self, model: mujoco.MjModel, ids: np.ndarray
   ) -> tuple[np.ndarray, int]:
@@ -115,9 +120,11 @@ class BatchSource(Protocol):
       data: mujoco.MjData,
       state: np.ndarray,
       state_sig: int,
+      *,
+      wake_ctrl: bool = False,
   ) -> None:
     """Writes a viewer edit or perturbation on `data` into `active_sim`."""
-    del model, data, state, state_sig
+    del model, data, state, state_sig, wake_ctrl
 
   def reset(
       self,
@@ -143,7 +150,11 @@ class MjBatchSource(BatchSource):
   """Adapts a `mujoco.batch.Batch` to `ViewerHandle.batch`."""
 
   def __init__(
-      self, batch: mujoco_batch.Batch, *, active_sim: int | None = 0
+      self,
+      batch: mujoco_batch.Batch,
+      *,
+      active_sim: int | None = 0,
+      default_shown_nsim: int = DEFAULT_NSIM,
   ) -> None:
     """Wraps `batch` as a `BatchSource`.
 
@@ -152,7 +163,13 @@ class MjBatchSource(BatchSource):
       active_sim: Global simulation index mirrored into `(model, data)`, or
         `None` when `(model, data)` is a separate primary simulation and `batch`
         holds candidate rollouts around it (e.g. MPC).
+      default_shown_nsim: Initial number of simulations to stream before the
+        viewer selects a subset (clamped to `batch.nsim`).
     """
+    if default_shown_nsim < 1:
+      raise ValueError(
+          f'default_shown_nsim must be >= 1, got {default_shown_nsim}.'
+      )
     self.batch = batch
     # Snapshot before sync_active mutates handle.model, which may alias
     # batch.model when built directly from the handle's model.
@@ -163,6 +180,7 @@ class MjBatchSource(BatchSource):
         if active_sim is None
         else min(max(int(active_sim), 0), max(batch.nsim - 1, 0))
     )
+    self._default_shown_nsim = int(default_shown_nsim)
     self._synced_model_key: tuple[int, int] | None = None
     self._models_cache_key: tuple[tuple[int, ...], int | None, bytes] | None = (
         None
@@ -178,6 +196,10 @@ class MjBatchSource(BatchSource):
     if self._active_sim is None or self.batch.nsim <= 0:
       return None
     return min(max(self._active_sim, 0), self.batch.nsim - 1)
+
+  @property
+  def default_shown_nsim(self) -> int:
+    return self._default_shown_nsim
 
   def matches(self, model: mujoco.MjModel) -> bool:
     return (
@@ -308,6 +330,8 @@ class MjBatchSource(BatchSource):
       data: mujoco.MjData,
       state: np.ndarray,
       state_sig: int,
+      *,
+      wake_ctrl: bool = False,
   ) -> None:
     """Writes a viewer edit or perturbation on `data` into `active_sim`."""
     active = self.active_sim
@@ -316,7 +340,7 @@ class MjBatchSource(BatchSource):
 
     # Load active_sim's current data, apply the viewer edit, and save back.
     self.batch.get_data(active, data)
-    mujoco.mj_setState(model, data, state, state_sig)
+    messages.apply_state(model, data, state, state_sig, wake_ctrl=wake_ctrl)
     mujoco.mj_forward(model, data)
     mujoco.mj_getState(
         model,

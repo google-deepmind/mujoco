@@ -236,10 +236,26 @@
      - :math:`1`
    * - :ref:`asset/texture/rgb2<asset-texture-rgb2>`
      - :math:`1`
+   * - :ref:`asset/texture/colors<asset-texture-colors>`
+     - :math:`1`
+   * - :ref:`asset/texture/stops<asset-texture-stops>`
+     - :math:`1`
    * - :ref:`asset/texture/markrgb<asset-texture-markrgb>`
      - :math:`1`
    * - :ref:`asset/texture/random<asset-texture-random>`
      - :math:`1`
+   * - :ref:`asset/texture/frequency<asset-texture-frequency>`
+     - :math:`1`
+   * - :ref:`asset/texture/warp<asset-texture-warp>`
+     - :math:`1`
+   * - :ref:`asset/texture/clip<asset-texture-clip>`
+     - :math:`1`
+   * - :ref:`asset/texture/power<asset-texture-power>`
+     - :math:`1`
+   * - :ref:`asset/texture/softness<asset-texture-softness>`
+     - :math:`1`
+   * - :ref:`asset/texture/params<asset-texture-params>`
+     - *varies*
    * - :ref:`asset/material/texrepeat<asset-material-texrepeat>`
      - *varies*
    * - :ref:`asset/material/emission<asset-material-emission>`
@@ -354,6 +370,8 @@
      - :math:`M`
    * - :ref:`body/geom/density<body-geom-density>`
      - *varies*
+   * - :ref:`body/geom/solmix<body-geom-solmix>`
+     - :math:`1`
    * - :ref:`body/geom/solref<body-geom-solref>`
      - :math:`T,\ 1` or :math:`T^{-2},\ T^{-1}`
    * - :ref:`body/geom/solimp<body-geom-solimp>`
@@ -518,6 +536,8 @@
      - :math:`L`
    * - :ref:`flexcomp/contact/friction<flexcomp-contact-friction>`
      - :math:`1,\ L,\ L`
+   * - :ref:`flexcomp/contact/solmix<flexcomp-contact-solmix>`
+     - :math:`1`
    * - :ref:`flexcomp/contact/solref<flexcomp-contact-solref>`
      - :math:`T,\ 1` or :math:`T^{-2},\ T^{-1}`
    * - :ref:`flexcomp/contact/solimp<flexcomp-contact-solimp>`
@@ -526,6 +546,8 @@
      - :math:`L`
    * - :ref:`flexcomp/contact/gap<flexcomp-contact-gap>`
      - :math:`L`
+   * - :ref:`flexcomp/contact/adhesion<flexcomp-contact-adhesion>`
+     - :math:`M\,L^{-1}\,T^{-2}`
    * - :ref:`flexcomp/pin/id<flexcomp-pin-id>`
      - :math:`1`
    * - :ref:`flexcomp/pin/range<flexcomp-pin-range>`
@@ -594,7 +616,11 @@
      - :math:`1`
    * - :ref:`tendon/spatial/user<tendon-spatial-user>`
      - *other*
+   * - :ref:`spatial/site/capstan<spatial-site-capstan>`
+     - :math:`1`
    * - :ref:`spatial/geom/turns<spatial-geom-turns>`
+     - :math:`1`
+   * - :ref:`spatial/geom/capstan<spatial-geom-capstan>`
      - :math:`1`
    * - :ref:`spatial/pulley/divisor<spatial-pulley-divisor>`
      - :math:`1`

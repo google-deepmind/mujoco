@@ -90,6 +90,13 @@ describe('Enums', () => {
     expect(mujoco.mjtEq).toBeDefined();
   });
 
+  it('mjtTendonRef should exist', () => {
+    expect(mujoco.mjtTendonRef).toBeDefined();
+    expect(mujoco.mjtTendonRef.mjTENREF_MEAN.value).toBe(0);
+    expect(mujoco.mjtTendonRef.mjTENREF_FIRST.value).toBe(1);
+    expect(mujoco.mjtTendonRef.mjTENREF_LAST.value).toBe(2);
+  });
+
   it('mjtWrap should exist', () => {
     expect(mujoco.mjtWrap).toBeDefined();
   });
@@ -172,6 +179,7 @@ describe('Enums', () => {
 
   it('mjtConstraint should exist', () => {
     expect(mujoco.mjtConstraint).toBeDefined();
+    expect(mujoco.mjtConstraint.mjCNSTR_FRICTION_CAPSTAN).toBeDefined();
   });
 
   it('mjtConstraintState should exist', () => {

@@ -16,9 +16,8 @@
 <mujoco model="Drape">
   <include file="scene.xml"/>
 
-  <!-- Three cloths dropped over a sphere. All contacts are passive (cloth-cloth, self, and
-       cloth-vs-static sphere) with stiffness carried implicitly by the effective metric. -->
-  <option timestep="0.002" solver="Newton" tolerance="1e-6" integrator="discrete"/>
+  <!-- Three cloths dropped over a sphere with discrete shell elasticity. -->
+  <option timestep="0.002" solver="CG" tolerance="1e-6" integrator="discrete"/>
 
   <size memory="50M"/>
 
@@ -27,19 +26,19 @@
 
     <flexcomp type="grid" count="13 13 1" spacing=".055 .055 .055" pos="0 0 .68"
               radius=".004" mass=".25" name="cloth1" dim="2" rgba=".85 .35 .25 1">
-      <contact selfcollide="auto" passive="true" solref="0.01 1" solimp=".95 .99 .0001"/>
+      <contact selfcollide="auto" solref="0.01 1" solimp=".95 .99 .0001"/>
       <elasticity young="4347.90996" poisson="0.4" thickness="1.34164079e-3" elastic2d="both" damping="1e-2"/>
     </flexcomp>
 
     <flexcomp type="grid" count="13 13 1" spacing=".055 .055 .055" pos=".06 -.04 .78"
               radius=".004" mass=".25" name="cloth2" dim="2" rgba=".25 .55 .8 1">
-      <contact selfcollide="auto" passive="true" solref="0.01 1" solimp=".95 .99 .0001"/>
+      <contact selfcollide="auto" solref="0.01 1" solimp=".95 .99 .0001"/>
       <elasticity young="4347.90996" poisson="0.4" thickness="1.34164079e-3" elastic2d="both" damping="1e-2"/>
     </flexcomp>
 
     <flexcomp type="grid" count="13 13 1" spacing=".055 .055 .055" pos="-.05 .05 .88"
               radius=".004" mass=".25" name="cloth3" dim="2" rgba=".95 .8 .3 1">
-      <contact selfcollide="auto" passive="true" solref="0.01 1" solimp=".95 .99 .0001"/>
+      <contact selfcollide="auto" solref="0.01 1" solimp=".95 .99 .0001"/>
       <elasticity young="4347.90996" poisson="0.4" thickness="1.34164079e-3" elastic2d="both" damping="1e-2"/>
     </flexcomp>
   </worldbody>

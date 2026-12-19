@@ -33,10 +33,6 @@ const double mjMINMASS = 1E-6;   // minimum mass allowed
 // check if numeric variable is defined:  !_isnan(num)
 bool mjuu_defined(double num);
 
-// compute linear address of M[g1][g2] where M is triangular n-by-n
-// return -1 if inputs are invalid
-int mjuu_matadr(int g1, int g2, int n);
-
 // set 4D vector
 void mjuu_setvec(double* dest, double x, double y, double z, double w);
 void mjuu_setvec(float* dest, double x, double y, double z, double w);
@@ -77,9 +73,6 @@ int mjuu_gridSize(const int count[3]);
 // distance between 3D points
 double mjuu_dist3(const double* a, const double* b);
 
-// L1 norm between vectors
-double mjuu_L1(const double* a, const double* b, int n);
-
 // normalize vector to unit length, return previous length
 //  if norm(vec)<mjEPS, return 0 and do not change vector
 double mjuu_normvec(double* vec, int n);
@@ -109,14 +102,8 @@ void mjuu_mulmat(double* res, const double* A, const double* B);
 // transpose 3-by-3 matrix
 void mjuu_transposemat(double* res, const double* mat);
 
-// convert global to local axis relative to given frame
-void mjuu_localaxis(double* al, const double* ag, const double* quat);
-
 // convert global to local position relative to given frame
 void mjuu_localpos(double* pl, const double* pg, const double* pos, const double* quat);
-
-// compute quaternion rotation from parent to child
-void mjuu_localquat(double* local, const double* child, const double* parent);
 
 // compute vector cross-product a = b x c
 void mjuu_crossvec(double* a, const double* b, const double* c);
@@ -161,19 +148,8 @@ void mjuu_globalinertia(double* global, const double* local, const double* quat)
 // compute off-center correction to inertia matrix
 void mjuu_offcenter(double* res, double mass, const double* vec);
 
-// compute viscosity coefficients from mass and inertia
-void mjuu_visccoef(double* visccoef, double mass, const double* inertia, double scl = 1);
-
 // rotate vector by quaternion
 void mjuu_rotVecQuat(double res[3], const double vec[3], const double quat[4]);
-
-// update moving frame along a discrete curve or initialize it, returns edge length
-double mjuu_updateFrame(double       quat[4],
-                        double       normal[3],
-                        const double edge[3],
-                        const double tprv[3],
-                        const double tnxt[3],
-                        int          first);
 
 // eigenvalue decomposition of symmetric 3x3 matrix
 int mjuu_eig3(
@@ -224,7 +200,7 @@ class FilePath {
   // e.g. "c:\", "http://", etc
   std::string AbsPrefix() const { return AbsPrefix(path_); }
 
-  // return copy of the internal path string
+  // return reference to the internal path string
   const std::string& Str() const { return path_; }
 
   // return copy of the internal path string in lower case
@@ -259,15 +235,9 @@ class FilePath {
   static std::string Combine(const std::string& s1, const std::string& s2);
 
   // fast constructor that does not call PathReduce
-  static FilePath FilePathFast(const std::string& str) {
-    FilePath path;
-    path.path_ = str;
-    return path;
-  }
-
   static FilePath FilePathFast(std::string&& str) {
     FilePath path;
-    path.path_ = str;
+    path.path_ = std::move(str);
     return path;
   }
 
@@ -318,9 +288,6 @@ std::string mjuu_stripext(std::string filename);
 // get the extension of a filename
 std::string mjuu_getext(std::string_view filename);
 
-// check if path is absolute
-bool mjuu_isabspath(std::string path);
-
 // assemble file paths
 std::string mjuu_combinePaths(const std::string& path1, const std::string& path2);
 std::string mjuu_combinePaths(const std::string& path1,
@@ -348,8 +315,5 @@ inline void mjuu_addkey(std::string& key, const std::string& value) {
   key += value;
   key += '\0';
 }
-
-// get the length of the dirname portion of a given path
-int mjuu_dirnamelen(const char* path);
 
 #endif  // MUJOCO_SRC_USER_USER_UTIL_H_

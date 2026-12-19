@@ -14,6 +14,7 @@
 
 #include "engine/engine_thread.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <thread>
@@ -50,8 +51,8 @@ class ThreadPoolContext {
   ThreadPoolContext& operator=(const ThreadPoolContext&) = delete;
 
   ~ThreadPoolContext() {
-    signal_.store(0, std::memory_order_release);
-    signal_.notify_all();
+    epoch_.store(kStopEpoch, std::memory_order_seq_cst);
+    WakeWorkers(static_cast<int>(slots_.size()));
     for (auto& thread : threads_) {
       if (thread.joinable()) {
         thread.join();
@@ -59,60 +60,105 @@ class ThreadPoolContext {
     }
   }
 
-  // dispatch tasks to the thread pool and work on them on the main thread
+  // dispatch tasks to min(ntask, nworker) threads including the main thread
   void Dispatch(const mjModel* model, mjData* data, mjTaskFunc func, void* arg,
                 int ntask) {
+    if (ntask <= 0) {
+      return;
+    }
+
+    int nworker = static_cast<int>(slots_.size());
+    int nactive = std::min(ntask, nworker);
+
     func_ = func;
     model_ = model;
     data_ = data;
     arg_ = arg;
 
-    // partition [0, ntask) into contiguous per-worker slices for cpu L2 cache
-    // affinity
-    int nthread = threads_.size();
-    int nworker = slots_.size();
-    int rem = ntask % nworker;
+    // partition [0, ntask) into contiguous slices for active participants only
+    int base = ntask / nactive;
+    int rem = ntask % nactive;
     int start = 0;
-    for (int k = 0; k < nworker; k++) {
-      int end = start + ntask / nworker + (k < rem ? 1 : 0);
+    for (int k = 0; k < nactive; k++) {
+      int end = start + base + (k < rem ? 1 : 0);
       slots_[k].cursor.store(start, std::memory_order_relaxed);
       slots_[k].end.store(end, std::memory_order_relaxed);
       start = end;
     }
 
-    ndone_.store(0, std::memory_order_relaxed);
-    signal_.store(-signal_.load(std::memory_order_relaxed),
-                 std::memory_order_release);
-    signal_.notify_all();
+    // seq_cst pairs with Worker's sleeping.store(1) + epoch_.load() to prevent lost wakeups
+    epoch_.store(NextEpoch(nactive), std::memory_order_seq_cst);
 
-    // process tasks on main thread
-    RunTasks(0);
+    // wake only participating workers that are parked; leave workers >= nactive asleep
+    WakeWorkers(nactive);
 
-    // busy wait for rest of workers to finish
-    while (ndone_.load(std::memory_order_acquire) < nthread) {
-      // hint to the CPU that the main thread is in a spin-wait loop to avoid
-      // branch misprediction penalties on exit, reduce memory bus contention,
-      // and yield execution resources to sibling hyperthreads so that workers
-      // finishing tasks on the same physical core are not blocked
-      CpuPause();
+    // process tasks on main thread and steal any unclaimed work across the active ring
+    RunTasks(0, nactive);
+
+    // all tasks are claimed; close the batch so delayed or preempted workers skip
+    // without stalling Dispatch return
+    epoch_.store(NextEpoch(0), std::memory_order_seq_cst);
+
+    // wait only for workers that actually entered this batch (busy != 0)
+    for (int t = 1; t < nactive; t++) {
+      WorkerSlot& slot = slots_[t];
+      if (slot.busy.load(std::memory_order_seq_cst) == 0) {
+        continue;
+      }
+      while (slot.busy.load(std::memory_order_acquire) != 0) {
+        // hint to avoid branch misprediction overhead and yield hyperthread resources
+        CpuPause();
+      }
     }
   }
 
-  int ThreadCount() const { return threads_.size(); }
+  int ThreadCount() const { return static_cast<int>(threads_.size()); }
 
  private:
-  // per-worker task slice, realigned to a new cache line to avoid false sharing
+  // pack batch generation (upper 40 bits) and participant count (lower 24 bits)
+  static constexpr int kPartBits = 24;
+  static constexpr uint64_t kStopEpoch = ~uint64_t{0};
+
+  // per-worker task slice and parking state, realigned to one cache line to avoid false sharing
   struct alignas(64) WorkerSlot {
     std::atomic<int> cursor{0};
     std::atomic<int> end{0};
+    std::atomic<int> busy{0};
+    std::atomic<int> sleeping{0};
+    std::atomic<uint32_t> wake{0};
   };
   static_assert(sizeof(WorkerSlot) == 64, "WorkerSlot must be one cache line");
 
-  // claim own home slice first, then steal around the worker ring
-  void RunTasks(int threadId) {
-    int nworker = slots_.size();
-    for (int d = 0; d < nworker; d++) {
-      WorkerSlot& slot = slots_[(threadId + d) % nworker];
+  // wake parked workers in [1, nactive) using each slot's futex
+  void WakeWorkers(int nactive) {
+    for (int t = 1; t < nactive; t++) {
+      if (slots_[t].sleeping.load(std::memory_order_seq_cst)) {
+        slots_[t].wake.fetch_add(1, std::memory_order_release);
+        slots_[t].wake.notify_one();
+      }
+    }
+  }
+
+  // advance batch generation, skipping 0 (initial epoch) and kGenMask (kStopEpoch)
+  uint64_t NextEpoch(int nactive) {
+    static constexpr uint64_t kGenMask = (uint64_t{1} << (64 - kPartBits)) - 1;
+    gen_ = (gen_ + 1) & kGenMask;
+    if (gen_ == 0 || gen_ == kGenMask) {
+      gen_ = 1;
+    }
+    return (gen_ << kPartBits) | static_cast<uint64_t>(nactive);
+  }
+
+  // extract participant count from packed epoch
+  static int ActiveCount(uint64_t epoch) {
+    static constexpr uint64_t kPartMask = (uint64_t{1} << kPartBits) - 1;
+    return static_cast<int>(epoch & kPartMask);
+  }
+
+  // claim own home slice first, then steal around the active participant ring
+  void RunTasks(int threadId, int nactive) {
+    for (int d = 0; d < nactive; d++) {
+      WorkerSlot& slot = slots_[(threadId + d) % nactive];
       int end = slot.end.load(std::memory_order_relaxed);
       while (slot.cursor.load(std::memory_order_relaxed) < end) {
         int taskId = slot.cursor.fetch_add(1, std::memory_order_relaxed);
@@ -126,42 +172,65 @@ class ThreadPoolContext {
 
   // worker loop for each worker thread
   void Worker(int threadId) {
-    int status = 1;
+    WorkerSlot& slot = slots_[threadId];
+    uint64_t seen = 0;
 
-    // main loop waiting for next batch of tasks
     while (true) {
-      // wait until signal atomic is notified and sign flips
-      signal_.wait(status, std::memory_order_acquire);
-
-      // if signal was set to zero, halt
-      status = signal_.load(std::memory_order_acquire);
-      if (status == 0) {
+      uint64_t e = epoch_.load(std::memory_order_acquire);
+      if (e == kStopEpoch) {
         return;
       }
 
-      // subloop to process tasks for the current batch
-      RunTasks(threadId);
+      if (e != seen) {
+        seen = e;
+        int nactive = ActiveCount(e);
+        if (threadId < nactive) {
+          // seq_cst store-load ordering with Dispatch's close + busy.load() prevents
+          // running a closed batch
+          slot.busy.store(1, std::memory_order_seq_cst);
+          if (epoch_.load(std::memory_order_seq_cst) == e) {
+            RunTasks(threadId, nactive);
+          }
+          slot.busy.store(0, std::memory_order_release);
+        }
+        continue;
+      }
 
-      // let main thread know this worker is done
-      ndone_.fetch_add(1, std::memory_order_release);
+      // park on this worker's futex until Dispatch activates it or the pool halts
+      uint32_t w = slot.wake.load(std::memory_order_acquire);
+      slot.sleeping.store(1, std::memory_order_seq_cst);
+      e = epoch_.load(std::memory_order_seq_cst);
+      if (e == kStopEpoch) {
+        slot.sleeping.store(0, std::memory_order_relaxed);
+        return;
+      }
+      if (e != seen) {
+        int nactive = ActiveCount(e);
+        if (threadId < nactive) {
+          slot.sleeping.store(0, std::memory_order_relaxed);
+          continue;
+        }
+        seen = e;
+      }
+      slot.wake.wait(w, std::memory_order_acquire);
+      slot.sleeping.store(0, std::memory_order_relaxed);
     }
   }
 
   // arguments for the current batch set by Dispatch
-  const mjModel* model_;
-  mjData* data_;
-  mjTaskFunc func_;
-  void* arg_;
+  const mjModel* model_ = nullptr;
+  mjData* data_ = nullptr;
+  mjTaskFunc func_ = nullptr;
+  void* arg_ = nullptr;
 
-  // per-worker task slices for home-range execution and ring stealing
+  // calling-thread batch generation counter
+  uint64_t gen_ = 0;
+
+  // per-worker task slices and parking state
   std::vector<WorkerSlot> slots_;
 
-  // atomic counter for number of workers who completed their tasks
-  alignas(64) std::atomic<int> ndone_{0};
-
-  // alternating signal from -1, 1 to start / halt the worker threads,
-  // set to 0 to force all workers to exit
-  alignas(64) std::atomic<int> signal_{1};
+  // packed (gen << kPartBits) | nactive; nactive == 0 is closed/idle, kStopEpoch halts workers
+  alignas(64) std::atomic<uint64_t> epoch_{0};
 
   std::vector<std::thread> threads_;
 };
@@ -192,14 +261,15 @@ void mju_dispatchPool(const mjModel* m, mjData* d, mjTaskFunc func, void* arg,
   ThreadPoolContext& ctx = *reinterpret_cast<ThreadPoolContext*>(d->threadpool);
 
   // lock mjData and mark stack frame, memory will be freed after thread completion
-  if (!d->threadlock) {
+  bool acquired_lock = !d->threadlock;
+  if (acquired_lock) {
     mj_markStack(d);
     d->threadlock = true;
   }
 
   ctx.Dispatch(m, d, func, arg, ntask);
 
-  if (d->threadlock) {
+  if (acquired_lock) {
     // update max usage statistics
     d->maxuse_stack = mjMAX(d->maxuse_stack, d->pstack);
     d->maxuse_arena = mjMAX(d->maxuse_arena, d->pstack + d->parena);

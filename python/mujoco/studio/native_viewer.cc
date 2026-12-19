@@ -128,8 +128,6 @@ void InitNativeViewer(pybind11::module_& m) {
             py::arg("camera"), py::arg("vis_options"),
             py::arg("extra_geoms") = py::tuple(),
             py::arg("batch") = py::none());
-    cls.def("get_headlight_intensity",
-            &BatchedModelScene::GetHeadlightIntensity);
   }
   m.def("render_to_pixels", &RenderToPixels);
 }

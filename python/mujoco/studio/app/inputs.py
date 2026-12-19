@@ -25,6 +25,7 @@ import copy
 from typing import Any
 
 import mujoco
+from mujoco import mjrf
 from mujoco.studio import sim
 from mujoco.studio import ux
 import numpy as np
@@ -119,8 +120,6 @@ def handle_vis_options_keyboard_events(
     vis_options.flags[mujoco.mjtVisFlag.mjVIS_PERTOBJ] ^= 1
   elif pressed(imgui.Key.C):
     vis_options.flags[mujoco.mjtVisFlag.mjVIS_CONTACTPOINT] ^= 1
-  elif pressed(imgui.Key.N):
-    vis_options.flags[mujoco.mjtVisFlag.mjVIS_ISLAND] ^= 1
   elif pressed(imgui.Key.F):
     vis_options.flags[mujoco.mjtVisFlag.mjVIS_CONTACTFORCE] ^= 1
   elif pressed(imgui.Key.P):
@@ -171,6 +170,45 @@ def handle_vis_options_keyboard_events(
   else:
     return False
 
+  return True
+
+
+def handle_draw_mode_keyboard_events(
+    viewer: Any,
+    is_freecam_wasd: bool,
+) -> bool:
+  """Toggles draw mode (islands, wireframe) based on keyboard shortcuts.
+
+  Args:
+    viewer: The viewer instance whose `draw_mode` and `vis_options` are updated.
+    is_freecam_wasd: If True, W is reserved for camera movement and will not
+      toggle wireframe mode.
+
+  Returns:
+    True if a key was handled, False otherwise.
+  """
+  if imgui.GetIO().WantCaptureKeyboard:
+    return False
+
+  pressed = imgui.IsKeyChordPressed
+  if pressed(imgui.Key.N):
+    viewer.draw_mode = (
+        mjrf.DrawMode.DRAW_MODE_DEFAULT
+        if viewer.draw_mode == mjrf.DrawMode.DRAW_MODE_ISLANDS
+        else mjrf.DrawMode.DRAW_MODE_ISLANDS
+    )
+  elif not is_freecam_wasd and pressed(imgui.Key.W):
+    viewer.draw_mode = (
+        mjrf.DrawMode.DRAW_MODE_DEFAULT
+        if viewer.draw_mode == mjrf.DrawMode.DRAW_MODE_WIREFRAME
+        else mjrf.DrawMode.DRAW_MODE_WIREFRAME
+    )
+  else:
+    return False
+
+  viewer.vis_options.flags[mujoco.mjtVisFlag.mjVIS_ISLAND] = (
+      1 if viewer.draw_mode == mjrf.DrawMode.DRAW_MODE_ISLANDS else 0
+  )
   return True
 
 

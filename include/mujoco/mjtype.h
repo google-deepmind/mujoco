@@ -57,7 +57,7 @@ typedef int64_t mjtSize;          // used for buffer sizes
 typedef enum mjtDisableBit {      // disable default feature bitflags
   mjDSBL_CONSTRAINT   = 1<<0,     // entire constraint solver
   mjDSBL_EQUALITY     = 1<<1,     // equality constraints
-  mjDSBL_FRICTIONLOSS = 1<<2,     // joint and tendon frictionloss constraints
+  mjDSBL_FRICTIONLOSS = 1<<2,     // joint and tendon frictionloss and capstan constraints
   mjDSBL_LIMIT        = 1<<3,     // joint and tendon limit constraints
   mjDSBL_CONTACT      = 1<<4,     // contact constraints
   mjDSBL_SPRING       = 1<<5,     // passive spring forces
@@ -83,14 +83,15 @@ typedef enum mjtDisableBit {      // disable default feature bitflags
 typedef enum mjtEnableBit {       // enable optional feature bitflags
   mjENBL_OVERRIDE     = 1<<0,     // override contact parameters
   mjENBL_ENERGY       = 1<<1,     // energy computation
-  mjENBL_FWDINV       = 1<<2,     // record solver statistics
+  mjENBL_FWDINV       = 1<<2,     // compare forward and inverse dynamics
   mjENBL_INVDISCRETE  = 1<<3,     // discrete-time inverse dynamics
   mjENBL_SLEEP        = 1<<4,     // sleeping
   mjENBL_DIAGEXACT    = 1<<5,     // exact diagonal of constraint inertia
-  mjENBL_IPC          = 1<<6,     // IPC flex contact mode of the discrete integrator
+  mjENBL_IPC          = 1<<6,     // deprecated: override flex_ipc=0 (use per-flex ipc="true")
   mjENBL_SPECULATIVE  = 1<<7,     // speculative contacts
+  mjENBL_PRIMALNOSLIP = 1<<8,     // primal NoSlip solver for Newton and CG
 
-  mjNENABLE           = 8         // number of enable flags
+  mjNENABLE           = 9         // number of enable flags
 } mjtEnableBit;
 
 
@@ -142,7 +143,7 @@ typedef enum mjtProjection {      // type of camera projection
 typedef enum mjtCamLight {        // tracking mode for camera and light
   mjCAMLIGHT_FIXED    = 0,        // pos and rot fixed in body
   mjCAMLIGHT_TRACK,               // pos tracks body, rot fixed in global
-  mjCAMLIGHT_TRACKCOM,            // pos tracks subtree com, rot fixed in body
+  mjCAMLIGHT_TRACKCOM,            // pos tracks subtree com, rot fixed in global
   mjCAMLIGHT_TARGETBODY,          // pos fixed in body, rot tracks target body
   mjCAMLIGHT_TARGETBODYCOM        // pos fixed in body, rot tracks target subtree com
 } mjtCamLight;
@@ -174,7 +175,7 @@ typedef enum mjtTextureRole {     // role of texture map in rendering
   mjTEXROLE_EMISSIVE,             // light emission
   mjTEXROLE_RGBA,                 // base color, opacity
   mjTEXROLE_ORM,                  // occlusion, roughness, metallic
-  mjNTEXROLE
+  mjNTEXROLE                      // number of texture roles
 } mjtTextureRole;
 
 
@@ -230,6 +231,13 @@ typedef enum mjtTendon {          // type of tendon
   mjTENDON_FIXED      = 0,        // linear combination of joint coordinates
   mjTENDON_SPATIAL                // path through sites, around geoms
 } mjtTendon;
+
+
+typedef enum mjtTendonRef {       // tension reference rule for frictional tendons
+  mjTENREF_MEAN       = 0,        // free-length-weighted mean of segment tensions
+  mjTENREF_FIRST,                 // first segment tension
+  mjTENREF_LAST                   // last segment tension
+} mjtTendonRef;
 
 
 typedef enum mjtWrap {            // type of tendon wrap object
@@ -305,7 +313,7 @@ typedef enum mjtCtrlInput {       // input signature (actuator_ctrlspec): presen
 } mjtCtrlInput;
 
 
-typedef enum mjtObj {             // type of MujoCo object
+typedef enum mjtObj {             // type of MuJoCo object
   mjOBJ_UNKNOWN       = 0,        // unknown object type
   mjOBJ_BODY,                     // body
   mjOBJ_XBODY,                    // body, used to access regular frame instead of i-frame
@@ -359,9 +367,9 @@ typedef enum mjtSensor {         // type of sensor
   mjSENS_JOINTVEL,                // scalar joint velocity (hinge and slide only)
   mjSENS_TENDONPOS,               // scalar tendon position
   mjSENS_TENDONVEL,               // scalar tendon velocity
-  mjSENS_ACTUATORPOS,             // scalar actuator position
-  mjSENS_ACTUATORVEL,             // scalar actuator velocity
-  mjSENS_ACTUATORFRC,             // scalar actuator force
+  mjSENS_ACTUATORPOS,             // actuator position (one per output)
+  mjSENS_ACTUATORVEL,             // actuator velocity (one per output)
+  mjSENS_ACTUATORFRC,             // actuator force (one per output)
   mjSENS_JOINTACTFRC,             // scalar actuator force, measured at the joint
   mjSENS_TENDONACTFRC,            // scalar actuator force, measured at the tendon
 
@@ -569,16 +577,17 @@ typedef enum mjtConstraint {        // type of constraint
   mjCNSTR_LIMIT_TENDON,             // tendon limit
   mjCNSTR_CONTACT_FRICTIONLESS,     // frictionless contact
   mjCNSTR_CONTACT_PYRAMIDAL,        // frictional contact, pyramidal friction cone
-  mjCNSTR_CONTACT_ELLIPTIC          // frictional contact, elliptic friction cone
+  mjCNSTR_CONTACT_ELLIPTIC,         // frictional contact, elliptic friction cone
+  mjCNSTR_FRICTION_CAPSTAN          // tendon capstan friction
 } mjtConstraint;
 
 
 typedef enum mjtConstraintState {   // constraint state
-  mjCNSTRSTATE_SATISFIED = 0,       // constraint satisfied, zero cost (limit, contact)
+  mjCNSTRSTATE_SATISFIED = 0,       // constraint satisfied, zero cost (limit, contact, capstan)
   mjCNSTRSTATE_QUADRATIC,           // quadratic cost (equality, friction, limit, contact)
   mjCNSTRSTATE_LINEARNEG,           // linear cost, negative side (friction)
   mjCNSTRSTATE_LINEARPOS,           // linear cost, positive side (friction)
-  mjCNSTRSTATE_CONE                 // squared distance to cone cost (elliptic contact)
+  mjCNSTRSTATE_CONE                 // squared distance to cone cost (elliptic contact, capstan)
 } mjtConstraintState;
 
 
@@ -606,7 +615,7 @@ typedef enum mjtTimer {             // internal timers
   mjTIMER_VELOCITY,                 // fwdVelocity
   mjTIMER_ACTUATION,                // fwdActuation
   mjTIMER_CONSTRAINT,               // fwdConstraint
-  mjTIMER_ADVANCE,                  // mj_Euler, mj_implicit
+  mjTIMER_ADVANCE,                  // mj_Euler, mj_implicit, mj_discrete
 
   // breakdown of fwdPosition
   mjTIMER_POS_KINEMATICS,           // kinematics, com, tendon, transmission
@@ -665,7 +674,7 @@ typedef struct mjLogConfig_ {     // log handler default configuration
   mjtBool logto_console;          // print to console (default: true)
   mjtBool logto_file;             // print to log file (default: true)
   char logfile[1024];             // log file path (default: "MUJOCO_LOG.TXT")
-  int topics;                     // enabled info topic bitmask (default: 0)
+  int topics;                     // enabled info/debug topic bitmask, 1<<(topic-1) (default: 0)
 } mjLogConfig;
 
 // function type for log handler callback; must be thread-safe, must not call mju_error

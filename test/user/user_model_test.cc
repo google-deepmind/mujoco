@@ -817,6 +817,7 @@ TEST_F(UserModelTest, MeshExtremaValidIndices) {
   int mesh_id = mj_name2id(model.get(), mjOBJ_MESH, "test_mesh");
   EXPECT_NE(mesh_id, -1);
   EXPECT_NE(model->mesh_graphadr[mesh_id], -1);
+  EXPECT_EQ(model->mesh_hullvertadr[mesh_id], -1);
 
   const float* verts = model->mesh_vert + 3 * model->mesh_vertadr[mesh_id];
   const int* graph = model->mesh_graph + model->mesh_graphadr[mesh_id];
@@ -845,6 +846,59 @@ TEST_F(UserModelTest, MeshExtremaValidIndices) {
         }
         k++;
       }
+    }
+  }
+}
+
+TEST_F(UserModelTest, MeshHullBlocksValid) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="ico" vertex="
+         0  1  1.618   0 -1  1.618   0  1 -1.618   0 -1 -1.618
+         1  1.618  0  -1  1.618  0   1 -1.618  0  -1 -1.618  0
+         1.618  0  1  -1.618  0  1   1.618  0 -1  -1.618  0 -1"/>
+    </asset>
+    <worldbody>
+      <geom name="ico_geom" type="mesh" mesh="ico"/>
+    </worldbody>
+  </mujoco>)";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+
+  int mesh_id = mj_name2id(model.get(), mjOBJ_MESH, "ico");
+  ASSERT_NE(mesh_id, -1);
+  ASSERT_GE(model->mesh_graphadr[mesh_id], 0);
+  ASSERT_EQ(model->mesh_hullvertadr[mesh_id], 0);
+
+  const float* verts = model->mesh_vert + 3 * model->mesh_vertadr[mesh_id];
+  const int* graph = model->mesh_graph + model->mesh_graphadr[mesh_id];
+  int numvert = graph[0];
+  const int* vert_edgeadr = graph + 2;
+  const int* vert_globalid = graph + 2 + numvert;
+  const int* edge_localid = graph + 2 + 2 * numvert;
+
+  EXPECT_EQ(model->nmeshhullvert, numvert);
+  for (int u = 0; u < numvert; u++) {
+    int b0 = model->mesh_hullblk[2 * u];
+    int b1 = model->mesh_hullblk[2 * u + 1];
+    int deg = 0;
+    while (edge_localid[vert_edgeadr[u] + deg] >= 0) deg++;
+    ASSERT_EQ(b1 - b0, (deg + 3) / 4);
+    for (int off = 0; off < (b1 - b0) * 4; off++) {
+      int b = b0 + off / 4;
+      int k = off % 4;
+      int expected_id = (off < deg) ? edge_localid[vert_edgeadr[u] + off] : u;
+      int expected_gid = vert_globalid[expected_id];
+      EXPECT_EQ(model->mesh_hulledge_id[4 * b + k], expected_id);
+      EXPECT_EQ(model->mesh_hulledge_vert[12 * b + 0 + k],
+                verts[3 * expected_gid + 0]);
+      EXPECT_EQ(model->mesh_hulledge_vert[12 * b + 4 + k],
+                verts[3 * expected_gid + 1]);
+      EXPECT_EQ(model->mesh_hulledge_vert[12 * b + 8 + k],
+                verts[3 * expected_gid + 2]);
     }
   }
 }
@@ -2571,6 +2625,40 @@ TEST_F(DiscardVisualTest, DiscardVisualDeletesPluginInstances) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(DiscardVisualTest, DiscardVisualKeepsHfieldTexture) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="terrain_tex" type="2d" builtin="gradient" width="5" height="5"/>
+      <texture name="visual_tex" type="2d" builtin="checker" width="4" height="4"/>
+      <material name="visual_mat" texture="visual_tex"/>
+      <hfield name="terrain" texture="terrain_tex" size="2 2 1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="ground" type="hfield" hfield="terrain" material="visual_mat"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  // visual_tex and visual_mat are discarded; terrain_tex stays for the hfield
+  ASSERT_EQ(mjs_discardVisual(spec, nullptr), 2) << mjs_getError(spec);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "terrain_tex"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "visual_tex"), IsNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_MATERIAL, "visual_mat"), IsNull());
+
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->ntex, 1);
+  EXPECT_EQ(model->nhfield, 1);
+  EXPECT_EQ(model->hfield_nrow[0], 5);
+  EXPECT_EQ(model->hfield_ncol[0], 5);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
 // ------------- test mjs_dedupAssets ------------------------------------------
 
 using DedupAssetsTest = MujocoTest;
@@ -2871,6 +2959,123 @@ TEST_F(DedupAssetsTest, DedupAssetsKeepsDistinct) {
   EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "buffer1"), NotNull());
   EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "buffer2"), IsNull());
   mj_deleteSpec(copy);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(DedupAssetsTest, DedupAssetsRewritesHfieldTexture) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad1" type="2d" builtin="gradient" width="5" height="5"/>
+      <texture name="grad2" type="2d" builtin="gradient" width="5" height="5"/>
+      <hfield name="hf" texture="grad2" size="1 1 1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  EXPECT_EQ(mjs_dedupAssets(spec), 1) << mjs_getError(spec);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "grad1"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "grad2"), IsNull());
+  mjsHField* hf = mjs_asHField(mjs_findElement(spec, mjOBJ_HFIELD, "hf"));
+  ASSERT_THAT(hf, NotNull());
+  EXPECT_STREQ(mjs_getString(hf->texture), "grad1");
+
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->ntex, 1);
+  EXPECT_EQ(model->nhfield, 1);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(DedupAssetsTest, DedupAssetsDistinguishesColorRamps) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="r1" type="2d" builtin="gradient" width="8" height="8"
+        colors="0 0 1  1 1 0" stops="0 1"/>
+      <texture name="r1_dup" type="2d" builtin="gradient" width="8" height="8"
+        colors="0 0 1  1 1 0" stops="0 1"/>
+      <texture name="r_diff_color" type="2d" builtin="gradient" width="8"
+        height="8" colors="0 0 1  1 0 0" stops="0 1"/>
+      <texture name="r_diff_stop" type="2d" builtin="gradient" width="8"
+        height="8" colors="0 0 1  1 1 0" stops="0.2 0.8"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  EXPECT_EQ(mjs_dedupAssets(spec), 1) << mjs_getError(spec);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "r1"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "r1_dup"), IsNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "r_diff_color"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "r_diff_stop"), NotNull());
+  mj_deleteSpec(spec);
+}
+
+TEST_F(DedupAssetsTest, DedupAssetsDistinguishesProceduralParams) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="p1" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p1_dup" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_freq" type="2d" builtin="perlin" width="8" height="8"
+        frequency="3 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_seed" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="8" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_warp" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.3" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_clip" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" clip="0.1 0.9" power="1.5"
+        levels="5" softness="0.2" invert="true" params="3 0.4"/>
+      <texture name="p_power" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="2.0" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_levels" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="6" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_soft" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.4"
+        invert="true" params="3 0.4"/>
+      <texture name="p_invert" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="false" params="3 0.4"/>
+      <texture name="p_params" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.5"/>
+      <texture name="p_builtin" type="2d" builtin="dunes" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  EXPECT_EQ(mjs_dedupAssets(spec), 1) << mjs_getError(spec);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "p1"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "p1_dup"), IsNull());
+  for (const char* name :
+       {"p_freq", "p_seed", "p_warp", "p_clip", "p_power", "p_levels", "p_soft",
+        "p_invert", "p_params", "p_builtin"}) {
+    EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, name), NotNull()) << name;
+  }
   mj_deleteSpec(spec);
 }
 
@@ -4440,8 +4645,10 @@ TEST_F(FrameScaleTest, Flexes) {
   }
 }
 
-// a cloth in a frame of the given scale, in the given gravity
-static std::string Cloth(double scale, double gravity) {
+// a cloth in a frame of the given scale, in the given gravity, with the given
+// attributes of its elasticity
+static std::string Cloth(double scale, double gravity,
+                         const char* elasticity = "") {
   return absl::StrFormat(R"(
   <mujoco>
     <option gravity="0 0 %.17g"/>
@@ -4451,7 +4658,7 @@ static std::string Cloth(double scale, double gravity) {
           <flexcomp type="grid" count="4 4 1" spacing="0.1 0.1 0.1"
                     radius="0.01" name="cloth" dim="2" mass="0.5">
             <elasticity young="1e3" poisson="0.2" thickness="0.01"
-                        damping="0.01" elastic2d="stretch"/>
+                        damping="0.01" elastic2d="stretch" %s/>
             <edge equality="false" damping="0.1"/>
             <contact contype="0" conaffinity="0"/>
             <pin id="0 3"/>
@@ -4461,32 +4668,76 @@ static std::string Cloth(double scale, double gravity) {
     </worldbody>
   </mujoco>
   )",
-                         gravity, scale);
+                         gravity, scale, elasticity);
 }
 
-// a scaled cloth moves like the original in proportionally scaled gravity
+// a scaled cloth moves like the original in proportionally scaled gravity,
+// also if its shear modulus is given
 TEST_F(FrameScaleTest, FlexSimilarity) {
   constexpr double s = 1.7;
   constexpr double g = -9.81;
   std::array<char, 1024> error;
-  MjModelPtr m0 =
-      LoadModelFromString(Cloth(1, g / s), error.data(), error.size());
-  ASSERT_THAT(m0.get(), NotNull()) << error.data();
-  MjModelPtr m1 = LoadModelFromString(Cloth(s, g), error.data(), error.size());
-  ASSERT_THAT(m1.get(), NotNull()) << error.data();
-  ASSERT_GT(m0->nq, 0);
-  MjDataPtr d0 = MakeData(m0);
-  MjDataPtr d1 = MakeData(m1);
-  for (int step = 0; step < 300; step++) {
-    mj_step(m0.get(), d0.get());
-    mj_step(m1.get(), d1.get());
-    for (int i = 0; i < m0->nq; i++) {
-      EXPECT_NEAR(d1->qpos[i] / s, d0->qpos[i], MjTol(1e-10, 1e-4))
-          << "step " << step << ", qpos " << i;
+  for (const char* elasticity : {"", R"(shear="40")"}) {
+    SCOPED_TRACE(elasticity);
+    MjModelPtr m0 = LoadModelFromString(Cloth(1, g / s, elasticity),
+                                        error.data(), error.size());
+    ASSERT_THAT(m0.get(), NotNull()) << error.data();
+    MjModelPtr m1 = LoadModelFromString(Cloth(s, g, elasticity), error.data(),
+                                        error.size());
+    ASSERT_THAT(m1.get(), NotNull()) << error.data();
+    ASSERT_GT(m0->nq, 0);
+    MjDataPtr d0 = MakeData(m0);
+    MjDataPtr d1 = MakeData(m1);
+    for (int step = 0; step < 300; step++) {
+      mj_step(m0.get(), d0.get());
+      mj_step(m1.get(), d1.get());
+      for (int i = 0; i < m0->nq; i++) {
+        EXPECT_NEAR(d1->qpos[i] / s, d0->qpos[i], MjTol(1e-10, 1e-4))
+            << "step " << step << ", qpos " << i;
+      }
+      if (HasFailure()) break;
     }
-    if (HasFailure()) break;
+    EXPECT_GT(std::abs(d0->qpos[m0->nq - 1]), 0.01);
   }
-  EXPECT_GT(std::abs(d0->qpos[m0->nq - 1]), 0.01);
+}
+
+// the shear modulus scales like Young's modulus: a rod whose shear modulus is
+// the isotropic one, given explicitly, is the same rod at any scale
+TEST_F(FrameScaleTest, FlexShearModulus) {
+  std::array<char, 1024> error;
+  for (double scale : {1.0, 2.0}) {
+    SCOPED_TRACE(scale);
+    MjModelPtr rod[2];
+    for (int explicit_shear = 0; explicit_shear < 2; explicit_shear++) {
+      std::string xml =
+          absl::StrFormat(R"(
+      <mujoco>
+        <worldbody>
+          <frame scale="%.17g">
+            <body name="holder" pos="0 0 1">
+              <flexcomp name="rod" type="grid" dim="1" count="4 1 1"
+                        spacing="0.1 0.1 0.1" radius="0.01" mass="1">
+                <contact selfcollide="none" contype="0" conaffinity="0"/>
+                <elasticity young="1e7" poisson="0.25" %s/>
+              </flexcomp>
+            </body>
+          </frame>
+        </worldbody>
+      </mujoco>
+      )",
+                          scale, explicit_shear ? R"(shear="4e6")" : "");
+      rod[explicit_shear] =
+          LoadModelFromString(xml, error.data(), error.size());
+      ASSERT_THAT(rod[explicit_shear].get(), NotNull()) << error.data();
+    }
+    ASSERT_GT(rod[0]->nflexbending, 0);
+    ASSERT_NEAR(rod[0]->flex_radius[0], 0.01 * scale, MjTol(1e-15, 2e-9));
+    ASSERT_EQ(rod[1]->nflexbending, rod[0]->nflexbending);
+    for (int i = 0; i < rod[0]->nflexbending; i++) {
+      EXPECT_MJTNUM_EQ(rod[1]->flex_bending[i], rod[0]->flex_bending[i])
+          << "entry " << i;
+    }
+  }
 }
 
 // a skin scales with its bones, which must have the same scale
@@ -6060,6 +6311,33 @@ TEST_F(UserModelTest, CopyBackMaterialPbrAndTexuniform) {
 
   mj_deleteModel(m);
   mj_deleteSpec(spec);
+}
+
+TEST_F(UserModelTest, PluginAttributeMismatchRejected) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.sdf.torus">
+        <instance name="torus">
+          <config key="radius1" value="0.3"/>
+          <config key="radius2" value="0.1"/>
+        </instance>
+      </plugin>
+      <plugin plugin="mujoco.sdf.gear"/>
+    </extension>
+    <asset>
+      <mesh name="m">
+        <plugin plugin="mujoco.sdf.gear" instance="torus"/>
+      </mesh>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(
+      error.data(),
+      HasSubstr("'plugin' attribute does not match that of the instance"));
 }
 }  // namespace
 }  // namespace mujoco

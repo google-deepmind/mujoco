@@ -43,16 +43,6 @@ class CompatContext {
   void ReadPixels(mjrRect viewport, unsigned char* rgb, float* depth,
                   int depth_map);
 
-  // The headlight is a render request option; fill it in from the bridge.
-  void SetHeadlight(mjrfRenderRequest* req) const {
-    req->headlight = scene_bridge_->IsHeadlightEnabled();
-    const float* color = scene_bridge_->GetHeadlightColor();
-    req->headlight_color[0] = color[0];
-    req->headlight_color[1] = color[1];
-    req->headlight_color[2] = color[2];
-    req->headlight_intensity = scene_bridge_->GetHeadlightIntensity();
-  }
-
   void SetFrameBuffer(int framebuffer) {
     framebuffer_ = (mjtFramebuffer)framebuffer;
   }
@@ -73,8 +63,7 @@ class CompatContext {
 
  private:
   mjrDrawMode draw_mode_ = mjDRAW_MODE_DEFAULT;
-  bool skybox_ = true;
-  bool haze_ = true;
+  mjrfRenderOpts render_opts_;
   UniquePtr<mjrfContext> context_{nullptr, nullptr};
   UniquePtr<mjrfScene> scene_{nullptr, nullptr};
   std::unique_ptr<SceneBridge> scene_bridge_;
@@ -85,6 +74,7 @@ class CompatContext {
 
 CompatContext::CompatContext(const mjrfContextConfig* config,
                              const mjModel* model) {
+  mjrf_modelRenderOpts(&render_opts_, model);
   context_ = CreateContext(*config);
   scene_ = CreateScene(context_.get(), {});
   scene_bridge_ =
@@ -107,19 +97,24 @@ void CompatContext::Render(const mjrRect& viewport, const mjvScene* scene) {
   } else {
     draw_mode_ = mjDRAW_MODE_DEFAULT;
   }
-  skybox_ = draw_mode_ == mjDRAW_MODE_DEFAULT && scene->flags[mjRND_SKYBOX];
-  haze_ = draw_mode_ == mjDRAW_MODE_DEFAULT && scene->flags[mjRND_HAZE];
+
+  render_opts_.skybox.enable = (draw_mode_ == mjDRAW_MODE_DEFAULT && scene->flags[mjRND_SKYBOX]);
+  render_opts_.haze.enable = (draw_mode_ == mjDRAW_MODE_DEFAULT && scene->flags[mjRND_HAZE]);
+
+  mjrf_defaultHeadlightOpts(&render_opts_.headlight);
+  const float* color = scene_bridge_->GetHeadlightColor();
+  const float intensity_multiplier = (color[0] + color[1] + color[2]) / 3.0f;
+  render_opts_.headlight.enable = intensity_multiplier > 0.0f;
+  render_opts_.headlight.intensity *= intensity_multiplier;
 
   if (framebuffer_ == mjFB_WINDOW) {
     mjrfRenderRequest req;
     mjrf_defaultRenderRequest(&req);
     req.scene = scene_.get();
     req.draw_mode = draw_mode_;
-    req.skybox = skybox_;
-    req.haze = haze_;
+    req.render_opts = render_opts_;
     req.camera = scene_bridge_->GetCamera();
     req.viewport = viewport;
-    SetHeadlight(&req);
     mjrf_render(context_.get(), &req, 1, nullptr, 0);
   }
 }
@@ -147,12 +142,10 @@ void CompatContext::ReadPixels(mjrRect viewport, unsigned char* rgb,
     mjrf_defaultRenderRequest(&req);
     req.scene = scene_.get();
     req.draw_mode = draw_mode_;
-    req.skybox = skybox_;
-    req.haze = haze_;
+    req.render_opts = render_opts_;
     req.camera = scene_bridge_->GetCamera();
     req.viewport = viewport;
     req.target = color_target_.get();
-    SetHeadlight(&req);
 
     mjrfReadRequest read_req;
     mjrf_defaultReadRequest(&read_req);
@@ -178,8 +171,8 @@ void CompatContext::ReadPixels(mjrRect viewport, unsigned char* rgb,
     mjrf_defaultRenderRequest(&req);
     req.scene = scene_.get();
     req.draw_mode = mjDRAW_MODE_DEPTH;
-    req.skybox = false;
-    req.haze = false;
+    req.render_opts.post_processing = false;
+    req.render_opts.skybox.enable = false;
     req.camera = scene_bridge_->GetCamera();
     req.viewport = viewport;
     req.target = depth_target_.get();

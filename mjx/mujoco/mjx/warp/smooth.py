@@ -23,7 +23,6 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
-
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -39,14 +38,19 @@ _c = mjwarp.Contact(
 _e = mjwarp.Constraint(
     **{f.name: None for f in dataclasses.fields(mjwarp.Constraint) if f.init}
 )
+_ig = mjwp_types.IslandGroups(**{
+    f.name: None for f in dataclasses.fields(mjwp_types.IslandGroups) if f.init
+})
 _cb = mjwp_types.Callback(
     **{f.name: None for f in dataclasses.fields(mjwp_types.Callback) if f.init}
 )
+
 
 @ffi.format_args_for_warp
 def _kinematics_shim(
     # Model
     nworld: int,
+    block_dim: mjwp_types.BlockDim,
     body_branch_start: wp.array[int],
     body_branches: wp.array[int],
     body_ipos: wp.array2d[wp.vec3],
@@ -58,6 +62,7 @@ def _kinematics_shim(
     body_pos: wp.array2d[wp.vec3],
     body_quat: wp.array2d[wp.quat],
     body_rootid: wp.array[int],
+    body_treeid: wp.array[int],
     body_weldid: wp.array[int],
     geom_bodyid: wp.array[int],
     geom_pos: wp.array2d[wp.vec3],
@@ -66,6 +71,7 @@ def _kinematics_shim(
     jnt_pos: wp.array2d[wp.vec3],
     jnt_qposadr: wp.array[int],
     jnt_type: wp.array[int],
+    kinematics_lanes: tuple[mjwp_types.LaneSet, ...],
     nbody: int,
     nbranch: int,
     ngeom: int,
@@ -74,6 +80,7 @@ def _kinematics_shim(
     site_bodyid: wp.array[int],
     site_pos: wp.array2d[wp.vec3],
     site_quat: wp.array2d[wp.quat],
+    opt__enableflags: int,
     # Data
     geom_xpos: wp.array2d[wp.vec3],
     geom_xquat: wp.array2d[wp.quat],
@@ -82,6 +89,7 @@ def _kinematics_shim(
     qpos: wp.array2d[float],
     site_xpos: wp.array2d[wp.vec3],
     site_xquat: wp.array2d[wp.quat],
+    tree_awake: wp.array2d[int],
     xanchor: wp.array2d[wp.vec3],
     xaxis: wp.array2d[wp.vec3],
     xipos: wp.array2d[wp.vec3],
@@ -93,6 +101,8 @@ def _kinematics_shim(
   _m.callback = _cb
   _d.efc = _e
   _d.contact = _c
+  _d.island_groups = _ig
+  _m.block_dim = block_dim
   _m.body_branch_start = body_branch_start
   _m.body_branches = body_branches
   _m.body_ipos = body_ipos
@@ -104,6 +114,7 @@ def _kinematics_shim(
   _m.body_pos = body_pos
   _m.body_quat = body_quat
   _m.body_rootid = body_rootid
+  _m.body_treeid = body_treeid
   _m.body_weldid = body_weldid
   _m.geom_bodyid = geom_bodyid
   _m.geom_pos = geom_pos
@@ -112,10 +123,12 @@ def _kinematics_shim(
   _m.jnt_pos = jnt_pos
   _m.jnt_qposadr = jnt_qposadr
   _m.jnt_type = jnt_type
+  _m.kinematics_lanes = kinematics_lanes
   _m.nbody = nbody
   _m.nbranch = nbranch
   _m.ngeom = ngeom
   _m.nsite = nsite
+  _m.opt.enableflags = opt__enableflags
   _m.qpos0 = qpos0
   _m.site_bodyid = site_bodyid
   _m.site_pos = site_pos
@@ -127,6 +140,7 @@ def _kinematics_shim(
   _d.qpos = qpos
   _d.site_xpos = site_xpos
   _d.site_xquat = site_xquat
+  _d.tree_awake = tree_awake
   _d.xanchor = xanchor
   _d.xaxis = xaxis
   _d.xipos = xipos
@@ -186,6 +200,7 @@ def _kinematics_jax_impl(m: types.Model, d: types.Data):
           'site_quat',
           'site_xpos',
           'site_xquat',
+          'tree_awake',
           'xanchor',
           'xaxis',
           'xipos',
@@ -210,6 +225,7 @@ def _kinematics_jax_impl(m: types.Model, d: types.Data):
   )
   out = jf(
       d.qpos.shape[0],
+      m._impl.block_dim,
       m._impl.body_branch_start,
       m._impl.body_branches,
       m.body_ipos,
@@ -221,6 +237,7 @@ def _kinematics_jax_impl(m: types.Model, d: types.Data):
       m.body_pos,
       m.body_quat,
       m.body_rootid,
+      m.body_treeid,
       m.body_weldid,
       m.geom_bodyid,
       m.geom_pos,
@@ -229,6 +246,7 @@ def _kinematics_jax_impl(m: types.Model, d: types.Data):
       m.jnt_pos,
       m.jnt_qposadr,
       m.jnt_type,
+      m._impl.kinematics_lanes,
       m.nbody,
       m._impl.nbranch,
       m.ngeom,
@@ -237,6 +255,7 @@ def _kinematics_jax_impl(m: types.Model, d: types.Data):
       m.site_bodyid,
       m.site_pos,
       m.site_quat,
+      m.opt.enableflags,
       d.geom_xpos,
       d._impl.geom_xquat,
       d.mocap_pos,
@@ -244,6 +263,7 @@ def _kinematics_jax_impl(m: types.Model, d: types.Data):
       d.qpos,
       d.site_xpos,
       d._impl.site_xquat,
+      d._impl.tree_awake,
       d.xanchor,
       d.xaxis,
       d.xipos,
@@ -286,18 +306,22 @@ def kinematics_vmap(
 def _tendon_shim(
     # Model
     nworld: int,
+    block_dim: mjwp_types.BlockDim,
     body_dofadr: wp.array[int],
     body_dofnum: wp.array[int],
     body_jntadr: wp.array[int],
     body_jntnum: wp.array[int],
     body_parentid: wp.array[int],
     body_rootid: wp.array[int],
+    capblock_tendonid: wp.array[int],
     geom_bodyid: wp.array[int],
     geom_size: wp.array2d[wp.vec3],
     jnt_dofadr: wp.array[int],
     jnt_qposadr: wp.array[int],
     max_ten_J_rownnz: int,
     max_wrap_chain: int,
+    ncap: int,
+    ncapblock: int,
     ntendon: int,
     nwrap: int,
     qpos0: wp.array2d[float],
@@ -306,24 +330,31 @@ def _tendon_shim(
     ten_J_rowadr: wp.array[int],
     ten_J_rownnz: wp.array[int],
     tendon_adr: wp.array[int],
+    tendon_capadr: wp.array[int],
+    tendon_capnum: wp.array[int],
     tendon_geom_adr: wp.array[int],
     tendon_geom_wrapadr: wp.array[int],
     tendon_jnt_adr: wp.array[int],
     tendon_num: wp.array[int],
     tendon_site_pair_adr: wp.array[int],
+    tendon_slipadr: wp.array[int],
+    tendon_tensionref: wp.array[int],
     tendon_type: wp.array[int],
+    wrap_capstan: wp.array2d[float],
     wrap_chain_adr: wp.array[int],
     wrap_geom_adr: wp.array[int],
     wrap_geom_lca: wp.array[wp.vec3i],
     wrap_jnt_adr: wp.array[int],
     wrap_objid: wp.array[int],
     wrap_prm: wp.array2d[float],
-    wrap_pulley_scale: wp.array[float],
+    wrap_pulley_adr: wp.array[int],
     wrap_site_pair_adr: wp.array[int],
     wrap_site_pair_lca: wp.array[int],
     wrap_type: wp.array[int],
     opt__deterministic: int,
     # Data
+    cap_beta: wp.array2d[float],
+    cap_weight: wp.array2d[float],
     cdof: wp.array2d[wp.spatial_vector],
     geom_xpos: wp.array2d[wp.vec3],
     geom_xquat: wp.array2d[wp.quat],
@@ -331,6 +362,7 @@ def _tendon_shim(
     site_xpos: wp.array2d[wp.vec3],
     subtree_com: wp.array2d[wp.vec3],
     ten_J: wp.array2d[float],
+    ten_Jslip: wp.array2d[float],
     ten_length: wp.array2d[float],
     ten_wrapadr: wp.array2d[int],
     ten_wrapnum: wp.array2d[int],
@@ -342,18 +374,23 @@ def _tendon_shim(
   _m.callback = _cb
   _d.efc = _e
   _d.contact = _c
+  _d.island_groups = _ig
+  _m.block_dim = block_dim
   _m.body_dofadr = body_dofadr
   _m.body_dofnum = body_dofnum
   _m.body_jntadr = body_jntadr
   _m.body_jntnum = body_jntnum
   _m.body_parentid = body_parentid
   _m.body_rootid = body_rootid
+  _m.capblock_tendonid = capblock_tendonid
   _m.geom_bodyid = geom_bodyid
   _m.geom_size = geom_size
   _m.jnt_dofadr = jnt_dofadr
   _m.jnt_qposadr = jnt_qposadr
   _m.max_ten_J_rownnz = max_ten_J_rownnz
   _m.max_wrap_chain = max_wrap_chain
+  _m.ncap = ncap
+  _m.ncapblock = ncapblock
   _m.ntendon = ntendon
   _m.nwrap = nwrap
   _m.opt.deterministic = opt__deterministic
@@ -363,22 +400,29 @@ def _tendon_shim(
   _m.ten_J_rowadr = ten_J_rowadr
   _m.ten_J_rownnz = ten_J_rownnz
   _m.tendon_adr = tendon_adr
+  _m.tendon_capadr = tendon_capadr
+  _m.tendon_capnum = tendon_capnum
   _m.tendon_geom_adr = tendon_geom_adr
   _m.tendon_geom_wrapadr = tendon_geom_wrapadr
   _m.tendon_jnt_adr = tendon_jnt_adr
   _m.tendon_num = tendon_num
   _m.tendon_site_pair_adr = tendon_site_pair_adr
+  _m.tendon_slipadr = tendon_slipadr
+  _m.tendon_tensionref = tendon_tensionref
   _m.tendon_type = tendon_type
+  _m.wrap_capstan = wrap_capstan
   _m.wrap_chain_adr = wrap_chain_adr
   _m.wrap_geom_adr = wrap_geom_adr
   _m.wrap_geom_lca = wrap_geom_lca
   _m.wrap_jnt_adr = wrap_jnt_adr
   _m.wrap_objid = wrap_objid
   _m.wrap_prm = wrap_prm
-  _m.wrap_pulley_scale = wrap_pulley_scale
+  _m.wrap_pulley_adr = wrap_pulley_adr
   _m.wrap_site_pair_adr = wrap_site_pair_adr
   _m.wrap_site_pair_lca = wrap_site_pair_lca
   _m.wrap_type = wrap_type
+  _d.cap_beta = cap_beta
+  _d.cap_weight = cap_weight
   _d.cdof = cdof
   _d.geom_xpos = geom_xpos
   _d.geom_xquat = geom_xquat
@@ -386,6 +430,7 @@ def _tendon_shim(
   _d.site_xpos = site_xpos
   _d.subtree_com = subtree_com
   _d.ten_J = ten_J
+  _d.ten_Jslip = ten_Jslip
   _d.ten_length = ten_length
   _d.ten_wrapadr = ten_wrapadr
   _d.ten_wrapnum = ten_wrapnum
@@ -398,7 +443,10 @@ def _tendon_shim(
 
 def _tendon_jax_impl(m: types.Model, d: types.Data):
   output_dims = {
+      'cap_beta': d._impl.cap_beta.shape,
+      'cap_weight': d._impl.cap_weight.shape,
       'ten_J': d._impl.ten_J.shape,
+      'ten_Jslip': d._impl.ten_Jslip.shape,
       'ten_length': d.ten_length.shape,
       'ten_wrapadr': d._impl.ten_wrapadr.shape,
       'ten_wrapnum': d._impl.ten_wrapnum.shape,
@@ -407,11 +455,14 @@ def _tendon_jax_impl(m: types.Model, d: types.Data):
   }
   jf = ffi.jax_callable_variadic_tuple(
       _tendon_shim,
-      num_outputs=6,
+      num_outputs=9,
       output_dims=output_dims,
       vmap_method=None,
       in_out_argnames=set([
+          'cap_beta',
+          'cap_weight',
           'ten_J',
+          'ten_Jslip',
           'ten_length',
           'ten_wrapadr',
           'ten_wrapnum',
@@ -419,6 +470,8 @@ def _tendon_jax_impl(m: types.Model, d: types.Data):
           'wrap_xpos',
       ]),
       stage_in_argnames=set([
+          'cap_beta',
+          'cap_weight',
           'cdof',
           'geom_size',
           'geom_xpos',
@@ -428,15 +481,21 @@ def _tendon_jax_impl(m: types.Model, d: types.Data):
           'site_xpos',
           'subtree_com',
           'ten_J',
+          'ten_Jslip',
           'ten_length',
           'ten_wrapadr',
           'ten_wrapnum',
+          'wrap_capstan',
           'wrap_obj',
+          'wrap_prm',
           'wrap_xpos',
           'xaxis',
       ]),
       stage_out_argnames=set([
+          'cap_beta',
+          'cap_weight',
           'ten_J',
+          'ten_Jslip',
           'ten_length',
           'ten_wrapadr',
           'ten_wrapnum',
@@ -448,18 +507,22 @@ def _tendon_jax_impl(m: types.Model, d: types.Data):
   )
   out = jf(
       d.qpos.shape[0],
+      m._impl.block_dim,
       m.body_dofadr,
       m.body_dofnum,
       m.body_jntadr,
       m.body_jntnum,
       m.body_parentid,
       m.body_rootid,
+      m._impl.capblock_tendonid,
       m.geom_bodyid,
       m.geom_size,
       m.jnt_dofadr,
       m.jnt_qposadr,
       m._impl.max_ten_J_rownnz,
       m._impl.max_wrap_chain,
+      m._impl.ncap,
+      m._impl.ncapblock,
       m.ntendon,
       m.nwrap,
       m.qpos0,
@@ -468,23 +531,30 @@ def _tendon_jax_impl(m: types.Model, d: types.Data):
       m._impl.ten_J_rowadr,
       m._impl.ten_J_rownnz,
       m.tendon_adr,
+      m._impl.tendon_capadr,
+      m._impl.tendon_capnum,
       m._impl.tendon_geom_adr,
       m._impl.tendon_geom_wrapadr,
       m._impl.tendon_jnt_adr,
       m.tendon_num,
       m._impl.tendon_site_pair_adr,
+      m._impl.tendon_slipadr,
+      m._impl.tendon_tensionref,
       m.tendon_type,
+      m._impl.wrap_capstan,
       m._impl.wrap_chain_adr,
       m._impl.wrap_geom_adr,
       m._impl.wrap_geom_lca,
       m._impl.wrap_jnt_adr,
       m.wrap_objid,
-      jax.numpy.expand_dims(m.wrap_prm, 0),
-      m._impl.wrap_pulley_scale,
+      m.wrap_prm,
+      m._impl.wrap_pulley_adr,
       m._impl.wrap_site_pair_adr,
       m._impl.wrap_site_pair_lca,
       m.wrap_type,
       m.opt._impl.deterministic,
+      d._impl.cap_beta,
+      d._impl.cap_weight,
       d.cdof,
       d.geom_xpos,
       d._impl.geom_xquat,
@@ -492,6 +562,7 @@ def _tendon_jax_impl(m: types.Model, d: types.Data):
       d.site_xpos,
       d.subtree_com,
       d._impl.ten_J,
+      d._impl.ten_Jslip,
       d.ten_length,
       d._impl.ten_wrapadr,
       d._impl.ten_wrapnum,
@@ -500,12 +571,15 @@ def _tendon_jax_impl(m: types.Model, d: types.Data):
       d.xaxis,
   )
   d = d.tree_replace({
-      '_impl.ten_J': out[0],
-      'ten_length': out[1],
-      '_impl.ten_wrapadr': out[2],
-      '_impl.ten_wrapnum': out[3],
-      '_impl.wrap_obj': out[4],
-      '_impl.wrap_xpos': out[5],
+      '_impl.cap_beta': out[0],
+      '_impl.cap_weight': out[1],
+      '_impl.ten_J': out[2],
+      '_impl.ten_Jslip': out[3],
+      'ten_length': out[4],
+      '_impl.ten_wrapadr': out[5],
+      '_impl.ten_wrapnum': out[6],
+      '_impl.wrap_obj': out[7],
+      '_impl.wrap_xpos': out[8],
   })
   return d
 
@@ -531,18 +605,22 @@ def _com_pos_shim(
     body_inertia: wp.array2d[wp.vec3],
     body_mass: wp.array2d[float],
     body_rootid: wp.array[int],
+    body_subtree_treeid: wp.array[int],
     body_subtreemass: wp.array2d[float],
     body_subtreenum: wp.array[int],
     body_tree: tuple[wp.array[int], ...],
+    body_treeid: wp.array[int],
     jnt_bodyid: wp.array[int],
     jnt_dofadr: wp.array[int],
     jnt_type: wp.array[int],
     nbody: int,
     njnt: int,
+    opt__enableflags: int,
     # Data
     cdof: wp.array2d[wp.spatial_vector],
     cinert: wp.array2d[mjwp_types.vec10],
     subtree_com: wp.array2d[wp.vec3],
+    tree_awake: wp.array2d[int],
     xanchor: wp.array2d[wp.vec3],
     xaxis: wp.array2d[wp.vec3],
     xipos: wp.array2d[wp.vec3],
@@ -553,20 +631,25 @@ def _com_pos_shim(
   _m.callback = _cb
   _d.efc = _e
   _d.contact = _c
+  _d.island_groups = _ig
   _m.body_inertia = body_inertia
   _m.body_mass = body_mass
   _m.body_rootid = body_rootid
+  _m.body_subtree_treeid = body_subtree_treeid
   _m.body_subtreemass = body_subtreemass
   _m.body_subtreenum = body_subtreenum
   _m.body_tree = body_tree
+  _m.body_treeid = body_treeid
   _m.jnt_bodyid = jnt_bodyid
   _m.jnt_dofadr = jnt_dofadr
   _m.jnt_type = jnt_type
   _m.nbody = nbody
   _m.njnt = njnt
+  _m.opt.enableflags = opt__enableflags
   _d.cdof = cdof
   _d.cinert = cinert
   _d.subtree_com = subtree_com
+  _d.tree_awake = tree_awake
   _d.xanchor = xanchor
   _d.xaxis = xaxis
   _d.xipos = xipos
@@ -595,6 +678,7 @@ def _com_pos_jax_impl(m: types.Model, d: types.Data):
           'cdof',
           'cinert',
           'subtree_com',
+          'tree_awake',
           'xanchor',
           'xaxis',
           'xipos',
@@ -610,17 +694,21 @@ def _com_pos_jax_impl(m: types.Model, d: types.Data):
       m.body_inertia,
       m.body_mass,
       m.body_rootid,
+      m._impl.body_subtree_treeid,
       m.body_subtreemass,
       m._impl.body_subtreenum,
       m._impl.body_tree,
+      m.body_treeid,
       m.jnt_bodyid,
       m.jnt_dofadr,
       m.jnt_type,
       m.nbody,
       m.njnt,
+      m.opt.enableflags,
       d.cdof,
       d._impl.cinert,
       d.subtree_com,
+      d._impl.tree_awake,
       d.xanchor,
       d.xaxis,
       d.xipos,

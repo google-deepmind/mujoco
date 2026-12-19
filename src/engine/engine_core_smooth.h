@@ -23,13 +23,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
 //-------------------------- position --------------------------------------------------------------
-
-// forward kinematics part 1: bodies
-void mj_kinematics1(const mjModel* m, mjData* d);
-
-// forward kinematics part 2: body inertias, geoms and sites
-void mj_kinematics2(const mjModel* m, mjData* d);
 
 // forward kinematics
 MJAPI void mj_kinematics(const mjModel* m, mjData* d);
@@ -46,21 +41,18 @@ MJAPI void mj_flex(const mjModel* m, mjData* d);
 // compute flex-related quantities, optionally skipping rigid flexes
 void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid);
 
-// compute tendon lengths, velocities and moment arms
+// compute tendon lengths and moments
 MJAPI void mj_tendon(const mjModel* m, mjData* d);
-
-// predicted winding angle of the spool wrap at address adr in the wrap arrays
-MJAPI mjtNum mj_spoolWind(const mjModel* m, const mjData* d, int adr);
 
 // winding angle of the spool wrap at address adr, from the anchor to the reference point ref; 2D
 // points in the frame of the cylinder
-MJAPI mjtNum mj_spoolChainWind(const mjModel* m, const mjData* d, int adr, const mjtNum anchor[2],
-                               const mjtNum ref[2]);
+mjtNum mj_spoolChainWind(const mjModel* m, const mjData* d, int adr, const mjtNum anchor[2],
+                         const mjtNum ref[2]);
 
 // arc angle of a spool wrap from the entry point to the exit point, given the winding angle to
 // the reference point ref; 2D points in the frame of the cylinder
-MJAPI mjtNum mj_spoolChainArc(mjtNum wind, const mjtNum anchor[2], const mjtNum entry[2],
-                              const mjtNum exit[2], const mjtNum ref[2]);
+mjtNum mj_spoolChainArc(mjtNum wind, const mjtNum anchor[2], const mjtNum entry[2],
+                        const mjtNum exit[2], const mjtNum ref[2]);
 
 // return dot product of tendon Jacobian time derivative with vector
 MJAPI mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec);
@@ -73,9 +65,6 @@ MJAPI void mj_transmission(const mjModel* m, mjData* d);
 
 // composite rigid body inertia algorithm
 MJAPI void mj_crb(const mjModel* m, mjData* d);
-
-// add tendon armature to M
-MJAPI void mj_tendonArmature(const mjModel* m, mjData* d);
 
 // make inertia matrix
 MJAPI void mj_makeM(const mjModel* m, mjData* d);

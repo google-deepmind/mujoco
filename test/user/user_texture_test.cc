@@ -870,5 +870,41 @@ TEST_F(TextureByReferenceTest, DedupKeepsDifferentEmbed) {
   mj_deleteSpec(spec);
 }
 
+int open_byref_provider(mjResource*) { return 0; }
+int read_byref_provider(mjResource*, const void**) { return -1; }
+void close_byref_provider(mjResource*) {}
+
+TEST_F(TextureByReferenceTest, StrippathKeepsResourceProviderName) {
+  mjpResourceProvider provider = {
+      .prefix = "texbyreftest",
+      .open = open_byref_provider,
+      .read = read_byref_provider,
+      .close = close_byref_provider,
+  };
+  ASSERT_GT(mjp_registerProvider(&provider), 0);
+
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  const char dummy = 0;
+  ASSERT_EQ(mj_addBufferVFS(&vfs, "albedo.png", &dummy, 1), 0);
+
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <compiler strippath="true"/>
+    <asset>
+      <texture name="t" type="2d" file="texbyreftest://dir/sub/albedo.png"
+               embed="false"/>
+    </asset>
+  </mujoco>
+  )";
+  mjModel* m = Compile(xml, mjPASSTHROUGH_TEXTURES, &vfs);
+  mj_deleteVFS(&vfs);
+  ASSERT_THAT(m, NotNull()) << error_;
+  ASSERT_EQ(m->ntex, 1);
+  EXPECT_STREQ(m->paths + m->tex_pathadr[0],
+               "texbyreftest://dir/sub/albedo.png");
+  mj_deleteModel(m);
+}
+
 }  // namespace
 }  // namespace mujoco

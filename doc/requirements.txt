@@ -20,7 +20,7 @@ beautifulsoup4==4.15.0
     #   sphinx-toolbox
 cachecontrol==0.14.4
     # via sphinx-toolbox
-certifi==2026.7.22
+certifi==2026.10.18
     # via
     #   requests
     #   sphinx-prompt
@@ -44,7 +44,7 @@ domdf-python-tools==3.10.0
     #   apeye-core
     #   dict2css
     #   sphinx-toolbox
-filelock==4.0.9
+filelock==4.3.0
     # via
     #   cachecontrol
     #   sphinx-toolbox
@@ -113,7 +113,7 @@ six==1.17.0
     # via html5lib
 snowballstemmer==3.1.1
     # via sphinx
-soupsieve==2.10
+soupsieve==4.0
     # via beautifulsoup4
 sphinx==9.1.0
     # via

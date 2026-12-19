@@ -2,7 +2,7 @@
 #   Resource provider for ROS-style package:// URIs.
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//:build_defs.bzl", "MJ_ROOT")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts")
 
 package(default_visibility = ["//:visibility"])
 
@@ -15,8 +15,9 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
+    ] + mj_avx_copts(),
     cxxopts = [
         "-fvisibility-inlines-hidden",
         "-std=c++20",

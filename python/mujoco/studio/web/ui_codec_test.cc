@@ -788,6 +788,50 @@ TEST(DrawFrameTest, TagsStatusBarAndOverlayDrawListsAndRejectsUnknownFlags) {
   EXPECT_FALSE(DecodesAsKeyframe(serialized));
 }
 
+TEST_F(UiCodecTest, PopupChildWindowInheritsOverlayFlag) {
+  for (int frame = 0; frame < 2; ++frame) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(10, 10));
+    ImGui::SetNextWindowSize(ImVec2(200, 100));
+    ImGui::Begin("Regular");
+    if (frame == 0) {
+      ImGui::OpenPopup("TestPopup");
+    }
+    if (ImGui::BeginPopup("TestPopup")) {
+      ImGui::TextUnformatted("PopupHeader");
+      if (ImGui::BeginChild("ScrollArea", ImVec2(120, 60),
+                            ImGuiChildFlags_Borders)) {
+        ImGui::TextUnformatted("ChildItem");
+      }
+      ImGui::EndChild();
+      ImGui::EndPopup();
+    }
+    ImGui::End();
+    ImGui::Render();
+  }
+
+  SerializedFrame serialized;
+  SerializeDrawData(ImGui::GetDrawData(), ImGuiMouseCursor_Arrow, &serialized,
+                    /*status_bar_window_name=*/"StatusBar");
+
+  SerializedFrame prev;
+  uint64_t prev_idx = 0;
+  DecodedFrame decoded;
+  bool request_keyframe = false;
+  ASSERT_TRUE(DecodeDrawFrame(EncodeDrawFrame(serialized, 1), &prev, &prev_idx,
+                              &decoded, &request_keyframe));
+
+  int regular_count = 0;
+  int overlay_count = 0;
+  for (const DrawList& list : decoded.lists) {
+    if (list.flags == 0) ++regular_count;
+    if ((list.flags & DrawList::kFlagOverlay) != 0) ++overlay_count;
+  }
+  EXPECT_EQ(regular_count, 1);
+  // Both the popup window and its BeginChild() draw list must be overlays.
+  EXPECT_EQ(overlay_count, 2);
+}
+
 Bytes TextureMessage(Texture::Action action, Texture::Format format,
                      uint16_t width, uint16_t height, size_t payload_bytes) {
   Texture hdr;

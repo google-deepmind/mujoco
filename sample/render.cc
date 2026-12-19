@@ -451,7 +451,6 @@ static int RenderFilament(const mjModel*   m,
   mjrfSceneParams scene_params;
   mjrf_defaultSceneParams(&scene_params);
   auto scene = mujoco::CreateScene(ctx.get(), scene_params);
-  mjrf_configureSceneFromModel(scene.get(), m);
 
   // create scene components
   auto model_resources   = std::make_unique<ModelResources>(m, ctx.get());
@@ -484,16 +483,12 @@ static int RenderFilament(const mjModel*   m,
   // create render request
   mjrfRenderRequest request;
   mjrf_defaultRenderRequest(&request);
+  mjrf_modelRenderOpts(&request.render_opts, m);
   request.scene               = scene.get();
   request.viewport            = viewport;
   request.target              = render_target.get();
-  request.headlight           = m->vis.headlight.active;
-  request.headlight_color[0]  = m->vis.headlight.diffuse[0];
-  request.headlight_color[1]  = m->vis.headlight.diffuse[1];
-  request.headlight_color[2]  = m->vis.headlight.diffuse[2];
-  request.headlight_intensity = model_lights->GetHeadlightIntensity();
 
-  // process render flags
+  // map classic render flags to render request
   if (rnd_flags[mjRND_SEGMENT] > 0) {
     if (rnd_flags[mjRND_IDCOLOR] > 0) {
       request.draw_mode = mjDRAW_MODE_SEGMENTATION_BY_ID;
@@ -507,12 +502,21 @@ static int RenderFilament(const mjModel*   m,
   } else if (opt.flags[mjVIS_ISLAND]) {
     request.draw_mode = mjDRAW_MODE_ISLANDS;
   }
-  if (rnd_flags[mjRND_SHADOW] >= 0) { request.shadows = rnd_flags[mjRND_SHADOW]; }
-  if (rnd_flags[mjRND_REFLECTION] >= 0) { request.reflections = rnd_flags[mjRND_REFLECTION]; }
-  if (rnd_flags[mjRND_SKYBOX] >= 0) { request.skybox = rnd_flags[mjRND_SKYBOX]; }
-  if (rnd_flags[mjRND_HAZE] >= 0) { request.haze = rnd_flags[mjRND_HAZE]; }
+  if (rnd_flags[mjRND_SHADOW] >= 0) {
+    request.render_opts.shadow.type =
+        rnd_flags[mjRND_SHADOW] ? mjSHADOW_TYPE_HARD : mjSHADOW_TYPE_NONE;
+  }
+  if (rnd_flags[mjRND_REFLECTION] >= 0) {
+    request.render_opts.reflection.enable = rnd_flags[mjRND_REFLECTION];
+  }
+  if (rnd_flags[mjRND_SKYBOX] >= 0) {
+    request.render_opts.skybox.enable = rnd_flags[mjRND_SKYBOX];
+  }
+  if (rnd_flags[mjRND_HAZE] >= 0) {
+    request.render_opts.haze.enable = rnd_flags[mjRND_HAZE];
+  }
   if (rnd_flags[mjRND_POST_PROCESSING] >= 0) {
-    request.post_processing = rnd_flags[mjRND_POST_PROCESSING];
+    request.render_opts.post_processing = rnd_flags[mjRND_POST_PROCESSING];
   }
 
   // prepare output buffer and read pixels request

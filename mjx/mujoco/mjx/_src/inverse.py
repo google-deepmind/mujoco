@@ -15,6 +15,7 @@
 """Inverse dynamics functions."""
 
 from jax import numpy as jp
+from mujoco.mjx._src import constraint
 from mujoco.mjx._src import derivative
 from mujoco.mjx._src import forward
 from mujoco.mjx._src import sensor
@@ -68,6 +69,8 @@ def discrete_acc(m: Model, d: Data) -> Data:
 
 def inv_constraint(m: Model, d: Data) -> Data:
   """Inverse constraint solver."""
+
+  d = constraint.capstan_refresh_tref(m, d)
 
   # no constraints
   if d._impl.efc_J.size == 0:  # pyrefly: ignore[missing-attribute]
