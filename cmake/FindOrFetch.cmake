@@ -26,7 +26,8 @@
 #               [CUSTOM_CMAKE [path]]
 #               [PATCH_COMMAND [cmd] [args]]
 #               [TARGETS [targets]]
-#               [EXCLUDE_FROM_ALL])
+#               [EXCLUDE_FROM_ALL]
+#               [HEADER_ONLY])
 #
 # The command has the following parameters:
 #
@@ -54,6 +55,8 @@
 #    package.
 #  - ``EXCLUDE_FROM_ALL`` if specified, the targets are not added to the ``all``
 #    metatarget.
+#  - ``HEADER_ONLY`` if specified, populates the dependency source directory
+#    without adding it as a CMake subdirectory.
 #
 # Note: if ``USE_SYSTEM_PACKAGE`` is ``OFF``, FetchContent will be used to
 # retrieve the specified targets. It is possible to specify any variable in
@@ -104,7 +107,7 @@ if(NOT COMMAND FindOrFetch)
     endif()
 
     # Parse arguments.
-    set(options EXCLUDE_FROM_ALL)
+    set(options EXCLUDE_FROM_ALL HEADER_ONLY)
     set(one_value_args
         USE_SYSTEM_PACKAGE
         PACKAGE_NAME
@@ -148,6 +151,11 @@ if(NOT COMMAND FindOrFetch)
         find_package(${_ARGS_PACKAGE_NAME} REQUIRED)
         message(CHECK_PASS "found")
       else()
+        message(CHECK_START
+                "mujoco::FindOrFetch: fetching ${_ARGS_LIBRARY_NAME}"
+        )
+        string(TOUPPER "${_ARGS_LIBRARY_NAME}" _LIB_NAME_UPPER)
+        string(TOLOWER "${_ARGS_LIBRARY_NAME}" _LIB_NAME_LOWER)
         set(USE_LOCAL_TARBALL FALSE)
         if(MUJOCO_CMAKE_DEP_CACHE)
           # Try to find versioned library tarball.
@@ -162,13 +170,33 @@ if(NOT COMMAND FindOrFetch)
           set(_WRAPPED_PATCH_COMMAND)
         endif()
 
+        set(_DECLARE_EXTRA_ARGS)
+        if(${_ARGS_HEADER_ONLY})
+          if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.18")
+            set(_DECLARE_EXTRA_ARGS SOURCE_SUBDIR _mujoco_header_only)
+          endif()
+        elseif(CMAKE_VERSION VERSION_GREATER_EQUAL "3.28" AND ${_ARGS_EXCLUDE_FROM_ALL})
+          if("${_ARGS_CUSTOM_CMAKE}" STREQUAL "")
+            set(_DECLARE_EXTRA_ARGS EXCLUDE_FROM_ALL)
+          else()
+            set(_DECLARE_EXTRA_ARGS SOURCE_SUBDIR _mujoco_custom_cmake)
+          endif()
+        endif()
+
         set(FETCHCONTENT_QUIET OFF)
-        if(USE_LOCAL_TARBALL)
+        if(FETCHCONTENT_SOURCE_DIR_${_LIB_NAME_UPPER})
+          message(STATUS "mujoco::FindOrFetch: Using pre-populated source dir for ${_ARGS_LIBRARY_NAME}: ${FETCHCONTENT_SOURCE_DIR_${_LIB_NAME_UPPER}}")
+          FetchContent_Declare(
+            ${_ARGS_LIBRARY_NAME}
+            ${_DECLARE_EXTRA_ARGS}
+          )
+        elseif(USE_LOCAL_TARBALL)
           message(STATUS "mujoco::FindOrFetch: Using package cache for ${_ARGS_LIBRARY_NAME}: ${TARBALL_PATH}")
           FetchContent_Declare(
             ${_ARGS_LIBRARY_NAME}
             URL ${TARBALL_PATH}
             PATCH_COMMAND ${_WRAPPED_PATCH_COMMAND}
+            ${_DECLARE_EXTRA_ARGS}
           )
         else()
           find_package(Git REQUIRED)
@@ -185,22 +213,51 @@ if(NOT COMMAND FindOrFetch)
               COMMAND ${CMAKE_COMMAND} -P "${_MUJOCO_GIT_RETRY_SCRIPT}" -- ${GIT_EXECUTABLE} -C <SOURCE_DIR> submodule update --init --recursive --depth 1
             PATCH_COMMAND ${_WRAPPED_PATCH_COMMAND}
             UPDATE_DISCONNECTED TRUE
+            ${_DECLARE_EXTRA_ARGS}
           )
         endif()
-        if(${_ARGS_EXCLUDE_FROM_ALL})
+        if(${_ARGS_HEADER_ONLY})
           FetchContent_GetProperties(${_ARGS_LIBRARY_NAME})
-          if(NOT ${${_ARGS_LIBRARY_NAME}_POPULATED})
-            FetchContent_Populate(${_ARGS_LIBRARY_NAME})
-            if(NOT "${_ARGS_CUSTOM_CMAKE}" STREQUAL "")
-              file(COPY
-                "${_ARGS_CUSTOM_CMAKE}"
-                DESTINATION "${${_ARGS_LIBRARY_NAME}_SOURCE_DIR}"
+          if(NOT ${_LIB_NAME_LOWER}_POPULATED)
+            if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.18")
+              FetchContent_MakeAvailable(${_ARGS_LIBRARY_NAME})
+            else()
+              FetchContent_Populate(${_ARGS_LIBRARY_NAME})
+            endif()
+          endif()
+        elseif(${_ARGS_EXCLUDE_FROM_ALL})
+          if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.28")
+            if("${_ARGS_CUSTOM_CMAKE}" STREQUAL "")
+              FetchContent_MakeAvailable(${_ARGS_LIBRARY_NAME})
+            else()
+              FetchContent_GetProperties(${_ARGS_LIBRARY_NAME})
+              if(NOT ${_LIB_NAME_LOWER}_POPULATED)
+                FetchContent_MakeAvailable(${_ARGS_LIBRARY_NAME})
+                file(COPY
+                  "${_ARGS_CUSTOM_CMAKE}"
+                  DESTINATION "${${_LIB_NAME_LOWER}_SOURCE_DIR}"
+                )
+                add_subdirectory(
+                  ${${_LIB_NAME_LOWER}_SOURCE_DIR} ${${_LIB_NAME_LOWER}_BINARY_DIR}
+                  EXCLUDE_FROM_ALL
+                )
+              endif()
+            endif()
+          else()
+            FetchContent_GetProperties(${_ARGS_LIBRARY_NAME})
+            if(NOT ${_LIB_NAME_LOWER}_POPULATED)
+              FetchContent_Populate(${_ARGS_LIBRARY_NAME})
+              if(NOT "${_ARGS_CUSTOM_CMAKE}" STREQUAL "")
+                file(COPY
+                  "${_ARGS_CUSTOM_CMAKE}"
+                  DESTINATION "${${_LIB_NAME_LOWER}_SOURCE_DIR}"
+                )
+              endif()
+              add_subdirectory(
+                ${${_LIB_NAME_LOWER}_SOURCE_DIR} ${${_LIB_NAME_LOWER}_BINARY_DIR}
+                EXCLUDE_FROM_ALL
               )
             endif()
-            add_subdirectory(
-              ${${_ARGS_LIBRARY_NAME}_SOURCE_DIR} ${${_ARGS_LIBRARY_NAME}_BINARY_DIR}
-              EXCLUDE_FROM_ALL
-            )
           endif()
         else()
           FetchContent_MakeAvailable(${_ARGS_LIBRARY_NAME})

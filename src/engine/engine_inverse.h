@@ -26,7 +26,7 @@ extern "C" {
 // inverse dynamics
 MJAPI void mj_inverse(const mjModel* m, mjData* d);
 
-// Inverse dynamics with skip; skipstage is mjtStage.
+// inverse dynamics with skip; skipstage is mjtStage
 MJAPI void mj_inverseSkip(const mjModel* m, mjData* d,
                           int skipstage, int skipsensor);
 

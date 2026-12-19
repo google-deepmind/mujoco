@@ -15,6 +15,7 @@
 #include "studio/hal/window.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cstddef>
 #include <span>
 #include <string>
@@ -24,10 +25,12 @@
 #include <SDL_error.h>
 #include <SDL_events.h>
 #include <SDL_hints.h>
+#include <SDL_mouse.h>
 #include <SDL_render.h>
 #include <SDL_stdinc.h>
 #include <SDL_surface.h>
 #include <SDL_syswm.h>
+#include <SDL_touch.h>
 #include <SDL_version.h>
 #include <SDL_video.h>
 #include <backends/imgui_impl_sdl2.h>
@@ -35,6 +38,8 @@
 #include <mujoco/mujoco.h>
 #include "studio/hal/graphics_mode.h"
 #include "studio/ux/fonts.h"
+#include "studio/ux/imgui_widgets.h"
+#include "studio/ux/touch_gesture.h"
 
 // Because X11/Xlib.h defines Status.
 #ifdef Status
@@ -112,17 +117,18 @@ Window::Window(std::string_view title, int width, int height, Config config)
     mju_error("Error initializing SDL: %s", SDL_GetError());
   }
 
-  int window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+  int window_flags = SDL_WINDOW_RESIZABLE;
   if (IsHeadless(config_.gfx_mode)) {
-    // No additional window flags needed for headless rendering.
+    // Headless rendering blits a width_ x height_ buffer via SDL_GetWindowSurface.
   } else if (IsVulkan(config_.gfx_mode)) {
-    window_flags |= SDL_WINDOW_VULKAN;
+    window_flags |= SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_VULKAN;
   } else if (IsWebGl(config_.gfx_mode)) {
-    window_flags |= SDL_WINDOW_OPENGL;
+    window_flags |= SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_OPENGL;
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
   } else if (IsOpenGl(config_.gfx_mode)) {
+    window_flags |= SDL_WINDOW_ALLOW_HIGHDPI;
     // On Windows, SDL_WINDOW_OPENGL makes SDL call SetPixelFormat on the HWND,
     // which can only be set once and would block Filament's PlatformWGL.
 #if !defined(__WIN32__)
@@ -131,7 +137,7 @@ Window::Window(std::string_view title, int width, int height, Config config)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
 #endif
   } else {
-    mju_error("Unsupported window config: %d", config_.gfx_mode);
+    mju_error("Unsupported window config: %d", static_cast<int>(config_.gfx_mode));
   }
 
   const float content_scale = std::max(1.0f, ImGui_ImplSDL2_GetContentScaleForDisplay(0));
@@ -172,14 +178,17 @@ Window::Window(std::string_view title, int width, int height, Config config)
 #endif
   }
 
+  SDL_GetWindowSize(sdl_window_, &width_, &height_);
   UpdateDrawableSize();
 }
 
 void Window::UpdateDrawableSize() {
   drawable_width_ = width_;
   drawable_height_ = height_;
-  SDL_GL_GetDrawableSize(sdl_window_, &drawable_width_, &drawable_height_);
-  scale_ = (float)drawable_width_ / (float)width_;
+  if (!IsHeadless(config_.gfx_mode)) {
+    SDL_GetWindowSizeInPixels(sdl_window_, &drawable_width_, &drawable_height_);
+  }
+  scale_ = width_ > 0 ? static_cast<float>(drawable_width_) / static_cast<float>(width_) : 1.0f;
 }
 
 Window::~Window() {
@@ -210,29 +219,148 @@ std::string Window::GetDropFile() {
   return tmp;
 }
 
+bool Window::IsDirectTouch(SDL_TouchID touch_id) const {
+  if (touch_id == SDL_MOUSE_TOUCHID) {
+    return false;
+  }
+  if (direct_touch_check_ != nullptr) {
+    return direct_touch_check_(touch_id);
+  }
+  return SDL_GetTouchDeviceType(touch_id) == SDL_TOUCH_DEVICE_DIRECT;
+}
+
 Window::Status Window::NewFrame() {
+  // Drain SDL events in two passes: SDL pushes synthesized touch-mouse events
+  // (SDL_TOUCH_MOUSEID) ahead of SDL_FINGER* events, so Pass 1 updates the
+  // multi-touch state machine before Pass 2 forwards events to Dear ImGui.
+  event_buffer_.clear();
   SDL_Event event;
   while (SDL_PollEvent(&event)) {
-    ImGui_ImplSDL2_ProcessEvent(&event);
+    event_buffer_.push_back(event);
+  }
 
-    if (event.type == SDL_QUIT) {
+  ImGuiIO& io = ImGui::GetIO();
+  touch_gesture_.BeginFrame(static_cast<float>(width_), static_cast<float>(height_));
+  bool lost_focus_this_frame = false;
+  for (const SDL_Event& ev : event_buffer_) {
+    if (ev.type == SDL_QUIT || ev.type == SDL_APP_WILLENTERBACKGROUND) {
+      touch_gesture_.Reset();
+      lost_focus_this_frame = true;
       should_exit_ = true;
-    } else if (event.type == SDL_APP_WILLENTERBACKGROUND) {
-      should_exit_ = true;
-    } else if (event.type == SDL_WINDOWEVENT) {
-      if (event.window.event == SDL_WINDOWEVENT_RESIZED) {
+    } else if (ev.type == SDL_WINDOWEVENT) {
+      if (ev.window.event == SDL_WINDOWEVENT_RESIZED ||
+          ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+        // Refresh logical size mid-pass so subsequent SDL_FINGER* events in
+        // this same frame map to updated coordinates; drawable size is polled
+        // unconditionally after the event loop.
         SDL_GetWindowSize(sdl_window_, &width_, &height_);
-        UpdateDrawableSize();
-      } else if (event.window.event == SDL_WINDOWEVENT_CLOSE) {
+        touch_gesture_.SetWindowSize(static_cast<float>(width_), static_cast<float>(height_));
+      } else if (ev.window.event == SDL_WINDOWEVENT_CLOSE) {
         should_exit_ = true;
+      } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+                 ev.window.event == SDL_WINDOWEVENT_HIDDEN) {
+        touch_gesture_.Reset();
+        lost_focus_this_frame = true;
+        if (ev.window.event == SDL_WINDOWEVENT_HIDDEN) {
+          io.AddFocusEvent(false);
+        }
+      } else if (ev.window.event == SDL_WINDOWEVENT_SHOWN) {
+        io.AddFocusEvent(true);
       }
-    } else if (event.type == SDL_DROPFILE) {
-      drop_file_ = event.drop.file;
+    } else if (ev.type == SDL_DROPFILE) {
+      drop_file_ = ev.drop.file;
+    } else if (ev.type == SDL_FINGERDOWN || ev.type == SDL_FINGERMOTION ||
+               ev.type == SDL_FINGERUP) {
+      // Only consume direct touchscreens; indirect devices (e.g. macOS Cocoa
+      // trackpads) already deliver scroll/zoom via SDL_MOUSEWHEEL.
+      if (IsDirectTouch(ev.tfinger.touchId)) {
+        if (ev.type == SDL_FINGERDOWN) {
+          touch_gesture_.OnFingerDown(ev.tfinger.fingerId, ev.tfinger.x, ev.tfinger.y);
+        } else if (ev.type == SDL_FINGERMOTION) {
+          touch_gesture_.OnFingerMotion(ev.tfinger.fingerId, ev.tfinger.x, ev.tfinger.y);
+        } else {
+          touch_gesture_.OnFingerUp(ev.tfinger.fingerId);
+        }
+      }
+    }
+  }
+  touch_gesture_.EndFrame();
+
+  const bool suppress_touch_mouse = touch_gesture_.SuppressTouchMouse() || lost_focus_this_frame;
+  bool released_touch_mouse = false;
+  bool flush_cancel_without_trickle = false;
+  if (suppress_touch_mouse && touch_mouse_left_down_) {
+    SDL_Event release{};
+    release.type = SDL_MOUSEBUTTONUP;
+    release.button.windowID = SDL_GetWindowID(sdl_window_);
+    release.button.button = SDL_BUTTON_LEFT;
+    release.button.state = SDL_RELEASED;
+    if (!io.MouseDown[ImGuiMouseButton_Left]) {
+      // Frame N Finger 1 press was held back in ImGui's InputEventsQueue by
+      // touch input trickling and never reached io.MouseDown[0]. Strip the
+      // queued press before clearing ImGui_ImplSDL2's button mask so no
+      // spurious press/double-click fires on Frame N+1.
+      StripUnconsumedTouchMousePress();
+      ImGui_ImplSDL2_ProcessEvent(&release);
+      if (lost_focus_this_frame) {
+        io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        released_touch_mouse = true;
+        flush_cancel_without_trickle = true;
+      }
+    } else {
+      // Finger 1 was already down in io.MouseDown[0]: move off-screen and
+      // release atomically (with input trickling disabled for this frame) so
+      // ButtonBehavior cancels cleanly in both local ImGui and remote Studio UI.
+      io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
+      io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+      ImGui_ImplSDL2_ProcessEvent(&release);
+      released_touch_mouse = true;
+      flush_cancel_without_trickle = true;
+    }
+    touch_mouse_left_down_ = false;
+  }
+
+  for (const SDL_Event& ev : event_buffer_) {
+    if (suppress_touch_mouse) {
+      if (ev.type == SDL_MOUSEMOTION && ev.motion.which == SDL_TOUCH_MOUSEID) {
+        continue;
+      }
+      if ((ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEBUTTONUP) &&
+          ev.button.which == SDL_TOUCH_MOUSEID) {
+        continue;
+      }
+    }
+    if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.which == SDL_TOUCH_MOUSEID &&
+        ev.button.button == SDL_BUTTON_LEFT) {
+      touch_mouse_left_down_ = true;
+    } else if (ev.type == SDL_MOUSEBUTTONUP && ev.button.which == SDL_TOUCH_MOUSEID &&
+               ev.button.button == SDL_BUTTON_LEFT) {
+      touch_mouse_left_down_ = false;
+    }
+    ImGui_ImplSDL2_ProcessEvent(&ev);
+  }
+
+  if (touch_gesture_.state().active && !released_touch_mouse) {
+    const TouchGestureState& gesture = touch_gesture_.state();
+    if (io.MousePos.x != gesture.origin_x || io.MousePos.y != gesture.origin_y) {
+      io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+      io.AddMousePosEvent(gesture.origin_x, gesture.origin_y);
     }
   }
 
+  // Query sizes each frame rather than relying solely on SDL resize events so
+  // live desktop resizes and WASM CSS/visualViewport canvas changes never lag.
+  SDL_GetWindowSize(sdl_window_, &width_, &height_);
+  UpdateDrawableSize();
+
   ImGui_ImplSDL2_NewFrame();
+  const bool prev_trickle = io.ConfigInputTrickleEventQueue;
+  if (flush_cancel_without_trickle) {
+    io.ConfigInputTrickleEventQueue = false;
+  }
   ImGui::NewFrame();
+  io.ConfigInputTrickleEventQueue = prev_trickle;
 
   return should_exit_ ? kQuitting : kRunning;
 }

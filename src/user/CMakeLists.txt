@@ -20,6 +20,7 @@ set(MUJOCO_USER_SRCS
     user_flexcomp.cc
     user_flexcomp.h
     user_init.c
+    user_init.h
     user_mesh.cc
     user_model.cc
     user_model.h

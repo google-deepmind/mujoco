@@ -29,7 +29,7 @@ set(MSVC_INCREMENTAL_DEFAULT ON)
 
 project(
   mujoco
-  VERSION 4.0.1
+  VERSION 4.2.1
   DESCRIPTION "MuJoCo Physics Simulator"
   HOMEPAGE_URL "https://mujoco.org"
 )
@@ -157,6 +157,7 @@ if(NOT EMSCRIPTEN)
   add_subdirectory(plugin/actuator)
   add_subdirectory(plugin/sensor)
   add_subdirectory(plugin/sdf)
+  add_subdirectory(plugin/package_uri)
 endif()
 add_subdirectory(plugin/gmsh_decoder)
 add_subdirectory(plugin/obj_decoder)
@@ -166,6 +167,7 @@ add_subdirectory(src/engine)
 add_subdirectory(src/user)
 add_subdirectory(src/xml)
 add_subdirectory(src/xml/mjz)
+add_subdirectory(src/xml/mjdb)
 add_subdirectory(src/batch)
 
 add_subdirectory(src/render/noop)
@@ -195,14 +197,18 @@ endif()
 target_compile_options(
   mujoco
   PRIVATE ${AVX_COMPILE_OPTIONS}
+          ${MUJOCO_MATH_COMPILE_OPTIONS}
+          ${MUJOCO_OUTLINE_ATOMICS_OPTION}
           ${MUJOCO_MACOS_COMPILE_OPTIONS}
           ${EXTRA_COMPILE_OPTIONS}
+          ${MUJOCO_PGO_COMPILE_OPTIONS}
           ${MUJOCO_CXX_FLAGS}
 )
 target_link_options(
   mujoco
   PRIVATE
   ${MUJOCO_MACOS_LINK_OPTIONS}
+  ${MUJOCO_PGO_LINK_OPTIONS}
   ${EXTRA_LINK_OPTIONS}
 )
 
@@ -230,6 +236,22 @@ if(NOT EMSCRIPTEN)
     target_link_options(
       mujoco PRIVATE "-Wl,--version-script,${CMAKE_CURRENT_SOURCE_DIR}/mujoco.lds"
     )
+    # Bind internal function calls directly to bypass the PLT.
+    target_link_options(mujoco PRIVATE -Wl,-Bsymbolic-functions)
+    # Match -Wl,-Bsymbolic-functions at compile/LTO time so GCC can inline and
+    # specialize internal C MJAPI calls (Clang defaults to
+    # -fhalf-no-semantic-interposition). Restricted to C because hot engine
+    # helpers are all in C, and enabling this on C++ triggers a GCC 15 LTO ICE
+    # in xml_util.cc (local-dynamic TLS '%&' output_operand error).
+    target_compile_options(
+      mujoco PRIVATE $<$<COMPILE_LANG_AND_ID:C,GNU>:-fno-semantic-interposition>
+    )
+    # GCC < 12 does not mark -fsemantic-interposition as an Optimization option,
+    # so lto-wrapper drops it from per-TU LTO bytecode and only forwards it to
+    # lto1 when passed on the link command line.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 12)
+      target_link_options(mujoco PRIVATE -fno-semantic-interposition)
+    endif()
     set_property(
       TARGET mujoco
       APPEND
@@ -370,6 +392,43 @@ if(NOT EMSCRIPTEN AND NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
                 "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
           DESTINATION ${CONFIG_PACKAGE_LOCATION}
   )
+
+  # Provide relocatable pkg-config metadata for shared Unix builds (static builds
+  # would also require linking unexported vendored dependencies).
+  get_target_property(_mujoco_library_type mujoco TYPE)
+  if(UNIX AND _mujoco_library_type STREQUAL "SHARED_LIBRARY")
+    if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+      set(MUJOCO_PC_PREFIX "${CMAKE_INSTALL_PREFIX}")
+      set(MUJOCO_PC_LIBDIR "${CMAKE_INSTALL_LIBDIR}")
+    else()
+      file(
+        RELATIVE_PATH
+        _mujoco_pc_prefix_rel
+        "/${CMAKE_INSTALL_LIBDIR}/pkgconfig"
+        "/"
+      )
+      string(
+        REGEX
+        REPLACE "/$"
+                ""
+                _mujoco_pc_prefix_rel
+                "${_mujoco_pc_prefix_rel}"
+      )
+      set(MUJOCO_PC_PREFIX "\${pcfiledir}/${_mujoco_pc_prefix_rel}")
+      set(MUJOCO_PC_LIBDIR "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
+    endif()
+    if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
+      set(MUJOCO_PC_INCLUDEDIR "${CMAKE_INSTALL_INCLUDEDIR}")
+    else()
+      set(MUJOCO_PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+    endif()
+    configure_file(cmake/mujoco.pc.in "${CMAKE_CURRENT_BINARY_DIR}/mujoco.pc" @ONLY)
+    install(
+      FILES "${CMAKE_CURRENT_BINARY_DIR}/mujoco.pc"
+      DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
+      COMPONENT dev
+    )
+  endif()
 
   # Install also models into share folder.
   install(

@@ -66,12 +66,10 @@ static mjSpec* MakeSimpleSpec() {
 }
 
 static std::string SanitizePathForTestName(const std::string& path) {
-  fs::path p(path);
-  std::string name = p.stem().string();
-  std::string full_name = p.string();
+  std::string_view full_name = path;
   for (std::string_view marker : {"third_party/mujoco/", "_main/"}) {
     size_t pos = full_name.find(marker);
-    if (pos != std::string::npos) {
+    if (pos != std::string_view::npos) {
       full_name = full_name.substr(pos + marker.size());
       break;
     }
@@ -1114,7 +1112,15 @@ TEST_F(MjzEncoderTest, RoundTripWithRepeatedSeparators) {
 
 class MjzEncoderParameterizedTest
     : public MujocoTest,
-      public ::testing::WithParamInterface<std::string> {};
+      public ::testing::WithParamInterface<std::string> {
+ protected:
+  void SetUp() override {
+    if (absl::StrContains(GetParam(), "ten_armature_offtree.xml")) {
+      mock_warning_handler.ExpectWarnings(
+          "inertial coupling between branches is not modeled");
+    }
+  }
+};
 
 TEST_P(MjzEncoderParameterizedTest, WriteReadCompare) {
   mujoco::FullFloatPrecision increase_precision;
