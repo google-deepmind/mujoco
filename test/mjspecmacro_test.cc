@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <type_traits>
+#include <utility>
 
 #include <gtest/gtest.h>
 #include <mujoco/mjspec.h>
@@ -150,15 +151,51 @@ using ArrayOrScalarT = typename ArrayOrScalar<T, N>::type;
   static_assert(dim > 1, "use X for scalar fields"); \
   XIMPL(type, name, dim)
 
-#define CHECK_STRUCT(Name, Macro)                                 \
-  struct Check##Name {                                            \
-    using RealStruct = Name;                                      \
-    using ExpectedStruct = expected::Name;                        \
-    static_assert(sizeof(RealStruct) == sizeof(ExpectedStruct),   \
-                  "sizeof mismatch for " #Name);                  \
-    static_assert(alignof(RealStruct) == alignof(ExpectedStruct), \
-                  "alignof mismatch for " #Name);                 \
-    Macro                                                         \
+struct AnyScalar {
+  template <typename T, std::enable_if_t<std::is_scalar_v<T>, int> = 0>
+  constexpr operator T() const;  // NOLINT(google-explicit-constructor)
+};
+
+template <typename T, typename Seq, typename = void>
+struct CanBraceInit : std::false_type {};
+
+template <typename T, size_t... I>
+struct CanBraceInit<
+    T, std::index_sequence<I...>,
+    std::void_t<decltype(T{((void)I, std::declval<AnyScalar>())...})>>
+    : std::true_type {};
+
+// Counts flattened scalar initializer slots so fields in padding are caught;
+// 512 is only a binary-search upper bound (guarded in CHECK_STRUCT below).
+template <typename T, size_t Lo = 0, size_t Hi = 512>
+constexpr size_t FlatFieldCount() {
+  if constexpr (Lo == Hi) {
+    return Lo;
+  } else {
+    constexpr size_t kMid = (Lo + Hi + 1) / 2;
+    if constexpr (CanBraceInit<T, std::make_index_sequence<kMid>>::value) {
+      return FlatFieldCount<T, kMid, Hi>();
+    } else {
+      return FlatFieldCount<T, Lo, kMid - 1>();
+    }
+  }
+}
+
+#define CHECK_STRUCT(Name, Macro)                                        \
+  struct Check##Name {                                                   \
+    using RealStruct = Name;                                             \
+    using ExpectedStruct = expected::Name;                               \
+    static_assert(sizeof(RealStruct) == sizeof(ExpectedStruct),          \
+                  "sizeof mismatch for " #Name);                         \
+    static_assert(alignof(RealStruct) == alignof(ExpectedStruct),        \
+                  "alignof mismatch for " #Name);                        \
+    static_assert(                                                       \
+        !CanBraceInit<RealStruct, std::make_index_sequence<512>>::value, \
+        "FlatFieldCount bound exceeded for " #Name);                     \
+    static_assert(FlatFieldCount<RealStruct>() ==                        \
+                      FlatFieldCount<ExpectedStruct>(),                  \
+                  "field count mismatch for " #Name);                    \
+    Macro                                                                \
   };
 
 CHECK_STRUCT(mjsElement, MJSELEMENT_FIELDS)

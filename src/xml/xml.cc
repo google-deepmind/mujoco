@@ -28,12 +28,12 @@
 #include <string_view>
 #include <unordered_set>
 
-#include <mujoco/mujoco.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjplugin.h>
+#include <mujoco/mjspec.h>
 #include "cc/array_safety.h"
 #include "engine/engine_crossplatform.h"
-#include <mujoco/mjspec.h>
+#include "user/user_api.h"
 #include "user/user_resource.h"
 #include "user/user_util.h"
 #include "user/user_vfs.h"
@@ -48,7 +48,6 @@ namespace {
 using mujoco::user::FilePath;
 using tinyxml2::XMLDocument;
 using tinyxml2::XMLElement;
-using tinyxml2::XMLNode;
 
 namespace mju = ::mujoco::util;
 
@@ -56,9 +55,9 @@ namespace mju = ::mujoco::util;
 // We are using "locale-sensitive" sprintf to read and write XML.
 // When MuJoCo is being used as a plug-in for an application that respects the system locale
 // (e.g. Unity), the user's locale setting can affect the formatting of numbers into strings.
-// Specifically, a number of European locales (e.g. de_DE) uses commas to as decimal separators.
-// In order to ensure that XMLs are locale-inpendent, we temporarily switch to the "C" locale
-// when handling. Since the standard C `setlocale` is not thread-safe, we instead use
+// Specifically, a number of European locales (e.g. de_DE) use commas as decimal separators.
+// In order to ensure that XMLs are locale-independent, we temporarily switch to the "C" locale
+// when reading or writing XML. Since the standard C `setlocale` is not thread-safe, we instead use
 // platform-specific extensions to override the locale only in the calling thread.
 // See also https://github.com/google-deepmind/mujoco/issues/131.
 #ifdef _WIN32
@@ -114,9 +113,8 @@ void ExpandIncludeXML(mjXReader&                       reader,
   if (!elem->NoChildren()) { throw mjXError(elem, "Include element cannot have children"); }
 
   // get filename
-  auto file_attr = mjXUtil::ReadAttrStr(elem, "file", true);
-  if (!file_attr.has_value()) { throw mjXError(elem, "Include element missing file attribute"); }
-  FilePath filename = FilePath(file_attr.value());
+  auto     file_attr = mjXUtil::ReadAttrStr(elem, "file", true);
+  FilePath filename  = FilePath(file_attr.value());
 
   // block repeated include files
   if (included.find(filename.Str()) != included.end()) {
@@ -194,26 +192,14 @@ void ExpandIncludeXML(mjXReader&                       reader,
   XMLElement* eleminc = docroot->FirstChildElement();
   if (!eleminc) { throw mjXError(elem, "Empty include file '%s'", filename.c_str()); }
 
-  // get <include> element
-  XMLElement*  include     = elem->ToElement();
-  XMLDocument* include_doc = include->GetDocument();
-
-  // clone first child of included document
-  XMLNode* first = include->InsertFirstChild(eleminc->DeepClone(include_doc));
-
-  // point to first
-  XMLElement* child = first->ToElement();
-
-  // insert remaining elements from included document as siblings
-  eleminc = eleminc->NextSiblingElement();
-  while (eleminc) {
-    child   = include->InsertAfterChild(child, eleminc->DeepClone(include_doc))->ToElement();
-    eleminc = eleminc->NextSiblingElement();
+  // clone elements from included document under <include> (verified empty above)
+  XMLDocument* include_doc = elem->GetDocument();
+  for (; eleminc; eleminc = eleminc->NextSiblingElement()) {
+    elem->InsertEndChild(eleminc->DeepClone(include_doc));
   }
 
   // recursively run include
-  child = include->FirstChildElement();
-  for (; child; child = child->NextSiblingElement()) {
+  for (XMLElement* child = elem->FirstChildElement(); child; child = child->NextSiblingElement()) {
     IncludeXML(reader, child, next_dir, vfs, included);
   }
 }
@@ -318,7 +304,7 @@ mjSpec* SpecFromXML(std::string_view xml,
   }
 
   // catch known errors
-  catch (mjXError err) {
+  catch (const mjXError& err) {
     mjCopyError(error, err.message, nerror);
     mj_deleteSpec(spec);
     return nullptr;
@@ -344,7 +330,7 @@ mjSpec* ParseXML(const char* filename, const mjVFS* vfs, char* error, int nerror
   std::array<char, 1024> rerror;
   mjResource* resource = mju_openResource("", filename, vfs, rerror.data(), rerror.size());
   if (resource == nullptr) {
-    std::snprintf(error, nerror, "ParseXML: %s", rerror.data());
+    if (error && nerror > 0) { std::snprintf(error, nerror, "ParseXML: %s", rerror.data()); }
     return nullptr;
   }
 
@@ -374,7 +360,7 @@ mjSpec* ParseSpecFromString(std::string_view xml, const mjVFS* vfs, char* error,
   return SpecFromXML(xml, "", "", vfs, error, nerror);
 }
 
-// Main writer function - calls mjXWrite
+// Main writer function - calls mjXWriter
 std::string WriteXML(const mjModel* m, mjSpec* spec, char* error, int nerror) {
   LocaleOverride locale_override;
 
@@ -389,7 +375,7 @@ std::string WriteXML(const mjModel* m, mjSpec* spec, char* error, int nerror) {
   try {
     writer.SetModel(spec, m);
     return writer.Write(error, nerror);
-  } catch (mjXError err) {
+  } catch (const mjXError& err) {
     mjCopyError(error, err.message, nerror);
     return "";
   } catch (const std::bad_alloc&) {

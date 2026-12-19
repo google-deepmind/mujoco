@@ -28,8 +28,8 @@ from mujoco.sysid._src import parameter
 from mujoco.sysid._src import signal_modifier
 from mujoco.sysid._src import timeseries
 from mujoco.sysid._src.trajectory import ModelSequences
-from mujoco.sysid._src.trajectory import SystemTrajectory
 from mujoco.sysid._src.trajectory import sysid_rollout
+from mujoco.sysid._src.trajectory import SystemTrajectory
 import numpy as np
 
 _NUM_CPUS: int = os.cpu_count() or 1
@@ -112,7 +112,7 @@ def construct_ts_from_defaults(
     ):
       raise ValueError(f"{enabled_obs_name} is missing.")
 
-    obs_type, indices = measured_signal_mapping[enabled_obs_name]
+    obs_type, _ = measured_signal_mapping[enabled_obs_name]
 
     if obs_type != enabled_obs_type:
       raise ValueError(
@@ -129,9 +129,10 @@ def construct_ts_from_defaults(
       )
 
     elif obs_type == timeseries.SignalType.MjSensor:
+      sensor_indices = pred_sensordata.get_indices(enabled_obs_name)[1]
       target_indices = selected_measured_signal_mapping[enabled_obs_name][1]
       predicted_data_out[:, ..., target_indices] = pred_sensordata.data[
-          :, ..., indices
+          :, ..., sensor_indices
       ]
 
     elif (
@@ -152,6 +153,19 @@ def construct_ts_from_defaults(
   )
 
   return selected_measured_sensordata, ts_predicted_data
+
+
+def _mappings_equal(
+    a: timeseries.SignalMappingType | None,
+    b: timeseries.SignalMappingType | None,
+) -> bool:
+  if a is b:
+    return True
+  if a is None or b is None or a.keys() != b.keys():
+    return False
+  return all(
+      a[k][0] == b[k][0] and np.array_equal(a[k][1], b[k][1]) for k in a
+  )
 
 
 # Lowest level residual function, works on one model
@@ -276,7 +290,7 @@ def model_residual(
     pred_state = pred_traj.state.data
 
     rollout_state_ts = timeseries.TimeSeries(
-        times=pred_state[:, 0],
+        times=pred_traj.state.times,
         data=pred_state[:, 1:],
         signal_mapping=rollout_state_mapping,
     )
@@ -291,6 +305,12 @@ def model_residual(
     # handle all resampling, etc.
     if modify_residual is not None:
       params.update_from_vector(models_x[i])
+      # Keep callbacks without a sensor_weights argument working by default.
+      weight_kwargs = (
+          {"sensor_weights": sensor_weights}
+          if sensor_weights is not None
+          else {}
+      )
       res, pred_sensordata, measured_sensordata = modify_residual(
           params,
           pred_sensordata,
@@ -298,6 +318,7 @@ def model_residual(
           model,
           return_pred_all,
           state=pred_state,
+          **weight_kwargs,
       )
 
     # If the user does not pass a residual function, resample
@@ -330,15 +351,26 @@ def model_residual(
             measured_sensordata.signal_mapping,
         )
 
+      # Weights follow the measured layout; unknown keys raise ValueError.
+      weights = signal_modifier.resolve_sensor_weights(
+          measured_sensordata.signal_mapping,
+          sensor_weights,
+          measured_sensordata.data.shape[1],
+          valid_names=(
+              rollout_signal_mapping.keys() | rollout_state_mapping.keys()
+          ),
+      )
       res = signal_modifier.weighted_diff(
           predicted_data=pred_sensordata.data,
           measured_data=measured_sensordata.data,
           model=model,
-          sensor_weights=sensor_weights,
+          sensor_weights=weights,
       )
       res = signal_modifier.normalize_residual(res, measured_sensordata.data)
 
-    if pred_sensordata.signal_mapping != measured_sensordata.signal_mapping:
+    if not _mappings_equal(
+        pred_sensordata.signal_mapping, measured_sensordata.signal_mapping
+    ):
       raise ValueError(
           "The observation mapping between the measured data and predicted"
           " rollout data is not the same. You have not modified the observation"
@@ -354,7 +386,8 @@ def model_residual(
   if initial_ndim == 1:
     res_array = res_array.ravel()
   else:
-    res_array = res_array.reshape(res_array.shape[0], -1)
+    # Each candidate contains the residuals from all of its trajectory chunks.
+    res_array = res_array.reshape(n_fd, -1)
 
   return res_array.T, pred_sensordatas, measured_sensordatas
 
@@ -370,18 +403,13 @@ def build_residual_fn(**captured_kwargs):
 
       residual_fn = build_residual_fn(
           models_sequences=seqs,
-          signal_transform=transform,
+          modify_residual=transform.apply,
       )
       opt_params, result = optimize(params, residual_fn)
   """
 
   def built_residual_fn(x, params, **kwargs):
-    return residual(
-        x,
-        params,
-        **captured_kwargs,
-        **kwargs,
-    )
+    return residual(x, params, **(captured_kwargs | kwargs))
 
   return built_residual_fn
 

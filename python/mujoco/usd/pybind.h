@@ -17,11 +17,13 @@
 
 #include "pybind_boost_py_utils.h"
 #include <pxr/usd/sdf/path.h>
+#include <pxr/usd/sdf/types.h>
 #include <pxr/usd/usd/common.h>
 #include <pxr/usd/usd/timeCode.h>
 
 // Add type casts here for any types needed.
 REGISTER_BOOST_PYTHON_INTEROP(pxr::UsdStagePtr, _("pxr.Usd.Stage"));
+REGISTER_BOOST_PYTHON_INTEROP(pxr::SdfLayerHandle, _("pxr.Sdf.Layer"));
 REGISTER_BOOST_PYTHON_INTEROP(pxr::UsdTimeCode, _("pxr.Usd.TimeCode"));
 REGISTER_BOOST_PYTHON_INTEROP(pxr::SdfPath, _("pxr.Sdf.Path"));
 

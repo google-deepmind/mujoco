@@ -16,6 +16,7 @@
 
 import os
 import sys
+import textwrap
 
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -89,8 +90,9 @@ class MuJoCoApiGeneratorTest(parameterized.TestCase):
     self.assertEqual(_API['mj_function'].end, 5)
 
   def test_function_code(self):
-    self.assertEqual(_API['mj_function'].code,
-                     'void mj_function(int a, int b);\n')
+    self.assertEqual(
+        _API['mj_function'].code, 'void mj_function(int a, int b);\n'
+    )
 
   def test_function_section(self):
     self.assertEqual(_API['mj_function'].section, 'My favorite section')
@@ -99,8 +101,10 @@ class MuJoCoApiGeneratorTest(parameterized.TestCase):
     self.assertEqual(_API['mj_function'].doc, 'My function\n')
 
   def test_multi_line_doc(self):
-    self.assertEqual(_API['mj_other_function'].doc,
-                     'My other function\n\nThis one has multiple lines\n')
+    self.assertEqual(
+        _API['mj_other_function'].doc,
+        'My other function\n\nThis one has multiple lines\n',
+    )
 
   def test_multi_line_function(self):
     self.assertEqual(_API['mj_other_function'].start, 9)
@@ -133,6 +137,36 @@ class MuJoCoApiGeneratorTest(parameterized.TestCase):
     self.assertNotIn('mj_function', api_no_fn)
     self.assertIn('mjTESTSTRING', api_no_fn)
     self.assertIn('mjEnum', api_no_fn)
+
+  def test_mjrfapi_declarations(self):
+    snippet = textwrap.dedent("""\
+        //------- Filament API --------
+
+        // Destroy context
+        MJRFAPI void mjrf_destroyContext(mjrfContext* ctx);
+
+        // Render a frame
+        MJRFAPI mjrfFrameHandle mjrf_render(mjrfContext* ctx,
+                                            const mjrfRenderRequest* req);
+
+        // Filament string array
+        MJRFAPI const char* mjRFTESTSTRING[2] = {
+          "OpenGL",
+          "Vulkan"
+        };
+        """)
+    api = header_reader.read([f'{line}\n' for line in snippet.split('\n')])
+    self.assertEqual(
+        api['mjrf_destroyContext'].code,
+        'void mjrf_destroyContext(mjrfContext* ctx);\n',
+    )
+    self.assertEqual(
+        api['mjrf_render'].code,
+        'mjrfFrameHandle mjrf_render(mjrfContext* ctx,\n'
+        '                            const mjrfRenderRequest* req);\n',
+    )
+    self.assertIn('mjRFTESTSTRING', api)
+    self.assertEqual(api['mjRFTESTSTRING'].doc, 'Filament string array\n')
 
 
 if __name__ == '__main__':

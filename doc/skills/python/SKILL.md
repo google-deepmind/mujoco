@@ -15,6 +15,8 @@ description: >-
   (mujoco-deformables), rendering (mujoco-rendering), GPU/TPU
   (mujoco-accelerated), parity (mujoco-parity), or GUI/viewers (mujoco-gui,
   mujoco-studio).
+metadata:
+  publisher: google
 ---
 
 # MuJoCo Python: Simulation, Sensors & Math
@@ -502,10 +504,12 @@ for _ in range(1000):
 | **Hardware** | CPU (single or multi-threaded) | GPU / TPU | NVIDIA GPU |
 | **Precision** | float64 (or float32 with `-DmjUSESINGLE` / `--@mujoco//:single_precision`) | float32 | float32 |
 | **Solvers** | Newton, CG, PGS, noslip | Newton, CG | Newton, CG |
+| **Friction mixing** | All (`max`, `geometric`, `min`) | All (`max`, `geometric`, `min`) | All (`max`, `geometric`, `min`) |
+| **Solver mixing** | All (`average`, `series`) | All (`average`, `series`) | All (`average`, `series`) |
 | **Plugins** | All plugins | Not supported | SDF only |
 
 For GPU and TPU execution patterns (and RL frameworks like `mujoco_playground`
-and `mjlab`), refer to [`mujoco-accelerated`](../accelerated/SKILL.md); for
+and `reaf-sim`), refer to [`mujoco-accelerated`](../accelerated/SKILL.md); for
 cross-engine physics comparison, refer to [`mujoco-parity`](../parity/SKILL.md).
 
 ## 8. Common Gotchas & Best Practices
@@ -567,7 +571,7 @@ cross-engine physics comparison, refer to [`mujoco-parity`](../parity/SKILL.md).
     [C++ Samples](../../programming/samples.rst) (`.. _Sample:`), and
     [C API Header](../../../include/mujoco/mujoco.h)
 -   **Downstream control & RL repos**:
+    [MuJoCo Playground](https://playground.mujoco.org),
+    [`reaf-sim`](https://reaf-sim.readthedocs.io),
     [MuJoCo MPC (`mujoco_mpc`)](https://github.com/google-deepmind/mujoco_mpc),
-    [`dm_control`](https://github.com/google-deepmind/dm_control),
-    [MuJoCo Playground](https://github.com/google-deepmind/mujoco_playground),
-    and [`mjlab`](https://github.com/mujocolab/mjlab)
+    and [`dm_control`](https://github.com/google-deepmind/dm_control)

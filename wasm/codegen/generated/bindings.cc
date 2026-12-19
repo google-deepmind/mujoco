@@ -1516,12 +1516,12 @@ void mj_compareFwdInv_wrapper(const MjModel& m, MjData& d) {
   mj_compareFwdInv(m.get(), d.get());
 }
 
-void mj_constraintUpdate_wrapper(const MjModel& m, MjData& d, const NumberArray& jar, const val& cost, int flg_coneHessian) {
+void mj_constraintUpdate_wrapper(const MjModel& m, MjData& d, const NumberArray& jar, const val& cost) {
   UNPACK_ARRAY(mjtNum, jar);
   UNPACK_NULLABLE_VALUE(mjtNum, cost);
   CHECK_SIZE(cost, 1);
   CHECK_SIZE(jar, d.nefc());
-  mj_constraintUpdate(m.get(), d.get(), jar_.data(), cost_.data(), flg_coneHessian);
+  mj_constraintUpdate(m.get(), d.get(), jar_.data(), cost_.data());
 }
 
 void mj_contactForce_wrapper(const MjModel& m, const MjData& d, int id, const val& result) {
@@ -2062,6 +2062,10 @@ std::string mj_versionString_wrapper() {
   return std::string(mj_versionString());
 }
 
+int mj_wake_wrapper(const MjModel& m, MjData& d, int type, int id) {
+  return mj_wake(m.get(), d.get(), type, id);
+}
+
 void mjd_inverseFD_wrapper(const MjModel& m, MjData& d, mjtNum eps, mjtBool flg_actuation, const val& DfDq, const val& DfDv, const val& DfDa, const val& DsDq, const val& DsDv, const val& DsDa, const val& DmDq) {
   UNPACK_NULLABLE_VALUE(mjtNum, DfDq);
   UNPACK_NULLABLE_VALUE(mjtNum, DfDv);
@@ -2168,6 +2172,14 @@ std::optional<MjsExclude> mjs_addExclude_wrapper(MjSpec& s) {
 
 std::optional<MjsFlex> mjs_addFlex_wrapper(MjSpec& s) {
   mjsFlex* result = mjs_addFlex(s.get());
+  if (result == nullptr) {
+    return std::nullopt;
+  }
+  return MjsFlex(result);
+}
+
+std::optional<MjsFlex> mjs_addFlexDefault_wrapper(MjSpec& s, const MjsDefault& def) {
+  mjsFlex* result = mjs_addFlexDefault(s.get(), def.get());
   if (result == nullptr) {
     return std::nullopt;
   }
@@ -2845,6 +2857,22 @@ std::optional<MjsFlex> mjs_makeFlex_wrapper(MjsBody& body, const String& name, c
   UNPACK_NULLABLE_ARRAY(double, quat);
   UNPACK_NULLABLE_ARRAY(double, origin);
   mjsFlex* result = mjs_makeFlex(body.get(), name.as<const std::string>().data(), type.as<const std::string>().data(), dim, dof.as<const std::string>().data(), count_.data(), cellcount_.data(), spacing_.data(), scale_.data(), radius, mass, inertiabox, equality, rigid, flatskin, elastic2d, pos_.data(), quat_.data(), origin_.data(), file.as<const std::string>().data(), vfs.get());
+  if (result == nullptr) {
+    return std::nullopt;
+  }
+  return MjsFlex(result);
+}
+
+std::optional<MjsFlex> mjs_makeFlexDefault_wrapper(MjsBody& body, const String& name, const StringOrNull& type, int dim, const StringOrNull& dof, const NumberArray& count, const NumberArray& cellcount, const NumberArray& spacing, const NumberArray& scale, double radius, double mass, double inertiabox, int equality, int rigid, int flatskin, int elastic2d, const NumberArray& pos, const NumberArray& quat, const NumberArray& origin, const StringOrNull& file, const MjVFS& vfs, const MjsDefault& def) {
+  CHECK_VAL(name);
+  UNPACK_NULLABLE_ARRAY(int, count);
+  UNPACK_NULLABLE_ARRAY(int, cellcount);
+  UNPACK_NULLABLE_ARRAY(double, spacing);
+  UNPACK_NULLABLE_ARRAY(double, scale);
+  UNPACK_NULLABLE_ARRAY(double, pos);
+  UNPACK_NULLABLE_ARRAY(double, quat);
+  UNPACK_NULLABLE_ARRAY(double, origin);
+  mjsFlex* result = mjs_makeFlexDefault(body.get(), name.as<const std::string>().data(), type.as<const std::string>().data(), dim, dof.as<const std::string>().data(), count_.data(), cellcount_.data(), spacing_.data(), scale_.data(), radius, mass, inertiabox, equality, rigid, flatskin, elastic2d, pos_.data(), quat_.data(), origin_.data(), file.as<const std::string>().data(), vfs.get(), def.get());
   if (result == nullptr) {
     return std::nullopt;
   }
@@ -3952,7 +3980,19 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjBUILTIN_NONE", mjBUILTIN_NONE)
     .value("mjBUILTIN_GRADIENT", mjBUILTIN_GRADIENT)
     .value("mjBUILTIN_CHECKER", mjBUILTIN_CHECKER)
-    .value("mjBUILTIN_FLAT", mjBUILTIN_FLAT);
+    .value("mjBUILTIN_FLAT", mjBUILTIN_FLAT)
+    .value("mjBUILTIN_PERLIN", mjBUILTIN_PERLIN)
+    .value("mjBUILTIN_WAVES", mjBUILTIN_WAVES)
+    .value("mjBUILTIN_PYRAMID", mjBUILTIN_PYRAMID)
+    .value("mjBUILTIN_RAMP", mjBUILTIN_RAMP)
+    .value("mjBUILTIN_DOME", mjBUILTIN_DOME)
+    .value("mjBUILTIN_VORONOI", mjBUILTIN_VORONOI)
+    .value("mjBUILTIN_VORONOI_EDGE", mjBUILTIN_VORONOI_EDGE)
+    .value("mjBUILTIN_VORONOI_CELL", mjBUILTIN_VORONOI_CELL)
+    .value("mjBUILTIN_DUNES", mjBUILTIN_DUNES)
+    .value("mjBUILTIN_BRICK", mjBUILTIN_BRICK)
+    .value("mjBUILTIN_CRATERS", mjBUILTIN_CRATERS)
+    .value("mjBUILTIN_UNIFORM", mjBUILTIN_UNIFORM);
   enum_<mjtButton>("mjtButton")
     .value("mjBUTTON_NONE", mjBUTTON_NONE)
     .value("mjBUTTON_LEFT", mjBUTTON_LEFT)
@@ -4022,7 +4062,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjCNSTR_LIMIT_TENDON", mjCNSTR_LIMIT_TENDON)
     .value("mjCNSTR_CONTACT_FRICTIONLESS", mjCNSTR_CONTACT_FRICTIONLESS)
     .value("mjCNSTR_CONTACT_PYRAMIDAL", mjCNSTR_CONTACT_PYRAMIDAL)
-    .value("mjCNSTR_CONTACT_ELLIPTIC", mjCNSTR_CONTACT_ELLIPTIC);
+    .value("mjCNSTR_CONTACT_ELLIPTIC", mjCNSTR_CONTACT_ELLIPTIC)
+    .value("mjCNSTR_FRICTION_CAPSTAN", mjCNSTR_FRICTION_CAPSTAN);
   enum_<mjtConstraintState>("mjtConstraintState")
     .value("mjCNSTRSTATE_SATISFIED", mjCNSTRSTATE_SATISFIED)
     .value("mjCNSTRSTATE_QUADRATIC", mjCNSTRSTATE_QUADRATIC)
@@ -4091,6 +4132,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjENBL_DIAGEXACT", mjENBL_DIAGEXACT)
     .value("mjENBL_IPC", mjENBL_IPC)
     .value("mjENBL_SPECULATIVE", mjENBL_SPECULATIVE)
+    .value("mjENBL_PRIMALNOSLIP", mjENBL_PRIMALNOSLIP)
     .value("mjNENABLE", mjNENABLE);
   enum_<mjtEq>("mjtEq")
     .value("mjEQ_CONNECT", mjEQ_CONNECT)
@@ -4144,6 +4186,10 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   enum_<mjtFramebuffer>("mjtFramebuffer")
     .value("mjFB_WINDOW", mjFB_WINDOW)
     .value("mjFB_OFFSCREEN", mjFB_OFFSCREEN);
+  enum_<mjtFricMix>("mjtFricMix")
+    .value("mjFRICMIX_MAX", mjFRICMIX_MAX)
+    .value("mjFRICMIX_GEOMETRIC", mjFRICMIX_GEOMETRIC)
+    .value("mjFRICMIX_MIN", mjFRICMIX_MIN);
   enum_<mjtGain>("mjtGain")
     .value("mjGAIN_FIXED", mjGAIN_FIXED)
     .value("mjGAIN_AFFINE", mjGAIN_AFFINE)
@@ -4172,6 +4218,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjGEOM_SKIN", mjGEOM_SKIN)
     .value("mjGEOM_LABEL", mjGEOM_LABEL)
     .value("mjGEOM_TRIANGLE", mjGEOM_TRIANGLE)
+    .value("mjGEOM_DISC", mjGEOM_DISC)
     .value("mjGEOM_NONE", mjGEOM_NONE);
   enum_<mjtGeomInertia>("mjtGeomInertia")
     .value("mjINERTIA_VOLUME", mjINERTIA_VOLUME)
@@ -4270,7 +4317,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjMARK_NONE", mjMARK_NONE)
     .value("mjMARK_EDGE", mjMARK_EDGE)
     .value("mjMARK_CROSS", mjMARK_CROSS)
-    .value("mjMARK_RANDOM", mjMARK_RANDOM);
+    .value("mjMARK_RANDOM", mjMARK_RANDOM)
+    .value("mjMARK_CONTOUR", mjMARK_CONTOUR);
   enum_<mjtMeshBuiltin>("mjtMeshBuiltin")
     .value("mjMESH_BUILTIN_NONE", mjMESH_BUILTIN_NONE)
     .value("mjMESH_BUILTIN_SPHERE", mjMESH_BUILTIN_SPHERE)
@@ -4352,7 +4400,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjPLUGIN_SDF", mjPLUGIN_SDF);
   enum_<mjtProjection>("mjtProjection")
     .value("mjPROJ_PERSPECTIVE", mjPROJ_PERSPECTIVE)
-    .value("mjPROJ_ORTHOGRAPHIC", mjPROJ_ORTHOGRAPHIC);
+    .value("mjPROJ_ORTHOGRAPHIC", mjPROJ_ORTHOGRAPHIC)
+    .value("mjPROJ_FISHEYE", mjPROJ_FISHEYE);
   enum_<mjtRayDataField>("mjtRayDataField")
     .value("mjRAYDATA_DIST", mjRAYDATA_DIST)
     .value("mjRAYDATA_DIR", mjRAYDATA_DIR)
@@ -4454,6 +4503,9 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjS_STATIC", mjS_STATIC)
     .value("mjS_ASLEEP", mjS_ASLEEP)
     .value("mjS_AWAKE", mjS_AWAKE);
+  enum_<mjtSolMix>("mjtSolMix")
+    .value("mjSOLMIX_AVERAGE", mjSOLMIX_AVERAGE)
+    .value("mjSOLMIX_SERIES", mjSOLMIX_SERIES);
   enum_<mjtSolver>("mjtSolver")
     .value("mjSOL_PGS", mjSOL_PGS)
     .value("mjSOL_CG", mjSOL_CG)
@@ -4491,6 +4543,10 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   enum_<mjtTendon>("mjtTendon")
     .value("mjTENDON_FIXED", mjTENDON_FIXED)
     .value("mjTENDON_SPATIAL", mjTENDON_SPATIAL);
+  enum_<mjtTendonRef>("mjtTendonRef")
+    .value("mjTENREF_MEAN", mjTENREF_MEAN)
+    .value("mjTENREF_FIRST", mjTENREF_FIRST)
+    .value("mjTENREF_LAST", mjTENREF_LAST);
   enum_<mjtTexture>("mjtTexture")
     .value("mjTEXTURE_2D", mjTEXTURE_2D)
     .value("mjTEXTURE_CUBE", mjTEXTURE_CUBE)
@@ -4564,7 +4620,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjVIS_FLEXSKIN", mjVIS_FLEXSKIN)
     .value("mjVIS_BODYBVH", mjVIS_BODYBVH)
     .value("mjVIS_MESHBVH", mjVIS_MESHBVH)
-    .value("mjVIS_SDFITER", mjVIS_SDFITER)
+    .value("mjVIS_SDF", mjVIS_SDF)
     .value("mjNVISFLAG", mjNVISFLAG);
   enum_<mjtWarning>("mjtWarning")
     .value("mjWARN_INERTIA", mjWARN_INERTIA)
@@ -4581,7 +4637,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjWRAP_PULLEY", mjWRAP_PULLEY)
     .value("mjWRAP_SITE", mjWRAP_SITE)
     .value("mjWRAP_SPHERE", mjWRAP_SPHERE)
-    .value("mjWRAP_CYLINDER", mjWRAP_CYLINDER);
+    .value("mjWRAP_CYLINDER", mjWRAP_CYLINDER)
+    .value("mjWRAP_SPOOL", mjWRAP_SPOOL);
 
   // Bindings for the MjModel accessor classes.
   #define X(type, prefix, var, dim0, dim1) .property(#var, &Accessor::get_##var, &Accessor::set_##var)
@@ -4617,7 +4674,6 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   emscripten::class_<MjContact>("MjContact")
     .constructor<>()
     .function("copy", &MjContact::copy, take_ownership())
-    .property("H", &MjContact::H)
     .property("adhesion", &MjContact::adhesion, &MjContact::set_adhesion)
     .property("dim", &MjContact::dim, &MjContact::set_dim)
     .property("dist", &MjContact::dist, &MjContact::set_dist)
@@ -4662,6 +4718,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("cacc", &MjData::cacc)
     .property("cam_xmat", &MjData::cam_xmat)
     .property("cam_xpos", &MjData::cam_xpos)
+    .property("cap_beta", &MjData::cap_beta)
+    .property("cap_weight", &MjData::cap_weight)
     .property("cdof", &MjData::cdof)
     .property("cdof_dot", &MjData::cdof_dot)
     .property("cfrc_ext", &MjData::cfrc_ext)
@@ -4713,6 +4771,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("efm_c", &MjData::efm_c)
     .property("efm_ca", &MjData::efm_ca)
     .property("efm_ck", &MjData::efm_ck)
+    .property("efm_conK", &MjData::efm_conK)
     .property("efm_con_ind", &MjData::efm_con_ind)
     .property("efm_con_val", &MjData::efm_con_val)
     .property("efm_diag", &MjData::efm_diag)
@@ -4722,6 +4781,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("efm_tid", &MjData::efm_tid)
     .property("efm_tk", &MjData::efm_tk)
     .property("efm_ts", &MjData::efm_ts)
+    .property("efm_visc_ind", &MjData::efm_visc_ind)
+    .property("efm_visc_val", &MjData::efm_visc_val)
     .property("energy", &MjData::energy)
     .property("eq_active", &MjData::eq_active)
     .property("flex_hessian_valid", &MjData::flex_hessian_valid)
@@ -4794,7 +4855,9 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("nefmL", &MjData::nefmL, &MjData::set_nefmL)
     .property("nefmT", &MjData::nefmT, &MjData::set_nefmT)
     .property("nefmcon", &MjData::nefmcon, &MjData::set_nefmcon)
+    .property("nefmconK", &MjData::nefmconK, &MjData::set_nefmconK)
     .property("nefmdof", &MjData::nefmdof, &MjData::set_nefmdof)
+    .property("nefmvisc", &MjData::nefmvisc, &MjData::set_nefmvisc)
     .property("nf", &MjData::nf, &MjData::set_nf)
     .property("nidof", &MjData::nidof, &MjData::set_nidof)
     .property("nisland", &MjData::nisland, &MjData::set_nisland)
@@ -4847,7 +4910,9 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("subtree_com", &MjData::subtree_com)
     .property("subtree_linvel", &MjData::subtree_linvel)
     .property("ten_J", &MjData::ten_J)
+    .property("ten_Jslip", &MjData::ten_Jslip)
     .property("ten_length", &MjData::ten_length)
+    .property("ten_tref", &MjData::ten_tref)
     .property("ten_velocity", &MjData::ten_velocity)
     .property("ten_wrapadr", &MjData::ten_wrapadr)
     .property("ten_wrapnum", &MjData::ten_wrapnum)
@@ -5000,6 +5065,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("bvh_depth", &MjModel::bvh_depth)
     .property("bvh_nodeid", &MjModel::bvh_nodeid)
     .property("cam_bodyid", &MjModel::cam_bodyid)
+    .property("cam_distortion", &MjModel::cam_distortion)
     .property("cam_fovy", &MjModel::cam_fovy)
     .property("cam_intrinsic", &MjModel::cam_intrinsic)
     .property("cam_ipd", &MjModel::cam_ipd)
@@ -5015,6 +5081,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("cam_sensorsize", &MjModel::cam_sensorsize)
     .property("cam_targetbodyid", &MjModel::cam_targetbodyid)
     .property("cam_user", &MjModel::cam_user)
+    .property("cap_tendonid", &MjModel::cap_tendonid)
     .property("dof_M0", &MjModel::dof_M0)
     .property("dof_Madr", &MjModel::dof_Madr)
     .property("dof_armature", &MjModel::dof_armature)
@@ -5030,11 +5097,6 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("dof_solimp", &MjModel::dof_solimp)
     .property("dof_solref", &MjModel::dof_solref)
     .property("dof_treeid", &MjModel::dof_treeid)
-    .property("efm0_L", &MjModel::efm0_L)
-    .property("efm0_L_colind", &MjModel::efm0_L_colind)
-    .property("efm0_L_rowadr", &MjModel::efm0_L_rowadr)
-    .property("efm0_L_rownnz", &MjModel::efm0_L_rownnz)
-    .property("efm0_dofid", &MjModel::efm0_dofid)
     .property("efmC_perm", &MjModel::efmC_perm)
     .property("eq_active0", &MjModel::eq_active0)
     .property("eq_data", &MjModel::eq_data)
@@ -5046,10 +5108,16 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("eq_type", &MjModel::eq_type)
     .property("exclude_signature", &MjModel::exclude_signature)
     .property("flex_activelayers", &MjModel::flex_activelayers)
+    .property("flex_adhesion", &MjModel::flex_adhesion)
+    .property("flex_adhesionside", &MjModel::flex_adhesionside)
     .property("flex_bending", &MjModel::flex_bending)
     .property("flex_bendingadr", &MjModel::flex_bendingadr)
     .property("flex_bvhadr", &MjModel::flex_bvhadr)
     .property("flex_bvhnum", &MjModel::flex_bvhnum)
+    .property("flex_cagediag", &MjModel::flex_cagediag)
+    .property("flex_cagevertadr", &MjModel::flex_cagevertadr)
+    .property("flex_celladr", &MjModel::flex_celladr)
+    .property("flex_cellempty", &MjModel::flex_cellempty)
     .property("flex_cellnum", &MjModel::flex_cellnum)
     .property("flex_centered", &MjModel::flex_centered)
     .property("flex_conaffinity", &MjModel::flex_conaffinity)
@@ -5077,6 +5145,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("flex_gap", &MjModel::flex_gap)
     .property("flex_group", &MjModel::flex_group)
     .property("flex_interp", &MjModel::flex_interp)
+    .property("flex_ipc", &MjModel::flex_ipc)
     .property("flex_margin", &MjModel::flex_margin)
     .property("flex_matid", &MjModel::flex_matid)
     .property("flex_node", &MjModel::flex_node)
@@ -5084,7 +5153,6 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("flex_nodeadr", &MjModel::flex_nodeadr)
     .property("flex_nodebodyid", &MjModel::flex_nodebodyid)
     .property("flex_nodenum", &MjModel::flex_nodenum)
-    .property("flex_passive", &MjModel::flex_passive)
     .property("flex_plasticadr", &MjModel::flex_plasticadr)
     .property("flex_plasticmode", &MjModel::flex_plasticmode)
     .property("flex_priority", &MjModel::flex_priority)
@@ -5097,7 +5165,6 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("flex_shellnum", &MjModel::flex_shellnum)
     .property("flex_size", &MjModel::flex_size)
     .property("flex_solimp", &MjModel::flex_solimp)
-    .property("flex_solmix", &MjModel::flex_solmix)
     .property("flex_solref", &MjModel::flex_solref)
     .property("flex_stiffness", &MjModel::flex_stiffness)
     .property("flex_stiffnessadr", &MjModel::flex_stiffnessadr)
@@ -5108,7 +5175,10 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("flex_vertadr", &MjModel::flex_vertadr)
     .property("flex_vertbodyid", &MjModel::flex_vertbodyid)
     .property("flex_vertcell", &MjModel::flex_vertcell)
+    .property("flex_vertnode", &MjModel::flex_vertnode)
     .property("flex_vertnum", &MjModel::flex_vertnum)
+    .property("flex_vertweight", &MjModel::flex_vertweight)
+    .property("flex_viscosity", &MjModel::flex_viscosity)
     .property("flex_yield", &MjModel::flex_yield)
     .property("flexedge_J_colind", &MjModel::flexedge_J_colind)
     .property("flexedge_J_rowadr", &MjModel::flexedge_J_rowadr)
@@ -5116,6 +5186,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("flexedge_invweight0", &MjModel::flexedge_invweight0)
     .property("flexedge_length0", &MjModel::flexedge_length0)
     .property("flexedge_rigid", &MjModel::flexedge_rigid)
+    .property("flexelem_weight0", &MjModel::flexelem_weight0)
+    .property("flexvert_weight0", &MjModel::flexvert_weight0)
     .property("flg_adhesion", &MjModel::flg_adhesion, &MjModel::set_flg_adhesion)
     .property("flg_gravcomp", &MjModel::flg_gravcomp, &MjModel::set_flg_gravcomp)
     .property("flg_surfacevel", &MjModel::flg_surfacevel, &MjModel::set_flg_surfacevel)
@@ -5142,7 +5214,6 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("geom_sameframe", &MjModel::geom_sameframe)
     .property("geom_size", &MjModel::geom_size)
     .property("geom_solimp", &MjModel::geom_solimp)
-    .property("geom_solmix", &MjModel::geom_solmix)
     .property("geom_solref", &MjModel::geom_solref)
     .property("geom_surfacevel", &MjModel::geom_surfacevel)
     .property("geom_type", &MjModel::geom_type)
@@ -5227,6 +5298,10 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("mesh_facetexcoord", &MjModel::mesh_facetexcoord)
     .property("mesh_graph", &MjModel::mesh_graph)
     .property("mesh_graphadr", &MjModel::mesh_graphadr)
+    .property("mesh_hullblk", &MjModel::mesh_hullblk)
+    .property("mesh_hulledge_id", &MjModel::mesh_hulledge_id)
+    .property("mesh_hulledge_vert", &MjModel::mesh_hulledge_vert)
+    .property("mesh_hullvertadr", &MjModel::mesh_hullvertadr)
     .property("mesh_normal", &MjModel::mesh_normal)
     .property("mesh_normaladr", &MjModel::mesh_normaladr)
     .property("mesh_normalnum", &MjModel::mesh_normalnum)
@@ -5257,6 +5332,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("nJfe", &MjModel::nJfe, &MjModel::set_nJfe)
     .property("nJmom", &MjModel::nJmom, &MjModel::set_nJmom)
     .property("nJten", &MjModel::nJten, &MjModel::set_nJten)
+    .property("nJtenslip", &MjModel::nJtenslip, &MjModel::set_nJtenslip)
     .property("nM", &MjModel::nM, &MjModel::set_nM)
     .property("na", &MjModel::na, &MjModel::set_na)
     .property("nactuator", &MjModel::nactuator, &MjModel::set_nactuator)
@@ -5292,15 +5368,16 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("nbvhdynamic", &MjModel::nbvhdynamic, &MjModel::set_nbvhdynamic)
     .property("nbvhstatic", &MjModel::nbvhstatic, &MjModel::set_nbvhstatic)
     .property("ncam", &MjModel::ncam, &MjModel::set_ncam)
+    .property("ncap", &MjModel::ncap, &MjModel::set_ncap)
     .property("nconmax", &MjModel::nconmax, &MjModel::set_nconmax)
-    .property("nefm0L", &MjModel::nefm0L, &MjModel::set_nefm0L)
-    .property("nefm0dof", &MjModel::nefm0dof, &MjModel::set_nefm0dof)
     .property("nefmCvert", &MjModel::nefmCvert, &MjModel::set_nefmCvert)
     .property("nemax", &MjModel::nemax, &MjModel::set_nemax)
     .property("neq", &MjModel::neq, &MjModel::set_neq)
     .property("nexclude", &MjModel::nexclude, &MjModel::set_nexclude)
     .property("nflex", &MjModel::nflex, &MjModel::set_nflex)
     .property("nflexbending", &MjModel::nflexbending, &MjModel::set_nflexbending)
+    .property("nflexcagevert", &MjModel::nflexcagevert, &MjModel::set_nflexcagevert)
+    .property("nflexcell", &MjModel::nflexcell, &MjModel::set_nflexcell)
     .property("nflexedge", &MjModel::nflexedge, &MjModel::set_nflexedge)
     .property("nflexelem", &MjModel::nflexelem, &MjModel::set_nflexelem)
     .property("nflexelemdata", &MjModel::nflexelemdata, &MjModel::set_nflexelemdata)
@@ -5324,6 +5401,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("nmeshdegmax", &MjModel::nmeshdegmax, &MjModel::set_nmeshdegmax)
     .property("nmeshface", &MjModel::nmeshface, &MjModel::set_nmeshface)
     .property("nmeshgraph", &MjModel::nmeshgraph, &MjModel::set_nmeshgraph)
+    .property("nmeshhullblk", &MjModel::nmeshhullblk, &MjModel::set_nmeshhullblk)
+    .property("nmeshhullvert", &MjModel::nmeshhullvert, &MjModel::set_nmeshhullvert)
     .property("nmeshnormal", &MjModel::nmeshnormal, &MjModel::set_nmeshnormal)
     .property("nmeshpoly", &MjModel::nmeshpoly, &MjModel::set_nmeshpoly)
     .property("nmeshpolymap", &MjModel::nmeshpolymap, &MjModel::set_nmeshpolymap)
@@ -5462,6 +5541,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("tendon_actuatorid", &MjModel::tendon_actuatorid)
     .property("tendon_adr", &MjModel::tendon_adr)
     .property("tendon_armature", &MjModel::tendon_armature)
+    .property("tendon_capadr", &MjModel::tendon_capadr)
+    .property("tendon_capnum", &MjModel::tendon_capnum)
     .property("tendon_damping", &MjModel::tendon_damping)
     .property("tendon_dampingpoly", &MjModel::tendon_dampingpoly)
     .property("tendon_frictionloss", &MjModel::tendon_frictionloss)
@@ -5476,6 +5557,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("tendon_plasticadr", &MjModel::tendon_plasticadr)
     .property("tendon_range", &MjModel::tendon_range)
     .property("tendon_rgba", &MjModel::tendon_rgba)
+    .property("tendon_slipadr", &MjModel::tendon_slipadr)
     .property("tendon_solimp_fri", &MjModel::tendon_solimp_fri)
     .property("tendon_solimp_lim", &MjModel::tendon_solimp_lim)
     .property("tendon_solref_fri", &MjModel::tendon_solref_fri)
@@ -5483,6 +5565,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("tendon_springyield", &MjModel::tendon_springyield)
     .property("tendon_stiffness", &MjModel::tendon_stiffness)
     .property("tendon_stiffnesspoly", &MjModel::tendon_stiffnesspoly)
+    .property("tendon_tensionref", &MjModel::tendon_tensionref)
     .property("tendon_treeid", &MjModel::tendon_treeid)
     .property("tendon_treenum", &MjModel::tendon_treenum)
     .property("tendon_type", &MjModel::tendon_type)
@@ -5511,6 +5594,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("tuple_objtype", &MjModel::tuple_objtype)
     .property("tuple_size", &MjModel::tuple_size)
     .property("vis", &MjModel::vis, reference())
+    .property("wrap_capstan", &MjModel::wrap_capstan)
     .property("wrap_objid", &MjModel::wrap_objid)
     .property("wrap_prm", &MjModel::wrap_prm)
     .property("wrap_type", &MjModel::wrap_type);
@@ -5524,6 +5608,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("disableactuator", &MjOption::disableactuator, &MjOption::set_disableactuator)
     .property("disableflags", &MjOption::disableflags, &MjOption::set_disableflags)
     .property("enableflags", &MjOption::enableflags, &MjOption::set_enableflags)
+    .property("fricmix", &MjOption::fricmix, &MjOption::set_fricmix)
     .property("gravity", &MjOption::gravity)
     .property("impratio", &MjOption::impratio, &MjOption::set_impratio)
     .property("integrator", &MjOption::integrator, &MjOption::set_integrator)
@@ -5541,6 +5626,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("sdf_initpoints", &MjOption::sdf_initpoints, &MjOption::set_sdf_initpoints)
     .property("sdf_iterations", &MjOption::sdf_iterations, &MjOption::set_sdf_iterations)
     .property("sleep_tolerance", &MjOption::sleep_tolerance, &MjOption::set_sleep_tolerance)
+    .property("solmix", &MjOption::solmix, &MjOption::set_solmix)
     .property("solver", &MjOption::solver, &MjOption::set_solver)
     .property("timestep", &MjOption::timestep, &MjOption::set_timestep)
     .property("tolerance", &MjOption::tolerance, &MjOption::set_tolerance)
@@ -5785,6 +5871,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("userdata", &MjsBody::userdata, reference());
   emscripten::class_<MjsCamera>("MjsCamera")
     .property("alt", &MjsCamera::alt, reference())
+    .property("distortion", &MjsCamera::distortion)
     .property("element", &MjsCamera::element, reference())
     .property("focal_length", &MjsCamera::focal_length)
     .property("focal_pixel", &MjsCamera::focal_pixel)
@@ -5863,6 +5950,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("info", &MjsExclude::info, &MjsExclude::set_info, reference());
   emscripten::class_<MjsFlex>("MjsFlex")
     .property("activelayers", &MjsFlex::activelayers, &MjsFlex::set_activelayers)
+    .property("adhesion", &MjsFlex::adhesion, &MjsFlex::set_adhesion)
+    .property("adhesionside", &MjsFlex::adhesionside, &MjsFlex::set_adhesionside)
     .property("cellcount", &MjsFlex::cellcount)
     .property("conaffinity", &MjsFlex::conaffinity, &MjsFlex::set_conaffinity)
     .property("condim", &MjsFlex::condim, &MjsFlex::set_condim)
@@ -5881,12 +5970,12 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("gap", &MjsFlex::gap, &MjsFlex::set_gap)
     .property("group", &MjsFlex::group, &MjsFlex::set_group)
     .property("info", &MjsFlex::info, &MjsFlex::set_info, reference())
+    .property("ipc", &MjsFlex::ipc, &MjsFlex::set_ipc)
     .property("margin", &MjsFlex::margin, &MjsFlex::set_margin)
     .property("material", &MjsFlex::material, reference())
     .property("node", &MjsFlex::node, reference())
     .property("nodebody", &MjsFlex::nodebody, reference())
     .property("order", &MjsFlex::order, &MjsFlex::set_order)
-    .property("passive", &MjsFlex::passive, &MjsFlex::set_passive)
     .property("poisson", &MjsFlex::poisson, &MjsFlex::set_poisson)
     .property("priority", &MjsFlex::priority, &MjsFlex::set_priority)
     .property("radius", &MjsFlex::radius, &MjsFlex::set_radius)
@@ -5897,13 +5986,13 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("shear", &MjsFlex::shear, &MjsFlex::set_shear)
     .property("size", &MjsFlex::size)
     .property("solimp", &MjsFlex::solimp)
-    .property("solmix", &MjsFlex::solmix, &MjsFlex::set_solmix)
     .property("solref", &MjsFlex::solref)
     .property("stressyield", &MjsFlex::stressyield)
     .property("texcoord", &MjsFlex::texcoord, reference())
     .property("thickness", &MjsFlex::thickness, &MjsFlex::set_thickness)
     .property("vert", &MjsFlex::vert, reference())
     .property("vertbody", &MjsFlex::vertbody, reference())
+    .property("viscosity", &MjsFlex::viscosity, &MjsFlex::set_viscosity)
     .property("young", &MjsFlex::young, &MjsFlex::set_young);
   emscripten::class_<MjsFrame>("MjsFrame")
     .property("alt", &MjsFrame::alt, reference())
@@ -5944,7 +6033,6 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("rgba", &MjsGeom::rgba)
     .property("size", &MjsGeom::size)
     .property("solimp", &MjsGeom::solimp)
-    .property("solmix", &MjsGeom::solmix, &MjsGeom::set_solmix)
     .property("solref", &MjsGeom::solref)
     .property("surfacevel", &MjsGeom::surfacevel)
     .property("type", &MjsGeom::type, &MjsGeom::set_type)
@@ -5958,6 +6046,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("ncol", &MjsHField::ncol, &MjsHField::set_ncol)
     .property("nrow", &MjsHField::nrow, &MjsHField::set_nrow)
     .property("size", &MjsHField::size)
+    .property("texture", &MjsHField::texture, &MjsHField::set_texture, reference())
     .property("userdata", &MjsHField::userdata, reference());
   emscripten::class_<MjsJoint>("MjsJoint")
     .property("actfrclimited", &MjsJoint::actfrclimited, &MjsJoint::set_actfrclimited)
@@ -6039,6 +6128,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("info", &MjsMesh::info, &MjsMesh::set_info, reference())
     .property("material", &MjsMesh::material, &MjsMesh::set_material, reference())
     .property("maxhullvert", &MjsMesh::maxhullvert, &MjsMesh::set_maxhullvert)
+    .property("needhull", &MjsMesh::needhull, &MjsMesh::set_needhull)
     .property("needsdf", &MjsMesh::needsdf, &MjsMesh::set_needsdf)
     .property("octree_maxdepth", &MjsMesh::octree_maxdepth, &MjsMesh::set_octree_maxdepth)
     .property("plugin", &MjsMesh::plugin, reference())
@@ -6155,6 +6245,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("springlength", &MjsTendon::springlength)
     .property("springyield", &MjsTendon::springyield, &MjsTendon::set_springyield)
     .property("stiffness", &MjsTendon::stiffness)
+    .property("tensionref", &MjsTendon::tensionref, &MjsTendon::set_tensionref)
     .property("userdata", &MjsTendon::userdata, reference())
     .property("width", &MjsTendon::width, &MjsTendon::set_width);
   emscripten::class_<MjsText>("MjsText")
@@ -6163,6 +6254,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("info", &MjsText::info, &MjsText::set_info, reference());
   emscripten::class_<MjsTexture>("MjsTexture")
     .property("builtin", &MjsTexture::builtin, &MjsTexture::set_builtin)
+    .property("clip", &MjsTexture::clip)
+    .property("colors", &MjsTexture::colors, reference())
     .property("colorspace", &MjsTexture::colorspace, &MjsTexture::set_colorspace)
     .property("content_type", &MjsTexture::content_type, &MjsTexture::set_content_type, reference())
     .property("cubefiles", &MjsTexture::cubefiles, reference())
@@ -6170,19 +6263,28 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("element", &MjsTexture::element, reference())
     .property("embed", &MjsTexture::embed, &MjsTexture::set_embed)
     .property("file", &MjsTexture::file, &MjsTexture::set_file, reference())
+    .property("frequency", &MjsTexture::frequency)
     .property("gridlayout", &MjsTexture::gridlayout)
     .property("gridsize", &MjsTexture::gridsize)
     .property("height", &MjsTexture::height, &MjsTexture::set_height)
     .property("hflip", &MjsTexture::hflip, &MjsTexture::set_hflip)
     .property("info", &MjsTexture::info, &MjsTexture::set_info, reference())
+    .property("invert", &MjsTexture::invert, &MjsTexture::set_invert)
+    .property("levels", &MjsTexture::levels, &MjsTexture::set_levels)
     .property("mark", &MjsTexture::mark, &MjsTexture::set_mark)
     .property("markrgb", &MjsTexture::markrgb)
     .property("nchannel", &MjsTexture::nchannel, &MjsTexture::set_nchannel)
+    .property("params", &MjsTexture::params, reference())
+    .property("power", &MjsTexture::power, &MjsTexture::set_power)
     .property("random", &MjsTexture::random, &MjsTexture::set_random)
     .property("rgb1", &MjsTexture::rgb1)
     .property("rgb2", &MjsTexture::rgb2)
+    .property("seed", &MjsTexture::seed, &MjsTexture::set_seed)
+    .property("softness", &MjsTexture::softness, &MjsTexture::set_softness)
+    .property("stops", &MjsTexture::stops, reference())
     .property("type", &MjsTexture::type, &MjsTexture::set_type)
     .property("vflip", &MjsTexture::vflip, &MjsTexture::set_vflip)
+    .property("warp", &MjsTexture::warp, &MjsTexture::set_warp)
     .property("width", &MjsTexture::width, &MjsTexture::set_width);
   emscripten::class_<MjsTuple>("MjsTuple")
     .property("element", &MjsTuple::element, reference())
@@ -6191,8 +6293,10 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("objprm", &MjsTuple::objprm, reference())
     .property("objtype", &MjsTuple::objtype, reference());
   emscripten::class_<MjsWrap>("MjsWrap")
+    .property("capstan", &MjsWrap::capstan, &MjsWrap::set_capstan)
     .property("element", &MjsWrap::element, reference())
     .property("info", &MjsWrap::info, &MjsWrap::set_info, reference())
+    .property("turns", &MjsWrap::turns, &MjsWrap::set_turns)
     .property("type", &MjsWrap::type, &MjsWrap::set_type);
   emscripten::class_<MjvCamera>("MjvCamera")
     .constructor<>()
@@ -6244,6 +6348,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   emscripten::class_<MjvGLCamera>("MjvGLCamera")
     .constructor<>()
     .function("copy", &MjvGLCamera::copy, take_ownership())
+    .property("distortion", &MjvGLCamera::distortion)
     .property("forward", &MjvGLCamera::forward)
     .property("frustum_bottom", &MjvGLCamera::frustum_bottom, &MjvGLCamera::set_frustum_bottom)
     .property("frustum_center", &MjvGLCamera::frustum_center, &MjvGLCamera::set_frustum_center)
@@ -6253,6 +6358,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("frustum_width", &MjvGLCamera::frustum_width, &MjvGLCamera::set_frustum_width)
     .property("orthographic", &MjvGLCamera::orthographic, &MjvGLCamera::set_orthographic)
     .property("pos", &MjvGLCamera::pos)
+    .property("projection", &MjvGLCamera::projection, &MjvGLCamera::set_projection)
     .property("up", &MjvGLCamera::up);
   emscripten::class_<MjvGeom>("MjvGeom")
     .constructor<>()
@@ -6313,6 +6419,10 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("geomgroup", &MjvOption::geomgroup)
     .property("jointgroup", &MjvOption::jointgroup)
     .property("label", &MjvOption::label, &MjvOption::set_label)
+    .property("offset", &MjvOption::offset)
+    .property("sdf_axis", &MjvOption::sdf_axis, &MjvOption::set_sdf_axis)
+    .property("sdf_opacity", &MjvOption::sdf_opacity, &MjvOption::set_sdf_opacity)
+    .property("sdf_position", &MjvOption::sdf_position, &MjvOption::set_sdf_position)
     .property("sitegroup", &MjvOption::sitegroup)
     .property("skingroup", &MjvOption::skingroup)
     .property("tendongroup", &MjvOption::tendongroup);
@@ -6527,6 +6637,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   function("mj_transmission", &mj_transmission_wrapper);
   function("mj_version", &mj_version);
   function("mj_versionString", &mj_versionString_wrapper);
+  function("mj_wake", &mj_wake_wrapper);
   function("mjd_inverseFD", &mjd_inverseFD_wrapper);
   function("mjd_quatIntegrate", &mjd_quatIntegrate_wrapper);
   function("mjd_subQuat", &mjd_subQuat_wrapper);
@@ -6539,6 +6650,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   function("mjs_addEquality", &mjs_addEquality_wrapper);
   function("mjs_addExclude", &mjs_addExclude_wrapper);
   function("mjs_addFlex", &mjs_addFlex_wrapper);
+  function("mjs_addFlexDefault", &mjs_addFlexDefault_wrapper);
   function("mjs_addFrame", &mjs_addFrame_wrapper);
   function("mjs_addFreeJoint", &mjs_addFreeJoint_wrapper);
   function("mjs_addGeom", &mjs_addGeom_wrapper);
@@ -6641,6 +6753,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   function("mjs_getWrapTarget", &mjs_getWrapTarget_wrapper);
   function("mjs_isWarning", &mjs_isWarning_wrapper);
   function("mjs_makeFlex", &mjs_makeFlex_wrapper);
+  function("mjs_makeFlexDefault", &mjs_makeFlexDefault_wrapper);
   function("mjs_makeMesh", &mjs_makeMesh_wrapper);
   function("mjs_nextChild", &mjs_nextChild_wrapper);
   function("mjs_nextElement", &mjs_nextElement_wrapper);

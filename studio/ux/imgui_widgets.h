@@ -16,14 +16,16 @@
 #define MUJOCO_STUDIO_UX_IMGUI_WIDGETS_H_
 
 #include <cctype>
+#include <cinttypes>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -80,38 +82,47 @@ inline void CenteredBanner(const char* text, const ImVec4& color) {
 
 // FontAwesome icon codes.
 static constexpr const char ICON_FA_ADJUST[] = "\xEF\x81\x82";
+static constexpr const char ICON_FA_ANCHOR[] = "\xEF\x84\xBD";
 static constexpr const char ICON_FA_ARROWS[] = "\xEF\x81\x87";
 static constexpr const char ICON_FA_CAMERA[] = "\xEF\x80\xBD";
 static constexpr const char ICON_FA_CARET_LEFT[] = "\xEF\x83\x99";
 static constexpr const char ICON_FA_CARET_RIGHT[] = "\xEF\x83\x9A";
 static constexpr const char ICON_FA_CHECK_SQUARE_O[] = "\xEF\x81\x9D";
+static constexpr const char ICON_FA_CHEVRON_LEFT[] = "\xEF\x81\x93";
+static constexpr const char ICON_FA_CHEVRON_RIGHT[] = "\xEF\x81\x94";
 static constexpr const char ICON_FA_CIRCLE_O[] = "\xEF\x84\x8C";
 static constexpr const char ICON_FA_CIRCLE[] = "\xEF\x84\x91";
 static constexpr const char ICON_FA_COMMENT[] = "\xEF\x83\xA5";
 static constexpr const char ICON_FA_COPY[] = "\xEF\x83\x85";
 static constexpr const char ICON_FA_CROSSHAIRS[] = "\xEF\x81\x9B";
+static constexpr const char ICON_FA_DESKTOP[] = "\xEF\x84\x88";
 static constexpr const char ICON_FA_DIAMOND[] = "\xEF\x88\x99";
 static constexpr const char ICON_FA_DOWNLOAD[] = "\xEF\x80\x99";
 static constexpr const char ICON_FA_EJECT[] = "\xEF\x81\x92";
+static constexpr const char ICON_FA_ELLIPSIS_V[] = "\xEF\x85\x82";
 static constexpr const char ICON_FA_EXCLAMATION_TRIANGLE[] = "\xEF\x81\xB1";
 static constexpr const char ICON_FA_FAST_FORWARD[] = "\xEF\x81\x90";
 static constexpr const char ICON_FA_FLASK[] = "\xEF\x83\x83";
+static constexpr const char ICON_FA_INFO_CIRCLE[] = "\xEF\x81\x9A";
 static constexpr const char ICON_FA_MAGIC[] = "\xEF\x83\x90";
 static constexpr const char ICON_FA_MOON[] = "\xEF\x86\x86";
 static constexpr const char ICON_FA_PAINT_BRUSH[] = "\xEF\x87\xBC";
+static constexpr const char ICON_FA_PARAGRAPH[] = "\xEF\x87\x9D";
 static constexpr const char ICON_FA_PAUSE[] = "\xEF\x81\x8C";
+// Still-camera glyph (U+F030); ICON_FA_CAMERA above is video-camera (U+F03D).
+static constexpr const char ICON_FA_PHOTO_CAMERA[] = "\xEF\x80\xB0";
 static constexpr const char ICON_FA_PLAY[] = "\xEF\x81\x8B";
 static constexpr const char ICON_FA_PLUS[] = "\xEF\x81\xA7";
+static constexpr const char ICON_FA_QUESTION_CIRCLE[] = "\xEF\x81\x99";
 static constexpr const char ICON_FA_REFRESH[] = "\xEF\x80\xA1";
 static constexpr const char ICON_FA_REPEAT[] = "\xEF\x80\x9E";
 static constexpr const char ICON_FA_SQUARE_O[] = "\xEF\x87\x9B";
 static constexpr const char ICON_FA_SUN[] = "\xEF\x86\x85";
 static constexpr const char ICON_FA_TACHOMETER[] = "\xEF\x83\xA4";
+static constexpr const char ICON_FA_TIMES_CIRCLE[] = "\xEF\x81\x97";
 static constexpr const char ICON_FA_TRASH_CAN[] = "\xEF\x87\xB8";
 static constexpr const char ICON_FA_UNDO[] = "\xEF\x83\xA2";
 static constexpr const char ICON_FA_UPLOAD[] = "\xEF\x82\x93";
-
-using KeyValues = std::unordered_map<std::string, std::string>;
 
 // This is a workaround to fix compilation on gcc <= 12 and clang <= 16
 template <typename T>
@@ -119,33 +130,6 @@ struct dependent_false : std::false_type {};
 
 template <typename T>
 bool ImGui_Checkbox(const char* name, T& value);
-
-// Appends key/value pairs to an Ini file.
-void AppendIniSection(std::string& ini, const std::string& section, const KeyValues& key_values);
-
-// Reads key/value pairs from an Ini file section.
-KeyValues ReadIniSection(const std::string& contents, const std::string& section);
-
-template <typename T>
-T ReadIniValue(const KeyValues& key_values, const std::string& key, T def) {
-  auto iter = key_values.find(key);
-  if (iter == key_values.end()) {
-    return def;
-  }
-  if constexpr (std::is_same_v<T, int>) {
-    return std::stoi(iter->second);
-  } else if constexpr (std::is_same_v<T, float>) {
-    return std::stof(iter->second);
-  } else if constexpr (std::is_same_v<T, double>) {
-    return std::stod(iter->second);
-  } else if constexpr (std::is_same_v<T, std::string>) {
-    return iter->second;
-  } else if constexpr (std::is_enum_v<T>) {
-    return static_cast<T>(std::stoi(iter->second));
-  } else {
-    static_assert(dependent_false<T>::value, "Unsupported type");
-  }
-}
 
 enum class ScopedFont {
   kDefault = 0,
@@ -420,7 +404,7 @@ class ImGui_SpecElementTable : public ImGui_DataPtrTable {
       }
     } else if constexpr (std::is_same_v<T, int64_t>) {
       if (read_only_) {
-        ImGui::Text("%lld", val);
+        ImGui::Text("%" PRId64, val);
       } else {
         if (ImGui::InputScalarN("##", ImGuiDataType_S64, &val, 1)) {
           modified_ = true;
@@ -475,6 +459,52 @@ bool ImGui_SliderLog(const char* name, mjtNum* value, mjtNum min, mjtNum max);
 // clicked. Use after a widget to give it a visible reset affordance.
 bool ImGui_ResetButton(const char* id, const char* icon = ICON_FA_UNDO,
                        const char* tooltip = "Reset");
+
+// Draws muted text using ImGuiCol_TextDisabled without printf formatting.
+void ImGui_TextDisabled(const char* text, bool wrapped = false);
+
+// Shows `text` as a tooltip when the previous item is hovered, including when
+// that item is disabled. ImGui waits for the mouse to rest on the item first;
+// `immediate` skips that wait.
+void ImGui_SetItemTooltip(const char* text, bool immediate = false);
+
+// Draws a full-width, frame-height button with an optional left icon, label,
+// and a right-aligned shortcut keycap pill (hidden when the button is too
+// narrow). Returns true when clicked.
+bool ImGui_ShortcutButton(const char* id, const char* label, const char* shortcut = "",
+                          const char* icon = "", float pad_x = 6.0f);
+
+// One option of a segmented radio: a row of joined buttons, exactly one of
+// which is selected.
+struct RadioSegment {
+  std::string label;  // Drawn by ImGui_SegmentedRadio; icon radios ignore it.
+  std::string tooltip;
+  std::string disabled_tooltip;  // Replaces `tooltip` while disabled, if set.
+  bool enabled = true;           // A disabled segment ignores clicks.
+};
+
+// Paints the content of segment `index` inside `rect`, using `fg` for contrast
+// against the segment's fill color `bg` (also passed so icons can erase parts
+// of themselves with `bg`).
+using RadioSegmentDrawFn = std::function<void(int index, const ImRect& rect, ImU32 fg, ImU32 bg)>;
+
+// Draws `segments` at the cursor as a frame-height row of joined text buttons.
+// `*selected` must index a segment; clicking an enabled segment selects it.
+// Returns true when `*selected` changed.
+bool ImGui_SegmentedRadio(const char* id, std::span<const RadioSegment> segments, int* selected);
+
+// Like ImGui_SegmentedRadio, but every segment is `size` (both dimensions must
+// be positive) and is painted by `draw_icon`, so the row is exactly
+// segments.size() * size.x wide.
+bool ImGui_SegmentedIconRadio(const char* id, std::span<const RadioSegment> segments, int* selected,
+                              ImVec2 size, const RadioSegmentDrawFn& draw_icon);
+
+// Draws a compact square icon button on the right edge of the current window's
+// title bar (or its dock node's tab bar when docked), beside any close button.
+// Highlights with ImGuiCol_ButtonActive while `active` is true, and returns
+// true when clicked.
+bool ImGui_TitleBarIconButton(const char* id, const char* icon, bool active = false,
+                              const char* tooltip = "");
 
 template <typename T>
 bool ImGui_Checkbox(const char* name, T& value) {
@@ -571,6 +601,26 @@ bool ImGui_ButtonToggle(const char* label, T* boolean, const ImVec2& size = ImVe
                           std::string(*boolean ? ICON_FA_CHECK_SQUARE_O : ICON_FA_SQUARE_O) + "  " +
                           label;
   if (ImGui::Button(txt.c_str(), size)) {
+    *boolean = !(*boolean);
+    return true;
+  }
+  return false;
+}
+
+// Compact icon-only (or short-label) toolbar toggle that flips *boolean and
+// highlights using the theme's active button color while on (unlike
+// ImGui_ButtonToggle's checkbox-styled panel button or ImGui_ColorButton's
+// caller-managed custom-accent button).
+template <typename T>
+bool ImGui_IconToggle(const char* label, T* boolean, const ImVec2& size = ImVec2(0, 0)) {
+  static_assert(std::is_integral_v<T>, "Toggle only supports integral types.");
+
+  ScopedStyle style;
+  if (*boolean) {
+    style.Color(ImGuiCol_Button, ImGuiCol_ButtonActive);
+    style.Color(ImGuiCol_ButtonHovered, ImGuiCol_ButtonActive);
+  }
+  if (ImGui::Button(label, size)) {
     *boolean = !(*boolean);
     return true;
   }
@@ -730,11 +780,12 @@ bool ImGui_LogStepper(const char* name, T* value, ImGuiOpts<T> opts = {}) {
   return changed;
 }
 
-// Returns true if the given chord is has _just_ been pressed in this frame.
+// Returns true if the given chord has _just_ been pressed in this frame and
+// has not been claimed by an active widget or focused ImGui::Shortcut().
 // (This is opposed to "Pressed" which means the chord is active, i.e. the user
 // is holding down the keys.)
 inline bool ImGui_IsChordJustPressed(ImGuiKeyChord chord) {
-  return ImGui::IsKeyChordPressed(chord, 0);
+  return ImGui::IsKeyChordPressed(chord, ImGuiInputFlags_None, ImGuiKeyOwner_NoOwner);
 }
 
 // Stateful button that displays the given color when active, and shows a
@@ -812,9 +863,6 @@ inline bool BeginBoxSection(const char* id, ImGuiTableFlags extra_flags = 0) {
 
 inline void EndBoxSection() { ImGui::EndTable(); }
 
-// Saves the given contents to the clipboard if the clipboard is available.
-void MaybeSaveToClipboard(const std::string& contents);
-
 // Returns the expected width of a UI label based on MuJoCo visualization flags.
 float GetExpectedLabelWidth();
 
@@ -863,10 +911,6 @@ void DrawTextAt(const char* text, float x, float y, float z);
 // into part of the window.
 void DrawTextAtInRect(const char* text, float x, float y, float z, const ImVec4& rect);
 
-// Height of Studio's status bar (and of the web viewer's role bar, which
-// stands in for it) in logical pixels, before DPI and font scaling.
-constexpr float kStatusBarHeight = 32.0f;
-
 // Grid position for overlays within a viewport rectangle.
 enum class OverlayPos {
   kTopLeft,
@@ -895,6 +939,19 @@ void EndOverlay();
 void TextOverlay(const char* id, OverlayPos pos, ImVec4 workspace_rect, const char* text,
                  ImVec4 color = ImVec4(0, 0, 0, 0), float font_scale = 1.0f, float alpha = 0.8f,
                  float min_width = 0.0f);
+
+// Strips any unconsumed left-mouse button events queued in Dear ImGui's
+// InputEventsQueue when `io.MouseDown[ImGuiMouseButton_Left]` is still false
+// (e.g. a single-finger TouchScreen press held back by ImGui's input-trickle
+// rule on Frame N when a second finger lands on Frame N+1).
+void StripUnconsumedTouchMousePress();
+
+// Returns true if `pos` (in ImGui screen coordinates) hits any visible,
+// mouse-interactive Dear ImGui window (respecting dockspace passthrough holes),
+// or if any popup/modal is open. Used to hit-test a multi-touch gesture's
+// initial midpoint even on frames where the synthetic cursor is parked
+// off-screen to cancel a single-finger press.
+bool HitTestImGuiWindows(ImVec2 pos);
 
 }  // namespace mujoco::studio
 

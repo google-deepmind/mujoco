@@ -16,6 +16,7 @@
 #define MUJOCO_PYTHON_ERRORS_H_
 
 #include <array>
+#include <atomic>
 #include <csetjmp>
 #include <cstdio>
 #include <stdexcept>
@@ -57,37 +58,84 @@ class ErrorBase : public pybind11::builtin_exception {
   virtual ~ErrorBase() = default;
 
   static PyObject* GetPyExc() {
-    static PyObject* const e = []() {
-      pybind11::gil_scoped_acquire gil;
-      std::string unique_identifier = "__MUJOCO_ERROR_";
-      unique_identifier += T::kName;
-      pybind11::str py_builtin_identifier(unique_identifier);
+    static std::atomic<PyObject*> cached{nullptr};
+    if (PyObject* e = cached.load(std::memory_order_acquire)) {
+      return e;
+    }
+    pybind11::gil_scoped_acquire gil;
 
-      // We can end up here while handling another Python exception.
-      // Temporarily clear the Python error indicator since we need to interact
-      // with the interpreter.
-      struct PyErrCache {
-        PyErrCache() { PyErr_Fetch(&type, &value, &traceback); }
-        ~PyErrCache() { if (type) PyErr_Restore(type, value, traceback); }
-        PyObject* type;
-        PyObject* value;
-        PyObject* traceback;
-      };
-      PyErrCache err_cache;
+    // We can end up here while handling another Python exception.
+    // Temporarily clear the Python error indicator since we need to interact
+    // with the interpreter.
+    struct PyErrCache {
+      PyErrCache() { PyErr_Fetch(&type, &value, &traceback); }
+      ~PyErrCache() { if (type) PyErr_Restore(type, value, traceback); }
+      PyObject* type;
+      PyObject* value;
+      PyObject* traceback;
+    };
+    PyErrCache err_cache;
 
-      pybind11::handle builtins(PyEval_GetBuiltins());
-      if (!builtins.contains(py_builtin_identifier)) {
-        std::string full_name = "mujoco.";
-        full_name += T::kName;
-        auto ret =
-            PyErr_NewException(full_name.c_str(), PyExc_Exception, nullptr);
-        builtins[py_builtin_identifier] = pybind11::handle(ret);
-        return ret;
-      } else {
-        return builtins[py_builtin_identifier].ptr();
+    std::string unique_identifier = "__MUJOCO_ERROR_";
+    unique_identifier += T::kName;
+    PyObject* raw_identifier = PyUnicode_FromStringAndSize(
+        unique_identifier.data(),
+        static_cast<Py_ssize_t>(unique_identifier.size()));
+    if (raw_identifier == nullptr) {
+      PyErr_Clear();
+      return PyExc_RuntimeError;
+    }
+    pybind11::object py_builtin_identifier =
+        pybind11::reinterpret_steal<pybind11::object>(raw_identifier);
+    PyObject* builtins = PyEval_GetBuiltins();
+    if (builtins == nullptr) {
+      PyErr_Clear();
+      return PyExc_RuntimeError;
+    }
+    PyObject* ret = nullptr;
+#if PY_VERSION_HEX >= 0x030d0000 && !defined(Py_LIMITED_API)
+    int rc = PyDict_GetItemRef(builtins, py_builtin_identifier.ptr(), &ret);
+    if (rc == 0) {
+      std::string full_name = "mujoco.";
+      full_name += T::kName;
+      PyObject* created =
+          PyErr_NewException(full_name.c_str(), PyExc_Exception, nullptr);
+      if (created != nullptr) {
+        rc = PyDict_SetDefaultRef(builtins, py_builtin_identifier.ptr(),
+                                  created, &ret);
+        Py_DECREF(created);
       }
-    }();
-    return e;
+    }
+    if (rc < 0 || ret == nullptr) {
+      PyErr_Clear();
+      return PyExc_RuntimeError;
+    }
+#else
+    ret = PyDict_GetItemWithError(builtins, py_builtin_identifier.ptr());
+    if (ret != nullptr) {
+      Py_INCREF(ret);
+    } else if (!PyErr_Occurred()) {
+      std::string full_name = "mujoco.";
+      full_name += T::kName;
+      ret = PyErr_NewException(full_name.c_str(), PyExc_Exception, nullptr);
+      if (ret != nullptr &&
+          PyDict_SetItem(builtins, py_builtin_identifier.ptr(), ret) < 0) {
+        Py_CLEAR(ret);
+      }
+    }
+    if (ret == nullptr) {
+      PyErr_Clear();
+      return PyExc_RuntimeError;
+    }
+#endif
+    PyObject* expected = nullptr;
+    if (!cached.compare_exchange_strong(expected, ret,
+                                        std::memory_order_release,
+                                        std::memory_order_acquire)) {
+      Py_DECREF(ret);
+      return expected;
+    }
+    return ret;
   }
 
   void set_error() const override { PyErr_SetString(T::GetPyExc(), what()); }

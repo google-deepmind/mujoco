@@ -16,14 +16,19 @@
 
 #include <array>
 #include <cstdint>
+#include <exception>
+#include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <implot.h>
 #include <implot_internal.h>
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include <mujoco/studio/sim/sim_history.h>
 #include <mujoco/studio/sim/step_control.h>
@@ -31,10 +36,15 @@
 #include <mujoco/studio/ux/console.h>
 #include <mujoco/studio/ux/gui.h>
 #include <mujoco/studio/ux/gui_helpers.h>
+#include <mujoco/studio/ux/imgui_widgets.h>
+#include <mujoco/studio/ux/ini_settings.h>
 #include <mujoco/studio/ux/interaction.h>
 #include <mujoco/studio/ux/picture_gui.h>
+#include <mujoco/studio/ux/status_bar.h>
+#include <mujoco/studio/ux/theme.h>
 #include "specs_wrapper.h"
 #include "structs.h"
+#include "studio/batch_view_py.h"
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -120,6 +130,66 @@ bool UnwindImGuiFrame() {
   return true;
 }
 
+using RgbaTuple = std::tuple<float, float, float, float>;
+using ButtonColorTuple = std::tuple<RgbaTuple, RgbaTuple, RgbaTuple>;
+
+RgbaTuple ColorTuple(const ImVec4& c) {
+  return {c.x, c.y, c.z, c.w};
+}
+
+ButtonColorTuple ButtonColorTuples(const mujoco::studio::ButtonColors& c) {
+  return {ColorTuple(c.text), ColorTuple(c.hover), ColorTuple(c.active)};
+}
+
+// Reports a bad radio selection to Python; the C++ widgets abort on one.
+void CheckRadioSelection(int selected, size_t count) {
+  if (selected < 0 || static_cast<size_t>(selected) >= count) {
+    throw py::index_error("selected index " + std::to_string(selected) +
+                          " is not one of the " + std::to_string(count) +
+                          " segments");
+  }
+}
+
+// Binds mujoco::studio::IniSettings.
+void RegisterIniSettings(py::module_& m) {
+  using mujoco::studio::IniSettings;
+  const auto no_gil = py::call_guard<py::gil_scoped_release>();
+
+  m.attr("DEFAULT_INI_PATH") = std::string(mujoco::studio::kDefaultIniPath);
+
+  py::class_<IniSettings>(
+      m, "IniSettings",
+      "Shared INI persistence for Dear ImGui layout and [Studio][*] sections.")
+      .def(py::init([](std::string ini_path, std::string default_ini_path) {
+             return IniSettings({
+                 .ini_path = std::move(ini_path),
+                 .default_ini_path = std::move(default_ini_path),
+             });
+           }),
+           py::arg("ini_path") = std::string(mujoco::studio::kDefaultIniPath),
+           py::arg("default_ini_path") = "")
+      .def("load", &IniSettings::Load, no_gil,
+           "Loads settings from ini_path or default_ini_path; returns True if "
+           "loaded.")
+      .def("save", &IniSettings::Save, no_gil,
+           "Writes Dear ImGui layout and Studio sections to ini_path.")
+      .def("reset", &IniSettings::Reset, no_gil,
+           "Deletes ini_path, clears open-window state, and reloads any "
+           "fallback.")
+      .def("apply_window_state_storage", &IniSettings::ApplyWindowStateStorage,
+           no_gil,
+           "Applies pending collapsing-header state to submitted windows.")
+      .def("get", &IniSettings::Get, py::arg("section"), py::arg("key"),
+           py::arg("default"),
+           "Returns a numeric value from [Studio][section], or default.")
+      .def("set", &IniSettings::Set, py::arg("section"), py::arg("key"),
+           py::arg("value"), "Stores a numeric value in [Studio][section].")
+      .def("get_theme", &IniSettings::GetTheme, py::arg("default"),
+           "Returns the theme from [Studio][UX], or default.")
+      .def("set_theme", &IniSettings::SetTheme, py::arg("theme"),
+           "Stores the theme in [Studio][UX].");
+}
+
 }  // namespace
 
 namespace mujoco::python::studio {
@@ -150,18 +220,15 @@ void InitUx(py::module_& m) {
       .def_property(
           "sim_head_time",
           [](const UxState& self) { return self.timeline.sim_head_time; },
-          [](UxState& self, double val) { self.timeline.sim_head_time = val; }
-      )
+          [](UxState& self, double val) { self.timeline.sim_head_time = val; })
       .def_property(
           "history_size",
           [](const UxState& self) { return self.timeline.history_size; },
-          [](UxState& self, int val) { self.timeline.SetHistorySize(val); }
-      )
+          [](UxState& self, int val) { self.timeline.SetHistorySize(val); })
       .def_property(
           "history_index",
           [](const UxState& self) { return self.timeline.history_index; },
-          [](UxState& self, int val) { self.timeline.SetHistoryIndex(val); }
-      )
+          [](UxState& self, int val) { self.timeline.SetHistoryIndex(val); })
       .def_property(
           "watch_field_name",
           [](const UxState& self) {
@@ -179,6 +246,195 @@ void InitUx(py::module_& m) {
         mujoco::studio::SetupTheme(theme);
       },
       py::arg("theme"), "Set up Dear ImGui visual theme.");
+
+  m.def(
+      "has_light_background",
+      []() {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::HasLightBackground();
+      },
+      "Returns True when the active ImGui style has a light background "
+      "(False if no ImGui context is current).");
+
+  m.def(
+      "log_level_color",
+      [](int level) {
+        if (level < mjLOG_DEBUG || level > mjLOG_ERROR) {
+          throw py::value_error("Invalid mjtLogLevel value: " +
+                                std::to_string(level));
+        }
+        py::gil_scoped_release no_gil;
+        return ColorTuple(
+            mujoco::studio::LogLevelColor(static_cast<mjtLogLevel>(level)));
+      },
+      py::arg("level"),
+      "Returns the theme-adapted RGBA color (r, g, b, a) for an mjtLogLevel.");
+
+  py::class_<mujoco::studio::ButtonColors>(m, "ButtonColors")
+      .def_property_readonly(
+          "text",
+          [](const mujoco::studio::ButtonColors& c) {
+            return ColorTuple(c.text);
+          },
+          "Text RGBA color tuple.")
+      .def_property_readonly(
+          "hover",
+          [](const mujoco::studio::ButtonColors& c) {
+            return ColorTuple(c.hover);
+          },
+          "Hover background RGBA color tuple.")
+      .def_property_readonly(
+          "active",
+          [](const mujoco::studio::ButtonColors& c) {
+            return ColorTuple(c.active);
+          },
+          "Active background RGBA color tuple.")
+      .def(
+          "__eq__",
+          [](const mujoco::studio::ButtonColors& a,
+             const mujoco::studio::ButtonColors& b) {
+            return ButtonColorTuples(a) == ButtonColorTuples(b);
+          },
+          py::is_operator());
+
+  m.def(
+      "positive_button_colors",
+      []() {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::PositiveButtonColors();
+      },
+      "Returns ButtonColors (text, hover, active RGBA tuples) for a quiet "
+      "green button.");
+
+  m.def(
+      "destructive_button_colors",
+      []() {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::DestructiveButtonColors();
+      },
+      "Returns ButtonColors (text, hover, active RGBA tuples) for a quiet "
+      "red button.");
+
+  m.def(
+      "text_disabled",
+      [](const std::string& text, bool wrapped) {
+        py::gil_scoped_release no_gil;
+        mujoco::studio::ImGui_TextDisabled(text.c_str(), wrapped);
+      },
+      py::arg("text"), py::kw_only(), py::arg("wrapped") = false,
+      "Draws muted text using ImGui's TextDisabled color.");
+
+  m.def(
+      "set_item_tooltip",
+      [](const std::string& text, bool immediate) {
+        py::gil_scoped_release no_gil;
+        mujoco::studio::ImGui_SetItemTooltip(text.c_str(), immediate);
+      },
+      py::arg("text"), py::kw_only(), py::arg("immediate") = false,
+      "Shows a tooltip when the previous item is hovered, even if that item "
+      "is disabled; with immediate it appears without ImGui's hover delay.");
+
+  m.def(
+      "shortcut_button",
+      [](const std::string& id, const std::string& label,
+         const std::string& shortcut, const std::string& icon, float pad_x) {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::ImGui_ShortcutButton(
+            id.c_str(), label.c_str(), shortcut.c_str(), icon.c_str(), pad_x);
+      },
+      py::arg("id"), py::arg("label"), py::kw_only(), py::arg("shortcut") = "",
+      py::arg("icon") = "", py::arg("pad_x") = 6.0f,
+      "Draws a full-width, frame-height button with optional left icon, "
+      "label, and right-aligned shortcut pill. Returns True when clicked.");
+
+  py::class_<mujoco::studio::RadioSegment>(m, "RadioSegment")
+      .def(py::init<std::string, std::string, std::string, bool>(),
+           py::arg("label") = "", py::arg("tooltip") = "",
+           py::arg("disabled_tooltip") = "", py::arg("enabled") = true)
+      .def_readwrite("label", &mujoco::studio::RadioSegment::label)
+      .def_readwrite("tooltip", &mujoco::studio::RadioSegment::tooltip)
+      .def_readwrite("disabled_tooltip",
+                     &mujoco::studio::RadioSegment::disabled_tooltip)
+      .def_readwrite("enabled", &mujoco::studio::RadioSegment::enabled);
+
+  m.def(
+      "segmented_radio",
+      [](const std::string& id,
+         const std::vector<mujoco::studio::RadioSegment>& segments,
+         int selected) {
+        CheckRadioSelection(selected, segments.size());
+        py::gil_scoped_release no_gil;
+        const bool changed = mujoco::studio::ImGui_SegmentedRadio(
+            id.c_str(), segments, &selected);
+        return std::make_tuple(changed, selected);
+      },
+      py::arg("id"), py::arg("segments"), py::arg("selected"),
+      "Draws the segments as a row of joined text buttons, exactly one of "
+      "which is selected. Clicking an enabled segment selects it. Returns "
+      "(changed, selected).");
+
+  m.def(
+      "segmented_icon_radio",
+      [](const std::string& id,
+         const std::vector<mujoco::studio::RadioSegment>& segments,
+         int selected, std::pair<float, float> size, py::function draw_icon) {
+        CheckRadioSelection(selected, segments.size());
+        if (!(size.first > 0.0f && size.second > 0.0f)) {
+          throw py::value_error("size dimensions must be positive");
+        }
+        // The GIL is held throughout: draw_icon calls back into Python.
+        // Capture any exception instead of unwinding through the C++ widget
+        // library, which may be built with exceptions disabled, and let the
+        // radio finish closing its ImGui group and ID scopes first.
+        std::exception_ptr callback_error;
+        const bool changed = mujoco::studio::ImGui_SegmentedIconRadio(
+            id.c_str(), segments, &selected, ImVec2(size.first, size.second),
+            [&draw_icon, &callback_error](int index, const ImRect& rect,
+                                          ImU32 fg, ImU32 bg) {
+              if (callback_error) return;
+              try {
+                draw_icon(index, std::make_pair(rect.Min.x, rect.Min.y),
+                          std::make_pair(rect.Max.x, rect.Max.y), fg, bg);
+              } catch (...) {
+                callback_error = std::current_exception();
+              }
+            });
+        if (callback_error) {
+          std::rethrow_exception(callback_error);
+        }
+        return std::make_tuple(changed, selected);
+      },
+      py::arg("id"), py::arg("segments"), py::arg("selected"), py::arg("size"),
+      py::arg("draw_icon"),
+      "Like segmented_radio, but every segment has the given (width, height) "
+      "size and is painted by draw_icon(index, rect_min, rect_max, fg, bg). "
+      "The rect corners are (x, y) tuples; fg and bg are packed ImGui colors "
+      "for the content and for the segment's fill. Returns (changed, "
+      "selected).");
+
+  m.def(
+      "title_bar_icon_button",
+      [](const std::string& id, const std::string& icon, bool active,
+         const std::string& tooltip) {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::ImGui_TitleBarIconButton(
+            id.c_str(), icon.c_str(), active, tooltip.c_str());
+      },
+      py::arg("id"), py::arg("icon"), py::kw_only(), py::arg("active") = false,
+      py::arg("tooltip") = "",
+      "Draws a compact square icon button on the right edge of the current "
+      "window's title bar (or dock tab bar when docked), beside any close "
+      "button. Returns True when clicked.");
+
+  // FontAwesome 4 glyphs from Studio's bundled icon font (imgui_widgets.h).
+  m.attr("ICON_FA_CHEVRON_LEFT") = mujoco::studio::ICON_FA_CHEVRON_LEFT;
+  m.attr("ICON_FA_CHEVRON_RIGHT") = mujoco::studio::ICON_FA_CHEVRON_RIGHT;
+  m.attr("ICON_FA_COMMENT") = mujoco::studio::ICON_FA_COMMENT;
+  m.attr("ICON_FA_DESKTOP") = mujoco::studio::ICON_FA_DESKTOP;
+  m.attr("ICON_FA_EXCLAMATION_TRIANGLE") =
+      mujoco::studio::ICON_FA_EXCLAMATION_TRIANGLE;
+  m.attr("ICON_FA_PHOTO_CAMERA") = mujoco::studio::ICON_FA_PHOTO_CAMERA;
+  m.attr("ICON_FA_QUESTION_CIRCLE") = mujoco::studio::ICON_FA_QUESTION_CIRCLE;
 
   m.def(
       "set_imgui_context",
@@ -209,15 +465,42 @@ void InitUx(py::module_& m) {
 
   m.def(
       "configure_docking_layout",
-      [](bool show_toolbar, bool show_status_bar) {
+      [](bool show_toolbar, float status_bar_height) {
         py::gil_scoped_release no_gil;
         ImVec4 r = mujoco::studio::ConfigureDockingLayout(show_toolbar,
-                                                          show_status_bar);
+                                                          status_bar_height);
         return std::make_tuple(r.x, r.y, r.z, r.w);
       },
-      py::arg("show_toolbar") = true, py::arg("show_status_bar") = true,
+      py::arg("show_toolbar") = true, py::arg("status_bar_height") = 0.0f,
       "Configure the docking layout with Options (left) and Inspector (right) "
-      "panes. Returns (x, y, w, h) of the central workspace area.");
+      "panes, reserving status_bar_height pixels at the bottom (0 when "
+      "hidden). Returns (x, y, w, h) of the central workspace area.");
+
+  m.def(
+      "get_dock_nodes",
+      []() {
+        mujoco::studio::DockNodes nodes;
+        {
+          py::gil_scoped_release no_gil;
+          nodes = mujoco::studio::GetDockNodes();
+        }
+        // Omit zero (absent) dock IDs from the returned dict.
+        py::dict result;
+        auto add = [&](const char* key, ImGuiID id) {
+          if (id != 0) result[py::str(key)] = id;
+        };
+        add("root", nodes.root);
+        add("main", nodes.main);
+        add("options", nodes.options);
+        add("inspector", nodes.inspector);
+        add("properties", nodes.properties);
+        add("console", nodes.console);
+        add("profiler", nodes.profiler);
+        return result;
+      },
+      "Returns a dict mapping standard Studio dock node names ('root', 'main', "
+      "'options', 'inspector', 'properties', 'console', 'profiler') to their "
+      "non-zero Dear ImGui dock IDs.");
 
   m.def(
       "step_control_gui",
@@ -341,45 +624,7 @@ void InitUx(py::module_& m) {
       },
       py::arg("theme"), "Render the Theme menu. Returns (changed, theme).");
 
-  m.def("get_default_ini_path", &mujoco::studio::GetDefaultIniPath,
-        "Returns the default INI configuration file path (~/.mujoco.ini).");
-
-  m.def(
-      "load_theme",
-      [](const std::string& ini_path, mujoco::studio::GuiTheme def_theme) {
-        py::gil_scoped_release no_gil;
-        return mujoco::studio::LoadTheme(ini_path, def_theme);
-      },
-      py::arg("ini_path") = "",
-      py::arg("def_theme") = mujoco::studio::GuiTheme::kLight,
-      "Loads the GUI theme from an INI file.");
-
-  m.def(
-      "load_settings",
-      [](const std::string& ini_path, mujoco::studio::GuiTheme def_theme) {
-        py::gil_scoped_release no_gil;
-        return mujoco::studio::LoadSettings(ini_path, def_theme);
-      },
-      py::arg("ini_path") = "",
-      py::arg("def_theme") = mujoco::studio::GuiTheme::kLight,
-      "Loads settings and theme from an INI file into ImGui.");
-
-  m.def(
-      "save_settings",
-      [](mujoco::studio::GuiTheme theme, const std::string& ini_path) {
-        py::gil_scoped_release no_gil;
-        mujoco::studio::SaveSettings(theme, ini_path);
-      },
-      py::arg("theme"), py::arg("ini_path") = "",
-      "Saves settings and theme to an INI file.");
-
-  m.def(
-      "reset_config",
-      [](const std::string& ini_path) {
-        py::gil_scoped_release no_gil;
-        mujoco::studio::ResetConfig(ini_path);
-      },
-      py::arg("ini_path") = "", "Resets the configuration INI file.");
+  RegisterIniSettings(m);
 
   m.def(
       "label_selection_gui",
@@ -468,21 +713,23 @@ void InitUx(py::module_& m) {
   m.def(
       "rendering_gui",
       [](const mujoco::python::MjModelWrapper& model,
-         mujoco::python::MjvOptionWrapper& vis_options,
-         RenderFlags& render_flags) {
+         mujoco::python::MjvOptionWrapper& vis_options) {
         py::gil_scoped_release no_gil;
-        mjtByte flags[mjNRNDFLAG] = {0};
-        for (int i = 0; i < mjNRNDFLAG; ++i) {
-          flags[i] = render_flags.flags[i];
-        }
-        mujoco::studio::RenderingGui(model.get(), vis_options.get(), flags,
+        mujoco::studio::RenderingGui(model.get(), vis_options.get(), nullptr,
                                      150.0f);
-        for (int i = 0; i < mjNRNDFLAG; ++i) {
-          render_flags.flags[i] = flags[i];
-        }
       },
-      py::arg("model"), py::arg("vis_options"), py::arg("render_flags"),
-      "Render the rendering settings UI. Modifies render_flags in place.");
+      py::arg("model"), py::arg("vis_options"),
+      "Render the rendering settings UI.");
+
+  m.def(
+      "render_opts_gui",
+      [](mjrfRenderOpts& render_opts, mjrDrawMode draw_mode) -> mjrDrawMode {
+        py::gil_scoped_release no_gil;
+        mujoco::studio::RenderOptsGui(&render_opts, &draw_mode);
+        return draw_mode;
+      },
+      py::arg("render_opts"), py::arg("draw_mode"),
+      "Render the render options UI. Returns the new draw mode.");
 
   m.def(
       "groups_gui",
@@ -670,8 +917,54 @@ void InitUx(py::module_& m) {
         return show_console;
       },
       py::arg("show_console"),
-      "Renders the Studio Console status bar summary. Returns updated "
-      "show_console state.");
+      "Renders the Console summary button in the status bar; returns whether "
+      "the Console window should be shown.");
+
+  m.def(
+      "status_bar_height",
+      []() {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::StatusBarHeight();
+      },
+      "Returns the DPI- and font-scaled height of the native status bar in "
+      "logical pixels.");
+
+  m.def(
+      "status_bar_separator",
+      []() {
+        py::gil_scoped_release no_gil;
+        mujoco::studio::StatusBarSeparator();
+      },
+      "Draws a dot separator between status bar items on the current line.");
+
+  py::enum_<mujoco::studio::StatusBarAlignment>(m, "StatusBarAlignment")
+      .value("LEFT", mujoco::studio::StatusBarAlignment::kLeft)
+      .value("RIGHT", mujoco::studio::StatusBarAlignment::kRight);
+
+  m.def(
+      "begin_status_bar_window",
+      [](mujoco::studio::StatusBarAlignment align,
+         std::optional<std::array<float, 4>> status_bar_window) {
+        py::gil_scoped_release no_gil;
+        if (status_bar_window.has_value()) {
+          const ImVec4 rect((*status_bar_window)[0], (*status_bar_window)[1],
+                            (*status_bar_window)[2], (*status_bar_window)[3]);
+          return mujoco::studio::BeginStatusBarWindow(align, &rect);
+        }
+        return mujoco::studio::BeginStatusBarWindow(align, nullptr);
+      },
+      py::arg("align") = mujoco::studio::StatusBarAlignment::kLeft,
+      py::arg("status_bar_window") = std::nullopt,
+      "Opens (or appends to) the StatusBar window on the requested side; "
+      "call end_status_bar_window() only when this returns True.");
+
+  m.def(
+      "end_status_bar_window",
+      []() {
+        py::gil_scoped_release no_gil;
+        mujoco::studio::EndStatusBarWindow();
+      },
+      "Closes a StatusBar section opened by begin_status_bar_window().");
 
   m.attr("FREE_CAMERA_IDX") = mujoco::studio::kFreeCameraIdx;
   m.attr("TUMBLE_CAMERA_IDX") = mujoco::studio::kTumbleCameraIdx;
@@ -692,15 +985,42 @@ void InitUx(py::module_& m) {
       [](const mujoco::python::MjModelWrapper& model,
          const mujoco::python::MjDataWrapper& data,
          mujoco::python::MjvCameraWrapper& cam,
-         mujoco::studio::CameraMotion motion, mjtNum dx, mjtNum dy) {
+         mujoco::studio::CameraMotion motion, mjtNum dx, mjtNum dy,
+         float aspect_ratio) {
         py::gil_scoped_release no_gil;
         mujoco::studio::MoveCamera(model.get(), data.get(), cam.get(), motion,
-                                   dx, dy);
+                                   dx, dy, aspect_ratio);
       },
       py::arg("model"), py::arg("data"), py::arg("cam"), py::arg("motion"),
-      py::arg("dx"), py::arg("dy"), "Moves the given camera.");
+      py::arg("dx"), py::arg("dy"), py::arg("aspect_ratio") = 1.0f,
+      "Moves the given camera.");
 
   m.attr("MIN_FLY_SPEED") = mujoco::studio::kMinFlySpeed;
+  m.attr("TOUCH_PICK_TOLERANCE_PX") = mujoco::studio::kTouchPickTolerancePx;
+  m.def(
+      "is_touch_screen",
+      []() {
+        return ImGui::GetCurrentContext() != nullptr &&
+               ImGui::GetIO().MouseSource == ImGuiMouseSource_TouchScreen;
+      },
+      "Returns True when Dear ImGui's current mouse input source is a direct "
+      "touchscreen.");
+
+  m.def(
+      "view_camera",
+      [](const mujoco::python::MjModelWrapper& model,
+         const mujoco::python::MjDataWrapper& data,
+         const mujoco::python::MjvCameraWrapper& camera, float aspect_ratio) {
+        const mjrCamera gl_camera = mujoco::studio::ViewCamera(
+            model.get(), data.get(), camera.get(), aspect_ratio);
+        py::object py_cam = py::module_::import("mujoco").attr("MjvGLCamera")();
+        *py_cam.cast<mujoco::python::MjvGLCameraWrapper*>()->get() = gl_camera;
+        return py_cam;
+      },
+      py::arg("model"), py::arg("data"), py::arg("camera"),
+      py::arg("aspect_ratio"),
+      "Derives the GL camera for a Studio primary viewport, applying fovy "
+      "along the shorter viewport axis for free and tracking cameras.");
 
   m.def(
       "move_camera_with_mouse",
@@ -751,15 +1071,15 @@ void InitUx(py::module_& m) {
          const mujoco::python::MjDataWrapper& data,
          const mujoco::python::MjvCameraWrapper& cam,
          mujoco::python::MjvPerturbWrapper& pert, int action, mjtNum reldx,
-         mjtNum reldy) {
+         mjtNum reldy, float aspect_ratio) {
         py::gil_scoped_release no_gil;
         mujoco::studio::MovePerturb(model.get(), data.get(), cam.get(),
                                     pert.get(), static_cast<mjtMouse>(action),
-                                    reldx, reldy);
+                                    reldx, reldy, aspect_ratio);
       },
       py::arg("model"), py::arg("data"), py::arg("cam"), py::arg("pert"),
       py::arg("action"), py::arg("reldx"), py::arg("reldy"),
-      "Moves mouse perturbation.");
+      py::arg("aspect_ratio") = 1.0f, "Moves mouse perturbation.");
 
   py::class_<mujoco::studio::PickResult>(m, "PickResult")
       .def_readwrite("dist", &mujoco::studio::PickResult::dist)
@@ -782,15 +1102,67 @@ void InitUx(py::module_& m) {
       "Pick",
       [](const mujoco::python::MjModelWrapper& model,
          const mujoco::python::MjDataWrapper& data,
-         const mujoco::python::MjvCameraWrapper& cam, float x, float y,
-         float aspect_ratio, const mujoco::python::MjvOptionWrapper& opt) {
+         const mujoco::python::MjvGLCameraWrapper& cam, float x, float y,
+         float aspect_ratio, const mujoco::python::MjvOptionWrapper& opt,
+         float tolerance) {
         py::gil_scoped_release no_gil;
-        return mujoco::studio::Pick(model.get(), data.get(), cam.get(), x, y,
-                                    aspect_ratio, opt.get());
+        return mujoco::studio::Pick(model.get(), data.get(), *cam.get(), x, y,
+                                    aspect_ratio, opt.get(), tolerance);
       },
       py::arg("model"), py::arg("data"), py::arg("cam"), py::arg("x"),
       py::arg("y"), py::arg("aspect_ratio"), py::arg("opt"),
-      "Picks object under cursor.");
+      py::arg("tolerance") = 0.0f,
+      "Picks object under cursor using an explicit GL camera.");
+
+  m.def(
+      "Pick",
+      [](const mujoco::python::MjModelWrapper& model,
+         const mujoco::python::MjDataWrapper& data,
+         const mujoco::python::MjvCameraWrapper& cam, float x, float y,
+         float aspect_ratio, const mujoco::python::MjvOptionWrapper& opt,
+         float tolerance) {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::Pick(model.get(), data.get(), cam.get(), x, y,
+                                    aspect_ratio, opt.get(), tolerance);
+      },
+      py::arg("model"), py::arg("data"), py::arg("cam"), py::arg("x"),
+      py::arg("y"), py::arg("aspect_ratio"), py::arg("opt"),
+      py::arg("tolerance") = 0.0f, "Picks object under cursor.");
+
+  m.def(
+      "PickBatch",
+      [](mujoco::python::MjModelWrapper& model,
+         const mujoco::python::MjDataWrapper& data,
+         const mujoco::python::MjvCameraWrapper& cam, float x, float y,
+         float aspect_ratio, const mujoco::python::MjvOptionWrapper& opt,
+         py::handle batch) {
+        std::unique_ptr<mujoco::studio::PyBatchView> view =
+            mujoco::studio::ReadBatchView(batch, model.get());
+        int sim = -1;
+        mujoco::studio::PickResult picked;
+        if (view == nullptr) {
+          py::gil_scoped_release no_gil;
+          picked = mujoco::studio::Pick(
+              model.get(), data.get(),
+              mujoco::studio::ViewCamera(model.get(), data.get(), cam.get(),
+                                         aspect_ratio),
+              x, y, aspect_ratio, opt.get());
+        } else {
+          py::gil_scoped_release no_gil;
+          sim = view->batch.active_sim;
+          std::unique_ptr<mjData, void (*)(mjData*)> scratch_data(
+              mj_makeData(model.get()), mj_deleteData);
+          picked = mujoco::studio::PickBatch(
+              model.get(), data.get(), scratch_data.get(), view->batch,
+              cam.get(), x, y, aspect_ratio, opt.get(), &sim);
+        }
+        return py::make_tuple(picked, sim);
+      },
+      py::arg("model"), py::arg("data"), py::arg("cam"), py::arg("x"),
+      py::arg("y"), py::arg("aspect_ratio"), py::arg("opt"), py::arg("batch"),
+      "Picks the object under the cursor across the simulations of a batch "
+      "(a batch.BatchView, or None for the active simulation only); returns "
+      "the pick result and the index of the simulation it is in.");
 
   m.def(
       "camera_to_string",
@@ -826,7 +1198,6 @@ void InitUx(py::module_& m) {
       },
       py::arg("sources"), py::arg("pips"));
 }
-
 }  // namespace mujoco::python::studio
 
 #ifndef MUJOCO_STUDIO_COMBINED_MODULE
