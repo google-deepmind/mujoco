@@ -1346,6 +1346,18 @@ class MuJoCoBindingsTest(parameterized.TestCase):
     with self.assertRaisesWithLiteralMatch(mujoco.FatalError, expected_message):
       mujoco.mj_stateSize(self.model, invalid_sig)
 
+    # The state functions check the signature before validating the size.
+    state_any = np.empty(1, DTYPE)
+    with self.assertRaisesWithLiteralMatch(mujoco.FatalError, expected_message):
+      mujoco.mj_getState(self.model, self.data, state_any, invalid_sig)
+    with self.assertRaisesWithLiteralMatch(mujoco.FatalError, expected_message):
+      mujoco.mj_setState(self.model, self.data, state_any, invalid_sig)
+    with self.assertRaisesWithLiteralMatch(mujoco.FatalError, expected_message):
+      mujoco.mj_extractState(
+          self.model, state_any, invalid_sig, state_any,
+          mujoco.mjtState.mjSTATE_TIME,
+      )
+
     sig = mujoco.mjtState.mjSTATE_INTEGRATION
     size = mujoco.mj_stateSize(self.model, sig)
 
@@ -1928,6 +1940,23 @@ Euler integrator, semi-implicit in velocity.
     )
     self.assertGreater(scene.ngeom, 0)
 
+    # An invalid camera should raise instead of terminating the process.
+    camera = mujoco.MjvCamera()
+    camera.type = mujoco.mjtCamera.mjCAMERA_FIXED
+    camera.fixedcamid = self.model.ncam
+    with self.assertRaisesRegex(
+        mujoco.FatalError, 'fixed camera id is outside valid range'
+    ):
+      mujoco.mjv_updateScene(
+          self.model,
+          self.data,
+          mujoco.MjvOption(),
+          None,
+          camera,
+          mujoco.mjtCatBit.mjCAT_ALL,
+          scene,
+      )
+
   def test_mjv_scene_without_model(self):
     scene = mujoco.MjvScene()
     self.assertEqual(scene.scale, 1.0)
@@ -1964,6 +1993,33 @@ Euler integrator, semi-implicit in velocity.
         geomid=geomid,
         normal=normal,
     )
+
+  def test_mj_ray_errors(self):
+    # Errors raised inside the ray functions should become Python exceptions
+    # instead of terminating the process.
+    mujoco.mj_forward(self.model, self.data)
+    geomid = np.zeros(1, np.int32)
+    with self.assertRaisesWithLiteralMatch(
+        mujoco.FatalError, 'mj_ray: vector length is too small'
+    ):
+      mujoco.mj_ray(
+          self.model, self.data, [0, 0, 0], [0, 0, 0], None, 0, -1, geomid
+      )
+    with self.assertRaisesWithLiteralMatch(
+        mujoco.FatalError, 'mj_rayMesh: geom with mesh type expected'
+    ):
+      mujoco.mj_rayMesh(self.model, self.data, 0, [0, 0, 1], [0, 0, -1])
+    with self.assertRaisesWithLiteralMatch(
+        mujoco.FatalError, 'mj_rayHfield: geom with hfield type expected'
+    ):
+      mujoco.mj_rayHfield(self.model, self.data, 0, [0, 0, 1], [0, 0, -1])
+    with self.assertRaisesWithLiteralMatch(
+        mujoco.FatalError, 'mju_rayGeom: unexpected geom type 99'
+    ):
+      mujoco.mju_rayGeom(
+          np.zeros(3), np.eye(3).flatten(), np.ones(3), [0, 0, 1], [0, 0, -1],
+          99,
+      )
 
   def test_mju_ray_geom(self):
     # Test mju_rayGeom with a plane at origin
