@@ -876,8 +876,8 @@ def describe_exception(ex: BaseException | None) -> str:
 class HotReloadEvent(Event):
   """Dispatched after plugins are hot-reloaded (see ``hot_reload.py``).
 
-  The plugin instances are kept and only their class is replaced, so their
-  state survives. Handling this event is optional, but it gives plugins a hook
+  Studio keeps each instance and replaces its class only if the defining
+  module reloads. Handling this event is optional, but it gives plugins a hook
   to reconcile state after a live code swap — for example, initializing newly
   added mutable attributes that ``__init__`` would create, recomputing cached
   IDs or lookup tables, migrating or clearing buffers whose shape changed, or
@@ -889,7 +889,7 @@ class HotReloadEvent(Event):
           ...
 
   Attributes:
-    plugins: The plugin instances whose class was replaced.
+    plugins: Instances whose class or explicitly watched modules changed.
   """
 
   plugins: tuple[Any, ...]
@@ -923,7 +923,8 @@ class ReloadStatusEvent(Event):
     the plugin's module name with ``handler`` set. Each handler is reported
     once per reload, except ``LoadModelEvent`` handlers, which report again
     when the traceback changes and report ``OK`` when a later call returns
-    ``True``.
+    ``True``. After an external module reloads, a failed handler or panel
+    reports ``OK`` only when its retry succeeds.
   * **The model** (hot reload on or off): each time ``ViewerHandle`` loads a
     model file, reported under the name ``ReloadStatusEvent.MODEL``. A model
     that a sim plugin builds in Python is not reported.

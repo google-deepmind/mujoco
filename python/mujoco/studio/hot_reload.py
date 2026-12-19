@@ -27,14 +27,16 @@ When a watched ``.py`` file is saved, ``tick()`` does the following:
    new_cls``). The instance, its state, and references to it held elsewhere are
    all kept.
 3. Rebuilds the registry's handler table and dispatches
-   ``HotReloadEvent(plugins=...)`` with the swapped plugins.
+   ``HotReloadEvent(plugins=...)`` with the affected plugins.
 
 Studio reports a watched handler's first failure until its module reloads.
 Model retries also report changed errors. GUI errors unwind the ImGui frame.
 Exceptions in other plugins propagate normally.
 
 Watched modules are the modules of the registry's plugins plus the ``.py``
-modules they import from their own directory. Built-in plugins such as
+modules they import from their own directory. A plugin can also list external
+modules or their names in ``watched_modules``. When one reloads, the plugin
+receives the event even if its class did not change. Built-in plugins such as
 ``studio_app.App``, ``StepControl``, and ``SimHistory`` are regular
 plugins and are hot-reloaded like any other plugin. Framework modules (the
 modules of the registry's host and what they import, ``messages``, ``plugin``,
@@ -186,12 +188,22 @@ class Options:
 
 
 @dataclasses.dataclass
+class _Failure:
+  """Keep reporting the failure until the affected callback succeeds."""
+
+  event: messages.ReloadStatusEvent
+  retry: bool = False
+
+
+@dataclasses.dataclass
 class _RegistryState:
   """Per-registry bookkeeping (must not strongly reference host or registry)."""
 
   seen_generation: int
-  # The registry owns the instances. Keep only their IDs here.
-  isolated: set[int] = dataclasses.field(default_factory=set)
+  # Instance ID -> defining module. Do not keep plugin instances alive.
+  isolated: dict[int, str] = dataclasses.field(default_factory=dict)
+  # Plugin ID -> external module names, refreshed after HotReloadEvent.
+  external: dict[int, set[str]] = dataclasses.field(default_factory=dict)
   # Unwatched exceptions caught during the outermost watched call.
   escaping: list[Exception] | None = None
   # Both endpoints publish under the reloader lock. Only the owner drains.
@@ -199,8 +211,8 @@ class _RegistryState:
       default_factory=list
   )
   # One event per instance and handler, also replayed to late listeners.
-  failures: dict[tuple[int, str], messages.ReloadStatusEvent] = (
-      dataclasses.field(default_factory=dict)
+  failures: dict[tuple[int, str], _Failure] = dataclasses.field(
+      default_factory=dict
   )
 
 
@@ -275,16 +287,17 @@ class Reloader:
       if now >= self._next_poll:
         self._next_poll = now + self._poll_interval
         self._reload_changed()
-      swapped = []
+      affected = []
       if state.seen_generation != self.generation:
-        swapped = self._swap_classes(registry, state)
+        affected = self._update_plugins(registry, state)
       statuses, state.pending = state.pending, []
     finally:
       self._lock.release()
 
     # Dispatch outside the lock so plugin handlers do not hold it.
-    if swapped:
-      registry.dispatch(messages.HotReloadEvent(plugins=tuple(swapped)))
+    if affected:
+      registry.dispatch(messages.HotReloadEvent(plugins=tuple(affected)))
+      self._refresh_watches(registry, state)
     for status in statuses:
       registry.dispatch(status)
 
@@ -304,7 +317,7 @@ class Reloader:
     for state in self._registries.values():
       if status is messages.ReloadStatus.OK and not handler:
         for key in list(state.failures):
-          if state.failures[key].name == name:
+          if state.failures[key].event.name == name:
             del state.failures[key]
       state.pending.append(event)
     return event
@@ -320,11 +333,20 @@ class Reloader:
   ) -> None:
     """Reports a handler failure or recovery unless its code was replaced."""
     with self._lock:
-      if self._reloaded_in.get(module, 0) > state.seen_generation:
-        return  # The other thread already published the newer module's OK.
+      if self._reloaded_in.get(module, 0) > state.seen_generation or (
+          status is messages.ReloadStatus.FAILED
+          and any(
+              self._reloaded_in.get(name, 0) > state.seen_generation
+              for name in state.external.get(key[0], ())
+          )
+      ):
+        # The other thread already reloaded newer code for this handler.
+        # External reloads do not clear failures keyed under `module`, so OK
+        # recoveries are only skipped when `module` itself reloaded.
+        return
       event = self._report(module, status, details, handler=handler)
       if status is messages.ReloadStatus.FAILED:
-        state.failures[key] = event
+        state.failures[key] = _Failure(event)
       else:
         assert status is messages.ReloadStatus.OK, f'Unexpected: {status!r}'
         state.failures.pop(key, None)
@@ -392,7 +414,7 @@ class Reloader:
         # failed swap keeps protecting the old instance.
         if cls.__module__ in self._deps:
           if utils.current_class(cls) is not None:
-            state.isolated.add(id(plugin))
+            state.isolated[id(plugin)] = cls.__module__
         elif cls.__module__ not in self._pinned:
           self._warn_once(
               utils.class_name(cls),
@@ -400,12 +422,104 @@ class Reloader:
               f' {cls.__module__!r} has no .py source file.',
           )
 
-      _log('Watching ' + (', '.join(sorted(self._deps)) or 'nothing'))
       for other in self._registries.values():
-        state.pending.extend(other.failures.values())
+        state.pending.extend(f.event for f in other.failures.values())
       self._registries[registry] = state
       # A peer may have reloaded a shared module since plugin construction.
-      self._swap_classes(registry, state, initial=True)
+      self._update_plugins(registry, state, initial=True)
+    self._refresh_watches(registry, state)
+    with self._lock:
+      watched = sorted(self._deps)
+    _log('Watching ' + (', '.join(watched) or 'nothing'))
+
+  def _refresh_watches(
+      self, registry: plugin_registry.PluginRegistry, state: _RegistryState
+  ) -> None:
+    """Reads plugin properties outside the lock, then updates the graph."""
+    external = state.external.copy()
+    for plugin in registry.plugins:
+      if id(plugin) not in state.isolated:
+        continue
+      key = (id(plugin), 'watched_modules')
+      cls = type(plugin)
+      label = f'{cls.__qualname__}.watched_modules'
+      try:
+        items = getattr(plugin, 'watched_modules', ())
+        if isinstance(items, str):
+          items = (items,)
+        names = {
+            item if isinstance(item, str) else item.__name__ for item in items
+        }
+      except Exception:  # pylint: disable=broad-exception-caught
+        # Keep the last working watch list so a save can fix the property.
+        previous = state.failures.get(key)
+        if previous is None or previous.retry:
+          self._report_handler(
+              state,
+              key,
+              cls.__module__,
+              label,
+              messages.ReloadStatus.FAILED,
+              traceback.format_exc().rstrip('\n'),
+          )
+        continue
+      if key in state.failures:
+        self._report_handler(
+            state, key, cls.__module__, label, messages.ReloadStatus.OK
+        )
+      if names:
+        external[id(plugin)] = names
+      else:
+        external.pop(id(plugin), None)
+
+    with self._lock:
+      if not external and not state.external:
+        return
+      state.external = external
+      for names in external.values():
+        for name in names:
+          module = sys.modules.get(name)
+          if module is not None:
+            self._watch(module)
+
+      # Relink imports across directories after all roots are known.
+      for name in list(self._deps):
+        module = sys.modules.get(name)
+        if module is not None:
+          self._update_deps(module)
+      self._prune_watches()
+
+  def _prune_watches(self) -> None:
+    """Drops modules no longer reachable from any registry (lock held)."""
+    pending = []
+    for state in self._registries.values():
+      pending.extend(state.isolated.values())
+      for names in state.external.values():
+        pending.extend(names)
+    active = set()
+    while pending:
+      name = pending.pop()
+      if name not in active:
+        active.add(name)
+        name_dir = utils.module_dir(name)
+        if name_dir is not None:
+          pending.extend(
+              dep
+              for dep in self._deps.get(name, ())
+              if utils.module_dir(dep) == name_dir
+          )
+    removed = self._deps.keys() - active
+    for name in removed:
+      del self._deps[name]
+      self._failed.discard(name)
+    if removed:
+      for deps in self._deps.values():
+        deps.difference_update(removed)
+    for path, names in list(self._path_to_modules.items()):
+      names.difference_update(removed)
+      if not names:
+        del self._path_to_modules[path]
+        self._files.unwatch(path)
 
   def _watch_file(self, module: types.ModuleType) -> bool:
     path = utils.source_path(module)
@@ -438,12 +552,12 @@ class Reloader:
     self._update_deps(module)
 
   def _update_deps(self, module: types.ModuleType) -> None:
-    deps = set()
     for dep in utils.local_imports(module):
       self._watch(dep)
-      if dep.__name__ in self._deps:
-        deps.add(dep.__name__)
-    self._deps[module.__name__] = deps
+    self._deps[module.__name__] = {
+        dep.__name__ for dep in utils.module_imports(module)
+        if dep.__name__ in self._deps
+    }
 
   def _warn_once(
       self, key: str, text: str, *, restart_module: str = ''
@@ -514,7 +628,7 @@ class Reloader:
 
   # -- Swapping ----------------------------------------------------------------
 
-  def _swap_classes(
+  def _update_plugins(
       self,
       registry: plugin_registry.PluginRegistry,
       state: _RegistryState,
@@ -529,17 +643,26 @@ class Reloader:
       initial: On registration, instances may already use the latest class.
 
     Returns:
-      The plugins whose class was replaced, for the caller to pass on in the
-      hot-reload event.
+      Plugins whose class or external modules changed, in registry order.
     """
     since, state.seen_generation = state.seen_generation, self.generation
-    swapped = []
+    affected = []
+    swapped = False
     for plugin in registry.plugins:
       if id(plugin) not in state.isolated:
         continue
       old_cls = type(plugin)
       if self._reloaded_in.get(old_cls.__module__, 0) <= since:
-        continue  # Its module was not reloaded, so its class is unchanged.
+        if not initial and any(
+            self._reloaded_in.get(name, 0) > since
+            for name in state.external.get(id(plugin), ())
+        ):
+          affected.append(plugin)
+          # Saving a dependency permits a retry, not a success report.
+          for key, failure in state.failures.items():
+            if key[0] == id(plugin):
+              failure.retry = True
+        continue
       new_cls = utils.current_class(old_cls)
       if initial and new_cls is old_cls:
         continue
@@ -576,12 +699,13 @@ class Reloader:
             )
         ):
           delattr(plugin, attr)
-      swapped.append(plugin)
+      swapped = True
+      affected.append(plugin)
     if initial or swapped:
       self._install_guards(registry, state)
-    if swapped:
-      _log('Updated ' + ', '.join(type(p).__qualname__ for p in swapped))
-    return swapped
+    if affected:
+      _log('Updated ' + ', '.join(type(p).__qualname__ for p in affected))
+    return affected
 
   def _wrap(
       self,
@@ -611,8 +735,10 @@ class Reloader:
     label = f'{cls.__qualname__}.{name}'
 
     def guarded(message: messages.Message | None = None) -> Any:
-      if gui is not None and key in state.failures:
-        return None  # Skip broken panels until their module reloads.
+      previous = state.failures.get(key) if state.failures else None
+      retry = previous is not None and previous.retry
+      if gui is not None and previous is not None and not retry:
+        return None  # Skip broken panels until their code changes.
 
       outermost = state.escaping is None
       if outermost:
@@ -629,10 +755,9 @@ class Reloader:
 
         # Only model retries need a fresh traceback on repeated failures.
         loading = isinstance(message, messages.LoadModelEvent)
-        previous = state.failures.get(key)
-        if previous is None or loading:
+        if previous is None or retry or loading:
           details = traceback.format_exc().rstrip('\n')
-          if previous is None or previous.details != details:
+          if previous is None or retry or previous.event.details != details:
             self._report_handler(
                 state,
                 key,
@@ -650,10 +775,8 @@ class Reloader:
           state.escaping = None
 
       # Yielding to a dropped file does not mean the builder recovered.
-      if (
-          isinstance(message, messages.LoadModelEvent)
-          and result
-          and key in state.failures
+      if previous is not None and (
+          result if isinstance(message, messages.LoadModelEvent) else retry
       ):
         self._report_handler(
             state, key, cls.__module__, label, messages.ReloadStatus.OK

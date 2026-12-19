@@ -513,8 +513,8 @@ time-to-visual-feedback** rather than upfront batch verification:
     (reloaded, failed, or restart required) should handle
     `messages.ReloadStatusEvent` instead of parsing console text. A nonempty
     `getattr(event, 'handler', '')` identifies a runtime failure or a successful
-    scene builder retry. Clear only that handler's error on a retry, not other
-    failures in the module.
+    retry. Clear only that handler's error on a retry, not other failures in the
+    module.
     `ReloadStatusEvent` is new in MuJoCo 4.2.0 (the `handler` field is new after
     4.2.0); on 4.1.0 and earlier, `[Studio hot reload]` records on
     `mujoco.studio.hot_reload` cover plugin module reloads only; model-file

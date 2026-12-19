@@ -685,6 +685,12 @@ restarting the process:
   swapped plugins can reconcile state or call ``self.handle.reload()``. Saving the active XML/URDF model file, files
   passed to ``handle.set_model(..., watch=[...])``, or their ``<include>`` and mesh assets automatically triggers
   ``handle.reload(keep_state=True)``.
+- **External Python modules**: Set ``watched_modules = (task, rewards)`` on a watched plugin to track loaded
+  modules outside its directory. You can also use module names. When one reloads, Studio includes the plugin in
+  ``HotReloadEvent.plugins`` even if its class did not change. Read functions from the module again when rebuilding
+  state. Studio reads ``watched_modules`` during registration (before ``SimInitEvent``, ``ViewerInitEvent``, and
+  ``LoadModelEvent``) and again after ``HotReloadEvent``, so supply the initial list at construction and avoid
+  reading ``self.handle`` or ``self.viewer`` before init.
 - **Fixed boundary & error recovery**: Framework modules, ``__main__``, the C++ binary, and the set of registered plugin
   instances are fixed across reloads. Syntax, import, or model compilation errors leave the previous code and model
   running and retry on the next save. Studio reports these outcomes and edits that require a restart through
