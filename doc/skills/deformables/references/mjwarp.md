@@ -5,10 +5,11 @@ Measured over 1000 steps from `qpos0` (`t = 0 .. 1000 * timestep`, default XML
 `scripts/benchmark_mjwarp.py`. Compares single-core C MuJoCo (`float64`,
 `-c opt`, AMD EPYC 7B13, pinned with `taskset -c 0`) against `mujoco_warp`
 (`float32`) on one NVIDIA H100 (80 GB HBM3, 132 SMs) at `nworld=1` and
-`nworld=64` with `nconmax=16384`, `njmax=16384`, `njmax_nnz=1048576` across all
-47 flex scenes under `model/flex/` and all 7 flex scenes under `model/plastic/`
-(`mannequin.xml`, `scene.xml`, `mechanisms/scene.xml`, and
-`model/plastic/wire.xml` have `nflex = 0` and are skipped).
+`nworld=64` with `nconmax=max(default, 16384)`, `njmax=max(default, 16384)`,
+`njmax_nnz=1048576` across all 47 flex scenes under `model/flex/` and all 7 flex
+scenes under `model/plastic/` (`mannequin.xml`, `scene.xml`,
+`mechanisms/scene.xml`, and `model/plastic/wire.xml` have `nflex = 0` and are
+skipped).
 
 **When to rerun:** Rerun 1000-step timings across `model/flex/` and
 `model/plastic/` via `scripts/benchmark_mjwarp.py` (and update the summary in
@@ -19,22 +20,24 @@ skips, default `make_data` flex buffer heuristics, or supported flex features
 
 ## 1. Decision Rules & Operational Guardrails
 
--   **Use `MJWarp` for batched rollouts (`nworld >= 64`):** All 39 unmodified
+-   **Use `MJWarp` for batched rollouts (`nworld >= 64`):** All 41 unmodified
     runnable scenes finish 1000 steps with `0` NaNs and beat 1 CPU core at
     `nworld=64` (`2.1x`-`68.1x` higher throughput per world-step). At
     `nworld=1`, kernel launch and single-CTA solver latency make GPU slower than
     a fast CPU core on most models (e.g. `gripper_2d.xml` is `4.9x` slower at
     `nworld=1`, `9.5x` faster at `nworld=64`; GPU beats 1 CPU core at `nworld=1`
-    on `model/plastic/clay.xml`, `drape.xml`, `model/plastic/paper.xml`, and
-    `model/plastic/foil.xml`, plus `bag.xml` and `bag_hoop.xml` when remapped to
-    `mjENBL_IPC` in Section 2.6); prefer `mujoco.batch.Batch` or
-    `mujoco.rollout` on CPU for single-world or small-batch runs.
+    on `model/plastic/clay.xml`, `drape.xml`, `model/plastic/paper.xml`,
+    `model/plastic/foil.xml`, `bag.xml`, and `bag_hoop.xml`); prefer
+    `mujoco.batch.Batch` or `mujoco.rollout` on CPU for single-world or
+    small-batch runs.
 -   **Size buffers explicitly (`make_data` / `put_data`):** Default `make_data`
-    capacities overflow on 20 of 39 unmodified runnable scenes (15 `nefc`, 7
+    capacities overflow on 20 of 41 unmodified runnable scenes (15 `nefc`, 7
     narrowphase, 3 `njmax_nnz`, 3 broadphase; 0 CCD). Starting with
-    `nconmax=16384`, `njmax=16384`, `njmax_nnz=1048576` clears all buffer
-    capacity overflows across all 39 scenes (`model/plastic/paper.xml` still sets
-    the `epa_horizon` flag at `nworld=64` with `0` NaNs); tighten per scene via
+    `nconmax=max(default, 16384)`, `njmax=max(default, 16384)`,
+    `njmax_nnz=1048576` (preserving larger IPC defaults like `bag.xml`'s `45120`
+    and `bag_hoop.xml`'s `28992`) clears all buffer capacity overflows across
+    all 41 scenes (`model/plastic/paper.xml` still sets the `epa_horizon` flag
+    at `nworld=64` with `0` NaNs); tighten per scene via
     `mjwarp-testspeed --measure_alloc` and `d.overflow`.
 -   **Integrator & solver regimes:**
     -   **`Newton` + `Euler` (Track B, 12 runnable scenes):** All 12 runnable
@@ -64,9 +67,9 @@ skips, default `make_data` flex buffer heuristics, or supported flex features
         `mj_effSolve` (direct Cholesky under `Newton`, Eisenstat SGS under
         `CG`): serial per-world factorizations or sweeps over large `nv` lose
         badly to `(nworld, nv)`-parallel GPU matvecs.
-    -   **`CG` + `discrete` (Track A, 10 unmodified runnable scenes:
-        `bunny_multicell.xml`, `bunny_shell.xml`, `drape.xml`, `floppy.xml`,
-        `poncho.xml`, `poncho_edgeequality.xml`, `press.xml`,
+    -   **`CG` + `discrete` (Track A, 12 unmodified runnable scenes: `bag.xml`,
+        `bag_hoop.xml`, `bunny_multicell.xml`, `bunny_shell.xml`, `drape.xml`,
+        `floppy.xml`, `poncho.xml`, `poncho_edgeequality.xml`, `press.xml`,
         `model/plastic/clay.xml`, `model/plastic/roller.xml`,
         `model/plastic/torsion.xml`):** Although both solvers check
         `improvement < opt.tolerance || gradient < opt.tolerance` in
@@ -81,31 +84,31 @@ skips, default `make_data` flex buffer heuristics, or supported flex features
         `model/plastic/torsion.xml` in `0.96` ms (`10.8x`), `press.xml` in
         `0.80` ms (`13.7x`), and `model/plastic/clay.xml` (`nv = 6349`) in
         `1.27` ms (`5.9x` faster than C, `68.1x` at `nworld=64`).
-    -   **`dim="2"` `IPC` via `mjENBL_IPC` (Section 2.6, 2 runnable scenes):**
-        Under `EnableBit.IPC`, `opt.run_qacc_smooth = False` still computes the
-        initial pre-friction `qacc_smooth` for step-start broadphase and defers
-        only the post-friction smooth solve inside `ipc` (excluding `CG` with 1D
-        bending rods). When `<contact ipc="true"/>` (`flex_ipc`) is remapped to
-        model-wide `<flag ipc="enable"/>` (`mjENBL_IPC`) via `--remap_flex_ipc`,
-        both `bag.xml` and `bag_hoop.xml` run with `0` overflows and `0` NaNs
-        under default `make_data` capacities, beating 1 CPU core at `nworld=1`
-        (`1.48x` and `1.23x`) and reaching `30.6x` and `27.8x` at `nworld=64`.
+    -   **`dim="2"` `IPC` (`<contact ipc="true"/>` and `mjENBL_IPC`, 2 runnable
+        scenes):** Both per-flex `flex_ipc` (`<contact ipc="true"/>`) and
+        deprecated `<flag ipc="enable"/>` (`EnableBit.IPC`) run natively on
+        non-interpolated `dim="2"` flexes (including mixed IPC and native-EFC
+        scenes), with `opt.run_qacc_smooth = False` still computing pre-friction
+        `qacc_smooth` for step-start broadphase and deferring only the
+        post-friction smooth solve inside `ipc` (excluding `CG` with 1D bending
+        rods). Unmodified `bag.xml` and `bag_hoop.xml` pass the `nworld=1`
+        default `make_data` capacity check with `0` overflows and `0` NaNs,
+        beating 1 CPU core at `nworld=1` (`1.48x` and `1.22x`) and reaching
+        `30.5x` and `27.6x` at `nworld=64`.
 -   **Unsupported on `MJWarp` (`MJX-JAX` supports no flex at all):**
     `dof="quadratic"` (`mechanisms/cantilever.xml`, `quadratic.xml`,
-    `bunny_quadratic.xml`), per-flex `<contact ipc="true"/>` (`flex_ipc`; used
-    by `bag.xml`, `bag_hoop.xml`, `bowl_sdf.xml`, `knot.xml`,
-    `model/plastic/cable_knot.xml`, `model/plastic/paperclip.xml`, `osfp.xml`,
-    `rj45.xml`, `tape_lift.xml`, `tape_peel.xml`, `usbc.xml`), IPC on 1D/3D or
-    interpolated 2D flexes, IPC flex adhesion (`flex_adhesion` is supported only
-    for `dim="0"` contact cohesion; `flex_adhesionside` and `dim >= 2` IPC
-    adhesion remain unsupported), and IPC with capstan friction (deprecated
-    `<flag ipc="enable"/>` / `mjENBL_IPC` is supported for non-interpolated
-    `dim="2"` flexes; 1D-only scenes skip IPC when `has_2d_flex` is false), flex
-    vs. `SDF` (`cloth_sdf.xml`, `bowl_sdf.xml`) or `HField` geoms,
-    `rigid="true"` flexes (except `dim="2"` under `integrator="discrete"` or
-    `mjENBL_IPC`), volumetric interpolated self-collision (shell cages are
-    supported), `sleep` with `discrete` flexes or `<edge equality="true"/>`, and
-    flex contact sensors reading `linvel`/`angvel`.
+    `bunny_quadratic.xml`), IPC on 1D/3D or interpolated 2D flexes (`osfp.xml`,
+    `rj45.xml`, `usbc.xml`, `bowl_sdf.xml`, `knot.xml`,
+    `model/plastic/cable_knot.xml`, `model/plastic/paperclip.xml`), IPC flex
+    adhesion (`tape_lift.xml`, `tape_peel.xml`; `flex_adhesion` is supported
+    only for `dim="0"` contact cohesion; `flex_adhesionside` and `dim >= 2` IPC
+    adhesion remain unsupported), IPC with capstan friction (1D-only scenes
+    under legacy `mjENBL_IPC` skip IPC when `has_2d_flex` is false), flex vs.
+    `SDF` (`cloth_sdf.xml`, `bowl_sdf.xml`) or `HField` geoms, `rigid="true"`
+    flexes (except `dim="2"` under `integrator="discrete"` or IPC), volumetric
+    interpolated self-collision (shell cages are supported), `sleep` with
+    `discrete` flexes or `<edge equality="true"/>`, and flex contact sensors
+    reading `linvel`/`angvel`.
 
 ## 2. Per-Scene 1000-Step Timings (`model/flex/` & `model/plastic/`)
 
@@ -153,8 +156,8 @@ throughput speedup vs. 1 C core (`> 1x` = faster than C), and which default
 
 | Scene | nv | Con% | C ms | MJW nw=1 (500+) ms | nw=1 vs. C | MJW nw=64 ms/w (xC) | Default `make_data` |
 | :--- | ---: | ---: | ---: | ---: | :--- | :--- | :--- |
-| `bag.xml` | 2049 | 100% | 13.96 | -- | Unsupported (`ipc`) | -- | -- |
-| `bag_hoop.xml` | 2049 | 100% | 12.38 | -- | Unsupported (`ipc`) | -- | -- |
+| `bag.xml` | 2049 | 100% | 13.96 | 9.44 (6.72) | 1.48x faster | 0.458 (30.5x) | ok |
+| `bag_hoop.xml` | 2049 | 100% | 12.38 | 10.17 (7.58) | 1.22x faster | 0.448 (27.6x) | ok |
 | `bunny_multicell.xml` | 178 | 96% | 0.30 | 1.28 (1.26) | 4.3x slower | 0.040 (7.6x) | narrowphase |
 | `bunny_quadratic.xml` | 82 | 87% | 0.27 | -- | Unsupported (`quadratic`) | -- | -- |
 | `bunny_shell.xml` | 169 | 96% | 0.29 | 1.38 (1.12) | 4.8x slower | 0.038 (7.5x) | narrowphase |
@@ -206,12 +209,6 @@ throughput speedup vs. 1 C core (`> 1x` = faster than C), and which default
 | :--- | ---: | ---: | ---: | ---: | :--- | :--- | :--- |
 | `pour.xml` | 958 | 100% | 1.59 | 2.63 (2.63) | 1.7x slower | 0.071 (22.5x) | `nefc`, `njmax_nnz`, broadphase |
 
-### 2.6 `dim="2"` `IPC` via `mjENBL_IPC` (2 Runnable Scenes)
+### 2.6 `dim="2"` `IPC` Notes
 
-*Measured with `benchmark_mjwarp.py --remap_flex_ipc --nconmax=12288 --nccdmax=12288 --njmax=2048` (1000 steps, `CG` + `discrete`, AMD EPYC 7B13 CPU vs. Forge H100). Remaps `<contact ipc="true"/>` (`flex_ipc`) to model-wide `<flag ipc="enable"/>` (`mjENBL_IPC`); the script preserves `max(default, flag)` capacities (`bag.xml`: `nconmax=45120`, `njmax=15040`; `bag_hoop.xml`: `nconmax=28992`, `njmax=9664`; `njmax_nnz=1048576`), and both scenes ran with `0` overflows and `0` NaNs. The other 9 IPC scenes remain unsupported on MJWarp (`osfp.xml`, `rj45.xml`, `usbc.xml`: interpolated 2D flexes; `tape_lift.xml`, `tape_peel.xml`: IPC adhesion; `bowl_sdf.xml`: flex-`SDF` / `dim="3"`; `model/plastic/paperclip.xml`: 1D with
-rigid flex; `knot.xml`, `model/plastic/cable_knot.xml`: 1D-only flexes, skipped by `ipc.ipc` when `has_2d_flex` is false).*
-
-| Scene (`model/flex/...`) | nv | Con% | C ms | MJW nw=1 (500+) ms | nw=1 vs. C | MJW nw=64 ms/w (xC) | Default `make_data` |
-| :--- | ---: | ---: | ---: | ---: | :--- | :--- | :--- |
-| `bag.xml` | 2049 | 100% | 13.96 | 9.42 (6.83) | 1.48x faster | 0.457 (30.6x) | ok |
-| `bag_hoop.xml` | 2049 | 100% | 12.38 | 10.04 (7.52) | 1.23x faster | 0.446 (27.8x) | ok |
+*`bag.xml` and `bag_hoop.xml` run natively with per-flex `<contact ipc="true"/>` (`flex_ipc`) in Section 2.2 above (`0` overflows and `0` NaNs in the `nworld=1` default `make_data` check: `bag.xml` `nconmax=45120`, `njmax=15040`; `bag_hoop.xml` `nconmax=28992`, `njmax=9664`). The other 9 IPC scenes remain unsupported on MJWarp (`osfp.xml`, `rj45.xml`, `usbc.xml`: interpolated 2D flexes; `tape_lift.xml`, `tape_peel.xml`: IPC adhesion; `bowl_sdf.xml`: flex-`SDF` / `dim="3"`; `model/plastic/paperclip.xml`: 1D with rigid flex; `knot.xml`, `model/plastic/cable_knot.xml`: 1D flexes).*

@@ -31,6 +31,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import FlexPai
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import eval_pair_gap
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_advance
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_discover_candidates
+from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_flex_active
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_init_geom_features_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_update_geom_features
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import pair_vert_range
@@ -215,9 +216,14 @@ class IpcWorkspace:
   solver_ctx: SolverContext
 
 
+def is_ipc(m: Model) -> bool:
+  """Returns True if IPC flex contact mode is active (per-flex flex_ipc or global EnableBit.IPC)."""
+  return bool((m.opt.enableflags & EnableBit.IPC) or m.has_flex_ipc)
+
+
 def ipc_skip_constraint(m: Model) -> bool:
   """Returns True if the constraint stage should be skipped during forward dynamics."""
-  return bool((m.opt.enableflags & EnableBit.IPC) and m.opt.integrator == IntegratorType.DISCRETE and m.has_2d_flex)
+  return bool(is_ipc(m) and m.opt.integrator == IntegratorType.DISCRETE and m.has_2d_flex)
 
 
 @wp.func
@@ -583,6 +589,7 @@ def _ipc_count_body_verts_kernel(
 @wp.kernel
 def _ipc_init_verts_and_bodies_kernel(
   # Model:
+  opt_enableflags: int,
   body_jntnum: wp.array[int],
   body_jntadr: wp.array[int],
   body_dofadr: wp.array[int],
@@ -590,6 +597,7 @@ def _ipc_init_verts_and_bodies_kernel(
   body_subtreemass: wp.array2d[float],
   jnt_type: wp.array[int],
   dof_armature: wp.array2d[float],
+  flex_ipc: wp.array[bool],
   flex_dim: wp.array[int],
   flex_vertbodyid: wp.array[int],
   flex_vert: wp.array[wp.vec3],
@@ -612,7 +620,7 @@ def _ipc_init_verts_and_bodies_kernel(
   vg = wp.tid()
   f = flex_vertflexid[vg]
   bid = flex_vertbodyid[vg]
-  if flex_dim[f] != 2 or bid < 0:
+  if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, f) or bid < 0:
     dofadr_out[vg] = -1
     fidx_out[vg] = -1
     for w in range(mass_out.shape[0]):
@@ -687,12 +695,14 @@ def _ipc_init_pins_kernel(warn_overflow: int):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
+    opt_enableflags: int,
     body_parentid: wp.array[int],
     body_jntnum: wp.array[int],
     body_jntadr: wp.array[int],
     body_treeid: wp.array[int],
     jnt_type: wp.array[int],
     jnt_dofadr: wp.array[int],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
     flex_vertflexid: wp.array[int],
     # In:
@@ -714,7 +724,7 @@ def _ipc_init_pins_kernel(warn_overflow: int):
     """Extracts CSR slide joint chains for pinned 2D flex vertices on articulated bodies."""
     vg = wp.tid()
     f = flex_vertflexid[vg]
-    if flex_dim[f] != 2 or fidx[vg] >= 0:
+    if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, f) or fidx[vg] >= 0:
       return
     b = pbody[vg]
     if b <= 0:
@@ -819,6 +829,8 @@ def _ipc_init_fric_meta_kernel(
 @wp.kernel
 def _ipc_init_edge_elem_kernel(
   # Model:
+  opt_enableflags: int,
+  flex_ipc: wp.array[bool],
   flex_dim: wp.array[int],
   flex_edgeadr: wp.array[int],
   flex_elemadr: wp.array[int],
@@ -831,7 +843,7 @@ def _ipc_init_edge_elem_kernel(
   """Records the minimum-index incident 2D flex triangle owning each flex edge."""
   elemid = wp.tid()
   f = flex_elemflexid[elemid]
-  if flex_dim[f] != 2:
+  if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, f):
     return
   ee_adr = flex_elemedgeadr[f]
   if ee_adr < 0 or flex_elemedge.shape[0] == 0:
@@ -865,6 +877,7 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
     _ipc_init_verts_and_bodies_kernel,
     dim=m.nflexvert,
     inputs=[
+      m.opt.enableflags,
       m.body_jntnum,
       m.body_jntadr,
       m.body_dofadr,
@@ -872,6 +885,7 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
       m.body_subtreemass,
       m.jnt_type,
       m.dof_armature,
+      m.flex_ipc,
       m.flex_dim,
       m.flex_vertbodyid,
       m.flex_vert,
@@ -908,12 +922,14 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
     _ipc_init_pins_kernel(int(m.opt.warn_overflow)),
     dim=m.nflexvert,
     inputs=[
+      m.opt.enableflags,
       m.body_parentid,
       m.body_jntnum,
       m.body_jntadr,
       m.body_treeid,
       m.jnt_type,
       m.jnt_dofadr,
+      m.flex_ipc,
       m.flex_dim,
       m.flex_vertflexid,
       ws.fidx,
@@ -990,6 +1006,8 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
       _ipc_init_edge_elem_kernel,
       dim=m.nflexelem,
       inputs=[
+        m.opt.enableflags,
+        m.flex_ipc,
         m.flex_dim,
         m.flex_edgeadr,
         m.flex_elemadr,
@@ -2662,6 +2680,11 @@ def _ipc_check_convergence_kernel(
 
 @wp.kernel
 def _ipc_clear_flexvert_lambda_kernel(
+  # Model:
+  opt_enableflags: int,
+  flex_ipc: wp.array[bool],
+  flex_dim: wp.array[int],
+  flex_vertflexid: wp.array[int],
   # In:
   world_done: wp.array[int],
   # Data out:
@@ -2671,6 +2694,8 @@ def _ipc_clear_flexvert_lambda_kernel(
 ):
   worldid, v = wp.tid()
   if world_done[worldid] != 0:
+    return
+  if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_vertflexid[v]):
     return
   flexvert_lambda_out[worldid, v] = 0.0
   vert_loaded_out[worldid, v] = 0
@@ -3177,6 +3202,8 @@ def _ipc_add_qfrc_rows_kernel(
 @wp.kernel
 def _ipc_flexvert_age_step_kernel(
   # Model:
+  opt_enableflags: int,
+  flex_ipc: wp.array[bool],
   flex_dim: wp.array[int],
   flex_vertflexid: wp.array[int],
   # In:
@@ -3188,7 +3215,7 @@ def _ipc_flexvert_age_step_kernel(
   worldid, v = wp.tid()
   if world_done[worldid] != 0:
     return
-  if flex_dim[flex_vertflexid[v]] != 2:
+  if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_vertflexid[v]):
     return
   flexvert_conage_out[worldid, v] = _ipc_age_step(
     flexvert_conage_out[worldid, v],
@@ -3978,7 +4005,13 @@ def _flex_lam_update(m: Model, d: Data, ws: IpcWorkspace, max_aset: int):
   wp.launch(
     _ipc_clear_flexvert_lambda_kernel,
     dim=(d.nworld, m.nflexvert),
-    inputs=[ws.world_done],
+    inputs=[
+      m.opt.enableflags,
+      m.flex_ipc,
+      m.flex_dim,
+      m.flex_vertflexid,
+      ws.world_done,
+    ],
     outputs=[d.flexvert_lambda, ws.vert_nnew],
   )
   wp.launch(
@@ -4004,6 +4037,8 @@ def _flex_lam_update(m: Model, d: Data, ws: IpcWorkspace, max_aset: int):
     _ipc_flexvert_age_step_kernel,
     dim=(d.nworld, m.nflexvert),
     inputs=[
+      m.opt.enableflags,
+      m.flex_ipc,
       m.flex_dim,
       m.flex_vertflexid,
       ws.vert_nnew,

@@ -1606,6 +1606,7 @@ class Model:
     flex_selfcollide: self-collision mode                    (nflex,)
     flex_activelayers: active element layers                 (nflex,)
     flex_adhesion: peak adhesive stress (N/m^2)              (nflex,)
+    flex_ipc: enable IPC for this flex (0:no, 1:yes)         (nflex,)
     flex_dim: 0: points, 1: lines, 2: triangles, 3: tetrahedra  (nflex,)
     flex_interp: interpolation (0: vertex, >0: volume, <0: shell) (nflex,)
     flex_cellnum: cell count per dimension                   (nflex, 3)
@@ -1915,6 +1916,8 @@ class Model:
     has_0d_flex: whether the model contains 0D particle flexes
     has_1d_flex: whether the model contains 1D flexes
     has_2d_flex: whether the model contains 2D flexes
+    has_flex_ipc: whether any flex enables per-flex IPC contact
+    has_non_ipc_2d_flex: whether any 2D flex does not enable per-flex IPC contact
     has_3d_flex: whether the model contains 3D flexes
     has_reducible_flex: whether the model contains rigid or interpolated flexes
     has_reducible_flex_pair: whether a reducible flex-flex or self-collision pair can occur
@@ -2307,6 +2310,7 @@ class Model:
   flex_selfcollide: array("nflex", int)
   flex_activelayers: array("nflex", int)
   flex_adhesion: array("nflex", float)
+  flex_ipc: array("nflex", bool)
   flex_dim: array("nflex", int)
   flex_interp: array("nflex", int)
   flex_cellnum: array("nflex", wp.vec3i)
@@ -2611,6 +2615,8 @@ class Model:
   has_0d_flex: bool
   has_1d_flex: bool
   has_2d_flex: bool
+  has_flex_ipc: bool
+  has_non_ipc_2d_flex: bool
   has_3d_flex: bool
   has_reducible_flex: bool
   has_reducible_flex_pair: bool

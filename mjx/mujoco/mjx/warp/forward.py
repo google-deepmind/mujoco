@@ -250,6 +250,7 @@ def _forward_shim(
     flex_geom_id: wp.array[int],
     flex_interp: wp.array[int],
     flex_interp_assemblable: bool,
+    flex_ipc: wp.array[bool],
     flex_margin: wp.array[float],
     flex_node: wp.array[wp.vec3],
     flex_node0: wp.array[wp.vec3],
@@ -347,12 +348,14 @@ def _forward_shim(
     has_flex_flex_collide: bool,
     has_flex_flex_contact: bool,
     has_flex_geom_contact: bool,
+    has_flex_ipc: bool,
     has_flex_rod_box: bool,
     has_flex_selfcollide: bool,
     has_flex_snh: bool,
     has_flex_stiff: bool,
     has_fluid: bool,
     has_h_perm: bool,
+    has_non_ipc_2d_flex: bool,
     has_non_simple_flex: bool,
     has_plane_geom: bool,
     has_reducible_flex: bool,
@@ -1080,6 +1083,7 @@ def _forward_shim(
   _m.flex_geom_id = flex_geom_id
   _m.flex_interp = flex_interp
   _m.flex_interp_assemblable = flex_interp_assemblable
+  _m.flex_ipc = flex_ipc
   _m.flex_margin = flex_margin
   _m.flex_node = flex_node
   _m.flex_node0 = flex_node0
@@ -1177,12 +1181,14 @@ def _forward_shim(
   _m.has_flex_flex_collide = has_flex_flex_collide
   _m.has_flex_flex_contact = has_flex_flex_contact
   _m.has_flex_geom_contact = has_flex_geom_contact
+  _m.has_flex_ipc = has_flex_ipc
   _m.has_flex_rod_box = has_flex_rod_box
   _m.has_flex_selfcollide = has_flex_selfcollide
   _m.has_flex_snh = has_flex_snh
   _m.has_flex_stiff = has_flex_stiff
   _m.has_fluid = has_fluid
   _m.has_h_perm = has_h_perm
+  _m.has_non_ipc_2d_flex = has_non_ipc_2d_flex
   _m.has_non_simple_flex = has_non_simple_flex
   _m.has_plane_geom = has_plane_geom
   _m.has_reducible_flex = has_reducible_flex
@@ -2867,6 +2873,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_geom_id,
       m.flex_interp,
       m._impl.flex_interp_assemblable,
+      m._impl.flex_ipc,
       m._impl.flex_margin,
       m._impl.flex_node,
       m.flex_node0,
@@ -2964,12 +2971,14 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_flex_flex_collide,
       m._impl.has_flex_flex_contact,
       m._impl.has_flex_geom_contact,
+      m._impl.has_flex_ipc,
       m._impl.has_flex_rod_box,
       m._impl.has_flex_selfcollide,
       m._impl.has_flex_snh,
       m._impl.has_flex_stiff,
       m._impl.has_fluid,
       m._impl.has_h_perm,
+      m._impl.has_non_ipc_2d_flex,
       m._impl.has_non_simple_flex,
       m._impl.has_plane_geom,
       m._impl.has_reducible_flex,
@@ -3917,6 +3926,7 @@ def _step_shim(
     flex_geom_id: wp.array[int],
     flex_interp: wp.array[int],
     flex_interp_assemblable: bool,
+    flex_ipc: wp.array[bool],
     flex_margin: wp.array[float],
     flex_node: wp.array[wp.vec3],
     flex_node0: wp.array[wp.vec3],
@@ -4017,12 +4027,14 @@ def _step_shim(
     has_flex_flex_collide: bool,
     has_flex_flex_contact: bool,
     has_flex_geom_contact: bool,
+    has_flex_ipc: bool,
     has_flex_rod_box: bool,
     has_flex_selfcollide: bool,
     has_flex_snh: bool,
     has_flex_stiff: bool,
     has_fluid: bool,
     has_h_perm: bool,
+    has_non_ipc_2d_flex: bool,
     has_non_simple_flex: bool,
     has_plane_geom: bool,
     has_reducible_flex: bool,
@@ -4776,6 +4788,7 @@ def _step_shim(
   _m.flex_geom_id = flex_geom_id
   _m.flex_interp = flex_interp
   _m.flex_interp_assemblable = flex_interp_assemblable
+  _m.flex_ipc = flex_ipc
   _m.flex_margin = flex_margin
   _m.flex_node = flex_node
   _m.flex_node0 = flex_node0
@@ -4876,12 +4889,14 @@ def _step_shim(
   _m.has_flex_flex_collide = has_flex_flex_collide
   _m.has_flex_flex_contact = has_flex_flex_contact
   _m.has_flex_geom_contact = has_flex_geom_contact
+  _m.has_flex_ipc = has_flex_ipc
   _m.has_flex_rod_box = has_flex_rod_box
   _m.has_flex_selfcollide = has_flex_selfcollide
   _m.has_flex_snh = has_flex_snh
   _m.has_flex_stiff = has_flex_stiff
   _m.has_fluid = has_fluid
   _m.has_h_perm = has_h_perm
+  _m.has_non_ipc_2d_flex = has_non_ipc_2d_flex
   _m.has_non_simple_flex = has_non_simple_flex
   _m.has_plane_geom = has_plane_geom
   _m.has_reducible_flex = has_reducible_flex
@@ -6628,6 +6643,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_geom_id,
       m.flex_interp,
       m._impl.flex_interp_assemblable,
+      m._impl.flex_ipc,
       m._impl.flex_margin,
       m._impl.flex_node,
       m.flex_node0,
@@ -6728,12 +6744,14 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_flex_flex_collide,
       m._impl.has_flex_flex_contact,
       m._impl.has_flex_geom_contact,
+      m._impl.has_flex_ipc,
       m._impl.has_flex_rod_box,
       m._impl.has_flex_selfcollide,
       m._impl.has_flex_snh,
       m._impl.has_flex_stiff,
       m._impl.has_fluid,
       m._impl.has_h_perm,
+      m._impl.has_non_ipc_2d_flex,
       m._impl.has_non_simple_flex,
       m._impl.has_plane_geom,
       m._impl.has_reducible_flex,

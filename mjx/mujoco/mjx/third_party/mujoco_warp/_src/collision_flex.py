@@ -18,6 +18,7 @@ import warp as wp
 from mujoco.mjx.third_party.mujoco_warp._src import collision_primitive_core
 from mujoco.mjx.third_party.mujoco_warp._src import sort
 from mujoco.mjx.third_party.mujoco_warp._src import support
+from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_flex_active
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_owns_flex_flex
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_owns_flex_geom
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import CollisionContext
@@ -1779,6 +1780,7 @@ def _flex_plane_narrowphase(
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
+    opt_enableflags: int,
     qpos0: wp.array2d[float],
     body_weldid: wp.array[int],
     jnt_qposadr: wp.array[int],
@@ -1793,6 +1795,7 @@ def _flex_plane_narrowphase(
     flex_conaffinity: wp.array[int],
     flex_margin: wp.array[float],
     flex_gap: wp.array[float],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
     flex_vertadr: wp.array[int],
     flex_elemadr: wp.array[int],
@@ -1887,7 +1890,9 @@ def _flex_plane_narrowphase(
           continue
 
       if wp.static(enable_ipc):
-        if ipc_owns_flex_geom(body_weldid, geom_type, geom_bodyid, geom_dataid, flex_dim, worldid, flexid, geomid):
+        if ipc_owns_flex_geom(
+          opt_enableflags, body_weldid, geom_type, geom_bodyid, geom_dataid, flex_ipc, flex_dim, worldid, flexid, geomid
+        ):
           continue
 
       margin = (
@@ -2170,12 +2175,20 @@ def _flex_bvh_leaf(
 
 
 @cache_kernel
-def _flex_bvh_query(is_self: bool, warn_overflow: int, enable_sat: bool, split_depth: int, enable_sleep: bool = False):
+def _flex_bvh_query(
+  is_self: bool,
+  warn_overflow: int,
+  enable_sat: bool,
+  split_depth: int,
+  enable_sleep: bool = False,
+  enable_ipc: bool = False,
+):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
     nbvhstatic: int,
     nflex: int,
+    opt_enableflags: int,
     bvh_child: wp.array[wp.vec2i],
     bvh_nodeid: wp.array[int],
     flex_contype: wp.array[int],
@@ -2183,6 +2196,7 @@ def _flex_bvh_query(is_self: bool, warn_overflow: int, enable_sat: bool, split_d
     flex_margin: wp.array[float],
     flex_gap: wp.array[float],
     flex_selfcollide: wp.array[int],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
     flex_interp: wp.array[int],
     flex_cagevertadr: wp.array[int],
@@ -2221,7 +2235,12 @@ def _flex_bvh_query(is_self: bool, warn_overflow: int, enable_sat: bool, split_d
     e1 = bvh_nodeid[bvhid1]
 
     flexid1 = flex_bvhflexid[nodeid1]
+    f1_ipc = bool(False)
+    if wp.static(enable_ipc):
+      f1_ipc = ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flexid1)
     if wp.static(is_self):
+      if f1_ipc:
+        return
       if flex_selfcollide[flexid1] == 0 or (flex_contype[flexid1] & flex_conaffinity[flexid1]) == 0:
         return
     elif flexid1 >= nflex - 1:
@@ -2261,6 +2280,8 @@ def _flex_bvh_query(is_self: bool, warn_overflow: int, enable_sat: bool, split_d
       q_upper1 = upper1
       pair_margin = float(0.0)
       if not wp.static(is_self):
+        if wp.static(enable_ipc) and f1_ipc and ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flexid2):
+          continue
         if wp.static(enable_sleep):
           if (f1_awake | bodyflex_awake_in[worldid, flex_offset + flexid2]) != _AWAKE_NOW:
             continue
@@ -3464,6 +3485,7 @@ def _flex_narrowphase_elem_detect(
   def kernel(
     # Model:
     opt_ccd_tolerance: wp.array[float],
+    opt_enableflags: int,
     body_weldid: wp.array[int],
     geom_type: wp.array[int],
     geom_contype: wp.array[int],
@@ -3480,6 +3502,7 @@ def _flex_narrowphase_elem_detect(
     flex_margin: wp.array[float],
     flex_gap: wp.array[float],
     flex_activelayers: wp.array[int],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
     flex_vertadr: wp.array[int],
     flex_edgeadr: wp.array[int],
@@ -3749,7 +3772,9 @@ def _flex_narrowphase_elem_detect(
         continue
 
       if wp.static(enable_ipc):
-        if ipc_owns_flex_geom(body_weldid, geom_type, geom_bodyid, geom_dataid, flex_dim, worldid, flexid, geomid):
+        if ipc_owns_flex_geom(
+          opt_enableflags, body_weldid, geom_type, geom_bodyid, geom_dataid, flex_ipc, flex_dim, worldid, flexid, geomid
+        ):
           continue
 
       # skip if element has vertices on the same body as geom
@@ -4783,6 +4808,7 @@ def _write_filtered_contacts(
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
+    opt_enableflags: int,
     opt_fricmix: int,
     opt_solmix: int,
     body_weldid: wp.array[int],
@@ -4806,6 +4832,7 @@ def _write_filtered_contacts(
     flex_margin: wp.array[float],
     flex_gap: wp.array[float],
     flex_adhesion: wp.array[float],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
     flex_radius: wp.array[float],
     # Data in:
@@ -4857,9 +4884,20 @@ def _write_filtered_contacts(
 
     if wp.static(enable_ipc):
       if geomid >= 0:
-        if ipc_owns_flex_geom(body_weldid, geom_type, geom_bodyid, geom_dataid, flex_dim, worldid, cand_flex[i][1], geomid):
+        if ipc_owns_flex_geom(
+          opt_enableflags,
+          body_weldid,
+          geom_type,
+          geom_bodyid,
+          geom_dataid,
+          flex_ipc,
+          flex_dim,
+          worldid,
+          cand_flex[i][1],
+          geomid,
+        ):
           return
-      elif ipc_owns_flex_flex(flex_dim, cand_flex[i][0], cand_flex[i][1]):
+      elif ipc_owns_flex_flex(opt_enableflags, flex_ipc, flex_dim, cand_flex[i][0], cand_flex[i][1]):
         return
 
     condim = int(0)
@@ -5450,6 +5488,12 @@ def _flex_grid(nthread: int) -> tuple[int, int]:
   return block_dim, nthread // block_dim
 
 
+def _has_non_ipc_flex(m: Model) -> bool:
+  """Returns True if any flex requires native (non-IPC) collision detection."""
+  enable_ipc_global = bool(m.opt.enableflags & EnableBit.IPC)
+  return bool(m.has_0d_flex or m.has_1d_flex or m.has_3d_flex or (not enable_ipc_global and m.has_non_ipc_2d_flex))
+
+
 def _allocate_flex_workspace(m: Model, d: Data) -> FlexWorkspace:
   epa_iterations = m.opt.ccd_iterations
   has_elem_geom = m.flex_geom_id.size > 0 and m.has_flex_elem_geom_contact
@@ -5500,9 +5544,7 @@ def _allocate_flex_workspace(m: Model, d: Data) -> FlexWorkspace:
     vert_claim_win = wp.empty(1, dtype=wp.uint64)
     cand_claim_slot = wp.empty(1, dtype=int)
 
-  enable_ipc = bool(m.opt.enableflags & EnableBit.IPC)
-  has_non_ipc_flex = not enable_ipc or m.has_0d_flex or m.has_1d_flex or m.has_3d_flex
-  if has_bvh_collide and m.nbvhdynamic > 0 and has_non_ipc_flex:
+  if has_bvh_collide and m.nbvhdynamic > 0 and _has_non_ipc_flex(m):
     bvh_lower = wp.empty((d.nworld, m.nbvhdynamic), dtype=wp.vec3)
     bvh_upper = wp.empty((d.nworld, m.nbvhdynamic), dtype=wp.vec3)
     workspace_verts = wp.empty((nthread or d.naconmax) * 8, dtype=wp.vec3)
@@ -5640,7 +5682,7 @@ def _filter_and_write_contacts_body(
 
   wp.utils.radix_sort_pairs(ws.filter_key, ws.filter_val, d.naconmax)
 
-  enable_ipc = bool(m.opt.enableflags & EnableBit.IPC)
+  enable_ipc = bool(m.opt.enableflags & EnableBit.IPC) or m.has_flex_ipc
   canonical_ties = bool(m.opt.deterministic & DeterminismType.CONTACTS)
   wp.launch(
     _filter_flex_candidates_sorted,
@@ -5706,6 +5748,7 @@ def _filter_and_write_contacts_body(
     _write_filtered_contacts(int(m.opt.warn_overflow), enable_ipc, bool(m.has_cylinder_geom), bool(m.has_ellipsoid_geom)),
     dim=d.naconmax,
     inputs=[
+      m.opt.enableflags,
       m.opt.fricmix,
       m.opt.solmix,
       m.body_weldid,
@@ -5729,6 +5772,7 @@ def _filter_and_write_contacts_body(
       m.flex_margin,
       m.flex_gap,
       m.flex_adhesion,
+      m.flex_ipc,
       m.flex_dim,
       m.flex_radius,
       d.geom_xpos,
@@ -5811,12 +5855,13 @@ def _detect_plane_flex_candidates(
   if m.nflexvert == 0 or m.flex_plane_id.size == 0:
     return
 
-  enable_ipc = bool(m.opt.enableflags & EnableBit.IPC)
+  enable_ipc = bool(m.opt.enableflags & EnableBit.IPC) or m.has_flex_ipc
   enable_sleep = bool(m.opt.enableflags & EnableBit.SLEEP)
   wp.launch(
     _flex_plane_narrowphase(int(m.opt.warn_overflow), enable_ipc, bool(m.has_flex_rod_box), enable_sleep),
     dim=(d.nworld, m.nflexvert),
     inputs=[
+      m.opt.enableflags,
       m.qpos0,
       m.body_weldid,
       m.jnt_qposadr,
@@ -5831,6 +5876,7 @@ def _detect_plane_flex_candidates(
       m.flex_conaffinity,
       m.flex_margin,
       m.flex_gap,
+      m.flex_ipc,
       m.flex_dim,
       m.flex_vertadr,
       m.flex_elemadr,
@@ -5898,7 +5944,7 @@ def _detect_elem_geom_candidates(
   if ws.nccd is not None:
     ws.nccd.zero_()
 
-  enable_ipc = bool(m.opt.enableflags & EnableBit.IPC)
+  enable_ipc = bool(m.opt.enableflags & EnableBit.IPC) or m.has_flex_ipc
   enable_sleep = bool(m.opt.enableflags & EnableBit.SLEEP)
   block_dim, max_blocks = _flex_grid(ws.nthread) if ws.nthread else (None, 0)
   wp.launch(
@@ -5919,6 +5965,7 @@ def _detect_elem_geom_candidates(
     block_dim=block_dim,
     inputs=[
       m.opt.ccd_tolerance,
+      m.opt.enableflags,
       m.body_weldid,
       m.geom_type,
       m.geom_contype,
@@ -5935,6 +5982,7 @@ def _detect_elem_geom_candidates(
       m.flex_margin,
       m.flex_gap,
       m.flex_activelayers,
+      m.flex_ipc,
       m.flex_dim,
       m.flex_vertadr,
       m.flex_edgeadr,
@@ -6182,7 +6230,7 @@ def _flex_bvh_collision(
     return
   if not is_self and not (m.has_flex_flex_collide and m.has_flex_flex_contact):
     return
-  if bool(m.opt.enableflags & EnableBit.IPC) and not (m.has_0d_flex or m.has_1d_flex or m.has_3d_flex):
+  if not _has_non_ipc_flex(m):
     return
 
   ws.ncand.zero_()
@@ -6201,12 +6249,14 @@ def _flex_bvh_collision(
     split_depth += 1
 
   enable_sleep = bool(m.opt.enableflags & EnableBit.SLEEP)
+  enable_ipc = bool(m.opt.enableflags & EnableBit.IPC) or m.has_flex_ipc
   wp.launch(
-    _flex_bvh_query(is_self, int(m.opt.warn_overflow), enable_sat, split_depth, enable_sleep),
+    _flex_bvh_query(is_self, int(m.opt.warn_overflow), enable_sat, split_depth, enable_sleep, enable_ipc),
     dim=(d.nworld, m.flex_bvh_leaf.size, 1 << split_depth),
     inputs=[
       m.nbvhstatic,
       m.nflex,
+      m.opt.enableflags,
       m.bvh_child,
       m.bvh_nodeid,
       m.flex_contype,
@@ -6214,6 +6264,7 @@ def _flex_bvh_collision(
       m.flex_margin,
       m.flex_gap,
       m.flex_selfcollide,
+      m.flex_ipc,
       m.flex_dim,
       m.flex_interp,
       m.flex_cagevertadr,
@@ -6357,12 +6408,10 @@ def flex_collision(
     _flex_geom_collision(m, d, ws)
 
   # Refit the flex BVHs once for self and flex-flex collision
-  enable_ipc = bool(m.opt.enableflags & EnableBit.IPC)
-  has_non_ipc_flex = not enable_ipc or m.has_0d_flex or m.has_1d_flex or m.has_3d_flex
   if (
     m.nbvhdynamic == 0
     or not (m.has_flex_selfcollide or (m.has_flex_flex_collide and m.has_flex_flex_contact))
-    or not has_non_ipc_flex
+    or not _has_non_ipc_flex(m)
   ):
     return
   bvh_bounds = _flex_bvh_update(m, d, (ws.bvh_lower, ws.bvh_upper))

@@ -126,7 +126,7 @@ def discrete_acc(m: Model, d: Data, qacc: wp.array2d[float]):
     d: The data object containing the current state and output arrays.
     qacc: Acceleration.
   """
-  if m.opt.enableflags & EnableBit.IPC:
+  if (m.opt.enableflags & EnableBit.IPC) or m.has_flex_ipc:
     raise ValueError("discrete inverse dynamics is not supported with flag ipc")
 
   qfrc = wp.empty((d.nworld, m.nv), dtype=float)

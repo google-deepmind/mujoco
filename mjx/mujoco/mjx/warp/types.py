@@ -415,6 +415,7 @@ class ModelWarp(PyTreeNode):
   flex_gap: np.ndarray
   flex_geom_id: np.ndarray
   flex_interp_assemblable: bool
+  flex_ipc: np.ndarray
   flex_margin: np.ndarray
   flex_node: np.ndarray
   flex_plane_id: np.ndarray
@@ -492,12 +493,14 @@ class ModelWarp(PyTreeNode):
   has_flex_flex_collide: bool
   has_flex_flex_contact: bool
   has_flex_geom_contact: bool
+  has_flex_ipc: bool
   has_flex_rod_box: bool
   has_flex_selfcollide: bool
   has_flex_snh: bool
   has_flex_stiff: bool
   has_fluid: bool
   has_h_perm: bool
+  has_non_ipc_2d_flex: bool
   has_non_simple_flex: bool
   has_plane_geom: bool
   has_reducible_flex: bool
@@ -1438,6 +1441,7 @@ _NDIM = {
         'flex_geom_id': 1,
         'flex_interp': 1,
         'flex_interp_assemblable': 0,
+        'flex_ipc': 1,
         'flex_margin': 1,
         'flex_node': 2,
         'flex_node0': 2,
@@ -1545,12 +1549,14 @@ _NDIM = {
         'has_flex_flex_collide': 0,
         'has_flex_flex_contact': 0,
         'has_flex_geom_contact': 0,
+        'has_flex_ipc': 0,
         'has_flex_rod_box': 0,
         'has_flex_selfcollide': 0,
         'has_flex_snh': 0,
         'has_flex_stiff': 0,
         'has_fluid': 0,
         'has_h_perm': 0,
+        'has_non_ipc_2d_flex': 0,
         'has_non_simple_flex': 0,
         'has_plane_geom': 0,
         'has_reducible_flex': 0,
@@ -2456,6 +2462,7 @@ _BATCH_DIM = {
         'flex_geom_id': False,
         'flex_interp': False,
         'flex_interp_assemblable': False,
+        'flex_ipc': False,
         'flex_margin': False,
         'flex_node': False,
         'flex_node0': False,
@@ -2563,12 +2570,14 @@ _BATCH_DIM = {
         'has_flex_flex_collide': False,
         'has_flex_flex_contact': False,
         'has_flex_geom_contact': False,
+        'has_flex_ipc': False,
         'has_flex_rod_box': False,
         'has_flex_selfcollide': False,
         'has_flex_snh': False,
         'has_flex_stiff': False,
         'has_fluid': False,
         'has_h_perm': False,
+        'has_non_ipc_2d_flex': False,
         'has_non_simple_flex': False,
         'has_plane_geom': False,
         'has_reducible_flex': False,

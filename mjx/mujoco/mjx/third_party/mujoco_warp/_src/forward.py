@@ -138,7 +138,8 @@ def next_velocity(
 
 def check_discrete(m: Model):
   """Validate model configuration for discrete integrator."""
-  if m.opt.enableflags & EnableBit.IPC:
+  is_ipc_global = bool(m.opt.enableflags & EnableBit.IPC)
+  if is_ipc_global or m.has_flex_ipc:
     if m.opt.integrator != IntegratorType.DISCRETE:
       raise ValueError("flag ipc requires integrator='discrete'")
     if m.opt.solver not in (SolverType.CG, SolverType.NEWTON):
@@ -147,7 +148,7 @@ def check_discrete(m: Model):
       raise ValueError("flag ipc does not support flag sleep")
     if m.ncap > 0:
       raise NotImplementedError("IPC is not supported with capstan friction.")
-    if m.ipc_flex_error:
+    if is_ipc_global and m.ipc_flex_error:
       exc = NotImplementedError if m.ipc_flex_error >= 3 else ValueError
       raise exc(IPC_FLEX_ERRORS[m.ipc_flex_error])
   if m.opt.integrator != IntegratorType.DISCRETE:
@@ -4996,7 +4997,7 @@ def forward(m: Model, d: Data):
 @event_scope
 def discrete(m: Model, d: Data):
   """Advance simulation using discrete integrator."""
-  if m.opt.enableflags & EnableBit.IPC:
+  if ipc.is_ipc(m):
     ipc.ipc(m, d)
   else:
     advance(m, d, d.qacc)

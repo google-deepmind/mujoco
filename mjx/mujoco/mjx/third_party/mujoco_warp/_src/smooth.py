@@ -4802,7 +4802,7 @@ def skip_qacc_smooth(m: Model, d: Data, *, allow_ipc: bool = False) -> bool:
       or (m.opt.solver == SolverType.CG and m.opt.integrator == IntegratorType.DISCRETE and m.nflexrodhinge == 0)
     )
     and (not (m.opt.disableflags & DisableBit.WARMSTART))
-    and (allow_ipc or not (m.opt.enableflags & EnableBit.IPC))
+    and (allow_ipc or not ((m.opt.enableflags & EnableBit.IPC) or m.has_flex_ipc))
     and (m.opt.noslip_iterations == 0 or bool(m.opt.enableflags & EnableBit.PRIMALNOSLIP))
     and (m.opt.iterations > 0)
     and (d.njmax > 0)

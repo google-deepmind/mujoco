@@ -12018,7 +12018,7 @@ def _solver_iteration(
       _update_gradient(m, d, ctx, grad=not cg)
 
   # Hager-Zhang conjugate direction update
-  record_iter_overflow = not bool(m.opt.enableflags & types.EnableBit.IPC)
+  record_iter_overflow = not bool((m.opt.enableflags & types.EnableBit.IPC) or m.has_flex_ipc)
   tol = m.opt.tolerance if tolerance is None else tolerance
   if m.opt.solver == types.SolverType.CG:
     wp.launch_tiled(

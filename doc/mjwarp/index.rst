@@ -1323,7 +1323,7 @@ Under ``integrator="discrete"`` with ``solver="Newton"`` or ``solver="CG"``, ``o
 :ref:`NoSlip<soNoSlip>` is disabled (including under :ref:`primalnoslip<option-flag-primalnoslip>`), ``mjw.forward``
 and ``mjw.step`` skip computing ``qacc_smooth`` (leaving it stale) and unused effective-metric factorizations, and
 start the solver directly from ``qacc_warmstart``. ``CG`` with 1D bending rods keeps computing ``qacc_smooth``. Under
-:ref:`IPC<option-flag-ipc>` (``EnableBit.IPC``), ``opt.run_qacc_smooth = False`` still computes the initial
+:ref:`IPC<option-flag-ipc>` (per-flex :ref:`flex_ipc <flex-contact-ipc>` or ``EnableBit.IPC``), ``opt.run_qacc_smooth = False`` still computes the initial
 pre-friction ``qacc_smooth`` for step-start broadphase and defers only the post-friction smooth solve inside ``ipc``
 (excluding ``CG`` with 1D bending rods). Set
 ``opt.run_qacc_smooth = True`` if ``qacc_smooth`` is needed. When ``qacc_smooth`` is computed
@@ -1384,9 +1384,9 @@ exceptions:
 
 - :ref:`mjENBL_OVERRIDE <mjtEnablebit>` is not available.
 - :ref:`mjENBL_FWDINV <mjtEnablebit>` is not available.
-- :ref:`mjENBL_IPC <mjtEnablebit>` is supported for non-interpolated 2D flexes (without flex adhesion or
-  :ref:`capstan friction <CCapstan>`); per-flex :ref:`flex_ipc <flex-contact-ipc>` (``<contact ipc="true"/>``) is not
-  available.
+- :ref:`mjENBL_IPC <mjtEnablebit>` and per-flex :ref:`flex_ipc <flex-contact-ipc>` (``<contact ipc="true"/>``) are
+  supported for non-interpolated 2D flexes (without flex adhesion or :ref:`capstan friction <CCapstan>`), including
+  mixed scenes with IPC and non-IPC 2D flexes.
 
 Additional MJWarp-only options are available:
 
@@ -1397,9 +1397,10 @@ Additional MJWarp-only options are available:
 - ``run_collision_detection``: use collision detection routine
 - ``run_qacc_smooth``: compute ``qacc_smooth`` and unused metric/inertia factorizations before the solver (defaults to
   ``False`` for ``integrator="discrete"``, ``True`` otherwise; applies to ``Newton`` and to ``integrator="discrete"``
-  ``CG``, except ``CG`` with 1D bending rods keeps computing ``qacc_smooth``; under ``EnableBit.IPC``, ``False`` still
-  computes pre-friction ``qacc_smooth`` for broadphase and defers only the post-friction smooth solve inside ``ipc``;
-  also ignored with non-discrete ``CG``, disabled warmstart, dual NoSlip, or zero ``njmax`` or ``iterations``)
+  ``CG``, except ``CG`` with 1D bending rods keeps computing ``qacc_smooth``; under IPC (per-flex ``flex_ipc`` or
+  ``EnableBit.IPC``), ``False`` still computes pre-friction ``qacc_smooth`` for broadphase and defers only the
+  post-friction smooth solve inside ``ipc``; also ignored with non-discrete ``CG``, disabled warmstart, dual NoSlip, or
+  zero ``njmax`` or ``iterations``)
 - ``contact_sensor_maxmatch``: maximum number of contacts for contact sensor matching criteria
 - ``warn_overflow``: warn if simulation overflow is encountered
 - ``deterministic``: bitmask for :ref:`deterministic execution <mjwDeterminism>`
