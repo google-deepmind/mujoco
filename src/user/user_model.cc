@@ -324,6 +324,100 @@ void mjCModel::CopyList(std::vector<T*>&       dest,
 }
 
 
+// copy the assets of an attached model which the elements attached to this model reference,
+// directly or through other assets, and its skybox; the attached tree is in this model already,
+// under the names it takes here, the elements outside the tree are still in the other model
+void mjCModel::CopyReferencedAssets(const mjCModel& other) {
+  // the referenced assets, by their names in this model
+  std::unordered_set<std::string> names;
+
+  auto local = [&names](const std::string& name) {
+    if (!name.empty()) { names.insert(name); }
+  };
+  auto remote = [&names, &other](const std::string& name) {
+    if (!name.empty()) { names.insert(other.prefix + name + other.suffix); }
+  };
+  auto object = [&remote](mjtObj type, const std::string& name) {
+    if (type == mjOBJ_MESH ||
+        type == mjOBJ_HFIELD ||
+        type == mjOBJ_TEXTURE ||
+        type == mjOBJ_MATERIAL) {
+      remote(name);
+    }
+  };
+
+  // the attached tree
+  for (const mjCGeom* geom : geoms_) {
+    local(geom->spec_meshname_);
+    local(geom->spec_hfieldname_);
+    local(geom->spec_material_);
+  }
+  for (const mjCSite* site : sites_) {
+    local(site->spec_meshname_);
+    local(site->spec_material_);
+  }
+  for (const mjCLight* light : lights_) { local(light->spec_texture_); }
+
+  // the elements outside the tree which the attachment can take; an element which an earlier
+  // attachment moved by reference is no longer the other model's
+  auto mine = [&other](const mjCBase* element) { return element->model == &other; };
+  for (const mjCSkin* skin : other.skins_) {
+    if (mine(skin)) { remote(skin->spec_material_); }
+  }
+  for (const mjCFlex* flex : other.flexes_) {
+    if (!mine(flex)) { continue; }
+    for (const std::string& material : flex->spec_material_) { remote(material); }
+  }
+  for (const mjCTendon* tendon : other.tendons_) {
+    if (mine(tendon)) { remote(tendon->spec_material_); }
+  }
+  for (const mjCSensor* sensor : other.sensors_) {
+    if (!mine(sensor)) { continue; }
+    object(sensor->spec.objtype, sensor->spec_objname_);
+    object(sensor->spec.reftype, sensor->spec_refname_);
+  }
+  for (const mjCTuple* tuple : other.tuples_) {
+    if (!mine(tuple)) { continue; }
+    size_t nobj = std::min(tuple->spec_objtype_.size(), tuple->spec_objname_.size());
+    for (size_t i = 0; i < nobj; i++) { object(tuple->spec_objtype_[i], tuple->spec_objname_[i]); }
+  }
+
+  // the assets themselves: meshes and height fields add the materials and textures which they
+  // reference before those are selected, materials add their textures
+  auto select = [&](const auto& list, auto&& add) {
+    std::remove_cv_t<std::remove_reference_t<decltype(list)>> selected;
+    for (auto* asset : list) {
+      if (mine(asset) && names.count(other.prefix + asset->name + other.suffix)) {
+        selected.push_back(asset);
+        add(asset);
+      }
+    }
+    return selected;
+  };
+  auto meshes = select(other.meshes_, [&](const mjCMesh* mesh) { remote(mesh->spec_material_); });
+  auto hfields =
+      select(other.hfields_, [&](const mjCHField* hfield) { remote(hfield->spec_texture_); });
+
+  auto materials = select(other.materials_, [&](const mjCMaterial* material) {
+    for (const std::string& texture : material->spec_textures_) { remote(texture); }
+  });
+
+  // the textures, with the skybox, which no element references
+  std::vector<mjCTexture*> textures;
+  for (mjCTexture* texture : other.textures_) {
+    bool skybox = texture->spec.type == mjTEXTURE_SKYBOX;
+    if (mine(texture) && (skybox || names.count(other.prefix + texture->name + other.suffix))) {
+      textures.push_back(texture);
+    }
+  }
+
+  CopyList(meshes_, meshes, other);
+  CopyList(hfields_, hfields, other);
+  CopyList(textures_, textures, other);
+  CopyList(materials_, materials, other);
+}
+
+
 template <class T>
 static void resetlist(std::vector<T*>& list) {
   for (auto element : list) { element->id = -1; }
@@ -520,12 +614,16 @@ mjCModel& mjCModel::operator+=(const mjCModel& other) {
 
   // copy all elements not in the tree
   if (this != &other) {
-    // do not copy assets for self-attach
-    // TODO: asset should be copied only when referenced
-    CopyList(meshes_, other.meshes_, other);
-    CopyList(hfields_, other.hfields_, other);
-    CopyList(textures_, other.textures_, other);
-    CopyList(materials_, other.materials_, other);
+    // do not copy assets for self-attach; a copy of the model takes all of them, an attachment only
+    // those which the attached elements reference
+    if (copying_) {
+      CopyList(meshes_, other.meshes_, other);
+      CopyList(hfields_, other.hfields_, other);
+      CopyList(textures_, other.textures_, other);
+      CopyList(materials_, other.materials_, other);
+    } else {
+      CopyReferencedAssets(other);
+    }
     CopyList(numerics_, other.numerics_, other);
     CopyList(texts_, other.texts_, other);
     CopyList(skins_, other.skins_, other);

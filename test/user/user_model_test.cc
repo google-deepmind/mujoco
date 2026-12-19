@@ -3464,6 +3464,7 @@ static std::string ChildXml(const std::string& meshdir,
     <worldbody>
       <body name="box">
         <geom type="mesh" mesh="cube" material="mat"/>
+        <geom type="hfield" hfield="terrain"/>
       </body>
     </worldbody>
   </mujoco>
