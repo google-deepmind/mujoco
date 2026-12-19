@@ -35,6 +35,8 @@
 namespace mujoco {
 namespace {
 
+using ::testing::HasSubstr;
+using ::testing::IsEmpty;
 using ::testing::NotNull;
 using ::testing::Pointwise;
 
@@ -930,6 +932,64 @@ static constexpr char kJacobianTestingModel[] = R"(
   </worldbody>
 </mujoco>
 )";
+
+// out-of-range ids are reported instead of indexing past model arrays
+TEST_F(JacobianTest, InvalidIdError) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom size="0.1"/>
+        <site/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  mj_forward(m, d);
+
+  std::vector<mjtNum> jacp(3*m->nv);
+  std::vector<mjtNum> jacr(3*m->nv);
+  mjtNum point[3] = {0, 0, 0};
+
+  for (int body : {-1, static_cast<int>(m->nbody)}) {
+    EXPECT_THAT(MjuErrorMessageFrom(mj_jac)(m, d, jacp.data(), jacr.data(),
+                                            point, body),
+                HasSubstr("invalid body"));
+    EXPECT_THAT(MjuErrorMessageFrom(mj_jacBody)(m, d, jacp.data(), jacr.data(),
+                                                body),
+                HasSubstr("invalid body"));
+    EXPECT_THAT(MjuErrorMessageFrom(mj_jacBodyCom)(m, d, jacp.data(),
+                                                   jacr.data(), body),
+                HasSubstr("invalid body"));
+    EXPECT_THAT(MjuErrorMessageFrom(mj_jacSubtreeCom)(m, d, jacp.data(), body),
+                HasSubstr("invalid body"));
+    EXPECT_THAT(MjuErrorMessageFrom(mj_jacDot)(m, d, jacp.data(), jacr.data(),
+                                               point, body),
+                HasSubstr("invalid body"));
+    EXPECT_THAT(MjuErrorMessageFrom(mj_angmomMat)(m, d, jacp.data(), body),
+                HasSubstr("invalid body"));
+  }
+  for (int geom : {-1, static_cast<int>(m->ngeom)}) {
+    EXPECT_THAT(MjuErrorMessageFrom(mj_jacGeom)(m, d, jacp.data(), jacr.data(),
+                                                geom),
+                HasSubstr("invalid geom"));
+  }
+  for (int site : {-1, static_cast<int>(m->nsite)}) {
+    EXPECT_THAT(MjuErrorMessageFrom(mj_jacSite)(m, d, jacp.data(), jacr.data(),
+                                                site),
+                HasSubstr("invalid site"));
+  }
+
+  // valid ids still work
+  EXPECT_THAT(MjuErrorMessageFrom(mj_jacBody)(m, d, jacp.data(), jacr.data(), 1),
+              IsEmpty());
+}
 
 // compare analytic and finite-differenced subtree-com Jacobian
 TEST_F(JacobianTest, SubtreeJac) {

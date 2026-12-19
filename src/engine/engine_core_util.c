@@ -306,6 +306,12 @@ static inline void writeJacCol(mjtNum* jacp, mjtNum* jacr, const mjtNum* cdof,
 // compute 3/6-by-nv Jacobian of global point attached to given body
 void mj_jac(const mjModel* m, const mjData* d,
             mjtNum* jacp, mjtNum* jacr, const mjtNum point[3], int body) {
+  // make sure body is in range
+  if (body < 0 || body >= m->nbody) {
+    mjERROR("invalid body %d", body);
+    return;
+  }
+
   int nv = m->nv;
   mjtNum offset[3];
 
@@ -356,6 +362,12 @@ void mj_jacBodyCom(const mjModel* m, const mjData* d, mjtNum* jacp, mjtNum* jacr
 
 // compute subtree-com Jacobian
 void mj_jacSubtreeCom(const mjModel* m, mjData* d, mjtNum* jacp, int body) {
+  // make sure body is in range
+  if (body < 0 || body >= m->nbody) {
+    mjERROR("invalid body %d", body);
+    return;
+  }
+
   int nv = m->nv;
   mj_markStack(d);
   mjtNum* jacp_b = mjSTACKALLOC(d, 3*nv, mjtNum);
@@ -384,12 +396,22 @@ void mj_jacSubtreeCom(const mjModel* m, mjData* d, mjtNum* jacp, int body) {
 
 // compute geom Jacobian
 void mj_jacGeom(const mjModel* m, const mjData* d, mjtNum* jacp, mjtNum* jacr, int geom) {
+  // make sure geom is in range
+  if (geom < 0 || geom >= m->ngeom) {
+    mjERROR("invalid geom %d", geom);
+    return;
+  }
   mj_jac(m, d, jacp, jacr, d->geom_xpos + 3*geom, m->geom_bodyid[geom]);
 }
 
 
 // compute site Jacobian
 void mj_jacSite(const mjModel* m, const mjData* d, mjtNum* jacp, mjtNum* jacr, int site) {
+  // make sure site is in range
+  if (site < 0 || site >= m->nsite) {
+    mjERROR("invalid site %d", site);
+    return;
+  }
   mj_jac(m, d, jacp, jacr, d->site_xpos + 3*site, m->site_bodyid[site]);
 }
 
@@ -1567,6 +1589,12 @@ static inline void addJacDotCol(mjtNum* jacp, mjtNum* jacr, const mjtNum* cdof,
 // compute 3/6-by-nv Jacobian time derivative of global point attached to given body
 void mj_jacDot(const mjModel* m, const mjData* d,
                mjtNum* jacp, mjtNum* jacr, const mjtNum point[3], int body) {
+  // make sure body is in range
+  if (body < 0 || body >= m->nbody) {
+    mjERROR("invalid body %d", body);
+    return;
+  }
+
   int nv = m->nv;
   mjtNum offset[3];
   mjtNum pvel[6];  // point velocity (rot:lin order)
@@ -1691,6 +1719,12 @@ void mj_jacDotSparse(const mjModel* m, const mjData* d,
 
 // compute subtree angular momentum matrix
 void mj_angmomMat(const mjModel* m, mjData* d, mjtNum* mat, int body) {
+  // make sure body is in range
+  if (body < 0 || body >= m->nbody) {
+    mjERROR("invalid body %d", body);
+    return;
+  }
+
   int nv = m->nv;
   mj_markStack(d);
 

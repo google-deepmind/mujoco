@@ -523,6 +523,12 @@ mjtNum mj_geomDistance(const mjModel* m, mjData* d, int geom1, int geom2, mjtNum
   mjtNum dist = distmax;
   if (fromto) mju_zero(fromto, 6);
 
+  // make sure geoms are in range
+  if (geom1 < 0 || geom1 >= m->ngeom || geom2 < 0 || geom2 >= m->ngeom) {
+    mjERROR("invalid geom pair (%d, %d)", geom1, geom2);
+    return dist;
+  }
+
   // flip geom order if required
   int flip = m->geom_type[geom1] > m->geom_type[geom2];
   int g1 = flip ? geom2 : geom1;

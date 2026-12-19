@@ -1253,6 +1253,33 @@ TEST_F(SupportTest, GeomDistanceWitnessAtExactDistmax) {
   EXPECT_THAT(fromto, Pointwise(MjNear(1e-12, 1e-5), {0, 0, 0, 1, 0, 0}));
 }
 
+TEST_F(SupportTest, GeomDistanceInvalidId) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="sphere" size="0.5"/>
+      <geom type="sphere" size="0.5" pos="2 0 0"/>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(kXml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  mj_forward(m, d);
+
+  mjtNum fromto[6];
+  for (int geom : {-1, static_cast<int>(m->ngeom)}) {
+    EXPECT_THAT(
+        MjuErrorMessageFrom(mj_geomDistance)(m, d, geom, 0, 1.0, fromto),
+        HasSubstr("invalid geom"));
+    EXPECT_THAT(
+        MjuErrorMessageFrom(mj_geomDistance)(m, d, 0, geom, 1.0, fromto),
+        HasSubstr("invalid geom"));
+  }
+}
+
 TEST_F(SupportTest, ActuatorDisabledMacroGroupBounds) {
   static constexpr char kXml[] = R"(
   <mujoco>
