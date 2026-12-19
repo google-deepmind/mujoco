@@ -1263,8 +1263,9 @@ inline MjVisualRgbaWrapper::MjWrapper(const MjVisualRgbaWrapper& other)
 // as a drop-in replacement for
 // `c.def_readonly("somearray", &MjStructHolder<C>::somearray)`.
 template <typename T, typename C, typename... O>
-static void DefinePyArray(pybind11::class_<C, O...> c, const char* name,
-                          pybind11::array_t<T> C::* arr) {
+PYBIND11_NOINLINE void DefinePyArray(pybind11::class_<C, O...>& c,
+                                     const char* name,
+                                     pybind11::array_t<T> C::* arr) {
   namespace py = pybind11;
   c.def_property(
       name,
@@ -1278,30 +1279,34 @@ static void DefinePyArray(pybind11::class_<C, O...> c, const char* name,
 // For array of non-arithmetic type, we bind to tuples rather than NumPy array.
 // These can't be assigned to directly so we just use def_readonly.
 template <typename T, typename C, typename... O>
-static void DefinePyArray(pybind11::class_<C, O...> c, const char* name,
-                          T C::* arr) {
+PYBIND11_NOINLINE void DefinePyArray(pybind11::class_<C, O...>& c,
+                                     const char* name, T C::* arr) {
   c.def_property_readonly(
       name,
       [arr](const C& wrapper) -> auto& { return wrapper.*arr; });
 }
 
+PYBIND11_NOINLINE void SetFixedCharArray(char* dst, std::size_t max_len,
+                                         const char* name,
+                                         std::string_view rhs) {
+  if (rhs.size() >= max_len) {
+    std::ostringstream msg;
+    msg << "len(" << name << ") cannot exceed " << max_len - 1
+        << ": got length " << rhs.size();
+    throw pybind11::value_error(msg.str());
+  }
+  rhs.copy(dst, rhs.size());
+  dst[rhs.size()] = '\0';
+}
+
 template <typename Raw, int N, typename C, typename... O>
-static void DefinePyStr(pybind11::class_<C, O...> c, const char* name,
-                        char (Raw::* arr)[N]) {
+PYBIND11_NOINLINE void DefinePyStr(pybind11::class_<C, O...>& c,
+                                   const char* name, char (Raw::* arr)[N]) {
   c.def_property(
       name,
       [arr](const C& c) { return pybind11::str(c.get()->*arr); },
       [name = std::string(name), arr](C& c, std::string_view rhs) {
-        constexpr int kMaxLen = sizeof(c.get()->*arr);
-        const int actual_len = rhs.size();
-        if (actual_len >= kMaxLen) {
-          std::ostringstream msg;
-          msg << "len(" << name << ") cannot exceed " << kMaxLen - 1
-              << ": got length " << actual_len;
-          throw pybind11::value_error(msg.str());
-        }
-        rhs.copy(c.get()->*arr, actual_len);
-        (c.get()->*arr)[actual_len] = '\0';
+        SetFixedCharArray(c.get()->*arr, N, name.c_str(), rhs);
       });
 }
 
@@ -1312,8 +1317,8 @@ static void DefinePyStr(pybind11::class_<C, O...> c, const char* name,
 // as a drop-in replacement for
 // `c.def_readonly("somestruct", &MjStructHolder<C>::somestruct)`.
 template <typename T, typename C, typename... O>
-static void DefinePyStruct(pybind11::class_<C, O...> c, const char* name,
-                           T C::* member) {
+PYBIND11_NOINLINE void DefinePyStruct(pybind11::class_<C, O...>& c,
+                                      const char* name, T C::* member) {
   c.def_property(
       name,
       [member](const C& wrapper) -> const T& { return wrapper.*member; },
@@ -1331,10 +1336,8 @@ inline bool FieldsEqual(pybind11::handle lhs, pybind11::handle rhs,
   return PyObject_IsTrue(array_equal(lhs, rhs).ptr());
 }
 
-// Returns an iterable object for iterating over attributes of T.
-template <typename T>
-pybind11::object Dir() {
-  pybind11::object type = pybind11::type::of<T>();
+// Returns an iterable object for iterating over attributes of `type`.
+inline pybind11::object Dir(pybind11::handle type) {
   auto dir =
       pybind11::reinterpret_steal<pybind11::object>(PyObject_Dir(type.ptr()));
   if (PyErr_Occurred()) {
@@ -1344,12 +1347,12 @@ pybind11::object Dir() {
 }
 
 // Returns true if all public fields in lhs and rhs are equal.
-template <typename T>
-bool StructsEqual(pybind11::object lhs, pybind11::object rhs) {
+PYBIND11_NOINLINE bool StructsEqual(pybind11::object lhs, pybind11::object rhs,
+                                    pybind11::handle base_type) {
   // Equivalent to the following python code:
   // if type(lhs) != type(rhs):
   //   return False
-  // for field in dir(lhs):
+  // for field in dir(base_type):
   //   if field.startswith("_"):
   //     continue
   //   # equal() handles equality of numpy arrays
@@ -1366,7 +1369,7 @@ bool StructsEqual(pybind11::object lhs, pybind11::object rhs) {
   if (!lhs_t.is(rhs_t)) {
     return false;
   }
-  for (pybind11::handle f : Dir<T>()) {
+  for (pybind11::handle f : Dir(base_type)) {
     auto name = f.cast<std::string_view>();
 
     if (name.empty() || name[0] == '_') {
@@ -1382,12 +1385,12 @@ bool StructsEqual(pybind11::object lhs, pybind11::object rhs) {
 }
 
 // Returns a string representation of a struct like object.
-template <typename T>
-void StructReprImpl(pybind11::object self, std::ostringstream& result,
-                    int indent) {
+PYBIND11_NOINLINE void StructReprImpl(pybind11::object self,
+                                      pybind11::handle base_type,
+                                      std::ostringstream& result, int indent) {
   result << "<"
          << self.attr("__class__").attr("__name__").cast<std::string_view>();
-  for (pybind11::handle f : Dir<T>()) {
+  for (pybind11::handle f : Dir(base_type)) {
     auto name = f.cast<std::string_view>();
     if (name.empty() || name[0] == '_') {
       continue;
@@ -1399,10 +1402,10 @@ void StructReprImpl(pybind11::object self, std::ostringstream& result,
   result << "\n" << std::string(indent, ' ') << ">";
 }
 
-template <typename T>
-std::string StructRepr(pybind11::object self) {
+PYBIND11_NOINLINE std::string StructRepr(pybind11::object self,
+                                         pybind11::handle base_type) {
   std::ostringstream result;
-  StructReprImpl<T>(self, result, 0);
+  StructReprImpl(std::move(self), base_type, result, 0);
   return result.str();
 }
 
@@ -1412,7 +1415,7 @@ std::string MjModelStructRepr(pybind11::object self) {
   _impl::ScopedMsanDisabler<raw::MjModel> msan_disabler(
       pybind11::cast<T&>(self).ptr());
 #endif
-  return StructRepr<T>(self);
+  return StructRepr(std::move(self), pybind11::type::of<T>());
 }
 
 template <typename T>
@@ -1421,13 +1424,41 @@ std::string MjDataStructRepr(pybind11::object self) {
   _impl::ScopedMsanDisabler<raw::MjData> msan_disabler(
       pybind11::cast<T&>(self).ptr());
 #endif
-  return StructRepr<T>(self);
+  return StructRepr(std::move(self), pybind11::type::of<T>());
 }
 
-template <typename C, typename... O>
-void DefineStructFunctions(pybind11::class_<C, O...> c) {
-  c.def("__eq__", StructsEqual<C>);
-  c.def("__repr__", StructRepr<C>);
+PYBIND11_NOINLINE void DefineStructRepr(pybind11::handle c) {
+  pybind11::weakref base_type_ref(c);
+  c.attr("__repr__") = pybind11::cpp_function(
+      [base_type_ref = std::move(base_type_ref)](
+          pybind11::object self) -> std::string {
+        pybind11::object base_type = base_type_ref();
+        if (base_type.is_none()) {
+          throw pybind11::type_error("Struct type is no longer alive");
+        }
+        return StructRepr(std::move(self), base_type);
+      },
+      pybind11::name("__repr__"), pybind11::is_method(c));
+}
+
+PYBIND11_NOINLINE void DefineStructEq(pybind11::handle c) {
+  pybind11::weakref base_type_ref(c);
+  c.attr("__eq__") = pybind11::cpp_function(
+      [base_type_ref = std::move(base_type_ref)](
+          pybind11::object lhs, pybind11::object rhs) -> bool {
+        pybind11::object base_type = base_type_ref();
+        if (base_type.is_none()) {
+          throw pybind11::type_error("Struct type is no longer alive");
+        }
+        return StructsEqual(std::move(lhs), std::move(rhs), base_type);
+      },
+      pybind11::name("__eq__"), pybind11::is_method(c));
+  c.attr("__hash__") = pybind11::none();
+}
+
+PYBIND11_NOINLINE void DefineStructFunctions(pybind11::handle c) {
+  DefineStructEq(c);
+  DefineStructRepr(c);
 }
 
 }  // namespace mujoco::python

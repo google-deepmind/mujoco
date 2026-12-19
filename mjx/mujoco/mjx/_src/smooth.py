@@ -34,6 +34,7 @@ from mujoco.mjx._src.types import JointType
 from mujoco.mjx._src.types import Model
 from mujoco.mjx._src.types import ModelJAX
 from mujoco.mjx._src.types import ObjType
+from mujoco.mjx._src.types import TendonRef
 from mujoco.mjx._src.types import TendonType
 from mujoco.mjx._src.types import TrnType
 from mujoco.mjx._src.types import WrapType
@@ -682,7 +683,7 @@ def rne_postconstraint(m: Model, d: Data) -> Data:
   connect_id = m.eq_type == EqType.CONNECT
   nconnect = connect_id.sum()
 
-  if nconnect:
+  if d._impl.ne and nconnect:
     cfrc_connect_force = d._impl.efc_force[: 3 * nconnect].reshape(
         (nconnect, 3)
     )
@@ -731,7 +732,7 @@ def rne_postconstraint(m: Model, d: Data) -> Data:
   weld_id = m.eq_type == EqType.WELD
   nweld = weld_id.sum()
 
-  if nweld:
+  if d._impl.ne and nweld:
     cfrc_weld = d._impl.efc_force[
         3 * nconnect : 3 * nconnect + 6 * nweld
     ].reshape((nweld, 6))
@@ -817,7 +818,7 @@ def rne_postconstraint(m: Model, d: Data) -> Data:
     cfrc_ext_equality.append(jp.vstack([cfrc_com1_weld, cfrc_com2_weld]))
     cfrc_ext_equality_adr.append(jp.concatenate([k1_weld, k2_weld]))
 
-  if nconnect or nweld:
+  if cfrc_ext_equality:
     cfrc_ext = cfrc_ext.at[jp.concatenate(cfrc_ext_equality_adr)].add(
         jp.vstack(cfrc_ext_equality)
     )
@@ -883,6 +884,35 @@ def rne_postconstraint(m: Model, d: Data) -> Data:
   })
 
 
+def _unit_dir(dif: jax.Array) -> Tuple[jax.Array, jax.Array]:
+  """Gradient-safe unit direction and validity flag (norm >= mjMINVAL)."""
+  sq = jp.sum(dif * dif, axis=-1)
+  n = jp.where(sq > 0, jp.sqrt(jp.where(sq > 0, sq, 1.0)), 0.0)
+  has = n >= mujoco.mjMINVAL
+  u = jp.where(
+      has[..., None], dif / jp.where(has[..., None], n[..., None], 1.0), 0.0
+  )
+  return u, has
+
+
+def _bend_angle(
+    prev_dir: jax.Array, next_dir: jax.Array, valid: jax.Array
+) -> jax.Array:
+  """Bend angle 2 * atan2(|next - prev|, |next + prev|) in [0, pi]."""
+  sub = next_dir - prev_dir
+  add = next_dir + prev_dir
+  sq_sub = jp.sum(sub * sub, axis=-1)
+  sq_add = jp.sum(add * add, axis=-1)
+  n_sub = jp.where(sq_sub > 0, jp.sqrt(jp.where(sq_sub > 0, sq_sub, 1.0)), 0.0)
+  n_add = jp.where(sq_add > 0, jp.sqrt(jp.where(sq_add > 0, sq_add, 1.0)), 0.0)
+  nz = valid & ((n_sub > 0) | (n_add > 0))
+  return jp.where(
+      nz,
+      2.0 * jp.arctan2(jp.where(nz, n_sub, 0.0), jp.where(nz, n_add, 1.0)),
+      0.0,
+  )
+
+
 def _tendon_chain(
     m: Model,
     d: Data,
@@ -895,12 +925,15 @@ def _tendon_chain(
     radius: jax.Array,
     side: jax.Array,
     geom_body: jax.Array,
-) -> Tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    return_cap: bool = False,
+) -> Tuple[jax.Array, ...]:
   """Length, moment and wrap points of a chain of cylinders between sites."""
   nchain = radius.shape[0]
   xpos = geom_xpos[0]
 
-  # map to the frame of the first cylinder, whose xy plane contains all circles
+  # map to an axis-only frame of the first cylinder, whose xy plane contains all
+  # circles (independent of spin about the cylinder axis)
+  xmat = support.axis_frame(xmat[:, 2])
   p0 = (x0 - xpos) @ xmat
   p1 = (x1 - xpos) @ xmat
   end = jp.concatenate([p0[:2], p1[:2]])
@@ -962,18 +995,44 @@ def _tendon_chain(
     moment = jp.where(body0 != body1, (jacp2 - jacp1) @ vec, jp.zeros(m.nv))
     return seglen, moment
 
+  pnt_start_arr = jp.stack(pnt_start)
   seglen, moment = _segment(
-      jp.stack(pnt_start),
+      pnt_start_arr,
       pnt_end,
       jp.stack(body_start),
       body_end,
       vec_planar,
   )
-  length += jp.sum(jp.where(valid, seglen, 0.0))
-  moment = jp.sum(jp.where(valid[:, None], moment, 0.0), axis=0)
+  seglen_v = jp.where(valid, seglen, 0.0)
+  moment_v = jp.where(valid[:, None], moment, 0.0)
+  length += jp.sum(seglen_v)
+  moment_sum = jp.sum(moment_v, axis=0)
   wpnt = jp.where(active[:, None, None], wpnt, 0.0)
 
-  return length, moment, wpnt, active
+  first = jp.argmax(valid)
+  dir_in, has_in = _unit_dir(pnt_end[first] - pnt_start_arr[first])
+  dir_out, has_out = _unit_dir(pnt_end[-1] - pnt_start_arr[-1])
+
+  if return_cap:
+    sec = jp.sqrt(1.0 + slope * slope)
+    arc_len = jp.where(active, radius * jp.abs(angle) * sec, 0.0)
+    theta = jp.where(active, jp.abs(angle) / sec, 0.0)
+    return (
+        length,
+        moment_sum,
+        wpnt,
+        active,
+        dir_in,
+        has_in,
+        dir_out,
+        has_out,
+        seglen_v,
+        moment_v,
+        arc_len,
+        theta,
+    )
+
+  return length, moment_sum, wpnt, active, dir_in, has_in, dir_out, has_out
 
 
 def _planar_angle(p: jax.Array, q: jax.Array) -> jax.Array:
@@ -999,7 +1058,9 @@ def _tendon_spool_chain(
     side: jax.Array,
     geom_body: jax.Array,
     pred: jax.Array,
-) -> Tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    return_cap: bool = False,
+    return_free: bool = False,
+) -> Tuple[jax.Array, ...]:
   """Length, moment and wrap points of a spool followed by a chain of idlers.
 
   The first geom is the drum, the start circle of the chain: the tendon is
@@ -1027,7 +1088,9 @@ def _tendon_spool_chain(
   xpos = geom_xpos[0]
   r0 = radius[0]
 
-  # map to the frame of the drum, whose xy plane contains all circles
+  # map to an axis-only frame of the drum, whose xy plane contains all circles
+  # (independent of spin about the cylinder axis)
+  xmat = support.axis_frame(xmat[:, 2])
   p0 = (x0 - xpos) @ xmat
   p1 = (x1 - xpos) @ xmat
   center = ((geom_xpos[1:] - xpos) @ xmat)[:, :2]
@@ -1061,7 +1124,7 @@ def _tendon_spool_chain(
           jp.concatenate([anchor, p1[:2]]),
       ]),
       jp.stack([r0, 0.0]),
-      jp.stack([o0, 0.0]),
+      jp.stack([o0, jp.where(can_wind, o0, 0.0)]),
   )
   exit_ = start_c[0]
 
@@ -1148,18 +1211,62 @@ def _tendon_spool_chain(
     moment = jp.where(body0 != body1, (jacp2 - jacp1) @ vec, jp.zeros(m.nv))
     return seglen, moment
 
+  pnt_start_arr = jp.stack(pnt_start)
   seglen, moment = _segment(
-      jp.stack(pnt_start),
+      pnt_start_arr,
       pnt_end,
       jp.stack(body_start),
       body_end,
       vec_planar,
   )
-  length += jp.sum(jp.where(valid, seglen, 0.0))
-  moment = jp.sum(jp.where(valid[:, None], moment, 0.0), axis=0)
+  seglen_v = jp.where(valid, seglen, 0.0)
+  moment_v = jp.where(valid[:, None], moment, 0.0)
+  length += jp.sum(seglen_v)
+  moment_sum = jp.sum(moment_v, axis=0)
   wpnt = jp.where(active[:, None, None], wpnt, 0.0)
 
-  return length, moment, wpnt, active
+  first = jp.argmax(valid)
+  dir_in, has_in = _unit_dir(pnt_end[first] - pnt_start_arr[first])
+  dir_out, has_out = _unit_dir(pnt_end[-1] - pnt_start_arr[-1])
+
+  if return_cap:
+    sec = jp.sqrt(1.0 + slope * slope)
+    arc_len = jp.where(active, radius * jp.abs(angle) * sec, 0.0)
+    theta = jp.where(active, jp.abs(angle) / sec, 0.0)
+    return (
+        length,
+        moment_sum,
+        wpnt,
+        active,
+        dir_in,
+        has_in,
+        dir_out,
+        has_out,
+        seglen_v,
+        moment_v,
+        arc_len,
+        theta,
+    )
+
+  if return_free:
+    sec = jp.sqrt(1.0 + slope * slope)
+    idler_arc = (
+        jp.sum(jp.where(active[1:], radius[1:] * jp.abs(angle[1:]), 0.0)) * sec
+    )
+    free_len = idler_arc + jp.sum(seglen_v)
+    return (
+        length,
+        moment_sum,
+        wpnt,
+        active,
+        dir_in,
+        has_in,
+        dir_out,
+        has_out,
+        free_len,
+    )
+
+  return length, moment_sum, wpnt, active, dir_in, has_in, dir_out, has_out
 
 
 def tendon(m: Model, d: Data) -> Data:
@@ -1201,12 +1308,12 @@ def tendon(m: Model, d: Data) -> Data:
       for adr, num in zip(m.tendon_adr, m.tendon_num)
   ])
 
-  divisor = np.ones(m.nwrap)
+  divisor = jp.ones(m.nwrap)
   for adr, num in zip(m.tendon_adr, m.tendon_num):
     for id_pulley in wrap_id_pulley:
       if adr <= id_pulley < adr + num:
-        divisor[id_pulley : adr + num] = np.maximum(
-            mujoco.mjMINVAL, m.wrap_prm[id_pulley]
+        divisor = divisor.at[id_pulley : adr + num].set(
+            jp.maximum(mujoco.mjMINVAL, m.wrap_prm[id_pulley])
         )
 
   # process spatial tendon sites
@@ -1302,12 +1409,11 @@ def tendon(m: Model, d: Data) -> Data:
   body_id_geom = m.geom_bodyid[wrap_objid_geom]
   body_id_site1 = m.site_bodyid[wrap_objid_site1]
 
-  # find wrap object sidesites (if any exist); a spool has none
+  # find wrap object sidesites (if any exist); spools are excluded below
   is_spool = geom_type == WrapType.SPOOL
-  side_id = np.where(is_spool, -1, np.round(m.wrap_prm[wrap_id_geom]))
-  side_id = side_id.astype(int)
+  side_id = jp.round(m.wrap_prm[wrap_id_geom]).astype(int)
   side = d.site_xpos[side_id]
-  has_sidesite = np.expand_dims(np.array(side_id >= 0), -1)
+  has_sidesite = jp.expand_dims(side_id >= 0, -1)
 
   # wrap inside
   # TODO(taylorhowell): check that is_wrap_inside is consistent with
@@ -1318,10 +1424,12 @@ def tendon(m: Model, d: Data) -> Data:
   (wrap_spool_id,) = np.nonzero(is_spool)
 
   # compute geom wrap length and connect points (if wrap occurs)
+  want_theta = bool(m._impl.ncap)
   v_wrap = jax.vmap(
-      support.wrap, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, None, None, None, None)
+      functools.partial(support.wrap, return_theta=want_theta),
+      in_axes=(0, 0, 0, 0, 0, 0, 0, 0, None, None, None, None),
   )
-  lengths_inside, pnt0_inside, pnt1_inside = v_wrap(
+  res_inside = v_wrap(
       site_pnt0[wrap_inside_id],
       site_pnt1[wrap_inside_id],
       geom_xpos[wrap_inside_id],
@@ -1335,8 +1443,9 @@ def tendon(m: Model, d: Data) -> Data:
       m._impl.wrap_inside_tolerance,
       m._impl.wrap_inside_z_init,
   )
+  lengths_inside, pnt0_inside, pnt1_inside = res_inside[:3]
 
-  lengths_outside, pnt0_outside, pnt1_outside = v_wrap(
+  res_outside = v_wrap(
       site_pnt0[wrap_outside_id],
       site_pnt1[wrap_outside_id],
       geom_xpos[wrap_outside_id],
@@ -1350,11 +1459,13 @@ def tendon(m: Model, d: Data) -> Data:
       m._impl.wrap_inside_tolerance,
       m._impl.wrap_inside_z_init,
   )
+  lengths_outside, pnt0_outside, pnt1_outside = res_outside[:3]
 
   wrap_ids = [wrap_inside_id, wrap_outside_id]
   lengths_groups = [lengths_inside, lengths_outside]
   pnt0_groups = [pnt0_inside, pnt0_outside]
   pnt1_groups = [pnt1_inside, pnt1_outside]
+  theta_groups = [res_inside[3], res_outside[3]] if want_theta else []
 
   # spools: wind from the first site, the hinge angle selects the number of turns
   if wrap_spool_id.size:
@@ -1388,6 +1499,8 @@ def tendon(m: Model, d: Data) -> Data:
     lengths_groups.append(lengths_spool[:, None])
     pnt0_groups.append(pnt0_spool)
     pnt1_groups.append(pnt1_spool)
+    if want_theta:
+      theta_groups.append(jp.zeros_like(lengths_spool[:, None]))
 
   wrap_id = np.argsort(np.concatenate(wrap_ids))
   vstack_ = lambda x: jp.vstack(x)[wrap_id]
@@ -1396,6 +1509,11 @@ def tendon(m: Model, d: Data) -> Data:
   geom_pnt1 = vstack_(pnt1_groups)
 
   lengths_geomgeom = lengths_geomgeom.reshape(-1)
+  theta_geomgeom = (
+      vstack_(theta_groups).reshape(-1)
+      if want_theta
+      else jp.zeros_like(lengths_geomgeom)
+  )
 
   # identify geoms where wrap does not occur
   no_geom_wrap = lengths_geomgeom < 0
@@ -1499,6 +1617,10 @@ def tendon(m: Model, d: Data) -> Data:
     )
 
   # process chains, grouped by length
+  cap_chains = []
+  cap_wrap_set = (
+      {int(w) for w in m._impl.cap_wrapid if w >= 0} if m._impl.ncap else set()
+  )
   chain_spool = m.wrap_type[chain_start] == WrapType.SPOOL
   for nchain in np.unique(chain_len[~chain_spool]):
     start = chain_start[(chain_len == nchain) & ~chain_spool]
@@ -1506,9 +1628,12 @@ def tendon(m: Model, d: Data) -> Data:
     geomid = m.wrap_objid[wrap_id]
     site0 = m.wrap_objid[start - 1]
     site1 = m.wrap_objid[start + nchain]
-    sideid = np.round(m.wrap_prm[wrap_id]).astype(int)
-    length, moment, pnt, active = jax.vmap(
-        functools.partial(_tendon_chain, m, d)
+    sideid = jp.round(m.wrap_prm[wrap_id]).astype(int)
+    batch_geom_cap = bool(
+        cap_wrap_set and any(int(w) in cap_wrap_set for w in wrap_id.flat)
+    )
+    res = jax.vmap(
+        functools.partial(_tendon_chain, m, d, return_cap=batch_geom_cap)
     )(
         d.site_xpos[site0],
         d.site_xpos[site1],
@@ -1520,11 +1645,17 @@ def tendon(m: Model, d: Data) -> Data:
         d.site_xpos[sideid],
         m.geom_bodyid[geomid],
     )
+    length, moment, pnt, active, dir_in, has_in, dir_out, has_out = res[:8]
     divisor_chain = divisor[start]
-    ten_length = ten_length.at[wrap_tendon[start]].add(length / divisor_chain)
-    ten_moment = ten_moment.at[wrap_tendon[start]].add(
-        moment / divisor_chain[:, None]
-    )
+    len_c = length / divisor_chain
+    mom_c = moment / divisor_chain[:, None]
+    ten_length = ten_length.at[wrap_tendon[start]].add(len_c)
+    ten_moment = ten_moment.at[wrap_tendon[start]].add(mom_c)
+    if m._impl.ncap:
+      cap_extra = (wrap_id, divisor_chain, active) + res[8:] if batch_geom_cap else None
+      cap_chains.append(
+          (start - 1, len_c, mom_c, dir_in, has_in, dir_out, has_out, cap_extra)
+      )
     pos = np.searchsorted(wrap_id_geom_all, wrap_id).reshape(-1)
     active = active.reshape(-1)
     pnt0_all = pnt0_all.at[pos].set(pnt[:, :, 0].reshape((-1, 3)))
@@ -1541,7 +1672,7 @@ def tendon(m: Model, d: Data) -> Data:
     geomid = m.wrap_objid[wrap_id]
     site0 = m.wrap_objid[start - 1]
     site1 = m.wrap_objid[start + nchain]
-    sideid = np.round(m.wrap_prm[wrap_id[:, 1:]]).astype(int)
+    sideid = jp.round(m.wrap_prm[wrap_id[:, 1:]]).astype(int)
 
     # predicted winding angle: the hinge of the spool is the last joint of the
     # drum's body, along or against the cylinder axis
@@ -1553,8 +1684,18 @@ def tendon(m: Model, d: Data) -> Data:
     sgn = jp.where(axis_dot < 0, -1, 1)
     pred = -sgn * (m.wrap_prm[start] + (d.qpos[qadr] - m.qpos0[qadr]))
 
-    length, moment, pnt, active = jax.vmap(
-        functools.partial(_tendon_spool_chain, m, d)
+    batch_geom_cap = bool(
+        cap_wrap_set and any(int(w) in cap_wrap_set for w in wrap_id.flat)
+    )
+    want_free = bool(m._impl.ncap) and not batch_geom_cap
+    res = jax.vmap(
+        functools.partial(
+            _tendon_spool_chain,
+            m,
+            d,
+            return_cap=batch_geom_cap,
+            return_free=want_free,
+        )
     )(
         d.site_xpos[site0],
         d.site_xpos[site1],
@@ -1567,11 +1708,25 @@ def tendon(m: Model, d: Data) -> Data:
         m.geom_bodyid[geomid],
         pred,
     )
+    length, moment, pnt, active, dir_in, has_in, dir_out, has_out = res[:8]
     divisor_chain = divisor[start]
-    ten_length = ten_length.at[wrap_tendon[start]].add(length / divisor_chain)
-    ten_moment = ten_moment.at[wrap_tendon[start]].add(
-        moment / divisor_chain[:, None]
-    )
+    len_c = length / divisor_chain
+    mom_c = moment / divisor_chain[:, None]
+    ten_length = ten_length.at[wrap_tendon[start]].add(len_c)
+    ten_moment = ten_moment.at[wrap_tendon[start]].add(mom_c)
+    if m._impl.ncap:
+      cap_extra = (wrap_id, divisor_chain, active) + res[8:] if batch_geom_cap else None
+      free_c = res[8] / divisor_chain if want_free else len_c
+      cap_chains.append((
+          start - 1,
+          free_c,
+          mom_c,
+          dir_in,
+          has_in,
+          dir_out,
+          has_out,
+          cap_extra,
+      ))
     pos = np.searchsorted(wrap_id_geom_all, wrap_id).reshape(-1)
     active = active.reshape(-1)
     pnt0_all = pnt0_all.at[pos].set(pnt[:, :, 0].reshape((-1, 3)))
@@ -1647,14 +1802,301 @@ def tendon(m: Model, d: Data) -> Data:
       [wrap_obj[sort], jp.zeros(2 * m.nwrap - count, dtype=int)]
   ).reshape((m.nwrap, 2))
 
-  return d.tree_replace({  # pyrefly: ignore[bad-return]
+  out = {
       'ten_length': ten_length,
       '_impl.ten_J': ten_moment,
       '_impl.ten_wrapadr': jp.array(ten_wrapadr, dtype=int),
       '_impl.ten_wrapnum': jp.array(ten_wrapnum, dtype=int),
       '_impl.wrap_xpos': wrap_xpos,
       '_impl.wrap_obj': jp.array(wrap_obj, dtype=int),
-  })
+  }
+
+  # capstan bend angles, cumulative tail weights, and slip Jacobians
+  if m._impl.ncap:
+    dtype = ten_length.dtype
+    cap_tids = np.nonzero(m._impl.tendon_capnum > 0)[0]
+    cap_wrapid = m._impl.cap_wrapid
+    wrap_to_cap = {int(w): c for c, w in enumerate(cap_wrapid) if w >= 0}
+    w_start_to_grp = {}
+    w_start_to_chunk = {}
+    w_end_to_chunk = {}
+    ten_grp_offset = {}
+    grp_offset = 0
+    chunk_id = 0
+    for t in cap_tids:
+      t = int(t)
+      adr, num = int(m.tendon_adr[t]), int(m.tendon_num[t])
+      capadr = int(m._impl.tendon_capadr[t])
+      capnum = int(m._impl.tendon_capnum[t])
+      cap_wraps = {
+          int(w) for w in cap_wrapid[capadr : capadr + capnum] if w >= 0
+      }
+      ten_grp_offset[t] = grp_offset
+      cur_grp = 0
+      j = 0
+      while j < num - 1:
+        w_start = adr + j
+        if j > 0 and w_start in cap_wraps:
+          cur_grp += 1
+        k = j + 1
+        while k < num and m.wrap_type[adr + k] != WrapType.SITE:
+          k += 1
+        w_end = adr + k
+        w_start_to_grp[w_start] = grp_offset + cur_grp
+        w_start_to_chunk[w_start] = chunk_id
+        w_end_to_chunk[w_end] = chunk_id
+        chunk_id += 1
+        for wg in range(w_start + 1, w_end):
+          if wg in cap_wraps:
+            cur_grp += 1
+        j = k
+      grp_offset += capnum + 1
+
+    grplen = jp.zeros(grp_offset, dtype=dtype)
+    jgrp = jp.zeros((grp_offset, m.nv), dtype=dtype)
+    cap_beta = jp.zeros(m._impl.ncap, dtype=dtype)
+    c_dir_in = jp.zeros((chunk_id, 3), dtype=dtype)
+    c_has_in = jp.zeros(chunk_id, dtype=bool)
+    c_dir_out = jp.zeros((chunk_id, 3), dtype=dtype)
+    c_has_out = jp.zeros(chunk_id, dtype=bool)
+
+    # site-site chunks
+    if wrap_id_site_pair.size:
+      sel = np.array(
+          [k for k, w in enumerate(wrap_id_site_pair) if int(w) in w_start_to_grp],
+          dtype=int,
+      )
+      if sel.size:
+        ws = wrap_id_site_pair[sel]
+        g_idx = np.array([w_start_to_grp[int(w)] for w in ws], dtype=int)
+        c_idx = np.array([w_start_to_chunk[int(w)] for w in ws], dtype=int)
+        grplen = grplen.at[g_idx].add(lengths_site[sel])
+        jgrp = jgrp.at[g_idx].add(moments_site[sel])
+        d_s, h_s = _unit_dir(
+            d.site_xpos[m.wrap_objid[ws + 1]] - d.site_xpos[m.wrap_objid[ws]]
+        )
+        c_dir_in = c_dir_in.at[c_idx].set(d_s)
+        c_has_in = c_has_in.at[c_idx].set(h_s)
+        c_dir_out = c_dir_out.at[c_idx].set(d_s)
+        c_has_out = c_has_out.at[c_idx].set(h_s)
+
+    # single-geom chunks (site - geom - site)
+    if wrap_id_geom.size:
+      sel = np.array(
+          [k for k, w in enumerate(wrap_id_geom) if int(w) - 1 in w_start_to_grp],
+          dtype=int,
+      )
+      if sel.size:
+        ws = wrap_id_geom[sel] - 1
+        wg = wrap_id_geom[sel]
+        c_idx = np.array([w_start_to_chunk[int(w)] for w in ws], dtype=int)
+        d_ss, h_ss = _unit_dir(site_pnt1[sel] - site_pnt0[sel])
+        d_sg, h_sg = _unit_dir(geom_pnt0[sel] - site_pnt0[sel])
+        d_gs, h_gs = _unit_dir(site_pnt1[sel] - geom_pnt1[sel])
+        nw = no_geom_wrap[sel]
+        c_dir_in = c_dir_in.at[c_idx].set(jp.where(nw[:, None], d_ss, d_sg))
+        c_has_in = c_has_in.at[c_idx].set(jp.where(nw, h_ss, h_sg))
+        c_dir_out = c_dir_out.at[c_idx].set(jp.where(nw[:, None], d_ss, d_gs))
+        c_has_out = c_has_out.at[c_idx].set(jp.where(nw, h_ss, h_gs))
+
+        is_f = np.array([int(w) in wrap_to_cap for w in wg], dtype=bool)
+        if np.any(~is_f):
+          sel_nf = sel[~is_f]
+          wg_nf = wg[~is_f]
+          g_nf = np.array(
+              [w_start_to_grp[int(w)] for w in ws[~is_f]], dtype=int
+          )
+          is_spool = m.wrap_type[wg_nf] == WrapType.SPOOL
+          if np.any(is_spool):
+            free_geom = (
+                jp.where(
+                    no_geom_wrap[sel_nf],
+                    lengths_sitesite[sel_nf],
+                    lengths_sitegeom[sel_nf] + lengths_geomsite[sel_nf],
+                )
+                / divisor[wg_nf]
+            )
+            len_nf = jp.where(is_spool, free_geom, lengths_geom[sel_nf])
+          else:
+            len_nf = lengths_geom[sel_nf]
+          grplen = grplen.at[g_nf].add(len_nf)
+          jgrp = jgrp.at[g_nf].add(moments_geom[sel_nf])
+        if np.any(is_f):
+          sel_f = sel[is_f]
+          ws_f = ws[is_f]
+          wg_f = wg[is_f]
+          g_in = np.array([w_start_to_grp[int(w)] for w in ws_f], dtype=int)
+          g_out = g_in + 1
+          div_f = divisor[wg_f]
+          nw_f = nw[is_f]
+          wlen_f = lengths_geomgeom[sel_f]
+          len0_f = lengths_sitegeom[sel_f]
+          len1_f = lengths_geomsite[sel_f]
+          half_w = 0.5 * wlen_f
+          len_in = (
+              jp.where(nw_f, lengths_sitesite[sel_f], len0_f + half_w) / div_f
+          )
+          len_out = jp.where(nw_f, 0.0, half_w + len1_f) / div_f
+          grplen = grplen.at[g_in].add(len_in)
+          grplen = grplen.at[g_out].add(len_out)
+          mom_in = (
+              jp.where(
+                  nw_f[:, None],
+                  moments_sitesite[sel_f],
+                  moments_sitegeom[sel_f],
+              )
+              / div_f[:, None]
+          )
+          mom_out = (
+              jp.where(nw_f[:, None], 0.0, moments_geomsite[sel_f])
+              / div_f[:, None]
+          )
+          jgrp = jgrp.at[g_in].add(mom_in)
+          jgrp = jgrp.at[g_out].add(mom_out)
+
+          # bend angle: inside wrap (wlen == 0) or geodesic turning angle
+          d_in_f, h_in_f = d_sg[is_f], h_sg[is_f]
+          d_out_f, h_out_f = d_gs[is_f], h_gs[is_f]
+          theta_in = _bend_angle(d_in_f, d_out_f, h_in_f & h_out_f)
+          theta_g = jp.where(
+              nw_f,
+              0.0,
+              jp.where(wlen_f == 0.0, theta_in, theta_geomgeom[sel_f]),
+          )
+          cap_slot_g = np.array(
+              [wrap_to_cap[int(w)] for w in wg_f], dtype=int
+          )
+          mu_g = jp.maximum(0.0, m._impl.wrap_capstan[wg_f])
+          cap_beta = cap_beta.at[cap_slot_g].set(mu_g * theta_g)
+
+    # wrapping chains and spool chains
+    for w_starts, len_c, mom_c, d_in, h_in, d_out, h_out, cap_extra in cap_chains:
+      sel = np.array(
+          [k for k, w in enumerate(w_starts) if int(w) in w_start_to_grp],
+          dtype=int,
+      )
+      if sel.size:
+        ws = w_starts[sel]
+        g_idx = np.array([w_start_to_grp[int(w)] for w in ws], dtype=int)
+        c_idx = np.array([w_start_to_chunk[int(w)] for w in ws], dtype=int)
+        c_dir_in = c_dir_in.at[c_idx].set(d_in[sel])
+        c_has_in = c_has_in.at[c_idx].set(h_in[sel])
+        c_dir_out = c_dir_out.at[c_idx].set(d_out[sel])
+        c_has_out = c_has_out.at[c_idx].set(h_out[sel])
+        if cap_extra is None:
+          grplen = grplen.at[g_idx].add(len_c[sel])
+          jgrp = jgrp.at[g_idx].add(mom_c[sel])
+        else:
+          wrap_id_ch, div_ch, active_ch, seglen_v, moment_v, arc_len, theta_ch = (
+              cap_extra
+          )
+          wid_sel = wrap_id_ch[sel]
+          div_sel = div_ch[sel]
+          act_sel = active_ch[sel]
+          n_ch = wid_sel.shape[1]
+          is_fric_ch = np.array(
+              [[int(w) in wrap_to_cap for w in row] for row in wid_sel],
+              dtype=int,
+          )
+          g_after = g_idx[:, None] + np.cumsum(is_fric_ch, axis=1)
+          g_before = g_after - is_fric_ch
+          # straight segment k starts after the previous active geom
+          seg_grps = []
+          grp_prev = jp.array(g_idx)
+          for k in range(n_ch):
+            seg_grps.append(grp_prev)
+            grp_prev = jp.where(act_sel[:, k], g_after[:, k], grp_prev)
+          seg_grps.append(grp_prev)
+          seg_grp = jp.stack(seg_grps, axis=1)
+          grplen = grplen.at[seg_grp.reshape(-1)].add(
+              (seglen_v[sel] / div_sel[:, None]).reshape(-1)
+          )
+          jgrp = jgrp.at[seg_grp.reshape(-1)].add(
+              (moment_v[sel] / div_sel[:, None, None]).reshape((-1, m.nv))
+          )
+          if np.any(m.wrap_type[wid_sel] == WrapType.SPOOL):
+            non_spool = (m.wrap_type[wid_sel] != WrapType.SPOOL).astype(dtype)
+            half_arc = 0.5 * arc_len[sel] * non_spool / div_sel[:, None]
+          else:
+            half_arc = 0.5 * arc_len[sel] / div_sel[:, None]
+          grplen = grplen.at[g_before.reshape(-1)].add(half_arc.reshape(-1))
+          grplen = grplen.at[g_after.reshape(-1)].add(half_arc.reshape(-1))
+          fb, fk = np.nonzero(is_fric_ch)
+          if fb.size:
+            cap_slot_ch = np.array(
+                [wrap_to_cap[int(wid_sel[b, k])] for b, k in zip(fb, fk)],
+                dtype=int,
+            )
+            mu_ch = jp.maximum(0.0, m._impl.wrap_capstan[wid_sel[fb, fk]])
+            cap_beta = cap_beta.at[cap_slot_ch].set(
+                mu_ch * theta_ch[sel][fb, fk]
+            )
+
+    # bend angles at frictional sites
+    cap_is_site = (cap_wrapid >= 0) & (
+        m.wrap_type[np.maximum(cap_wrapid, 0)] == WrapType.SITE
+    )
+    (site_cap_idx,) = np.nonzero(cap_is_site)
+    if site_cap_idx.size:
+      site_w = cap_wrapid[site_cap_idx]
+      prev_chunk = np.array([w_end_to_chunk[int(w)] for w in site_w], dtype=int)
+      next_chunk = np.array(
+          [w_start_to_chunk[int(w)] for w in site_w], dtype=int
+      )
+      theta_s = _bend_angle(
+          c_dir_out[prev_chunk],
+          c_dir_in[next_chunk],
+          c_has_out[prev_chunk] & c_has_in[next_chunk],
+      )
+      mu_s = jp.maximum(0.0, m._impl.wrap_capstan[site_w])
+      cap_beta = cap_beta.at[site_cap_idx].set(mu_s * theta_s)
+
+    # cumulative tail weights and slip Jacobians, grouped by bend count
+    cap_weight = jp.zeros(m._impl.ncap, dtype=dtype)
+    ten_jslip = jp.zeros((m._impl.ncap, m.nv), dtype=dtype)
+    for ncap_t in np.unique(m._impl.tendon_capnum[cap_tids]):
+      ncap_t = int(ncap_t)
+      tids = cap_tids[m._impl.tendon_capnum[cap_tids] == ncap_t]
+      grp_idx = np.array(
+          [ten_grp_offset[int(t)] + np.arange(ncap_t + 1) for t in tids],
+          dtype=int,
+      )
+      cap_idx = np.array(
+          [m._impl.tendon_capadr[int(t)] + np.arange(ncap_t) for t in tids],
+          dtype=int,
+      )
+      gl = grplen[grp_idx]
+      jg = jgrp[grp_idx]
+      ltot = jp.sum(gl, axis=1, keepdims=True)
+      w_mean = jp.where(
+          ltot > mujoco.mjMINVAL,
+          gl / jp.where(ltot > mujoco.mjMINVAL, ltot, 1.0),
+          1.0 / (ncap_t + 1),
+      )
+      w_first = jp.zeros(ncap_t + 1, dtype=dtype).at[0].set(1.0)
+      w_last = jp.zeros(ncap_t + 1, dtype=dtype).at[ncap_t].set(1.0)
+      tref_rule = m._impl.tendon_tensionref[tids]
+      wgrp = jp.where(
+          (tref_rule == TendonRef.FIRST)[:, None],
+          w_first,
+          jp.where((tref_rule == TendonRef.LAST)[:, None], w_last, w_mean),
+      )
+      w_tail = jp.cumsum(wgrp[:, 1:][:, ::-1], axis=1)[:, ::-1]
+      j_head = jp.cumsum(jg[:, :-1, :], axis=1)
+      j_tail = jp.cumsum(jg[:, 1:, :][:, ::-1, :], axis=1)[:, ::-1, :]
+      j_slip = (
+          w_tail[:, :, None] * j_head - (1.0 - w_tail[:, :, None]) * j_tail
+      )
+      cap_weight = cap_weight.at[cap_idx.reshape(-1)].set(w_tail.reshape(-1))
+      ten_jslip = ten_jslip.at[cap_idx.reshape(-1)].set(
+          j_slip.reshape((-1, m.nv))
+      )
+
+    out['_impl.cap_beta'] = cap_beta
+    out['_impl.cap_weight'] = cap_weight
+    out['_impl.ten_Jslip'] = ten_jslip
+
+  return d.tree_replace(out)  # pyrefly: ignore[bad-argument-type, bad-return]
 
 
 def _site_dof_mask(m: Model) -> np.ndarray:
@@ -1823,12 +2265,12 @@ def tendon_dot(m: Model, d: Data) -> jax.Array:
   # process pulleys
   (wrap_id_pulley,) = np.nonzero(m.wrap_type == WrapType.PULLEY)
 
-  divisor = np.ones(m.nwrap)
+  divisor = jp.ones(m.nwrap)
   for adr, num in zip(m.tendon_adr, m.tendon_num):
     for id_pulley in wrap_id_pulley:
       if adr <= id_pulley < adr + num:
-        divisor[id_pulley : adr + num] = np.maximum(
-            mujoco.mjMINVAL, m.wrap_prm[id_pulley]
+        divisor = divisor.at[id_pulley : adr + num].set(
+            jp.maximum(mujoco.mjMINVAL, m.wrap_prm[id_pulley])
         )
 
   # process spatial tendon sites
@@ -1895,6 +2337,27 @@ def tendon_dot(m: Model, d: Data) -> jax.Array:
       site_bodyid0,
       site_bodyid1,
   )
+
+  # shared ancestor dofs move both points rigidly and cancel in J and Jdot
+  noncommon = np.ones((wrap_id_site_pair.size, m.nv), dtype=bool)
+  for k, (b0, b1) in enumerate(zip(site_bodyid0, site_bodyid1)):
+    b0 = m.body_weldid[b0]
+    b1 = m.body_weldid[b1]
+    da0 = (
+        m.body_dofadr[b0] + m.body_dofnum[b0] - 1 if m.body_dofnum[b0] else -1
+    )
+    da1 = (
+        m.body_dofadr[b1] + m.body_dofnum[b1] - 1 if m.body_dofnum[b1] else -1
+    )
+    while da0 != da1:
+      if da0 > da1:
+        da0 = m.dof_parentid[da0]
+      else:
+        da1 = m.dof_parentid[da1]
+    while da0 >= 0:
+      noncommon[k, da0] = False
+      da0 = m.dof_parentid[da0]
+  momentdots = jp.where(noncommon, momentdots, 0.0)
 
   if wrap_id_site_pair.size:
     divisor_site_pair = divisor[wrap_id_site_pair]

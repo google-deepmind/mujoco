@@ -67,13 +67,14 @@ void MaterialManager::RemoveUnusedMaterials() {
 
 static MaterialManager::MaterialKey BuildMaterialKey(
     MaterialManager::MaterialType material_type, mjtGeom geom_type,
-    const mjrfMaterial& material) {
+    mjrColorSpace rgb_color_type, const mjrfMaterial& material) {
   // Normally, hashing the struct by memory would be a problem because of
   // padding and other uninitialized data. However, we do a memset(0) on the
   // entire structure in mjr_defaultMaterial so this should be safe.
   uint64_t key = StructHash(material);
   Combine(key, &geom_type);
   Combine(key, &material_type);
+  Combine(key, &rgb_color_type);
   Combine(key, material.color_texture);
   Combine(key, material.opacity_texture);
   Combine(key, material.normal_texture);
@@ -88,6 +89,11 @@ static MaterialManager::MaterialKey BuildMaterialKey(
 
 MaterialManager::MaterialType MaterialManager::GetMaterialType(
     const mjrfMaterial& material, const Mesh* mesh) {
+  const Texture* color_texture = Texture::downcast(material.color_texture);
+  const bool is_color_cube =
+      color_texture != nullptr &&
+      color_texture->GetSamplerType() == mjTEXTURE_CUBE;
+
   if (material.haze_ratio >= 0) {
     return ObjectManager::kHaze;
   } else if (material.decor) {
@@ -122,15 +128,19 @@ MaterialManager::MaterialType MaterialManager::GetMaterialType(
     } else {
       return ObjectManager::kPbr;
     }
-  } else if (material.metallic >= 0) {
-    if (material.opacity_texture || material.color[3] < 1.0f) {
-      return ObjectManager::kPbrTransparent;
-    } else if (material.reflectance > 0) {
-      return ObjectManager::kPbrReflect;
-    } else {
-      return ObjectManager::kPbr;
+  } else if (material.metallic >= 0 || material.roughness >= 0) {
+    // Scalar PBR paired with a cubemap BaseColor (no 2D PBR maps or uv0).
+    // pbr_cube_transparent.mat has no Opacity sampler or uv0, so fall through
+    // to kPbrTransparent when opacity_texture is set instead of dropping it.
+    if (is_color_cube && !material.opacity_texture) {
+      if (material.color[3] < 1.0f) {
+        return ObjectManager::kPbrCubeTransparent;
+      } else if (material.reflectance > 0) {
+        return ObjectManager::kPbrCubeReflect;
+      } else {
+        return ObjectManager::kPbrCube;
+      }
     }
-  } else if (material.roughness >= 0) {
     if (material.opacity_texture || material.color[3] < 1.0f) {
       return ObjectManager::kPbrTransparent;
     } else if (material.reflectance > 0) {
@@ -144,7 +154,6 @@ MaterialManager::MaterialType MaterialManager::GetMaterialType(
   // `data_id` is the id of the mesh in model (i.e. the geom has mesh
   // geometry) and `mesh_texcoordadr` stores the address of the mesh uvs if
   // it has them.
-  const Texture* color_texture = Texture::downcast(material.color_texture);
   const bool has_texcoords =
       mesh ? mesh->HasVertexAttribute(mjVERTEX_ATTRIBUTE_USAGE_UV) : false;
 
@@ -156,7 +165,7 @@ MaterialManager::MaterialType MaterialManager::GetMaterialType(
     } else {
       return ObjectManager::kPhongColor;
     }
-  } else if (color_texture->GetSamplerType() == mjTEXTURE_CUBE) {
+  } else if (is_color_cube) {
     if (material.color[3] < 1.0f) {
       return ObjectManager::kPhongCubeFade;
     } else if (material.reflectance > 0) {
@@ -185,7 +194,7 @@ MaterialManager::MaterialType MaterialManager::GetMaterialType(
 
 MaterialManager::MaterialKey MaterialManager::PrepareMaterialInstance(
     const mjrfMaterial& material, mjrDrawMode draw_mode, mjtGeom geom_type,
-    const Mesh* mesh) {
+    const Mesh* mesh, mjrColorSpace rgb_color_type) {
   ObjectManager::MaterialType type;
   if (material.selected) {
     type = ObjectManager::kOutlineFlatten;
@@ -199,13 +208,14 @@ MaterialManager::MaterialKey MaterialManager::PrepareMaterialInstance(
     type = GetMaterialType(material, mesh);
   }
 
-  const MaterialKey key = BuildMaterialKey(type, geom_type, material);
+  const MaterialKey key =
+      BuildMaterialKey(type, geom_type, rgb_color_type, material);
 
   auto it = instances_.find(key);
   if (it == instances_.end()) {
     filament::MaterialInstance* instance =
         object_mgr_->GetMaterial(type)->createInstance();
-    UpdateMaterialInstance(instance, material);
+    UpdateMaterialInstance(instance, material, rgb_color_type);
     if (geom_type == mjGEOM_PLANE || geom_type == mjGEOM_TRIANGLE) {
       instance->setCullingMode(filament::MaterialInstance::CullingMode::NONE);
     }
@@ -228,12 +238,9 @@ const filament::MaterialInstance* MaterialManager::GetInstance(MaterialKey key) 
   return it->second;
 }
 
-void MaterialManager::SetBaseColorType(filament::RgbaType base_color_type) {
-  base_color_type_ = base_color_type;
-}
-
 void MaterialManager::UpdateMaterialInstance(
-    filament::MaterialInstance* instance, const mjrfMaterial& material) {
+    filament::MaterialInstance* instance, const mjrfMaterial& material,
+    mjrColorSpace rgb_color_type) {
   if (material.scissor[2] != 0 && material.scissor[3] != 0) {
     instance->setScissor(material.scissor[0], material.scissor[1],
                          material.scissor[2], material.scissor[3]);
@@ -241,7 +248,10 @@ void MaterialManager::UpdateMaterialInstance(
 
   const filament::Material* fmaterial = instance->getMaterial();
   if (fmaterial->hasParameter("BaseColorFactor")) {
-    instance->setParameter("BaseColorFactor", base_color_type_,
+    const filament::RgbaType base_color_type =
+        rgb_color_type == mjCOLORSPACE_LINEAR ? filament::RgbaType::LINEAR
+                                              : filament::RgbaType::sRGB;
+    instance->setParameter("BaseColorFactor", base_color_type,
                            ReadFloat4(material.color));
   }
   if (fmaterial->hasParameter("HazeColor")) {

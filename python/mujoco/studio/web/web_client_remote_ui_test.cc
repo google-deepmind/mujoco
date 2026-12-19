@@ -31,6 +31,7 @@
 #include <gtest/gtest.h>
 #include "absl/log/check.h"
 #include <imgui.h>
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "studio/ux/gui.h"
 #include "state_payload.h"
@@ -933,7 +934,13 @@ TEST_F(RemoteUiTest, StateQueueSynchronizesFullPayloadAndBoundsLatency) {
     mjOption opt{};
     mjVisual vis{};
     mjStatistic stat{};
-    std::vector<uint8_t> rflags(mjNRNDFLAG, 0);
+    mjrfRenderOpts render_opts{};
+    render_opts.headlight.enable = (ngeom % 2 == 1);
+    render_opts.headlight.intensity = static_cast<float>(azimuth * 100.0);
+    render_opts.shadow.type =
+        (ngeom % 2 == 0) ? mjSHADOW_TYPE_NONE : mjSHADOW_TYPE_SOFT;
+    const int32_t draw_mode =
+        (ngeom % 2 == 0) ? mjDRAW_MODE_WIREFRAME : mjDRAW_MODE_DEFAULT;
     std::vector<mjvGeom> geoms(ngeom);
     for (int i = 0; i < ngeom; ++i) {
       geoms[i].objid = 100 + i;
@@ -944,7 +951,8 @@ TEST_F(RemoteUiTest, StateQueueSynchronizesFullPayloadAndBoundsLatency) {
                                             static_cast<uint32_t>(azimuth)};
     return SerializeStatePayload(
         /*model_crc32=*/42u, spec, physics, sizeof(physics), cam, pert, vopt,
-        opt, vis, stat, rflags, geoms.data(), geoms.size(), viewer_input);
+        opt, vis, stat, render_opts, draw_mode, geoms.data(), geoms.size(),
+        viewer_input);
   };
 
   const std::vector<std::byte> b1 = make_payload(1.0, 10.0, 7, 15.0, 1);
@@ -971,6 +979,10 @@ TEST_F(RemoteUiTest, StateQueueSynchronizesFullPayloadAndBoundsLatency) {
   EXPECT_THAT(out.state, testing::ElementsAre(1.0, 10.0));
   ASSERT_TRUE(out.has_render_state);
   EXPECT_DOUBLE_EQ(out.render_state.camera.azimuth, 15.0);
+  EXPECT_TRUE(out.render_state.render_opts.headlight.enable);
+  EXPECT_FLOAT_EQ(out.render_state.render_opts.headlight.intensity, 1500.0f);
+  EXPECT_EQ(out.render_state.render_opts.shadow.type, mjSHADOW_TYPE_SOFT);
+  EXPECT_EQ(out.render_state.draw_mode, mjDRAW_MODE_DEFAULT);
   EXPECT_EQ(out.viewer_input.camera_generation, 15u);
   ASSERT_EQ(out.extra_geoms.size(), 1u);
   EXPECT_EQ(out.extra_geoms[0].objid, 100);
@@ -980,6 +992,10 @@ TEST_F(RemoteUiTest, StateQueueSynchronizesFullPayloadAndBoundsLatency) {
   EXPECT_THAT(out.state, testing::ElementsAre(2.0, 20.0));
   ASSERT_TRUE(out.has_render_state);
   EXPECT_DOUBLE_EQ(out.render_state.camera.azimuth, 30.0);
+  EXPECT_FALSE(out.render_state.render_opts.headlight.enable);
+  EXPECT_FLOAT_EQ(out.render_state.render_opts.headlight.intensity, 3000.0f);
+  EXPECT_EQ(out.render_state.render_opts.shadow.type, mjSHADOW_TYPE_NONE);
+  EXPECT_EQ(out.render_state.draw_mode, mjDRAW_MODE_WIREFRAME);
   EXPECT_EQ(out.viewer_input.camera_generation, 30u);
   ASSERT_EQ(out.extra_geoms.size(), 2u);
   EXPECT_EQ(out.extra_geoms[1].objid, 101);
@@ -1131,6 +1147,98 @@ TEST_F(RemoteUiTest, PreservesPhysicalModifierKeysUnderMacOsBehaviors) {
   ASSERT_EQ(socket->sent.size(), 3u);
   const netui::Input sent_touch = CommandIn<netui::Input>(socket->sent[2]);
   EXPECT_NE(sent_touch.header.flags & netui::Input::kTouchScreen, 0u);
+}
+
+TEST_F(RemoteUiTest, ClipsRegularStatusBarAndOverlayListsSeparately) {
+  FakeWebSocket* socket = ConnectFakeSocket();
+  RegisterDummyTexture(/*tex_id=*/1);
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/1);
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280.0f, 720.0f);
+  io.AddMousePosEvent(500.0f, 690.0f);
+  remote_ui_.SetScreenArea(1280.0f, 720.0f);
+  const ImVec4 status_bar_window(360.0f, 688.0f, 740.0f, 32.0f);
+  remote_ui_.SetStatusBarBounds(/*bar_height=*/32.0f, status_bar_window);
+
+  // Build two frames (Dear ImGui hides a brand-new AlwaysAutoResize tooltip on
+  // Frame 1 to measure it) with a regular window overlapping the bottom bar,
+  // an embedded StatusBar wider than status_bar_window, and a tooltip.
+  for (int frame = 0; frame < 2; ++frame) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(10.0f, 660.0f));
+    ImGui::SetNextWindowSize(ImVec2(200.0f, 60.0f));
+    ImGui::Begin("Floating");
+    ImGui::TextUnformatted("Regular");
+    ImGui::End();
+
+    ImGui::SetNextWindowPos(ImVec2(300.0f, 688.0f));
+    ImGui::SetNextWindowSize(ImVec2(900.0f, 32.0f));
+    ImGui::Begin("StatusBar");
+    ImGui::TextUnformatted("Status");
+    ImGui::End();
+
+    ImGui::SetNextWindowPos(ImVec2(500.0f, 680.0f));
+    ImGui::BeginTooltip();
+    ImGui::TextUnformatted("Tip");
+    ImGui::EndTooltip();
+
+    if (frame == 1) {
+      remote_ui_.CaptureAndSendInput();
+    }
+    ImGui::Render();
+  }
+
+  // Sent Input carries full viewport + status_bar_window.
+  ASSERT_GE(socket->sent.size(), 2u);
+  const netui::Input sent = CommandIn<netui::Input>(socket->sent.back());
+  EXPECT_EQ(sent.screen_size[0], 1280);
+  EXPECT_EQ(sent.screen_size[1], 720);
+  EXPECT_EQ(sent.status_bar_window[0], 360);
+  EXPECT_EQ(sent.status_bar_window[1], 688);
+  EXPECT_EQ(sent.status_bar_window[2], 740);
+  EXPECT_EQ(sent.status_bar_window[3], 32);
+
+  netui::SerializedFrame serialized;
+  netui::SerializeDrawData(ImGui::GetDrawData(), ImGuiMouseCursor_Arrow,
+                           &serialized, /*status_bar_window_name=*/"StatusBar");
+  remote_ui_.ProcessDrawFrameMessage(
+      netui::EncodeDrawFrame(serialized, /*frame_index=*/1));
+  ImDrawData* draw_data = remote_ui_.RemoteDrawData();
+  ASSERT_NE(draw_data, nullptr);
+  ASSERT_EQ(draw_data->CmdLists.Size, 3);
+  EXPECT_FALSE(remote_ui_.IsOverlayList(0));
+  EXPECT_FALSE(remote_ui_.IsOverlayList(1));
+  EXPECT_TRUE(remote_ui_.IsOverlayList(2));
+  EXPECT_FALSE(remote_ui_.IsOverlayList(-1));
+  EXPECT_FALSE(remote_ui_.IsOverlayList(3));
+
+  // Regular window is clipped above y = 688 (720 - 32).
+  ASSERT_GT(draw_data->CmdLists[0]->CmdBuffer.Size, 0);
+  for (const ImDrawCmd& cmd : draw_data->CmdLists[0]->CmdBuffer) {
+    EXPECT_LE(cmd.ClipRect.w, 688.0f);
+  }
+  // StatusBar is clipped to [360, 688, 1100, 720].
+  ASSERT_GT(draw_data->CmdLists[1]->CmdBuffer.Size, 0);
+  for (const ImDrawCmd& cmd : draw_data->CmdLists[1]->CmdBuffer) {
+    EXPECT_GE(cmd.ClipRect.x, 360.0f);
+    EXPECT_GE(cmd.ClipRect.y, 688.0f);
+    EXPECT_LE(cmd.ClipRect.z, 1100.0f);
+    EXPECT_LE(cmd.ClipRect.w, 720.0f);
+  }
+  // Tooltip overlay may extend into the full 720px viewport.
+  ASSERT_GT(draw_data->CmdLists[2]->CmdBuffer.Size, 0);
+  bool tooltip_past_scene = false;
+  for (const ImDrawCmd& cmd : draw_data->CmdLists[2]->CmdBuffer) {
+    if (cmd.ClipRect.w > 688.0f) tooltip_past_scene = true;
+  }
+  EXPECT_TRUE(tooltip_past_scene);
+
+  // Collapsing status_bar_window width to 0 immediately drops StatusBar
+  // commands.
+  remote_ui_.SetStatusBarBounds(/*bar_height=*/32.0f,
+                                ImVec4(0.0f, 688.0f, 0.0f, 32.0f));
+  EXPECT_EQ(draw_data->CmdLists[1]->CmdBuffer.Size, 0);
 }
 }  // namespace
 }  // namespace mujoco::studio

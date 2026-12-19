@@ -602,6 +602,161 @@ TEST_F(ValidateReferencesTest, SpoolHinge) {
   EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
 }
 
+TEST_F(ValidateReferencesTest, RodBendingRange) {
+  static const char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="rod" type="grid" dim="1" count="5 1 1"
+                spacing="0.03 1 1" radius="0.005" mass="0.02">
+        <elasticity young="1e6" shear="5e5"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull())
+      << "Failed to load model: " << error.data();
+  ASSERT_GE(model->flex_bendingadr[0], 0);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // Truncating nflexbending below 1 + nhinge * mjROD_HINGE_SIZE is rejected
+  // even when flex_plasticadr is -1.
+  int saved_nbend = model->nflexbending;
+  mjtNum saved_nhinge = model->flex_bending[model->flex_bendingadr[0]];
+  model->nflexbending = 1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("flex_bendingadr"));
+  model->nflexbending = saved_nbend;
+
+  model->flex_bending[model->flex_bendingadr[0]] =
+      std::numeric_limits<mjtNum>::quiet_NaN();
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("rod hinge count"));
+  model->flex_bending[model->flex_bendingadr[0]] = 1e30;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("rod hinge count"));
+  model->flex_bending[model->flex_bendingadr[0]] = saved_nhinge;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // Per-hinge vertex and twist-joint indices are bounds- and NaN-checked.
+  mjtNum* hinge = model->flex_bending + model->flex_bendingadr[0] + 1;
+  const mjtNum nan = std::numeric_limits<mjtNum>::quiet_NaN();
+  for (int k = 0; k < 3; k++) {
+    mjtNum saved = hinge[k];
+    for (mjtNum bad : {mjtNum(-1), mjtNum(model->flex_vertnum[0]), nan}) {
+      hinge[k] = bad;
+      EXPECT_THAT(mj_validateReferences(model.get()),
+                  HasSubstr("rod hinge vertex"));
+    }
+    hinge[k] = saved;
+  }
+  {
+    mjtNum saved = hinge[3];
+    for (mjtNum bad :
+         {mjtNum(-2), mjtNum(-0.5), mjtNum(model->flex_vertnum[0]), nan}) {
+      hinge[3] = bad;
+      EXPECT_THAT(mj_validateReferences(model.get()),
+                  HasSubstr("rod hinge vertex"));
+    }
+    // Pair record (hinge[3] >= 0) stores curvature in hinge[7], not a joint id.
+    mjtNum saved_jnt = hinge[7];
+    hinge[3] = 0;
+    hinge[7] = mjtNum(model->njnt + 100);
+    EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+    hinge[3] = saved;
+    hinge[7] = saved_jnt;
+  }
+  {
+    mjtNum saved = hinge[7];
+    for (mjtNum bad : {mjtNum(-2), mjtNum(-0.5), mjtNum(model->njnt), nan}) {
+      hinge[7] = bad;
+      EXPECT_THAT(mj_validateReferences(model.get()),
+                  HasSubstr("rod twist joint"));
+    }
+    hinge[7] = saved;
+  }
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+}
+
+TEST_F(ValidateReferencesTest, Flex2DBendingValidation) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="sheet" type="grid" dim="2" count="3 3 1"
+                spacing="0.1 0.1 0.1" radius="0.005" mass="1">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e4" poisson="0.3" thickness="0.01" elastic2d="bend"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_GE(model->flex_bendingadr[0], 0);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // Truncating nflexbending below edgenum + 6 * elemnum is rejected.
+  int saved_nbend = model->nflexbending;
+  model->nflexbending = model->flex_edgenum[0] + 6 * model->flex_elemnum[0] - 1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("flex_bendingadr"));
+  model->nflexbending = saved_nbend;
+
+  // Shifting flex_bendingadr so the M_T block extends past nflexbending is
+  // rejected even when the leading rest-angle entries still fit.
+  int saved_badr = model->flex_bendingadr[0];
+  model->flex_bendingadr[0] = model->nflexbending - model->flex_edgenum[0];
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("flex_bendingadr"));
+  model->flex_bendingadr[0] = saved_badr;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+}
+
+TEST_F(ValidateReferencesTest, FlexShellCageValidation) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="shell" type="grid" dim="3" count="3 3 3"
+                cellcount="1 1 1" spacing="0.1 0.1 0.1" radius="0.005"
+                mass="1" dof="trilinear">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e4" poisson="0.3" thickness="0.01" elastic2d="both"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_LT(model->flex_interp[0], 0);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // Mismatched shell flex_nodenum vs flex_cellnum is rejected.
+  int saved_nnode = model->flex_nodenum[0];
+  model->flex_nodenum[0] = saved_nnode - 1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("flex_nodenum"));
+  model->flex_nodenum[0] = saved_nnode;
+
+  int cx = model->flex_cellnum[0];
+  int cy = model->flex_cellnum[1];
+  int cz = model->flex_cellnum[2];
+  int nq = 2 * (cx * cy + cy * cz + cx * cz);
+  int nce = 2 * nq;
+  int ncg = 3 * nq;
+
+  // Truncating nflexstiffness below 21 * cageelemnum is rejected.
+  int saved_nstiff = model->nflexstiffness;
+  model->nflexstiffness = 21 * nce - 1;
+  EXPECT_THAT(mj_validateReferences(model.get()),
+              HasSubstr("flex_stiffnessadr"));
+  model->nflexstiffness = saved_nstiff;
+
+  // Truncating nflexbending below cageedgenum + 6 * cageelemnum is rejected.
+  int saved_nbend = model->nflexbending;
+  model->nflexbending = ncg + 6 * nce - 1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("flex_bendingadr"));
+  model->nflexbending = saved_nbend;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+}
+
 TEST_F(ValidateReferencesTest, GeomCondim) {
   static const char xml[] = R"(
   <mujoco>
@@ -2150,6 +2305,23 @@ TEST_F(ValidateReferencesTest, TendonsAndActuators) {
   EXPECT_INVALID(actuator_ctrlnum[1], 0, "actuator_ctrlnum");
   EXPECT_INVALID(actuator_gaintype[0], mjGAIN_SO3, "SO3");
 
+  // actuators whose damping and armature are added to a joint or a tendon:
+  // an actuator id, -1 for none or -2 for several
+  ASSERT_EQ(model->nactuator, 2);
+  EXPECT_INVALID(jnt_actuatorid[0], 2, "jnt_actuatorid");
+  EXPECT_INVALID(jnt_actuatorid[0], -3, "jnt_actuatorid");
+  EXPECT_INVALID(tendon_actuatorid[0], 2, "tendon_actuatorid");
+  EXPECT_INVALID(tendon_actuatorid[1], -3, "tendon_actuatorid");
+  for (int id = -2; id < model->nactuator; id++) {
+    int saved_jnt = model->jnt_actuatorid[0];
+    int saved_tendon = model->tendon_actuatorid[1];
+    model->jnt_actuatorid[0] = id;
+    model->tendon_actuatorid[1] = id;
+    EXPECT_THAT(mj_validateReferences(model.get()), IsNull()) << id;
+    model->jnt_actuatorid[0] = saved_jnt;
+    model->tendon_actuatorid[1] = saved_tendon;
+  }
+
   // an integrator with fewer activations than controls writes to the
   // activations of the previous actuator
   ASSERT_EQ(model->actuator_actadr[1], 1);
@@ -2308,6 +2480,9 @@ TEST_F(ValidateReferencesTest, LocalIndices) {
                  model->mesh_vertnum[0], "mesh_graph face");
   EXPECT_INVALID(mesh_extrema[0], numvert, "mesh_extrema");
 
+  // small mesh (< mjMESH_HILLCLIMB_MIN) skips hull blocks
+  EXPECT_EQ(model->mesh_hullvertadr[0], -1);
+
   // bounding volume hierarchies
   int bvhadr = model->mesh_bvhadr[0];
   ASSERT_GT(model->mesh_bvhnum[0], 0);
@@ -2321,6 +2496,8 @@ TEST_F(ValidateReferencesTest, LocalIndices) {
   ASSERT_GT(model->mesh_bvhnum[0], 1);
   ASSERT_EQ(model->bvh_nodeid[bvhadr], -1);
   EXPECT_INVALID(bvh_child[2 * bvhadr], -1, "hierarchy of a mesh");
+  EXPECT_INVALID(bvh_child[2 * bvhadr], model->bvh_child[2 * bvhadr + 1],
+                 "hierarchy of a mesh");
   EXPECT_INVALID(bvh_nodeid[bvhadr], 0, "hierarchy of a mesh");
   int leaf = bvhadr + model->mesh_bvhnum[0] - 1;
   ASSERT_GE(model->bvh_nodeid[leaf], 0);
@@ -2341,7 +2518,7 @@ TEST_F(ValidateReferencesTest, LocalIndices) {
   int vertnum = model->flex_vertnum[0];
   EXPECT_INVALID(flex_condim[0], 2, "flex_condim");
   EXPECT_INVALID(flex_condim[0], 0, "flex_condim");
-  EXPECT_INVALID(flex_dim[0], 0, "flex_dim");
+  EXPECT_INVALID(flex_dim[0], -1, "flex_dim");
   EXPECT_INVALID(flex_dim[0], 4, "flex_dim");
   EXPECT_INVALID(flex_interp[0], 3, "Invalid model");
   EXPECT_INVALID(flex_elem[0], vertnum, "flex_elem");
@@ -2389,6 +2566,57 @@ TEST_F(ValidateReferencesTest, FlexNodeBodies) {
   EXPECT_INVALID(flex_vertbodyid[0], model->nbody, "flex_vertbodyid");
 }
 
+TEST_F(ValidateReferencesTest, MeshHullBlocks) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="ico" vertex="
+         0  1  1.618   0 -1  1.618   0  1 -1.618   0 -1 -1.618
+         1  1.618  0  -1  1.618  0   1 -1.618  0  -1 -1.618  0
+         1.618  0  1  -1.618  0  1   1.618  0 -1  -1.618  0 -1"/>
+    </asset>
+    <worldbody>
+      <geom name="mesh" type="mesh" mesh="ico"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull())
+      << "Failed to load model: " << error.data();
+  ASSERT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  int graphadr = model->mesh_graphadr[0];
+  ASSERT_GE(graphadr, 0);
+  int numvert = model->mesh_graph[graphadr];
+  ASSERT_EQ(model->mesh_hullvertadr[0], 0);
+  ASSERT_EQ(model->nmeshhullvert, numvert);
+  ASSERT_GT(model->nmeshhullblk, 0);
+
+  EXPECT_INVALID(mesh_hullvertadr[0], -2, "mesh_hullvertadr");
+  EXPECT_INVALID(mesh_hullvertadr[0], model->nmeshhullvert, "mesh_hullvertadr");
+  EXPECT_INVALID(mesh_hullvertadr[0], 1, "mesh_hullblk");
+  EXPECT_INVALID(mesh_hullblk[0], -1, "mesh_hullblk");
+  EXPECT_INVALID(mesh_hullblk[1], -1, "mesh_hullblk");
+  EXPECT_INVALID(mesh_hullblk[1], model->nmeshhullblk + 1, "mesh_hullblk");
+  EXPECT_INVALID(mesh_hulledge_id[0], -1, "mesh_hulledge_id");
+  EXPECT_INVALID(mesh_hulledge_id[0], numvert, "mesh_hulledge_id");
+  EXPECT_INVALID(mesh_graphadr[0], -1, "mesh_hullvertadr");
+
+  // overlapping or gapped block ranges are rejected, so validation stays linear
+  EXPECT_INVALID(mesh_hullblk[2], 0, "mesh_hullblk");
+  EXPECT_INVALID(mesh_hullblk[2], model->mesh_hullblk[2] + 1, "mesh_hullblk");
+  std::vector<int> saved(model->mesh_hullblk,
+                         model->mesh_hullblk + 2 * numvert);
+  for (int j = 0; j < numvert; j++) {
+    model->mesh_hullblk[2 * j] = 0;
+    model->mesh_hullblk[2 * j + 1] = model->nmeshhullblk;
+  }
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("mesh_hullblk"));
+  std::copy(saved.begin(), saved.end(), model->mesh_hullblk);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+}
+
 // A 1D rod with plastic state reads its hinge count from flex_bending.
 TEST_F(ValidateReferencesTest, RodPlasticBending) {
   constexpr char xml[] = R"(
@@ -2415,6 +2643,83 @@ TEST_F(ValidateReferencesTest, RodPlasticBending) {
   EXPECT_INVALID(flex_bending[adr], std::numeric_limits<mjtNum>::quiet_NaN(),
                  "rod hinge count");
   EXPECT_INVALID(flex_bending[adr], 1 << 28, "rod hinge count");
+}
+
+TEST_F(ValidateReferencesTest, CapstanValidation) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body pos="-0.6 0 0">
+        <joint type="hinge" axis="0 1 0"/>
+        <geom name="spool" type="cylinder" size="0.1 0.1" euler="90 0 0"/>
+        <site name="anchor" pos="0 0 0.1"/>
+      </body>
+      <geom name="idler" type="cylinder" pos="0 0 0.2" size="0.08 0.1"
+            euler="90 0 0"/>
+      <site name="idler_side" pos="0 0 0.35"/>
+      <site name="peg" pos="0.5 0 0.2"/>
+      <body pos="1 0 0">
+        <joint name="j" type="slide" axis="0 0 -1"/>
+        <geom size="0.05"/>
+        <site name="end"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="10">
+        <site site="anchor"/>
+        <geom geom="spool" turns="1"/>
+        <geom geom="idler" sidesite="idler_side" capstan="0.3"/>
+        <site site="peg" capstan="0.4"/>
+        <site site="end"/>
+      </spatial>
+      <fixed>
+        <joint joint="j" coef="1"/>
+      </fixed>
+    </tendon>
+  </mujoco>)";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_EQ(model->wrap_type[1], mjWRAP_SPOOL);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  EXPECT_INVALID(tendon_tensionref[0], 99, "tendon_tensionref");
+  EXPECT_INVALID(wrap_capstan[3], -0.1, "out of bounds");
+  EXPECT_INVALID(wrap_capstan[0], 0.1, "unsupported wrap object");  // endpoint
+  EXPECT_INVALID(wrap_capstan[1], 0.2, "unsupported wrap object");  // spool
+  EXPECT_INVALID(tendon_capnum[0], 9, "out of bounds");
+  EXPECT_INVALID(tendon_capnum[0], 1, "exceeds tendon_capnum");
+  EXPECT_INVALID(tendon_capadr[0], 5, "tendon_capadr");
+  EXPECT_INVALID(tendon_capadr[0], std::numeric_limits<int>::max(),
+                 "tendon_capadr");
+  EXPECT_INVALID(tendon_slipadr[0], model->nJtenslip + 1, "tendon_slipadr");
+  EXPECT_INVALID(cap_tendonid[0], -1, "cap_tendonid");
+  EXPECT_INVALID(cap_tendonid[0], 5, "cap_tendonid");
+
+  // unreferenced slots (sum(tendon_capnum) < ncap) rejected on validate & load
+  MockWarningHandler warning_handler;
+  warning_handler.ExpectWarnings();
+  model->wrap_capstan[2] = model->wrap_capstan[3] = 0;
+  model->tendon_capnum[0] = 0;
+  model->tendon_capadr[0] = model->tendon_slipadr[0] = -1;
+  auto check_bad_mjb = [&](int cap_tid, const char* substr) {
+    model->cap_tendonid[0] = cap_tid;
+    EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr(substr));
+    std::vector<char> mjb(mj_sizeModel(model.get()));
+    mj_saveModel(model.get(), nullptr, mjb.data(), mjb.size());
+    EXPECT_THAT(MjModelPtr(mj_loadModelBuffer(mjb.data(), mjb.size())).get(),
+                IsNull());
+  };
+  check_bad_mjb(-1, "cap_tendonid");
+  check_bad_mjb(5, "cap_tendonid");
+  check_bad_mjb(0, "ncap");
+
+  // reassign capstan slots to fixed tendon
+  model->tendon_capnum[1] = 2;
+  model->tendon_capadr[1] = model->tendon_slipadr[1] = 0;
+  model->cap_tendonid[0] = model->cap_tendonid[1] = 1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("spatial"));
 }
 
 #undef EXPECT_INVALID
@@ -2929,6 +3234,194 @@ TEST_F(EngineIoTest, FricMixSaveLoad) {
     ASSERT_THAT(loaded.get(), NotNull());
     EXPECT_EQ(loaded->opt.fricmix, c.value);
   }
+}
+
+TEST_F(EngineIoTest, StackBytesAvailableThreadSafeAndClamped) {
+  static constexpr char xml[] = "<mujoco><worldbody/></mujoco>";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+
+  // Clamp to 0 rather than underflowing size_t if pstack + parena > narena.
+  size_t orig_pstack = data->pstack;
+  data->pstack = data->narena + 64;
+  EXPECT_EQ(mj_stackBytesAvailable(data.get()), 0u);
+  data->pstack = orig_pstack;
+
+  // Concurrent mj_stackAllocByte and mj_stackBytesAvailable under threadlock.
+  mju_threadpool(data.get(), 4);
+  auto task = +[](const mjModel*, mjData* d, void*, int, int) {
+    for (int i = 0; i < 16; ++i) {
+      size_t avail = mj_stackBytesAvailable(d);
+      EXPECT_LE(avail, d->narena);
+      EXPECT_NE(mj_stackAllocByte(d, 64, 8), nullptr);
+    }
+  };
+  mju_dispatchPool(model.get(), data.get(), task, nullptr, 32);
+  EXPECT_EQ(data->pstack, orig_pstack);
+}
+
+TEST_F(EngineIoTest, CapstanMjbRoundTripAfterZeroing) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body pos="-0.6 0 0">
+        <joint type="hinge" axis="0 1 0"/>
+        <geom name="spool" type="cylinder" size="0.1 0.1" euler="90 0 0"/>
+        <site name="anchor" pos="0 0 0.1"/>
+      </body>
+      <geom name="idler" type="cylinder" pos="0 0 0.2" size="0.08 0.1"
+            euler="90 0 0"/>
+      <site name="idler_side" pos="0 0 0.35"/>
+      <site name="mid" pos="0.5 0 0.25"/>
+      <geom name="sph" type="sphere" pos="0.8 0 0.2" size="0.08"/>
+      <site name="sph_side" pos="0.8 0 0.35"/>
+      <body pos="1.2 0 0">
+        <joint type="slide" axis="0 0 -1"/>
+        <geom size="0.05" mass="1"/>
+        <site name="end"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="200" springlength="1.5">
+        <site site="anchor"/>
+        <geom geom="spool" turns="1"/>
+        <geom geom="idler" sidesite="idler_side" capstan="0.3"/>
+        <site site="mid" capstan="0.35"/>
+        <geom geom="sph" sidesite="sph_side" capstan="0.4"/>
+        <site site="end"/>
+      </spatial>
+    </tendon>
+  </mujoco>)";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_EQ(model->tendon_capnum[0], 3);
+
+  auto check_roundtrip = [&](int expected_nf) {
+    std::vector<char> mjb(mj_sizeModel(model.get()));
+    mj_saveModel(model.get(), nullptr, mjb.data(), mjb.size());
+    MjModelPtr loaded(mj_loadModelBuffer(mjb.data(), mjb.size()));
+    ASSERT_THAT(loaded.get(), NotNull());
+    EXPECT_EQ(loaded->tendon_capnum[0], 3);
+    for (int w = 0; w < model->nwrap; w++) {
+      EXPECT_EQ(loaded->wrap_capstan[w], model->wrap_capstan[w]);
+    }
+    MjDataPtr d_orig = MakeData(model), d_load = MakeData(loaded);
+    mj_forward(model.get(), d_orig.get());
+    mj_forward(loaded.get(), d_load.get());
+    EXPECT_EQ(d_load->nf, expected_nf);
+    for (int i = 0; i < model->nv; i++) {
+      EXPECT_EQ(d_load->qacc[i], d_orig->qacc[i]);
+    }
+  };
+
+  model->wrap_capstan[2] = 0;  // zero geom bend
+  check_roundtrip(2);
+  model->wrap_capstan[3] = 0;  // zero site bend
+  model->wrap_capstan[4] = 0;  // zero remaining sphere bend
+  check_roundtrip(0);
+}
+
+TEST_F(EngineIoTest, FlexDim0SaveLoadAndValidate) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="plane" size="1 1 0.01"/>
+      <flexcomp name="pts" type="grid" dim="0" count="2 2 2"
+                spacing="0.03 0.03 0.03" radius="0.01" pos="0 0 0.1"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(kXml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_THAT(mj_validateReferences(model.get()), IsNull());
+  EXPECT_EQ(model->nflex, 1);
+  EXPECT_EQ(model->flex_dim[0], 0);
+  EXPECT_EQ(model->flex_edgenum[0], 0);
+  EXPECT_EQ(model->flex_shellnum[0], 0);
+  EXPECT_EQ(model->flex_elemedgeadr[0], -1);
+
+  // Binary MJB save/load round-trip.
+  std::vector<char> mjb(mj_sizeModel(model.get()));
+  mj_saveModel(model.get(), nullptr, mjb.data(), mjb.size());
+  MjModelPtr loaded(mj_loadModelBuffer(mjb.data(), mjb.size()));
+  ASSERT_THAT(loaded.get(), NotNull());
+  EXPECT_THAT(mj_validateReferences(loaded.get()), IsNull());
+  EXPECT_EQ(loaded->flex_dim[0], 0);
+  EXPECT_EQ(loaded->flex_elemnum[0], 8);
+
+  // Invalid mutations on a dim=0 flex are rejected.
+  loaded->flex_shellnum[0] = 1;
+  EXPECT_THAT(mj_validateReferences(loaded.get()), HasSubstr("dim=0"));
+  loaded->flex_shellnum[0] = 0;
+
+  loaded->flex_interp[0] = 1;
+  EXPECT_THAT(mj_validateReferences(loaded.get()), HasSubstr("Invalid model:"));
+  loaded->flex_interp[0] = 0;
+
+  EXPECT_THAT(mj_validateReferences(loaded.get()), IsNull());
+}
+
+TEST_F(EngineIoTest, FlexDim0ViscositySaveLoadAndValidate) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="pts" type="grid" dim="0" count="2 2 2"
+                spacing="0.03 0.03 0.03" radius="0.01" pos="0 0 0.1"/>
+      <flexcomp name="sheet" type="grid" dim="2" count="2 2 1"
+                spacing="0.05 0.05 0.05" radius="0.005" pos="0.5 0 0.1"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(kXml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjsFlex* flex = mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "pts"));
+  ASSERT_THAT(flex, NotNull());
+  flex->viscosity = 0.35;
+  MjModelPtr model(mj_compile(spec, nullptr));
+  mj_deleteSpec(spec);
+  ASSERT_THAT(model.get(), NotNull());
+  ASSERT_THAT(mj_validateReferences(model.get()), IsNull());
+  EXPECT_MJTNUM_EQ(model->flex_viscosity[0], 0.35);
+  EXPECT_MJTNUM_EQ(model->flex_viscosity[1], 0.0);
+
+  // Binary MJB save/load round-trip.
+  std::vector<char> mjb(mj_sizeModel(model.get()));
+  mj_saveModel(model.get(), nullptr, mjb.data(), mjb.size());
+  MjModelPtr loaded(mj_loadModelBuffer(mjb.data(), mjb.size()));
+  ASSERT_THAT(loaded.get(), NotNull());
+  EXPECT_THAT(mj_validateReferences(loaded.get()), IsNull());
+  EXPECT_MJTNUM_EQ(loaded->flex_viscosity[0], 0.35);
+  EXPECT_MJTNUM_EQ(loaded->flex_viscosity[1], 0.0);
+
+  // Negative and non-finite viscosity are rejected.
+  for (mjtNum bad : {mjtNum{-0.1}, std::numeric_limits<mjtNum>::quiet_NaN(),
+                     std::numeric_limits<mjtNum>::infinity(),
+                     -std::numeric_limits<mjtNum>::infinity()}) {
+    loaded->flex_viscosity[0] = bad;
+    EXPECT_THAT(mj_validateReferences(loaded.get()),
+                HasSubstr("flex_viscosity"));
+  }
+  loaded->flex_viscosity[0] = 0.35;
+
+  // Nonzero viscosity on rigid dim=0 flex is rejected.
+  loaded->flex_rigid[0] = 1;
+  EXPECT_THAT(mj_validateReferences(loaded.get()), HasSubstr("flex_viscosity"));
+  loaded->flex_rigid[0] = 0;
+
+  // Nonzero viscosity on dim!=0 flex is rejected.
+  loaded->flex_viscosity[1] = 0.2;
+  EXPECT_THAT(mj_validateReferences(loaded.get()), HasSubstr("flex_viscosity"));
+  loaded->flex_viscosity[1] = 0.0;
+
+  EXPECT_THAT(mj_validateReferences(loaded.get()), IsNull());
 }
 
 }  // namespace

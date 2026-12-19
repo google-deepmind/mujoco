@@ -110,7 +110,6 @@ class BatchedModelSceneTest : public ::testing::Test {
     camera_.fixedcamid = cam_id_;
 
     mjrfScene* scene = renderer_->GetScene("studio");
-    mjrf_configureSceneFromModel(scene, m);
     batched_scene_ = std::make_unique<BatchedModelScene>(renderer_->GetContext(), scene, m,
                                                          std::move(draw_text_at_fn));
   }
@@ -136,9 +135,10 @@ class BatchedModelSceneTest : public ::testing::Test {
     view.scene = renderer_->GetSceneHandle("studio");
     view.render_target = target_;
     view.camera = mjv_camera2GLCamera(m, d, &camera_);
-    view.post_processing = false;
-    view.shadows = false;
-    view.reflections = false;
+    mjrf_modelRenderOpts(&view.render_opts, m);
+    view.render_opts.post_processing = false;
+    view.render_opts.shadow.type = mjSHADOW_TYPE_NONE;
+    view.render_opts.reflection.enable = false;
     const Renderer::View views[1] = {view};
     renderer_->Render(views);
     return renderer_->GetPixels(target_);

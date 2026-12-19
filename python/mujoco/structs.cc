@@ -145,6 +145,23 @@ void DefineComputedViews(py::class_<MjDataActuatorViews>& views) {
   });
 }
 
+PYBIND11_NOINLINE py::tuple MakeStrTuple(const char* const* names,
+                                         std::size_t n) {
+  py::tuple out(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    out[i] = py::str(names[i]);
+  }
+  return out;
+}
+
+struct SetConstEntry {
+  const char* name;
+  int fixed;
+  int kin0;
+  int inert0;
+  int spring;
+};
+
 }  // namespace
 
 PYBIND11_MODULE(_structs, m, pybind11::mod_gil_not_used()) {
@@ -167,13 +184,14 @@ PYBIND11_MODULE(_structs, m, pybind11::mod_gil_not_used()) {
     return MjOptionWrapper(other);
   });
   mjOption.def_property_readonly_static("_all_fields", [](py::object) {
-    std::vector<std::string> fields;
-#define X(type, var, dim) fields.push_back(#var);
+    static constexpr const char* const kFields[] = {
+#define X(type, var, dim) #var,
 #define XVEC X
-    MJOPTION_FIELDS
+        MJOPTION_FIELDS
 #undef XVEC
 #undef X
-    return py::tuple(py::cast(fields));
+    };
+    return MakeStrTuple(kFields, std::size(kFields));
   });
   DefineStructFunctions(mjOption);
 
@@ -187,36 +205,45 @@ PYBIND11_MODULE(_structs, m, pybind11::mod_gil_not_used()) {
 #undef XVEC
 #undef X
 
-  mjOption.def_property_readonly_static("_float_fields", [](py::object) {
-    std::vector<std::string> field_names;
+  struct OptionFieldKind {
+    const char* name;
+    bool is_float;
+    bool is_int;
+  };
+  static constexpr OptionFieldKind kOptionScalars[] = {
 #define X(type, var, dim) \
-  if constexpr (std::is_floating_point_v<type>) field_names.push_back(#var);
+  {#var, std::is_floating_point_v<type>, std::is_integral_v<type>},
 #define XVEC(type, var, dim)
-    MJOPTION_FIELDS
+      MJOPTION_FIELDS
 #undef XVEC
 #undef X
-    return py::tuple(py::cast(field_names));
+  };
+
+  mjOption.def_property_readonly_static("_float_fields", [](py::object) {
+    py::list out;
+    for (const auto& f : kOptionScalars) {
+      if (f.is_float) out.append(py::str(f.name));
+    }
+    return py::tuple(out);
   });
 
   mjOption.def_property_readonly_static("_int_fields", [](py::object) {
-    std::vector<std::string> field_names;
-#define X(type, var, dim) \
-  if constexpr (std::is_integral_v<type>) field_names.push_back(#var);
-#define XVEC(type, var, dim)
-    MJOPTION_FIELDS
-#undef XVEC
-#undef X
-    return py::tuple(py::cast(field_names));
+    py::list out;
+    for (const auto& f : kOptionScalars) {
+      if (f.is_int) out.append(py::str(f.name));
+    }
+    return py::tuple(out);
   });
 
   mjOption.def_property_readonly_static("_floatarray_fields", [](py::object) {
-    std::vector<std::string> field_names;
+    static constexpr const char* const kFields[] = {
 #define X(type, var, dim)
-#define XVEC(type, var, dim) field_names.push_back(#var);
-    MJOPTION_FIELDS
+#define XVEC(type, var, dim) #var,
+        MJOPTION_FIELDS
 #undef XVEC
 #undef X
-    return py::tuple(py::cast(field_names));
+    };
+    return MakeStrTuple(kFields, std::size(kFields));
   });
 
   // ==================== MJVISUAL =============================================
@@ -227,7 +254,7 @@ PYBIND11_MODULE(_structs, m, pybind11::mod_gil_not_used()) {
   mjVisual.def("__deepcopy__", [](const MjVisualWrapper& other, py::dict) {
     return MjVisualWrapper(other);
   });
-  mjVisual.def("__eq__", StructsEqual<MjVisualWrapper>);
+  DefineStructEq(mjVisual);
   // Special __repr__ implementation for MjVisual, since:
   // 1. Types under MjVisual confuse StructRepr;
   // 2. StructRepr does not handle the indentation of nested structs well.
@@ -236,9 +263,9 @@ PYBIND11_MODULE(_structs, m, pybind11::mod_gil_not_used()) {
     result << "<"
            << self.attr("__class__").attr("__name__").cast<std::string_view>();
 
-#define X(type, var)          \
+#define X(T, var)             \
   result << "\n  " #var ": "; \
-  StructReprImpl<type>(self.attr(#var), result, 2);
+  StructReprImpl(self.attr(#var), py::type::of<T>(), result, 2);
 
     X(raw::MjVisualGlobal, global_)
     X(raw::MjVisualQuality, quality)
@@ -456,32 +483,40 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   });
 
   mjModel.def_property_readonly_static("_size_fields", [](py::object) {
-    std::vector<std::string> fields;
-#define X(var) fields.push_back(#var);
-    MJMODEL_SIZES
+    static constexpr const char* const kFields[] = {
+#define X(var) #var,
+        MJMODEL_SIZES
 #undef X
-    return py::tuple(py::cast(fields));
+    };
+    return MakeStrTuple(kFields, std::size(kFields));
   });
 
   mjModel.def_property_readonly_static("_all_fields", [](py::object) {
-    std::vector<std::string> fields;
-#define X(var) fields.push_back(#var);
-    MJMODEL_SIZES
+    static constexpr const char* const kFields[] = {
+#define X(var) #var,
+        MJMODEL_SIZES
 #undef X
-#define X(type, name, nr, nc) fields.push_back(#name);
-    MJMODEL_POINTERS
+#define X(type, name, nr, nc) #name,
+        MJMODEL_POINTERS
 #undef X
-    return py::tuple(py::cast(fields));
+    };
+    return MakeStrTuple(kFields, std::size(kFields));
   });
+
+  static constexpr SetConstEntry kSetConstArrays[] = {
+#define X(name, fixed, kin0, inert0, spring) \
+  {#name, fixed, kin0, inert0, spring},
+      MJSETCONST_ARRAYS
+#undef X
+  };
 
   // arrays which mj_setConst uses, with how each group of its computations
   // (fixed, kin0, inert0, spring) uses them: 0, mjSC_IN, mjSC_OUT or mjSC_INOUT
   mjModel.def_property_readonly_static("_setconst_fields", [](py::object) {
     py::dict fields;
-#define X(name, fixed, kin0, inert0, spring) \
-    fields[#name] = py::make_tuple(fixed, kin0, inert0, spring);
-    MJSETCONST_ARRAYS
-#undef X
+    for (const auto& e : kSetConstArrays) {
+      fields[e.name] = py::make_tuple(e.fixed, e.kin0, e.inert0, e.spring);
+    }
     return fields;
   });
 
@@ -493,36 +528,37 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   // arrays which are inputs of mj_setConst: the first group which uses them
   // reads them before writing them
   mjModel.def_property_readonly_static("_setconst_inputs", [](py::object) {
-    std::vector<std::string> inputs;
-#define X(name, fixed, kin0, inert0, spring)                    \
-    for (int access : {fixed, kin0, inert0, spring}) {          \
-      if (access) {                                             \
-        if (access & mjSC_IN) inputs.push_back(#name);          \
-        break;                                                  \
-      }                                                         \
+    py::list inputs;
+    for (const auto& e : kSetConstArrays) {
+      for (int access : {e.fixed, e.kin0, e.inert0, e.spring}) {
+        if (access) {
+          if (access & mjSC_IN) inputs.append(py::str(e.name));
+          break;
+        }
+      }
     }
-    MJSETCONST_ARRAYS
-#undef X
-    return py::tuple(py::cast(inputs));
+    return py::tuple(inputs);
   });
 
   // arrays which mj_setConst writes
   mjModel.def_property_readonly_static("_setconst_outputs", [](py::object) {
-    std::vector<std::string> outputs;
-#define X(name, fixed, kin0, inert0, spring) \
-    if ((fixed | kin0 | inert0 | spring) & mjSC_OUT) outputs.push_back(#name);
-    MJSETCONST_ARRAYS
-#undef X
-    return py::tuple(py::cast(outputs));
+    py::list outputs;
+    for (const auto& e : kSetConstArrays) {
+      if ((e.fixed | e.kin0 | e.inert0 | e.spring) & mjSC_OUT) {
+        outputs.append(py::str(e.name));
+      }
+    }
+    return py::tuple(outputs);
   });
 
   // scalars which mj_setConst writes
   mjModel.def_property_readonly_static("_setconst_scalars", [](py::object) {
-    std::vector<std::string> scalars;
-#define X(name) scalars.push_back(#name);
-    MJSETCONST_SCALARS
+    static constexpr const char* const kScalars[] = {
+#define X(name) #name,
+        MJSETCONST_SCALARS
 #undef X
-    return py::tuple(py::cast(scalars));
+    };
+    return MakeStrTuple(kScalars, std::size(kScalars));
   });
 
 #define X(dtype, var, dim0, dim1)                        \
@@ -605,12 +641,19 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   MJMODEL_VIEW_GROUPS_ALTNAMES
 #undef XGROUP
 
+#ifdef MEMORY_SANITIZER
+#define DEFINE_MJMODEL_GROUPED_REPR(cls, type) \
+  cls.def("__repr__", MjModelStructRepr<type>)
+#else
+#define DEFINE_MJMODEL_GROUPED_REPR(cls, type) DefineStructRepr(cls)
+#endif
+
 #define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS)              \
   {                                                                            \
     using GroupedViews = MjModelGroupedViews;                                  \
     py::class_<MjModelGroupedViews> groupedViews(m, "_" #MjModelGroupedViews); \
     FIELD_XMACROS                                                              \
-    groupedViews.def("__repr__", MjModelStructRepr<GroupedViews>);             \
+    DEFINE_MJMODEL_GROUPED_REPR(groupedViews, GroupedViews);                   \
     groupedViews.def_property_readonly(                                        \
         "id", [](GroupedViews& views) { return views.index(); });              \
     groupedViews.def_property_readonly(                                        \
@@ -625,6 +668,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   MJMODEL_VIEW_GROUPS
 #undef X
 #undef XGROUP
+#undef DEFINE_MJMODEL_GROUPED_REPR
 
   {
     py::handle builtins(PyEval_GetBuiltins());
@@ -990,15 +1034,16 @@ This is useful for example when the MJB is not available as a file on disk.)"));
     return MjDataWrapper(other, new_model_py.cast<MjModelWrapper*>());
   });
   mjData.def_property_readonly_static("_all_fields", [](py::object) {
-    std::vector<std::string> fields;
-#define X(dtype, name) fields.push_back(#name);
-    MJDATA_SCALAR
+    static constexpr const char* const kFields[] = {
+#define X(dtype, name) #name,
+        MJDATA_SCALAR
 #undef X
-#define X(dtype, name, dim0, dim1) fields.push_back(#name);
-    MJDATA_VECTOR
-    MJDATA_POINTERS
+#define X(dtype, name, dim0, dim1) #name,
+        MJDATA_VECTOR
+        MJDATA_POINTERS
 #undef X
-    return py::tuple(py::cast(fields));
+    };
+    return MakeStrTuple(kFields, std::size(kFields));
   });
   mjData.def(py::pickle(
       [](const MjDataWrapper& d) {  // __getstate__
@@ -1104,13 +1149,20 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   MJDATA_VIEW_GROUPS_ALTNAMES
 #undef XGROUP
 
+#ifdef MEMORY_SANITIZER
+#define DEFINE_MJDATA_GROUPED_REPR(cls, type) \
+  cls.def("__repr__", MjDataStructRepr<type>)
+#else
+#define DEFINE_MJDATA_GROUPED_REPR(cls, type) DefineStructRepr(cls)
+#endif
+
 #define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS)             \
   {                                                                          \
     using GroupedViews = MjDataGroupedViews;                                 \
     py::class_<MjDataGroupedViews> groupedViews(m, "_" #MjDataGroupedViews); \
     FIELD_XMACROS                                                            \
     DefineComputedViews(groupedViews);                                       \
-    groupedViews.def("__repr__", MjDataStructRepr<GroupedViews>);            \
+    DEFINE_MJDATA_GROUPED_REPR(groupedViews, GroupedViews);                  \
     groupedViews.def_property_readonly(                                      \
         "id", [](GroupedViews& views) { return views.index(); });            \
     groupedViews.def_property_readonly(                                      \
@@ -1125,6 +1177,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   MJDATA_VIEW_GROUPS
 #undef X
 #undef XGROUP
+#undef DEFINE_MJDATA_GROUPED_REPR
 
   {
     py::handle builtins(PyEval_GetBuiltins());
@@ -1421,6 +1474,9 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(frame);
   X(bvh_depth);
   X(flex_layer);
+  X(sdf_axis);
+  X(sdf_position);
+  X(sdf_opacity);
 #undef X
 
 #define X(var) DefinePyArray(mjvOption, #var, &MjvOptionWrapper::var)

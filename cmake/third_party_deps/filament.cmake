@@ -13,7 +13,7 @@
 # limitations under the License.
 
 set(MUJOCO_DEP_VERSION_filament
-    1c5c51c2e40759235a9c0adc0b435d5273830773  # rc/1.81.0
+    f39ed466a0ed281d933e92cd91fd615f7cb616ea  # rc/1.81.2
     CACHE STRING "Tag/version of `filament` to be fetched."
 )
 mark_as_advanced(MUJOCO_DEP_VERSION_filament)

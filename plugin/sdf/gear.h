@@ -20,8 +20,6 @@
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
-#include <mujoco/mjvisualize.h>
-#include "sdf.h"
 
 namespace mujoco::plugin::sdf {
 
@@ -40,10 +38,6 @@ class Gear {
   Gear(Gear&&) = default;
   ~Gear() = default;
 
-  void Reset();
-  void Visualize(const mjModel* m, mjData* d, const mjvOption* opt,
-                 mjvScene* scn, int instance);
-  void Compute(const mjModel* m, mjData* d, int instance);
   mjtNum Distance(const mjtNum point[3]) const;
   void Gradient(mjtNum grad[3], const mjtNum point[3]) const;
 
@@ -53,8 +47,6 @@ class Gear {
 
  private:
   Gear(const mjModel* m, mjData* d, int instance);
-
-  SdfVisualizer visualizer_;
 };
 
 }  // namespace mujoco::plugin::sdf

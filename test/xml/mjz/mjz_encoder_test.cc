@@ -1112,7 +1112,15 @@ TEST_F(MjzEncoderTest, RoundTripWithRepeatedSeparators) {
 
 class MjzEncoderParameterizedTest
     : public MujocoTest,
-      public ::testing::WithParamInterface<std::string> {};
+      public ::testing::WithParamInterface<std::string> {
+ protected:
+  void SetUp() override {
+    if (absl::StrContains(GetParam(), "ten_armature_offtree.xml")) {
+      mock_warning_handler.ExpectWarnings(
+          "inertial coupling between branches is not modeled");
+    }
+  }
+};
 
 TEST_P(MjzEncoderParameterizedTest, WriteReadCompare) {
   mujoco::FullFloatPrecision increase_precision;

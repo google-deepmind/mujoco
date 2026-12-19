@@ -25,7 +25,6 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
-
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -41,20 +40,23 @@ _c = mjwarp.Contact(
 _e = mjwarp.Constraint(
     **{f.name: None for f in dataclasses.fields(mjwarp.Constraint) if f.init}
 )
+_ig = mjwp_types.IslandGroups(**{
+    f.name: None for f in dataclasses.fields(mjwp_types.IslandGroups) if f.init
+})
 _cb = mjwp_types.Callback(
     **{f.name: None for f in dataclasses.fields(mjwp_types.Callback) if f.init}
 )
-
 
 @ffi.format_args_for_warp
 def _render_shim(
     # Model
     nworld: int,
     block_dim: mjwp_types.BlockDim,
+    cam_distortion: wp.array2d[mjwp_types.vec8],
     cam_fovy: wp.array2d[float],
     cam_intrinsic: wp.array2d[wp.vec4],
     cam_projection: wp.array[int],
-    cam_sensorsize: wp.array[wp.vec2],
+    cam_sensorsize: wp.array2d[wp.vec2],
     flex_edge: wp.array[wp.vec2i],
     flex_radius: wp.array[float],
     flex_vertadr: wp.array[int],
@@ -103,7 +105,9 @@ def _render_shim(
   _m.callback = _cb
   _d.efc = _e
   _d.contact = _c
+  _d.island_groups = _ig
   _m.block_dim = block_dim
+  _m.cam_distortion = cam_distortion
   _m.cam_fovy = cam_fovy
   _m.cam_intrinsic = cam_intrinsic
   _m.cam_projection = cam_projection
@@ -167,8 +171,10 @@ def _render_jax_impl(m: types.Model, d: types.Data, ctx: RenderContextPytree):
       vmap_method=None,
       in_out_argnames=set([]),
       stage_in_argnames=set([
+          'cam_distortion',
           'cam_fovy',
           'cam_intrinsic',
+          'cam_sensorsize',
           'cam_xmat',
           'cam_xpos',
           'flexvert_xpos',
@@ -203,6 +209,7 @@ def _render_jax_impl(m: types.Model, d: types.Data, ctx: RenderContextPytree):
   out = jf(
       render_ctx.nworld,
       m._impl.block_dim,
+      m._impl.cam_distortion,
       m.cam_fovy,
       m.cam_intrinsic,
       m._impl.cam_projection,

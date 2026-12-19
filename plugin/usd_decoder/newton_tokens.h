@@ -49,7 +49,6 @@ PXR_NAMESPACE_OPEN_SCOPE
   ((newtonMimicCoef0, "newton:mimicCoef0")) \
   ((newtonMimicCoef1, "newton:mimicCoef1")) \
   ((newtonInertia, "newton:inertia")) \
-  ((newtonContactAdhesion, "newton:contactAdhesion")) \
   ((newtonJointsAddMobility, "newton:jointsAddMobility")) \
   ((newtonSelfCollisionEnabled, "newton:selfCollisionEnabled"))
 // clang-format on

@@ -28,6 +28,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "logging.h"
@@ -62,6 +63,20 @@ constexpr int kMaxUiRejects = 3;
 
 }  // namespace
 
+int ResolveSpectatorCameraMode(std::string_view spec,
+                               std::span<const std::string> model_cameras) {
+  if (spec.empty()) return -1;
+  if (spec == "tumble") return kSpecCamTumble;
+  if (spec == "wasd" || spec == "free") return kSpecCamWasd;
+  if (spec == "follow" || spec == "controller") return kSpecCamFollow;
+  for (size_t i = 0; i < model_cameras.size(); ++i) {
+    if (spec == model_cameras[i]) {
+      return kSpecCamModelBase + static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
 double Session::DefaultClock() {
 #ifdef __EMSCRIPTEN__
   return emscripten_get_now() / 1000.0;
@@ -85,6 +100,7 @@ void Session::SendText(const char* text) {
 }
 
 void Session::SetRole(SessionRole role) {
+  const bool changed = role != role_;
   role_ = role;
 #ifdef __EMSCRIPTEN__
   // Warning: clang-format splits `!==` into `!= =`, so avoid that syntax!
@@ -92,6 +108,9 @@ void Session::SetRole(SessionRole role) {
       { Module.isSpectator = !!$0; },
       role == SessionRole::kControlling ? 0 : 1);
 #endif
+  if (changed) {
+    callbacks_.OnRoleChanged(role);
+  }
 }
 
 bool ParseRoster(const char* text, Roster* roster) {
@@ -181,10 +200,7 @@ void Session::Update() {
     for (const WebSocket::Frame& frame : socket_->TakeFrames()) {
       server_close_code_ = 0;
       server_close_reason_.clear();
-      if (!session_accepted_) {
-        session_accepted_ = true;
-        callbacks_.OnSessionAccepted();
-      }
+      session_accepted_ = true;
       if (frame.is_text) {
         OnSessionText(frame.text.c_str());
       } else {
@@ -284,18 +300,18 @@ void Session::HandleMessage(std::span<const std::byte> message) {
     return;
   }
 
-  if (!model_crc32_.has_value()) {
-    model_crc32_ = view.model_crc32;
-  } else if (view.model_crc32 != *model_crc32_) {
-    LOG(Info, "Model changed on the Python side (ident %u -> %u); reloading",
-        *model_crc32_, view.model_crc32);
-    // Set the new CRC so subsequent payloads don't re-trigger while the new
-    // model is being fetched.
+  if (!model_crc32_.has_value() || view.model_crc32 != *model_crc32_) {
+    if (model_crc32_.has_value()) {
+      LOG(Info, "Model changed on the Python side (ident %u -> %u); reloading",
+          *model_crc32_, view.model_crc32);
+    }
+    // Set the new CRC so subsequent payloads don't re-trigger while the model
+    // is being fetched.
     model_crc32_ = view.model_crc32;
     callbacks_.OnModelChanged(view.model_crc32);
-    // Fall through: this payload already carries the new model's first state
-    // and camera; OnPayload buffers the state while the download runs (or
-    // applies it right away when the page had the bundle cached).
+    // Fall through: this payload already carries this model's first state and
+    // camera; OnPayload buffers the state while the download runs (or applies
+    // it right away when the page had the bundle cached).
   }
 
   callbacks_.OnPayload(view);

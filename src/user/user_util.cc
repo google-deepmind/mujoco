@@ -51,20 +51,6 @@ bool mjuu_defined(double num) {
 }
 
 
-// compute address of M[g1][g2] where M is triangular n-by-n
-int mjuu_matadr(int g1, int g2, int n) {
-  if (g1 < 0 || g2 < 0 || g1 >= n || g2 >= n) { return -1; }
-
-  if (g1 > g2) {
-    int tmp = g1;
-    g1      = g2;
-    g2      = tmp;
-  }
-
-  return g1 * n + g2;
-}
-
-
 // set 4D vector
 void mjuu_setvec(double* dest, double x, double y, double z, double w) {
   dest[0] = x;
@@ -141,48 +127,34 @@ double mjuu_dist3(const double* a, const double* b) {
 }
 
 
-// L1 norm between vectors
-double mjuu_L1(const double* a, const double* b, int n) {
-  double res = 0;
-  for (int i = 0; i < n; i++) { res += std::abs(a[i] - b[i]); }
+// normalize vector to unit length, return previous length
+template <typename T>
+static T NormVec(T* vec, const int n) {
+  T nrm = 0;
 
-  return res;
+  for (int i = 0; i < n; i++) { nrm += vec[i] * vec[i]; }
+  if (nrm < mjEPS) { return 0; }
+
+  nrm = sqrt(nrm);
+
+  // don't normalize if nrm is within mjEPS of 1
+  if (std::abs(nrm - 1) > mjEPS) {
+    for (int i = 0; i < n; i++) { vec[i] /= nrm; }
+  }
+
+  return nrm;
 }
 
 
 // normalize vector to unit length, return previous length
 double mjuu_normvec(double* vec, const int n) {
-  double nrm = 0;
-
-  for (int i = 0; i < n; i++) { nrm += vec[i] * vec[i]; }
-  if (nrm < mjEPS) { return 0; }
-
-  nrm = sqrt(nrm);
-
-  // don't normalize if nrm is within mjEPS of 1
-  if (std::abs(nrm - 1) > mjEPS) {
-    for (int i = 0; i < n; i++) { vec[i] /= nrm; }
-  }
-
-  return nrm;
+  return NormVec(vec, n);
 }
 
 
 // normalize float vector to unit length, return previous length
 float mjuu_normvec(float* vec, const int n) {
-  float nrm = 0;
-
-  for (int i = 0; i < n; i++) { nrm += vec[i] * vec[i]; }
-  if (nrm < mjEPS) { return 0; }
-
-  nrm = sqrt(nrm);
-
-  // don't normalize if nrm is within mjEPS of 1
-  if (std::abs(nrm - 1) > mjEPS) {
-    for (int i = 0; i < n; i++) { vec[i] /= nrm; }
-  }
-
-  return nrm;
+  return NormVec(vec, n);
 }
 
 // scale vector by scalar
@@ -321,7 +293,7 @@ void mjuu_transposemat(double* res, const double* mat) {
 
 
 // convert global to local axis relative to given frame
-void mjuu_localaxis(double* al, const double* ag, const double* quat) {
+static void mjuu_localaxis(double* al, const double* ag, const double* quat) {
   double mat[9];
   double qneg[4] = {quat[0], -quat[1], -quat[2], -quat[3]};
   mjuu_quat2mat(mat, qneg);
@@ -333,13 +305,6 @@ void mjuu_localaxis(double* al, const double* ag, const double* quat) {
 void mjuu_localpos(double* pl, const double* pg, const double* pos, const double* quat) {
   double a[3] = {pg[0] - pos[0], pg[1] - pos[1], pg[2] - pos[2]};
   mjuu_localaxis(pl, a, quat);
-}
-
-
-// compute quaternion rotation from parent to child
-void mjuu_localquat(double* local, const double* child, const double* parent) {
-  double pneg[4] = {parent[0], -parent[1], -parent[2], -parent[3]};
-  mjuu_mulquat(local, pneg, child);
 }
 
 
@@ -541,51 +506,6 @@ void mjuu_offcenter(double* res, const double mass, const double* vec) {
 }
 
 
-// compute viscosity coefficients from mass and inertia
-void mjuu_visccoef(double* visccoef, double mass, const double* inertia, double scl) {
-  // compute equivalent box
-  double ebox[3];
-  ebox[0] = sqrt(std::max(mjEPS, (inertia[1] + inertia[2] - inertia[0])) / mass * 6.0);
-  ebox[1] = sqrt(std::max(mjEPS, (inertia[0] + inertia[2] - inertia[1])) / mass * 6.0);
-  ebox[2] = sqrt(std::max(mjEPS, (inertia[0] + inertia[1] - inertia[2])) / mass * 6.0);
-
-  // apply formula for box (or rather cross) viscosity
-
-  //  torque components
-  visccoef[0] =
-      scl * 4.0 / 3.0 * ebox[0] * (ebox[1] * ebox[1] * ebox[1] + ebox[2] * ebox[2] * ebox[2]);
-  visccoef[1] =
-      scl * 4.0 / 3.0 * ebox[1] * (ebox[0] * ebox[0] * ebox[0] + ebox[2] * ebox[2] * ebox[2]);
-  visccoef[2] =
-      scl * 4.0 / 3.0 * ebox[2] * (ebox[0] * ebox[0] * ebox[0] + ebox[1] * ebox[1] * ebox[1]);
-
-  //  force components
-  visccoef[3] = scl * 4 * ebox[1] * ebox[2];
-  visccoef[4] = scl * 4 * ebox[0] * ebox[2];
-  visccoef[5] = scl * 4 * ebox[0] * ebox[1];
-}
-
-
-// convert axisAngle to quaternion
-static void mjuu_axisAngle2Quat(double res[4], const double axis[3], double angle) {
-  // zero angle: identity quat
-  if (angle == 0) {
-    res[0] = 1;
-    res[1] = 0;
-    res[2] = 0;
-    res[3] = 0;
-  }
-
-  // regular processing
-  else {
-    double s = sin(angle * 0.5);
-    res[0]   = cos(angle * 0.5);
-    res[1]   = axis[0] * s;
-    res[2]   = axis[1] * s;
-    res[3]   = axis[2] * s;
-  }
-}
-
 // rotate vector by quaternion
 void mjuu_rotVecQuat(double res[3], const double vec[3], const double quat[4]) {
   // zero vec: zero res
@@ -610,58 +530,6 @@ void mjuu_rotVecQuat(double res[3], const double vec[3], const double quat[4]) {
     res[1] = vec[1] + 2 * (quat[3] * tmp[0] - quat[1] * tmp[2]);
     res[2] = vec[2] + 2 * (quat[1] * tmp[1] - quat[2] * tmp[0]);
   }
-}
-
-// update moving frame along a curve or initialize it, returns edge length
-//   inputs:
-//     normal    - normal vector computed by a previous call to the function
-//     edge      - edge vector (non-unit tangent vector)
-//     tprv      - unit tangent vector of previous body
-//     tnxt      - unit tangent vector of next body
-//     first     - 1 if the frame requires initialization
-//   outputs:
-//     quat      - frame orientation
-//     normal    - unit normal vector
-double mjuu_updateFrame(double       quat[4],
-                        double       normal[3],
-                        const double edge[3],
-                        const double tprv[3],
-                        const double tnxt[3],
-                        int          first) {
-  double tangent[3], binormal[3];
-
-  // normalize tangent
-  mjuu_copyvec(tangent, edge, 3);
-  mjuu_normvec(tangent, 3);
-
-  // compute moving frame
-  if (first) {
-    // use the first vertex binormal for the first edge
-    mjuu_crossvec(binormal, tangent, tnxt);
-    mjuu_normvec(binormal, 3);
-
-    // compute edge normal given tangent and binormal
-    mjuu_crossvec(normal, binormal, tangent);
-    mjuu_normvec(normal, 3);
-  } else {
-    double darboux[4];
-
-    // rotate edge normal about the vertex binormal
-    mjuu_crossvec(binormal, tprv, tangent);
-    double angle = atan2(mjuu_normvec(binormal, 3), mjuu_dot3(tprv, tangent));
-    mjuu_axisAngle2Quat(darboux, binormal, angle);
-    mjuu_rotVecQuat(normal, normal, darboux);
-    mjuu_normvec(normal, 3);
-
-    // compute edge binormal given tangent and normal
-    mjuu_crossvec(binormal, tangent, normal);
-    mjuu_normvec(binormal, 3);
-  }
-  // global orientation of the frame
-  mjuu_frame2quat(quat, tangent, normal, binormal);
-
-  // return edge length
-  return sqrt(mjuu_dot3(edge, edge));
 }
 
 
@@ -761,6 +629,35 @@ int mjuu_eig3(
   mjuu_quat2mat(eigvec, quat);
 
   return iter;
+}
+
+
+// compute frame quat and diagonal inertia from full inertia matrix, return error if any
+const char* mjuu_fullInertia(double quat[4], double inertia[3], const double fullinertia[6]) {
+  if (!mjuu_defined(fullinertia[0])) { return nullptr; }
+
+  double eigval[3], eigvec[9], quattmp[4];
+  double full[9] = {fullinertia[0],
+                    fullinertia[3],
+                    fullinertia[4],
+                    fullinertia[3],
+                    fullinertia[1],
+                    fullinertia[5],
+                    fullinertia[4],
+                    fullinertia[5],
+                    fullinertia[2]};
+
+  mjuu_eig3(eigval, eigvec, quattmp, full);
+
+  // copy, also on error so that callers can bound the inertia
+  if (quat) { mjuu_copyvec(quat, quattmp, 4); }
+
+  if (inertia) { mjuu_copyvec(inertia, eigval, 3); }
+
+  // check minimal eigenvalue
+  if (eigval[2] < mjEPS) { return "inertia must have positive eigenvalues"; }
+
+  return nullptr;
 }
 
 
@@ -869,41 +766,12 @@ std::string mjuu_stripLocalPath(std::string filename) {
 }
 
 
-// compute frame quat and diagonal inertia from full inertia matrix, return error if any
-const char* mjuu_fullInertia(double quat[4], double inertia[3], const double fullinertia[6]) {
-  if (!mjuu_defined(fullinertia[0])) { return nullptr; }
-
-  double eigval[3], eigvec[9], quattmp[4];
-  double full[9] = {fullinertia[0],
-                    fullinertia[3],
-                    fullinertia[4],
-                    fullinertia[3],
-                    fullinertia[1],
-                    fullinertia[5],
-                    fullinertia[4],
-                    fullinertia[5],
-                    fullinertia[2]};
-
-  mjuu_eig3(eigval, eigvec, quattmp, full);
-
-  // copy, also on error so that callers can bound the inertia
-  if (quat) { mjuu_copyvec(quat, quattmp, 4); }
-
-  if (inertia) { mjuu_copyvec(inertia, eigval, 3); }
-
-  // check minimal eigenvalue
-  if (eigval[2] < mjEPS) { return "inertia must have positive eigenvalues"; }
-
-  return nullptr;
-}
-
-
 // strip extension
 std::string mjuu_stripext(std::string filename) {
   // find last dot
   size_t end = filename.find_last_of('.');
 
-  // no path found: return original
+  // no extension found: return original
   if (end == std::string::npos) { return filename; }
 
   // return name without extension
@@ -919,7 +787,7 @@ std::string mjuu_getext(std::string_view filename) {
 
 
 // is directory path absolute
-bool mjuu_isabspath(std::string path) {
+static bool mjuu_isabspath(const std::string& path) {
   // empty: not absolute
   if (path.empty()) { return false; }
 
@@ -982,7 +850,7 @@ static bool mjuu_isValidContentType(std::string_view text) {
 
 
 // return type from content_type format {type}/{subtype}[;{parameter}={value}]
-// return empty string on invalid format
+// return std::nullopt on invalid format
 std::optional<std::string_view> mjuu_parseContentTypeAttrType(std::string_view text) {
   if (!mjuu_isValidContentType(text)) { return std::nullopt; }
 
@@ -991,7 +859,7 @@ std::optional<std::string_view> mjuu_parseContentTypeAttrType(std::string_view t
 
 
 // return subtype from content_type format {type}/{subtype}[;{parameter}={value}]
-// return empty string on invalid format
+// return std::nullopt on invalid format
 std::optional<std::string_view> mjuu_parseContentTypeAttrSubtype(std::string_view text) {
   if (!mjuu_isValidContentType(text)) { return std::nullopt; }
 
@@ -1005,46 +873,28 @@ std::optional<std::string_view> mjuu_parseContentTypeAttrSubtype(std::string_vie
 
 // convert filename extension to content type; return empty string if not found
 std::string mjuu_extToContentType(std::string_view filename) {
+  static constexpr struct {
+    const char* ext;
+    const char* type;
+  } kExtTypes[] = {
+      {".stl", "model/stl"           },
+      {".obj", "model/obj"           },
+      {".ply", "model/ply"           },
+      {".msh", "model/vnd.mujoco.msh"},
+      {".png", "image/png"           },
+      {".ktx", "image/ktx"           },
+  };
   std::string ext = mjuu_getext(filename);
-
-  if (!strcasecmp(ext.c_str(), ".stl")) {
-    return "model/stl";
-  } else if (!strcasecmp(ext.c_str(), ".obj")) {
-    return "model/obj";
-  } else if (!strcasecmp(ext.c_str(), ".ply")) {
-    return "model/ply";
-  } else if (!strcasecmp(ext.c_str(), ".msh")) {
-    return "model/vnd.mujoco.msh";
-  } else if (!strcasecmp(ext.c_str(), ".png")) {
-    return "image/png";
-  } else if (!strcasecmp(ext.c_str(), ".ktx")) {
-    return "image/ktx";
-  } else {
-    return "";
+  for (const auto& entry : kExtTypes) {
+    if (!strcasecmp(ext.c_str(), entry.ext)) { return entry.type; }
   }
-}
-
-// get the length of the dirname portion of a given path
-int mjuu_dirnamelen(const char* path) {
-  if (!path) { return 0; }
-
-  int pos = -1;
-  for (int i = 0; path[i]; ++i) {
-    if (path[i] == '/' || path[i] == '\\') { pos = i; }
-  }
-
-  return pos + 1;
+  return "";
 }
 
 namespace mujoco::user {
 
 std::string FilePath::Combine(const std::string& s1, const std::string& s2) {
-  // str2 has absolute path
-  if (!AbsPrefix(s2).empty()) { return s2; }
-
-  std::size_t n = s1.size();
-  if (n > 0 && s1[n - 1] != '\\' && s1[n - 1] != '/') { return s1 + "/" + s2; }
-  return s1 + s2;
+  return mjuu_combinePaths(s1, s2);
 }
 
 std::string FilePath::PathReduce(const std::string& str) {
@@ -1081,20 +931,11 @@ FilePath FilePath::operator+(const FilePath& path) const {
 }
 
 std::string FilePath::Ext() const {
-  std::size_t n = path_.find_last_of('.');
-
-  if (n == std::string::npos) { return ""; }
-  return path_.substr(n, path_.size() - n);
+  return mjuu_getext(path_);
 }
 
 FilePath FilePath::StripExt() const {
-  size_t n = path_.find_last_of('.');
-
-  // no extension
-  if (n == std::string::npos) { return FilePathFast(path_); }
-
-  // return path without extension
-  return FilePathFast(path_.substr(0, n));
+  return FilePathFast(mjuu_stripext(path_));
 }
 
 // is directory absolute path
@@ -1126,13 +967,7 @@ std::string FilePath::AbsPrefix(const std::string& str) {
 }
 
 FilePath FilePath::StripPath() const {
-  // find last path symbol
-  std::size_t n = path_.find_last_of("/\\");
-
-  // no path
-  if (n == std::string::npos) { return FilePathFast(path_); }
-
-  return FilePathFast(path_.substr(n + 1, path_.size() - (n + 1)));
+  return FilePathFast(mjuu_strippath(path_));
 }
 
 std::string FilePath::StrLower() const {
@@ -1147,10 +982,11 @@ std::string FilePath::StrLower() const {
 std::vector<uint8_t> FileToMemory(const char* filename) {
   FILE* fp = mju_fopen(filename, "rb");
   if (!fp) { return {}; }
+  Cleanup cleanup;
+  cleanup += [fp]() { fclose(fp); };
 
   // find size
   if (fseek(fp, 0, SEEK_END) != 0) {
-    fclose(fp);
     mju_warning("Failed to calculate size for '%s'", filename);
     return {};
   }
@@ -1158,11 +994,9 @@ std::vector<uint8_t> FileToMemory(const char* filename) {
   // ensure file size fits in int
   long long_filesize = ftell(fp);  // NOLINT(runtime/int)
   if (long_filesize > INT_MAX) {
-    fclose(fp);
     mju_warning("File size over 2GB is not supported. File: '%s'", filename);
     return {};
   } else if (long_filesize < 0) {
-    fclose(fp);
     mju_warning("Failed to calculate size for '%s'", filename);
     return {};
   }
@@ -1170,25 +1004,20 @@ std::vector<uint8_t> FileToMemory(const char* filename) {
   std::vector<uint8_t> buffer;
   try {
     buffer.resize(long_filesize);
-  } catch (...) {
-    fclose(fp);
-    return {};
-  }
+  } catch (...) { return {}; }
 
   // go back to start of file
   if (fseek(fp, 0, SEEK_SET) != 0) {
-    fclose(fp);
     mju_warning("Read error while reading '%s'", filename);
     return {};
   }
 
-  // allocate and read
+  // read file contents
   std::size_t bytes_read = fread(buffer.data(), 1, buffer.size(), fp);
 
   // check that read data matches file size
   if (bytes_read != buffer.size()) {  // SHOULD NOT OCCUR
     if (ferror(fp)) {
-      fclose(fp);
       mju_warning("Read error while reading '%s'", filename);
       return {};
     } else if (feof(fp)) {
@@ -1196,8 +1025,6 @@ std::vector<uint8_t> FileToMemory(const char* filename) {
     }
   }
 
-  // close file, return contents
-  fclose(fp);
   return buffer;
 }
 
@@ -1286,11 +1113,11 @@ std::vector<T> StringToVector(const char* cs, int* err) {
     ch        = end;
     if (!IsNullOrSpace(ch)) errno = EINVAL;  // invalid separator
     if (cs == ch) errno = EINVAL;            // failed to parse number
-    if (errno == EDOM) {
+    if (errno == EDOM) {                     // NaNs defer EDOM until after the loop
       has_nan = true;
       errno   = 0;
     }
-    if (errno) {  // NaNs are quietly ignored
+    if (errno) {
       status = errno;
       break;
     }

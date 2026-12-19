@@ -390,7 +390,7 @@ Defined in `mujoco.h <https://github.com/google-deepmind/mujoco/blob/main/includ
      - value
      - description
    * - ``mjVERSION_HEADER``
-     - 4001001
+     - 4002001
      - The version of the MuJoCo headers. This is an integer calculated from the version string "S.M.P"
        using the formula ``(S * 1e6) + (M * 1e3) + P``. For example, version 4.2.1 is represented as 4002001.
        The API function :ref:`mj_version` returns a number with the same meaning
@@ -453,6 +453,9 @@ indicated otherwise.
    * - ``mjMAXFLEXNODES``
      - 27
      - The maximum number of nodes in a trilinear flex element.
+   * - ``mjMAXCAPBEND``
+     - 8
+     - The maximum number of frictional bends in a tendon with :ref:`capstan friction<CCapstan>`.
    * - ``mjMINAWAKE``
      - 10
      - The minimum number of timesteps that must pass after a tree is awoken, before it is allowed to go back to sleep.

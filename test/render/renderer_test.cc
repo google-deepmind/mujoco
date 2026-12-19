@@ -137,9 +137,9 @@ void SetupView(Renderer::View* view, Renderer::SceneHandle scene,
                Renderer::RenderTargetHandle target, int width, int height) {
   view->scene = scene;
   view->render_target = target;
-  view->post_processing = false;
-  view->shadows = false;
-  view->reflections = false;
+  view->render_opts.post_processing = false;
+  view->render_opts.shadow.type = mjSHADOW_TYPE_NONE;
+  view->render_opts.reflection.enable = false;
   view->camera.orthographic = true;
   view->camera.pos[0] = 0.0f;
   view->camera.pos[1] = 0.0f;
@@ -619,9 +619,9 @@ TEST_F(RendererTest, WaitForFrameFlushesSubmittedFrame) {
   req.scene = scene;
   req.target = nullptr;
   req.viewport = {0, 0, 16, 16};
-  req.post_processing = false;
-  req.shadows = false;
-  req.reflections = false;
+  req.render_opts.post_processing = false;
+  req.render_opts.shadow.type = mjSHADOW_TYPE_NONE;
+  req.render_opts.reflection.enable = false;
   req.camera.orthographic = true;
   req.camera.pos[2] = 1.0f;
   req.camera.forward[2] = -1.0f;
@@ -725,9 +725,9 @@ static void RenderEmptyFrameAndWait(mjrfContext* ctx, mjrfScene* scene) {
   req.scene = scene;
   req.target = nullptr;
   req.viewport = {0, 0, 16, 16};
-  req.post_processing = false;
-  req.shadows = false;
-  req.reflections = false;
+  req.render_opts.post_processing = false;
+  req.render_opts.shadow.type = mjSHADOW_TYPE_NONE;
+  req.render_opts.reflection.enable = false;
   req.camera.orthographic = true;
   req.camera.pos[2] = 1.0f;
   req.camera.forward[2] = -1.0f;

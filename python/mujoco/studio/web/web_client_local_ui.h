@@ -66,6 +66,7 @@ class DisconnectNotice {
 // presentation state: the transition detector and the toast timer.
 class RoleWindow {
  public:
+  // Draws the role bar and toast.
   void Draw(const SessionView& view, SessionActions& actions, GuiTheme* theme);
 
   // The bar's height in logical pixels for the current DPI and font scale,
@@ -73,6 +74,12 @@ class RoleWindow {
   // Valid outside an ImGui frame; call it each frame, the font scale can
   // change at any time.
   float BarHeight() const;
+
+  // Middle rectangle inside the controller's bottom bar where the remote
+  // "StatusBar" window is placed, in logical pixels (x, y, width, height); see
+  // studio/ux/status_bar.h. Width is 0 when no embedded window fits (compact
+  // viewport, downloading, or not controlling).
+  ImVec4 StatusBarWindow() const { return status_bar_window_; }
 
  private:
   static constexpr double kToastSec = 2.5;
@@ -91,9 +98,11 @@ class RoleWindow {
   void DrawActions(const SessionView& view, SessionActions& actions,
                    GuiTheme* theme, bool compact);
   void DrawThemeButton(GuiTheme* theme);
-  void DrawDataRate(const SessionView& view);
+  void DrawDataRate(const SessionView& view, bool fixed_width = false);
   void DrawFpsCapToken(const SessionView& view, SessionActions& actions);
   void DrawToast(const SessionView& view, double now);
+  float MeasureControllerLeftWidth(const SessionView& view, float pad_x) const;
+  float MeasureControllerRightWidth(const SessionView& view, float pad_x) const;
 
   // Bar sizes in logical pixels at this frame's DPI and font scale.
   float Px(float pixels) const { return pixels * scale_; }
@@ -102,6 +111,8 @@ class RoleWindow {
   GuiTheme theme_ = GuiTheme::kDark;
   // This frame's DPI times font scale (see Px).
   float scale_ = 1.0f;
+  // Middle rectangle [x, y, width, height] for the remote StatusBar window.
+  ImVec4 status_bar_window_{0.0f, 0.0f, 0.0f, 0.0f};
   // Role changes and the toast each one deserves; a button click registers
   // the wording it expects (see RoleTransitions).
   RoleTransitions transitions_;

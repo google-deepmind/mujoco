@@ -15,6 +15,7 @@
 // Tests for engine/engine_util_solve.c.
 
 #include "src/engine/engine_util_misc.h"
+#include "src/engine/engine_util_sparse.h"
 
 #include <array>
 #include <climits>
@@ -22,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -571,6 +573,111 @@ TEST_F(UtilMiscTest, WrapCircleSidesiteContinuity) {
   }
 }
 
+// verify sidesite homotopy and orientation match atan2 across octant
+// boundaries, branch cuts, degenerates, and a pseudo-random sweep
+TEST_F(UtilMiscTest, WrapCircleOctantPredicates) {
+  auto wind = [](const mjtNum p[2], const mjtNum q[2]) {
+    return mju_atan2(p[0] * q[1] - p[1] * q[0], p[0] * q[0] + p[1] * q[1]);
+  };
+  const mjtNum xpos[3] = {0, 0, 0};
+  const mjtNum xmat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum r = 0.5;
+  int nwrap = 0, nclear = 0;
+
+  auto check_side = [&](const mjtNum x0[3], const mjtNum x1[3],
+                        const mjtNum side[3]) {
+    mjtNum wpnt[6];
+    mjtNum wlen = mju_wrap(wpnt, x0, x1, xpos, xmat, r, mjWRAP_CYLINDER, side);
+    mjtNum s2[2] = {side[0], side[1]};
+    mju_normalize(s2, 2);
+    mju_scl(s2, s2, r, 2);
+    mjtNum wside = wind(x0, s2) + wind(s2, x1);
+    mjtNum wseg = wind(x0, x1);
+    mjtNum dx = x1[0] - x0[0], dy = x1[1] - x0[1];
+    mjtNum dd = dx * dx + dy * dy;
+    mjtNum a = -(dx * x0[0] + dy * x0[1]) / dd;
+    a = a < 0 ? 0 : (a > 1 ? 1 : a);
+    mjtNum tx = a * dx + x0[0], ty = a * dy + x0[1];
+    bool clear = tx * tx + ty * ty > r * r;
+
+    if (clear && mju_abs(wside - wseg) < mjPI) {
+      EXPECT_EQ(wlen, -1);
+      nclear++;
+    } else {
+      EXPECT_GE(wlen, 0);
+      if (wlen >= 0) {
+        // tangent angle from x0 to wpnt[0..1] matches ccw = (wside > 0)
+        int expected_ccw = (wside > 0);
+        mjtNum tangent_cross = x0[0] * wpnt[1] - x0[1] * wpnt[0];
+        EXPECT_EQ(tangent_cross > 0, expected_ccw == 1);
+        nwrap++;
+      }
+    }
+  };
+
+  // octant boundaries and antipodal branch cuts (k*pi/4)
+  const mjtNum angles[] = {0,    mjPI / 4,      mjPI / 2,  3 * mjPI / 4,
+                           mjPI, -3 * mjPI / 4, -mjPI / 2, -mjPI / 4};
+  for (mjtNum a0 : angles) {
+    for (mjtNum a1 : angles) {
+      for (mjtNum as : angles) {
+        mjtNum x0[3] = {mju_cos(a0), mju_sin(a0), 0};
+        mjtNum x1[3] = {static_cast<mjtNum>(1.2) * mju_cos(a1),
+                        static_cast<mjtNum>(1.2) * mju_sin(a1), 0};
+        mjtNum sd[3] = {static_cast<mjtNum>(0.8) * mju_cos(as),
+                        static_cast<mjtNum>(0.8) * mju_sin(as), 0};
+        if (mju_dist3(x0, x1) > 1e-3) {
+          check_side(x0, x1, sd);
+        }
+      }
+    }
+  }
+
+  // near-origin endpoint, z-only sidesite, and inside-wrap boundary
+  const mjtNum xp[3] = {1, 0, 0}, xn[3] = {-1, 0, 0};
+  const mjtNum tiny[3] = {mjMINVAL / 2, 0, 0};
+  const mjtNum s_z[3] = {0, 0, 2};
+  const mjtNum s_in[3] = {0, -0.49, 0}, s_out[3] = {0, -0.51, 0};
+  const mjtNum xi0[3] = {2, 0, 0}, xi1[3] = {-0.7, 0.7, 0};
+  mjtNum wpnt[6];
+  EXPECT_EQ(mju_wrap(wpnt, tiny, xn, xpos, xmat, r, mjWRAP_CYLINDER, s_out),
+            -1);
+  EXPECT_EQ(mju_wrap(wpnt, xi0, xi1, xpos, xmat, r, mjWRAP_CYLINDER, s_in), 0);
+  EXPECT_GT(mju_wrap(wpnt, xi0, xi1, xpos, xmat, r, mjWRAP_CYLINDER, s_out), 0);
+  check_side(xp, xn, s_z);
+  check_side(xp, xn, s_out);
+
+  // exact axis-aligned clear branch cuts (y1 == 0 && x1 < 0): wrap and no-wrap
+  const mjtNum x_bc_wrap[3] = {0, -1.5, 0}, x_bc_clear[3] = {0, 1.5, 0};
+  check_side(xp, x_bc_wrap, xn);
+  check_side(xp, x_bc_clear, xn);
+
+  // pseudo-random sweep covering clear and wrapping configurations
+  uint64_t rng = 0x9e3779b97f4a7c15ULL;
+  auto next_u = [&]() -> mjtNum {
+    rng ^= rng << 13;
+    rng ^= rng >> 7;
+    rng ^= rng << 17;
+    return static_cast<mjtNum>((rng >> 11) * (1.0 / 9007199254740992.0));
+  };
+  for (int k = 0; k < 2000; k++) {
+    mjtNum a0 = (2 * next_u() - 1) * mjPI;
+    mjtNum a1 = (2 * next_u() - 1) * mjPI;
+    mjtNum as = (2 * next_u() - 1) * mjPI;
+    mjtNum r0 = static_cast<mjtNum>(0.55) + next_u() * static_cast<mjtNum>(2);
+    mjtNum r1 = static_cast<mjtNum>(0.55) + next_u() * static_cast<mjtNum>(2);
+    mjtNum rs = static_cast<mjtNum>(0.55) + next_u() * static_cast<mjtNum>(2);
+    mjtNum x0[3] = {r0 * mju_cos(a0), r0 * mju_sin(a0), 0};
+    mjtNum x1[3] = {r1 * mju_cos(a1), r1 * mju_sin(a1), 0};
+    mjtNum sd[3] = {rs * mju_cos(as), rs * mju_sin(as), 0};
+    if (mju_dist3(x0, x1) > 1e-3) {
+      check_side(x0, x1, sd);
+    }
+  }
+  EXPECT_GT(nwrap, 100);
+  EXPECT_GT(nclear, 100);
+}
+
 // planar chain wrap: outputs of mju_wrapChain
 struct ChainWrap {
   mjtNum length;
@@ -906,6 +1013,80 @@ TEST_F(UtilMiscTest, WrapChainCircle) {
   EXPECT_EQ(active, 1);
   EXPECT_GT(angle, 0);
   EXPECT_NEAR(len, w_ccw.length, MjTol(1e-14, 1e-6));
+}
+
+TEST_F(UtilMiscTest, WrapChainCircleCollinearTieBreak) {
+  const mjtNum eps = std::numeric_limits<mjtNum>::epsilon();
+  const mjtNum c[2] = {0.5, 0.0};
+  const mjtNum c0[2] = {0.0, 0.0};
+  const mjtNum r0 = 0.08, r = 0.08;
+  const mjtNum end[4] = {0.0, 0.0, 0.25, -0.08};
+  std::vector<mjtNum> scratch(6 * 16);
+  std::vector<int> iscratch(4 * 16);
+
+  auto call = [&](const mjtNum e[4], mjtNum rad0, int o0, mjtNum dy,
+                  int* active, mjtNum* angle, mjtNum* start_out = nullptr) {
+    mjtNum side[2] = {0.67, dy};
+    mjtNum pnt[4], dir[4];
+    return mju_wrapChainCircle(pnt, angle, active, dir, start_out, e, c0, rad0,
+                               o0, 1, c, &r, side, scratch.data(),
+                               iscratch.data());
+  };
+
+  // inside tol (128 * eps): antiparallel perturbations follow o0 for both
+  // wound (r0 > 0) and paid-out (r0 == 0) spools
+  const mjtNum small = mjtNum(0.17) * mjtNum(32) * eps;
+  for (mjtNum dy : {mjtNum(0), small, -small}) {
+    int act_pos = -1, act_neg = -1;
+    mjtNum ang_pos = 0, ang_neg = 0;
+    mjtNum s_pos[2], s_neg[2];
+    mjtNum len_pos = call(end, r0, 1, dy, &act_pos, &ang_pos, s_pos);
+    mjtNum len_neg = call(end, r0, -1, dy, &act_neg, &ang_neg, s_neg);
+    EXPECT_EQ(act_pos, 0) << "dy=" << dy;
+    EXPECT_EQ(act_neg, 1) << "dy=" << dy;
+    EXPECT_LT(ang_neg, 0) << "dy=" << dy;
+
+    // paid-out branch (r0 == 0, o0 preserved) matches side choice
+    const mjtNum e_pos[4] = {0.0, -r0, 0.25, -0.08};
+    const mjtNum e_neg[4] = {0.0, r0, 0.25, -0.08};
+    int po_pos = -1, po_neg = -1;
+    mjtNum po_ang_pos = 0, po_ang_neg = 0;
+    call(e_pos, 0, 1, dy, &po_pos, &po_ang_pos);
+    call(e_neg, 0, -1, dy, &po_neg, &po_ang_neg);
+    EXPECT_EQ(po_pos, 0) << "dy=" << dy;
+    EXPECT_EQ(po_neg, 1) << "dy=" << dy;
+    EXPECT_LT(po_ang_neg, 0) << "dy=" << dy;
+
+    // exact y-reflection (z -> -z) parity: flip eye_y, dy, and o0
+    const mjtNum end_ref[4] = {0.0, 0.0, 0.25, 0.08};
+    int r_act_neg = -1, r_act_pos = -1;
+    mjtNum r_ang_neg = 0, r_ang_pos = 0;
+    mjtNum rs_neg[2], rs_pos[2];
+    mjtNum rlen_neg =
+        call(end_ref, r0, -1, -dy, &r_act_neg, &r_ang_neg, rs_neg);
+    mjtNum rlen_pos = call(end_ref, r0, 1, -dy, &r_act_pos, &r_ang_pos, rs_pos);
+    EXPECT_EQ(r_act_neg, act_pos);
+    EXPECT_EQ(r_act_pos, act_neg);
+    EXPECT_NEAR(rlen_neg, len_pos, MjTol(1e-13, 1e-5));
+    EXPECT_NEAR(rlen_pos, len_neg, MjTol(1e-13, 1e-5));
+    EXPECT_NEAR(r_ang_pos, -ang_neg, MjTol(1e-13, 1e-5));
+    EXPECT_NEAR(rs_pos[1], -s_neg[1], MjTol(1e-13, 1e-5));
+  }
+
+  // outside tol (512 * eps): geometric offset wins over o0
+  const mjtNum big = mjtNum(0.17) * mjtNum(512) * eps;
+  int a_minus = -1, a_plus = -1;
+  mjtNum ang_m = 0, ang_p = 0;
+  call(end, r0, -1, -big, &a_minus, &ang_m);  // crosses below -> skip
+  call(end, r0, 1, big, &a_plus, &ang_p);     // crosses above -> wrap
+  EXPECT_EQ(a_minus, 0);
+  EXPECT_EQ(a_plus, 1);
+
+  // plain chain (mju_wrapChain, o0 == 0): no tie-break applied
+  ChainWrap wm = WrapChain(end, {c[0], c[1]}, {r}, {0.67, -small});
+  ChainWrap wp = WrapChain(end, {c[0], c[1]}, {r}, {0.67, small});
+  EXPECT_EQ(wm.active[0], 0);
+  EXPECT_EQ(wp.active[0], 1);
 }
 
 TEST_F(UtilMiscTest, SmoothMuscleDynamics) {
