@@ -1956,6 +1956,24 @@ TEST_F(MjCHFieldTest, FromTextureExplicitSize) {
       <texture name="c_lo" type="2d" builtin="checker" width="6" height="4"/>
       <texture name="f_hi" type="2d" builtin="flat" width="16" height="16"/>
       <texture name="f_lo" type="2d" builtin="flat" width="5" height="4"/>
+      <texture name="p_hi" type="2d" builtin="perlin" width="64" height="64"
+        frequency="3 2" seed="7" params="4 0.5"/>
+      <texture name="p_lo" type="2d" builtin="perlin" width="12" height="10"
+        frequency="3 2" seed="7" params="4 0.5"/>
+      <texture name="r_hi" type="2d" builtin="voronoi" width="32" height="32"
+        frequency="2 3" seed="11" warp="0.2" power="1.4" levels="5"
+        softness="0.2" invert="true"/>
+      <texture name="r_lo" type="2d" builtin="voronoi" width="9" height="7"
+        frequency="2 3" seed="11" warp="0.2" power="1.4" levels="5"
+        softness="0.2" invert="true"/>
+      <texture name="ci_hi" type="2d" builtin="checker" width="32" height="32"
+        invert="true"/>
+      <texture name="ci_lo" type="2d" builtin="checker" width="6" height="4"
+        invert="true"/>
+      <texture name="pyr_1x1" type="2d" builtin="pyramid" width="1" height="1"
+        clip="0 0.75"/>
+      <texture name="pyr_ref" type="2d" builtin="pyramid" width="9" height="9"
+        clip="0 0.75"/>
       <hfield name="hf_g_sub" texture="g_hi" nrow="5" ncol="7"
         size="1 1 1 0.1"/>
       <hfield name="hf_g_ref" texture="g_lo" size="1 1 1 0.1"/>
@@ -1970,6 +1988,21 @@ TEST_F(MjCHFieldTest, FromTextureExplicitSize) {
       <hfield name="hf_f_sub" texture="f_hi" nrow="4" ncol="5"
         size="1 1 1 0.1"/>
       <hfield name="hf_f_ref" texture="f_lo" size="1 1 1 0.1"/>
+      <hfield name="hf_p_sub" texture="p_hi" nrow="10" ncol="12"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_p_ref" texture="p_lo" size="1 1 1 0.1"/>
+      <hfield name="hf_p_same" texture="p_hi" nrow="64" ncol="64"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_p_full" texture="p_hi" size="1 1 1 0.1"/>
+      <hfield name="hf_r_sub" texture="r_hi" nrow="7" ncol="9"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_r_ref" texture="r_lo" size="1 1 1 0.1"/>
+      <hfield name="hf_ci_sub" texture="ci_hi" nrow="4" ncol="6"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_ci_ref" texture="ci_lo" size="1 1 1 0.1"/>
+      <hfield name="hf_pyr_up" texture="pyr_1x1" nrow="9" ncol="9"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_pyr_ref" texture="pyr_ref" size="1 1 1 0.1"/>
     </asset>
   </mujoco>
   )";
@@ -1977,12 +2010,17 @@ TEST_F(MjCHFieldTest, FromTextureExplicitSize) {
   MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
   ASSERT_THAT(m.get(), NotNull()) << error.data();
 
-  for (auto [sub, ref] : std::array<std::pair<const char*, const char*>, 5>{{
+  for (auto [sub, ref] : std::array<std::pair<const char*, const char*>, 10>{{
            {"hf_g_sub", "hf_g_ref"},
            {"hf_g_same", "hf_g_full"},
            {"hf_g_up", "hf_g_ref"},
            {"hf_c_sub", "hf_c_ref"},
            {"hf_f_sub", "hf_f_ref"},
+           {"hf_p_sub", "hf_p_ref"},
+           {"hf_p_same", "hf_p_full"},
+           {"hf_r_sub", "hf_r_ref"},
+           {"hf_ci_sub", "hf_ci_ref"},
+           {"hf_pyr_up", "hf_pyr_ref"},
        }}) {
     int a = mj_name2id(m.get(), mjOBJ_HFIELD, sub);
     int b = mj_name2id(m.get(), mjOBJ_HFIELD, ref);
@@ -2570,6 +2608,952 @@ TEST_F(MjCTextureTest, ContourMark) {
     EXPECT_FLOAT_EQ(m->hfield_data[m->hfield_adr[hf_c] + i],
                     m->hfield_data[m->hfield_adr[hf_p] + i]);
   }
+}
+
+TEST_F(MjCTextureTest, ProceduralBuiltins2D) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="perlin_a" type="2d" builtin="perlin" width="16" height="16"
+        frequency="3 2" seed="7" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="perlin_a2" type="2d" builtin="perlin" width="16"
+        height="16" frequency="3 2" seed="7" colors="0 0 1  0 1 0  1 0 0"
+        mark="contour" markrgb="1 1 1"/>
+      <texture name="perlin_b" type="2d" builtin="perlin" width="16" height="16"
+        frequency="3 2" seed="8"/>
+      <texture name="perlin_2x" type="2d" builtin="perlin" width="32"
+        height="32" frequency="3 2" seed="7" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="perlin_tile" type="2d" builtin="perlin" width="64"
+        height="64" frequency="3 2" seed="7" params="1 0.5" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="perlin_frac" type="2d" builtin="perlin" width="16"
+        height="16" frequency="2.5 2.5"/>
+      <texture name="perlin_o1" type="2d" builtin="perlin" width="16"
+        height="16" frequency="2 2" params="1 0.5"/>
+      <texture name="perlin_g0" type="2d" builtin="perlin" width="16"
+        height="16" frequency="2 2" params="4 0"/>
+      <texture name="perlin_lvl" type="2d" builtin="perlin" width="32"
+        height="32" frequency="3 3" levels="4"/>
+      <texture name="perlin_pow" type="2d" builtin="perlin" width="16"
+        height="16" frequency="3 2" seed="7" power="2.0" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="perlin_warp" type="2d" builtin="perlin" width="16"
+        height="16" frequency="3 2" seed="7" warp="0.5" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="waves_x" type="2d" builtin="waves" width="8" height="4"
+        frequency="2 0"/>
+      <texture name="waves_y" type="2d" builtin="waves" width="4" height="8"
+        frequency="0 2"/>
+      <texture name="waves_2d" type="2d" builtin="waves" width="6" height="8"
+        frequency="2 3" params="0.5 0.25" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="pyr" type="2d" builtin="pyramid" width="5" height="5"/>
+      <texture name="pyr_plat" type="2d" builtin="pyramid" width="5" height="5"
+        clip="0 0.5"/>
+      <texture name="pyr_2x2" type="2d" builtin="pyramid" width="9" height="9"
+        frequency="2 2"/>
+      <texture name="pyr_1d" type="2d" builtin="pyramid" width="5" height="4"
+        frequency="1 0"/>
+      <texture name="ramp_u" type="2d" builtin="ramp" width="5" height="3"/>
+      <texture name="ramp_v" type="2d" builtin="ramp" width="3" height="5"
+        frequency="0 1"/>
+      <texture name="ramp_desc" type="2d" builtin="ramp" width="5" height="2"
+        params="0"/>
+      <texture name="ramp_gable" type="2d" builtin="ramp" width="5" height="2"
+        params="0.5"/>
+      <texture name="ramp_trap" type="2d" builtin="ramp" width="5" height="2"
+        params="0.5" clip="0 0.5"/>
+      <texture name="ramp_l3_inv" type="2d" builtin="ramp" width="11" height="2"
+        levels="3" invert="true"/>
+      <texture name="ramp_l2_inv" type="2d" builtin="ramp" width="3" height="2"
+        levels="2" invert="true"/>
+      <texture name="grad_ref" type="2d" builtin="gradient" width="7" height="7"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="grad_inv" type="2d" builtin="gradient" width="7" height="7"
+        rgb1="0 0 0" rgb2="1 1 1" invert="true"/>
+      <texture name="grad_lvl" type="2d" builtin="gradient" width="7" height="7"
+        rgb1="0 0 0" rgb2="1 1 1" levels="3"/>
+      <texture name="chk_ref" type="2d" builtin="checker" width="6" height="4"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="chk_inv" type="2d" builtin="checker" width="6" height="4"
+        rgb1="0 0 0" rgb2="1 1 1" invert="true"/>
+      <texture name="flt_inv" type="2d" builtin="flat" width="4" height="4"
+        rgb1="0 0 0" rgb2="1 1 1" invert="true"/>
+      <texture name="perlin_1x1" type="2d" builtin="perlin" width="1"
+        height="1" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="waves_1x1" type="2d" builtin="waves" width="1" height="1"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="pyr_1x1" type="2d" builtin="pyramid" width="1" height="1"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="ramp_1x1" type="2d" builtin="ramp" width="1" height="1"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="dome_1x1" type="2d" builtin="dome" width="1" height="1"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="vor_1x1" type="2d" builtin="voronoi" width="1" height="1"
+        params="0" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="vore_1x1" type="2d" builtin="voronoiedge" width="1"
+        height="1" params="0" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="vorc_1x1" type="2d" builtin="voronoicell" width="1"
+        height="1" params="0 0.05" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="dunes_1x1" type="2d" builtin="dunes" width="1" height="1"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="brick_1x1" type="2d" builtin="brick" width="1" height="1"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="craters_1x1" type="2d" builtin="craters" width="1"
+        height="1" params="3 0" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="unif_1x1" type="2d" builtin="uniform" width="1" height="1"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="unif_const" type="2d" builtin="uniform" width="4"
+        height="4" rgb1="0 0 0" rgb2="1 1 1"/>
+      <hfield name="hf_pa" texture="perlin_a" size="1 1 1 0.1"/>
+      <hfield name="hf_pa2" texture="perlin_a2" size="1 1 1 0.1"/>
+      <hfield name="hf_pb" texture="perlin_b" size="1 1 1 0.1"/>
+      <hfield name="hf_pf" texture="perlin_frac" size="1 1 1 0.1"/>
+      <hfield name="hf_po1" texture="perlin_o1" size="1 1 1 0.1"/>
+      <hfield name="hf_pg0" texture="perlin_g0" size="1 1 1 0.1"/>
+      <hfield name="hf_plvl" texture="perlin_lvl" size="1 1 1 0.1"/>
+      <hfield name="hf_wx" texture="waves_x" size="1 1 1 0.1"/>
+      <hfield name="hf_wy" texture="waves_y" size="1 1 1 0.1"/>
+      <hfield name="hf_w2" texture="waves_2d" size="1 1 1 0.1"/>
+      <hfield name="hf_pyr" texture="pyr" size="1 1 1 0.1"/>
+      <hfield name="hf_pyr_p" texture="pyr_plat" size="1 1 1 0.1"/>
+      <hfield name="hf_pyr_2" texture="pyr_2x2" size="1 1 1 0.1"/>
+      <hfield name="hf_pyr_1" texture="pyr_1d" size="1 1 1 0.1"/>
+      <hfield name="hf_ru" texture="ramp_u" size="1 1 1 0.1"/>
+      <hfield name="hf_rv" texture="ramp_v" size="1 1 1 0.1"/>
+      <hfield name="hf_rd" texture="ramp_desc" size="1 1 1 0.1"/>
+      <hfield name="hf_rg" texture="ramp_gable" size="1 1 1 0.1"/>
+      <hfield name="hf_rt" texture="ramp_trap" size="1 1 1 0.1"/>
+      <hfield name="hf_rl3" texture="ramp_l3_inv" size="1 1 1 0.1"/>
+      <hfield name="hf_rl2" texture="ramp_l2_inv" size="1 1 1 0.1"/>
+      <hfield name="hf_gr" texture="grad_ref" size="1 1 1 0.1"/>
+      <hfield name="hf_gi" texture="grad_inv" size="1 1 1 0.1"/>
+      <hfield name="hf_gl" texture="grad_lvl" size="1 1 1 0.1"/>
+      <hfield name="hf_cr" texture="chk_ref" size="1 1 1 0.1"/>
+      <hfield name="hf_ci" texture="chk_inv" size="1 1 1 0.1"/>
+      <hfield name="hf_fi" texture="flt_inv" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  auto hf = [&](const char* name) -> const float* {
+    int id = mj_name2id(m.get(), mjOBJ_HFIELD, name);
+    EXPECT_GE(id, 0) << name;
+    return m->hfield_data + m->hfield_adr[id];
+  };
+  auto check_range = [&](const float* d, int n, bool expect_vary) {
+    float lo = d[0], hi = d[0];
+    for (int i = 0; i < n; i++) {
+      ASSERT_TRUE(std::isfinite(d[i]));
+      EXPECT_GE(d[i], 0.0f);
+      EXPECT_LE(d[i], 1.0f);
+      lo = std::min(lo, d[i]);
+      hi = std::max(hi, d[i]);
+    }
+    if (expect_vary) EXPECT_GT(hi - lo, 0.1f);
+  };
+
+  auto tex = [&](const char* name) -> const mjtByte* {
+    int id = mj_name2id(m.get(), mjOBJ_TEXTURE, name);
+    EXPECT_GE(id, 0) << name;
+    return m->tex_data + m->tex_adr[id];
+  };
+
+  // perlin determinism, color/mark isolation, seed variation, periodicity
+  const float* pa = hf("hf_pa");
+  const float* pa2 = hf("hf_pa2");
+  const float* pb = hf("hf_pb");
+  check_range(pa, 256, true);
+  check_range(hf("hf_pf"), 256, true);
+  const mjtByte* t_pa = tex("perlin_a");
+  const mjtByte* t_ppow = tex("perlin_pow");
+  const mjtByte* t_pwarp = tex("perlin_warp");
+  int diff_seed = 0, diff_pow = 0, diff_warp = 0;
+  for (int i = 0; i < 256; i++) {
+    EXPECT_FLOAT_EQ(pa[i], pa2[i]);
+    diff_seed += (pa[i] != pb[i]);
+    EXPECT_LE(t_ppow[3 * i], t_pa[3 * i]);
+    diff_pow += (t_ppow[3 * i] != t_pa[3 * i]);
+    diff_warp += (t_pwarp[3 * i] != t_pa[3 * i]);
+    EXPECT_FLOAT_EQ(hf("hf_po1")[i], hf("hf_pg0")[i]);
+  }
+  EXPECT_GT(diff_seed, 100);
+  EXPECT_GT(diff_pow, 50);
+  EXPECT_GT(diff_warp, 100);
+  // half-open sampling: 16x16 matches every second texel of 32x32 at same freq
+  const mjtByte* t_p2x = tex("perlin_2x");
+  for (int r = 0; r < 16; r++) {
+    for (int c = 0; c < 16; c++) {
+      EXPECT_EQ(t_p2x[3 * (2 * r * 32 + 2 * c)], t_pa[3 * (r * 16 + c)]);
+    }
+  }
+  // integer frequency wraps seamlessly across opposing edges
+  const mjtByte* t_tile = tex("perlin_tile");
+  int max_u_seam = 0, max_v_seam = 0;
+  for (int i = 0; i < 64; i++) {
+    max_u_seam = std::max(
+        max_u_seam, std::abs(t_tile[3 * (i * 64)] - t_tile[3 * (i * 64 + 63)]));
+    max_v_seam = std::max(max_v_seam,
+                          std::abs(t_tile[3 * i] - t_tile[3 * (63 * 64 + i)]));
+  }
+  EXPECT_LT(max_u_seam, 25);
+  EXPECT_LT(max_v_seam, 20);
+
+  // color ramp and contour marks still run on procedural builtins
+  int id_pa2 = mj_name2id(m.get(), mjOBJ_TEXTURE, "perlin_a2");
+  ASSERT_GE(id_pa2, 0);
+  const mjtByte* t_pa2 = m->tex_data + m->tex_adr[id_pa2];
+  int contours = 0;
+  for (int i = 0; i < 256; i++) {
+    contours += (t_pa2[3 * i] == 255 && t_pa2[3 * i + 1] == 255 &&
+                 t_pa2[3 * i + 2] == 255);
+  }
+  EXPECT_GT(contours, 0);
+
+  // levels quantization on perlin
+  std::vector<float> uniq(hf("hf_plvl"), hf("hf_plvl") + 1024);
+  std::sort(uniq.begin(), uniq.end());
+  uniq.erase(std::unique(uniq.begin(), uniq.end()), uniq.end());
+  ASSERT_EQ(uniq.size(), 4u);
+  for (int i = 0; i < 4; i++) {
+    EXPECT_NEAR(uniq[i], i / 3.0f, 1e-6f);
+  }
+
+  // integer-frequency perlin hfield samples inclusively and stitches along
+  // opposing edges
+  for (int i = 0; i < 16; i++) {
+    EXPECT_FLOAT_EQ(pa[i * 16 + 0], pa[i * 16 + 15]);
+    EXPECT_FLOAT_EQ(pa[0 * 16 + i], pa[15 * 16 + i]);
+  }
+
+  // waves (hfield rows are flipped bottom-to-top relative to image row r_img;
+  // hfield samples inclusively at c/(ncol-1), r/(nrow-1) and is min-max
+  // normalized, while tex_data stays half-open at c/w, r/h)
+  auto check_norm = [](const float* got, const std::vector<double>& raw) {
+    auto [lo_it, hi_it] = std::minmax_element(raw.begin(), raw.end());
+    double lo = *lo_it, hi = *hi_it;
+    for (size_t i = 0; i < raw.size(); i++) {
+      EXPECT_NEAR(got[i], (raw[i] - lo) / (hi - lo), 1e-6);
+    }
+  };
+  std::vector<double> wx_raw(32), wy_raw(32), w2_raw(48);
+  for (int r = 0; r < 4; r++) {
+    for (int c = 0; c < 8; c++) {
+      wx_raw[r * 8 + c] = 0.5 + 0.5 * std::sin(2.0 * mjPI * 2.0 * c / 7);
+    }
+  }
+  check_norm(hf("hf_wx"), wx_raw);
+  for (int r = 0; r < 8; r++) {
+    int r_img = 7 - r;
+    double val = 0.5 + 0.5 * std::sin(2.0 * mjPI * 2.0 * r_img / 7);
+    for (int c = 0; c < 4; c++) {
+      wy_raw[r * 4 + c] = val;
+    }
+  }
+  check_norm(hf("hf_wy"), wy_raw);
+  const mjtByte* t_w2 = tex("waves_2d");
+  for (int r_img = 0; r_img < 8; r_img++) {
+    for (int c = 0; c < 6; c++) {
+      double tval =
+          0.5 + 0.25 * (std::sin(2.0 * mjPI * 2.0 * c / 6 + 0.5) +
+                        std::sin(2.0 * mjPI * 3.0 * r_img / 8 + 0.25));
+      EXPECT_EQ(t_w2[3 * (r_img * 6 + c)], static_cast<mjtByte>(255 * tval));
+    }
+  }
+  for (int r = 0; r < 8; r++) {
+    int r_img = 7 - r;
+    for (int c = 0; c < 6; c++) {
+      w2_raw[r * 6 + c] =
+          0.5 + 0.25 * (std::sin(2.0 * mjPI * 2.0 * c / 5 + 0.5) +
+                        std::sin(2.0 * mjPI * 3.0 * r_img / 7 + 0.25));
+    }
+  }
+  check_norm(hf("hf_w2"), w2_raw);
+
+  // pyramid: border 0, center 1, plateau, 2x2 tiling, 1D ridge
+  const float* pyr = hf("hf_pyr");
+  const float* pyr_p = hf("hf_pyr_p");
+  EXPECT_FLOAT_EQ(pyr[0], 0.0f);
+  EXPECT_FLOAT_EQ(pyr[2 * 5 + 2], 1.0f);
+  EXPECT_FLOAT_EQ(pyr[1 * 5 + 2], 0.5f);
+  EXPECT_FLOAT_EQ(pyr_p[1 * 5 + 2], 1.0f);
+  for (int r = 0; r < 5; r++) {
+    for (int c = 0; c < 5; c++) {
+      EXPECT_FLOAT_EQ(pyr[r * 5 + c], pyr[r * 5 + (4 - c)]);
+      EXPECT_FLOAT_EQ(pyr[r * 5 + c], pyr[(4 - r) * 5 + c]);
+    }
+  }
+  const float* pyr2 = hf("hf_pyr_2");
+  EXPECT_FLOAT_EQ(pyr2[0], 0.0f);
+  EXPECT_FLOAT_EQ(pyr2[4 * 9 + 4], 0.0f);
+  EXPECT_FLOAT_EQ(pyr2[2 * 9 + 2], 1.0f);
+  EXPECT_FLOAT_EQ(pyr2[6 * 9 + 6], 1.0f);
+  const float* pyr1 = hf("hf_pyr_1");
+  for (int r = 0; r < 4; r++) {
+    EXPECT_FLOAT_EQ(pyr1[r * 5 + 2], 1.0f);
+    EXPECT_FLOAT_EQ(pyr1[r * 5 + 0], 0.0f);
+  }
+
+  // ramp: u, v, descending, gable, trapezoid, and levels-before-invert order
+  const float* ru = hf("hf_ru");
+  const float* rv = hf("hf_rv");
+  const float* rd = hf("hf_rd");
+  const float* rg = hf("hf_rg");
+  const float* rt = hf("hf_rt");
+  for (int c = 0; c < 5; c++) {
+    EXPECT_FLOAT_EQ(ru[c], c * 0.25f);
+    EXPECT_FLOAT_EQ(rv[(4 - c) * 3 + 0], c * 0.25f);
+    EXPECT_FLOAT_EQ(rd[c], 1.0f - c * 0.25f);
+    EXPECT_FLOAT_EQ(rg[c], 1.0f - std::abs(2.0f * (c * 0.25f) - 1.0f));
+  }
+  EXPECT_FLOAT_EQ(rt[0], 0.0f);
+  EXPECT_FLOAT_EQ(rt[1], 1.0f);
+  EXPECT_FLOAT_EQ(rt[2], 1.0f);
+  EXPECT_FLOAT_EQ(rt[3], 1.0f);
+  EXPECT_FLOAT_EQ(rt[4], 0.0f);
+  const float* rl3 = hf("hf_rl3");
+  EXPECT_FLOAT_EQ(rl3[0], 1.0f);
+  EXPECT_FLOAT_EQ(rl3[2], 1.0f);
+  EXPECT_FLOAT_EQ(rl3[4], 0.5f);
+  EXPECT_FLOAT_EQ(rl3[9], 0.0f);
+  EXPECT_FLOAT_EQ(hf("hf_rl2")[1], 0.0f);
+
+  // levels and invert on legacy builtins
+  const float* gr = hf("hf_gr");
+  const float* gi = hf("hf_gi");
+  const float* gl = hf("hf_gl");
+  for (int i = 0; i < 49; i++) {
+    EXPECT_NEAR(gi[i], 1.0f - gr[i], 1e-6f);
+    EXPECT_TRUE(gl[i] == 0.0f || gl[i] == 0.5f || gl[i] == 1.0f);
+  }
+  const float* cr = hf("hf_cr");
+  const float* ci = hf("hf_ci");
+  for (int i = 0; i < 24; i++) {
+    EXPECT_FLOAT_EQ(ci[i], 1.0f - cr[i]);
+  }
+  // inverted flat outputs rgb2 (255); hfield normalizes constant grids to 0
+  const mjtByte* t_fi = tex("flt_inv");
+  const float* fi = hf("hf_fi");
+  for (int i = 0; i < 16; i++) {
+    EXPECT_EQ(t_fi[3 * i], 255);
+    EXPECT_FLOAT_EQ(fi[i], 0.0f);
+  }
+
+  // 1x1 procedural textures compile cleanly and match expected scalar RGB
+  for (auto [name, expected] : std::array<std::pair<const char*, int>, 11>{{
+           {"perlin_1x1", 128},
+           {"waves_1x1", 128},
+           {"pyr_1x1", 255},
+           {"ramp_1x1", 128},
+           {"dome_1x1", 255},
+           {"vor_1x1", 207},
+           {"vore_1x1", 0},
+           {"vorc_1x1", 0},
+           {"dunes_1x1", 0},
+           {"brick_1x1", 0},
+           {"craters_1x1", 166},
+       }}) {
+    const mjtByte* px = tex(name);
+    EXPECT_EQ(px[0], px[1]) << name;
+    EXPECT_EQ(px[1], px[2]) << name;
+    EXPECT_NEAR(px[0], expected, 1) << name;
+  }
+  const mjtByte* u_px = tex("unif_1x1");
+  EXPECT_EQ(u_px[0], u_px[1]);
+  EXPECT_EQ(u_px[1], u_px[2]);
+  const mjtByte* u_const = tex("unif_const");
+  for (int i = 0; i < 16 * 3; i++) {
+    EXPECT_EQ(u_const[i], u_px[i % 3]);
+  }
+}
+
+TEST_F(MjCTextureTest, ExtendedProceduralBuiltinsAndModifiers) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="dome" type="2d" builtin="dome" width="5" height="5"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="dome_plat" type="2d" builtin="dome" width="9" height="9"
+        params="0.5" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="vor" type="2d" builtin="voronoi" width="16" height="16"
+        frequency="4 4" seed="7"/>
+      <texture name="vore" type="2d" builtin="voronoiedge" width="16"
+        height="16" frequency="4 4" seed="7"/>
+      <texture name="vore_raw" type="2d" builtin="voronoiedge" width="16"
+        height="16" frequency="4 4" seed="7" params="0.9 0" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="vore_warp" type="2d" builtin="voronoiedge" width="16"
+        height="16" frequency="4 4" seed="7" warp="0.4" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="vorc" type="2d" builtin="voronoicell" width="16"
+        height="16" frequency="4 4" seed="7"/>
+      <texture name="vorc_nogap" type="2d" builtin="voronoicell" width="16"
+        height="16" frequency="4 4" seed="7" params="0.9 0"/>
+      <texture name="dunes" type="2d" builtin="dunes" width="16" height="16"
+        frequency="3 3" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="dunes_warp" type="2d" builtin="dunes" width="16"
+        height="16" frequency="3 3" warp="0.4" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="dunes_rot" type="2d" builtin="dunes" width="16" height="16"
+        frequency="3 3" params="0.5 0.72" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="brick" type="2d" builtin="brick" width="16" height="16"
+        frequency="4 8" seed="3"/>
+      <texture name="craters" type="2d" builtin="craters" width="16" height="16"
+        frequency="3 3" seed="5"/>
+      <texture name="unif" type="2d" builtin="uniform" width="16" height="16"
+        frequency="4 4" seed="9" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="unif_hi" type="2d" builtin="uniform" width="32" height="32"
+        frequency="4 4" seed="9" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="soft_ramp" type="2d" builtin="ramp" width="41" height="2"
+        levels="4" softness="0.5" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="hard_ramp" type="2d" builtin="ramp" width="41" height="2"
+        levels="4" softness="0" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="soft_tiny" type="2d" builtin="ramp" width="41" height="2"
+        levels="4" softness="1e-30" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="soft_off" type="2d" builtin="ramp" width="11" height="2"
+        levels="0" softness="0.5" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="raw_ramp" type="2d" builtin="ramp" width="11" height="2"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="clip_ramp" type="2d" builtin="ramp" width="11" height="2"
+        clip="0.2 0.8" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="clip_pow" type="2d" builtin="ramp" width="11" height="2"
+        clip="0.2 0.8" power="2" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="clip_grad" type="2d" builtin="gradient" width="7"
+        height="7" clip="0.3 0.7" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="grad_warp" type="2d" builtin="gradient" width="16"
+        height="16" warp="0.5" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="grad_plain" type="2d" builtin="gradient" width="16"
+        height="16" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="chk_warp" type="2d" builtin="checker" width="16"
+        height="16" warp="0.5" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="chk_plain" type="2d" builtin="checker" width="16"
+        height="16" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="ramp_2x" type="2d" builtin="ramp" width="9" height="2"
+        frequency="2 1" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="waves_1d_l2" type="2d" builtin="waves" width="16"
+        height="2" frequency="3 0" levels="2" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="waves_y_p0" type="2d" builtin="waves" width="2"
+        height="16" frequency="0 2" params="0 0" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="waves_y_p1" type="2d" builtin="waves" width="2"
+        height="16" frequency="0 2" params="0 1" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="waves_2d_l4" type="2d" builtin="waves" width="16"
+        height="16" frequency="2 2" levels="4" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="pyr_sym81" type="2d" builtin="pyramid" width="81"
+        height="81" levels="5" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="ramp_sym81" type="2d" builtin="ramp" width="81" height="2"
+        params="0.5" levels="5" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="waves_huge" type="2d" builtin="waves" width="4" height="4"
+        params="1e20" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="dunes_huge" type="2d" builtin="dunes" width="4" height="4"
+        params="1e20 0.7" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="dunes_v0" type="2d" builtin="dunes" width="16" height="16"
+        frequency="0 3" params="0 0.72" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="dunes_veps" type="2d" builtin="dunes" width="16"
+        height="16" frequency="0 3" params="1e-12 0.72" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="brick_x0" type="2d" builtin="brick" width="16" height="16"
+        frequency="4 0" seed="3" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="brick_x0_w" type="2d" builtin="brick" width="16"
+        height="16" frequency="4 0" seed="3" warp="0.5" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="dunes_x0" type="2d" builtin="dunes" width="16" height="16"
+        frequency="3 0" params="1.57079632679 0.72" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="dunes_x0_w" type="2d" builtin="dunes" width="16"
+        height="16" frequency="3 0" params="1.57079632679 0.72" warp="0.5"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="perlin_s0_f4" type="2d" builtin="perlin" width="16"
+        height="16" frequency="4 4" seed="0" params="1 0.5" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="perlin_s1_f4" type="2d" builtin="perlin" width="16"
+        height="16" frequency="4 4" seed="1" params="1 0.5" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="perlin_s0_o2" type="2d" builtin="perlin" width="16"
+        height="16" frequency="2 2" seed="0" params="2 10" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="vore_j1" type="2d" builtin="voronoiedge" width="64"
+        height="64" frequency="8 8" seed="7" params="1 0" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <!-- perlin lacunarity: default 2 matches explicit 2, integer 3 tiles -->
+      <texture name="perlin_lac_def" type="2d" builtin="perlin" width="16"
+        height="16" frequency="2 2" seed="4" params="3 0.5" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="perlin_lac2" type="2d" builtin="perlin" width="16"
+        height="16" frequency="2 2" seed="4" params="3 0.5 2" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="perlin_lac3" type="2d" builtin="perlin" width="16"
+        height="16" frequency="2 2" seed="4" params="3 0.5 3" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="perlin_lac15" type="2d" builtin="perlin" width="16"
+        height="16" frequency="2 2" seed="4" params="3 0.5 1.5" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <hfield name="hf_plac3" texture="perlin_lac3" nrow="16" ncol="16"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_waves_l2" texture="waves_1d_l2" nrow="2" ncol="16"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_waves_l4" texture="waves_2d_l4" nrow="16" ncol="16"
+        size="1 1 1 0.1"/>
+      <hfield name="hf_vor" texture="vor" size="1 1 1 0.1"/>
+      <hfield name="hf_vore" texture="vore" size="1 1 1 0.1"/>
+      <hfield name="hf_vorc" texture="vorc" size="1 1 1 0.1"/>
+      <hfield name="hf_brick" texture="brick" size="1 1 1 0.1"/>
+      <hfield name="hf_craters" texture="craters" size="1 1 1 0.1"/>
+      <hfield name="hf_unif" texture="unif" size="1 1 1 0.1"/>
+      <hfield name="hf_unif_sub" texture="unif_hi" nrow="16" ncol="16"
+        size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  auto tex = [&](const char* name) {
+    int id = mj_name2id(m.get(), mjOBJ_TEXTURE, name);
+    EXPECT_GE(id, 0) << name;
+    return m->tex_data + m->tex_adr[id];
+  };
+  auto hf = [&](const char* name) {
+    int id = mj_name2id(m.get(), mjOBJ_HFIELD, name);
+    EXPECT_GE(id, 0) << name;
+    return m->hfield_data + m->hfield_adr[id];
+  };
+
+  // dome: 1 at center, 0 at edge midpoint, flat plateau covers inner circle
+  const mjtByte* dm = tex("dome");
+  EXPECT_EQ(dm[3 * (2 * 5 + 2)], 255);
+  EXPECT_EQ(dm[3 * (0 * 5 + 2)], 0);
+  EXPECT_EQ(dm[3 * 0], 0);
+  const mjtByte* dmp = tex("dome_plat");
+  EXPECT_EQ(dmp[3 * (4 * 9 + 4)], 255);
+  EXPECT_EQ(dmp[3 * (4 * 9 + 3)], 255);
+
+  // periodic builtins stitch along opposing inclusive hfield edges
+  for (const char* name :
+       {"hf_vor", "hf_vore", "hf_vorc", "hf_brick", "hf_craters", "hf_unif"}) {
+    const float* d = hf(name);
+    for (int i = 0; i < 16; i++) {
+      EXPECT_FLOAT_EQ(d[i * 16 + 0], d[i * 16 + 15]) << name;
+      EXPECT_FLOAT_EQ(d[0 * 16 + i], d[15 * 16 + i]) << name;
+    }
+  }
+  // decoupled uniform hfield matches native 16x16 exactly
+  for (int i = 0; i < 256; i++) {
+    EXPECT_FLOAT_EQ(hf("hf_unif")[i], hf("hf_unif_sub")[i]);
+  }
+  // dunes: unwarped at warp=0 is constant along v; warp and angle change it
+  const mjtByte* dn = tex("dunes");
+  for (int r = 1; r < 16; r++) {
+    for (int c = 0; c < 16; c++) {
+      EXPECT_EQ(dn[3 * (r * 16 + c)], dn[3 * c]);
+    }
+  }
+  EXPECT_NE(std::memcmp(dn, tex("dunes_warp"), 256 * 3), 0);
+  EXPECT_NE(std::memcmp(dn, tex("dunes_rot"), 256 * 3), 0);
+  EXPECT_NE(std::memcmp(tex("vore_raw"), tex("vore_warp"), 256 * 3), 0);
+  EXPECT_NE(std::memcmp(tex("grad_plain"), tex("grad_warp"), 256 * 3), 0);
+  EXPECT_NE(std::memcmp(tex("chk_plain"), tex("chk_warp"), 256 * 3), 0);
+
+  // soft levels: exact endpoints, intermediate transition values vs hard levels
+  const mjtByte* sr = tex("soft_ramp");
+  const mjtByte* hr = tex("hard_ramp");
+  EXPECT_EQ(sr[0], 0);
+  EXPECT_EQ(sr[3 * 40], 255);
+  EXPECT_NEAR(sr[3 * 20], 128, 1);  // midpoint symmetry
+  int intermediate = 0;
+  for (int c = 0; c < 41; c++) {
+    int v = sr[3 * c];
+    if (v > 0 && v < 84) intermediate++;
+    EXPECT_GE(v, c > 0 ? sr[3 * (c - 1)] : 0);
+  }
+  EXPECT_GT(intermediate, 2);
+  EXPECT_NE(std::memcmp(sr, hr, 41 * 3), 0);
+  // sub-ULP softness collapses cleanly to hard levels without NaN
+  EXPECT_EQ(std::memcmp(tex("soft_tiny"), hr, 41 * 3), 0);
+  // levels == 0 disables quantization and ignores softness
+  EXPECT_EQ(std::memcmp(tex("soft_off"), tex("raw_ramp"), 11 * 3), 0);
+
+  // clip flattens outside [lo, hi], rescales linearly inside, runs before power
+  const mjtByte* clr = tex("clip_ramp");
+  const mjtByte* clp = tex("clip_pow");
+  for (int c = 0; c <= 2; c++) {
+    EXPECT_EQ(clr[3 * c], 0);
+    EXPECT_EQ(clp[3 * c], 0);
+  }
+  for (int c = 8; c <= 10; c++) {
+    EXPECT_EQ(clr[3 * c], 255);
+    EXPECT_EQ(clp[3 * c], 255);
+  }
+  EXPECT_NEAR(clr[3 * 5], 128, 1);  // (0.5 - 0.2) / 0.6 = 0.5
+  EXPECT_NEAR(clp[3 * 5], 64, 1);   // 0.5^2 = 0.25 (clip before power)
+  EXPECT_EQ(tex("clip_grad")[0], 255);
+  EXPECT_EQ(tex("clip_grad")[3 * (3 * 7 + 3)], 0);
+  EXPECT_NE(std::memcmp(tex("vorc"), tex("vorc_nogap"), 256 * 3), 0);
+
+  // ramp wrapping branch (frequency != 1)
+  const mjtByte* r2 = tex("ramp_2x");
+  EXPECT_EQ(r2[3 * 0], 0);
+  EXPECT_NEAR(r2[3 * 2], 128, 1);
+  EXPECT_EQ(r2[3 * 4], 0);
+  EXPECT_NEAR(r2[3 * 6], 128, 1);
+  EXPECT_EQ(r2[3 * 8], 0);
+
+  // waves + levels stitch cleanly across opposing inclusive hfield edges
+  const float* hwl2 = hf("hf_waves_l2");
+  EXPECT_FLOAT_EQ(hwl2[0], hwl2[15]);
+  const float* hwl4 = hf("hf_waves_l4");
+  for (int i = 0; i < 16; i++) {
+    EXPECT_FLOAT_EQ(hwl4[i * 16 + 0], hwl4[i * 16 + 15]);
+    EXPECT_FLOAT_EQ(hwl4[0 * 16 + i], hwl4[15 * 16 + i]);
+  }
+  EXPECT_NE(std::memcmp(tex("waves_y_p0"), tex("waves_y_p1"), 32 * 3), 0);
+
+  // perlin lacunarity: default 2 matches explicit 2, integer 3 tiles on hfield
+  EXPECT_EQ(std::memcmp(tex("perlin_lac_def"), tex("perlin_lac2"), 256 * 3), 0);
+  EXPECT_NE(std::memcmp(tex("perlin_lac2"), tex("perlin_lac3"), 256 * 3), 0);
+  EXPECT_NE(std::memcmp(tex("perlin_lac2"), tex("perlin_lac15"), 256 * 3), 0);
+  const float* hpl3 = hf("hf_plac3");
+  for (int i = 0; i < 16; i++) {
+    EXPECT_FLOAT_EQ(hpl3[i * 16 + 0], hpl3[i * 16 + 15]);
+    EXPECT_FLOAT_EQ(hpl3[0 * 16 + i], hpl3[15 * 16 + i]);
+  }
+
+  // pyramid and gable ramp stay mirror-symmetric on odd grids under levels
+  const mjtByte* ps = tex("pyr_sym81");
+  const mjtByte* rs = tex("ramp_sym81");
+  for (int r = 0; r < 81; r++) {
+    for (int c = 0; c < 40; c++) {
+      EXPECT_EQ(ps[3 * (r * 81 + c)], ps[3 * (r * 81 + 80 - c)]);
+      EXPECT_EQ(ps[3 * (r * 81 + c)], ps[3 * ((80 - r) * 81 + c)]);
+    }
+  }
+  for (int c = 0; c < 40; c++) {
+    EXPECT_EQ(rs[3 * c], rs[3 * (80 - c)]);
+  }
+
+  // large finite params[0] on waves/dunes compile without UB
+  EXPECT_EQ(tex("waves_huge")[0], tex("waves_huge")[1]);
+  EXPECT_EQ(tex("dunes_huge")[0], tex("dunes_huge")[1]);
+
+  // dunes rotates continuously from v when frequency[0] == 0
+  const mjtByte* dv0 = tex("dunes_v0");
+  const mjtByte* dve = tex("dunes_veps");
+  for (int i = 0; i < 256; i++) {
+    EXPECT_NEAR(dv0[3 * i], dve[3 * i], 1) << i;
+  }
+
+  // warp applies along the substituted axis when one frequency component is 0
+  EXPECT_NE(std::memcmp(tex("brick_x0"), tex("brick_x0_w"), 256 * 3), 0);
+  EXPECT_NE(std::memcmp(tex("dunes_x0"), tex("dunes_x0_w"), 256 * 3), 0);
+
+  // consecutive perlin seeds do not collide with octave 1 of seed 0
+  EXPECT_NE(std::memcmp(tex("perlin_s0_f4"), tex("perlin_s1_f4"), 256 * 3), 0);
+  int diff_s1_o2 = 0;
+  const mjtByte* ps1 = tex("perlin_s1_f4");
+  const mjtByte* po2 = tex("perlin_s0_o2");
+  for (int i = 0; i < 256; i++) {
+    diff_s1_o2 += std::abs(ps1[3 * i] - po2[3 * i]);
+  }
+  EXPECT_GT(diff_s1_o2, 256 * 15);
+
+  // high-jitter raw voronoiedge satisfies 2-Lipschitz step bound (2*8/64*255)
+  const mjtByte* vj = tex("vore_j1");
+  for (int r = 0; r < 64; r++) {
+    for (int c = 0; c < 64; c++) {
+      int cur = vj[3 * (r * 64 + c)];
+      int right = vj[3 * (r * 64 + (c + 1) % 64)];
+      int down = vj[3 * (((r + 1) % 64) * 64 + c)];
+      EXPECT_LE(std::abs(cur - right), 66);
+      EXPECT_LE(std::abs(cur - down), 66);
+    }
+  }
+}
+
+TEST_F(MjCTextureTest, ProceduralBuiltinsCube) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="c_perlin" type="cube" builtin="perlin" width="64"
+        frequency="2 2" seed="3" params="1 0.5" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="c_perlin_y" type="cube" builtin="perlin" width="64"
+        frequency="0 2" seed="3" params="1 0.5" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="c_perlin_warp" type="skybox" builtin="perlin" width="64"
+        frequency="2 2" seed="3" warp="0.4" params="1 0.5" rgb1="0 0 0"
+        rgb2="1 1 1"/>
+      <texture name="c_grad_warp" type="cube" builtin="gradient" width="64"
+        frequency="2 2" seed="3" warp="0.4" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="c_chk_warp" type="cube" builtin="checker" width="8"
+        warp="0.4" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="c_chk8_ref" type="cube" builtin="checker" width="8"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="c_dome" type="cube" builtin="dome" width="5"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="c_vor" type="cube" builtin="voronoi" width="8"
+        frequency="2 2" rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="c_waves" type="cube" builtin="waves" width="8"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="c_pyr" type="cube" builtin="pyramid" width="5"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="c_ramp" type="cube" builtin="ramp" width="5"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="c_grad_ref" type="cube" builtin="gradient" width="9"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="c_grad_inv" type="cube" builtin="gradient" width="9"
+        rgb1="0 0 0" rgb2="1 1 1" invert="true"/>
+      <texture name="c_grad_lvl" type="cube" builtin="gradient" width="9"
+        rgb1="0 0 0" rgb2="1 1 1" levels="3"/>
+      <texture name="c_grad_clip" type="cube" builtin="gradient" width="9"
+        rgb1="0 0 0" rgb2="1 1 1" clip="0.4 0.6"/>
+      <texture name="c_flt_inv" type="cube" builtin="flat" width="4"
+        rgb1="0 0 0" rgb2="1 1 1" invert="true"/>
+      <texture name="c_chk_inv" type="cube" builtin="checker" width="4"
+        rgb1="0 0 0" rgb2="1 1 1" invert="true"/>
+      <texture name="c_chk_ref" type="cube" builtin="checker" width="4"
+        rgb1="0 0 0" rgb2="1 1 1"/>
+      <texture name="c_perlin_1" type="cube" builtin="perlin" width="1"/>
+      <texture name="c_waves_1" type="cube" builtin="waves" width="1"/>
+      <texture name="c_pyr_1" type="cube" builtin="pyramid" width="1"/>
+      <texture name="c_ramp_1" type="cube" builtin="ramp" width="1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  auto tex = [&](const char* name) {
+    int id = mj_name2id(m.get(), mjOBJ_TEXTURE, name);
+    EXPECT_GE(id, 0) << name;
+    return m->tex_data + m->tex_adr[id];
+  };
+
+  // frequency[0] == 0 falls back to frequency[1] on cube perlin
+  EXPECT_EQ(std::memcmp(tex("c_perlin"), tex("c_perlin_y"), 6 * 64 * 64 * 3),
+            0);
+
+  // warped cube perlin differs from unwarped
+  EXPECT_NE(std::memcmp(tex("c_perlin"), tex("c_perlin_warp"), 6 * 64 * 64 * 3),
+            0);
+
+  // perlin, warped perlin, and warped cube gradient stay continuous across
+  // shared cube seams (+Z/+X, +Z/+Y) relative to interior single-texel steps
+  constexpr int kW = 64;
+  constexpr int kFace = kW * kW * 3;
+  for (const char* name : {"c_perlin", "c_perlin_warp", "c_grad_warp"}) {
+    const mjtByte* d = tex(name);
+    int max_zx = 0, max_zy = 0, max_interior = 0;
+    for (int f : {0, 2, 4}) {
+      for (int r = 0; r < kW; r++) {
+        for (int c = 1; c < kW; c++) {
+          int dh = std::abs(d[f * kFace + 3 * (r * kW + c)] -
+                            d[f * kFace + 3 * (r * kW + c - 1)]);
+          int dv = std::abs(d[f * kFace + 3 * (c * kW + r)] -
+                            d[f * kFace + 3 * ((c - 1) * kW + r)]);
+          max_interior = std::max(max_interior, std::max(dh, dv));
+        }
+      }
+    }
+    for (int i = 0; i < kW; i++) {
+      int pz_r = d[4 * kFace + 3 * (i * kW + (kW - 1))];
+      int px_l = d[0 * kFace + 3 * (i * kW + 0)];
+      max_zx = std::max(max_zx, std::abs(pz_r - px_l));
+      int pz_t = d[4 * kFace + 3 * (0 * kW + i)];
+      int py_b = d[2 * kFace + 3 * ((kW - 1) * kW + i)];
+      max_zy = std::max(max_zy, std::abs(pz_t - py_b));
+    }
+    EXPECT_GT(max_interior, 0) << name;
+    EXPECT_LE(max_zx, max_interior) << name;
+    EXPECT_LE(max_zy, max_interior) << name;
+  }
+
+  // per-face procedural builtins repeat identically on all 6 faces
+  for (auto [name, w] : std::array<std::pair<const char*, int>, 5>{{
+           {"c_waves", 8},
+           {"c_pyr", 5},
+           {"c_ramp", 5},
+           {"c_dome", 5},
+           {"c_vor", 8},
+       }}) {
+    const mjtByte* d = tex(name);
+    int bytes = w * w * 3;
+    for (int f = 1; f < 6; f++) {
+      EXPECT_EQ(std::memcmp(d, d + f * bytes, bytes), 0) << name;
+    }
+  }
+
+  // cube gradient invert/levels, flat invert, checker invert
+  const mjtByte* gr = tex("c_grad_ref");
+  const mjtByte* gi = tex("c_grad_inv");
+  const mjtByte* gl = tex("c_grad_lvl");
+  for (int i = 0; i < 6 * 81; i++) {
+    EXPECT_NEAR(gr[3 * i] + gi[3 * i], 255, 1);
+    EXPECT_TRUE(gl[3 * i] == 0 || gl[3 * i] == 127 || gl[3 * i] == 255);
+  }
+  EXPECT_EQ(tex("c_grad_clip")[2 * 81 * 3], 0);
+  EXPECT_EQ(tex("c_grad_clip")[3 * 81 * 3], 255);
+  const mjtByte* fi = tex("c_flt_inv");
+  EXPECT_EQ(fi[0], 255);         // +X inverted to rgb2
+  EXPECT_EQ(fi[3 * 16 * 3], 0);  // -Y inverted to rgb1
+  const mjtByte* cr = tex("c_chk_ref");
+  const mjtByte* ci = tex("c_chk_inv");
+  for (int i = 0; i < 6 * 16 * 3; i++) {
+    EXPECT_EQ(cr[i] + ci[i], 255);
+  }
+  EXPECT_NE(std::memcmp(tex("c_chk_warp"), tex("c_chk8_ref"), 6 * 64 * 3), 0);
+  for (const char* name : {"c_perlin_1", "c_waves_1", "c_pyr_1", "c_ramp_1"}) {
+    const mjtByte* d = tex(name);
+    for (int f = 0; f < 6; f++) {
+      EXPECT_EQ(d[3 * f], d[3 * f + 1]) << name;
+      EXPECT_EQ(d[3 * f + 1], d[3 * f + 2]) << name;
+    }
+  }
+  for (const char* name : {"c_waves_1", "c_pyr_1", "c_ramp_1"}) {
+    const mjtByte* d = tex(name);
+    for (int f = 1; f < 6; f++) {
+      EXPECT_EQ(std::memcmp(d, d + 3 * f, 3), 0) << name;
+    }
+  }
+}
+
+TEST_F(MjCTextureTest, ProceduralBuiltinsErrors) {
+  auto expect_err = [](const string& attrs, const char* substr) {
+    string xml =
+        "<mujoco><asset><texture name=\"t\" type=\"2d\" width=\"4\" "
+        "height=\"4\" " +
+        attrs + "/></asset></mujoco>";
+    std::array<char, 1024> error;
+    EXPECT_THAT(LoadModelFromString(xml.c_str(), error.data(), error.size()),
+                IsNull())
+        << attrs;
+    EXPECT_THAT(error.data(), HasSubstr(substr)) << attrs;
+  };
+
+  for (const char* freq : {"-1 1", "1 -1", "0 0", "1000001 1"}) {
+    expect_err(string("builtin=\"perlin\" frequency=\"") + freq + "\"",
+               "frequency");
+  }
+  for (const char* lvl : {"-1", "1", "1.9", "4.9"}) {
+    expect_err(string("builtin=\"perlin\" levels=\"") + lvl + "\"", "levels");
+  }
+  for (const char* soft : {"-0.1", "1.1"}) {
+    expect_err(string("builtin=\"perlin\" softness=\"") + soft + "\"",
+               "softness");
+    expect_err(
+        string("builtin=\"perlin\" levels=\"4\" softness=\"") + soft + "\"",
+        "softness");
+  }
+  expect_err("builtin=\"perlin\" warp=\"-0.1\"", "warp");
+  expect_err("builtin=\"perlin\" warp=\"1000001\"", "warp");
+  expect_err("builtin=\"perlin\" warp=\"1\" frequency=\"1e-7 1\"", "warp");
+  expect_err("builtin=\"perlin\" warp=\"1\" frequency=\"1 1e-7\"", "warp");
+  for (const char* clp : {"-0.1 1", "0 1.1", "0.5 0.5", "0.8 0.2"}) {
+    expect_err(string("builtin=\"perlin\" clip=\"") + clp + "\"", "clip");
+  }
+  expect_err("builtin=\"perlin\" power=\"0\"", "power");
+  expect_err("builtin=\"perlin\" power=\"-1\"", "power");
+  expect_err("builtin=\"flat\" params=\"1\"", "at most 0");
+  expect_err("builtin=\"gradient\" params=\"1\"", "at most 0");
+  expect_err("builtin=\"checker\" params=\"1\"", "at most 0");
+  expect_err("builtin=\"uniform\" params=\"1\"", "at most 0");
+  expect_err("builtin=\"perlin\" params=\"1 0.5 2 3\"", "at most 3");
+  expect_err("builtin=\"waves\" params=\"0 1 2\"", "at most 2");
+  expect_err("builtin=\"pyramid\" params=\"0.1\"", "at most 0");
+  expect_err("builtin=\"dome\" params=\"0.1 0.2\"", "at most 1");
+  expect_err("builtin=\"voronoi\" params=\"0.5 0.1\"", "at most 1");
+  expect_err("builtin=\"ramp\" params=\"0.5 0.1\"", "at most 1");
+  expect_err("builtin=\"voronoiedge\" params=\"0.5 0.1 0.2\"", "at most 2");
+  expect_err("builtin=\"voronoicell\" params=\"0.5 0.1 0.2\"", "at most 2");
+  expect_err("builtin=\"dunes\" params=\"0 0.5 1\"", "at most 2");
+  expect_err("builtin=\"brick\" params=\"0.1 0.2 0.3\"", "at most 2");
+  expect_err("builtin=\"craters\" params=\"3 0.5 1\"", "at most 2");
+  expect_err("builtin=\"perlin\" params=\"0\"", "octaves");
+  expect_err("builtin=\"perlin\" params=\"17\"", "octaves");
+  expect_err("builtin=\"perlin\" params=\"2.5\"", "octaves");
+  expect_err("builtin=\"perlin\" params=\"2 -0.1\"", "gain");
+  expect_err("builtin=\"perlin\" params=\"2 11\"", "gain");
+  expect_err("builtin=\"perlin\" params=\"2 0.5 0.5\"", "lacunarity");
+  expect_err("builtin=\"perlin\" params=\"2 0.5 1000001\"", "lacunarity");
+  expect_err("builtin=\"perlin\" params=\"16 0.5 100\"", "lacunarity");
+  expect_err("builtin=\"dome\" params=\"-0.1\"", "plateau");
+  expect_err("builtin=\"dome\" params=\"1\"", "plateau");
+  expect_err("builtin=\"ramp\" params=\"-0.1\"", "symmetry");
+  expect_err("builtin=\"ramp\" params=\"1.1\"", "symmetry");
+  expect_err("builtin=\"voronoi\" params=\"-0.1\"", "jitter");
+  expect_err("builtin=\"voronoi\" params=\"1.1\"", "jitter");
+  expect_err("builtin=\"voronoiedge\" params=\"0.5 1.1\"", "width");
+  expect_err("builtin=\"voronoicell\" params=\"0.5 -0.1\"", "gap");
+  expect_err("builtin=\"dunes\" params=\"0 1.1\"", "symmetry");
+  expect_err("builtin=\"brick\" params=\"0.5\"", "mortar");
+  expect_err("builtin=\"brick\" params=\"0.1 1.1\"", "variation");
+  expect_err("builtin=\"craters\" params=\"0\"", "layers");
+  expect_err("builtin=\"craters\" params=\"9\"", "layers");
+  expect_err("builtin=\"craters\" params=\"2.5\"", "layers");
+  expect_err("builtin=\"craters\" params=\"3 1.1\"", "density");
+
+  // non-finite values via C spec API
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  auto expect_spec_err = [](mjtBuiltin builtin, double f0,
+                            const std::vector<double>& params,
+                            const char* substr) {
+    mjSpec* spec = mj_makeSpec();
+    mjsTexture* tex = mjs_addTexture(spec, nullptr);
+    mjs_setName(tex->element, "t");
+    tex->type = mjTEXTURE_2D;
+    tex->builtin = builtin;
+    tex->width = tex->height = 4;
+    tex->frequency[0] = f0;
+    if (!params.empty()) {
+      mjs_setDouble(tex->params, params.data(), params.size());
+    }
+    EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+    EXPECT_THAT(mjs_getError(spec), HasSubstr(substr));
+    mj_deleteSpec(spec);
+  };
+  expect_spec_err(mjBUILTIN_PERLIN, nan, {}, "frequency");
+  expect_spec_err(mjBUILTIN_PERLIN, inf, {}, "frequency");
+  expect_spec_err(mjBUILTIN_PERLIN, 1.0, {nan}, "octaves");
+  expect_spec_err(mjBUILTIN_PERLIN, 1.0, {2.0, nan}, "gain");
+  expect_spec_err(mjBUILTIN_PERLIN, 1.0, {2.0, 0.5, nan}, "lacunarity");
+  expect_spec_err(mjBUILTIN_PERLIN, 1.0, {2.0, 0.5, inf}, "lacunarity");
+  expect_spec_err(mjBUILTIN_WAVES, 1.0, {nan}, "phase_x");
+  expect_spec_err(mjBUILTIN_WAVES, 1.0, {inf}, "phase_x");
+  expect_spec_err(mjBUILTIN_WAVES, 1.0, {0.0, nan}, "phase_y");
+  expect_spec_err(mjBUILTIN_PYRAMID, 1.0, {nan}, "at most 0");
+  expect_spec_err(mjBUILTIN_RAMP, 1.0, {nan}, "symmetry");
+  expect_spec_err(mjBUILTIN_RAMP, 1.0, {0.5, nan}, "at most 1");
+  expect_spec_err(mjBUILTIN_DOME, 1.0, {nan}, "plateau");
+  expect_spec_err(mjBUILTIN_VORONOI, 1.0, {nan}, "jitter");
+  expect_spec_err(mjBUILTIN_DUNES, 1.0, {inf}, "angle");
+  expect_spec_err(mjBUILTIN_BRICK, 1.0, {nan}, "mortar");
+  expect_spec_err(mjBUILTIN_CRATERS, 1.0, {nan}, "layers");
+  auto expect_mod_err = [](double warp, double c0, double c1, double power,
+                           int levels, double softness, const char* substr) {
+    mjSpec* spec = mj_makeSpec();
+    mjsTexture* tex = mjs_addTexture(spec, nullptr);
+    mjs_setName(tex->element, "t");
+    tex->type = mjTEXTURE_2D;
+    tex->builtin = mjBUILTIN_PERLIN;
+    tex->width = tex->height = 4;
+    tex->warp = warp;
+    tex->clip[0] = c0;
+    tex->clip[1] = c1;
+    tex->power = power;
+    tex->levels = levels;
+    tex->softness = softness;
+    EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+    EXPECT_THAT(mjs_getError(spec), HasSubstr(substr));
+    mj_deleteSpec(spec);
+  };
+  expect_mod_err(nan, 0.0, 1.0, 1.0, 0, 0.0, "warp");
+  expect_mod_err(inf, 0.0, 1.0, 1.0, 0, 0.0, "warp");
+  expect_mod_err(0.0, nan, 1.0, 1.0, 0, 0.0, "clip");
+  expect_mod_err(0.0, 0.0, nan, 1.0, 0, 0.0, "clip");
+  expect_mod_err(0.0, 0.0, 1.0, nan, 0, 0.0, "power");
+  expect_mod_err(0.0, 0.0, 1.0, inf, 0, 0.0, "power");
+  expect_mod_err(0.0, 0.0, 1.0, 1.0, -1, 0.0, "levels");
+  expect_mod_err(0.0, 0.0, 1.0, 1.0, 1, 0.0, "levels");
+  expect_mod_err(0.0, 0.0, 1.0, 1.0, 4, nan, "softness");
+  expect_mod_err(0.0, 0.0, 1.0, 1.0, 0, nan, "softness");
 }
 
 TEST_F(MjCTextureTest, BuiltinMustHaveThreeChannels) {

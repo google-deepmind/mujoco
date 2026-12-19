@@ -230,12 +230,24 @@ inline constexpr int colorspace_sz = 3;
 
 // enum builtin
 inline constexpr mjMap builtin_map[] = {
-  {"none",      mjBUILTIN_NONE},
-  {"gradient",  mjBUILTIN_GRADIENT},
-  {"checker",   mjBUILTIN_CHECKER},
-  {"flat",      mjBUILTIN_FLAT},
+  {"none",         mjBUILTIN_NONE},
+  {"gradient",     mjBUILTIN_GRADIENT},
+  {"checker",      mjBUILTIN_CHECKER},
+  {"flat",         mjBUILTIN_FLAT},
+  {"perlin",       mjBUILTIN_PERLIN},
+  {"waves",        mjBUILTIN_WAVES},
+  {"pyramid",      mjBUILTIN_PYRAMID},
+  {"ramp",         mjBUILTIN_RAMP},
+  {"dome",         mjBUILTIN_DOME},
+  {"voronoi",      mjBUILTIN_VORONOI},
+  {"voronoiedge",  mjBUILTIN_VORONOI_EDGE},
+  {"voronoicell",  mjBUILTIN_VORONOI_CELL},
+  {"dunes",        mjBUILTIN_DUNES},
+  {"brick",        mjBUILTIN_BRICK},
+  {"craters",      mjBUILTIN_CRATERS},
+  {"uniform",      mjBUILTIN_UNIFORM},
 };
-inline constexpr int builtin_sz = 4;
+inline constexpr int builtin_sz = 16;
 
 // enum mark
 inline constexpr mjMap mark_map[] = {

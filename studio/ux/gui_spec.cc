@@ -600,6 +600,15 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       FIELD(stops, "stop positions in [0, 1] matching colors");
       FIELD(markrgb, "mark color");
       FIELD(random, "probability of random dots");
+      FIELD(frequency, "spatial cycles per texture in (u, v)");
+      FIELD(seed, "random seed for stochastic builtins and warp");
+      FIELD(warp, "periodic domain warp strength in cycles (0: off)");
+      FIELD(clip, "input scalar clamp window [lo, hi] mapped to [0, 1]");
+      FIELD(power, "gamma exponent applied to scalar field (t -> t^power)");
+      FIELD(levels, "quantization level count (0: off, >= 2)");
+      FIELD(softness, "smoothstep transition width for levels in [0, 1]");
+      FIELD(invert, "invert scalar field (t -> 1 - t)");
+      FIELD(params, "builtin-specific parameters");
       FIELD(height, "height in pixels (square for cube and skybox)");
       FIELD(width, "width in pixels");
       FIELD(nchannel, "number of channels");

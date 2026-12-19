@@ -2422,6 +2422,155 @@ TEST_F(XMLWriterTest, WritesTextureClearedDefaultStops) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(XMLWriterTest, WritesTextureProceduralDefaults) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="proc">
+        <texture type="2d" builtin="perlin" width="16" height="16"
+          frequency="2 3" seed="5" warp="0.25" clip="0.1 0.9" power="1.8"
+          levels="4" softness="0.3" invert="true" params="3 0.4"/>
+        <default class="sub"/>
+        <default class="sub_waves">
+          <texture builtin="waves"/>
+        </default>
+      </default>
+      <default class="params_only">
+        <texture params="3 0.6"/>
+      </default>
+    </default>
+    <asset>
+      <texture name="keep" class="proc"/>
+      <texture name="clear_xml" class="proc" params="  "/>
+      <texture name="clear_api" class="proc"/>
+      <texture name="diff_builtin" class="proc" builtin="waves"/>
+      <texture name="diff_with_params" class="proc" builtin="dome"
+        params="0.25"/>
+      <texture name="from_sub" class="sub"/>
+      <texture name="from_sub_waves" class="sub_waves"/>
+      <texture name="uses_params_only" class="params_only" type="2d"
+        builtin="perlin" width="16" height="16"/>
+      <texture name="override_ctrl" class="proc" frequency="4 1" seed="9"
+        warp="0" clip="0 1" power="1" levels="0" softness="0" invert="false"/>
+      <texture name="override_soft" class="proc" levels="6" softness="0.1"/>
+      <texture name="override_soft_zero" class="proc" levels="6" softness="0"/>
+      <texture name="levels_one" type="2d" builtin="perlin" width="8" height="8"
+        levels="5"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  auto get_tex = [&](const char* name) {
+    return mjs_asTexture(mjs_findElement(spec, mjOBJ_TEXTURE, name));
+  };
+  ASSERT_THAT(get_tex("clear_xml"), NotNull());
+  EXPECT_TRUE(get_tex("clear_xml")->params->empty());
+  EXPECT_TRUE(get_tex("diff_builtin")->params->empty());
+  EXPECT_TRUE(get_tex("from_sub_waves")->params->empty());
+  EXPECT_THAT(*get_tex("uses_params_only")->params, ElementsAre(3.0, 0.6));
+
+  mjsDefault* sub = mjs_findDefault(spec, "sub");
+  ASSERT_THAT(sub, NotNull());
+  mjs_setDouble(sub->texture->params, nullptr, 0);
+  mjs_setDouble(get_tex("from_sub")->params, nullptr, 0);
+  mjs_setDouble(get_tex("clear_api")->params, nullptr, 0);
+
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+
+  for (int savecompiled : {0, 1}) {
+    spec->compiler.savecompiled = savecompiled;
+    std::array<char, 16384> xml_buf;
+    ASSERT_EQ(mj_saveXMLString(spec, xml_buf.data(), xml_buf.size(),
+                               error.data(), error.size()),
+              0)
+        << error.data();
+    std::string out(xml_buf.data());
+    if (savecompiled == 0) {
+      auto element_tag = [&](const char* needle) -> std::string {
+        size_t pos = out.find(needle);
+        if (pos == std::string::npos) return "";
+        size_t start = out.rfind('<', pos);
+        size_t end = out.find('>', pos);
+        if (start == std::string::npos || end == std::string::npos) return "";
+        return out.substr(start, end - start + 1);
+      };
+      size_t sub_start = out.find("<default class=\"sub\">");
+      ASSERT_NE(sub_start, std::string::npos) << out;
+      size_t sub_end = out.find("</default>", sub_start);
+      ASSERT_NE(sub_end, std::string::npos) << out;
+      EXPECT_THAT(out.substr(sub_start, sub_end - sub_start),
+                  HasSubstr("params=\"\""));
+      std::string keep_tag = element_tag("name=\"keep\"");
+      for (const char* attr :
+           {"params=", "frequency=", "seed=", "warp=", "clip=", "power=",
+            "levels=", "softness=", "invert="}) {
+        EXPECT_THAT(keep_tag, Not(HasSubstr(attr))) << keep_tag;
+      }
+      EXPECT_THAT(element_tag("name=\"from_sub\""), Not(HasSubstr("params=")));
+      EXPECT_THAT(element_tag("name=\"clear_xml\""), HasSubstr("params=\"\""));
+      EXPECT_THAT(element_tag("name=\"clear_api\""), HasSubstr("params=\"\""));
+      EXPECT_THAT(element_tag("name=\"diff_builtin\""),
+                  Not(HasSubstr("params=")));
+      EXPECT_THAT(element_tag("name=\"override_ctrl\""),
+                  HasSubstr("warp=\"0\""));
+      EXPECT_THAT(element_tag("name=\"override_ctrl\""),
+                  HasSubstr("clip=\"0 1\""));
+      EXPECT_THAT(element_tag("name=\"override_ctrl\""),
+                  HasSubstr("power=\"1\""));
+      EXPECT_THAT(element_tag("name=\"override_ctrl\""),
+                  HasSubstr("levels=\"0\""));
+      EXPECT_THAT(element_tag("name=\"override_ctrl\""),
+                  HasSubstr("softness=\"0\""));
+      EXPECT_THAT(element_tag("name=\"override_ctrl\""),
+                  HasSubstr("invert=\"false\""));
+      EXPECT_THAT(element_tag("name=\"override_soft\""),
+                  HasSubstr("levels=\"6\""));
+      EXPECT_THAT(element_tag("name=\"override_soft\""),
+                  HasSubstr("softness=\"0.1\""));
+      EXPECT_THAT(element_tag("name=\"override_soft_zero\""),
+                  HasSubstr("levels=\"6\""));
+      EXPECT_THAT(element_tag("name=\"override_soft_zero\""),
+                  HasSubstr("softness=\"0\""));
+      EXPECT_THAT(element_tag("name=\"levels_one\""),
+                  HasSubstr("levels=\"5\""));
+      EXPECT_THAT(element_tag("name=\"levels_one\""),
+                  Not(HasSubstr("softness=")));
+    }
+
+    MjModelPtr reloaded =
+        LoadModelFromString(out.c_str(), error.data(), error.size());
+    ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << out;
+    ASSERT_EQ(reloaded->ntexdata, m->ntexdata);
+    EXPECT_EQ(std::memcmp(reloaded->tex_data, m->tex_data, m->ntexdata), 0);
+  }
+
+  // mutating default builtin and params without recompiling keeps
+  // savecompiled=1 identical to the compiled model
+  mjsDefault* proc = mjs_findDefault(spec, "proc");
+  ASSERT_THAT(proc, NotNull());
+  proc->texture->builtin = mjBUILTIN_WAVES;
+  mjs_setDouble(proc->texture->params, nullptr, 0);
+  spec->compiler.savecompiled = 1;
+  std::array<char, 16384> compiled_buf;
+  ASSERT_EQ(mj_saveXMLString(spec, compiled_buf.data(), compiled_buf.size(),
+                             error.data(), error.size()),
+            0)
+      << error.data();
+  MjModelPtr reloaded =
+      LoadModelFromString(compiled_buf.data(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n"
+                                         << compiled_buf.data();
+  ASSERT_EQ(reloaded->ntexdata, m->ntexdata);
+  EXPECT_EQ(std::memcmp(reloaded->tex_data, m->tex_data, m->ntexdata), 0);
+
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+}
+
 TEST_F(XMLWriterTest, WritesLight) {
   static constexpr char xml[] = R"(
   <mujoco>

@@ -599,15 +599,17 @@ void mjXReader::OneSkin(XMLElement* elem, mjsSkin* skin, const mjVFS* vfs) {
 
 // texture element parser
 void mjXReader::OneTexture(XMLElement* elem, mjsTexture* texture, const mjVFS* vfs) {
-  string text;
-  int    inherited_gridsize[2] = {texture->gridsize[0], texture->gridsize[1]};
-  size_t inherited_ncolors     = texture->colors->size();
+  string     text;
+  int        inherited_gridsize[2] = {texture->gridsize[0], texture->gridsize[1]};
+  size_t     inherited_ncolors     = texture->colors->size();
+  mjtBuiltin inherited_builtin     = texture->builtin;
 
   // mechanical attributes
   ReadAttrTable(elem, texture, texture->element, kTextureAttrs, kTextureAttrsN);
 
-  // clear inherited colors/stops on explicit empty attributes; reset stale inherited stops when
-  // colors changes length from a non-empty inherited default without an explicit stops attribute
+  // clear inherited colors/stops/params on explicit empty attributes; reset stale inherited stops
+  // when colors changes length from a non-empty inherited default, and reset stale inherited params
+  // when builtin changes from a non-none inherited default
   auto clear_if_empty = [&](const char* attr, mjDoubleVec* dst) {
     const char* s = elem->Attribute(attr);
     if (s && string_view(s).find_first_not_of(" \t\r\n") == string_view::npos) {
@@ -616,11 +618,18 @@ void mjXReader::OneTexture(XMLElement* elem, mjsTexture* texture, const mjVFS* v
   };
   clear_if_empty("colors", texture->colors);
   clear_if_empty("stops", texture->stops);
+  clear_if_empty("params", texture->params);
   if (!elem->Attribute("stops") &&
       elem->Attribute("colors") &&
       inherited_ncolors > 0 &&
       texture->colors->size() != inherited_ncolors) {
     mjs_setDouble(texture->stops, nullptr, 0);
+  }
+  if (!elem->Attribute("params") &&
+      elem->Attribute("builtin") &&
+      inherited_builtin != mjBUILTIN_NONE &&
+      texture->builtin != inherited_builtin) {
+    mjs_setDouble(texture->params, nullptr, 0);
   }
 
   // file, resolved against the texture directory

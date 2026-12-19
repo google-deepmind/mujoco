@@ -274,7 +274,7 @@
                 <attribute name="colorspace" type="keyword" valid_values="auto linear sRGB" default="auto"/>
                 <attribute name="gridsize" type="array" array_type="int" array_size="2" default="1 1"/>
                 <attribute name="gridlayout" type="string"/>
-                <attribute name="builtin" type="keyword" valid_values="none gradient checker flat"/>
+                <attribute name="builtin" type="keyword" valid_values="none gradient checker flat perlin waves pyramid ramp dome voronoi voronoiedge voronoicell dunes brick craters uniform"/>
                 <attribute name="rgb1" type="array" array_type="float" array_size="3" default="0.8 0.8 0.8"/>
                 <attribute name="rgb2" type="array" array_type="float" array_size="3" default="0.5 0.5 0.5"/>
                 <attribute name="colors" type="array" array_type="float"/>
@@ -282,6 +282,15 @@
                 <attribute name="mark" type="keyword" valid_values="none edge cross random contour"/>
                 <attribute name="markrgb" type="array" array_type="float" array_size="3"/>
                 <attribute name="random" type="float" default="0.01"/>
+                <attribute name="frequency" type="array" array_type="float" array_size="2" default="1 1"/>
+                <attribute name="seed" type="int"/>
+                <attribute name="warp" type="float"/>
+                <attribute name="clip" type="array" array_type="float" array_size="2" default="0 1"/>
+                <attribute name="power" type="float" default="1"/>
+                <attribute name="levels" type="int"/>
+                <attribute name="softness" type="float"/>
+                <attribute name="invert" type="keyword" valid_values="false true"/>
+                <attribute name="params" type="array" array_type="float"/>
                 <attribute name="width" type="int"/>
                 <attribute name="height" type="int"/>
                 <attribute name="hflip" type="keyword" valid_values="false true"/>
@@ -751,7 +760,7 @@
             <attribute name="colorspace" type="keyword" valid_values="auto linear sRGB" default="auto"/>
             <attribute name="gridsize" type="array" array_type="int" array_size="2" default="1 1"/>
             <attribute name="gridlayout" type="string"/>
-            <attribute name="builtin" type="keyword" valid_values="none gradient checker flat"/>
+            <attribute name="builtin" type="keyword" valid_values="none gradient checker flat perlin waves pyramid ramp dome voronoi voronoiedge voronoicell dunes brick craters uniform"/>
             <attribute name="rgb1" type="array" array_type="float" array_size="3" default="0.8 0.8 0.8"/>
             <attribute name="rgb2" type="array" array_type="float" array_size="3" default="0.5 0.5 0.5"/>
             <attribute name="colors" type="array" array_type="float"/>
@@ -759,6 +768,15 @@
             <attribute name="mark" type="keyword" valid_values="none edge cross random contour"/>
             <attribute name="markrgb" type="array" array_type="float" array_size="3"/>
             <attribute name="random" type="float" default="0.01"/>
+            <attribute name="frequency" type="array" array_type="float" array_size="2" default="1 1"/>
+            <attribute name="seed" type="int"/>
+            <attribute name="warp" type="float"/>
+            <attribute name="clip" type="array" array_type="float" array_size="2" default="0 1"/>
+            <attribute name="power" type="float" default="1"/>
+            <attribute name="levels" type="int"/>
+            <attribute name="softness" type="float"/>
+            <attribute name="invert" type="keyword" valid_values="false true"/>
+            <attribute name="params" type="array" array_type="float"/>
             <attribute name="width" type="int"/>
             <attribute name="height" type="int"/>
             <attribute name="hflip" type="keyword" valid_values="false true"/>
@@ -1331,7 +1349,7 @@
             <attribute name="filedown" type="file" path_namespace="texture"/>
             <attribute name="filefront" type="file" path_namespace="texture"/>
             <attribute name="fileback" type="file" path_namespace="texture"/>
-            <attribute name="builtin" type="keyword" valid_values="none gradient checker flat"/>
+            <attribute name="builtin" type="keyword" valid_values="none gradient checker flat perlin waves pyramid ramp dome voronoi voronoiedge voronoicell dunes brick craters uniform"/>
             <attribute name="rgb1" type="array" array_type="float" array_size="3" default="0.8 0.8 0.8"/>
             <attribute name="rgb2" type="array" array_type="float" array_size="3" default="0.5 0.5 0.5"/>
             <attribute name="colors" type="array" array_type="float"/>
@@ -1339,6 +1357,15 @@
             <attribute name="mark" type="keyword" valid_values="none edge cross random contour"/>
             <attribute name="markrgb" type="array" array_type="float" array_size="3"/>
             <attribute name="random" type="float" default="0.01"/>
+            <attribute name="frequency" type="array" array_type="float" array_size="2" default="1 1"/>
+            <attribute name="seed" type="int"/>
+            <attribute name="warp" type="float"/>
+            <attribute name="clip" type="array" array_type="float" array_size="2" default="0 1"/>
+            <attribute name="power" type="float" default="1"/>
+            <attribute name="levels" type="int"/>
+            <attribute name="softness" type="float"/>
+            <attribute name="invert" type="keyword" valid_values="false true"/>
+            <attribute name="params" type="array" array_type="float"/>
             <attribute name="width" type="int"/>
             <attribute name="height" type="int"/>
             <attribute name="hflip" type="keyword" valid_values="false true"/>

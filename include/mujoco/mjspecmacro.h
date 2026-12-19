@@ -402,6 +402,15 @@
     X   ( mjDoubleVec*,   stops,        1  ) \
     XVEC( double,         markrgb,      3  ) \
     X   ( double,         random,       1  ) \
+    XVEC( double,         frequency,    2  ) \
+    X   ( int,            seed,         1  ) \
+    X   ( double,         warp,         1  ) \
+    XVEC( double,         clip,         2  ) \
+    X   ( double,         power,        1  ) \
+    X   ( int,            levels,       1  ) \
+    X   ( double,         softness,     1  ) \
+    X   ( mjtBool,        invert,       1  ) \
+    X   ( mjDoubleVec*,   params,       1  ) \
     X   ( int,            height,       1  ) \
     X   ( int,            width,        1  ) \
     X   ( int,            nchannel,     1  ) \

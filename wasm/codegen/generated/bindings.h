@@ -3633,6 +3633,51 @@ struct MjsTexture {
   void set_random(double value) {
     ptr_->random = value;
   }
+  emscripten::val frequency() const {
+    return emscripten::val(emscripten::typed_memory_view(2, ptr_->frequency));
+  }
+  int seed() const {
+    return ptr_->seed;
+  }
+  void set_seed(int value) {
+    ptr_->seed = value;
+  }
+  double warp() const {
+    return ptr_->warp;
+  }
+  void set_warp(double value) {
+    ptr_->warp = value;
+  }
+  emscripten::val clip() const {
+    return emscripten::val(emscripten::typed_memory_view(2, ptr_->clip));
+  }
+  double power() const {
+    return ptr_->power;
+  }
+  void set_power(double value) {
+    ptr_->power = value;
+  }
+  int levels() const {
+    return ptr_->levels;
+  }
+  void set_levels(int value) {
+    ptr_->levels = value;
+  }
+  double softness() const {
+    return ptr_->softness;
+  }
+  void set_softness(double value) {
+    ptr_->softness = value;
+  }
+  mjtBool invert() const {
+    return ptr_->invert;
+  }
+  void set_invert(mjtBool value) {
+    ptr_->invert = value;
+  }
+  mjDoubleVec &params() const {
+    return *(ptr_->params);
+  }
   int height() const {
     return ptr_->height;
   }

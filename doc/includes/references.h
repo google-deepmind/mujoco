@@ -1904,7 +1904,19 @@ typedef enum mjtBuiltin {          // type of built-in procedural texture
   mjBUILTIN_NONE = 0,              // no built-in texture
   mjBUILTIN_GRADIENT,              // gradient: rgb1->rgb2
   mjBUILTIN_CHECKER,               // checker pattern: rgb1, rgb2
-  mjBUILTIN_FLAT                   // 2d: rgb1; cube: rgb1-up, rgb2-side, rgb3-down
+  mjBUILTIN_FLAT,                  // 2d: rgb1; cube: rgb1-up, rgb2-side, rgb3-down
+  mjBUILTIN_PERLIN,                // Perlin fractal Brownian motion: rgb1->rgb2
+  mjBUILTIN_WAVES,                 // sinusoidal waves: rgb1->rgb2
+  mjBUILTIN_PYRAMID,               // square pyramid: rgb1->rgb2
+  mjBUILTIN_RAMP,                  // 1D linear slope or gable: rgb1->rgb2
+  mjBUILTIN_DOME,                  // radial smooth dome: rgb1->rgb2
+  mjBUILTIN_VORONOI,               // Voronoi F1 cell distance: rgb1->rgb2
+  mjBUILTIN_VORONOI_EDGE,          // Voronoi F2-F1 edge distance: rgb1->rgb2
+  mjBUILTIN_VORONOI_CELL,          // Voronoi constant per-cell value: rgb1->rgb2
+  mjBUILTIN_DUNES,                 // asymmetric wind dunes: rgb1->rgb2
+  mjBUILTIN_BRICK,                 // staggered running-bond brick: rgb1->rgb2
+  mjBUILTIN_CRATERS,               // multi-scale impact craters: rgb1->rgb2
+  mjBUILTIN_UNIFORM                // bilinearly interpolated uniform noise: rgb1->rgb2
 } mjtBuiltin;
 typedef enum mjtMark {             // mark type for procedural textures
   mjMARK_NONE = 0,                 // no mark
@@ -2410,6 +2422,15 @@ typedef struct mjsTexture_ {       // texture specification
   mjDoubleVec* stops;              // stop positions in [0, 1] matching colors (optional)
   double markrgb[3];               // mark color
   double random;                   // probability of random dots
+  double frequency[2];             // spatial cycles per texture in (u, v)
+  int seed;                        // random seed for stochastic builtins and warp
+  double warp;                     // periodic domain warp strength in cycles (0: off)
+  double clip[2];                  // input scalar clamp window [lo, hi] mapped to [0, 1]
+  double power;                    // gamma exponent applied to scalar field (t -> t^power)
+  int levels;                      // quantization level count (0: off, >= 2)
+  double softness;                 // smoothstep transition width for levels in [0, 1]
+  mjtBool invert;                  // invert scalar field (t -> 1 - t)
+  mjDoubleVec* params;             // builtin-specific parameters (optional)
   int height;                      // height in pixels (square for cube and skybox)
   int width;                       // width in pixels
   int nchannel;                    // number of channels

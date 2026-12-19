@@ -9628,6 +9628,59 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='probability of random dots',
              ),
              StructFieldDecl(
+                 name='frequency',
+                 type=ArrayType(
+                     inner_type=ValueType(name='double'),
+                     extents=(2,),
+                 ),
+                 doc='spatial cycles per texture in (u, v)',
+             ),
+             StructFieldDecl(
+                 name='seed',
+                 type=ValueType(name='int'),
+                 doc='random seed for stochastic builtins and warp',
+             ),
+             StructFieldDecl(
+                 name='warp',
+                 type=ValueType(name='double'),
+                 doc='periodic domain warp strength in cycles (0: off)',
+             ),
+             StructFieldDecl(
+                 name='clip',
+                 type=ArrayType(
+                     inner_type=ValueType(name='double'),
+                     extents=(2,),
+                 ),
+                 doc='input scalar clamp window [lo, hi] mapped to [0, 1]',
+             ),
+             StructFieldDecl(
+                 name='power',
+                 type=ValueType(name='double'),
+                 doc='gamma exponent applied to scalar field (t -> t^power)',
+             ),
+             StructFieldDecl(
+                 name='levels',
+                 type=ValueType(name='int'),
+                 doc='quantization level count (0: off, >= 2)',
+             ),
+             StructFieldDecl(
+                 name='softness',
+                 type=ValueType(name='double'),
+                 doc='smoothstep transition width for levels in [0, 1]',
+             ),
+             StructFieldDecl(
+                 name='invert',
+                 type=ValueType(name='mjtBool'),
+                 doc='invert scalar field (t -> 1 - t)',
+             ),
+             StructFieldDecl(
+                 name='params',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjDoubleVec'),
+                 ),
+                 doc='builtin-specific parameters (optional)',
+             ),
+             StructFieldDecl(
                  name='height',
                  type=ValueType(name='int'),
                  doc='height in pixels (square for cube and skybox)',

@@ -3021,6 +3021,64 @@ TEST_F(DedupAssetsTest, DedupAssetsDistinguishesColorRamps) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(DedupAssetsTest, DedupAssetsDistinguishesProceduralParams) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="p1" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p1_dup" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_freq" type="2d" builtin="perlin" width="8" height="8"
+        frequency="3 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_seed" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="8" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_warp" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.3" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_clip" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" clip="0.1 0.9" power="1.5"
+        levels="5" softness="0.2" invert="true" params="3 0.4"/>
+      <texture name="p_power" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="2.0" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_levels" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="6" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_soft" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.4"
+        invert="true" params="3 0.4"/>
+      <texture name="p_invert" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="false" params="3 0.4"/>
+      <texture name="p_params" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.5"/>
+      <texture name="p_builtin" type="2d" builtin="dunes" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  EXPECT_EQ(mjs_dedupAssets(spec), 1) << mjs_getError(spec);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "p1"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "p1_dup"), IsNull());
+  for (const char* name :
+       {"p_freq", "p_seed", "p_warp", "p_clip", "p_power", "p_levels", "p_soft",
+        "p_invert", "p_params", "p_builtin"}) {
+    EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, name), NotNull()) << name;
+  }
+  mj_deleteSpec(spec);
+}
+
 // with strippath, the files of a resource provider keep their paths, so files
 // with the same base name are distinct
 TEST_F(DedupAssetsTest, DedupAssetsKeepsProviderFiles) {

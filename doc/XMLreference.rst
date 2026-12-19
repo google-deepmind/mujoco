@@ -1894,10 +1894,20 @@ also known as terrain map, is a 2D matrix of elevation data. The data can be spe
    have ``type="2d"`` and a non-``none`` :ref:`builtin <asset-texture-builtin>`. Elevation values are taken from the
    texture's float32 scalar field in [0, 1] (0 corresponds to :at:`rgb1` and 1 to :at:`rgb2`, so ``gradient`` is 0 at
    the center and 1 toward the edges) before RGB colorization and marks, with rows reversed (bottom-to-top, matching
-   PNG loading). When :at:`nrow` and :at:`ncol` are omitted (both ``0``), the dimensions are taken from the texture's
-   height and width; when specified (both required, each at least 2), the 2D builtin scalar field is evaluated directly
-   at ``(ncol, nrow)`` so a coarse collision height field can share a high-resolution visual texture. Mutually exclusive
-   with :at:`file` and :at:`elevation`.
+   PNG loading).
+
+   When :at:`nrow` and :at:`ncol` are omitted (both ``0``), the dimensions are taken from the texture's height and
+   width; when specified (both required, each at least 2), the 2D builtin scalar field is evaluated directly at ``(ncol,
+   nrow)`` so a coarse collision height field (faster collision detection) can share a high-resolution visual
+   texture (more attractive rendering).
+
+   For repeating procedural builtins (``perlin``, ``waves``, ``voronoi``, ``voronoiedge``, ``voronoicell``, ``dunes``,
+   ``brick``, ``craters``, ``uniform``), height fields always sample inclusively at ``c / (ncol - 1)``, ``r / (nrow -
+   1)`` to match height field vertex positions and stitch adjacent integer-frequency tiles seamlessly (with integer
+   ``lacunarity`` for ``perlin``, ``angle = 0`` for ``dunes``, and even integer ``rows`` for ``brick``; the 2D texture
+   itself stays half-open for ``texrepeat``). Mutually exclusive with :at:`file` and :at:`elevation`. See
+   :ref:`builtin<asset-texture-builtin>` and `model/texture/
+   <https://github.com/google-deepmind/mujoco/tree/main/model/texture/>`__ for visual examples.
 
 .. _asset-hfield-nrow:
 
@@ -2139,25 +2149,289 @@ to specify the format explicitly. Only ``image/png`` and ``image/ktx`` are suppo
 
 .. _asset-texture-builtin:
 
-:at:`builtin`: :at-val:`[none, gradient, checker, flat], "none"`
+:at:`builtin`: :at-val:`[none, gradient, checker, flat, perlin, waves, pyramid, ramp, dome, voronoi, voronoiedge, voronoicell, dunes, brick, craters, uniform], "none"`
    This and the remaining attributes control the generation of procedural textures. If the value of this attribute is
-   different from "none", the texture is treated as procedural and any file names are ignored. The keywords have the
-   following meaning:
-
-   **gradient**
-      Generates a color gradient from :ref:`rgb1<asset-texture-rgb1>` to :ref:`rgb2<asset-texture-rgb2>`. The
-      interpolation in color space is done through a sigmoid function. For cube and skybox textures the gradient is
-      along the +Y axis, i.e., from top to bottom for skybox rendering.
-
-   **checker**
-      Generates a 2-by-2 checker pattern with alternating colors given by :ref:`rgb1<asset-texture-rgb1>` and
-      :ref:`rgb2<asset-texture-rgb2>`. This is suitable for rendering ground planes and also for marking objects with
-      rotational symmetries. Note that 2d textures can be scaled so as to repeat the pattern as many times as necessary.
-      For cube and skybox textures, the checker pattern is painted on each side of the cube.
+   different from "none", the texture is treated as procedural and any file names are ignored. Every builtin emits a
+   scalar field ``t`` in ``[0, 1]`` (``0`` maps to :ref:`rgb1<asset-texture-rgb1>`, ``1`` maps to
+   :ref:`rgb2<asset-texture-rgb2>`, or across :ref:`colors<asset-texture-colors>` when specified; ``flat`` and
+   ``checker`` take only ``0`` and ``1``) shared with :ref:`height field<asset-hfield-texture>` export. Where a two-row
+   strip is shown below, the top row is the raw grayscale 2D texture (``rgb1="0 0 0"``, ``rgb2="1 1 1"``) and the bottom
+   row is the matching height field colored with an illustrative ``colors`` ramp (height fields automatically normalize
+   elevation to ``[0, 1]``). See
+   `model/texture/ <https://github.com/google-deepmind/mujoco/tree/main/model/texture/>`__ for interactive 3D gallery
+   models. The keywords have the following meaning:
 
    **flat**
       Fills the entire texture with :ref:`rgb1<asset-texture-rgb1>`, except for the bottom face of cube and skybox
       textures which is filled with :ref:`rgb2<asset-texture-rgb2>`.
+
+   **checker**
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_checker.png
+         :width: 25%
+         :align: right
+
+      Generates a 2-by-2 checker pattern with alternating colors given by :ref:`rgb1<asset-texture-rgb1>` and
+      :ref:`rgb2<asset-texture-rgb2>` (shown at right with ``rgb1="0.1 0.2 0.3"``, ``rgb2="0.2 0.3 0.4"``). This is
+      suitable for rendering ground planes and also for marking objects with rotational symmetries. Note that 2d
+      textures can be scaled so as to repeat the pattern as many times as necessary. For cube and skybox textures, the
+      checker pattern is painted on each side of the cube.
+
+   **gradient**
+      Generates a color gradient from :ref:`rgb1<asset-texture-rgb1>` to :ref:`rgb2<asset-texture-rgb2>` (see
+      :ref:`stops<asset-texture-stops>` and :ref:`mark<asset-texture-mark>` for examples). The interpolation in color
+      space is done through a sigmoid function. For cube and skybox textures the gradient is along the +Y axis, i.e.,
+      from top to bottom for skybox rendering.
+
+   **perlin**
+      Sums octaves of `Perlin noise <https://en.wikipedia.org/wiki/Perlin_noise>`__
+      (`fractional Brownian motion <https://en.wikipedia.org/wiki/Fractional_Brownian_motion>`__), each successive
+      octave multiplying the spatial frequency by ``lacunarity`` and amplitude by ``gain``, mapped to ``[0, 1]`` via
+      ``0.5 + 0.6 * sum / sqrt(total_sq)`` (where ``total_sq`` is the sum of squared octave amplitudes, clamped). The
+      lowest octave spans :ref:`frequency<asset-texture-frequency>` cycles across the texture, so the coarse structure
+      stays fixed as octaves are added. Accepts optional :ref:`params<asset-texture-params>`
+      ``[octaves, gain, lacunarity]`` (defaults ``4``, ``0.5``, and ``2``; ``octaves`` is an integer in ``[1, 16]``,
+      ``gain`` is in ``[0, 10]``, ``lacunarity`` is in ``[1, 1e6]`` with
+      ``(max(fx, fy) + warp) * lacunarity^(octaves - 1) <= 1e15``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_perlin.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``octaves``, ``gain``) at ``frequency="2 2"``, ``seed="4"``; each column changes one of the two.
+      ``octaves`` adds finer detail and ``gain`` sets how much weight that detail carries, so the two interact:
+      ``gain`` has no effect when ``octaves`` is ``1``, and a small ``gain`` leaves high octaves faint. 3D height is
+      scaled down toward the right so fine detail stays legible.
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_perlin_lacunarity.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with ``lacunarity`` at ``frequency="2 2"``, ``seed="4"``, ``octaves = 4``, and ``gain = 0.5``
+      (default ``2``). Larger values widen the frequency jump between successive octaves, mixing broad hills with finer
+      grit; ``2``, ``3``, and ``4`` tile seamlessly in 2D, while ``1.4`` does not. 3D height is scaled down toward the
+      right so fine detail stays legible.
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/perlin_cubemap.png
+         :width: 38%
+         :align: right
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/perlin_cubemap.xml
+
+      Uses :ref:`seed<asset-texture-seed>`. 2D textures sample half-open at ``c / width``, ``r / height``, wrapping each
+      octave whose frequency is an exact integer (so 2D textures tile seamlessly for
+      :ref:`texrepeat<asset-material-texrepeat>` when :ref:`frequency<asset-texture-frequency>` and ``lacunarity`` are
+      integers). Cube and skybox textures sample along the unit face direction scaled by ``frequency[0]`` (or
+      ``frequency[1]`` when ``0``), so they are continuous across cube edges. The image on the right shows two seamless
+      3D ``perlin`` cube maps (a clipped hypsometric ramp on the left; ``warp="0.65"``, ``levels="7"``, and
+      ``softness="0.28"`` on the right) with a warped ``gradient`` skybox
+      (`perlin_cubemap.xml <https://github.com/google-deepmind/mujoco/blob/main/model/texture/perlin_cubemap.xml>`__,
+      `open in MuJoCo Live <https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/texture/perlin_cubemap.xml>`__).
+      Assigning ``perlin`` to a :ref:`material layer<material-layer>` such as roughness or occlusion also breaks up
+      uniform PBR surfaces without an external image asset.
+
+   **waves**
+      Sinusoidal wave pattern in ``[0, 1]``: a 2D egg-crate
+      ``0.5 + 0.25 * (sin(2*pi*fx*u + phase_x) + sin(2*pi*fy*v + phase_y))`` when both
+      :ref:`frequency<asset-texture-frequency>` components are positive, or a 1D ``sin`` wave along the active axis when
+      one component is ``0``. Accepts optional :ref:`params<asset-texture-params>` ``[phase_x, phase_y]`` in radians
+      (defaults ``0`` and ``0``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_waves.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``frequency``; ``phase_x``); each column changes one value. Increasing ``frequency[0]`` packs more
+      1D crests along ``u``, shifting ``phase_x`` by ``1.57`` (roughly ``pi / 2``) moves the crests by a quarter cycle,
+      and raising ``frequency[1]`` turns the 1D wave into a 2D egg-crate while keeping those ``u`` positions fixed.
+
+      Samples half-open in 2D, tiles seamlessly on integer :ref:`frequency<asset-texture-frequency>`, and is evaluated
+      per face on cube and skybox textures.
+
+   **pyramid**
+      Square pyramid with ``0`` on cell borders and ``1`` at the cell center. Accepts no
+      :ref:`params<asset-texture-params>`; setting either :ref:`frequency<asset-texture-frequency>` component to ``0``
+      collapses it to a 1D ridge, and values greater than ``1`` repeat the cell.
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_pyramid.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with :ref:`frequency<asset-texture-frequency>` (and :ref:`clip<asset-texture-clip>` in the rightmost
+      column). Combine with :ref:`clip<asset-texture-clip>` (here ``clip="0 0.6"``) for a truncated frustum or flat
+      floor apron, and with :ref:`levels<asset-texture-levels>` and :ref:`invert<asset-texture-invert>` for stepped
+      pyramid pits.
+
+      Sampled inclusively at ``c / (width - 1)``, ``r / (height - 1)`` so both textures and height fields hit ``0``
+      and ``1`` on the exact corners and center. Evaluated per face on cube and skybox textures.
+
+   **ramp**
+      1D piecewise-linear slope or gable roof along ``u`` (or along ``v`` when ``frequency[0] == 0``), ranging from
+      ``0`` to ``1`` and repeated when the active :ref:`frequency<asset-texture-frequency>` component is not ``1``.
+      Accepts optional :ref:`params<asset-texture-params>` ``[symmetry]`` in ``[0, 1]`` (default ``1``), giving the peak
+      position within each cycle.
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_ramp.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with ``symmetry``: ``1`` rises from left to right, ``0.7`` yields an asymmetric ridge, ``0.5`` produces a
+      symmetric gable roof, and ``0`` descends from left to right. Combine with :ref:`clip<asset-texture-clip>` for a
+      flat top or floor, :ref:`invert<asset-texture-invert>` for a V-trough, or :ref:`levels<asset-texture-levels>` for
+      linear stairs. Because height field rows are reversed, ``frequency[0] == 0`` with ``symmetry = 1`` ascends toward
+      ``-Y``.
+
+      Sampled inclusively in both 2D textures and height fields, and evaluated per face on cube and skybox textures.
+
+   **dome**
+      Radial smoothstep dome with ``1`` at the cell center and ``0`` at radius ``>= 1``, repeated by
+      :ref:`frequency<asset-texture-frequency>` (setting one component to ``0`` yields a 1D arch; combine with
+      :ref:`invert<asset-texture-invert>` for a bowl). Accepts optional :ref:`params<asset-texture-params>`
+      ``[plateau]`` in ``[0, 1)`` (default ``0``), giving the flat center radius before the smoothstep falloff begins
+      (spanning an elliptical pad in meters on non-square height fields).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_dome.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with ``plateau`` (and :ref:`clip<asset-texture-clip>` in the rightmost column). Because ``dome``
+      transitions smoothly from ``plateau`` to ``1``, widening ``plateau`` preserves a rounded shoulder; compare the
+      last two columns, where ``plateau = 0.6`` stays smooth while ``clip="0 0.6"`` cuts a sharp flat-topped rim.
+
+      Sampled inclusively in both 2D textures and height fields, and evaluated per face on cube and skybox textures.
+
+   **voronoi**
+      `Worley / Voronoi <https://en.wikipedia.org/wiki/Worley_noise>`__ distance ``F1`` to the nearest jittered cell
+      site, scaled by ``1.15`` and clamped to ``[0, 1]`` (``0`` at each site, rising toward cell boundaries). Accepts
+      optional :ref:`params<asset-texture-params>` ``[jitter]`` in ``[0, 1]`` (default ``0.9``), controlling how far
+      each site may move randomly within its grid cell.
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_voronoi.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with ``jitter`` at ``frequency="4 4"``, ``seed="13"``. At ``0`` the sites sit on a regular square grid;
+      raising ``jitter`` breaks up the lattice into irregular pits. Setting ``invert="true"`` (rightmost column) flips
+      the pits into rounded cobbles.
+
+      Uses :ref:`seed<asset-texture-seed>`, samples half-open in 2D, tiles on integer
+      :ref:`frequency<asset-texture-frequency>`, and is evaluated per face on cube and skybox textures.
+
+   **voronoiedge**
+      Distance ``F2 - F1`` between the two nearest jittered Voronoi sites, passed through a smoothstep of width
+      ``width`` so cell seams are ``0`` and cell interiors are ``1``. Accepts optional
+      :ref:`params<asset-texture-params>` ``[jitter, width]`` in ``[0, 1]`` (defaults ``0.9`` and ``0.15``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_voronoiedge.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``jitter``, ``width``) at ``frequency="4 4"``, ``seed="13"``; each column changes one value.
+      ``jitter`` controls site irregularity and ``width`` widens and softens the seam groove. As a special case,
+      ``width = 0`` (rightmost column) skips the smoothstep and returns raw ``clamp(F2 - F1, 0, 1)``. Combine with
+      :ref:`warp<asset-texture-warp>` for organic mud cracks.
+
+      Uses :ref:`seed<asset-texture-seed>`, samples half-open in 2D, tiles on integer
+      :ref:`frequency<asset-texture-frequency>`, and is evaluated per face on cube and skybox textures.
+
+   **voronoicell**
+      Assigns one constant deterministic value per Voronoi cell. Accepts optional :ref:`params<asset-texture-params>`
+      ``[jitter, gap]`` in ``[0, 1]`` (defaults ``0.9`` and ``0.05``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_voronoicell.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``jitter``, ``gap``) at ``frequency="4 4"``, ``seed="13"``; each column changes one value.
+      ``jitter`` turns a regular tile grid (``0``) into irregular polygons. With ``gap = 0``, cells span the full
+      ``[0, 1]`` range with no mortar (mosaic). When ``gap > 0``, seams bevel down to ``0`` and cell interiors are
+      rescaled into ``[0.25, 1]`` so every slab stays distinct from the mortar joints (flagstones).
+
+      Uses :ref:`seed<asset-texture-seed>`, samples half-open in 2D, tiles on integer
+      :ref:`frequency<asset-texture-frequency>`, and is evaluated per face on cube and skybox textures.
+
+   **dunes**
+      Asymmetric wind-wave ridges sharpened by exponent ``1.35`` (``0`` in troughs, ``1`` at crests). Uses
+      ``frequency[0]`` along ``u`` (or ``frequency[1]`` rotating from ``v`` when ``frequency[0] == 0``) and is unwarped
+      by default; add :ref:`warp<asset-texture-warp>` for wind-swept curves. Accepts optional
+      :ref:`params<asset-texture-params>` ``[angle, symmetry]`` (defaults ``0`` radians and ``0.72``; ``symmetry`` is in
+      ``[0, 1]``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_dunes.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``angle``, ``symmetry``) at ``frequency="3 3"``; each column changes one value. ``symmetry``
+      shifts the crest within each cycle (``0.5`` symmetric; higher values steepen the lee slip face), and ``angle``
+      rotates the ridge direction in radians.
+
+      Samples half-open in 2D, tiles seamlessly on integer :ref:`frequency<asset-texture-frequency>` when ``angle = 0``,
+      and is evaluated per face on cube and skybox textures.
+
+   **brick**
+      Staggered running-bond brick or paver pattern with beveled mortar joints (``0``) and per-brick height variation.
+      Uses :ref:`frequency<asset-texture-frequency>` as ``(cols, rows)`` (substituting the nonzero component when one is
+      ``0``). Accepts optional :ref:`params<asset-texture-params>` ``[mortar, variation]`` (defaults ``0.06`` in
+      ``[0, 0.5)`` and ``0.25`` in ``[0, 1]``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_brick.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``mortar``, ``variation``) at ``frequency="4 8"``, ``seed="13"``; each column changes one value.
+      ``variation`` controls how strongly individual bricks differ in value (``0`` leaves all bricks flat at the same
+      height), and ``mortar`` sets the joint width fraction.
+
+      Uses :ref:`seed<asset-texture-seed>` and samples half-open in 2D. Because alternate rows shift by half a brick, it
+      tiles seamlessly when ``cols`` is an integer and ``rows`` is an even integer. Evaluated per face on cube and
+      skybox textures.
+
+   **craters**
+      Multi-scale jittered parabolic impact bowls with raised rims, starting from a baseline of ``0.65``, doubling
+      frequency and scaling depth by ``0.48`` at each layer, and clamping to ``[0, 1]``. Accepts optional
+      :ref:`params<asset-texture-params>` ``[layers, density]`` (defaults ``3`` integer in ``[1, 8]`` and ``0.6`` in
+      ``[0, 1]``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_craters.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``layers``, ``density``) at ``frequency="2 2"``, ``seed="13"``; each column changes one value.
+      ``layers`` adds finer, shallower impact passes, while ``density`` sets the probability that each cell contains a
+      crater (``0`` leaves the baseline flat; ``1`` fills every cell).
+
+      Uses :ref:`seed<asset-texture-seed>`, samples half-open in 2D, tiles on integer
+      :ref:`frequency<asset-texture-frequency>`, and is evaluated per face on cube and skybox textures.
+
+   **uniform**
+      Bilinearly interpolated uniform random values in ``[0, 1]`` on a periodic lattice of size
+      :ref:`frequency<asset-texture-frequency>`. Accepts no :ref:`params<asset-texture-params>`.
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_uniform.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with :ref:`frequency<asset-texture-frequency>` at ``seed="13"``. Because values are anchored to the
+      ``frequency`` lattice rather than individual pixels, the pattern scales cleanly with resolution and a coarse
+      height field stays aligned with a higher-resolution texture. The default ``frequency="1 1"`` is constant. Because
+      height fields sample inclusively at ``c / (ncol - 1)``, ``r / (nrow - 1)``, un-attenuated lattice sampling
+      requires ``frequency = (ncol - 1, nrow - 1)`` (for example, ``nrow="65" ncol="65"`` for ``frequency="64 64"``, or
+      a divisor when upsampling); pairing ``frequency="64 64"`` with ``64x64`` hits mid-cell averages near the center.
+      3D height is scaled down toward the right so fine detail stays legible.
+
+      Uses :ref:`seed<asset-texture-seed>`, samples half-open in 2D, tiles on integer
+      :ref:`frequency<asset-texture-frequency>`, and is evaluated per face on cube and skybox textures.
 
 .. _asset-texture-width:
 
@@ -2172,6 +2446,132 @@ to specify the format explicitly. Only ``image/png`` and ``image/ktx`` are suppo
    The height of the procedural texture, i.e., the number of rows in the image. For cube and skybox textures, this
    attribute is ignored and the height is set to 6 times the :ref:`width<asset-texture-width>`. For textures loaded from
    files, this attribute is ignored.
+
+.. _asset-texture-params:
+
+:at:`params`: :at-val:`real(k), optional`
+   Optional builtin-specific positional parameters (see :ref:`builtin<asset-texture-builtin>` for each generator's
+   signature and defaults). Omitted trailing parameters use their defaults; passing more parameters than a builtin
+   accepts is an error. Overriding a non-``none`` inherited :ref:`builtin<asset-texture-builtin>` with a different
+   builtin clears inherited ``params`` unless ``params`` is also given; pass ``params=""`` to clear an inherited default
+   explicitly.
+
+.. _asset-texture-frequency:
+
+:at:`frequency`: :at-val:`real(2), "1 1"`
+   Spatial cycles ``(fx, fy)`` across the texture for procedural builtins (and the noise scale when
+   :ref:`warp<asset-texture-warp>` is positive on ``gradient`` and ``checker``). Both components must lie in
+   ``[0, 1e6]`` with at least one positive. Ignored by ``gradient``, ``checker``, and ``flat`` when ``warp = 0``.
+
+.. _asset-texture-seed:
+
+:at:`seed`: :at-val:`int, "0"`
+   Deterministic integer seed for stochastic builtins and :ref:`warp<asset-texture-warp>`. Does not affect
+   ``mark="random"``.
+
+**Modifiers:** The following six attributes modify procedural textures in fixed order: :ref:`warp<asset-texture-warp>`
+(applied before evaluating the base generator), :ref:`clip<asset-texture-clip>`, :ref:`power<asset-texture-power>`,
+:ref:`levels<asset-texture-levels>` (with :ref:`softness<asset-texture-softness>`), and
+:ref:`invert<asset-texture-invert>`, followed by colorization and :ref:`mark<asset-texture-mark>`. They also apply to
+``flat``, ``checker``, and ``gradient``, leaving all builtins unchanged at their defaults. See `procedural_modifiers.xml
+<https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_modifiers.xml>`__ (`open in MuJoCo Live
+<https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/texture/procedural_modifiers.xml>`__) for
+combined examples.
+
+.. _asset-texture-warp:
+
+:at:`warp`: :at-val:`real, "0"`
+   Strength of periodic 3-octave Perlin domain warping applied in cycle units before evaluating any non-constant builtin
+   (and in 3D along the face direction for cube/skybox ``perlin`` and ``gradient``). Must lie in ``[0, 1e6]`` and
+   satisfy ``warp <= 1e6 * f`` for each positive :ref:`frequency<asset-texture-frequency>` component ``f``; ``0``
+   disables warping. Preserves tiling when :ref:`frequency<asset-texture-frequency>` components are integers.
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_warp.png
+      :width: 100%
+      :align: center
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_modifiers.xml
+
+   Labelled with ``warp`` on ``dunes`` (``frequency="3 3"``, ``seed="4"``). At ``0`` the ridges are straight; small
+   values bend them into wind-swept curves, and values near ``1`` fold the pattern into swirling contours.
+
+.. _asset-texture-clip:
+
+:at:`clip`: :at-val:`real(2), "0 1"`
+   Input scalar clamp window ``[lo, hi]`` mapped linearly to ``[0, 1]`` via ``clamp((t - lo) / (hi - lo), 0, 1)`` before
+   :ref:`power<asset-texture-power>`, :ref:`levels<asset-texture-levels>`, and :ref:`invert<asset-texture-invert>`. Must
+   satisfy ``0 <= lo < hi <= 1``; ``0 1`` leaves ``t`` unchanged. Values below ``lo`` flatten to ``0`` (flat floors) and
+   values above ``hi`` flatten to ``1`` (flat tops or frustums).
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_clip.png
+      :width: 100%
+      :align: center
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_modifiers.xml
+
+   Labelled with ``lo hi`` on ``waves`` (``frequency="2 2"``). Raising ``lo`` flattens troughs into a floor, lowering
+   ``hi`` slices peaks into flat plateaus (and turns ``pyramid`` or ``ramp`` into a frustum), and tightening both
+   stretches mid-range contrast.
+
+.. _asset-texture-power:
+
+:at:`power`: :at-val:`real, "1"`
+   Gamma exponent replacing the clamped ``[0, 1]`` scalar ``t`` with ``t^power`` after :ref:`clip<asset-texture-clip>`
+   and before :ref:`levels<asset-texture-levels>` and :ref:`invert<asset-texture-invert>`. Must be finite and strictly
+   positive; ``1`` leaves ``t`` unchanged.
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_power.png
+      :width: 100%
+      :align: center
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_modifiers.xml
+
+   Labelled with ``power`` on ``perlin`` (``frequency="2 2"``, ``seed="4"``, ``params="4 0.5"``). Values below ``1``
+   lift lows into broad plateaus with narrow valleys; values above ``1`` widen valleys and sharpen peaks.
+
+.. _asset-texture-levels:
+
+:at:`levels`: :at-val:`int, "0"`
+   Number of quantization levels applied to the ``[0, 1]`` scalar field of any builtin after
+   :ref:`power<asset-texture-power>` and before :ref:`invert<asset-texture-invert>`, colorization, and height field
+   export. ``0`` disables quantization; otherwise must be at least ``2``. Hard quantization (when
+   :ref:`softness<asset-texture-softness>` is ``0``) computes
+   ``clamp(floor(t * levels), 0, levels - 1) / (levels - 1)``.
+
+.. _asset-texture-softness:
+
+:at:`softness`: :at-val:`real, "0"`
+   Smoothstep transition width for :ref:`levels<asset-texture-levels>`, as a fraction of a step bin. Must lie in
+   ``[0, 1]``; ignored when :ref:`levels<asset-texture-levels>` is ``0``. ``0`` produces hard steps; positive values
+   replace each step cliff with a smoothstep ramp; ``1`` removes interior flat treads, while outer half-bins
+   ``[0, 0.5 / levels]`` and ``[1 - 0.5 / levels, 1]`` remain flat at ``0`` and ``1``.
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_softness_light.png
+      :width: 78%
+      :align: center
+      :class: only-light
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_softness_dark.png
+      :width: 78%
+      :align: center
+      :class: only-dark
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_levels.png
+      :width: 100%
+      :align: center
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_modifiers.xml
+
+   Labelled with :ref:`levels<asset-texture-levels>` (or ``levels; softness``) on the same ``perlin`` field: ``0``
+   disables quantization, ``4`` produces hard flat terraces, ``4; 0.35`` adds smoothstep risers between treads, and
+   ``4; 0.85`` softens almost the entire step into a wavy slope.
+
+.. _asset-texture-invert:
+
+:at:`invert`: :at-val:`[false, true], "false"`
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_invert.png
+      :width: 15%
+      :align: right
+
+   If "true", replaces the ``[0, 1]`` scalar field ``t`` with ``1 - t`` (after :ref:`levels<asset-texture-levels>`) for
+   any builtin before colorization and height field export, for example turning ``voronoi`` pits into cobbles or a
+   ``dome`` into the bowl shown on the right (``builtin="dome" invert="true"``).
 
 .. _asset-texture-rgb1:
 
@@ -2194,9 +2594,11 @@ to specify the format explicitly. Only ``image/png`` and ``image/ktx`` are suppo
    ``1`` to the ``rgb2`` end: for ``gradient``, this is the sigmoid-mapped scalar from center to edge for ``2d`` and
    from ``+Y`` (top) to bottom for ``cube``/``skybox``; ``checker`` and ``flat`` only sample ``0`` and ``1`` (using only
    the first and last colors and ignoring intermediate stops, and ``2d`` ``flat`` uses only the first). ``colors`` does
-   not replace ``rgb1`` when filling omitted faces of file-backed ``cube``/``skybox`` textures. Legacy two-color
-   ``rgb1``/``rgb2`` interpolation remains linear RGB when ``colors`` is omitted; pass ``colors=""`` to clear an
-   inherited default.
+   not replace ``rgb1`` when filling omitted faces of file-backed ``cube``/``skybox`` textures. The procedural builtins
+   map their ``[0, 1]`` scalar (after optional :ref:`warp<asset-texture-warp>`, :ref:`clip<asset-texture-clip>`,
+   :ref:`power<asset-texture-power>`, :ref:`levels<asset-texture-levels>`, :ref:`softness<asset-texture-softness>`, and
+   :ref:`invert<asset-texture-invert>`) across the same ramp. Legacy two-color ``rgb1``/``rgb2`` interpolation remains
+   linear RGB when ``colors`` is omitted; pass ``colors=""`` to clear an inherited default.
 
 .. _asset-texture-stops:
 
@@ -10701,6 +11103,24 @@ if omitted.
 .. _default-texture-markrgb:
 
 .. _default-texture-random:
+
+.. _default-texture-frequency:
+
+.. _default-texture-seed:
+
+.. _default-texture-warp:
+
+.. _default-texture-clip:
+
+.. _default-texture-power:
+
+.. _default-texture-levels:
+
+.. _default-texture-softness:
+
+.. _default-texture-invert:
+
+.. _default-texture-params:
 
 .. _default-texture-width:
 

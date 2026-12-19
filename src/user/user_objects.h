@@ -1775,11 +1775,13 @@ class mjCTexture_ : public mjCBase {
   std::vector<std::string> cubefiles_;
   std::vector<double>      colors_;
   std::vector<double>      stops_;
+  std::vector<double>      params_;
   std::string              spec_file_;
   std::string              spec_content_type_;
   std::vector<std::string> spec_cubefiles_;
   std::vector<double>      spec_colors_;
   std::vector<double>      spec_stops_;
+  std::vector<double>      spec_params_;
   bool                     byref_ = false;  // compiled by reference: no payload in the model
 };
 
@@ -1813,10 +1815,20 @@ class mjCTexture : public mjCTexture_, private mjsTexture {
   std::vector<std::string>   get_cubefiles() const { return cubefiles_; }
   const std::vector<double>& get_colors() const { return colors_; }
   const std::vector<double>& get_stops() const { return stops_; }
+  const std::vector<double>& get_params() const { return params_; }
   bool                       ByReference() const { return byref_; }
   void                       SetNeedScalar(bool need_scalar) { need_scalar_ = need_scalar; }
   const std::vector<float>&  ScalarData() const { return scalar_; }
   void                       EvalScalar2D(int w, int h, std::vector<float>& out) const;
+  static bool                IsHalfOpen2D(mjtBuiltin b) {
+    return b != mjBUILTIN_NONE &&
+           b != mjBUILTIN_GRADIENT &&
+           b != mjBUILTIN_CHECKER &&
+           b != mjBUILTIN_FLAT &&
+           b != mjBUILTIN_PYRAMID &&
+           b != mjBUILTIN_RAMP &&
+           b != mjBUILTIN_DOME;
+  }
 
   // decode a texture file as compilation stores it: a PNG to the given channels, a KTX as the raw
   // blob of height 1, which requires channels 1; obj is only for error messages and may be null

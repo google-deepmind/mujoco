@@ -1340,6 +1340,36 @@ class SpecsTest(absltest.TestCase):
     texture.data = np.zeros((2, 2, 3), dtype=np.uint8).tobytes()
     spec.compile()
 
+  def test_procedural_texture_fields(self):
+    spec = mujoco.MjSpec()
+    tex = spec.add_texture(
+        name='proc',
+        type=mujoco.mjtTexture.mjTEXTURE_2D,
+        builtin=mujoco.mjtBuiltin.mjBUILTIN_PERLIN,
+        width=8,
+        height=8,
+        frequency=[2, 3],
+        seed=7,
+        warp=0.25,
+        clip=[0.1, 0.9],
+        power=1.5,
+        levels=4,
+        softness=0.25,
+        invert=True,
+        params=[3, 0.5, 2.5],
+    )
+    np.testing.assert_allclose(tex.frequency, [2, 3])
+    self.assertEqual(tex.seed, 7)
+    self.assertEqual(tex.warp, 0.25)
+    np.testing.assert_allclose(tex.clip, [0.1, 0.9])
+    self.assertEqual(tex.power, 1.5)
+    self.assertEqual(tex.levels, 4)
+    self.assertEqual(tex.softness, 0.25)
+    self.assertTrue(tex.invert)
+    np.testing.assert_allclose(tex.params, [3, 0.5, 2.5])
+    model = spec.compile()
+    self.assertEqual(model.ntex, 1)
+
   def test_texture_defaults(self):
     spec = mujoco.MjSpec()
     main = spec.default

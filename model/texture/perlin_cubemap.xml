@@ -1,0 +1,50 @@
+<mujoco model="Perlin cube map and skybox">
+  <statistic center="0 0 0.42" extent="2.45"/>
+  <visual>
+    <global azimuth="90" elevation="-14" offwidth="1280" offheight="720"/>
+    <quality offsamples="4" shadowsize="2048"/>
+    <headlight ambient="0.26 0.28 0.30" diffuse="0.28 0.28 0.28" specular="0.06 0.06 0.06"/>
+    <rgba haze="0.72 0.76 0.82 1"/>
+  </visual>
+
+  <!-- Seamless 3D cube-mapped and skybox procedural textures. Skybox: warped
+       multi-stop gradient. Left sphere: 3D Perlin fBm planet with hypsometric
+       Oklab ramp (larger continents via frequency="1.8 1.8" and clip="0.24 0.78").
+       Right sphere: warped 3D Perlin fBm with soft quantized bands. -->
+  <asset>
+    <texture name="sky" type="skybox" builtin="gradient" width="256" height="1536"
+             colorspace="sRGB" frequency="2 2" seed="5" warp="0.45"
+             colors="0.24 0.38 0.62  0.54 0.66 0.80  0.80 0.83 0.87  0.56 0.58 0.62"
+             stops="0 0.34 0.52 1"/>
+    <texture name="grid" type="2d" builtin="checker" width="512" height="512"
+             rgb1="0.72 0.74 0.77" rgb2="0.64 0.67 0.71"/>
+    <material name="floor" texture="grid" texrepeat="2 2" texuniform="true"
+              reflectance="0.24" specular="0.10" shininess="0.25"/>
+
+    <texture name="planet" type="cube" builtin="perlin" width="512" height="3072"
+             colorspace="sRGB" frequency="1.8 1.8" seed="11" params="4 0.42"
+             clip="0.24 0.78"
+             colors="0.12 0.28 0.56  0.18 0.48 0.72  0.80 0.76 0.58
+                     0.30 0.54 0.30  0.58 0.50 0.40  0.94 0.95 0.96"
+             stops="0 0.42 0.48 0.56 0.80 1"/>
+    <texture name="agate" type="cube" builtin="perlin" width="512" height="3072"
+             colorspace="sRGB" frequency="2.2 2.2" seed="7" warp="0.65"
+             levels="7" softness="0.28" params="4 0.5"
+             colors="0.24 0.14 0.22  0.58 0.24 0.20  0.86 0.48 0.24
+                     0.95 0.76 0.48  0.96 0.92 0.84"/>
+
+    <material name="planet" texture="planet" specular="0.14" shininess="0.22"/>
+    <material name="agate" texture="agate" specular="0.18" shininess="0.32"/>
+  </asset>
+
+  <worldbody>
+    <light name="key" type="directional" pos="-2.4 -2.8 4.4" dir="0.44 0.50 -0.74"
+           diffuse="1.15 1.10 1.04" specular="0.22 0.22 0.22"/>
+    <light name="fill" type="directional" pos="3.0 -1.2 2.6" dir="-0.74 0.28 -0.60"
+           diffuse="0.38 0.44 0.52" specular="0 0 0" castshadow="false"/>
+
+    <geom name="floor" type="plane" size="0 0 0.05" material="floor"/>
+    <geom name="planet" type="sphere" size="0.54" pos="-0.74 0 0.54" material="planet"/>
+    <geom name="agate" type="sphere" size="0.54" pos="0.74 0 0.54" material="agate"/>
+  </worldbody>
+</mujoco>

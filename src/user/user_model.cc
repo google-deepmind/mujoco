@@ -2097,7 +2097,11 @@ void mjCModel::IndexAssets() {
                                                          mjOBJ_TEXTURE,
                                                          hfield->spec_texture_,
                                                          "texture '%s' not found in hfield %d"));
-      if (hfield->spec.nrow == 0 && hfield->spec.ncol == 0) { tex->SetNeedScalar(true); }
+      if (hfield->spec.nrow == 0 &&
+          hfield->spec.ncol == 0 &&
+          !mjCTexture::IsHalfOpen2D(tex->spec.builtin)) {
+        tex->SetNeedScalar(true);
+      }
     }
   }
 }

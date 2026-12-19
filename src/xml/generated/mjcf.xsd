@@ -215,6 +215,18 @@
       <xs:enumeration value="gradient"/>
       <xs:enumeration value="checker"/>
       <xs:enumeration value="flat"/>
+      <xs:enumeration value="perlin"/>
+      <xs:enumeration value="waves"/>
+      <xs:enumeration value="pyramid"/>
+      <xs:enumeration value="ramp"/>
+      <xs:enumeration value="dome"/>
+      <xs:enumeration value="voronoi"/>
+      <xs:enumeration value="voronoiedge"/>
+      <xs:enumeration value="voronoicell"/>
+      <xs:enumeration value="dunes"/>
+      <xs:enumeration value="brick"/>
+      <xs:enumeration value="craters"/>
+      <xs:enumeration value="uniform"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -1379,6 +1391,15 @@
     <xs:attribute name="mark" type="kw_mark"/>
     <xs:attribute name="markrgb" type="double3"/>
     <xs:attribute name="random" type="xs:double" default="0.01"/>
+    <xs:attribute name="frequency" type="double2" default="1 1"/>
+    <xs:attribute name="seed" type="xs:int"/>
+    <xs:attribute name="warp" type="xs:double"/>
+    <xs:attribute name="clip" type="double2" default="0 1"/>
+    <xs:attribute name="power" type="xs:double" default="1"/>
+    <xs:attribute name="levels" type="xs:int"/>
+    <xs:attribute name="softness" type="xs:double"/>
+    <xs:attribute name="invert" type="kw_bool"/>
+    <xs:attribute name="params" type="doublelist"/>
     <xs:attribute name="width" type="xs:int"/>
     <xs:attribute name="height" type="xs:int"/>
     <xs:attribute name="hflip" type="kw_bool"/>
@@ -2144,6 +2165,15 @@
     <xs:attribute name="mark" type="kw_mark"/>
     <xs:attribute name="markrgb" type="double3"/>
     <xs:attribute name="random" type="xs:double" default="0.01"/>
+    <xs:attribute name="frequency" type="double2" default="1 1"/>
+    <xs:attribute name="seed" type="xs:int"/>
+    <xs:attribute name="warp" type="xs:double"/>
+    <xs:attribute name="clip" type="double2" default="0 1"/>
+    <xs:attribute name="power" type="xs:double" default="1"/>
+    <xs:attribute name="levels" type="xs:int"/>
+    <xs:attribute name="softness" type="xs:double"/>
+    <xs:attribute name="invert" type="kw_bool"/>
+    <xs:attribute name="params" type="doublelist"/>
     <xs:attribute name="width" type="xs:int"/>
     <xs:attribute name="height" type="xs:int"/>
     <xs:attribute name="hflip" type="kw_bool"/>

@@ -259,6 +259,18 @@ enum builtin : mjtBuiltin {
   gradient   = mjBUILTIN_GRADIENT
   checker    = mjBUILTIN_CHECKER
   flat       = mjBUILTIN_FLAT
+  perlin       = mjBUILTIN_PERLIN
+  waves        = mjBUILTIN_WAVES
+  pyramid      = mjBUILTIN_PYRAMID
+  ramp         = mjBUILTIN_RAMP
+  dome         = mjBUILTIN_DOME
+  voronoi      = mjBUILTIN_VORONOI
+  voronoiedge = mjBUILTIN_VORONOI_EDGE
+  voronoicell = mjBUILTIN_VORONOI_CELL
+  dunes        = mjBUILTIN_DUNES
+  brick        = mjBUILTIN_BRICK
+  craters      = mjBUILTIN_CRATERS
+  uniform      = mjBUILTIN_UNIFORM
 }
 
 enum mark : mjtMark {
@@ -1009,6 +1021,15 @@ element texture : mjsTexture {
   mark               : enum<mark>
   markrgb            : double[3] (dim=1)
   random             : double = 0.01 (dim=1)
+  frequency          : double[2] = {1, 1} (dim=1)
+  seed               : int
+  warp               : double (dim=1)
+  clip               : double[2] = {0, 1} (dim=1)
+  power              : double = 1 (dim=1)
+  levels             : int
+  softness           : double (dim=1)
+  invert             : bool
+  params             : double[] (dim=custom)
   width              : int
   height             : int
   hflip              : bool
