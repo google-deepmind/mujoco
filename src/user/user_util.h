@@ -33,10 +33,6 @@ const double mjMINMASS = 1E-6;   // minimum mass allowed
 // check if numeric variable is defined:  !_isnan(num)
 bool mjuu_defined(double num);
 
-// compute linear address of M[g1][g2] where M is triangular n-by-n
-// return -1 if inputs are invalid
-int mjuu_matadr(int g1, int g2, int n);
-
 // set 4D vector
 void mjuu_setvec(double* dest, double x, double y, double z, double w);
 void mjuu_setvec(float* dest, double x, double y, double z, double w);
@@ -51,7 +47,11 @@ void mjuu_setvec(double* dest, double x, double y);
 // copy real-valued vector
 template <class T1, class T2>
 void mjuu_copyvec(T1* dest, const T2* src, int n) {
-  std::copy(src, src + n, dest);
+  if constexpr (std::is_same_v<T1, T2>) {
+    std::copy(src, src + n, dest);
+  } else {
+    for (int i = 0; i < n; i++) { dest[i] = static_cast<T1>(src[i]); }
+  }
 }
 
 // add to double array
@@ -66,11 +66,12 @@ void mjuu_zerovec(float* dest, int n);
 // dot-product in 3D
 double mjuu_dot3(const double* a, const double* b);
 
+// number of points of a grid with count[i] points along axis i; -1 if a count is not positive
+// or if the number does not fit in an int
+int mjuu_gridSize(const int count[3]);
+
 // distance between 3D points
 double mjuu_dist3(const double* a, const double* b);
-
-// L1 norm between vectors
-double mjuu_L1(const double* a, const double* b, int n);
 
 // normalize vector to unit length, return previous length
 //  if norm(vec)<mjEPS, return 0 and do not change vector
@@ -101,14 +102,8 @@ void mjuu_mulmat(double* res, const double* A, const double* B);
 // transpose 3-by-3 matrix
 void mjuu_transposemat(double* res, const double* mat);
 
-// convert global to local axis relative to given frame
-void mjuu_localaxis(double* al, const double* ag, const double* quat);
-
 // convert global to local position relative to given frame
 void mjuu_localpos(double* pl, const double* pg, const double* pos, const double* quat);
-
-// compute quaternion rotation from parent to child
-void mjuu_localquat(double* local, const double* child, const double* parent);
 
 // compute vector cross-product a = b x c
 void mjuu_crossvec(double* a, const double* b, const double* c);
@@ -153,19 +148,8 @@ void mjuu_globalinertia(double* global, const double* local, const double* quat)
 // compute off-center correction to inertia matrix
 void mjuu_offcenter(double* res, double mass, const double* vec);
 
-// compute viscosity coefficients from mass and inertia
-void mjuu_visccoef(double* visccoef, double mass, const double* inertia, double scl = 1);
-
 // rotate vector by quaternion
 void mjuu_rotVecQuat(double res[3], const double vec[3], const double quat[4]);
-
-// update moving frame along a discrete curve or initialize it, returns edge length
-double mjuu_updateFrame(double       quat[4],
-                        double       normal[3],
-                        const double edge[3],
-                        const double tprv[3],
-                        const double tnxt[3],
-                        int          first);
 
 // eigenvalue decomposition of symmetric 3x3 matrix
 int mjuu_eig3(
@@ -216,7 +200,7 @@ class FilePath {
   // e.g. "c:\", "http://", etc
   std::string AbsPrefix() const { return AbsPrefix(path_); }
 
-  // return copy of the internal path string
+  // return reference to the internal path string
   const std::string& Str() const { return path_; }
 
   // return copy of the internal path string in lower case
@@ -251,15 +235,9 @@ class FilePath {
   static std::string Combine(const std::string& s1, const std::string& s2);
 
   // fast constructor that does not call PathReduce
-  static FilePath FilePathFast(const std::string& str) {
-    FilePath path;
-    path.path_ = str;
-    return path;
-  }
-
   static FilePath FilePathFast(std::string&& str) {
     FilePath path;
-    path.path_ = str;
+    path.path_ = std::move(str);
     return path;
   }
 
@@ -285,29 +263,30 @@ std::vector<uint8_t> FileToMemory(const char* filename);
 template <typename T>
 std::string VectorToString(const std::vector<T>& v);
 
-// convert string to vector
+// convert string to vector, optionally reporting parse error code (0, EDOM, EINVAL, ERANGE)
 template <typename T>
-std::vector<T> StringToVector(char* cs);
+std::vector<T> StringToVector(const char* cs, int* err = nullptr);
 template <typename T>
-std::vector<T> StringToVector(const std::string& s);
+std::vector<T> StringToVector(const std::string& s, int* err = nullptr);
 template <>
-std::vector<std::string> StringToVector(char* cs);
+std::vector<std::string> StringToVector(const char* cs, int* err);
 template <>
-std::vector<std::string> StringToVector(const std::string& s);
+std::vector<std::string> StringToVector(const std::string& s, int* err);
 
 }  // namespace mujoco::user
 
-// strip path from filename
+// strip path from filename (use when deriving asset names, which are always basenames)
 std::string mjuu_strippath(std::string filename);
+
+// strip path from filename, unless a registered resource provider claims the name
+// (use when applying strippath to asset file paths)
+std::string mjuu_stripLocalPath(std::string filename);
 
 // strip extension from filename
 std::string mjuu_stripext(std::string filename);
 
 // get the extension of a filename
 std::string mjuu_getext(std::string_view filename);
-
-// check if path is absolute
-bool mjuu_isabspath(std::string path);
 
 // assemble file paths
 std::string mjuu_combinePaths(const std::string& path1, const std::string& path2);
@@ -336,8 +315,5 @@ inline void mjuu_addkey(std::string& key, const std::string& value) {
   key += value;
   key += '\0';
 }
-
-// get the length of the dirname portion of a given path
-int mjuu_dirnamelen(const char* path);
 
 #endif  // MUJOCO_SRC_USER_USER_UTIL_H_

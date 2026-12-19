@@ -16,13 +16,13 @@
 
 #include <string>
 
-#include "pxr/external/boost/python.hpp"
 #include <mujoco/experimental/usd/mjcPhysics/equalityJointAPI.h>
 #include <pxr/base/tf/pyAnnotatedBoolResult.h>
 #include <pxr/base/tf/pyContainerConversions.h>
 #include <pxr/base/tf/pyResultConversions.h>
 #include <pxr/base/tf/pyUtils.h>
 #include <pxr/base/tf/wrapTypeHelpers.h>
+#include <pxr/external/boost/python.hpp>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/usd/pyConversions.h>
 #include <pxr/usd/usd/schemaBase.h>

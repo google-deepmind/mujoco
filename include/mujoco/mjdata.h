@@ -22,13 +22,11 @@
 #include <mujoco/mjmodel.h>
 
 
-
-
 //------------------------------------- Contact ----------------------------------------------------
 
 typedef struct mjPreContact_ {     // contact parameters set by narrowphase collision functions
-  mjtNum dist;
-  mjtNum pos[3];
+  mjtNum dist;                     // distance between nearest points; neg: penetration
+  mjtNum pos[3];                   // position of contact point: midpoint between geoms
   mjtNum normal[3];                // contact normal of the collision
   mjtNum tangent[3];               // first tangent direction
 } mjPreContact;
@@ -51,7 +49,6 @@ typedef struct mjContact_ {        // result of collision detection functions
 
   // internal storage used by solver
   mjtNum  mu;                      // friction of regularized cone, set by mj_makeConstraint
-  mjtNum  H[36];                   // cone Hessian, set by mj_constraintUpdate
 
   // contact descriptors set by mj_collideXXX
   int     dim;                     // contact space dimensionality: 1, 3, 4 or 6
@@ -63,7 +60,7 @@ typedef struct mjContact_ {        // result of collision detection functions
   int     vert[2];                 // vertex ids;  -1 for geom or flex element
 
   // flag set by mj_setContact or mj_instantiateContact
-  int     exclude;                 // 0: include, 1: in gap, 2: fused, 3: no dofs, 4: passive
+  int     exclude;                 // 0: include, 1: in gap, 2: fused, 3: no dofs
 
   // address computed by mj_instantiateContact
   int     efc_address;             // address in efc; -1: not included
@@ -142,6 +139,8 @@ typedef struct mjData_ {
   int     efm_active;        // effective metric M+K: 0 off, 1 on, 2 on with general flex CSR
   int     nefmK;             // number of non-zeros in effective-stiffness CSR
   int     nefmcon;           // packed length of the contact rank-1 rows
+  int     nefmconK;          // size of efm_conK (packed aggregated contact CSR)
+  int     nefmvisc;          // packed length of the 0D SPH viscosity rank-1 rows
   int     nefmT;             // number of tendons with terms in the metric
   int     nefmA;             // number of actuators with terms in the metric
   int     nefmdof;           // number of covered vertex triples in the effective metric
@@ -250,16 +249,19 @@ typedef struct mjData_ {
   mjtNum*  bvh_aabb_dyn;       // global bounding box (center, size)             (nbvhdynamic x 6)
 
   // AL contact state carried across steps (flag ipc, not in mjtState)
-  mjtNum*  flexvert_lambda;    // flex contact multiplier                        (nflexvert x 1)
+  mjtNum*  flexvert_lambda;    // weighted sum of flex contact multipliers       (nflexvert x 1)
   int*     flexvert_conage;    // flex contact age: <0 loaded, >0 steps since    (nflexvert x 1)
 
   // computed by mj_fwdPosition/mj_tendon
   int*    ten_wrapadr;       // start address of tendon's path                   (ntendon x 1)
   int*    ten_wrapnum;       // number of wrap points in path                    (ntendon x 1)
   mjtNum* ten_J;             // tendon Jacobian                                  (nJten x 1)
+  mjtNum* ten_Jslip;         // frictional bend slip Jacobians                   (nJtenslip x 1)
   mjtNum* ten_length;        // tendon lengths                                   (ntendon x 1)
   int*    wrap_obj;          // geom id; -1: site; -2: pulley                    (nwrap x 2)
   mjtNum* wrap_xpos;         // Cartesian 3D points in all paths                 (nwrap x 6)
+  mjtNum* cap_beta;          // capstan exponent mu*theta per frictional bend    (ncap x 1)
+  mjtNum* cap_weight;        // cumulative tail weight per frictional bend       (ncap x 1)
 
   // computed by mj_fwdPosition/mj_transmission
   mjtNum* actuator_length;   // actuator lengths, one per force output           (nout x 1)
@@ -333,6 +335,7 @@ typedef struct mjData_ {
   mjtNum* qacc_smooth;       // unconstrained acceleration                       (nv x 1)
 
   // computed by mj_fwdConstraint/mj_inverse
+  mjtNum* ten_tref;          // tendon reference tension for capstan friction    (ntendon x 1)
   mjtNum* qfrc_constraint;   // constraint force (flag ipc: incl. flex contact)  (nv x 1)
 
   // computed by mj_inverse
@@ -357,8 +360,8 @@ typedef struct mjData_ {
   int*    efc_J_rowsuper;    // number of subsequent rows in supernode           (nefc x 1)
   int*    efc_J_colind;      // column indices in constraint Jacobian            (nJ x 1)
   mjtNum* efc_J;             // constraint Jacobian                              (nJ x 1)
-  mjtNum* efc_pos;           // constraint position (equality, contact)          (nefc x 1)
-  mjtNum* efc_margin;        // inclusion margin (contact)                       (nefc x 1)
+  mjtNum* efc_pos;           // constraint position (equality, limit, contact)   (nefc x 1)
+  mjtNum* efc_margin;        // inclusion margin (limit, contact)                (nefc x 1)
   mjtNum* efc_frictionloss;  // frictionloss (friction)                          (nefc x 1)
   mjtNum* efc_diagA;         // diagonal of A matrix, approximate or exact       (nefc x 1)
   mjtNum* efc_KBIP;          // stiffness, damping, impedance, imp'              (nefc x 4)
@@ -401,7 +404,7 @@ typedef struct mjData_ {
   mjtNum* iefc_D;            // constraint mass                                  (nefc x 1)
   mjtNum* iefc_R;            // inverse constraint mass                          (nefc x 1)
 
-  // computed by mj_projectConstraint (PGS solver)
+  // computed by mj_projectConstraint (dual solver; efc_Y also for diagexact)
   int*    efc_Y_rownnz;      // number of non-zeros in Y row                     (nefc x 1)
   int*    efc_Y_rowadr;      // row start address in Y colind array              (nefc x 1)
   int*    efc_Y_colind;      // column indices in sparse Y                       (nY x 1)
@@ -437,6 +440,9 @@ typedef struct mjData_ {
   int*    efm_dofid;         // block k -> dof address of its vertex triple      (nefmdof x 1)
   int*    efm_con_ind;       // contact rows, packed [nnz, conid, colind...]     (nefmcon x 1)
   mjtNum* efm_con_val;       // contact rows, packed [scale, force, val...]      (nefmcon x 1)
+  mjtNum* efm_conK;          // packed aggregated contact lower-triangle CSR     (nefmconK x 1)
+  int*    efm_visc_ind;      // 0D SPH viscosity rows, packed [nnz, colind...]   (nefmvisc x 1)
+  mjtNum* efm_visc_val;      // 0D SPH viscosity rows, packed [coeff, val...]    (nefmvisc x 1)
   mjtNum* efm_L;             // packed Cholesky factor of M+K or island lists    (nefmL x 1)
 
   //-------------------- arena-allocated: POSITION, VELOCITY, CONTROL/ACCELERATION dependent

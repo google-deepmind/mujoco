@@ -22,7 +22,6 @@
 #include <iterator>
 #include <limits>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -31,13 +30,16 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <implot.h>
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "studio/sim/sim_history.h"
 #include "studio/sim/sim_profiler.h"
 #include "studio/sim/step_control.h"
+#include "studio/ux/clipboard.h"
 #include "studio/ux/gui_helpers.h"
 #include "studio/ux/imgui_widgets.h"
 #include "studio/ux/interaction.h"
+#include "studio/ux/theme.h"
 
 namespace mujoco::studio {
 namespace {
@@ -146,79 +148,6 @@ bool SectionHeader(const char* label, ImGuiTreeNodeFlags flags, float arrow_scal
   return is_open;
 }
 
-std::string GetDefaultIniPath() {
-  const char* home = std::getenv("HOME");
-  if (!home) {
-    home = std::getenv("USERPROFILE");
-  }
-  return std::string(home ? home : ".") + "/.mujoco.ini";
-}
-
-GuiTheme LoadTheme(const std::string& ini_path, GuiTheme def_theme) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  const std::string settings = LoadText(path);
-  if (settings.empty()) {
-    return def_theme;
-  }
-  KeyValues ux_section = ReadIniSection(settings, "[Studio][UX]");
-  return ReadIniValue(ux_section, "theme", def_theme);
-}
-
-GuiTheme LoadSettings(const std::string& ini_path, GuiTheme def_theme) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  const std::string settings = LoadText(path);
-  if (settings.empty()) {
-    return def_theme;
-  }
-  KeyValues ux_section = ReadIniSection(settings, "[Studio][UX]");
-  GuiTheme theme = ReadIniValue(ux_section, "theme", def_theme);
-  if (ImGui::GetCurrentContext() != nullptr) {
-    ImGui::LoadIniSettingsFromMemory(settings.data(), settings.size());
-  }
-  return theme;
-}
-
-void SaveSettings(GuiTheme theme, const std::string& ini_path) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  const std::string existing = LoadText(path);
-  std::string settings;
-  if (ImGui::GetCurrentContext() != nullptr) {
-    settings = ImGui::SaveIniSettingsToMemory();
-  }
-
-  // Preserve existing [Studio][UX] keys while updating theme.
-  KeyValues ux_dict = ReadIniSection(existing, "[Studio][UX]");
-  ux_dict["theme"] = std::to_string(static_cast<int>(theme));
-  AppendIniSection(settings, "[Studio][UX]", ux_dict);
-
-  // Preserve other Studio custom sections (e.g. [Studio][Plugins],
-  // [Studio][WindowStateStorage]).
-  std::istringstream f(existing);
-  std::string line;
-  std::vector<std::string> custom_sections;
-  while (std::getline(f, line)) {
-    if (!line.empty() && line.front() == '[' && line.back() == ']') {
-      if (line.rfind("[Studio]", 0) == 0 && line != "[Studio][UX]") {
-        if (std::find(custom_sections.begin(), custom_sections.end(), line) ==
-            custom_sections.end()) {
-          custom_sections.push_back(line);
-        }
-      }
-    }
-  }
-  for (const auto& sec : custom_sections) {
-    KeyValues kv = ReadIniSection(existing, sec);
-    AppendIniSection(settings, sec, kv);
-  }
-
-  SaveText(settings, path);
-}
-
-void ResetConfig(const std::string& ini_path) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  SaveText("\n\n", path);
-}
-
 void RescaleDock(float ratio) {
   if (ratio == 1) return;
   ImGuiID root = ImGui::GetID("Root");
@@ -235,16 +164,14 @@ void RescaleDock(float ratio) {
   }
 }
 
-ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
+ImVec4 ConfigureDockingLayout(bool show_toolbar, float status_bar_height) {
   ImGuiViewport* viewport = ImGui::GetMainViewport();
   const float scale = ImGui::GetWindowDpiScale();
   const float font_scale = ImGui::GetIO().FontGlobalScale;
 
-  const float kOptionsRelWidth = 0.15f;
-  const float kInspectorRelWidth = 0.22f;
   const float kPropertiesRelHeight = 0.3f;
   const float kToolsBarHeight = show_toolbar ? 36.f * scale * font_scale : 0.0f;
-  const float status_bar_height = show_status_bar ? kStatusBarHeight * scale * font_scale : 0.0f;
+  const float reserved_bottom = std::max(0.0f, status_bar_height);
 
   // Lay out from the absolute viewport origin with an explicitly computed
   // menu bar height, NOT from WorkPos/WorkSize: the work area only reflects
@@ -256,10 +183,35 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
   const ImVec2 toolbar_pos{viewport->Pos.x, viewport->Pos.y + menu_bar_height};
   const ImVec2 dockspace_pos{viewport->Pos.x, viewport->Pos.y + menu_bar_height + kToolsBarHeight};
   const ImVec2 dockspace_size{
-      viewport->Size.x, viewport->Size.y - menu_bar_height - kToolsBarHeight - status_bar_height};
+      viewport->Size.x, viewport->Size.y - menu_bar_height - kToolsBarHeight - reserved_bottom};
+  // Apply DPI-scaled pixel floors only when the viewport can fit both panels
+  // and the 3D scene (>= 720 dp leaves > 30% for the central viewport).
+  constexpr float kMinOptionsWidth = 248.f;
+  constexpr float kMinInspectorWidth = 255.f;
+  constexpr float kMinFloorViewportWidth = 720.f;
+  const float dpi_scale = scale * font_scale;
+  float options_rel_width = 0.15f;
+  float inspector_rel_width = 0.22f;
+  if (dockspace_size.x > 0.0f && dockspace_size.x >= kMinFloorViewportWidth * dpi_scale) {
+    options_rel_width =
+        std::max(options_rel_width, (kMinOptionsWidth * dpi_scale) / dockspace_size.x);
+    const float remaining_width = dockspace_size.x * (1.0f - options_rel_width);
+    inspector_rel_width =
+        std::max(inspector_rel_width, (kMinInspectorWidth * dpi_scale) / remaining_width);
+  }
 
   ImGuiID root = ImGui::GetID("Root");
   const bool first_time = (ImGui::DockBuilderGetNode(root) == nullptr);
+  DockNodes created_nodes;
+  created_nodes.root = root;
+
+  const ImGuiID dpi_scale_key = ImHashStr("DockDpiScale");
+  if (ImGuiWindow* dock_win = ImGui::FindWindowByName("Dockspace")) {
+    const float prev_scale = dock_win->StateStorage.GetFloat(dpi_scale_key, 0.0f);
+    if (!first_time && prev_scale > 0.0f && scale > 0.0f && std::abs(scale - prev_scale) > 1e-3f) {
+      RescaleDock(scale / prev_scale);
+    }
+  }
 
   if (first_time) {
     ImGui::DockBuilderRemoveNode(root);
@@ -270,10 +222,10 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
     ImGuiID main = root;
 
     ImGuiID options = 0;
-    ImGui::DockBuilderSplitNode(main, ImGuiDir_Left, kOptionsRelWidth, &options, &main);
+    ImGui::DockBuilderSplitNode(main, ImGuiDir_Left, options_rel_width, &options, &main);
 
     ImGuiID inspector = 0;
-    ImGui::DockBuilderSplitNode(main, ImGuiDir_Right, kInspectorRelWidth, &inspector, &main);
+    ImGui::DockBuilderSplitNode(main, ImGuiDir_Right, inspector_rel_width, &inspector, &main);
 
     ImGuiID properties = 0;
     ImGui::DockBuilderSplitNode(inspector, ImGuiDir_Down, kPropertiesRelHeight, &properties,
@@ -294,6 +246,13 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
     ImGui::DockBuilderDockWindow("Console", console);
     ImGui::DockBuilderDockWindow("Profiler", profiler);
     ImGui::DockBuilderFinish(root);
+
+    created_nodes.main = main;
+    created_nodes.options = options;
+    created_nodes.inspector = inspector;
+    created_nodes.properties = properties;
+    created_nodes.console = console;
+    created_nodes.profiler = profiler;
   }
 
   // Create a dummy window filling the entire workspace in which we can perform
@@ -306,7 +265,7 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
       ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking |
       ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus |
-      ImGuiWindowFlags_NoBackground;
+      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings;
 
   const ImGuiWindowFlags kFixedFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
                                        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar |
@@ -322,6 +281,18 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
     const ImGuiDockNodeFlags kDockSpaceFlags =
         ImGuiDockNodeFlags_PassthruCentralNode | ImGuiDockNodeFlags_NoDockingOverCentralNode;
     ImGui::DockSpace(root, ImVec2(0.0f, 0.0f), kDockSpaceFlags);
+    // Persist initial dock node IDs in Dockspace storage for GetDockNodes().
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    storage->SetFloat(dpi_scale_key, scale);
+    storage->SetInt(ImHashStr("DockNodeRoot"), static_cast<int>(root));
+    if (first_time) {
+      storage->SetInt(ImHashStr("DockNodeMain"), static_cast<int>(created_nodes.main));
+      storage->SetInt(ImHashStr("DockNodeOptions"), static_cast<int>(created_nodes.options));
+      storage->SetInt(ImHashStr("DockNodeInspector"), static_cast<int>(created_nodes.inspector));
+      storage->SetInt(ImHashStr("DockNodeProperties"), static_cast<int>(created_nodes.properties));
+      storage->SetInt(ImHashStr("DockNodeConsole"), static_cast<int>(created_nodes.console));
+      storage->SetInt(ImHashStr("DockNodeProfiler"), static_cast<int>(created_nodes.profiler));
+    }
     ImGui::End();
   }
 
@@ -340,29 +311,61 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
     ImGui::End();
   }
 
-  // StatusBar is fixed at the bottom.
-  if (show_status_bar) {
-    ScopedStyle style;
-    style.Var(ImGuiStyleVar_WindowBorderSize, 1.0f);
-    style.Var(ImGuiStyleVar_WindowRounding, 0.0f);
-    style.Var(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
-    ImGui::SetNextWindowPos(ImVec2(0, viewport->Size.y - status_bar_height), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(viewport->Size.x, status_bar_height), ImGuiCond_Always);
-    ImGui::Begin("StatusBar", nullptr, kFixedFlags);
-    ImGui::End();
-  }
-
   ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(root);
   if (central) {
     return ImVec4(central->Pos.x, central->Pos.y, central->Size.x, central->Size.y);
   }
-  const int settings_width = dockspace_size.x * kOptionsRelWidth;
-  const int inspector_width = dockspace_size.x * kInspectorRelWidth;
+  const int settings_width = dockspace_size.x * options_rel_width;
+  const int inspector_width = (dockspace_size.x - settings_width) * inspector_rel_width;
   const float workspace_x = dockspace_pos.x + settings_width;
   const float workspace_y = dockspace_pos.y;
   const float workspace_w = dockspace_size.x - settings_width - inspector_width;
   const float workspace_h = dockspace_size.y;
   return ImVec4(workspace_x, workspace_y, workspace_w, workspace_h);
+}
+
+DockNodes GetDockNodes() {
+  DockNodes nodes;
+  if (ImGui::GetCurrentContext() == nullptr) return nodes;
+
+  ImGuiWindow* dock_win = ImGui::FindWindowByName("Dockspace");
+
+  // Look up a live dock node ID stored during initial layout creation.
+  auto stored_node = [&](const char* key) -> ImGuiID {
+    if (dock_win == nullptr) return 0;
+    const ImGuiID id = static_cast<ImGuiID>(dock_win->StateStorage.GetInt(ImHashStr(key), 0));
+    return (id != 0 && ImGui::DockBuilderGetNode(id) != nullptr) ? id : 0;
+  };
+
+  // Prefer the live window or INI-restored dock ID, falling back to storage.
+  auto pane_node = [&](const char* window_name, const char* storage_key) -> ImGuiID {
+    if (ImGuiWindow* win = ImGui::FindWindowByName(window_name);
+        win != nullptr && win->DockId != 0 && ImGui::DockBuilderGetNode(win->DockId) != nullptr) {
+      return win->DockId;
+    }
+    if (ImGuiWindowSettings* s = ImGui::FindWindowSettingsByID(ImHashStr(window_name));
+        s != nullptr && s->DockId != 0 && ImGui::DockBuilderGetNode(s->DockId) != nullptr) {
+      return s->DockId;
+    }
+    return stored_node(storage_key);
+  };
+
+  // Resolve root and central viewport nodes, then each built-in pane.
+  nodes.root = stored_node("DockNodeRoot");
+  if (nodes.root != 0) {
+    if (ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(nodes.root)) {
+      nodes.main = central->ID;
+    }
+  }
+  if (nodes.main == 0) {
+    nodes.main = stored_node("DockNodeMain");
+  }
+  nodes.options = pane_node("Options", "DockNodeOptions");
+  nodes.inspector = pane_node("Inspector", "DockNodeInspector");
+  nodes.properties = pane_node("Properties", "DockNodeProperties");
+  nodes.console = pane_node("Console", "DockNodeConsole");
+  nodes.profiler = pane_node("Profiler", "DockNodeProfiler");
+  return nodes;
 }
 
 void StepControlGui(StepControl* step_control, int& speed_index) {
@@ -1545,6 +1548,12 @@ void PhysicsGui(mjModel* model, mjSpec* spec, float min_width) {
   const char* opts3[] = {"PGS", "CG", "Newton"};
   ImGui::Combo("Solver", &opt.solver, opts3, IM_ARRAYSIZE(opts3));
 
+  const char* opts_fricmix[] = {"Max", "Geometric", "Min"};
+  ImGui::Combo("FricMix", &opt.fricmix, opts_fricmix, IM_ARRAYSIZE(opts_fricmix));
+
+  const char* opts_solmix[] = {"Average", "Series"};
+  ImGui::Combo("SolMix", &opt.solmix, opts_solmix, IM_ARRAYSIZE(opts_solmix));
+
   if (SectionHeader("Algorithmic Parameters", ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui_LogStepper("Timestep", &opt.timestep, {0, 1});
     ImGui_Input("Iterations", &opt.iterations, {0, 1000, 1, 10});
@@ -1558,8 +1567,7 @@ void PhysicsGui(mjModel* model, mjSpec* spec, float min_width) {
     ImGui_LogStepper("CCD Tol", &opt.ccd_tolerance, {.min = 0.0, .max = 1.0, .zero_below = 1e-8});
     ImGui_LogStepper("Sleep Tol", &opt.sleep_tolerance,
                      {.min = 0.0, .max = 1.0, .zero_below = 1e-6});
-    ImGui_Input("SDF Iter", &opt.sdf_iterations, {1, 20, 1, 10});
-    ImGui_Input("SDF Init", &opt.sdf_initpoints, {1, 100, 1, 10});
+    ImGui_Input("SDF Iter", &opt.sdf_iterations, {0, 3, 1, 1});
     ImGui::TreePop();
   }
 
@@ -1655,6 +1663,11 @@ void VisualizationGui(mjModel* model, mjvOption* vis_options, mjvCamera* camera,
   ImGui::SliderInt("Tree depth", &vis_options->bvh_depth, 0, 20);
   ImGui::SliderInt("Flex layer", &vis_options->flex_layer, 0, 10);
 
+  const char* axes[] = {"X", "Y", "Z"};
+  ImGui::Combo("SDF axis", &vis_options->sdf_axis, axes, IM_ARRAYSIZE(axes));
+  ImGui::SliderFloat("SDF plane", &vis_options->sdf_position, 0.0f, 1.0f, "%.2f");
+  ImGui::SliderFloat("SDF opacity", &vis_options->sdf_opacity, 0.0f, 1.0f, "%.2f");
+
   if (SectionHeader("Headlight")) {
     const char* opts[] = {"Off", "On", "Auto"};
     ImGui::Combo("Active", &vis.headlight.active, opts, IM_ARRAYSIZE(opts));
@@ -1667,7 +1680,24 @@ void VisualizationGui(mjModel* model, mjvOption* vis_options, mjvCamera* camera,
     if (ImGui_SwitchToggle("Orthographic", &camera->orthographic)) {
       vis.global.orthographic = camera->orthographic;
     }
-    ImGui_Input("FOV", &vis.global.fovy, {.format = "%0.2f"});
+    if (camera->orthographic) {
+      // In orthographic mode, FOV is the vertical view height (distance
+      // between the top and bottom frustum planes, matching the perspective
+      // view height at the lookat point). Editing it updates camera->distance
+      // so vis.global.fovy stays in degrees when toggling back to perspective.
+      const double half_tan = mju_tan(vis.global.fovy * mjPI / 360.0);
+      double height = 2.0 * camera->distance * half_tan;
+      const double min_height = 2.0 * 0.01 * stat.extent * half_tan;
+      const double max_height = 2.0 * 100.0 * stat.extent * half_tan;
+      if (ImGui_Input("FOV", &height, {.min = min_height, .max = max_height, .format = "%0.2f"}) &&
+          half_tan > mjMINVAL) {
+        camera->distance = height / (2.0 * half_tan);
+      }
+      ImGui::SetItemTooltip("%s", "Vertical view height in length units");
+    } else {
+      ImGui_Input("FOV", &vis.global.fovy, {.format = "%0.2f"});
+      ImGui::SetItemTooltip("%s", "Vertical field of view in degrees");
+    }
     ImGui_InputN("Center", stat.center, 3, {.format = "%0.2f"});
     ImGui_Input("Azimuth", &vis.global.azimuth, {.format = "%0.2f"});
     ImGui_Input("Elevation", &vis.global.elevation, {.format = "%0.2f"});
@@ -1768,29 +1798,188 @@ void RenderingGui(const mjModel* model, mjvOption* vis_options, mjtByte* render_
   const float available_width = GetStableAvailWidth() - ImGui::GetTreeNodeToLabelSpacing();
   const int num_cols = std::clamp(static_cast<int>(std::floor(available_width / min_width)), 1, 6);
 
-  if (ImGui::TreeNodeEx("Model Elements", ImGuiTreeNodeFlags_DefaultOpen)) {
-    if (ImGui::BeginTable("##ModelElementsTable", num_cols)) {
-      const ImVec2 size = GetFlexElementSize(num_cols);
-      for (int i = 0; i < mjNVISFLAG; ++i) {
-        ImGui::TableNextColumn();
-        ImGui_ButtonToggle(mjVISSTRING[i][0], &vis_options->flags[i], size);
+  if (vis_options) {
+    if (ImGui::TreeNodeEx("Visualization Flags", ImGuiTreeNodeFlags_DefaultOpen)) {
+      if (ImGui::BeginTable("##ModelElementsTable", num_cols)) {
+        const ImVec2 size = GetFlexElementSize(num_cols);
+        for (int i = 0; i < mjNVISFLAG; ++i) {
+          ImGui::TableNextColumn();
+          ImGui_ButtonToggle(mjVISSTRING[i][0], &vis_options->flags[i], size);
+        }
+        ImGui::EndTable();
       }
-      ImGui::EndTable();
+      ImGui::TreePop();
     }
+  }
+
+  if (render_flags) {
+    if (ImGui::TreeNodeEx("Render Flags", ImGuiTreeNodeFlags_DefaultOpen)) {
+      if (ImGui::BeginTable("##RenderFlagsTable", num_cols)) {
+        const ImVec2 size = GetFlexElementSize(num_cols);
+        for (int i = 0; i < mjNRNDFLAG; ++i) {
+          ImGui::TableNextColumn();
+          ImGui_ButtonToggle(mjRNDSTRING[i][0], &render_flags[i], size);
+        }
+        ImGui::EndTable();
+      }
+      ImGui::TreePop();
+    }
+  }
+}
+
+void RenderOptsGui(mjrfRenderOpts* render_opts, mjrDrawMode* draw_mode) {
+  if (!render_opts || !draw_mode) {
+    return;
+  }
+
+  const float item_width = ImGui::GetWindowWidth() * .6f;
+  ImGui::PushItemWidth(item_width);
+
+  ImGui_EnumCombo("Draw Mode", *draw_mode);
+
+  ImGui_Checkbox("Post Processing", render_opts->post_processing);
+
+  if (SectionHeader("Ambient Occlusion")) {
+    auto& ao = render_opts->ambient_occlusion;
+    ImGui_EnumCombo<mjrAmbientOcclusionType>("Type", ao.type);
+    ImGui_Checkbox("SSCT", ao.ssct_enable);
+    ImGui::SliderFloat("Strength", &ao.strength, 0.0f, 1.0f);
+    ImGui_Input("Power", &ao.power, {.min = 0.0f});
+    ImGui_EnumCombo<mjrQuality>("Quality", ao.quality);
+    ImGui_EnumCombo<mjrQuality>("Low Pass", ao.low_pass_filter);
+    ImGui_EnumCombo<mjrQuality>("Upsampling", ao.upsampling);
+    ImGui::SliderFloat("Radius", &ao.radius, 0.0f, 10.0f);
+    ImGui_Checkbox("Bent Normals", ao.bent_normals);
     ImGui::TreePop();
   }
 
-  if (ImGui::TreeNodeEx("Render Flags", ImGuiTreeNodeFlags_DefaultOpen)) {
-    if (ImGui::BeginTable("##RenderFlagsTable", num_cols)) {
-      const ImVec2 size = GetFlexElementSize(num_cols);
-      for (int i = 0; i < mjNRNDFLAG; ++i) {
-        ImGui::TableNextColumn();
-        ImGui_ButtonToggle(mjRNDSTRING[i][0], &render_flags[i], size);
-      }
-      ImGui::EndTable();
-    }
+  if (SectionHeader("Antialiasing")) {
+    auto& aa = render_opts->antialiasing;
+    ImGui_Checkbox("FXAA", aa.fxaa_enable);
+    ImGui_Checkbox("TSAA", aa.tsaa_enable);
+    ImGui_Input("MSAA Samples", &aa.msaa_samples, {.min = 0, .max = 64});
     ImGui::TreePop();
   }
+
+  if (SectionHeader("Bloom")) {
+    auto& bloom = render_opts->bloom;
+    ImGui_Checkbox("Enable", bloom.enable);
+    ImGui_EnumCombo<mjrQuality>("Quality", bloom.quality);
+    ImGui::SliderFloat("Strength", &bloom.strength, 0.0f, 1.0f);
+    ImGui::SliderInt("Levels", &bloom.levels, 1, 11);
+    ImGui_Checkbox("Lens Flare", bloom.lens_flare);
+    ImGui_Checkbox("Starburst", bloom.starburst);
+    ImGui::TreePop();
+  }
+
+  if (SectionHeader("Color Grading")) {
+    auto& cg = render_opts->color_grading;
+    ImGui_EnumCombo<mjrToneMapper>("Tone Mapper", cg.tone_mapper);
+    ImGui_EnumCombo<mjrColorSpace>("Output Color Space", cg.output_color_space);
+    ImGui_Input("Exposure", &cg.exposure);
+    ImGui::SliderFloat("Night Adaptation", &cg.night_adaptation, 0.0f, 1.0f);
+    ImGui::SliderFloat("Contrast", &cg.contrast, 0.0f, 2.0f);
+    ImGui::SliderFloat("Vibrance", &cg.vibrance, 0.0f, 2.0f);
+    ImGui::SliderFloat("Saturation", &cg.saturation, 0.0f, 2.0f);
+    ImGui::SliderFloat("Temperature", &cg.temperature, -1.0f, 1.0f);
+    ImGui::SliderFloat("Tint", &cg.tint, -1.0f, 1.0f);
+    ImGui_InputN("Out Red", cg.out_red, 3);
+    ImGui_InputN("Out Green", cg.out_green, 3);
+    ImGui_InputN("Out Blue", cg.out_blue, 3);
+    ImGui_InputN("Shadows", cg.shadows, 4);
+    ImGui_InputN("Midtones", cg.midtones, 4);
+    ImGui_InputN("Highlights", cg.highlights, 4);
+    ImGui_InputN("Tonal Ranges", cg.tonal_ranges, 4);
+    ImGui_InputN("Slope", cg.slope, 3);
+    ImGui_InputN("Offset", cg.offset, 3);
+    ImGui_InputN("Power", cg.power, 3);
+    ImGui_InputN("Shadow Gamma", cg.shadow_gamma, 3);
+    ImGui_InputN("Mid Point", cg.mid_point, 3);
+    ImGui_InputN("Highlight Scale", cg.highlight_scale, 3);
+    ImGui::TreePop();
+  }
+
+  if (SectionHeader("Depth of Field")) {
+    auto& dof = render_opts->depth_of_field;
+    ImGui_Checkbox("Enable", dof.enable);
+    ImGui::SliderFloat("Blur Strength", &dof.blur_strength, 0.0f, 1.0f);
+    ImGui_Input("Focus Distance", &dof.focus_distance, {.min = 0.0f});
+    ImGui_Input("Aspect Ratio", &dof.aspect_ratio, {.min = 0.0f});
+    ImGui_Input("Max Aperture", &dof.max_aperture_diameter, {.min = 0.0f});
+    ImGui::TreePop();
+  }
+
+  if (SectionHeader("Dithering")) {
+    auto& dithering = render_opts->dithering;
+    ImGui_EnumCombo<mjrDitheringType>("Type", dithering.type);
+    ImGui::TreePop();
+  }
+
+  if (SectionHeader("Fog")) {
+    auto& fog = render_opts->fog;
+    ImGui_Checkbox("Enable", fog.enable);
+    ImGui::ColorEdit3("Color", fog.color);
+    ImGui_Input("Density", &fog.density, {.min = 0.0f});
+    ImGui::SliderFloat("Max Opacity", &fog.max_opacity, 0.0f, 1.0f);
+    ImGui_Input("Distance", &fog.distance, {.min = 0.0f});
+    ImGui_Input("Cutoff", &fog.cutoff, {.min = 0.0f});
+    ImGui_Input("Height", &fog.height);
+    ImGui_Input("Height Falloff", &fog.height_falloff, {.min = 0.0f});
+    ImGui::TreePop();
+  }
+
+  if (SectionHeader("Haze")) {
+    auto& haze = render_opts->haze;
+    ImGui_Checkbox("Enable", haze.enable);
+    ImGui::ColorEdit4("Color", haze.color);
+    ImGui::SliderFloat("Ratio", &haze.ratio, 0.0f, 1.0f);
+    ImGui_Input("Slices", &haze.slices, {.min = 3});
+    ImGui::TreePop();
+  }
+
+  if (SectionHeader("Headlight")) {
+    auto& headlight = render_opts->headlight;
+    ImGui_Checkbox("Enable", headlight.enable);
+    ImGui_Input("Strength", &headlight.intensity, {.min = 0.0f});
+    ImGui::TreePop();
+  }
+
+  if (SectionHeader("Material")) {
+    auto& material = render_opts->material;
+    ImGui_EnumCombo<mjrColorSpace>("RGB Color Type", material.rgb_color_type);
+    ImGui_Checkbox("Enable Textures", material.enable_textures);
+    ImGui::TreePop();
+  }
+
+  if (SectionHeader("Reflection")) {
+    auto& reflection = render_opts->reflection;
+    ImGui_Checkbox("Enable", reflection.enable);
+    ImGui::TreePop();
+  }
+
+  if (SectionHeader("Shadow")) {
+    auto& shadow = render_opts->shadow;
+    ImGui_EnumCombo<mjrShadowType>("Type", shadow.type);
+    ImGui::TreePop();
+  }
+
+  if (SectionHeader("Skybox")) {
+    auto& skybox = render_opts->skybox;
+    ImGui_Checkbox("Enable", skybox.enable);
+    ImGui::TreePop();
+  }
+
+  if (SectionHeader("Vignette")) {
+    auto& vignette = render_opts->vignette;
+    ImGui_Checkbox("Enable", vignette.enable);
+    ImGui::ColorEdit4("Color", vignette.color);
+    ImGui::SliderFloat("Mid Point", &vignette.mid_point, 0.0f, 1.0f);
+    ImGui::SliderFloat("Roundness", &vignette.roundness, 0.0f, 1.0f);
+    ImGui::SliderFloat("Feather", &vignette.feather, 0.0f, 1.0f);
+    ImGui::TreePop();
+  }
+
+  ImGui::PopItemWidth();
 }
 
 void GroupsGui(const mjModel* model, mjvOption* vis_options, float min_width) {
@@ -1841,8 +2030,9 @@ void NoiseGui(StepControl* step_control) {
 }
 
 // Slider row with a clipped label and a right-aligned reset button; the
-// button is disabled while the value is at its reset target.
-static void SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtNum max,
+// button is disabled while the value is at its reset target. Returns true if
+// the user changed the value via the slider or reset button.
+static bool SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtNum max,
                                mjtNum reset) {
   const float btn = ImGui::GetFrameHeight();
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
@@ -1851,7 +2041,7 @@ static void SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtN
   ImGui::SetNextItemWidth(usable * 0.5f);
   char hidden[104];
   std::snprintf(hidden, sizeof(hidden), "##%s", name);
-  ImGui_Slider(hidden, value, min, max);
+  bool changed = ImGui_Slider(hidden, value, min, max);
   ImGui::SameLine();
   const ImVec2 clip_min = ImGui::GetCursorScreenPos();
   const ImVec2 clip_max(ImGui::GetWindowPos().x + usable_end, clip_min.y + ImGui::GetFrameHeight());
@@ -1861,8 +2051,10 @@ static void SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtN
   ImGui::BeginDisabled(*value == reset);
   if (ImGui_ResetButton(name)) {
     *value = reset;
+    changed = true;
   }
   ImGui::EndDisabled();
+  return changed;
 }
 
 void JointsGui(const mjModel* model, const mjData* data, const mjvOption* vis_options) {
@@ -1903,7 +2095,22 @@ void JointsGui(const mjModel* model, const mjData* data, const mjvOption* vis_op
 
 void ControlsGui(const mjModel* model, mjData* data, const mjvOption* vis_options) {
   if (ImGui::Button("Clear All")) {
-    mj_resetCtrl(model, data);
+    if (model->nu > 0 && (model->opt.enableflags & mjENBL_SLEEP)) {
+      std::vector<mjtNum> prev_ctrl(data->ctrl, data->ctrl + model->nu);
+      mj_resetCtrl(model, data);
+      for (int i = 0; i < model->nactuator; ++i) {
+        int uadr = model->actuator_ctrladr[i];
+        int unum = model->actuator_ctrlnum[i];
+        for (int k = 0; k < unum; ++k) {
+          if (data->ctrl[uadr + k] != prev_ctrl[uadr + k]) {
+            mj_wake(model, data, mjOBJ_ACTUATOR, i);
+            break;
+          }
+        }
+      }
+    } else {
+      mj_resetCtrl(model, data);
+    }
   }
 
   char name[100];
@@ -1942,7 +2149,9 @@ void ControlsGui(const mjModel* model, mjData* data, const mjvOption* vis_option
         min = model->actuator_ctrlrange[2 * j + 0];
         max = model->actuator_ctrlrange[2 * j + 1];
       }
-      SliderRowWithReset(name, &data->ctrl[j], min, max, mju_clip(0.0, min, max));
+      if (SliderRowWithReset(name, &data->ctrl[j], min, max, mju_clip(0.0, min, max))) {
+        mj_wake(model, data, mjOBJ_ACTUATOR, i);
+      }
     }
   }
 }

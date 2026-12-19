@@ -118,6 +118,16 @@ def quat_inv(quat: wp.quat) -> wp.quat:
 
 
 @wp.func
+def normalize_quat(q: wp.quat) -> wp.quat:
+  """Normalizes a (w, x, y, z) quaternion, returning identity below MJ_MINVAL."""
+  # Match mju_normalize4: wp.normalize assumes (x, y, z, w) and returns (0, 0, 0, 1) at zero norm.
+  norm = wp.length(q)
+  if norm < types.MJ_MINVAL:
+    return wp.quat(1.0, 0.0, 0.0, 0.0)
+  return q * (1.0 / norm)
+
+
+@wp.func
 def inert_vec(i: types.vec10, v: wp.spatial_vector) -> wp.spatial_vector:
   """mju_mulInertVec: multiply 6D vector (rotation, translation) by 6D inertia matrix."""
   return wp.spatial_vector(
@@ -367,13 +377,26 @@ def safe_div(x: Any, y: Any) -> Any:
   return x / wp.where(y != 0.0, y, types.MJ_MINVAL)
 
 
+# TODO(team): Remove once the minimum warp-lang version includes NVIDIA/warp#2291
+# (verify its !(ret <= kEps) guard matches x > 0.0 expectations when removing).
+@wp.func
+def safe_sqrt(x: float) -> float:
+  """Returns sqrt(x) with a zero adjoint at x == 0."""
+  return wp.sqrt(x)
+
+
+@wp.func_grad(safe_sqrt)
+def _adj_safe_sqrt(x: float, adj_ret: float):
+  if x > 0.0:
+    wp.adjoint[x] += adj_ret / (2.0 * wp.sqrt(x))
+
+
 @wp.func
 def upper_tri_index(n: int, i: int, j: int) -> int:
   """Returns index of a_ij = a_ji in upper triangular matrix (excluding diagonal)."""
   return (i * (2 * n - i - 3)) // 2 + j - 1
 
 
-@wp.func
 def upper_trid_index(n: int, i: int, j: int) -> int:
   """Returns index of a_ij = a_ji in upper triangular matrix (including diagonal)."""
   if j < i:

@@ -25,6 +25,7 @@
 #include <math/vec4.h>
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
+#include "render/filament/support/mesh_util.h"
 #include "render/filament/support/mjrf_ptr.h"
 
 namespace mujoco {
@@ -53,60 +54,58 @@ void ModelDecorations::Clear() {
   meshes_.clear();
 }
 
-static mat4 CalcClipFromWorld(const mjModel* model, const mjData* data,
-                              mjvCamera mjv_camera, const mjrRect& viewport) {
-  if (mjv_camera.type == mjCAMERA_TRACKING) {
-    int bid = mjv_camera.trackbodyid;
-    if (bid < 0 || bid >= model->nbody) {
-      mju_error("track body id is outside valid range");
-    }
-    mju_copy3(mjv_camera.lookat, data->subtree_com + 3 * bid);
-  }
-
-  mjtNum headpos[3], forward[3], up[3];
-  mjv_cameraFrame(headpos, forward, up, nullptr, data, &mjv_camera);
-  float zver[2], zhor[2], zclip[2] = {0, 0};
-  mjv_cameraFrustum(zver, zhor, zclip, model, &mjv_camera);
-
-  const float frustum_top = zver[0];
-  const float frustum_bottom = -zver[1];
-  const float frustum_center = (zhor[1] - zhor[0]) / 2;
-  const float frustum_width = (zhor[1] + zhor[0]) / 2;
-  const float frustum_near = zclip[0];
-  const float frustum_far = zclip[1];
-
-  bool orthographic = mjv_camera.orthographic;
-  if (mjv_camera.type == mjCAMERA_FIXED) {
-    const int cid = mjv_camera.fixedcamid;
-    if (cid < 0 || cid >= model->ncam) {
-      mju_error("fixed camera id is outside valid range");
-    }
-    orthographic = model->cam_projection[cid] == mjPROJ_ORTHOGRAPHIC;
-  }
-
-  const float3 cam_pos{headpos[0], headpos[1], headpos[2]};
-  const float3 cam_fwd{forward[0], forward[1], forward[2]};
-  const float3 cam_up{up[0], up[1], up[2]};
+static mat4 CalcClipFromWorld(const mjrCamera& camera,
+                              const mjrRect& viewport) {
+  const float3 cam_pos{camera.pos[0], camera.pos[1], camera.pos[2]};
+  const float3 cam_fwd{camera.forward[0], camera.forward[1], camera.forward[2]};
+  const float3 cam_up{camera.up[0], camera.up[1], camera.up[2]};
   const float3 cam_at = cam_pos + cam_fwd;
-  const float aspect_ratio = (float)viewport.width / (float)viewport.height;
+  const float aspect_ratio =
+      viewport.height > 0 ? static_cast<float>(viewport.width) /
+                                static_cast<float>(viewport.height)
+                          : 1.0f;
   const float halfwidth =
-      frustum_width ? frustum_width
-                    : 0.5f * aspect_ratio * (frustum_top - frustum_bottom);
-  const float left = frustum_center - halfwidth;
-  const float right = frustum_center + halfwidth;
+      camera.frustum_width
+          ? camera.frustum_width
+          : 0.5f * aspect_ratio * (camera.frustum_top - camera.frustum_bottom);
+  const float left = camera.frustum_center - halfwidth;
+  const float right = camera.frustum_center + halfwidth;
 
   mat4 projection;
-  if (orthographic) {
-    projection = mat4::ortho(left, right, frustum_bottom, frustum_top,
-                             frustum_near, frustum_far);
+  if (camera.orthographic) {
+    projection = mat4::ortho(left, right, camera.frustum_bottom,
+                             camera.frustum_top, camera.frustum_near,
+                             camera.frustum_far);
   } else {
-    projection = mat4::frustum(left, right, frustum_bottom, frustum_top,
-                               frustum_near, frustum_far);
+    projection = mat4::frustum(left, right, camera.frustum_bottom,
+                               camera.frustum_top, camera.frustum_near,
+                               camera.frustum_far);
     projection[2][2] = -1.0f;
-    projection[3][2] = -2.0f * frustum_near;
+    projection[3][2] = -2.0f * camera.frustum_near;
   }
   const mat4 look_at = mat4::lookAt(cam_pos, cam_at, cam_up);
   return projection * inverse(look_at);
+}
+
+void ModelDecorations::ProjectLabels(const mjrCamera& camera,
+                                     const mjrRect& viewport,
+                                     DrawTextAtFn draw_text_at_fn) const {
+  if (!draw_text_at_fn) {
+    return;
+  }
+  const mat4 clip_from_world = CalcClipFromWorld(camera, viewport);
+  for (int i = 0; i < mjv_scene_.ngeom; ++i) {
+    const mjvGeom& geom = mjv_scene_.geoms[i];
+    if (geom.label[0] != 0) {
+      const float4 clip_pos =
+          clip_from_world *
+          float4(geom.pos[0], geom.pos[1], geom.pos[2], 1.0f);
+      if (clip_pos.w != 0.0f) {
+        const float3 pos = clip_pos.xyz / clip_pos.w;
+        draw_text_at_fn(geom.label, pos.x, pos.y, pos.z);
+      }
+    }
+  }
 }
 
 void ModelDecorations::Update(mjData* data, const mjvOption* vis_option,
@@ -116,34 +115,46 @@ void ModelDecorations::Update(mjData* data, const mjvOption* vis_option,
                               std::span<const mjvGeom> extra_geoms) {
   Clear();
 
+  const float3 offset = vis_option
+                            ? float3{vis_option->offset[0],
+                                     vis_option->offset[1],
+                                     vis_option->offset[2]}
+                            : float3{0.0f, 0.0f, 0.0f};
   const int nstack = model_->vis.quality.numstacks;
   const int nslice = model_->vis.quality.numslices;
   const int nquad = model_->vis.quality.numquads;
 
   // For decor rendering, we go through the mjvScene. Ideally, we would only
   // update the mjvGeoms in the scene, but the API is not capable of that.
-  mjv_updateScene(model_, data, vis_option, perturb, camera, mjCAT_ALL,
+  // With an offset, pass a copy of `camera`: mjv_updateScene would otherwise
+  // overwrite a tracking camera's lookat with a point that ignores the offset.
+  mjvCamera camera_copy;
+  mjvCamera* scene_camera = camera;
+  if (camera != nullptr && offset != float3{0.0f, 0.0f, 0.0f}) {
+    camera_copy = *camera;
+    scene_camera = &camera_copy;
+  }
+  mjv_updateScene(model_, data, vis_option, perturb, scene_camera, mjCAT_ALL,
                   &mjv_scene_);
   const int num_extra_geoms =
       std::min<int>(extra_geoms.size(), mjv_scene_.maxgeom - mjv_scene_.ngeom);
   for (int i = 0; i < num_extra_geoms; ++i) {
-    mjv_scene_.geoms[mjv_scene_.ngeom] = extra_geoms[i];
-    mjv_scene_.geoms[mjv_scene_.ngeom].category = mjCAT_DECOR;
+    mjvGeom& dst = mjv_scene_.geoms[mjv_scene_.ngeom];
+    dst = extra_geoms[i];
+    dst.category = mjCAT_DECOR;
+    dst.pos[0] += offset.x;
+    dst.pos[1] += offset.y;
+    dst.pos[2] += offset.z;
     ++mjv_scene_.ngeom;
   }
 
-  const mat4 clip_from_world =
-      CalcClipFromWorld(model_, data, *camera, viewport);
+  if (draw_text_at_fn && camera != nullptr) {
+    ProjectLabels(mjv_camera2GLCamera(model_, data, camera), viewport,
+                  std::move(draw_text_at_fn));
+  }
+
   for (int i = 0; i < mjv_scene_.ngeom; ++i) {
     const mjvGeom& geom = mjv_scene_.geoms[i];
-    if (draw_text_at_fn && geom.label[0] != 0) {
-      const float4 clip_pos =
-          clip_from_world * float4(geom.pos[0], geom.pos[1], geom.pos[2], 1.0f);
-      if (clip_pos.w != 0.0f) {
-        const float3 pos = clip_pos.xyz / clip_pos.w;
-        draw_text_at_fn(geom.label, pos.x, pos.y, pos.z);
-      }
-    }
 
     const mjtGeom geom_type = (mjtGeom)geom.type;
 
@@ -185,7 +196,7 @@ void ModelDecorations::Update(mjData* data, const mjvOption* vis_option,
           mjrf_setRenderableMaterial(vertex.get(), &material);
           mjrf_setRenderableSize(vertex.get(), size);
           mjrf_setRenderablePose(vertex.get(), mjv_scene_.flexvert + 3 * v,
-                                      rot);
+                                 rot);
           mjrf_addSceneRenderable(scene_, vertex.get());
           decorations_.push_back(std::move(vertex));
         }
@@ -274,6 +285,9 @@ void ModelDecorations::Update(mjData* data, const mjvOption* vis_option,
         data.user_data = nullptr;
 
         auto mesh = CreateMesh(ctx_, config);
+        if (!mesh) {
+          continue;
+        }
         mjrf_uploadMesh(mesh.get(), &data);
         meshes_.push_back(std::move(mesh));
 
@@ -290,16 +304,29 @@ void ModelDecorations::Update(mjData* data, const mjvOption* vis_option,
     mjrf_defaultRenderableParams(&params);
     auto renderable = CreateRenderable(ctx_, params);
 
-    mjrf_setRenderableGeomMesh(renderable.get(), geom_type, nstack, nslice,
-                               nquad);
+    float size[3] = {geom.size[0], geom.size[1], geom.size[2]};
+    if (geom_type == mjGEOM_DISC) {
+      // Discs are unit annuli with the inner radius baked into the mesh, so
+      // only scale the xy-plane by the outer radius.
+      const float inner = size[0] > 0 ? size[1] / size[0] : 0.0f;
+      auto disc_mesh = CreateDiscMesh(ctx_, inner, nslice, nquad);
+      if (!disc_mesh) {
+        continue;
+      }
+      meshes_.push_back(std::move(disc_mesh));
+      mjrf_setRenderableMesh(renderable.get(), meshes_.back().get(), 0, 0);
+      size[1] = size[0];
+      size[2] = 1.0f;
+    } else {
+      mjrf_setRenderableGeomMesh(renderable.get(), geom_type, nstack, nslice,
+                                 nquad);
+    }
     mjrf_setRenderablePose(renderable.get(), geom.pos, geom.mat);
     if (geom_type == mjGEOM_PLANE) {
       // Planes only define an xy size, so set the z-dimension to 1.0f.
-      const float size[3] = {geom.size[0], geom.size[1], 1.0f};
-      mjrf_setRenderableSize(renderable.get(), size);
-    } else {
-      mjrf_setRenderableSize(renderable.get(), geom.size);
+      size[2] = 1.0f;
     }
+    mjrf_setRenderableSize(renderable.get(), size);
 
     mjrfMaterial material;
     mjrf_defaultMaterial(&material);
