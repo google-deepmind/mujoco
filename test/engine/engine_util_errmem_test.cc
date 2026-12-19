@@ -462,21 +462,23 @@ TEST(MjDebugMacroTest, FilteredByProducerSideCheck) {
 // ========================= BaseName tests ===================================
 
 TEST(BaseNameTest, UnixPath) {
-  EXPECT_STREQ(BaseName("/path/to/file.c"), "file.c");
+  EXPECT_STREQ(mju_baseName("/path/to/file.c"), "file.c");
 }
 
 TEST(BaseNameTest, WindowsPath) {
-  EXPECT_STREQ(BaseName("C:\\path\\to\\file.c"), "file.c");
+  EXPECT_STREQ(mju_baseName("C:\\path\\to\\file.c"), "file.c");
 }
 
-TEST(BaseNameTest, NoSeparator) { EXPECT_STREQ(BaseName("file.c"), "file.c"); }
+TEST(BaseNameTest, NoSeparator) {
+  EXPECT_STREQ(mju_baseName("file.c"), "file.c");
+}
 
 TEST(BaseNameTest, MixedSeparators) {
-  EXPECT_STREQ(BaseName("/mixed\\path/file.c"), "file.c");
-  EXPECT_STREQ(BaseName("C:\\mixed/path\\file.c"), "file.c");
+  EXPECT_STREQ(mju_baseName("/mixed\\path/file.c"), "file.c");
+  EXPECT_STREQ(mju_baseName("C:\\mixed/path\\file.c"), "file.c");
 }
 
-TEST(BaseNameTest, EmptyString) { EXPECT_STREQ(BaseName(""), ""); }
+TEST(BaseNameTest, EmptyString) { EXPECT_STREQ(mju_baseName(""), ""); }
 
 // ========================= default handler topic filtering ==================
 

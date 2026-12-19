@@ -114,8 +114,9 @@ inline constexpr int geomtype_sz = 9;
 inline constexpr mjMap projection_map[] = {
   {"perspective",   mjPROJ_PERSPECTIVE},
   {"orthographic",  mjPROJ_ORTHOGRAPHIC},
+  {"fisheye",       mjPROJ_FISHEYE},
 };
-inline constexpr int projection_sz = 2;
+inline constexpr int projection_sz = 3;
 
 // enum camlight
 inline constexpr mjMap camlight_map[] = {
@@ -183,6 +184,13 @@ inline constexpr mjMap solver_map[] = {
 };
 inline constexpr int solver_sz = 3;
 
+// enum solmix
+inline constexpr mjMap solmix_map[] = {
+  {"average",  mjSOLMIX_AVERAGE},
+  {"series",   mjSOLMIX_SERIES},
+};
+inline constexpr int solmix_sz = 2;
+
 // enum equality
 inline constexpr mjMap equality_map[] = {
   {"connect",     mjEQ_CONNECT},
@@ -195,6 +203,14 @@ inline constexpr mjMap equality_map[] = {
   {"distance",    mjEQ_DISTANCE},
 };
 inline constexpr int equality_sz = 8;
+
+// enum tendonref
+inline constexpr mjMap tendonref_map[] = {
+  {"mean",   mjTENREF_MEAN},
+  {"first",  mjTENREF_FIRST},
+  {"last",   mjTENREF_LAST},
+};
+inline constexpr int tendonref_sz = 3;
 
 // enum texture
 inline constexpr mjMap texture_map[] = {
@@ -214,21 +230,34 @@ inline constexpr int colorspace_sz = 3;
 
 // enum builtin
 inline constexpr mjMap builtin_map[] = {
-  {"none",      mjBUILTIN_NONE},
-  {"gradient",  mjBUILTIN_GRADIENT},
-  {"checker",   mjBUILTIN_CHECKER},
-  {"flat",      mjBUILTIN_FLAT},
+  {"none",         mjBUILTIN_NONE},
+  {"gradient",     mjBUILTIN_GRADIENT},
+  {"checker",      mjBUILTIN_CHECKER},
+  {"flat",         mjBUILTIN_FLAT},
+  {"perlin",       mjBUILTIN_PERLIN},
+  {"waves",        mjBUILTIN_WAVES},
+  {"pyramid",      mjBUILTIN_PYRAMID},
+  {"ramp",         mjBUILTIN_RAMP},
+  {"dome",         mjBUILTIN_DOME},
+  {"voronoi",      mjBUILTIN_VORONOI},
+  {"voronoiedge",  mjBUILTIN_VORONOI_EDGE},
+  {"voronoicell",  mjBUILTIN_VORONOI_CELL},
+  {"dunes",        mjBUILTIN_DUNES},
+  {"brick",        mjBUILTIN_BRICK},
+  {"craters",      mjBUILTIN_CRATERS},
+  {"uniform",      mjBUILTIN_UNIFORM},
 };
-inline constexpr int builtin_sz = 4;
+inline constexpr int builtin_sz = 16;
 
 // enum mark
 inline constexpr mjMap mark_map[] = {
-  {"none",    mjMARK_NONE},
-  {"edge",    mjMARK_EDGE},
-  {"cross",   mjMARK_CROSS},
-  {"random",  mjMARK_RANDOM},
+  {"none",     mjMARK_NONE},
+  {"edge",     mjMARK_EDGE},
+  {"cross",    mjMARK_CROSS},
+  {"random",   mjMARK_RANDOM},
+  {"contour",  mjMARK_CONTOUR},
 };
-inline constexpr int mark_sz = 4;
+inline constexpr int mark_sz = 5;
 
 // enum actuatortype
 inline constexpr mjMap actuatortype_map[] = {
@@ -480,6 +509,14 @@ inline constexpr mjMap flexself_map[] = {
 };
 inline constexpr int flexself_sz = 5;
 
+// enum fricmix
+inline constexpr mjMap fricmix_map[] = {
+  {"max",        mjFRICMIX_MAX},
+  {"geometric",  mjFRICMIX_GEOMETRIC},
+  {"min",        mjFRICMIX_MIN},
+};
+inline constexpr int fricmix_sz = 3;
+
 // enum elastic2d
 inline constexpr mjMap elastic2d_map[] = {
   {"none",     0},
@@ -503,6 +540,14 @@ inline constexpr mjMap flexeq_map[] = {
   {"strain",  3},
 };
 inline constexpr int flexeq_sz = 3;
+
+// enum adhesionside
+inline constexpr mjMap adhesionside_map[] = {
+  {"both",  0},
+  {"pos",   1},
+  {"neg",   2},
+};
+inline constexpr int adhesionside_sz = 3;
 // clang-format on
 
 #endif  // MUJOCO_SRC_XML_GENERATED_MJCF_MAP_H_

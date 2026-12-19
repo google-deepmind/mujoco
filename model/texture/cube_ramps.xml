@@ -1,0 +1,47 @@
+<mujoco model="Cube color ramps">
+  <statistic center="0 0 0.38" extent="2.45"/>
+  <visual>
+    <global elevation="-16" offwidth="1280" offheight="720"/>
+    <headlight ambient="0.26 0.26 0.28" diffuse="0.26 0.26 0.26" specular="0.08 0.08 0.08"/>
+    <rgba haze="0.69 0.74 0.80 1"/>
+  </visual>
+
+  <!-- Cube-mapped procedural gradient textures (run along local +Y, so the
+       spheres are rotated ~90 deg around X plus a slight axial tilt). Left:
+       5-stop Oklab ramp with white contour lines (width="256" keeps 1-px
+       contour lines readable at thumbnail scale). Right: repeated stops
+       creating crisp stepped latitude bands. -->
+  <asset>
+    <texture type="skybox" builtin="gradient" width="128" height="768"
+             colors="0.34 0.48 0.68  0.69 0.74 0.80  0.48 0.50 0.54"/>
+    <texture name="grid" type="2d" builtin="checker" width="512" height="512"
+             rgb1="0.72 0.74 0.77" rgb2="0.64 0.67 0.71"/>
+    <material name="floor" texture="grid" texrepeat="2 2" texuniform="true"
+              reflectance="0.24" specular="0.10" shininess="0.25"
+              roughness="0.72" metallic="0.0"/>
+
+    <texture name="contoured" type="cube" builtin="gradient" width="256" height="1536"
+             colors="0.10 0.16 0.42  0.10 0.42 0.56  0.18 0.56 0.42  0.78 0.36 0.18  0.34 0.14 0.28"
+             stops="0 0.24 0.48 0.72 1"
+             mark="contour" markrgb="0.98 0.97 0.95"/>
+    <texture name="banded" type="cube" builtin="gradient" width="512" height="3072"
+             colors="0.86 0.88 0.90  0.86 0.88 0.90  0.18 0.44 0.72  0.18 0.44 0.72
+                     0.14 0.60 0.50  0.14 0.60 0.50  0.90 0.60 0.18  0.90 0.60 0.18
+                     0.76 0.28 0.20  0.76 0.28 0.20"
+             stops="0 0.20 0.20 0.42 0.42 0.58 0.58 0.80 0.80 1"/>
+
+    <material name="contoured" texture="contoured" specular="0.12" shininess="0.20"/>
+    <material name="banded" texture="banded" specular="0.12" shininess="0.20"/>
+  </asset>
+
+  <worldbody>
+    <light name="key" type="directional" pos="-2.2 -2.6 4.2" dir="0.42 0.50 -0.76"
+           diffuse="0.90 0.88 0.84" specular="0.18 0.18 0.18"/>
+
+    <geom name="floor" type="plane" size="0 0 0.05" material="floor"/>
+    <geom name="contoured" type="sphere" size="0.54" pos="-0.74 0 0.54"
+          euler="108 -14 0" material="contoured"/>
+    <geom name="banded" type="sphere" size="0.54" pos="0.74 0 0.54"
+          euler="108 14 0" material="banded"/>
+  </worldbody>
+</mujoco>

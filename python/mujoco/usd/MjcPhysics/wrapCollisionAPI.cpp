@@ -16,13 +16,13 @@
 
 #include <string>
 
-#include "pxr/external/boost/python.hpp"
 #include <mujoco/experimental/usd/mjcPhysics/collisionAPI.h>
 #include <pxr/base/tf/pyAnnotatedBoolResult.h>
 #include <pxr/base/tf/pyContainerConversions.h>
 #include <pxr/base/tf/pyResultConversions.h>
 #include <pxr/base/tf/pyUtils.h>
 #include <pxr/base/tf/wrapTypeHelpers.h>
+#include <pxr/external/boost/python.hpp>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/usd/pyConversions.h>
 #include <pxr/usd/usd/schemaBase.h>
@@ -63,12 +63,6 @@ static UsdAttribute _CreateConDimAttr(MjcPhysicsCollisionAPI& self,
                                       object defaultVal, bool writeSparsely) {
   return self.CreateConDimAttr(
       UsdPythonToSdfType(defaultVal, SdfValueTypeNames->Int), writeSparsely);
-}
-
-static UsdAttribute _CreateSolMixAttr(MjcPhysicsCollisionAPI& self,
-                                      object defaultVal, bool writeSparsely) {
-  return self.CreateSolMixAttr(
-      UsdPythonToSdfType(defaultVal, SdfValueTypeNames->Double), writeSparsely);
 }
 
 static UsdAttribute _CreateSolRefAttr(MjcPhysicsCollisionAPI& self,
@@ -163,10 +157,6 @@ void wrapMjcPhysicsCollisionAPI() {
 
       .def("GetConDimAttr", &This::GetConDimAttr)
       .def("CreateConDimAttr", &_CreateConDimAttr,
-           (arg("defaultValue") = object(), arg("writeSparsely") = false))
-
-      .def("GetSolMixAttr", &This::GetSolMixAttr)
-      .def("CreateSolMixAttr", &_CreateSolMixAttr,
            (arg("defaultValue") = object(), arg("writeSparsely") = false))
 
       .def("GetSolRefAttr", &This::GetSolRefAttr)

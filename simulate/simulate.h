@@ -122,6 +122,7 @@ class Simulate {
   std::vector<std::string>                              jnt_names_;
 
   std::vector<int>                                      actuator_group_;
+  std::vector<int>                                      ctrl_actuator_;
   std::vector<std::optional<std::pair<mjtNum, mjtNum>>> actuator_ctrlrange_;
   std::vector<std::string>                              actuator_names_;
 
@@ -257,6 +258,9 @@ class Simulate {
   // control noise
   double ctrl_noise_std  = 0.0;
   double ctrl_noise_rate = 0.0;
+
+  // field of view shown in the UI: degrees if perspective, view height if orthographic
+  float fov_ = 45.0f;
 
   // watch
   char field[mjMAXUITEXT] = "qpos";

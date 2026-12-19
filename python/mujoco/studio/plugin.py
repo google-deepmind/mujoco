@@ -49,8 +49,11 @@ from mujoco.studio import messages
 from mujoco.studio import viewer_handle
 from mujoco.studio import viewer_protocol
 
-# The lifecycle events that hand plugins their host, re-exported from the
-# modules that dispatch them so plugin authors only need this module.
+# The lifecycle events and hosted-GUI types that connect plugins to their host,
+# re-exported so plugin authors only need this module.
+BuildGuiFn = messages.BuildGuiFn
+GuiShapeHint = messages.GuiShapeHint
+HostedGui = messages.HostedGui
 SimInitEvent = viewer_handle.SimInitEvent
 ViewerInitEvent = viewer_protocol.ViewerInitEvent
 ThemeEvent = viewer_protocol.ThemeEvent
@@ -90,6 +93,10 @@ class ViewerPlugin:
   Automatically caches ``self.viewer`` (``self._viewer``) when
   ``ViewerInitEvent`` is dispatched; stored as a class attribute default so
   subclasses needn't call ``super().__init__()``.
+
+  Subclasses that want app-managed visibility toggles and layout (docking,
+  tiling, tabs, tree sections, etc.) can submit widgets via
+  `self.submit_hosted_gui(name, build_gui)` inside `BuildGuiEvent`.
   """
 
   _viewer: viewer_protocol.Viewer | None = None
@@ -102,6 +109,25 @@ class ViewerPlugin:
   @viewer.setter
   def viewer(self, value: viewer_protocol.Viewer | None) -> None:
     self._viewer = value
+
+  def submit_hosted_gui(
+      self,
+      name: str,
+      build_gui: BuildGuiFn,
+      *,
+      default_open: bool = True,
+      description: str = '',
+      shape_hint: GuiShapeHint | None = None,
+  ) -> HostedGui:
+    """Queues an app-hosted GUI (see Viewer.submit_hosted_gui)."""
+    return self.viewer.submit_hosted_gui(
+        name,
+        build_gui,
+        default_open=default_open,
+        description=description,
+        shape_hint=shape_hint,
+        owner=self,
+    )
 
   # Prefixed so a subclass defining its own ``_on_viewer_init`` or
   # ``on_viewer_init`` doesn't shadow this handler (handlers are discovered by

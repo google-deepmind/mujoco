@@ -22,7 +22,9 @@ if(NOT (Python3_Development_FOUND AND Python3_LIBRARIES))
 endif()
 
 get_filename_component(DEPS_DIR "${CMAKE_BINARY_DIR}/../../../../build/_deps" ABSOLUTE)
+# Keep in sync with cmake/populate_dep_cache.py.
 set(OPENUSD_TAG v25.11)
+set(OPENUSD_TBB_ARCHIVES v2020.3.1.zip v2020.3.zip tbb-2020.3-win.zip v2021.12.0.zip)
 set(OPENUSD_TARBALL "${MUJOCO_CMAKE_DEP_CACHE}/openusd-${OPENUSD_TAG}.tar.gz")
 
 set(OPENUSD_PYTHON_VERSION "${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}")
@@ -44,7 +46,7 @@ endif()
 if(MUJOCO_CMAKE_DEP_CACHE AND EXISTS "${OPENUSD_TARBALL}")
   set(OPENUSD_SOURCE_ARGS URL "${OPENUSD_TARBALL}")
   file(MAKE_DIRECTORY "${DEPS_DIR}/openusd-build/src")
-  foreach(tbb_archive v2020.3.1.zip v2020.3.zip tbb-2020.3-win.zip v2021.12.0.zip)
+  foreach(tbb_archive ${OPENUSD_TBB_ARCHIVES})
     if(EXISTS "${MUJOCO_CMAKE_DEP_CACHE}/${tbb_archive}")
       configure_file(
         "${MUJOCO_CMAKE_DEP_CACHE}/${tbb_archive}"
