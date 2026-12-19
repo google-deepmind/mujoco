@@ -10701,6 +10701,54 @@ TEST_F(MujocoTest, EncodeMjbContentType) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(MujocoTest, ReplicateFileSkin) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <skin file="triangle_bone.skn"/>
+    </asset>
+    <worldbody>
+      <replicate count="2" offset="1 0 0" sep="-">
+        <body name="box">
+          <geom size=".1"/>
+        </body>
+      </replicate>
+    </worldbody>
+  </mujoco>)";
+
+  auto vfs = std::make_unique<mjVFS>();
+  mj_defaultVFS(vfs.get());
+  ASSERT_EQ(
+      mj_addFileVFS(vfs.get(), GetTestDataFilePath("user/testdata").c_str(),
+                    "triangle_bone.skn"),
+      0);
+
+  auto check_skins = [](const mjModel* model) {
+    ASSERT_EQ(model->nskin, 2);
+    for (int i = 0; i < 2; i++) {
+      ASSERT_EQ(model->skin_bonenum[i], 1);
+      EXPECT_STREQ(mj_id2name(model, mjOBJ_BODY,
+                              model->skin_bonebodyid[model->skin_boneadr[i]]),
+                   i == 0 ? "box-0" : "box-1");
+    }
+  };
+
+  std::array<char, 1000> error;
+  std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)> spec(
+      mj_parseXMLString(xml, vfs.get(), error.data(), error.size()),
+      mj_deleteSpec);
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  MjModelPtr model(mj_compile(spec.get(), vfs.get()));
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec.get());
+  check_skins(model.get());
+
+  std::string saved = SaveAndReadXml(spec.get());
+  MjModelPtr reloaded = LoadModelFromString(saved, error.data(), error.size());
+  ASSERT_THAT(reloaded, NotNull()) << error.data();
+  check_skins(reloaded.get());
+  mj_deleteVFS(vfs.get());
+}
+
 // replicate does not duplicate file-backed skins with empty bone lists on
 // self-attach
 TEST_F(MujocoTest, ReplicateFileSkinDoesNotDuplicateSkin) {
