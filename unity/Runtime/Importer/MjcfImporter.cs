@@ -360,6 +360,19 @@ public class MjcfImporter {
       case "jointlimitfrc":
         sensorType = typeof(MjJointScalarSensor);
         break;
+      case "tendonpos":
+      case "tendonvel":
+      case "tendonlimitpos":
+      case "tendonlimitvel":
+      case "tendonlimitfrc":
+        sensorType = typeof(MjTendonScalarSensor);
+        break;
+      case "ballquat":
+        sensorType = typeof(MjBallQuaternionSensor);
+        break;
+      case "ballangvel":
+        sensorType = typeof(MjBallAngularVelocitySensor);
+        break;
       case "touch":
       case "rangefinder":
         sensorType = typeof(MjSiteScalarSensor);
