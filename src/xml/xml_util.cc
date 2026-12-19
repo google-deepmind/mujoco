@@ -89,7 +89,8 @@ optional<T> ParseInfOrNan(const string& s) {
 FilePath ResolveFilePath(XMLElement*     e,
                          const FilePath& filename,
                          const FilePath& dir,
-                         const mjVFS*    vfs) {
+                         const mjVFS*    vfs,
+                         bool            qualify = false) {
   string path = "";
   if (filename.IsAbs()) { return filename; }
 
@@ -99,7 +100,7 @@ FilePath ResolveFilePath(XMLElement*     e,
   mjResource* resource = mju_openResource("", fullname.c_str(), vfs, nullptr, 0);
   if (resource != nullptr) {
     mju_closeResource(resource);
-    return filename;
+    return qualify ? fullname : filename;
   }
 
   XMLElement* parent = e->Parent()->ToElement();
@@ -110,6 +111,7 @@ FilePath ResolveFilePath(XMLElement*     e,
       break;
     }
   }
+  if (qualify && path.empty()) { return fullname; }
   return FilePath(path) + filename;
 }
 
@@ -928,6 +930,12 @@ optional<FilePath> mjXUtil::ReadAttrFile(
   if (!maybe_str.has_value()) { return std::nullopt; }
   FilePath filename(maybe_str.value());
   return ResolveFilePath(elem, filename, dir, vfs);
+}
+
+FilePath mjXUtil::ReadAttrFilePath(XMLElement* elem, const char* attr,
+                                  const mjVFS* vfs, const FilePath& dir) {
+  FilePath filename(ReadAttrStr(elem, attr, /*required=*/true).value());
+  return ResolveFilePath(elem, filename, dir, vfs, /*qualify=*/true);
 }
 
 // if attribute is present, return numerical value of attribute

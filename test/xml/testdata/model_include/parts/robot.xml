@@ -1,0 +1,10 @@
+<mujoco>
+  <asset>
+    <model name="main" file="main_child.xml"/>
+    <model name="local" file="local_child.xml"/>
+  </asset>
+  <worldbody>
+    <attach model="main" body="body" prefix="from_main_"/>
+    <attach model="local" body="body" prefix="from_include_"/>
+  </worldbody>
+</mujoco>

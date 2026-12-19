@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <string>
@@ -92,6 +93,24 @@ TEST_F(XMLReaderTest, SchemaLocationHeaderAccepted) {
   MjModelPtr bad = LoadModelFromString(xml, error.data(), error.size());
   ASSERT_THAT(bad.get(), IsNull());
   EXPECT_THAT(error.data(), HasSubstr("unrecognized attribute: 'xsi:type'"));
+}
+
+TEST_F(XMLReaderTest, ModelAssetPathInInclude) {
+  const std::filesystem::path path =
+      GetTestDataFilePath("xml/testdata/model_include/scene.xml");
+  // The old path computation accidentally worked with an absolute path.
+  const std::filesystem::path relative =
+      path.is_absolute() ? path.lexically_relative(std::filesystem::current_path())
+                         : path;
+  ASSERT_FALSE(relative.empty());
+
+  std::array<char, 1024> error;
+  MjModelPtr model(
+      mj_loadXML(relative.generic_string().c_str(), nullptr, error.data(),
+                   error.size()));
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_GE(mj_name2id(model.get(), mjOBJ_BODY, "from_main_body"), 0);
+  EXPECT_GE(mj_name2id(model.get(), mjOBJ_BODY, "from_include_body"), 0);
 }
 
 TEST_F(XMLReaderTest, AuthoredFromXml) {
