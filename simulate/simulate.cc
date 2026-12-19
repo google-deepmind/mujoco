@@ -1392,85 +1392,85 @@ void AlignAndScaleView(mj::Simulate* sim, const mjModel* m) {
 
 // copy state to clipboard as key
 void CopyKey(mj::Simulate* sim, const mjModel* m, const mjData* d, bool fp) {
-  char        clipboard[5000] = "<key\n";
+  std::string clipboard = "<key\n";
   char        buf[200];
   const char  p_regular[] = "%g";
   const char  p_full[]    = "%-22.16g";
   const char* format      = fp ? p_full : p_regular;
 
   // time
-  mju::strcat_arr(clipboard, "  time=\"");
+  clipboard += "  time=\"";
   mju::sprintf_arr(buf, format, d->time);
-  mju::strcat_arr(clipboard, buf);
+  clipboard += buf;
 
   // qpos
-  mju::strcat_arr(clipboard, "\"\n  qpos=\"");
+  clipboard += "\"\n  qpos=\"";
   for (int i = 0; i < m->nq; i++) {
     mju::sprintf_arr(buf, format, d->qpos[i]);
     if (i < m->nq - 1) mju::strcat_arr(buf, " ");
-    mju::strcat_arr(clipboard, buf);
+    clipboard += buf;
   }
 
   // qvel
-  mju::strcat_arr(clipboard, "\"\n  qvel=\"");
+  clipboard += "\"\n  qvel=\"";
   for (int i = 0; i < m->nv; i++) {
     mju::sprintf_arr(buf, format, d->qvel[i]);
     if (i < m->nv - 1) mju::strcat_arr(buf, " ");
-    mju::strcat_arr(clipboard, buf);
+    clipboard += buf;
   }
 
   // act
   if (m->na > 0) {
-    mju::strcat_arr(clipboard, "\"\n  act=\"");
+    clipboard += "\"\n  act=\"";
     for (int i = 0; i < m->na; i++) {
       mju::sprintf_arr(buf, format, d->act[i]);
       if (i < m->na - 1) mju::strcat_arr(buf, " ");
-      mju::strcat_arr(clipboard, buf);
+      clipboard += buf;
     }
   }
 
   // ctrl
   if (m->nu > 0) {
-    mju::strcat_arr(clipboard, "\"\n  ctrl=\"");
+    clipboard += "\"\n  ctrl=\"";
     for (int i = 0; i < m->nu; i++) {
       mju::sprintf_arr(buf, format, d->ctrl[i]);
       if (i < m->nu - 1) mju::strcat_arr(buf, " ");
-      mju::strcat_arr(clipboard, buf);
+      clipboard += buf;
     }
   }
 
   if (m->nmocap > 0) {
     // mocap_pos
-    mju::strcat_arr(clipboard, "\"\n  mpos=\"");
+    clipboard += "\"\n  mpos=\"";
     for (int i = 0; i < 3 * m->nmocap; i++) {
       mju::sprintf_arr(buf, format, d->mocap_pos[i]);
       if (i < 3 * m->nmocap - 1) mju::strcat_arr(buf, " ");
-      mju::strcat_arr(clipboard, buf);
+      clipboard += buf;
     }
 
     // mocap_quat
-    mju::strcat_arr(clipboard, "\"\n  mquat=\"");
+    clipboard += "\"\n  mquat=\"";
     for (int i = 0; i < 4 * m->nmocap; i++) {
       mju::sprintf_arr(buf, format, d->mocap_quat[i]);
       if (i < 4 * m->nmocap - 1) mju::strcat_arr(buf, " ");
-      mju::strcat_arr(clipboard, buf);
+      clipboard += buf;
     }
   }
 
   // plastic
   if (m->nplastic > 0) {
-    mju::strcat_arr(clipboard, "\"\n  plastic=\"");
+    clipboard += "\"\n  plastic=\"";
     for (int i = 0; i < m->nplastic; i++) {
       mju::sprintf_arr(buf, format, d->plastic[i]);
       if (i < m->nplastic - 1) mju::strcat_arr(buf, " ");
-      mju::strcat_arr(clipboard, buf);
+      clipboard += buf;
     }
   }
 
-  mju::strcat_arr(clipboard, "\"\n/>");
+  clipboard += "\"\n/>";
 
   // copy to clipboard
-  sim->platform_ui->SetClipboardString(clipboard);
+  sim->platform_ui->SetClipboardString(clipboard.c_str());
 }
 
 // millisecond timer, for MuJoCo built-in profiler
