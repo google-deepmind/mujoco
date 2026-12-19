@@ -104,6 +104,12 @@
          .. grid-item::
             :ref:`actuatorgroupdisable<option-actuatorgroupdisable>`
 
+         .. grid-item::
+            :ref:`fricmix<option-fricmix>`
+
+         .. grid-item::
+            :ref:`solmix<option-solmix>`
+
 
       .. dropdown:: :ref:`flag<option-flag>` :octicon:`dot`
 
@@ -193,6 +199,9 @@
 
             .. grid-item::
                :ref:`speculative<option-flag-speculative>`
+
+            .. grid-item::
+               :ref:`primalnoslip<option-flag-primalnoslip>`
 
 
    .. dropdown:: :ref:`compiler<compiler>` |*|
@@ -411,6 +420,9 @@
                :ref:`face<asset-mesh-face>`
 
             .. grid-item::
+               :ref:`facetexcoord<asset-mesh-facetexcoord>`
+
+            .. grid-item::
                :ref:`refpos<asset-mesh-refpos>`
 
             .. grid-item::
@@ -475,6 +487,9 @@
 
             .. grid-item::
                :ref:`file<asset-hfield-file>`
+
+            .. grid-item::
+               :ref:`texture<asset-hfield-texture>`
 
             .. grid-item::
                :ref:`nrow<asset-hfield-nrow>`
@@ -600,6 +615,12 @@
                :ref:`rgb2<asset-texture-rgb2>`
 
             .. grid-item::
+               :ref:`colors<asset-texture-colors>`
+
+            .. grid-item::
+               :ref:`stops<asset-texture-stops>`
+
+            .. grid-item::
                :ref:`mark<asset-texture-mark>`
 
             .. grid-item::
@@ -607,6 +628,33 @@
 
             .. grid-item::
                :ref:`random<asset-texture-random>`
+
+            .. grid-item::
+               :ref:`frequency<asset-texture-frequency>`
+
+            .. grid-item::
+               :ref:`seed<asset-texture-seed>`
+
+            .. grid-item::
+               :ref:`warp<asset-texture-warp>`
+
+            .. grid-item::
+               :ref:`clip<asset-texture-clip>`
+
+            .. grid-item::
+               :ref:`power<asset-texture-power>`
+
+            .. grid-item::
+               :ref:`levels<asset-texture-levels>`
+
+            .. grid-item::
+               :ref:`softness<asset-texture-softness>`
+
+            .. grid-item::
+               :ref:`invert<asset-texture-invert>`
+
+            .. grid-item::
+               :ref:`params<asset-texture-params>`
 
             .. grid-item::
                :ref:`width<asset-texture-width>`
@@ -1149,6 +1197,9 @@
                :ref:`sensorsize<body-camera-sensorsize>`
 
             .. grid-item::
+               :ref:`distortion<body-camera-distortion>`
+
+            .. grid-item::
                :ref:`user<body-camera-user>`
 
 
@@ -1252,6 +1303,9 @@
 
             .. grid-item::
                :ref:`name<body-flexcomp-name>`
+
+            .. grid-item::
+               :ref:`class<body-flexcomp-class>`
 
             .. grid-item::
                :ref:`type<body-flexcomp-type>`
@@ -1431,7 +1485,13 @@
                   :ref:`activelayers<flexcomp-contact-activelayers>`
 
                .. grid-item::
-                  :ref:`passive<flexcomp-contact-passive>`
+                  :ref:`adhesion<flexcomp-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flexcomp-contact-adhesionside>`
+
+               .. grid-item::
+                  :ref:`ipc<flexcomp-contact-ipc>`
 
 
          .. dropdown:: :ref:`pin<flexcomp-pin>` |*|
@@ -1486,6 +1546,9 @@
 
             .. grid-item::
                :ref:`name<deformable-flex-name>`
+
+            .. grid-item::
+               :ref:`class<deformable-flex-class>`
 
             .. grid-item::
                :ref:`group<deformable-flex-group>`
@@ -1575,7 +1638,13 @@
                   :ref:`activelayers<flex-contact-activelayers>`
 
                .. grid-item::
-                  :ref:`passive<flex-contact-passive>`
+                  :ref:`adhesion<flex-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flex-contact-adhesionside>`
+
+               .. grid-item::
+                  :ref:`ipc<flex-contact-ipc>`
 
 
          .. dropdown:: :ref:`edge<flex-edge>` :octicon:`dot`
@@ -1974,6 +2043,9 @@
                :ref:`frictionloss<tendon-spatial-frictionloss>`
 
             .. grid-item::
+               :ref:`tensionref<tendon-spatial-tensionref>`
+
+            .. grid-item::
                :ref:`springlength<tendon-spatial-springlength>`
 
             .. grid-item::
@@ -2012,6 +2084,9 @@
                .. grid-item::
                   :ref:`site<spatial-site-site>`
 
+               .. grid-item::
+                  :ref:`capstan<spatial-site-capstan>`
+
 
          .. dropdown:: :ref:`geom<spatial-geom>` |*|
 
@@ -2023,6 +2098,12 @@
 
                .. grid-item::
                   :ref:`sidesite<spatial-geom-sidesite>`
+
+               .. grid-item::
+                  :ref:`turns<spatial-geom-turns>`
+
+               .. grid-item::
+                  :ref:`capstan<spatial-geom-capstan>`
 
 
          .. dropdown:: :ref:`pulley<spatial-pulley>` |*|
@@ -4661,6 +4742,12 @@
             .. grid-item::
                :ref:`body2<sensor-distance-body2>`
 
+            .. grid-item::
+               :ref:`site1<sensor-distance-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-distance-site2>`
+
 
       .. dropdown:: :ref:`normal<sensor-normal>` |*|
 
@@ -4703,6 +4790,12 @@
             .. grid-item::
                :ref:`body2<sensor-normal-body2>`
 
+            .. grid-item::
+               :ref:`site1<sensor-normal-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-normal-site2>`
+
 
       .. dropdown:: :ref:`fromto<sensor-fromto>` |*|
 
@@ -4744,6 +4837,12 @@
 
             .. grid-item::
                :ref:`body2<sensor-fromto-body2>`
+
+            .. grid-item::
+               :ref:`site1<sensor-fromto-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-fromto-site2>`
 
 
       .. dropdown:: :ref:`contact<sensor-contact>` |*|
@@ -5364,6 +5463,12 @@
                :ref:`rgb2<default-texture-rgb2>`
 
             .. grid-item::
+               :ref:`colors<default-texture-colors>`
+
+            .. grid-item::
+               :ref:`stops<default-texture-stops>`
+
+            .. grid-item::
                :ref:`mark<default-texture-mark>`
 
             .. grid-item::
@@ -5371,6 +5476,33 @@
 
             .. grid-item::
                :ref:`random<default-texture-random>`
+
+            .. grid-item::
+               :ref:`frequency<default-texture-frequency>`
+
+            .. grid-item::
+               :ref:`seed<default-texture-seed>`
+
+            .. grid-item::
+               :ref:`warp<default-texture-warp>`
+
+            .. grid-item::
+               :ref:`clip<default-texture-clip>`
+
+            .. grid-item::
+               :ref:`power<default-texture-power>`
+
+            .. grid-item::
+               :ref:`levels<default-texture-levels>`
+
+            .. grid-item::
+               :ref:`softness<default-texture-softness>`
+
+            .. grid-item::
+               :ref:`invert<default-texture-invert>`
+
+            .. grid-item::
+               :ref:`params<default-texture-params>`
 
             .. grid-item::
                :ref:`width<default-texture-width>`
@@ -5727,6 +5859,9 @@
                :ref:`sensorsize<default-camera-sensorsize>`
 
             .. grid-item::
+               :ref:`distortion<default-camera-distortion>`
+
+            .. grid-item::
                :ref:`user<default-camera-user>`
 
 
@@ -5785,6 +5920,123 @@
 
             .. grid-item::
                :ref:`mode<default-light-mode>`
+
+
+      .. dropdown:: :ref:`flex<default-flex>` :octicon:`dot`
+
+         .. grid:: 2 3 4 4
+            :gutter: 0
+
+            .. grid-item::
+               :ref:`group<default-flex-group>`
+
+            .. grid-item::
+               :ref:`radius<default-flex-radius>`
+
+            .. grid-item::
+               :ref:`material<default-flex-material>`
+
+            .. grid-item::
+               :ref:`rgba<default-flex-rgba>`
+
+            .. grid-item::
+               :ref:`flatskin<default-flex-flatskin>`
+
+
+         .. dropdown:: :ref:`contact<flex-contact>` :octicon:`dot`
+
+            .. grid:: 2 3 4 4
+               :gutter: 0
+
+               .. grid-item::
+                  :ref:`contype<flex-contact-contype>`
+
+               .. grid-item::
+                  :ref:`conaffinity<flex-contact-conaffinity>`
+
+               .. grid-item::
+                  :ref:`condim<flex-contact-condim>`
+
+               .. grid-item::
+                  :ref:`priority<flex-contact-priority>`
+
+               .. grid-item::
+                  :ref:`friction<flex-contact-friction>`
+
+               .. grid-item::
+                  :ref:`solmix<flex-contact-solmix>`
+
+               .. grid-item::
+                  :ref:`solref<flex-contact-solref>`
+
+               .. grid-item::
+                  :ref:`solimp<flex-contact-solimp>`
+
+               .. grid-item::
+                  :ref:`margin<flex-contact-margin>`
+
+               .. grid-item::
+                  :ref:`gap<flex-contact-gap>`
+
+               .. grid-item::
+                  :ref:`selfcollide<flex-contact-selfcollide>`
+
+               .. grid-item::
+                  :ref:`activelayers<flex-contact-activelayers>`
+
+               .. grid-item::
+                  :ref:`adhesion<flex-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flex-contact-adhesionside>`
+
+               .. grid-item::
+                  :ref:`ipc<flex-contact-ipc>`
+
+
+         .. dropdown:: :ref:`edge<flex-edge>` :octicon:`dot`
+
+            .. grid:: 2 3 4 4
+               :gutter: 0
+
+               .. grid-item::
+                  :ref:`stiffness<flex-edge-stiffness>`
+
+               .. grid-item::
+                  :ref:`damping<flex-edge-damping>`
+
+
+         .. dropdown:: :ref:`elasticity<flex-elasticity>` :octicon:`dot`
+
+            .. grid:: 2 3 4 4
+               :gutter: 0
+
+               .. grid-item::
+                  :ref:`young<flex-elasticity-young>`
+
+               .. grid-item::
+                  :ref:`poisson<flex-elasticity-poisson>`
+
+               .. grid-item::
+                  :ref:`shear<flex-elasticity-shear>`
+
+               .. grid-item::
+                  :ref:`damping<flex-elasticity-damping>`
+
+               .. grid-item::
+                  :ref:`thickness<flex-elasticity-thickness>`
+
+               .. grid-item::
+                  :ref:`yield<flex-elasticity-yield>`
+
+               .. grid-item::
+                  :ref:`elastic2d<flex-elasticity-elastic2d>`
+
+               .. grid-item::
+                  :ref:`section<flex-elasticity-section>`
+
+               .. grid-item::
+                  :ref:`sectionsize<flex-elasticity-sectionsize>`
 
 
       .. dropdown:: :ref:`pair<default-pair>` :octicon:`dot`
@@ -5866,6 +6118,9 @@
 
             .. grid-item::
                :ref:`frictionloss<default-tendon-frictionloss>`
+
+            .. grid-item::
+               :ref:`tensionref<default-tendon-tensionref>`
 
             .. grid-item::
                :ref:`springlength<default-tendon-springlength>`

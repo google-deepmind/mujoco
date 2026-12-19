@@ -133,6 +133,10 @@ Key details when driving a ``ViewerHandle`` loop directly:
   physics inside ``handle.sync()`` during ``StepEvent``.
 - **Mutations**: Keep ``model.opt`` mutations inside step-event handlers so ``ViewerHandle.sync()``'s
   :ref:`diff-based sync <StudioDiffSync>` detects and forwards them to the viewer.
+- **Stopping from another thread**: ``handle.close()`` belongs to the thread that drives the loop. To end the loop from
+  elsewhere, such as an HTTP handler or a watchdog timer, call ``handle.request_stop()``: the next
+  ``handle.is_running()`` closes the handle on the loop's own thread, so simulation plugins still receive
+  ``ExitEvent``, and returns ``False``.
 - **macOS (``mjpython``)**: AppKit requires native windows to be created and serviced on the OS main thread. Blocking
   mode (``python -m mujoco.studio.viewer`` and ``launch_native.run``) works under standard ``python``, whereas
   non-blocking ``launch_native.launch`` requires running your script with ``mjpython`` (unlike :ref:`launch_web

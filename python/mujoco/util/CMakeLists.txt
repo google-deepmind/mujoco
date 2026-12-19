@@ -43,7 +43,6 @@ add_library(tuple_tools INTERFACE)
 target_sources(tuple_tools INTERFACE tuple_tools.h)
 set_target_properties(tuple_tools PROPERTIES PUBLIC_HEADER tuple_tools.h)
 target_include_directories(tuple_tools INTERFACE ${mujoco_SOURCE_DIR}/mujoco)
-target_link_libraries(tuple_tools INTERFACE crossplatform)
 
 add_library(func_wrap INTERFACE)
 target_sources(func_wrap INTERFACE func_wrap.h)
@@ -66,6 +65,7 @@ if(BUILD_TESTING)
     gmock
     gtest_main
   )
+  target_link_options(array_traits_test PRIVATE ${EXTRA_LINK_OPTIONS})
   gtest_add_tests(TARGET array_traits_test SOURCES array_traits_test.cc)
 
   add_executable(func_traits_test func_traits_test.cc)
@@ -75,6 +75,7 @@ if(BUILD_TESTING)
     gmock
     gtest_main
   )
+  target_link_options(func_traits_test PRIVATE ${EXTRA_LINK_OPTIONS})
   gtest_add_tests(TARGET func_traits_test SOURCES func_traits_test.cc)
 
   add_executable(func_wrap_test func_wrap_test.cc)
@@ -84,6 +85,7 @@ if(BUILD_TESTING)
     gmock
     gtest_main
   )
+  target_link_options(func_wrap_test PRIVATE ${EXTRA_LINK_OPTIONS})
   gtest_add_tests(TARGET func_wrap_test SOURCES func_wrap_test.cc)
 
   add_executable(tuple_tools_test tuple_tools_test.cc)
@@ -93,5 +95,6 @@ if(BUILD_TESTING)
     gmock
     gtest_main
   )
+  target_link_options(tuple_tools_test PRIVATE ${EXTRA_LINK_OPTIONS})
   gtest_add_tests(TARGET tuple_tools_test SOURCES tuple_tools_test.cc)
 endif()

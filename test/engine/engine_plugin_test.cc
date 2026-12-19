@@ -39,6 +39,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_replace.h"
 #include <mujoco/mujoco.h>
+#include "src/engine/engine_io.h"
 #include "test/fixture.h"
 
 namespace mujoco {
@@ -576,6 +577,38 @@ TEST_F(EnginePluginTest, SaveXml) {
   ASSERT_THAT(m.get(), testing::NotNull()) << error;
 }
 
+// A plugin writes the number of states that it reports, the model must have
+// room for them.
+TEST_F(EnginePluginTest, ValidatePluginState) {
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), testing::NotNull()) << error;
+  EXPECT_THAT(mj_validateReferences(m.get()), testing::IsNull());
+
+  // a plugin with states
+  int id = -1;
+  for (int i = 0; i < m->nplugin; ++i) {
+    if (m->plugin_statenum[i] > 0) {
+      id = i;
+      break;
+    }
+  }
+  ASSERT_GE(id, 0);
+
+  // fewer states than the plugin writes
+  m->plugin_statenum[id]--;
+  EXPECT_THAT(mj_validateReferences(m.get()), HasSubstr("plugin_statenum"));
+  m->plugin_statenum[id]++;
+  EXPECT_THAT(mj_validateReferences(m.get()), testing::IsNull());
+
+  // a plugin which is not registered
+  int slot = m->plugin[id];
+  m->plugin[id] = 1 << 20;
+  EXPECT_THAT(mj_validateReferences(m.get()), HasSubstr("not registered"));
+  m->plugin[id] = slot;
+  EXPECT_THAT(mj_validateReferences(m.get()), testing::IsNull());
+}
+
 TEST_F(EnginePluginTest, SensorPlugin) {
   int expected_init_count = TestSensor::InitCount();
   int expected_destroy_count = TestSensor::DestroyCount();
@@ -943,13 +976,16 @@ TEST_F(MujocoTest, FindDecoderExplicitContentTypeOverridesProbe) {
   decoder.content_type = "model/test-explicit-content-type";
   decoder.extension = ".test-explicit-content-type";
   decoder.can_decode = [](const mjResource*) { return 0; };
-  decoder.decode = [](mjResource*, const mjVFS*, char*, int) -> mjSpec* { return nullptr; };
+  decoder.decode = [](mjResource*, const mjVFS*, char*, int) -> mjSpec* {
+    return nullptr;
+  };
   mjp_registerDecoder(&decoder);
 
   mjResource resource = {};
   resource.name = const_cast<char*>("mesh.test-explicit-content-type");
   EXPECT_THAT(mjp_findDecoder(&resource, nullptr), testing::IsNull());
-  EXPECT_THAT(mjp_findDecoder(&resource, decoder.content_type), testing::NotNull());
+  EXPECT_THAT(mjp_findDecoder(&resource, decoder.content_type),
+              testing::NotNull());
 }
 
 TEST_F(MujocoTest, FindDecoderNullContentTypeCrash) {
@@ -1006,6 +1042,25 @@ TEST_F(MujocoTest, LoadAllPluginLibrariesUtf8Path) {
   EXPECT_EQ(load_calls, 0);
 
   std::filesystem::remove_all(utf8_dir);
+}
+
+TEST_F(MujocoTest, RegisterDecoderDuplicateExtensionLongjmpDoesNotLeak) {
+  constexpr const char* kExt =
+      ".longjmp_test_extension_exceeding_sso_threshold_1234567890";
+
+  mjpDecoder decoder1;
+  mjp_defaultDecoder(&decoder1);
+  decoder1.extension = kExt;
+  decoder1.can_decode = +[](const mjResource*) { return 0; };
+  decoder1.decode =
+      +[](mjResource*, const mjVFS*, char*, int) -> mjSpec* { return nullptr; };
+  mjp_registerDecoder(&decoder1);
+
+  mjpDecoder decoder2 = decoder1;
+  decoder2.can_decode = +[](const mjResource*) { return 1; };
+
+  EXPECT_THAT(MjuErrorMessageFrom(mjp_registerDecoder)(&decoder2),
+              testing::HasSubstr("is already registered"));
 }
 
 }  // namespace

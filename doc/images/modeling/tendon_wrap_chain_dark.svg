@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1036" height="300" viewBox="0 0 1036 300">
+<rect x="0" y="0" width="250" height="300" rx="10" fill="#262a30"/>
+<text x="14" y="28" font-size="16" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="start">(a) wrapped on both idlers</text>
+<line x1="8.2" y1="160" x2="105" y2="160" stroke="#555a62" stroke-width="7" stroke-linecap="round"/>
+<line x1="105" y1="160" x2="173.38" y2="246.17" stroke="#555a62" stroke-width="6" stroke-linecap="round"/>
+<circle cx="105" cy="160" r="16.5" fill="#55627f" stroke="#7b8bb0" stroke-width="1.5"/>
+<circle cx="135.77" cy="198.77" r="16.5" fill="#55627f" stroke="#7b8bb0" stroke-width="1.5"/>
+<circle cx="105" cy="160" r="6" fill="#262a30" stroke="#66bb6a" stroke-width="1.6"/>
+<circle cx="105" cy="160" r="2" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<polyline points="17,154.5 102.93,143.63 103.22,143.6 103.51,143.57 103.8,143.54 104.09,143.53 104.38,143.51 104.67,143.5 104.97,143.5 105.26,143.5 105.55,143.51 105.84,143.52 106.13,143.54 106.42,143.56 106.71,143.59 107,143.62 107.29,143.66 107.58,143.7 107.87,143.75 108.16,143.8 108.44,143.86 108.73,143.93 109.01,144 109.29,144.07 109.58,144.15 109.85,144.23 110.13,144.32 110.41,144.41 110.68,144.51 110.96,144.61 111.23,144.72 111.5,144.83 111.77,144.95 112.03,145.07 112.29,145.2 112.55,145.33 112.81,145.47 113.07,145.61 113.32,145.75 113.57,145.9 113.82,146.06 114.07,146.21 114.31,146.38 114.55,146.54 114.78,146.71 115.02,146.89 115.25,147.07 115.47,147.25 115.7,147.44 115.92,147.63 116.14,147.82 116.35,148.02 116.56,148.23 116.77,148.43 116.97,148.64 117.17,148.86 117.36,149.07 117.55,149.29 117.74,149.52 117.92,149.74 148.69,188.52 148.87,188.75 149.05,188.98 149.22,189.22 149.39,189.46 149.55,189.7 149.71,189.95 149.87,190.2 150.02,190.45 150.16,190.7 150.3,190.96 150.44,191.22 150.57,191.48 150.7,191.75 150.82,192.01 150.94,192.28 151.05,192.55 151.16,192.82 151.26,193.1 151.36,193.37 151.45,193.65 151.54,193.93 151.63,194.21 151.7,194.49 151.78,194.77 151.85,195.06 151.91,195.34 151.97,195.63 152.02,195.92 152.07,196.21 152.11,196.5 152.15,196.79 157.92,244.39" fill="none" stroke="#ef5350" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="105" cy="132.5" r="3.5" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<circle cx="157.31" cy="181.68" r="3.5" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<circle cx="17" cy="154.5" r="4.5" fill="#e6e6e6" stroke="none" stroke-width="1.5"/>
+<circle cx="157.92" cy="244.39" r="4.5" fill="#e6e6e6" stroke="none" stroke-width="1.5"/>
+<text x="21.65" y="143.88" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">origin</text>
+<text x="163.93" y="259.76" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">insertion</text>
+<text x="42.27" y="183.86" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">idler 1</text>
+<text x="67.04" y="203.13" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">idler 2</text>
+<text x="164.81" y="186.04" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">side site</text>
+<text x="125" y="284" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">elbow −52°</text>
+<rect x="262" y="0" width="250" height="300" rx="10" fill="#262a30"/>
+<text x="276" y="28" font-size="16" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="start">(b) idler 1 lifted off</text>
+<line x1="270.2" y1="160" x2="367" y2="160" stroke="#555a62" stroke-width="7" stroke-linecap="round"/>
+<line x1="367" y1="160" x2="460.78" y2="102.5" stroke="#555a62" stroke-width="6" stroke-linecap="round"/>
+<circle cx="367" cy="160" r="16.5" fill="#55627f" stroke="#7b8bb0" stroke-width="1.5"/>
+<circle cx="409.2" cy="134.13" r="16.5" fill="#55627f" stroke="#7b8bb0" stroke-width="1.5"/>
+<circle cx="367" cy="160" r="6" fill="#262a30" stroke="#66bb6a" stroke-width="1.6"/>
+<circle cx="367" cy="160" r="2" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<polyline points="279,154.5 404.63,118.27 404.91,118.2 405.19,118.12 405.47,118.05 405.75,117.99 406.04,117.93 406.32,117.88 406.61,117.83 406.89,117.79 407.18,117.75 407.47,117.72 407.76,117.69 408.04,117.67 408.33,117.65 408.62,117.64 408.91,117.63 409.2,117.63 457.15,117.63" fill="none" stroke="#ef5350" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="367" cy="132.5" r="3.5" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<circle cx="394.83" cy="110.68" r="3.5" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<circle cx="279" cy="154.5" r="4.5" fill="#e6e6e6" stroke="none" stroke-width="1.5"/>
+<circle cx="457.15" cy="117.63" r="4.5" fill="#e6e6e6" stroke="none" stroke-width="1.5"/>
+<text x="283.44" y="173.38" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">origin</text>
+<text x="342.88" y="189.86" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">idler 1</text>
+<text x="423.7" y="157.98" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">idler 2</text>
+<text x="387" y="284" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">elbow 32°</text>
+<rect x="524" y="0" width="250" height="300" rx="10" fill="#262a30"/>
+<text x="538" y="28" font-size="16" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="start">(c) straight</text>
+<line x1="532.2" y1="160" x2="629" y2="160" stroke="#555a62" stroke-width="7" stroke-linecap="round"/>
+<line x1="629" y1="160" x2="673.93" y2="59.6" stroke="#555a62" stroke-width="6" stroke-linecap="round"/>
+<circle cx="629" cy="160" r="16.5" fill="#55627f" stroke="#7b8bb0" stroke-width="1.5"/>
+<circle cx="649.22" cy="114.82" r="16.5" fill="#55627f" stroke="#7b8bb0" stroke-width="1.5"/>
+<circle cx="629" cy="160" r="6" fill="#262a30" stroke="#66bb6a" stroke-width="1.6"/>
+<circle cx="629" cy="160" r="2" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<polyline points="541,154.5 679.48,74.13" fill="none" stroke="#ef5350" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="629" cy="132.5" r="3.5" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<circle cx="624.12" cy="103.58" r="3.5" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<circle cx="541" cy="154.5" r="4.5" fill="#e6e6e6" stroke="none" stroke-width="1.5"/>
+<circle cx="679.48" cy="74.13" r="4.5" fill="#e6e6e6" stroke="none" stroke-width="1.5"/>
+<text x="545.44" y="173.38" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">origin</text>
+<text x="687.98" y="78.48" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">insertion</text>
+<text x="649.5" y="164.36" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">idler 1</text>
+<text x="669.72" y="119.17" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">idler 2</text>
+<text x="649" y="284" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">elbow 66°</text>
+<rect x="786" y="0" width="250" height="300" rx="10" fill="#262a30"/>
+<text x="800" y="28" font-size="16" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="start">(d) side sites</text>
+<line x1="794.2" y1="160" x2="891" y2="160" stroke="#555a62" stroke-width="7" stroke-linecap="round"/>
+<line x1="891" y1="160" x2="1001" y2="160" stroke="#555a62" stroke-width="6" stroke-linecap="round"/>
+<circle cx="891" cy="160" r="16.5" fill="#55627f" stroke="#7b8bb0" stroke-width="1.5"/>
+<circle cx="940.5" cy="160" r="16.5" fill="#55627f" stroke="#7b8bb0" stroke-width="1.5"/>
+<circle cx="891" cy="160" r="6" fill="#262a30" stroke="#66bb6a" stroke-width="1.6"/>
+<circle cx="891" cy="160" r="2" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<polyline points="803,154.5 888.93,143.63 889.22,143.6 889.52,143.57 889.81,143.54 890.11,143.52 890.41,143.51 890.7,143.5 891,143.5 940.5,143.5 940.79,143.5 941.09,143.51 941.38,143.52 941.67,143.54 941.96,143.56 942.25,143.59 942.54,143.63 942.83,143.67 943.12,143.71 943.41,143.76 943.7,143.81 943.99,143.87 944.27,143.94 944.56,144.01 944.84,144.08 945.12,144.16 945.4,144.25 945.68,144.33 945.96,144.43 946.23,144.53 946.51,144.63 946.78,144.74 947.05,144.86 947.32,144.97 947.58,145.1 947.85,145.23 948.11,145.36 948.37,145.5 948.62,145.64 948.87,145.78 949.13,145.93 990,171" fill="none" stroke="#ef5350" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="891" cy="132.5" r="3.5" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<circle cx="940.5" cy="132.5" r="3.5" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<circle cx="803" cy="154.5" r="4.5" fill="#e6e6e6" stroke="none" stroke-width="1.5"/>
+<circle cx="990" cy="171" r="4.5" fill="#e6e6e6" stroke="none" stroke-width="1.5"/>
+<polyline points="803,165.5 888.93,176.37 889.22,176.4 889.52,176.43 889.81,176.46 890.11,176.48 890.41,176.49 890.7,176.5 891,176.5 940.5,176.5 940.79,176.5 941.09,176.49 941.38,176.48 941.67,176.46 941.96,176.44 942.25,176.41 942.54,176.37 942.83,176.33 943.12,176.29 943.41,176.24 943.7,176.19 943.99,176.13 944.27,176.06 944.56,175.99 944.84,175.92 945.12,175.84 945.4,175.75 945.68,175.67 945.96,175.57 946.23,175.47 946.51,175.37 946.78,175.26 947.05,175.14 947.32,175.03 947.58,174.9 947.85,174.77 948.11,174.64 948.37,174.5 948.62,174.36 948.87,174.22 949.13,174.07 990,149" fill="none" stroke="#64b5f6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="891" cy="187.5" r="3.5" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<circle cx="940.5" cy="187.5" r="3.5" fill="#66bb6a" stroke="none" stroke-width="1.5"/>
+<circle cx="803" cy="165.5" r="4.5" fill="#e6e6e6" stroke="none" stroke-width="1.5"/>
+<circle cx="990" cy="149" r="4.5" fill="#e6e6e6" stroke="none" stroke-width="1.5"/>
+<text x="860" y="124.35" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">side site</text>
+<text x="807.65" y="143.88" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">flexor</text>
+<text x="808.49" y="186.64" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">extensor</text>
+<text x="911" y="284" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">flexor and extensor, elbow 0°</text>
+</svg>

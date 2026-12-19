@@ -33,7 +33,8 @@ namespace mujoco {
 // Manages the filament::Renderer and provides APIs for rendering scenes.
 class FilamentContext : public mjrfContext {
  public:
-  explicit FilamentContext(const mjrfContextConfig* config);
+  static std::unique_ptr<FilamentContext> Create(
+      const mjrfContextConfig& config);
   ~FilamentContext();
 
   FilamentContext(const FilamentContext&) = delete;
@@ -62,7 +63,7 @@ class FilamentContext : public mjrfContext {
 
   filament::Engine* GetEngine() const { return engine_; }
 
-  filament::Engine::Backend GetBackend() const { return backend_; }
+  const char* GetBackendName() const;
 
   ObjectManager* GetObjectManager() const { return object_manager_.get(); }
 
@@ -78,6 +79,12 @@ class FilamentContext : public mjrfContext {
   }
 
  private:
+  FilamentContext(const mjrfContextConfig& config,
+                  filament::Engine::Backend backend,
+                  std::unique_ptr<filament::backend::Platform> platform,
+                  filament::Engine* engine,
+                  filament::Renderer* renderer);
+
   void ValidateSwapChains(std::span<const mjrfRenderRequest> render_requests);
 
   mjrfContextConfig config_;

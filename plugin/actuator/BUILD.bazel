@@ -1,7 +1,7 @@
 # An actuator plugin which implements a configurable PID controller.
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//:build_defs.bzl", "MJ_ROOT")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts")
 
 cc_library(
     name = "pid",
@@ -10,8 +10,10 @@ cc_library(
     conlyopts = ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
+    ] + mj_avx_copts(),
     cxxopts = [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
@@ -35,8 +37,10 @@ cc_library(
     conlyopts = ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
+    ] + mj_avx_copts(),
     cxxopts = [
         "-fvisibility-inlines-hidden",
         "-std=c++20",

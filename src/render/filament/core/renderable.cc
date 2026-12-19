@@ -14,6 +14,7 @@
 
 #include "render/filament/core/renderable.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -21,6 +22,7 @@
 #include <span>
 #include <utility>
 
+#include <filament/Box.h>
 #include <filament/Engine.h>
 #include <filament/Material.h>
 #include <filament/RenderableManager.h>
@@ -225,6 +227,33 @@ void Renderable::UpdateTransform() {
 
 const mat4f& Renderable::GetTransform() const { return transform_; }
 
+bool Renderable::IsBehindPlane(const filament::math::double4& plane) {
+  if (parts_.empty()) {
+    return false;
+  }
+  const filament::TransformManager& tm = GetEngine()->getTransformManager();
+  const filament::math::double3 normal = plane.xyz;
+  for (const Part& part : parts_) {
+    if (!part.mesh || !part.mesh->HasBounds()) {
+      return false;
+    }
+    // Support function of the part's oriented bounding box along the normal.
+    const filament::Box box = part.mesh->GetBounds();
+    const filament::math::mat4 xform(
+        tm.getTransform(tm.getInstance(part.entity)));
+    const filament::math::double3 center =
+        (xform * filament::math::double4(box.center, 1.0)).xyz;
+    double extent = 0.0;
+    for (int i = 0; i < 3; ++i) {
+      extent += std::abs(dot(xform[i].xyz, normal)) * box.halfExtent[i];
+    }
+    if (dot(normal, center) + plane.w + extent >= 0.0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void Renderable::SetPartTransform(int index, const mat4f& transform) {
   filament::TransformManager& tm = GetEngine()->getTransformManager();
   tm.setTransform(tm.getInstance(parts_[index].entity), transform);
@@ -303,6 +332,15 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
     // here to take advantage of shared materials.
     material.selected = false;
 
+    if (material.haze_ratio >= 0.0f) {
+      material.haze_ratio =
+          std::clamp(request->render_opts.haze.ratio, 0.0f, 1.0f);
+      material.color[0] = request->render_opts.haze.color[0];
+      material.color[1] = request->render_opts.haze.color[1];
+      material.color[2] = request->render_opts.haze.color[2];
+      material.color[3] = request->render_opts.haze.color[3];
+    }
+
     DrawState draw_state;
     draw_state.cast_shadow = material.decor ? false : params_.cast_shadow;
     draw_state.receive_shadow = material.decor ? false : params_.receive_shadow;
@@ -346,7 +384,8 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
       material.orm_texture = nullptr;
     }
 
-    if (request->draw_mode == mjDRAW_MODE_DEFAULT_NO_TEXTURES) {
+    if (request->draw_mode == mjDRAW_MODE_DEFAULT_NO_TEXTURES ||
+        !request->render_opts.material.enable_textures) {
       material.color_texture = nullptr;
       material.metallic_texture = nullptr;
       material.roughness_texture = nullptr;
@@ -411,7 +450,7 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
     const auto draw_mode = static_cast<mjrDrawMode>(request->draw_mode);
     const bool reflective =
         request->draw_mode == mjDRAW_MODE_DEFAULT &&
-        request->reflections &&
+        request->render_opts.reflection.enable &&
         (geom_type_ == mjGEOM_PLANE || geom_type_ == mjGEOM_BOX) &&
         material.reflectance > 0.0;
     if (reflective) {
@@ -427,14 +466,18 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
               : ToFilamentFrame(normalize(transform_[2].xyz));
       reflection_mgr->Register(this, mesh, material, geom_type_, refl_normal,
                                request);
-
-      // Bind the non-reflective material by default so secondary reflection
-      // bounces are suppressed during reflection passes.
-      material.reflectance = 0.0f;
     }
 
+    // Bind the non-reflective material by default so secondary reflection
+    // bounces are suppressed during reflection passes. Geoms that are not
+    // registered mirrors have no reflection texture, and the reflect shaders
+    // would darken them by the Fresnel weight.
+    material.reflectance = 0.0f;
+
+    const auto rgb_color_type = static_cast<mjrColorSpace>(
+        request->render_opts.material.rgb_color_type);
     draw_state.material_key = material_mgr_->PrepareMaterialInstance(
-        material, draw_mode, geom_type_, mesh);
+        material, draw_mode, geom_type_, mesh, rgb_color_type);
     draw_queue_.push_back(draw_state);
   }
 }
@@ -586,30 +629,34 @@ void Renderable::SetWireframe(bool wireframe) {
 
 void Renderable::SetGeomMesh(mjtGeom type, int nstack, int nslice, int nquad) {
   ClearParts();
-  Builtins* builtins =
-      material_mgr_->GetObjectManager()->GetBuiltins(nstack, nslice, nquad);
+
+  Builtins::Quads num_quads{nquad};
+  Builtins::Stacks num_stacks{nstack};
+  Builtins::Slices num_slices{nslice};
+  Builtins* builtins = material_mgr_->GetObjectManager()->GetBuiltins();
+
   geom_type_ = type;
 
   switch (type) {
     case mjGEOM_PLANE:
-      AppendMesh(builtins->Plane());
-      AppendMesh(builtins->Disk());
+      AppendMesh(builtins->Plane(num_quads));
+      AppendMesh(builtins->Disk(num_slices, num_quads));
       SetHiddenParts(kHideDiskPlane);
       break;
     case mjGEOM_SPHERE:
-      AppendMesh(builtins->Sphere());
+      AppendMesh(builtins->Sphere(num_stacks, num_slices));
       break;
     case mjGEOM_ELLIPSOID:
-      AppendMesh(builtins->Sphere());
+      AppendMesh(builtins->Sphere(num_stacks, num_slices));
       break;
     case mjGEOM_BOX:
-      AppendMesh(builtins->Box());
+      AppendMesh(builtins->Box(num_quads));
       break;
     case mjGEOM_CAPSULE:
       // Capsules are a tube with two domes at the ends.
-      AppendMesh(builtins->Tube());
-      AppendMesh(builtins->DomeTop());
-      AppendMesh(builtins->DomeBottom());
+      AppendMesh(builtins->Tube(num_stacks, num_slices));
+      AppendMesh(builtins->DomeTop(num_stacks, num_slices));
+      AppendMesh(builtins->DomeBottom(num_stacks, num_slices));
 
       get_transform_fn_ = [](int index, const Trs& trs) {
         // We apply an inverse scale to the domes to counteract the capsule's
@@ -640,9 +687,9 @@ void Renderable::SetGeomMesh(mjtGeom type, int nstack, int nslice, int nquad) {
       break;
     case mjGEOM_CYLINDER:
       // Cylinders are a tube with two disks at the ends.
-      AppendMesh(builtins->Tube());
-      AppendMesh(builtins->Disk());
-      AppendMesh(builtins->Disk());
+      AppendMesh(builtins->Tube(num_stacks, num_slices));
+      AppendMesh(builtins->Disk(num_slices, num_quads));
+      AppendMesh(builtins->Disk(num_slices, num_quads));
 
       get_transform_fn_ = [](int index, const Trs& trs) {
         if (index == 0) {
@@ -669,10 +716,10 @@ void Renderable::SetGeomMesh(mjtGeom type, int nstack, int nslice, int nquad) {
       };
       break;
     case mjGEOM_ARROW:
-      AppendMesh(builtins->Tube());
-      AppendMesh(builtins->Cone());
-      AppendMesh(builtins->Disk());
-      AppendMesh(builtins->Disk());
+      AppendMesh(builtins->Tube(num_stacks, num_slices));
+      AppendMesh(builtins->Cone(num_stacks, num_slices));
+      AppendMesh(builtins->Disk(num_slices, num_quads));
+      AppendMesh(builtins->Disk(num_slices, num_quads));
 
       get_transform_fn_ = [](int index, const Trs& trs) {
         mat4f base = mat4f(trs.rotation, trs.translation);
@@ -704,9 +751,9 @@ void Renderable::SetGeomMesh(mjtGeom type, int nstack, int nslice, int nquad) {
       };
       break;
     case mjGEOM_ARROW1:
-      AppendMesh(builtins->Tube());
-      AppendMesh(builtins->Cone());
-      AppendMesh(builtins->Disk());
+      AppendMesh(builtins->Tube(num_stacks, num_slices));
+      AppendMesh(builtins->Cone(num_stacks, num_slices));
+      AppendMesh(builtins->Disk(num_slices, num_quads));
 
       get_transform_fn_ = [](int index, const Trs& trs) {
         mat4f base = mat4f(trs.rotation, trs.translation);
@@ -731,11 +778,11 @@ void Renderable::SetGeomMesh(mjtGeom type, int nstack, int nslice, int nquad) {
       };
       break;
     case mjGEOM_ARROW2:
-      AppendMesh(builtins->Tube());
-      AppendMesh(builtins->Cone());
-      AppendMesh(builtins->Cone());
-      AppendMesh(builtins->Disk());
-      AppendMesh(builtins->Disk());
+      AppendMesh(builtins->Tube(num_stacks, num_slices));
+      AppendMesh(builtins->Cone(num_stacks, num_slices));
+      AppendMesh(builtins->Cone(num_stacks, num_slices));
+      AppendMesh(builtins->Disk(num_slices, num_quads));
+      AppendMesh(builtins->Disk(num_slices, num_quads));
 
       get_transform_fn_ = [](int index, const Trs& trs) {
         mat4f base = mat4f(trs.rotation, trs.translation);
@@ -765,6 +812,8 @@ void Renderable::SetGeomMesh(mjtGeom type, int nstack, int nslice, int nquad) {
         } else if (index == 4) {
           mat4f bottom_disk = base;
           bottom_disk *= mat4f::translation(float3{0, 0, -trs.size.z});
+          bottom_disk *=
+              mat4f::scaling(float3{kArrowHeadSize, kArrowHeadSize, 1.0f});
           return bottom_disk * mat4f::scaling(trs.size);
         } else {
           mju_error("Invalid index for arrow2 geom: %d (expected [0,4])",

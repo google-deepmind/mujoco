@@ -206,17 +206,24 @@ def _wp_to_np_type(wp_field: Any, name: str = '') -> Any:
 
   # warp arrays
   if isinstance(wp_field, wp.array):
-    return wp_field.numpy()
+    arr = wp_field.numpy()
+    if arr.dtype == np.uint64:
+      # Pack uint64 as (..., 2) uint32 so jax_enable_x64=False does not
+      # truncate the upper 32 bits.
+      return arr.view(np.uint32).reshape(*arr.shape, 2)
+    return arr
 
   # static
   if isinstance(wp_field, (float, np.floating)):
     return np.float32(wp_field)
   if isinstance(wp_field, np.ndarray):
-    return (
-        wp_field.astype(np.float32)
-        if np.issubdtype(wp_field.dtype, np.floating)
-        else wp_field
-    )
+    if np.issubdtype(wp_field.dtype, np.floating):
+      return wp_field.astype(np.float32)
+    if wp_field.dtype == np.uint64:
+      # Pack uint64 as (..., 2) uint32 so jax_enable_x64=False does not
+      # truncate the upper 32 bits.
+      return wp_field.view(np.uint32).reshape(*wp_field.shape, 2)
+    return wp_field
   static_types = (bool, int, float, np.bool, np.int32, np.int64,
                   np.float32, np.float64)  # fmt: skip
   is_static = lambda x: isinstance(x, static_types)
@@ -227,7 +234,18 @@ def _wp_to_np_type(wp_field: Any, name: str = '') -> Any:
   if isinstance(wp_field, tuple) and len(wp_field) == 0:
     return ()
   if isinstance(wp_field, tuple) and isinstance(wp_field[0], wp.array):
-    return tuple(f.numpy() for f in wp_field)
+    return tuple(_wp_to_np_type(f, name) for f in wp_field)
+  if isinstance(wp_field, tuple) and isinstance(
+      wp_field[0], mjwp_types.LaneSet
+  ):
+    return tuple(
+        mjxw.types.LaneSet(
+            wp_field[i].lane.numpy(),
+            wp_field[i].ancestorid.numpy(),
+            wp_field[i].group,
+        )
+        for i in range(len(wp_field))
+    )
   if isinstance(wp_field, tuple) and isinstance(
       wp_field[0], mjwp_types.TileSet
   ):
@@ -266,6 +284,12 @@ def _put_option(
   if o.cone not in set(types.ConeType):
     raise NotImplementedError(f'{mujoco.mjtCone(o.cone)}')
 
+  if o.fricmix not in set(types.FricMix):
+    raise NotImplementedError(f'{mujoco.mjtFricMix(o.fricmix)}')
+
+  if o.solmix not in set(types.SolMix):
+    raise NotImplementedError(f'{mujoco.mjtSolMix(o.solmix)}')
+
   if o.jacobian not in set(types.JacobianType):
     raise NotImplementedError(f'{mujoco.mjtJacobian(o.jacobian)}')
 
@@ -283,6 +307,8 @@ def _put_option(
   }
   fields['integrator'] = types.IntegratorType(o.integrator)
   fields['cone'] = types.ConeType(o.cone)
+  fields['fricmix'] = types.FricMix(o.fricmix)
+  fields['solmix'] = types.SolMix(o.solmix)
   fields['solver'] = types.SolverType(o.solver)
   fields['disableflags'] = types.DisableBit(o.disableflags)
   fields['enableflags'] = types.EnableBit(o.enableflags)
@@ -342,6 +368,37 @@ def _put_model_jax(
     raise NotImplementedError('Flex not implemented for JAX backend.')
   if m.nplastic:
     raise NotImplementedError('Plasticity not implemented for JAX backend.')
+  if m.ncap:
+    is_supported = (
+        (m.wrap_type == mujoco.mjtWrap.mjWRAP_SITE)
+        | (m.wrap_type == mujoco.mjtWrap.mjWRAP_SPHERE)
+        | (m.wrap_type == mujoco.mjtWrap.mjWRAP_CYLINDER)
+    )
+    if np.any((m.wrap_capstan > 0) & ~is_supported):
+      raise NotImplementedError(
+          'Capstan friction on unsupported wrap type for JAX backend.'
+      )
+    for t in np.nonzero(m.tendon_capnum > 0)[0]:
+      adr, num = int(m.tendon_adr[t]), int(m.tendon_num[t])
+      if np.any(m.wrap_type[adr : adr + num] == mujoco.mjtWrap.mjWRAP_PULLEY):
+        raise NotImplementedError(
+            'Pulley with capstan friction not implemented for JAX backend.'
+        )
+      if np.any(m.tendon_stiffnesspoly[t]) or np.any(m.tendon_dampingpoly[t]):
+        raise NotImplementedError(
+            'Polynomial tendon stiffness or damping with capstan friction not'
+            ' implemented for JAX backend.'
+        )
+      act = (m.actuator_trntype == mujoco.mjtTrn.mjTRN_TENDON) & (
+          m.actuator_trnid[:, 0] == t
+      )
+      if np.any(m.actuator_damping[act]) or np.any(
+          m.actuator_dampingpoly[act]
+      ):
+        raise NotImplementedError(
+            'Actuator damping on a tendon with capstan friction not'
+            ' implemented for JAX backend.'
+        )
 
   # contact sensor
   is_contact_sensor = m.sensor_type == types.SensorType.CONTACT
@@ -407,6 +464,7 @@ def _put_model_jax(
       (m.eq_type, types.EqType, mujoco.mjtEq),
       (m.sensor_type, types.SensorType, mujoco.mjtSensor),
       (m.tendon_type, types.TendonType, mujoco.mjtTendon),
+      (m.tendon_tensionref, types.TendonRef, mujoco.mjtTendonRef),
       (m.wrap_type, types.WrapType, mujoco.mjtWrap),
   ):
     missing = set(enum_field) - set(enum_type)
@@ -415,7 +473,11 @@ def _put_model_jax(
           f'{[mj_type(m) for m in missing]} not supported'
       )
 
-  mj_field_names = {f.name for f in types.Model.fields() if f.name != '_impl'}
+  mj_field_names = {
+      f.name
+      for f in types.Model.fields()
+      if f.name != '_impl'
+  }
   fields = {f: getattr(m, f) for f in mj_field_names}
   fields['cam_mat0'] = fields['cam_mat0'].reshape((-1, 3, 3))
   fields['opt'] = _put_option(m.opt, types.Impl.JAX)
@@ -424,6 +486,35 @@ def _put_model_jax(
   fields_jax = {}
   fields_jax['dof_hasfrictionloss'] = fields['dof_frictionloss'] > 0
   fields_jax['tendon_hasfrictionloss'] = fields['tendon_frictionloss'] > 0
+  fields_jax['tendon_iscable'] = (
+      (fields['tendon_type'] == types.TendonType.SPATIAL)
+      & (fields['tendon_lengthspring'][:, 0] == 0)
+      & (fields['tendon_lengthspring'][:, 1] > 0)
+  )
+  fields_jax['ncap'] = int(m.ncap)
+  fields_jax['tendon_tensionref'] = np.array(
+      m.tendon_tensionref, dtype=np.int32
+  )
+  fields_jax['tendon_capadr'] = np.array(m.tendon_capadr, dtype=np.int32)
+  fields_jax['tendon_capnum'] = np.array(m.tendon_capnum, dtype=np.int32)
+  fields_jax['cap_tendonid'] = np.array(m.cap_tendonid, dtype=np.int32)
+  cap_wrapid = np.full(m.ncap, -1, dtype=np.int32)
+  cap_wrap_types = {
+      int(mujoco.mjtWrap.mjWRAP_SITE),
+      int(mujoco.mjtWrap.mjWRAP_SPHERE),
+      int(mujoco.mjtWrap.mjWRAP_CYLINDER),
+  }
+  for t in np.nonzero(m.tendon_capnum > 0)[0]:
+    adr, num = int(m.tendon_adr[t]), int(m.tendon_num[t])
+    capadr, capnum = int(m.tendon_capadr[t]), int(m.tendon_capnum[t])
+    wraps = [
+        w
+        for w in range(adr + 1, adr + num - 1)
+        if int(m.wrap_type[w]) in cap_wrap_types and m.wrap_capstan[w] > 0
+    ][:capnum]
+    cap_wrapid[capadr : capadr + len(wraps)] = wraps
+  fields_jax['cap_wrapid'] = cap_wrapid
+  fields_jax['wrap_capstan'] = np.array(m.wrap_capstan)
   fields_jax['geom_rbound_hfield'] = fields['geom_rbound']
 
   # spatial tendon wrap inside
@@ -432,17 +523,20 @@ def _put_model_jax(
   fields_jax['wrap_inside_z_init'] = 1.0 - 1.0e-5
   fields_jax['is_wrap_inside'] = np.zeros(0, dtype=bool)
   if m.nsite:
-    # find sphere or cylinder geoms (if any exist)
+    # find sphere, cylinder or spool geoms (if any exist)
     (wrap_id_geom,) = np.nonzero(
         (m.wrap_type == mujoco.mjtWrap.mjWRAP_SPHERE)
         | (m.wrap_type == mujoco.mjtWrap.mjWRAP_CYLINDER)
+        | (m.wrap_type == mujoco.mjtWrap.mjWRAP_SPOOL)
     )
     wrap_objid_geom = m.wrap_objid[wrap_id_geom]
     geom_pos = m.geom_pos[wrap_objid_geom]
     geom_size = m.geom_size[wrap_objid_geom, 0]
 
-    # find sidesites (if any exist)
-    side_id = np.round(m.wrap_prm[wrap_id_geom]).astype(int)
+    # find sidesites (if any exist); a spool has none, its wrap_prm is an angle
+    is_spool = m.wrap_type[wrap_id_geom] == mujoco.mjtWrap.mjWRAP_SPOOL
+    side_id = np.where(is_spool, -1, np.round(m.wrap_prm[wrap_id_geom]))
+    side_id = side_id.astype(int)
     side = m.site_pos[side_id]
 
     # wrap inside flag
@@ -478,7 +572,11 @@ def _put_model_warp(
     mw = mjwp.put_model(m, batch_sizes=batch_sizes)  # pylint: disable=undefined-variable
 
   batch_sizes = batch_sizes or {}
-  fields = {f.name for f in types.Model.fields() if f.name != '_impl'}
+  fields = {
+      f.name
+      for f in types.Model.fields()
+      if f.name != '_impl'
+  }
   fields = {f: getattr(m, f) for f in fields}
   # Grab MJW private Option fields, and assume that public MjOption fields are
   # directly compatible with MJXW.
@@ -505,6 +603,9 @@ def _put_model_warp(
     if k == 'geom_dataid' and field.ndim > 1:
       # Batched geom_dataid is not supported in MJX.
       field = field[0]
+    if k == 'flg_gravcomp':
+      # mjx.Model.flg_gravcomp is a Python bool; Warp stores a 1-element array.
+      field = bool(field[0])
     fields[k] = field
 
   impl_fields = {}
@@ -535,7 +636,11 @@ def _put_model_cpp(
 ) -> types.Model:
   """Puts mujoco.MjModel onto a device, resulting in mjx.Model."""
 
-  mj_field_names = {f.name for f in types.Model.fields() if f.name != '_impl'}
+  mj_field_names = {
+      f.name
+      for f in types.Model.fields()
+      if f.name != '_impl'
+  }
   fields = {f: getattr(m, f) for f in mj_field_names}
   fields['cam_mat0'] = fields['cam_mat0'].reshape((-1, 3, 3))
   fields['opt'] = _put_option(m.opt, impl=types.Impl.JAX)
@@ -713,14 +818,23 @@ def _make_data_jax(
         'condim=1 with ConeType.ELLIPTIC not implemented.'
     )
 
+  ncap = (
+      m._impl.ncap
+      if isinstance(m, types.Model) and isinstance(m._impl, types.ModelJAX)
+      else int(m.ncap)
+  )
   zero_impl_fields = {
       'solver_niter': (int_,),
       'cinert': (m.nbody, 10, float_),
       'ten_wrapadr': (m.ntendon, np.int32),
       'ten_wrapnum': (m.ntendon, np.int32),
       'ten_J': (m.ntendon, m.nv, float_),
+      'ten_Jslip': (ncap, m.nv, float_),
       'wrap_obj': (m.nwrap, 2, np.int32),
       'wrap_xpos': (m.nwrap, 6, float_),
+      'cap_beta': (ncap, float_),
+      'cap_weight': (ncap, float_),
+      'ten_tref': (m.ntendon, float_),
       'actuator_moment': (m.nu, m.nv, float_),
       'crb': (m.nbody, 10, float_),
       'M': (m.nC, float_) if support.is_sparse(m) else (m.nv, m.nv, float_),
@@ -810,7 +924,16 @@ def _make_data_warp(
 
   fields = _make_data_public_fields(m)  # pyrefly: ignore[bad-argument-type]
   for k in fields:
-    if k in {'userdata', 'plugin_state', 'history'}:
+    # Skip public Data fields that are omitted from mjwarp.Data.
+    if k in {
+        'userdata',
+        'plugin_state',
+        'history',
+        'xmat',
+        'ximat',
+        'geom_xmat',
+        'site_xmat',
+    }:
       continue
     if not hasattr(dw, k):
       raise ValueError(f'Public data field {k} not found in Warp data.')
@@ -826,7 +949,11 @@ def _make_data_warp(
     field = _get_nested_attr(dw, k, split='__')
     field = _wp_to_np_type(field)
     if mjxw.types._BATCH_DIM['Data'][k]:  # pylint: disable=protected-access
-      field = field.reshape(field.shape[1:])
+      field = (
+          field.reshape(field.shape[1:])
+          if field.shape[0] > 0
+          else np.zeros(field.shape[1:], dtype=field.dtype)
+      )
     impl_fields[k] = field
 
   data = types.Data(
@@ -1055,6 +1182,21 @@ def _put_data_jax(
     ten_J = np.zeros((m.ntendon, m.nv))
   impl_fields['ten_J'] = ten_J
 
+  # convert ten_Jslip to dense matrix
+  ten_Jslip = np.zeros((m.ncap, m.nv))
+  if m.ncap:
+    for t in np.nonzero(m.tendon_capnum > 0)[0]:
+      capnum = int(m.tendon_capnum[t])
+      capadr = int(m.tendon_capadr[t])
+      slipadr = int(m.tendon_slipadr[t])
+      nnz = int(m.ten_J_rownnz[t])
+      colind = m.ten_J_colind[m.ten_J_rowadr[t] : m.ten_J_rowadr[t] + nnz]
+      for b in range(capnum):
+        ten_Jslip[capadr + b, colind] = d.ten_Jslip[
+            slipadr + b * nnz : slipadr + (b + 1) * nnz
+        ]
+  impl_fields['ten_Jslip'] = ten_Jslip
+
   contact, contact_map = _put_contact(d.contact, dim, efc_address)
 
   # pad efc fields: MuJoCo efc arrays are sparse for inactive constraints.
@@ -1076,6 +1218,30 @@ def _put_data_jax(
         (-1 if m.nv else 0, m.nv)
     )
 
+  # map friction rows by (type, id) when capstan bends are present
+  fri_dst = None
+  if m.ncap and d.nf:
+    dof_rank = {
+        int(i): k for k, i in enumerate(np.nonzero(m.dof_frictionloss > 0)[0])
+    }
+    ten_rank = {
+        int(i): k
+        for k, i in enumerate(np.nonzero(m.tendon_frictionloss > 0)[0])
+    }
+    nf_dof, nf_ten = len(dof_rank), len(ten_rank)
+    fri_dst = np.empty(d.nf, dtype=np.int32)
+    for k in range(d.nf):
+      r = d.ne + k
+      etype, eid = int(d.efc_type[r]), int(d.efc_id[r])
+      if etype == mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF:
+        fri_dst[k] = ne + dof_rank[eid]
+      elif etype == mujoco.mjtConstraint.mjCNSTR_FRICTION_TENDON:
+        fri_dst[k] = ne + nf_dof + ten_rank[eid]
+      elif etype == mujoco.mjtConstraint.mjCNSTR_FRICTION_CAPSTAN:
+        fri_dst[k] = ne + nf_dof + nf_ten + eid
+      else:
+        raise ValueError(f'Unexpected friction constraint type: {etype}')
+
   # move efc rows to their correct offsets
   for fname in (
       'efc_J',
@@ -1088,6 +1254,9 @@ def _put_data_jax(
   ):
     value = np.zeros((nefc, m.nv)) if fname == 'efc_J' else np.zeros(nefc)
     for i in range(3):
+      if i == 1 and fri_dst is not None:
+        value[fri_dst] = impl_fields[fname][d.ne : d.ne + d.nf]
+        continue
       value_beg = sum([ne, nf][:i])
       d_beg = sum([d.ne, d.nf][:i])
       size = [d.ne, d.nf, d.nl][i]
@@ -1237,7 +1406,11 @@ def _put_data_warp(
     field = _get_nested_attr(dw, k, split='__')
     field = _wp_to_np_type(field)
     if mjxw.types._BATCH_DIM['Data'][k]:  # pylint: disable=protected-access
-      field = field.reshape(field.shape[1:])
+      field = (
+          field.reshape(field.shape[1:])
+          if field.shape[0] > 0
+          else np.zeros(field.shape[1:], dtype=field.dtype)
+      )
     impl_fields[k] = field
 
   data = types.Data(
@@ -1245,6 +1418,9 @@ def _put_data_warp(
       _impl=mjxw.types.DataWarp(**impl_fields),
   )
 
+  # Cast host MjData float64 fields omitted from mjwarp.Data (e.g. xmat, ximat,
+  # geom_xmat, site_xmat) to float32 to match Warp outputs under jax_enable_x64.
+  data = _tree_to_float32(data)
   data = jax.device_put(data, device=device)
   return data
 
@@ -1433,7 +1609,33 @@ def _get_data_into(
     result_i = result[i] if batched else result  # pyrefly: ignore[bad-index]
     ncon = (d_i._impl.contact.dist <= 0).sum()  # pyrefly: ignore[missing-attribute]
     efc_active = (d_i._impl.efc_J != 0).any(axis=1)  # pyrefly: ignore[missing-attribute]
+    # keep zero-slip bends belonging to an active capstan tendon block
+    if m.ncap and not (
+        m.opt.disableflags
+        & (
+            mujoco.mjtDisableBit.mjDSBL_CONSTRAINT
+            | mujoco.mjtDisableBit.mjDSBL_FRICTIONLOSS
+        )
+    ):
+      cap_adr = (
+          int(d_i._impl.ne)  # pyrefly: ignore[missing-attribute]
+          + int((m.dof_frictionloss > 0).sum())
+          + int((m.tendon_frictionloss > 0).sum())
+      )
+      if cap_adr + m.ncap <= efc_active.size:
+        cap_beta = d_i._impl.cap_beta  # pyrefly: ignore[missing-attribute]
+        for t in np.nonzero(m.tendon_capnum > 0)[0]:
+          adr = int(m.tendon_capadr[t])
+          num = int(m.tendon_capnum[t])
+          sl_b = slice(adr, adr + num)
+          sl_r = slice(cap_adr + adr, cap_adr + adr + num)
+          pos = cap_beta[sl_b] > 0
+          if np.any(pos & efc_active[sl_r]):
+            efc_active[sl_r] |= pos
     nefc = int(efc_active.sum())
+    ne, nf, nl, _ = constraint.counts(
+        d_i._impl.efc_type[efc_active]  # pyrefly: ignore[missing-attribute]
+    )
     nj = (d_i._impl.efc_J != 0).sum() if support.is_sparse(m) else nefc * m.nv  # pyrefly: ignore[missing-attribute]
 
     if ncon != result_i.ncon or nefc != result_i.nefc or nj != result_i.nJ:  # pyrefly: ignore[missing-attribute]
@@ -1500,13 +1702,37 @@ def _get_data_into(
         result_i.ten_J[:] = ten_j  # pyrefly: ignore[missing-attribute]
         continue
 
+      # MuJoCo ten_Jslip is sparse, MJX uses a dense representation.
+      if field.name == 'ten_Jslip':
+        ten_jslip = np.zeros(m.nJtenslip)
+        if m.ncap:
+          dense_jslip = d_i._impl.ten_Jslip  # pyrefly: ignore[missing-attribute]
+          for t in np.nonzero(m.tendon_capnum > 0)[0]:
+            capnum = int(m.tendon_capnum[t])
+            capadr = int(m.tendon_capadr[t])
+            slipadr = int(m.tendon_slipadr[t])
+            nnz = int(m.ten_J_rownnz[t])
+            colind = m.ten_J_colind[m.ten_J_rowadr[t] : m.ten_J_rowadr[t] + nnz]
+            for b in range(capnum):
+              ten_jslip[slipadr + b * nnz : slipadr + (b + 1) * nnz] = (
+                  dense_jslip[capadr + b, colind]
+              )
+        result_i.ten_Jslip[:] = ten_jslip  # pyrefly: ignore[missing-attribute]
+        continue
+
       if hasattr(d_i._impl, field.name):
         value = getattr(d_i._impl, field.name)
       else:
         value = getattr(d_i, field.name)
 
-      if field.name in ('nefc', 'ncon'):
-        value = {'nefc': nefc, 'ncon': ncon}[field.name]
+      if field.name in ('nefc', 'ncon', 'ne', 'nf', 'nl'):
+        value = {
+            'nefc': nefc,
+            'ncon': ncon,
+            'ne': int(ne),
+            'nf': int(nf),
+            'nl': int(nl),
+        }[field.name]
       elif field.name.endswith('xmat') or field.name == 'ximat':
         value = value.reshape((-1, 9))
       elif field.name == 'efc_J':

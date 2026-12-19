@@ -1,4 +1,4 @@
-load("//:build_defs.bzl", "MJ_ROOT", "mj_models_filegroup")
+load("//:build_defs.bzl", "mj_models_filegroup")
 
 licenses(["notice"])
 
