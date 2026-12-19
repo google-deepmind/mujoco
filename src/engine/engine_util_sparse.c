@@ -1596,6 +1596,18 @@ static mjNOINLINE void sqrMatSuper8(mjtNum block[mjMAXSUPER][mjMAXSUPER],
 
 // numeric phase for sparse matrix squaring: compute values given pre-computed sparsity
 //   if res_diagind is not NULL, also fill upper triangle
+// stack bytes mju_sqrMatTDSparseNumeric takes at most, for nc result rows: its frame, the dense
+// accumulator and the upper-triangle write positions
+size_t mju_sqrMatTDSparseNumericStackBytes(int nc) {
+  if (nc <= 0) {
+    return 0;
+  }
+  return mj_stackFrameBytes() +
+         mj_stackBytes(sizeof(mjtNum) * nc * mjMAXSUPER, _Alignof(mjtNum)) +
+         mj_stackBytes(sizeof(int) * nc, _Alignof(int));
+}
+
+
 void mju_sqrMatTDSparseNumeric(
     mjtNum* restrict res, int nc,
     const int* res_rownnz, const int* res_rowadr, const int* res_colind, const int* res_diagind,
