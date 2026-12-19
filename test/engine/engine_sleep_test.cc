@@ -1433,6 +1433,146 @@ TEST_F(SleepTest, MetricFlexChainTendonAndEqualityDiscrete) {
   EXPECT_EQ(deq->ntree_awake, meq->ntree);
 }
 
+// Test that a dim="0" viscous flex under integrator="discrete" wakes all its
+// dynamic trees as a unit when partially awake (both via mj_wakePerturbed and
+// via mj_wakeCollision), never coupling awake and sleeping DOFs.
+TEST_F(SleepTest, Dim0ViscousFlexMixedSleepDiscrete) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" sleep_tolerance="0.05">
+      <flag sleep="enable" gravity="disable"/>
+    </option>
+    <worldbody>
+      <body name="p0" pos="0 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="p1" pos="0.02 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="p2" pos="0 0.02 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="visc" dim="0" radius="0.01" body="world p0 p1 p2"
+            vertex="0.01 0.01 0  0 0 0  0.02 0 0  0 0.02 0" element="0 1 2 3"/>
+    </deformable>
+  </mujoco>
+  )";
+  char error[1024];
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error, sizeof(error));
+  ASSERT_THAT(spec, NotNull()) << error;
+  mjsFlex* flex = mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "visc"));
+  ASSERT_THAT(flex, NotNull());
+  flex->viscosity = 10;
+  MjModelPtr m(mj_compile(spec, nullptr));
+  mj_deleteSpec(spec);
+  ASSERT_THAT(m.get(), NotNull());
+
+  for (mjtSolver solver : {mjSOL_CG, mjSOL_NEWTON}) {
+    m->opt.solver = solver;
+
+    // Reference step with all trees awake.
+    MjDataPtr d_ref = MakeData(m);
+    d_ref->qvel[0] = 0.5;
+    mj_step(m.get(), d_ref.get());
+
+    // Force p1 and p2 into sleeping self-cycles while p0 is awake and moving.
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    d->tree_asleep[1] = 1;
+    d->tree_asleep[2] = 2;
+    mj_updateSleep(m.get(), d.get());
+    ASSERT_EQ(d->ntree_awake, 1);
+
+    d->qvel[0] = 0.5;
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->ntree_awake, m->ntree) << "solver " << solver;
+    for (int i = 0; i < m->nv; i++) {
+      EXPECT_NEAR(d->qacc[i], d_ref->qacc[i], MjTol(1e-10, 1e-3))
+          << "solver " << solver << " dof " << i;
+      EXPECT_NEAR(d->qfrc_damper[i], d_ref->qfrc_damper[i], MjTol(1e-10, 1e-3))
+          << "solver " << solver << " dof " << i;
+    }
+
+    // All three particles settle and fall asleep together as one island.
+    for (int step = 0; step < 500; step++) {
+      mj_step(m.get(), d.get());
+      if (d->ntree_awake == 0) {
+        break;
+      }
+    }
+    EXPECT_EQ(d->ntree_awake, 0) << "solver " << solver;
+  }
+
+  // Also test collision-triggered partial wake (separate sleeping cycles woken
+  // via mj_wakeCollision -> mj_wakeEquality).
+  static constexpr char col_xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" sleep_tolerance="0.05">
+      <flag sleep="enable" gravity="disable"/>
+    </option>
+    <worldbody>
+      <body name="p0" pos="0 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="p1" pos="0.02 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="striker" pos="-0.025 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom type="sphere" size="0.016" mass="0.05"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="visc" dim="0" radius="0.01" body="p0 p1"
+            vertex="0 0 0  0.02 0 0" element="0 1"/>
+    </deformable>
+  </mujoco>
+  )";
+  mjSpec* spec_c = mj_parseXMLString(col_xml, nullptr, error, sizeof(error));
+  ASSERT_THAT(spec_c, NotNull()) << error;
+  mjsFlex* flex_c = mjs_asFlex(mjs_findElement(spec_c, mjOBJ_FLEX, "visc"));
+  ASSERT_THAT(flex_c, NotNull());
+  flex_c->viscosity = 10;
+  MjModelPtr mc(mj_compile(spec_c, nullptr));
+  mj_deleteSpec(spec_c);
+  ASSERT_THAT(mc.get(), NotNull());
+  for (mjtSolver solver : {mjSOL_CG, mjSOL_NEWTON}) {
+    mc->opt.solver = solver;
+    MjDataPtr dc = MakeData(mc);
+    mj_forward(mc.get(), dc.get());
+    // Put p0 and p1 into separate sleeping cycles; striker starts awake and
+    // overlapping p0 so mj_wakeCollision wakes only p0's cycle.
+    dc->tree_asleep[0] = 0;
+    dc->tree_asleep[1] = 1;
+    mj_updateSleep(mc.get(), dc.get());
+    ASSERT_EQ(dc->ntree_awake, 1);
+
+    mj_step(mc.get(), dc.get());
+    EXPECT_EQ(dc->ntree_awake, mc->ntree) << "solver " << solver;
+    for (int i = 0; i < mc->nv; i++) {
+      EXPECT_TRUE(std::isfinite(dc->qacc[i]))
+          << "solver " << solver << " dof " << i;
+    }
+  }
+}
+
 // Test that a sleeping flex touching a non-world static body doesn't crash.
 TEST_F(SleepTest, FlexStaticContact) {
   const std::string xml_path =

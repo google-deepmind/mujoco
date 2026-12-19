@@ -29,6 +29,7 @@
 #include "engine/engine_crossplatform.h"
 #include "engine/engine_derivative.h"
 #include "engine/engine_memory.h"
+#include "engine/engine_passive.h"
 #include "engine/engine_simd.h"
 #include "engine/engine_sleep.h"
 #include "engine/engine_util_blas.h"
@@ -161,59 +162,81 @@ int mj_effRank1Next(const mjModel* m, const mjData* d, mjEffRank1Iter* it,
     int passive = !(mjDISABLED(mjDSBL_SPRING) && mjDISABLED(mjDSBL_DAMPER));
     if (!passive || !mj_effCouplings(m)) {
       it->cls = 4;
-      return 0;
-    }
-    mjtNum h_dt = m->opt.timestep;
-    mjtNum s1 = mjDISABLED(mjDSBL_SPRING) ? 0 : h_dt*h_dt;
-    mjtNum s2 = mjDISABLED(mjDSBL_DAMPER) ? 0 : h_dt;
-    int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
-    while (it->i < m->nflex) {
-      int f = it->i;
-      if (it->k == 0 &&
-          (m->flex_rigid[f] || !mj_rodHasTwist(m, f) ||
-           (sleep_filter && mj_sleepState(m, d, mjOBJ_FLEX, f) != mjS_AWAKE))) {
-        it->i++;
-        continue;
-      }
-      int nhinge = (int)m->flex_bending[m->flex_bendingadr[f]];
-      if (it->k >= nhinge) {
-        it->i++;
-        it->k = 0;
-        continue;
-      }
-      int h = it->k++, dof0, dof1;
-      mjtNum scale = effTwistHinge(m, f, h, s1, s2, &dof0, &dof1);
-      if (!scale) {
-        continue;
-      }
-      if (dof0 >= 0 && dof1 >= 0) {
-        if (dof0 < dof1) {
-          it->colind[0] = dof0;
-          it->val[0] = -1;
-          it->colind[1] = dof1;
-          it->val[1] = 1;
-        } else {
+      it->k = 0;
+    } else {
+      mjtNum h_dt = m->opt.timestep;
+      mjtNum s1 = mjDISABLED(mjDSBL_SPRING) ? 0 : h_dt*h_dt;
+      mjtNum s2 = mjDISABLED(mjDSBL_DAMPER) ? 0 : h_dt;
+      int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
+      while (it->i < m->nflex) {
+        int f = it->i;
+        if (it->k == 0 &&
+            (m->flex_rigid[f] || !mj_rodHasTwist(m, f) ||
+             (sleep_filter && mj_sleepState(m, d, mjOBJ_FLEX, f) != mjS_AWAKE))) {
+          it->i++;
+          continue;
+        }
+        int nhinge = (int)m->flex_bending[m->flex_bendingadr[f]];
+        if (it->k >= nhinge) {
+          it->i++;
+          it->k = 0;
+          continue;
+        }
+        int h = it->k++, dof0, dof1;
+        mjtNum scale = effTwistHinge(m, f, h, s1, s2, &dof0, &dof1);
+        if (!scale) {
+          continue;
+        }
+        if (dof0 >= 0 && dof1 >= 0) {
+          if (dof0 < dof1) {
+            it->colind[0] = dof0;
+            it->val[0] = -1;
+            it->colind[1] = dof1;
+            it->val[1] = 1;
+          } else {
+            it->colind[0] = dof1;
+            it->val[0] = 1;
+            it->colind[1] = dof0;
+            it->val[1] = -1;
+          }
+          e->nnz = 2;
+        } else if (dof1 >= 0) {
           it->colind[0] = dof1;
           it->val[0] = 1;
-          it->colind[1] = dof0;
-          it->val[1] = -1;
+          e->nnz = 1;
+        } else {
+          it->colind[0] = dof0;
+          it->val[0] = -1;
+          e->nnz = 1;
         }
-        e->nnz = 2;
-      } else if (dof1 >= 0) {
-        it->colind[0] = dof1;
-        it->val[0] = 1;
-        e->nnz = 1;
-      } else {
-        it->colind[0] = dof0;
-        it->val[0] = -1;
-        e->nnz = 1;
+        e->colind = it->colind;
+        e->val = it->val;
+        e->scale = scale;
+        return 1;
       }
-      e->colind = it->colind;
-      e->val = it->val;
-      e->scale = scale;
-      return 1;
+      it->cls = 4;
+      it->k = 0;
     }
-    it->cls = 4;
+  }
+
+  // class 4: packed 0D SPH viscosity rows (pure damping, scale = h_dt * coeff)
+  while (it->cls == 4) {
+    if (it->k >= d->nefmvisc) {
+      it->cls = 5;
+      return 0;
+    }
+    int adr = it->k, nnz = d->efm_visc_ind[adr];
+    mjtNum c = d->efm_visc_val[adr];
+    it->k = adr + 1 + nnz;
+    mjtNum s = m->opt.timestep > 0 ? m->opt.timestep * c : 0;
+    if (!s || !nnz) {
+      continue;
+    }
+    e->nnz = nnz;
+    e->scale = s;
+    e->colind = d->efm_visc_ind + adr + 1;
+    e->val = d->efm_visc_val + adr + 1;
+    return 1;
   }
   return 0;
 }
@@ -3975,6 +3998,11 @@ static int effCholCoversMetric(const mjModel* m, const mjData* d) {
     }
   }
 
+  // 0D SPH viscosity couplings are not covered by effChol's static efm_K factor
+  if (d->nefmvisc) {
+    return 0;
+  }
+
   return 1;
 }
 
@@ -4114,7 +4142,7 @@ void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b) {
   // backbone-only metric (no tendon, actuator, contact or flex couplings): the qH solve inside the
   // block-apply is the exact metric solve, skip the iteration. Beyond the saved iterations,
   // the direct solve is block-decoupled across trees, which sleeping trees rely on
-  if (!d->nefmT && !d->nefmA && !d->nefmcon && !effFlexAnyAwake(m, d)) {
+  if (!d->nefmT && !d->nefmA && !d->nefmcon && !d->nefmvisc && !effFlexAnyAwake(m, d)) {
     effBlockApply(m, d, NULL, x, b, /*flg_chol=*/0);
     return;
   }
@@ -6217,6 +6245,7 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
   d->nefmK = 0;
   d->nefmcon = 0;
   d->nefmconK = 0;
+  d->nefmvisc = 0;
   d->nefmT = 0;
   d->nefmdof = 0;
   d->nefmL = 0;
@@ -6238,6 +6267,8 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
   d->efm_con_ind = NULL;
   d->efm_con_val = NULL;
   d->efm_conK = NULL;
+  d->efm_visc_ind = NULL;
+  d->efm_visc_val = NULL;
   d->efm_L = NULL;
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
   if (!active || (sleep_filter && !d->ntree_awake)) {
@@ -6327,7 +6358,13 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
       }
     }
   }
-  d->efm_diag = (any_diag || d->nefmT || any_act || any_fluid || any_twist)
+  // 0D SPH viscosity rank-1 rows: position-dependent neighbor graph built once here, reused by
+  // mj_passive (-D * qvel) and mj_effRank1Next class 4 (h * D)
+  if (!mjDISABLED(mjDSBL_DAMPER) && mj_effCouplings(m)) {
+    mj_effBuildFlexVisc(m, d);
+  }
+
+  d->efm_diag = (any_diag || d->nefmT || any_act || any_fluid || any_twist || d->nefmvisc)
                 ? EFMALLOC(mjtNum, nv) : NULL;
   d->efm_sdiag = d->efm_diag ? EFMALLOC(mjtNum, nv) : NULL;
   d->efm_fluid = any_fluid ? EFMALLOC(mjtNum, m->nC) : NULL;

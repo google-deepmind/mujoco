@@ -332,6 +332,7 @@ def _flex_island_dsu(enable_sleep: bool = False):
     opt_enableflags: int,
     body_treeid: wp.array[int],
     jnt_bodyid: wp.array[int],
+    flex_dim: wp.array[int],
     flex_interp: wp.array[int],
     flex_nodeadr: wp.array[int],
     flex_nodenum: wp.array[int],
@@ -348,6 +349,7 @@ def _flex_island_dsu(enable_sleep: bool = False):
     nefc_in: wp.array[int],
     tree_awake_in: wp.array2d[int],
     # In:
+    is_metric: bool,
     sleep_metric_flex: bool,
     world_can_sleep_in: wp.array[int],
     # Data out:
@@ -360,7 +362,7 @@ def _flex_island_dsu(enable_sleep: bool = False):
     if wp.static(enable_sleep):
       if world_can_sleep_in[worldid] == 0:
         return
-    if not flex_eff_possible[f]:
+    if not flex_eff_possible[f] or (flex_dim[f] == 0 and not is_metric):
       return
     if nefc_in[worldid] == 0 and not sleep_metric_flex:
       return
@@ -801,10 +803,9 @@ def direct_dsu(m: types.Model, d: types.Data, island_parent: wp.array2d[int], sk
       inputs=[d.nisland, d.tree_island, island_parent],
     )
     if m.nflex > 0:
+      is_metric = m.opt.integrator == types.IntegratorType.DISCRETE
       has_passive = not ((m.opt.disableflags & types.DisableBit.SPRING) and (m.opt.disableflags & types.DisableBit.DAMPER))
-      sleep_metric_flex = (
-        bool(m.opt.enableflags & types.EnableBit.SLEEP) and m.opt.integrator == types.IntegratorType.DISCRETE and has_passive
-      )
+      sleep_metric_flex = bool(m.opt.enableflags & types.EnableBit.SLEEP) and is_metric and has_passive
       wp.launch(
         _flex_island_dsu(skip_worlds),
         dim=(d.nworld, m.nflex),
@@ -812,6 +813,7 @@ def direct_dsu(m: types.Model, d: types.Data, island_parent: wp.array2d[int], sk
           m.opt.enableflags,
           m.body_treeid,
           m.jnt_bodyid,
+          m.flex_dim,
           m.flex_interp,
           m.flex_nodeadr,
           m.flex_nodenum,
@@ -826,6 +828,7 @@ def direct_dsu(m: types.Model, d: types.Data, island_parent: wp.array2d[int], sk
           m.flex_rodedge_jnt,
           d.nefc,
           d.tree_awake,
+          is_metric,
           sleep_metric_flex,
           world_can_sleep,
         ],

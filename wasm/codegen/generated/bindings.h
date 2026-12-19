@@ -2719,6 +2719,12 @@ struct MjsFlex {
   void set_damping(double value) {
     ptr_->damping = value;
   }
+  double viscosity() const {
+    return ptr_->viscosity;
+  }
+  void set_viscosity(double value) {
+    ptr_->viscosity = value;
+  }
   double thickness() const {
     return ptr_->thickness;
   }
@@ -5292,6 +5298,9 @@ struct MjModel {
   emscripten::val flex_damping() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_damping));
   }
+  emscripten::val flex_viscosity() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_viscosity));
+  }
   emscripten::val flex_yield() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex * 2, ptr_->flex_yield));
   }
@@ -7148,6 +7157,12 @@ struct MjData {
   void set_nefmconK(int value) {
     ptr_->nefmconK = value;
   }
+  int nefmvisc() const {
+    return ptr_->nefmvisc;
+  }
+  void set_nefmvisc(int value) {
+    ptr_->nefmvisc = value;
+  }
   int nefmT() const {
     return ptr_->nefmT;
   }
@@ -7781,6 +7796,12 @@ struct MjData {
   }
   emscripten::val efm_conK() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nefmconK, ptr_->efm_conK));
+  }
+  emscripten::val efm_visc_ind() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nefmvisc, ptr_->efm_visc_ind));
+  }
+  emscripten::val efm_visc_val() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nefmvisc, ptr_->efm_visc_val));
   }
   emscripten::val efm_L() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nefmL, ptr_->efm_L));

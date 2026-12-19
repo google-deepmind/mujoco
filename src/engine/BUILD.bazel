@@ -491,6 +491,7 @@ cc_library(
         ":engine_crossplatform",
         ":engine_derivative",
         ":engine_memory",
+        ":engine_passive",
         ":engine_simd",
         ":engine_sleep",
         ":engine_util_blas",

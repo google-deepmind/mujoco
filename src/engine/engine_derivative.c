@@ -5658,8 +5658,9 @@ void mjd_passive_vel(const mjModel* m, mjData* d) {
     d->qDeriv[adr] -= mjd_xPolyForce(damping, poly, v, mjNPOLY, 1);
   }
 
-  // flex_edgedamping is intentionally omitted: qDeriv uses tree-only D sparsity, which drops
-  // off-diagonal blocks between flexcomp vertex trees and would break translational invariance
+  // flex_edgedamping and flex_viscosity are intentionally omitted: qDeriv uses tree-only D
+  // sparsity, which drops off-diagonal blocks between flexcomp vertex trees and would break
+  // translational invariance (and angular momentum conservation for central SPH viscosity)
 
   // tendon damping
   int ntendon = m->ntendon;

@@ -24,6 +24,7 @@ import warp as wp
 from mujoco.mjx.third_party.mujoco_warp._src import derivative
 from mujoco.mjx.third_party.mujoco_warp._src import forward
 from mujoco.mjx.third_party.mujoco_warp._src import math
+from mujoco.mjx.third_party.mujoco_warp._src import passive
 from mujoco.mjx.third_party.mujoco_warp._src import sensor
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
 from mujoco.mjx.third_party.mujoco_warp._src import solver
@@ -4230,6 +4231,7 @@ def _eval_merit_energy(
       ws.merit_qacc0,
       efm_con=ws.solver_ctx.efm_con,
       flex_scratch=ws.solver_ctx.flex_scratch,
+      visc_state=ws.solver_ctx.visc_state,
     )
   else:
     qacc_eval = ws.wtil
@@ -4254,6 +4256,7 @@ def _eval_merit_energy(
       ws.da,
       efm_con=ws.solver_ctx.efm_con,
       flex_scratch=ws.solver_ctx.flex_scratch,
+      visc_state=ws.solver_ctx.visc_state,
     )
     if gauss_mode == "diff":
       wp.launch_tiled(
@@ -4330,7 +4333,12 @@ def _eval_merit_energy(
 
 
 @event_scope
-def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
+def ipc(
+  m: Model,
+  d: Data,
+  ws: Optional[IpcWorkspace] = None,
+  visc_state: Optional[passive.FlexViscState] = None,
+):
   """Executes the barrier-free augmented-Lagrangian IPC contact step across all worlds (mj_ipc)."""
   if m.ncap > 0:
     raise NotImplementedError("IPC is not supported with capstan friction.")
@@ -4346,6 +4354,10 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
   ipc_update_geom_features(m, d, ws)
 
   ctx = ws.solver_ctx
+  if visc_state is not None:
+    ctx.visc_state = visc_state
+  elif m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER):
+    ctx.visc_state = passive.flex_visc_refresh_state(m, d, ctx.visc_state)
 
   # Initialize step
   wp.launch(
@@ -4581,7 +4593,9 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
       if solver.use_eff_solve_newton(m, d, has_efm_con=True):
         solver.eff_solve_newton(m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, ctx=ctx)
       else:
-        derivative.eff_solve(m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, tol_floor=1e-6)
+        derivative.eff_solve(
+          m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, tol_floor=1e-6, visc_state=ctx.visc_state
+        )
       wp.launch(
         _ipc_update_wtil_friction_kernel,
         dim=(d.nworld, m.nv),

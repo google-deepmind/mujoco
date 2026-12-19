@@ -140,6 +140,7 @@ typedef struct mjData_ {
   int     nefmK;             // number of non-zeros in effective-stiffness CSR
   int     nefmcon;           // packed length of the contact rank-1 rows
   int     nefmconK;          // size of efm_conK (packed aggregated contact CSR)
+  int     nefmvisc;          // packed length of the 0D SPH viscosity rank-1 rows
   int     nefmT;             // number of tendons with terms in the metric
   int     nefmA;             // number of actuators with terms in the metric
   int     nefmdof;           // number of covered vertex triples in the effective metric
@@ -440,6 +441,8 @@ typedef struct mjData_ {
   int*    efm_con_ind;       // contact rows, packed [nnz, conid, colind...]     (nefmcon x 1)
   mjtNum* efm_con_val;       // contact rows, packed [scale, force, val...]      (nefmcon x 1)
   mjtNum* efm_conK;          // packed aggregated contact lower-triangle CSR     (nefmconK x 1)
+  int*    efm_visc_ind;      // 0D SPH viscosity rows, packed [nnz, colind...]   (nefmvisc x 1)
+  mjtNum* efm_visc_val;      // 0D SPH viscosity rows, packed [coeff, val...]    (nefmvisc x 1)
   mjtNum* efm_L;             // packed Cholesky factor of M+K or island lists    (nefmL x 1)
 
   //-------------------- arena-allocated: POSITION, VELOCITY, CONTROL/ACCELERATION dependent

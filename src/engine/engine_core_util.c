@@ -2587,13 +2587,19 @@ int mj_effFlexStiffPossible(const mjModel* m, int f) {
 }
 
 
-// does flex f need the implicit metric treatment: elastic stiffness
-int mj_effFlexPossible(const mjModel* m, int f) {
-  return mj_effFlexStiffPossible(m, f);
+// does flex f contribute 0D SPH viscosity to the metric
+int mj_effFlexViscPossible(const mjModel* m, int f) {
+  return !m->flex_rigid[f] && m->flex_dim[f] == 0 && m->flex_viscosity[f] > 0;
 }
 
 
-// does any flex need the implicit metric treatment: elastic stiffness
+// does flex f need the implicit metric treatment: elastic stiffness or 0D SPH viscosity
+int mj_effFlexPossible(const mjModel* m, int f) {
+  return mj_effFlexStiffPossible(m, f) || mj_effFlexViscPossible(m, f);
+}
+
+
+// does any flex need the implicit metric treatment: elastic stiffness or 0D SPH viscosity
 int mj_effFlexAny(const mjModel* m) {
   for (int f=0; f < m->nflex; f++) {
     if (mj_effFlexPossible(m, f)) {

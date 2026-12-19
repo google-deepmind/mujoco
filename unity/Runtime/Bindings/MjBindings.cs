@@ -1446,6 +1446,7 @@ public unsafe struct mjModel_ {
   public double* flex_bending;
   public int* efmC_perm;
   public double* flex_damping;
+  public double* flex_viscosity;
   public double* flex_yield;
   public double* flex_edgestiffness;
   public double* flex_edgedamping;
@@ -5833,6 +5834,7 @@ public unsafe struct mjData_ {
   public int nefmK;
   public int nefmcon;
   public int nefmconK;
+  public int nefmvisc;
   public int nefmT;
   public int nefmA;
   public int nefmdof;
@@ -6028,6 +6030,8 @@ public unsafe struct mjData_ {
   public int* efm_con_ind;
   public double* efm_con_val;
   public double* efm_conK;
+  public int* efm_visc_ind;
+  public double* efm_visc_val;
   public double* efm_L;
   public double* efc_b;
   public double* iefc_aref;

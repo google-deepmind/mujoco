@@ -548,6 +548,7 @@
     X   ( mjtNum,  flex_bending,          nflexbending,  1                    ) \
     X   ( int,     efmC_perm,             nefmCvert,     1                    ) \
     X   ( mjtNum,  flex_damping,          nflex,         1                    ) \
+    X   ( mjtNum,  flex_viscosity,        nflex,         1                    ) \
     X   ( mjtNum,  flex_yield,            nflex,         2                    ) \
     X   ( mjtNum,  flex_edgestiffness,    nflex,         1                    ) \
     X   ( mjtNum,  flex_edgedamping,      nflex,         1                    ) \
@@ -1305,6 +1306,8 @@
     X  ( int,      efm_con_ind,       MJ_D(nefmcon),     1 ) \
     X  ( mjtNum,   efm_con_val,       MJ_D(nefmcon),     1 ) \
     X  ( mjtNum,   efm_conK,          MJ_D(nefmconK),    1 ) \
+    X  ( int,      efm_visc_ind,      MJ_D(nefmvisc),    1 ) \
+    X  ( mjtNum,   efm_visc_val,      MJ_D(nefmvisc),    1 ) \
     X  ( mjtNum,   efm_L,             MJ_D(nefmL),       1 )
 
 
@@ -1339,6 +1342,7 @@
     X( int,       nefmK              ) \
     X( int,       nefmcon            ) \
     X( int,       nefmconK           ) \
+    X( int,       nefmvisc           ) \
     X( int,       nefmT              ) \
     X( int,       nefmA              ) \
     X( int,       nefmdof            ) \

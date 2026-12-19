@@ -1156,6 +1156,9 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   capblock = np.nonzero(np.asarray(m.tendon_capnum) > 0)[0].astype(np.int32)
   m.ncapblock = capblock.size
   m.capblock_tendonid = capblock
+  # TODO(team): remove once mujoco >= 4.2.1 is required.
+  if m.flex_viscosity is None:
+    m.flex_viscosity = np.zeros(mjm.nflex, dtype=np.float32)
 
   m.opt = opt
   m.callback = types.Callback()
@@ -1380,6 +1383,64 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.has_flex_edge_stiff_damp = bool(
     any(not mjm.flex_rigid[f] and (mjm.flex_edgestiffness[f] != 0 or mjm.flex_edgedamping[f] != 0) for f in range(mjm.nflex))
   )
+  m.has_flex_viscosity = bool(
+    mjm.nflex > 0
+    and mjm.nflexvert >= 2
+    and np.any(
+      (mjm.flex_dim == 0)
+      & (mjm.flex_rigid == 0)
+      & (mjm.flex_vertnum >= 2)
+      & np.isfinite(m.flex_viscosity)
+      & (m.flex_viscosity > 0)
+      & (4.0 * mjm.flex_radius > types.MJ_MINVAL)
+    )
+  )
+  if m.has_flex_viscosity:
+    dof_verts: list[list[int]] = [[] for _ in range(mjm.nv)]
+    for fi in range(mjm.nflex):
+      if (
+        mjm.flex_dim[fi] != 0
+        or mjm.flex_rigid[fi]
+        or mjm.flex_vertnum[fi] < 2
+        or not np.isfinite(m.flex_viscosity[fi])
+        or m.flex_viscosity[fi] <= 0
+        or 4.0 * mjm.flex_radius[fi] <= types.MJ_MINVAL
+      ):
+        continue
+      vadr = int(mjm.flex_vertadr[fi])
+      for gvert in range(vadr, vadr + int(mjm.flex_vertnum[fi])):
+        b = int(mjm.flex_vertbodyid[gvert])
+        if b < 0:
+          continue
+        w = int(mjm.body_weldid[b])
+        dn = int(mjm.body_dofnum[w])
+        if dn == 0:
+          continue
+        da = int(mjm.body_dofadr[w])
+        if int(mjm.body_simple[w]) == 2:
+          for dof in range(da, da + dn):
+            dof_verts[dof].append(gvert)
+        else:
+          dof = da + dn - 1
+          while dof >= 0:
+            dof_verts[dof].append(gvert)
+            dof = int(mjm.dof_parentid[dof])
+    visc_dof_vertnum = np.array([len(vs) for vs in dof_verts], dtype=np.int32)
+    visc_dof_vertadr = np.zeros(mjm.nv, dtype=np.int32)
+    if mjm.nv > 1:
+      visc_dof_vertadr[1:] = np.cumsum(visc_dof_vertnum[:-1], dtype=np.int32)
+    visc_dof_vert = np.array([v for vs in dof_verts for v in vs], dtype=np.int32)
+    m.nflexviscdof = mjm.nv
+    m.nflexviscdofvert = visc_dof_vert.size
+    m.flex_visc_dof_vertadr = visc_dof_vertadr
+    m.flex_visc_dof_vertnum = visc_dof_vertnum
+    m.flex_visc_dof_vert = visc_dof_vert
+  else:
+    m.nflexviscdof = 0
+    m.nflexviscdofvert = 0
+    m.flex_visc_dof_vertadr = np.zeros(0, dtype=np.int32)
+    m.flex_visc_dof_vertnum = np.zeros(0, dtype=np.int32)
+    m.flex_visc_dof_vert = np.zeros(0, dtype=np.int32)
   m.has_tendon_stiffness = bool(mjm.ntendon > 0 and (np.any(m.tendon_stiffness != 0) or np.any(m.tendon_stiffnesspoly != 0)))
   tendon_actuator = mjm.actuator_trntype == mujoco.mjtTrn.mjTRN_TENDON
   m.has_tendon_damping = bool(
@@ -2363,7 +2424,11 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   flex_rod_root_clamped = np.zeros(nflex, dtype=bool)
   flex_rod_tail_clamped = np.zeros(nflex, dtype=bool)
   flex_eff_possible = np.array(
-    [_eff_flex_stiff_possible(mjm, fi) for fi in range(nflex)],
+    [
+      _eff_flex_stiff_possible(mjm, fi)
+      or (not mjm.flex_rigid[fi] and mjm.flex_dim[fi] == 0 and m.flex_viscosity[fi] > 0)
+      for fi in range(nflex)
+    ],
     dtype=bool,
   )
   flex_rod_box_size = np.zeros((nflex, 2), dtype=np.float32)
@@ -2517,7 +2582,10 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     if colmask[tk]:
       parent = colmask[tk].bit_length() - 1
       colmask[parent] |= colmask[tk] & ((1 << parent) - 1)
-  m.M_tile_full = all(colmask[tk] == (1 << tk) - 1 for tk in range(ntiles_nv))
+  # SPH viscosity couples arbitrary spatially-neighboring particles dynamically each step, so
+  # Newton currently falls back to dense factorization; a hash-ordered sparse factorization or
+  # coarse-space preconditioner is planned as a follow-up.
+  m.M_tile_full = m.has_flex_viscosity or all(colmask[tk] == (1 << tk) - 1 for tk in range(ntiles_nv))
   m.h_perm = h_perm
   m.h_invperm = h_invperm
   m.has_h_perm = has_h_perm
@@ -2543,7 +2611,9 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
           actuator_diag_only = False
           break
     covered_standalone = all(int(mjm.tree_dofnum[mjm.dof_treeid[int(dof)]]) == 3 for dof in m.efm_dofid)
-    m.efm_prec_exact = bool(covered_standalone and all_twist_chains_exact and tendon_diag_only and actuator_diag_only)
+    m.efm_prec_exact = bool(
+      covered_standalone and all_twist_chains_exact and tendon_diag_only and actuator_diag_only and not m.has_flex_viscosity
+    )
   else:
     m.efm_all_covered_or_twist = False
     m.efm_prec_exact = False

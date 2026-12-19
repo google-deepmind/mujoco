@@ -594,11 +594,14 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
   // flexes with metric terms couple all their vertices (nodes for interpolated flexes) without
   // any constraint row representing the coupling: union the trees of every such flex
   // (star around the first dynamic tree). This keeps the partition valid when the implicit
-  // effective metric (integrator=discrete) carries the coupling inside the constraint solve. Awake
-  // trees only: sleeping trees must stay out of islands (mj_sleep invariant, matching the
-  // constraint filter); waking a flex as a unit remains the wake machinery's job.
+  // effective metric (integrator=discrete) carries the coupling inside the constraint solve.
+  // 0D viscous flexes only couple implicitly under metric integrators; under explicit/implicitfast
+  // integrators their viscosity is purely explicit so keeping particles in separate contact islands
+  // avoids merging an entire particle bed into one island. Awake trees only: sleeping trees must
+  // stay out of islands (mj_sleep invariant, matching the constraint filter); waking a flex as a
+  // unit remains the wake machinery's job.
   for (int f=0; f < m->nflex; f++) {
-    if (!mj_effFlexPossible(m, f)) {
+    if (!mj_effFlexStiffPossible(m, f) && !(mj_isMetric(m) && mj_effFlexViscPossible(m, f))) {
       continue;
     }
 

@@ -1391,6 +1391,7 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
   d->nefmK = 0;
   d->nefmcon = 0;
   d->nefmconK = 0;
+  d->nefmvisc = 0;
   d->nefmT = 0;
   d->nefmA = 0;
   d->nefmdof = 0;
@@ -2892,6 +2893,12 @@ static const char* validateFlexes(const mjModel* m) {
     }
     if (dim == 0 && (edgenum != 0 || m->flex_shellnum[f] != 0 || m->flex_interp[f] != 0)) {
       return "Invalid model: dim=0 flex cannot have edges, shells, or interpolation.";
+    }
+    if (!isfinite(m->flex_viscosity[f]) || m->flex_viscosity[f] < 0) {
+      return "Invalid model: flex_viscosity must be finite and non-negative.";
+    }
+    if (m->flex_viscosity[f] > 0 && (dim != 0 || m->flex_rigid[f])) {
+      return "Invalid model: flex_viscosity requires non-rigid dim=0 flex.";
     }
 
     // vertices of the elements, and their texture coordinates

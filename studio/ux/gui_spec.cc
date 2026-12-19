@@ -553,6 +553,7 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       FIELD(poisson, "Poisson's ratio");
       FIELD(shear, "shear modulus (1D torsion, 2D in-plane); 0: isotropic");
       FIELD(damping, "Rayleigh's damping");
+      FIELD(viscosity, "SPH dynamic viscosity (dim=0 only)");
       FIELD(thickness, "thickness (2D only)");
       FIELD(stressyield, "yield strain thresholds (stretch, bend); 0: elastic");
       FIELD(elastic2d, "2D passive forces; 0: none, 1: bending, 2: stretching, 3: both");

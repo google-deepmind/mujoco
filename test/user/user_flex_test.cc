@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <iomanip>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -7031,6 +7032,196 @@ TEST_F(UserFlexTest, Dim0StepsWithIpcFlag) {
   }
   for (int i = 0; i < m->nq; ++i) {
     EXPECT_TRUE(std::isfinite(d->qpos[i]));
+  }
+}
+
+TEST_F(UserFlexTest, Dim0FluidViscosityCompile) {
+  using SpecPtr = std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)>;
+  std::array<char, 1024> error;
+
+  // 1. Valid <flexcomp dim="0"> with mjsFlex.viscosity set via mjSpec.
+  static constexpr char kFlexcompXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="f0" type="grid" dim="0" count="2 2 2"
+                spacing="0.03 0.03 0.03" radius="0.01" mass="0.08"/>
+      <flexcomp name="f1" type="grid" dim="0" count="2 2 1"
+                spacing="0.03 0.03 0.03" radius="0.01" mass="0.04"/>
+    </worldbody>
+  </mujoco>
+  )";
+  SpecPtr spec(
+      mj_parseXMLString(kFlexcompXml, nullptr, error.data(), error.size()),
+      mj_deleteSpec);
+  ASSERT_THAT(spec.get(), NotNull()) << error.data();
+  mjsFlex* f0 = mjs_asFlex(mjs_findElement(spec.get(), mjOBJ_FLEX, "f0"));
+  ASSERT_THAT(f0, NotNull());
+  f0->viscosity = 0.25;
+  MjModelPtr m(mj_compile(spec.get(), nullptr));
+  ASSERT_THAT(m.get(), NotNull()) << mjs_getError(spec.get());
+  ASSERT_EQ(m->nflex, 2);
+  EXPECT_MJTNUM_EQ(m->flex_viscosity[0], 0.25);
+  EXPECT_MJTNUM_EQ(m->flex_viscosity[1], 0.0);
+
+  // 2. Valid raw <deformable><flex dim="0"> with mjsFlex.viscosity.
+  static constexpr char kFlexXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="b0" pos="0 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="b1" pos="0.02 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="pts" dim="0" radius="0.01" body="b0 b1" element="0 1"/>
+    </deformable>
+  </mujoco>
+  )";
+  SpecPtr spec_raw(
+      mj_parseXMLString(kFlexXml, nullptr, error.data(), error.size()),
+      mj_deleteSpec);
+  ASSERT_THAT(spec_raw.get(), NotNull()) << error.data();
+  mjsFlex* pts = mjs_asFlex(mjs_findElement(spec_raw.get(), mjOBJ_FLEX, "pts"));
+  ASSERT_THAT(pts, NotNull());
+  pts->viscosity = 0.75;
+  MjModelPtr m_raw(mj_compile(spec_raw.get(), nullptr));
+  ASSERT_THAT(m_raw.get(), NotNull()) << mjs_getError(spec_raw.get());
+  ASSERT_EQ(m_raw->nflex, 1);
+  EXPECT_MJTNUM_EQ(m_raw->flex_viscosity[0], 0.75);
+
+  // 3. Zero viscosity is allowed on any dim or rigid flex.
+  static constexpr char kZeroAllowedXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="sheet" type="grid" dim="2" count="2 2 1"
+                spacing="0.05 0.05 0.05" radius="0.005"/>
+      <flexcomp name="rgd" type="grid" dim="0" count="2 2 1"
+                spacing="0.05 0.05 0.05" radius="0.005" rigid="true"/>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr m_zero =
+      LoadModelFromString(kZeroAllowedXml, error.data(), error.size());
+  ASSERT_THAT(m_zero.get(), NotNull()) << error.data();
+  EXPECT_MJTNUM_EQ(m_zero->flex_viscosity[0], 0.0);
+  EXPECT_MJTNUM_EQ(m_zero->flex_viscosity[1], 0.0);
+}
+
+TEST_F(UserFlexTest, Dim0FluidViscosityRejectsInvalid) {
+  using SpecPtr = std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)>;
+  struct Case {
+    const char* xml;
+    double viscosity;
+    const char* substr;
+  };
+  const std::vector<Case> cases = {
+      // Negative viscosity on flexcomp
+      {R"(
+        <mujoco><worldbody>
+          <flexcomp name="p" type="grid" dim="0" count="2 2 1"
+                    spacing="0.03 0.03 0.03" radius="0.01"/>
+        </worldbody></mujoco>)",
+       -0.1, "negative"},
+      // Nonzero viscosity on dim=1
+      {R"(
+        <mujoco><worldbody>
+          <flexcomp name="p" type="grid" dim="1" count="3 1 1"
+                    spacing="0.03 0.03 0.03" radius="0.01"/>
+        </worldbody></mujoco>)",
+       0.5, "dim=0"},
+      // Nonzero viscosity on dim=2
+      {R"(
+        <mujoco><worldbody>
+          <flexcomp name="p" type="grid" dim="2" count="2 2 1"
+                    spacing="0.03 0.03 0.03" radius="0.01"/>
+        </worldbody></mujoco>)",
+       0.5, "dim=0"},
+      // Nonzero viscosity on dim=3
+      {R"(
+        <mujoco><worldbody>
+          <flexcomp name="p" type="box" dim="3" count="2 2 2"
+                    spacing="0.03 0.03 0.03" radius="0.01"/>
+        </worldbody></mujoco>)",
+       0.5, "dim=0"},
+      // Nonzero viscosity on rigid flexcomp
+      {R"(
+        <mujoco><worldbody>
+          <flexcomp name="p" type="grid" dim="0" count="2 2 1"
+                    spacing="0.03 0.03 0.03" radius="0.01" rigid="true"/>
+        </worldbody></mujoco>)",
+       0.5, "rigid"},
+      // Nonzero viscosity on all-pinned flexcomp (becomes rigid)
+      {R"(
+        <mujoco><worldbody>
+          <flexcomp name="p" type="grid" dim="0" count="2 2 1"
+                    spacing="0.03 0.03 0.03" radius="0.01">
+            <pin range="0 3"/>
+          </flexcomp>
+        </worldbody></mujoco>)",
+       0.5, "rigid"},
+      // Nonzero viscosity on raw single-body rigid <flex>
+      {R"(
+        <mujoco>
+          <worldbody/>
+          <deformable>
+            <flex name="p" dim="0" radius="0.01" body="world"
+                  vertex="0 0 0  0.02 0 0" element="0 1"/>
+          </deformable>
+        </mujoco>)",
+       0.5, "rigid"},
+  };
+
+  for (const auto& c : cases) {
+    std::array<char, 1024> error;
+    SpecPtr spec(mj_parseXMLString(c.xml, nullptr, error.data(), error.size()),
+                 mj_deleteSpec);
+    ASSERT_THAT(spec.get(), NotNull()) << error.data();
+    mjsFlex* flex = mjs_asFlex(mjs_findElement(spec.get(), mjOBJ_FLEX, "p"));
+    ASSERT_THAT(flex, NotNull());
+    flex->viscosity = c.viscosity;
+    MjModelPtr m(mj_compile(spec.get(), nullptr));
+    EXPECT_THAT(m.get(), IsNull()) << "Expected failure for:\n" << c.xml;
+    EXPECT_THAT(mjs_getError(spec.get()), HasSubstr(c.substr)) << "XML:\n"
+                                                               << c.xml;
+  }
+
+  // Non-finite viscosity set programmatically via mjSpec is rejected
+  // (including double values that overflow float32 under mjUSESINGLE).
+  static constexpr char kValidXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="p" type="grid" dim="0" count="2 2 1"
+                spacing="0.03 0.03 0.03" radius="0.01"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::vector<double> bad_viscosities = {
+      std::numeric_limits<double>::quiet_NaN(),
+      std::numeric_limits<double>::infinity(),
+      -std::numeric_limits<double>::infinity(),
+  };
+#ifdef mjUSESINGLE
+  bad_viscosities.push_back(1e300);
+#endif
+  for (double bad : bad_viscosities) {
+    SpecPtr spec(mj_parseXMLString(kValidXml, nullptr, nullptr, 0),
+                 mj_deleteSpec);
+    ASSERT_THAT(spec.get(), NotNull());
+    mjsFlex* flex = mjs_asFlex(mjs_findElement(spec.get(), mjOBJ_FLEX, "p"));
+    ASSERT_THAT(flex, NotNull());
+    flex->viscosity = bad;
+    MjModelPtr m(mj_compile(spec.get(), nullptr));
+    EXPECT_THAT(m.get(), IsNull()) << "viscosity=" << bad;
+    EXPECT_THAT(mjs_getError(spec.get()), HasSubstr("finite"))
+        << "viscosity=" << bad;
   }
 }
 

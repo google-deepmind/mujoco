@@ -3788,6 +3788,7 @@ void mjCFlex::ApplyGauge() {
   friction[2]     *= fl;
   young           *= g.Force(-1, 1);
   shear           *= g.Force(-1, 1);
+  viscosity       *= g.Force(-1, 1);
   edgestiffness   *= g.Force(0, 1);
   edgedamping     *= g.Force(0, 1);
 }
@@ -4453,6 +4454,17 @@ void mjCFlex::Compile(const mjVFS* vfs) {
         break;
       }
     }
+  }
+
+  // fluid viscosity checks
+  if (!std::isfinite(viscosity) ||
+      viscosity < 0 ||
+      !std::isfinite(static_cast<mjtNum>(viscosity))) {
+    throw mjCError(this, "fluid viscosity must be finite and non-negative");
+  }
+  if (viscosity > 0) {
+    if (dim != 0) { throw mjCError(this, "fluid viscosity is only supported for dim=0 flex"); }
+    if (rigid) { throw mjCError(this, "fluid viscosity is not supported for rigid flex"); }
   }
 
   // determine centered if not already set

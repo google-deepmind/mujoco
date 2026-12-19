@@ -3608,7 +3608,8 @@ void mjCModel::CopyObjects(mjModel* m) {
                    pfl->bending.data(),
                    pfl->bending.size());
     }
-    m->flex_damping[i] = (mjtNum)pfl->damping;
+    m->flex_damping[i]   = (mjtNum)pfl->damping;
+    m->flex_viscosity[i] = (mjtNum)pfl->viscosity;
     mjuu_copyvec(m->flex_yield + 2 * i, pfl->stressyield, 2);
     int flex_pnum           = pfl->PlasticNum();
     m->flex_plasticadr[i]   = flex_pnum > 0 ? flex_padr : -1;

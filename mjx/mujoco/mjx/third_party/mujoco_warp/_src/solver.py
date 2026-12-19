@@ -236,10 +236,11 @@ def create_solver_context(
     nsolving=wp.empty((1,), dtype=int),
     qfrc_smooth_eff=wp.zeros((nworld, nv_pad), dtype=float) if m.opt.integrator == types.IntegratorType.DISCRETE else None,
     flex_scratch=(
-      passive.flex_stretch_scratch(m, d)
+      derivative.eff_mul_m_scratch(m, d)
       if (m.opt.integrator == types.IntegratorType.DISCRETE and m.nflex > 0 and m.nflexvert > 0)
       else None
     ),
+    visc_state=passive.flex_visc_alloc_state(m, d) if m.opt.integrator == types.IntegratorType.DISCRETE else None,
     cap_H=wp.empty((nworld, m.ncapblock, 8, 8), dtype=float) if alloc_cap_h else None,
     cap_sigma=wp.zeros((nworld, ncap), dtype=int) if alloc_cap_ls else None,
     cap_tab_n=wp.zeros((nworld, ncap), dtype=int) if alloc_cap_ls else None,
@@ -8268,6 +8269,7 @@ def _add_discrete_metric_h(
   h: wp.array3d[float],
   done: wp.array[bool],
   efm_con: Optional[tuple] = None,
+  visc_state: Optional[passive.FlexViscState] = None,
 ):
   """Accumulates discrete effective-metric terms into the upper triangle of h."""
   det_atomics = bool(m.opt.deterministic & types.DeterminismType.ATOMICS)
@@ -8349,14 +8351,18 @@ def _add_discrete_metric_h(
       ],
       outputs=[h],
     )
+  if m.has_flex_viscosity and not (m.opt.disableflags & types.DisableBit.DAMPER):
+    passive.flex_visc_add_metric_h(m, d, h, done, permuted=permuted, visc_state=visc_state)
 
 
 def use_eff_solve_newton(m: types.Model, d: types.Data, has_efm_con: bool = False) -> bool:
   """Whether direct Cholesky can solve the unconstrained effective-metric system."""
+  has_flex_visc = m.has_flex_viscosity and not (m.opt.disableflags & types.DisableBit.DAMPER)
   return (
     m.opt.solver == types.SolverType.NEWTON
     and (
       has_efm_con
+      or has_flex_visc
       or (
         m.nefmK > 0
         and _has_passive(m)
@@ -8379,6 +8385,7 @@ def eff_solve_newton(
   efm_con: Optional[tuple] = None,
   skip: Optional[wp.array] = None,
   ctx: Optional[SolverContext] = None,
+  visc_state: Optional[passive.FlexViscState] = None,
 ):
   """Solves (M + S) qacc = qfrc_eff via direct Cholesky factorization.
 
@@ -8464,7 +8471,8 @@ def eff_solve_newton(
       inputs=[m.dof_treeid, m.M_colind, m.M_hinit_i, m.h_perm, d.qH, d.tree_awake, done],
       outputs=[h],
     )
-  _add_discrete_metric_h(m, d, h, done, efm_con=efm_con)
+  visc = visc_state if visc_state is not None else (ctx.visc_state if ctx is not None else None)
+  _add_discrete_metric_h(m, d, h, done, efm_con=efm_con, visc_state=visc)
 
   # the one-tile and blocked solvers read a zero-padded right-hand side
   if m.nv <= _SPARSE_BLOCK_CHOLESKY_DIM or m.M_tile_full:
@@ -9420,7 +9428,7 @@ def solve_hessian(m: types.Model, d: types.Data, ctx: SolverContext):
     )
 
   if is_discrete:
-    _add_discrete_metric_h(m, d, ctx.h, ctx.done, ctx.efm_con)
+    _add_discrete_metric_h(m, d, ctx.h, ctx.done, ctx.efm_con, visc_state=ctx.visc_state)
 
   if _has_capstan(m) and ctx.cap_H is not None and ctx.cap_H.shape[1] > 0:
     n_tri_max = max(1, m.max_ten_J_rownnz * (m.max_ten_J_rownnz + 1) // 2)
@@ -12376,7 +12384,9 @@ def _warmstart_best(m: types.Model, d: types.Data, ctx: SolverContext, skip: wp.
     _init_jaref(m, dataclasses.replace(d, qacc=d.qacc_smooth), dataclasses.replace(ctx, Jaref=ctx.jv))
     _init_jaref(m, d, ctx)
   wp.launch(_warmstart_diff, dim=(d.nworld, m.nv), inputs=[d.qacc, d.qacc_smooth], outputs=[ctx.search])
-  derivative.eff_mul_m(m, d, ctx.mv, ctx.search, efm_con=ctx.efm_con, flex_scratch=ctx.flex_scratch)
+  derivative.eff_mul_m(
+    m, d, ctx.mv, ctx.search, efm_con=ctx.efm_con, flex_scratch=ctx.flex_scratch, visc_state=ctx.visc_state
+  )
   if skip is not None:
     wp.launch_tiled(
       _warmstart_cost_skip,
@@ -13188,6 +13198,7 @@ def solve(
   qfrc_smooth_eff_ready: bool = False,
   efm_con: Optional[tuple] = None,
   qacc_smooth_valid: wp.array | None = None,
+  visc_state: Optional[passive.FlexViscState] = None,
 ):
   constraint.capstan_tref_refresh(m, d)
   if m.nv == 0:
@@ -13216,6 +13227,7 @@ def solve(
       qfrc_smooth_eff_ready=qfrc_smooth_eff_ready,
       efm_con=efm_con,
       qacc_smooth_valid=qacc_smooth_valid,
+      visc_state=visc_state,
     )
     if m.opt.noslip_iterations > 0 and not (m.opt.enableflags & types.EnableBit.PRIMALNOSLIP):
       noslip(m, d)
@@ -13232,6 +13244,7 @@ def _solve(
   qfrc_smooth_eff_ready: bool = False,
   efm_con: Optional[tuple] = None,
   qacc_smooth_valid: wp.array | None = None,
+  visc_state: Optional[passive.FlexViscState] = None,
 ):
   """Finds forces that satisfy constraints."""
   if qacc_smooth_valid is not None and skip is None:
@@ -13252,7 +13265,14 @@ def _solve(
     if efm_con is not None:
       ctx.efm_con = efm_con
     if m.nflex and m.nflexvert and ctx.flex_scratch is None:
-      ctx.flex_scratch = passive.flex_stretch_scratch(m, d)
+      ctx.flex_scratch = derivative.eff_mul_m_scratch(m, d)
+    if visc_state is not None:
+      ctx.visc_state = visc_state
+    elif not qfrc_smooth_eff_ready and m.has_flex_viscosity and not (m.opt.disableflags & types.DisableBit.DAMPER):
+      if ctx.visc_state is None:
+        ctx.visc_state = passive.flex_visc_build_state(m, d)
+      else:
+        passive.flex_visc_refresh_state(m, d, ctx.visc_state)
 
   warmstart = not (m.opt.disableflags & types.DisableBit.WARMSTART)
   run_qacc_smooth = qacc_smooth_valid is None and (not smooth.skip_qacc_smooth(m, d))
@@ -13443,7 +13463,9 @@ def _solve(
 def _mul_m(m: types.Model, d: types.Data, ctx: SolverContext | InverseContext, res, vec, skip):
   """M @ vec, in the effective metric for the discrete integrator."""
   if m.opt.integrator == types.IntegratorType.DISCRETE:
-    derivative.eff_mul_m(m, d, res, vec, skip=skip, efm_con=ctx.efm_con, flex_scratch=ctx.flex_scratch)
+    derivative.eff_mul_m(
+      m, d, res, vec, skip=skip, efm_con=ctx.efm_con, flex_scratch=ctx.flex_scratch, visc_state=ctx.visc_state
+    )
     return
   support.mul_m(m, d, res, vec, skip=skip)
   # not for inverse dynamics, which takes the rows as they are (as mj_invConstraint)

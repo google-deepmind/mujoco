@@ -294,10 +294,13 @@ int mj_flexHasStiffness(const mjModel* m, int f);
 // does flex f contribute elastic stiffness to the metric
 int mj_effFlexStiffPossible(const mjModel* m, int f);
 
-// does flex f need the implicit metric treatment: elastic stiffness
+// does flex f contribute 0D SPH viscosity to the metric
+int mj_effFlexViscPossible(const mjModel* m, int f);
+
+// does flex f need the implicit metric treatment: elastic stiffness or 0D SPH viscosity
 MJAPI int mj_effFlexPossible(const mjModel* m, int f);
 
-// does any flex need the implicit metric treatment: elastic stiffness
+// does any flex need the implicit metric treatment: elastic stiffness or 0D SPH viscosity
 int mj_effFlexAny(const mjModel* m);
 
 // damping of flex f in the metric: flex_damping clamped at 0

@@ -1898,7 +1898,7 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
           data->nJ = data->nY = data->nA = 0;
           data->efm_active = 0;
           data->nefmT = data->nefmA = data->nefmK = data->nefmL = 0;
-          data->nefmdof = data->nefmcon = 0;
+          data->nefmdof = data->nefmcon = data->nefmconK = data->nefmvisc = 0;
           data->contact = static_cast<raw::MjContact*>(data->arena);
 #define X(type, name, nr, nc) data->name = nullptr;
           MJDATA_ARENA_POINTERS_SOLVER

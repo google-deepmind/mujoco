@@ -1535,7 +1535,7 @@ def wake(m: types.Model, d: types.Data, woke: Optional[wp.array] = None):
     ],
     outputs=[d.tree_asleep, woke],
   )
-  if m.has_flex_stiff:
+  if m.has_flex_stiff or m.has_flex_viscosity:
     if m.opt.integrator != IntegratorType.DISCRETE:
       wp.launch(
         _wake_non_metric_flex,
@@ -1600,7 +1600,7 @@ def wake_collision(m: types.Model, d: types.Data, woke: Optional[wp.array] = Non
     ],
     outputs=[d.tree_asleep, woke],
   )
-  if m.has_flex_stiff and m.opt.integrator == IntegratorType.DISCRETE:
+  if (m.has_flex_stiff or m.has_flex_viscosity) and m.opt.integrator == IntegratorType.DISCRETE:
     _launch_wake_metric_flex(m, d, woke)
 
 
@@ -1650,14 +1650,14 @@ def wake_tendon(m: types.Model, d: types.Data, woke: Optional[wp.array] = None):
     ],
     outputs=[d.tree_asleep, woke],
   )
-  if m.has_flex_stiff and is_metric:
+  if (m.has_flex_stiff or m.has_flex_viscosity) and is_metric:
     _launch_wake_metric_flex(m, d, woke)
 
 
 @event_scope
 def wake_equality(m: types.Model, d: types.Data, woke: Optional[wp.array] = None):
   """Wakes sleeping trees connected by equality constraints or metric-coupled flexes."""
-  has_metric_flex = m.has_flex_stiff and m.opt.integrator == IntegratorType.DISCRETE
+  has_metric_flex = (m.has_flex_stiff or m.has_flex_viscosity) and m.opt.integrator == IntegratorType.DISCRETE
   has_flex_eq = m.nflex > 0 and m.neq > 0 and m.opt.integrator == IntegratorType.DISCRETE
   if m.neq == 0 and not has_metric_flex:
     return
