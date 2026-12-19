@@ -146,7 +146,10 @@ def reload_module(module: types.ModuleType) -> None:
   snapshot = dict(vars(module))
   try:
     # importlib.reload (rather than exec) lets absl recognize a reload and
-    # accept the module's flag definitions again.
+    # accept the module's flag definitions again. Invalidate finder caches so
+    # recreating a transiently missing file within the same directory mtime
+    # tick is still discovered.
+    importlib.invalidate_caches()
     importlib.reload(module)
   except BaseException:
     vars(module).clear()
