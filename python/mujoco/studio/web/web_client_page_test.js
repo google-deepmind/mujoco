@@ -15,7 +15,10 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { describe, test } = require("node:test");
+const vm = require("node:vm");
 
 const page = require("./web_client_page.js");
 
@@ -1364,6 +1367,145 @@ describe("browser UX helpers", () => {
       page.buildModelUrl(1234, "a b", "total_bytes"),
       "/model?crc32=1234&sid=a%20b&total_bytes",
     );
+  });
+
+  test("getWsBaseUrl, getOrCreateSessionId, storage, and getUrlParam helpers", () => {
+    assert.equal(
+      page.getWsBaseUrl({ protocol: "https:", host: "example.com:8443" }),
+      "wss://example.com:8443",
+    );
+    assert.equal(
+      page.getWsBaseUrl({ protocol: "http:", host: "localhost:9000" }),
+      "ws://localhost:9000",
+    );
+    assert.equal(
+      page.getWsBaseUrl({ protocol: "file:", host: "" }),
+      "ws://localhost:8080",
+    );
+    assert.equal(page.getWsBaseUrl(null), "ws://localhost:8080");
+
+    const makeStorage = () => {
+      const map = new Map();
+      return {
+        getItem: (k) => (map.has(k) ? map.get(k) : null),
+        setItem: (k, v) => map.set(k, String(v)),
+      };
+    };
+    const throwingStorage = {
+      getItem() {
+        throw new Error("blocked");
+      },
+      setItem() {
+        throw new Error("quota");
+      },
+    };
+
+    const sess = makeStorage();
+    const mod = {};
+    const generated = page.getOrCreateSessionId(mod, {
+      storage: sess,
+      now: () => 36,
+      random: () => 0.5,
+    });
+    assert.equal(generated, "10i");
+    assert.equal(mod.session_id, "10i");
+    assert.equal(sess.getItem("mjwv_sid"), "10i");
+    // Reloading (fresh Module, same sessionStorage) reuses the stored ID.
+    const reloaded = {};
+    assert.equal(page.getOrCreateSessionId(reloaded, { storage: sess }), "10i");
+    assert.equal(reloaded.session_id, "10i");
+    // Existing Module.session_id wins and is persisted.
+    assert.equal(
+      page.getOrCreateSessionId({ session_id: "preset" }, { storage: sess }),
+      "preset",
+    );
+    assert.equal(sess.getItem("mjwv_sid"), "preset");
+    // Blocked sessionStorage still returns a generated ID without throwing.
+    assert.equal(
+      page.getOrCreateSessionId({}, {
+        storage: throwingStorage,
+        now: () => 36,
+        random: () => 0.5,
+      }),
+      "10i",
+    );
+
+    const local = makeStorage();
+    assert.equal(page.readStorage("mjwv_theme", local), "");
+    assert.equal(page.writeStorage("mjwv_theme", "light", local), true);
+    assert.equal(page.readStorage("mjwv_theme", local), "light");
+    assert.equal(page.writeStorage("mjwv_fps_cap", 60, local), true);
+    assert.equal(page.readStorage("mjwv_fps_cap", local), "60");
+    assert.equal(page.readStorage("k", throwingStorage), "");
+    assert.equal(page.writeStorage("k", "v", throwingStorage), false);
+    assert.equal(page.writeStorage("k", "v", null), false);
+
+    assert.equal(page.getUrlParam("camera", "?foo=1&camera=wrist%20left"), "wrist left");
+    assert.equal(page.getUrlParam("camera", "?foo=1"), "");
+    assert.equal(page.getUrlParam("camera", ""), "");
+  });
+
+  test("web_client.cc helpers default to browser globals when called without injected deps", () => {
+    const source = fs.readFileSync(
+      path.join(__dirname, "web_client_page.js"),
+      "utf8",
+    );
+    const makeStorage = () => {
+      const map = new Map();
+      return {
+        getItem: (k) => (map.has(k) ? map.get(k) : null),
+        setItem: (k, v) => map.set(k, String(v)),
+      };
+    };
+    const session = makeStorage();
+    const local = makeStorage();
+    const sandbox = vm.createContext({
+      window: {
+        location: {
+          protocol: "https:",
+          host: "viewer.example:8443",
+          search: "?camera=back",
+        },
+      },
+      Module: {},
+      sessionStorage: session,
+      localStorage: local,
+      URLSearchParams,
+    });
+    vm.runInContext(source, sandbox);
+    const api = sandbox.MuJoCoWebPage;
+    assert.equal(api.getWsBaseUrl(), "wss://viewer.example:8443");
+    const sid = api.getOrCreateSessionId();
+    assert.ok(sid.length > 0);
+    assert.equal(sandbox.Module.session_id, sid);
+    assert.equal(session.getItem("mjwv_sid"), sid);
+    // Simulate reload with a fresh Module and the same sessionStorage.
+    sandbox.Module = {};
+    assert.equal(api.getOrCreateSessionId(), sid);
+    assert.equal(api.readStorage("mjwv_theme"), "");
+    assert.equal(api.writeStorage("mjwv_theme", "light"), true);
+    assert.equal(api.readStorage("mjwv_theme"), "light");
+    assert.equal(api.getUrlParam("camera"), "back");
+
+    // Throwing sessionStorage / localStorage getters (e.g. sandboxed iframes).
+    const blocked = vm.createContext({
+      window: { location: { protocol: "http:", host: "", search: "" } },
+      Module: {},
+      URLSearchParams,
+    });
+    for (const name of ["sessionStorage", "localStorage"]) {
+      Object.defineProperty(blocked, name, {
+        get() {
+          throw new Error(`${name} blocked`);
+        },
+      });
+    }
+    vm.runInContext(source, blocked);
+    const blockedApi = blocked.MuJoCoWebPage;
+    assert.equal(blockedApi.getWsBaseUrl(), "ws://localhost:8080");
+    assert.ok(blockedApi.getOrCreateSessionId().length > 0);
+    assert.equal(blockedApi.readStorage("mjwv_theme"), "");
+    assert.equal(blockedApi.writeStorage("mjwv_theme", "dark"), false);
   });
 
   test("require() in Node exports the API without polluting globalThis", () => {

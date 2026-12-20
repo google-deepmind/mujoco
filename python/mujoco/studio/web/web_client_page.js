@@ -843,6 +843,88 @@
     return prefix + path;
   }
 
+  // WebSocket base URL matching the page origin, falling back to localhost when
+  // the page has no host (e.g. file://).
+  function getWsBaseUrl(
+    loc = typeof window !== "undefined" ? window.location : null,
+  ) {
+    if (!loc || !loc.host) {
+      return "ws://localhost:8080";
+    }
+    return (loc.protocol === "https:" ? "wss://" : "ws://") + loc.host;
+  }
+
+  // Returns a reload-stable per-tab session ID stored in sessionStorage.
+  function getOrCreateSessionId(
+    mod = typeof Module !== "undefined" ? Module : null,
+    deps = {},
+  ) {
+    const now = deps.now || (() => Date.now());
+    const random = deps.random || (() => Math.random());
+    let storage = null;
+    if ("storage" in deps) {
+      storage = deps.storage;
+    } else {
+      try {
+        storage = typeof sessionStorage !== "undefined" ? sessionStorage : null;
+      } catch (e) {
+        storage = null;
+      }
+    }
+    let sid = (mod && mod.session_id) || "";
+    if (!sid && storage) {
+      try {
+        sid = storage.getItem("mjwv_sid") || "";
+      } catch (e) {
+        sid = "";
+      }
+    }
+    if (!sid) {
+      sid = now().toString(36) + random().toString(36).slice(2);
+    }
+    if (mod) {
+      mod.session_id = sid;
+    }
+    if (storage) {
+      try {
+        storage.setItem("mjwv_sid", sid);
+      } catch (e) {}
+    }
+    return sid;
+  }
+
+  // Reads a string from localStorage, returning "" when missing or blocked.
+  function readStorage(key, storage) {
+    try {
+      const target = storage !== undefined ? storage : localStorage;
+      return (target && target.getItem(key)) || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  // Writes a string to localStorage, returning false if storage is unavailable.
+  function writeStorage(key, value, storage) {
+    try {
+      const target = storage !== undefined ? storage : localStorage;
+      if (!target) return false;
+      target.setItem(key, String(value));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Reads a query parameter from the page URL, returning "" when absent.
+  function getUrlParam(name, search) {
+    try {
+      const query = search !== undefined ? search : window.location.search;
+      return new URLSearchParams(query).get(name) || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
   // Set only the CSS size; SDL owns canvas.width/height. Use whole pixels: a
   // fractional size (100vw/100vh under display scaling) makes the streamed UI
   // relayout -- and visibly flicker -- every frame. Prefer visualViewport so
@@ -1206,6 +1288,11 @@
     findPreloadedFiles,
     loadRequiredAssets,
     locateWasmFile,
+    getWsBaseUrl,
+    getOrCreateSessionId,
+    readStorage,
+    writeStorage,
+    getUrlParam,
     createCanvasFitter,
     createTouchCanceler,
     shouldStopKeydownForPaste,

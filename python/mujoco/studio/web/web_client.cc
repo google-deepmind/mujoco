@@ -19,6 +19,7 @@
 #include <emscripten.h>
 #include <emscripten/bind.h>
 #include <emscripten/fetch.h>
+#include <emscripten/val.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -214,21 +215,15 @@ struct App {
 };
 App g_app;
 
+emscripten::val WebPage() { return emscripten::val::global("MuJoCoWebPage"); }
+
 // WebSocket base URL matching the page origin, e.g. "ws://host:8080" or
 // "wss://tunnel.example.com" behind an HTTPS tunnel. All viewer WebSockets
 // are served as paths (/ui, /state) on the same host and port as the page
 // itself, so exposing or tunneling that single port exposes the whole
 // viewer.
 std::string GetWsBaseUrl() {
-  char* base = emscripten_run_script_string(
-      "(window.location.protocol === 'https:' ? 'wss://' : 'ws://') + "
-      "window.location.host");
-  std::string url = base != nullptr ? base : "";
-  if (url == "ws://" || url == "wss://" || url.empty()) {
-    // No host in the page URL (e.g. file://) — assume a local server.
-    return "ws://localhost:8080";
-  }
-  return url;
+  return WebPage().call<std::string>("getWsBaseUrl");
 }
 
 // Stable per-tab id sent with every WebSocket connect (?sid=...), letting the
@@ -238,14 +233,8 @@ std::string GetWsBaseUrl() {
 // previous controller's sid, a reload-stable id is what lets the controller
 // keep control.
 std::string GetSessionId() {
-  static const std::string sid = emscripten_run_script_string(
-      "(function() {"
-      "  Module.session_id = Module.session_id ||"
-      "      sessionStorage.getItem('mjwv_sid') ||"
-      "      (Date.now().toString(36) + Math.random().toString(36).slice(2));"
-      "  sessionStorage.setItem('mjwv_sid', Module.session_id);"
-      "  return Module.session_id;"
-      "})()");
+  static const std::string sid =
+      WebPage().call<std::string>("getOrCreateSessionId");
   return sid;
 }
 
@@ -594,14 +583,13 @@ void HandleControllerCameraInput() {
 // connect and View -> Theme changes, and picking a theme in the role bar sends
 // it back over /ui (see RemoteUi::SendTheme).
 constexpr char kThemeStorageKey[] = "mjwv_theme";
+constexpr char kFpsCapStorageKey[] = "mjwv_fps_cap";
 
 // The theme stored by a previous page load, or dark.
 GuiTheme LoadTheme() {
-  const std::string script = std::string("(function() { try { return ") +
-                             "localStorage.getItem('" + kThemeStorageKey +
-                             "') || ''; } catch (e) { return ''; } })()";
-  const char* name = emscripten_run_script_string(script.c_str());
-  return ParseTheme(name != nullptr ? name : "").value_or(GuiTheme::kDark);
+  const std::string name =
+      WebPage().call<std::string>("readStorage", std::string(kThemeStorageKey));
+  return ParseTheme(name).value_or(GuiTheme::kDark);
 }
 
 void ApplyTheme(GuiTheme theme) {
@@ -610,10 +598,8 @@ void ApplyTheme(GuiTheme theme) {
   // display's DPI. The font scale itself stays 1: browser zoom scales the
   // whole page, bar included.
   mujoco::studio::SetupTheme(theme);
-  const std::string script = std::string("try { localStorage.setItem('") +
-                             kThemeStorageKey + "', '" + ThemeKey(theme) +
-                             "'); } catch (e) {}";
-  emscripten_run_script(script.c_str());
+  WebPage().call<void>("writeStorage", std::string(kThemeStorageKey),
+                       std::string(ThemeKey(theme)));
 }
 
 // --- AppCallbacks method bodies (see the class declaration above App). ---
@@ -688,9 +674,8 @@ void AppCallbacks::SetFpsCap(int fps_cap) {
   fps_cap = std::max(0, fps_cap);
   g_app.fps_cap = fps_cap;
   g_app.next_frame_time_ms = 0.0;
-  const std::string script = "try { localStorage.setItem('mjwv_fps_cap', '" +
-                             std::to_string(fps_cap) + "'); } catch (e) {}";
-  emscripten_run_script(script.c_str());
+  WebPage().call<void>("writeStorage", std::string(kFpsCapStorageKey),
+                       std::to_string(fps_cap));
 }
 
 void BuildBrowserGui() {
@@ -1541,24 +1526,21 @@ void StartApp() {
 
   SDL_StartTextInput();
 
-  const char* saved_fps_str = emscripten_run_script_string(
-      "(function() { try { return localStorage.getItem('mjwv_fps_cap') || ''; "
-      "} catch (e) { return ''; } })()");
+  const std::string saved_fps_str = WebPage().call<std::string>(
+      "readStorage", std::string(kFpsCapStorageKey));
   int saved_fps_cap = 60;
-  if (saved_fps_str != nullptr && saved_fps_str[0] != '\0') {
+  if (!saved_fps_str.empty()) {
     char* end = nullptr;
-    const long parsed = std::strtol(saved_fps_str, &end, 10);
-    if (end != saved_fps_str && *end == '\0' && parsed >= 0) {
+    const long parsed = std::strtol(saved_fps_str.c_str(), &end, 10);
+    if (end != saved_fps_str.c_str() && *end == '\0' && parsed >= 0) {
       saved_fps_cap = static_cast<int>(parsed);
     }
   }
   g_app.callbacks.SetFpsCap(saved_fps_cap);
 
-  const char* url_cam = emscripten_run_script_string(
-      "(function() { try { return "
-      "new URLSearchParams(window.location.search).get('camera') || ''; "
-      "} catch (e) { return ''; } })()");
-  if (url_cam != nullptr && url_cam[0] != '\0') {
+  const std::string url_cam =
+      WebPage().call<std::string>("getUrlParam", std::string("camera"));
+  if (!url_cam.empty()) {
     const int resolved =
         ResolveSpectatorCameraMode(url_cam, g_app.model_cameras);
     if (resolved >= 0) {
