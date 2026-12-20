@@ -57,6 +57,7 @@ py_library(
         "_version.py",
         "batch.py",
         "gl_context.py",
+        "keyframes.py",
         "minimize.py",
         "renderer.py",
         "rollout.py",
@@ -505,6 +506,16 @@ mujoco_pybind_extension(
         ":structs_header",
         ":vfs",
         "//:mujoco",  # buildcleaner: keep
+    ],
+)
+
+py_test(
+    name = "keyframes_test",
+    srcs = ["keyframes_test.py"],
+    deps = [
+        ":mujoco",
+        "//python/mujoco/pypi:absltest",
+        "//python/mujoco/pypi:numpy",
     ],
 )
 
