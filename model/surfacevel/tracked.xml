@@ -1,0 +1,32 @@
+<mujoco model="Tracked vehicle">
+  <!-- The two contact patches move backward in the chassis frame, propelling
+       the vehicle forward. Set their local x velocities independently to steer.
+       This approximation models sliding friction, not individual links or belt
+       tension. Only the lower faces should contact the ground. -->
+  <option cone="elliptic" impratio="10"/>
+  <statistic center="1 0 .2" extent="3"/>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1=".2 .23 .25" rgb2=".3 .33 .35"
+             width="256" height="256"/>
+    <material name="floor" texture="grid" texrepeat="2 2"/>
+  </asset>
+
+  <default>
+    <default class="track">
+      <geom type="box" size=".22 .055 .025" mass=".6" rgba=".12 .12 .12 1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light pos="0 0 3" dir="0 0 -1"/>
+    <geom type="plane" size="0 0 .1" material="floor"/>
+    <body name="chassis" pos="0 0 .1">
+      <freejoint/>
+      <camera name="follow" mode="track" pos="0 -1.8 1.1" xyaxes="1 0 0 0 .5 .85"/>
+      <geom type="box" size=".19 .13 .06" mass="3" rgba=".8 .45 .1 1"/>
+      <geom name="left" class="track" pos="0 .18 -.075" surfacevel="-.4 0 0 0 0 0"/>
+      <geom name="right" class="track" pos="0 -.18 -.075" surfacevel="-.6 0 0 0 0 0"/>
+    </body>
+  </worldbody>
+</mujoco>
