@@ -136,6 +136,11 @@ attributes:
   also transfers user inputs from the GUI back into ``mjOption`` (inside ``mjModel``) and ``mjData``, including
   enable/disable flags, control inputs, and mouse perturbations.
 
+- ``set_point_cloud(points, colors=None, point_size=2)``: displays a depth-tested cloud in the classic passive viewer.
+  Pass an array of shape ``(N, 3)`` in world coordinates and optionally matching RGB triples in [0, 1]. The viewer
+  copies the arrays, draws the latest cloud on each frame and leaves the physics model and ``user_scn`` unchanged.
+  Point size is in pixels. For example, ``viewer.set_point_cloud([[0, 0, 1]], [[1, 0, 0]], 4)`` draws one red point.
+  Use ``viewer.set_point_cloud(np.empty((0, 3)))`` to clear. Stereo and segmentation views omit this overlay.
 - ``update_hfield(hfieldid)``: updates the height field data at the specified ``hfieldid`` for subsequent renderings.
 
 - ``update_mesh(meshid)``: updates the mesh data at the specified ``meshid`` for subsequent renderings.

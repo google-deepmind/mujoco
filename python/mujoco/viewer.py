@@ -121,6 +121,47 @@ class Handle:
       return sim.viewport
     return None
 
+  def set_point_cloud(
+      self,
+      points: np.ndarray,
+      colors: Optional[np.ndarray] = None,
+      point_size: float = 2,
+  ):
+    """Replaces the world-space point cloud, or clears it with an empty array.
+
+    Args:
+      points: Finite (N, 3) world coordinates.
+      colors: Optional (N, 3) RGB values in [0, 1]. Defaults to white.
+      point_size: Positive point diameter in pixels, subject to driver limits.
+    """
+    sim = self._get_sim()
+    if sim is None:
+      return
+    points = np.ascontiguousarray(points, dtype=np.float32)
+    if (
+        points.ndim != 2
+        or points.shape[1] != 3
+        or not np.isfinite(points).all()
+    ):
+      raise ValueError('Expected finite points of shape (N, 3).')
+    if colors is None:
+      colors = np.empty((0, 3), dtype=np.float32)
+    else:
+      colors = np.ascontiguousarray(colors, dtype=np.float32)
+      if (
+          colors.shape != points.shape
+          or not ((colors >= 0) & (colors <= 1)).all()
+      ):
+        raise ValueError('Expected matching RGB colors in [0, 1].')
+    size = float(point_size)
+    if (
+        not np.finfo(np.float32).smallest_subnormal
+        <= size
+        <= np.finfo(np.float32).max
+    ):
+      raise ValueError('Expected a finite positive point size.')
+    sim.set_point_cloud(points, colors, size)
+
   def set_figures(
       self, viewports_figures: Union[Tuple[mujoco.MjrRect, mujoco.MjvFigure],
                                    List[Tuple[mujoco.MjrRect, mujoco.MjvFigure]]]

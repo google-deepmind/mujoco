@@ -87,6 +87,7 @@ const struct Glfw& Glfw(void* dlhandle) {
     mjGLFW_INITIALIZE_SYMBOL(glfwGetMonitorPhysicalSize);
     mjGLFW_INITIALIZE_SYMBOL(glfwGetMouseButton);
     mjGLFW_INITIALIZE_SYMBOL(glfwGetPrimaryMonitor);
+    mjGLFW_INITIALIZE_SYMBOL(glfwGetProcAddress);
     mjGLFW_INITIALIZE_SYMBOL(glfwGetTime);
     mjGLFW_INITIALIZE_SYMBOL(glfwGetVideoMode);
     mjGLFW_INITIALIZE_SYMBOL(glfwGetWindowMonitor);

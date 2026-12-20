@@ -14,7 +14,9 @@
 
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>  // NOLINT(build/c++11)
@@ -30,6 +32,7 @@
 #include "indexers.h"
 #include "structs.h"
 #include <pybind11/gil.h>
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/pytypes.h>
 #include <pybind11/stl.h>
@@ -43,6 +46,12 @@ template <typename T, int N>
 constexpr inline std::size_t sizeof_arr(const T (&arr)[N]) {
   return sizeof(arr);
 }
+
+struct PointCloud {
+  std::vector<float> points;
+  std::vector<float> colors;
+  float size;
+};
 
 template <typename Adapter>
 class UIAdapterWithPyCallback : public Adapter {
@@ -58,6 +67,55 @@ class UIAdapterWithPyCallback : public Adapter {
 
   ~UIAdapterWithPyCallback() override { Py_XDECREF(key_callback_); }
 
+  void SetPointCloud(std::shared_ptr<const PointCloud> cloud) {
+    std::lock_guard<std::mutex> lock(cloud_mutex_);
+    cloud_ = std::move(cloud);
+  }
+
+  void RenderOverlay() override {
+    std::shared_ptr<const PointCloud> cloud;
+    {
+      std::lock_guard<std::mutex> lock(cloud_mutex_);
+      cloud = cloud_;
+    }
+    if (!cloud) return;
+
+    // Resolve against the current GLFW context, without linking to OpenGL.
+#define MJ_GL(fn) auto fn = reinterpret_cast<decltype(&::fn)>(Glfw().glfwGetProcAddress(#fn))
+    MJ_GL(glPushAttrib);
+    MJ_GL(glPushClientAttrib);
+    MJ_GL(glEnable);
+    MJ_GL(glDisable);
+    MJ_GL(glPointSize);
+    MJ_GL(glEnableClientState);
+    MJ_GL(glDisableClientState);
+    MJ_GL(glVertexPointer);
+    MJ_GL(glColorPointer);
+    MJ_GL(glColor3f);
+    MJ_GL(glDrawArrays);
+    MJ_GL(glPopClientAttrib);
+    MJ_GL(glPopAttrib);
+#undef MJ_GL
+    glPushAttrib(GL_ENABLE_BIT | GL_POINT_BIT | GL_CURRENT_BIT);
+    glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_TEXTURE_2D);
+    glPointSize(cloud->size);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, cloud->points.data());
+    if (cloud->colors.empty()) {
+      glDisableClientState(GL_COLOR_ARRAY);
+      glColor3f(1, 1, 1);
+    } else {
+      glEnableClientState(GL_COLOR_ARRAY);
+      glColorPointer(3, GL_FLOAT, 0, cloud->colors.data());
+    }
+    glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(cloud->points.size() / 3));
+    glPopClientAttrib();
+    glPopAttrib();
+  }
+
  protected:
   void OnKey(int key, int scancode, int act) override {
     Adapter::OnKey(key, scancode, act);
@@ -68,6 +126,8 @@ class UIAdapterWithPyCallback : public Adapter {
   }
 
  private:
+  std::mutex cloud_mutex_;
+  std::shared_ptr<const PointCloud> cloud_;
   PyObject* key_callback_ = nullptr;
 };
 
@@ -131,6 +191,28 @@ class SimulateWrapper {
     // Return the viewport corresponding to the 3D view, i.e. the viewer window
     // without the UI elements.
     return simulate_->uistate.rect[3];
+  }
+
+  void SetPointCloud(py::array_t<float, py::array::c_style> points,
+                     py::array_t<float, py::array::c_style> colors, float size) {
+    if (!simulate_) return;
+    if (points.ndim() != 2 || points.shape(1) != 3 ||
+        points.shape(0) > std::numeric_limits<GLsizei>::max() ||
+        (colors.size() && (colors.ndim() != 2 || colors.shape(0) != points.shape(0) ||
+                           colors.shape(1) != 3))) {
+      throw py::value_error("Expected matching (N, 3) arrays");
+    }
+    std::shared_ptr<PointCloud> cloud;
+    if (points.size()) {
+      cloud = std::make_shared<PointCloud>();
+      cloud->points.assign(points.data(), points.data() + points.size());
+      if (colors.size()) {
+        cloud->colors.assign(colors.data(), colors.data() + colors.size());
+      }
+      cloud->size = size;
+    }
+    static_cast<UIAdapterWithPyCallback<UIAdapter>*>(simulate_->platform_ui.get())
+        ->SetPointCloud(std::move(cloud));
   }
 
   void SetFigures(
@@ -362,6 +444,7 @@ PYBIND11_MODULE(_simulate, pymodule, pybind11::mod_gil_not_used()) {
       .def("lock", GetIfNotNull(&mujoco::Simulate::mtx),
            py::call_guard<py::gil_scoped_release>(),
            py::return_value_policy::reference_internal)
+      .def("set_point_cloud", &SimulateWrapper::SetPointCloud)
       .def("set_figures", &SimulateWrapper::SetFigures,
            py::arg("viewports_figures"))
       .def("clear_figures", &SimulateWrapper::ClearFigures)

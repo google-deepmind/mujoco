@@ -41,6 +41,9 @@ class PlatformUIAdapter {
   // Optionally overridable function to (re)create an mjrContext for an mjModel
   virtual bool RefreshMjrContext(const mjModel* m, int fontscale);
 
+  // Draw in the scene's coordinate frame before the 2D UI replaces its matrices.
+  virtual void RenderOverlay() {}
+
   virtual bool EnsureContextSize();
 
   // Pure virtual functions to be implemented by individual adapters

@@ -2952,6 +2952,12 @@ void Simulate::Render() {
 
   // render scene
   mjr_render(rect, &this->scn, &this->platform_ui->mjr_context());
+  if (rect.width > 0 &&
+      rect.height > 0 &&
+      scn.stereo == mjSTEREO_NONE &&
+      !scn.flags[mjRND_SEGMENT]) {
+    platform_ui->RenderOverlay();
+  }
 
   // show last loading error
   if (this->load_error[0]) {
