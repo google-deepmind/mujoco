@@ -58,6 +58,7 @@ py_library(
         "batch.py",
         "gl_context.py",
         "minimize.py",
+        "primitive_mesh.py",
         "renderer.py",
         "rollout.py",
     ],
@@ -392,6 +393,16 @@ cc_library(
     conlyopts = ["-std=c11"],
     cxxopts = ["-std=c++20"],
     deps = ["//:libmujoco_hdrs"],
+)
+
+py_test(
+    name = "primitive_mesh_test",
+    srcs = ["primitive_mesh_test.py"],
+    deps = [
+        ":mujoco",
+        "//python/mujoco/pypi:absltest",
+        "//python/mujoco/pypi:numpy",
+    ],
 )
 
 py_test(
