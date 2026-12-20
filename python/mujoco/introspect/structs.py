@@ -10374,6 +10374,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='automatic range setting for position and intvelocity',
              ),
              StructFieldDecl(
+                 name='rescalerange',
+                 type=ArrayType(
+                     inner_type=ValueType(name='double'),
+                     extents=(2,),
+                 ),
+                 doc='optional input interval for an inherited position range',
+             ),
+             StructFieldDecl(
                  name='damping',
                  type=ArrayType(
                      inner_type=ValueType(name='double'),

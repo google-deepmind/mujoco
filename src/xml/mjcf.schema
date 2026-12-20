@@ -1572,6 +1572,7 @@ element general : mjsActuator (control=custom) {
   velrange           : double[2] (dim="Q T^-1")
   ffrange            : double[2] (dim=F)
   inheritrange       : double (writing=custom, dim=1)  # compiled values have the range in its place
+  rescalerange       : double[2] (writing=custom, dim=1)
   dyntype            : enum<dyn> = none
   gaintype           : enum<gain> = fixed (writing=custom)  # gain/bias family is not
   biastype           : enum<bias> = none (writing=custom)   # saved for plugin actuators
@@ -1595,6 +1596,7 @@ element position : mjsActuator (control=Q) {
   ctrllimited        : enum<FalseTrueAuto> = auto
   forcelimited       : enum<FalseTrueAuto> = auto
   inheritrange       : double (reading=custom, writing=custom, dim=1)
+  rescalerange       : double[2] (writing=custom, dim=1)
   forcerange         : double[2] (dim=F)
   use actuator_dynamics
   use transmission

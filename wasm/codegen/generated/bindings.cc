@@ -5831,6 +5831,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("nsample", &MjsActuator::nsample, &MjsActuator::set_nsample)
     .property("plugin", &MjsActuator::plugin, reference())
     .property("refsite", &MjsActuator::refsite, &MjsActuator::set_refsite, reference())
+    .property("rescalerange", &MjsActuator::rescalerange)
     .property("slidersite", &MjsActuator::slidersite, &MjsActuator::set_slidersite, reference())
     .property("target", &MjsActuator::target, &MjsActuator::set_target, reference())
     .property("trntype", &MjsActuator::trntype, &MjsActuator::set_trntype)

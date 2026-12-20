@@ -2573,6 +2573,7 @@ typedef struct mjsActuator_ {      // actuator specification
   double cranklength;              // crank length, for slider-crank
   double lengthrange[2];           // transmission length range
   double inheritrange;             // automatic range setting for position and intvelocity
+  double rescalerange[2];          // optional input interval for an inherited position range
   double damping[mjNPOLY+1];       // damping coefficients
   double armature;                 // armature inertia
 

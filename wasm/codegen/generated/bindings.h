@@ -6484,6 +6484,9 @@ struct MjsActuator {
   void set_inheritrange(double value) {
     ptr_->inheritrange = value;
   }
+  emscripten::val rescalerange() const {
+    return emscripten::val(emscripten::typed_memory_view(2, ptr_->rescalerange));
+  }
   emscripten::val damping() const {
     return emscripten::val(emscripten::typed_memory_view(3, ptr_->damping));
   }

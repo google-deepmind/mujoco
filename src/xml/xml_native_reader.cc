@@ -1097,6 +1097,14 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
   const mjXAttr* rows = entry ? entry->rows : kGeneralAttrs;
   int            nrow = entry ? entry->n : kGeneralAttrsN;
   ReadAttrTable(elem, actuator, actuator->element, rows, nrow);
+  if (elem->Attribute("rescalerange")) {
+    if (!(actuator->rescalerange[0] < actuator->rescalerange[1])) {
+      throw mjXError(elem, "rescalerange must be increasing");
+    }
+    if (elem->Attribute("ctrlrange")) {
+      throw mjXError(elem, "ctrlrange and rescalerange cannot both be defined");
+    }
+  }
 
   // transmission target and type
   static constexpr struct {
@@ -1136,6 +1144,11 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
   // general: so3 chart keyword, or input token subset (validated per gaintype by the compiler)
   if (type == "general") {
     if (actuator->gaintype != inherited_gaintype) { actuator->ctrlspec = 0; }
+    if (!elem->Attribute("rescalerange") &&
+        (elem->Attribute("ctrlrange") ||
+         (elem->Attribute("inheritrange") && !actuator->inheritrange))) {
+      actuator->rescalerange[0] = actuator->rescalerange[1] = 0;
+    }
     ReadInputSpec(elem, &actuator->ctrlspec);
     actuator->type = mjACTUATOR_GENERAL;
   }
@@ -1187,6 +1200,11 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
             has_inherit,
             has_range,
             acttype == mjACTUATOR_POSITION ? actuator->ctrlrange : actuator->actrange);
+        if (acttype == mjACTUATOR_POSITION &&
+            !elem->Attribute("rescalerange") &&
+            (has_range || (has_inherit && !s.inheritrange))) {
+          actuator->rescalerange[0] = actuator->rescalerange[1] = 0;
+        }
         if (ReadAttr(elem, "timeconst", 1, s.timeconst, text)) { s.has_timeconst = true; }
         break;
       }

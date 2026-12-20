@@ -1698,6 +1698,10 @@ XMLElement* mjXWriter::OneActuator(XMLElement* section, const mjCActuator* pactu
   if (authored_ && has_inheritrange) {
     const double* definherit = type == mjACTUATOR_GENERAL ? &defact.inheritrange : &d.inheritrange;
     WriteAttr(elem, "inheritrange", 1, &actuator->inheritrange, definherit);
+    if ((type == mjACTUATOR_POSITION || type == mjACTUATOR_GENERAL) &&
+        actuator->rescalerange[0] < actuator->rescalerange[1]) {
+      WriteAttr(elem, "rescalerange", 2, actuator->rescalerange, defact.rescalerange);
+    }
   }
 
   // shortcut parameters, where they differ from those of the class

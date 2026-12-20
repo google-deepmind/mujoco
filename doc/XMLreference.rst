@@ -6861,6 +6861,12 @@ specify them independently.
    :ref:`position<actuator-position>`, :ref:`intvelocity<actuator-intvelocity>` and :ref:`pid<actuator-pid>` shortcuts
    create.
 
+.. _actuator-general-rescalerange:
+
+:at:`rescalerange`: :at-val:`real(2), optional`
+   For a position servo with fixed gain and affine bias, see
+   :ref:`position/rescalerange<actuator-position-rescalerange>`.
+
 .. _actuator-general-input:
 
 :at:`input`: :at-val:`string, optional`
@@ -7085,6 +7091,16 @@ This element has one custom attribute in addition to the common attributes:
    to push on them). This attribute is exclusive with :at:`ctrlrange` and available only for joint and tendon
    transmissions which have :at:`range` defined. A model which is saved :ref:`as it was compiled
    <compiler-savecompiled>` has the explicit :at:`ctrlrange` at the actuator in place of this attribute.
+
+.. _actuator-position-rescalerange:
+
+:at:`rescalerange`: :at-val:`real(2), optional`
+   Map an increasing control interval to the joint positions selected by positive :at:`inheritrange`. For example,
+   a slide joint with range :at-val:`[-1.5, -0.2]`, :at:`inheritrange` of :at-val:`1` and :at:`rescalerange` of
+   :at-val:`[0, 1]` has a target position of :at-val:`-0.85` at control :at-val:`0.5`. The compiler converts
+   the target to actuator length using :at:`gear`. The feedback gains :at:`kp` and :at:`kv` retain their usual
+   units. Only hinge and slide joints with nonzero gear are supported. This attribute is exclusive with
+   :at:`ctrlrange` and :at:`dampratio`.
 
 .. _actuator-pid:
 
@@ -11598,6 +11614,8 @@ if omitted.
 
 .. _default-general-inheritrange:
 
+.. _default-general-rescalerange:
+
 .. _default-general-input:
 
 .. _default-general-actearly:
@@ -11659,6 +11677,8 @@ tendon, slidersite, cranksite.
 .. _default-position-ctrlrange:
 
 .. _default-position-inheritrange:
+
+.. _default-position-rescalerange:
 
 .. _default-position-forcerange:
 

@@ -10491,6 +10491,32 @@ void mjCActuator::Compile(void) {
     }
   }
 
+  const bool rescale = (type == mjACTUATOR_POSITION || type == mjACTUATOR_GENERAL) &&
+                       (rescalerange[0] || rescalerange[1]);
+  if (rescale) {
+    if (gaintype != mjGAIN_FIXED ||
+        biastype != mjBIAS_AFFINE ||
+        gainprm[0] != -biasprm[1] ||
+        biasprm[0] ||
+        (dyntype != mjDYN_NONE && dyntype != mjDYN_FILTEREXACT) ||
+        ctrlrange[0] ||
+        ctrlrange[1]) {
+      throw mjCError(this, "rescalerange requires a position servo without ctrlrange");
+    }
+    if (!(inheritrange > 0) || trntype != mjTRN_JOINT || !gear[0]) {
+      throw mjCError(this,
+                     "rescalerange requires positive inheritrange and a joint with nonzero gear");
+    }
+    if (!(rescalerange[0] < rescalerange[1]) ||
+        !std::isfinite(rescalerange[0]) ||
+        !std::isfinite(rescalerange[1])) {
+      throw mjCError(this, "rescalerange must be finite and increasing");
+    }
+    if (biasprm[2] > 0) {
+      throw mjCError(this, "rescalerange requires explicit kv instead of dampratio");
+    }
+  }
+
   // handle inheritrange
   if (((gaintype == mjGAIN_FIXED && gainprm[0] == -biasprm[1]) || gaintype == mjGAIN_PID) &&
       biastype == mjBIAS_AFFINE &&
@@ -10539,6 +10565,15 @@ void mjCActuator::Compile(void) {
     double radius = 0.5 * (target_range[1] - target_range[0]) * inheritrange;
     range[0]      = mean - radius;
     range[1]      = mean + radius;
+
+    if (rescale) {
+      // Map the input to actuator length. The feedback gains stay in physical units.
+      double kp  = gainprm[0];
+      gainprm[0] = kp * gear[0] * (range[1] - range[0]) / (rescalerange[1] - rescalerange[0]);
+      biasprm[0] = kp * gear[0] * range[0] - gainprm[0] * rescalerange[0];
+      mjuu_copyvec(ctrlrange, rescalerange, 2);
+      rescalerange[0] = rescalerange[1] = 0;
+    }
   }
 
   // if limited is auto, check for inconsistency wrt to autolimits
