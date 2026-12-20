@@ -1031,7 +1031,7 @@ TEST_F(XMLReaderTest, LargeTextureAddressTest) {
       The first texture has size 6*10923*10923*3 > 2^31-1 bytes.
       tex_adr[1] should correctly point beyond this offset.
     -->
-    <texture name="tex0" builtin="gradient" width="10923" height="2"/>
+    <texture name="tex0" builtin="flat" width="10923" height="2"/>
     <texture name="tex1" builtin="flat" width="2" height="2"/>
   </asset>
   </mujoco>
