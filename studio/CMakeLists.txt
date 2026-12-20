@@ -139,6 +139,15 @@ target_link_libraries(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
 
 add_library(mujoco::platform ALIAS ${MUJOCO_STUDIO_PLATFORM_TARGET_NAME})
 
+if(EMSCRIPTEN)
+    set(MUJOCO_STUDIO_BROWSER_HELPERS_JS
+        "${CMAKE_CURRENT_SOURCE_DIR}/browser_helpers.js")
+    target_link_options(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME} PUBLIC
+        "--pre-js=${MUJOCO_STUDIO_BROWSER_HELPERS_JS}")
+    set_property(TARGET ${MUJOCO_STUDIO_PLATFORM_TARGET_NAME} APPEND PROPERTY
+        INTERFACE_LINK_DEPENDS "${MUJOCO_STUDIO_BROWSER_HELPERS_JS}")
+endif()
+
 if(NOT TARGET mujoco_studio_assets)
     set(STUDIO_ASSETS_STAGE_DIR ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/assets)
     add_custom_target(mujoco_studio_assets

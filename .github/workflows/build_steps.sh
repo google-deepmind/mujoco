@@ -1045,7 +1045,9 @@ build_studio_wasm() {
 # Runs the Node.js unit tests for the Studio web viewer page script.
 test_studio_web_page() {
     echo "Testing Studio web viewer page script..."
-    node --test python/mujoco/studio/web/web_client_page_test.js
+    node --test \
+        python/mujoco/studio/web/web_client_page_test.js \
+        studio/browser_helpers_test.js
 }
 
 
