@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Extremely minimal test of mujoco.viewer that just tries to import it."""
+"""Tests for mujoco.viewer."""
+
+from unittest import mock
 
 from absl.testing import absltest
 from mujoco import viewer
@@ -22,6 +24,17 @@ class ViewerTest(absltest.TestCase):
 
   def test_launch_function_exists(self):
     self.assertIsNotNone(viewer.launch)
+
+  def test_set_window_title(self):
+    sim = mock.Mock(exitrequest=0)
+    handle = viewer.Handle(sim, None, None, None, None)
+    handle.set_window_title('Episode 12')
+    sim.set_window_title.assert_called_once_with('Episode 12')
+    with self.assertRaisesRegex(ValueError, 'null character'):
+      handle.set_window_title('Episode\x00 13')
+    sim.exitrequest = 1
+    handle.set_window_title('Episode 14')
+    sim.set_window_title.assert_called_once_with('Episode 12')
 
 
 if __name__ == '__main__':

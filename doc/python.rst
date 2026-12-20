@@ -136,6 +136,9 @@ attributes:
   also transfers user inputs from the GUI back into ``mjOption`` (inside ``mjModel``) and ``mjData``, including
   enable/disable flags, control inputs, and mouse perturbations.
 
+- ``set_window_title(title)``: sets the passive viewer window title, for example
+  ``viewer.set_window_title("Episode 12")``. The render thread applies the latest title on its next iteration, without
+  requiring a call to ``sync()``. The model name is unchanged.
 - ``update_hfield(hfieldid)``: updates the height field data at the specified ``hfieldid`` for subsequent renderings.
 
 - ``update_mesh(meshid)``: updates the mesh data at the specified ``meshid`` for subsequent renderings.

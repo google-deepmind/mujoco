@@ -3115,6 +3115,12 @@ void Simulate::Render() {
 }
 
 
+void Simulate::SetWindowTitle(std::string title) {
+  const MutexLock lock(mtx);
+  pending_window_title_ = std::move(title);
+}
+
+
 void Simulate::RenderLoop() {
   // Set timer callback (milliseconds)
   mjcb_time = Timer;
@@ -3199,6 +3205,11 @@ void Simulate::RenderLoop() {
         this->LoadOnRenderThread();
       } else if (this->loadrequest == 2) {
         this->loadrequest = 1;
+      }
+
+      if (pending_window_title_) {
+        platform_ui->SetWindowTitle(pending_window_title_->c_str());
+        pending_window_title_.reset();
       }
 
       // poll and handle events
