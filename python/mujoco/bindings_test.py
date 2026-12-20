@@ -2435,6 +2435,95 @@ Euler integrator, semi-implicit in velocity.
       mujoco.mj_step(self.model, data2)
     self._assert_attributes_equal(data2, self.data, attr_to_compare)
 
+  def test_pickle_mjdata_sleep(self):
+    xml = r"""
+    <mujoco>
+      <option>
+        <flag sleep="enable"/>
+      </option>
+      <worldbody>
+        <geom type="plane" size="5 5 .1"/>
+        <body pos="0 0 .1">
+          <freejoint/>
+          <geom type="box" size=".1 .1 .1"/>
+        </body>
+        <body pos="0 0 .31">
+          <freejoint/>
+          <geom type="box" size=".1 .1 .1"/>
+        </body>
+        <body pos="1 0 .1">
+          <freejoint/>
+          <geom type="box" size=".1 .1 .1"/>
+        </body>
+        <body pos="-1 0 .5">
+          <joint name="hinge" axis="0 1 0" limited="true" range="-30 30"/>
+          <geom type="capsule" fromto="0 0 0 .3 0 0" size=".03"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <motor joint="hinge"/>
+      </actuator>
+    </mujoco>
+    """
+    model = mujoco.MjModel.from_xml_string(xml)
+    data = mujoco.MjData(model)
+    # Hold the hinge against its limit, so that one tree stays awake with an
+    # active limit constraint while the boxes fall asleep.
+    data.ctrl = 5.0
+    while data.time < 3.0:
+      mujoco.mj_step(model, data)
+    self.assertBetween(data.ntree_awake, 1, model.ntree - 1)
+    self.assertGreater(data.nl, 0)
+
+    data2 = pickle.loads(pickle.dumps(data))
+    attr_to_compare = (
+        'ne',
+        'nf',
+        'nl',
+        'nefc',
+        'ntree_awake',
+        'nbody_awake',
+        'nparent_awake',
+        'nv_awake',
+        'solver_niter',
+        'solver_nnz',
+        'tree_asleep',
+        'qpos',
+        'qvel',
+    )
+    self._assert_attributes_equal(data2, data, attr_to_compare)
+    for _ in range(100):
+      mujoco.mj_step(model, data)
+      mujoco.mj_step(model, data2)
+    self._assert_attributes_equal(data2, data, attr_to_compare)
+
+  def test_pickle_mjdata_effective_metric(self):
+    xml = r"""
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <body>
+          <joint name="hinge" axis="0 1 0" stiffness="10" damping="1"/>
+          <geom type="capsule" fromto="0 0 0 .3 0 0" size=".03"/>
+        </body>
+      </worldbody>
+    </mujoco>
+    """
+    model = mujoco.MjModel.from_xml_string(xml)
+    data = mujoco.MjData(model)
+    data.qvel = 1.0
+    mujoco.mj_step(model, data)
+    self.assertTrue(data.efm_active)
+
+    data2 = pickle.loads(pickle.dumps(data))
+    attr_to_compare = ('efm_active', 'efm_c', 'efm_ck', 'qpos', 'qvel')
+    self._assert_attributes_equal(data2, data, attr_to_compare)
+    # Skipping the position stage reuses the effective metric built by the
+    # last step, so the copy must carry it.
+    mujoco.mj_forwardSkip(model, data, mujoco.mjtStage.mjSTAGE_POS, 0)
+    mujoco.mj_forwardSkip(model, data2, mujoco.mjtStage.mjSTAGE_POS, 0)
+    self._assert_attributes_equal(data2, data, ('qacc',))
+
   def test_pickle_mjmodel(self):
     model2 = pickle.loads(pickle.dumps(self.model))
     attr_to_compare = (
@@ -2509,24 +2598,38 @@ Euler integrator, semi-implicit in velocity.
     empty_data.time = 1234.5
     empty_state = empty_data.__getstate__()
     num_bytes = np.dtype(DTYPE).itemsize
-    # VisitDataFields writes 16 fields before time and 1 (energy) after it.
-    time_off, time_len = data_field_offsets(empty_state, 17)[16]
+    # VisitDataFields writes the scalar and vector fields in the order of
+    # _all_fields, except the scalars which describe the memory of mjData.
+    all_fields = mujoco.MjData._all_fields
+    qpos_idx = all_fields.index('qpos')
+    memory_fields = (
+        'narena',
+        'nbuffer',
+        'nplugin',
+        'pstack',
+        'pbase',
+        'parena',
+        'threadpool',
+    )
+    header_fields = [f for f in all_fields[:qpos_idx] if f not in memory_fields]
+    header = dict(
+        zip(header_fields, data_field_offsets(empty_state, len(header_fields)))
+    )
+    time_off, time_len = header['time']
     self.assertEqual(time_len, num_bytes)
     self.assertEqual(
         empty_state[time_off : time_off + num_bytes],
         np.array(1234.5, dtype=DTYPE).tobytes(),
     )
     int_bytes = struct.calcsize('=i')
-    int_prefix = int_bytes.to_bytes(size_t_bytes, sys.byteorder)
-    int_stride = size_t_bytes + int_bytes
-    # 9 length-prefixed int arena-count fields precede time: ncon, ne, nf, nJ,
-    # nY, nA, nefc, nisland, nidof.
-    for k in range(1, 10):
-      off = time_off - k * int_stride
-      self.assertEqual(empty_state[off - size_t_bytes : off], int_prefix)
+    for name in (
+        'ncon', 'ne', 'nf', 'nl', 'nJ', 'nY', 'nA', 'nefc', 'nisland', 'nidof'
+    ):
+      off, nbytes = header[name]
+      self.assertEqual(nbytes, int_bytes)
       self.assertEqual(empty_state[off : off + int_bytes], b'\x00' * int_bytes)
-    ncon_off = time_off - 9 * int_stride
-    nefc_off = time_off - 3 * int_stride
+    ncon_off, _ = header['ncon']
+    nefc_off, _ = header['nefc']
     zero_len = b'\x00' * size_t_bytes
     # Confirm nefc_off and the 17 solver arena headers are exact so the
     # overflow_nefc case cannot pass via EOF or trailing bytes.
@@ -2572,10 +2675,10 @@ Euler integrator, semi-implicit in velocity.
     mujoco.mj_forward(plugin_model, plugin_data)
     plugin_state = plugin_data.__getstate__()
     self.assertNotEqual(int(plugin_data.plugin_data[0]), 0)
-    all_fields = mujoco.MjData._all_fields
-    qpos_idx = all_fields.index('qpos')
-    plugin_idx = 18 + (all_fields.index('plugin') - qpos_idx)
-    plugin_data_idx = 18 + (all_fields.index('plugin_data') - qpos_idx)
+    plugin_idx = len(header_fields) + all_fields.index('plugin') - qpos_idx
+    plugin_data_idx = (
+        len(header_fields) + all_fields.index('plugin_data') - qpos_idx
+    )
     plugin_fields = data_field_offsets(plugin_state, plugin_data_idx + 1)
     p_off, p_len = plugin_fields[plugin_idx]
     self.assertEqual(
