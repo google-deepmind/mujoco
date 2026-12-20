@@ -508,6 +508,10 @@ bool MoveLocalCamera(const mjModel* model, bool wasd, bool viewer_mouse_focus,
     input.mouse_focus = g_app.view_mouse_focus;
   }
   input.keyboard_focus = viewer_keyboard_focus && input.keyboard_focus;
+  input.cad_navigation = g_app.role_window.cad_navigation;
+  input.reverse_scroll = g_app.role_window.reverse_scroll;
+  input.body_selected = g_app.session.Role() == SessionRole::kControlling &&
+                        g_app.perturb.select > 0;
 
   bool moved =
       mujoco::studio::MoveCameraWithMouse(model, &g_app.camera, wasd, input);

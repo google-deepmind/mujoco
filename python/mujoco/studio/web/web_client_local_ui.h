@@ -66,6 +66,9 @@ class DisconnectNotice {
 // presentation state: the transition detector and the toast timer.
 class RoleWindow {
  public:
+  bool cad_navigation = false;
+  bool reverse_scroll = false;
+
   // Draws the role bar and toast.
   void Draw(const SessionView& view, SessionActions& actions, GuiTheme* theme);
 

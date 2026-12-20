@@ -739,6 +739,9 @@ void RoleWindow::DrawThemeButton(GuiTheme* theme) {
   ImGui::SetNextItemWidth(ThemeButtonWidth());
   if (ImGui::BeginCombo("##theme", ICON_FA_PAINT_BRUSH,
                         ImGuiComboFlags_NoArrowButton)) {
+    ImGui::Checkbox("CAD navigation", &cad_navigation);
+    ImGui::Checkbox("Reverse scroll zoom", &reverse_scroll);
+    ImGui::Separator();
     for (GuiTheme item : kThemes) {
       if (ImGui::Selectable(ThemeName(item), item == *theme)) {
         *theme = item;
@@ -746,7 +749,7 @@ void RoleWindow::DrawThemeButton(GuiTheme* theme) {
     }
     ImGui::EndCombo();
   }
-  ImGui::SetItemTooltip("Theme: %s", ThemeName(theme_));
+  ImGui::SetItemTooltip("Navigation and theme: %s", ThemeName(theme_));
 }
 
 // The download rate, after the role's own token: dim, at its natural

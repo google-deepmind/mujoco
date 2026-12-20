@@ -65,6 +65,15 @@ thread on desktop builds, and the main UI/render loop. Both ``mujoco_studio`` (v
 ``default_ini_path`` points to an optional read-only fallback INI loaded whenever ``ini_path`` is empty, missing, or
 cleared by **View → Reset Config**.
 
+Mouse navigation
+================
+
+In C++ Studio's **View** menu, enable **CAD navigation** to orbit with the middle button and zoom with Shift + middle.
+Ctrl + middle pans in the screen plane in tumble mode when no body is selected. With a selection, Ctrl drags keep
+their usual manipulation controls. **Reverse scroll zoom** changes the wheel direction independently. Both settings
+default to off and are saved with the Studio configuration. WebViewer provides the same options for the current page
+in the role bar's paintbrush menu.
+
 .. _StudioCppPlugins:
 
 C++ Plugins

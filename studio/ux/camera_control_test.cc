@@ -86,6 +86,70 @@ class CameraControlTest : public ::testing::Test {
   mjvCamera camera_;
 };
 
+TEST_F(CameraControlTest, CadMiddleDragOrbitsAndShiftZooms) {
+  CameraInput input = Drag(kDx, kDy);
+  input.cad_navigation = true;
+  input.middle_button = kButtonPressed;
+  auto expected = Moved({{mjMOUSE_ROTATE_H, kDx, 0}, {mjMOUSE_ROTATE_V, 0, kDy}});
+  ASSERT_TRUE(MoveCameraWithMouse(model_, &camera_, false, input));
+  ExpectSameCamera(camera_, expected);
+
+  input.shift = true;
+  expected = Moved({{mjMOUSE_ZOOM, 0, kDy}});
+  ASSERT_TRUE(MoveCameraWithMouse(model_, &camera_, false, input));
+  ExpectSameCamera(camera_, expected);
+  EXPECT_FALSE(MoveCameraWithMouse(model_, &camera_, true, input));
+}
+
+TEST_F(CameraControlTest, CadPanStaysInScreenPlaneAndRespectsSelection) {
+  CameraInput input = Drag(kDx, kDy);
+  input.cad_navigation = true;
+  input.middle_button = kButtonPressed;
+  input.ctrl = true;
+  input.aspect_ratio = 0.5f;
+  mjtNum forward[3], up[3], right[3];
+  mjv_cameraFrame(nullptr, forward, up, right, nullptr, &camera_);
+  const auto before = camera_;
+  ASSERT_TRUE(MoveCameraWithMouse(model_, &camera_, false, input));
+  mjtNum delta[3];
+  mju_sub3(delta, camera_.lookat, before.lookat);
+  const mjtNum width = 2 * before.distance * mju_tan(model_->vis.global.fovy * mjPI / 360);
+  EXPECT_NEAR(mju_dot3(delta, forward), 0, 1e-6);
+  EXPECT_NEAR(mju_dot3(delta, right), -width * kDx, 1e-6);
+  EXPECT_NEAR(mju_dot3(delta, up), width * kDy / input.aspect_ratio, 1e-6);
+
+  input.body_selected = true;
+  EXPECT_FALSE(MoveCameraWithMouse(model_, &camera_, false, input));
+  input.body_selected = false;
+  input.mouse_focus = false;
+  EXPECT_FALSE(MoveCameraWithMouse(model_, &camera_, false, input));
+}
+
+TEST_F(CameraControlTest, CadOrthographicPanUsesVisibleWidth) {
+  CameraInput input = Drag(kDx, kDy);
+  input.cad_navigation = true;
+  input.ctrl = true;
+  input.middle_button = kButtonPressed;
+  input.aspect_ratio = 2;
+  camera_.orthographic = true;
+  const auto before = camera_;
+  ASSERT_TRUE(MoveCameraWithMouse(model_, &camera_, false, input));
+  mjtNum delta[3], right[3];
+  mju_sub3(delta, camera_.lookat, before.lookat);
+  mjv_cameraFrame(nullptr, nullptr, nullptr, right, nullptr, &before);
+  const mjtNum height = 2 * before.distance * mju_tan(model_->vis.global.fovy * mjPI / 360);
+  EXPECT_NEAR(mju_dot3(delta, right), -height * input.aspect_ratio * kDx, 1e-6);
+}
+
+TEST_F(CameraControlTest, ReverseScrollIsIndependentOfCadNavigation) {
+  CameraInput input = Drag(0, 0);
+  input.mouse_wheel = 2;
+  input.reverse_scroll = true;
+  const auto expected = Moved({{mjMOUSE_ZOOM, 0, 2 / 50.0f}});
+  ASSERT_TRUE(MoveCameraWithMouse(model_, &camera_, false, input));
+  ExpectSameCamera(camera_, expected);
+}
+
 TEST_F(CameraControlTest, LeftDragOrbits) {
   CameraInput input = Drag(kDx, kDy);
   input.left_button = kButtonPressed;
