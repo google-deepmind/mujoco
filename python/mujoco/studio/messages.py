@@ -300,6 +300,7 @@ class StateEvent(Event):
 
   state: np.ndarray
   state_sig: int
+  wake_ctrl: bool = False
 
   @classmethod
   def from_data(
@@ -307,18 +308,51 @@ class StateEvent(Event):
       model: mujoco.MjModel,
       data: mujoco.MjData,
       state_sig: int,
+      *,
+      wake_ctrl: bool = False,
   ) -> 'StateEvent | None':
     """Packs the selected components of ``data`` into a ``StateEvent``."""
     if not state_sig:
       return None
-    return cls(state=_get_state(model, data, state_sig), state_sig=state_sig)
+    return cls(
+        state=_get_state(model, data, state_sig),
+        state_sig=state_sig,
+        wake_ctrl=wake_ctrl,
+    )
 
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, StateEvent):
       return NotImplemented
-    return self.state_sig == other.state_sig and np.array_equal(
-        self.state, other.state
+    return (
+        self.state_sig == other.state_sig
+        and self.wake_ctrl == other.wake_ctrl
+        and np.array_equal(self.state, other.state)
     )
+
+
+def apply_state(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    state: np.ndarray,
+    state_sig: int,
+    *,
+    wake_ctrl: bool = False,
+) -> None:
+  """Applies `state` via `mj_setState`, optionally waking changed actuators."""
+  prev_ctrl = (
+      data.ctrl.copy()
+      if wake_ctrl
+      and (model.opt.enableflags & int(mujoco.mjtEnableBit.mjENBL_SLEEP))
+      else None
+  )
+  mujoco.mj_setState(model, data, state, state_sig)
+  if prev_ctrl is not None:
+    changed = data.ctrl != prev_ctrl
+    for i in range(model.nactuator):
+      adr = int(model.actuator_ctrladr[i])
+      num = int(model.actuator_ctrlnum[i])
+      if num > 0 and np.any(changed[adr : adr + num]):
+        mujoco.mj_wake(model, data, int(mujoco.mjtObj.mjOBJ_ACTUATOR), i)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -394,8 +428,9 @@ class LoadModelEvent(Event):
 
   Errors: a model file that fails to load is logged and the previous model
   stays (with no previous model, Reload retries the file); an error raised by a
-  plugin handler propagates like any handler's (once the plugin has been
-  hot-reloaded it is logged instead).
+  plugin handler propagates unless Studio is watching that plugin for
+  hot reload. In that case a failed handler consumes the event so the default
+  file loader does not take over.
 
   Note:
     Pair the sim plugin with a ``ViewerPlugin`` whose controls send it events
@@ -659,6 +694,113 @@ class BuildGuiEvent(Event):
   """Lifecycle event dispatched on every frame on the viewer side to build ImGui elements."""
 
 
+# Builds a hosted GUI's interior widgets inside the container its host opened.
+BuildGuiFn = Callable[[], None]
+
+
+class GuiShapeHint(enum.Enum):
+  """Advisory shape hint for an app-hosted GUI panel.
+
+  Hosts may use this hint to pick an initial dock pane or container proportion
+  (for example, docking tall panels on a side pane, wide panels in a horizontal
+  strip, and floating square panels). Leaving the hint unset (`None`) lets the
+  host apply its own default placement.
+  """
+
+  TALL = 'tall'
+  WIDE = 'wide'
+  SQUARE = 'square'
+
+
+@dataclasses.dataclass
+class HostedGui:
+  """State of an app-hosted Dear ImGui GUI.
+
+  The viewer creates a `HostedGui` the first time a given ID is submitted via
+  `submit_hosted_gui`, refreshes `name`, `description`, and `shape_hint` on
+  subsequent frames, and removes it from `viewer.hosted_guis` on any frame
+  where no plugin submits it while keeping its `open` state if submitted again
+  later.
+
+  Attributes:
+    name: Dear ImGui label/ID string.
+    open: Whether this hosted GUI is shown; apps toggle this in menus,
+      checkboxes, or container close buttons.
+    description: Optional short description shown by hosts in tooltips,
+      headers, or menus.
+    shape_hint: Optional advisory shape hint (`GuiShapeHint.TALL`, `WIDE`, or
+      `SQUARE`), or `None` to use the host's default placement.
+  """
+
+  name: str
+  open: bool = True
+  description: str = ''
+  shape_hint: GuiShapeHint | None = None
+
+  @property
+  def id(self) -> str:
+    """Stable Dear ImGui ID (the part after `###`, or `name` itself)."""
+    return self.name.split('###', 1)[-1]
+
+  @property
+  def label(self) -> str:
+    """Visible Dear ImGui label (the part before `##`, or `name` itself)."""
+    return self.name.split('##', 1)[0]
+
+
+@dataclasses.dataclass(frozen=True)
+class HostGuiEvent(Event):
+  """Lifecycle event dispatched after BuildGuiEvent to host plugin GUIs.
+
+  Handlers should pair `Begin*`/`End*` and `Push*`/`Pop*` calls in straight-line
+  code around `build(gui)`, not in `try`/`finally`: if a watched plugin
+  raises while it builds, the viewer closes everything left open in the frame.
+
+  Attributes:
+    guis: Hosted GUIs submitted during this frame's `BuildGuiEvent`, in
+      submission order. Application plugins claim entries via `claim(...)` or
+      `claim_all()` and invoke `build(gui)` inside whatever Dear ImGui
+      container they choose (docked window, tile, tab, collapsing header, child
+      pane, modal, or menu). Any entry left unclaimed after all handlers run is
+      rendered by the viewer in a fallback floating window.
+  """
+
+  guis: tuple[HostedGui, ...] = ()
+  _claimed: set[int] = dataclasses.field(
+      default_factory=set, init=False, repr=False, compare=False
+  )
+  _build_fn: Callable[[HostedGui], None] | None = dataclasses.field(
+      default=None, repr=False, compare=False
+  )
+
+  def is_claimed(self, gui: HostedGui) -> bool:
+    """Returns whether `gui` has already been claimed."""
+    return id(gui) in self._claimed
+
+  @property
+  def unclaimed(self) -> tuple[HostedGui, ...]:
+    """Unclaimed `guis` in submission order without claiming them."""
+    return tuple(g for g in self.guis if not self.is_claimed(g))
+
+  def claim(self, gui: HostedGui) -> bool:
+    """Marks `gui` as claimed; returns False if already claimed."""
+    gid = id(gui)
+    if gid in self._claimed:
+      return False
+    self._claimed.add(gid)
+    return True
+
+  def claim_all(self) -> tuple[HostedGui, ...]:
+    """Claims and returns all unclaimed `guis` in submission order."""
+    return tuple(g for g in self.guis if self.claim(g))
+
+  def build(self, gui: HostedGui) -> None:
+    """Claims `gui` (if unclaimed) and runs its builder callback."""
+    self.claim(gui)
+    if self._build_fn is not None:
+      self._build_fn(gui)
+
+
 @dataclasses.dataclass(frozen=True)
 class MjOptionSnapshot(Snapshot):
   """Bidirectional snapshot carrying mjOption state between sim and viewer."""
@@ -734,8 +876,8 @@ def describe_exception(ex: BaseException | None) -> str:
 class HotReloadEvent(Event):
   """Dispatched after plugins are hot-reloaded (see ``hot_reload.py``).
 
-  The plugin instances are kept and only their class is replaced, so their
-  state survives. Handling this event is optional, but it gives plugins a hook
+  Studio keeps each instance and replaces its class only if the defining
+  module reloads. Handling this event is optional, but it gives plugins a hook
   to reconcile state after a live code swap — for example, initializing newly
   added mutable attributes that ``__init__`` would create, recomputing cached
   IDs or lookup tables, migrating or clearing buffers whose shape changed, or
@@ -747,7 +889,7 @@ class HotReloadEvent(Event):
           ...
 
   Attributes:
-    plugins: The plugin instances whose class was replaced.
+    plugins: Instances whose class or explicitly watched modules changed.
   """
 
   plugins: tuple[Any, ...]
@@ -770,13 +912,19 @@ class ReloadStatusEvent(Event):
   For code that shows the outcome somewhere other than the log (a status page,
   an editor, an agent). Viewer and sim plugins all receive every status, so one
   handler in one plugin is enough. A status holds until the next one with the
-  same ``name``: ``OK`` after ``FAILED`` means the problem is fixed.
+  same ``name``: a module's ``OK`` also clears its handler failures, while an
+  ``OK`` with a nonempty ``handler`` clears only that handler's failure.
 
   * **Plugin modules** (with hot reload on): ``FAILED`` when reloading a saved
-    module raised, or a handler of one of its reloaded plugins raised (once per
-    handler and reload); ``RESTART_REQUIRED`` when a framework module was
-    edited, or a plugin class was renamed, removed or changed in a way that
-    cannot be swapped in.
+    module raised; ``RESTART_REQUIRED`` when a framework module was edited,
+    or a plugin class was renamed, removed or changed in a way that cannot be
+    swapped in.
+  * **Watched plugins**: ``FAILED`` when a handler or hosted GUI raises, under
+    the plugin's module name with ``handler`` set. Each handler is reported
+    once per reload, except ``LoadModelEvent`` handlers, which report again
+    when the traceback changes and report ``OK`` when a later call returns
+    ``True``. After an external module reloads, a failed handler or panel
+    reports ``OK`` only when its retry succeeds.
   * **The model** (hot reload on or off): each time ``ViewerHandle`` loads a
     model file, reported under the name ``ReloadStatusEvent.MODEL``. A model
     that a sim plugin builds in Python is not reported.
@@ -795,6 +943,8 @@ class ReloadStatusEvent(Event):
     name: The module's name, or ``MODEL`` for the model file.
     status: How it went.
     details: The error or the reason; empty for ``OK``.
+    handler: Qualified handler or hosted GUI name for runtime events. Empty
+      for module and model file loads.
   """
 
   MODEL: ClassVar[str] = '<model>'
@@ -802,6 +952,7 @@ class ReloadStatusEvent(Event):
   name: str
   status: ReloadStatus
   details: str = ''
+  handler: str = ''
 
 
 # ---------------------------------------------------------------------------
@@ -826,6 +977,7 @@ class Priority(enum.IntEnum):
   same priority, their relative order is undefined.
   """
 
+  LOWEST = 0  # For catch-all designated host handlers (e.g. HostGuiEvent).
   INTERNAL = 1  # For built-in handlers.
   LIBRARY = 10  # For library extensions.
   USER = 100  # For user extensions. Default when no priority is specified.

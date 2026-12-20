@@ -41,6 +41,9 @@ _c = mjwarp.Contact(
 _e = mjwarp.Constraint(
     **{f.name: None for f in dataclasses.fields(mjwarp.Constraint) if f.init}
 )
+_ig = mjwp_types.IslandGroups(**{
+    f.name: None for f in dataclasses.fields(mjwp_types.IslandGroups) if f.init
+})
 _cb = mjwp_types.Callback(
     **{f.name: None for f in dataclasses.fields(mjwp_types.Callback) if f.init}
 )
@@ -81,6 +84,7 @@ def _refit_bvh_shim(
   _m.callback = _cb
   _d.efc = _e
   _d.contact = _c
+  _d.island_groups = _ig
   _m.flex_dim = flex_dim
   _m.flex_elem = flex_elem
   _m.flex_elemadr = flex_elemadr

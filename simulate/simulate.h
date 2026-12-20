@@ -122,6 +122,7 @@ class Simulate {
   std::vector<std::string>                              jnt_names_;
 
   std::vector<int>                                      actuator_group_;
+  std::vector<int>                                      ctrl_actuator_;
   std::vector<std::optional<std::pair<mjtNum, mjtNum>>> actuator_ctrlrange_;
   std::vector<std::string>                              actuator_names_;
 

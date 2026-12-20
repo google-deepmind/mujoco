@@ -5475,9 +5475,7 @@ TEST_F(ForwardTest, DiscreteArticulatedFlexNewtonIpcAndSleep) {
   // drive the pinned vertex into it, which the IPC barrier cannot resolve.
   static const char* const kIpcXml = R"(
   <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="Newton" iterations="400">
-      <flag ipc="enable"/>
-    </option>
+    <option timestep="0.002" integrator="discrete" solver="Newton" iterations="400"/>
     <worldbody>
       <body name="v0" pos="0 0 .1">
         <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
@@ -5502,6 +5500,7 @@ TEST_F(ForwardTest, DiscreteArticulatedFlexNewtonIpcAndSleep) {
     </worldbody>
     <deformable>
       <flex name="patch" dim="2" body="v0 v1 v2 v3" element="0 1 2 1 3 2" radius=".004">
+        <contact ipc="true"/>
         <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="both"
                     damping="1e-4"/>
       </flex>
@@ -9493,6 +9492,69 @@ TEST_F(ForwardTest, DiscretePerIslandSkipRigidFastPath) {
       EXPECT_EQ(d->qacc_smooth[i], 0) << "constrained dof " << i;
     }
   }
+}
+
+// mj_capstanRefreshTref zeroes ten_tref for sleeping tendons even with stale
+// actuator force or tendon velocity.
+TEST_F(ForwardTest, CapstanRefreshTrefSleep) {
+  static constexpr char kSleepXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body pos="-1 0 0" sleep="init">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05"/>
+        <site name="a0"/>
+      </body>
+      <site name="ap" pos="0 0 0"/>
+      <site name="a1" pos="0 -1 0"/>
+      <body pos="-1 2 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05"/>
+        <site name="b0"/>
+      </body>
+      <site name="bp" pos="0 2 0"/>
+      <site name="b1" pos="0 1 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="asleep_ten">
+        <site site="a0"/>
+        <site site="ap" capstan="0.5"/>
+        <site site="a1"/>
+      </spatial>
+      <spatial name="awake_ten" stiffness="10" springlength="0.1">
+        <site site="b0"/>
+        <site site="bp" capstan="0.5"/>
+        <site site="b1"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor name="act_sleep" tendon="asleep_ten"/>
+    </actuator>
+  </mujoco>)";
+  char error[1024] = "";
+  MjModelPtr m = LoadModelFromString(kSleepXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->tree_awake[0], 0);
+  ASSERT_EQ(d->tree_awake[1], 1);
+  EXPECT_EQ(d->ten_length[0], 0);
+  EXPECT_EQ(d->ten_tref[0], 0);
+  EXPECT_GT(d->ten_tref[1], 0);
+
+  d->actuator_force[0] = -5;
+  mj_fwdConstraint(m.get(), d.get());
+  EXPECT_EQ(d->ten_tref[0], 0);
+  EXPECT_GT(d->ten_tref[1], 0);
+
+  d->actuator_force[0] = 0;
+  m->tendon_damping[0] = 10;
+  d->ten_velocity[0] = 1;
+  mj_fwdConstraint(m.get(), d.get());
+  EXPECT_EQ(d->ten_tref[0], 0);
 }
 
 }  // namespace

@@ -54,7 +54,7 @@ set(MUJOCO_DEP_VERSION_gtest
 )
 
 set(MUJOCO_DEP_VERSION_benchmark
-    bb67fdf279965081f2b7f971643a3b9ed63cb8bb
+    9fe0854e991597a9c772e1302f76a0a3fda5e434
     CACHE STRING "Version of `benchmark` to be fetched."
 )
 
@@ -293,8 +293,12 @@ if(MUJOCO_BUILD_TESTS OR MUJOCO_BUILD_STUDIO OR MUJOCO_USE_FILAMENT)
       CACHE INTERNAL "Build tests."
   )
 
+  # abseil-cpp-mingw.patch backports https://github.com/abseil/abseil-cpp/commit/ddbdebc6
+  # and can be removed on the next Abseil LTS bump.
   set(ABSL_PATCH_COMMAND
-    git --git-dir=. -c core.autocrlf=false -c core.whitespace=cr-at-eol apply --verbose --whitespace=fix --ignore-space-change ${mujoco_SOURCE_DIR}/cmake/abseil-cpp-source_location.patch
+    git --git-dir=. -c core.autocrlf=false -c core.whitespace=cr-at-eol apply --verbose --whitespace=fix --ignore-space-change
+      ${mujoco_SOURCE_DIR}/cmake/abseil-cpp-source_location.patch
+      ${mujoco_SOURCE_DIR}/cmake/abseil-cpp-mingw.patch
   )
   set(ABSL_BUILD_TESTING OFF)
   if(APPLE)

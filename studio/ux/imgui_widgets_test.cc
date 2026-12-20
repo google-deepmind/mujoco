@@ -20,9 +20,11 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include "testing/base/public/gunit.h"
 #include <imgui.h>
+#include <imgui_internal.h>
 #include "studio/ux/gui.h"
 #include "studio/ux/status_bar.h"
 
@@ -192,7 +194,7 @@ TEST(DrawTextAtTest, HandlesNonZeroRectOffsetsMultipleRectsAndInvalidInputs) {
 }
 
 TEST(DrawTextAtTest, IgnoresPreExistingIniEntryAndNeverPersistsLabelsWindow) {
-  // 1. Pre-load a stale small [Window][labels] entry (simulating a poisoned ~/.mujoco.ini).
+  // 1. Pre-load a stale small [Window][labels] entry (simulating a poisoned ~/.mujoco_studio.ini).
   InitTestImGuiContext();
   static constexpr char kStaleIni[] =
       "[Window][labels]\n"
@@ -513,6 +515,285 @@ TEST(ImGuiWidgetsTest, IsChordJustPressedRespectsFocusedShortcutOwnership) {
   draw_focused_window();
   ImGui::Render();
   EXPECT_TRUE(shortcut_fired);
+
+  ImGui::DestroyContext();
+}
+
+ImRect LastItemRect() { return ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); }
+
+// ImGui processes movement, press and release on separate frames.
+template <typename Draw>
+void ClickAt(ImVec2 pos, const Draw& draw) {
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddMousePosEvent(pos.x, pos.y);
+  draw();
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  draw();
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  draw();
+}
+
+TEST(ImGuiWidgetsTest, TextDisabledTooltipAndShortcutButton) {
+  InitTestImGuiContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(640.0f, 480.0f);
+
+  ImVec2 btn_center;
+  ImVec2 disabled_center;
+  bool clicked = false;
+  auto draw = [&](bool immediate_tooltip) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(260.0f, 200.0f), ImGuiCond_Always);
+    if (ImGui::Begin("HelperPanel")) {
+      ImGui_TextDisabled("plain");
+      ImGui_TextDisabled("wrapped %s text", /*wrapped=*/true);
+
+      clicked = ImGui_ShortcutButton("Capture", "Capture Scene", "F8", ICON_FA_PHOTO_CAMERA);
+      const ImRect button = LastItemRect();
+      btn_center = button.GetCenter();
+      EXPECT_FLOAT_EQ(button.GetHeight(), ImGui::GetFrameHeight());
+
+      // Empty icon/shortcut and narrow width should also render cleanly.
+      ImGui_ShortcutButton("Plain", "Plain");
+
+      ImGui::BeginDisabled(true);
+      ImGui::Button("Disabled");
+      disabled_center = LastItemRect().GetCenter();
+      ImGui::EndDisabled();
+      ImGui_SetItemTooltip("Disabled hint", immediate_tooltip);
+    }
+    ImGui::End();
+    ImGui::Render();
+  };
+
+  // Frame 1 populates button rectangles.
+  draw(/*immediate_tooltip=*/false);
+  EXPECT_FALSE(clicked);
+
+  // Clicking the shortcut button reports true on release.
+  ClickAt(btn_center, [&] { draw(/*immediate_tooltip=*/false); });
+  EXPECT_TRUE(clicked);
+
+  // Within three frames (less than ImGui's tooltip hover delay) the disabled item shows a
+  // tooltip only when immediate is true.
+  // Run multiple frames so ImGui finishes the initial AlwaysAutoResize measure frame.
+  io.AddMousePosEvent(disabled_center.x, disabled_center.y);
+  for (int i = 0; i < 3; ++i) {
+    draw(/*immediate_tooltip=*/false);
+  }
+  EXPECT_EQ(FindDrawListIndexByOwnerPrefix(ImGui::GetDrawData(), "##Tooltip"), -1);
+  for (int i = 0; i < 3; ++i) {
+    draw(/*immediate_tooltip=*/true);
+  }
+  EXPECT_GE(FindDrawListIndexByOwnerPrefix(ImGui::GetDrawData(), "##Tooltip"), 0);
+
+  // Advancing past the hover delay shows the delayed tooltip on the disabled item even
+  // without AllowWhenDisabled in the style's mouse-tooltip flags.
+  ImGui::GetStyle().HoverFlagsForTooltipMouse &= ~ImGuiHoveredFlags_AllowWhenDisabled;
+  io.AddMousePosEvent(0.0f, 0.0f);
+  draw(/*immediate_tooltip=*/false);
+  io.AddMousePosEvent(disabled_center.x, disabled_center.y);
+  io.DeltaTime = 0.2f;
+  for (int i = 0; i < 4; ++i) {
+    draw(/*immediate_tooltip=*/false);
+  }
+  EXPECT_GE(FindDrawListIndexByOwnerPrefix(ImGui::GetDrawData(), "##Tooltip"), 0);
+
+  ImGui::DestroyContext();
+}
+
+TEST(ImGuiWidgetsTest, SegmentedRadiosSelectOnClickAndSkipDisabledSegments) {
+  InitTestImGuiContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(640.0f, 480.0f);
+
+  const std::vector<RadioSegment> text_segments = {
+      {.label = "Android", .tooltip = "Use Android"},
+      {.label = "Web"},
+      {.label = "iOS", .disabled_tooltip = "No iOS build", .enabled = false},
+  };
+  const std::vector<RadioSegment> icon_segments(3);
+  const ImVec2 icon_size(28.0f, 24.0f);
+  int text_selected = 1;
+  int icon_selected = 2;
+  bool text_changed = false;
+  bool icon_changed = false;
+  float frame_height = 0.0f;
+  ImRect text_rect;
+  ImRect icon_row;
+  std::vector<ImRect> icon_rects(icon_segments.size());
+  auto draw = [&]() {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(400.0f, 200.0f), ImGuiCond_Always);
+    if (ImGui::Begin("RadioPanel")) {
+      frame_height = ImGui::GetFrameHeight();
+      text_changed = ImGui_SegmentedRadio("##os", text_segments, &text_selected);
+      text_rect = LastItemRect();
+      icon_changed = ImGui_SegmentedIconRadio(
+          "##tool", icon_segments, &icon_selected, icon_size,
+          [&](int index, const ImRect& rect, ImU32, ImU32) { icon_rects[index] = rect; });
+      icon_row = LastItemRect();
+    }
+    ImGui::End();
+    ImGui::Render();
+  };
+
+  // Each radio is one layout item. Icon segments have the requested size and
+  // join edge to edge, so the row is exactly count * width wide.
+  draw();
+  EXPECT_FLOAT_EQ(text_rect.GetHeight(), frame_height);
+  EXPECT_FLOAT_EQ(icon_row.GetWidth(), 3.0f * icon_size.x);
+  EXPECT_FLOAT_EQ(icon_row.GetHeight(), icon_size.y);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_FLOAT_EQ(icon_rects[i].Min.x, icon_row.Min.x + i * icon_size.x);
+    EXPECT_FLOAT_EQ(icon_rects[i].GetWidth(), icon_size.x);
+    EXPECT_FLOAT_EQ(icon_rects[i].GetHeight(), icon_size.y);
+  }
+
+  // Clicking an enabled segment selects it and reports the change once.
+  ClickAt(icon_rects[0].GetCenter(), draw);
+  EXPECT_TRUE(icon_changed);
+  EXPECT_EQ(icon_selected, 0);
+  EXPECT_FALSE(text_changed);
+  draw();
+  EXPECT_FALSE(icon_changed);
+
+  const float text_y = text_rect.GetCenter().y;
+  ClickAt(ImVec2(text_rect.Min.x + 4.0f, text_y), draw);
+  EXPECT_TRUE(text_changed);
+  EXPECT_EQ(text_selected, 0);
+
+  // Clicking the disabled last segment changes nothing, and its tooltip shows
+  // within a few frames, sooner than ImGui's hover delay.
+  ClickAt(ImVec2(text_rect.Max.x - 4.0f, text_y), draw);
+  EXPECT_FALSE(text_changed);
+  EXPECT_EQ(text_selected, 0);
+  for (int i = 0; i < 3; ++i) {
+    draw();
+  }
+  EXPECT_GE(FindDrawListIndexByOwnerPrefix(ImGui::GetDrawData(), "##Tooltip"), 0);
+
+  ImGui::DestroyContext();
+}
+
+TEST(ImGuiWidgetsTest, TitleBarIconButtonClicksInFloatingAndDockedWindows) {
+  InitTestImGuiContext(/*enable_docking=*/true);
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(640.0f, 480.0f);
+  ImGui::GetStyle().WindowMenuButtonPosition = ImGuiDir_None;
+  ImGui::GetStyle().DockingNodeHasCloseButton = false;
+
+  // Floating window with a close button: icon button sits left of the 'x'.
+  bool open = true;
+  bool clicked = false;
+  ImVec2 float_btn;
+  auto draw_floating = [&]() {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(40.0f, 40.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(240.0f, 120.0f), ImGuiCond_Always);
+    if (ImGui::Begin("FloatWin", &open)) {
+      clicked = ImGui_TitleBarIconButton("###Help", ICON_FA_QUESTION_CIRCLE, false, "Help");
+      const ImGuiStyle& s = ImGui::GetStyle();
+      const float fsz = ImGui::GetFontSize();
+      const float rx =
+          40.0f + 240.0f - s.WindowBorderSize - s.FramePadding.x - (fsz + s.ItemInnerSpacing.x);
+      float_btn = ImVec2(rx - fsz * 0.5f, 40.0f + s.FramePadding.y + fsz * 0.5f);
+    }
+    ImGui::End();
+    ImGui::Render();
+  };
+  draw_floating();
+  ClickAt(float_btn, draw_floating);
+  EXPECT_TRUE(clicked);
+  EXPECT_TRUE(open);
+
+  // A floating window too narrow for its collapse button, title, and icon hides the button.
+  // A long hidden ID suffix after ### does not count toward the visible title width.
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos(ImVec2(40.0f, 200.0f), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(120.0f, 80.0f), ImGuiCond_Always);
+  if (ImGui::Begin("Very Long Floating Title###Narrow", &open)) {
+    const int vtx_before = ImGui::GetWindowDrawList()->VtxBuffer.Size;
+    EXPECT_FALSE(ImGui_TitleBarIconButton("###Help", ICON_FA_QUESTION_CIRCLE));
+    EXPECT_EQ(ImGui::GetWindowDrawList()->VtxBuffer.Size, vtx_before);
+  }
+  ImGui::End();
+  ImGui::SetNextWindowPos(ImVec2(200.0f, 200.0f), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(200.0f, 80.0f), ImGuiCond_Always);
+  if (ImGui::Begin("Hi###VeryLongHiddenIdentifierThatShouldNotCount", &open)) {
+    const int vtx_before = ImGui::GetWindowDrawList()->VtxBuffer.Size;
+    ImGui_TitleBarIconButton("###Help", ICON_FA_QUESTION_CIRCLE);
+    EXPECT_GT(ImGui::GetWindowDrawList()->VtxBuffer.Size, vtx_before);
+  }
+  ImGui::End();
+  ImGui::Render();
+
+  // Docked window with a visible tab bar: icon button sits at the tab bar's right edge.
+  clicked = false;
+  ImVec2 dock_btn;
+  auto draw_docked = [&]() {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(400.0f, 200.0f), ImGuiCond_Always);
+    ImGui::Begin("Host", nullptr, ImGuiWindowFlags_NoTitleBar);
+    const ImGuiID dock_id = ImGui::GetID("TestDock");
+    ImGui::DockSpace(dock_id, ImVec2(0.0f, 0.0f));
+    ImGui::End();
+
+    ImGui::SetNextWindowDockID(dock_id, ImGuiCond_Always);
+    if (ImGui::Begin("DockedWin", &open)) {
+      clicked = ImGui_TitleBarIconButton("###Help", ICON_FA_QUESTION_CIRCLE, true, "Help");
+      const ImGuiStyle& s = ImGui::GetStyle();
+      const float fsz = ImGui::GetFontSize();
+      const ImVec2 wp = ImGui::GetWindowPos();
+      const ImVec2 ws = ImGui::GetWindowSize();
+      dock_btn = ImVec2(wp.x + ws.x - s.WindowBorderSize - s.FramePadding.x - fsz * 0.5f,
+                        wp.y + s.FramePadding.y + fsz * 0.5f);
+    }
+    ImGui::End();
+    ImGui::Render();
+  };
+  draw_docked();
+  draw_docked();
+  ClickAt(dock_btn, draw_docked);
+  EXPECT_TRUE(clicked);
+  EXPECT_TRUE(open);
+
+  // Hovering past the tooltip delay on a docked title-bar button opens its
+  // tooltip without unbalancing the host window's clip-rect stack.
+  io.DeltaTime = 0.2f;
+  io.AddMousePosEvent(dock_btn.x, dock_btn.y);
+  for (int i = 0; i < 4; ++i) {
+    draw_docked();
+  }
+  EXPECT_GE(FindDrawListIndexByOwnerPrefix(ImGui::GetDrawData(), "##Tooltip"), 0);
+
+  // With the window menu button on the right, the docked icon button shifts left.
+  const ImGuiStyle& s = ImGui::GetStyle();
+  const float step = ImGui::GetFontSize() + s.ItemInnerSpacing.x;
+  ImGui::GetStyle().WindowMenuButtonPosition = ImGuiDir_Right;
+  draw_docked();
+  draw_docked();
+  ClickAt(ImVec2(dock_btn.x - step, dock_btn.y), draw_docked);
+  EXPECT_TRUE(clicked);
+
+  // ShortcutButton and SegmentedRadio return early without drawing when SkipItems is set.
+  ImGui::NewFrame();
+  if (ImGui::Begin("SkipWin")) {
+    ImGuiWindow* win = ImGui::GetCurrentWindow();
+    const int vtx_before = win->DrawList->VtxBuffer.Size;
+    win->SkipItems = true;
+    int selected = 0;
+    const std::vector<RadioSegment> segs = {{.label = "A"}, {.label = "B"}};
+    EXPECT_FALSE(ImGui_ShortcutButton("SkipBtn", "Skip", "F8"));
+    EXPECT_FALSE(ImGui_SegmentedRadio("##skip", segs, &selected));
+    EXPECT_EQ(win->DrawList->VtxBuffer.Size, vtx_before);
+    win->SkipItems = false;
+  }
+  ImGui::End();
+  ImGui::Render();
 
   ImGui::DestroyContext();
 }

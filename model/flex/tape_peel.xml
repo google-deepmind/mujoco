@@ -21,9 +21,7 @@
        on load, pulling a localized elastic ridge along the pad surface that snaps back cleanly as
        the peel front advances. -->
 
-  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" tolerance="1e-6">
-    <flag ipc="enable"/>
-  </option>
+  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" tolerance="1e-6"/>
 
   <statistic center="0.09 0 0.11" extent="0.33"/>
 
@@ -36,6 +34,12 @@
     <material name="plate" rgba=".18 .20 .24 1" specular=".25" shininess=".2"/>
     <material name="handle" rgba=".72 .75 .80 1" specular=".7" shininess=".6"/>
   </asset>
+
+  <default>
+    <flex>
+      <contact ipc="true"/>
+    </flex>
+  </default>
 
   <worldbody>
     <camera name="closeup" pos="-0.12 -0.34 0.21" xyaxes="0.89 -0.45 0 0.11 0.22 0.97"/>

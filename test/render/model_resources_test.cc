@@ -113,9 +113,9 @@ static std::vector<uint8_t> RenderModel(Renderer& renderer,
   view.camera.frustum_top = 0.05f;
   view.camera.frustum_near = 0.1f;
   view.camera.frustum_far = 50.0f;
-  view.post_processing = false;
-  view.shadows = false;
-  view.reflections = false;
+  view.render_opts.post_processing = false;
+  view.render_opts.shadow.type = mjSHADOW_TYPE_NONE;
+  view.render_opts.reflection.enable = false;
   renderer.Render(views);
   std::span<const std::byte> pixels = renderer.GetPixels(target);
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(pixels.data());

@@ -75,8 +75,8 @@ void mj_checkVel(const mjModel* m, mjData* d) {
 }
 
 
-// check accelerations, reset if bad
-void mj_checkAcc(const mjModel* m, mjData* d) {
+// check accelerations, reset if bad; return 1 if bad and left unreset
+static int checkAcc(const mjModel* m, mjData* d) {
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv;
   int nv = sleep_filter ? d->nv_awake : m->nv;
 
@@ -86,10 +86,18 @@ void mj_checkAcc(const mjModel* m, mjData* d) {
     if (mju_isBad(d->qacc[i])) {
       if (warnAndReset(m, d, mjWARN_BADQACC, i)) {
         mj_forward(m, d);
+        return 0;
       }
-      return;
+      return 1;
     }
   }
+  return 0;
+}
+
+
+// check accelerations, reset if bad; wrapper around checkAcc
+void mj_checkAcc(const mjModel* m, mjData* d) {
+  checkAcc(m, d);
 }
 
 
@@ -104,7 +112,7 @@ void mj_step(const mjModel* m, mjData* d) {
   // is the free-flight acceleration mj_ipc linearizes about, and mj_ipc runs the solves itself and
   // recomputes the acceleration-stage sensors from its result
   mj_forward(m, d);
-  mj_checkAcc(m, d);
+  int badacc = checkAcc(m, d);
 
   // compare forward and inverse solutions if enabled
   if (mjENABLED(mjENBL_FWDINV)) {
@@ -127,8 +135,11 @@ void mj_step(const mjModel* m, mjData* d) {
     break;
 
   case mjINT_DISCRETE:
-    if (mjENABLED(mjENBL_IPC)) {
+    if (mj_isIPC(m)) {
       mj_ipc(m, d);
+      if (!badacc) {
+        mj_checkAcc(m, d);
+      }
     } else {
       mj_discrete(m, d);
     }
@@ -183,7 +194,7 @@ void mj_step2(const mjModel* m, mjData* d) {
   mj_fwdConstraintStage(m, d, skip_smooth);
   d->flg_rnepost = 0;  // clear flag for lazy evaluation
   mj_sensorAcc(m, d);
-  mj_checkAcc(m, d);
+  int badacc = checkAcc(m, d);
 
   // compare forward and inverse solutions if enabled
   if (mjENABLED(mjENBL_FWDINV)) {
@@ -192,8 +203,11 @@ void mj_step2(const mjModel* m, mjData* d) {
 
   // integrate with Euler, implicit or discrete; RK4 defaults to Euler
   if (m->opt.integrator == mjINT_DISCRETE) {
-    if (mjENABLED(mjENBL_IPC)) {
+    if (mj_isIPC(m)) {
       mj_ipc(m, d);
+      if (!badacc) {
+        mj_checkAcc(m, d);
+      }
     } else {
       mj_discrete(m, d);
     }
@@ -244,7 +258,7 @@ void mj_stepSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor) {
   mj_checkPos(m, d);
   mj_checkVel(m, d);
   mj_forwardSkip(m, d, skipstage, skipsensor);
-  mj_checkAcc(m, d);
+  int badacc = checkAcc(m, d);
 
   // compare forward and inverse solutions if enabled
   if (mjENABLED(mjENBL_FWDINV)) {
@@ -276,8 +290,11 @@ void mj_stepSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor) {
 
   case mjINT_DISCRETE:
     // the solve already performed the velocity update: no skip-dependent work
-    if (mjENABLED(mjENBL_IPC)) {
+    if (mj_isIPC(m)) {
       mj_ipc(m, d);
+      if (!badacc) {
+        mj_checkAcc(m, d);
+      }
     } else {
       mj_discrete(m, d);
     }

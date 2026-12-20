@@ -34,6 +34,11 @@ extern "C" {
 MJAPI mjtNum mju_wrap(mjtNum wpnt[6], const mjtNum x0[3], const mjtNum x1[3], const mjtNum xpos[3],
                       const mjtNum xmat[9], mjtNum radius, int type, const mjtNum side[3]);
 
+// wrap tendons around spheres and cylinders; if theta != NULL, writes geodesic turning angle
+mjtNum mju_wrapGeom(mjtNum wpnt[6], mjtNum* theta, const mjtNum x0[3], const mjtNum x1[3],
+                    const mjtNum xpos[3], const mjtNum xmat[9], mjtNum radius, int type,
+                    const mjtNum side[3]);
+
 // planar wrap over a chain of m circles: the shortest path from end0 to end1 that is homotopic, in
 // the plane minus the circles, to the polyline through the sidesites projected onto their circles;
 // circles are visited in order, and lifted off when the path does not touch them; returns length
@@ -422,6 +427,11 @@ void mjc_triWeights(mjtNum w[3], const mjtNum p[3], const mjtNum a[3], const mjt
 // return the number of closest point pairs (1, or 2 if parallel)
 int mjc_segWeights(mjtNum w[4], const mjtNum a[3], const mjtNum b[3], const mjtNum c[3],
                    const mjtNum d[3]);
+
+// compute centered weights w = {u1, v1, u2, v2} in [-1, 1] of the closest points
+// u*a1 and rel + v*a2 on two centered segments; return pair count (1, or 2 if parallel)
+int mjc_segWeightsCentered(mjtNum w[4], const mjtNum a1[3], const mjtNum a2[3],
+                           const mjtNum rel[3]);
 
 
 // return 1 if vec1==vec2, 0 otherwise

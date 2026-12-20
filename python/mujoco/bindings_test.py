@@ -559,6 +559,41 @@ class MuJoCoBindingsTest(parameterized.TestCase):
     np.testing.assert_allclose(data.tendon('t_plastic').plastic, [0.1, 0.3])
     np.testing.assert_allclose(model.key('k0').plastic, [0.25, 0.15, 0.35])
 
+  def test_named_indexing_capstan(self):
+    model = mujoco.MjModel.from_xml_string("""
+    <mujoco>
+      <worldbody>
+        <site name="a" pos="-1 0 0"/>
+        <site name="b" pos="0 0 1"/>
+        <body pos="1 0 0">
+          <joint type="slide"/>
+          <geom size=".1"/>
+          <site name="c"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="t_cap" stiffness="10" tensionref="last">
+          <site site="a"/>
+          <site site="b" capstan="0.5"/>
+          <site site="c"/>
+        </spatial>
+      </tendon>
+    </mujoco>
+    """)
+    data = mujoco.MjData(model)
+    view = model.tendon('t_cap')
+    attrs = sorted(
+        a
+        for a in dir(view)
+        if any(k in a for k in ('tensionref', 'capadr', 'capnum', 'slipadr'))
+    )
+    self.assertEqual(attrs, ['capadr', 'capnum', 'slipadr', 'tensionref'])
+    self.assertEqual(view.tensionref[0], int(mujoco.mjtTendonRef.mjTENREF_LAST))
+    self.assertEqual(view.capadr[0], 0)
+    self.assertEqual(view.capnum[0], 1)
+    self.assertEqual(view.slipadr[0], 0)
+    self.assertEqual(data.tendon('t_cap').tref.shape, (1,))
+
   def test_named_indexing_body_repr_in_data(self):
     view_repr = repr(self.data.body('mybox'))
     self.assertStartsWith(view_repr, '<_MjDataBodyViews')
@@ -1466,6 +1501,9 @@ Euler integrator, semi-implicit in velocity.
     np.testing.assert_allclose(mujoco.mjMAXVAL, 1e10, rtol=1e-6)
     np.testing.assert_allclose(mujoco.mjMINVAL, 1e-15, rtol=1e-6)
 
+  def test_int_constants(self):
+    self.assertEqual(mujoco.mjMAXCAPBEND, 8)
+
   def test_string_constants(self):
     self.assertLen(mujoco.mjDISABLESTRING, mujoco.mjtDisableBit.mjNDISABLE)
     self.assertLen(mujoco.mjENABLESTRING, mujoco.mjtEnableBit.mjNENABLE)
@@ -1527,6 +1565,30 @@ Euler integrator, semi-implicit in velocity.
     self.assertNotEqual(
         mujoco.mjtFrame.mjFRAME_WORLD, mujoco.mjtFrame.mjFRAME_NONE
     )
+    self.assertNotEqual(mujoco.mjtFrame(0), mujoco.mjtGeom(0))
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD, np.int32(7))
+    self.assertEqual(np.int32(7), mujoco.mjtFrame.mjFRAME_WORLD)
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD, np.int64(7))
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_NONE, np.uint64(0))
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_NONE, np.uint64(1 << 63))
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_WORLD, np.int32(6))
+    self.assertIn(np.int32(7), {mujoco.mjtFrame.mjFRAME_WORLD})
+    self.assertIn(mujoco.mjtFrame.mjFRAME_WORLD, {np.int32(7)})
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_NONE, 0.0)
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_NONE, None)
+
+    class _Index:
+
+      def __index__(self):
+        return 7
+
+    class _BadIndex:
+
+      def __index__(self):
+        raise TypeError('boom')
+
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD, _Index())
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_WORLD, _BadIndex())
 
     self.assertEqual(-mujoco.mjtFrame.mjFRAME_WORLD, -7)
     self.assertIsInstance(-mujoco.mjtFrame.mjFRAME_WORLD, int)
@@ -1619,6 +1681,20 @@ Euler integrator, semi-implicit in velocity.
         mujoco.mjtDisableBit.mjDSBL_CLAMPCTRL >> 4,
         mujoco.mjtDisableBit.mjDSBL_CONTACT,
     )
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD << 64, 0)
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD >> 64, 0)
+    with self.assertRaises(ValueError):
+      _ = mujoco.mjtFrame.mjFRAME_WORLD << -1
+    with self.assertRaises(ValueError):
+      _ = mujoco.mjtFrame.mjFRAME_WORLD >> -1
+    self.assertEqual(
+        pickle.loads(pickle.dumps(mujoco.mjtFrame.mjFRAME_WORLD)),
+        mujoco.mjtFrame.mjFRAME_WORLD,
+    )
+    with self.assertRaises(ValueError):
+      mujoco.mjtFrame.__new__(mujoco.mjtFrame).__setstate__(999999)
+    with self.assertRaises(TypeError):
+      mujoco.mjtFrame.__new__(mujoco.mjtFrame).__setstate__(1 << 40)
 
   def test_can_raise_error(self):
     self.data.pstack = self.data.narena
@@ -1817,6 +1893,20 @@ Euler integrator, semi-implicit in velocity.
     np.testing.assert_array_equal(option.offset, [0, 0, 0])
     option.offset = [1, 2, 3]
     np.testing.assert_array_equal(copy.copy(option).offset, [1, 2, 3])
+
+  def test_mjv_option_sdf(self):
+    option = mujoco.MjvOption()
+    self.assertEqual(option.flags[mujoco.mjtVisFlag.mjVIS_SDF], 0)
+    self.assertEqual(option.sdf_axis, 2)
+    self.assertAlmostEqual(option.sdf_position, 0.5)
+    self.assertAlmostEqual(option.sdf_opacity, 0.75)
+    option.sdf_axis = 0
+    option.sdf_position = 0.25
+    option.sdf_opacity = 0.6
+    copied = copy.copy(option)
+    self.assertEqual(copied.sdf_axis, 0)
+    self.assertAlmostEqual(copied.sdf_position, 0.25)
+    self.assertAlmostEqual(copied.sdf_opacity, 0.6)
 
   def test_mjv_scene(self):
     scene = mujoco.MjvScene(model=self.model, maxgeom=100)

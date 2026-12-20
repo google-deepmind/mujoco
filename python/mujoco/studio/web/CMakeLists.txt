@@ -112,30 +112,60 @@ if(EMSCRIPTEN)
 
   # The fonts and Filament assets are served as plain files under dist/assets.
   # The page fetches them and pushes them into the client via registerAsset()
-  # before startApp() runs (see index.html and web_client.cc).
+  # before startApp() runs (see index.html, web_client_page.js, and
+  # web_client.cc).
   set(WEB_CLIENT_FILAMENT_ASSETS_DIR
       ${CMAKE_BINARY_DIR}/src/render/filament/assets
   )
-  add_dependencies(web_client mujoco_filament_assets web_client_fonts)
 
   # Stage the browser artifacts into the source-tree dist/ folder, which
   # web_server.py serves by default (see _find_static_files_dir). Assets go in
   # dist/assets/ so the page can fetch them at /assets/<name>.
   set(WEB_CLIENT_DIST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/dist)
+
+  # Stage the static page files via OUTPUT/DEPENDS so JS/HTML-only edits
+  # re-stage on incremental builds without relinking web_client.
+  set(WEB_CLIENT_STAGED_PAGE_FILES
+      "${WEB_CLIENT_DIST_DIR}/index.html"
+      "${WEB_CLIENT_DIST_DIR}/web_client_page.js"
+      "${WEB_CLIENT_DIST_DIR}/favicon.ico"
+  )
+  add_custom_command(
+    OUTPUT ${WEB_CLIENT_STAGED_PAGE_FILES}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${WEB_CLIENT_DIST_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy
+        "${CMAKE_CURRENT_SOURCE_DIR}/index.html"
+        "${CMAKE_CURRENT_SOURCE_DIR}/web_client_page.js"
+        "${PROJECT_SOURCE_DIR}/studio/favicon.ico"
+        "${WEB_CLIENT_DIST_DIR}"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/index.html"
+        "${CMAKE_CURRENT_SOURCE_DIR}/web_client_page.js"
+        "${PROJECT_SOURCE_DIR}/studio/favicon.ico"
+    COMMENT "Staging web viewer page files into ${WEB_CLIENT_DIST_DIR}"
+  )
+  add_custom_target(web_client_page_assets
+    DEPENDS ${WEB_CLIENT_STAGED_PAGE_FILES}
+  )
+
+  add_dependencies(web_client
+    mujoco_filament_assets
+    web_client_fonts
+    web_client_page_assets
+  )
+
   add_custom_command(
     TARGET web_client
     POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${WEB_CLIENT_DIST_DIR}/assets
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${WEB_CLIENT_DIST_DIR}/assets"
     COMMAND ${CMAKE_COMMAND} -E copy
         $<TARGET_FILE_DIR:web_client>/web_client.js
         $<TARGET_FILE_DIR:web_client>/web_client.wasm
-        ${CMAKE_CURRENT_SOURCE_DIR}/index.html
-        ${PROJECT_SOURCE_DIR}/studio/favicon.ico
-        ${WEB_CLIENT_DIST_DIR}
+        "${WEB_CLIENT_DIST_DIR}"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${WEB_CLIENT_FILAMENT_ASSETS_DIR} ${WEB_CLIENT_DIST_DIR}/assets
+        "${WEB_CLIENT_FILAMENT_ASSETS_DIR}" "${WEB_CLIENT_DIST_DIR}/assets"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${WEB_CLIENT_FONTS_DIR} ${WEB_CLIENT_DIST_DIR}/assets
+        "${WEB_CLIENT_FONTS_DIR}" "${WEB_CLIENT_DIST_DIR}/assets"
     COMMENT "Staging web viewer artifacts + assets into ${WEB_CLIENT_DIST_DIR}"
   )
 else()

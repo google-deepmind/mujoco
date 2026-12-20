@@ -98,7 +98,7 @@ const char* mjVISSTRING[mjNVISFLAG][3] = {
   {"Flex Skin",       "1", ""},
   {"Body Tree",       "0", "`"},
   {"Mesh Tree",       "0", "\\"},
-  {"SDF iters",       "0", ""}
+  {"SDF",             "0", ""}
 };
 
 
@@ -165,14 +165,19 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
     scn->flexfaceadr = (int*) mju_malloc(nflex*sizeof(int));
     scn->flexfacenum = (int*) mju_malloc(nflex*sizeof(int));
     scn->flexfaceused= (int*) mju_malloc(nflex*sizeof(int));
-    scn->flexedge    = (int*) mju_malloc(2*m->nflexedge*sizeof(int));
+    scn->flexedge    = m->nflexedge ? (int*) mju_malloc(2*m->nflexedge*sizeof(int)) : NULL;
     scn->flexvert    = (float*) mju_malloc(3*m->nflexvert*sizeof(float));
 
     // count max number of flex faces to be rendered (depending on vis options)
     int nface = 0;
     for (int f=0; f < nflex; f++) {
+      // 0D: vertex spheres only, no faces
+      if (m->flex_dim[f] == 0) {
+        scn->flexfacenum[f] = 0;
+      }
+
       // 1D : 12*elements for box section, 0 otherwise
-      if (m->flex_dim[f] == 1) {
+      else if (m->flex_dim[f] == 1) {
         scn->flexfacenum[f] = mj_rodBoxSize(m, f, NULL) ? 12*m->flex_elemnum[f] : 0;
       }
 
@@ -219,7 +224,7 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
         !scn->flexfaceused||
         !scn->flexvertadr ||
         !scn->flexvertnum ||
-        !scn->flexedge    ||
+        (m->nflexedge && !scn->flexedge) ||
         !scn->flexvert    ||
         (nface && !scn->flexface)   ||
         (nface && !scn->flexnormal) ||
@@ -232,7 +237,9 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
     memcpy(scn->flexedgenum, m->flex_edgenum, nflex*sizeof(int));
     memcpy(scn->flexvertadr, m->flex_vertadr, nflex*sizeof(int));
     memcpy(scn->flexvertnum, m->flex_vertnum, nflex*sizeof(int));
-    memcpy(scn->flexedge, m->flex_edge, 2*m->nflexedge*sizeof(int));
+    if (m->nflexedge) {
+      memcpy(scn->flexedge, m->flex_edge, 2*m->nflexedge*sizeof(int));
+    }
 
     // compute flexfaceadr
     for (int f=0; f < nflex; f++) {
@@ -333,6 +340,9 @@ void mjv_defaultOption(mjvOption* vopt) {
 
   vopt->bvh_depth = 1;
   vopt->flex_layer = 0;
+  vopt->sdf_axis = 2;
+  vopt->sdf_position = 0.5f;
+  vopt->sdf_opacity = 0.75f;
 }
 
 

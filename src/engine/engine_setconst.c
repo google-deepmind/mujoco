@@ -530,7 +530,7 @@ static void setFixed(mjModel* m, mjData* d) {
   }
   m->flg_surfacevel = flg_surfacevel;
 
-  // compute flg_adhesion: whether any geom or pair has nonzero adhesion
+  // compute flg_adhesion: whether any geom, pair, or 0D flex has nonzero adhesion
   mjtBool flg_adhesion = 0;
   for (int i=0; i < m->ngeom; i++) {
     if (m->geom_adhesion[i]) {
@@ -540,6 +540,11 @@ static void setFixed(mjModel* m, mjData* d) {
   }
   for (int i=0; i < m->npair && !flg_adhesion; i++) {
     if (m->pair_adhesion[i]) {
+      flg_adhesion = 1;
+    }
+  }
+  for (int i=0; i < m->nflex && !flg_adhesion; i++) {
+    if (m->flex_dim[i] == 0 && m->flex_adhesion[i]) {
       flg_adhesion = 1;
     }
   }
@@ -784,7 +789,8 @@ static void makeTendonSparse(mjModel* m) {
   mju_zeroInt(rownnz, ntendon);
   mju_zeroInt(rowadr, ntendon);
 
-  // compute rownnz, rowadr, and colind for each tendon
+  // compute rownnz, rowadr, colind, and capstan slip offsets for each tendon
+  int slipadr = 0;
   for (int i = 0; i < ntendon; i++) {
     rowadr[i] = (i > 0 ? rowadr[i-1] + rownnz[i-1] : 0);
     int adr = m->tendon_adr[i];
@@ -858,6 +864,14 @@ static void makeTendonSparse(mjModel* m) {
           colind[rowadr[i] + k] = tmp;
         }
       }
+    }
+
+    // set capstan slip Jacobian offset
+    if (m->tendon_capnum[i] > 0) {
+      m->tendon_slipadr[i] = slipadr;
+      slipadr += m->tendon_capnum[i] * nnz;
+    } else {
+      m->tendon_slipadr[i] = -1;
     }
   }
 }
@@ -1069,7 +1083,11 @@ static void setFlexContactWeights(mjModel* m, mjData* d) {
     mjtNum* vw = m->flexvert_weight0 + vadr;
     mjtNum* ew = m->flexelem_weight0 + eadr;
 
-    if (dim == 1) {
+    if (dim == 0) {
+      // 0D: uniform particle quadrature
+      mju_fill(vw, 1/(mjtNum)nvert, nvert);
+      mju_fill(ew, 1/(mjtNum)nelem, nelem);
+    } else if (dim == 1) {
       // 1D: arc-length quadrature
       mjtNum total = 0;
       for (int e=0; e < nelem; e++) {

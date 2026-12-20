@@ -185,6 +185,14 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="kw_tendonref">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="mean"/>
+      <xs:enumeration value="first"/>
+      <xs:enumeration value="last"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:simpleType name="kw_texture">
     <xs:restriction base="xs:string">
       <xs:enumeration value="2d"/>
@@ -207,6 +215,18 @@
       <xs:enumeration value="gradient"/>
       <xs:enumeration value="checker"/>
       <xs:enumeration value="flat"/>
+      <xs:enumeration value="perlin"/>
+      <xs:enumeration value="waves"/>
+      <xs:enumeration value="pyramid"/>
+      <xs:enumeration value="ramp"/>
+      <xs:enumeration value="dome"/>
+      <xs:enumeration value="voronoi"/>
+      <xs:enumeration value="voronoiedge"/>
+      <xs:enumeration value="voronoicell"/>
+      <xs:enumeration value="dunes"/>
+      <xs:enumeration value="brick"/>
+      <xs:enumeration value="craters"/>
+      <xs:enumeration value="uniform"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -216,6 +236,7 @@
       <xs:enumeration value="edge"/>
       <xs:enumeration value="cross"/>
       <xs:enumeration value="random"/>
+      <xs:enumeration value="contour"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -957,7 +978,7 @@
 
   <xs:complexType name="default">
     <xs:annotation>
-      <xs:documentation>children, with cardinality the XSD cannot enforce (? at most one, ! exactly one, * any number, R recursive): default (R), mesh (?), texture (?), material (?), joint (?), geom (?), site (?), camera (?), light (?), pair (?), default_equality (?), default_tendon (?), general (?), motor (?), position (?), velocity (?), intvelocity (?), orientation (?), pid (?), damper (?), cylinder (?), muscle (?), adhesion (?), dcmotor (?)</xs:documentation>
+      <xs:documentation>children, with cardinality the XSD cannot enforce (? at most one, ! exactly one, * any number, R recursive): default (R), mesh (?), texture (?), material (?), joint (?), geom (?), site (?), camera (?), light (?), flex (?), pair (?), default_equality (?), default_tendon (?), general (?), motor (?), position (?), velocity (?), intvelocity (?), orientation (?), pid (?), damper (?), cylinder (?), muscle (?), adhesion (?), dcmotor (?)</xs:documentation>
     </xs:annotation>
     <xs:choice minOccurs="0" maxOccurs="unbounded">
       <xs:element name="default" type="default"/>
@@ -969,6 +990,7 @@
       <xs:element name="site" type="default_site"/>
       <xs:element name="camera" type="default_camera"/>
       <xs:element name="light" type="default_light"/>
+      <xs:element name="flex" type="default_flex"/>
       <xs:element name="pair" type="default_pair"/>
       <xs:element name="equality" type="default_equality"/>
       <xs:element name="tendon" type="default_tendon"/>
@@ -1364,9 +1386,20 @@
     <xs:attribute name="builtin" type="kw_builtin"/>
     <xs:attribute name="rgb1" type="double3" default="0.8 0.8 0.8"/>
     <xs:attribute name="rgb2" type="double3" default="0.5 0.5 0.5"/>
+    <xs:attribute name="colors" type="doublelist"/>
+    <xs:attribute name="stops" type="doublelist"/>
     <xs:attribute name="mark" type="kw_mark"/>
     <xs:attribute name="markrgb" type="double3"/>
     <xs:attribute name="random" type="xs:double" default="0.01"/>
+    <xs:attribute name="frequency" type="double2" default="1 1"/>
+    <xs:attribute name="seed" type="xs:int"/>
+    <xs:attribute name="warp" type="xs:double"/>
+    <xs:attribute name="clip" type="double2" default="0 1"/>
+    <xs:attribute name="power" type="xs:double" default="1"/>
+    <xs:attribute name="levels" type="xs:int"/>
+    <xs:attribute name="softness" type="xs:double"/>
+    <xs:attribute name="invert" type="kw_bool"/>
+    <xs:attribute name="params" type="doublelist"/>
     <xs:attribute name="width" type="xs:int"/>
     <xs:attribute name="height" type="xs:int"/>
     <xs:attribute name="hflip" type="kw_bool"/>
@@ -1602,6 +1635,23 @@
     <xs:attribute name="mode" type="kw_camlight" default="fixed"/>
   </xs:complexType>
 
+  <xs:complexType name="default_flex">
+    <xs:annotation>
+      <xs:documentation>children, with cardinality the XSD cannot enforce (? at most one, ! exactly one, * any number, R recursive): flexcomp_contact (?), flex_edge (?), elasticity (?)</xs:documentation>
+    </xs:annotation>
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element name="contact" type="default_flexcomp_contact"/>
+      <xs:element name="edge" type="default_flex_edge"/>
+      <xs:element name="elasticity" type="default_elasticity"/>
+      <xs:element name="include" type="include"/>
+    </xs:choice>
+    <xs:attribute name="group" type="xs:int"/>
+    <xs:attribute name="radius" type="xs:double" default="0.005"/>
+    <xs:attribute name="material" type="xs:string"/>
+    <xs:attribute name="rgba" type="float4" default="0.5 0.5 0.5 1"/>
+    <xs:attribute name="flatskin" type="kw_bool"/>
+  </xs:complexType>
+
   <xs:complexType name="default_pair">
     <xs:attribute name="condim" type="xs:int" default="3"/>
     <xs:attribute name="friction" type="double1to5" default="1 1 0.005 0.0001 0.0001"/>
@@ -1630,6 +1680,7 @@
     <xs:attribute name="solreffriction" type="double1to2"/>
     <xs:attribute name="solimpfriction" type="double1to5"/>
     <xs:attribute name="frictionloss" type="xs:double"/>
+    <xs:attribute name="tensionref" type="kw_tendonref" default="mean"/>
     <xs:attribute name="springlength" type="double1to2"/>
     <xs:attribute name="springyield" type="xs:double"/>
     <xs:attribute name="width" type="xs:double"/>
@@ -2037,9 +2088,14 @@
   </xs:complexType>
 
   <xs:complexType name="hfield">
+    <xs:annotation>
+      <xs:documentation>constraint: at most one of: texture, file</xs:documentation>
+      <xs:documentation>constraint: at most one of: texture, elevation</xs:documentation>
+    </xs:annotation>
     <xs:attribute name="name" type="xs:string"/>
     <xs:attribute name="content_type" type="xs:string"/>
     <xs:attribute name="file" type="xs:string"/>
+    <xs:attribute name="texture" type="xs:string"/>
     <xs:attribute name="nrow" type="xs:int"/>
     <xs:attribute name="ncol" type="xs:int"/>
     <xs:attribute name="size" type="double4" use="required"/>
@@ -2104,9 +2160,20 @@
     <xs:attribute name="builtin" type="kw_builtin"/>
     <xs:attribute name="rgb1" type="double3" default="0.8 0.8 0.8"/>
     <xs:attribute name="rgb2" type="double3" default="0.5 0.5 0.5"/>
+    <xs:attribute name="colors" type="doublelist"/>
+    <xs:attribute name="stops" type="doublelist"/>
     <xs:attribute name="mark" type="kw_mark"/>
     <xs:attribute name="markrgb" type="double3"/>
     <xs:attribute name="random" type="xs:double" default="0.01"/>
+    <xs:attribute name="frequency" type="double2" default="1 1"/>
+    <xs:attribute name="seed" type="xs:int"/>
+    <xs:attribute name="warp" type="xs:double"/>
+    <xs:attribute name="clip" type="double2" default="0 1"/>
+    <xs:attribute name="power" type="xs:double" default="1"/>
+    <xs:attribute name="levels" type="xs:int"/>
+    <xs:attribute name="softness" type="xs:double"/>
+    <xs:attribute name="invert" type="kw_bool"/>
+    <xs:attribute name="params" type="doublelist"/>
     <xs:attribute name="width" type="xs:int"/>
     <xs:attribute name="height" type="xs:int"/>
     <xs:attribute name="hflip" type="kw_bool"/>
@@ -2440,6 +2507,7 @@
       <xs:element name="include" type="include"/>
     </xs:choice>
     <xs:attribute name="name" type="xs:string" use="required"/>
+    <xs:attribute name="class" type="xs:string"/>
     <xs:attribute name="type" type="kw_fcomp"/>
     <xs:attribute name="group" type="xs:int"/>
     <xs:attribute name="dim" type="xs:int"/>
@@ -2480,6 +2548,7 @@
       <xs:element name="include" type="include"/>
     </xs:choice>
     <xs:attribute name="name" type="xs:string"/>
+    <xs:attribute name="class" type="xs:string"/>
     <xs:attribute name="group" type="xs:int"/>
     <xs:attribute name="dim" type="xs:int" default="2"/>
     <xs:attribute name="radius" type="xs:double" default="0.005"/>
@@ -2560,6 +2629,7 @@
     <xs:attribute name="solreffriction" type="double1to2" default="0.02 1"/>
     <xs:attribute name="solimpfriction" type="double1to5" default="0.9 0.95 0.001 0.5 2"/>
     <xs:attribute name="frictionloss" type="xs:double"/>
+    <xs:attribute name="tensionref" type="kw_tendonref" default="mean"/>
     <xs:attribute name="springlength" type="double1to2" default="-1 -1">
       <xs:annotation>
         <xs:documentation>one value: copied to both</xs:documentation>
@@ -3967,6 +4037,49 @@
     <xs:attribute name="role" type="xs:string" use="required"/>
   </xs:complexType>
 
+  <xs:complexType name="default_flexcomp_contact">
+    <xs:attribute name="contype" type="xs:int" default="1"/>
+    <xs:attribute name="conaffinity" type="xs:int" default="1"/>
+    <xs:attribute name="condim" type="xs:int" default="3"/>
+    <xs:attribute name="priority" type="xs:int"/>
+    <xs:attribute name="friction" type="double1to3" default="1 0.005 0.0001"/>
+    <xs:attribute name="solmix" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>removed in 4.1.0; accepted and ignored</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="solref" type="double1to2" default="0.02 1"/>
+    <xs:attribute name="solimp" type="double1to5" default="0.9 0.95 0.001 0.5 2"/>
+    <xs:attribute name="margin" type="xs:double"/>
+    <xs:attribute name="gap" type="xs:double"/>
+    <xs:attribute name="selfcollide" type="kw_flexself" default="auto"/>
+    <xs:attribute name="activelayers" type="xs:int" default="1"/>
+    <xs:attribute name="adhesion" type="xs:double"/>
+    <xs:attribute name="adhesionside" type="kw_adhesionside"/>
+    <xs:attribute name="ipc" type="kw_bool"/>
+  </xs:complexType>
+
+  <xs:complexType name="default_flex_edge">
+    <xs:attribute name="stiffness" type="xs:double"/>
+    <xs:attribute name="damping" type="xs:double"/>
+  </xs:complexType>
+
+  <xs:complexType name="default_elasticity">
+    <xs:attribute name="young" type="xs:double"/>
+    <xs:attribute name="poisson" type="xs:double"/>
+    <xs:attribute name="shear" type="xs:double"/>
+    <xs:attribute name="damping" type="xs:double"/>
+    <xs:attribute name="thickness" type="xs:double" default="-1"/>
+    <xs:attribute name="yield" type="double1to2">
+      <xs:annotation>
+        <xs:documentation>stretch, bend; 1 value: both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="elastic2d" type="kw_elastic2d"/>
+    <xs:attribute name="section" type="kw_flexsection"/>
+    <xs:attribute name="sectionsize" type="double2"/>
+  </xs:complexType>
+
   <xs:complexType name="instance">
     <xs:annotation>
       <xs:documentation>children, with cardinality the XSD cannot enforce (? at most one, ! exactly one, * any number, R recursive): config (*)</xs:documentation>
@@ -4117,6 +4230,7 @@
     <xs:attribute name="activelayers" type="xs:int" default="1"/>
     <xs:attribute name="adhesion" type="xs:double"/>
     <xs:attribute name="adhesionside" type="kw_adhesionside"/>
+    <xs:attribute name="ipc" type="kw_bool"/>
   </xs:complexType>
 
   <xs:complexType name="pin">
@@ -4133,6 +4247,11 @@
 
   <xs:complexType name="spatial_site">
     <xs:attribute name="site" type="xs:string" use="required"/>
+    <xs:attribute name="capstan" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>capstan friction coefficient at interior site</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
   </xs:complexType>
 
   <xs:complexType name="spatial_geom">
@@ -4141,6 +4260,11 @@
     <xs:attribute name="turns" type="xs:double">
       <xs:annotation>
         <xs:documentation>turns around a spool in qpos0, makes the geom a spool</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="capstan" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>capstan friction coefficient at wrapping geom</xs:documentation>
       </xs:annotation>
     </xs:attribute>
   </xs:complexType>

@@ -20,11 +20,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -94,6 +95,7 @@ static constexpr const char ICON_FA_CIRCLE[] = "\xEF\x84\x91";
 static constexpr const char ICON_FA_COMMENT[] = "\xEF\x83\xA5";
 static constexpr const char ICON_FA_COPY[] = "\xEF\x83\x85";
 static constexpr const char ICON_FA_CROSSHAIRS[] = "\xEF\x81\x9B";
+static constexpr const char ICON_FA_DESKTOP[] = "\xEF\x84\x88";
 static constexpr const char ICON_FA_DIAMOND[] = "\xEF\x88\x99";
 static constexpr const char ICON_FA_DOWNLOAD[] = "\xEF\x80\x99";
 static constexpr const char ICON_FA_EJECT[] = "\xEF\x81\x92";
@@ -107,8 +109,11 @@ static constexpr const char ICON_FA_MOON[] = "\xEF\x86\x86";
 static constexpr const char ICON_FA_PAINT_BRUSH[] = "\xEF\x87\xBC";
 static constexpr const char ICON_FA_PARAGRAPH[] = "\xEF\x87\x9D";
 static constexpr const char ICON_FA_PAUSE[] = "\xEF\x81\x8C";
+// Still-camera glyph (U+F030); ICON_FA_CAMERA above is video-camera (U+F03D).
+static constexpr const char ICON_FA_PHOTO_CAMERA[] = "\xEF\x80\xB0";
 static constexpr const char ICON_FA_PLAY[] = "\xEF\x81\x8B";
 static constexpr const char ICON_FA_PLUS[] = "\xEF\x81\xA7";
+static constexpr const char ICON_FA_QUESTION_CIRCLE[] = "\xEF\x81\x99";
 static constexpr const char ICON_FA_REFRESH[] = "\xEF\x80\xA1";
 static constexpr const char ICON_FA_REPEAT[] = "\xEF\x80\x9E";
 static constexpr const char ICON_FA_SQUARE_O[] = "\xEF\x87\x9B";
@@ -119,41 +124,12 @@ static constexpr const char ICON_FA_TRASH_CAN[] = "\xEF\x87\xB8";
 static constexpr const char ICON_FA_UNDO[] = "\xEF\x83\xA2";
 static constexpr const char ICON_FA_UPLOAD[] = "\xEF\x82\x93";
 
-using KeyValues = std::unordered_map<std::string, std::string>;
-
 // This is a workaround to fix compilation on gcc <= 12 and clang <= 16
 template <typename T>
 struct dependent_false : std::false_type {};
 
 template <typename T>
 bool ImGui_Checkbox(const char* name, T& value);
-
-// Appends key/value pairs to an Ini file.
-void AppendIniSection(std::string& ini, const std::string& section, const KeyValues& key_values);
-
-// Reads key/value pairs from an Ini file section.
-KeyValues ReadIniSection(const std::string& contents, const std::string& section);
-
-template <typename T>
-T ReadIniValue(const KeyValues& key_values, const std::string& key, T def) {
-  auto iter = key_values.find(key);
-  if (iter == key_values.end()) {
-    return def;
-  }
-  if constexpr (std::is_same_v<T, int>) {
-    return std::stoi(iter->second);
-  } else if constexpr (std::is_same_v<T, float>) {
-    return std::stof(iter->second);
-  } else if constexpr (std::is_same_v<T, double>) {
-    return std::stod(iter->second);
-  } else if constexpr (std::is_same_v<T, std::string>) {
-    return iter->second;
-  } else if constexpr (std::is_enum_v<T>) {
-    return static_cast<T>(std::stoi(iter->second));
-  } else {
-    static_assert(dependent_false<T>::value, "Unsupported type");
-  }
-}
 
 enum class ScopedFont {
   kDefault = 0,
@@ -483,6 +459,52 @@ bool ImGui_SliderLog(const char* name, mjtNum* value, mjtNum min, mjtNum max);
 // clicked. Use after a widget to give it a visible reset affordance.
 bool ImGui_ResetButton(const char* id, const char* icon = ICON_FA_UNDO,
                        const char* tooltip = "Reset");
+
+// Draws muted text using ImGuiCol_TextDisabled without printf formatting.
+void ImGui_TextDisabled(const char* text, bool wrapped = false);
+
+// Shows `text` as a tooltip when the previous item is hovered, including when
+// that item is disabled. ImGui waits for the mouse to rest on the item first;
+// `immediate` skips that wait.
+void ImGui_SetItemTooltip(const char* text, bool immediate = false);
+
+// Draws a full-width, frame-height button with an optional left icon, label,
+// and a right-aligned shortcut keycap pill (hidden when the button is too
+// narrow). Returns true when clicked.
+bool ImGui_ShortcutButton(const char* id, const char* label, const char* shortcut = "",
+                          const char* icon = "", float pad_x = 6.0f);
+
+// One option of a segmented radio: a row of joined buttons, exactly one of
+// which is selected.
+struct RadioSegment {
+  std::string label;  // Drawn by ImGui_SegmentedRadio; icon radios ignore it.
+  std::string tooltip;
+  std::string disabled_tooltip;  // Replaces `tooltip` while disabled, if set.
+  bool enabled = true;           // A disabled segment ignores clicks.
+};
+
+// Paints the content of segment `index` inside `rect`, using `fg` for contrast
+// against the segment's fill color `bg` (also passed so icons can erase parts
+// of themselves with `bg`).
+using RadioSegmentDrawFn = std::function<void(int index, const ImRect& rect, ImU32 fg, ImU32 bg)>;
+
+// Draws `segments` at the cursor as a frame-height row of joined text buttons.
+// `*selected` must index a segment; clicking an enabled segment selects it.
+// Returns true when `*selected` changed.
+bool ImGui_SegmentedRadio(const char* id, std::span<const RadioSegment> segments, int* selected);
+
+// Like ImGui_SegmentedRadio, but every segment is `size` (both dimensions must
+// be positive) and is painted by `draw_icon`, so the row is exactly
+// segments.size() * size.x wide.
+bool ImGui_SegmentedIconRadio(const char* id, std::span<const RadioSegment> segments, int* selected,
+                              ImVec2 size, const RadioSegmentDrawFn& draw_icon);
+
+// Draws a compact square icon button on the right edge of the current window's
+// title bar (or its dock node's tab bar when docked), beside any close button.
+// Highlights with ImGuiCol_ButtonActive while `active` is true, and returns
+// true when clicked.
+bool ImGui_TitleBarIconButton(const char* id, const char* icon, bool active = false,
+                              const char* tooltip = "");
 
 template <typename T>
 bool ImGui_Checkbox(const char* name, T& value) {

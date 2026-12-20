@@ -58,8 +58,16 @@ _SOLVER_OVERRIDE = flags.DEFINE_enum(
     'Optional solver override applied after XML load.',
 )
 _NCONMAX = flags.DEFINE_integer('nconmax', 16384, 'Per-world nconmax.')
+_NCCDMAX = flags.DEFINE_integer(
+    'nccdmax', 16384, 'Per-world nccdmax (used when IPC is enabled).'
+)
 _NJMAX = flags.DEFINE_integer('njmax', 16384, 'Per-world njmax.')
 _NJMAX_NNZ = flags.DEFINE_integer('njmax_nnz', 1048576, 'Per-world njmax_nnz.')
+_REMAP_FLEX_IPC = flags.DEFINE_bool(
+    'remap_flex_ipc',
+    False,
+    'Remap models where every flex has flex_ipc=1 to legacy mjENBL_IPC.',
+)
 
 # Heavy scenes pinned to distinct shards first for balanced multi-shard runs.
 _PINNED_HEAVY = (
@@ -141,6 +149,10 @@ def _group_name(mjm: mujoco.MjModel) -> str:
       mujoco.mjtIntegrator.mjINT_EULER
   ):
     return 'cg_euler'
+  if sol == int(mujoco.mjtSolver.mjSOL_CG) and integ == int(
+      mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+  ):
+    return 'cg_implicitfast'
   return f'solver{sol}_integ{integ}'
 
 
@@ -225,6 +237,13 @@ def _reset_gpu(mjw: Any, wp: Any, m: Any, d: Any, plastic0: Any) -> None:
     )
   d.ncollision.zero_()
   d.overflow.zero_()
+  d.qacc_warmstart.zero_()
+  if hasattr(d, 'flexvert_lambda') and d.flexvert_lambda.shape[1] > 0:
+    d.flexvert_lambda.zero_()
+  if hasattr(d, 'efm_c') and d.efm_c.shape[1] > 0:
+    d.efm_c.zero_()
+  if hasattr(d, 'efm_ca') and d.efm_ca.shape[1] > 0:
+    d.efm_ca.zero_()
   wp.synchronize()
 
 
@@ -235,6 +254,7 @@ def _bench_gpu(
     nconmax: int,
     njmax: int,
     njmax_nnz: int,
+    nccdmax: int = 16384,
 ) -> dict[str, Any]:
   """Measures MJWarp nworld=1 (overall & 500+), nworld=64, and overflows."""
   mjw: Any = importlib.import_module('mujoco_warp')
@@ -272,7 +292,9 @@ def _bench_gpu(
   if getattr(mjm, 'nplastic', 0) > 0 and d_def.plastic.shape[1] > 0:
     plastic0 = d_def.plastic.numpy()[0].copy()
 
+  is_ipc = bool(m.opt.enableflags & mjw.EnableBit.IPC)
   def_nacon = int(d_def.naconmax)
+  def_nccd = int(d_def.naccdmax)
   def_njmax = int(d_def.njmax)
   def_nnz = int(d_def.njmax_nnz)
 
@@ -331,6 +353,8 @@ def _bench_gpu(
       'nconmax': max(def_nacon, nconmax),
       'njmax': max(def_njmax, njmax),
   }
+  if is_ipc:
+    mk1['nccdmax'] = max(def_nccd, nccdmax)
   if m.is_sparse:
     mk1['njmax_nnz'] = max(def_nnz, njmax_nnz)
   d1 = mjw.make_data(mjm, **mk1)
@@ -404,6 +428,8 @@ def _bench_gpu(
           'nconmax': nc64,
           'njmax': nj64,
       }
+      if is_ipc:
+        mk64['nccdmax'] = max(def_nccd, min(nc64, nccdmax))
       if nnz64 is not None:
         mk64['njmax_nnz'] = nnz64
       d64 = mjw.make_data(mjm, **mk64)
@@ -507,6 +533,19 @@ def main(argv: Sequence[str]) -> None:
     }
     if run_cpu:
       rec.update(_bench_cpu(mjm, _STEPS.value))
+    # Only remap when every flex is dim=2: MJWarp's ipc.ipc only handles dim=2
+    # flexes, so remapping 1D-only or mixed-dim models would silently skip
+    # non-2D flexes.
+    if (
+        _REMAP_FLEX_IPC.value
+        and mjm.nflex > 0
+        and hasattr(mjm, 'flex_ipc')
+        and np.all(mjm.flex_ipc != 0)
+        and np.all(mjm.flex_dim == 2)
+    ):
+      mjm.flex_ipc[:] = 0
+      mjm.opt.enableflags |= int(mujoco.mjtEnableBit.mjENBL_IPC)
+      rec['remapped_flex_ipc'] = True
     if run_gpu:
       rec.update(
           _bench_gpu(
@@ -516,6 +555,7 @@ def main(argv: Sequence[str]) -> None:
               _NCONMAX.value,
               _NJMAX.value,
               _NJMAX_NNZ.value,
+              _NCCDMAX.value,
           )
       )
     print(f'[{shard_idx + 1}/{total_shards}] {name}: {json.dumps(rec)}')

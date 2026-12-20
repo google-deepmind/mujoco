@@ -20,6 +20,7 @@
 #include "state_payload.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -28,6 +29,7 @@
 #include <string_view>
 #include <vector>
 
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "studio/sim/batch_view.h"
 #include "studio/sim/batched_model.h"
@@ -39,7 +41,8 @@ namespace {
 // host Python (LP64 / Windows LLP64) and wasm32 (web_client); assert exact byte
 // sizes so any ABI padding drift fails at compile time.
 static_assert(sizeof(mjtNum) == 8 && alignof(mjtNum) == 8);
-static_assert(kRenderStateSize == 1332);
+static_assert(sizeof(mjrfRenderOpts) == 428);
+static_assert(kRenderStateSize == 1764);
 static_assert(sizeof(mjvGeom) == 256);
 
 // Appends raw bytes to the payload buffer.
@@ -63,7 +66,8 @@ void SerializeRenderStateInto(std::byte* ptr, const mjvCamera& camera,
                               const mjvPerturb& perturb,
                               const mjvOption& vis_options, const mjOption& opt,
                               const mjVisual& vis, const mjStatistic& stat,
-                              const std::vector<uint8_t>& render_flags) {
+                              const mjrfRenderOpts& render_opts,
+                              int32_t draw_mode) {
   memcpy(ptr, &camera, sizeof(mjvCamera));
   ptr += sizeof(mjvCamera);
 
@@ -82,14 +86,62 @@ void SerializeRenderStateInto(std::byte* ptr, const mjvCamera& camera,
   memcpy(ptr, &stat, sizeof(mjStatistic));
   ptr += sizeof(mjStatistic);
 
-  // Pack render flags (mjNRNDFLAG bytes).
-  memset(ptr, 0, mjNRNDFLAG);
-  for (size_t i = 0; i < mjNRNDFLAG && i < render_flags.size(); ++i) {
-    ptr[i] = static_cast<std::byte>(render_flags[i]);
-  }
+  memcpy(ptr, &render_opts, sizeof(mjrfRenderOpts));
+  ptr += sizeof(mjrfRenderOpts);
+
+  memcpy(ptr, &draw_mode, sizeof(int32_t));
 }
 
+// Lookup tables for slicing-by-8 CRC-32: kCrc32Tables[0] is the classic
+// byte-at-a-time table, and kCrc32Tables[k][b] advances the CRC of byte b by k
+// further zero bytes, so eight input bytes fold in with eight lookups.
+using Crc32Tables = std::array<std::array<uint32_t, 256>, 8>;
+
+constexpr Crc32Tables MakeCrc32Tables() {
+  Crc32Tables tables{};
+  for (uint32_t b = 0; b < 256; ++b) {
+    uint32_t crc = b;
+    for (int bit = 0; bit < 8; ++bit) {
+      crc = (crc >> 1) ^ (0xEDB88320u & (~(crc & 1u) + 1u));
+    }
+    tables[0][b] = crc;
+  }
+  for (uint32_t b = 0; b < 256; ++b) {
+    for (int k = 1; k < 8; ++k) {
+      const uint32_t prev = tables[k - 1][b];
+      tables[k][b] = (prev >> 8) ^ tables[0][prev & 0xFFu];
+    }
+  }
+  return tables;
+}
+
+constexpr Crc32Tables kCrc32Tables = MakeCrc32Tables();
+
 }  // namespace
+
+// Model bundles can be hundreds of MiB, so this uses slicing-by-8 rather than
+// a bit-at-a-time loop.
+uint32_t Crc32(const void* data, size_t size) {
+  if (size == 0) return 0;
+  const auto* bytes = static_cast<const uint8_t*>(data);
+  const Crc32Tables& t = kCrc32Tables;
+  uint32_t crc = 0xFFFFFFFFu;
+  while (size >= 8) {
+    const uint32_t lo = crc ^ (static_cast<uint32_t>(bytes[0]) |
+                               (static_cast<uint32_t>(bytes[1]) << 8) |
+                               (static_cast<uint32_t>(bytes[2]) << 16) |
+                               (static_cast<uint32_t>(bytes[3]) << 24));
+    crc = t[7][lo & 0xFFu] ^ t[6][(lo >> 8) & 0xFFu] ^
+          t[5][(lo >> 16) & 0xFFu] ^ t[4][lo >> 24] ^ t[3][bytes[4]] ^
+          t[2][bytes[5]] ^ t[1][bytes[6]] ^ t[0][bytes[7]];
+    bytes += 8;
+    size -= 8;
+  }
+  while (size-- > 0) {
+    crc = (crc >> 8) ^ t[0][(crc ^ *bytes++) & 0xFFu];
+  }
+  return crc ^ 0xFFFFFFFFu;
+}
 
 // Parses a render state block produced by SerializeStatePayload.
 // Must copy the same fields in the same order as SerializeRenderStateInto.
@@ -114,7 +166,10 @@ void ParseRenderState(const std::byte* data, RenderStateView* out) {
   memcpy(&out->stat, ptr, sizeof(mjStatistic));
   ptr += sizeof(mjStatistic);
 
-  memcpy(out->render_flags, ptr, mjNRNDFLAG);
+  memcpy(&out->render_opts, ptr, sizeof(mjrfRenderOpts));
+  ptr += sizeof(mjrfRenderOpts);
+
+  memcpy(&out->draw_mode, ptr, sizeof(int32_t));
 }
 
 ClientCameraMessage MakeClientCameraMessage(const mjvCamera& camera,
@@ -153,8 +208,8 @@ std::vector<std::byte> SerializeStatePayload(
     uint32_t model_crc32, int32_t physics_spec, const void* physics,
     size_t physics_bytes, const mjvCamera& camera, const mjvPerturb& perturb,
     const mjvOption& vis_options, const mjOption& opt, const mjVisual& vis,
-    const mjStatistic& stat, const std::vector<uint8_t>& render_flags,
-    const mjvGeom* extra_geoms, size_t extra_geom_count,
+    const mjStatistic& stat, const mjrfRenderOpts& render_opts,
+    int32_t draw_mode, const mjvGeom* extra_geoms, size_t extra_geom_count,
     const ViewerInputState& viewer_input,
     const std::vector<StateBlock>& extra_blocks) {
   extra_geom_count =
@@ -185,7 +240,7 @@ std::vector<std::byte> SerializeStatePayload(
   const size_t render_offset = buffer.size();
   buffer.resize(render_offset + kRenderStateSize);
   SerializeRenderStateInto(buffer.data() + render_offset, camera, perturb,
-                           vis_options, opt, vis, stat, render_flags);
+                           vis_options, opt, vis, stat, render_opts, draw_mode);
 
   // Extra geoms (only when present).
   if (extra_geom_count > 0) {

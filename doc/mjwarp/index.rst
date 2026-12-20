@@ -407,9 +407,9 @@ required.
    Consider increasing ``sleep_tolerance`` (for example, ``sleep_tolerance="0.01"`` instead of the default ``0.001``) to
    put stationary objects to sleep sooner.
 
-For tightly coupled scenes up to 48 DoFs (the single-tile Hessian limit; non-sleeping models with ``nv <= 32`` already
-fall back automatically) or unconstrained batches, disabling the island solver via :ref:`mjDSBL_ISLAND <mjtDisablebit>`
-can be faster:
+For tightly coupled scenes (non-sleeping models with ``nv <= 48`` already fall back automatically to the single-tile
+world solver) or unconstrained batches, disabling the island solver via :ref:`mjDSBL_ISLAND <mjtDisablebit>` can be
+faster:
 
 .. code-block:: xml
 
@@ -430,11 +430,12 @@ MJWarp falls back to solving each world as a single Newton or CG problem when an
 requires Newton (:func:`mjw.put_model <mujoco_warp.put_model>` raises ``ValueError`` otherwise); when a sleeping Newton
 model takes the fallback path, sleeping DoFs are held at rest:
 
-- :ref:`mjDSBL_ISLAND <mjtDisablebit>` is set, ``njmax == 0``, or ``ntree == 0``.
-- Sleeping is disabled and either ``nv <= 32`` (matching the 32-DoF small-island grouping cap) or ``ntree <= 1``.
+- :ref:`mjDSBL_ISLAND <mjtDisablebit>` is set, ``njmax == 0``, ``ntree == 0``, or ``nv > 256``.
+- Sleeping is disabled and either ``nv <= 48`` (the single-tile Hessian limit) or ``ntree <= 1``.
 - The model uses a non-Newton solver, a dense constraint Jacobian (``jacobian="auto"`` selects sparse for ``nv > 32``),
-  flexes (``nflex > 0``), ``integrator="discrete"``, actuators with body transmission, ``noslip_iterations > 0`` (dual
-  or primal), or any non-``NONE`` :attr:`Option.deterministic <mujoco_warp.Option.deterministic>` flag.
+  flexes (``nflex > 0``), :ref:`capstan friction <CCapstan>` (``ncap > 0``), ``integrator="discrete"``, actuators with
+  body transmission, ``noslip_iterations > 0`` (dual or primal), or any non-``NONE``
+  :attr:`Option.deterministic <mujoco_warp.Option.deterministic>` flag.
 - :func:`mjw.solve <mujoco_warp.solve>` is called directly on constraint rows not built in island order (for example,
   immediately after :func:`mjw.put_data <mujoco_warp.put_data>`).
 
@@ -1321,7 +1322,10 @@ Under ``integrator="discrete"`` with ``solver="Newton"`` or ``solver="CG"``, ``o
 ``False`` (matching MuJoCo's skip in :ref:`Warmstart<soWarmstart>`): when warmstarts are enabled and dual
 :ref:`NoSlip<soNoSlip>` is disabled (including under :ref:`primalnoslip<option-flag-primalnoslip>`), ``mjw.forward``
 and ``mjw.step`` skip computing ``qacc_smooth`` (leaving it stale) and unused effective-metric factorizations, and
-start the solver directly from ``qacc_warmstart``. ``CG`` with 1D bending rods keeps computing ``qacc_smooth``. Set
+start the solver directly from ``qacc_warmstart``. ``CG`` with 1D bending rods keeps computing ``qacc_smooth``. Under
+:ref:`IPC<option-flag-ipc>` (per-flex :ref:`flex_ipc <flex-contact-ipc>` or ``EnableBit.IPC``), ``opt.run_qacc_smooth = False`` still computes the initial
+pre-friction ``qacc_smooth`` for step-start broadphase and defers only the post-friction smooth solve inside ``ipc``
+(excluding ``CG`` with 1D bending rods). Set
 ``opt.run_qacc_smooth = True`` if ``qacc_smooth`` is needed. When ``qacc_smooth`` is computed
 and the 3x3-block sparse factor does not cover the metric, MuJoCo solves it directly by Cholesky whereas MJWarp keeps
 parallel Jacobi-preconditioned CG in ``eff_solve`` for non-covered 3D and articulated flexes, since serial per-world
@@ -1344,6 +1348,18 @@ When the :ref:`island solver <mjwIsland>` is active, behavior differs from MuJoC
 - **Standalone graph capture**: ``Data.island_order`` is a host flag, so capturing :func:`mjw.solve <mujoco_warp.solve>`
   separately from :func:`mjw.make_constraint <mujoco_warp.make_constraint>` (or :func:`mjw.step <mujoco_warp.step>`)
   fixes whichever solver matches ``Data.island_order`` at capture time.
+
+Capstan friction
+----------------
+
+MuJoCo Warp emits :ref:`capstan friction <CCapstan>` rows as MuJoCo does: a bend with zero exponent :math:`\mu\theta`, a
+tendon whose positive-exponent bends all have zero slip Jacobian, and a sleeping tendon have no rows. The default
+``njmax`` adds ``ncap`` as headroom for bends that are inactive in the data it is sized from, and a tendon whose rows do
+not fit in ``njmax`` is left out whole. Bend exponents are clamped at 16, as in single-precision MuJoCo, instead of 36.
+Capstan friction is not supported with dual :ref:`NoSlip <soNoSlip>` (use
+:ref:`primalnoslip <option-flag-primalnoslip>`). ``efc.state`` also differs on capstan rows: MuJoCo marks every active
+row ``CONE``, while MuJoCo Warp marks all rows of a tendon ``QUADRATIC``, ``CONE`` or ``LINEARNEG`` when all, some or
+none of its bends hold.
 
 Options
 -------
@@ -1368,7 +1384,9 @@ exceptions:
 
 - :ref:`mjENBL_OVERRIDE <mjtEnablebit>` is not available.
 - :ref:`mjENBL_FWDINV <mjtEnablebit>` is not available.
-- :ref:`mjENBL_SPECULATIVE <mjtEnablebit>` is not available.
+- :ref:`mjENBL_IPC <mjtEnablebit>` and per-flex :ref:`flex_ipc <flex-contact-ipc>` (``<contact ipc="true"/>``) are
+  supported for non-interpolated 2D flexes (without flex adhesion or :ref:`capstan friction <CCapstan>`), including
+  mixed scenes with IPC and non-IPC 2D flexes.
 
 Additional MJWarp-only options are available:
 
@@ -1379,8 +1397,10 @@ Additional MJWarp-only options are available:
 - ``run_collision_detection``: use collision detection routine
 - ``run_qacc_smooth``: compute ``qacc_smooth`` and unused metric/inertia factorizations before the solver (defaults to
   ``False`` for ``integrator="discrete"``, ``True`` otherwise; applies to ``Newton`` and to ``integrator="discrete"``
-  ``CG``, except ``CG`` with 1D bending rods keeps computing ``qacc_smooth``; also ignored with non-discrete ``CG``,
-  disabled warmstart, dual NoSlip, or zero ``njmax`` or ``iterations``)
+  ``CG``, except ``CG`` with 1D bending rods keeps computing ``qacc_smooth``; under IPC (per-flex ``flex_ipc`` or
+  ``EnableBit.IPC``), ``False`` still computes pre-friction ``qacc_smooth`` for broadphase and defers only the
+  post-friction smooth solve inside ``ipc``; also ignored with non-discrete ``CG``, disabled warmstart, dual NoSlip, or
+  zero ``njmax`` or ``iterations``)
 - ``contact_sensor_maxmatch``: maximum number of contacts for contact sensor matching criteria
 - ``warn_overflow``: warn if simulation overflow is encountered
 - ``deterministic``: bitmask for :ref:`deterministic execution <mjwDeterminism>`
@@ -1498,7 +1518,8 @@ The following callbacks are available:
    * - ``passive``
      - Custom passive forces, writes to ``Data.qfrc_passive``
    * - ``act_dyn``
-     - Custom actuator dynamics, writes to ``Data.act_dot``
+     - Custom actuator dynamics, writes to ``Data.act_dot``; runs once on a zeroed buffer before built-in actuators are
+       evaluated (only ``DynType.USER`` slots are preserved; writes to built-in actuator slots are overwritten)
    * - ``act_gain``
      - Custom actuator gains, writes to ``Data.actuator_force``
    * - ``act_bias``

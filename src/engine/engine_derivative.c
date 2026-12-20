@@ -1489,8 +1489,22 @@ static inline void flexCellNodeIndices(int* gindices, int order, int cy, int cz,
 static void mjd_flexInterp_kernel(const mjModel* m, mjData* d,
                                   mjtNum* res, const mjtNum* vec, mjtNum s1, mjtNum s2,
                                   const mjtNum* K_rot_cache, mjtNum* K_rot_out,
-                                  int first, int last) {
+                                  int first, int last, int sleep_filter,
+                                  const mjtByte* flex_awake) {
   int nv = m->nv;
+
+  // advance past leading skipped flexes and return before stack setup if none remain
+  if (sleep_filter) {
+    while (first < last &&
+           (!mjd_flexInterp_processed(m, first) ||
+            (flex_awake ? !flex_awake[first]
+                        : mj_sleepState(m, d, mjOBJ_FLEX, first) != mjS_AWAKE))) {
+      first++;
+    }
+    if (first == last) {
+      return;
+    }
+  }
 
   // compute upper bounds across all interpolated flexes
   int max_nodenum, max_npe;
@@ -1521,7 +1535,9 @@ static void mjd_flexInterp_kernel(const mjModel* m, mjData* d,
   // loop over flexes
   for (int f=first; f < last; f++) {
     // only process stiff, non-rigid flex_interp without strain constraints
-    if (!mjd_flexInterp_processed(m, f)) {
+    if (!mjd_flexInterp_processed(m, f) ||
+        (sleep_filter && f > first &&
+         (flex_awake ? !flex_awake[f] : mj_sleepState(m, d, mjOBJ_FLEX, f) != mjS_AWAKE))) {
       continue;
     }
 
@@ -1719,11 +1735,13 @@ static void mjd_flexInterp_kernel(const mjModel* m, mjData* d,
 }
 
 
-// compute res += (s1 + s2*damping) * J'*K*J * vec for interpolated flexes in [first, last)
+// compute res += (s1 + s2*damping) * J'*K*J * vec for interpolated flexes in [first, last),
+// skipping non-awake flexes when sleep_filter is set (using flex_awake if non-NULL)
 void mjd_flexInterp_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
                              mjtNum s1, mjtNum s2, const mjtNum* K_rot_cache,
-                             int first, int last) {
-  mjd_flexInterp_kernel(m, d, res, vec, s1, s2, K_rot_cache, NULL, first, last);
+                             int first, int last, int sleep_filter, const mjtByte* flex_awake) {
+  mjd_flexInterp_kernel(m, d, res, vec, s1, s2, K_rot_cache, NULL, first, last,
+                        sleep_filter, flex_awake);
 }
 
 
@@ -1731,14 +1749,23 @@ void mjd_flexInterp_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjt
 //   K_rot_cache: if non-NULL, use pre-cached K_rot (same layout as m->flex_stiffness)
 void mjd_flexInterp_mul(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
                         mjtNum s1, mjtNum s2, const mjtNum* K_rot_cache) {
-  mjd_flexInterp_kernel(m, d, res, vec, s1, s2, K_rot_cache, NULL, 0, m->nflex);
+  mjd_flexInterp_kernel(m, d, res, vec, s1, s2, K_rot_cache, NULL, 0, m->nflex,
+                        /*sleep_filter=*/0, NULL);
 }
 
 
 // precompute unscaled K_rot for all elements into cache (same layout as m->flex_stiffness)
 void mjd_flexInterp_cacheKrot(const mjModel* m, mjData* d, mjtNum* K_rot_out) {
   // use s1=1, s2=0 so scale=1 and K_rot_out gets unscaled values
-  mjd_flexInterp_kernel(m, d, NULL, NULL, 1, 0, NULL, K_rot_out, 0, m->nflex);
+  mjd_flexInterp_kernel(m, d, NULL, NULL, 1, 0, NULL, K_rot_out, 0, m->nflex,
+                        /*sleep_filter=*/0, NULL);
+}
+
+
+// precompute unscaled K_rot for processed interpolated flexes, optionally skipping non-awake ones
+void mjd_flexInterp_cacheKrotSleep(const mjModel* m, mjData* d, mjtNum* K_rot_out,
+                                   int sleep_filter) {
+  mjd_flexInterp_kernel(m, d, NULL, NULL, 1, 0, NULL, K_rot_out, 0, m->nflex, sleep_filter, NULL);
 }
 
 
@@ -2553,6 +2580,46 @@ static void flexScatterInterpElemSimple(const mjData* d, mjtNum* restrict val,
 }
 
 
+// mark active standard/cage and (when interp_proc != NULL) interpolated flexes, skipping non-awake
+// flexes when sleep_filter is set; return 1 if any flex is active, 0 otherwise
+static int flexStiffMarkActive(const mjModel* m, const mjData* d, mjtByte* active,
+                               mjtByte* interp_proc, int* any_std, int* any_cage,
+                               int flg_bend, int flg_stretch, int flg_general, int sleep_filter) {
+  int std_any = 0, cage_any = 0, interp_any = 0;
+  for (int f=0; f < m->nflex; f++) {
+    mjtByte act = mjd_flexStiff_activeGen(m, f, flg_bend, flg_stretch, flg_general);
+    mjtByte inp = interp_proc ? mjd_flexInterp_processed(m, f) : 0;
+    if ((act || inp) && sleep_filter && mj_sleepState(m, d, mjOBJ_FLEX, f) != mjS_AWAKE) {
+      act = inp = 0;
+    }
+    active[f] = act;
+    std_any |= act && (m->flex_interp[f] == 0);
+    cage_any |= act && (m->flex_interp[f] < 0);
+    if (interp_proc) {
+      interp_proc[f] = inp;
+      interp_any |= inp;
+    }
+  }
+  *any_std = std_any;
+  *any_cage = cage_any;
+  return std_any || cage_any || interp_any;
+}
+
+
+// zero CSR row metadata and clear optional arena outputs for an empty flex stiffness assembly
+static void flexStiffZeroEmpty(int nv, int* rownnz, int* rowadr, const int* colind,
+                               int** colind_out, mjtNum** val_out) {
+  mju_zeroInt(rownnz, nv);
+  if (rowadr) {
+    mju_zeroInt(rowadr, nv);
+  }
+  if (!colind && colind_out) {
+    *colind_out = NULL;
+    *val_out = NULL;
+  }
+}
+
+
 // assemble the standard-flex implicit stiffness K = (s1 + s2*damping) * (K_bend + K_stretch)
 // into dof-level CSR (same terms mjd_flexBend_mul / mjd_flexStretch_mul apply matrix-free; the
 // matrix is constant during a solve, so assembling once and applying as a sparse matvec avoids
@@ -2568,21 +2635,21 @@ static void flexScatterInterpElemSimple(const mjData* d, mjtNum* restrict val,
 static int flexStiffAssembleSimple(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
                                    int* colind, mjtNum* val, mjtNum s1, mjtNum s2,
                                    int flg_bend, int flg_stretch, const mjtNum* Krot,
-                                   int** colind_out, mjtNum** val_out) {
+                                   int** colind_out, mjtNum** val_out, int sleep_filter) {
   int nv = m->nv;
   mj_markStack(d);
 
   // cache active flex flags once (avoids repeated O(nflexvert) mj_flexSimple scans)
   mjtByte* active = mjSTACKALLOC(d, m->nflex > 0 ? m->nflex : 1, mjtByte);
   mjtByte* interp_proc = Krot ? mjSTACKALLOC(d, m->nflex > 0 ? m->nflex : 1, mjtByte) : NULL;
-  int any_std = 0, any_cage = 0;
-  for (int f = 0; f < m->nflex; f++) {
-    active[f] = mjd_flexStiff_active(m, f, flg_bend, flg_stretch);
-    any_std |= active[f] && (m->flex_interp[f] == 0);
-    any_cage |= active[f] && (m->flex_interp[f] < 0);
-    if (interp_proc) {
-      interp_proc[f] = mjd_flexInterp_processed(m, f);
-    }
+  int any_std, any_cage;
+
+  // no active flexes: return empty CSR without scanning bodies
+  if (!flexStiffMarkActive(m, d, active, interp_proc, &any_std, &any_cage,
+                           flg_bend, flg_stretch, /*flg_general=*/0, sleep_filter)) {
+    flexStiffZeroEmpty(nv, rownnz, rowadr, colind, colind_out, val_out);
+    mj_freeStack(d);
+    return 0;
   }
 
   // collect participating bodies: bodies with 3 dofs get one slot each
@@ -3257,7 +3324,7 @@ int mjd_flexStiff_assemble(const mjModel* m, mjData* d, int* rownnz, int* rowadr
                            int* colind, mjtNum* val, mjtNum s1, mjtNum s2,
                            int flg_bend, int flg_stretch, const mjtNum* Krot) {
   return flexStiffAssembleSimple(m, d, rownnz, rowadr, colind, val, s1, s2,
-                                 flg_bend, flg_stretch, Krot, NULL, NULL);
+                                 flg_bend, flg_stretch, Krot, NULL, NULL, /*sleep_filter=*/0);
 }
 
 
@@ -3765,21 +3832,21 @@ static int flexChainLength(const mjModel* m, int b) {
 static int flexStiffAssembleGeneral(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
                                     int* colind, mjtNum* val, mjtNum s1, mjtNum s2,
                                     int flg_bend, int flg_stretch, const mjtNum* Krot,
-                                    int** colind_out, mjtNum** val_out) {
+                                    int** colind_out, mjtNum** val_out, int sleep_filter) {
   int nv = m->nv;
   mj_markStack(d);
 
   // cache active flex flags once
   mjtByte* active = mjSTACKALLOC(d, m->nflex > 0 ? m->nflex : 1, mjtByte);
   mjtByte* interp_proc = Krot ? mjSTACKALLOC(d, m->nflex > 0 ? m->nflex : 1, mjtByte) : NULL;
-  int any_std = 0, any_cage = 0;
-  for (int f=0; f < m->nflex; f++) {
-    active[f] = mjd_flexStiff_activeGen(m, f, flg_bend, flg_stretch, 1);
-    any_std |= active[f] && (m->flex_interp[f] == 0);
-    any_cage |= active[f] && (m->flex_interp[f] < 0);
-    if (interp_proc) {
-      interp_proc[f] = mjd_flexInterp_processed(m, f);
-    }
+  int any_std, any_cage;
+
+  // no active flexes: return empty CSR without scanning bodies
+  if (!flexStiffMarkActive(m, d, active, interp_proc, &any_std, &any_cage,
+                           flg_bend, flg_stretch, /*flg_general=*/1, sleep_filter)) {
+    flexStiffZeroEmpty(nv, rownnz, rowadr, colind, colind_out, val_out);
+    mj_freeStack(d);
+    return 0;
   }
 
   // collect participating welded bodies with at least 1 dof
@@ -4224,24 +4291,25 @@ int mjd_flexStiff_assembleGen(const mjModel* m, mjData* d, int* rownnz, int* row
                               int flg_general) {
   if (!flg_general) {
     return flexStiffAssembleSimple(m, d, rownnz, rowadr, colind, val, s1, s2,
-                                   flg_bend, flg_stretch, Krot, NULL, NULL);
+                                   flg_bend, flg_stretch, Krot, NULL, NULL, /*sleep_filter=*/0);
   }
   return flexStiffAssembleGeneral(m, d, rownnz, rowadr, colind, val, s1, s2,
-                                  flg_bend, flg_stretch, Krot, NULL, NULL);
+                                  flg_bend, flg_stretch, Krot, NULL, NULL, /*sleep_filter=*/0);
 }
 
 
-// single-pass flex implicit stiffness assembly allocating CSR arrays from the arena
+// single-pass flex implicit stiffness assembly allocating CSR arrays from the arena; skips
+// non-awake flexes when sleep_filter is set; returns nnz
 int mjd_flexStiff_assembleGenArena(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
                                    int** colind, mjtNum** val, mjtNum s1, mjtNum s2,
                                    int flg_bend, int flg_stretch, const mjtNum* Krot,
-                                   int flg_general) {
+                                   int flg_general, int sleep_filter) {
   if (!flg_general) {
     return flexStiffAssembleSimple(m, d, rownnz, rowadr, NULL, NULL, s1, s2,
-                                   flg_bend, flg_stretch, Krot, colind, val);
+                                   flg_bend, flg_stretch, Krot, colind, val, sleep_filter);
   }
   return flexStiffAssembleGeneral(m, d, rownnz, rowadr, NULL, NULL, s1, s2,
-                                  flg_bend, flg_stretch, Krot, colind, val);
+                                  flg_bend, flg_stretch, Krot, colind, val, sleep_filter);
 }
 #undef FLEXINTERP_WALK
 
@@ -5590,8 +5658,9 @@ void mjd_passive_vel(const mjModel* m, mjData* d) {
     d->qDeriv[adr] -= mjd_xPolyForce(damping, poly, v, mjNPOLY, 1);
   }
 
-  // flex_edgedamping is intentionally omitted: qDeriv uses tree-only D sparsity, which drops
-  // off-diagonal blocks between flexcomp vertex trees and would break translational invariance
+  // flex_edgedamping and flex_viscosity are intentionally omitted: qDeriv uses tree-only D
+  // sparsity, which drops off-diagonal blocks between flexcomp vertex trees and would break
+  // translational invariance (and angular momentum conservation for central SPH viscosity)
 
   // tendon damping
   int ntendon = m->ntendon;

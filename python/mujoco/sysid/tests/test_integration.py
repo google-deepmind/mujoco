@@ -237,6 +237,53 @@ def test_arm_recover_armature():
     assert (result_dir / "arm.xml").exists()
 
 
+def test_save_results_writes_the_identified_model(tmp_path):
+  """Saved XML reflects opt_params even when spec starts at another value."""
+  spec, initial_state, control_ts, sensor_ts = _generate_data(
+      SPRING_MASS_XML,
+      ctrl_fn=lambda t: (
+          5.0 * np.sin(2 * np.pi * 1.5 * t) + 3.0 * np.sin(2 * np.pi * 3.7 * t)
+      ).reshape(-1, 1),
+      duration=1.0,
+  )
+  # Give the caller's spec a different initial mass from the true mass (1.0).
+  spec.body("ball").mass = 2.0
+  spec.compile()
+
+  params = sysid.ParameterDict()
+  params.add(
+      sysid.Parameter(
+          "mass",
+          nominal=2.0,
+          min_value=0.3,
+          max_value=3.0,
+          modifier=lambda s, p: setattr(s.body("ball"), "mass", p.value[0]),
+      )
+  )
+  ms = sysid.ModelSequences(
+      "spring_mass", spec, "measured", initial_state, control_ts, sensor_ts
+  )
+  residual_fn = sysid.build_residual_fn(models_sequences=[ms], n_threads=1)
+  opt_params, opt_result = sysid.optimize(
+      initial_params=params,
+      residual_fn=residual_fn,
+      optimizer="mujoco",
+      verbose=False,
+      max_iters=30,
+  )
+
+  sysid.save_results(
+      tmp_path, [ms], params, opt_params, opt_result, residual_fn
+  )
+
+  saved = mujoco.MjSpec.from_file(
+      (tmp_path / "spring_mass.xml").as_posix()
+  ).compile()
+  identified = sysid.apply_param_modifiers(opt_params, spec)
+  np.testing.assert_allclose(saved.body_mass, identified.body_mass, rtol=1e-6)
+  assert not np.allclose(saved.body_mass, spec.compile().body_mass)
+
+
 def _rank_1_residual_fn(x, p):
   # Residual depends only on x[0]: J = [[1, 0], [2, 0]] is 2x2 rank 1.
   del p
@@ -516,3 +563,75 @@ def test_optimization_recovers_mass_with_off_grid_controls(
   )
 
   np.testing.assert_allclose(optimized["mass"].value, [1.0], atol=1e-5)
+
+
+@pytest.mark.parametrize("optimizer", ["mujoco", "scipy"])
+def test_native_gain_calibration_with_reordered_controls(optimizer):
+  """Gain calibration recovers gains when recorded controls are reordered."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body name="x_body">
+        <joint name="x" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <body name="y_body" pos="0 1 0">
+        <joint name="y" type="slide" axis="0 1 0"/>
+        <geom size="0.1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor name="mx" joint="x"/>
+      <motor name="my" joint="y"/>
+    </actuator>
+    <sensor>
+      <jointactuatorfrc name="fx" joint="x"/>
+      <jointactuatorfrc name="fy" joint="y"/>
+    </sensor>
+  </mujoco>
+  """)
+  model = spec.compile()
+  initial = sysid.create_initial_state(model, np.array([0.2, 0.3]))
+  times = np.arange(4) * model.opt.timestep
+  canonical = np.tile([1.0, 2.0], (len(times), 1))
+  state, sensor = rollout.rollout(
+      model, mujoco.MjData(model), initial, canonical[:-1]
+  )
+  recorded = sysid.TimeSeries.from_control_names(
+      times, canonical[:, ::-1].copy(), model, names=["my", "mx"]
+  )
+  sequence = sysid.ModelSequences(
+      "motors",
+      spec,
+      "measurement",
+      initial,
+      recorded,
+      sysid.TimeSeries.from_names(state[0, :, 0], sensor[0], model),
+  )
+
+  def set_gains(model_spec, param):
+    model_spec.actuator("mx").gainprm[0] = param.value[0]
+    model_spec.actuator("my").gainprm[0] = param.value[1]
+    return model_spec
+
+  params = sysid.ParameterDict({
+      "gains": sysid.Parameter(
+          "gains",
+          np.array([1.2, 0.8]),
+          np.full(2, 0.25),
+          np.full(2, 3.0),
+          modifier=set_gains,
+      )
+  })
+  residual_fn = sysid.build_residual_fn(
+      models_sequences=[sequence],
+      modify_residual=sysid.SignalTransform(normalize=False).apply,
+      n_threads=1,
+  )
+
+  optimized, _ = sysid.optimize(
+      params, residual_fn, optimizer=optimizer, verbose=False, max_iters=20
+  )
+
+  np.testing.assert_allclose(optimized["gains"].value, [1.0, 1.0], atol=1e-6)

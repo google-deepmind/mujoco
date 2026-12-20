@@ -281,14 +281,6 @@ static void setSceneSkybox(mjrfScene* scene, const mjrfTexture* texture) {
   SceneView::downcast(scene)->SetSkybox(Texture::downcast(texture));
 }
 
-static void configureSceneFromModel(mjrfScene* scene, const mjModel* model) {
-  SceneView::downcast(scene)->Configure(model);
-}
-
-static void setSceneMsaa(mjrfScene* scene, int samples) {
-  SceneView::downcast(scene)->SetMsaa(samples);
-}
-
 static void resizeRenderTarget(mjrfRenderTarget* render_target, int width,
                                int height) {
   RenderTarget::downcast(render_target)->Prepare(width, height);
@@ -343,8 +335,6 @@ static const mjrfVtable_* GetVTable() {
       .addSceneRenderable = addSceneRenderable,
       .removeSceneRenderable = removeSceneRenderable,
       .setSceneSkybox = setSceneSkybox,
-      .configureSceneFromModel = configureSceneFromModel,
-      .setSceneMsaa = setSceneMsaa,
       .createLight = createLight,
       .destroyLight = destroyLight,
       .setLightActive = setLightActive,

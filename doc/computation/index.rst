@@ -981,7 +981,8 @@ with a 1 at the joint address. For tendons this is known as the moment arm vecto
 ``tendon`` : 1
    Tendons are scalar quantities, thus defining friction loss for a tendon always adds one scalar constraint. For
    spatial tendons this could be used to model friction between the tendon and the surfaces it wraps around. Such
-   friction will be load-independent though. To construct a more detailed model of this phenomenon, create several small
+   friction will be load-independent though. For friction that grows with the tension of the tendon, use
+   :ref:`capstan friction<CCapstan>`. To construct a more detailed model of this phenomenon, create several small
    floating spheres and connect them with tendons in series. Then the contacts between the spheres and the surrounding
    surfaces will have load-dependent (i.e., Coulomb) friction, but this is less efficient to simulate.
 
@@ -1537,6 +1538,8 @@ representations of the constraint Jacobian and related matrices.
    the gradient norm, and the Newton decrement :math:`\tfrac{1}{2} g^T H^{-1} g` -- the predicted cost improvement of
    the next iteration. It is the default solver.
 
+.. _soPGS:
+
 **PGS** : Projected Gauss-Seidel method
    This is the most common algorithm used in physics simulators, and used to be the default in MuJoCo, until we
    developed the Newton method which appears to be better in every way. PGS uses the dual formulation. Unlike
@@ -1570,6 +1573,14 @@ representations of the constraint Jacobian and related matrices.
    handle elliptic cones without approximating them. It does more work per contact, however the contact dimensionality
    is smaller, and these two factors roughly balance each other.
 
+   To accelerate convergence, PGS visits constraint blocks in a pseudo-random order and applies Nesterov momentum
+   extrapolation between sweeps with :math:`\beta_k = (k - 1) / (k + 2)`, projecting the extrapolated forces back onto
+   the feasible set before each sweep. Following `O'Donoghue and Candès (2015)
+   <https://doi.org/10.1007/s10208-013-9150-3>`__, when a swept correction opposes the extrapolation step, the counter
+   resets to :math:`k = 1`, taking one plain sweep (:math:`\beta = 0`) before extrapolating again. See
+   `Mazhar et al. (2015) <https://doi.org/10.1145/2735627>`__ for the related accelerated projected gradient (APGD)
+   method on dual contact problems.
+
 .. _soNoSlip:
 
 **NoSlip** : friction slip suppression
@@ -1586,23 +1597,25 @@ representations of the constraint Jacobian and related matrices.
      instabilities in complex multi-contact systems. Under the ``discrete`` integrator, :math:`AR` uses only the
      diagonal ``qH`` backbone (disallowing flexes), so the dual pass can over-predict friction on models with multi-DOF
      tendon or actuator stiffness or damping (bodies held by friction may creep against the load); with Newton or CG,
-     prefer the primal loop there.
+     prefer the primal loop there. The dual pass does not apply to :ref:`capstan friction<CCapstan>`.
    - **Primal loop** (:ref:`primalnoslip<option-flag-primalnoslip>` flag, Newton and CG). After each solve, the
      reference acceleration of the friction dimensions is shifted by :math:`R_F f_F` (or its antisymmetric tangential
      projection for pyramidal cones) and the same convex problem is solved again, warm-started and reusing the Hessian
      factorization. This is the method of multipliers applied to the friction dimensions: the friction force (or
-     tangential pyramid component) is the multiplier and :math:`R_F^{-1}` the penalty weight. The first pass solves the
-     soft problem (at a relaxed tolerance when further passes follow), and further passes converge to the solution with
-     :math:`R_F = 0` in the friction dimensions while normal forces stay soft, so unlike the dual pass the limit solves
-     a single convex problem. Sliding contacts are part of this loop as well as sticking ones: with elliptic cones the
-     sliding solution no longer depends on ``impratio``, and with pyramidal cones the dependence is reduced rather than
-     removed. Normal forces are solved together with friction throughout. Because it never builds :math:`AR` (which is
-     expensive and otherwise unused by Newton and CG), the primal loop can be much cheaper than the dual pass, and under
-     the ``discrete`` integrator it uses the full metric, including coupled tendons, actuators and flexes. In this mode
-     :ref:`noslip_iterations<option-noslip_iterations>` is the maximum number of passes (1 to 5 are typical) rather than
-     PGS sweeps, :ref:`noslip_tolerance<option-noslip_tolerance>` is the threshold on the change of the shift on active
-     friction dimensions between passes, and :ref:`iterations<option-iterations>` caps the total solver iterations over
-     all passes.
+     tangential pyramid component) is the multiplier and :math:`R_F^{-1}` the penalty weight. Since :math:`R_F` is
+     diagonal, the same row-wise shift is the exact multiplier step for a coupled block of
+     :ref:`capstan friction<CCapstan>`, and every row of an active block counts toward the stopping threshold. The first
+     pass solves the soft problem (at a relaxed tolerance when further passes follow), and further passes converge to
+     the solution with :math:`R_F = 0` in the friction dimensions while normal forces stay soft, so unlike the dual pass
+     the limit solves a single convex problem. Sliding contacts are part of this loop as well as sticking ones: with
+     elliptic cones the sliding solution no longer depends on ``impratio``, and with pyramidal cones the dependence is
+     reduced rather than removed. Normal forces are solved together with friction throughout. Because it never builds
+     :math:`AR` (which is expensive and otherwise unused by Newton and CG), the primal loop can be much cheaper than the
+     dual pass, and under the ``discrete`` integrator it uses the full metric, including coupled tendons, actuators and
+     flexes. In this mode :ref:`noslip_iterations<option-noslip_iterations>` is the maximum number of passes (1 to 5 are
+     typical) rather than PGS sweeps, :ref:`noslip_tolerance<option-noslip_tolerance>` is the threshold on the change of
+     the shift on active friction dimensions between passes, and :ref:`iterations<option-iterations>` caps the total
+     solver iterations over all passes.
 
    The primal loop is off by default because the dual pass holds some constraints better:
 
@@ -1791,7 +1804,7 @@ Adhesion
   the biased reference acceleration continues to pull the geoms together across this distance.
 
   In contrast to this cone-translation model for rigid contacts (which attracts across :at:`gap` even before contact),
-  :ref:`IPC flex adhesion<flex-contact-adhesion>` (under ``<flag ipc="enable"/>``) adds a :math:`C^1` piecewise-quadratic
+  :ref:`IPC flex adhesion<flex-contact-adhesion>` (under ``<contact ipc="true"/>``) adds a :math:`C^1` piecewise-quadratic
   cohesive potential on the detachment zone beyond the rest standoff, gated by contact latching so approaching surfaces
   exert no force at a distance until physical contact occurs.
 

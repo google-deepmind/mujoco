@@ -58,8 +58,11 @@ prepare_linux() {
     echo "Preparing Linux..."
     sudo apt-get update
     local extra_pkgs=()
-    if apt-cache show libclang-rt-18-dev >/dev/null 2>&1; then
-        extra_pkgs+=(libclang-rt-18-dev)
+    if [[ "${CMAKE_ARGS:-} ${CC:-}" =~ clang-([0-9]+) ]]; then
+        local rt_pkg="libclang-rt-${BASH_REMATCH[1]}-dev"
+        if apt-cache show "${rt_pkg}" >/dev/null 2>&1; then
+            extra_pkgs+=("${rt_pkg}")
+        fi
     fi
     sudo apt-get install -y \
         libgl1-mesa-dev \
@@ -1036,6 +1039,13 @@ build_studio_wasm() {
     fi
     echo "Building the web viewer browser client (WASM)..."
     cmake --build build_wasm --target web_client -j"${NJOBS}"
+}
+
+
+# Runs the Node.js unit tests for the Studio web viewer page script.
+test_studio_web_page() {
+    echo "Testing Studio web viewer page script..."
+    node --test python/mujoco/studio/web/web_client_page_test.js
 }
 
 

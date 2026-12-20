@@ -35,8 +35,8 @@
 
 //-------------------------- Constants -------------------------------------------------------------
 
- #define mjVERSION 4001001
-#define mjVERSIONSTRING "4.1.1"
+ #define mjVERSION 4002001
+#define mjVERSIONSTRING "4.2.1"
 
 // names of disable flags
 const char* mjDISABLESTRING[mjNDISABLE] = {

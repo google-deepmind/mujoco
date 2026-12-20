@@ -16,7 +16,9 @@
 #define MUJOCO_STUDIO_LAUNCHER_H_
 
 #include <string>
+
 #include "studio/app.h"
+#include "studio/ux/ini_settings.h"
 
 namespace mujoco::studio {
 
@@ -35,6 +37,14 @@ struct LauncherConfig {
   std::string model_file = "";
 
   std::string gfx_mode = "";
+
+  // User-local INI settings file path ("~/.mujoco_studio.ini" by default;
+  // leading "~" is expanded; empty string disables user-file reads and writes).
+  std::string ini_path = std::string(kDefaultIniPath);
+
+  // Optional read-only fallback INI file loaded when `ini_path` is empty,
+  // missing, or blank; never overwritten. Leading "~" is expanded.
+  std::string default_ini_path = "";
 };
 
 // Runs the MuJoCo Studio application.

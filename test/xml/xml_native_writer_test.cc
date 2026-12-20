@@ -19,10 +19,12 @@
   #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <clocale>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -1957,6 +1959,618 @@ TEST_F(XMLWriterTest, WritesHfieldRejectsMismatchedElevation) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(XMLWriterTest, WritesHfieldTexture) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="5" height="3"/>
+      <hfield name="hf" texture="grad" size="0.5 0.5 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  // authored save omits nrow/ncol/elevation and preserves texture
+  spec->compiler.savecompiled = 0;
+  std::array<char, 4096> authored_xml;
+  ASSERT_EQ(mj_saveXMLString(spec, authored_xml.data(), authored_xml.size(),
+                             error.data(), error.size()),
+            0)
+      << error.data();
+  EXPECT_THAT(authored_xml.data(), HasSubstr("texture=\"grad\""));
+  EXPECT_THAT(authored_xml.data(), Not(HasSubstr("nrow=")));
+  EXPECT_THAT(authored_xml.data(), Not(HasSubstr("elevation=")));
+
+  // compiled save and round-trip produce identical elevation data
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  std::string saved = SaveAndReadXml(model.get());
+  EXPECT_THAT(saved, HasSubstr("texture=\"grad\""));
+  EXPECT_THAT(saved, Not(HasSubstr("nrow=")));
+  EXPECT_THAT(saved, Not(HasSubstr("elevation=")));
+
+  MjModelPtr reloaded =
+      LoadModelFromString(saved.c_str(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data();
+  ASSERT_EQ(reloaded->hfield_nrow[0], model->hfield_nrow[0]);
+  ASSERT_EQ(reloaded->hfield_ncol[0], model->hfield_ncol[0]);
+  int n = model->hfield_nrow[0] * model->hfield_ncol[0];
+  for (int i = 0; i < n; i++) {
+    EXPECT_THAT(reloaded->hfield_data[i], FloatEq(model->hfield_data[i]));
+  }
+  mj_deleteSpec(spec);
+}
+
+TEST_F(XMLWriterTest, WritesHfieldTextureExplicitSize) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="hi" type="2d" builtin="gradient" width="32" height="32"/>
+      <hfield name="hf_sub" texture="hi" nrow="6" ncol="8" size="1 1 1 0.1"/>
+      <hfield name="hf_same" texture="hi" nrow="32" ncol="32" size="1 1 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+
+  for (int savecompiled : {0, 1}) {
+    spec->compiler.savecompiled = savecompiled;
+    std::array<char, 8192> buf;
+    ASSERT_EQ(mj_saveXMLString(spec, buf.data(), buf.size(), error.data(),
+                               error.size()),
+              0)
+        << error.data();
+    std::string out(buf.data());
+    auto tag_for = [&](const char* name) {
+      size_t p = out.find(name);
+      if (p == std::string::npos) return std::string();
+      return out.substr(out.rfind('<', p),
+                        out.find('>', p) - out.rfind('<', p) + 1);
+    };
+    std::string sub_tag = tag_for("name=\"hf_sub\"");
+    EXPECT_THAT(sub_tag, HasSubstr("nrow=\"6\""));
+    EXPECT_THAT(sub_tag, HasSubstr("ncol=\"8\""));
+    std::string same_tag = tag_for("name=\"hf_same\"");
+    if (savecompiled == 0) {
+      EXPECT_THAT(same_tag, HasSubstr("nrow=\"32\""));
+      EXPECT_THAT(same_tag, HasSubstr("ncol=\"32\""));
+    } else {
+      EXPECT_THAT(same_tag, Not(HasSubstr("nrow=")));
+      EXPECT_THAT(same_tag, Not(HasSubstr("ncol=")));
+    }
+    MjModelPtr reloaded =
+        LoadModelFromString(out.c_str(), error.data(), error.size());
+    ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << out;
+    ASSERT_EQ(reloaded->nhfielddata, m->nhfielddata);
+    EXPECT_EQ(std::memcmp(reloaded->hfield_data, m->hfield_data,
+                          m->nhfielddata * sizeof(float)),
+              0);
+  }
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(XMLWriterTest, WritesHfieldTextureCopyBack) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="5" height="3"/>
+      <hfield name="hf" texture="grad" size="0.5 0.5 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+
+  // mutate hfield_data (preserving [0, 1] range) and copy back to spec
+  int n = m->hfield_nrow[0] * m->hfield_ncol[0];
+  ASSERT_EQ(n, 15);
+  std::vector<float> edited(n, 0.25f);
+  edited[0] = 0.0f;
+  edited[n - 1] = 1.0f;
+  std::copy(edited.begin(), edited.end(), m->hfield_data);
+
+  ASSERT_EQ(mj_copyBack(spec, m), 1) << mjs_getError(spec);
+  mjsHField* hf = mjs_asHField(mjs_findElement(spec, mjOBJ_HFIELD, "hf"));
+  ASSERT_THAT(hf, NotNull());
+  EXPECT_STREQ(mjs_getString(hf->texture), "");
+  EXPECT_EQ(hf->nrow, 3);
+  EXPECT_EQ(hf->ncol, 5);
+
+  // recompile after copy-back succeeds with the edited elevations
+  mjModel* recompiled = mj_compile(spec, nullptr);
+  ASSERT_THAT(recompiled, NotNull()) << mjs_getError(spec);
+  EXPECT_THAT(AsVector(recompiled->hfield_data, n), ElementsAreArray(edited));
+
+  // saving authored and compiled XML emits elevation= and drops texture=
+  for (int savecompiled : {0, 1}) {
+    spec->compiler.savecompiled = savecompiled;
+    std::array<char, 4096> xml_buf;
+    ASSERT_EQ(mj_saveXMLString(spec, xml_buf.data(), xml_buf.size(),
+                               error.data(), error.size()),
+              0)
+        << error.data();
+    EXPECT_THAT(xml_buf.data(), Not(HasSubstr("texture=\"grad\"")));
+    EXPECT_THAT(xml_buf.data(), HasSubstr("elevation="));
+    MjModelPtr reloaded =
+        LoadModelFromString(xml_buf.data(), error.data(), error.size());
+    ASSERT_THAT(reloaded.get(), NotNull()) << error.data();
+    EXPECT_THAT(AsVector(reloaded->hfield_data, n), ElementsAreArray(edited));
+  }
+
+  mj_deleteModel(recompiled);
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+
+  // mj_saveLastXML (via SaveAndReadXml) also drops texture= after mutation
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  std::copy(edited.begin(), edited.end(), model->hfield_data);
+  std::string saved = SaveAndReadXml(model.get());
+  EXPECT_THAT(saved, Not(HasSubstr("texture=\"grad\"")));
+  EXPECT_THAT(saved, HasSubstr("elevation="));
+  MjModelPtr reloaded =
+      LoadModelFromString(saved.c_str(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data();
+  EXPECT_THAT(AsVector(reloaded->hfield_data, n), ElementsAreArray(edited));
+}
+
+TEST_F(XMLWriterTest, WritesScaledHfieldTextureCopyBack) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad" type="2d" builtin="gradient" width="5" height="3"/>
+      <hfield name="hf" texture="grad" size="0.5 0.5 1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <frame scale="2 2 2">
+        <geom type="hfield" hfield="hf"/>
+      </frame>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+  ASSERT_EQ(m->nhfield, 2);
+
+  int n = m->hfield_nrow[0] * m->hfield_ncol[0];
+  std::vector<float> edited(n, 0.25f);
+  edited[0] = 0.0f;
+  edited[n - 1] = 1.0f;
+  for (int i = 0; i < m->nhfield; i++) {
+    std::copy(edited.begin(), edited.end(), m->hfield_data + m->hfield_adr[i]);
+  }
+
+  // savecompiled without recompiling must drop texture= on all scaled copies
+  ASSERT_EQ(mj_copyBack(spec, m), 1) << mjs_getError(spec);
+  spec->compiler.savecompiled = 1;
+  std::array<char, 8192> xml_buf;
+  ASSERT_EQ(mj_saveXMLString(spec, xml_buf.data(), xml_buf.size(), error.data(),
+                             error.size()),
+            0)
+      << error.data();
+  EXPECT_THAT(xml_buf.data(), Not(HasSubstr("texture=\"grad\"")));
+  EXPECT_THAT(xml_buf.data(), HasSubstr("elevation="));
+  MjModelPtr reloaded =
+      LoadModelFromString(xml_buf.data(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data();
+  ASSERT_EQ(reloaded->nhfield, 2);
+  for (int i = 0; i < reloaded->nhfield; i++) {
+    EXPECT_THAT(AsVector(reloaded->hfield_data + reloaded->hfield_adr[i], n),
+                ElementsAreArray(edited));
+  }
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+
+  // mj_saveLastXML without recompiling also drops texture= on scaled instances
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_EQ(model->nhfield, 2);
+  for (int i = 0; i < model->nhfield; i++) {
+    std::copy(edited.begin(), edited.end(),
+              model->hfield_data + model->hfield_adr[i]);
+  }
+  std::string saved = SaveAndReadXml(model.get());
+  EXPECT_THAT(saved, Not(HasSubstr("texture=\"grad\"")));
+  EXPECT_THAT(saved, HasSubstr("elevation="));
+  reloaded = LoadModelFromString(saved.c_str(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data();
+  for (int i = 0; i < reloaded->nhfield; i++) {
+    EXPECT_THAT(AsVector(reloaded->hfield_data + reloaded->hfield_adr[i], n),
+                ElementsAreArray(edited));
+  }
+}
+
+TEST_F(XMLWriterTest, WritesTextureColorRampAndContour) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="ramp">
+        <texture type="2d" builtin="gradient" width="9" height="9"
+          colors="0.1 0.2 0.3  0.5 0.6 0.7  0.9 0.8 0.7" stops="0 0.4 1"
+          mark="contour" markrgb="0.2 0.2 0.2"/>
+      </default>
+    </default>
+    <asset>
+      <texture name="inherited" class="ramp"/>
+      <texture name="override" class="ramp"
+        colors="0 0 1  0 1 0  1 0 0"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+
+  // compiled save and round-trip produce identical tex_data bytes
+  std::string saved = SaveAndReadXml(model.get());
+  EXPECT_THAT(saved, HasSubstr("colors="));
+  EXPECT_THAT(saved, HasSubstr("stops="));
+  EXPECT_THAT(saved, HasSubstr("mark=\"contour\""));
+
+  MjModelPtr reloaded =
+      LoadModelFromString(saved.c_str(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data();
+  ASSERT_EQ(reloaded->ntexdata, model->ntexdata);
+  EXPECT_EQ(std::memcmp(reloaded->tex_data, model->tex_data, model->ntexdata),
+            0);
+
+  // authored save preserves defaults and omits redundant attributes on child
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  spec->compiler.savecompiled = 0;
+  std::array<char, 4096> authored_xml;
+  ASSERT_EQ(mj_saveXMLString(spec, authored_xml.data(), authored_xml.size(),
+                             error.data(), error.size()),
+            0)
+      << error.data();
+  std::string authored(authored_xml.data());
+  auto element_tag = [&](const char* needle) -> std::string {
+    size_t pos = authored.find(needle);
+    if (pos == std::string::npos) {
+      return "";
+    }
+    size_t start = authored.rfind('<', pos);
+    size_t end = authored.find('>', pos);
+    if (start == std::string::npos || end == std::string::npos) {
+      return "";
+    }
+    return authored.substr(start, end - start + 1);
+  };
+  size_t ramp_start = authored.find("<default class=\"ramp\">");
+  ASSERT_NE(ramp_start, std::string::npos) << authored;
+  size_t ramp_end = authored.find("</default>", ramp_start);
+  ASSERT_NE(ramp_end, std::string::npos) << authored;
+  std::string ramp_default = authored.substr(ramp_start, ramp_end - ramp_start);
+  EXPECT_THAT(ramp_default, HasSubstr("colors="));
+  EXPECT_THAT(ramp_default, HasSubstr("stops="));
+  std::string inherited_tag = element_tag("name=\"inherited\"");
+  ASSERT_FALSE(inherited_tag.empty()) << authored;
+  EXPECT_THAT(inherited_tag, Not(HasSubstr("colors=")));
+  EXPECT_THAT(inherited_tag, Not(HasSubstr("stops=")));
+  std::string override_tag = element_tag("name=\"override\"");
+  ASSERT_FALSE(override_tag.empty()) << authored;
+  EXPECT_THAT(override_tag, HasSubstr("colors="));
+  EXPECT_THAT(override_tag, Not(HasSubstr("stops=")));
+
+  MjModelPtr from_authored =
+      LoadModelFromString(authored_xml.data(), error.data(), error.size());
+  ASSERT_THAT(from_authored.get(), NotNull()) << error.data();
+  ASSERT_EQ(from_authored->ntexdata, model->ntexdata);
+  EXPECT_EQ(
+      std::memcmp(from_authored->tex_data, model->tex_data, model->ntexdata),
+      0);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(XMLWriterTest, WritesTextureClearedDefaultStops) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="ramp">
+        <texture type="2d" builtin="gradient" width="9" height="9"
+          rgb1="0.2 0.4 0.6" rgb2="0.8 0.2 0.1"
+          colors="0 0 0  1 0 0  0 0 1" stops="0 0.2 1"/>
+        <default class="sub"/>
+      </default>
+      <default class="stops_only">
+        <texture stops="0 0.9"/>
+      </default>
+    </default>
+    <asset>
+      <texture name="from_sub" class="sub"/>
+      <texture name="sub_diff" class="sub" colors="0 0 0  1 1 1"/>
+      <texture name="same_len" class="ramp"/>
+      <texture name="diff_len" class="ramp" colors="0 0 0  1 1 1"/>
+      <texture name="legacy_reset" class="ramp"/>
+      <texture name="xml_clear_stops" class="ramp" stops="  "/>
+      <texture name="xml_clear_colors" class="ramp" colors=""/>
+      <texture name="uses_stops_only" class="stops_only" type="2d"
+        builtin="gradient" width="9" height="9" colors="0 0 0  1 1 1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  // different-length colors automatically cleared stops; stops-only kept stops
+  mjsTexture* diff_len =
+      mjs_asTexture(mjs_findElement(spec, mjOBJ_TEXTURE, "diff_len"));
+  ASSERT_THAT(diff_len, NotNull());
+  EXPECT_TRUE(diff_len->stops->empty());
+  mjsTexture* uses_stops_only =
+      mjs_asTexture(mjs_findElement(spec, mjOBJ_TEXTURE, "uses_stops_only"));
+  ASSERT_THAT(uses_stops_only, NotNull());
+  EXPECT_THAT(*uses_stops_only->stops, ElementsAre(0.0, 0.9));
+
+  // whitespace-only and empty XML attributes dropped inherited defaults
+  mjsTexture* xml_clear_stops =
+      mjs_asTexture(mjs_findElement(spec, mjOBJ_TEXTURE, "xml_clear_stops"));
+  ASSERT_THAT(xml_clear_stops, NotNull());
+  EXPECT_TRUE(xml_clear_stops->stops->empty());
+  mjsTexture* xml_clear_colors =
+      mjs_asTexture(mjs_findElement(spec, mjOBJ_TEXTURE, "xml_clear_colors"));
+  ASSERT_THAT(xml_clear_colors, NotNull());
+  EXPECT_TRUE(xml_clear_colors->colors->empty());
+  EXPECT_TRUE(xml_clear_colors->stops->empty());
+
+  // clear inherited stops/colors via C spec API
+  mjsDefault* sub = mjs_findDefault(spec, "sub");
+  ASSERT_THAT(sub, NotNull());
+  mjs_setDouble(sub->texture->stops, nullptr, 0);
+  for (const char* name : {"from_sub", "same_len"}) {
+    mjsTexture* tex = mjs_asTexture(mjs_findElement(spec, mjOBJ_TEXTURE, name));
+    ASSERT_THAT(tex, NotNull()) << name;
+    mjs_setDouble(tex->stops, nullptr, 0);
+  }
+  mjsTexture* legacy_reset =
+      mjs_asTexture(mjs_findElement(spec, mjOBJ_TEXTURE, "legacy_reset"));
+  ASSERT_THAT(legacy_reset, NotNull());
+  mjs_setDouble(legacy_reset->colors, nullptr, 0);
+  mjs_setDouble(legacy_reset->stops, nullptr, 0);
+
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+
+  // legacy_reset matches legacy rgb1/rgb2 truncation at center pixel (4, 4)
+  int id_leg = mj_name2id(m, mjOBJ_TEXTURE, "legacy_reset");
+  ASSERT_GE(id_leg, 0);
+  const mjtByte* leg_c = m->tex_data + m->tex_adr[id_leg] + 3 * (4 * 9 + 4);
+  EXPECT_EQ(leg_c[0], (mjtByte)(255 * 0.2));
+  EXPECT_EQ(leg_c[1], (mjtByte)(255 * 0.4));
+  EXPECT_EQ(leg_c[2], (mjtByte)(255 * 0.6));
+
+  for (int savecompiled : {0, 1}) {
+    spec->compiler.savecompiled = savecompiled;
+    std::array<char, 16384> xml_buf;
+    ASSERT_EQ(mj_saveXMLString(spec, xml_buf.data(), xml_buf.size(),
+                               error.data(), error.size()),
+              0)
+        << error.data();
+    std::string out(xml_buf.data());
+    if (savecompiled == 0) {
+      auto element_tag = [&](const char* needle) -> std::string {
+        size_t pos = out.find(needle);
+        if (pos == std::string::npos) {
+          return "";
+        }
+        size_t start = out.rfind('<', pos);
+        size_t end = out.find('>', pos);
+        if (start == std::string::npos || end == std::string::npos) {
+          return "";
+        }
+        return out.substr(start, end - start + 1);
+      };
+      size_t sub_start = out.find("<default class=\"sub\">");
+      ASSERT_NE(sub_start, std::string::npos) << out;
+      size_t sub_end = out.find("</default>", sub_start);
+      ASSERT_NE(sub_end, std::string::npos) << out;
+      EXPECT_THAT(out.substr(sub_start, sub_end - sub_start),
+                  HasSubstr("stops=\"\""));
+      std::string from_sub_tag = element_tag("name=\"from_sub\"");
+      ASSERT_FALSE(from_sub_tag.empty()) << out;
+      EXPECT_THAT(from_sub_tag, Not(HasSubstr("stops=")));
+      EXPECT_THAT(element_tag("name=\"sub_diff\""), Not(HasSubstr("stops=")));
+      EXPECT_THAT(element_tag("name=\"same_len\""), HasSubstr("stops=\"\""));
+      EXPECT_THAT(element_tag("name=\"diff_len\""), Not(HasSubstr("stops=")));
+      std::string leg_tag = element_tag("name=\"legacy_reset\"");
+      EXPECT_THAT(leg_tag, HasSubstr("colors=\"\""));
+      EXPECT_THAT(leg_tag, Not(HasSubstr("stops=")));
+    }
+
+    MjModelPtr reloaded =
+        LoadModelFromString(out.c_str(), error.data(), error.size());
+    ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << out;
+    ASSERT_EQ(reloaded->ntexdata, m->ntexdata);
+    EXPECT_EQ(std::memcmp(reloaded->tex_data, m->tex_data, m->ntexdata), 0);
+  }
+
+  // mutating default spec without recompiling must not affect savecompiled=1
+  mjsDefault* ramp = mjs_findDefault(spec, "ramp");
+  ASSERT_THAT(ramp, NotNull());
+  const double two_colors[6] = {0, 0, 0, 1, 1, 1};
+  mjs_setDouble(ramp->texture->colors, two_colors, 6);
+  mjs_setDouble(ramp->texture->stops, nullptr, 0);
+  spec->compiler.savecompiled = 1;
+  std::array<char, 16384> compiled_buf;
+  ASSERT_EQ(mj_saveXMLString(spec, compiled_buf.data(), compiled_buf.size(),
+                             error.data(), error.size()),
+            0)
+      << error.data();
+  MjModelPtr reloaded =
+      LoadModelFromString(compiled_buf.data(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n"
+                                         << compiled_buf.data();
+  ASSERT_EQ(reloaded->ntexdata, m->ntexdata);
+  EXPECT_EQ(std::memcmp(reloaded->tex_data, m->tex_data, m->ntexdata), 0);
+
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(XMLWriterTest, WritesTextureProceduralDefaults) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="proc">
+        <texture type="2d" builtin="perlin" width="16" height="16"
+          frequency="2 3" seed="5" warp="0.25" clip="0.1 0.9" power="1.8"
+          levels="4" softness="0.3" invert="true" params="3 0.4"/>
+        <default class="sub"/>
+        <default class="sub_waves">
+          <texture builtin="waves"/>
+        </default>
+      </default>
+      <default class="params_only">
+        <texture params="3 0.6"/>
+      </default>
+    </default>
+    <asset>
+      <texture name="keep" class="proc"/>
+      <texture name="clear_xml" class="proc" params="  "/>
+      <texture name="clear_api" class="proc"/>
+      <texture name="diff_builtin" class="proc" builtin="waves"/>
+      <texture name="diff_with_params" class="proc" builtin="dome"
+        params="0.25"/>
+      <texture name="from_sub" class="sub"/>
+      <texture name="from_sub_waves" class="sub_waves"/>
+      <texture name="uses_params_only" class="params_only" type="2d"
+        builtin="perlin" width="16" height="16"/>
+      <texture name="override_ctrl" class="proc" frequency="4 1" seed="9"
+        warp="0" clip="0 1" power="1" levels="0" softness="0" invert="false"/>
+      <texture name="override_soft" class="proc" levels="6" softness="0.1"/>
+      <texture name="override_soft_zero" class="proc" levels="6" softness="0"/>
+      <texture name="levels_one" type="2d" builtin="perlin" width="8" height="8"
+        levels="5"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  auto get_tex = [&](const char* name) {
+    return mjs_asTexture(mjs_findElement(spec, mjOBJ_TEXTURE, name));
+  };
+  ASSERT_THAT(get_tex("clear_xml"), NotNull());
+  EXPECT_TRUE(get_tex("clear_xml")->params->empty());
+  EXPECT_TRUE(get_tex("diff_builtin")->params->empty());
+  EXPECT_TRUE(get_tex("from_sub_waves")->params->empty());
+  EXPECT_THAT(*get_tex("uses_params_only")->params, ElementsAre(3.0, 0.6));
+
+  mjsDefault* sub = mjs_findDefault(spec, "sub");
+  ASSERT_THAT(sub, NotNull());
+  mjs_setDouble(sub->texture->params, nullptr, 0);
+  mjs_setDouble(get_tex("from_sub")->params, nullptr, 0);
+  mjs_setDouble(get_tex("clear_api")->params, nullptr, 0);
+
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+
+  for (int savecompiled : {0, 1}) {
+    spec->compiler.savecompiled = savecompiled;
+    std::array<char, 16384> xml_buf;
+    ASSERT_EQ(mj_saveXMLString(spec, xml_buf.data(), xml_buf.size(),
+                               error.data(), error.size()),
+              0)
+        << error.data();
+    std::string out(xml_buf.data());
+    if (savecompiled == 0) {
+      auto element_tag = [&](const char* needle) -> std::string {
+        size_t pos = out.find(needle);
+        if (pos == std::string::npos) return "";
+        size_t start = out.rfind('<', pos);
+        size_t end = out.find('>', pos);
+        if (start == std::string::npos || end == std::string::npos) return "";
+        return out.substr(start, end - start + 1);
+      };
+      size_t sub_start = out.find("<default class=\"sub\">");
+      ASSERT_NE(sub_start, std::string::npos) << out;
+      size_t sub_end = out.find("</default>", sub_start);
+      ASSERT_NE(sub_end, std::string::npos) << out;
+      EXPECT_THAT(out.substr(sub_start, sub_end - sub_start),
+                  HasSubstr("params=\"\""));
+      std::string keep_tag = element_tag("name=\"keep\"");
+      for (const char* attr :
+           {"params=", "frequency=", "seed=", "warp=", "clip=", "power=",
+            "levels=", "softness=", "invert="}) {
+        EXPECT_THAT(keep_tag, Not(HasSubstr(attr))) << keep_tag;
+      }
+      EXPECT_THAT(element_tag("name=\"from_sub\""), Not(HasSubstr("params=")));
+      EXPECT_THAT(element_tag("name=\"clear_xml\""), HasSubstr("params=\"\""));
+      EXPECT_THAT(element_tag("name=\"clear_api\""), HasSubstr("params=\"\""));
+      EXPECT_THAT(element_tag("name=\"diff_builtin\""),
+                  Not(HasSubstr("params=")));
+      EXPECT_THAT(element_tag("name=\"override_ctrl\""),
+                  HasSubstr("warp=\"0\""));
+      EXPECT_THAT(element_tag("name=\"override_ctrl\""),
+                  HasSubstr("clip=\"0 1\""));
+      EXPECT_THAT(element_tag("name=\"override_ctrl\""),
+                  HasSubstr("power=\"1\""));
+      EXPECT_THAT(element_tag("name=\"override_ctrl\""),
+                  HasSubstr("levels=\"0\""));
+      EXPECT_THAT(element_tag("name=\"override_ctrl\""),
+                  HasSubstr("softness=\"0\""));
+      EXPECT_THAT(element_tag("name=\"override_ctrl\""),
+                  HasSubstr("invert=\"false\""));
+      EXPECT_THAT(element_tag("name=\"override_soft\""),
+                  HasSubstr("levels=\"6\""));
+      EXPECT_THAT(element_tag("name=\"override_soft\""),
+                  HasSubstr("softness=\"0.1\""));
+      EXPECT_THAT(element_tag("name=\"override_soft_zero\""),
+                  HasSubstr("levels=\"6\""));
+      EXPECT_THAT(element_tag("name=\"override_soft_zero\""),
+                  HasSubstr("softness=\"0\""));
+      EXPECT_THAT(element_tag("name=\"levels_one\""),
+                  HasSubstr("levels=\"5\""));
+      EXPECT_THAT(element_tag("name=\"levels_one\""),
+                  Not(HasSubstr("softness=")));
+    }
+
+    MjModelPtr reloaded =
+        LoadModelFromString(out.c_str(), error.data(), error.size());
+    ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << out;
+    ASSERT_EQ(reloaded->ntexdata, m->ntexdata);
+    EXPECT_EQ(std::memcmp(reloaded->tex_data, m->tex_data, m->ntexdata), 0);
+  }
+
+  // mutating default builtin and params without recompiling keeps
+  // savecompiled=1 identical to the compiled model
+  mjsDefault* proc = mjs_findDefault(spec, "proc");
+  ASSERT_THAT(proc, NotNull());
+  proc->texture->builtin = mjBUILTIN_WAVES;
+  mjs_setDouble(proc->texture->params, nullptr, 0);
+  spec->compiler.savecompiled = 1;
+  std::array<char, 16384> compiled_buf;
+  ASSERT_EQ(mj_saveXMLString(spec, compiled_buf.data(), compiled_buf.size(),
+                             error.data(), error.size()),
+            0)
+      << error.data();
+  MjModelPtr reloaded =
+      LoadModelFromString(compiled_buf.data(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n"
+                                         << compiled_buf.data();
+  ASSERT_EQ(reloaded->ntexdata, m->ntexdata);
+  EXPECT_EQ(std::memcmp(reloaded->tex_data, m->tex_data, m->ntexdata), 0);
+
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+}
+
 TEST_F(XMLWriterTest, WritesLight) {
   static constexpr char xml[] = R"(
   <mujoco>
@@ -3277,6 +3891,71 @@ TEST_F(AsWrittenTest, SavesWhatWasCopiedBack) {
   mj_deleteSpec(reloaded);
   mj_deleteModel(model);
   mj_deleteSpec(spec);
+}
+
+// Compiled XML writes use the compiled wrap capstan value (not uncompiled
+// edits on mjsWrap::capstan), while authored writes use the spec value.
+TEST_F(XMLWriterTest, CapstanCompiledWriteUsesCompiledValue) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body pos="-1 0 0">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size=".05"/>
+        <site name="s0"/>
+      </body>
+      <site name="mid" pos="0 0 .5"/>
+      <geom name="cyl" type="cylinder" pos=".5 0 .5" size=".05 .05"
+            zaxis="0 1 0"/>
+      <site name="side" pos=".5 0 .7"/>
+      <site name="s1" pos="1 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="t" stiffness="100">
+        <site site="s0"/>
+        <site site="mid" capstan="0.3"/>
+        <geom geom="cyl" sidesite="side" capstan="0.4"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+
+  // mutate spec.capstan without recompiling; compiled values stay 0.3 / 0.4
+  mjsTendon* ten = mjs_asTendon(mjs_findElement(spec, mjOBJ_TENDON, "t"));
+  ASSERT_THAT(ten, NotNull());
+  mjs_getWrap(ten, 1)->capstan = 0.9;
+  mjs_getWrap(ten, 2)->capstan = 0.8;
+
+  std::string saved = SaveAndReadXml(spec);
+  EXPECT_THAT(saved, HasSubstr(R"(site="mid" capstan="0.3")"));
+  EXPECT_THAT(saved, HasSubstr(R"(geom="cyl" sidesite="side" capstan="0.4")"));
+  EXPECT_THAT(saved, Not(HasSubstr("0.9")));
+  EXPECT_THAT(saved, Not(HasSubstr("0.8")));
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+
+  // authored (saveaswritten) write reflects mjsWrap::capstan edits
+  mjSpec* spec_w = ParseAsWritten(xml);
+  ASSERT_THAT(spec_w, NotNull());
+  mjModel* model_w = mj_compile(spec_w, nullptr);
+  ASSERT_THAT(model_w, NotNull()) << mjs_getError(spec_w);
+  mjsTendon* ten_w = mjs_asTendon(mjs_findElement(spec_w, mjOBJ_TENDON, "t"));
+  ASSERT_THAT(ten_w, NotNull());
+  mjs_getWrap(ten_w, 1)->capstan = 0.9;
+  mjs_getWrap(ten_w, 2)->capstan = 0.8;
+  std::string saved_w = SaveAndReadXml(spec_w);
+  EXPECT_THAT(saved_w, HasSubstr(R"(site="mid" capstan="0.9")"));
+  EXPECT_THAT(saved_w,
+              HasSubstr(R"(geom="cyl" sidesite="side" capstan="0.8")"));
+
+  mj_deleteModel(model_w);
+  mj_deleteSpec(spec_w);
 }
 
 // an inertial which compilation does not use is saved as it was written

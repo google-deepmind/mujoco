@@ -381,16 +381,21 @@ static mjtNum wrap_inside(mjtNum pnt[4], const mjtNum end[4], mjtNum radius) {
 }
 
 
-// wrap tendons around spheres and cylinders
+// wrap tendons around spheres and cylinders; if theta != NULL, writes geodesic turning angle
 //  input:  x0, x1: pair of 3D endpoints
 //          xpos, xmat, radius: position, orientation and radius of geom
 //          type: wrap type (mjtWrap)
 //          side: 3D position of sidesite
 //  output: return wrap length, -1 if no wrap
 //          wpnt: pair of 3D wrap points
-mjtNum mju_wrap(mjtNum wpnt[6], const mjtNum x0[3], const mjtNum x1[3],
-                const mjtNum xpos[3], const mjtNum xmat[9], mjtNum radius,
-                int type, const mjtNum side[3]) {
+//          theta: turning angle delta_phi*cos(pitch) when positive wrap, 0 otherwise
+mjtNum mju_wrapGeom(mjtNum wpnt[6], mjtNum* theta, const mjtNum x0[3], const mjtNum x1[3],
+                    const mjtNum xpos[3], const mjtNum xmat[9], mjtNum radius,
+                    int type, const mjtNum side[3]) {
+  if (theta) {
+    *theta = 0;
+  }
+
   // check object type;  SHOULD NOT OCCUR
   if (type != mjWRAP_SPHERE && type != mjWRAP_CYLINDER) {
     mjERROR("unknown wrapping object type %d", type);
@@ -514,9 +519,27 @@ mjtNum mju_wrap(mjtNum wpnt[6], const mjtNum x0[3], const mjtNum x1[3],
     res[2] = p[0][2] + (p[1][2] - p[0][2])*L0 / (L0+wlen+L1);
     res[5] = p[0][2] + (p[1][2] - p[0][2])*(L0+wlen) / (L0+wlen+L1);
 
+    // geodesic turning angle delta_phi * cos(pitch) from local planar lengths
+    if (theta && wlen > 0 && radius > mjMINVAL) {
+      mjtNum tot = L0 + wlen + L1;
+      mjtNum dz = p[1][2] - p[0][2];
+      mjtNum adz = mju_abs(dz);
+      mjtNum cosg;
+      if (adz <= tot) {
+        mjtNum slope = dz / tot;
+        cosg = 1 / mju_sqrt(1 + slope*slope);
+      } else {
+        mjtNum ratio = tot / adz;
+        cosg = ratio / mju_sqrt(1 + ratio*ratio);
+      }
+      *theta = (wlen / radius) * cosg;
+    }
+
     // correct wlen for height
     mjtNum height = mju_abs(res[5] - res[2]);
     wlen = mju_sqrt(wlen*wlen + height*height);
+  } else if (theta && wlen > 0 && radius > mjMINVAL) {
+    *theta = wlen / radius;
   }
 
   // map back to global frame: wpnt
@@ -526,6 +549,14 @@ mjtNum mju_wrap(mjtNum wpnt[6], const mjtNum x0[3], const mjtNum x1[3],
   mju_addTo3(wpnt+3, xpos);
 
   return wlen;
+}
+
+
+// wrap tendons around spheres and cylinders
+mjtNum mju_wrap(mjtNum wpnt[6], const mjtNum x0[3], const mjtNum x1[3],
+                const mjtNum xpos[3], const mjtNum xmat[9], mjtNum radius,
+                int type, const mjtNum side[3]) {
+  return mju_wrapGeom(wpnt, NULL, x0, x1, xpos, xmat, radius, type, side);
 }
 
 
@@ -2777,8 +2808,31 @@ void mjc_triWeights(mjtNum w[3], const mjtNum p[3], const mjtNum a[3], const mjt
 
   // face region ABC
   mjtNum denom = va + vb + vc;
-  if (denom <= 0) {
-    w[0] = 1, w[1] = 0, w[2] = 0;
+
+  // collapsed or needle triangle: the areas are rounding noise, project onto the longest edge
+#ifdef mjUSESINGLE
+  const mjtNum pareps = 1e-5f;
+#else
+  const mjtNum pareps = 1e-11;
+#endif
+  mjtNum nrm[3];
+  mji_cross(nrm, ab, ac);
+  mjtNum bc[3] = {c[0] - b[0], c[1] - b[1], c[2] - b[2]};
+  mjtNum ab2 = mju_dot3(ab, ab), ac2 = mju_dot3(ac, ac), bc2 = mju_dot3(bc, bc);
+  mjtNum lmax2 = mjMAX(ab2, ac2);
+  lmax2 = mjMAX(lmax2, bc2);
+  if (denom <= 0 || mju_dot3(nrm, nrm) <= pareps * lmax2 * lmax2) {
+    w[0] = 0, w[1] = 0, w[2] = 0;
+    if (ab2 >= ac2 && ab2 >= bc2) {
+      mjtNum s = ab2 > 0 ? mju_clip(dot1 / ab2, 0, 1) : 0;
+      w[0] = 1 - s, w[1] = s;
+    } else if (ac2 >= bc2) {
+      mjtNum s = mju_clip(dot2 / ac2, 0, 1);
+      w[0] = 1 - s, w[2] = s;
+    } else {
+      mjtNum s = mju_clip(d43 / bc2, 0, 1);
+      w[1] = 1 - s, w[2] = s;
+    }
     return;
   }
   mjtNum d = 1 / denom, t = vb * d, u = vc * d;
@@ -2786,35 +2840,30 @@ void mjc_triWeights(mjtNum w[3], const mjtNum p[3], const mjtNum a[3], const mjt
 }
 
 
-// clamp t to [0, 1] and recompute s on segment AB (s0 at t=0, s1 at t=1)
-static inline void clampSeg(mjtNum w[2], mjtNum s, mjtNum t, mjtNum s0, mjtNum s1) {
-  if (t < 0) {
-    w[0] = mju_clip(s0, 0, 1), w[1] = 0;
+// clamp t to [lo, 1] and recompute s on first segment (s_lo at t=lo, s_hi at t=1)
+static inline void clampSeg(mjtNum w[2], mjtNum s, mjtNum t, mjtNum s_lo, mjtNum s_hi, mjtNum lo) {
+  if (t < lo) {
+    w[0] = mju_clip(s_lo, lo, 1), w[1] = lo;
   } else if (t > 1) {
-    w[0] = mju_clip(s1, 0, 1), w[1] = 1;
+    w[0] = mju_clip(s_hi, lo, 1), w[1] = 1;
   } else {
     w[0] = s, w[1] = t;
   }
 }
 
 
-// compute the barycentric weights w = {s1, t1, s2, t2} in [0, 1] of the closest points
-// A + s*(B - A) on segment AB and C + t*(D - C) on segment CD;
-// return the number of closest point pairs (1, or 2 if parallel)
-int mjc_segWeights(mjtNum w[4], const mjtNum a[3], const mjtNum b[3], const mjtNum c[3],
-                   const mjtNum d[3]) {
+// core closest-point weight solver for segments with directions (d1, d2) and offset ca;
+// centered=0 solves in [0, 1], centered=1 solves in [-1, 1]
+static inline int segWeightsCore(mjtNum w[4], const mjtNum d1[3], const mjtNum d2[3],
+                                 const mjtNum ca[3], int centered) {
   const mjtNum sin2 = 1e-8;  // sin^2(0.006 deg) cutoff for parallel segments
+  const mjtNum lo = centered ? -1 : 0;
 
-  // compute barycentric coordinates via Voronoi regions (See Ericson 5.1.9)
-  mjtNum ab[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
-  mjtNum cd[3] = {d[0] - c[0], d[1] - c[1], d[2] - c[2]};
-  mjtNum ca[3] = {a[0] - c[0], a[1] - c[1], a[2] - c[2]};
-
-  mjtNum dot1 = mju_dot3(ab, ab);
-  mjtNum dot2 = mju_dot3(cd, cd);
-  mjtNum dot3 = mju_dot3(cd, ca);
-  mjtNum dot4 = mju_dot3(ab, ca);
-  mjtNum dot5 = mju_dot3(ab, cd);
+  mjtNum dot1 = mju_dot3(d1, d1);
+  mjtNum dot2 = mju_dot3(d2, d2);
+  mjtNum dot3 = mju_dot3(d2, ca);
+  mjtNum dot4 = mju_dot3(d1, ca);
+  mjtNum dot5 = mju_dot3(d1, d2);
 
   // both segments degenerate into points
   if (dot1 <= mjMINVAL && dot2 <= mjMINVAL) {
@@ -2824,37 +2873,59 @@ int mjc_segWeights(mjtNum w[4], const mjtNum a[3], const mjtNum b[3], const mjtN
 
   // first segment degenerates into a point
   if (dot1 <= mjMINVAL) {
-    w[0] = 0, w[1] = mju_clip(dot3 / dot2, 0, 1);
+    w[0] = 0, w[1] = mju_clip(dot3 / dot2, lo, 1);
     return 1;
   }
 
   // second segment degenerates into a point
   if (dot2 <= mjMINVAL) {
-    w[0] = mju_clip(-dot4 / dot1, 0, 1), w[1] = 0;
+    w[0] = mju_clip(-dot4 / dot1, lo, 1), w[1] = 0;
     return 1;
   }
 
-  // projections of C (t=0) and D (t=1) onto AB
-  mjtNum s0 = -dot4 / dot1;
-  mjtNum s1 = (dot5 - dot4) / dot1;
+  // projections of t=lo and t=1 onto d1
+  mjtNum s_lo = (centered ? -dot4 - dot5 : -dot4) / dot1;
+  mjtNum s_hi = (dot5 - dot4) / dot1;
 
   // compute determinant via Lagrange's identity to avoid cancellation for parallel segments
   mjtNum cross[3];
-  mji_cross(cross, ab, cd);
+  mji_cross(cross, d1, d2);
   mjtNum det = mju_dot3(cross, cross);
 
   // segments are considered non-parallel
   if (det > sin2 * dot1 * dot2) {
     // compute s via Binet-Cauchy identity to avoid cancellation for near-parallel segments
     mjtNum cross_ca[3];
-    mji_cross(cross_ca, cd, ca);
-    mjtNum s = mju_clip(mju_dot3(cross, cross_ca) / det, 0, 1);
-    clampSeg(w, s, (dot5 * s + dot3) / dot2, s0, s1);
+    mji_cross(cross_ca, d2, ca);
+    mjtNum s = mju_clip(mju_dot3(cross, cross_ca) / det, lo, 1);
+    clampSeg(w, s, (dot5 * s + dot3) / dot2, s_lo, s_hi, lo);
     return 1;
   }
 
   // segments are close to parallel (compute closest points on both segments)
-  clampSeg(w, 0, dot3 / dot2, s0, s1);
-  clampSeg(w + 2, 1, (dot5 + dot3) / dot2, s0, s1);
+  clampSeg(w, lo, (centered ? dot3 - dot5 : dot3) / dot2, s_lo, s_hi, lo);
+  clampSeg(w + 2, 1, (dot5 + dot3) / dot2, s_lo, s_hi, lo);
   return 2;
+}
+
+
+// compute the barycentric weights w = {s1, t1, s2, t2} in [0, 1] of the closest points
+// A + s*(B - A) on segment AB and C + t*(D - C) on segment CD;
+// return the number of closest point pairs (1, or 2 if parallel)
+int mjc_segWeights(mjtNum w[4], const mjtNum a[3], const mjtNum b[3], const mjtNum c[3],
+                   const mjtNum d[3]) {
+  // compute barycentric coordinates via Voronoi regions (See Ericson 5.1.9)
+  mjtNum ab[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+  mjtNum cd[3] = {d[0] - c[0], d[1] - c[1], d[2] - c[2]};
+  mjtNum ca[3] = {a[0] - c[0], a[1] - c[1], a[2] - c[2]};
+  return segWeightsCore(w, ab, cd, ca, 0);
+}
+
+
+// compute centered weights w = {u1, v1, u2, v2} in [-1, 1] of the closest points
+// u*a1 and rel + v*a2 on two centered segments; return pair count (1, or 2 if parallel)
+int mjc_segWeightsCentered(mjtNum w[4], const mjtNum a1[3], const mjtNum a2[3],
+                           const mjtNum rel[3]) {
+  mjtNum ca[3] = {-rel[0], -rel[1], -rel[2]};
+  return segWeightsCore(w, a1, a2, ca, 1);
 }

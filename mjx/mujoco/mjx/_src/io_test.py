@@ -315,6 +315,239 @@ class ModelIOTest(parameterized.TestCase):
           )
       )
 
+  def test_capstan_io(self):
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body pos="-1 0 0">
+            <joint type="slide" axis="0 0 1" frictionloss="0.5"/>
+            <geom size=".05"/>
+            <site name="s0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <geom name="c0" type="cylinder" pos="-0.3 0 0.4" size="0.1 0.1"
+                euler="90 0 0"/>
+          <site name="side0" pos="-0.3 0 0.6"/>
+          <geom name="c1" type="cylinder" pos="0.3 0 0.4" size="0.1 0.1"
+                euler="90 0 0"/>
+          <site name="side1" pos="0.3 0 0.6"/>
+          <body pos="1 0 0">
+            <joint type="slide" axis="0 0 1"/>
+            <geom size=".05"/>
+            <site name="s1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial stiffness="10" frictionloss="0.2" tensionref="first">
+            <site site="s0"/>
+            <site site="peg" capstan="0.4"/>
+            <site site="s1"/>
+          </spatial>
+          <spatial stiffness="10">
+            <site site="s0"/>
+            <geom geom="c0" sidesite="side0" capstan="0.3"/>
+            <geom geom="c1" sidesite="side1" capstan="0.3"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    mx = mjx.put_model(m, impl='jax')
+    self.assertEqual(mx._impl.ncap, 3)
+    np.testing.assert_array_equal(mx._impl.tendon_capadr, [0, 1])
+    np.testing.assert_array_equal(mx._impl.tendon_capnum, [1, 2])
+    np.testing.assert_array_equal(mx._impl.cap_tendonid, [0, 1, 1])
+    np.testing.assert_array_equal(mx._impl.cap_wrapid, [1, 4, 5])
+    np.testing.assert_allclose(mx._impl.wrap_capstan, m.wrap_capstan)
+
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    dx = mjx.put_data(m, d, impl='jax')
+    d_out = mjx.get_data(m, dx)
+    for attr in ('cap_beta', 'cap_weight', 'ten_tref'):
+      np.testing.assert_allclose(
+          getattr(dx._impl, attr), getattr(d, attr), atol=1e-6
+      )
+      np.testing.assert_allclose(
+          getattr(d_out, attr), getattr(d, attr), atol=1e-6
+      )
+    np.testing.assert_allclose(d_out.ten_Jslip, d.ten_Jslip, atol=1e-6)
+
+  @parameterized.named_parameters(
+      ('poly_stiffness', 'stiffness="10 1 0"', '',
+       'Polynomial tendon stiffness or damping'),
+      ('poly_damping', 'stiffness="10" damping="10 1 0"', '',
+       'Polynomial tendon stiffness or damping'),
+      (
+          'actuator_damping',
+          'name="t" stiffness="10"',
+          '<actuator><general tendon="t" damping="5"/></actuator>',
+          'Actuator damping',
+      ),
+      (
+          'actuator_dampingpoly',
+          'name="t" stiffness="10"',
+          '<actuator><general tendon="t" damping="0 1 0"/></actuator>',
+          'Actuator damping',
+      ),
+  )
+  def test_capstan_not_implemented(self, spatial_attrs, extra_xml, regex):
+    m = mujoco.MjModel.from_xml_string(f"""
+      <mujoco>
+        <worldbody>
+          <body>
+            <joint type="slide" axis="0 0 1"/>
+            <geom size=".05"/>
+            <site name="s0" pos="-1 0 0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <site name="s1" pos="1 0 0"/>
+        </worldbody>
+        <tendon>
+          <spatial {spatial_attrs}>
+            <site site="s0"/>
+            <site site="peg" capstan="0.4"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+        {extra_xml}
+      </mujoco>
+    """)
+    with self.assertRaisesRegex(NotImplementedError, regex):
+      mjx.put_model(m, impl='jax')
+
+  def test_capstan_put_data_row_order(self):
+    """Both C and MJX emit capstan friction rows after scalar tendon rows."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option><flag contact="disable"/></option>
+        <worldbody>
+          <body pos="-1 0 0">
+            <joint type="slide" axis="0 0 1"/>
+            <geom size=".05"/>
+            <site name="a0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <site name="a1" pos="1 0 0"/>
+          <body pos="0 2 0">
+            <joint type="slide" axis="1 0 0"/>
+            <geom size=".05"/>
+            <site name="b0"/>
+          </body>
+          <site name="b1" pos="1 2 0"/>
+        </worldbody>
+        <tendon>
+          <spatial stiffness="10" springlength="0">
+            <site site="a0"/>
+            <site site="peg" capstan="0.4"/>
+            <site site="a1"/>
+          </spatial>
+          <spatial frictionloss="0.3">
+            <site site="b0"/>
+            <site site="b1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.qvel[:] = [1.0, -1.0]
+    mujoco.mj_forward(m, d)
+    expected_types = [
+        mujoco.mjtConstraint.mjCNSTR_FRICTION_TENDON,
+        mujoco.mjtConstraint.mjCNSTR_FRICTION_CAPSTAN,
+    ]
+    self.assertSequenceEqual(list(d.efc_type[: d.nefc]), expected_types)
+
+    mx = mjx.put_model(m, impl='jax')
+    dx = mjx.put_data(m, d, impl='jax')
+    expected_force = [d.efc_force[0], d.efc_force[1]]
+    np.testing.assert_array_equal(dx._impl.efc_type, expected_types)
+    np.testing.assert_allclose(dx._impl.efc_force, expected_force, atol=1e-5)
+    d_out = mjx.get_data(m, dx)
+    np.testing.assert_array_equal(d_out.efc_type, expected_types)
+    np.testing.assert_allclose(d_out.efc_force, expected_force, atol=1e-5)
+    dx = jax.jit(mjx.forward)(mx, dx)
+    np.testing.assert_allclose(dx.qacc, d.qacc, atol=1e-3, rtol=1e-3)
+    np.testing.assert_allclose(dx._impl.efc_force, expected_force, atol=1e-3)
+
+  def test_capstan_get_data_zeroslip(self):
+    """get_data keeps zero-Jslip bends inside active multi-bend tendons."""
+    xml_tpl = """
+      <mujoco>
+        <option jacobian="{jac}"/>
+        <worldbody>
+          <site name="s0" pos="0 1 0"/>
+          <site name="pm" pos="0 0.5 0"/>
+          <site name="p0" pos="0 0 0"/>
+          <site name="s1" pos="1 0 0"/>
+          <body pos="0.5 -0.4 0">
+            <joint name="j0" type="slide" axis="1 0 0"
+                   limited="true" range="-0.1 0.1"/>
+            <geom size="0.05" mass="1"/>
+            <site name="p1"/>
+          </body>
+        </worldbody>
+        <equality>
+          <joint joint1="j0" active="true"/>
+        </equality>
+        <tendon>
+          <spatial name="ten" stiffness="100" springlength="1.0"
+                   tensionref="first">
+            <site site="s0"/>
+            <site site="pm" capstan="0.1"/>
+            <site site="p0" capstan="0.5"/>
+            <site site="p1" capstan="0.5"/>
+            <site site="s1"/>
+          </spatial>
+          <spatial name="ten_drop" stiffness="100">
+            <site site="s0"/>
+            <site site="p0" capstan="0.5"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """
+    for jac in ('dense', 'sparse'):
+      m = mujoco.MjModel.from_xml_string(xml_tpl.format(jac=jac))
+      mx = mjx.put_model(m, impl='jax')
+      d_base = mjx.make_data(mx, impl='jax')
+      d_a = mjx.forward(
+          mx,
+          d_base.replace(
+              qpos=jp.array([0.0]),
+              qvel=jp.array([0.5]),
+              eq_active=jp.array([False]),
+          ),
+      )
+      self.assertEqual(float(d_a._impl.cap_beta[0]), 0.0)
+      self.assertGreater(float(d_a._impl.cap_beta[1]), 0.0)
+      self.assertEqual(float(d_a._impl.ten_Jslip[1, 0]), 0.0)
+      d_out = mjx.get_data(m, d_a)
+      self.assertEqual((d_out.ne, d_out.nf, d_out.nl, d_out.nefc), (0, 2, 0, 2))
+      np.testing.assert_allclose(
+          d_out.efc_force, d_a._impl.efc_force[2:4], atol=1e-5
+      )
+      if jac == 'sparse':
+        # get_data packs efc_J with mju_dense2sparse, omitting explicit zeros
+        # that C mj_addConstraint retains for zero-slip rows ([1, 1]).
+        np.testing.assert_array_equal(d_out.efc_J_rownnz, [0, 1])
+      else:
+        self.assertEqual(float(d_out.efc_J[0]), 0.0)
+        self.assertGreater(abs(float(d_out.efc_J[1])), 0.1)
+        # batched get_data recomputes ne/nf/nl across equality, capstan, limit
+        d_b = mjx.forward(
+            mx,
+            d_base.replace(qpos=jp.array([0.2]), eq_active=jp.array([True])),
+        )
+        d_batch = jax.tree_util.tree_map(lambda a, b: jp.stack([a, b]), d_a, d_b)
+        out_a, out_b = mjx.get_data(m, d_batch)
+        self.assertEqual(
+            (out_a.ne, out_a.nf, out_a.nl, out_a.nefc), (0, 2, 0, 2)
+        )
+        self.assertEqual(
+            (out_b.ne, out_b.nf, out_b.nl, out_b.nefc), (1, 2, 1, 4)
+        )
+
   def test_margin_gap_mesh_not_implemented(self):
     with self.assertRaises(NotImplementedError):
       mjx.put_model(
@@ -624,11 +857,10 @@ class DataIOTest(parameterized.TestCase):
     if not mjx_io.has_cuda_gpu_device():
       self.skipTest('No CUDA GPU device.')
     m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONVEX_OBJECTS)
-    d = mjx.make_data(m, impl='warp', naconmax=9, naccdmax=7, njmax=23, nvmax=8)
+    d = mjx.make_data(m, impl='warp', naconmax=9, naccdmax=7, njmax=23)
     self.assertEqual(d._impl.contact__dist.shape[0], 9)
     self.assertEqual(d._impl.naccdmax, 7)
     self.assertEqual(d._impl.efc__pos.shape[0], 23)
-    self.assertEqual(d._impl.nvmax, 8)
 
   def test_put_data_warp(self):
     if not mjxw.WARP_INSTALLED:
@@ -637,9 +869,8 @@ class DataIOTest(parameterized.TestCase):
       self.skipTest('No CUDA GPU device.')
     m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONVEX_OBJECTS)
     d = mujoco.MjData(m)
-    dx = mjx.put_data(m, d, impl='warp', naccdmax=7, nvmax=8)
+    dx = mjx.put_data(m, d, impl='warp', naccdmax=7)
     self.assertEqual(dx._impl.naccdmax, 7)
-    self.assertEqual(dx._impl.nvmax, 8)
 
   @parameterized.parameters('jax', 'cpp', 'warp')
   def test_put_data(self, impl: str):

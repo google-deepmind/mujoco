@@ -21,9 +21,7 @@
        tab on load: the tape partially peels at the left edge, drapes its free tail over the far
        edge, and hoists the elastically deformed cube cleanly into the air via AL-IPC adhesion. -->
 
-  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" tolerance="1e-6">
-    <flag ipc="enable"/>
-  </option>
+  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" tolerance="1e-6"/>
 
   <statistic center="0.055 0 0.095" extent="0.26"/>
 
@@ -36,6 +34,12 @@
     <material name="plate" rgba=".18 .20 .24 1" specular=".25" shininess=".2"/>
     <material name="handle" rgba=".72 .75 .80 1" specular=".7" shininess=".6"/>
   </asset>
+
+  <default>
+    <flex>
+      <contact ipc="true"/>
+    </flex>
+  </default>
 
   <worldbody>
     <camera name="closeup" pos="0.035 -0.30 0.165" xyaxes="0.99 -0.10 0 0.02 0.24 0.97"/>

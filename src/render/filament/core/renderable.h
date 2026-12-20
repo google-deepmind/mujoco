@@ -52,7 +52,7 @@ inline constexpr float kHorizonFarRatio = 0.70f;
 
 // Returns true if the request's draw mode and settings allow a skybox.
 inline bool ShowsSkybox(const mjrfRenderRequest& request) {
-  return request.skybox &&
+  return request.render_opts.skybox.enable &&
          (request.draw_mode == mjDRAW_MODE_DEFAULT ||
           request.draw_mode == mjDRAW_MODE_DEFAULT_NO_TEXTURES ||
           request.draw_mode == mjDRAW_MODE_ISLANDS);

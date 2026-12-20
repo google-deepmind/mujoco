@@ -3285,6 +3285,33 @@ TEST_F(HfieldParsingTest, DimensionProductOverflowNoData) {
   EXPECT_THAT(error.data(), HasSubstr("hfield nrow*ncol overflows int"));
 }
 
+TEST_F(HfieldParsingTest, TextureMutualExclusion) {
+  static constexpr const char* kCases[] = {
+      R"(
+      <mujoco>
+        <asset>
+          <texture name="g" type="2d" builtin="gradient" width="4" height="4"/>
+          <hfield name="hf" texture="g" file="foo.png" size="1 1 1 0.1"/>
+        </asset>
+      </mujoco>
+      )",
+      R"(
+      <mujoco>
+        <asset>
+          <texture name="g" type="2d" builtin="gradient" width="4" height="4"/>
+          <hfield name="hf" texture="g" elevation="0 1 2 3" size="1 1 1 0.1"/>
+        </asset>
+      </mujoco>
+      )",
+  };
+  for (const char* xml : kCases) {
+    std::array<char, 1024> error;
+    MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+    EXPECT_THAT(model.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr("at most one of"));
+  }
+}
+
 // ------------- test relative frame sensor parsing ----------------------------
 
 using RelativeFrameSensorParsingTest = MujocoTest;

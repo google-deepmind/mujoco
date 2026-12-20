@@ -118,7 +118,6 @@ class AppCallbacks final : public RemoteUi::Callbacks,
   void OnTheme(std::string_view theme) override;
 
   // Session::Callbacks
-  void OnSessionAccepted() override;
   bool ReadyForPayload() override;
   void OnPayload(const StatePayloadView& view) override;
   void OnModelChanged(uint32_t model_crc32) override;
@@ -143,7 +142,8 @@ struct App {
   mjvPerturb perturb;
   mjvCamera camera;
   mjvOption vis_options;
-  mjtByte render_flags[mjNRNDFLAG];
+  mjrDrawMode draw_mode = mjDRAW_MODE_DEFAULT;
+  mjrfRenderOpts render_opts;
 
   // Local camera control (MoveLocalCamera): shared by spectators in a free
   // camera mode and the controller, which maps input with the viewer's input
@@ -271,7 +271,8 @@ void ApplyStatePayload(const StatePayloadView& view) {
   // Physics state. While a new model is downloading, buffer it unconditionally
   // (the current model's state size is the old model's); MainLoopImpl checks
   // the size against the model actually in use right before mj_setState.
-  if (view.physics != nullptr && !g_app.download_status.is_downloading) {
+  if (view.physics != nullptr && g_app.initial_model_loaded &&
+      !g_app.download_status.is_downloading) {
     mjModel* model = g_app.model_holder->model();
     const size_t expected_bytes =
         mj_stateSize(model, view.physics_spec) * sizeof(mjtNum);
@@ -641,26 +642,8 @@ void AppCallbacks::OnTheme(std::string_view theme_name) {
 
 constexpr double kInitialModelRetryDelayMs = 2000.0;
 
-void StartInitialModelDownload() {
-  g_app.next_initial_model_retry_ms = 0.0;
-  g_app.download_status = ModelDownloadStatus{};
-  g_app.download_status.is_downloading = true;
-  EM_ASM({ reloadModel(0); });
-}
-
-void AppCallbacks::OnSessionAccepted() {
-  // Fetch the initial model only after the server admits this browser on
-  // /state so surplus browsers never download /model bytes.
-  if (!g_app.initial_model_loaded && !g_app.download_status.is_downloading) {
-    StartInitialModelDownload();
-  }
-}
-
 bool AppCallbacks::ReadyForPayload() {
-  // Accept payloads once the real model is loaded, or while the initial model
-  // is downloading so the first state frame is buffered for paused simulations.
-  return (g_app.initial_model_loaded || g_app.download_status.is_downloading) &&
-         g_app.model_holder && g_app.model_holder->ok();
+  return g_app.model_holder && g_app.model_holder->ok();
 }
 
 void AppCallbacks::OnPayload(const StatePayloadView& view) {
@@ -669,11 +652,13 @@ void AppCallbacks::OnPayload(const StatePayloadView& view) {
 
 void AppCallbacks::OnModelChanged(uint32_t model_crc32) {
   // Mark downloading immediately so the main loop stops applying state updates
-  // to the old model while the new one downloads asynchronously. The page
-  // loads the bundle from its cache when it was prefetched (synchronously, so
-  // the payload that announced the change already applies to the new model),
-  // and fetches it by crc32 otherwise. The crc32 crosses as a signed int; the
-  // page restores the unsigned value.
+  // to the old (or placeholder) model while the new one downloads
+  // asynchronously. The page loads the bundle from its cache when it was
+  // prefetched (synchronously, so the payload that announced the switch
+  // already applies to the new model), and fetches it by crc32 otherwise. The
+  // crc32 crosses as a signed int; the page restores the unsigned value.
+  g_app.next_initial_model_retry_ms = 0.0;
+  g_app.download_status = ModelDownloadStatus{};
   g_app.download_status.is_downloading = true;
   g_app.state_queue.Clear();
   g_app.batch.ClearStates();
@@ -801,33 +786,8 @@ static mujoco::Renderer::View GetSceneView() {
   }
   view.rel_viewport[1] = (viewport.bottom + 0.5f) / height;
   view.rel_viewport[3] = (viewport.height + 0.5f) / height;
-  if (g_app.render_flags[mjRND_SEGMENT]) {
-    if (g_app.render_flags[mjRND_IDCOLOR]) {
-      view.draw_mode = mjDRAW_MODE_SEGMENTATION_BY_ID;
-    } else {
-      view.draw_mode = mjDRAW_MODE_SEGMENTATION_BY_COLOR;
-    }
-  } else if (g_app.render_flags[mjRND_DEPTH]) {
-    view.draw_mode = mjDRAW_MODE_DEPTH;
-  } else if (g_app.render_flags[mjRND_WIREFRAME]) {
-    view.draw_mode = mjDRAW_MODE_WIREFRAME;
-  } else if (g_app.vis_options.flags[mjVIS_ISLAND]) {
-    view.draw_mode = mjDRAW_MODE_ISLANDS;
-  } else {
-    view.draw_mode = mjDRAW_MODE_DEFAULT;
-  }
-  view.shadows = g_app.render_flags[mjRND_SHADOW];
-  view.reflections = g_app.render_flags[mjRND_REFLECTION];
-  view.skybox = g_app.render_flags[mjRND_SKYBOX];
-  view.haze = g_app.render_flags[mjRND_HAZE];
-  view.post_processing = g_app.render_flags[mjRND_POST_PROCESSING];
-  if (model->vis.headlight.active) {
-    view.headlight = mujoco::Renderer::View::Headlight();
-    view.headlight->color[0] = model->vis.headlight.diffuse[0];
-    view.headlight->color[1] = model->vis.headlight.diffuse[1];
-    view.headlight->color[2] = model->vis.headlight.diffuse[2];
-    view.headlight->intensity = g_app.model_scene->GetHeadlightIntensity();
-  }
+  view.draw_mode = g_app.draw_mode;
+  view.render_opts = g_app.render_opts;
   return view;
 }
 
@@ -837,11 +797,8 @@ static mujoco::Renderer::View GetUxView() {
 
   mujoco::Renderer::View view;
   view.scene = g_app.renderer->GetSceneHandle("ux");
-  view.shadows = false;
-  view.reflections = false;
-  view.skybox = false;
-  view.haze = false;
-  view.post_processing = false;
+  view.render_opts.post_processing = false;
+  view.render_opts.shadow.type = mjSHADOW_TYPE_NONE;
   view.camera.orthographic = true;
   view.camera.pos[0] = 0.0f;
   view.camera.pos[1] = 0.0f;
@@ -925,8 +882,10 @@ void MainLoopImpl() {
       g_app.session.SessionAccepted() &&
       g_app.next_initial_model_retry_ms > 0.0 &&
       emscripten_get_now() >= g_app.next_initial_model_retry_ms) {
-    LOG(Info, "Retrying initial model download...");
-    StartInitialModelDownload();
+    if (std::optional<uint32_t> crc = g_app.session.ModelCrc32()) {
+      LOG(Info, "Retrying initial model download...");
+      g_app.callbacks.OnModelChanged(*crc);
+    }
   }
 
   // Pass the remote UI (/ui) WebSocket state to the session state machine.
@@ -1055,7 +1014,8 @@ void MainLoopImpl() {
         model->opt = rs.opt;
         model->vis = rs.vis;
         model->stat = rs.stat;
-        memcpy(g_app.render_flags, rs.render_flags, mjNRNDFLAG);
+        g_app.render_opts = rs.render_opts;
+        g_app.draw_mode = static_cast<mjrDrawMode>(rs.draw_mode);
       }
       if (!g_app.scratch_state.state.empty()) {
         const size_t expected_size =
@@ -1227,6 +1187,7 @@ void SetupScene(mjModel* m) {
         [](const char* text, float x, float y, float z) {
           mujoco::studio::DrawTextAtInRect(text, x, y, z, g_app.scene_rect);
         });
+    mjrf_modelRenderOpts(&g_app.render_opts, m);
   }
 
   // Upload any CPU-buffered streamed UI textures without GPU handles yet.
@@ -1276,20 +1237,6 @@ void SetupScene(mjModel* m) {
              g_app.spectator_cam_mode == kSpecCamWasd) {
     ApplySpectatorCameraMode(m);
   }
-}
-
-// Standard CRC-32 (ISO-HDLC, poly 0xEDB88320), matching Python's zlib.crc32
-// so the fetched model's checksum can be compared against the crc the Python
-// side stamps into each state payload.
-uint32_t Crc32(const uint8_t* data, size_t len) {
-  uint32_t crc = 0xFFFFFFFFu;
-  for (size_t i = 0; i < len; ++i) {
-    crc ^= data[i];
-    for (int bit = 0; bit < 8; ++bit) {
-      crc = (crc >> 1) ^ (0xEDB88320u & (~(crc & 1u) + 1u));
-    }
-  }
-  return crc ^ 0xFFFFFFFFu;
 }
 
 // Holds assets that the resource providers below resolve without a
@@ -1427,7 +1374,7 @@ uint32_t ParseModelBufferImpl(const char* data, size_t size) {
       }
     }
     if (m) RegisterBundledTextures(m, bundle);
-    const uint32_t crc = Crc32(reinterpret_cast<const uint8_t*>(data), size);
+    const uint32_t crc = mujoco::studio::Crc32(data, size);
     g_app.session.SetModelCrc32(crc);
     LOG(Info, "Model parsed successfully!");
     return crc;
@@ -1456,10 +1403,8 @@ void OnModelDownloadFailed() {
   if (g_app.initial_model_loaded) return;
   g_app.download_status.is_downloading = false;
   g_app.state_queue.Clear();
-  if (g_app.session.SessionAccepted()) {
-    g_app.next_initial_model_retry_ms =
-        emscripten_get_now() + kInitialModelRetryDelayMs;
-  }
+  g_app.next_initial_model_retry_ms =
+      emscripten_get_now() + kInitialModelRetryDelayMs;
 }
 
 void FinishModelLoad() {
@@ -1577,10 +1522,7 @@ void StartApp() {
   // The local UI's theme from the first frame: the one this browser last
   // chose, or dark.
   ApplyTheme(LoadTheme());
-
-  for (int i = 0; i < mjNRNDFLAG; i++) {
-    g_app.render_flags[i] = (mjRNDSTRING[i][1][0] == '1');
-  }
+  mjrf_defaultRenderOpts(&g_app.render_opts);
 
   mjrfContextConfig renderer_config;
   mjrf_defaultContextConfig(&renderer_config);

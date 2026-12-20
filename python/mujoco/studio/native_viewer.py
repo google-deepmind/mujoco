@@ -47,7 +47,6 @@ class NativeViewer(viewer_protocol.Viewer):
       camera: mujoco.MjvCamera | None = None,
       vis_options: mujoco.MjvOption | None = None,
       perturb: mujoco.MjvPerturb | None = None,
-      render_flags: ux.RenderFlags | None = None,
       extra_geoms: list[mujoco.MjvGeom] | None = None,
   ) -> None:
     """Initializes the NativeViewer.
@@ -60,7 +59,6 @@ class NativeViewer(viewer_protocol.Viewer):
       camera: Camera parameters. Internal object is created if None.
       vis_options: Visualization options. Internal object is created if None.
       perturb: Perturbation parameters. Internal object is created if None.
-      render_flags: Render flags. Internal object is created if None.
       extra_geoms: List of extra geoms. Internal list is created if None.
     """
     super().__init__(
@@ -71,7 +69,6 @@ class NativeViewer(viewer_protocol.Viewer):
         camera=camera,
         vis_options=vis_options,
         perturb=perturb,
-        render_flags=render_flags,
         extra_geoms=extra_geoms,
     )
 
@@ -158,19 +155,6 @@ class NativeViewer(viewer_protocol.Viewer):
       )
     self._imgui_bridge.update()
 
-    draw_mode = mjrf.DrawMode.DRAW_MODE_DEFAULT
-    if self.render_flags.flags[mujoco.mjtRndFlag.mjRND_SEGMENT]:
-      if self.render_flags.flags[mujoco.mjtRndFlag.mjRND_IDCOLOR]:
-        draw_mode = mjrf.DrawMode.DRAW_MODE_SEGMENTATION_BY_ID
-      else:
-        draw_mode = mjrf.DrawMode.DRAW_MODE_SEGMENTATION_BY_COLOR
-    elif self.render_flags.flags[mujoco.mjtRndFlag.mjRND_DEPTH]:
-      draw_mode = mjrf.DrawMode.DRAW_MODE_DEPTH
-    elif self.render_flags.flags[mujoco.mjtRndFlag.mjRND_WIREFRAME]:
-      draw_mode = mjrf.DrawMode.DRAW_MODE_WIREFRAME
-    elif self.vis_options.flags[mujoco.mjtVisFlag.mjVIS_ISLAND]:
-      draw_mode = mjrf.DrawMode.DRAW_MODE_ISLANDS
-
     aspect_ratio = width / height if height > 0 else 1.0
     gl_camera = ux.view_camera(self.model, self.data, self.camera, aspect_ratio)
     if self.camera.type != int(mujoco.mjtCamera.mjCAMERA_FREE):
@@ -182,19 +166,8 @@ class NativeViewer(viewer_protocol.Viewer):
         scene='scn',
         target='out' if pixels is not None else '',
         camera=gl_camera,
-        draw_mode=draw_mode,
-        shadows=self.render_flags.flags[mujoco.mjtRndFlag.mjRND_SHADOW],
-        reflections=self.render_flags.flags[mujoco.mjtRndFlag.mjRND_REFLECTION],
-        skybox=self.render_flags.flags[mujoco.mjtRndFlag.mjRND_SKYBOX],
-        haze=self.render_flags.flags[mujoco.mjtRndFlag.mjRND_HAZE],
-        post_processing=self.render_flags.flags[
-            mujoco.mjtRndFlag.mjRND_POST_PROCESSING
-        ],
-        headlight=self.model.vis.headlight.active != 0,
-        headlight_color=tuple(self.model.vis.headlight.diffuse),
-        headlight_intensity=self._model_scene.get_headlight_intensity()
-        if self._model_scene
-        else 0.0,
+        draw_mode=self.draw_mode,
+        render_opts=self.render_opts,
     )
 
     ux_camera = mjrf.Camera(
@@ -213,11 +186,10 @@ class NativeViewer(viewer_protocol.Viewer):
         scene='ux',
         target='out' if pixels is not None else '',
         camera=ux_camera,
-        shadows=False,
-        reflections=False,
-        skybox=False,
-        haze=False,
-        post_processing=False,
+        render_opts=mjrf.RenderOpts(
+            post_processing=False,
+            shadow=mjrf.ShadowOpts(type=mjrf.ShadowType.SHADOW_TYPE_NONE),
+        ),
     )
 
     # ensure output buffer is of right size (in case of window resize)
