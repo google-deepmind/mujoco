@@ -308,7 +308,8 @@ the header comments at the top of `imgui.cpp <https://github.com/ocornut/imgui/b
   dock cleanly into ``studio_app.App``'s dockspaces alongside built-in tools.
 - **Separate data preparation from layout** (``UpdateEvent`` **vs.** ``BuildGuiEvent``): Dear ImGui builds draw command
   lists rather than rasterizing pixels directly. Prepare plot buffers or upload GUI textures via
-  ``self.viewer.upload_image(...)`` during ``UpdateEvent``, and keep ``BuildGuiEvent`` strictly focused on widget
+  ``self.viewer.upload_image(...)`` during ``UpdateEvent`` (pass empty image data such as ``b''`` to free an existing
+  texture and return ``0``), and keep ``BuildGuiEvent`` strictly focused on widget
   submission, naming layout methods ``build_gui`` or ``build_*_gui`` rather than ``render`` or ``draw``. Never run
   simulation steps, file I/O, or blocking calls inside GUI methods.
 - **Runtime IDs** (``##`` **vs.** ``###``): Dear ImGui hashes each window or widget's label string against the current

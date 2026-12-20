@@ -569,7 +569,21 @@ class WebViewer(viewer_protocol.Viewer):
   def upload_image(
       self, tex_id: int, img: str | bytes, width: int, height: int, bpp: int
   ) -> int:
-    """Uploads an image to the browser over the UI stream."""
+    """Uploads an image to the browser over the UI stream.
+
+    A ``tex_id`` of 0 allocates a new texture. Passing an empty ``img`` frees
+    ``tex_id`` if it exists and returns 0.
+
+    Args:
+      tex_id: The texture ID, or 0 to create a new texture.
+      img: The image data as string or bytes, or empty to free ``tex_id``.
+      width: Width of the image in pixels.
+      height: Height of the image in pixels.
+      bpp: Bytes per pixel.
+
+    Returns:
+      The texture ID, or 0 when freed.
+    """
     if isinstance(img, str):
       img = img.encode('latin-1')
     return self._headless_ui.upload_image(tex_id, img, width, height, bpp)

@@ -557,6 +557,11 @@ class Viewer(abc.ABC):
   def upload_image(
       self, tex_id: int, img: str | bytes, width: int, height: int, bpp: int
   ) -> int:
+    """Uploads an image for GUI rendering and returns its texture ID.
+
+    A ``tex_id`` of 0 allocates a new texture. Passing an empty ``img`` frees
+    ``tex_id`` if it exists and returns 0.
+    """
     ...
 
 
