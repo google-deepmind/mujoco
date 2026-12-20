@@ -81,7 +81,7 @@ MJAPI int mju_cholFactorNumeric(mjtNum* L, int n, mjtNum mindiag,
 MJAPI void mju_cholSolveSparse(mjtNum* res, const mjtNum* mat, const mjtNum* vec, int n,
                                const int* rownnz, const int* rowadr, const int* colind);
 
-// sparse reverse-order Cholesky rank-one update: L'*L +/i x*x'; return rank
+// sparse reverse-order Cholesky rank-one update: L'*L +/- x*x'; return rank
 //  x is sparse, change in sparsity pattern of mat is not allowed
 //  scratch: caller-provided workspace of size n, contents ignored
 MJAPI int mju_cholUpdateSparse(mjtNum* mat, const mjtNum* x, int n, int flg_plus,
@@ -134,16 +134,13 @@ MJAPI void mju_solveLU6(mjtNum x[6], const mjtNum LU[36], const mjtNum b[6], con
 // sparse reverse-order LU factorization, assume tree topology (only dofs in index, if given)
 //  LU = L + U; original = (U+I) * L; scratch is size n
 //  clamp pivots with magnitude below mjMINVAL, return first clamped dof index or -1 if none
-int mju_factorLUSparse(mjtNum *LU, int n, int* scratch,
-                       const int *rownnz, const int *rowadr, const int *colind, const int *index);
+int mju_factorLUSparse(mjtNum* LU, int n, int* scratch,
+                       const int* rownnz, const int* rowadr, const int* colind, const int* index);
 
 // solve mat*res=vec given LU factorization of mat (only dofs in index, if given)
-void mju_solveLUSparse(mjtNum *res, const mjtNum *LU, const mjtNum* vec, int n,
-                       const int *rownnz, const int *rowadr, const int* diag, const int *colind,
-                       const int *index);
-
-// solve 3x3 linear system A*x = b using Gaussian elimination
-void mju_solve3(mjtNum x[3], const mjtNum A[9], const mjtNum b[3]);
+void mju_solveLUSparse(mjtNum* res, const mjtNum* LU, const mjtNum* vec, int n,
+                       const int* rownnz, const int* rowadr, const int* diag, const int* colind,
+                       const int* index);
 
 // solve QCQP in 2 dimensions:
 //  min  0.5*x'*A*x + x'*b  s.t.  sum (xi/di)^2 <= r^2
@@ -158,7 +155,8 @@ MJAPI int mju_QCQP3(mjtNum* res, const mjtNum* Ain, const mjtNum* bin, const mjt
 // solve QCQP in n<=5 dimensions:
 //  min  0.5*x'*A*x + x'*b  s.t.  sum (xi/di)^2 <= r^2
 // return 0 if unconstrained, 1 if constrained
-int mju_QCQP(mjtNum* res, const mjtNum* Ain, const mjtNum* bin, const mjtNum* d, mjtNum r, int n);
+MJAPI int mju_QCQP(mjtNum* res, const mjtNum* Ain, const mjtNum* bin, const mjtNum* d,
+                   mjtNum r, int n);
 
 // solve box-constrained Quadratic Program
 //  min 0.5*x'*H*x + x'*g  s.t. lower <= x <=upper

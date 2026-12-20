@@ -565,10 +565,10 @@ def _forward(m: Model, d: Data, skip_sensor: bool = False) -> Data:
   d = fwd_acceleration(m, d)
 
   if d._impl.efc_J.size == 0:  # pyrefly: ignore[missing-attribute]
+    d = constraint.capstan_refresh_tref(m, d)
     d = d.replace(qacc=d.qacc_smooth)
-    return d
-
-  d = named_scope(solver.solve)(m, d)
+  else:
+    d = named_scope(solver.solve)(m, d)
   if not skip_sensor:
     d = sensor.sensor_acc(m, d)
 

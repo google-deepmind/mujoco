@@ -315,8 +315,9 @@ TEST_F(UserVfsTest, Timestamps) {
   // same timestamps
   EXPECT_EQ(mju_isModifiedResource(resource, resource->timestamp), 0);
 
-  // different timestamps
+  // different or null timestamps
   EXPECT_EQ(mju_isModifiedResource(resource, "QQ=="), 1);
+  EXPECT_EQ(mju_isModifiedResource(resource, nullptr), 1);
 
   mju_closeResource(resource);
   mj_deleteVFS(&vfs);
@@ -602,6 +603,51 @@ TEST_F(UserVfsTest, ConcurrentDuplicateBufferMountNoDoubleFree) {
   EXPECT_EQ(success_count.load(), 1);
   EXPECT_EQ(repeated_count.load(), kNumThreads - 1);
 
+  mj_deleteVFS(&vfs);
+}
+
+TEST_F(UserVfsTest, ConcurrentLazyBufferHash) {
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+
+  const std::string content = "concurrent lazy fnv1a hash payload";
+  ASSERT_EQ(mj_addBufferVFS(&vfs, "shared.txt", content.data(), content.size()),
+            0);
+
+  std::uint64_t expected_hash = 0xcbf29ce484222325ULL;
+  for (std::uint8_t b : content) {
+    expected_hash ^= b;
+    expected_hash *= 0x100000001b3ULL;
+  }
+
+  constexpr int kNumThreads = 8;
+  std::atomic<bool> start{false};
+  std::atomic<int> matches{0};
+  std::vector<std::thread> threads;
+  threads.reserve(kNumThreads);
+  for (int i = 0; i < kNumThreads; ++i) {
+    threads.emplace_back([&]() {
+      while (!start.load(std::memory_order_acquire)) {
+      }
+      mjResource* res = mju_openResource("", "shared.txt", &vfs, nullptr, 0);
+      if (res != nullptr) {
+        std::uint64_t actual = 0;
+        mju_decodeBase64(reinterpret_cast<std::uint8_t*>(&actual),
+                         res->timestamp);
+        if (actual == expected_hash &&
+            mju_isModifiedResource(res, res->timestamp) == 0) {
+          matches.fetch_add(1, std::memory_order_relaxed);
+        }
+        mju_closeResource(res);
+      }
+    });
+  }
+  start.store(true, std::memory_order_release);
+  for (auto& t : threads) {
+    t.join();
+  }
+
+  EXPECT_EQ(matches.load(), kNumThreads);
   mj_deleteVFS(&vfs);
 }
 

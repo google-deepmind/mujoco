@@ -48,16 +48,20 @@ struct WireListHeader {
   uint32_t payload_bytes = 0;
 };
 
-// Fixed header at the start of each SerializedList::bytes buffer, followed
-// by 8-byte-aligned sections for vertices (Vert), indices (uint16_t), and
-// draw commands (WireDrawCommand).
+// Fixed 24-byte header at the start of each SerializedList::bytes buffer,
+// followed by 8-byte-aligned sections for vertices (Vert), indices (uint16_t),
+// and draw commands (WireDrawCommand).
 struct SerializedListHeader {
   float ref_pos[2] = {};
   uint32_t vert_count = 0;
   uint32_t idx_count = 0;
   uint32_t command_count = 0;
+  uint32_t flags = 0;
 };
 constexpr size_t kListHeaderBytes = AlignUp8(sizeof(SerializedListHeader));
+
+constexpr uint32_t kAllowedListFlags =
+    DrawList::kFlagStatusBar | DrawList::kFlagOverlay;
 
 // Fixed 36-byte wire representation of a DrawCommand (with no tail padding).
 struct WireDrawCommand {
@@ -69,14 +73,14 @@ struct WireDrawCommand {
 };
 constexpr size_t kWireDrawCommandBytes = 36;
 
-// Layout for version 1.
+// Layout for version 2.
 static_assert(std::endian::native == std::endian::little);
-static_assert(kCodecVersion == 1);
+static_assert(kCodecVersion == 2);
 static_assert(sizeof(MessageHeader) == 8);
 static_assert(offsetof(Hello, header) == 0);
 static_assert(sizeof(Hello) == 8);
 static_assert(offsetof(Input, header) == 0);
-static_assert(sizeof(Input) == 328);
+static_assert(sizeof(Input) == 336);
 static_assert(ImGuiKey_NamedKey_COUNT <= static_cast<int>(Input::kMaxKeys),
               "Increase Input::kMaxKeys for updated Dear ImGui key count");
 static_assert(ImGuiMouseButton_COUNT <= 8,
@@ -90,7 +94,7 @@ static_assert(sizeof(DrawFrame) == 40);
 static_assert(sizeof(Vert) == 12);
 static_assert(std::is_trivially_copyable_v<Vert>);
 static_assert(sizeof(WireListHeader) == 16);
-static_assert(sizeof(SerializedListHeader) == 20);
+static_assert(sizeof(SerializedListHeader) == 24);
 static_assert(sizeof(WireDrawCommand) >= kWireDrawCommandBytes);
 static_assert(offsetof(WireDrawCommand, tex_id) == 0);
 static_assert(offsetof(WireDrawCommand, vtx_offset) == 8);
@@ -305,12 +309,7 @@ bool UnpackSerializedList(const SerializedList& src, DrawList* dst) {
   if (src.bytes.size() < kListHeaderBytes) return false;
   SerializedListHeader prefix;
   std::memcpy(&prefix, src.bytes.data(), sizeof(prefix));
-  // The 4 padding bytes between SerializedListHeader (20B) and kListHeaderBytes
-  // (24B) must be zero.
-  uint32_t header_padding = 0;
-  std::memcpy(&header_padding, src.bytes.data() + sizeof(prefix),
-              sizeof(header_padding));
-  if (header_padding != 0) return false;
+  if ((prefix.flags & ~kAllowedListFlags) != 0) return false;
   if (!AllFinite(prefix.ref_pos, 2)) return false;
 
   // Compute the 8-byte-aligned section sizes and verify that their sum matches
@@ -331,6 +330,7 @@ bool UnpackSerializedList(const SerializedList& src, DrawList* dst) {
 
   // Copy vertices, indices, and draw commands out of their aligned sections.
   dst->group_id = src.group_id;
+  dst->flags = prefix.flags;
   dst->ref_pos[0] = prefix.ref_pos[0];
   dst->ref_pos[1] = prefix.ref_pos[1];
   dst->verts.resize(prefix.vert_count);
@@ -418,7 +418,8 @@ bool HasValidTexturePayload(const Texture& hdr, size_t payload_bytes) {
 }  // namespace
 
 void SerializeDrawData(const ImDrawData* draw_data, int mouse_cursor,
-                       SerializedFrame* out) {
+                       SerializedFrame* out,
+                       std::string_view status_bar_window_name) {
   // 1. Reset `out` and record frame-level cursor and display geometry.
   out->Clear();
   out->mouse_cursor = static_cast<int32_t>(mouse_cursor);
@@ -429,6 +430,10 @@ void SerializeDrawData(const ImDrawData* draw_data, int mouse_cursor,
   out->display_size[0] = draw_data->DisplaySize.x;
   out->display_size[1] = draw_data->DisplaySize.y;
 
+  ImGuiContext* live_ctx = ImGui::GetCurrentContext();
+  const bool have_live_windows =
+      live_ctx != nullptr && draw_data == ImGui::GetDrawData();
+
   std::vector<uint64_t> used_group_ids;
   used_group_ids.reserve(static_cast<size_t>(draw_data->CmdLists.Size));
   out->lists.reserve(static_cast<size_t>(draw_data->CmdLists.Size));
@@ -437,6 +442,24 @@ void SerializeDrawData(const ImDrawData* draw_data, int mouse_cursor,
   for (int n = 0; n < draw_data->CmdLists.Size; ++n) {
     const ImDrawList* cmd_list = draw_data->CmdLists[n];
     if (cmd_list == nullptr) continue;
+
+    uint32_t list_flags = 0;
+    if (have_live_windows) {
+      for (int w = 0; w < live_ctx->Windows.Size; ++w) {
+        const ImGuiWindow* window = live_ctx->Windows[w];
+        if (window->DrawList != cmd_list) continue;
+        const ImGuiWindow* root =
+            window->RootWindow != nullptr ? window->RootWindow : window;
+        if (!status_bar_window_name.empty() && root->Name != nullptr &&
+            status_bar_window_name == root->Name) {
+          list_flags |= DrawList::kFlagStatusBar;
+        } else if ((root->Flags &
+                    (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip)) != 0) {
+          list_flags |= DrawList::kFlagOverlay;
+        }
+        break;
+      }
+    }
 
     // Count draw commands without user callbacks (callbacks hold host function
     // pointers that cannot be sent over the wire).
@@ -483,14 +506,14 @@ void SerializeDrawData(const ImDrawData* draw_data, int mouse_cursor,
         kListHeaderBytes + vert_aligned + idx_aligned + cmd_aligned,
         std::byte{0});
 
-    // Write the 20-byte list header at the start of the buffer (leaving the
-    // trailing 4 alignment bytes zeroed).
+    // Write the 24-byte list header at the start of the buffer.
     SerializedListHeader prefix;
     prefix.ref_pos[0] = ref_x;
     prefix.ref_pos[1] = ref_y;
     prefix.vert_count = vert_count;
     prefix.idx_count = idx_count;
     prefix.command_count = command_count;
+    prefix.flags = list_flags;
     std::memcpy(serialized.bytes.data(), &prefix, sizeof(prefix));
 
     // Quantize vertex positions (relative to `ref_pos` so dragging a window

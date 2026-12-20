@@ -81,6 +81,48 @@ def gain_problem():
   return sequence, params, residual_fn
 
 
+@pytest.mark.parametrize("optimizer", ["scipy", "scipy_parallel_fd", "mujoco"])
+def test_conditioning_keeps_initial_parameters(gain_problem, optimizer):
+  _, params, residual_fn = gain_problem
+  initial = params.as_vector().copy()
+  options = {} if optimizer == "mujoco" else {"diff_step": 0.05}
+
+  fitted, _ = sysid.optimize(
+      params,
+      residual_fn,
+      optimizer=optimizer,
+      check_conditioning=True,
+      verbose=False,
+      **options,
+  )
+
+  np.testing.assert_array_equal(params.as_vector(), initial)
+  np.testing.assert_allclose(fitted.as_vector(), [1.5], atol=1e-6)
+
+
+def test_failed_conditioning_keeps_initial_parameters(gain_problem):
+  _, params, residual_fn = gain_problem
+  initial = params.as_vector().copy()
+
+  def failing_residual(x, working_params):
+    result = residual_fn(x, working_params)
+    if not np.array_equal(x.ravel(), initial):
+      raise RuntimeError("perturbed model could not be evaluated")
+    return result
+
+  with pytest.raises(RuntimeError, match="perturbed model"):
+    sysid.optimize(
+        params,
+        failing_residual,
+        optimizer="scipy",
+        check_conditioning=True,
+        diff_step=0.05,
+        verbose=False,
+    )
+
+  np.testing.assert_array_equal(params.as_vector(), initial)
+
+
 def test_return_pred_all_override_does_not_change_captured_default(
     gain_problem,
 ):
@@ -107,6 +149,36 @@ def test_thread_count_override_preserves_native_residual(gain_problem):
 
   np.testing.assert_array_equal(actual[0], expected[0])
   np.testing.assert_array_equal(actual[1][0][0].data, expected[1][0][0].data)
+
+
+@pytest.mark.parametrize(
+    "weights, expected_gain",
+    [
+        ({"position": 0.0, "velocity": 1.0}, 1.0),
+        ({"position": 1.0, "velocity": 0.0}, 1.5),
+    ],
+)
+def test_sensor_weights_reach_signal_transform(
+    gain_problem, weights, expected_gain
+):
+  """Sensor weights are forwarded from build_residual_fn to modify_residual."""
+  sequence, params, _ = gain_problem
+  transform = sysid.SignalTransform(normalize=False)
+  transform.gain("*", params["gain"], target="predicted")
+  residual_fn = sysid.build_residual_fn(
+      models_sequences=[sequence],
+      modify_residual=transform.apply,
+      sensor_weights=weights,
+      n_threads=1,
+  )
+
+  fitted, result = sysid.optimize(
+      params, residual_fn, optimizer="scipy", verbose=False
+  )
+
+  assert result.success
+  np.testing.assert_allclose(fitted["gain"].value, expected_gain, atol=1e-6)
+  np.testing.assert_allclose(result.fun, 0.0, atol=1e-7)
 
 
 def test_save_results_can_request_all_signals(gain_problem, tmp_path):
@@ -311,3 +383,207 @@ def test_multitrajectory_optimization_recovers_mass(mass_problem, optimizer):
   np.testing.assert_allclose(optimized["mass"].value, [1.0], atol=1e-5)
   assert result.jac.shape[1] == 1
   assert np.isfinite(result.jac).all()
+
+
+@pytest.mark.parametrize("enabled", [["position"], ["x"], ["position", "x"]])
+def test_shared_measurements_do_not_create_spurious_residuals(enabled):
+  """Shared-column measured signals do not duplicate residual columns."""
+  times = np.arange(3.0)
+  data = np.array([[2.0, 3.0], [4.0, 5.0], [6.0, 7.0]])
+  measured = timeseries.TimeSeries.create(
+      times,
+      data,
+      {
+          "position": (timeseries.SignalType.MjSensor, [0, 1]),
+          "x": (timeseries.SignalType.MjSensor, [0]),
+      },
+  )
+  sensors = timeseries.TimeSeries.create(
+      times,
+      np.column_stack([data, data[:, 0]]),
+      {
+          "position": (timeseries.SignalType.MjSensor, [0, 1]),
+          "x": (timeseries.SignalType.MjSensor, [2]),
+      },
+  )
+  state = timeseries.TimeSeries(times, np.empty((3, 0)), {})
+
+  selected, predicted = residual.construct_ts_from_defaults(
+      state,
+      sensors,
+      measured,
+      [(name, timeseries.SignalType.MjSensor) for name in enabled],
+  )
+
+  np.testing.assert_array_equal(predicted.data, selected.data)
+  assert np.sum((predicted.data - selected.data) ** 2) == 0
+
+
+def test_enable_sensors_3d_through_residual():
+  """enable_sensors with a 3-D accelerometer runs cleanly via residual."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="j" type="hinge"/>
+        <geom size="0.1"/>
+        <site name="s" pos="0 0 0"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <accelerometer name="acc" site="s"/>
+      <jointpos name="pos" joint="j"/>
+    </sensor>
+  </mujoco>
+  """)
+  model = spec.compile()
+  initial_state = sysid.create_initial_state(model, np.array([0.2]))
+  times = np.arange(5) * model.opt.timestep
+  control = timeseries.TimeSeries(times, np.zeros((5, 0)))
+  measured = sysid.sysid_rollout(
+      model, mujoco.MjData(model), control, initial_state
+  )[0].sensordata
+  transform = sysid.SignalTransform(normalize=False)
+  transform.enable_sensors(["acc"])
+  seq = sysid.ModelSequences("m", spec, "s", initial_state, control, measured)
+  residual_fn = sysid.build_residual_fn(
+      models_sequences=[seq], modify_residual=transform.apply, n_threads=1
+  )
+  res = residual_fn(np.zeros(0), sysid.ParameterDict())[0][0]
+  assert res.shape == (len(measured) * 3,)
+  np.testing.assert_allclose(res, 0.0, atol=1e-12)
+
+
+def test_custom_modify_residual_distinct_3d_signal_mappings():
+  """Distinct signal_mapping dicts with 3-D ndarray indices compare cleanly."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <worldbody>
+      <body><joint name="j" type="hinge"/><geom size="0.1"/><site name="s"/></body>
+    </worldbody>
+    <sensor><accelerometer name="acc" site="s"/></sensor>
+  </mujoco>
+  """)
+  model = spec.compile()
+  initial_state = sysid.create_initial_state(model, np.array([0.2]))
+  times = np.arange(5) * model.opt.timestep
+  control = timeseries.TimeSeries(times, np.zeros((5, 0)))
+  measured = sysid.sysid_rollout(
+      model, mujoco.MjData(model), control, initial_state
+  )[0].sensordata
+
+  def custom_mod(params, pred, meas, m, return_pred_all, state=None):
+    del params, m, return_pred_all, state
+    pred_s = timeseries.TimeSeries.slice_by_name(pred, ["acc"])
+    meas_s = timeseries.TimeSeries.slice_by_name(meas, ["acc"])
+    assert pred_s.signal_mapping is not meas_s.signal_mapping
+    return meas_s.data - pred_s.data, pred_s, meas_s
+
+  seq = sysid.ModelSequences("m", spec, "s", initial_state, control, measured)
+  residual_fn = sysid.build_residual_fn(
+      models_sequences=[seq], modify_residual=custom_mod, n_threads=1
+  )
+  res = residual_fn(np.zeros(0), sysid.ParameterDict())[0][0]
+  assert res.shape == (len(measured) * 3,)
+  np.testing.assert_allclose(res, 0.0, atol=1e-12)
+
+
+_SLIDE_XML = """
+<mujoco>
+  <option timestep="0.01" gravity="0 0 0"/>
+  <worldbody>
+    <body name="mass">
+      <joint name="slide" type="slide" axis="1 0 0"/>
+      <geom size="0.1" mass="1"/>
+    </body>
+  </worldbody>
+  <actuator><motor name="motor" joint="slide"/></actuator>
+  <sensor>
+    <jointpos name="position" joint="slide"/>
+    <jointvel name="velocity" joint="slide"/>
+  </sensor>
+</mujoco>
+"""
+
+
+def _slide_rollout(model, n_steps=6):
+  initial_state = sysid.create_initial_state(
+      model, np.array([0.2]), np.array([0.1])
+  )
+  times = np.arange(n_steps) * model.opt.timestep
+  control = sysid.TimeSeries(times, np.full((n_steps, 1), 0.5))
+  predicted = sysid.sysid_rollout(
+      model, mujoco.MjData(model), control, initial_state
+  )[0]
+  return initial_state, control, predicted.sensordata
+
+
+def test_default_residual_weights_follow_measured_layout():
+  model = mujoco.MjModel.from_xml_string(_SLIDE_XML)
+  initial_state, control, predicted = _slide_rollout(model)
+  measured = sysid.TimeSeries.from_names(
+      predicted.times,
+      np.column_stack([predicted.data[:, 1] + 1.0, predicted.data[:, 0] + 2.0]),
+      model,
+      names=["velocity", "position"],
+  )
+  trajectory = sysid.SystemTrajectory(
+      model, control, measured, initial_state, state=None
+  )
+
+  res, _, _ = residual.model_residual(
+      np.zeros(0),
+      sysid.ParameterDict(),
+      lambda _: model,
+      trajectory,
+      n_threads=1,
+      sensor_weights={"position": 5.0},
+  )
+
+  scale = np.linalg.norm(measured.data, axis=0) / np.sqrt(2)
+  expected = np.column_stack(
+      [np.ones(len(measured)), np.full(len(measured), 10.0)]
+  )
+  np.testing.assert_allclose(res.reshape(-1, 2), expected / scale, atol=1e-12)
+
+
+def test_shared_column_sensor_weights_not_clobbered():
+  """Absent alias sharing a column must not overwrite a set sensor weight."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <worldbody><body><joint name="j"/><geom size="0.1"/></body></worldbody>
+    <sensor>
+      <jointpos name="s1" joint="j"/>
+      <jointpos name="s2" joint="j"/>
+    </sensor>
+  </mujoco>
+  """)
+  model = spec.compile()
+  initial_state = sysid.create_initial_state(model, np.array([0.2]))
+  times = np.arange(5) * model.opt.timestep
+  control = sysid.TimeSeries(times, np.zeros((5, 0)))
+  shared_map = {
+      "s1": (sysid.SignalType.MjSensor, np.array([0])),
+      "s2": (sysid.SignalType.MjSensor, np.array([0])),
+  }
+  measured = sysid.TimeSeries(times, np.ones((5, 1)), shared_map)
+  seq = sysid.ModelSequences(
+      "m",
+      spec,
+      "s",
+      initial_state,
+      control,
+      measured,
+      allow_missing_sensors=True,
+  )
+  r_unw = sysid.build_residual_fn(models_sequences=[seq], n_threads=1)(
+      np.zeros(0), sysid.ParameterDict()
+  )[0][0]
+  r_w = sysid.build_residual_fn(
+      models_sequences=[seq], n_threads=1, sensor_weights={"s1": 3.0}
+  )(np.zeros(0), sysid.ParameterDict())[0][0]
+  np.testing.assert_allclose(r_w, 3.0 * r_unw)
+  with pytest.raises(ValueError, match="Unknown sensor weight"):
+    sysid.build_residual_fn(
+        models_sequences=[seq], n_threads=1, sensor_weights={"s1_typo": 3.0}
+    )(np.zeros(0), sysid.ParameterDict())

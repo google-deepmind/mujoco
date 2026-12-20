@@ -23,7 +23,7 @@
 #include <mujoco/mjvisualize.h>
 #include <mujoco/mujoco.h>
 #include "engine/engine_sort.h"
-#include "engine/engine_vis_init.h"
+#include "engine/engine_vis_visualize.h"
 #include "render/classic/render_context.h"
 #include "render/classic/render_gl2.h"
 #include "render/classic/render_util.h"
@@ -573,8 +573,11 @@ static void renderGeom(const mjvGeom* geom, int mode, const float* headpos,
       glDisable(GL_TEXTURE_2D);
     }
 
+    // 1D circular flexes have no face mesh; render flexskin as vertex spheres + open cylinders
+    int flexskin = scn->flexskinopt && !scn->flexfaceused[geom->objid];
+
     // vertex spheres
-    if (size[0]>0 && geom->dataid<=0 && scn->flexvertopt &&
+    if (size[0]>0 && geom->dataid<=0 && (scn->flexvertopt || flexskin) &&
         !(scn->flexskinopt && scn->flexfaceused[geom->objid])) {
       for (int v=scn->flexvertadr[geom->objid];
                v<scn->flexvertadr[geom->objid]+scn->flexvertnum[geom->objid]; v++) {
@@ -587,7 +590,7 @@ static void renderGeom(const mjvGeom* geom, int mode, const float* headpos,
     }
 
     // edge cylinders
-    if (size[0]>0 && geom->dataid<=0 && scn->flexedgeopt &&
+    if (size[0]>0 && geom->dataid<=0 && (scn->flexedgeopt || flexskin) &&
         !(scn->flexskinopt && scn->flexfaceused[geom->objid])) {
       for (int e=scn->flexedgeadr[geom->objid];
                e<scn->flexedgeadr[geom->objid]+scn->flexedgenum[geom->objid]; e++) {

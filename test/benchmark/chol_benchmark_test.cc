@@ -22,7 +22,9 @@
 #include "absl/base/attributes.h"
 #include <mujoco/mjdata.h>
 #include <mujoco/mujoco.h>
+#include "src/engine/engine_inline.h"
 #include "src/engine/engine_support.h"
+#include "src/engine/engine_util_misc.h"
 #include "src/engine/engine_util_solve.h"
 #include "src/engine/engine_util_sparse.h"
 #include "test/fixture.h"

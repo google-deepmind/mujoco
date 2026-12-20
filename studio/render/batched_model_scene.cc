@@ -30,6 +30,7 @@
 #include "render/filament/support/model_lights.h"
 #include "render/filament/support/model_renderables.h"
 #include "render/filament/support/model_resources.h"
+#include "studio/render/sdf_section.h"
 #include "studio/sim/batch_view.h"
 #include "studio/sim/batched_model.h"
 #include "studio/ux/interaction.h"
@@ -63,7 +64,7 @@ void FwdKinematicsWithStatic(const mjModel* model, mjData* data) {
     }
   }
   mj_fwdKinematics(model, data);
-  // If mj_wake / mj_wakeTendon called mj_updateSleep, static bodies were reset
+  // If mj_wakePerturbed / mj_wakeTendon called mj_updateSleep, static bodies were reset
   // to mjS_STATIC before mj_kinematics2 and mj_camlight ran; re-run once so
   // static geoms, sites, cameras and lights also reflect the new model fields.
   if (!static_bodies.empty() && data->body_awake[static_bodies[0]] == mjS_STATIC) {
@@ -125,7 +126,9 @@ bool OptionsEqual(const mjvOption& a, const mjvOption& b) {
          std::memcmp(a.flexgroup, b.flexgroup, sizeof(a.flexgroup)) == 0 &&
          std::memcmp(a.skingroup, b.skingroup, sizeof(a.skingroup)) == 0 &&
          std::memcmp(a.flags, b.flags, sizeof(a.flags)) == 0 && a.bvh_depth == b.bvh_depth &&
-         a.flex_layer == b.flex_layer && OffsetsEqual(a.offset, b.offset);
+         a.flex_layer == b.flex_layer && OffsetsEqual(a.offset, b.offset) &&
+         a.sdf_axis == b.sdf_axis && a.sdf_position == b.sdf_position &&
+         a.sdf_opacity == b.sdf_opacity;
 }
 
 // Packs supported fields from `batch.model_fields` into `out` for change
@@ -170,8 +173,8 @@ BatchedModelScene::BatchedModelScene(mjrfContext* ctx, mjrfScene* scene, mjModel
       model_lights_(scene, &model_resources_),
       model_renderables_(std::in_place, scene, &model_resources_),
       model_decorations_(ctx, scene, model),
-      draw_text_at_fn_(std::move(draw_text_at_fn)),
-      offsamples_(model->vis.quality.offsamples) {
+      sdf_section_(ctx, scene, model),
+      draw_text_at_fn_(std::move(draw_text_at_fn)) {
   float clear_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
   const int id = mj_name2id(model, mjOBJ_NUMERIC, "filament.clear_color");
   if (id >= 0 && model->numeric_size[id] == 4) {
@@ -181,17 +184,11 @@ BatchedModelScene::BatchedModelScene(mjrfContext* ctx, mjrfScene* scene, mjModel
     }
   }
   mjrf_setClearColor(ctx, &clear_color[0]);
-  mjrf_configureSceneFromModel(scene, model);
 }
 
 std::optional<mjrCamera> BatchedModelScene::SyncPrimary(
     const mjModel* model, mjData* data, mjrRect viewport, const mjvOption* vis_options,
     const mjvPerturb* perturb, mjvCamera* camera, std::span<const mjvGeom> extra_geoms) {
-  if (model->vis.quality.offsamples != offsamples_) {
-    offsamples_ = model->vis.quality.offsamples;
-    mjrf_setSceneMsaa(scene_, offsamples_);
-  }
-
   if (vis_options) {
     model_lights_.SetOptions(*vis_options);
     model_renderables_->SetOptions(*vis_options);
@@ -210,9 +207,15 @@ std::optional<mjrCamera> BatchedModelScene::SyncPrimary(
 
   model_decorations_.Update(data, vis_options, perturb, camera, viewport,
                             /*draw_text_at_fn=*/nullptr, extra_geoms);
+  sdf_section_.Update(data, vis_options);
   if (draw_text_at_fn_ && camera && viewport.height > 0) {
     const float aspect = static_cast<float>(viewport.width) / static_cast<float>(viewport.height);
-    const mjrCamera gl_camera = ViewCamera(model, data, camera, aspect);
+    mjrCamera gl_camera = ViewCamera(model, data, camera, aspect);
+    if (vis_options != nullptr && camera->type != mjCAMERA_FREE) {
+      gl_camera.pos[0] += vis_options->offset[0];
+      gl_camera.pos[1] += vis_options->offset[1];
+      gl_camera.pos[2] += vis_options->offset[2];
+    }
     model_decorations_.ProjectLabels(gl_camera, viewport, draw_text_at_fn_);
     return gl_camera;
   }
@@ -245,8 +248,9 @@ void BatchedModelScene::Sync(mjModel* model, mjData* data, mjrRect viewport,
   const bool has_active = batch->active_sim >= 0;
 
   // Without an active sim every row is drawn; with one, the others.
-  const bool draw_others = !batch->others_hidden && batch->nsim > (has_active ? 1 : 0) &&
-                           batch->states != nullptr && batch->offsets != nullptr;
+  const bool draw_others = batch->others_visibility != BatchView::OthersVisibility::kHidden &&
+                           batch->nsim > (has_active ? 1 : 0) && batch->states != nullptr &&
+                           batch->offsets != nullptr;
 
   // The active simulation is drawn at its own offset, which replaces any
   // offset in `vis_options`.
@@ -312,7 +316,7 @@ void BatchedModelScene::Sync(mjModel* model, mjData* data, mjrRect viewport,
   } else {
     mjv_defaultOption(&inputs.options);
   }
-  if (batch->others_ghosted) {
+  if (batch->others_visibility == BatchView::OthersVisibility::kTransparent) {
     inputs.options.flags[mjVIS_TRANSPARENT] = 1;
   }
   inputs.vis_alpha = model->vis.map.alpha;

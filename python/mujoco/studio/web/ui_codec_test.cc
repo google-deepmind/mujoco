@@ -656,6 +656,10 @@ TEST(InputTest, EncodeAndDecodeInputAcceptOneValidInputOnly) {
   input.char_count = 1;
   input.mouse_pos[0] = 10.0f;
   input.mouse_pos[1] = 20.0f;
+  input.status_bar_window[0] = 360;
+  input.status_bar_window[1] = 688;
+  input.status_bar_window[2] = 740;
+  input.status_bar_window[3] = 32;
   const auto bytes = [](const Input& in) {
     return std::as_bytes(std::span(&in, 1));
   };
@@ -666,6 +670,10 @@ TEST(InputTest, EncodeAndDecodeInputAcceptOneValidInputOnly) {
   EXPECT_EQ(decoded.header.flags, input.header.flags);
   EXPECT_EQ(decoded.char_count, 1u);
   EXPECT_EQ(decoded.mouse_pos[1], 20.0f);
+  EXPECT_EQ(decoded.status_bar_window[0], 360);
+  EXPECT_EQ(decoded.status_bar_window[1], 688);
+  EXPECT_EQ(decoded.status_bar_window[2], 740);
+  EXPECT_EQ(decoded.status_bar_window[3], 32);
   // The default "no mouse" position (-FLT_MAX) is finite and accepted.
   EXPECT_TRUE(DecodeInput(EncodeInput(Input()), &decoded));
 
@@ -699,6 +707,129 @@ TEST(InputTest, EncodeAndDecodeInputAcceptOneValidInputOnly) {
     in.mouse_wheel[1] = std::numeric_limits<float>::quiet_NaN();
     EXPECT_TRUE(EncodeInput(in).empty());
   });
+}
+
+TEST(DrawFrameTest, TagsStatusBarAndOverlayDrawListsAndRejectsUnknownFlags) {
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280.0f, 720.0f);
+  unsigned char* pixels = nullptr;
+  int w = 0, h = 0;
+  io.Fonts->GetTexDataAsAlpha8(&pixels, &w, &h);
+  io.Fonts->SetTexID(static_cast<ImTextureID>(1));
+  io.AddMousePosEvent(500.0f, 690.0f);
+
+  // Run two frames: Dear ImGui hides a newly-created AlwaysAutoResize tooltip
+  // on Frame 1 while measuring its content size, and emits it on Frame 2.
+  for (int frame = 0; frame < 2; ++frame) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(10, 10));
+    ImGui::SetNextWindowSize(ImVec2(200, 100));
+    ImGui::Begin("Regular");
+    ImGui::TextUnformatted("Body");
+    ImGui::End();
+
+    ImGui::SetNextWindowPos(ImVec2(360, 688));
+    ImGui::SetNextWindowSize(ImVec2(740, 32));
+    ImGui::Begin("StatusBar");
+    ImGui::TextUnformatted("Ready");
+    ImGui::End();
+
+    ImGui::BeginTooltip();
+    ImGui::TextUnformatted("Tip");
+    ImGui::EndTooltip();
+
+    ImGui::Render();
+  }
+  // Without status_bar_window_name, only overlays are tagged.
+  SerializedFrame untagged;
+  SerializeDrawData(ImGui::GetDrawData(), ImGuiMouseCursor_Arrow, &untagged);
+  SerializedFrame serialized;
+  SerializeDrawData(ImGui::GetDrawData(), ImGuiMouseCursor_Arrow, &serialized,
+                    /*status_bar_window_name=*/"StatusBar");
+  ImGui::DestroyContext(ctx);
+
+  {
+    SerializedFrame prev;
+    uint64_t prev_idx = 0;
+    DecodedFrame decoded;
+    bool request_keyframe = false;
+    ASSERT_TRUE(DecodeDrawFrame(EncodeDrawFrame(untagged, 1), &prev, &prev_idx,
+                                &decoded, &request_keyframe));
+    for (const DrawList& list : decoded.lists) {
+      EXPECT_EQ(list.flags & DrawList::kFlagStatusBar, 0u);
+    }
+  }
+
+  SerializedFrame prev;
+  uint64_t prev_idx = 0;
+  DecodedFrame decoded;
+  bool request_keyframe = false;
+  ASSERT_TRUE(DecodeDrawFrame(EncodeDrawFrame(serialized, 1), &prev, &prev_idx,
+                              &decoded, &request_keyframe));
+
+  bool saw_regular = false;
+  bool saw_status_bar = false;
+  bool saw_overlay = false;
+  for (const DrawList& list : decoded.lists) {
+    if (list.flags == 0) saw_regular = true;
+    if ((list.flags & DrawList::kFlagStatusBar) != 0) saw_status_bar = true;
+    if ((list.flags & DrawList::kFlagOverlay) != 0) saw_overlay = true;
+  }
+  EXPECT_TRUE(saw_regular);
+  EXPECT_TRUE(saw_status_bar);
+  EXPECT_TRUE(saw_overlay);
+
+  // Unknown list flag bits (offset 20 inside SerializedListHeader) are
+  // rejected.
+  ASSERT_FALSE(serialized.lists.empty());
+  Poke<uint32_t>(&serialized.lists[0], 20, 1u << 5);
+  EXPECT_FALSE(DecodesAsKeyframe(serialized));
+}
+
+TEST_F(UiCodecTest, PopupChildWindowInheritsOverlayFlag) {
+  for (int frame = 0; frame < 2; ++frame) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(10, 10));
+    ImGui::SetNextWindowSize(ImVec2(200, 100));
+    ImGui::Begin("Regular");
+    if (frame == 0) {
+      ImGui::OpenPopup("TestPopup");
+    }
+    if (ImGui::BeginPopup("TestPopup")) {
+      ImGui::TextUnformatted("PopupHeader");
+      if (ImGui::BeginChild("ScrollArea", ImVec2(120, 60),
+                            ImGuiChildFlags_Borders)) {
+        ImGui::TextUnformatted("ChildItem");
+      }
+      ImGui::EndChild();
+      ImGui::EndPopup();
+    }
+    ImGui::End();
+    ImGui::Render();
+  }
+
+  SerializedFrame serialized;
+  SerializeDrawData(ImGui::GetDrawData(), ImGuiMouseCursor_Arrow, &serialized,
+                    /*status_bar_window_name=*/"StatusBar");
+
+  SerializedFrame prev;
+  uint64_t prev_idx = 0;
+  DecodedFrame decoded;
+  bool request_keyframe = false;
+  ASSERT_TRUE(DecodeDrawFrame(EncodeDrawFrame(serialized, 1), &prev, &prev_idx,
+                              &decoded, &request_keyframe));
+
+  int regular_count = 0;
+  int overlay_count = 0;
+  for (const DrawList& list : decoded.lists) {
+    if (list.flags == 0) ++regular_count;
+    if ((list.flags & DrawList::kFlagOverlay) != 0) ++overlay_count;
+  }
+  EXPECT_EQ(regular_count, 1);
+  // Both the popup window and its BeginChild() draw list must be overlays.
+  EXPECT_EQ(overlay_count, 2);
 }
 
 Bytes TextureMessage(Texture::Action action, Texture::Format format,

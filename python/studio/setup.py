@@ -252,32 +252,55 @@ class BuildCMakeExtension(build_ext.build_ext):
         )
 
   def _copy_studio_assets(self):
-    assets_src = None
+    studio_assets_src = None
     for directory, subdirs, _ in os.walk(os.environ[MUJOCO_PATH]):
       if 'assets' in subdirs:
         candidate = os.path.join(directory, 'assets')
         if os.path.exists(os.path.join(candidate, 'fontawesome-webfont.ttf')):
-          assets_src = candidate
+          studio_assets_src = candidate
           break
 
-    if assets_src:
-      studio_dst = os.path.join(self.build_lib, 'mujoco', 'studio', 'assets')
-      filament_dst = os.path.join(self.build_lib, 'mujoco', 'assets')
-      for dst in (studio_dst, filament_dst):
-        if os.path.exists(dst):
-          shutil.rmtree(dst)
-      for entry in os.scandir(assets_src):
-        if not entry.is_file():
-          continue
-        dst = (
-            filament_dst
-            if entry.name.endswith(('.filamat', '.ktx'))
-            else studio_dst
-        )
-        os.makedirs(dst, exist_ok=True)
-        shutil.copy2(entry.path, os.path.join(dst, entry.name))
+    filament_assets_src = None
+    filament_candidates = []
+    if self._mujoco_library_path:
+      filament_candidates.extend([
+          os.path.join(self._mujoco_library_path, 'Resources', 'assets'),
+          os.path.join(self._mujoco_library_path, 'assets'),
+      ])
+    if studio_assets_src:
+      filament_candidates.append(studio_assets_src)
+    for candidate in filament_candidates:
+      if os.path.exists(os.path.join(candidate, 'pbr.filamat')):
+        filament_assets_src = candidate
+        break
+    if not filament_assets_src:
+      for directory, subdirs, _ in os.walk(os.environ[MUJOCO_PATH]):
+        if 'assets' in subdirs:
+          candidate = os.path.join(directory, 'assets')
+          if os.path.exists(os.path.join(candidate, 'pbr.filamat')):
+            filament_assets_src = candidate
+            break
+
+    studio_dst = os.path.join(self.build_lib, 'mujoco', 'studio', 'assets')
+    filament_dst = os.path.join(self.build_lib, 'mujoco', 'assets')
+    for dst in (studio_dst, filament_dst):
+      if os.path.exists(dst):
+        shutil.rmtree(dst)
+
+    if studio_assets_src:
+      os.makedirs(studio_dst, exist_ok=True)
+      for entry in os.scandir(studio_assets_src):
+        if entry.is_file() and not entry.name.endswith(('.filamat', '.ktx')):
+          shutil.copy2(entry.path, os.path.join(studio_dst, entry.name))
     else:
       print('Warning: Studio assets not found in MUJOCO_PATH. Skipping.')
+
+    if not filament_assets_src:
+      raise RuntimeError('Cannot find Filament assets in MUJOCO_PATH')
+    os.makedirs(filament_dst, exist_ok=True)
+    for entry in os.scandir(filament_assets_src):
+      if entry.is_file() and entry.name.endswith(('.filamat', '.ktx')):
+        shutil.copy2(entry.path, os.path.join(filament_dst, entry.name))
 
   def _configure_cmake(self):
     """Check for CMake."""

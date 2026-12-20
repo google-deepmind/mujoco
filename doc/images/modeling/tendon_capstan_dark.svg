@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1038" height="300" viewBox="0 0 1038 300">
+<rect x="0" y="0" width="338" height="300" rx="10" fill="#262a30"/>
+<text x="14" y="28" font-size="16" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="start">(a) interior site</text>
+<line x1="154" y1="120" x2="154" y2="140" stroke="#7a808a" stroke-width="2.0" stroke-linecap="round"/>
+<line x1="140" y1="140" x2="168" y2="140" stroke="#7a808a" stroke-width="1.8" stroke-linecap="round"/>
+<line x1="143" y1="140" x2="138.5" y2="146.5" stroke="#7a808a" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="148.5" y1="140" x2="144" y2="146.5" stroke="#7a808a" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="154" y1="140" x2="149.5" y2="146.5" stroke="#7a808a" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="159.5" y1="140" x2="155" y2="146.5" stroke="#7a808a" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="165" y1="140" x2="160.5" y2="146.5" stroke="#7a808a" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="154" y1="120" x2="227.29" y2="75" stroke="#8a8f96" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="4,3"/>
+<polygon points="154,120 188.09,99.07 189.08,100.78 189.99,102.54 190.81,104.34 191.54,106.18 192.17,108.05 192.72,109.95 193.17,111.88 193.52,113.82 193.78,115.78 193.94,117.75 194,119.73 193.96,121.71 193.83,123.68 193.6,125.65 193.27,127.6 192.85,129.53 192.33,131.44 191.72,133.32 191.01,135.17 190.22,136.98 189.33,138.75 188.36,140.47 187.31,142.14 186.18,143.76 184.96,145.33 183.67,146.82 182.31,148.26 180.88,149.62 179.38,150.92 177.82,152.13 176.2,153.27 174.53,154.33 172.81,155.3 171.04,156.19 169.23,156.99 167.39,157.69" fill="#64b5f6" stroke="none" opacity="0.11"/>
+<polyline points="188.09,99.07 188.98,100.61 189.81,102.18 190.57,103.79 191.25,105.44 191.87,107.11 192.4,108.81 192.86,110.53 193.24,112.26 193.55,114.02 193.78,115.78 193.93,117.56 193.99,119.34 193.98,121.12 193.9,122.89 193.73,124.67 193.48,126.43 193.15,128.18 192.75,129.91 192.27,131.63 191.72,133.32 191.09,134.98 190.38,136.62 189.61,138.22 188.76,139.79 187.85,141.31 186.87,142.8 185.82,144.24 184.71,145.63 183.54,146.97 182.31,148.26 181.02,149.49 179.69,150.66 178.3,151.78 176.86,152.83 175.37,153.81 173.85,154.73 172.28,155.58 170.68,156.35 169.05,157.06 167.39,157.69" fill="none" stroke="#64b5f6" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="167.39,157.69 173.25,153.28 174.72,157.42" fill="#64b5f6" stroke="#64b5f6" stroke-width="0.5" stroke-linejoin="round"/>
+<text x="205.86" y="143.31" font-size="15" font-family="Helvetica, Arial, sans-serif" font-style="italic" fill="#64b5f6" text-anchor="middle">θ</text>
+<polyline points="40,190 154,120 186.8,212.35" fill="none" stroke="#ef5350" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="40" cy="190" r="4.5" fill="#e6e6e6" stroke="none"/>
+<circle cx="186.8" cy="212.35" r="4.5" fill="#e6e6e6" stroke="none"/>
+<circle cx="154" cy="120" r="7.5" fill="#262a30" stroke="#eeeeee" stroke-width="1.6"/>
+<circle cx="154" cy="120" r="4" fill="#e6e6e6" stroke="none"/>
+<text x="42" y="209" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">origin</text>
+<text x="198.8" y="216.35" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">insertion</text>
+<text x="144" y="101" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="end">site (<tspan font-style="italic">μ</tspan>)</text>
+<text x="81.58" y="139.66" font-size="14" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="end"><tspan font-style="italic">T</tspan><tspan dy="3.2" font-size="9.5" font-style="normal">before</tspan><tspan dy="-3.2">&#8203;</tspan></text>
+<text x="192.4" y="174.17" font-size="14" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="start"><tspan font-style="italic">T</tspan><tspan dy="3.2" font-size="9.5" font-style="normal">after</tspan><tspan dy="-3.2">&#8203;</tspan></text>
+<text x="169" y="257" font-size="14" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="middle"><tspan font-style="italic">e</tspan><tspan dy="-4.5" font-size="9.5">−μθ</tspan><tspan dy="4.5"> ≤ </tspan><tspan font-style="italic">T</tspan><tspan dy="3.2" font-size="9.5">after</tspan><tspan dy="-3.2"> / </tspan><tspan font-style="italic">T</tspan><tspan dy="3.2" font-size="9.5">before</tspan><tspan dy="-3.2"> ≤ </tspan><tspan font-style="italic">e</tspan><tspan dy="-4.5" font-size="9.5">μθ</tspan></text>
+<text x="169" y="281" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">site: holds up to <tspan font-style="italic">e</tspan><tspan dy="-4.2" font-size="9">μθ</tspan><tspan dy="4.2">, then slides</tspan></text>
+<rect x="350" y="0" width="338" height="300" rx="10" fill="#262a30"/>
+<text x="364" y="28" font-size="16" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="start">(b) wrapped geom</text>
+<circle cx="519" cy="140" r="38" fill="#55627f" stroke="#7b8bb0" stroke-width="1.5"/>
+<line x1="519" y1="140" x2="491.74" y2="113.53" stroke="#eeeeee" stroke-width="1.1" stroke-linecap="round" stroke-dasharray="3,2"/>
+<line x1="519" y1="140" x2="546.26" y2="113.53" stroke="#eeeeee" stroke-width="1.1" stroke-linecap="round" stroke-dasharray="3,2"/>
+<polyline points="496.04,117.71 491.86,122.01 487.56,117.83" fill="none" stroke="#eeeeee" stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="541.96,117.71 546.14,122.01 550.44,117.83" fill="none" stroke="#eeeeee" stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="519,140 505.37,126.76 505.97,126.17 506.6,125.61 507.25,125.07 507.93,124.56 508.62,124.08 509.34,123.64 510.08,123.23 510.83,122.85 511.6,122.5 512.39,122.19 513.18,121.91 513.99,121.67 514.81,121.47 515.64,121.3 516.47,121.17 517.31,121.08 518.16,121.02 519,121 519.84,121.02 520.69,121.08 521.53,121.17 522.36,121.3 523.19,121.47 524.01,121.67 524.82,121.91 525.61,122.19 526.4,122.5 527.17,122.85 527.92,123.23 528.66,123.64 529.38,124.08 530.07,124.56 530.75,125.07 531.4,125.61 532.03,126.17 532.63,126.76" fill="#64b5f6" stroke="none" opacity="0.18"/>
+<polyline points="505.37,126.76 505.91,126.23 506.47,125.72 507.05,125.23 507.65,124.76 508.27,124.32 508.91,123.9 509.56,123.51 510.23,123.15 510.91,122.81 511.6,122.5 512.31,122.22 513.02,121.96 513.75,121.74 514.48,121.54 515.22,121.38 515.97,121.24 516.73,121.14 517.48,121.06 518.24,121.02 519,121 519.76,121.02 520.52,121.06 521.27,121.14 522.03,121.24 522.78,121.38 523.52,121.54 524.25,121.74 524.98,121.96 525.69,122.22 526.4,122.5 527.09,122.81 527.77,123.15 528.44,123.51 529.09,123.9 529.73,124.32 530.35,124.76 530.95,125.23 531.53,125.72 532.09,126.23 532.63,126.76" fill="none" stroke="#eeeeee" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="532.63,126.76 527.09,123.78 529.81,121.14" fill="#eeeeee" stroke="#eeeeee" stroke-width="0.5" stroke-linejoin="round"/>
+<polygon points="505.37,126.76 508.19,121.14 510.91,123.78" fill="#eeeeee" stroke="#eeeeee" stroke-width="0.5" stroke-linejoin="round"/>
+<text x="519" y="117" font-size="14" font-family="Helvetica, Arial, sans-serif" font-style="italic" fill="#eeeeee" text-anchor="middle">θ</text>
+<polyline points="499.49,152.19 500.14,153.16 500.83,154.1 501.56,155 502.34,155.86 503.17,156.68 504.03,157.46 504.93,158.2 505.87,158.89 506.85,159.53 507.85,160.12 508.88,160.65 509.94,161.14 511.02,161.57 512.12,161.95 513.24,162.27 514.38,162.53 515.52,162.74 516.68,162.88 517.84,162.97 519,163 520.16,162.97 521.32,162.88 522.48,162.74 523.62,162.53 524.76,162.27 525.88,161.95 526.98,161.57 528.06,161.14 529.12,160.65 530.15,160.12 531.15,159.53 532.13,158.89 533.07,158.2 533.97,157.46 534.83,156.68 535.66,155.86 536.44,155 537.17,154.1 537.86,153.16 538.51,152.19" fill="none" stroke="#66bb6a" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="538.51,152.19 536.75,159.34 532.85,156.91" fill="#66bb6a" stroke="#66bb6a" stroke-width="0.5" stroke-linejoin="round"/>
+<circle cx="519" cy="140" r="6" fill="#262a30" stroke="#66bb6a" stroke-width="1.6"/>
+<circle cx="519" cy="140" r="2" fill="#66bb6a" stroke="none"/>
+<polyline points="400,208 491.74,113.53 492.82,112.46 493.94,111.43 495.1,110.45 496.3,109.52 497.54,108.64 498.81,107.81 500.12,107.02 501.45,106.3 502.81,105.62 504.2,105 505.61,104.44 507.05,103.93 508.5,103.48 509.97,103.09 511.45,102.76 512.95,102.49 514.45,102.27 515.96,102.12 517.48,102.03 519,102 520.52,102.03 522.04,102.12 523.55,102.27 525.05,102.49 526.55,102.76 528.03,103.09 529.5,103.48 530.95,103.93 532.39,104.44 533.8,105 535.19,105.62 536.55,106.3 537.88,107.02 539.19,107.81 540.46,108.64 541.7,109.52 542.9,110.45 544.06,111.43 545.18,112.46 546.26,113.53 638,208" fill="none" stroke="#ef5350" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="400" cy="208" r="4.5" fill="#e6e6e6" stroke="none"/>
+<circle cx="638" cy="208" r="4.5" fill="#e6e6e6" stroke="none"/>
+<circle cx="519" cy="84" r="3.5" fill="#66bb6a" stroke="none"/>
+<text x="529" y="88" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="start">sidesite</text>
+<text x="400" y="227" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">origin</text>
+<text x="638" y="227" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">insertion</text>
+<text x="519" y="195" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="middle">geom (<tspan font-style="italic">μ</tspan>)</text>
+<text x="433.87" y="152.76" font-size="14" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="end"><tspan font-style="italic">T</tspan><tspan dy="3.2" font-size="9.5" font-style="normal">before</tspan><tspan dy="-3.2">&#8203;</tspan></text>
+<text x="604.13" y="152.76" font-size="14" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="start"><tspan font-style="italic">T</tspan><tspan dy="3.2" font-size="9.5" font-style="normal">after</tspan><tspan dy="-3.2">&#8203;</tspan></text>
+<text x="519" y="258" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#66bb6a" text-anchor="middle">geom on a hinge: turns with tendon</text>
+<text x="519" y="281" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">fixed geom: holds up to <tspan font-style="italic">e</tspan><tspan dy="-4.2" font-size="9">μθ</tspan><tspan dy="4.2">, then slides</tspan></text>
+<rect x="700" y="0" width="338" height="300" rx="10" fill="#262a30"/>
+<text x="714" y="28" font-size="16" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="start">(c) multi-bend and tensionref</text>
+<line x1="926" y1="118" x2="926" y2="136" stroke="#7a808a" stroke-width="2.0" stroke-linecap="round"/>
+<line x1="914" y1="136" x2="938" y2="136" stroke="#7a808a" stroke-width="1.8" stroke-linecap="round"/>
+<line x1="917" y1="136" x2="912.5" y2="142.5" stroke="#7a808a" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="921.5" y1="136" x2="917" y2="142.5" stroke="#7a808a" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="926" y1="136" x2="921.5" y2="142.5" stroke="#7a808a" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="930.5" y1="136" x2="926" y2="142.5" stroke="#7a808a" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="935" y1="136" x2="930.5" y2="142.5" stroke="#7a808a" stroke-width="1.2" stroke-linecap="round"/>
+<circle cx="812" cy="128" r="24" fill="#55627f" stroke="#7b8bb0" stroke-width="1.5"/>
+<polyline points="799.28,135.95 799.7,136.58 800.15,137.19 800.63,137.78 801.14,138.34 801.67,138.88 802.24,139.39 802.83,139.87 803.44,140.32 804.07,140.73 804.73,141.12 805.4,141.47 806.09,141.79 806.8,142.07 807.51,142.31 808.24,142.52 808.98,142.69 809.73,142.83 810.48,142.92 811.24,142.98 812,143 812.76,142.98 813.52,142.92 814.27,142.83 815.02,142.69 815.76,142.52 816.49,142.31 817.2,142.07 817.91,141.79 818.6,141.47 819.27,141.12 819.93,140.73 820.56,140.32 821.17,139.87 821.76,139.39 822.33,138.88 822.86,138.34 823.37,137.78 823.85,137.19 824.3,136.58 824.72,135.95" fill="none" stroke="#66bb6a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="824.72,135.95 823.42,141.62 820.19,139.61" fill="#66bb6a" stroke="#66bb6a" stroke-width="0.5" stroke-linejoin="round"/>
+<circle cx="812" cy="128" r="6" fill="#262a30" stroke="#66bb6a" stroke-width="1.6"/>
+<circle cx="812" cy="128" r="2" fill="#66bb6a" stroke="none"/>
+<polyline points="744,208 790.64,117.05 791.08,116.24 791.54,115.45 792.03,114.68 792.56,113.93 793.11,113.2 793.69,112.49 794.29,111.8 794.92,111.14 795.58,110.5 796.26,109.88 796.96,109.3 797.68,108.74 798.43,108.21 799.19,107.7 799.98,107.23 800.78,106.79 801.6,106.37 802.43,105.99 803.27,105.64 804.13,105.33 805,105.04 805.88,104.79 806.77,104.58 807.67,104.39 808.57,104.25 809.48,104.13 810.39,104.05 811.31,104.01 812.22,104 813.14,104.03 814.05,104.09 814.96,104.18 926,118 990,208" fill="none" stroke="#ef5350" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="744" cy="208" r="4.5" fill="#e6e6e6" stroke="none"/>
+<circle cx="990" cy="208" r="4.5" fill="#e6e6e6" stroke="none"/>
+<circle cx="812" cy="90" r="3.5" fill="#66bb6a" stroke="none"/>
+<circle cx="926" cy="118" r="6.8" fill="#262a30" stroke="#eeeeee" stroke-width="1.5"/>
+<circle cx="926" cy="118" r="3.5" fill="#e6e6e6" stroke="none"/>
+<text x="816" y="169" font-size="12.5" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle"><tspan font-style="italic">μ</tspan><tspan dy="3.2" font-size="9.5" font-style="normal">1</tspan><tspan dy="-3.2">&#8203;</tspan>, <tspan font-style="italic">θ</tspan><tspan dy="3.2" font-size="9.5" font-style="normal">1</tspan><tspan dy="-3.2">&#8203;</tspan></text>
+<text x="922" y="160" font-size="12.5" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle"><tspan font-style="italic">μ</tspan><tspan dy="3.2" font-size="9.5" font-style="normal">2</tspan><tspan dy="-3.2">&#8203;</tspan>, <tspan font-style="italic">θ</tspan><tspan dy="3.2" font-size="9.5" font-style="normal">2</tspan><tspan dy="-3.2">&#8203;</tspan></text>
+<text x="756.32" y="166.52" font-size="14" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="end"><tspan font-style="italic">T</tspan><tspan dy="3.2" font-size="9.5" font-style="normal">0</tspan><tspan dy="-3.2">&#8203;</tspan></text>
+<text x="870.48" y="100.09" font-size="14" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="middle"><tspan font-style="italic">T</tspan><tspan dy="3.2" font-size="9.5" font-style="normal">1</tspan><tspan dy="-3.2">&#8203;</tspan></text>
+<text x="971" y="167" font-size="14" font-family="Helvetica, Arial, sans-serif" fill="#eeeeee" text-anchor="start"><tspan font-style="italic">T</tspan><tspan dy="3.2" font-size="9.5" font-style="normal">2</tspan><tspan dy="-3.2">&#8203;</tspan></text>
+<rect x="716" y="50" width="116" height="20" rx="4" fill="#24364a" stroke="#4a749e" stroke-width="1"/>
+<text x="774" y="64" font-size="11.5" font-family="Helvetica, Arial, sans-serif" fill="#64b5f6" text-anchor="middle">tensionref="first"</text>
+<rect x="910" y="50" width="112" height="20" rx="4" fill="#24364a" stroke="#4a749e" stroke-width="1"/>
+<text x="966" y="64" font-size="11.5" font-family="Helvetica, Arial, sans-serif" fill="#64b5f6" text-anchor="middle">tensionref="last"</text>
+<line x1="750" y1="70" x2="764.47" y2="144.14" stroke="#64b5f6" stroke-width="1.25" stroke-linecap="round"/>
+<polygon points="765.32,148.52 762.27,142.8 766,142.07" fill="#64b5f6" stroke="#64b5f6" stroke-width="0.5" stroke-linejoin="round"/>
+<line x1="980" y1="70" x2="962.99" y2="144.65" stroke="#64b5f6" stroke-width="1.25" stroke-linecap="round"/>
+<polygon points="962,149 961.52,142.53 965.23,143.38" fill="#64b5f6" stroke="#64b5f6" stroke-width="0.5" stroke-linejoin="round"/>
+<text x="744" y="227" font-size="12.5" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">origin</text>
+<text x="990" y="227" font-size="12.5" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">insertion</text>
+<text x="869" y="258" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">geom turns on hinge; site holds or slides</text>
+<text x="869" y="281" font-size="13" font-family="Helvetica, Arial, sans-serif" fill="#aaaaaa" text-anchor="middle">default "mean": length-weighted average</text>
+</svg>

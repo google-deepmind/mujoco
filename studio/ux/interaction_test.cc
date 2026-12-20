@@ -930,12 +930,12 @@ TEST_F(PickBatchTest, AppliesPerSimModelFieldsAndRestoresActive) {
 }
 
 TEST_F(PickBatchTest, OthersHiddenPicksActiveSimOnly) {
-  batch_.others_hidden = true;
+  batch_.others_visibility = BatchView::OthersVisibility::kHidden;
   int sim = -1;
   PickResult picked = PickAt(2, 2.0, 0.0, 2.0, &sim);
   EXPECT_EQ(sim, 0);
   EXPECT_EQ(picked.geom, floor_);  // Sim 0's floor behind sim 2's box.
-  batch_.others_hidden = false;
+  batch_.others_visibility = BatchView::OthersVisibility::kVisible;
   EXPECT_EQ(PickAt(2, 2.0, 0.0, 2.0, &sim).body, box_body_);
   EXPECT_EQ(sim, 2);
 }
@@ -1101,8 +1101,8 @@ TEST_F(PickBatchTest, MissSetsSimToMinusOneAndAllowsNullSim) {
   EXPECT_EQ(sim, -1);
   EXPECT_LT(PickAt(0, 0.0, 0.0, 5.0, nullptr).dist, 0);
 
-  // Also check the early-return path when others_hidden is set.
-  batch_.others_hidden = true;
+  // Also check the early-return path when non-active simulations are hidden.
+  batch_.others_visibility = BatchView::OthersVisibility::kHidden;
   sim = 7;
   PickResult solo_miss = PickAt(0, 0.0, 0.0, 5.0, &sim);
   EXPECT_LT(solo_miss.dist, 0);

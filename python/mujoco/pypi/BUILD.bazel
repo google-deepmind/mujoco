@@ -67,8 +67,3 @@ alias(
     name = "pyopengl",
     actual = "@mujoco_pip//pyopengl",
 )
-
-alias(
-    name = "websockets",
-    actual = "@mujoco_pip//websockets",
-)

@@ -959,5 +959,83 @@ TEST_F(MjCollisionBoxTest, CapsuleCenterlineInBoxMatchesConvex) {
   }
 }
 
+TEST_F(MjCollisionBoxTest, CapsuleBoxParallelEdge) {
+  // capsule parallel to box z-edge with both endpoints outside x and y extents
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="box" type="box" size="0.1 0.1 1.0"/>
+      <body pos="0.15 0.15 0.2">
+        <freejoint/>
+        <geom name="capsule" type="capsule" size="0.1 0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  mjtNum expected_dist = 0.05 * std::sqrt(2.0) - 0.1;
+  mjPreContact precon[mjMAXCONPAIR];
+  int num = mjc_CapsuleBox(model.get(), data.get(), precon, 1, 0, 0);
+  EXPECT_EQ(num, 2);
+  for (int i = 0; i < num; i++) {
+    EXPECT_NEAR(precon[i].dist, expected_dist, MjTol(1e-12, 1e-5));
+  }
+  EXPECT_EQ(data->ncon, 2);
+  EXPECT_NEAR(mj_geomDistance(model.get(), data.get(), 0, 1, 1.0, nullptr),
+              expected_dist, MjTol(1e-12, 1e-5));
+
+  // near-parallel tilt where det < mjMINVAL still skips the z-edge
+  mjtNum q_tilt[4];
+  mjtNum xaxis[3] = {1, 0, 0};
+  mju_axisAngle2Quat(q_tilt, xaxis, 1e-8);
+  mju_quat2Mat(data->geom_xmat + 9, q_tilt);
+  int num_tilt = mjc_CapsuleBox(model.get(), data.get(), precon, 1, 0, 0);
+  EXPECT_EQ(num_tilt, 2);
+  for (int i = 0; i < num_tilt; i++) {
+    EXPECT_NEAR(precon[i].dist, expected_dist, MjTol(1e-8, 1e-5));
+  }
+
+#ifndef mjUSESINGLE
+  // near-zero effective margin where thresh^2 < mjMINVAL in float64:
+  // face distance 4e-16 < mjMINVAL prevents the edge loop from replacing
+  // bestdist even when an edge lies at dist == 0
+  constexpr char xml_hyst[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="box" type="box" size="0.1 0.1 0.1"/>
+      <geom name="capsule" type="capsule" size="0.01 0.05"/>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr model_h = LoadModelFromString(xml_hyst, error, sizeof(error));
+  ASSERT_THAT(model_h.get(), NotNull()) << error;
+  MjDataPtr data_h = MakeData(model_h);
+  mj_kinematics(model_h.get(), data_h.get());
+
+  // capsule passes through box edge (0.1, 0, 0.1) with lower endpoint above
+  // the +z face at z = 0.1 + 2e-8 (face dist^2 = 4e-16 < mjMINVAL)
+  mjtNum q[4];
+  mjtNum yaxis[3] = {0, 1, 0};
+  mju_axisAngle2Quat(q, yaxis, mjPI / 2 + 4e-7);
+  mju_quat2Mat(data_h->geom_xmat + 9, q);
+  mjtNum ax[3] = {data_h->geom_xmat[11], data_h->geom_xmat[14],
+                  data_h->geom_xmat[17]};
+  data_h->geom_xpos[3] = 0.1;
+  data_h->geom_xpos[4] = 0.0;
+  data_h->geom_xpos[5] = 0.1;
+  mjtNum end_z = data_h->geom_xpos[5] - 0.05 * ax[2];
+  ASSERT_GT(end_z, 0.1);
+  ASSERT_LT((end_z - 0.1) * (end_z - 0.1), 1e-15);
+
+  int num_h = mjc_CapsuleBox(model_h.get(), data_h.get(), precon, 1, 0, -0.01);
+  EXPECT_GT(num_h, 0);
+#endif
+}
+
 }  // namespace
 }  // namespace mujoco

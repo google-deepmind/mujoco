@@ -473,6 +473,84 @@ TEST_F(SensorTest, PotentialEnergyFreeJointSpring) {
   EXPECT_NEAR(data->sensordata[0], 0.5 * 2 * 14, MjTol(1e-12, 1e-5));
 }
 
+// normalized copy of joint quaternion is used for ball/free spring energy, so
+// scaled and degenerate zero quaternions match mj_passive (zero -> identity)
+TEST_F(SensorTest, PotentialEnergyBallAndFreeUnnormalizedQuat) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag energy="enable"/>
+    </option>
+    <worldbody>
+      <body pos="0 0 0">
+        <joint name="ball" type="ball" stiffness="3"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="1 0 0">
+        <joint name="free" type="free" stiffness="2"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <e_potential/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+
+  // set non-identity quaternion spring references: 0.6 rad about z (ball),
+  // 0.8 rad about y (free)
+  m->qpos_spring[0] = mju_cos(static_cast<mjtNum>(0.3));
+  m->qpos_spring[1] = 0;
+  m->qpos_spring[2] = 0;
+  m->qpos_spring[3] = mju_sin(static_cast<mjtNum>(0.3));
+
+  int fp = m->jnt_qposadr[mj_name2id(m.get(), mjOBJ_JOINT, "free")];
+  m->qpos_spring[fp + 3] = mju_cos(static_cast<mjtNum>(0.4));
+  m->qpos_spring[fp + 4] = 0;
+  m->qpos_spring[fp + 5] = mju_sin(static_cast<mjtNum>(0.4));
+  m->qpos_spring[fp + 6] = 0;
+
+  MjDataPtr d = MakeData(m);
+  mjtNum qball[4] = {static_cast<mjtNum>(0.9), static_cast<mjtNum>(0.3),
+                     static_cast<mjtNum>(-0.2), static_cast<mjtNum>(0.25)};
+  mju_normalize4(qball);
+
+  // unit vs scaled quaternions match
+  mju_copy4(d->qpos, qball);
+  d->qpos[fp + 0] = static_cast<mjtNum>(0.5);
+  mju_copy4(d->qpos + fp + 3, qball);
+  mj_forward(m.get(), d.get());
+  mjtNum unit_energy = d->energy[0];
+  EXPECT_GT(unit_energy, 0);
+
+  for (mjtNum scale : {static_cast<mjtNum>(2.0), static_cast<mjtNum>(0.5)}) {
+    for (int k = 0; k < 4; k++) {
+      d->qpos[k] = scale * qball[k];
+      d->qpos[fp + 3 + k] = scale * qball[k];
+    }
+    mj_forward(m.get(), d.get());
+    EXPECT_NEAR(d->energy[0], unit_energy, MjTol(1e-12, 1e-5));
+  }
+
+  // degenerate zero quaternions resolve to identity via mju_normalize4
+  const mjtNum expected = static_cast<mjtNum>(
+      0.5 * 3 * 0.6 * 0.6 + 0.5 * 2 * (0.5 * 0.5 + 0.8 * 0.8));
+  mju_zero(d->qpos, 4);
+  mju_zero(d->qpos + fp + 3, 4);
+  mj_forward(m.get(), d.get());
+  EXPECT_NEAR(d->energy[0], expected, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(d->sensordata[0], expected, MjTol(1e-12, 1e-5));
+
+  // match explicit identity quaternions
+  d->qpos[0] = 1;
+  d->qpos[fp + 3] = 1;
+  mj_forward(m.get(), d.get());
+  EXPECT_NEAR(d->energy[0], expected, MjTol(1e-12, 1e-5));
+}
+
 // potential energy includes edge springs of 2D and 3D flexes
 TEST_F(SensorTest, FlexEdgeSpringPotentialEnergy2D3D) {
   static constexpr char xml[] = R"(
@@ -581,6 +659,183 @@ TEST_F(SensorTest, FlexEdgeSpringPotentialEnergyInterpolatedSkipped) {
   EXPECT_EQ(d->sensordata[0], 0);
 }
 
+// 1D discrete elastic rod bending and twist potential energy matches the
+// gradient of -qfrc_spring across DER chains, single hinges, and hinge pairs
+TEST_F(SensorTest, FlexRodPotentialEnergy) {
+  constexpr mjtNum kEps = sizeof(mjtNum) == 4 ? static_cast<mjtNum>(1e-3)
+                                              : static_cast<mjtNum>(1e-6);
+
+  auto check_gradient = [&](mjModel* m, mjData* d,
+                            const std::vector<mjtNum>& q0, mjtNum tol_d,
+                            mjtNum tol_f) {
+    mju_copy(d->qpos, q0.data(), m->nq);
+    mju_zero(d->qvel, m->nv);
+    mj_forward(m, d);
+    mjtNum e0 = d->energy[0];
+    EXPECT_GT(e0, 0);
+    EXPECT_MJTNUM_EQ(d->sensordata[0], e0);
+    std::vector<mjtNum> qfrc(d->qfrc_spring, d->qfrc_spring + m->nv);
+    mjtNum max_err = 0;
+    mjtNum max_frc = 0;
+    for (int i = 0; i < m->nv; i++) {
+      mju_copy(d->qpos, q0.data(), m->nq);
+      d->qpos[i] += kEps;
+      mj_forward(m, d);
+      mjtNum ep = d->energy[0];
+
+      mju_copy(d->qpos, q0.data(), m->nq);
+      d->qpos[i] -= kEps;
+      mj_forward(m, d);
+      mjtNum em = d->energy[0];
+
+      mjtNum grad = (ep - em) / (2 * kEps);
+      max_err = mju_max(max_err, mju_abs(grad + qfrc[i]));
+      max_frc = mju_max(max_frc, mju_abs(qfrc[i]));
+    }
+    EXPECT_GT(max_frc, 0);
+    EXPECT_NEAR(max_err / max_frc, 0, MjTol(tol_d, tol_f));
+  };
+
+  // open DER rod chain: box section (anisotropic bending + twist DOFs) + edge
+  // springs, plus a stepped plastic state so reference twist holonomy is active
+  static constexpr char kChainXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" timestep="0.001">
+      <flag contact="disable" energy="enable"/>
+    </option>
+    <worldbody>
+      <flexcomp name="rod" type="grid" count="5 1 1" spacing="0.1 0.1 0.1"
+                dim="1" radius="0.005" mass="0.05">
+        <elasticity young="1e6" section="box" sectionsize="0.015 0.005"/>
+        <edge stiffness="1000"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+    <sensor>
+      <e_potential/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kChainXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_GE(m->flex_bendingadr[0], 0);
+  ASSERT_GT(m->nplastic, 0);
+  MjDataPtr d = MakeData(m);
+
+  // straight reference pose has zero energy
+  mj_forward(m.get(), d.get());
+  EXPECT_NEAR(d->energy[0], 0, MjTol(1e-12, 1e-5));
+
+  // bend and twist the rod, advance one step to anchor the time-parallel frame
+  const mjtNum off[5][3] = {
+      {0, 0, 0},
+      {0, static_cast<mjtNum>(0.012), static_cast<mjtNum>(0.003)},
+      {0, static_cast<mjtNum>(0.018), static_cast<mjtNum>(0.008)},
+      {0, static_cast<mjtNum>(0.009), static_cast<mjtNum>(-0.005)},
+      {0, 0, 0}};
+  for (int v = 0; v < 5; v++) {
+    int j = m->body_jntadr[mj_name2id(m.get(), mjOBJ_BODY,
+                                      ("rod_" + std::to_string(v)).c_str())];
+    int adr = m->jnt_qposadr[j];
+    for (int c = 0; c < 3; c++) {
+      d->qpos[adr + c] = off[v][c];
+    }
+  }
+  for (int j = 0; j < m->njnt; j++) {
+    if (m->jnt_type[j] == mjJNT_HINGE) {
+      d->qpos[m->jnt_qposadr[j]] = static_cast<mjtNum>(0.15 * (j % 4));
+    }
+  }
+  mj_step(m.get(), d.get());
+  std::vector<mjtNum> q_chain(d->qpos, d->qpos + m->nq);
+  check_gradient(m.get(), d.get(), q_chain, 2e-8, 2e-2);
+
+  // pure bending + twist (edge stiffness zero) still contributes
+  m->flex_edgestiffness[0] = 0;
+  check_gradient(m.get(), d.get(), q_chain, 1e-9, 1e-3);
+
+  // gating: disabled spring -> zero energy
+  m->opt.disableflags |= mjDSBL_SPRING;
+  mju_copy(d->qpos, q_chain.data(), m->nq);
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->energy[0], 0);
+  m->opt.disableflags &= ~mjDSBL_SPRING;
+
+  // gating: rigid flex -> zero energy
+  m->flex_rigid[0] = 1;
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->energy[0], 0);
+
+  // non-chain single hinges: two disconnected 3-vertex segments (one straight,
+  // one curved) without twist DOFs
+  static constexpr char kSingleXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag contact="disable" energy="enable"/>
+    </option>
+    <worldbody>
+      <flexcomp name="seg" type="direct" dim="1" radius="0.01" mass="0.06"
+                point="0 0 0  0.1 0 0  0.2 0 0
+                       0 0.3 0  0.1 0.3 0  0.18 0.36 0.02"
+                element="0 1  1 2  3 4  4 5">
+        <elasticity young="1e6"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+    <sensor>
+      <e_potential/>
+    </sensor>
+  </mujoco>
+  )";
+  MjModelPtr m_single = LoadModelFromString(kSingleXml, error, sizeof(error));
+  ASSERT_THAT(m_single.get(), NotNull()) << error;
+  ASSERT_GE(m_single->flex_bendingadr[0], 0);
+  ASSERT_EQ(static_cast<int>(m_single->flex_bending[0]), 2);
+  MjDataPtr d_single = MakeData(m_single);
+  mj_forward(m_single.get(), d_single.get());
+  EXPECT_NEAR(d_single->energy[0], 0, MjTol(1e-12, 1e-5));
+  std::vector<mjtNum> q_single(d_single->qpos, d_single->qpos + m_single->nq);
+  for (int i = 0; i < m_single->nq; i++) {
+    q_single[i] += static_cast<mjtNum>(0.01 * ((i % 3) - 1));
+  }
+  q_single[4] += static_cast<mjtNum>(0.02);
+  q_single[14] += static_cast<mjtNum>(0.015);
+  check_gradient(m_single.get(), d_single.get(), q_single, 2e-9, 2e-3);
+
+  // closed curved loop: hinge pairs with dihedral torsion (mj_rodPair)
+  static constexpr char kLoopXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag contact="disable" energy="enable"/>
+    </option>
+    <worldbody>
+      <flexcomp name="ring" type="circle" count="6 1 1" spacing="0.15 0.15 0.15"
+                dim="1" radius="0.01" mass="0.1">
+        <elasticity young="1e6"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+    <sensor>
+      <e_potential/>
+    </sensor>
+  </mujoco>
+  )";
+  MjModelPtr m_loop = LoadModelFromString(kLoopXml, error, sizeof(error));
+  ASSERT_THAT(m_loop.get(), NotNull()) << error;
+  ASSERT_GE(m_loop->flex_bendingadr[0], 0);
+  ASSERT_GE(m_loop->flex_bending[m_loop->flex_bendingadr[0] + 1 + 3], 0);
+  MjDataPtr d_loop = MakeData(m_loop);
+  mj_forward(m_loop.get(), d_loop.get());
+  EXPECT_NEAR(d_loop->energy[0], 0, MjTol(1e-12, 1e-5));
+  std::vector<mjtNum> q_loop(d_loop->qpos, d_loop->qpos + m_loop->nq);
+  for (int i = 0; i < m_loop->nq; i++) {
+    q_loop[i] +=
+        static_cast<mjtNum>(0.012 * mju_sin(static_cast<mjtNum>(i + 1)));
+  }
+  check_gradient(m_loop.get(), d_loop.get(), q_loop, 2e-9, 2e-3);
+}
+
 TEST_F(SensorTest, KineticEnergy) {
   constexpr char xml[] = R"(
   <mujoco>
@@ -607,6 +862,39 @@ TEST_F(SensorTest, KineticEnergy) {
   mjtNum speed = data->time * mju_norm3(model->opt.gravity);
   EXPECT_NEAR(data->sensordata[0], 0.5 * mass * speed * speed,
               MjTol(1e-7, 1e-2));
+}
+
+// e_kinetic is current with the energy flag enabled (lazy flag cleared)
+TEST_F(SensorTest, KineticEnergyFlagEnabled) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag energy="enable"/>
+    </option>
+    <worldbody>
+      <body>
+        <joint type="slide"/>
+        <geom size=".1" mass="2"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <e_kinetic/>
+    </sensor>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+
+  for (int i = 1; i <= 2; i++) {
+    data->qvel[0] = i;
+    mj_forward(model.get(), data.get());
+    EXPECT_NEAR(data->sensordata[0], i * i, MjTol(1e-12, 1e-5));
+  }
+  for (int i = 1; i <= 2; i++) {
+    data->qvel[0] = i;
+    mj_inverse(model.get(), data.get());
+    EXPECT_NEAR(data->sensordata[0], i * i, MjTol(1e-12, 1e-5));
+  }
 }
 
 TEST_F(SensorTest, PolyStiffnessEnergy) {
@@ -2555,6 +2843,113 @@ TEST_F(SensorTest, TactileSpinningContactVelocity) {
         d->sensordata[1 * ntaxel + j] + d->sensordata[2 * ntaxel + j];
   }
   EXPECT_GT(total_tangent_slip, 0.0);
+}
+
+// Test tactile sensor against a plugin-less SDF geom and a heightfield
+TEST_F(SensorTest, TactileSdfAndHfieldPartner) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="slab" vertex="-.1 -.1 -.05  .1 -.1 -.05  -.1 .1 -.05
+                                 .1 .1 -.05  -.1 -.1 .05  .1 -.1 .05
+                                 -.1 .1 .05  .1 .1 .05"/>
+      <mesh name="taxels" vertex="-.02 -.02 -.01  .02 -.02 -.01
+                                   -.02 .02 -.01  .02 .02 -.01  0 0 .01"/>
+      <hfield name="terrain" nrow="4" ncol="4" size=".5 .5 .02 .05"/>
+    </asset>
+    <worldbody>
+      <geom type="sdf" mesh="slab"/>
+      <geom type="hfield" hfield="terrain" pos="1 0 0"/>
+      <body pos="0 0 .055">
+        <freejoint/>
+        <geom name="pad1" type="box" size=".03 .03 .01"/>
+      </body>
+      <body pos="1 0 .005">
+        <freejoint/>
+        <geom name="pad2" type="box" size=".03 .03 .01"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <tactile name="sdf" geom="pad1" mesh="taxels"/>
+      <tactile name="hfield" geom="pad2" mesh="taxels"/>
+    </sensor>
+  </mujoco>
+  )";
+
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // both pads are in contact
+  int pad1 = mj_name2id(m.get(), mjOBJ_GEOM, "pad1");
+  int pad2 = mj_name2id(m.get(), mjOBJ_GEOM, "pad2");
+  int ncon1 = 0, ncon2 = 0;
+  for (int i = 0; i < d->ncon; i++) {
+    ncon1 += d->contact[i].geom[0] == pad1 || d->contact[i].geom[1] == pad1;
+    ncon2 += d->contact[i].geom[0] == pad2 || d->contact[i].geom[1] == pad2;
+  }
+  ASSERT_GT(ncon1, 0);
+  ASSERT_GT(ncon2, 0);
+
+  // some taxels penetrate the sdf
+  vector sdf = GetSensor(m.get(), d.get(), "sdf");
+  EXPECT_GT(*std::max_element(sdf.begin(), sdf.begin() + 5), 0);
+
+  // heightfield partner is skipped
+  vector hfield = GetSensor(m.get(), d.get(), "hfield");
+  for (mjtNum v : hfield) {
+    EXPECT_EQ(v, 0);
+  }
+}
+
+// Test that touch sensors on a box site and the same box as a mesh site agree
+TEST_F(SensorTest, TouchMeshSite) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="zone" vertex="-.05 -.05 -.06  .05 -.05 -.06  -.05 .05 -.06
+                                .05 .05 -.06  -.05 -.05 -.02  .05 -.05 -.02
+                                -.05 .05 -.02  .05 .05 -.02"/>
+    </asset>
+    <worldbody>
+      <geom type="plane" size="1 1 .1"/>
+      <body pos="0 0 .049">
+        <freejoint/>
+        <geom type="sphere" size=".01" pos=".03 .03 -.04"/>
+        <geom type="sphere" size=".01" pos="-.03 -.03 -.04"/>
+        <geom type="sphere" size=".01" pos=".09 0 -.04"/>
+        <site name="box" type="box" size=".05 .05 .02" pos="0 0 -.04"/>
+        <site name="mesh" type="mesh" mesh="zone"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <touch name="box" site="box"/>
+      <touch name="mesh" site="mesh"/>
+    </sensor>
+  </mujoco>
+  )";
+
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 3);
+
+  // total normal force, the zone excludes one contact
+  mjtNum total = 0;
+  for (int i = 0; i < d->ncon; i++) {
+    mjtNum f[6];
+    mj_contactForce(m.get(), d.get(), i, f);
+    total += f[0];
+  }
+  mjtNum box = GetSensor(m.get(), d.get(), "box")[0];
+  mjtNum mesh = GetSensor(m.get(), d.get(), "mesh")[0];
+  EXPECT_GT(box, 0);
+  EXPECT_LT(box, total);
+  EXPECT_NEAR(mesh, box, MjTol(1e-12, 1e-5));
 }
 
 // Test that contact and touch sensors work with Flex contacts.

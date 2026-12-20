@@ -12,8 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <initializer_list>
+#include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <tuple>
+#include <utility>
+#include <vector>
 #define NAMESPACE ImPlot
 #include "dear_imgui_macros.h"
 #include <implot.h>
@@ -25,11 +35,154 @@
 // NOLINTBEGIN(whitespace/line_length)
 
 namespace py = pybind11;
-using ImString = const char*;
+
+// Non-null C-string wrapper: rejects Python None with TypeError (unlike raw
+// `const char*`, which pybind11 converts from None to nullptr) while forwarding
+// implicitly to `const char*` in C++ calls. Mirrors DearImGuiString in
+// dear_imgui.cc; kept distinct to avoid cross-extension type_caster clashes.
+struct ImPlotString {
+  std::string value;
+  const char* c_str() const { return value.c_str(); }
+  operator const char*() const { return value.c_str(); }  // NOLINT(runtime/explicit)
+};
+
+PYBIND11_NAMESPACE_BEGIN(PYBIND11_NAMESPACE)
+namespace detail {
+template <>
+struct type_caster<ImPlotString> {
+  PYBIND11_TYPE_CASTER(ImPlotString, const_name("str"));
+
+  bool load(handle src, bool convert) {
+    string_caster<std::string> caster;
+    if (!caster.load(src, convert)) {
+      return false;
+    }
+    value.value = std::move(static_cast<std::string&>(caster));
+    return true;
+  }
+
+  static handle cast(const ImPlotString& src, return_value_policy policy,
+                     handle parent) {
+    return string_caster<std::string>::cast(src.value, policy, parent);
+  }
+};
+}  // namespace detail
+PYBIND11_NAMESPACE_END(PYBIND11_NAMESPACE)
+
+using ImString = ImPlotString;
+using ImNullableString = const char*;
 static constexpr const ImVec2 ImVec2_Zero = ImVec2(0.0f, 0.0f);
 static constexpr const ImVec2 ImVec2_One = ImVec2(1.0f, 1.0f);
 static constexpr const ImVec2 ImVec2_NegOne_Zero = ImVec2(-1.0f, 0.0f);
 static constexpr const ImVec4 ImVec4_One = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+
+namespace {
+
+// ImPlot::SetupAxisFormat copies fmt into a 16-byte buffer (15 bytes + NUL) and
+// passes it to vsnprintf with a single double argument.
+void ValidateAxisFormatSpec(const char* fmt) {
+  if (fmt == nullptr) {
+    return;
+  }
+  constexpr size_t kMaxLen = 15;
+  const size_t len = std::strlen(fmt);
+  if (len > kMaxLen) {
+    throw py::value_error("SetupAxisFormat fmt is " + std::to_string(len) +
+                          " bytes; ImPlot allows at most " +
+                          std::to_string(kMaxLen));
+  }
+  bool saw_spec = false;
+  for (const char* p = fmt; (p = std::strchr(p, '%')) != nullptr; ++p) {
+    ++p;
+    if (*p == '%') {
+      continue;
+    }
+    if (saw_spec) {
+      throw py::value_error("SetupAxisFormat fmt '" + std::string(fmt) +
+                            "' allows at most one conversion specifier");
+    }
+    saw_spec = true;
+    p += std::strspn(p, "-+ #0");  // flags
+    p += std::strspn(p, "0123456789");  // width
+    if (*p == '.') {
+      ++p;
+      p += std::strspn(p, "0123456789");  // precision
+    }
+    if (std::string_view("fFeEgGaA").find(*p) == std::string_view::npos) {
+      throw py::value_error(
+          "SetupAxisFormat fmt '" + std::string(fmt) +
+          "' must use only literals, '%%', and at most one floating-point "
+          "specifier (%[flags][width][.precision][fFeEgGaA])");
+    }
+  }
+}
+
+ImPlotSpec MakePlotSpec(
+    int flags, int offset, int stride, size_t count,
+    std::initializer_list<std::pair<const char*, size_t>> arrays) {
+  const int eff_stride =
+      (stride == IMPLOT_AUTO) ? static_cast<int>(sizeof(double)) : stride;
+  if (eff_stride < 0 ||
+      eff_stride % static_cast<int>(sizeof(double)) != 0) {
+    throw py::value_error(
+        "stride must be IMPLOT_AUTO (-1) or a non-negative multiple of " +
+        std::to_string(sizeof(double)) + ", got " + std::to_string(stride));
+  }
+  if (count > static_cast<size_t>(std::numeric_limits<int>::max() / 2)) {
+    throw py::value_error("array length " + std::to_string(count) +
+                          " exceeds supported maximum");
+  }
+  const uint64_t stride_elems =
+      static_cast<uint64_t>(eff_stride) / sizeof(double);
+  const uint64_t required_elems =
+      count == 0 ? 0 : static_cast<uint64_t>(count - 1) * stride_elems + 1;
+  for (const auto& [name, size] : arrays) {
+    if (size < count) {
+      throw py::value_error(std::string(name) + " has " + std::to_string(size) +
+                            " elements, need at least " +
+                            std::to_string(count) + " to match xs");
+    }
+    if (required_elems > size) {
+      throw py::value_error(
+          std::string(name) + " has " + std::to_string(size) +
+          " elements, need at least " + std::to_string(required_elems) +
+          " for count=" + std::to_string(count) +
+          " with stride=" + std::to_string(eff_stride));
+    }
+  }
+  // ImPlot wraps spec.Offset modulo count via ImPosMod, so any int is safe.
+  ImPlotSpec spec;
+  spec.Flags = flags;
+  spec.Offset = offset;
+  spec.Stride = stride;
+  return spec;
+}
+
+void ValidateSubplotRatios(const char* name, const std::vector<float>& ratios,
+                           int count) {
+  if (ratios.size() != static_cast<size_t>(count)) {
+    throw py::value_error(std::string(name) + " must have exactly " +
+                          std::to_string(count) + " elements, got " +
+                          std::to_string(ratios.size()));
+  }
+  float sum = 0.0f;
+  for (int i = 0; i < count; ++i) {
+    const float v = ratios[i];
+    if (!std::isfinite(v) || v < 0.0f) {
+      throw py::value_error(std::string(name) + "[" + std::to_string(i) +
+                            "] must be finite and non-negative, got " +
+                            std::to_string(v));
+    }
+    sum += v;
+  }
+  if (!std::isfinite(sum) || sum <= 0.0f) {
+    throw py::value_error(std::string(name) +
+                          " must have a finite positive sum, got " +
+                          std::to_string(sum));
+  }
+}
+
+}  // namespace
 
 PYBIND11_MODULE(implot, m) {
   // Import dear_imgui to make types like ImVec2 available.
@@ -82,13 +235,26 @@ PYBIND11_MODULE(implot, m) {
   py::implicitly_convertible<py::tuple, ImPlotRange>();
   py::implicitly_convertible<py::list, ImPlotRange>();
 
-//   py::class_<ImPlotRect>(m, "Rect")
-//       .def(py::init<>())
-//       .def(py::init<ImPlotRange, ImPlotRange>(), py::arg("_x"), py::arg("_y"))
-//       .def_readwrite("x", &ImPlotRect::X)
-//       .def_readwrite("y", &ImPlotRect::Y);
+  py::class_<ImPlotRect>(m, "Rect")
+      .def(py::init<>())
+      .def(py::init<double, double, double, double>(),
+           py::arg("x_min"), py::arg("x_max"), py::arg("y_min"), py::arg("y_max"))
+      .def(py::init([](const ImPlotRange& x, const ImPlotRange& y) {
+        return ImPlotRect(x.Min, x.Max, y.Min, y.Max);
+      }), py::arg("x"), py::arg("y"))
+      .def_readwrite("x", &ImPlotRect::X)
+      .def_readwrite("y", &ImPlotRect::Y)
+      .def("Contains", static_cast<bool (ImPlotRect::*)(const ImPlotPoint&) const>(&ImPlotRect::Contains), py::arg("p"))
+      .def("Contains", static_cast<bool (ImPlotRect::*)(double, double) const>(&ImPlotRect::Contains), py::arg("x"), py::arg("y"))
+      .def("Size", &ImPlotRect::Size)
+      .def("Clamp", static_cast<ImPlotPoint (ImPlotRect::*)(const ImPlotPoint&) const>(&ImPlotRect::Clamp), py::arg("p"))
+      .def("Clamp", static_cast<ImPlotPoint (ImPlotRect::*)(double, double) const>(&ImPlotRect::Clamp), py::arg("x"), py::arg("y"))
+      .def("Min", &ImPlotRect::Min)
+      .def("Max", &ImPlotRect::Max);
 
   // Enumerations.
+  // Each enum that defines a C++ *_None value binds "None_" instead of the
+  // reserved Python keyword "None".
 
   py::enum_<ImAxis_>(m, "Axis")
       .value("X1", ImAxis_X1)
@@ -99,7 +265,7 @@ PYBIND11_MODULE(implot, m) {
       .value("Y3", ImAxis_Y3);
 
   py::enum_<ImPlotFlags_>(m, "Flags")
-      .value("None", ImPlotFlags_None)
+      .value("None_", ImPlotFlags_None)
       .value("NoTitle", ImPlotFlags_NoTitle)
       .value("NoLegend", ImPlotFlags_NoLegend)
       .value("NoMouseText", ImPlotFlags_NoMouseText)
@@ -112,7 +278,7 @@ PYBIND11_MODULE(implot, m) {
       .value("CanvasOnly", ImPlotFlags_CanvasOnly);
 
   py::enum_<ImPlotAxisFlags_>(m, "AxisFlags")
-      .value("None", ImPlotAxisFlags_None)
+      .value("None_", ImPlotAxisFlags_None)
       .value("NoLabel", ImPlotAxisFlags_NoLabel)
       .value("NoGridLines", ImPlotAxisFlags_NoGridLines)
       .value("NoTickMarks", ImPlotAxisFlags_NoTickMarks)
@@ -134,7 +300,7 @@ PYBIND11_MODULE(implot, m) {
       .value("AuxDefault", ImPlotAxisFlags_AuxDefault);
 
   py::enum_<ImPlotSubplotFlags_>(m, "SubplotFlags")
-      .value("None", ImPlotSubplotFlags_None)
+      .value("None_", ImPlotSubplotFlags_None)
       .value("NoTitle", ImPlotSubplotFlags_NoTitle)
       .value("NoLegend", ImPlotSubplotFlags_NoLegend)
       .value("NoMenus", ImPlotSubplotFlags_NoMenus)
@@ -148,7 +314,7 @@ PYBIND11_MODULE(implot, m) {
       .value("ColMajor", ImPlotSubplotFlags_ColMajor);
 
   py::enum_<ImPlotLegendFlags_>(m, "LegendFlags")
-      .value("None", ImPlotLegendFlags_None)
+      .value("None_", ImPlotLegendFlags_None)
       .value("NoButtons", ImPlotLegendFlags_NoButtons)
       .value("NoHighlightItem", ImPlotLegendFlags_NoHighlightItem)
       .value("NoHighlightAxis", ImPlotLegendFlags_NoHighlightAxis)
@@ -159,31 +325,31 @@ PYBIND11_MODULE(implot, m) {
       .value("Reverse", ImPlotLegendFlags_Reverse);
 
   py::enum_<ImPlotMouseTextFlags_>(m, "MouseTextFlags")
-      .value("None", ImPlotMouseTextFlags_None)
+      .value("None_", ImPlotMouseTextFlags_None)
       .value("NoAuxAxes", ImPlotMouseTextFlags_NoAuxAxes)
       .value("NoFormat", ImPlotMouseTextFlags_NoFormat)
       .value("ShowAlways", ImPlotMouseTextFlags_ShowAlways);
 
   py::enum_<ImPlotDragToolFlags_>(m, "DragToolFlags")
-      .value("None", ImPlotDragToolFlags_None)
+      .value("None_", ImPlotDragToolFlags_None)
       .value("NoCursors", ImPlotDragToolFlags_NoCursors)
       .value("NoFit", ImPlotDragToolFlags_NoFit)
       .value("NoInputs", ImPlotDragToolFlags_NoInputs)
       .value("Delayed", ImPlotDragToolFlags_Delayed);
 
   py::enum_<ImPlotColormapScaleFlags_>(m, "ColormapScaleFlags")
-      .value("None", ImPlotColormapScaleFlags_None)
+      .value("None_", ImPlotColormapScaleFlags_None)
       .value("NoLabel", ImPlotColormapScaleFlags_NoLabel)
       .value("Opposite", ImPlotColormapScaleFlags_Opposite)
       .value("Invert", ImPlotColormapScaleFlags_Invert);
 
   py::enum_<ImPlotItemFlags_>(m, "ItemFlags")
-      .value("None", ImPlotItemFlags_None)
+      .value("None_", ImPlotItemFlags_None)
       .value("NoLegend", ImPlotItemFlags_NoLegend)
       .value("NoFit", ImPlotItemFlags_NoFit);
 
   py::enum_<ImPlotLineFlags_>(m, "LineFlags")
-      .value("None", ImPlotLineFlags_None)
+      .value("None_", ImPlotLineFlags_None)
       .value("Segments", ImPlotLineFlags_Segments)
       .value("Loop", ImPlotLineFlags_Loop)
       .value("SkipNaN", ImPlotLineFlags_SkipNaN)
@@ -191,50 +357,50 @@ PYBIND11_MODULE(implot, m) {
       .value("Shaded", ImPlotLineFlags_Shaded);
 
   py::enum_<ImPlotScatterFlags_>(m, "ScatterFlags")
-      .value("None", ImPlotScatterFlags_None)
+      .value("None_", ImPlotScatterFlags_None)
       .value("NoClip", ImPlotScatterFlags_NoClip);
 
   py::enum_<ImPlotStairsFlags_>(m, "StairsFlags")
-      .value("None", ImPlotStairsFlags_None)
+      .value("None_", ImPlotStairsFlags_None)
       .value("PreStep", ImPlotStairsFlags_PreStep)
       .value("Shaded", ImPlotStairsFlags_Shaded);
 
   py::enum_<ImPlotShadedFlags_>(m, "ShadedFlags")
-      .value("None", ImPlotShadedFlags_None);
+      .value("None_", ImPlotShadedFlags_None);
 
   py::enum_<ImPlotBarsFlags_>(m, "BarsFlags")
-      .value("None", ImPlotBarsFlags_None)
+      .value("None_", ImPlotBarsFlags_None)
       .value("Horizontal", ImPlotBarsFlags_Horizontal);
 
   py::enum_<ImPlotBarGroupsFlags_>(m, "BarGroupsFlags")
-      .value("None", ImPlotBarGroupsFlags_None)
+      .value("None_", ImPlotBarGroupsFlags_None)
       .value("Horizontal", ImPlotBarGroupsFlags_Horizontal)
       .value("Stacked", ImPlotBarGroupsFlags_Stacked);
 
   py::enum_<ImPlotErrorBarsFlags_>(m, "ErrorBarsFlags")
-      .value("None", ImPlotErrorBarsFlags_None)
+      .value("None_", ImPlotErrorBarsFlags_None)
       .value("Horizontal", ImPlotErrorBarsFlags_Horizontal);
 
   py::enum_<ImPlotStemsFlags_>(m, "StemsFlags")
-      .value("None", ImPlotStemsFlags_None)
+      .value("None_", ImPlotStemsFlags_None)
       .value("Horizontal", ImPlotStemsFlags_Horizontal);
 
   py::enum_<ImPlotInfLinesFlags_>(m, "InfLinesFlags")
-      .value("None", ImPlotInfLinesFlags_None)
+      .value("None_", ImPlotInfLinesFlags_None)
       .value("Horizontal", ImPlotInfLinesFlags_Horizontal);
 
   py::enum_<ImPlotPieChartFlags_>(m, "PieChartFlags")
-      .value("None", ImPlotPieChartFlags_None)
+      .value("None_", ImPlotPieChartFlags_None)
       .value("Normalize", ImPlotPieChartFlags_Normalize)
       .value("IgnoreHidden", ImPlotPieChartFlags_IgnoreHidden)
       .value("Exploding", ImPlotPieChartFlags_Exploding);
 
   py::enum_<ImPlotHeatmapFlags_>(m, "HeatmapFlags")
-      .value("None", ImPlotHeatmapFlags_None)
+      .value("None_", ImPlotHeatmapFlags_None)
       .value("ColMajor", ImPlotHeatmapFlags_ColMajor);
 
   py::enum_<ImPlotHistogramFlags_>(m, "HistogramFlags")
-      .value("None", ImPlotHistogramFlags_None)
+      .value("None_", ImPlotHistogramFlags_None)
       .value("Horizontal", ImPlotHistogramFlags_Horizontal)
       .value("Cumulative", ImPlotHistogramFlags_Cumulative)
       .value("Density", ImPlotHistogramFlags_Density)
@@ -242,20 +408,20 @@ PYBIND11_MODULE(implot, m) {
       .value("ColMajor", ImPlotHistogramFlags_ColMajor);
 
   py::enum_<ImPlotDigitalFlags_>(m, "DigitalFlags")
-      .value("ImPlotNone", ImPlotDigitalFlags_None);
+      .value("None_", ImPlotDigitalFlags_None);
 
   py::enum_<ImPlotImageFlags_>(m, "ImageFlags")
-      .value("None", ImPlotImageFlags_None);
+      .value("None_", ImPlotImageFlags_None);
 
   py::enum_<ImPlotTextFlags_>(m, "TextFlags")
-      .value("None", ImPlotTextFlags_None)
+      .value("None_", ImPlotTextFlags_None)
       .value("Vertical", ImPlotTextFlags_Vertical);
 
   py::enum_<ImPlotDummyFlags_>(m, "DummyFlags")
-      .value("None", ImPlotDummyFlags_None);
+      .value("None_", ImPlotDummyFlags_None);
 
   py::enum_<ImPlotCond_>(m, "Cond")
-      .value("None", ImPlotCond_None)
+      .value("None_", ImPlotCond_None)
       .value("Always", ImPlotCond_Always)
       .value("Once", ImPlotCond_Once);
 
@@ -306,7 +472,7 @@ PYBIND11_MODULE(implot, m) {
       .value("ImPlotScale_SymLog", ImPlotScale_SymLog);
 
   py::enum_<ImPlotMarker_>(m, "Marker")
-      .value("None", ImPlotMarker_None)
+      .value("None_", ImPlotMarker_None)
       .value("Circle", ImPlotMarker_Circle)
       .value("Square", ImPlotMarker_Square)
       .value("Diamond", ImPlotMarker_Diamond)
@@ -333,109 +499,128 @@ PYBIND11_MODULE(implot, m) {
 
   DEF3(BeginPlot, (ImString, title_id, ), (const ImVec2&, size, = ImVec2_NegOne_Zero), (ImPlotFlags, flags, = 0));
   DEF0(EndPlot);
-  DEF7(BeginSubplots, (ImString, title_id, ), (int, rows, ), (int, cols, ), (const ImVec2&, size, ), (ImPlotSubplotFlags, flags, = 0), (float*, row_ratios, = nullptr), (float*, col_ratios, = nullptr));
+  // Returns bool for ergonomics in conditionals; ImPlot's write-back of dragged
+  // ratios into the by-value buffers is discarded (see docstring).
+  m.def(
+      "BeginSubplots",
+      [](ImString title_id, int rows, int cols, const ImVec2& size,
+         ImPlotSubplotFlags flags,
+         std::optional<std::vector<float>> row_ratios,
+         std::optional<std::vector<float>> col_ratios) {
+        if (rows <= 0 || cols <= 0) {
+          throw py::value_error("rows and cols must be positive, got rows=" +
+                                std::to_string(rows) + ", cols=" +
+                                std::to_string(cols));
+        }
+        if (rows > std::numeric_limits<int>::max() / cols) {
+          throw py::value_error("rows * cols overflows int, got rows=" +
+                                std::to_string(rows) + ", cols=" +
+                                std::to_string(cols));
+        }
+        if (row_ratios.has_value()) {
+          ValidateSubplotRatios("row_ratios", *row_ratios, rows);
+        }
+        if (col_ratios.has_value()) {
+          ValidateSubplotRatios("col_ratios", *col_ratios, cols);
+        }
+        return ImPlot::BeginSubplots(
+            title_id, rows, cols, size, flags,
+            row_ratios.has_value() ? row_ratios->data() : nullptr,
+            col_ratios.has_value() ? col_ratios->data() : nullptr);
+      },
+      py::arg("title_id"), py::arg("rows"), py::arg("cols"), py::arg("size"),
+      py::arg("flags") = 0, py::arg("row_ratios") = std::nullopt,
+      py::arg("col_ratios") = std::nullopt,
+      "Begin a grid of subplots. When provided, row_ratios and col_ratios "
+      "are applied as read-only per-frame overrides (splitter drags are not "
+      "written back); pass them only on the initial frame for interactive "
+      "resizing, or combine with SubplotFlags.NoResize.");
   DEF0(EndSubplots);
-  DEF3(SetupAxis, (ImAxis, axis, ), (ImString, label, = nullptr), (ImPlotAxisFlags, flags, = 0));
+  DEF3(SetupAxis, (ImAxis, axis, ), (ImNullableString, label, = nullptr), (ImPlotAxisFlags, flags, = 0));
   DEF4(SetupAxisLimits, (ImAxis, axis, ), (double, v_min, ), (double, v_max, ), (ImPlotCond, cond, = ImPlotCond_Once));
-  DEF4_F(SetupAxisTicks, (ImAxis, axis, ), (std::vector<double>, values, ), (std::vector<std::string>, labels, ), (bool, keep_default, = false), {
+  DEF4_F(SetupAxisTicks, (ImAxis, axis, ), (const std::vector<double>&, values, ), (const std::vector<std::string>&, labels, = std::vector<std::string>()), (bool, keep_default, = false), {
+    if (!labels.empty() && labels.size() < values.size()) {
+      throw py::value_error("labels must be empty or have at least " +
+                            std::to_string(values.size()) + " elements, got " +
+                            std::to_string(labels.size()));
+    }
+    if (values.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+      throw py::value_error("values length " + std::to_string(values.size()) +
+                            " exceeds max int");
+    }
     std::vector<const char*> c_labels;
     c_labels.reserve(labels.size());
     for (const auto& l : labels) {
       c_labels.push_back(l.c_str());
     }
-    ImPlot::SetupAxisTicks(axis, values.data(), values.size(), c_labels.empty() ? nullptr : c_labels.data(), keep_default);
+    ImPlot::SetupAxisTicks(axis, values.data(), static_cast<int>(values.size()), c_labels.empty() ? nullptr : c_labels.data(), keep_default);
   });
-  DEF3(SetupAxisLinks, (ImAxis, axis, ), (double*, link_min, ), (double*, link_max, ));
-  DEF2(SetupAxisFormat, (ImAxis, axis, ), (ImString, fmt, ));
+  // SetupAxisLinks and SetNextAxisLinks are intentionally omitted: ImPlot
+  // retains the raw double* pointers until EndPlot(), which cannot be safely
+  // backed by immutable Python floats. Use BeginSubplots() with
+  // SubplotFlags.LinkRows/LinkCols/LinkAllX/LinkAllY instead.
+  DEF2_F(SetupAxisFormat, (ImAxis, axis, ), (ImNullableString, fmt, ), {
+    ValidateAxisFormatSpec(fmt);
+    ImPlot::SetupAxisFormat(axis, fmt);
+  });
   DEF2(SetupAxisScale, (ImAxis, axis, ), (ImPlotScale, scale, ));
   DEF3(SetupAxisLimitsConstraints, (ImAxis, axis, ), (double, v_min, ), (double, v_max, ));
   DEF3(SetupAxisZoomConstraints, (ImAxis, axis, ), (double, z_min, ), (double, z_max, ));
-  DEF4(SetupAxes, (ImString, x_label, ), (ImString, y_label, ), (ImPlotAxisFlags, x_flags, = 0), (ImPlotAxisFlags, y_flags, = 0));
+  DEF4(SetupAxes, (ImNullableString, x_label, ), (ImNullableString, y_label, ), (ImPlotAxisFlags, x_flags, = 0), (ImPlotAxisFlags, y_flags, = 0));
   DEF5(SetupAxesLimits, (double, x_min, ), (double, x_max, ), (double, y_min, ), (double, y_max, ), (ImPlotCond, cond, = ImPlotCond_Once));
   DEF2(SetupLegend, (ImPlotLocation, location, ), (ImPlotLegendFlags, flags, = 0));
   DEF2(SetupMouseText, (ImPlotLocation, location, ), (ImPlotMouseTextFlags, flags, = 0));
   DEF0(SetupFinish);
   DEF4(SetNextAxisLimits, (ImAxis, axis, ), (double, v_min, ), (double, v_max, ), (ImPlotCond, cond, = ImPlotCond_Once));
-  DEF3(SetNextAxisLinks, (ImAxis, axis, ), (double*, link_min, ), (double*, link_max, ));
   DEF1(SetNextAxisToFit, (ImAxis, axis, ));
   DEF5(SetNextAxesLimits, (double, x_min, ), (double, x_max, ), (double, y_min, ), (double, y_max, ), (ImPlotCond, cond, = ImPlotCond_Once));
   DEF0_F(SetNextAxesToFit, {
     return ImPlot::SetNextAxesToFit();
   });
-  DEF6_F(PlotLine, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (ImPlotLineFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotLine(label_id, xs.data(), ys.data(), xs.size(), spec);
+  DEF6_F(PlotLine, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (ImPlotLineFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotLine(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF6_F(PlotScatter, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (ImPlotScatterFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotScatter(label_id, xs.data(), ys.data(), xs.size(), spec);
+  DEF6_F(PlotScatter, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (ImPlotScatterFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotScatter(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF6_F(PlotStairs, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (ImPlotStairsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotStairs(label_id, xs.data(), ys.data(), xs.size(), spec);
+  DEF6_F(PlotStairs, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (ImPlotStairsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotStairs(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF7_F(PlotShaded, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (double, yref, = 0), (ImPlotShadedFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotShaded(label_id, xs.data(), ys.data(), xs.size(), yref, spec);
+  DEF7_F(PlotShaded, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (double, yref, = 0), (ImPlotShadedFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotShaded(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), yref, spec);
   });
-  DEF7_F(PlotShaded, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys1, ), (std::vector<double>, ys2, ), (ImPlotShadedFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotShaded(label_id, xs.data(), ys1.data(), ys2.data(), xs.size(), spec);
+  DEF7_F(PlotShaded, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys1, ), (const std::vector<double>&, ys2, ), (ImPlotShadedFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys1", ys1.size()}, {"ys2", ys2.size()}});
+    return ImPlot::PlotShaded(label_id, xs.data(), ys1.data(), ys2.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF7_F(PlotBars, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (double, bar_size, ), (ImPlotBarsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotBars(label_id, xs.data(), ys.data(), xs.size(), bar_size, spec);
+  DEF7_F(PlotBars, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (double, bar_size, ), (ImPlotBarsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotBars(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), bar_size, spec);
   });
-  DEF7_F(PlotErrorBars, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (std::vector<double>, err, ), (ImPlotErrorBarsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotErrorBars(label_id, xs.data(), ys.data(), err.data(), xs.size(), spec);
+  DEF7_F(PlotErrorBars, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (const std::vector<double>&, err, ), (ImPlotErrorBarsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}, {"err", err.size()}});
+    return ImPlot::PlotErrorBars(label_id, xs.data(), ys.data(), err.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF8_F(PlotErrorBars, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (std::vector<double>, neg, ), (std::vector<double>, pos, ), (ImPlotErrorBarsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotErrorBars(label_id, xs.data(), ys.data(), neg.data(), pos.data(), xs.size(), spec);
+  DEF8_F(PlotErrorBars, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (const std::vector<double>&, neg, ), (const std::vector<double>&, pos, ), (ImPlotErrorBarsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}, {"neg", neg.size()}, {"pos", pos.size()}});
+    return ImPlot::PlotErrorBars(label_id, xs.data(), ys.data(), neg.data(), pos.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF7_F(PlotStems, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (double, ref, = 0), (ImPlotStemsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotStems(label_id, xs.data(), ys.data(), xs.size(), ref, spec);
+  DEF7_F(PlotStems, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (double, ref, = 0), (ImPlotStemsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotStems(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), ref, spec);
   });
-  DEF6_F(PlotDigital, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (ImPlotDigitalFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotDigital(label_id, xs.data(), ys.data(), xs.size(), spec);
+  DEF6_F(PlotDigital, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (ImPlotDigitalFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotDigital(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF8_F(PlotImage, (ImString, label_id, ), (ImTextureRef, tex_ref, ), (const ImPlotPoint&, bounds_min, ), (const ImPlotPoint&, bounds_max, ), (const ImVec2&, uv0, = ImVec2_Zero), (const ImVec2&, uv1, = ImVec2_One), (const ImVec4&, tint_col, = ImVec4_One), (ImPlotImageFlags, flags, = 0), {
+  DEF8_F(PlotImage, (ImString, label_id, ), (ImTextureID, tex_ref, ), (const ImPlotPoint&, bounds_min, ), (const ImPlotPoint&, bounds_max, ), (const ImVec2&, uv0, = ImVec2_Zero), (const ImVec2&, uv1, = ImVec2_One), (const ImVec4&, tint_col, = ImVec4_One), (ImPlotImageFlags, flags, = 0), {
     ImPlotSpec spec;
     spec.Flags = flags;
-    return ImPlot::PlotImage(label_id, tex_ref, bounds_min, bounds_max, uv0, uv1, tint_col, spec);
+    return ImPlot::PlotImage(label_id, ImTextureRef(tex_ref), bounds_min, bounds_max, uv0, uv1, tint_col, spec);
   });
   DEF5_F(PlotText, (ImString, text, ), (double, x, ), (double, y, ), (const ImVec2&, pix_offset, = ImVec2_Zero), (ImPlotTextFlags, flags, = 0), {
     ImPlotSpec spec;
@@ -447,21 +632,45 @@ PYBIND11_MODULE(implot, m) {
     spec.Flags = flags;
     return ImPlot::PlotDummy(label_id, spec);
   });
-  DEF9(DragPoint, (int, id, ), (double*, x, ), (double*, y, ), (const ImVec4&, col, ), (float, size, = 4), (ImPlotDragToolFlags, flags, = 0), (bool*, out_clicked, = nullptr), (bool*, out_hovered, = nullptr), (bool*, out_held, = nullptr));
-  DEF8(DragLineX, (int, id, ), (double*, x, ), (const ImVec4&, col, ), (float, thickness, = 1), (ImPlotDragToolFlags, flags, = 0), (bool*, out_clicked, = nullptr), (bool*, out_hovered, = nullptr), (bool*, out_held, = nullptr));
-  DEF8(DragLineY, (int, id, ), (double*, y, ), (const ImVec4&, col, ), (float, thickness, = 1), (ImPlotDragToolFlags, flags, = 0), (bool*, out_clicked, = nullptr), (bool*, out_hovered, = nullptr), (bool*, out_held, = nullptr));
-  DEF10(DragRect, (int, id, ), (double*, x1, ), (double*, y1, ), (double*, x2, ), (double*, y2, ), (const ImVec4&, col, ), (ImPlotDragToolFlags, flags, = 0), (bool*, out_clicked, = nullptr), (bool*, out_hovered, = nullptr), (bool*, out_held, = nullptr));
+  DEF6_F(DragPoint, (int, id, ), (double, x, ), (double, y, ), (const ImVec4&, col, ), (float, size, = 4), (ImPlotDragToolFlags, flags, = 0), {
+    bool clicked = false;
+    bool hovered = false;
+    bool held = false;
+    const bool modified = ImPlot::DragPoint(id, &x, &y, col, size, flags, &clicked, &hovered, &held);
+    return std::make_tuple(modified, x, y, clicked, hovered, held);
+  });
+  DEF5_F(DragLineX, (int, id, ), (double, x, ), (const ImVec4&, col, ), (float, thickness, = 1), (ImPlotDragToolFlags, flags, = 0), {
+    bool clicked = false;
+    bool hovered = false;
+    bool held = false;
+    const bool modified = ImPlot::DragLineX(id, &x, col, thickness, flags, &clicked, &hovered, &held);
+    return std::make_tuple(modified, x, clicked, hovered, held);
+  });
+  DEF5_F(DragLineY, (int, id, ), (double, y, ), (const ImVec4&, col, ), (float, thickness, = 1), (ImPlotDragToolFlags, flags, = 0), {
+    bool clicked = false;
+    bool hovered = false;
+    bool held = false;
+    const bool modified = ImPlot::DragLineY(id, &y, col, thickness, flags, &clicked, &hovered, &held);
+    return std::make_tuple(modified, y, clicked, hovered, held);
+  });
+  DEF7_F(DragRect, (int, id, ), (double, x1, ), (double, y1, ), (double, x2, ), (double, y2, ), (const ImVec4&, col, ), (ImPlotDragToolFlags, flags, = 0), {
+    bool clicked = false;
+    bool hovered = false;
+    bool held = false;
+    const bool modified = ImPlot::DragRect(id, &x1, &y1, &x2, &y2, col, flags, &clicked, &hovered, &held);
+    return std::make_tuple(modified, x1, y1, x2, y2, clicked, hovered, held);
+  });
   DEF6(Annotation, (double, x, ), (double, y, ), (const ImVec4&, col, ), (const ImVec2&, pix_offset, ), (bool, clamp, ), (bool, round, = false));
   DEF6_F(Annotation, (double, x, ), (double, y, ), (const ImVec4&, col, ), (const ImVec2&, pix_offset, ), (bool, clamp, ), (ImString, txt, ), {
-    return ImPlot::Annotation(x, y, col, pix_offset, clamp, "%s", txt);
+    return ImPlot::Annotation(x, y, col, pix_offset, clamp, "%s", txt.c_str());
   });
   DEF3(TagX, (double, x, ), (const ImVec4&, col, ), (bool, round, = false));
   DEF3_F(TagX, (double, x, ), (const ImVec4&, col, ), (ImString, txt, ), {
-    return ImPlot::TagX(x, col, "%s", txt);
+    return ImPlot::TagX(x, col, "%s", txt.c_str());
   });
   DEF3(TagY, (double, y, ), (const ImVec4&, col, ), (bool, round, = false));
   DEF3_F(TagY, (double, y, ), (const ImVec4&, col, ), (ImString, txt, ), {
-    return ImPlot::TagY(y, col, "%s", txt);
+    return ImPlot::TagY(y, col, "%s", txt.c_str());
   });
   DEF1(SetAxis, (ImAxis, axis, ));
   DEF2(SetAxes, (ImAxis, x_axis, ), (ImAxis, y_axis, ));
@@ -496,8 +705,11 @@ PYBIND11_MODULE(implot, m) {
   DEF2(PushStyleColor, (ImPlotCol, idx, ), (ImU32, col, ));
   DEF2(PushStyleColor, (ImPlotCol, idx, ), (const ImVec4&, col, ));
   DEF1(PopStyleColor, (int, count, = 1));
-  DEF2(PushStyleVar, (ImPlotStyleVar, idx, ), (float, val, ));
+  // Register int before float so Python int values reach the int overload
+  // (which accepts both S32 and float style vars in ImPlot) instead of being
+  // converted to float and triggering an assertion on integer style vars.
   DEF2(PushStyleVar, (ImPlotStyleVar, idx, ), (int, val, ));
+  DEF2(PushStyleVar, (ImPlotStyleVar, idx, ), (float, val, ));
   DEF2(PushStyleVar, (ImPlotStyleVar, idx, ), (const ImVec2&, val, ));
   DEF1(PopStyleVar, (int, count, = 1));
   // four functions obsoleted in v1.0 of ImPlot:

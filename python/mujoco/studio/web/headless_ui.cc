@@ -31,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -84,28 +85,8 @@ class HeadlessUi {
       main_vp->DpiScale = 1.0f;
     }
 
-    // Forward ImGui::SetClipboardText (used by Studio's Copy buttons and
-    // open-URL commands) and ImGui::GetClipboardText (used when the browser
-    // pastes text into InputText) to the active browser session over /ui.
-    ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-    platform_io.Platform_ClipboardUserData = &session_;
-    platform_io.Platform_SetClipboardTextFn = [](ImGuiContext* ctx,
-                                                 const char* text) {
-      if (!ctx || !text) return;
-      auto* session = static_cast<mujoco::studio::HeadlessUiSession*>(
-          ctx->PlatformIO.Platform_ClipboardUserData);
-      if (session) {
-        session->QueueClipboard(text);
-      }
-    };
-    platform_io.Platform_GetClipboardTextFn =
-        [](ImGuiContext* ctx) -> const char* {
-      if (!ctx) return nullptr;
-      const auto* session =
-          static_cast<const mujoco::studio::HeadlessUiSession*>(
-              ctx->PlatformIO.Platform_ClipboardUserData);
-      return session ? session->GetClipboardText() : nullptr;
-    };
+    // Forward clipboard and TextLinkOpenURL callbacks to the browser over /ui.
+    session_.InstallPlatformCallbacks(ImGui::GetPlatformIO());
 
     ImGui::StyleColorsLight();
 
@@ -304,6 +285,11 @@ class HeadlessUi {
     return reinterpret_cast<intptr_t>(implot_context_);
   }
 
+  std::tuple<float, float, float, float> StatusBarWindow() const {
+    const auto rect = session_.StatusBarWindow();
+    return {rect[0], rect[1], rect[2], rect[3]};
+  }
+
   // ---- The UI stream, called from the web server's thread. -----------------
 
   py::bytes StartSession(const py::bytes& handshake) {
@@ -395,6 +381,9 @@ void InitHeadlessUi(py::module_& m) {
            "this object is garbage-collected.")
       .def("get_context", &HeadlessUi::GetContext)
       .def("get_implot_context", &HeadlessUi::GetImPlotContext)
+      .def("status_bar_window", &HeadlessUi::StatusBarWindow,
+           "Returns the browser's remote StatusBar window rect (x, y, width, "
+           "height) in logical pixels, or all zeros when none is reported.")
       .def("upload_image", &HeadlessUi::UploadImage)
       .def("start_session", &HeadlessUi::StartSession, py::arg("handshake"),
            "Starts streaming to a newly connected browser. Takes the browser's "
