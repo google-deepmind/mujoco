@@ -1,0 +1,34 @@
+<mujoco model="Helical rail">
+  <!-- A two-turn rail with a 0.25 m rise per revolution. The slider and
+       hinge share an axis. A soft equality couples their displacements:
+       height = angle * 0.25 / (2*pi), with angle in radians. -->
+  <compiler angle="radian"/>
+  <option integrator="implicitfast"/>
+  <statistic center="0 0 .55" extent="2.5"/>
+
+  <worldbody>
+    <light pos="0 0 3" dir="0 0 -1"/>
+    <geom type="plane" size="2 2 .01"/>
+    <!-- Visual guide only. Each segment advances by 1/64 of a turn. -->
+    <replicate count="128" offset="0 0 .00390625" euler="0 0 .09817477">
+      <geom type="capsule" size=".01" fromto="1 0 .5 .995185 .098017 .50390625"
+            contype="0" conaffinity="0" rgba=".4 .5 .65 1"/>
+    </replicate>
+
+    <body name="car" pos="0 0 .5">
+      <joint name="angle" type="hinge" axis="0 0 1"/>
+      <joint name="height" type="slide" axis="0 0 1"/>
+      <geom name="bead" type="sphere" pos="1 0 0" size=".065" mass="1" rgba=".9 .4 .1 1"/>
+    </body>
+  </worldbody>
+
+  <equality>
+    <joint joint1="height" joint2="angle" polycoef="0 .0397887358 0 0 0" solref=".005 1"/>
+  </equality>
+
+  <actuator>
+    <!-- A control in [0, 1] selects a fraction of the full two turns. -->
+    <position name="progress" joint="angle" gear=".0795774715" ctrlrange="0 1"
+              kp="10000" dampratio="1"/>
+  </actuator>
+</mujoco>

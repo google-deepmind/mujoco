@@ -9,6 +9,7 @@ The models contain several categories:
    - cylinder.xml
    - bowl.xml
    - helix.xml
+   - helical_rail.xml (a bead follows the guide using a hinge and a slide coupled by a joint equality)
    - container.xml
 
 2. Replicating moving bodies:
