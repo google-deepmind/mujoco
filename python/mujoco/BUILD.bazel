@@ -57,6 +57,7 @@ py_library(
         "_version.py",
         "batch.py",
         "gl_context.py",
+        "materials.py",
         "minimize.py",
         "renderer.py",
         "rollout.py",
@@ -530,6 +531,20 @@ exports_files(
     srcs = [
         "mjpython/mjpython.mm",
         "mjpython/mjpython.py",
+    ],
+)
+
+py_test(
+    name = "materials_test",
+    srcs = ["materials_test.py"],
+    env = select({
+        "@platforms//os:linux": {"MUJOCO_GL": "egl"},
+        "//conditions:default": {},
+    }),
+    deps = [
+        ":mujoco",
+        "//python/mujoco/pypi:absltest",
+        "//python/mujoco/pypi:numpy",
     ],
 )
 
