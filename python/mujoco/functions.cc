@@ -415,6 +415,7 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
         return InterceptMjErrors(::mj_setState)(m, d, state.data(), sig);
       });
   Def<traits::mj_copyState>(pymodule);
+  Def<traits::mj_wake>(pymodule);
   Def<traits::mj_readCtrl>(
       pymodule,
       [](const raw::MjModel* m, const raw::MjData* d, int id, mjtNum time,
@@ -808,8 +809,8 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
         InterceptMjErrors(::mj_loadAllPluginLibraries)(
             directory.c_str(), nullptr);
       });
-  Def<traits::mj_version>(pymodule);
-  Def<traits::mj_versionString>(pymodule);
+  DefLeaf<traits::mj_version>(pymodule);
+  DefLeaf<traits::mj_versionString>(pymodule);
 
   // Thread pool
   Def<traits::mju_threadpool>(pymodule);
@@ -1021,26 +1022,26 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
   // This section consists only of preprocessor macros.
 
   // Vector math
-  Def<traits::mju_zero3>(pymodule);
-  Def<traits::mju_copy3>(pymodule);
-  Def<traits::mju_scl3>(pymodule);
-  Def<traits::mju_add3>(pymodule);
-  Def<traits::mju_sub3>(pymodule);
-  Def<traits::mju_addTo3>(pymodule);
-  Def<traits::mju_subFrom3>(pymodule);
-  Def<traits::mju_addToScl3>(pymodule);
-  Def<traits::mju_addScl3>(pymodule);
-  Def<traits::mju_normalize3>(pymodule);
-  Def<traits::mju_norm3>(pymodule);
-  Def<traits::mju_dot3>(pymodule);
-  Def<traits::mju_dist3>(pymodule);
-  Def<traits::mju_mulMatVec3>(pymodule);
-  Def<traits::mju_mulMatTVec3>(pymodule);
-  Def<traits::mju_cross>(pymodule);
-  Def<traits::mju_zero4>(pymodule);
-  Def<traits::mju_unit4>(pymodule);
-  Def<traits::mju_copy4>(pymodule);
-  Def<traits::mju_normalize4>(pymodule);
+  DefLeaf<traits::mju_zero3>(pymodule);
+  DefLeaf<traits::mju_copy3>(pymodule);
+  DefLeaf<traits::mju_scl3>(pymodule);
+  DefLeaf<traits::mju_add3>(pymodule);
+  DefLeaf<traits::mju_sub3>(pymodule);
+  DefLeaf<traits::mju_addTo3>(pymodule);
+  DefLeaf<traits::mju_subFrom3>(pymodule);
+  DefLeaf<traits::mju_addToScl3>(pymodule);
+  DefLeaf<traits::mju_addScl3>(pymodule);
+  DefLeaf<traits::mju_normalize3>(pymodule);
+  DefLeaf<traits::mju_norm3>(pymodule);
+  DefLeaf<traits::mju_dot3>(pymodule);
+  DefLeaf<traits::mju_dist3>(pymodule);
+  DefLeaf<traits::mju_mulMatVec3>(pymodule);
+  DefLeaf<traits::mju_mulMatTVec3>(pymodule);
+  DefLeaf<traits::mju_cross>(pymodule);
+  DefLeaf<traits::mju_zero4>(pymodule);
+  DefLeaf<traits::mju_unit4>(pymodule);
+  DefLeaf<traits::mju_copy4>(pymodule);
+  DefLeaf<traits::mju_normalize4>(pymodule);
   DEF_WITH_OMITTED_PY_ARGS(traits::mju_zero, "n")(
       pymodule,
       [](Eigen::Ref<EigenVectorX> res) {
@@ -1333,7 +1334,7 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
             diag.has_value() ? diag->data() : nullptr,
             mat.rows(), mat.cols());
       });
-  Def<traits::mju_transformSpatial>(pymodule);
+  DefLeaf<traits::mju_transformSpatial>(pymodule);
 
   // Sparse math
   DEF_WITH_OMITTED_PY_ARGS(traits::mju_dense2sparse, "nr", "nc", "nnz")(
@@ -1405,25 +1406,25 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
       });
 
   // Quaternions
-  Def<traits::mju_rotVecQuat>(pymodule);
-  Def<traits::mju_negQuat>(pymodule);
-  Def<traits::mju_mulQuat>(pymodule);
-  Def<traits::mju_mulQuatAxis>(pymodule);
-  Def<traits::mju_axisAngle2Quat>(pymodule);
-  Def<traits::mju_quat2Vel>(pymodule);
-  Def<traits::mju_subQuat>(pymodule);
-  Def<traits::mju_quat2Mat>(pymodule);
-  Def<traits::mju_mat2Quat>(pymodule);
-  Def<traits::mju_derivQuat>(pymodule);
-  Def<traits::mju_quatIntegrate>(pymodule);
-  Def<traits::mju_quatZ2Vec>(pymodule);
+  DefLeaf<traits::mju_rotVecQuat>(pymodule);
+  DefLeaf<traits::mju_negQuat>(pymodule);
+  DefLeaf<traits::mju_mulQuat>(pymodule);
+  DefLeaf<traits::mju_mulQuatAxis>(pymodule);
+  DefLeaf<traits::mju_axisAngle2Quat>(pymodule);
+  DefLeaf<traits::mju_quat2Vel>(pymodule);
+  DefLeaf<traits::mju_subQuat>(pymodule);
+  DefLeaf<traits::mju_quat2Mat>(pymodule);
+  DefLeaf<traits::mju_mat2Quat>(pymodule);
+  DefLeaf<traits::mju_derivQuat>(pymodule);
+  DefLeaf<traits::mju_quatIntegrate>(pymodule);
+  DefLeaf<traits::mju_quatZ2Vec>(pymodule);
   Def<traits::mju_mat2Rot>(pymodule);
   Def<traits::mju_euler2Quat>(pymodule);
 
   // Poses
-  Def<traits::mju_mulPose>(pymodule);
-  Def<traits::mju_negPose>(pymodule);
-  Def<traits::mju_trnVecPose>(pymodule);
+  DefLeaf<traits::mju_mulPose>(pymodule);
+  DefLeaf<traits::mju_negPose>(pymodule);
+  DefLeaf<traits::mju_trnVecPose>(pymodule);
 
   // Decompositions
   DEF_WITH_OMITTED_PY_ARGS(traits::mju_cholFactor, "n")(
@@ -1699,11 +1700,11 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
             force.data(), pyramid.data(), mu.data(), mu.size());
       });
   Def<traits::mju_springDamper>(pymodule);
-  Def<traits::mju_min>(pymodule);
-  Def<traits::mju_max>(pymodule);
-  Def<traits::mju_clip>(pymodule);
-  Def<traits::mju_sign>(pymodule);
-  Def<traits::mju_round>(pymodule);
+  DefLeaf<traits::mju_min>(pymodule);
+  DefLeaf<traits::mju_max>(pymodule);
+  DefLeaf<traits::mju_clip>(pymodule);
+  DefLeaf<traits::mju_sign>(pymodule);
+  DefLeaf<traits::mju_round>(pymodule);
   Def<traits::mju_type2Str>(pymodule);
   Def<traits::mju_str2Type>(pymodule);
   Def<traits::mju_writeNumBytes>(pymodule);
@@ -1897,7 +1898,7 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
           data->nJ = data->nY = data->nA = 0;
           data->efm_active = 0;
           data->nefmT = data->nefmA = data->nefmK = data->nefmL = 0;
-          data->nefmdof = data->nefmcon = 0;
+          data->nefmdof = data->nefmcon = data->nefmconK = data->nefmvisc = 0;
           data->contact = static_cast<raw::MjContact*>(data->arena);
 #define X(type, name, nr, nc) data->name = nullptr;
           MJDATA_ARENA_POINTERS_SOLVER

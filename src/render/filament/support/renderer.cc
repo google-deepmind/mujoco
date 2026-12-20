@@ -206,21 +206,7 @@ Renderer::RenderTargetHandle Renderer::UpdateRenderRequest(
   request.viewport.height =
       static_cast<int>(view.rel_viewport[3] * target_viewport.height);
   request.draw_mode = view.draw_mode;
-  request.post_processing = view.post_processing;
-  request.reflections = view.reflections;
-  request.shadows = view.shadows;
-  request.skybox = view.skybox;
-  request.haze = view.haze;
-  if (view.headlight.has_value()) {
-    request.headlight = true;
-    request.headlight_color[0] = view.headlight->color[0];
-    request.headlight_color[1] = view.headlight->color[1];
-    request.headlight_color[2] = view.headlight->color[2];
-    request.headlight_intensity = view.headlight->intensity;
-  } else {
-    request.headlight = false;
-  }
-
+  request.render_opts = view.render_opts;
   return view.render_target;
 }
 

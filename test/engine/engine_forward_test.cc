@@ -4093,894 +4093,6 @@ TEST_F(ActuatorDampingTest, DampingVsKvGearScaling) {
   EXPECT_NEAR(d->qvel[0], d->qvel[1], MjTol(1e-12, 1e-5))
       << "velocity trajectory mismatch";
 }
-
-// Passive flex contact stiffness is far beyond the explicit limit (~50x)
-// because its curvature is carried by the metric. Both curvature and shift are
-// needed; without the shift it rings apart. Frictionless (condim="1") to test
-// the normal penalty alone.
-TEST_F(ImplicitIntegratorTest, PassiveFlexContactInMetric) {
-  static constexpr char xml[] = R"(
-  <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="CG" iterations="400"/>
-    <worldbody>
-      <flexcomp name="lower" type="grid" dim="2" count="9 9 1" spacing=".04 .04 1"
-                radius=".004" mass=".3" pos="0 0 .2">
-        <contact selfcollide="auto" passive="true" condim="1"/>
-        <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="both" damping="1e-4"/>
-        <pin id="0 8 72 80"/>
-      </flexcomp>
-      <flexcomp name="upper" type="grid" dim="2" count="5 5 1" spacing=".04 .04 1"
-                radius=".004" mass=".1" pos="0 0 .27">
-        <contact selfcollide="auto" passive="true" condim="1"/>
-        <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="both" damping="1e-4"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-  char error[1024];
-  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
-  ASSERT_THAT(m, NotNull()) << error;
-  MjDataPtr d = MakeData(m);
-  const mjModel* model = m.get();
-  mjData* data = d.get();
-
-  // Physical peak speed is ~2 m/s; without the shift scene reaches 143 m/s.
-  mjtNum vmax = 0;
-  for (int i = 0; i < 1000; i++) {
-    mj_step(model, data);
-    for (int j = 0; j < model->nv; j++) {
-      vmax = mju_max(vmax, mju_abs(data->qvel[j]));
-    }
-    ASSERT_FALSE(data->warning[mjWARN_BADQACC].number)
-        << "diverged at step " << i;
-  }
-  EXPECT_LT(vmax, 4.0) << "peak speed " << vmax;
-
-  // Upper sheet must not pass through the lower one: check that its lowest
-  // vertex stays above the lower sheet's lowest point.
-  mjtNum lo[2] = {1e30, 1e30};
-  for (int k = 0; k < 2; k++) {
-    int f = mj_name2id(model, mjOBJ_FLEX, k ? "upper" : "lower");
-    for (int i = 0; i < model->flex_vertnum[f]; i++) {
-      lo[k] = mju_min(
-          lo[k], data->flexvert_xpos[3 * (model->flex_vertadr[f] + i) + 2]);
-    }
-  }
-  EXPECT_GT(lo[1], lo[0] - 0.01)
-      << "upper sheet passed through: lowest z " << lo[1]
-      << " against the lower sheet's " << lo[0];
-}
-
-// A dense Jacobian gets no chain from mj_contactJacobian: it returns every dof
-// in order and leaves the chain untouched, so the published rows are compacted
-// on their nonzeros instead. Reading the chain regardless indexed uninitialized
-// memory and crashed in the velocity shift.
-TEST_F(ImplicitIntegratorTest, PassiveFlexContactDenseJacobian) {
-  static constexpr char xml[] = R"(
-  <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="CG" iterations="400"
-            jacobian="dense"/>
-    <worldbody>
-      <flexcomp name="lower" type="grid" dim="2" count="9 9 1" spacing=".04 .04 1"
-                radius=".004" mass=".3" pos="0 0 .2">
-        <contact selfcollide="auto" passive="true"/>
-        <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="both" damping="1e-4"/>
-        <pin id="0 8 72 80"/>
-      </flexcomp>
-      <flexcomp name="upper" type="grid" dim="2" count="5 5 1" spacing=".04 .04 1"
-                radius=".004" mass=".1" pos="0 0 .27">
-        <contact selfcollide="auto" passive="true"/>
-        <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="both" damping="1e-4"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-  char error[1024];
-  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
-  ASSERT_THAT(m, NotNull()) << error;
-  MjDataPtr d = MakeData(m);
-  const mjModel* model = m.get();
-  mjData* data = d.get();
-  ASSERT_FALSE(mj_isSparse(model)) << "the scene must exercise the dense path";
-
-  for (int i = 0; i < 300; i++) {
-    mj_step(model, data);
-    ASSERT_FALSE(data->warning[mjWARN_BADQACC].number)
-        << "diverged at step " << i;
-    // every published column index addresses a real dof
-    for (int adr = 0; adr < data->nefmcon;) {
-      int nnz = data->efm_con_ind[adr];
-      ASSERT_GE(nnz, 0);
-      ASSERT_LE(adr + 2 + nnz, data->nefmcon);
-      for (int j = 0; j < nnz; j++) {
-        int c = data->efm_con_ind[adr + 2 + j];
-        ASSERT_GE(c, 0);
-        ASSERT_LT(c, model->nv);
-      }
-      adr += 2 + nnz;
-    }
-  }
-}
-
-// The contact rows carry the full Jacobian chain: with the lower sheet pinned
-// to a hinged body, the upper sheet's contacts couple to the hinge inside the
-// metric, not only in the shift. The drop must stay stable, stay bounded, and
-// reach the base. The pinned sheet is stretch-only because pins on a jointed
-// body are refused with bending, and soft because its elastic coupling to the
-// hinge is still explicit. With contact restricted to flex dofs this scene
-// diverged within 100 steps of contact onset.
-TEST_F(ImplicitIntegratorTest, PassiveFlexContactMovingBase) {
-  static constexpr char xml[] = R"(
-  <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="CG" iterations="400"/>
-    <worldbody>
-      <body name="base" pos="0 0 .2">
-        <joint name="lift" type="slide" axis="0 0 1" stiffness="1000" damping="100"/>
-        <joint name="tilt" type="hinge" axis="0 1 0" stiffness="1" damping=".05"/>
-        <geom type="box" size=".05 .05 .005" pos="0 0 -.1" mass="2"/>
-        <flexcomp name="lower" type="grid" dim="2" count="9 9 1" spacing=".04 .04 1"
-                  radius=".008" mass=".3">
-          <contact selfcollide="auto" passive="true"/>
-          <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="stretch" damping="1e-4"/>
-          <pin id="0 8 72 80"/>
-        </flexcomp>
-      </body>
-      <flexcomp name="upper" type="grid" dim="2" count="5 5 1" spacing=".04 .04 1"
-                radius=".008" mass=".1" pos=".05 0 .23">
-        <contact selfcollide="auto" passive="true"/>
-        <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="both" damping="1e-4"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-  char error[1024];
-  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
-  ASSERT_THAT(m, NotNull()) << error;
-  MjDataPtr d = MakeData(m);
-  const mjModel* model = m.get();
-  mjData* data = d.get();
-
-  mjtNum vmax = 0;
-  for (int i = 0; i < 300; i++) {
-    mj_step(model, data);
-    for (int j = 0; j < model->nv; j++) {
-      vmax = mju_max(vmax, mju_abs(data->qvel[j]));
-    }
-    ASSERT_FALSE(data->warning[mjWARN_BADQACC].number)
-        << "diverged at step " << i;
-  }
-  EXPECT_LT(vmax, 4.0) << "peak speed " << vmax;
-
-  // the load reaches the base through the pinned corners: the vertical spring
-  // carries base + lower sheet + upper sheet (2 + 0.3 + 0.1 kg) wherever the
-  // upper sheet has slid to. (The base tilt is not a load indicator: on the
-  // fine-timestep trajectory the sheet slides to the centre of the lower sheet
-  // and produces no torque.)
-  int lift = mj_name2id(model, mjOBJ_JOINT, "lift");
-  mjtNum supported = -data->qpos[model->jnt_qposadr[lift]] * 1000 / 9.81;
-  EXPECT_GT(supported, 2.33) << "load never reached the base";
-
-  // upper sheet must not pass through the lower one
-  mjtNum lo[2] = {1e30, 1e30};
-  for (int k = 0; k < 2; k++) {
-    int f = mj_name2id(model, mjOBJ_FLEX, k ? "upper" : "lower");
-    for (int i = 0; i < model->flex_vertnum[f]; i++) {
-      lo[k] = mju_min(
-          lo[k], data->flexvert_xpos[3 * (model->flex_vertadr[f] + i) + 2]);
-    }
-  }
-  EXPECT_GT(lo[1], lo[0] - 0.01)
-      << "upper sheet passed through: lowest z " << lo[1]
-      << " against the lower sheet's " << lo[0];
-}
-
-// passive contact on unsupported flex shapes (rigid, 1D): a
-// compile-time warning fires, the attribute is ignored, and the contact stays
-// on the constraint solver
-TEST_F(ImplicitIntegratorTest, PassiveFlexContactUnsupportedShape) {
-  static constexpr char xml[] = R"(
-  <mujoco>
-    <option timestep="0.002" integrator="implicitfast"/>
-    <worldbody>
-      <geom type="plane" size="2 2 .1"/>
-      <flexcomp name="cable" type="grid" dim="1" count="8 1 1" spacing=".04 1 1"
-                radius=".008" mass=".1" pos="0 0 .2">
-        <contact passive="true"/>
-        <edge equality="true"/>
-        <pin id="0 7"/>
-      </flexcomp>
-      <body pos="0 0 .3">
-        <freejoint/>
-        <geom type="sphere" size=".03" mass=".02"/>
-      </body>
-    </worldbody>
-  </mujoco>
-  )";
-  char error[1024];
-  MockWarningHandler warning_handler;
-  warning_handler.ExpectWarnings("not supported for rigid or 1D flexes");
-  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
-  ASSERT_THAT(m, NotNull()) << error;
-  testing::Mock::VerifyAndClearExpectations(&warning_handler);
-  MjDataPtr d = MakeData(m);
-  mjModel* model = m.get();
-  EXPECT_FALSE(mj_effFlexContactPossible(model, 0));
-
-  // the sphere lands on the cable, resting on an ordinary solver contact
-  for (int i = 0; i < 400; i++) {
-    mj_step(model, d.get());
-  }
-  EXPECT_FALSE(d->warning[mjWARN_BADQACC].number);
-  ASSERT_GT(d->ncon, 0);
-  EXPECT_GT(d->qpos[model->nq - 5], 0.1) << "sphere fell through the cable";
-}
-
-// passive contact with no elastic stiffness still contributes to the metric:
-// the flex predicate must see it, and island discovery unions the contacting
-// body with the flex trees into one island while unrelated bodies form their
-// own islands
-TEST_F(ImplicitIntegratorTest, PassiveFlexContactOnlyInMetric) {
-  static constexpr char xml[] = R"(
-  <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="CG"/>
-    <worldbody>
-      <geom type="plane" size="5 5 .1"/>
-      <flexcomp name="net" type="grid" dim="2" count="5 5 1" spacing=".04 .04 1"
-                radius=".004" mass=".1" pos="0 0 .2">
-        <contact passive="true"/>
-        <edge equality="true"/>
-        <pin id="0 4 20 24"/>
-      </flexcomp>
-      <body pos="0.02 0.02 0.25">
-        <freejoint/>
-        <geom type="sphere" size=".02" mass=".05"/>
-      </body>
-      <body pos="2 0 .1">
-        <freejoint/>
-        <geom type="box" size=".05 .05 .05" mass=".2"/>
-      </body>
-    </worldbody>
-  </mujoco>
-  )";
-  char error[1024];
-  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
-  ASSERT_THAT(m, NotNull()) << error;
-  mjModel* model = m.get();
-  EXPECT_TRUE(mj_effFlexPossible(model, 0));
-
-  MjDataPtr d1 = MakeData(m);
-  MjDataPtr d2 = MakeData(m);
-  for (int i = 0; i < 150; i++) {
-    model->opt.disableflags &= ~mjDSBL_ISLAND;
-    mj_step(model, d1.get());
-    model->opt.disableflags |= mjDSBL_ISLAND;
-    mj_step(model, d2.get());
-  }
-  model->opt.disableflags &= ~mjDSBL_ISLAND;
-
-  // the sphere landed on the net via passive contact, deforming it, and no
-  // divergence occurred
-  ASSERT_GT(d1->ncon, 0);
-  EXPECT_GT(d1->nefmcon, 0);
-  for (int i = 0; i < d1->ncon; i++) {
-    if (d1->contact[i].flex[0] >= 0 || d1->contact[i].flex[1] >= 0) {
-      EXPECT_EQ(d1->contact[i].exclude, 4);
-    }
-  }
-  EXPECT_EQ(d1->nisland, 2);
-  EXPECT_FALSE(d1->warning[mjWARN_BADQACC].number);
-  EXPECT_GT(d1->qpos[model->nq - 12], 0.1) << "sphere fell through the net";
-  mjtNum sag = 0;
-  for (int k = 0; k < 63; k++) {  // 21 unpinned vertices x 3 dofs
-    sag = mju_max(sag, mju_abs(d1->qpos[k]));
-  }
-  EXPECT_GT(sag, 0.002);
-
-  // island and monolithic solves agree (within CG stopping tolerance across
-  // separate per-island vs. combined monolithic CG trajectories)
-  EXPECT_THAT(AsVector(d1->qpos, model->nq),
-              Pointwise(MjNear(2e-6, 5e-5), AsVector(d2->qpos, model->nq)));
-}
-
-// Friction of passive flex contact, on a cloth lying on a slope (gravity is
-// tilted, the plane is not): below the friction angle the lagged Coulomb law
-// holds it up to the creep of its viscous zone, above the angle it opposes the
-// slide with mu times the normal force, and condim 1 leaves the contact
-// frictionless.
-TEST_F(ImplicitIntegratorTest, PassiveFlexContactFriction) {
-  static constexpr char xml_format[] = R"(
-  <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="CG"
-            gravity="%.17g 0 %.17g">
-      <flag warmstart="disable"/>
-    </option>
-    <worldbody>
-      <geom type="plane" size="5 5 .1" friction="%g" condim="%d"/>
-      <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
-                spacing=".04 .04 1" radius=".004" mass=".09" pos="0 0 .004">
-        <contact passive="true" selfcollide="none" friction="%g" condim="%d"/>
-        <edge equality="true"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-  const mjtNum g = 9.81;
-  const int nstep = 250;
-
-  // mean displacement of the cloth along the slope after nstep steps
-  auto slide = [&](mjtNum slope, mjtNum mu, int condim) -> mjtNum {
-    mjtNum norm = std::sqrt(1 + slope * slope);
-    char xml[2048];
-    std::snprintf(xml, sizeof(xml), xml_format, g * slope / norm, -g / norm, mu,
-                  condim, mu, condim);
-    char error[1024];
-    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
-    EXPECT_THAT(m, NotNull()) << error;
-    if (!m) {
-      return 0;
-    }
-    MjDataPtr d = MakeData(m);
-    const mjModel* model = m.get();
-    mjData* data = d.get();
-    mj_forward(model, data);
-    auto mean_x = [&]() {
-      mjtNum x = 0;
-      for (int i = 0; i < model->nflexvert; i++) {
-        x += data->flexvert_xpos[3 * i] / model->nflexvert;
-      }
-      return x;
-    };
-    mjtNum x0 = mean_x();
-    for (int i = 0; i < nstep; i++) {
-      mj_step(model, data);
-    }
-    EXPECT_FALSE(data->warning[mjWARN_BADQACC].number);
-    EXPECT_GT(data->nefmcon, 0) << "the cloth left the plane";
-    mj_forward(model, data);
-    if (condim >= 3 && slope > mu) {
-      int nv = model->nv;
-      mjtNum fx_damp = 0;
-      for (int i = 0; i < model->nflexvert; i++) {
-        fx_damp += data->qfrc_damper[3 * i];
-        EXPECT_MJTNUM_EQ(data->efm_c[3 * i], 0);
-        EXPECT_MJTNUM_EQ(data->efm_c[3 * i + 1], 0);
-      }
-      EXPECT_LT(fx_damp, 0);
-      for (int i = 0; i < nv; i++) {
-        EXPECT_MJTNUM_EQ(data->qfrc_passive[i],
-                         data->qfrc_spring[i] + data->qfrc_damper[i]);
-      }
-
-      // mj_forwardSkip(mjSTAGE_POS) refreshes friction for a new qvel
-      MjDataPtr d_ref = MakeData(m);
-      mju_copy(d_ref->qpos, data->qpos, model->nq);
-      for (int i = 0; i < nv; i++) {
-        data->qvel[i] = -0.3 * data->qvel[i] + 0.05 * ((i % 3) - 1);
-        d_ref->qvel[i] = data->qvel[i];
-      }
-      mj_forwardSkip(model, data, mjSTAGE_POS, 0);
-      mj_forward(model, d_ref.get());
-      EXPECT_EQ(AsVector(data->qfrc_damper, nv),
-                AsVector(d_ref->qfrc_damper, nv));
-      EXPECT_EQ(AsVector(data->qfrc_passive, nv),
-                AsVector(d_ref->qfrc_passive, nv));
-      EXPECT_EQ(AsVector(data->efm_c, nv), AsVector(d_ref->efm_c, nv));
-      EXPECT_EQ(AsVector(data->efm_con_val, data->nefmcon),
-                AsVector(d_ref->efm_con_val, d_ref->nefmcon));
-      EXPECT_THAT(AsVector(data->qacc, nv),
-                  Pointwise(MjNear(1e-11, 1e-5), AsVector(d_ref->qacc, nv)));
-
-      // discrete inverse dynamics recovers zero applied force under friction
-      mj_inverse(model, data);
-      mjtNum scale = mju_max(1.0, mju_norm(data->qfrc_passive, nv));
-      EXPECT_LT(mju_norm(data->qfrc_inverse, nv), MjTol(1e-6, 1e-3) * scale);
-    }
-    return mean_x() - x0;
-  };
-  mjtNum time = nstep * 0.002;
-
-  // frictionless: the full component of gravity along the slope
-  mjtNum slope = 0.2, mu = 0.5;
-  mjtNum along = g * slope / std::sqrt(1 + slope * slope);
-  mjtNum dx_free = slide(slope, mu, 1);
-  EXPECT_NEAR(dx_free, 0.5 * along * time * time, 0.04 * dx_free);
-
-  // below the friction angle: held, creeping at no more than the slip speed
-  // times the fraction of the friction capacity in use
-  mjtNum dx_stick = slide(slope, mu, 3);
-  mjtNum creep = mjFLEXCONTACT_VSLIP * slope / mu * time;
-  EXPECT_GT(dx_stick, 0);
-  EXPECT_LT(dx_stick, 1.5 * creep);
-
-  // above it: gravity along the slope less mu times the normal force. The
-  // lagged law overshoots mu*fn by the growth of the speed over a step, which
-  // costs a few percent of the distance over these steps
-  slope = 1;
-  along = g * (slope - mu) / std::sqrt(1 + slope * slope);
-  mjtNum dx_slide = slide(slope, mu, 3);
-  EXPECT_NEAR(dx_slide, 0.5 * along * time * time, 0.1 * dx_slide);
-}
-
-// Passive flex contact with moving partners: free rigid body (with friction and
-// fwdinv consistency checking free-gyro exclusion), articulated hinged body
-// with welded child geom against a trilinear flex, mocap body, and sleep
-// wakeup.
-TEST_F(ImplicitIntegratorTest, PassiveFlexContactMovingPartner) {
-  // 1. Free rigid sphere sliding onto a passive cloth under CG and Newton.
-  for (const char* solver : {"CG", "Newton"}) {
-    SCOPED_TRACE(solver);
-    std::string xml = std::string(R"(
-    <mujoco>
-      <option timestep="0.002" integrator="discrete" solver=")") +
-                      solver + R"(" iterations="200">
-        <flag fwdinv="enable"/>
-      </option>
-      <worldbody>
-        <flexcomp name="cloth" type="grid" dim="2" count="4 4 1"
-                  spacing="0.05 0.05 1" pos="0 0 0.2" radius="0.006"
-                  mass="0.16">
-          <contact passive="true" selfcollide="none" condim="3" friction="0.6"/>
-          <elasticity young="1e4" poisson="0.2" thickness="2e-3"
-                      elastic2d="both" damping="0.01"/>
-          <pin id="0 3 12 15"/>
-        </flexcomp>
-        <body name="ball" pos="0 0 0.228">
-          <freejoint name="ball_jnt"/>
-          <geom type="sphere" size="0.025" mass="0.05" condim="3"
-                friction="0.6"/>
-        </body>
-      </worldbody>
-    </mujoco>
-    )";
-    char error[1024] = {0};
-    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
-    ASSERT_THAT(m, NotNull()) << error;
-    MjDataPtr d = MakeData(m);
-
-    int ball_jnt = mj_name2id(m.get(), mjOBJ_JOINT, "ball_jnt");
-    int ball_dof = m->jnt_dofadr[ball_jnt];
-    int ball_qpos = m->jnt_qposadr[ball_jnt];
-    d->qvel[ball_dof + 0] = 0.5;   // lateral velocity along +x
-    d->qvel[ball_dof + 2] = -0.2;  // downward velocity onto cloth
-
-    bool saw_passive = false;
-    mjtNum max_fwdinv = 0;
-    for (int step = 0; step < 120; step++) {
-      mj_step(m.get(), d.get());
-      ASSERT_EQ(d->warning[mjWARN_BADQACC].number, 0) << "step " << step;
-      ASSERT_EQ(d->warning[mjWARN_INERTIA].number, 0) << "step " << step;
-      EXPECT_EQ(d->nefc, 0);
-      if (d->nefmcon > 0) {
-        saw_passive = true;
-        for (int i = 0; i < d->ncon; i++) {
-          EXPECT_EQ(d->contact[i].exclude, 4);
-        }
-      }
-      max_fwdinv = mju_max(max_fwdinv, d->solver_fwdinv[0]);
-    }
-    EXPECT_TRUE(saw_passive);
-    // Forward/inverse consistency proves free-body gyroscopic overwrite did not
-    // discard the passive contact coupling on the free sphere.
-    EXPECT_LT(max_fwdinv, MjTol(1e-7, 1e-2));
-    // Sphere stays supported by the cloth and is slowed by friction.
-    EXPECT_GT(d->qpos[ball_qpos + 2], 0.15);
-    EXPECT_LT(d->qvel[ball_dof + 0], 0.35);
-    // Equal-and-opposite friction drags interior cloth vertices in +x.
-    int mid_vert = 5;  // interior vertex (1, 1) of 4x4 grid
-    EXPECT_GT(d->flexvert_xpos[3 * mid_vert + 0], -0.025 + 5e-4);
-  }
-
-  // 2. Articulated hinged arm with welded child geom pushing a trilinear flex.
-  {
-    static constexpr char kArticXml[] = R"(
-    <mujoco>
-      <option timestep="0.002" integrator="discrete" solver="Newton"
-              iterations="100" gravity="0 0 0"/>
-      <worldbody>
-        <flexcomp name="block" type="grid" count="3 3 3" cellcount="1 1 1"
-                  spacing="0.05 0.05 0.05" radius="0.005" dim="3" mass="0.3"
-                  pos="0 0 0.2" dof="trilinear">
-          <contact selfcollide="none" passive="true" condim="3" friction="0.5"/>
-          <elasticity young="2e4" poisson="0.25" damping="0.01"/>
-          <pin id="0 1 2 3"/>
-        </flexcomp>
-        <body name="arm" pos="-0.05 0 0.305">
-          <joint name="hinge" type="hinge" axis="0 1 0"/>
-          <geom type="capsule" fromto="0 0 0 0.05 0 -0.04" size="0.008"
-                mass="0.1" contype="0" conaffinity="0"/>
-          <body name="tip" pos="0.05 0 -0.04">
-            <geom type="sphere" size="0.02" mass="0.0" condim="3"
-                  friction="0.5"/>
-          </body>
-        </body>
-      </worldbody>
-    </mujoco>
-    )";
-    char error[1024] = {0};
-    MjModelPtr m = LoadModelFromString(kArticXml, error, sizeof(error));
-    ASSERT_THAT(m, NotNull()) << error;
-    MjDataPtr d = MakeData(m);
-
-    int hj = mj_name2id(m.get(), mjOBJ_JOINT, "hinge");
-    int hdof = m->jnt_dofadr[hj];
-    d->qvel[hdof] = 3.0;  // swing tip down into the trilinear block
-
-    bool saw_passive = false;
-    for (int step = 0; step < 60; step++) {
-      mj_step(m.get(), d.get());
-      ASSERT_EQ(d->warning[mjWARN_BADQACC].number, 0) << "step " << step;
-      ASSERT_EQ(d->warning[mjWARN_INERTIA].number, 0) << "step " << step;
-      EXPECT_EQ(d->nefc, 0);
-      if (d->nefmcon > 0) {
-        saw_passive = true;
-      }
-    }
-    EXPECT_TRUE(saw_passive);
-    // Contact reaction decelerates the arm's hinge angular velocity.
-    EXPECT_LT(d->qvel[hdof], 2.5);
-  }
-
-  // 3. Mocap body pushing a passive flex.
-  {
-    static constexpr char kMocapXml[] = R"(
-    <mujoco>
-      <option timestep="0.002" integrator="discrete" solver="CG"
-              gravity="0 0 0"/>
-      <worldbody>
-        <body name="pusher" mocap="true" pos="0 0 0.04">
-          <geom type="sphere" size="0.035"/>
-        </body>
-        <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
-                  spacing="0.04 0.04 1" pos="0 0 0" radius="0.005" mass="0.09">
-          <contact passive="true" selfcollide="none"/>
-          <elasticity young="5e3" poisson="0.2" thickness="2e-3"
-                      elastic2d="both" damping="0.01"/>
-        </flexcomp>
-      </worldbody>
-    </mujoco>
-    )";
-    char error[1024] = {0};
-    MjModelPtr m = LoadModelFromString(kMocapXml, error, sizeof(error));
-    ASSERT_THAT(m, NotNull()) << error;
-    MjDataPtr d = MakeData(m);
-
-    bool saw_passive = false;
-    for (int step = 0; step < 30; step++) {
-      d->mocap_pos[2] -= 0.0005;  // drive mocap sphere downward into cloth
-      mj_step(m.get(), d.get());
-      ASSERT_EQ(d->warning[mjWARN_BADQACC].number, 0) << "step " << step;
-      EXPECT_EQ(d->nefc, 0);
-      if (d->nefmcon > 0) {
-        saw_passive = true;
-        for (int i = 0; i < d->ncon; i++) {
-          EXPECT_EQ(d->contact[i].exclude, 4);
-        }
-      }
-    }
-    EXPECT_TRUE(saw_passive);
-    // Center vertex (4) is pushed downward by the mocap sphere.
-    EXPECT_LT(d->flexvert_xpos[3 * 4 + 2], -0.002);
-  }
-
-  // 4. Sleep wakeup: a falling passive flex wakes a sleeping rigid body via
-  // passive contact (and unions them into one island).
-  {
-    static constexpr char kSleepXml[] = R"(
-    <mujoco>
-      <option timestep="0.002" integrator="discrete" solver="CG">
-        <flag sleep="enable" island="enable"/>
-      </option>
-      <worldbody>
-        <geom type="plane" size="2 2 0.1"/>
-        <body name="rest_box" pos="0 0 0.02" sleep="init">
-          <freejoint/>
-          <geom type="box" size="0.05 0.05 0.02" mass="0.1"/>
-        </body>
-        <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
-                  spacing="0.04 0.04 1" pos="0 0 0.06" radius="0.005"
-                  mass="0.09">
-          <contact passive="true" selfcollide="none"/>
-          <elasticity young="5e3" poisson="0.2" thickness="2e-3"
-                      elastic2d="both" damping="0.02"/>
-        </flexcomp>
-      </worldbody>
-    </mujoco>
-    )";
-    char error[1024] = {0};
-    MjModelPtr m = LoadModelFromString(kSleepXml, error, sizeof(error));
-    ASSERT_THAT(m, NotNull()) << error;
-    MjDataPtr d = MakeData(m);
-
-    int box_body = mj_name2id(m.get(), mjOBJ_BODY, "rest_box");
-    int box_tree = m->body_treeid[box_body];
-    int cloth_tree = m->body_treeid[m->flex_vertbodyid[4]];
-    ASSERT_EQ(d->tree_awake[box_tree], 0);
-    ASSERT_EQ(d->tree_awake[cloth_tree], 1);
-
-    bool woke = false;
-    for (int step = 0; step < 80; step++) {
-      mj_step(m.get(), d.get());
-      ASSERT_EQ(d->warning[mjWARN_BADQACC].number, 0) << "step " << step;
-      if (d->tree_awake[box_tree] == 1 && d->nefmcon > 0) {
-        EXPECT_EQ(d->tree_island[box_tree], d->tree_island[cloth_tree]);
-        woke = true;
-        break;
-      }
-    }
-    EXPECT_TRUE(woke);
-  }
-
-  // 5. Moving geom with condim 4 and 6 against a passive flex element does not
-  // dereference NULL rotational Jacobians in mj_contactJacobian / mj_jacSum
-  // (both sparse and dense Jacobians).
-  for (int condim : {4, 6}) {
-    for (int jac : {mjJAC_SPARSE, mjJAC_DENSE}) {
-      SCOPED_TRACE(testing::Message() << "condim=" << condim << " jac=" << jac);
-      std::string xml = R"(
-      <mujoco>
-        <option timestep="0.002" integrator="discrete" solver="Newton"/>
-        <worldbody>
-          <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
-                    spacing="0.05 0.05 1" pos="0 0 0.2" radius="0.008"
-                    mass="0.36">
-            <contact passive="true" selfcollide="none" condim=")" +
-                        std::to_string(condim) + R"(" friction="0.6 0.01 0.01"/>
-            <elasticity young="5e3" poisson="0.2" thickness="2e-3"
-                        elastic2d="both" damping="0.01"/>
-            <pin id="0 2 6 8"/>
-          </flexcomp>
-          <body name="ball" pos="0.01 0.01 0.218">
-            <freejoint/>
-            <geom type="sphere" size="0.018" mass="0.05" condim=")" +
-                        std::to_string(condim) + R"(" friction="0.6 0.01 0.01"/>
-          </body>
-        </worldbody>
-      </mujoco>
-      )";
-      char error[1024] = {0};
-      MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
-      ASSERT_THAT(m, NotNull()) << error;
-      m->opt.jacobian = jac;
-      MjDataPtr d = MakeData(m);
-      mj_step(m.get(), d.get());
-      ASSERT_GT(d->ncon, 0);
-      EXPECT_GT(d->nefmcon, 0);
-      EXPECT_EQ(d->nefc, 0);
-      bool saw_condim = false;
-      for (int i = 0; i < d->ncon; i++) {
-        EXPECT_EQ(d->contact[i].exclude, 4);
-        if (d->contact[i].dim == condim) {
-          saw_condim = true;
-        }
-      }
-      EXPECT_TRUE(saw_condim);
-      EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 0);
-    }
-  }
-
-  // 6. An in-gap contact (con->exclude == 1) involving a passive flex stays
-  // excluded instead of being promoted to an active passive contact.
-  {
-    static constexpr char kGapXml[] = R"(
-    <mujoco>
-      <option timestep="0.002" integrator="discrete" solver="Newton"/>
-      <worldbody>
-        <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
-                  spacing="0.05 0.05 1" pos="0 0 0.2" radius="0.005"
-                  mass="0.09">
-          <contact passive="true" selfcollide="none"/>
-          <elasticity young="5e3" poisson="0.2" thickness="2e-3"
-                      elastic2d="both" damping="0.01"/>
-          <pin id="0 2 6 8"/>
-        </flexcomp>
-        <body name="ball" pos="0 0 0.24">
-          <freejoint/>
-          <geom type="sphere" size="0.015" mass="0.05" gap="0.05"/>
-        </body>
-      </worldbody>
-    </mujoco>
-    )";
-    char error[1024] = {0};
-    MjModelPtr m = LoadModelFromString(kGapXml, error, sizeof(error));
-    ASSERT_THAT(m, NotNull()) << error;
-    MjDataPtr d = MakeData(m);
-    mj_forward(m.get(), d.get());
-    ASSERT_GT(d->ncon, 0);
-    for (int i = 0; i < d->ncon; i++) {
-      EXPECT_EQ(d->contact[i].exclude, 1);
-    }
-    EXPECT_EQ(d->nefmcon, 0);
-    EXPECT_EQ(d->nefc, 0);
-  }
-}
-
-// Passive contact on interpolated flexes (trilinear volumetric, trilinear shell
-// elastic2d="bend", and quadratic) against a plane/box geom and against another
-// flex with pinned cage nodes: contacts are carried in d->nefmcon with
-// d->nefc == 0 and step stably under integrator="discrete" without falling
-// through.
-TEST_F(ImplicitIntegratorTest, PassiveFlexContactInterpolated) {
-  struct GeomCase {
-    const char* name;
-    const char* dof;
-    const char* elasticity;
-    const char* pin;
-  };
-  const GeomCase geom_cases[] = {
-      {"trilinear_vol", "trilinear",
-       R"(<elasticity young="5e4" poisson="0.3" damping="0.01"/>)", ""},
-      {"trilinear_shell_bend", "trilinear",
-       R"(<elasticity young="5e2" poisson="0.3" thickness="0.015" elastic2d="bend" damping="0"/>)",
-       R"(<pin id="1 3 5 7"/>)"},
-      {"trilinear_shell_stretch", "trilinear",
-       R"(<elasticity young="5e4" poisson="0.3" thickness="0.015" elastic2d="stretch" damping="0.01"/>)",
-       ""},
-      {"quadratic_vol", "quadratic",
-       R"(<elasticity young="5e4" poisson="0.3" damping="0.01"/>)", ""},
-      {"trilinear_pinned_corner", "trilinear",
-       R"(<elasticity young="5e4" poisson="0.3" damping="0.01"/>)",
-       R"(<pin id="1"/>)"},
-  };
-
-  for (const GeomCase& tc : geom_cases) {
-    SCOPED_TRACE(tc.name);
-    std::string xml = std::string(R"(
-    <mujoco>
-      <option timestep="0.002" integrator="discrete" solver="CG" iterations="200"/>
-      <worldbody>
-        <geom name="floor" type="plane" size="2 2 0.1"/>
-        <geom name="press" type="box" size="0.3 0.3 0.02" pos="0 0 0.25"/>
-        <flexcomp name="block" type="grid" count="4 4 4" cellcount="1 1 1"
-                  spacing="0.06 0.06 0.06" radius="0.008" dim="3" mass="0.5"
-                  pos="0 0 0.10" dof=")") +
-                      tc.dof + R"(">
-          <contact selfcollide="none" passive="true"/>
-          )" + tc.elasticity +
-                      "\n" + tc.pin + R"(
-        </flexcomp>
-      </worldbody>
-    </mujoco>
-    )";
-
-    char error[1024] = {0};
-    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
-    ASSERT_THAT(m, NotNull()) << error;
-    MjDataPtr d = MakeData(m);
-
-    bool saw_passive_con = false;
-    mjtNum vmax = 0;
-    for (int step = 0; step < 300; step++) {
-      mj_step(m.get(), d.get());
-      EXPECT_EQ(d->nefc, 0);
-      if (d->nefmcon > 0) {
-        saw_passive_con = true;
-      }
-      for (int i = 0; i < m->nv; i++) {
-        vmax = mju_max(vmax, mju_abs(d->qvel[i]));
-      }
-      ASSERT_EQ(d->warning[mjWARN_BADQACC].number, 0) << "step " << step;
-      ASSERT_EQ(d->warning[mjWARN_INERTIA].number, 0) << "step " << step;
-    }
-    EXPECT_TRUE(saw_passive_con);
-    EXPECT_LT(vmax, 5.0);
-
-    // Verify no vertex fell through the z = 0 floor.
-    mjtNum min_z = 1e30;
-    for (int v = 0; v < m->flex_vertnum[0]; v++) {
-      min_z = mju_min(min_z, d->flexvert_xpos[3 * v + 2]);
-    }
-    EXPECT_GT(min_z, -0.005);
-  }
-
-  // Flex-vs-flex passive contact between two trilinear flexes, with the lower
-  // flex pinned at its bottom cage nodes.
-  static constexpr char kFlexFlexXml[] = R"(
-  <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="CG" iterations="200"/>
-    <worldbody>
-      <flexcomp name="lower" type="grid" count="4 4 3" cellcount="1 1 1"
-                spacing="0.08 0.08 0.04" radius="0.008" dim="3" mass="0.4"
-                pos="0 0 0.1" dof="trilinear">
-        <contact selfcollide="none" passive="true"/>
-        <elasticity young="1e5" poisson="0.3" damping="0.01"/>
-        <pin id="0 2 4 6"/>
-      </flexcomp>
-      <flexcomp name="upper" type="grid" count="3 3 3" cellcount="1 1 1"
-                spacing="0.06 0.06 0.04" radius="0.008" dim="3" mass="0.2"
-                pos="0 0 0.21" dof="trilinear">
-        <contact selfcollide="none" passive="true"/>
-        <elasticity young="1e5" poisson="0.3" damping="0.01"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-  char error[1024] = {0};
-  MjModelPtr m = LoadModelFromString(kFlexFlexXml, error, sizeof(error));
-  ASSERT_THAT(m, NotNull()) << error;
-  MjDataPtr d = MakeData(m);
-
-  bool saw_passive_con = false;
-  for (int step = 0; step < 300; step++) {
-    mj_step(m.get(), d.get());
-    EXPECT_EQ(d->nefc, 0);
-    if (d->nefmcon > 0) {
-      saw_passive_con = true;
-    }
-    ASSERT_EQ(d->warning[mjWARN_BADQACC].number, 0) << "step " << step;
-    ASSERT_EQ(d->warning[mjWARN_INERTIA].number, 0) << "step " << step;
-  }
-  EXPECT_TRUE(saw_passive_con);
-
-  int f_lower = mj_name2id(m.get(), mjOBJ_FLEX, "lower");
-  int f_upper = mj_name2id(m.get(), mjOBJ_FLEX, "upper");
-  mjtNum min_z_lower = 1e30, min_z_upper = 1e30;
-  for (int v = 0; v < m->flex_vertnum[f_lower]; v++) {
-    min_z_lower = mju_min(
-        min_z_lower, d->flexvert_xpos[3 * (m->flex_vertadr[f_lower] + v) + 2]);
-  }
-  for (int v = 0; v < m->flex_vertnum[f_upper]; v++) {
-    min_z_upper = mju_min(
-        min_z_upper, d->flexvert_xpos[3 * (m->flex_vertadr[f_upper] + v) + 2]);
-  }
-  EXPECT_GT(min_z_upper, min_z_lower);
-
-  // Refining the surface mesh (count) at a fixed cage (cellcount) should keep
-  // passive contact penetration similar rather than stiffening with vertex
-  // count, for both volumetric and shell flexes (where interior cage nodes are
-  // pinned).
-  for (int shell : {0, 1}) {
-    SCOPED_TRACE(shell ? "shell_refinement" : "volumetric_refinement");
-    mjtNum max_pen_coarse = 0, max_pen_fine = 0;
-    for (int fine : {0, 1}) {
-      std::string ref_xml =
-          std::string(R"(
-      <mujoco>
-        <option timestep="0.002" integrator="discrete" solver="CG" iterations="200"/>
-        <worldbody>
-          <geom name="floor" type="plane" size="2 2 0.1"/>
-          <flexcomp name="block" type=")") +
-          (shell ? "box" : "grid") + R"(" count=")" +
-          (fine ? "7 7 7" : "3 3 3") + R"(" cellcount="2 2 2" spacing=")" +
-          (fine ? "0.03 0.03 0.03" : "0.09 0.09 0.09") +
-          R"(" radius="0.008" dim=")" + (shell ? "2" : "3") + R"(" mass="1.0"
-                    pos="0 0 0.098" dof="trilinear">
-            <contact selfcollide="none" passive="true"/>
-            )" +
-          (shell
-               ? R"(<elasticity young="1e5" poisson="0.3" damping="0.05" elastic2d="stretch" thickness="0.015"/>)"
-               : R"(<elasticity young="1e5" poisson="0.3" damping="0.05"/>)") +
-          R"(
-          </flexcomp>
-        </worldbody>
-      </mujoco>
-      )";
-      char rerr[1024] = {0};
-      MjModelPtr rm = LoadModelFromString(ref_xml.c_str(), rerr, sizeof(rerr));
-      ASSERT_THAT(rm, NotNull()) << rerr;
-      MjDataPtr rd = MakeData(rm);
-      for (int step = 0; step < 200; step++) {
-        mj_step(rm.get(), rd.get());
-      }
-      mjtNum max_pen = 0;
-      for (int c = 0; c < rd->ncon; c++) {
-        max_pen = mju_max(max_pen, -rd->contact[c].dist);
-      }
-      if (fine) {
-        max_pen_fine = max_pen;
-      } else {
-        max_pen_coarse = max_pen;
-      }
-    }
-    EXPECT_GT(max_pen_coarse, 0);
-    EXPECT_GT(max_pen_fine, 0);
-    // 7x7 = 49 bottom vertices vs 3x3 = 9 bottom vertices (5.4x more contacts
-    // per face): penetration remains within a factor of 2.5 rather than
-    // dropping >5x.
-    EXPECT_LT(max_pen_coarse / max_pen_fine, 2.5);
-    EXPECT_LT(max_pen_fine / max_pen_coarse, 2.5);
-  }
-}
-
 TEST_F(ImplicitIntegratorTest, FlexContactEnergy) {
   static constexpr char xml[] = R"(
   <mujoco>
@@ -5216,19 +4328,7 @@ TEST_F(ForwardTest, DiscretePassiveDisableFlags) {
     </worldbody>
   </mujoco>
   )";
-  static constexpr char contact[] = R"(
-  <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="CG"/>
-    <worldbody>
-      <geom type="box" size=".5 .5 .05" pos="0 0 -.05"/>
-      <flexcomp type="grid" count="4 4 1" spacing=".05 .05 1" radius=".005" dim="2" mass=".1" pos="0 0 .004" name="sheet">
-        <contact passive="true"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-
-  for (const char* xml : {fluid, contact}) {
+  for (const char* xml : {fluid}) {
     char error[1024];
     MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
     ASSERT_THAT(m.get(), NotNull()) << error;
@@ -6375,9 +5475,7 @@ TEST_F(ForwardTest, DiscreteArticulatedFlexNewtonIpcAndSleep) {
   // drive the pinned vertex into it, which the IPC barrier cannot resolve.
   static const char* const kIpcXml = R"(
   <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="Newton" iterations="400">
-      <flag ipc="enable"/>
-    </option>
+    <option timestep="0.002" integrator="discrete" solver="Newton" iterations="400"/>
     <worldbody>
       <body name="v0" pos="0 0 .1">
         <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
@@ -6402,6 +5500,7 @@ TEST_F(ForwardTest, DiscreteArticulatedFlexNewtonIpcAndSleep) {
     </worldbody>
     <deformable>
       <flex name="patch" dim="2" body="v0 v1 v2 v3" element="0 1 2 1 3 2" radius=".004">
+        <contact ipc="true"/>
         <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="both"
                     damping="1e-4"/>
       </flex>
@@ -10393,6 +9492,69 @@ TEST_F(ForwardTest, DiscretePerIslandSkipRigidFastPath) {
       EXPECT_EQ(d->qacc_smooth[i], 0) << "constrained dof " << i;
     }
   }
+}
+
+// mj_capstanRefreshTref zeroes ten_tref for sleeping tendons even with stale
+// actuator force or tendon velocity.
+TEST_F(ForwardTest, CapstanRefreshTrefSleep) {
+  static constexpr char kSleepXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body pos="-1 0 0" sleep="init">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05"/>
+        <site name="a0"/>
+      </body>
+      <site name="ap" pos="0 0 0"/>
+      <site name="a1" pos="0 -1 0"/>
+      <body pos="-1 2 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05"/>
+        <site name="b0"/>
+      </body>
+      <site name="bp" pos="0 2 0"/>
+      <site name="b1" pos="0 1 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="asleep_ten">
+        <site site="a0"/>
+        <site site="ap" capstan="0.5"/>
+        <site site="a1"/>
+      </spatial>
+      <spatial name="awake_ten" stiffness="10" springlength="0.1">
+        <site site="b0"/>
+        <site site="bp" capstan="0.5"/>
+        <site site="b1"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor name="act_sleep" tendon="asleep_ten"/>
+    </actuator>
+  </mujoco>)";
+  char error[1024] = "";
+  MjModelPtr m = LoadModelFromString(kSleepXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->tree_awake[0], 0);
+  ASSERT_EQ(d->tree_awake[1], 1);
+  EXPECT_EQ(d->ten_length[0], 0);
+  EXPECT_EQ(d->ten_tref[0], 0);
+  EXPECT_GT(d->ten_tref[1], 0);
+
+  d->actuator_force[0] = -5;
+  mj_fwdConstraint(m.get(), d.get());
+  EXPECT_EQ(d->ten_tref[0], 0);
+  EXPECT_GT(d->ten_tref[1], 0);
+
+  d->actuator_force[0] = 0;
+  m->tendon_damping[0] = 10;
+  d->ten_velocity[0] = 1;
+  mj_fwdConstraint(m.get(), d.get());
+  EXPECT_EQ(d->ten_tref[0], 0);
 }
 
 }  // namespace

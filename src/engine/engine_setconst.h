@@ -42,10 +42,6 @@ MJAPI void mj_setConstGroups(mjModel* m, mjData* d, int groups);
 // (-1, -1), and the model statistics
 void mj_setCompiledConst(mjModel* m, mjData* d);
 
-// set actuator_lengthrange for specified actuator; return 1 if ok, 0 if error
-MJAPI int mj_setLengthRange(mjModel* m, mjData* d, int index,
-                            const mjLROpt* opt, char* error, int error_sz);
-
 #ifdef __cplusplus
 }
 #endif

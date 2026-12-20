@@ -330,7 +330,7 @@ mjSpec* ParseXML(const char* filename, const mjVFS* vfs, char* error, int nerror
   std::array<char, 1024> rerror;
   mjResource* resource = mju_openResource("", filename, vfs, rerror.data(), rerror.size());
   if (resource == nullptr) {
-    std::snprintf(error, nerror, "ParseXML: %s", rerror.data());
+    if (error && nerror > 0) { std::snprintf(error, nerror, "ParseXML: %s", rerror.data()); }
     return nullptr;
   }
 

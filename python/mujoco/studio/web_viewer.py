@@ -200,7 +200,6 @@ class WebViewer(viewer_protocol.Viewer):
       camera: mujoco.MjvCamera | None = None,
       vis_options: mujoco.MjvOption | None = None,
       perturb: mujoco.MjvPerturb | None = None,
-      render_flags: ux.RenderFlags | None = None,
       extra_geoms: list[mujoco.MjvGeom] | None = None,
   ) -> None:
     """Initializes the WebViewer.
@@ -213,7 +212,6 @@ class WebViewer(viewer_protocol.Viewer):
       camera: Camera parameters. Internal object is created if None.
       vis_options: Visualization options. Internal object is created if None.
       perturb: Perturbation parameters. Internal object is created if None.
-      render_flags: Render flags. Internal object is created if None.
       extra_geoms: List of extra geoms. Internal list is created if None.
     """
     super().__init__(
@@ -224,7 +222,6 @@ class WebViewer(viewer_protocol.Viewer):
         camera=camera,
         vis_options=vis_options,
         perturb=perturb,
-        render_flags=render_flags,
         extra_geoms=extra_geoms,
     )
 
@@ -444,7 +441,8 @@ class WebViewer(viewer_protocol.Viewer):
         self.perturb,
         self.vis_options,
         self.model,
-        list(self.render_flags.flags),
+        self.render_opts,
+        self.draw_mode,
         self.extra_geoms[: state_payload.MAX_EXTRA_GEOMS],
         state_payload.ViewerInputState(
             mouse_focus=io is not None and not io.WantCaptureMouse,

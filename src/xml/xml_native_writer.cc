@@ -43,6 +43,7 @@
 #include "user/user_util.h"
 #include "xml/xml_base.h"
 #include "xml/xml_numeric_format.h"
+#include "xml/xml_shortcut.h"
 #include "xml/xml_util.h"
 #include "tinyxml2.h"
 
@@ -579,10 +580,10 @@ string mjXWriter::AttachedSettings() const {
 //---------------------------------- class mjXWriter: one-element writers --------------------------
 
 // write flex
-void mjXWriter::OneFlex(XMLElement* elem, const mjCFlex* flex) {
+void mjXWriter::OneFlex(XMLElement* elem, const mjCFlex* flex, mjCDef* def) {
   string         text;
-  mjCFlex        defflex;
   const mjsFlex* values = Values<mjsFlex>(flex);
+  const mjsFlex* defval = &def->Flex().spec;
 
   if (values->elastic3d) {
     throw mjXError(0,
@@ -591,89 +592,91 @@ void mjXWriter::OneFlex(XMLElement* elem, const mjCFlex* flex) {
   }
 
   // common attributes
-  WriteAttrTxt(elem, "name", flex->name);
-  WriteAttrTable(elem, values, static_cast<const mjsFlex*>(&defflex), kFlexAttrs, kFlexAttrsN);
-  const auto& material = Pick(authored_, flex->spec.material, flex->get_material());
-  if (material != defflex.get_material() && !material.empty()) {
+  if (!writingdefaults) {
+    WriteAttrTxt(elem, "name", flex->name);
+    if (flex->classname != "main") { WriteAttrTxt(elem, "class", flex->classname); }
+  }
+  WriteAttrTable(elem, values, defval, kFlexAttrs, kFlexAttrsN);
+  const auto& material    = Pick(authored_, flex->spec.material, flex->get_material());
+  const auto& defmaterial = Pick(authored_, def->Flex().spec.material, def->Flex().get_material());
+  if (material != defmaterial && !material.empty()) {
     WriteAttrTxt(elem, "material", Numbers(material));
   }
-  WriteAttr(elem, "cellcount", 3, flex->spec.cellcount, defflex.spec.cellcount);
-  if (flex->spec.order != defflex.spec.order) {
-    string dof_str = "full";
-    if (flex->spec.order == 1)
-      dof_str = "trilinear";
-    else if (flex->spec.order == 2)
-      dof_str = "quadratic";
-    WriteAttrTxt(elem, "dof", dof_str);
-  }
 
-  // data vectors
-  const auto& vertbody     = Pick(authored_, flex->spec.vertbody, flex->get_vertbody());
-  const auto& vert         = Pick(authored_, flex->spec.vert, flex->get_vert());
-  const auto& element      = Pick(authored_, flex->spec.elem, flex->get_elem());
-  const auto& texcoord     = Pick(authored_, flex->spec.texcoord, flex->get_texcoord());
-  const auto& elemtexcoord = Pick(authored_, flex->spec.elemtexcoord, flex->get_elemtexcoord());
-  const auto& nodebody     = Pick(authored_, flex->spec.nodebody, flex->get_nodebody());
-  const auto& node         = Pick(authored_, flex->spec.node, flex->get_node());
-  if (!vertbody.empty()) {
-    text = Numbers(vertbody);
-    WriteAttrTxt(elem, "body", text);
+  const auto& nodebody = Pick(authored_, flex->spec.nodebody, flex->get_nodebody());
+  if (!writingdefaults) {
+    WriteAttr(elem, "cellcount", 3, flex->spec.cellcount, defval->cellcount);
+    if (flex->spec.order != defval->order) {
+      string dof_str = "full";
+      if (flex->spec.order == 1)
+        dof_str = "trilinear";
+      else if (flex->spec.order == 2)
+        dof_str = "quadratic";
+      WriteAttrTxt(elem, "dof", dof_str);
+    }
+
+    // data vectors
+    const auto& vertbody     = Pick(authored_, flex->spec.vertbody, flex->get_vertbody());
+    const auto& vert         = Pick(authored_, flex->spec.vert, flex->get_vert());
+    const auto& element      = Pick(authored_, flex->spec.elem, flex->get_elem());
+    const auto& texcoord     = Pick(authored_, flex->spec.texcoord, flex->get_texcoord());
+    const auto& elemtexcoord = Pick(authored_, flex->spec.elemtexcoord, flex->get_elemtexcoord());
+    const auto& node         = Pick(authored_, flex->spec.node, flex->get_node());
+    if (!vertbody.empty()) {
+      text = Numbers(vertbody);
+      WriteAttrTxt(elem, "body", text);
+    }
+    if (!vert.empty()) {
+      text = Numbers(vert);
+      WriteAttrTxt(elem, "vertex", text);
+    }
+    if (!element.empty()) {
+      text = Numbers(element);
+      WriteAttrTxt(elem, "element", text);
+    }
+    if (!texcoord.empty()) {
+      text = Numbers(texcoord);
+      WriteAttrTxt(elem, "texcoord", text);
+    }
+    if (!elemtexcoord.empty()) {
+      text = Numbers(elemtexcoord);
+      WriteAttrTxt(elem, "elemtexcoord", text);
+    }
+    if (!nodebody.empty()) {
+      text = Numbers(nodebody);
+      WriteAttrTxt(elem, "node", text);
+    }
+    if (!node.empty()) { WriteVector(elem, "nodecoord", node); }
   }
-  if (!vert.empty()) {
-    text = Numbers(vert);
-    WriteAttrTxt(elem, "vertex", text);
-  }
-  if (!element.empty()) {
-    text = Numbers(element);
-    WriteAttrTxt(elem, "element", text);
-  }
-  if (!texcoord.empty()) {
-    text = Numbers(texcoord);
-    WriteAttrTxt(elem, "texcoord", text);
-  }
-  if (!elemtexcoord.empty()) {
-    text = Numbers(elemtexcoord);
-    WriteAttrTxt(elem, "elemtexcoord", text);
-  }
-  if (!nodebody.empty()) {
-    text = Numbers(nodebody);
-    WriteAttrTxt(elem, "node", text);
-  }
-  if (!node.empty()) { WriteVector(elem, "nodecoord", node); }
 
   // contact subelement
   XMLElement* cont = InsertEnd(elem, "contact");
-  WriteAttrTable(cont,
-                 values,
-                 static_cast<const mjsFlex*>(&defflex),
-                 kFlexcomp_contactAttrs,
-                 kFlexcomp_contactAttrsN);
+  WriteAttrTable(cont, values, defval, kFlexcomp_contactAttrs, kFlexcomp_contactAttrsN);
 
   // remove contact if no attributes
   if (!cont->FirstAttribute()) { elem->DeleteChild(cont); }
 
   // elasticity subelement
   XMLElement* elastic = InsertEnd(elem, "elasticity");
-  WriteAttrTable(elastic,
-                 values,
-                 static_cast<const mjsFlex*>(&defflex),
-                 kElasticityAttrs,
-                 kElasticityAttrsN);
+  WriteAttrTable(elastic, values, defval, kElasticityAttrs, kElasticityAttrsN);
 
   // yield strains: a single value if it gives the bending yield strain, which is the stretching
-  // yield strain for non-interpolated 1D and 2D flexes and zero otherwise
-  const double* yield    = values->stressyield;
-  bool          has_bend = (values->dim == 1 || values->dim == 2) && nodebody.empty();
-  bool          single   = yield[1] == (has_bend ? yield[0] : 0);
-  WriteAttr(elastic, "yield", single ? 1 : 2, yield, defflex.spec.stressyield);
+  // yield strain for non-interpolated 1D and 2D flexes (and interpolated shells) and zero otherwise
+  const double* yield = values->stressyield;
+  if (yield[0] != defval->stressyield[0] || yield[1] != defval->stressyield[1]) {
+    bool has_bend = writingdefaults ||
+                    values->elastic2d ||
+                    ((values->dim == 1 || values->dim == 2) && nodebody.empty());
+    bool single   = yield[1] == (has_bend ? yield[0] : 0);
+    WriteAttr(elastic, "yield", single ? 1 : 2, yield);
+  }
+
+  // remove elasticity if no attributes
+  if (!elastic->FirstAttribute()) { elem->DeleteChild(elastic); }
 
   // edge subelement
   XMLElement* edge = InsertEnd(elem, "edge");
-  WriteAttrTable(edge,
-                 values,
-                 static_cast<const mjsFlex*>(&defflex),
-                 kFlex_edgeAttrs,
-                 kFlex_edgeAttrsN);
+  WriteAttrTable(edge, values, defval, kFlex_edgeAttrs, kFlex_edgeAttrsN);
 
   // remove edge if no attributes
   if (!edge->FirstAttribute()) { elem->DeleteChild(edge); }
@@ -835,7 +838,7 @@ void mjXWriter::OneSkin(XMLElement* elem, const mjCSkin* skin) {
 // write texture
 void mjXWriter::OneTexture(XMLElement* elem, const mjCTexture* texture, mjCDef* def) {
   const mjsTexture* values = Values<mjsTexture>(texture);
-  const mjsTexture* deftex = &def->Texture().spec;
+  const mjsTexture* deftex = Values<mjsTexture>(&def->Texture());
   int               ncells = std::clamp(values->gridsize[0] * values->gridsize[1], 0, 12);
   bool              gridsize_differs =
       values->gridsize[0] != deftex->gridsize[0] || values->gridsize[1] != deftex->gridsize[1];
@@ -846,9 +849,34 @@ void mjXWriter::OneTexture(XMLElement* elem, const mjCTexture* texture, mjCDef* 
           ? string(ncells, '.')
           : string(deftex->gridlayout, std::min<size_t>(ncells, strnlen(deftex->gridlayout, 12)));
 
+  const auto& colors    = Pick(authored_, texture->spec.colors, texture->get_colors());
+  const auto& stops     = Pick(authored_, texture->spec.stops, texture->get_stops());
+  const auto& params    = Pick(authored_, texture->spec.params, texture->get_params());
+  const auto& defcolors = Pick(authored_, deftex->colors, def->Texture().get_colors());
+  const std::vector<double> empty_vec;
+  const bool  colors_len_differs = !defcolors.empty() && colors.size() != defcolors.size();
+  const auto& defstops =
+      colors_len_differs ? empty_vec : Pick(authored_, deftex->stops, def->Texture().get_stops());
+  const mjtBuiltin defbuiltin      = deftex->builtin;
+  const bool       builtin_differs = defbuiltin != mjBUILTIN_NONE && values->builtin != defbuiltin;
+  const auto&      defparams =
+      builtin_differs ? empty_vec : Pick(authored_, deftex->params, def->Texture().get_params());
+  auto write_vec_attr =
+      [&](const char* attr, const std::vector<double>& val, const std::vector<double>& defval) {
+        if (val == defval) { return; }
+        if (!val.empty()) {
+          WriteAttrTxt(elem, attr, Numbers(val));
+        } else {
+          elem->SetAttribute(attr, "");
+        }
+      };
+
   // defaults: what differs from the parent class
   if (writingdefaults) {
     WriteAttrTable(elem, values, deftex, kTextureAttrs, kTextureAttrsN);
+    write_vec_attr("colors", colors, defcolors);
+    write_vec_attr("stops", stops, defstops);
+    write_vec_attr("params", params, defparams);
     if (gridlayout != defgridlayout) { WriteAttrTxt(elem, "gridlayout", gridlayout); }
     return;
   }
@@ -866,13 +894,24 @@ void mjXWriter::OneTexture(XMLElement* elem, const mjCTexture* texture, mjCDef* 
   if (texture->classname != "main") { WriteAttrTxt(elem, "class", texture->classname); }
 
   // write builtin
-  WriteAttrKey(elem, "builtin", builtin_map, builtin_sz, values->builtin, deftex->builtin);
+  WriteAttrKey(elem, "builtin", builtin_map, builtin_sz, values->builtin, defbuiltin);
   if (values->builtin != mjBUILTIN_NONE) {
     WriteAttrKey(elem, "mark", mark_map, mark_sz, values->mark, deftex->mark);
     WriteAttr(elem, "rgb1", 3, values->rgb1, deftex->rgb1);
     WriteAttr(elem, "rgb2", 3, values->rgb2, deftex->rgb2);
+    write_vec_attr("colors", colors, defcolors);
+    write_vec_attr("stops", stops, defstops);
     WriteAttr(elem, "markrgb", 3, values->markrgb, deftex->markrgb);
     WriteAttr(elem, "random", 1, &values->random, &deftex->random);
+    WriteAttr(elem, "frequency", 2, values->frequency, deftex->frequency);
+    WriteAttrInt(elem, "seed", values->seed, deftex->seed);
+    WriteAttr(elem, "warp", 1, &values->warp, &deftex->warp);
+    WriteAttr(elem, "clip", 2, values->clip, deftex->clip);
+    WriteAttr(elem, "power", 1, &values->power, &deftex->power);
+    WriteAttrInt(elem, "levels", values->levels, deftex->levels);
+    WriteAttr(elem, "softness", 1, &values->softness, &deftex->softness);
+    WriteAttrKey(elem, "invert", bool_map, 2, values->invert, deftex->invert);
+    write_vec_attr("params", params, defparams);
     WriteAttrInt(elem, "width", values->width, deftex->width);
     WriteAttrInt(elem, "height", values->height, deftex->height);
   }
@@ -2167,6 +2206,10 @@ void mjXWriter::Default(XMLElement* root, mjCDef* def) {
   write_member("site", [&](XMLElement* e) { OneSite(e, &def->Site(), parent); });
   write_member("camera", [&](XMLElement* e) { OneCamera(e, &def->Camera(), parent); });
   write_member("light", [&](XMLElement* e) { OneLight(e, &def->Light(), parent); });
+  write_member(
+      "flex",
+      [&](XMLElement* e) { OneFlex(e, &def->Flex(), parent); },
+      /*keep_if_children=*/true);
   write_member("pair", [&](XMLElement* e) { OnePair(e, &def->Pair(), parent); });
   write_member("equality", [&](XMLElement* e) { OneEquality(e, &def->Equality(), parent); });
   write_member("tendon", [&](XMLElement* e) { OneTendon(e, &def->Tendon(), parent); });
@@ -2372,6 +2415,7 @@ void mjXWriter::Asset(XMLElement* root) {
     mjCHField*       phfield = hfields[i];
     const mjsHField* hfield  = Values<mjsHField>(phfield);
     const string&    file    = authored_ ? phfield->spec_file_ : phfield->file_;
+    const string&    texture = authored_ ? phfield->spec_texture_ : phfield->texture_;
 
     elem = InsertEnd(section, "hfield");
 
@@ -2383,6 +2427,22 @@ void mjXWriter::Asset(XMLElement* root) {
                    "content_type",
                    authored_ ? phfield->spec_content_type_ : phfield->content_type_);
       WriteAttrTxt(elem, "file", file);
+    } else if (!texture.empty()) {
+      WriteAttrTxt(elem, "texture", texture);
+      if (authored_) {
+        if (hfield->nrow > 0 || hfield->ncol > 0) {
+          WriteAttrInt(elem, "nrow", hfield->nrow);
+          WriteAttrInt(elem, "ncol", hfield->ncol);
+        }
+      } else if (hfield->nrow > 0 && hfield->ncol > 0) {
+        const mjCTexture* tex =
+            static_cast<const mjCTexture*>(model->FindObject(mjOBJ_TEXTURE, texture));
+        const mjsTexture* tval = tex ? Values<mjsTexture>(tex) : nullptr;
+        if (!tval || hfield->nrow != tval->height || hfield->ncol != tval->width) {
+          WriteAttrInt(elem, "nrow", hfield->nrow);
+          WriteAttrInt(elem, "ncol", hfield->ncol);
+        }
+      }
     } else {
       int nrow = hfield->nrow;
       int ncol = hfield->ncol;
@@ -2770,7 +2830,7 @@ void mjXWriter::Deformable(XMLElement* root) {
     // create element and write
     mjCFlex* flex = (mjCFlex*)model->GetObject(mjOBJ_FLEX, i);
     elem          = InsertEnd(section, "flex");
-    OneFlex(elem, flex);
+    OneFlex(elem, flex, model->def_map[flex->classname]);
   }
 
   // write skins
@@ -2815,14 +2875,18 @@ void mjXWriter::Tendon(XMLElement* root) {
           break;
         }
 
-        case mjWRAP_SITE:
+        case mjWRAP_SITE: {
           wrapelem = InsertEnd(elem, "site");
           WriteAttrTxt(wrapelem, "site", authored_ ? wrap->name : wrap->obj->name);
+          double capstan = Values<mjsWrap>(wrap)->capstan;
+          double zero    = 0;
+          WriteAttr(wrapelem, "capstan", 1, &capstan, &zero);
           break;
+        }
 
         case mjWRAP_SPHERE:
         case mjWRAP_CYLINDER:
-        case mjWRAP_SPOOL:
+        case mjWRAP_SPOOL: {
           wrapelem = InsertEnd(elem, "geom");
           WriteAttrTxt(wrapelem, "geom", authored_ ? wrap->name : wrap->obj->name);
           if (!wrap->sidesite.empty()) { WriteAttrTxt(wrapelem, "sidesite", wrap->sidesite); }
@@ -2830,7 +2894,11 @@ void mjXWriter::Tendon(XMLElement* root) {
           if (mjuu_defined(wrap->spec.turns)) {
             WriteAttrTxt(wrapelem, "turns", mujoco::ShortestNumber(wrap->spec.turns));
           }
+          double capstan = Values<mjsWrap>(wrap)->capstan;
+          double zero    = 0;
+          WriteAttr(wrapelem, "capstan", 1, &capstan, &zero);
           break;
+        }
 
         case mjWRAP_PULLEY:
           wrapelem = InsertEnd(elem, "pulley");
@@ -2873,334 +2941,198 @@ void mjXWriter::Sensor(XMLElement* root) {
   // create section
   XMLElement* section = InsertEnd(root, "sensor");
 
+  // new sensor types must be added to kSimpleSensors, kFrameSensors, or the switch below
+  struct SimpleSensor {
+    mjtSensor   type;
+    const char* tag;
+    const char* attr;  // null for global sensors
+  };
+  static constexpr SimpleSensor kSimpleSensors[] = {
+      // common robotic sensors, attached to a site
+      {mjSENS_TOUCH,          "touch",             "site"    },
+      {mjSENS_ACCELEROMETER,  "accelerometer",     "site"    },
+      {mjSENS_VELOCIMETER,    "velocimeter",       "site"    },
+      {mjSENS_GYRO,           "gyro",              "site"    },
+      {mjSENS_FORCE,          "force",             "site"    },
+      {mjSENS_TORQUE,         "torque",            "site"    },
+      {mjSENS_MAGNETOMETER,   "magnetometer",      "site"    },
+      // scalar joints, tendons, and actuators
+      {mjSENS_JOINTPOS,       "jointpos",          "joint"   },
+      {mjSENS_JOINTVEL,       "jointvel",          "joint"   },
+      {mjSENS_TENDONPOS,      "tendonpos",         "tendon"  },
+      {mjSENS_TENDONVEL,      "tendonvel",         "tendon"  },
+      {mjSENS_ACTUATORPOS,    "actuatorpos",       "actuator"},
+      {mjSENS_ACTUATORVEL,    "actuatorvel",       "actuator"},
+      {mjSENS_ACTUATORFRC,    "actuatorfrc",       "actuator"},
+      {mjSENS_JOINTACTFRC,    "jointactuatorfrc",  "joint"   },
+      {mjSENS_TENDONACTFRC,   "tendonactuatorfrc", "tendon"  },
+      // ball joints
+      {mjSENS_BALLQUAT,       "ballquat",          "joint"   },
+      {mjSENS_BALLANGVEL,     "ballangvel",        "joint"   },
+      // joint and tendon limits
+      {mjSENS_JOINTLIMITPOS,  "jointlimitpos",     "joint"   },
+      {mjSENS_JOINTLIMITVEL,  "jointlimitvel",     "joint"   },
+      {mjSENS_JOINTLIMITFRC,  "jointlimitfrc",     "joint"   },
+      {mjSENS_TENDONLIMITPOS, "tendonlimitpos",    "tendon"  },
+      {mjSENS_TENDONLIMITVEL, "tendonlimitvel",    "tendon"  },
+      {mjSENS_TENDONLIMITFRC, "tendonlimitfrc",    "tendon"  },
+      // kinematic subtrees, attached to the subtree root body
+      {mjSENS_SUBTREECOM,     "subtreecom",        "body"    },
+      {mjSENS_SUBTREELINVEL,  "subtreelinvel",     "body"    },
+      {mjSENS_SUBTREEANGMOM,  "subtreeangmom",     "body"    },
+      // global sensors
+      {mjSENS_E_POTENTIAL,    "e_potential",       nullptr   },
+      {mjSENS_E_KINETIC,      "e_kinetic",         nullptr   },
+      {mjSENS_CLOCK,          "clock",             nullptr   },
+  };
+  struct FrameSensor {
+    mjtSensor   type;
+    const char* tag;
+  };
+  static constexpr FrameSensor kFrameSensors[] = {
+      {mjSENS_FRAMEPOS,    "framepos"   },
+      {mjSENS_FRAMEQUAT,   "framequat"  },
+      {mjSENS_FRAMEXAXIS,  "framexaxis" },
+      {mjSENS_FRAMEYAXIS,  "frameyaxis" },
+      {mjSENS_FRAMEZAXIS,  "framezaxis" },
+      {mjSENS_FRAMELINVEL, "framelinvel"},
+      {mjSENS_FRAMEANGVEL, "frameangvel"},
+      {mjSENS_FRAMELINACC, "framelinacc"},
+      {mjSENS_FRAMEANGACC, "frameangacc"},
+  };
+  auto write_bitmask = [&](XMLElement* target, const mjMap* map, int nbits, int mask) {
+    constexpr int kMaxBits = std::max<int>(mjNRAYDATA, mjNCONDATA);
+    int           data[kMaxBits];
+    int           ndata = 0;
+    for (int b = 0; b < nbits; b++) {
+      if (mask & (1 << b)) { data[ndata++] = b; }
+    }
+    WriteAttrKeys(target, "data", map, nbits, data, ndata, 0);
+  };
+
   // write all sensors
   for (int i = 0; i < num; i++) {
-    XMLElement*      elem   = 0;
+    XMLElement*      elem   = nullptr;
     mjCSensor*       base   = model->Sensors()[i];
     const mjsSensor* sensor = Values<mjsSensor>(base);
 
     // write sensor type and type-specific attributes
-    switch (sensor->type) {
-      // common robotic sensors, attached to a site
-      case mjSENS_TOUCH:
-        elem = InsertEnd(section, "touch");
-        WriteAttrTxt(elem, "site", base->get_objname());
-        break;
-      case mjSENS_ACCELEROMETER:
-        elem = InsertEnd(section, "accelerometer");
-        WriteAttrTxt(elem, "site", base->get_objname());
-        break;
-      case mjSENS_VELOCIMETER:
-        elem = InsertEnd(section, "velocimeter");
-        WriteAttrTxt(elem, "site", base->get_objname());
-        break;
-      case mjSENS_GYRO:
-        elem = InsertEnd(section, "gyro");
-        WriteAttrTxt(elem, "site", base->get_objname());
-        break;
-      case mjSENS_FORCE:
-        elem = InsertEnd(section, "force");
-        WriteAttrTxt(elem, "site", base->get_objname());
-        break;
-      case mjSENS_TORQUE:
-        elem = InsertEnd(section, "torque");
-        WriteAttrTxt(elem, "site", base->get_objname());
-        break;
-      case mjSENS_MAGNETOMETER:
-        elem = InsertEnd(section, "magnetometer");
-        WriteAttrTxt(elem, "site", base->get_objname());
-        break;
-      case mjSENS_RANGEFINDER: {
-        elem = InsertEnd(section, "rangefinder");
-        if (sensor->objtype == mjOBJ_SITE) {
-          WriteAttrTxt(elem, "site", base->get_objname());
-        } else {
-          WriteAttrTxt(elem, "camera", base->get_objname());
-        }
-        int dataspec = sensor->intprm[0];
-        int data[mjNRAYDATA];
-        int ndata = 0;
-        for (int i = 0; i < mjNRAYDATA; i++) {
-          if (dataspec & (1 << i)) { data[ndata++] = i; }
-        }
-        WriteAttrKeys(elem, "data", raydata_map, mjNRAYDATA, data, ndata, 0);
-      } break;
-      case mjSENS_CAMPROJECTION:
-        elem = InsertEnd(section, "camprojection");
-        WriteAttrTxt(elem, "site", base->get_objname());
-        WriteAttrTxt(elem, "camera", base->get_refname());
-        break;
-
-      // sensors related to scalar joints, tendons, actuators
-      case mjSENS_JOINTPOS:
-        elem = InsertEnd(section, "jointpos");
-        WriteAttrTxt(elem, "joint", base->get_objname());
-        break;
-      case mjSENS_JOINTVEL:
-        elem = InsertEnd(section, "jointvel");
-        WriteAttrTxt(elem, "joint", base->get_objname());
-        break;
-      case mjSENS_TENDONPOS:
-        elem = InsertEnd(section, "tendonpos");
-        WriteAttrTxt(elem, "tendon", base->get_objname());
-        break;
-      case mjSENS_TENDONVEL:
-        elem = InsertEnd(section, "tendonvel");
-        WriteAttrTxt(elem, "tendon", base->get_objname());
-        break;
-      case mjSENS_ACTUATORPOS:
-        elem = InsertEnd(section, "actuatorpos");
-        WriteAttrTxt(elem, "actuator", base->get_objname());
-        break;
-      case mjSENS_ACTUATORVEL:
-        elem = InsertEnd(section, "actuatorvel");
-        WriteAttrTxt(elem, "actuator", base->get_objname());
-        break;
-      case mjSENS_ACTUATORFRC:
-        elem = InsertEnd(section, "actuatorfrc");
-        WriteAttrTxt(elem, "actuator", base->get_objname());
-        break;
-      case mjSENS_JOINTACTFRC:
-        elem = InsertEnd(section, "jointactuatorfrc");
-        WriteAttrTxt(elem, "joint", base->get_objname());
-        break;
-      case mjSENS_TENDONACTFRC:
-        elem = InsertEnd(section, "tendonactuatorfrc");
-        WriteAttrTxt(elem, "tendon", base->get_objname());
-        break;
-
-      // sensors related to ball joints
-      case mjSENS_BALLQUAT:
-        elem = InsertEnd(section, "ballquat");
-        WriteAttrTxt(elem, "joint", base->get_objname());
-        break;
-      case mjSENS_BALLANGVEL:
-        elem = InsertEnd(section, "ballangvel");
-        WriteAttrTxt(elem, "joint", base->get_objname());
-        break;
-
-      // joint and tendon limit sensors
-      case mjSENS_JOINTLIMITPOS:
-        elem = InsertEnd(section, "jointlimitpos");
-        WriteAttrTxt(elem, "joint", base->get_objname());
-        break;
-      case mjSENS_JOINTLIMITVEL:
-        elem = InsertEnd(section, "jointlimitvel");
-        WriteAttrTxt(elem, "joint", base->get_objname());
-        break;
-      case mjSENS_JOINTLIMITFRC:
-        elem = InsertEnd(section, "jointlimitfrc");
-        WriteAttrTxt(elem, "joint", base->get_objname());
-        break;
-      case mjSENS_TENDONLIMITPOS:
-        elem = InsertEnd(section, "tendonlimitpos");
-        WriteAttrTxt(elem, "tendon", base->get_objname());
-        break;
-      case mjSENS_TENDONLIMITVEL:
-        elem = InsertEnd(section, "tendonlimitvel");
-        WriteAttrTxt(elem, "tendon", base->get_objname());
-        break;
-      case mjSENS_TENDONLIMITFRC:
-        elem = InsertEnd(section, "tendonlimitfrc");
-        WriteAttrTxt(elem, "tendon", base->get_objname());
-        break;
-
-      // sensors attached to an object with spatial frame: (x)body, geom, site, camera
-      case mjSENS_FRAMEPOS:
-        elem = InsertEnd(section, "framepos");
-        WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
-        WriteAttrTxt(elem, "objname", base->get_objname());
-        if (sensor->reftype != mjOBJ_UNKNOWN) {
-          WriteAttrTxt(elem, "reftype", mju_type2Str(sensor->reftype));
-          WriteAttrTxt(elem, "refname", base->get_refname());
-        }
-        break;
-      case mjSENS_FRAMEQUAT:
-        elem = InsertEnd(section, "framequat");
-        WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
-        WriteAttrTxt(elem, "objname", base->get_objname());
-        if (sensor->reftype != mjOBJ_UNKNOWN) {
-          WriteAttrTxt(elem, "reftype", mju_type2Str(sensor->reftype));
-          WriteAttrTxt(elem, "refname", base->get_refname());
-        }
-        break;
-      case mjSENS_FRAMEXAXIS:
-        elem = InsertEnd(section, "framexaxis");
-        WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
-        WriteAttrTxt(elem, "objname", base->get_objname());
-        if (sensor->reftype != mjOBJ_UNKNOWN) {
-          WriteAttrTxt(elem, "reftype", mju_type2Str(sensor->reftype));
-          WriteAttrTxt(elem, "refname", base->get_refname());
-        }
-        break;
-      case mjSENS_FRAMEYAXIS:
-        elem = InsertEnd(section, "frameyaxis");
-        WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
-        WriteAttrTxt(elem, "objname", base->get_objname());
-        if (sensor->reftype != mjOBJ_UNKNOWN) {
-          WriteAttrTxt(elem, "reftype", mju_type2Str(sensor->reftype));
-          WriteAttrTxt(elem, "refname", base->get_refname());
-        }
-        break;
-      case mjSENS_FRAMEZAXIS:
-        elem = InsertEnd(section, "framezaxis");
-        WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
-        WriteAttrTxt(elem, "objname", base->get_objname());
-        if (sensor->reftype != mjOBJ_UNKNOWN) {
-          WriteAttrTxt(elem, "reftype", mju_type2Str(sensor->reftype));
-          WriteAttrTxt(elem, "refname", base->get_refname());
-        }
-        break;
-      case mjSENS_FRAMELINVEL:
-        elem = InsertEnd(section, "framelinvel");
-        WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
-        WriteAttrTxt(elem, "objname", base->get_objname());
-        if (sensor->reftype != mjOBJ_UNKNOWN) {
-          WriteAttrTxt(elem, "reftype", mju_type2Str(sensor->reftype));
-          WriteAttrTxt(elem, "refname", base->get_refname());
-        }
-        break;
-      case mjSENS_FRAMEANGVEL:
-        elem = InsertEnd(section, "frameangvel");
-        WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
-        WriteAttrTxt(elem, "objname", base->get_objname());
-        if (sensor->reftype != mjOBJ_UNKNOWN) {
-          WriteAttrTxt(elem, "reftype", mju_type2Str(sensor->reftype));
-          WriteAttrTxt(elem, "refname", base->get_refname());
-        }
-        break;
-      case mjSENS_FRAMELINACC:
-        elem = InsertEnd(section, "framelinacc");
-        WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
-        WriteAttrTxt(elem, "objname", base->get_objname());
-        if (sensor->reftype != mjOBJ_UNKNOWN) {
-          WriteAttrTxt(elem, "reftype", mju_type2Str(sensor->reftype));
-          WriteAttrTxt(elem, "refname", base->get_refname());
-        }
-        break;
-      case mjSENS_FRAMEANGACC:
-        elem = InsertEnd(section, "frameangacc");
-        WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
-        WriteAttrTxt(elem, "objname", base->get_objname());
-        if (sensor->reftype != mjOBJ_UNKNOWN) {
-          WriteAttrTxt(elem, "reftype", mju_type2Str(sensor->reftype));
-          WriteAttrTxt(elem, "refname", base->get_refname());
-        }
-        break;
-
-      // sensors related to kinematic subtrees; attached to a body (which is the subtree root)
-      case mjSENS_SUBTREECOM:
-        elem = InsertEnd(section, "subtreecom");
-        WriteAttrTxt(elem, "body", base->get_objname());
-        break;
-      case mjSENS_SUBTREELINVEL:
-        elem = InsertEnd(section, "subtreelinvel");
-        WriteAttrTxt(elem, "body", base->get_objname());
-        break;
-      case mjSENS_SUBTREEANGMOM:
-        elem = InsertEnd(section, "subtreeangmom");
-        WriteAttrTxt(elem, "body", base->get_objname());
-        break;
-      case mjSENS_INSIDESITE:
-        elem = InsertEnd(section, "insidesite");
-        WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
-        WriteAttrTxt(elem, "objname", base->get_objname());
-        WriteAttrTxt(elem, "site", base->get_refname());
-        if (sensor->intprm[0]) { WriteAttrTxt(elem, "enclosed", "true"); }
-        break;
-      case mjSENS_GEOMDIST:
-      case mjSENS_GEOMNORMAL:
-      case mjSENS_GEOMFROMTO: {
-        const char* tag   = sensor->type == mjSENS_GEOMDIST
-                                ? "distance"
-                                : (sensor->type == mjSENS_GEOMNORMAL ? "normal" : "fromto");
-        const char* attr1 = sensor->objtype == mjOBJ_BODY
-                                ? "body1"
-                                : (sensor->objtype == mjOBJ_SITE ? "site1" : "geom1");
-        const char* attr2 = sensor->reftype == mjOBJ_BODY
-                                ? "body2"
-                                : (sensor->reftype == mjOBJ_SITE ? "site2" : "geom2");
-        elem              = InsertEnd(section, tag);
-        WriteAttrTxt(elem, attr1, base->get_objname());
-        WriteAttrTxt(elem, attr2, base->get_refname());
+    for (const SimpleSensor& entry : kSimpleSensors) {
+      if (sensor->type == entry.type) {
+        elem = InsertEnd(section, entry.tag);
+        if (entry.attr) { WriteAttrTxt(elem, entry.attr, base->get_objname()); }
         break;
       }
-      case mjSENS_CONTACT: {
-        elem = InsertEnd(section, "contact");
-        if (sensor->objtype == mjOBJ_BODY) {
-          WriteAttrTxt(elem, "body1", base->get_objname());
-        } else if (sensor->objtype == mjOBJ_XBODY) {
-          WriteAttrTxt(elem, "subtree1", base->get_objname());
-        } else if (sensor->objtype == mjOBJ_GEOM) {
-          WriteAttrTxt(elem, "geom1", base->get_objname());
-        } else if (sensor->objtype == mjOBJ_SITE) {
-          WriteAttrTxt(elem, "site", base->get_objname());
-        }
-        if (sensor->reftype == mjOBJ_BODY) {
-          WriteAttrTxt(elem, "body2", base->get_refname());
-        } else if (sensor->reftype == mjOBJ_XBODY) {
-          WriteAttrTxt(elem, "subtree2", base->get_refname());
-        } else if (sensor->reftype == mjOBJ_GEOM) {
-          WriteAttrTxt(elem, "geom2", base->get_refname());
-        }
-        int dataspec = sensor->intprm[0];
-        WriteAttrInt(elem,
-                     "num",
-                     authored_ ? sensor->intprm[2] : sensor->dim / mju_condataSize(dataspec),
-                     1);
-        int data[mjNCONDATA];
-        int ndata = 0;
-        for (int i = 0; i < mjNCONDATA; i++) {
-          if (dataspec & (1 << i)) { data[ndata++] = i; }
-        }
-        WriteAttrKeys(elem, "data", condata_map, mjNCONDATA, data, ndata, 0);
-        WriteAttrKey(elem, "reduce", reduce_map, reduce_sz, sensor->intprm[1], 0);
-      } break;
-      case mjSENS_TACTILE:
-        elem = InsertEnd(section, "tactile");
-        WriteAttrTxt(elem, "geom", base->get_refname());
-        WriteAttrTxt(elem, "mesh", base->get_objname());
-        break;
-      // global sensors
-      case mjSENS_E_POTENTIAL:
-        elem = InsertEnd(section, "e_potential");
-        break;
-      case mjSENS_E_KINETIC:
-        elem = InsertEnd(section, "e_kinetic");
-        break;
-      case mjSENS_CLOCK:
-        elem = InsertEnd(section, "clock");
-        break;
-
-
-      // plugin-controlled sensor
-      case mjSENS_PLUGIN:
-        elem = InsertEnd(section, "plugin");
-        if (sensor->objtype != mjOBJ_UNKNOWN) {
+    }
+    if (!elem) {
+      for (const FrameSensor& entry : kFrameSensors) {
+        if (sensor->type == entry.type) {
+          elem = InsertEnd(section, entry.tag);
           WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
           WriteAttrTxt(elem, "objname", base->get_objname());
+          if (sensor->reftype != mjOBJ_UNKNOWN) {
+            WriteAttrTxt(elem, "reftype", mju_type2Str(sensor->reftype));
+            WriteAttrTxt(elem, "refname", base->get_refname());
+          }
+          break;
         }
-        if (sensor->reftype != mjOBJ_UNKNOWN) {
-          WriteAttrTxt(elem, "reftype", mju_type2Str(sensor->reftype));
-          WriteAttrTxt(elem, "refname", base->get_refname());
-        }
-        OnePlugin(elem, &sensor->plugin);
-        break;
-
-      // user-defined sensor
-      case mjSENS_USER:
-        elem = InsertEnd(section, "user");
-        if (mju_type2Str(sensor->objtype)) {
+      }
+    }
+    if (!elem) {
+      switch (sensor->type) {
+        case mjSENS_RANGEFINDER:
+          elem = InsertEnd(section, "rangefinder");
+          WriteAttrTxt(elem,
+                       sensor->objtype == mjOBJ_SITE ? "site" : "camera",
+                       base->get_objname());
+          write_bitmask(elem, raydata_map, mjNRAYDATA, sensor->intprm[0]);
+          break;
+        case mjSENS_CAMPROJECTION:
+          elem = InsertEnd(section, "camprojection");
+          WriteAttrTxt(elem, "site", base->get_objname());
+          WriteAttrTxt(elem, "camera", base->get_refname());
+          break;
+        case mjSENS_INSIDESITE:
+          elem = InsertEnd(section, "insidesite");
           WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
+          WriteAttrTxt(elem, "objname", base->get_objname());
+          WriteAttrTxt(elem, "site", base->get_refname());
+          if (sensor->intprm[0]) { WriteAttrTxt(elem, "enclosed", "true"); }
+          break;
+        case mjSENS_GEOMDIST:
+        case mjSENS_GEOMNORMAL:
+        case mjSENS_GEOMFROMTO: {
+          const char* tag   = sensor->type == mjSENS_GEOMDIST
+                                  ? "distance"
+                                  : (sensor->type == mjSENS_GEOMNORMAL ? "normal" : "fromto");
+          const char* attr1 = sensor->objtype == mjOBJ_BODY
+                                  ? "body1"
+                                  : (sensor->objtype == mjOBJ_SITE ? "site1" : "geom1");
+          const char* attr2 = sensor->reftype == mjOBJ_BODY
+                                  ? "body2"
+                                  : (sensor->reftype == mjOBJ_SITE ? "site2" : "geom2");
+          elem              = InsertEnd(section, tag);
+          WriteAttrTxt(elem, attr1, base->get_objname());
+          WriteAttrTxt(elem, attr2, base->get_refname());
+          break;
         }
-        WriteAttrTxt(elem, "objname", base->get_objname());
-        WriteAttrInt(elem, "dim", sensor->dim);
-        WriteAttrKey(elem, "needstage", stage_map, stage_sz, (int)sensor->needstage);
-        WriteAttrKey(elem, "datatype", datatype_map, datatype_sz, (int)sensor->datatype);
-        break;
-
-      default:
-        throw mjXError(0, "unknown sensor type");
+        case mjSENS_CONTACT: {
+          elem = InsertEnd(section, "contact");
+          if (sensor->objtype == mjOBJ_BODY) {
+            WriteAttrTxt(elem, "body1", base->get_objname());
+          } else if (sensor->objtype == mjOBJ_XBODY) {
+            WriteAttrTxt(elem, "subtree1", base->get_objname());
+          } else if (sensor->objtype == mjOBJ_GEOM) {
+            WriteAttrTxt(elem, "geom1", base->get_objname());
+          } else if (sensor->objtype == mjOBJ_SITE) {
+            WriteAttrTxt(elem, "site", base->get_objname());
+          }
+          if (sensor->reftype == mjOBJ_BODY) {
+            WriteAttrTxt(elem, "body2", base->get_refname());
+          } else if (sensor->reftype == mjOBJ_XBODY) {
+            WriteAttrTxt(elem, "subtree2", base->get_refname());
+          } else if (sensor->reftype == mjOBJ_GEOM) {
+            WriteAttrTxt(elem, "geom2", base->get_refname());
+          }
+          int dataspec = sensor->intprm[0];
+          WriteAttrInt(elem,
+                       "num",
+                       authored_ ? sensor->intprm[2] : sensor->dim / mju_condataSize(dataspec),
+                       1);
+          write_bitmask(elem, condata_map, mjNCONDATA, dataspec);
+          WriteAttrKey(elem, "reduce", reduce_map, reduce_sz, sensor->intprm[1], 0);
+          break;
+        }
+        case mjSENS_TACTILE:
+          elem = InsertEnd(section, "tactile");
+          WriteAttrTxt(elem, "geom", base->get_refname());
+          WriteAttrTxt(elem, "mesh", base->get_objname());
+          break;
+        case mjSENS_PLUGIN:
+          elem = InsertEnd(section, "plugin");
+          if (sensor->objtype != mjOBJ_UNKNOWN) {
+            WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
+            WriteAttrTxt(elem, "objname", base->get_objname());
+          }
+          if (sensor->reftype != mjOBJ_UNKNOWN) {
+            WriteAttrTxt(elem, "reftype", mju_type2Str(sensor->reftype));
+            WriteAttrTxt(elem, "refname", base->get_refname());
+          }
+          OnePlugin(elem, &sensor->plugin);
+          break;
+        case mjSENS_USER:
+          elem = InsertEnd(section, "user");
+          if (mju_type2Str(sensor->objtype)) {
+            WriteAttrTxt(elem, "objtype", mju_type2Str(sensor->objtype));
+          }
+          WriteAttrTxt(elem, "objname", base->get_objname());
+          WriteAttrInt(elem, "dim", sensor->dim);
+          WriteAttrKey(elem, "needstage", stage_map, stage_sz, (int)sensor->needstage);
+          WriteAttrKey(elem, "datatype", datatype_map, datatype_sz, (int)sensor->datatype);
+          break;
+        default:
+          throw mjXError(0, "unknown sensor type");
+      }
     }
 
     // write name, noise, userdata

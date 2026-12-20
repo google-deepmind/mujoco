@@ -227,6 +227,8 @@
     X( ntendon )              \
     X( nJten )                \
     X( nwrap )                \
+    X( ncap )                 \
+    X( nJtenslip )            \
     X( nsensor )              \
     X( nnumeric )             \
     X( nnumericdata )         \
@@ -491,9 +493,9 @@
     X   ( mjtNum,  flex_gap,              nflex,         1                    ) \
     X   ( int,     flex_selfcollide,      nflex,         1                    ) \
     X   ( int,     flex_activelayers,     nflex,         1                    ) \
-    X   ( int,     flex_passive,          nflex,         1                    ) \
     X   ( mjtNum,  flex_adhesion,         nflex,         1                    ) \
     X   ( int,     flex_adhesionside,     nflex,         1                    ) \
+    X   ( mjtBool, flex_ipc,              nflex,         1                    ) \
     X   ( int,     flex_dim,              nflex,         1                    ) \
     X   ( int,     flex_matid,            nflexelem,     1                    ) \
     X   ( int,     flex_group,            nflex,         1                    ) \
@@ -546,6 +548,7 @@
     X   ( mjtNum,  flex_bending,          nflexbending,  1                    ) \
     X   ( int,     efmC_perm,             nefmCvert,     1                    ) \
     X   ( mjtNum,  flex_damping,          nflex,         1                    ) \
+    X   ( mjtNum,  flex_viscosity,        nflex,         1                    ) \
     X   ( mjtNum,  flex_yield,            nflex,         2                    ) \
     X   ( mjtNum,  flex_edgestiffness,    nflex,         1                    ) \
     X   ( mjtNum,  flex_edgedamping,      nflex,         1                    ) \
@@ -685,8 +688,12 @@
 
 #define MJMODEL_POINTERS_TENDON                                                 \
     X   ( int,     tendon_type,           ntendon,       1                    ) \
+    X   ( int,     tendon_tensionref,     ntendon,       1                    ) \
     X   ( int,     tendon_adr,            ntendon,       1                    ) \
     X   ( int,     tendon_num,            ntendon,       1                    ) \
+    X   ( int,     tendon_capadr,         ntendon,       1                    ) \
+    X   ( int,     tendon_capnum,         ntendon,       1                    ) \
+    X   ( int,     tendon_slipadr,        ntendon,       1                    ) \
     X   ( int,     tendon_matid,          ntendon,       1                    ) \
     X   ( int,     tendon_actuatorid,     ntendon,       1                    ) \
     X   ( int,     tendon_group,          ntendon,       1                    ) \
@@ -809,6 +816,8 @@
     X   ( int,     wrap_type,             nwrap,         1                    ) \
     X   ( int,     wrap_objid,            nwrap,         1                    ) \
     X   ( mjtNum,  wrap_prm,              nwrap,         1                    ) \
+    X   ( mjtNum,  wrap_capstan,          nwrap,         1                    ) \
+    X   ( int,     cap_tendonid,          ncap,          1                    ) \
     MJMODEL_POINTERS_ACTUATOR                                                   \
     MJMODEL_POINTERS_SENSOR                                                     \
     X   ( int,     plugin,                nplugin,       1                    ) \
@@ -979,7 +988,6 @@
     X( light_poscom0,        0,          mjSC_OUT,   0,          0          ) \
     X( light_pos0,           0,          mjSC_OUT,   0,          0          ) \
     X( light_dir0,           0,          mjSC_OUT,   0,          0          ) \
-    X( flex_passive,         mjSC_IN,    0,          0,          mjSC_IN    ) \
     X( flex_dim,             mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_interp,          mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_cellnum,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
@@ -1044,8 +1052,12 @@
     X( eq_objtype,           0,          mjSC_IN,    0,          0          ) \
     X( eq_data,              0,          mjSC_INOUT, 0,          0          ) \
     X( tendon_type,          mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( tendon_tensionref,    0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( tendon_adr,           mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( tendon_num,           mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( tendon_capadr,        0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( tendon_capnum,        mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( tendon_slipadr,       mjSC_OUT,   mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( tendon_actuatorid,    mjSC_OUT,   0,          mjSC_IN,    0          ) \
     X( tendon_treenum,       mjSC_OUT,   0,          0,          0          ) \
     X( tendon_treeid,        mjSC_OUT,   0,          0,          0          ) \
@@ -1062,6 +1074,7 @@
     X( wrap_type,            mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( wrap_objid,           mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( wrap_prm,             0,          mjSC_INOUT, mjSC_IN,    mjSC_IN    ) \
+    X( wrap_capstan,         0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( actuator_trntype,     mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( actuator_outadr,      0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( actuator_trnid,       mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
@@ -1146,9 +1159,12 @@
     X   ( int,       ten_wrapadr,       ntendon,     1           ) \
     X   ( int,       ten_wrapnum,       ntendon,     1           ) \
     X   ( mjtNum,    ten_J,             nJten,       1           ) \
+    X   ( mjtNum,    ten_Jslip,         nJtenslip,   1           ) \
     X   ( mjtNum,    ten_length,        ntendon,     1           ) \
     X   ( int,       wrap_obj,          nwrap,       2           ) \
     X   ( mjtNum,    wrap_xpos,         nwrap,       6           ) \
+    X   ( mjtNum,    cap_beta,          ncap,        1           ) \
+    X   ( mjtNum,    cap_weight,        ncap,        1           ) \
     X   ( mjtNum,    actuator_length,   nout,        1           ) \
     X   ( int,       moment_rownnz,     nout,        1           ) \
     X   ( int,       moment_rowadr,     nout,        1           ) \
@@ -1186,6 +1202,7 @@
     X   ( mjtNum,    qfrc_actuator,     nv,          1           ) \
     X   ( mjtNum,    qfrc_smooth,       nv,          1           ) \
     X   ( mjtNum,    qacc_smooth,       nv,          1           ) \
+    X   ( mjtNum,    ten_tref,          ntendon,     1           ) \
     X   ( mjtNum,    qfrc_constraint,   nv,          1           ) \
     X   ( mjtNum,    qfrc_inverse,      nv,          1           ) \
     X   ( mjtNum,    cacc,              nbody,       6           ) \
@@ -1289,6 +1306,8 @@
     X  ( int,      efm_con_ind,       MJ_D(nefmcon),     1 ) \
     X  ( mjtNum,   efm_con_val,       MJ_D(nefmcon),     1 ) \
     X  ( mjtNum,   efm_conK,          MJ_D(nefmconK),    1 ) \
+    X  ( int,      efm_visc_ind,      MJ_D(nefmvisc),    1 ) \
+    X  ( mjtNum,   efm_visc_val,      MJ_D(nefmvisc),    1 ) \
     X  ( mjtNum,   efm_L,             MJ_D(nefmL),       1 )
 
 
@@ -1323,6 +1342,7 @@
     X( int,       nefmK              ) \
     X( int,       nefmcon            ) \
     X( int,       nefmconK           ) \
+    X( int,       nefmvisc           ) \
     X( int,       nefmT              ) \
     X( int,       nefmA              ) \
     X( int,       nefmdof            ) \

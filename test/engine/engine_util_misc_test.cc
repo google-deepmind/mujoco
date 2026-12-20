@@ -15,6 +15,7 @@
 // Tests for engine/engine_util_solve.c.
 
 #include "src/engine/engine_util_misc.h"
+#include "src/engine/engine_util_sparse.h"
 
 #include <array>
 #include <climits>

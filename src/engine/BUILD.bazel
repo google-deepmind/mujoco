@@ -1,5 +1,5 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts", "mujoco_c_conlyopts", "mujoco_cxx_warning_opts")
 
 licenses(["notice"])
 
@@ -48,16 +48,8 @@ alias(
     }),
 )
 
-_C_CONLYOPTS = [
-    "-std=c11",
-    "-Werror",
-    "-Wall",
-    "-Wpedantic",
-    "-Wstrict-prototypes",
+_C_CONLYOPTS = mujoco_c_conlyopts + [
     "-Wshadow",
-    "-Wunused",
-    "-Wvla",
-    "-Wimplicit-fallthrough",
 ] + select({
     "@platforms//os:windows": [],
     "//conditions:default": [
@@ -95,6 +87,7 @@ cc_library(
         ":engine_inverse",  # buildcleaner: keep
         ":engine_io",
         ":engine_ipc",  # buildcleaner: keep
+        ":engine_lengthrange",  # buildcleaner: keep
         ":engine_macro",
         ":engine_memory",  # buildcleaner: keep
         ":engine_metric",  # buildcleaner: keep
@@ -146,8 +139,6 @@ cc_library(
         ":engine_core_util",
         ":engine_forward",
         ":engine_inverse",
-        ":engine_ipc",
-        ":engine_macro",
         ":engine_memory",
         ":engine_sensor",
         ":engine_step",
@@ -159,6 +150,38 @@ cc_library(
     ],
     # nothing else in the engine calls mjd_transitionFD and mjd_inverseFD
     alwayslink = 1,
+)
+
+cc_library(
+    name = "engine_lengthrange",
+    srcs = ["engine_lengthrange.c"],
+    hdrs = ["engine_lengthrange.h"],
+    conlyopts = _C_CONLYOPTS + ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+        "-fvisibility=hidden",
+    ] + mj_avx_copts(),
+    cxxopts = [
+        "-fvisibility-inlines-hidden",
+        "-std=c++20",
+    ],
+    linkstatic = True,
+    local_defines = [
+        "MUJOCO_DLL_EXPORTS",
+        "_GNU_SOURCE",
+    ],
+    deps = [
+        ":engine_core_smooth",
+        ":engine_io",
+        ":engine_memory",
+        ":engine_step",
+        ":engine_util_blas",
+        ":engine_util_errmem",
+        ":engine_util_sparse",
+        "//:libmujoco_hdrs",
+    ],
 )
 
 cc_library(
@@ -184,12 +207,10 @@ cc_library(
     deps = [
         ":engine_core_smooth",
         ":engine_core_util",
-        ":engine_io",
         ":engine_memory",
         ":engine_metric",
         ":engine_sleep",
         ":engine_sort",
-        ":engine_step",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
@@ -360,6 +381,7 @@ cc_library(
         ":engine_ipc",
         ":engine_macro",
         ":engine_sensor",
+        ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
         "//:libmujoco_hdrs",
@@ -464,12 +486,12 @@ cc_library(
         "_GNU_SOURCE",
     ],
     deps = [
-        ":engine_core_constraint",
         ":engine_core_smooth",
         ":engine_core_util",
         ":engine_crossplatform",
         ":engine_derivative",
         ":engine_memory",
+        ":engine_passive",
         ":engine_simd",
         ":engine_sleep",
         ":engine_util_blas",
@@ -507,12 +529,10 @@ cc_library(
     deps = [
         ":engine_callback",
         ":engine_core_constraint",
-        ":engine_core_smooth",
         ":engine_core_util",
         ":engine_crossplatform",
         ":engine_inline",
         ":engine_memory",
-        ":engine_metric",
         ":engine_plugin",
         ":engine_sleep",
         ":engine_support",
@@ -639,6 +659,8 @@ cc_library(
     ],
     deps = [
         ":engine_inline",
+        ":engine_macro",
+        ":engine_memory",
         ":engine_plugin",
         ":engine_util_blas",
         ":engine_util_errmem",
@@ -861,6 +883,7 @@ cc_library(
         ":engine_collision_convex",
         ":engine_collision_primitive",
         ":engine_core_util",
+        ":engine_crossplatform",
         ":engine_inline",
         ":engine_util_blas",
         ":engine_util_misc",
@@ -895,6 +918,7 @@ cc_library(
         ":engine_collision_convex",
         ":engine_collision_flex",
         ":engine_collision_primitive",
+        ":engine_collision_sdf",
         ":engine_core_constraint",
         ":engine_core_util",
         ":engine_crossplatform",
@@ -907,6 +931,7 @@ cc_library(
         ":engine_util_errmem",
         ":engine_util_misc",
         ":engine_util_spatial",
+        "//:libmujoco_hdrs",
         "//:mjdata_hdrs",
         "//:mjmodel_hdrs",
         "//:mjtype_hdrs",
@@ -925,7 +950,7 @@ cc_library(
         "-fno-math-errno",
         "-fvisibility=hidden",
     ] + mj_avx_copts(),
-    cxxopts = [
+    cxxopts = mujoco_cxx_warning_opts + [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
     ],
@@ -1333,6 +1358,7 @@ cc_library(
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
+        ":engine_util_sparse",
         "//:libmujoco_hdrs",
     ],
 )
@@ -1432,7 +1458,7 @@ cc_library(
         "-fno-math-errno",
         "-fvisibility=hidden",
     ] + mj_avx_copts(),
-    cxxopts = [
+    cxxopts = mujoco_cxx_warning_opts + [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
     ],
@@ -1500,9 +1526,11 @@ cc_library(
     deps = [
         ":engine_core_util",
         ":engine_crossplatform",
+        ":engine_memory",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
+        "//:libmujoco_hdrs",
         "//:mjdata_hdrs",
         "//:mjmodel_hdrs",
         "//:mjtype_hdrs",
@@ -1643,6 +1671,7 @@ cc_library(
     ],
     deps = [
         ":engine_crossplatform",
+        ":engine_inline",
         ":engine_memory",
         ":engine_simd",
         ":engine_util_blas",
@@ -1750,7 +1779,7 @@ cc_library(
         "-fno-math-errno",
         "-fvisibility=hidden",
     ] + mj_avx_copts(),
-    cxxopts = [
+    cxxopts = mujoco_cxx_warning_opts + [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
     ],

@@ -15,8 +15,10 @@
 // Tests for engine/engine_core_smooth.c.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
 #include <string>
 #include <utility>
@@ -6568,563 +6570,6 @@ TEST_F(ElasticityTest, RodFreeTumblingParallelTransport) {
   EXPECT_LT(bend_energy, MjTol(1e-8, 1e-5));
 }
 
-// passive contact on interpolated flexes (trilinear volumetric, trilinear shell
-// elastic2d="bend", quadratic, and with pinned cage nodes): contacts are routed
-// to d->nefmcon with d->nefc == 0 and produce upward repulsive qfrc_spring on
-// the cage nodes matching the basis-interpolated contact force. The contact is
-// frictionless (condim 1), so every published row is a normal row with a force
-TEST_F(ElasticityTest, InterpPassiveContactForceAndPin) {
-  struct Case {
-    const char* name;
-    const char* dof;
-    const char* elasticity;
-    const char* pin;
-    int expected_interp;
-  };
-  const Case cases[] = {
-      {"trilinear_vol", "trilinear",
-       R"(<elasticity young="1e4" poisson="0.3"/>)", "", 1},
-      {"trilinear_shell_bend", "trilinear",
-       R"(<elasticity young="1e4" poisson="0.3" thickness="0.01" elastic2d="bend"/>)",
-       "", -1},
-      {"quadratic_vol", "quadratic",
-       R"(<elasticity young="1e4" poisson="0.3"/>)", "", 2},
-      {"trilinear_pinned", "trilinear",
-       R"(<elasticity young="1e4" poisson="0.3"/>)", R"(<pin id="1 3 5 7"/>)",
-       1},
-  };
-
-  for (const Case& tc : cases) {
-    SCOPED_TRACE(tc.name);
-    std::string xml = std::string(R"(
-    <mujoco>
-      <option integrator="discrete" gravity="0 0 -9.81" timestep="0.002"/>
-      <worldbody>
-        <geom name="floor" type="plane" size="2 2 0.1" condim="1"/>
-        <flexcomp name="box" type="grid" count="3 3 3" cellcount="1 1 1"
-                  spacing="0.1 0.1 0.1" radius="0.01" dim="3" mass="1.0"
-                  pos="0 0 0.095" dof=")") +
-                      tc.dof + R"(">
-          <contact selfcollide="none" passive="true" condim="1"/>
-          )" + tc.elasticity +
-                      "\n" + tc.pin + R"(
-        </flexcomp>
-      </worldbody>
-    </mujoco>
-    )";
-
-    char error[1024] = {0};
-    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
-    ASSERT_THAT(m.get(), NotNull()) << error;
-    EXPECT_EQ(m->flex_interp[0], tc.expected_interp);
-
-    MjDataPtr d = MakeData(m);
-    mj_forward(m.get(), d.get());
-
-    // At rest qpos = 0: bottom vertices at z = 0.095 - 0.1 - radius(0.01) =
-    // -0.015 penetrate the z = 0 plane, while elastic strain is zero so
-    // qfrc_spring is purely the passive contact force.
-    EXPECT_GT(d->ncon, 0);
-    EXPECT_GT(d->nefmcon, 0);
-    EXPECT_EQ(d->nefc, 0);
-
-    // Check that total upward vertical force in qfrc_spring is strictly
-    // positive and matches the published passive contact rows in
-    // d->efm_con_ind/val.
-    mjtNum total_fz_nodes = 0;
-    for (int n = 0; n < m->flex_nodenum[0]; n++) {
-      int b = m->body_weldid[m->flex_nodebodyid[m->flex_nodeadr[0] + n]];
-      if (m->body_dofnum[b] == 3) {
-        int da = m->body_dofadr[b];
-        total_fz_nodes += d->qfrc_spring[da + 2];
-        EXPECT_GE(d->qfrc_spring[da + 2], 0);
-      }
-    }
-    EXPECT_GT(total_fz_nodes, 0);
-
-    // Verify qfrc_spring equals the sum of force * Jacobian row over all
-    // published passive contacts, and for unpinned trilinear flexes verify
-    // total vertical force equals sum of -k * dist over the 9 bottom contacts.
-    std::vector<mjtNum> expected_qfrc(m->nv, 0);
-    for (int adr = 0; adr < d->nefmcon;) {
-      int nnz = d->efm_con_ind[adr];
-      mjtNum f = d->efm_con_val[adr + 1];
-      EXPECT_GT(f, 0);
-      for (int a = 0; a < nnz; a++) {
-        expected_qfrc[d->efm_con_ind[adr + 2 + a]] +=
-            f * d->efm_con_val[adr + 2 + a];
-      }
-      adr += 2 + nnz;
-    }
-    for (int i = 0; i < m->nv; i++) {
-      EXPECT_NEAR(d->qfrc_spring[i], expected_qfrc[i],
-                  MjTol(1e-11, 1e-4) * mju_max(1.0, mju_abs(expected_qfrc[i])))
-          << "dof " << i;
-    }
-    if (std::string(tc.name) == "trilinear_vol") {
-      // 8 unpinned cage nodes of mass m_node = 1/8 kg (ndyn * m_node = 1 kg),
-      // 9 bottom vertices with penetration -dist = 0.015 m. On the 3x3x3 cube
-      // (surface area 0.24 m^2), dual-area weights sum to 1/8 over the 4
-      // corners (sum b^2 = 1), 1/6 over the 4 edge midpoints (sum b^2 = 1/2),
-      // and 1/24 at the face center (sum b^2 = 1/4), so
-      // sum(w_v / sum(b^2)) = 1/8 + 1/3 + 1/6 = 5/8.
-      mjtNum expected_fz = 5e7 * (5.0 / 8.0) * 0.015;
-      EXPECT_NEAR(total_fz_nodes, expected_fz, MjTol(1e-8, 1e-2) * expected_fz);
-    }
-  }
-}
-
-// Passive interpolated flexes with > mjMAXCONPAIR touching vertices keep all
-// contacts instead of farthest-point subsampling, so a resting block settles
-// without contact-set churn or velocity jitter.
-TEST_F(ElasticityTest, InterpPassiveContactNoJitterAboveMaxConPair) {
-  static constexpr char xml[] = R"(
-  <mujoco>
-    <option integrator="discrete" timestep="0.002" solver="Newton"/>
-    <worldbody>
-      <geom type="plane" size="2 2 0.1" condim="3"/>
-      <flexcomp name="b" type="grid" count="9 9 3" cellcount="2 2 1"
-                spacing="0.03 0.03 0.04" radius="0.005" dim="3" mass="1"
-                pos="0 0 0.0451" dof="trilinear">
-        <contact selfcollide="none" passive="true" condim="3"/>
-        <elasticity young="1e5" poisson="0.3" damping="0.002"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-  char error[1024] = {0};
-  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
-  ASSERT_THAT(m.get(), NotNull()) << error;
-  MjDataPtr d = MakeData(m);
-
-  constexpr int kBottomVerts = 9 * 9;
-  static_assert(kBottomVerts > mjMAXCONPAIR);
-  constexpr int kSteps = 600;
-  constexpr int kWindow = 100;
-
-  std::vector<int> prev_set;
-  int set_changes = 0;
-  double max_vrms = 0;
-  for (int s = 0; s < kSteps; s++) {
-    mj_step(m.get(), d.get());
-    if (s < kSteps - kWindow) {
-      continue;
-    }
-    std::vector<int> set;
-    for (int i = 0; i < d->ncon; i++) {
-      if (d->contact[i].exclude != 4) {
-        continue;
-      }
-      set.push_back(d->contact[i].vert[1] >= 0 ? d->contact[i].vert[1]
-                                               : d->contact[i].vert[0]);
-    }
-    EXPECT_EQ(static_cast<int>(set.size()), kBottomVerts);
-    std::sort(set.begin(), set.end());
-    if (!prev_set.empty() && set != prev_set) {
-      set_changes++;
-    }
-    prev_set = std::move(set);
-    double v2 = 0;
-    for (int i = 0; i < m->nv; i++) {
-      v2 += d->qvel[i] * d->qvel[i];
-    }
-    max_vrms = std::max(max_vrms, std::sqrt(v2 / m->nv));
-  }
-  EXPECT_EQ(set_changes, 0);
-  EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 0);
-  EXPECT_LT(max_vrms, MjTol(1e-7, 5e-4));
-}
-
-// Surface-area quadrature weights make passive contact stiffness independent of
-// triangulation density and eliminate torque bias on non-uniform meshes, while
-// retaining volume fallback stiffness on deeply penetrating 3D interior nodes.
-TEST_F(ElasticityTest, PassiveContactSurfaceQuadrature) {
-  auto total_passive_fz = [](const mjModel* m, const mjData* d) {
-    mjtNum fz = 0;
-    for (int adr = 0; adr < d->nefmcon;) {
-      int nnz = d->efm_con_ind[adr];
-      int tag = d->efm_con_ind[adr + 1];
-      if (tag >= 0) {
-        fz += d->efm_con_val[adr + 1] * d->contact[tag].frame[2];
-      }
-      adr += 2 + nnz;
-    }
-    return fz;
-  };
-
-  // 1. Exact mesh-refinement invariance on a 2D full-DOF passive sheet (plane
-  // and box contacts): total upward force equals 5e7 * mass * depth regardless
-  // of grid resolution (3x3 vs 7x7).
-  for (const char* geom :
-       {R"(<geom type="plane" size="2 2 0.1" condim="1"/>)",
-        R"(<geom type="box" pos="0 0 -0.05" size="1 1 0.05" condim="1"/>)"}) {
-    mjtNum fz_coarse = 0, fz_fine = 0;
-    for (int n : {3, 7}) {
-      mjtNum sp = 0.2 / (n - 1);
-      std::string xml = std::string(R"(
-          <mujoco>
-            <option integrator="discrete" timestep="0.002"/>
-            <worldbody>
-              )") + geom +
-                        R"(
-              <flexcomp name="s" type="grid" dim="2" count=")" +
-                        std::to_string(n) + " " + std::to_string(n) +
-                        R"( 1" spacing=")" + std::to_string(sp) + " " +
-                        std::to_string(sp) +
-                        R"( 0.02" radius="0.004" mass="1.0" pos="0 0 0.002">
-                <contact selfcollide="none" passive="true" condim="1"/>
-                <elasticity young="1e4" poisson="0.2" damping="0.01"/>
-              </flexcomp>
-            </worldbody>
-          </mujoco>
-          )";
-      char error[1024] = {0};
-      MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
-      ASSERT_THAT(m.get(), NotNull()) << error;
-      MjDataPtr d = MakeData(m);
-      mj_forward(m.get(), d.get());
-      mjtNum fz = total_passive_fz(m.get(), d.get());
-      if (n == 3) {
-        fz_coarse = fz;
-      } else {
-        fz_fine = fz;
-      }
-    }
-    mjtNum expected = 5e7 * 1.0 * 0.002;
-    EXPECT_NEAR(fz_coarse, expected, MjTol(1e-7, 1e-2) * expected);
-    EXPECT_NEAR(fz_fine, expected, MjTol(1e-7, 1e-2) * expected);
-  }
-
-  // 2. 3D refinement convergence (both full-DOF and trilinear): refining a
-  // 0.24 x 0.24 x 0.08 m block from 5x5x3 (75 verts) to 9x9x5 (405 verts,
-  // 2x thicker interior) keeps bottom-face normal force near the continuum
-  // area fraction (0.24^2 / (2*0.24^2 + 4*0.24*0.08) = 0.30) instead of
-  // shrinking by 1/N_z.
-  for (const char* dof : {"full", "trilinear"}) {
-    SCOPED_TRACE(dof);
-    std::string cell =
-        std::string(dof) == "trilinear" ? R"( cellcount="1 1 1")" : "";
-    auto eval_3d_fz = [&](int nx, int nz) {
-      mjtNum sx = 0.24 / (nx - 1);
-      mjtNum sz = 0.08 / (nz - 1);
-      std::string xml = std::string(R"(
-          <mujoco>
-            <option integrator="discrete" timestep="0.002"/>
-            <worldbody>
-              <geom type="plane" size="2 2 0.1" condim="1"/>
-              <flexcomp name="b" type="grid" dim="3" count=")") +
-                        std::to_string(nx) + " " + std::to_string(nx) + " " +
-                        std::to_string(nz) + R"(")" + cell + R"( spacing=")" +
-                        std::to_string(sx) + " " + std::to_string(sx) + " " +
-                        std::to_string(sz) +
-                        R"(" radius="0.004" mass="1.0" pos="0 0 0.042" dof=")" +
-                        dof + R"(">
-                <contact selfcollide="none" passive="true" condim="1"/>
-                <elasticity young="1e4" poisson="0.2" damping="0.01"/>
-              </flexcomp>
-            </worldbody>
-          </mujoco>
-          )";
-      char error[1024] = {0};
-      MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
-      EXPECT_THAT(m.get(), NotNull()) << error;
-      MjDataPtr d = MakeData(m);
-      mj_forward(m.get(), d.get());
-      return total_passive_fz(m.get(), d.get());
-    };
-    mjtNum fz_5 = eval_3d_fz(5, 3);
-    mjtNum fz_9 = eval_3d_fz(9, 5);
-    // For full-DOF, continuum limit is 0.30 * 5e7 * 0.002 = 30000 (9x9x5 is
-    // strictly closer to 30000 than 5x5x3). For trilinear, cage-node inv_m
-    // scaling gives an O(1) factor > 1; both resolutions must stay within 15%.
-    EXPECT_GT(fz_9, 0.85 * fz_5);
-    EXPECT_LT(fz_9, 1.15 * fz_5);
-    if (std::string(dof) == "full") {
-      mjtNum continuum = 0.30 * 5e7 * 0.002;
-      EXPECT_LT(mju_abs(fz_9 - continuum), mju_abs(fz_5 - continuum));
-    }
-  }
-
-  // 3. Zero tilting moment on a non-uniform 2D passive mesh whose left half
-  // [-0.2, 0] has 4x more triangles than its right half [0, 0.2].
-  static constexpr char non_uniform_xml[] = R"(
-  <mujoco>
-    <option integrator="discrete" timestep="0.002"/>
-    <worldbody>
-      <geom type="plane" size="2 2 0.1" condim="1"/>
-      <flexcomp name="nu" type="direct" dim="2" mass="1.0" radius="0.01"
-                point="-0.2 -0.1 0.005   -0.1 -0.1 0.005   0 -0.1 0.005   0.2 -0.1 0.005
-                       -0.2  0.0 0.005   -0.1  0.0 0.005   0  0.0 0.005
-                       -0.2  0.1 0.005   -0.1  0.1 0.005   0  0.1 0.005   0.2  0.1 0.005"
-                element="0 1 5  0 5 4   1 2 6  1 6 5
-                         4 5 8  4 8 7   5 6 9  5 9 8
-                         2 3 10  2 10 9">
-        <contact selfcollide="none" passive="true" condim="1"/>
-        <elasticity young="1e4" poisson="0.2" damping="0.01"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-  {
-    char error[1024] = {0};
-    MjModelPtr m = LoadModelFromString(non_uniform_xml, error, sizeof(error));
-    ASSERT_THAT(m.get(), NotNull()) << error;
-    MjDataPtr d = MakeData(m);
-    mj_forward(m.get(), d.get());
-    mjtNum total_fz = 0, moment_y = 0;
-    for (int adr = 0; adr < d->nefmcon;) {
-      int nnz = d->efm_con_ind[adr];
-      int tag = d->efm_con_ind[adr + 1];
-      if (tag >= 0) {
-        mjtNum fn = d->efm_con_val[adr + 1];
-        total_fz += fn;
-        moment_y += d->contact[tag].pos[0] * fn;
-      }
-      adr += 2 + nnz;
-    }
-    EXPECT_NEAR(total_fz, 5e7 * 1.0 * 0.005, MjTol(1e-7, 1e-2) * 5e7 * 0.005);
-    EXPECT_NEAR(moment_y, 0.0, MjTol(1e-9, 1e-3) * total_fz * 0.2);
-  }
-
-  // 4. Deep-penetration interior volume fallback: on a 3x3x3 3D passive flex,
-  // interior vertex 13 has zero contact at shallow penetration (z=0.095) and
-  // positive volume-weighted stiffness when deeply penetrated (z=-0.02).
-  static constexpr char deep_xml[] = R"(
-  <mujoco>
-    <option integrator="discrete" timestep="0.002"/>
-    <worldbody>
-      <geom type="plane" size="2 2 0.1" condim="1"/>
-      <flexcomp name="c" type="grid" dim="3" count="3 3 3"
-                spacing="0.1 0.1 0.1" radius="0.01" mass="1.0" pos="0 0 0.095">
-        <contact selfcollide="none" passive="true" condim="1"/>
-        <elasticity young="1e4" poisson="0.2" damping="0.01"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-  {
-    char error[1024] = {0};
-    MjModelPtr m = LoadModelFromString(deep_xml, error, sizeof(error));
-    ASSERT_THAT(m.get(), NotNull()) << error;
-    MjDataPtr d = MakeData(m);
-
-    // Find the single interior vertex (not in flex_shell).
-    std::vector<bool> on_shell(m->flex_vertnum[0], false);
-    const int* shell = m->flex_shell + m->flex_shelldataadr[0];
-    for (int s = 0; s < m->flex_shellnum[0]; s++) {
-      on_shell[shell[3 * s + 0]] = true;
-      on_shell[shell[3 * s + 1]] = true;
-      on_shell[shell[3 * s + 2]] = true;
-    }
-    int interior_v = -1;
-    for (int v = 0; v < m->flex_vertnum[0]; v++) {
-      if (!on_shell[v]) interior_v = v;
-    }
-    ASSERT_GE(interior_v, 0);
-
-    // Shallow penetration: interior vertex is above the plane.
-    mj_forward(m.get(), d.get());
-    for (int i = 0; i < d->ncon; i++) {
-      int v = d->contact[i].vert[0] >= 0 ? d->contact[i].vert[0]
-                                         : d->contact[i].vert[1];
-      EXPECT_NE(v, interior_v);
-    }
-
-    // Deep penetration: shift all vertices down by 0.12 m so the interior
-    // vertex crosses z = 0 and produces a positive passive contact force.
-    for (int v = 0; v < m->flex_vertnum[0]; v++) {
-      int b = m->flex_vertbodyid[v];
-      int qadr = m->jnt_qposadr[m->body_jntadr[b]];
-      d->qpos[qadr + 2] = -0.12;
-    }
-    mj_forward(m.get(), d.get());
-    bool found_interior = false;
-    for (int adr = 0; adr < d->nefmcon;) {
-      int nnz = d->efm_con_ind[adr];
-      int tag = d->efm_con_ind[adr + 1];
-      if (tag >= 0) {
-        int v = d->contact[tag].vert[0] >= 0 ? d->contact[tag].vert[0]
-                                             : d->contact[tag].vert[1];
-        if (v == interior_v) {
-          EXPECT_GT(d->efm_con_val[adr + 1], 0);
-          found_interior = true;
-        }
-      }
-      adr += 2 + nnz;
-    }
-    EXPECT_TRUE(found_interior);
-  }
-
-  // 5. Manually built <flex> with area-lumped vertex masses (m_v = M_dyn * w_v)
-  // scales stiffness by M_dyn * w_v = m_v (linear in w_v, not squared).
-  {
-    // Two triangles sharing edge (1, 3): areas 0.01 and 0.03 (total 0.04).
-    // Dual vertex weights: w = {1/12, 1/3, 1/4, 1/3}; set body masses to w.
-    static constexpr char lumped_xml[] = R"(
-    <mujoco>
-      <option integrator="discrete" timestep="0.002"/>
-      <worldbody>
-        <geom type="plane" size="2 2 0.1" condim="1"/>
-        <body name="v0" pos="0 0 0.005">
-          <inertial pos="0 0 0" mass="0.08333333333333333" diaginertia="1e-4 1e-4 1e-4"/>
-          <joint type="slide" axis="1 0 0"/>
-          <joint type="slide" axis="0 1 0"/>
-          <joint type="slide" axis="0 0 1"/>
-        </body>
-        <body name="v1" pos="0.1 0 0.005">
-          <inertial pos="0 0 0" mass="0.3333333333333333" diaginertia="1e-4 1e-4 1e-4"/>
-          <joint type="slide" axis="1 0 0"/>
-          <joint type="slide" axis="0 1 0"/>
-          <joint type="slide" axis="0 0 1"/>
-        </body>
-        <body name="v2" pos="0.4 0 0.005">
-          <inertial pos="0 0 0" mass="0.25" diaginertia="1e-4 1e-4 1e-4"/>
-          <joint type="slide" axis="1 0 0"/>
-          <joint type="slide" axis="0 1 0"/>
-          <joint type="slide" axis="0 0 1"/>
-        </body>
-        <body name="v3" pos="0 0.2 0.005">
-          <inertial pos="0 0 0" mass="0.3333333333333333" diaginertia="1e-4 1e-4 1e-4"/>
-          <joint type="slide" axis="1 0 0"/>
-          <joint type="slide" axis="0 1 0"/>
-          <joint type="slide" axis="0 0 1"/>
-        </body>
-      </worldbody>
-      <deformable>
-        <flex name="lumped" dim="2" body="v0 v1 v2 v3" radius="0.01"
-              element="0 1 3  1 2 3">
-          <contact selfcollide="none" passive="true" condim="1"/>
-          <elasticity young="1e4" poisson="0.2" thickness="2e-3"/>
-        </flex>
-      </deformable>
-    </mujoco>
-    )";
-    char error[1024] = {0};
-    MjModelPtr m = LoadModelFromString(lumped_xml, error, sizeof(error));
-    ASSERT_THAT(m.get(), NotNull()) << error;
-    MjDataPtr d = MakeData(m);
-    mj_forward(m.get(), d.get());
-    ASSERT_GT(d->nefmcon, 0);
-    int checked = 0;
-    for (int i = 0; i < d->ncon; i++) {
-      const mjContact* con = d->contact + i;
-      if (con->exclude != 4) continue;
-      int v = con->vert[0] >= 0 ? con->vert[0] : con->vert[1];
-      ASSERT_GE(v, 0);
-      mjtNum k = mjd_flexContactStiffness(m.get(), d.get(), con, nullptr,
-                                          nullptr, nullptr, nullptr);
-      mjtNum expected = 5e7 * m->flexvert_weight0[v];  // M_dyn == 1
-      EXPECT_NEAR(k, expected, MjTol(1e-7, 1e-3) * expected);
-      checked++;
-    }
-    EXPECT_EQ(checked, 4);
-  }
-
-  // 6. Passive flex colliding with a non-passive flex produces active passive
-  // contacts with positive stiffness (non-passive flex scale is not zeroed).
-  {
-    static constexpr char mixed_xml[] = R"(
-    <mujoco>
-      <option integrator="discrete" timestep="0.002"/>
-      <worldbody>
-        <flexcomp name="passive_sheet" type="grid" dim="2" count="3 3 1"
-                  spacing="0.05 0.05 0.05" radius="0.01" mass="0.5"
-                  pos="0 0 0.0">
-          <contact selfcollide="none" passive="true" condim="1"/>
-          <elasticity young="1e4" poisson="0.2" thickness="2e-3"/>
-        </flexcomp>
-        <flexcomp name="nonpassive_sheet" type="grid" dim="2" count="3 3 1"
-                  spacing="0.05 0.05 0.05" radius="0.01" mass="0.5"
-                  pos="0 0 0.015">
-          <contact selfcollide="none" passive="false" condim="1"/>
-          <elasticity young="1e4" poisson="0.2" thickness="2e-3"/>
-        </flexcomp>
-      </worldbody>
-    </mujoco>
-    )";
-    char error[1024] = {0};
-    MjModelPtr m = LoadModelFromString(mixed_xml, error, sizeof(error));
-    ASSERT_THAT(m.get(), NotNull()) << error;
-    MjDataPtr d = MakeData(m);
-    mj_forward(m.get(), d.get());
-    EXPECT_GT(d->nefmcon, 0);
-    EXPECT_GT(mju_norm(d->qfrc_spring, m->nv), 0);
-  }
-
-  // 7. Centered flex with pinned bodies counts only 3-DOF dynamic bodies
-  // (no flex_centered shortcut), and contactPairMultiplicity ignores excluded
-  // gap contacts (exclude == 1) adjacent to active passive contacts.
-  {
-    static constexpr char centered_pin_xml[] = R"(
-    <mujoco>
-      <option integrator="discrete" timestep="0.002"/>
-      <worldbody>
-        <geom type="plane" size="2 2 0.1" condim="1"/>
-        <body name="v0" pos="0 0 0.005"/>
-        <body name="v1" pos="0.1 0 0.005">
-          <inertial pos="0 0 0" mass="0.2" diaginertia="1e-4 1e-4 1e-4"/>
-          <joint type="slide" axis="1 0 0"/>
-          <joint type="slide" axis="0 1 0"/>
-          <joint type="slide" axis="0 0 1"/>
-        </body>
-        <body name="v2" pos="0 0.1 0.005">
-          <inertial pos="0 0 0" mass="0.2" diaginertia="1e-4 1e-4 1e-4"/>
-          <joint type="slide" axis="1 0 0"/>
-          <joint type="slide" axis="0 1 0"/>
-          <joint type="slide" axis="0 0 1"/>
-        </body>
-      </worldbody>
-      <deformable>
-        <flex name="tri" dim="2" body="v0 v1 v2" radius="0.01"
-              element="0 1 2">
-          <contact selfcollide="none" passive="true" condim="1"/>
-          <elasticity young="1e4" poisson="0.2" thickness="2e-3"/>
-        </flex>
-      </deformable>
-    </mujoco>
-    )";
-    char error[1024] = {0};
-    MjModelPtr m = LoadModelFromString(centered_pin_xml, error, sizeof(error));
-    ASSERT_THAT(m.get(), NotNull()) << error;
-    EXPECT_EQ(m->flex_centered[0], 1);
-    MjDataPtr d = MakeData(m);
-    mj_forward(m.get(), d.get());
-
-    // Single triangle: M_dyn = 0.4 (v0 is pinned, 0 DOF), w_v = 1/3 each.
-    int active_idx = -1;
-    for (int i = 0; i < d->ncon; i++) {
-      if (d->contact[i].exclude == 4 &&
-          (d->contact[i].vert[0] == 1 || d->contact[i].vert[1] == 1)) {
-        active_idx = i;
-        break;
-      }
-    }
-    ASSERT_GE(active_idx, 0);
-    mjtNum k_single =
-        mjd_flexContactStiffness(m.get(), d.get(), d->contact + active_idx,
-                                 nullptr, nullptr, nullptr, nullptr);
-    mjtNum expected = 5e7 * 0.4 / 3.0;
-    EXPECT_NEAR(k_single, expected, MjTol(1e-7, 1e-3) * expected);
-
-    // Duplicate the contact in-place as an excluded gap contact (exclude == 1)
-    // and verify active stiffness is unchanged, whereas duplicating with
-    // exclude == 4 halves stiffness.
-    mjContact orig = d->contact[active_idx];
-    d->ncon = 2;
-    d->contact[0] = orig;
-    d->contact[1] = orig;
-    d->contact[1].exclude = 1;
-    mjtNum k_with_gap = mjd_flexContactStiffness(
-        m.get(), d.get(), d->contact + 0, nullptr, nullptr, nullptr, nullptr);
-    EXPECT_NEAR(k_with_gap, k_single, MjTol(1e-12, 1e-6) * k_single);
-
-    d->contact[1].exclude = 4;
-    mjtNum k_with_pair = mjd_flexContactStiffness(
-        m.get(), d.get(), d->contact + 0, nullptr, nullptr, nullptr, nullptr);
-    EXPECT_NEAR(k_with_pair, 0.5 * k_single, MjTol(1e-12, 1e-6) * k_single);
-  }
-}
-
 // Elastic and damping forces of an interpolated flex are internal: translating
 // the jointed parent that carries the pinned nodes (and, as their parent, all
 // free node bodies) moves the whole flex rigidly, so the passive force on the
@@ -9678,6 +9123,964 @@ TEST_F(ElasticityTest, RodDERClampedEndRotationTwistPlasticity) {
     total_twist_p += d->plastic[bp_off + 3 * h + 2];
   }
   EXPECT_LT(total_twist_p, -0.3);
+}
+
+// Independent O(N^2) reference implementation of Monaghan (2005) 3D
+// cubic-spline SPH viscosity with symmetric Gershgorin bound, for exact parity
+// verification.
+static std::vector<double> ReferenceDim0SphViscosity(const mjModel* m,
+                                                     const mjData* d, int f) {
+  const int nvert = m->flex_vertnum[f];
+  const int vadr = m->flex_vertadr[f];
+  const double mu = m->flex_viscosity[f];
+  const double h = 4.0 * m->flex_radius[f];
+  const double sigma3 = 8.0 / (mjPI * h * h * h);
+  const double grad_norm = 48.0 / (mjPI * h * h * h * h);
+
+  auto W = [&](double r) {
+    double q = r / h;
+    if (q <= 0.5) return sigma3 * (6.0 * (q * q * q - q * q) + 1.0);
+    double u = 1.0 - q;
+    return sigma3 * 2.0 * u * u * u;
+  };
+  auto neg_dW = [&](double r) {
+    double q = r / h;
+    if (q <= 0.5) return grad_norm * q * (2.0 - 3.0 * q);
+    double u = 1.0 - q;
+    return grad_norm * u * u;
+  };
+
+  std::vector<double> mass(nvert, 0.0);
+  std::vector<double> inv_dyn_mass(nvert, 0.0);
+  double msum = 0.0;
+  int dcnt = 0;
+  for (int i = 0; i < nvert; i++) {
+    int b = m->flex_vertbodyid[vadr + i];
+    if (m->body_weldid[b] > 0 && m->body_mass[b] > mjMINVAL) {
+      mass[i] = m->body_mass[b];
+      inv_dyn_mass[i] = 1.0 / mass[i];
+      msum += mass[i];
+      dcnt++;
+    }
+  }
+  double mavg = msum / dcnt;
+  for (int i = 0; i < nvert; i++) {
+    if (mass[i] <= 0.0) mass[i] = mavg;
+  }
+
+  // Pass 1: SPH density rho_i
+  std::vector<double> rho(nvert, 0.0);
+  for (int i = 0; i < nvert; i++) {
+    rho[i] = mass[i] * W(0.0);
+  }
+  for (int i = 0; i < nvert; i++) {
+    for (int j = i + 1; j < nvert; j++) {
+      double dx[3] = {
+          d->flexvert_xpos[3 * (vadr + i) + 0] -
+              d->flexvert_xpos[3 * (vadr + j) + 0],
+          d->flexvert_xpos[3 * (vadr + i) + 1] -
+              d->flexvert_xpos[3 * (vadr + j) + 1],
+          d->flexvert_xpos[3 * (vadr + i) + 2] -
+              d->flexvert_xpos[3 * (vadr + j) + 2],
+      };
+      double r = std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]);
+      if (r < h) {
+        double w = W(r);
+        rho[i] += mass[j] * w;
+        rho[j] += mass[i] * w;
+      }
+    }
+  }
+
+  // Pass 2: pairwise c_ij and Gershgorin s_i
+  std::vector<double> c_sum(nvert, 0.0);
+  std::vector<double> c_mat(nvert * nvert, 0.0);
+  for (int i = 0; i < nvert; i++) {
+    int wi = m->body_weldid[m->flex_vertbodyid[vadr + i]];
+    for (int j = i + 1; j < nvert; j++) {
+      int wj = m->body_weldid[m->flex_vertbodyid[vadr + j]];
+      if (wi == wj) continue;
+      double dx[3] = {
+          d->flexvert_xpos[3 * (vadr + i) + 0] -
+              d->flexvert_xpos[3 * (vadr + j) + 0],
+          d->flexvert_xpos[3 * (vadr + i) + 1] -
+              d->flexvert_xpos[3 * (vadr + j) + 1],
+          d->flexvert_xpos[3 * (vadr + i) + 2] -
+              d->flexvert_xpos[3 * (vadr + j) + 2],
+      };
+      double r2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
+      if (r2 < h * h && r2 > mjMINVAL) {
+        double r = std::sqrt(r2);
+        double cij = 10.0 * mu * (mass[i] * mass[j]) / (rho[i] * rho[j]) *
+                     (r * neg_dW(r)) / (r2 + 0.01 * h * h);
+        c_mat[i * nvert + j] = cij;
+        c_sum[i] += cij;
+        c_sum[j] += cij;
+      }
+    }
+  }
+
+  std::vector<double> stab(nvert, 0.0);
+  double two_dt = m->opt.timestep > 0 ? 2.0 * m->opt.timestep : 0.0;
+  for (int i = 0; i < nvert; i++) {
+    stab[i] = two_dt * c_sum[i] * inv_dyn_mass[i];
+  }
+
+  // Gather velocities (for simple 3-slide bodies qvel == world velocity)
+  std::vector<double> frc(3 * nvert, 0.0);
+  for (int i = 0; i < nvert; i++) {
+    int bi = m->flex_vertbodyid[vadr + i];
+    double vi[3] = {0, 0, 0};
+    if (m->body_dofnum[bi] == 3) {
+      int da = m->body_dofadr[bi];
+      vi[0] = d->qvel[da + 0];
+      vi[1] = d->qvel[da + 1];
+      vi[2] = d->qvel[da + 2];
+    }
+    for (int j = i + 1; j < nvert; j++) {
+      double cij = c_mat[i * nvert + j];
+      if (cij == 0.0) continue;
+      double smax = std::max({1.0, stab[i], stab[j]});
+      cij /= smax;
+
+      int bj = m->flex_vertbodyid[vadr + j];
+      double vj[3] = {0, 0, 0};
+      if (m->body_dofnum[bj] == 3) {
+        int da = m->body_dofadr[bj];
+        vj[0] = d->qvel[da + 0];
+        vj[1] = d->qvel[da + 1];
+        vj[2] = d->qvel[da + 2];
+      }
+      double dx[3] = {
+          d->flexvert_xpos[3 * (vadr + i) + 0] -
+              d->flexvert_xpos[3 * (vadr + j) + 0],
+          d->flexvert_xpos[3 * (vadr + i) + 1] -
+              d->flexvert_xpos[3 * (vadr + j) + 1],
+          d->flexvert_xpos[3 * (vadr + i) + 2] -
+              d->flexvert_xpos[3 * (vadr + j) + 2],
+      };
+      double r2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
+      double dv[3] = {vi[0] - vj[0], vi[1] - vj[1], vi[2] - vj[2]};
+      double vdotx = dv[0] * dx[0] + dv[1] * dx[1] + dv[2] * dx[2];
+      double scl = -cij * vdotx / r2;
+      for (int c = 0; c < 3; c++) {
+        frc[3 * i + c] += scl * dx[c];
+        frc[3 * j + c] -= scl * dx[c];
+      }
+    }
+  }
+  return frc;
+}
+
+MjModelPtr LoadModelWithVisc(const char* xml,
+                             std::initializer_list<double> visc, char* error,
+                             int error_sz) {
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error, error_sz);
+  if (!spec) {
+    return MjModelPtr(nullptr);
+  }
+  mjsElement* el = mjs_firstElement(spec, mjOBJ_FLEX);
+  for (double v : visc) {
+    if (el) {
+      mjs_asFlex(el)->viscosity = v;
+      el = mjs_nextElement(spec, el);
+    }
+  }
+  mjModel* m = mj_compile(spec, nullptr);
+  if (!m && error && error_sz > 0) {
+    std::snprintf(error, error_sz, "%s", mjs_getError(spec));
+  }
+  mj_deleteSpec(spec);
+  return MjModelPtr(m);
+}
+
+TEST_F(PassiveTest, Dim0ViscosityMatchesReferenceFormula) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0"/>
+    <worldbody>
+      <flexcomp name="fluid" type="grid" dim="0" count="3 3 3"
+                spacing="0.021 0.021 0.021" radius="0.01" mass="0.27">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelWithVisc(kXml, {0.05}, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // Assign deterministic non-uniform perturbations to positions and velocities
+  const int nvert = m->flex_vertnum[0];
+  ASSERT_EQ(nvert, 27);
+  ASSERT_EQ(m->nv, 3 * nvert);
+  for (int i = 0; i < nvert; i++) {
+    d->qpos[3 * i + 0] += 0.002 * std::sin(1.7 * i + 0.3);
+    d->qpos[3 * i + 1] += 0.002 * std::cos(2.3 * i + 0.1);
+    d->qpos[3 * i + 2] += 0.002 * std::sin(3.1 * i - 0.5);
+    d->qvel[3 * i + 0] = 0.8 * std::sin(1.3 * i + 0.2);
+    d->qvel[3 * i + 1] = -0.6 * std::cos(2.1 * i - 0.4);
+    d->qvel[3 * i + 2] = 0.9 * std::sin(0.9 * i + 1.1);
+  }
+
+  // 1. Unclipped regime (mu = 0.05): matches O(N^2) reference exactly
+  mj_forward(m.get(), d.get());
+  std::vector<double> ref_05 = ReferenceDim0SphViscosity(m.get(), d.get(), 0);
+  double max_abs = 0.0;
+  for (int i = 0; i < 3 * nvert; i++) {
+    EXPECT_NEAR(d->qfrc_damper[i], ref_05[i], MjTol(1e-12, 1e-5))
+        << "dof " << i;
+    EXPECT_MJTNUM_EQ(d->qfrc_passive[i], d->qfrc_damper[i]);
+    max_abs = std::max(max_abs, std::abs(ref_05[i]));
+  }
+  EXPECT_GT(max_abs, 1e-3);
+
+  // 2. Linear scaling with viscosity in unclipped regime (mu = 0.10 == 2 * mu =
+  // 0.05)
+  std::vector<mjtNum> frc_05(d->qfrc_damper, d->qfrc_damper + m->nv);
+  m->flex_viscosity[0] = 0.10;
+  mj_forward(m.get(), d.get());
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_NEAR(d->qfrc_damper[i], 2.0 * frc_05[i], MjTol(1e-12, 1e-5));
+  }
+
+  // 3. Clipped regime (mu = 50.0, s_i > 1): matches O(N^2) reference with
+  // Gershgorin guard
+  m->flex_viscosity[0] = 50.0;
+  mj_forward(m.get(), d.get());
+  std::vector<double> ref_50 = ReferenceDim0SphViscosity(m.get(), d.get(), 0);
+  for (int i = 0; i < 3 * nvert; i++) {
+    EXPECT_NEAR(d->qfrc_damper[i], ref_50[i], MjTol(1e-11, 1e-4))
+        << "dof " << i;
+  }
+
+  // 4. mjDSBL_DAMPER zeroes viscous force
+  m->opt.disableflags |= mjDSBL_DAMPER;
+  mj_forward(m.get(), d.get());
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_EQ(d->qfrc_damper[i], 0);
+  }
+  m->opt.disableflags &= ~mjDSBL_DAMPER;
+
+  // 5. viscosity == 0 produces exact zero damper force
+  m->flex_viscosity[0] = 0;
+  mj_forward(m.get(), d.get());
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_EQ(d->qfrc_damper[i], 0);
+  }
+}
+
+TEST_F(PassiveTest, Dim0ViscosityConservationAndInvariance) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0" integrator="Euler"/>
+    <worldbody>
+      <flexcomp name="blob" type="grid" dim="0" count="3 3 3"
+                spacing="0.021 0.021 0.021" radius="0.01" mass="0.27">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelWithVisc(kXml, {0.5}, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  const int nvert = m->flex_vertnum[0];
+  ASSERT_EQ(nvert, 27);
+
+  // 1. Arbitrary velocities: exact linear & angular momentum conservation +
+  // strict dissipation
+  for (int i = 0; i < nvert; i++) {
+    d->qvel[3 * i + 0] = 1.1 * std::sin(1.5 * i + 0.4);
+    d->qvel[3 * i + 1] = -0.8 * std::cos(2.7 * i - 0.3);
+    d->qvel[3 * i + 2] = 0.7 * std::sin(0.6 * i + 1.7);
+  }
+  mj_forward(m.get(), d.get());
+
+  double sum_f[3] = {0, 0, 0};
+  double sum_tau[3] = {0, 0, 0};
+  double power = 0.0;
+  for (int i = 0; i < nvert; i++) {
+    const mjtNum* x = d->flexvert_xpos + 3 * i;
+    const mjtNum* f = d->qfrc_damper + 3 * i;
+    const mjtNum* v = d->qvel + 3 * i;
+    for (int c = 0; c < 3; c++) {
+      sum_f[c] += f[c];
+      power += v[c] * f[c];
+    }
+    sum_tau[0] += x[1] * f[2] - x[2] * f[1];
+    sum_tau[1] += x[2] * f[0] - x[0] * f[2];
+    sum_tau[2] += x[0] * f[1] - x[1] * f[0];
+  }
+  for (int c = 0; c < 3; c++) {
+    EXPECT_NEAR(sum_f[c], 0.0, MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(sum_tau[c], 0.0, MjTol(1e-12, 1e-6));
+  }
+  EXPECT_LT(power, -1e-4);
+
+  // 2. Galilean invariance: uniform translation gives exact zero viscous force
+  mj_resetData(m.get(), d.get());
+  for (int i = 0; i < nvert; i++) {
+    d->qvel[3 * i + 0] = 1.25;
+    d->qvel[3 * i + 1] = -0.75;
+    d->qvel[3 * i + 2] = 0.4;
+  }
+  mj_forward(m.get(), d.get());
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_NEAR(d->qfrc_damper[i], 0.0, MjTol(1e-13, 1e-6));
+  }
+
+  // 3. Rigid-body rotation invariance: spinning blob experiences zero torque
+  // and
+  //    preserves total angular momentum over 50 steps
+  mj_resetData(m.get(), d.get());
+  mj_forward(m.get(), d.get());
+  double cm[3] = {0, 0, 0};
+  for (int i = 0; i < nvert; i++) {
+    for (int c = 0; c < 3; c++) cm[c] += d->flexvert_xpos[3 * i + c] / nvert;
+  }
+  const double omega[3] = {0.4, -0.7, 1.2};
+  for (int i = 0; i < nvert; i++) {
+    double r[3] = {d->flexvert_xpos[3 * i + 0] - cm[0],
+                   d->flexvert_xpos[3 * i + 1] - cm[1],
+                   d->flexvert_xpos[3 * i + 2] - cm[2]};
+    d->qvel[3 * i + 0] = omega[1] * r[2] - omega[2] * r[1];
+    d->qvel[3 * i + 1] = omega[2] * r[0] - omega[0] * r[2];
+    d->qvel[3 * i + 2] = omega[0] * r[1] - omega[1] * r[0];
+  }
+  mj_forward(m.get(), d.get());
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_NEAR(d->qfrc_damper[i], 0.0, MjTol(1e-12, 1e-5));
+  }
+
+  auto total_angmom = [&]() {
+    std::array<double, 3> L = {0, 0, 0};
+    for (int i = 0; i < nvert; i++) {
+      int b = m->flex_vertbodyid[i];
+      double mi = m->body_mass[b];
+      const mjtNum* x = d->flexvert_xpos + 3 * i;
+      const mjtNum* v = d->qvel + 3 * i;
+      L[0] += mi * (x[1] * v[2] - x[2] * v[1]);
+      L[1] += mi * (x[2] * v[0] - x[0] * v[2]);
+      L[2] += mi * (x[0] * v[1] - x[1] * v[0]);
+    }
+    return L;
+  };
+  const auto L0 = total_angmom();
+  for (int s = 0; s < 50; s++) {
+    mj_step(m.get(), d.get());
+  }
+  const auto L1 = total_angmom();
+  for (int c = 0; c < 3; c++) {
+    EXPECT_NEAR(L1[c], L0[c], MjTol(1e-12, 1e-6));
+  }
+}
+
+TEST_F(PassiveTest, Dim0ViscosityShearCouette) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0" integrator="Euler"/>
+    <worldbody>
+      <flexcomp name="shear" type="grid" dim="0" count="3 3 2"
+                spacing="0.021 0.021 0.021" radius="0.01" mass="0.18">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelWithVisc(kXml, {3.0}, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  const int nvert = m->flex_vertnum[0];
+  ASSERT_EQ(nvert, 18);
+  double z_mid = 0.0;
+  for (int i = 0; i < nvert; i++) z_mid += d->flexvert_xpos[3 * i + 2] / nvert;
+
+  // Bottom layer moves +x, top layer moves -x (small speed so layers overlap)
+  for (int i = 0; i < nvert; i++) {
+    bool top = d->flexvert_xpos[3 * i + 2] > z_mid;
+    d->qvel[3 * i + 0] = top ? -0.1 : 0.1;
+  }
+  mj_forward(m.get(), d.get());
+
+  double fx_top = 0.0, fx_bot = 0.0;
+  for (int i = 0; i < nvert; i++) {
+    bool top = d->flexvert_xpos[3 * i + 2] > z_mid;
+    if (top) {
+      fx_top += d->qfrc_damper[3 * i + 0];
+    } else {
+      fx_bot += d->qfrc_damper[3 * i + 0];
+    }
+  }
+  // Viscous shear opposes relative motion: top feels +x drag, bottom feels -x
+  // drag
+  EXPECT_GT(fx_top, 1e-3);
+  EXPECT_LT(fx_bot, -1e-3);
+  EXPECT_NEAR(fx_top + fx_bot, 0.0, MjTol(1e-12, 1e-5));
+
+  // Stepping decays the shear velocity difference between the layers
+  for (int s = 0; s < 50; s++) {
+    mj_step(m.get(), d.get());
+  }
+  double vx_top = 0.0, vx_bot = 0.0;
+  int ntop = 0, nbot = 0;
+  for (int i = 0; i < nvert; i++) {
+    if (d->flexvert_xpos[3 * i + 2] > z_mid) {
+      vx_top += d->qvel[3 * i + 0];
+      ntop++;
+    } else {
+      vx_bot += d->qvel[3 * i + 0];
+      nbot++;
+    }
+  }
+  EXPECT_LT(std::abs(vx_bot / nbot - vx_top / ntop), 0.15);
+}
+
+TEST_F(PassiveTest, Dim0ViscosityExtremeStability) {
+  for (const char* integrator : {"Euler", "implicitfast"}) {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <option timestep="0.002" gravity="0 0 0" integrator=")") +
+                      integrator + R"("/>
+      <worldbody>
+        <flexcomp name="honey" type="grid" dim="0" count="3 3 3"
+                  spacing="0.021 0.021 0.021" radius="0.01" mass="0.27">
+          <contact contype="0" conaffinity="0" selfcollide="none"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+    )";
+    char error[1024] = {0};
+    MjModelPtr m =
+        LoadModelWithVisc(xml.c_str(), {100.0}, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    const int nvert = m->flex_vertnum[0];
+
+    for (int i = 0; i < nvert; i++) {
+      d->qvel[3 * i + 0] = 2.0 * std::sin(1.9 * i + 0.1);
+      d->qvel[3 * i + 1] = -1.5 * std::cos(2.3 * i - 0.2);
+      d->qvel[3 * i + 2] = 1.8 * std::sin(0.7 * i + 0.9);
+    }
+
+    auto kinetic_energy = [&]() {
+      double ke = 0.0;
+      for (int i = 0; i < nvert; i++) {
+        double mi = m->body_mass[m->flex_vertbodyid[i]];
+        const mjtNum* v = d->qvel + 3 * i;
+        ke += 0.5 * mi * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+      }
+      return ke;
+    };
+
+    double ke0 = kinetic_energy();
+    double prev_ke = ke0;
+    for (int s = 0; s < 200; s++) {
+      mj_step(m.get(), d.get());
+      for (int i = 0; i < m->nv; i++) {
+        ASSERT_TRUE(std::isfinite(d->qpos[i])) << integrator << " step " << s;
+        ASSERT_TRUE(std::isfinite(d->qvel[i])) << integrator << " step " << s;
+        ASSERT_TRUE(std::isfinite(d->qfrc_damper[i]))
+            << integrator << " step " << s;
+      }
+      double ke = kinetic_energy();
+      EXPECT_LE(ke, prev_ke + MjTol(1e-11, 1e-5))
+          << integrator << " step " << s;
+      prev_ke = ke;
+    }
+    EXPECT_LT(prev_ke, 0.25 * ke0) << integrator;
+  }
+}
+
+TEST_F(PassiveTest, Dim0ViscosityPinnedBoundary) {
+  // 1. Dynamic particles moving past world-pinned particles feel viscous drag
+  static constexpr char kWorldPinXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0"/>
+    <worldbody>
+      <body name="dyn0" pos="0 0 0.02">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="dyn1" pos="0.02 0 0.02">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="wall_fluid" dim="0" radius="0.01"
+            body="world world dyn0 dyn1"
+            vertex="0 0 0  0.02 0 0  0 0 0  0 0 0"
+            element="0 1 2 3">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelWithVisc(kWorldPinXml, {0.5}, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  // Both dynamic particles move uniformly in +x; only interaction with pinned
+  // world particles produces drag
+  d->qvel[0] = 1.0;
+  d->qvel[3] = 1.0;
+  mj_forward(m.get(), d.get());
+  EXPECT_LT(d->qfrc_damper[0], -1e-3);
+  EXPECT_LT(d->qfrc_damper[3], -1e-3);
+
+  // 2. Dynamic particles moving past particles pinned to a moving rigid body
+  //    transmit exact equal-and-opposite reaction force to that moving body
+  static constexpr char kMovingWallXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0"/>
+    <worldbody>
+      <body name="wall" pos="0 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="1.0" diaginertia="1e-2 1e-2 1e-2"/>
+      </body>
+      <body name="dyn0" pos="0 0 0.02">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="dyn1" pos="0.02 0 0.02">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="wall_fluid" dim="0" radius="0.01"
+            body="wall wall dyn0 dyn1"
+            vertex="0 0 0  0.02 0 0  0 0 0  0 0 0"
+            element="0 1 2 3">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  MjModelPtr m2 =
+      LoadModelWithVisc(kMovingWallXml, {0.5}, error, sizeof(error));
+  ASSERT_THAT(m2.get(), NotNull()) << error;
+  MjDataPtr d2 = MakeData(m2);
+  // Wall stationary, dynamic particles move in +x
+  d2->qvel[3] = 1.0;
+  d2->qvel[6] = 1.0;
+  mj_forward(m2.get(), d2.get());
+  EXPECT_GT(d2->qfrc_damper[0], 1e-3);  // wall dragged in +x
+  EXPECT_NEAR(d2->qfrc_damper[0] + d2->qfrc_damper[3] + d2->qfrc_damper[6], 0.0,
+              MjTol(1e-12, 1e-5));
+}
+
+TEST_F(PassiveTest, Dim0ViscosityDiscreteImplicitBalance) {
+  // Under integrator="discrete", SPH viscosity is assembled implicitly into the
+  // effective metric (efm_visc) so (M + h * D) * a = -D * v, i.e. M * a = -D *
+  // (v + h * a), for both CG and Newton, including pinned boundaries and
+  // articulated attachments.
+  for (const char* solver : {"CG", "Newton"}) {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <option timestep="0.002" gravity="0 0 0" integrator="discrete" solver=")") +
+                      solver + R"(" tolerance="1e-12" iterations="500"/>
+      <worldbody>
+        <body name="arm" pos="0 0 0">
+          <joint name="hinge" type="hinge" axis="0 0 1"/>
+          <inertial pos="0.01 0 0" mass="0.02" diaginertia="1e-5 1e-5 1e-5"/>
+        </body>
+        <body name="p1" pos="0.02 0 0">
+          <joint type="slide" axis="1 0 0"/>
+          <joint type="slide" axis="0 1 0"/>
+          <joint type="slide" axis="0 0 1"/>
+          <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+        </body>
+        <body name="p2" pos="0.01 0.02 0">
+          <joint type="slide" axis="1 0 0"/>
+          <joint type="slide" axis="0 1 0"/>
+          <joint type="slide" axis="0 0 1"/>
+          <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+        </body>
+      </worldbody>
+      <deformable>
+        <flex name="f" dim="0" radius="0.01" body="world arm p1 p2"
+              vertex="0 0 0  0.01 0 0  0.02 0 0  0.01 0.02 0" element="0 1 2 3">
+          <contact contype="0" conaffinity="0" selfcollide="none"/>
+        </flex>
+      </deformable>
+    </mujoco>
+    )";
+    char error[1024] = {0};
+    MjModelPtr m = LoadModelWithVisc(xml.c_str(), {50.0}, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    d->qvel[0] = 3.0;
+    d->qvel[1] = 1.2;
+    d->qvel[2] = -0.8;
+    d->qvel[3] = 0.5;
+    d->qvel[4] = -1.5;
+    d->qvel[5] = 0.9;
+    d->qvel[6] = -0.4;
+    mj_forward(m.get(), d.get());
+
+    EXPECT_GT(d->nefmvisc, 0);
+
+    // Evaluate M * qacc_smooth + qfrc_bias (left-hand side) vs. -D * (v + h *
+    // a) by re-running mj_passive at v_next = v + h * qacc_smooth.
+    std::vector<mjtNum> lhs(m->nv, 0);
+    mj_mulM(m.get(), d.get(), lhs.data(), d->qacc_smooth);
+    for (int i = 0; i < m->nv; i++) {
+      lhs[i] += d->qfrc_bias[i];
+    }
+
+    std::vector<mjtNum> v_next(m->nv);
+    for (int i = 0; i < m->nv; i++) {
+      v_next[i] = d->qvel[i] + m->opt.timestep * d->qacc_smooth[i];
+    }
+    MjDataPtr d_next = MakeData(m);
+    mju_copy(d_next->qpos, d->qpos, m->nq);
+    mju_copy(d_next->qvel, v_next.data(), m->nv);
+    mj_forward(m.get(), d_next.get());
+
+    for (int i = 0; i < m->nv; i++) {
+      EXPECT_NEAR(lhs[i], d_next->qfrc_damper[i], MjTol(1e-10, 1e-3))
+          << "solver=" << solver << " dof=" << i;
+    }
+
+    // Discrete inverse dynamics must recover zero residual.
+    m->opt.enableflags |= mjENBL_INVDISCRETE;
+    mj_inverse(m.get(), d.get());
+    for (int i = 0; i < m->nv; i++) {
+      EXPECT_NEAR(d->qfrc_inverse[i], 0, MjTol(1e-10, 1e-3))
+          << "inverse solver=" << solver << " dof=" << i;
+    }
+
+    // Disabling damper turns off both qfrc_damper and efm_visc.
+    m->opt.disableflags |= mjDSBL_DAMPER;
+    mj_forward(m.get(), d.get());
+    EXPECT_EQ(d->nefmvisc, 0);
+    for (int i = 0; i < m->nv; i++) {
+      EXPECT_EQ(d->qfrc_damper[i], 0);
+    }
+  }
+}
+
+TEST_F(PassiveTest, Dim0ViscosityDiscreteDoesNotSaturate) {
+  // High viscosities (3, 30, 300 Pa*s) must strictly increase damping under
+  // integrator="discrete" (no clipping saturation), while conserving momentum.
+  for (const char* solver : {"CG", "Newton"}) {
+    std::vector<mjtNum> post_rel_vel;
+    for (double mu : {3.0, 30.0, 300.0}) {
+      std::string xml = std::string(R"(
+      <mujoco>
+        <option timestep="0.002" gravity="0 0 0" integrator="discrete" solver=")") +
+                        solver + R"(" tolerance="1e-12" iterations="500"/>
+        <worldbody>
+          <flexcomp name="blob" type="grid" dim="0" count="2 2 2"
+                    spacing="0.011 0.011 0.011" radius="0.0055" mass="0.0064">
+            <contact contype="0" conaffinity="0" selfcollide="none"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+      )";
+      char error[1024] = {0};
+      MjModelPtr m = LoadModelWithVisc(xml.c_str(), {mu}, error, sizeof(error));
+      ASSERT_THAT(m.get(), NotNull()) << error;
+      MjDataPtr d = MakeData(m);
+      // Give the x=0 face +1 m/s and the x=1 face -1 m/s along x (parallel to
+      // pair separation).
+      for (int p = 0; p < 8; p++) {
+        d->qvel[3 * p] = (p < 4) ? 1.0 : -1.0;
+      }
+      mj_step(m.get(), d.get());
+
+      // Linear momentum conserved to machine precision.
+      mjtNum px = 0;
+      for (int p = 0; p < 8; p++) {
+        px += d->qvel[3 * p];
+      }
+      EXPECT_NEAR(px, 0, MjTol(1e-12, 1e-5))
+          << "solver=" << solver << " mu=" << mu;
+
+      // Relative x-velocity between x=0 and x=1 faces must remain positive and
+      // decay as O(1/mu).
+      mjtNum dv = d->qvel[0] - d->qvel[12];
+      EXPECT_GT(dv, 0) << "solver=" << solver << " mu=" << mu;
+      EXPECT_LT(dv, 2.0) << "solver=" << solver << " mu=" << mu;
+      post_rel_vel.push_back(dv);
+    }
+    EXPECT_LT(post_rel_vel[1], post_rel_vel[0] * 0.5) << "solver=" << solver;
+    EXPECT_LT(post_rel_vel[2], post_rel_vel[1] * 0.5) << "solver=" << solver;
+  }
+}
+
+TEST_F(PassiveTest, Dim0ViscosityDiscreteMultiFlexAndContacts) {
+  // Two separate viscous 0D flexes with floor contacts under discrete CG and
+  // Newton.
+  for (const char* solver : {"CG", "Newton"}) {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver=")") +
+                      solver + R"(" iterations="100"/>
+      <worldbody>
+        <geom type="plane" size="1 1 0.1"/>
+        <flexcomp name="a" type="grid" dim="0" count="2 2 2" pos="-0.05 0 0.011"
+                  spacing="0.012 0.012 0.012" radius="0.0055" mass="0.008"/>
+        <flexcomp name="b" type="grid" dim="0" count="2 2 2" pos="0.05 0 0.011"
+                  spacing="0.012 0.012 0.012" radius="0.0055" mass="0.008"/>
+      </worldbody>
+    </mujoco>
+    )";
+    char error[1024] = {0};
+    MjModelPtr m =
+        LoadModelWithVisc(xml.c_str(), {10.0, 20.0}, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    for (int step = 0; step < 10; step++) {
+      mj_step(m.get(), d.get());
+    }
+    EXPECT_GT(d->nefmvisc, 0);
+    EXPECT_GT(d->ncon, 0);
+    for (int i = 0; i < m->nv; i++) {
+      EXPECT_TRUE(std::isfinite(d->qvel[i])) << "solver=" << solver;
+      EXPECT_LT(std::abs(d->qvel[i]), 5.0) << "solver=" << solver;
+    }
+  }
+}
+
+TEST_F(PassiveTest, Dim0ViscosityMocapAndWeldedChild) {
+  // 1. Vertices attached to a mocap body (body_dofnum == 0, body_weldid > 0)
+  //    must behave identically to world-pinned kinematic boundary vertices.
+  static constexpr char kWorldRefXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0"/>
+    <worldbody>
+      <body name="dyn0" pos="0 0 0.02">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="dyn1" pos="0.02 0 0.02">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="wall_fluid" dim="0" radius="0.01"
+            body="world world dyn0 dyn1"
+            vertex="0 0 0  0.02 0 0  0 0 0  0 0 0"
+            element="0 1 2 3">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  static constexpr char kMocapXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0"/>
+    <worldbody>
+      <body name="mc" mocap="true" pos="0 0 0">
+        <inertial pos="0 0 0" mass="5.0" diaginertia="1e-2 1e-2 1e-2"/>
+      </body>
+      <body name="dyn0" pos="0 0 0.02">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="dyn1" pos="0.02 0 0.02">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="wall_fluid" dim="0" radius="0.01"
+            body="mc mc dyn0 dyn1"
+            vertex="0 0 0  0.02 0 0  0 0 0  0 0 0"
+            element="0 1 2 3">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m_ref =
+      LoadModelWithVisc(kWorldRefXml, {0.5}, error, sizeof(error));
+  ASSERT_THAT(m_ref.get(), NotNull()) << error;
+  MjDataPtr d_ref = MakeData(m_ref);
+  d_ref->qvel[0] = 1.0;
+  d_ref->qvel[3] = 1.0;
+  mj_forward(m_ref.get(), d_ref.get());
+
+  MjModelPtr m_mc = LoadModelWithVisc(kMocapXml, {0.5}, error, sizeof(error));
+  ASSERT_THAT(m_mc.get(), NotNull()) << error;
+  int mc_id = mj_name2id(m_mc.get(), mjOBJ_BODY, "mc");
+  ASSERT_GT(mc_id, 0);
+  EXPECT_EQ(m_mc->body_weldid[mc_id], mc_id);
+  EXPECT_EQ(m_mc->body_dofnum[mc_id], 0);
+  EXPECT_GT(m_mc->body_mass[mc_id], 0);
+
+  MjDataPtr d_mc = MakeData(m_mc);
+  d_mc->qvel[0] = 1.0;
+  d_mc->qvel[3] = 1.0;
+  mj_forward(m_mc.get(), d_mc.get());
+  ASSERT_EQ(m_mc->nv, m_ref->nv);
+  for (int i = 0; i < m_mc->nv; i++) {
+    EXPECT_NEAR(d_mc->qfrc_damper[i], d_ref->qfrc_damper[i],
+                MjTol(1e-12, 1e-5));
+  }
+
+  // 2. Vertices attached to a massless child body welded to a dynamic parent
+  //    must use body_mass[weldid] and match direct attachment to the parent.
+  static constexpr char kParentRefXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0"/>
+    <worldbody>
+      <body name="wall" pos="0 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="1.0" diaginertia="1e-2 1e-2 1e-2"/>
+      </body>
+      <body name="dyn0" pos="0 0 0.02">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="dyn1" pos="0.02 0 0.02">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="wall_fluid" dim="0" radius="0.01"
+            body="wall wall dyn0 dyn1"
+            vertex="0 0 0  0.02 0 0  0 0 0  0 0 0"
+            element="0 1 2 3">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  static constexpr char kWeldedChildXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0"/>
+    <worldbody>
+      <body name="wall" pos="0 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="1.0" diaginertia="1e-2 1e-2 1e-2"/>
+        <body name="wall_child" pos="0 0 0"/>
+      </body>
+      <body name="dyn0" pos="0 0 0.02">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="dyn1" pos="0.02 0 0.02">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="wall_fluid" dim="0" radius="0.01"
+            body="wall_child wall_child dyn0 dyn1"
+            vertex="0 0 0  0.02 0 0  0 0 0  0 0 0"
+            element="0 1 2 3">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  MjModelPtr m_par =
+      LoadModelWithVisc(kParentRefXml, {0.5}, error, sizeof(error));
+  ASSERT_THAT(m_par.get(), NotNull()) << error;
+  MjDataPtr d_par = MakeData(m_par);
+  d_par->qvel[3] = 1.0;
+  d_par->qvel[6] = 1.0;
+  mj_forward(m_par.get(), d_par.get());
+
+  MjModelPtr m_ch =
+      LoadModelWithVisc(kWeldedChildXml, {0.5}, error, sizeof(error));
+  ASSERT_THAT(m_ch.get(), NotNull()) << error;
+  int wall_id = mj_name2id(m_ch.get(), mjOBJ_BODY, "wall");
+  int child_id = mj_name2id(m_ch.get(), mjOBJ_BODY, "wall_child");
+  ASSERT_GT(wall_id, 0);
+  ASSERT_GT(child_id, 0);
+  EXPECT_EQ(m_ch->body_mass[child_id], 0);
+  EXPECT_EQ(m_ch->body_weldid[child_id], wall_id);
+  EXPECT_GT(m_ch->body_dofnum[wall_id], 0);
+  EXPECT_GT(m_ch->body_mass[wall_id], 0);
+
+  MjDataPtr d_ch = MakeData(m_ch);
+  d_ch->qvel[3] = 1.0;
+  d_ch->qvel[6] = 1.0;
+  mj_forward(m_ch.get(), d_ch.get());
+
+  EXPECT_GT(d_ch->qfrc_damper[0], 1e-3);
+  EXPECT_NEAR(
+      d_ch->qfrc_damper[0] + d_ch->qfrc_damper[3] + d_ch->qfrc_damper[6], 0.0,
+      MjTol(1e-12, 1e-5));
+  ASSERT_EQ(m_ch->nv, m_par->nv);
+  for (int i = 0; i < m_ch->nv; i++) {
+    EXPECT_NEAR(d_ch->qfrc_damper[i], d_par->qfrc_damper[i],
+                MjTol(1e-12, 1e-5));
+  }
+}
+
+TEST_F(PassiveTest, Dim0ViscosityIslandSplitByIntegrator) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>
+    <worldbody>
+      <geom name="floor" type="plane" size="5 5 0.1"/>
+      <flexcomp name="fluid" type="direct" dim="0" radius="0.01" mass="0.04"
+                point="0 0 0.008  0.02 0 0.008  2 0 0.008  2.02 0 0.008">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelWithVisc(kXml, {1.0}, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // Under non-metric integrators, viscosity is explicit so separated contact
+  // clusters stay in distinct islands instead of merging into one monolithic
+  // island.
+  mj_forward(m.get(), d.get());
+  EXPECT_GT(d->nisland, 1);
+
+  // Under discrete integrator, viscosity enters the effective metric and
+  // couples all awake trees of the flex into one island.
+  m->opt.integrator = mjINT_DISCRETE;
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->nisland, 1);
 }
 
 }  // namespace

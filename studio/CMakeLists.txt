@@ -39,6 +39,8 @@ target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
         render/batched_model_scene.h
         render/model_scene.cc
         render/model_scene.h
+        render/sdf_section.cc
+        render/sdf_section.h
         sim/batch_view.h
         sim/batched_model.cc
         sim/batched_model.h
@@ -68,6 +70,8 @@ target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
         ux/gui_spec.h
         ux/imgui_widgets.cc
         ux/imgui_widgets.h
+        ux/ini_settings.cc
+        ux/ini_settings.h
         ux/interaction.cc
         ux/interaction.h
         ux/picture_gui.h

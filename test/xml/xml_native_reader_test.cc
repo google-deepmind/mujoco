@@ -3285,6 +3285,33 @@ TEST_F(HfieldParsingTest, DimensionProductOverflowNoData) {
   EXPECT_THAT(error.data(), HasSubstr("hfield nrow*ncol overflows int"));
 }
 
+TEST_F(HfieldParsingTest, TextureMutualExclusion) {
+  static constexpr const char* kCases[] = {
+      R"(
+      <mujoco>
+        <asset>
+          <texture name="g" type="2d" builtin="gradient" width="4" height="4"/>
+          <hfield name="hf" texture="g" file="foo.png" size="1 1 1 0.1"/>
+        </asset>
+      </mujoco>
+      )",
+      R"(
+      <mujoco>
+        <asset>
+          <texture name="g" type="2d" builtin="gradient" width="4" height="4"/>
+          <hfield name="hf" texture="g" elevation="0 1 2 3" size="1 1 1 0.1"/>
+        </asset>
+      </mujoco>
+      )",
+  };
+  for (const char* xml : kCases) {
+    std::array<char, 1024> error;
+    MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+    EXPECT_THAT(model.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr("at most one of"));
+  }
+}
+
 // ------------- test relative frame sensor parsing ----------------------------
 
 using RelativeFrameSensorParsingTest = MujocoTest;
@@ -6400,6 +6427,64 @@ TEST_F(XMLReaderTest, HeadlightActive) {
         LoadModelFromString(xml.c_str(), error.data(), error.size());
     EXPECT_THAT(bad.get(), IsNull()) << out_of_range;
     EXPECT_THAT(error.data(), HasSubstr("invalid keyword")) << out_of_range;
+  }
+}
+
+TEST_F(XMLReaderTest, MemorySizeOverflowSignedMjtSize) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <size memory="8E"/>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  EXPECT_THAT(spec, IsNull()) << "parsed memory=" << spec->memory;
+  if (spec) {
+    mj_deleteSpec(spec);
+  }
+}
+
+TEST_F(XMLReaderTest, InvalidDefaultClassNameFormatSpecifier) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <geom class="bad%s"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), IsNull()) << error.data();
+  EXPECT_THAT(error.data(), HasSubstr("unknown default class name 'bad%s'"));
+}
+
+TEST_F(XMLReaderTest, EmptyPluginInstanceName) {
+  mjpPlugin plugin;
+  mjp_defaultPlugin(&plugin);
+  plugin.name = "mujoco.test.empty_instance_name";
+  plugin.capabilityflags |= mjPLUGIN_PASSIVE;
+  plugin.nstate = +[](const mjModel* m, int instance) { return 0; };
+  plugin.compute =
+      +[](const mjModel* m, mjData* d, int instance, int capability_bit) {};
+  mjp_registerPlugin(&plugin);
+
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.test.empty_instance_name">
+        <instance name=""/>
+      </plugin>
+    </extension>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  EXPECT_THAT(spec, IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("plugin instance must have a name"));
+  if (spec) {
+    mj_deleteSpec(spec);
   }
 }
 

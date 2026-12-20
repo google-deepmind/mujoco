@@ -15,21 +15,19 @@
 #ifndef MUJOCO_SRC_USER_USER_API_H_
 #define MUJOCO_SRC_USER_USER_API_H_
 
-#include <math.h>
 #include <stddef.h>
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjspec.h>
 #include <mujoco/mjtype.h>
+#include "user/user_init.h"  // IWYU pragma: export
 
 
 // this is a C-API
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#define mjNAN NAN  // used to mark undefined fields
 
 //---------------------------------- Top-level spec manipulation -----------------------------------
 
@@ -152,6 +150,9 @@ MJAPI mjsSensor* mjs_addSensor(mjSpec* s);
 // Add flex.
 MJAPI mjsFlex* mjs_addFlex(mjSpec* s);
 
+// Add flex with default class.
+MJAPI mjsFlex* mjs_addFlexDefault(mjSpec* s, const mjsDefault* def);
+
 // Add flexcomp: create flex with auto-generated bodies/joints, return flex spec.
 MJAPI mjsFlex* mjs_makeFlex(mjsBody*     body,
                             const char*  name,
@@ -174,6 +175,30 @@ MJAPI mjsFlex* mjs_makeFlex(mjsBody*     body,
                             const double origin[3],
                             const char*  file,
                             const mjVFS* vfs);
+
+// Add flexcomp with default class: create flex with auto-generated bodies/joints, return flex spec.
+MJAPI mjsFlex* mjs_makeFlexDefault(mjsBody*          body,
+                                   const char*       name,
+                                   const char*       type,
+                                   int               dim,
+                                   const char*       dof,
+                                   const int         count[3],
+                                   const int         cellcount[3],
+                                   const double      spacing[3],
+                                   const double      scale[3],
+                                   double            radius,
+                                   double            mass,
+                                   double            inertiabox,
+                                   int               equality,
+                                   int               rigid,
+                                   int               flatskin,
+                                   int               elastic2d,
+                                   const double      pos[3],
+                                   const double      quat[4],
+                                   const double      origin[3],
+                                   const char*       file,
+                                   const mjVFS*      vfs,
+                                   const mjsDefault* def);
 
 // Add contact pair.
 MJAPI mjsPair* mjs_addPair(mjSpec* s, const mjsDefault* def);
@@ -575,84 +600,6 @@ MJAPI void mjs_deleteUserValue(mjsElement* element, const char* key);
 
 // Return sensor dimension.
 MJAPI int mjs_sensorDim(const mjsSensor* sensor);
-
-//---------------------------------- Initialization  -----------------------------------------------
-
-// Default spec attributes.
-MJAPI void mjs_defaultSpec(mjSpec* spec);
-
-// Default orientation attributes.
-MJAPI void mjs_defaultOrientation(mjsOrientation* orient);
-
-// Default body attributes.
-MJAPI void mjs_defaultBody(mjsBody* body);
-
-// Default frame attributes.
-MJAPI void mjs_defaultFrame(mjsFrame* frame);
-
-// Default joint attributes.
-MJAPI void mjs_defaultJoint(mjsJoint* joint);
-
-// Default geom attributes.
-MJAPI void mjs_defaultGeom(mjsGeom* geom);
-
-// Default site attributes.
-MJAPI void mjs_defaultSite(mjsSite* site);
-
-// Default camera attributes.
-MJAPI void mjs_defaultCamera(mjsCamera* camera);
-
-// Default light attributes.
-MJAPI void mjs_defaultLight(mjsLight* light);
-
-// Default flex attributes.
-MJAPI void mjs_defaultFlex(mjsFlex* flex);
-
-// Default mesh attributes.
-MJAPI void mjs_defaultMesh(mjsMesh* mesh);
-
-// Default height field attributes.
-MJAPI void mjs_defaultHField(mjsHField* hfield);
-
-// Default skin attributes.
-MJAPI void mjs_defaultSkin(mjsSkin* skin);
-
-// Default texture attributes.
-MJAPI void mjs_defaultTexture(mjsTexture* texture);
-
-// Default material attributes.
-MJAPI void mjs_defaultMaterial(mjsMaterial* material);
-
-// Default pair attributes.
-MJAPI void mjs_defaultPair(mjsPair* pair);
-
-// Default equality attributes.
-MJAPI void mjs_defaultEquality(mjsEquality* equality);
-
-// Default tendon attributes.
-MJAPI void mjs_defaultTendon(mjsTendon* tendon);
-
-// Default actuator attributes.
-MJAPI void mjs_defaultActuator(mjsActuator* actuator);
-
-// Default sensor attributes.
-MJAPI void mjs_defaultSensor(mjsSensor* sensor);
-
-// Default numeric attributes.
-MJAPI void mjs_defaultNumeric(mjsNumeric* numeric);
-
-// Default text attributes.
-MJAPI void mjs_defaultText(mjsText* text);
-
-// Default tuple attributes.
-MJAPI void mjs_defaultTuple(mjsTuple* tuple);
-
-// Default keyframe attributes.
-MJAPI void mjs_defaultKey(mjsKey* key);
-
-// Default plugin attributes.
-MJAPI void mjs_defaultPlugin(mjsPlugin* plugin);
-
 
 //---------------------------------- Compiler cache ------------------------------------------------
 

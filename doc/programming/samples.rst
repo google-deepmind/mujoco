@@ -244,7 +244,7 @@ Visualization flags
 """""""""""""""""""
 
 These toggle the abstract visualization flags in the Rendering section, and correspond to the shortcuts declared in
-``mjVISSTRING``. Flags with no shortcut assigned (Select Point, the Flex flags and SDF iters) are omitted.
+``mjVISSTRING``. Flags with no shortcut assigned (Select Point, the Flex flags and SDF) are omitted.
 
 .. list-table::
    :width: 95%

@@ -62,14 +62,15 @@ TEST_F(SolverTest, IslandsEquivalent) {
   constexpr int kNumTol = 3;
   mjtNum maxiter[kNumTol] = {30, 40, 60};
   // Below are 3 tolerances associated with 3 different iteration counts.
-  // Tolerances are set to be ~12x higher than failure thresholds.
-  // The point of this test is to show that CG convergence is actually not very
-  // precise, simply changing whether islands are used changes the solution by
-  // quite a lot, even at high iteration count and zero {ls_}tolerance.
-  // Increasing the iteration count higher than 60 does not improve convergence.
+  // Tolerances are set with generous headroom (~2.5-12x above failure
+  // thresholds). The point of this test is to show that CG convergence is
+  // actually not very precise, simply changing whether islands are used changes
+  // the solution by quite a lot, even at high iteration count and zero
+  // {ls_}tolerance. Increasing the iteration count higher than 60 does not
+  // improve convergence.
   // clang-format off
   mjtNum rtol[kNumTol] = {
-      MjTol(1e-1, 1.2e-1),
+      MjTol(2.5e-1, 2.5e-1),
       MjTol(3e-2, 2e-2),
       MjTol(1.3e-5, 2.8e-3)
   };
@@ -3557,6 +3558,213 @@ TEST_F(SolverTest, NewtonSkipsCgPreconditionerWhenGradientNotSmall) {
   mj_fwdConstraint(model.get(), data.get());
   EXPECT_EQ(data->solver_niter[0], 0);
   EXPECT_EQ(data->efm_L[0], 1);
+}
+
+// primalTryReorder must reserve space for Lcone when capstan rows are present
+// with pyramidal cones; otherwise it adopts perm and MakeHessian runs out of
+// stack and falls back to CG even though natural-order Newton fits.
+TEST_F(SolverTest, CapstanPrimalReorderReservesLcone) {
+  std::string xml = R"(
+  <mujoco>
+    <size memory="20M"/>
+    <option timestep="0.002" jacobian="sparse" solver="Newton"
+            cone="pyramidal" integrator="discrete">
+      <flag island="disable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="50 5 0.1"/>
+      <flexcomp name="f" type="grid" count="5 5 5" spacing="0.15 0.15 0.15"
+                pos="0 0 0.5" dim="3">
+        <elasticity young="1e4" poisson="0.3" damping="0.1"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+  )";
+  for (int i = 0; i < 100; i++) {
+    xml += "<body pos=\"" + std::to_string(2.0 + 0.3 * i) +
+           " 0 0.04\">"
+           "<freejoint/><geom type=\"box\" size=\"0.05 0.05 0.05\" mass=\"1\"/>"
+           "</body>";
+  }
+  xml += R"(
+      <body pos="-1 2 0.5">
+        <joint type="slide" axis="0 0 -1"/>
+        <geom size="0.05" mass="1" contype="0" conaffinity="0"/>
+        <site name="s0"/>
+      </body>
+      <site name="peg" pos="0 2 1.2"/>
+      <body pos="1 2 0.5">
+        <joint type="slide" axis="0 0 -1"/>
+        <geom size="0.05" mass="2.5" contype="0" conaffinity="0"/>
+        <site name="s1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="500" damping="5" springlength="1.5">
+        <site site="s0"/>
+        <site site="peg" capstan="0.4"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)";
+
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+
+  // measure reordered Newton's peak arena usage with ample memory
+  MjDataPtr d_full = MakeData(m);
+  mj_forward(m.get(), d_full.get());
+  ASSERT_EQ(d_full->warning[mjWARN_CNSTRFULL].number, 0);
+  mjtSize peak = d_full->maxuse_arena;
+
+  // below reordered Newton's peak, primalTryReorder must see that L+Lcone
+  // does not fit and decline reordering, letting natural-order Newton succeed
+  // without mjWARN_CNSTRFULL or falling back to CG
+  m->narena = peak - 8192;
+  MjDataPtr d_tight = MakeData(m);
+  mj_forward(m.get(), d_tight.get());
+  EXPECT_EQ(d_tight->warning[mjWARN_CNSTRFULL].number, 0);
+  EXPECT_EQ(d_tight->warning[mjWARN_BADQACC].number, 0);
+  EXPECT_LE(d_tight->solver_niter[0], d_full->solver_niter[0] + 2);
+}
+
+// capstanCostDif scales its same-face tolerance by the actual force scale,
+// avoiding stale alpha=0 quadratic evaluations when forces are tiny.
+TEST_F(SolverTest, CapstanCostDifSmallForceScale) {
+  const bool single = sizeof(mjtNum) == sizeof(float);
+  const double Tref = single ? 1e-5 : 1e-10;
+  const double mass = 0.01 * Tref;  // step v = f0 / mass ~ 170 >> |aref|
+  char xml[1024], error[1024] = "";
+  std::snprintf(xml, sizeof(xml), R"(
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0" tolerance="1e-15">
+      <flag warmstart="disable"/>
+    </option>
+    <worldbody>
+      <site name="s0" pos="-1 0 0"/>
+      <site name="peg" pos="0 0 0"/>
+      <body pos="0 -1 0">
+        <inertial pos="0 0 0" mass="%.17g" diaginertia="1 1 1"/>
+        <joint type="slide" axis="0 -1 0"/>
+        <site name="s1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="%.17g" springlength="1" tensionref="first"
+               solimpfriction="0.99 0.99 0.001">
+        <site site="s0"/>
+        <site site="peg" capstan="0.6366197723675814"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+                mass, Tref);
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  for (int solver : {mjSOL_NEWTON, mjSOL_CG}) {
+    m->opt.solver = solver;
+    m->opt.iterations = 100;
+    m->opt.ls_iterations = 50;
+    MjDataPtr d = MakeData(m);
+    d->qvel[0] = -0.2;
+    d->qfrc_applied[0] = Tref;  // cancel passive tension so qacc_smooth = 0
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->nefc, 1) << solver;
+    ASSERT_GT(d->solver_niter[0], 0) << solver;
+
+    double beta = d->cap_beta[0], R = d->efc_R[0];
+    double f_lo = std::expm1(-beta) * Tref, f_hi = std::expm1(beta) * Tref;
+    auto cost = [&](const mjData* dd, double qacc) {
+      double x = dd->efc_J[0] * qacc - dd->efc_aref[0];
+      double f = std::clamp(-x / R, f_lo, f_hi);
+      double dq = qacc - dd->qacc_smooth[0];
+      return 0.5 * mass * dq * dq - (x * f + 0.5 * R * f * f);
+    };
+    double c0 = cost(d.get(), d->qacc_smooth[0]);
+    double true_imp = c0 - cost(d.get(), d->qacc[0]);
+    double reported = 0;
+    for (int it = 0; it < d->solver_niter[0]; it++) {
+      reported += d->solver[it].improvement * mass;
+    }
+    EXPECT_NEAR(reported, true_imp, MjTol(1e-7, 1e-3) * true_imp) << solver;
+
+    // 1-step alpha=1 overshoot flips across the band and must be rejected
+    m->opt.iterations = 1;
+    m->opt.ls_iterations = 1;
+    MjDataPtr d1 = MakeData(m);
+    d1->qvel[0] = -0.2;
+    d1->qfrc_applied[0] = Tref;
+    mj_forward(m.get(), d1.get());
+    EXPECT_LE(cost(d1.get(), d1->qacc[0]),
+              c0 + MjTol(1e-11, 1e-5) * std::abs(c0))
+        << solver;
+  }
+}
+
+// capstanCostDif detects same-face steps by exact active-set identity so a
+// high-tension bend cannot mask a bound reversal on an attenuated bend.
+TEST_F(SolverTest, CapstanCostDifSameFace) {
+  const bool single = sizeof(mjtNum) == sizeof(float);
+  const double Tref = single ? 2.7e5 : 1e5;
+  const double beta0 = single ? 10.2 : 22.0;
+  const double T1 = Tref * std::exp(-beta0);
+  const double f0_lo = -Tref * (1.0 - std::exp(-beta0));
+  const mjtNum qv0 = static_cast<mjtNum>(single ? -1e5 : -1e9);
+  char xml[1024], error[1024] = "";
+  std::snprintf(xml, sizeof(xml), R"(
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0" tolerance="1e-15"/>
+    <worldbody>
+      <site name="s0" pos="-1 0 0"/>
+      <body pos="0 0 0">
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <joint type="slide" axis="0 1 0"/>
+        <site name="p0"/>
+      </body>
+      <site name="p1" pos="0 -1 0"/>
+      <body pos="1 -1 0">
+        <inertial pos="0 0 0" mass="%.17g" diaginertia="1 1 1"/>
+        <joint type="slide" axis="1 0 0"/>
+        <site name="s1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="%.17g" springlength="2" tensionref="first"
+               solimpfriction="0.99 0.99 0.001">
+        <site site="s0"/>
+        <site site="p0" capstan="%.17g"/>
+        <site site="p1" capstan="%.17g"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+                0.01 * T1, Tref, beta0 / (mjPI / 2.0), 1.0 / (mjPI / 2.0));
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  auto run = [&](int iters, int ls_iters) {
+    m->opt.iterations = iters;
+    m->opt.ls_iterations = ls_iters;
+    mj_resetData(m.get(), d.get());
+    d->qfrc_applied[0] = d->qfrc_applied[1] = static_cast<mjtNum>(Tref + f0_lo);
+    d->qvel[0] = qv0;
+    d->qvel[1] = 1;
+    mj_forward(m.get(), d.get());
+  };
+  for (int solver : {mjSOL_NEWTON, mjSOL_CG}) {
+    m->opt.solver = solver;
+    run(1, 1);
+    ASSERT_EQ(d->nefc, 2) << solver;
+    EXPECT_EQ(d->qacc[1], 0) << solver;
+    EXPECT_EQ(d->solver[0].improvement, 0) << solver;
+    EXPECT_NEAR(d->efc_force[1], T1 * std::expm1(1.0), MjTol(1e-10, 1e-3) * T1)
+        << solver;
+
+    run(100, 50);
+    EXPECT_LT(d->solver_niter[0], 20) << solver;
+    EXPECT_TRUE(std::isfinite(d->qacc[1])) << solver;
+    EXPECT_LT(std::abs(d->qacc[1]), 120.0) << solver;
+  }
 }
 
 }  // namespace

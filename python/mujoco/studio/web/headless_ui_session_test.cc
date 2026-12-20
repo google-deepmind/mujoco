@@ -108,21 +108,7 @@ class HeadlessUiSessionTest : public ::testing::Test {
     // expectations below don't depend on Dear ImGui spreading them out.
     io.ConfigInputTrickleEventQueue = false;
 
-    ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-    platform_io.Platform_ClipboardUserData = &session_;
-    platform_io.Platform_SetClipboardTextFn = [](ImGuiContext*,
-                                                 const char* text) {
-      auto* session = static_cast<HeadlessUiSession*>(
-          ImGui::GetPlatformIO().Platform_ClipboardUserData);
-      if (session && text) {
-        session->QueueClipboard(text);
-      }
-    };
-    platform_io.Platform_GetClipboardTextFn = [](ImGuiContext*) -> const char* {
-      const auto* session = static_cast<const HeadlessUiSession*>(
-          ImGui::GetPlatformIO().Platform_ClipboardUserData);
-      return session ? session->GetClipboardText() : nullptr;
-    };
+    session_.InstallPlatformCallbacks(ImGui::GetPlatformIO());
   }
 
   ~HeadlessUiSessionTest() override { ImGui::DestroyContext(context_); }
@@ -611,7 +597,96 @@ TEST_F(HeadlessUiSessionTest, ForwardsClipboardTextWithNextFrame) {
   Connect();
   ImGui::SetClipboardText("stale secret");
   // Nor is it kept as the UI's clipboard for the new browser to paste.
-  EXPECT_STRNE(session_.GetClipboardText(), "stale secret");
+  EXPECT_STRNE(ImGui::GetClipboardText(), "stale secret");
+  EndFrame("Hello");
+  RunFrame("Hello");
+  messages = session_.TakeMessages();
+  for (const netui::Bytes& msg : messages) {
+    EXPECT_NE(KindOf(msg), netui::MessageKind::kClipboard);
+  }
+}
+
+TEST_F(HeadlessUiSessionTest, ForwardsOpenInShellUrlsWithNextFrame) {
+  Connect();
+  RunFrame("Hello");
+  session_.TakeMessages();
+
+  // Seed clipboard text to verify open-URL calls do not clobber it.
+  BeginFrame();
+  ImGui::SetClipboardText("keep me");
+  EndFrame("Hello");
+  session_.TakeMessages();
+
+  // Clicking TextLinkOpenURL routes through Platform_OpenInShellFn to the
+  // remote browser as a Clipboard::kOpenUrl wire message.
+  ImVec2 link_pos(0.0f, 0.0f);
+  auto run_link_frame = [&]() {
+    session_.ApplyInput();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(240, 100), ImGuiCond_Always);
+    ImGui::Begin("LinkWindow");
+    ImGui::TextLinkOpenURL("MuJoCo Docs", "https://mujoco.org");
+    link_pos =
+        ImVec2(0.5f * (ImGui::GetItemRectMin().x + ImGui::GetItemRectMax().x),
+               0.5f * (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y));
+    ImGui::End();
+    ImGui::Render();
+    session_.CaptureFrame(ImGui::GetMouseCursor());
+  };
+
+  run_link_frame();
+  session_.TakeMessages();
+
+  // Move the pointer onto the link before clicking so TextLinkOpenURL hovers
+  // and activates on the press/release pair.
+  netui::Input hover;
+  hover.screen_size[0] = 640;
+  hover.screen_size[1] = 480;
+  hover.mouse_pos[0] = link_pos.x;
+  hover.mouse_pos[1] = link_pos.y;
+  ASSERT_TRUE(PushInput(hover));
+  run_link_frame();
+  session_.TakeMessages();
+
+  netui::Input press = hover;
+  press.mouse_down_mask = 1u << ImGuiMouseButton_Left;
+  ASSERT_TRUE(PushInput(press));
+  run_link_frame();
+  session_.TakeMessages();
+
+  ASSERT_TRUE(PushInput(hover));
+  run_link_frame();
+
+  std::vector<netui::Bytes> messages = session_.TakeMessages();
+  ASSERT_EQ(messages.size(), 2u);
+  ASSERT_EQ(KindOf(messages[0]), netui::MessageKind::kClipboard);
+  std::string url;
+  bool open_url = false;
+  ASSERT_TRUE(netui::DecodeClipboard(messages[0], &url, &open_url));
+  EXPECT_EQ(url, "https://mujoco.org");
+  EXPECT_TRUE(open_url);
+  EXPECT_STREQ(ImGui::GetClipboardText(), "keep me");
+
+  // Non-HTTP(S) URLs are rejected through both open-URL paths and queue no
+  // clipboard message.
+  BeginFrame();
+  EXPECT_FALSE(ImGui::GetPlatformIO().Platform_OpenInShellFn(
+      context_, "javascript:alert(1)"));
+  EXPECT_FALSE(
+      ImGui::GetPlatformIO().Platform_OpenInShellFn(context_, "/etc/passwd"));
+  ImGui::SetClipboardText("\x01OPEN_URL:javascript:alert(1)");
+  EndFrame("Hello");
+  messages = session_.TakeMessages();
+  for (const netui::Bytes& msg : messages) {
+    EXPECT_NE(KindOf(msg), netui::MessageKind::kClipboard);
+  }
+
+  // Mid-frame session handoff drops stale open-URL requests.
+  BeginFrame();
+  Connect();
+  EXPECT_FALSE(ImGui::GetPlatformIO().Platform_OpenInShellFn(
+      context_, "https://mujoco.org"));
   EndFrame("Hello");
   RunFrame("Hello");
   messages = session_.TakeMessages();
@@ -713,7 +788,7 @@ TEST_F(HeadlessUiSessionTest, SessionChangeReleasesPasteKeysAndHeldKeys) {
   ASSERT_TRUE(ImGui::IsKeyDown(ImGuiKey_V));
   ASSERT_TRUE(io.KeyCtrl);
   ASSERT_FALSE(io.KeyShift);
-  ASSERT_STREQ(session_.GetClipboardText(), "pasted");
+  ASSERT_STREQ(ImGui::GetClipboardText(), "pasted");
 
   // Control changes hands while the synthetic paste keys are still down: the
   // next frame lifts them along with everything the old browser held, and
@@ -728,7 +803,7 @@ TEST_F(HeadlessUiSessionTest, SessionChangeReleasesPasteKeysAndHeldKeys) {
   EXPECT_FALSE(io.KeyCtrl);
   EXPECT_FALSE(io.KeyShift);
   EXPECT_FALSE(ImGui::IsKeyDown(ImGuiKey_LeftShift));
-  EXPECT_STREQ(session_.GetClipboardText(), "");
+  EXPECT_STREQ(ImGui::GetClipboardText(), "");
 
   // No paste release is left owed: a Ctrl the new browser holds stays held.
   netui::Input ctrl;

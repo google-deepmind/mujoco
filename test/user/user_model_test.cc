@@ -2625,6 +2625,40 @@ TEST_F(DiscardVisualTest, DiscardVisualDeletesPluginInstances) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(DiscardVisualTest, DiscardVisualKeepsHfieldTexture) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="terrain_tex" type="2d" builtin="gradient" width="5" height="5"/>
+      <texture name="visual_tex" type="2d" builtin="checker" width="4" height="4"/>
+      <material name="visual_mat" texture="visual_tex"/>
+      <hfield name="terrain" texture="terrain_tex" size="2 2 1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="ground" type="hfield" hfield="terrain" material="visual_mat"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  // visual_tex and visual_mat are discarded; terrain_tex stays for the hfield
+  ASSERT_EQ(mjs_discardVisual(spec, nullptr), 2) << mjs_getError(spec);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "terrain_tex"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "visual_tex"), IsNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_MATERIAL, "visual_mat"), IsNull());
+
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->ntex, 1);
+  EXPECT_EQ(model->nhfield, 1);
+  EXPECT_EQ(model->hfield_nrow[0], 5);
+  EXPECT_EQ(model->hfield_ncol[0], 5);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
 // ------------- test mjs_dedupAssets ------------------------------------------
 
 using DedupAssetsTest = MujocoTest;
@@ -2925,6 +2959,123 @@ TEST_F(DedupAssetsTest, DedupAssetsKeepsDistinct) {
   EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "buffer1"), NotNull());
   EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "buffer2"), IsNull());
   mj_deleteSpec(copy);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(DedupAssetsTest, DedupAssetsRewritesHfieldTexture) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad1" type="2d" builtin="gradient" width="5" height="5"/>
+      <texture name="grad2" type="2d" builtin="gradient" width="5" height="5"/>
+      <hfield name="hf" texture="grad2" size="1 1 1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  EXPECT_EQ(mjs_dedupAssets(spec), 1) << mjs_getError(spec);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "grad1"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "grad2"), IsNull());
+  mjsHField* hf = mjs_asHField(mjs_findElement(spec, mjOBJ_HFIELD, "hf"));
+  ASSERT_THAT(hf, NotNull());
+  EXPECT_STREQ(mjs_getString(hf->texture), "grad1");
+
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->ntex, 1);
+  EXPECT_EQ(model->nhfield, 1);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(DedupAssetsTest, DedupAssetsDistinguishesColorRamps) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="r1" type="2d" builtin="gradient" width="8" height="8"
+        colors="0 0 1  1 1 0" stops="0 1"/>
+      <texture name="r1_dup" type="2d" builtin="gradient" width="8" height="8"
+        colors="0 0 1  1 1 0" stops="0 1"/>
+      <texture name="r_diff_color" type="2d" builtin="gradient" width="8"
+        height="8" colors="0 0 1  1 0 0" stops="0 1"/>
+      <texture name="r_diff_stop" type="2d" builtin="gradient" width="8"
+        height="8" colors="0 0 1  1 1 0" stops="0.2 0.8"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  EXPECT_EQ(mjs_dedupAssets(spec), 1) << mjs_getError(spec);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "r1"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "r1_dup"), IsNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "r_diff_color"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "r_diff_stop"), NotNull());
+  mj_deleteSpec(spec);
+}
+
+TEST_F(DedupAssetsTest, DedupAssetsDistinguishesProceduralParams) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="p1" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p1_dup" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_freq" type="2d" builtin="perlin" width="8" height="8"
+        frequency="3 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_seed" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="8" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_warp" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.3" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_clip" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" clip="0.1 0.9" power="1.5"
+        levels="5" softness="0.2" invert="true" params="3 0.4"/>
+      <texture name="p_power" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="2.0" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_levels" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="6" softness="0.2"
+        invert="true" params="3 0.4"/>
+      <texture name="p_soft" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.4"
+        invert="true" params="3 0.4"/>
+      <texture name="p_invert" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="false" params="3 0.4"/>
+      <texture name="p_params" type="2d" builtin="perlin" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.5"/>
+      <texture name="p_builtin" type="2d" builtin="dunes" width="8" height="8"
+        frequency="2 3" seed="7" warp="0.2" power="1.5" levels="5" softness="0.2"
+        invert="true" params="3 0.4"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  EXPECT_EQ(mjs_dedupAssets(spec), 1) << mjs_getError(spec);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "p1"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "p1_dup"), IsNull());
+  for (const char* name :
+       {"p_freq", "p_seed", "p_warp", "p_clip", "p_power", "p_levels", "p_soft",
+        "p_invert", "p_params", "p_builtin"}) {
+    EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, name), NotNull()) << name;
+  }
   mj_deleteSpec(spec);
 }
 

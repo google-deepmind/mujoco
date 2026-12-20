@@ -21,15 +21,19 @@
        to tighten or release either knot; flex contact is resolved intersection-free by the ipc
        mode of the discrete integrator. -->
 
-  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100">
-    <flag ipc="enable"/>
-  </option>
+  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100"/>
 
   <statistic center="0 0 .28" extent=".55"/>
 
   <visual>
     <global elevation="-12"/>
   </visual>
+
+  <default>
+    <flex>
+      <contact ipc="true"/>
+    </flex>
+  </default>
 
   <worldbody>
     <camera name="front" pos="0 -.88 .34" xyaxes="1 0 0 0 .08 .997"/>

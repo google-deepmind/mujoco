@@ -124,15 +124,13 @@ class Session : public SessionActions {
   class Callbacks {
    public:
     virtual ~Callbacks() = default;
-    // Called once per /state connection when the server accepts this browser
-    // (on the first received message), before any state payloads are applied.
-    virtual void OnSessionAccepted() = 0;
-    // Payloads are dropped until this returns true (model loaded).
+    // Payloads are dropped until this returns true (model holder initialized).
     virtual bool ReadyForPayload() = 0;
     // Applies a parsed payload to the application.
     virtual void OnPayload(const StatePayloadView& view) = 0;
-    // Server swapped models: fetch (or take from the page's cache) and load
-    // the bundle whose crc32 the state payload now carries, in place.
+    // First state payload received or server swapped models: fetch (or take
+    // from the page's cache) and load the bundle whose crc32 the state payload
+    // carries, in place.
     virtual void OnModelChanged(uint32_t model_crc32) = 0;
     // Role transition: claim the controller slot.
     virtual void ConnectRemoteUi() = 0;
@@ -158,6 +156,9 @@ class Session : public SessionActions {
   // Records the CRC32 of the model this page actually loaded.
   // Must match zlib.crc32 (used to compute model_crc32 in web_viewer.py).
   void SetModelCrc32(uint32_t crc) { model_crc32_ = crc; }
+
+  // CRC32 of the latest model announced on /state (or loaded), if any.
+  std::optional<uint32_t> ModelCrc32() const { return model_crc32_; }
 
   // True while a connect attempt exists; used to pace reconnects.
   bool HasSocket() const { return socket_ != nullptr; }

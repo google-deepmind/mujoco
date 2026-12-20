@@ -30,12 +30,8 @@ extern "C" {
 //
 //   ind = [nnz, conid, colind...]      val = [scale, force, val...]
 //
-// scale is the curvature the metric applies, force the pair's force along the row. For a normal
-// row conid >= 0 is its index in d->contact; a pair with friction under load is followed by its
-// two tangent rows with conid = ~i (< 0), whose velocity-dependent damping scale h*c and force
-// -c*(row.qvel) are refreshed at the velocity stage by mj_effContactPassive (and skipped by the
-// positional shift in mj_effShift).
-void mj_effContactPassive(const mjModel* m, mjData* d);
+// scale is the curvature the metric applies, force the pair's force along the row. Published by
+// IPC friction (conid < 0, skipped by the positional shift in mj_effShift).
 
 // actuation-stage refresh of the metric: actuator gains, their shift, the backbone (factored
 // if flg_factor)
@@ -148,6 +144,10 @@ MJAPI void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum
 // a constraint solve with this solver runs monolithically: CG when the step qualifies for or
 // holds the sparse flex factor, and sleep is off
 int mj_effCGMonolithic(const mjModel* m, const mjData* d, int solver);
+
+// return 1 if solver options and flex topology allow skipping qacc_smooth (shared by
+// mj_effSkipQaccSmooth and mj_ipc's deferred post-friction solve)
+int mj_effCanSkipQaccSmooth(const mjModel* m, const mjData* d);
 
 // return smooth-solve skip mode for constrained discrete primal solvers (Newton and CG):
 //   0: compute full qacc_smooth and efc_b (normal warmstart)

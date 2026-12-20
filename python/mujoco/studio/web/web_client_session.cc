@@ -200,10 +200,7 @@ void Session::Update() {
     for (const WebSocket::Frame& frame : socket_->TakeFrames()) {
       server_close_code_ = 0;
       server_close_reason_.clear();
-      if (!session_accepted_) {
-        session_accepted_ = true;
-        callbacks_.OnSessionAccepted();
-      }
+      session_accepted_ = true;
       if (frame.is_text) {
         OnSessionText(frame.text.c_str());
       } else {
@@ -303,18 +300,18 @@ void Session::HandleMessage(std::span<const std::byte> message) {
     return;
   }
 
-  if (!model_crc32_.has_value()) {
-    model_crc32_ = view.model_crc32;
-  } else if (view.model_crc32 != *model_crc32_) {
-    LOG(Info, "Model changed on the Python side (ident %u -> %u); reloading",
-        *model_crc32_, view.model_crc32);
-    // Set the new CRC so subsequent payloads don't re-trigger while the new
-    // model is being fetched.
+  if (!model_crc32_.has_value() || view.model_crc32 != *model_crc32_) {
+    if (model_crc32_.has_value()) {
+      LOG(Info, "Model changed on the Python side (ident %u -> %u); reloading",
+          *model_crc32_, view.model_crc32);
+    }
+    // Set the new CRC so subsequent payloads don't re-trigger while the model
+    // is being fetched.
     model_crc32_ = view.model_crc32;
     callbacks_.OnModelChanged(view.model_crc32);
-    // Fall through: this payload already carries the new model's first state
-    // and camera; OnPayload buffers the state while the download runs (or
-    // applies it right away when the page had the bundle cached).
+    // Fall through: this payload already carries this model's first state and
+    // camera; OnPayload buffers the state while the download runs (or applies
+    // it right away when the page had the bundle cached).
   }
 
   callbacks_.OnPayload(view);

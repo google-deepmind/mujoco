@@ -16,6 +16,7 @@
 #define MUJOCO_SRC_USER_USER_MODEL_H_
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -120,6 +121,8 @@ class mjCModel_ : public mjsElement {
   mjtSize nhfielddata;     // number of data points in all hfields
   mjtSize ntexdata;        // number of texture bytes
   mjtSize nwrap;           // number of wrap objects in all tendon paths
+  mjtSize ncap;            // number of frictional bends in all tendon paths
+  mjtSize nJtenslip;       // number of non-zeros in sparse ten_Jslip matrix
   mjtSize nsensordata;     // number of mjtNums in sensor data vector
   mjtSize nhistory;        // number of mjtNums in history buffer
   mjtSize nplastic;        // number of mjtNums in plastic state vector
@@ -217,7 +220,7 @@ class mjCModel : public mjCModel_, private mjSpec {
   int  DedupAssets();                    // merge duplicate assets, return number merged
 
   // API for adding model elements
-  mjCFlex*     AddFlex();
+  mjCFlex*     AddFlex(mjCDef* def = nullptr);
   mjCMesh*     AddMesh(mjCDef* def = nullptr);
   mjCSkin*     AddSkin();
   mjCHField*   AddHField();
@@ -270,11 +273,13 @@ class mjCModel : public mjCModel_, private mjSpec {
   mjCBody* GetWorld();                                              // pointer to world body
   mjCDef*  FindDefault(const std::string& name) const;              // find defaults class name
   mjCDef*  AddDefault(std::string name, mjCDef* parent = nullptr);  // add defaults class to array
-  mjCBase* FindObject(mjtObj type, std::string name) const;  // find object given type and name
-  mjCBase* FindTree(mjCBody* body, mjtObj type, std::string name);  // find tree object given name
-  mjSpec*  FindSpec(std::string name) const;                        // find spec given name
-  mjSpec*  FindSpec(const mjsCompiler* compiler_) const;            // find spec given mjsCompiler
-  void     ActivatePlugin(const mjpPlugin* plugin, int slot);       // activate plugin
+  mjCBase* FindObject(mjtObj type, std::string name) const;         // find object by type and name
+  mjCBase* FindTree(mjCBody*         body,
+                    mjtObj           type,
+                    std::string_view name);                    // find tree object given name
+  mjSpec*  FindSpec(std::string name) const;                   // find spec given name
+  mjSpec*  FindSpec(const mjsCompiler* compiler_) const;       // find spec given mjsCompiler
+  void     ActivatePlugin(const mjpPlugin* plugin, int slot);  // activate plugin
 
   // find object given type and name by searching the list, without the name maps
   mjCBase* SearchObject(mjtObj type, std::string_view name) const;
@@ -422,14 +427,14 @@ class mjCModel : public mjCModel_, private mjSpec {
   bool StructureChanged() const { return compiled && spec.element->signature == 0; }
 
   // increment and decrement reference count
-  void AddRef() { ++refcount; }
-  int  GetRef() const { return refcount; }
+  void AddRef() { refcount.fetch_add(1, std::memory_order_relaxed); }
+  int  GetRef() const { return refcount.load(std::memory_order_acquire); }
   void Release() {
-    if (--refcount == 0) { delete this; }
+    if (refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) { delete this; }
   }
 
  private:
-  int refcount = 1;
+  std::atomic<int> refcount{1};
 
   // settings for each defaults class
   std::vector<mjCDef*> defaults_;
@@ -446,18 +451,19 @@ class mjCModel : public mjCModel_, private mjSpec {
   void     CompileTree(const mjVFS* vfs, bool textures, bool keyframes);  // assets, kinematic tree
   void     CompileMeshesAndTextures(const mjVFS* vfs, bool textures = true);
 
-  void SetNuser();                      // set nuser fields
-  void IndexAssets();                   // convert asset names into indices
-  void CheckEmptyNames();               // check empty names
-  void SetSizes();                      // compute sizes
-  void ComputeSparseSizes();            // compute nM, nD, nB, nC
-  void AutoSpringDamper(mjModel*);      // automatic stiffness and damping computation
-  void LengthRange(mjModel*, mjData*);  // compute actuator lengthrange
-  void CopyNames(mjModel*);             // copy names, compute name addresses
-  void CopyPaths(mjModel*);             // copy paths, compute path addresses
-  void CopyObjects(mjModel*);           // copy objects outside kinematic tree
-  void CopyTree(mjModel*);              // copy objects inside kinematic tree
-  void FinalizeSimple(mjModel* m);      // finalize simple bodies/dofs including tendon information
+  void SetNuser();                         // set nuser fields
+  void IndexAssets();                      // convert asset names into indices
+  void CheckEmptyNames();                  // check empty names
+  void SetSizes();                         // compute sizes
+  void ComputeSparseSizes();               // compute nM, nD, nB, nC
+  int  CountBodyJacobianNonzeros() const;  // count sparse body-Jacobian nonzeros
+  void AutoSpringDamper(mjModel*);         // automatic stiffness and damping computation
+  void LengthRange(mjModel*, mjData*);     // compute actuator lengthrange
+  void CopyNames(mjModel*);                // copy names, compute name addresses
+  void CopyPaths(mjModel*);                // copy paths, compute path addresses
+  void CopyObjects(mjModel*);              // copy objects outside kinematic tree
+  void CopyTree(mjModel*);                 // copy objects inside kinematic tree
+  void FinalizeSimple(mjModel* m);  // finalize simple bodies/dofs including tendon information
   static mjtByte SimpleBodyLevel(
       const mjCBody* pb);                 // classify candidate simple body by its joints
   void CopyPlugins(mjModel*);             // copy plugin data

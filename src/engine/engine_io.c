@@ -40,6 +40,7 @@
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
+#include "engine/engine_util_sparse.h"
 
 #ifdef mjUSEASAN
   #include <sanitizer/asan_interface.h>
@@ -668,7 +669,7 @@ void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
                          int reduced, int upper,
                          int* remaining) {
   // no dofs, nothing to do
-  if (!nv) {
+  if (nv <= 0) {
     return;
   }
 
@@ -1390,6 +1391,7 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
   d->nefmK = 0;
   d->nefmcon = 0;
   d->nefmconK = 0;
+  d->nefmvisc = 0;
   d->nefmT = 0;
   d->nefmA = 0;
   d->nefmdof = 0;
@@ -1433,6 +1435,10 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
   mju_zero(d->qfrc_applied, m->nv);
   mju_zero(d->xfrc_applied, 6*m->nbody);
   mju_zero(d->qacc, m->nv);  // input to inverse dynamics
+  if (m->ncap) {
+    mju_zero(d->actuator_force, m->nout);  // input to inverse dynamics for capstan tendons
+    mju_zero(d->ten_tref, m->ntendon);     // read by visualization after mj_fwdPosition
+  }
   mju_zero(d->qacc_warmstart, m->nv);
   mju_zero(d->act_dot, m->na);
   mju_zero(d->userdata, m->nuserdata);
@@ -1575,6 +1581,7 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
       mj_kinematics(m, d);
       mj_comPos(m, d);
       mj_camlight(m, d);
+      mj_flex(m, d);
       mj_tendon(m, d);
     }
 
@@ -1759,7 +1766,7 @@ void mj_resetDataKeyframe(const mjModel* m, mjData* d, int key) {
     d->time = m->key_time[key];
 
     // sleep='init' trees with displaced key_qpos or nonzero key_qvel are left for
-    // mj_kinematics and mj_wake to wake on the next forward pass
+    // mj_kinematics and mj_wakePerturbed to wake on the next forward pass
     mju_copy(d->qpos, m->key_qpos+key*m->nq, m->nq);
     mju_copy(d->qvel, m->key_qvel+key*m->nv, m->nv);
     mju_copy(d->act,  m->key_act+ key*m->na, m->na);
@@ -2393,15 +2400,20 @@ static const char* validatePlugins(const mjModel* m) {
 
 // validate the paths of the tendons
 static const char* validateTendons(const mjModel* m) {
+  mjtSize cap_total = 0;
   for (int i=0; i < m->ntendon; i++) {
     int type = m->tendon_type[i];
     int num = m->tendon_num[i];
     const int* wraptype = m->wrap_type + m->tendon_adr[i];
     const mjtNum* wrapprm = m->wrap_prm + m->tendon_adr[i];
+    const mjtNum* wrapcap = m->wrap_capstan + m->tendon_adr[i];
     const int* wrapobjid = m->wrap_objid + m->tendon_adr[i];
 
     if (type != mjTENDON_FIXED && type != mjTENDON_SPATIAL) {
       return "Invalid model: tendon_type out of bounds.";
+    }
+    if (m->tendon_tensionref[i] < mjTENREF_MEAN || m->tendon_tensionref[i] > mjTENREF_LAST) {
+      return "Invalid model: tendon_tensionref out of bounds.";
     }
 
     // the path is read without checking its length
@@ -2409,7 +2421,23 @@ static const char* validateTendons(const mjModel* m) {
       return "Invalid model: tendon_num is too small.";
     }
 
+    int capnum = 0, has_pulley = 0;
     for (int j=0; j < num; j++) {
+      if (mju_isBad(wrapcap[j]) || wrapcap[j] < 0) {
+        return "Invalid model: wrap_capstan out of bounds.";
+      }
+      if (wrapcap[j] > 0) {
+        if (type != mjTENDON_SPATIAL ||
+            (wraptype[j] != mjWRAP_SITE && wraptype[j] != mjWRAP_SPHERE &&
+             wraptype[j] != mjWRAP_CYLINDER) ||
+            j == 0 || j == num-1) {
+          return "Invalid model: wrap_capstan set on unsupported wrap object.";
+        }
+        capnum++;
+      }
+      if (type == mjTENDON_SPATIAL && wraptype[j] == mjWRAP_PULLEY) {
+        has_pulley = 1;
+      }
       // fixed tendon: every object is used as a joint
       if (type == mjTENDON_FIXED) {
         if (wraptype[j] != mjWRAP_JOINT) {
@@ -2484,6 +2512,41 @@ static const char* validateTendons(const mjModel* m) {
       }
     }
 
+    // capstan bend layout (positive wrap_capstan count may be smaller than tendon_capnum after
+    // zeroing bends at run time, but must not exceed the compiled allocation)
+    int ten_capnum = m->tendon_capnum[i];
+    if (ten_capnum < 0 || ten_capnum > mjMAXCAPBEND) {
+      return "Invalid model: tendon_capnum out of bounds.";
+    }
+    cap_total += ten_capnum;
+    if (ten_capnum > 0 && type != mjTENDON_SPATIAL) {
+      return "Invalid model: capstan friction is only supported on spatial tendons.";
+    }
+    if (ten_capnum > 0 && has_pulley) {
+      return "Invalid model: pulley is not supported with capstan friction.";
+    }
+    if (capnum > ten_capnum) {
+      return "Invalid model: positive wrap_capstan count exceeds tendon_capnum.";
+    }
+    if (ten_capnum > 0) {
+      int capadr = m->tendon_capadr[i];
+      if (capadr < 0 || (mjtSize)capadr + ten_capnum > m->ncap) {
+        return "Invalid model: tendon_capadr out of bounds.";
+      }
+      for (int b=0; b < ten_capnum; b++) {
+        if (m->cap_tendonid[capadr + b] != i) {
+          return "Invalid model: cap_tendonid does not match tendon.";
+        }
+      }
+      int slipadr = m->tendon_slipadr[i];
+      int nnz = m->ten_J_rownnz[i];
+      if (slipadr < 0 || (mjtSize)slipadr + (mjtSize)ten_capnum * nnz > m->nJtenslip) {
+        return "Invalid model: tendon_slipadr out of bounds.";
+      }
+    } else if (m->tendon_capadr[i] != -1 || m->tendon_slipadr[i] != -1) {
+      return "Invalid model: non-frictional tendon has capstan address.";
+    }
+
     // trees of the tendon, used to wake them up
     int treenum = m->tendon_treenum[i];
     if (treenum < 0 || (treenum >= 1 && m->tendon_treeid[2*i] < 0) ||
@@ -2492,12 +2555,16 @@ static const char* validateTendons(const mjModel* m) {
     }
   }
 
+  if (cap_total != m->ncap) {
+    return "Invalid model: sum of tendon_capnum does not equal ncap.";
+  }
+
   return NULL;
 }
 
 
-// validate the controls and activations read and written by the actuators;
-// assumes that their transmissions and address ranges were already validated
+// validate the controls and activations read and written by the actuators, and the actuator ids
+// of joints and tendons; assumes that transmissions and address ranges were already validated
 static const char* validateActuators(const mjModel* m) {
   for (int i=0; i < m->nactuator; i++) {
     const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*i;
@@ -2586,6 +2653,18 @@ static const char* validateActuators(const mjModel* m) {
       if (ctrlnum < ninput || (is_dcmotor && ctrlnum > 4)) {
         return "Invalid model: actuator_ctrlnum does not match actuator_ctrlspec.";
       }
+    }
+  }
+
+  // actuator adding damping and armature to a joint or tendon: its id, -1: none, -2: several
+  for (int i=0; i < m->njnt; i++) {
+    if (m->jnt_actuatorid[i] < -2 || m->jnt_actuatorid[i] >= m->nactuator) {
+      return "Invalid model: jnt_actuatorid out of bounds.";
+    }
+  }
+  for (int i=0; i < m->ntendon; i++) {
+    if (m->tendon_actuatorid[i] < -2 || m->tendon_actuatorid[i] >= m->nactuator) {
+      return "Invalid model: tendon_actuatorid out of bounds.";
     }
   }
 
@@ -2806,11 +2885,20 @@ static const char* validateFlexes(const mjModel* m) {
     int elemnum = m->flex_elemnum[f];
 
     // the dimension defines the number of vertices and edges per element
-    if (dim < 1 || dim > 3) {
+    if (dim < 0 || dim > 3) {
       return "Invalid model: flex_dim out of bounds.";
     }
     if (m->flex_interp[f] < -1 || m->flex_interp[f] > 2) {
       return "Invalid model: flex_interp out of bounds.";
+    }
+    if (dim == 0 && (edgenum != 0 || m->flex_shellnum[f] != 0 || m->flex_interp[f] != 0)) {
+      return "Invalid model: dim=0 flex cannot have edges, shells, or interpolation.";
+    }
+    if (!isfinite(m->flex_viscosity[f]) || m->flex_viscosity[f] < 0) {
+      return "Invalid model: flex_viscosity must be finite and non-negative.";
+    }
+    if (m->flex_viscosity[f] > 0 && (dim != 0 || m->flex_rigid[f])) {
+      return "Invalid model: flex_viscosity requires non-rigid dim=0 flex.";
     }
 
     // vertices of the elements, and their texture coordinates
@@ -2843,14 +2931,16 @@ static const char* validateFlexes(const mjModel* m) {
     }
 
     // edges of the elements
-    int nelemedge = (dim == 1) ? 1 : (dim == 2) ? 3 : 6;
+    int nelemedge = (dim == 0) ? 0 : (dim == 1) ? 1 : (dim == 2) ? 3 : 6;
     mjtSize elemedgeadr = m->flex_elemedgeadr[f];
-    if (!validRange(elemedgeadr, (mjtSize)elemnum*nelemedge, m->nflexelemedge)) {
-      return "Invalid model: flex_elemedgeadr out of bounds.";
-    }
-    for (mjtSize j=elemedgeadr; j < elemedgeadr + (mjtSize)elemnum*nelemedge; j++) {
-      if (m->flex_elemedge[j] >= edgenum) {
-        return "Invalid model: flex_elemedge out of bounds.";
+    if (nelemedge > 0) {
+      if (!validRange(elemedgeadr, (mjtSize)elemnum*nelemedge, m->nflexelemedge)) {
+        return "Invalid model: flex_elemedgeadr out of bounds.";
+      }
+      for (mjtSize j=elemedgeadr; j < elemedgeadr + (mjtSize)elemnum*nelemedge; j++) {
+        if (m->flex_elemedge[j] >= edgenum) {
+          return "Invalid model: flex_elemedge out of bounds.";
+        }
       }
     }
 
@@ -2960,6 +3050,7 @@ const char* mj_validateReferences(const mjModel* m) {
   X(tendon_adr,         ntendon,        nwrap         , m->tendon_num          ) \
   X(tendon_matid,       ntendon,        nmat          , 0                      ) \
   X(tendon_treeid,      ntendon*2,      ntree         , 0                      ) \
+  X(cap_tendonid,       ncap,           ntendon       , 0                      ) \
   X(numeric_adr,        nnumeric,       nnumericdata  , m->numeric_size        ) \
   X(text_adr,           ntext,          ntextdata     , m->text_size           ) \
   X(tuple_adr,          ntuple,         ntupledata    , m->tuple_size          ) \
@@ -3043,12 +3134,12 @@ const char* mj_validateReferences(const mjModel* m) {
   X(flex_elemedge,     nflexelemedge)
   X(flex_shell,        nflexshelldata)
   X(flex_elemdataadr,  nflex)
-  X(flex_elemedgeadr,  nflex)
   X(flex_nodebodyid,   nflexnode)
   X(skin_bonebodyid,   nskinbone)
   X(skin_bonevertid,   nskinbonevert)
   X(pair_geom1,        npair)
   X(pair_geom2,        npair)
+  X(cap_tendonid,      ncap)
   X(plugin_attradr,    nplugin)
   X(name_bodyadr,      nbody)
   X(name_jntadr,       njnt)
@@ -3576,6 +3667,9 @@ const char* mj_validateReferences(const mjModel* m) {
     case mjEQ_FLEXSTRAIN:
       if (obj1id >= m->nflex || obj1id < 0) {
         return "Invalid model: eq_obj1id out of bounds.";
+      }
+      if (m->flex_dim[obj1id] == 0) {
+        return "Invalid model: flex equality is not supported on dim=0 flexes.";
       }
       if (m->eq_type[i] == mjEQ_FLEXSTRAIN && m->flex_interp[obj1id] < 0) {
         return "Invalid model: mjEQ_FLEXSTRAIN is not supported on shell flexes.";

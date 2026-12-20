@@ -115,6 +115,61 @@ MJAPI void mj_referenceConstraint(const mjModel* m, mjData* d);
 // compute efc_diagA (approximate or exact), efc_R, efc_D, efc_KBIP in the solve metric
 void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR, int flg_diag);
 
+// Solve the capstan-friction block subproblem for one tendon with M bends and diagonal metric R:
+//
+//   f* = argmin_{f in P(Tref)} ( 1/2 f^T diag(R) f + f^T x )
+//
+// where P(Tref) is the Euler-Eytelwein tension-ratio polytope:
+//
+//   P(Tref) = { f in R^M : f_m = T_{m+1} - T_m,
+//                          exp(-beta_m) T_m <= T_{m+1} <= exp(beta_m) T_m  (m = 0..M-1),
+//                          sum_{g=0}^M w_g T_g = Tref,  T_g >= 0 }
+//
+// with group weights w_0 = 1 - weight[0], w_g = weight[g-1] - weight[g] (0 < g < M),
+// and w_M = weight[M-1] from monotone tail weights 1 >= weight[0] >= ... >= weight[M-1] >= 0.
+//
+// The primal block cost s(x) = max_{f in P(Tref)} (-f^T x - 1/2 f^T diag(R) f) is convex and
+// C^{1,1} with gradient -f* and generalized Hessian H = F^T F = -df*/dx on the active face, where
+// F (rank x M, row-major) is written to Hfac. Each active face is solved in O(M) by dynamic
+// programming along the chain of tensions.
+//
+// Outputs (each optional; pass NULL if not needed):
+//   force[M]     : optimal friction force f*
+//   cost         : primal cost s(x)
+//   Hfac[rank*M] : factor F (at most M x M) with H = F^T F
+// Returns the rank r in [0, M] of H (0 if M is out of range or Tref <= 0).
+MJAPI int mj_capstanSolveBlock(mjtNum* force, mjtNum* cost, mjtNum* Hfac,
+                               int M, const mjtNum* beta, const mjtNum* weight, mjtNum Tref,
+                               const mjtNum* x, const mjtNum* R);
+
+// strict-primal projection for iterative dual solvers (no primal deadband skipping of
+// barely-violated ratio bounds, preventing hysteresis 2-cycles across PGS sweeps);
+// if tension != NULL, writes the M+1 segment tensions T[0..M] directly (no sum cancellation);
+// returns face rank in [0, M] on success (0 when Tref <= 0), or -1 if the projection did not
+// settle or M is out of range (force/tension still hold the fallback iterate or zero)
+MJAPI int mj_capstanProjectStrict(mjtNum* force, mjtNum* tension, int M, const mjtNum* beta,
+                                  const mjtNum* weight, mjtNum Tref, const mjtNum* x,
+                                  const mjtNum* R);
+
+// solve the capstan-friction block QP, compute H*dir and write the packed active set (-1 if
+// unsettled or directional solve failed), for exact same-face detection in primal line search
+int mj_capstanSolveBlockDir(mjtNum* force, mjtNum* Hdir, int* sig_out,
+                            int M, const mjtNum* beta, const mjtNum* weight, mjtNum Tref,
+                            const mjtNum* x, const mjtNum* R, const mjtNum* dir);
+
+// number of consecutive capstan rows of the tendon of capstan row i, among rows i..end-1
+int mj_capstanBlockLen(const int* type, const int* id, const int* cap_tendonid, int i, int end);
+
+// gather bend coefficients and tail weights of the M capstan rows with ids id[0..M-1]
+void mj_capstanGather(mjtNum* beta, mjtNum* weight, const int* id, const mjtNum* cap_beta,
+                      const mjtNum* cap_weight, int M);
+
+// reference tension for capstan bend id
+static inline mjtNum mj_capstanTref(const int* cap_tendonid, const mjtNum* ten_tref,
+                                    int capid) {
+  return ten_tref[cap_tendonid[capid]];
+}
+
 // compute efc_state, efc_force; contact may be NULL if no elliptic contact constraints exist
 //  optional: cost(qacc) = s_hat(jar)
 MJAPI void mj_constraintUpdate_impl(int ne, int nf, int nefc,
@@ -122,6 +177,15 @@ MJAPI void mj_constraintUpdate_impl(int ne, int nf, int nefc,
                                     const mjtNum* jar, const int* type, const int* id,
                                     const mjContact* contact, int* state, mjtNum* force,
                                     mjtNum cost[1]);
+
+// compute efc_state, efc_force when trailing capstan friction rows may be present
+void mj_constraintUpdateCapstan(int ne, int nf, int nefc,
+                                const mjtNum* D, const mjtNum* R, const mjtNum* floss,
+                                const mjtNum* jar, const int* type, const int* id,
+                                const mjContact* contact, const int* cap_tendonid,
+                                const mjtNum* cap_beta, const mjtNum* cap_weight,
+                                const mjtNum* ten_tref, int* state, mjtNum* force,
+                                mjtNum cost[1]);
 
 // compute efc_state, efc_force, qfrc_constraint
 // optional: cost(qacc) = s_hat(jar) where jar = Jac*qacc-aref

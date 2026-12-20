@@ -23,6 +23,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -43,6 +44,7 @@ using ::std::vector;
 using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::HasSubstr;
+using ::testing::IsEmpty;
 using ::testing::IsNull;
 using ::testing::NotNull;
 using ::testing::Pointwise;
@@ -1367,6 +1369,1252 @@ TEST_F(CoreSmoothTest, TendonDotZeroLengthSegmentDenseSparseAgree) {
     EXPECT_THAT(bias_dense, Pointwise(MjNear(1e-12, 1e-5), bias_sparse))
         << "h2=" << st[1];
   }
+}
+
+TEST_F(CoreSmoothTest, SpatialTendonSharedAncestorsCapstan) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="base" pos="0 0 1">
+        <freejoint/>
+        <geom size=".1"/>
+        <body name="mount">
+          <joint axis="0 0 1"/>
+          <geom size=".05"/>
+          <body name="upper">
+            <joint axis="0 1 0"/>
+            <geom type="capsule" fromto="0 0 0 0 0 -.3" size=".03"/>
+            <site name="s_upper" pos=".05 0 0"/>
+            <site name="s_upper_mid" pos="0 .06 -.05"/>
+            <site name="s_upper2" pos="-.05 0 -.1"/>
+            <body name="lower" pos="0 0 -.3">
+              <joint axis="1 0 0"/>
+              <geom type="capsule" fromto="0 0 0 0 0 -.3" size=".03"/>
+              <site name="s_lower" pos=".08 .04 0"/>
+              <body name="hand" pos="0 0 -.3">
+                <joint type="ball"/>
+                <geom size=".03"/>
+                <site name="s_hand" pos=".05 -.06 0"/>
+              </body>
+            </body>
+          </body>
+          <body name="other" pos=".25 0 -.2">
+            <joint axis="0 0 1"/>
+            <geom size=".03"/>
+            <site name="s_other" pos="0 .12 -.1"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="cap_branch" tensionref="mean" stiffness="50">
+        <site site="s_upper"/>
+        <site site="s_lower" capstan="0.3"/>
+        <site site="s_hand" capstan="0.25"/>
+        <site site="s_other"/>
+      </spatial>
+      <spatial name="cap_serial" tensionref="first" stiffness="50">
+        <site site="s_upper"/>
+        <site site="s_lower" capstan="0.4"/>
+        <site site="s_hand"/>
+      </spatial>
+      <spatial name="cap_same_body" stiffness="50">
+        <site site="s_upper"/>
+        <site site="s_upper_mid" capstan="0.3"/>
+        <site site="s_upper2"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor tendon="cap_branch"/>
+      <motor tendon="cap_serial"/>
+      <motor tendon="cap_same_body"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  mjModel* m = model.get();
+  mjData* d = mj_makeData(m);
+
+  // DOFs: base[0..5], mount[6], upper[7], lower[8], hand[9..11], other[12]
+  ASSERT_EQ(m->nv, 13);
+  ASSERT_EQ(m->ntendon, 3);
+  ASSERT_EQ(m->ncap, 4);
+  EXPECT_EQ(m->nJten, 10);
+  EXPECT_EQ(m->nJtenslip, 16);
+
+  auto colind_of = [m](int t) {
+    int adr = m->ten_J_rowadr[t];
+    int nnz = m->ten_J_rownnz[t];
+    return std::vector<int>(m->ten_J_colind + adr, m->ten_J_colind + adr + nnz);
+  };
+
+  EXPECT_THAT(colind_of(0), ElementsAre(7, 8, 9, 10, 11, 12));
+  EXPECT_THAT(colind_of(1), ElementsAre(8, 9, 10, 11));
+  EXPECT_THAT(colind_of(2), ElementsAre());
+
+  // perturb all joints (including floating base rotation and ball joint)
+  d->qpos[0] = 0.2;
+  d->qpos[1] = -0.15;
+  d->qpos[2] = 1.1;
+  mjtNum qbase[4] = {0.9, 0.3, -0.2, 0.25};
+  mju_normalize4(qbase);
+  mju_copy4(d->qpos + 3, qbase);
+  d->qpos[7] = 0.2;
+  d->qpos[8] = 0.35;
+  d->qpos[9] = -0.4;
+  mjtNum qball[4] = {0.85, -0.2, 0.35, 0.3};
+  mju_normalize4(qball);
+  mju_copy4(d->qpos + 10, qball);
+  d->qpos[14] = 0.25;
+
+  mj_forward(m, d);
+
+  // confirm non-zero bend angles on all active bends
+  for (int c = 0; c < 3; c++) {
+    EXPECT_GT(d->cap_beta[c], 0) << "cap=" << c;
+  }
+
+  // unpack analytic sparse ten_J and ten_Jslip to dense
+  std::vector<mjtNum> ten_J(m->ntendon * m->nv);
+  mju_sparse2dense(ten_J.data(), d->ten_J, m->ntendon, m->nv, m->ten_J_rownnz,
+                   m->ten_J_rowadr, m->ten_J_colind);
+
+  std::vector<mjtNum> Jslip_dense(m->ncap * m->nv, 0);
+  for (int t = 0; t < m->ntendon; t++) {
+    int capnum = m->tendon_capnum[t];
+    int capadr = m->tendon_capadr[t];
+    int slipadr = m->tendon_slipadr[t];
+    int nnz = m->ten_J_rownnz[t];
+    const int* colind = m->ten_J_colind + m->ten_J_rowadr[t];
+    for (int b = 0; b < capnum; b++) {
+      const mjtNum* row = d->ten_Jslip + slipadr + b * nnz;
+      for (int k = 0; k < nnz; k++) {
+        Jslip_dense[(capadr + b) * m->nv + colind[k]] = row[k];
+      }
+    }
+  }
+
+  // freeze tail weights W_tail at qpos0; for straight site-to-site tendons,
+  // J_slip[b] = W_tail[b] * dL/dq - d(L_tail[b])/dq
+  std::vector<mjtNum> W_tail(d->cap_weight, d->cap_weight + m->ncap);
+  auto compute_tail_lengths = [m](const mjData* d) {
+    std::vector<mjtNum> L_tail(m->ncap, 0);
+    for (int t = 0; t < m->ntendon; t++) {
+      int adr = m->tendon_adr[t];
+      int num = m->tendon_num[t];
+      int capadr = m->tendon_capadr[t];
+      int capnum = m->tendon_capnum[t];
+      if (!capnum) continue;
+      std::vector<mjtNum> grplen(capnum + 1, 0);
+      int grp = 0;
+      for (int j = 0; j < num - 1; j++) {
+        if (j > 0 && grp < capnum && m->wrap_capstan[adr + j] > 0) {
+          grp++;
+        }
+        int s0 = m->wrap_objid[adr + j];
+        int s1 = m->wrap_objid[adr + j + 1];
+        grplen[grp] += mju_dist3(d->site_xpos + 3 * s0, d->site_xpos + 3 * s1);
+      }
+      mjtNum tail = 0;
+      for (int b = capnum - 1; b >= 0; b--) {
+        tail += grplen[b + 1];
+        L_tail[capadr + b] = tail;
+      }
+    }
+    return L_tail;
+  };
+
+  // central finite differences across all nv DOFs (including shared ancestors)
+  const mjtNum eps = MjTol(1e-6, 1e-3);
+  std::vector<mjtNum> qpos0(d->qpos, d->qpos + m->nq);
+  std::vector<mjtNum> dq(m->nv, 0);
+  std::vector<mjtNum> len_plus(m->ntendon);
+  std::vector<mjtNum> len_minus(m->ntendon);
+
+  for (int j = 0; j < m->nv; j++) {
+    dq[j] = eps;
+    mju_copy(d->qpos, qpos0.data(), m->nq);
+    mj_integratePos(m, d->qpos, dq.data(), 1);
+    mj_kinematics(m, d);
+    mj_comPos(m, d);
+    mj_tendon(m, d);
+    mju_copy(len_plus.data(), d->ten_length, m->ntendon);
+    std::vector<mjtNum> tail_plus = compute_tail_lengths(d);
+
+    mju_copy(d->qpos, qpos0.data(), m->nq);
+    mj_integratePos(m, d->qpos, dq.data(), -1);
+    mj_kinematics(m, d);
+    mj_comPos(m, d);
+    mj_tendon(m, d);
+    mju_copy(len_minus.data(), d->ten_length, m->ntendon);
+    std::vector<mjtNum> tail_minus = compute_tail_lengths(d);
+    dq[j] = 0;
+
+    for (int t = 0; t < m->ntendon; t++) {
+      mjtNum fd = (len_plus[t] - len_minus[t]) / (2 * eps);
+      EXPECT_NEAR(ten_J[t * m->nv + j], fd, MjTol(1e-7, 1e-3))
+          << "tendon=" << t << " dof=" << j;
+    }
+    for (int c = 0; c < m->ncap; c++) {
+      int t = m->cap_tendonid[c];
+      mjtNum dL = len_plus[t] - len_minus[t];
+      mjtNum dTail = tail_plus[c] - tail_minus[c];
+      mjtNum fd_slip = (W_tail[c] * dL - dTail) / (2 * eps);
+      EXPECT_NEAR(Jslip_dense[c * m->nv + j], fd_slip, MjTol(1e-7, 1e-3))
+          << "cap=" << c << " dof=" << j;
+    }
+  }
+
+  // step with active tension under both dense and sparse Jacobians
+  for (mjtJacobian sparsity : {mjJAC_DENSE, mjJAC_SPARSE}) {
+    m->opt.jacobian = sparsity;
+    mju_copy(d->qpos, qpos0.data(), m->nq);
+    mju_zero(d->qvel, m->nv);
+    d->ctrl[0] = -10.0;
+    d->ctrl[1] = -10.0;
+    d->ctrl[2] = -5.0;
+    mj_step(m, d);
+    int ncap_rows = 0;
+    for (int r = 0; r < d->nefc; r++) {
+      if (d->efc_type[r] == mjCNSTR_FRICTION_CAPSTAN) ncap_rows++;
+    }
+    EXPECT_EQ(ncap_rows, 3);
+    mj_rnePostConstraint(m, d);
+  }
+
+  mj_deleteData(d);
+}
+
+TEST_F(CoreSmoothTest, CapstanGeomBendAnglesAndSlipJacobianFD) {
+  const mjtNum mu = 0.5;
+  const mjtNum r = 0.2;
+
+  // Planar, helical (incl. near-surface and rotated/translated), and sphere
+  // turning angles.
+  auto make_cyl_xml = [](double rad, double hz, double sx, double sy, double sz,
+                         const double s0[3], const double s1[3], double cap,
+                         const char* body_open = "",
+                         const char* body_close = "") {
+    char buf[1024];
+    std::snprintf(buf, sizeof(buf),
+                  "<mujoco><worldbody>%s"
+                  "<geom name='cyl' type='cylinder' size='%.17g %.17g'/>"
+                  "<site name='side' pos='%.17g %.17g %.17g'/>"
+                  "<site name='s0' pos='%.17g %.17g %.17g'/>"
+                  "<site name='s1' pos='%.17g %.17g %.17g'/>"
+                  "%s</worldbody><tendon><spatial stiffness='100'>"
+                  "<site site='s0'/>"
+                  "<geom geom='cyl' sidesite='side' capstan='%.17g'/>"
+                  "<site site='s1'/></spatial></tendon></mujoco>",
+                  body_open, rad, hz, sx, sy, sz, s0[0], s0[1], s0[2], s1[0],
+                  s1[1], s1[2], body_close, cap);
+    return std::string(buf);
+  };
+  auto eval_beta = [&](const std::string& xml, int* wrapnum = nullptr,
+                       double* beta_wrap = nullptr) {
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    EXPECT_THAT(m.get(), NotNull()) << error;
+    if (!m) return mjtNum(0);
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    if (wrapnum) *wrapnum = d->ten_wrapnum[0];
+    if (beta_wrap && d->ten_wrapnum[0] == 4) {
+      const mjtNum* R =
+          d->geom_xmat + 9 * mj_name2id(m.get(), mjOBJ_GEOM, "cyl");
+      auto diff_loc = [&](int a, int b, double out[3]) {
+        double dp[3];
+        for (int k = 0; k < 3; k++)
+          dp[k] = (double)d->wrap_xpos[3 * a + k] - d->wrap_xpos[3 * b + k];
+        for (int k = 0; k < 3; k++)
+          out[k] = R[k] * dp[0] + R[3 + k] * dp[1] + R[6 + k] * dp[2];
+      };
+      double d0[3], d1[3], span[3];
+      diff_loc(1, 0, d0);
+      diff_loc(2, 3, d1);
+      diff_loc(3, 0, span);
+      double s0 = std::hypot(d0[0], d0[1]), s1 = std::hypot(d1[0], d1[1]);
+      double dphi = mjPI - std::atan2(s0, r) - std::atan2(s1, r);
+      double tot = r * dphi + s0 + s1;
+      *beta_wrap = mu * dphi * (tot / std::hypot(tot, span[2]));
+    }
+    return d->cap_beta[0];
+  };
+
+  for (mjtNum theta : {mjPI / 4, mjPI / 2, mjPI, mjtNum(1.5) * mjPI}) {
+    double rl = theta > mjPI ? 0.5 : r, L = theta > mjPI ? 0.35 : 1.0;
+    double a0 = 0.5 * (mjPI + theta), a1 = 0.5 * (mjPI - theta);
+    double s0[3] = {rl * std::cos(a0) - L * std::sin(a0),
+                    rl * std::sin(a0) + L * std::cos(a0), 0};
+    double s1[3] = {rl * std::cos(a1) + L * std::sin(a1),
+                    rl * std::sin(a1) - L * std::cos(a1), 0};
+    EXPECT_NEAR(
+        eval_beta(make_cyl_xml(rl, 0.2, 0, rl + 0.3, 0, s0, s1, mu)) / mu,
+        theta, MjTol(1e-10, 1e-4));
+  }
+
+  for (mjtNum gamma : {0.0, mjPI / 6, mjPI / 4, mjPI / 3}) {
+    double dz = std::tan(gamma) * (2.0 + r * mjPI);
+    double s0[3] = {-r, -1.0, -0.5 * dz}, s1[3] = {r, -1.0, 0.5 * dz};
+    EXPECT_NEAR(eval_beta(make_cyl_xml(r, 5.0, 0, 0.5, 0, s0, s1, mu)) / mu,
+                mjPI * mju_cos(gamma), MjTol(1e-10, 1e-4));
+  }
+
+  // On-surface and near-surface helical cylinder turning angles (cardinal,
+  // 45-deg crossover, steep, non-cardinal azimuth, and rotated/translated).
+  auto exact_helical = [&](double dz, double off_r) {
+    double ro = r + off_r;
+    double dphi = mjPI - 2.0 * (off_r > 0 ? std::acos(r / ro) : 0.0);
+    double sxy = off_r > 0 ? std::sqrt(std::max(0.0, ro * ro - r * r)) : 0.0;
+    double tot_xy = r * dphi + 2.0 * sxy;
+    return mu * dphi * (tot_xy / std::hypot(tot_xy, dz));
+  };
+  for (double dz : {0.2, -r * mjPI, r * mjPI, 60.0}) {
+    double s0[3] = {0, r, 0.73}, s1[3] = {0, -r, 0.73 + dz};
+    double got = eval_beta(make_cyl_xml(r, 100.0, 0.35, 0, 0.73, s0, s1, mu));
+    double bex = exact_helical(dz, 0.0);
+    EXPECT_LT(std::abs(got - bex) / bex, MjTol(1e-14, 1e-6)) << "dz=" << dz;
+  }
+  {
+    double phi = 7 * 0.173, x0 = r * std::cos(phi), y0 = r * std::sin(phi);
+    double s0[3] = {x0, y0, 1.0}, s1[3] = {-x0, -y0, 2.0};
+    int wnum = 0;
+    double bex_w = 0;
+    double got = eval_beta(
+        make_cyl_xml(r, 100.0, 1.75 * y0, -1.75 * x0, 1.0, s0, s1, mu), &wnum,
+        &bex_w);
+    if (wnum == 4) {
+      double bex = exact_helical(1.0, 0.0);
+      EXPECT_LT(std::abs(got - bex) / bex, MjTol(2e-8, 2e-4));
+      EXPECT_LT(std::abs(got - bex_w) / bex_w, MjTol(1e-12, 2e-4));
+    }
+    for (double rel_off : {0.0, 1e-7, 1e-4}) {
+      double ro = r * (1.0 + rel_off);
+      double rs0[3] = {0, ro, 0}, rs1[3] = {0, -ro, 1.0};
+      got = eval_beta(
+          make_cyl_xml(r, 100.0, 1.75 * r, 0, 0, rs0, rs1, mu,
+                       "<body pos='9.51 2.41 4.12' euler='51 87 129'>",
+                       "</body>"),
+          &wnum, &bex_w);
+      if (wnum == 4) {
+        double bex = exact_helical(1.0, rel_off * r);
+        EXPECT_LT(std::abs(got - bex) / bex, MjTol(2e-7, 1e-3)) << rel_off;
+        EXPECT_LT(std::abs(got - bex_w) / bex_w, MjTol(1e-12, 2e-4)) << rel_off;
+      }
+    }
+  }
+
+  // Sphere exterior wrap (theta = s/r) and inside wrap (point-bounce).
+  {
+    static constexpr char kSphereXml[] = R"(
+    <mujoco>
+      <worldbody>
+        <geom name="sph_ext" type="sphere" pos="0 0 0" size="0.2"/>
+        <site name="side_ext" pos="0 0.5 0"/>
+        <site name="e0" pos="-0.2 -1 0"/>
+        <site name="e1" pos="0.2 -1 0"/>
+        <geom name="sph_in" type="sphere" pos="3 0 0" size="0.2"/>
+        <site name="side_in" pos="3 0.05 0"/>
+        <site name="i0" pos="2 0.8 0"/>
+        <site name="i1" pos="4 0.8 0"/>
+      </worldbody>
+      <tendon>
+        <spatial name="t_ext" stiffness="100">
+          <site site="e0"/>
+          <geom geom="sph_ext" sidesite="side_ext" capstan="0.5"/>
+          <site site="e1"/>
+        </spatial>
+        <spatial name="t_in" stiffness="100">
+          <site site="i0"/>
+          <geom geom="sph_in" sidesite="side_in" capstan="0.5"/>
+          <site site="i1"/>
+        </spatial>
+      </tendon>
+    </mujoco>)";
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(kSphereXml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    EXPECT_NEAR(d->cap_beta[0] / 0.5, mjPI, MjTol(1e-10, 1e-4));
+    // Inside wrap bounces off the sphere surface at (3, 0.2, 0):
+    // incoming (+1, -0.6, 0), outgoing (+1, +0.6, 0) -> angle 2*atan(0.6).
+    EXPECT_NEAR(d->cap_beta[1] / 0.5, 2 * mju_atan2(0.6, 1.0),
+                MjTol(1e-10, 1e-4));
+  }
+
+  // Material-point FD of ten_Jslip and RNE cfrc_ext balance across moving
+  // geoms, wrapping chains, inside wraps, and LCA-trimmed floating bases.
+  auto check_fd_and_rne = [&](const char* tag, const char* xml,
+                              const std::vector<mjtNum>& qpos_init,
+                              const std::vector<mjtNum>& qvel_init) {
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << tag << ": " << error;
+    MjDataPtr d = MakeData(m);
+    for (size_t i = 0; i < qpos_init.size() && i < (size_t)m->nq; i++) {
+      d->qpos[i] = qpos_init[i];
+    }
+    for (size_t i = 0; i < qvel_init.size() && i < (size_t)m->nv; i++) {
+      d->qvel[i] = qvel_init[i];
+    }
+    mj_forward(m.get(), d.get());
+    mj_rnePostConstraint(m.get(), d.get());
+
+    // RNE Newton-Euler consistency: sum_b J_b^T cfrc_ext[b] == qfrc_total
+    std::vector<mjtNum> qfrc_rne(m->nv, 0);
+    std::vector<mjtNum> jacp(3 * m->nv), jacr(3 * m->nv);
+    for (int b = 1; b < m->nbody; b++) {
+      mj_jac(m.get(), d.get(), jacp.data(), jacr.data(),
+             d->subtree_com + 3 * m->body_rootid[b], b);
+      const mjtNum* cf = d->cfrc_ext + 6 * b;
+      for (int v = 0; v < m->nv; v++) {
+        qfrc_rne[v] +=
+            jacr[0 * m->nv + v] * cf[0] + jacr[1 * m->nv + v] * cf[1] +
+            jacr[2 * m->nv + v] * cf[2] + jacp[0 * m->nv + v] * cf[3] +
+            jacp[1 * m->nv + v] * cf[4] + jacp[2 * m->nv + v] * cf[5];
+      }
+    }
+    for (int v = 0; v < m->nv; v++) {
+      mjtNum qfrc_tot =
+          d->qfrc_passive[v] + d->qfrc_actuator[v] + d->qfrc_constraint[v];
+      EXPECT_NEAR(qfrc_rne[v], qfrc_tot, MjTol(1e-8, 5e-3))
+          << tag << " rne dof=" << v;
+    }
+
+    // Material-point FD of ten_J and ten_Jslip by freezing wrap points in their
+    // body frames at base qpos and perturbing each DOF via mj_integratePos.
+    int adr = m->tendon_adr[0], num = m->tendon_num[0];
+    int wadr = d->ten_wrapadr[0], wnum = d->ten_wrapnum[0];
+    int capnum = m->tendon_capnum[0];
+    struct SegInfo {
+      int b0, b1, grp;
+      mjtNum loc0[3], loc1[3];
+    };
+    std::vector<SegInfo> segs;
+    {
+      int p = wadr, pend = wadr + wnum;
+      int prevb = -1, grp = 0;
+      mjtNum prevw[3] = {0, 0, 0};
+      for (int j = adr; j < adr + num; j++) {
+        int type = m->wrap_type[j], objid = m->wrap_objid[j];
+        int npnt, body;
+        if (type == mjWRAP_SITE) {
+          npnt = 1;
+          body = m->site_bodyid[objid];
+        } else {
+          npnt = (p < pend && d->wrap_obj[p] == objid) ? 2 : 0;
+          body = m->geom_bodyid[objid];
+        }
+        for (int k = 0; k < npnt; k++) {
+          const mjtNum* pt = d->wrap_xpos + 3 * p;
+          if (prevb >= 0 && body != prevb) {
+            SegInfo s;
+            s.b0 = prevb;
+            s.b1 = body;
+            s.grp = grp;
+            mjtNum tmp[3];
+            mju_sub3(tmp, prevw, d->xpos + 3 * prevb);
+            mju_mulMatTVec3(s.loc0, d->xmat + 9 * prevb, tmp);
+            mju_sub3(tmp, pt, d->xpos + 3 * body);
+            mju_mulMatTVec3(s.loc1, d->xmat + 9 * body, tmp);
+            segs.push_back(s);
+          }
+          prevb = body;
+          mju_copy3(prevw, pt);
+          p++;
+        }
+        if (j > adr && j < adr + num - 1 && m->wrap_capstan[j] > 0) {
+          grp++;
+        }
+      }
+    }
+
+    auto eval_grplen = [&](const mjData* dp, std::vector<mjtNum>& Lgrp) {
+      Lgrp.assign(capnum + 1, 0);
+      for (const auto& s : segs) {
+        mjtNum w0[3], w1[3], t0[3], t1[3];
+        mju_mulMatVec3(t0, dp->xmat + 9 * s.b0, s.loc0);
+        mju_add3(w0, dp->xpos + 3 * s.b0, t0);
+        mju_mulMatVec3(t1, dp->xmat + 9 * s.b1, s.loc1);
+        mju_add3(w1, dp->xpos + 3 * s.b1, t1);
+        Lgrp[s.grp] += mju_dist3(w0, w1);
+      }
+    };
+
+    const mjtNum eps = MjEps(1e-7, 1e-3);
+    MjDataPtr dp = MakeData(m);
+    MjDataPtr dm = MakeData(m);
+    std::vector<mjtNum> Lp, Lm;
+    std::vector<mjtNum> Jten_fd(m->nv, 0);
+    std::vector<mjtNum> Jslip_fd(capnum * m->nv, 0);
+    for (int v = 0; v < m->nv; v++) {
+      mju_copy(dp->qpos, d->qpos, m->nq);
+      mju_copy(dm->qpos, d->qpos, m->nq);
+      std::vector<mjtNum> dv(m->nv, 0);
+      dv[v] = 1;
+      mj_integratePos(m.get(), dp->qpos, dv.data(), eps);
+      mj_integratePos(m.get(), dm->qpos, dv.data(), -eps);
+      mj_kinematics(m.get(), dp.get());
+      mj_kinematics(m.get(), dm.get());
+      eval_grplen(dp.get(), Lp);
+      eval_grplen(dm.get(), Lm);
+      mjtNum dLtot = 0;
+      for (int g = 0; g <= capnum; g++) dLtot += (Lp[g] - Lm[g]) / (2 * eps);
+      Jten_fd[v] = dLtot;
+      mjtNum dLtail = 0;
+      for (int b = capnum - 1; b >= 0; b--) {
+        dLtail += (Lp[b + 1] - Lm[b + 1]) / (2 * eps);
+        Jslip_fd[b * m->nv + v] = d->cap_weight[b] * dLtot - dLtail;
+      }
+    }
+
+    int nnz = m->ten_J_rownnz[0];
+    const int* col = m->ten_J_colind + m->ten_J_rowadr[0];
+    std::vector<mjtNum> Jten_dense(m->nv, 0);
+    for (int k = 0; k < nnz; k++) {
+      Jten_dense[col[k]] = d->ten_J[m->ten_J_rowadr[0] + k];
+    }
+    for (int v = 0; v < m->nv; v++) {
+      EXPECT_NEAR(Jten_dense[v], Jten_fd[v], MjTol(1e-7, 2e-3))
+          << tag << " Jten dof=" << v;
+    }
+    for (int b = 0; b < capnum; b++) {
+      std::vector<mjtNum> Js_dense(m->nv, 0);
+      for (int k = 0; k < nnz; k++) {
+        Js_dense[col[k]] = d->ten_Jslip[b * nnz + k];
+      }
+      for (int v = 0; v < m->nv; v++) {
+        EXPECT_NEAR(Js_dense[v], Jslip_fd[b * m->nv + v], MjTol(1e-7, 2e-3))
+            << tag << " Jslip bend=" << b << " dof=" << v;
+      }
+    }
+  };
+
+  // 4a) Free 6-DOF helical cylinder + moving endpoints
+  check_fd_and_rne(
+      "free_6dof_helical_cyl",
+      R"(
+      <mujoco>
+        <option gravity="0 0 0" solver="Newton" tolerance="1e-12"/>
+        <worldbody>
+          <body name="cylb" pos="0.05 0.03 0.1">
+            <freejoint/>
+            <geom name="cyl" type="cylinder" size="0.18 0.5" mass="1"/>
+          </body>
+          <site name="side" pos="0 0.5 0"/>
+          <body name="b0" pos="-0.6 -0.5 -0.3">
+            <joint type="slide" axis="1 0 0"/>
+            <joint type="slide" axis="0 1 0"/>
+            <geom type="sphere" size="0.03" mass="1"/>
+            <site name="s0"/>
+          </body>
+          <body name="b1" pos="0.65 -0.45 0.35">
+            <joint type="slide" axis="1 0 0"/>
+            <joint type="slide" axis="0 0 1"/>
+            <geom type="sphere" size="0.03" mass="1"/>
+            <site name="s1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="t" stiffness="500" springlength="0 0.5">
+            <site site="s0"/>
+            <geom geom="cyl" sidesite="side" capstan="0.45"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>)",
+      {0.05, 0.03, 0.1, 0.98, 0.1, 0.12, 0.1, 0.05, -0.02, 0.03, 0.04},
+      {0.3, -0.2, 0.4, 0.5, -0.6, 1.2, 0.4, -0.3, 0.2, -0.5});
+
+  // 4b) Free 6-DOF sphere (exterior wrap)
+  check_fd_and_rne("free_6dof_sphere",
+                   R"(
+      <mujoco>
+        <option gravity="0 0 0" solver="Newton" tolerance="1e-12"/>
+        <worldbody>
+          <body name="sphb" pos="0.02 -0.04 0.05">
+            <freejoint/>
+            <geom name="sph" type="sphere" size="0.2" mass="1"/>
+          </body>
+          <site name="side" pos="0 0.6 0.1"/>
+          <body name="b0" pos="-0.6 -0.4 -0.2">
+            <joint type="slide" axis="1 0 0"/>
+            <geom type="sphere" size="0.03" mass="1"/>
+            <site name="s0"/>
+          </body>
+          <body name="b1" pos="0.6 -0.3 0.25">
+            <joint type="slide" axis="0 1 0"/>
+            <geom type="sphere" size="0.03" mass="1"/>
+            <site name="s1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="t" stiffness="500" springlength="0 0.5">
+            <site site="s0"/>
+            <geom geom="sph" sidesite="side" capstan="0.4"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>)",
+                   {0.02, -0.04, 0.05, 0.96, 0.15, -0.1, 0.2, 0.0, 0.0},
+                   {0.2, 0.3, -0.1, 0.8, -0.4, 0.9, 0.5, -0.6});
+
+  // 4c) Moving inside-wrap cylinder
+  check_fd_and_rne("moving_inside_wrap_cyl",
+                   R"(
+      <mujoco>
+        <option gravity="0 0 0" solver="Newton" tolerance="1e-12"/>
+        <worldbody>
+          <body name="cylb" pos="0 0 0">
+            <joint type="slide" axis="1 0 0"/>
+            <joint type="slide" axis="0 1 0"/>
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="cyl" type="cylinder" size="0.2 0.2" mass="1"/>
+            <site name="side" pos="0 0.05 0"/>
+          </body>
+          <body name="b0" pos="-0.6 0.5 -0.1">
+            <joint type="slide" axis="1 0 0"/>
+            <geom type="sphere" size="0.03" mass="1"/>
+            <site name="s0"/>
+          </body>
+          <body name="b1" pos="0.6 0.55 0.15">
+            <joint type="slide" axis="1 0 0"/>
+            <geom type="sphere" size="0.03" mass="1"/>
+            <site name="s1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="t" stiffness="500" springlength="0 0.5">
+            <site site="s0"/>
+            <geom geom="cyl" sidesite="side" capstan="0.4"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>)",
+                   {0.02, -0.01, 0.2, 0.0, 0.0}, {0.3, -0.2, 1.5, -0.4, 0.6});
+
+  // 4d) Spool + 2 moving frictional idlers + frictional site
+  check_fd_and_rne("spool_2idlers_site",
+                   R"(
+      <mujoco>
+        <option gravity="0 0 0" solver="Newton" tolerance="1e-12"/>
+        <worldbody>
+          <body name="drum" pos="0 0 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="d" type="cylinder" size="0.12 0.2" mass="1"/>
+            <site name="anc" pos="0.12 0 0"/>
+          </body>
+          <body name="i1" pos="0.45 0.15 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <joint type="slide" axis="0 1 0"/>
+            <geom name="g1" type="cylinder" size="0.09 0.2" mass="1"/>
+            <site name="sd1" pos="0 0.2 0"/>
+          </body>
+          <body name="i2" pos="0.9 -0.1 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="g2" type="cylinder" size="0.08 0.2" mass="1"/>
+            <site name="sd2" pos="0 -0.2 0"/>
+          </body>
+          <body name="peg" pos="1.35 0.15 0.1">
+            <joint type="slide" axis="0 1 0"/>
+            <geom type="sphere" size="0.03" mass="1"/>
+            <site name="s_mid"/>
+          </body>
+          <body name="load" pos="1.7 -0.3 0.25">
+            <joint type="slide" axis="1 0 0"/>
+            <geom type="sphere" size="0.03" mass="1"/>
+            <site name="s_end"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="t" stiffness="500" springlength="0 0.5">
+            <site site="anc"/>
+            <geom geom="d" turns="1.5"/>
+            <geom geom="g1" sidesite="sd1" capstan="0.35"/>
+            <geom geom="g2" sidesite="sd2" capstan="0.4"/>
+            <site site="s_mid" capstan="0.25"/>
+            <site site="s_end"/>
+          </spatial>
+        </tendon>
+      </mujoco>)",
+                   {0.2, 0.1, 0.02, -0.3, 0.05, 0.1},
+                   {1.2, -0.8, 0.3, 0.9, -0.4, 0.7});
+
+  // 4e) Floating-base LCA-trimmed sheave (tendon wholly inside base subtree)
+  check_fd_and_rne("floating_base_lca_sheave",
+                   R"(
+      <mujoco>
+        <option gravity="0 0 0" solver="Newton" tolerance="1e-12"/>
+        <worldbody>
+          <body name="base" pos="0.2 0.3 0.4">
+            <freejoint/>
+            <geom type="box" size="0.2 0.2 0.05" mass="2"/>
+            <site name="s0" pos="-0.3 -0.3 0"/>
+            <site name="side" pos="0 0.3 0"/>
+            <body name="sheave" pos="0 0 0">
+              <joint type="hinge" axis="0 0 1"/>
+              <geom name="g" type="cylinder" size="0.12 0.05" mass="0.5"/>
+            </body>
+            <body name="tip" pos="0.3 -0.3 0">
+              <joint type="slide" axis="0 -1 0"/>
+              <geom type="sphere" size="0.03" mass="0.5"/>
+              <site name="s1"/>
+            </body>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="t" stiffness="500" springlength="0 0.2">
+            <site site="s0"/>
+            <geom geom="g" sidesite="side" capstan="0.5"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>)",
+                   {0.2, 0.3, 0.4, 0.92, 0.2, -0.3, 0.15, 0.4, 0.05},
+                   {0.5, -0.4, 0.3, 0.7, -0.5, 0.9, 1.3, -0.8});
+
+  // Path-reversal symmetry on a geom + site tendon (tensionref="mean").
+  {
+    static constexpr char kRevXml[] = R"(
+    <mujoco>
+      <option gravity="0 0 -10"/>
+      <worldbody>
+        <body name="b0" pos="-0.8 -0.3 0">
+          <joint type="slide" axis="0 -1 0"/>
+          <geom size="0.04" mass="1"/>
+          <site name="s0"/>
+        </body>
+        <body name="sheave" pos="-0.2 0.2 0">
+          <joint type="hinge" axis="0 0 1" damping="1"/>
+          <geom name="cyl" type="cylinder" size="0.12 0.1" mass="1"/>
+        </body>
+        <site name="side" pos="-0.2 0.5 0"/>
+        <site name="peg" pos="0.3 0.2 0"/>
+        <body name="b1" pos="0.8 -0.3 0">
+          <joint type="slide" axis="0 -1 0"/>
+          <geom size="0.04" mass="2"/>
+          <site name="s1"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="fwd" stiffness="500" springlength="0 1.5"
+                 tensionref="mean">
+          <site site="s0"/>
+          <geom geom="cyl" sidesite="side" capstan="0.4"/>
+          <site site="peg" capstan="0.3"/>
+          <site site="s1"/>
+        </spatial>
+        <spatial name="rev" stiffness="500" springlength="0 1.5"
+                 tensionref="mean">
+          <site site="s1"/>
+          <site site="peg" capstan="0.3"/>
+          <geom geom="cyl" sidesite="side" capstan="0.4"/>
+          <site site="s0"/>
+        </spatial>
+      </tendon>
+    </mujoco>)";
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(kRevXml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    d->qvel[0] = 0.2;
+    d->qvel[1] = -0.3;
+    d->qvel[2] = 0.5;
+    mj_forward(m.get(), d.get());
+    EXPECT_NEAR(d->ten_length[0], d->ten_length[1], MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(d->cap_beta[0], d->cap_beta[3], MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(d->cap_beta[1], d->cap_beta[2], MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(d->cap_weight[0] + d->cap_weight[3], 1.0, MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(d->cap_weight[1] + d->cap_weight[2], 1.0, MjTol(1e-12, 1e-5));
+    int nnz = m->ten_J_rownnz[0];
+    ASSERT_EQ(nnz, m->ten_J_rownnz[1]);
+    for (int k = 0; k < nnz; k++) {
+      EXPECT_NEAR(d->ten_Jslip[0 * nnz + k], -d->ten_Jslip[3 * nnz + k],
+                  MjTol(1e-12, 1e-5));
+      EXPECT_NEAR(d->ten_Jslip[1 * nnz + k], -d->ten_Jslip[2 * nnz + k],
+                  MjTol(1e-12, 1e-5));
+    }
+  }
+}
+
+// tensionref="mean" excludes turns wound on a spool drum from group weights
+TEST_F(CoreSmoothTest, CapstanSpoolMeanExcludesDrumTurns) {
+  char error[1024];
+
+  // Weights, ten_Jslip, and cap_beta are independent of spool turns across
+  //    single-spool, spool+frictionless-idler, and spool+frictional-idler
+  //    paths; first/last weights remain exact 0/1.
+  auto make_spool_xml = [](double turns) {
+    string t = std::to_string(turns);
+    return R"(
+      <mujoco>
+        <default><geom contype="0" conaffinity="0"/></default>
+        <worldbody>
+          <body name="d1" pos="0 0 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="drum1" type="cylinder" size="0.1 0.5"/>
+            <site name="a1" pos="0 -0.1 0"/>
+          </body>
+          <site name="p1" pos="0.4 -0.1 0"/>
+          <site name="e1" pos="0.7 0.2 0"/>
+
+          <body name="d2" pos="0 1.5 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="drum2" type="cylinder" size="0.1 0.5"/>
+            <site name="a2" pos="0 -0.1 0"/>
+          </body>
+          <geom name="idl2" type="cylinder" pos="0.4 1.5 0" size="0.1 0.5"/>
+          <site name="sd2" pos="0.4 1.3 0"/>
+          <site name="p2" pos="0.7 1.7 0"/>
+          <site name="e2" pos="1.0 2.0 0"/>
+
+          <body name="d3" pos="0 3.0 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="drum3" type="cylinder" size="0.1 0.5"/>
+            <site name="a3" pos="0 -0.1 -0.1"/>
+          </body>
+          <body name="b3" pos="0.5 3.0 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="idl3" type="cylinder" size="0.1 0.5"/>
+          </body>
+          <site name="sd3" pos="0.5 2.8 0"/>
+          <site name="e3" pos="0.7 3.2 0.2"/>
+        </worldbody>
+        <tendon>
+          <spatial name="single_mean" stiffness="100" tensionref="mean">
+            <site site="a1"/>
+            <geom geom="drum1" turns=")" +
+           t + R"("/>
+            <site site="p1" capstan="0.3"/>
+            <site site="e1"/>
+          </spatial>
+          <spatial name="single_first" stiffness="100" tensionref="first">
+            <site site="a1"/>
+            <geom geom="drum1" turns=")" +
+           t + R"("/>
+            <site site="p1" capstan="0.3"/>
+            <site site="e1"/>
+          </spatial>
+          <spatial name="single_last" stiffness="100" tensionref="last">
+            <site site="a1"/>
+            <geom geom="drum1" turns=")" +
+           t + R"("/>
+            <site site="p1" capstan="0.3"/>
+            <site site="e1"/>
+          </spatial>
+          <spatial name="chain_nf_mean" stiffness="100" tensionref="mean">
+            <site site="a2"/>
+            <geom geom="drum2" turns=")" +
+           t + R"("/>
+            <geom geom="idl2" sidesite="sd2"/>
+            <site site="p2" capstan="0.3"/>
+            <site site="e2"/>
+          </spatial>
+          <spatial name="chain_f_mean" stiffness="100" tensionref="mean">
+            <site site="a3"/>
+            <geom geom="drum3" turns=")" +
+           t + R"("/>
+            <geom geom="idl3" sidesite="sd3" capstan="0.3"/>
+            <site site="e3"/>
+          </spatial>
+        </tendon>
+      </mujoco>)";
+  };
+
+  MjModelPtr m_ref =
+      LoadModelFromString(make_spool_xml(1.0), error, sizeof(error));
+  ASSERT_THAT(m_ref.get(), NotNull()) << error;
+  MjDataPtr d_ref = MakeData(m_ref);
+  mj_fwdPosition(m_ref.get(), d_ref.get());
+
+  // Analytic check for single_mean: free head = ||p1 - a1|| = 0.4, tail =
+  // sqrt(0.3^2+0.3^2)
+  const mjtNum head = 0.4;
+  const mjtNum tail = mju_sqrt(0.09 + 0.09);
+  EXPECT_NEAR(d_ref->cap_weight[0], tail / (head + tail), MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(d_ref->cap_weight[1], 0.0, MjTol(1e-12, 1e-6));  // first
+  EXPECT_NEAR(d_ref->cap_weight[2], 1.0, MjTol(1e-12, 1e-6));  // last
+
+  for (double turns : {5.0, 20.0}) {
+    MjModelPtr m =
+        LoadModelFromString(make_spool_xml(turns), error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    mj_fwdPosition(m.get(), d.get());
+
+    // ten_length grows by the added drum turns (planar: 2*pi*0.1*(turns-1))
+    const mjtNum dlen = 2 * mjPI * 0.1 * (turns - 1.0);
+    EXPECT_NEAR(d->ten_length[0] - d_ref->ten_length[0], dlen,
+                MjTol(1e-10, 1e-4));
+    EXPECT_NEAR(d->ten_length[3] - d_ref->ten_length[3], dlen,
+                MjTol(1e-10, 1e-4));
+    EXPECT_GT(d->ten_length[4], d_ref->ten_length[4] + 0.5 * dlen);
+
+    // planar single-spool and chain_nf weights/beta/Jslip are identical across
+    // turns
+    for (int b : {0, 1, 2, 3}) {
+      EXPECT_NEAR(d->cap_weight[b], d_ref->cap_weight[b], MjTol(1e-12, 1e-5));
+      EXPECT_NEAR(d->cap_beta[b], d_ref->cap_beta[b], MjTol(1e-12, 1e-5));
+    }
+    EXPECT_EQ(m->nJtenslip, m_ref->nJtenslip);
+    for (int k = 0; k < m->ten_J_rownnz[0]; k++) {
+      EXPECT_NEAR(d->ten_Jslip[m->tendon_slipadr[0] + k],
+                  d_ref->ten_Jslip[m_ref->tendon_slipadr[0] + k],
+                  MjTol(1e-12, 1e-5));
+    }
+    // helical chain_f keeps ten_length growing while weight tracks only free
+    // helical arc/spans
+    EXPECT_GT(d->cap_weight[4], 0.1);
+    EXPECT_LT(d->cap_weight[4], 0.9);
+  }
+
+  // Symmetric belt matching reel_to_reel.xml geometry (r=0.08, mu=0.3,
+  // theta=pi,
+  //    Tref=100 N): constant cap_weight=0.5 and idler slip torque (~7.0272 Nm)
+  //    as drum turns sweep 0.5..20, and continuous cap_weight through payout at
+  //    20 turns.
+  const mjtNum r = 0.08;
+  const mjtNum E = mju_exp(0.3 * mjPI);
+  const mjtNum tau_slip_exact = r * 100.0 * 2.0 * (E - 1.0) / (E + 1.0);
+  const mjtNum free_len = 0.5 + mjPI * r + 0.5;
+  const char* kBeltXml = R"(
+    <mujoco>
+      <option solver="Newton" tolerance="1e-12" gravity="0 0 0"/>
+      <default><geom contype="0" conaffinity="0"/></default>
+      <worldbody>
+        <body name="shaft" pos="-.25 0 .5">
+          <joint name="shaft" type="hinge" axis="0 -1 0"/>
+          <geom name="drumA" type="cylinder" size=".08 .02" zaxis="0 1 0" mass=".5"/>
+          <site name="anchorA" pos="0 0 .08"/>
+        </body>
+        <site name="tail_end" pos="-.25 0 .42"/>
+        <site name="eye" pos=".20 0 .42"/>
+        <site name="idler_side" pos=".38 0 .57"/>
+        <body name="idler" pos=".25 0 .5">
+          <joint name="idler" type="hinge" axis="0 -1 0"/>
+          <geom name="idler" type="cylinder" size=".08 .02" zaxis="0 1 0" mass="1"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="belt" stiffness="2000" springlength="0 1"
+                 tensionref="mean" solreffriction=".004 1" solimpfriction=".999 .999">
+          <site site="anchorA"/>
+          <geom geom="drumA" turns="20"/>
+          <geom geom="idler" sidesite="idler_side" capstan=".3"/>
+          <site site="eye"/>
+          <site site="tail_end"/>
+        </spatial>
+      </tendon>
+    </mujoco>)";
+  MjModelPtr mr = LoadModelFromString(kBeltXml, error, sizeof(error));
+  ASSERT_THAT(mr.get(), NotNull()) << error;
+  MjDataPtr dr = MakeData(mr);
+  for (double rem_turns : {0.5, 2.0, 7.5, 15.0, 20.0}) {
+    mj_resetData(mr.get(), dr.get());
+    double paid = 20.0 - rem_turns;
+    dr->qpos[0] = -paid * 2.0 * mjPI;
+    // Set rest length so elastic stretch is exactly 0.05 m -> Tref = 100 N.
+    mjtNum l_tot = rem_turns * 2.0 * mjPI * r + free_len;
+    mr->tendon_lengthspring[1] = l_tot - 0.05;
+    dr->qvel[1] = 20.0;  // sliding idler at capstan bound
+    mj_forward(mr.get(), dr.get());
+    EXPECT_NEAR(dr->ten_length[0], l_tot, MjTol(1e-7, 1e-3))
+        << "rem_turns=" << rem_turns;
+    EXPECT_NEAR(dr->cap_weight[0], 0.5, MjTol(1e-7, 1e-4))
+        << "rem_turns=" << rem_turns;
+    EXPECT_NEAR(mju_abs(dr->qfrc_constraint[1]), tau_slip_exact,
+                MjTol(1e-2, 0.2))
+        << "rem_turns=" << rem_turns;
+  }
+  // Payout continuity at 20 turns (drumA transitions from wound to unwound).
+  dr->qpos[0] = -(20.0 - 1e-4) * 2.0 * mjPI;
+  mj_fwdPosition(mr.get(), dr.get());
+  int wrap_before = dr->ten_wrapnum[0];
+  mjtNum w_before = dr->cap_weight[0];
+  dr->qpos[0] = -(20.0 + 1e-4) * 2.0 * mjPI;
+  mj_fwdPosition(mr.get(), dr.get());
+  int wrap_after = dr->ten_wrapnum[0];
+  mjtNum w_after = dr->cap_weight[0];
+  EXPECT_EQ(wrap_before - wrap_after, 2);
+  EXPECT_NEAR(w_before, w_after, 1e-3);
+
+  // Exact ltot == 0 guard with all sites coincident inside the drum.
+  const char* kZeroExactXml = R"(
+  <mujoco>
+    <default>
+      <geom contype="0" conaffinity="0"/>
+    </default>
+    <worldbody>
+      <body>
+        <joint type="hinge" axis="0 0 1"/>
+        <geom name="drum" type="cylinder" size="0.5 0.2"/>
+        <site name="a" pos="0.1 0 0"/>
+      </body>
+      <site name="b" pos="0.1 0 0"/>
+      <site name="c" pos="0.1 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="100" tensionref="mean">
+        <site site="a"/>
+        <geom geom="drum" turns="2"/>
+        <site site="b" capstan="0.3"/>
+        <site site="c"/>
+      </spatial>
+    </tendon>
+  </mujoco>)";
+  MjModelPtr mze = LoadModelFromString(kZeroExactXml, error, sizeof(error));
+  ASSERT_THAT(mze.get(), NotNull()) << error;
+  MjDataPtr dze = MakeData(mze);
+  mj_fwdPosition(mze.get(), dze.get());
+  EXPECT_NEAR(dze->ten_length[0], 0.0, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(dze->cap_weight[0], 0.5, MjTol(1e-12, 1e-6));
+
+  // Bounded jump when spool wrap is skipped with 50 turns wound on the drum.
+  auto make_skip_xml = [](double x_end) {
+    return R"(
+    <mujoco>
+      <default>
+        <geom contype="0" conaffinity="0"/>
+      </default>
+      <worldbody>
+        <body>
+          <joint type="hinge" axis="0 0 1"/>
+          <geom name="drum" type="cylinder" size="0.1 0.2"/>
+          <site name="a" pos="0 0.1 0"/>
+        </body>
+        <site name="p" pos=")" +
+           std::to_string(x_end) + R"( 0 0"/>
+        <site name="e" pos="0.5 0 0"/>
+      </worldbody>
+      <tendon>
+        <spatial stiffness="100" tensionref="mean">
+          <site site="a"/>
+          <geom geom="drum" turns="50"/>
+          <site site="p" capstan="0.3"/>
+          <site site="e"/>
+        </spatial>
+      </tendon>
+    </mujoco>)";
+  };
+  MjModelPtr mo =
+      LoadModelFromString(make_skip_xml(0.11).c_str(), error, sizeof(error));
+  MjModelPtr mi =
+      LoadModelFromString(make_skip_xml(0.09).c_str(), error, sizeof(error));
+  ASSERT_THAT(mo.get(), NotNull()) << error;
+  ASSERT_THAT(mi.get(), NotNull()) << error;
+  MjDataPtr do_ = MakeData(mo), di = MakeData(mi);
+  mj_fwdPosition(mo.get(), do_.get());
+  mj_fwdPosition(mi.get(), di.get());
+  EXPECT_GT(do_->ten_length[0] - di->ten_length[0], 20.0);
+  EXPECT_LT(mju_abs(do_->cap_weight[0] - di->cap_weight[0]), 0.25);
+}
+
+// mj_tendon stack scratch for frictional tendons does not grow with ntendon
+TEST_F(CoreSmoothTest, CapstanTendonStackDoesNotGrowWithTendons) {
+  constexpr int kLinks = 30;
+  constexpr int kBends = 8;
+  auto make_xml = [&](int ntendon, const char* memory) {
+    string xml = "<mujoco><size memory=\"" + string(memory) + "\"/>";
+    xml += "<option><flag frictionloss=\"disable\"/></option><worldbody>";
+    xml += "<site name=\"base\" pos=\"0 0 0.1\"/>";
+    for (int i = 0; i < kLinks; i++) {
+      xml += "<body pos=\"" + string(i ? "0.1" : "0") + " 0 0\">";
+      xml += "<joint axis=\"0 0 1\"/><geom size=\"0.02\"/>";
+      xml += "<site name=\"s" + std::to_string(i) + "\" pos=\"0.05 " +
+             string(i % 2 ? "0.05" : "-0.05") + " 0\"/>";
+    }
+    for (int i = 0; i < kLinks; i++) xml += "</body>";
+    xml += "</worldbody><tendon>";
+    for (int t = 0; t < ntendon; t++) {
+      xml += "<spatial stiffness=\"100\"><site site=\"base\"/>";
+      for (int b = 0; b < kBends; b++) {
+        xml += "<site site=\"s" + std::to_string(3 * b + 2) +
+               "\" capstan=\"0.3\"/>";
+      }
+      xml += "<site site=\"s" + std::to_string(kLinks - 1) + "\"/></spatial>";
+    }
+    xml += "</tendon></mujoco>";
+    return xml;
+  };
+
+  // peak stack use of mj_tendon alone
+  mjtSize stack[2];
+  int ntendon[2] = {1, 40};
+  for (int i = 0; i < 2; i++) {
+    char error[1024];
+    MjModelPtr m =
+        LoadModelFromString(make_xml(ntendon[i], "1M"), error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    mj_kinematics(m.get(), d.get());
+    mj_comPos(m.get(), d.get());
+    d->maxuse_stack = 0;
+    mj_tendon(m.get(), d.get());
+    stack[i] = d->maxuse_stack;
+  }
+  EXPECT_LT(stack[1], 2 * stack[0]);
+
+  // many frictional tendons fit in a small arena
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(make_xml(40, "64K"), error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  EXPECT_THAT(MjuErrorMessageFrom(mj_forward)(m.get(), d.get()), IsEmpty());
+}
+
+TEST_F(CoreSmoothTest, CapstanChainSiteOnCylinderSurface) {
+  auto beta = [](const char* fmt, auto... a) -> std::pair<mjtNum, mjtNum> {
+    char xml[1024];
+    std::snprintf(xml, sizeof(xml), fmt, a...);
+    MjModelPtr m = LoadModelFromString(xml);
+    if (!m) return {-1, -1};
+    MjDataPtr d = MakeData(m);
+    mj_fwdPosition(m.get(), d.get());
+    return {d->cap_beta[0], m->ncap > 1 ? d->cap_beta[1] : 0};
+  };
+  const char* kChain = R"(<mujoco><default><tendon stiffness="1"/></default>
+  <worldbody><site name="s0" pos="%g -1 0"/><site name="s1" pos="%g 0 0"/>
+  <geom name="c0" type="cylinder" size=".25 .1" pos="%g 0 0"/>
+  <site name="d0" pos="%g .5 0"/><site name="d1" pos="%g .5 0"/>
+  <geom name="c1" type="cylinder" size=".25 .1" pos="%g 0 0"/>
+  <site name="s2" pos="%g 0 0"/><site name="s3" pos="%g -1 0"/>
+  </worldbody><tendon><spatial><site site="s0"/><site site="s1" capstan=".5"/>
+  <geom geom="c0" sidesite="d0"/><geom geom="c1" sidesite="d1"/>
+  <site site="s2" capstan=".5"/><site site="s3"/></spatial></tendon></mujoco>)";
+  for (double x : {0.25, 128.0}) {
+    auto [b0, b1] =
+        beta(kChain, x - 1, x - .25, x, x, x + 2, x + 2, x + 2.25, x + 3);
+    EXPECT_NEAR(b0, 0.5 * std::acos(0.8), MjTol(1e-12, 1e-5)) << x;
+    EXPECT_NEAR(b1, 0.5 * std::acos(0.8), MjTol(1e-12, 1e-5)) << x;
+  }
+  const char* kSpool = R"(<mujoco><worldbody><site name="s0" pos="%g -1 0"/>
+  <body pos="%g 0 0"><joint axis="0 0 1"/><site name="s1" pos="-.2502 0 0"/>
+  <geom name="g" type="cylinder" size=".25 .1"/></body>
+  <site name="s2" pos="%g -1 0"/></worldbody><tendon><spatial stiffness="1">
+  <site site="s0"/><site site="s1" capstan=".5"/><geom geom="g" turns="2"/>
+  <site site="s2"/></spatial></tendon></mujoco>)";
+  EXPECT_NEAR(beta(kSpool, 1023., 1024., 1025.).first,
+              beta(kSpool, -1., 0., 1.).first, MjTol(1e-10, 2e-3));
+}
+
+// shipped capstan examples match their documented hold/slip and drum tensions
+TEST_F(CoreSmoothTest, CapstanExampleModels) {
+  auto load = [](const char* rel, MjModelPtr* out) {
+    char err[1024];
+    out->reset(
+        mj_loadXML(GetModelPath(rel).c_str(), nullptr, err, sizeof(err)));
+    ASSERT_THAT(out->get(), NotNull()) << rel << ": " << err;
+  };
+  auto qadr = [](const mjModel* m, const char* j) {
+    return m->jnt_qposadr[mj_name2id(m, mjOBJ_JOINT, j)];
+  };
+  auto vadr = [](const mjModel* m, const char* j) {
+    return m->jnt_dofadr[mj_name2id(m, mjOBJ_JOINT, j)];
+  };
+
+  // capstan_wrap: holds at "hold"; min_wrap already sits on the pad, so swing
+  // down from "hold" using min_wrap's ctrl and confirm the load drops
+  MjModelPtr m;
+  ASSERT_NO_FATAL_FAILURE(load("tendon/capstan_wrap.xml", &m));
+  MjDataPtr d = MakeData(m);
+  int lq = qadr(m.get(), "load"), lv = vadr(m.get(), "load");
+  int k_hold = mj_name2id(m.get(), mjOBJ_KEY, "hold");
+  mj_resetDataKeyframe(m.get(), d.get(), k_hold);
+  mjtNum q0 = d->qpos[lq];
+  while (d->time < 0.2) mj_step(m.get(), d.get());
+  EXPECT_NEAR(d->qpos[lq], q0, MjTol(2e-3, 3e-3));
+  EXPECT_LT(std::abs(d->qvel[lv]), MjTol(1e-3, 5e-3));
+  mj_resetDataKeyframe(m.get(), d.get(), k_hold);
+  d->ctrl[0] = m->key_ctrl[mj_name2id(m.get(), mjOBJ_KEY, "min_wrap")];
+  while (d->time < 0.3) mj_step(m.get(), d.get());
+  EXPECT_LT(d->qpos[lq], q0 - 0.05);
+  EXPECT_LT(d->qvel[lv], -0.2);
+
+  // capstan_turns: from rest, loads 1-2 land, 3 creeps at bound, 4 holds
+  ASSERT_NO_FATAL_FAILURE(load("tendon/capstan_turns.xml", &m));
+  d = MakeData(m);
+  while (d->time < 1.8) mj_step(m.get(), d.get());
+  EXPECT_LT(d->qpos[qadr(m.get(), "load1")], -0.53);
+  EXPECT_LT(d->qpos[qadr(m.get(), "load2")], -0.53);
+  EXPECT_NEAR(d->qvel[vadr(m.get(), "load3")], -0.038, 0.005);
+  EXPECT_LT(std::abs(d->qvel[vadr(m.get(), "load4")]), MjTol(1e-4, 1e-4));
+  auto rel_ratio = [&](int t) {
+    int a = m->tendon_capadr[t], n = m->tendon_capnum[t];
+    mjtNum t0 = d->ten_tref[t], tn = t0, sb = 0;
+    for (int r = d->ne; r < d->ne + d->nf; ++r) {
+      int b = d->efc_id[r] - a;
+      if (d->efc_type[r] == mjCNSTR_FRICTION_CAPSTAN && b >= 0 && b < n) {
+        mjtNum w = d->cap_weight[a + b], f = d->efc_force[r];
+        t0 -= w * f;
+        tn += (1 - w) * f;
+      }
+    }
+    for (int b = 0; b < n; ++b) sb += d->cap_beta[a + b];
+    return t0 / (tn * mju_exp(sb));
+  };
+  EXPECT_NEAR(rel_ratio(2), 1, MjTol(1e-3, 5e-3));
+  EXPECT_LT(rel_ratio(3), 0.8);
+
+  // capstan_drum: scale tensions (k * qpos) and drum speed at keyframes
+  ASSERT_NO_FATAL_FAILURE(load("tendon/capstan_drum.xml", &m));
+  d = MakeData(m);
+  int jl = mj_name2id(m.get(), mjOBJ_JOINT, "scale_L");
+  int jr = mj_name2id(m.get(), mjOBJ_JOINT, "scale_R");
+  const struct {
+    const char* key;
+    mjtNum tL, tR;
+    bool stick;
+  } kCases[] = {
+      {"clear", 20, 20, true},
+      {"deep_rest", 50, 50, true},
+      {"deep_stick", 30, 70, true},
+      {"deep_slip_cw", 20, 80, false},
+  };
+  for (const auto& c : kCases) {
+    mj_resetDataKeyframe(m.get(), d.get(),
+                         mj_name2id(m.get(), mjOBJ_KEY, c.key));
+    while (d->time < 0.2) mj_step(m.get(), d.get());
+    mjtNum tL = m->jnt_stiffness[jl] * d->qpos[m->jnt_qposadr[jl]];
+    mjtNum tR = m->jnt_stiffness[jr] * d->qpos[m->jnt_qposadr[jr]];
+    EXPECT_NEAR(tL, c.tL, MjTol(0.05, 0.1)) << c.key;
+    EXPECT_NEAR(tR, c.tR, MjTol(0.05, 0.1)) << c.key;
+    mjtNum sv = d->qvel[vadr(m.get(), "spin")];
+    if (c.stick) {
+      EXPECT_LT(std::abs(sv), MjTol(1e-3, 5e-3)) << c.key;
+      EXPECT_NEAR(tR - tL, 10 * d->ctrl[1], MjTol(0.05, 0.1)) << c.key;
+    } else {
+      EXPECT_GT(sv, 0.5) << c.key;
+    }
+  }
+  // capstan_sites: steady-cycle travel of first weight exceeds 3x the last
+  ASSERT_NO_FATAL_FAILURE(load("tendon/capstan_sites.xml", &m));
+  d = MakeData(m);
+  int w0 = qadr(m.get(), "w0"), w4 = qadr(m.get(), "w4");
+  mjtNum lo0 = 1, hi0 = -1, lo4 = 1, hi4 = -1;
+  while (d->time < 13.0) {
+    mj_step(m.get(), d.get());
+    if (d->time >= 10.0) {
+      lo0 = mju_min(lo0, d->qpos[w0]);
+      hi0 = mju_max(hi0, d->qpos[w0]);
+      lo4 = mju_min(lo4, d->qpos[w4]);
+      hi4 = mju_max(hi4, d->qpos[w4]);
+    }
+  }
+  EXPECT_GT(hi0 - lo0, 3 * (hi4 - lo4));
+  EXPECT_GT(hi0 - lo0, 0.05);
+  // capstan_scales: pull_slip holds tension ratio near e^(mu * pi)
+  ASSERT_NO_FATAL_FAILURE(load("tendon/capstan_scales.xml", &m));
+  d = MakeData(m);
+  mj_resetDataKeyframe(m.get(), d.get(),
+                       mj_name2id(m.get(), mjOBJ_KEY, "pull_slip"));
+  while (d->time < 0.2) mj_step(m.get(), d.get());
+  mjtNum ratio =
+      d->qpos[qadr(m.get(), "scale_R")] / d->qpos[qadr(m.get(), "scale_L")];
+  EXPECT_NEAR(ratio, mju_exp(0.35 * mjPI), MjTol(0.05, 0.05));
 }
 
 static const char* const kTen_offtree =
@@ -6317,6 +7565,65 @@ TEST_F(CoreSmoothTest, FlexDynamicBVHBitExact) {
     }
     check_bvh_exact(f);
   }
+}
+
+// mj_rnePostConstraint (addTendon) avoids cancellation on downstream segments
+// under tensionref="last" when upstream tension is many orders larger.
+TEST_F(CoreSmoothTest, CapstanCfrcExtNoCancellation) {
+  constexpr bool kSingle = sizeof(mjtNum) == 4;
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="-1 0 0"/>
+        <geom size="0.02" mass="1"/>
+        <site name="s0"/>
+      </body>
+      <site name="p0" pos="0.2 0 0"/>
+      <site name="p1" pos="0.2 0.2 0"/>
+      <body pos="0.4 0.2 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size="0.02" mass="1"/>
+        <site name="s1"/>
+        <site name="fb"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="1000" springlength="0.5" tensionref="last">
+        <site site="s0"/>
+        <site site="p0" capstan="1"/>
+        <site site="p1" capstan="1"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+    <sensor>
+      <force site="fb"/>
+    </sensor>
+  </mujoco>)";
+  char err[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, err, sizeof(err));
+  ASSERT_THAT(model, NotNull()) << err;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+  const mjtNum tol = MjTol(1e-11, 1e-4);
+
+  auto check = [&](double beta, double slen, double f_app, double expect_fx) {
+    m->wrap_capstan[1] = m->wrap_capstan[2] =
+        static_cast<mjtNum>(beta / (0.5 * mjPI));
+    m->tendon_lengthspring[0] = m->tendon_lengthspring[1] =
+        static_cast<mjtNum>(slen);
+    d->qfrc_applied[0] = static_cast<mjtNum>(f_app);
+    mj_forward(m, d);
+    mj_rnePostConstraint(m, d);
+    mj_sensorAcc(m, d);
+    EXPECT_NEAR(d->cfrc_ext[6 * 2 + 3], expect_fx, tol);
+    EXPECT_NEAR(d->sensordata[0], 0.0, tol);
+  };
+  check(kSingle ? 9.0 : 20.0, 0.5, kSingle ? 1e12 : 1e25, -100.0);
+  check(kSingle ? 5.5 : 15.5, 0.6 - 100.123 / 1000.0, kSingle ? 1e8 : 1e18,
+        -100.123);
 }
 
 }  // namespace

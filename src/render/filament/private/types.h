@@ -88,8 +88,6 @@ struct mjrfVtable_ {
   decltype(mjrf_addSceneRenderable)* addSceneRenderable = nullptr;
   decltype(mjrf_removeSceneRenderable)* removeSceneRenderable = nullptr;
   decltype(mjrf_setSceneSkybox)* setSceneSkybox = nullptr;
-  decltype(mjrf_configureSceneFromModel)* configureSceneFromModel = nullptr;
-  decltype(mjrf_setSceneMsaa)* setSceneMsaa = nullptr;
   decltype(mjrf_createLight)* createLight = nullptr;
   decltype(mjrf_destroyLight)* destroyLight = nullptr;
   decltype(mjrf_setLightActive)* setLightActive = nullptr;

@@ -20,7 +20,7 @@ import sys as _sys
 import os as _os
 from mujoco._version import __version__ as _core_version
 
-__version__ = '4.1.1'
+__version__ = '4.2.1'
 if _core_version != __version__:
   raise ImportError(
       f"Version mismatch between 'mujoco-studio' ({__version__}) and "

@@ -3238,7 +3238,6 @@ TEST_F(EngineUtilSolveTest, CholFactorSymbolicBlocked) {
 
       // a random symmetric block pattern, columns ascending, diagonal listed
       // on odd trials only
-      vector<vector<int>> rows(nb);
       vector<vector<bool>> adj(nb, vector<bool>(nb, false));
       for (int p = 0; p < nb; p++) {
         for (int q = p + 1; q < nb; q++) {

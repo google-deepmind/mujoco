@@ -466,7 +466,7 @@ def forward_errors(
    a contact entry for geom pairs participating in collision sensors
    (`distance`, `normal`, `fromto`) even when they do not collide in physics.
    Filter active physics contacts by masking `d.contact.type` with
-   `ContactType.CONSTRAINT | ContactType.PASSIVE` and slicing to
+   `ContactType.CONSTRAINT` and slicing to
    `nacon = min(int(d.nacon.numpy()[0]), d.naconmax)`.
 4. **Threshold-grazing contacts (`includemargin`)**: Contacts with distance
    within `dist_tolerance` (`1e-5` m) of `includemargin` (`margin - gap`) can
@@ -478,7 +478,7 @@ import collections
 from mujoco_warp._src.types import ContactType
 
 DEFAULT_CONTACT_DIST_TOLERANCE = 1e-5
-EXPORTED_CONTACT_TYPES = ContactType.CONSTRAINT | ContactType.PASSIVE
+EXPORTED_CONTACT_TYPES = ContactType.CONSTRAINT
 
 
 def _contact_counts(

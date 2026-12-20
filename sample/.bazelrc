@@ -36,8 +36,11 @@ build:thin_lto --linkopt=-flto=thin
 build:thin_lto_lld --config=thin_lto
 build:thin_lto_lld --linkopt=-fuse-ld=lld
 
-# GCC LTO.
+# GCC LTO. Disable semantic interposition for C so LTO/IPA can inline and
+# specialize internal default-visibility calls when compiling PIC/shared
+# libraries (C++ omitted due to a GCC 15 LTO ICE in xml_util.cc).
 build:lto --copt=-flto=auto
+build:lto --conlyopt=-fno-semantic-interposition
 build:lto --linkopt=-flto=auto
 
 # Retry transient HTTP/CDN errors (e.g. GitHub Releases 504s) when fetching

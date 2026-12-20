@@ -1077,7 +1077,8 @@ def wrap(
     wrap_inside_maxiter: int,
     wrap_inside_tolerance: float,
     wrap_inside_z_init: float,
-) -> Tuple[jax.Array, jax.Array, jax.Array]:
+    return_theta: bool = False,
+) -> Tuple[jax.Array, ...]:
   """Wrap tendon around sphere or cylinder."""
   # map sites to wrap object's local frame
   p0 = xmat.T @ (x0 - xpos)
@@ -1147,6 +1148,7 @@ def wrap(
   r5 = p0[2] + (p1[2] - p0[2]) * math.safe_div(l0 + wlen, l0 + wlen + l1)
   height = jp.abs(r5 - r2)
 
+  wlen_2d = wlen
   wlen = jp.where(is_sphere, wlen, _norm2(jp.stack([wlen, height], axis=-1)))
   res = jp.where(
       is_sphere, res, res.at[jp.array([2, 5])].set(jp.concatenate([r2, r5]))
@@ -1163,7 +1165,31 @@ def wrap(
   wpnt0 = jp.where(invalid, jp.zeros(3), wpnt0)
   wpnt1 = jp.where(invalid, jp.zeros(3), wpnt1)
 
-  return wlen, wpnt0, wpnt1
+  if not return_theta:
+    return wlen, wpnt0, wpnt1
+
+  # geodesic turning angle delta_phi * cos(pitch) from local planar lengths
+  r_pos = size > mujoco.mjMINVAL
+  r_safe = jp.where(r_pos, size, 1.0)
+  tot = l0 + jp.maximum(0.0, wlen_2d) + l1
+  dz = p1[2] - p0[2]
+  adz = jp.abs(dz)
+  dz_le = adz <= tot
+  lo_ok = dz_le & (tot > 0)
+  safe_tot = jp.where(lo_ok, tot, 1.0)
+  s_lo = jp.where(lo_ok, dz, 0.0) / safe_tot
+  hi_ok = ~dz_le & (adz > 0)
+  safe_dz = jp.where(hi_ok, adz, 1.0)
+  s_hi = jp.where(hi_ok, tot, 0.0) / safe_dz
+  cosg = jp.where(
+      dz_le,
+      jp.reciprocal(jp.sqrt(1.0 + s_lo * s_lo)),
+      s_hi * jp.reciprocal(jp.sqrt(1.0 + s_hi * s_hi)),
+  )
+  valid_theta = ~invalid & (wlen_2d > 0) & r_pos
+  phi = jp.where(valid_theta, wlen_2d, 0.0) / r_safe
+  theta = jp.where(valid_theta, jp.where(is_sphere, phi, phi * cosg), 0.0)
+  return wlen, wpnt0, wpnt1, theta
 
 
 def _norm2(x: jax.Array) -> jax.Array:

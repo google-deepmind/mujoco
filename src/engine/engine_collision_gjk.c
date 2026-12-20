@@ -38,12 +38,15 @@
   // minimal tolerance for EPA
   #define mjMINEPATOL 1e-7f
   #define mjMINEPATOL2 (mjMINEPATOL * mjMINEPATOL)
+  // relative squared tolerance for coincident clipped endpoints
+  #define mjCLIPTOL2 1e-12f
 #else
   #define mjMINDIST2 mjMINVAL2
   #define mjMINDIST3 mjMINVAL2
   #define mjMINDIST4 mjMINVAL2
   #define mjMINEPATOL mjMINVAL
   #define mjMINEPATOL2 (mjMINEPATOL * mjMINEPATOL)
+  #define mjCLIPTOL2 1e-24
 #endif  // mjUSESINGLE
 
 // align memory size on 8-byte boundary; needed for single precision
@@ -95,8 +98,8 @@ static inline int projectOriginLine(mjtNum res[3], const mjtNum v1[3], const mjt
 typedef struct {
   int verts;         // indices of the three vertices of the face in the polytope
   int adj[3];        // adjacent faces, one for each edge: [v1,v2], [v2,v3], [v3,v1]
-  mjtNum v[3];       // projection of the origin on face, can be used as face normal
-  mjtNum dist2;      // squared norm of v
+  mjtNum v[3];       // projection of the origin on face, oriented outward from polytope
+  mjtNum dist2;      // signed squared norm of v; negative if origin is outside face
   int index;         // index in map; -1: not in map, -2: deleted from polytope
 } Face;
 
@@ -508,9 +511,13 @@ static int projectOriginPlane(mjtNum res[3], const mjtNum v1[3], const mjtNum v2
   sub3(diff31, v3, v1);
   sub3(diff32, v3, v2);
 
+  // pick vertex closest to the origin to minimize cancellation in dot(n, v)
+  mjtNum d1 = dot3(v1, v1), d2 = dot3(v2, v2), d3 = dot3(v3, v3);
+  const mjtNum* vmin = (d1 <= d2 && d1 <= d3) ? v1 : (d2 <= d3 ? v2 : v3);
+
   // n = (v1 - v2) x (v3 - v2)
   cross3(n, diff32, diff21);
-  nv = dot3(n, v2);
+  nv = dot3(n, vmin);
   nn = dot3(n, n);
   if (nn == 0) return 1;
   if (nv != 0 && nn > mjMINVAL) {
@@ -520,7 +527,7 @@ static int projectOriginPlane(mjtNum res[3], const mjtNum v1[3], const mjtNum v2
 
   // n = (v2 - v1) x (v3 - v1)
   cross3(n, diff21, diff31);
-  nv = dot3(n, v1);
+  nv = dot3(n, vmin);
   nn = dot3(n, n);
   if (nn == 0) return 1;
   if (nv != 0 && nn > mjMINVAL) {
@@ -530,7 +537,7 @@ static int projectOriginPlane(mjtNum res[3], const mjtNum v1[3], const mjtNum v2
 
   // n = (v1 - v3) x (v2 - v3)
   cross3(n, diff31, diff32);
-  nv = dot3(n, v3);
+  nv = dot3(n, vmin);
   nn = dot3(n, n);
   if (nn == 0) return 1;
   scl3(res, n, nv / nn);
@@ -540,15 +547,15 @@ static int projectOriginPlane(mjtNum res[3], const mjtNum v1[3], const mjtNum v2
 
 // res = origin projected onto line defined by v1, v2
 static inline int projectOriginLine(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3]) {
-  // res = v2 - <v2, v2 - v1> / <v2 - v1, v2 - v1> * (v2 - v1)
-  mjtNum diff[3];
+  // res = diff x ((vmin x diff) / <diff, diff>)
+  mjtNum diff[3], temp[3];
   sub3(diff, v2, v1);
   mjtNum dd = dot3(diff, diff);
   if (dd < mjMINVAL2) return 1;
-  mjtNum scl = -(dot3(v2, diff) / dd);
-  res[0] = v2[0] + scl*diff[0];
-  res[1] = v2[1] + scl*diff[1];
-  res[2] = v2[2] + scl*diff[2];
+  const mjtNum* vmin = dot3(v1, v1) <= dot3(v2, v2) ? v1 : v2;
+  cross3(temp, vmin, diff);
+  scl3(temp, temp, 1 / dd);
+  cross3(res, diff, temp);
   return 0;
 }
 
@@ -1178,7 +1185,7 @@ static int polytope2(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
   // check hexahedron is convex
   if (!rayTriangle(NULL, v1, v2, v3, v4, v5, 0)) {
     for (int i = 0; i < 6; i++) {
-      if (pt->faces[i].dist2 < mjMINEPATOL2) {
+      if (mju_abs(pt->faces[i].dist2) < mjMINEPATOL2) {
         int vai = (i % 3 == 0) ? v3i : ((i % 3 == 1) ? v5i : v4i);
         int vbi = (i % 3 == 0) ? v4i : ((i % 3 == 1) ? v3i : v5i);
         replaceBestSimplex3(pt, obj1, obj2, v1i, v2i, vai, vbi);
@@ -1526,17 +1533,20 @@ static inline mjtNum attachFace(Polytope* pt, int v1, int v2, int v3,
     return 0;
   }
 
-  // ensure projection points outward from the polytope
+  mjtNum dist2 = dot3(face->v, face->v);
+
+  // ensure projection points outward from the polytope; negate dist2 if origin is outside face
   mjtNum outward[3];
   sub3(outward, pt->verts[v1].vert, pt->center);
   if (dot3(face->v, outward) < 0) {
     scl3(face->v, face->v, -1);
+    face->dist2 = -dist2;
+  } else {
+    face->dist2 = dist2;
   }
-
-  face->dist2 = dot3(face->v, face->v);
   face->index = -1;
 
-  return face->dist2;
+  return dist2;
 }
 
 
@@ -1567,13 +1577,14 @@ static int horizonRec(Polytope* pt, Face* face, int e) {
   // v is visible from w so it is deleted and adjacent faces are checked
   mjtNum diff = dot3(face->v, pt->horizon.w) - face->dist2;
   if (diff > mjMINVAL) {
-    // vis_tol = max(mjMINEPATOL * sqrt(dist2), mjMINVAL); in f64 mjMINEPATOL == mjMINVAL,
-    // so sqrt is only needed when dist2 > 1
+    // vis_tol = max(mjMINEPATOL * sqrt(|dist2|), mjMINVAL); in f64 mjMINEPATOL == mjMINVAL,
+    // so sqrt is only needed when |dist2| > 1
+    mjtNum abs_dist2 = mju_abs(face->dist2);
 #ifndef mjUSESINGLE
-    if (face->dist2 > 1)
+    if (abs_dist2 > 1)
 #endif
     {
-      mjtNum tol = mjMINEPATOL * mju_sqrt(face->dist2);
+      mjtNum tol = mjMINEPATOL * mju_sqrt(abs_dist2);
       if (diff <= (tol > mjMINVAL ? tol : mjMINVAL)) {
         return 0;
       }
@@ -1635,19 +1646,19 @@ static mjtNum epaWitness(const Polytope* pt, const Face* face, mjtNum x1[3], mjt
 // return a face of the expanded polytope that best approximates the penetration depth
 // witness points are in status->{x1, x2}
 static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2) {
-  mjtNum upper = mjMAX_LIMIT, upper2 = mjMAX_LIMIT, lower2;
-  Face* face = NULL, *pface = NULL;  // face closest to origin
+  mjtNum upper = mjMAX_LIMIT, upper2 = mjMAX_LIMIT, best_upper = mjMAX_LIMIT, lower2;
+  Face* face = NULL, *best_face = NULL;  // face closest to origin
   int discrete = discreteGeom(obj1) && discreteGeom(obj2);
 
   // discrete geoms return in a finite number of iterations, a non-zero tolerance avoids
   // absurdly small lower and upper bounds
   mjtNum tolerance = discrete ? mjMINEPATOL : status->tolerance;
+  mjtNum sqrt_max = mju_sqrt(mjMAX_LIMIT);
 
   int k, kmax = status->max_iterations < mjEPA_MAXITER ? status->max_iterations : mjEPA_MAXITER;
   for (k = 0; k < kmax; k++) {
-    pface = face;
-
     // find the face closest to the origin (lower bound for penetration depth)
+    face = NULL;
     lower2 = mjMAX_LIMIT;
     for (int i = 0; i < pt->nmap; i++) {
       if (pt->map[i]->dist2 < lower2) {
@@ -1656,35 +1667,44 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
       }
     }
 
-    // face not valid, return previous face
+    // face not valid, return best face found so far
     if (lower2 > upper2 || !face) {
-      face = pface;
+      face = best_face;
+      if (!face) {
+        status->epa_status = mjEPA_NOCONTACT;
+      }
       break;
     }
 
     // check if lower bound is 0
-    if (lower2 <= 0) {
+    if (lower2 == 0) {
       mju_warning("EPA: origin lies on affine hull of face");
       break;
     }
 
     // compute support point w from the closest face's normal
-    mjtNum lower = mju_sqrt(lower2);
-    int wi = epaSupport(pt, obj1, obj2, face->v, lower);
+    mjtNum vnorm = mju_sqrt(mju_abs(lower2));
+    mjtNum lower = lower2 >= 0 ? vnorm : -vnorm;
+    int wi = epaSupport(pt, obj1, obj2, face->v, vnorm);
     const Vertex* w = pt->verts + wi;
-    mjtNum upper_k = dot3(face->v, w->vert) / lower;  // upper bound for kth iteration
+    mjtNum upper_k = dot3(face->v, w->vert) / vnorm;  // upper bound for kth iteration
     if (upper_k < upper) {
       upper = upper_k;
-      upper2 = upper * upper;
-    }
-    if (upper_k - lower < tolerance) {
-      // when GJK terminates within tolerance for separated geoms, the origin can lie slightly
-      // outside the initial polytope, making face->v point away from the Minkowski difference
-      // so upper < lower on the first iteration
-      if (k == 0 && upper < lower - tolerance) {
-        face = NULL;
-        status->epa_status = mjEPA_NOCONTACT;
+      if (upper > 0) {
+        mjtNum upper_max = upper + mjMINEPATOL * (1 + upper);
+        upper2 = upper_max < sqrt_max ? upper_max * upper_max : mjMAX_LIMIT;
       }
+    }
+    if (lower >= 0 && (!best_face || upper_k < best_upper)) {
+      best_upper = upper_k;
+      best_face = face;
+    }
+    if (upper <= 0) {
+      face = NULL;
+      status->epa_status = mjEPA_NOCONTACT;
+      break;
+    }
+    if (lower >= 0 && upper_k - lower < tolerance) {
       break;
     }
 
@@ -1726,6 +1746,10 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
       break;
     }
 
+    // allow small numerical slack on lower2 so rounding in projectOriginPlane does not drop faces
+    mjtNum lower_min = lower - mjMINEPATOL * (1 + vnorm);
+    mjtNum lower2_min = lower_min > 0 ? lower_min * lower_min : 0;
+
     // attach new faces around the horizon
     for (int i=0; i < nedges; i++) {
       int prev = nfaces + (i == 0 ? nedges - 1 : i - 1);
@@ -1738,18 +1762,16 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
       int v1 = hznVerts[hznEdge];
       int v2 = hznVerts[(hznEdge + 1) % 3];
       hznFace->adj[hznEdge] = cur;
-      mjtNum dist2 = attachFace(pt, wi, v2, v1, prev, hznIndex, next);
-
-      // degenerate face, stop expanding and use current face
-      if (dist2 == 0) {
+      if (attachFace(pt, wi, v2, v1, prev, hznIndex, next) == 0) {
         pt->nmap = 0;
         break;
       }
 
       // store face in map
-      if (dist2 >= lower2 && dist2 <= upper2) {
+      Face* newFace = &pt->faces[pt->nfaces - 1];
+      if (newFace->dist2 <= upper2 && (lower2 < 0 || newFace->dist2 >= lower2_min)) {
         int idx = pt->nmap++;
-        pt->map[idx] = &pt->faces[pt->nfaces - 1];
+        pt->map[idx] = newFace;
         pt->map[idx]->index = idx;
       }
     }
@@ -1757,13 +1779,24 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
 
     // no face candidates left
     if (!pt->nmap) {
+      face = best_face;
+      if (!face) {
+        status->epa_status = mjEPA_NOCONTACT;
+      }
       break;
     }
   }
 
   status->epa_iterations = k;
+  if (face && face->dist2 < 0) {
+    face = NULL;
+    status->epa_status = mjEPA_NOCONTACT;
+  }
   if (face) {
     status->dist[0] = epaWitness(pt, face, status->x1, status->x2);
+    if (status->dist[0] < 0) {
+      scl3(status->normal, face->v, -1 / status->dist[0]);
+    }
     status->nx = 1;
     int verts[3] = EPA_VERT_EXPAND(face->verts);
     copySimplex(pt, obj1, obj2, verts, 3);
@@ -1793,8 +1826,21 @@ static inline void hull4(int res[4], const mjtNum* hull, int nhull) {
   res[0] = 0, res[1] = 1, res[2] = 2, res[3] = 3;
   mjtNum m = area4(hull, a, b, c, d), m_next;
   for (; a < nhull; a++) {
+    // keep a, b, c, d distinct and in cyclic order
+    if (b == a) {
+      b = (b + 1) % nhull;
+      if (c == b) {
+        c = (c + 1) % nhull;
+        if (d == c) {
+          d = (d + 1) % nhull;
+        }
+      }
+    }
     while (1) {
       int d_next = (d + 1) % nhull;
+      if (d_next == a) {
+        break;
+      }
       m_next = area4(hull, a, b, c, d_next);
       if (m_next <= m) {
         break;
@@ -1803,6 +1849,9 @@ static inline void hull4(int res[4], const mjtNum* hull, int nhull) {
       res[0] = a, res[1] = b, res[2] = c, res[3] = d;
       while (1) {
         int c_next = (c + 1) % nhull;
+        if (c_next == d) {
+          break;
+        }
         m_next = area4(hull, a, b, c_next, d);
         if (m_next <= m) {
           break;
@@ -1812,21 +1861,15 @@ static inline void hull4(int res[4], const mjtNum* hull, int nhull) {
       }
       while (1) {
         int b_next = (b + 1) % nhull;
+        if (b_next == c) {
+          break;
+        }
         m_next = area4(hull, a, b_next, c, d);
         if (m_next <= m) {
           break;
         }
         b = b_next, m = m_next;
         res[0] = a, res[1] = b, res[2] = c, res[3] = d;
-      }
-    }
-    if (b == a) {
-      b = (b + 1) % nhull;
-      if (c == b) {
-        c = (c + 1) % nhull;
-        if (d == c) {
-          d = (d + 1) % nhull;
-        }
       }
     }
   }
@@ -1857,23 +1900,135 @@ static int halfspace(const mjtNum a[3], const mjtNum n[3], const mjtNum p[3]) {
 
 
 // compute witness points on face (given by point p and normal n) from clipped vertex
-static inline mjtNum witnessOnFace(mjtNum w1[3], mjtNum w2[3], const mjtNum v[3],
-                                   const mjtNum* p, const mjtNum n[3], const mjtNum dir[3]) {
+static inline mjtNum witnessOnFace(mjtNum* restrict w1, mjtNum* restrict w2,
+                                   const mjtNum* restrict v, const mjtNum* restrict p,
+                                   const mjtNum* restrict n, const mjtNum* restrict dir) {
   mjtNum d[3] = {v[0] - p[0], v[1] - p[1], v[2] - p[2]};
-  addScl3(w1, v, n, -dot3(d, n));
-  sub3(d, w1, v);
-  mjtNum dist = dot3(d, dir);
+  mjtNum dn = dot3(d, n);
+  addScl3(w1, v, n, -dn);
+  mjtNum dist = -dn * dot3(n, dir);
   addScl3(w2, w1, dir, -dist);
   return dist;
 }
 
 
+// return parameter t in [0, 1] where segment PQ intersects plane (p, pn), or mjMAXVAL if parallel
+static inline mjtNum planeIntersect(const mjtNum p[3], const mjtNum pn[3],
+                                    const mjtNum P[3], const mjtNum Q[3]) {
+  mjtNum dP[3], dQ[3];
+  sub3(dP, P, p);
+  sub3(dQ, Q, p);
+  mjtNum distP = dot3(dP, pn);
+  mjtNum distQ = dot3(dQ, pn);
+  mjtNum denom = distP - distQ;
+  if (denom == 0) {
+    return mjMAXVAL;
+  }
+  mjtNum t = distP / denom;
+  // clamp t to [0, 1]
+  return t < 0 ? 0 : (t > 1 ? 1 : t);
+}
+
+
+// prune vertices with distance from face1 exceeding margin in place, return count kept
+static inline int pruneMargin(mjtNum* verts, int nverts, const mjtNum face1[3],
+                              const mjtNum n[3], mjtNum margin) {
+  int cnt = 0;
+  for (int i = 0; i < nverts; i++) {
+    mjtNum diff[3];
+    sub3(diff, verts + 3*i, face1);
+    if (dot3(diff, n) <= margin) {
+      if (cnt != i) {
+        copy3(verts + 3*cnt, verts + 3*i);
+      }
+      cnt++;
+    }
+  }
+  return cnt;
+}
+
+
+// clip a 2-vertex edge against a convex polygon (or plane if nface1 == 0),
+// return number of contacts written
+static inline int edgeClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
+                           const mjtNum* face1, int nface1, const mjtNum* edge,
+                           const mjtNum n[3], const mjtNum dir[3], mjtNum margin) {
+  if (nface1 != 0 && nface1 < 3) {
+    return 0;
+  }
+  mjtNum clipped[6];
+  copy3(clipped + 0, edge + 0);
+  copy3(clipped + 3, edge + 3);
+
+  // loop over each edge of the face
+  for (int i = 0; i < nface1; i++) {
+    const mjtNum* P = face1 + 3*i;
+    const mjtNum* Q = face1 + 3*((i + 1 < nface1) ? i + 1 : 0);
+    mjtNum pn[3];
+    planeNormal(pn, P, Q, n);
+
+    // determine if clipped endpoints are in the halfspace of the clipping edge
+    int inside1 = halfspace(P, pn, clipped + 0);
+    int inside2 = halfspace(P, pn, clipped + 3);
+
+    // edge entirely outside the clipping edge, no contacts
+    if (!inside1 && !inside2) {
+      return 0;
+    }
+
+    // edge entirely inside the clipping edge, keep as is
+    if (inside1 && inside2) {
+      continue;
+    }
+
+    // replace the outside endpoint with the intersection with the clipping edge
+    mjtNum t = planeIntersect(P, pn, clipped + 0, clipped + 3);
+    if (t != mjMAXVAL) {
+      mjtNum PQ[3];
+      sub3(PQ, clipped + 3, clipped + 0);
+      addScl3(inside1 ? clipped + 3 : clipped + 0, clipped + 0, PQ, t);
+    }
+  }
+
+  // prune endpoints beyond margin
+  int nclipped = pruneMargin(clipped, 2, face1, n, margin);
+
+  // collapse coincident endpoints to one contact
+  if (nclipped == 2) {
+    mjtNum diff[3];
+
+    // bound ULP scale by max of edge length and world coordinate magnitudes
+    mjtNum s0 = dot3(clipped + 0, clipped + 0);
+    mjtNum s1 = dot3(clipped + 3, clipped + 3);
+    sub3(diff, edge + 3, edge + 0);
+    mjtNum len2 = dot3(diff, diff);
+
+    // take max of s0, s1, and edge length
+    mjtNum scale2 = s0 > s1 ? s0 : s1;
+    scale2 = scale2 > len2 ? scale2 : len2;
+
+    sub3(diff, clipped + 3, clipped + 0);
+    if (dot3(diff, diff) <= mjCLIPTOL2 * scale2) {
+      nclipped = 1;
+    }
+  }
+
+  // write witness points and distances
+  nclipped = (nclipped < nconmax) ? nclipped : nconmax;
+  for (int i = 0; i < nclipped; i++) {
+    mjtNum d = witnessOnFace(x1 + 3*i, x2 + 3*i, clipped + 3*i, face1, n, dir);
+    if (dist) dist[i] = d;
+  }
+  return nclipped;
+}
+
+
 // clip a polygon against another polygon, return number of contacts written
-static int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
-                       const mjtNum* face1, int nface1,
-                       const mjtNum* face2, int nface2, const mjtNum n[3],
-                       const mjtNum dir[3], mjtNum* buffer, int npolygonmax,
-                       mjtNum margin) {
+static inline int polygonClip(mjtNum* restrict x1, mjtNum* restrict x2, mjtNum* restrict dist,
+                              int nconmax, const mjtNum* restrict face1, int nface1,
+                              const mjtNum* restrict face2, int nface2, const mjtNum* restrict n,
+                              const mjtNum* restrict dir, mjtNum* restrict buffer, int npolygonmax,
+                              mjtNum margin) {
   // clipping face needs to be at least a triangle, or a plane (nface1 == 0)
   if (nface1 != 0 && nface1 < 3) {
     return 0;
@@ -1904,7 +2059,6 @@ static int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
       // get edge PQ of the polygon
       const mjtNum* P = polygon + 3*i;
       const mjtNum* Q = (i < npolygon - 1) ? polygon + 3*(i+1) : polygon;
-      mjtNum PQ[3] = {Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]};
 
       // determine if P and Q are in the halfspace of the clipping edge
       int inside1 = halfspace(face1 + e, pn + e, P);
@@ -1922,16 +2076,11 @@ static int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
       }
 
       // add new vertex to clipped polygon where PQ intersects the clipping edge
-      mjtNum dP[3] = {P[0] - face1[e], P[1] - face1[e+1], P[2] - face1[e+2]};
-      mjtNum dQ[3] = {Q[0] - face1[e], Q[1] - face1[e+1], Q[2] - face1[e+2]};
-      mjtNum distP = dot3(dP, pn + e);
-      mjtNum distQ = dot3(dQ, pn + e);
-      mjtNum denom = distP - distQ;
-      if (denom != 0) {
-        mjtNum t = distP / denom;
-        if (t >= 0 && t <= 1) {
-          addScl3(clipped + 3*nclipped++, P, PQ, t);
-        }
+      mjtNum t = planeIntersect(face1 + e, pn + e, P, Q);
+      if (inside1 ? (t > 0 && t <= 1) : (t >= 0 && t < 1)) {
+        mjtNum PQ[3];
+        sub3(PQ, Q, P);
+        addScl3(clipped + 3*nclipped++, P, PQ, t);
       }
 
       // add Q as PQ is now back inside the clipping edge
@@ -1949,18 +2098,7 @@ static int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
   }
 
   // prune out vertices with distance from the face exceeding margin
-  int m = npolygon;
-  npolygon = 0;
-  for (int i = 0; i < m; i++) {
-    mjtNum diff[3];
-    sub3(diff, polygon + 3*i, face1);
-    if (dot3(diff, n) <= margin) {
-      if (npolygon != i) {
-        copy3(polygon + 3*npolygon, polygon + 3*i);
-      }
-      npolygon++;
-    }
-  }
+  npolygon = pruneMargin(polygon, npolygon, face1, n, margin);
 
   if (npolygon < 1) {
     return 0;
@@ -1977,32 +2115,6 @@ static int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
     return 4;
   }
 
-  // if the face is an edge, remove potential duplicates
-  if (nface2 == 2 && npolygon > 2) {
-    // find the two most distant vertices in the polygon
-    int best1 = 0, best2 = 1;
-    mjtNum d = 0;
-    for (int i = 0; i < npolygon; i++) {
-      for (int j = i + 1; j < npolygon; j++) {
-        mjtNum diff[3];
-        sub3(diff, polygon + 3*j, polygon + 3*i);
-        mjtNum d2 = dot3(diff, diff);
-        if (d2 > d) {
-          d = d2;
-          best1 = i;
-          best2 = j;
-        }
-      }
-    }
-    mjtNum d0 = witnessOnFace(x1, x2, polygon + 3*best1, face1, n, dir);
-    mjtNum d1 = witnessOnFace(x1 + 3, x2 + 3, polygon + 3*best2, face1, n, dir);
-    if (dist) {
-      dist[0] = d0;
-      dist[1] = d1;
-    }
-    return 2;
-  }
-
   // no pruning needed (cap to max contacts)
   npolygon = (npolygon < nconmax) ? npolygon : nconmax;
   for (int i = 0; i < npolygon; i++) {
@@ -2017,14 +2129,17 @@ static int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
 static inline void globalcoord(mjtNum res[3], const mjtNum mat[9], const mjtNum pos[3],
                               mjtNum l1, mjtNum l2, mjtNum l3) {
   // perform mat * (l1, l2, l3) + pos
-  res[0] = mat[0]*l1 + mat[1]*l2 + mat[2]*l3;
-  res[1] = mat[3]*l1 + mat[4]*l2 + mat[5]*l3;
-  res[2] = mat[6]*l1 + mat[7]*l2 + mat[8]*l3;
+  mjtNum r0 = mat[0]*l1 + mat[1]*l2 + mat[2]*l3;
+  mjtNum r1 = mat[3]*l1 + mat[4]*l2 + mat[5]*l3;
+  mjtNum r2 = mat[6]*l1 + mat[7]*l2 + mat[8]*l3;
   if (pos) {
-    res[0] += pos[0];
-    res[1] += pos[1];
-    res[2] += pos[2];
+    r0 += pos[0];
+    r1 += pos[1];
+    r2 += pos[2];
   }
+  res[0] = r0;
+  res[1] = r1;
+  res[2] = r2;
 }
 
 
@@ -2333,25 +2448,33 @@ static inline int cylinderEdge(mjtNum res[6], const mjCCDObj* obj, const mjtNum 
 }
 
 
-// recover edge of a capsule from witness point
-static int capsuleEdgeNormals(mjtNum res[3], mjtNum endverts[3], const mjCCDObj* obj,
-                              mjtNum v[3], const mjtNum w[3]) {
+// recover axis normal of a capsule
+static inline int capsuleEdgeNormals(mjtNum res[3], const mjCCDObj* obj) {
   res[0] = obj->mat[2];
   res[1] = obj->mat[5];
   res[2] = obj->mat[8];
-
-  mjtNum tmp[3];
-  sub3(tmp, w, obj->pos);
-  mjtNum pr = dot3(tmp, res);
-  mjtNum length = obj->size[1];
-  addScl3(v, w, res, -pr - length);
-  addScl3(endverts, w, res, -pr + length);
   return 1;
 }
 
 
+// recover contact edge of a capsule from a colliding geom face normal
+static inline int capsuleEdge(mjtNum res[6], const mjCCDObj* obj, const mjtNum normal[3]) {
+  mjtNum radius = obj->size[0];
+  mjtNum halflen = obj->size[1];
+  mjtNum axis[3] = {obj->mat[2], obj->mat[5], obj->mat[8]};
+
+  // offset capsule axis along -normal by radius so endpoints lie on the capsule surface
+  // facing the colliding plane and exert zero axial torque along axis
+  mjtNum center[3];
+  addScl3(center, obj->pos, normal, -radius);
+  addScl3(res + 0, center, axis, -halflen);
+  addScl3(res + 3, center, axis, halflen);
+  return 2;
+}
+
+
 // recover face of a cylinder (approximated as a 16-gon) from its index
-static int cylinderFace(mjtNum res[48], const mjCCDObj* obj, int idx) {
+static int cylinderFace(mjtNum* restrict res, const mjCCDObj* restrict obj, int idx) {
   static const mjtNum cos_16[16] = {
     1.000000000000000,  0.923879532511287,  0.707106781186548,  0.382683432365090,
     0.000000000000000, -0.382683432365090, -0.707106781186547, -0.923879532511287,
@@ -2366,11 +2489,15 @@ static int cylinderFace(mjtNum res[48], const mjCCDObj* obj, int idx) {
   };
 
   // compute 16-gon cylinder face (size[0]: radius, size[1]: half-length)
+  const mjtNum* restrict mat = obj->mat;
+  const mjtNum* restrict pos = obj->pos;
+  mjtNum r = obj->size[0];
   mjtNum sgn = idx ? -1.0 : 1.0;
+  mjtNum hz = sgn * obj->size[1];
   for (int i = 0; i < 16; i++) {
-    mjtNum x = cos_16[i] * obj->size[0];
-    mjtNum y = -sin_16[i] * obj->size[0] * sgn;  // use sgn for correct orientation
-    globalcoord(res + 3*i, obj->mat, obj->pos, x, y, sgn * obj->size[1]);
+    mjtNum x = cos_16[i] * r;
+    mjtNum y = -sin_16[i] * r * sgn;  // use sgn for correct orientation
+    globalcoord(res + 3*i, mat, pos, x, y, hz);
   }
   return 16;
 }
@@ -2488,24 +2615,31 @@ static inline int alignedFaces(int res[2], const mjtNum* v, int nv,
 }
 
 
-// find two normals that are perpendicular to each other within a tolerance, return 1 if found
+// find a face normal aligned with dir (within face_tol) and an edge perpendicular to it
 static inline int alignedFaceEdge(int res[2], const mjtNum* edge, int nedge,
-                                  const mjtNum* face, int nface, const mjtNum dir[3]) {
+                                  const mjtNum* face, int nface, const mjtNum dir[3],
+                                  mjtNum face_tol) {
+  mjtNum dir_tol = face_tol * norm3(dir);
+  mjtNum best = dir_tol > mjMINVAL ? dir_tol : mjMINVAL;
+  int found = 0;
   for (int i = 0; i < nface; i++) {
-    // ignore faces pointing away from the collision direction (negative dot product)
-    if (dot3(face + 3*i, dir) <= mjMINVAL) {
+    // ignore faces not aligned with the collision direction
+    mjtNum d = dot3(face + 3*i, dir);
+    if (d <= best) {
       continue;
     }
 
     for (int j = 0; j < nedge; j++) {
       if (mju_abs(dot3(edge + 3*j, face + 3*i)) < mjEDGE_TOL) {
+        best = d;
         res[0] = j;
         res[1] = i;
-        return 1;
+        found = 1;
+        break;
       }
     }
   }
-  return 0;
+  return found;
 }
 
 
@@ -2634,7 +2768,7 @@ static int hfieldFace(mjtNum* res, const mjCCDObj* obj, int ind) {
 
 // compute possible edge normals of a geom
 static inline int geomEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const mjCCDObj* obj,
-                                  mjtNum* triface, const int* trifacei, const mjtNum* x) {
+                                  mjtNum* triface, const int* trifacei) {
   if (obj->geom_type == mjGEOM_BOX) {
     return boxEdgeNormals(res, endverts, dim, obj, triface, trifacei);
   } else if (obj->geom_type == mjGEOM_MESH) {
@@ -2644,16 +2778,17 @@ static inline int geomEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const 
   } else if (obj->geom_type == mjGEOM_CYLINDER) {
     return cylinderEdgeNormals(res, dim, obj);
   } else if (obj->geom_type == mjGEOM_CAPSULE) {
-    return capsuleEdgeNormals(res, endverts, obj, triface, x);
+    return capsuleEdgeNormals(res, obj);
   }
   return 0;
 }
 
 
 // compute multiple contacts from GJK/EPA support vertices, assuming 1 initial contact in x1, x2
-// return number of contacts
+// return number of contacts; if normal_out is non-NULL, uses it as initial direction and updates it
 int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjtNum* dist,
-                     int nconmax, int nmeshdegmax, int npolygonmax, uint8_t* buffer) {
+                     mjtNum* normal_out, int nconmax, int nmeshdegmax, int npolygonmax,
+                     uint8_t* buffer) {
   if ((obj1->geom_type != mjGEOM_PLANE && obj1->nsupp < 1) ||
       (obj2->geom_type != mjGEOM_PLANE && obj2->nsupp < 1)) {
     return 1;
@@ -2733,6 +2868,9 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
     dir[1] = obj2->mat[5];
     dir[2] = obj2->mat[8];
     scl3(dir_neg, dir, -1.0);
+  } else if (normal_out) {
+    copy3(dir_neg, normal_out);
+    scl3(dir, normal_out, -1.0);
   } else {
     sub3(dir, x2, x1);
     sub3(dir_neg, x1, x2);
@@ -2775,14 +2913,14 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
     }
     for (int k = 0; k < 2; k++) {
       if (order[k] == 1 && nface1 < 3 && nnorms2) {
-        int nedge = geomEdgeNormals(edge, endverts, nface1, obj1, triface1, triface1i, x1);
-        if (alignedFaceEdge(res, edge, nedge, n2, nnorms2, dir)) {
+        int nedge = geomEdgeNormals(edge, endverts, nface1, obj1, triface1, triface1i);
+        if (alignedFaceEdge(res, edge, nedge, n2, nnorms2, dir, face_tol)) {
           edgecon1 = 1;
           break;
         }
       } else if (order[k] == 2 && nface2 < 3 && nnorms1) {
-        int nedge = geomEdgeNormals(edge, endverts, nface2, obj2, triface2, triface2i, x2);
-        if (alignedFaceEdge(res, edge, nedge, n1, nnorms1, dir_neg)) {
+        int nedge = geomEdgeNormals(edge, endverts, nface2, obj2, triface2, triface2i);
+        if (alignedFaceEdge(res, edge, nedge, n1, nnorms1, dir_neg, face_tol)) {
           edgecon2 = 1;
           break;
         }
@@ -2801,6 +2939,8 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
       if (!nface1) {
         return 1;
       }
+    } else if (obj1->geom_type == mjGEOM_CAPSULE) {
+      nface1 = capsuleEdge(face1, obj1, n2 + 3*j);
     } else {
       copy3(face1, triface1);
       copy3(face1 + 3, endverts + 3*i);
@@ -2831,6 +2971,8 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
       if (!nface2) {
         return 1;
       }
+    } else if (obj2->geom_type == mjGEOM_CAPSULE) {
+      nface2 = capsuleEdge(face2, obj2, n1 + 3*j);
     } else {
       copy3(face2, triface2);
       copy3(face2 + 3, endverts + 3*i);
@@ -2853,35 +2995,53 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
   // normal direction for witness recovery and contact inflation
   mjtNum wit_dir[3], normal[3];
 
-  // remaining uninflated margins (capsule edges are already inflated via x1/x2)
-  mjtNum margin1 = (hasShapeMargin(obj1) && obj1->geom_type != mjGEOM_CAPSULE) ? obj1->margin/2 : 0;
-  mjtNum margin2 = (hasShapeMargin(obj2) && obj2->geom_type != mjGEOM_CAPSULE) ? obj2->margin/2 : 0;
+  // remaining uninflated margins
+  mjtNum margin1 = hasShapeMargin(obj1) ? obj1->margin/2 : 0;
+  mjtNum margin2 = hasShapeMargin(obj2) ? obj2->margin/2 : 0;
   mjtNum margin = margin1 + margin2;
 
-  int nx;
+  int swap = 0;  // whether to swap geom1 and geom2 for polygonClip
+  const mjtNum* clip_n;  // normal of the clipping plane
+
   if (edgecon1 || obj2->geom_type == mjGEOM_PLANE) {
     // face1 is an edge or face2 is a plane; clip face1 against face2
     scl3(wit_dir, n2 + 3*j, -1.0);
     copy3(normal, wit_dir);
-    nx = polygonClip(x2, x1, dist, nconmax, face2, nface2, face1, nface1, n2 + 3*j, wit_dir,
-                     polygon, npolygonmax, margin);
+    swap = 1;
+    clip_n = n2 + 3*j;
   } else if (edgecon2 || obj1->geom_type == mjGEOM_PLANE) {
     // face2 is an edge or face1 is a plane; clip face2 against face1
     int ind = edgecon2 ? j : i;
     scl3(wit_dir, n1 + 3*ind, -1.0);
     copy3(normal, n1 + 3*ind);
-    nx = polygonClip(x1, x2, dist, nconmax, face1, nface1, face2, nface2, n1 + 3*ind, wit_dir,
-                     polygon, npolygonmax, margin);
+    clip_n = n1 + 3*ind;
   } else {
     // face-face collision
     copy3(wit_dir, n2 + 3*j);
     scl3(normal, n2 + 3*j, -1.0);
-    nx = polygonClip(x1, x2, dist, nconmax, face1, nface1, face2, nface2, n1 + 3*i, wit_dir,
-                     polygon, npolygonmax, margin);
+    clip_n = n1 + 3*i;
+  }
+
+  mjtNum* clip_x1 = swap ? x2 : x1;
+  mjtNum* clip_x2 = swap ? x1 : x2;
+  const mjtNum* clip_face1 = swap ? face2 : face1;
+  const mjtNum* clip_face2 = swap ? face1 : face2;
+  int clip_nface1 = swap ? nface2 : nface1;
+  int clip_nface2 = swap ? nface1 : nface2;
+  int nx;
+  if (clip_nface2 == 2) {
+    nx = edgeClip(clip_x1, clip_x2, dist, nconmax, clip_face1, clip_nface1, clip_face2,
+                  clip_n, wit_dir, margin);
+  } else {
+    nx = polygonClip(clip_x1, clip_x2, dist, nconmax, clip_face1, clip_nface1, clip_face2,
+                     clip_nface2, clip_n, wit_dir, polygon, npolygonmax, margin);
   }
 
   if (nx > 0) {
     inflate(nx, x1, x2, dist, margin1, margin2, normal);
+    if (normal_out) {
+      copy3(normal_out, normal);
+    }
     return nx;
   }
   return 1;
@@ -2909,8 +3069,6 @@ static size_t epaBufferLayout(Polytope* pt, uint8_t* buffer, int iterations) {
   }
   return total;
 }
-
-
 // return size in bytes of the buffer needed for mjc_ccd for a given number of iterations
 size_t mjc_ccdSize(int npolygonmax, int nmeshdegmax, int iterations) {
   size_t epa_size = epaBufferLayout(NULL, NULL, iterations);
@@ -2940,6 +3098,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
   // setup
   obj1->center(status->x1, obj1);
   obj2->center(status->x2, obj2);
+  status->normal[0] = status->normal[1] = status->normal[2] = 0;
   status->gjk_iterations = 0;
   status->epa_iterations = 0;
   status->epa_status = mjEPA_NOCONTACT;
@@ -2994,13 +3153,16 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
 
     // shallow penetration, inflate contact
     if (status->dist[0] > status->tolerance) {
-      inflate(status->nx, status->x1, status->x2, status->dist, full_margin1, full_margin2, NULL);
+      sub3(status->normal, status->x2, status->x1);
+      mju_normalize3(status->normal);
+      inflate(status->nx, status->x1, status->x2, status->dist,
+              full_margin1, full_margin2, status->normal);
       if (status->dist[0] > status->dist_cutoff) {
         status->dist[0] = mjMAX_LIMIT;
       } else if (config->max_contacts > 1 && status->dist[0] < 0
                  && config->buffer && obj1->nsupp > 0) {
         status->nx = mjc_multicontact(obj1, obj2, status->x1, status->x2, status->dist,
-                                      status->max_contacts, config->nmeshdegmax,
+                                      status->normal, status->max_contacts, config->nmeshdegmax,
                                       config->npolygonmax, config->buffer);
         mjtNum min_dist = status->dist[0];
         for (int i = 1; i < status->nx; i++) {
@@ -3059,7 +3221,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
       // get multiple contacts if requested
       if (config->max_contacts > 1 && face) {
         status->nx = mjc_multicontact(obj1, obj2, status->x1, status->x2, status->dist,
-                                      status->max_contacts, config->nmeshdegmax,
+                                      status->normal, status->max_contacts, config->nmeshdegmax,
                                       config->npolygonmax, config->buffer);
       }
 

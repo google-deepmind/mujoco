@@ -43,7 +43,7 @@ fi
 web_dist_dir="${python_dir}/mujoco/studio/web/dist"
 mkdir -p mujoco_studio_wasm/dist
 cp "${package_dir}"/mujoco_studio_wasm/__init__.py mujoco_studio_wasm/__init__.py
-for f in index.html favicon.ico web_client.js web_client.wasm; do
+for f in index.html web_client_page.js favicon.ico web_client.js web_client.wasm; do
   if [[ ! -f "${web_dist_dir}/${f}" ]]; then
     echo "ERROR: Missing required Studio WASM artifact: ${web_dist_dir}/${f}" >&2
     exit 1

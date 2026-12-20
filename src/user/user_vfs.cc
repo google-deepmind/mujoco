@@ -304,13 +304,13 @@ VFS::Status VFS::Unmount(const FilePath& path) {
   return kInvalidProvider;
 }
 
-bool VFS::ContainsBuffer(const char* name) {
+bool VFS::ContainsBuffer(const char* name) const {
   if (name == nullptr) { return false; }
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   return mounts_.contains(name);
 }
 
-bool VFS::ContainsFile(const char* directory, const char* filename) {
+bool VFS::ContainsFile(const char* directory, const char* filename) const {
   if (filename == nullptr) { return false; }
   mujoco::user::FilePath                path(directory ? directory : "", filename);
   std::string                           key = path.StripPath().Lower().Str();
@@ -517,8 +517,9 @@ class BufferProvider : public mjpResourceProvider {
       return static_cast<int>(mujoco::user::VFS::kSuccess);
     };
     provider->open = [](mjResource* res) {
-      BufferProvider* self = (BufferProvider*)res->provider;
-      mju_encodeBase64(res->timestamp, (std::uint8_t*)&self->hash_, sizeof(self->hash_));
+      const BufferProvider* self = static_cast<const BufferProvider*>(res->provider);
+      const std::uint64_t   hash = self->Hash();
+      mju_encodeBase64(res->timestamp, reinterpret_cast<const std::uint8_t*>(&hash), sizeof(hash));
       return 1;
     };
     provider->read = [](mjResource* res, const void** out) {
@@ -536,7 +537,7 @@ class BufferProvider : public mjpResourceProvider {
       if (mju_isValidBase64(timestamp) != sizeof(std::uint64_t)) { return 1; }
       std::uint64_t test = 0;
       mju_decodeBase64((std::uint8_t*)&test, timestamp);
-      if (self->hash_ != test) { return 1; }
+      if (self->Hash() != test) { return 1; }
       return 0;
     };
 
@@ -546,7 +547,7 @@ class BufferProvider : public mjpResourceProvider {
   }
 
  private:
-  static std::uint64_t ComputeFnv1a64(const std::vector<std::uint8_t>& bytes) {
+  static std::uint64_t ComputeFnv1a64(const std::vector<std::uint8_t>& bytes) noexcept {
     static constexpr std::uint64_t kFnvOffsetBasis = 0xcbf29ce484222325;
     static constexpr std::uint64_t kFnvPrime       = 0x100000001b3;
     if (bytes.empty()) { return 0; }
@@ -558,13 +559,17 @@ class BufferProvider : public mjpResourceProvider {
     return hash;
   }
 
+  std::uint64_t Hash() const noexcept {
+    std::call_once(hash_once_, [this]() noexcept { hash_ = ComputeFnv1a64(contents_); });
+    return hash_;
+  }
+
   BufferProvider(const char* dir, const char* filename) {
     mjp_defaultProvider(this);
 
     mujoco::user::FilePath file_path(dir ? dir : "", filename);
     path_     = file_path.StripPath().Lower();
     contents_ = mujoco::user::FileToMemory(file_path.c_str());
-    hash_     = ComputeFnv1a64(contents_);
   }
 
   BufferProvider(const char* name, const void* src, size_t n) {
@@ -574,12 +579,12 @@ class BufferProvider : public mjpResourceProvider {
       const std::uint8_t* src_bytes = static_cast<const std::uint8_t*>(src);
       contents_.assign(src_bytes, src_bytes + n);
     }
-    hash_ = ComputeFnv1a64(contents_);
   }
 
   mujoco::user::FilePath    path_;
   std::vector<std::uint8_t> contents_;
-  std::uint64_t             hash_ = 0;
+  mutable std::once_flag    hash_once_;
+  mutable std::uint64_t     hash_ = 0;
 };
 
 }  // namespace

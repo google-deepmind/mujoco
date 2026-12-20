@@ -40,6 +40,7 @@ from typing import Any
 import warnings
 
 import mujoco
+from mujoco import mjrf
 from mujoco.studio import messages
 from mujoco.studio import plugin
 from mujoco.studio import sim
@@ -204,6 +205,23 @@ class InitEvent(messages.Event):
 
 
 @dataclasses.dataclass
+class HostedGuiConfig:
+  """Per-hosted-GUI startup visibility and dock override for `studio_app.App`.
+
+  Attributes:
+    open: Optional initial visibility override (`None` keeps the plugin's own
+      default).
+    dock: Optional initial dock slot override (`'right'`, `'left'`, `'bottom'`,
+      `'profiler'`, `'floating'`, or any `ux.get_dock_nodes()` name; `None`
+      falls back to the panel's `GuiShapeHint` or
+      `Config.hosted_gui_default_dock`).
+  """
+
+  open: bool | None = None
+  dock: str | None = None
+
+
+@dataclasses.dataclass
 class Config:
   """Configures the studio_app App.
 
@@ -220,6 +238,18 @@ class Config:
   show_view_gizmo: bool = True
   show_status_bar: bool = True
   show_inspector: bool = True
+  # Per-hosted-GUI startup visibility and dock overrides keyed by name or ###id.
+  hosted_guis: dict[str, HostedGuiConfig] = dataclasses.field(
+      default_factory=dict
+  )
+  # Default dock target for hosted GUIs without an explicit dock override.
+  hosted_gui_default_dock: str = 'right'
+  # User-local .ini file path for saving/loading layout, theme, and UI state
+  # (leading '~' is expanded; '' disables user-file reads and writes).
+  ini_path: str = ux.DEFAULT_INI_PATH
+  # Optional read-only fallback .ini file (e.g. checked in after View -> Save
+  # Config) loaded when ini_path is empty, missing, or blank; never overwritten.
+  default_ini_path: str = ''
 
 
 # Sim-side plugins that back App's step control and history scrubbing UI.
@@ -265,16 +295,66 @@ class App(plugin.ViewerPlugin):
   def __init__(self, config: Config | None = None) -> None:
     install_console_hooks()
     self._model_path: str | None = None
-    self.theme = ux.load_theme()
     self.config = config or Config()
+    self._ini = ux.IniSettings(
+        self.config.ini_path, self.config.default_ini_path
+    )
+    self.theme = ux.GuiTheme.LIGHT
     self.status = 'Ready'
-    self._reset_app_state()
+    self._workspace_rect: tuple[float, float, float, float] | None = None
+    self._dock_nodes: dict[str, int] = {}
+    self._last_hosted_open: dict[str, bool] = {}
+    self._initial_hosted_open: dict[str, bool] = {}
+    self._focused_hosted_guis: set[str] = set()
+    self._floating_gui_offsets: dict[str, int] = {}
+    self.step_control_state = sim.StepControl()
+    self.ux_state = ux.UxState()
+    self._shown_ids_edit_text: str | None = None
+
+  def _apply_loaded_settings(self) -> None:
+    """Applies `[Studio][UX]` settings from `self._ini` (or defaults)."""
+    self.theme = self._ini.get_theme(ux.GuiTheme.LIGHT)
+    self.ux_state.nthread = max(0, int(self._ini.get('UX', 'nthread', 0)))
+
+  def _save_settings(self) -> None:
+    self._ini.set_theme(self.theme)
+    self._ini.set('UX', 'nthread', self.ux_state.nthread)
+    self._ini.save()
+
+  def _reset_config(self) -> None:
+    self._ini.reset()
+    # Clear cached layout state so _on_host_gui on the reset frame neither uses
+    # stale pre-reset dock IDs nor falls back to floating placement before the
+    # next frame rebuilds the dockspace.
+    self._dock_nodes.clear()
+    self._workspace_rect = None
+    self._last_hosted_open.clear()
+    self._focused_hosted_guis.clear()
+    self._floating_gui_offsets.clear()
+
+    # Update self.theme first so _on_theme skips _save_settings and leaves the
+    # reset ini file clean while still notifying listeners.
+    prev_theme = self.theme
+    self._apply_loaded_settings()
+    ux.setup_theme(self.theme)
+    if self.theme != prev_theme:
+      self.viewer.dispatch(plugin.ThemeEvent(theme=self.theme))
 
   @messages.handler(priority=messages.Priority.CRITICAL)
   def _on_viewer_init(self, _: plugin.ViewerInitEvent) -> None:
+    # Register as the viewer's single designated host plugin.
+    self.viewer.gui_host = self
     # Creating the web viewer configures the web server's logger.
     install_console_hooks()
-    self.theme = ux.load_settings(def_theme=self.theme)
+
+    # Load saved settings before notifying plugins; _on_viewer_init runs outside
+    # _send_if_changes, so forward a non-default thread count to the sim.
+    self._ini.load()
+    self._apply_loaded_settings()
+    if self.ux_state.nthread > 0:
+      self.viewer.send_to_sim(
+          messages.ThreadPoolEvent(nthread=self.ux_state.nthread)
+      )
     ux.setup_theme(self.theme)
     self.viewer.dispatch(plugin.ThemeEvent(theme=self.theme))
     self.align_camera()
@@ -282,17 +362,19 @@ class App(plugin.ViewerPlugin):
 
   def _reset_app_state(self) -> None:
     """Resets studio_app state (step control, ux)."""
+    prev_nthread = self.ux_state.nthread
     self.step_control_state = sim.StepControl()
     self.ux_state = ux.UxState()
-    self._shown_ids_edit_text: str | None = None
-    if self._viewer is not None:
-      self.align_camera()
+    self.ux_state.nthread = prev_nthread
+    self._shown_ids_edit_text = None
+    self.align_camera()
 
   def _reload_app_state(self, model: mujoco.MjModel) -> None:
     """Reloads studio_app state, keeping step control, speed, and camera."""
     old = self.ux_state
     self.ux_state = ux.UxState()
     self.ux_state.speed_index = old.speed_index
+    self.ux_state.nthread = old.nthread
     camera = self.viewer.camera
     tracks_missing_body = (
         camera.type == int(mujoco.mjtCamera.mjCAMERA_TRACKING)
@@ -374,6 +456,9 @@ class App(plugin.ViewerPlugin):
     if inputs.handle_vis_options_keyboard_events(
         self.viewer.vis_options, is_freecam_wasd
     ):
+      return
+
+    if inputs.handle_draw_mode_keyboard_events(self.viewer, is_freecam_wasd):
       return
 
     if inputs.handle_miscellaneous_keyboard_events(self):
@@ -654,12 +739,92 @@ class App(plugin.ViewerPlugin):
     window = self.viewer.status_bar_window
     return window[3] if window is not None else 0.0
 
+  def _hosted_gui_config(self, gui: plugin.HostedGui) -> HostedGuiConfig | None:
+    """Returns the `HostedGuiConfig` matching `gui` by name or ###id."""
+    return self.config.hosted_guis.get(gui.name) or self.config.hosted_guis.get(
+        gui.id
+    )
+
+  def _hosted_gui_dock_slot(self, gui: plugin.HostedGui) -> str:
+    """Returns the initial dock slot name for `gui`."""
+    # Explicit Config override wins; otherwise map shape_hint, else default.
+    cfg = self._hosted_gui_config(gui)
+    if cfg is not None and cfg.dock is not None:
+      return cfg.dock
+    if gui.shape_hint in (
+        plugin.GuiShapeHint.TALL,
+        plugin.GuiShapeHint.SQUARE,
+    ):
+      return 'right'
+    if gui.shape_hint == plugin.GuiShapeHint.WIDE:
+      return 'bottom'
+    return self.config.hosted_gui_default_dock
+
+  def _build_hosted_gui(
+      self, event: messages.HostGuiEvent, gui: plugin.HostedGui
+  ) -> None:
+    """Hosts a plugin `HostedGui` in a Studio docked or floating window."""
+    if not gui.open:
+      return
+
+    # Resolve the target dock slot (override, shape hint, or default).
+    slot = self._hosted_gui_dock_slot(gui)
+    dock_id = self._dock_nodes.get(slot, 0)
+
+    # Apply initial dock or cascaded floating position using FirstUseEver so
+    # user rearrangements saved in the .ini file always win on restart.
+    if dock_id:
+      imgui.SetNextWindowDockID(dock_id, imgui.Cond.FirstUseEver)
+      # Bring newly docked hosted panels to front once so they do not start
+      # buried behind built-in tabs such as Inspector.
+      if gui.id not in self._focused_hosted_guis:
+        self._focused_hosted_guis.add(gui.id)
+        imgui.SetNextWindowFocus()
+    elif self._workspace_rect is not None:
+      wx, wy, _, _ = self._workspace_rect
+      slot_index = self._floating_gui_offsets.setdefault(
+          gui.id, len(self._floating_gui_offsets)
+      )
+      offset = 12.0 + 28.0 * (slot_index % 8)
+      imgui.SetNextWindowPos(
+          imgui.Vec2(wx + offset, wy + offset), imgui.Cond.FirstUseEver
+      )
+
+    # Open the host window and run the plugin's widget callback when visible.
+    expanded, gui.open = imgui.Begin(gui.name, gui.open)
+    if expanded:
+      event.build(gui)
+    imgui.End()
+
+  def _build_host_menus_gui(self, guis: tuple[plugin.HostedGui, ...]) -> None:
+    """Appends the Plugins and Help menus to the main menu bar.
+
+    These are built while hosting rather than in `build_gui` so that the
+    Plugins menu lists the hosted GUIs managed by `studio_app.App` on this
+    frame.
+
+    Args:
+      guis: The hosted GUIs claimed by `studio_app.App` on this frame.
+    """
+    # Append to the main menu bar already started by build_gui.
+    if not imgui.BeginMainMenuBar():
+      return
+    if guis and imgui.BeginMenu('Plugins'):
+      for item in guis:
+        if imgui.MenuItem(item.name, '', item.open):
+          item.open = not item.open
+        if item.description:
+          imgui.SetItemTooltip(item.description)
+      imgui.EndMenu()
+    if imgui.BeginMenu('Help'):
+      version = f'Version {mujoco.mj_versionString()}'
+      imgui.MenuItem(version)
+      imgui.EndMenu()
+    imgui.EndMainMenuBar()
+
   def build_gui(self) -> None:
     """Emit full Studio UI."""
-    # TODO(matijak): Consider adding a PreBuildGuiEvent and moving the theme and
-    # dockspace setup below into a handler for it. That would guarantee the
-    # dockspace exists before any plugin's BuildGuiEvent handler submits
-    # windows, instead of relying on App's Priority.CRITICAL.
+    # Set up theme, dockspace, and top-level chrome before user plugins run.
     ux.setup_theme(self.theme)
     self.viewer.show_status_bar = self.config.show_status_bar
     status_bar_height = self._status_bar_bottom_inset() or (
@@ -669,11 +834,15 @@ class App(plugin.ViewerPlugin):
         show_toolbar=self.config.show_toolbar,
         status_bar_height=status_bar_height,
     )
-
-    io = imgui.GetIO()
-    if io.WantSaveIniSettings:
-      ux.save_settings(self.theme)
-      io.WantSaveIniSettings = False
+    # Cache workspace bounds and dock node aliases for _on_host_gui.
+    self._workspace_rect = workspace_rect
+    nodes = ux.get_dock_nodes()
+    self._dock_nodes = {
+        **nodes,
+        'left': nodes.get('options', 0),
+        'right': nodes.get('inspector', 0),
+        'bottom': nodes.get('console', 0),
+    }
 
     with self._send_if_changes():
       # -- Main menu bar ------------------------------------------------------
@@ -686,16 +855,9 @@ class App(plugin.ViewerPlugin):
           imgui.EndMenu()
         if imgui.BeginMenu('View'):
           if imgui.MenuItem('Save Config'):
-            ux.save_settings(self.theme)
+            self._save_settings()
           if imgui.MenuItem('Reset Config'):
-            ux.reset_config()
-            prev_theme = self.theme
-            # Update self.theme first so _on_theme skips save_settings and
-            # leaves the reset ini file clean while still notifying listeners.
-            self.theme = ux.load_settings(def_theme=ux.GuiTheme.LIGHT)
-            ux.setup_theme(self.theme)
-            if self.theme != prev_theme:
-              self.viewer.dispatch(plugin.ThemeEvent(theme=self.theme))
+            self._reset_config()
           imgui.Separator()
           if imgui.MenuItem('Options', 'Tab', self.config.show_options):
             self.config.show_options = not self.config.show_options
@@ -721,10 +883,7 @@ class App(plugin.ViewerPlugin):
           if changed:
             self.viewer.dispatch(plugin.ThemeEvent(theme=theme))
           imgui.EndMenu()
-        if imgui.BeginMenu('Help'):
-          version = f'Version {mujoco.mj_versionString()}'
-          imgui.MenuItem(version)
-          imgui.EndMenu()
+        # The Plugins and Help menus are appended by _build_host_menus_gui.
         imgui.EndMainMenuBar()
 
       # -- Tool Bar -----------------------------------------------------------
@@ -795,7 +954,13 @@ class App(plugin.ViewerPlugin):
           ux.rendering_gui(
               self.model,
               self.viewer.vis_options,
-              self.viewer.render_flags,
+          )
+          self.viewer.draw_mode = ux.render_opts_gui(
+              self.viewer.render_opts,
+              self.viewer.draw_mode,
+          )
+          self.viewer.vis_options.flags[mujoco.mjtVisFlag.mjVIS_ISLAND] = (
+              1 if self.viewer.draw_mode == mjrf.DrawMode.DRAW_MODE_ISLANDS else 0
           )
           imgui.TreePop()
         if imgui.TreeNodeEx('Visibility Groups', node_flags):
@@ -834,7 +999,10 @@ class App(plugin.ViewerPlugin):
         if imgui.TreeNodeEx('Controls', node_flags):
           with self.viewer.send_if_changes(
               lambda: messages.StateEvent.from_data(
-                  self.model, self.data, int(mujoco.mjtState.mjSTATE_CTRL)
+                  self.model,
+                  self.data,
+                  int(mujoco.mjtState.mjSTATE_CTRL),
+                  wake_ctrl=True,
               ),
           ):
             ux.controls_gui(self.model, self.data, self.viewer.vis_options)
@@ -939,10 +1107,15 @@ class App(plugin.ViewerPlugin):
       self._reload_app_state(event.model)
     else:
       self._reset_app_state()
+    # A new model replaces the sim's mjData, so reapply a saved thread count.
+    if self.ux_state.nthread > 0:
+      self.viewer.send_to_sim(
+          messages.ThreadPoolEvent(nthread=self.ux_state.nthread)
+      )
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_exit(self, _: messages.ExitEvent) -> None:
-    ux.save_settings(self.theme)
+    self._save_settings()
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_theme(self, event: plugin.ThemeEvent) -> None:
@@ -952,7 +1125,7 @@ class App(plugin.ViewerPlugin):
       return
     self.theme = event.theme
     ux.setup_theme(self.theme)
-    ux.save_settings(self.theme)
+    self._save_settings()
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_update(self, _: messages.UpdateEvent) -> None:
@@ -961,3 +1134,40 @@ class App(plugin.ViewerPlugin):
   @messages.handler(priority=messages.Priority.CRITICAL)
   def _on_build_gui(self, _: messages.BuildGuiEvent) -> None:
     self.build_gui()
+
+  @messages.handler(priority=messages.Priority.LOWEST)
+  def _on_host_gui(self, event: messages.HostGuiEvent) -> None:
+    # Claim any hosted GUIs left unclaimed by cooperating plugins.
+    hosted = event.claim_all()
+
+    # Apply the startup Config override, then any saved [Studio][Plugins] state
+    # on top of the panel's initial default, once (and again after reset).
+    for gui in hosted:
+      if gui.id not in self._last_hosted_open:
+        initial_open = self._initial_hosted_open.setdefault(gui.id, gui.open)
+        cfg = self._hosted_gui_config(gui)
+        default_open = (
+            cfg.open
+            if cfg is not None and cfg.open is not None
+            else initial_open
+        )
+        gui.open = bool(self._ini.get('Plugins', gui.id, default_open))
+        self._last_hosted_open[gui.id] = gui.open
+        self._ini.set('Plugins', gui.id, gui.open)
+
+    # Build the Plugins/Help menus first so toggles take effect on this frame.
+    self._build_host_menus_gui(hosted)
+    for gui in hosted:
+      self._build_hosted_gui(event, gui)
+      if gui.open != self._last_hosted_open[gui.id]:
+        self._last_hosted_open[gui.id] = gui.open
+        self._ini.set('Plugins', gui.id, gui.open)
+        imgui.GetIO().WantSaveIniSettings = True
+
+    # Restore pending collapsing-header state after all windows are submitted
+    # (matching C++ App::BuildGui), before honoring WantSaveIniSettings.
+    self._ini.apply_window_state_storage()
+    io = imgui.GetIO()
+    if io.WantSaveIniSettings:
+      self._save_settings()
+      io.WantSaveIniSettings = False

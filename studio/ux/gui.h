@@ -42,21 +42,6 @@ namespace mujoco::studio {
 // expand/collapse arrow.
 bool SectionHeader(const char* label, ImGuiTreeNodeFlags flags = 0, float arrow_scale = 0.55f);
 
-// Returns the default INI settings file path (~/.mujoco.ini).
-std::string GetDefaultIniPath();
-
-// Loads the GUI theme from an INI file (defaults to ~/.mujoco.ini if empty).
-GuiTheme LoadTheme(const std::string& ini_path = "", GuiTheme def_theme = GuiTheme::kLight);
-
-// Loads settings from an INI file into ImGui and returns the loaded theme.
-GuiTheme LoadSettings(const std::string& ini_path = "", GuiTheme def_theme = GuiTheme::kLight);
-
-// Saves settings (including ImGui state and theme) to an INI file.
-void SaveSettings(GuiTheme theme, const std::string& ini_path = "");
-
-// Resets configuration INI file.
-void ResetConfig(const std::string& ini_path = "");
-
 // Rescales all dock node widths by the given ratio.
 void RescaleDock(float ratio);
 
@@ -82,6 +67,21 @@ void RescaleDock(float ratio);
 // status bar is shown). Creating and positioning the "StatusBar" window is
 // owned by BeginStatusBarWindow().
 ImVec4 ConfigureDockingLayout(bool show_toolbar = true, float status_bar_height = 0.0f);
+
+// Dock node IDs created by ConfigureDockingLayout(). Fields are 0 when no
+// corresponding dock node exists in the current ImGui context.
+struct DockNodes {
+  ImGuiID root = 0;
+  ImGuiID main = 0;
+  ImGuiID options = 0;
+  ImGuiID inspector = 0;
+  ImGuiID properties = 0;
+  ImGuiID console = 0;
+  ImGuiID profiler = 0;
+};
+
+// Returns the dock node IDs from the standard Studio docking layout.
+DockNodes GetDockNodes();
 
 // logarithmically spaced real-time slow-down coefficients (percent)
 // clang-format off

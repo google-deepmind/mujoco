@@ -190,6 +190,8 @@ cc_test(
         "//:mujoco",
         "//src/engine:engine_collision",
         "//src/engine:engine_collision_convex",
+        "//src/engine:engine_core_util",
+        "//src/engine:engine_memory",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],
@@ -304,6 +306,7 @@ cc_test(
         "//src/engine:engine_derivative_fd",
         "//src/engine:engine_forward",
         "//src/engine:engine_io",
+        "//src/engine:engine_step",
         "//src/engine:engine_util_blas",
         "//src/engine:engine_util_sparse",
         "//test:fixture",
@@ -434,6 +437,26 @@ cc_test(
         "//src/engine:engine_ipc",
         "//src/engine:engine_memory",
         "//src/engine:engine_metric",
+        "//src/engine:engine_step",
+        "//test:fixture",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "engine_lengthrange_test",
+    srcs = ["engine_lengthrange_test.cc"],
+    conlyopts = ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT,
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
+    cxxopts = ["-std=c++20"],
+    deps = [
+        "//:mujoco",
+        "//src/engine:engine_lengthrange",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],
@@ -815,6 +838,8 @@ cc_test(
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
+        "//src/engine:engine_inline",
+        "//src/engine:engine_util_misc",
         "//src/engine:engine_util_sparse",
         "//test:fixture",
         "@googletest//:gtest_main",
@@ -879,6 +904,7 @@ cc_test(
     deps = [
         "//:libmujoco_hdrs",
         "//src/engine:engine_util_misc",
+        "//src/engine:engine_util_sparse",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],

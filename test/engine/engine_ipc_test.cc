@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <thread>  // NOLINT(build/c++11)
@@ -38,6 +39,7 @@
 #include "src/engine/engine_ipc.h"
 #include "src/engine/engine_memory.h"
 #include "src/engine/engine_metric.h"
+#include "src/engine/engine_step.h"
 #include "test/fixture.h"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -59,8 +61,8 @@ static mjtNum SegSeg(const mjtNum* p1, const mjtNum* p2, const mjtNum* q1,
 }
 static mjtNum GeomDist(const mjModel* m, const mjData* d, int gi,
                        const mjtNum* x, mjtNum* n) {
-  return mjc_GeomDist(m, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi, x, n,
-                      1e30);
+  return mjc_GeomDist(m, d, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi, x,
+                      n, 1e30);
 }
 static int GeomVerts(const mjModel* m, const mjData* d, int gi, mjtNum* out) {
   return mjc_GeomVerts(m, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi,
@@ -71,8 +73,19 @@ static int GeomEdges(const mjModel* m, const mjData* d, int gi, mjtNum* out) {
                        out);
 }
 
+using ::testing::HasSubstr;
 using ::testing::NotNull;
-using IpcTest = MujocoTest;
+
+class IpcTest : public MujocoTest {
+ protected:
+  void SetUp() override {
+    MujocoTest::SetUp();
+    ON_CALL(mock_warning_handler, Warn(HasSubstr("flag 'ipc' is deprecated")))
+        .WillByDefault(::testing::Return());
+  }
+};
+
+using PerFlexIpcTest = MujocoTest;
 
 static mjModel* Load(const char* xml) {
   char error[1024];
@@ -238,64 +251,6 @@ constexpr char kClothXml[] = R"(
   </worldbody>
 </mujoco>
 )";
-
-// The flag applies model-wide: every supported flex has passive contact of the
-// flag's own kind, so the penalty form is replaced rather than added to.
-// Running both applies each pair's force twice; that drove the sheets 1.9 m
-// into each other and then to NaN.
-TEST_F(IpcTest, FlagOverridesPassiveContact) {
-  static constexpr char kWith[] = R"(
-  <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="Newton" iterations="400">
-      <flag ipc="enable"/>
-    </option>
-    <worldbody>
-      <flexcomp name="lower" type="grid" dim="2" count="9 9 1" spacing=".04 .04 1"
-                radius=".004" mass=".3" pos="0 0 .2">
-        <contact selfcollide="auto" passive="true"/>
-        <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="both" damping="1e-4"/>
-        <pin id="0 8 72 80"/>
-      </flexcomp>
-      <flexcomp name="upper" type="grid" dim="2" count="5 5 1" spacing=".04 .04 1"
-                radius=".004" mass=".1" pos="0 0 .27">
-        <contact selfcollide="auto" passive="true"/>
-        <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="both" damping="1e-4"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-  std::string without(kWith);
-  for (size_t i = without.find(" passive=\"true\""); i != std::string::npos;
-       i = without.find(" passive=\"true\"")) {
-    without.erase(i, std::string(" passive=\"true\"").size());
-  }
-
-  mjModel* mw = Load(kWith);
-  mjModel* mo = Load(without.c_str());
-  mjData* dw = mj_makeData(mw);
-  mjData* do_ = mj_makeData(mo);
-
-  for (int s = 0; s < 60; s++) {
-    mj_step(mw, dw);
-    mj_step(mo, do_);
-    // the passive path must be off: no contact is excluded to it, and it
-    // publishes no rows for the metric
-    for (int i = 0; i < dw->ncon; i++) {
-      ASSERT_NE(dw->contact[i].exclude, 4) << "passive exclusion at step " << s;
-    }
-    ASSERT_EQ(dw->nefmcon, 0) << "passive rows published at step " << s;
-    ASSERT_FALSE(dw->warning[mjWARN_BADQACC].number)
-        << "diverged at step " << s;
-  }
-  for (int i = 0; i < mw->nq; i++) {
-    EXPECT_EQ(dw->qpos[i], do_->qpos[i]) << "qpos " << i << " differs";
-  }
-
-  mj_deleteData(do_);
-  mj_deleteData(dw);
-  mj_deleteModel(mo);
-  mj_deleteModel(mw);
-}
 
 // Friction under the flag is the lagged Coulomb law of passive contact, with
 // the pairs' multipliers as the normal force. A cloth on a slope (gravity is
@@ -1534,24 +1489,24 @@ TEST_F(IpcTest, RejectsIncompatibleOptions) {
 
   m->opt.integrator = mjINT_EULER;
   EXPECT_THAT(forward_error(m, d),
-              testing::HasSubstr("flag ipc requires integrator='discrete'"));
+              HasSubstr("IPC flex contact requires integrator='discrete'"));
   m->opt.integrator = mjINT_DISCRETE;
 
   m->opt.solver = mjSOL_CG;
   EXPECT_EQ(forward_error(m, d), "");
   m->opt.solver = mjSOL_PGS;
   EXPECT_THAT(forward_error(m, d),
-              testing::HasSubstr("flag ipc requires solver='Newton' or 'CG'"));
+              HasSubstr("IPC flex contact requires solver='Newton' or 'CG'"));
   m->opt.solver = mjSOL_NEWTON;
 
   m->opt.enableflags |= mjENBL_FWDINV;
   EXPECT_THAT(forward_error(m, d),
-              testing::HasSubstr("flag ipc does not support flag fwdinv"));
+              HasSubstr("IPC flex contact does not support flag fwdinv"));
   m->opt.enableflags &= ~mjENBL_FWDINV;
 
   m->opt.enableflags |= mjENBL_SLEEP;
   EXPECT_THAT(forward_error(m, d),
-              testing::HasSubstr("flag ipc does not support flag sleep"));
+              HasSubstr("IPC flex contact does not support flag sleep"));
   m->opt.enableflags &= ~mjENBL_SLEEP;
 
   EXPECT_EQ(forward_error(m, d), "");
@@ -1639,7 +1594,11 @@ TEST_F(IpcTest, NativeRowsExcludedForIpcPairs) {
 TEST_F(IpcTest, NativeRowsKeptForUnsupportedGeoms) {
   static constexpr char kModel[] = R"(
     <mujoco><option timestep="0.002" integrator="discrete" solver="Newton"><flag ipc="enable"/></option>
-      <asset><hfield name="hf" nrow="2" ncol="2" elevation="1 1 1 1" size=".2 .2 .1 .1"/></asset>
+      <asset>
+        <hfield name="hf" nrow="2" ncol="2" elevation="1 1 1 1" size=".2 .2 .1 .1"/>
+        <mesh name="boxmesh" vertex="-.2 -.2 -.1  .2 -.2 -.1  -.2 .2 -.1  .2 .2 -.1
+                                     -.2 -.2  .1  .2 -.2  .1  -.2 .2  .1  .2 .2  .1"/>
+      </asset>
       <worldbody>
         <geom name="drum" type="%s" %s/>
         <flexcomp name="sheet" type="grid" dim="2" count="9 9 1" spacing=".03 .03 1" radius=".003"
@@ -1651,7 +1610,8 @@ TEST_F(IpcTest, NativeRowsKeptForUnsupportedGeoms) {
   const char* geoms[][2] = {{"hfield", "hfield=\"hf\" pos=\"0 0 .3\""},
                             {"cylinder", "size=\".2 .1\" pos=\"0 0 .2\""},
                             {"ellipsoid", "size=\".2 .2 .1\" pos=\"0 0 .2\""},
-                            {"box", "size=\".2 .2 .1\" pos=\"0 0 .2\""}};
+                            {"box", "size=\".2 .2 .1\" pos=\"0 0 .2\""},
+                            {"sdf", "mesh=\"boxmesh\" pos=\"0 0 .2\""}};
   for (const auto& g : geoms) {
     char xml[1024];
     snprintf(xml, sizeof(xml), kModel, g[0], g[1]);
@@ -2238,6 +2198,9 @@ TEST_F(IpcTest, SparseFactorCoverage) {
 // each budgeted frame (mj_effCholSetConst and effCholReserve/effCholEnsure)
 // fits within the exact narena where its avail >= need gate first passes
 TEST_F(IpcTest, SparseFactorScratchBounds) {
+  EXPECT_CALL(mock_warning_handler, Warn(HasSubstr("flag 'ipc' is deprecated")))
+      .Times(::testing::AnyNumber())
+      .WillRepeatedly(::testing::Return());
   mock_warning_handler.ExpectWarnings("Insufficient arena memory");
   auto min_arena = [](mjModel* m, size_t lo, auto passes) {
     size_t orig = m->narena;
@@ -3515,16 +3478,13 @@ TEST_F(IpcTest, Dim1ShortSegmentCompileWarning) {
     std::ostringstream xml;
     xml << R"(
       <mujoco>
-        <option timestep="0.002" integrator="discrete" solver="Newton">
-          <flag ipc=")"
-        << ipc << R"("/>
-        </option>
+        <option timestep="0.002" integrator="discrete" solver="Newton"/>
         <worldbody>
           <flexcomp name="rope" type="direct" dim="1" radius="0.005" mass="0.02"
                     point=")"
         << pts.str() << R"(" element="0 1  1 2  2 3  3 4">
-            <contact selfcollide=")"
-        << selfcollide << R"("/>
+            <contact ipc=")"
+        << ipc << R"(" selfcollide=")" << selfcollide << R"("/>
             <edge equality="true" solref="0.004 1"/>
           </flexcomp>
         </worldbody>
@@ -3535,8 +3495,8 @@ TEST_F(IpcTest, Dim1ShortSegmentCompileWarning) {
 
   // No warning when L == 2*r, when self-collision is disabled, or without IPC.
   for (const std::string& xml :
-       {make_xml("enable", "auto", 0.01), make_xml("enable", "none", 0.008),
-        make_xml("disable", "auto", 0.008)}) {
+       {make_xml("true", "auto", 0.01), make_xml("true", "none", 0.008),
+        make_xml("false", "auto", 0.008)}) {
     mjModel* m = Load(xml.c_str());
     ASSERT_THAT(m, NotNull());
     mj_deleteModel(m);
@@ -3545,7 +3505,7 @@ TEST_F(IpcTest, Dim1ShortSegmentCompileWarning) {
   // L = 8 mm < 2*r = 10 mm with self-collision and IPC triggers compile
   // warning.
   mock_warning_handler.ExpectWarnings("rest edge length");
-  mjModel* m = Load(make_xml("enable", "auto", 0.008).c_str());
+  mjModel* m = Load(make_xml("true", "auto", 0.008).c_str());
   ASSERT_THAT(m, NotNull());
   mj_deleteModel(m);
 }
@@ -5025,6 +4985,286 @@ TEST_F(IpcTest, InterpolatedRefinementBoundedCG) {
   EXPECT_LE(it_fine, 25);
 }
 
+// Direct dim=2 stiff lightweight sheet: the elastic stiffness floor keeps
+// normal AL stiffness mu and adhesive tangential hold cmax = h*mu independent
+// of vanishing physical vertex mass (and disables cleanly under mjDSBL_SPRING).
+TEST_F(IpcTest, Direct2dElasticMassFloorVanishingMassAndSpringFlag) {
+  auto build_sheet = [&](double mass, double adhesion, double z0,
+                         double timestep, const char* elastic2d,
+                         bool edge_eq = false) {
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep=")"
+       << timestep << R"(" integrator="discrete" gravity="0 0 0"/>
+      <worldbody>
+        <geom type="plane" size="1 1 0.1"/>
+        <flexcomp name="s" type="grid" dim="2" count="3 3 1"
+          spacing="0.015 0.015 0.015" pos="0 0 )"
+       << z0 << R"(" mass=")" << mass << R"(" radius="0.001">)";
+    if (elastic2d != nullptr) {
+      ss << R"(
+          <elasticity young="3e7" poisson="0.3" thickness="4.5e-4"
+            elastic2d=")"
+         << elastic2d << R"("/>)";
+    }
+    ss << R"(
+          <contact ipc="true" selfcollide="none" adhesion=")"
+       << adhesion << R"(" gap="0.004" adhesionside="neg"/>
+          )"
+       << (edge_eq ? R"(<edge equality="true"/>)" : "") << R"(
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    return MjModelPtr(Load(ss.str().c_str()));
+  };
+
+  auto measure_shear = [&](double mass, bool disable_spring) {
+    MjModelPtr m =
+        build_sheet(mass, /*adhesion=*/14000, /*z0=*/0.001, 0.002, "both");
+    EXPECT_THAT(m.get(), NotNull());
+    if (disable_spring) m->opt.disableflags |= mjDSBL_SPRING;
+    MjDataPtr d = MakeData(m);
+    const mjtNum fx_total = static_cast<mjtNum>(0.5);
+    const int nv = m->flex_vertnum[0];
+    // Establish adhesion then apply uniform tangential pull.
+    mj_step(m.get(), d.get());
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    double x0 = 0;
+    for (int v = 0; v < nv; v++) x0 += d->flexvert_xpos[3 * v];
+    x0 /= nv;
+    for (int v = 0; v < nv; v++) {
+      d->qfrc_applied[m->body_dofadr[m->flex_vertbodyid[v]]] = fx_total / nv;
+    }
+    for (int s = 0; s < 10; s++) mj_step(m.get(), d.get());
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    double x1 = 0;
+    for (int v = 0; v < nv; v++) x1 += d->flexvert_xpos[3 * v];
+    x1 /= nv;
+    return x1 - x0;
+  };
+
+  // Dropping mass 1000x leaves tangential creep tiny and virtually unchanged.
+  double dx_heavy = measure_shear(1e-4, false);
+  double dx_light = measure_shear(1e-7, false);
+  EXPECT_GT(dx_heavy, 0.0);
+  EXPECT_LT(dx_light, 1e-4);
+  EXPECT_NEAR(dx_light, dx_heavy, MjTol(2e-6, 1e-5));
+
+  // Disabling springs removes the elastic floor and exposes soft mass-only
+  // cmax.
+  double dx_nospring = measure_shear(1e-6, true);
+  EXPECT_GT(dx_nospring, 100.0 * dx_light);
+
+  // Normal contact resolution on a slight overlap stays stiff when mass drops
+  // (without the floor, mu = omega2 * m_v is too soft to clear the overlap in
+  // one step).
+  auto measure_normal = [&](double mass, bool disable_spring) {
+    MjModelPtr m =
+        build_sheet(mass, /*adhesion=*/0, /*z0=*/0.0009, 0.0001, "both");
+    EXPECT_THAT(m.get(), NotNull());
+    if (disable_spring) m->opt.disableflags |= mjDSBL_SPRING;
+    MjDataPtr d = MakeData(m);
+    mj_step(m.get(), d.get());
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    double zmin = 1e9;
+    for (int v = 0; v < m->flex_vertnum[0]; v++) {
+      zmin = std::min(zmin, static_cast<double>(d->flexvert_xpos[3 * v + 2]));
+    }
+    return zmin;
+  };
+  double z_heavy = measure_normal(1e-5, false);
+  double z_light = measure_normal(1e-8, false);
+  double z_nospring = measure_normal(1e-8, true);
+  EXPECT_GE(z_heavy, 0.001 - MjTol(1e-6, 5e-6));
+  EXPECT_GE(z_light, 0.001 - MjTol(1e-6, 5e-6));
+  EXPECT_LT(z_nospring, 0.00095);
+
+  // elastic2d="none" and pure edge-equality flexes add no elastic floor and
+  // step cleanly.
+  auto check_no_floor = [&](const char* elastic2d, bool edge_eq) {
+    MjModelPtr m = build_sheet(1e-6, /*adhesion=*/14000, /*z0=*/0.001, 0.002,
+                               elastic2d, edge_eq);
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+    mj_step(m.get(), d.get());
+    const int nv = m->flex_vertnum[0];
+    for (int v = 0; v < nv; v++) {
+      d->qfrc_applied[m->body_dofadr[m->flex_vertbodyid[v]]] =
+          static_cast<mjtNum>(0.5) / nv;
+    }
+    for (int s = 0; s < 5; s++) mj_step(m.get(), d.get());
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    double dx = 0;
+    for (int v = 0; v < nv; v++) {
+      EXPECT_TRUE(std::isfinite(d->flexvert_xpos[3 * v]));
+      dx += d->flexvert_xpos[3 * v];
+    }
+    EXPECT_GT(dx / nv, 20.0 * dx_light);
+  };
+  check_no_floor("none", false);
+  check_no_floor(nullptr, true);
+
+  // Bending-only direct dim=2 flex contributes a positive elastic floor.
+  MjModelPtr m_bend =
+      build_sheet(1e-7, /*adhesion=*/14000, /*z0=*/0.001, 0.002, "bend");
+  ASSERT_THAT(m_bend.get(), NotNull());
+  const int nv_bend = m_bend->flex_vertnum[0];
+  auto step_bend = [&](bool dis) {
+    m_bend->opt.disableflags = dis ? mjDSBL_SPRING : 0;
+    MjDataPtr db = MakeData(m_bend);
+    mj_step(m_bend.get(), db.get());
+    for (int v = 0; v < nv_bend; v++) {
+      db->qfrc_applied[m_bend->body_dofadr[m_bend->flex_vertbodyid[v]]] =
+          static_cast<mjtNum>(0.01) / nv_bend;
+    }
+    for (int s = 0; s < 5; s++) mj_step(m_bend.get(), db.get());
+    mj_kinematics(m_bend.get(), db.get());
+    mj_flex(m_bend.get(), db.get());
+    double dx = 0;
+    for (int v = 0; v < nv_bend; v++) dx += db->flexvert_xpos[3 * v];
+    return dx / nv_bend;
+  };
+  EXPECT_LT(step_bend(false), 0.5 * step_bend(true));
+}
+
+// The direct dim=2 elastic mass floor is invariant to 3D rigid rotation of the
+// rest configuration (using rest edge lengths and scaled flex_vert0).
+TEST_F(IpcTest, Direct2dElasticMassFloorRotationInvariance) {
+  auto run_rot = [&](const std::array<double, 9>& R) {
+    auto rot = [&](double x, double y, double z) {
+      return std::array<double, 3>{R[0] * x + R[1] * y + R[2] * z,
+                                   R[3] * x + R[4] * y + R[5] * z,
+                                   R[6] * x + R[7] * y + R[8] * z};
+    };
+    std::string pts;
+    for (double lx : {-0.015, 0.0, 0.015}) {
+      for (double ly : {-0.015, 0.0, 0.015}) {
+        auto p = rot(lx, ly, 0.001);
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "%.12g %.12g %.12g ", p[0], p[1], p[2]);
+        pts += buf;
+      }
+    }
+    auto nz = rot(0, 0, 1);
+    auto tx = rot(1, 0, 0);
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option integrator="discrete" gravity="0 0 0"/>
+      <worldbody>
+        <geom type="plane" size="1 1 0.1" zaxis=")"
+       << nz[0] << " " << nz[1] << " " << nz[2] << R"("/>
+        <flexcomp name="s" type="direct" dim="2" mass="1e-6" radius="0.001"
+          point=")"
+       << pts << R"("
+          element="0 3 4 0 4 1 1 4 5 1 5 2 3 6 7 3 7 4 4 7 8 4 8 5">
+          <elasticity young="1e7" poisson="0.3" thickness="1e-3"
+            elastic2d="both"/>
+          <contact ipc="true" selfcollide="none" adhesion="14000" gap="0.004"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    MjModelPtr m(Load(ss.str().c_str()));
+    EXPECT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+    mj_step(m.get(), d.get());
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    const int nv = m->flex_vertnum[0];
+    double s0 = 0;
+    for (int v = 0; v < nv; v++) {
+      s0 += tx[0] * d->flexvert_xpos[3 * v] +
+            tx[1] * d->flexvert_xpos[3 * v + 1] +
+            tx[2] * d->flexvert_xpos[3 * v + 2];
+    }
+    s0 /= nv;
+    for (int v = 0; v < nv; v++) {
+      int da = m->body_dofadr[m->flex_vertbodyid[v]];
+      for (int c = 0; c < 3; c++) {
+        d->qfrc_applied[da + c] = static_cast<mjtNum>(0.5 * tx[c] / nv);
+      }
+    }
+    for (int s = 0; s < 10; s++) mj_step(m.get(), d.get());
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    double s1 = 0;
+    for (int v = 0; v < nv; v++) {
+      s1 += tx[0] * d->flexvert_xpos[3 * v] +
+            tx[1] * d->flexvert_xpos[3 * v + 1] +
+            tx[2] * d->flexvert_xpos[3 * v + 2];
+    }
+    return s1 / nv - s0;
+  };
+
+  std::array<double, 9> I = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  mjtNum axis[3] = {static_cast<mjtNum>(1), static_cast<mjtNum>(2),
+                    static_cast<mjtNum>(-1.5)};
+  mju_normalize3(axis);
+  mjtNum quat[4], rmat[9];
+  mju_axisAngle2Quat(quat, axis, static_cast<mjtNum>(0.93));
+  mju_quat2Mat(rmat, quat);
+  std::array<double, 9> R;
+  for (int i = 0; i < 9; i++) R[i] = static_cast<double>(rmat[i]);
+
+  double ds_id = run_rot(I);
+  double ds_rot = run_rot(R);
+  EXPECT_GT(ds_id, 0.0);
+  EXPECT_LT(ds_id, 1e-4);
+  EXPECT_NEAR(ds_rot, ds_id, MjTol(1e-7, 1e-5));
+}
+
+// The elastic mass floor adjusts contact stiffness only and does not alter
+// physical inertia or gravitational free-fall of a lightweight direct dim=2
+// sheet.
+TEST_F(IpcTest, Direct2dElasticMassFloorPreservesFreeFallInertia) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <flexcomp name="s" type="grid" dim="2" count="3 3 1"
+        spacing="0.015 0.015 0.015" pos="0 0 0.5" mass="1e-4" radius="0.001">
+        <elasticity young="1e7" poisson="0.3" thickness="4.5e-4"
+          elastic2d="both"/>
+        <contact ipc="true" selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  const int nv = m->flex_vertnum[0];
+  const double ax = 100.0;
+  for (int v = 0; v < nv; v++) {
+    int bid = m->flex_vertbodyid[v];
+    d->qfrc_applied[m->body_dofadr[bid]] =
+        m->body_mass[bid] * static_cast<mjtNum>(ax);
+  }
+  const int nsteps = 10;
+  const double h = static_cast<double>(m->opt.timestep);
+  for (int s = 0; s < nsteps; s++) mj_step(m.get(), d.get());
+  mj_kinematics(m.get(), d.get());
+  mj_flex(m.get(), d.get());
+
+  double vz_exp = -9.81 * nsteps * h;
+  double vx_exp = ax * nsteps * h;
+  double z_exp = 0.5 - 9.81 * h * h * (nsteps * (nsteps + 1) / 2.0);
+  double x_exp = ax * h * h * (nsteps * (nsteps + 1) / 2.0);
+  for (int v = 0; v < nv; v++) {
+    int da = m->body_dofadr[m->flex_vertbodyid[v]];
+    EXPECT_NEAR(d->qvel[da], vx_exp, MjTol(1e-9, 5e-3));
+    EXPECT_NEAR(d->qvel[da + 2], vz_exp, MjTol(1e-9, 5e-3));
+    EXPECT_NEAR(d->flexvert_xpos[3 * v + 2], z_exp, MjTol(1e-10, 1e-4));
+  }
+  double xmean = 0;
+  for (int v = 0; v < nv; v++) xmean += d->flexvert_xpos[3 * v];
+  EXPECT_NEAR(xmean / nv, x_exp, MjTol(1e-10, 1e-4));
+}
+
 //---------------------------------- IPC Flex Adhesion
 //---------------------------------------------
 
@@ -6217,6 +6457,1665 @@ TEST_F(IpcTest, AdhesionFlexFlexEqualPriorityUnequalRangeC1) {
              /*adh_bot=*/500.0, /*da_bot=*/0.008);
   check_case(/*adh_top=*/500.0, /*da_top=*/0.008,
              /*adh_bot=*/1000.0, /*da_bot=*/0.002);
+}
+
+// Sum vertical IPC constraint force on all free vertices of a named flex.
+double SumFlexConstraintFz(const mjModel* m, const mjData* d,
+                           const char* name) {
+  int fid = mj_name2id(m, mjOBJ_FLEX, name);
+  EXPECT_GE(fid, 0) << name;
+  if (fid < 0) return 0;
+  double fz = 0;
+  int va = m->flex_vertadr[fid], nv = m->flex_vertnum[fid];
+  for (int lv = 0; lv < nv; lv++) {
+    int bid = m->flex_vertbodyid[va + lv];
+    if (m->body_dofnum[bid] == 3) {
+      fz += d->qfrc_constraint[m->body_dofadr[bid] + 2];
+    }
+  }
+  return fz;
+}
+
+// Offset vertical qpos of all free vertices of a named flex (world-aligned).
+void SetFlexOffsetZ(const mjModel* m, mjData* d, const char* name, mjtNum dz) {
+  int fid = mj_name2id(m, mjOBJ_FLEX, name);
+  ASSERT_GE(fid, 0) << name;
+  int va = m->flex_vertadr[fid], nv = m->flex_vertnum[fid];
+  for (int lv = 0; lv < nv; lv++) {
+    int bid = m->flex_vertbodyid[va + lv];
+    if (m->body_jntnum[bid] == 3) {
+      int qa = m->jnt_qposadr[m->body_jntadr[bid] + 2];
+      d->qpos[qa] = dz;
+    }
+  }
+}
+
+// Three-layer sandwich (sticky A over sticky B over C): B blocks ghost A<->C
+// adhesion while A<->B and B<->C bonds remain intact.
+TEST_F(IpcTest, AdhesionOcclusionThreeLayerSandwich) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.0001" integrator="discrete" gravity="0 0 0"/>
+    <default>
+      <flex>
+        <contact ipc="true"/>
+      </flex>
+    </default>
+    <worldbody>
+      <flexcomp name="C" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+        pos="0 0 0" mass="0.09" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none"/>
+        <pin id="0 1 2 3 4 5 6 7 8"/>
+      </flexcomp>
+      <flexcomp name="B" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+        pos="0 0 0.001" mass="0.09" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" adhesion="4000" gap="0.004"
+          adhesionside="neg"/>
+      </flexcomp>
+      <flexcomp name="A" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+        pos="0 0 0.002" mass="0.09" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" adhesion="4000" gap="0.004"
+          adhesionside="neg"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  mjData* d = mj_makeData(m.get());
+  int fB = mj_name2id(m.get(), mjOBJ_FLEX, "B");
+  int fC = mj_name2id(m.get(), mjOBJ_FLEX, "C");
+
+  auto step_at = [&](mjtNum dz_a, mjtNum dz_b, bool enable_b, bool enable_c) {
+    m->flex_contype[fB] = enable_b ? 1 : 0;
+    m->flex_conaffinity[fB] = enable_b ? 1 : 0;
+    m->flex_contype[fC] = enable_c ? 1 : 0;
+    m->flex_conaffinity[fC] = enable_c ? 1 : 0;
+    mj_resetData(m.get(), d);
+    SetFlexOffsetZ(m.get(), d, "A", dz_a);
+    SetFlexOffsetZ(m.get(), d, "B", dz_b);
+    // Negative multiplier marks all vertices bonded without seeding repulsion.
+    for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = -1;
+    mj_step(m.get(), d);
+    return std::pair<double, double>{SumFlexConstraintFz(m.get(), d, "A"),
+                                     SumFlexConstraintFz(m.get(), d, "B")};
+  };
+
+  // At rest standoff (s_AB = s_BC = 0, s_AC = 1 mm = d_p), no A->C ghost pull.
+  auto [fz_a_rest, fz_b_rest] = step_at(0, 0, true, true);
+  EXPECT_NEAR(fz_a_rest, 0.0, MjTol(1e-9, 1e-3));
+  EXPECT_NEAR(fz_b_rest, 0.0, MjTol(1e-9, 1e-3));
+
+  // Control: removing B exposes the strong A->C bond at peak separation d_p.
+  auto [fz_a_no_b, fz_b_no_b] = step_at(0, 0, false, true);
+  EXPECT_LT(fz_a_no_b, -1.0);
+
+  // Lifting A into softening (s_AB = 1.5 mm, s_AC = 2.5 mm < 4 mm) keeps A->B
+  // equal to the two-layer (no-C) pull with no extra A->C contribution.
+  auto [fz_a_lift, fz_b_lift] =
+      step_at(static_cast<mjtNum>(0.0015), 0, true, true);
+  auto [fz_a_lift_no_c, fz_b_lift_no_c] =
+      step_at(static_cast<mjtNum>(0.0015), 0, true, false);
+  EXPECT_LT(fz_a_lift, -1.0);
+  EXPECT_GT(fz_b_lift, 1.0);
+  EXPECT_NEAR(fz_a_lift, fz_a_lift_no_c, MjTol(1e-6, 1e-3));
+
+  // Lifting A and B together (s_AB = 0, s_BC = 0.5 mm, s_AC = 1.5 mm) keeps
+  // B->C strongly bonded while A sees no A->C ghost pull.
+  auto [fz_a_both, fz_b_both] = step_at(
+      static_cast<mjtNum>(0.0005), static_cast<mjtNum>(0.0005), true, true);
+  EXPECT_LT(fz_b_both, -1.0);
+  EXPECT_NEAR(fz_a_both, 0.0, MjTol(1e-2, 1e-2));
+
+  mj_deleteData(d);
+}
+
+// A non-sticky intervening liner (priority=1, adhesion=0) lets sticky A lift
+// freely above sticky C even when all vertices carry nonzero flexvert_lambda,
+// for both dynamic and static (pinned) liners.
+TEST_F(IpcTest, AdhesionOcclusionNonStickyLiner) {
+  for (bool pin_liner : {false, true}) {
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep="0.0005" integrator="discrete" gravity="0 0 0"/>
+      <default>
+        <flex>
+          <contact ipc="true"/>
+        </flex>
+      </default>
+      <worldbody>
+        <flexcomp name="C" type="grid" count="3 3 1" spacing="0.015 0.015 0.015"
+          pos="0 0 0" mass="0.09" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both"/>
+          <contact selfcollide="none" adhesion="4000" gap="0.005"/>
+          <pin id="0 1 2 3 4 5 6 7 8"/>
+        </flexcomp>
+        <flexcomp name="B" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+          pos="0 0 0.001" mass="0.09" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both"/>
+          <contact selfcollide="none" priority="1" adhesion="0"/>
+          )"
+       << (pin_liner ? R"(<pin id="0 1 2 3 4 5 6 7 8"/>)" : "") << R"(
+        </flexcomp>
+        <flexcomp name="A" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+          pos="0 0 0.0022" mass="0.09" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both"/>
+          <contact selfcollide="none" adhesion="4000" gap="0.005"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    MjModelPtr m(Load(ss.str().c_str()));
+    ASSERT_THAT(m.get(), NotNull());
+    mjData* d = mj_makeData(m.get());
+    int fA = mj_name2id(m.get(), mjOBJ_FLEX, "A");
+    int fB = mj_name2id(m.get(), mjOBJ_FLEX, "B");
+    int va = m->flex_vertadr[fA], nva = m->flex_vertnum[fA];
+    const mjtNum az_lift = 1;  // 0.09 N total upward << A<->C ghost pull
+
+    auto run = [&](bool enable_b, mjtNum pal_val) {
+      m->flex_contype[fB] = enable_b ? 1 : 0;
+      m->flex_conaffinity[fB] = enable_b ? 1 : 0;
+      mj_resetData(m.get(), d);
+      for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = pal_val;
+      for (int lv = 0; lv < nva; lv++) {
+        int bid = m->flex_vertbodyid[va + lv];
+        d->qfrc_applied[m->body_dofadr[bid] + 2] = m->body_mass[bid] * az_lift;
+      }
+      mj_step(m.get(), d);
+      double vz = 0;
+      for (int lv = 0; lv < nva; lv++) {
+        int da = m->body_dofadr[m->flex_vertbodyid[va + lv]];
+        vz += d->qvel[da + 2];
+      }
+      return std::pair<double, double>{vz / nva,
+                                       SumFlexConstraintFz(m.get(), d, "A")};
+    };
+
+    const double expected_vz = static_cast<double>(az_lift) * m->opt.timestep;
+    for (mjtNum pal : {static_cast<mjtNum>(-1), static_cast<mjtNum>(1)}) {
+      auto [vz, fz] = run(/*enable_b=*/true, pal);
+      EXPECT_NEAR(fz, 0.0, MjTol(1e-12, 1e-6))
+          << "pin_liner=" << pin_liner << " pal=" << pal;
+      EXPECT_NEAR(vz, expected_vz, MjTol(1e-12, 1e-6))
+          << "pin_liner=" << pin_liner << " pal=" << pal;
+    }
+
+    // Control: without the liner, A is pulled downward by C despite the lift.
+    auto [vz_no_b, fz_no_b] = run(/*enable_b=*/false, static_cast<mjtNum>(-1));
+    EXPECT_LT(fz_no_b, -1.0) << "pin_liner=" << pin_liner;
+    EXPECT_LT(vz_no_b, 0.0) << "pin_liner=" << pin_liner;
+
+    mj_deleteData(d);
+  }
+}
+
+// A non-sticky flex liner occludes VERT_GEOM adhesion to a static geom below,
+// including when the static geom itself carries geom_adhesion > 0.
+TEST_F(IpcTest, AdhesionOcclusionVertGeomByFlexLiner) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.0001" integrator="discrete" gravity="0 0 0"/>
+    <default>
+      <flex>
+        <contact ipc="true"/>
+      </flex>
+    </default>
+    <worldbody>
+      <geom name="floor" type="plane" size="1 1 0.1" adhesion="0.2"
+        gap="0.005"/>
+      <flexcomp name="liner" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+        pos="0 0 0.001" mass="0.09" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" priority="1" adhesion="0"/>
+        <pin id="0 1 2 3 4 5 6 7 8"/>
+      </flexcomp>
+      <flexcomp name="tape" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+        pos="0 0 0.0022" mass="0.09" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" adhesion="4000" gap="0.005"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  mjData* d = mj_makeData(m.get());
+  int fL = mj_name2id(m.get(), mjOBJ_FLEX, "liner");
+
+  for (mjtNum g_adh : {static_cast<mjtNum>(0), static_cast<mjtNum>(0.2)}) {
+    m->geom_adhesion[0] = g_adh;
+    for (bool enable_liner : {true, false}) {
+      m->flex_contype[fL] = enable_liner ? 1 : 0;
+      m->flex_conaffinity[fL] = enable_liner ? 1 : 0;
+      mj_resetData(m.get(), d);
+      for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = -1;
+      mj_step(m.get(), d);
+      double fz = SumFlexConstraintFz(m.get(), d, "tape");
+      if (enable_liner) {
+        EXPECT_NEAR(fz, 0.0, MjTol(1e-12, 1e-6)) << "g_adh=" << g_adh;
+      } else {
+        EXPECT_LT(fz, -1.0) << "g_adh=" << g_adh;
+      }
+    }
+  }
+  mj_deleteData(d);
+}
+
+// Rays passing directly through a shared interior diagonal of a rotated,
+// off-origin two-triangle liner must not leak (even after seam deduplication).
+TEST_F(IpcTest, AdhesionOcclusionSharedDiagonalNoLeak) {
+  const double cx = 1.0, cy = 0.5;
+  const double yaw = 0.6457718232379019;  // 37 deg
+  const double ca = std::cos(yaw), sa = std::sin(yaw);
+  auto fmt_pt = [&](double lx, double ly, double z) {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "%.12g %.12g %.12g ",
+                  cx + ca * lx - sa * ly, cy + sa * lx + ca * ly, z);
+    return std::string(buf);
+  };
+
+  // Two-triangle quad split along the diagonal (-0.03,-0.03) -> (0.03,0.03).
+  std::string liner_pts =
+      fmt_pt(-0.03, -0.03, 0.001) + fmt_pt(0.03, -0.03, 0.001) +
+      fmt_pt(0.03, 0.03, 0.001) + fmt_pt(-0.03, 0.03, 0.001);
+  // 3x3 tape patch whose vertices (-0.01,-0.01), (0,0), (0.01,0.01) lie
+  // directly on the liner's shared diagonal.
+  std::string tape_pts;
+  for (double lx : {-0.01, 0.0, 0.01}) {
+    for (double ly : {-0.01, 0.0, 0.01}) {
+      tape_pts += fmt_pt(lx, ly, 0.0022);
+    }
+  }
+  std::ostringstream ss;
+  ss << R"(
+  <mujoco>
+    <option timestep="0.0001" integrator="discrete" gravity="0 0 0"/>
+    <default>
+      <flex>
+        <contact ipc="true"/>
+      </flex>
+    </default>
+    <worldbody>
+      <geom name="floor" type="plane" size="2 2 0.1"/>
+      <flexcomp name="liner" type="direct" dim="2" mass="0.04" radius="0.001"
+        point=")"
+     << liner_pts << R"(" element="0 1 2 0 2 3">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" priority="1" adhesion="0"/>
+        <pin id="0 1 2 3"/>
+      </flexcomp>
+      <flexcomp name="tape" type="direct" dim="2" mass="0.09" radius="0.001"
+        point=")"
+     << tape_pts << R"("
+        element="0 3 4 0 4 1 1 4 5 1 5 2 3 6 7 3 7 4 4 7 8 4 8 5">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" adhesion="4000" gap="0.005"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m(Load(ss.str().c_str()));
+  ASSERT_THAT(m.get(), NotNull());
+  mjData* d = mj_makeData(m.get());
+  int fT = mj_name2id(m.get(), mjOBJ_FLEX, "tape");
+  int va = m->flex_vertadr[fT], nv = m->flex_vertnum[fT];
+
+  for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = -1;
+  mj_step(m.get(), d);
+  for (int lv = 0; lv < nv; lv++) {
+    int da = m->body_dofadr[m->flex_vertbodyid[va + lv]];
+    EXPECT_NEAR(d->qfrc_constraint[da + 2], 0.0, MjTol(1e-12, 1e-6))
+        << "tape vertex " << lv;
+  }
+
+  // Control: disabling the liner pulls every vertex (including diagonal ones).
+  int fL = mj_name2id(m.get(), mjOBJ_FLEX, "liner");
+  m->flex_contype[fL] = 0;
+  m->flex_conaffinity[fL] = 0;
+  mj_resetData(m.get(), d);
+  for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = -1;
+  mj_step(m.get(), d);
+  for (int lv : {0, 4, 8}) {
+    int da = m->body_dofadr[m->flex_vertbodyid[va + lv]];
+    EXPECT_LT(d->qfrc_constraint[da + 2], -0.05) << "diag vertex " << lv;
+  }
+  mj_deleteData(d);
+}
+
+// A partial-coverage liner suppresses adhesion only on covered vertices while
+// the unoccluded side continues to bond to the substrate.
+TEST_F(IpcTest, AdhesionOcclusionPartialCoverageLiner) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.0001" integrator="discrete" gravity="0 0 0"/>
+    <default>
+      <flex>
+        <contact ipc="true"/>
+      </flex>
+    </default>
+    <worldbody>
+      <geom name="floor" type="plane" size="1 1 0.1"/>
+      <flexcomp name="liner" type="grid" count="2 2 1" spacing="0.06 0.08 0.01"
+        pos="-0.035 0 0.001" mass="0.04" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" priority="1" adhesion="0"/>
+        <pin id="0 1 2 3"/>
+      </flexcomp>
+      <flexcomp name="tape" type="grid" count="5 3 1" spacing="0.02 0.02 0.02"
+        pos="0 0 0.0022" mass="0.15" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" adhesion="4000" gap="0.005"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  mjData* d = mj_makeData(m.get());
+  int fT = mj_name2id(m.get(), mjOBJ_FLEX, "tape");
+  int va = m->flex_vertadr[fT], nv = m->flex_vertnum[fT];
+
+  for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = -1;
+  mj_step(m.get(), d);
+
+  int n_covered = 0, n_open = 0;
+  for (int lv = 0; lv < nv; lv++) {
+    int bid = m->flex_vertbodyid[va + lv];
+    int da = m->body_dofadr[bid];
+    mjtNum x = d->flexvert_xpos[3 * (va + lv)];
+    if (x < static_cast<mjtNum>(-0.01)) {
+      EXPECT_NEAR(d->qfrc_constraint[da + 2], 0.0, MjTol(1e-12, 1e-6))
+          << "covered x=" << x;
+      n_covered++;
+    } else {
+      EXPECT_LT(d->qfrc_constraint[da + 2], -0.1) << "open x=" << x;
+      n_open++;
+    }
+  }
+  EXPECT_EQ(n_covered, 6);
+  EXPECT_EQ(n_open, 9);
+  mj_deleteData(d);
+}
+
+// Long-idle flexvert_conage values are clamped in decay/aging and cannot
+// trigger unbounded stiffness-decay loops or divide-by-zero R on new contacts.
+TEST_F(IpcTest, HugeConageSaturatesAndStepsCleanly) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002" solver="Newton" gravity="0 0 0">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="1 1 0.1"/>
+      <flexcomp name="c" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+        pos="0 0 0.0005" mass="0.05" radius="0.001">
+        <elasticity young="1e5" poisson="0.2" thickness="1e-3" elastic2d="both"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="idle" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+        pos="0 0 0.5" mass="0.05" radius="0.001">
+        <elasticity young="1e5" poisson="0.2" thickness="1e-3" elastic2d="both"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  mjModel* m = Load(xml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  for (int v = 0; v < m->nflexvert; v++) {
+    d->flexvert_conage[v] = (v % 2 == 0) ? 2000000 : -2000000;
+  }
+  for (int s = 0; s < 3; s++) mj_step(m, d);
+  for (int i = 0; i < m->nv; i++) EXPECT_FALSE(mju_isBad(d->qvel[i]));
+  for (int v = 0; v < m->nflexvert; v++) {
+    EXPECT_LE(std::abs(d->flexvert_conage[v]), 1000) << "vert " << v;
+  }
+  EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 0);
+
+  // Starting from zero, quiet aging across many steps also stays saturated.
+  mj_resetData(m, d);
+  for (int s = 0; s < 1200; s++) mj_step(m, d);
+  for (int v = 0; v < m->nflexvert; v++) {
+    EXPECT_LE(std::abs(d->flexvert_conage[v]), 1000) << "long vert " << v;
+  }
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// A diverging IPC inner solve skips mj_commit and leaves the real bad qacc for
+// post-IPC mj_checkAcc (without fabricating 2 * mjMAXVAL or advancing time when
+// mjDSBL_AUTORESET is set, and auto-resetting otherwise).
+TEST_F(IpcTest, BadInnerSolveAccPropagatesWithoutCommit) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" gravity="0 0 0">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="1 1 0.1"/>
+      <flexcomp name="c" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+                pos="0 0 0.0005" mass="0.05" radius="0.001">
+        <elasticity young="1e5" poisson="0.2" thickness="1e-3" elastic2d="both"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  mjModel* m = Load(xml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  MockWarningHandler warning_handler;
+  warning_handler.ExpectWarnings("QACC");
+  for (int entry = 0; entry < 3; entry++) {
+    for (bool autoreset : {false, true}) {
+      mj_resetData(m, d);
+      if (autoreset) {
+        m->opt.disableflags &= ~mjDSBL_AUTORESET;
+      } else {
+        m->opt.disableflags |= mjDSBL_AUTORESET;
+      }
+      const mjtNum t0 = static_cast<mjtNum>(0.25);
+      d->time = t0;
+      std::vector<mjtNum> qpos0(d->qpos, d->qpos + m->nq);
+      std::vector<mjtNum> qvel0(d->qvel, d->qvel + m->nv);
+      for (int v = 0; v < m->nflexvert; v++) {
+        d->flexvert_lambda[v] = static_cast<mjtNum>(1e15);
+      }
+      if (entry == 0) {
+        mj_step(m, d);
+      } else if (entry == 1) {
+        mj_step1(m, d);
+        mj_step2(m, d);
+      } else {
+        mj_stepSkip(m, d, mjSTAGE_NONE, 0);
+      }
+      EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 1)
+          << "entry=" << entry << " autoreset=" << autoreset;
+      int idx = d->warning[mjWARN_BADQACC].lastinfo;
+      ASSERT_GE(idx, 0);
+      ASSERT_LT(idx, m->nv);
+      for (int v = 0; v < m->nflexvert; v++) {
+        EXPECT_EQ(d->flexvert_lambda[v], 0) << "vert " << v;
+      }
+      if (autoreset) {
+        EXPECT_EQ(d->time, 0) << "entry=" << entry;
+      } else {
+        EXPECT_EQ(d->time, t0) << "entry=" << entry;
+        EXPECT_TRUE(mju_isBad(d->qacc[idx])) << "entry=" << entry;
+        EXPECT_NE(d->qacc[idx], 2 * mjMAXVAL) << "entry=" << entry;
+        EXPECT_EQ(std::vector<mjtNum>(d->qpos, d->qpos + m->nq), qpos0);
+        EXPECT_EQ(std::vector<mjtNum>(d->qvel, d->qvel + m->nv), qvel0);
+      }
+    }
+  }
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// When forward-stage qacc is already bad and mjDSBL_AUTORESET is set, the
+// post-IPC check does not emit a second mjWARN_BADQACC on the same step.
+TEST_F(IpcTest, BadForwardAccWarnsOnceWithAutoresetDisabled) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" gravity="0 0 0">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="1 1 0.1"/>
+      <flexcomp name="c" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+                pos="0 0 0.05" mass="0.05" radius="0.001">
+        <elasticity young="1e5" poisson="0.2" thickness="1e-3" elastic2d="both"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  mjModel* m = Load(xml);
+  ASSERT_THAT(m, NotNull());
+  m->opt.disableflags |= mjDSBL_AUTORESET;
+  mjData* d = mj_makeData(m);
+  MockWarningHandler warning_handler;
+  warning_handler.ExpectWarnings("QACC");
+  for (int entry = 0; entry < 3; entry++) {
+    mj_resetData(m, d);
+    if (entry == 0) {
+      d->qfrc_applied[0] = std::numeric_limits<mjtNum>::quiet_NaN();
+      mj_step(m, d);
+    } else if (entry == 1) {
+      mj_step1(m, d);
+      d->qfrc_applied[0] = std::numeric_limits<mjtNum>::quiet_NaN();
+      mj_step2(m, d);
+    } else {
+      d->qfrc_applied[0] = std::numeric_limits<mjtNum>::quiet_NaN();
+      mj_stepSkip(m, d, mjSTAGE_NONE, 0);
+    }
+    EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 1) << "entry=" << entry;
+    EXPECT_TRUE(mju_isBad(d->qacc[0])) << "entry=" << entry;
+  }
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// Register a stateless concave open-top hemispherical bowl plugin SDF:
+// lower hemisphere (z <= 0) of radius R = 0.20, half-thickness h = 0.015.
+static void RegisterConcaveBowlSdfPlugin() {
+  static constexpr char kName[] = "mujoco.test.ipc_concave_bowl_sdf";
+  if (mjp_getPlugin(kName, nullptr) != nullptr) {
+    return;
+  }
+  static constexpr mjtNum kR = 0.20;
+  static constexpr mjtNum kH = 0.015;
+
+  mjpPlugin plugin;
+  mjp_defaultPlugin(&plugin);
+  plugin.name = kName;
+  plugin.capabilityflags |= mjPLUGIN_SDF;
+  plugin.nstate = +[](const mjModel*, int) { return 0; };
+  plugin.init = +[](const mjModel*, mjData*, int) { return 0; };
+  plugin.destroy = +[](mjData*, int) {};
+  plugin.reset = +[](const mjModel*, mjtNum*, void*, int) {};
+  plugin.compute = +[](const mjModel*, mjData*, int, int) {};
+  plugin.sdf_distance = +[](const mjtNum p[3], const mjData*, int) {
+    if (p[2] <= 0) {
+      return mju_abs(mju_norm3(p) - kR) - kH;
+    }
+    mjtNum rxy = mju_sqrt(p[0] * p[0] + p[1] * p[1]);
+    mjtNum dr = rxy - kR;
+    return mju_sqrt(dr * dr + p[2] * p[2]) - kH;
+  };
+  plugin.sdf_gradient =
+      +[](mjtNum g[3], const mjtNum p[3], const mjData*, int) {
+        if (p[2] <= 0) {
+          mjtNum r = mju_norm3(p);
+          mjtNum s = r >= kR ? 1.0 : -1.0;
+          if (r > mjMINVAL) {
+            mju_scl3(g, p, s / r);
+          } else {
+            g[0] = 0;
+            g[1] = 0;
+            g[2] = 1;
+          }
+          return;
+        }
+        mjtNum rxy = mju_sqrt(p[0] * p[0] + p[1] * p[1]);
+        mjtNum dr = rxy - kR;
+        mjtNum d = mju_sqrt(dr * dr + p[2] * p[2]);
+        if (d <= mjMINVAL) {
+          g[0] = 0;
+          g[1] = 0;
+          g[2] = 1;
+          return;
+        }
+        mjtNum cxy = rxy > mjMINVAL ? (dr / (d * rxy)) : 0;
+        g[0] = p[0] * cxy;
+        g[1] = p[1] * cxy;
+        g[2] = p[2] / d;
+      };
+  plugin.sdf_staticdistance = +[](const mjtNum p[3], const mjtNum*) {
+    if (p[2] <= 0) {
+      return mju_abs(mju_norm3(p) - kR) - kH;
+    }
+    mjtNum rxy = mju_sqrt(p[0] * p[0] + p[1] * p[1]);
+    mjtNum dr = rxy - kR;
+    return mju_sqrt(dr * dr + p[2] * p[2]) - kH;
+  };
+  plugin.sdf_aabb = +[](mjtNum aabb[6], const mjtNum*) {
+    aabb[0] = 0;
+    aabb[1] = 0;
+    aabb[2] = -0.5 * (kR + kH) + 0.5 * kH;
+    aabb[3] = kR + kH;
+    aabb[4] = kR + kH;
+    aabb[5] = 0.5 * (kR + 2 * kH);
+  };
+  plugin.sdf_attribute = +[](mjtNum[], const char*[], const char*[]) {};
+  mjp_registerPlugin(&plugin);
+}
+
+// A 2D cloth dropped into a concave plugin SDF bowl enters the interior cavity
+// (well below the rim, where a convex hull would block it), generates zero
+// native contacts, and stays strictly outside the SDF on every step.
+TEST_F(IpcTest, ClothDropsIntoConcavePluginSdfBowl) {
+  RegisterConcaveBowlSdfPlugin();
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" solver="Newton">
+      <flag ipc="enable"/>
+    </option>
+    <extension>
+      <plugin plugin="mujoco.test.ipc_concave_bowl_sdf">
+        <instance name="bowl"/>
+      </plugin>
+    </extension>
+    <asset>
+      <mesh name="bowl_mesh"><plugin instance="bowl"/></mesh>
+    </asset>
+    <worldbody>
+      <geom name="bowl" type="sdf" mesh="bowl_mesh" pos="0 0 0.25">
+        <plugin instance="bowl"/>
+      </geom>
+      <flexcomp name="cloth" type="grid" dim="2" count="7 7 1"
+                spacing=".022 .022 1" radius=".003" mass=".05" pos="0 0 0.27">
+        <edge equality="true" solref=".004 1"/>
+        <contact selfcollide="none" contype="1" conaffinity="1"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  int gi = mj_name2id(m, mjOBJ_GEOM, "bowl");
+  ASSERT_GE(gi, 0);
+
+  mjtNum min_sdf = 1e30;
+  int native_con = 0;
+  for (int s = 0; s < 250; s++) {
+    mj_step(m, d);
+    native_con += d->ncon;
+    for (int v = 0; v < m->nflexvert; v++) {
+      mjtNum n[3];
+      mjtNum dist = GeomDist(m, d, gi, d->flexvert_xpos + 3 * v, n);
+      min_sdf = mju_min(min_sdf, dist);
+    }
+  }
+  mjtNum zmin = 1e30;
+  for (int v = 0; v < m->nflexvert; v++) {
+    zmin = mju_min(zmin, d->flexvert_xpos[3 * v + 2]);
+  }
+  EXPECT_EQ(native_con, 0);
+  EXPECT_GT(min_sdf, 0.0) << "flex vertices must not penetrate SDF";
+  // Bowl rim is at z = 0.25, inner floor is at z = 0.25 - 0.185 = 0.065.
+  EXPECT_LT(zmin, 0.15) << "cloth should fall into the concave interior";
+  EXPECT_GT(zmin, 0.05) << "cloth should rest on the bowl floor";
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// A 3D deformable block dropped into a concave watertight mesh-SDF U-trough
+// enters the trough interior below the rim with zero native contacts and zero
+// penetration.
+TEST_F(IpcTest, Dim3FlexDropsIntoConcaveMeshSdfTrough) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" solver="Newton">
+      <flag ipc="enable"/>
+    </option>
+    <asset>
+      <mesh name="trough"
+            vertex="-0.20 -0.20 0.00   0.20 -0.20 0.00   0.20 -0.20 0.16   0.12 -0.20 0.16
+                     0.12 -0.20 0.05  -0.12 -0.20 0.05  -0.12 -0.20 0.16  -0.20 -0.20 0.16
+                    -0.20  0.20 0.00   0.20  0.20 0.00   0.20  0.20 0.16   0.12  0.20 0.16
+                     0.12  0.20 0.05  -0.12  0.20 0.05  -0.12  0.20 0.16  -0.20  0.20 0.16"
+            face="0 1 4  0 4 5  1 2 3  1 3 4  0 5 6  0 6 7
+                  8 12 9  8 13 12  9 11 10  9 12 11  8 14 13  8 15 14
+                  0 8 9  0 9 1   1 9 10  1 10 2   2 10 11  2 11 3
+                  3 11 12  3 12 4   4 12 13  4 13 5   5 13 14  5 14 6
+                  6 14 15  6 15 7   7 15 8  7 8 0"/>
+    </asset>
+    <worldbody>
+      <geom name="trough" type="sdf" mesh="trough" pos="0 0 0"/>
+      <flexcomp name="block" type="grid" dim="3" dof="trilinear" count="3 3 3"
+                spacing=".03 .03 .03" radius=".003" mass=".08" pos="0 0 0.21">
+        <elasticity young="1e4" poisson="0.2" damping="1e-3"/>
+        <contact selfcollide="none" contype="1" conaffinity="1"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  int gi = mj_name2id(m, mjOBJ_GEOM, "trough");
+  ASSERT_GE(gi, 0);
+
+  mjtNum min_sdf = 1e30;
+  int native_con = 0;
+  for (int s = 0; s < 200; s++) {
+    mj_step(m, d);
+    native_con += d->ncon;
+    for (int v = 0; v < m->nflexvert; v++) {
+      mjtNum n[3];
+      mjtNum dist = GeomDist(m, d, gi, d->flexvert_xpos + 3 * v, n);
+      min_sdf = mju_min(min_sdf, dist);
+    }
+  }
+  mjtNum zmin = 1e30;
+  for (int v = 0; v < m->nflexvert; v++) {
+    zmin = mju_min(zmin, d->flexvert_xpos[3 * v + 2]);
+  }
+  EXPECT_EQ(native_con, 0);
+  EXPECT_GT(min_sdf, 0.0) << "flex vertices must not penetrate mesh SDF";
+  // Trough rim is at z = 0.16, inner floor is at z = 0.05.
+  EXPECT_LT(zmin, 0.10) << "block should enter the concave trough interior";
+  EXPECT_GT(zmin, 0.04) << "block should rest on the trough floor";
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// Per-flex <contact ipc="true|false"/> parsing, XML round-trip, validation,
+// ownership rules, and deprecated <flag ipc="enable"/> override.
+TEST_F(PerFlexIpcTest, PerFlexIpcParsingAndOwnership) {
+  static constexpr char kXml[] = R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <geom name="floor" type="plane" size="2 2 0.1"/>
+        <flexcomp name="cloth_on" type="grid" count="3 3 1"
+          spacing="0.05 0.05 0.05" pos="0 0 0.1" mass="0.1">
+          <contact ipc="true"/>
+          <elasticity young="5e3" poisson="0.2" thickness="1e-3"
+            elastic2d="both"/>
+        </flexcomp>
+        <flexcomp name="cloth_off" type="grid" count="3 3 1"
+          spacing="0.05 0.05 0.05" pos="0.5 0 0.1" mass="0.1">
+          <elasticity young="5e3" poisson="0.2" thickness="1e-3"
+            elastic2d="both"/>
+        </flexcomp>
+        <flexcomp name="rope_on" type="grid" dim="1" count="4 1 1"
+          spacing="0.05 0.05 0.05" pos="-0.5 0 0.1" mass="0.1">
+          <contact ipc="true"/>
+          <edge equality="true"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  mjSpec* spec = mj_parseXMLString(kXml, nullptr, nullptr, 0);
+  ASSERT_THAT(spec, NotNull());
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull());
+
+  int f_on = mj_name2id(m, mjOBJ_FLEX, "cloth_on");
+  int f_off = mj_name2id(m, mjOBJ_FLEX, "cloth_off");
+  int f_rope = mj_name2id(m, mjOBJ_FLEX, "rope_on");
+  int g_floor = mj_name2id(m, mjOBJ_GEOM, "floor");
+
+  EXPECT_EQ(m->flex_ipc[f_on], 1);
+  EXPECT_EQ(m->flex_ipc[f_off], 0);
+  EXPECT_EQ(m->flex_ipc[f_rope], 1);
+
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_on, f_on), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_on, f_rope), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_on, g_floor), 1);
+
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_off, f_off), 0);
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_on, f_off), 0);
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_off, f_rope), 0);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_off, g_floor), 0);
+
+  // Deprecated global flag overrides flex_ipc == 0 on all flexes.
+  m->opt.enableflags |= mjENBL_IPC;
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_off, f_off), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_on, f_off), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_off, g_floor), 1);
+  m->opt.enableflags &= ~mjENBL_IPC;
+
+  // Per-flex ipc="true" enforces discrete + Newton/CG + no fwdinv/sleep.
+  mjData* d = mj_makeData(m);
+  auto forward_error = MjuErrorMessageFrom(mj_forward);
+  m->opt.integrator = mjINT_EULER;
+  EXPECT_THAT(forward_error(m, d),
+              HasSubstr("IPC flex contact requires integrator='discrete'"));
+  m->opt.integrator = mjINT_DISCRETE;
+  m->opt.solver = mjSOL_PGS;
+  EXPECT_THAT(forward_error(m, d),
+              HasSubstr("IPC flex contact requires solver='Newton' or 'CG'"));
+  m->opt.solver = mjSOL_NEWTON;
+  mj_deleteData(d);
+
+  // XML save / reload round-trip preserves flex_ipc on <deformable><flex>.
+  char xml_out[32768];
+  char err[512] = "";
+  ASSERT_EQ(mj_saveXMLString(spec, xml_out, sizeof(xml_out), err, sizeof(err)),
+            0)
+      << err;
+  mjModel* m2 = Load(xml_out);
+  ASSERT_THAT(m2, NotNull());
+  EXPECT_EQ(m2->flex_ipc[mj_name2id(m2, mjOBJ_FLEX, "cloth_on")], 1);
+  EXPECT_EQ(m2->flex_ipc[mj_name2id(m2, mjOBJ_FLEX, "cloth_off")], 0);
+  EXPECT_EQ(m2->flex_ipc[mj_name2id(m2, mjOBJ_FLEX, "rope_on")], 1);
+
+  // Removed "auto" keyword is rejected by XML parser.
+  static constexpr char kBadXml[] = R"(
+    <mujoco>
+      <worldbody>
+        <flexcomp name="c" type="grid" count="2 2 1" spacing="0.1 0.1 0.1">
+          <contact ipc="auto"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  mjSpec* bad = mj_parseXMLString(kBadXml, nullptr, err, sizeof(err));
+  EXPECT_EQ(bad, nullptr);
+
+  // Explicit ipc="true" on unsupported flex types is a compile error.
+  for (const char* unsupported_xml : {
+           // non-interpolated 3D flex
+           R"(
+             <mujoco>
+               <option integrator="discrete"/>
+               <worldbody>
+                 <flexcomp name="f" type="grid" dim="3" count="2 2 2"
+                   spacing="0.05 0.05 0.05" mass="0.1">
+                   <contact ipc="true"/>
+                   <elasticity young="1e4" poisson="0.2"/>
+                 </flexcomp>
+               </worldbody>
+             </mujoco>
+           )",
+           // zero-radius 1D flex
+           R"(
+             <mujoco>
+               <option integrator="discrete"/>
+               <worldbody>
+                 <flexcomp name="f" type="grid" dim="1" count="3 1 1"
+                   spacing="0.05 0.05 0.05" radius="0" mass="0.1">
+                   <contact ipc="true"/>
+                   <edge equality="true"/>
+                 </flexcomp>
+               </worldbody>
+             </mujoco>
+           )",
+           // box-section 1D flex
+           R"(
+             <mujoco>
+               <option integrator="discrete"/>
+               <worldbody>
+                 <flexcomp name="f" type="grid" dim="1" count="3 1 1"
+                   spacing="0.05 0.05 0.05" radius="0.005" mass="0.1">
+                   <contact ipc="true"/>
+                   <elasticity young="1e5" section="box"
+                     sectionsize="0.005 0.005"/>
+                 </flexcomp>
+               </worldbody>
+             </mujoco>
+           )",
+       }) {
+    mjSpec* unsup =
+        mj_parseXMLString(unsupported_xml, nullptr, err, sizeof(err));
+    ASSERT_THAT(unsup, NotNull()) << err;
+    EXPECT_EQ(mj_compile(unsup, nullptr), nullptr);
+    EXPECT_THAT(mjs_getError(unsup),
+                HasSubstr("ipc=\"true\" is only supported"));
+    mj_deleteSpec(unsup);
+  }
+
+  mj_deleteModel(m2);
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+}
+
+// Mixed model without <flag ipc="enable"/>: an IPC cloth (ipc="true") and a
+// native constraint-solved cloth (default ipc="false") coexist on the same
+// static floor, and stacking the native cloth onto the IPC cloth resolves their
+// cross-contact via native efc rows without penetration.
+TEST_F(PerFlexIpcTest, PerFlexIpcMixedClothAndNativeCloth) {
+  static constexpr char kXml[] = R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <geom name="floor" type="plane" size="2 2 0.1"/>
+        <flexcomp name="cloth_ipc" type="grid" count="4 4 1"
+          spacing="0.06 0.06 0.06" pos="-0.25 0 0.025" mass="0.1">
+          <contact ipc="true"/>
+          <elasticity young="5e3" poisson="0.2" thickness="1.5e-3"
+            elastic2d="both" damping="0.01"/>
+        </flexcomp>
+        <flexcomp name="cloth_efc" type="grid" count="4 4 1"
+          spacing="0.06 0.06 0.06" pos="0.25 0 0.025" mass="0.1">
+          <elasticity young="5e3" poisson="0.2" thickness="1.5e-3"
+            elastic2d="both" damping="0.01"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+
+  int f_ipc = mj_name2id(m, mjOBJ_FLEX, "cloth_ipc");
+  int f_efc = mj_name2id(m, mjOBJ_FLEX, "cloth_efc");
+
+  for (int s = 0; s < 80; s++) mj_step(m, d);
+
+  // Native contacts must exist for cloth_efc and never involve cloth_ipc.
+  EXPECT_GT(d->ncon, 0);
+  int ncon_efc = 0, ncon_ipc = 0;
+  for (int c = 0; c < d->ncon; c++) {
+    const mjContact& con = d->contact[c];
+    if (con.flex[0] == f_efc || con.flex[1] == f_efc) ncon_efc++;
+    if (con.flex[0] == f_ipc || con.flex[1] == f_ipc) ncon_ipc++;
+  }
+  EXPECT_GT(ncon_efc, 0);
+  EXPECT_EQ(ncon_ipc, 0);
+
+  // IPC multipliers must be nonzero on cloth_ipc and zero on cloth_efc.
+  mjtNum max_lam_ipc = 0, max_lam_efc = 0;
+  for (int lv = 0; lv < m->flex_vertnum[f_ipc]; lv++) {
+    max_lam_ipc = std::max(
+        max_lam_ipc, std::abs(d->flexvert_lambda[m->flex_vertadr[f_ipc] + lv]));
+  }
+  for (int lv = 0; lv < m->flex_vertnum[f_efc]; lv++) {
+    max_lam_efc = std::max(
+        max_lam_efc, std::abs(d->flexvert_lambda[m->flex_vertadr[f_efc] + lv]));
+  }
+  EXPECT_GT(max_lam_ipc, 0.0);
+  EXPECT_EQ(max_lam_efc, 0.0);
+
+  // Both cloths must settle stably above the floor.
+  for (int f : {f_ipc, f_efc}) {
+    int va = m->flex_vertadr[f];
+    for (int lv = 0; lv < m->flex_vertnum[f]; lv++) {
+      EXPECT_GT(d->flexvert_xpos[3 * (va + lv) + 2], -0.002);
+      EXPECT_LT(d->flexvert_xpos[3 * (va + lv) + 2], 0.05);
+    }
+  }
+  mj_deleteData(d);
+  mj_deleteModel(m);
+
+  // Stacked cross-contact: cloth_efc dropped directly on top of cloth_ipc.
+  static constexpr char kStackedXml[] = R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <geom name="floor" type="plane" size="2 2 0.1"/>
+        <flexcomp name="cloth_ipc" type="grid" count="4 4 1"
+          spacing="0.06 0.06 0.06" pos="0 0 0.015" mass="0.1">
+          <contact ipc="true" selfcollide="none"/>
+          <elasticity young="5e3" poisson="0.2" thickness="1.5e-3"
+            elastic2d="both" damping="0.01"/>
+        </flexcomp>
+        <flexcomp name="cloth_efc" type="grid" count="3 3 1"
+          spacing="0.05 0.05 0.05" pos="0 0 0.045" mass="0.05">
+          <contact ipc="false" selfcollide="none"/>
+          <elasticity young="5e3" poisson="0.2" thickness="1.5e-3"
+            elastic2d="both" damping="0.01"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  mjModel* ms = Load(kStackedXml);
+  ASSERT_THAT(ms, NotNull());
+  mjData* ds = mj_makeData(ms);
+  int fs_ipc = mj_name2id(ms, mjOBJ_FLEX, "cloth_ipc");
+  int fs_efc = mj_name2id(ms, mjOBJ_FLEX, "cloth_efc");
+
+  int cross_contacts = 0;
+  for (int s = 0; s < 100; s++) {
+    mj_step(ms, ds);
+    for (int c = 0; c < ds->ncon; c++) {
+      const mjContact& con = ds->contact[c];
+      if ((con.flex[0] == fs_ipc && con.flex[1] == fs_efc) ||
+          (con.flex[0] == fs_efc && con.flex[1] == fs_ipc)) {
+        cross_contacts++;
+      }
+    }
+  }
+  EXPECT_GT(cross_contacts, 0);
+
+  // cloth_efc stays above cloth_ipc on average.
+  mjtNum z_ipc = 0, z_efc = 0;
+  for (int lv = 0; lv < ms->flex_vertnum[fs_ipc]; lv++) {
+    z_ipc += ds->flexvert_xpos[3 * (ms->flex_vertadr[fs_ipc] + lv) + 2];
+  }
+  for (int lv = 0; lv < ms->flex_vertnum[fs_efc]; lv++) {
+    z_efc += ds->flexvert_xpos[3 * (ms->flex_vertadr[fs_efc] + lv) + 2];
+  }
+  z_ipc /= ms->flex_vertnum[fs_ipc];
+  z_efc /= ms->flex_vertnum[fs_efc];
+  EXPECT_GT(z_efc, z_ipc + 0.003);
+
+  mj_deleteData(ds);
+  mj_deleteModel(ms);
+}
+
+// Deprecated <flag ipc="enable"/> emits a deprecation warning naming removal
+// in a future release and overrides per-flex ipc="false" so trajectories match
+// per-flex <contact ipc="true"/>.
+TEST_F(PerFlexIpcTest, DeprecatedFlagOverridesIpcFalseAndWarns) {
+  static constexpr char kFlagXml[] = R"(
+    <mujoco>
+      <option integrator="discrete">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="floor" type="plane" size="2 2 0.1"/>
+        <flexcomp name="cloth" type="grid" count="3 3 1"
+          spacing="0.05 0.05 0.05" pos="0 0 0.025" mass="0.1">
+          <contact ipc="false"/>
+          <elasticity young="5e3" poisson="0.2" thickness="1.5e-3"
+            elastic2d="both" damping="0.01"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  static constexpr char kPerFlexXml[] = R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <geom name="floor" type="plane" size="2 2 0.1"/>
+        <flexcomp name="cloth" type="grid" count="3 3 1"
+          spacing="0.05 0.05 0.05" pos="0 0 0.025" mass="0.1">
+          <contact ipc="true"/>
+          <elasticity young="5e3" poisson="0.2" thickness="1.5e-3"
+            elastic2d="both" damping="0.01"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+
+  mock_warning_handler.ExpectWarnings("will be removed in a future release");
+  mjSpec* s_flag = mj_parseXMLString(kFlagXml, nullptr, nullptr, 0);
+  ASSERT_THAT(s_flag, NotNull());
+  mjModel* m_flag = mj_compile(s_flag, nullptr);
+  ASSERT_THAT(m_flag, NotNull());
+  std::string warnings;
+  for (int i = 0; const char* w = mjs_getWarning(s_flag, i); i++) {
+    warnings += w;
+    warnings += '\n';
+  }
+  EXPECT_THAT(warnings, HasSubstr("flag 'ipc' is deprecated"));
+  EXPECT_THAT(warnings, HasSubstr("will be removed in a future release"));
+
+  mjModel* m_flex = Load(kPerFlexXml);
+  ASSERT_THAT(m_flex, NotNull());
+
+  mjData* d_flag = mj_makeData(m_flag);
+  mjData* d_flex = mj_makeData(m_flex);
+  for (int s = 0; s < 60; s++) {
+    mj_step(m_flag, d_flag);
+    mj_step(m_flex, d_flex);
+  }
+  EXPECT_EQ(d_flag->ncon, 0);
+  EXPECT_GT(mju_norm(d_flag->flexvert_lambda, m_flag->nflexvert), 0.0);
+  for (int i = 0; i < m_flag->nq; i++) {
+    EXPECT_NEAR(d_flag->qpos[i], d_flex->qpos[i], MjTol(1e-9, 1e-5));
+  }
+  for (int i = 0; i < m_flag->nv; i++) {
+    EXPECT_NEAR(d_flag->qvel[i], d_flex->qvel[i], MjTol(1e-9, 1e-5));
+  }
+  mj_deleteData(d_flex);
+  mj_deleteData(d_flag);
+  mj_deleteModel(m_flex);
+  mj_deleteModel(m_flag);
+  mj_deleteSpec(s_flag);
+}
+
+// Per-flex ipc="true" emits the 1D short-edge IPC warning without the global
+// flag, while default ipc="false" does not.
+TEST_F(PerFlexIpcTest, PerFlexIpc1dShortEdgeWarning) {
+  auto compile_warnings = [](const char* ipc_attr) {
+    std::string xml = std::string(R"(
+      <mujoco>
+        <option integrator="discrete"/>
+        <worldbody>
+          <flexcomp name="rope" type="direct" dim="1"
+            point="0 0 0.1  0.01 0 0.1  0.02 0 0.1  0.03 0 0.1"
+            element="0 1  1 2  2 3" radius="0.01" mass="0.1">
+            <contact ipc=")") +
+                      ipc_attr + R"("/>
+            <edge equality="true"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+    )";
+    std::string warnings;
+    mjSpec* s = mj_parseXMLString(xml.c_str(), nullptr, nullptr, 0);
+    EXPECT_THAT(s, NotNull());
+    mjModel* m = s ? mj_compile(s, nullptr) : nullptr;
+    EXPECT_THAT(m, NotNull());
+    if (s) {
+      for (int i = 0; const char* w = mjs_getWarning(s, i); i++) {
+        warnings += w;
+        warnings += '\n';
+      }
+    }
+    if (m) mj_deleteModel(m);
+    if (s) mj_deleteSpec(s);
+    return warnings;
+  };
+
+  mock_warning_handler.ExpectWarnings("IPC mode: 1D flex");
+  EXPECT_NE(compile_warnings("true").find("IPC mode: 1D flex"),
+            std::string::npos);
+  EXPECT_EQ(compile_warnings("false").find("IPC mode: 1D flex"),
+            std::string::npos);
+}
+
+// <default><flex> (main, named, nested, and body childclass) applies to both
+// <flexcomp> and <flex>, allows per-flex <contact ipc="false"/> opt-out, and
+// round-trips cleanly through XML saving and reloading.
+TEST_F(PerFlexIpcTest, DefaultFlexInheritanceAndRoundtrip) {
+  static constexpr char kXml[] = R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <default>
+        <flex radius="0.004" rgba="0.2 0.4 0.6 1">
+          <contact ipc="true" margin="0.002" friction="0.7 0.005 0.0001"/>
+          <elasticity young="5e3" poisson="0.2" thickness="1.5e-3"
+            elastic2d="both" damping="0.01" yield="0.05"/>
+        </flex>
+        <default class="efc_flex">
+          <flex radius="0.006">
+            <contact ipc="false"/>
+          </flex>
+          <default class="efc_sticky">
+            <flex>
+              <contact friction="0.9 0.005 0.0001"/>
+            </flex>
+          </default>
+        </default>
+        <default class="vol_3d">
+          <flex>
+            <elasticity elastic2d="none"/>
+          </flex>
+        </default>
+      </default>
+      <worldbody>
+        <geom name="floor" type="plane" size="2 2 0.1"/>
+        <flexcomp name="fc_main" type="grid" count="2 2 1"
+          spacing="0.05 0.05 0.05" pos="0 0 0.05" mass="0.1"/>
+        <flexcomp name="fc_optout" type="grid" count="2 2 1"
+          spacing="0.05 0.05 0.05" pos="0.2 0 0.05" mass="0.1">
+          <contact ipc="false"/>
+        </flexcomp>
+        <flexcomp name="fc_3d" class="vol_3d" type="grid" dim="3"
+          dof="trilinear" count="2 2 2" cellcount="1 1 1"
+          spacing="0.05 0.05 0.05" pos="0.6 0 0.05" mass="0.1"/>
+        <body name="holder" childclass="efc_sticky" pos="0.4 0 0.05">
+          <flexcomp name="fc_childclass" type="grid" count="2 2 1"
+            spacing="0.05 0.05 0.05" mass="0.1"/>
+        </body>
+        <body name="v0" pos="0 0.3 0.05">
+          <joint type="slide" axis="0 0 1"/>
+          <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+        </body>
+        <body name="v1" pos="0.05 0.3 0.05">
+          <joint type="slide" axis="0 0 1"/>
+          <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+        </body>
+        <body name="v2" pos="0 0.35 0.05">
+          <joint type="slide" axis="0 0 1"/>
+          <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+        </body>
+        <body name="u0" pos="0.2 0.3 0.05">
+          <joint type="slide" axis="0 0 1"/>
+          <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+        </body>
+        <body name="u1" pos="0.25 0.3 0.05">
+          <joint type="slide" axis="0 0 1"/>
+          <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+        </body>
+        <body name="u2" pos="0.2 0.35 0.05">
+          <joint type="slide" axis="0 0 1"/>
+          <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+        </body>
+      </worldbody>
+      <deformable>
+        <flex name="fl_main" dim="2" body="v0 v1 v2" element="0 1 2"/>
+        <flex name="fl_class" class="efc_flex" dim="2" body="u0 u1 u2"
+          element="0 1 2"/>
+      </deformable>
+    </mujoco>
+  )";
+
+  auto check_model = [](const mjModel* m) {
+    ASSERT_THAT(m, NotNull());
+    ASSERT_EQ(m->nflex, 6);
+    int id_fc_main = mj_name2id(m, mjOBJ_FLEX, "fc_main");
+    int id_fc_optout = mj_name2id(m, mjOBJ_FLEX, "fc_optout");
+    int id_fc_3d = mj_name2id(m, mjOBJ_FLEX, "fc_3d");
+    int id_fc_cc = mj_name2id(m, mjOBJ_FLEX, "fc_childclass");
+    int id_fl_main = mj_name2id(m, mjOBJ_FLEX, "fl_main");
+    int id_fl_class = mj_name2id(m, mjOBJ_FLEX, "fl_class");
+    ASSERT_GE(id_fc_main, 0);
+    ASSERT_GE(id_fc_optout, 0);
+    ASSERT_GE(id_fc_3d, 0);
+    ASSERT_GE(id_fc_cc, 0);
+    ASSERT_GE(id_fl_main, 0);
+    ASSERT_GE(id_fl_class, 0);
+
+    EXPECT_EQ(m->flex_ipc[id_fc_main], 1);
+    EXPECT_EQ(m->flex_ipc[id_fc_optout], 0);
+    EXPECT_EQ(m->flex_ipc[id_fc_3d], 1);
+    EXPECT_EQ(m->flex_ipc[id_fc_cc], 0);
+    EXPECT_EQ(m->flex_ipc[id_fl_main], 1);
+    EXPECT_EQ(m->flex_ipc[id_fl_class], 0);
+
+    EXPECT_MJTNUM_EQ(m->flex_radius[id_fc_main], 0.004);
+    EXPECT_MJTNUM_EQ(m->flex_radius[id_fc_cc], 0.006);
+    EXPECT_MJTNUM_EQ(m->flex_radius[id_fl_main], 0.004);
+    EXPECT_MJTNUM_EQ(m->flex_radius[id_fl_class], 0.006);
+
+    EXPECT_MJTNUM_EQ(m->flex_margin[id_fc_main], 0.002);
+    EXPECT_MJTNUM_EQ(m->flex_margin[id_fl_class], 0.002);
+    EXPECT_MJTNUM_EQ(m->flex_friction[3 * id_fc_main], 0.7);
+    EXPECT_MJTNUM_EQ(m->flex_friction[3 * id_fc_cc], 0.9);
+    EXPECT_MJTNUM_EQ(m->flex_damping[id_fl_main], 0.01);
+    EXPECT_FLOAT_EQ(m->flex_rgba[4 * id_fl_main + 0], 0.2f);
+  };
+
+  std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)> spec(
+      mj_parseXMLString(kXml, nullptr, nullptr, 0), mj_deleteSpec);
+  ASSERT_THAT(spec.get(), NotNull());
+  MjModelPtr m(mj_compile(spec.get(), nullptr));
+  ASSERT_THAT(m.get(), NotNull()) << mjs_getError(spec.get());
+  check_model(m.get());
+
+  // Round-trip through XML writer and verify identical compiled model.
+  char saved[16384];
+  char err[512] = "";
+  int len =
+      mj_saveXMLString(spec.get(), saved, sizeof(saved), err, sizeof(err));
+  ASSERT_EQ(len, 0) << err;
+  EXPECT_THAT(saved, HasSubstr("<flex radius=\"0.004\""));
+  EXPECT_THAT(saved, HasSubstr("ipc=\"true\""));
+  EXPECT_THAT(saved, HasSubstr("class=\"efc_flex\""));
+
+  MjModelPtr m2(Load(saved));
+  ASSERT_THAT(m2.get(), NotNull());
+  check_model(m2.get());
+}
+
+// A velocity spike on a quadratic 2D flex must not pull perpendicular static
+// background geoms into the broad-phase candidate set, while still detecting a
+// static obstacle directly along the sweep direction.
+TEST_F(IpcTest, SweptBroadphaseCullsPerpendicularStaticGeoms) {
+  std::ostringstream oss;
+  oss << R"(
+    <mujoco>
+      <option integrator="discrete" gravity="0 0 0"/>
+      <worldbody>
+        <flexcomp name="tab" type="box" dim="2" dof="quadratic"
+                  count="7 3 2" cellcount="3 1 1" spacing="0.01 0.01 0.004"
+                  pos="0 0 0.05" radius="0.001" mass="0.02">
+          <elasticity young="1e5" poisson="0.2" damping="0.005"/>
+          <contact ipc="true" selfcollide="none" contype="1" conaffinity="7"/>
+        </flexcomp>
+  )";
+  // 40 static boxes arranged off to the sides in X/Y at distance 0.25..0.60 m.
+  for (int i = 0; i < 40; i++) {
+    double angle = (2.0 * mjPI * i) / 40.0;
+    double r = 0.25 + 0.01 * (i % 10);
+    double x = r * std::cos(angle);
+    double y = r * std::sin(angle);
+    oss << "        <geom name=\"bg_" << i << "\" type=\"box\" "
+        << "pos=\"" << x << " " << y << " 0.05\" size=\"0.02 0.02 0.02\" "
+        << "contype=\"1\" conaffinity=\"1\"/>\n";
+  }
+  // One static obstacle directly above the flex along the +Z sweep path.
+  oss << R"(
+        <geom name="overhead" type="box" pos="0 0 0.50" size="0.05 0.05 0.02"
+              contype="1" conaffinity="1"/>
+      </worldbody>
+    </mujoco>
+  )";
+
+  MjModelPtr m(Load(oss.str().c_str()));
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d(mj_makeData(m.get()));
+  mj_forward(m.get(), d.get());
+
+  // Build static geom feature tables matching mj_ipc.
+  std::vector<mjtNum> gv, ge;
+  std::vector<int> gvgeom, gegeom;
+  int overhead_id = mj_name2id(m.get(), mjOBJ_GEOM, "overhead");
+  ASSERT_GE(overhead_id, 0);
+  for (int gi = 0; gi < m->ngeom; gi++) {
+    mjtNum vbuf[3 * 8], ebuf[6 * 12];
+    int nv = mjc_GeomVerts(m.get(), gi, d->geom_xpos + 3 * gi,
+                           d->geom_xmat + 9 * gi, vbuf);
+    int ne = mjc_GeomEdges(m.get(), gi, d->geom_xpos + 3 * gi,
+                           d->geom_xmat + 9 * gi, ebuf);
+    for (int i = 0; i < nv; i++) {
+      gv.insert(gv.end(), vbuf + 3 * i, vbuf + 3 * i + 3);
+      gvgeom.push_back(gi);
+    }
+    for (int i = 0; i < ne; i++) {
+      ge.insert(ge.end(), ebuf + 6 * i, ebuf + 6 * i + 6);
+      gegeom.push_back(gi);
+    }
+  }
+
+  // Sweep the flex +1.0 m strictly along +Z (exceeding the 0.25..0.60 m lateral
+  // distance to all 40 side boxes, and crossing the overhead box at z = 0.50).
+  int nfv = m->nflexvert;
+  std::vector<mjtNum> xold(d->flexvert_xpos, d->flexvert_xpos + 3 * nfv);
+  std::vector<mjtNum> xtil = xold;
+  for (int v = 0; v < nfv; v++) {
+    xtil[3 * v + 2] += 1.0;
+  }
+  std::vector<mjtNum> radii(nfv, m->flex_radius[0]);
+  std::vector<int> fidx(nfv), pt2flex(nfv, 0);
+  for (int v = 0; v < nfv; v++) fidx[v] = v;
+  int flist[1] = {0}, fxadr[1] = {0};
+
+  mjcFlexPair* cand = nullptr;
+  int nc = mjc_candidates(
+      m.get(), d.get(), xold.data(), gv.data(), ge.data(), gvgeom.data(),
+      gegeom.data(), static_cast<int>(gvgeom.size()),
+      static_cast<int>(gegeom.size()), radii.data(), 0.009, 0.003, xold.data(),
+      xtil.data(), 0.003, nfv, nfv, fidx.data(), nullptr, flist, fxadr, 1,
+      pt2flex.data(), &cand);
+  EXPECT_GT(nc, 0) << "overhead obstacle along sweep path must be detected";
+  for (int c = 0; c < nc; c++) {
+    EXPECT_EQ(cand[c].g, overhead_id)
+        << "perpendicular background geom should be culled by swept AABB";
+  }
+
+  // Full step with a strong +Z velocity spike completes cleanly without OOM or
+  // passing through the overhead box.
+  for (int i = 2; i < m->nv; i += 3) d->qvel[i] = 250.0;  // 0.5 m/step in +Z
+  mj_step(m.get(), d.get());
+  EXPECT_EQ(d->pstack, 0);
+  EXPECT_EQ(d->warning[mjWARN_CONTACTFULL].number, 0);
+  EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 0);
+  mj_kinematics(m.get(), d.get());
+  mj_flex(m.get(), d.get());
+  for (int v = 0; v < nfv; v++) {
+    EXPECT_LT(d->flexvert_xpos[3 * v + 2], 0.48)
+        << "flex penetrated overhead box during fast sweep";
+  }
+}
+
+// Even when many static geoms sit directly along the sweep path inside a tight
+// arena, sizing the inner-solve row arrays by the working set keeps memory low
+// and capping gracefully with mjWARN_CONTACTFULL avoids a fatal mj_stackAlloc
+// overflow.
+TEST_F(IpcTest, StackBudgetCapsGracefullyWithoutFatalError) {
+  auto make_xml = [](const char* memory_str) {
+    std::ostringstream oss;
+    oss << "<mujoco>\n"
+        << "  <size memory=\"" << memory_str << "\"/>\n"
+        << R"(
+      <option integrator="discrete" gravity="0 0 0"/>
+      <worldbody>
+        <flexcomp name="tab" type="box" dim="2" dof="quadratic"
+                  count="7 5 2" cellcount="3 1 1" spacing="0.01 0.01 0.004"
+                  pos="0 0 0.05" radius="0.001" mass="0.02">
+          <elasticity young="1e5" poisson="0.2" damping="0.005"/>
+          <contact ipc="true" selfcollide="none" contype="1" conaffinity="1"/>
+        </flexcomp>
+    )";
+    // Stack 30 static boxes directly along the +Z sweep path.
+    for (int i = 0; i < 30; i++) {
+      double z = 0.08 + 0.025 * i;
+      oss << "        <geom name=\"obs_" << i << "\" type=\"box\" "
+          << "pos=\"0 0 " << z << "\" size=\"0.05 0.05 0.005\" "
+          << "contype=\"1\" conaffinity=\"1\"/>\n";
+    }
+    oss << "      </worldbody>\n</mujoco>\n";
+    return oss.str();
+  };
+
+  // With working-set-sized row arrays, a 16M arena handles the 30-box sweep
+  // cleanly with zero contact-full warnings.
+  {
+    std::string xml = make_xml("16M");
+    MjModelPtr m(Load(xml.c_str()));
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d(mj_makeData(m.get()));
+    mj_forward(m.get(), d.get());
+    for (int i = 2; i < m->nv; i += 3) d->qvel[i] = 400.0;  // 0.8 m/step in +Z
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->pstack, 0);
+    EXPECT_EQ(d->warning[mjWARN_CONTACTFULL].number, 0);
+  }
+
+  // In an intentionally tight 512K arena, IPC caps gracefully via
+  // mjWARN_CONTACTFULL instead of triggering a fatal mj_stackAlloc overflow.
+  {
+    std::string xml = make_xml("512K");
+    MjModelPtr m(Load(xml.c_str()));
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d(mj_makeData(m.get()));
+    mj_forward(m.get(), d.get());
+    mock_warning_handler.ExpectWarnings("Too many contacts");
+    EXPECT_CALL(mock_warning_handler,
+                Warn(::testing::HasSubstr("IPC: CCD stalled")))
+        .Times(::testing::AnyNumber())
+        .WillRepeatedly(::testing::Return());
+    EXPECT_CALL(mock_warning_handler,
+                Warn(::testing::HasSubstr("Insufficient arena memory")))
+        .Times(::testing::AnyNumber())
+        .WillRepeatedly(::testing::Return());
+    for (int i = 2; i < m->nv; i += 3) d->qvel[i] = 400.0;  // 0.8 m/step in +Z
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->pstack, 0);
+    EXPECT_GT(d->warning[mjWARN_CONTACTFULL].number, 0);
+  }
+}
+
+// An already-unstable free-flight predictor (huge qacc_smooth or wtil) aborts
+// inside mj_ipc before broadphase, skipping mj_commit and leaving a bad qacc
+// for post-IPC mj_checkAcc instead of sweeping huge displacements into OOM.
+TEST_F(IpcTest, UnstablePredictorAbortsBeforeBroadphase) {
+  std::ostringstream oss;
+  oss << R"(
+    <mujoco>
+      <size memory="512K"/>
+      <option timestep="0.01" gravity="0 0 0" integrator="discrete">
+        <flag autoreset="disable"/>
+      </option>
+      <worldbody>
+        <flexcomp name="tab" type="box" dim="2" dof="quadratic"
+                  count="5 3 2" cellcount="2 1 1" spacing="0.02 0.02 0.005"
+                  pos="0 0 0.05" radius="0.001" mass="0.02">
+          <elasticity young="1e5" poisson="0.2" damping="0"/>
+          <contact ipc="true" selfcollide="none" contype="1" conaffinity="1"/>
+        </flexcomp>
+  )";
+  for (int i = 0; i < 30; i++) {
+    double z = 0.08 + 0.025 * i;
+    oss << "        <geom name=\"obs_" << i << "\" type=\"box\" "
+        << "pos=\"0 0 " << z << "\" size=\"0.05 0.05 0.005\" "
+        << "contype=\"1\" conaffinity=\"1\"/>\n";
+  }
+  oss << "      </worldbody>\n</mujoco>\n";
+
+  std::string xml = oss.str();
+  MjModelPtr m(Load(xml.c_str()));
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d(mj_makeData(m.get()));
+
+  // Case 1: uniform +Z velocity and gravity keep both qvel and qacc_smooth
+  // strictly below mjMAXVAL (passing pre-IPC checkVel and checkAcc) while
+  // wtil = qvel + dt * qacc_smooth > mjMAXVAL triggers mj_ipc's early abort.
+  {
+    mj_resetData(m.get(), d.get());
+    const mjtNum t0 = static_cast<mjtNum>(0.25);
+    d->time = t0;
+    m->opt.gravity[2] = static_cast<mjtNum>(7.0e9);
+    for (int i = 2; i < m->nv; i += 3) {
+      d->qvel[i] = static_cast<mjtNum>(9.95e9);
+    }
+    mj_forward(m.get(), d.get());
+    ASSERT_FALSE(mju_isBad(d->qvel[2]));
+    ASSERT_FALSE(mju_isBad(d->qacc_smooth[2]));
+    ASSERT_TRUE(mju_isBad(d->qvel[2] + m->opt.timestep * d->qacc_smooth[2]));
+
+    MockWarningHandler warning_handler;
+    warning_handler.ExpectWarnings("Nan, Inf or huge value in QACC");
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->pstack, 0);
+    EXPECT_EQ(d->time, t0);
+    EXPECT_EQ(d->warning[mjWARN_BADQVEL].number, 0);
+    EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 1);
+    EXPECT_EQ(d->warning[mjWARN_CONTACTFULL].number, 0);
+    EXPECT_TRUE(mju_isBad(d->qacc[d->warning[mjWARN_BADQACC].lastinfo]));
+    m->opt.gravity[2] = 0;
+  }
+
+  // Case 2: qacc_smooth > mjMAXVAL with autoreset disabled reaches mj_ipc and
+  // still aborts before broadphase without sweeping the 30 obstacles.
+  {
+    mj_resetData(m.get(), d.get());
+    const mjtNum t0 = static_cast<mjtNum>(0.5);
+    d->time = t0;
+    d->qfrc_applied[2] = static_cast<mjtNum>(1e15);
+    MockWarningHandler warning_handler;
+    warning_handler.ExpectWarnings("Nan, Inf or huge value in QACC");
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->pstack, 0);
+    EXPECT_EQ(d->time, t0);
+    EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 1);
+    EXPECT_EQ(d->warning[mjWARN_CONTACTFULL].number, 0);
+  }
+}
+
+// Deferring the post-friction mj_effSolve (warmstart enabled) matches the eager
+// solve (warmstart disabled) under both Newton and CG, including the lazy
+// fallback when a resting contact lifts off with nefc == 0.
+TEST_F(IpcTest, DeferredFrictionSmoothMatchesEager) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" iterations="1000"
+            tolerance="1e-12" gravity="5 0 -9.81">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="5 5 .1" friction="0.6" condim="3"/>
+      <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
+                spacing=".04 .04 1" radius=".004" mass=".09" pos="0 0 .001">
+        <elasticity young="1e4" damping="0.01" thickness="0.005"/>
+        <contact selfcollide="none" friction="0.6" condim="3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  for (int solver : {mjSOL_NEWTON, mjSOL_CG}) {
+    MjModelPtr m_def(Load(xml));
+    MjModelPtr m_eag(Load(xml));
+    ASSERT_THAT(m_def.get(), NotNull());
+    m_def->opt.solver = solver;
+    m_eag->opt.solver = solver;
+    m_eag->opt.disableflags |= mjDSBL_WARMSTART;
+    if (sizeof(mjtNum) == 4) {
+      m_def->opt.tolerance = 1e-5;
+      m_eag->opt.tolerance = 1e-5;
+    }
+
+    MjDataPtr d_def(mj_makeData(m_def.get()));
+    MjDataPtr d_eag(mj_makeData(m_eag.get()));
+    mj_forward(m_def.get(), d_def.get());
+    mj_forward(m_eag.get(), d_eag.get());
+
+    // Phase 1: sustained sliding friction with active contacts (nefc > 0).
+    for (int step = 0; step < 30; step++) {
+      mj_step(m_def.get(), d_def.get());
+      mj_step(m_eag.get(), d_eag.get());
+    }
+    EXPECT_EQ(d_def->pstack, 0);
+    EXPECT_EQ(d_def->warning[mjWARN_BADQACC].number, 0);
+    EXPECT_EQ(d_def->warning[mjWARN_INERTIA].number, 0);
+    mjtNum max_lam = 0;
+    for (int i = 0; i < m_def->nflexvert; i++) {
+      max_lam = std::max(max_lam, d_def->flexvert_lambda[i]);
+    }
+    ASSERT_GT(max_lam, 0);
+    const mjtNum q_tol = MjTol(1e-8, 1e-3);
+    const mjtNum v_tol = MjTol(1e-6, 1e-2);
+    for (int i = 0; i < m_def->nq; i++) {
+      EXPECT_NEAR(d_def->qpos[i], d_eag->qpos[i], q_tol);
+    }
+    for (int i = 0; i < m_def->nv; i++) {
+      EXPECT_NEAR(d_def->qvel[i], d_eag->qvel[i], v_tol);
+      EXPECT_NEAR(d_def->qacc_smooth[i], d_eag->qacc_smooth[i], v_tol);
+      EXPECT_MJTNUM_EQ(d_def->efm_c[i], 0);
+    }
+
+    // Phase 2: sudden upward pull lifts the cloth off while seeded lambda > 0
+    // still emits resting friction rows, exercising the lazy nefc == 0 solve.
+    m_def->opt.gravity[2] = 1e4;
+    m_eag->opt.gravity[2] = 1e4;
+    mj_step(m_def.get(), d_def.get());
+    mj_step(m_eag.get(), d_eag.get());
+    EXPECT_EQ(d_def->nefc, 0);
+    EXPECT_EQ(d_def->pstack, 0);
+    EXPECT_EQ(d_def->warning[mjWARN_BADQACC].number, 0);
+    EXPECT_EQ(d_def->warning[mjWARN_INERTIA].number, 0);
+    mjtNum fx_total = 0;
+    for (int i = 0; i < m_def->nq; i++) {
+      EXPECT_NEAR(d_def->qpos[i], d_eag->qpos[i], q_tol);
+    }
+    for (int i = 0; i < m_def->nv; i++) {
+      EXPECT_NEAR(d_def->qvel[i], d_eag->qvel[i], v_tol);
+      EXPECT_NEAR(d_def->qacc_smooth[i], d_eag->qacc_smooth[i], v_tol);
+      if (i % 3 == 0) fx_total += d_def->qfrc_constraint[i];
+    }
+    EXPECT_LT(fx_total, -0.01);  // lagged friction still opposed the slide
+  }
+}
+
+// Non-rigid 1D bending rods stay on the eager post-friction mj_effSolve path
+// under CG (matching mj_effSkipQaccSmooth), so warmstart() runs and rejects a
+// poor qacc_warmstart in favor of the solved post-friction qacc_smooth.
+TEST_F(IpcTest, DeferredFrictionSmoothKeepsEagerFor1DBendingRodCG) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" solver="CG" iterations="500"
+            tolerance="1e-10" gravity="5 0 -9.81">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="5 5 .1" friction="0.6" condim="3"/>
+      <flexcomp name="rod" type="grid" dim="1" count="8 1 1" spacing=".04 1 1"
+                radius=".004" mass=".1" pos="0 0 .0045">
+        <elasticity young="1e5"/>
+        <contact selfcollide="none" friction="0.6" condim="3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr m_ws(Load(xml));
+  MjModelPtr m_nows(Load(xml));
+  ASSERT_THAT(m_ws.get(), NotNull());
+  ASSERT_GE(m_ws->flex_bendingadr[0], 0);
+  EXPECT_FALSE(m_ws->flex_rigid[0]);
+  m_nows->opt.disableflags |= mjDSBL_WARMSTART;
+  if (sizeof(mjtNum) == 4) {
+    m_ws->opt.tolerance = 1e-5;
+    m_nows->opt.tolerance = 1e-5;
+  }
+
+  MjDataPtr d_nows(mj_makeData(m_nows.get()));
+  for (int step = 0; step < 20; step++) {
+    mj_step(m_nows.get(), d_nows.get());
+  }
+  mjtNum max_lam = 0;
+  for (int i = 0; i < m_nows->nflexvert; i++) {
+    max_lam = std::max(max_lam, d_nows->flexvert_lambda[i]);
+  }
+  ASSERT_GT(max_lam, 0);
+
+  MjDataPtr d_ws(mj_makeData(m_ws.get()));
+  mj_copyData(d_ws.get(), m_ws.get(), d_nows.get());
+  for (int i = 0; i < m_ws->nv; i++) {
+    d_ws->qacc_warmstart[i] = 1e4;
+  }
+  mj_step(m_ws.get(), d_ws.get());
+  mj_step(m_nows.get(), d_nows.get());
+  EXPECT_EQ(d_ws->solver_niter[0], d_nows->solver_niter[0]);
+  for (int i = 0; i < m_ws->nq; i++) {
+    EXPECT_MJTNUM_EQ(d_ws->qpos[i], d_nows->qpos[i]);
+  }
+  for (int i = 0; i < m_ws->nv; i++) {
+    EXPECT_MJTNUM_EQ(d_ws->qvel[i], d_nows->qvel[i]);
+    EXPECT_MJTNUM_EQ(d_ws->qacc_warmstart[i], 1e4);
+  }
 }
 
 }  // namespace

@@ -14,6 +14,7 @@
 
 #include "render/filament/core/renderable.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -331,6 +332,15 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
     // here to take advantage of shared materials.
     material.selected = false;
 
+    if (material.haze_ratio >= 0.0f) {
+      material.haze_ratio =
+          std::clamp(request->render_opts.haze.ratio, 0.0f, 1.0f);
+      material.color[0] = request->render_opts.haze.color[0];
+      material.color[1] = request->render_opts.haze.color[1];
+      material.color[2] = request->render_opts.haze.color[2];
+      material.color[3] = request->render_opts.haze.color[3];
+    }
+
     DrawState draw_state;
     draw_state.cast_shadow = material.decor ? false : params_.cast_shadow;
     draw_state.receive_shadow = material.decor ? false : params_.receive_shadow;
@@ -374,7 +384,8 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
       material.orm_texture = nullptr;
     }
 
-    if (request->draw_mode == mjDRAW_MODE_DEFAULT_NO_TEXTURES) {
+    if (request->draw_mode == mjDRAW_MODE_DEFAULT_NO_TEXTURES ||
+        !request->render_opts.material.enable_textures) {
       material.color_texture = nullptr;
       material.metallic_texture = nullptr;
       material.roughness_texture = nullptr;
@@ -439,7 +450,7 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
     const auto draw_mode = static_cast<mjrDrawMode>(request->draw_mode);
     const bool reflective =
         request->draw_mode == mjDRAW_MODE_DEFAULT &&
-        request->reflections &&
+        request->render_opts.reflection.enable &&
         (geom_type_ == mjGEOM_PLANE || geom_type_ == mjGEOM_BOX) &&
         material.reflectance > 0.0;
     if (reflective) {
@@ -463,8 +474,10 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
     // would darken them by the Fresnel weight.
     material.reflectance = 0.0f;
 
+    const auto rgb_color_type = static_cast<mjrColorSpace>(
+        request->render_opts.material.rgb_color_type);
     draw_state.material_key = material_mgr_->PrepareMaterialInstance(
-        material, draw_mode, geom_type_, mesh);
+        material, draw_mode, geom_type_, mesh, rgb_color_type);
     draw_queue_.push_back(draw_state);
   }
 }

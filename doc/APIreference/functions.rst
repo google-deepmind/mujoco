@@ -128,7 +128,7 @@ it:
   set if the new range would be inferred otherwise.
 - A stiffness or damping of a joint with :ref:`springdamper<body-joint-springdamper>`, and a control or activation
   range which was inherited with :ref:`inheritrange<actuator-position-inheritrange>`, are written in its place.
-- Elevation data of a height field which was read from a file is written in place of the file.
+- Elevation data of a height field which was read from a file or texture is written in place of it.
 - The relative pose of a :ref:`weld<equality-weld>` between bodies which is marked by a nonzero
   ``mjModel.eq_data[11]`` is written as computed, with a zero quaternion.
 
@@ -269,7 +269,9 @@ while mj_inverse maps from acceleration to force. Mathematically these functions
 numerically this may not always be the case because the forward dynamics rely on a constraint optimization algorithm
 which is usually terminated early. The difference between the results of forward and inverse dynamics can be computed
 with the function :ref:`mj_compareFwdInv`, which can be thought of as another solver accuracy check (as well as a
-general sanity check).
+general sanity check). With actuator-driven tendons that have :ref:`capstan friction<CCapstan>`, :ref:`mj_inverse`
+reads ``mjData.actuator_force`` as given rather than computing actuation, so call :ref:`mj_fwdActuation` (or
+:ref:`mj_forward`) first.
 
 The skip version of :ref:`mj_forward` and :ref:`mj_inverse` are useful for example when qpos was unchanged but qvel was
 changed (usually in the context of finite differencing). Then there is no point repeating the computations that only
@@ -396,6 +398,28 @@ Copy concatenated state components specified by ``sig`` from  ``state`` into ``d
 .. mujoco-include:: mj_copyState
 
 Copy state from src to dst.
+
+.. _mj_wake:
+
+`mj_wake <#mj_wake>`__
+~~~~~~~~~~~~~~~~~~~~~~
+
+.. mujoco-include:: mj_wake
+
+Wake sleeping trees associated with an object of :ref:`mjtObj` type ``type`` and index ``id`` on the next
+:ref:`position stage <piStages>` (using the ``-0.0`` velocity sentinel described in :ref:`siSleepWaking`), or reset
+their sleep countdown if already awake. Because waking takes effect on the next :ref:`mj_kinematics` call, this
+function is safe to call anywhere in the simulation loop, including inside :ref:`mjcb_control` or between
+:ref:`mj_step1` and :ref:`mj_step2`.
+
+Supported object types are ``mjOBJ_BODY``, ``mjOBJ_XBODY``, ``mjOBJ_JOINT``, ``mjOBJ_DOF``, ``mjOBJ_GEOM``,
+``mjOBJ_SITE``, ``mjOBJ_TENDON``, ``mjOBJ_ACTUATOR``, ``mjOBJ_EQUALITY``, ``mjOBJ_FLEX``, and ``mjOBJ_MODEL`` (which
+wakes all trees in the model and ignores ``id``). Static objects and tendons spanning more than two trees are no-ops.
+Fails with :ref:`mju_error` if ``type`` is unsupported or ``id`` is out of range.
+
+Returns the number of sleeping trees newly scheduled to wake (including other trees in the same sleeping island, counted
+once per island), or ``0`` if :ref:`sleep <option-flag-sleep>` is disabled or all associated trees are already awake or
+scheduled to wake.
 
 .. _mj_readCtrl:
 
@@ -3649,24 +3673,6 @@ Removes the renderable from the scene.
 
 Sets the skybox (cube texture) for the scene.
 
-.. _mjrf_configureSceneFromModel:
-
-`mjrf_configureSceneFromModel <#mjrf_configureSceneFromModel>`__
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. mujoco-include:: mjrf_configureSceneFromModel
-
-Configures the scene based on the parameters in an mjModel.
-
-.. _mjrf_setSceneMsaa:
-
-`mjrf_setSceneMsaa <#mjrf_setSceneMsaa>`__
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. mujoco-include:: mjrf_setSceneMsaa
-
-Sets the number of multi-sample anti-aliasing samples; values <= 1 disable MSAA.
-
 .. _mjrf_defaultLightParams:
 
 `mjrf_defaultLightParams <#mjrf_defaultLightParams>`__
@@ -6085,6 +6091,17 @@ Add sensor.
 
 Add flex.
 
+.. _mjs_addFlexDefault:
+
+`mjs_addFlexDefault <#mjs_addFlexDefault>`__
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. mujoco-include:: mjs_addFlexDefault
+
+Add flex with default class.
+
+*Nullable:* ``def``
+
 .. _mjs_makeFlex:
 
 `mjs_makeFlex <#mjs_makeFlex>`__
@@ -6093,9 +6110,23 @@ Add flex.
 .. mujoco-include:: mjs_makeFlex
 
 Create a :ref:`flexcomp<body-flexcomp>` in ``body`` and return the resulting flex; the arguments correspond to the
-flexcomp attributes. If ``file`` is the name of an existing :ref:`mesh asset<asset-mesh>`, the flexcomp uses that mesh as
-with the :ref:`mesh<body-flexcomp-mesh>` attribute, otherwise ``file`` is the name of a mesh file. The flexcomp is
-expanded immediately, so later changes to the mesh asset do not affect the created flex.
+flexcomp attributes. The created flex inherits default properties from ``body``'s default class (falling back to
+``main``); passing a negative or ``NaN`` ``radius``, or a negative ``flatskin`` or ``elastic2d``, keeps the inherited
+default value. On ``box``, ``cylinder``, and 3D ``grid`` flexcomps, flat shading is still auto-enabled unless
+``flatskin`` is passed explicitly (non-negative) or set via XML ``<default><flex flatskin="..."/>``. If ``file`` is
+the name of an existing :ref:`mesh asset<asset-mesh>`, the flexcomp uses that mesh as with the
+:ref:`mesh<body-flexcomp-mesh>` attribute, otherwise ``file`` is the name of a mesh file. The flexcomp is expanded
+immediately, so later changes to the mesh asset do not affect the created flex.
+
+.. _mjs_makeFlexDefault:
+
+`mjs_makeFlexDefault <#mjs_makeFlexDefault>`__
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. mujoco-include:: mjs_makeFlexDefault
+
+Same as :ref:`mjs_makeFlex`, using ``def`` as the flex's default class when non-null (without changing ``body``'s
+default class for generated child bodies or joints).
 
 .. _mjs_addPair:
 
@@ -6876,10 +6907,10 @@ nothing is discarded.
 Merge the textures and meshes of the spec which would compile to the same asset: textures with the same resolved file
 or buffer and the same parameters, meshes with the same resolved file or arrays and the same parameters, names
 excluded. The first asset of each group keeps its name, every reference to the others (materials, lights, geoms, sites,
-default classes, sensors, tuples) is rewritten to it, and the others are deleted as by :ref:`mjs_delete`, so pointers
-to them are no longer valid. An unnamed asset is left alone, as is a mesh with a plugin. Nothing is read from disk: a
-model which attaches the same sub-model several times is merged without its asset files. Returns the number of assets
-merged, 0 if the spec is unchanged, or -1 on error, in which case nothing is merged.
+height fields, default classes, sensors, tuples) is rewritten to it, and the others are deleted as by
+:ref:`mjs_delete`, so pointers to them are no longer valid. An unnamed asset is left alone, as is a mesh with a plugin.
+Nothing is read from disk: a model which attaches the same sub-model several times is merged without its asset files.
+Returns the number of assets merged, 0 if the spec is unchanged, or -1 on error, in which case nothing is merged.
 
 .. _mjs_adoptInertial:
 

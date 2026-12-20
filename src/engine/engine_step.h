@@ -34,6 +34,9 @@ MJAPI void mj_checkAcc(const mjModel* m, mjData* d);
 // advance simulation: use control callback, no external force, RK4 available
 MJAPI void mj_step(const mjModel* m, mjData* d);
 
+// advance simulation using control callback, skipstage is mjtStage
+MJAPI void mj_stepSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor);
+
 // advance simulation in two steps: before external force/control is set by user
 MJAPI void mj_step1(const mjModel* m, mjData* d);
 

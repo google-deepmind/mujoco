@@ -70,7 +70,9 @@ void mjXURDF::Clear() {
   urMat.clear();
   urRGBA.clear();
   urGeomNames.clear();
+  meshes.clear();
   urMimic.clear();
+  urPrefix.clear();
 }
 
 std::string mjXURDF::GetPrefixedName(const std::string& name) const {

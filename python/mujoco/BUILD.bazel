@@ -505,7 +505,6 @@ mujoco_pybind_extension(
         ":structs_header",
         ":vfs",
         "//:mujoco",  # buildcleaner: keep
-        "@eigen",
     ],
 )
 

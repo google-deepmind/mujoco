@@ -29,7 +29,7 @@ set(MSVC_INCREMENTAL_DEFAULT ON)
 
 project(
   mujoco
-  VERSION 4.1.1
+  VERSION 4.2.1
   DESCRIPTION "MuJoCo Physics Simulator"
   HOMEPAGE_URL "https://mujoco.org"
 )
@@ -238,6 +238,20 @@ if(NOT EMSCRIPTEN)
     )
     # Bind internal function calls directly to bypass the PLT.
     target_link_options(mujoco PRIVATE -Wl,-Bsymbolic-functions)
+    # Match -Wl,-Bsymbolic-functions at compile/LTO time so GCC can inline and
+    # specialize internal C MJAPI calls (Clang defaults to
+    # -fhalf-no-semantic-interposition). Restricted to C because hot engine
+    # helpers are all in C, and enabling this on C++ triggers a GCC 15 LTO ICE
+    # in xml_util.cc (local-dynamic TLS '%&' output_operand error).
+    target_compile_options(
+      mujoco PRIVATE $<$<COMPILE_LANG_AND_ID:C,GNU>:-fno-semantic-interposition>
+    )
+    # GCC < 12 does not mark -fsemantic-interposition as an Optimization option,
+    # so lto-wrapper drops it from per-TU LTO bytecode and only forwards it to
+    # lto1 when passed on the link command line.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 12)
+      target_link_options(mujoco PRIVATE -fno-semantic-interposition)
+    endif()
     set_property(
       TARGET mujoco
       APPEND

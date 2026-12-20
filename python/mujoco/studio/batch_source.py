@@ -120,9 +120,11 @@ class BatchSource(Protocol):
       data: mujoco.MjData,
       state: np.ndarray,
       state_sig: int,
+      *,
+      wake_ctrl: bool = False,
   ) -> None:
     """Writes a viewer edit or perturbation on `data` into `active_sim`."""
-    del model, data, state, state_sig
+    del model, data, state, state_sig, wake_ctrl
 
   def reset(
       self,
@@ -328,6 +330,8 @@ class MjBatchSource(BatchSource):
       data: mujoco.MjData,
       state: np.ndarray,
       state_sig: int,
+      *,
+      wake_ctrl: bool = False,
   ) -> None:
     """Writes a viewer edit or perturbation on `data` into `active_sim`."""
     active = self.active_sim
@@ -336,7 +340,7 @@ class MjBatchSource(BatchSource):
 
     # Load active_sim's current data, apply the viewer edit, and save back.
     self.batch.get_data(active, data)
-    mujoco.mj_setState(model, data, state, state_sig)
+    messages.apply_state(model, data, state, state_sig, wake_ctrl=wake_ctrl)
     mujoco.mj_forward(model, data)
     mujoco.mj_getState(
         model,

@@ -44,7 +44,7 @@
 #include "studio/sim/step_control.h"
 #include "studio/ux/camera_control.h"
 #include "studio/ux/gui.h"
-#include "studio/ux/imgui_widgets.h"
+#include "studio/ux/ini_settings.h"
 #include "studio/ux/interaction.h"
 #include "studio/ux/picture_gui.h"
 #include "studio/ux/spec_editor.h"
@@ -62,8 +62,13 @@ class App {
     int width = 0;
     int height = 0;
 
-    // The path to the ini file containing the user settings.
-    std::string ini_path;
+    // The path to the user-local INI file containing settings. Leading "~" is
+    // expanded; an empty string disables user-file reads and writes.
+    std::string ini_path = std::string(kDefaultIniPath);
+
+    // Optional read-only fallback INI file loaded when `ini_path` is empty,
+    // missing, or blank; never overwritten. Leading "~" is expanded.
+    std::string default_ini_path;
 
     // The graphics configuration used for initializing the window.
     GraphicsMode gfx_mode = GraphicsMode::FilamentVulkan;
@@ -156,10 +161,6 @@ class App {
     int window_width = 0;
     int window_height = 0;
     int nthread = 0;
-
-    using Dict = std::unordered_map<std::string, std::string>;
-    Dict ToDict() const;
-    void FromDict(const Dict& dict);
   };
 
   // UI state that is transient and only needed while the application runs
@@ -182,7 +183,6 @@ class App {
     bool editor_panel = false;
     bool full_screen = false;
     bool style_editor = false;
-    bool filament_editor = false;
     bool imgui_demo = false;
     bool implot_demo = false;
     float editor_split = -1;
@@ -275,9 +275,10 @@ class App {
   void PreStep(const mjModel* m, mjData* d);
   void PostStep(const mjModel* m, mjData* d);
 
+  void ApplyLoadedSettings();
   void LoadSettings();
   void SaveSettings();
-  void ApplyWindowStateStorage();
+  void ResetSettings();
 
   void LoadHistory(int offset);
   // Loads the frame selected in the timeline GUI if it differs from the frame
@@ -326,7 +327,11 @@ class App {
 #endif
 
   std::string app_title_;
-  std::string ini_path_;
+  std::optional<GuiTheme> initial_theme_;
+  IniSettings ini_settings_;
+  // Initial GuiPlugin::active values recorded before loading INI settings, so
+  // ResetSettings() restores plugins that default to open.
+  std::unordered_map<std::string, bool> initial_plugin_active_;
 
   ModelKind model_kind_ = kEmptyModel;
   std::string model_path_;
@@ -352,17 +357,14 @@ class App {
   SimHistory sim_history_;
   SimulationTimelineState timeline_;
   SpecEditor spec_editor_;
-  // Window state storage (e.g. collapsing header open/closed state), keyed
-  // "<window name>/<id>", which ImGui does not serialize. Entries stay
-  // pending until their window is first created.
-  KeyValues window_state_storage_;
 
   mjVFS vfs_;
   mjvCamera camera_;
   mjvPerturb perturb_;
   mjvOption vis_options_;
   mjvScene plugin_scene_;
-  mjtByte render_flags_[mjNRNDFLAG];
+  mjrDrawMode draw_mode_ = mjDRAW_MODE_DEFAULT;
+  mjrfRenderOpts render_opts_;
 
   std::vector<std::string> search_paths_;
 

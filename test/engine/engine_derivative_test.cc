@@ -34,6 +34,7 @@
 #include "src/engine/engine_derivative_fd.h"
 #include "src/engine/engine_forward.h"
 #include "src/engine/engine_io.h"
+#include "src/engine/engine_step.h"
 #include "src/engine/engine_util_blas.h"
 #include "src/engine/engine_util_sparse.h"
 #include "test/engine/flex_test_fixture.h"
@@ -655,13 +656,13 @@ TEST_F(DerivativeTest, StepSkipIPC) {
   static constexpr char kXml[] = R"(
   <mujoco>
     <option integrator="discrete" timestep="0.005">
-      <flag ipc="enable" warmstart="disable"/>
+      <flag warmstart="disable"/>
     </option>
     <worldbody>
       <geom type="plane" size="2 2 0.1"/>
       <flexcomp name="f" type="grid" count="2 2 1" spacing="0.1 0.1 0.1"
                 pos="0 0 0.02" dim="2" radius="0.01" mass="0.2">
-        <contact selfcollide="none" margin="0.03"/>
+        <contact ipc="true" selfcollide="none" margin="0.03"/>
         <elasticity young="1e3" poisson="0.2" damping="1"/>
       </flexcomp>
     </worldbody>
@@ -5015,9 +5016,7 @@ TEST_F(DerivativeTest, StepFDIPCRestoresContinuationState) {
   static const char* const kIpcCloth = R"(
   <mujoco>
     <option timestep="0.002" integrator="discrete" solver="CG"
-            iterations="30" tolerance="1e-10">
-      <flag ipc="enable"/>
-    </option>
+            iterations="30" tolerance="1e-10"/>
     <size memory="8M"/>
     <worldbody>
       <geom type="plane" size="2 2 0.05"/>
@@ -5025,7 +5024,7 @@ TEST_F(DerivativeTest, StepFDIPCRestoresContinuationState) {
       <flexcomp name="s1" type="grid" dim="2" count="3 3 1"
                 spacing="0.03 0.03 0.03" pos="0 0 0.081"
                 radius="0.004" mass="0.1">
-        <contact selfcollide="auto"/>
+        <contact ipc="true" selfcollide="auto"/>
         <elasticity young="5e3" poisson="0.3" thickness="0.002"/>
       </flexcomp>
     </worldbody>
@@ -5282,7 +5281,7 @@ TEST_F(DerivativeTest, EffMetricPositiveSemidefinite) {
       <flexcomp name="sheet" type="grid" dim="2" count="4 4 1"
                 spacing="0.05 0.05 0.05" pos="0 0.5 0.004" radius="0.005"
                 mass="0.1">
-        <contact selfcollide="none" passive="true"/>
+        <contact selfcollide="none"/>
         <elasticity young="1e5" poisson="0.3" damping="DAMPING"
                     thickness="0.005" elastic2d="both"/>
       </flexcomp>
@@ -6289,6 +6288,113 @@ TEST_F(DerivativeTest, SingleChainTermsMatchFD) {
   mjd_smooth_velFD(m, d, MjEps(1e-6, 1e-3));
   EXPECT_THAT(AsVector(d->qDeriv, m->nD),
               Pointwise(MjNear(1e-7, 3e-3), analytic));
+}
+
+TEST_F(DerivativeTest, CapstanTransitionFD) {
+  static constexpr char kSiteXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body pos="-1 0 0">
+        <joint type="slide" axis="0 0 -1"/>
+        <geom size="0.05" mass="1"/>
+        <site name="s0"/>
+      </body>
+      <site name="peg" pos="0 0 1"/>
+      <body pos="1 0 0">
+        <joint type="slide" axis="0 0 -1"/>
+        <geom size="0.05" mass="2.5"/>
+        <site name="s1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t" stiffness="500" springlength="2.0">
+        <site site="s0"/>
+        <site site="peg" capstan="0.4"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor tendon="t"/>
+    </actuator>
+    <sensor>
+      <tendonpos tendon="t"/>
+    </sensor>
+  </mujoco>)";
+  static constexpr char kGeomXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body pos="-0.6 0 0">
+        <joint type="slide" axis="0 0 -1"/>
+        <geom size="0.05" mass="1"/>
+        <site name="s0"/>
+      </body>
+      <body pos="0 0 0.4">
+        <joint type="hinge" axis="0 1 0" damping="2"/>
+        <geom name="cyl" type="cylinder" size="0.15 0.1" euler="90 0 0"
+              mass="1"/>
+      </body>
+      <site name="side" pos="0 0 0.7"/>
+      <body pos="0.6 0 0">
+        <joint type="slide" axis="0 0 -1"/>
+        <geom size="0.05" mass="2.5"/>
+        <site name="s1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t" stiffness="500" springlength="1.0">
+        <site site="s0"/>
+        <geom geom="cyl" sidesite="side" capstan="0.4"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor tendon="t"/>
+    </actuator>
+    <sensor>
+      <tendonpos tendon="t"/>
+    </sensor>
+  </mujoco>)";
+
+  auto reldif = [](const vector<mjtNum>& x, const vector<mjtNum>& y) {
+    mjtNum dif = 0, scl = 1;
+    for (size_t i = 0; i < x.size(); i++) {
+      dif = std::max(dif, std::abs(x[i] - y[i]));
+      scl = std::max(scl, std::abs(y[i]));
+    }
+    return dif / scl;
+  };
+  const mjtNum eps = MjEps(1e-6, 1e-3);
+  for (const char* xml : {kSiteXml, kGeomXml}) {
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    ASSERT_EQ(m->ncap, 1);
+    MjDataPtr d = MakeData(m);
+    int nx = 2 * m->nv + m->na;
+    vector<mjtNum> A(nx * nx), B(nx), C(nx), D(1), Af(nx * nx), Bf(nx);
+    for (int integ : {mjINT_DISCRETE, mjINT_IMPLICITFAST}) {
+      m->opt.integrator = integ;
+      for (mjtNum v1 : {mjtNum(0.0), mjtNum(1.5)}) {
+        mj_resetData(m.get(), d.get());
+        d->qvel[m->nv - 1] = v1;
+        d->ctrl[0] = -20.0;
+        mjd_transitionFD(m.get(), d.get(), eps, /*flg_centered=*/1, A.data(),
+                         B.data(), C.data(), D.data());
+        for (const auto* mat : {&A, &B, &C, &D}) {
+          for (mjtNum v : *mat) EXPECT_FALSE(mju_isBad(v));
+        }
+        EXPECT_GT(mju_norm(A.data(), A.size()), 0);
+        EXPECT_GT(mju_norm(B.data(), B.size()), 0);
+
+        mjd_transitionFD(m.get(), d.get(), eps, /*flg_centered=*/0, Af.data(),
+                         Bf.data(), nullptr, nullptr);
+        EXPECT_LT(reldif(Af, A), MjTol(1e-5, 5e-2)) << integ << " " << v1;
+        EXPECT_LT(reldif(Bf, B), MjTol(1e-5, 5e-2)) << integ << " " << v1;
+      }
+    }
+  }
 }
 
 }  // namespace

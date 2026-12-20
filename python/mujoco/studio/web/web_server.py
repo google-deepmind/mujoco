@@ -51,6 +51,7 @@ import logging
 import os
 import pathlib
 import queue
+import re
 import socket
 import struct
 import sys
@@ -727,10 +728,27 @@ def _run_server(
 
     with open(full, "rb") as f:
       body = f.read()
+    # Inline web_client_page.js when serving index.html so page load avoids an
+    # extra serial script round trip and remains compatible with reverse proxies
+    # that only rewrite favicon.ico and web_client.js URLs.
+    page_script_tag = b'<script src="web_client_page.js"></script>'
+    if os.path.basename(rel) == "index.html" and page_script_tag in body:
+      page_js_path = os.path.join(os.path.dirname(full), "web_client_page.js")
+      if os.path.isfile(page_js_path):
+        with open(page_js_path, "rb") as page_f:
+          page_js = re.sub(
+              rb"</script", rb"<\\/script", page_f.read(), flags=re.IGNORECASE
+          )
+        body = body.replace(
+            page_script_tag, b"<script>\n" + page_js + b"\n</script>", 1
+        )
     content_type = _CONTENT_TYPES.get(
         os.path.splitext(full)[1], "application/octet-stream"
     )
-    cacheable = not rel.endswith("index.html")
+    cacheable = os.path.basename(rel) not in (
+        "index.html",
+        "web_client_page.js",
+    )
     return Response(
         200,
         "OK",
