@@ -110,6 +110,86 @@ class MinimizeTest(absltest.TestCase):
         self.assertEqual(trace[0].objective, 0.5)
         self.assertIn('insufficient reduction', out.getvalue())
 
+  def test_invalid_regularization_parameters(self) -> None:
+    # Check validation even with no iterations, so invalid parameters cannot
+    # reach the unbounded factorization or trial-step retry loops.
+    cases = (
+        ('mu_min', 0.0),
+        ('mu_min', -1.0),
+        ('mu_min', np.nan),
+        ('mu_min', np.inf),
+        ('mu_max', 0.0),
+        ('mu_max', 1e-7),
+        ('mu_max', np.nan),
+        ('mu_max', np.inf),
+        ('mu_factor', 1.0),
+        ('mu_factor', np.nan),
+        ('mu_factor', np.inf),
+    )
+    for name, value in cases:
+      with self.subTest(name=name, value=value):
+        with self.assertRaisesRegex(ValueError, name):
+          minimize.least_squares(
+              np.array([0.0]),
+              lambda x: x - 1,
+              max_iter=0,
+              output=io.StringIO(),
+              **{name: value},
+          )
+
+  def test_regularization_recovers_singular_jacobian(self) -> None:
+    # One residual and two variables gives a singular Gauss-Newton Hessian.
+    def residual(x):
+      return x[:1] + x[1:2] - 1
+
+    x, trace = minimize.least_squares(
+        np.zeros(2), residual, output=io.StringIO()
+    )
+    np.testing.assert_allclose(x, [0.5, 0.5], atol=1e-7)
+    self.assertGreater(trace[0].regularizer, 0)
+
+  def test_regularization_respects_maximum(self) -> None:
+    evaluated = []
+
+    def residual(x):
+      evaluated.append(x.item())
+      return np.where(x >= 0, x + 1, np.nan)
+
+    out = io.StringIO()
+    x, _ = minimize.least_squares(
+        np.array([0.0]),
+        residual,
+        jacobian=lambda x, r: np.ones((1, 1)),
+        mu_min=0.1,
+        mu_max=0.15,
+        mu_factor=2.0,
+        output=out,
+    )
+    np.testing.assert_allclose(evaluated, [0, -1, -1 / 1.1, -1 / 1.15])
+    np.testing.assert_array_equal(x, [0.0])
+    self.assertIn('insufficient reduction', out.getvalue())
+
+  def test_regularization_increase_rounds_to_same_value(self) -> None:
+    # Increasing the smallest subnormal by the default factor leaves it
+    # unchanged. The retry must still reach the configured maximum.
+    evaluated = []
+
+    def residual(x):
+      evaluated.append(x.item())
+      self.assertLessEqual(len(evaluated), 4)
+      return np.where(x >= 0, x + 1, np.nan)
+
+    x, _ = minimize.least_squares(
+        np.array([0.0]),
+        residual,
+        jacobian=lambda x, r: np.ones((1, 1)),
+        mu_min=np.finfo(np.float64).smallest_subnormal,
+        mu_max=1.0,
+        output=io.StringIO(),
+    )
+    np.testing.assert_allclose(evaluated, [0, -1, -1, -0.5])
+    np.testing.assert_array_equal(x, [0.0])
+
   def test_jac_callback(self) -> None:
     def residual(x):
       return np.stack([1 - x[0, :], 10 * (x[1, :] - x[0, :] ** 2)])
