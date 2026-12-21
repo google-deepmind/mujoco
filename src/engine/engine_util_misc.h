@@ -101,9 +101,9 @@ mjDCMotorSlots mj_dcmotorSlots(const mjtNum* dynprm, const mjtNum* gainprm);
 // all 3 semi-axes of a geom
 void mju_geomSemiAxes(mjtNum semiaxes[3], const mjtNum size[3], mjtGeom type);
 
-// return 1 if geom type is a compact convex shape (sphere through mesh), 0 otherwise
+// return 1 if geom type is a compact convex shape (sphere through mesh, or cone), 0 otherwise
 static inline int mju_isCompactConvexGeom(int type) {
-  return type >= mjGEOM_SPHERE && type <= mjGEOM_MESH;
+  return (type >= mjGEOM_SPHERE && type <= mjGEOM_MESH) || type == mjGEOM_CONE;
 }
 
 
