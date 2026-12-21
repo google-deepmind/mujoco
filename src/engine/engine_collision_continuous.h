@@ -170,6 +170,7 @@ typedef struct {
   int* gegeom_buf;        // bound lazy geom-edge owner buffer (caller-owned)
   int ngv_cur, nge_cur;   // current lazy feature counts (monotonically appended)
   int gv_cap, ge_cap;     // capacities of gv_buf/ge_buf
+  size_t cand_block_hint;  // threaded block-pool initial slab hint (blocks)
 } mjcCandTopo;
 
 // initialize per-step broad-phase topology on the caller's mjData stack frame

@@ -3393,5 +3393,179 @@ TEST_F(ContinuousCollisionTest, CandidatesStaticSdfLipschitzBound) {
   EXPECT_TRUE(found);
   d->parena = a0;
 }
+
+// Verify threaded mjc_candidatesTopo keeps maxuse_arena bounded instead of
+// reserving half of a large arena, retries cleanly when the initial block slab
+// overflows (matching serial output bit-for-bit and updating cand_block_hint),
+// and emits mjWARN_CONTACTFULL when the arena is exhausted (both zero-block and
+// partial-block).
+TEST_F(ContinuousCollisionTest, CandidatesThreadedSlabBoundedRetryAndFull) {
+  static_assert(sizeof(mjcFlexPair) == 6 * sizeof(int),
+                "mjcFlexPair has unexpected padding");
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <size memory="64M"/>
+    <worldbody>
+      <flexcomp name="a" type="grid" dim="2" count="7 7 1"
+                spacing="0.01 0.01 0.01" radius="0.004" mass="0.1"
+                pos="0 0 0.05">
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="b" type="grid" dim="2" count="7 7 1"
+                spacing="0.01 0.01 0.01" radius="0.004" mass="0.1"
+                pos="0.002 0.002 0.051">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(kXml);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr ds = MakeData(m);
+  MjDataPtr dt = MakeData(m);
+  mj_forward(m.get(), ds.get());
+  mj_forward(m.get(), dt.get());
+  mju_threadpool(dt.get(), 4);
+
+  int nfv = m->nflexvert;
+  int flist[2] = {0, 1};
+  int fxadr[2] = {0, m->flex_vertnum[0]};
+  std::vector<int> fidx(nfv), pt2flex(nfv);
+  std::vector<mjtNum> x(3 * nfv), radii(nfv, (mjtNum)0.004);
+  for (int v = 0; v < nfv; v++) {
+    fidx[v] = v;
+    pt2flex[v] = v >= fxadr[1] ? 1 : 0;
+    for (int c = 0; c < 3; c++) x[3 * v + c] = ds->flexvert_xpos[3 * v + c];
+  }
+
+  // 1. Small query keeps peak arena usage well below 10% of the 64M arena.
+  size_t a0 = dt->parena;
+  dt->maxuse_arena = 0;
+  mjcFlexPair* small_ptr = nullptr;
+  int n_small =
+      mjc_candidates(m.get(), dt.get(), x.data(), nullptr, nullptr, nullptr,
+                     nullptr, 0, 0, radii.data(), (mjtNum)0.009, (mjtNum)0.003,
+                     x.data(), x.data(), (mjtNum)0.003, nfv, nfv, fidx.data(),
+                     nullptr, flist, fxadr, 2, pt2flex.data(), &small_ptr);
+  EXPECT_GT(n_small, 0);
+  EXPECT_LT(dt->maxuse_arena, dt->narena / 10);
+  dt->parena = a0;
+
+  // 2. Large query overflows the initial slab, retries bit-exactly vs serial,
+  // and caches the hint on mjcCandTopo for subsequent calls.
+  std::vector<mjtNum> radii_big(nfv, (mjtNum)0.1);
+  size_t as0 = ds->parena;
+  mjcFlexPair* ser_ptr = nullptr;
+  int n_ser =
+      mjc_candidates(m.get(), ds.get(), x.data(), nullptr, nullptr, nullptr,
+                     nullptr, 0, 0, radii_big.data(), (mjtNum)0.2, (mjtNum)0.2,
+                     x.data(), x.data(), (mjtNum)0.2, nfv, nfv, fidx.data(),
+                     nullptr, flist, fxadr, 2, pt2flex.data(), &ser_ptr);
+  ASSERT_GT(n_ser, 10000);
+  std::vector<mjcFlexPair> ser_copy(ser_ptr, ser_ptr + n_ser);
+  ds->parena = as0;
+
+  mj_markStack(dt.get());
+  mjcCandTopo topo;
+  mjc_candTopoInit(m.get(), dt.get(), &topo, nfv, fidx.data(), nullptr, flist,
+                   fxadr, 2);
+  EXPECT_EQ(topo.cand_block_hint, 0u);
+  dt->maxuse_arena = 0;
+  mjcFlexPair* thr_ptr = nullptr;
+  int n_thr = mjc_candidatesTopo(
+      m.get(), dt.get(), x.data(), nullptr, nullptr, nullptr, nullptr, 0, 0,
+      radii_big.data(), (mjtNum)0.2, (mjtNum)0.2, x.data(), x.data(),
+      (mjtNum)0.2, nfv, nfv, fidx.data(), nullptr, flist, fxadr, 2,
+      pt2flex.data(), &topo, &thr_ptr);
+  ASSERT_EQ(n_thr, n_ser);
+  EXPECT_EQ(std::memcmp(ser_copy.data(), thr_ptr,
+                        sizeof(mjcFlexPair) * static_cast<size_t>(n_ser)),
+            0);
+  EXPECT_GT(topo.cand_block_hint, 128u);
+  size_t peak_after_retry = dt->maxuse_arena;
+  EXPECT_LT(peak_after_retry, dt->narena / 10);
+  EXPECT_EQ(dt->warning[mjWARN_CONTACTFULL].number, 0);
+  dt->parena = a0;
+
+  // Second call reuses the cached hint. If `used` landed in (cap - nu, cap],
+  // cand_block_hint = used + nu can grow the slab by up to nu - 1 blocks.
+  size_t hint_after_retry = topo.cand_block_hint;
+  mjcFlexPair* thr_ptr2 = nullptr;
+  int n_thr2 = mjc_candidatesTopo(
+      m.get(), dt.get(), x.data(), nullptr, nullptr, nullptr, nullptr, 0, 0,
+      radii_big.data(), (mjtNum)0.2, (mjtNum)0.2, x.data(), x.data(),
+      (mjtNum)0.2, nfv, nfv, fidx.data(), nullptr, flist, fxadr, 2,
+      pt2flex.data(), &topo, &thr_ptr2);
+  ASSERT_EQ(n_thr2, n_ser);
+  EXPECT_EQ(std::memcmp(ser_copy.data(), thr_ptr2,
+                        sizeof(mjcFlexPair) * static_cast<size_t>(n_ser)),
+            0);
+  EXPECT_EQ(topo.cand_block_hint, hint_after_retry);
+  constexpr size_t kCandBlockBytes =
+      (64 * sizeof(mjcFlexPair) + 2 * sizeof(int) + alignof(mjcFlexPair) - 1) &
+      ~(alignof(mjcFlexPair) - 1);
+  EXPECT_LE(dt->maxuse_arena,
+            peak_after_retry + static_cast<size_t>(nfv) * kCandBlockBytes);
+  dt->parena = a0;
+  mj_freeStack(dt.get());
+
+  // 3. Partial-block exhaustion under tight arena emits mjWARN_CONTACTFULL and
+  // still merges the collected candidates.
+  mock_warning_handler.ExpectWarnings("IPC: arena full after");
+  mock_warning_handler.ExpectWarnings("Too many contacts");
+  dt->warning[mjWARN_CONTACTFULL].number = 0;
+  mj_markStack(dt.get());
+  size_t avail = dt->narena - dt->pstack - dt->parena;
+  constexpr size_t kPartialKeep = 32768;
+  ASSERT_GT(avail, kPartialKeep);
+  mj_stackAllocByte(dt.get(), avail - kPartialKeep, 1);
+  mjcFlexPair* part_ptr = nullptr;
+  int n_part =
+      mjc_candidates(m.get(), dt.get(), x.data(), nullptr, nullptr, nullptr,
+                     nullptr, 0, 0, radii_big.data(), (mjtNum)0.2, (mjtNum)0.2,
+                     x.data(), x.data(), (mjtNum)0.2, nfv, nfv, fidx.data(),
+                     nullptr, flist, fxadr, 2, pt2flex.data(), &part_ptr);
+  mj_freeStack(dt.get());
+  dt->parena = a0;
+  EXPECT_GT(n_part, 0);
+  EXPECT_LT(n_part, n_ser);
+  EXPECT_NE(part_ptr, nullptr);
+  EXPECT_EQ(dt->warning[mjWARN_CONTACTFULL].number, 1);
+  EXPECT_EQ(dt->warning[mjWARN_CONTACTFULL].lastinfo, n_part + 1);
+
+  // 4. Zero-block exhaustion (maxblocks == 0) emits mjWARN_CONTACTFULL cleanly.
+  // Step keep down by 2048 B (< 2*sizeof(candBlock) + frame) on a 1-worker pool
+  // so the loop lands inside the maxblocks == 0 window in both opt and ASan.
+  MjDataPtr dt1 = MakeData(m);
+  mj_forward(m.get(), dt1.get());
+  mju_threadpool(dt1.get(), 1);
+  size_t a1 = dt1->parena;
+  mj_markStack(dt1.get());
+  mjcCandTopo topo1;
+  mjc_candTopoInit(m.get(), dt1.get(), &topo1, nfv, fidx.data(), nullptr, flist,
+                   fxadr, 2);
+  int n_zero = -1;
+  mjcFlexPair* zero_ptr = nullptr;
+  for (size_t keep = 18432; keep >= 6144; keep -= 2048) {
+    dt1->warning[mjWARN_CONTACTFULL].number = 0;
+    mj_markStack(dt1.get());
+    size_t cur_avail = dt1->narena - dt1->pstack - dt1->parena;
+    ASSERT_GT(cur_avail, keep);
+    mj_stackAllocByte(dt1.get(), cur_avail - keep, 1);
+    n_zero = mjc_candidatesTopo(
+        m.get(), dt1.get(), x.data(), nullptr, nullptr, nullptr, nullptr, 0, 0,
+        radii_big.data(), (mjtNum)0.2, (mjtNum)0.2, x.data(), x.data(),
+        (mjtNum)0.2, nfv, nfv, fidx.data(), nullptr, flist, fxadr, 2,
+        pt2flex.data(), &topo1, &zero_ptr);
+    mj_freeStack(dt1.get());
+    dt1->parena = a1;
+    if (n_zero == 0) break;
+  }
+  mj_freeStack(dt1.get());
+  EXPECT_EQ(n_zero, 0);
+  EXPECT_EQ(zero_ptr, nullptr);
+  EXPECT_EQ(dt1->warning[mjWARN_CONTACTFULL].number, 1);
+  EXPECT_EQ(dt1->warning[mjWARN_CONTACTFULL].lastinfo, 1);
+}
 }  // namespace
 }  // namespace mujoco
