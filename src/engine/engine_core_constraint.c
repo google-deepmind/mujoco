@@ -4403,17 +4403,36 @@ void mj_referenceConstraint(const mjModel* m, mjData* d) {
                      -kbip[0]*kbip[2]*(d->efc_pos[i]-d->efc_margin[i] + shift*d->efc_vel[i]);
   }
 
-  // subtract Jdot*v correction for connect/weld equality constraints
-  if (d->ne > 0) {
-    mj_Jdotv(m, d, d->efc_aref);
-  }
-
   // implicit rows: divide by the factor which scaled the row weight in mj_makeImpedance;
   // weight and reference are one identity, neither is valid alone
   if (metric) {
-    for (int i=0; i < nefc; i++) {
+    int ne = d->ne;
+
+    // subtract Jdot*v with the chord-consistent midpoint factor (1 + 1/f)/2;
+    // use a zeroed buffer to avoid cancellation against stiff rows and f*jdv overflow
+    if (ne > 0) {
+      mj_markStack(d);
+      mjtNum* jdv = mjSTACKALLOC(d, ne, mjtNum);
+      mju_zero(jdv, ne);
+      mj_Jdotv(m, d, jdv);  // stores -Jdot*v
+      for (int i=0; i < ne; i++) {
+        mjtNum f = implicitFactor(KBIP + 4*i, h);
+        d->efc_aref[i] /= f;
+        if (jdv[i] != 0) {
+          d->efc_aref[i] += jdv[i] * (1 + 1/f) / 2;
+        }
+      }
+      mj_freeStack(d);
+    }
+
+    for (int i=ne; i < nefc; i++) {
       d->efc_aref[i] /= implicitFactor(KBIP + 4*i, h);
     }
+  }
+
+  // subtract Jdot*v correction for connect/weld equality constraints
+  else if (d->ne > 0) {
+    mj_Jdotv(m, d, d->efc_aref);
   }
 
   // bias adhesive contact rows: a force offset (D*R*edge = edge), independent of the row factor,

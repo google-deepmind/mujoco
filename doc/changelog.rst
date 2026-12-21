@@ -158,6 +158,11 @@ System Identification
 
 Bug fixes
 ^^^^^^^^^
+- Fixed :math:`\dot{J}v` scaling for :ref:`connect<equality-connect>` and :ref:`weld<equality-weld>` constraints under
+  the ``discrete`` :ref:`integrator<option-integrator>` in :ref:`mj_referenceConstraint` and MuJoCo Warp. Previously,
+  both backends divided :math:`\dot{J}v` by the full implicit row factor :math:`f = 1 + hB + h^2 KI`, which suppressed
+  it on stiff rows and increased loop-closure drift; they now apply the chord-consistent midpoint factor
+  :math:`(1 + 1/f)/2`. Existing ``discrete`` models with these constraints can change trajectories.
 - Fixed precision loss in capsule--capsule and sphere--capsule collisions under large common translations in MuJoCo
   (especially ``mjUSESINGLE``) and MuJoCo Warp. Previously, closest points and segment endpoints were constructed in
   world coordinates, which could round away small gaps or overlaps and flip contact detection; closest points are now

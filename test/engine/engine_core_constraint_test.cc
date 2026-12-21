@@ -1583,6 +1583,297 @@ TEST_F(CoreConstraintTest, JdotvFwdInvIdentity) {
   }
 }
 
+// discrete Jdot*v uses the chord-consistent midpoint factor -(1 + 1/f)/2 for
+// connect and weld rows, keeps jdv == 0 and non-equality rows unchanged, avoids
+// fp32 cancellation at stiff solref, and preserves forward-inverse consistency
+TEST_F(CoreConstraintTest, JdotvDiscreteMidpointFactor) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.02" integrator="discrete">
+      <flag contact="disable"/>
+    </option>
+    <worldbody>
+      <body name="b1" pos="0 0 1">
+        <freejoint/>
+        <geom type="box" size="0.1 0.15 0.2" mass="1.2"/>
+      </body>
+      <body name="b2" pos="0.4 0.1 1">
+        <joint type="ball"/>
+        <geom type="box" size="0.12 0.08 0.15" mass="0.8"/>
+      </body>
+      <body name="b3" pos="2 0 1">
+        <joint name="j1" axis="0 1 0" frictionloss="0.5"/>
+        <geom size="0.1" pos="0.2 0 0" mass="0.5"/>
+      </body>
+      <body name="b4" pos="3 0 1">
+        <joint name="j2" axis="0 1 0"/>
+        <geom size="0.1" pos="0.2 0 0" mass="0.5"/>
+      </body>
+    </worldbody>
+    <equality>
+      <joint joint1="j1" joint2="j2"/>
+      <connect body1="b1" body2="b2" anchor="0.2 0.05 -0.1"/>
+      <weld body1="b1" body2="b2" anchor="0.2 0.05 -0.1" torquescale="0.7"/>
+    </equality>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  MjDataPtr d = MakeData(m);
+  MjDataPtr d_inv = MakeData(m);
+
+  // small position offset and asymmetric 3D angular velocities (nq != nv)
+  const std::vector<mjtNum> qvel0 = {
+      static_cast<mjtNum>(0.05), static_cast<mjtNum>(-0.04),
+      static_cast<mjtNum>(0.03), static_cast<mjtNum>(2.0),
+      static_cast<mjtNum>(-1.5), static_cast<mjtNum>(3.0),
+      static_cast<mjtNum>(-1.0), static_cast<mjtNum>(2.5),
+      static_cast<mjtNum>(-2.0), static_cast<mjtNum>(0.7),
+      static_cast<mjtNum>(-0.3),
+  };
+  ASSERT_EQ(m->nv, static_cast<int>(qvel0.size()));
+  ASSERT_NE(m->nq, m->nv);
+
+  auto set_state = [&](mjData* data, mjtNum vel_scale) {
+    mj_resetData(m.get(), data);
+    data->qpos[0] += static_cast<mjtNum>(1e-4);
+    data->qpos[1] -= static_cast<mjtNum>(2e-4);
+    // slightly tilt b2 so weld rotational error is nonzero
+    mjtNum axis[3] = {1, -1, 1};
+    mju_normalize3(axis);
+    mju_axisAngle2Quat(data->qpos + 7, axis, static_cast<mjtNum>(2e-3));
+    data->qpos[11] = static_cast<mjtNum>(0.03);
+    data->qpos[12] = static_cast<mjtNum>(-0.01);
+    mju_scl(data->qvel, qvel0.data(), vel_scale, m->nv);
+  };
+
+  // reference -Jdot*v from the even-in-v part of Euler efc_aref (independent of
+  // the discrete branch; Jdot*v is quadratic in qvel, spring-damper is affine)
+  m->opt.integrator = mjINT_EULER;
+  for (int e = 0; e < m->neq; e++) {
+    m->eq_solref[2 * e] = static_cast<mjtNum>(0.5);
+    m->eq_solref[2 * e + 1] = 1;
+  }
+  auto eval_aref = [&](mjtNum vel_scale) {
+    set_state(d.get(), vel_scale);
+    mj_forward(m.get(), d.get());
+    return std::vector<mjtNum>(d->efc_aref, d->efc_aref + d->nefc);
+  };
+  const std::vector<mjtNum> euler_0 = eval_aref(0);
+  const std::vector<mjtNum> euler_p = eval_aref(1);
+  const std::vector<mjtNum> euler_m = eval_aref(-1);
+  ASSERT_EQ(d->ne, 10);    // 1 joint + 3 connect + 6 weld
+  ASSERT_EQ(d->nefc, 11);  // + 1 frictionloss
+  std::vector<double> neg_jdv(d->nefc, 0);
+  for (int i = 0; i < d->nefc; i++) {
+    neg_jdv[i] = 0.5 * (euler_p[i] + euler_m[i]) - euler_0[i];
+  }
+  // confirm connect, weld translational, and weld rotational Jdot*v are active
+  EXPECT_GT(std::abs(neg_jdv[1]) + std::abs(neg_jdv[2]) + std::abs(neg_jdv[3]),
+            1.0);
+  EXPECT_GT(std::abs(neg_jdv[4]) + std::abs(neg_jdv[5]) + std::abs(neg_jdv[6]),
+            1.0);
+  EXPECT_GT(std::abs(neg_jdv[7]) + std::abs(neg_jdv[8]) + std::abs(neg_jdv[9]),
+            1.0);
+  EXPECT_NEAR(neg_jdv[0], 0, MjTol(4e-15, 2e-6));
+  EXPECT_EQ(neg_jdv[10], 0);
+
+  // soft (f ~ 1.08), moderate (f ~ 4.3), and very stiff (f ~ 3.8e11; at
+  // tc = 1e-9, |aref0| ~ 1e13 >> |Jdot*v| so saved - efc_aref cancels in fp32)
+  m->opt.integrator = mjINT_DISCRETE;
+  const double h = m->opt.timestep;
+  for (mjtJacobian jac : {mjJAC_DENSE, mjJAC_SPARSE}) {
+    m->opt.jacobian = jac;
+    for (double tc : {0.5, 0.02, 1e-9}) {
+      for (int e = 0; e < m->neq; e++) {
+        m->eq_solref[2 * e] = static_cast<mjtNum>(tc);
+        m->eq_solref[2 * e + 1] = 1;
+      }
+      const std::vector<mjtNum> aref_0 = eval_aref(0);
+      const std::vector<mjtNum> aref_m = eval_aref(-1);
+      const std::vector<mjtNum> aref_p = eval_aref(1);
+      ASSERT_EQ(d->ne, 10);
+      ASSERT_EQ(d->nefc, 11);
+
+      for (int i = 0; i < d->nefc; i++) {
+        const mjtNum* kbip = d->efc_KBIP + 4 * i;
+        const double f = 1.0 + h * kbip[1] + h * h * kbip[0] * kbip[2];
+        ASSERT_TRUE(std::isfinite(aref_p[i])) << "tc=" << tc << " row=" << i;
+        if (i == 0 || i == 10) {
+          // jdv == 0 equality row and non-equality frictionloss row
+          const mjtNum aref0 =
+              -kbip[1] * d->efc_vel[i] - kbip[0] * kbip[2] *
+                                             (d->efc_pos[i] - d->efc_margin[i] +
+                                              m->opt.timestep * d->efc_vel[i]);
+          const mjtNum fm =
+              1 + m->opt.timestep * kbip[1] +
+              m->opt.timestep * m->opt.timestep * kbip[0] * kbip[2];
+          EXPECT_MJTNUM_EQ(aref_p[i], aref0 / fm)
+              << "jac=" << jac << " tc=" << tc << " row=" << i;
+          continue;
+        }
+        const double even = 0.5 * (aref_p[i] + aref_m[i]) - aref_0[i];
+        const double expected = 0.5 * (1.0 + 1.0 / f) * neg_jdv[i];
+        EXPECT_NEAR(even, expected, MjTol(2e-13, 4e-5))
+            << "jac=" << jac << " tc=" << tc << " row=" << i;
+        if (std::abs(neg_jdv[i]) > 0.5) {
+          // distinguish from old -1/f (at moderate/stiff f) and bare -0.5
+          // (at soft/moderate f)
+          if (tc <= 0.02) {
+            EXPECT_LT(std::abs(even - expected),
+                      0.01 * std::abs(even - neg_jdv[i] / f));
+          }
+          if (tc >= 0.02) {
+            EXPECT_LT(std::abs(even - expected),
+                      0.01 * std::abs(even - 0.5 * neg_jdv[i]));
+          }
+        }
+      }
+
+      // inverse dynamics uses the same discrete efc_aref and matches forward
+      set_state(d_inv.get(), 1);
+      mju_copy(d_inv->qacc, d->qacc, m->nv);
+      mj_inverse(m.get(), d_inv.get());
+      for (int i = 0; i < d->nefc; i++) {
+        EXPECT_MJTNUM_EQ(d_inv->efc_aref[i], d->efc_aref[i])
+            << "jac=" << jac << " tc=" << tc << " row=" << i;
+      }
+      if (tc >= 0.02) {
+        mj_compareFwdInv(m.get(), d.get());
+        EXPECT_LT(d->solver_fwdinv[0], MjTol(2e-11, 1e-2))
+            << "jac=" << jac << " tc=" << tc;
+        EXPECT_LT(d->solver_fwdinv[1], MjTol(5e-11, 1e-2))
+            << "jac=" << jac << " tc=" << tc;
+      }
+    }
+  }
+}
+
+// 2D rotating body pinned at the origin: verifies no fp32 overflow/cancellation
+// at extreme stiffness, O(h^4) single-step radial chord closure, and the
+// discrete midpoint row equation at moderate f
+TEST_F(CoreConstraintTest, JdotvDiscreteCircleChordAndStiff) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.02" integrator="discrete" gravity="0 0 0">
+      <flag contact="disable"/>
+    </option>
+    <worldbody>
+      <body name="rod" pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint/>
+        <inertial pos="0 0 0" mass="1" diaginertia="0.2 0.2 0.2"/>
+      </body>
+    </worldbody>
+    <equality>
+      <connect body1="rod" anchor="-1 0 0" solref="1e-6 1"
+               solimp="0.9999 0.9999 0.001"/>
+    </equality>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  MjDataPtr d = MakeData(m);
+
+  // extreme direct-format damping: f ~ 1e36, Jdot*v = (1600, 0, 0), so
+  // 0.5 * (f - 1) * Jdot*v > FLT_MAX would overflow in fp32
+  {
+    m->opt.timestep = static_cast<mjtNum>(0.1);
+    m->eq_solref[0] = 0;
+    m->eq_solref[1] = static_cast<mjtNum>(-1e37);
+    m->eq_solimp[0] = m->eq_solimp[1] = static_cast<mjtNum>(0.95);
+    mj_resetData(m.get(), d.get());
+    const mjtNum w = 40;
+    d->qvel[1] = w;
+    d->qvel[2] = w;
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ne, 3);
+    ASSERT_EQ(d->efc_pos[0], 0);
+    ASSERT_EQ(d->efc_vel[0], 0);
+    ASSERT_EQ(d->efc_vel[1], 0);
+    ASSERT_TRUE(std::isfinite(d->efc_aref[0]));
+    EXPECT_MJTNUM_EQ(d->efc_aref[0], -w * w / 2);
+  }
+
+  // stiff standard solref with small radial offset: |aref0| ~ 1e11 >> Jdot*v=4,
+  // while aref0/f ~ -1 and midpoint Jdot*v term is -2 (total ~ -3, not -1)
+  {
+    m->opt.timestep = static_cast<mjtNum>(0.01);
+    m->eq_solref[0] = static_cast<mjtNum>(1e-9);
+    m->eq_solref[1] = 1;
+    m->eq_solimp[0] = m->eq_solimp[1] = static_cast<mjtNum>(0.95);
+    mj_resetData(m.get(), d.get());
+    const mjtNum w = 2;
+    d->qpos[0] = static_cast<mjtNum>(1e-4);
+    d->qvel[1] = w;
+    d->qvel[2] = w;
+    mj_forward(m.get(), d.get());
+    const mjtNum* kbip = d->efc_KBIP;
+    const double h = m->opt.timestep;
+    const double f = 1.0 + h * kbip[1] + h * h * kbip[0] * kbip[2];
+    const double expected =
+        -static_cast<double>(kbip[0]) * kbip[2] * d->efc_pos[0] / f -
+        0.5 * (1.0 + 1.0 / f) * w * w;
+    EXPECT_NEAR(d->efc_aref[0], expected, MjTol(4e-15, 1e-6));
+    EXPECT_LT(d->efc_aref[0], -2.9);
+  }
+
+  // stiff 1-step radial curvature gap: p_x^+ = 1 - 0.5*(h*w)^2 - cos(h*w) =
+  // O(h^4), instead of 0.5*(h*w)^2 = O(h^2) for -1/f (or -1)
+  auto radial_gap = [&](mjtNum h, mjtNum w) {
+    m->opt.timestep = h;
+    m->eq_solref[0] = static_cast<mjtNum>(1e-6);
+    m->eq_solref[1] = 1;
+    m->eq_solimp[0] = m->eq_solimp[1] = static_cast<mjtNum>(0.9999);
+    mj_resetData(m.get(), d.get());
+    d->qvel[1] = w;
+    d->qvel[2] = w;
+    mj_step(m.get(), d.get());
+    mj_fwdPosition(m.get(), d.get());
+    return std::abs(static_cast<double>(d->efc_pos[0]));
+  };
+  const mjtNum w = 2;
+  const double gap_coarse = radial_gap(static_cast<mjtNum>(0.1), w);
+  const double gap_fine = radial_gap(static_cast<mjtNum>(0.05), w);
+  const double old_gap_fine = 0.5 * (0.05 * w) * (0.05 * w);  // 5e-3
+  EXPECT_LT(gap_fine, 1e-2 * old_gap_fine);
+  EXPECT_GT(gap_coarse / gap_fine, 10.0);
+
+  // moderate f: verify the discrete chord-consistent row law directly against
+  // the actual post-step anchor position p_x^+ (both -1/f and bare -0.5 fail
+  // this identity by O(1): ~6 and ~2 respectively)
+  {
+    const mjtNum h = static_cast<mjtNum>(0.02);
+    m->opt.timestep = h;
+    m->eq_solref[0] = static_cast<mjtNum>(0.02);
+    m->eq_solref[1] = 1;
+    m->eq_solimp[0] = m->eq_solimp[1] = static_cast<mjtNum>(0.9);
+    mj_resetData(m.get(), d.get());
+    d->qvel[1] = w;
+    d->qvel[2] = w;
+    mj_forward(m.get(), d.get());
+    const double K = d->efc_KBIP[0];
+    const double B = d->efc_KBIP[1];
+    const double imp = d->efc_KBIP[2];
+    const double f = 1.0 + h * B + h * h * K * imp;
+    const double R0 = f * d->efc_R[0];  // unclamped at imp = 0.9, f ~ 4.3
+    const double lhs = R0 * d->efc_force[0];
+    const double ax = d->qacc[0];
+    const double jdv_x = w * w;
+    mj_step(m.get(), d.get());
+    mj_fwdPosition(m.get(), d.get());
+    const double px_plus = d->efc_pos[0];
+    const double rhs = -(ax + jdv_x) - B * (px_plus / h) - K * imp * px_plus;
+    // remaining error is the O(h^2) cos(h*w) quartic tail
+    const double tail = (f - 1.0) * jdv_x * (h * w) * (h * w) / 24.0;
+    EXPECT_NEAR(lhs - rhs, -tail, MjTol(5e-7, 3e-3));
+    EXPECT_LT(std::abs(lhs - rhs), 0.01);
+  }
+}
+
 // --------------------------- strain constraint rotated parent ----------------
 
 struct StrainConstraintTestCase {

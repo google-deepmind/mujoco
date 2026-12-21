@@ -382,7 +382,11 @@ def _efc_row(
     Rmin = wp.max(types.MJ_MINVAL, (1.0 - types.MJ_MAXIMP) * invweight / types.MJ_MAXIMP)
     R = wp.max(R0 / f, Rmin)
     D_out[worldid, efcid] = 1.0 / R
-    aref_out[worldid, efcid] = (-k * imp * pos_aref - (b + timestep * k * imp) * vel - aref_shift) / f
+    aref = (-k * imp * pos_aref - (b + timestep * k * imp) * vel) / f
+    if aref_shift != 0.0:
+      # chord-consistent midpoint factor for Jdot*v (avoids f * aref_shift overflow)
+      aref -= 0.5 * (1.0 + 1.0 / f) * aref_shift
+    aref_out[worldid, efcid] = aref
   else:
     D_out[worldid, efcid] = _efc_D(invweight, imp)
     aref_out[worldid, efcid] = -k * imp * pos_aref - b * vel - aref_shift
