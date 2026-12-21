@@ -86,7 +86,8 @@ Rendering
      KTX textures with ``width = height = 0`` (a 1D ``(nbytes,)`` NumPy array in Python) rather than packing bytes into
      ``width = size, height = 1, nchannel = 1``. Embedded KTX textures in :ref:`mjModel` now use the same raw
      representation (``tex_width == tex_height == 0`` with byte count in ``tex_datanum``), and ``embed="true"`` on KTX
-     textures now raises a compile error.
+     textures is now deprecated (it embeds raw bytes with a compile warning and will become an error in a future
+     release).
 
      **Migration:** Pass a ``mjtSize*`` (or ``NULL``) argument to :ref:`mj_loadTexture` after ``data``. For raw
      embedded or KTX textures (``tex_width == tex_height == 0``), read byte counts from ``mjModel.tex_datanum`` (or

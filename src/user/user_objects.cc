@@ -7791,9 +7791,10 @@ void mjCTexture::Compile(const mjVFS* vfs) {
     }
   }
 
-  // raw file bytes: explicit embed="raw", or KTX under embed="auto" (no CPU decoder)
+  // raw file bytes: explicit embed="raw", or KTX under embed="auto" or deprecated embed="true"
+  // (no CPU decoder; TryCompile emits the deprecation warning off the asset thread pool)
   const bool is_ktx = !file_.empty() && GetAssetContentType(file_, content_type_) == "image/ktx";
-  if (embed == mjEMBED_RAW || (is_ktx && embed == mjEMBED_AUTO)) {
+  if (embed == mjEMBED_RAW || (is_ktx && (embed == mjEMBED_AUTO || embed == mjEMBED_TRUE))) {
     if (const char* reason = Ineligible(/*vfs=*/nullptr)) {
       if (is_ktx && (hflip || vflip)) { throw mjCError(this, "cannot flip KTX textures"); }
       throw mjCError(this, "texture cannot be embedded raw: %s", reason);
@@ -7805,10 +7806,6 @@ void mjCTexture::Compile(const mjVFS* vfs) {
     if (model->strippath) { file_ = mjuu_stripLocalPath(file_); }
     LoadRaw((texturedir_ + FilePath(file_)).Str(), vfs);
     return;
-  }
-  if (is_ktx && embed == mjEMBED_TRUE) {
-    throw mjCError(this,
-                   "KTX texture cannot be embedded decoded; use embed=\"raw\" or embed=\"auto\"");
   }
 
   // buffer from user

@@ -7016,6 +7016,20 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
     mj_setTotalmass(m, compiler.settotalmass);
   }
 
+  // KTX embed="true" (deprecated): warn here rather than in mjCTexture::Compile, which runs on
+  // the asset thread pool
+  for (const mjCTexture* tex : textures_) {
+    if (tex->IsRaw() &&
+        tex->embed == mjEMBED_TRUE &&
+        !tex->file_.empty() &&
+        mjCBase::GetAssetContentType(tex->file_, tex->content_type_) == "image/ktx") {
+      AddWarning(
+          "embed=\"true\" on KTX textures is deprecated and will become an error in a future "
+          "release: embedding as raw bytes; use embed=\"raw\" or embed=\"auto\"",
+          tex);
+    }
+  }
+
   // cable with zero stiffness: the pull-only tension is zero, so damping has no effect
   for (int i = 0; i < m->ntendon; i++) {
     const mjtNum* lengthspring = m->tendon_lengthspring + 2 * i;

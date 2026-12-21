@@ -1074,7 +1074,7 @@ TEST_F(LoadTextureTest, EmbedRawTextures) {
                                         vfs_pixels.nchannel);
   mj_deleteModel(vfs_model);
 
-  // Ineligible textures fail embed="raw", and KTX rejects embed="true".
+  // Ineligible textures fail embed="raw".
   for (const Ineligible& c : kIneligible) {
     mjModel* m = Compile(IneligibleXml(c.texture, "raw"), mjPASSTHROUGH_NONE);
     if (!c.reason) {
@@ -1087,16 +1087,109 @@ TEST_F(LoadTextureTest, EmbedRawTextures) {
     EXPECT_THAT(error_, HasSubstr("texture cannot be embedded raw"));
     EXPECT_THAT(error_, HasSubstr(c.reason));
   }
-  static constexpr char kKtxDecodedXml[] = R"(
+}
+
+// embed="true" on KTX is deprecated: it embeds verbatim raw bytes regardless of
+// passthrough, emits a structured warning per texture, leaves the spec as
+// authored, and still decodes non-KTX textures to pixels.
+TEST_F(LoadTextureTest, KtxEmbedTrueDeprecated) {
+  const std::string ktx_bytes = ReadTestData("render/testdata/ibl.ktx");
+  WriteFile(root_ / "textures", "ibl.bin", ktx_bytes);
+  static constexpr char xml[] = R"(
   <mujoco>
     <compiler texturedir="textures"/>
     <asset>
-      <texture name="ktx" type="2d" file="ibl.ktx" embed="true"/>
+      <texture name="ktx_a" type="2d" file="ibl.ktx" embed="true"/>
+      <texture name="ktx_b" type="2d" file="ibl.bin" content_type="image/ktx"
+        embed="true"/>
+      <texture name="png" type="2d" file="hfield.png" embed="true"/>
+      <texture name="raw_png" type="2d" file="hfield.png" embed="raw"/>
     </asset>
   </mujoco>
   )";
-  EXPECT_THAT(Compile(kKtxDecodedXml, mjPASSTHROUGH_NONE), IsNull());
-  EXPECT_THAT(error_, HasSubstr("embed=\"raw\""));
+
+  mock_warning_handler.ExpectWarnings(
+      "embed=\"true\" on KTX textures is deprecated");
+  for (mjtPassthrough policy : {mjPASSTHROUGH_NONE, mjPASSTHROUGH_TEXTURES}) {
+    SCOPED_TRACE(policy == mjPASSTHROUGH_TEXTURES ? "passthrough" : "none");
+    mjSpec* spec = Parse(xml);
+    ASSERT_THAT(spec, NotNull());
+    spec->compiler.passthrough = policy;
+    mjModel* m = mj_compile(spec, nullptr);
+    ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+    EXPECT_THAT(mj_validateReferences(m), IsNull());
+
+    ASSERT_EQ(mjs_numWarnings(spec), 2);
+    EXPECT_THAT(
+        mjs_getWarning(spec, 0),
+        AllOf(HasSubstr("deprecated"), HasSubstr("embed=\"raw\""),
+              HasSubstr("embed=\"auto\""), HasSubstr("Element name 'ktx_a'")));
+    EXPECT_THAT(
+        mjs_getWarning(spec, 1),
+        AllOf(HasSubstr("deprecated"), HasSubstr("embed=\"raw\""),
+              HasSubstr("embed=\"auto\""), HasSubstr("Element name 'ktx_b'")));
+
+    for (const char* name : {"ktx_a", "ktx_b"}) {
+      SCOPED_TRACE(name);
+      int id = mj_name2id(m, mjOBJ_TEXTURE, name);
+      ExpectRawEmbedded(m, id);
+      EXPECT_EQ(m->tex_nchannel[id], 1);
+      ASSERT_EQ(m->tex_datanum[id], ktx_bytes.size());
+      EXPECT_EQ(std::memcmp(m->tex_data + m->tex_adr[id], ktx_bytes.data(),
+                            ktx_bytes.size()),
+                0);
+      Pixels loaded = LoadTexture(m, id);
+      EXPECT_EQ(loaded.error, "");
+      EXPECT_EQ(loaded.width, 0);
+      EXPECT_EQ(loaded.height, 0);
+      EXPECT_EQ(loaded.data.size(), ktx_bytes.size());
+    }
+    ExpectEmbedded(m, mj_name2id(m, mjOBJ_TEXTURE, "png"));
+    ExpectRawEmbedded(m, mj_name2id(m, mjOBJ_TEXTURE, "raw_png"));
+
+    // the spec retains embed="true" for XML round-trip
+    mjsTexture* ktx_spec =
+        mjs_asTexture(mjs_findElement(spec, mjOBJ_TEXTURE, "ktx_a"));
+    ASSERT_THAT(ktx_spec, NotNull());
+    EXPECT_EQ(ktx_spec->embed, mjEMBED_TRUE);
+    std::string saved = SaveAndReadXml(spec);
+    EXPECT_THAT(saved, HasSubstr("file=\"ibl.ktx\""));
+    mjSpec* reparsed = Parse(saved);
+    ASSERT_THAT(reparsed, NotNull());
+    EXPECT_EQ(
+        mjs_asTexture(mjs_findElement(reparsed, mjOBJ_TEXTURE, "ktx_a"))->embed,
+        mjEMBED_TRUE);
+
+    mj_deleteSpec(reparsed);
+    mj_deleteModel(m);
+    mj_deleteSpec(spec);
+  }
+}
+
+// Ineligible and non-2D KTX textures still fail under embed="true" without
+// emitting a deprecation warning.
+TEST_F(TextureByReferenceTest, KtxEmbedTrueRejectsIneligible) {
+  static constexpr char kFlippedXml[] = R"(
+  <mujoco>
+    <compiler texturedir="textures"/>
+    <asset>
+      <texture name="ktx" type="2d" file="ibl.ktx" hflip="true" embed="true"/>
+    </asset>
+  </mujoco>
+  )";
+  EXPECT_THAT(Compile(kFlippedXml, mjPASSTHROUGH_NONE), IsNull());
+  EXPECT_THAT(error_, HasSubstr("cannot flip KTX textures"));
+
+  static constexpr char kCubeXml[] = R"(
+  <mujoco>
+    <compiler texturedir="textures"/>
+    <asset>
+      <texture name="ktx" type="cube" file="ibl.ktx" embed="true"/>
+    </asset>
+  </mujoco>
+  )";
+  EXPECT_THAT(Compile(kCubeXml, mjPASSTHROUGH_NONE), IsNull());
+  EXPECT_THAT(error_, HasSubstr("must have 3 channels"));
 }
 
 }  // namespace
