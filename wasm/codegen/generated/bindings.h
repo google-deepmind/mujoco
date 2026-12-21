@@ -182,8 +182,8 @@ using mjVisualScale = decltype(::mjVisual::scale);
       int count = model_->hfield_nrow[id_] * model_->hfield_ncol[id_];                           \
       return val(typed_memory_view(count, model_->hfield_data + start));                         \
     } else if constexpr (std::string_view(#dim0) == "ntexdata") {                                \
-      int start = model_->tex_adr[id_];                                                          \
-      int count = model_->tex_height[id_] * model_->tex_width[id_] * model_->tex_nchannel[id_];  \
+      int start = model_->tex_adr[id_] < 0 ? 0 : model_->tex_adr[id_];                           \
+      int count = model_->tex_adr[id_] < 0 ? 0 : model_->tex_datanum[id_];                       \
       return val(typed_memory_view(count, model_->tex_data + start));                            \
     } else if constexpr (std::string_view(#dim0) == "nnumericdata") {                            \
       int start = model_->numeric_adr[id_];                                                      \
@@ -230,8 +230,8 @@ using mjVisualScale = decltype(::mjVisual::scale);
       val(typed_memory_view(count, model_->hfield_data + start))                                 \
           .call<void>("set", value);                                                             \
     } else if constexpr (std::string_view(#dim0) == "ntexdata") {                                \
-      int start = model_->tex_adr[id_];                                                          \
-      int count = model_->tex_height[id_] * model_->tex_width[id_] * model_->tex_nchannel[id_];  \
+      int start = model_->tex_adr[id_] < 0 ? 0 : model_->tex_adr[id_];                           \
+      int count = model_->tex_adr[id_] < 0 ? 0 : model_->tex_datanum[id_];                       \
       val(typed_memory_view(count, model_->tex_data + start))                                    \
           .call<void>("set", value);                                                             \
     } else if constexpr (std::string_view(#dim0) == "nnumericdata") {                            \
@@ -5606,6 +5606,9 @@ struct MjModel {
   }
   emscripten::val tex_adr() const {
     return ToInt32Array(ptr_->tex_adr, ptr_->ntex);
+  }
+  emscripten::val tex_datanum() const {
+    return ToInt32Array(ptr_->tex_datanum, ptr_->ntex);
   }
   emscripten::val tex_data() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->ntexdata, ptr_->tex_data));

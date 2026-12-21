@@ -200,6 +200,35 @@ TEST_F(ModelTextureTest, SingleChannel1x1IsNotKtx) {
   EXPECT_GT(mjrf_getTextureHeight(ktx_tex), 1);
 }
 
+// Raw embedded PNG and KTX textures (width == height == 0, verbatim bytes in
+// tex_data) render identically to eager decoded textures.
+TEST_F(ModelTextureTest, RawEmbeddedRendersLikeEager) {
+  static constexpr char kRawAssets[] = R"(
+      <texture name="pattern" type="2d" file="test-pattern.png" embed="raw"/>
+      <texture name="ibl" type="2d" file="ibl.ktx" embed="raw"/>
+      <material name="pattern" texture="pattern"/>
+  )";
+  MjModelPtr eager = LoadTexturedModel(kPngAndKtxAssets, kPngAndKtxBody, false);
+  MjModelPtr raw = LoadTexturedModel(kRawAssets, kPngAndKtxBody, false);
+  ASSERT_THAT(eager, NotNull());
+  ASSERT_THAT(raw, NotNull());
+  EXPECT_GE(raw->tex_adr[0], 0);
+  EXPECT_EQ(raw->tex_width[0], 0);
+  EXPECT_EQ(raw->tex_height[0], 0);
+  EXPECT_GT(raw->tex_datanum[0], 0);
+  EXPECT_LT(raw->tex_datanum[0], eager->tex_datanum[0]);
+  EXPECT_EQ(eager->tex_width[1], 0);
+  EXPECT_EQ(eager->tex_height[1], 0);
+  EXPECT_EQ(raw->tex_datanum[1], eager->tex_datanum[1]);
+
+  Renderer renderer(MakeOffscreenConfig());
+  ModelResources eager_resources(eager.get(), renderer.GetContext());
+  ModelResources raw_resources(raw.get(), renderer.GetContext());
+  EXPECT_THAT(raw_resources.GetTexture(0), NotNull());
+  EXPECT_THAT(raw_resources.GetTexture(1), NotNull());
+  EXPECT_EQ(RenderModel(renderer, raw_resources),
+            RenderModel(renderer, eager_resources));
+}
 // A by-reference PNG authored colorspace="auto" keeps auto in the model; the
 // renderer uploads it with the colorspace the file resolves to (sRGB here).
 TEST_F(ModelTextureTest, ByReferenceResolvesAutoColorspace) {

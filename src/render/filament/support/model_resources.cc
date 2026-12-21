@@ -507,25 +507,25 @@ static std::shared_ptr<mjrfTexture> MakeTexture(
   return std::shared_ptr<mjrfTexture>(std::move(texture));
 }
 
-// Uploads a by-reference texture: mj_loadTexture returns the data as an
-// embedded texture holds it, which is released when the upload completes.
-// Returns nullptr, after a warning, if the file cannot be loaded.
+// Decodes a by-reference or raw embedded texture with mj_loadTexture and
+// uploads it, releasing the decoded buffer when the upload completes. Returns
+// nullptr, after a warning, if the texture cannot be loaded.
 static std::shared_ptr<mjrfTexture> UploadTextureByReference(
     mjrfContext* ctx, const mjModel* model, int id) {
   mjtByte* data = nullptr;
+  mjtSize num_bytes = 0;
   int width, height, colorspace;
   char err[1024] = "";
-  if (mj_loadTexture(model, id, &data, &width, &height, &colorspace, err,
-                     sizeof(err))) {
+  if (mj_loadTexture(model, id, &data, &num_bytes, &width, &height, &colorspace,
+                     err, sizeof(err))) {
     mju_warning("texture %d not loaded, left untextured: %s", id, err);
     return nullptr;
   }
   const int nchannel = model->tex_nchannel[id];
-  const mjtSize num_bytes = (mjtSize)width * height * nchannel;
+  const bool is_ktx = width == 0 && height == 0;
   std::shared_ptr<mjrfTexture> result =
       MakeTexture(ctx, id, model->tex_type[id], width, height, nchannel,
-                  colorspace, data, num_bytes, IsKtxTexture(model, id), data,
-                  mju_free);
+                  colorspace, data, num_bytes, is_ktx, data, mju_free);
   // Flush so this decoded buffer is uploaded and freed (via mju_free) before
   // the next texture is decoded. Without it, every decoded buffer stays alive
   // until scene setup ends, which can exhaust the 32-bit WASM heap.
@@ -604,15 +604,25 @@ void ModelResources::UploadTexture(const mjModel* model, int id) {
 
   if (key) {
     entry.texture = LoadByReference(model, id, *key, reload);
+  } else if (model->tex_width[id] == 0 && model->tex_height[id] == 0) {
+    if (IsKtxTexture(model, id)) {
+      entry.texture =
+          MakeTexture(ctx_, id, model->tex_type[id], 0, 0,
+                      model->tex_nchannel[id], model->tex_colorspace[id],
+                      model->tex_data + model->tex_adr[id],
+                      model->tex_datanum[id], /*is_ktx=*/true,
+                      // not released: model outlives the engine
+                      nullptr, nullptr);
+    } else {
+      entry.texture = UploadTextureByReference(ctx_, model, id);
+    }
   } else {
-    const mjtSize num_bytes = (mjtSize)model->tex_width[id] *
-                              model->tex_height[id] * model->tex_nchannel[id];
     entry.texture =
         MakeTexture(ctx_, id, model->tex_type[id], model->tex_width[id],
                     model->tex_height[id], model->tex_nchannel[id],
                     model->tex_colorspace[id],
-                    model->tex_data + model->tex_adr[id], num_bytes,
-                    IsKtxTexture(model, id),
+                    model->tex_data + model->tex_adr[id],
+                    model->tex_datanum[id], /*is_ktx=*/false,
                     // not released: we assume that the model has the same
                     // lifetime as the engine
                     nullptr, nullptr);

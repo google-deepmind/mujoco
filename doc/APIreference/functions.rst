@@ -167,13 +167,12 @@ instances will be deleted; as in :ref:`mj_compile`, the compilation error can be
 
 .. mujoco-include:: mj_loadTexture
 
-Decode texture id to raw bytes, exactly what compilation would store in tex_data, with
-tex_nchannel channels; embedded textures are copied from the model. The buffer is allocated with
-mju_malloc and freed by the caller; colorspace receives the resolved colorspace (mjtColorSpace).
+Decode texture id to pixels (or raw bytes with width=height=0 for KTX), writing the allocated
+buffer size to nbytes; already-decoded embedded textures are copied from the model, while raw
+embedded and by-reference textures are decoded. The buffer is allocated with mju_malloc and freed
+by the caller; colorspace receives the resolved colorspace (mjtColorSpace). Return 0 on success.
 
-Return 0 on success.
-
-*Nullable:* ``width``, ``height``, ``colorspace``, ``error``
+*Nullable:* ``nbytes``, ``width``, ``height``, ``colorspace``, ``error``
 
 .. _mj_embedAssets:
 
@@ -3032,8 +3031,8 @@ Resize offscreen buffers.
 
 .. mujoco-include:: mjr_uploadTexture
 
-Upload texture to GPU, overwriting previous upload if any. A by-reference texture (tex_adr == -1)
-is decoded with mj_loadTexture.
+Upload texture to GPU, overwriting previous upload if any. By-reference (tex_adr == -1) and raw
+embedded (tex_width == tex_height == 0) textures are decoded with mj_loadTexture.
 
 .. _mjr_uploadMesh:
 

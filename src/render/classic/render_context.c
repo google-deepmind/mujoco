@@ -1463,10 +1463,10 @@ void mjr_uploadTexture(const mjModel* m, const mjrContext* con, int texid) {
     return;
   }
 
-  // by-reference texture: decode the file into a buffer, skip with a warning on failure
-  if (m->tex_adr[texid] == -1) {
+  // by-reference or raw embedded texture: decode into a buffer, skip with a warning on failure
+  if (m->tex_adr[texid] == -1 || (w == 0 && h == 0)) {
     char err[500];
-    if (mj_loadTexture(m, texid, &loaded, &w, &h, &colorspace, err, sizeof(err))) {
+    if (mj_loadTexture(m, texid, &loaded, NULL, &w, &h, &colorspace, err, sizeof(err))) {
       mju_warning("texture %d: not uploaded, %s", texid, err);
       return;
     }

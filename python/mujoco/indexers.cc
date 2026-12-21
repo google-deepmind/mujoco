@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -88,12 +89,12 @@ IDToName MakeIDToName(int count, IntPtr name_offsets, CharPtr names) {
 //   m: Used for dereferencing MjSize.
 //   owner: The base object whose lifetime is tied to the returned array.
 template <auto MjSize, typename T>
-py::array_t<T> MakeArray(T* base_ptr, int index, std::vector<int>&& shape,
+py::array_t<T> MakeArray(T* base_ptr, int index, std::vector<py::ssize_t>&& shape,
                          const raw::MjModel& m, py::handle owner) {
   // number of elements in one row of a ragged field, whose address counts rows
   mjtSize rowsize = 1;
-  for (int s : shape) {
-    rowsize *= s;
+  for (py::ssize_t s : shape) {
+    rowsize *= static_cast<mjtSize>(s);
   }
   mjtSize offset;
   if (MjSize == &raw::MjModel::nq) {
@@ -120,11 +121,24 @@ py::array_t<T> MakeArray(T* base_ptr, int index, std::vector<int>&& shape,
     shape.insert(shape.begin(), m.hfield_ncol[index]);
     shape.insert(shape.begin(), m.hfield_nrow[index]);
   } else if (MjSize == &raw::MjModel::ntexdata) {
-    // a by-reference texture (tex_adr == -1) has no pixels: an empty view
+    // a by-reference texture (tex_adr == -1) has no pixels: an empty view;
+    // a raw embedded texture (width == height == 0) is a 1D view of its bytes
     offset = m.tex_adr[index] < 0 ? 0 : m.tex_adr[index];
-    shape.insert(shape.begin(), m.tex_nchannel[index]);
-    shape.insert(shape.begin(), m.tex_width[index]);
-    shape.insert(shape.begin(), m.tex_height[index]);
+    if (m.tex_adr[index] >= 0 && m.tex_width[index] == 0 &&
+        m.tex_height[index] == 0) {
+      if constexpr (sizeof(mjtSize) > sizeof(py::ssize_t)) {
+        if (m.tex_datanum[index] >
+            std::numeric_limits<py::ssize_t>::max()) {
+          throw py::value_error("raw texture exceeds maximum NumPy array size");
+        }
+      }
+      shape.insert(shape.begin(),
+                   static_cast<py::ssize_t>(m.tex_datanum[index]));
+    } else {
+      shape.insert(shape.begin(), m.tex_nchannel[index]);
+      shape.insert(shape.begin(), m.tex_width[index]);
+      shape.insert(shape.begin(), m.tex_height[index]);
+    }
   } else if (MjSize == &raw::MjModel::nsensordata) {
     offset = m.sensor_adr[index];
     shape.insert(shape.begin(), m.sensor_dim[index]);
@@ -161,11 +175,11 @@ py::array_t<T> MakeArray(T* base_ptr, int index, std::vector<int>&& shape,
     if (shape.empty()) {
       shape.push_back(1);
     }
-    int size = 1;
-    for (int s : shape) {
-      size *= s;
+    mjtSize size = 1;
+    for (py::ssize_t s : shape) {
+      size *= static_cast<mjtSize>(s);
     }
-    offset = index * size;
+    offset = static_cast<mjtSize>(index) * size;
   }
   return py::array_t<T>(std::move(shape), base_ptr + offset, owner);
 }
@@ -305,11 +319,11 @@ MJDATA_VIEW_GROUPS
 
 #define MAKE_SHAPE(dim)                                              \
   MUJOCO_DIAG_IGNORE_UNUSED_LAMBDA_CAPTURE                           \
-    [n = (dim)]() -> std::vector<int> {                              \
+    [n = (dim)]() -> std::vector<py::ssize_t> {                      \
     if constexpr (std::string_view(#dim) == std::string_view("1")) { \
       return {};                                                     \
     } else {                                                         \
-      return {(int)n};                                               \
+      return {static_cast<py::ssize_t>(n)};                          \
     }                                                                \
   }()                                                                \
   MUJOCO_DIAG_UNIGNORE_UNUSED_LAMBDA_CAPTURE

@@ -82,6 +82,17 @@ Rendering
 .. admonition:: Breaking API changes
    :class: attention
 
+   - :ref:`mj_loadTexture` now takes a nullable ``mjtSize* nbytes`` out-parameter and returns embedded/by-reference
+     KTX textures with ``width = height = 0`` (a 1D ``(nbytes,)`` NumPy array in Python) rather than packing bytes into
+     ``width = size, height = 1, nchannel = 1``. Embedded KTX textures in :ref:`mjModel` now use the same raw
+     representation (``tex_width == tex_height == 0`` with byte count in ``tex_datanum``), and ``embed="true"`` on KTX
+     textures now raises a compile error.
+
+     **Migration:** Pass a ``mjtSize*`` (or ``NULL``) argument to :ref:`mj_loadTexture` after ``data``. For raw
+     embedded or KTX textures (``tex_width == tex_height == 0``), read byte counts from ``mjModel.tex_datanum`` (or
+     ``nbytes``) instead of ``tex_width * tex_height * tex_nchannel``. Replace ``embed="true"`` on KTX textures with
+     ``embed="raw"`` or ``embed="auto"``.
+
    - Replaced the individual rendering options on :ref:`mjrfRenderRequest` (``post_processing``, ``reflections``,
      ``shadows``, ``skybox``, ``haze``, ``headlight``, ``headlight_color``, and ``headlight_intensity``) with an
      embedded :ref:`mjrfRenderOpts` struct (``mjrf.RenderRequest.render_opts`` / ``mjrf.RenderOpts`` in Python). This
@@ -102,6 +113,10 @@ Rendering
      |br| ``mjVIS_SDFITER`` → :ref:`mjVIS_SDF<mjtVisFlag>`
      |br| ``"SDF iters"`` → ``"SDF"``
 
+- Added :ref:`mjEMBED_RAW<mjtEmbed>` (``embed="raw"``) and ``mjModel.tex_datanum`` to embed verbatim file bytes in
+  ``mjModel.tex_data`` with ``tex_width == tex_height == 0``. Classic OpenGL :ref:`mjr_uploadTexture`, Filament,
+  MuJoCo Warp, and :ref:`mj_loadTexture` decode supported raw embedded textures on demand (and return raw KTX bytes
+  directly).
 - Added ``pbr_cube``, ``pbr_cube_transparent``, and ``pbr_cube_reflect`` Filament materials so scalar PBR
   (:ref:`metallic<asset-material-metallic>`, :ref:`roughness<asset-material-roughness>`) works with ``type="cube"``
   base-color textures instead of silently dropping the cubemap texture.

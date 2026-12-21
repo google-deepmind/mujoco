@@ -7367,11 +7367,8 @@ void mjCTexture::DecodeBytes(const mjCBase*          obj,
     image                       = std::move(png_image).MoveData();
   } else {
     if (nbuffer == 0) { throw mjCError(obj, "texture file is empty: '%s'", safe_name); }
-    if (nbuffer > std::numeric_limits<int>::max()) {
-      throw mjCError(obj, "KTX texture exceeds maximum size: '%s'", safe_name);
-    }
-    w                 = static_cast<unsigned int>(nbuffer);
-    h                 = 1;
+    w                 = 0;
+    h                 = 0;
     is_srgb           = false;
     const auto* bytes = static_cast<const std::byte*>(buffer);
     image.assign(bytes, bytes + nbuffer);
@@ -7514,6 +7511,31 @@ void mjCTexture::LoadFlip(std::string             filename,
                   &mjCCacheTag::kTexture);
   }
   mju_closeResource(resource);
+}
+
+// load verbatim file bytes without decoding
+void mjCTexture::LoadRaw(std::string filename, const mjVFS* vfs) {
+  mjSpec* owning_spec = model->FindSpec(compiler);
+  if (!owning_spec) { owning_spec = &model->spec; }
+  mjResource* resource  = LoadResource(owning_spec->modelfiledir->c_str(), filename, vfs);
+  const void* buffer    = nullptr;
+  int         buffer_sz = mju_readResource(resource, &buffer);
+  if (buffer_sz < 0) {
+    std::string resource_name = resource->name ? resource->name : filename;
+    mju_closeResource(resource);
+    throw mjCError(this, "could not read texture file '%s'", resource_name.c_str());
+  }
+  if (!buffer_sz) {
+    std::string resource_name = resource->name ? resource->name : filename;
+    mju_closeResource(resource);
+    throw mjCError(this, "texture file is empty: '%s'", resource_name.c_str());
+  }
+  const auto* bytes = static_cast<const std::byte*>(buffer);
+  data_.assign(bytes, bytes + buffer_sz);
+  mju_closeResource(resource);
+  width  = 0;
+  height = 0;
+  raw_   = true;
 }
 
 // load 2D
@@ -7752,6 +7774,7 @@ void mjCTexture::Compile(const mjVFS* vfs) {
 
   // by reference: the policy of the model being compiled, unless this texture says otherwise
   byref_      = false;
+  raw_        = false;
   bool policy = model->spec.compiler.passthrough & mjPASSTHROUGH_TEXTURES;
   if ((policy && embed == mjEMBED_AUTO) || embed == mjEMBED_FALSE) {
     if (const char* reason = Ineligible(vfs)) {
@@ -7766,6 +7789,26 @@ void mjCTexture::Compile(const mjVFS* vfs) {
       byref_         = true;
       return;
     }
+  }
+
+  // raw file bytes: explicit embed="raw", or KTX under embed="auto" (no CPU decoder)
+  const bool is_ktx = !file_.empty() && GetAssetContentType(file_, content_type_) == "image/ktx";
+  if (embed == mjEMBED_RAW || (is_ktx && embed == mjEMBED_AUTO)) {
+    if (const char* reason = Ineligible(/*vfs=*/nullptr)) {
+      if (is_ktx && (hflip || vflip)) { throw mjCError(this, "cannot flip KTX textures"); }
+      throw mjCError(this, "texture cannot be embedded raw: %s", reason);
+    }
+    if (is_ktx) { nchannel = 1; }
+    if (type != mjTEXTURE_2D && nchannel != 3) {
+      throw mjCError(this, "cube and skybox textures loaded from files must have 3 channels");
+    }
+    if (model->strippath) { file_ = mjuu_stripLocalPath(file_); }
+    LoadRaw((texturedir_ + FilePath(file_)).Str(), vfs);
+    return;
+  }
+  if (is_ktx && embed == mjEMBED_TRUE) {
+    throw mjCError(this,
+                   "KTX texture cannot be embedded decoded; use embed=\"raw\" or embed=\"auto\"");
   }
 
   // buffer from user

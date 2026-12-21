@@ -830,6 +830,7 @@ ENUMS: Mapping[str, EnumDecl] = dict([
              ('mjEMBED_FALSE', 0),
              ('mjEMBED_TRUE', 1),
              ('mjEMBED_AUTO', 2),
+             ('mjEMBED_RAW', 3),
          ]),
      )),
     ('mjtInertiaFromGeom',

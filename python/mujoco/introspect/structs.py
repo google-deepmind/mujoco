@@ -3975,7 +3975,15 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='mjtSize'),
                  ),
-                 doc='start address in tex_data',
+                 doc='start address in tex_data; -1: by-ref',
+                 array_extent=('ntex',),
+             ),
+             StructFieldDecl(
+                 name='tex_datanum',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtSize'),
+                 ),
+                 doc='number of bytes in tex_data; 0: by-ref',
                  array_extent=('ntex',),
              ),
              StructFieldDecl(
@@ -3983,7 +3991,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='mjtByte'),
                  ),
-                 doc='pixel values',
+                 doc='pixel values or raw file bytes',
                  array_extent=('ntexdata',),
              ),
              StructFieldDecl(

@@ -3527,17 +3527,32 @@ const char* mj_validateReferences(const mjModel* m) {
       if (m->tex_pathadr[i] < 0) {
         return "Invalid model: by-reference texture has no path.";
       }
+      if (m->tex_datanum[i] != 0) {
+        return "Invalid model: by-reference texture has nonzero tex_datanum.";
+      }
       continue;
     }
 
-    // number of bytes, computed without overflow
     if (m->tex_nchannel[i] < 0 || m->tex_height[i] < 0 || m->tex_width[i] < 0) {
       return "Invalid model: negative texture size.";
     }
+
+    // raw embedded file bytes: width and height are 0, byte count is tex_datanum
+    if (m->tex_width[i] == 0 && m->tex_height[i] == 0) {
+      if (m->tex_datanum[i] < 0 || !validRange(m->tex_adr[i], m->tex_datanum[i], m->ntexdata)) {
+        return "Invalid model: tex_adr out of bounds.";
+      }
+      continue;
+    }
+
+    // decoded pixel buffer: number of bytes computed without overflow
     mjtSize npixel = boundedProduct(m->tex_height[i], m->tex_width[i], m->ntexdata);
     mjtSize nbytes = boundedProduct(npixel, m->tex_nchannel[i], m->ntexdata);
     if (!validRange(m->tex_adr[i], nbytes, m->ntexdata)) {
       return "Invalid model: tex_adr out of bounds.";
+    }
+    if (m->tex_datanum[i] != nbytes) {
+      return "Invalid model: tex_datanum does not match texture dimensions.";
     }
   }
 

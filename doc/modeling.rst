@@ -2165,7 +2165,10 @@ saves the decoding time and the memory of the pixels, which in texture-heavy sce
 the :ref:`passthrough<compiler-passthrough>` attribute of :ref:`compiler<compiler>`, overridden per texture by
 :ref:`embed<asset-texture-embed>` (``mjsCompiler.passthrough`` and ``mjsTexture.embed`` in the :ref:`mjSpec`).
 
-A texture ``i`` of :ref:`mjModel` is by reference when ``tex_adr[i] == -1``. Then:
+A texture ``i`` of :ref:`mjModel` is in one of three modes: *decoded* (``tex_adr[i] >= 0`` with positive
+``tex_width[i]`` and ``tex_height[i]``, and ``tex_datanum[i] == tex_nchannel[i] * tex_width[i] * tex_height[i]``),
+*raw* (``tex_adr[i] >= 0``, ``tex_width[i] == 0``, ``tex_height[i] == 0``, with ``tex_datanum[i]`` verbatim file bytes
+in ``tex_data``), or *by reference* (``tex_adr[i] == -1``, ``tex_datanum[i] == 0``). When by reference:
 
 - ``tex_width[i]`` and ``tex_height[i]`` are 0, since the size is not known without reading the file. ``tex_type``,
   ``tex_colorspace`` and ``tex_nchannel`` are as authored, except that a KTX has 1 channel, as when embedded; in
@@ -2179,9 +2182,10 @@ A texture ``i`` of :ref:`mjModel` is by reference when ``tex_adr[i] == -1``. The
   ``tex_contenttypeadr[i] == -1`` to infer it from the extension.
 - The bytes of the file are read with :ref:`mju_openResource` and :ref:`mju_readResource` on that path, with no
   virtual file system. The compiler does not check that the file exists or that it can decode it; a path which does not
-  resolve is an error for whoever reads it. :ref:`mj_loadTexture` decodes a texture into pixels, for both kinds of
-  texture: for a by-reference texture it reads and decodes the file, resolving a colorspace of "auto", and returns
-  exactly the bytes compilation would have stored; for an embedded texture it returns a copy. The built-in renderer
+  resolve is an error for whoever reads it. :ref:`mj_loadTexture` handles all three texture modes, writing the byte
+  count to ``nbytes``: for a by-reference texture it reads and decodes the file (or returns raw bytes with
+  ``width = height = 0`` for KTX), resolving a colorspace of "auto"; for a raw embedded texture it decodes the stored
+  bytes without opening a file; for a decoded embedded texture it returns a copy. The built-in renderer
   loads by-reference textures through it, in :ref:`mjr_makeContext` and :ref:`mjr_uploadTexture`, so a file which does
   not resolve or decode is a warning and an untextured material rather than an error. The Filament renderer loads them
   through :ref:`mj_loadTexture` too, uploading the data as it would that of an embedded texture (a KTX file is its

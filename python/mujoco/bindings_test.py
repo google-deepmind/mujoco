@@ -2723,11 +2723,22 @@ Euler integrator, semi-implicit in velocity.
       <asset>
         <texture name="byref" type="2d" file="{png}"/>
         <texture name="eager" type="2d" file="{png}" embed="true"/>
+        <texture name="raw" type="2d" file="{png}" embed="raw"/>
       </asset>
     </mujoco>
     """
     model = mujoco.MjModel.from_xml_string(xml)
     self.assertEqual(model.tex('byref').adr[0], -1)
+    self.assertEqual(model.tex('byref').datanum[0], 0)
+    self.assertEqual(model.tex('raw').width[0], 0)
+    self.assertEqual(model.tex('raw').height[0], 0)
+    self.assertEqual(model.tex('raw').datanum[0], len(_TINY_PNG))
+    np.testing.assert_array_equal(
+        model.tex('raw').data, np.frombuffer(_TINY_PNG, dtype=np.uint8)
+    )
+    raw_pixels, raw_cs = mujoco.mj_loadTexture(model, model.tex('raw').id)
+    np.testing.assert_array_equal(raw_pixels, model.tex('eager').data)
+    self.assertEqual(raw_cs, mujoco.mjtColorSpace.mjCOLORSPACE_LINEAR)
     pixels, colorspace = mujoco.mj_loadTexture(model, model.tex('byref').id)
     self.assertEqual(pixels.shape, (2, 3, 3))
     np.testing.assert_array_equal(pixels, model.tex('eager').data)
@@ -2741,10 +2752,35 @@ Euler integrator, semi-implicit in velocity.
     # errors
     model = mujoco.MjModel.from_xml_string(xml)
     with self.assertRaisesRegex(ValueError, 'out of range'):
-      mujoco.mj_loadTexture(model, 2)
+      mujoco.mj_loadTexture(model, 3)
     os.remove(png)
     with self.assertRaisesRegex(ValueError, 'load_texture.png'):
       mujoco.mj_loadTexture(model, model.tex('byref').id)
+    # raw embedded texture stays decodable after deleting the source file
+    raw_pixels2, _ = mujoco.mj_loadTexture(model, model.tex('raw').id)
+    np.testing.assert_array_equal(raw_pixels2, expected)
+
+    # KTX returns a 1D uint8 byte view from both tex(...).data and mj_loadTexture
+    ktx_bytes = b'dummy-ktx-payload'
+    ktx = os.path.join(self.create_tempdir().full_path, 'dummy.ktx')
+    with open(ktx, 'wb') as f:
+      f.write(ktx_bytes)
+    ktx_xml = f"""
+    <mujoco>
+      <asset>
+        <texture name="ktx_raw" type="2d" file="{ktx}"/>
+        <texture name="ktx_ref" type="2d" file="{ktx}" embed="false"/>
+      </asset>
+    </mujoco>
+    """
+    ktx_model = mujoco.MjModel.from_xml_string(ktx_xml)
+    expected_ktx = np.frombuffer(ktx_bytes, dtype=np.uint8)
+    self.assertEqual(ktx_model.tex('ktx_raw').data.shape, (len(ktx_bytes),))
+    np.testing.assert_array_equal(ktx_model.tex('ktx_raw').data, expected_ktx)
+    for name in ('ktx_raw', 'ktx_ref'):
+      loaded_ktx, _ = mujoco.mj_loadTexture(ktx_model, ktx_model.tex(name).id)
+      self.assertEqual(loaded_ktx.shape, (len(ktx_bytes),))
+      np.testing.assert_array_equal(loaded_ktx, expected_ktx)
 
   def test_mj_embedAssets(self):  # pylint: disable=invalid-name
     png = os.path.join(self.create_tempdir().full_path, 'embed_assets.png')

@@ -4122,7 +4122,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   enum_<mjtEmbed>("mjtEmbed")
     .value("mjEMBED_FALSE", mjEMBED_FALSE)
     .value("mjEMBED_TRUE", mjEMBED_TRUE)
-    .value("mjEMBED_AUTO", mjEMBED_AUTO);
+    .value("mjEMBED_AUTO", mjEMBED_AUTO)
+    .value("mjEMBED_RAW", mjEMBED_RAW);
   enum_<mjtEnableBit>("mjtEnableBit")
     .value("mjENBL_OVERRIDE", mjENBL_OVERRIDE)
     .value("mjENBL_ENERGY", mjENBL_ENERGY)
@@ -5575,6 +5576,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("tex_colorspace", &MjModel::tex_colorspace)
     .property("tex_contenttypeadr", &MjModel::tex_contenttypeadr)
     .property("tex_data", &MjModel::tex_data)
+    .property("tex_datanum", &MjModel::tex_datanum)
     .property("tex_height", &MjModel::tex_height)
     .property("tex_nchannel", &MjModel::tex_nchannel)
     .property("tex_pathadr", &MjModel::tex_pathadr)
