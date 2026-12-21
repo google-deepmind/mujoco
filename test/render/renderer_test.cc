@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -37,6 +38,9 @@ namespace mujoco {
 namespace {
 
 using ::testing::HasSubstr;
+using ::testing::IsNull;
+using ::testing::NotNull;
+using ::testing::Return;
 using RendererTest = MujocoTest;
 
 static constexpr uint8_t kRed[3] = {255, 0, 0};
@@ -856,6 +860,186 @@ TEST_F(RendererTest, MeshReuploadBeforeFlushReleasesBothUploads) {
   RenderEmptyFrameAndWait(ctx, renderer.GetScene("scene"));
   EXPECT_EQ(release_count_1, 1);
   EXPECT_EQ(release_count_2, 1);
+}
+
+TEST_F(RendererTest, MeshWireframeValidationAndRender) {
+  Renderer renderer(MakeOffscreenConfig());
+  mjrfContext* ctx = renderer.GetContext();
+
+  mjrfMeshConfig cfg;
+  mjrf_defaultMeshConfig(&cfg);
+  cfg.max_vertices = 3;
+  cfg.max_indices = 3;
+  cfg.index_type = mjINDEX_TYPE_U16;
+  cfg.primitive_type = mjMESH_PRIMITIVE_TYPE_TRIANGLES;
+  cfg.num_attributes = 3;
+  cfg.attributes[0] = {mjVERTEX_ATTRIBUTE_USAGE_POSITION,
+                       mjVERTEX_ATTRIBUTE_TYPE_FLOAT3};
+  cfg.attributes[1] = {mjVERTEX_ATTRIBUTE_USAGE_UV,
+                       mjVERTEX_ATTRIBUTE_TYPE_FLOAT2};
+  cfg.attributes[2] = {mjVERTEX_ATTRIBUTE_USAGE_COLOR,
+                       mjVERTEX_ATTRIBUTE_TYPE_UBYTE4};
+
+  // Negative, odd, overflowing, and line-primitive max_wireframe_indices are
+  // rejected.
+  const struct {
+    mjtSize value;
+    const char* warning;
+  } kBadMaxCases[] = {
+      {-1, "Invalid max_wireframe_indices"},
+      {static_cast<mjtSize>(std::numeric_limits<int>::max()) + 1,
+       "exceeds INT_MAX"},
+      {3, "must be even"},
+  };
+  for (const auto& [bad_max, warning] : kBadMaxCases) {
+    cfg.max_wireframe_indices = bad_max;
+    EXPECT_CALL(mock_warning_handler, Warn(HasSubstr(warning)))
+        .WillOnce(Return());
+    EXPECT_THAT(CreateMesh(ctx, cfg), IsNull());
+  }
+  cfg.max_wireframe_indices = 2;
+  cfg.primitive_type = mjMESH_PRIMITIVE_TYPE_LINES;
+  EXPECT_CALL(mock_warning_handler, Warn(HasSubstr("triangle primitive type")))
+      .WillOnce(Return());
+  EXPECT_THAT(CreateMesh(ctx, cfg), IsNull());
+  cfg.primitive_type = mjMESH_PRIMITIVE_TYPE_TRIANGLES;
+
+  static const float kPos[] = {2, 2, 0, 14, 2, 0, 2, 14, 0};
+  static const float kUv[] = {0, 0, 1, 0, 0, 1};
+  static const uint8_t kCol[] = {
+      255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+  };
+  static const uint16_t kIdx[] = {0, 1, 2};
+  static const uint16_t kWire[] = {0, 1, 1, 2};
+  static const uint32_t kIdx32[] = {0, 1, 2};
+  static const uint32_t kWire32[] = {0, 1, 1, 2};
+
+  int released = 0;
+  mjrfMeshData data;
+  mjrf_defaultMeshData(&data);
+  data.num_vertices = 3;
+  data.vertices[0] = kPos;
+  data.vertices[1] = kUv;
+  data.vertices[2] = kCol;
+  data.num_indices = 3;
+  data.indices = kIdx;
+  data.bounds_min[0] = 2.0f;
+  data.bounds_min[1] = 2.0f;
+  data.bounds_min[2] = -0.01f;
+  data.bounds_max[0] = 14.0f;
+  data.bounds_max[1] = 14.0f;
+  data.bounds_max[2] = 0.01f;
+  data.user_data = &released;
+  data.release = +[](void* u) { (*static_cast<int*>(u))++; };
+
+  // max_wireframe_indices == 0 rejects non-zero uploads and invokes release.
+  cfg.max_wireframe_indices = 0;
+  UniquePtr<mjrfMesh> zero_cap = CreateMesh(ctx, cfg);
+  ASSERT_THAT(zero_cap, NotNull());
+  data.num_wireframe_indices = 4;
+  data.wireframe_indices = kWire;
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Wireframe index count does not match config")))
+      .WillOnce(Return());
+  mjrf_uploadMesh(zero_cap.get(), &data);
+  EXPECT_EQ(released, 1);
+
+  // Initial upload on custom-wireframe mesh must supply wireframe indices, and
+  // non-matching counts or null data are rejected.
+  cfg.max_wireframe_indices = 4;
+  UniquePtr<mjrfMesh> cap4 = CreateMesh(ctx, cfg);
+  ASSERT_THAT(cap4, NotNull());
+  for (mjtSize bad_count : {mjtSize{0}, mjtSize{6}, mjtSize{-2}, mjtSize{2}}) {
+    data.num_wireframe_indices = bad_count;
+    data.wireframe_indices = bad_count == 0 ? nullptr : kWire;
+    EXPECT_CALL(mock_warning_handler,
+                Warn(HasSubstr("Wireframe index count does not match config")))
+        .WillOnce(Return());
+    mjrf_uploadMesh(cap4.get(), &data);
+  }
+  EXPECT_EQ(released, 5);
+
+  data.num_wireframe_indices = 4;
+  data.wireframe_indices = nullptr;
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Invalid (null) wireframe index data")))
+      .WillOnce(Return());
+  mjrf_uploadMesh(cap4.get(), &data);
+  EXPECT_EQ(released, 6);
+
+  // Rendering in wireframe mode before wireframe buffer initialization is safe
+  // (does not reinterpret triangle indices as lines).
+  UniquePtr<mjrfTexture> white_tex = MakeTexture(ctx, kWhite);
+  UniquePtr<mjrfRenderable> renderable =
+      MakeRenderable(ctx, cap4.get(), white_tex.get());
+  mjrfScene* scene = renderer.GetScene("wf");
+  mjrf_addSceneRenderable(scene, renderable.get());
+
+  mjrfRenderTargetConfig tcfg;
+  mjrf_defaultRenderTargetConfig(&tcfg);
+  tcfg.width = 16;
+  tcfg.height = 16;
+  tcfg.color_format = mjPIXEL_FORMAT_RGB8;
+  tcfg.depth_format = mjPIXEL_FORMAT_DEPTH32F;
+  Renderer::RenderTargetHandle target =
+      renderer.CreateRenderTarget("wf_target", tcfg);
+
+  auto has_nonzero = [&]() {
+    for (std::byte b : renderer.GetPixels(target)) {
+      if (b != std::byte{0}) return true;
+    }
+    return false;
+  };
+  Renderer::View views[1];
+  SetupView(&views[0], renderer.GetSceneHandle("wf"), target, 16, 16);
+  views[0].camera.frustum_far = 2.0f;
+  views[0].draw_mode = mjDRAW_MODE_WIREFRAME;
+  renderer.Render(views);
+  EXPECT_FALSE(has_nonzero());
+  renderer.Render(views);
+  EXPECT_FALSE(has_nonzero());
+
+  // Valid U16 upload populates the wireframe buffer and renders on the next
+  // wireframe frame without toggling draw_mode; subsequent vertex-only update
+  // (0) leaves it intact.
+  data.num_wireframe_indices = 4;
+  data.wireframe_indices = kWire;
+  mjrf_uploadMesh(cap4.get(), &data);
+  renderer.Render(views);
+  EXPECT_TRUE(has_nonzero());
+  EXPECT_EQ(released, 7);
+
+  data.num_indices = 0;
+  data.indices = nullptr;
+  data.num_wireframe_indices = 0;
+  data.wireframe_indices = nullptr;
+  mjrf_uploadMesh(cap4.get(), &data);
+  renderer.Render(views);
+  EXPECT_EQ(released, 8);
+
+  // Sub-range render on a custom wireframe mesh warns and renders safely.
+  mjrf_setRenderableMesh(renderable.get(), cap4.get(), 0, 2);
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Wireframe sub-range rendering is unsupported")))
+      .WillOnce(Return());
+  renderer.Render(views);
+
+  // Valid U32 custom wireframe upload and render.
+  cfg.index_type = mjINDEX_TYPE_U32;
+  UniquePtr<mjrfMesh> cap4_u32 = CreateMesh(ctx, cfg);
+  ASSERT_THAT(cap4_u32, NotNull());
+  data.num_indices = 3;
+  data.indices = kIdx32;
+  data.num_wireframe_indices = 4;
+  data.wireframe_indices = kWire32;
+  mjrf_uploadMesh(cap4_u32.get(), &data);
+  mjrf_setRenderableMesh(renderable.get(), cap4_u32.get(), 0, 0);
+  renderer.Render(views);
+  EXPECT_EQ(released, 9);
+
+  views[0].draw_mode = mjDRAW_MODE_DEFAULT;
+  renderer.Render(views);
+  mjrf_removeSceneRenderable(scene, renderable.get());
 }
 
 }  // namespace

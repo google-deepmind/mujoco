@@ -16,6 +16,7 @@
 #define MUJOCO_SRC_RENDER_FILAMENT_CORE_MESH_H_
 
 #include <optional>
+#include <utility>
 
 #include <filament/Box.h>
 #include <filament/Engine.h>
@@ -49,10 +50,17 @@ class Mesh : public mjrfMesh {
   filament::IndexBuffer* GetFilamentIndexBuffer() const;
 
   // Returns the filament IndexBuffer of line indices for wireframe rendering,
-  // or nullptr for non-triangle meshes. Each triangle contributes its three
-  // edges, so a triangle index range [offset, count) maps to the line index
-  // range [2*offset, 2*count).
+  // or nullptr for non-triangle meshes. When max_wireframe_indices > 0,
+  // full-mesh draws use [0, max_wireframe_indices); otherwise each triangle
+  // contributes its three edges and a triangle index range
+  // [offset, offset + count) maps to [2*offset, 2*(offset + count)).
   filament::IndexBuffer* GetWireframeIndexBuffer() const;
+
+  // Maps a resolved triangle index range [elem_offset, elem_offset + elem_count)
+  // to its wireframe line index {offset, count}. Returns {0, 0} if the mesh has
+  // no wireframe buffer or if a custom wireframe mesh is queried with a
+  // sub-range.
+  std::pair<int, int> GetWireframeRange(int elem_offset, int elem_count) const;
 
   // Returns the filament VertexBuffer for the mesh.
   filament::VertexBuffer* GetFilamentVertexBuffer() const;

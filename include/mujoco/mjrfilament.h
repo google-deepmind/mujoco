@@ -418,6 +418,7 @@ enum { mjMAX_VERTEX_ATTRIBUTES = 16 };
 typedef struct mjrfMeshConfig_ {
   mjtSize max_vertices;           // maximum number of vertices
   mjtSize max_indices;            // maximum number of indices
+  mjtSize max_wireframe_indices;  // wireframe line index count (even); 0 to auto-generate
   int num_attributes;             // number of defined attributes
   mjrVertexAttribute attributes[mjMAX_VERTEX_ATTRIBUTES];  // per-vertex attribute information
   mjtBool interleaved;            // true if vertex attributes are interleaved
@@ -440,6 +441,8 @@ typedef struct mjrfMeshData_ {
   const void* vertices[mjMAX_VERTEX_ATTRIBUTES];  // per-vertex attribute data arrays
   mjtSize num_indices;            // number of indices
   const void* indices;            // indices data array
+  mjtSize num_wireframe_indices;  // wireframe line indices (match config initially; 0 to keep)
+  const void* wireframe_indices;  // wireframe line indices (required if num_wireframe_indices > 0)
   mjtBool compute_bounds;         // if true, compute bounds from vertex positions
   float bounds_min[3];            // min bounds; assume unset if bounds_min == bounds_max
   float bounds_max[3];            // max bounds; assume unset if bounds_min == bounds_max

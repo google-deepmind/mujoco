@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 #include <backend/BufferDescriptor.h>
@@ -144,6 +145,21 @@ bool Mesh::ValidateConfig(const mjrfMeshConfig& config) {
                 static_cast<long long>(config.max_indices));
     return false;
   }
+  if (config.max_wireframe_indices < 0) {
+    mju_warning("Invalid max_wireframe_indices: %lld",
+                static_cast<long long>(config.max_wireframe_indices));
+    return false;
+  }
+  if (config.max_wireframe_indices > std::numeric_limits<int>::max()) {
+    mju_warning("max_wireframe_indices exceeds INT_MAX: %lld",
+                static_cast<long long>(config.max_wireframe_indices));
+    return false;
+  }
+  if (config.max_wireframe_indices % 2 != 0) {
+    mju_warning("max_wireframe_indices must be even: %lld",
+                static_cast<long long>(config.max_wireframe_indices));
+    return false;
+  }
   if (config.num_attributes <= 0) {
     mju_warning("Mesh has no positions.");
     return false;
@@ -160,6 +176,11 @@ bool Mesh::ValidateConfig(const mjrfMeshConfig& config) {
   if (config.primitive_type != mjMESH_PRIMITIVE_TYPE_TRIANGLES &&
       config.primitive_type != mjMESH_PRIMITIVE_TYPE_LINES) {
     mju_warning("Unsupported primitive type: %d", config.primitive_type);
+    return false;
+  }
+  if (config.max_wireframe_indices > 0 &&
+      config.primitive_type != mjMESH_PRIMITIVE_TYPE_TRIANGLES) {
+    mju_warning("Custom wireframe indices require triangle primitive type.");
     return false;
   }
 
@@ -256,6 +277,17 @@ void Mesh::Upload(const mjrfMeshData& data) {
     mju_warning("Index count does not match config.");
     return;
   }
+  if ((data.num_wireframe_indices != 0 ||
+       (config_.max_wireframe_indices > 0 &&
+        wireframe_index_buffer_ == nullptr)) &&
+      data.num_wireframe_indices != config_.max_wireframe_indices) {
+    mju_warning("Wireframe index count does not match config.");
+    return;
+  }
+  if (data.num_wireframe_indices > 0 && data.wireframe_indices == nullptr) {
+    mju_warning("Invalid (null) wireframe index data.");
+    return;
+  }
   const int num_buffers = config_.interleaved ? 1 : config_.num_attributes;
   for (int i = 0; i < num_buffers; ++i) {
     if (data.vertices[i] == nullptr) {
@@ -266,6 +298,9 @@ void Mesh::Upload(const mjrfMeshData& data) {
 
   UpdateVertexBuffer(data, releaser);
   UpdateIndexBuffer(data, releaser);
+  if (config_.max_wireframe_indices > 0 && data.num_wireframe_indices > 0) {
+    UpdateWireframeIndexBuffer(data.wireframe_indices, releaser);
+  }
   UpdateBounds(data);
 }
 
@@ -393,7 +428,9 @@ void Mesh::UpdateIndexBuffer(const mjrfMeshData& data, Releaser& releaser) {
       indices, num_bytes, &Releaser::Release, releaser.Acquire());
   index_buffer_->setBuffer(*engine_, std::move(desc));
 
-  UpdateWireframeIndexBuffer(indices, releaser);
+  if (config_.max_wireframe_indices == 0) {
+    UpdateWireframeIndexBuffer(indices, releaser);
+  }
 }
 
 template <typename T>
@@ -411,13 +448,16 @@ static void FillWireframeIndices(const void* src, int num_indices, T* out) {
 
 void Mesh::UpdateWireframeIndexBuffer(const void* src_indices,
                                       Releaser& releaser) {
-  // Line meshes are their own wireframe. Interior edges shared between two
-  // triangles are deliberately not deduplicated so that triangle index ranges
-  // map to line index ranges by doubling; see GetWireframeIndexBuffer().
+  // Line meshes are their own wireframe. When custom wireframe indices are not
+  // configured, interior edges shared between two triangles are deliberately
+  // not deduplicated so that triangle index ranges map to line index ranges by
+  // doubling; see GetWireframeIndexBuffer().
   if (config_.primitive_type != mjMESH_PRIMITIVE_TYPE_TRIANGLES) {
     return;
   }
-  const int num_line_indices = 2 * config_.max_indices;
+  const bool use_custom = config_.max_wireframe_indices > 0;
+  const int num_line_indices = static_cast<int>(
+      use_custom ? config_.max_wireframe_indices : 2 * config_.max_indices);
   if (wireframe_index_buffer_ == nullptr) {
     filament::IndexBuffer::Builder ib_builder;
     ib_builder.indexCount(num_line_indices);
@@ -427,18 +467,22 @@ void Mesh::UpdateWireframeIndexBuffer(const void* src_indices,
     wireframe_index_buffer_ = ib_builder.build(*engine_);
   }
 
-  const int element_size = config_.index_type == mjINDEX_TYPE_U16
-                               ? sizeof(uint16_t)
-                               : sizeof(uint32_t);
-  const int num_bytes = num_line_indices * element_size;
-  std::byte* lines = releaser.Alloc(num_bytes);
-
-  if (config_.index_type == mjINDEX_TYPE_U16) {
-    FillWireframeIndices(src_indices, config_.max_indices,
-                         reinterpret_cast<uint16_t*>(lines));
-  } else {
-    FillWireframeIndices(src_indices, config_.max_indices,
-                         reinterpret_cast<uint32_t*>(lines));
+  const std::size_t element_size = config_.index_type == mjINDEX_TYPE_U16
+                                       ? sizeof(uint16_t)
+                                       : sizeof(uint32_t);
+  const std::size_t num_bytes =
+      static_cast<std::size_t>(num_line_indices) * element_size;
+  const void* lines = src_indices;
+  if (!use_custom) {
+    std::byte* generated = releaser.Alloc(num_bytes);
+    if (config_.index_type == mjINDEX_TYPE_U16) {
+      FillWireframeIndices(src_indices, config_.max_indices,
+                           reinterpret_cast<uint16_t*>(generated));
+    } else {
+      FillWireframeIndices(src_indices, config_.max_indices,
+                           reinterpret_cast<uint32_t*>(generated));
+    }
+    lines = generated;
   }
   filament::backend::BufferDescriptor desc(lines, num_bytes, &Releaser::Release,
                                            releaser.Acquire());
@@ -502,6 +546,21 @@ filament::IndexBuffer* Mesh::GetFilamentIndexBuffer() const {
 
 filament::IndexBuffer* Mesh::GetWireframeIndexBuffer() const {
   return wireframe_index_buffer_;
+}
+
+std::pair<int, int> Mesh::GetWireframeRange(int elem_offset,
+                                            int elem_count) const {
+  if (!wireframe_index_buffer_) {
+    return {0, 0};
+  }
+  if (config_.max_wireframe_indices > 0) {
+    if (elem_offset == 0 &&
+        static_cast<mjtSize>(elem_count) == config_.max_indices) {
+      return {0, static_cast<int>(config_.max_wireframe_indices)};
+    }
+    return {0, 0};
+  }
+  return {2 * elem_offset, 2 * elem_count};
 }
 
 filament::VertexBuffer* Mesh::GetFilamentVertexBuffer() const {

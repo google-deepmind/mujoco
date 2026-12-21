@@ -156,6 +156,14 @@ class Renderable : public mjrfRenderable {
   }
 
  private:
+  enum class WireframeMode : std::uint8_t {
+    kDisabled,  // draw using the default index buffer
+    kEnabled,   // draw using the wireframe index buffer (or default for lines)
+    // Wireframe requested while a triangle part lacks a wireframe index buffer;
+    // draws nothing until Mesh::Upload creates one. Only set on curr_state_.
+    kPending,
+  };
+
   // For each render request in a batch, we may need to render the object
   // differently. However, we cannot change the material instance during the
   // actual frame rendering (i.e. between beginFrame/endFrame). Instead, we can
@@ -166,7 +174,7 @@ class Renderable : public mjrfRenderable {
     MaterialManager::MaterialKey material_key = 0;
     bool cast_shadow = true;
     bool receive_shadow = true;
-    bool wireframe = false;
+    WireframeMode wireframe = WireframeMode::kDisabled;
     std::uint8_t hidden_parts = 0;  // bitmask of parts to hide
   };
 
@@ -202,7 +210,7 @@ class Renderable : public mjrfRenderable {
   void UpdateTransform();
   void ApplyCastShadows(bool cast_shadow);
   void ApplyReceiveShadows(bool receive_shadow);
-  void SetWireframe(bool wireframe);
+  void SetWireframe(WireframeMode mode);
 
   std::uint8_t GetPartLayerMask(int index) const;
 

@@ -144,7 +144,7 @@ void Renderable::SetMesh(const Mesh* mesh, int elem_offset, int elem_count) {
   } else {
     mju_error("Cannot set mesh for renderable with multiple parts.");
   }
-  curr_state_.wireframe = false;
+  curr_state_.wireframe = WireframeMode::kDisabled;
 }
 
 void Renderable::InitPartEntity(Part& part) {
@@ -344,7 +344,9 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
     DrawState draw_state;
     draw_state.cast_shadow = material.decor ? false : params_.cast_shadow;
     draw_state.receive_shadow = material.decor ? false : params_.receive_shadow;
-    draw_state.wireframe = (request->draw_mode == mjDRAW_MODE_WIREFRAME);
+    draw_state.wireframe = (request->draw_mode == mjDRAW_MODE_WIREFRAME)
+                               ? WireframeMode::kEnabled
+                               : WireframeMode::kDisabled;
 
     if (request->draw_mode == mjDRAW_MODE_SEGMENTATION_BY_COLOR) {
       constexpr double phi1 = 1.61803398874989484820;  // Cached Phi(1).
@@ -488,12 +490,12 @@ void Renderable::BindMaterialInstance(const mjrfRenderRequest& request) {
   }
 
   const DrawState& state = draw_queue_.front();
+  // Each setter updates curr_state_; SetWireframe may set kPending.
   SetHiddenParts(state.hidden_parts);
   ApplyCastShadows(state.cast_shadow);
   ApplyReceiveShadows(state.receive_shadow);
   SetWireframe(state.wireframe);
   SetMaterialInstance(state.material_key);
-  curr_state_ = state;
   draw_queue_.pop_front();
 }
 
@@ -596,33 +598,55 @@ void Renderable::ApplyReceiveShadows(bool receive_shadow) {
   }
 }
 
-void Renderable::SetWireframe(bool wireframe) {
+void Renderable::SetWireframe(WireframeMode mode) {
   static constexpr auto kWireframeType =
       filament::RenderableManager::PrimitiveType::LINES;
 
-  if (wireframe != curr_state_.wireframe) {
-    curr_state_.wireframe = wireframe;
+  if (mode == WireframeMode::kPending) {
+    mju_error("Cannot request WireframeMode::kPending.");
+  }
+  if (mode == curr_state_.wireframe) {
+    return;
+  }
+  const bool was_pending = (curr_state_.wireframe == WireframeMode::kPending);
+  const bool wireframe = (mode == WireframeMode::kEnabled);
+  curr_state_.wireframe = mode;
 
-    filament::RenderableManager& rm = GetEngine()->getRenderableManager();
-    for (Part& part : parts_) {
-      filament::VertexBuffer* vertex_buffer =
-          part.mesh->GetFilamentVertexBuffer();
-      filament::IndexBuffer* wireframe_index_buffer =
-          part.mesh->GetWireframeIndexBuffer();
-      if (wireframe && wireframe_index_buffer) {
-        // Triangle meshes have a dedicated line index buffer enumerating the
-        // three edges of each triangle, addressed by doubling the range.
-        rm.setGeometryAt(rm.getInstance(part.entity), 0, kWireframeType,
-                         vertex_buffer, wireframe_index_buffer,
-                         2 * part.elem_offset, 2 * part.elem_count);
-      } else {
-        // Line meshes are drawn as-is in both modes.
-        rm.setGeometryAt(rm.getInstance(part.entity), 0,
-                         wireframe ? kWireframeType
-                                   : part.mesh->GetPrimitiveType(),
-                         vertex_buffer, part.mesh->GetFilamentIndexBuffer(),
-                         part.elem_offset, part.elem_count);
+  filament::RenderableManager& rm = GetEngine()->getRenderableManager();
+  for (Part& part : parts_) {
+    filament::VertexBuffer* vertex_buffer =
+        part.mesh->GetFilamentVertexBuffer();
+    filament::IndexBuffer* wireframe_index_buffer =
+        part.mesh->GetWireframeIndexBuffer();
+    if (wireframe && wireframe_index_buffer) {
+      // Triangle meshes have a dedicated line index buffer (either custom or
+      // enumerating the three edges of each triangle).
+      auto [offset, count] =
+          part.mesh->GetWireframeRange(part.elem_offset, part.elem_count);
+      if (count == 0 && part.elem_count > 0) {
+        mju_warning(
+            "Wireframe sub-range rendering is unsupported for meshes with "
+            "custom wireframe indices.");
       }
+      rm.setGeometryAt(rm.getInstance(part.entity), 0, kWireframeType,
+                       vertex_buffer, wireframe_index_buffer, offset, count);
+    } else if (!wireframe || part.mesh->GetPrimitiveType() == kWireframeType) {
+      // Line meshes are drawn as-is in both modes.
+      rm.setGeometryAt(rm.getInstance(part.entity), 0,
+                       part.mesh->GetPrimitiveType(), vertex_buffer,
+                       part.mesh->GetFilamentIndexBuffer(), part.elem_offset,
+                       part.elem_count);
+    } else {
+      // Triangle mesh without a wireframe buffer yet: draw nothing rather
+      // than reinterpreting triangle indices as lines, and retry once uploaded.
+      // The buffer is never destroyed until ~Mesh, so binding (0, 0) once on
+      // entering kPending avoids redundant calls.
+      if (!was_pending) {
+        rm.setGeometryAt(rm.getInstance(part.entity), 0, kWireframeType,
+                         vertex_buffer, part.mesh->GetFilamentIndexBuffer(), 0,
+                         0);
+      }
+      curr_state_.wireframe = WireframeMode::kPending;
     }
   }
 }
