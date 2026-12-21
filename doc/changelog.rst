@@ -178,6 +178,9 @@ Bug fixes
   :github:user:`wpumacay`). Based on a fix by :github:user:`guptaishaan`.
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
+- When converting MJCF to USD, ``UsdGeomCamera`` ``clippingRange`` now correctly exports in stage units (previously
+  exported 100x too large; :issue:`3990`, reported by :github:user:`code3hr`). Contribution by
+  :github:user:`sylvesterkaczmarek` (:pr:`4000`).
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------
