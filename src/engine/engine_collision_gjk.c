@@ -248,6 +248,14 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
   obj1->nsupp = 0;
   obj2->nsupp = 0;
 
+  // no iterations: report no contact
+  if (kmax <= 0) {
+    status->gjk_iterations = 0;
+    status->nx = 0;
+    status->dist[0] = mjMAX_LIMIT;
+    return;
+  }
+
   // if both geoms are discrete, finite convergence is guaranteed; set tolerance to 0
   int discrete = discreteGeom(obj1) && discreteGeom(obj2);
   mjtNum epsilon = discrete ? 0 : tol2/2;
@@ -2108,11 +2116,11 @@ static inline int polygonClip(mjtNum* restrict x1, mjtNum* restrict x2, mjtNum* 
   if (nconmax < 5 && npolygon > 4) {
     int idx[4];
     hull4(idx, polygon, npolygon);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < nconmax; i++) {
       mjtNum d = witnessOnFace(x1 + 3*i, x2 + 3*i, polygon + 3*idx[i], face1, n, dir);
       if (dist) dist[i] = d;
     }
-    return 4;
+    return nconmax;
   }
 
   // no pruning needed (cap to max contacts)
@@ -2789,6 +2797,9 @@ static inline int geomEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const 
 int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjtNum* dist,
                      mjtNum* normal_out, int nconmax, int nmeshdegmax, int npolygonmax,
                      uint8_t* buffer) {
+  if (nconmax <= 0) {
+    return 0;
+  }
   if ((obj1->geom_type != mjGEOM_PLANE && obj1->nsupp < 1) ||
       (obj2->geom_type != mjGEOM_PLANE && obj2->nsupp < 1)) {
     return 1;
@@ -3050,6 +3061,8 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
 
 // return byte size for EPA polytope buffers; if pt and buffer are non-NULL, populate slice pointers
 static size_t epaBufferLayout(Polytope* pt, uint8_t* buffer, int iterations) {
+  // clip iterations to [0, mjEPA_MAXITER]
+  iterations = (iterations < 0) ? 0 : ((iterations > mjEPA_MAXITER) ? mjEPA_MAXITER : iterations);
   int maxfaces = 6 * iterations;
   int maxedges = 24 + (iterations > 35 ? iterations - 35 : 0);
   size_t off_verts = 0;
@@ -3105,8 +3118,20 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
   status->tolerance = config->tolerance;
   status->max_iterations = config->max_iterations;
   int maxcon = sizeof(status->dist) / sizeof(status->dist[0]);
-  status->max_contacts = config->max_contacts < maxcon ? config->max_contacts : maxcon;
+  status->max_contacts = config->max_contacts;
+  if (status->max_contacts < 0) status->max_contacts = 0;
+  if (status->max_contacts > maxcon) status->max_contacts = maxcon;
   status->dist_cutoff = config->dist_cutoff;
+
+  // no iterations: skip shrink and EPA passes so status->normal stays zeroed
+  if (config->max_iterations <= 0) {
+    status->separated = 0;
+    status->nx = 0;
+    status->dist[0] = mjMAX_LIMIT;
+    obj1->nsupp = 0;
+    obj2->nsupp = 0;
+    return mjMAX_LIMIT;
+  }
 
   // special handling for sphere, capsule, and margin (shrink to underlying geom)
   if (obj1->geom_type == mjGEOM_SPHERE || obj2->geom_type == mjGEOM_SPHERE ||
@@ -3159,7 +3184,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
               full_margin1, full_margin2, status->normal);
       if (status->dist[0] > status->dist_cutoff) {
         status->dist[0] = mjMAX_LIMIT;
-      } else if (config->max_contacts > 1 && status->dist[0] < 0
+      } else if (status->max_contacts > 1 && status->dist[0] < 0
                  && config->buffer && obj1->nsupp > 0) {
         status->nx = mjc_multicontact(obj1, obj2, status->x1, status->x2, status->dist,
                                       status->normal, status->max_contacts, config->nmeshdegmax,
@@ -3176,7 +3201,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
     }
 
     // contact not needed
-    if (!config->max_contacts) {
+    if (!status->max_contacts) {
       status->nx = 0;
       status->dist[0] = 0;
       return 0;
@@ -3190,7 +3215,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
   gjk(status, obj1, obj2);
 
   // penetration recovery for contacts not needed
-  if (!config->max_contacts) {
+  if (!status->max_contacts) {
     return status->dist[0];
   }
 
@@ -3219,7 +3244,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
       Face* face = epa(status, &pt, obj1, obj2);
 
       // get multiple contacts if requested
-      if (config->max_contacts > 1 && face) {
+      if (status->max_contacts > 1 && face) {
         status->nx = mjc_multicontact(obj1, obj2, status->x1, status->x2, status->dist,
                                       status->normal, status->max_contacts, config->nmeshdegmax,
                                       config->npolygonmax, config->buffer);
@@ -3245,7 +3270,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
 // warm-started GJK distance query (no EPA), returns positive distance or 0 if penetrating
 mjtNum mjc_gjk(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum x1[3], mjtNum x2[3],
                mjtNum dist_cutoff, mjtNum tolerance, int max_iterations) {
-  mjCCDStatus status = {0};
+  mjCCDStatus status;
   mju_copy3(status.x1, x1);
   mju_copy3(status.x2, x2);
   status.dist_cutoff = dist_cutoff;

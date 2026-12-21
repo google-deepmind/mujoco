@@ -4329,4 +4329,207 @@ TEST_F(MjGjkTest, HillclimbRoundingTieBreak) {
     }
   }
 }
+
+static_assert(mjCCD_ALIGN >= alignof(void*) && mjCCD_ALIGN >= alignof(mjtNum),
+              "mjCCD_ALIGN must satisfy both pointer and mjtNum alignment");
+
+TEST_F(MjGjkTest, MulticontactRespectsNconmaxWithCanaries) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="box1" type="box" size="1 1 1" pos="0 0 0"/>
+      <geom name="box2" type="box" size="1 1 1" pos="0 0 1.8" euler="0 0 45"/>
+      <geom name="cap" type="capsule" size="0.1 0.5" pos="0 0 1.05"
+            euler="0 90 0"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  int g_box1 = mj_name2id(model.get(), mjOBJ_GEOM, "box1");
+  int g_box2 = mj_name2id(model.get(), mjOBJ_GEOM, "box2");
+  int g_cap = mj_name2id(model.get(), mjOBJ_GEOM, "cap");
+
+  constexpr int kCap = 8;
+  constexpr mjtNum kSentinel = static_cast<mjtNum>(123456.75);
+  std::vector<uint8_t> buf(mjc_ccdSize(4, 3, 35));
+
+  auto init_box1_face = [&](mjCCDObj& obj) {
+    mjc_initCCDObj(&obj, model.get(), data.get(), g_box1, 0);
+    obj.nsupp = 3;
+    obj.suppind[0] = 4;
+    obj.suppind[1] = 5;
+    obj.suppind[2] = 6;
+    const mjtNum s1[9] = {-1, -1, 1, 1, -1, 1, 1, 1, 1};
+    mju_copy(obj.suppvert, s1, 9);
+  };
+
+  auto check_canaries = [&](const std::vector<mjtNum>& x1,
+                            const std::vector<mjtNum>& x2,
+                            const std::vector<mjtNum>& dist, int nconmax) {
+    int start = nconmax <= 0 ? 1 : nconmax;
+    for (int i = start; i < kCap; ++i) {
+      EXPECT_EQ(dist[i], kSentinel);
+      for (int c = 0; c < 3; ++c) {
+        EXPECT_EQ(x1[3 * i + c], kSentinel);
+        EXPECT_EQ(x2[3 * i + c], kSentinel);
+      }
+    }
+  };
+
+  // Face-face 45-degree rotated boxes produce an 8-gon intersection (> 4).
+  for (int nconmax : {-1, 0, 1, 2, 3, 4, 8}) {
+    SCOPED_TRACE(nconmax);
+    mjCCDObj obj1, obj2;
+    init_box1_face(obj1);
+    mjc_initCCDObj(&obj2, model.get(), data.get(), g_box2, 0);
+    obj2.nsupp = 3;
+    obj2.suppind[0] = 0;
+    obj2.suppind[1] = 1;
+    obj2.suppind[2] = 2;
+    mjtNum r = static_cast<mjtNum>(std::sqrt(2.0));
+    const mjtNum z2 = static_cast<mjtNum>(0.8);
+    const mjtNum s2[9] = {0, -r, z2, r, 0, z2, 0, r, z2};
+    mju_copy(obj2.suppvert, s2, 9);
+
+    std::vector<mjtNum> x1(3 * kCap, kSentinel);
+    std::vector<mjtNum> x2(3 * kCap, kSentinel);
+    std::vector<mjtNum> dist(kCap, kSentinel);
+    x1[0] = 0;
+    x1[1] = 0;
+    x1[2] = 1.0;
+    x2[0] = 0;
+    x2[1] = 0;
+    x2[2] = 0.8;
+    dist[0] = static_cast<mjtNum>(-0.2);
+
+    int nx = mjc_multicontact(&obj1, &obj2, x1.data(), x2.data(), dist.data(),
+                              nullptr, nconmax, 3, 4, buf.data());
+    EXPECT_EQ(nx, nconmax <= 0 ? 0 : nconmax);
+    check_canaries(x1, x2, dist, nconmax);
+    if (nconmax <= 0) {
+      EXPECT_EQ(dist[0], static_cast<mjtNum>(-0.2));
+    }
+  }
+
+  // Same guarantee via mjc_ccd with max_contacts in {-1, 0, 1, 2, 3, 4}.
+  for (int max_contacts : {-1, 0, 1, 2, 3, 4}) {
+    SCOPED_TRACE(max_contacts);
+    mjCCDObj obj1, obj2;
+    mjc_initCCDObj(&obj1, model.get(), data.get(), g_box1, 0);
+    mjc_initCCDObj(&obj2, model.get(), data.get(), g_box2, 0);
+    mjCCDConfig cfg = {};
+    cfg.max_iterations = 35;
+    cfg.tolerance = static_cast<mjtNum>(1e-6);
+    cfg.max_contacts = max_contacts;
+    cfg.npolygonmax = 4;
+    cfg.nmeshdegmax = 3;
+    cfg.buffer = buf.data();
+    mjCCDStatus status;
+    mjc_ccd(&cfg, &status, &obj1, &obj2);
+    if (max_contacts <= 0) {
+      EXPECT_EQ(status.max_contacts, 0);
+    } else {
+      EXPECT_EQ(status.nx, max_contacts);
+    }
+  }
+
+  // Edge-clip path (capsule-box) with nconmax in {-1, 0, 1, 2}.
+  for (int nconmax : {-1, 0, 1, 2}) {
+    SCOPED_TRACE(nconmax);
+    mjCCDObj obj1, obj2;
+    init_box1_face(obj1);
+    mjc_initCCDObj(&obj2, model.get(), data.get(), g_cap, 0);
+    obj2.nsupp = 1;
+    obj2.suppind[0] = -1;
+    obj2.suppvert[0] = 0;
+    obj2.suppvert[1] = 0;
+    obj2.suppvert[2] = static_cast<mjtNum>(0.95);
+
+    std::vector<mjtNum> x1(3 * kCap, kSentinel);
+    std::vector<mjtNum> x2(3 * kCap, kSentinel);
+    std::vector<mjtNum> dist(kCap, kSentinel);
+    x1[0] = 0;
+    x1[1] = 0;
+    x1[2] = 1.0;
+    x2[0] = 0;
+    x2[1] = 0;
+    x2[2] = static_cast<mjtNum>(0.95);
+    dist[0] = static_cast<mjtNum>(-0.05);
+
+    int nx = mjc_multicontact(&obj1, &obj2, x1.data(), x2.data(), dist.data(),
+                              nullptr, nconmax, 3, 4, buf.data());
+    EXPECT_EQ(nx, nconmax <= 0 ? 0 : nconmax);
+    check_canaries(x1, x2, dist, nconmax);
+  }
+}
+
+TEST_F(MjGjkTest, CcdSizeIterationsAndAlignment) {
+  EXPECT_EQ(mjc_ccdSize(0, 0, -2), mjc_ccdSize(0, 0, 0));
+  EXPECT_EQ(mjc_ccdSize(0, 0, -1), mjc_ccdSize(0, 0, 0));
+  EXPECT_EQ(mjc_ccdSize(0, 0, 100000), mjc_ccdSize(0, 0, 1000));
+  EXPECT_EQ(mjc_ccdSize(0, 0, 35) % mjCCD_ALIGN, 0u);
+
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="b1" type="box" size="1 1 1"/>
+      <geom name="b2" type="box" size="1 1 1"/>
+      <geom name="s1" type="sphere" size="1"/>
+      <geom name="s2" type="sphere" size="1" pos="3 0 0"/>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  // Buffer allocated with mjCCD_ALIGN remains aligned after a 4-byte offset.
+  mj_markStack(data.get());
+  mj_stackAllocByte(data.get(), 4, 4);
+  void* aligned_buf =
+      mj_stackAllocByte(data.get(), mjc_ccdSize(0, 0, 35), mjCCD_ALIGN);
+  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(aligned_buf) % mjCCD_ALIGN, 0u);
+  mj_freeStack(data.get());
+
+  // Zero and negative iteration counts return mjMAX_LIMIT with nx == 0.
+  int g_b1 = mj_name2id(model.get(), mjOBJ_GEOM, "b1");
+  int g_b2 = mj_name2id(model.get(), mjOBJ_GEOM, "b2");
+  int g_s1 = mj_name2id(model.get(), mjOBJ_GEOM, "s1");
+  int g_s2 = mj_name2id(model.get(), mjOBJ_GEOM, "s2");
+  std::vector<uint8_t> buf(mjc_ccdSize(0, 0, 0));
+  for (int iters : {-2, 0}) {
+    mjCCDObj obj1, obj2;
+    mjc_initCCDObj(&obj1, model.get(), data.get(), g_b1, 0);
+    mjc_initCCDObj(&obj2, model.get(), data.get(), g_b2, 0);
+    mjCCDConfig cfg = {};
+    cfg.max_iterations = iters;
+    cfg.tolerance = static_cast<mjtNum>(1e-6);
+    cfg.max_contacts = 1;
+    cfg.dist_cutoff = 10;
+    cfg.buffer = buf.data();
+    mjCCDStatus status;
+    EXPECT_EQ(mjc_ccd(&cfg, &status, &obj1, &obj2), mjMAX_LIMIT);
+    EXPECT_EQ(status.nx, 0);
+    EXPECT_EQ(status.gjk_iterations, 0);
+
+    mjtNum x1[3] = {0, 0, 0};
+    mjtNum x2[3] = {0, 0, 0};
+    EXPECT_EQ(mjc_gjk(&obj1, &obj2, x1, x2, 10, 1e-6, iters), mjMAX_LIMIT);
+  }
+
+  // Regular mjc_gjk distance query works without full-struct memset.
+  mjCCDObj s1, s2;
+  mjc_initCCDObj(&s1, model.get(), data.get(), g_s1, 0);
+  mjc_initCCDObj(&s2, model.get(), data.get(), g_s2, 0);
+  mjtNum x1[3] = {0, 0, 0};
+  mjtNum x2[3] = {3, 0, 0};
+  mjtNum d_sep = mjc_gjk(&s1, &s2, x1, x2, 10, static_cast<mjtNum>(1e-6), 35);
+  EXPECT_NEAR(d_sep, 1.0, MjTol(1e-6, 1e-4));
+}
 }  // namespace mujoco

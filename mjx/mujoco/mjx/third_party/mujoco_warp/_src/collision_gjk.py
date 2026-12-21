@@ -688,6 +688,14 @@ def gjk(
   use_extrema: bool,
 ) -> GJKResult:
   """Find distance within a tolerance between two geoms."""
+  if gjk_iterations <= 0:
+    result = GJKResult()
+    result.separated = False
+    result.dist = FLOAT_MAX
+    result.dim = 0
+    result.index1 = geom1.index
+    result.index2 = geom2.index
+    return result
   simplex = mat43()
   simplex1 = mat43()
   simplex2 = mat43()
@@ -2592,9 +2600,9 @@ def multicontact_from_features(
 
   if (geomtype1 != GeomType.PLANE and nface1_in < 1) or (geomtype2 != GeomType.PLANE and nface2_in < 1):
     return 1, witness1, witness2, dists
-  if geomtype1 == GeomType.MESH and geom1.mesh_polynum <= 0:
+  if geomtype1 == GeomType.MESH and (geom1.mesh_polynum <= 0 or geom1.mesh_polyadr < 0):
     return 1, witness1, witness2, dists
-  if geomtype2 == GeomType.MESH and geom2.mesh_polynum <= 0:
+  if geomtype2 == GeomType.MESH and (geom2.mesh_polynum <= 0 or geom2.mesh_polyadr < 0):
     return 1, witness1, witness2, dists
 
   nface1 = wp.where(geomtype1 == GeomType.PLANE, 3, nface1_in)
@@ -2940,6 +2948,8 @@ def gjk_phase(
   full_margin1 = 0.0
   full_margin2 = 0.0
   empty = GJKResult()
+  if gjk_iterations <= 0:
+    return False, FLOAT_MAX, 0, wp.vec3(0.0), wp.vec3(0.0), empty, geom1, geom2
 
   # special handling for sphere, capsule, and margin (shrink to underlying geom)
   has_non_hfield_margin = supports_multiccd(geomtype1, geomtype2) and (orig_margin1 > 0.0 or orig_margin2 > 0.0)

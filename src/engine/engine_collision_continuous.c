@@ -3850,8 +3850,10 @@ int mjc_advanceGeomPairWithSweep(const mjModel* m, const mjData* d, int g1, int 
       obj2.margin = pad;
       mju_addToScl3(x1_all, normal, pad / 2);
       mju_addToScl3(x2_all, normal, -pad / 2);
+      int has_mesh = (type1 == mjGEOM_MESH || type2 == mjGEOM_MESH);
       nx = mjc_multicontact(&obj1, &obj2, x1_all, x2_all, dist_all, NULL, 4,
-                            m->nmeshdegmax, m->npolygonmax, buffer);
+                            has_mesh ? m->nmeshdegmax : 0,
+                            has_mesh ? m->npolygonmax : 0, buffer);
       for (int i = 0; i < nx; i++) {
         mju_addToScl3(x1_all + 3*i, normal, -pad / 2);
         mju_addToScl3(x2_all + 3*i, normal, pad / 2);

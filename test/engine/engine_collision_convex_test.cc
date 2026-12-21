@@ -1754,5 +1754,130 @@ TEST_F(MjcConvexTest, FlexEllipsoidInsideScaleInvariance) {
   }
 }
 
+TEST_F(MjcConvexTest, BoxBoxConvexMulticcdDisabledLargeMesh) {
+  // Unrelated 200-gon prism makes m->npolygonmax much larger than box scratch.
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag multiccd="disable"/>
+    </option>
+    <asset>
+      <mesh name="disk" builtin="cone" params="200 1" scale="0.5 0.5 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="b1" type="box" size="1 1 1" pos="0 0 0"/>
+      <body pos="0 0 1.8" euler="0 0 45">
+        <freejoint/>
+        <geom name="b2" type="box" size="1 1 1"/>
+      </body>
+      <geom name="unused" type="mesh" mesh="disk" pos="100 0 0"
+            contype="0" conaffinity="0"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  ASSERT_GE(model->npolygonmax, 200);
+  MjDataPtr data = MakeData(model);
+
+  // Direct mjc_Convex path (stack-allocated per-call buffer).
+  mj_kinematics(model.get(), data.get());
+  mjPreContact precon[mjMAXCONPAIR];
+  int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "b1");
+  int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "b2");
+  int ncon = mjc_Convex(model.get(), data.get(), precon, g1, g2, 0);
+  EXPECT_EQ(ncon, 8);
+  for (int i = 0; i < ncon; ++i) {
+    EXPECT_NEAR(precon[i].dist, -0.2, MjTol(1e-7, 1e-5));
+  }
+
+  // Batched mj_collision path with scoped box-box collider override.
+  struct ScopedCollisionFunc {
+    mjfCollision prev;
+    explicit ScopedCollisionFunc(mjfCollision fn)
+        : prev(mjCOLLISIONFUNC[mjGEOM_BOX][mjGEOM_BOX]) {
+      mjCOLLISIONFUNC[mjGEOM_BOX][mjGEOM_BOX] = fn;
+    }
+    ~ScopedCollisionFunc() { mjCOLLISIONFUNC[mjGEOM_BOX][mjGEOM_BOX] = prev; }
+  };
+  {
+    ScopedCollisionFunc guard(mjc_Convex);
+    mj_collision(model.get(), data.get());
+  }
+  ASSERT_EQ(data->ncon, 8);
+  for (int i = 0; i < data->ncon; ++i) {
+    EXPECT_NEAR(data->contact[i].dist, -0.2, MjTol(1e-7, 1e-5));
+  }
+}
+
+TEST_F(MjcConvexTest, HausdorffLargeRadius) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="small" size="1"/>
+      <geom name="small_offset" pos="100 0 0" size="1"/>
+      <geom name="huge" size="2e10"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  mjCCDObj obj_small, obj_offset, obj_huge;
+  mjc_initCCDObj(&obj_small, model.get(), data.get(),
+                 mj_name2id(model.get(), mjOBJ_GEOM, "small"), 0);
+  mjc_initCCDObj(&obj_offset, model.get(), data.get(),
+                 mj_name2id(model.get(), mjOBJ_GEOM, "small_offset"), 0);
+  mjc_initCCDObj(&obj_huge, model.get(), data.get(),
+                 mj_name2id(model.get(), mjOBJ_GEOM, "huge"), 0);
+
+  // Radius exceeds mjMAXVAL (1e10): k == 0 must initialize best_val/best_x.
+  mjtNum dist = mjc_hausdorff(&obj_small, &obj_huge, 10, 0.5, 1e-6);
+  EXPECT_LT(dist, static_cast<mjtNum>(-mjMAXVAL));
+  EXPECT_NEAR(dist, static_cast<mjtNum>(1.0 - 2e10), MjTol(1.0, 1e4));
+
+  // Offset sphere triggers gradient stepping with tight tolerance.
+  mjtNum dist_off = mjc_hausdorff(&obj_offset, &obj_huge, 10, 0.5, 1e-12);
+  EXPECT_LT(dist_off, static_cast<mjtNum>(-mjMAXVAL));
+  EXPECT_NEAR(dist_off, static_cast<mjtNum>(101.0 - 2e10), MjTol(1.0, 1e4));
+}
+
+TEST_F(MjcConvexTest, PlaneEllipsoidStaleDataId) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="cube" vertex="
+        -1 -1 -1  1 -1 -1  1 1 -1  -1 1 -1
+        -1 -1  1  1 -1  1  1 1  1  -1 1  1"/>
+    </asset>
+    <worldbody>
+      <geom type="plane" size="5 5 0.1"/>
+      <body pos="0 0 0.3">
+        <freejoint/>
+        <geom name="ell" type="ellipsoid" size="0.2 0.3 0.4"/>
+      </body>
+      <geom type="mesh" mesh="cube" pos="10 0 0" contype="0" conaffinity="0"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  int ell = mj_name2id(model.get(), mjOBJ_GEOM, "ell");
+  model->geom_dataid[ell] = 0;
+
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_NEAR(data->contact[0].dist, -0.1, MjTol(1e-7, 1e-5));
+}
+
 }  // namespace
 }  // namespace mujoco

@@ -3788,5 +3788,65 @@ TEST_F(ContinuousCollisionTest, CandidatesAdhReachDecoupledAndPairBandUpper) {
   }
   EXPECT_TRUE(found_zero_tri);
 }
+
+TEST_F(ContinuousCollisionTest, SpeculativePlaneLargeMeshMulticcdDisabled) {
+  // 400-gon prism whose multicontact scratch far exceeds mjc_ccdSize(0, 0, 35).
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.01">
+      <flag speculative="enable" multiccd="disable"/>
+    </option>
+    <asset>
+      <mesh name="disk" builtin="cone" params="400 1" scale="0.5 0.5 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="floor" type="plane" size="5 5 0.1"/>
+      <body pos="0 0 0.3">
+        <freejoint/>
+        <geom name="disk" type="mesh" mesh="disk"/>
+      </body>
+      <body pos="3 0 0.3">
+        <freejoint/>
+        <geom name="box" type="box" size="0.1 0.1 0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  ASSERT_GE(m->npolygonmax, 400);
+  mjData* d = mj_makeData(m);
+  ASSERT_THAT(d, NotNull());
+
+  // Move disk toward the floor without current overlap to hit speculative CCD.
+  d->qvel[2] = -50;
+  mj_step(m, d);
+  EXPECT_GE(d->ncon, 1);
+  EXPECT_LE(d->ncon, 4);
+
+  // Direct mjc_advanceGeomPair on a plane-box pair with a primitive-sized
+  // buffer must not write past the buffer even when the model has a large mesh.
+  mj_resetData(m, d);
+  int g_floor = mj_name2id(m, mjOBJ_GEOM, "floor");
+  int g_box = mj_name2id(m, mjOBJ_GEOM, "box");
+  d->qvel[8] = -50;
+  mj_kinematics(m, d);
+  mj_comPos(m, d);
+
+  constexpr size_t kCanaryBytes = 256;
+  constexpr uint8_t kCanary = 0xA5;
+  size_t prim_size = mjc_ccdSize(0, 0, m->opt.ccd_iterations);
+  std::vector<uint8_t> ccd_buf(prim_size + kCanaryBytes, kCanary);
+  mjPreContact con[4];
+  int ncon = mjc_advanceGeomPair(m, d, g_floor, g_box, 0, con, ccd_buf.data());
+  EXPECT_EQ(ncon, 4);
+  for (size_t i = prim_size; i < ccd_buf.size(); ++i) {
+    EXPECT_EQ(ccd_buf[i], kCanary) << "canary overwritten at byte " << i;
+  }
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
 }  // namespace
 }  // namespace mujoco

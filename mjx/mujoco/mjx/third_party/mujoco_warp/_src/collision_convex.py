@@ -1131,7 +1131,7 @@ def _ccd_contact_evaluator(
         overflow_out,
       )
 
-    if dist >= gap and not is_collision_sensor:
+    if ncollision == 0 or (dist >= gap and not is_collision_sensor):
       return
 
     # CCD operates on margin-inflated shapes (support() inflates each geom by
@@ -1157,12 +1157,12 @@ def _ccd_contact_evaluator(
 
       if wp.static(geomtype1 == GeomType.MESH):
         # verify that geom1 mesh data is present for multicontact
-        if geom1.mesh_polyadr < 0:
+        if geom1.mesh_polynum <= 0 or geom1.mesh_polyadr < 0:
           multiccd_idx = -1
 
       if wp.static(geomtype2 == GeomType.MESH):
         # verify that geom2 mesh data is present for multicontact
-        if geom2.mesh_polyadr < 0:
+        if geom2.mesh_polynum <= 0 or geom2.mesh_polyadr < 0:
           multiccd_idx = -1
 
       if multiccd_idx > -1:
@@ -1660,7 +1660,7 @@ def _gjk_pair_evaluator(
     origin = geom1.pos
     geom1.pos = wp.vec3(0.0)
     geom2.pos = geom2.pos - origin
-    needs_epa, dist, _, w1, w2, gjk_result, geom1, geom2 = gjk_phase(
+    needs_epa, dist, ncollision, w1, w2, gjk_result, geom1, geom2 = gjk_phase(
       tolerance,
       cutoff,
       gjk_iterations,
@@ -1678,10 +1678,10 @@ def _gjk_pair_evaluator(
       if not needs_epa and (dist < gap or is_collision_sensor) and dist < 0.0 and gjk_result.dim > 0:
         has_poly = True
         if wp.static(geomtype1 == GeomType.MESH):
-          if geom1.mesh_polyadr < 0:
+          if geom1.mesh_polynum <= 0 or geom1.mesh_polyadr < 0:
             has_poly = False
         if wp.static(geomtype2 == GeomType.MESH):
-          if geom2.mesh_polyadr < 0:
+          if geom2.mesh_polynum <= 0 or geom2.mesh_polyadr < 0:
             has_poly = False
         if has_poly:
           needs_stage2 = True
@@ -1704,7 +1704,7 @@ def _gjk_pair_evaluator(
         epa_simplex_index2_out[qid] = gjk_result.simplex_index2
       return
 
-    if dist >= gap and not is_collision_sensor:
+    if ncollision == 0 or (dist >= gap and not is_collision_sensor):
       return
 
     condim, friction, solref, solreffriction, solimp, adhesion = contact_material_params(
@@ -2222,10 +2222,10 @@ def _epa_pair_evaluator(
     dists[0] = dist
     if wp.static(pair_multiccd):
       if wp.static(geomtype1 == GeomType.MESH):
-        if geom1.mesh_polyadr < 0:
+        if geom1.mesh_polynum <= 0 or geom1.mesh_polyadr < 0:
           multiccd_idx = -1
       if wp.static(geomtype2 == GeomType.MESH):
-        if geom2.mesh_polyadr < 0:
+        if geom2.mesh_polynum <= 0 or geom2.mesh_polyadr < 0:
           multiccd_idx = -1
       if multiccd_idx > -1:
         ncollision, witness1, witness2, dists = multicontact(
@@ -2681,24 +2681,30 @@ def _ccd_scratch_rows(m: Model, d: Data) -> int:
   return min(d.naccdmax, _CCD_OVERSUBSCRIBE_WAVES * m.block_dim.convex_ccd * _CCD_MIN_BLOCKS * device.sm_count)
 
 
-def _convex_scratch_dims(m: Model, collision_table: list[tuple[GeomType, GeomType]]) -> Tuple[int, int, bool, int, int]:
+def _convex_scratch_dims(
+  m: Model, collision_table: list[tuple[GeomType, GeomType]]
+) -> Tuple[int, int, bool, int, int, int, int, int]:
   ncollision = sum(_pair_count(m, g[0].value, g[1].value)[0] for g in collision_table)
   if ncollision == 0:
-    return 0, 0, False, 0, 0
+    return 0, 0, False, 0, 0, 0, 0, 0
 
   nboxbox, _ = _pair_count(m, GeomType.BOX.value, GeomType.BOX.value)
   if (GeomType.BOX, GeomType.BOX) not in collision_table:
     nboxbox = 0
 
-  epa_iterations = 16 if nboxbox == ncollision else m.opt.ccd_iterations
+  # clamp to [0, 1000] to match mjEPA_MAXITER in C and epa() in collision_gjk.py
+  epa_iterations = max(0, min(16 if nboxbox == ncollision else m.opt.ccd_iterations, 1000))
   use_multiccd = (m.opt.disableflags & DisableBit.MULTICCD) == 0
   npolygonmax, nmeshdegmax = multiccd_scratch_dims(m, collision_table, speculative=False)
-  return ncollision, epa_iterations, use_multiccd, npolygonmax, nmeshdegmax
+  nvert = 10 + 2 * epa_iterations
+  nface = 6 + MJ_MAX_EPAFACES * epa_iterations
+  nclip = 2 * npolygonmax
+  return ncollision, epa_iterations, use_multiccd, nvert, nface, nclip, npolygonmax, nmeshdegmax
 
 
 def prepare_convex_context(m: Model, d: Data, ctx: CollisionContext, collision_table: list[tuple[GeomType, GeomType]]):
   """Allocates EPA, multiccd, bucket, and Stage 2 scratch arrays on ctx for convex_narrowphase."""
-  ncollision, epa_iterations, _, npolygonmax, nmeshdegmax = _convex_scratch_dims(m, collision_table)
+  ncollision, _, _, nvert, nface, _, npolygonmax, nmeshdegmax = _convex_scratch_dims(m, collision_table)
   if ncollision == 0:
     return
 
@@ -2706,11 +2712,11 @@ def prepare_convex_context(m: Model, d: Data, ctx: CollisionContext, collision_t
   # index), allocating EPA/multiccd scratch rows (1-stage/hfield) or Stage 2 queue slots.
   ctx.nccd = wp.empty(_PAIR_TYPE_COUNT, dtype=int)
   nrow = _ccd_scratch_rows(m, d)
-  ctx.epa_vert = wp.empty(shape=(nrow, 10 + 2 * epa_iterations), dtype=wp.vec3)
-  ctx.epa_vert_index = wp.empty(shape=(nrow, 10 + 2 * epa_iterations), dtype=int)
-  ctx.epa_face = wp.empty(shape=(nrow, 6 + MJ_MAX_EPAFACES * epa_iterations), dtype=int)
-  ctx.epa_pr = wp.empty(shape=(nrow, 6 + MJ_MAX_EPAFACES * epa_iterations), dtype=wp.vec3)
-  ctx.epa_norm2 = wp.empty(shape=(nrow, 6 + MJ_MAX_EPAFACES * epa_iterations), dtype=float)
+  ctx.epa_vert = wp.empty(shape=(nrow, nvert), dtype=wp.vec3)
+  ctx.epa_vert_index = wp.empty(shape=(nrow, nvert), dtype=int)
+  ctx.epa_face = wp.empty(shape=(nrow, nface), dtype=int)
+  ctx.epa_pr = wp.empty(shape=(nrow, nface), dtype=wp.vec3)
+  ctx.epa_norm2 = wp.empty(shape=(nrow, nface), dtype=float)
   ctx.epa_horizon = wp.empty(shape=(nrow, MJ_MAX_EPAHORIZON), dtype=int)
   allocate_multiccd_scratch(ctx, nrow, npolygonmax, nmeshdegmax)
   convex_types = _active_convex_pair_types(m, collision_table)
@@ -2753,16 +2759,29 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
     separate Stage 1 GJK (writing shallow contacts directly and compacting deep/multiccd pairs
     into an SoA queue) from Stage 2 EPA/MultiCCD per pair type.
   """
-  ncollision, epa_iterations, use_multiccd, _, _ = _convex_scratch_dims(m, collision_table)
+  ncollision, epa_iterations, use_multiccd, nvert, nface, nclip, npolygonmax, nmeshdegmax = _convex_scratch_dims(
+    m, collision_table
+  )
   # no convex collisions, early return
   if ncollision == 0:
     return
 
-  if ctx.epa_vert is None:
-    prepare_convex_context(m, d, ctx, collision_table)
-
+  nrow = _ccd_scratch_rows(m, d)
   convex_types = _active_convex_pair_types(m, collision_table)
   use_packed, use_split = _ccd_mode(m, d, convex_types)
+  if (
+    ctx.epa_vert is None
+    or ctx.epa_vert.shape[0] < nrow
+    or ctx.epa_vert.shape[1] < nvert
+    or ctx.epa_face.shape[1] < nface
+    or ctx.multiccd_polygon.shape[1] < nclip
+    or ctx.multiccd_face1.shape[1] < npolygonmax
+    or ctx.multiccd_idx1.shape[1] < nmeshdegmax
+    or (use_packed and (ctx.packed_candidate_indices is None or ctx.packed_candidate_indices.shape[0] < d.naconmax))
+    or (use_split and (ctx.epa_collisionid is None or ctx.epa_collisionid.shape[0] < d.naccdmax))
+  ):
+    prepare_convex_context(m, d, ctx, collision_table)
+
   ctx.nccd.zero_()
 
   # Launch heightfield collision kernels (no multiccd args, 74 args total)

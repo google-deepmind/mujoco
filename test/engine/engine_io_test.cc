@@ -1183,6 +1183,47 @@ TEST_F(ValidateReferencesTest, SitesAndNonEmptyMeshes) {
 
   model->mesh_vertnum[0] = orig_vertnum;
   EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // SDF geom with missing mesh id (-1) must be rejected on validate and load
+  model->geom_type[0] = mjGEOM_MESH;
+  model->geom_type[1] = mjGEOM_SDF;
+  model->geom_dataid[1] = -1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("geom_dataid"));
+  {
+    MockWarningHandler warning_handler;
+    warning_handler.ExpectWarnings();
+    std::vector<char> mjb(mj_sizeModel(model.get()));
+    mj_saveModel(model.get(), nullptr, mjb.data(), mjb.size());
+    EXPECT_THAT(MjModelPtr(mj_loadModelBuffer(mjb.data(), mjb.size())).get(),
+                IsNull());
+  }
+  model->geom_dataid[1] = 0;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // Negative ccd_iterations must be rejected; zero stays accepted
+  model->opt.ccd_iterations = 0;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+  model->opt.ccd_iterations = -2;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("ccd_iterations"));
+  {
+    MockWarningHandler warning_handler;
+    warning_handler.ExpectWarnings();
+    std::vector<char> mjb(mj_sizeModel(model.get()));
+    mj_saveModel(model.get(), nullptr, mjb.data(), mjb.size());
+    EXPECT_THAT(MjModelPtr(mj_loadModelBuffer(mjb.data(), mjb.size())).get(),
+                IsNull());
+  }
+  model->opt.ccd_iterations = 35;
+
+  // XML compilation rejects negative ccd_iterations
+  static constexpr char bad_ccd_xml[] = R"(
+  <mujoco>
+    <option ccd_iterations="-2"/>
+  </mujoco>
+  )";
+  EXPECT_THAT(LoadModelFromString(bad_ccd_xml, error.data(), error.size()),
+              IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("ccd_iterations"));
 }
 
 TEST_F(ValidateReferencesTest, SiteCollisionSensorsRejectHfieldAndSdf) {

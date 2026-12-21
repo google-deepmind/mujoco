@@ -106,21 +106,23 @@ static int mjc_penetration(const mjModel* m, mjData* d, mjCCDObj* obj1, mjCCDObj
   int is_prism = ((obj1->geom_type == mjGEOM_HFIELD && obj1->data.hfield.prism_id >= 0) ||
                   (obj2->geom_type == mjGEOM_HFIELD && obj2->data.hfield.prism_id >= 0));
 
+  // match config bounds to allocated scratch size
+  int npolygonmax = mjDISABLED(mjDSBL_MULTICCD) ? 0 : m->npolygonmax;
+  int nmeshdegmax = mjDISABLED(mjDSBL_MULTICCD) ? 0 : m->nmeshdegmax;
+
   // set config (for prisms, run multicontact after exterior-face projection)
   config.max_iterations = m->opt.ccd_iterations;
   config.tolerance = m->opt.ccd_tolerance;
   config.max_contacts = is_prism ? 1 : nconmax;
   config.dist_cutoff = 0;  // no geom distances needed
-  config.npolygonmax = m->npolygonmax;
-  config.nmeshdegmax = m->nmeshdegmax;
+  config.npolygonmax = npolygonmax;
+  config.nmeshdegmax = nmeshdegmax;
   if (buffer) {
     config.buffer = buffer;
   } else {
     mj_markStack(d);
-    int npolygonmax = mjDISABLED(mjDSBL_MULTICCD) ? 0 : m->npolygonmax;
-    int nmeshdegmax = mjDISABLED(mjDSBL_MULTICCD) ? 0 : m->nmeshdegmax;
     config.buffer = mj_stackAllocByte(d, mjc_ccdSize(npolygonmax, nmeshdegmax,
-                                                     config.max_iterations), sizeof(mjtNum));
+                                                     config.max_iterations), mjCCD_ALIGN);
   }
 
   int ncon = 0;
@@ -1338,7 +1340,8 @@ int mjc_PlaneConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int 
   mju_zero3(con[0].tangent);
 
   // geom without mesh data (e.g. ellipsoid): return single contact only
-  if (m->geom_dataid[g2] == -1 || !obj.data.mesh.mesh_polynum || obj.vertindex < 0) {
+  if ((obj.geom_type != mjGEOM_MESH && obj.geom_type != mjGEOM_SDF) ||
+      m->geom_dataid[g2] < 0 || !obj.data.mesh.mesh_polynum || obj.vertindex < 0) {
     return 1;
   }
 
@@ -1850,6 +1853,8 @@ mjtNum mjc_hausdorff(mjCCDObj* obj1, mjCCDObj* obj2, int nitermax,
     x_k[s][0] = sgn * obj2->mat[0+axis];
     x_k[s][1] = sgn * obj2->mat[3+axis];
     x_k[s][2] = sgn * obj2->mat[6+axis];
+    mju_copy3(best_x[s], x_k[s]);
+    mju_zero3(best_grad[s]);
     best_val[s] = -mjMAXVAL;
     step[s] = stepsize;
   }
@@ -1873,7 +1878,7 @@ mjtNum mjc_hausdorff(mjCCDObj* obj1, mjCCDObj* obj2, int nitermax,
       mju_sub3(grad, vert, scaled_x);
       mjtNum grad_norm = mju_norm3(grad);
 
-      if (val > best_val[s]) {
+      if (k == 0 || val > best_val[s]) {
         best_val[s] = val;
         mju_copy3(best_x[s], x_k[s]);
 

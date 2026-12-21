@@ -1485,8 +1485,10 @@ def speculative_narrowphase(m: Model, d: Data, ctx: CollisionContext, incrementa
     int(m.opt.warn_overflow),
   )
   spec_grid = ccd_grid_size(spec_k, d.naconmax, d.ncollision.device)
-  if (use_multiccd or has_plane) and d.naccdmax > 0:
-    spec_grid = min(spec_grid, d.naccdmax)
+  if use_multiccd or has_plane:
+    allocate_multiccd_scratch(ctx, d.naccdmax, *multiccd_scratch_dims(m, None, speculative=True))
+    if d.naccdmax > 0:
+      spec_grid = min(spec_grid, d.naccdmax)
   wp.launch(
     spec_k,
     dim=spec_grid,
