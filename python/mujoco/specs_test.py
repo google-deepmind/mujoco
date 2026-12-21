@@ -21,7 +21,7 @@ import os
 import textwrap
 import threading
 import typing
-import zipfile  # pylint: disable=unused-import
+import zipfile
 
 from absl import flags
 from absl.testing import absltest
@@ -1002,6 +1002,60 @@ class SpecsTest(absltest.TestCase):
     self.assertEqual(
         spec.worldbody.first_body().first_geom().type, mujoco.mjtGeom.mjGEOM_BOX
     )
+
+    include_xml = """
+    <mujoco>
+      <include file="included.xml"/>
+    </mujoco>
+    """
+    spec_mv = mujoco.MjSpec.from_string(
+        include_xml,
+        include={'included.xml': memoryview(included_xml.encode('utf-8'))},
+    )
+    self.assertEqual(
+        spec_mv.worldbody.first_body().first_geom().type,
+        mujoco.mjtGeom.mjGEOM_BOX,
+    )
+    with self.assertRaises(ValueError):
+      mujoco.MjSpec.from_string(
+          include_xml,
+          include={'included.xml': memoryview(bytearray(8))[::2]},
+      )
+
+  def test_assets_buffer_protocol_and_encode(self):
+    cube = (
+        b'v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\n'
+        b'v -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\n'
+        b'f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n'
+    )
+    xml = """
+    <mujoco>
+      <asset>
+        <mesh name="c" file="c.obj"/>
+      </asset>
+      <worldbody>
+        <geom type="mesh" mesh="c"/>
+      </worldbody>
+    </mujoco>
+    """
+    for buf in (
+        cube,
+        cube.decode('utf-8'),
+        bytearray(cube),
+        memoryview(cube),
+        np.frombuffer(cube, dtype=np.uint8),
+    ):
+      spec = mujoco.MjSpec.from_string(xml, assets={'c.obj': buf})
+      model = spec.compile()
+      self.assertEqual(model.nmeshvert, 8)
+    spec = mujoco.MjSpec.from_string(xml, assets={'c.obj': memoryview(cube)})
+    spec.compile()
+    out_path = os.path.join(self.create_tempdir().full_path, 'out.mjz')
+    self.assertGreater(spec.encode(out_path), 0)
+    with zipfile.ZipFile(out_path) as zf:
+      matches = [name for name in zf.namelist() if name.endswith('c.obj')]
+      self.assertLen(matches, 1)
+      self.assertEqual(zf.read(matches[0]), cube)
 
   def test_delete(self):
     file_path = epath.resource_path("mujoco") / "testdata" / "model.xml"

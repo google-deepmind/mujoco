@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+import sys
 import textwrap
+import threading
 
 from absl.testing import absltest
 import mujoco
@@ -72,6 +74,51 @@ class VfsLifecycleTest(absltest.TestCase):
     with self.assertRaises(RuntimeError):
       vfs["model.xml"] = SIMPLE_XML
 
+  def test_concurrent_close_and_access(self):
+    payload = bytes(bytearray(b"x" * 1024))
+    base_rc = sys.getrefcount(payload)
+    xml = XML_WITH_MESH.decode()
+    for i in range(50):
+      vfs = mujoco.MjVfs()
+      vfs["box.obj"] = bytes(bytearray(BOX_OBJ))
+      barrier = threading.Barrier(5)
+      errors = []
+
+      def run(fn, b=barrier, errs=errors):
+        try:
+          b.wait()
+          fn()
+        except (RuntimeError, KeyError, ValueError):
+          pass
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+          errs.append(exc)
+
+      def delete_if_present(v=vfs):
+        if "box.obj" in v:
+          del v["box.obj"]
+
+      def set_item(v=vfs, k=f"k{i}"):
+        v[k] = payload
+
+      def load_model(v=vfs):
+        mujoco.MjModel.from_xml_string(xml, vfs=v)
+
+      threads = [
+          threading.Thread(target=run, args=(vfs.close,)),
+          threading.Thread(target=run, args=(vfs.close,)),
+          threading.Thread(target=run, args=(set_item,)),
+          threading.Thread(target=run, args=(delete_if_present,)),
+          threading.Thread(target=run, args=(load_model,)),
+      ]
+      for t in threads:
+        t.start()
+      for t in threads:
+        t.join()
+      self.assertEmpty(errors)
+      with self.assertRaises(RuntimeError):
+        _ = "box.obj" in vfs
+    self.assertEqual(sys.getrefcount(payload), base_rc)
+
 
 class VfsBufferTest(absltest.TestCase):
 
@@ -101,6 +148,94 @@ class VfsBufferTest(absltest.TestCase):
   def test_contains_missing(self):
     with mujoco.MjVfs() as vfs:
       self.assertNotIn("nonexistent", vfs)
+
+  def test_buffer_protocol_and_mutation_isolation(self):
+    ba = bytearray(BOX_OBJ)
+    mv = memoryview(SIMPLE_XML)
+    with mujoco.MjVfs() as vfs:
+      vfs["box.obj"] = ba
+      vfs["model.xml"] = mv
+      vfs["empty"] = b""
+      ba[:] = b"X" * len(ba)
+      self.assertIn("empty", vfs)
+      model = mujoco.MjModel.from_xml_string(
+          XML_WITH_MESH.decode(), vfs=vfs
+      )
+      self.assertEqual(model.nmesh, 1)
+
+  def test_non_contiguous_buffer_raises(self):
+    strided = memoryview(bytearray(16))[::2]
+    with mujoco.MjVfs() as vfs:
+      with self.assertRaises(ValueError):
+        vfs["bad"] = strided
+
+  def test_bytes_refcount_and_duplicate_no_leak(self):
+    payload = bytes(bytearray(b"hello world!"))
+    base_rc = sys.getrefcount(payload)
+    with mujoco.MjVfs() as vfs:
+      vfs["a"] = payload
+      self.assertEqual(sys.getrefcount(payload), base_rc + 1)
+      with self.assertRaises(ValueError):
+        vfs["a"] = payload
+      self.assertEqual(sys.getrefcount(payload), base_rc + 1)
+      del vfs["a"]
+      self.assertEqual(sys.getrefcount(payload), base_rc)
+      vfs["b"] = payload
+      self.assertEqual(sys.getrefcount(payload), base_rc + 1)
+    self.assertEqual(sys.getrefcount(payload), base_rc)
+
+  def test_cache_invalidation_on_replaced_bytes(self):
+    tetra_obj = (
+        b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n"
+        b"f 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n"
+    )
+    cache = mujoco.mj_getCache()
+    prev_cap = mujoco.mj_getCacheCapacity(cache)
+    try:
+      mujoco.mj_setCacheCapacity(cache, 1024 * 1024)
+      with mujoco.MjVfs() as vfs:
+        vfs["box.obj"] = BOX_OBJ
+        m1 = mujoco.MjModel.from_xml_string(XML_WITH_MESH.decode(), vfs=vfs)
+        self.assertEqual(m1.nmeshvert, 8)
+        del vfs["box.obj"]
+        vfs["box.obj"] = tetra_obj
+        m2 = mujoco.MjModel.from_xml_string(XML_WITH_MESH.decode(), vfs=vfs)
+        self.assertEqual(m2.nmeshvert, 4)
+        del vfs["box.obj"]
+        vfs["box.obj"] = bytearray(BOX_OBJ)
+        m3 = mujoco.MjModel.from_xml_string(XML_WITH_MESH.decode(), vfs=vfs)
+        self.assertEqual(m3.nmeshvert, 8)
+    finally:
+      mujoco.mj_setCacheCapacity(cache, prev_cap)
+
+  def test_concurrent_shared_vfs_bytes(self):
+    payloads = [bytes(bytearray(f"payload-{i}".encode())) for i in range(4)]
+    base_rcs = [sys.getrefcount(p) for p in payloads]
+    barrier = threading.Barrier(len(payloads))
+    errors = []
+
+    def worker(tid, payload):
+      try:
+        barrier.wait()
+        for step in range(50):
+          key = f"t{tid}_{step}"
+          vfs[key] = payload
+          self.assertIn(key, vfs)
+          del vfs[key]
+      except BaseException as exc:  # pylint: disable=broad-except
+        errors.append(exc)
+
+    with mujoco.MjVfs() as vfs:
+      threads = [
+          threading.Thread(target=worker, args=(i, p))
+          for i, p in enumerate(payloads)
+      ]
+      for t in threads:
+        t.start()
+      for t in threads:
+        t.join()
+    self.assertEmpty(errors)
+    self.assertEqual([sys.getrefcount(p) for p in payloads], base_rcs)
 
 
 class VfsCompileTest(absltest.TestCase):

@@ -333,7 +333,6 @@ pybind_library(
     cxxopts = ["-std=c++20"],
     visibility = [":visibility"],
     deps = [
-        ":errors_header",
         ":mujoco_private_api_header",
         ":raw",
         ":structs_header",

@@ -15,11 +15,18 @@
 #ifndef MUJOCO_PYTHON_STRUCTS_H_
 #define MUJOCO_PYTHON_STRUCTS_H_
 
+#include <Python.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -74,16 +81,196 @@ inline std::string StripPath(const char* name) {
 }
 
 
-// Converts a dict with py::bytes value to a vector of standard C++ types.
+// Read-only zero-copy view over a Python bytes object or C-contiguous buffer
+// (and optionally a UTF-8 Python str). Pins non-bytes buffers via Py_buffer so
+// they cannot be resized (BufferError) while detached; does not block
+// concurrent in-place writes to mutable buffers while detached (standard
+// buffer-protocol contract). Must be constructed and destroyed while attached
+// (holding the GIL). Non-movable so Py_buffer is never relocated; store in a
+// container with reference stability such as std::deque.
+class ScopedBuffer {
+ public:
+  ScopedBuffer() = default;
+  explicit ScopedBuffer(py::handle obj, bool allow_str = false) {
+    PyObject* ptr = obj.ptr();
+    if (PyBytes_CheckExact(ptr)) {
+      data_ = PyBytes_AS_STRING(ptr);
+      size_ = static_cast<std::size_t>(PyBytes_GET_SIZE(ptr));
+      Py_INCREF(ptr);
+      owner_ = ptr;
+      return;
+    }
+    if (allow_str && PyUnicode_Check(ptr)) {
+      Py_ssize_t len = 0;
+      const char* utf8 = PyUnicode_AsUTF8AndSize(ptr, &len);
+      if (!utf8) {
+        throw py::error_already_set();
+      }
+      data_ = utf8;
+      size_ = static_cast<std::size_t>(len);
+      Py_INCREF(ptr);
+      owner_ = ptr;
+      return;
+    }
+    py::object keep = py::reinterpret_borrow<py::object>(ptr);
+    if (PyObject_GetBuffer(ptr, &view_, PyBUF_SIMPLE) != 0) {
+      if (PyErr_ExceptionMatches(PyExc_BufferError)) {
+        py::error_already_set err;
+        throw py::value_error(
+            err.value() ? std::string(py::str(err.value())) : std::string());
+      }
+      throw py::error_already_set();
+    }
+    if (view_.len < 0 || (view_.len > 0 && view_.buf == nullptr)) {
+      PyBuffer_Release(&view_);
+      throw py::value_error("Invalid buffer object.");
+    }
+    has_view_ = true;
+    data_ = view_.buf;
+    size_ = static_cast<std::size_t>(view_.len);
+  }
+  ScopedBuffer(const ScopedBuffer&) = delete;
+  ScopedBuffer& operator=(const ScopedBuffer&) = delete;
+  ScopedBuffer(ScopedBuffer&&) = delete;
+  ScopedBuffer& operator=(ScopedBuffer&&) = delete;
+  ~ScopedBuffer() { Release(); }
+
+  const void* data() const { return data_; }
+  std::size_t size() const { return size_; }
+
+ private:
+  void Release() noexcept {
+    if (has_view_) {
+      PyBuffer_Release(&view_);
+      has_view_ = false;
+    }
+    Py_XDECREF(owner_);
+    owner_ = nullptr;
+    data_ = nullptr;
+    size_ = 0;
+  }
+
+  const void* data_ = nullptr;
+  std::size_t size_ = 0;
+  Py_buffer view_{};
+  bool has_view_ = false;
+  PyObject* owner_ = nullptr;
+};
+
+struct PinnedVfsAssets {
+  std::deque<ScopedBuffer> buffers;
+  std::vector<VfsAsset> assets;
+};
+
+// Mounts a non-owning buffer view into `vfs` without copying or eagerly
+// hashing its bytes (falling back to mj_addBufferVFS for non-empty buffers not
+// aligned to alignof(double), since some binary loaders cast the buffer
+// pointer). Makes no Python C API calls and is safe to call detached. On
+// success (returns 0), if `on_unmount` is non-null, it is invoked with
+// `on_unmount_ctx` when the entry is unmounted (or immediately on the copy
+// fallback), possibly while detached, so it must not acquire the GIL or call
+// into Python. Otherwise the caller must keep `data` alive until `vfs` is
+// deleted or `name` is unmounted.
+inline int MountBorrowedBufferVFS(mjVFS* vfs, const char* name,
+                                  const void* data, std::size_t size,
+                                  void (*on_unmount)(void*) = nullptr,
+                                  void* on_unmount_ctx = nullptr) {
+  if ((size > 0 && data == nullptr) ||
+      size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+    return 1;
+  }
+  if (size > 0 &&
+      reinterpret_cast<std::uintptr_t>(data) % alignof(double) != 0) {
+    const int err = mj_addBufferVFS(vfs, name, data, static_cast<int>(size));
+    if (err == 0 && on_unmount != nullptr) {
+      on_unmount(on_unmount_ctx);
+    }
+    return err;
+  }
+  struct BorrowedProvider : mjpResourceProvider {
+    const void* buffer_data = nullptr;
+    std::size_t size = 0;
+    void (*on_unmount)(void*) = nullptr;
+    void* on_unmount_ctx = nullptr;
+    mutable std::once_flag hash_once;
+    mutable char timestamp[40] = {};
+
+    void EnsureTimestamp() const {
+      std::call_once(hash_once, [this]() {
+        std::size_t h = 0;
+        if (buffer_data && size > 0) {
+          h = std::hash<std::string_view>{}(
+              std::string_view(static_cast<const char*>(buffer_data), size));
+        }
+        std::snprintf(timestamp, sizeof(timestamp), "%016zx:%016zx", h, size);
+      });
+    }
+  };
+  auto* provider = new BorrowedProvider();
+  mjp_defaultProvider(provider);
+  provider->buffer_data = data;
+  provider->size = size;
+  provider->on_unmount = on_unmount;
+  provider->on_unmount_ctx = on_unmount_ctx;
+  provider->mount = [](mjResource*) { return 0; };
+  provider->unmount = [](mjResource* res) {
+    auto* self = static_cast<const BorrowedProvider*>(res->provider);
+    auto cb = self->on_unmount;
+    void* ctx = self->on_unmount_ctx;
+    delete self;
+    if (cb) {
+      cb(ctx);
+    }
+    return 0;
+  };
+  provider->open = [](mjResource* res) {
+    static_assert(sizeof(res->timestamp) >= sizeof(BorrowedProvider::timestamp));
+    auto* self = static_cast<const BorrowedProvider*>(res->provider);
+    mjCache* cache = mj_getCache();
+    if (cache && mj_getCacheCapacity(cache) > 0) {
+      self->EnsureTimestamp();
+      std::strcpy(res->timestamp, self->timestamp);
+    }
+    return 1;
+  };
+  provider->read = [](mjResource* res, const void** out) {
+    static constexpr char kEmpty = '\0';
+    auto* self = static_cast<const BorrowedProvider*>(res->provider);
+    if (!self->buffer_data) {
+      *out = &kEmpty;
+      return 0;
+    }
+    *out = self->buffer_data;
+    return static_cast<int>(self->size);
+  };
+  provider->close = [](mjResource*) {};
+  provider->modified = [](const mjResource* res, const char* ts) {
+    if (!ts || !ts[0]) {
+      return 1;
+    }
+    auto* self = static_cast<const BorrowedProvider*>(res->provider);
+    self->EnsureTimestamp();
+    return std::strcmp(self->timestamp, ts) == 0 ? 0 : 1;
+  };
+  const int err = mj_mountVFS(vfs, name, provider);
+  if (err != 0) {
+    delete provider;
+  }
+  return err;
+}
+
+// Converts a dict with buffer values to pinned standard C++ views.
 // This allows us to release the GIL early. Note that the vector consists only
 // of pointers to existing data so no substantial data copies are being made.
-inline std::vector<VfsAsset> ConvertAssetsDict(
-    const std::optional<std::unordered_map<std::string, py::bytes>>& assets) {
-  std::vector<VfsAsset> out;
+inline PinnedVfsAssets ConvertAssetsDict(
+    const std::optional<std::unordered_map<std::string, py::buffer>>& assets) {
+  PinnedVfsAssets out;
   if (assets.has_value()) {
+    out.assets.reserve(assets->size());
     for (const auto& [name, content] : *assets) {
-      out.emplace_back(name.c_str(), PYBIND11_BYTES_AS_STRING(content.ptr()),
-                       py::len(content));
+      out.buffers.emplace_back(content);
+      const ScopedBuffer& buf = out.buffers.back();
+      out.assets.emplace_back(name.c_str(), buf.data(), buf.size());
     }
   }
   return out;
@@ -563,19 +750,19 @@ class MjWrapper<raw::MjModel> : public WrapperBase<raw::MjModel> {
   static MjWrapper LoadXMLFile(
       const std::string& filename,
       const std::optional<
-          std::unordered_map<std::string, pybind11::bytes>>& assets,
+          std::unordered_map<std::string, pybind11::buffer>>& assets,
       MjVfs* vfs = nullptr);
 
   static MjWrapper LoadBinaryFile(
       const std::string& filename,
       const std::optional<
-          std::unordered_map<std::string, pybind11::bytes>>& assets,
+          std::unordered_map<std::string, pybind11::buffer>>& assets,
       MjVfs* vfs = nullptr);
 
   static MjWrapper LoadXML(
       const std::string& xml,
       const std::optional<
-          std::unordered_map<std::string, pybind11::bytes>>& assets,
+          std::unordered_map<std::string, pybind11::buffer>>& assets,
       MjVfs* vfs = nullptr);
 
   static MjWrapper WrapRawModel(raw::MjModel* m);

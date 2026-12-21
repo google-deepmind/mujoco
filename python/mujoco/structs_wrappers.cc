@@ -242,14 +242,15 @@ MjModelWrapper::~MjWrapper() {
 }
 
 namespace {
-mjVFS* GetOpenVfs(MjVfs* vfs) {
+MjVfs::Lease GetOpenVfs(MjVfs* vfs) {
   if (vfs) {
-    if (!vfs->is_open()) {
+    MjVfs::Lease lease = vfs->AcquireLease();
+    if (!lease) {
       throw py_runtime_error("VFS is closed");
     }
-    return vfs->get();
+    return lease;
   }
-  return nullptr;
+  return {};
 }
 }  // namespace
 
@@ -277,9 +278,8 @@ static raw::MjModel* LoadModelFileImpl(const std::string& filename,
 
     for (const auto& asset : assets) {
       std::string buffer_name = StripPath(asset.name);
-      const int vfs_error = InterceptMjErrors(mj_addBufferVFS)(
-          vfs, buffer_name.c_str(), asset.content,
-          asset.content_size);
+      const int vfs_error = MountBorrowedBufferVFS(
+          vfs, buffer_name.c_str(), asset.content, asset.content_size);
       if (vfs_error) {
         if (vfs_error == 2) {
           throw py::value_error("Repeated file name in assets dict: " +
@@ -302,12 +302,13 @@ static raw::MjModel* LoadModelFileImpl(const std::string& filename,
 
 MjModelWrapper MjModelWrapper::LoadXMLFile(
     const std::string& filename,
-    const std::optional<std::unordered_map<std::string, py::bytes>>& assets,
+    const std::optional<std::unordered_map<std::string, py::buffer>>& assets,
     MjVfs* vfs) {
   if (assets.has_value() && vfs != nullptr) {
     throw py::value_error("Cannot specify both 'assets' and 'vfs'.");
   }
-  mjVFS* vfs_ptr = GetOpenVfs(vfs);
+  const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+  mjVFS* vfs_ptr = vfs_handle.get();
 
   const auto converted_assets = ConvertAssetsDict(assets);
   raw::MjModel* model;
@@ -315,7 +316,7 @@ MjModelWrapper MjModelWrapper::LoadXMLFile(
     py::gil_scoped_release no_gil;
     char error[1024];
     model = LoadModelFileImpl(
-        filename, converted_assets, vfs_ptr,
+        filename, converted_assets.assets, vfs_ptr,
         [&error](const char* filename, const mjVFS* vfs) {
           return InterceptMjErrors(mj_loadXML)(
               filename, vfs, error, sizeof(error));
@@ -329,18 +330,19 @@ MjModelWrapper MjModelWrapper::LoadXMLFile(
 
 MjModelWrapper MjModelWrapper::LoadBinaryFile(
     const std::string& filename,
-    const std::optional<std::unordered_map<std::string, py::bytes>>& assets,
+    const std::optional<std::unordered_map<std::string, py::buffer>>& assets,
     MjVfs* vfs) {
   if (assets.has_value() && vfs != nullptr) {
     throw py::value_error("Cannot specify both 'assets' and 'vfs'.");
   }
-  mjVFS* vfs_ptr = GetOpenVfs(vfs);
+  const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+  mjVFS* vfs_ptr = vfs_handle.get();
 
   const auto converted_assets = ConvertAssetsDict(assets);
   raw::MjModel* model;
   {
     py::gil_scoped_release no_gil;
-    model = LoadModelFileImpl(filename, converted_assets,
+    model = LoadModelFileImpl(filename, converted_assets.assets,
                               vfs_ptr,
                               InterceptMjErrors(mj_loadModel));
     if (!model) {
@@ -352,12 +354,13 @@ MjModelWrapper MjModelWrapper::LoadBinaryFile(
 
 MjModelWrapper MjModelWrapper::LoadXML(
     const std::string& xml,
-    const std::optional<std::unordered_map<std::string, py::bytes>>& assets,
+    const std::optional<std::unordered_map<std::string, py::buffer>>& assets,
     MjVfs* vfs) {
   if (assets.has_value() && vfs != nullptr) {
     throw py::value_error("Cannot specify both 'assets' and 'vfs'.");
   }
-  mjVFS* vfs_ptr = GetOpenVfs(vfs);
+  const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+  mjVFS* vfs_ptr = vfs_handle.get();
 
   auto converted_assets = ConvertAssetsDict(assets);
   raw::MjModel* model;
@@ -385,11 +388,11 @@ MjModelWrapper MjModelWrapper::LoadXML(
         model_identifier =
             model_identifier.substr(0, model_identifier.size() - 4) + "_.xml";
       }
-      converted_assets.emplace_back(model_identifier.c_str(), xml.c_str(),
-                                    xml.length());
+      converted_assets.assets.emplace_back(model_identifier.c_str(),
+                                           xml.c_str(), xml.length());
     }
     char error[1024];
-    model = LoadModelFileImpl(model_identifier, converted_assets,
+    model = LoadModelFileImpl(model_identifier, converted_assets.assets,
                               vfs_ptr,
                               [&error](const char* filename, const mjVFS* vfs) {
                                 return InterceptMjErrors(mj_loadXML)(

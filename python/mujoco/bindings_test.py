@@ -179,6 +179,46 @@ class MuJoCoBindingsTest(parameterized.TestCase):
           '<mujoco/>', {'asset.xml': b'asset1', 'path/asset.xml': b'asset2'}
       )
 
+  def test_from_xml_and_binary_assets_buffer_protocol(self):
+    box_obj = (
+        b'v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\n'
+        b'v -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\n'
+        b'f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n'
+    )
+    xml = """
+    <mujoco>
+      <asset>
+        <mesh name="b" file="b.obj"/>
+      </asset>
+      <worldbody>
+        <geom type="mesh" mesh="b"/>
+      </worldbody>
+    </mujoco>
+    """
+    for buf in (
+        bytearray(box_obj),
+        memoryview(box_obj),
+        np.frombuffer(box_obj, dtype=np.uint8),
+    ):
+      m = mujoco.MjModel.from_xml_string(xml, assets={'b.obj': buf})
+      self.assertEqual(m.nmesh, 1)
+
+    mjb_size = mujoco.mj_sizeModel(self.model)
+    mjb = bytearray(mjb_size)
+    mujoco.mj_saveModel(self.model, None, np.frombuffer(mjb, dtype=np.uint8))
+    for buf in (
+        mjb,
+        memoryview(mjb),
+        memoryview(b'x' + mjb)[1:],
+        np.frombuffer(mjb, dtype=np.uint8),
+    ):
+      m = mujoco.MjModel.from_binary_path('m.mjb', assets={'m.mjb': buf})
+      self.assertEqual(m.nq, self.model.nq)
+
+    strided = np.zeros((4, 4), dtype=np.uint8)[:, ::2]
+    with self.assertRaises(ValueError):
+      mujoco.MjModel.from_xml_string(xml, assets={'b.obj': strided})
+
   def test_can_read_array(self):
     np.testing.assert_allclose(
         self.model.body_pos,
