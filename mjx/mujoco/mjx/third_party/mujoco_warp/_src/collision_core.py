@@ -1081,6 +1081,7 @@ def multiccd_scratch_dims(
   use_multiccd = (m.opt.disableflags & DisableBit.MULTICCD) == 0
   geom_dims = {
     GeomType.PLANE: (1, 1),
+    GeomType.HFIELD: (4, 3),
     GeomType.CAPSULE: (2, 2),
     GeomType.CYLINDER: (16, 3),
     GeomType.BOX: (4, 3),
@@ -1093,13 +1094,19 @@ def multiccd_scratch_dims(
   nmeshdegmax = 0
   for idx1, g1 in enumerate(types_list):
     for g2 in types_list[idx1:]:
-      if (g1 == GeomType.PLANE and g2 == GeomType.PLANE) or (g1 == GeomType.CAPSULE and g2 == GeomType.CAPSULE):
+      if (
+        (g1 == GeomType.PLANE and g2 == GeomType.PLANE)
+        or (g1 == GeomType.CAPSULE and g2 == GeomType.CAPSULE)
+        or (g1 == GeomType.HFIELD and g2 == GeomType.HFIELD)
+        or (g1 == GeomType.PLANE and g2 == GeomType.HFIELD)
+      ):
         continue
       if m.geom_pair_type_count[upper_trid_index(ngeom_types, g1.value, g2.value)] == 0:
         continue
       has_plane = (g1 == GeomType.PLANE) or (g2 == GeomType.PLANE)
+      has_hfield = (g1 == GeomType.HFIELD) or (g2 == GeomType.HFIELD)
       need_conv = (g1, g2) in convex_set and ((g1 == GeomType.BOX and g2 == GeomType.BOX) or use_multiccd)
-      need_spec = speculative and (has_plane or use_multiccd)
+      need_spec = speculative and not has_hfield and (has_plane or use_multiccd)
       if need_conv or need_spec:
         p1, d1 = geom_dims[g1]
         p2, d2 = geom_dims[g2]

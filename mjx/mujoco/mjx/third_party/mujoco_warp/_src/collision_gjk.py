@@ -26,6 +26,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.math import safe_div
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat43
+from mujoco.mjx.third_party.mujoco_warp._src.types import mat63
 
 # TODO(team): improve compile time to enable backward pass
 wp.set_module_options({"enable_backward": False})
@@ -209,15 +210,17 @@ def _support(geom: Geom, geomtype: int, dir: wp.vec3, use_extrema: bool) -> Supp
 
     sp.point = geom.rot @ sp.point + geom.pos
   elif geomtype == GeomType.HFIELD:
+    # break dir[2] == 0 ties toward top vertices (3..5), matching MuJoCo mjc_prism_support;
+    # static indices keep the prism in registers
+    bottom = dir[2] < 0.0
     max_dist = float(FLOAT_MIN)
-    # TODO(kbayes): Support edge prisms
-    sp.vertex_index = wp.where(dir[2] < 0.0, -2, -3)
-    for i in range(6):
-      vert = geom.polyvert[i]
+    for i in range(3):
+      vert = wp.where(bottom, geom.polyvert[i], geom.polyvert[3 + i])
       dist = wp.dot(vert, dir)
       if dist > max_dist:
         max_dist = dist
         sp.point = vert
+        sp.vertex_index = wp.where(bottom, i, 3 + i)
   elif geomtype == GeomType.TRIANGLE:
     t1 = geom.rot[0, :]
     t2 = geom.rot[1, :]
@@ -1014,9 +1017,7 @@ def _add_edge(pt: Polytope, e1: int, e2: int) -> int:
 
 
 @wp.func
-def _epa_witness(
-  pt: Polytope, geom1: Geom, geom2: Geom, geomtype1: int, geomtype2: int, face_idx: int, use_extrema: bool
-) -> Tuple[wp.vec3, wp.vec3, float]:
+def _epa_witness(pt: Polytope, face_idx: int) -> Tuple[wp.vec3, wp.vec3, float, int]:
   face = _get_face_verts(pt.face[face_idx])
   # compute affine coordinates for witness points on plane defined by face
   v1 = pt.vert[2 * face[0]] - pt.vert[2 * face[0] + 1]
@@ -1025,6 +1026,7 @@ def _epa_witness(
 
   n = pt.face_pr[face_idx]
   coordinates = _tri_affine_coord(v1, v2, v3, n)
+  out_idx = face_idx
 
   # coplanar faces tie for closest, so the selected face may not contain the witness; extrapolating
   # outside it is inaccurate and unbounded for sliver faces, so use the face the ray along n exits
@@ -1049,6 +1051,7 @@ def _epa_witness(
       if wp.min(coord_i) >= -EPA_WITNESS_TOL:
         face = face_i
         coordinates = coord_i
+        out_idx = i
         break
 
   l1 = coordinates[0]
@@ -1064,44 +1067,6 @@ def _epa_witness(
   x2[1] = v1[1] * l1 + v2[1] * l2 + v3[1] * l3
   x2[2] = v1[2] * l1 + v2[2] * l2 + v3[2] * l3
 
-  # correct witness points for hfield geoms
-  i1 = pt.vert_index[2 * face[0]]
-  i2 = pt.vert_index[2 * face[1]]
-  i3 = pt.vert_index[2 * face[2]]
-  if geomtype1 == GeomType.HFIELD and (i1 != i2 or i1 != i3):
-    # TODO(kbayes): Fix case where geom2 is near bottom of height field or "extreme" prism heights
-    n = wp.vec3(0.0, 0.0, 1.0)
-
-    # height field prism vertices
-    a = geom1.polyvert[3]
-    b = geom1.polyvert[4]
-    c = geom1.polyvert[5]
-
-    # TODO(kbayes): Support cases where geom2 is larger than the height field
-    if geomtype2 == GeomType.CAPSULE or geomtype2 == GeomType.SPHERE:
-      radius = geom2.size[0]
-      margin = geom2.margin
-      geom2.margin = 0.0
-      geom2.size = wp.vec3(0.0, geom2.size[1], geom2.size[2])
-      sp = _support(geom2, geomtype2, x2, use_extrema)
-      x2 = sp.point - (0.5 * margin + radius) * n
-      geom2.size[0] = radius
-      geom2.margin = margin
-    else:
-      x2 = wp.normalize(x2)
-      sp = _support(geom2, geomtype2, x2, use_extrema)
-      x2 = sp.point
-
-    coordinates2 = _tri_affine_coord(a, b, c, x2)
-    if coordinates2[0] > 0.0 and coordinates2[1] > 0.0 and coordinates2[2] > 0.0:
-      x1 = coordinates2[0] * a + coordinates2[1] * b + coordinates2[2] * c
-    else:
-      p = c
-      p = wp.where(coordinates2[1] > 0, b, p)
-      p = wp.where(coordinates2[0] > 0, a, p)
-      x1 = x2 - wp.dot(x2 - p, n) * n
-    return x1, x2, -wp.norm_l2(x1 - x2)
-
   # face on geom 1
   v1 = pt.vert[2 * face[0]]
   v2 = pt.vert[2 * face[1]]
@@ -1111,7 +1076,7 @@ def _epa_witness(
   x1[1] = v1[1] * l1 + v2[1] * l2 + v3[1] * l3
   x1[2] = v1[2] * l1 + v2[2] * l2 + v3[2] * l3
 
-  return x1, x2, -wp.sqrt(pt.face_norm2[face_idx])
+  return x1, x2, -wp.sqrt(pt.face_norm2[face_idx]), out_idx
 
 
 @wp.func
@@ -1537,7 +1502,7 @@ def _epa(
 
   # return from valid face
   if idx > -1:
-    x1, x2, dist = _epa_witness(pt, geom1, geom2, geomtype1, geomtype2, idx, use_extrema)
+    x1, x2, dist, idx = _epa_witness(pt, idx)
     return dist, x1, x2, idx
   return 0.0, wp.vec3(), wp.vec3(), -1
 
@@ -2208,6 +2173,104 @@ def _capsule_edge(
   return 2
 
 
+# compute possible face normal of an hfield prism given up to 3 vertices;
+# only top/bottom faces are handled (vertical side walls fall back to 1 contact)
+@wp.func
+def _hfield_normals(
+  # In:
+  feature_dim: int,
+  feature_index: wp.vec3i,
+  mat: wp.mat33,
+  prism: mat63,
+  # Out:
+  normal_out: wp.array[wp.vec3],
+  index_out: wp.array[int],
+) -> int:
+  if feature_dim == 0:
+    return 0
+  top = bool(True)
+  bottom = bool(True)
+  for i in range(feature_dim):
+    vi = feature_index[i]
+    if vi < 3 or vi > 5:
+      top = False
+    if vi < 0 or vi > 2:
+      bottom = False
+  if top:
+    local = wp.normalize(wp.cross(prism[4] - prism[3], prism[5] - prism[3]))
+    normal_out[0] = mat @ local
+    index_out[0] = 0
+    return 1
+  if bottom:
+    normal_out[0] = -mat[:, 2]
+    index_out[0] = 1
+    return 1
+  return 0
+
+
+# compute possible edge normals of an hfield prism top or bottom triangle
+@wp.func
+def _hfield_edge_normals(
+  # In:
+  dim: int,
+  mat: wp.mat33,
+  pos: wp.vec3,
+  prism: mat63,
+  v1i: int,
+  v2i: int,
+  # Out:
+  normal_out: wp.array[wp.vec3],
+  endvert_out: wp.array[wp.vec3],
+) -> Tuple[int, wp.vec3]:
+  if v1i < 0 or v1i > 5:
+    return 0, wp.vec3()
+
+  base = wp.where(v1i >= 3, 3, 0)
+  v1 = mat @ prism[v1i] + pos
+  if dim == 2:
+    if v2i < base or v2i > base + 2 or v2i == v1i:
+      return 0, v1
+    v2 = mat @ prism[v2i] + pos
+    endvert_out[0] = v2
+    normal_out[0] = wp.normalize(v2 - v1)
+    return 1, v1
+  if dim == 1:
+    cnt = int(0)
+    for k in range(base, base + 3):
+      if k == v1i:
+        continue
+      vk = mat @ prism[k] + pos
+      endvert_out[cnt] = vk
+      normal_out[cnt] = wp.normalize(vk - v1)
+      cnt += 1
+    return cnt, v1
+  return 0, v1
+
+
+# recover top (idx == 0) or bottom (idx == 1) triangle vertices of an hfield prism in global frame
+@wp.func
+def _hfield_face(
+  # In:
+  mat: wp.mat33,
+  pos: wp.vec3,
+  prism: mat63,
+  idx: int,
+  # Out:
+  face_out: wp.array[wp.vec3],
+) -> int:
+  if idx == 0:
+    face_out[0] = mat @ prism[3] + pos
+    face_out[1] = mat @ prism[5] + pos
+    face_out[2] = mat @ prism[4] + pos
+    return 3
+  if idx == 1:
+    face_out[0] = mat @ prism[0] + pos
+    face_out[1] = mat @ prism[1] + pos
+    face_out[2] = mat @ prism[2] + pos
+    return 3
+  return 0
+
+
 @wp.func
 def _plane_normal(v1: wp.vec3, v2: wp.vec3, n: wp.vec3) -> Tuple[float, wp.vec3]:
   v3 = v1 + n
@@ -2483,6 +2546,8 @@ def _geom_face_normals(
     return _cylinder_normals(nface, feature_index, geom.rot, normals_out, idx_out)
   if geomtype == GeomType.PLANE:
     return _plane_normals(geom.rot, normals_out, idx_out)
+  if geomtype == GeomType.HFIELD:
+    return _hfield_normals(nface, feature_index, geom.rot, geom.polyvert, normals_out, idx_out)
   return int(0)
 
 
@@ -2515,6 +2580,8 @@ def _geom_face(
     return _cylinder_face(geom.rot, geom.pos, geom.size, ind, face_out)
   if geomtype == GeomType.PLANE:
     return _plane_face(geom.pos, face_out)
+  if geomtype == GeomType.HFIELD:
+    return _hfield_face(geom.rot, geom.pos, geom.polyvert, ind, face_out)
   return int(0)
 
 
@@ -2555,6 +2622,10 @@ def _geom_edge_normals(
     return _cylinder_edge_normals(nface, geom.rot, edge_out), wp.vec3()
   if geomtype == GeomType.CAPSULE:
     return _capsule_edge_normals(geom.rot, edge_out), wp.vec3()
+  if geomtype == GeomType.HFIELD:
+    return _hfield_edge_normals(
+      nface, geom.rot, geom.pos, geom.polyvert, feature_index[0], feature_index[1], edge_out, endvert_out
+    )
   return int(0), wp.vec3()
 
 
@@ -2829,49 +2900,10 @@ def multicontact(
 
 
 @wp.func
-def _inflate(
-  # In:
-  result: GJKResult,
-  geom1: Geom,
-  geom2: Geom,
-  geomtype1: int,
-  geomtype2: int,
-  margin1: float,
-  margin2: float,
-  use_extrema: bool,
-) -> Tuple[float, wp.vec3, wp.vec3]:
+def _inflate(result: GJKResult, margin1: float, margin2: float) -> Tuple[float, wp.vec3, wp.vec3]:
   dist = result.dist
   x1 = result.x1
   x2 = result.x2
-
-  if geomtype1 == GeomType.HFIELD:
-    v = result.simplex_index1[0]
-    is_side = bool(False)
-    for i in range(result.dim):
-      if result.simplex_index1[i] != v:
-        is_side = True
-        break
-
-    if is_side:
-      n = wp.vec3(0.0, 0.0, 1.0)
-      sp = _support(geom2, geomtype2, x2, use_extrema)
-      x2 = sp.point - margin2 * n
-
-      # height field prism vertices
-      a = geom1.polyvert[3]
-      b = geom1.polyvert[4]
-      c = geom1.polyvert[5]
-
-      coordinates = _tri_affine_coord(a, b, c, x2)
-      if coordinates[0] > 0.0 and coordinates[1] > 0.0 and coordinates[2] > 0.0:
-        x1 = coordinates[0] * a + coordinates[1] * b + coordinates[2] * c
-      else:
-        p = c
-        p = wp.where(coordinates[1] > 0.0, b, p)
-        p = wp.where(coordinates[0] > 0.0, a, p)
-        x1 = x2 - wp.dot(x2 - p, n) * n
-      dist = -wp.norm_l2(x1 - x2)
-      return dist, x1, x2
 
   n = wp.normalize(x2 - x1)
   if margin1 > 0.0:
@@ -2889,10 +2921,18 @@ def supports_multiccd(geomtype1: int, geomtype2: int) -> bool:
   if geomtype1 == GeomType.PLANE and geomtype2 == GeomType.PLANE:
     return False
   has_face1 = (
-    geomtype1 == GeomType.PLANE or geomtype1 == GeomType.BOX or geomtype1 == GeomType.MESH or geomtype1 == GeomType.CYLINDER
+    geomtype1 == GeomType.PLANE
+    or geomtype1 == GeomType.BOX
+    or geomtype1 == GeomType.MESH
+    or geomtype1 == GeomType.CYLINDER
+    or geomtype1 == GeomType.HFIELD
   )
   has_face2 = (
-    geomtype2 == GeomType.PLANE or geomtype2 == GeomType.BOX or geomtype2 == GeomType.MESH or geomtype2 == GeomType.CYLINDER
+    geomtype2 == GeomType.PLANE
+    or geomtype2 == GeomType.BOX
+    or geomtype2 == GeomType.MESH
+    or geomtype2 == GeomType.CYLINDER
+    or geomtype2 == GeomType.HFIELD
   )
   has_edge1 = geomtype1 == GeomType.CAPSULE
   has_edge2 = geomtype2 == GeomType.CAPSULE
@@ -2952,12 +2992,14 @@ def gjk_phase(
     return False, FLOAT_MAX, 0, wp.vec3(0.0), wp.vec3(0.0), empty, geom1, geom2
 
   # special handling for sphere, capsule, and margin (shrink to underlying geom)
-  has_non_hfield_margin = supports_multiccd(geomtype1, geomtype2) and (orig_margin1 > 0.0 or orig_margin2 > 0.0)
+  has_shape_margin = (supports_multiccd(geomtype1, geomtype2) or geomtype1 == GeomType.HFIELD) and (
+    orig_margin1 > 0.0 or orig_margin2 > 0.0
+  )
   if geomtype1 == GeomType.SPHERE or geomtype1 == GeomType.CAPSULE:
     full_margin1 = geom1.size[0] + 0.5 * orig_margin1
     geom1.margin = 0.0
     geom1.size = wp.vec3(0.0, geom1.size[1], geom1.size[2])
-  elif has_non_hfield_margin:
+  elif has_shape_margin:
     full_margin1 = 0.5 * orig_margin1
     geom1.margin = 0.0
 
@@ -2965,7 +3007,7 @@ def gjk_phase(
     full_margin2 = geom2.size[0] + 0.5 * orig_margin2
     geom2.margin = 0.0
     geom2.size = wp.vec3(0.0, geom2.size[1], geom2.size[2])
-  elif has_non_hfield_margin or (geomtype1 == GeomType.MESH and (geomtype2 == GeomType.TRIANGLE or geomtype2 == GeomType.FLEX)):
+  elif has_shape_margin or (geomtype1 == GeomType.MESH and (geomtype2 == GeomType.TRIANGLE or geomtype2 == GeomType.FLEX)):
     # mesh-vs-flex elements (always geom2) carry their radius in margin: run GJK on the bare
     # element and only run EPA on the inflated element when the bare element overlaps, at a depth
     # of at least the radius. MuJoCo C runs GJK/EPA on the inflated element, with the same result.
@@ -2994,7 +3036,7 @@ def gjk_phase(
           geom2.margin = orig_margin2
           geom2.size = orig_size2
           return False, result.dist, 1, result.x1, result.x2, empty, geom1, geom2
-        dist, x1, x2 = _inflate(result, geom1, geom2, geomtype1, geomtype2, full_margin1, full_margin2, use_extrema)
+        dist, x1, x2 = _inflate(result, full_margin1, full_margin2)
         geom1.margin = orig_margin1
         geom1.size = orig_size1
         geom2.margin = orig_margin2
@@ -3127,7 +3169,7 @@ def epa_phase(
   if idx == -1:
     return FLOAT_MAX, 0, wp.vec3(), wp.vec3(), -1
 
-  if not supports_multiccd(geomtype1, geomtype2):
+  if not supports_multiccd(geomtype1, geomtype2) and geomtype1 != GeomType.HFIELD:
     idx = -1
 
   return dist, 1, x1, x2, idx
@@ -3163,7 +3205,11 @@ def ccd(
   )
   if not needs_epa:
     idx = -1
-    if dist < 0.0 and result.dim > 0 and supports_multiccd(geomtype1, geomtype2):
+    if (
+      dist < 0.0
+      and result.dim > 0
+      and (supports_multiccd(geomtype1, geomtype2) or geomtype1 == GeomType.HFIELD)
+    ):
       idx = _gjk_simplex_to_epa(result, vert, vert_index, face)
     return dist, ncontact, x1, x2, idx
   return epa_phase(
