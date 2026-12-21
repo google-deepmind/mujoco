@@ -68,6 +68,8 @@ target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
         ux/gui_helpers.h
         ux/gui_spec.cc
         ux/gui_spec.h
+        ux/icons.cc
+        ux/icons.h
         ux/imgui_widgets.cc
         ux/imgui_widgets.h
         ux/ini_settings.cc

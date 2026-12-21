@@ -403,18 +403,9 @@ class App(plugin.ViewerPlugin):
 
   def align_camera(self) -> None:
     """Recenter the camera on the model's home camera, else the free camera."""
-    cam_id = self.model.vis.global_.cameraid
-    if 0 <= cam_id < self.model.ncam:
-      self.ux_state.camera_index = ux.set_camera(
-          self.model, self.viewer.camera, cam_id
-      )
-    else:
-      mujoco.mjv_defaultFreeCamera(self.model, self.viewer.camera)
-      if self.ux_state.camera_index not in (
-          ux.TUMBLE_CAMERA_IDX,
-          ux.FREE_CAMERA_IDX,
-      ):
-        self.ux_state.camera_index = ux.TUMBLE_CAMERA_IDX
+    self.ux_state.camera_index = ux.align_camera(
+        self.model, self.viewer.camera, self.ux_state.camera_index
+    )
 
   def reload_model(self) -> None:
     """Asks the sim to reload the current model."""
@@ -449,7 +440,7 @@ class App(plugin.ViewerPlugin):
       return
 
     if inputs.handle_camera_select_keyboard_events(
-        self.model, self.viewer.camera, self.ux_state
+        self.model, self.viewer.camera, self.ux_state, self.align_camera
     ):
       return
 
@@ -886,6 +877,16 @@ class App(plugin.ViewerPlugin):
         # The Plugins and Help menus are appended by _build_host_menus_gui.
         imgui.EndMainMenuBar()
 
+      # -- Viewport overlay (camera selector, align, quick toggles) ------------
+      self.viewer.draw_mode = ux.viewport_overlay_gui(
+          self.model,
+          self.viewer.camera,
+          self.ux_state,
+          self.viewer.vis_options,
+          self.viewer.draw_mode,
+          workspace_rect,
+      )
+
       # -- Tool Bar -----------------------------------------------------------
       if self.config.show_toolbar:
         if imgui.Begin('ToolBar'):
@@ -944,13 +945,22 @@ class App(plugin.ViewerPlugin):
             self.ux_state,
             self.reset_physics,
             self.reload_model,
-            self.align_camera,
             self.save_keyframe,
         )
         if imgui.TreeNodeEx('Physics Settings', node_flags):
           ux.physics_gui(self.model)
           imgui.TreePop()
         if imgui.TreeNodeEx('Rendering Settings', node_flags):
+          ux.label_selection_gui(self.viewer.vis_options)
+          ux.frame_selection_gui(self.viewer.vis_options)
+          if imgui.Button('\uf0c5  Copy Camera'):
+            imgui.SetClipboardText(
+                ux.camera_to_string(self.data, self.viewer.camera)
+            )
+          imgui.SetItemTooltip(
+              'Copy the current camera pose as an MJCF XML string'
+          )
+          imgui.Separator()
           ux.rendering_gui(
               self.model,
               self.viewer.vis_options,

@@ -761,12 +761,7 @@ void App::OnModelLoaded(std::string_view filename, ModelKind model_kind) {
   ResetPhysics();
 
   if (!preserve_camera_on_load_) {
-    const int model_cam = model->vis.global.cameraid;
-    if (model_cam >= 0 && model_cam < model->ncam) {
-      tmp_.camera_idx = SetCamera(model, &camera_, model_cam);
-    } else {
-      mjv_defaultFreeCamera(model, &camera_);
-    }
+    tmp_.camera_idx = AlignCamera(model, &camera_, tmp_.camera_idx);
   }
   preserve_camera_on_load_ = false;
 
@@ -1029,12 +1024,7 @@ void App::HandleKeyboardEvents() {
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Q | ImGuiMod_Ctrl)) {
     tmp_.should_exit = true;
   } else if (ImGui_IsChordJustPressed(ImGuiKey_A | ImGuiMod_Ctrl)) {
-    const int cam_id = model()->vis.global.cameraid;
-    if (cam_id >= 0 && cam_id < model()->ncam) {
-      tmp_.camera_idx = SetCamera(model(), &camera_, cam_id);
-    } else {
-      mjv_defaultFreeCamera(model(), &camera_);
-    }
+    tmp_.camera_idx = AlignCamera(model(), &camera_, tmp_.camera_idx);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Tab | ImGuiMod_Shift)) {
     tmp_.inspector_panel = !tmp_.inspector_panel;
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Tab)) {
@@ -1266,6 +1256,11 @@ void App::BuildGui() {
 
   MainMenuGui();
 
+  if (has_model()) {
+    ViewportOverlayGui(model(), camera_, tmp_.camera_idx, &vis_options_, &draw_mode_,
+                       workspace_rect);
+  }
+
   if (tmp_.toolbar) {
     if (ImGui::Begin("ToolBar")) {
       ToolBarGui();
@@ -1408,8 +1403,9 @@ void App::BuildGui() {
       } else {
         std::snprintf(rtlabel, sizeof(rtlabel), "%g%%", desired);
       }
-      TextOverlay("Realtime", OverlayPos::kTopLeft, workspace_rect, rtlabel, ImVec4(0, 0, 0, 0),
-                  2.0f);
+      // At the top, where the pause overlay shows while paused: the top-left
+      // corner holds the viewport overlay.
+      TextOverlay("Realtime", OverlayPos::kTop, workspace_rect, rtlabel, ImVec4(0, 0, 0, 0), 2.0f);
     }
   }
 
@@ -1508,14 +1504,6 @@ void App::ModelOptionsGui() {
       .update_threadpool = &tmp_.update_threadpool,
       .reset = [this] { ResetPhysics(); },
       .reload = [this] { RequestModelReload(); },
-      .align = [this] {
-        const int cam_id = model()->vis.global.cameraid;
-        if (cam_id >= 0 && cam_id < model()->ncam) {
-          tmp_.camera_idx = SetCamera(model(), &camera_, cam_id);
-        } else {
-          mjv_defaultFreeCamera(model(), &camera_);
-        }
-      },
       .save_keyframe = [this] { mj_setKeyframe(model(), data(), tmp_.key_idx); },
   };
   SimulationGui(sim_ctx);

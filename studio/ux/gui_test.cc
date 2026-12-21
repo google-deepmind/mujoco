@@ -20,6 +20,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <mujoco/mujoco.h>
+#include "studio/ux/interaction.h"
 
 namespace mujoco::studio {
 namespace {
@@ -313,5 +314,99 @@ TEST(GuiTest, ControlsGuiWakesSleepingActuator) {
   mj_deleteModel(m);
 }
 
+TEST(GuiTest, ViewportOverlayAlignsCameraAndTogglesFlags) {
+  mjSpec* spec = mj_makeSpec();
+  mjs_addCamera(mjs_findBody(spec, "world"), nullptr);
+  mjModel* model = mj_compile(spec, nullptr);
+  mj_deleteSpec(spec);
+  ASSERT_NE(model, nullptr);
+
+  mjvCamera camera;
+  mjv_defaultFreeCamera(model, &camera);
+  const double default_azimuth = camera.azimuth;
+  camera.azimuth += 45.0;
+  int camera_index = kTrackingCameraIdx;
+
+  mjvOption vis_options;
+  mjv_defaultOption(&vis_options);
+  vis_options.flags[mjVIS_CONTACTPOINT] = 0;
+  mjrDrawMode draw_mode = mjDRAW_MODE_DEFAULT;
+
+  ImGuiContext* ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
+  const ImVec4 workspace(0.0f, 0.0f, 1280.0f, 720.0f);
+  auto step = [&](const char* scope, const char* next_id, mjvOption* vis = nullptr,
+                  mjrDrawMode* mode = nullptr) {
+    ImGui::NewFrame();
+    const float height = ViewportOverlayGui(model, camera, camera_index, vis, mode, workspace);
+    EXPECT_GT(height, 0.0f);
+    if (next_id != nullptr) {
+      if (ImGui::Begin("##ViewportOverlay")) {
+        if (scope != nullptr) ImGui::PushID(scope);
+        ImGui::ActivateItemByID(ImGui::GetID(next_id));
+        if (scope != nullptr) ImGui::PopID();
+      }
+      ImGui::End();
+    }
+    ImGui::EndFrame();
+    ImGuiWindow* win = ImGui::FindWindowByName("##ViewportOverlay");
+    return win != nullptr ? win->ContentSize.x : 0.0f;
+  };
+
+  // Align without a home camera restores the default free camera (tumble).
+  step(nullptr, "##align", &vis_options, &draw_mode);
+  // ContentSize reflects the previous frame's layout, so read it after a frame.
+  const float full_width = step("Contact points", "##toggle", &vis_options, &draw_mode);
+  EXPECT_DOUBLE_EQ(camera.azimuth, default_azimuth);
+  EXPECT_EQ(camera_index, kTumbleCameraIdx);
+
+  // Quick toggles flip vis_options and draw_mode in place.
+  step("Convex hull", "##toggle", &vis_options, &draw_mode);
+  EXPECT_EQ(vis_options.flags[mjVIS_CONTACTPOINT], 1);
+  // Enabling wireframe from islands mode clears mjVIS_ISLAND.
+  draw_mode = mjDRAW_MODE_ISLANDS;
+  vis_options.flags[mjVIS_ISLAND] = 1;
+  step("Wireframe", "##toggle", &vis_options, &draw_mode);
+  EXPECT_EQ(vis_options.flags[mjVIS_CONVEXHULL], 1);
+  step("Wireframe", "##toggle", &vis_options, &draw_mode);
+  EXPECT_EQ(draw_mode, mjDRAW_MODE_WIREFRAME);
+  EXPECT_EQ(vis_options.flags[mjVIS_ISLAND], 0);
+  step(nullptr, "##align", &vis_options, &draw_mode);
+  EXPECT_EQ(draw_mode, mjDRAW_MODE_DEFAULT);
+
+  // Align with a home camera selects it.
+  model->vis.global.cameraid = 0;
+  step(nullptr, nullptr, &vis_options, &draw_mode);
+  EXPECT_EQ(camera_index, 0);
+
+  // Null flag pointers hide the quick toggles (step twice to update ContentSize).
+  step(nullptr, nullptr, nullptr, nullptr);
+  const float minimal_width = step(nullptr, nullptr, nullptr, nullptr);
+  EXPECT_GT(minimal_width, 0.0f);
+  EXPECT_LT(minimal_width, full_width);
+
+  // HiDPI rendering narrows the icon AA fringe and restores _FringeScale, and
+  // emits draw-list geometry without registering extra textures.
+  ImGui::GetIO().DisplayFramebufferScale = ImVec2(2.0f, 2.0f);
+  step(nullptr, nullptr, &vis_options, &draw_mode);
+  ImGuiWindow* win = ImGui::FindWindowByName("##ViewportOverlay");
+  ASSERT_NE(win, nullptr);
+  EXPECT_FLOAT_EQ(win->DrawList->_FringeScale, 1.0f);
+  EXPECT_GT(win->DrawList->VtxBuffer.Size, 0);
+  EXPECT_EQ(ctx->UserTextures.Size, 0);
+
+  // Opening the camera half of the pill displays the combo popup with normal
+  // vertical padding (not the header window's zero padding).
+  step(nullptr, "##Camera", &vis_options, &draw_mode);
+  step(nullptr, nullptr, &vis_options, &draw_mode);
+  ImGuiWindow* popup = ImGui::FindWindowByName("##Combo_00");
+  EXPECT_NE(popup, nullptr);
+  if (popup != nullptr) {
+    EXPECT_TRUE(popup->Active);
+    EXPECT_GT(popup->WindowPadding.y, 0.0f);
+  }
+
+  ImGui::DestroyContext(ctx);
+  mj_deleteModel(model);
+}
 }  // namespace
 }  // namespace mujoco::studio

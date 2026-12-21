@@ -37,6 +37,7 @@
 #include "studio/sim/step_control.h"
 #include "studio/ux/clipboard.h"
 #include "studio/ux/gui_helpers.h"
+#include "studio/ux/icons.h"
 #include "studio/ux/imgui_widgets.h"
 #include "studio/ux/interaction.h"
 #include "studio/ux/theme.h"
@@ -366,6 +367,267 @@ DockNodes GetDockNodes() {
   nodes.console = pane_node("Console", "DockNodeConsole");
   nodes.profiler = pane_node("Profiler", "DockNodeProfiler");
   return nodes;
+}
+
+namespace {
+
+// Returns `model`'s home camera ID when valid, or -1 otherwise.
+int HomeCameraId(const mjModel* model) {
+  const int home = model->vis.global.cameraid;
+  return (home >= 0 && home < model->ncam) ? home : -1;
+}
+
+// Returns whether `camera` already matches the pose AlignCamera would set.
+bool IsCameraAligned(const mjModel* model, const mjvCamera& camera, int camera_index) {
+  if (const int home = HomeCameraId(model); home >= 0) {
+    return camera_index == home && camera.type == mjCAMERA_FIXED && camera.fixedcamid == home;
+  }
+  if (camera_index != kTumbleCameraIdx && camera_index != kFreeCameraIdx) {
+    return false;
+  }
+  mjvCamera def;
+  mjv_defaultFreeCamera(model, &def);
+  if (camera.type != def.type || camera.orthographic != def.orthographic) {
+    return false;
+  }
+  const double pos_tol = std::max(1e-4, 1e-3 * std::abs(def.distance));
+  constexpr double kAngleTolDeg = 1e-2;
+  for (int i = 0; i < 3; ++i) {
+    if (std::abs(camera.lookat[i] - def.lookat[i]) > pos_tol) return false;
+  }
+  return std::abs(camera.distance - def.distance) <= pos_tol &&
+         std::abs(std::remainder(camera.azimuth - def.azimuth, 360.0)) <= kAngleTolDeg &&
+         std::abs(camera.elevation - def.elevation) <= kAngleTolDeg;
+}
+
+// Populates an open camera combo popup and updates `camera`/`index` on selection.
+bool CameraSelectionItems(const mjModel* model, mjvCamera& camera, int& index) {
+  if (model == nullptr) return false;
+  bool changed = false;
+  auto add_item = [&](int id) {
+    if (ImGui::Selectable(GetCameraName(model, camera, id).c_str(), id == index)) {
+      index = SetCamera(model, &camera, id);
+      changed = true;
+    }
+  };
+  add_item(kTumbleCameraIdx);
+  add_item(kFreeCameraIdx);
+  add_item(kTrackingCameraIdx);
+  for (int cam = 0; cam < model->ncam; ++cam) {
+    add_item(cam);
+  }
+  return changed;
+}
+
+// Renders the camera selector and Align action as one continuous split pill.
+// The Align reticle rests muted while already aligned and brightens once the
+// camera moves or switches away from its home/default view.
+void CameraPillGui(const mjModel* model, mjvCamera& camera, int& camera_index, float scale) {
+  const ImGuiStyle& s = ImGui::GetStyle();
+  const float frame_h = ImGui::GetFrameHeight();
+  const float pad_x = std::max(s.FramePadding.x, std::round(6.0f * scale));
+  const float chevron_size = std::round(frame_h * 0.5f);
+  const float chevron_pad = std::round(4.0f * scale);
+  const float chevron_gap = std::round(2.0f * scale);
+
+  // Keep the selector width stable across camera switches so adjacent toggles
+  // do not jump sideways.
+  const float default_text_w =
+      ImGui::CalcTextSize((std::string(ICON_FA_CAMERA) + " Free: tumble").c_str()).x;
+  const float min_combo_w =
+      default_text_w + pad_x + chevron_gap + chevron_size + 2.0f * chevron_pad;
+  const float combo_w = std::round(std::max(GetExpectedLabelWidth(), min_combo_w));
+
+  const ImVec2 pill_min = ImGui::GetCursorScreenPos();
+  const float split_x = pill_min.x + combo_w;
+  const ImVec2 pill_max(split_x + frame_h, pill_min.y + frame_h);
+  const ImVec2 chevron_pos(split_x - chevron_pad - chevron_size,
+                           pill_min.y + std::round((frame_h - chevron_size) * 0.5f));
+  const float text_min_x = pill_min.x + pad_x;
+  const float text_max_x = chevron_pos.x - chevron_gap;
+
+  // Left half: transparent native combo for popup behavior and sizing, spanning
+  // at least the full pill width when open.
+  ImGui::SetNextItemWidth(combo_w);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(combo_w + frame_h, 0.0f),
+                                      ImVec2(std::numeric_limits<float>::max(), frame_h * 10.0f));
+  bool popup_open = false;
+  {
+    ScopedStyle combo_style;
+    combo_style.Color(ImGuiCol_FrameBg, ImColor(0, 0, 0, 0));
+    combo_style.Color(ImGuiCol_FrameBgHovered, ImColor(0, 0, 0, 0));
+    combo_style.Var(ImGuiStyleVar_FrameBorderSize, 0.0f);
+    popup_open = ImGui::BeginCombo("##Camera", nullptr, ImGuiComboFlags_NoArrowButton);
+  }
+  if (popup_open) {
+    CameraSelectionItems(model, camera, camera_index);
+    ImGui::EndCombo();
+  }
+  const bool cam_hovered = !popup_open && ImGui::IsItemHovered();
+  const bool cam_active = !popup_open && ImGui::IsItemActive();
+
+  std::string cam_name;
+  std::string preview;
+  ImVec2 preview_size;
+  auto refresh_preview = [&]() {
+    cam_name = GetCameraName(model, camera, camera_index);
+    preview = std::string(ICON_FA_CAMERA) + " " + cam_name;
+    preview_size = ImGui::CalcTextSize(preview.c_str());
+  };
+  refresh_preview();
+  if (!popup_open) {
+    if (preview_size.x > text_max_x - text_min_x) {
+      ImGui::SetItemTooltip("Camera: %s\nSwitch camera ([ / ])", cam_name.c_str());
+    } else {
+      ImGui::SetItemTooltip("%s", "Switch camera ([ / ])");
+    }
+  }
+
+  // Right half: integrated Align action (kept clickable when aligned so drifts
+  // smaller than IsCameraAligned's tolerance still snap back).
+  ImGui::SameLine(0.0f, 0.0f);
+  const bool align_clicked = ImGui::InvisibleButton("##align", ImVec2(frame_h, frame_h));
+  const bool align_hovered = ImGui::IsItemHovered();
+  const bool align_active = ImGui::IsItemActive();
+  if (align_clicked) {
+    camera_index = AlignCamera(model, &camera, camera_index);
+    refresh_preview();
+  }
+  const bool has_home = HomeCameraId(model) >= 0;
+  const bool aligned = IsCameraAligned(model, camera, camera_index);
+  const char* mod = ImGui::GetIO().ConfigMacOSXBehaviors ? "Cmd" : "Ctrl";
+  const char* hint = has_home ? "Return to home camera" : "Recenter on the model";
+  if (aligned) {
+    hint = has_home ? "Already at home camera" : "Already at default view";
+  }
+  ImGui::SetItemTooltip("Align camera (%s+A)\n%s", mod, hint);
+
+  // Paint the unified pill back-to-front.
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const float rounding = s.FrameRounding;
+  dl->AddRectFilled(pill_min, pill_max, ImGui::GetColorU32(ImGuiCol_Button), rounding);
+
+  const bool cam_lit = popup_open || cam_hovered || cam_active;
+  const bool align_lit = align_hovered || align_active;
+  auto fill_half = [&](float x0, float x1, bool lit, bool active, ImDrawFlags corners) {
+    if (!lit) return;
+    const ImU32 col = ImGui::GetColorU32(active ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered);
+    dl->AddRectFilled(ImVec2(x0, pill_min.y), ImVec2(x1, pill_max.y), col, rounding, corners);
+  };
+  fill_half(pill_min.x, split_x, cam_lit, cam_active, ImDrawFlags_RoundCornersLeft);
+  fill_half(split_x, pill_max.x, align_lit, align_active, ImDrawFlags_RoundCornersRight);
+  if (!cam_lit && !align_lit) {
+    const float fb_scale = std::max(1.0f, ImGui::GetIO().DisplayFramebufferScale.x);
+    const float div_pad = std::round(frame_h * 0.22f);
+    ImVec4 div_col = s.Colors[ImGuiCol_TextDisabled];
+    div_col.w *= 0.4f;
+    dl->AddRectFilled(ImVec2(split_x, pill_min.y + div_pad),
+                      ImVec2(split_x + 1.0f / fb_scale, pill_max.y - div_pad),
+                      ImGui::GetColorU32(div_col));
+  }
+
+  ImGui::RenderTextEllipsis(dl, ImVec2(text_min_x, pill_min.y + s.FramePadding.y),
+                            ImVec2(text_max_x, pill_max.y), text_max_x, preview.c_str(), nullptr,
+                            &preview_size);
+  DrawIcon(dl, popup_open ? Icon::kChevronUp : Icon::kChevronDown, chevron_pos, chevron_size,
+           ImGui::GetColorU32(cam_lit ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+
+  const float icon_size = std::round(frame_h * 0.66f);
+  const float icon_inset = std::round((frame_h - icon_size) * 0.5f);
+  const ImU32 align_col =
+      ImGui::GetColorU32((!aligned || align_lit) ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+  DrawIcon(dl, Icon::kAlign, ImVec2(split_x + icon_inset, pill_min.y + icon_inset), icon_size,
+           align_col);
+
+  if (s.FrameBorderSize > 0.0f) {
+    dl->AddRect(pill_min, pill_max, ImGui::GetColorU32(ImGuiCol_Border), rounding,
+                s.FrameBorderSize);
+  }
+}
+
+}  // namespace
+
+float ViewportOverlayGui(const mjModel* model, mjvCamera& camera, int& camera_index,
+                         mjvOption* vis_options, mjrDrawMode* draw_mode,
+                         const ImVec4& workspace_rect) {
+  if (model == nullptr) return 0.0f;
+  const float scale = ImGui::GetWindowDpiScale();
+  const float margin = 8.0f * scale;
+  constexpr ImGuiWindowFlags kOverlayFlags =
+      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
+      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoBackground;
+  ImGui::SetNextWindowPos(ImVec2(workspace_rect.x + margin, workspace_rect.y + margin),
+                          ImGuiCond_Always);
+  // Scope zero padding/border to Begin so the combo popup and tooltips keep
+  // their default padding and border.
+  bool open = false;
+  {
+    ScopedStyle window_style;
+    window_style.Var(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    window_style.Var(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    open = ImGui::Begin("##ViewportOverlay", nullptr, kOverlayFlags);
+  }
+  float height = 0.0f;
+  if (open) {
+    // Composite translucent hover fills (e.g. Light theme) over Button so
+    // hovered overlay controls stay opaque over the 3D scene.
+    ScopedStyle overlay_style;
+    const ImVec4 btn = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+    const ImVec4 hover = ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered);
+    if (hover.w < 1.0f) {
+      ImVec4 opaque_hover = ImLerp(btn, hover, hover.w);
+      opaque_hover.w = btn.w;
+      overlay_style.Color(ImGuiCol_ButtonHovered, ImColor(opaque_hover));
+    }
+
+    CameraPillGui(model, camera, camera_index, scale);
+
+    // Quick toggles for the most used visualization flags.
+    const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+    bool first = true;
+    auto add_toggle = [&](Icon icon, const char* label, const char* shortcut, bool on) {
+      ImGui::SameLine(0, first ? 2.0f * spacing : spacing);
+      first = false;
+      ImGui::PushID(label);
+      const bool clicked = IconToggle("##toggle", icon, &on);
+      if (shortcut != nullptr && shortcut[0] != '\0') {
+        ImGui::SetItemTooltip("%s (%s)", label, shortcut);
+      } else {
+        ImGui::SetItemTooltip("%s", label);
+      }
+      ImGui::PopID();
+      return clicked;
+    };
+    auto add_vis_toggle = [&](Icon icon, const char* label, int flag) {
+      if (vis_options == nullptr) return;
+      mjtByte& value = vis_options->flags[flag];
+      if (add_toggle(icon, label, mjVISSTRING[flag][2], value != 0)) {
+        value = value ? 0 : 1;
+      }
+    };
+    const bool is_wasd = camera_index == kFreeCameraIdx;
+    add_vis_toggle(Icon::kContactPoints, "Contact points", mjVIS_CONTACTPOINT);
+    add_vis_toggle(Icon::kContactForces, "Contact forces", mjVIS_CONTACTFORCE);
+    add_vis_toggle(Icon::kJoints, "Joints", mjVIS_JOINT);
+    add_vis_toggle(Icon::kConvexHull, "Convex hull", mjVIS_CONVEXHULL);
+    add_vis_toggle(Icon::kTransparent, "Transparent", mjVIS_TRANSPARENT);
+    if (draw_mode != nullptr) {
+      // W flies the camera in WASD mode instead of toggling wireframe.
+      const char* shortcut = is_wasd ? nullptr : mjRNDSTRING[mjRND_WIREFRAME][2];
+      const bool is_wireframe = *draw_mode == mjDRAW_MODE_WIREFRAME;
+      if (add_toggle(Icon::kWireframe, "Wireframe", shortcut, is_wireframe)) {
+        *draw_mode = is_wireframe ? mjDRAW_MODE_DEFAULT : mjDRAW_MODE_WIREFRAME;
+        if (vis_options != nullptr) {
+          vis_options->flags[mjVIS_ISLAND] = 0;
+        }
+      }
+    }
+    add_vis_toggle(Icon::kCenterOfMass, "Center of mass", mjVIS_COM);
+    height = ImGui::GetWindowSize().y;
+  }
+  ImGui::End();
+  return margin + height;
 }
 
 void StepControlGui(StepControl* step_control, int& speed_index) {
@@ -750,18 +1012,16 @@ void SimulationGui(const SimulationGuiContext& ctx) {
     const ImColor green = is_dark ? ImColor(40, 125, 60, 255) : ImColor(40, 180, 40, 255);
     const ImColor yellow = is_dark ? ImColor(158, 115, 18, 255) : ImColor(255, 215, 0, 255);
 
-    // Reset / Reload / Align buttons.
+    // Reset / Reload buttons.
     {
       char reset_label[32];
       std::snprintf(reset_label, sizeof(reset_label), "%s  Reset", ICON_FA_UNDO);
       char reload_label[32];
       std::snprintf(reload_label, sizeof(reload_label), "%s  Reload", ICON_FA_REFRESH);
-      char align_label[32];
-      std::snprintf(align_label, sizeof(align_label), "%s  Align", ICON_FA_CROSSHAIRS);
 
       const float avail = ImGui::GetContentRegionAvail().x;
       const float spacing = ImGui::GetStyle().ItemSpacing.x;
-      const float btn_w = (avail - spacing * 2) / 3.0f;
+      const float btn_w = (avail - spacing) / 2.0f;
 
       if (ImGui::Button(reset_label, ImVec2(btn_w, 0))) {
         ctx.reset();
@@ -769,10 +1029,6 @@ void SimulationGui(const SimulationGuiContext& ctx) {
       ImGui::SameLine();
       if (ImGui::Button(reload_label, ImVec2(btn_w, 0))) {
         ctx.reload();
-      }
-      ImGui::SameLine();
-      if (ImGui::Button(align_label, ImVec2(btn_w, 0))) {
-        ctx.align();
       }
     }
 
@@ -1077,35 +1333,10 @@ bool CameraSelectionGui(const mjModel* model, mjData* data, mjvCamera& camera, i
 
   ImGui::SetNextItemWidth(GetExpectedLabelWidth());
 
-  auto select = [&](int type, int idx) {
-    if (ImGui::Selectable(GetCameraName(model, camera, type).c_str(), (type == idx))) {
-      return true;
-    }
-    return false;
-  };
-
   bool changed = false;
-
   const std::string preview = std::string(ICON_CAMERA) + " " + GetCameraName(model, camera, index);
   if (ImGui::BeginCombo("##Camera", preview.c_str(), ImGuiComboFlags_NoArrowButton)) {
-    if (select(kTumbleCameraIdx, index)) {
-      index = SetCamera(model, &camera, kTumbleCameraIdx);
-      changed = true;
-    }
-    if (select(kFreeCameraIdx, index)) {
-      index = SetCamera(model, &camera, kFreeCameraIdx);
-      changed = true;
-    }
-    if (select(kTrackingCameraIdx, index)) {
-      index = SetCamera(model, &camera, kTrackingCameraIdx);
-      changed = true;
-    }
-    for (int cam = 0; cam < model->ncam; cam++) {
-      if (select(cam, index)) {
-        index = SetCamera(model, &camera, cam);
-        changed = true;
-      }
-    }
+    changed = CameraSelectionItems(model, camera, index);
     ImGui::EndCombo();
   }
   ImGui::SetItemTooltip("%s", "Camera");

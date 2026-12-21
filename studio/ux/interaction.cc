@@ -24,6 +24,7 @@
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
 #include "engine/engine_vis_camera.h"
+#include "engine/engine_vis_init.h"
 #include "engine/engine_vis_interact.h"
 #include "studio/sim/batch_view.h"
 #include "studio/sim/batched_model.h"
@@ -759,6 +760,21 @@ int SetCamera(const mjModel* m, mjvCamera* camera, int request_idx) {
     camera->fixedcamid = camera_idx;
   }
 
+  return camera_idx;
+}
+
+int AlignCamera(const mjModel* m, mjvCamera* camera, int camera_idx) {
+  if (m == nullptr || camera == nullptr) {
+    return camera_idx;
+  }
+  const int home = m->vis.global.cameraid;
+  if (home >= 0 && home < m->ncam) {
+    return SetCamera(m, camera, home);
+  }
+  mjv_defaultFreeCamera(m, camera);
+  if (camera_idx != kTumbleCameraIdx && camera_idx != kFreeCameraIdx) {
+    return kTumbleCameraIdx;
+  }
   return camera_idx;
 }
 }  // namespace mujoco::studio

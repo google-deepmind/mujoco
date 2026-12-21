@@ -108,6 +108,7 @@ Rendering
 
 Studio
 ^^^^^^
+- Added a top-left viewport overlay with camera selection, align, and visualization toggles.
 - Unified INI settings persistence across C++ Studio and Python ``studio_app``, adding ``--ini_path`` and
   ``--default_ini_path`` CLI flags (and matching ``App::Config``, ``LauncherConfig``, and ``studio_app.Config`` fields)
   and renaming the default user config file from ``~/.mujoco.ini`` to ``~/.mujoco_studio.ini``. Passing an empty

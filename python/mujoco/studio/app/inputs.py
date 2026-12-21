@@ -310,13 +310,16 @@ def handle_camera_select_keyboard_events(
     model: mujoco.MjModel,
     camera: mujoco.MjvCamera,
     ux_state: ux.UxState,
+    align_fn: Callable[[], None] | None = None,
 ) -> bool:
-  """Handles keyboard shortcuts for camera selection.
+  """Handles keyboard shortcuts for camera selection and alignment.
 
   Args:
     model: The MuJoCo model.
     camera: The MuJoCo camera object.
     ux_state: The UX state object.
+    align_fn: Optional callback invoked on Ctrl+A (Cmd+A on macOS) to align the
+      camera.
 
   Returns:
     True if a key was handled, False otherwise.
@@ -326,7 +329,13 @@ def handle_camera_select_keyboard_events(
 
   pressed = imgui.IsKeyChordPressed
 
-  if pressed(imgui.Key.Escape):
+  # Respect shortcut ownership so a focused widget (e.g. Console Ctrl+A) wins.
+  if align_fn is not None and ux.is_chord_just_pressed(
+      int(imgui.Key.A) | int(imgui.Key.Ctrl)
+  ):
+    align_fn()
+    return True
+  elif pressed(imgui.Key.Escape):
     ux_state.camera_index = ux.set_camera(model, camera, ux.TUMBLE_CAMERA_IDX)
     return True
   elif pressed(imgui.Key.LeftBracket):

@@ -503,6 +503,28 @@ void InitUx(py::module_& m) {
       "non-zero Dear ImGui dock IDs.");
 
   m.def(
+      "viewport_overlay_gui",
+      [](const mujoco::python::MjModelWrapper& model,
+         mujoco::python::MjvCameraWrapper& camera, UxState& ux_state,
+         mujoco::python::MjvOptionWrapper& vis_options, mjrDrawMode draw_mode,
+         const std::array<float, 4>& workspace_rect) -> mjrDrawMode {
+        py::gil_scoped_release no_gil;
+        mujoco::studio::ViewportOverlayGui(
+            model.get(), *camera.get(), ux_state.camera_index,
+            vis_options.get(), &draw_mode,
+            ImVec4(workspace_rect[0], workspace_rect[1], workspace_rect[2],
+                   workspace_rect[3]));
+        return draw_mode;
+      },
+      py::arg("model"), py::arg("camera"), py::arg("ux_state"),
+      py::arg("vis_options"), py::arg("draw_mode"), py::arg("workspace_rect"),
+      "Render the viewport overlay (camera/align split pill and quick toggles "
+      "for common visualization flags, modifying vis_options) in the top-left "
+      "corner of workspace_rect (x, y, w, h) as returned by "
+      "configure_docking_layout. Modifies ux_state.camera_index and returns "
+      "the new draw mode.");
+
+  m.def(
       "step_control_gui",
       [](mujoco::studio::StepControl* step_control, UxState& ux_state) {
         py::gil_scoped_release no_gil;
@@ -562,8 +584,7 @@ void InitUx(py::module_& m) {
       "simulation_gui",
       [](py::object model_obj, py::object data_obj,
          mujoco::studio::StepControl* step_control, UxState& ux_state,
-         py::function reset, py::function reload, py::function align,
-         py::function save_keyframe) {
+         py::function reset, py::function reload, py::function save_keyframe) {
         mjModel* model =
             py::cast<mujoco::python::MjModelWrapper&>(model_obj).get();
         mjData* data = py::cast<mujoco::python::MjDataWrapper&>(data_obj).get();
@@ -579,16 +600,15 @@ void InitUx(py::module_& m) {
         ctx.update_threadpool = &ux_state.update_threadpool;
         ctx.reset = [&reset]() { reset(); };
         ctx.reload = [&reload]() { reload(); };
-        ctx.align = [&align]() { align(); };
         ctx.save_keyframe = [&save_keyframe]() { save_keyframe(); };
         mujoco::studio::SimulationGui(ctx);
       },
       py::arg("model"), py::arg("data"), py::arg("step_control"),
       py::arg("ux_state"), py::arg("reset"), py::arg("reload"),
-      py::arg("align"), py::arg("save_keyframe"),
-      "Render the full Simulation panel: reset/reload/align, run/pause, speed, "
-      "the history scrubber, keyframes and thread count. The four callbacks "
-      "are invoked for the corresponding buttons.");
+      py::arg("save_keyframe"),
+      "Render the full Simulation panel: reset/reload, run/pause, speed, the "
+      "history scrubber, keyframes and thread count. The three callbacks are "
+      "invoked for the corresponding buttons.");
 
   m.def(
       "timeline_scrubber_gui",
@@ -685,6 +705,30 @@ void InitUx(py::module_& m) {
       },
       py::arg("model"), py::arg("camera"), py::arg("request_idx"),
       "Set the camera index and update the camera object.");
+
+  m.def(
+      "align_camera",
+      [](const mujoco::python::MjModelWrapper& model,
+         mujoco::python::MjvCameraWrapper& camera, int camera_idx) {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::AlignCamera(model.get(), camera.get(),
+                                           camera_idx);
+      },
+      py::arg("model"), py::arg("camera"), py::arg("camera_idx"),
+      "Recenter the camera on the model's home camera if valid, else the "
+      "default free camera (switching fixed or tracking cameras to tumble). "
+      "Returns the new camera index.");
+
+  m.def(
+      "is_chord_just_pressed",
+      [](int chord) {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::ImGui_IsChordJustPressed(
+            static_cast<ImGuiKeyChord>(chord));
+      },
+      py::arg("chord"),
+      "Returns true if the key chord was just pressed this frame and is not "
+      "owned by an active widget or focused shortcut.");
 
   m.def(
       "set_speed_index",

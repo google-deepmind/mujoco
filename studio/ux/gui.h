@@ -83,6 +83,17 @@ struct DockNodes {
 // Returns the dock node IDs from the standard Studio docking layout.
 DockNodes GetDockNodes();
 
+// Draws the viewport overlay in the top-left corner of `workspace_rect`
+// (x, y, w, h from ConfigureDockingLayout): a camera selector and Align split
+// pill (muted reticle when already aligned, bright once moved) plus quick
+// toggles for common visualization flags (contact points/forces, joints,
+// convex hull, transparency, wireframe, center of mass). Null `vis_options` or
+// `draw_mode` omit their toggles. Returns the height taken from the top of the
+// view so other overlays can sit below it (0 if `model` is null).
+float ViewportOverlayGui(const mjModel* model, mjvCamera& camera, int& camera_index,
+                         mjvOption* vis_options, mjrDrawMode* draw_mode,
+                         const ImVec4& workspace_rect);
+
 // logarithmically spaced real-time slow-down coefficients (percent)
 // clang-format off
 static constexpr std::array<const char*, 31> kPercentRealTime = {
@@ -156,13 +167,12 @@ struct SimulationGuiContext {
   bool* update_threadpool = nullptr;
   std::function<void()> reset;          // reset the physics state
   std::function<void()> reload;         // reload the model
-  std::function<void()> align;          // recenter the camera on the model
   std::function<void()> save_keyframe;  // save active state to key_idx
 };
 
-// The Simulation panel: reset / reload / align, a pause-run toggle, the speed
-// slider, the history scrubber, keyframe controls and the thread count. This is
-// a reusable view over the platform simulation objects; it holds no application
+// The Simulation panel: reset / reload, a pause-run toggle, the speed slider,
+// the history scrubber, keyframe controls and the thread count. This is a
+// reusable view over the platform simulation objects; it holds no application
 // state of its own.
 void SimulationGui(const SimulationGuiContext& ctx);
 
