@@ -276,6 +276,7 @@ def _forward_shim(
     flex_rodedge_vert: wp.array[wp.vec2i],
     flex_rodhinge_map: wp.array[wp.vec2i],
     flex_selfcollide: wp.array[int],
+    flex_shellnum: wp.array[int],
     flex_simple: wp.array[bool],
     flex_size: wp.array[wp.vec3],
     flex_solimp: wp.array[mjwp_types.vec5],
@@ -359,7 +360,9 @@ def _forward_shim(
     has_flex_viscosity: bool,
     has_fluid: bool,
     has_h_perm: bool,
-    has_non_ipc_2d_flex: bool,
+    has_ipc_eligible_flex: bool,
+    has_non_ipc_flex: bool,
+    has_non_ipc_global_flex: bool,
     has_non_simple_flex: bool,
     has_plane_geom: bool,
     has_reducible_flex: bool,
@@ -1113,6 +1116,7 @@ def _forward_shim(
   _m.flex_rodedge_vert = flex_rodedge_vert
   _m.flex_rodhinge_map = flex_rodhinge_map
   _m.flex_selfcollide = flex_selfcollide
+  _m.flex_shellnum = flex_shellnum
   _m.flex_simple = flex_simple
   _m.flex_size = flex_size
   _m.flex_solimp = flex_solimp
@@ -1196,7 +1200,9 @@ def _forward_shim(
   _m.has_flex_viscosity = has_flex_viscosity
   _m.has_fluid = has_fluid
   _m.has_h_perm = has_h_perm
-  _m.has_non_ipc_2d_flex = has_non_ipc_2d_flex
+  _m.has_ipc_eligible_flex = has_ipc_eligible_flex
+  _m.has_non_ipc_flex = has_non_ipc_flex
+  _m.has_non_ipc_global_flex = has_non_ipc_global_flex
   _m.has_non_simple_flex = has_non_simple_flex
   _m.has_plane_geom = has_plane_geom
   _m.has_reducible_flex = has_reducible_flex
@@ -2907,6 +2913,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_rodedge_vert,
       m._impl.flex_rodhinge_map,
       m._impl.flex_selfcollide,
+      m._impl.flex_shellnum,
       m._impl.flex_simple,
       m._impl.flex_size,
       m._impl.flex_solimp,
@@ -2990,7 +2997,9 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_flex_viscosity,
       m._impl.has_fluid,
       m._impl.has_h_perm,
-      m._impl.has_non_ipc_2d_flex,
+      m._impl.has_ipc_eligible_flex,
+      m._impl.has_non_ipc_flex,
+      m._impl.has_non_ipc_global_flex,
       m._impl.has_non_simple_flex,
       m._impl.has_plane_geom,
       m._impl.has_reducible_flex,
@@ -3944,6 +3953,7 @@ def _step_shim(
     flex_node0: wp.array[wp.vec3],
     flex_nodeadr: wp.array[int],
     flex_nodebodyid: wp.array[int],
+    flex_nodeflexid: wp.array[int],
     flex_nodenum: wp.array[int],
     flex_plane_id: wp.array[int],
     flex_plasticadr: wp.array[int],
@@ -3964,6 +3974,7 @@ def _step_shim(
     flex_rodedge_vert: wp.array[wp.vec2i],
     flex_rodhinge_map: wp.array[wp.vec2i],
     flex_selfcollide: wp.array[int],
+    flex_shellnum: wp.array[int],
     flex_simple: wp.array[bool],
     flex_size: wp.array[wp.vec3],
     flex_solimp: wp.array[mjwp_types.vec5],
@@ -4043,6 +4054,7 @@ def _step_shim(
     has_flex_flex_contact: bool,
     has_flex_geom_contact: bool,
     has_flex_ipc: bool,
+    has_flex_ipc_interp: bool,
     has_flex_rod_box: bool,
     has_flex_selfcollide: bool,
     has_flex_snh: bool,
@@ -4050,7 +4062,10 @@ def _step_shim(
     has_flex_viscosity: bool,
     has_fluid: bool,
     has_h_perm: bool,
-    has_non_ipc_2d_flex: bool,
+    has_ipc_eligible_flex: bool,
+    has_ipc_interp_flex: bool,
+    has_non_ipc_flex: bool,
+    has_non_ipc_global_flex: bool,
     has_non_simple_flex: bool,
     has_plane_geom: bool,
     has_reducible_flex: bool,
@@ -4067,10 +4082,23 @@ def _step_shim(
     hfield_ncol: wp.array[int],
     hfield_nrow: wp.array[int],
     hfield_size: wp.array[wp.vec4],
+    ipc_edge: wp.array[wp.vec2i],
+    ipc_edge_tri: wp.array[int],
     ipc_flex_error: int,
+    ipc_fric_max_dof: int,
     ipc_max_nge: int,
     ipc_max_ngv: int,
     ipc_max_pin_dofs: int,
+    ipc_node_emass: wp.array[float],
+    ipc_tet_adr: wp.array[int],
+    ipc_tet_tri: wp.array[wp.vec4i],
+    ipc_tri: wp.array[wp.vec3i],
+    ipc_tri_adr: wp.array[int],
+    ipc_tri_edge: wp.array[wp.vec3i],
+    ipc_vert_cell_hi: wp.array[wp.vec3i],
+    ipc_vert_cell_lo: wp.array[wp.vec3i],
+    ipc_vert_is_surf: wp.array[bool],
+    ipc_vert_varea: wp.array[float],
     is_sparse: bool,
     island_tree_nv: int,
     jnt_actfrclimited: wp.array[bool],
@@ -4810,6 +4838,7 @@ def _step_shim(
   _m.flex_node0 = flex_node0
   _m.flex_nodeadr = flex_nodeadr
   _m.flex_nodebodyid = flex_nodebodyid
+  _m.flex_nodeflexid = flex_nodeflexid
   _m.flex_nodenum = flex_nodenum
   _m.flex_plane_id = flex_plane_id
   _m.flex_plasticadr = flex_plasticadr
@@ -4830,6 +4859,7 @@ def _step_shim(
   _m.flex_rodedge_vert = flex_rodedge_vert
   _m.flex_rodhinge_map = flex_rodhinge_map
   _m.flex_selfcollide = flex_selfcollide
+  _m.flex_shellnum = flex_shellnum
   _m.flex_simple = flex_simple
   _m.flex_size = flex_size
   _m.flex_solimp = flex_solimp
@@ -4909,6 +4939,7 @@ def _step_shim(
   _m.has_flex_flex_contact = has_flex_flex_contact
   _m.has_flex_geom_contact = has_flex_geom_contact
   _m.has_flex_ipc = has_flex_ipc
+  _m.has_flex_ipc_interp = has_flex_ipc_interp
   _m.has_flex_rod_box = has_flex_rod_box
   _m.has_flex_selfcollide = has_flex_selfcollide
   _m.has_flex_snh = has_flex_snh
@@ -4916,7 +4947,10 @@ def _step_shim(
   _m.has_flex_viscosity = has_flex_viscosity
   _m.has_fluid = has_fluid
   _m.has_h_perm = has_h_perm
-  _m.has_non_ipc_2d_flex = has_non_ipc_2d_flex
+  _m.has_ipc_eligible_flex = has_ipc_eligible_flex
+  _m.has_ipc_interp_flex = has_ipc_interp_flex
+  _m.has_non_ipc_flex = has_non_ipc_flex
+  _m.has_non_ipc_global_flex = has_non_ipc_global_flex
   _m.has_non_simple_flex = has_non_simple_flex
   _m.has_plane_geom = has_plane_geom
   _m.has_reducible_flex = has_reducible_flex
@@ -4933,10 +4967,23 @@ def _step_shim(
   _m.hfield_ncol = hfield_ncol
   _m.hfield_nrow = hfield_nrow
   _m.hfield_size = hfield_size
+  _m.ipc_edge = ipc_edge
+  _m.ipc_edge_tri = ipc_edge_tri
   _m.ipc_flex_error = ipc_flex_error
+  _m.ipc_fric_max_dof = ipc_fric_max_dof
   _m.ipc_max_nge = ipc_max_nge
   _m.ipc_max_ngv = ipc_max_ngv
   _m.ipc_max_pin_dofs = ipc_max_pin_dofs
+  _m.ipc_node_emass = ipc_node_emass
+  _m.ipc_tet_adr = ipc_tet_adr
+  _m.ipc_tet_tri = ipc_tet_tri
+  _m.ipc_tri = ipc_tri
+  _m.ipc_tri_adr = ipc_tri_adr
+  _m.ipc_tri_edge = ipc_tri_edge
+  _m.ipc_vert_cell_hi = ipc_vert_cell_hi
+  _m.ipc_vert_cell_lo = ipc_vert_cell_lo
+  _m.ipc_vert_is_surf = ipc_vert_is_surf
+  _m.ipc_vert_varea = ipc_vert_varea
   _m.is_sparse = is_sparse
   _m.island_tree_nv = island_tree_nv
   _m.jnt_actfrclimited = jnt_actfrclimited
@@ -6669,6 +6716,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.flex_node0,
       m.flex_nodeadr,
       m.flex_nodebodyid,
+      m._impl.flex_nodeflexid,
       m.flex_nodenum,
       m._impl.flex_plane_id,
       m._impl.flex_plasticadr,
@@ -6689,6 +6737,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_rodedge_vert,
       m._impl.flex_rodhinge_map,
       m._impl.flex_selfcollide,
+      m._impl.flex_shellnum,
       m._impl.flex_simple,
       m._impl.flex_size,
       m._impl.flex_solimp,
@@ -6768,6 +6817,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_flex_flex_contact,
       m._impl.has_flex_geom_contact,
       m._impl.has_flex_ipc,
+      m._impl.has_flex_ipc_interp,
       m._impl.has_flex_rod_box,
       m._impl.has_flex_selfcollide,
       m._impl.has_flex_snh,
@@ -6775,7 +6825,10 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_flex_viscosity,
       m._impl.has_fluid,
       m._impl.has_h_perm,
-      m._impl.has_non_ipc_2d_flex,
+      m._impl.has_ipc_eligible_flex,
+      m._impl.has_ipc_interp_flex,
+      m._impl.has_non_ipc_flex,
+      m._impl.has_non_ipc_global_flex,
       m._impl.has_non_simple_flex,
       m._impl.has_plane_geom,
       m._impl.has_reducible_flex,
@@ -6792,10 +6845,23 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.hfield_ncol,
       m.hfield_nrow,
       m.hfield_size,
+      m._impl.ipc_edge,
+      m._impl.ipc_edge_tri,
       m._impl.ipc_flex_error,
+      m._impl.ipc_fric_max_dof,
       m._impl.ipc_max_nge,
       m._impl.ipc_max_ngv,
       m._impl.ipc_max_pin_dofs,
+      m._impl.ipc_node_emass,
+      m._impl.ipc_tet_adr,
+      m._impl.ipc_tet_tri,
+      m._impl.ipc_tri,
+      m._impl.ipc_tri_adr,
+      m._impl.ipc_tri_edge,
+      m._impl.ipc_vert_cell_hi,
+      m._impl.ipc_vert_cell_lo,
+      m._impl.ipc_vert_is_surf,
+      m._impl.ipc_vert_varea,
       m._impl.is_sparse,
       m._impl.island_tree_nv,
       m.jnt_actfrclimited,

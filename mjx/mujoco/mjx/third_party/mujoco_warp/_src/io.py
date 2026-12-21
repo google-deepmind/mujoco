@@ -835,6 +835,31 @@ def _has_flex_ipc(mjm: mujoco.MjModel) -> bool:
   return bool(_MUJOCO_4_1_1 and mjm.nflex > 0 and np.any(mjm.flex_ipc != 0))
 
 
+def _ipc_supported_mask(mjm: mujoco.MjModel) -> np.ndarray:
+  """Returns boolean mask of flexes supported by MJWarp IPC."""
+  if mjm.nflex == 0:
+    return np.zeros(0, dtype=bool)
+  return ((mjm.flex_dim == 2) & ((mjm.flex_interp == 0) | (mjm.flex_interp == 1))) | (
+    (mjm.flex_dim == 3) & (mjm.flex_interp == 1) & (mjm.flex_shellnum > 0) & (mjm.flex_bvhadr >= 0)
+  )
+
+
+def _ipc_nsurf_tri(mjm: mujoco.MjModel) -> int:
+  """Returns IPC surface triangle count across active supported IPC flexes (0 if IPC inactive)."""
+  if mjm.nflex == 0:
+    return 0
+  is_global = bool(mjm.opt.enableflags & mujoco.mjtEnableBit.mjENBL_IPC)
+  has_per_flex = _has_flex_ipc(mjm)
+  if not (is_global or has_per_flex):
+    return 0
+  mask = _ipc_supported_mask(mjm)
+  if not is_global:
+    mask = mask & (mjm.flex_ipc != 0)
+  if not np.any(mask):
+    return 0
+  return int(mjm.flex_elemnum[mask & (mjm.flex_dim == 2)].sum() + mjm.flex_shellnum[mask & (mjm.flex_dim == 3)].sum())
+
+
 def _check_capstan(mjm: mujoco.MjModel):
   """Raises NotImplementedError for capstan friction features that are not supported."""
   if mjm.opt.noslip_iterations > 0 and not (mjm.opt.enableflags & types.EnableBit.PRIMALNOSLIP):
@@ -1191,41 +1216,92 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     if (mjm.geom_type == mujoco.mjtGeom.mjGEOM_HFIELD).any():
       raise NotImplementedError("Flex-HField collision is not implemented.")
     is_discrete = mjm.opt.integrator == mujoco.mjtIntegrator.mjINT_DISCRETE
+    ipc_supported_mask = _ipc_supported_mask(mjm)
+    ipc_active_mask = is_ipc_global | flex_ipc_mask
     if np.any((mjm.flex_rigid != 0) & ~((is_ipc or is_discrete) & (mjm.flex_dim == 2))):
       raise NotImplementedError("Rigid flexes are not implemented.")
     # TODO(team): skip volumetric element pairs sharing a grid node, as in mjc_ElemSharedNode
-    if np.any((mjm.flex_interp > 0) & (mjm.flex_selfcollide != 0) & ((mjm.flex_contype & mjm.flex_conaffinity) != 0)):
+    ipc_trilin_active = (mjm.flex_interp == 1) & ipc_active_mask & ipc_supported_mask
+    if np.any(
+      (mjm.flex_interp > 0)
+      & (mjm.flex_selfcollide != 0)
+      & ((mjm.flex_contype & mjm.flex_conaffinity) != 0)
+      & ~ipc_trilin_active
+    ):
       raise NotImplementedError("Self-collision of interpolated flexes (dof=trilinear or quadratic) is not implemented.")
-    if has_flex_ipc and np.any(flex_ipc_mask & (mjm.flex_dim != 2)):
-      raise NotImplementedError("IPC mode: per-flex ipc is only supported for 2D flexes.")
+    ipc_validate_mask = (mjm.flex_dim == 2) | (
+      (mjm.flex_dim == 3) & (mjm.flex_interp != 0) & (mjm.flex_shellnum > 0) & (mjm.flex_bvhadr >= 0)
+    )
+    if has_flex_ipc and np.any(flex_ipc_mask & ~ipc_validate_mask):
+      raise NotImplementedError("IPC mode: per-flex ipc is only supported for 2D flexes and 3D trilinear flexes.")
 
     def _validate_ipc_flexes(active_mask: np.ndarray) -> tuple[int, int]:
       err = 0
       max_pin = 0
-      nvertbody = np.bincount(mjm.flex_vertbodyid[mjm.flex_vertbodyid >= 0], minlength=mjm.nbody)
+      nvertbody = np.zeros(mjm.nbody, dtype=np.int32)
+      nnodebody = np.zeros(mjm.nbody, dtype=np.int32)
+      for fi in range(mjm.nflex):
+        if mjm.flex_interp[fi] == 0:
+          va = int(mjm.flex_vertadr[fi])
+          vn = int(mjm.flex_vertnum[fi])
+          for vg in range(va, va + vn):
+            vb = int(mjm.flex_vertbodyid[vg])
+            if vb >= 0:
+              nvertbody[int(mjm.body_weldid[vb])] += 1
+        else:
+          na = int(mjm.flex_nodeadr[fi])
+          nn = int(mjm.flex_nodenum[fi])
+          for ng in range(na, na + nn):
+            nb = int(mjm.flex_nodebodyid[ng])
+            if nb >= 0:
+              nnodebody[int(mjm.body_weldid[nb])] += 1
       isflexvert_body = np.zeros(mjm.nbody, dtype=bool)
       free_vert = np.zeros(mjm.nflexvert, dtype=bool)
+      free_node = np.zeros(mjm.nflexnode, dtype=bool)
       flex_vert_3d = mjm.flex_vert.reshape(-1, 3) if mjm.flex_vert.size >= 3 * mjm.nflexvert else None
+      flex_node_3d = mjm.flex_node.reshape(-1, 3) if mjm.flex_node.size >= 3 * mjm.nflexnode else None
       for fi in range(mjm.nflex):
         if not active_mask[fi]:
           continue
-        va = int(mjm.flex_vertadr[fi])
-        vn = int(mjm.flex_vertnum[fi])
         centered = bool(mjm.flex_centered[fi])
-        for vg in range(va, va + vn):
-          bid = int(mjm.flex_vertbodyid[vg])
-          if bid < 0:
-            continue
-          ja = int(mjm.body_jntadr[bid])
-          at_origin = centered or (flex_vert_3d is not None and np.all(flex_vert_3d[vg] == 0.0))
-          if (
-            int(mjm.body_jntnum[bid]) == 3
-            and np.all(mjm.jnt_type[ja : ja + 3] == mujoco.mjtJoint.mjJNT_SLIDE)
-            and nvertbody[bid] == 1
-            and at_origin
-          ):
-            free_vert[vg] = True
-            isflexvert_body[bid] = True
+        if mjm.flex_interp[fi] == 1:
+          na = int(mjm.flex_nodeadr[fi])
+          nn = int(mjm.flex_nodenum[fi])
+          for ng in range(na, na + nn):
+            nbid = int(mjm.flex_nodebodyid[ng])
+            if nbid <= 0:
+              continue
+            t = int(mjm.body_treeid[nbid])
+            at_origin = centered or (flex_node_3d is not None and np.all(flex_node_3d[ng] == 0.0))
+            if (
+              _flex_body_simple(mjm, nbid)
+              and int(mjm.body_weldid[nbid]) == nbid
+              and t >= 0
+              and int(mjm.tree_dofnum[t]) == 3
+              and nnodebody[nbid] == 1
+              and nvertbody[nbid] == 0
+              and at_origin
+            ):
+              free_node[ng] = True
+              isflexvert_body[nbid] = True
+        elif mjm.flex_interp[fi] == 0:
+          va = int(mjm.flex_vertadr[fi])
+          vn = int(mjm.flex_vertnum[fi])
+          for vg in range(va, va + vn):
+            bid = int(mjm.flex_vertbodyid[vg])
+            if bid < 0:
+              continue
+            ja = int(mjm.body_jntadr[bid])
+            at_origin = centered or (flex_vert_3d is not None and np.all(flex_vert_3d[vg] == 0.0))
+            if (
+              int(mjm.body_jntnum[bid]) == 3
+              and np.all(mjm.jnt_type[ja : ja + 3] == mujoco.mjtJoint.mjJNT_SLIDE)
+              and nvertbody[bid] == 1
+              and nnodebody[bid] == 0
+              and at_origin
+            ):
+              free_vert[vg] = True
+              isflexvert_body[bid] = True
       isartictree = np.zeros(mjm.ntree, dtype=bool)
       for b in range(1, mjm.nbody):
         if int(mjm.body_dofnum[b]) > 0 and not isflexvert_body[b]:
@@ -1233,42 +1309,69 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
       for fi in range(mjm.nflex):
         if not active_mask[fi] or err:
           continue
-        if mjm.flex_interp[fi] != 0:
+        if int(mjm.flex_interp[fi]) not in (0, 1):
           err = 3
           break
         # TODO(team): remove once mujoco >= 4.1.1 is required.
         if _MUJOCO_4_1_1 and mjm.flex_adhesion[fi] > 0:
           err = 4
           break
-        va = int(mjm.flex_vertadr[fi])
-        vn = int(mjm.flex_vertnum[fi])
-        for vg in range(va, va + vn):
-          b = int(mjm.flex_vertbodyid[vg])
-          if b < 0:
-            continue
-          t = int(mjm.body_treeid[b]) if b > 0 else -1
-          if free_vert[vg]:
-            if t >= 0 and isartictree[t]:
-              err = 1
-              break
-          elif b > 0 and t >= 0 and isartictree[t]:
-            curr = b
-            chain_dofs = 0
-            while curr > 0:
-              ja = int(mjm.body_jntadr[curr])
-              jn = int(mjm.body_jntnum[curr])
-              if np.any(mjm.jnt_type[ja : ja + jn] != mujoco.mjtJoint.mjJNT_SLIDE):
-                err = 2
+        if mjm.flex_interp[fi] == 1:
+          na = int(mjm.flex_nodeadr[fi])
+          nn = int(mjm.flex_nodenum[fi])
+          for ng in range(na, na + nn):
+            b = int(mjm.flex_nodebodyid[ng])
+            if b < 0:
+              continue
+            t = int(mjm.body_treeid[b]) if b > 0 else -1
+            if free_node[ng]:
+              if t >= 0 and isartictree[t]:
+                err = 1
                 break
-              chain_dofs += int(mjm.body_dofnum[curr])
-              curr = int(mjm.body_parentid[curr])
-            max_pin = max(max_pin, chain_dofs)
-            if err:
-              break
+            elif b > 0 and t >= 0 and isartictree[t]:
+              curr = b
+              chain_dofs = 0
+              while curr > 0:
+                ja = int(mjm.body_jntadr[curr])
+                jn = int(mjm.body_jntnum[curr])
+                if np.any(mjm.jnt_type[ja : ja + jn] != mujoco.mjtJoint.mjJNT_SLIDE):
+                  err = 2
+                  break
+                chain_dofs += int(mjm.body_dofnum[curr])
+                curr = int(mjm.body_parentid[curr])
+              max_pin = max(max_pin, chain_dofs)
+              if err:
+                break
+        else:
+          va = int(mjm.flex_vertadr[fi])
+          vn = int(mjm.flex_vertnum[fi])
+          for vg in range(va, va + vn):
+            b = int(mjm.flex_vertbodyid[vg])
+            if b < 0:
+              continue
+            t = int(mjm.body_treeid[b]) if b > 0 else -1
+            if free_vert[vg]:
+              if t >= 0 and isartictree[t]:
+                err = 1
+                break
+            elif b > 0 and t >= 0 and isartictree[t]:
+              curr = b
+              chain_dofs = 0
+              while curr > 0:
+                ja = int(mjm.body_jntadr[curr])
+                jn = int(mjm.body_jntnum[curr])
+                if np.any(mjm.jnt_type[ja : ja + jn] != mujoco.mjtJoint.mjJNT_SLIDE):
+                  err = 2
+                  break
+                chain_dofs += int(mjm.body_dofnum[curr])
+                curr = int(mjm.body_parentid[curr])
+              max_pin = max(max_pin, chain_dofs)
+              if err:
+                break
       return err, max_pin
 
-    if np.any(mjm.flex_dim == 2):
-      ipc_flex_error, ipc_max_pin_dofs = _validate_ipc_flexes(mjm.flex_dim == 2)
+    if np.any(ipc_validate_mask):
+      ipc_flex_error, ipc_max_pin_dofs = _validate_ipc_flexes(ipc_validate_mask)
       if is_ipc_global and ipc_flex_error:
         exc = NotImplementedError if ipc_flex_error >= 3 else ValueError
         raise exc(types.IPC_FLEX_ERRORS[ipc_flex_error])
@@ -1278,6 +1381,8 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
           exc = NotImplementedError if per_flex_err >= 3 else ValueError
           raise exc(types.IPC_FLEX_ERRORS[per_flex_err])
         ipc_max_pin_dofs = max(ipc_max_pin_dofs, per_flex_pin)
+  else:
+    ipc_supported_mask = np.zeros(0, dtype=bool)
   m.ipc_flex_error = ipc_flex_error
   m.ipc_max_pin_dofs = ipc_max_pin_dofs
   ipc_max_ngv = 0
@@ -1507,7 +1612,11 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.has_1d_flex = bool(mjm.nflex > 0 and np.any(mjm.flex_dim == 1))
   m.has_2d_flex = bool(mjm.nflex > 0 and np.any(mjm.flex_dim == 2))
   m.has_flex_ipc = has_flex_ipc
-  m.has_non_ipc_2d_flex = bool(mjm.nflex > 0 and np.any((mjm.flex_dim == 2) & ~flex_ipc_mask))
+  m.has_ipc_eligible_flex = bool(mjm.nflex > 0 and np.any(ipc_supported_mask))
+  m.has_ipc_interp_flex = bool(mjm.nflex > 0 and np.any(ipc_supported_mask & (mjm.flex_interp == 1)))
+  m.has_flex_ipc_interp = bool(mjm.nflex > 0 and np.any(ipc_supported_mask & flex_ipc_mask & (mjm.flex_interp == 1)))
+  m.has_non_ipc_flex = bool(mjm.nflex > 0 and np.any(~flex_ipc_mask))
+  m.has_non_ipc_global_flex = bool(mjm.nflex > 0 and np.any(~ipc_supported_mask))
   m.has_3d_flex = bool(mjm.nflex > 0 and np.any(mjm.flex_dim == 3))
   flex_reducible = (mjm.flex_rigid != 0) | (mjm.flex_interp != 0) if mjm.nflex > 0 else np.zeros(0, dtype=bool)
   m.has_reducible_flex = bool(np.any(flex_reducible))
@@ -2255,11 +2364,337 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.flex_edgeflexid = flex_edgeflexid
   m.flex_shellflexid = flex_shellflexid
   m.flex_vertflexid = flex_vertflexid
+  flex_nodeflexid = np.zeros(mjm.nflexnode, dtype=np.int32)
+  for fi in range(mjm.nflex):
+    na = int(mjm.flex_nodeadr[fi])
+    nn = int(mjm.flex_nodenum[fi])
+    if nn > 0:
+      flex_nodeflexid[na : na + nn] = fi
+  m.flex_nodeflexid = flex_nodeflexid
   m.flex_shelladr = flex_shelladr
   m.flex_efcnum = flex_efcnum
   m.flex_efcnnz = flex_efcnnz
   m.flexedge_efcadr = flexedge_efcadr
   m.flexedge_efcnnzadr = flexedge_efcnnzadr
+
+  # Precompute unified IPC surface topology (2D elements + 3D boundary shells) and trilinear metadata.
+  ipc_tri_adr = np.full(mjm.nflex, -1, dtype=np.int32)
+  ipc_tri_num = np.zeros(mjm.nflex, dtype=np.int32)
+  ipc_edge_adr_local = np.full(mjm.nflex, -1, dtype=np.int32)
+  ipc_edge_num_local = np.zeros(mjm.nflex, dtype=np.int32)
+  ipc_tet_adr = np.full(mjm.nflex, -1, dtype=np.int32)
+  ipc_vert_is_surf = np.zeros(mjm.nflexvert, dtype=bool)
+  ipc_tris_list: list[tuple[int, int, int]] = []
+  ipc_tri_edge_list: list[tuple[int, int, int]] = []
+  ipc_edges_list: list[tuple[int, int]] = []
+  ipc_tet_tri_list: list[tuple[int, int, int, int]] = []
+  _tet_faces = ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3))
+  for fi in range(mjm.nflex):
+    if not ipc_supported_mask[fi]:
+      continue
+    va = int(mjm.flex_vertadr[fi])
+    vn = int(mjm.flex_vertnum[fi])
+    tri_off = len(ipc_tris_list)
+    edge_off = len(ipc_edges_list)
+    ipc_edge_adr_local[fi] = edge_off
+    if int(mjm.flex_dim[fi]) == 2:
+      ipc_vert_is_surf[va : va + vn] = True
+      ne = int(mjm.flex_elemnum[fi])
+      ed_base = int(mjm.flex_elemdataadr[fi])
+      ipc_tri_adr[fi] = tri_off
+      ipc_tri_num[fi] = ne
+      for e in range(ne):
+        t0 = va + int(mjm.flex_elem[ed_base + 3 * e + 0])
+        t1 = va + int(mjm.flex_elem[ed_base + 3 * e + 1])
+        t2 = va + int(mjm.flex_elem[ed_base + 3 * e + 2])
+        ipc_tris_list.append((t0, t1, t2))
+      ee_adr = int(mjm.flex_elemedgeadr[fi])
+      if ee_adr >= 0 and mjm.flex_elemedge.size > 0:
+        nedge_f = int(mjm.flex_edgenum[fi])
+        eadr_f = int(mjm.flex_edgeadr[fi])
+        for ei in range(nedge_f):
+          u = va + int(mjm.flex_edge[eadr_f + ei, 0])
+          v = va + int(mjm.flex_edge[eadr_f + ei, 1])
+          ipc_edges_list.append((u, v))
+        for e in range(ne):
+          e0 = edge_off + int(mjm.flex_elemedge[ee_adr + 3 * e + 0])
+          e1 = edge_off + int(mjm.flex_elemedge[ee_adr + 3 * e + 1])
+          e2 = edge_off + int(mjm.flex_elemedge[ee_adr + 3 * e + 2])
+          ipc_tri_edge_list.append((e0, e1, e2))
+      else:
+        edge_map: dict[tuple[int, int], int] = {}
+        for e in range(ne):
+          tri_v = ipc_tris_list[tri_off + e]
+          te = [0, 0, 0]
+          for j in range(3):
+            u, v = tri_v[j], tri_v[(j + 1) % 3]
+            key = (u, v) if u < v else (v, u)
+            eid = edge_map.get(key)
+            if eid is None:
+              eid = len(ipc_edges_list)
+              edge_map[key] = eid
+              ipc_edges_list.append(key)
+            te[j] = eid
+          ipc_tri_edge_list.append((te[0], te[1], te[2]))
+    else:
+      # 3D trilinear flex: boundary surface is flex_shell, mapped from boundary tets (elemlayer == 0)
+      ns = int(mjm.flex_shellnum[fi])
+      sbase = int(mjm.flex_shelldataadr[fi])
+      ipc_tri_adr[fi] = tri_off
+      ipc_tri_num[fi] = ns
+      face_map: dict[tuple[int, int, int], int] = {}
+      edge_map_3d: dict[tuple[int, int], int] = {}
+      for s in range(ns):
+        a = int(mjm.flex_shell[sbase + 3 * s + 0])
+        b = int(mjm.flex_shell[sbase + 3 * s + 1])
+        c = int(mjm.flex_shell[sbase + 3 * s + 2])
+        ga, gb, gc = va + a, va + b, va + c
+        ipc_vert_is_surf[ga] = True
+        ipc_vert_is_surf[gb] = True
+        ipc_vert_is_surf[gc] = True
+        tri_id = tri_off + s
+        ipc_tris_list.append((ga, gb, gc))
+        face_map[tuple(sorted((a, b, c)))] = tri_id
+        sv = (ga, gb, gc)
+        te = [0, 0, 0]
+        for j in range(3):
+          u, v = sv[j], sv[(j + 1) % 3]
+          key = (u, v) if u < v else (v, u)
+          eid = edge_map_3d.get(key)
+          if eid is None:
+            eid = len(ipc_edges_list)
+            edge_map_3d[key] = eid
+            ipc_edges_list.append(key)
+          te[j] = eid
+        ipc_tri_edge_list.append((te[0], te[1], te[2]))
+      # Map each tet to its 0..4 boundary shell triangles (matching C buildDim3Surf)
+      ne = int(mjm.flex_elemnum[fi])
+      eadr = int(mjm.flex_elemadr[fi])
+      ed_base = int(mjm.flex_elemdataadr[fi])
+      ipc_tet_adr[fi] = len(ipc_tet_tri_list)
+      for e in range(ne):
+        if int(mjm.flex_elemlayer[eadr + e]) != 0:
+          ipc_tet_tri_list.append((-1, -1, -1, -1))
+          continue
+        tv = (
+          int(mjm.flex_elem[ed_base + 4 * e + 0]),
+          int(mjm.flex_elem[ed_base + 4 * e + 1]),
+          int(mjm.flex_elem[ed_base + 4 * e + 2]),
+          int(mjm.flex_elem[ed_base + 4 * e + 3]),
+        )
+        matched = [-1, -1, -1, -1]
+        cnt = 0
+        for f0, f1, f2 in _tet_faces:
+          tid = face_map.get(tuple(sorted((tv[f0], tv[f1], tv[f2]))))
+          if tid is not None:
+            matched[cnt] = tid
+            cnt += 1
+        ipc_tet_tri_list.append((matched[0], matched[1], matched[2], matched[3]))
+    ipc_edge_num_local[fi] = len(ipc_edges_list) - edge_off
+
+  nipctri = len(ipc_tris_list)
+  nipcedge = len(ipc_edges_list)
+  nipctet = len(ipc_tet_tri_list)
+  ipc_tri_arr = np.array(ipc_tris_list, dtype=np.int32).reshape(nipctri, 3)
+  ipc_tri_edge_arr = np.array(ipc_tri_edge_list, dtype=np.int32).reshape(nipctri, 3)
+  ipc_edge_arr = np.array(ipc_edges_list, dtype=np.int32).reshape(nipcedge, 2)
+  ipc_edge_tri = np.full(nipcedge, 1 << 30, dtype=np.int32)
+  if nipctri > 0:
+    tids = np.repeat(np.arange(nipctri, dtype=np.int32), 3)
+    np.minimum.at(ipc_edge_tri, ipc_tri_edge_arr.ravel(), tids)
+  m.ipc_tri_adr = ipc_tri_adr
+  m.ipc_tri = ipc_tri_arr
+  m.ipc_tri_edge = ipc_tri_edge_arr
+  m.ipc_edge = ipc_edge_arr
+  m.ipc_edge_tri = ipc_edge_tri
+  m.ipc_vert_is_surf = ipc_vert_is_surf
+  m.ipc_tet_adr = ipc_tet_adr
+  m.ipc_tet_tri = np.array(ipc_tet_tri_list, dtype=np.int32).reshape(nipctet, 4)
+
+  # Precompute trilinear IPC self-collision cell ranges, rest boundary dual areas, and node elastic mass floor.
+  if m.has_ipc_interp_flex:
+    ipc_vert_cell_lo = np.zeros((mjm.nflexvert, 3), dtype=np.int32)
+    ipc_vert_cell_hi = np.zeros((mjm.nflexvert, 3), dtype=np.int32)
+    ipc_vert_varea = np.zeros(mjm.nflexvert, dtype=np.float32)
+    ipc_node_emass = np.zeros(mjm.nflexnode, dtype=np.float32)
+    vert0_3d = mjm.flex_vert0.reshape(-1, 3)
+    emass_scale = types.IPC_ELASTIC_MU_SCALE / (3.0 * types.FLEXCONTACT_OMEGA2)
+    for fi in range(mjm.nflex):
+      if not (ipc_supported_mask[fi] and int(mjm.flex_interp[fi]) == 1):
+        continue
+      va = int(mjm.flex_vertadr[fi])
+      vn = int(mjm.flex_vertnum[fi])
+      cx, cy, cz = int(mjm.flex_cellnum[fi, 0]), int(mjm.flex_cellnum[fi, 1]), int(mjm.flex_cellnum[fi, 2])
+      cn_vec = np.array([cx, cy, cz], dtype=np.float64)
+      cn_max = np.array([cx - 1, cy - 1, cz - 1], dtype=np.int32)
+      # Cell ranges (matches C mjc_vertCellRange)
+      coords = vert0_3d[va : va + vn]
+      u = coords * cn_vec
+      eps = 1e-6 * cn_vec
+      lo = np.clip(np.floor(u - eps).astype(np.int32), 0, cn_max)
+      hi = np.clip(np.floor(u + eps).astype(np.int32), 0, cn_max)
+      vcells = mjm.flex_vertcell[va : va + vn]
+      base_ijk = np.clip(np.floor(u).astype(np.int32), 0, cn_max)
+      base_cell = base_ijk[:, 0] * (cy * cz) + base_ijk[:, 1] * cz + base_ijk[:, 2]
+      redir = (vcells >= 0) & (vcells != base_cell)
+      if np.any(redir):
+        rc = vcells[redir]
+        rijk = np.stack([rc // (cy * cz), (rc // cz) % cy, rc % cz], axis=-1).astype(np.int32)
+        lo[redir] = rijk
+        hi[redir] = rijk
+      ipc_vert_cell_lo[va : va + vn] = lo
+      ipc_vert_cell_hi[va : va + vn] = hi
+      # Rest boundary dual area in normalized flex_vert0 coordinates (matches C ipc_flexVertArea physical=0)
+      t_off = int(ipc_tri_adr[fi])
+      t_num = int(ipc_tri_num[fi])
+      if t_num > 0:
+        tris = ipc_tri_arr[t_off : t_off + t_num]
+        ab = vert0_3d[tris[:, 1]] - vert0_3d[tris[:, 0]]
+        ac = vert0_3d[tris[:, 2]] - vert0_3d[tris[:, 0]]
+        a3 = (np.linalg.norm(np.cross(ab, ac), axis=-1) / 6.0).astype(np.float32)
+        np.add.at(ipc_vert_varea, tris[:, 0], a3)
+        np.add.at(ipc_vert_varea, tris[:, 1], a3)
+        np.add.at(ipc_vert_varea, tris[:, 2], a3)
+      # Node elastic stiffness mass floor (matches C ipc_flexNodeElasticMass)
+      if int(mjm.flex_edgeequality[fi]) != 3 and not mjm.flex_rigid[fi] and _flex_has_stiffness(mjm, fi):
+        sadr = int(mjm.flex_stiffnessadr[fi])
+        ny_g = cy + 1
+        nz_g = cz + 1
+        nelem = cx * cy * cz
+        dim_e = 24  # 3 * (1 + 1)^3
+        na = int(mjm.flex_nodeadr[fi])
+        K_f = mjm.flex_stiffness[sadr : sadr + nelem * dim_e * dim_e].reshape(nelem, dim_e, dim_e)
+        diag = np.diagonal(K_f, axis1=1, axis2=2).reshape(nelem, 8, 3)
+        traces = -diag.sum(axis=-1)
+        active_e = K_f[:, 0, 0] != 0.0
+        for fe in np.nonzero(active_e)[0]:
+          fe_i = int(fe)
+          ci = fe_i // (cy * cz)
+          cj = (fe_i // cz) % cy
+          ck = fe_i % cz
+          local = 0
+          for li in range(2):
+            gi_off = (ci + li) * ny_g * nz_g
+            for lj in range(2):
+              gj_off = gi_off + (cj + lj) * nz_g + ck
+              for lk in range(2):
+                tr = float(traces[fe_i, local])
+                if tr > 0.0:
+                  ipc_node_emass[na + gj_off + lk] += emass_scale * tr
+                local += 1
+    m.ipc_vert_cell_lo = ipc_vert_cell_lo
+    m.ipc_vert_cell_hi = ipc_vert_cell_hi
+    m.ipc_vert_varea = ipc_vert_varea
+    m.ipc_node_emass = ipc_node_emass
+  else:
+    m.ipc_vert_cell_lo = np.zeros((0, 3), dtype=np.int32)
+    m.ipc_vert_cell_hi = np.zeros((0, 3), dtype=np.int32)
+    m.ipc_vert_varea = np.zeros(0, dtype=np.float32)
+    m.ipc_node_emass = np.zeros(0, dtype=np.float32)
+
+  # Compute tight deduplicated per-pair DOF upper bound for IPC friction rows when trilinear flexes exist.
+  if m.has_ipc_interp_flex and mjm.nv > 0:
+    def _body_chain_dofs(b: int) -> frozenset[int]:
+      dofs: list[int] = []
+      curr = b
+      while curr > 0:
+        da = int(mjm.body_dofadr[curr])
+        dn = int(mjm.body_dofnum[curr])
+        dofs.extend(range(da, da + dn))
+        curr = int(mjm.body_parentid[curr])
+      return frozenset(dofs)
+
+    vert0_3d_f = mjm.flex_vert0.reshape(-1, 3)
+    flex_dofs: list[frozenset[int]] = [frozenset() for _ in range(mjm.nflex)]
+    m1_dofs = [0] * mjm.nflex
+    m2_dofs = [0] * mjm.nflex
+    m3_dofs = [0] * mjm.nflex
+    for fi in range(mjm.nflex):
+      if not ipc_supported_mask[fi]:
+        continue
+      if int(mjm.flex_interp[fi]) == 0:
+        va = int(mjm.flex_vertadr[fi])
+        vn = int(mjm.flex_vertnum[fi])
+        all_d: set[int] = set()
+        vmax = 0
+        for vg in range(va, va + vn):
+          vb = int(mjm.flex_vertbodyid[vg])
+          if vb > 0:
+            ds = _body_chain_dofs(vb)
+            all_d.update(ds)
+            if len(ds) > vmax:
+              vmax = len(ds)
+        flex_dofs[fi] = frozenset(all_d)
+        m1_dofs[fi] = min(len(all_d), vmax)
+        m2_dofs[fi] = min(len(all_d), 2 * vmax)
+        m3_dofs[fi] = min(len(all_d), 3 * vmax)
+      else:
+        na = int(mjm.flex_nodeadr[fi])
+        nn = int(mjm.flex_nodenum[fi])
+        cx, cy, cz = int(mjm.flex_cellnum[fi, 0]), int(mjm.flex_cellnum[fi, 1]), int(mjm.flex_cellnum[fi, 2])
+        ny_g, nz_g = cy + 1, cz + 1
+        ndofs = [
+          _body_chain_dofs(int(mjm.flex_nodebodyid[na + i])) if int(mjm.flex_nodebodyid[na + i]) > 0 else frozenset()
+          for i in range(nn)
+        ]
+        all_d = set().union(*ndofs) if ndofs else set()
+        flex_dofs[fi] = frozenset(all_d)
+        ncell = cx * cy * cz
+        if ncell == 1:
+          m1_dofs[fi] = m2_dofs[fi] = m3_dofs[fi] = len(all_d)
+        else:
+          cell_dofs: list[frozenset[int]] = []
+          for ci in range(cx):
+            for cj in range(cy):
+              for ck in range(cz):
+                base = (ci * ny_g + cj) * nz_g + ck
+                cd: set[int] = set()
+                for li in range(2):
+                  for lj in range(2):
+                    for lk in range(2):
+                      cd.update(ndofs[base + (li * ny_g + lj) * nz_g + lk])
+                cell_dofs.append(frozenset(cd))
+          va = int(mjm.flex_vertadr[fi])
+          vn = int(mjm.flex_vertnum[fi])
+          coords = vert0_3d_f[va : va + vn]
+          ci_v = np.clip(np.floor(coords[:, 0] * cx).astype(np.int32), 0, cx - 1)
+          cj_v = np.clip(np.floor(coords[:, 1] * cy).astype(np.int32), 0, cy - 1)
+          ck_v = np.clip(np.floor(coords[:, 2] * cz).astype(np.int32), 0, cz - 1)
+          vcell_f = ci_v * (cy * cz) + cj_v * cz + ck_v
+          vc_raw = mjm.flex_vertcell[va : va + vn]
+          vcell_f = np.where(vc_raw >= 0, vc_raw, vcell_f)
+          m1_dofs[fi] = max((len(cd) for cd in cell_dofs), default=0)
+          e_off = int(ipc_edge_adr_local[fi])
+          e_num = int(ipc_edge_num_local[fi])
+          m2 = m1_dofs[fi]
+          for ei in range(e_off, e_off + e_num):
+            u, v = int(ipc_edge_arr[ei, 0]) - va, int(ipc_edge_arr[ei, 1]) - va
+            m2 = max(m2, len(cell_dofs[int(vcell_f[u])] | cell_dofs[int(vcell_f[v])]))
+          m2_dofs[fi] = min(len(all_d), m2)
+          t_off = int(ipc_tri_adr[fi])
+          t_num = int(ipc_tri_num[fi])
+          m3 = m2_dofs[fi]
+          for ti in range(t_off, t_off + t_num):
+            a, b, c = int(ipc_tri_arr[ti, 0]) - va, int(ipc_tri_arr[ti, 1]) - va, int(ipc_tri_arr[ti, 2]) - va
+            m3 = max(m3, len(cell_dofs[int(vcell_f[a])] | cell_dofs[int(vcell_f[b])] | cell_dofs[int(vcell_f[c])]))
+          m3_dofs[fi] = min(len(all_d), m3)
+    fric_bound = 1
+    sup_ids = [fi for fi in range(mjm.nflex) if ipc_supported_mask[fi]]
+    for idx1, f1 in enumerate(sup_ids):
+      fric_bound = max(fric_bound, m3_dofs[f1])
+      if mjm.flex_selfcollide[f1] != 0 and (int(mjm.flex_contype[f1]) & int(mjm.flex_conaffinity[f1])) != 0:
+        fric_bound = max(fric_bound, min(len(flex_dofs[f1]), max(m1_dofs[f1] + m3_dofs[f1], 2 * m2_dofs[f1])))
+      for f2 in sup_ids[idx1 + 1 :]:
+        if (
+          (int(mjm.flex_contype[f1]) & int(mjm.flex_conaffinity[f2])) != 0
+          or (int(mjm.flex_contype[f2]) & int(mjm.flex_conaffinity[f1])) != 0
+        ):
+          union_sz = len(flex_dofs[f1] | flex_dofs[f2])
+          pair_max = max(m1_dofs[f1] + m3_dofs[f2], m3_dofs[f1] + m1_dofs[f2], m2_dofs[f1] + m2_dofs[f2])
+          fric_bound = max(fric_bound, min(union_sz, pair_max))
+    m.ipc_fric_max_dof = max(1, min(int(mjm.nv), fric_bound))
+  else:
+    m.ipc_fric_max_dof = max(1, min(int(mjm.nv), 4 * max(3, ipc_max_pin_dofs))) if mjm.nv > 0 else 1
 
   # flex bvh nodes are the dynamic bvh nodes, stored after the static (body) nodes
   flex_bvhflexid = np.zeros(mjm.nbvhdynamic, dtype=np.int32)
@@ -2738,6 +3173,11 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
       "nflexplane": len(m.flex_plane_id),
       "nflexgeom": len(m.flex_geom_id),
       "nflexbvhleaf": len(m.flex_bvh_leaf),
+      "nipctri": len(m.ipc_tri),
+      "nipcedge": len(m.ipc_edge),
+      "nipctet": len(m.ipc_tet_tri),
+      "nipcinterpvert": len(m.ipc_vert_cell_lo),
+      "nipcinterpnode": len(m.ipc_node_emass),
     }
   )
   for f in dataclasses.fields(types.Model):
@@ -3220,10 +3660,9 @@ def _default_nconmax(mjm: mujoco.MjModel, mjd: Optional[mujoco.MjData] = None) -
   valid_sizes = (2 + (np.arange(19) % 2)) * (2 ** (np.arange(19) // 2 + 3))  # 16, 24, 32, 48, ... 8192
   has_sdf = (mjm.geom_type == mujoco.mjtGeom.mjGEOM_SDF).any()
   has_flex = mjm.nflex > 0
-  has_ipc = bool(mjm.opt.enableflags & mujoco.mjtEnableBit.mjENBL_IPC) or _has_flex_ipc(mjm)
-  has_2d_flex = bool(has_flex and np.any(mjm.flex_dim == 2))
-  if has_ipc and has_2d_flex:
-    flex_ncon = max(4096, int(mjm.nflexelem * 24))
+  nsurf_tri = _ipc_nsurf_tri(mjm)
+  if nsurf_tri > 0:
+    flex_ncon = max(4096, nsurf_tri * 24)
   else:
     flex_ncon = 256 * has_flex
   nconmax = max(mjm.nv * 0.35 * (mjm.nhfield > 0) * 10 + 45, flex_ncon, 64 * has_sdf, mjd.ncon if mjd else 0)
@@ -3241,10 +3680,9 @@ def _default_njmax(mjm: mujoco.MjModel, mjd: Optional[mujoco.MjData] = None) -> 
   valid_sizes = (2 + (np.arange(19) % 2)) * (2 ** (np.arange(19) // 2 + 3))  # 16, 24, 32, 48, ... 8192
   has_sdf = (mjm.geom_type == mujoco.mjtGeom.mjGEOM_SDF).any()
   has_flex = mjm.nflex > 0
-  has_ipc = bool(mjm.opt.enableflags & mujoco.mjtEnableBit.mjENBL_IPC) or _has_flex_ipc(mjm)
-  has_2d_flex = bool(mjm.nflex > 0 and np.any(mjm.flex_dim == 2))
-  if has_ipc and has_2d_flex:
-    flex_nj = max(2048, int(mjm.nflexelem * 8))
+  nsurf_tri = _ipc_nsurf_tri(mjm)
+  if nsurf_tri > 0:
+    flex_nj = max(2048, nsurf_tri * 8)
   else:
     flex_nj = 512 * has_flex
   # headroom for capstan rows of bends that are inactive in mjd

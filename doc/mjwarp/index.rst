@@ -1385,8 +1385,9 @@ exceptions:
 - :ref:`mjENBL_OVERRIDE <mjtEnablebit>` is not available.
 - :ref:`mjENBL_FWDINV <mjtEnablebit>` is not available.
 - :ref:`mjENBL_IPC <mjtEnablebit>` and per-flex :ref:`flex_ipc <flex-contact-ipc>` (``<contact ipc="true"/>``) are
-  supported for non-interpolated 2D flexes (without flex adhesion or :ref:`capstan friction <CCapstan>`), including
-  mixed scenes with IPC and non-IPC 2D flexes.
+  supported for non-interpolated 2D flexes and volumetric trilinear 2D and 3D flexes (excluding trilinear shell cages
+  with ``elastic2d != "none"``, flex adhesion, and :ref:`capstan friction <CCapstan>`), including mixed scenes with
+  IPC and non-IPC flexes.
 
 Additional MJWarp-only options are available:
 

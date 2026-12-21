@@ -344,12 +344,15 @@ class DeterminismType(enum.IntFlag):
   ALL = CONTACTS | CONSTRAINT | ATOMICS
 
 
+FLEXCONTACT_OMEGA2 = 5e7
+IPC_ELASTIC_MU_SCALE = 20.0
+
 IPC_FLEX_ERRORS = (
   "",
   "IPC mode: flex has free vertices under a jointed body; pin them or attach the flex to a static body",
   "IPC mode: flex is pinned to a body whose chain moves on a joint that is not a slide; "
   "pin flexes to static bodies or to bodies on slide joints only",
-  "IPC mode: interpolated 2D flexes are not supported",
+  "IPC mode: shell-cage and quadratic interpolated flexes are not supported",
   "IPC mode: flex adhesion is not supported",
 )
 
@@ -1908,8 +1911,9 @@ class Model:
     efm_max_chain: maximum kinematic chain length in general efm_K CSR
     flex_interp_assemblable: whether interpolated flex stiffness can be assembled into efm_K
     has_unsupported_flex_interp: whether model has unsupported flex interpolation orders
-    ipc_flex_error: IPC 2D flex topology validation error code (0 if valid)
-    ipc_max_pin_dofs: maximum carrier-chain DOFs on any pinned 2D flex vertex
+    ipc_flex_error: IPC flex topology validation error code (0 if valid)
+    ipc_max_pin_dofs: maximum carrier-chain DOFs on any pinned IPC vertex or node
+    ipc_fric_max_dof: deduplicated upper bound on DOFs per IPC friction row
     ipc_max_ngv: upper bound on static geom corner features per world for IPC
     ipc_max_nge: upper bound on static geom edge features per world for IPC
     has_ellipsoid_geom: whether the model contains ellipsoid geoms
@@ -1919,7 +1923,11 @@ class Model:
     has_1d_flex: whether the model contains 1D flexes
     has_2d_flex: whether the model contains 2D flexes
     has_flex_ipc: whether any flex enables per-flex IPC contact
-    has_non_ipc_2d_flex: whether any 2D flex does not enable per-flex IPC contact
+    has_ipc_eligible_flex: whether any flex is supported by IPC
+    has_ipc_interp_flex: whether any IPC-eligible flex uses trilinear interpolation
+    has_flex_ipc_interp: whether any per-flex IPC flex uses trilinear interpolation
+    has_non_ipc_flex: whether any flex does not enable per-flex IPC contact
+    has_non_ipc_global_flex: whether any flex stays native under global IPC
     has_3d_flex: whether the model contains 3D flexes
     has_reducible_flex: whether the model contains rigid or interpolated flexes
     has_reducible_flex_pair: whether a reducible flex-flex or self-collision pair can occur
@@ -2111,6 +2119,19 @@ class Model:
     flex_visc_dof_vertadr: CSR start index per DOF into flex_visc_dof_vert  (nflexviscdof,)
     flex_visc_dof_vertnum: number of viscous vertices affected by each DOF  (nflexviscdof,)
     flex_visc_dof_vert: sorted viscous vertex ids affected by each DOF      (nflexviscdofvert,)
+    flex_nodeflexid: maps each node index directly to its flexid            (nflexnode,)
+    ipc_tri_adr: first IPC surface triangle address per flex (-1: none)     (nflex,)
+    ipc_tri: 3 global vertex ids per IPC surface triangle                   (nipctri, 3)
+    ipc_tri_edge: 3 global IPC edge ids per IPC surface triangle            (nipctri, 3)
+    ipc_edge: 2 global vertex ids per IPC surface edge                      (nipcedge, 2)
+    ipc_edge_tri: minimum incident global IPC triangle id per surface edge  (nipcedge,)
+    ipc_vert_is_surf: True for surface vertices of IPC-eligible flexes      (nflexvert,)
+    ipc_tet_adr: first IPC tet mapping address per flex (-1: not 3D IPC)    (nflex,)
+    ipc_tet_tri: up to 4 global IPC triangle ids per 3D tet (-1: sentinel)  (nipctet, 4)
+    ipc_vert_cell_lo: lower trilinear cell coords per vertex                (nipcinterpvert, 3)
+    ipc_vert_cell_hi: upper trilinear cell coords per vertex                (nipcinterpvert, 3)
+    ipc_vert_varea: rest boundary dual area per vertex (physical=0)         (nipcinterpvert,)
+    ipc_node_emass: rest elastic stiffness floor per lattice node           (nipcinterpnode,)
   """
 
   nq: int
@@ -2616,6 +2637,7 @@ class Model:
   has_unsupported_flex_interp: bool
   ipc_flex_error: int
   ipc_max_pin_dofs: int
+  ipc_fric_max_dof: int
   ipc_max_ngv: int
   ipc_max_nge: int
   has_ellipsoid_geom: bool
@@ -2625,7 +2647,11 @@ class Model:
   has_1d_flex: bool
   has_2d_flex: bool
   has_flex_ipc: bool
-  has_non_ipc_2d_flex: bool
+  has_ipc_eligible_flex: bool
+  has_ipc_interp_flex: bool
+  has_flex_ipc_interp: bool
+  has_non_ipc_flex: bool
+  has_non_ipc_global_flex: bool
   has_3d_flex: bool
   has_reducible_flex: bool
   has_reducible_flex_pair: bool
@@ -2802,6 +2828,19 @@ class Model:
   flex_visc_dof_vertadr: array("nflexviscdof", int)
   flex_visc_dof_vertnum: array("nflexviscdof", int)
   flex_visc_dof_vert: array("nflexviscdofvert", int)
+  flex_nodeflexid: array("nflexnode", int)
+  ipc_tri_adr: array("nflex", int)
+  ipc_tri: array("nipctri", wp.vec3i)
+  ipc_tri_edge: array("nipctri", wp.vec3i)
+  ipc_edge: array("nipcedge", wp.vec2i)
+  ipc_edge_tri: array("nipcedge", int)
+  ipc_vert_is_surf: array("nflexvert", bool)
+  ipc_tet_adr: array("nflex", int)
+  ipc_tet_tri: array("nipctet", wp.vec4i)
+  ipc_vert_cell_lo: array("nipcinterpvert", wp.vec3i)
+  ipc_vert_cell_hi: array("nipcinterpvert", wp.vec3i)
+  ipc_vert_varea: array("nipcinterpvert", float)
+  ipc_node_emass: array("nipcinterpnode", float)
 
 
 class ContactType(enum.IntFlag):

@@ -48,7 +48,7 @@ Click any image to open the model in the browser viewer at [live.mujoco.org](htt
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/drape.xml" title="Open drape.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/drape.png" width="32%"></a>
 </p>
 <p float="left">
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/pinch.xml" title="Open pinch.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/pinch_v2.png" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/pinch.xml" title="Open pinch.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/pinch_v3.png" width="32%"></a>
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/poncho.xml" title="Open poncho.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/poncho.png" width="32%"></a>
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/poncho_edgeequality.xml" title="Open poncho_edgeequality.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/poncho_edgeequality.png" width="32%"></a>
 </p>
@@ -72,7 +72,7 @@ Click any image to open the model in the browser viewer at [live.mujoco.org](htt
 | [`bag.xml`](bag.xml) | `elastic2d="both"`, IPC | 2049 | 2 ms | Liner bag on a rigid-flex bin with a ribbon drawstring sliding inside a stitched sleeve; raise `pull` to cinch |
 | [`bag_hoop.xml`](bag_hoop.xml) | `elastic2d="both"`, IPC | 2049 | 2 ms | Variant of `bag.xml` suspended from a capsule hoop so the bag and contents stay fully visible |
 | [`drape.xml`](drape.xml) | `elastic2d="both"` | 1521 | 2 ms | Three `13 × 13` cloths draped over a sphere with cloth–cloth, self-, and sphere contacts |
-| [`pinch.xml`](pinch.xml) | `elastic2d="both"`, elliptic cones | 246 | 2 ms | Two-finger pinch-and-lift of a 2D cloth with elliptic friction cones |
+| [`pinch.xml`](pinch.xml) | `elastic2d="both"`, elliptic cones vs. IPC | 515 | 2 ms | Side-by-side pinch-and-lift comparing standard constraint contact (blue) against per-flex IPC (`ipc="true"`, green) with compliant trilinear rubber pads |
 | [`poncho.xml`](poncho.xml) | `elastic2d="both"` | 1458 | 5 ms | Direct-mesh 2D poncho draping over a static humanoid mannequin (`mannequin.xml`) |
 | [`poncho_edgeequality.xml`](poncho_edgeequality.xml) | `elastic2d="bend"`, edge equalities | 1458 | 5 ms | Same poncho using inextensible edge equalities with bend-only shell elasticity |
 | [`basket.xml`](basket.xml) | `type="box"`, `elastic2d="bend"`, edge equalities | 1050 | 1 ms | Hollow `8 × 8 × 8` box shell catching 45 falling spheres |
