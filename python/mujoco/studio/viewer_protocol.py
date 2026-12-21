@@ -109,6 +109,8 @@ class ThemeEvent(messages.Event):
 # Maximum pending (queued or completed-but-undelivered) screenshot requests
 # accepted per viewer.
 MAX_PENDING_SCREENSHOTS = 16
+# Deadline in seconds before WebViewer fails an unanswered screenshot request.
+WEB_SCREENSHOT_TIMEOUT_SEC = 10.0
 
 
 class ScreenshotErrorCode(enum.StrEnum):

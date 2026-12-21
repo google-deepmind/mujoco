@@ -1269,6 +1269,120 @@
     });
   }
 
+  // Copies a rectangle of the WebGL canvas synchronously (while the current
+  // frame's drawing buffer is still intact), strips alpha, compresses with zlib
+  // when supported, and invokes `mod.onScreenshotCaptured` once. The server
+  // reorders completed images by request ID, so no client-side queue is needed.
+  // Returns a Promise that settles after delivery so callers/tests can await it.
+  function captureCanvasScreenshot(
+    mod,
+    sx,
+    sy,
+    sw,
+    sh,
+    maxDim,
+    generation,
+    requestId,
+    includeUi,
+    simTime,
+    deps = {},
+  ) {
+    const {
+      createCanvas = () => document.createElement("canvas"),
+      CompressionStreamCtor =
+        typeof CompressionStream !== "undefined" ? CompressionStream : undefined,
+      BlobCtor = typeof Blob !== "undefined" ? Blob : undefined,
+      ResponseCtor = typeof Response !== "undefined" ? Response : undefined,
+      TextEncoderCtor =
+        typeof TextEncoder !== "undefined" ? TextEncoder : undefined,
+      log = console,
+    } = deps;
+    let delivered = false;
+    const deliver = (w, h, compressed, bytes) => {
+      if (delivered) return;
+      delivered = true;
+      if (mod && mod.onScreenshotCaptured) {
+        mod.onScreenshotCaptured(
+          generation >>> 0,
+          requestId >>> 0,
+          w >>> 0,
+          h >>> 0,
+          Boolean(includeUi),
+          Boolean(compressed),
+          simTime,
+          bytes,
+        );
+      }
+    };
+    const deliverError = (message) => {
+      const bytes = TextEncoderCtor
+        ? new TextEncoderCtor().encode(message)
+        : new Uint8Array(0);
+      deliver(0, 0, false, bytes);
+    };
+    try {
+      const src = mod && mod.canvas;
+      if (!src || sw <= 0 || sh <= 0) {
+        deliverError("Browser canvas is unavailable or empty.");
+        return Promise.resolve();
+      }
+      const scale = Math.min(1, maxDim / Math.max(sw, sh));
+      const dstW = Math.max(1, Math.round(sw * scale));
+      const dstH = Math.max(1, Math.round(sh * scale));
+      let off = mod._screenshotCanvas;
+      if (!off) {
+        off = createCanvas();
+        mod._screenshotCanvas = off;
+      }
+      if (off.width !== dstW || off.height !== dstH) {
+        off.width = dstW;
+        off.height = dstH;
+      }
+      const ctx = off.getContext("2d", { willReadFrequently: true });
+      if (!ctx) {
+        deliverError("Browser could not create a 2D canvas context.");
+        return Promise.resolve();
+      }
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, dstW, dstH);
+      ctx.drawImage(src, sx, sy, sw, sh, 0, 0, dstW, dstH);
+      const rgba = ctx.getImageData(0, 0, dstW, dstH).data;
+      const pixelCount = dstW * dstH;
+      const rgb = new Uint8Array(pixelCount * 3);
+      for (let i = 0, j = 0; i < pixelCount; i++, j += 3) {
+        const k = i * 4;
+        rgb[j] = rgba[k];
+        rgb[j + 1] = rgba[k + 1];
+        rgb[j + 2] = rgba[k + 2];
+      }
+      if (CompressionStreamCtor && BlobCtor && ResponseCtor) {
+        try {
+          return new ResponseCtor(
+            new BlobCtor([rgb])
+              .stream()
+              .pipeThrough(new CompressionStreamCtor("deflate")),
+          )
+            .arrayBuffer()
+            .then(
+              (buf) => deliver(dstW, dstH, true, new Uint8Array(buf)),
+              () => deliver(dstW, dstH, false, rgb),
+            )
+            .catch((e) => {
+              log.warn("[screenshot] delivery failed:", e);
+              deliverError("Browser failed to deliver screenshot.");
+            });
+        } catch (e) {
+          // Fall through to uncompressed RGB.
+        }
+      }
+      deliver(dstW, dstH, false, rgb);
+    } catch (e) {
+      log.warn("[screenshot] capture failed:", e);
+      deliverError("Browser failed to capture canvas.");
+    }
+    return Promise.resolve();
+  }
+
   return {
     WS_CLOSE_POLICY_VIOLATION,
     WS_CLOSE_MESSAGE_TOO_BIG,
@@ -1299,6 +1413,7 @@
     handlePasteEvent,
     encodeDropFrame,
     findOversizedDropFile,
+    captureCanvasScreenshot,
     initWebViewerPage,
   };
 });

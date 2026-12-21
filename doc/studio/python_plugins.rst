@@ -148,6 +148,74 @@ complete time-delayed ghost-body sample.
    ``viewer.extra_geoms`` provides transient per-frame decorative overlays via :ref:`mjvGeom`; persistent scene objects
    are managed directly through :ref:`mujoco.mjrf <FilamentRendering>`.
 
+.. _StudioScreenshots:
+
+Screenshot Capture
+------------------
+
+Viewer plugins can capture rendered frames by calling ``self.viewer.request_screenshot(include_ui=False)`` on the viewer
+thread. It returns a positive viewer-local request ID, or a ``plugin.ScreenshotErrorCode`` enum value explaining why the
+request was refused: ``UNSUPPORTED``, ``CLOSED``, ``NO_CONTROLLER``, ``CONTROLLER_CHANGED`` (control changed during the
+current frame), or ``QUEUE_FULL`` (``plugin.MAX_PENDING_SCREENSHOTS``, 16, already pending or awaiting delivery).
+Accepted requests run in order, one per frame, and capture the next frame the renderer produces rather than the frame
+already on screen; pause the simulation first to capture an exact moment. ``viewer.extra_geoms`` are part of the 3D
+scene, so they appear in both ``include_ui=False`` and ``include_ui=True`` captures.
+
+Every accepted request completes once with a ``plugin.ScreenshotEvent`` carrying either a ``plugin.Screenshot`` or a
+non-empty ``error`` string, unless the viewer exits first (plugins that wait on pending captures should also handle
+``ExitEvent``). Filter by ``request_id`` and return ``None`` so your plugin ignores and does not consume captures
+requested by sibling plugins:
+
+.. code-block:: python
+
+   from mujoco.studio import messages, plugin
+
+
+   class SnapshotPlugin(plugin.ViewerPlugin):
+
+     def __init__(self) -> None:
+       self._pending: set[int] = set()
+
+     def capture(self, *, include_ui: bool = False) -> None:
+       result = self.viewer.request_screenshot(include_ui=include_ui)
+       if isinstance(result, plugin.ScreenshotErrorCode):
+         print(f'Capture refused: {result}')
+         return
+       self._pending.add(result)
+
+     @messages.handler
+     def on_screenshot(self, event: plugin.ScreenshotEvent) -> None:
+       if event.request_id not in self._pending:
+         return
+       self._pending.remove(event.request_id)
+       if event.screenshot is None:
+         print(f'Capture failed: {event.error}')
+         return
+       # Read-only (H, W, 3) uint8 RGB array, ordered top to bottom.
+       pixels = event.screenshot.pixels
+       print(f'Captured {pixels.shape[1]}x{pixels.shape[0]} at t={event.screenshot.sim_time:.3f}s')
+
+Both viewers deliver an error event if the captured frame's simulation time is not finite. ``NativeViewer`` also reports
+an error when the window has zero width or height. In :ref:`WebViewer <StudioWebViewer>`, captures are scaled down so
+the longest edge is at most 1920 px, the bottom role bar is excluded when ``include_ui=False``, and requests fail after
+``plugin.WEB_SCREENSHOT_TIMEOUT_SEC`` (10 seconds). ``WebViewer`` also skips ``UpdateEvent`` while no browser holds
+control, so plugins queuing requests from a background thread onto ``UpdateEvent`` should apply a dispatch timeout; all
+ready ``ScreenshotEvent`` completions (including disconnects, timeouts, and any successful capture unblocked behind a
+timed-out request) still drain on idle ticks. Call ``request_screenshot`` during an active frame (such as
+``UpdateEvent`` or ``BuildGuiEvent``); ``WebViewer`` returns ``NO_CONTROLLER`` outside an active frame so idle-tick
+handlers cannot accidentally capture from a newly connected controller.
+
+.. note::
+   **Screenshots vs. Filament render requests:** ``request_screenshot`` and :ref:`mujoco.mjrf <FilamentRendering>`
+   render requests (``mjrf.RenderRequest`` / ``mjrf.ReadRequest``) solve different problems. A screenshot captures what
+   the live viewer is already displaying—its active camera, visualization options, overlays, and optionally the
+   composited Dear ImGui UI—at the viewer's own size (capped at 1920 px on the web), and works the same in both viewers
+   even though the web viewer renders in the browser with no local Filament context in Python. A Filament render request
+   is a low-level, in-process draw command where the caller owns the context and specifies the scene, camera, viewport,
+   exact output target, draw mode, render options, and pixel buffer. Use ``request_screenshot`` for interactive capture
+   of a running viewer, and ``mujoco.mjrf`` for headless or batch rendering, robot-camera observations, custom cameras,
+   or exact offscreen resolutions and formats.
+
 .. _StudioUiPlugins:
 
 Custom UI Panels
@@ -511,6 +579,10 @@ events to ``ViewerPlugin`` instances in chronological order:
    * - ``ReloadStatusEvent(name, status, details, handler)``
      - Reports how loading or reloading a plugin module or the model file went: ``OK``, ``FAILED``, or
        ``RESTART_REQUIRED``. Viewer and simulation plugins receive the same statuses.
+   * - ``ScreenshotEvent(request_id, screenshot, error)``
+     - Dispatched once per accepted :ref:`screenshot request <StudioScreenshots>` (unless the viewer exits first) with
+       either a ``plugin.Screenshot`` (read-only RGB ``pixels``, ``sim_time``, ``include_ui``) or a non-empty ``error``
+       message.
    * - ``UpdateEvent()``
      - Dispatched every active frame after incoming simulation events and snapshots are applied, to update visuals,
        populate ``viewer.extra_geoms``, prepare GUI data, or upload textures via ``viewer.upload_image``.

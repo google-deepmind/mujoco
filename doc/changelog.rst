@@ -120,6 +120,9 @@ Studio
 - Added textured SDF cross-section visualization to Studio (toggled via ``SDF`` in Visualization Flags, with axis,
   plane position, and opacity controls in the Visualization panel), supporting both ``mjGEOM_SDF`` geoms and
   octree-compiled meshes, and added ``sdf_axis``, ``sdf_position``, and ``sdf_opacity`` to :ref:`mjvOption`.
+- Added :ref:`viewer screenshot capture <StudioScreenshots>` (``Viewer.request_screenshot``, ``plugin.Screenshot``,
+  ``plugin.ScreenshotEvent``, and ``plugin.ScreenshotErrorCode``) in both ``NativeViewer`` and ``WebViewer``, and added
+  empty-payload texture freeing to ``WebViewer.upload_image`` to match ``NativeViewer``.
 
 System Identification
 ^^^^^^^^^^^^^^^^^^^^^
