@@ -691,11 +691,10 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #undef XGROUP
 #undef DEFINE_MJMODEL_GROUPED_REPR
 
-  {
-    py::handle builtins(PyEval_GetBuiltins());
-    builtins[MjModelWrapper::kFromRawPointer] =
-        reinterpret_cast<std::uintptr_t>(
-            reinterpret_cast<void*>(&MjModelWrapper::FromRawPointer));
+  if (!RegisterInterpreterCapsule(
+          MjModelWrapper::kFromRawPointer,
+          reinterpret_cast<void*>(&MjModelWrapper::FromRawPointer))) {
+    throw py::error_already_set();
   }
 
   // ==================== MJWARNINGSTAT ========================================
@@ -1192,10 +1191,10 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #undef XGROUP
 #undef DEFINE_MJDATA_GROUPED_REPR
 
-  {
-    py::handle builtins(PyEval_GetBuiltins());
-    builtins[MjDataWrapper::kFromRawPointer] = reinterpret_cast<std::uintptr_t>(
-        reinterpret_cast<void*>(&MjDataWrapper::FromRawPointer));
+  if (!RegisterInterpreterCapsule(
+          MjDataWrapper::kFromRawPointer,
+          reinterpret_cast<void*>(&MjDataWrapper::FromRawPointer))) {
+    throw py::error_already_set();
   }
 
   // ==================== MJSTATISTIC ==========================================

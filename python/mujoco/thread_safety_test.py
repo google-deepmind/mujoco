@@ -21,7 +21,10 @@ Validates that the free-threading mutex guards in the bindings work correctly:
 - Re-entrancy safety (no deadlock when __del__ re-enters callback setters).
 """
 
+import gc
+import sys
 import threading
+import weakref
 
 from absl.testing import absltest
 import mujoco
@@ -124,6 +127,121 @@ class ConcurrentStressTest(absltest.TestCase):
     mujoco.set_mjcb_passive(None)
     self.assertEmpty(
         errors, f"Errors in concurrent callback set/get: {errors}")
+
+  def test_concurrent_mjcb_control_and_exception(self):
+    """Concurrent mjcb_control preserves wrapper identity and exceptions."""
+    model = mujoco.MjModel.from_xml_string(_CONTACT_XML)
+    datas = [mujoco.MjData(model) for _ in range(_NUM_THREADS)]
+    tls = threading.local()
+    barrier = threading.Barrier(_NUM_THREADS)
+    errors = []
+
+    def cb(m, d):
+      if m is not model or d is not tls.data:
+        raise AssertionError("wrapper identity mismatch")
+      if tls.should_raise:
+        raise ValueError("expected-cb-error")
+
+    def worker(tid):
+      tls.data = datas[tid]
+      tls.should_raise = False
+      try:
+        barrier.wait()
+        for i in range(_ITERS_PER_THREAD):
+          if i % 10 == 0 and tid % 2 == 1:
+            tls.should_raise = True
+            try:
+              mujoco.mj_step(model, tls.data)
+              errors.append(AssertionError("missed expected callback error"))
+            except ValueError as e:
+              if "expected-cb-error" not in str(e):
+                errors.append(e)
+            tls.should_raise = False
+          else:
+            mujoco.mj_step(model, tls.data)
+      except Exception as e:  # pylint: disable=broad-except
+        errors.append(e)
+
+    mujoco.set_mjcb_control(cb)
+    try:
+      threads = [
+          threading.Thread(target=worker, args=(tid,))
+          for tid in range(_NUM_THREADS)
+      ]
+      for t in threads:
+        t.start()
+      for t in threads:
+        t.join()
+    finally:
+      mujoco.set_mjcb_control(None)
+    self.assertEmpty(
+        errors, f"Errors in concurrent mjcb_control: {errors}")
+
+  def test_callback_fallback_and_nested_context(self):
+    """Unwrapped callbacks use the fallback lookup; nested calls stack TLS."""
+    model = mujoco.MjModel.from_xml_string(_CONTACT_XML)
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    calls = []
+    should_raise = False
+
+    def passive_cb(m, d):
+      calls.append((m is model, d is data))
+      if should_raise:
+        raise ValueError("passive-cb-error")
+
+    mujoco.set_mjcb_passive(passive_cb)
+    try:
+      # Warm up capsule/type caches and verify refcount balance via mj_passive
+      # (not wrapped by ActiveCallbackContext).
+      mujoco.mj_passive(model, data)
+      rc_model = sys.getrefcount(model)
+      rc_data = sys.getrefcount(data)
+      for _ in range(5):
+        mujoco.mj_passive(model, data)
+      self.assertEqual(sys.getrefcount(model), rc_model)
+      self.assertEqual(sys.getrefcount(data), rc_data)
+      should_raise = True
+      for _ in range(3):
+        with self.assertRaisesRegex(ValueError, "passive-cb-error"):
+          mujoco.mj_passive(model, data)
+      gc.collect()
+      self.assertEqual(sys.getrefcount(model), rc_model)
+      self.assertEqual(sys.getrefcount(data), rc_data)
+    finally:
+      mujoco.set_mjcb_passive(None)
+    self.assertEqual(calls, [(True, True)] * 9)
+
+    # Nested mj_step on a second (model, data) pushes and restores TLS context.
+    model2 = mujoco.MjModel.from_xml_string(_CONTACT_XML)
+    data2 = mujoco.MjData(model2)
+    seen = []
+
+    def control_cb(m, d):
+      if d is data:
+        seen.append(("outer", m is model))
+        if len(seen) == 1:
+          mujoco.mj_step(model2, data2)
+      elif d is data2:
+        seen.append(("inner", m is model2))
+      else:
+        seen.append(("unexpected", False))
+
+    mujoco.set_mjcb_control(control_cb)
+    try:
+      mujoco.mj_step(model, data, nstep=2)
+    finally:
+      mujoco.set_mjcb_control(None)
+    self.assertEqual(
+        seen, [("outer", True), ("inner", True), ("outer", True)]
+    )
+
+    model_ref = weakref.ref(model)
+    data_ref = weakref.ref(data)
+    del passive_cb, control_cb, data, model
+    gc.collect()
+    self.assertIsNone(data_ref())
+    self.assertIsNone(model_ref())
 
   def test_concurrent_model_data_lifecycle(self):
     """Concurrent MjModel/MjData creation and destruction must not crash."""

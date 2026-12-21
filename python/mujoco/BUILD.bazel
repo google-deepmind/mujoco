@@ -243,6 +243,7 @@ mujoco_pybind_extension(
         ":errors_header",
         ":function_traits",
         ":functions_header",
+        ":gil_header",
         ":mujoco_private_api_header",
         ":raw",
         ":structs_header",
