@@ -16,8 +16,6 @@
 #define MUJOCO_PYTHON_INDEXERS_H_
 
 #include <atomic>
-#include <mutex>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -154,7 +152,10 @@ class MjModelGroupedViewsBase {
  public:
   MjModelGroupedViewsBase(int index, std::string_view name, raw::MjModel* m,
                           pybind11::handle owner)
-      : index_(index), name_(name), m_(m), owner_(owner) {}
+      : index_(index),
+        name_(name),
+        m_(m),
+        owner_(pybind11::reinterpret_borrow<pybind11::object>(owner)) {}
 
   int index() const { return index_; }
   const std::string& name() const { return name_; }
@@ -164,8 +165,7 @@ class MjModelGroupedViewsBase {
   int index_;
   std::string name_;
   raw::MjModel* m_;
-  pybind11::handle owner_;
-  mutable std::mutex lazy_init_mutex_;
+  pybind11::object owner_;
 };
 
 #define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS) \
@@ -177,9 +177,9 @@ class MjModelGroupedViewsBase {
 
 // Lazily instantiate a NumPy array view object when accessed from Python, but
 // cache it once made so that we can return the same one if requested again.
-#define X(type, prefix, var, dim0, dim1)         \
-  pybind11::array_t<type> var();                 \
-  std::optional<pybind11::array_t<type>> var##_;
+#define X(type, prefix, var, dim0, dim1) \
+  pybind11::array_t<type> var();         \
+  CachedPyObject var##_;
 
 MJMODEL_VIEW_GROUPS
 
@@ -192,9 +192,10 @@ class MjModelIndexer {
  public:
   MjModelIndexer(raw::MjModel* m, pybind11::handle owner);
 
-#define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS) \
-  MjModelGroupedViews& field(int i);                              \
-  MjModelGroupedViews& field##_by_name(std::string_view name);
+#define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS)   \
+  TypedPyObject<MjModelGroupedViews> field(int i);                  \
+  TypedPyObject<MjModelGroupedViews> field##_by_name(               \
+      std::string_view name);
 
   MJMODEL_VIEW_GROUPS
 #undef XGROUP
@@ -204,12 +205,11 @@ class MjModelIndexer {
   pybind11::handle owner_;
   NameToIDMappings name_to_id_;
   IDToNameMappings id_to_name_;
-  mutable std::mutex lazy_init_mutex_;
 
   // Lazily instantiate a grouped views object when accessed from Python, but
   // cache it once made so that we can return the same one if requested again.
 #define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS) \
-  std::vector<std::optional<MjModelGroupedViews>> field##_;
+  std::vector<CachedPyObject> field##_;
 
   MJMODEL_VIEW_GROUPS
 #undef XGROUP
@@ -221,9 +221,15 @@ class MjModelIndexer {
 class MjDataGroupedViewsBase {
  public:
   MjDataGroupedViewsBase(int index, std::string_view name, raw::MjData* d,
-                         const raw::MjModel* m,
-                         pybind11::handle owner)
-      : index_(index), name_(name), d_(d), m_(m), owner_(owner) {}
+                         const raw::MjModel* m, pybind11::handle owner,
+                         pybind11::handle model_owner)
+      : index_(index),
+        name_(name),
+        d_(d),
+        m_(m),
+        owner_(pybind11::reinterpret_borrow<pybind11::object>(owner)),
+        model_owner_(
+            pybind11::reinterpret_borrow<pybind11::object>(model_owner)) {}
 
   int index() const { return index_; }
   const std::string& name() const { return name_; }
@@ -235,8 +241,8 @@ class MjDataGroupedViewsBase {
   std::string name_;
   raw::MjData* d_;
   const raw::MjModel* m_;
-  pybind11::handle owner_;
-  mutable std::mutex lazy_init_mutex_;
+  pybind11::object owner_;
+  pybind11::object model_owner_;
 };
 
 #define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS) \
@@ -248,9 +254,9 @@ class MjDataGroupedViewsBase {
 
 // Lazily instantiate a NumPy array view object when accessed from Python, but
 // cache it once made so that we can return the same one if requested again.
-#define X(type, prefix, var, dim0, dim1)         \
-  pybind11::array_t<type> var();                 \
-  std::optional<pybind11::array_t<type>> var##_;
+#define X(type, prefix, var, dim0, dim1) \
+  pybind11::array_t<type> var();         \
+  CachedPyObject var##_;
 
 MJDATA_VIEW_GROUPS
 
@@ -261,12 +267,12 @@ MJDATA_VIEW_GROUPS
 // (e.g. a particular geom or joint) either by name or by ID.
 class MjDataIndexer {
  public:
-  MjDataIndexer(raw::MjData* d, const raw::MjModel* m,
-                pybind11::handle owner);
+  MjDataIndexer(raw::MjData* d, const raw::MjModel* m, pybind11::handle owner,
+                pybind11::handle model_owner);
 
 #define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS) \
-  MjDataGroupedViews& field(int i);                              \
-  MjDataGroupedViews& field##_by_name(std::string_view name);
+  TypedPyObject<MjDataGroupedViews> field(int i);                \
+  TypedPyObject<MjDataGroupedViews> field##_by_name(std::string_view name);
 
   MJDATA_VIEW_GROUPS
 #undef XGROUP
@@ -275,14 +281,14 @@ class MjDataIndexer {
   raw::MjData* d_;
   const raw::MjModel* m_;
   pybind11::handle owner_;
+  pybind11::handle model_owner_;
   NameToIDMappings name_to_id_;
   IDToNameMappings id_to_name_;
-  mutable std::mutex lazy_init_mutex_;
 
   // Lazily instantiate a grouped views object when accessed from Python, but
   // cache it once made so that we can return the same one if requested again.
 #define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS) \
-  std::vector<std::optional<MjDataGroupedViews>> field##_;
+  std::vector<CachedPyObject> field##_;
 
   MJDATA_VIEW_GROUPS
 #undef XGROUP

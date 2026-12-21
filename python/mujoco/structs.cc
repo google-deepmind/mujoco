@@ -655,17 +655,17 @@ This is useful for example when the MJB is not available as a file on disk.)"));
                                   return m.get()->signature;
                                 });
 
-#define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS)             \
-  mjModel.def(                                                                \
-      #field,                                                                 \
-      [](MjModelWrapper& m, int i) -> auto& { return m.indexer().field(i); }, \
-      py::return_value_policy::reference_internal);                           \
-  mjModel.def(                                                                \
-      #field,                                                                 \
-      [](MjModelWrapper& m, std::string_view name) -> auto& {                 \
-        return m.indexer().field##_by_name(name);                             \
-      },                                                                      \
-      py::return_value_policy::reference_internal, py::arg_v("name", ""));
+#define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS)   \
+  mjModel.def(#field,                                               \
+              [](MjModelWrapper& m, int i) {                        \
+                return m.indexer().field(i);                        \
+              });                                                   \
+  mjModel.def(                                                      \
+      #field,                                                       \
+      [](MjModelWrapper& m, std::string_view name) {                \
+        return m.indexer().field##_by_name(name);                   \
+      },                                                            \
+      py::arg_v("name", ""));
 
   MJMODEL_VIEW_GROUPS
 #undef XGROUP
@@ -673,7 +673,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #define XGROUP(spectype, field)                                      \
   mjModel.def(                                                       \
       "bind_scalar",                                                 \
-      [](MjModelWrapper& m, spectype& spec) -> auto& {               \
+      [](MjModelWrapper& m, spectype& spec) {                        \
         if (mjs_getSpec(spec.element)->element->signature !=         \
             m.get()->signature) {                                    \
           throw py::value_error(                                     \
@@ -682,23 +682,22 @@ This is useful for example when the MJB is not available as a file on disk.)"));
         }                                                            \
         return m.indexer().field(mjs_getId(spec.element));           \
       },                                                             \
-      py::return_value_policy::reference_internal,                   \
       py::arg_v("spec", py::none()));
 
   MJMODEL_BIND_GROUPS
 #undef XGROUP
 
-#define XGROUP(field, altname, FIELD_XMACROS)                                 \
-  mjModel.def(                                                                \
-      #altname,                                                               \
-      [](MjModelWrapper& m, int i) -> auto& { return m.indexer().field(i); }, \
-      py::return_value_policy::reference_internal);                           \
-  mjModel.def(                                                                \
-      #altname,                                                               \
-      [](MjModelWrapper& m, std::string_view name) -> auto& {                 \
-        return m.indexer().field##_by_name(name);                             \
-      },                                                                      \
-      py::return_value_policy::reference_internal, py::arg_v("name", ""));
+#define XGROUP(field, altname, FIELD_XMACROS)        \
+  mjModel.def(#altname,                              \
+              [](MjModelWrapper& m, int i) {         \
+                return m.indexer().field(i);         \
+              });                                    \
+  mjModel.def(                                       \
+      #altname,                                      \
+      [](MjModelWrapper& m, std::string_view name) { \
+        return m.indexer().field##_by_name(name);    \
+      },                                             \
+      py::arg_v("name", ""));
 
   MJMODEL_VIEW_GROUPS_ALTNAMES
 #undef XGROUP
@@ -1147,17 +1146,17 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   MJDATA_VECTOR
 #undef X
 
-#define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS)             \
-  mjData.def(                                                                \
-      #field,                                                                \
-      [](MjDataWrapper& d, int i) -> auto& { return d.indexer().field(i); }, \
-      py::return_value_policy::reference_internal);                          \
-  mjData.def(                                                                \
-      #field,                                                                \
-      [](MjDataWrapper& d, std::string_view name) -> auto& {                 \
-        return d.indexer().field##_by_name(name);                            \
-      },                                                                     \
-      py::return_value_policy::reference_internal, py::arg_v("name", ""));
+#define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS)   \
+  mjData.def(#field,                                               \
+             [](MjDataWrapper& d, int i) {                         \
+               return d.indexer().field(i);                        \
+             });                                                   \
+  mjData.def(                                                      \
+      #field,                                                      \
+      [](MjDataWrapper& d, std::string_view name) {                \
+        return d.indexer().field##_by_name(name);                  \
+      },                                                           \
+      py::arg_v("name", ""));
 
   MJDATA_VIEW_GROUPS
 #undef XGROUP
@@ -1165,7 +1164,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #define XGROUP(spectype, field)                                     \
   mjData.def(                                                       \
       "bind_scalar",                                                \
-      [](MjDataWrapper& d, spectype& spec) -> auto& {               \
+      [](MjDataWrapper& d, spectype& spec) {                        \
         if (mjs_getSpec(spec.element)->element->signature !=        \
             d.get()->signature) {                                   \
           throw py::value_error(                                    \
@@ -1174,23 +1173,22 @@ This is useful for example when the MJB is not available as a file on disk.)"));
         }                                                           \
         return d.indexer().field(mjs_getId(spec.element));          \
       },                                                            \
-      py::return_value_policy::reference_internal,                  \
       py::arg_v("spec", py::none()));
 
   MJDATA_BIND_GROUPS
 #undef XGROUP
 
-#define XGROUP(field, altname, FIELD_XMACROS)                                \
-  mjData.def(                                                                \
-      #altname,                                                              \
-      [](MjDataWrapper& d, int i) -> auto& { return d.indexer().field(i); }, \
-      py::return_value_policy::reference_internal);                          \
-  mjData.def(                                                                \
-      #altname,                                                              \
-      [](MjDataWrapper& d, std::string_view name) -> auto& {                 \
-        return d.indexer().field##_by_name(name);                            \
-      },                                                                     \
-      py::return_value_policy::reference_internal, py::arg_v("name", ""));
+#define XGROUP(field, altname, FIELD_XMACROS)       \
+  mjData.def(#altname,                              \
+             [](MjDataWrapper& d, int i) {          \
+               return d.indexer().field(i);         \
+             });                                    \
+  mjData.def(                                       \
+      #altname,                                     \
+      [](MjDataWrapper& d, std::string_view name) { \
+        return d.indexer().field##_by_name(name);   \
+      },                                            \
+      py::arg_v("name", ""));
 
   MJDATA_VIEW_GROUPS_ALTNAMES
 #undef XGROUP

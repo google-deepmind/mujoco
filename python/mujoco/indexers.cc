@@ -13,14 +13,13 @@
 // limitations under the License.
 
 #include <algorithm>
-#include <optional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include <mujoco/mujoco.h>
-#include "gil.h"
 #include "indexers.h"
 #include "raw.h"
 #include "util/crossplatform.h"
@@ -168,8 +167,15 @@ py::array_t<T> MakeArray(T* base_ptr, int index, std::vector<int>&& shape,
     }
     offset = index * size;
   }
-  return py::array_t<T>(std::move(shape), base_ptr + offset,
-                        py::reinterpret_borrow<py::object>(owner));
+  return py::array_t<T>(std::move(shape), base_ptr + offset, owner);
+}
+
+template <typename View, typename... Args>
+PYBIND11_NOINLINE py::object CreateAndPublishView(CachedPyObject& slot,
+                                                  Args&&... args) {
+  return slot.GetOrCreate([&]() {
+    return py::cast(std::make_unique<View>(std::forward<Args>(args)...));
+  });
 }
 }  // namespace
 
@@ -230,39 +236,38 @@ MjModelIndexer::MjModelIndexer(raw::MjModel* m, py::handle owner)
 #undef XGROUP
 {}
 
-#define XGROUP(MjModelFieldGroupedViews, field, nfield, FIELD_XMACROS) \
-  MjModelFieldGroupedViews& MjModelIndexer::field(int i) {             \
-    if (i >= field##_.size() || i < 0) {                               \
-      throw py::index_error(IndexErrorMessage(i, field##_.size()));    \
-    }                                                                  \
-    MutexLockIfGilDisabled lock(lazy_init_mutex_);                     \
-    auto& indexer = field##_[i];                                       \
-    if (!indexer.has_value()) {                                        \
-      const std::string& name = id_to_name_.field[i];                  \
-      indexer.emplace(i, name, m_, owner_);                            \
-    }                                                                  \
-    return *indexer;                                                   \
+#define XGROUP(MjModelFieldGroupedViews, field, nfield, FIELD_XMACROS)   \
+  TypedPyObject<MjModelFieldGroupedViews> MjModelIndexer::field(int i) { \
+    if (i >= field##_.size() || i < 0) {                                 \
+      throw py::index_error(IndexErrorMessage(i, field##_.size()));      \
+    }                                                                    \
+    if (PyObject* p = field##_[i].load_acquire()) {                      \
+      return {py::reinterpret_borrow<py::object>(p)};                    \
+    }                                                                    \
+    return {CreateAndPublishView<MjModelFieldGroupedViews>(              \
+        field##_[i], i, id_to_name_.field[i], m_, owner_)};              \
   }
 MJMODEL_VIEW_GROUPS
 #undef XGROUP
 
-#define XGROUP(MjModelFieldGroupedViews, field, nfield, FIELD_XMACROS) \
-  MjModelFieldGroupedViews& MjModelIndexer::field##_by_name(           \
-      std::string_view name) {                                         \
-    auto item = name_to_id_.field.find(name);                          \
-    if (item == name_to_id_.field.end()) {                             \
-      throw py::key_error(KeyErrorMessage(name_to_id_.field, name));   \
-    }                                                                  \
-    return field(item->second);                                        \
+#define XGROUP(MjModelFieldGroupedViews, field, nfield, FIELD_XMACROS)    \
+  TypedPyObject<MjModelFieldGroupedViews> MjModelIndexer::field##_by_name(\
+      std::string_view name) {                                            \
+    auto item = name_to_id_.field.find(name);                             \
+    if (item == name_to_id_.field.end()) {                                \
+      throw py::key_error(KeyErrorMessage(name_to_id_.field, name));      \
+    }                                                                     \
+    return field(item->second);                                           \
   }
 MJMODEL_VIEW_GROUPS
 #undef XGROUP
 
 MjDataIndexer::MjDataIndexer(raw::MjData* d, const raw::MjModel* m,
-                             py::handle owner)
+                             py::handle owner, py::handle model_owner)
     : d_(d),
       m_(m),
       owner_(owner),
+      model_owner_(model_owner),
       name_to_id_(*m),
       id_to_name_(*m)
 #define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS) \
@@ -271,29 +276,29 @@ MjDataIndexer::MjDataIndexer(raw::MjData* d, const raw::MjModel* m,
 #undef XGROUP
 {}
 
-#define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS)    \
-  MjDataGroupedViews& MjDataIndexer::field(int i) {                 \
-    if (i >= field##_.size() || i < 0) {                            \
-      throw py::index_error(IndexErrorMessage(i, field##_.size())); \
-    }                                                               \
-    MutexLockIfGilDisabled lock(lazy_init_mutex_);                  \
-    auto& indexer = field##_[i];                                    \
-    if (!indexer.has_value()) {                                     \
-      const std::string& name = id_to_name_.field[i];               \
-      indexer.emplace(i, name, d_, m_, owner_);                     \
-    }                                                               \
-    return *indexer;                                                \
+#define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS)         \
+  TypedPyObject<MjDataGroupedViews> MjDataIndexer::field(int i) {        \
+    if (i >= field##_.size() || i < 0) {                                 \
+      throw py::index_error(IndexErrorMessage(i, field##_.size()));      \
+    }                                                                    \
+    if (PyObject* p = field##_[i].load_acquire()) {                      \
+      return {py::reinterpret_borrow<py::object>(p)};                    \
+    }                                                                    \
+    return {CreateAndPublishView<MjDataGroupedViews>(                    \
+        field##_[i], i, id_to_name_.field[i], d_, m_, owner_,            \
+        model_owner_)};                                                  \
   }
 MJDATA_VIEW_GROUPS
 #undef XGROUP
 
-#define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS)              \
-  MjDataGroupedViews& MjDataIndexer::field##_by_name(std::string_view name) { \
-    auto item = name_to_id_.field.find(name);                                 \
-    if (item == name_to_id_.field.end()) {                                    \
-      throw py::key_error(KeyErrorMessage(name_to_id_.field, name));          \
-    }                                                                         \
-    return field(item->second);                                               \
+#define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS)     \
+  TypedPyObject<MjDataGroupedViews> MjDataIndexer::field##_by_name(  \
+      std::string_view name) {                                       \
+    auto item = name_to_id_.field.find(name);                        \
+    if (item == name_to_id_.field.end()) {                           \
+      throw py::key_error(KeyErrorMessage(name_to_id_.field, name)); \
+    }                                                                \
+    return field(item->second);                                      \
   }
 MJDATA_VIEW_GROUPS
 #undef XGROUP
@@ -311,14 +316,15 @@ MJDATA_VIEW_GROUPS
 
 #undef MJ_M
 #define MJ_M(n) m_->n
-#define X(type, prefix, var, dim0, dim1)                            \
-  py::array_t<type> XGROUP::var() {                                 \
-    MutexLockIfGilDisabled lock(lazy_init_mutex_);                  \
-    if (!var##_.has_value()) {                                      \
-      var##_.emplace(MakeArray<&raw::MjModel::dim0>(                \
-          m_->prefix##var, index_, MAKE_SHAPE(dim1), *m_, owner_)); \
-    }                                                               \
-    return *var##_;                                                 \
+#define X(type, prefix, var, dim0, dim1)                                     \
+  py::array_t<type> XGROUP::var() {                                          \
+    return py::reinterpret_steal<py::array_t<type>>(                         \
+        var##_                                                               \
+            .GetOrCreate([this]() {                                          \
+              return MakeArray<&raw::MjModel::dim0>(                         \
+                  m_->prefix##var, index_, MAKE_SHAPE(dim1), *m_, owner_);   \
+            })                                                               \
+            .release());                                                     \
   }
 
 #define XGROUP MjModelActuatorViews
@@ -403,14 +409,15 @@ MJMODEL_KEYFRAME
 
 #undef X
 #define MJ_M(n) m_->n
-#define X(type, prefix, var, dim0, dim1)                            \
-  py::array_t<type> XGROUP::var() {                               \
-    MutexLockIfGilDisabled lock(lazy_init_mutex_);                  \
-    if (!var##_.has_value()) {                                      \
-      var##_.emplace(MakeArray<&raw::MjModel::dim0>(              \
-          d_->prefix##var, index_, MAKE_SHAPE(dim1), *m_, owner_)); \
-    }                                                               \
-    return *var##_;                                                 \
+#define X(type, prefix, var, dim0, dim1)                                     \
+  py::array_t<type> XGROUP::var() {                                          \
+    return py::reinterpret_steal<py::array_t<type>>(                         \
+        var##_                                                               \
+            .GetOrCreate([this]() {                                          \
+              return MakeArray<&raw::MjModel::dim0>(                         \
+                  d_->prefix##var, index_, MAKE_SHAPE(dim1), *m_, owner_);   \
+            })                                                               \
+            .release());                                                     \
   }
 
 #define XGROUP MjDataActuatorViews

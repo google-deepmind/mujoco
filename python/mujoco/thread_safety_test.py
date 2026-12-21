@@ -76,6 +76,57 @@ class ConcurrentStressTest(absltest.TestCase):
       t.join()
     self.assertEmpty(errors, f"Errors in concurrent indexer access: {errors}")
 
+  def test_concurrent_grouped_view_identity_and_lifetime(self):
+    """Concurrent first access to grouped views and fields keeps identity."""
+    model = mujoco.MjModel.from_xml_string(_CONTACT_XML)
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    barrier = threading.Barrier(_NUM_THREADS)
+    seen = [None] * _NUM_THREADS
+    errors = []
+
+    def worker(tid):
+      try:
+        barrier.wait()
+        mb = model.body(1)
+        mm = mb.mass
+        db = data.body(1)
+        dx = db.xpos
+        seen[tid] = (mb, mm, db, dx)
+      except Exception as e:  # pylint: disable=broad-except
+        errors.append(e)
+
+    threads = [
+        threading.Thread(target=worker, args=(tid,))
+        for tid in range(_NUM_THREADS)
+    ]
+    for t in threads:
+      t.start()
+    for t in threads:
+      t.join()
+    self.assertEmpty(errors, f"Errors in grouped view identity: {errors}")
+    for tid in range(1, _NUM_THREADS):
+      for i in range(len(seen[0])):
+        self.assertIs(seen[0][i], seen[tid][i])
+    mb, db = seen[0][0], seen[0][2]
+    dj = data.joint(0)
+    model_ref = weakref.ref(model)
+    data_ref = weakref.ref(data)
+    seen.clear()
+    del worker, threads, data, model
+    gc.collect()
+    self.assertIsNone(data_ref())
+    self.assertIsNone(model_ref())
+    self.assertEqual(mb.id, 1)
+    self.assertEqual(db.id, 1)
+    # Access uncached fields; drop mb first so only model_owner_ keeps m_ alive.
+    self.assertAlmostEqual(float(mb.pos[2]), 0.05, places=6)
+    del mb
+    gc.collect()
+    self.assertAlmostEqual(float(db.xquat[0]), 1.0, places=6)
+    self.assertEqual(dj.qpos.shape, (7,))
+    self.assertAlmostEqual(float(dj.qpos[2]), 0.05, places=6)
+
   def test_concurrent_struct_list_access(self):
     """Concurrent access to contact struct lists must not crash."""
     model = mujoco.MjModel.from_xml_string(_CONTACT_XML)

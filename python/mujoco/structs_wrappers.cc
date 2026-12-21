@@ -712,7 +712,7 @@ MjDataWrapper::MjWrapper(MjModelWrapper* model, py::handle model_ref)
 #undef X
       model_(model),
       model_ref_(py::reinterpret_borrow<py::object>(model_ref)),
-      indexer_(ptr_, model_->get(), owner_) {
+      indexer_(ptr_, model_->get(), owner_, model_->owner()) {
   bool is_newly_inserted = false;
   {
     py::gil_scoped_acquire gil;
@@ -743,7 +743,7 @@ MjDataWrapper::MjWrapper(const MjDataWrapper& other)
 #undef X
       model_(other.model_),
       model_ref_(other.model_ref_),
-      indexer_(ptr_, model_->get(), owner_) {
+      indexer_(ptr_, model_->get(), owner_, model_->owner()) {
   bool is_newly_inserted = false;
   {
     py::gil_scoped_acquire gil;
@@ -774,7 +774,7 @@ MjDataWrapper::MjWrapper(MjDataWrapper&& other)
 #undef X
       model_(other.model_),
       model_ref_(std::move(other.model_ref_)),
-      indexer_(ptr_, model_->get(), owner_) {
+      indexer_(ptr_, model_->get(), owner_, model_->owner()) {
   bool is_newly_inserted = false;
   {
     py::gil_scoped_acquire gil;
@@ -807,7 +807,7 @@ MjDataWrapper::MjWrapper(const MjDataWrapper& other, MjModelWrapper* model)
 #undef X
       model_(model),
       model_ref_(py::cast(model_)),
-      indexer_(ptr_, model_->get(), owner_) {
+      indexer_(ptr_, model_->get(), owner_, model_->owner()) {
   bool is_newly_inserted = false;
   {
     py::gil_scoped_acquire gil;
@@ -837,7 +837,7 @@ MjDataWrapper::MjWrapper(MjModelWrapper* model, raw::MjData* d)
 #undef X
       model_(model),
       model_ref_(py::cast(model_)),
-      indexer_(ptr_, model_->get(), owner_) {
+      indexer_(ptr_, model_->get(), owner_, model_->owner()) {
   bool is_newly_inserted = false;
   {
     py::gil_scoped_acquire gil;
