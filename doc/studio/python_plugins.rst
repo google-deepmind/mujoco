@@ -90,6 +90,39 @@ layout saved with **View → Save Config** via ``studio_app.Config(default_ini_p
 app-specific ``ini_path`` or ``--ini_path`` / ``--default_ini_path`` on the CLI): it loads whenever ``ini_path`` is
 empty, missing, or cleared by **View → Reset Config**, and is never overwritten.
 
+.. _StudioPromptComposer:
+
+PromptComposerPlugin
+--------------------
+
+``PromptComposerPlugin`` (`prompt_composer_plugin.py
+<https://github.com/google-deepmind/mujoco/blob/main/python/mujoco/studio/prompt_composer_plugin.py>`__) is an opt-in
+viewer plugin for capturing and annotating screenshots for debugging. Press ``F8`` to capture the 3D scene with the UI
+hidden, or ``Shift+F8`` to capture the full window including the UI; both shortcuts work even when the panel is closed
+or the annotation editor is open.
+
+Inside the editor, you can crop frames, write sequence or per-frame notes, and mark pixels with numbered pins or
+freehand paths. Note numbers are unique across the whole sequence and stay fixed when earlier notes or frames are
+deleted, restarting only when all frames are cleared, so notes can safely refer to each other by number. Clicking
+**Copy Prompt** saves PNGs on the viewer's machine in a background thread—the original image for every frame, plus an
+annotated copy for frames with visible markers—and copies the file paths, pixel coordinates, colors, and notes to the
+clipboard. By default, files are saved under a private (``0700``) temporary directory; pass ``output_dir`` to
+``PromptComposerPlugin(output_dir=...)`` to write elsewhere (individual PNGs are still written with mode ``0600`` on
+POSIX).
+
+Pass an instance in ``plugins=[...]`` from Python, or load the file from the command line:
+
+.. code-block:: shell
+
+   python -m mujoco.studio.viewer \
+       --model=model/humanoid/humanoid.xml \
+       --plugins=python/mujoco/studio/prompt_composer_plugin.py
+
+The plugin's UI-free logic lives in ``mujoco.studio.prompt_composer`` (`prompt_composer.py
+<https://github.com/google-deepmind/mujoco/blob/main/python/mujoco/studio/prompt_composer.py>`__), which depends only on
+the Python standard library and NumPy. It provides the annotation data types, crop and marker geometry, rasterizer, PNG
+encoder, atomic file export helpers, and prompt formatter for reuse outside Dear ImGui.
+
 .. _StudioSceneOverlays:
 
 3D Scene Overlays

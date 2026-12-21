@@ -123,6 +123,9 @@ Studio
 - Added :ref:`viewer screenshot capture <StudioScreenshots>` (``Viewer.request_screenshot``, ``plugin.Screenshot``,
   ``plugin.ScreenshotEvent``, and ``plugin.ScreenshotErrorCode``) in both ``NativeViewer`` and ``WebViewer``, and added
   empty-payload texture freeing to ``WebViewer.upload_image`` to match ``NativeViewer``.
+- Added the opt-in :ref:`PromptComposerPlugin <StudioPromptComposer>` for capturing, cropping, and annotating
+  screenshot sequences (``F8`` / ``Shift+F8``) with persistent sequence-wide note numbering and PNG/prompt export,
+  backed by the UI-free ``mujoco.studio.prompt_composer`` module.
 
 System Identification
 ^^^^^^^^^^^^^^^^^^^^^
