@@ -358,6 +358,19 @@ class ForwardTest(parameterized.TestCase):
 
     np.testing.assert_allclose(dx.qvel, 1 + m.opt.timestep)
 
+  def test_disable_damper(self):
+    m = test_util.load_test_file('pendula.xml')
+    self.assertTrue((m.dof_damping > 0).any())
+    m.opt.disableflags = m.opt.disableflags | mjx.DisableBit.DAMPER
+
+    d = mujoco.MjData(m)
+    d.qvel[:] = 1.0
+    mujoco.mj_forward(m, d)
+    dx = jax.jit(mjx.euler)(mjx.put_model(m), mjx.put_data(m, d))
+    mujoco.mj_Euler(m, d)
+
+    _assert_attr_eq(d, dx, 'qvel')
+
   def test_where(self):
     m = mujoco.MjModel.from_xml_string("""
         <mujoco>
