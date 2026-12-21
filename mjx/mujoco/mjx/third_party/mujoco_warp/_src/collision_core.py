@@ -957,7 +957,14 @@ class CollisionContext:
     spec_pair_table: open-addressed pair hash table (table_size,)
     spec_fast_cid: compacted fast broadphase pairs  (naconmax,)
     spec_pair_state: per-pair speculative state     (naconmax,)
-    spec_state: speculative pass counters           (4,)
+    spec_state: speculative pass counters           (5,)
+    spec_hit_meta: (cid, nx) per hitting fast pair  (naconmax,)
+    spec_hit_normal: contact normal per hit pair    (naconmax,)
+    spec_hit_params: (margin, t, closing_dist)      (naconmax,)
+    spec_hit_x1_0: geom 1 initial-pose witnesses    (naconmax, 4)
+    spec_hit_x1_t: geom 1 TOI-pose witnesses        (naconmax, 4)
+    spec_hit_x2_0: geom 2 initial-pose witnesses    (naconmax, 4)
+    spec_hit_x2_t: geom 2 TOI-pose witnesses        (naconmax, 4)
     sensor_collision_due: per-world due mask        (nworld,)
     packed_candidate_indices: broadphase ids by pair type (naconmax,)
     bucket_offsets: CSR offsets into packed candidates    (npairtype + 1,)
@@ -1022,6 +1029,13 @@ class CollisionContext:
   spec_fast_cid: wp.array = None
   spec_pair_state: wp.array = None
   spec_state: wp.array = None
+  spec_hit_meta: wp.array = None
+  spec_hit_normal: wp.array = None
+  spec_hit_params: wp.array = None
+  spec_hit_x1_0: wp.array = None
+  spec_hit_x1_t: wp.array = None
+  spec_hit_x2_0: wp.array = None
+  spec_hit_x2_t: wp.array = None
   sensor_collision_due: wp.array = None
   packed_candidate_indices: wp.array = None
   bucket_offsets: wp.array = None
