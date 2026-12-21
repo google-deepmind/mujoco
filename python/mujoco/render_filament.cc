@@ -17,12 +17,13 @@
 
 #include <Python.h>
 
+#include <array>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -174,6 +175,14 @@ void Free(mjrfMeshData& data) {
   FreeMeshDataIndices(data);
 }
 
+// Copies a non-empty buffer into a new heap array with the GIL released.
+char* CopyBufferNoGil(const _impl::ScopedBuffer& view) {
+  py::gil_scoped_release no_gil;
+  char* buf = new char[view.size()];
+  std::memcpy(buf, view.data(), view.size());
+  return buf;
+}
+
 template <typename T, typename U>
 void Setter(T& dst, const U& src) {
   if constexpr (std::is_same_v<T, void*>) {
@@ -314,69 +323,33 @@ void InitRenderFilament(pybind11::module_& m) {
       py::arg("buffer"));
 
   mjrf_texture_data.def("set_image",
-    [](mjrfTextureData& data, py::bytes bytes) {
-      Free(data);
-      std::string_view sv(bytes);
-      if (sv.empty()) {
+    [](mjrfTextureData& data, const py::buffer& bytes) {
+      _impl::ScopedBuffer view(bytes);
+      if (view.size() == 0) {
+        Free(data);
         return;
       }
 
-      char* buf = new char[sv.size()];
-      std::memcpy(buf, sv.data(), sv.size());
+      char* buf = CopyBufferNoGil(view);
+      Free(data);
       data.bytes = buf;
-      data.num_bytes = sv.size();
+      data.num_bytes = view.size();
     }, py::arg("bytes"));
 
   mjrf_mesh_data.def(
       "set_vertices",
-      [](mjrfMeshData& data, const mjrfMeshConfig& config, py::bytes vertices) {
-        if (config.num_attributes < 0 ||
-            config.num_attributes >
-                static_cast<int>(std::size(data.vertices))) {
+      [](mjrfMeshData& data, const mjrfMeshConfig& config,
+         const py::buffer& vertices) {
+        const int num_attributes = config.num_attributes;
+        if (num_attributes < 0 || num_attributes > mjMAX_VERTEX_ATTRIBUTES) {
           throw py::value_error("Invalid num_attributes: " +
-                                std::to_string(config.num_attributes));
+                                std::to_string(num_attributes));
         }
-        FreeMeshDataVertices(data);
-        std::string_view sv(vertices);
-        if (sv.empty()) {
-          return;
-        }
-
+        const auto max_vertices = config.max_vertices;
+        const auto interleaved = config.interleaved;
+        std::array<int, mjMAX_VERTEX_ATTRIBUTES> elem_sizes{};
         int vertex_size = 0;
-        for (int i = 0; i < config.num_attributes; ++i) {
-          switch (config.attributes[i].type) {
-            case mjVERTEX_ATTRIBUTE_TYPE_FLOAT2:
-              vertex_size += 2 * sizeof(float);
-              break;
-            case mjVERTEX_ATTRIBUTE_TYPE_FLOAT3:
-              vertex_size += 3 * sizeof(float);
-              break;
-            case mjVERTEX_ATTRIBUTE_TYPE_FLOAT4:
-              vertex_size += 4 * sizeof(float);
-              break;
-            case mjVERTEX_ATTRIBUTE_TYPE_UBYTE4:
-              vertex_size += 4 * sizeof(unsigned char);
-              break;
-          }
-        }
-        const size_t expected_size = config.max_vertices * vertex_size;
-        if (sv.size() != expected_size) {
-          throw py::value_error("Expected " + std::to_string(expected_size) +
-                                " bytes for vertices, but got " +
-                                std::to_string(sv.size()));
-        }
-
-        char* buf = new char[sv.size()];
-        std::memcpy(buf, sv.data(), sv.size());
-
-        data.num_vertices = config.max_vertices;
-
-        int offset = 0;
-        for (int i = 0; i < config.num_attributes; ++i) {
-          data.vertices[i] = buf + offset;
-
-          // Calculate the offset for the next attribute using the size of
-          // the element of this attribute.
+        for (int i = 0; i < num_attributes; ++i) {
           int elem_size = 0;
           switch (config.attributes[i].type) {
             case mjVERTEX_ATTRIBUTE_TYPE_FLOAT2:
@@ -392,36 +365,80 @@ void InitRenderFilament(pybind11::module_& m) {
               elem_size = 4 * sizeof(unsigned char);
               break;
           }
-          offset += (elem_size * (config.interleaved ? 1 : data.num_vertices));
+          elem_sizes[i] = elem_size;
+          vertex_size += elem_size;
+        }
+        _impl::ScopedBuffer view(vertices);
+        if (view.size() == 0) {
+          FreeMeshDataVertices(data);
+          return;
+        }
+
+        if (max_vertices < 0 ||
+            (vertex_size > 0 &&
+             static_cast<size_t>(max_vertices) >
+                 std::numeric_limits<size_t>::max() /
+                     static_cast<size_t>(vertex_size))) {
+          throw py::value_error("Invalid vertex buffer size.");
+        }
+        const size_t expected_size =
+            static_cast<size_t>(max_vertices) *
+            static_cast<size_t>(vertex_size);
+        if (view.size() != expected_size) {
+          throw py::value_error("Expected " + std::to_string(expected_size) +
+                                " bytes for vertices, but got " +
+                                std::to_string(view.size()));
+        }
+
+        char* buf = CopyBufferNoGil(view);
+
+        FreeMeshDataVertices(data);
+        data.num_vertices = max_vertices;
+
+        size_t offset = 0;
+        for (int i = 0; i < num_attributes; ++i) {
+          data.vertices[i] = buf + offset;
+
+          // Calculate the offset for the next attribute using the size of
+          // the element of this attribute.
+          offset += static_cast<size_t>(elem_sizes[i]) *
+                    (interleaved ? 1 : static_cast<size_t>(max_vertices));
         }
       },
       py::arg("config"), py::arg("vertices"));
 
   mjrf_mesh_data.def(
       "set_indices",
-      [](mjrfMeshData& data, const mjrfMeshConfig& config, py::bytes indices) {
-        FreeMeshDataIndices(data);
-
-        std::string_view sv(indices);
-        if (sv.empty()) {
-          return;
-        }
-
+      [](mjrfMeshData& data, const mjrfMeshConfig& config,
+         const py::buffer& indices) {
         const size_t elem_size = config.index_type == mjINDEX_TYPE_U16
                                      ? sizeof(uint16_t)
                                      : sizeof(uint32_t);
-        const size_t expected_size = config.max_indices * elem_size;
-        if (sv.size() != expected_size) {
-          throw py::value_error("Expected " + std::to_string(expected_size) +
-                                " bytes for indices, but got " +
-                                std::to_string(sv.size()));
+        const auto max_indices = config.max_indices;
+        _impl::ScopedBuffer view(indices);
+        if (view.size() == 0) {
+          FreeMeshDataIndices(data);
+          return;
         }
 
-        char* buf = new char[sv.size()];
-        std::memcpy(buf, sv.data(), sv.size());
+        if (max_indices < 0 ||
+            static_cast<size_t>(max_indices) >
+                std::numeric_limits<size_t>::max() / elem_size) {
+          throw py::value_error("Invalid index buffer size.");
+        }
+        const size_t expected_size =
+            static_cast<size_t>(max_indices) * elem_size;
+        if (view.size() != expected_size) {
+          throw py::value_error("Expected " + std::to_string(expected_size) +
+                                " bytes for indices, but got " +
+                                std::to_string(view.size()));
+        }
 
+        char* buf = CopyBufferNoGil(view);
+
+        FreeMeshDataIndices(data);
         data.indices = buf;
-        data.num_indices = config.max_indices;
+        data.num_indices = max_indices;
       },
       py::arg("config"), py::arg("indices"));
 
