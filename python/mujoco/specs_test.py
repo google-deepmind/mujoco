@@ -1479,6 +1479,31 @@ class SpecsTest(absltest.TestCase):
     read_bytes = texture.data
     self.assertEqual(read_bytes, bytes([1, 2, 3, 4, 5, 6]))
 
+  def test_texture_data_buffer_protocol(self):
+    spec = mujoco.MjSpec()
+    texture = spec.add_texture(name='texture', height=1, width=2, nchannel=3)
+    raw = bytes([1, 2, 3, 4, 5, 6])
+    for buf in (
+        bytearray(raw),
+        memoryview(raw),
+        np.frombuffer(raw, dtype=np.uint8).reshape(1, 2, 3),
+        np.frombuffer(raw, dtype=np.uint16),
+    ):
+      texture.data = buf
+      self.assertIsInstance(texture.data, bytes)
+      self.assertEqual(texture.data, raw)
+    texture.data = b''
+    self.assertEqual(texture.data, b'')
+    for bad in (
+        np.zeros((4, 4), dtype=np.uint8)[:, ::2],
+        np.asfortranarray(np.zeros((2, 3), dtype=np.uint8)),
+    ):
+      with self.assertRaises(ValueError):
+        texture.data = bad
+    for bad in ('abc', 123):
+      with self.assertRaises(TypeError):
+        texture.data = bad
+
   def test_texture_by_reference(self):
     # a file texture under the passthrough policy has no pixels in the model
     png = os.path.join(self.create_tempdir().full_path, 'tiny.png')

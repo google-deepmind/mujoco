@@ -593,14 +593,18 @@ PYBIND11_NOINLINE void AssignStdVector(std::vector<T>* dst, py::handle rhs) {
 }
 
 PYBIND11_NOINLINE void SetByteVec(mjByteVec* dst, py::handle rhs) {
-  py::bytes b = CastArg<py::bytes>(rhs, "data");
-  std::string_view rhs_view = py::cast<std::string_view>(b);
-  mjByteVec tmp;
-  tmp.reserve(rhs_view.length());
-  for (char val : rhs_view) {
-    tmp.push_back(static_cast<std::byte>(val));
+  _impl::ScopedBuffer buf(rhs);
+  if (buf.size() == 0) {
+    dst->clear();
+    return;
   }
-  *dst = std::move(tmp);
+  mjByteVec tmp;
+  {
+    py::gil_scoped_release no_gil;
+    const auto* src = static_cast<const std::byte*>(buf.data());
+    tmp.assign(src, src + buf.size());
+  }
+  dst->swap(tmp);
 }
 
 template <typename T>
@@ -883,6 +887,8 @@ std::string FieldSetterPyType(const FieldDesc* desc) {
       return std::string(FieldPyType(desc)) + " | int";
     case FieldKind::kString:
       return "str";
+    case FieldKind::kByteVec:
+      return PYBIND11_BUFFER_TYPE_HINT;
     case FieldKind::kIntArray:
     case FieldKind::kIntVec:
       return "collections.abc.Sequence[int]";
