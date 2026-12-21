@@ -19,8 +19,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <ios>
-#include <iostream>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -72,6 +71,36 @@ constexpr auto XArrayShapeImpl(const std::string_view dim1_str) {
   } else {
     return XArrayShapeImpl2D;
   }
+}
+
+template <typename Wrapper>
+py::bytes PickleGetState(const Wrapper& obj) {
+  const std::size_t size = obj.SerializedSize();
+  if (size > static_cast<std::size_t>(std::numeric_limits<Py_ssize_t>::max())) {
+    throw py::value_error("Serialized object exceeds maximum bytes size.");
+  }
+  PyObject* raw =
+      PyBytes_FromStringAndSize(nullptr, static_cast<Py_ssize_t>(size));
+  if (!raw) {
+    throw py::error_already_set();
+  }
+  py::bytes out = py::reinterpret_steal<py::bytes>(raw);
+  char* dst = PyBytes_AS_STRING(raw);
+  {
+    py::gil_scoped_release no_gil;
+    obj.Serialize(dst, size);
+  }
+  return out;
+}
+
+template <typename Wrapper>
+auto PickleSetState(const py::bytes& b) {
+  char* data = nullptr;
+  Py_ssize_t size = 0;
+  if (PyBytes_AsStringAndSize(b.ptr(), &data, &size) != 0) {
+    throw py::error_already_set();
+  }
+  return Wrapper::Deserialize(data, static_cast<std::size_t>(size));
 }
 
 // Wraps an arena array, or returns an array of the same shape filled with
@@ -421,16 +450,8 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   mjModel.def("__deepcopy__", [](const MjModelWrapper& other, py::dict) {
     return MjModelWrapper(other);
   });
-  mjModel.def(py::pickle(
-      [](const MjModelWrapper& m) {  // __getstate__
-        std::ostringstream output(std::ios::out | std::ios::binary);
-        m.Serialize(output);
-        return py::bytes(output.str());
-      },
-      [](py::bytes b) {  // __setstate__
-        std::istringstream input(b, std::ios::in | std::ios::binary);
-        return MjModelWrapper::Deserialize(input);
-      }));
+  mjModel.def(py::pickle(&PickleGetState<MjModelWrapper>,
+                         &PickleSetState<MjModelWrapper>));
 
   DefinePyStruct(mjModel, "opt", &MjModelWrapper::opt);
   DefinePyStruct(mjModel, "vis", &MjModelWrapper::vis);
@@ -1045,16 +1066,8 @@ This is useful for example when the MJB is not available as a file on disk.)"));
     };
     return MakeStrTuple(kFields, std::size(kFields));
   });
-  mjData.def(py::pickle(
-      [](const MjDataWrapper& d) {  // __getstate__
-        std::ostringstream output(std::ios::out | std::ios::binary);
-        d.Serialize(output);
-        return py::bytes(output.str());
-      },
-      [](py::bytes b) {  // __setstate__
-        std::istringstream input(b, std::ios::in | std::ios::binary);
-        return MjDataWrapper::Deserialize(input);
-      }));
+  mjData.def(py::pickle(&PickleGetState<MjDataWrapper>,
+                        &PickleSetState<MjDataWrapper>));
   mjData.def_property_readonly(
       "signature",
       [](const MjDataWrapper& d) -> uint64_t { return d.get()->signature; });

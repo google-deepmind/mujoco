@@ -20,11 +20,9 @@
 #include <cctype>
 #include <cstddef>
 #include <functional>
-#include <istream>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <ostream>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -557,9 +555,10 @@ class MjWrapper<raw::MjModel> : public WrapperBase<raw::MjModel> {
 
   MjModelIndexer& indexer() { return indexer_; }
 
-  void Serialize(std::ostream& output) const;
+  std::size_t SerializedSize() const;
+  void Serialize(char* dst, std::size_t size) const;
   static std::unique_ptr<MjWrapper<raw::MjModel>> Deserialize(
-      std::istream& input);
+      const char* data, std::size_t size);
 
   static MjWrapper LoadXMLFile(
       const std::string& filename,
@@ -719,8 +718,9 @@ class MjWrapper<raw::MjData>: public WrapperBase<raw::MjData> {
   const MjModelWrapper& model() const { return *model_; }
   MjDataIndexer& indexer() { return indexer_; }
 
-  void Serialize(std::ostream& output) const;
-  static MjWrapper<raw::MjData> Deserialize(std::istream& input);
+  std::size_t SerializedSize() const;
+  void Serialize(char* dst, std::size_t size) const;
+  static MjWrapper<raw::MjData> Deserialize(const char* data, std::size_t size);
 
   static constexpr char kFromRawPointer[] =
       "__MUJOCO_STRUCTS_MJDATAWRAPPER_LOOKUP";

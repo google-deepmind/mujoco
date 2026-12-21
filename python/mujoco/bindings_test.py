@@ -20,6 +20,7 @@ from etils import epath
 import gc
 import os
 import pickle
+import struct
 import sys
 import weakref
 
@@ -2401,6 +2402,166 @@ Euler integrator, semi-implicit in velocity.
         'names',
     )
     self._assert_attributes_equal(model2, self.model, attr_to_compare)
+
+  def test_pickle_invalid_state(self):
+    model_state = self.model.__getstate__()
+    data_state = self.data.__getstate__()
+    size_t_bytes = struct.calcsize('N')
+    wrong_ver = b'\x02' + model_state[1:]
+    bad_len = (
+        model_state[:1]
+        + (999999999).to_bytes(size_t_bytes, sys.byteorder)
+        + model_state[1 + size_t_bytes :]
+    )
+    bad_inner_len = (
+        model_state[: 1 + size_t_bytes]
+        + (1).to_bytes(size_t_bytes, sys.byteorder)
+        + model_state[1 + 2 * size_t_bytes :]
+    )
+    for label, bad in (
+        ('empty', b''),
+        ('short', model_state[:5]),
+        ('truncated', model_state[:-1]),
+        ('trailing', model_state + b'\x00'),
+        ('wrong_ver', wrong_ver),
+        ('bad_len', bad_len),
+        ('bad_inner_len', bad_inner_len),
+    ):
+      with self.subTest(kind='model', label=label):
+        with self.assertRaises(ValueError):
+          mujoco.MjModel.__new__(mujoco.MjModel).__setstate__(bad)
+    for label, bad in (
+        ('empty', b''),
+        ('short', data_state[:5]),
+        ('truncated', data_state[:-1]),
+        ('wrong_ver', b'\x02' + data_state[1:]),
+        ('trailing', data_state + b'\x00'),
+    ):
+      with self.subTest(kind='data', label=label):
+        with self.assertRaises(ValueError):
+          mujoco.MjData.__new__(mujoco.MjData).__setstate__(bad)
+    corrupt_mjb = (
+        model_state[: 1 + 2 * size_t_bytes]
+        + b'\xff' * (len(model_state) - 1 - 2 * size_t_bytes)
+    )
+    with self.assertRaises((ValueError, mujoco.FatalError)):
+      mujoco.MjModel.__new__(mujoco.MjModel).__setstate__(corrupt_mjb)
+
+    def data_field_offsets(state, count):
+      # Walk length headers only; under MSAN, serialized m->buffer and d->buffer
+      # payloads contain bytes marked uninitialized by resetData.
+      model_nbytes = int.from_bytes(
+          state[2 : 2 + size_t_bytes], sys.byteorder
+      )
+      pos = 2 + 2 * size_t_bytes + model_nbytes
+      fields = []
+      for _ in range(count):
+        nbytes = int.from_bytes(state[pos : pos + size_t_bytes], sys.byteorder)
+        pos += size_t_bytes
+        fields.append((pos, nbytes))
+        pos += nbytes
+      return fields
+
+    empty_model = mujoco.MjModel.from_xml_string('<mujoco/>')
+    empty_data = mujoco.MjData(empty_model)
+    empty_data.time = 1234.5
+    empty_state = empty_data.__getstate__()
+    num_bytes = np.dtype(DTYPE).itemsize
+    # VisitDataFields writes 16 fields before time and 1 (energy) after it.
+    time_off, time_len = data_field_offsets(empty_state, 17)[16]
+    self.assertEqual(time_len, num_bytes)
+    self.assertEqual(
+        empty_state[time_off : time_off + num_bytes],
+        np.array(1234.5, dtype=DTYPE).tobytes(),
+    )
+    int_bytes = struct.calcsize('=i')
+    int_prefix = int_bytes.to_bytes(size_t_bytes, sys.byteorder)
+    int_stride = size_t_bytes + int_bytes
+    # 9 length-prefixed int arena-count fields precede time: ncon, ne, nf, nJ,
+    # nY, nA, nefc, nisland, nidof.
+    for k in range(1, 10):
+      off = time_off - k * int_stride
+      self.assertEqual(empty_state[off - size_t_bytes : off], int_prefix)
+      self.assertEqual(empty_state[off : off + int_bytes], b'\x00' * int_bytes)
+    ncon_off = time_off - 9 * int_stride
+    nefc_off = time_off - 3 * int_stride
+    zero_len = b'\x00' * size_t_bytes
+    # Confirm nefc_off and the 17 solver arena headers are exact so the
+    # overflow_nefc case cannot pass via EOF or trailing bytes.
+    null_nefc = (
+        empty_state[:nefc_off]
+        + struct.pack('=i', 1)
+        + empty_state[nefc_off + int_bytes :]
+        + zero_len * 17
+    )
+    mujoco.MjData.__new__(mujoco.MjData).__setstate__(null_nefc)
+    kbip_nbytes = min(0x40000000 * 4 * num_bytes, (1 << (8 * size_t_bytes)) - 1)
+    kbip_len = kbip_nbytes.to_bytes(size_t_bytes, sys.byteorder)
+    for label, bad in (
+        (
+            'neg_ncon',
+            empty_state[:ncon_off]
+            + struct.pack('=i', -1)
+            + empty_state[ncon_off + int_bytes :],
+        ),
+        (
+            'null_contact',
+            empty_state[:ncon_off]
+            + struct.pack('=i', 1)
+            + empty_state[ncon_off + int_bytes :]
+            + zero_len,
+        ),
+        (
+            'overflow_nefc',
+            empty_state[:nefc_off]
+            + struct.pack('=i', 0x40000000)
+            + empty_state[nefc_off + int_bytes :]
+            + zero_len * 9
+            + kbip_len
+            + zero_len * 7,
+        ),
+    ):
+      with self.subTest(kind='data', label=label):
+        with self.assertRaises(ValueError):
+          mujoco.MjData.__new__(mujoco.MjData).__setstate__(bad)
+
+    plugin_model = mujoco.MjModel.from_xml_string(TEST_XML_PLUGIN)
+    plugin_data = mujoco.MjData(plugin_model)
+    mujoco.mj_forward(plugin_model, plugin_data)
+    plugin_state = plugin_data.__getstate__()
+    self.assertNotEqual(int(plugin_data.plugin_data[0]), 0)
+    all_fields = mujoco.MjData._all_fields
+    qpos_idx = all_fields.index('qpos')
+    plugin_idx = 18 + (all_fields.index('plugin') - qpos_idx)
+    plugin_data_idx = 18 + (all_fields.index('plugin_data') - qpos_idx)
+    plugin_fields = data_field_offsets(plugin_state, plugin_data_idx + 1)
+    p_off, p_len = plugin_fields[plugin_idx]
+    self.assertEqual(
+        plugin_state[p_off : p_off + p_len], plugin_data.plugin.tobytes()
+    )
+    pd_off, pd_len = plugin_fields[plugin_data_idx]
+    self.assertEqual(pd_len, plugin_data.plugin_data.nbytes)
+    self.assertEqual(plugin_state[pd_off : pd_off + pd_len], b'\x00' * pd_len)
+    restored_plugin = pickle.loads(pickle.dumps(plugin_data))
+    self.assertEqual(
+        restored_plugin.plugin.tolist(), plugin_data.plugin.tolist()
+    )
+    self.assertNotEqual(
+        int(restored_plugin.plugin_data[0]), int(plugin_data.plugin_data[0])
+    )
+    del restored_plugin
+
+    bad_data = mujoco.MjData(self.model)
+    mujoco.mj_forward(self.model, bad_data)
+    for field, value in (('nefc', -1), ('ncon', 0x7FFFFFFF)):
+      orig = getattr(bad_data, field)
+      try:
+        setattr(bad_data, field, value)
+        with self.subTest(kind='serialize_arena', field=field, value=value):
+          with self.assertRaises(ValueError):
+            bad_data.__getstate__()
+      finally:
+        setattr(bad_data, field, orig)
 
   def test_indexer_name_id(self):
     xml = r"""
