@@ -14,11 +14,16 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -648,6 +653,245 @@ TEST_F(UserVfsTest, ConcurrentLazyBufferHash) {
   }
 
   EXPECT_EQ(matches.load(), kNumThreads);
+  mj_deleteVFS(&vfs);
+}
+
+TEST_F(UserVfsTest, UnmountDeferredWhileResourceOpen) {
+  struct HeapProvider : mjpResourceProvider {
+    std::string payload;
+    std::atomic<int>* unmounts;
+    std::atomic<int>* closes;
+    HeapProvider(std::string text, std::atomic<int>* u, std::atomic<int>* c)
+        : payload(std::move(text)), unmounts(u), closes(c) {
+      mjp_defaultProvider(this);
+      open = [](mjResource*) { return 1; };
+      read = [](mjResource* res, const void** out) {
+        const auto* self = static_cast<const HeapProvider*>(res->provider);
+        *out = self->payload.data();
+        return static_cast<int>(self->payload.size());
+      };
+      close = [](mjResource* res) {
+        const auto* self = static_cast<const HeapProvider*>(res->provider);
+        self->closes->fetch_add(1, std::memory_order_relaxed);
+      };
+      unmount = [](mjResource* res) {
+        const auto* self = static_cast<const HeapProvider*>(res->provider);
+        self->unmounts->fetch_add(1, std::memory_order_relaxed);
+        delete self;
+        return 0;
+      };
+    }
+  };
+
+  std::atomic<int> unmounts1{0};
+  std::atomic<int> closes1{0};
+  std::atomic<int> unmounts2{0};
+  std::atomic<int> closes2{0};
+
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  ASSERT_EQ(mj_mountVFS(&vfs, "item.txt",
+                        new HeapProvider("v1", &unmounts1, &closes1)),
+            0);
+
+  mjResource* res1 = mju_openResource("", "item.txt", &vfs, nullptr, 0);
+  ASSERT_THAT(res1, NotNull());
+
+  // Unmount removes the path immediately but keeps the provider alive.
+  ASSERT_EQ(mj_unmountVFS(&vfs, "item.txt"), 0);
+  EXPECT_FALSE(mj_containsBufferVFS(&vfs, "item.txt"));
+  EXPECT_EQ(unmounts1.load(), 0);
+
+  const void* buf1 = nullptr;
+  ASSERT_EQ(mju_readResource(res1, &buf1), 2);
+  EXPECT_EQ(std::memcmp(buf1, "v1", 2), 0);
+
+  // Re-mounting the same name succeeds while the retired mount is still open.
+  ASSERT_EQ(mj_mountVFS(&vfs, "item.txt",
+                        new HeapProvider("v2", &unmounts2, &closes2)),
+            0);
+  mjResource* res2 = mju_openResource("", "item.txt", &vfs, nullptr, 0);
+  ASSERT_THAT(res2, NotNull());
+  const void* buf2 = nullptr;
+  ASSERT_EQ(mju_readResource(res2, &buf2), 2);
+  EXPECT_EQ(std::memcmp(buf2, "v2", 2), 0);
+
+  // An idle mount unmounts synchronously even while another resource is open.
+  std::atomic<int> idle_unmounts{0};
+  std::atomic<int> idle_closes{0};
+  ASSERT_EQ(mj_mountVFS(&vfs, "idle.txt",
+                        new HeapProvider("v0", &idle_unmounts, &idle_closes)),
+            0);
+  ASSERT_EQ(mj_unmountVFS(&vfs, "idle.txt"), 0);
+  EXPECT_EQ(idle_unmounts.load(), 1);
+
+  // Retired unmount runs once its own open resource closes, even with res2
+  // open.
+  mju_closeResource(res1);
+  EXPECT_EQ(closes1.load(), 1);
+  EXPECT_EQ(unmounts1.load(), 1);
+  EXPECT_EQ(unmounts2.load(), 0);
+
+  mju_closeResource(res2);
+  EXPECT_EQ(closes2.load(), 1);
+  EXPECT_EQ(unmounts2.load(), 0);
+
+  mj_deleteVFS(&vfs);
+  EXPECT_EQ(unmounts2.load(), 1);
+}
+
+TEST_F(UserVfsTest, UnmountWhileOpenThenDeleteVfs) {
+  struct Counts {
+    int closes = 0;
+    int unmounts = 0;
+  } counts;
+
+  mjpResourceProvider provider;
+  mjp_defaultProvider(&provider);
+  provider.data = &counts;
+  provider.open = [](mjResource*) { return 1; };
+  provider.close = [](mjResource* res) {
+    auto* c = static_cast<Counts*>(res->provider->data);
+    EXPECT_EQ(c->unmounts, 0);
+    ++c->closes;
+  };
+  provider.unmount = [](mjResource* res) {
+    auto* c = static_cast<Counts*>(res->provider->data);
+    EXPECT_EQ(c->closes, 1);
+    ++c->unmounts;
+    return 0;
+  };
+
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  ASSERT_EQ(mj_mountVFS(&vfs, "item.txt", &provider), 0);
+  mjResource* res = mju_openResource("", "item.txt", &vfs, nullptr, 0);
+  ASSERT_THAT(res, NotNull());
+
+  ASSERT_EQ(mj_unmountVFS(&vfs, "item.txt"), 0);
+  EXPECT_EQ(counts.unmounts, 0);
+
+  mock_warning_handler.ExpectWarnings("VFS destroyed with 1 open resources");
+  mj_deleteVFS(&vfs);
+  EXPECT_EQ(counts.closes, 1);
+  EXPECT_EQ(counts.unmounts, 1);
+}
+
+TEST_F(UserVfsTest, UnmountDeferredWhileOpenInFlight) {
+  for (int open_result : {0, 1}) {
+    struct Gate {
+      std::mutex mu;
+      std::condition_variable cv;
+      bool entered = false;
+      bool proceed = false;
+      int result = 0;
+      std::atomic<int> unmounts{0};
+    } gate;
+    gate.result = open_result;
+
+    mjpResourceProvider* provider = new mjpResourceProvider();
+    mjp_defaultProvider(provider);
+    provider->data = &gate;
+    provider->open = [](mjResource* res) {
+      auto* g = static_cast<Gate*>(res->provider->data);
+      std::unique_lock<std::mutex> lock(g->mu);
+      g->entered = true;
+      g->cv.notify_one();
+      g->cv.wait(lock, [&]() { return g->proceed; });
+      return g->result;
+    };
+    provider->unmount = [](mjResource* res) {
+      auto* g = static_cast<Gate*>(res->provider->data);
+      g->unmounts.fetch_add(1, std::memory_order_release);
+      delete res->provider;
+      return 0;
+    };
+
+    mjVFS vfs;
+    mj_defaultVFS(&vfs);
+    ASSERT_EQ(mj_mountVFS(&vfs, "gate.txt", provider), 0);
+
+    mjResource* opened = nullptr;
+    std::thread opener(
+        [&]() { opened = mju_openResource("", "gate.txt", &vfs, nullptr, 0); });
+
+    {
+      std::unique_lock<std::mutex> lock(gate.mu);
+      gate.cv.wait(lock, [&]() { return gate.entered; });
+    }
+
+    EXPECT_EQ(mj_unmountVFS(&vfs, "gate.txt"), 0);
+    EXPECT_EQ(gate.unmounts.load(std::memory_order_acquire), 0);
+
+    {
+      std::lock_guard<std::mutex> lock(gate.mu);
+      gate.proceed = true;
+    }
+    gate.cv.notify_one();
+    opener.join();
+
+    if (open_result == 0) {
+      EXPECT_THAT(opened, IsNull());
+      EXPECT_EQ(gate.unmounts.load(std::memory_order_acquire), 1);
+    } else {
+      ASSERT_THAT(opened, NotNull());
+      EXPECT_EQ(gate.unmounts.load(std::memory_order_acquire), 0);
+      mju_closeResource(opened);
+      EXPECT_EQ(gate.unmounts.load(std::memory_order_acquire), 1);
+    }
+
+    mj_deleteVFS(&vfs);
+  }
+}
+
+TEST_F(UserVfsTest, ConcurrentBufferReadAndDelete) {
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+
+  const std::string payload(1024, 'a');
+  std::atomic<bool> done{false};
+  std::atomic<int> bad_reads{0};
+  std::atomic<int> good_reads{0};
+  std::vector<std::thread> readers;
+  readers.reserve(4);
+  for (int i = 0; i < 4; ++i) {
+    readers.emplace_back([&]() {
+      while (!done.load(std::memory_order_acquire)) {
+        mjResource* res = mju_openResource("", "buf.bin", &vfs, nullptr, 0);
+        if (res != nullptr) {
+          const void* out = nullptr;
+          int n = mju_readResource(res, &out);
+          if (n != static_cast<int>(payload.size()) ||
+              std::memcmp(out, payload.data(), payload.size()) != 0) {
+            bad_reads.fetch_add(1, std::memory_order_relaxed);
+          } else {
+            good_reads.fetch_add(1, std::memory_order_relaxed);
+          }
+          mju_closeResource(res);
+        }
+      }
+    });
+  }
+
+  for (int i = 0;
+       i < 200 || (good_reads.load(std::memory_order_relaxed) == 0 && i < 5000);
+       ++i) {
+    EXPECT_EQ(mj_addBufferVFS(&vfs, "buf.bin", payload.data(), payload.size()),
+              0);
+    if (i < 200) {
+      std::this_thread::yield();
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(mj_deleteFileVFS(&vfs, "buf.bin"), 0);
+  }
+  done.store(true, std::memory_order_release);
+  for (auto& t : readers) {
+    t.join();
+  }
+
+  EXPECT_GT(good_reads.load(), 0);
+  EXPECT_EQ(bad_reads.load(), 0);
   mj_deleteVFS(&vfs);
 }
 
