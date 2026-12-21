@@ -23,8 +23,8 @@
 
 #include <ccd/vec3.h>
 
-#include <mujoco/mjexport.h>
 #include <mujoco/mjdata.h>
+#include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
 
@@ -68,6 +68,9 @@ struct _mjCCDObj {
       const mjtNum* polynormal;
       const int* graph;
       const int* extrema;
+      const int* hullblk;
+      const float* hulledge_vert;
+      const int* hulledge_id;
     } mesh;
 
     // hfield prism data
@@ -96,6 +99,35 @@ struct _mjCCDObj {
 };
 typedef struct _mjCCDObj mjCCDObj;
 
+// transform a vector from global to local frame (pos may be NULL for directions)
+static inline void mjc_globalToLocal(mjtNum res[3], const mjtNum mat[9], const mjtNum dir[3],
+                                     const mjtNum pos[3]) {
+  mjtNum vec[3] = {dir[0], dir[1], dir[2]};
+  if (pos) {
+    vec[0] -= pos[0];
+    vec[1] -= pos[1];
+    vec[2] -= pos[2];
+  }
+  res[0] = mat[0]*vec[0] + mat[3]*vec[1] + mat[6]*vec[2];
+  res[1] = mat[1]*vec[0] + mat[4]*vec[1] + mat[7]*vec[2];
+  res[2] = mat[2]*vec[0] + mat[5]*vec[1] + mat[8]*vec[2];
+}
+
+
+// transform a vector from local to global frame (pos may be NULL for directions)
+static inline void mjc_localToGlobal(mjtNum res[3], const mjtNum mat[9], const mjtNum dir[3],
+                                     const mjtNum pos[3]) {
+  res[0] = mat[0]*dir[0] + mat[1]*dir[1] + mat[2]*dir[2];
+  res[1] = mat[3]*dir[0] + mat[4]*dir[1] + mat[5]*dir[2];
+  res[2] = mat[6]*dir[0] + mat[7]*dir[1] + mat[8]*dir[2];
+  if (pos) {
+    res[0] += pos[0];
+    res[1] += pos[1];
+    res[2] += pos[2];
+  }
+}
+
+
 // initialize a CCD object
 MJAPI void mjc_initCCDObj(mjCCDObj* obj, const mjModel* m, const mjData* d, int g, mjtNum margin);
 
@@ -104,13 +136,13 @@ MJAPI void mjc_initCCDObjSite(mjCCDObj* obj, const mjModel* m, const mjData* d, 
                               mjtNum margin);
 
 // center function for convex collision algorithms
-MJAPI void mjc_center(mjtNum res[3], const mjCCDObj *obj);
+MJAPI void mjc_center(mjtNum res[3], const mjCCDObj* obj);
 
 // libccd center function
-MJAPI void mjccd_center(const void *obj, ccd_vec3_t *center);
+MJAPI void mjccd_center(const void* obj, ccd_vec3_t* center);
 
 // libccd support function
-MJAPI void mjccd_support(const void *obj, const ccd_vec3_t *dir, ccd_vec3_t *vec);
+MJAPI void mjccd_support(const void* obj, const ccd_vec3_t* dir, ccd_vec3_t* vec);
 
 // support function for point
 void mjc_pointSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]);

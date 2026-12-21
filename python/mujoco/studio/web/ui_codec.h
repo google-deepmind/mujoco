@@ -39,7 +39,7 @@ namespace mujoco::studio::netui {
 using Bytes = std::vector<std::byte>;
 using BytesView = std::span<const std::byte>;
 
-inline constexpr uint8_t kCodecVersion = 1;
+inline constexpr uint8_t kCodecVersion = 2;
 
 // Upper bound (16 MiB) on any single wire message accepted by decoders.
 inline constexpr size_t kMaxMessageBytes = 16u * 1024u * 1024u;
@@ -87,6 +87,12 @@ struct Input {
   uint32_t char_count = 0;
   uint32_t mouse_down_mask = 0;
   uint16_t screen_size[2] = {};
+  // Rectangle inside the browser's bottom role bar where the remote "StatusBar"
+  // window is placed, in logical pixels: [x, y, width, height] (see
+  // studio/ux/status_bar.h). Width is 0 when no embedded status bar window is
+  // available (e.g. compact viewport or downloading); height still reports the
+  // role bar height so docking stays above it.
+  uint16_t status_bar_window[4] = {};
 
   bool IsKeyDown(int key_offset) const {
     if (key_offset < 0 || key_offset >= static_cast<int>(kMaxKeys)) {
@@ -249,7 +255,24 @@ struct DrawCommand {
 };
 
 struct DrawList {
+  // The remote UI lays out against the full viewport height so the embedded
+  // status bar can live inside the browser's bottom role bar, while the browser
+  // clips regular remote windows above the role bar so floating panels cannot
+  // bleed into it. These flags let the browser distinguish the two exceptions
+  // without inferring window roles from non-portable group_id hashes:
+  //
+  // Embedded status bar list: clip to the browser's current status_bar_window
+  // (and drop immediately if its width collapses to zero), so a frame delayed
+  // by network RTT never overlaps adjacent local bar controls during resizes.
+  static constexpr uint32_t kFlagStatusBar = 1u << 0;
+  // Remote popup or tooltip list: clip to the full viewport and composite above
+  // the local role bar clusters so tooltips and menus opened from the embedded
+  // status bar are neither cut off at the bar edge nor hidden behind local
+  // buttons.
+  static constexpr uint32_t kFlagOverlay = 1u << 1;
+
   uint64_t group_id = 0;
+  uint32_t flags = 0;
   float ref_pos[2] = {};
   std::vector<Vert> verts;
   std::vector<uint16_t> indices;
@@ -295,8 +318,13 @@ struct SerializedFrame {
 
 // Converts Dear ImGui's rendered draw lists into `out` (one 8-byte-aligned
 // byte buffer per window). Safe to call when `draw_data` is null or empty.
+// When `draw_data` belongs to the live ImGui context, popup and tooltip lists
+// are tagged with `DrawList::kFlagOverlay`, and if `status_bar_window_name` is
+// non-empty the matching window's draw list is tagged with
+// `DrawList::kFlagStatusBar`.
 void SerializeDrawData(const ImDrawData* draw_data, int mouse_cursor,
-                       SerializedFrame* out);
+                       SerializedFrame* out,
+                       std::string_view status_bar_window_name = {});
 
 // Encodes `frame` into a single kDrawFrame wire message with `frame_index`.
 // When `prev_frame` is non-null, RLE-delta-compresses each draw list against

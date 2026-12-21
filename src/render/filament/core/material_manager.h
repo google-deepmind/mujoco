@@ -19,7 +19,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include <filament/Color.h>
 #include <filament/Engine.h>
 #include <filament/MaterialInstance.h>
 #include <mujoco/mjrfilament.h>
@@ -63,15 +62,12 @@ class MaterialManager {
 
   // Prepares a MaterialInstance based on the given parameters if one does not
   // already exist. Returns the key associated with the MaterialInstance.
-  MaterialKey PrepareMaterialInstance(const mjrfMaterial& material,
-                                      mjrDrawMode draw_mode, mjtGeom geom_type,
-                                      const Mesh* mesh);
+  MaterialKey PrepareMaterialInstance(
+      const mjrfMaterial& material, mjrDrawMode draw_mode, mjtGeom geom_type,
+      const Mesh* mesh, mjrColorSpace rgb_color_type = mjCOLORSPACE_LINEAR);
 
   // Returns the MaterialInstance associated with the given key.
   const filament::MaterialInstance* GetInstance(MaterialKey key);
-
-  // Sets the color space for how BaseColorFactor is interpreted.
-  void SetBaseColorType(filament::RgbaType base_color_type);
 
   ObjectManager* GetObjectManager() const;
   filament::Engine* GetEngine() const;
@@ -82,12 +78,12 @@ class MaterialManager {
   // texture is not provided, a default texture from the ObjectManager will be
   // used instead.
   void UpdateMaterialInstance(filament::MaterialInstance* instance,
-                              const mjrfMaterial& material);
+                              const mjrfMaterial& material,
+                              mjrColorSpace rgb_color_type);
 
   ObjectManager* object_mgr_;
   std::unordered_map<MaterialKey, filament::MaterialInstance*> instances_;
   std::unordered_set<MaterialKey> used_keys_;
-  filament::RgbaType base_color_type_ = filament::RgbaType::sRGB;
 };
 }  // namespace mujoco
 

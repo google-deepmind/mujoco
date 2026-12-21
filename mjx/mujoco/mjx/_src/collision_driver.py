@@ -444,7 +444,7 @@ def make_condim(
         ' implementation.'
     )
 
-  if m.opt.disableflags & DisableBit.CONTACT:
+  if m.opt.disableflags & (DisableBit.CONTACT | DisableBit.CONSTRAINT):
     return np.empty(0, dtype=int)
 
   group_counts = {k: len(v) for k, v in _geom_groups(m).items()}

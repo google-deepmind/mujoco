@@ -214,7 +214,7 @@ set_target_properties(
   PROPERTIES PREFIX ""
              OUTPUT_NAME "_mjcPhysics"
              CXX_VISIBILITY_PRESET default
-             LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/MjcPhysics"
+             LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}/MjcPhysics>"
 )
 if(WIN32)
   set_target_properties(_mjcPhysics PROPERTIES SUFFIX ".pyd")

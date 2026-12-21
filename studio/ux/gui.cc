@@ -22,7 +22,6 @@
 #include <iterator>
 #include <limits>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -149,79 +148,6 @@ bool SectionHeader(const char* label, ImGuiTreeNodeFlags flags, float arrow_scal
   return is_open;
 }
 
-std::string GetDefaultIniPath() {
-  const char* home = std::getenv("HOME");
-  if (!home) {
-    home = std::getenv("USERPROFILE");
-  }
-  return std::string(home ? home : ".") + "/.mujoco.ini";
-}
-
-GuiTheme LoadTheme(const std::string& ini_path, GuiTheme def_theme) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  const std::string settings = LoadText(path);
-  if (settings.empty()) {
-    return def_theme;
-  }
-  KeyValues ux_section = ReadIniSection(settings, "[Studio][UX]");
-  return ReadIniValue(ux_section, "theme", def_theme);
-}
-
-GuiTheme LoadSettings(const std::string& ini_path, GuiTheme def_theme) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  const std::string settings = LoadText(path);
-  if (settings.empty()) {
-    return def_theme;
-  }
-  KeyValues ux_section = ReadIniSection(settings, "[Studio][UX]");
-  GuiTheme theme = ReadIniValue(ux_section, "theme", def_theme);
-  if (ImGui::GetCurrentContext() != nullptr) {
-    ImGui::LoadIniSettingsFromMemory(settings.data(), settings.size());
-  }
-  return theme;
-}
-
-void SaveSettings(GuiTheme theme, const std::string& ini_path) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  const std::string existing = LoadText(path);
-  std::string settings;
-  if (ImGui::GetCurrentContext() != nullptr) {
-    settings = ImGui::SaveIniSettingsToMemory();
-  }
-
-  // Preserve existing [Studio][UX] keys while updating theme.
-  KeyValues ux_dict = ReadIniSection(existing, "[Studio][UX]");
-  ux_dict["theme"] = std::to_string(static_cast<int>(theme));
-  AppendIniSection(settings, "[Studio][UX]", ux_dict);
-
-  // Preserve other Studio custom sections (e.g. [Studio][Plugins],
-  // [Studio][WindowStateStorage]).
-  std::istringstream f(existing);
-  std::string line;
-  std::vector<std::string> custom_sections;
-  while (std::getline(f, line)) {
-    if (!line.empty() && line.front() == '[' && line.back() == ']') {
-      if (line.rfind("[Studio]", 0) == 0 && line != "[Studio][UX]") {
-        if (std::find(custom_sections.begin(), custom_sections.end(), line) ==
-            custom_sections.end()) {
-          custom_sections.push_back(line);
-        }
-      }
-    }
-  }
-  for (const auto& sec : custom_sections) {
-    KeyValues kv = ReadIniSection(existing, sec);
-    AppendIniSection(settings, sec, kv);
-  }
-
-  SaveText(settings, path);
-}
-
-void ResetConfig(const std::string& ini_path) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  SaveText("\n\n", path);
-}
-
 void RescaleDock(float ratio) {
   if (ratio == 1) return;
   ImGuiID root = ImGui::GetID("Root");
@@ -238,14 +164,14 @@ void RescaleDock(float ratio) {
   }
 }
 
-ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
+ImVec4 ConfigureDockingLayout(bool show_toolbar, float status_bar_height) {
   ImGuiViewport* viewport = ImGui::GetMainViewport();
   const float scale = ImGui::GetWindowDpiScale();
   const float font_scale = ImGui::GetIO().FontGlobalScale;
 
   const float kPropertiesRelHeight = 0.3f;
   const float kToolsBarHeight = show_toolbar ? 36.f * scale * font_scale : 0.0f;
-  const float status_bar_height = show_status_bar ? kStatusBarHeight * scale * font_scale : 0.0f;
+  const float reserved_bottom = std::max(0.0f, status_bar_height);
 
   // Lay out from the absolute viewport origin with an explicitly computed
   // menu bar height, NOT from WorkPos/WorkSize: the work area only reflects
@@ -257,7 +183,7 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
   const ImVec2 toolbar_pos{viewport->Pos.x, viewport->Pos.y + menu_bar_height};
   const ImVec2 dockspace_pos{viewport->Pos.x, viewport->Pos.y + menu_bar_height + kToolsBarHeight};
   const ImVec2 dockspace_size{
-      viewport->Size.x, viewport->Size.y - menu_bar_height - kToolsBarHeight - status_bar_height};
+      viewport->Size.x, viewport->Size.y - menu_bar_height - kToolsBarHeight - reserved_bottom};
   // Apply DPI-scaled pixel floors only when the viewport can fit both panels
   // and the 3D scene (>= 720 dp leaves > 30% for the central viewport).
   constexpr float kMinOptionsWidth = 248.f;
@@ -276,6 +202,8 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
 
   ImGuiID root = ImGui::GetID("Root");
   const bool first_time = (ImGui::DockBuilderGetNode(root) == nullptr);
+  DockNodes created_nodes;
+  created_nodes.root = root;
 
   const ImGuiID dpi_scale_key = ImHashStr("DockDpiScale");
   if (ImGuiWindow* dock_win = ImGui::FindWindowByName("Dockspace")) {
@@ -318,6 +246,13 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
     ImGui::DockBuilderDockWindow("Console", console);
     ImGui::DockBuilderDockWindow("Profiler", profiler);
     ImGui::DockBuilderFinish(root);
+
+    created_nodes.main = main;
+    created_nodes.options = options;
+    created_nodes.inspector = inspector;
+    created_nodes.properties = properties;
+    created_nodes.console = console;
+    created_nodes.profiler = profiler;
   }
 
   // Create a dummy window filling the entire workspace in which we can perform
@@ -346,7 +281,18 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
     const ImGuiDockNodeFlags kDockSpaceFlags =
         ImGuiDockNodeFlags_PassthruCentralNode | ImGuiDockNodeFlags_NoDockingOverCentralNode;
     ImGui::DockSpace(root, ImVec2(0.0f, 0.0f), kDockSpaceFlags);
-    ImGui::GetStateStorage()->SetFloat(dpi_scale_key, scale);
+    // Persist initial dock node IDs in Dockspace storage for GetDockNodes().
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    storage->SetFloat(dpi_scale_key, scale);
+    storage->SetInt(ImHashStr("DockNodeRoot"), static_cast<int>(root));
+    if (first_time) {
+      storage->SetInt(ImHashStr("DockNodeMain"), static_cast<int>(created_nodes.main));
+      storage->SetInt(ImHashStr("DockNodeOptions"), static_cast<int>(created_nodes.options));
+      storage->SetInt(ImHashStr("DockNodeInspector"), static_cast<int>(created_nodes.inspector));
+      storage->SetInt(ImHashStr("DockNodeProperties"), static_cast<int>(created_nodes.properties));
+      storage->SetInt(ImHashStr("DockNodeConsole"), static_cast<int>(created_nodes.console));
+      storage->SetInt(ImHashStr("DockNodeProfiler"), static_cast<int>(created_nodes.profiler));
+    }
     ImGui::End();
   }
 
@@ -365,18 +311,6 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
     ImGui::End();
   }
 
-  // StatusBar is fixed at the bottom.
-  if (show_status_bar) {
-    ScopedStyle style;
-    style.Var(ImGuiStyleVar_WindowBorderSize, 1.0f);
-    style.Var(ImGuiStyleVar_WindowRounding, 0.0f);
-    style.Var(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
-    ImGui::SetNextWindowPos(ImVec2(0, viewport->Size.y - status_bar_height), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(viewport->Size.x, status_bar_height), ImGuiCond_Always);
-    ImGui::Begin("StatusBar", nullptr, kFixedFlags);
-    ImGui::End();
-  }
-
   ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(root);
   if (central) {
     return ImVec4(central->Pos.x, central->Pos.y, central->Size.x, central->Size.y);
@@ -388,6 +322,50 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
   const float workspace_w = dockspace_size.x - settings_width - inspector_width;
   const float workspace_h = dockspace_size.y;
   return ImVec4(workspace_x, workspace_y, workspace_w, workspace_h);
+}
+
+DockNodes GetDockNodes() {
+  DockNodes nodes;
+  if (ImGui::GetCurrentContext() == nullptr) return nodes;
+
+  ImGuiWindow* dock_win = ImGui::FindWindowByName("Dockspace");
+
+  // Look up a live dock node ID stored during initial layout creation.
+  auto stored_node = [&](const char* key) -> ImGuiID {
+    if (dock_win == nullptr) return 0;
+    const ImGuiID id = static_cast<ImGuiID>(dock_win->StateStorage.GetInt(ImHashStr(key), 0));
+    return (id != 0 && ImGui::DockBuilderGetNode(id) != nullptr) ? id : 0;
+  };
+
+  // Prefer the live window or INI-restored dock ID, falling back to storage.
+  auto pane_node = [&](const char* window_name, const char* storage_key) -> ImGuiID {
+    if (ImGuiWindow* win = ImGui::FindWindowByName(window_name);
+        win != nullptr && win->DockId != 0 && ImGui::DockBuilderGetNode(win->DockId) != nullptr) {
+      return win->DockId;
+    }
+    if (ImGuiWindowSettings* s = ImGui::FindWindowSettingsByID(ImHashStr(window_name));
+        s != nullptr && s->DockId != 0 && ImGui::DockBuilderGetNode(s->DockId) != nullptr) {
+      return s->DockId;
+    }
+    return stored_node(storage_key);
+  };
+
+  // Resolve root and central viewport nodes, then each built-in pane.
+  nodes.root = stored_node("DockNodeRoot");
+  if (nodes.root != 0) {
+    if (ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(nodes.root)) {
+      nodes.main = central->ID;
+    }
+  }
+  if (nodes.main == 0) {
+    nodes.main = stored_node("DockNodeMain");
+  }
+  nodes.options = pane_node("Options", "DockNodeOptions");
+  nodes.inspector = pane_node("Inspector", "DockNodeInspector");
+  nodes.properties = pane_node("Properties", "DockNodeProperties");
+  nodes.console = pane_node("Console", "DockNodeConsole");
+  nodes.profiler = pane_node("Profiler", "DockNodeProfiler");
+  return nodes;
 }
 
 void StepControlGui(StepControl* step_control, int& speed_index) {
@@ -1589,8 +1567,7 @@ void PhysicsGui(mjModel* model, mjSpec* spec, float min_width) {
     ImGui_LogStepper("CCD Tol", &opt.ccd_tolerance, {.min = 0.0, .max = 1.0, .zero_below = 1e-8});
     ImGui_LogStepper("Sleep Tol", &opt.sleep_tolerance,
                      {.min = 0.0, .max = 1.0, .zero_below = 1e-6});
-    ImGui_Input("SDF Iter", &opt.sdf_iterations, {1, 20, 1, 10});
-    ImGui_Input("SDF Init", &opt.sdf_initpoints, {1, 100, 1, 10});
+    ImGui_Input("SDF Iter", &opt.sdf_iterations, {0, 3, 1, 1});
     ImGui::TreePop();
   }
 
@@ -1685,6 +1662,11 @@ void VisualizationGui(mjModel* model, mjvOption* vis_options, mjvCamera* camera,
 
   ImGui::SliderInt("Tree depth", &vis_options->bvh_depth, 0, 20);
   ImGui::SliderInt("Flex layer", &vis_options->flex_layer, 0, 10);
+
+  const char* axes[] = {"X", "Y", "Z"};
+  ImGui::Combo("SDF axis", &vis_options->sdf_axis, axes, IM_ARRAYSIZE(axes));
+  ImGui::SliderFloat("SDF plane", &vis_options->sdf_position, 0.0f, 1.0f, "%.2f");
+  ImGui::SliderFloat("SDF opacity", &vis_options->sdf_opacity, 0.0f, 1.0f, "%.2f");
 
   if (SectionHeader("Headlight")) {
     const char* opts[] = {"Off", "On", "Auto"};
@@ -2048,8 +2030,9 @@ void NoiseGui(StepControl* step_control) {
 }
 
 // Slider row with a clipped label and a right-aligned reset button; the
-// button is disabled while the value is at its reset target.
-static void SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtNum max,
+// button is disabled while the value is at its reset target. Returns true if
+// the user changed the value via the slider or reset button.
+static bool SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtNum max,
                                mjtNum reset) {
   const float btn = ImGui::GetFrameHeight();
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
@@ -2058,7 +2041,7 @@ static void SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtN
   ImGui::SetNextItemWidth(usable * 0.5f);
   char hidden[104];
   std::snprintf(hidden, sizeof(hidden), "##%s", name);
-  ImGui_Slider(hidden, value, min, max);
+  bool changed = ImGui_Slider(hidden, value, min, max);
   ImGui::SameLine();
   const ImVec2 clip_min = ImGui::GetCursorScreenPos();
   const ImVec2 clip_max(ImGui::GetWindowPos().x + usable_end, clip_min.y + ImGui::GetFrameHeight());
@@ -2068,8 +2051,10 @@ static void SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtN
   ImGui::BeginDisabled(*value == reset);
   if (ImGui_ResetButton(name)) {
     *value = reset;
+    changed = true;
   }
   ImGui::EndDisabled();
+  return changed;
 }
 
 void JointsGui(const mjModel* model, const mjData* data, const mjvOption* vis_options) {
@@ -2110,7 +2095,22 @@ void JointsGui(const mjModel* model, const mjData* data, const mjvOption* vis_op
 
 void ControlsGui(const mjModel* model, mjData* data, const mjvOption* vis_options) {
   if (ImGui::Button("Clear All")) {
-    mj_resetCtrl(model, data);
+    if (model->nu > 0 && (model->opt.enableflags & mjENBL_SLEEP)) {
+      std::vector<mjtNum> prev_ctrl(data->ctrl, data->ctrl + model->nu);
+      mj_resetCtrl(model, data);
+      for (int i = 0; i < model->nactuator; ++i) {
+        int uadr = model->actuator_ctrladr[i];
+        int unum = model->actuator_ctrlnum[i];
+        for (int k = 0; k < unum; ++k) {
+          if (data->ctrl[uadr + k] != prev_ctrl[uadr + k]) {
+            mj_wake(model, data, mjOBJ_ACTUATOR, i);
+            break;
+          }
+        }
+      }
+    } else {
+      mj_resetCtrl(model, data);
+    }
   }
 
   char name[100];
@@ -2149,7 +2149,9 @@ void ControlsGui(const mjModel* model, mjData* data, const mjvOption* vis_option
         min = model->actuator_ctrlrange[2 * j + 0];
         max = model->actuator_ctrlrange[2 * j + 1];
       }
-      SliderRowWithReset(name, &data->ctrl[j], min, max, mju_clip(0.0, min, max));
+      if (SliderRowWithReset(name, &data->ctrl[j], min, max, mju_clip(0.0, min, max))) {
+        mj_wake(model, data, mjOBJ_ACTUATOR, i);
+      }
     }
   }
 }

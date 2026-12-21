@@ -15,7 +15,9 @@
 #include "web_client_remote_ui.h"
 
 #include <algorithm>
+#include <bit>
 #include <cfloat>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +27,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -60,6 +63,58 @@ namespace {
 // Sent as a text message after receiving draw frames, followed by the index of
 // the newest (netui::DrawFrame::frame_index).
 constexpr std::string_view kMsgUiAckPrefix = "ui_ack=";
+// Text message prefix on /ui for theme sync both ways ("light", "dark", ...).
+constexpr std::string_view kMsgThemePrefix = "theme=";
+// Text message prefix on /ui requesting a screenshot: "screenshot=<id>:<0|1>".
+constexpr std::string_view kMsgScreenshotPrefix = "screenshot=";
+// Binary frame prefix and header on /ui for uploaded screenshots:
+// [4B magic "MJSC"][u32 request_id][u32 width][u32 height][u32 flags]
+// [f64 rendered_sim_time_seconds][payload].
+// A 0x0 uncompressed frame signals failure; its payload is an optional short
+// UTF-8 reason string.
+// The little-endian double is copied directly after the 20-byte struct so the
+// 28-byte wire layout does not depend on C++ struct padding.
+// As a little-endian uint32, "MJSC" (0x43534A4D) exceeds
+// netui::kMaxMessageBytes (16 MiB), so it cannot collide with a
+// netui::MessageHeader::size prefix.
+struct ScreenshotHeader {
+  char magic[4] = {'M', 'J', 'S', 'C'};
+  uint32_t request_id = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t flags = 0;
+};
+static_assert(std::endian::native == std::endian::little);
+static_assert(sizeof(ScreenshotHeader) == 20);
+static_assert(sizeof(double) == 8);
+constexpr size_t kScreenshotHeaderBytes =
+    sizeof(ScreenshotHeader) + sizeof(double);
+static_assert(kScreenshotHeaderBytes == RemoteUi::kScreenshotHeaderBytes);
+static_assert(std::bit_cast<uint32_t>(ScreenshotHeader{}.magic) >
+              netui::kMaxMessageBytes);
+constexpr uint32_t kScreenshotFlagIncludeUi = 1u << 0;
+constexpr uint32_t kScreenshotFlagCompressed = 1u << 1;
+static_assert(RemoteUi::kMaxScreenshotPayloadBytes ==
+              (64u * 1024u * 1024u) - kScreenshotHeaderBytes);
+
+bool ParseScreenshotRequest(std::string_view body, uint32_t* request_id,
+                            bool* include_ui) {
+  if (!body.ends_with(":0") && !body.ends_with(":1")) {
+    return false;
+  }
+
+  // Everything before the two-character suffix must be a positive decimal id.
+  uint32_t id = 0;
+  const char* begin = body.data();
+  const char* end = begin + body.size() - 2;
+  const auto [ptr, ec] = std::from_chars(begin, end, id);
+  if (ec != std::errc{} || ptr != end || id == 0) {
+    return false;
+  }
+  *request_id = id;
+  *include_ui = body.back() == '1';
+  return true;
+}
 
 // Converts `value` to the integer type T, clamped to T's range. Casting an
 // out-of-range float is undefined (and can trap in WebAssembly).
@@ -145,6 +200,32 @@ RemoteUi::ReadyState RemoteUi::ConnectionState() const {
 
 int RemoteUi::CloseCode() const { return socket_ ? socket_->CloseCode() : 0; }
 
+bool RemoteUi::IsOverlayList(int index) const {
+  if (!last_decoded_frame_.has_value() || index < 0 ||
+      static_cast<size_t>(index) >= last_decoded_frame_->lists.size()) {
+    return false;
+  }
+  return (last_decoded_frame_->lists[static_cast<size_t>(index)].flags &
+          netui::DrawList::kFlagOverlay) != 0;
+}
+
+void RemoteUi::SetStatusBarBounds(float bar_height,
+                                  const ImVec4& status_bar_window) {
+  bar_height = std::max(0.0f, bar_height);
+  if (bar_height == bar_height_ &&
+      status_bar_window.x == status_bar_window_.x &&
+      status_bar_window.y == status_bar_window_.y &&
+      status_bar_window.z == status_bar_window_.z &&
+      status_bar_window.w == status_bar_window_.w) {
+    return;
+  }
+  bar_height_ = bar_height;
+  status_bar_window_ = status_bar_window;
+  if (last_decoded_frame_.has_value()) {
+    RebuildDrawData();
+  }
+}
+
 void RemoteUi::ReceiveAndProcessCommands(int frame) {
   if (!socket_) return;
 
@@ -167,8 +248,27 @@ void RemoteUi::ReceiveAndProcessCommands(int frame) {
 
   // Everything received, in order: a compressed draw frame needs the one
   // before it, and the draw frames need the textures sent before them.
-  for (const WebSocket::Bytes& message : socket_->TakeMessages()) {
-    ProcessMessage(message);
+  for (const WebSocket::Frame& msg : socket_->TakeFrames()) {
+    if (msg.is_text) {
+      std::string_view text = msg.text;
+      if (text.starts_with(kMsgThemePrefix)) {
+        text.remove_prefix(kMsgThemePrefix.size());
+        if (!text.empty()) {
+          callbacks_.OnTheme(text);
+        }
+      } else if (text.starts_with(kMsgScreenshotPrefix)) {
+        text.remove_prefix(kMsgScreenshotPrefix.size());
+        uint32_t request_id = 0;
+        bool include_ui = false;
+        if (ParseScreenshotRequest(text, &request_id, &include_ui)) {
+          callbacks_.OnScreenshotRequest(request_id, include_ui);
+        } else {
+          LOG(Warning, "Ignoring malformed screenshot request");
+        }
+      }
+    } else {
+      ProcessMessage(msg.binary);
+    }
   }
   // Flow control: the server keeps at most one draw frame in flight, and sends
   // the next (newest) one once this page acks it by its index. Without it, a
@@ -500,7 +600,31 @@ void RemoteUi::RebuildDrawData() {
       vertex_dst[v].col = src_list.verts[v].color;
     }
 
-    for (size_t d = 0; d < src_list.commands.size(); ++d) {
+    const bool is_status_bar =
+        (src_list.flags & netui::DrawList::kFlagStatusBar) != 0;
+    const bool is_overlay =
+        (src_list.flags & netui::DrawList::kFlagOverlay) != 0;
+    float clip_min_x = 0.0f;
+    float clip_min_y = 0.0f;
+    float clip_max_x = screen_area_[0];
+    float clip_max_y = is_overlay
+                           ? screen_area_[1]
+                           : std::max(0.0f, screen_area_[1] - bar_height_);
+    bool drop_list = false;
+    if (is_status_bar) {
+      if (status_bar_window_.z <= 0.0f || status_bar_window_.w <= 0.0f) {
+        drop_list = true;
+      } else {
+        clip_min_x = std::max(0.0f, status_bar_window_.x);
+        clip_min_y = std::max(0.0f, status_bar_window_.y);
+        clip_max_x = std::min(screen_area_[0],
+                              status_bar_window_.x + status_bar_window_.z);
+        clip_max_y = std::min(screen_area_[1],
+                              status_bar_window_.y + status_bar_window_.w);
+      }
+    }
+
+    for (size_t d = 0; !drop_list && d < src_list.commands.size(); ++d) {
       const netui::DrawCommand& src_cmd = src_list.commands[d];
       if (src_cmd.elem_count == 0 ||
           static_cast<uint64_t>(src_cmd.idx_offset) + src_cmd.elem_count >
@@ -517,13 +641,14 @@ void RemoteUi::RebuildDrawData() {
       }
 
       const float cx =
-          std::max(0.0f, std::min(screen_area_[0], src_cmd.clip_rect[0]));
+          std::max(clip_min_x, std::min(clip_max_x, src_cmd.clip_rect[0]));
       const float cy =
-          std::max(0.0f, std::min(screen_area_[1], src_cmd.clip_rect[1]));
-      const float cz =
-          std::max(cx, std::min(screen_area_[0], src_cmd.clip_rect[2]));
-      const float cw =
-          std::max(cy, std::min(screen_area_[1], src_cmd.clip_rect[3]));
+          std::max(clip_min_y, std::min(clip_max_y, src_cmd.clip_rect[1]));
+      const float cz = std::max(cx, std::min(clip_max_x, src_cmd.clip_rect[2]));
+      const float cw = std::max(cy, std::min(clip_max_y, src_cmd.clip_rect[3]));
+      if (cz <= cx || cw <= cy) {
+        continue;
+      }
 
       ImDrawCmd cmd;
       cmd.ClipRect = ImVec4(cx, cy, cz, cw);
@@ -575,10 +700,16 @@ void RemoteUi::CaptureAndSendInput() {
   }
 
   netui::Input input;
-  // The remote client lays out for the screen area (the canvas minus the
-  // local role bar), not the whole display.
+  // The remote client receives the full viewport size alongside the role bar's
+  // height and embedded remote StatusBar window rect, so docking stays above
+  // the role bar while "StatusBar" renders inside the middle opening.
   input.screen_size[0] = ClampToInt<uint16_t>(screen_area_[0]);
   input.screen_size[1] = ClampToInt<uint16_t>(screen_area_[1]);
+  input.status_bar_window[0] = ClampToInt<uint16_t>(status_bar_window_.x);
+  input.status_bar_window[1] = ClampToInt<uint16_t>(status_bar_window_.y);
+  input.status_bar_window[2] = ClampToInt<uint16_t>(status_bar_window_.z);
+  input.status_bar_window[3] = ClampToInt<uint16_t>(
+      bar_height_ > 0.0f ? bar_height_ : status_bar_window_.w);
   if (input.screen_size[0] != last_screen_size_[0] ||
       input.screen_size[1] != last_screen_size_[1]) {
     LOG(Info, "Screen size sent to client changed: %ux%u -> %ux%u",
@@ -667,6 +798,56 @@ void RemoteUi::SendBrowserPaste(std::string_view text) {
       socket_->SendBinary(netui::EncodeClipboard(text, /*open_url=*/false));
     }
   }
+}
+
+void RemoteUi::SendTheme(std::string_view theme) {
+  if (!theme.empty() && socket_ && handshake_sent_ &&
+      ConnectionState() == ReadyState::kOpen) {
+    socket_->SendText(
+        (std::string(kMsgThemePrefix) + std::string(theme)).c_str());
+  }
+}
+
+bool RemoteUi::SendScreenshotFrame(const Screenshot& header,
+                                   netui::Bytes& frame) {
+  if (!socket_ || !handshake_sent_ || ConnectionState() != ReadyState::kOpen ||
+      !std::isfinite(header.sim_time) ||
+      frame.size() < kScreenshotHeaderBytes ||
+      frame.size() - kScreenshotHeaderBytes > kMaxScreenshotPayloadBytes) {
+    return false;
+  }
+  ScreenshotHeader wire;
+  wire.request_id = header.request_id;
+  wire.width = header.width;
+  wire.height = header.height;
+  wire.flags = (header.include_ui ? kScreenshotFlagIncludeUi : 0u) |
+               (header.compressed ? kScreenshotFlagCompressed : 0u);
+  const double sim_time = header.sim_time;
+  std::memcpy(frame.data(), &wire, sizeof(wire));
+  std::memcpy(frame.data() + sizeof(wire), &sim_time, sizeof(sim_time));
+  return socket_->SendBinary(frame);
+}
+
+bool RemoteUi::SendScreenshot(const Screenshot& screenshot) {
+  if (screenshot.payload.size() > kMaxScreenshotPayloadBytes) {
+    return false;
+  }
+  netui::Bytes frame(kScreenshotHeaderBytes + screenshot.payload.size());
+  if (!screenshot.payload.empty()) {
+    std::memcpy(frame.data() + kScreenshotHeaderBytes,
+                screenshot.payload.data(), screenshot.payload.size());
+  }
+  return SendScreenshotFrame(screenshot, frame);
+}
+
+bool RemoteUi::SendScreenshotError(uint32_t request_id, bool include_ui,
+                                   std::string_view reason) {
+  return SendScreenshot({
+      .request_id = request_id,
+      .include_ui = include_ui,
+      .payload = netui::BytesView(
+          reinterpret_cast<const std::byte*>(reason.data()), reason.size()),
+  });
 }
 
 void RemoteUi::Shutdown() {

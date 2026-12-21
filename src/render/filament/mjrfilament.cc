@@ -233,11 +233,7 @@ void mjrf_defaultRenderTargetConfig(mjrfRenderTargetConfig* config) {
 
 void mjrf_defaultRenderRequest(mjrfRenderRequest* request) {
   memset(request, 0, sizeof(mjrfRenderRequest));
-  request->post_processing = true;
-  request->reflections = true;
-  request->shadows = true;
-  request->skybox = true;
-  request->haze = true;
+  mjrf_defaultRenderOpts(&request->render_opts);
 }
 
 void mjrf_defaultReadRequest(mjrfReadRequest* request) {
@@ -571,14 +567,6 @@ void mjrf_removeSceneRenderable(mjrfScene* scene,
 
 void mjrf_setSceneSkybox(mjrfScene* scene, const mjrfTexture* texture) {
   MJRF_CALL(scene, setSceneSkybox, texture);
-}
-
-void mjrf_configureSceneFromModel(mjrfScene* scene, const mjModel* model) {
-  MJRF_CALL(scene, configureSceneFromModel, model);
-}
-
-void mjrf_setSceneMsaa(mjrfScene* scene, int samples) {
-  MJRF_CALL(scene, setSceneMsaa, samples);
 }
 
 void mjrf_resizeRenderTarget(mjrfRenderTarget* render_target, int width,

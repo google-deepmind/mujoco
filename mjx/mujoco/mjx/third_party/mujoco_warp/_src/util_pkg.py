@@ -48,7 +48,7 @@ def _parse_version(version_str: str) -> tuple[tuple[int, int | str], ...]:
   return tuple([(0, int(p)) if p.isdigit() else (-1, p) for p in parts] + [(0, 0)])
 
 
-def check_version(spec: str) -> bool:
+def check_version(spec: str, installed: str | None = None) -> bool:
   """Check if an installed package satisfies a version requirement.
 
   Supports operators: >=, <=, >, <, ==, !=
@@ -61,6 +61,8 @@ def check_version(spec: str) -> bool:
 
   Args:
     spec: Version specification like "numpy>=1.20.0".
+    installed: Version to check instead of the installed distribution's, e.g. an imported
+      module's `__version__`.
 
   Returns:
     True if the installed version satisfies the requirement.
@@ -76,21 +78,24 @@ def check_version(spec: str) -> bool:
 
   required_version = _parse_version(version_str)
 
-  for dist_name in _DIST_NAMES.get(package_name, (package_name,)):
-    try:
-      installed_str = importlib.metadata.version(dist_name)
-      break
-    except importlib.metadata.PackageNotFoundError:
-      pass
+  if installed is not None:
+    installed_str = installed
   else:
-    # Fallback: import the package and read __version__
-    try:
-      import importlib as _importlib  # noqa: F811
+    for dist_name in _DIST_NAMES.get(package_name, (package_name,)):
+      try:
+        installed_str = importlib.metadata.version(dist_name)
+        break
+      except importlib.metadata.PackageNotFoundError:
+        pass
+    else:
+      # Fallback: import the package and read __version__
+      try:
+        import importlib as _importlib  # noqa: F811
 
-      mod = _importlib.import_module(_MODULE_NAMES.get(package_name, package_name))
-      installed_str = mod.__version__
-    except (ImportError, AttributeError) as err:
-      raise importlib.metadata.PackageNotFoundError(package_name) from err
+        mod = _importlib.import_module(_MODULE_NAMES.get(package_name, package_name))
+        installed_str = mod.__version__
+      except (ImportError, AttributeError) as err:
+        raise importlib.metadata.PackageNotFoundError(package_name) from err
 
   installed_version = _parse_version(installed_str)
 

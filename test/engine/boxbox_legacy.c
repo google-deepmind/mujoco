@@ -67,10 +67,10 @@ int boxboxLegacyRaw(const mjModel* M, const mjData* D, mjPreContact* con, int g1
   code = -1;
   margin2 = margin * margin;
 
-  mji_sub3(tmp1, pos2, pos1);
+  mju_sub3(tmp1, pos2, pos1);
   mji_mulMatTVec3(pos21, mat1, tmp1);
 
-  mji_sub3(tmp1, pos1, pos2);
+  mju_sub3(tmp1, pos1, pos2);
   mji_mulMatTVec3(pos12, mat2, tmp1);
 
   mju_mulMatTMat3(rot, mat1, mat2);
@@ -157,7 +157,7 @@ int boxboxLegacyRaw(const mjModel* M, const mjData* D, mjPreContact* con, int g1
               cle2 += 1 << k;
 
         code = 12 + i * 3 + j;
-        mji_copy3(clnorm, tmp2);
+        mju_copy3(clnorm, tmp2);
         in = c2 < 0;
       }
 
@@ -233,9 +233,9 @@ int boxboxLegacyRaw(const mjModel* M, const mjData* D, mjPreContact* con, int g1
 }
 #define rotmatx(matres, matin)        \
 {                                     \
-  mji_scl3(matres+0, matin+i0*3, f0); \
-  mji_scl3(matres+3, matin+i1*3, f1); \
-  mji_scl3(matres+6, matin+i2*3, f2); \
+  mju_scl3(matres+0, matin+i0*3, f0); \
+  mju_scl3(matres+3, matin+i1*3, f1); \
+  mju_scl3(matres+6, matin+i2*3, f2); \
 }
 
   if (q2) {
@@ -247,7 +247,7 @@ int boxboxLegacyRaw(const mjModel* M, const mjData* D, mjPreContact* con, int g1
     rotaxis(p, pos12);
     rotaxis(tmp1, size2);
 
-    mji_copy3(s, size1);
+    mju_copy3(s, size1);
   } else {
     // mju_mulMatMat(r,rotmore,rot,3,3,3);
 
@@ -259,7 +259,7 @@ int boxboxLegacyRaw(const mjModel* M, const mjData* D, mjPreContact* con, int g1
     rotaxis(p, pos21);
     rotaxis(tmp1, size1);
 
-    mji_copy3(s, size2);
+    mju_copy3(s, size2);
   }
 
   mju_transpose(rt, r, 3, 3);
@@ -272,40 +272,40 @@ int boxboxLegacyRaw(const mjModel* M, const mjData* D, mjPreContact* con, int g1
   hz = ss[2];
   p[2] -= hz;
 
-  mji_copy3(lp, p);
+  mju_copy3(lp, p);
 
   for (clcorner = 0, i = 0; i < 3; i++)
     if (r[6 + i] < 0)
       clcorner += 1 << i;
 
-  mji_addToScl3(lp, rt + 0, s[0] * ((clcorner & 1) ? 1 : -1));
-  mji_addToScl3(lp, rt + 3, s[1] * ((clcorner & 2) ? 1 : -1));
-  mji_addToScl3(lp, rt + 6, s[2] * ((clcorner & 4) ? 1 : -1));
+  mju_addToScl3(lp, rt + 0, s[0] * ((clcorner & 1) ? 1 : -1));
+  mju_addToScl3(lp, rt + 3, s[1] * ((clcorner & 2) ? 1 : -1));
+  mju_addToScl3(lp, rt + 6, s[2] * ((clcorner & 4) ? 1 : -1));
 
   m = k = 0;
-  mji_copy3(pts[m++], lp);
+  mju_copy3(pts[m++], lp);
 
   for (i = 0; i < 3; i++)
     if (mju_abs(r[6 + i]) < 0.5)
       mju_scl3(pts[m++], rt + 3 * i, s[i] * ((clcorner & (1 << i)) ? -2 : 2));
 
-  mji_add3(pts[3], pts[0], pts[1]);
-  mji_add3(pts[4], pts[0], pts[2]);
-  mji_add3(pts[5], pts[3], pts[2]);
+  mju_add3(pts[3], pts[0], pts[1]);
+  mju_add3(pts[4], pts[0], pts[2]);
+  mju_add3(pts[5], pts[3], pts[2]);
 
   if (m > 1)
   {
-    mji_copy3(lines[k] + 0, pts[0]);
-    mji_copy3(lines[k++] + 3, pts[1]);
+    mju_copy3(lines[k] + 0, pts[0]);
+    mju_copy3(lines[k++] + 3, pts[1]);
   }
   if (m > 2)
   {
-    mji_copy3(lines[k] + 0, pts[0]);
-    mji_copy3(lines[k++] + 3, pts[2]);
-    mji_copy3(lines[k] + 0, pts[3]);
-    mji_copy3(lines[k++] + 3, pts[2]);
-    mji_copy3(lines[k] + 0, pts[4]);
-    mji_copy3(lines[k++] + 3, pts[1]);
+    mju_copy3(lines[k] + 0, pts[0]);
+    mju_copy3(lines[k++] + 3, pts[2]);
+    mju_copy3(lines[k] + 0, pts[3]);
+    mju_copy3(lines[k++] + 3, pts[2]);
+    mju_copy3(lines[k] + 0, pts[4]);
+    mju_copy3(lines[k++] + 3, pts[1]);
   }
 
   for (i = 0; i < k; i++) {
@@ -326,8 +326,8 @@ int boxboxLegacyRaw(const mjModel* M, const mjData* D, mjPreContact* con, int g1
             continue;
 
           if (n < mjMAXCONPAIR) {
-            mji_copy3(points[n], lines[i]);
-            mji_addToScl3(points[n++], lines[i] + 3, c1);
+            mju_copy3(points[n], lines[i]);
+            mju_addToScl3(points[n++], lines[i] + 3, c1);
           }
         }
       }
@@ -365,7 +365,7 @@ int boxboxLegacyRaw(const mjModel* M, const mjData* D, mjPreContact* con, int g1
   }
 
   for (i = 0; i < (1 << (m - 1)); i++) {
-    mji_copy3(tmp1, pts[i == 0 ? 0 : i + 2]);
+    mju_copy3(tmp1, pts[i == 0 ? 0 : i + 2]);
 
 
     if (i)
@@ -376,7 +376,7 @@ int boxboxLegacyRaw(const mjModel* M, const mjData* D, mjPreContact* con, int g1
         continue;
 
     if (n < mjMAXCONPAIR) {
-      mji_copy3(points[n++], tmp1);
+      mju_copy3(points[n++], tmp1);
     }
   }
 
@@ -387,7 +387,7 @@ int boxboxLegacyRaw(const mjModel* M, const mjData* D, mjPreContact* con, int g1
   for (i = 0; i < m; i++) {
     if (points[i][2] > margin)
       continue;
-    if (n != i) mji_copy3(points[n], points[i]);
+    if (n != i) mju_copy3(points[n], points[i]);
 
     depth[n] = points[n][2];
     points[n][2] *= 0.5;
@@ -403,8 +403,8 @@ int boxboxLegacyRaw(const mjModel* M, const mjData* D, mjPreContact* con, int g1
   tmp2[1] = (q2 ? -1 : 1) * r[5];
   tmp2[2] = (q2 ? -1 : 1) * r[8];
 
-  mji_copy3(con[0].normal, tmp2);
-  mji_zero3(con[0].tangent);
+  mju_copy3(con[0].normal, tmp2);
+  mju_zero3(con[0].tangent);
 
 
 
@@ -414,11 +414,11 @@ int boxboxLegacyRaw(const mjModel* M, const mjData* D, mjPreContact* con, int g1
     points[i][2] += hz;
 
     mji_mulMatVec3(tmp2, r, points[i]);
-    mji_add3(con[i].pos, tmp2, p);
+    mju_add3(con[i].pos, tmp2, p);
 
     if (i) {
-      mji_copy3(con[i].normal, con[0].normal);
-      mji_zero3(con[i].tangent);
+      mju_copy3(con[i].normal, con[0].normal);
+      mju_zero3(con[i].tangent);
     }
   }
 
@@ -539,29 +539,29 @@ edgeedge:
 
 
   n = 0;
-  mji_copy3(points[n], p);
-  mji_addToScl3(points[n], rt + 3 * ax1, size2[ax1] * ((cle2 & (1 << ax1)) ? 1 : -1));
-  mji_addToScl3(points[n], rt + 3 * ax2, size2[ax2] * ((cle2 & (1 << ax2)) ? 1 : -1));
-  mji_copy3(points[n + 1], points[n]);
-  mji_addToScl3(points[n], rt + 3 * q2, size2[q2]);
+  mju_copy3(points[n], p);
+  mju_addToScl3(points[n], rt + 3 * ax1, size2[ax1] * ((cle2 & (1 << ax1)) ? 1 : -1));
+  mju_addToScl3(points[n], rt + 3 * ax2, size2[ax2] * ((cle2 & (1 << ax2)) ? 1 : -1));
+  mju_copy3(points[n + 1], points[n]);
+  mju_addToScl3(points[n], rt + 3 * q2, size2[q2]);
   n = 1;
-  mji_addToScl3(points[n], rt + 3 * q2, -size2[q2]);
+  mju_addToScl3(points[n], rt + 3 * q2, -size2[q2]);
   n = 2;
 
 
-  mji_copy3(points[n], p);
-  mji_addToScl3(points[n], rt + 3 * ax1, size2[ax1] * ((cle2 & (1 << ax1)) ? -1 : 1));
-  mji_addToScl3(points[n], rt + 3 * ax2, size2[ax2] * ((cle2 & (1 << ax2)) ? 1 : -1));
-  mji_copy3(points[n + 1], points[n]);
-  mji_addToScl3(points[n], rt + 3 * q2, size2[q2]);
+  mju_copy3(points[n], p);
+  mju_addToScl3(points[n], rt + 3 * ax1, size2[ax1] * ((cle2 & (1 << ax1)) ? -1 : 1));
+  mju_addToScl3(points[n], rt + 3 * ax2, size2[ax2] * ((cle2 & (1 << ax2)) ? 1 : -1));
+  mju_copy3(points[n + 1], points[n]);
+  mju_addToScl3(points[n], rt + 3 * q2, size2[q2]);
   n = 3;
-  mji_addToScl3(points[n], rt + 3 * q2, -size2[q2]);
+  mju_addToScl3(points[n], rt + 3 * q2, -size2[q2]);
   n = 4;
 
 
-  mji_copy3(axi[0], points[0]);
-  mji_sub3(axi[1], points[1], points[0]);
-  mji_sub3(axi[2], points[2], points[0]);
+  mju_copy3(axi[0], points[0]);
+  mju_sub3(axi[1], points[1], points[0]);
+  mju_sub3(axi[2], points[2], points[0]);
 
 
   if (mju_abs(rnorm[2]) < mjMINVAL)
@@ -574,9 +574,9 @@ edgeedge:
   {
     c1 = -points[i][2] * (1 / rnorm[2]);
 
-    mji_copy3(pu[i], points[i]);
+    mju_copy3(pu[i], points[i]);
 
-    mji_addToScl3(points[i], rnorm, c1);
+    mju_addToScl3(points[i], rnorm, c1);
 
     // ppts[i][0]=points[i][0];
     // ppts[i][1]=points[i][1];
@@ -585,9 +585,9 @@ edgeedge:
   }
 
 
-  mji_copy3(pts[0], points[0]);
-  mji_sub3(pts[1], points[1], points[0]);
-  mji_sub3(pts[2], points[2], points[0]);
+  mju_copy3(pts[0], points[0]);
+  mju_sub3(pts[1], points[1], points[0]);
+  mju_sub3(pts[2], points[2], points[0]);
 
   m = 3;
   k = 0;
@@ -595,26 +595,26 @@ edgeedge:
 
 
   if (m > 1) {
-    mji_copy3(lines[k] + 0, pts[0]);
-    mji_copy3(lines[k] + 3, pts[1]);
-    mji_copy3(linesu[k] + 0, axi[0]);
-    mji_copy3(linesu[k++] + 3, axi[1]);
+    mju_copy3(lines[k] + 0, pts[0]);
+    mju_copy3(lines[k] + 3, pts[1]);
+    mju_copy3(linesu[k] + 0, axi[0]);
+    mju_copy3(linesu[k++] + 3, axi[1]);
   }
   if (m > 2) {
-    mji_copy3(lines[k] + 0, pts[0]);
-    mji_copy3(lines[k] + 3, pts[2]);
-    mji_copy3(linesu[k] + 0, axi[0]);
-    mji_copy3(linesu[k++] + 3, axi[2]);
+    mju_copy3(lines[k] + 0, pts[0]);
+    mju_copy3(lines[k] + 3, pts[2]);
+    mju_copy3(linesu[k] + 0, axi[0]);
+    mju_copy3(linesu[k++] + 3, axi[2]);
 
-    mji_add3(lines[k] + 0, pts[0], pts[1]);
-    mji_copy3(lines[k] + 3, pts[2]);
-    mji_add3(linesu[k] + 0, axi[0], axi[1]);
-    mji_copy3(linesu[k++] + 3, axi[2]);
+    mju_add3(lines[k] + 0, pts[0], pts[1]);
+    mju_copy3(lines[k] + 3, pts[2]);
+    mju_add3(linesu[k] + 0, axi[0], axi[1]);
+    mju_copy3(linesu[k++] + 3, axi[2]);
 
-    mji_add3(lines[k] + 0, pts[0], pts[2]);
-    mji_copy3(lines[k] + 3, pts[1]);
-    mji_add3(linesu[k] + 0, axi[0], axi[2]);
-    mji_copy3(linesu[k++] + 3, axi[1]);
+    mju_add3(lines[k] + 0, pts[0], pts[2]);
+    mju_copy3(lines[k] + 3, pts[1]);
+    mju_add3(linesu[k] + 0, axi[0], axi[2]);
+    mju_copy3(linesu[k++] + 3, axi[1]);
   }
 
   for (i = 0; i < k; i++) {
@@ -638,8 +638,8 @@ edgeedge:
             if ((linesu[i][2] + linesu[i][5]*c1)*innorm > margin)
               continue;
 
-            mji_scl3(points[n], linesu[i], 0.5);
-            mji_addToScl3(points[n], linesu[i] + 3, 0.5 * c1);
+            mju_scl3(points[n], linesu[i], 0.5);
+            mju_addToScl3(points[n], linesu[i] + 3, 0.5 * c1);
             points[n][0 + q] += 0.5 * l;
             points[n][1 - q] += 0.5 * c2;
             depth[n] = points[n][2] * innorm * 2;
@@ -687,22 +687,22 @@ edgeedge:
         v = 1;
 
 
-      mji_scl3(tmp1, pu[0], 1 - u - v);
-      mji_addToScl3(tmp1, pu[1], u);
-      mji_addToScl3(tmp1, pu[2], v);
+      mju_scl3(tmp1, pu[0], 1 - u - v);
+      mju_addToScl3(tmp1, pu[1], u);
+      mju_addToScl3(tmp1, pu[2], v);
 
       points[n][0] = llx;
       points[n][1] = lly;
       points[n][2] = 0;
 
-      mji_sub3(tmp2, points[n], tmp1);
+      mju_sub3(tmp2, points[n], tmp1);
 
       c1 = mju_dot3(tmp2, tmp2);
       if (tmp1[2] > 0)
         if (c1 > margin2)
           continue;
 
-      mji_addTo3(points[n], tmp1);
+      mju_addTo3(points[n], tmp1);
       mju_scl3(points[n], points[n], 0.5);
 
       depth[n] = sqrt(c1) * (tmp1[2] < 0 ? -1 : 1);
@@ -752,8 +752,8 @@ edgeedge:
         else if (ppts2[i][j] > s[j])
           tmp1[j] = +s[j] * 0.5;
       }
-      mji_addToScl3(tmp1, pu[i], 0.5);
-      mji_copy3(points[n], tmp1);
+      mju_addToScl3(tmp1, pu[i], 0.5);
+      mju_copy3(points[n], tmp1);
 
       depth[n] = sqrt(c1) * (pu[i][2] < 0 ? -1 : 1);
       n++;
@@ -764,8 +764,8 @@ edgeedge:
 
   mji_mulMatVec3(tmp1, r, rnorm);
 
-  mji_scl3(con[0].normal, tmp1, in ? -1 : 1);
-  mji_zero3(con[0].tangent);
+  mju_scl3(con[0].normal, tmp1, in ? -1 : 1);
+  mju_zero3(con[0].tangent);
 
 
   // no contact can be deeper than the support overlap along the separating axis: clipping
@@ -785,10 +785,10 @@ edgeedge:
 
     mji_mulMatVec3(tmp2, r, points[i]);
 
-    mji_add3(con[m].pos, tmp2, pos1);
+    mju_add3(con[m].pos, tmp2, pos1);
 
-    mji_copy3(con[m].normal, con[0].normal);
-    mji_zero3(con[m].tangent);
+    mju_copy3(con[m].normal, con[0].normal);
+    mju_zero3(con[m].tangent);
     m++;
   }
 

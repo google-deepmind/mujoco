@@ -75,6 +75,7 @@ def _clean_type(type_: str):
       'vec6i',
       'vec8',
       'vec8i',
+      'vec9',
       'vec10',
       'vec10f',
       'vec12',
@@ -88,6 +89,7 @@ def _clean_type(type_: str):
       'mat43f',
       'mat63',
       'mat63f',
+      'LaneSet',
       'TileSet',
       'BlockDim',
       'vec_pluginattr',
@@ -198,6 +200,7 @@ def _global_assignments():
       ('_o', 'mjwarp.Option'),
       ('_c', 'mjwarp.Contact'),
       ('_e', 'mjwarp.Constraint'),
+      ('_ig', 'mjwp_types.IslandGroups'),
       ('_cb', 'mjwp_types.Callback'),
   ):
     assignments += (
@@ -302,11 +305,16 @@ def _jax_shim_fn(
   stage_out_argnames = [f"'{f}'" for f in stage_out_fields]
 
   for arg in warp_fn_args:
-    if 'nworld' in arg:
+    if arg == 'nworld':
       if field_usage.render_context_in_caller:
         jax_args.append('render_ctx.nworld')
       else:
         jax_args.append('d.qpos.shape[0]')
+      continue
+    if arg == 'island_groups__nworld':
+      jax_args.append(
+          'd.qpos.shape[0] if d._impl.island_groups__nworld > 0 else 0'
+      )
       continue
 
     if arg in ('rc_id', 'output_token', '_jax_token'):
@@ -355,8 +363,10 @@ def _jax_shim_fn(
       if '_impl' not in arg_jax or not _ONLY_PUBLIC_OUTPUT_FIELDS.value:
         tree_replace.append(f'"{arg_jax[2:]}": out[{num_outputs - 1}]')
 
-    if arg in ('geom_dataid', 'wrap_prm'):
+    if arg == 'geom_dataid':
       jax_args.append(f'jax.numpy.expand_dims({arg_jax}, 0)')
+    elif arg == 'flg_gravcomp':
+      jax_args.append(f'jax.numpy.array([{arg_jax}], dtype=jax.numpy.int32)')
     else:
       jax_args.append(arg_jax)
 
@@ -454,6 +464,7 @@ def _{fn_name}_shim(
   _m.callback = _cb
   _d.efc = _e
   _d.contact = _c
+  _d.island_groups = _ig
 {fn_assignments_str}
   {fn_call}
   """

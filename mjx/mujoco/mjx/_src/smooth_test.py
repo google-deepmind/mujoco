@@ -768,6 +768,55 @@ class TendonTest(parameterized.TestCase):
     dx = mjx.tendon_bias(mx, dx)
     _assert_eq(dx.qfrc_bias, d.qfrc_bias, 'qfrc_bias')
 
+  def test_tendon_dot_zero_length_segment(self):
+    """Tests MJX tendon_dot / tendon_bias matches MuJoCo sparse at zero length."""
+    xml = """
+    <mujoco>
+      <option jacobian="sparse"/>
+      <worldbody>
+        <site name="s0" pos="0.1 0.2 1.0"/>
+        <body name="c1" pos="0 0 0.5">
+          <joint name="h1"/>
+          <geom type="capsule" fromto="0 0 0 0.25 0 0" size="0.02" mass="0.3"
+                contype="0" conaffinity="0"/>
+          <site name="s1" pos="0.25 0.125 0"/>
+          <body name="c2" pos="0.5 0 0">
+            <joint name="h2" axis="0 1 1"/>
+            <geom type="capsule" fromto="0 0 0 -0.25 0 0" size="0.02" mass="0.3"
+                  contype="0" conaffinity="0"/>
+            <site name="s2" pos="-0.25 0.125 0"/>
+          </body>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="t" armature="0.5">
+          <site site="s0"/>
+          <site site="s1"/>
+          <site site="s2"/>
+        </spatial>
+        <spatial name="t_rev" armature="0.5">
+          <site site="s2"/>
+          <site site="s1"/>
+          <site site="s0"/>
+        </spatial>
+      </tendon>
+    </mujoco>
+    """
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    mx = mjx.put_model(m)
+
+    for h2 in (0.0, 1e-3, -1e-3, 0.4):
+      mujoco.mj_resetData(m, d)
+      d.qpos[:] = [0.3, h2]
+      d.qvel[:] = [0.7, -0.5]
+      mujoco.mj_forward(m, d)
+      dx = mjx.put_data(m, d)
+      dx = dx.tree_replace({'qfrc_bias': jp.zeros(m.nv)})
+      dx = mjx.rne(mx, dx)
+      dx = mjx.tendon_bias(mx, dx)
+      _assert_eq(dx.qfrc_bias, d.qfrc_bias, f'qfrc_bias (h2={h2})')
+
   @parameterized.parameters('sphere', 'cylinder')
   def test_tendon_wrap_sidesite(self, geomtype):
     """Tests that the sidesite selects the wrap homotopy class as in MuJoCo."""
@@ -1478,6 +1527,634 @@ class TendonTest(parameterized.TestCase):
     dx2 = self._assert_tendon_chain(m2, d2, mx2, fn)
     self.assertEqual(d2.ten_wrapnum[0], 8)
     self._assert_tendon_grad(mx2, dx2, 'two-idler U-turn')
+
+  def test_tendon_spool_collinear_sidesite(self):
+    """Tests spool + idler invariance with a collinear side site."""
+
+    def _spool_idler_xml(
+        *, body_pos, axis, drum_size, orient, anc, idler_pos, idler_size, side,
+        eye, turns
+    ):
+      return f"""
+      <mujoco>
+        <worldbody>
+          <body name="shaft" pos="{body_pos}">
+            <joint axis="{axis}"/>
+            <geom name="drum" type="cylinder" size="{drum_size}" {orient}/>
+            <site name="anc" pos="{anc}"/>
+          </body>
+          <geom name="idler" type="cylinder" pos="{idler_pos}"
+                size="{idler_size}" {orient}/>
+          <site name="side" pos="{side}"/>
+          <site name="eye" pos="{eye}"/>
+        </worldbody>
+        <tendon>
+          <spatial>
+            <site site="anc"/>
+            <geom geom="drum" turns="{turns}"/>
+            <geom geom="idler" sidesite="side"/>
+            <site site="eye"/>
+          </spatial>
+        </tendon>
+      </mujoco>"""
+
+    planar = dict(
+        body_pos='-.25 0 .50',
+        axis='0 -1 0',
+        drum_size='.08 .02',
+        anc='0 0 .08',
+        idler_pos='.25 0 .50',
+        idler_size='.08 .02',
+        side='.42 0 .50',
+        eye='0 0 .42',
+    )
+    tilted = dict(
+        body_pos='1.5 -0.8 0.6',
+        axis='1 1 1',
+        drum_size='.10 .05',
+        orient='zaxis="1 1 1"',
+        anc='-.1 .1 0',
+        idler_pos='1.85 -1.15 0.6',
+        idler_size='.08 .05',
+        side='2.00 -1.30 0.6',
+        eye='1.58 -0.72 0.44',
+    )
+    cases = (
+        # planar collinear (side_z = .50): tie broken by winding sense o0
+        ('planar_zpos_t20', planar | dict(orient='zaxis="0 1 0"', turns=20), 6,
+         16),
+        ('planar_zneg_t20', planar | dict(orient='zaxis="0 -1 0"', turns=20), 6,
+         16),
+        ('planar_zpos_tm20', planar | dict(orient='zaxis="0 1 0"', turns=-20),
+         4, 16),
+        ('planar_zneg_tm20', planar | dict(orient='zaxis="0 -1 0"', turns=-20),
+         4, 16),
+        # planar outside tie-break tolerance opposing o0: offset wins
+        ('planar_zpos_t20_off',
+         planar | dict(orient='zaxis="0 1 0"', side='.42 0 .499', turns=20), 4,
+         16),
+        ('planar_zneg_t20_off',
+         planar | dict(orient='zaxis="0 -1 0"', side='.42 0 .499', turns=20), 4,
+         16),
+        ('planar_zpos_tm20_off',
+         planar | dict(orient='zaxis="0 1 0"', side='.42 0 .501', turns=-20), 6,
+         16),
+        ('planar_zneg_tm20_off',
+         planar | dict(orient='zaxis="0 -1 0"', side='.42 0 .501', turns=-20),
+         6, 16),
+        # helical offset along cylinder axis (y = 0.1), euler="90 0 0"
+        ('helical_eul90', dict(
+            body_pos='0 0 0',
+            axis='0 1 0',
+            drum_size='.10 .05',
+            orient='euler="90 0 0"',
+            anc='-.15 0 0',
+            idler_pos='.50 .10 0',
+            idler_size='.08 .05',
+            side='.62 .10 0',
+            eye='0 0 -.15',
+            turns=5,
+        ), 4, 12),
+        # helical pitch and tilted axis (1, 1, 1)
+        ('tilted turns=5', tilted | dict(turns=5), 4, 12),
+        ('tilted turns=-5', tilted | dict(turns=-5), 6, 12),
+    )
+    fn = jax.jit(mjx.tendon)
+    for label, cfg, exp_wn, nq in cases:
+      m = mujoco.MjModel.from_xml_string(_spool_idler_xml(**cfg))
+      d = mujoco.MjData(m)
+      mx = mjx.put_model(m)
+      for q in np.linspace(0.0, 2.0 * np.pi, nq, endpoint=False):
+        d.qpos[0] = q
+        dx = self._assert_tendon_chain(m, d, mx, fn)
+        self.assertEqual(d.ten_wrapnum[0], exp_wn, f'{label} q={q}')
+      self._assert_tendon_grad(mx, dx, label)
+
+    # payout continuity through darc = 0 (wound -> paid-out keeps idler active)
+    mp = mujoco.MjModel.from_xml_string(
+        _spool_idler_xml(**(planar | dict(orient='zaxis="0 1 0"', turns=0.25)))
+    )
+    dp = mujoco.MjData(mp)
+    mxp = mjx.put_model(mp)
+    wns = []
+    lens = []
+    for q in np.linspace(0.2, -0.6, 16):
+      dp.qpos[0] = q
+      dxp = self._assert_tendon_chain(mp, dp, mxp, fn)
+      wns.append(int(dp.ten_wrapnum[0]))
+      lens.append(float(dxp.ten_length[0]))
+    self.assertIn(6, wns)
+    self.assertIn(4, wns)
+    self.assertLess(max(np.abs(np.diff(lens))), 0.02)
+    # exact darc == 0 transition: length stays continuous across f64/f32
+    dp.qpos[0] = 0.0
+    mujoco.mj_forward(mp, dp)
+    dx0 = fn(mxp, mjx.put_data(mp, dp).replace(ten_length=jp.zeros(mp.ntendon)))
+    _assert_eq(dp.ten_length, dx0.ten_length, 'payout darc=0 length')
+    self._assert_tendon_grad(mxp, dxp, 'payout')
+
+    # axis-frame reference seam at |z_y| = 0.5 stays continuous with finite grad
+    ms = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body name="rig">
+            <joint name="tilt" type="hinge" axis="1 0 0"/>
+            <geom name="c1" type="cylinder" pos="0 0 0" size=".08 .04"/>
+            <geom name="c2" type="cylinder" pos=".5 0 0" size=".05 .04"/>
+            <site name="s0" pos="-.2 -.1 -.05"/>
+            <site name="ss1" pos="0 .15 0"/>
+            <site name="ss2" pos=".5 .12 0"/>
+            <site name="s1" pos=".7 -.1 .05"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial>
+            <site site="s0"/>
+            <geom geom="c1" sidesite="ss1"/>
+            <geom geom="c2" sidesite="ss2"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>""")
+    ds = mujoco.MjData(ms)
+    mxs = mjx.put_model(ms)
+    ref_len = None
+    for q in (0.49, 0.5235, 0.5237, 0.56, -0.5237):
+      ds.qpos[0] = q
+      dxs = self._assert_tendon_chain(ms, ds, mxs, fn)
+      if ref_len is None:
+        ref_len = float(dxs.ten_length[0])
+      self.assertAlmostEqual(float(dxs.ten_length[0]), ref_len, places=5)
+      self._assert_tendon_grad(mxs, dxs, f'seam q={q}')
+
+  def _assert_capstan_tendon_parity(
+      self, m, qpos=None, check_grad=True, check_jslip=True
+  ):
+    d = mujoco.MjData(m)
+    if qpos is not None:
+      d.qpos[:] = qpos
+    mujoco.mj_fwdPosition(m, d)
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d).tree_replace({
+        '_impl.cap_beta': jp.zeros(m.ncap, dtype=jp.float32),
+        '_impl.cap_weight': jp.zeros(m.ncap, dtype=jp.float32),
+        '_impl.ten_Jslip': jp.zeros((m.ncap, m.nv), dtype=jp.float32),
+    })
+    dx = jax.jit(mjx.tendon)(mx, dx)
+    mj_jslip = np.zeros((m.ncap, m.nv))
+    for t in np.nonzero(m.tendon_capnum > 0)[0]:
+      capadr, capnum = int(m.tendon_capadr[t]), int(m.tendon_capnum[t])
+      slipadr, nnz = int(m.tendon_slipadr[t]), int(m.ten_J_rownnz[t])
+      cols = m.ten_J_colind[m.ten_J_rowadr[t] : m.ten_J_rowadr[t] + nnz]
+      for b in range(capnum):
+        mj_jslip[capadr + b, cols] = d.ten_Jslip[
+            slipadr + b * nnz : slipadr + (b + 1) * nnz
+        ]
+    _assert_eq(d.ten_length, dx.ten_length, 'ten_length')
+    _assert_eq(d.cap_beta, dx._impl.cap_beta, 'cap_beta')
+    _assert_eq(d.cap_weight, dx._impl.cap_weight, 'cap_weight')
+    if check_jslip:
+      _assert_eq(mj_jslip, dx._impl.ten_Jslip, 'ten_Jslip')
+    if check_grad and m.nq > 0:
+
+      def _cap_sum(qp):
+        dq = mjx.kinematics(mx, dx.replace(qpos=qp))
+        dq = mjx.tendon(mx, mjx.com_pos(mx, dq))
+        return (
+            jp.sum(dq._impl.cap_beta)
+            + jp.sum(dq._impl.cap_weight)
+            + jp.sum(dq._impl.ten_Jslip)
+        )
+
+      g = jax.jit(jax.grad(_cap_sum))(dx.qpos)
+      self.assertTrue(np.all(np.isfinite(g)))
+    return d, dx
+
+  def test_tendon_capstan(self):
+    """Tests capstan bend angles, tail weights, and slip Jacobians vs C."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body name="base" pos="0 0 1">
+            <freejoint/>
+            <geom size=".1"/>
+            <body name="mount">
+              <joint axis="0 0 1"/>
+              <geom size=".05"/>
+              <body name="upper">
+                <joint axis="0 1 0"/>
+                <geom type="capsule" fromto="0 0 0 0 0 -.3" size=".03"/>
+                <site name="s_upper" pos=".05 0 0"/>
+                <site name="s_upper_mid" pos="0 .06 -.05"/>
+                <site name="s_upper2" pos="-.05 0 -.1"/>
+                <body name="lower" pos="0 0 -.3">
+                  <joint axis="1 0 0"/>
+                  <geom type="capsule" fromto="0 0 0 0 0 -.3" size=".03"/>
+                  <site name="s_lower" pos=".08 .04 0"/>
+                  <body name="hand" pos="0 0 -.3">
+                    <joint type="ball"/>
+                    <geom size=".03"/>
+                    <site name="s_hand" pos=".05 -.06 0"/>
+                  </body>
+                </body>
+              </body>
+              <body name="other" pos=".25 0 -.2">
+                <joint axis="0 0 1"/>
+                <geom size=".03"/>
+                <site name="s_other" pos="0 .12 -.1"/>
+              </body>
+            </body>
+          </body>
+          <body name="w0" pos="2 0 0">
+            <joint type="slide" axis="1 0 0"/>
+            <geom size=".02"/>
+            <site name="ws0" pos="0 0 0"/>
+          </body>
+          <geom name="wg1" type="cylinder" pos="2.5 0 .1" size=".08 .05"
+                zaxis="0 1 0"/>
+          <site name="wside1" pos="2.5 0 .25"/>
+          <geom name="wg2" type="cylinder" pos="2.8 0 .15" size=".06 .05"
+                zaxis="0 1 0"/>
+          <site name="wside2" pos="2.8 0 .28"/>
+          <site name="wmid" pos="3.1 0 0"/>
+          <geom name="wsph" type="sphere" pos="3.4 0 .1" size=".07"/>
+          <site name="wsph_side" pos="3.4 0 .25"/>
+          <body name="w1" pos="3.7 0 -.1">
+            <joint type="slide" axis="1 0 0"/>
+            <geom size=".02"/>
+            <site name="ws1" pos="0 0 0"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="cap_mean" tensionref="mean" stiffness="50">
+            <site site="s_upper"/>
+            <site site="s_lower" capstan="0.3"/>
+            <site site="s_hand" capstan="0.25"/>
+            <site site="s_other"/>
+          </spatial>
+          <spatial name="cap_first" tensionref="first" stiffness="50">
+            <site site="s_upper"/>
+            <site site="s_lower" capstan="0.4"/>
+            <site site="s_hand"/>
+          </spatial>
+          <spatial name="cap_last" tensionref="last" stiffness="50">
+            <site site="s_upper"/>
+            <site site="s_upper_mid" capstan="0.3"/>
+            <site site="s_upper2"/>
+          </spatial>
+          <spatial name="cap_wrap" tensionref="mean" stiffness="50">
+            <site site="ws0"/>
+            <geom geom="wg1" sidesite="wside1"/>
+            <geom geom="wg2" sidesite="wside2"/>
+            <site site="wmid" capstan="0.35"/>
+            <geom geom="wsph" sidesite="wsph_side"/>
+            <site site="ws1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    rng = np.random.default_rng(7)
+    qpos = np.array(m.qpos0, copy=True)
+    qpos[7:] = rng.uniform(-0.3, 0.3, m.nq - 7)
+    self._assert_capstan_tendon_parity(m, qpos=qpos)
+
+  def test_tendon_capstan_geom(self):
+    """Tests geom capstan bend angles, weights, slip Jacobians, and grad."""
+    # Hinged helical sheave, floating sphere, 3-idler chain (with lift-off),
+    # spool chain with mixed idlers, moving inside cylinder, planar cylinder,
+    # and inside sphere.
+    m_mov = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body name="b0" pos="-0.8 -0.3 -0.2">
+            <joint type="slide" axis="0 -1 0"/>
+            <geom size="0.04" mass="1"/>
+            <site name="s0"/>
+          </body>
+          <body name="sheave" pos="-0.2 0.2 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="cyl" type="cylinder" size="0.12 0.5" mass="1"/>
+          </body>
+          <site name="side" pos="-0.2 0.5 0"/>
+          <site name="peg" pos="0.3 0.2 0.1"/>
+          <body name="b1" pos="0.8 -0.3 0.3">
+            <joint type="slide" axis="0 -1 0"/>
+            <geom size="0.04" mass="2"/>
+            <site name="s1"/>
+          </body>
+
+          <body name="fsph" pos="0 2 0.3">
+            <freejoint/>
+            <geom name="sph" type="sphere" size="0.12" mass="1"/>
+          </body>
+          <site name="fs0" pos="-0.6 2 -0.2"/>
+          <site name="fside" pos="0 2 0.6"/>
+          <site name="fs1" pos="0.6 2 -0.2"/>
+
+          <body name="c_end0" pos="-1.0 4 0">
+            <joint type="slide" axis="1 0 0"/>
+            <geom size="0.03" mass="1"/>
+            <site name="cs0"/>
+          </body>
+          <geom name="id0" type="cylinder" pos="-0.4 4.2 0" size="0.1 0.5"/>
+          <site name="cside0" pos="-0.4 4.4 0"/>
+          <body name="id1_body" pos="0 4.2 0">
+            <joint name="id1_y" type="slide" axis="0 1 0"/>
+            <geom name="id1" type="cylinder" size="0.1 0.5" mass="1"/>
+          </body>
+          <site name="cside1" pos="0 4.5 0"/>
+          <geom name="id2" type="cylinder" pos="0.4 4.2 0" size="0.1 0.5"/>
+          <site name="cside2" pos="0.4 4.4 0"/>
+          <body name="c_end1" pos="1.0 4 0.3">
+            <joint type="slide" axis="1 0 0"/>
+            <geom size="0.03" mass="1"/>
+            <site name="cs1"/>
+          </body>
+
+          <body name="drum_b" pos="-0.6 6 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="drum" type="cylinder" size="0.1 0.5" mass="1"/>
+            <site name="sp0" pos="0 0.1 0"/>
+          </body>
+          <geom name="sid0" type="cylinder" pos="0 6.2 0" size="0.08 0.5"/>
+          <site name="sside0" pos="0 6.4 0"/>
+          <geom name="sid1" type="cylinder" pos="0.4 6.1 0" size="0.08 0.5"/>
+          <site name="sside1" pos="0.4 6.3 0"/>
+          <body name="sp_end" pos="1.0 6 0.1">
+            <joint type="slide" axis="1 0 0"/>
+            <geom size="0.03" mass="1"/>
+            <site name="sp1"/>
+          </body>
+
+          <body name="in_b" pos="0 8 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="in_cyl" type="cylinder" size="0.2 1.0" mass="1"/>
+            <site name="in_side" pos="0 0.05 0"/>
+          </body>
+          <site name="in_s0" pos="-1.0 8.8 -0.2"/>
+          <site name="in_s1" pos="1.0 8.8 0.2"/>
+
+          <geom name="cyl_p" type="cylinder" pos="0 10 0" size="0.2 1"/>
+          <site name="side_p" pos="0 10.5 0"/>
+          <site name="p0" pos="-0.2 9 0"/>
+          <site name="p1" pos="0.2 9 0"/>
+
+          <geom name="sph_in" type="sphere" pos="0 12 0" size="0.2"/>
+          <site name="side_si" pos="0 12.05 0"/>
+          <site name="si0" pos="-1 12.8 0"/>
+          <site name="si1" pos="1 12.8 0"/>
+        </worldbody>
+        <tendon>
+          <spatial name="fwd" stiffness="500" tensionref="mean">
+            <site site="s0"/>
+            <geom geom="cyl" sidesite="side" capstan="0.4"/>
+            <site site="peg" capstan="0.3"/>
+            <site site="s1"/>
+          </spatial>
+          <spatial name="t_sph" stiffness="500" tensionref="first">
+            <site site="fs0"/>
+            <geom geom="sph" sidesite="fside" capstan="0.35"/>
+            <site site="fs1"/>
+          </spatial>
+          <spatial name="t_chain" stiffness="500" tensionref="mean">
+            <site site="cs0"/>
+            <geom geom="id0" sidesite="cside0" capstan="0.3"/>
+            <geom geom="id1" sidesite="cside1" capstan="0.4"/>
+            <geom geom="id2" sidesite="cside2" capstan="0.25"/>
+            <site site="cs1"/>
+          </spatial>
+          <spatial name="t_spool" stiffness="500" tensionref="mean">
+            <site site="sp0"/>
+            <geom geom="drum" turns="1"/>
+            <geom geom="sid0" sidesite="sside0"/>
+            <geom geom="sid1" sidesite="sside1" capstan="0.2"/>
+            <site site="sp1"/>
+          </spatial>
+          <spatial name="t_in_mov" stiffness="500" tensionref="mean">
+            <site site="in_s0"/>
+            <geom geom="in_cyl" sidesite="in_side" capstan="0.35"/>
+            <site site="in_s1"/>
+          </spatial>
+          <spatial name="t_p" stiffness="100">
+            <site site="p0"/>
+            <geom geom="cyl_p" sidesite="side_p" capstan="0.5"/>
+            <site site="p1"/>
+          </spatial>
+          <spatial name="t_si" stiffness="100">
+            <site site="si0"/>
+            <geom geom="sph_in" sidesite="side_si" capstan="0.5"/>
+            <site site="si1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    qpos_wrapped = np.array(m_mov.qpos0, copy=True)
+    qpos_wrapped[0:3] = [0.05, 0.2, -0.04]
+    qpos_wrapped[3:10] = [0.03, 2.02, 0.31, 0.96, 0.15, -0.2, 0.12]
+    id1_qadr = int(m_mov.jnt_qposadr[m_mov.joint('id1_y').id])
+    qpos_wrapped[id1_qadr] = 0.08  # middle idler wrapped
+    _, dx_w = self._assert_capstan_tendon_parity(m_mov, qpos=qpos_wrapped)
+    self.assertGreater(float(dx_w._impl.cap_beta[8]), 0.1)
+    self.assertGreater(float(dx_w._impl.cap_beta[9]), 0.1)
+
+    # Middle idler and floating sphere lifted off: cap_beta == 0, matches C
+    qpos_lift = np.array(qpos_wrapped, copy=True)
+    qpos_lift[id1_qadr] = -0.35
+    qpos_lift[5] = -0.8
+    _, dx_l = self._assert_capstan_tendon_parity(m_mov, qpos=qpos_lift)
+    self.assertEqual(float(dx_l._impl.cap_beta[2]), 0.0)
+    self.assertEqual(float(dx_l._impl.cap_beta[4]), 0.0)
+    self.assertGreater(float(dx_l._impl.cap_beta[3]), 0.05)
+    self.assertGreater(float(dx_l._impl.cap_beta[5]), 0.05)
+
+    # Spool paid out + mixed non-frictional/frictional idlers
+    qpos_paid = np.array(qpos_lift, copy=True)
+    qpos_paid[-3] = -10.0
+    self._assert_capstan_tendon_parity(m_mov, qpos=qpos_paid)
+
+  def test_capstan_spool_mean_excludes_turns(self):
+    """Tests tensionref='mean' excludes spool drum turns on all MJX paths."""
+    xml = """
+      <mujoco>
+        <default><geom contype="0" conaffinity="0"/></default>
+        <worldbody>
+          <body name="d1" pos="0 0 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="drum1" type="cylinder" size="0.1 0.5"/>
+            <site name="a1" pos="0 -0.1 0"/>
+          </body>
+          <site name="p1" pos="0.4 -0.1 0"/>
+          <site name="e1" pos="0.7 0.2 0"/>
+          <body name="d2" pos="0 1.5 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="drum2" type="cylinder" size="0.1 0.5"/>
+            <site name="a2" pos="0 -0.1 0"/>
+          </body>
+          <geom name="idl2" type="cylinder" pos="0.4 1.5 0" size="0.1 0.5"/>
+          <site name="sd2" pos="0.4 1.3 0"/>
+          <site name="p2" pos="0.7 1.7 0"/>
+          <site name="e2" pos="1.0 2.0 0"/>
+          <body name="d3" pos="0 3.0 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="drum3" type="cylinder" size="0.1 0.5"/>
+            <site name="a3" pos="0 -0.1 0"/>
+          </body>
+          <body name="b3" pos="0.5 3.0 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="idl3" type="cylinder" size="0.1 0.5"/>
+          </body>
+          <site name="sd3" pos="0.5 2.8 0"/>
+          <site name="e3" pos="0.7 3.2 0"/>
+          <body name="dz" pos="0 0 0">
+            <joint type="hinge" axis="0 0 1"/>
+            <geom name="drumz" type="cylinder" size="0.5 0.2"/>
+            <site name="az" pos="0.5 0 0"/>
+          </body>
+          <site name="bz" pos="0.5 0 0"/>
+          <site name="cz" pos="0.5 0 0"/>
+        </worldbody>
+        <tendon>
+          <spatial name="single_t50" stiffness="100" tensionref="mean">
+            <site site="a1"/>
+            <geom geom="drum1" turns="50"/>
+            <site site="p1" capstan="0.3"/>
+            <site site="e1"/>
+          </spatial>
+          <spatial name="chain_nf_t50" stiffness="100" tensionref="mean">
+            <site site="a2"/>
+            <geom geom="drum2" turns="50"/>
+            <geom geom="idl2" sidesite="sd2"/>
+            <site site="p2" capstan="0.3"/>
+            <site site="e2"/>
+          </spatial>
+          <spatial name="chain_f_t50" stiffness="100" tensionref="mean">
+            <site site="a3"/>
+            <geom geom="drum3" turns="50"/>
+            <geom geom="idl3" sidesite="sd3" capstan="0.3"/>
+            <site site="e3"/>
+          </spatial>
+          <spatial name="zero_free" stiffness="100" tensionref="mean">
+            <site site="az"/>
+            <geom geom="drumz" turns="2"/>
+            <site site="bz" capstan="0.3"/>
+            <site site="cz"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """
+    m = mujoco.MjModel.from_xml_string(xml)
+    self._assert_capstan_tendon_parity(m, check_grad=False, check_jslip=False)
+
+    # Parity across payout transition (wound -> unwound at turns=50 -> 0).
+    for turns_off in (50.0 - 1e-3, 50.0 + 1e-3):
+      qp = np.zeros(m.nq)
+      qp[[0, 1, 2]] = -turns_off * 2.0 * np.pi
+      self._assert_capstan_tendon_parity(
+          m, qpos=qp, check_grad=False, check_jslip=False
+      )
+
+  def test_capstan_helical_cylinder_near_surface(self):
+    """Tests helical cylinder cap_beta near-surface accuracy and gradients."""
+    r = 0.2
+    mu = 0.4
+
+    tendon_jit = jax.jit(lambda mx, dx: mjx.tendon(mx, mjx.kinematics(mx, dx)))
+    # Test both power-of-2 radius (exact r^2, so tangent residual sqrt(0)) and
+    # r=0.2 (non-binary float32, where XLA FMA in sqlen - r^2 introduces an
+    # O(sqrt(eps)) tangent shift ~1.3e-4).
+    for label, rad, pos, eul, z0, dz, off_r, rel_tol in [
+        ('pow2_mid', 0.25, (0, 0, 0), (0, 0, 0), 0.49, 0.50, 0.0, 1e-5),
+        ('origin_hi', r, (0, 0, 0), (0, 0, 0), 0.73, 1.00, 0.0, 3e-4),
+        ('steep_60', 0.25, (0, 0, 0), (0, 0, 0), 0.73, 60.0, 0.0, 1e-5),
+        (
+            'rot_far', r, (9.51, 2.41, 4.12), (51, 87, 129), 0.0, 1.00,
+            1e-5 * r, 1e-3,
+        ),
+    ]:
+      ro = rad + off_r
+      alpha = np.arccos(rad / ro) if off_r > 0.0 else 0.0
+      dphi = np.pi - 2.0 * alpha
+      sxy = np.sqrt(max(0.0, ro * ro - rad * rad)) if off_r > 0.0 else 0.0
+      tot_xy = rad * dphi + 2.0 * sxy
+      bex = mu * dphi * (tot_xy / np.hypot(tot_xy, dz))
+      xml = f"""
+        <mujoco>
+          <worldbody>
+            <body pos="0 -5 0">
+              <joint type="slide" axis="1 0 0"/>
+              <geom size="0.01" mass="1" contype="0" conaffinity="0"/>
+            </body>
+            <body pos="{pos[0]} {pos[1]} {pos[2]}"
+                  euler="{eul[0]} {eul[1]} {eul[2]}">
+              <geom name="cyl" type="cylinder" size="{rad} 100"/>
+              <site name="side" pos="{1.75 * rad} 0 {z0}"/>
+              <site name="s0" pos="0 {ro:.17g} {z0}"/>
+              <site name="s1" pos="0 {-ro:.17g} {z0 + dz:.17g}"/>
+            </body>
+          </worldbody>
+          <tendon>
+            <spatial name="t" stiffness="1000" springlength="0 0.5">
+              <site site="s0"/>
+              <geom geom="cyl" sidesite="side" capstan="{mu}"/>
+              <site site="s1"/>
+            </spatial>
+          </tendon>
+        </mujoco>
+      """
+      m = mujoco.MjModel.from_xml_string(xml)
+      mx = mjx.put_model(m)
+      dx = mjx.put_data(m, mujoco.MjData(m))
+      dx = tendon_jit(mx, dx)
+      got = float(dx._impl.cap_beta[0])
+      rel_err = abs(got - bex) / bex
+      self.assertLess(
+          rel_err, rel_tol, f'{label}: got={got} exact={bex} rel={rel_err}'
+      )
+
+    # Moving axial endpoint across planar (dz=0), slope=1 (|dz|=tot), and steep.
+    xml_grad = f"""
+      <mujoco>
+        <worldbody>
+          <geom name="cyl" type="cylinder" size="{r} 100"/>
+          <site name="side" pos="{1.75 * r} 0 0"/>
+          <site name="s0" pos="0 {r + 0.05} 0"/>
+          <body pos="0 {-(r + 0.05)} 0">
+            <joint name="jz" type="slide" axis="0 0 1"/>
+            <geom size="0.01" mass="1" contype="0" conaffinity="0"/>
+            <site name="s1" pos="0 0 0"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="t" stiffness="100">
+            <site site="s0"/>
+            <geom geom="cyl" sidesite="side" capstan="{mu}"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """
+    mg = mujoco.MjModel.from_xml_string(xml_grad)
+    mxg = mjx.put_model(mg)
+    dxg = mjx.put_data(mg, mujoco.MjData(mg))
+
+    def _beta_of_dz(z):
+      d1 = mjx.kinematics(mxg, dxg.replace(qpos=jp.array([z])))
+      d1 = mjx.tendon(mxg, d1)
+      return d1._impl.cap_beta[0]
+
+    val_and_grad = jax.jit(jax.value_and_grad(_beta_of_dz))
+    ro = r + 0.05
+    alpha = np.arccos(r / ro)
+    dphi = np.pi - 2.0 * alpha
+    tot_xy = r * dphi + 2.0 * np.sqrt(ro * ro - r * r)
+    for z in (0.0, 0.3, tot_xy, -tot_xy, 3.0, -3.0):
+      val, g = val_and_grad(jp.float32(z))
+      hyp = np.hypot(tot_xy, z)
+      bex = mu * dphi * tot_xy / hyp
+      gex = -mu * dphi * tot_xy * z / (hyp ** 3)
+      self.assertTrue(np.isfinite(float(g)), f'z={z} non-finite grad {g}')
+      np.testing.assert_allclose(float(val), bex, rtol=1e-5, atol=1e-6)
+      np.testing.assert_allclose(float(g), gex, rtol=1e-4, atol=1e-5)
 
 
 if __name__ == '__main__':

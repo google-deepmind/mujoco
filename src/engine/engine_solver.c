@@ -14,6 +14,7 @@
 
 #include "engine/engine_solver.h"
 
+#include <float.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -61,7 +62,7 @@ static inline mjtNum dot2(const mjtNum vec1[2], const mjtNum vec2[2]) {
 
 
 // save solver statistics
-static void saveStats(const mjModel* m, mjData* d, int island, int iter,
+static void saveStats(mjData* d, int island, int iter,
                       mjtNum improvement, mjtNum gradient, mjtNum lineslope,
                       int nactive, int nchange, int neval, int nupdate) {
   // if island out of range, return
@@ -91,8 +92,8 @@ static void saveStats(const mjModel* m, mjData* d, int island, int iter,
 }
 
 
-// finalize dual solver: map to joint space
-static void dualFinish(const mjModel* m, mjData* d) {
+// finalize dual solver: map efc_force to joint space
+void mj_dualFinish(const mjModel* m, mjData* d) {
   // map constraint force to joint space
   mj_mulJacTVec(m, d, d->qfrc_constraint, d->efc_force);
 
@@ -104,9 +105,17 @@ static void dualFinish(const mjModel* m, mjData* d) {
 }
 
 
-// PGS: map efc_force to joint space
-void mj_dualFinish(const mjModel* m, mjData* d) {
-  dualFinish(m, d);
+// write 1/diag (or interleaved 1/diag, 1/(1/diag) for bit-exact costChange parity) at slot c
+static inline void storeARdiag(mjtNum* restrict res, int c, int interleaved,
+                               mjtNum diag_raw, mjtNum R_i, int flg_subR) {
+  mjtNum diag = flg_subR ? mju_max(mjMINVAL, diag_raw - R_i) : diag_raw;
+  mjtNum inv = 1 / diag;
+  if (interleaved) {
+    res[2*c+0] = inv;
+    res[2*c+1] = 1 / inv;  // 1/inv matches 1/ARinv[c] in costChange for bit-exactness
+  } else {
+    res[c] = inv;
+  }
 }
 
 
@@ -133,14 +142,7 @@ static void ARdiaginv(const mjModel* m, const mjData* d,
       for (int j=0; j < nnz; j++) {
         int adr = adr0 + j;
         if (i == colind[adr]) {
-          mjtNum diag = flg_subR ? mju_max(mjMINVAL, AR[adr] - R[i]) : AR[adr];
-          mjtNum inv = 1 / diag;
-          if (interleaved) {
-            res[2*c+0] = inv;
-            res[2*c+1] = 1 / inv;  // 1/inv matches 1/ARinv[c] in costChange for bit-exactness
-          } else {
-            res[c] = inv;
-          }
+          storeARdiag(res, c, interleaved, AR[adr], R[i], flg_subR);
 
           // record diagonal column offset for O(1) elliptic block extraction
           if (diagoff) {
@@ -158,14 +160,7 @@ static void ARdiaginv(const mjModel* m, const mjData* d,
     for (int c=0; c < nefc; c++) {
       int i = efclist ? efclist[c] : c;
       int adr = i * (d_nefc + 1);
-      mjtNum diag = flg_subR ? mju_max(mjMINVAL, AR[adr] - R[i]) : AR[adr];
-      mjtNum inv = 1 / diag;
-      if (interleaved) {
-        res[2*c+0] = inv;
-        res[2*c+1] = 1 / inv;  // 1/inv matches 1/ARinv[c] in costChange for bit-exactness
-      } else {
-        res[c] = inv;
-      }
+      storeARdiag(res, c, interleaved, AR[adr], R[i], flg_subR);
     }
   }
 }
@@ -175,24 +170,14 @@ static void ARdiaginv(const mjModel* m, const mjData* d,
 static void extractBlock(const mjModel* m, const mjData* d, mjtNum* Ac,
                          int start, int n, int flg_subR) {
   int nefc = d->nefc;
-  const mjtNum *AR = d->efc_AR;
+  const mjtNum* AR = d->efc_AR;
 
   // sparse
   if (mj_isSparse(m)) {
     const int* rownnz = d->efc_AR_rownnz;
     const int* rowadr = d->efc_AR_rowadr;
     const int* colind = d->efc_AR_colind;
-    /*
-            // GENERAL CASE
-            mju_zero(Ac, n*n);
-            for( j=0; j<n; j++ )
-                for( k=0; k<rownnz[start+j]; k++ )
-                {
-                    int col = colind[rowadr[start+j]+k];
-                    if( col>=start && col<start+n )
-                        Ac[j*n+col-start] = AR[rowadr[start+j]+k];
-                }
-     */
+
     // assume full sub-matrix, find starting k: same for all rows
     int k;
     for (k=0; k < rownnz[start]; k++) {
@@ -221,7 +206,7 @@ static void extractBlock(const mjModel* m, const mjData* d, mjtNum* Ac,
 
   // subtract R from diagonal, clamp to 1e-10 from below
   if (flg_subR) {
-    const mjtNum *R = d->efc_R;
+    const mjtNum* R = d->efc_R;
     for (int j=0; j < n; j++) {
       Ac[j*(n+1)] -= R[start+j];
       Ac[j*(n+1)] = mju_max(1e-10, Ac[j*(n+1)]);
@@ -303,11 +288,11 @@ static inline mjtNum costChange3(const mjtNum A[9], mjtNum* force,
   vmv += delta[0] * mju_dot3(A, delta);
   vmv += delta[1] * mju_dot3(A+3, delta);
   vmv += delta[2] * mju_dot3(A+6, delta);
-  mjtNum change = 0.5*vmv + mju_dot3(delta, res);
+  mjtNum change = vmv/2 + mju_dot3(delta, res);
 
   // positive change: restore force
-  if (change > 1e-10) {
-    mji_copy3(force, oldforce);
+  if (change > (mjtNum)1e-10) {
+    mju_copy3(force, oldforce);
     change = 0;
   }
 
@@ -323,23 +308,23 @@ static mjtNum costChange(const mjtNum* A, mjtNum* force, const mjtNum* oldforce,
   // compute change
   if (dim == 1) {
     mjtNum delta = force[0] - oldforce[0];
-    change = 0.5*delta*delta*A[0] + delta*res[0];
+    change = delta*delta*A[0]/2 + delta*res[0];
   } else if (dim == 2) {
     mjtNum delta[2] = {force[0] - oldforce[0], force[1] - oldforce[1]};
     mjtNum vmv = 0;
     vmv += delta[0] * dot2(A, delta);
     vmv += delta[1] * dot2(A+2, delta);
-    change = 0.5*vmv + dot2(delta, res);
+    change = vmv/2 + dot2(delta, res);
   } else if (dim == 3) {
     return costChange3(A, force, oldforce, res);
   } else {
     mjtNum delta[6];
     mju_sub(delta, force, oldforce, dim);
-    change = 0.5*mju_mulVecMatVec(delta, A, delta, dim) + mju_dot(delta, res, dim);
+    change = mju_mulVecMatVec(delta, A, delta, dim)/2 + mju_dot(delta, res, dim);
   }
 
   // positive change: restore force
-  if (change > 1e-10) {
+  if (change > (mjtNum)1e-10) {
     if (dim == 1) {
       force[0] = oldforce[0];
     } else if (dim == 2) {
@@ -358,11 +343,11 @@ static mjtNum costChange(const mjtNum* A, mjtNum* force, const mjtNum* oldforce,
 typedef struct {
   uint64_t state;
   uint64_t inc;
-} pcg32_state;
+} pcg32State;
 
 
 // generate next 32-bit pseudorandom integer
-static uint32_t pcg32_next(pcg32_state* rng) {
+static uint32_t pcg32Next(pcg32State* rng) {
   uint64_t oldstate = rng->state;
   rng->state = oldstate * 6364136223846793005ULL + (rng->inc | 1);
   uint32_t xorshifted = ((oldstate >> 18u) ^ oldstate) >> 27u;
@@ -372,9 +357,9 @@ static uint32_t pcg32_next(pcg32_state* rng) {
 
 
 // Fisher-Yates shuffle of integer array
-static void shuffle_int(int* array, int n, pcg32_state* rng) {
+static void shuffleInt(int* array, int n, pcg32State* rng) {
   for (int i = n - 1; i > 0; i--) {
-    uint32_t j = pcg32_next(rng) % (i + 1);
+    uint32_t j = pcg32Next(rng) % (i + 1);
     int temp = array[i];
     array[i] = array[j];
     array[j] = temp;
@@ -434,52 +419,18 @@ static inline int ellipticState3(const mjtNum f[3], const mjContact* con) {
 }
 
 
-// set efc_state to dual constraint state; if count_change != 0, count changes into *nchange_out
-//   iterates over efclist (or sequentially if NULL), classifies by ne/nf ranges
-//   when count_change == 0, state[] is write-only (safe on uninitialized efc_state)
-static inline int dualStateImpl(const mjData* d, const mjtNum* restrict force,
-                                int* restrict state, int ne, int nf, int nefc,
-                                const int* restrict efclist, int has_elliptic,
-                                int count_change, int* nchange_out) {
-  const mjtNum* restrict floss = d->efc_frictionloss;
-  int nchange = 0;
-
-  // equality and friction always active
-  int nactive = ne + nf;
-
-  // equality
-  for (int c=0; c < ne; c++) {
-    int i = efclist ? efclist[c] : c;
-    if (count_change) {
-      nchange += (state[i] != mjCNSTRSTATE_QUADRATIC);
-    }
-    state[i] = mjCNSTRSTATE_QUADRATIC;
-  }
-
-  // friction
-  for (int c=ne; c < ne+nf; c++) {
-    int i = efclist ? efclist[c] : c;
-    mjtNum fi = force[i];
-    int result;
-    if (fi <= -floss[i]) {
-      result = mjCNSTRSTATE_LINEARPOS;  // opposite of primal
-    } else if (fi >= floss[i]) {
-      result = mjCNSTRSTATE_LINEARNEG;
-    } else {
-      result = mjCNSTRSTATE_QUADRATIC;
-    }
-    if (count_change) {
-      nchange += (state[i] != result);
-    }
-    state[i] = result;
-  }
-
-  // limit and contact
+// classify limit and contact rows [start, nefc); return active count added, updating *nchange_io
+static inline int dualStateContacts(const mjData* d, const mjtNum* restrict force,
+                                    int* restrict state, int start, int nefc,
+                                    const int* restrict efclist, int has_elliptic,
+                                    int count_change, int* nchange_io) {
+  int nactive = 0;
+  int nchange = *nchange_io;
   const int* restrict efc_type = d->efc_type;
   const int* restrict efc_id = d->efc_id;
   if (!has_elliptic) {
     // non-negative constraints only (no elliptic contacts)
-    for (int c=ne+nf; c < nefc; c++) {
+    for (int c=start; c < nefc; c++) {
       int i = efclist ? efclist[c] : c;
       int active = (force[i] > 0);
       int result = active ? mjCNSTRSTATE_QUADRATIC : mjCNSTRSTATE_SATISFIED;
@@ -491,7 +442,7 @@ static inline int dualStateImpl(const mjData* d, const mjtNum* restrict force,
     }
   } else {
     // mixed non-negative and elliptic constraints
-    for (int c=ne+nf; c < nefc; c++) {
+    for (int c=start; c < nefc; c++) {
       int i = efclist ? efclist[c] : c;
 
       // non-negative
@@ -572,6 +523,65 @@ static inline int dualStateImpl(const mjData* d, const mjtNum* restrict force,
       }
     }
   }
+  *nchange_io = nchange;
+  return nactive;
+}
+
+
+// set efc_state to dual constraint state; if count_change != 0, count changes into *nchange_out
+//   iterates over efclist (or sequentially if NULL), classifies by ne/nf ranges
+//   when count_change == 0, state[] is write-only (safe on uninitialized efc_state)
+static inline int dualStateImpl(const mjModel* m, const mjData* d,
+                                const mjtNum* restrict force, int* restrict state,
+                                int ne, int nf, int nefc, const int* restrict efclist,
+                                int has_elliptic, int has_capstan,
+                                int count_change, int* nchange_out) {
+  const mjtNum* restrict floss = d->efc_frictionloss;
+  int nchange = 0;
+
+  // equality and friction always active (minus slack capstan rows below)
+  int nactive = ne + nf;
+
+  // equality
+  for (int c=0; c < ne; c++) {
+    int i = efclist ? efclist[c] : c;
+    if (count_change) {
+      nchange += (state[i] != mjCNSTRSTATE_QUADRATIC);
+    }
+    state[i] = mjCNSTRSTATE_QUADRATIC;
+  }
+
+  // friction
+  for (int c=ne; c < ne+nf; c++) {
+    int i = efclist ? efclist[c] : c;
+    int result;
+    if (has_capstan && d->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN) {
+      mjtNum Tref = mj_capstanTref(m->cap_tendonid, d->ten_tref, d->efc_id[i]);
+      if (Tref > 0) {
+        result = mjCNSTRSTATE_CONE;
+      } else {
+        result = mjCNSTRSTATE_SATISFIED;
+        nactive--;
+      }
+    } else {
+      mjtNum fi = force[i];
+      if (fi <= -floss[i]) {
+        result = mjCNSTRSTATE_LINEARPOS;  // opposite of primal
+      } else if (fi >= floss[i]) {
+        result = mjCNSTRSTATE_LINEARNEG;
+      } else {
+        result = mjCNSTRSTATE_QUADRATIC;
+      }
+    }
+    if (count_change) {
+      nchange += (state[i] != result);
+    }
+    state[i] = result;
+  }
+
+  // limit and contact
+  nactive += dualStateContacts(d, force, state, ne+nf, nefc, efclist, has_elliptic,
+                               count_change, &nchange);
 
   // write state change count if requested
   if (count_change) {
@@ -582,41 +592,42 @@ static inline int dualStateImpl(const mjData* d, const mjtNum* restrict force,
 
 
 // set efc_state to dual constraint state (write-only, safe on uninitialized state); return nactive
-static int dualStateSet(const mjData* d, const mjtNum* restrict force, int* restrict state,
-                        int ne, int nf, int nefc, const int* restrict efclist,
-                        int has_elliptic) {
-  return dualStateImpl(d, force, state, ne, nf, nefc, efclist, has_elliptic,
+static int dualStateSet(const mjModel* m, const mjData* d, const mjtNum* restrict force,
+                        int* restrict state, int ne, int nf, int nefc,
+                        const int* restrict efclist, int has_elliptic, int has_capstan) {
+  return dualStateImpl(m, d, force, state, ne, nf, nefc, efclist, has_elliptic, has_capstan,
                        /*count_change=*/0, NULL);
 }
 
 
 // update efc_state and count changes from prior state in one pass; return nactive
-static int dualStateUpdate(const mjData* d, const mjtNum* restrict force, int* restrict state,
-                           int ne, int nf, int nefc, const int* restrict efclist,
-                           int has_elliptic, int* nchange_out) {
-  return dualStateImpl(d, force, state, ne, nf, nefc, efclist, has_elliptic,
+static int dualStateUpdate(const mjModel* m, const mjData* d, const mjtNum* restrict force,
+                           int* restrict state, int ne, int nf, int nefc,
+                           const int* restrict efclist, int has_elliptic, int has_capstan,
+                           int* nchange_out) {
+  return dualStateImpl(m, d, force, state, ne, nf, nefc, efclist, has_elliptic, has_capstan,
                        /*count_change=*/1, nchange_out);
 }
 
 
 // set efc_state to dual constraint state; return nactive
 //   iterates over efclist (or sequentially if NULL), classifies by ne/nf ranges
-static int dualState(const mjData* d, int* state,
+static int dualState(const mjModel* m, const mjData* d, int* state,
                      int ne, int nf, int nefc, const int* efclist) {
-  return dualStateSet(d, d->efc_force, state, ne, nf, nefc, efclist, /*has_elliptic=*/1);
+  return dualStateSet(m, d, d->efc_force, state, ne, nf, nefc, efclist,
+                      /*has_elliptic=*/1, m->ncap > 0);
 }
 
 
 // update constraint state, return nactive and nchange
-static int dualStateChange(const mjData* d, int* state,
+static int dualStateChange(const mjModel* m, const mjData* d, int* state,
                            int ne, int nf, int nefc,
                            const int* efclist, int* nchange) {
-  return dualStateUpdate(d, d->efc_force, state, ne, nf, nefc, efclist, /*has_elliptic=*/1,
-                         nchange);
+  return dualStateUpdate(m, d, d->efc_force, state, ne, nf, nefc, efclist,
+                         /*has_elliptic=*/1, m->ncap > 0, nchange);
 }
 
 
-// project onto friction ellipsoid, write to force[i+1..i+dim-1]
 // project tangential force onto friction ellipsoid: sum(f_t[j]^2/mu[j]^2) <= f_n^2
 // if feasible is true, only scale down if outside the ellipsoid
 // if feasible is false, always scale to the boundary
@@ -656,7 +667,7 @@ static void projectEllipsoid(mjtNum* friction, mjtNum normal, const mjtNum* mu,
 
 // solve QCQP and project onto friction ellipsoid, write to force[i+1..i+dim-1]
 static void solveQCQP(mjtNum* force, int i, int dim,
-                      mjtNum* Ac, mjtNum* bc, const mjtNum* mu) {
+                      const mjtNum* Ac, const mjtNum* bc, const mjtNum* mu) {
   int flg_active;
   mjtNum v[6];
 
@@ -665,7 +676,7 @@ static void solveQCQP(mjtNum* force, int i, int dim,
     flg_active = mju_QCQP2(v, Ac, bc, mu, force[i]);
   } else if (dim == 4) {
     flg_active = mju_QCQP3(v, Ac, bc, mu, force[i]);
-  } else {  // dim == 5
+  } else {  // dim == 6
     flg_active = mju_QCQP(v, Ac, bc, mu, force[i], dim-1);
   }
 
@@ -690,7 +701,7 @@ static void projectCone(mjtNum* force, const mjtNum* mu, int dim, int type) {
     // clamp normal force
     if (force[0] < 0) {
       if (dim == 3) {
-        mji_zero3(force);
+        mju_zero3(force);
       } else {
         mju_zero(force, dim);
       }
@@ -731,15 +742,16 @@ static mjtNum inertiaScale(const mjModel* m, const mjData* d, int island) {
 // finalize scalar update with costChange check; return negative costChange (improvement)
 static inline mjtNum pgsScalarCostChange(mjtNum* f_slot, mjtNum oldf, mjtNum newf,
                                          mjtNum res0, mjtNum diag) {
+  // store newf immediately so subsequent rows do not stall on costChange
+  *f_slot = newf;
   mjtNum delta = newf - oldf;
-  mjtNum change = 0.5*delta*delta*diag + delta*res0;
+  mjtNum change = delta*delta*diag/2 + delta*res0;
 
   // positive change: restore force
-  if (change > 1e-10) {
-    newf = oldf;
-    change = 0;
+  if (mjUNLIKELY(change > (mjtNum)1e-10)) {
+    *f_slot = oldf;
+    return 0;
   }
-  *f_slot = newf;
   return -change;
 }
 
@@ -1072,9 +1084,9 @@ static mjtNum pgsSweepEllipticDense(const mjModel* m, const mjData* d, mjtNum* r
       res[2] = b[i+2] + d2;
 
       // Athis = AR(this,this)
-      mji_copy3(Athis+0, row0+i);
-      mji_copy3(Athis+3, row1+i);
-      mji_copy3(Athis+6, row2+i);
+      mju_copy3(Athis+0, row0+i);
+      mju_copy3(Athis+3, row1+i);
+      mju_copy3(Athis+6, row2+i);
 
       // update block and accumulate improvement
       improvement += pgsUpdateElliptic3(force+i, res, Athis, ARdiag[2*c], mu);
@@ -1144,9 +1156,9 @@ static mjtNum pgsSweepEllipticSparse(const mjModel* m, const mjData* d, mjtNum* 
       }
 
       // Athis = AR(this,this)
-      mji_copy3(Athis+0, AR+a0+diagoff);
-      mji_copy3(Athis+3, AR+a1+diagoff);
-      mji_copy3(Athis+6, AR+a2+diagoff);
+      mju_copy3(Athis+0, AR+a0+diagoff);
+      mju_copy3(Athis+3, AR+a1+diagoff);
+      mju_copy3(Athis+6, AR+a2+diagoff);
 
       // update block and accumulate improvement
       improvement += pgsUpdateElliptic3(force+i, res, Athis, ARdiag[2*c], mu);
@@ -1158,6 +1170,259 @@ static mjtNum pgsSweepEllipticSparse(const mjModel* m, const mjData* d, mjtNum* 
     }
   }
   return improvement;
+}
+
+
+// extrapolate equality constraint forces with Nesterov momentum;
+// fmom preserves the extrapolated force for the restart check since the sweep overwrites force
+static inline void pgsNesterovEq(mjtNum* restrict force, mjtNum* restrict fprev,
+                                 mjtNum* restrict fmom, const int* restrict efclist,
+                                 mjtNum beta, int ne) {
+  if (!efclist) {
+    for (int c=0; c < ne; c++) {
+      mjtNum fs = force[c];
+      mjtNum fn = fs + beta*(fs - fprev[c]);
+      fprev[c] = fs;
+      force[c] = fn;
+      fmom[c] = fn;
+    }
+  } else {
+    for (int c=0; c < ne; c++) {
+      int i = efclist[c];
+      mjtNum fs = force[i];
+      mjtNum fn = fs + beta*(fs - fprev[c]);
+      fprev[c] = fs;
+      force[i] = fn;
+      fmom[c] = fn;
+    }
+  }
+}
+
+
+// extrapolate and project friction loss constraint forces with Nesterov momentum;
+// fmom preserves the extrapolated force across the sweep (which overwrites force)
+static inline void pgsNesterovFloss(mjtNum* restrict force, mjtNum* restrict fprev,
+                                    mjtNum* restrict fmom, const mjtNum* restrict floss,
+                                    const int* restrict efclist, mjtNum beta,
+                                    int ne, int nenf) {
+  if (!efclist) {
+    for (int c=ne; c < nenf; c++) {
+      mjtNum fs = force[c];
+      mjtNum fn = mju_clip(fs + beta*(fs - fprev[c]), -floss[c], floss[c]);
+      fprev[c] = fs;
+      force[c] = fn;
+      fmom[c] = fn;
+    }
+  } else {
+    for (int c=ne; c < nenf; c++) {
+      int i = efclist[c];
+      mjtNum fs = force[i];
+      mjtNum fn = mju_clip(fs + beta*(fs - fprev[c]), -floss[i], floss[i]);
+      fprev[c] = fs;
+      force[i] = fn;
+      fmom[c] = fn;
+    }
+  }
+}
+
+
+// extrapolate and clamp inequality constraint forces with Nesterov momentum;
+// fmom preserves the extrapolated force across the sweep (which overwrites force)
+static inline void pgsNesterovIneq(mjtNum* restrict force, mjtNum* restrict fprev,
+                                   mjtNum* restrict fmom, const int* restrict efclist,
+                                   mjtNum beta, int nenf, int nefc) {
+  if (!efclist) {
+    for (int c=nenf; c < nefc; c++) {
+      mjtNum fs = force[c];
+      mjtNum fn = fs + beta*(fs - fprev[c]);
+      if (fn < 0) {
+        fn = 0;
+      }
+      fprev[c] = fs;
+      force[c] = fn;
+      fmom[c] = fn;
+    }
+  } else {
+    for (int c=nenf; c < nefc; c++) {
+      int i = efclist[c];
+      mjtNum fs = force[i];
+      mjtNum fn = fs + beta*(fs - fprev[c]);
+      if (fn < 0) {
+        fn = 0;
+      }
+      fprev[c] = fs;
+      force[i] = fn;
+      fmom[c] = fn;
+    }
+  }
+}
+
+
+// extrapolate constraint forces with Nesterov momentum (elliptic case, projected separately)
+static inline void pgsNesterovEll(mjtNum* restrict force, mjtNum* restrict fprev,
+                                  const int* restrict efclist, mjtNum beta, int nefc) {
+  if (!efclist) {
+    for (int c=0; c < nefc; c++) {
+      mjtNum fs = force[c];
+      force[c] = fs + beta*(fs - fprev[c]);
+      fprev[c] = fs;
+    }
+  } else {
+    for (int c=0; c < nefc; c++) {
+      int i = efclist[c];
+      mjtNum fs = force[i];
+      force[i] = fs + beta*(fs - fprev[c]);
+      fprev[c] = fs;
+    }
+  }
+}
+
+
+// capstan friction block update (one majorised chain projection step); return improvement
+static mjtNum pgsUpdateCapstan(const mjModel* m, const mjData* d, mjtNum* restrict force, int i) {
+#ifdef mjUSESINGLE
+  const mjtNum pad = 1e-5f, steptol = 4*FLT_EPSILON;
+#else
+  const mjtNum pad = 1e-12, steptol = 4*DBL_EPSILON;
+#endif
+  int M = mj_capstanBlockLen(d->efc_type, d->efc_id, m->cap_tendonid, i, d->ne + d->nf);
+  mjtNum res_c[mjMAXCAPBEND], old_c[mjMAXCAPBEND], shift[mjMAXCAPBEND];
+  mjtNum A_c[mjMAXCAPBEND*mjMAXCAPBEND], sq[mjMAXCAPBEND], rsum[mjMAXCAPBEND], D[mjMAXCAPBEND];
+  mjtNum beta_b[mjMAXCAPBEND], weight_b[mjMAXCAPBEND];
+  residual(m, d, force, res_c, i, M, 0);
+  mju_copy(old_c, force+i, M);
+
+  // extract dense M x M AR submatrix
+  extractBlock(m, d, A_c, i, M, /*flg_subR=*/0);
+
+  // diagonal majoriser D_r = A_rr*(1 + sum_{j!=r} |A_rj|/sqrt(A_rr*A_jj)) >= A_c in Loewner order
+  // (padded against IEEE rounding; exact for M == 1 and uncoupled diagonal blocks)
+  for (int r=0; r < M; r++) {
+    sq[r] = mju_sqrt(A_c[r*(M+1)]);
+    rsum[r] = 0;
+  }
+  for (int r=0; r < M; r++) {
+    for (int j=0; j < r; j++) {
+      mjtNum sym = A_c[r*M+j]/2 + A_c[j*M+r]/2;
+      mjtNum s_lo = mju_min(sq[r], sq[j]), s_hi = mju_max(sq[r], sq[j]);
+      mjtNum ac = (mju_abs(sym) / s_lo) / s_hi;
+      rsum[r] += ac;
+      rsum[j] += ac;
+    }
+  }
+  for (int r=0; r < M; r++) {
+    mjtNum aii = A_c[r*(M+1)];
+    D[r] = rsum[r] > 0 ? aii*(1 + pad)*(1 + rsum[r]) : aii;
+    shift[r] = res_c[r] - D[r]*old_c[r];
+  }
+
+  mj_capstanGather(beta_b, weight_b, d->efc_id + i, d->cap_beta, d->cap_weight, M);
+  mjtNum Tref = mj_capstanTref(m->cap_tendonid, d->ten_tref, d->efc_id[i]);
+  mjtNum fnew[mjMAXCAPBEND], Tnew[mjMAXCAPBEND+1];
+  if (mj_capstanProjectStrict(fnew, Tnew, M, beta_b, weight_b, Tref, shift, D) < 0) {
+    return 0;
+  }
+
+  // treat rounding-level moves as a no-op only if every row is within 4*eps of its own local
+  // adjacent segment tensions max(|T_r|, |T_{r+1}|) (exact T from capstanFace avoids subtraction
+  // cancellation across exp(-sum beta) attenuation and equal-tension bends where f_r ~ 0)
+  mjtNum df[mjMAXCAPBEND];
+  int moved = 0;
+  for (int r=0; r < M; r++) {
+    df[r] = fnew[r] - old_c[r];
+    mjtNum tloc = mju_max(mju_abs(Tnew[r]), mju_abs(Tnew[r+1]));
+    if (mju_abs(df[r]) > steptol*tloc) {
+      moved = 1;
+    }
+  }
+  if (!moved) {
+    return 0;
+  }
+  mju_copy(force+i, fnew, M);
+
+  // exact face descent / lower bound from projection optimality (res_c'*df <= -df'*D*df,
+  // equality on a constant active face): df'*(D - 0.5*A_c)*df >= 0.5*df'*D*df >= 0
+  mjtNum qd = 0;
+  for (int r=0; r < M; r++) {
+    qd += D[r]*df[r]*df[r];
+  }
+  return mju_max(qd - mju_mulVecMatVec(df, A_c, df, M)/2, qd/2);
+}
+
+
+// capstan-enabled PGS sweep (handles capstan blocks, scalar rows, and elliptic contacts)
+static mjNOINLINE mjtNum pgsSweepCapstan(
+    const mjModel* m, const mjData* d, mjtNum* restrict force,
+    const mjtNum* restrict ARdiag, const int* restrict ARdiagoff,
+    const int* restrict blockstart, const int* restrict efclist,
+    int ne, int nf, int nblocks, int is_sparse) {
+  const mjtNum* restrict AR = d->efc_AR;
+  const mjtNum* restrict b = d->efc_b;
+  const mjtNum* restrict floss = d->efc_frictionloss;
+  const int* restrict efc_type = d->efc_type;
+  const int* restrict efc_id = d->efc_id;
+  const int* restrict rowadr = d->efc_AR_rowadr;
+  const int* restrict rownnz = d->efc_AR_rownnz;
+  const int* restrict colind = d->efc_AR_colind;
+  int d_nefc = d->nefc;
+  int nenf = ne + nf;
+  mjtNum improvement = 0;
+
+  for (int bi=0; bi < nblocks; bi++) {
+    int c = blockstart[bi];
+    int i = efclist ? efclist[c] : c;
+    int type = efc_type[i];
+
+    // capstan friction block: one majorised chain projection step over Euler-Eytelwein polytope
+    if (type == mjCNSTR_FRICTION_CAPSTAN) {
+      improvement += pgsUpdateCapstan(m, d, force, i);
+    }
+
+    // elliptic cone contact
+    else if (type == mjCNSTR_CONTACT_ELLIPTIC) {
+      const mjContact* con = d->contact + efc_id[i];
+      int diagoff = is_sparse ? ARdiagoff[c] : 0;
+      improvement += pgsUpdateEllipticGeneral(m, d, force, i, con->dim, diagoff, ARdiag[2*c],
+                                              con->friction);
+    }
+
+    // simple constraint (dim == 1)
+    else {
+      mjtNum res0;
+      if (is_sparse) {
+        int adr = rowadr[i];
+        res0 = b[i] + mju_dotSparse(AR+adr, force, rownnz[i], colind+adr);
+      } else {
+        res0 = b[i] + mju_dot(AR+i*d_nefc, force, d_nefc);
+      }
+      improvement += pgsScalarStep(force+i, res0, ARdiag[2*c], ARdiag[2*c+1],
+                                   c, ne, nenf, floss, i);
+    }
+  }
+  return improvement;
+}
+
+
+// project momentum of one capstan block onto its friction cone; returns block length
+static mjNOINLINE int pgsProjectCapstan(const mjModel* m, const mjData* d,
+                                        mjtNum* restrict force, const mjtNum* restrict force_prev,
+                                        int c, int i) {
+  int M = mj_capstanBlockLen(d->efc_type, d->efc_id, m->cap_tendonid, i, d->ne + d->nf);
+  mjtNum beta_b[mjMAXCAPBEND], weight_b[mjMAXCAPBEND];
+  mjtNum neg_f[mjMAXCAPBEND], ones[mjMAXCAPBEND];
+  mj_capstanGather(beta_b, weight_b, d->efc_id + i, d->cap_beta, d->cap_weight, M);
+  for (int k=0; k < M; k++) {
+    neg_f[k] = -force[i+k];
+    ones[k] = 1;
+  }
+  mjtNum Tref = mj_capstanTref(m->cap_tendonid, d->ten_tref, d->efc_id[i]);
+  mjtNum fproj[mjMAXCAPBEND];
+  if (mj_capstanProjectStrict(fproj, NULL, M, beta_b, weight_b, Tref, neg_f, ones) >= 0) {
+    mju_copy(force+i, fproj, M);
+  } else {
+    mju_copy(force+i, force_prev+c, M);
+  }
+  return M;
 }
 
 
@@ -1190,15 +1455,20 @@ static void solPGS(const mjModel* m, mjData* d, int island,
   mjtNum* ARdiag = mjSTACKALLOC(d, 2*nefc, mjtNum);  // interleaved (inv, 1/inv)
   int* blockstart = mjSTACKALLOC(d, nefc, int);
 
-  // build block-index array: one entry per constraint block; detect elliptic contacts
+  // build block-index array: one entry per constraint block; detect elliptic and capstan blocks
   int nblocks = 0;
   int has_elliptic = 0;
+  int has_capstan = 0;
+  int has_ncap = (m->ncap > 0 && nf > 0);
   for (int c=0; c < nefc; ) {
     blockstart[nblocks++] = c;
     int i = efclist ? efclist[c] : c;
     if (d->efc_type[i] == mjCNSTR_CONTACT_ELLIPTIC) {
       has_elliptic = 1;
       c += d->contact[d->efc_id[i]].dim;
+    } else if (has_ncap && d->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN) {
+      has_capstan = 1;
+      c += mj_capstanBlockLen(d->efc_type, d->efc_id, m->cap_tendonid, i, d->ne + d->nf);
     } else {
       c++;
     }
@@ -1226,14 +1496,14 @@ static void solPGS(const mjModel* m, mjData* d, int island,
 
   // initial constraint state (only needed before loop when recording per-iter nchange stats)
   if (record_stats) {
-    dualStateSet(d, force, d->efc_state, ne, nf, nefc, efclist, has_elliptic);
+    dualStateSet(m, d, force, d->efc_state, ne, nf, nefc, efclist, has_elliptic, has_capstan);
   }
 
   // seed PCG32 RNG with a fixed seed
-  pcg32_state rng;
+  pcg32State rng;
   rng.state = 0;
   rng.inc = 1;
-  pcg32_next(&rng);
+  pcg32Next(&rng);
 
   // main iteration
   int iter = 0;
@@ -1250,54 +1520,29 @@ static void solPGS(const mjModel* m, mjData* d, int island,
       // update with momentum, save pre-extrapolation and extrapolated values
       if (beta > 0) {
         // fused extrapolate, project, and save for scalar-only constraints
-        if (!has_elliptic) {
+        if (!has_elliptic && !has_capstan) {
           // equality: extrapolate without projection
-          for (int c=0; c < ne; c++) {
-            int i = efclist ? efclist[c] : c;
-            mjtNum fs = force[i];
-            mjtNum fn = fs + beta*(fs - force_prev[c]);
-            force_prev[c] = fs;
-            force[i] = fn;
-            force_momentum[c] = fn;
-          }
+          pgsNesterovEq(force, force_prev, force_momentum, efclist, beta, ne);
 
           // friction loss: extrapolate and project onto bounds
-          for (int c=ne; c < nenf; c++) {
-            int i = efclist ? efclist[c] : c;
-            mjtNum fs = force[i];
-            mjtNum fn = mju_clip(fs + beta*(fs - force_prev[c]), -floss[i], floss[i]);
-            force_prev[c] = fs;
-            force[i] = fn;
-            force_momentum[c] = fn;
-          }
+          pgsNesterovFloss(force, force_prev, force_momentum, floss, efclist, beta, ne, nenf);
 
           // limit and contact: extrapolate and clamp to non-negative
-          for (int c=nenf; c < nefc; c++) {
-            int i = efclist ? efclist[c] : c;
-            mjtNum fs = force[i];
-            mjtNum fn = fs + beta*(fs - force_prev[c]);
-            if (fn < 0) {
-              fn = 0;
-            }
-            force_prev[c] = fs;
-            force[i] = fn;
-            force_momentum[c] = fn;
-          }
+          pgsNesterovIneq(force, force_prev, force_momentum, efclist, beta, nenf, nefc);
         }
 
-        // general case with elliptic contacts
+        // general case with elliptic contacts or capstan blocks
         else {
           // extrapolate force and save pre-extrapolation value
-          for (int c=0; c < nefc; c++) {
-            int i = efclist ? efclist[c] : c;
-            mjtNum fs = force[i];
-            force[i] = fs + beta*(fs - force_prev[c]);
-            force_prev[c] = fs;
-          }
+          pgsNesterovEll(force, force_prev, efclist, beta, nefc);
 
-          // friction loss: project onto bounds
+          // friction loss and capstan: project onto bounds / cone
           for (int c=ne; c < nenf; c++) {
             int i = efclist ? efclist[c] : c;
+            if (has_capstan && d->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN) {
+              c += pgsProjectCapstan(m, d, force, force_prev, c, i) - 1;
+              continue;
+            }
             force[i] = mju_clip(force[i], -floss[i], floss[i]);
           }
 
@@ -1331,11 +1576,14 @@ static void solPGS(const mjModel* m, mjData* d, int island,
     }
 
     // shuffle constraint visitation order
-    shuffle_int(blockstart, nblocks, &rng);
+    shuffleInt(blockstart, nblocks, &rng);
 
     // perform one sweep over constraint blocks
     mjtNum improvement = 0;
-    if (!has_elliptic) {
+    if (has_capstan) {
+      improvement = pgsSweepCapstan(m, d, force, ARdiag, ARdiagoff, blockstart, efclist,
+                                    ne, nf, nblocks, is_sparse);
+    } else if (!has_elliptic) {
       // scalar-only constraints
       if (!is_sparse) {
         improvement = pgsSweepScalarDense(d, force, ARdiag, blockstart, efclist, ne, nf, nblocks);
@@ -1356,9 +1604,9 @@ static void solPGS(const mjModel* m, mjData* d, int island,
     improvement *= scale;
     if (record_stats && iter < mjNSOLVER) {
       int nchange = 0;
-      int nactive = dualStateUpdate(d, force, d->efc_state, ne, nf, nefc,
-                                    efclist, has_elliptic, &nchange);
-      saveStats(m, d, island_stat, iter, improvement, 0, 0, nactive, nchange, 0, 0);
+      int nactive = dualStateUpdate(m, d, force, d->efc_state, ne, nf, nefc,
+                                    efclist, has_elliptic, has_capstan, &nchange);
+      saveStats(d, island_stat, iter, improvement, 0, 0, nactive, nchange, 0, 0);
     }
 
     // Nesterov gradient restart (O'Donoghue-Candès): reset when correction opposes extrapolation
@@ -1376,7 +1624,7 @@ static void solPGS(const mjModel* m, mjData* d, int island,
       }
 
       if (restart) {
-        nesterov_k = 0;
+        nesterov_k = 1;  // one plain sweep (beta = 0) before extrapolating again
       } else {
         nesterov_k++;
       }
@@ -1393,7 +1641,7 @@ static void solPGS(const mjModel* m, mjData* d, int island,
 
   // finalize constraint state when per-iter state tracking was skipped
   if (!record_stats || iter > mjNSOLVER) {
-    dualStateSet(d, force, d->efc_state, ne, nf, nefc, efclist, has_elliptic);
+    dualStateSet(m, d, force, d->efc_state, ne, nf, nefc, efclist, has_elliptic, has_capstan);
   }
 
   // finalize statistics
@@ -1429,8 +1677,8 @@ void mj_solPGS_island(const mjModel* m, mjData* d, int island, int maxiter) {
   int nf = d->island_nf[island];
   int nefc = d->island_nefc[island];
   int iefcadr = d->island_iefcadr[island];
-
-  solPGS(m, d, island, ne, nf, nefc, d->map_iefc2efc + iefcadr, maxiter);
+  const int* efclist = d->map_iefc2efc + iefcadr;
+  solPGS(m, d, island, ne, nf, nefc, efclist, maxiter);
 }
 
 
@@ -1444,9 +1692,10 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
                       int ne, int nf, int nefc,
                       const int* efclist, int maxiter) {
   int dim, iter = 0;
-  const mjtNum *floss = d->efc_frictionloss;
-  mjtNum *force = d->efc_force;
-  mjtNum *mu, improvement;
+  const mjtNum* floss = d->efc_frictionloss;
+  mjtNum* force = d->efc_force;
+  mjtNum* mu;
+  mjtNum improvement;
   mjtNum Ac[25], bc[5], res[5], oldforce[5], delta[5], mid, y, K0, K1;
   mjContact* con;
   mj_markStack(d);
@@ -1459,7 +1708,7 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
   ARdiaginv(m, d, ARinv, /*interleaved=*/0, NULL, nefc, efclist, 1);
 
   // initial constraint state
-  dualState(d, d->efc_state, ne, nf, nefc, efclist);
+  dualState(m, d, d->efc_state, ne, nf, nefc, efclist);
 
   // main iteration
   while (iter < maxiter) {
@@ -1470,13 +1719,18 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
     if (iter == 0) {
       for (int c=0; c < nefc; c++) {
         int i = efclist ? efclist[c] : c;
-        improvement += 0.5*force[i]*force[i]*d->efc_R[i];
+        improvement += force[i]*force[i]*d->efc_R[i]/2;
       }
     }
 
     // perform one sweep: dry friction
     for (int c=ne; c < ne+nf; c++) {
       int i = efclist ? efclist[c] : c;
+
+      // leave coupled capstan friction rows untouched
+      if (m->ncap > 0 && d->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN) {
+        continue;
+      }
 
       // compute residual, save old
       residual(m, d, force, res, i, 1, 1);
@@ -1494,7 +1748,7 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
 
       // add to improvement
       delta[0] = force[i] - oldforce[0];
-      improvement -= 0.5*delta[0]*delta[0]/ARinv[c] + delta[0]*res[0];
+      improvement -= delta[0]*delta[0]/(2*ARinv[c]) + delta[0]*res[0];
     }
 
     // perform one sweep: contact friction
@@ -1514,7 +1768,7 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
           residual(m, d, force, res, j, 2, 1);
           copy2(oldforce, force+j);
 
-          // Ac = AR-submatirx
+          // Ac = AR-submatrix
           extractBlock(m, d, Ac, j, 2, 1);
 
           // bc = b-subvector + Ac,rest * f_rest
@@ -1522,8 +1776,8 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
           bc[1] = res[1] - dot2(Ac+2, oldforce);
 
           // f0 = mid+y, f1 = mid-y
-          mid = 0.5*(force[j]+force[j+1]);
-          y = 0.5*(force[j]-force[j+1]);
+          mid = (force[j]+force[j+1])/2;
+          y = (force[j]-force[j+1])/2;
 
           // K1 = A00 + A11 - 2*A01,  K0 = mid*A00 - mid*A11 + b0 - b1
           K1 = Ac[0] + Ac[3] - Ac[1] - Ac[2];
@@ -1614,7 +1868,7 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
 
     // update constraint state
     int nchange;
-    int nactive = dualStateChange(d, d->efc_state, ne, nf, nefc, efclist, &nchange);
+    int nactive = dualStateChange(m, d, d->efc_state, ne, nf, nefc, efclist, &nchange);
 
     // scale improvement, save stats
     improvement *= scale;
@@ -1622,7 +1876,7 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
     // save noslip stats after all the entries from regular solver
     if (island_stat < mjNISLAND) {
       int stats_iter = iter + d->solver_niter[island_stat];
-      saveStats(m, d, island_stat, stats_iter, improvement, 0, 0, nactive, nchange, 0, 0);
+      saveStats(d, island_stat, stats_iter, improvement, 0, 0, nactive, nchange, 0, 0);
     }
 
     // increment iteration count
@@ -1741,8 +1995,9 @@ typedef struct {
   // CG arrays (PrimalAllocate, CG only)
   mjtNum* gradold;        // previous gradient                            (nv x 1)
   mjtNum* Mgradold;       // previous preconditioned gradient             (nv x 1)
-  mjtNum* graddif;        // grad - gradold                               (nv x 1)
+#ifdef mjCG_PRP
   mjtNum* Mgraddif;       // M\(grad - gradold)                           (nv x 1)
+#endif
 
   // Newton arrays, known-size (PrimalAllocate)
   mjtNum* D;              // constraint inertia                           (nefc x 1)
@@ -1792,7 +2047,8 @@ typedef struct {
   const mjModel* fm;      // model, for the metric calls
   mjData* fd;             // data, for the metric calls
   mjtNum* epL;            // CG: per-dof diagonal with efc and contact rows folded in
-                          // (mj_effPrecFold), mj_effFoldDiagSize, or NULL
+                          // (mj_effPrecFold), length nep (up to mj_effFoldDiagSize), or NULL
+  int nep;                // allocated length of epL in mjtNum, 0 when epL is NULL
 
   // Newton: lower-triangle view of the metric matrix S = diag(h*D+h^2*K) + K_csr, built by
   // mj_effLower on the solver stack, merged into the Hessian alongside M
@@ -1829,6 +2085,15 @@ typedef struct {
   int LSiter;             // number of linesearch iterations
   int LSresult;           // linesearch result
   mjtNum LSslope;         // linesearch slope at solution
+  mjtNum snorm;           // search vector length from PrimalSearch
+
+  // capstan friction arrays (kept at end so earlier hot fields preserve compact offsets)
+  int has_capstan;        // 1: capstan friction blocks present, 0: none
+  int max_cap_bends;      // max bend count in any capstan block of this solve
+  const int* cap_tendonid;
+  const mjtNum* cap_beta;
+  const mjtNum* cap_weight;
+  const mjtNum* ten_tref;
 } mjPrimalContext;
 
 
@@ -1887,8 +2152,45 @@ static void scanConeRuns(mjPrimalContext* ctx) {
 }
 
 
+// number of consecutive capstan rows of one tendon starting at row i in ctx
+static int capstanBlockLen(const mjPrimalContext* ctx, int i) {
+  return mj_capstanBlockLen(ctx->efc_type, ctx->efc_id, ctx->cap_tendonid, i, ctx->ne + ctx->nf);
+}
+
+
+// gather bend coefficients and tail weights of the M capstan rows starting at row i in ctx
+static void capstanGather(mjtNum* beta, mjtNum* weight, const mjPrimalContext* ctx, int i, int M) {
+  mj_capstanGather(beta, weight, ctx->efc_id + i, ctx->cap_beta, ctx->cap_weight, M);
+}
+
+
+// scan friction rows in ctx for capstan blocks and wire capstan array pointers if present
+static mjNOINLINE void primalScanCapstan(const mjModel* m, const mjData* d, mjPrimalContext* ctx) {
+  int max_M = 0;
+  for (int i = ctx->ne; i < ctx->ne + ctx->nf; i++) {
+    if (ctx->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN) {
+      int M = mj_capstanBlockLen(ctx->efc_type, ctx->efc_id, m->cap_tendonid, i,
+                                 ctx->ne + ctx->nf);
+      if (M > max_M) {
+        max_M = M;
+      }
+      i += M - 1;
+    }
+  }
+  if (max_M > 0) {
+    ctx->has_capstan = 1;
+    ctx->max_cap_bends = max_M;
+    ctx->cap_tendonid = m->cap_tendonid;
+    ctx->cap_beta = d->cap_beta;
+    ctx->cap_weight = d->cap_weight;
+    ctx->ten_tref = d->ten_tref;
+  }
+}
+
+
 // set sizes and pointers to mjData arrays in mjPrimalContext
-static void PrimalPointers(const mjModel* m, const mjData* d, mjPrimalContext* ctx, int island) {
+static void PrimalPointers(const mjModel* m, const mjData* d, mjPrimalContext* ctx,
+                           int island, int flg_skip_smooth) {
   // clear everything
   memset(ctx, 0, sizeof(mjPrimalContext));
 
@@ -1911,7 +2213,7 @@ static void PrimalPointers(const mjModel* m, const mjData* d, mjPrimalContext* c
     // dof arrays
     ctx->qfrc_smooth      = d->qfrc_smooth;
     ctx->qfrc_constraint  = d->qfrc_constraint;
-    ctx->qacc_smooth      = d->qacc_smooth;
+    ctx->qacc_smooth      = flg_skip_smooth ? NULL : d->qacc_smooth;
     ctx->qacc             = d->qacc;
 
     // inertia
@@ -1954,7 +2256,7 @@ static void PrimalPointers(const mjModel* m, const mjData* d, mjPrimalContext* c
     int idofadr           = d->island_idofadr[island];
     ctx->qfrc_smooth      = d->ifrc_smooth       + idofadr;
     ctx->qfrc_constraint  = d->ifrc_constraint   + idofadr;
-    ctx->qacc_smooth      = d->iacc_smooth       + idofadr;
+    ctx->qacc_smooth      = (flg_skip_smooth && ctx->nefc > 0) ? NULL : d->iacc_smooth + idofadr;
     ctx->qacc             = d->iacc              + idofadr;
 
     // efc arrays
@@ -2008,6 +2310,11 @@ static void PrimalPointers(const mjModel* m, const mjData* d, mjPrimalContext* c
     if (has_elliptic) {
       scanConeRuns(ctx);
     }
+  }
+
+  // check whether any capstan friction block is present in this solve
+  if (m->ncap > 0 && ctx->nf > 0) {
+    primalScanCapstan(m, d, ctx);
   }
 }
 
@@ -2218,7 +2525,7 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
     int island = ctx->island;
     int idofadr = d->island_idofadr[island];
     for (int i = 0; i < nv; i++) {
-      int dof = d->map_idof2dof[idofadr + i];
+      int dof = d->map_idof2dof[idofadr+i];
       nC += m->M_rownnz[dof];
     }
 
@@ -2227,7 +2534,7 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
       nJ = 0;
       int iefcadr = d->island_iefcadr[island];
       for (int i = 0; i < nefc; i++) {
-        int efc = d->map_iefc2efc[iefcadr + i];
+        int efc = d->map_iefc2efc[iefcadr+i];
         nJ += d->efc_J_rownnz[efc];
       }
     } else {
@@ -2279,6 +2586,13 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
         size_t scratch = mjMAX(mj_effPrecScratch(m, d), mj_effMulAddScratch(m, d));
         size_t need = mj_stackBytes(sizeof(mjtNum)*nNum, _Alignof(mjtNum)) +
                       mj_stackBytes(sizeof(int)*nInt, _Alignof(int)) + scratch;
+        // on tight arenas, drop the optional rigid-tree block tail before giving up on epL
+        if (need > mj_stackBytesAvailable(d) && nep > nv + 1) {
+          nNum -= nep - (nv + 1);
+          nep = nv + 1;
+          need = mj_stackBytes(sizeof(mjtNum)*nNum, _Alignof(mjtNum)) +
+                 mj_stackBytes(sizeof(int)*nInt, _Alignof(int)) + scratch;
+        }
         if (need > mj_stackBytesAvailable(d)) {
           nNum -= nep;
           nep = 0;
@@ -2317,7 +2631,7 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
     CARVE_NUM(ctx->grad,   nv);
     CARVE_NUM(ctx->Mgrad,  nv);
     CARVE_NUM(ctx->search, nv);
-    if (is_elliptic) {
+    if (is_elliptic || ctx->has_capstan) {
       CARVE_NUM(ctx->quad, 3*nefc);
     }
     if (is_sparse) {
@@ -2326,10 +2640,12 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
 
     // solver-specific arrays
     if (flg_Newton) {
+      int has_cone = is_elliptic || ctx->has_capstan;
       CARVE_NUM(ctx->D,       nefc);
       CARVE_NUM(ctx->cholupd, nv);
-      if (is_elliptic) {
-        CARVE_NUM(ctx->LTJ, 5*nv);
+      if (has_cone) {
+        int max_cone_rows = mjMAX(is_elliptic ? 5 : 0, ctx->max_cap_bends);
+        CARVE_NUM(ctx->LTJ, (size_t)max_cone_rows*nv);
       }
       if (is_sparse) {
         _Static_assert(sizeof(mjtNum) >= sizeof(int), "cholscratch must hold nv ints");
@@ -2337,7 +2653,7 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
       } else {
         ctx->nL = nv*nv;
         CARVE_NUM(ctx->L, ctx->nL);
-        if (is_elliptic) {
+        if (has_cone) {
           ctx->nH = nv*nv;
           CARVE_NUM(ctx->H, ctx->nH);
           CARVE_NUM(ctx->Lcone, ctx->nL);
@@ -2347,8 +2663,9 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
     } else {
       CARVE_NUM(ctx->gradold,  nv);
       CARVE_NUM(ctx->Mgradold, nv);
-      CARVE_NUM(ctx->graddif,  nv);
+#ifdef mjCG_PRP
       CARVE_NUM(ctx->Mgraddif, nv);
+#endif
     }
 
     // constraint state and Jacobian transpose (sparse)
@@ -2382,8 +2699,10 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
       }
       CARVE_NUM(qfrc_eff, nv);
       ctx->epL = NULL;
+      ctx->nep = 0;
       if (nep) {
         CARVE_NUM(ctx->epL, nep);
+        ctx->nep = nep;
       }
     }
   }
@@ -2461,16 +2780,30 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
 }
 
 
+// update constraints with capstan friction, outlined to keep caller call frame compact
+static mjNOINLINE void primalUpdateConstraintCapstan(mjPrimalContext* ctx) {
+  mj_constraintUpdateCapstan(ctx->ne, ctx->nf, ctx->nefc, ctx->efc_D, ctx->efc_R,
+                             ctx->efc_frictionloss, ctx->Jaref, ctx->efc_type, ctx->efc_id,
+                             ctx->is_elliptic ? ctx->contact : NULL,
+                             ctx->cap_tendonid, ctx->cap_beta, ctx->cap_weight,
+                             ctx->ten_tref, ctx->efc_state, ctx->efc_force, &(ctx->cost));
+}
+
+
 // update efc_force, qfrc_constraint, cost-related
 static void PrimalUpdateConstraint(mjPrimalContext* ctx) {
   int nefc = ctx->nefc, nv = ctx->nv;
 
   // update constraints
-  mj_constraintUpdate_impl(ctx->ne, ctx->nf, ctx->nefc, ctx->efc_D, ctx->efc_R,
-                           ctx->efc_frictionloss, ctx->Jaref, ctx->efc_type, ctx->efc_id,
-                           ctx->is_elliptic ? ctx->contact : NULL,
-                           ctx->efc_state, ctx->efc_force,
-                           &(ctx->cost));
+  if (ctx->has_capstan) {
+    primalUpdateConstraintCapstan(ctx);
+  } else {
+    mj_constraintUpdate_impl(ctx->ne, ctx->nf, ctx->nefc, ctx->efc_D, ctx->efc_R,
+                             ctx->efc_frictionloss, ctx->Jaref, ctx->efc_type, ctx->efc_id,
+                             ctx->is_elliptic ? ctx->contact : NULL,
+                             ctx->efc_state, ctx->efc_force,
+                             &(ctx->cost));
+  }
 
   // compute qfrc_constraint (dense or sparse)
   if (!ctx->is_sparse) {
@@ -2483,7 +2816,7 @@ static void PrimalUpdateConstraint(mjPrimalContext* ctx) {
   // count active and cone
   ctx->nactive = 0;
   ctx->ncone = 0;
-  if (!ctx->is_elliptic) {
+  if (!ctx->is_elliptic && !ctx->has_capstan) {
     for (int i=0; i < nefc; i++) {
       ctx->nactive += (ctx->efc_state[i] != mjCNSTRSTATE_SATISFIED);
     }
@@ -2496,8 +2829,10 @@ static void PrimalUpdateConstraint(mjPrimalContext* ctx) {
 
   // add Gauss cost, set in quadratic[0]
   mjtNum Gauss = 0;
-  for (int i=0; i < nv; i++) {
-    Gauss += 0.5 * (ctx->Ma[i] - ctx->qfrc_smooth[i]) * (ctx->qacc[i] - ctx->qacc_smooth[i]);
+  if (ctx->qacc_smooth) {
+    for (int i=0; i < nv; i++) {
+      Gauss += (ctx->Ma[i] - ctx->qfrc_smooth[i]) * (ctx->qacc[i] - ctx->qacc_smooth[i])/2;
+    }
   }
 
   ctx->quadGauss[0] = Gauss;
@@ -2508,8 +2843,18 @@ static void PrimalUpdateConstraint(mjPrimalContext* ctx) {
 // update grad = M*qacc - qfrc_smooth - qfrc_constraint
 static void PrimalUpdateGrad(mjPrimalContext* ctx) {
   int nv = ctx->nv;
-  for (int i=0; i < nv; i++) {
-    ctx->grad[i] = ctx->Ma[i] - ctx->qfrc_smooth[i] - ctx->qfrc_constraint[i];
+  mjtNum* restrict grad = ctx->grad;
+  const mjtNum* restrict Ma = ctx->Ma;
+  const mjtNum* restrict smooth = ctx->qfrc_smooth;
+  const mjtNum* restrict constraint = ctx->qfrc_constraint;
+  int i = 0;
+  for (; i+4 <= nv; i += 4) {
+    v4_store(grad+i, v4_sub(v4_sub(v4_load(Ma+i), v4_load(smooth+i)), v4_load(constraint+i)));
+  }
+
+  // scalar tail
+  for (; i < nv; i++) {
+    grad[i] = Ma[i] - smooth[i] - constraint[i];
   }
 }
 
@@ -2778,9 +3123,35 @@ static void PrimalPrepareEllipticScalar(mjPrimalContext* ctx, int start, int end
     quad[6] = D[0] / ((mu*mu) * (1 + (mu*mu)));
 
     // apply scaling and advance to next constraint
-    quad[0] *= 0.5;
-    quad[2] *= 0.5;
+    quad[0] /= 2;
+    quad[2] /= 2;
     i += (dim-1);
+  }
+}
+
+
+// cache per-capstan block quantities at alpha=0 for exact linesearch cost increments
+static mjNOINLINE void PrimalPrepareCapstan(mjPrimalContext* ctx) {
+  int ne = ctx->ne, nf = ctx->nf;
+  for (int i=ne; i < ne + nf; i++) {
+    if (ctx->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN) {
+      int M = capstanBlockLen(ctx, i);
+      mjtNum Tref = mj_capstanTref(ctx->cap_tendonid, ctx->ten_tref, ctx->efc_id[i]);
+      mjtNum f0[mjMAXCAPBEND] = {0}, Hv[mjMAXCAPBEND] = {0};
+      int sig0 = -1;
+      if (Tref > 0) {
+        mjtNum beta_b[mjMAXCAPBEND], weight_b[mjMAXCAPBEND];
+        capstanGather(beta_b, weight_b, ctx, i, M);
+        mj_capstanSolveBlockDir(f0, Hv, &sig0, M, beta_b, weight_b, Tref,
+                                ctx->Jaref + i, ctx->efc_R + i, ctx->Jv + i);
+      }
+      ctx->quad[3*i] = (mjtNum)sig0;
+      for (int k=0; k < M; k++) {
+        ctx->quad[3*(i+k)+1] = f0[k];
+        ctx->quad[3*(i+k)+2] = Hv[k];
+      }
+      i += M - 1;
+    }
   }
 }
 
@@ -2793,7 +3164,7 @@ static void PrimalPrepare(mjPrimalContext* ctx) {
   // Gauss: alpha^2*0.5*v'*M*v + alpha*v'*(Ma-qfrc_smooth) + 0.5*(a-qacc_smooth)'*(Ma-qfrc_smooth)
   //  quadGauss[0] already computed in PrimalUpdateConstraint
   mjtNum qg1 = mju_dot(v, ctx->Ma, nv) - mju_dot(ctx->qfrc_smooth, v, nv);
-  mjtNum qg2 = 0.5*mju_dot(v, ctx->Mv, nv);
+  mjtNum qg2 = mju_dot(v, ctx->Mv, nv)/2;
 
   // fold alpha-invariant equality rows directly into quadGauss[1..2] once per linesearch
   if (ne > 0) {
@@ -2813,11 +3184,17 @@ static void PrimalPrepare(mjPrimalContext* ctx) {
       mjtNum Jv = ctx->Jv[i];
       mjtNum D = ctx->efc_D[i];
       qg1 += Jv*(D*ctx->Jaref[i]);
-      qg2 += 0.5*(Jv*D*Jv);
+      qg2 += (Jv*D*Jv)/2;
     }
   }
   ctx->quadGauss[1] = qg1;
   ctx->quadGauss[2] = qg2;
+
+  // cache per capstan block at alpha=0: packed active set in quad[3*i], force f0 in
+  //  quad[3*(i+k)+1], and the face direction H0*Jv in quad[3*(i+k)+2], for exact cost increments
+  if (ctx->has_capstan) {
+    PrimalPrepareCapstan(ctx);
+  }
 
   // fast path: no elliptic cones (unilateral rows are evaluated directly from Jaref, Jv, efc_D)
   if (!ctx->is_elliptic) {
@@ -2840,6 +3217,32 @@ static void PrimalPrepare(mjPrimalContext* ctx) {
 }
 
 
+// cost increment s(alpha) - s(0) of the capstan block at row i with force f_a at alpha, from the
+//  values cached at alpha=0 by PrimalPrepare; when both alpha=0 and alpha settle on the same
+//  active set, the convex normal cone ensures s is quadratic in alpha along [0, alpha] and the
+//  increment is formed without differencing costs or tolerance heuristics
+static mjtNum capstanCostDif(const mjPrimalContext* ctx, int i, int M, mjtNum alpha,
+                             const mjtNum* f_a, int sig_a) {
+  const mjtNum* v = ctx->Jv + i;
+  if (sig_a >= 0 && ctx->quad[3*i] == (mjtNum)sig_a) {
+    mjtNum slope = 0, curv = 0;
+    for (int k=0; k < M; k++) {
+      slope -= v[k]*ctx->quad[3*(i+k)+1];
+      curv += v[k]*ctx->quad[3*(i+k)+2];
+    }
+    return alpha*(slope + alpha*curv/2);
+  }
+
+  // face changed: s(alpha) - s(0) = -alpha v.f_a - (x0 + R f0).d - d.R.d/2, d = f_a - f0
+  mjtNum dif = 0;
+  for (int k=0; k < M; k++) {
+    mjtNum f0 = ctx->quad[3*(i+k)+1], R = ctx->efc_R[i+k], d = f_a[k] - f0;
+    dif -= alpha*v[k]*f_a[k] + d*(ctx->Jaref[i+k] + R*f0) + R*d*d/2;
+  }
+  return dif;
+}
+
+
 // linesearch evaluation point
 struct _mjPrimalPnt {
   mjtNum alpha;
@@ -2852,13 +3255,13 @@ typedef struct _mjPrimalPnt mjPrimalPnt;
 // Huber cost of a single friction constraint at a given point x
 static mjtNum frictionCost(mjtNum x, mjtNum f, mjtNum Rf, mjtNum D) {
   // -bound < x < bound : quadratic
-  if (-Rf < x && x < Rf) return 0.5*D*x*x;
+  if (-Rf < x && x < Rf) return D*x*x/2;
 
   // x < -bound : linear negative
-  else if (x <= -Rf) return f*(-0.5*Rf - x);
+  else if (x <= -Rf) return f*(-Rf/2 - x);
 
   // bound < x : linear positive
-  else return f*(-0.5*Rf + x);
+  else return f*(-Rf/2 + x);
 }
 
 
@@ -2869,7 +3272,7 @@ static mjtNum frictionCostDif(mjtNum start, mjtNum x, mjtNum f, mjtNum Rf, mjtNu
 
   // both quadratic
   if (state_start == 0 && state_x == 0) {
-    return 0.5*D*(x - start)*(x + start);
+    return D*(x - start)*(x + start)/2;
   }
 
   // both linear negative
@@ -2887,34 +3290,29 @@ static mjtNum frictionCostDif(mjtNum start, mjtNum x, mjtNum f, mjtNum Rf, mjtNu
 }
 
 
+// classify elliptic cone ray coordinates (N, T) into top (1), bottom (2), or middle (3) zone
+static inline int ellipticZone(mjtNum N, mjtNum T, mjtNum mu) {
+  if (T <= 0) {
+    return (N < 0) ? 2 : 1;
+  }
+  if (N >= mu*T) {
+    return 1;  // top zone
+  }
+  if (mu*N + T <= 0) {
+    return 2;  // bottom zone
+  }
+  return 3;  // middle zone
+}
+
+
 // compute cost difference of an elliptic cone at a given alpha: cost(alpha) - cost(0)
 static mjtNum ellipticCostDif(const mjtNum* quad, mjtNum alpha, mjtNum mu,
                               mjtNum N, mjtNum T, mjtNum Tsqr_delta) {
   mjtNum U0 = quad[3], V0 = quad[4], T0 = quad[5], Dm = quad[6];
 
-  // determine zone at alpha=0
-  int zone0 = 0;
-  if (T0 <= 0) {
-    zone0 = (U0 < 0) ? 2 : 1;
-  } else if (U0 >= mu*T0) {
-    zone0 = 1;  // top zone
-  } else if (mu*U0 + T0 <= 0) {
-    zone0 = 2;  // bottom zone
-  } else {
-    zone0 = 3;  // middle zone
-  }
-
-  // determine zone at alpha
-  int zone_alpha = 0;
-  if (T <= 0) {
-    zone_alpha = (N < 0) ? 2 : 1;  // bottom or top zone
-  } else if (N >= mu*T) {
-    zone_alpha = 1;  // top zone
-  } else if (mu*N + T <= 0) {
-    zone_alpha = 2;  // bottom zone
-  } else {
-    zone_alpha = 3;  // middle zone
-  }
+  // determine zones at alpha=0 and alpha
+  int zone0 = ellipticZone(U0, T0, mu);
+  int zone_alpha = ellipticZone(N, T, mu);
 
   // both top zone
   if (zone0 == 1 && zone_alpha == 1) {
@@ -2931,14 +3329,14 @@ static mjtNum ellipticCostDif(const mjtNum* quad, mjtNum alpha, mjtNum mu,
     mjtNum T_delta = Tsqr_delta / (T + T0);
     mjtNum r_delta = alpha*V0 - mu*T_delta;
     mjtNum r0 = U0 - mu*T0;
-    return 0.5*Dm*r_delta*(2*r0 + r_delta);
+    return Dm*r_delta*(2*r0 + r_delta)/2;
   }
 
   // CONE -> QUADRATIC (3 -> 2)
   if (zone0 == 3 && zone_alpha == 2) {
     mjtNum dq = alpha*(alpha*quad[2] + quad[1]);
     mjtNum boundary0 = mu*U0 + T0;
-    mjtNum gap0 = 0.5*Dm*boundary0*boundary0;
+    mjtNum gap0 = Dm*boundary0*boundary0/2;
     return dq + gap0;
   }
 
@@ -2946,7 +3344,7 @@ static mjtNum ellipticCostDif(const mjtNum* quad, mjtNum alpha, mjtNum mu,
   if (zone0 == 2 && zone_alpha == 3) {
     mjtNum dq = alpha*(alpha*quad[2] + quad[1]);
     mjtNum boundary = mu*N + T;
-    mjtNum gap = 0.5*Dm*boundary*boundary;
+    mjtNum gap = Dm*boundary*boundary/2;
     return dq - gap;
   }
 
@@ -2958,13 +3356,13 @@ static mjtNum ellipticCostDif(const mjtNum* quad, mjtNum alpha, mjtNum mu,
   // SATISFIED -> CONE (1 -> 3)
   if (zone0 == 1 && zone_alpha == 3) {
     mjtNum r = N - mu*T;
-    return 0.5*Dm*r*r;
+    return Dm*r*r/2;
   }
 
   // CONE -> SATISFIED (3 -> 1)
   if (zone0 == 3 && zone_alpha == 1) {
     mjtNum r0 = U0 - mu*T0;
-    return -0.5*Dm*r0*r0;
+    return -Dm*r0*r0/2;
   }
 
   // QUADRATIC -> SATISFIED (2 -> 1)
@@ -2984,28 +3382,28 @@ static inline mjtNum4 frictionCost4(mjtNum4 vx, mjtMask4 m_q, mjtMask4 m_n,
 }
 
 
-// branchless 4-wide evaluation for friction rows [ne, ne+nf)
+// branchless 4-wide evaluation for non-capstan friction rows [lo, hi)
 //  outlined to keep PrimalEval's stack frame small when nf == 0
-static mjNOINLINE void PrimalEvalFriction(const mjPrimalContext* ctx, mjtNum alpha,
-                                          mjtNum* cost, mjtNum deriv[2]) {
-  int ne = ctx->ne, nf = ctx->nf;
-  const mjtNum* Jaref_f = ctx->Jaref + ne;
-  const mjtNum* Jv_f    = ctx->Jv + ne;
-  const mjtNum* floss_f = ctx->efc_frictionloss + ne;
-  const mjtNum* D_f     = ctx->efc_D + ne;
-  const mjtNum* R_f     = ctx->efc_R + ne;
+static mjNOINLINE void PrimalEvalFriction(const mjPrimalContext* ctx, int lo, int hi,
+                                          mjtNum alpha, mjtNum* cost, mjtNum deriv[2]) {
+  int n = hi - lo;
+  const mjtNum* Jaref_f = ctx->Jaref + lo;
+  const mjtNum* Jv_f    = ctx->Jv + lo;
+  const mjtNum* floss_f = ctx->efc_frictionloss + lo;
+  const mjtNum* D_f     = ctx->efc_D + lo;
+  const mjtNum* R_f     = ctx->efc_R + lo;
   mjtNum c_acc = *cost, d0_acc = deriv[0], d1_acc = deriv[1];
   int k = 0;
 
   // 4-wide SIMD Huber cost delta and derivatives
   // scalar equivalent: cost += frictionCostDif(start, x, f, Rf, D); update deriv[0..1]
-  if (nf >= 4) {
+  if (n >= 4) {
     mjtNum4 valpha = v4_splat(alpha);
     mjtNum4 vhalf  = v4_splat(0.5);
     mjtNum4 vnhalf = v4_splat(-0.5);
     mjtNum4 vzero  = v4_splat(0);
 
-    for (; k+4 <= nf; k += 4) {
+    for (; k+4 <= n; k += 4) {
       // search point, friction loss, bound (Rf)
       mjtNum4 vstart = v4_load(Jaref_f+k);
       mjtNum4 vdir   = v4_load(Jv_f+k);
@@ -3058,7 +3456,7 @@ static mjNOINLINE void PrimalEvalFriction(const mjPrimalContext* ctx, mjtNum alp
   }
 
   // scalar remainder
-  for (; k < nf; k++) {
+  for (; k < n; k++) {
     // search point, friction loss, bound (Rf)
     mjtNum start = Jaref_f[k];
     mjtNum dir   = Jv_f[k];
@@ -3109,7 +3507,7 @@ static void PrimalEvalUnilateral(const mjPrimalContext* ctx, mjtNum alpha,
   int k = 0;
 
   if (nuni >= 4) {
-    mjtNum qg_d0 = 0.25 * (2*alpha*(*qg2) + (*qg1));
+    mjtNum qg_d0 = (2*alpha*(*qg2) + (*qg1))/4;
     mjtNum4 valpha = v4_splat(alpha);
     mjtNum4 vhalf = v4_splat(0.5);
     mjtNum4 vzero = v4_splat(0);
@@ -3130,7 +3528,7 @@ static void PrimalEvalUnilateral(const mjPrimalContext* ctx, mjtNum alpha,
       acc_d0 = v4_add(acc_d0, v4_select(m_x, v4_mul(vx, vdjv), vzero));
       acc_d1 = v4_add(acc_d1, v4_select(m_x, v4_mul(vjv, vdjv), vzero));
 
-      // cost delta = 0.5*d*va*vb: step*(start+x) if both active, x^2 if entering, -start^2 if leaving
+      // cost delta = 0.5*d*va*vb: step*(start+x) if both active, x^2 entering, -start^2 leaving
       mjtNum4 va = v4_select(m_x, v4_select(m_s, vstep, vx), v4_sub(vzero, vstart));
       mjtNum4 vb = v4_select(m_x, v4_select(m_s, v4_add(vstart, vx), vx), vstart);
       mjtMask4 m_any = v4_or(m_s, m_x);
@@ -3154,9 +3552,9 @@ static void PrimalEvalUnilateral(const mjPrimalContext* ctx, mjtNum alpha,
       mjtNum djv = d*jv;
       deriv[0] += x*djv;
       deriv[1] += jv*djv;
-      *cost += (start < 0) ? 0.5*d*step*(start + x) : 0.5*d*x*x;
+      *cost += (start < 0) ? d*step*(start + x)/2 : d*x*x/2;
     } else if (start < 0) {
-      *cost -= 0.5*d*start*start;
+      *cost -= d*start*start/2;
     }
   }
 }
@@ -3563,11 +3961,46 @@ static void PrimalEvalEllipticScalar(const mjPrimalContext* ctx, int start, int 
         mjtNum djv = d*jv;
         deriv[0] += x*djv;
         deriv[1] += jv*djv;
-        *cost += (start_j < 0) ? 0.5*d*step*(start_j + x) : 0.5*d*x*x;
+        *cost += (start_j < 0) ? d*step*(start_j + x)/2 : d*x*x/2;
       } else if (start_j < 0) {
-        *cost -= 0.5*d*start_j*start_j;
+        *cost -= d*start_j*start_j/2;
       }
     }
+  }
+}
+
+
+// evaluate shifted linesearch friction cost and derivatives with capstan blocks
+static mjNOINLINE void PrimalEvalCapstan(const mjPrimalContext* ctx, mjtNum alpha,
+                                         mjtNum* cost, mjtNum deriv[2]) {
+  int ne = ctx->ne, end = ne + ctx->nf;
+  int end_scalar = end;
+  while (end_scalar > ne && ctx->efc_type[end_scalar-1] == mjCNSTR_FRICTION_CAPSTAN) {
+    end_scalar--;
+  }
+  if (end_scalar > ne) {
+    PrimalEvalFriction(ctx, ne, end_scalar, alpha, cost, deriv);
+  }
+
+  for (int i=end_scalar; i < end; ) {
+    // capstan friction block
+    int M = capstanBlockLen(ctx, i);
+    mjtNum Tref = mj_capstanTref(ctx->cap_tendonid, ctx->ten_tref, ctx->efc_id[i]);
+    if (Tref > 0) {
+      mjtNum beta_b[mjMAXCAPBEND], weight_b[mjMAXCAPBEND];
+      mjtNum x_a[mjMAXCAPBEND], f_a[mjMAXCAPBEND], Hv[mjMAXCAPBEND];
+      capstanGather(beta_b, weight_b, ctx, i, M);
+      for (int k=0; k < M; k++) {
+        x_a[k] = ctx->Jaref[i+k] + alpha*ctx->Jv[i+k];
+      }
+      int sig_a = -1;
+      mj_capstanSolveBlockDir(f_a, Hv, &sig_a, M, beta_b, weight_b, Tref,
+                              x_a, ctx->efc_R + i, ctx->Jv + i);
+      *cost += capstanCostDif(ctx, i, M, alpha, f_a, sig_a);
+      deriv[0] -= mju_dot(f_a, ctx->Jv + i, M);
+      deriv[1] += mju_max(0, mju_dot(Hv, ctx->Jv + i, M));
+    }
+    i += M;
   }
 }
 
@@ -3583,7 +4016,12 @@ static void PrimalEval(mjPrimalContext* ctx, mjPrimalPnt* p) {
 
   // friction: compute cost(alpha) - cost(0) directly
   if (ctx->nf > 0) {
-    PrimalEvalFriction(ctx, alpha, &cost, deriv);
+    int ne = ctx->ne, end = ne + ctx->nf;
+    if (!ctx->has_capstan) {
+      PrimalEvalFriction(ctx, ne, end, alpha, &cost, deriv);
+    } else {
+      PrimalEvalCapstan(ctx, alpha, &cost, deriv);
+    }
   }
 
   // unilateral prefix [ne+nf, efc_cone_start)
@@ -3659,7 +4097,7 @@ static mjtNum primalSecantAlpha(const mjPrimalPnt* pl, const mjPrimalPnt* pr,
 
   // fallback to midpoint
   *used_mid = 1;
-  return 0.5*(lo + hi);
+  return (lo + hi)/2;
 }
 
 
@@ -3712,7 +4150,7 @@ static mjNOINLINE mjtNum primalSearchBracket(mjPrimalContext* ctx, const mjPrima
   while (ctx->LSiter < ls_iterations) {
     mjtNum lo = pl.alpha, hi = pr.alpha;
     mjtNum width = hi - lo;
-    mjtNum mid = 0.5*(lo + hi);
+    mjtNum mid = (lo + hi)/2;
 
     // bracket collapsed to floating-point precision: pick lowest cost, tie-break by |deriv[0]|
     if (width <= 0 || mid <= lo || mid >= hi) {
@@ -3828,20 +4266,20 @@ static mjNOINLINE mjtNum primalSearchBracket(mjPrimalContext* ctx, const mjPrima
       tried_l = 0;
       weight_l = 1;
       if (weight_r > mjMINVAL) {
-        weight_r *= 0.5;
+        weight_r /= 2;
       }
     } else {
       pr = pnew;
       tried_r = 0;
       weight_r = 1;
       if (weight_l > mjMINVAL) {
-        weight_l *= 0.5;
+        weight_l /= 2;
       }
     }
 
     // update tier based on progress
     mjtNum new_width = pr.alpha - pl.alpha;
-    if (used_mid || new_width <= 0.5*width) {
+    if (used_mid || new_width <= width/2) {
       // bracket shrank by at least 2x (or bisected): return to Newton
       tier = TIER_NEWTON;
       newton_streak = 0;
@@ -3849,7 +4287,7 @@ static mjNOINLINE mjtNum primalSearchBracket(mjPrimalContext* ctx, const mjPrima
       // keep Newton only if slope crossed zero or halved, and cap consecutive non-halving steps
       newton_streak++;
       int flipped = newton_from_left ? (pnew.deriv[0] > 0) : (pnew.deriv[0] < 0);
-      int fast_drop = flipped || (mju_abs(pnew.deriv[0]) <= 0.5*prev_slope);
+      int fast_drop = flipped || (mju_abs(pnew.deriv[0]) <= prev_slope/2);
       if (!fast_drop || newton_streak >= 3) {
         tier = TIER_SECANT;
       }
@@ -3872,10 +4310,34 @@ static mjNOINLINE mjtNum primalSearchBracket(mjPrimalContext* ctx, const mjPrima
 }
 
 
+// compute res = Mtilde * vec (M plus active effective metric terms)
+static void primalMulMtilde(const mjPrimalContext* ctx, mjtNum* res, const mjtNum* vec) {
+  mju_mulSymVecSparse(res, ctx->M, vec, ctx->nv, ctx->M_rownnz, ctx->M_rowadr, ctx->M_colind);
+  if (ctx->flg_metric) {
+    if (ctx->island < 0) {
+      mj_effMulAdd(ctx->fm, ctx->fd, res, vec, /*flg_contact=*/1);
+    } else {
+      mj_effMulAddIsland(ctx->fm, ctx->fd, res, vec, ctx->island);
+    }
+  }
+}
+
+
+// compute res = J * vec (dense or sparse)
+static void primalMulJ(const mjPrimalContext* ctx, mjtNum* res, const mjtNum* vec) {
+  if (!ctx->is_sparse) {
+    mju_mulMatVec(res, ctx->J, vec, ctx->nefc, ctx->nv);
+  } else {
+    mju_mulMatVecSparse(res, ctx->J, vec, ctx->nefc,
+                        ctx->J_rownnz, ctx->J_rowadr, ctx->J_colind, ctx->J_rowsuper);
+  }
+}
+
+
 // line search
 static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_iterations,
                            mjtNum* improvement) {
-  int nv = ctx->nv, nefc = ctx->nefc;
+  int nv = ctx->nv;
   mjPrimalPnt p0, p1, p2;
 
   // clear results
@@ -3886,6 +4348,7 @@ static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_ite
 
   // save search vector length, check
   mjtNum snorm = mju_norm(ctx->search, nv);
+  ctx->snorm = snorm;
   if (snorm < mjMINVAL) {
     ctx->LSresult = 1;                          // search vector too small
     return 0;
@@ -3895,24 +4358,9 @@ static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_ite
   mjtNum gtol = tolerance * snorm / ctx->scale;
   mjtNum slopescl = ctx->scale / snorm;
 
-  // compute Mv = Mtilde * v
-  mju_mulSymVecSparse(ctx->Mv, ctx->M, ctx->search, nv,
-                      ctx->M_rownnz, ctx->M_rowadr, ctx->M_colind);
-  if (ctx->flg_metric) {
-    if (ctx->island < 0) {
-      mj_effMulAdd(ctx->fm, ctx->fd, ctx->Mv, ctx->search, /*flg_contact=*/1);
-    } else {
-      mj_effMulAddIsland(ctx->fm, ctx->fd, ctx->Mv, ctx->search, ctx->island);
-    }
-  }
-
-  // compute Jv = J * search  (dense or sparse)
-  if (!ctx->is_sparse) {
-    mju_mulMatVec(ctx->Jv, ctx->J, ctx->search, nefc, nv);
-  } else {
-    mju_mulMatVecSparse(ctx->Jv, ctx->J, ctx->search, nefc,
-                        ctx->J_rownnz, ctx->J_rowadr, ctx->J_colind, ctx->J_rowsuper);
-  }
+  // compute Mv = Mtilde * v and Jv = J * search
+  primalMulMtilde(ctx, ctx->Mv, ctx->search);
+  primalMulJ(ctx, ctx->Jv, ctx->search);
 
   // prepare quadratics and cones
   PrimalPrepare(ctx);
@@ -3939,40 +4387,6 @@ static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_ite
 
   // save direction
   int dir = (p1.deriv[0] < 0 ? +1 : -1);
-
-  // SANITY CHECKS
-  /*
-     // descent direction
-     if( mju_dot(ctx->grad, ctx->search, m->nv)>=0 )
-      printf("NOT A DESCENT:  grad %g   search %g   dot %g\n",
-          mju_norm(ctx->grad, m->nv),
-          mju_norm(ctx->search, m->nv),
-          mju_dot(ctx->grad, ctx->search, m->nv));
-
-     // 2nd derivative for Newton cone
-     if( ctx->flg_Newton && ctx->ncone )
-     {
-      mjtNum dd = -p0.deriv[0]/p0.deriv[1];
-
-      if( mju_abs(dd-1)>1e-6 )
-          printf("2nd DERIVATIVE FAIL: d0  %g   d1  %g   alpha %g\n",
-              p0.deriv[0], p0.deriv[1], dd);
-     }
-
-     // cost and gradient at 0: full-space vs. linesearch
-     mjtNum grd = mju_dot(ctx->grad, ctx->search, m->nv);
-     if( mju_abs(p0.cost-ctx->cost)/mjMAX(mjMINVAL,mju_abs(p0.cost+ctx->cost)) > 1e-6 ||
-      mju_abs(p0.deriv[0]-grd)/mjMAX(mjMINVAL,mju_abs(p0.deriv[0]+grd)) > 1e-6 )
-     {
-      printf("LSiter = %d:\n", ctx->LSiter);
-      printf("COST:  %g  %g  %g\n",
-          p0.cost, ctx->cost,
-          mju_abs(p0.cost-ctx->cost)/mjMAX(mjMINVAL,mju_abs(p0.cost+ctx->cost)));
-      printf("GRAD:  %g  %g  %g\n",
-          p0.deriv[0], grd,
-          mju_abs(p0.deriv[0]-grd)/mjMAX(mjMINVAL,mju_abs(p0.deriv[0]+grd)));
-     }
-   */
 
   // check if [p0, p1] already brackets the minimizer (initial Newton step overshot)
   int bracketed = (p0.deriv[0] < 0 && p1.deriv[0] > 0) ||
@@ -4206,6 +4620,28 @@ static int primalSeedModelPerm(const mjModel* m, const mjData* d, const mjPrimal
 }
 
 
+// set symmetric block adjacency bits for strict lower-triangle entries of a CSR matrix
+static void addLowerBlockEdges(uint64_t* restrict adj, int words, int nv,
+                               const int* restrict dof2blk, const int* restrict rowadr,
+                               const int* restrict rownnz, const int* restrict colind) {
+  for (int r=0; r < nv; r++) {
+    int br = dof2blk[r];
+    int end = rowadr[r] + rownnz[r];
+    for (int j=rowadr[r]; j < end; j++) {
+      int c = colind[j];
+      if (c >= r) {
+        break;
+      }
+      int bc = dof2blk[c];
+      if (bc != br) {
+        adj[(size_t)br*words+(bc>>6)] |= 1ULL << (bc & 63);
+        adj[(size_t)bc*words+(br>>6)] |= 1ULL << (br & 63);
+      }
+    }
+  }
+}
+
+
 // compute minimum-degree DOF ordering on supernode blocks and adopt it if Cholesky flops drop
 static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
                              size_t cg_bytes, size_t loop_bytes) {
@@ -4256,37 +4692,9 @@ static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
     memset(adj, 0, md_bit_cnt * sizeof(uint64_t));
 
     // add undirected block edges from M, discrete metric S, and unique supernode rows of J
-    for (int r=0; r < nv; r++) {
-      int br = dof2blk[r];
-      int end = ctx->M_rowadr[r] + ctx->M_rownnz[r];
-      for (int j=ctx->M_rowadr[r]; j < end; j++) {
-        int c = ctx->M_colind[j];
-        if (c >= r) {
-          break;
-        }
-        int bc = dof2blk[c];
-        if (bc != br) {
-          adj[(size_t)br*words+(bc>>6)] |= 1ULL << (bc & 63);
-          adj[(size_t)bc*words+(br>>6)] |= 1ULL << (br & 63);
-        }
-      }
-    }
+    addLowerBlockEdges(adj, words, nv, dof2blk, ctx->M_rowadr, ctx->M_rownnz, ctx->M_colind);
     if (ctx->nS) {
-      for (int r=0; r < nv; r++) {
-        int br = dof2blk[r];
-        int end = ctx->S_rowadr[r] + ctx->S_rownnz[r];
-        for (int j=ctx->S_rowadr[r]; j < end; j++) {
-          int c = ctx->S_colind[j];
-          if (c >= r) {
-            break;
-          }
-          int bc = dof2blk[c];
-          if (bc != br) {
-            adj[(size_t)br*words+(bc>>6)] |= 1ULL << (bc & 63);
-            adj[(size_t)bc*words+(br>>6)] |= 1ULL << (br & 63);
-          }
-        }
-      }
+      addLowerBlockEdges(adj, words, nv, dof2blk, ctx->S_rowadr, ctx->S_rownnz, ctx->S_colind);
     }
     int has_dyn_edges = 0;
     for (int i=0; i < nefc; i++) {
@@ -4391,7 +4799,7 @@ static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
       mj_stackBytes(nP_num * sizeof(mjtNum), _Alignof(mjtNum));
   size_t S_scratch = ctx->nS ?
       (mj_stackFrameBytes() +
-       mj_stackBytes((2*(size_t)nv + (size_t)ctx->nS) * sizeof(int), _Alignof(int)) +
+       mj_stackBytes((3*(size_t)nv + 1 + (size_t)ctx->nS) * sizeof(int), _Alignof(int)) +
        mj_stackBytes((size_t)ctx->nS * sizeof(mjtNum), _Alignof(mjtNum))) : 0;
   size_t J_scratch = nefc ?
       (mj_stackFrameBytes() +
@@ -4400,8 +4808,8 @@ static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
   size_t H_cap_bytes =
       mj_stackBytes(nH_cap * sizeof(mjtNum), _Alignof(mjtNum)) +
       mj_stackBytes(2 * nH_cap * sizeof(int), _Alignof(int));
-  size_t nLp_int = 3*nL_perm + (size_t)nv;
-  size_t nLp_num = ctx->is_elliptic ? 2*nL_perm : nL_perm;
+  size_t nLp_int = 3*nL_perm + 2*(size_t)nv;
+  size_t nLp_num = (ctx->is_elliptic || ctx->has_capstan) ? 2*nL_perm : nL_perm;
   size_t Lp_bytes =
       mj_stackBytes(nLp_int * sizeof(int), _Alignof(int)) +
       mj_stackBytes(nLp_num * sizeof(mjtNum), _Alignof(mjtNum));
@@ -4475,13 +4883,7 @@ static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
         int nnz = ctx->HJT_rownnz[r];
         const int* c0 = ctx->HJT_colind + ctx->HJT_rowadr[r];
         const int* c1 = ctx->HJT_colind + ctx->HJT_rowadr[r+1];
-        match = 1;
-        for (int k=0; k < nnz; k++) {
-          if (c0[k] != c1[k]) {
-            match = 0;
-            break;
-          }
-        }
+        match = (nnz == 0 || mju_compare(c0, c1, nnz));
       }
       ctx->HJT_rowsuper[r] = match ? ctx->HJT_rowsuper[r+1] + 1 : 0;
     }
@@ -4496,19 +4898,71 @@ static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
   mju_permuteLowerCSR(nv, perm, ctx->HM_rownnz, ctx->HM_rowadr, ctx->HM_colind, ctx->HM,
                       ctx->M_rownnz, ctx->M_rowadr, ctx->M_colind, ctx->M);
   if (ctx->nS) {
+    // O(nv + nS) zero-sort in-place permutation: bucket (w, val) by u = min(pr, pc) into
+    // tmp, then traverse u ascending so each row w receives strictly sorted column indices
     mj_markStack(d);
-    size_t nSp_int = 2*(size_t)nv + (size_t)ctx->nS;
+    size_t nSp_int = 3*(size_t)nv + 1 + (size_t)ctx->nS;
     int* Sp_int = mjSTACKALLOC(d, nSp_int, int);
-    mjtNum* Sp_val = mjSTACKALLOC(d, ctx->nS, mjtNum);
-    int* Sp_rownnz = Sp_int;
-    int* Sp_rowadr = Sp_int + nv;
-    int* Sp_colind = Sp_int + 2*nv;
-    mju_permuteLowerCSR(nv, perm, Sp_rownnz, Sp_rowadr, Sp_colind, Sp_val,
-                        ctx->S_rownnz, ctx->S_rowadr, ctx->S_colind, ctx->S_val);
-    mju_copyInt(ctx->S_rownnz, Sp_rownnz, nv);
-    mju_copyInt(ctx->S_rowadr, Sp_rowadr, nv);
-    mju_copyInt(ctx->S_colind, Sp_colind, ctx->nS);
-    mju_copy(ctx->S_val, Sp_val, ctx->nS);
+    mjtNum* restrict tmp_val = mjSTACKALLOC(d, ctx->nS, mjtNum);
+    int* restrict col_adr = Sp_int;
+    int* restrict col_pos = col_adr + nv + 1;
+    int* restrict row_cnt = col_pos + nv;
+    int* restrict tmp_row = row_cnt + nv;
+    int* restrict S_rownnz = ctx->S_rownnz;
+    int* restrict S_rowadr = ctx->S_rowadr;
+    int* restrict S_colind = ctx->S_colind;
+    mjtNum* restrict S_val = ctx->S_val;
+    mju_zeroInt(col_pos, nv);
+    mju_zeroInt(row_cnt, nv);
+    for (int r=0; r < nv; r++) {
+      int pr = perm[r];
+      int start = S_rowadr[r], end = start + S_rownnz[r];
+      for (int j=start; j < end; j++) {
+        int pc = perm[S_colind[j]];
+        int u = pr < pc ? pr : pc;
+        int w = pr < pc ? pc : pr;
+        col_pos[u]++;
+        row_cnt[w]++;
+      }
+    }
+    int cadr = 0;
+    for (int u=0; u < nv; u++) {
+      col_adr[u] = cadr;
+      int cn = col_pos[u];
+      col_pos[u] = cadr;
+      cadr += cn;
+    }
+    col_adr[nv] = cadr;
+    for (int r=0; r < nv; r++) {
+      int pr = perm[r];
+      int start = S_rowadr[r], end = start + S_rownnz[r];
+      for (int j=start; j < end; j++) {
+        int pc = perm[S_colind[j]];
+        int u = pr < pc ? pr : pc;
+        int w = pr < pc ? pc : pr;
+        int slot = col_pos[u]++;
+        tmp_row[slot] = w;
+        tmp_val[slot] = S_val[j];
+      }
+    }
+    int* row_pos = col_pos;
+    int radr = 0;
+    for (int w=0; w < nv; w++) {
+      int rn = row_cnt[w];
+      S_rownnz[w] = rn;
+      S_rowadr[w] = radr;
+      row_pos[w] = radr;
+      radr += rn;
+    }
+    for (int u=0; u < nv; u++) {
+      int start = col_adr[u], end = col_adr[u+1];
+      for (int j=start; j < end; j++) {
+        int w = tmp_row[j];
+        int slot = row_pos[w]++;
+        S_colind[slot] = u;
+        S_val[slot] = tmp_val[j];
+      }
+    }
     mj_freeStack(d);
   }
 }
@@ -4637,8 +5091,9 @@ static int MakeHessian(const mjModel* m, mjData* d, mjPrimalContext* ctx) {
 
     // nL is known: check stack space, then allocate L_colind, LT_colind, LT_map, L, Lcone
     // L_colind + LT_colind + LT_map + pathcost + L_super
+    int has_cone = ctx->is_elliptic || ctx->has_capstan;
     size_t nL_int = 3*(size_t)ctx->nL + 2*(size_t)nv;
-    size_t nL_num = ctx->is_elliptic ? 2*(size_t)ctx->nL : (size_t)ctx->nL;  // L + Lcone
+    size_t nL_num = has_cone ? 2*(size_t)ctx->nL : (size_t)ctx->nL;  // L + Lcone
     size_t L_bytes =
         mj_stackBytes(nL_int * sizeof(int), _Alignof(int)) +
         mj_stackBytes(nL_num * sizeof(mjtNum), _Alignof(mjtNum));
@@ -4656,7 +5111,7 @@ static int MakeHessian(const mjModel* m, mjData* d, mjPrimalContext* ctx) {
     ctx->pathcost      = L_intblock + 3*ctx->nL;
     ctx->L_super       = L_intblock + 3*ctx->nL + nv;
     ctx->L             = L_numblock;
-    ctx->Lcone         = ctx->is_elliptic ? L_numblock + ctx->nL : NULL;
+    ctx->Lcone         = has_cone ? L_numblock + ctx->nL : NULL;
 
     // symbolic Cholesky: populate L_colind and LT structures
     mju_cholFactorSymbolic(ctx->L_colind, ctx->L_rownnz, ctx->L_rowadr,
@@ -4768,12 +5223,13 @@ static int primalConeFactor(mjtNum V[30], const mjContact* con, mjtNum D0, const
 
 
 // compute res (nrow x nc) = V (nrow x dim) * J (dim x nc, stride jstride),
-// indexing J at cols[k] when cols != NULL (otherwise k); uses V[r*dim] == 0 for r > 0;
-// mjALWAYS_INLINE constant-folds cols at each call site and fuses common condim=3,6 cases
-static mjALWAYS_INLINE void primalConeMulJ(mjtNum* restrict res, const mjtNum V[30],
+// indexing J at cols[k] when cols != NULL (otherwise k); when !full, uses V[r*dim] == 0 for r > 0;
+// mjALWAYS_INLINE constant-folds cols and fuses condim=3,6; full selects general V at runtime
+static mjALWAYS_INLINE void primalConeMulJ(mjtNum* restrict res, const mjtNum* restrict V,
                                            const mjtNum* restrict J, int nrow, int dim,
-                                           int nc, int jstride, const int* restrict cols) {
-  if (dim == 3 && nrow == 2) {
+                                           int nc, int jstride, const int* restrict cols,
+                                           int full) {
+  if (!full && dim == 3 && nrow == 2) {
     const mjtNum* restrict j0 = J, * restrict j1 = J + jstride, * restrict j2 = J + 2*jstride;
     mjtNum* restrict l0 = res, * restrict l1 = res + nc;
     mjtNum v00 = V[0], v01 = V[1], v02 = V[2], v11 = V[4], v12 = V[5];
@@ -4783,7 +5239,7 @@ static mjALWAYS_INLINE void primalConeMulJ(mjtNum* restrict res, const mjtNum V[
       l0[k] = v00*j0[col] + v01*x1 + v02*x2;
       l1[k] =               v11*x1 + v12*x2;
     }
-  } else if (dim == 6 && nrow == 5) {
+  } else if (!full && dim == 6 && nrow == 5) {
     const mjtNum* restrict j0 = J,             * restrict j1 = J + jstride;
     const mjtNum* restrict j2 = J + 2*jstride, * restrict j3 = J + 3*jstride;
     const mjtNum* restrict j4 = J + 4*jstride, * restrict j5 = J + 5*jstride;
@@ -4803,7 +5259,7 @@ static mjALWAYS_INLINE void primalConeMulJ(mjtNum* restrict res, const mjtNum V[
   } else if (!cols) {
     for (int r=0; r < nrow; r++) {
       const mjtNum* v = V + r*dim;
-      int c0 = (r > 0);
+      int c0 = full ? 0 : (r > 0);
       mju_scl(res + r*nc, J + c0*jstride, v[c0], nc);
       for (int c=c0+1; c < dim; c++) {
         mju_addToScl(res + r*nc, J + c*jstride, v[c], nc);
@@ -4814,7 +5270,7 @@ static mjALWAYS_INLINE void primalConeMulJ(mjtNum* restrict res, const mjtNum V[
       int col = cols[k];
       for (int r=0; r < nrow; r++) {
         const mjtNum* v = V + r*dim;
-        int c0 = (r > 0);
+        int c0 = full ? 0 : (r > 0);
         mjtNum s = v[c0] * J[c0*jstride+col];
         for (int c=c0+1; c < dim; c++) {
           s += v[c] * J[c*jstride+col];
@@ -4827,69 +5283,153 @@ static mjALWAYS_INLINE void primalConeMulJ(mjtNum* restrict res, const mjtNum V[
 
 
 // add scl * val' * val (lower triangle) into sparse symmetric matrix H
-static void primalAddRowOuterSparse(mjtNum* restrict H, const int* restrict H_rowadr,
-                                    const int* restrict H_colind, int nnz,
-                                    const int* restrict cols, const mjtNum* restrict val,
+static void primalAddRowOuterSparse(mjtNum* restrict H, const int* restrict H_rownnz,
+                                    const int* restrict H_rowadr, const int* restrict H_colind,
+                                    int nnz, const int* restrict cols, const mjtNum* restrict val,
                                     mjtNum scl) {
   for (int a=0; a < nnz; a++) {
     mjtNum va = scl * val[a];
     if (!va) {
       continue;
     }
-    int r = cols[a];
-    int adr = H_rowadr[r];
+    int r = cols[a], adr = H_rowadr[r], hnnz = H_rownnz[r];
     const int* restrict hcol = H_colind + adr;
     mjtNum* restrict hval = H + adr;
-    int k = 0;
-    for (int b=0; b <= a; b++) {
+    mjtNum4 vva = v4_splat(va);
+    int k = 0, b = 0;
+    while (b <= a) {
+      // suffix pigeonhole: H is lower-triangular with full diagonal (hcol[hnnz-1] == cols[a]),
+      // so hcol[hnnz-1-(a-b)] == cols[b] implies cols[b..a] is a contiguous suffix of hcol
+      int suf = hnnz - 1 - (a - b);
+      if (hcol[suf] == cols[b]) {
+        mjtNum* restrict dst = hval + suf;
+        for (; b+4 <= a+1; b += 4, dst += 4) {
+          v4_store(dst, v4_add(v4_load(dst), v4_mul(vva, v4_load(val+b))));
+        }
+        for (; b <= a; b++, dst++) {
+          *dst += va * val[b];
+        }
+        break;
+      }
+
+      // advance k in hcol to match cols[b]
       int cb = cols[b];
       while (hcol[k] < cb) {
         k++;
       }
-      hval[k] += va * val[b];
+
+      // 4-wide pigeonhole: hcol[k]==cols[b] and hcol[k+3]==cols[b+3] => 4 contiguous matches
+      if (b+3 <= a && hcol[k+3] == cols[b+3]) {
+        do {
+          v4_store(hval+k, v4_add(v4_load(hval+k), v4_mul(vva, v4_load(val+b))));
+          b += 4;
+          k += 4;
+        } while (b+3 <= a && hcol[k] == cols[b] && hcol[k+3] == cols[b+3]);
+      } else {
+        hval[k] += va * val[b];
+        b++;
+        k++;
+      }
+    }
+  }
+}
+
+
+// 4-wide dot product of column block b..b+3 of LTJ (nrow x nnz) with splatted vla[0..nrow-1]
+// scalar equivalent: sum_{c=0}^{nrow-1} la[c] * LTJ[c*nnz+b+lane]
+static mjALWAYS_INLINE mjtNum4 primalConeDot4(const mjtNum4* vla, const mjtNum* restrict LTJ,
+                                              int nrow, int nnz, int b) {
+  mjtNum4 vs = v4_mul(vla[0], v4_load(LTJ+b));
+  for (int c=1; c < nrow; c++) {
+    vs = v4_add(vs, v4_mul(vla[c], v4_load(LTJ+c*nnz+b)));
+  }
+  return vs;
+}
+
+
+// scalar dot product of column b of LTJ (nrow x nnz) with la[0..nrow-1]
+static mjALWAYS_INLINE mjtNum primalConeDot1(const mjtNum* la, const mjtNum* restrict LTJ,
+                                             int nrow, int nnz, int b) {
+  mjtNum s = la[0]*LTJ[b];
+  for (int c=1; c < nrow; c++) {
+    s += la[c]*LTJ[c*nnz+b];
+  }
+  return s;
+}
+
+
+// mjMAXCAPBEND also sizes scratch for elliptic cones (condim <= 6, factor nrow <= 5, 30 entries)
+_Static_assert(mjMAXCAPBEND >= 5 && mjMAXCAPBEND*mjMAXCAPBEND >= 30,
+               "mjMAXCAPBEND-sized scratch must hold elliptic cone factor");
+
+
+// add LTJ' * LTJ (nrow x nnz, nrow in 1..mjMAXCAPBEND, lower triangle) into sparse symmetric H
+static mjALWAYS_INLINE void primalAddConeOuterSparseN(
+    mjtNum* restrict H, const int* restrict H_rownnz, const int* restrict H_rowadr,
+    const int* restrict H_colind, int nnz, const int* restrict cols,
+    const mjtNum* restrict LTJ, int nrow) {
+  for (int a=0; a < nnz; a++) {
+    int r = cols[a], adr = H_rowadr[r], hnnz = H_rownnz[r];
+    const int* restrict hcol = H_colind + adr;
+    mjtNum* restrict hval = H + adr;
+    mjtNum la[mjMAXCAPBEND];
+    mjtNum4 vla[mjMAXCAPBEND];
+    for (int c=0; c < nrow; c++) {
+      la[c] = LTJ[c*nnz+a];
+      vla[c] = v4_splat(la[c]);
+    }
+    int k = 0, b = 0;
+    while (b <= a) {
+      // suffix pigeonhole: if hcol[hnnz-1-(a-b)] == cols[b], cols[b..a] is contiguous suffix
+      int suf = hnnz - 1 - (a - b);
+      if (hcol[suf] == cols[b]) {
+        mjtNum* restrict dst = hval + suf;
+        for (; b+4 <= a+1; b += 4, dst += 4) {
+          v4_store(dst, v4_add(v4_load(dst), primalConeDot4(vla, LTJ, nrow, nnz, b)));
+        }
+        for (; b <= a; b++, dst++) {
+          *dst += primalConeDot1(la, LTJ, nrow, nnz, b);
+        }
+        break;
+      }
+
+      // advance k in hcol to match cols[b]
+      int cb = cols[b];
+      while (hcol[k] < cb) {
+        k++;
+      }
+
+      // 4-wide pigeonhole: hcol[k]==cols[b] and hcol[k+3]==cols[b+3] => 4 contiguous matches
+      if (b+3 <= a && hcol[k+3] == cols[b+3]) {
+        do {
+          v4_store(hval+k, v4_add(v4_load(hval+k), primalConeDot4(vla, LTJ, nrow, nnz, b)));
+          b += 4;
+          k += 4;
+        } while (b+3 <= a && hcol[k] == cols[b] && hcol[k+3] == cols[b+3]);
+      } else {
+        hval[k] += primalConeDot1(la, LTJ, nrow, nnz, b);
+        b++;
+        k++;
+      }
     }
   }
 }
 
 
 // add LTJ' * LTJ (nrow x nnz, lower triangle) into sparse symmetric matrix H
-static void primalAddConeOuterSparse(mjtNum* restrict H, const int* restrict H_rowadr,
-                                     const int* restrict H_colind, int nrow, int nnz,
-                                     const int* restrict cols, const mjtNum* restrict LTJ) {
-  for (int a=0; a < nnz; a++) {
-    int r = cols[a];
-    int adr = H_rowadr[r];
-    const int* restrict hcol = H_colind + adr;
-    mjtNum* restrict hval = H + adr;
-    int k = 0;
-    if (nrow == 2) {
-      mjtNum la0 = LTJ[a], la1 = LTJ[nnz+a];
-      const mjtNum* restrict l0 = LTJ;
-      const mjtNum* restrict l1 = LTJ + nnz;
-      for (int b=0; b <= a; b++) {
-        int cb = cols[b];
-        while (hcol[k] < cb) {
-          k++;
-        }
-        hval[k] += la0*l0[b] + la1*l1[b];
-      }
-    } else {
-      mjtNum la[5];
-      for (int c=0; c < nrow; c++) {
-        la[c] = LTJ[c*nnz+a];
-      }
-      for (int b=0; b <= a; b++) {
-        int cb = cols[b];
-        while (hcol[k] < cb) {
-          k++;
-        }
-        mjtNum s = 0;
-        for (int c=0; c < nrow; c++) {
-          s += la[c] * LTJ[c*nnz+b];
-        }
-        hval[k] += s;
-      }
-    }
+static void primalAddConeOuterSparse(mjtNum* restrict H, const int* restrict H_rownnz,
+                                     const int* restrict H_rowadr, const int* restrict H_colind,
+                                     int nrow, int nnz, const int* restrict cols,
+                                     const mjtNum* restrict LTJ) {
+  // specialize compile-time nrow for condim = 3, 6, 4 elliptic cones
+  if (nrow == 2) {
+    primalAddConeOuterSparseN(H, H_rownnz, H_rowadr, H_colind, nnz, cols, LTJ, 2);
+  } else if (nrow == 5) {
+    primalAddConeOuterSparseN(H, H_rownnz, H_rowadr, H_colind, nnz, cols, LTJ, 5);
+  } else if (nrow == 3) {
+    primalAddConeOuterSparseN(H, H_rownnz, H_rowadr, H_colind, nnz, cols, LTJ, 3);
+  } else {
+    primalAddConeOuterSparseN(H, H_rownnz, H_rowadr, H_colind, nnz, cols, LTJ, nrow);
   }
 }
 
@@ -4909,32 +5449,45 @@ static void primalAddRowOuterDense(mjtNum* restrict H, const mjtNum* restrict ro
 }
 
 
-// compute row a (b=0..a) of LTJ'*LTJ (nrow x nnz) into out (add if flg_add, set if 0);
-// mjALWAYS_INLINE constant-folds flg_add and fuses common nrow=2,5 cases into one pass
-static mjALWAYS_INLINE void primalConeOuterRow(mjtNum* restrict out, const mjtNum* restrict LTJ,
-                                               int nrow, int nnz, int a, int flg_add) {
-  if (nrow == 2) {
-    const mjtNum* restrict l0 = LTJ, * restrict l1 = LTJ + nnz;
-    mjtNum la0 = l0[a], la1 = l1[a];
-    for (int b=0; b <= a; b++) {
-      mjtNum s = la0*l0[b] + la1*l1[b];
-      out[b] = flg_add ? out[b] + s : s;
+// add lower triangle of LTJ'*LTJ (nrow x nnz, nrow in 1..mjMAXCAPBEND) into dense H (nv x nv)
+//  when cols != NULL, scatter through cols[0..nnz-1] using 4-wide SIMD on contiguous runs
+static mjALWAYS_INLINE void primalAddConeOuterDenseN(
+    mjtNum* restrict H, const mjtNum* restrict LTJ, int nnz, int nv,
+    int lo, const int* restrict cols, int nrow) {
+  for (int a=0; a < nnz; a++) {
+    mjtNum la[mjMAXCAPBEND];
+    mjtNum4 vla[mjMAXCAPBEND];
+    for (int c=0; c < nrow; c++) {
+      la[c] = LTJ[c*nnz+a];
+      vla[c] = v4_splat(la[c]);
     }
-  } else if (nrow == 5) {
-    const mjtNum* restrict l0 = LTJ, * restrict l1 = LTJ + nnz, * restrict l2 = LTJ + 2*nnz;
-    const mjtNum* restrict l3 = LTJ + 3*nnz, * restrict l4 = LTJ + 4*nnz;
-    mjtNum la0 = l0[a], la1 = l1[a], la2 = l2[a], la3 = l3[a], la4 = l4[a];
-    for (int b=0; b <= a; b++) {
-      mjtNum s = la0*l0[b] + la1*l1[b] + la2*l2[b] + la3*l3[b] + la4*l4[b];
-      out[b] = flg_add ? out[b] + s : s;
-    }
-  } else {
-    if (!flg_add) {
-      mju_zero(out, a+1);
-    }
-    for (int r=0; r < nrow; r++) {
-      const mjtNum* restrict lr = LTJ + r*nnz;
-      mju_addToScl(out, lr, lr[a], a+1);
+    if (!cols) {
+      // contiguous columns [lo..lo+nnz-1]
+      mjtNum* restrict dst = H + (lo+a)*nv + lo;
+      int b = 0;
+      for (; b+4 <= a+1; b += 4, dst += 4) {
+        v4_store(dst, v4_add(v4_load(dst), primalConeDot4(vla, LTJ, nrow, nnz, b)));
+      }
+      for (; b <= a; b++, dst++) {
+        *dst += primalConeDot1(la, LTJ, nrow, nnz, b);
+      }
+    } else {
+      // non-contiguous columns: 4-wide SIMD on contiguous runs
+      mjtNum* restrict dst = H + cols[a]*nv;
+      int b = 0;
+      while (b <= a) {
+        int cb = cols[b];
+        if (b+3 <= a && cols[b+3] == cb+3) {
+          do {
+            v4_store(dst+cb, v4_add(v4_load(dst+cb), primalConeDot4(vla, LTJ, nrow, nnz, b)));
+            b += 4;
+            cb += 4;
+          } while (b+3 <= a && cols[b] == cb && cols[b+3] == cb+3);
+        } else {
+          dst[cb] += primalConeDot1(la, LTJ, nrow, nnz, b);
+          b++;
+        }
+      }
     }
   }
 }
@@ -4942,16 +5495,25 @@ static mjALWAYS_INLINE void primalConeOuterRow(mjtNum* restrict out, const mjtNu
 
 // add (V*J)' * (V*J) (lower triangle) into dense symmetric matrix H (nv x nv)
 static void primalAddConeOuterDense(mjtNum* restrict H, const mjtNum* restrict J,
-                                    const mjtNum V[30], int nrow, int dim, int nv,
-                                    mjtNum* restrict LTJ, mjtNum* restrict rowbuf,
-                                    int* restrict cols) {
+                                    const mjtNum* restrict V, int nrow, int dim, int nv,
+                                    mjtNum* restrict LTJ, int* restrict cols, int full) {
   // collect nonzero columns across the contact's dim Jacobian rows
   int nnz = 0;
-  for (int k=0; k < nv; k++) {
-    for (int c=0; c < dim; c++) {
-      if (J[c*nv+k]) {
+  if (dim == 3) {
+    // common dim=3 contact fast path
+    const mjtNum* restrict j0 = J, * restrict j1 = J + nv, * restrict j2 = J + 2*nv;
+    for (int k=0; k < nv; k++) {
+      if (j0[k] || j1[k] || j2[k]) {
         cols[nnz++] = k;
-        break;
+      }
+    }
+  } else {
+    for (int k=0; k < nv; k++) {
+      for (int c=0; c < dim; c++) {
+        if (J[c*nv+k]) {
+          cols[nnz++] = k;
+          break;
+        }
       }
     }
   }
@@ -4962,20 +5524,21 @@ static void primalAddConeOuterDense(mjtNum* restrict H, const mjtNum* restrict J
   // compute compact LTJ (nrow x nnz) = V * J[:, cols] and add lower triangle of LTJ' * LTJ into H
   int lo = cols[0];
   int contiguous = (cols[nnz-1] - lo + 1 == nnz);
+  const int* scols = contiguous ? NULL : cols;
   if (contiguous) {
-    primalConeMulJ(LTJ, V, J + lo, nrow, dim, nnz, nv, NULL);
-    for (int a=0; a < nnz; a++) {
-      primalConeOuterRow(H + (lo+a)*nv + lo, LTJ, nrow, nnz, a, /*flg_add=*/1);
-    }
+    primalConeMulJ(LTJ, V, J + lo, nrow, dim, nnz, nv, NULL, full);
   } else {
-    primalConeMulJ(LTJ, V, J, nrow, dim, nnz, nv, cols);
-    for (int a=0; a < nnz; a++) {
-      primalConeOuterRow(rowbuf, LTJ, nrow, nnz, a, /*flg_add=*/0);
-      mjtNum* restrict dst = H + cols[a]*nv;
-      for (int b=0; b <= a; b++) {
-        dst[cols[b]] += rowbuf[b];
-      }
-    }
+    primalConeMulJ(LTJ, V, J, nrow, dim, nnz, nv, cols, full);
+  }
+  // specialize compile-time nrow for condim = 3, 6, 4 elliptic cones
+  if (nrow == 2) {
+    primalAddConeOuterDenseN(H, LTJ, nnz, nv, lo, scols, 2);
+  } else if (nrow == 5) {
+    primalAddConeOuterDenseN(H, LTJ, nnz, nv, lo, scols, 5);
+  } else if (nrow == 3) {
+    primalAddConeOuterDenseN(H, LTJ, nnz, nv, lo, scols, 3);
+  } else {
+    primalAddConeOuterDenseN(H, LTJ, nnz, nv, lo, scols, nrow);
   }
 }
 
@@ -4983,11 +5546,12 @@ static void primalAddConeOuterDense(mjtNum* restrict H, const mjtNum* restrict J
 // factorize Hessian H into L (dense allows H == L for in-place); return rank
 static int primalFactorH(const mjPrimalContext* ctx, mjtNum* L, const mjtNum* H) {
   if (ctx->is_sparse) {
+    int* scratch = (int*)ctx->cholscratch;
     return mju_cholFactorNumeric(
         L, ctx->nv, mjMINVAL,
         ctx->L_rownnz, ctx->L_rowadr, ctx->L_colind,
         ctx->LT_rownnz, ctx->LT_rowadr, ctx->LT_colind, ctx->LT_map, ctx->L_super,
-        H, ctx->H_rownnz, ctx->H_rowadr, ctx->H_colind, (int*)ctx->cholscratch);
+        H, ctx->H_rownnz, ctx->H_rowadr, ctx->H_colind, scratch);
   } else {
     if (H != L) {
       mju_copy(L, H, ctx->nH);
@@ -5036,7 +5600,7 @@ static void FactorizeHessian(mjData* d, mjPrimalContext* ctx, int flg_recompute)
           ctx->HJT, ctx->HJT_rownnz, ctx->HJT_rowadr, ctx->HJT_colind,
           ctx->HJT_rowsuper, ctx->D, d);
 
-      // add mass matrix: H = J'*D*J + C
+      // add mass matrix: H = J'*D*J + M
       mju_addToMatSparse(ctx->H, ctx->H_rownnz, ctx->H_rowadr, ctx->H_colind, nv,
                          ctx->HM, ctx->HM_rownnz, ctx->HM_rowadr, ctx->HM_colind);
 
@@ -5085,6 +5649,19 @@ static void FactorizeHessian(mjData* d, mjPrimalContext* ctx, int flg_recompute)
 }
 
 
+// compute rank-r factor Hfac (r x M) of capstan block Hessian H = Hfac'*Hfac; return rank
+static int capstanConeFactor(mjtNum* Hfac, const mjPrimalContext* ctx, int i, int M) {
+  mjtNum Tref = mj_capstanTref(ctx->cap_tendonid, ctx->ten_tref, ctx->efc_id[i]);
+  if (!(Tref > 0)) {
+    return 0;
+  }
+  mjtNum beta_b[mjMAXCAPBEND], weight_b[mjMAXCAPBEND];
+  capstanGather(beta_b, weight_b, ctx, i, M);
+  return mj_capstanSolveBlock(NULL, NULL, Hfac, M, beta_b, weight_b, Tref,
+                              ctx->Jaref + i, ctx->efc_R + i);
+}
+
+
 // elliptic case with many cones: rebuild Lcone with one factorization
 static void HessianConeFolded(mjData* d, mjPrimalContext* ctx) {
   int nv = ctx->nv, nefc = ctx->nefc;
@@ -5093,25 +5670,33 @@ static void HessianConeFolded(mjData* d, mjPrimalContext* ctx) {
   // start from quadratic Hessian H = M + S + J_quad'*D_quad*J_quad
   mju_copy(Hcone, ctx->H, ctx->nH);
 
-  // scatter cone contact Hessians Jc'*Hc*Jc into Hcone, where Hc = V'*V
+  // scatter cone contact and capstan block Hessians Jc'*Hc*Jc into Hcone, where Hc = V'*V
   for (int i=0; i < nefc; i++) {
     if (ctx->efc_state[i] == mjCNSTRSTATE_CONE) {
-      const mjContact* con = ctx->contact + ctx->efc_id[i];
-      int dim = con->dim;
-      mjtNum V[30];
-      int nrow = primalConeFactor(V, con, ctx->efc_D[i], ctx->Jaref+i);
+      int is_cap = ctx->has_capstan && ctx->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN;
+      int dim, nrow;
+      mjtNum V[mjMAXCAPBEND*mjMAXCAPBEND];
+      if (is_cap) {
+        dim = capstanBlockLen(ctx, i);
+        nrow = capstanConeFactor(V, ctx, i, dim);
+      } else {
+        const mjContact* con = ctx->contact + ctx->efc_id[i];
+        dim = con->dim;
+        nrow = primalConeFactor(V, con, ctx->efc_D[i], ctx->Jaref+i);
+      }
       if (nrow > 0) {
         if (ctx->is_sparse) {
           int nnz = ctx->J_rownnz[i];
           if (nnz > 0) {
-            primalConeMulJ(ctx->LTJ, V, ctx->HJ+ctx->J_rowadr[i], nrow, dim, nnz, nnz, NULL);
-            primalAddConeOuterSparse(Hcone, ctx->H_rowadr, ctx->H_colind, nrow, nnz,
+            primalConeMulJ(ctx->LTJ, V, ctx->HJ+ctx->J_rowadr[i], nrow, dim, nnz, nnz,
+                           NULL, is_cap);
+            primalAddConeOuterSparse(Hcone, ctx->H_rownnz, ctx->H_rowadr, ctx->H_colind, nrow, nnz,
                                      ctx->HJ_colind+ctx->J_rowadr[i], ctx->LTJ);
             ctx->nupdate += nrow;
           }
         } else {
           primalAddConeOuterDense(Hcone, ctx->J+i*nv, V, nrow, dim, nv,
-                                  ctx->LTJ, ctx->cholupd, ctx->dense_cols);
+                                  ctx->LTJ, ctx->dense_cols, is_cap);
           ctx->nupdate += nrow;
         }
       }
@@ -5132,23 +5717,30 @@ static void HessianConeUpdate(mjData* d, mjPrimalContext* ctx) {
   int nv = ctx->nv, nefc = ctx->nefc;
   mjtNum* LTJ = ctx->LTJ;
 
-  // start with Hcone = H
+  // start with Lcone = L
   mju_copy(ctx->Lcone, ctx->L, ctx->nL);
 
   // add contributions
   for (int i=0; i < nefc; i++) {
     if (ctx->efc_state[i] == mjCNSTRSTATE_CONE) {
-      const mjContact* con = ctx->contact + ctx->efc_id[i];
-      int dim = con->dim;
-      mjtNum V[30];
-      int nrow = primalConeFactor(V, con, ctx->efc_D[i], ctx->Jaref+i);
+      int is_cap = ctx->has_capstan && ctx->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN;
+      int dim, nrow;
+      mjtNum V[mjMAXCAPBEND*mjMAXCAPBEND];
+      if (is_cap) {
+        dim = capstanBlockLen(ctx, i);
+        nrow = capstanConeFactor(V, ctx, i, dim);
+      } else {
+        const mjContact* con = ctx->contact + ctx->efc_id[i];
+        dim = con->dim;
+        nrow = primalConeFactor(V, con, ctx->efc_D[i], ctx->Jaref+i);
+      }
 
       // sparse
       if (ctx->is_sparse) {
         // get nnz for row i (same for all rows in contact)
         const int nnz = ctx->J_rownnz[i];
         if (nrow > 0 && nnz > 0) {
-          primalConeMulJ(LTJ, V, ctx->HJ+ctx->J_rowadr[i], nrow, dim, nnz, nnz, NULL);
+          primalConeMulJ(LTJ, V, ctx->HJ+ctx->J_rowadr[i], nrow, dim, nnz, nnz, NULL, is_cap);
           for (int r=0; r < nrow; r++) {
             mju_cholUpdateSparse(ctx->Lcone, LTJ+r*nnz, nv, 1,
                                  ctx->L_rownnz, ctx->L_rowadr, ctx->L_colind, nnz,
@@ -5160,7 +5752,7 @@ static void HessianConeUpdate(mjData* d, mjPrimalContext* ctx) {
 
       // dense
       else if (nrow > 0) {
-        primalConeMulJ(LTJ, V, ctx->J+i*nv, nrow, dim, nv, nv, NULL);
+        primalConeMulJ(LTJ, V, ctx->J+i*nv, nrow, dim, nv, nv, NULL, is_cap);
         for (int r=0; r < nrow; r++) {
           mju_cholUpdate(ctx->Lcone, LTJ+r*nv, nv, 1);
         }
@@ -5187,13 +5779,15 @@ static int HessianConeFoldFaster(const mjPrimalContext* ctx, mjtSize cost_L) {
 
   for (int i=0; i < nefc; i++) {
     if (ctx->efc_state[i] == mjCNSTRSTATE_CONE) {
-      int dim = ctx->contact[ctx->efc_id[i]].dim;
+      int is_cap = ctx->has_capstan && ctx->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN;
+      int dim = is_cap ? capstanBlockLen(ctx, i) : ctx->contact[ctx->efc_id[i]].dim;
+      int nupd = is_cap ? dim : dim - 1;
       if (ctx->is_sparse) {
         int nnz = ctx->J_rownnz[i];
-        U += (mjtSize)(dim - 1) * primalRowUpdateCost(ctx, i, 1);
-        S += (mjtSize)(dim - 1) * nnz * nnz;
+        U += (mjtSize)nupd * primalRowUpdateCost(ctx, i, 1);
+        S += (mjtSize)nupd * nnz * nnz;
       } else {
-        U += (mjtSize)(dim - 1) * primalRowUpdateCost(ctx, i, dim);
+        U += (mjtSize)nupd * primalRowUpdateCost(ctx, i, dim);
       }
       i += dim - 1;
     }
@@ -5229,7 +5823,7 @@ static int HessianConeFold(mjData* d, mjPrimalContext* ctx, mjtSize cost_L) {
 }
 
 
-// elliptic case: Hcone = H + cone_contributions
+// elliptic case: compute factor Lcone with cone contributions
 static void HessianCone(mjData* d, mjPrimalContext* ctx) {
   // many sliding contacts: one refactorization can beat sum(dim-1) rank-1
   // updates per cone contact. The decision depends only on sparsity patterns
@@ -5313,7 +5907,7 @@ static void HessianIncremental(mjData* d, mjPrimalContext* ctx, const int* oldst
         mjtNum scl = flag_update ? ctx->efc_D[i] : -ctx->efc_D[i];
         if (ctx->is_sparse) {
           int nnz = ctx->J_rownnz[i], adr = ctx->J_rowadr[i];
-          primalAddRowOuterSparse(ctx->H, ctx->H_rowadr, ctx->H_colind, nnz,
+          primalAddRowOuterSparse(ctx->H, ctx->H_rownnz, ctx->H_rowadr, ctx->H_colind, nnz,
                                   ctx->HJ_colind+adr, ctx->HJ+adr, scl);
         } else {
           primalAddRowOuterDense(ctx->H, ctx->J+i*nv, scl, nv);
@@ -5375,15 +5969,394 @@ static void HessianIncremental(mjData* d, mjPrimalContext* ctx, const int* oldst
 }
 
 
-// driver
-static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, int flg_Newton) {
-  int iter = 0;
+#ifndef mjCG_PRP
+// compute Hager-Zhang conjugate gradient beta from ctx->{grad,gradold,Mgrad,Mgradold,search,snorm}
+// and grad_norm = ||grad||
+static mjtNum primalHagerZhangBeta(const mjPrimalContext* ctx, mjtNum grad_norm) {
+  int nv = ctx->nv;
+  const mjtNum* restrict g   = ctx->grad;
+  const mjtNum* restrict go  = ctx->gradold;
+  const mjtNum* restrict Mg  = ctx->Mgrad;
+  const mjtNum* restrict Mgo = ctx->Mgradold;
+  const mjtNum* restrict sr  = ctx->search;
+
+  // fuse y = grad - gradold, My = Mgrad - Mgradold, and 4 inner products in mju_dot order
+  mjtNum d_dot_y = 0, y_dot_My = 0, y_dot_Mgrad = 0, d_dot_grad = 0;
+  int k = 0;
+  if (nv >= 4) {
+    mjtNum4 vg  = v4_load(g);
+    mjtNum4 vMg = v4_load(Mg);
+    mjtNum4 vs  = v4_load(sr);
+    mjtNum4 vy  = v4_sub(vg, v4_load(go));
+    mjtNum4 vMy = v4_sub(vMg, v4_load(Mgo));
+    mjtNum4 s_dy  = v4_mul(vs, vy);
+    mjtNum4 s_yMy = v4_mul(vy, vMy);
+    mjtNum4 s_yMg = v4_mul(vy, vMg);
+    mjtNum4 s_dg  = v4_mul(vs, vg);
+    for (k = 4; k+4 <= nv; k += 4) {
+      vg  = v4_load(g+k);
+      vMg = v4_load(Mg+k);
+      vs  = v4_load(sr+k);
+      vy  = v4_sub(vg, v4_load(go+k));
+      vMy = v4_sub(vMg, v4_load(Mgo+k));
+      s_dy  = v4_add(s_dy,  v4_mul(vs, vy));
+      s_yMy = v4_add(s_yMy, v4_mul(vy, vMy));
+      s_yMg = v4_add(s_yMg, v4_mul(vy, vMg));
+      s_dg  = v4_add(s_dg,  v4_mul(vs, vg));
+    }
+    d_dot_y     = v4_sum(s_dy);
+    y_dot_My    = v4_sum(s_yMy);
+    y_dot_Mgrad = v4_sum(s_yMg);
+    d_dot_grad  = v4_sum(s_dg);
+  }
+
+  // scalar remainder accumulated separately to match mju_dot's tail association
+  if (k < nv) {
+    mjtNum y = g[k] - go[k];
+    mjtNum my = Mg[k] - Mgo[k];
+    mjtNum t_dy = sr[k]*y, t_yMy = y*my, t_yMg = y*Mg[k], t_dg = sr[k]*g[k];
+    for (k++; k < nv; k++) {
+      y = g[k] - go[k];
+      my = Mg[k] - Mgo[k];
+      t_dy  += sr[k]*y;
+      t_yMy += y*my;
+      t_yMg += y*Mg[k];
+      t_dg  += sr[k]*g[k];
+    }
+    d_dot_y     += t_dy;
+    y_dot_My    += t_yMy;
+    y_dot_Mgrad += t_yMg;
+    d_dot_grad  += t_dg;
+  }
+
+  // restart to steepest descent if conjugacy is lost
+  if (d_dot_y < mjMINVAL) {
+    return 0;
+  }
+
+  // primary Hager-Zhang beta coefficient
+  const mjtNum eta = 0.01;
+  mjtNum beta_hz = (y_dot_Mgrad - 2*(y_dot_My/d_dot_y)*d_dot_grad) / d_dot_y;
+
+  // dynamic truncation threshold to ensure d is not orthogonal to grad
+  mjtNum eta_k = -1 / mju_max(mjMINVAL, ctx->snorm * mju_min(eta, grad_norm));
+
+  // apply lower bound
+  return mju_max(eta_k, beta_hz);
+}
+#endif
+
+
+// return 1 if primal context has any friction rows (frictionloss or frictional contacts)
+static int primalHasFriction(const mjPrimalContext* ctx) {
+  if (ctx->nf > 0) {
+    return 1;
+  }
+  for (int i=ctx->ne; i < ctx->nefc; i++) {
+    int tp = ctx->efc_type[i];
+    if (tp == mjCNSTR_CONTACT_ELLIPTIC || tp == mjCNSTR_CONTACT_PYRAMIDAL) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
+// compute next proximal reference shift on friction rows; return active-row shift energy
+// 0.5*scale*sum(D*ds^2) and maximum active-row |ds| for outer stopping
+static mjtNum primalProxShift(const mjPrimalContext* ctx, const mjtNum* prox_shift,
+                              mjtNum* new_shift, mjtNum* max_dshift) {
+  int ne = ctx->ne, nf = ctx->nf, nefc = ctx->nefc;
+  const mjtNum* R = ctx->efc_R;
+  const mjtNum* D = ctx->efc_D;
+  const mjtNum* f = ctx->efc_force;
+  const int* state = ctx->efc_state;
+  mjtNum imp = 0, md = 0;
+
+  mju_zero(new_shift, nefc);
+
+  // frictionloss rows: shift aref by +R*f; measure progress on sticking (QUADRATIC) rows
+  // (saturated LINEAR rows have constant force +-floss, so shifting them does not alter the solve)
+  // and on every row of an active capstan block (CONE), whose forces stay coupled when sliding
+  for (int i=ne; i < ne+nf; i++) {
+    new_shift[i] = R[i]*f[i];
+    if (state[i] == mjCNSTRSTATE_QUADRATIC || state[i] == mjCNSTRSTATE_CONE) {
+      mjtNum ds = new_shift[i] - prox_shift[i];
+      if (ds) {
+        md = mju_max(md, mju_abs(ds));
+        imp += D[i]*ds*ds;
+      }
+    }
+  }
+
+  // contact rows: shift tangential directions and measure progress on every active friction row
+  for (int i=ne+nf; i < nefc; i++) {
+    int tp = ctx->efc_type[i];
+    if (tp == mjCNSTR_CONTACT_ELLIPTIC) {
+      int dim = ctx->contact[ctx->efc_id[i]].dim;
+      int active = (state[i] == mjCNSTRSTATE_QUADRATIC || state[i] == mjCNSTRSTATE_CONE);
+      for (int j=1; j < dim; j++) {
+        new_shift[i+j] = R[i+j]*f[i+j];
+        if (active) {
+          mjtNum ds = new_shift[i+j] - prox_shift[i+j];
+          if (ds) {
+            md = mju_max(md, mju_abs(ds));
+            imp += D[i+j]*ds*ds;
+          }
+        }
+      }
+      i += dim - 1;
+    } else if (tp == mjCNSTR_CONTACT_PYRAMIDAL) {
+      int dim = ctx->contact[ctx->efc_id[i]].dim;
+      // orthogonal projection onto antisymmetric (tangential) subspace of each pyramid pair:
+      // removes tangential compliance while preserving symmetric normal compliance
+      for (int k=0; k < dim-1; k++) {
+        int r = i + 2*k;
+        mjtNum diff = R[r]*(f[r] - f[r+1])/2;
+        new_shift[r]   =  diff;
+        new_shift[r+1] = -diff;
+        if (state[r] == mjCNSTRSTATE_QUADRATIC || state[r+1] == mjCNSTRSTATE_QUADRATIC) {
+          for (int j=0; j < 2; j++) {
+            mjtNum ds = new_shift[r+j] - prox_shift[r+j];
+            if (ds) {
+              md = mju_max(md, mju_abs(ds));
+              imp += D[r+j]*ds*ds;
+            }
+          }
+        }
+      }
+      i += 2*(dim-1) - 1;
+    }
+  }
+
+  *max_dshift = md;
+  return ctx->scale * imp/2;
+}
+
+
+// initialize Newton Hessian (or fall back to CG if arena exhausted)
+static void primalInitNewton(const mjModel* m, mjData* d, mjPrimalContext* ctx,
+                             int* flg_Newton, int* flg_hessian_ready, int* flg_done,
+                             int flg_gap, int flg_gradient, int flg_mgrad_ready, mjtNum tol) {
+  int nv = ctx->nv;
+  if (MakeHessian(m, d, ctx)) {
+    FactorizeHessian(d, ctx, /*flg_recompute=*/0);
+    *flg_hessian_ready = 1;
+    PrimalUpdateMgrad(ctx, /*flg_Newton=*/1);
+
+    // Newton decrement already below tolerance: converged, skip the first line search
+    // (gradient-gated like the certificate: H^-1 suppresses stiff-direction force errors)
+    *flg_done = flg_gradient &&
+                mju_max(0, ctx->scale*mju_dot(ctx->grad, ctx->Mgrad, nv)/2) < tol;
+  } else {
+    // arena exhausted during Hessian/Cholesky setup: fall back to CG
+    // (conservative discrete metric gate: P != Mtilde with off-diagonal coupling)
+    *flg_Newton = 0;
+    if (!flg_mgrad_ready) {
+      PrimalUpdateMgrad(ctx, /*flg_Newton=*/0);
+      flg_gap = mju_max(0, ctx->scale*mju_dot(ctx->grad, ctx->Mgrad, nv)/2) < tol;
+    }
+    *flg_done = flg_gap && (!ctx->flg_metric || flg_gradient);
+  }
+}
+
+
+// linearized Newton predictor after shifting Jaref when sticking rows flip out of QUADRATIC:
+// solves H_pre \ grad_lin using the pre-shift factor L/Lcone and checks descent on true grad;
+// returns 1 if ctx->search holds an accepted descent direction, 0 to fall back to standard update
+static int primalProxPredict(mjPrimalContext* ctx, const int* oldstate, int old_ncone) {
+  int nv = ctx->nv, nefc = ctx->nefc;
+  mjtNum* df_corr = ctx->Jv;  // scratch (length nefc)
+  int n_flip_out = 0;
+
+  // on rows that flipped out of QUADRATIC at frozen qacc, restore their linearized quadratic
+  // force -D*Jaref; already-CONE and SATISFIED rows keep their exact post-shift forces
+  for (int i=0; i < nefc; i++) {
+    if (oldstate[i] == mjCNSTRSTATE_QUADRATIC && ctx->efc_state[i] != mjCNSTRSTATE_QUADRATIC) {
+      df_corr[i] = -ctx->efc_D[i]*ctx->Jaref[i] - ctx->efc_force[i];
+      n_flip_out++;
+    } else {
+      df_corr[i] = 0;
+    }
+  }
+  if (!n_flip_out) {
+    return 0;
+  }
+
+  // rhs = J^T * df_corr; temporarily form grad_lin = grad - rhs and back-solve with pre-shift L
+  mjtNum* rhs = ctx->Mv;  // scratch (length nv)
+  if (!ctx->is_sparse) {
+    mju_mulMatTVec(rhs, ctx->J, df_corr, nefc, nv);
+  } else {
+    mju_mulMatVecSparse(rhs, ctx->JT, df_corr, nv,
+                        ctx->JT_rownnz, ctx->JT_rowadr, ctx->JT_colind, ctx->JT_rowsuper);
+  }
+  for (int i=0; i < nv; i++) {
+    ctx->grad[i] -= rhs[i];
+  }
+  int new_ncone = ctx->ncone;
+  ctx->ncone = old_ncone;
+  PrimalUpdateMgrad(ctx, /*flg_Newton=*/1);
+  ctx->ncone = new_ncone;
+  for (int i=0; i < nv; i++) {
+    ctx->grad[i] += rhs[i];
+  }
+  mju_scl(ctx->search, ctx->Mgrad, -1, nv);
+
+  // accept only if strict descent on the true post-shift convex cost
+  return mju_dot(ctx->search, ctx->grad, nv) < 0;
+}
+
+
+// run one inner primal solve pass (Newton or CG); return number of accepted iterations
+static int primalSolvePass(const mjModel* m, mjData* d, mjPrimalContext* ctx,
+                           int island, int maxiter, int flg_Newton, mjtNum tol,
+                           int* total_iter, int* flg_done, int* used_pred) {
+  int nv = ctx->nv, nefc = ctx->nefc;
+  int* oldstate = ctx->oldstate;
+  mjtNum scale = ctx->scale;
   mjtNum alpha, beta;
+  int inner_iter = 0;
+
+  // if Newton fell back to CG while converged on an earlier pass, bind CG vectors before stepping
+  if (!flg_Newton && !*flg_done && *total_iter < maxiter && !ctx->gradold) {
+    // PrimalAllocate unconditionally carves cholupd[nv], cholscratch[nv] (sparse) /
+    // L[nv*nv] (dense), and LTJ[5*nv] (elliptic) when flg_Newton is set; reuse them
+    // for the CG vectors now that Newton is disabled
+    ctx->gradold  = ctx->cholupd;
+    ctx->Mgradold = ctx->is_sparse ? ctx->cholscratch : ctx->L;
+#ifdef mjCG_PRP
+    ctx->Mgraddif = ctx->LTJ ? ctx->LTJ : mjSTACKALLOC(d, nv, mjtNum);
+#endif
+  }
+
+  // main loop
+  while (!*flg_done && *total_iter < maxiter) {
+    // perform linesearch
+    mjtNum ls_improvement;
+    alpha = PrimalSearch(ctx, tol * m->opt.ls_tolerance, m->opt.ls_iterations,
+                         &ls_improvement);
+
+    // no improvement: if on a deferred predictor step, sync Hessian and retry once
+    if (alpha == 0) {
+      if (*used_pred) {
+        *used_pred = 0;
+        HessianIncremental(d, ctx, oldstate);
+        PrimalUpdateMgrad(ctx, /*flg_Newton=*/1);
+        mju_scl(ctx->search, ctx->Mgrad, -1, nv);
+        continue;
+      }
+      break;
+    }
+
+    // move to new solution
+    mju_addToScl(ctx->qacc, ctx->search, alpha, nv);
+    mju_addToScl(ctx->Ma, ctx->Mv, alpha, nv);
+    mju_addToScl(ctx->Jaref, ctx->Jv, alpha, nefc);
+
+    // save old (pointer-swap in CG since PrimalUpdateGradient overwrites grad and Mgrad;
+    // when used_pred is set, oldstate already holds the pre-shift state matching L)
+    if (!flg_Newton) {
+      mjtNum* tmp = ctx->gradold;
+      ctx->gradold = ctx->grad;
+      ctx->grad = tmp;
+      tmp = ctx->Mgradold;
+      ctx->Mgradold = ctx->Mgrad;
+      ctx->Mgrad = tmp;
+    }
+    int was_pred = *used_pred;
+    if (!was_pred) {
+      mju_copyInt(oldstate, ctx->efc_state, nefc);
+    }
+    *used_pred = 0;
+
+    // update
+    PrimalUpdateConstraint(ctx);
+    if (flg_Newton) {
+      HessianIncremental(d, ctx, oldstate);
+    }
+    PrimalUpdateGradient(ctx, flg_Newton);
+
+    // count state changes
+    int nchange = 0;
+    for (int i=0; i < nefc; i++) {
+      nchange += (ctx->efc_state[i] != oldstate[i]);
+    }
+
+    // scale improvement, gradient, save stats
+    mjtNum improvement = scale * ls_improvement;
+    mjtNum grad_norm = mju_norm(ctx->grad, nv);
+    mjtNum gradient = scale * grad_norm;
+    saveStats(d, island, *total_iter, improvement, gradient, ctx->LSslope,
+              ctx->nactive, nchange, ctx->LSiter, ctx->nupdate);
+
+    // Newton decrement: 0.5*grad'*H^-1*grad, the model's predicted improvement of the
+    // next step; clamp to 0 so that tolerance == 0 keeps early termination disabled
+    mjtNum decrement = flg_Newton ? mju_max(0, scale/2*mju_dot(ctx->grad, ctx->Mgrad, nv)) : 0;
+
+    // increment iteration counts
+    inner_iter++;
+    (*total_iter)++;
+
+    // termination (skip improvement exit on approximate predictor step; gradient and exact
+    // post-sync Newton decrement remain valid early exits)
+    if ((!was_pred && improvement > 0 && improvement < tol) ||
+         gradient < tol ||
+         (flg_Newton && decrement < tol)) {
+      break;
+    }
+
+    // update direction
+    if (flg_Newton) {
+      mju_scl(ctx->search, ctx->Mgrad, -1, nv);
+    } else {
+#ifndef mjCG_PRP
+      // Hager-Zhang conjugate direction update
+      beta = primalHagerZhangBeta(ctx, grad_norm);
+#else
+      // Polak-Ribiere-Plus conjugate direction update
+      mju_sub(ctx->Mgraddif, ctx->Mgrad, ctx->Mgradold, nv);
+      beta = mju_dot(ctx->grad, ctx->Mgraddif, nv) /
+             mju_max(mjMINVAL, mju_dot(ctx->gradold, ctx->Mgradold, nv));
+
+      // reset if negative
+      if (beta < 0) {
+        beta = 0;
+      }
+#endif
+
+      // update search = -Mgrad + beta*search
+      mjtNum* restrict search = ctx->search;
+      const mjtNum* restrict Mgrad = ctx->Mgrad;
+      int i = 0;
+      if (nv >= 4) {
+        mjtNum4 vbeta = v4_splat(beta);
+        for (; i+4 <= nv; i += 4) {
+          // flip sign bit on all 4 lanes to negate Mgrad, matching -Mgrad[i]
+          mjtNum4 vnMg = v4_xorsign(v4_load(Mgrad+i), 1, 1, 1, 1);
+          v4_store(search+i, v4_add(vnMg, v4_mul(vbeta, v4_load(search+i))));
+        }
+      }
+      for (; i < nv; i++) {
+        search[i] = -Mgrad[i] + beta*search[i];
+      }
+    }
+  }
+
+  return inner_iter;
+}
+
+
+// driver
+static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, int flg_Newton,
+                         int flg_skip_smooth) {
+  int total_iter = 0;
+  int flg_hessian_ready = 0;
   mjPrimalContext ctx;
   mj_markStack(d);
 
   // make context
-  PrimalPointers(m, d, &ctx, island);
+  PrimalPointers(m, d, &ctx, island, flg_skip_smooth);
 
   // unconstrained metric island: mj_fwdAcceleration already solved
   // (M + S)*qacc_smooth = qfrc_smooth - qfrc_bias via mj_effSolve (which includes all metric
@@ -5399,6 +6372,18 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
     return;
   }
 
+  // proximal friction outer loop (opt-in via mjENBL_PRIMALNOSLIP when noslip_iterations > 0);
+  // allocate before PrimalAllocate so its stack-budget check for CG folded diagonal epL is exact
+  int prox_maxiter = (mjENABLED(mjENBL_PRIMALNOSLIP) && m->opt.noslip_iterations > 0 &&
+                      primalHasFriction(&ctx)) ? m->opt.noslip_iterations : 0;
+  mjtNum* prox_shift = NULL;
+  mjtNum* prox_new = NULL;
+  if (prox_maxiter > 0) {
+    prox_shift = mjSTACKALLOC(d, 2*ctx.nefc, mjtNum);
+    prox_new = prox_shift + ctx.nefc;
+    mju_zero(prox_shift, ctx.nefc);
+  }
+
   PrimalAllocate(m, d, &ctx, flg_Newton);
 
   // local copies
@@ -5406,25 +6391,9 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
   int nefc = ctx.nefc;
   int* oldstate = ctx.oldstate;
 
-  // compute Ma = Mtilde * qacc
-  mju_mulSymVecSparse(ctx.Ma, ctx.M, ctx.qacc, nv,
-                      ctx.M_rownnz, ctx.M_rowadr, ctx.M_colind);
-  if (ctx.flg_metric) {
-    if (ctx.island < 0) {
-      mj_effMulAdd(m, d, ctx.Ma, ctx.qacc, /*flg_contact=*/1);
-    } else {
-      mj_effMulAddIsland(m, d, ctx.Ma, ctx.qacc, ctx.island);
-    }
-  }
-
-
-  // compute Jaref = J * qacc - aref  (dense or sparse)
-  if (!ctx.is_sparse) {
-    mju_mulMatVec(ctx.Jaref, ctx.J, ctx.qacc, nefc, nv);
-  } else {
-    mju_mulMatVecSparse(ctx.Jaref, ctx.J, ctx.qacc, nefc,
-                        ctx.J_rownnz, ctx.J_rowadr, ctx.J_colind, ctx.J_rowsuper);
-  }
+  // compute Ma = Mtilde * qacc and Jaref = J * qacc - aref
+  primalMulMtilde(&ctx, ctx.Ma, ctx.qacc);
+  primalMulJ(&ctx, ctx.Jaref, ctx.qacc);
   mju_subFrom(ctx.Jaref, ctx.efc_aref, nefc);
 
   // first update
@@ -5437,20 +6406,10 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
 
   // CG: fold the efc rows and the rank-1 classes into the solver's copy of the metric blocks, so
   // the preconditioner sees the curvature the operator carries on the flex dofs
-  if (ctx.epL && !mj_effPrecFold(m, d, ctx.epL, island, nefc, ctx.efc_D, ctx.is_sparse, ctx.J,
-                                 ctx.J_rownnz, ctx.J_rowadr, ctx.J_colind)) {
+  if (ctx.epL && !mj_effPrecFold(m, d, ctx.epL, ctx.nep, island, nefc, ctx.efc_D, ctx.is_sparse,
+                                 ctx.J, ctx.J_rownnz, ctx.J_rowadr, ctx.J_colind)) {
     ctx.epL = NULL;
   }
-
-  // Mgrad = M \ grad: the CG preconditioned gradient, also the convergence certificate
-  PrimalUpdateMgrad(&ctx, /*flg_Newton=*/0);
-
-  // convergence certificate: when !ctx.flg_metric the cost is strongly convex in the M-norm,
-  // bounding suboptimality by duality gap at current constraint forces:
-  //   cost(qacc) - cost* <= 0.5 * grad'*M^-1*grad
-  // under discrete metric Mgrad = P^-1 grad where P does not bound Hessian, so gap bound
-  // only holds when !ctx.flg_metric. if below tolerance (e.g. good warmstart), skip main loop
-  int flg_gap = mju_max(0, 0.5*scale*mju_dot(ctx.grad, ctx.Mgrad, nv)) < m->opt.tolerance;
 
   // the gap bounds the *cost* suboptimality; on stiff constraints this permits force
   // errors of order sqrt(2*gap*stiffness). Newton solutions are characteristically
@@ -5460,35 +6419,41 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
   // preconditioner P != Mtilde when off-diagonal terms couple, so zero-iteration exits
   // also require the gradient criterion (remaining sound when P is diagonal)
   int flg_gradient = scale*mju_norm(ctx.grad, nv) < m->opt.tolerance;
+
+  // Mgrad = M \ grad: the CG preconditioned gradient, also the convergence certificate.
+  // under Newton, the certificate requires flg_gradient, so skip the CG preconditioner solve
+  // when flg_gradient is false (Newton computes H \ grad below; only the arena-exhaustion CG
+  // fallback needs M \ grad in that case)
+  int flg_gap = 0;
+  int skip_newton_mgrad = flg_Newton && flg_skip_smooth;
+  int flg_mgrad_ready = !flg_Newton || flg_gradient;
+  if (flg_mgrad_ready) {
+    // when qacc_smooth was skipped under constrained discrete Newton, check the zero-iteration
+    // certificate with the already-factored backbone qLD/qH instead of triggering a
+    // lazy effCholFill; defer full PrimalUpdateMgrad to the CG fallback if needed
+    if (skip_newton_mgrad) {
+      mju_copy(ctx.Mgrad, ctx.grad, nv);
+      mj_solveLD(ctx.Mgrad, ctx.qLD, ctx.qLDiagInv, nv, 1,
+                 ctx.M_rownnz, ctx.M_rowadr, ctx.M_colind, NULL);
+      flg_mgrad_ready = 0;
+    } else {
+      PrimalUpdateMgrad(&ctx, /*flg_Newton=*/0);
+    }
+
+    // convergence certificate: when !ctx.flg_metric the cost is strongly convex in the M-norm,
+    // bounding suboptimality by duality gap at current constraint forces:
+    //   cost(qacc) - cost* <= 0.5 * grad'*M^-1*grad
+    // under discrete metric Mgrad = P^-1 grad where P does not bound Hessian, so gap bound
+    // only holds when !ctx.flg_metric. if below tolerance (e.g. good warmstart), skip main loop
+    flg_gap = mju_max(0, scale*mju_dot(ctx.grad, ctx.Mgrad, nv)/2) < m->opt.tolerance;
+  }
   int flg_certificate = flg_gap && (!(flg_Newton || ctx.flg_metric) || flg_gradient);
   int flg_done = flg_certificate;
 
   // Newton: compute and factorize Hessian, Mgrad = H \ grad
   if (!flg_done && flg_Newton) {
-    if (MakeHessian(m, d, &ctx)) {
-      FactorizeHessian(d, &ctx, /*flg_recompute=*/0);
-      PrimalUpdateMgrad(&ctx, /*flg_Newton=*/1);
-
-      // Newton decrement already below tolerance: converged, skip the first line search
-      // (gradient-gated like the certificate: H^-1 suppresses stiff-direction force errors)
-      flg_done = flg_gradient &&
-                 mju_max(0, 0.5*scale*mju_dot(ctx.grad, ctx.Mgrad, nv)) < m->opt.tolerance;
-    } else {
-      // arena exhausted during Hessian/Cholesky setup: fall back to CG
-      // (conservative discrete metric gate: P != Mtilde with off-diagonal coupling)
-      flg_Newton = 0;
-      flg_done = flg_gap && (!ctx.flg_metric || flg_gradient);
-      if (!flg_done) {
-        // PrimalAllocate unconditionally carves cholupd[nv], cholscratch[nv] (sparse) /
-        // L[nv*nv] (dense), and LTJ[5*nv] (elliptic) when flg_Newton is set; reuse them
-        // for the 4 CG vectors now that Newton is disabled
-        ctx.gradold  = ctx.cholupd;
-        ctx.Mgradold = ctx.is_sparse ? ctx.cholscratch : ctx.L;
-        mjtNum* cg_buf = ctx.LTJ ? ctx.LTJ : mjSTACKALLOC(d, 2*nv, mjtNum);
-        ctx.graddif  = cg_buf;
-        ctx.Mgraddif = cg_buf + nv;
-      }
-    }
+    primalInitNewton(m, d, &ctx, &flg_Newton, &flg_hessian_ready, &flg_done,
+                     flg_gap, flg_gradient, flg_mgrad_ready, m->opt.tolerance);
   }
 
   // start both with preconditioned gradient
@@ -5496,114 +6461,134 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
     mju_scl(ctx.search, ctx.Mgrad, -1, nv);
   }
 
-  // main loop
-  while (!flg_done && iter < maxiter) {
-    // perform linesearch
-    mjtNum ls_improvement;
-    alpha = PrimalSearch(&ctx, m->opt.tolerance * m->opt.ls_tolerance, m->opt.ls_iterations,
-                         &ls_improvement);
+  // outer proximal loop (runs once with exact tolerance when prox_maxiter == 0)
+  int used_pred = 0;
+  int shift_pending = 0;
+  mjtNum inner_tol = prox_maxiter > 0
+      ? mju_max(m->opt.tolerance, (mjtNum)1e-3)
+      : m->opt.tolerance;
+  for (int outer = 0; ; outer++) {
+    int inner_iter = primalSolvePass(m, d, &ctx, island, maxiter, flg_Newton, inner_tol,
+                                     &total_iter, &flg_done, &used_pred);
 
-    // no improvement: done
-    if (alpha == 0) {
+    // commit accepted shift, or restore consistent state if pass took no steps
+    if (shift_pending) {
+      if (inner_iter == 0) {
+        for (int i=0; i < nefc; i++) {
+          ctx.Jaref[i] += prox_new[i] - prox_shift[i];
+        }
+        PrimalUpdateConstraint(&ctx);
+        break;
+      }
+      mju_copy(prox_shift, prox_new, nefc);
+      shift_pending = 0;
+    }
+
+    if (outer >= prox_maxiter || total_iter >= maxiter) {
       break;
     }
 
-    // move to new solution
-    mju_addToScl(ctx.qacc, ctx.search, alpha, nv);
-    mju_addToScl(ctx.Ma, ctx.Mv, alpha, nv);
-    mju_addToScl(ctx.Jaref, ctx.Jv, alpha, nefc);
-
-    // save old
-    if (!flg_Newton) {
-      mju_copy(ctx.gradold, ctx.grad, nv);
-      mju_copy(ctx.Mgradold, ctx.Mgrad, nv);
-    }
-    mju_copyInt(oldstate, ctx.efc_state, nefc);
-
-    // update
-    PrimalUpdateConstraint(&ctx);
-    if (flg_Newton) {
-      HessianIncremental(d, &ctx, oldstate);
-    }
-    PrimalUpdateGradient(&ctx, flg_Newton);
-
-    // count state changes
-    int nchange = 0;
-    for (int i=0; i < nefc; i++) {
-      nchange += (ctx.efc_state[i] != oldstate[i]);
-    }
-
-    // scale improvement, gradient, save stats
-    mjtNum improvement = scale * ls_improvement;
-    mjtNum gradient = scale * mju_norm(ctx.grad, nv);
-    saveStats(m, d, island, iter, improvement, gradient, ctx.LSslope,
-              ctx.nactive, nchange, ctx.LSiter, ctx.nupdate);
-
-    // Newton decrement: 0.5*grad'*H^-1*grad, the model's predicted improvement of the
-    // next step; clamp to 0 so that tolerance == 0 keeps early termination disabled
-    mjtNum decrement = flg_Newton ? mju_max(0, 0.5*scale*mju_dot(ctx.grad, ctx.Mgrad, nv)) : 0;
-
-    // increment iteration count
-    iter++;
-
-    // termination
-    if ((improvement > 0 && improvement < m->opt.tolerance) ||
-         gradient < m->opt.tolerance ||
-         (flg_Newton && decrement < m->opt.tolerance)) {
+    // compute next proximal shift on friction rows (active rows drive outer stopping)
+    mjtNum max_dshift = 0;
+    mjtNum prox_imp = primalProxShift(&ctx, prox_shift, prox_new, &max_dshift);
+    int outer_converged = (max_dshift == 0 ||
+                           (m->opt.noslip_tolerance >= 0 && prox_imp < m->opt.noslip_tolerance));
+    if (outer_converged) {
+      // if the last pass used a relaxed inner tolerance, polish to full opt.tolerance first
+      if (inner_tol > m->opt.tolerance) {
+        inner_tol = m->opt.tolerance;
+        flg_gradient = scale*mju_norm(ctx.grad, nv) < inner_tol;
+        if (flg_Newton && flg_hessian_ready) {
+          flg_done = flg_gradient &&
+                     mju_max(0, scale*mju_dot(ctx.grad, ctx.Mgrad, nv)/2) < inner_tol;
+        } else {
+          flg_gap = mju_max(0, scale*mju_dot(ctx.grad, ctx.Mgrad, nv)/2) < inner_tol;
+          flg_done = flg_gap && (!(flg_Newton || ctx.flg_metric) || flg_gradient);
+        }
+        if (!flg_done) {
+          if (flg_Newton && !flg_hessian_ready) {
+            primalInitNewton(m, d, &ctx, &flg_Newton, &flg_hessian_ready, &flg_done,
+                             flg_gap, flg_gradient, /*flg_mgrad_ready=*/!skip_newton_mgrad,
+                             inner_tol);
+          }
+          if (!flg_done) {
+            mju_scl(ctx.search, ctx.Mgrad, -1, nv);
+            outer--;
+            continue;
+          }
+        }
+      }
       break;
     }
 
-    // update direction
-    if (flg_Newton) {
-      mju_scl(ctx.search, ctx.Mgrad, -1, nv);
+    // set forcing tolerance for next inner pass (exact on the final pass)
+    if (outer + 1 >= prox_maxiter ||
+        (m->opt.noslip_tolerance > 0 && prox_imp < 10*m->opt.noslip_tolerance)) {
+      inner_tol = m->opt.tolerance;
     } else {
-#ifndef mjCG_PRP
-      // Hager-Zhang conjugate direction update
-      mjtNum d_dot_y, y_dot_My, y_dot_Mgrad, d_dot_grad;
-      mjtNum beta_hz;
-      mjtNum d_norm, grad_norm, eta_k;
-      const mjtNum eta = 0.01;
+      inner_tol = mju_max(m->opt.tolerance, mju_min((mjtNum)0.1*prox_imp, (mjtNum)1e-3));
+    }
 
-      // graddif = grad - gradold, Mgraddif = Mgrad - Mgradold
-      mju_sub(ctx.graddif, ctx.grad, ctx.gradold, nv);
-      mju_sub(ctx.Mgraddif, ctx.Mgrad, ctx.Mgradold, nv);
+    // save pre-shift state (matches ctx.L / ctx.Lcone), then shift Jaref in-place
+    mju_copyInt(oldstate, ctx.efc_state, nefc);
+    int old_ncone = ctx.ncone;
+    for (int i=0; i < nefc; i++) {
+      mjtNum ds = prox_new[i] - prox_shift[i];
+      if (ds) {
+        ctx.Jaref[i] -= ds;
+      }
+    }
+    shift_pending = 1;
 
-      // compute d'*y; restart to steepest descent if conjugacy is lost
-      d_dot_y = mju_dot(ctx.search, ctx.graddif, nv);
-      if (d_dot_y < mjMINVAL) {
-        beta = 0;
+    // update forces and gradient; use linearized predictor when sticking rows leave QUADRATIC
+    PrimalUpdateConstraint(&ctx);
+    PrimalUpdateGrad(&ctx);
+    flg_gradient = scale*mju_norm(ctx.grad, nv) < inner_tol;
+    used_pred = 0;
+
+    if (flg_Newton && flg_hessian_ready && !flg_gradient &&
+        primalProxPredict(&ctx, oldstate, old_ncone)) {
+      flg_done = 0;
+      used_pred = 1;
+    } else if (flg_Newton) {
+      if (!flg_hessian_ready) {
+        primalInitNewton(m, d, &ctx, &flg_Newton, &flg_hessian_ready, &flg_done,
+                         /*flg_gap=*/0, flg_gradient, /*flg_mgrad_ready=*/0, inner_tol);
       } else {
-        // compute remaining inner products for the HZ formula
-        y_dot_My = mju_dot(ctx.graddif, ctx.Mgraddif, nv);
-        y_dot_Mgrad = mju_dot(ctx.graddif, ctx.Mgrad, nv);
-        d_dot_grad = mju_dot(ctx.search, ctx.grad, nv);
-
-        // primary Hager-Zhang beta coefficient
-        beta_hz = (y_dot_Mgrad - 2*(y_dot_My/d_dot_y)*d_dot_grad) / d_dot_y;
-
-        // dynamic truncation threshold to ensure d is not orthogonal to grad
-        d_norm = mju_norm(ctx.search, nv);
-        grad_norm = mju_norm(ctx.grad, nv);
-        eta_k = -1.0 / mju_max(mjMINVAL, d_norm * mju_min(eta, grad_norm));
-
-        // apply lower bound
-        beta = mju_max(eta_k, beta_hz);
+        HessianIncremental(d, &ctx, oldstate);
+        PrimalUpdateMgrad(&ctx, /*flg_Newton=*/1);
+        flg_done = flg_gradient &&
+                   mju_max(0, scale*mju_dot(ctx.grad, ctx.Mgrad, nv)/2) < inner_tol;
       }
-#else
-      // Polak-Ribiere-Plus conjugate direction update
-      mju_sub(ctx.Mgraddif, ctx.Mgrad, ctx.Mgradold, nv);
-      beta = mju_dot(ctx.grad, ctx.Mgraddif, nv) /
-             mju_max(mjMINVAL, mju_dot(ctx.gradold, ctx.Mgradold, nv));
-
-      // reset if negative
-      if (beta < 0) {
-        beta = 0;
+      if (!flg_done) {
+        mju_scl(ctx.search, ctx.Mgrad, -1, nv);
       }
-#endif
+    } else {
+      PrimalUpdateMgrad(&ctx, /*flg_Newton=*/0);
+      flg_gap = mju_max(0, scale*mju_dot(ctx.grad, ctx.Mgrad, nv)/2) < inner_tol;
+      flg_done = flg_gap && (!ctx.flg_metric || flg_gradient);
+      if (!flg_done) {
+        mju_scl(ctx.search, ctx.Mgrad, -1, nv);
+      }
+    }
 
-      // update
-      for (int i=0; i < nv; i++) {
-        ctx.search[i] = -ctx.Mgrad[i] + beta*ctx.search[i];
+    // if shifted state already satisfies a relaxed inner_tol, re-check at full opt.tolerance
+    if (flg_done && inner_tol > m->opt.tolerance) {
+      inner_tol = m->opt.tolerance;
+      flg_gradient = scale*mju_norm(ctx.grad, nv) < inner_tol;
+      if (flg_Newton && flg_hessian_ready) {
+        flg_done = flg_gradient &&
+                   mju_max(0, scale*mju_dot(ctx.grad, ctx.Mgrad, nv)/2) < inner_tol;
+      } else {
+        flg_gap = mju_max(0, scale*mju_dot(ctx.grad, ctx.Mgrad, nv)/2) < inner_tol;
+        flg_done = flg_gap && (!(flg_Newton || ctx.flg_metric) || flg_gradient);
+        if (!flg_done && flg_Newton && !flg_hessian_ready) {
+          primalInitNewton(m, d, &ctx, &flg_Newton, &flg_hessian_ready, &flg_done,
+                           flg_gap, flg_gradient, /*flg_mgrad_ready=*/1, inner_tol);
+        }
+      }
+      if (!flg_done) {
+        mju_scl(ctx.search, ctx.Mgrad, -1, nv);
       }
     }
   }
@@ -5614,10 +6599,10 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
     int island_stat = island < 0 ? 0 : island;
 
     // update solver iterations
-    d->solver_niter[island_stat] += iter;
+    d->solver_niter[island_stat] += total_iter;
 
-    // set solver_nnz; if the certificate fired, no Hessian was built: report Jacobian nnz
-    if (flg_Newton && !flg_certificate) {
+    // set solver_nnz; if Hessian was never built, report Jacobian nnz
+    if (flg_Newton && flg_hessian_ready) {
       if (mj_isSparse(m)) {
         // two L factors if Lcone is present
         int num_factors = 1 + (ctx.Lcone != NULL);
@@ -5635,24 +6620,25 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
 
 
 // CG entry point
-void mj_solCG(const mjModel* m, mjData* d, int maxiter) {
-  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/0);
+void mj_solCG(const mjModel* m, mjData* d, int maxiter, int flg_skip_smooth) {
+  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/0, flg_skip_smooth);
 }
 
 
 // CG entry point (one island)
-void mj_solCG_island(const mjModel* m, mjData* d, int island, int maxiter) {
-  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/0);
+void mj_solCG_island(const mjModel* m, mjData* d, int island, int maxiter, int flg_skip_smooth) {
+  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/0, flg_skip_smooth);
 }
 
 
 // Newton entry point
-void mj_solNewton(const mjModel* m, mjData* d, int maxiter) {
-  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/1);
+void mj_solNewton(const mjModel* m, mjData* d, int maxiter, int flg_skip_smooth) {
+  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/1, flg_skip_smooth);
 }
 
 
 // Newton entry point (one island)
-void mj_solNewton_island(const mjModel* m, mjData* d, int island, int maxiter) {
-  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/1);
+void mj_solNewton_island(const mjModel* m, mjData* d, int island, int maxiter,
+                         int flg_skip_smooth) {
+  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/1, flg_skip_smooth);
 }

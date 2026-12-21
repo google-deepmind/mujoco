@@ -151,7 +151,8 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsMaterials) {
     <mujoco model="physics materials test">
       <worldbody>
         <body name="test_body">
-          <geom name="geom_with_friction" type="sphere" size="1" friction="4 5 6"/>
+          <geom name="geom_with_friction" type="sphere" size="1"
+                friction="4 5 6" adhesion="0.05"/>
         </body>
       </worldbody>
     </mujoco>
@@ -183,6 +184,10 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsMaterials) {
       stage,
       "/physics_materials_test/PhysicsMaterials/"
       "geom_with_friction.mjc:rollingfriction");
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage,
+      "/physics_materials_test/PhysicsMaterials/"
+      "geom_with_friction.newton:contactAdhesion");
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestMaterials) {

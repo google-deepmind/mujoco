@@ -42,20 +42,24 @@ _WS_CLOSE_SESSION_FULL.
 
 import asyncio
 import collections
+import dataclasses
 import datetime
 import enum
 import functools
 import importlib
 import json
 import logging
+import math
 import os
 import pathlib
 import queue
+import re
 import socket
 import struct
 import sys
 import textwrap
 import threading
+import time
 from typing import Any, Awaitable, Callable, Protocol
 import urllib.parse
 import zlib
@@ -154,8 +158,6 @@ _SESSION_FULL_HTML = textwrap.dedent("""\
     </html>
     """).encode("utf-8")
 
-# Controller-only message prefix carrying the UI theme ("light", "dark", ...).
-_THEME_PREFIX = "theme="
 # Sent to the page whose control claim the controller slot is reserved for.
 _GRANT_MESSAGE = "grant"
 # Sent by the browser after applying each state payload (keep in sync:
@@ -185,6 +187,70 @@ _STATE_MAX_IN_FLIGHT = 8
 # most one frame in flight. The index tells the ack of the frame in flight from
 # a late ack of an older one, which must not release the next frame.
 _UI_ACK_PREFIX = "ui_ack="
+# Text message prefix on /ui for theme sync both ways ("light", "dark", ...).
+_THEME_PREFIX = "theme="
+# Text message prefix on /ui requesting a browser canvas screenshot:
+# "screenshot=<request_id>:<0|1>" where 1 includes the rendered UI.
+_SCREENSHOT_PREFIX = "screenshot="
+# Binary frame prefix and header on /ui for screenshots sent by the controller:
+# [4B magic "MJSC"][u32 request_id][u32 width][u32 height][u32 flags]
+# [f64 rendered_sim_time_seconds][payload] (28-byte fixed header).
+# A 0x0 uncompressed frame signals failure; its payload is an optional short
+# UTF-8 reason string.
+# As a little-endian uint32, "MJSC" (0x43534A4D) exceeds netui::kMaxMessageBytes
+# (16 MiB), so it cannot collide with a netui::MessageHeader::size prefix.
+SCREENSHOT_MAGIC = b"MJSC"
+SCREENSHOT_HEADER = struct.Struct("<4sIIIId")
+SCREENSHOT_FLAG_INCLUDE_UI = 1 << 0
+SCREENSHOT_FLAG_COMPRESSED = 1 << 1
+
+
+_KNOWN_SCREENSHOT_FLAGS = (
+    SCREENSHOT_FLAG_INCLUDE_UI | SCREENSHOT_FLAG_COMPRESSED
+)
+MAX_PENDING_SCREENSHOTS = 16
+SCREENSHOT_TIMEOUT_SEC = 10.0
+_MAX_SCREENSHOT_DIM = 1920
+# All undelivered uploads combined; matches the WebSocket max_size (2**26).
+_MAX_RETAINED_SCREENSHOT_BYTES = 64 * 1024 * 1024
+_MAX_SCREENSHOT_ERROR_BYTES = 256
+
+
+@dataclasses.dataclass(frozen=True)
+class ScreenshotPayload:
+  """Validated header and a read-only view of the browser's RGB upload."""
+
+  request_id: int
+  width: int
+  height: int
+  flags: int
+  # memoryview is not subscriptable at runtime on Python 3.11-3.13.
+  payload: memoryview  # pylint: disable=g-bare-generic
+  sim_time: float
+
+
+class ScreenshotErrorCode(enum.StrEnum):
+  """Reason ``WebServer.request_screenshot`` did not queue a capture."""
+
+  NO_CONTROLLER = "no_controller"
+  CONTROLLER_CHANGED = "controller_changed"
+  QUEUE_FULL = "queue_full"
+
+
+@dataclasses.dataclass(frozen=True)
+class ScreenshotError:
+  """A capture that failed before the viewer could decode it."""
+
+  request_id: int
+  error: str
+
+
+@dataclasses.dataclass
+class _ScreenshotRequest:
+  include_ui: bool
+  deadline: float
+  sent: bool = False
+
 
 # A lost ack must not stall a stream forever; after this long the next payload
 # is sent unacked, and so is the next UI frame if the page still sends input
@@ -623,14 +689,29 @@ def _run_server(
 
       GET /model?crc32=N[&total_bytes|&offset_bytes=X&size_bytes=Y]
 
+    Per-sim model fields of a batched simulation (see batch.py), fetched when
+    the fields sequence in a state payload changes:
+
+      GET /model?batch_fields  -> packed fields, or 404 when there are none
+
     Args:
       query_string: The request's query string, possibly empty.
 
     Returns:
       The HTTP response.
     """
-    # total_bytes is a bare flag: keep blank values so it survives parsing.
+    # total_bytes and batch_fields are bare flags: keep blank values so they
+    # survive parsing alongside query parameters like sid.
     params = urllib.parse.parse_qs(query_string, keep_blank_values=True)
+    if "batch_fields" in params:
+      fields = server.batch_fields  # Snapshot: update_batch_fields() races.
+      if not fields:
+        return Response(404, "Not Found", Headers(), b"no batch fields\n")
+      headers = _http_headers(
+          "application/octet-stream", len(fields), cacheable=False
+      )
+      return Response(200, "OK", headers, fields)
+
     if "crc32" in params:
       try:
         mjb_data = server.cached_model(int(params["crc32"][0]))
@@ -712,10 +793,27 @@ def _run_server(
 
     with open(full, "rb") as f:
       body = f.read()
+    # Inline web_client_page.js when serving index.html so page load avoids an
+    # extra serial script round trip and remains compatible with reverse proxies
+    # that only rewrite favicon.ico and web_client.js URLs.
+    page_script_tag = b'<script src="web_client_page.js"></script>'
+    if os.path.basename(rel) == "index.html" and page_script_tag in body:
+      page_js_path = os.path.join(os.path.dirname(full), "web_client_page.js")
+      if os.path.isfile(page_js_path):
+        with open(page_js_path, "rb") as page_f:
+          page_js = re.sub(
+              rb"</script", rb"<\\/script", page_f.read(), flags=re.IGNORECASE
+          )
+        body = body.replace(
+            page_script_tag, b"<script>\n" + page_js + b"\n</script>", 1
+        )
     content_type = _CONTENT_TYPES.get(
         os.path.splitext(full)[1], "application/octet-stream"
     )
-    cacheable = not rel.endswith("index.html")
+    cacheable = os.path.basename(rel) not in (
+        "index.html",
+        "web_client_page.js",
+    )
     return Response(
         200,
         "OK",
@@ -895,12 +993,6 @@ def _run_server(
             await grant_next()
       elif text == _SessionMessage.HEARTBEAT:
         pass  # last_heartbeat is updated for every message.
-      elif text.startswith(_THEME_PREFIX):
-        if sid != controller_sid:
-          return  # Only the controller drives the remote UI.
-        theme = text[len(_THEME_PREFIX) :]
-        if theme in _THEMES:
-          server.set_theme(theme)
 
     async def enforce_activity() -> None:
       """Releases a silent controller when someone waits; kicks silent tabs."""
@@ -994,6 +1086,11 @@ def _run_server(
           control_queue.remove(sid)
         active_ui_ws = ws
         controller_sid = sid
+        ui_session_gen = server._begin_ui_session()  # pylint: disable=protected-access
+        # Push Studio's active theme to the connecting controller.
+        sent_theme = server._current_theme()  # pylint: disable=protected-access
+        if sent_theme is not None:
+          await ws.send(f"{_THEME_PREFIX}{sent_theme}")
         last_controller_input[0] = loop_time()
         await broadcast_roster()
         logger.debug("[UiStream] Session started.")
@@ -1007,7 +1104,7 @@ def _run_server(
         frame_sent_ack = ""  # The browser's ack of that frame.
 
         async def send_frames() -> None:
-          nonlocal frame_sent_at, frame_sent_ack
+          nonlocal frame_sent_at, frame_sent_ack, sent_theme
           while True:
             await ui_frame_ready.wait()
             try:
@@ -1022,6 +1119,16 @@ def _run_server(
               if last_controller_input[0] <= frame_sent_at:
                 continue
             ui_frame_ready.clear()
+            theme = server._current_theme()  # pylint: disable=protected-access
+            if theme is not None and theme != sent_theme:
+              sent_theme = theme
+              await ws.send(f"{_THEME_PREFIX}{theme}")
+            for req_id, include_ui in server._take_screenshot_requests(  # pylint: disable=protected-access
+                session_gen=ui_session_gen
+            ):
+              await ws.send(
+                  f"{_SCREENSHOT_PREFIX}{req_id}:{1 if include_ui else 0}"
+              )
             messages = ui.take_messages()
             if messages:  # Ends with a frame (textures, if any, go first).
               frame_acked.clear()
@@ -1031,12 +1138,21 @@ def _run_server(
               await ws.send(message)
 
         async def receive_input() -> None:
+          nonlocal sent_theme
           async for message in ws:
             if isinstance(message, bytes):
-              last_controller_input[0] = loop_time()
-              ui.push_input(message)
+              if message.startswith(SCREENSHOT_MAGIC):
+                server._put_screenshot(message, session_gen=ui_session_gen)  # pylint: disable=protected-access
+              else:
+                last_controller_input[0] = loop_time()
+                ui.push_input(message)
             elif message == frame_sent_ack:  # Not a late ack of an older one.
               frame_acked.set()
+            elif message.startswith(_THEME_PREFIX):
+              theme = message[len(_THEME_PREFIX) :]
+              if theme in _THEMES:
+                sent_theme = theme
+                server._set_incoming_theme(theme)  # pylint: disable=protected-access
 
         done, pending = await asyncio.wait(
             [
@@ -1056,9 +1172,12 @@ def _run_server(
         was_claiming = claiming_ui_ws is ws
         if was_claiming:
           claiming_ui_ws = None
+        was_active = active_ui_ws is ws
+        if was_active:
+          server._end_ui_session()  # pylint: disable=protected-access
         if session_started:
           ui.end_session()
-        if active_ui_ws is ws:
+        if was_active:
           active_ui_ws = None
           controller_sid = None
           await grant_next()
@@ -1497,6 +1616,9 @@ class WebServer:
     self.static_files_dir = static_files_dir or _find_static_files_dir()
     self.mjb_data = mjb_data
     self.max_spectators = max_spectators
+    # The per-simulation model fields of a batched simulation, served at
+    # /model?batch_fields; see update_batch_fields().
+    self.batch_fields: bytes | None = None
 
     # Dropped-file bytes travel from the server thread back to the viewer thread
     # through this queue.
@@ -1509,7 +1631,16 @@ class WebServer:
     self._viewer_count: int = 0
     self._wake_state_streams: Callable[[], Any] | None = None
     self._client_camera: bytes | None = None
-    self._pending_theme: str | None = None
+    self._theme: str | None = None  # Active UI theme (pushed to /ui)
+    self._incoming_theme: str | None = None  # Browser pick waiting for viewer
+    self._ui_session_gen: int = 0
+    self._ui_controller_active: bool = False
+    self._next_screenshot_id: int = 1
+    # Replace a request with its image or error without changing dict order.
+    # This preserves capture order even when replies arrive out of order.
+    self._screenshots: dict[
+        int, _ScreenshotRequest | ScreenshotPayload | ScreenshotError
+    ] = {}
 
     # Model bundles by crc32 (see _serve_model), least recently used first,
     # including the current model. add_model() announces bundles browsers may
@@ -1684,17 +1815,197 @@ class WebServer:
       items = self._prefetch_items()
     return _PREFETCH_PREFIX + ",".join(f"{c}:{n}" for c, n in items)
 
-  def set_theme(self, theme: str) -> None:
+  def _set_incoming_theme(self, theme: str) -> None:
     """Records a UI theme picked by the controller browser."""
     with self._state_lock:
-      self._pending_theme = theme
+      self._theme = theme
+      self._incoming_theme = theme
 
   def pop_theme(self) -> str | None:
     """Returns and clears any UI theme picked by the controller browser."""
     with self._state_lock:
-      theme = self._pending_theme
-      self._pending_theme = None
+      theme = self._incoming_theme
+      self._incoming_theme = None
       return theme
+
+  def send_theme(self, theme: str) -> None:
+    """Sets Studio's active theme and wakes /ui to push it to the controller."""
+    if theme not in _THEMES:
+      raise ValueError(f"Unknown theme: {theme!r}")
+    with self._state_lock:
+      self._theme = theme
+      self._incoming_theme = None
+    self.notify_ui_frame()
+
+  def _current_theme(self) -> str | None:
+    """Returns Studio's active UI theme, or None before one has been set."""
+    with self._state_lock:
+      return self._theme
+
+  @property
+  def ui_session_generation(self) -> int:
+    """Changes on both connection and disconnection, even between frames."""
+    with self._state_lock:
+      return self._ui_session_gen
+
+  def _begin_ui_session(self) -> int:
+    with self._state_lock:
+      self._ui_session_gen += 1
+      self._ui_controller_active = True
+      return self._ui_session_gen
+
+  def _end_ui_session(self) -> None:
+    with self._state_lock:
+      self._ui_controller_active = False
+      self._ui_session_gen += 1
+
+      # Release even uploaded images that the viewer hasn't claimed yet.
+      for req_id, item in self._screenshots.items():
+        if not isinstance(item, ScreenshotError):
+          self._screenshots[req_id] = ScreenshotError(
+              req_id, "Browser disconnected before capture completed."
+          )
+
+  def request_screenshot(
+      self, *, include_ui: bool = False, session_gen: int
+  ) -> int | ScreenshotErrorCode:
+    """Queues a capture if ``session_gen`` still matches the active session."""
+    with self._state_lock:
+      if not self._ui_controller_active:
+        return ScreenshotErrorCode.NO_CONTROLLER
+      if session_gen != self._ui_session_gen:
+        return ScreenshotErrorCode.CONTROLLER_CHANGED
+      if len(self._screenshots) >= MAX_PENDING_SCREENSHOTS:
+        return ScreenshotErrorCode.QUEUE_FULL
+
+      # IDs are positive uint32 values on the wire. Skip any still in use.
+      req_id = self._next_screenshot_id
+      while req_id in self._screenshots:
+        req_id = (req_id % 0xFFFFFFFF) + 1
+      self._next_screenshot_id = (req_id % 0xFFFFFFFF) + 1
+      self._screenshots[req_id] = _ScreenshotRequest(
+          include_ui=include_ui,
+          deadline=time.monotonic() + SCREENSHOT_TIMEOUT_SEC,
+      )
+    self.notify_ui_frame()
+    return req_id
+
+  def _take_screenshot_requests(
+      self, *, session_gen: int
+  ) -> list[tuple[int, bool]]:
+    """Claims queued requests for this connection to send outside the lock."""
+    with self._state_lock:
+      if not self._screenshots or session_gen != self._ui_session_gen:
+        return []
+      now = time.monotonic()
+      requests = []
+      for req_id, request in self._screenshots.items():
+        if not isinstance(request, _ScreenshotRequest):
+          continue
+        if request.sent or now >= request.deadline:
+          continue
+        request.sent = True
+        requests.append((req_id, request.include_ui))
+      return requests
+
+  def _put_screenshot(self, message: bytes, *, session_gen: int) -> None:
+    """Accepts at most one timely upload for a sent request on this socket."""
+    if len(message) < SCREENSHOT_HEADER.size:
+      logger.warning("Ignoring truncated MJSC frame (%d bytes).", len(message))
+      return
+    magic, req_id, width, height, flags, sim_time = (
+        SCREENSHOT_HEADER.unpack_from(message)
+    )
+    if magic != SCREENSHOT_MAGIC:
+      logger.warning(
+          "Ignoring screenshot frame with unexpected magic %r.", magic
+      )
+      return
+    with self._state_lock:
+      # Leave late uploads unanswered so the next drain reports the timeout.
+      request = self._screenshots.get(req_id)
+      if (
+          session_gen != self._ui_session_gen
+          or not isinstance(request, _ScreenshotRequest)
+          or not request.sent
+          or time.monotonic() >= request.deadline
+      ):
+        return
+
+      # Validate before retaining the frame. Only the viewer decompresses it.
+      size = len(message) - SCREENSHOT_HEADER.size
+      expected = width * height * 3
+      if flags & ~_KNOWN_SCREENSHOT_FLAGS:
+        error = "Invalid screenshot flags."
+      elif width == 0 and height == 0:
+        error = "Browser failed to capture screenshot."
+        if (
+            not (flags & SCREENSHOT_FLAG_COMPRESSED)
+            and 0 < size <= _MAX_SCREENSHOT_ERROR_BYTES
+        ):
+          raw_reason = message[SCREENSHOT_HEADER.size :].decode(
+              "utf-8", errors="replace"
+          )
+          reason = "".join(
+              ch if ch.isprintable() else " " for ch in raw_reason
+          ).strip()
+          if reason:
+            error = reason
+      elif not math.isfinite(sim_time):
+        error = "Invalid screenshot simulation time."
+      elif min(width, height) == 0 or max(width, height) > _MAX_SCREENSHOT_DIM:
+        error = f"Invalid screenshot dimensions ({width}x{height})."
+      elif bool(flags & SCREENSHOT_FLAG_INCLUDE_UI) != request.include_ui:
+        error = "Screenshot mode did not match request."
+      elif not (flags & SCREENSHOT_FLAG_COMPRESSED) and size != expected:
+        error = f"Screenshot has {size} bytes (expected {expected})."
+      else:
+        # At most 16 slots: count their bytes here rather than on every exit.
+        retained = sum(
+            len(item.payload)
+            for item in self._screenshots.values()
+            if isinstance(item, ScreenshotPayload)
+        )
+        if retained + size <= _MAX_RETAINED_SCREENSHOT_BYTES:
+          self._screenshots[req_id] = ScreenshotPayload(
+              request_id=req_id,
+              width=width,
+              height=height,
+              flags=flags,
+              payload=memoryview(message)[SCREENSHOT_HEADER.size :],
+              sim_time=sim_time,
+          )
+          return
+        error = "Screenshot buffer limit exceeded."
+      self._screenshots[req_id] = ScreenshotError(req_id, error)
+
+  def drain_screenshot_results(
+      self,
+  ) -> list[ScreenshotPayload | ScreenshotError]:
+    """Claims completed captures before the viewer calls any plugin.
+
+    Returns:
+      Images in request order and errors as soon as they are known.
+    """
+    with self._state_lock:
+      if not self._screenshots:
+        return []
+      now = time.monotonic()
+      results: list[ScreenshotPayload | ScreenshotError] = []
+      blocked = False
+      for req_id, result in self._screenshots.items():
+        if isinstance(result, _ScreenshotRequest):
+          if now < result.deadline:
+            blocked = True
+            continue
+          result = ScreenshotError(req_id, "Screenshot capture timed out.")
+
+        # A missing frame delays later images, not errors or their cleanup.
+        if not blocked or isinstance(result, ScreenshotError):
+          results.append(result)
+      for result in results:
+        del self._screenshots[result.request_id]
+      return results
 
   def set_client_camera(self, camera: bytes) -> None:
     """Records the latest camera sent by the controlling browser."""
@@ -1706,6 +2017,17 @@ class WebServer:
     with self._state_lock:
       camera, self._client_camera = self._client_camera, None
     return camera
+
+  def update_batch_fields(self, fields: bytes | None) -> None:
+    """Swaps the per-simulation model fields served at /model?batch_fields.
+
+    Called from the viewer thread whenever they change.
+
+    Args:
+      fields: The packed fields (`state_payload.pack_batch_model_fields`), or
+        None to remove them.
+    """
+    self.batch_fields = fields
 
   def start(self) -> None:
     """Starts the server on a background daemon thread."""
@@ -1747,3 +2069,6 @@ class WebServer:
     if self._thread is not None:
       self._thread.join(timeout=5.0)
       self._thread = None
+    with self._state_lock:
+      self._ui_controller_active = False
+      self._screenshots.clear()

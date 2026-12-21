@@ -40,7 +40,7 @@ public class MujocoBinaryRetriever {
           if (AssetDatabase.LoadMainAssetAtPath(mujocoPath + "/mujoco.dylib") == null) {
             TryImportNativeLibrary(
                 "/Applications/MuJoCo.app/Contents/Frameworks" +
-                "/mujoco.framework/Versions/Current/libmujoco.4.1.1.dylib",
+                "/mujoco.framework/Versions/Current/libmujoco.4.2.1.dylib",
                 resolvedPath,
                 "mujoco.dylib");
           }
@@ -48,7 +48,7 @@ public class MujocoBinaryRetriever {
           if (AssetDatabase.LoadMainAssetAtPath(mujocoPath + "/libmujoco.so") == null) {
             TryImportNativeLibrary(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) +
-                "/.mujoco/mujoco-4.1.1/lib/libmujoco.so.4.1.1",
+                "/.mujoco/mujoco-4.2.1/lib/libmujoco.so.4.2.1",
                 resolvedPath,
                 "libmujoco.so");
           }

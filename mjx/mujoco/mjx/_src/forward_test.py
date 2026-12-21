@@ -400,7 +400,276 @@ class ForwardTest(parameterized.TestCase):
     # env 1: done=False -> s -> qpos=1.0
     np.testing.assert_allclose(merged.qpos, jp.array([[2.0], [1.0]]))
 
+  def test_sensor_acc_no_constraints(self):
+    """Tests mjx.forward and mjx.step update stage-acc sensors with nefc=0."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 -9.81" timestep="0.002">
+          <flag contact="disable"/>
+        </option>
+        <worldbody>
+          <body name="b" pos="0 0 1">
+            <joint name="j" type="slide" axis="0 0 1"/>
+            <geom name="g" type="sphere" size="0.1" mass="2"/>
+            <site name="s" pos="0 0 0" size="0.1"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor name="act" joint="j" gear="1"/>
+        </actuator>
+        <sensor>
+          <accelerometer site="s"/>
+          <force site="s"/>
+          <torque site="s"/>
+          <framelinacc objtype="body" objname="b"/>
+          <actuatorfrc actuator="act"/>
+          <jointactuatorfrc joint="j"/>
+          <touch site="s"/>
+          <contact data="found force" num="1"/>
+        </sensor>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.ctrl[0] = 7.0
+    mx = mjx.put_model(m)
+    dx0 = mjx.make_data(mx).replace(
+        ctrl=jp.array([7.0]),
+        sensordata=jp.full(m.nsensordata, 99.0),
+    )
+    self.assertEqual(dx0._impl.efc_J.size, 0)
 
+    mujoco.mj_forward(m, d)
+    dx_fwd = jax.jit(mjx.forward)(mx, dx0)
+    np.testing.assert_allclose(dx_fwd.sensordata, d.sensordata, atol=1e-4)
+
+    mujoco.mj_step(m, d)
+    dx_step = jax.jit(mjx.step)(mx, dx0)
+    np.testing.assert_allclose(dx_step.sensordata, d.sensordata, atol=1e-4)
+
+    # Colliding geoms + connect/weld with constraint or equality disabled
+    eq_xml = """
+      <mujoco>
+        <option gravity="0 0 -9.81" timestep="0.002">
+          <flag {flag}="disable"/>
+        </option>
+        <worldbody>
+          <geom name="floor" type="plane" size="1 1 0.1"/>
+          <body name="b1" pos="0 0 0.05">
+            <joint name="j1" type="slide" axis="0 0 1"/>
+            <geom name="g1" type="sphere" size="0.1" mass="2"/>
+            <site name="s1" pos="0 0 0" size="0.1"/>
+          </body>
+          <body name="b2" pos="0.5 0 0.5">
+            <joint name="j2" type="slide" axis="0 0 1"/>
+            <geom name="g2" type="sphere" size="0.1" mass="1"/>
+          </body>
+        </worldbody>
+        <equality>
+          <connect body1="b1" anchor="0 0 0"/>
+          <weld body1="b2"/>
+        </equality>
+        <actuator>
+          <motor name="act" joint="j1" gear="1"/>
+        </actuator>
+        <sensor>
+          <accelerometer site="s1"/>
+          <force site="s1"/>
+          <torque site="s1"/>
+          <framelinacc objtype="body" objname="b1"/>
+          <frameangacc objtype="body" objname="b1"/>
+          <actuatorfrc actuator="act"/>
+          <touch site="s1"/>
+          <contact data="found force" num="1"/>
+        </sensor>
+      </mujoco>
+    """
+    for flag in ('constraint', 'equality'):
+      m_d = mujoco.MjModel.from_xml_string(eq_xml.format(flag=flag))
+      d_d = mujoco.MjData(m_d)
+      d_d.ctrl[0] = 5.0
+      mujoco.mj_forward(m_d, d_d)
+      mx_d = mjx.put_model(m_d)
+      dx_d = mjx.make_data(mx_d).replace(
+          ctrl=jp.array([5.0]),
+          sensordata=jp.full(m_d.nsensordata, 99.0),
+      )
+      dx_out = jax.jit(mjx.forward)(mx_d, dx_d)
+      if flag == 'constraint':
+        self.assertEqual(dx_out._impl.ncon, 0)
+        self.assertEqual(dx_out._impl.efc_J.size, 0)
+        d_got = mjx.get_data(m_d, dx_out)
+        self.assertEqual(d_got.ncon, 0)
+        self.assertEqual(d_got.nefc, 0)
+      np.testing.assert_allclose(
+          dx_out.sensordata, d_d.sensordata, atol=1e-3, rtol=1e-3
+      )
+
+  def test_implicitfast_cross_branch_tendon_dense_vs_c(self):
+    """Documents intentional MJX-vs-C diff on cross-branch damping."""
+    xml = """
+    <mujoco>
+      <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>
+      <worldbody>
+        <body pos="0 0 1">
+          <joint type="slide" axis="0 0 1"/>
+          <geom size=".05" mass="1"/>
+          <site name="s0"/>
+        </body>
+        <body pos="0 0 2">
+          <joint type="slide" axis="0 0 1"/>
+          <geom size=".05" mass="1"/>
+          <site name="s1"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial damping="100"><site site="s0"/><site site="s1"/></spatial>
+      </tendon>
+    </mujoco>"""
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    d.qvel[:] = [-1.0, 1.0]
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+    dx_next = jax.jit(mjx.step)(mx, dx)
+    mujoco.mj_step(m, d)
+    # Both conserve center-of-mass momentum (g = -9.81 exactly):
+    h, b = m.opt.timestep, 100.0
+    np.testing.assert_allclose(0.5 * d.qvel.sum() / h, -9.81, atol=1e-10)
+    np.testing.assert_allclose(
+        0.5 * float(dx_next.qvel.sum()) / h, -9.81, atol=1e-4
+    )
+    # Relative mode: C is explicit (1 - 2*h*b), MJX is dense 1/(1 + 2*h*b).
+    np.testing.assert_allclose(
+        d.qvel[1] - d.qvel[0], 2.0 * (1.0 - 2.0 * h * b), atol=1e-10
+    )
+    np.testing.assert_allclose(
+        float(dx_next.qvel[1] - dx_next.qvel[0]),
+        2.0 / (1.0 + 2.0 * h * b),
+        atol=1e-5,
+    )
+
+  @parameterized.parameters(
+      mujoco.mjtIntegrator.mjINT_EULER,
+      mujoco.mjtIntegrator.mjINT_IMPLICITFAST,
+      mujoco.mjtIntegrator.mjINT_RK4,
+  )
+  def test_capstan_step(self, integrator):
+    """Tests multi-step capstan hold/slip rollout parity with MuJoCo C."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option timestep="0.002" gravity="0 0 -10" iterations="100"
+                tolerance="1e-10"/>
+        <worldbody>
+          <body pos="-1 0 0">
+            <joint type="slide" axis="0 0 -1"/>
+            <geom size="0.05" mass="1.0"/>
+            <site name="s0" pos="0 0 0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <body pos="1 0 0">
+            <joint type="slide" axis="0 0 -1"/>
+            <geom size="0.05" mass="3.0"/>
+            <site name="s1" pos="0 0 0"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial stiffness="2000" damping="10" springlength="2.8"
+                   solreffriction="0.004 1"
+                   solimpfriction="0.99 0.999 0.0001">
+            <site site="s0"/>
+            <site site="peg" capstan="0.5"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    m.opt.integrator = integrator
+    d = mujoco.MjData(m)
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+    step_fn = jax.jit(mjx.step)
+    for _ in range(25):
+      mujoco.mj_step(m, d)
+      dx = step_fn(mx, dx)
+    _assert_attr_eq(d, dx, 'qpos', tol=2e-3)
+    _assert_attr_eq(d, dx, 'qvel', tol=5e-3)
+
+  @parameterized.named_parameters(
+      (
+          'site',
+          """
+          <mujoco>
+            <option gravity="0 0 -10" iterations="1"/>
+            <worldbody>
+              <body pos="-1 0 0">
+                <joint type="slide" axis="0 0 -1"/>
+                <geom size="0.05" mass="1"/>
+                <site name="s0"/>
+              </body>
+              <site name="p1" pos="-0.3 0 0.8"/>
+              <site name="p2" pos="0.3 0 0.8"/>
+              <body pos="1 0 0">
+                <joint type="slide" axis="0 0 -1"/>
+                <geom size="0.05" mass="2.5"/>
+                <site name="s1"/>
+              </body>
+            </worldbody>
+            <tendon>
+              <spatial stiffness="500" springlength="2.0">
+                <site site="s0"/>
+                <site site="p1" capstan="0.4"/>
+                <site site="p2" capstan="0.3"/>
+                <site site="s1"/>
+              </spatial>
+            </tendon>
+          </mujoco>
+          """,
+      ),
+      (
+          'geom',
+          """
+          <mujoco>
+            <option gravity="0 0 -10" iterations="1"/>
+            <worldbody>
+              <body pos="-0.8 -0.3 0">
+                <joint type="slide" axis="0 -1 0"/>
+                <geom size="0.04" mass="1"/>
+                <site name="s0"/>
+              </body>
+              <body pos="0 0.2 0">
+                <joint type="hinge" axis="0 0 1"/>
+                <geom name="cyl" type="cylinder" size="0.12 0.2" mass="1"/>
+              </body>
+              <site name="side" pos="0 0.5 0"/>
+              <body pos="0.8 -0.3 0">
+                <joint type="slide" axis="0 -1 0"/>
+                <geom size="0.04" mass="2.5"/>
+                <site name="s1"/>
+              </body>
+            </worldbody>
+            <tendon>
+              <spatial stiffness="500" springlength="1.5">
+                <site site="s0"/>
+                <geom geom="cyl" sidesite="side" capstan="0.4"/>
+                <site site="s1"/>
+              </spatial>
+            </tendon>
+          </mujoco>
+          """,
+      ),
+  )
+  def test_capstan_grad_one_iter(self, xml):
+    """Reverse-mode grad through 1-iteration Newton step with capstan."""
+    m = mujoco.MjModel.from_xml_string(xml)
+    mx = mjx.put_model(m)
+    dx = mjx.make_data(m)
+
+    def loss(qpos):
+      dn = mjx.step(mx, dx.replace(qpos=qpos))
+      return jp.sum(dn.qvel * dn.qvel)
+
+    g = jax.jit(jax.grad(loss))(dx.qpos)
+    self.assertTrue(np.all(np.isfinite(g)))
 
 
 class ActuatorTest(parameterized.TestCase):

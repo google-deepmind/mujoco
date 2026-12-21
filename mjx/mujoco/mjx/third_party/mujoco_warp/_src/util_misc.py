@@ -30,6 +30,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import TendonType
 from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType
 from mujoco.mjx.third_party.mujoco_warp._src.types import WrapType
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec10
+from mujoco.mjx.third_party.mujoco_warp._src.types import vec12
 
 
 @wp.func
@@ -415,10 +416,10 @@ def wrap_inside(
 
 
 @wp.func
-def wrap(
+def wrap_geom(
   x0: wp.vec3, x1: wp.vec3, pos: wp.vec3, mat: wp.mat33, radius: float, geomtype: int, side: wp.vec3
-) -> Tuple[float, wp.vec3, wp.vec3]:
-  """Wrap tendons around spheres and cylinders.
+) -> Tuple[float, wp.vec3, wp.vec3, float]:
+  """Wrap tendons around spheres and cylinders, also returning the geodesic turning angle.
 
   Args:
     x0: 3D endpoint.
@@ -430,11 +431,12 @@ def wrap(
     side: 3D position for sidesite, no side point: wp.vec3(MJ_MAXVAL).
 
   Returns:
-    Length of circular wrap else -1.0 if no wrap, pair of 3D wrap points.
+    Length of wrap (-1.0 if no wrap), pair of 3D wrap points, and turning angle
+    (-1.0 if none/zero wrap).
   """
   # check object type
   if geomtype != WrapType.SPHERE and geomtype != WrapType.CYLINDER:
-    return MJ_MAXVAL, wp.vec3(MJ_MAXVAL), wp.vec3(MJ_MAXVAL)
+    return MJ_MAXVAL, wp.vec3(MJ_MAXVAL), wp.vec3(MJ_MAXVAL), -1.0
 
   # map sites to wrap object's local frame
   matT = wp.transpose(mat)
@@ -443,7 +445,7 @@ def wrap(
 
   # too close to origin: return
   if (wp.norm_l2(p0) < MJ_MINVAL) or (wp.norm_l2(p1) < MJ_MINVAL):
-    return -1.0, wp.vec3(MJ_MAXVAL), wp.vec3(MJ_MAXVAL)
+    return -1.0, wp.vec3(MJ_MAXVAL), wp.vec3(MJ_MAXVAL), -1.0
 
   # construct 2D frame for circle wrap
   if geomtype == WrapType.SPHERE:
@@ -518,13 +520,14 @@ def wrap(
 
   # no wrap: return
   if wlen < 0.0:
-    return -1.0, wp.vec3(MJ_MAXVAL), wp.vec3(MJ_MAXVAL)
+    return -1.0, wp.vec3(MJ_MAXVAL), wp.vec3(MJ_MAXVAL), -1.0
 
   # reconstruct 3D points in local frame: res
   res0 = axis0 * pnt0[0] + axis1 * pnt0[1]
   res1 = axis0 * pnt1[0] + axis1 * pnt1[1]
 
   # cylinder: correct along z
+  theta = float(-1.0)
   if geomtype == WrapType.CYLINDER:
     # set vertical coordinates
     L0 = wp.sqrt((p0[0] - res0[0]) * (p0[0] - res0[0]) + (p0[1] - res0[1]) * (p0[1] - res0[1]))
@@ -532,14 +535,44 @@ def wrap(
     res0[2] = p0[2] + (p1[2] - p0[2]) * math.safe_div(L0, L0 + wlen + L1)
     res1[2] = p0[2] + (p1[2] - p0[2]) * math.safe_div(L0 + wlen, L0 + wlen + L1)
 
+    # geodesic turning angle delta_phi * cos(pitch) from local planar lengths
+    if wlen > 0.0:
+      if radius > MJ_MINVAL:
+        tot = L0 + wlen + L1
+        dz = p1[2] - p0[2]
+        adz = wp.abs(dz)
+        if adz <= tot:
+          s = dz / tot
+          cosg = 1.0 / wp.sqrt(1.0 + s * s)
+        else:
+          s = tot / adz
+          cosg = s / wp.sqrt(1.0 + s * s)
+        theta = (wlen / radius) * cosg
+      else:
+        theta = 0.0
+
     # correct wlen for height
     height = wp.abs(res1[2] - res0[2])
     wlen = wp.sqrt(wlen * wlen + height * height)
+  elif wlen > 0.0:
+    if radius > MJ_MINVAL:
+      theta = wlen / radius
+    else:
+      theta = 0.0
 
   # map back to global frame: wpnt
   wpnt0 = mat @ res0 + pos
   wpnt1 = mat @ res1 + pos
 
+  return wlen, wpnt0, wpnt1, theta
+
+
+@wp.func
+def wrap(
+  x0: wp.vec3, x1: wp.vec3, pos: wp.vec3, mat: wp.mat33, radius: float, geomtype: int, side: wp.vec3
+) -> Tuple[float, wp.vec3, wp.vec3]:
+  """Wrap tendons around spheres and cylinders."""
+  wlen, wpnt0, wpnt1, _ = wrap_geom(x0, x1, pos, mat, radius, geomtype, side)
   return wlen, wpnt0, wpnt1
 
 
@@ -562,6 +595,31 @@ def _chain_circle(end: wp.vec4, circle: wp.array[wp.vec3], m: int, i: int, r0: f
 def _sweep(c: wp.vec2, a: wp.vec2, b: wp.vec2) -> float:
   """Signed angle swept by the segment a -> b around c, in (-pi, pi]."""
   return _winding_angle(a - c, b - c)
+
+
+@wp.func
+def axis_frame(z: wp.vec3) -> wp.mat33:
+  """Builds an SO(3) frame whose z-axis is normalized z, spin-independent."""
+  z = wp.normalize(z)
+  b, c = math.orthogonals(z)
+  return wp.matrix_from_cols(b, c, z)
+
+
+@wp.func
+def _sweep_spool(c: wp.vec2, a: wp.vec2, b: wp.vec2, o0: int) -> float:
+  """Signed angle swept by a -> b around c, breaking antiparallel ties to side o0*pi."""
+  p = a - c
+  q = b - c
+  cross = p[0] * q[1] - p[1] * q[0]
+  dot = wp.dot(p, q)
+  ang = wp.atan2(cross, dot)
+  # 128 * FLT_EPSILON = 2^-16
+  if dot < 0.0 and wp.abs(cross) <= 1.52587890625e-5 * (-dot):
+    if o0 > 0 and ang < 0.0:
+      ang += 2.0 * wp.pi
+    elif o0 < 0 and ang > 0.0:
+      ang -= 2.0 * wp.pi
+  return ang
 
 
 @wp.func
@@ -877,7 +935,7 @@ def wrap_chain(
     circle: Circle centers and radii (m,).
     poly: Polyline: start point, sidesites projected onto their circles, end point (m + 2,).
     r0: Radius of the start circle that the path leaves, 0 for a start point.
-    o0: Orientation in which the path leaves the start circle (1: counterclockwise, -1: clockwise).
+    o0: Orientation leaving the start circle (1: CCW, -1: CW); if r0 == 0, resolves initial ties.
     pre_out: Prefix sums of polyline winding angles around each center (m * (m + 2),).
     orient_out: Local turn sign of the polyline at each sidesite, 0 if not touchable (m,).
     node_out: Scratch for the path nodes (2 * m + 2,).
@@ -897,7 +955,10 @@ def wrap_chain(
     w = float(0.0)
     pre_out[adr] = 0.0
     for q in range(m + 1):
-      w += _sweep(ck, poly[q], poly[q + 1])
+      if q == 0 and o0 != 0:
+        w += _sweep_spool(ck, poly[0], poly[1], o0)
+      else:
+        w += _sweep(ck, poly[q], poly[q + 1])
       pre_out[adr + q + 1] = w
 
   # touchable circles: positive radius, no endpoint inside, not contained in another circle
@@ -920,16 +981,19 @@ def wrap_chain(
     orient_out[k] = wp.where(keep, wp.where(turn > 0.0, 1, -1), 0)
 
   # shortest valid path, checked against all circles or only those it passes
-  npath = _chain_dp(end, circle, poly, pre_out, orient_out, m, r0, o0, True, node_out, tan_out, best_out, arg_out, path_out)
+  o0_start = wp.where(r0 > 0.0, o0, 0)
+  npath = _chain_dp(
+    end, circle, poly, pre_out, orient_out, m, r0, o0_start, True, node_out, tan_out, best_out, arg_out, path_out
+  )
   if npath == 0:
     npath = _chain_dp(
-      end, circle, poly, pre_out, orient_out, m, r0, o0, False, node_out, tan_out, best_out, arg_out, path_out
+      end, circle, poly, pre_out, orient_out, m, r0, o0_start, False, node_out, tan_out, best_out, arg_out, path_out
     )
   if npath > 0:
     return npath
 
   # no valid path (out-of-order geodesic or overlapping circles): touch all circles
-  path_out[0] = wp.vec2i(0, o0)
+  path_out[0] = wp.vec2i(0, o0_start)
   nall = int(1)
   for k in range(1, m + 1):
     o = orient_out[k - 1]
@@ -1003,7 +1067,8 @@ def wrap_spool(
   Returns:
     Length of wrap else -1.0 if no wrap, pair of 3D wrap points.
   """
-  # map sites to wrap object's local frame
+  # map sites to an axis-only frame, independent of spin around the cylinder axis
+  mat = axis_frame(mat[:, 2])
   matT = wp.transpose(mat)
   p0 = matT @ (x0 - pos)
   p1 = matT @ (x1 - pos)
@@ -1265,6 +1330,14 @@ def _sigmoid(x: float) -> float:
   # sigmoid f(x) = 6 * x^5 - 15 * x^4 + 10 * x^3
   # solution of f(0) = f'(0) = f''(0) = 0, f(1) = 1, f'(1) = f''(1) = 0
   return x * x * x * (3.0 * x * (2.0 * x - 5.0) + 10.0)
+
+
+@wp.func
+def actuator_disabled(disableactuator: int, group: int) -> bool:
+  """Returns True if the actuator group is disabled, matching mj_actuatorDisabled."""
+  if group < 0 or group > 30:
+    return False
+  return (disableactuator & (1 << group)) != 0
 
 
 @wp.func
@@ -1544,6 +1617,15 @@ def inside_geom(pos: wp.vec3, mat: wp.mat33, size: wp.vec3, geomtype: int, point
 
 
 @wp.func
+def equality_polynomial(data: vec12, x: float) -> tuple[float, float]:
+  """Returns a joint or tendon equality's polynomial value and slope."""
+  # Horner's method for polynomials
+  value = data[0] + x * (data[1] + x * (data[2] + x * (data[3] + x * data[4])))
+  slope = data[1] + x * (2.0 * data[2] + x * (3.0 * data[3] + x * 4.0 * data[4]))
+  return value, slope
+
+
+@wp.func
 def _poly_force(linear: float, poly: wp.vec2, x: float, flg_odd: int) -> float:
   x_val = wp.where(flg_odd == 1, wp.abs(x), x)
   res = linear
@@ -1738,7 +1820,7 @@ def tendon_damping_total(
 @wp.func
 def tendon_cable(
   # In:
-  tendon_type: int,
+  ttype: int,
   lower: float,
   upper: float,
   length: float,
@@ -1764,7 +1846,7 @@ def tendon_cable(
     dTdx: derivative of T w.r.t. tendon length
     dTdv: derivative of T w.r.t. tendon velocity
   """
-  is_cable = tendon_type == TendonType.SPATIAL and lower == 0.0 and upper > 0.0
+  is_cable = ttype == TendonType.SPATIAL and lower == 0.0 and upper > 0.0
   frc = float(0.0)
   frc_spring = float(0.0)
   frc_damper = float(0.0)
@@ -1814,6 +1896,76 @@ def tendon_cable(
       dTdv = T_D * _poly_force_deriv(damping, dpoly, velocity, 1)
 
   return is_cable, frc, frc_spring, frc_damper, dTdx, dTdv
+
+
+@wp.func
+def tendon_spring_damper(
+  # Model:
+  tendon_actuatorid: wp.array[int],
+  tendon_plasticadr: wp.array[int],
+  tendon_stiffness: wp.array2d[float],
+  tendon_stiffnesspoly: wp.array2d[wp.vec2],
+  tendon_damping: wp.array2d[float],
+  tendon_dampingpoly: wp.array2d[wp.vec2],
+  tendon_lengthspring: wp.array2d[wp.vec2],
+  actuator_trntype: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  actuator_damping: wp.array2d[float],
+  actuator_dampingpoly: wp.array2d[wp.vec2],
+  actuator_gear: wp.array2d[wp.spatial_vector],
+  # Data in:
+  plastic_in: wp.array2d[float],
+  ten_length_in: wp.array2d[float],
+  ten_velocity_in: wp.array2d[float],
+  # In:
+  worldid: int,
+  tenid: int,
+  ten_type: int,
+  dsbl_spring: bool,
+  dsbl_damper: bool,
+  frc: float,
+) -> float:
+  """Adds smooth tendon spring and damper forces (including cables) to frc."""
+  stiffness = tendon_stiffness[worldid % tendon_stiffness.shape[0], tenid]
+  spoly = tendon_stiffnesspoly[worldid % tendon_stiffnesspoly.shape[0], tenid]
+  damping, dpoly = tendon_damping_total(
+    tendon_actuatorid,
+    tendon_damping,
+    tendon_dampingpoly,
+    actuator_trntype,
+    actuator_trnid,
+    actuator_damping,
+    actuator_dampingpoly,
+    actuator_gear,
+    worldid,
+    tenid,
+  )
+  length = ten_length_in[worldid, tenid]
+  v = ten_velocity_in[worldid, tenid]
+  padr = tendon_plasticadr[tenid]
+  if padr >= 0:
+    lower = plastic_in[worldid, padr + 0]
+    upper = plastic_in[worldid, padr + 1]
+  else:
+    lengthspring = tendon_lengthspring[worldid % tendon_lengthspring.shape[0], tenid]
+    lower = lengthspring[0]
+    upper = lengthspring[1]
+
+  # cable: pull-only spring-damper (direct -T avoids -S + (S - T) cancellation)
+  is_cable, frc_cable, _, _, _, _ = tendon_cable(
+    ten_type, lower, upper, length, v, stiffness, spoly, damping, dpoly, dsbl_spring, dsbl_damper
+  )
+  if is_cable:
+    frc += frc_cable
+  else:
+    if not dsbl_spring:
+      if stiffness != 0.0 or spoly[0] != 0.0 or spoly[1] != 0.0:
+        x = wp.where(length > upper, length - upper, wp.where(length < lower, length - lower, 0.0))
+        frc += -x * _poly_force(stiffness, spoly, x, 0)
+    if not dsbl_damper:
+      if damping != 0.0 or dpoly[0] != 0.0 or dpoly[1] != 0.0:
+        frc += -v * _poly_force(damping, dpoly, v, 1)
+  return frc
 
 
 @wp.func

@@ -23,8 +23,8 @@
 #include <mujoco/mujoco.h>
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
+#include "engine/engine_vis_camera.h"
 #include "engine/engine_vis_interact.h"
-#include "engine/engine_vis_visualize.h"
 #include "studio/sim/batch_view.h"
 #include "studio/sim/batched_model.h"
 
