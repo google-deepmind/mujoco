@@ -82,9 +82,6 @@ constexpr auto XArrayShapeImpl(const std::string_view dim1_str) {
   }
 }
 
-inline std::size_t NConMax(const mjData* d) {
-  return d->narena / sizeof(mjContact);
-}
 template <typename Callback = void()>
 struct Cleanup final {
   Callback clean_func;
@@ -657,7 +654,7 @@ MjContactWrapper::MjWrapper(const MjContactWrapper& other)
 
 MjContactList::MjStructList(raw::MjContact* ptr, int nconmax, int* ncon,
                             py::handle owner)
-    : StructListBase(ptr, nconmax, owner, /* lazy = */ true), ncon_(ncon) {}
+    : StructListBase(ptr, nconmax, owner), ncon_(ncon) {}
 
 // Slicing
 MjContactList::MjStructList(MjContactList& other, py::slice slice)
@@ -695,6 +692,9 @@ MjDataWrapper* MjDataWrapper::FromRawPointer(raw::MjData* m) noexcept {
 }
 
 MjDataWrapper::MjWrapper(MjModelWrapper* model)
+    : MjWrapper(model, py::cast(model)) {}
+
+MjDataWrapper::MjWrapper(MjModelWrapper* model, py::handle model_ref)
     : WrapperBase(InterceptMjErrors(mj_makeData)(model->get()),
                   &MjDataCapsuleDestructor),
 #undef MJ_M
@@ -706,13 +706,12 @@ MjDataWrapper::MjWrapper(MjModelWrapper* model)
 #define MJ_M(x) (x)
 #undef X
 
-      contact(MjContactList(ptr_->contact, NConMax(ptr_), &ptr_->ncon, owner_)),
 
 #define X(dtype, var, dim0, dim1) var(InitPyArray(ptr_->var, owner_)),
       MJDATA_VECTOR
 #undef X
       model_(model),
-      model_ref_(py::cast(model_)),
+      model_ref_(py::reinterpret_borrow<py::object>(model_ref)),
       indexer_(ptr_, model_->get(), owner_) {
   bool is_newly_inserted = false;
   {
@@ -738,7 +737,6 @@ MjDataWrapper::MjWrapper(const MjDataWrapper& other)
 #define MJ_M(x) (x)
 #undef X
 
-      contact(MjContactList(ptr_->contact, NConMax(ptr_), &ptr_->ncon, owner_)),
 
 #define X(dtype, var, dim0, dim1) var(InitPyArray(ptr_->var, owner_)),
       MJDATA_VECTOR
@@ -749,6 +747,7 @@ MjDataWrapper::MjWrapper(const MjDataWrapper& other)
   bool is_newly_inserted = false;
   {
     py::gil_scoped_acquire gil;
+    MutexLockIfGilDisabled lock(MjDataMapMutex());
     is_newly_inserted = MjDataRawPointerMap().insert({ptr_, this}).second;
   }
   if (!is_newly_inserted) {
@@ -769,7 +768,6 @@ MjDataWrapper::MjWrapper(MjDataWrapper&& other)
 #define MJ_M(x) (x)
 #undef X
 
-      contact(MjContactList(ptr_->contact, NConMax(ptr_), &ptr_->ncon, owner_)),
 
 #define X(dtype, var, dim0, dim1) var(InitPyArray(ptr_->var, owner_)),
       MJDATA_VECTOR
@@ -803,7 +801,6 @@ MjDataWrapper::MjWrapper(const MjDataWrapper& other, MjModelWrapper* model)
 #define MJ_M(x) (x)
 #undef X
 
-      contact(MjContactList(ptr_->contact, NConMax(ptr_), &ptr_->ncon, owner_)),
 
 #define X(dtype, var, dim0, dim1) var(InitPyArray(ptr_->var, owner_)),
       MJDATA_VECTOR
@@ -834,7 +831,6 @@ MjDataWrapper::MjWrapper(MjModelWrapper* model, raw::MjData* d)
 #define MJ_M(x) (x)
 #undef X
 
-      contact(MjContactList(ptr_->contact, NConMax(ptr_), &ptr_->ncon, owner_)),
 
 #define X(dtype, var, dim0, dim1) var(InitPyArray(ptr_->var, owner_)),
       MJDATA_VECTOR

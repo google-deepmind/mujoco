@@ -290,7 +290,6 @@ pybind_library(
     cxxopts = ["-std=c++20"],
     visibility = [":visibility"],
     deps = [
-        ":gil_header",
         ":raw",
         "//:libmujoco_hdrs",
         "@abseil-cpp//absl/container:flat_hash_map",

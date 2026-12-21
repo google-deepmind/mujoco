@@ -21,6 +21,7 @@ Validates that the free-threading mutex guards in the bindings work correctly:
 - Re-entrancy safety (no deadlock when __del__ re-enters callback setters).
 """
 
+import copy
 import gc
 import sys
 import threading
@@ -266,6 +267,103 @@ class ConcurrentStressTest(absltest.TestCase):
       t.join()
     self.assertEmpty(
         errors, f"Errors in concurrent model/data lifecycle: {errors}")
+
+  def test_concurrent_copy_mjdata(self):
+    """Concurrent copy.copy(d) must safely synchronize MjDataRawPointerMap."""
+    model = mujoco.MjModel.from_xml_string(_CONTACT_XML)
+    data = mujoco.MjData(model)
+    mujoco.mj_step(model, data)
+    barrier = threading.Barrier(_NUM_THREADS)
+    errors = []
+
+    def worker():
+      try:
+        barrier.wait()
+        for _ in range(_ITERS_PER_THREAD):
+          d2 = copy.copy(data)
+          self.assertEqual(d2.time, data.time)
+          del d2
+      except Exception as e:  # pylint: disable=broad-except
+        errors.append(e)
+
+    threads = [threading.Thread(target=worker) for _ in range(_NUM_THREADS)]
+    for t in threads:
+      t.start()
+    for t in threads:
+      t.join()
+    self.assertEmpty(errors, f"Errors in concurrent copy.copy(d): {errors}")
+
+  def test_concurrent_contact_bucket_growth_and_slice_identity(self):
+    """Concurrent indexing/slicing across bucket boundaries must stay safe."""
+    spheres = "\n".join(
+        f'<body pos="{i * 0.25} 0 0.04"><freejoint/>'
+        '<geom type="sphere" size="0.05"/></body>'
+        for i in range(40)
+    )
+    model = mujoco.MjModel.from_xml_string(
+        f'<mujoco><worldbody><geom type="plane" size="20 20 0.1"/>'
+        f"{spheres}</worldbody></mujoco>"
+    )
+    data = mujoco.MjData(model)
+    mujoco.mj_step(model, data)
+    ncon = data.ncon
+    self.assertGreaterEqual(ncon, 32)
+    barrier = threading.Barrier(_NUM_THREADS)
+    seen = [None] * _NUM_THREADS
+    errors = []
+
+    def worker(tid):
+      try:
+        barrier.wait()
+        items = [data.contact[i] for i in range(ncon - 1, -1, -1)]
+        sl = data.contact[:ncon]
+        for i in range(ncon):
+          self.assertIs(sl[i], data.contact[i])
+        seen[tid] = items
+      except Exception as e:  # pylint: disable=broad-except
+        errors.append(e)
+
+    threads = [
+        threading.Thread(target=worker, args=(tid,))
+        for tid in range(_NUM_THREADS)
+    ]
+    for t in threads:
+      t.start()
+    for t in threads:
+      t.join()
+    self.assertEmpty(errors, f"Errors in concurrent contact growth: {errors}")
+    for tid in range(1, _NUM_THREADS):
+      for a, b in zip(seen[0], seen[tid]):
+        self.assertIs(a, b)
+
+  def test_concurrent_solver_list_lazy_init(self):
+    """Concurrent first-access of lazy d.solver must preserve identity."""
+    model = mujoco.MjModel.from_xml_string(_CONTACT_XML)
+    data = mujoco.MjData(model)
+    barrier = threading.Barrier(_NUM_THREADS)
+    results = [None] * _NUM_THREADS
+    errors = []
+
+    def worker(tid):
+      try:
+        barrier.wait()
+        results[tid] = (data.solver[0], data.solver[16], data.solver[63])
+      except Exception as e:  # pylint: disable=broad-except
+        errors.append(e)
+
+    threads = [
+        threading.Thread(target=worker, args=(tid,))
+        for tid in range(_NUM_THREADS)
+    ]
+    for t in threads:
+      t.start()
+    for t in threads:
+      t.join()
+    self.assertEmpty(errors, f"Errors in concurrent solver init: {errors}")
+    for tid in range(1, _NUM_THREADS):
+      self.assertEqual(
+          [id(x) for x in results[0]], [id(x) for x in results[tid]]
+      )
 
 
 class ReentrancyTest(absltest.TestCase):

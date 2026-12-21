@@ -45,6 +45,47 @@
 
 namespace mujoco::python::_impl {
 
+struct NullableModelHandle {
+  MjModelWrapper* ptr = nullptr;
+  PyObject* py_obj = nullptr;
+};
+
+}  // namespace mujoco::python::_impl
+
+namespace pybind11::detail {
+template <>
+struct type_caster<mujoco::python::_impl::NullableModelHandle> {
+ public:
+  using Value = mujoco::python::_impl::NullableModelHandle;
+  using Inner = make_caster<mujoco::python::_impl::MjModelWrapper>;
+  static constexpr auto name = Inner::name;
+
+  bool load(handle src, bool /*convert*/) {
+    if (src.is_none()) {
+      value = {};
+      return true;
+    }
+    if (!inner_.load(src, /*convert=*/false)) {
+      return false;
+    }
+    value.ptr = static_cast<mujoco::python::_impl::MjModelWrapper*>(inner_);
+    value.py_obj = src.ptr();
+    return true;
+  }
+
+  explicit operator Value() const { return value; }
+  explicit operator Value&() { return value; }
+  template <typename T_>
+  using cast_op_type = Value;
+
+ private:
+  Inner inner_;
+  Value value;
+};
+}  // namespace pybind11::detail
+
+namespace mujoco::python::_impl {
+
 namespace py = ::pybind11;
 
 namespace {
@@ -719,14 +760,11 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #undef X
 
   py::class_<MjWarningStatList> mjWarningStatList(m, "_MjWarningStatList");
-  mjWarningStatList.def("__getitem__", &MjWarningStatList::operator[],
-                        py::return_value_policy::reference_internal);
-  mjWarningStatList.def(
-      "__getitem__",
-      [](MjWarningStatList& list, ::mjtWarning idx) -> MjWarningStatWrapper& {
-        return list[idx];
-      },
-      py::return_value_policy::reference_internal);
+  mjWarningStatList.def("__getitem__", &MjWarningStatList::operator[]);
+  mjWarningStatList.def("__getitem__",
+                        [](MjWarningStatList& list, ::mjtWarning idx) {
+                          return list[idx];
+                        });
   mjWarningStatList.def("__getitem__", &MjWarningStatList::Slice,
                         py::keep_alive<0, 1>());
   mjWarningStatList.def("__len__", &MjWarningStatList::size);
@@ -850,14 +888,10 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #undef X
 
   py::class_<MjTimerStatList> mjTimerStatList(m, "_MjTimerStatList");
-  mjTimerStatList.def("__getitem__", &MjTimerStatList::operator[],
-                      py::return_value_policy::reference_internal);
+  mjTimerStatList.def("__getitem__", &MjTimerStatList::operator[]);
   mjTimerStatList.def(
       "__getitem__",
-      [](MjTimerStatList& list, ::mjtTimer idx) -> MjTimerStatWrapper& {
-        return list[idx];
-      },
-      py::return_value_policy::reference_internal);
+      [](MjTimerStatList& list, ::mjtTimer idx) { return list[idx]; });
   mjTimerStatList.def("__getitem__", &MjTimerStatList::Slice,
                       py::keep_alive<0, 1>());
   mjTimerStatList.def("__len__", &MjTimerStatList::size);
@@ -895,8 +929,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #undef X
 
   py::class_<MjSolverStatList> mjSolverStatList(m, "_MjSolverStatList");
-  mjSolverStatList.def("__getitem__", &MjSolverStatList::operator[],
-                       py::return_value_policy::reference_internal);
+  mjSolverStatList.def("__getitem__", &MjSolverStatList::operator[]);
   mjSolverStatList.def("__getitem__", &MjSolverStatList::Slice,
                        py::keep_alive<0, 1>());
   mjSolverStatList.def("__len__", &MjSolverStatList::size);
@@ -982,8 +1015,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #undef X
 
   py::class_<MjContactList> mjContactList(m, "_MjContactList");
-  mjContactList.def("__getitem__", &MjContactList::operator[],
-                    py::return_value_policy::reference_internal);
+  mjContactList.def("__getitem__", &MjContactList::operator[]);
   mjContactList.def("__getitem__", &MjContactList::Slice,
                     py::keep_alive<0, 1>());
   mjContactList.def("__len__", &MjContactList::size);
@@ -1034,24 +1066,26 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 
   // ==================== MJDATA ===============================================
   py::class_<MjDataWrapper> mjData(m, "MjData");
-  mjData.def(py::init([](MjModelWrapper* m) {
-    if (!m) {
+  mjData.def(py::init([](NullableModelHandle m) {
+    if (!m.ptr) {
       throw py::type_error("MjModel cannot be None");
     }
-    return MjDataWrapper(m);
+    return std::make_unique<MjDataWrapper>(m.ptr, m.py_obj);
   }));
   mjData.def_property_readonly("_address", [](const MjDataWrapper& d) {
     return reinterpret_cast<std::uintptr_t>(d.get());
   });
   mjData.def_property_readonly(
       "model", [](const MjDataWrapper& d) { return &d.model(); });
-  mjData.def("__copy__",
-             [](const MjDataWrapper& other) { return MjDataWrapper(other); });
+  mjData.def("__copy__", [](const MjDataWrapper& other) {
+    return std::make_unique<MjDataWrapper>(other);
+  });
   mjData.def("__deepcopy__", [](const MjDataWrapper& other, py::dict memo) {
     // Preserve shared models in the object graph using deepcopy's memo.
     py::object new_model_py = py::module_::import("copy").attr("deepcopy")(
         py::cast(other.model()), memo);
-    return MjDataWrapper(other, new_model_py.cast<MjModelWrapper*>());
+    return std::make_unique<MjDataWrapper>(
+        other, &new_model_py.cast<MjModelWrapper&>());
   });
   mjData.def_property_readonly_static("_all_fields", [](py::object) {
     static constexpr const char* const kFields[] = {
@@ -1083,8 +1117,8 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #define X(dtype, var, dim0, dim1) \
   DefinePyArray(mjData, #var, &MjDataWrapper::var);
   MJDATA_POINTERS
-  MJDATA_ARENA_POINTERS_CONTACT
 #undef X
+  mjData.def_property_readonly("contact", &MjDataWrapper::contact_obj);
 
 #undef MJ_M
 #define MJ_M(x) d.model().get()->x

@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -41,7 +42,6 @@
 #include "absl/types/span.h"
 #include <mujoco/mjxmacro.h>
 #include <mujoco/mujoco.h>
-#include "gil.h"
 #include "indexers.h"
 #include "raw.h"
 #include <pybind11/numpy.h>
@@ -333,32 +333,29 @@ class MjWrapper {};
 template <typename T>
 class StructListBase {
  public:
-  StructListBase(T* ptr, int num, pybind11::handle owner, bool lazy = false)
+  StructListBase(T* ptr, int num, pybind11::handle owner)
       : ptr_(ptr),
         num_(num),
-        owner_(pybind11::reinterpret_borrow<pybind11::object>(owner)) {
-    if (!lazy) {
-      PopulateUpTo(size());
-    }
-  }
+        owner_(pybind11::reinterpret_borrow<pybind11::object>(owner)) {}
 
   StructListBase(const StructListBase& other) = delete;
-  StructListBase(StructListBase&& other)
+  StructListBase(StructListBase&& other) noexcept
       : ptr_(other.ptr_),
         num_(other.num_),
         stride_(other.stride_),
         owner_(std::move(other.owner_)),
-        wrappers_(std::move(other.wrappers_)) {}
-  // populate_mutex_ is default-constructed (std::mutex is not movable)
+        buckets_(std::move(other.buckets_)) {}
 
   virtual ~StructListBase() = default;
 
-  MjWrapper<T>& operator[](int i) {
+  TypedPyObject<MjWrapper<T>> operator[](int i) {
     if (i < 0 || i >= size()) {
       throw pybind11::index_error();
     }
-    PopulateUpTo(i);
-    return *wrappers_[i];
+    return {buckets_.EnsureSlot(i).GetOrCreate([this, i]() {
+      return pybind11::cast(std::make_unique<MjWrapper<T>>(
+          ptr_ + static_cast<pybind11::ssize_t>(i) * stride_, owner_));
+    })};
   }
 
   virtual int size() const {
@@ -370,19 +367,6 @@ class StructListBase {
   pybind11::handle owner() const { return owner_; }
 
  protected:
-  void PopulateUpTo(int n) {
-    if (n < 0) {
-      return;
-    }
-    MutexLockIfGilDisabled lock(populate_mutex_);
-    wrappers_.reserve(n + 1);
-    while (static_cast<int>(wrappers_.size()) <= n) {
-      wrappers_.push_back(std::make_shared<MjWrapper<T>>(
-          ptr_ + static_cast<pybind11::ssize_t>(wrappers_.size()) * stride_,
-          owner_));
-    }
-  }
-
   // Slicing
   StructListBase(StructListBase& other, pybind11::slice slice)
       : owner_(other.owner_) {
@@ -394,13 +378,11 @@ class StructListBase {
     stride_ = other.stride_ * step;
     if (slicelength > 0) {
       ptr_ = other.ptr_ + start * other.stride_;
-      pybind11::ssize_t max_idx =
-          step > 0 ? start + (slicelength - 1) * step : start;
-      other.PopulateUpTo(static_cast<int>(max_idx));
-      wrappers_.reserve(slicelength);
       for (pybind11::ssize_t i = 0, idx = start; i < slicelength;
            ++i, idx += step) {
-        wrappers_.push_back(other.wrappers_[idx]);
+        pybind11::object item = other[static_cast<int>(idx)].obj;
+        buckets_.EnsureSlot(static_cast<int>(i))
+            .StoreOwnedUncontended(std::move(item));
       }
     } else {
       ptr_ = nullptr;
@@ -412,9 +394,71 @@ class StructListBase {
   pybind11::ssize_t stride_ = 1;
   pybind11::object owner_;
 
-  // Using shared_ptr here so that we get identical Python objects when slicing.
-  std::vector<std::shared_ptr<MjWrapper<T>>> wrappers_;
-  mutable std::mutex populate_mutex_;
+ private:
+  // Reallocation-free geometric bucket table of lazily cached wrapper PyObjects
+  // (capacities 16, 32, 64, ...; 28 buckets cover all non-negative int indices)
+  // so concurrent indexing never invalidates slots, never pre-sizes to nconmax,
+  // and keeps sliced items identical without std::shared_ptr or a mutex.
+  struct BucketStorage {
+    static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
+    static constexpr int kFirstBucketBits = 4;
+    static constexpr int kMaxBuckets = 28;
+    std::array<std::atomic<CachedPyObject*>, kMaxBuckets> buckets_{};
+
+    BucketStorage() = default;
+    BucketStorage(const BucketStorage&) = delete;
+    BucketStorage& operator=(const BucketStorage&) = delete;
+    BucketStorage(BucketStorage&& other) noexcept {
+      for (int b = 0; b < kMaxBuckets; ++b) {
+        buckets_[b].store(other.buckets_[b].exchange(nullptr,
+                                                     std::memory_order_relaxed),
+                          std::memory_order_relaxed);
+      }
+    }
+    ~BucketStorage() {
+      for (auto& b : buckets_) {
+        delete[] b.load(std::memory_order_relaxed);
+      }
+    }
+
+    static int FloorLog2(unsigned u) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+      return 31 - __builtin_clz(u);
+#else
+      int r = 0;
+      while (u >>= 1) ++r;
+      return r;
+#endif
+    }
+
+    CachedPyObject& EnsureSlot(int i) {
+      if (i < 0) {
+        throw pybind11::index_error();
+      }
+      const unsigned u = static_cast<unsigned>(i) + (1u << kFirstBucketBits);
+      const int b = FloorLog2(u) - kFirstBucketBits;
+      const unsigned offset = u - (1u << (b + kFirstBucketBits));
+      CachedPyObject* bucket = buckets_[b].load(std::memory_order_acquire);
+      if (bucket == nullptr) {
+        const std::size_t cap = std::size_t{1} << (b + kFirstBucketBits);
+        auto* fresh = new CachedPyObject[cap]();
+        CachedPyObject* expected = nullptr;
+        if (buckets_[b].compare_exchange_strong(expected, fresh,
+                                                std::memory_order_release,
+                                                std::memory_order_acquire)) {
+          bucket = fresh;
+        } else {
+          delete[] fresh;
+          bucket = expected;
+        }
+      }
+      return bucket[offset];
+    }
+  };
+
+  // Cached wrapper PyObjects are shared by reference count so slicing returns
+  // identical Python objects; each holds owner_ directly to avoid cycles.
+  BucketStorage buckets_;
 };
 
 template <typename T>
@@ -890,6 +934,7 @@ template <>
 class MjWrapper<raw::MjData>: public WrapperBase<raw::MjData> {
  public:
   explicit MjWrapper(MjModelWrapper* model);
+  MjWrapper(MjModelWrapper* model, pybind11::handle model_ref);
   MjWrapper(const MjWrapper& other);
   MjWrapper(MjWrapper&&);
 
@@ -904,6 +949,14 @@ class MjWrapper<raw::MjData>: public WrapperBase<raw::MjData> {
 
   const MjModelWrapper& model() const { return *model_; }
   MjDataIndexer& indexer() { return indexer_; }
+  TypedPyObject<MjContactList> contact_obj() const {
+    return {contact_obj_.GetOrCreate([this]() {
+      return pybind11::cast(std::make_unique<MjContactList>(
+          ptr_->contact,
+          static_cast<int>(ptr_->narena / sizeof(raw::MjContact)), &ptr_->ncon,
+          owner_));
+    })};
+  }
 
   std::size_t SerializedSize() const;
   void Serialize(char* dst, std::size_t size) const;
@@ -917,8 +970,6 @@ class MjWrapper<raw::MjData>: public WrapperBase<raw::MjData> {
 #define X(dtype, var, dim0, dim1) py_array_or_tuple_t<dtype> var;
   MJDATA_POINTERS
 #undef X
-
-  py_array_or_tuple_t<mjContact> contact;
 
   py_array_or_tuple_t<size_t> maxuse_threadstack;
   py_array_or_tuple_t<raw::MjSolverStat> solver;
@@ -938,6 +989,7 @@ class MjWrapper<raw::MjData>: public WrapperBase<raw::MjData> {
   // doesn't doesn't garbage collect it until this mjData is released.
   pybind11::object model_ref_;
   MjDataIndexer indexer_;
+  mutable CachedPyObject contact_obj_;
 };
 
 using MjDataWrapper = MjWrapper<raw::MjData>;

@@ -15,6 +15,7 @@
 #ifndef MUJOCO_PYTHON_INDEXERS_H_
 #define MUJOCO_PYTHON_INDEXERS_H_
 
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -33,6 +34,65 @@
 namespace mujoco::python {
 using NameToID = absl::flat_hash_map<std::string, int>;
 using IDToName = std::vector<std::string>;
+
+// Write-once owning PyObject* cache with wait-free reads and lock-free CAS
+// initialization (never holds a mutex across Python allocations or decrefs).
+struct CachedPyObject {
+ public:
+  CachedPyObject() = default;
+  ~CachedPyObject() {
+    PyObject* p = ptr_.load(std::memory_order_relaxed);
+    Py_XDECREF(p);
+  }
+  CachedPyObject(const CachedPyObject&) = delete;
+  CachedPyObject& operator=(const CachedPyObject&) = delete;
+
+  PyObject* load_acquire() const noexcept {
+    return ptr_.load(std::memory_order_acquire);
+  }
+
+  template <typename MakeFn>
+  pybind11::object GetOrCreate(MakeFn&& make) {
+    PyObject* p = ptr_.load(std::memory_order_acquire);
+    if (p != nullptr) {
+      return pybind11::reinterpret_borrow<pybind11::object>(p);
+    }
+    pybind11::object created = make();
+    PyObject* desired = created.ptr();
+    if (desired == nullptr) {
+      if (PyErr_Occurred()) {
+        throw pybind11::error_already_set();
+      }
+      throw pybind11::cast_error("CachedPyObject factory returned null.");
+    }
+    Py_INCREF(desired);
+    PyObject* expected = nullptr;
+    if (ptr_.compare_exchange_strong(expected, desired,
+                                     std::memory_order_release,
+                                     std::memory_order_acquire)) {
+      return created;
+    }
+    // Lost the race: drop the slot's extra ref outside any lock and return the
+    // winning object so Python identity (`is`) holds across racing threads.
+    Py_DECREF(desired);
+    return pybind11::reinterpret_borrow<pybind11::object>(expected);
+  }
+
+  // Only valid on an uncontended slot; takes ownership of `owned`.
+  void StoreOwnedUncontended(pybind11::object owned) noexcept {
+    Py_XDECREF(ptr_.exchange(owned.release().ptr(), std::memory_order_relaxed));
+  }
+
+ private:
+  std::atomic<PyObject*> ptr_{nullptr};
+};
+
+// Returns a cached py::object while preserving T's pybind11 stub/docstring type
+// and bypassing instance-map lookup and keep_alive bookkeeping.
+template <typename T>
+struct TypedPyObject {
+  pybind11::object obj;
+};
 
 struct NameToIDMappings {
   explicit NameToIDMappings(const raw::MjModel& m);
@@ -234,5 +294,22 @@ std::string KeyErrorMessage(const NameToID& map, std::string_view name);
 // Returns an error message when an invalid numeric index is provided.
 std::string IndexErrorMessage(int index, int size);
 }  // namespace mujoco::python
+
+namespace pybind11::detail {
+template <typename T>
+struct type_caster<mujoco::python::TypedPyObject<T>> {
+ public:
+  static constexpr auto name = make_caster<T>::name;
+  static handle cast(const mujoco::python::TypedPyObject<T>& src,
+                     return_value_policy, handle) {
+    return src.obj.inc_ref();
+  }
+  static handle cast(mujoco::python::TypedPyObject<T>&& src,
+                     return_value_policy, handle) {
+    return src.obj.release();
+  }
+  bool load(handle, bool) { return false; }
+};
+}  // namespace pybind11::detail
 
 #endif  // MUJOCO_PYTHON_INDEXERS_H_
