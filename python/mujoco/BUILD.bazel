@@ -50,6 +50,12 @@ mujoco_plugin(
     deps = ["//plugin/sensor:register"],
 )
 
+mujoco_plugin(
+    name = "plugin_string",
+    library_name = "plugin/libstring_element",
+    deps = ["//plugin/string:register"],
+)
+
 py_library(
     name = "mujoco",
     srcs = [
@@ -75,6 +81,7 @@ py_library(
         ":plugin_actuator",
         ":plugin_sdf",
         ":plugin_sensor",
+        ":plugin_string",
     ],
     imports = [".."],
     visibility = [":visibility"],

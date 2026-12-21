@@ -77,6 +77,18 @@ Compiler
      :class: only-dark
      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
 
+Plugins
+^^^^^^^
+- Added the ``mujoco.string`` first-party plugin, a vibrating string for musical instruments: a stiff, lossy string with
+  two transverse polarizations and tension modulation, solved as a finite-difference PDE inside the plugin. Each
+  instance is one string between two sites; it is fretted at runtime by an actuator or by finger geoms that press it
+  onto a fret, plucked by a sphere or capsule geom, applies its tension to its anchor bodies and to the fingers, and
+  reports speaking length, tension, pitch and deflection as sensor values. Open and fretted pitch are within 0.03 cents
+  of the analytic string. See the
+  `documentation <https://github.com/google-deepmind/mujoco/blob/main/plugin/string/README.md>`__ and the
+  `string.xml <https://github.com/google-deepmind/mujoco/blob/main/model/plugin/string/string.xml>`__ and
+  `guitar.xml <https://github.com/google-deepmind/mujoco/blob/main/model/plugin/string/guitar.xml>`__ example models.
+
 Rendering
 ^^^^^^^^^
 .. admonition:: Breaking API changes

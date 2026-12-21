@@ -502,6 +502,7 @@ cc_test(
         "//plugin/actuator:register",
         "//plugin/sdf:register",
         "//plugin/sensor:register",
+        "//plugin/string:register",
         "//src/engine:engine_io_hdrs",
         "//src/engine:engine_plugin",
         "//test:fixture",
