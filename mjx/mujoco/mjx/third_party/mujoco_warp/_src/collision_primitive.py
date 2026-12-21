@@ -141,8 +141,7 @@ def plane_convex(plane_normal: wp.vec3, plane_pos: wp.vec3, convex: Geom, margin
     vert_globalid = convex.graphadr + 2 + numvert
 
     imax = convex.extrema[convex.dataid, mesh_extrema_index(local_dir)]
-    max_support = wp.dot(local_dir, convex.graphvert[convex.vertadr + imax])
-    imax = hillclimb_hull(convex, local_dir, imax, max_support)
+    imax = hillclimb_hull(convex, local_dir, imax)
     vertindex = convex.graph[vert_globalid + imax]
 
   if vertindex < 0:

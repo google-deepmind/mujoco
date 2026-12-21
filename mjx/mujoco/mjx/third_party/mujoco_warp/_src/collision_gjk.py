@@ -186,18 +186,16 @@ def _support(geom: Geom, geomtype: int, dir: wp.vec3, use_extrema: bool) -> Supp
         # warm start: pick the better of cached vertex vs grid seed; cold start: grid seed
         grid_idx = geom.extrema[geom.dataid, mesh_extrema_index(local_dir)]
         imax = wp.where(geom.index >= 0, geom.index, grid_idx)
-        max_dist = wp.dot(local_dir, geom.graphvert[geom.vertadr + imax])
         if grid_idx != imax:
+          max_dist = wp.dot(local_dir, geom.graphvert[geom.vertadr + imax])
           seed_dist = wp.dot(local_dir, geom.graphvert[geom.vertadr + grid_idx])
           if seed_dist > max_dist:
-            max_dist = seed_dist
             imax = grid_idx
       else:
         imax = wp.where(geom.index > -1, geom.index, 0)
-        max_dist = wp.dot(local_dir, geom.graphvert[geom.vertadr + imax])
 
       # hillclimb until no change
-      imax = hillclimb_hull(geom, local_dir, imax, max_dist)
+      imax = hillclimb_hull(geom, local_dir, imax)
 
       sp.cached_index = imax
       orig_vertid = geom.graph[vert_globalid + imax]
