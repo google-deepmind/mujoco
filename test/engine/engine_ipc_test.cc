@@ -5878,7 +5878,7 @@ TEST_F(IpcTest, AdhesionFlexToFlexAndSelfFlatStability) {
 TEST_F(IpcTest, AdhesionTapeLifts3DFlexCube) {
   auto run_lift = [&](double sigma, const char* side, double* z_cube_min_out,
                       double* z_cube_mean_out, double* z_tape_mean_out,
-                      int* warn_out) {
+                      int* warn_out, int* total_niter_out = nullptr) {
     const int nx = 19, ny = 5;
     const double L = 0.11, W = 0.036;
     const double dx = L / (nx - 1), dy = W / (ny - 1);
@@ -5966,10 +5966,12 @@ TEST_F(IpcTest, AdhesionTapeLifts3DFlexCube) {
     mjData* d = mj_makeData(m);
 
     int warnings = 0;
+    int total_niter = 0;
     const int nsteps = 500;  // 1.0 s at 0.12 m/s -> 12 cm single-end lift
     d->ctrl[0] = 0.12;
     for (int s = 0; s < nsteps; s++) {
       mj_step(m, d);
+      total_niter += d->solver_niter[0];
       for (int w = 0; w < mjNWARNING; w++) warnings += d->warning[w].number;
     }
 
@@ -5996,14 +5998,15 @@ TEST_F(IpcTest, AdhesionTapeLifts3DFlexCube) {
     *z_cube_mean_out = czmean;
     *z_tape_mean_out = tzmean;
     *warn_out = warnings;
+    if (total_niter_out) *total_niter_out = total_niter;
 
     mj_deleteData(d);
     mj_deleteModel(m);
   };
 
   double czmin_s = 0, czmean_s = 0, tzmean_s = 0;
-  int warn_s = 0;
-  run_lift(5000.0, "neg", &czmin_s, &czmean_s, &tzmean_s, &warn_s);
+  int warn_s = 0, niter_s = 0;
+  run_lift(5000.0, "neg", &czmin_s, &czmean_s, &tzmean_s, &warn_s, &niter_s);
 
   double czmin_0 = 0, czmean_0 = 0, tzmean_0 = 0;
   int warn_0 = 0;
@@ -6016,6 +6019,9 @@ TEST_F(IpcTest, AdhesionTapeLifts3DFlexCube) {
   EXPECT_EQ(warn_s, 0);
   EXPECT_EQ(warn_0, 0);
   EXPECT_EQ(warn_b, 0);
+  // Smooth one-sided taper avoids outer limit cycling across adhesionside gate
+  // (hard step gate stalls at IPC_ADH_OUTER_CAP and exceeds 20k solver iters)
+  EXPECT_LT(niter_s, 10000);
   // Sticky underside wraps/adheres and lifts the dangling 3D cube off the table
   EXPECT_GT(czmin_s, 0.035);
   EXPECT_GT(czmean_s, 0.070);

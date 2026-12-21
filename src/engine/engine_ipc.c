@@ -60,7 +60,8 @@
 #define IPC_FRIC_REST ((mjtNum)0.1)  // friction: a pair rests while its gap exceeds its standoff
                                      // by no more than this fraction of the standoff
 #define IPC_ADH_PEAK 0.25            // adhesion: RCC peak-force separation d_p = 0.25 * d_a
-#define IPC_ADH_SIDE_COS 0.2         // adhesion: min normal alignment for one-sided sticky face
+#define IPC_ADH_SIDE_COS_LO 0.0      // adhesion: lower cos bound of one-sided C^1 taper (0 weight)
+#define IPC_ADH_SIDE_COS_HI 0.4      // adhesion: upper cos bound of one-sided C^1 taper (full weight)
 #define IPC_ADH_SELF_COS 0.5         // adhesion: min |normal dot| for face-to-face self-adhesion
 #define IPC_ADH_OUTER_CAP 64         // adhesion: outer iteration cap after beta==1
 #define IPC_ELASTIC_MU_SCALE 20      // elastic stiffness floor for IPC flex nodes/vertices:
@@ -1803,6 +1804,21 @@ static int ipc_segHitsTri(const mjtNum orig[3], const mjtNum dir[3], mjtNum d_c,
 }
 
 
+// smooth C^1 angular weight for one-sided sticky faces (0 at LO, 1 at HI)
+static inline mjtNum ipc_adhSideWeight(mjtNum cos_align) {
+  const mjtNum lo = (mjtNum)IPC_ADH_SIDE_COS_LO;
+  const mjtNum hi = (mjtNum)IPC_ADH_SIDE_COS_HI;
+  if (cos_align <= lo) {
+    return 0;
+  }
+  if (cos_align >= hi) {
+    return 1;
+  }
+  mjtNum t = (cos_align - lo) / (hi - lo);
+  return t * t * (3 - 2 * t);
+}
+
+
 // compute per-pair adhesive peak force F_max and detachment range d_a at xfree; for flex-flex
 // vertex-triangle pairs, keep only the closest valid triangle per (vertex, target flex), halve the
 // vertex dual area so both opposing vertex->triangle directions sum to the true area, and suppress
@@ -1845,14 +1861,14 @@ static void ipc_buildAdhParams(const mjModel* m, mjData* d, const ipcAdh* adh,
         mjtNum area = adh->varea[v];
         if (area > 0) {
           int side = m->flex_adhesionside[f];
-          int side_ok = 1;
+          mjtNum side_w = 1;
           if (side != 0 && m->flex_dim[f] == 2) {
             // con->ln points from geom toward vertex v; -con->ln points from v toward geom
-            mjtNum sgn = (side == 1) ? 1.0 : -1.0;
+            mjtNum sgn = (side == 1) ? 1 : -1;
             mjtNum dot = -mju_dot3(con->ln, adh->vnrm + 3 * v);
-            if (sgn * dot <= IPC_ADH_SIDE_COS) side_ok = 0;
+            side_w = ipc_adhSideWeight(sgn * dot);
           }
-          if (side_ok) f_flex = sigma * area;
+          if (side_w > 0) f_flex = sigma * area * side_w;
         }
       }
 
@@ -1932,14 +1948,14 @@ static void ipc_buildAdhParams(const mjModel* m, mjData* d, const ipcAdh* adh,
 
       // one-sided gates: con->ln points from triangle (f2) toward vertex v (f1)
       if (s1 > 0 && m->flex_adhesionside[f1] != 0 && m->flex_dim[f1] == 2) {
-        mjtNum sgn1 = (m->flex_adhesionside[f1] == 1) ? 1.0 : -1.0;
+        mjtNum sgn1 = (m->flex_adhesionside[f1] == 1) ? 1 : -1;
         mjtNum dot1 = -mju_dot3(con->ln, adh->vnrm + 3 * v);
-        if (sgn1 * dot1 <= IPC_ADH_SIDE_COS) s1 = 0;
+        s1 *= ipc_adhSideWeight(sgn1 * dot1);
       }
       if (s2 > 0 && m->flex_adhesionside[f2] != 0 && m->flex_dim[f2] == 2) {
-        mjtNum sgn2 = (m->flex_adhesionside[f2] == 1) ? 1.0 : -1.0;
+        mjtNum sgn2 = (m->flex_adhesionside[f2] == 1) ? 1 : -1;
         mjtNum dot2 = mju_dot3(con->ln, nt);
-        if (sgn2 * dot2 <= IPC_ADH_SIDE_COS) s2 = 0;
+        s2 *= ipc_adhSideWeight(sgn2 * dot2);
       }
       mjtNum sigma, da;
       if (s1 > s2 || (s1 == s2 && adh->da_flex[k1] >= adh->da_flex[k2])) {
