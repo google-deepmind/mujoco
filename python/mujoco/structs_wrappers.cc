@@ -412,6 +412,15 @@ namespace {
 // future version.
 constexpr static char kSerializationVersion = 1;
 
+// Scalar fields of mjData that describe its memory rather than the simulation
+// state. Deserialize keeps the values that mj_makeData set (sizes, empty stack,
+// thread pool) or that its own arena allocations produce (parena).
+bool IsSerializedScalar(std::string_view name) {
+  return name != "narena" && name != "nbuffer" && name != "nplugin" &&
+         name != "pstack" && name != "pbase" && name != "parena" &&
+         name != "threadpool";
+}
+
 void CheckInput(const std::istream& input, std::string class_name) {
   if (input.fail()) {
     throw py::value_error("Invalid serialized " + class_name + ".");
@@ -739,25 +748,15 @@ void MjDataWrapper::Serialize(std::ostream& output) const {
   model_->Serialize(output);
 
   // Write struct and scalar fields
-#define X(var) WriteBytes(output, &ptr_->var, sizeof(ptr_->var))
-  X(maxuse_stack);
-  X(maxuse_arena);
-  X(maxuse_con);
-  X(maxuse_efc);
-  X(solver);
-  X(timer);
-  X(warning);
-  X(ncon);
-  X(ne);
-  X(nf);
-  X(nJ);
-  X(nY);
-  X(nA);
-  X(nefc);
-  X(nisland);
-  X(nidof);
-  X(time);
-  X(energy);
+#define X(type, var)                                   \
+  if (IsSerializedScalar(#var)) {                      \
+    WriteBytes(output, &ptr_->var, sizeof(ptr_->var)); \
+  }
+  MJDATA_SCALAR
+#undef X
+#define X(type, var, dim0, dim1) \
+  WriteBytes(output, &ptr_->var, sizeof(ptr_->var));
+  MJDATA_VECTOR
 #undef X
 
   // Write buffer and arena contents
@@ -786,6 +785,9 @@ void MjDataWrapper::Serialize(std::ostream& output) const {
     }
     if (this->ptr_->nisland) {
       MJDATA_ARENA_POINTERS_ISLAND
+    }
+    if (this->ptr_->efm_active) {
+      MJDATA_ARENA_POINTERS_EFM
     }
 #undef MJ_M
 #define MJ_M(x) x
@@ -816,28 +818,17 @@ MjDataWrapper MjDataWrapper::Deserialize(std::istream& input) {
   }
 
   // Read structs and scalar fields
-#define X(var)                                      \
+#define X(type, var)                                  \
+  if (IsSerializedScalar(#var)) {                     \
+    ReadBytes(input, (void*)&d->var, sizeof(d->var)); \
+    CheckInput(input, "mjData");                      \
+  }
+  MJDATA_SCALAR
+#undef X
+#define X(type, var, dim0, dim1)                      \
   ReadBytes(input, (void*)&d->var, sizeof(d->var)); \
   CheckInput(input, "mjData");
-
-  X(maxuse_stack);
-  X(maxuse_arena);
-  X(maxuse_con);
-  X(maxuse_efc);
-  X(solver);
-  X(timer);
-  X(warning);
-  X(ncon);
-  X(ne);
-  X(nf);
-  X(nJ);
-  X(nY);
-  X(nA);
-  X(nefc);
-  X(nisland);
-  X(nidof);
-  X(time);
-  X(energy);
+  MJDATA_VECTOR
 #undef X
 
   // Read buffer and arena contents
@@ -876,6 +867,9 @@ MjDataWrapper MjDataWrapper::Deserialize(std::istream& input) {
     }
     if (d->nisland) {
       MJDATA_ARENA_POINTERS_ISLAND
+    }
+    if (d->efm_active) {
+      MJDATA_ARENA_POINTERS_EFM
     }
 #undef MJ_M
 #define MJ_M(x) x

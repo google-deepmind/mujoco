@@ -173,6 +173,10 @@ Bug fixes
   :github:user:`wpumacay`). Based on a fix by :github:user:`guptaishaan`.
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
+- Fixed pickling of :ref:`mjData` in the Python bindings dropping the sleep counters (``ntree_awake``, ``nbody_awake``,
+  ``nparent_awake``, ``nv_awake``), ``nl``, ``solver_niter``, ``solver_nnz``, ``solver_fwdinv``, the lazy-evaluation
+  flags and the effective-metric fields and arrays. Previously, with sleep enabled and some trees asleep, the next
+  :ref:`mj_step` on the unpickled copy raised ``mj_wakeCollision: contact between sleeping bodies``.
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------

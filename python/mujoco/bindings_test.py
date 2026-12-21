@@ -2392,6 +2392,95 @@ Euler integrator, semi-implicit in velocity.
       mujoco.mj_step(self.model, data2)
     self._assert_attributes_equal(data2, self.data, attr_to_compare)
 
+  def test_pickle_mjdata_sleep(self):
+    xml = r"""
+    <mujoco>
+      <option>
+        <flag sleep="enable"/>
+      </option>
+      <worldbody>
+        <geom type="plane" size="5 5 .1"/>
+        <body pos="0 0 .1">
+          <freejoint/>
+          <geom type="box" size=".1 .1 .1"/>
+        </body>
+        <body pos="0 0 .31">
+          <freejoint/>
+          <geom type="box" size=".1 .1 .1"/>
+        </body>
+        <body pos="1 0 .1">
+          <freejoint/>
+          <geom type="box" size=".1 .1 .1"/>
+        </body>
+        <body pos="-1 0 .5">
+          <joint name="hinge" axis="0 1 0" limited="true" range="-30 30"/>
+          <geom type="capsule" fromto="0 0 0 .3 0 0" size=".03"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <motor joint="hinge"/>
+      </actuator>
+    </mujoco>
+    """
+    model = mujoco.MjModel.from_xml_string(xml)
+    data = mujoco.MjData(model)
+    # Hold the hinge against its limit, so that one tree stays awake with an
+    # active limit constraint while the boxes fall asleep.
+    data.ctrl = 5.0
+    while data.time < 3.0:
+      mujoco.mj_step(model, data)
+    self.assertBetween(data.ntree_awake, 1, model.ntree - 1)
+    self.assertGreater(data.nl, 0)
+
+    data2 = pickle.loads(pickle.dumps(data))
+    attr_to_compare = (
+        'ne',
+        'nf',
+        'nl',
+        'nefc',
+        'ntree_awake',
+        'nbody_awake',
+        'nparent_awake',
+        'nv_awake',
+        'solver_niter',
+        'solver_nnz',
+        'tree_asleep',
+        'qpos',
+        'qvel',
+    )
+    self._assert_attributes_equal(data2, data, attr_to_compare)
+    for _ in range(100):
+      mujoco.mj_step(model, data)
+      mujoco.mj_step(model, data2)
+    self._assert_attributes_equal(data2, data, attr_to_compare)
+
+  def test_pickle_mjdata_effective_metric(self):
+    xml = r"""
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <body>
+          <joint name="hinge" axis="0 1 0" stiffness="10" damping="1"/>
+          <geom type="capsule" fromto="0 0 0 .3 0 0" size=".03"/>
+        </body>
+      </worldbody>
+    </mujoco>
+    """
+    model = mujoco.MjModel.from_xml_string(xml)
+    data = mujoco.MjData(model)
+    data.qvel = 1.0
+    mujoco.mj_step(model, data)
+    self.assertTrue(data.efm_active)
+
+    data2 = pickle.loads(pickle.dumps(data))
+    attr_to_compare = ('efm_active', 'efm_c', 'efm_ck', 'qpos', 'qvel')
+    self._assert_attributes_equal(data2, data, attr_to_compare)
+    # Skipping the position stage reuses the effective metric built by the
+    # last step, so the copy must carry it.
+    mujoco.mj_forwardSkip(model, data, mujoco.mjtStage.mjSTAGE_POS, 0)
+    mujoco.mj_forwardSkip(model, data2, mujoco.mjtStage.mjSTAGE_POS, 0)
+    self._assert_attributes_equal(data2, data, ('qacc',))
+
   def test_pickle_mjmodel(self):
     model2 = pickle.loads(pickle.dumps(self.model))
     attr_to_compare = (
