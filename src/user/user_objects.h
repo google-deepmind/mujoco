@@ -1840,6 +1840,16 @@ class mjCTexture : public mjCTexture_, private mjsTexture {
                      unsigned int&           w,
                      unsigned int&           h,
                      bool&                   is_srgb);
+  static void DecodeBytes(const mjCBase*          obj,
+                          const char*             resource_name,
+                          const void*             buffer,
+                          mjtSize                 nbuffer,
+                          const std::string&      mime_type,
+                          int                     channels,
+                          std::vector<std::byte>& image,
+                          unsigned int&           w,
+                          unsigned int&           h,
+                          bool&                   is_srgb);
 
  private:
   // store texture into asset cache
@@ -1860,21 +1870,6 @@ class mjCTexture : public mjCTexture_, private mjsTexture {
                 unsigned int&           w,
                 unsigned int&           h,
                 bool&                   is_srgb);
-
-  static void LoadPNG(const mjCBase*          obj,
-                      mjResource*             resource,
-                      int                     channels,
-                      std::vector<std::byte>& image,
-                      unsigned int&           w,
-                      unsigned int&           h,
-                      bool&                   is_srgb);
-  static void LoadKTX(const mjCBase*          obj,
-                      mjResource*             resource,
-                      int                     channels,
-                      std::vector<std::byte>& image,
-                      unsigned int&           w,
-                      unsigned int&           h,
-                      bool&                   is_srgb);
 };
 
 

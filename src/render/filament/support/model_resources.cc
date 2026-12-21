@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -368,22 +369,49 @@ size_t ModelResources::TextureKeyHash::operator()(const TextureKey& key) const {
   return seed;
 }
 
-// Creates a texture from data laid out as tex_data holds it: nchannel bytes per
-// texel, or a KTX file as a single row of bytes, which Filament decodes. The
-// data is released with release(user_data) after the upload, if release is not
-// null. Returns nullptr, after a warning, if the data cannot be uploaded.
+static char ToLowerAscii(char c) {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+
+static bool EqualsIgnoreCaseAscii(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (ToLowerAscii(a[i]) != ToLowerAscii(b[i])) return false;
+  }
+  return true;
+}
+
+static bool IsKtxTexture(const mjModel* model, int id) {
+  if (model->tex_nchannel[id] != 1) return false;
+  if (model->tex_contenttypeadr[id] >= 0) {
+    std::string_view mime(model->paths + model->tex_contenttypeadr[id]);
+    if (size_t semi = mime.find(';'); semi != std::string_view::npos) {
+      mime = mime.substr(0, semi);
+    }
+    return mime == "image/ktx";
+  }
+  if (model->tex_pathadr[id] >= 0) {
+    std::string_view path(model->paths + model->tex_pathadr[id]);
+    return path.size() >= 4 &&
+           EqualsIgnoreCaseAscii(path.substr(path.size() - 4), ".ktx");
+  }
+  return false;
+}
+
+// Creates a texture from decoded pixel bytes or raw KTX file bytes. The data is
+// released with release(user_data) after the upload, if release is not null.
+// Returns nullptr, after a warning, if the data cannot be uploaded.
 static std::shared_ptr<mjrfTexture> MakeTexture(
     mjrfContext* ctx, int id, int type, int width, int height, int nchannel,
-    int colorspace, const void* bytes, void* user_data,
-    void (*release)(void*)) {
+    int colorspace, const void* bytes, mjtSize num_bytes, bool is_ktx,
+    void* user_data, void (*release)(void*)) {
   mjrfTextureConfig config;
   mjrf_defaultTextureConfig(&config);
   config.width = width;
   config.height = height;
   config.sampler_type = (mjtTexture)type;
   config.color_space = (mjtColorSpace)colorspace;
-  config.format = height == 1 && nchannel == 1 ? mjPIXEL_FORMAT_KTX
-                                               : GetPixelFormat(nchannel);
+  config.format = is_ktx ? mjPIXEL_FORMAT_KTX : GetPixelFormat(nchannel);
   if (config.format == mjPIXEL_FORMAT_UNKNOWN) {
     // skip, like the classic renderer: mju_error here would skip the
     // destructors of the objects being constructed
@@ -396,7 +424,7 @@ static std::shared_ptr<mjrfTexture> MakeTexture(
   mjrfTextureData payload;
   mjrf_defaultTextureData(&payload);
   payload.bytes = bytes;
-  payload.num_bytes = (mjtSize)width * height * nchannel;
+  payload.num_bytes = num_bytes;
   payload.user_data = user_data;
   payload.release = release;
 
@@ -422,9 +450,12 @@ static std::shared_ptr<mjrfTexture> UploadTextureByReference(
     mju_warning("texture %d not loaded, left untextured: %s", id, err);
     return nullptr;
   }
+  const int nchannel = model->tex_nchannel[id];
+  const mjtSize num_bytes = (mjtSize)width * height * nchannel;
   std::shared_ptr<mjrfTexture> result =
-      MakeTexture(ctx, id, model->tex_type[id], width, height,
-                  model->tex_nchannel[id], colorspace, data, data, mju_free);
+      MakeTexture(ctx, id, model->tex_type[id], width, height, nchannel,
+                  colorspace, data, num_bytes, IsKtxTexture(model, id), data,
+                  mju_free);
   // Flush so this decoded buffer is uploaded and freed (via mju_free) before
   // the next texture is decoded. Without it, every decoded buffer stays alive
   // until scene setup ends, which can exhaust the 32-bit WASM heap.
@@ -504,11 +535,14 @@ void ModelResources::UploadTexture(const mjModel* model, int id) {
   if (key) {
     entry.texture = LoadByReference(model, id, *key, reload);
   } else {
+    const mjtSize num_bytes = (mjtSize)model->tex_width[id] *
+                              model->tex_height[id] * model->tex_nchannel[id];
     entry.texture =
         MakeTexture(ctx_, id, model->tex_type[id], model->tex_width[id],
                     model->tex_height[id], model->tex_nchannel[id],
                     model->tex_colorspace[id],
-                    model->tex_data + model->tex_adr[id],
+                    model->tex_data + model->tex_adr[id], num_bytes,
+                    IsKtxTexture(model, id),
                     // not released: we assume that the model has the same
                     // lifetime as the engine
                     nullptr, nullptr);

@@ -159,6 +159,40 @@ TEST_F(ModelTextureTest, ByReferenceRendersLikeEager) {
   EXPECT_EQ(actual, expected);
 }
 
+// A 1x1 single-channel decoded texture is uploaded as R8, not misclassified as
+// a KTX blob, and KTX content_type detection strips MIME parameters.
+TEST_F(ModelTextureTest, SingleChannel1x1IsNotKtx) {
+  Renderer renderer(MakeOffscreenConfig());
+  mjSpec* spec = mj_makeSpec();
+  mjsTexture* r8 = mjs_addTexture(spec, nullptr);
+  mjs_setName(r8->element, "r8");
+  r8->type = mjTEXTURE_2D;
+  r8->width = 1;
+  r8->height = 1;
+  r8->nchannel = 1;
+  const std::byte px[1] = {std::byte{128}};
+  mjs_setBuffer(r8->data, px, 1);
+  MjModelPtr r8_model(mj_compile(spec, nullptr));
+  mj_deleteSpec(spec);
+  ASSERT_THAT(r8_model, NotNull());
+  ModelResources r8_resources(r8_model.get(), renderer.GetContext());
+  const mjrfTexture* r8_tex = r8_resources.GetTexture(0);
+  ASSERT_THAT(r8_tex, NotNull());
+  EXPECT_EQ(mjrf_getTextureWidth(r8_tex), 1);
+  EXPECT_EQ(mjrf_getTextureHeight(r8_tex), 1);
+
+  static constexpr char kParamMime[] = R"(
+      <texture name="ibl" type="2d" file="ibl.ktx"
+          content_type="image/ktx;version=1"/>
+  )";
+  MjModelPtr ktx = LoadTexturedModel(kParamMime, "", false);
+  ASSERT_THAT(ktx, NotNull());
+  ModelResources ktx_resources(ktx.get(), renderer.GetContext());
+  const mjrfTexture* ktx_tex = ktx_resources.GetTexture(0);
+  ASSERT_THAT(ktx_tex, NotNull());
+  EXPECT_GT(mjrf_getTextureHeight(ktx_tex), 1);
+}
+
 // A by-reference PNG authored colorspace="auto" keeps auto in the model; the
 // renderer uploads it with the colorspace the file resolves to (sRGB here).
 TEST_F(ModelTextureTest, ByReferenceResolvesAutoColorspace) {
