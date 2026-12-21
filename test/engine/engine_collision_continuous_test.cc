@@ -3567,5 +3567,226 @@ TEST_F(ContinuousCollisionTest, CandidatesThreadedSlabBoundedRetryAndFull) {
   EXPECT_EQ(dt1->warning[mjWARN_CONTACTFULL].number, 1);
   EXPECT_EQ(dt1->warning[mjWARN_CONTACTFULL].lastinfo, 1);
 }
+
+// Verify mjc_candTopoBindAdhReach expands only VERT_TRI and VERT_GEOM to
+// max(bo + pb, adh) without inflating EDGE_EDGE, CORNER_TRI, or GEOM_EDGE_EDGE,
+// preserves non-sticky third-flex VERT_TRI occlusion candidates, handles
+// single-vertex B/C triangle reach and large (> thresh) adhesive reach, stays
+// bit-exact when NULL or all-zero, and preserves pairBandUpper soundness when
+// a non-uniform target flex contains zero-radius triangles.
+TEST_F(ContinuousCollisionTest, CandidatesAdhReachDecoupledAndPairBandUpper) {
+  static_assert(sizeof(mjcFlexPair) == 6 * sizeof(int),
+                "mjcFlexPair has unexpected padding");
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <geom name="floor" type="plane" size="1 1 0.1"/>
+      <geom name="block" type="box" size="0.05 0.05 0.01" pos="0.2 0 -0.01"/>
+      <flexcomp name="t1" type="grid" dim="2" count="3 3 1"
+                spacing="0.01 0.01 0.01" radius="0.0006" mass="0.05"
+                pos="0 0 0.003">
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="t2" type="grid" dim="2" count="3 3 1"
+                spacing="0.01 0.01 0.01" radius="0.0006" mass="0.05"
+                pos="0.002 0.002 0.006">
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="boxf" type="grid" dim="2" count="3 3 1"
+                spacing="0.01 0.01 0.01" radius="0.001" mass="0.05"
+                pos="0.25 0.05 0.003">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(kXml);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  int nfd = 3;
+  int flist[3] = {0, 1, 2};
+  int fxadr[3] = {0, m->flex_vertnum[0],
+                  m->flex_vertnum[0] + m->flex_vertnum[1]};
+  int nfv = fxadr[2] + m->flex_vertnum[2];
+  std::vector<int> fidx(nfv), pt2flex(nfv);
+  std::vector<mjtNum> x(3 * nfv), rad(nfv);
+  for (int k = 0; k < nfd; k++) {
+    int va = m->flex_vertadr[k];
+    for (int lv = 0; lv < m->flex_vertnum[k]; lv++) {
+      int v = fxadr[k] + lv;
+      fidx[v] = v;
+      pt2flex[v] = k;
+      rad[v] = m->flex_radius[k];
+      for (int c = 0; c < 3; c++)
+        x[3 * v + c] = d->flexvert_xpos[3 * (va + lv) + c];
+    }
+  }
+
+  auto query = [&](const mjtNum* adh_ptr, const mjtNum* r_ptr, mjtNum thresh,
+                   mjtNum tg, mjtNum ghat) {
+    size_t a0 = d->parena;
+    mj_markStack(d.get());
+    mjcCandTopo topo;
+    mjc_candTopoInit(m.get(), d.get(), &topo, nfv, fidx.data(), nullptr, flist,
+                     fxadr, nfd);
+    if (adh_ptr) mjc_candTopoBindAdhReach(&topo, adh_ptr);
+    std::vector<mjtNum> gv(3 * 64), ge(6 * 64);
+    std::vector<int> gvg(64), geg(64);
+    mjc_candTopoBindGeomBuf(&topo, gv.data(), ge.data(), gvg.data(), geg.data(),
+                            64, 64);
+    mjcFlexPair* ptr = nullptr;
+    int nc = mjc_candidatesTopo(
+        m.get(), d.get(), x.data(), nullptr, nullptr, nullptr, nullptr, 0, 0,
+        r_ptr, thresh, tg, x.data(), x.data(), ghat, nfv, nfv, fidx.data(),
+        nullptr, flist, fxadr, nfd, pt2flex.data(), &topo, &ptr);
+    std::vector<mjcFlexPair> out(ptr, ptr + nc);
+    mj_freeStack(d.get());
+    d->parena = a0;
+    return out;
+  };
+
+  // All-zero adh_reach matches NULL bit-for-bit.
+  std::vector<mjtNum> adh_zero(nfv, 0);
+  auto c_null =
+      query(nullptr, rad.data(), (mjtNum)0.009, (mjtNum)0.003, (mjtNum)0.003);
+  auto c_zero = query(adh_zero.data(), rad.data(), (mjtNum)0.009, (mjtNum)0.003,
+                      (mjtNum)0.003);
+  ASSERT_EQ(c_null.size(), c_zero.size());
+  if (!c_null.empty()) {
+    EXPECT_EQ(std::memcmp(c_null.data(), c_zero.data(),
+                          c_null.size() * sizeof(mjcFlexPair)),
+              0);
+  }
+
+  // t1 and t2 are 3 mm apart (> 1.8 mm normal cutoff, < 4.6 mm adhesive reach);
+  // t1 is 3 mm above floor; boxf is 3 mm above static box and 3 mm above floor.
+  // With adh_reach = 4.6 mm on t1 (and boxf), VERT_TRI and VERT_GEOM are
+  // emitted, while EDGE_EDGE, CORNER_TRI, and GEOM_EDGE_EDGE stay 0.
+  std::vector<mjtNum> adh(nfv, (mjtNum)0.0046);
+  // Leave t2 unbonded (0) to verify non-sticky third-flex VERT_TRI is still
+  // emitted against bonded t1 up to 4.6 mm.
+  for (int lv = 0; lv < m->flex_vertnum[1]; lv++) adh[fxadr[1] + lv] = 0;
+  auto c_adh = query(adh.data(), rad.data(), (mjtNum)0.009, (mjtNum)0.003,
+                     (mjtNum)0.003);
+  int n_vt = 0, n_ee = 0, n_vg_plane = 0, n_vg_box = 0, n_ct = 0, n_ge = 0;
+  for (const mjcFlexPair& p : c_adh) {
+    if (p.type == mjcFLEX_VERT_TRI) n_vt++;
+    if (p.type == mjcFLEX_EDGE_EDGE) n_ee++;
+    if (p.type == mjcFLEX_VERT_GEOM && p.g == 0) n_vg_plane++;
+    if (p.type == mjcFLEX_VERT_GEOM && p.g == 1) n_vg_box++;
+    if (p.type == mjcGEOM_CORNER_TRI) n_ct++;
+    if (p.type == mjcGEOM_EDGE_EDGE) n_ge++;
+  }
+  EXPECT_GT(n_vt, 0);
+  EXPECT_EQ(n_ee, 0);
+  EXPECT_GT(n_vg_plane, 0);
+  EXPECT_GT(n_vg_box, 0);
+  EXPECT_EQ(n_ct, 0);
+  EXPECT_EQ(n_ge, 0);
+
+  // Compare against legacy radii inflation (crad = rad + 0.004): decoupled
+  // reach eliminates the spurious EDGE_EDGE, CORNER_TRI, and GEOM_EDGE_EDGE
+  // inflation (boxf straddles block's top corner and edges, so these checks are
+  // non-vacuous).
+  std::vector<mjtNum> crad(nfv);
+  for (int v = 0; v < nfv; v++)
+    crad[v] = rad[v] + (adh[v] > 0 ? (mjtNum)0.004 : 0);
+  auto c_old =
+      query(nullptr, crad.data(), (mjtNum)0.009, (mjtNum)0.005, (mjtNum)0.005);
+  int n_ee_old = 0, n_ct_old = 0, n_ge_old = 0;
+  for (const mjcFlexPair& p : c_old) {
+    if (p.type == mjcFLEX_EDGE_EDGE) n_ee_old++;
+    if (p.type == mjcGEOM_CORNER_TRI) n_ct_old++;
+    if (p.type == mjcGEOM_EDGE_EDGE) n_ge_old++;
+  }
+  EXPECT_GT(n_ee_old, 0);
+  EXPECT_GT(n_ct_old, 0);
+  EXPECT_GT(n_ge_old, 0);
+  EXPECT_LT(c_adh.size(), c_old.size());
+
+  // Asymmetric single-vertex reach on a B or C vertex of t1's center triangles
+  // (with vertex A and all of t2 at 0) still emits VERT_TRI against t2 at 3 mm.
+  std::vector<mjtNum> adh_bc(nfv, 0);
+  const int t1_center = fxadr[0] + 4;
+  adh_bc[t1_center] = (mjtNum)0.0046;
+  auto c_bc = query(adh_bc.data(), rad.data(), (mjtNum)0.009, (mjtNum)0.003,
+                    (mjtNum)0.003);
+  bool found_bc_vt = false;
+  for (const mjcFlexPair& p : c_bc) {
+    if (p.type == mjcFLEX_VERT_TRI && pt2flex[p.idx[0]] == 1 &&
+        adh_bc[p.idx[1]] == 0 &&
+        (p.idx[2] == t1_center || p.idx[3] == t1_center)) {
+      found_bc_vt = true;
+    }
+  }
+  EXPECT_TRUE(found_bc_vt);
+
+  // Moving t2 to 6 mm above t1 (> 4.6 mm, < 13.8 mm legacy cutoff) drops VT.
+  for (int lv = 0; lv < m->flex_vertnum[1]; lv++) {
+    x[3 * (fxadr[1] + lv) + 2] = (mjtNum)0.009;
+  }
+  auto c_far = query(adh.data(), rad.data(), (mjtNum)0.009, (mjtNum)0.003,
+                     (mjtNum)0.003);
+  int n_vt_far = 0;
+  for (const mjcFlexPair& p : c_far) {
+    if (p.type == mjcFLEX_VERT_TRI) n_vt_far++;
+  }
+  EXPECT_EQ(n_vt_far, 0);
+
+  // Raising t1 to 15 mm above floor with adh_reach = 20 mm (> thresh = 9 mm)
+  // still emits VERT_GEOM against plane (and boxf at 15 mm against box).
+  for (int lv = 0; lv < m->flex_vertnum[0]; lv++) {
+    x[3 * (fxadr[0] + lv) + 2] = (mjtNum)0.015;
+    adh[fxadr[0] + lv] = (mjtNum)0.020;
+  }
+  for (int lv = 0; lv < m->flex_vertnum[2]; lv++) {
+    x[3 * (fxadr[2] + lv) + 2] = (mjtNum)0.015;
+    adh[fxadr[2] + lv] = (mjtNum)0.020;
+  }
+  auto c_long = query(adh.data(), rad.data(), (mjtNum)0.009, (mjtNum)0.003,
+                      (mjtNum)0.003);
+  int n_vg_long_plane = 0, n_vg_long_box = 0;
+  for (const mjcFlexPair& p : c_long) {
+    if (p.type == mjcFLEX_VERT_GEOM && p.g == 0) n_vg_long_plane++;
+    if (p.type == mjcFLEX_VERT_GEOM && p.g == 1) n_vg_long_box++;
+  }
+  EXPECT_GT(n_vg_long_plane, 0);
+  EXPECT_GT(n_vg_long_box, 0);
+
+  // Non-uniform target flex with one tiny positive vertex and zero-radius
+  // triangles: pairBand4 ignores zero radii, so a 5 mm query vertex keeps band
+  // 5 mm (m0 = 10 mm) and must not be clipped to min(5, 1) = 1 mm (m0 = 6 mm).
+  std::vector<mjtNum> x_nu(3 * nfv), r_nu(nfv, 0);
+  for (int k = 0; k < nfd; k++) {
+    int va = m->flex_vertadr[k];
+    for (int lv = 0; lv < m->flex_vertnum[k]; lv++) {
+      int v = fxadr[k] + lv;
+      for (int c = 0; c < 3; c++) {
+        x_nu[3 * v + c] = d->flexvert_xpos[3 * (va + lv) + c];
+      }
+    }
+  }
+  for (int lv = 0; lv < m->flex_vertnum[0]; lv++)
+    r_nu[fxadr[0] + lv] = (mjtNum)0.005;
+  r_nu[fxadr[1] + 0] = (mjtNum)0.001;  // all other vertices of t2 stay 0
+  for (int lv = 0; lv < m->flex_vertnum[1]; lv++) {
+    x_nu[3 * (fxadr[1] + lv) + 2] =
+        (mjtNum)0.011;  // 8 mm above t1 (6 < 8 < 10)
+  }
+  x = x_nu;
+  auto c_nu =
+      query(nullptr, r_nu.data(), (mjtNum)0.05, (mjtNum)0.05, (mjtNum)0.02);
+  bool found_zero_tri = false;
+  for (const mjcFlexPair& p : c_nu) {
+    if (p.type == mjcFLEX_VERT_TRI && pt2flex[p.idx[0]] == 0 &&
+        pt2flex[p.idx[1]] == 1 && r_nu[p.idx[1]] == 0 && r_nu[p.idx[2]] == 0 &&
+        r_nu[p.idx[3]] == 0) {
+      found_zero_tri = true;
+    }
+  }
+  EXPECT_TRUE(found_zero_tri);
+}
 }  // namespace
 }  // namespace mujoco

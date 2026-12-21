@@ -6855,6 +6855,238 @@ TEST_F(IpcTest, AdhesionOcclusionPartialCoverageLiner) {
   mj_deleteData(d);
 }
 
+// Decoupled adhesive broadphase reach preserves occlusion when a non-sticky
+// liner sits strictly beyond the normal repulsion band (but inside delta + da),
+// keeps long-range (gap > 3 * IPC_GHAT) static-geom adhesion active, and
+// matches 1-thread vs 4-worker threaded stepping bit-for-bit.
+TEST_F(IpcTest, AdhesionDecoupledReachOcclusionLongRangeAndThreadedParity) {
+  static constexpr char kOcclXml[] = R"(
+  <mujoco>
+    <option timestep="0.0005" integrator="discrete" gravity="0 0 0"/>
+    <default>
+      <flex>
+        <contact ipc="true"/>
+      </flex>
+    </default>
+    <worldbody>
+      <flexcomp name="base" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+                mass="0.09" radius="0.0006">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+                    elastic2d="both"/>
+        <contact selfcollide="none" adhesion="4000" gap="0.004"/>
+        <pin id="0 1 2 3 4 5 6 7 8"/>
+      </flexcomp>
+      <flexcomp name="liner" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+                pos="0 0 0.002" mass="0.09" radius="0.0006">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+                    elastic2d="both"/>
+        <contact selfcollide="none" priority="1" adhesion="0"/>
+        <pin id="0 1 2 3 4 5 6 7 8"/>
+      </flexcomp>
+      <flexcomp name="tape" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+                pos="0 0 0.004" mass="0.09" radius="0.0006">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+                    elastic2d="both"/>
+        <contact selfcollide="none" adhesion="4000" gap="0.004"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m(Load(kOcclXml));
+  ASSERT_THAT(m.get(), NotNull());
+  mjData* ds = mj_makeData(m.get());
+  mjData* dt = mj_makeData(m.get());
+  mju_threadpool(dt, 4);
+  int fL = mj_name2id(m.get(), mjOBJ_FLEX, "liner");
+
+  // Liner at 2 mm (> 1.8 mm normal band) still blocks tape-base pull at 4 mm.
+  for (int v = 0; v < m->nflexvert; v++) {
+    ds->flexvert_lambda[v] = dt->flexvert_lambda[v] = -1;
+  }
+  for (int s = 0; s < 3; s++) {
+    mj_step(m.get(), ds);
+    mj_step(m.get(), dt);
+  }
+  EXPECT_NEAR(SumFlexConstraintFz(m.get(), ds, "tape"), 0.0,
+              MjTol(1e-12, 1e-6));
+  EXPECT_EQ(std::memcmp(ds->qpos, dt->qpos, sizeof(mjtNum) * m->nq), 0);
+  EXPECT_EQ(std::memcmp(ds->qvel, dt->qvel, sizeof(mjtNum) * m->nv), 0);
+  EXPECT_EQ(std::memcmp(ds->qacc, dt->qacc, sizeof(mjtNum) * m->nv), 0);
+  EXPECT_EQ(std::memcmp(ds->flexvert_lambda, dt->flexvert_lambda,
+                        sizeof(mjtNum) * m->nflexvert),
+            0);
+
+  // Without the liner, tape is pulled toward base, still bit-exact threaded.
+  m->flex_contype[fL] = m->flex_conaffinity[fL] = 0;
+  mj_resetData(m.get(), ds);
+  mj_resetData(m.get(), dt);
+  for (int v = 0; v < m->nflexvert; v++) {
+    ds->flexvert_lambda[v] = dt->flexvert_lambda[v] = -1;
+  }
+  mj_step(m.get(), ds);
+  mj_step(m.get(), dt);
+  EXPECT_LT(SumFlexConstraintFz(m.get(), ds, "tape"), -0.1);
+  EXPECT_EQ(std::memcmp(ds->qpos, dt->qpos, sizeof(mjtNum) * m->nq), 0);
+  EXPECT_EQ(std::memcmp(ds->flexvert_lambda, dt->flexvert_lambda,
+                        sizeof(mjtNum) * m->nflexvert),
+            0);
+  mj_deleteData(dt);
+  mj_deleteData(ds);
+
+  // Long-range static-geom adhesion (gap = 20 mm > 3 * IPC_GHAT = 9 mm).
+  static constexpr char kGeomXml[] = R"(
+  <mujoco>
+    <option timestep="0.0005" integrator="discrete" gravity="0 0 0"/>
+    <default>
+      <flex>
+        <contact ipc="true"/>
+      </flex>
+    </default>
+    <worldbody>
+      <geom name="box" type="box" size="0.1 0.1 0.01" pos="0 0 -0.01"
+            adhesion="1.0" gap="0.02"/>
+      <flexcomp name="tape" type="grid" count="3 3 1" spacing="0.01 0.01 0.01"
+                pos="0 0 0.012" mass="0.05" radius="0.0006">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+                    elastic2d="both"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr mg(Load(kGeomXml));
+  ASSERT_THAT(mg.get(), NotNull());
+  mjData* dg = mj_makeData(mg.get());
+  for (int v = 0; v < mg->nflexvert; v++) dg->flexvert_lambda[v] = -1;
+  mj_step(mg.get(), dg);
+  EXPECT_LT(SumFlexConstraintFz(mg.get(), dg, "tape"), -0.1);
+  mj_deleteData(dg);
+}
+
+// Verify ipc_adhUpdateReach preserves bonded VERT_TRI pairs in [da_f, delta +
+// da_f) when a sticky zero-radius dim-2 flex pairs with a non-sticky or
+// smaller-gap positive-radius dim-2 flex (where mjc_pairBand ignores the zero
+// radius), and preserves 1D+2D VERT_TRI candidate admission up to
+// ipc_pairStandoff1d + da_f in both sticky-2D and sticky-1D orientations.
+TEST_F(IpcTest, AdhesionZeroRadiusAnd1DPairStandoffReach) {
+  // 1. Sticky zero-radius dim-2 flex + positive-radius dim-2 flex
+  // (r = 0.8 mm -> delta = 0.8 mm, da_f = 4 mm, bo + pb = 1.6 mm < da_f,
+  // detachment at delta + da_f = 4.8 mm; probe at 4.4 mm and control 5.0 mm).
+  auto check_zero_rad = [&](double base_adh, double base_gap,
+                            bool sticky_on_bottom) {
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep="0.0005" integrator="discrete" gravity="0 0 0"/>
+      <default>
+        <flex>
+          <contact ipc="true"/>
+        </flex>
+      </default>
+      <worldbody>
+        <flexcomp name="base" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+                  mass="0.09" radius=")"
+       << (sticky_on_bottom ? "0" : "0.0008") << R"(">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+                      elastic2d="both"/>
+          <contact selfcollide="none" adhesion=")"
+       << (sticky_on_bottom ? 4000.0 : base_adh) << R"(" gap=")"
+       << (sticky_on_bottom ? 0.004 : base_gap) << R"("/>
+          <pin id="0 1 2 3 4 5 6 7 8"/>
+        </flexcomp>
+        <flexcomp name="top" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+                  mass="0.09" radius=")"
+       << (sticky_on_bottom ? "0.0008" : "0") << R"(">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+                      elastic2d="both"/>
+          <contact selfcollide="none" adhesion=")"
+       << (sticky_on_bottom ? base_adh : 4000.0) << R"(" gap=")"
+       << (sticky_on_bottom ? base_gap : 0.004) << R"("/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    MjModelPtr m(Load(ss.str().c_str()));
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+
+    auto fz_at = [&](mjtNum z) {
+      mj_resetData(m.get(), d.get());
+      SetFlexOffsetZ(m.get(), d.get(), "top", z);
+      for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = -1;
+      mj_step(m.get(), d.get());
+      return SumFlexConstraintFz(m.get(), d.get(), "top");
+    };
+    EXPECT_LT(fz_at(static_cast<mjtNum>(0.0044)), -0.05)
+        << "base_adh=" << base_adh << " sticky_on_bottom=" << sticky_on_bottom;
+    EXPECT_NEAR(fz_at(static_cast<mjtNum>(0.0050)), 0.0, MjTol(1e-12, 1e-6))
+        << "base_adh=" << base_adh << " sticky_on_bottom=" << sticky_on_bottom;
+  };
+  check_zero_rad(/*base_adh=*/0.0, /*base_gap=*/0.0,
+                 /*sticky_on_bottom=*/false);
+  check_zero_rad(/*base_adh=*/0.0, /*base_gap=*/0.0, /*sticky_on_bottom=*/true);
+  check_zero_rad(/*base_adh=*/1000.0, /*base_gap=*/0.002,
+                 /*sticky_on_bottom=*/false);
+
+  // 2. 1D rod + dim-2 sheet: ipc_buildAdhParams zeroes force (varea == 0 for
+  // 1D vertices), but ipc_candAdhRange admits bonded VERT_TRI candidates up to
+  // ipc_pairStandoff1d + da_f. Check peak arena against the unbonded baseline
+  // (ncand == 0) to confirm admission inside the window and absence beyond it.
+  auto check_1d_2d = [&](bool sticky_1d, double r_sheet, mjtNum z_in,
+                         mjtNum z_out) {
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep="0.0005" integrator="discrete" gravity="0 0 0"/>
+      <default>
+        <flex>
+          <contact ipc="true"/>
+        </flex>
+      </default>
+      <worldbody>
+        <flexcomp name="sheet" type="grid" count="3 3 1"
+                  spacing="0.02 0.02 0.02" mass="0.09" radius=")"
+       << r_sheet << R"(">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+                      elastic2d="both"/>
+          <contact selfcollide="none" adhesion=")"
+       << (sticky_1d ? 0.0 : 4000.0) << R"(" gap="0.004"/>
+          <pin id="0 1 2 3 4 5 6 7 8"/>
+        </flexcomp>
+        <flexcomp name="rod" type="grid" dim="1" count="3 1 1"
+                  spacing="0.01 1 1" mass="0.05" radius="0.004">
+          <elasticity young="1e5"/>
+          <contact selfcollide="none" adhesion=")"
+       << (sticky_1d ? 4000.0 : 0.0) << R"(" gap="0.004"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    MjModelPtr m(Load(ss.str().c_str()));
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+    auto peak_at = [&](mjtNum z, bool bonded) {
+      mj_resetData(m.get(), d.get());
+      SetFlexOffsetZ(m.get(), d.get(), "rod", z);
+      for (int v = 0; v < m->nflexvert; v++) {
+        d->flexvert_lambda[v] = bonded ? -1 : 0;
+      }
+      d->maxuse_arena = 0;
+      mj_step(m.get(), d.get());
+      return d->maxuse_arena;
+    };
+    const size_t base_peak = peak_at(z_in, /*bonded=*/false);
+    EXPECT_GT(peak_at(z_in, /*bonded=*/true), base_peak)
+        << "sticky_1d=" << sticky_1d;
+    EXPECT_EQ(peak_at(z_out, /*bonded=*/true), base_peak)
+        << "sticky_1d=" << sticky_1d;
+  };
+  // Sticky 2D (r=0.5 mm, st=0.5 mm, da=4 mm) + non-sticky 1D (r=4 mm):
+  // delta=4.5 mm, delta+da=8.5 mm, old reach=max(5.0, 4.5)=5.0 mm.
+  check_1d_2d(/*sticky_1d=*/false, /*r_sheet=*/0.0005,
+              static_cast<mjtNum>(0.0070), static_cast<mjtNum>(0.0095));
+  // Sticky 1D (r=4 mm, da=4 mm) + non-sticky 2D (r=1 mm, st=1 mm):
+  // delta=5.0 mm, delta+da=9.0 mm, old reach=max(6.0, 8.0)=8.0 mm.
+  check_1d_2d(/*sticky_1d=*/true, /*r_sheet=*/0.001,
+              static_cast<mjtNum>(0.0085), static_cast<mjtNum>(0.0095));
+}
+
 // Long-idle flexvert_conage values are clamped in decay/aging and cannot
 // trigger unbounded stiffness-decay loops or divide-by-zero R on new contacts.
 TEST_F(IpcTest, HugeConageSaturatesAndStepsCleanly) {
