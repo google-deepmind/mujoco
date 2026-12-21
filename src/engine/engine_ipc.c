@@ -3386,6 +3386,8 @@ void mj_ipc(const mjModel* m, mjData* d) {
   mjtNum* qacc_smooth_saved = NULL;
   mjtNum* adh_fmax0 = NULL;
   mjtNum* adh_da0 = NULL;
+  int can_skip_smooth = d->efm_active && mj_effCanSkipQaccSmooth(m, d) && nown == m->nv &&
+                        !(mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv);
   int fric_skipped = 0;
   ipc_tm = ipc_tick(d, ipc_tm, mjTIMER_ADVANCE);
   if (naset) {
@@ -3416,8 +3418,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
       // a*, and any nefc == 0 inner solve triggers ipc_solveSmooth lazily. Requiring nown == m->nv
       // keeps qacc_smooth unread on tangent and commit projections; mj_effCanSkipQaccSmooth shares
       // the solver-option and CG 1D-bending-rod guards with mj_effSkipQaccSmooth.
-      if (mj_effCanSkipQaccSmooth(m, d) && nown == m->nv &&
-          !(mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv)) {
+      if (can_skip_smooth) {
         fric_skipped = 1;
       } else {
         ipc_solveSmooth(m, d);
@@ -3556,11 +3557,18 @@ void mj_ipc(const mjModel* m, mjData* d) {
       {
         mjtNum h2 = 1 / ih2;
         mj_markStack(d);
-        // inject softening adhesion pull into the smooth force for the inner solve only
+        // inject softening adhesion pull into the smooth force for the inner solve only; defer
+        // ipc_solveSmooth under the same guard as fric_skipped (mj_solPrimal reads d->efm_c
+        // directly, and an unconstrained nefc == 0 solve triggers ipc_solveSmooth lazily below)
+        int soft_skipped = 0;
         if (nsoft > 0 && m->nv > 0) {
           if (d->efm_active) {
             mju_addTo(d->efm_c, qfrc_soft, m->nv);
-            ipc_solveSmooth(m, d);
+            if (can_skip_smooth) {
+              soft_skipped = 1;
+            } else {
+              ipc_solveSmooth(m, d);
+            }
           } else {
             mju_addTo(d->qfrc_smooth, qfrc_soft, m->nv);
             mj_solveM(m, d, d->qacc_smooth, d->qfrc_smooth, 1);
@@ -3768,13 +3776,19 @@ void mj_ipc(const mjModel* m, mjData* d) {
         ipc_efcPublish(m, d, &saved, npair, esnpt, esbase, esw, esD, esref, esxadr, esxnum, esxdof,
                        esxval);
         ipc_tm = ipc_tick(d, ipc_tm, mjTIMER_CONSTRAINT);
-        if (fric_skipped && !nsoft && d->nefc == 0) {
+        int smooth_skipped = nsoft > 0 ? soft_skipped : fric_skipped;
+        if (smooth_skipped && d->nefc == 0) {
           ipc_solveSmooth(m, d);
-          if (qacc_smooth_base) mju_copy(qacc_smooth_base, d->qacc_smooth, m->nv);
-          fric_skipped = 0;
+          if (nsoft == 0) {
+            if (qacc_smooth_base) mju_copy(qacc_smooth_base, d->qacc_smooth, m->nv);
+            fric_skipped = 0;
+          } else {
+            soft_skipped = 0;
+          }
+          smooth_skipped = 0;
         }
         // monolithic primal solve (islands disabled under IPC)
-        mj_fwdConstraintSkip(m, d, fric_skipped && !nsoft && d->nefc > 0);
+        mj_fwdConstraintSkip(m, d, smooth_skipped && d->nefc > 0);
         ipc_tm = mjcb_time ? mj_callTime() : 0;
         ipc_efcRowForce(m, d, saved.nefc, qfrc_rows);  // the pairs' share of the solve's force
         if (nsoft > 0 && m->nv > 0) mju_addTo(qfrc_rows, qfrc_soft, m->nv);

@@ -8066,6 +8066,202 @@ TEST_F(IpcTest, DeferredFrictionSmoothMatchesEager) {
   }
 }
 
+// Pure-2D adhered cross-tape friction with warmstart disabled (so
+// ipc_solveSmooth runs after ipc_friction appends efm_con) and no stub tendon:
+// effCholCoversMetric returns 0 for d->nefmcon > 0 and emits no mjWARN_INERTIA.
+TEST_F(IpcTest, Pure2DAdheredCrossTapeFrictionNoInertiaWarn) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" iterations="50" tolerance="1e-10"
+            gravity="8 0 -9.81">
+      <flag warmstart="disable"/>
+    </option>
+    <default>
+      <flex>
+        <contact ipc="true"/>
+      </flex>
+    </default>
+    <worldbody>
+      <flexcomp name="base" type="grid" count="3 3 1" spacing=".04 .04 1"
+                radius=".002" mass=".09" pos="0 0 0.05">
+        <elasticity young="5e4" poisson="0.2" damping="0.01" thickness="0.002"
+                    elastic2d="both"/>
+        <contact selfcollide="none"/>
+        <pin id="0 2 6 8"/>
+      </flexcomp>
+      <flexcomp name="tape" type="grid" count="3 3 1" spacing=".04 .04 1"
+                radius=".002" mass=".09" pos="0 0 0.0545">
+        <elasticity young="5e4" poisson="0.2" damping="0.01" thickness="0.002"
+                    elastic2d="both"/>
+        <contact selfcollide="none" adhesion="8000" gap="0.004"
+                 adhesionside="neg"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr m(Load(xml));
+  ASSERT_THAT(m.get(), NotNull());
+  if (sizeof(mjtNum) == 4) {
+    m->opt.tolerance = 1e-5;
+  }
+  MjDataPtr d(mj_makeData(m.get()));
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(3 * d->nefmdof, m->nv);
+  for (int step = 0; step < 25; step++) {
+    mj_step(m.get(), d.get());
+  }
+  EXPECT_EQ(d->pstack, 0);
+  EXPECT_EQ(d->warning[mjWARN_INERTIA].number, 0);
+  EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 0);
+  mjtNum max_lam = 0;
+  for (int i = 0; i < m->nflexvert; i++) {
+    max_lam = std::max(max_lam, d->flexvert_lambda[i]);
+  }
+  EXPECT_GT(max_lam, 0);
+}
+
+// Deferring ipc_solveSmooth when softening adhesion rows are active (nsoft > 0)
+// matches the eager warmstart-disabled solve across frictionless (condim=1) and
+// frictional (condim=3) contacts under both Newton and CG, covering both
+// constrained peel steps (nefc > 0) and unconstrained uniform softening
+// lift-off (nefc == 0 lazy fallback).
+TEST_F(IpcTest, DeferredSofteningAdhesionSmoothMatchesEager) {
+  auto make_xml = [](int condim) {
+    std::ostringstream oss;
+    oss << R"(
+    <mujoco>
+      <option timestep="0.001" integrator="discrete" iterations="1000"
+              tolerance="1e-12" gravity="3 0 -9.81"/>
+      <worldbody>
+        <geom type="plane" size="5 5 .1" friction="0.6" condim=")"
+        << condim << R"("/>
+        <flexcomp name="tape" type="grid" count="3 3 1" spacing=".02 .02 1"
+                  radius=".001" mass=".09" pos="0 0 .001">
+          <elasticity young="5e3" poisson="0.2" damping="0.01" thickness="0.003"
+                      elastic2d="both"/>
+          <contact ipc="true" selfcollide="none" friction="0.6" condim=")"
+        << condim << R"(" adhesion="4000" gap="0.004" adhesionside="neg"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    return oss.str();
+  };
+
+  for (int condim : {1, 3}) {
+    const std::string xml = make_xml(condim);
+    for (int solver : {mjSOL_NEWTON, mjSOL_CG}) {
+      for (bool partial_lift : {false, true}) {
+        MjModelPtr m_def(Load(xml.c_str()));
+        MjModelPtr m_eag(Load(xml.c_str()));
+        ASSERT_THAT(m_def.get(), NotNull());
+        m_def->opt.solver = solver;
+        m_eag->opt.solver = solver;
+        m_eag->opt.disableflags |= mjDSBL_WARMSTART;
+        if (sizeof(mjtNum) == 4) {
+          m_def->opt.tolerance = 1e-5;
+          m_eag->opt.tolerance = 1e-5;
+        }
+        ASSERT_EQ(m_def->nq, m_def->nv);
+        ASSERT_EQ(m_def->nflexvert, 9);
+
+        MjDataPtr d_def(mj_makeData(m_def.get()));
+        MjDataPtr d_eag(mj_makeData(m_eag.get()));
+        mj_forward(m_def.get(), d_def.get());
+        mj_forward(m_eag.get(), d_eag.get());
+
+        // Seat and bond the tape at delta = 0.001 (IPC_DELTACAP) and build
+        // lagged friction when condim == 3.
+        for (int step = 0; step < 5; step++) {
+          mj_step(m_def.get(), d_def.get());
+          mj_step(m_eag.get(), d_eag.get());
+        }
+        for (int v = 0; v < 9; v++) {
+          ASSERT_GT(d_def->flexvert_lambda[v], 0) << "v=" << v;
+        }
+
+        // Lift either all vertices (nefc == 0 softening-only lazy fallback) or
+        // only the right column (nefc > 0 constrained peel with left column
+        // still pressing the plane) into the softening band dp < s0 < da
+        // (0.002 < z < 0.005 for delta = 0.001, da = 0.004, dp = 0.001).
+        const int v_start = partial_lift ? 6 : 0;
+        for (int v = v_start; v < 9; v++) {
+          int dz = m_def->body_dofadr[m_def->flex_vertbodyid[v]] + 2;
+          d_def->qpos[dz] += 0.002;
+          d_eag->qpos[dz] += 0.002;
+          d_def->qvel[dz] = 0;
+          d_eag->qvel[dz] = 0;
+        }
+        m_def->opt.gravity[2] = partial_lift ? -25.0 : 0.0;
+        m_eag->opt.gravity[2] = partial_lift ? -25.0 : 0.0;
+        // Start both from the exact same shifted pre-step state.
+        mju_copy(d_eag->qacc_warmstart, d_def->qacc_warmstart, m_def->nv);
+
+        bool saw_soft_free = false;
+        bool saw_soft_constrained = false;
+        const mjtNum q_tol = MjTol(1e-7, 1e-6);
+        const mjtNum v_tol = MjTol(1e-5, 5e-4);
+        const mjtNum f_tol = MjTol(1e-3, 2e-2);
+        const mjtNum c_tol = MjTol(1e-10, 5e-7);
+        for (int step = 0; step < 10; step++) {
+          mj_kinematics(m_def.get(), d_def.get());
+          mj_flex(m_def.get(), d_def.get());
+          bool all_in_soft = true;
+          bool right_in_soft = true;
+          for (int v = 0; v < 9; v++) {
+            mjtNum z = d_def->flexvert_xpos[3 * v + 2];
+            if (!(z > 0.0021 && z < 0.0049)) {
+              all_in_soft = false;
+              if (v >= 6) right_in_soft = false;
+            }
+          }
+          mj_step(m_def.get(), d_def.get());
+          mj_step(m_eag.get(), d_eag.get());
+          EXPECT_EQ(d_def->pstack, 0);
+          EXPECT_EQ(d_def->warning[mjWARN_INERTIA].number, 0);
+          EXPECT_EQ(d_def->warning[mjWARN_BADQACC].number, 0);
+
+          mjtNum fz_left = 0;
+          mjtNum fz_right = 0;
+          mjtNum fz_total = 0;
+          for (int v = 0; v < 9; v++) {
+            int dz = m_def->body_dofadr[m_def->flex_vertbodyid[v]] + 2;
+            mjtNum fz = d_def->qfrc_constraint[dz];
+            fz_total += fz;
+            if (v < 3) fz_left += fz;
+            if (v >= 6) fz_right += fz;
+          }
+          if (!partial_lift && all_in_soft && d_def->nefc == 0 &&
+              fz_total < -0.05) {
+            saw_soft_free = true;
+          }
+          if (partial_lift && right_in_soft && fz_left > 0.01 &&
+              fz_right < -0.01) {
+            saw_soft_constrained = true;
+          }
+
+          for (int i = 0; i < m_def->nq; i++) {
+            EXPECT_NEAR(d_def->qpos[i], d_eag->qpos[i], q_tol);
+          }
+          for (int i = 0; i < m_def->nv; i++) {
+            EXPECT_NEAR(d_def->qvel[i], d_eag->qvel[i], v_tol);
+            EXPECT_NEAR(d_def->qacc_smooth[i], d_eag->qacc_smooth[i], v_tol);
+            EXPECT_NEAR(d_def->qfrc_constraint[i], d_eag->qfrc_constraint[i],
+                        f_tol);
+            EXPECT_NEAR(d_def->efm_c[i], d_eag->efm_c[i], c_tol);
+          }
+        }
+        if (partial_lift) {
+          EXPECT_TRUE(saw_soft_constrained)
+              << "condim=" << condim << " solver=" << solver;
+        } else {
+          EXPECT_TRUE(saw_soft_free)
+              << "condim=" << condim << " solver=" << solver;
+        }
+      }
+    }
+  }
+}
+
 // Non-rigid 1D bending rods stay on the eager post-friction mj_effSolve path
 // under CG (matching mj_effSkipQaccSmooth), so warmstart() runs and rejects a
 // poor qacc_warmstart in favor of the solved post-friction qacc_smooth.
