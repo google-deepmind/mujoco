@@ -17,6 +17,7 @@ import abc
 import contextlib
 import copy
 import dataclasses
+import enum
 import logging
 from typing import Any
 
@@ -29,6 +30,7 @@ from mujoco.studio import messages
 from mujoco.studio import plugin_registry
 from mujoco.studio import ux
 from mujoco.studio.web import client_camera
+import numpy as np
 
 from mujoco.studio.dear_imgui import dear_imgui as imgui
 
@@ -102,6 +104,52 @@ class ThemeEvent(messages.Event):
   """Dispatched on the viewer when the host changes the UI theme."""
 
   theme: ux.GuiTheme
+
+
+# Maximum pending (queued or completed-but-undelivered) screenshot requests
+# accepted per viewer.
+MAX_PENDING_SCREENSHOTS = 16
+
+
+class ScreenshotErrorCode(enum.StrEnum):
+  """Reason a ``Viewer.request_screenshot`` call was not accepted.
+
+  Members are non-empty (truthy) strings; check results with ``isinstance``
+  rather than truthiness.
+  """
+
+  UNSUPPORTED = 'unsupported'
+  CLOSED = 'closed'
+  NO_CONTROLLER = 'no_controller'
+  CONTROLLER_CHANGED = 'controller_changed'
+  QUEUE_FULL = 'queue_full'
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class Screenshot:
+  """Read-only ``(H, W, 3)`` uint8 RGB pixels, ordered top to bottom."""
+
+  pixels: np.ndarray
+  sim_time: float
+  include_ui: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class ScreenshotEvent(messages.Event):
+  """Dispatched on the viewer when a ``request_screenshot`` call finishes.
+
+  Exactly one of ``screenshot`` and ``error`` is set.
+  """
+
+  request_id: int
+  screenshot: Screenshot | None = None
+  error: str = ''
+
+  def __post_init__(self) -> None:
+    if self.request_id <= 0:
+      raise ValueError('Expected a positive screenshot request ID.')
+    if (self.screenshot is not None) == bool(self.error):
+      raise ValueError('Expected either a screenshot or an error.')
 
 
 # -----------------------------------------------------------------------------
@@ -563,6 +611,46 @@ class Viewer(abc.ABC):
     ``tex_id`` if it exists and returns 0.
     """
     ...
+
+  def request_screenshot(
+      self, *, include_ui: bool = False
+  ) -> int | ScreenshotErrorCode:
+    """Queues a screenshot on the viewer thread.
+
+    The renderer handles requests in order, one per frame. It captures the
+    next available frame, not necessarily the one visible when the request
+    was made. Pause first to capture an exact moment in time.
+
+    ``viewer.extra_geoms`` are part of the 3D scene, so they appear whether
+    ``include_ui`` is ``True`` or ``False``. Unlike the native viewer, the web
+    viewer caps the longest edge at 1920 px and excludes the bottom role bar
+    when ``include_ui`` is ``False``.
+
+    Unlike ``mujoco.mjrf`` render requests, which are low-level, in-process
+    draw commands for caller-chosen scenes, cameras, targets, and formats, this
+    method only captures what the live viewer is displaying (including in the
+    web viewer, where rendering runs in the browser with no local Filament
+    context). Use ``mujoco.mjrf`` for headless, batch, or custom-camera
+    rendering.
+
+    Each accepted request produces one ``ScreenshotEvent`` on a later viewer
+    update or idle tick, unless the viewer exits first (handle ``ExitEvent`` to
+    unblock any waiters). As with other events, an earlier handler can consume
+    it.
+
+    Args:
+      include_ui: Whether to include the Studio UI overlay in the capture.
+
+    Returns:
+      A positive viewer-local request ID echoed on the resulting
+      ``ScreenshotEvent``, or a ``ScreenshotErrorCode`` explaining why the
+      request was not accepted (unsupported, closed, no active controller,
+      controller changed during the frame, or ``MAX_PENDING_SCREENSHOTS``
+      already pending). Because error codes are non-empty (truthy) strings,
+      check the return value with ``isinstance`` rather than truthiness.
+    """
+    del include_ui
+    return ScreenshotErrorCode.UNSUPPORTED
 
 
 # -----------------------------------------------------------------------------

@@ -17,6 +17,9 @@ See the documentation for app/plugins.py for more details on the architecture
 separating the viewer and simulation.
 """
 
+import collections
+import dataclasses
+import math
 from typing import Any
 
 import mujoco
@@ -32,6 +35,14 @@ import numpy as np
 
 from mujoco.studio.dear_imgui import dear_imgui as imgui
 from mujoco.studio.implot import implot
+
+
+@dataclasses.dataclass(frozen=True)
+class _ScreenshotRequest:
+  """One queued screenshot capture waiting for the next rendered frame."""
+
+  request_id: int
+  include_ui: bool
 
 
 class NativeViewer(viewer_protocol.Viewer):
@@ -93,6 +104,14 @@ class NativeViewer(viewer_protocol.Viewer):
     # Track the python object id of the model currently loaded in the renderer
     # so we can detect when the model changes and re-initialize.
     self._renderer_model_id = id(None)
+    self._next_screenshot_id = 1
+    self._screenshot_requests: collections.deque[_ScreenshotRequest] = (
+        collections.deque()
+    )
+    # A capture completes during sync and is delivered on the next update.
+    self._screenshot_events: collections.deque[
+        viewer_protocol.ScreenshotEvent
+    ] = collections.deque()
 
     ctx = window.GetImGuiContext()
     imgui.SetCurrentContext(ctx)
@@ -129,16 +148,31 @@ class NativeViewer(viewer_protocol.Viewer):
 
   def sync(self) -> None:
     """Render the scene and present it to the window."""
-    width = self._window.GetWidth()
-    height = self._window.GetHeight()
-
-    pixels = None
-    if _viewer.render_to_pixels(self._window.GetGraphicsMode()):
-      pixels = np.empty((height, width, 3), dtype=np.uint8)
-      self._renderer.target('out', pixels)
+    render_to_pixels = _viewer.render_to_pixels(self._window.GetGraphicsMode())
+    if render_to_pixels:
+      width = self._window.GetWidth()
+      height = self._window.GetHeight()
     else:
       width = self._window.GetDrawableWidth()
       height = self._window.GetDrawableHeight()
+
+    if width <= 0 or height <= 0:
+      if self._screenshot_requests:
+        req = self._screenshot_requests.popleft()
+        self._screenshot_events.append(
+            viewer_protocol.ScreenshotEvent(
+                request_id=req.request_id,
+                error='Cannot capture a zero-sized window.',
+            )
+        )
+      # Still call Present(None) so Window::EndFrame() balances NewFrame().
+      self._window.Present(None)
+      return
+
+    pixels = None
+    if render_to_pixels:
+      pixels = np.empty((height, width, 3), dtype=np.uint8)
+      self._renderer.target('out', pixels)
 
     self._sync_renderer(self.model)
     if self._model_scene:
@@ -192,8 +226,60 @@ class NativeViewer(viewer_protocol.Viewer):
         ),
     )
 
+    capture: _ScreenshotRequest | None = None
+    if self._screenshot_requests:
+      capture = self._screenshot_requests.popleft()
+    shot_pixels: np.ndarray | None = None
+    sim_time = float(self.data.time)
+    if capture is not None and not math.isfinite(sim_time):
+      self._screenshot_events.append(
+          viewer_protocol.ScreenshotEvent(
+              request_id=capture.request_id,
+              error='Cannot capture with a non-finite simulation time.',
+          )
+      )
+      capture = None
+
+    # Reuse 'out' for scene-only captures in pixel mode so the renderer does
+    # not keep a second full-screen target and the last screenshot alive.
+    if capture is not None and pixels is not None and not capture.include_ui:
+      self._renderer.render([scene_view])
+      shot_pixels = pixels.copy()
+
     # ensure output buffer is of right size (in case of window resize)
     self._renderer.render([scene_view, ux_view])
+    if capture is not None:
+      if shot_pixels is None:
+        if pixels is not None and capture.include_ui:
+          shot_pixels = pixels.copy()
+        else:
+          # GPU mode renders directly to the swapchain with no readback API, so
+          # re-render into a named offscreen target.
+          shot_pixels = np.empty((height, width, 3), dtype=np.uint8)
+          self._renderer.target('screenshot', shot_pixels)
+          shot_views = [dataclasses.replace(scene_view, target='screenshot')]
+          if capture.include_ui:
+            shot_views.append(dataclasses.replace(ux_view, target='screenshot'))
+          try:
+            self._renderer.render(shot_views)
+          finally:
+            # Renderer has no remove_target; rebind to 1x1 so it drops the
+            # reference to shot_pixels (before freezing it) and shrinks the
+            # offscreen target.
+            self._renderer.target(
+                'screenshot', np.empty((1, 1, 3), dtype=np.uint8)
+            )
+      shot_pixels.setflags(write=False)
+      self._screenshot_events.append(
+          viewer_protocol.ScreenshotEvent(
+              request_id=capture.request_id,
+              screenshot=viewer_protocol.Screenshot(
+                  pixels=shot_pixels,
+                  sim_time=sim_time,
+                  include_ui=capture.include_ui,
+              ),
+          )
+      )
     self._window.Present(pixels)
 
   def close(self) -> None:
@@ -204,6 +290,9 @@ class NativeViewer(viewer_protocol.Viewer):
     thread affinity.  Without this override the pybind11 prevent object would
     be garbage-collected on the main thread, triggering a SIGABRT.
     """
+    # An ExitEvent from the simulation may have already stopped the loop.
+    self._screenshot_requests.clear()
+    self._screenshot_events.clear()
     try:
       if self._is_running:
         self._is_running = False
@@ -242,3 +331,25 @@ class NativeViewer(viewer_protocol.Viewer):
       The texture ID.
     """
     return self._imgui_bridge.upload_image(tex_id, img, width, height, bpp)
+
+  @messages.handler(priority=messages.Priority.CRITICAL)
+  def _on_update(self, _: messages.UpdateEvent) -> None:
+    """Dispatches completed screenshot events before plugin update handlers."""
+    while self._is_running and self._screenshot_events:
+      self.dispatch(self._screenshot_events.popleft())
+
+  def request_screenshot(
+      self, *, include_ui: bool = False
+  ) -> int | viewer_protocol.ScreenshotErrorCode:
+    """Queues a screenshot capture, or returns a refusal when closed or full."""
+    if not self._is_running:
+      return viewer_protocol.ScreenshotErrorCode.CLOSED
+    pending = len(self._screenshot_requests) + len(self._screenshot_events)
+    if pending >= viewer_protocol.MAX_PENDING_SCREENSHOTS:
+      return viewer_protocol.ScreenshotErrorCode.QUEUE_FULL
+    req_id = self._next_screenshot_id
+    self._next_screenshot_id += 1
+    self._screenshot_requests.append(
+        _ScreenshotRequest(request_id=req_id, include_ui=include_ui)
+    )
+    return req_id

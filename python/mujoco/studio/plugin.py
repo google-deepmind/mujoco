@@ -57,6 +57,10 @@ HostedGui = messages.HostedGui
 SimInitEvent = viewer_handle.SimInitEvent
 ViewerInitEvent = viewer_protocol.ViewerInitEvent
 ThemeEvent = viewer_protocol.ThemeEvent
+MAX_PENDING_SCREENSHOTS = viewer_protocol.MAX_PENDING_SCREENSHOTS
+Screenshot = viewer_protocol.Screenshot
+ScreenshotEvent = viewer_protocol.ScreenshotEvent
+ScreenshotErrorCode = viewer_protocol.ScreenshotErrorCode
 
 
 class SimPlugin:
