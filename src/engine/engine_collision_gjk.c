@@ -20,6 +20,7 @@
 
 #include <mujoco/mjtype.h>
 #include "engine/engine_collision_convex.h"
+#include "engine/engine_crossplatform.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 
@@ -47,6 +48,11 @@
   #define mjDIR_MAX 1e8f
   // skip full-polytope ray-exit scan when barycentric noise stays inside this margin
   #define mjWITNESSTOL 1e-6f
+  // squared sine tolerances and safe edge-product bounds for projectOriginPlane
+  #define mjPLANETOL2 1e-12f
+  #define mjPLANEFAST2 1e-2f
+  #define mjPLANEMIN2 1e-24f
+  #define mjPLANEMAX2 1e36f
 #else
   #define mjMINDIST2 mjMINVAL2
   #define mjMINDIST3 mjMINVAL2
@@ -57,6 +63,10 @@
   #define mjDIR_MIN mjMINVAL
   #define mjDIR_MAX 1e30
   #define mjWITNESSTOL 1e-12
+  #define mjPLANETOL2 1e-24
+  #define mjPLANEFAST2 1e-6
+  #define mjPLANEMIN2 1e-280
+  #define mjPLANEMAX2 1e300
 #endif  // mjUSESINGLE
 
 // align memory size on 8-byte boundary; needed for single precision
@@ -98,8 +108,8 @@ static inline void lincomb(mjtNum res[3], const mjtNum* coef, int n, const mjtNu
                            const mjtNum v2[3], const mjtNum v3[3], const mjtNum v4[3]);
 
 // res = origin projected onto plane defined by v1, v2, v3
-static int projectOriginPlane(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3],
-                              const mjtNum v3[3]);
+static inline int projectOriginPlane(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3],
+                                     const mjtNum v3[3]);
 
 // res = origin projected onto line defined by v1, v2
 static inline int projectOriginLine(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3]);
@@ -538,45 +548,106 @@ static inline void lincomb(mjtNum res[3], const mjtNum* coef, int n, const mjtNu
 }
 
 
-// res = origin projected onto plane defined by v1, v2, v3
-static int projectOriginPlane(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3],
-                              const mjtNum v3[3]) {
-  mjtNum diff21[3], diff31[3], diff32[3], n[3], nv, nn;
-  sub3(diff21, v2, v1);
-  sub3(diff31, v3, v1);
-  sub3(diff32, v3, v2);
+// return the two shortest edges of triangle (v1, v2, v3) oriented like (v2-v1) x (v3-v1)
+static inline void shortestEdges(mjtNum ea[3], mjtNum eb[3], mjtNum* la, mjtNum* lb,
+                                 const mjtNum v1[3], const mjtNum v2[3], const mjtNum v3[3]) {
+  mjtNum d21[3], d31[3], d32[3];
+  sub3(d21, v2, v1);
+  sub3(d31, v3, v1);
+  sub3(d32, v3, v2);
+  mjtNum l21 = dot3(d21, d21);
+  mjtNum l31 = dot3(d31, d31);
+  mjtNum l32 = dot3(d32, d32);
+  if (l32 >= l21 && l32 >= l31) {
+    copy3(ea, d21);
+    copy3(eb, d31);
+    *la = l21;
+    *lb = l31;
+  } else if (l31 >= l21) {
+    copy3(ea, d21);
+    copy3(eb, d32);
+    *la = l21;
+    *lb = l32;
+  } else {
+    copy3(ea, d31);
+    copy3(eb, d32);
+    *la = l31;
+    *lb = l32;
+  }
+}
+
+
+// cold fallback for ill-conditioned, extreme-scale, or degenerate triangles;
+// when n_out is non-NULL, also store a normal oriented like (v2 - v1) x (v3 - v1)
+static mjNOINLINE int projectOriginPlaneSlow(mjtNum res[3], mjtNum n_out[3],
+                                             const mjtNum v1[3], const mjtNum v2[3],
+                                             const mjtNum v3[3]) {
+  // cross the two shortest edges to avoid needle-triangle cancellation
+  mjtNum ea[3], eb[3], la, lb;
+  shortestEdges(ea, eb, &la, &lb, v1, v2, v3);
+  if (!(la > 0 && lb > 0)) {  // also rejects NaN
+    return 1;
+  }
+
+  mjtNum lalb = la * lb;
+  mjtNum tol2 = mjPLANETOL2;
+  if (lalb > mjPLANEMIN2 && lalb < mjPLANEMAX2) {
+    tol2 *= lalb;
+  } else {
+    // rescale to unit edges when edge product leaves safe floating-point range
+    scl3(ea, ea, 1 / mju_sqrt(la));
+    scl3(eb, eb, 1 / mju_sqrt(lb));
+  }
+
+  mjtNum n[3];
+  cross3(n, ea, eb);
+  mjtNum nn = dot3(n, n);
+  if (!(nn > tol2)) {  // also rejects NaN
+    return 1;
+  }
 
   // pick vertex closest to the origin to minimize cancellation in dot(n, v)
   mjtNum d1 = dot3(v1, v1), d2 = dot3(v2, v2), d3 = dot3(v3, v3);
   const mjtNum* vmin = (d1 <= d2 && d1 <= d3) ? v1 : (d2 <= d3 ? v2 : v3);
-
-  // n = (v1 - v2) x (v3 - v2)
-  cross3(n, diff32, diff21);
-  nv = dot3(n, vmin);
-  nn = dot3(n, n);
-  if (nn == 0) return 1;
-  if (nv != 0 && nn > mjMINVAL) {
-    scl3(res, n, nv / nn);
-    return 0;
-  }
-
-  // n = (v2 - v1) x (v3 - v1)
-  cross3(n, diff21, diff31);
-  nv = dot3(n, vmin);
-  nn = dot3(n, n);
-  if (nn == 0) return 1;
-  if (nv != 0 && nn > mjMINVAL) {
-    scl3(res, n, nv / nn);
-    return 0;
-  }
-
-  // n = (v1 - v3) x (v2 - v3)
-  cross3(n, diff31, diff32);
-  nv = dot3(n, vmin);
-  nn = dot3(n, n);
-  if (nn == 0) return 1;
-  scl3(res, n, nv / nn);
+  scl3(res, n, dot3(n, vmin) / nn);
+  if (n_out) copy3(n_out, n);
   return 0;
+}
+
+
+// res = origin projected onto plane defined by v1, v2, v3;
+// when n_out is non-NULL, also store a normal oriented like (v2 - v1) x (v3 - v1)
+static inline int projectOriginPlaneCore(mjtNum res[3], mjtNum n_out[3],
+                                         const mjtNum v1[3], const mjtNum v2[3],
+                                         const mjtNum v3[3]) {
+  mjtNum diff21[3], diff32[3], n[3];
+  sub3(diff21, v2, v1);
+  sub3(diff32, v3, v2);
+  cross3(n, diff32, diff21);
+  mjtNum nn = dot3(n, n);
+  mjtNum lalb = dot3(diff21, diff21) * dot3(diff32, diff32);
+  // fast path for well-conditioned triangles (also rejects NaN and Inf)
+  if (lalb > mjPLANEMIN2 && lalb < mjPLANEMAX2 && nn > mjPLANEFAST2 * lalb) {
+    // pick vertex closest to the origin to minimize cancellation in dot(n, v)
+    mjtNum d1 = dot3(v1, v1), d2 = dot3(v2, v2), d3 = dot3(v3, v3);
+    const mjtNum* vmin = (d1 <= d2 && d1 <= d3) ? v1 : (d2 <= d3 ? v2 : v3);
+    scl3(res, n, dot3(n, vmin) / nn);
+    if (n_out) {
+      // diff32 x diff21 == -((v2 - v1) x (v3 - v1))
+      n_out[0] = -n[0];
+      n_out[1] = -n[1];
+      n_out[2] = -n[2];
+    }
+    return 0;
+  }
+  return projectOriginPlaneSlow(res, n_out, v1, v2, v3);
+}
+
+
+// res = origin projected onto plane defined by v1, v2, v3
+static inline int projectOriginPlane(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3],
+                                     const mjtNum v3[3]) {
+  return projectOriginPlaneCore(res, NULL, v1, v2, v3);
 }
 
 
@@ -740,8 +811,8 @@ static int S2D(mjtNum lambda[3], mjtNum p_out[3], const mjtNum s1[3], const mjtN
   int comp1 = 0, comp2 = 0, comp3 = 0;
 
   // project origin onto affine hull of the simplex (plane)
-  mjtNum p_o[3];
-  int proj_err = projectOriginPlane(p_o, s1, s2, s3);
+  mjtNum p_o[3], n[3];
+  int proj_err = projectOriginPlaneCore(p_o, n, s1, s2, s3);
 
   if (!proj_err) {
     // Below are the minors M_i4 of the matrix M given by
@@ -749,11 +820,9 @@ static int S2D(mjtNum lambda[3], mjtNum p_out[3], const mjtNum s1[3], const mjtN
     //  [ s1_y, s2_y, s3_y, s4_y ],
     //  [ s1_z, s2_z, s3_z, s4_z ],
     //  [ 1,    1,    1,    1    ]]
-    mjtNum d21[3] = {s2[0] - s1[0], s2[1] - s1[1], s2[2] - s1[2]};
-    mjtNum d31[3] = {s3[0] - s1[0], s3[1] - s1[1], s3[2] - s1[2]};
-    mjtNum M_14 = d21[1]*d31[2] - d21[2]*d31[1];
-    mjtNum M_24 = d21[0]*d31[2] - d21[2]*d31[0];
-    mjtNum M_34 = d21[0]*d31[1] - d21[1]*d31[0];
+    mjtNum M_14 = n[0];
+    mjtNum M_24 = -n[1];
+    mjtNum M_34 = n[2];
 
     // exclude the axis with the largest projection of the simplex using the computed minors
     mjtNum M_max = 0;

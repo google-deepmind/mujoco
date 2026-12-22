@@ -48,6 +48,11 @@ MIN_DIST4 = 1e-17
 # minimal tolerance for EPA
 MIN_EPATOL = 1e-7
 
+# squared sine tolerance and safe edge-product bounds for _project_origin_plane
+PLANE_TOL2 = 1e-12
+PLANE_MIN2 = 1e-24
+PLANE_MAX2 = 1e36
+
 FACE_TOL = wp.static(math.cos(0.0889))
 EDGE_TOL = wp.static(math.sin(0.0889))
 
@@ -352,42 +357,144 @@ def _same_sign(a: float, b: float) -> int:
 
 
 @wp.func
-def _project_origin_line(v1: wp.vec3, v2: wp.vec3) -> wp.vec3:
+def _project_origin_line(v1: wp.vec3, v2: wp.vec3) -> Tuple[wp.vec3, int]:
+  # res = diff x ((vmin x diff) / <diff, diff>)
   diff = v2 - v1
-  scl = -(wp.dot(v2, diff) / wp.dot(diff, diff))
-  return v2 + scl * diff
+  dd = wp.dot(diff, diff)
+  if not (dd >= MINVAL2):  # also rejects NaN
+    return wp.vec3(0.0), 1
+  vmin = wp.where(wp.dot(v1, v1) <= wp.dot(v2, v2), v1, v2)
+  temp = wp.cross(vmin, diff) / dd
+  return wp.cross(diff, temp), 0
+
+
+@wp.func
+def _shortest_edges(v1: wp.vec3, v2: wp.vec3, v3: wp.vec3) -> Tuple[wp.vec3, wp.vec3, float, float]:
+  # two shortest edges of triangle (v1, v2, v3) oriented like (v2 - v1) x (v3 - v1)
+  d21 = v2 - v1
+  d31 = v3 - v1
+  d32 = v3 - v2
+  l21 = wp.dot(d21, d21)
+  l31 = wp.dot(d31, d31)
+  l32 = wp.dot(d32, d32)
+  if l32 >= l21 and l32 >= l31:
+    return d21, d31, l21, l31
+  if l31 >= l21:
+    return d21, d32, l21, l32
+  return d31, d32, l31, l32
 
 
 @wp.func
 def _project_origin_plane(v1: wp.vec3, v2: wp.vec3, v3: wp.vec3) -> Tuple[wp.vec3, int]:
-  z = wp.vec3(0.0)
-  diff21 = v2 - v1
-  diff31 = v3 - v1
-  diff32 = v3 - v2
+  # cross the two shortest edges to avoid needle-triangle cancellation
+  ea, eb, la, lb = _shortest_edges(v1, v2, v3)
+  if not (la > 0.0 and lb > 0.0):  # also rejects NaN
+    return wp.vec3(0.0), 1
 
-  # n = (v1 - v2) x (v3 - v2)
-  n = wp.cross(diff32, diff21)
-  nv = wp.dot(n, v2)
-  nn = wp.dot(n, n)
-  if nn == 0.0:
-    return z, 1
-  if nv != 0.0 and nn > MINVAL:
-    return (nv / nn) * n, 0
+  lalb = la * lb
+  tol2 = float(PLANE_TOL2)
+  if lalb > PLANE_MIN2 and lalb < PLANE_MAX2:
+    tol2 = PLANE_TOL2 * lalb
+  else:
+    # rescale to unit edges when edge product leaves safe single-precision range
+    ea = ea / wp.sqrt(la)
+    eb = eb / wp.sqrt(lb)
 
-  # n = (v2 - v1) x (v3 - v1)
-  n = wp.cross(diff21, diff31)
-  nv = wp.dot(n, v1)
+  n = wp.cross(ea, eb)
   nn = wp.dot(n, n)
-  if nn == 0.0:
-    return z, 1
-  if nv != 0.0 and nn > MINVAL:
-    return (nv / nn) * n, 0
+  if not (nn > tol2):  # also rejects NaN
+    return wp.vec3(0.0), 1
 
-  # n = (v1 - v3) x (v2 - v3)
-  n = wp.cross(diff31, diff32)
-  nv = wp.dot(n, v3)
-  nn = wp.dot(n, n)
-  return (nv / nn) * n, 0
+  # pick vertex closest to the origin to minimize cancellation in dot(n, v)
+  d1 = wp.dot(v1, v1)
+  d2 = wp.dot(v2, v2)
+  d3 = wp.dot(v3, v3)
+  vmin = wp.where(d1 <= d2 and d1 <= d3, v1, wp.where(d2 <= d3, v2, v3))
+  return (wp.dot(n, vmin) / nn) * n, 0
+
+
+@wp.func
+def _tri_area2d(a: wp.vec2, b: wp.vec2, edge: wp.vec2) -> float:
+  # signed 2*area(0, a, b) where edge = b - a; unlike C, float32 needs the two shortest sides
+  # to avoid O(R^2) cancellation when p is far outside (e.g. _tri_affine_coord)
+  la = wp.abs(a[0]) + wp.abs(a[1])
+  lb = wp.abs(b[0]) + wp.abs(b[1])
+  le = wp.abs(edge[0]) + wp.abs(edge[1])
+  if le >= la and le >= lb:
+    return a[0] * b[1] - a[1] * b[0]
+  p = wp.where(la <= lb, a, b)
+  return p[0] * edge[1] - p[1] * edge[0]
+
+
+@wp.func
+def _tri_areas(v1: wp.vec3, v2: wp.vec3, v3: wp.vec3, p: wp.vec3) -> Tuple[float, float, float, float]:
+  # Below are the minors M_i4 of the matrix M given by
+  # [[ v1_x, v2_x, v3_x, v4_x ],
+  #  [ v1_y, v2_y, v3_y, v4_y ],
+  #  [ v1_z, v2_z, v3_z, v4_z ],
+  #  [ 1,    1,    1,    1    ]]
+  ea, eb, _la, _lb = _shortest_edges(v1, v2, v3)
+  M_14 = ea[1] * eb[2] - ea[2] * eb[1]
+  M_24 = ea[0] * eb[2] - ea[2] * eb[0]
+  M_34 = ea[0] * eb[1] - ea[1] * eb[0]
+
+  # exclude the axis with the largest projection of the simplex using the computed minors
+  mu1 = wp.abs(M_14)
+  mu2 = wp.abs(M_24)
+  mu3 = wp.abs(M_34)
+
+  d21 = v2 - v1
+  d32 = v3 - v2
+  d13 = v1 - v3
+  r1 = v1 - p
+  r2 = v2 - p
+  r3 = v3 - p
+  M_max = float(0.0)
+  d1 = wp.vec2(0.0)
+  d2 = wp.vec2(0.0)
+  d3 = wp.vec2(0.0)
+  e12 = wp.vec2(0.0)
+  e23 = wp.vec2(0.0)
+  e31 = wp.vec2(0.0)
+  if mu1 >= mu2 and mu1 >= mu3:
+    M_max = M_14
+    d1 = wp.vec2(r1[1], r1[2])
+    d2 = wp.vec2(r2[1], r2[2])
+    d3 = wp.vec2(r3[1], r3[2])
+    e12 = wp.vec2(d21[1], d21[2])
+    e23 = wp.vec2(d32[1], d32[2])
+    e31 = wp.vec2(d13[1], d13[2])
+  elif mu2 >= mu3:
+    M_max = M_24
+    d1 = wp.vec2(r1[0], r1[2])
+    d2 = wp.vec2(r2[0], r2[2])
+    d3 = wp.vec2(r3[0], r3[2])
+    e12 = wp.vec2(d21[0], d21[2])
+    e23 = wp.vec2(d32[0], d32[2])
+    e31 = wp.vec2(d13[0], d13[2])
+  else:
+    M_max = M_34
+    d1 = wp.vec2(r1[0], r1[1])
+    d2 = wp.vec2(r2[0], r2[1])
+    d3 = wp.vec2(r3[0], r3[1])
+    e12 = wp.vec2(d21[0], d21[1])
+    e23 = wp.vec2(d32[0], d32[1])
+    e31 = wp.vec2(d13[0], d13[1])
+
+  # compute the cofactors C3i of the following matrix:
+  # [[ v1_2D[0] - p_2D[0], v2_2D[0] - p_2D[0], v3_2D[0] - p_2D[0] ],
+  #  [ v1_2D[1] - p_2D[1], v2_2D[1] - p_2D[1], v3_2D[1] - p_2D[1] ],
+  #  [ 1,                  1,                  1                  ]]
+
+  # C31 corresponds to the signed area of 2-simplex: (p_2D, v2_2D, v3_2D)
+  C31 = _tri_area2d(d2, d3, e23)
+
+  # C32 corresponds to the signed area of 2-simplex: (p_2D, v3_2D, v1_2D)
+  C32 = _tri_area2d(d3, d1, e31)
+
+  # C33 corresponds to the signed area of 2-simplex: (p_2D, v1_2D, v2_2D)
+  C33 = _tri_area2d(d1, d2, e12)
+  return M_max, C31, C32, C33
 
 
 @wp.func
@@ -453,114 +560,22 @@ def _S3D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3, s4: wp.vec3) -> wp.vec4:
 
 @wp.func
 def _S2D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3) -> wp.vec3:
-  # project origin onto affine hull of the simplex
-  p_o, ret = _project_origin_plane(s1, s2, s3)
-  if ret:
-    v = _S1D(s1, s2)
-    return wp.vec3(v[0], v[1], 0.0)
+  comp1 = int(0)
+  comp2 = int(0)
+  comp3 = int(0)
 
-  # Below are the minors M_i4 of the matrix M given by
-  # [[ s1_x, s2_x, s3_x, s4_x ],
-  #  [ s1_y, s2_y, s3_y, s4_y ],
-  #  [ s1_z, s2_z, s3_z, s4_z ],
-  #  [ 1,    1,    1,    1    ]]
-  M_14 = s2[1] * s3[2] - s2[2] * s3[1] - s1[1] * s3[2] + s1[2] * s3[1] + s1[1] * s2[2] - s1[2] * s2[1]
-  M_24 = s2[0] * s3[2] - s2[2] * s3[0] - s1[0] * s3[2] + s1[2] * s3[0] + s1[0] * s2[2] - s1[2] * s2[0]
-  M_34 = s2[0] * s3[1] - s2[1] * s3[0] - s1[0] * s3[1] + s1[1] * s3[0] + s1[0] * s2[1] - s1[1] * s2[0]
+  # project origin onto affine hull of the simplex (plane)
+  p_o, proj_err = _project_origin_plane(s1, s2, s3)
+  if proj_err == 0:
+    M_max, C31, C32, C33 = _tri_areas(s1, s2, s3, p_o)
+    comp1 = _same_sign(M_max, C31)
+    comp2 = _same_sign(M_max, C32)
+    comp3 = _same_sign(M_max, C33)
 
-  # exclude the axis with the largest projection of the simplex using the computed minors
-  M_max = 0.0
-  s1_2D = wp.vec2(0.0)
-  s2_2D = wp.vec2(0.0)
-  s3_2D = wp.vec2(0.0)
-  p_o_2D = wp.vec2(0.0)
-
-  mu1 = wp.abs(M_14)
-  mu2 = wp.abs(M_24)
-  mu3 = wp.abs(M_34)
-
-  if mu1 >= mu2 and mu1 >= mu3:
-    M_max = M_14
-    s1_2D[0] = s1[1]
-    s1_2D[1] = s1[2]
-
-    s2_2D[0] = s2[1]
-    s2_2D[1] = s2[2]
-
-    s3_2D[0] = s3[1]
-    s3_2D[1] = s3[2]
-
-    p_o_2D[0] = p_o[1]
-    p_o_2D[1] = p_o[2]
-  elif mu2 >= mu3:
-    M_max = M_24
-    s1_2D[0] = s1[0]
-    s1_2D[1] = s1[2]
-
-    s2_2D[0] = s2[0]
-    s2_2D[1] = s2[2]
-
-    s3_2D[0] = s3[0]
-    s3_2D[1] = s3[2]
-
-    p_o_2D[0] = p_o[0]
-    p_o_2D[1] = p_o[2]
-  else:
-    M_max = M_34
-    s1_2D[0] = s1[0]
-    s1_2D[1] = s1[1]
-
-    s2_2D[0] = s2[0]
-    s2_2D[1] = s2[1]
-
-    s3_2D[0] = s3[0]
-    s3_2D[1] = s3[1]
-
-    p_o_2D[0] = p_o[0]
-    p_o_2D[1] = p_o[1]
-
-  # compute the cofactors C3i of the following matrix:
-  # [[ s1_2D[0] - p_o_2D[0], s2_2D[0] - p_o_2D[0], s3_2D[0] - p_o_2D[0] ],
-  #  [ s1_2D[1] - p_o_2D[1], s2_2D[1] - p_o_2D[1], s3_2D[1] - p_o_2D[1] ],
-  #  [ 1,                    1,                    1                    ]]
-
-  # C31 corresponds to the signed area of 2-simplex: (p_o_2D, s2_2D, s3_2D)
-  C31 = (
-    p_o_2D[0] * s2_2D[1]
-    + p_o_2D[1] * s3_2D[0]
-    + s2_2D[0] * s3_2D[1]
-    - p_o_2D[0] * s3_2D[1]
-    - p_o_2D[1] * s2_2D[0]
-    - s3_2D[0] * s2_2D[1]
-  )
-
-  # C32 corresponds to the signed area of 2-simplex: (_po_2D, s1_2D, s3_2D)
-  C32 = (
-    p_o_2D[0] * s3_2D[1]
-    + p_o_2D[1] * s1_2D[0]
-    + s3_2D[0] * s1_2D[1]
-    - p_o_2D[0] * s1_2D[1]
-    - p_o_2D[1] * s3_2D[0]
-    - s1_2D[0] * s3_2D[1]
-  )
-
-  # C33 corresponds to the signed area of 2-simplex: (p_o_2D, s1_2D, s2_2D)
-  C33 = (
-    p_o_2D[0] * s1_2D[1]
-    + p_o_2D[1] * s2_2D[0]
-    + s1_2D[0] * s2_2D[1]
-    - p_o_2D[0] * s2_2D[1]
-    - p_o_2D[1] * s1_2D[0]
-    - s2_2D[0] * s1_2D[1]
-  )
-
-  comp1 = _same_sign(M_max, C31)
-  comp2 = _same_sign(M_max, C32)
-  comp3 = _same_sign(M_max, C33)
-
-  # all the same sign, p_o is inside the 2-simplex
-  if comp1 and comp2 and comp3:
-    return wp.vec3(C31 / M_max, C32 / M_max, C33 / M_max)
+    # all the same sign, p_o is inside the 2-simplex
+    if comp1 and comp2 and comp3:
+      m_det = C31 + C32 + C33
+      return wp.vec3(C31 / m_det, C32 / m_det, C33 / m_det)
 
   # find the smallest distance, and use the corresponding barycentric coordinates
   dmin = FLOAT_MAX
@@ -599,7 +614,9 @@ def _S2D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3) -> wp.vec3:
 @wp.func
 def _S1D(s1: wp.vec3, s2: wp.vec3) -> wp.vec2:
   # find projection of origin onto the 1-simplex:
-  p_o = _project_origin_line(s1, s2)
+  p_o, ret = _project_origin_line(s1, s2)
+  if ret:
+    return wp.vec2(0.0, 1.0)
 
   # find the axis with the largest projection "shadow" of the simplex
   mu_max = s1[0] - s2[0]
@@ -618,9 +635,13 @@ def _S1D(s1: wp.vec3, s2: wp.vec3) -> wp.vec2:
   C1 = p_o[index] - s2[index]
   C2 = s1[index] - p_o[index]
 
-  # inside the simplex
-  if _same_sign(mu_max, C1) and _same_sign(mu_max, C2):
+  # determine if projection of origin lies inside 1-simplex
+  comp1 = _same_sign(mu_max, C1)
+  comp2 = _same_sign(mu_max, C2)
+  if comp1 and comp2:
     return wp.vec2(C1 / mu_max, C2 / mu_max)
+  if comp1:
+    return wp.vec2(1.0, 0.0)
   return wp.vec2(0.0, 1.0)
 
 
@@ -857,45 +878,17 @@ def _test_tetra(p0: wp.vec3, p1: wp.vec3, p2: wp.vec3, p3: wp.vec3) -> bool:
 
 @wp.func
 def _tri_affine_coord(v1: wp.vec3, v2: wp.vec3, v3: wp.vec3, p: wp.vec3) -> wp.vec3:
-  # compute minors as in S2D
-  M_14 = v2[1] * v3[2] - v2[2] * v3[1] - v1[1] * v3[2] + v1[2] * v3[1] + v1[1] * v2[2] - v1[2] * v2[1]
-  M_24 = v2[0] * v3[2] - v2[2] * v3[0] - v1[0] * v3[2] + v1[2] * v3[0] + v1[0] * v2[2] - v1[2] * v2[0]
-  M_34 = v2[0] * v3[1] - v2[1] * v3[0] - v1[0] * v3[1] + v1[1] * v3[0] + v1[0] * v2[1] - v1[1] * v2[0]
+  M_max, C31, C32, C33 = _tri_areas(v1, v2, v3, p)
+  if not (wp.abs(M_max) > 0.0):  # also rejects NaN
+    return wp.vec3(1.0, 0.0, 0.0)
 
-  # exclude one of the axes with the largest projection
-  # of the simplex using the computed minors
-  M_max = 0.0
-  x = 0
-  y = 0
-
-  mu1 = wp.abs(M_14)
-  mu2 = wp.abs(M_24)
-  mu3 = wp.abs(M_34)
-
-  if mu1 >= mu2 and mu1 >= mu3:
-    M_max = M_14
-    x = 1
-    y = 2
-  elif mu2 >= mu3:
-    M_max = M_24
-    x = 0
-    y = 2
-  else:
-    M_max = M_34
-    x = 0
-    y = 1
-
-  # C31 corresponds to the signed area of 2-simplex: (v, s2, s3)
-  C31 = p[x] * v2[y] + p[y] * v3[x] + v2[x] * v3[y] - p[x] * v3[y] - p[y] * v2[x] - v3[x] * v2[y]
-
-  # C32 corresponds to the signed area of 2-simplex: (v, s1, s3)
-  C32 = p[x] * v3[y] + p[y] * v1[x] + v3[x] * v1[y] - p[x] * v1[y] - p[y] * v3[x] - v1[x] * v3[y]
-
-  # C33 corresponds to the signed area of 2-simplex: (v, s1, s2)
-  C33 = p[x] * v1[y] + p[y] * v2[x] + v1[x] * v2[y] - p[x] * v2[y] - p[y] * v1[x] - v2[x] * v1[y]
-
-  # compute affine coordinates
-  return wp.vec3(C31 / M_max, C32 / M_max, C33 / M_max)
+  # normalize by C31 + C32 + C33 inside the triangle so weights sum to 1
+  interior = (M_max > 0.0 and C31 >= 0.0 and C32 >= 0.0 and C33 >= 0.0) or (
+    M_max < 0.0 and C31 <= 0.0 and C32 <= 0.0 and C33 <= 0.0
+  )
+  m_det = C31 + C32 + C33
+  det = wp.where(interior and m_det != 0.0, m_det, M_max)
+  return wp.vec3(C31 / det, C32 / det, C33 / det)
 
 
 @wp.func
