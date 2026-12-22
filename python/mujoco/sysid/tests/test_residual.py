@@ -272,13 +272,17 @@ def mass_problem():
     )
     control = np.full((len(times), 1), 0.5 + i)
     state, sensor = rollout.rollout(
-        model, mujoco.MjData(model), initial_state, control[:-1]
+        model, mujoco.MjData(model), initial_state, control
     )
     trajectories.append(
         sysid.SystemTrajectory(
             model,
             sysid.TimeSeries(times, control),
-            sysid.TimeSeries.from_names(state[0, :, 0], sensor[0], model),
+            sysid.TimeSeries.from_names(
+                np.concatenate(([initial_state[0]], state[0, :-1, 0])),
+                sensor[0],
+                model,
+            ),
             initial_state,
             state=None,
         )
@@ -544,3 +548,203 @@ def test_shared_column_sensor_weights_not_clobbered():
     sysid.build_residual_fn(
         models_sequences=[seq], n_threads=1, sensor_weights={"s1_typo": 3.0}
     )(np.zeros(0), sysid.ParameterDict())
+
+
+@pytest.mark.parametrize("start_time", [0.0, 0.12])
+@pytest.mark.parametrize("resample_true", [True, False])
+@pytest.mark.parametrize(
+    "names", [["position"], ["slide_qpos"], ["position", "slide_qpos"]]
+)
+def test_perfect_model_has_zero_residual_for_sensors_and_states(
+    names, resample_true, start_time
+):
+  """Sensor and state predictions are compared at their true sample times."""
+  model = mujoco.MjModel.from_xml_string("""
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body><joint name="slide" type="slide"/><geom size="0.1"/></body>
+    </worldbody>
+    <sensor><jointpos name="position" joint="slide"/></sensor>
+  </mujoco>
+  """)
+  # Unit velocity and no forces: position(t) = t.
+  initial_state = sysid.create_initial_state(
+      model, np.array([start_time]), np.array([1.0])
+  )
+  initial_state[0] = start_time
+  n_samples = 4
+  times = start_time + np.arange(n_samples) * model.opt.timestep
+  control = sysid.TimeSeries(times, np.zeros((n_samples, 0)))
+  types = {
+      "position": sysid.SignalType.MjSensor,
+      "slide_qpos": sysid.SignalType.MjStateQPos,
+  }
+  measured = sysid.TimeSeries(
+      times,
+      np.tile(times[:, None], (1, len(names))),
+      {name: (types[name], np.array([i])) for i, name in enumerate(names)},
+  )
+  trajectory = sysid.SystemTrajectory(
+      model, control, measured, initial_state, state=None
+  )
+
+  res, _, _ = residual.model_residual(
+      np.zeros(0),
+      sysid.ParameterDict(),
+      lambda _: model,
+      trajectory,
+      n_threads=1,
+      resample_true=resample_true,
+  )
+
+  assert res.size == n_samples * len(names)
+  np.testing.assert_allclose(res, 0.0, atol=1e-12)
+
+
+def test_two_sample_trajectory_uses_final_sample():
+  """A 2-sample trajectory predicts both samples so state fits see dynamics."""
+  model = mujoco.MjModel.from_xml_string("""
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body><joint name="slide" type="slide"/><geom size="0.1"/></body>
+    </worldbody>
+    <sensor><jointpos name="position" joint="slide"/></sensor>
+  </mujoco>
+  """)
+  initial_state = sysid.create_initial_state(
+      model, np.array([0.0]), np.array([1.0])
+  )
+  times = np.array([0.0, 0.01])
+  control = sysid.TimeSeries(times, np.zeros((2, 0)))
+  # Perturb sample 1 so a model predicting sample 1 sees a nonzero residual.
+  measured = sysid.TimeSeries(
+      times,
+      np.array([[0.0], [0.05]]),
+      {"slide_qpos": (sysid.SignalType.MjStateQPos, np.array([0]))},
+  )
+  trajectory = sysid.SystemTrajectory(
+      model, control, measured, initial_state, state=None
+  )
+
+  res, _, _ = residual.model_residual(
+      np.zeros(0),
+      sysid.ParameterDict(),
+      lambda _: model,
+      trajectory,
+      n_threads=1,
+      resample_true=False,
+  )
+
+  assert res.size == 2
+  assert np.linalg.norm(res) > 0.0
+
+
+def test_resample_false_rejects_mismatched_measured_length():
+  """resample_true=False raises when measured length does not match rollout."""
+  model = mujoco.MjModel.from_xml_string("""
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body><joint name="slide" type="slide"/><geom size="0.1"/></body>
+    </worldbody>
+    <sensor><jointpos name="position" joint="slide"/></sensor>
+  </mujoco>
+  """)
+  initial_state = sysid.create_initial_state(model, np.array([0.0]))
+  control_times = np.arange(3) * model.opt.timestep
+  control = sysid.TimeSeries(control_times, np.zeros((3, 0)))
+  measured_times = np.arange(6) * model.opt.timestep
+  measured = sysid.TimeSeries(
+      measured_times,
+      np.zeros((6, 1)),
+      {"position": (sysid.SignalType.MjSensor, np.array([0]))},
+  )
+  trajectory = sysid.SystemTrajectory(
+      model, control, measured, initial_state, state=None
+  )
+
+  with pytest.raises(ValueError, match="must have 3 or 4 samples"):
+    residual.model_residual(
+        np.zeros(0),
+        sysid.ParameterDict(),
+        lambda _: model,
+        trajectory,
+        n_threads=1,
+        resample_true=False,
+    )
+
+
+def test_construct_ts_from_defaults_rejects_mismatched_state_times():
+  """State observations require state_ts.times to match pred_sensordata.times."""
+  pred_times = np.array([0.0, 0.01, 0.02])
+  post_times = np.array([0.01, 0.02, 0.03])
+  state_ts = sysid.TimeSeries(
+      post_times,
+      np.zeros((3, 1)),
+      {"slide_qpos": (sysid.SignalType.MjStateQPos, np.array([0]))},
+  )
+  pred_sensordata = sysid.TimeSeries(
+      pred_times,
+      np.zeros((3, 1)),
+      {"position": (sysid.SignalType.MjSensor, np.array([0]))},
+  )
+  measured = sysid.TimeSeries(
+      pred_times,
+      np.zeros((3, 1)),
+      {"slide_qpos": (sysid.SignalType.MjStateQPos, np.array([0]))},
+  )
+
+  with pytest.raises(ValueError, match="state_ts.times must match"):
+    residual.construct_ts_from_defaults(state_ts, pred_sensordata, measured)
+
+
+def test_modify_residual_receives_pre_step_state():
+  """modify_residual receives pre-step states aligned with pred_sensordata."""
+  model = mujoco.MjModel.from_xml_string("""
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body><joint name="slide" type="slide"/><geom size="0.1"/></body>
+    </worldbody>
+    <sensor><jointpos name="position" joint="slide"/></sensor>
+  </mujoco>
+  """)
+  initial_state = sysid.create_initial_state(
+      model, np.array([0.0]), np.array([1.0])
+  )
+  times = np.arange(4) * model.opt.timestep
+  control = sysid.TimeSeries(times, np.zeros((4, 0)))
+  measured = sysid.TimeSeries(
+      times,
+      times[:, None],
+      {"position": (sysid.SignalType.MjSensor, np.array([0]))},
+  )
+  trajectory = sysid.SystemTrajectory(
+      model, control, measured, initial_state, state=None
+  )
+
+  seen = {}
+
+  def custom_mod(
+      params, pred_sensordata, measured_sensordata, mdl, return_pred_all, state
+  ):
+    del params, mdl, return_pred_all
+    seen["state"] = state
+    seen["pred"] = pred_sensordata
+    return np.zeros(len(pred_sensordata)), pred_sensordata, measured_sensordata
+
+  residual.model_residual(
+      np.zeros(0),
+      sysid.ParameterDict(),
+      lambda _: model,
+      trajectory,
+      modify_residual=custom_mod,
+      n_threads=1,
+  )
+
+  np.testing.assert_array_equal(seen["state"][:, 0], seen["pred"].times)
+  np.testing.assert_allclose(
+      seen["state"][:, 1], seen["pred"].data[:, 0], atol=1e-12
+  )

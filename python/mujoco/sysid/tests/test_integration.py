@@ -134,10 +134,11 @@ def _generate_data(xml, ctrl_fn, duration):
   initial_state = sysid.create_initial_state(
       model, data.qpos, data.qvel, data.act
   )
-  state, sensor = rollout.rollout(model, data, initial_state, ctrl[:-1])
+  state, sensor = rollout.rollout(model, data, initial_state, ctrl)
   state = np.squeeze(state, axis=0)
   sensor = np.squeeze(sensor, axis=0)
-  times = state[:, 0]
+  # Sensor sample k is evaluated at the start of step k.
+  times = np.concatenate(([initial_state[0]], state[:-1, 0]))
 
   control_ts = sysid.TimeSeries(t, ctrl)
   sensor_ts = sysid.TimeSeries.from_names(times, sensor, model)
@@ -342,7 +343,7 @@ def test_single_observation_native_motor_gain_calibration():
   initial_state = sysid.create_initial_state(model, np.array([0.2]))
   control = sysid.TimeSeries(np.array([0.0, 0.01]), np.full((2, 1), 2.0))
   state, sensor = rollout.rollout(
-      model, mujoco.MjData(model), initial_state, control.data[:-1]
+      model, mujoco.MjData(model), initial_state, control.data
   )
   sequence = sysid.ModelSequences(
       "motor",
@@ -350,7 +351,11 @@ def test_single_observation_native_motor_gain_calibration():
       "measurement",
       initial_state,
       control,
-      sysid.TimeSeries.from_names(state[0, :, 0], sensor[0], model),
+      sysid.TimeSeries.from_names(
+          np.concatenate(([initial_state[0]], state[0, :-1, 0])),
+          sensor[0],
+          model,
+      ),
   )
   def set_gain(model_spec, p):
     model_spec.actuator("motor").gainprm[0] = p.value[0]
@@ -417,7 +422,7 @@ def test_identification_retains_frozen_mass():
   times = np.arange(21) * model.opt.timestep
   control = np.full((len(times), 1), 2.0)
   state, sensor = rollout.rollout(
-      model, mujoco.MjData(model), initial_state, control[:-1]
+      model, mujoco.MjData(model), initial_state, control
   )
   sequence = sysid.ModelSequences(
       "body",
@@ -425,7 +430,11 @@ def test_identification_retains_frozen_mass():
       "measurement",
       initial_state,
       sysid.TimeSeries(times, control),
-      sysid.TimeSeries.from_names(state[0, :, 0], sensor[0], model),
+      sysid.TimeSeries.from_names(
+          np.concatenate(([initial_state[0]], state[0, :-1, 0])),
+          sensor[0],
+          model,
+      ),
   )
   residual_fn = sysid.build_residual_fn(
       models_sequences=[sequence], n_threads=1
@@ -458,7 +467,7 @@ def test_native_calibration_with_integer_sensor_counts():
   times = np.arange(4) * model.opt.timestep
   control = np.full((len(times), 1), 2.0)
   state, sensor = rollout.rollout(
-      model, mujoco.MjData(model), initial_state, control[:-1]
+      model, mujoco.MjData(model), initial_state, control
   )
   counts = (sensor[0] * 2).astype(np.int64)
   sequence = sysid.ModelSequences(
@@ -467,7 +476,11 @@ def test_native_calibration_with_integer_sensor_counts():
       "measurement",
       initial_state,
       sysid.TimeSeries(times, control),
-      sysid.TimeSeries.from_names(state[0, :, 0], counts, model),
+      sysid.TimeSeries.from_names(
+          np.concatenate(([initial_state[0]], state[0, :-1, 0])),
+          counts,
+          model,
+      ),
   )
   gain = sysid.Parameter("gain", 0.8, 0.25, 2.0)
   params = sysid.ParameterDict({"gain": gain})
@@ -514,7 +527,7 @@ def off_grid_control_problem():
   simulation_times = np.arange(11) * model.opt.timestep
   simulation_control = control.resample(new_times=simulation_times).data
   state, sensor = rollout.rollout(
-      model, mujoco.MjData(model), initial_state, simulation_control[:-1]
+      model, mujoco.MjData(model), initial_state, simulation_control
   )
   sequence = sysid.ModelSequences(
       "body",
@@ -522,7 +535,11 @@ def off_grid_control_problem():
       "measurement",
       initial_state,
       control,
-      sysid.TimeSeries.from_names(state[0, :, 0], sensor[0], model),
+      sysid.TimeSeries.from_names(
+          np.concatenate(([initial_state[0]], state[0, :-1, 0])),
+          sensor[0],
+          model,
+      ),
   )
   params = sysid.ParameterDict()
   params.add(
@@ -596,7 +613,7 @@ def test_native_gain_calibration_with_reordered_controls(optimizer):
   times = np.arange(4) * model.opt.timestep
   canonical = np.tile([1.0, 2.0], (len(times), 1))
   state, sensor = rollout.rollout(
-      model, mujoco.MjData(model), initial, canonical[:-1]
+      model, mujoco.MjData(model), initial, canonical
   )
   recorded = sysid.TimeSeries.from_control_names(
       times, canonical[:, ::-1].copy(), model, names=["my", "mx"]
@@ -607,7 +624,9 @@ def test_native_gain_calibration_with_reordered_controls(optimizer):
       "measurement",
       initial,
       recorded,
-      sysid.TimeSeries.from_names(state[0, :, 0], sensor[0], model),
+      sysid.TimeSeries.from_names(
+          np.concatenate(([initial[0]], state[0, :-1, 0])), sensor[0], model
+      ),
   )
 
   def set_gains(model_spec, param):

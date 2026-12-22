@@ -181,6 +181,11 @@ System Identification
   infinite bounds start at a bound. It now raises ``ValueError`` on a non-finite initial residual (previously,
   ``optimizer="mujoco"`` ran on silently), and ``optimizer="mujoco"`` now also returns ``fun`` and a 1-D ``grad``
   (previously ``(n, 1)``).
+- Fixed a one-timestep lag in ``mujoco.sysid`` simulated sensor timestamps: ``arrays2traj`` now stamps ``sensordata``
+  with exact pre-step simulation times (matching when :ref:`mj_step` evaluates sensors), ``timeseries2array`` rolls out
+  all control steps instead of dropping the last control, and ``model_residual`` aligns pre-step states and
+  ``resample_true=False`` measured slices accordingly. Existing saved trajectories built with ``times = state[:, 0]`` or
+  previously fitted delay parameters that absorbed this one-step shift will shift by one timestep.
 
 Bug fixes
 ^^^^^^^^^
