@@ -3687,6 +3687,15 @@ void mjCFlex::NameSpace(const mjCModel* m) {
 }
 
 
+bool mjCFlex::HasTreeReference() const {
+  auto intree = [](const std::string& bodyname) {
+    return !bodyname.empty() && bodyname != "world";
+  };
+  return std::any_of(spec_vertbody_.begin(), spec_vertbody_.end(), intree) ||
+         std::any_of(spec_nodebody_.begin(), spec_nodebody_.end(), intree);
+}
+
+
 void mjCFlex::CopyFromSpec() {
   *static_cast<mjsFlex*>(this) = spec;
 

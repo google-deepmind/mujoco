@@ -10865,6 +10865,11 @@ void mjCSensor::NameSpace(const mjCModel* m) {
 }
 
 
+bool mjCSensor::HasTreeReference() const {
+  return spec.objtype != mjOBJ_UNKNOWN || spec.reftype != mjOBJ_UNKNOWN;
+}
+
+
 void mjCSensor::CopyFromSpec() {
   *static_cast<mjsSensor*>(this) = spec;
 
@@ -11755,21 +11760,40 @@ void mjCTuple::PointToLocal() {
 }
 
 
+// return true if an object is the world body
+static bool isWorld(mjtObj type, const std::string& name) {
+  return (type == mjOBJ_BODY || type == mjOBJ_XBODY) && name == "world";
+}
+
+
+// return true if objects of this type are not copied for self-attach
+static bool isAsset(mjtObj type) {
+  return type == mjOBJ_MESH ||
+         type == mjOBJ_HFIELD ||
+         type == mjOBJ_TEXTURE ||
+         type == mjOBJ_MATERIAL ||
+         type == mjOBJ_NUMERIC ||
+         type == mjOBJ_TEXT;
+}
+
+
 void mjCTuple::NameSpace(const mjCModel* m) {
   if (!name.empty()) { name = m->prefix + name + m->suffix; }
   for (int i = 0; i < spec_objname_.size(); i++) {
     // the world body keeps its name, and so do assets, which are not copied for self-attach
-    mjtObj type  = i < (int)spec_objtype_.size() ? (mjtObj)spec_objtype_[i] : mjOBJ_UNKNOWN;
-    bool   world = (type == mjOBJ_BODY || type == mjOBJ_XBODY) && spec_objname_[i] == "world";
-    bool   asset = type == mjOBJ_MESH ||
-                   type == mjOBJ_HFIELD ||
-                   type == mjOBJ_TEXTURE ||
-                   type == mjOBJ_MATERIAL ||
-                   type == mjOBJ_NUMERIC ||
-                   type == mjOBJ_TEXT;
-    if (world || (asset && model == m)) { continue; }
+    mjtObj type = i < (int)spec_objtype_.size() ? spec_objtype_[i] : mjOBJ_UNKNOWN;
+    if (isWorld(type, spec_objname_[i]) || (isAsset(type) && model == m)) { continue; }
     spec_objname_[i] = m->prefix + spec_objname_[i] + m->suffix;
   }
+}
+
+
+bool mjCTuple::HasTreeReference() const {
+  for (int i = 0; i < spec_objname_.size(); i++) {
+    mjtObj type = i < (int)spec_objtype_.size() ? spec_objtype_[i] : mjOBJ_UNKNOWN;
+    if (!isWorld(type, spec_objname_[i]) && !isAsset(type)) { return true; }
+  }
+  return false;
 }
 
 

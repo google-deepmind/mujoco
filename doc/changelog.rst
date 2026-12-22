@@ -207,6 +207,9 @@ Bug fixes
 - When converting MJCF to USD, ``UsdGeomCamera`` ``clippingRange`` now correctly exports in stage units (previously
   exported 100x too large; :issue:`3990`, reported by :github:user:`code3hr`). Contribution by
   :github:user:`sylvesterkaczmarek` (:pr:`4000`).
+- Fixed :ref:`replicate<replicate>` and self-attachment copying sensors, tuples and flexes which do not refer to the
+  replicated tree, such as a :ref:`clock<sensor-clock>` sensor. Every replica doubled their number, so a model with a few
+  dozen replicas did not finish compiling.
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------
