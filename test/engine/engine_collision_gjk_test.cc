@@ -4667,4 +4667,37 @@ TEST_F(MjGjkTest, DiscreteGjkDirNormFallback) {
   ASSERT_GT(d_ref, 0);
   EXPECT_NEAR(dist(1e-9f, 0), d_ref, MjTol(1e-12, 1e-6));
 }
+
+// coplanar ties must not extrapolate witness points outside concentric boxes
+TEST_F(MjGjkTest, ConcentricNeedleWitnessInside) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="box" size="0.01 0.01 0.5"/>
+      <geom type="box" size="0.001 0.001 0.5"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  mjCCDStatus status = {};
+  mjtNum dist = 0;
+  std::vector<mjtNum> dir, pos;
+  ASSERT_EQ(Penetration(status, dist, dir, pos, model, data, 0, 1), 1);
+  ASSERT_EQ(status.nx, 1);
+  EXPECT_EQ(status.epa_status, mjEPA_SUCCESS);
+  const mjtNum tol = MjTol(1e-12, 1e-6);
+  EXPECT_NEAR(dist, -0.011, tol);
+  EXPECT_NEAR(mju_dist3(status.x1, status.x2), 0.011, tol);
+
+  // witnesses must remain inside both concentric boxes (no extrapolation)
+  for (int i = 0; i < 3; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_LE(mju_abs(status.x1[i]), model->geom_size[i] + tol);
+    EXPECT_LE(mju_abs(status.x2[i]), model->geom_size[3 + i] + tol);
+  }
+}
 }  // namespace mujoco

@@ -14,6 +14,7 @@
 
 #include "engine/engine_collision_gjk.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -44,6 +45,8 @@
   // avoids underflow/overflow in squared direction and dot products
   #define mjDIR_MIN 1e-8f
   #define mjDIR_MAX 1e8f
+  // skip full-polytope ray-exit scan when barycentric noise stays inside this margin
+  #define mjWITNESSTOL 1e-6f
 #else
   #define mjMINDIST2 mjMINVAL2
   #define mjMINDIST3 mjMINVAL2
@@ -53,6 +56,7 @@
   #define mjCLIPTOL2 1e-24
   #define mjDIR_MIN mjMINVAL
   #define mjDIR_MAX 1e30
+  #define mjWITNESSTOL 1e-12
 #endif  // mjUSESINGLE
 
 // align memory size on 8-byte boundary; needed for single precision
@@ -1271,6 +1275,10 @@ static void triAffineCoord(mjtNum lambda[3], const mjtNum v1[3], const mjtNum v2
 
   // compute affine coordinates
   mjtNum m_det = C31 + C32 + C33;
+  if (m_det == 0) {
+    lambda[0] = lambda[1] = lambda[2] = -1;
+    return;
+  }
   lambda[0] = C31 / m_det;
   lambda[1] = C32 / m_det;
   lambda[2] = C33 / m_det;
@@ -1561,6 +1569,8 @@ static inline mjtNum attachFace(Polytope* pt, int v1, int v2, int v3,
   // compute witness point v
   int ret = projectOriginPlane(face->v, pt->verts[v3].vert, pt->verts[v2].vert, pt->verts[v1].vert);
   if (ret) {
+    face->dist2 = 0;
+    face->index = -2;
     return 0;
   }
 
@@ -1654,9 +1664,102 @@ static int horizon(Polytope* pt, Face* face) {
 }
 
 
-// recover witness points from EPA polytope, return signed distance between witness points
-static mjtNum epaWitness(const Polytope* pt, const Face* face, mjtNum x1[3], mjtNum x2[3]) {
+// scan live faces for the positive ray exit along unit outward normal dir (Moller-Trumbore);
+// returns replacement face, updating lambda and dist when a hit within mjWITNESSTOL is found
+static Face* rayExitFace(const Polytope* pt, const Face* orig, const mjtNum dir[3],
+                         mjtNum lambda[3], mjtNum* dist) {
+  Face* best = NULL;
+  mjtNum best_lambda[3] = {0, 0, 0};
+  mjtNum best_min = -mjWITNESSTOL;
+  mjtNum best_t = 0;
+
+  // scan active map faces newest-first (coplanar ties), then remaining live faces newest-first;
+  // when nmap == 0 (e.g. aborted attachFace), map indices may be stale so scan all live faces
+  int nmap = pt->nmap;
+  for (int i=-nmap; i < pt->nfaces; i++) {
+    Face* fi = i < 0 ? pt->map[-1-i] : pt->faces + (pt->nfaces - 1 - i);
+    if (fi == orig || fi->index <= -2 || (i >= 0 && nmap > 0 && fi->index >= 0)) {
+      continue;
+    }
+    int fv[3] = EPA_VERT_EXPAND(fi->verts);
+    const mjtNum* u0 = pt->verts[fv[0]].vert;
+    const mjtNum* u1 = pt->verts[fv[1]].vert;
+    const mjtNum* u2 = pt->verts[fv[2]].vert;
+    mjtNum e1[3], e2[3], pvec[3], tvec[3], qvec[3];
+    sub3(e1, u1, u0);
+    sub3(e2, u2, u0);
+    cross3(pvec, dir, e2);
+    mjtNum det = dot3(e1, pvec);
+
+    // flip tvec with det so det > 0, keeping num_u, num_v, and num_t consistently signed
+    if (det < 0) {
+      det = -det;
+      copy3(tvec, u0);
+    } else if (det > 0) {
+      scl3(tvec, u0, -1);
+    } else {
+      continue;
+    }
+
+    // reject out-of-bounds barycentric numerators before dividing (2x slack guards rounding)
+    mjtNum tol = 2 * mjWITNESSTOL * det;
+    mjtNum num_u = dot3(tvec, pvec);
+    if (!(num_u >= -tol && num_u <= det + 2*tol)) {
+      continue;
+    }
+    cross3(qvec, tvec, e1);
+    mjtNum num_v = dot3(dir, qvec);
+    if (!(num_v >= -tol && num_u + num_v <= det + tol)) {
+      continue;
+    }
+
+    // allow t == 0 only when the origin lies on the original face plane; reject infinite det
+    mjtNum num_t = dot3(e2, qvec);
+    if (!(num_t > 0 || (num_t == 0 && orig->dist2 == 0)) || !isfinite(det)) {
+      continue;
+    }
+
+    // divide directly (avoid 1/det overflow on subnormal det) and reject non-finite hits
+    mjtNum t = num_t / det;
+    mjtNum lu = num_u / det;
+    mjtNum lv = num_v / det;
+    mjtNum lw = 1 - lu - lv;
+    mjtNum chk = t + lu + lv + lw;
+    if (!isfinite(chk)) {
+      continue;
+    }
+    mjtNum lmin = lw < lu ? lw : lu;
+    if (lv < lmin) lmin = lv;
+    if (lmin >= -mjWITNESSTOL && (!best || lmin > best_min)) {
+      best_min = lmin;
+      best = fi;
+      best_lambda[0] = lw;
+      best_lambda[1] = lu;
+      best_lambda[2] = lv;
+      best_t = t;
+      if (lmin >= 0) {
+        break;
+      }
+    }
+  }
+  if (best) {
+    copy3(lambda, best_lambda);
+
+    // deepen distance to the coplanar ray exit if the hit stays inside the face within rounding
+    if (best_min >= -mjMINEPATOL && best_t > -(*dist)) {
+      *dist = -best_t;
+    }
+  }
+  return best;
+}
+
+
+// recover witness points from EPA polytope; updates *face_out when the witness exits outside
+// along unit outward normal dir (if non-NULL), avoiding extrapolation outside convex hulls
+static mjtNum epaWitness(const Polytope* pt, Face** face_out, const mjtNum* dir, mjtNum dist,
+                         mjtNum x1[3], mjtNum x2[3]) {
   // compute affine coordinates for witness points on plane defined by face
+  Face* face = *face_out;
   mjtNum lambda[3];
   int verts[3] = EPA_VERT_EXPAND(face->verts);
   Vertex* v1 = pt->verts + verts[0];
@@ -1664,13 +1767,42 @@ static mjtNum epaWitness(const Polytope* pt, const Face* face, mjtNum x1[3], mjt
   Vertex* v3 = pt->verts + verts[2];
   triAffineCoord(lambda, v1->vert, v2->vert, v3->vert, face->v);
 
+  if (!(lambda[0] >= 0 && lambda[1] >= 0 && lambda[2] >= 0)) {
+    // scan live faces only when witness falls noticeably outside (skip minor rounding noise)
+    if (dir && !(lambda[0] >= -mjWITNESSTOL && lambda[1] >= -mjWITNESSTOL &&
+                 lambda[2] >= -mjWITNESSTOL)) {
+      Face* hit = rayExitFace(pt, face, dir, lambda, &dist);
+      if (hit) {
+        *face_out = hit;
+        int bv[3] = EPA_VERT_EXPAND(hit->verts);
+        v1 = pt->verts + bv[0];
+        v2 = pt->verts + bv[1];
+        v3 = pt->verts + bv[2];
+      }
+    }
+
+    // clamp any residual negative or NaN weights so witness points stay inside both convex hulls
+    if (!(lambda[0] >= 0 && lambda[1] >= 0 && lambda[2] >= 0)) {
+      mjtNum sum = 0;
+      for (int i=0; i < 3; i++) {
+        lambda[i] = lambda[i] > 0 ? lambda[i] : 0;
+        sum += lambda[i];
+      }
+      if (sum > 0 && isfinite(sum)) {
+        scl3(lambda, lambda, 1 / sum);
+      } else {
+        lambda[0] = lambda[1] = lambda[2] = (mjtNum)1/3;
+      }
+    }
+  }
+
   // witness point on geom 1
   lincomb(x1, lambda, 3, v1->vert1, v2->vert1, v3->vert1, NULL);
 
   // witness point on geom 2
   lincomb(x2, lambda, 3, v1->vert2, v2->vert2, v3->vert2, NULL);
 
-  return -mju_sqrt(face->dist2);
+  return dist;
 }
 
 
@@ -1825,10 +1957,13 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
     status->epa_status = mjEPA_NOCONTACT;
   }
   if (face) {
-    status->dist[0] = epaWitness(pt, face, status->x1, status->x2);
-    if (status->dist[0] < 0) {
-      scl3(status->normal, face->v, -1 / status->dist[0]);
+    const mjtNum* dir_ptr = NULL;
+    mjtNum d = face->dist2 > 0 ? mju_sqrt(face->dist2) : 0;
+    if (d > 0) {
+      scl3(status->normal, face->v, 1 / d);
+      dir_ptr = status->normal;
     }
+    status->dist[0] = epaWitness(pt, &face, dir_ptr, -d, status->x1, status->x2);
     status->nx = 1;
     int verts[3] = EPA_VERT_EXPAND(face->verts);
     copySimplex(pt, obj1, obj2, verts, 3);
