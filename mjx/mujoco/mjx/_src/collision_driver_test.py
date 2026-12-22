@@ -904,6 +904,77 @@ class HFieldTest(absltest.TestCase):
       # all contact normals are in the top half-face of the hfield
       self.assertTrue((c.frame[:, 0].dot(np.array([0, 0, 1])) > 0.7).all())
 
+  def test_hfield_rotated_normal(self):
+    """Tests that hfield half-space normal check uses the hfield-local frame."""
+    cases = [
+        # 180 deg around X: hfield +Z is world -Z; sphere hits prism bottom face.
+        ('180 0 0', '0.08 0.18 0.12'),
+        # 90 deg around X: hfield +Z is world -Y; sphere hits prism +Y side face.
+        ('90 0 0', '0 0.05 0.52'),
+    ]
+    for euler, pos in cases:
+      xml = f"""
+        <mujoco>
+          <asset>
+            <hfield name="hf" size="0.5 0.5 0.1 0.1" nrow="3" ncol="3"/>
+          </asset>
+          <worldbody>
+            <geom type="hfield" hfield="hf" euler="{euler}"/>
+            <body pos="{pos}">
+              <freejoint/>
+              <geom size="0.05"/>
+            </body>
+          </worldbody>
+        </mujoco>
+      """
+      m = mujoco.MjModel.from_xml_string(xml)
+      mx = mjx.put_model(m)
+      dx = mjx.make_data(m)
+      dx = jax.jit(mjx.collision)(mx, jax.jit(mjx.kinematics)(mx, dx))
+      c = dx._impl.contact
+      hf_up = np.asarray(dx.geom_xmat[0, :, 2])
+      self.assertTrue((c.dist < 0).any(), msg=f'euler={euler}')
+      self.assertTrue(
+          (np.asarray(c.frame[:, 0]).dot(hf_up) > 0.7).all(),
+          msg=f'euler={euler}, normals={c.frame[:, 0]}, hf_up={hf_up}',
+      )
+
+  def test_hfield_convex_rbound(self):
+    """Tests that hfield_convex covers corners beyond max(size) along -X."""
+    geom_xmls = [
+        '<geom type="box" size="0.2 0.2 0.2"/>',
+        '<geom type="mesh" mesh="cube"/>',
+    ]
+    for geom_xml in geom_xmls:
+      xml = f"""
+        <mujoco>
+          <asset>
+            <hfield name="hf" size="0.5 0.5 0.2 0.1" nrow="3" ncol="11"
+                    elevation="0 0 1 0 0 0 0 0 0 0 0
+                               0 0 1 0 0 0 0 0 0 0 0
+                               0 0 1 0 0 0 0 0 0 0 0"/>
+            <mesh name="cube" vertex="-.2 -.2 -.2  .2 -.2 -.2  .2 .2 -.2
+                                      -.2 .2 -.2  -.2 -.2 .2   .2 -.2 .2
+                                       .2 .2 .2   -.2 .2 .2"/>
+          </asset>
+          <worldbody>
+            <geom type="hfield" hfield="hf"/>
+            <body pos="0.01 0 0.30" euler="0 0 45">
+              <freejoint/>
+              {geom_xml}
+            </body>
+          </worldbody>
+        </mujoco>
+      """
+      m = mujoco.MjModel.from_xml_string(xml)
+      mx = mjx.put_model(m)
+      d = mujoco.MjData(m)
+      mujoco.mj_forward(m, d)
+      dx = mjx.make_data(m)
+      dx = jax.jit(mjx.collision)(mx, jax.jit(mjx.kinematics)(mx, dx))
+      self.assertGreater(d.ncon, 0, msg=geom_xml)
+      self.assertTrue((dx._impl.contact.dist < 0).any(), msg=geom_xml)
+
 
 class BodyPairFilterTest(absltest.TestCase):
   """Tests that certain body pairs get filtered."""
