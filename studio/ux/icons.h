@@ -21,16 +21,17 @@ namespace mujoco::studio {
 
 // Built-in Studio UI icons drawn as ImDrawList geometry in a 24x24 box.
 enum class Icon {
-  kAlign,          // A target: recenter the camera.
-  kContactPoints,  // A ball touching the ground.
-  kContactForces,  // A force arrow from the ground.
-  kJoints,         // Two links and their hinge.
-  kConvexHull,     // A faceted hull around a core.
-  kCenterOfMass,   // The center of mass symbol.
-  kTransparent,    // Two see-through discs.
-  kWireframe,      // A wireframe cube.
-  kChevronDown,    // Closed dropdown indicator.
-  kChevronUp,      // Open dropdown indicator.
+  kAlign,             // A target: recenter the camera.
+  kContactPoints,     // A ball touching the ground.
+  kContactForces,     // A force arrow from the ground.
+  kJoints,            // Two links and their hinge.
+  kConvexHull,        // A faceted hull around a core.
+  kCenterOfMass,      // The center of mass symbol.
+  kTransparent,       // Two see-through discs.
+  kWireframe,         // A wireframe cube.
+  kWireframeOverlay,  // A shaded cube with wireframe edges.
+  kChevronDown,       // Closed dropdown indicator.
+  kChevronUp,         // Open dropdown indicator.
 };
 
 // Draws `icon` into `draw_list`, `size` pixels square at `pos`, tinted by

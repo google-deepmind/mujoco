@@ -443,6 +443,16 @@ bool CameraSelectionItems(const mjModel* model, mjvCamera& camera, int& index) {
   return changed;
 }
 
+// Draws a hairline divider between the halves of a joined control.
+void DrawPillDivider(ImDrawList* dl, float x, float min_y, float max_y) {
+  const float fb_scale = std::max(1.0f, ImGui::GetIO().DisplayFramebufferScale.x);
+  const float pad = std::round((max_y - min_y) * 0.22f);
+  ImVec4 col = ImGui::GetStyle().Colors[ImGuiCol_TextDisabled];
+  col.w *= 0.4f;
+  dl->AddRectFilled(ImVec2(x, min_y + pad), ImVec2(x + 1.0f / fb_scale, max_y - pad),
+                    ImGui::GetColorU32(col));
+}
+
 // Renders the camera selector and Align action as one continuous split pill.
 // The Align reticle rests muted while already aligned and brightens once the
 // camera moves or switches away from its home/default view.
@@ -541,13 +551,7 @@ void CameraPillGui(const mjModel* model, mjvCamera& camera, int& camera_index, f
   fill_half(pill_min.x, split_x, cam_lit, cam_active, ImDrawFlags_RoundCornersLeft);
   fill_half(split_x, pill_max.x, align_lit, align_active, ImDrawFlags_RoundCornersRight);
   if (!cam_lit && !align_lit) {
-    const float fb_scale = std::max(1.0f, ImGui::GetIO().DisplayFramebufferScale.x);
-    const float div_pad = std::round(frame_h * 0.22f);
-    ImVec4 div_col = s.Colors[ImGuiCol_TextDisabled];
-    div_col.w *= 0.4f;
-    dl->AddRectFilled(ImVec2(split_x, pill_min.y + div_pad),
-                      ImVec2(split_x + 1.0f / fb_scale, pill_max.y - div_pad),
-                      ImGui::GetColorU32(div_col));
+    DrawPillDivider(dl, split_x, pill_min.y, pill_max.y);
   }
 
   ImGui::RenderTextEllipsis(dl, ImVec2(text_min_x, pill_min.y + s.FramePadding.y),
@@ -569,11 +573,129 @@ void CameraPillGui(const mjModel* model, mjvCamera& camera, int& camera_index, f
   }
 }
 
+// Returns true if the draw mode renders shaded geometry. Twin of
+// IsShadedDrawMode in src/render/filament/core/renderable.h; no default case, so
+// that the compiler flags new draw modes.
+bool IsShadedDrawMode(mjrDrawMode mode) {
+  switch (mode) {
+    case mjDRAW_MODE_DEFAULT:
+    case mjDRAW_MODE_DEFAULT_NO_TEXTURES:
+    case mjDRAW_MODE_ISLANDS:
+      return true;
+    case mjDRAW_MODE_WIREFRAME:
+    case mjDRAW_MODE_DEPTH:
+    case mjDRAW_MODE_SEGMENTATION_BY_ID:
+    case mjDRAW_MODE_SEGMENTATION_BY_COLOR:
+      return false;
+  }
+  return false;
+}
+
+// Returns the visible wireframe mode: mjDRAW_MODE_WIREFRAME counts as exclusive,
+// and other non-shaded draw modes ignore `wireframe_mode`.
+int VisibleWireframeMode(int wireframe_mode, mjrDrawMode draw_mode) {
+  if (draw_mode == mjDRAW_MODE_WIREFRAME) return mjWIREFRAME_MODE_EXCLUSIVE;
+  return IsShadedDrawMode(draw_mode) ? wireframe_mode : mjWIREFRAME_MODE_DISABLED;
+}
+
+// Sets the wireframe mode, leaving non-shaded draw modes so that it is visible.
+void SetWireframeMode(int new_mode, int& wireframe_mode, mjrDrawMode& draw_mode) {
+  if (!IsShadedDrawMode(draw_mode)) draw_mode = mjDRAW_MODE_DEFAULT;
+  wireframe_mode = new_mode;
+}
+
+// Renders the wireframe and wireframe overlay toggles as one joined, mutually
+// exclusive pair; clicking the active one turns it off. Returns true if clicked.
+bool WireframePairGui(int& wireframe_mode, mjrDrawMode& draw_mode, const char* shortcut) {
+  struct Half {
+    int mode;
+    Icon icon;
+    const char* id;
+    const char* tooltip;
+  };
+  constexpr Half kHalves[] = {
+      {mjWIREFRAME_MODE_EXCLUSIVE, Icon::kWireframe, "##wireframe", "Wireframe\nEdges only"},
+      {mjWIREFRAME_MODE_OVERLAY, Icon::kWireframeOverlay, "##wireframe_overlay",
+       "Wireframe overlay\nEdges over shaded geometry"},
+  };
+  const ImGuiStyle& s = ImGui::GetStyle();
+  const float size = ImGui::GetFrameHeight();
+  const ImVec2 pair_min = ImGui::GetCursorScreenPos();
+  const float split_x = pair_min.x + size;
+  const ImVec2 pair_max(split_x + size, pair_min.y + size);
+
+  bool clicked = false;
+  bool hovered[2];
+  bool held[2];
+  for (int i = 0; i < 2; ++i) {
+    const Half& half = kHalves[i];
+    if (i > 0) ImGui::SameLine(0.0f, 0.0f);
+    if (ImGui::InvisibleButton(half.id, ImVec2(size, size))) {
+      const bool on = VisibleWireframeMode(wireframe_mode, draw_mode) == half.mode;
+      SetWireframeMode(on ? mjWIREFRAME_MODE_DISABLED : half.mode, wireframe_mode, draw_mode);
+      clicked = true;
+    }
+    hovered[i] = ImGui::IsItemHovered();
+    held[i] = ImGui::IsItemActive();
+    if (shortcut != nullptr && shortcut[0] != '\0') {
+      ImGui::SetItemTooltip("%s (%s cycles)", half.tooltip, shortcut);
+    } else {
+      ImGui::SetItemTooltip("%s", half.tooltip);
+    }
+  }
+
+  // Paint the pair back-to-front, after both clicks are resolved.
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(pair_min, pair_max, ImGui::GetColorU32(ImGuiCol_Button), s.FrameRounding);
+  const int visible_mode = VisibleWireframeMode(wireframe_mode, draw_mode);
+  const float icon_size = std::round(size * 0.66f);
+  const float icon_inset = std::round((size - icon_size) * 0.5f);
+  bool any_filled = false;
+  for (int i = 0; i < 2; ++i) {
+    const bool on = visible_mode == kHalves[i].mode;
+    const float x = pair_min.x + i * size;
+    if (on || hovered[i] || held[i]) {
+      dl->AddRectFilled(
+          ImVec2(x, pair_min.y), ImVec2(x + size, pair_max.y),
+          ImGui::GetColorU32(on || held[i] ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered),
+          s.FrameRounding, i == 0 ? ImDrawFlags_RoundCornersLeft : ImDrawFlags_RoundCornersRight);
+      any_filled = true;
+    }
+    // Match IconToggle's dimmed icon while off.
+    const ImVec4 icon_color =
+        on ? s.Colors[ImGuiCol_Text]
+           : ImLerp(s.Colors[ImGuiCol_TextDisabled], s.Colors[ImGuiCol_Text], 0.5f);
+    DrawIcon(dl, kHalves[i].icon, ImVec2(x + icon_inset, pair_min.y + icon_inset), icon_size,
+             ImGui::GetColorU32(icon_color));
+  }
+  if (!any_filled) {
+    DrawPillDivider(dl, split_x, pair_min.y, pair_max.y);
+  }
+  if (s.FrameBorderSize > 0.0f) {
+    dl->AddRect(pair_min, pair_max, ImGui::GetColorU32(ImGuiCol_Border), s.FrameRounding,
+                s.FrameBorderSize);
+  }
+  return clicked;
+}
+
 }  // namespace
 
+void CycleWireframeMode(int& wireframe_mode, mjrDrawMode& draw_mode) {
+  int next = mjWIREFRAME_MODE_DISABLED;
+  switch (VisibleWireframeMode(wireframe_mode, draw_mode)) {
+    case mjWIREFRAME_MODE_DISABLED:
+      next = mjWIREFRAME_MODE_EXCLUSIVE;
+      break;
+    case mjWIREFRAME_MODE_EXCLUSIVE:
+      next = mjWIREFRAME_MODE_OVERLAY;
+      break;
+  }
+  SetWireframeMode(next, wireframe_mode, draw_mode);
+}
+
 float ViewportOverlayGui(const mjModel* model, mjvCamera& camera, int& camera_index,
-                         mjvOption* vis_options, mjrDrawMode* draw_mode,
-                         const ImVec4& workspace_rect) {
+                         mjvOption* vis_options, mjrfRenderOpts* render_opts,
+                         mjrDrawMode* draw_mode, const ImVec4& workspace_rect) {
   if (model == nullptr) return 0.0f;
   const float scale = ImGui::GetWindowDpiScale();
   const float margin = 8.0f * scale;
@@ -610,9 +732,12 @@ float ViewportOverlayGui(const mjModel* model, mjvCamera& camera, int& camera_in
     // Quick toggles for the most used visualization flags.
     const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
     bool first = true;
-    auto add_toggle = [&](Icon icon, const char* label, const char* shortcut, bool on) {
+    auto next_toggle = [&]() {
       ImGui::SameLine(0, first ? 2.0f * spacing : spacing);
       first = false;
+    };
+    auto add_toggle = [&](Icon icon, const char* label, const char* shortcut, bool on) {
+      next_toggle();
       ImGui::PushID(label);
       const bool clicked = IconToggle("##toggle", icon, &on);
       if (shortcut != nullptr && shortcut[0] != '\0') {
@@ -636,14 +761,13 @@ float ViewportOverlayGui(const mjModel* model, mjvCamera& camera, int& camera_in
     add_vis_toggle(Icon::kJoints, "Joints", mjVIS_JOINT);
     add_vis_toggle(Icon::kConvexHull, "Convex hull", mjVIS_CONVEXHULL);
     add_vis_toggle(Icon::kTransparent, "Transparent", mjVIS_TRANSPARENT);
-    if (draw_mode != nullptr) {
-      // W flies the camera in WASD mode instead of toggling wireframe.
+    if (draw_mode != nullptr && render_opts != nullptr) {
+      // W flies the camera in WASD mode instead of cycling wireframe.
       const char* shortcut = is_wasd ? nullptr : mjRNDSTRING[mjRND_WIREFRAME][2];
-      const bool is_wireframe = *draw_mode == mjDRAW_MODE_WIREFRAME;
-      if (add_toggle(Icon::kWireframe, "Wireframe", shortcut, is_wireframe)) {
-        *draw_mode = is_wireframe ? mjDRAW_MODE_DEFAULT : mjDRAW_MODE_WIREFRAME;
+      next_toggle();
+      if (WireframePairGui(render_opts->wireframe.mode, *draw_mode, shortcut)) {
         if (vis_options != nullptr) {
-          vis_options->flags[mjVIS_ISLAND] = 0;
+          vis_options->flags[mjVIS_ISLAND] = *draw_mode == mjDRAW_MODE_ISLANDS ? 1 : 0;
         }
       }
     }

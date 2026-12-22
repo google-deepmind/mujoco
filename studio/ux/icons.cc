@@ -176,6 +176,23 @@ void DrawIcon(ImDrawList* draw_list, Icon icon, const ImVec2& pos, float size, I
       rect(3.0f, 9.0f, 15.0f, 21.0f, color);
       break;
     }
+    case Icon::kWireframeOverlay: {
+      // Same oblique cube as kWireframe, with shaded faces and no hidden edges;
+      // clockwise quads (+Y down) so fills get an outward AA fringe.
+      draw_list->AddQuadFilled(pt(3.0f, 9.0f), pt(9.0f, 3.0f), pt(21.0f, 3.0f), pt(15.0f, 9.0f),
+                               WithAlpha(color, 0.46f));
+      draw_list->AddQuadFilled(pt(15.0f, 9.0f), pt(21.0f, 3.0f), pt(21.0f, 15.0f), pt(15.0f, 21.0f),
+                               WithAlpha(color, 0.16f));
+      draw_list->AddRectFilled(pt(3.0f, 9.0f), pt(15.0f, 21.0f), WithAlpha(color, 0.28f));
+      const ImVec2 outline[] = {
+          pt(3.0f, 9.0f), pt(9.0f, 3.0f), pt(21.0f, 3.0f), pt(21.0f, 15.0f), pt(15.0f, 21.0f),
+      };
+      draw_list->AddPolyline(outline, static_cast<int>(std::size(outline)), color, thickness);
+      line(15.0f, 9.0f, 21.0f, 3.0f, color);
+      rect(3.0f, 9.0f, 15.0f, 21.0f, color);
+      line(3.0f, 9.0f, 15.0f, 21.0f, WithAlpha(color, 0.9f));
+      break;
+    }
     case Icon::kChevronDown:
       chevron(9.0f, 15.0f);
       break;

@@ -1842,6 +1842,25 @@ void UiEvent(mjuiState* state) {
         }
       }
 
+      // W cycles off -> unshaded (Wireframe) -> shaded (Wire Overlay) -> off;
+      // clicking either button still toggles it independently. mjui_event
+      // already flipped mjRND_WIREFRAME before returning it.
+      if (state->type == mjEVENT_KEY && it->pdata == sim->scn.flags + mjRND_WIREFRAME) {
+        mjtByte& wf = sim->scn.flags[mjRND_WIREFRAME];
+        mjtByte& ov = sim->scn.flags[mjRND_WIREFRAME_OVERLAY];
+        if (!wf) {
+          wf = 0;
+          ov = 1;
+        } else if (ov) {
+          wf = 0;
+          ov = 0;
+        } else {
+          wf = 1;
+          ov = 0;
+        }
+        mjui0_update_section(sim, SECT_RENDERING);
+      }
+
       // copy camera spec to clipboard (as MJCF element)
       if (it->itemid == 3) { CopyCamera(sim); }
     }

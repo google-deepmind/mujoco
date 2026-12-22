@@ -19,6 +19,7 @@
 #include "testing/base/public/gunit.h"
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "studio/sim/step_control.h"
 #include "studio/ux/imgui_widgets.h"
@@ -316,6 +317,29 @@ TEST(GuiTest, ControlsGuiWakesSleepingActuator) {
   mj_deleteModel(m);
 }
 
+TEST(GuiTest, CycleWireframeMode) {
+  int mode = mjWIREFRAME_MODE_DISABLED;
+  mjrDrawMode draw_mode = mjDRAW_MODE_ISLANDS;
+  for (int expected :
+       {mjWIREFRAME_MODE_EXCLUSIVE, mjWIREFRAME_MODE_OVERLAY, mjWIREFRAME_MODE_DISABLED}) {
+    CycleWireframeMode(mode, draw_mode);
+    EXPECT_EQ(mode, expected);
+    EXPECT_EQ(draw_mode, mjDRAW_MODE_ISLANDS);
+  }
+
+  // Legacy mjDRAW_MODE_WIREFRAME counts as exclusive.
+  draw_mode = mjDRAW_MODE_WIREFRAME;
+  CycleWireframeMode(mode, draw_mode);
+  EXPECT_EQ(mode, mjWIREFRAME_MODE_OVERLAY);
+  EXPECT_EQ(draw_mode, mjDRAW_MODE_DEFAULT);
+
+  // Depth hides wireframe, so cycling starts from disabled.
+  draw_mode = mjDRAW_MODE_DEPTH;
+  CycleWireframeMode(mode, draw_mode);
+  EXPECT_EQ(mode, mjWIREFRAME_MODE_EXCLUSIVE);
+  EXPECT_EQ(draw_mode, mjDRAW_MODE_DEFAULT);
+}
+
 TEST(GuiTest, ViewportOverlayAlignsCameraAndTogglesFlags) {
   mjSpec* spec = mj_makeSpec();
   mjs_addCamera(mjs_findBody(spec, "world"), nullptr);
@@ -332,14 +356,16 @@ TEST(GuiTest, ViewportOverlayAlignsCameraAndTogglesFlags) {
   mjvOption vis_options;
   mjv_defaultOption(&vis_options);
   vis_options.flags[mjVIS_CONTACTPOINT] = 0;
+  mjrfRenderOpts render_opts{};
   mjrDrawMode draw_mode = mjDRAW_MODE_DEFAULT;
 
   ImGuiContext* ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
   const ImVec4 workspace(0.0f, 0.0f, 1280.0f, 720.0f);
   auto step = [&](const char* scope, const char* next_id, mjvOption* vis = nullptr,
-                  mjrDrawMode* mode = nullptr) {
+                  mjrfRenderOpts* opts = nullptr, mjrDrawMode* mode = nullptr) {
     ImGui::NewFrame();
-    const float height = ViewportOverlayGui(model, camera, camera_index, vis, mode, workspace);
+    const float height =
+        ViewportOverlayGui(model, camera, camera_index, vis, opts, mode, workspace);
     EXPECT_GT(height, 0.0f);
     if (next_id != nullptr) {
       if (ImGui::Begin("##ViewportOverlay")) {
@@ -355,41 +381,69 @@ TEST(GuiTest, ViewportOverlayAlignsCameraAndTogglesFlags) {
   };
 
   // Align without a home camera restores the default free camera (tumble).
-  step(nullptr, "##align", &vis_options, &draw_mode);
+  step(nullptr, "##align", &vis_options, &render_opts, &draw_mode);
   // ContentSize reflects the previous frame's layout, so read it after a frame.
-  const float full_width = step("Contact points", "##toggle", &vis_options, &draw_mode);
+  const float full_width =
+      step("Contact points", "##toggle", &vis_options, &render_opts, &draw_mode);
   EXPECT_DOUBLE_EQ(camera.azimuth, default_azimuth);
   EXPECT_EQ(camera_index, kTumbleCameraIdx);
 
-  // Quick toggles flip vis_options and draw_mode in place.
-  step("Convex hull", "##toggle", &vis_options, &draw_mode);
+  // Quick toggles flip vis_options in place.
+  step("Convex hull", "##toggle", &vis_options, &render_opts, &draw_mode);
   EXPECT_EQ(vis_options.flags[mjVIS_CONTACTPOINT], 1);
-  // Enabling wireframe from islands mode clears mjVIS_ISLAND.
+
+  // Activates one half of the wireframe pair and applies it on the next frame.
+  auto click = [&](const char* id) {
+    step(nullptr, id, &vis_options, &render_opts, &draw_mode);
+    step(nullptr, nullptr, &vis_options, &render_opts, &draw_mode);
+  };
+  // The halves are mutually exclusive and preserve islands mode.
   draw_mode = mjDRAW_MODE_ISLANDS;
   vis_options.flags[mjVIS_ISLAND] = 1;
-  step("Wireframe", "##toggle", &vis_options, &draw_mode);
+  click("##wireframe");
   EXPECT_EQ(vis_options.flags[mjVIS_CONVEXHULL], 1);
-  step("Wireframe", "##toggle", &vis_options, &draw_mode);
-  EXPECT_EQ(draw_mode, mjDRAW_MODE_WIREFRAME);
-  EXPECT_EQ(vis_options.flags[mjVIS_ISLAND], 0);
-  step(nullptr, "##align", &vis_options, &draw_mode);
+  EXPECT_EQ(render_opts.wireframe.mode, mjWIREFRAME_MODE_EXCLUSIVE);
+  click("##wireframe_overlay");
+  EXPECT_EQ(render_opts.wireframe.mode, mjWIREFRAME_MODE_OVERLAY);
+  click("##wireframe");
+  EXPECT_EQ(render_opts.wireframe.mode, mjWIREFRAME_MODE_EXCLUSIVE);
+  // Clicking the active half turns it off.
+  click("##wireframe");
+  EXPECT_EQ(render_opts.wireframe.mode, mjWIREFRAME_MODE_DISABLED);
+  click("##wireframe_overlay");
+  click("##wireframe_overlay");
+  EXPECT_EQ(render_opts.wireframe.mode, mjWIREFRAME_MODE_DISABLED);
+  EXPECT_EQ(draw_mode, mjDRAW_MODE_ISLANDS);
+  EXPECT_EQ(vis_options.flags[mjVIS_ISLAND], 1);
+  // Legacy mjDRAW_MODE_WIREFRAME lights the wireframe half, so clicking it
+  // returns to default.
+  draw_mode = mjDRAW_MODE_WIREFRAME;
+  click("##wireframe");
   EXPECT_EQ(draw_mode, mjDRAW_MODE_DEFAULT);
+  EXPECT_EQ(render_opts.wireframe.mode, mjWIREFRAME_MODE_DISABLED);
+  EXPECT_EQ(vis_options.flags[mjVIS_ISLAND], 0);
+  // Depth hides wireframe, so clicking shows it instead of turning it off.
+  draw_mode = mjDRAW_MODE_DEPTH;
+  render_opts.wireframe.mode = mjWIREFRAME_MODE_OVERLAY;
+  click("##wireframe_overlay");
+  EXPECT_EQ(draw_mode, mjDRAW_MODE_DEFAULT);
+  EXPECT_EQ(render_opts.wireframe.mode, mjWIREFRAME_MODE_OVERLAY);
 
   // Align with a home camera selects it.
   model->vis.global.cameraid = 0;
-  step(nullptr, nullptr, &vis_options, &draw_mode);
+  click("##align");
   EXPECT_EQ(camera_index, 0);
 
   // Null flag pointers hide the quick toggles (step twice to update ContentSize).
-  step(nullptr, nullptr, nullptr, nullptr);
-  const float minimal_width = step(nullptr, nullptr, nullptr, nullptr);
+  step(nullptr, nullptr, nullptr, nullptr, nullptr);
+  const float minimal_width = step(nullptr, nullptr, nullptr, nullptr, nullptr);
   EXPECT_GT(minimal_width, 0.0f);
   EXPECT_LT(minimal_width, full_width);
 
   // HiDPI rendering narrows the icon AA fringe and restores _FringeScale, and
   // emits draw-list geometry without registering extra textures.
   ImGui::GetIO().DisplayFramebufferScale = ImVec2(2.0f, 2.0f);
-  step(nullptr, nullptr, &vis_options, &draw_mode);
+  step(nullptr, nullptr, &vis_options, &render_opts, &draw_mode);
   ImGuiWindow* win = ImGui::FindWindowByName("##ViewportOverlay");
   ASSERT_NE(win, nullptr);
   EXPECT_FLOAT_EQ(win->DrawList->_FringeScale, 1.0f);
@@ -398,8 +452,8 @@ TEST(GuiTest, ViewportOverlayAlignsCameraAndTogglesFlags) {
 
   // Opening the camera half of the pill displays the combo popup with normal
   // vertical padding (not the header window's zero padding).
-  step(nullptr, "##Camera", &vis_options, &draw_mode);
-  step(nullptr, nullptr, &vis_options, &draw_mode);
+  step(nullptr, "##Camera", &vis_options, &render_opts, &draw_mode);
+  step(nullptr, nullptr, &vis_options, &render_opts, &draw_mode);
   ImGuiWindow* popup = ImGui::FindWindowByName("##Combo_00");
   EXPECT_NE(popup, nullptr);
   if (popup != nullptr) {
