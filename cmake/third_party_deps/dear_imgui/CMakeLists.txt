@@ -50,6 +50,7 @@ function(mujoco_add_dear_imgui_sdl2_backend)
   )
   target_compile_options(dear_imgui_SDL2 PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
   target_link_options(dear_imgui_SDL2 PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
+  set_target_properties(dear_imgui_SDL2 PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
 endfunction()
 
 # SDL2 backend. Filament uses base dear_imgui without SDL2; platform calls this
