@@ -114,6 +114,13 @@ typedef enum mjrDitheringType_ {
   mjDITHERING_TYPE_TEMPORAL,      // temporal dithering
 } mjrDitheringType;
 
+// Wireframe rendering modes.
+typedef enum mjrWireframeMode_ {
+  mjWIREFRAME_MODE_DISABLED = 0,  // normal rendering without wireframe
+  mjWIREFRAME_MODE_OVERLAY,       // overlay wireframe edges on shaded geometry
+  mjWIREFRAME_MODE_EXCLUSIVE,     // render wireframe edges only
+} mjrWireframeMode;
+
 // Rendering options for controlling shadows.
 typedef struct mjrfShadowOpts_ {
   int type;                       // shadow algorithm type [mjrShadowType]; defaults to hard
@@ -282,6 +289,14 @@ typedef struct mjrfAmbientOcclusionOpts_ {
 // Initializes the mjrfAmbientOcclusionOpts to default values.
 MJRFAPI void mjrf_defaultAmbientOcclusionOpts(mjrfAmbientOcclusionOpts* opts);
 
+// Rendering options for wireframe rendering.
+typedef struct mjrfWireframeOpts_ {
+  int mode;                       // wireframe rendering mode [mjrWireframeMode]; defaults to disabled
+} mjrfWireframeOpts;
+
+// Initializes the mjrfWireframeOpts to default values.
+MJRFAPI void mjrf_defaultWireframeOpts(mjrfWireframeOpts* opts);
+
 // Rendering options associated with a single rendering operation.
 typedef struct mjrfRenderOpts_ {
   mjrfAmbientOcclusionOpts ambient_occlusion;
@@ -298,6 +313,7 @@ typedef struct mjrfRenderOpts_ {
   mjrfShadowOpts shadow;
   mjrfSkyboxOpts skybox;
   mjrfVignetteOpts vignette;
+  mjrfWireframeOpts wireframe;
   mjtBool post_processing;        // all post-processing effects; enabled by default
 } mjrfRenderOpts;
 
@@ -571,6 +587,9 @@ typedef struct mjrfMaterial_ {
   float reflection_normal[3];      // mirror normal, gates reflection to front face (internal)
   float reflection_view_proj[16];  // main camera view-proj for reflection UV mapping (internal)
   float haze_ratio;                // horizon haze ratio [0, 1]; disabled if < 0 (internal)
+  float polygon_offset[2];         // polygon offset (scale, constant); disabled if 0 (internal)
+  int depth_write;                 // depth write override: <0 default, 0 off, >0 on (internal)
+  int depth_culling;               // depth culling override: <0 default, 0 off, >0 on (internal)
 } mjrfMaterial;
 
 // Initializes the mjrfMaterial to default values.

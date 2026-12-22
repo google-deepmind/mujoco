@@ -25,6 +25,7 @@
 #include <filament/Box.h>
 #include <filament/Engine.h>
 #include <filament/Material.h>
+#include <filament/MaterialInstance.h>
 #include <filament/RenderableManager.h>
 #include <filament/Scene.h>
 #include <filament/TransformManager.h>
@@ -62,6 +63,77 @@ static constexpr float kArrowHeadSize = 1.75f;
 static constexpr std::uint8_t kHideDiskPlane = 0x02;
 static constexpr std::uint8_t kHideSquarePlane = 0x01;
 
+namespace {
+
+// Polygon offset pushing filled triangles slightly away from wireframe overlay
+// lines (Filament negates arguments internally for reversed Z).
+constexpr float kWireframePolygonOffsetSlope = 1.5f;
+constexpr float kWireframePolygonOffsetConstant = 2.0f;
+
+std::pair<int, int> ResolveWireframeRange(const Mesh& mesh, int elem_offset,
+                                          int elem_count) {
+  auto range = mesh.GetWireframeRange(elem_offset, elem_count);
+  if (range.second == 0 && elem_count > 0) {
+    mju_warning(
+        "Wireframe sub-range rendering is unsupported for meshes with "
+        "custom wireframe indices.");
+  }
+  return range;
+}
+
+void ApplyBounds(filament::RenderableManager& rm,
+                 filament::RenderableManager::Instance ri, const Mesh& mesh) {
+  rm.setCulling(ri, mesh.HasBounds());
+  if (mesh.HasBounds()) {
+    rm.setAxisAlignedBoundingBox(ri, mesh.GetBounds());
+  }
+}
+
+bool SupportsWireframeOverlay(mjtGeom geom_type, bool infinite_plane,
+                              const mjrfMaterial& material) {
+  // Skip decorations/UI, haze, invisible geoms, and infinite planes (whose
+  // camera-centered horizon disk would draw sliding radial spokes).
+  if (material.decor || material.haze_ratio >= 0 || infinite_plane ||
+      material.color[3] <= 0.0f) {
+    return false;
+  }
+  switch (geom_type) {
+    case mjGEOM_PLANE:
+    case mjGEOM_HFIELD:
+    case mjGEOM_SPHERE:
+    case mjGEOM_CAPSULE:
+    case mjGEOM_ELLIPSOID:
+    case mjGEOM_CYLINDER:
+    case mjGEOM_BOX:
+    case mjGEOM_MESH:
+    case mjGEOM_SDF:
+    case mjGEOM_TRIANGLE:
+    case mjGEOM_DISC:
+    case mjGEOM_FLEX:
+    case mjGEOM_SKIN:
+      return true;
+    default:
+      return false;
+  }
+}
+
+mjrfMaterial MakeWireframeOverlayMaterial() {
+  mjrfMaterial material;
+  mjrf_defaultMaterial(&material);
+  material.decor = true;
+  // 0.65 matches Classic's 0.45 because Classic's GL_LINE draws shared edges
+  // twice, whereas Filament deduplicates builtin and heightfield edges.
+  material.color[0] = 0.05f;
+  material.color[1] = 0.05f;
+  material.color[2] = 0.08f;
+  material.color[3] = 0.65f;
+  material.depth_write = 0;
+  material.depth_culling = 1;
+  return material;
+}
+
+}  // namespace
+
 Renderable::Renderable(filament::Engine* engine,
                        const mjrfRenderableParams& params,
                        MaterialManager* material_mgr)
@@ -83,6 +155,7 @@ void Renderable::ClearParts() {
   filament::Engine* engine = GetEngine();
   utils::EntityManager& em = utils::EntityManager::get();
   for (Part& part : parts_) {
+    DestroyWireframeEntity(part);
     if (assigned_scene_) {
       assigned_scene_->remove(part.entity);
     }
@@ -135,16 +208,29 @@ void Renderable::SetMesh(const Mesh* mesh, int elem_offset, int elem_count) {
     auto ri = rm.getInstance(part.entity);
     rm.setGeometryAt(ri, 0, part.mesh->GetPrimitiveType(), vertex_buffer,
                      index_buffer, part.elem_offset, part.elem_count);
-    if (part.mesh->HasBounds()) {
-      rm.setAxisAlignedBoundingBox(ri, part.mesh->GetBounds());
-      rm.setCulling(ri, true);
-    } else {
-      rm.setCulling(ri, false);
+    ApplyBounds(rm, ri, *part.mesh);
+    if (!part.wireframe_entity.isNull()) {
+      filament::IndexBuffer* wireframe_ib =
+          part.mesh->GetWireframeIndexBuffer();
+      if (wireframe_ib) {
+        auto [offset, count] = ResolveWireframeRange(
+            *part.mesh, part.elem_offset, part.elem_count);
+        auto wri = rm.getInstance(part.wireframe_entity);
+        rm.setGeometryAt(wri, 0,
+                         filament::RenderableManager::PrimitiveType::LINES,
+                         vertex_buffer, wireframe_ib, offset, count);
+        ApplyBounds(rm, wri, *part.mesh);
+      } else {
+        DestroyWireframeEntity(part);
+      }
     }
   } else {
     mju_error("Cannot set mesh for renderable with multiple parts.");
   }
-  curr_state_.wireframe = WireframeMode::kDisabled;
+  if (curr_state_.wireframe == WireframeMode::kExclusive ||
+      curr_state_.wireframe == WireframeMode::kPending) {
+    curr_state_.wireframe = WireframeMode::kDisabled;
+  }
 }
 
 void Renderable::InitPartEntity(Part& part) {
@@ -198,6 +284,12 @@ void Renderable::UpdateTransform() {
   }
 
   filament::TransformManager& tm = GetEngine()->getTransformManager();
+  auto set_transform = [&tm](const Part& part, const mat4f& transform) {
+    tm.setTransform(tm.getInstance(part.entity), transform);
+    if (!part.wireframe_entity.isNull()) {
+      tm.setTransform(tm.getInstance(part.wireframe_entity), transform);
+    }
+  };
   infinite_plane_ =
       geom_type_ == mjGEOM_PLANE && (trs_.size[0] <= 0 || trs_.size[1] <= 0);
   if (infinite_plane_) {
@@ -207,19 +299,19 @@ void Renderable::UpdateTransform() {
     const mat4f transform =
         filament::math::mat4f(trs_.rotation, trs_.translation) * scaling;
     for (Part& part : parts_) {
-      tm.setTransform(tm.getInstance(part.entity), transform);
+      set_transform(part, transform);
     }
   } else if (get_transform_fn_) {
     infinite_plane_ = false;
     for (int i = 0; i < parts_.size(); ++i) {
       const mat4f transform = get_transform_fn_(i, trs_);
-      tm.setTransform(tm.getInstance(parts_[i].entity), transform);
+      set_transform(parts_[i], transform);
     }
   } else {
     infinite_plane_ = false;
     const mat4f transform = trs_.ToTransform();
     for (Part& part : parts_) {
-      tm.setTransform(tm.getInstance(part.entity), transform);
+      set_transform(part, transform);
     }
   }
   transform_ = tm.getTransform(tm.getInstance(parts_[0].entity));
@@ -257,6 +349,9 @@ bool Renderable::IsBehindPlane(const filament::math::double4& plane) {
 void Renderable::SetPartTransform(int index, const mat4f& transform) {
   filament::TransformManager& tm = GetEngine()->getTransformManager();
   tm.setTransform(tm.getInstance(parts_[index].entity), transform);
+  if (!parts_[index].wireframe_entity.isNull()) {
+    tm.setTransform(tm.getInstance(parts_[index].wireframe_entity), transform);
+  }
 }
 
 void Renderable::AppendMesh(const Mesh* mesh) {
@@ -281,6 +376,9 @@ void Renderable::AddToScene(filament::Scene* scene,
   }
   for (Part& part : parts_) {
     scene->addEntity(part.entity);
+    if (!part.wireframe_entity.isNull()) {
+      scene->addEntity(part.wireframe_entity);
+    }
   }
   assigned_scene_ = scene;
   remove_from_scene_fn_ = std::move(on_destroy);
@@ -291,8 +389,12 @@ void Renderable::RemoveFromScene(filament::Scene* scene) {
     mju_error("Attempting to remove renderable from wrong scene.");
   }
   SetMaterialInstance(0);
+  SetWireframeMaterialInstance(0);
   for (Part& part : parts_) {
     scene->remove(part.entity);
+    if (!part.wireframe_entity.isNull()) {
+      scene->remove(part.wireframe_entity);
+    }
   }
   assigned_scene_ = nullptr;
   remove_from_scene_fn_ = nullptr;
@@ -321,10 +423,13 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
   // Ensure the renderable has no material instances set from the previous
   // frame. This will allow us to recycle material instances if needed.
   SetMaterialInstance(0);
+  SetWireframeMaterialInstance(0);
   // We assume BindMaterialInstance will be called with the same requests in
   // the same order. As such, we'll just store the draw state in a deque rather
   // than trying to perform any kind of matching with the requests.
   draw_queue_.clear();
+  bool need_wireframe_entities = false;
+  std::uint8_t last_wireframe_priority = curr_state_.wireframe_priority;
 
   for (const mjrfRenderRequest* request : requests) {
     mjrfMaterial material = material_;
@@ -341,12 +446,12 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
       material.color[3] = request->render_opts.haze.color[3];
     }
 
+    const bool is_exclusive = IsExclusiveWireframe(*request);
     DrawState draw_state;
     draw_state.cast_shadow = material.decor ? false : params_.cast_shadow;
     draw_state.receive_shadow = material.decor ? false : params_.receive_shadow;
-    draw_state.wireframe = (request->draw_mode == mjDRAW_MODE_WIREFRAME)
-                               ? WireframeMode::kEnabled
-                               : WireframeMode::kDisabled;
+    draw_state.wireframe = is_exclusive ? WireframeMode::kExclusive
+                                        : WireframeMode::kDisabled;
 
     if (request->draw_mode == mjDRAW_MODE_SEGMENTATION_BY_COLOR) {
       constexpr double phi1 = 1.61803398874989484820;  // Cached Phi(1).
@@ -450,8 +555,16 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
 
     const Mesh* mesh = !parts_.empty() ? parts_[0].mesh : nullptr;
     const auto draw_mode = static_cast<mjrDrawMode>(request->draw_mode);
+    const bool show_overlay = ShowsWireframeOverlay(*request);
+    if (show_overlay && !material.decor && material.haze_ratio < 0) {
+      // Bias all non-decor, non-haze surfaces (not just
+      // SupportsWireframeOverlay) so infinite planes do not z-fight with
+      // coplanar wireframe edges on them.
+      material.polygon_offset[0] = kWireframePolygonOffsetSlope;
+      material.polygon_offset[1] = kWireframePolygonOffsetConstant;
+    }
     const bool reflective =
-        request->draw_mode == mjDRAW_MODE_DEFAULT &&
+        request->draw_mode == mjDRAW_MODE_DEFAULT && !is_exclusive &&
         request->render_opts.reflection.enable &&
         (geom_type_ == mjGEOM_PLANE || geom_type_ == mjGEOM_BOX) &&
         material.reflectance > 0.0;
@@ -480,7 +593,36 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
         request->render_opts.material.rgb_color_type);
     draw_state.material_key = material_mgr_->PrepareMaterialInstance(
         material, draw_mode, geom_type_, mesh, rgb_color_type);
+
+    draw_state.wireframe_priority = last_wireframe_priority;
+    if (show_overlay &&
+        SupportsWireframeOverlay(geom_type_, infinite_plane_, material)) {
+      draw_state.wireframe = WireframeMode::kOverlay;
+      need_wireframe_entities = true;
+      draw_state.wireframe_material_key =
+          material_mgr_->PrepareMaterialInstance(
+              MakeWireframeOverlayMaterial(), mjDRAW_MODE_DEFAULT, mjGEOM_NONE,
+              /*mesh=*/nullptr, mjCOLORSPACE_SRGB);
+      const filament::MaterialInstance* mat_instance =
+          material_mgr_->GetInstance(draw_state.material_key);
+      const auto blending = mat_instance
+                                ? mat_instance->getMaterial()->getBlendingMode()
+                                : filament::Material::BlendingMode::OPAQUE;
+      const bool is_transparent =
+          blending != filament::Material::BlendingMode::OPAQUE &&
+          blending != filament::Material::BlendingMode::MASKED;
+      // Draw opaque overlays before translucent geoms (so translucent surfaces
+      // tint edges behind them) and translucent overlays after them.
+      draw_state.wireframe_priority =
+          is_transparent ? (priority_ < 7 ? priority_ + 1 : 7)
+                         : (priority_ > 0 ? priority_ - 1 : 0);
+      last_wireframe_priority = draw_state.wireframe_priority;
+    }
     draw_queue_.push_back(draw_state);
+  }
+
+  if (need_wireframe_entities) {
+    EnsureWireframeEntities();
   }
 }
 
@@ -494,8 +636,9 @@ void Renderable::BindMaterialInstance(const mjrfRenderRequest& request) {
   SetHiddenParts(state.hidden_parts);
   ApplyCastShadows(state.cast_shadow);
   ApplyReceiveShadows(state.receive_shadow);
-  SetWireframe(state.wireframe);
+  SetWireframe(state.wireframe, state.wireframe_priority);
   SetMaterialInstance(state.material_key);
+  SetWireframeMaterialInstance(state.wireframe_material_key);
   draw_queue_.pop_front();
 }
 
@@ -512,16 +655,27 @@ void Renderable::SetMaterialInstance(MaterialManager::MaterialKey key) {
   }
 }
 
+void Renderable::SetWireframeMaterialInstance(
+    MaterialManager::MaterialKey key) {
+  if (key != curr_state_.wireframe_material_key) {
+    curr_state_.wireframe_material_key = key;
+    const filament::MaterialInstance* instance =
+        material_mgr_->GetInstance(key);
+    filament::RenderableManager& rm = GetEngine()->getRenderableManager();
+    for (Part& part : parts_) {
+      if (!part.wireframe_entity.isNull()) {
+        rm.setMaterialInstanceAt(rm.getInstance(part.wireframe_entity), 0,
+                                 instance);
+      }
+    }
+  }
+}
+
 std::uint8_t Renderable::SetLayerMask(std::uint8_t mask) {
   std::uint8_t prev = layer_mask_;
   if (mask != layer_mask_) {
     layer_mask_ = mask;
-
-    filament::RenderableManager& rm = GetEngine()->getRenderableManager();
-    for (int i = 0; i < parts_.size(); ++i) {
-      rm.setLayerMask(rm.getInstance(parts_[i].entity), 0xff,
-                      GetPartLayerMask(i));
-    }
+    UpdatePartLayerMasks();
   }
   return prev;
 }
@@ -530,14 +684,31 @@ std::uint8_t Renderable::GetPartLayerMask(int index) const {
   return (curr_state_.hidden_parts >> index) & 1 ? 0 : layer_mask_;
 }
 
+std::uint8_t Renderable::GetWireframePartLayerMask(int index) const {
+  if (curr_state_.wireframe != WireframeMode::kOverlay ||
+      ((curr_state_.hidden_parts >> index) & 1) ||
+      !(layer_mask_ & kLayerMask_Object)) {
+    return 0;
+  }
+  return kLayerMask_WireframeOverlay;
+}
+
+void Renderable::UpdatePartLayerMasks() {
+  filament::RenderableManager& rm = GetEngine()->getRenderableManager();
+  for (int i = 0; i < parts_.size(); ++i) {
+    rm.setLayerMask(rm.getInstance(parts_[i].entity), 0xff,
+                    GetPartLayerMask(i));
+    if (!parts_[i].wireframe_entity.isNull()) {
+      rm.setLayerMask(rm.getInstance(parts_[i].wireframe_entity), 0xff,
+                      GetWireframePartLayerMask(i));
+    }
+  }
+}
+
 void Renderable::SetHiddenParts(std::uint8_t hidden_parts) {
   if (hidden_parts != curr_state_.hidden_parts) {
     curr_state_.hidden_parts = hidden_parts;
-    filament::RenderableManager& rm = GetEngine()->getRenderableManager();
-    for (int i = 0; i < parts_.size(); ++i) {
-      rm.setLayerMask(rm.getInstance(parts_[i].entity), 0xff,
-                      GetPartLayerMask(i));
-    }
+    UpdatePartLayerMasks();
   }
 }
 
@@ -598,57 +769,132 @@ void Renderable::ApplyReceiveShadows(bool receive_shadow) {
   }
 }
 
-void Renderable::SetWireframe(WireframeMode mode) {
+void Renderable::SetWireframe(WireframeMode mode, std::uint8_t priority) {
   static constexpr auto kWireframeType =
       filament::RenderableManager::PrimitiveType::LINES;
 
   if (mode == WireframeMode::kPending) {
     mju_error("Cannot request WireframeMode::kPending.");
   }
-  if (mode == curr_state_.wireframe) {
+  const WireframeMode prev = curr_state_.wireframe;
+  const bool priority_changed = (priority != curr_state_.wireframe_priority);
+  if (mode == prev && !priority_changed) {
     return;
   }
-  const bool was_pending = (curr_state_.wireframe == WireframeMode::kPending);
-  const bool wireframe = (mode == WireframeMode::kEnabled);
+  const bool was_pending = (prev == WireframeMode::kPending);
+  const bool was_exclusive =
+      (prev == WireframeMode::kExclusive || was_pending);
+  const bool is_exclusive = (mode == WireframeMode::kExclusive);
+  const bool overlay_changed =
+      ((prev == WireframeMode::kOverlay) != (mode == WireframeMode::kOverlay));
   curr_state_.wireframe = mode;
+  curr_state_.wireframe_priority = priority;
 
   filament::RenderableManager& rm = GetEngine()->getRenderableManager();
-  for (Part& part : parts_) {
-    filament::VertexBuffer* vertex_buffer =
-        part.mesh->GetFilamentVertexBuffer();
-    filament::IndexBuffer* wireframe_index_buffer =
-        part.mesh->GetWireframeIndexBuffer();
-    if (wireframe && wireframe_index_buffer) {
-      // Triangle meshes have a dedicated line index buffer (either custom or
-      // enumerating the three edges of each triangle).
-      auto [offset, count] =
-          part.mesh->GetWireframeRange(part.elem_offset, part.elem_count);
-      if (count == 0 && part.elem_count > 0) {
-        mju_warning(
-            "Wireframe sub-range rendering is unsupported for meshes with "
-            "custom wireframe indices.");
-      }
-      rm.setGeometryAt(rm.getInstance(part.entity), 0, kWireframeType,
-                       vertex_buffer, wireframe_index_buffer, offset, count);
-    } else if (!wireframe || part.mesh->GetPrimitiveType() == kWireframeType) {
-      // Line meshes are drawn as-is in both modes.
-      rm.setGeometryAt(rm.getInstance(part.entity), 0,
-                       part.mesh->GetPrimitiveType(), vertex_buffer,
-                       part.mesh->GetFilamentIndexBuffer(), part.elem_offset,
-                       part.elem_count);
-    } else {
-      // Triangle mesh without a wireframe buffer yet: draw nothing rather
-      // than reinterpreting triangle indices as lines, and retry once uploaded.
-      // The buffer is never destroyed until ~Mesh, so binding (0, 0) once on
-      // entering kPending avoids redundant calls.
-      if (!was_pending) {
+  if (mode != prev && (was_exclusive || is_exclusive)) {
+    for (Part& part : parts_) {
+      filament::VertexBuffer* vertex_buffer =
+          part.mesh->GetFilamentVertexBuffer();
+      filament::IndexBuffer* wireframe_index_buffer =
+          part.mesh->GetWireframeIndexBuffer();
+      if (is_exclusive && wireframe_index_buffer) {
+        // Triangle meshes have a dedicated line index buffer (either custom or
+        // enumerating the three edges of each triangle).
+        auto [offset, count] = ResolveWireframeRange(
+            *part.mesh, part.elem_offset, part.elem_count);
         rm.setGeometryAt(rm.getInstance(part.entity), 0, kWireframeType,
-                         vertex_buffer, part.mesh->GetFilamentIndexBuffer(), 0,
-                         0);
+                         vertex_buffer, wireframe_index_buffer, offset, count);
+      } else if (!is_exclusive ||
+                 part.mesh->GetPrimitiveType() == kWireframeType) {
+        // Line meshes are drawn as-is in both modes.
+        rm.setGeometryAt(rm.getInstance(part.entity), 0,
+                         part.mesh->GetPrimitiveType(), vertex_buffer,
+                         part.mesh->GetFilamentIndexBuffer(), part.elem_offset,
+                         part.elem_count);
+      } else {
+        // Triangle mesh without a wireframe buffer yet: draw nothing rather
+        // than reinterpreting triangle indices as lines, and retry once
+        // uploaded. The buffer is never destroyed until ~Mesh, so binding
+        // (0, 0) once on entering kPending avoids redundant calls.
+        if (!was_pending) {
+          rm.setGeometryAt(rm.getInstance(part.entity), 0, kWireframeType,
+                           vertex_buffer, part.mesh->GetFilamentIndexBuffer(),
+                           0, 0);
+        }
+        curr_state_.wireframe = WireframeMode::kPending;
       }
-      curr_state_.wireframe = WireframeMode::kPending;
     }
   }
+
+  if (overlay_changed || priority_changed) {
+    for (int i = 0; i < parts_.size(); ++i) {
+      Part& part = parts_[i];
+      if (part.wireframe_entity.isNull()) {
+        continue;
+      }
+      auto ri = rm.getInstance(part.wireframe_entity);
+      if (overlay_changed) {
+        rm.setLayerMask(ri, 0xff, GetWireframePartLayerMask(i));
+      }
+      if (priority_changed) {
+        rm.setPriority(ri, priority);
+      }
+    }
+  }
+}
+
+void Renderable::EnsureWireframeEntities() {
+  filament::Engine* engine = GetEngine();
+  filament::TransformManager& tm = engine->getTransformManager();
+  for (int i = 0; i < parts_.size(); ++i) {
+    Part& part = parts_[i];
+    if (!part.wireframe_entity.isNull() || !part.mesh) {
+      continue;
+    }
+    filament::IndexBuffer* wireframe_ib = part.mesh->GetWireframeIndexBuffer();
+    if (!wireframe_ib) {
+      continue;
+    }
+    part.wireframe_entity = utils::EntityManager::get().create();
+    if (part.wireframe_entity.isNull()) {
+      mju_error("Failed to create wireframe overlay entity.");
+    }
+    auto [offset, count] =
+        ResolveWireframeRange(*part.mesh, part.elem_offset, part.elem_count);
+    filament::RenderableManager::Builder builder(1);
+    builder.geometry(0, filament::RenderableManager::PrimitiveType::LINES,
+                     part.mesh->GetFilamentVertexBuffer(), wireframe_ib, offset,
+                     count);
+    if (part.mesh->HasBounds()) {
+      builder.boundingBox(part.mesh->GetBounds());
+    } else {
+      builder.culling(false);
+    }
+    builder.castShadows(false);
+    builder.receiveShadows(false);
+    builder.screenSpaceContactShadows(false);
+    builder.lightChannel(0, false);
+    builder.priority(curr_state_.wireframe_priority);
+    builder.layerMask(0xff, GetWireframePartLayerMask(i));
+    builder.build(*engine, part.wireframe_entity);
+    tm.setTransform(tm.getInstance(part.wireframe_entity),
+                    tm.getTransform(tm.getInstance(part.entity)));
+    if (assigned_scene_) {
+      assigned_scene_->addEntity(part.wireframe_entity);
+    }
+  }
+}
+
+void Renderable::DestroyWireframeEntity(Part& part) {
+  if (part.wireframe_entity.isNull()) {
+    return;
+  }
+  if (assigned_scene_) {
+    assigned_scene_->remove(part.wireframe_entity);
+  }
+  GetEngine()->destroy(part.wireframe_entity);
+  utils::EntityManager::get().destroy(part.wireframe_entity);
+  part.wireframe_entity = utils::Entity();
 }
 
 void Renderable::SetGeomMesh(mjtGeom type, int nstack, int nslice, int nquad) {

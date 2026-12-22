@@ -813,7 +813,8 @@ public enum mjtRndFlag : int{
   mjRND_IDCOLOR = 9,
   mjRND_CULL_FACE = 10,
   mjRND_POST_PROCESSING = 11,
-  mjNRNDFLAG = 12,
+  mjRND_WIREFRAME_OVERLAY = 12,
+  mjNRNDFLAG = 13,
 }
 public enum mjtStereo : int{
   mjSTEREO_NONE = 0,
@@ -6347,7 +6348,7 @@ public unsafe struct mjvScene_ {
   public fixed float rotate[4];
   public float scale;
   public int stereo;
-  public fixed byte flags[12];
+  public fixed byte flags[13];
   public int framewidth;
   public fixed float framergb[3];
   public int status;

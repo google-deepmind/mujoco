@@ -114,6 +114,9 @@ Rendering
      |br| ``mjVIS_SDFITER`` → :ref:`mjVIS_SDF<mjtVisFlag>`
      |br| ``"SDF iters"`` → ``"SDF"``
 
+- Added :ref:`mjRND_WIREFRAME_OVERLAY<mjtRndFlag>` (``Wire Overlay``) to draw translucent wireframe edges over
+  shaded geometry in classic OpenGL and Filament (skipped on infinite planes, reflections, and wireframe, depth, or
+  segmentation passes), exposed via ``mjrfRenderOpts.wireframe.mode`` (:ref:`mjrWireframeMode`).
 - Added :ref:`mjEMBED_RAW<mjtEmbed>` (``embed="raw"``) and ``mjModel.tex_datanum`` to embed verbatim file bytes in
   ``mjModel.tex_data`` with ``tex_width == tex_height == 0``. Classic OpenGL :ref:`mjr_uploadTexture`, Filament,
   MuJoCo Warp, and :ref:`mj_loadTexture` decode supported raw embedded textures on demand (and return raw KTX bytes

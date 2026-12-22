@@ -484,9 +484,9 @@ static int RenderFilament(const mjModel*   m,
   mjrfRenderRequest request;
   mjrf_defaultRenderRequest(&request);
   mjrf_modelRenderOpts(&request.render_opts, m);
-  request.scene               = scene.get();
-  request.viewport            = viewport;
-  request.target              = render_target.get();
+  request.scene    = scene.get();
+  request.viewport = viewport;
+  request.target   = render_target.get();
 
   // map classic render flags to render request
   if (rnd_flags[mjRND_SEGMENT] > 0) {
@@ -509,14 +509,14 @@ static int RenderFilament(const mjModel*   m,
   if (rnd_flags[mjRND_REFLECTION] >= 0) {
     request.render_opts.reflection.enable = rnd_flags[mjRND_REFLECTION];
   }
-  if (rnd_flags[mjRND_SKYBOX] >= 0) {
-    request.render_opts.skybox.enable = rnd_flags[mjRND_SKYBOX];
-  }
-  if (rnd_flags[mjRND_HAZE] >= 0) {
-    request.render_opts.haze.enable = rnd_flags[mjRND_HAZE];
-  }
+  if (rnd_flags[mjRND_SKYBOX] >= 0) { request.render_opts.skybox.enable = rnd_flags[mjRND_SKYBOX]; }
+  if (rnd_flags[mjRND_HAZE] >= 0) { request.render_opts.haze.enable = rnd_flags[mjRND_HAZE]; }
   if (rnd_flags[mjRND_POST_PROCESSING] >= 0) {
     request.render_opts.post_processing = rnd_flags[mjRND_POST_PROCESSING];
+  }
+  if (rnd_flags[mjRND_WIREFRAME_OVERLAY] >= 0) {
+    request.render_opts.wireframe.mode =
+        rnd_flags[mjRND_WIREFRAME_OVERLAY] ? mjWIREFRAME_MODE_OVERLAY : mjWIREFRAME_MODE_DISABLED;
   }
 
   // prepare output buffer and read pixels request

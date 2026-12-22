@@ -1042,5 +1042,127 @@ TEST_F(RendererTest, MeshWireframeValidationAndRender) {
   mjrf_removeSceneRenderable(scene, renderable.get());
 }
 
+TEST_F(RendererTest, WireframeOverlayDefaultAndLifecycle) {
+  mjrfRenderRequest default_req;
+  mjrf_defaultRenderRequest(&default_req);
+  EXPECT_EQ(default_req.render_opts.wireframe.mode, mjWIREFRAME_MODE_DISABLED);
+
+  Renderer::View default_view;
+  EXPECT_EQ(default_view.render_opts.wireframe.mode, mjWIREFRAME_MODE_DISABLED);
+
+  Renderer renderer(MakeOffscreenConfig());
+  mjrfContext* ctx = renderer.GetContext();
+  mjrfScene* scene = renderer.GetScene("scene");
+  Renderer::SceneHandle scene_handle = renderer.GetSceneHandle("scene");
+
+  mjrfRenderTargetConfig target_cfg;
+  mjrf_defaultRenderTargetConfig(&target_cfg);
+  target_cfg.width = 16;
+  target_cfg.height = 16;
+  target_cfg.color_format = mjPIXEL_FORMAT_RGB8;
+  Renderer::RenderTargetHandle target =
+      renderer.CreateRenderTarget("out", target_cfg);
+
+  mjrfRenderableParams params;
+  mjrf_defaultRenderableParams(&params);
+  mjrfMaterial mat;
+  mjrf_defaultMaterial(&mat);
+
+  auto capsule = CreateRenderable(ctx, params);
+  mjrf_setRenderableGeomMesh(capsule.get(), mjGEOM_CAPSULE, 4, 6, 1);
+  mjrf_setRenderableMaterial(capsule.get(), &mat);
+  mjrf_addSceneRenderable(scene, capsule.get());
+
+  auto plane = CreateRenderable(ctx, params);
+  mjrf_setRenderableGeomMesh(plane.get(), mjGEOM_PLANE, 1, 6, 2);
+  mjrf_setRenderableMaterial(plane.get(), &mat);
+  const float inf_size[3] = {0.0f, 0.0f, 0.1f};
+  mjrf_setRenderableSize(plane.get(), inf_size);
+  mjrf_addSceneRenderable(scene, plane.get());
+
+  auto line = CreateRenderable(ctx, params);
+  mjrf_setRenderableGeomMesh(line.get(), mjGEOM_LINE, 1, 1, 1);
+  mjrf_setRenderableMaterial(line.get(), &mat);
+  mjrf_addSceneRenderable(scene, line.get());
+
+  // MakeQuadMesh has no bounding box, so Filament requires shadows disabled.
+  mjrfRenderableParams quad_params = params;
+  quad_params.cast_shadow = false;
+  quad_params.receive_shadow = false;
+  UniquePtr<mjrfMesh> mesh1 = MakeQuadMesh(ctx, /*small=*/true);
+  UniquePtr<mjrfMesh> mesh2 = MakeQuadMesh(ctx, /*small=*/false);
+  static const float line_verts[] = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+  static const uint16_t line_indices[] = {0, 1};
+  mjrfMeshConfig line_cfg;
+  mjrf_defaultMeshConfig(&line_cfg);
+  line_cfg.num_attributes = 1;
+  line_cfg.attributes[0].usage = mjVERTEX_ATTRIBUTE_USAGE_POSITION;
+  line_cfg.attributes[0].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT3;
+  line_cfg.max_vertices = 2;
+  line_cfg.max_indices = 2;
+  line_cfg.index_type = mjINDEX_TYPE_U16;
+  line_cfg.primitive_type = mjMESH_PRIMITIVE_TYPE_LINES;
+  UniquePtr<mjrfMesh> line_mesh = CreateMesh(ctx, line_cfg);
+  mjrfMeshData line_data;
+  mjrf_defaultMeshData(&line_data);
+  line_data.num_vertices = 2;
+  line_data.vertices[0] = line_verts;
+  line_data.num_indices = 2;
+  line_data.indices = line_indices;
+  mjrf_uploadMesh(line_mesh.get(), &line_data);
+  auto custom = CreateRenderable(ctx, quad_params);
+  mjrf_setRenderableMesh(custom.get(), mesh1.get(), 0, 0);
+  mjrf_setRenderableMaterial(custom.get(), &mat);
+  mjrf_addSceneRenderable(scene, custom.get());
+
+  Renderer::View view;
+  SetupView(&view, scene_handle, target, 16, 16);
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_OVERLAY;
+  renderer.Render({&view, 1});
+
+  // Replace mesh, switch plane to finite, toggle transparency, and re-render.
+  mjrf_setRenderableMesh(custom.get(), mesh2.get(), 0, 0);
+  const float finite_size[3] = {1.0f, 1.0f, 0.1f};
+  mjrf_setRenderableSize(plane.get(), finite_size);
+  mat.color[3] = 0.5f;
+  mjrf_setRenderableMaterial(capsule.get(), &mat);
+  renderer.Render({&view, 1});
+
+  // Toggle across draw modes, batch overlay-on and overlay-off views together,
+  // swap a triangle mesh to a line mesh, and turn overlay off before destroy.
+  view.draw_mode = mjDRAW_MODE_WIREFRAME;
+  renderer.Render({&view, 1});
+  view.draw_mode = mjDRAW_MODE_DEFAULT;
+  Renderer::View view_on = view;
+  view_on.rel_viewport[2] = 0.5f;
+  Renderer::View view_off;
+  SetupView(&view_off, scene_handle, target, 16, 16);
+  view_off.rel_viewport[0] = 0.5f;
+  view_off.rel_viewport[2] = 0.5f;
+  const Renderer::View batch[] = {view_on, view_off};
+  renderer.Render(batch);
+  mjrf_setRenderableMesh(custom.get(), line_mesh.get(), 0, 0);
+  renderer.Render({&view, 1});
+  // Exercise mjWIREFRAME_MODE_EXCLUSIVE, disable overlay so unused overlay
+  // material instances are reclaimed, then re-enable overlay and disable again.
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_EXCLUSIVE;
+  renderer.Render({&view, 1});
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_DISABLED;
+  renderer.Render({&view, 1});
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_OVERLAY;
+  renderer.Render({&view, 1});
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_DISABLED;
+  renderer.Render({&view, 1});
+
+  EXPECT_EQ(renderer.GetPixels(target).size(), 16u * 16u * 3u);
+  custom.reset();
+  line.reset();
+  plane.reset();
+  capsule.reset();
+  line_mesh.reset();
+  mesh1.reset();
+  mesh2.reset();
+}
+
 }  // namespace
 }  // namespace mujoco

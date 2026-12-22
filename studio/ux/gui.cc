@@ -2143,6 +2143,7 @@ void RenderOptsGui(mjrfRenderOpts* render_opts, mjrDrawMode* draw_mode) {
   ImGui_EnumCombo("Draw Mode", *draw_mode);
 
   ImGui_Checkbox("Post Processing", render_opts->post_processing);
+  ImGui_EnumCombo<mjrWireframeMode>("Wireframe", render_opts->wireframe.mode);
 
   if (SectionHeader("Ambient Occlusion")) {
     auto& ao = render_opts->ambient_occlusion;

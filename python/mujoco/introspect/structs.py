@@ -11681,7 +11681,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  name='flags',
                  type=ArrayType(
                      inner_type=ValueType(name='mjtByte'),
-                     extents=(12,),
+                     extents=(13,),
                  ),
                  doc='rendering flags (indexed by mjtRndFlag)',
              ),

@@ -3383,6 +3383,15 @@ Initializes the mjrfAntialiasingOpts to default values.
 
 Initializes the mjrfAmbientOcclusionOpts to default values.
 
+.. _mjrf_defaultWireframeOpts:
+
+`mjrf_defaultWireframeOpts <#mjrf_defaultWireframeOpts>`__
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. mujoco-include:: mjrf_defaultWireframeOpts
+
+Initializes the mjrfWireframeOpts to default values.
+
 .. _mjrf_defaultRenderOpts:
 
 `mjrf_defaultRenderOpts <#mjrf_defaultRenderOpts>`__

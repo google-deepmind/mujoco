@@ -216,6 +216,8 @@ void mjrf_defaultMaterial(mjrfMaterial* material) {
   material->metallic = -1.0f;
   material->roughness = -1.0f;
   material->haze_ratio = -1.0f;
+  material->depth_write = -1;
+  material->depth_culling = -1;
 }
 
 void mjrf_defaultRenderableParams(mjrfRenderableParams* params) {
@@ -368,6 +370,11 @@ void mjrf_defaultAmbientOcclusionOpts(mjrfAmbientOcclusionOpts* opts) {
   opts->bent_normals = false;
 }
 
+void mjrf_defaultWireframeOpts(mjrfWireframeOpts* opts) {
+  std::memset(opts, 0, sizeof(mjrfWireframeOpts));
+  opts->mode = mjWIREFRAME_MODE_DISABLED;
+}
+
 void mjrf_defaultRenderOpts(mjrfRenderOpts* opts) {
   std::memset(opts, 0, sizeof(mjrfRenderOpts));
   mjrf_defaultAmbientOcclusionOpts(&opts->ambient_occlusion);
@@ -384,6 +391,7 @@ void mjrf_defaultRenderOpts(mjrfRenderOpts* opts) {
   mjrf_defaultShadowOpts(&opts->shadow);
   mjrf_defaultSkyboxOpts(&opts->skybox);
   mjrf_defaultVignetteOpts(&opts->vignette);
+  mjrf_defaultWireframeOpts(&opts->wireframe);
   opts->post_processing = true;
 }
 
