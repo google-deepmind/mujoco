@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -189,6 +190,29 @@ py::tuple RecompileSpec(raw::MjSpec* spec, const mjVFS* vfs,
   py::object d_pyobj =
       py::cast((MjDataWrapper(py::cast<MjModelWrapper*>(m_pyobj), d)));
   return py::make_tuple(m_pyobj, d_pyobj);
+}
+
+// Ends loops over a struct list without a C++ exception. Python stops a loop at
+// the first IndexError from sq_item, which by default calls __getitem__. There
+// the error is a C++ exception, which takes ~70 us to unwind in the released
+// wheels. Call this after defining __getitem__, because that resets the slot.
+template <typename List>
+void DefineSequenceItem(py::class_<List>& list) {
+  auto* type = reinterpret_cast<PyHeapTypeObject*>(list.ptr());
+  type->as_sequence.sq_item = [](PyObject* self, Py_ssize_t i) -> PyObject* {
+    try {
+      List& items = py::handle(self).cast<List&>();
+      if (i >= 0 && i < items.size()) {
+        return items[static_cast<int>(i)].obj.release().ptr();
+      }
+      PyErr_SetString(PyExc_IndexError, "index out of range");
+    } catch (py::error_already_set& e) {
+      e.restore();
+    } catch (const std::exception& e) {
+      PyErr_SetString(PyExc_RuntimeError, e.what());
+    }
+    return nullptr;
+  };
 }
 
 // properties of a group of named views that are not views of a field
@@ -767,6 +791,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   mjWarningStatList.def("__getitem__", &MjWarningStatList::Slice,
                         py::keep_alive<0, 1>());
   mjWarningStatList.def("__len__", &MjWarningStatList::size);
+  DefineSequenceItem(mjWarningStatList);
   DefineStructFunctions(mjWarningStatList);
 
 #define X(type, var) \
@@ -894,6 +919,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   mjTimerStatList.def("__getitem__", &MjTimerStatList::Slice,
                       py::keep_alive<0, 1>());
   mjTimerStatList.def("__len__", &MjTimerStatList::size);
+  DefineSequenceItem(mjTimerStatList);
   DefineStructFunctions(mjTimerStatList);
 
 #define X(type, var) mjTimerStatList.def_readonly(#var, &MjTimerStatList::var)
@@ -932,6 +958,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   mjSolverStatList.def("__getitem__", &MjSolverStatList::Slice,
                        py::keep_alive<0, 1>());
   mjSolverStatList.def("__len__", &MjSolverStatList::size);
+  DefineSequenceItem(mjSolverStatList);
   DefineStructFunctions(mjSolverStatList);
 
 #define X(type, var) mjSolverStatList.def_readonly(#var, &MjSolverStatList::var)
@@ -1018,6 +1045,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   mjContactList.def("__getitem__", &MjContactList::Slice,
                     py::keep_alive<0, 1>());
   mjContactList.def("__len__", &MjContactList::size);
+  DefineSequenceItem(mjContactList);
   DefineStructFunctions(mjContactList);
 
 #define X(type, var)                                                      \
