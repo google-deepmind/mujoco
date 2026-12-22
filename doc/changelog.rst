@@ -114,6 +114,11 @@ Rendering
      |br| ``mjVIS_SDFITER`` → :ref:`mjVIS_SDF<mjtVisFlag>`
      |br| ``"SDF iters"`` → ``"SDF"``
 
+.. image:: https://www.gstatic.com/mujoco/doc/images/changelog/wireframe_overlay.webp
+   :align: right
+   :width: 40%
+   :alt: Translucent wireframe overlay rendered over shaded geometry in Filament
+
 - Added :ref:`mjRND_WIREFRAME_OVERLAY<mjtRndFlag>` (``Wire Overlay``) to draw translucent wireframe edges over
   shaded geometry in classic OpenGL and Filament (skipped on infinite planes, reflections, and wireframe, depth, or
   segmentation passes), exposed via ``mjrfRenderOpts.wireframe.mode`` (:ref:`mjrWireframeMode`).

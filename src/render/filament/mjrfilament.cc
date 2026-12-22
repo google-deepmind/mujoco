@@ -218,6 +218,7 @@ void mjrf_defaultMaterial(mjrfMaterial* material) {
   material->haze_ratio = -1.0f;
   material->depth_write = -1;
   material->depth_culling = -1;
+  material->color_write = -1;
 }
 
 void mjrf_defaultRenderableParams(mjrfRenderableParams* params) {

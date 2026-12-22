@@ -198,10 +198,13 @@ class Renderable : public mjrfRenderable {
   struct DrawState {
     MaterialManager::MaterialKey material_key = 0;
     MaterialManager::MaterialKey wireframe_material_key = 0;
+    MaterialManager::MaterialKey wireframe_depth_material_key = 0;
     bool cast_shadow = true;
     bool receive_shadow = true;
     WireframeMode wireframe = WireframeMode::kDisabled;
+    bool wireframe_depth = false;
     std::uint8_t wireframe_priority = 3;
+    std::uint8_t wireframe_depth_priority = 5;
     std::uint8_t hidden_parts = 0;  // bitmask of parts to hide
   };
 
@@ -211,6 +214,7 @@ class Renderable : public mjrfRenderable {
   struct Part {
     utils::Entity entity;
     utils::Entity wireframe_entity;
+    utils::Entity wireframe_depth_entity;
     const Mesh* mesh = nullptr;
     int elem_offset = 0;
     int elem_count = 0;
@@ -238,13 +242,18 @@ class Renderable : public mjrfRenderable {
   void UpdateTransform();
   void ApplyCastShadows(bool cast_shadow);
   void ApplyReceiveShadows(bool receive_shadow);
-  void SetWireframe(WireframeMode mode, std::uint8_t priority);
+  void SetWireframe(WireframeMode mode, bool depth_pass, std::uint8_t priority,
+                    std::uint8_t depth_priority);
   void SetWireframeMaterialInstance(MaterialManager::MaterialKey key);
+  void SetWireframeDepthMaterialInstance(MaterialManager::MaterialKey key);
   void EnsureWireframeEntities();
-  void DestroyWireframeEntity(Part& part);
+  void EnsureWireframeDepthEntities();
+  void DestroyAuxiliaryEntity(utils::Entity& entity);
+  void DestroyWireframeEntities(Part& part);
 
   std::uint8_t GetPartLayerMask(int index) const;
   std::uint8_t GetWireframePartLayerMask(int index) const;
+  std::uint8_t GetWireframeDepthPartLayerMask(int index) const;
   void UpdatePartLayerMasks();
 
   filament::Engine* GetEngine();

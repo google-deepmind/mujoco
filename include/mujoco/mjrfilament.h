@@ -590,6 +590,7 @@ typedef struct mjrfMaterial_ {
   float polygon_offset[2];         // polygon offset (scale, constant); disabled if 0 (internal)
   int depth_write;                 // depth write override: <0 default, 0 off, >0 on (internal)
   int depth_culling;               // depth culling override: <0 default, 0 off, >0 on (internal)
+  int color_write;                 // color write override: <0 default, 0 off, >0 on (internal)
 } mjrfMaterial;
 
 // Initializes the mjrfMaterial to default values.

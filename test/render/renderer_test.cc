@@ -1126,6 +1126,20 @@ TEST_F(RendererTest, WireframeOverlayDefaultAndLifecycle) {
   mjrf_setRenderableSize(plane.get(), finite_size);
   mat.color[3] = 0.5f;
   mjrf_setRenderableMaterial(capsule.get(), &mat);
+  mjrf_setRenderableMaterial(plane.get(), &mat);
+  mjrf_setRenderableMaterial(custom.get(), &mat);
+  renderer.Render({&view, 1});
+
+  // Replace mesh on translucent renderable and toggle back opaque ->
+  // translucent to verify wireframe_depth_entity updates, deactivates, and
+  // reactivates.
+  mjrf_setRenderableMesh(custom.get(), mesh1.get(), 0, 0);
+  renderer.Render({&view, 1});
+  mat.color[3] = 1.0f;
+  mjrf_setRenderableMaterial(capsule.get(), &mat);
+  renderer.Render({&view, 1});
+  mat.color[3] = 0.5f;
+  mjrf_setRenderableMaterial(capsule.get(), &mat);
   renderer.Render({&view, 1});
 
   // Toggle across draw modes, batch overlay-on and overlay-off views together,

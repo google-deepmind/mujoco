@@ -233,6 +233,9 @@ MaterialManager::MaterialKey MaterialManager::PrepareMaterialInstance(
     if (material.depth_culling >= 0) {
       instance->setDepthCulling(material.depth_culling != 0);
     }
+    if (material.color_write >= 0) {
+      instance->setColorWrite(material.color_write != 0);
+    }
     instances_[key] = instance;
   }
   used_keys_.insert(key);

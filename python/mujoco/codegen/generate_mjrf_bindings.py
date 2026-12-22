@@ -80,6 +80,7 @@ _EXCLUDED = [
     'mjrfMaterial.polygon_offset',
     'mjrfMaterial.depth_write',
     'mjrfMaterial.depth_culling',
+    'mjrfMaterial.color_write',
     # This getter is implemented with an output pointer, but we want the python
     # implementation to return the value directly.
     'mjrf_getRenderableMaterial',

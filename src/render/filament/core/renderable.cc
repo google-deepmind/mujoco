@@ -132,6 +132,58 @@ mjrfMaterial MakeWireframeOverlayMaterial() {
   return material;
 }
 
+mjrfMaterial MakeWireframeDepthMaterial() {
+  mjrfMaterial material;
+  mjrf_defaultMaterial(&material);
+  material.decor = true;
+  // Alpha < 1 selects kDecorFade so Filament schedules the depth pre-pass in
+  // Pass::BLENDED between translucent fills and wireframe overlay lines.
+  material.color[0] = 0.0f;
+  material.color[1] = 0.0f;
+  material.color[2] = 0.0f;
+  material.color[3] = 0.0f;
+  material.color_write = 0;
+  material.depth_write = 1;
+  material.depth_culling = 1;
+  material.polygon_offset[0] = kWireframePolygonOffsetSlope;
+  material.polygon_offset[1] = kWireframePolygonOffsetConstant;
+  return material;
+}
+
+utils::Entity CreateAuxiliaryEntity(
+    filament::Engine* engine, filament::Scene* scene, utils::Entity parent,
+    const Mesh& mesh, filament::RenderableManager::PrimitiveType primitive,
+    filament::IndexBuffer* index_buffer, int offset, int count,
+    std::uint16_t blend_order, std::uint8_t priority,
+    std::uint8_t layer_mask) {
+  utils::Entity entity = utils::EntityManager::get().create();
+  if (entity.isNull()) {
+    mju_error("Failed to create wireframe overlay entity.");
+  }
+  filament::RenderableManager::Builder builder(1);
+  builder.geometry(0, primitive, mesh.GetFilamentVertexBuffer(), index_buffer,
+                   offset, count);
+  if (mesh.HasBounds()) {
+    builder.boundingBox(mesh.GetBounds());
+  } else {
+    builder.culling(false);
+  }
+  builder.castShadows(false);
+  builder.receiveShadows(false);
+  builder.screenSpaceContactShadows(false);
+  builder.lightChannel(0, false);
+  builder.blendOrder(0, blend_order);
+  builder.priority(priority);
+  builder.layerMask(0xff, layer_mask);
+  builder.build(*engine, entity);
+  filament::TransformManager& tm = engine->getTransformManager();
+  tm.setTransform(tm.getInstance(entity),
+                  tm.getTransform(tm.getInstance(parent)));
+  if (scene) {
+    scene->addEntity(entity);
+  }
+  return entity;
+}
 }  // namespace
 
 Renderable::Renderable(filament::Engine* engine,
@@ -155,7 +207,7 @@ void Renderable::ClearParts() {
   filament::Engine* engine = GetEngine();
   utils::EntityManager& em = utils::EntityManager::get();
   for (Part& part : parts_) {
-    DestroyWireframeEntity(part);
+    DestroyWireframeEntities(part);
     if (assigned_scene_) {
       assigned_scene_->remove(part.entity);
     }
@@ -209,9 +261,12 @@ void Renderable::SetMesh(const Mesh* mesh, int elem_offset, int elem_count) {
     rm.setGeometryAt(ri, 0, part.mesh->GetPrimitiveType(), vertex_buffer,
                      index_buffer, part.elem_offset, part.elem_count);
     ApplyBounds(rm, ri, *part.mesh);
+    filament::IndexBuffer* wireframe_ib =
+        (!part.wireframe_entity.isNull() ||
+         !part.wireframe_depth_entity.isNull())
+            ? part.mesh->GetWireframeIndexBuffer()
+            : nullptr;
     if (!part.wireframe_entity.isNull()) {
-      filament::IndexBuffer* wireframe_ib =
-          part.mesh->GetWireframeIndexBuffer();
       if (wireframe_ib) {
         auto [offset, count] = ResolveWireframeRange(
             *part.mesh, part.elem_offset, part.elem_count);
@@ -221,7 +276,17 @@ void Renderable::SetMesh(const Mesh* mesh, int elem_offset, int elem_count) {
                          vertex_buffer, wireframe_ib, offset, count);
         ApplyBounds(rm, wri, *part.mesh);
       } else {
-        DestroyWireframeEntity(part);
+        DestroyAuxiliaryEntity(part.wireframe_entity);
+      }
+    }
+    if (!part.wireframe_depth_entity.isNull()) {
+      if (wireframe_ib) {
+        auto dri = rm.getInstance(part.wireframe_depth_entity);
+        rm.setGeometryAt(dri, 0, part.mesh->GetPrimitiveType(), vertex_buffer,
+                         index_buffer, part.elem_offset, part.elem_count);
+        ApplyBounds(rm, dri, *part.mesh);
+      } else {
+        DestroyAuxiliaryEntity(part.wireframe_depth_entity);
       }
     }
   } else {
@@ -289,6 +354,9 @@ void Renderable::UpdateTransform() {
     if (!part.wireframe_entity.isNull()) {
       tm.setTransform(tm.getInstance(part.wireframe_entity), transform);
     }
+    if (!part.wireframe_depth_entity.isNull()) {
+      tm.setTransform(tm.getInstance(part.wireframe_depth_entity), transform);
+    }
   };
   infinite_plane_ =
       geom_type_ == mjGEOM_PLANE && (trs_.size[0] <= 0 || trs_.size[1] <= 0);
@@ -352,6 +420,10 @@ void Renderable::SetPartTransform(int index, const mat4f& transform) {
   if (!parts_[index].wireframe_entity.isNull()) {
     tm.setTransform(tm.getInstance(parts_[index].wireframe_entity), transform);
   }
+  if (!parts_[index].wireframe_depth_entity.isNull()) {
+    tm.setTransform(tm.getInstance(parts_[index].wireframe_depth_entity),
+                    transform);
+  }
 }
 
 void Renderable::AppendMesh(const Mesh* mesh) {
@@ -379,6 +451,9 @@ void Renderable::AddToScene(filament::Scene* scene,
     if (!part.wireframe_entity.isNull()) {
       scene->addEntity(part.wireframe_entity);
     }
+    if (!part.wireframe_depth_entity.isNull()) {
+      scene->addEntity(part.wireframe_depth_entity);
+    }
   }
   assigned_scene_ = scene;
   remove_from_scene_fn_ = std::move(on_destroy);
@@ -390,10 +465,14 @@ void Renderable::RemoveFromScene(filament::Scene* scene) {
   }
   SetMaterialInstance(0);
   SetWireframeMaterialInstance(0);
+  SetWireframeDepthMaterialInstance(0);
   for (Part& part : parts_) {
     scene->remove(part.entity);
     if (!part.wireframe_entity.isNull()) {
       scene->remove(part.wireframe_entity);
+    }
+    if (!part.wireframe_depth_entity.isNull()) {
+      scene->remove(part.wireframe_depth_entity);
     }
   }
   assigned_scene_ = nullptr;
@@ -424,12 +503,16 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
   // frame. This will allow us to recycle material instances if needed.
   SetMaterialInstance(0);
   SetWireframeMaterialInstance(0);
+  SetWireframeDepthMaterialInstance(0);
   // We assume BindMaterialInstance will be called with the same requests in
   // the same order. As such, we'll just store the draw state in a deque rather
   // than trying to perform any kind of matching with the requests.
   draw_queue_.clear();
   bool need_wireframe_entities = false;
+  bool need_wireframe_depth_entities = false;
   std::uint8_t last_wireframe_priority = curr_state_.wireframe_priority;
+  std::uint8_t last_wireframe_depth_priority =
+      curr_state_.wireframe_depth_priority;
 
   for (const mjrfRenderRequest* request : requests) {
     mjrfMaterial material = material_;
@@ -595,6 +678,7 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
         material, draw_mode, geom_type_, mesh, rgb_color_type);
 
     draw_state.wireframe_priority = last_wireframe_priority;
+    draw_state.wireframe_depth_priority = last_wireframe_depth_priority;
     if (show_overlay &&
         SupportsWireframeOverlay(geom_type_, infinite_plane_, material)) {
       draw_state.wireframe = WireframeMode::kOverlay;
@@ -611,11 +695,32 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
       const bool is_transparent =
           blending != filament::Material::BlendingMode::OPAQUE &&
           blending != filament::Material::BlendingMode::MASKED;
-      // Draw opaque overlays before translucent geoms (so translucent surfaces
-      // tint edges behind them) and translucent overlays after them.
-      draw_state.wireframe_priority =
-          is_transparent ? (priority_ < 7 ? priority_ + 1 : 7)
-                         : (priority_ > 0 ? priority_ - 1 : 0);
+      if (is_transparent) {
+        need_wireframe_depth_entities = true;
+        draw_state.wireframe_depth = true;
+        const mjtGeom depth_geom =
+            (geom_type_ == mjGEOM_PLANE || geom_type_ == mjGEOM_TRIANGLE)
+                ? mjGEOM_PLANE
+                : mjGEOM_NONE;
+        draw_state.wireframe_depth_material_key =
+            material_mgr_->PrepareMaterialInstance(
+                MakeWireframeDepthMaterial(), mjDRAW_MODE_DEFAULT, depth_geom,
+                /*mesh=*/nullptr, mjCOLORSPACE_SRGB);
+        // In Pass::BLENDED, keep translucent shaded fills at priority_ so back-
+        // to-front color blending is preserved, then write biased front-face
+        // depth at priority_ + 1 before drawing translucent wireframe lines at
+        // priority_ + 2 so only front-facing edges pass the depth test.
+        draw_state.wireframe_depth_priority =
+            static_cast<std::uint8_t>(std::min<int>(priority_ + 1, 7));
+        draw_state.wireframe_priority =
+            static_cast<std::uint8_t>(std::min<int>(priority_ + 2, 7));
+        last_wireframe_depth_priority = draw_state.wireframe_depth_priority;
+      } else {
+        // Draw opaque overlays before translucent geoms so translucent surfaces
+        // tint edges behind them.
+        draw_state.wireframe_depth = false;
+        draw_state.wireframe_priority = priority_ > 0 ? priority_ - 1 : 0;
+      }
       last_wireframe_priority = draw_state.wireframe_priority;
     }
     draw_queue_.push_back(draw_state);
@@ -623,6 +728,9 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
 
   if (need_wireframe_entities) {
     EnsureWireframeEntities();
+  }
+  if (need_wireframe_depth_entities) {
+    EnsureWireframeDepthEntities();
   }
 }
 
@@ -636,9 +744,11 @@ void Renderable::BindMaterialInstance(const mjrfRenderRequest& request) {
   SetHiddenParts(state.hidden_parts);
   ApplyCastShadows(state.cast_shadow);
   ApplyReceiveShadows(state.receive_shadow);
-  SetWireframe(state.wireframe, state.wireframe_priority);
+  SetWireframe(state.wireframe, state.wireframe_depth, state.wireframe_priority,
+               state.wireframe_depth_priority);
   SetMaterialInstance(state.material_key);
   SetWireframeMaterialInstance(state.wireframe_material_key);
+  SetWireframeDepthMaterialInstance(state.wireframe_depth_material_key);
   draw_queue_.pop_front();
 }
 
@@ -671,6 +781,22 @@ void Renderable::SetWireframeMaterialInstance(
   }
 }
 
+void Renderable::SetWireframeDepthMaterialInstance(
+    MaterialManager::MaterialKey key) {
+  if (key != curr_state_.wireframe_depth_material_key) {
+    curr_state_.wireframe_depth_material_key = key;
+    const filament::MaterialInstance* instance =
+        material_mgr_->GetInstance(key);
+    filament::RenderableManager& rm = GetEngine()->getRenderableManager();
+    for (Part& part : parts_) {
+      if (!part.wireframe_depth_entity.isNull()) {
+        rm.setMaterialInstanceAt(rm.getInstance(part.wireframe_depth_entity), 0,
+                                 instance);
+      }
+    }
+  }
+}
+
 std::uint8_t Renderable::SetLayerMask(std::uint8_t mask) {
   std::uint8_t prev = layer_mask_;
   if (mask != layer_mask_) {
@@ -693,6 +819,10 @@ std::uint8_t Renderable::GetWireframePartLayerMask(int index) const {
   return kLayerMask_WireframeOverlay;
 }
 
+std::uint8_t Renderable::GetWireframeDepthPartLayerMask(int index) const {
+  return curr_state_.wireframe_depth ? GetWireframePartLayerMask(index) : 0;
+}
+
 void Renderable::UpdatePartLayerMasks() {
   filament::RenderableManager& rm = GetEngine()->getRenderableManager();
   for (int i = 0; i < parts_.size(); ++i) {
@@ -701,6 +831,10 @@ void Renderable::UpdatePartLayerMasks() {
     if (!parts_[i].wireframe_entity.isNull()) {
       rm.setLayerMask(rm.getInstance(parts_[i].wireframe_entity), 0xff,
                       GetWireframePartLayerMask(i));
+    }
+    if (!parts_[i].wireframe_depth_entity.isNull()) {
+      rm.setLayerMask(rm.getInstance(parts_[i].wireframe_depth_entity), 0xff,
+                      GetWireframeDepthPartLayerMask(i));
     }
   }
 }
@@ -769,7 +903,9 @@ void Renderable::ApplyReceiveShadows(bool receive_shadow) {
   }
 }
 
-void Renderable::SetWireframe(WireframeMode mode, std::uint8_t priority) {
+void Renderable::SetWireframe(WireframeMode mode, bool depth_pass,
+                              std::uint8_t priority,
+                              std::uint8_t depth_priority) {
   static constexpr auto kWireframeType =
       filament::RenderableManager::PrimitiveType::LINES;
 
@@ -777,8 +913,15 @@ void Renderable::SetWireframe(WireframeMode mode, std::uint8_t priority) {
     mju_error("Cannot request WireframeMode::kPending.");
   }
   const WireframeMode prev = curr_state_.wireframe;
+  const bool was_depth_active =
+      (prev == WireframeMode::kOverlay && curr_state_.wireframe_depth);
+  const bool is_depth_active = (mode == WireframeMode::kOverlay && depth_pass);
+  const bool depth_mask_changed = (was_depth_active != is_depth_active);
   const bool priority_changed = (priority != curr_state_.wireframe_priority);
-  if (mode == prev && !priority_changed) {
+  const bool depth_priority_changed =
+      (depth_priority != curr_state_.wireframe_depth_priority);
+  if (mode == prev && !depth_mask_changed && !priority_changed &&
+      !depth_priority_changed) {
     return;
   }
   const bool was_pending = (prev == WireframeMode::kPending);
@@ -788,7 +931,9 @@ void Renderable::SetWireframe(WireframeMode mode, std::uint8_t priority) {
   const bool overlay_changed =
       ((prev == WireframeMode::kOverlay) != (mode == WireframeMode::kOverlay));
   curr_state_.wireframe = mode;
+  curr_state_.wireframe_depth = is_depth_active;
   curr_state_.wireframe_priority = priority;
+  curr_state_.wireframe_depth_priority = depth_priority;
 
   filament::RenderableManager& rm = GetEngine()->getRenderableManager();
   if (mode != prev && (was_exclusive || is_exclusive)) {
@@ -826,18 +971,27 @@ void Renderable::SetWireframe(WireframeMode mode, std::uint8_t priority) {
     }
   }
 
-  if (overlay_changed || priority_changed) {
+  if (overlay_changed || depth_mask_changed || priority_changed ||
+      depth_priority_changed) {
     for (int i = 0; i < parts_.size(); ++i) {
       Part& part = parts_[i];
-      if (part.wireframe_entity.isNull()) {
-        continue;
+      if (!part.wireframe_entity.isNull()) {
+        auto ri = rm.getInstance(part.wireframe_entity);
+        if (overlay_changed) {
+          rm.setLayerMask(ri, 0xff, GetWireframePartLayerMask(i));
+        }
+        if (priority_changed) {
+          rm.setPriority(ri, priority);
+        }
       }
-      auto ri = rm.getInstance(part.wireframe_entity);
-      if (overlay_changed) {
-        rm.setLayerMask(ri, 0xff, GetWireframePartLayerMask(i));
-      }
-      if (priority_changed) {
-        rm.setPriority(ri, priority);
+      if (!part.wireframe_depth_entity.isNull()) {
+        auto dri = rm.getInstance(part.wireframe_depth_entity);
+        if (depth_mask_changed) {
+          rm.setLayerMask(dri, 0xff, GetWireframeDepthPartLayerMask(i));
+        }
+        if (depth_priority_changed) {
+          rm.setPriority(dri, depth_priority);
+        }
       }
     }
   }
@@ -845,7 +999,6 @@ void Renderable::SetWireframe(WireframeMode mode, std::uint8_t priority) {
 
 void Renderable::EnsureWireframeEntities() {
   filament::Engine* engine = GetEngine();
-  filament::TransformManager& tm = engine->getTransformManager();
   for (int i = 0; i < parts_.size(); ++i) {
     Part& part = parts_[i];
     if (!part.wireframe_entity.isNull() || !part.mesh) {
@@ -855,46 +1008,48 @@ void Renderable::EnsureWireframeEntities() {
     if (!wireframe_ib) {
       continue;
     }
-    part.wireframe_entity = utils::EntityManager::get().create();
-    if (part.wireframe_entity.isNull()) {
-      mju_error("Failed to create wireframe overlay entity.");
-    }
     auto [offset, count] =
         ResolveWireframeRange(*part.mesh, part.elem_offset, part.elem_count);
-    filament::RenderableManager::Builder builder(1);
-    builder.geometry(0, filament::RenderableManager::PrimitiveType::LINES,
-                     part.mesh->GetFilamentVertexBuffer(), wireframe_ib, offset,
-                     count);
-    if (part.mesh->HasBounds()) {
-      builder.boundingBox(part.mesh->GetBounds());
-    } else {
-      builder.culling(false);
-    }
-    builder.castShadows(false);
-    builder.receiveShadows(false);
-    builder.screenSpaceContactShadows(false);
-    builder.lightChannel(0, false);
-    builder.priority(curr_state_.wireframe_priority);
-    builder.layerMask(0xff, GetWireframePartLayerMask(i));
-    builder.build(*engine, part.wireframe_entity);
-    tm.setTransform(tm.getInstance(part.wireframe_entity),
-                    tm.getTransform(tm.getInstance(part.entity)));
-    if (assigned_scene_) {
-      assigned_scene_->addEntity(part.wireframe_entity);
-    }
+    // Blend order 1 breaks ties after wireframe_depth_entity (0) at priority 7.
+    part.wireframe_entity = CreateAuxiliaryEntity(
+        engine, assigned_scene_, part.entity, *part.mesh,
+        filament::RenderableManager::PrimitiveType::LINES, wireframe_ib, offset,
+        count, /*blend_order=*/1, curr_state_.wireframe_priority,
+        GetWireframePartLayerMask(i));
   }
 }
 
-void Renderable::DestroyWireframeEntity(Part& part) {
-  if (part.wireframe_entity.isNull()) {
+void Renderable::EnsureWireframeDepthEntities() {
+  filament::Engine* engine = GetEngine();
+  for (int i = 0; i < parts_.size(); ++i) {
+    Part& part = parts_[i];
+    if (!part.wireframe_depth_entity.isNull() || !part.mesh ||
+        !part.mesh->GetWireframeIndexBuffer()) {
+      continue;
+    }
+    part.wireframe_depth_entity = CreateAuxiliaryEntity(
+        engine, assigned_scene_, part.entity, *part.mesh,
+        part.mesh->GetPrimitiveType(), part.mesh->GetFilamentIndexBuffer(),
+        part.elem_offset, part.elem_count, /*blend_order=*/0,
+        curr_state_.wireframe_depth_priority, GetWireframeDepthPartLayerMask(i));
+  }
+}
+
+void Renderable::DestroyAuxiliaryEntity(utils::Entity& entity) {
+  if (entity.isNull()) {
     return;
   }
   if (assigned_scene_) {
-    assigned_scene_->remove(part.wireframe_entity);
+    assigned_scene_->remove(entity);
   }
-  GetEngine()->destroy(part.wireframe_entity);
-  utils::EntityManager::get().destroy(part.wireframe_entity);
-  part.wireframe_entity = utils::Entity();
+  GetEngine()->destroy(entity);
+  utils::EntityManager::get().destroy(entity);
+  entity = utils::Entity();
+}
+
+void Renderable::DestroyWireframeEntities(Part& part) {
+  DestroyAuxiliaryEntity(part.wireframe_entity);
+  DestroyAuxiliaryEntity(part.wireframe_depth_entity);
 }
 
 void Renderable::SetGeomMesh(mjtGeom type, int nstack, int nslice, int nquad) {
