@@ -4532,4 +4532,139 @@ TEST_F(MjGjkTest, CcdSizeIterationsAndAlignment) {
   mjtNum d_sep = mjc_gjk(&s1, &s2, x1, x2, 10, static_cast<mjtNum>(1e-6), 35);
   EXPECT_NEAR(d_sep, 1.0, MjTol(1e-6, 1e-4));
 }
+
+TEST_F(MjGjkTest, DiscreteSupportScaleInvariance) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="tet" vertex="-2 0 0  -1 0.1 -0.1  -1.5 1 0  -1.5 0 1"/>
+      <mesh name="ico"
+        vertex="0 1 1.618  0 -1 1.618  0 1 -1.618  0 -1 -1.618
+                1 1.618 0  -1 1.618 0  1 -1.618 0  -1 -1.618 0
+                1.618 0 1  1.618 0 -1  -1.618 0 1  -1.618 0 -1"/>
+      <hfield name="hf" nrow="2" ncol="2" size="0.5 0.5 0.2 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="tet" type="mesh" mesh="tet"/>
+      <geom name="ico" type="mesh" mesh="ico" euler="17 29 43"/>
+      <geom name="box" type="box" size="0.3 0.5 0.7" euler="13 27 41"/>
+      <geom name="hf" type="hfield" hfield="hf" euler="7 11 19"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  auto init = [&](const char* name) {
+    mjCCDObj obj = {};
+    mjc_initCCDObj(&obj, model.get(), data.get(),
+                   mj_name2id(model.get(), mjOBJ_GEOM, name), 0);
+    return obj;
+  };
+  mjCCDObj tet = init("tet"), ico = init("ico"), box = init("box"),
+           hf = init("hf");
+  const mjtNum prism[18] = {
+      0, 0, -0.1f, 0.5f, 0, -0.1f, 0, 0.4f, -0.1f,
+      0, 0, 0.2f,  0.5f, 0, 0.1f,  0, 0.4f, 0.3f,
+  };
+  mju_copy(hf.data.hfield.prism, prism, 18);
+  ASSERT_EQ(tet.data.mesh.graph, nullptr);
+  ASSERT_NE(ico.data.mesh.graph, nullptr);
+
+#ifdef mjUSESINGLE
+  const mjtNum scales[] = {1e-6f, 1e-2f, 1e2f, 1e6f};
+#else
+  const mjtNum scales[] = {1e-12, 1e-4, 1e4, 1e20};
+#endif
+  mjtNum dir[3] = {0.37f, -0.81f, 0.45f};
+  mju_normalize3(dir);
+  for (mjCCDObj* obj : {&tet, &ico, &box, &hf}) {
+    mjtNum ref[3];
+    obj->support(ref, obj, dir);
+    int ref_idx = obj->vertindex;
+    for (mjtNum s : scales) {
+      SCOPED_TRACE(s);
+      mjtNum sdir[3] = {s * dir[0], s * dir[1], s * dir[2]};
+      mjtNum got[3];
+      obj->vertindex = obj->meshindex = -1;
+      obj->support(got, obj, sdir);
+      EXPECT_EQ(obj->vertindex, ref_idx);
+      EXPECT_EQ(got[0], ref[0]);
+      EXPECT_EQ(got[1], ref[1]);
+      EXPECT_EQ(got[2], ref[2]);
+    }
+  }
+
+#ifndef mjUSESINGLE
+  // Verify mjc_meshSupport handles dot products below -FLT_MAX in float64.
+  const float neg_verts[12] = {
+      -2.0f, 0.0f, 0.0f, -1.0f, 0.1f, -0.1f,
+      -1.5f, 1.0f, 0.0f, -1.5f, 0.0f, 1.0f,
+  };
+  tet.data.mesh.vert = neg_verts;
+  tet.data.mesh.mesh_polynum = 0;
+  mju_zero3(tet.pos);
+  mju_eye(tet.mat, 3);
+  tet.vertindex = -1;
+  const mjtNum huge_dir[3] = {1e40, 0, 0};
+  mjtNum huge_res[3];
+  tet.support(huge_res, &tet, huge_dir);
+  EXPECT_EQ(tet.vertindex, 1);
+  EXPECT_EQ(huge_res[0], -1.0);
+#endif
+}
+
+TEST_F(MjGjkTest, DiscreteGjkDirNormFallback) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="box1" type="box" size="0.3 0.5 0.7" euler="13 27 41"/>
+      <geom name="box2" type="box" size="0.4 0.3 0.6" pos="0 0 2"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  mjCCDObj b1, b2;
+  mjc_initCCDObj(&b1, model.get(), data.get(),
+                 mj_name2id(model.get(), mjOBJ_GEOM, "box1"), 0);
+  mjc_initCCDObj(&b2, model.get(), data.get(),
+                 mj_name2id(model.get(), mjOBJ_GEOM, "box2"), 0);
+
+#ifdef mjUSESINGLE
+  constexpr mjtNum kHuge = 1e9f;
+#else
+  constexpr mjtNum kHuge = 1e31;
+#endif
+
+  // Above safe norm range: falls back to normalized support direction.
+  b2.pos[0] = kHuge;
+  b2.pos[2] = 0;
+  mjCCDConfig config = {};
+  config.max_iterations = 35;
+  config.tolerance = kTolerance;
+  config.max_contacts = 1;
+  mjCCDStatus status = {};
+  EXPECT_EQ(mjc_ccd(&config, &status, &b1, &b2), mjMAX_LIMIT);
+  EXPECT_EQ(status.separated, 1);
+
+  // Below safe norm range in f32 (safe in f64).
+  b2.pos[0] = 0;
+  b2.pos[2] = 2;
+  auto dist = [&](mjtNum x2x, mjtNum x2z) {
+    mjtNum x1[3] = {0, 0, 0};
+    mjtNum x2[3] = {x2x, 0, x2z};
+    return mjc_gjk(&b1, &b2, x1, x2, 10, kTolerance, 35);
+  };
+  mjtNum d_ref = dist(0, 2);
+  ASSERT_GT(d_ref, 0);
+  EXPECT_NEAR(dist(1e-9f, 0), d_ref, MjTol(1e-12, 1e-6));
+}
 }  // namespace mujoco

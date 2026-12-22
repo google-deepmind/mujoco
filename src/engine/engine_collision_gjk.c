@@ -40,6 +40,10 @@
   #define mjMINEPATOL2 (mjMINEPATOL * mjMINEPATOL)
   // relative squared tolerance for coincident clipped endpoints
   #define mjCLIPTOL2 1e-12f
+  // safe norm range for unnormalized directions passed to discrete support maps;
+  // avoids underflow/overflow in squared direction and dot products
+  #define mjDIR_MIN 1e-8f
+  #define mjDIR_MAX 1e8f
 #else
   #define mjMINDIST2 mjMINVAL2
   #define mjMINDIST3 mjMINVAL2
@@ -47,6 +51,8 @@
   #define mjMINEPATOL mjMINVAL
   #define mjMINEPATOL2 (mjMINEPATOL * mjMINEPATOL)
   #define mjCLIPTOL2 1e-24
+  #define mjDIR_MIN mjMINVAL
+  #define mjDIR_MAX 1e30
 #endif  // mjUSESINGLE
 
 // align memory size on 8-byte boundary; needed for single precision
@@ -78,7 +84,7 @@ static int S2D(mjtNum lambda[3], mjtNum p_out[3], const mjtNum s1[3], const mjtN
                const mjtNum s3[3]);
 static inline int S1D(mjtNum lambda[2], mjtNum p_out[3], const mjtNum s1[3], const mjtNum s2[3]);
 
-// compute the support point for GJK
+// compute the support point for GJK (negative x_norm skips normalization)
 static inline void gjkSupport(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
                               int* index1, int* index2, mjCCDObj* obj1, mjCCDObj* obj2,
                               const mjtNum x_k[3], mjtNum x_norm);
@@ -129,7 +135,7 @@ typedef struct {
   } horizon;
 } Polytope;
 
-// compute the support point for EPA
+// compute the support point for EPA (negative dnorm skips normalization)
 static int epaSupport(Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2,
                       const mjtNum d[3], mjtNum dnorm);
 
@@ -228,6 +234,12 @@ static int discreteGeom(const mjCCDObj* obj) {
 }
 
 
+// return 1 if norm is in the safe range for unnormalized discrete support
+static inline int safeDirNorm(mjtNum n) {
+  return n > mjDIR_MIN && n <= mjDIR_MAX;
+}
+
+
 // GJK algorithm
 static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
   int get_dist = status->dist_cutoff > 0;  // need to recover geom distances if not in contact
@@ -272,10 +284,11 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
   }
 
   for (; k < kmax; k++) {
-    // compute the kth support point
+    // compute the kth support point (skip normalization for discrete geoms in safe range)
     mjtNum* s_k = simplex + 3*n;
+    mjtNum dnorm = (discrete && safeDirNorm(x_norm)) ? -1 : x_norm;
     gjkSupport(s_k, simplex1 + 3*n, simplex2 + 3*n, index1 + n, index2 + n,
-               obj1, obj2, x_k, x_norm);
+               obj1, obj2, x_k, dnorm);
 
     // the lower bound on distance between the two geoms is (lower / x_norm)
     // if lower > 0, then the geoms are separated
@@ -396,7 +409,8 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
   if (!status->separated && n < 4 && x_norm >= mjMINVAL) {
     mjtNum tmp_v[3], tmp_v1[3], tmp_v2[3];
     int tmp_i1, tmp_i2;
-    gjkSupport(tmp_v, tmp_v1, tmp_v2, &tmp_i1, &tmp_i2, obj1, obj2, x_k, x_norm);
+    mjtNum dnorm = (discrete && safeDirNorm(x_norm)) ? -1 : x_norm;
+    gjkSupport(tmp_v, tmp_v1, tmp_v2, &tmp_i1, &tmp_i2, obj1, obj2, x_k, dnorm);
     if (dot3(x_k, tmp_v) > 0) {
       status->separated = 1;
     }
@@ -447,30 +461,39 @@ static inline void support(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
 }
 
 
-// compute the support points in obj1 and obj2 for the kth approximation point
+// compute the support points in obj1 and obj2 for the kth approximation point;
+// negative x_norm skips normalization for discrete shapes in safe range
 static inline void gjkSupport(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
                               int* index1, int* index2, mjCCDObj* obj1, mjCCDObj* obj2,
                               const mjtNum x_k[3], mjtNum x_norm) {
   mjtNum dir[3], dir_neg[3];
 
-  // mjc_support requires a normalized direction
-  scl3(dir_neg, x_k, 1 / x_norm);
+  // mjc_support requires a normalized direction unless skipped for discrete shapes
+  if (x_norm < 0) {
+    copy3(dir_neg, x_k);
+  } else {
+    scl3(dir_neg, x_k, 1 / x_norm);
+  }
   scl3(dir, dir_neg, -1);
   support(vert, vert1, vert2, index1, index2, obj1, obj2, dir, dir_neg);
 }
 
 
-// compute support points in Minkowski difference, return index of new vertex in polytope
+// compute support points in Minkowski difference, return index of new vertex in polytope;
+// negative dnorm skips normalization for discrete shapes in safe range
 static int epaSupport(Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2,
                      const mjtNum d[3], mjtNum dnorm) {
   mjtNum dir[3] = {1, 0, 0}, dir_neg[3] = {-1, 0, 0};
 
-  // mjc_support assumes a normalized direction
+  // mjc_support assumes a normalized direction unless skipped for discrete shapes
   if (dnorm > mjMINVAL) {
     dir[0] = d[0] / dnorm;
     dir[1] = d[1] / dnorm;
     dir[2] = d[2] / dnorm;
     scl3(dir_neg, dir, -1);
+  } else if (dnorm < 0) {
+    copy3(dir, d);
+    scl3(dir_neg, d, -1);
   }
 
   int n = pt->nverts++;
@@ -1693,7 +1716,8 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
     // compute support point w from the closest face's normal
     mjtNum vnorm = mju_sqrt(mju_abs(lower2));
     mjtNum lower = lower2 >= 0 ? vnorm : -vnorm;
-    int wi = epaSupport(pt, obj1, obj2, face->v, vnorm);
+    int wi = epaSupport(pt, obj1, obj2, face->v,
+                        (discrete && safeDirNorm(vnorm)) ? -1 : vnorm);
     const Vertex* w = pt->verts + wi;
     mjtNum upper_k = dot3(face->v, w->vert) / vnorm;  // upper bound for kth iteration
     if (upper_k < upper) {

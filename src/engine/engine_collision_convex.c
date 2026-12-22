@@ -14,7 +14,6 @@
 
 #include "engine/engine_collision_convex.h"
 
-#include <float.h>
 #include <stddef.h>
 
 #include <ccd/ccd.h>
@@ -394,7 +393,7 @@ static int meshOutlineSupport(const mjCCDObj* obj, const mjtNum local_dir[3], in
   const float* verts = obj->data.mesh.vert;
 
   int best = vertid;
-  mjtNum max = -FLT_MAX;
+  mjtNum max = -mjMAX_LIMIT;
   for (int i=0; i < noutline; i++) {
     // vertex on the outline: not interior
     if (outline[i] == vertid) {
@@ -420,7 +419,7 @@ static void mjc_meshSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
   mjtNum local_dir[3];
   mulMatTVec3(local_dir, mat, dir);
 
-  mjtNum max = -FLT_MAX;
+  mjtNum max = -mjMAX_LIMIT;
   int imax = 0;
 
   // used cached results from previous search
@@ -462,10 +461,13 @@ static inline int hillclimbSeed(mjtNum local_dir[3], mjtNum* max,
   // rotate dir to geom local frame
   mulMatTVec3(local_dir, obj->mat, dir);
 
-  // map continuous direction to discrete 3x3x3 grid (-1, 0, 1) indices
-  int cx = (local_dir[0] > (mjtNum)0.4) - (local_dir[0] < -(mjtNum)0.4) + 1;
-  int cy = (local_dir[1] > (mjtNum)0.4) - (local_dir[1] < -(mjtNum)0.4) + 1;
-  int cz = (local_dir[2] > (mjtNum)0.4) - (local_dir[2] < -(mjtNum)0.4) + 1;
+  // map direction to discrete 3x3x3 grid (-1, 0, 1); squared form matches unit |d_i| > 0.4
+  mjtNum d0 = local_dir[0], d1 = local_dir[1], d2 = local_dir[2];
+  mjtNum d0s = d0*d0, d1s = d1*d1, d2s = d2*d2;
+  mjtNum thr2 = (mjtNum)0.16 * (d0s + d1s + d2s);
+  int cx = (d0s > thr2) ? (d0 > 0 ? 2 : 0) : 1;
+  int cy = (d1s > thr2) ? (d1 > 0 ? 2 : 0) : 1;
+  int cz = (d2s > thr2) ? (d2 > 0 ? 2 : 0) : 1;
   int grid_idx = obj->data.mesh.extrema[cx*9 + cy*3 + cz];
 
   // warm start: pick the better of cached vertex vs grid seed; cold start: grid seed
