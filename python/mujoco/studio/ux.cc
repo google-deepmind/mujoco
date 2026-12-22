@@ -53,7 +53,7 @@ namespace py = pybind11;
 namespace {
 
 struct UxState {
-  // Read/edited by step_control_gui
+  // Read/edited by playbar_gui
   int speed_index = 0;
 
   // Read/edited by state_gui
@@ -74,6 +74,8 @@ struct UxState {
   int key_idx = -1;
   int nthread = 0;
   bool update_threadpool = false;
+
+  // Read/edited by playbar_gui and timeline_scrubber_gui.
   mujoco::studio::SimulationTimelineState timeline;
 };
 
@@ -465,16 +467,17 @@ void InitUx(py::module_& m) {
 
   m.def(
       "configure_docking_layout",
-      [](bool show_toolbar, float status_bar_height) {
+      [](bool show_playbar, float status_bar_height) {
         py::gil_scoped_release no_gil;
-        ImVec4 r = mujoco::studio::ConfigureDockingLayout(show_toolbar,
+        ImVec4 r = mujoco::studio::ConfigureDockingLayout(show_playbar,
                                                           status_bar_height);
         return std::make_tuple(r.x, r.y, r.z, r.w);
       },
-      py::arg("show_toolbar") = true, py::arg("status_bar_height") = 0.0f,
+      py::arg("show_playbar") = false, py::arg("status_bar_height") = 0.0f,
       "Configure the docking layout with Options (left) and Inspector (right) "
       "panes, reserving status_bar_height pixels at the bottom (0 when "
-      "hidden). Returns (x, y, w, h) of the central workspace area.");
+      "hidden) and placing the PlayBar window above it when show_playbar is "
+      "true. Returns (x, y, w, h) of the central workspace area.");
 
   m.def(
       "get_dock_nodes",
@@ -525,16 +528,6 @@ void InitUx(py::module_& m) {
       "the new draw mode.");
 
   m.def(
-      "step_control_gui",
-      [](mujoco::studio::StepControl* step_control, UxState& ux_state) {
-        py::gil_scoped_release no_gil;
-        mujoco::studio::StepControlGui(step_control, ux_state.speed_index);
-      },
-      py::arg("step_control"), py::arg("ux_state"),
-      "Render the simulation stepping control GUI. Modifies "
-      "ux_state.speed_index.");
-
-  m.def(
       "reset_history",
       [](mujoco::studio::SimHistory* history, UxState& ux_state,
          py::object model_obj, py::object data_obj) {
@@ -582,9 +575,8 @@ void InitUx(py::module_& m) {
 
   m.def(
       "simulation_gui",
-      [](py::object model_obj, py::object data_obj,
-         mujoco::studio::StepControl* step_control, UxState& ux_state,
-         py::function reset, py::function reload, py::function save_keyframe) {
+      [](py::object model_obj, py::object data_obj, UxState& ux_state,
+         py::function reset, py::function save_keyframe) {
         mjModel* model =
             py::cast<mujoco::python::MjModelWrapper&>(model_obj).get();
         mjData* data = py::cast<mujoco::python::MjDataWrapper&>(data_obj).get();
@@ -592,23 +584,46 @@ void InitUx(py::module_& m) {
         mujoco::studio::SimulationGuiContext ctx;
         ctx.model = model;
         ctx.data = data;
-        ctx.step_control = step_control;
-        ctx.timeline = &ux_state.timeline;
-        ctx.speed_index = &ux_state.speed_index;
         ctx.key_idx = &ux_state.key_idx;
         ctx.nthread = &ux_state.nthread;
         ctx.update_threadpool = &ux_state.update_threadpool;
         ctx.reset = [&reset]() { reset(); };
-        ctx.reload = [&reload]() { reload(); };
         ctx.save_keyframe = [&save_keyframe]() { save_keyframe(); };
         mujoco::studio::SimulationGui(ctx);
       },
+      py::arg("model"), py::arg("data"), py::arg("ux_state"), py::arg("reset"),
+      py::arg("save_keyframe"),
+      "Render the Simulation panel: keyframes and thread count (reset, reload "
+      "and the transport controls are in playbar_gui). `reset` is called when "
+      "a keyframe is picked, `save_keyframe` for its button.");
+
+  m.def(
+      "playbar_height",
+      [](float viewport_width, float dpi_scale) {
+        return mujoco::studio::PlaybarHeight(viewport_width, dpi_scale);
+      },
+      py::arg("viewport_width"), py::arg("dpi_scale") = 1.0f,
+      "Height (in pixels) of the PlayBar window for the given viewport width "
+      "and DPI scale.");
+
+  m.def(
+      "playbar_gui",
+      [](py::object model_obj, py::object data_obj,
+         mujoco::studio::StepControl& step_control, UxState& ux_state,
+         py::function reset, py::function reload) {
+        mjModel* model =
+            py::cast<mujoco::python::MjModelWrapper&>(model_obj).get();
+        mjData* data = py::cast<mujoco::python::MjDataWrapper&>(data_obj).get();
+        // The GIL is held throughout: the callbacks call back into Python.
+        mujoco::studio::PlaybarGui(
+            model, data, step_control, ux_state.timeline, ux_state.speed_index,
+            [&reset]() { reset(); }, [&reload]() { reload(); });
+      },
       py::arg("model"), py::arg("data"), py::arg("step_control"),
       py::arg("ux_state"), py::arg("reset"), py::arg("reload"),
-      py::arg("save_keyframe"),
-      "Render the full Simulation panel: reset/reload, run/pause, speed, the "
-      "history scrubber, keyframes and thread count. The three callbacks are "
-      "invoked for the corresponding buttons.");
+      "Render the playbar: reset and reload, transport buttons, the speed "
+      "selector and the timeline scrubber. Modifies ux_state.history_index and "
+      "ux_state.speed_index; calls `reset` and `reload` for their buttons.");
 
   m.def(
       "timeline_scrubber_gui",

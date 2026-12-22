@@ -20,6 +20,8 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <mujoco/mujoco.h>
+#include "studio/sim/step_control.h"
+#include "studio/ux/imgui_widgets.h"
 #include "studio/ux/interaction.h"
 
 namespace mujoco::studio {
@@ -50,7 +52,7 @@ DockWidths StepDockFrame(ImGuiContext* ctx, float dpi_scale) {
   ImGui::SetCurrentContext(ctx);
   ImGui::GetMainViewport()->DpiScale = dpi_scale;
   ImGui::NewFrame();
-  ConfigureDockingLayout(/*show_toolbar=*/false);
+  ConfigureDockingLayout(/*show_playbar=*/false);
   const ImGuiID root_id = ImGui::GetID("Root");
   ImGui::EndFrame();
   ImGuiDockNode* root = ImGui::DockBuilderGetNode(root_id);
@@ -127,7 +129,7 @@ TEST(GuiTest, ConfigureDockingLayoutReservesStatusBarHeight) {
   auto measure_dock_height = [](float status_bar_height) {
     ImGuiContext* ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
     ImGui::NewFrame();
-    ConfigureDockingLayout(/*show_toolbar=*/false, status_bar_height);
+    ConfigureDockingLayout(/*show_playbar=*/false, status_bar_height);
     ImGuiWindow* dock_win = ImGui::FindWindowByName("Dockspace");
     EXPECT_NE(dock_win, nullptr);
     const float h = dock_win ? dock_win->Size.y : 0.0f;
@@ -144,7 +146,7 @@ TEST(GuiTest, ConfigureDockingLayoutReservesStatusBarHeight) {
 TEST(GuiTest, GetDockNodesReturnsFreshAndIniRestoredNodes) {
   ImGuiContext* ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
   ImGui::NewFrame();
-  ConfigureDockingLayout(/*show_toolbar=*/false);
+  ConfigureDockingLayout(/*show_playbar=*/false);
   const DockNodes fresh = GetDockNodes();
   // Open built-in panes so their DockIds are persisted when saving INI.
   ImGui::Begin("Options");
@@ -177,7 +179,7 @@ TEST(GuiTest, GetDockNodesReturnsFreshAndIniRestoredNodes) {
   ImGuiContext* restored_ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
   ImGui::LoadIniSettingsFromMemory(ini.c_str(), ini.size());
   ImGui::NewFrame();
-  ConfigureDockingLayout(/*show_toolbar=*/false);
+  ConfigureDockingLayout(/*show_playbar=*/false);
   const DockNodes restored = GetDockNodes();
   ImGui::EndFrame();
 
@@ -194,7 +196,7 @@ TEST(GuiTest, GetDockNodesReturnsFreshAndIniRestoredNodes) {
 TEST(GuiTest, GetDockNodesResolvesUnopenedBuiltInPanesAfterIniReload) {
   ImGuiContext* ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
   ImGui::NewFrame();
-  ConfigureDockingLayout(/*show_toolbar=*/false);
+  ConfigureDockingLayout(/*show_playbar=*/false);
   const DockNodes fresh = GetDockNodes();
   // Match default Studio startup: Console and Profiler are never opened.
   ImGui::Begin("Options");
@@ -209,7 +211,7 @@ TEST(GuiTest, GetDockNodesResolvesUnopenedBuiltInPanesAfterIniReload) {
   ImGuiContext* restored_ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
   ImGui::LoadIniSettingsFromMemory(ini.c_str(), ini.size());
   ImGui::NewFrame();
-  ConfigureDockingLayout(/*show_toolbar=*/false);
+  ConfigureDockingLayout(/*show_playbar=*/false);
   const DockNodes restored = GetDockNodes();
   ImGui::EndFrame();
 
@@ -408,5 +410,129 @@ TEST(GuiTest, ViewportOverlayAlignsCameraAndTogglesFlags) {
   ImGui::DestroyContext(ctx);
   mj_deleteModel(model);
 }
+
+struct PlaybarFrame {
+  float playbar_height = 0.0f;
+  float dock_height = 0.0f;
+  float content_max_x = 0.0f;
+  float window_right = 0.0f;
+  std::string log;
+};
+
+PlaybarFrame RenderPlaybarFrame(ImVec2 display_size, float dpi_scale, int speed_index = 0) {
+  ImGuiContext* ctx = CreateDockTestContext(display_size);
+  ImGui::GetMainViewport()->DpiScale = dpi_scale;
+  ImGui::NewFrame();
+  ConfigureDockingLayout(/*show_playbar=*/true, /*status_bar_height=*/28.0f);
+  StepControl step_control;
+  SimulationTimelineState timeline;
+  PlaybarFrame out;
+  if (ImGui::Begin("PlayBar")) {
+    ImGui::LogToBuffer(0);
+    PlaybarGui(nullptr, nullptr, step_control, timeline, speed_index, [] {}, [] {});
+    out.log.assign(ctx->LogBuffer.c_str(), ctx->LogBuffer.size());
+    ImGui::LogFinish();
+    out.content_max_x = ImGui::GetCurrentWindow()->DC.CursorMaxPos.x;
+    out.window_right = ImGui::GetWindowPos().x + ImGui::GetWindowSize().x;
+  }
+  ImGui::End();
+  ImGui::EndFrame();
+  if (ImGuiWindow* playbar = ImGui::FindWindowByName("PlayBar")) {
+    out.playbar_height = playbar->Size.y;
+  }
+  if (ImGuiWindow* dock = ImGui::FindWindowByName("Dockspace")) {
+    out.dock_height = dock->Size.y;
+  }
+  ImGui::DestroyContext(ctx);
+  return out;
+}
+
+TEST(GuiTest, PlaybarUsesTwoRowsOnNarrowViewportsAndReservesDockHeight) {
+  ImGuiContext* baseline_ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
+  ImGui::NewFrame();
+  ConfigureDockingLayout(/*show_playbar=*/false, /*status_bar_height=*/28.0f);
+  ImGuiWindow* baseline_dock = ImGui::FindWindowByName("Dockspace");
+  ASSERT_NE(baseline_dock, nullptr);
+  const float dock_height_without_playbar = baseline_dock->Size.y;
+  ImGui::EndFrame();
+  ImGui::DestroyContext(baseline_ctx);
+
+  const PlaybarFrame wide = RenderPlaybarFrame(ImVec2(1280.0f, 720.0f), 1.0f);
+  EXPECT_FLOAT_EQ(wide.playbar_height, PlaybarHeight(1280.0f, 1.0f));
+  EXPECT_NEAR(wide.playbar_height, 44.0f, 1.0f);
+  EXPECT_NEAR(wide.dock_height, dock_height_without_playbar - wide.playbar_height, 1.0f);
+  EXPECT_LE(wide.content_max_x, wide.window_right + 1.0f);
+  EXPECT_NE(wide.log.find(ICON_FA_FAST_BACKWARD), std::string::npos);
+  EXPECT_NE(wide.log.find(ICON_FA_FAST_FORWARD), std::string::npos);
+
+  const PlaybarFrame phone = RenderPlaybarFrame(ImVec2(390.0f, 844.0f), 1.0f);
+  EXPECT_FLOAT_EQ(phone.playbar_height, PlaybarHeight(390.0f, 1.0f));
+  EXPECT_NEAR(phone.playbar_height, 76.0f, 1.0f);
+  EXPECT_LE(phone.content_max_x, phone.window_right + 1.0f);
+  EXPECT_NE(phone.log.find(ICON_FA_FAST_BACKWARD), std::string::npos);
+  EXPECT_NE(phone.log.find(ICON_FA_FAST_FORWARD), std::string::npos);
+
+  // Narrower than the 5-button transport row: jump-to-end buttons drop out.
+  const PlaybarFrame very_narrow = RenderPlaybarFrame(ImVec2(280.0f, 844.0f), 1.0f);
+  EXPECT_NEAR(very_narrow.playbar_height, 76.0f, 1.0f);
+  EXPECT_LE(very_narrow.content_max_x, very_narrow.window_right + 1.0f);
+  EXPECT_EQ(very_narrow.log.find(ICON_FA_FAST_BACKWARD), std::string::npos);
+  EXPECT_EQ(very_narrow.log.find(ICON_FA_FAST_FORWARD), std::string::npos);
+  EXPECT_NE(very_narrow.log.find(ICON_FA_CARET_LEFT), std::string::npos);
+  EXPECT_NE(very_narrow.log.find(ICON_FA_CARET_RIGHT), std::string::npos);
+
+  const PlaybarFrame hidpi_narrow = RenderPlaybarFrame(ImVec2(1280.0f, 720.0f), 2.0f);
+  EXPECT_FLOAT_EQ(hidpi_narrow.playbar_height, PlaybarHeight(1280.0f, 2.0f));
+  EXPECT_NEAR(hidpi_narrow.playbar_height, 152.0f, 1.0f);
+  EXPECT_LE(hidpi_narrow.content_max_x, hidpi_narrow.window_right + 1.0f);
+}
+
+TEST(GuiTest, PlaybarHidesUnmeasuredSpeedAndClampsSpeedIndex) {
+  // A fresh StepControl reports GetSpeedMeasured() == -1; it must not render
+  // as a "(-1.0%)" suffix.
+  const PlaybarFrame fresh = RenderPlaybarFrame(ImVec2(1280.0f, 720.0f), 1.0f, /*speed_index=*/0);
+  EXPECT_NE(fresh.log.find("100.0"), std::string::npos);
+  EXPECT_EQ(fresh.log.find("-1.0"), std::string::npos);
+
+  const PlaybarFrame low = RenderPlaybarFrame(ImVec2(1280.0f, 720.0f), 1.0f, /*speed_index=*/-5);
+  EXPECT_NE(low.log.find("100.0"), std::string::npos);
+
+  const PlaybarFrame high = RenderPlaybarFrame(ImVec2(1280.0f, 720.0f), 1.0f, /*speed_index=*/999);
+  EXPECT_NE(high.log.find("0.1"), std::string::npos);
+}
+
+TEST(GuiTest, PlaybarDisablesSingleStepWhileRunning) {
+  auto trigger_step_forward = [](StepControl::PauseState initial_state) {
+    ImGuiContext* ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
+    StepControl step_control;
+    step_control.SetPauseState(initial_state);
+    SimulationTimelineState timeline;
+    int speed_index = 0;
+
+    ImGuiID step_fwd_id = 0;
+    for (int frame = 0; frame < 2; ++frame) {
+      ImGui::NewFrame();
+      ConfigureDockingLayout(/*show_playbar=*/true, /*status_bar_height=*/0.0f);
+      if (ImGui::Begin("PlayBar")) {
+        PlaybarGui(nullptr, nullptr, step_control, timeline, speed_index, [] {}, [] {});
+        if (frame == 0) {
+          ImGui::PushID("Playbar");
+          step_fwd_id = ImGui::GetID("###StepForward");
+          ImGui::PopID();
+          ImGui::ActivateItemByID(step_fwd_id);
+        }
+      }
+      ImGui::End();
+      ImGui::EndFrame();
+    }
+    const bool requested = step_control.ConsumeSingleStepRequest();
+    ImGui::DestroyContext(ctx);
+    return requested;
+  };
+
+  EXPECT_FALSE(trigger_step_forward(StepControl::PauseState::kUnpaused));
+  EXPECT_TRUE(trigger_step_forward(StepControl::PauseState::kNormalPaused));
+}
+
 }  // namespace
 }  // namespace mujoco::studio

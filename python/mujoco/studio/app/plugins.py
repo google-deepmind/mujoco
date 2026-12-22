@@ -234,7 +234,7 @@ class Config:
   show_profiler: bool = False
   show_console: bool = False
   show_options: bool = True
-  show_toolbar: bool = False
+  show_playbar: bool = True
   show_view_gizmo: bool = True
   show_status_bar: bool = True
   show_inspector: bool = True
@@ -688,15 +688,6 @@ class App(plugin.ViewerPlugin):
     )
     viewer_utils.apply_perturb(self.viewer, self.model, self.data, is_paused)
 
-  def reset_physics_gui(self) -> None:
-    """GUI to Reset the physics i.e., the reset button."""
-    button_size = imgui.GetFrameHeight()
-    square_size = imgui.Vec2(button_size, button_size)
-    icon_reset_model = '\uf0e2'  # FontAwesome "undo" icon.
-    if imgui.Button(icon_reset_model, square_size):
-      self.reset_physics()
-    imgui.SetItemTooltip('Reset')
-
   def is_running(self) -> bool:
     """Returns True if the application should continue running."""
     return self.viewer.is_running()
@@ -821,8 +812,11 @@ class App(plugin.ViewerPlugin):
     status_bar_height = self._status_bar_bottom_inset() or (
         ux.status_bar_height() if self.config.show_status_bar else 0.0
     )
+    # Snapshot before the menu bar so toggling View > Playbar on takes effect
+    # next frame, after configure_docking_layout positions and styles PlayBar.
+    show_playbar = self.config.show_playbar
     workspace_rect = ux.configure_docking_layout(
-        show_toolbar=self.config.show_toolbar,
+        show_playbar=show_playbar,
         status_bar_height=status_bar_height,
     )
     # Cache workspace bounds and dock node aliases for _on_host_gui.
@@ -856,8 +850,8 @@ class App(plugin.ViewerPlugin):
               'Inspector', 'Shift+Tab', self.config.show_inspector
           ):
             self.config.show_inspector = not self.config.show_inspector
-          if imgui.MenuItem('Toolbar', '', self.config.show_toolbar):
-            self.config.show_toolbar = not self.config.show_toolbar
+          if imgui.MenuItem('Playbar', '', self.config.show_playbar):
+            self.config.show_playbar = not self.config.show_playbar
           if imgui.MenuItem('View Gizmo', '', self.config.show_view_gizmo):
             self.config.show_view_gizmo = not self.config.show_view_gizmo
           if imgui.MenuItem('Status Bar', '', self.config.show_status_bar):
@@ -887,36 +881,17 @@ class App(plugin.ViewerPlugin):
           workspace_rect,
       )
 
-      # -- Tool Bar -----------------------------------------------------------
-      if self.config.show_toolbar:
-        if imgui.Begin('ToolBar'):
-          imgui.PushStyleVar(imgui.StyleVar.CellPadding, imgui.Vec2(0, 0))
-          if imgui.BeginTable('##ToolBarTable', 2):
-            imgui.TableSetupColumn('', int(imgui.TableColumnFlags.WidthStretch))
-            imgui.TableSetupColumn('', int(imgui.TableColumnFlags.WidthFixed))
-
-            imgui.TableNextColumn()
-            self.reset_physics_gui()
-
-            imgui.SameLine()
-            ux.step_control_gui(self.step_control_state, self.ux_state)
-
-            imgui.TableNextColumn()
-            ux.camera_selection_gui(
-                self.model,
-                self.data,
-                self.viewer.camera,
-                self.ux_state,
-            )
-
-            imgui.SameLine()
-            ux.label_selection_gui(self.viewer.vis_options)
-
-            imgui.SameLine()
-            ux.frame_selection_gui(self.viewer.vis_options)
-
-            imgui.EndTable()
-          imgui.PopStyleVar()
+      # -- Play Bar -----------------------------------------------------------
+      if show_playbar:
+        if imgui.Begin('PlayBar')[0]:
+          ux.playbar_gui(
+              self.model,
+              self.data,
+              self.step_control_state,
+              self.ux_state,
+              self.reset_physics,
+              self.reload_model,
+          )
         imgui.End()
 
       # -- View gizmo ---------------------------------------------------------
@@ -941,10 +916,8 @@ class App(plugin.ViewerPlugin):
         ux.simulation_gui(
             self.model,
             self.data,
-            self.step_control_state,
             self.ux_state,
             self.reset_physics,
-            self.reload_model,
             self.save_keyframe,
         )
         if imgui.TreeNodeEx('Physics Settings', node_flags):

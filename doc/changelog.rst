@@ -124,6 +124,7 @@ Rendering
 
 Studio
 ^^^^^^
+- Replaced the top toolbar and Simulation panel transport controls with a bottom playbar (``View > Playbar``).
 - Added a top-left viewport overlay with camera selection, align, and visualization toggles.
 - Unified INI settings persistence across C++ Studio and Python ``studio_app``, adding ``--ini_path`` and
   ``--default_ini_path`` CLI flags (and matching ``App::Config``, ``LauncherConfig``, and ``studio_app.Config`` fields)
