@@ -3,8 +3,11 @@
 A vibrating string, such as a guitar string, simulated inside `mj_step` as an
 [engine plugin](https://mujoco.readthedocs.io/en/latest/programming/extension.html#engine-plugins).
 
+- [Quick start](#quick-start)
 - [Overview](#overview)
 - [Example](#example)
+- [Tuning and stretching](#tuning-and-stretching)
+- [Body resonance](#body-resonance)
 - [Attributes](#attributes)
 - [Sensor](#sensor)
 - [State](#state)
@@ -14,6 +17,64 @@ A vibrating string, such as a guitar string, simulated inside `mj_step` as an
 - [Using it from Python](#using-it-from-python)
 - [Benchmarks and training](#benchmarks-and-training)
 - [Limitations](#limitations)
+
+![A guitar whose tuners stretch its strings, next to a tuner reading](images/tuning.jpg)
+
+*Tuning the A string. The pictures of the dark guitar show the physics of `acoustic.xml` with a more detailed look.*
+
+## Quick start
+
+**1. Build** MuJoCo with its plugins, and the Python package on top of it. From the repository root, on
+Linux:
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DMUJOCO_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$PWD/install"
+cmake --build build -j && cmake --install build
+python3 -m venv venv && . venv/bin/activate
+(cd python && bash make_sdist.sh)
+MUJOCO_PATH="$PWD/install" MUJOCO_PLUGIN_PATH="$PWD/build/lib/mujoco_plugin" pip install python/dist/mujoco_core-*.tar.gz
+```
+
+**2. Pick a model** from [model/plugin/string](../../model/plugin/string):
+
+| Model | What it is | Use it for |
+|---|---|---|
+| [string.xml](../../model/plugin/string/string.xml) | one string; fret, finger and pick sliders | learning the plugin |
+| [guitar.xml](../../model/plugin/string/guitar.xml) | six strings and a pick on a rigid body | training: any timestep up to 2 ms |
+| [acoustic.xml](../../model/plugin/string/acoustic.xml) | the same guitar with tuners and a body that resonates | sound and tuning: timestep up to 0.1 ms |
+
+**3. Play it** in the viewer:
+
+```bash
+python -m mujoco.viewer --mjcf=model/plugin/string/acoustic.xml
+```
+
+![acoustic.xml: knobs on the headstock, six strings, a pick over the soundhole](images/viewer.jpg)
+
+In the *Control* panel on the right, drag
+
+- **strum** to sweep the pick across the strings,
+- **E2 fret** ... **E4 fret** to fret them (0 is open),
+- **E2 tuner** ... **E4 tuner** to turn their knobs (radians; 0 is in tune, positive is sharper).
+
+The model runs at 1 % of real time so that you can see the strings move. Press `+` to speed it up. Pitch
+and tension of each string are in the *Sensor* plot.
+
+**4. Read it** from Python. Each string is a sensor with five numbers:
+
+```python
+import mujoco
+
+model = mujoco.MjModel.from_xml_path("model/plugin/string/acoustic.xml")
+data = mujoco.MjData(model)
+
+data.actuator("A2 tuner").ctrl = 2.6  # turn the A string's knob by 150 degrees
+while data.time < 0.3:
+  mujoco.mj_step(model, data)
+
+length, tension, pitch, deflection, force = data.sensor("A2").data
+print(f"{pitch:.1f} Hz at {tension:.1f} N")  # 117.6 Hz at 152.9 N; it was 110.0 Hz at 133.9 N
+```
 
 ## Overview
 
@@ -43,7 +104,11 @@ The string interacts with the rest of the model through:
 - **a pick**: a sphere or capsule geom pushes the string by penalty contact, and the string pushes
   back on the pick's body at the contact point. A capsule pick that leans into the stroke releases
   the string when it slips off its tip, as a real pick does.
-- **a sensor** reporting speaking length, tension, frequency and deflection.
+- **a tuner**: a hinge that winds the string onto a post. The string has an unstretched length; its
+  tension is what it takes to stretch it along its path. See [Tuning](#tuning-and-stretching).
+- **a bridge**: joints that stand for the modes of a soundboard. The string shakes them, and they move
+  its end. See [Body resonance](#body-resonance).
+- **a sensor** reporting speaking length, tension, frequency, deflection and the force on the bridge.
 
 It renders itself as a chain of capsules (category decor).
 
@@ -76,7 +141,120 @@ It renders itself as a chain of capsules (category decor).
 
 Example models: [string.xml](../../model/plugin/string/string.xml) (one string, with fret, finger and
 pick sliders) and [guitar.xml](../../model/plugin/string/guitar.xml) (six strings in standard tuning, a
-pick with strum, lift and tilt actuators).
+pick with strum, lift and tilt actuators) and [acoustic.xml](../../model/plugin/string/acoustic.xml) (the same
+with tuners and a resonating body).
+
+## Tuning and stretching
+
+```mermaid
+flowchart LR
+  K["knob (hinge)"] -->|"1 / gear"| P["post"] -->|"winds up string"| E["strain e = path / l − 1"]
+  F["finger or fret<br>lengthens the path"] --> E
+  E --> T["tension EA (e − creep)"] --> H["pitch"]
+  T -->|"torque −T r / gear"| K
+```
+
+By default a string has the tension that gives its `pitch` (or `tension`). Add a tuner, and its tension
+follows from how far it is stretched:
+
+```xml
+<body name="tuner" pos="-0.05 0.05 0">
+  <joint name="A2 tuner" type="hinge" axis="0 1 0" damping="0.15" armature="1e-4"/>
+  <geom type="ellipsoid" size="0.010 0.007 0.004" mass="0.005"/>
+</body>
+...
+<!-- in the instance: ea is required, as it says how hard the string is to stretch -->
+<config key="ea" value="25943"/>
+<config key="peg" value="A2 tuner"/>
+<config key="gear" value="14"/>
+<config key="postradius" value="0.003"/>
+<config key="afterlength" value="0.12"/>
+...
+<!-- holds the knob, as the worm gear of a real tuner does; without it the string unwinds -->
+<position joint="A2 tuner" kp="50" ctrlrange="-40 12"/>
+```
+
+The string is in tune at the joint's reference position. From there, as on a real guitar:
+
+- **Turning the knob** changes the pitch. The A string of `acoustic.xml` goes up by a semitone in about
+  SEMI° of knob. Turned far enough down, the string goes slack: its tension and frequency
+  read 0.
+- **The knob feels the string**: the tension pulls it back with the torque $T r / \text{gear}$.
+- **Fretted notes are a little sharp**, because pressing the string down to the fret stretches it: with
+  0.5 mm of `action` at the first fret and 2.4 mm at the twelfth, by 1 to 4 cents.
+- **New strings go flat**: with `creep="0.02 60"`, a string slowly gives up 2 % of its stretch, with a
+  time constant of 60 s. It starts new at every reset. Tune it up again and it holds better.
+- **Retuning while it rings** bends the note.
+
+## Body resonance
+
+![The soundboard moves up while the air moves in, 60 times slower than real time](images/body.jpg)
+
+*Soundboard (motion × 120) and air in the soundhole (× 8) of a strummed guitar. Orange is out, blue is in.*
+
+A soundboard moves in a few shapes, its modes, each with a frequency and a damping. Model each one as a
+mass on a slide joint, and name those joints in `bridge`:
+
+```xml
+<!-- a mode at frequency f: stiffness = m (2 pi f)^2, damping = m (2 pi f) / Q -->
+<body name="top" pos="0.648 0 -0.008">
+  <joint name="top" type="slide" axis="0 0 1" stiffness="90677" damping="3.3"/>
+  <inertial pos="0 0 0" mass="0.075" diaginertia="1e-4 1e-4 1e-4"/>
+</body>
+...
+<config key="bridge" value="top"/>
+<config key="coupling" value="1"/>
+```
+
+Leave the saddle *site* on the fixed body of the guitar; `bridge` adds the motion of the modes to it.
+`coupling` is how far the saddle moves up when the joint moves by 1: 1 where the string sits on the
+crest of a mode, 0 on a node line, negative on the other side of it. The string's saddle then moves with
+$\sum_k c_k q_k$, and the string pushes on each joint with $c_k F$. From this follows, with nothing else
+to set:
+
+- **The sound of the instrument**: the body amplifies the partials near its resonances.
+- **Two-stage decay**: the vibration perpendicular to the soundboard drains into it, the one parallel to
+  it rings on.
+- **Sympathetic strings**: strings with the same `bridge` ring each other.
+- **Wolf notes**: a string tuned onto a light, weakly damped mode splits or dies early.
+
+`acoustic.xml` has three soundboard modes and the air in the box: a light piston in the soundhole, tied to
+the soundboard by a tendon whose stiffness is that of the enclosed air, $\rho c^2 / V$. Together they
+resonate at 106 and 192 Hz, as the air and top modes of a full-size acoustic guitar do.
+
+To hear it, step at audio rate and differentiate the volume velocity of the body (area × velocity, summed
+over the modes that move air):
+
+```python
+import mujoco
+import numpy as np
+
+RATE = 48000
+model = mujoco.MjModel.from_xml_path("model/plugin/string/acoustic.xml")
+model.opt.timestep = 1 / RATE
+data = mujoco.MjData(model)
+
+
+def play(seconds, strum):
+  steps = round(seconds * RATE)
+  start = data.actuator("strum").ctrl[0]
+  flow = np.empty(steps)
+  for i in range(steps):
+    data.actuator("strum").ctrl = start + (strum - start) * (i + 1) / steps
+    mujoco.mj_step(model, data)
+    flow[i] = 0.035 * data.sensor("top").data[0] + 0.00608 * data.sensor("air").data[0]
+  return np.diff(flow) * RATE  # proportional to the sound pressure in front of the guitar
+
+
+data.actuator("lift").ctrl = 0.012  # pick over the strings, to the bass side, and down
+play(0.1, strum=-0.035)
+data.actuator("lift").ctrl = 0
+play(0.1, strum=-0.035)
+sound = np.concatenate([play(0.08, strum=0.035), play(3, strum=0.035)])
+```
+
+Write `sound / abs(sound).max()` to a WAV file to listen to it. The modes end at 410 Hz, so it is darker than a
+real guitar; add some of the bridge force (sensor value 4) for the brightness of the higher modes.
 
 ## Attributes
 
@@ -98,13 +276,20 @@ pick with strum, lift and tilt actuators).
 | `pick` | | Sphere or capsule geom that plucks the string. Its body receives the reaction. |
 | `fingers` | | Up to 16 sphere or capsule geoms (space-separated names) that fret the string by pressing it onto a fret. Their bodies receive the string's pull. |
 | `action` | 0 | Height (m) of the open string above the fret crowns: one number, or two for fret 1 and fret 12 (linear along the string), as luthiers measure it. A finger frets once it pushes the string this far down at the crown. |
+| `peg` | | Hinge joint of the tuner. Its angle, from the joint's reference, winds the string onto the post. Needs `ea`. |
+| `gear` | 1 | Knob turns per post turn. |
+| `postradius` | 0.003 | Radius of the post, m. |
+| `afterlength` | 0 | Length of string beyond the nut and the saddle, m. It stretches along. |
+| `creep` | | `fraction time`: the fraction (< 1) of its stretch that a new string gives up, and the time constant, s. Needs `ea`. |
+| `bridge` | | Slide or hinge joints (up to 64, space-separated) that move the saddle along $w$. |
+| `coupling` | all 1 | How far the saddle moves per unit of each `bridge` joint, one number per joint. |
 | `minrate` | 0 | Minimum internal update rate, Hz. |
 | `radius` | 0.0005 | Radius (m) for drawing and for pick contact. |
 | `rgba` | `0.8 0.8 0.8 1` | Color. |
 
 ## Sensor
 
-A plugin sensor on the instance has 4 values:
+A plugin sensor on the instance has 5 values:
 
 | Index | Value | Unit |
 |---|---|---|
@@ -112,13 +297,14 @@ A plugin sensor on the instance has 4 values:
 | 1 | tension $T(t)$ | N |
 | 2 | fundamental frequency $\frac{1}{2L_s}\sqrt{T/\mu}\,\sqrt{1+B}$ of the speaking length | Hz |
 | 3 | deflection $u$ at `probe` | m |
+| 4 | force on the saddle along $w$ (on the bridge), from the vibration | N |
 
 The deflection at the probe is a pickup signal: sampled at an audio rate (for example
 `timestep="2.0833e-5"`, 48 kHz) and summed over strings, it is the sound of the instrument.
 
 ## State
 
-Each instance stores `8 + 4 (segments + 1)` numbers in `mjData.plugin_state`:
+Each instance stores `10 + 4 (segments + 1)` numbers in `mjData.plugin_state`:
 
 | Offset | Content |
 |---|---|
@@ -126,7 +312,9 @@ Each instance stores `8 + 4 (segments + 1)` numbers in `mjData.plugin_state`:
 | 3–5 | point where that force acts, world frame, m |
 | 6 | internal update rate, Hz |
 | 7 | start of the speaking length, as a fraction of the nut-saddle distance |
-| 8… | $u$, previous $u$, $w$, previous $w$ on the `segments + 1` grid nodes, m |
+| 8 | displacement of the saddle by the `bridge` joints, m |
+| 9 | stretch given up by `creep`, as a strain |
+| 10… | $u$, previous $u$, $w$, previous $w$ on the `segments + 1` grid nodes, m |
 
 The whole string is therefore part of the simulation state: `mj_copyData`, `mj_resetData` and
 rollouts are exact and deterministic, and a policy can observe the string shape directly.
@@ -155,6 +343,10 @@ rollouts are exact and deterministic, and a policy can observe the string shape 
   at the next fret toward the saddle when it pushes the string at least `action` times
   $(L - x)/(L - x_\text{fret})$ down, and releases it 2 % below that, so a finger at the threshold
   does not chatter.
+- With a `bridge`, the saddle end of the grid is a moving boundary: it follows the joints, interpolated
+  over the sub-steps, and the joints feel the string's force one step later. Together with a lossless
+  soundboard mode at the string's own pitch, the total energy stays within 0.5 % over 4 s at 0.05 ms. The modes themselves are
+  springs that MuJoCo integrates at the model timestep, so keep it at 0.1 ms or below.
 
 ## Accuracy
 
@@ -171,6 +363,9 @@ A2, 0.648 m, 120 segments, checked by `test/plugin/string/string_element_test.cc
 | Anchor reaction at rest vs $T_0$ | exact |
 | Finger fretting: speaking length and pitch at the next fret, the highest fret held winning | exact length, 0.01 cents |
 | Pressing finger's reaction vs the statics of the bent string | exact (relative error 1e-14) |
+| Tuner turned by −2 and 2.5 rad: simulated pitch vs the stretched string | within 1 cent |
+| Relaxation of a new string (`creep`) after one time constant | within 0.2 % of the tension |
+| String and lossless soundboard at the same pitch, 1 s | energy within 2 % |
 | `mj_copyData`, `mj_resetData` | bitwise identical |
 | All of the above in single precision (`mjUSESINGLE`) | pitch within 0.11 cents, sensors within 1 ulp |
 
@@ -213,7 +408,7 @@ import mujoco
 model = mujoco.MjModel.from_xml_path("model/plugin/string/guitar.xml")
 data = mujoco.MjData(model)
 mujoco.mj_step(model, data)
-length, tension, pitch, deflection = data.sensor("E2").data
+length, tension, pitch, deflection, force = data.sensor("E2").data
 ```
 
 With a package that does not bundle it, call `mujoco.mj_loadPluginLibrary` on the
@@ -270,7 +465,7 @@ def play(seconds, strum=None):
     if strum is not None:
       data.actuator("strum").ctrl = start + (strum - start) * (i + 1) / steps
     mujoco.mj_step(model, data)
-    audio[i] = data.sensordata[3::4].sum()  # deflection of all six strings
+    audio[i] = data.sensordata[3::5].sum()  # deflection of all six strings
   return audio
 
 
@@ -298,7 +493,7 @@ audio = play(1.0)
 # observation: the sensors. reward: is every note of the chord heard, and in tune?
 open_pitch = dict(zip(STRINGS, [82.41, 110.0, 146.83, 196.0, 246.94, 329.63]))
 for name, fret in chord.items():
-  length, tension, pitch, deflection = data.sensor(name).data
+  length, tension, pitch, deflection, force = data.sensor(name).data
   target = open_pitch[name] * 2 ** (fret / 12)
   print(f"{name}: sensor {pitch:.1f} Hz, heard {cents_off(audio, target):+.1f} cents from {target:.1f} Hz")
 ```
@@ -320,10 +515,9 @@ What to rely on, and what to watch for:
 
 ## Limitations
 
-- Transverse vibration only: no longitudinal or torsional waves, and the body does not resonate
-  (the string's only coupling to bodies is through the anchor and pick forces).
+- Transverse vibration only: no longitudinal or torsional waves. The body resonates in the modes you
+  give it, and only motion along $w$ couples to them.
 - The string does not collide with geoms other than its pick and fingers. A finger on the
   vibrating part does not damp it (no muting), the fret crowns between a finger and the fret it
-  holds do not lift the string, and pressing adds no tension (the sharpening that a saddle's
-  intonation offset compensates on a real guitar).
+  holds do not lift the string, and without `peg` or `creep` pressing adds no tension.
 - Plugins run on the CPU; MJX and MuJoCo Warp do not run this plugin.

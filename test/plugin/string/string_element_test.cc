@@ -14,7 +14,7 @@
 
 // Tests for the mujoco.string plugin: pitch against the analytic string,
 // fretting, inharmonicity, decay, timestep independence, pick, reactions,
-// state.
+// tuning, resonating bodies, state.
 
 #include <cmath>
 #include <string>
@@ -238,18 +238,25 @@ TEST_F(StringElementTest, PitchDoesNotDependOnTimestep) {
 
 // kinetic plus potential energy of the horizontal polarization, from the state
 // layout documented in the README: rate and start at 6 and 7, then u, u_prev
+// plugin state: a header of kHeader numbers (index 6 is the sample rate, 7 the
+// domain start, 8 the saddle displacement, 9 the creep strain), then u, u_prev,
+// w, w_prev on N+1 nodes each
+constexpr int kHeader = 10;
+
 double Energy(const mjModel* m, const mjData* d, double ea = 0) {
-  const int n = (m->plugin_statenum[0] - 8) / 4 - 1;
-  const mjtNum* u = d->plugin_state + 8;
-  const mjtNum* up = u + n + 1;
+  const int n = (m->plugin_statenum[0] - kHeader) / 4 - 1;
   const double k = 1 / d->plugin_state[6];
   const double h = kLength * (1 - d->plugin_state[7]) / n;
   const double tension = kMu * std::pow(2 * kLength * kPitch, 2);
   double kinetic = 0, stretch = 0;
-  for (int l = 0; l < n; ++l) {
-    double v = (u[l] - up[l]) / k;
-    kinetic += 0.5 * kMu * h * v * v;
-    stretch += (u[l + 1] - u[l]) * (up[l + 1] - up[l]) / h;
+  for (int polarization = 0; polarization < 2; ++polarization) {
+    const mjtNum* u = d->plugin_state + kHeader + 2 * polarization * (n + 1);
+    const mjtNum* up = u + n + 1;
+    for (int l = 0; l < n; ++l) {
+      double v = (u[l] - up[l]) / k;
+      kinetic += 0.5 * kMu * h * v * v;
+      stretch += (u[l + 1] - u[l]) * (up[l + 1] - up[l]) / h;
+    }
   }
   return kinetic + 0.5 * tension * stretch +
          ea / (8 * kLength) * stretch * stretch;
@@ -469,6 +476,214 @@ TEST_F(StringElementTest, TiltedCapsulePickSnapsTheStringOffItsTip) {
       << "reaction acts where the string touches, near the tip (m)";
 }
 
+// A2 string wound on a tuner: 14:1 gear, 3 mm post, 0.1 m behind nut and saddle
+constexpr double kEa = 2.6e4;
+constexpr double kGear = 14, kPost = 0.003, kAfterlength = 0.1;
+constexpr char kKnob[] = R"(
+  <body pos="-0.1 0 0">
+    <joint name="knob" type="hinge" axis="0 1 0"/>
+    <geom size="0.01" mass="0.01"/>
+  </body>)";
+
+std::string TunerConfig(const std::string& extra = "") {
+  return BaseConfig(Config({{"ea", absl::StrCat(kEa)},
+                            {"peg", "knob"},
+                            {"gear", absl::StrCat(kGear)},
+                            {"postradius", absl::StrCat(kPost)},
+                            {"afterlength", absl::StrCat(kAfterlength)}}) +
+                    extra);
+}
+
+// tension of that string: unstretched length from the pitch at knob angle 0,
+// then Hooke's law for the path the string takes
+double StretchTension(double path, double knob) {
+  double tension = kMu * std::pow(2 * kLength * kPitch, 2);
+  double rest = (kLength + kAfterlength) / (1 + tension / kEa);
+  rest -= kPost * knob / kGear;
+  return kEa * ((path + kAfterlength) / rest - 1);
+}
+
+TEST_F(StringElementTest, TunerStretchesTheString) {
+  for (double knob : {-2.0, 0.0, 2.5}) {
+    auto [m, d] = Load(StringXml(TunerConfig(), 5e-5, kKnob));
+    ASSERT_THAT(m.get(), NotNull());
+    std::vector<double> x;
+    for (int i = 0; i < 20000; ++i) {
+      d->qpos[0] = knob;  // held, as by the worm gear of a tuner
+      d->qvel[0] = 0;
+      mj_step(m.get(), d.get());
+      if (i >= 1000) x.push_back(d->sensordata[3]);
+    }
+    double tension = StretchTension(kLength, knob);
+    // the vibration stretches the string too, by up to 0.1 %
+    EXPECT_THAT(d->sensordata[1],
+                MjNear(tension, 1e-3 * tension, 2e-3 * tension));
+    double f = PeakFrequency(x, 1 / m->opt.timestep, d->sensordata[2]);
+    EXPECT_NEAR(Cents(f, d->sensordata[2]), 0.0, MjTol(1.0, 2.0))
+        << "knob " << knob << ": f = " << f;
+  }
+}
+
+TEST_F(StringElementTest, TunerFeelsTheTension) {
+  auto [m, d] = Load(StringXml(TunerConfig(), 1e-4, kKnob));
+  ASSERT_THAT(m.get(), NotNull());
+  mj_forward(m.get(), d.get());
+  // the sensor includes the stretch of the plucked shape, and so does the knob
+  double torque = -d->sensordata[1] * kPost / kGear;
+  EXPECT_LT(torque, 0);
+  EXPECT_THAT(d->qfrc_passive[0],
+              MjNear(torque, 1e-9, 1e-4 * std::abs(torque)));
+}
+
+TEST_F(StringElementTest, SlackStringIsFiniteAndSilent) {
+  auto [m, d] = Load(StringXml(TunerConfig(), 1e-4, kKnob));
+  ASSERT_THAT(m.get(), NotNull());
+  d->plugin_state[2] = 1;  // as if a pick was pushing when it went slack
+  for (int i = 0; i < 2000; ++i) {
+    d->qpos[0] = i < 1000 ? -30 : 0;  // let the string go, then tune it back
+    d->qvel[0] = 0;
+    mj_step(m.get(), d.get());
+    for (int k = 0; k < m->nsensordata; ++k) {
+      ASSERT_TRUE(std::isfinite(d->sensordata[k])) << "step " << i;
+    }
+    if (i == 999) {
+      EXPECT_EQ(d->plugin_state[2], 0) << "no force left on the pick";
+      // only its last wobble still stretches it
+      EXPECT_LT(d->sensordata[1], 1);
+      EXPECT_LT(d->sensordata[2], 0.1 * kPitch);
+    }
+  }
+  EXPECT_THAT(d->sensordata[2], MjNear(kPitch, 0.1, 0.2));
+}
+
+TEST_F(StringElementTest, PressingAStringOntoAFretSharpensIt) {
+  // 0.5 mm of action at fret 1 and 2.4 mm at fret 12
+  auto [m, d] =
+      Load(StringXml(Config({{"nut", "nut"},
+                             {"saddle", "saddle"},
+                             {"mu", absl::StrCat(kMu)},
+                             {"pitch", absl::StrCat(kPitch)},
+                             {"ea", absl::StrCat(kEa)},
+                             {"peg", "knob"},
+                             {"gear", absl::StrCat(kGear)},
+                             {"postradius", absl::StrCat(kPost)},
+                             {"afterlength", absl::StrCat(kAfterlength)},
+                             {"action", "0.0005 0.0024"},
+                             {"fret", "12"}}),
+                     1e-4, kKnob));
+  ASSERT_THAT(m.get(), NotNull());
+  mj_forward(m.get(), d.get());
+  // nut to crown to saddle: both halves of the string slope by 2.4 mm
+  double path = 2 * std::hypot(kLength / 2, 0.0024);
+  double tension = StretchTension(path, 0);
+  EXPECT_THAT(d->sensordata[1], MjNear(tension, 1e-6, 1e-3 * tension));
+  double cents = Cents(d->sensordata[2], 2 * kPitch);
+  EXPECT_GT(cents, 1) << "a pressed string is a little sharp";
+  EXPECT_LT(cents, 10);
+}
+
+TEST_F(StringElementTest, NewStringRelaxes) {
+  auto [m, d] = Load(StringXml(
+      BaseConfig(Config({{"ea", absl::StrCat(kEa)}, {"creep", "0.02 0.1"}})),
+      1e-4));
+  ASSERT_THAT(m.get(), NotNull());
+  double tension = kMu * std::pow(2 * kLength * kPitch, 2);
+  mj_forward(m.get(), d.get());
+  EXPECT_THAT(d->sensordata[1],
+              MjNear(tension, 2e-3 * tension, 3e-3 * tension));
+  while (d->time < 0.1) mj_step(m.get(), d.get());  // one time constant
+  double expected = tension * (1 - 0.02 * (1 - std::exp(-1.0)));
+  EXPECT_THAT(d->sensordata[1],
+              MjNear(expected, 2e-3 * tension, 3e-3 * tension));
+  while (d->time < 1) mj_step(m.get(), d.get());
+  EXPECT_THAT(d->sensordata[1],
+              MjNear(0.98 * tension, 2e-3 * tension, 3e-3 * tension));
+}
+
+// a soundboard mode that moves with the saddle
+std::string Soundboard(double frequency, double mass, double damping) {
+  double stiffness = mass * std::pow(2 * mjPI * frequency, 2);
+  return absl::StrFormat(R"(
+      <body pos="%g 0 0">
+        <joint name="top" type="slide" axis="0 0 1" stiffness="%.17g"
+               damping="%.17g"/>
+        <geom size="0.01" mass="%g"/>
+      </body>)",
+                         kLength, stiffness, damping, mass);
+}
+
+TEST_F(StringElementTest, StringAndSoundboardExchangeEnergy) {
+  // no losses, both at 110 Hz: energy beats between string and soundboard
+  std::string config = Config({{"nut", "nut"},
+                               {"saddle", "saddle"},
+                               {"mu", absl::StrCat(kMu)},
+                               {"pitch", absl::StrCat(kPitch)},
+                               {"t60", "9999 9999"},
+                               {"pluck", "0.2 0.002 90"},
+                               {"bridge", "top"}});
+  auto [m, d] = Load(StringXml(config, 5e-5, Soundboard(kPitch, 0.075, 0)));
+  ASSERT_THAT(m.get(), NotNull());
+  auto board = [&m = m, &d = d]() {
+    return 0.5 * m->body_mass[1] * d->qvel[0] * d->qvel[0] +
+           0.5 * m->jnt_stiffness[0] * d->qpos[0] * d->qpos[0];
+  };
+  mj_step(m.get(), d.get());
+  double initial = Energy(m.get(), d.get()) + board();
+  double most = 0;
+  for (int i = 0; i < 20000; ++i) {
+    mj_step(m.get(), d.get());
+    most = std::max(most, board());
+    if (i % 100 == 0) {
+      ASSERT_NEAR((Energy(m.get(), d.get()) + board()) / initial, 1.0,
+                  MjTol(0.02, 0.03))
+          << "step " << i;
+    }
+  }
+  EXPECT_GT(most, 0.3 * initial);
+}
+
+TEST_F(StringElementTest, StringsRingInSympathyThroughTheBridge) {
+  auto ring = [](double pitch) {
+    auto string = [](const char* name, double pitch, const char* pluck) {
+      return absl::StrFormat("<instance name=\"%s\">%s</instance>", name,
+                             Config({{"nut", absl::StrCat(name, "_nut")},
+                                     {"saddle", absl::StrCat(name, "_saddle")},
+                                     {"mu", absl::StrCat(kMu)},
+                                     {"pitch", absl::StrCat(pitch)},
+                                     {"pluck", pluck},
+                                     {"bridge", "top"}}));
+    };
+    auto [m, d] = Load(absl::StrFormat(
+        R"(
+        <mujoco>
+          <extension>
+            <plugin plugin="mujoco.string">%s%s</plugin>
+          </extension>
+          <option timestep="1e-4" gravity="0 0 0"/>
+          <worldbody>
+            <site name="a_nut"/>
+            <site name="a_saddle" pos="%g 0 0"/>
+            <site name="b_nut" pos="0 0.01 0"/>
+            <site name="b_saddle" pos="%g 0.01 0"/>
+            %s
+          </worldbody>
+          <sensor><plugin name="b" instance="b"/></sensor>
+        </mujoco>)",
+        string("a", kPitch, "0.2 0.001 90"), string("b", pitch, "0.2 0"),
+        kLength, kLength, Soundboard(190, 0.075, 3)));
+    if (!m) return 0.0;
+    double peak = 0;
+    while (d->time < 1) {
+      mj_step(m.get(), d.get());
+      peak = std::max(peak, std::abs((double)d->sensordata[4]));
+    }
+    return peak;
+  };
+  double unison = ring(kPitch), detuned = ring(kPitch * 1.03);
+  EXPECT_GT(unison, 0.01) << "N on the bridge from the string nobody plucked";
+  EXPECT_GT(unison, 2 * detuned);
+}
+
 TEST_F(StringElementTest, InvalidConfigsDoNotCompile) {
   // appended to a valid config that sets neither key
   const std::pair<std::string, std::string> cases[] = {
@@ -480,6 +695,10 @@ TEST_F(StringElementTest, InvalidConfigsDoNotCompile) {
       {"fretactuator", "none"},  // no such actuator
       {"fret", "25"},            // above the maximum of 24
       {"rgba", "1 0 0"},         // needs four numbers
+      {"peg", "missing"},        // no such joint
+      {"bridge", "missing"},     // no such joint
+      {"coupling", "1"},         // no bridge to couple to
+      {"creep", "0.01 60"},      // needs ea
   };
   for (const auto& [key, value] : cases) {
     char error[1024] = {0};

@@ -295,8 +295,9 @@ a vibrating string for musical instruments (``mujoco.string``): a stiff, lossy s
 and tension modulation, solved as a finite-difference PDE inside the plugin. The plugin sub-steps internally at a stable
 step, so the model timestep can stay at control rates. Each instance is one string between two sites; it is fretted at
 runtime by an actuator or by finger geoms that press it onto a fret, plucked by a sphere or capsule geom, applies its
-tension to the bodies it is anchored to and to the fingers that press it, and reports speaking length, tension, pitch
-and deflection as sensor values. See the `README
+tension to the bodies it is anchored to and to the fingers that press it, and reports speaking length, tension, pitch,
+deflection and bridge force as sensor values. Optional tuner joints stretch the string to tune it, and optional bridge
+joints model the modes of a resonating body, which strings excite and through which they ring each other. See the `README
 <https://github.com/google-deepmind/mujoco/blob/main/plugin/string/README.md>`__ for details.
 
 .. _exSDF:

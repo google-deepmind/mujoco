@@ -30,10 +30,11 @@ namespace mujoco::plugin::string_element {
 namespace {
 
 constexpr const char* kAttributes[] = {
-    "nut",   "saddle", "segments",     "mu",     "tension",
-    "pitch", "ea",     "ei",           "t60",    "fhigh",
-    "pluck", "fret",   "fretactuator", "probe",  "minrate",
-    "pick",  "radius", "rgba",         "action", "fingers"};
+    "nut",          "saddle",  "segments", "mu",    "tension",    "pitch",
+    "ea",           "ei",      "t60",      "fhigh", "pluck",      "fret",
+    "fretactuator", "probe",   "minrate",  "pick",  "radius",     "rgba",
+    "action",       "fingers", "peg",      "gear",  "postradius", "afterlength",
+    "creep",        "bridge",  "coupling"};
 
 std::string Attr(const mjModel* m, int instance, const char* name) {
   const char* s = mj_getPluginConfig(m, instance, name);
@@ -116,6 +117,24 @@ mjtNum MaxStableStep(mjtNum h, mjtNum c2, mjtNum kappa2, mjtNum sigma1) {
          a;
 }
 
+// world position of a site in the reference configuration qpos0, where every
+// body frame is the one given in the model
+void ReferenceSitePos(const mjModel* m, int site, mjtNum pos[3]) {
+  mju_copy3(pos, m->site_pos + 3 * site);
+  for (int b = m->site_bodyid[site]; b > 0; b = m->body_parentid[b]) {
+    mjtNum rotated[3];
+    mju_rotVecQuat(rotated, pos, m->body_quat + 4 * b);
+    mju_add3(pos, rotated, m->body_pos + 3 * b);
+  }
+}
+
+// static tension of a string tuned to `pitch` over `length`, or `tension`
+mjtNum TunedTension(const StringConfig& c, mjtNum length) {
+  if (c.tension > 0) return c.tension;
+  mjtNum speed = 2 * length * c.pitch;  // wave speed of the tuned open string
+  return c.mu * speed * speed;
+}
+
 // closest points between segments [a0, a1] and [b0, b1] at a0 + s (a1 - a0), b0
 // + t (b1 - b0) (Ericson, Real-Time Collision Detection, 5.1.9)
 void ClosestPoints(const mjtNum a0[3], const mjtNum a1[3], const mjtNum b0[3],
@@ -157,8 +176,11 @@ bool StringConfig::FromModel(const mjModel* m, int instance, StringConfig* c) {
   c->saddle = Attr(m, instance, "saddle");
   c->pick = Attr(m, instance, "pick");
   c->fret_actuator = Attr(m, instance, "fretactuator");
+  c->peg = Attr(m, instance, "peg");
   std::istringstream fingers(Attr(m, instance, "fingers"));
   for (std::string name; fingers >> name;) c->fingers.push_back(name);
+  std::istringstream bridge(Attr(m, instance, "bridge"));
+  for (std::string name; bridge >> name;) c->bridge.push_back(name);
   if (c->nut.empty() || c->saddle.empty()) {
     mju_warning("mujoco.string: 'nut' and 'saddle' sites are required");
     return false;
@@ -175,7 +197,10 @@ bool StringConfig::FromModel(const mjModel* m, int instance, StringConfig* c) {
       !ReadScalar(m, instance, "fret", 0, 24, &c->fret) ||
       !ReadScalar(m, instance, "probe", 1e-6, 1 - 1e-6, &c->probe) ||
       !ReadScalar(m, instance, "minrate", 0, 1e9, &c->min_rate) ||
-      !ReadScalar(m, instance, "radius", 0, 1, &c->radius)) {
+      !ReadScalar(m, instance, "radius", 0, 1, &c->radius) ||
+      !ReadScalar(m, instance, "gear", 1e-3, 1e3, &c->gear) ||
+      !ReadScalar(m, instance, "postradius", 1e-5, 1, &c->post_radius) ||
+      !ReadScalar(m, instance, "afterlength", 0, 1e3, &c->afterlength)) {
     return false;
   }
   if (c->mu <= 0) {
@@ -212,6 +237,35 @@ bool StringConfig::FromModel(const mjModel* m, int instance, StringConfig* c) {
   }
   if (!ReadNumbers(m, instance, "rgba", 4, 4, 0, 1, &v)) return false;
   for (int i = 0; i < (int)v.size(); ++i) c->rgba[i] = (float)v[i];
+  if (!ReadNumbers(m, instance, "creep", 2, 2, 0, 1e9, &v)) return false;
+  if (!v.empty()) {
+    if (!(v[0] < 1) || !(v[1] > 0)) {
+      mju_warning(
+          "mujoco.string: 'creep' is 'fraction (0..1) time (s, positive)'");
+      return false;
+    }
+    c->creep = v[0];
+    c->creep_time = v[1];
+  }
+  if ((int)c->bridge.size() > StringElement::kMaxBridge) {
+    mju_warning("mujoco.string: at most %d bridge joints",
+                StringElement::kMaxBridge);
+    return false;
+  }
+  if (!ReadNumbers(m, instance, "coupling", 1, StringElement::kMaxBridge, -1e3,
+                   1e3, &c->coupling)) {
+    return false;
+  }
+  if (c->coupling.empty()) c->coupling.assign(c->bridge.size(), 1);
+  if (c->coupling.size() != c->bridge.size()) {
+    mju_warning("mujoco.string: 'coupling' needs one number per bridge joint");
+    return false;
+  }
+  if ((!c->peg.empty() || c->creep > 0) && c->ea <= 0) {
+    mju_warning(
+        "mujoco.string: 'peg' and 'creep' need the axial stiffness 'ea'");
+    return false;
+  }
   return true;
 }
 
@@ -261,8 +315,40 @@ std::unique_ptr<StringElement> StringElement::Create(const mjModel* m,
     }
     fingers.push_back(g);
   }
-  return std::make_unique<StringElement>(c, nut, saddle, pick, fret_actuator,
-                                         std::move(fingers));
+  auto element = std::make_unique<StringElement>(
+      c, nut, saddle, pick, fret_actuator, std::move(fingers));
+  if (!c.peg.empty()) {
+    element->peg_ = mj_name2id(m, mjOBJ_JOINT, c.peg.c_str());
+    if (element->peg_ < 0 || m->jnt_type[element->peg_] != mjJNT_HINGE) {
+      mju_warning("mujoco.string: peg '%s' must name a hinge joint",
+                  c.peg.c_str());
+      return nullptr;
+    }
+  }
+  for (const std::string& name : c.bridge) {
+    int j = mj_name2id(m, mjOBJ_JOINT, name.c_str());
+    if (j < 0 ||
+        (m->jnt_type[j] != mjJNT_SLIDE && m->jnt_type[j] != mjJNT_HINGE)) {
+      mju_warning(
+          "mujoco.string: bridge joint '%s' must name a slide or hinge joint",
+          name.c_str());
+      return nullptr;
+    }
+    element->bridge_.push_back(j);
+  }
+
+  // stretch model: the unstretched length of string in the path, from the
+  // tuning of the open string at qpos0, and the unstretched linear density
+  if (element->Stretches()) {
+    mjtNum p0[3], p1[3];
+    ReferenceSitePos(m, nut, p0);
+    ReferenceSitePos(m, saddle, p1);
+    const mjtNum length = mju_dist3(p0, p1), path = length + c.afterlength;
+    const mjtNum strain = TunedTension(c, length) / c.ea;
+    element->rest_length_ = path / (1 + strain);
+    element->mu_rest_ = c.mu * (1 + strain);
+  }
+  return element;
 }
 
 StringElement::StringElement(const StringConfig& config, int nut, int saddle,
@@ -335,15 +421,15 @@ void StringElement::Resample(mjtNum* state, mjtNum start) {
   const int n = N();
   const mjtNum old = state[kStart];
   for (mjtNum* a : {U(state), Up(state), W(state), Wp(state)}) {
-    auto at = [&](int i) {
-      return i <= 0 ? -a[-i] : (i >= n ? -a[2 * n - i] : a[i]);
+    auto at = [&](int i) {  // odd about the ends (the saddle end may move)
+      return i <= 0 ? -a[-i] : (i >= n ? 2 * a[n] - a[2 * n - i] : a[i]);
     };
     for (int l = 0; l <= n; ++l) {
       mjtNum x =
           start + (1 - start) * l / n;       // fraction of length from the nut
       mjtNum q = (x - old) / (1 - old) * n;  // position on the old grid
       if (q <= 0 || l == n) {
-        scratch_[l] = 0;
+        scratch_[l] = l == n ? a[n] : 0;
         continue;
       }
       int j = std::min((int)q, n - 1);
@@ -376,7 +462,7 @@ void StringElement::SetStep(mjtNum* state, mjtNum k, mjtNum h, mjtNum c2,
          {std::pair(U(state), Up(state)), std::pair(W(state), Wp(state))}) {
       for (int l = 1; l < n; ++l) {
         mjtNum um2 = l >= 2 ? u[l - 2] : -u[l];  // simply supported ghosts
-        mjtNum up2 = l <= n - 2 ? u[l + 2] : -u[l];
+        mjtNum up2 = l <= n - 2 ? u[l + 2] : 2 * u[n] - u[l];
         mjtNum d2 = u[l + 1] - 2 * u[l] + u[l - 1];
         mjtNum d4 = up2 - 4 * u[l + 1] + 6 * u[l] - 4 * u[l - 1] + um2;
         mjtNum acc = (c2 * d2 - kappa2 * d4 / (h * h)) / (h * h);
@@ -519,15 +605,45 @@ void StringElement::StaticLine(const mjModel* m, const mjData* d,
   }
 }
 
-mjtNum StringElement::StaticTension(mjtNum length) const {
-  if (config_.tension > 0) return config_.tension;
-  mjtNum c = 2 * length * config_.pitch;  // wave speed of the tuned open string
-  return config_.mu * c * c;
+void StringElement::GetStatics(const mjModel* m, const mjData* d,
+                               const Frame& f, const mjtNum* state,
+                               Statics* s) const {
+  StaticLine(m, d, f, state[kStart], &s->line);
+  s->bridge = 0;
+  for (int k = 0; k < (int)bridge_.size(); ++k) {
+    const int adr = m->jnt_qposadr[bridge_[k]];
+    s->bridge += config_.coupling[k] * (d->qpos[adr] - m->qpos0[adr]);
+  }
+  if (!Stretches()) {
+    s->tension = TunedTension(config_, f.length);
+    s->mu = config_.mu;
+    s->stretch_length = f.length + config_.afterlength;
+    s->strain = 0;
+    return;
+  }
+
+  // path over the static line, and the string left in it by the peg
+  mjtNum path = config_.afterlength;
+  for (int j = 1; j < s->line.count; ++j) {
+    path += std::hypot(s->line.x[j] - s->line.x[j - 1],
+                       s->line.z[j] - s->line.z[j - 1]);
+  }
+  mjtNum rest = rest_length_;
+  if (peg_ >= 0) {
+    const int adr = m->jnt_qposadr[peg_];
+    rest -= config_.post_radius * (d->qpos[adr] - m->qpos0[adr]) / config_.gear;
+  }
+  rest = std::max(rest, (mjtNum)1e-3 * rest_length_);
+  s->strain = path / rest - 1;
+  s->tension = std::max(
+      (mjtNum)0, config_.ea * (s->strain - config_.creep * state[kCreep]));
+  s->mu = mu_rest_ * rest / path;
+  s->stretch_length = rest;
 }
 
-mjtNum StringElement::Tension(const mjtNum* state, mjtNum length) const {
-  mjtNum t0 = StaticTension(length);
-  if (config_.ea <= 0) return t0;
+mjtNum StringElement::Tension(const Statics& s, const mjtNum* state,
+                              mjtNum length) const {
+  if (config_.ea <= 0) return s.tension;
   const mjtNum* u = U(state);
   const mjtNum* w = W(state);
   mjtNum sum = 0;
@@ -535,9 +651,10 @@ mjtNum StringElement::Tension(const mjtNum* state, mjtNum length) const {
     mjtNum du = u[l + 1] - u[l], dw = w[l + 1] - w[l];
     sum += du * du + dw * dw;
   }
-  // T0 + EA/(2L) * integral of slope^2 over the speaking part (h = Ls/N)
+  // T0 + EA/(2l) * integral of slope^2 over the speaking part (h = Ls/N), with
+  // the extra stretch shared by the whole string l
   mjtNum speaking = length * (1 - state[kStart]);
-  return t0 + config_.ea * N() * sum / (2 * length * speaking);
+  return s.tension + config_.ea * N() * sum / (2 * s.stretch_length * speaking);
 }
 
 void StringElement::Advance(const mjModel* m, mjData* d, int instance) {
@@ -545,9 +662,7 @@ void StringElement::Advance(const mjModel* m, mjData* d, int instance) {
   Frame f;
   if (!GetFrame(m, d, &f)) return;
   const int n = N();
-  const mjtNum length = f.length, mu = config_.mu;
-  const mjtNum t0 = StaticTension(length);
-  if (t0 <= 0) return;
+  const mjtNum length = f.length;
 
   // move the domain to the current fret: the highest of the fret actuator's
   // and the fingers'
@@ -560,11 +675,23 @@ void StringElement::Advance(const mjModel* m, mjData* d, int instance) {
   const mjtNum h = length * (1 - start) / n;
 
   // static line under the dynamic part (pressed onto the crown, or kinked by
-  // fingers that touch an open string)
+  // fingers that touch an open string), tension, density and saddle motion
+  Statics st;
+  GetStatics(m, d, f, state, &st);
+  const mjtNum dt = m->opt.timestep;
+  if (config_.creep > 0) {  // the creep strain relaxes toward the strain
+    state[kCreep] +=
+        (st.strain - state[kCreep]) * (1 - std::exp(-dt / config_.creep_time));
+  }
+  const mjtNum mu = st.mu, t0 = st.tension;
+  const mjtNum bridge0 = state[kBridge], bridge1 = st.bridge;
+  state[kBridge] = bridge1;
+  if (t0 <= 0) {  // slack: it hangs still and the pick passes through
+    mju_zero(state + kPickForce, 3);
+    return;
+  }
   if (!fingers_.empty() || config_.action1 > 0 || config_.action12 > 0) {
-    Line line;
-    StaticLine(m, d, f, start, &line);
-    for (int l = 0; l <= n; ++l) line_w_[l] = line.At(x0 + l * h);
+    for (int l = 0; l <= n; ++l) line_w_[l] = st.line.At(x0 + l * h);
   } else {
     std::fill(line_w_.begin(), line_w_.end(), 0);
   }
@@ -603,10 +730,10 @@ void StringElement::Advance(const mjModel* m, mjData* d, int instance) {
   mjtNum kmax = MaxStableStep(h, 1.1 * t0 / mu, kappa2, sigma1);
   if (pick_ >= 0) kmax /= 1.15;
   if (config_.min_rate > 0) kmax = std::min(kmax, 1 / config_.min_rate);
-  const mjtNum dt = m->opt.timestep;
   const int nsub = std::max(1, (int)std::ceil(dt / kmax - 1e-9));
   const mjtNum k = dt / nsub;
-  SetStep(state, k, h, Tension(state, length) / mu, kappa2);
+  W(state)[n] = bridge0;  // the saddle end follows the bridge
+  SetStep(state, k, h, Tension(st, state, length) / mu, kappa2);
 
   const mjtNum kc = 0.5 * node_mass / (k * k);  // penalty stiffness per node
   const mjtNum gamma = k * k / (mu * h * h);    // tension to grid units
@@ -614,7 +741,7 @@ void StringElement::Advance(const mjModel* m, mjData* d, int instance) {
   const mjtNum mu2 = kappa2 * k * k / (h * h * h * h);
   const mjtNum s0k = sigma0 * k;
   const mjtNum s1 = 2 * sigma1 * k / (h * h);
-  const mjtNum beta = config_.ea / (2 * length * h);
+  const mjtNum beta = config_.ea / (2 * st.stretch_length * h);
   const mjtNum force_scale = k * k / node_mass;
   mjtNum pick_fy = 0, pick_fz = 0, pick_point[3] = {0, 0, 0}, pick_weight = 0;
 
@@ -677,7 +804,7 @@ void StringElement::Advance(const mjModel* m, mjData* d, int instance) {
       };
       update(1, -u[1], u[3]);  // simply supported ghosts
       for (int l = 2; l <= n - 2; ++l) update(l, u[l - 2], u[l + 2]);
-      update(n - 1, u[n - 3], -u[n - 1]);
+      update(n - 1, u[n - 3], 2 * u[n] - u[n - 1]);
       if (beta > 0) {
         vv += mju_dot(lap + 1, lap + 1, n - 1);
         vr += mju_dot(lap + 1, next + 1, n - 1);
@@ -698,7 +825,8 @@ void StringElement::Advance(const mjModel* m, mjData* d, int instance) {
       for (int l = 1; l < n; ++l) {
         next[l] = scale * (next[l] + gamma * extra * lap[l]);
       }
-      next[0] = next[n] = 0;
+      next[0] = 0;
+      next[n] = p ? bridge0 + (bridge1 - bridge0) * (sub + 1) / nsub : 0;
       mju_copy(pols[p][1], u, n + 1);
       mju_copy(u, next, n + 1);
     }
@@ -728,12 +856,13 @@ void StringElement::ComputePassive(const mjModel* m, mjData* d,
   const int n = N();
   const mjtNum start = state[kStart];
   const mjtNum x0 = start * f.length, h = f.length * (1 - start) / n;
-  const mjtNum tension = Tension(state, f.length);
+  Statics st;
+  GetStatics(m, d, f, state, &st);
+  const mjtNum tension = Tension(st, state, f.length);
   const mjtNum* u = U(state);
   const mjtNum* w = W(state);
   const mjtNum zero[3] = {0, 0, 0};
-  Line line;
-  StaticLine(m, d, f, start, &line);
+  const Line& line = st.line;
   auto world = [&](mjtNum x, mjtNum y, mjtNum z, mjtNum out[3]) {
     for (int i = 0; i < 3; ++i) {
       out[i] = f.p0[i] + x * f.axis[i] + y * f.ey[i] + z * f.ez[i];
@@ -746,6 +875,7 @@ void StringElement::ComputePassive(const mjModel* m, mjData* d,
   // vibrating part are pulled toward their neighboring nodes
   mjtNum pts[kMaxFingers + 3][3], first[3], last[3];
   for (int j = 0; j < line.count; ++j) world(line.x[j], 0, line.z[j], pts[j]);
+  mju_addToScl3(pts[line.count - 1], f.ez, w[n]);  // saddle on the bridge
   world(x0 + h, u[1], w[1] + line.At(x0 + h), first);
   world(f.length - h, u[n - 1], w[n - 1] + line.At(f.length - h), last);
   for (int j = 0; j < line.count; ++j) {
@@ -764,10 +894,22 @@ void StringElement::ComputePassive(const mjModel* m, mjData* d,
       if (j > 0) pull(pts[j - 1]);
       pull(pts[j + 1]);
     }
+    if (j == line.count - 1 && !bridge_.empty()) {
+      // the part along e_z drives the bridge joints
+      const mjtNum fz = mju_dot3(force, f.ez);
+      for (int k = 0; k < (int)bridge_.size(); ++k) {
+        d->qfrc_passive[m->jnt_dofadr[bridge_[k]]] += config_.coupling[k] * fz;
+      }
+      mju_addToScl3(force, f.ez, -fz);
+    }
     int body = line.geom[j] >= 0     ? m->geom_bodyid[line.geom[j]]
                : j == line.count - 1 ? m->site_bodyid[saddle_]
                                      : m->site_bodyid[nut_];
     mj_applyFT(m, d, force, zero, pts[j], body, d->qfrc_passive);
+  }
+  if (peg_ >= 0) {  // the string pulls the peg back toward unwinding
+    d->qfrc_passive[m->jnt_dofadr[peg_]] -=
+        tension * config_.post_radius / config_.gear;
   }
   if (pick_ >= 0) {
     mj_applyFT(m, d, state + kPickForce, zero, state + kPickPoint,
@@ -788,8 +930,15 @@ void StringElement::ComputeSensor(const mjModel* m, mjData* d,
       continue;
     }
     const mjtNum start = state[kStart];
-    const mjtNum tension = Tension(state, f.length);
+    Statics st;
+    GetStatics(m, d, f, state, &st);
+    const mjtNum tension = Tension(st, state, f.length);
     const mjtNum speaking = f.length * (1 - start);
+    if (tension <= 0) {  // slack: no pitch
+      mju_zero(out, kNumSensorData);
+      out[0] = speaking;
+      continue;
+    }
     const mjtNum b = mjPI * mjPI * config_.ei / (tension * speaking * speaking);
 
     // probe at a fixed distance from the saddle; 0 if it is on the nut side of
@@ -801,11 +950,17 @@ void StringElement::ComputeSensor(const mjModel* m, mjData* d,
       const mjtNum a = x - j;
       deflection = (1 - a) * U(state)[j] + a * U(state)[j + 1];
     }
+    // pull of the string on the saddle along e_z, toward its last node
+    const int n = N();
+    const mjtNum h = speaking / n, xl = f.length - h;
+    const mjtNum dz = W(state)[n - 1] + st.line.At(xl) - W(state)[n];
+    const mjtNum dy = U(state)[n - 1];
     out[0] = speaking;  // m
     out[1] = tension;   // N
-    out[2] = std::sqrt(tension / config_.mu) / (2 * speaking) *
-             std::sqrt(1 + b);  // Hz
-    out[3] = deflection;        // m, along e_y
+    out[2] =
+        std::sqrt(tension / st.mu) / (2 * speaking) * std::sqrt(1 + b);  // Hz
+    out[3] = deflection;  // m, along e_y
+    out[4] = tension * dz / std::sqrt(h * h + dy * dy + dz * dz);  // N
   }
 }
 
