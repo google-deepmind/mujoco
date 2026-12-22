@@ -430,7 +430,8 @@ MJWarp falls back to solving each world as a single Newton or CG problem when an
 requires Newton (:func:`mjw.put_model <mujoco_warp.put_model>` raises ``ValueError`` otherwise); when a sleeping Newton
 model takes the fallback path, sleeping DoFs are held at rest:
 
-- :ref:`mjDSBL_ISLAND <mjtDisablebit>` is set, ``njmax == 0``, ``ntree == 0``, or ``nv > 256``.
+- :ref:`mjDSBL_ISLAND <mjtDisablebit>` is set, ``njmax == 0``, ``ntree == 0``, ``nv > 256``, or any kinematic tree has
+  more than 48 DoFs.
 - Sleeping is disabled and either ``nv <= 48`` (the single-tile Hessian limit) or ``ntree <= 1``.
 - The model uses a non-Newton solver, a dense constraint Jacobian (``jacobian="auto"`` selects sparse for ``nv > 32``),
   flexes (``nflex > 0``), :ref:`capstan friction <CCapstan>` (``ncap > 0``), ``integrator="discrete"``, actuators with
