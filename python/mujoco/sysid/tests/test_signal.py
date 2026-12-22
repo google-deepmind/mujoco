@@ -877,13 +877,14 @@ def test_signal_transform_mapping_edge_cases_and_shared_weights():
   )
   np.testing.assert_allclose(res_sub, 3.0)
 
-  # Enabled sensors absent from the measured data are named up front, unless
-  # return_pred_all skips the slicing.
+  # Reporting more signals still requires the same fitted residual.
   transform = SignalTransform(normalize=False)
   transform.enable_sensors(["s1", "s2"])
-  with pytest.raises(ValueError, match=r"measured data: \['s2'\]"):
-    transform.apply(ParameterDict(), pred_ok, meas_sub, model, False)
-  transform.apply(ParameterDict(), pred_ok, meas_sub, model, True)
+  for return_pred_all in (False, True):
+    with pytest.raises(ValueError, match=r"measured data: \['s2'\]"):
+      transform.apply(
+          ParameterDict(), pred_ok, meas_sub, model, return_pred_all
+      )
 
   # Measured-only mapping (predicted.signal_mapping=None) raises ValueError.
   pred_unmapped = timeseries.TimeSeries(times, np.zeros((4, 1)))
