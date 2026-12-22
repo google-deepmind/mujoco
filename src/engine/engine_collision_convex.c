@@ -1261,51 +1261,123 @@ static inline void sub3f(mjtNum res[3], const float* a, const float* b) {
   res[2] = (mjtNum)a[2] - (mjtNum)b[2];
 }
 
-// compute area of a quadrilateral (helper for hull4f)
-static inline mjtNum area4f(const float* hull, const int* idx, int a, int b, int c, int d) {
-  mjtNum ca[3], db[3], cross[3];
-  sub3f(ca, hull + 3*idx[a], hull + 3*idx[c]);
-  sub3f(db, hull + 3*idx[b], hull + 3*idx[d]);
-  mji_cross(cross, ca, db);
-  return mju_norm3(cross)/2;
+
+// return whether a mesh polygon vertex lies within plane margin and not above mesh center
+static inline int planeVertValid(const float* vert, int vi, const mjtNum local_n[3], mjtNum limit) {
+  const float* v = vert + 3*vi;
+  return local_n[0]*(mjtNum)v[0] + local_n[1]*(mjtNum)v[1] + local_n[2]*(mjtNum)v[2] <= limit;
 }
 
 
-// prune a convex hull to a maximum area quadrilateral using an anchor vertex
-// returns number of vertices in the pruned hull
-static inline int hull4f(int res[4], const float* hull, const int* idx, int nhull, int a) {
-  int b = (a + 1) % nhull, c = (a + 2) % nhull, d = (a + 3) % nhull;
-  res[0] = a, res[1] = b, res[2] = c, res[3] = d;
+// return next step >= start in [start, nhull) whose vertex satisfies planeVertValid, or nhull
+static inline int nextPlaneVert(const float* vert, const int* idx, int nhull, int a, int start,
+                                const mjtNum local_n[3], mjtNum limit) {
+  for (int s = start; s < nhull; s++) {
+    int vi = idx[(a + s) % nhull];
+    if (planeVertValid(vert, vi, local_n, limit)) {
+      return s;
+    }
+  }
+  return nhull;
+}
+
+
+// compute squared magnitude of twice the triangle area (ac x (vp - va)) for float vertices
+static inline mjtNum triCross2f(const mjtNum ac[3], const float* va, const float* vp) {
+  mjtNum diff[3], cr[3];
+  sub3f(diff, vp, va);
+  mji_cross(cr, ac, diff);
+  return mju_dot3(cr, cr);
+}
+
+
+// prune valid vertices of a convex polygon to a maximum-area quadrilateral using anchor a
+// returns number of vertices kept in res (res[0] == a)
+static inline int hull4f(int res[4], const float* hull, const int* idx, int nhull, int a,
+                         const mjtNum local_n[3], mjtNum limit) {
+  res[0] = a;
   if (nhull <= 4) {
+    for (int i = 1; i < nhull; i++) {
+      res[i] = (a + i) % nhull;
+    }
     return nhull;
   }
-  mjtNum m = area4f(hull, idx, a, b, c, d), m_next;
-  while (1) {
-    int d_next = (d + 1) % nhull;
-    m_next = area4f(hull, idx, a, b, c, d_next);
-    if (m_next <= m) {
-      break;
-    }
-    d = d_next, m = m_next;
-    res[0] = a, res[1] = b, res[2] = c, res[3] = d;
-    while (1) {
-      int c_next = (c + 1) % nhull;
-      m_next = area4f(hull, idx, a, b, c_next, d);
-      if (m_next <= m) {
+
+  int steps[4];
+  int n = 1;
+  for (int s = 1; s < nhull; s++) {
+    int k = (a + s) % nhull;
+    if (planeVertValid(hull, idx[k], local_n, limit)) {
+      steps[n - 1] = s;
+      if (n < 4) {
+        res[n] = k;
+      }
+      n++;
+      if (n == 5) {
         break;
       }
-      c = c_next, m = m_next;
-      res[0] = a, res[1] = b, res[2] = c, res[3] = d;
     }
-    while (1) {
-      int b_next = (b + 1) % nhull;
-      m_next = area4f(hull, idx, a, b_next, c, d);
-      if (m_next <= m) {
+  }
+  if (n <= 4) {
+    return n;
+  }
+
+  // exact O(nhull) two-pointer sweep over valid vertices anchored at a
+  const float* va = hull + 3*idx[a];
+  int sb = steps[0];
+  int sb_next = steps[1];
+  int sc = sb_next;
+  int sd = steps[2];
+  int sd_next = steps[3];
+  mjtNum best = -1;
+  while (sc < nhull) {
+    if (sd <= sc) {
+      sd = sd_next;
+      if (sd >= nhull) {
         break;
       }
-      b = b_next, m = m_next;
+      sd_next = nextPlaneVert(hull, idx, nhull, a, sd + 1, local_n, limit);
+    }
+    int c = (a + sc) % nhull;
+    mjtNum ac[3];
+    sub3f(ac, hull + 3*idx[c], va);
+    if (mju_dot3(ac, ac) == 0) {
+      sc = nextPlaneVert(hull, idx, nhull, a, sc + 1, local_n, limit);
+      continue;
+    }
+
+    mjtNum bb = triCross2f(ac, va, hull + 3*idx[(a + sb) % nhull]);
+    while (sb_next < sc) {
+      mjtNum bn = triCross2f(ac, va, hull + 3*idx[(a + sb_next) % nhull]);
+      if (bn < bb) {
+        break;
+      }
+      sb = sb_next;
+      bb = bn;
+      sb_next = nextPlaneVert(hull, idx, nhull, a, sb + 1, local_n, limit);
+    }
+    mjtNum dd = triCross2f(ac, va, hull + 3*idx[(a + sd) % nhull]);
+    while (sd_next < nhull) {
+      mjtNum dn = triCross2f(ac, va, hull + 3*idx[(a + sd_next) % nhull]);
+      if (dn < dd) {
+        break;
+      }
+      sd = sd_next;
+      dd = dn;
+      sd_next = nextPlaneVert(hull, idx, nhull, a, sd + 1, local_n, limit);
+    }
+
+    int b = (a + sb) % nhull;
+    int d = (a + sd) % nhull;
+    mjtNum bd[3], cr[3];
+    sub3f(bd, hull + 3*idx[d], hull + 3*idx[b]);
+    mji_cross(cr, ac, bd);
+    mjtNum area2 = mju_dot3(cr, cr);
+    if (area2 > best) {
+      best = area2;
       res[0] = a, res[1] = b, res[2] = c, res[3] = d;
     }
+    sc = nextPlaneVert(hull, idx, nhull, a, sc + 1, local_n, limit);
   }
   return 4;
 }
@@ -1387,9 +1459,16 @@ int mjc_PlaneConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int 
     }
   }
 
-  // prune to 4 supporting vertices if face has more than 4
+  // local height bound combining plane margin (offset + d <= margin) and mesh-center test (d <= 0)
+  mjtNum limit = 0;
+  if (face_vertnum > 4) {
+    mju_sub3(diff, pos2, pos1);
+    limit = mju_min(margin - mju_dot3(normal, diff), 0);
+  }
+
+  // filter to valid vertices and prune to 4 supporting contacts
   int ncon = 1, indices[4];
-  int n = hull4f(indices, vertdata, face_polyvert, face_vertnum, a);
+  int n = hull4f(indices, vertdata, face_polyvert, face_vertnum, a, local_normal, limit);
 
   // add supporting face vertices (skip the anchor vertex)
   for (int i = 1; i < n; i++) {
