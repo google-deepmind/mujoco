@@ -535,6 +535,32 @@ TEST_F(StringElementTest, TunerFeelsTheTension) {
               MjNear(torque, 1e-9, 1e-4 * std::abs(torque)));
 }
 
+TEST_F(StringElementTest, FrictionHoldsTheTunerUntilAHandTurnsIt) {
+  // no actuator: the friction of the gears alone balances the string's pull
+  constexpr char kFreeKnob[] = R"(
+    <body>
+      <joint name="knob" type="hinge" axis="0 1 0" damping="0.01"
+             armature="1e-3" frictionloss="0.06"
+             solimpfriction="0.9999 0.9999 0.001"/>
+      <geom size="0.01" mass="0.005" contype="0" conaffinity="0"/>
+    </body>)";
+  auto [m, d] = Load(StringXml(TunerConfig(), 1e-4, kFreeKnob));
+  ASSERT_THAT(m.get(), NotNull());
+  while (d->time < 0.5) mj_step(m.get(), d.get());
+  EXPECT_LT(std::abs(d->qpos[0]), 1e-3) << "let go, the knob stays";
+
+  d->qfrc_applied[0] = 0.12;  // N m, about what two fingertips apply
+  while (d->time < 0.6) mj_step(m.get(), d.get());
+  const double turned = d->qpos[0];
+  EXPECT_GT(turned, 0.1);
+  const double pitch = d->sensordata[2];
+  EXPECT_GT(pitch, kPitch);
+
+  d->qfrc_applied[0] = 0;
+  while (d->time < 1.1) mj_step(m.get(), d.get());
+  EXPECT_THAT(d->qpos[0], MjNear(turned, 0.05, 0.05)) << "and stays tuned";
+}
+
 TEST_F(StringElementTest, SlackStringIsFiniteAndSilent) {
   auto [m, d] = Load(StringXml(TunerConfig(), 1e-4, kKnob));
   ASSERT_THAT(m.get(), NotNull());

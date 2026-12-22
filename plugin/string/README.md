@@ -159,8 +159,10 @@ follows from how far it is stretched:
 
 ```xml
 <body name="tuner" pos="-0.05 0.05 0">
-  <joint name="A2 tuner" type="hinge" axis="0 1 0" damping="0.15" armature="1e-4"/>
-  <geom type="ellipsoid" size="0.010 0.007 0.004" mass="0.005"/>
+  <!-- the friction of the gears holds the knob; without it the string unwinds -->
+  <joint name="A2 tuner" type="hinge" axis="0 1 0" damping="0.01" armature="1e-3"
+         frictionloss="0.06" solimpfriction="0.9999 0.9999 0.001"/>
+  <geom name="A2 knob" type="box" size="0.009 0.007 0.003" mass="0.005"/>
 </body>
 ...
 <!-- in the instance: ea is required, as it says how hard the string is to stretch -->
@@ -170,21 +172,44 @@ follows from how far it is stretched:
 <config key="postradius" value="0.003"/>
 <config key="afterlength" value="0.12"/>
 ...
-<!-- holds the knob, as the worm gear of a real tuner does; without it the string unwinds -->
-<position joint="A2 tuner" kp="50" ctrlrange="-40 12"/>
+<!-- optional: a motor that turns the knob to an angle -->
+<position joint="A2 tuner" kp="50" dampratio="1" ctrlrange="-40 12" group="1"/>
 ```
 
 The string is in tune at the joint's reference position. From there, as on a real guitar:
 
 - **Turning the knob** changes the pitch. The A string of `acoustic.xml` goes up by a semitone in about
-  SEMI° of knob. Turned far enough down, the string goes slack: its tension and frequency
-  read 0.
+  135° of knob. Turned far enough down, the string goes slack: its tension and frequency read 0.
 - **The knob feels the string**: the tension pulls it back with the torque $T r / \text{gear}$.
 - **Fretted notes are a little sharp**, because pressing the string down to the fret stretches it: with
   0.5 mm of `action` at the first fret and 2.4 mm at the twelfth, by 1 to 4 cents.
 - **New strings go flat**: with `creep="0.02 60"`, a string slowly gives up 2 % of its stretch, with a
   time constant of 60 s. It starts new at every reset. Tune it up again and it holds better.
 - **Retuning while it rings** bends the note.
+
+### Tuning it with a robot
+
+The knobs of `acoustic.xml` can be turned in two ways:
+
+| | How | Use it for |
+|---|---|---|
+| **Motors** (default) | set the control of `"A2 tuner"` to an angle | tuning from a script |
+| **By hand** | switch the motors off, then grip a knob and turn it | robots |
+
+The motors are actuator group 1, so one line hands the knobs over:
+
+```python
+model.opt.disableactuator = 1 << 1  # or in XML: <option actuatorgroupdisable="1"/>
+```
+
+Friction then holds each knob where it is left. The solid parts of the guitar and its knobs collide with geoms
+of `contype` 1, the default, so a robot attached to the model needs no further setup. Turning a knob takes a
+torque of 0.06 N m of friction, plus or minus up to 0.03 N m from the string. A parallel gripper does it with 3 N per
+finger on the two flat faces.
+
+To tune by ear, listen to the body, and match several harmonics at once rather than the fundamental alone. A
+resonance close by pulls a single partial: the fundamental of the G string of `acoustic.xml`, next to the resonance
+at 192 Hz, sounds 27 cents sharp while its harmonics are in tune.
 
 ## Body resonance
 

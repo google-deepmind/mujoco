@@ -144,11 +144,11 @@
   <worldbody>
     <light pos="0.5 -0.3 0.7" dir="0 0.3 -0.7"/>
     <light pos="0 -0.3 0.6" dir="0 0.4 -0.7" diffuse="0.5 0.5 0.5"/>
-    <geom name="fretboard" type="box" size="0.24 0.028 0.003" pos="0.235 0 -0.003" rgba="0.22 0.12 0.07 1"/>
-    <geom name="top" type="cylinder" size="0.17 0.002" pos="0.62 0 -0.008" rgba="0.74 0.57 0.36 1"/>
+    <geom name="fretboard" type="box" size="0.24 0.028 0.003" conaffinity="1" pos="0.235 0 -0.003" rgba="0.22 0.12 0.07 1"/>
+    <geom name="top" type="cylinder" size="0.17 0.002" conaffinity="1" pos="0.62 0 -0.008" rgba="0.74 0.57 0.36 1"/>
     <geom name="soundhole" type="cylinder" size="0.044 0.0005" pos="0.50 0 -0.0055" rgba="0.02 0.02 0.02 1"/>
-    <geom name="saddle" type="box" size="0.0015 0.036 0.006" pos="0.648 0 -0.0015" rgba="0.93 0.91 0.84 1"/>
-    <geom name="headstock" type="box" size="0.085 0.038 0.007" pos="-0.088 0 -0.010" rgba="0.42 0.2 0.09 1"/>
+    <geom name="saddle" type="box" size="0.0015 0.036 0.006" conaffinity="1" pos="0.648 0 -0.0015" rgba="0.93 0.91 0.84 1"/>
+    <geom name="headstock" type="box" size="0.085 0.038 0.007" conaffinity="1" pos="-0.088 0 -0.010" rgba="0.42 0.2 0.09 1"/>
     <geom name="nut" type="box" size="0.003 0.029 0.0025" pos="0 0 0.002" rgba="0.93 0.91 0.84 1"/>
     <geom name="fret1" type="box" size="0.0006 0.0285 0.0006" pos="0.0363694 0 0.0006" rgba="0.8 0.8 0.78 1"/>
     <geom name="fret2" type="box" size="0.0006 0.0285 0.0006" pos="0.0706976 0 0.0006" rgba="0.8 0.8 0.78 1"/>
@@ -200,35 +200,37 @@
       <joint name="air" type="slide" axis="0 0 1" damping="0.0119557"/>
       <inertial pos="0 0 0" mass="0.000656869" diaginertia="1e-7 1e-7 1e-7"/>
     </body>
-    <!-- tuners: turning a knob winds its string onto the post through a 14:1 worm gear -->
+    <!-- tuners: turning a knob winds its string onto the post through a 14:1 worm gear, whose
+         friction holds it when let go. A robot can grip a knob and turn it: the guitar collides
+         with geoms of contype 1, not with itself. -->
     <body name="E2 tuner" pos="-0.04 -0.052 -0.006">
-      <joint name="E2 tuner" type="hinge" axis="0 1 0" damping="0.15" armature="1e-4"/>
-      <geom type="ellipsoid" size="0.010 0.007 0.004" mass="0.005" rgba="0.93 0.91 0.84 1"/>
+      <joint name="E2 tuner" type="hinge" axis="0 1 0" damping="0.01" armature="1e-3" frictionloss="0.06" solimpfriction="0.9999 0.9999 0.001"/>
+      <geom name="E2 knob" type="box" size="0.009 0.007 0.003" conaffinity="1" mass="0.005" rgba="0.93 0.91 0.84 1"/>
       <geom type="cylinder" size="0.002 0.008" pos="0 0.012 0" euler="90 0 0" mass="0.002" rgba="0.8 0.8 0.78 1"/>
     </body>
     <body name="A2 tuner" pos="-0.085 -0.052 -0.006">
-      <joint name="A2 tuner" type="hinge" axis="0 1 0" damping="0.15" armature="1e-4"/>
-      <geom type="ellipsoid" size="0.010 0.007 0.004" mass="0.005" rgba="0.93 0.91 0.84 1"/>
+      <joint name="A2 tuner" type="hinge" axis="0 1 0" damping="0.01" armature="1e-3" frictionloss="0.06" solimpfriction="0.9999 0.9999 0.001"/>
+      <geom name="A2 knob" type="box" size="0.009 0.007 0.003" conaffinity="1" mass="0.005" rgba="0.93 0.91 0.84 1"/>
       <geom type="cylinder" size="0.002 0.008" pos="0 0.012 0" euler="90 0 0" mass="0.002" rgba="0.8 0.8 0.78 1"/>
     </body>
     <body name="D3 tuner" pos="-0.13 -0.052 -0.006">
-      <joint name="D3 tuner" type="hinge" axis="0 1 0" damping="0.15" armature="1e-4"/>
-      <geom type="ellipsoid" size="0.010 0.007 0.004" mass="0.005" rgba="0.93 0.91 0.84 1"/>
+      <joint name="D3 tuner" type="hinge" axis="0 1 0" damping="0.01" armature="1e-3" frictionloss="0.06" solimpfriction="0.9999 0.9999 0.001"/>
+      <geom name="D3 knob" type="box" size="0.009 0.007 0.003" conaffinity="1" mass="0.005" rgba="0.93 0.91 0.84 1"/>
       <geom type="cylinder" size="0.002 0.008" pos="0 0.012 0" euler="90 0 0" mass="0.002" rgba="0.8 0.8 0.78 1"/>
     </body>
     <body name="G3 tuner" pos="-0.13 0.052 -0.006">
-      <joint name="G3 tuner" type="hinge" axis="0 1 0" damping="0.15" armature="1e-4"/>
-      <geom type="ellipsoid" size="0.010 0.007 0.004" mass="0.005" rgba="0.93 0.91 0.84 1"/>
+      <joint name="G3 tuner" type="hinge" axis="0 1 0" damping="0.01" armature="1e-3" frictionloss="0.06" solimpfriction="0.9999 0.9999 0.001"/>
+      <geom name="G3 knob" type="box" size="0.009 0.007 0.003" conaffinity="1" mass="0.005" rgba="0.93 0.91 0.84 1"/>
       <geom type="cylinder" size="0.002 0.008" pos="0 -0.012 0" euler="90 0 0" mass="0.002" rgba="0.8 0.8 0.78 1"/>
     </body>
     <body name="B3 tuner" pos="-0.085 0.052 -0.006">
-      <joint name="B3 tuner" type="hinge" axis="0 1 0" damping="0.15" armature="1e-4"/>
-      <geom type="ellipsoid" size="0.010 0.007 0.004" mass="0.005" rgba="0.93 0.91 0.84 1"/>
+      <joint name="B3 tuner" type="hinge" axis="0 1 0" damping="0.01" armature="1e-3" frictionloss="0.06" solimpfriction="0.9999 0.9999 0.001"/>
+      <geom name="B3 knob" type="box" size="0.009 0.007 0.003" conaffinity="1" mass="0.005" rgba="0.93 0.91 0.84 1"/>
       <geom type="cylinder" size="0.002 0.008" pos="0 -0.012 0" euler="90 0 0" mass="0.002" rgba="0.8 0.8 0.78 1"/>
     </body>
     <body name="E4 tuner" pos="-0.04 0.052 -0.006">
-      <joint name="E4 tuner" type="hinge" axis="0 1 0" damping="0.15" armature="1e-4"/>
-      <geom type="ellipsoid" size="0.010 0.007 0.004" mass="0.005" rgba="0.93 0.91 0.84 1"/>
+      <joint name="E4 tuner" type="hinge" axis="0 1 0" damping="0.01" armature="1e-3" frictionloss="0.06" solimpfriction="0.9999 0.9999 0.001"/>
+      <geom name="E4 knob" type="box" size="0.009 0.007 0.003" conaffinity="1" mass="0.005" rgba="0.93 0.91 0.84 1"/>
       <geom type="cylinder" size="0.002 0.008" pos="0 -0.012 0" euler="90 0 0" mass="0.002" rgba="0.8 0.8 0.78 1"/>
     </body>
     <!-- pick: strum (y), lift (z) and tilt (about x, at its tip); tilt 0 leans into a downstroke -->
@@ -260,13 +262,14 @@
     <general name="G3 fret" site="G3_saddle" gainprm="0" biasprm="0 0 0" ctrlrange="0 12"/>
     <general name="B3 fret" site="B3_saddle" gainprm="0" biasprm="0 0 0" ctrlrange="0 12"/>
     <general name="E4 fret" site="E4_saddle" gainprm="0" biasprm="0 0 0" ctrlrange="0 12"/>
-    <!-- tuner knobs, radians: 0 is in tune; positive tightens the string -->
-    <position name="E2 tuner" joint="E2 tuner" kp="50" ctrlrange="-40 12"/>
-    <position name="A2 tuner" joint="A2 tuner" kp="50" ctrlrange="-40 12"/>
-    <position name="D3 tuner" joint="D3 tuner" kp="50" ctrlrange="-40 12"/>
-    <position name="G3 tuner" joint="G3 tuner" kp="50" ctrlrange="-40 12"/>
-    <position name="B3 tuner" joint="B3 tuner" kp="50" ctrlrange="-40 12"/>
-    <position name="E4 tuner" joint="E4 tuner" kp="50" ctrlrange="-40 12"/>
+    <!-- tuner knobs, radians: 0 is in tune; positive tightens the string.
+         To turn them by hand, disable group 1: <option actuatorgroupdisable="1"/> -->
+    <position name="E2 tuner" joint="E2 tuner" kp="50" dampratio="1" ctrlrange="-40 12" group="1"/>
+    <position name="A2 tuner" joint="A2 tuner" kp="50" dampratio="1" ctrlrange="-40 12" group="1"/>
+    <position name="D3 tuner" joint="D3 tuner" kp="50" dampratio="1" ctrlrange="-40 12" group="1"/>
+    <position name="G3 tuner" joint="G3 tuner" kp="50" dampratio="1" ctrlrange="-40 12" group="1"/>
+    <position name="B3 tuner" joint="B3 tuner" kp="50" dampratio="1" ctrlrange="-40 12" group="1"/>
+    <position name="E4 tuner" joint="E4 tuner" kp="50" dampratio="1" ctrlrange="-40 12" group="1"/>
   </actuator>
 
   <sensor>
