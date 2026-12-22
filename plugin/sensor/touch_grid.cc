@@ -182,7 +182,8 @@ TouchGrid* TouchGrid::Create(const mjModel* m, mjData* d, int instance) {
     int nchannel = static_cast<int>(nchannel_d);
 
     // size
-    std::vector<mjtNum> size_num;
+    // INT_MAX rounds up in single precision. Validate dimensions in double.
+    std::vector<double> size_num;
     std::string size_str = std::string(mj_getPluginConfig(m, instance, "size"));
     ReadVector(size_num, size_str.c_str());
     if (size_num.size() != 2) {
@@ -528,7 +529,7 @@ void TouchGrid::RegisterPlugin() {
       return 0;
     }
     int nchannel = static_cast<int>(nchannel_d);
-    std::vector<mjtNum> size;
+    std::vector<double> size;
     std::string size_str = std::string(mj_getPluginConfig(m, instance, "size"));
     ReadVector(size, size_str.c_str());
     constexpr int kMaxInt = std::numeric_limits<int>::max();
