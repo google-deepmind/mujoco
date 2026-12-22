@@ -1,0 +1,49 @@
+# Copyright 2026 DeepMind Technologies Limited
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+build --incompatible_strict_action_env
+
+# Optional optimization presets matching CMake/PyPI release settings. Kept
+# opt-in so default CI/dev builds stay fast and cross-toolchain portable.
+#
+# AVX (-mavx / /arch:AVX) is enabled by default on x86_64 via :enable_avx.
+# Disable on pre-AVX CPUs with --//:enable_avx=false (or
+# --@mujoco//:enable_avx=false from a downstream module).
+#
+# Production builds:
+#   Clang + LLD (Linux):  bazel build --config=release --config=thin_lto_lld //...
+#   Apple Clang (macOS):  bazel build --config=release --config=thin_lto //...
+#   GCC (Linux):          bazel build --config=release --config=lto //...
+build:release --compilation_mode=opt
+build:release --copt=-O3
+
+# Clang ThinLTO (saves ~12% static / ~15% shared step time vs non-LTO).
+# For custom LLVM toolchains that expose the native Bazel thin_lto feature,
+# pass --features=thin_lto directly instead of -flto=thin flags.
+build:thin_lto --copt=-flto=thin
+build:thin_lto --linkopt=-flto=thin
+build:thin_lto_lld --config=thin_lto
+build:thin_lto_lld --linkopt=-fuse-ld=lld
+
+# GCC LTO. Disable semantic interposition for C so LTO/IPA can inline and
+# specialize internal default-visibility calls when compiling PIC/shared
+# libraries (C++ omitted due to a GCC 15 LTO ICE in xml_util.cc).
+build:lto --copt=-flto=auto
+build:lto --conlyopt=-fno-semantic-interposition
+build:lto --linkopt=-flto=auto
+
+# Retry transient HTTP/CDN errors (e.g. GitHub Releases 504s) when fetching
+# external repositories.
+common --experimental_repository_downloader_retries=10
+common --http_timeout_scaling=3.0

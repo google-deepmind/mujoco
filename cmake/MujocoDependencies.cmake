@@ -14,16 +14,12 @@
 
 # Build configuration for third party libraries used in MuJoCo.
 
-set(MUJOCO_DEP_VERSION_lodepng
-    b4ed2cd7ecf61d29076169b49199371456d4f90b
-    CACHE STRING "Version of `lodepng` to be fetched."
-)
 set(MUJOCO_DEP_VERSION_tinyxml2
-    9a89766acc42ddfa9e7133c7d81a5bda108a0ade
+    e6caeae85799003f4ca74ff26ee16a789bc2af48
     CACHE STRING "Version of `tinyxml2` to be fetched."
 )
 set(MUJOCO_DEP_VERSION_tinyobjloader
-    1421a10d6ed9742f5b2c1766d22faa6cfbc56248
+    2945a967c5303b2c8c14174117c45f3302591150
     CACHE STRING "Version of `tinyobjloader` to be fetched."
 )
 set(MUJOCO_DEP_VERSION_MarchingCubeCpp
@@ -35,35 +31,33 @@ set(MUJOCO_DEP_VERSION_ccd
     CACHE STRING "Version of `ccd` to be fetched."
 )
 set(MUJOCO_DEP_VERSION_qhull
-    0c8fc90d2037588024d9964515c1e684f6007ecc
+    d1c2fc0caa5f644f3a0f220290d4a868c68ed4f6
     CACHE STRING "Version of `qhull` to be fetched."
 )
+set(MUJOCO_DEP_VERSION_miniz
+    77d0dce8627735138c51770d1799a1ef48f2117d
+    CACHE STRING "Version of `miniz` to be fetched."
+)
 set(MUJOCO_DEP_VERSION_Eigen3
-    464c1d097891a1462ab28bf8bb763c1683883892
+    48f0b66cb2c41a392f88be7485205f71b97b1a16
     CACHE STRING "Version of `Eigen3` to be fetched."
 )
 
 set(MUJOCO_DEP_VERSION_abseil
-    d9e4955c65cd4367dd6bf46f4ccb8cd3d100540b # LTS 20250127.1
+    2065f4ded0558c6f89fee67c8e5228feb4eb960e # LTS 20260817.0
     CACHE STRING "Version of `abseil` to be fetched."
 )
 
 set(MUJOCO_DEP_VERSION_gtest
-    6910c9d9165801d8827d628cb72eb7ea9dd538c5 # v1.16.0
+    063de7e9578f82b369302001269680b4b1553359 # v1.18.0
     CACHE STRING "Version of `gtest` to be fetched."
 )
 
 set(MUJOCO_DEP_VERSION_benchmark
-    049f6e79cc3e8636cec21bbd94ed185b4a5f2653
+    9fe0854e991597a9c772e1302f76a0a3fda5e434
     CACHE STRING "Version of `benchmark` to be fetched."
 )
 
-set(MUJOCO_DEP_VERSION_sdflib
-    1927bee6bb8225258a39c8cbf14e18a4d50409ae
-    CACHE STRING "Version of `SdfLib` to be fetched."
-)
-
-mark_as_advanced(MUJOCO_DEP_VERSION_lodepng)
 mark_as_advanced(MUJOCO_DEP_VERSION_MarchingCubeCpp)
 mark_as_advanced(MUJOCO_DEP_VERSION_tinyxml2)
 mark_as_advanced(MUJOCO_DEP_VERSION_tinyobjloader)
@@ -73,7 +67,6 @@ mark_as_advanced(MUJOCO_DEP_VERSION_Eigen3)
 mark_as_advanced(MUJOCO_DEP_VERSION_abseil)
 mark_as_advanced(MUJOCO_DEP_VERSION_gtest)
 mark_as_advanced(MUJOCO_DEP_VERSION_benchmark)
-mark_as_advanced(MUJOCO_DEP_VERSION_sdflib)
 
 include(FetchContent)
 include(FindOrFetch)
@@ -90,41 +83,32 @@ set(BUILD_SHARED_LIBS
     CACHE INTERNAL "Build SHARED libraries"
 )
 
-if(NOT TARGET lodepng)
-  FetchContent_Declare(
-    lodepng
-    GIT_REPOSITORY https://github.com/lvandeve/lodepng.git
-    GIT_TAG ${MUJOCO_DEP_VERSION_lodepng}
-  )
+include(third_party_deps/lodepng)
 
-  FetchContent_GetProperties(lodepng)
-  if(NOT lodepng_POPULATED)
-    FetchContent_Populate(lodepng)
-    # This is not a CMake project.
-    set(LODEPNG_SRCS ${lodepng_SOURCE_DIR}/lodepng.cpp)
-    set(LODEPNG_HEADERS ${lodepng_SOURCE_DIR}/lodepng.h)
-    add_library(lodepng STATIC ${LODEPNG_HEADERS} ${LODEPNG_SRCS})
-    target_compile_options(lodepng PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
-    target_link_options(lodepng PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
-    target_include_directories(lodepng PUBLIC ${lodepng_SOURCE_DIR})
-  endif()
-endif()
-
-if(NOT TARGET marchingcubecpp)
-  FetchContent_Declare(
-    marchingcubecpp
-    GIT_REPOSITORY https://github.com/aparis69/MarchingCubeCpp.git
-    GIT_TAG ${MUJOCO_DEP_VERSION_MarchingCubeCpp}
-  )
-
-  FetchContent_GetProperties(marchingcubecpp)
-  if(NOT marchingcubecpp_POPULATED)
-    FetchContent_Populate(marchingcubecpp)
-    include_directories(${marchingcubecpp_SOURCE_DIR})
-  endif()
+findorfetch(
+  USE_SYSTEM_PACKAGE
+  OFF
+  PACKAGE_NAME
+  marchingcubecpp
+  LIBRARY_NAME
+  marchingcubecpp
+  GIT_REPO
+  https://github.com/aparis69/MarchingCubeCpp.git
+  GIT_TAG
+  ${MUJOCO_DEP_VERSION_MarchingCubeCpp}
+  TARGETS
+  marchingcubecpp
+  HEADER_ONLY
+)
+if(marchingcubecpp_SOURCE_DIR)
+  include_directories(${marchingcubecpp_SOURCE_DIR})
 endif()
 
 set(QHULL_ENABLE_TESTING OFF)
+# Patch changes in https://github.com/qhull/qhull/pull/173.patch
+set(QHULL_PATCH_COMMAND
+  git --git-dir=. -c core.autocrlf=false -c core.whitespace=cr-at-eol apply --verbose --whitespace=fix --ignore-space-change ${mujoco_SOURCE_DIR}/cmake/qhull-support-emscripten.patch
+)
 
 findorfetch(
   USE_SYSTEM_PACKAGE
@@ -140,13 +124,20 @@ findorfetch(
   TARGETS
   qhull
   EXCLUDE_FROM_ALL
+  PATCH_COMMAND ${QHULL_PATCH_COMMAND}
 )
 # MuJoCo includes a file from libqhull_r which is not exported by the qhull include directories.
 # Add it to the target.
 target_include_directories(
   qhullstatic_r INTERFACE $<BUILD_INTERFACE:${qhull_SOURCE_DIR}/src/libqhull_r>
 )
+target_compile_options(qhullstatic_r PRIVATE ${AVX_COMPILE_OPTIONS})
+target_compile_options(qhullstatic_r PRIVATE ${MUJOCO_MATH_COMPILE_OPTIONS})
 target_compile_options(qhullstatic_r PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
+target_compile_options(qhullstatic_r PRIVATE ${MUJOCO_PGO_COMPILE_OPTIONS})
+if(MUJOCO_PGO_LINK_OPTIONS)
+  target_link_options(qhullstatic_r INTERFACE $<BUILD_INTERFACE:${MUJOCO_PGO_LINK_OPTIONS}>)
+endif()
 target_link_options(qhullstatic_r PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
 
 set(tinyxml2_BUILD_TESTING OFF)
@@ -168,6 +159,11 @@ findorfetch(
 target_compile_options(tinyxml2 PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
 target_link_options(tinyxml2 PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
 
+# update cmake_minimum_required version for compatibility with newer version of cmake
+if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+  set(CMAKE_POLICY_VERSION_MINIMUM ${MUJOCO_CMAKE_MIN_REQ})
+  set(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED ON)
+endif()
 findorfetch(
   USE_SYSTEM_PACKAGE
   OFF
@@ -183,30 +179,29 @@ findorfetch(
   tinyobjloader
   EXCLUDE_FROM_ALL
 )
+if(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED)
+  unset(CMAKE_POLICY_VERSION_MINIMUM)
+  unset(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED)
+endif()
 
-option(SDFLIB_USE_ASSIMP OFF)
-option(SDFLIB_USE_OPENMP OFF)
-option(SDFLIB_USE_ENOKI OFF)
-findorfetch(
-  USE_SYSTEM_PACKAGE
-  OFF
-  PACKAGE_NAME
-  sdflib
-  LIBRARY_NAME
-  sdflib
-  GIT_REPO
-  https://github.com/UPC-ViRVIG/SdfLib.git
-  GIT_TAG
-  ${MUJOCO_DEP_VERSION_sdflib}
-  TARGETS
-  SdfLib
-  EXCLUDE_FROM_ALL
-)
-target_compile_options(SdfLib PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
-target_link_options(SdfLib PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
-
-set(ENABLE_DOUBLE_PRECISION ON)
+# build ccd in single precision when MuJoCo is built with mjUSESINGLE
+if(CMAKE_C_FLAGS MATCHES "mjUSESINGLE")
+  set(ENABLE_DOUBLE_PRECISION OFF)
+else()
+  set(ENABLE_DOUBLE_PRECISION ON)
+endif()
 set(CCD_HIDE_ALL_SYMBOLS ON)
+
+# Patch changes in https://github.com/danfis/libccd/pull/83.patch
+set(CCD_PATCH_COMMAND
+  git --git-dir=. -c core.autocrlf=false -c core.whitespace=cr-at-eol apply --verbose --whitespace=fix --ignore-space-change ${mujoco_SOURCE_DIR}/cmake/ccd-support-emscripten.patch
+)
+
+# update cmake_minimum_required version for compatibility with newer version of cmake
+if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+  set(CMAKE_POLICY_VERSION_MINIMUM ${MUJOCO_CMAKE_MIN_REQ})
+  set(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED ON)
+endif()
 findorfetch(
   USE_SYSTEM_PACKAGE
   OFF
@@ -221,8 +216,19 @@ findorfetch(
   TARGETS
   ccd
   EXCLUDE_FROM_ALL
+  PATCH_COMMAND ${CCD_PATCH_COMMAND}
 )
+if(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED)
+  unset(CMAKE_POLICY_VERSION_MINIMUM)
+  unset(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED)
+endif()
+target_compile_options(ccd PRIVATE ${AVX_COMPILE_OPTIONS})
+target_compile_options(ccd PRIVATE ${MUJOCO_MATH_COMPILE_OPTIONS})
 target_compile_options(ccd PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
+target_compile_options(ccd PRIVATE ${MUJOCO_PGO_COMPILE_OPTIONS})
+if(MUJOCO_PGO_LINK_OPTIONS)
+  target_link_options(ccd INTERFACE $<BUILD_INTERFACE:${MUJOCO_PGO_LINK_OPTIONS}>)
+endif()
 target_link_options(ccd PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
 
 # libCCD has an unconditional `#define _CRT_SECURE_NO_WARNINGS` on Windows.
@@ -236,7 +242,48 @@ if(WIN32)
   endif()
 endif()
 
-if(MUJOCO_BUILD_TESTS)
+if(DEFINED BUILD_TESTS)
+  set(_OLD_BUILD_TESTS "${BUILD_TESTS}")
+  set(_BUILD_TESTS_WAS_DEFINED TRUE)
+else()
+  set(_BUILD_TESTS_WAS_DEFINED FALSE)
+endif()
+set(BUILD_TESTS OFF)
+# update cmake_minimum_required version for compatibility with newer version of cmake
+if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+  set(CMAKE_POLICY_VERSION_MINIMUM ${MUJOCO_CMAKE_MIN_REQ})
+  set(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED ON)
+endif()
+fetchpackage(
+  PACKAGE_NAME  miniz
+  GIT_REPO      https://github.com/richgel999/miniz.git
+  GIT_TAG       ${MUJOCO_DEP_VERSION_miniz}
+  TARGETS       miniz
+)
+if(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED)
+  unset(CMAKE_POLICY_VERSION_MINIMUM)
+  unset(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED)
+endif()
+if(_BUILD_TESTS_WAS_DEFINED)
+  set(BUILD_TESTS "${_OLD_BUILD_TESTS}")
+else()
+  unset(BUILD_TESTS)
+endif()
+unset(_BUILD_TESTS_WAS_DEFINED)
+
+if(TARGET miniz)
+  target_compile_options(miniz PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
+  target_link_options(miniz PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
+  if(UNIX)
+    target_compile_definitions(miniz PRIVATE _POSIX_C_SOURCE=200112L)
+  endif()
+  if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR (CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT MSVC))
+    target_compile_options(miniz PRIVATE -Wno-unused-function)
+  endif()
+endif()
+
+
+if(MUJOCO_BUILD_TESTS OR MUJOCO_BUILD_STUDIO OR MUJOCO_USE_FILAMENT)
   set(ABSL_PROPAGATE_CXX_STD ON)
 
   # This specific version of Abseil does not have the following variable. We need to work with BUILD_TESTING
@@ -246,7 +293,22 @@ if(MUJOCO_BUILD_TESTS)
       CACHE INTERNAL "Build tests."
   )
 
+  # abseil-cpp-mingw.patch backports https://github.com/abseil/abseil-cpp/commit/ddbdebc6
+  # and can be removed on the next Abseil LTS bump.
+  set(ABSL_PATCH_COMMAND
+    git --git-dir=. -c core.autocrlf=false -c core.whitespace=cr-at-eol apply --verbose --whitespace=fix --ignore-space-change
+      ${mujoco_SOURCE_DIR}/cmake/abseil-cpp-source_location.patch
+      ${mujoco_SOURCE_DIR}/cmake/abseil-cpp-mingw.patch
+  )
   set(ABSL_BUILD_TESTING OFF)
+  if(APPLE)
+    set(_ABSL_CMAKE_C_FLAGS_OLD "${CMAKE_C_FLAGS}")
+    set(_ABSL_CMAKE_CXX_FLAGS_OLD "${CMAKE_CXX_FLAGS}")
+    if(DEFINED MUJOCO_MACOSX_VERSION_MIN)
+      set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -mmacosx-version-min=${MUJOCO_MACOSX_VERSION_MIN}")
+      set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mmacosx-version-min=${MUJOCO_MACOSX_VERSION_MIN}")
+    endif()
+  endif()
   findorfetch(
     USE_SYSTEM_PACKAGE
     OFF
@@ -261,12 +323,23 @@ if(MUJOCO_BUILD_TESTS)
     TARGETS
     absl::core_headers
     EXCLUDE_FROM_ALL
+    PATCH_COMMAND
+    ${ABSL_PATCH_COMMAND}
   )
+  if(APPLE)
+    set(CMAKE_C_FLAGS "${_ABSL_CMAKE_C_FLAGS_OLD}")
+    set(CMAKE_CXX_FLAGS "${_ABSL_CMAKE_CXX_FLAGS_OLD}")
+    unset(_ABSL_CMAKE_C_FLAGS_OLD)
+    unset(_ABSL_CMAKE_CXX_FLAGS_OLD)
+  endif()
 
   set(BUILD_TESTING
       ${BUILD_TESTING_OLD}
       CACHE BOOL "Build tests." FORCE
   )
+endif()
+
+if(MUJOCO_BUILD_TESTS)
 
   # Avoid linking errors on Windows by dynamically linking to the C runtime.
   set(gtest_force_shared_crt
@@ -299,9 +372,7 @@ if(MUJOCO_BUILD_TESTS)
         "sed"
         "-i"
         "-e"
-        "s/-std=c++11/-std=c++14/g"
-        "-e"
-        "s/HAVE_CXX_FLAG_STD_CXX11/HAVE_CXX_FLAG_STD_CXX14/g"
+        "s/-Wformat=2/-Wformat/g"
         "${CMAKE_BINARY_DIR}/_deps/benchmark-src/CMakeLists.txt"
     )
   endif()
@@ -329,21 +400,28 @@ endif()
 
 if(MUJOCO_TEST_PYTHON_UTIL)
   add_compile_definitions(EIGEN_MPL2_ONLY)
-  if(NOT TARGET eigen)
+  if(NOT TARGET eigen AND NOT TARGET Eigen3::Eigen)
     # Support new IN_LIST if() operator.
     set(CMAKE_POLICY_DEFAULT_CMP0057 NEW)
 
-    FetchContent_Declare(
+    findorfetch(
+      USE_SYSTEM_PACKAGE
+      OFF
+      PACKAGE_NAME
       Eigen3
-      GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
-      GIT_TAG ${MUJOCO_DEP_VERSION_Eigen3}
+      LIBRARY_NAME
+      Eigen3
+      GIT_REPO
+      https://gitlab.com/libeigen/eigen.git
+      GIT_TAG
+      ${MUJOCO_DEP_VERSION_Eigen3}
+      TARGETS
+      Eigen3::Eigen
+      HEADER_ONLY
     )
 
-    FetchContent_GetProperties(Eigen3)
-    if(NOT Eigen3_POPULATED)
-      FetchContent_Populate(Eigen3)
-
-      # Mark the library as IMPORTED as a workaround for https://gitlab.kitware.com/cmake/cmake/-/issues/15415
+    # Mark the library as IMPORTED as a workaround for https://gitlab.kitware.com/cmake/cmake/-/issues/15415
+    if(NOT TARGET Eigen3::Eigen)
       add_library(Eigen3::Eigen INTERFACE IMPORTED)
       set_target_properties(
         Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${eigen3_SOURCE_DIR}"

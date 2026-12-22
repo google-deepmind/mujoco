@@ -15,6 +15,7 @@
 """Inverse dynamics functions."""
 
 from jax import numpy as jp
+from mujoco.mjx._src import constraint
 from mujoco.mjx._src import derivative
 from mujoco.mjx._src import forward
 from mujoco.mjx._src import sensor
@@ -25,6 +26,7 @@ from mujoco.mjx._src import support
 from mujoco.mjx._src.types import Data
 from mujoco.mjx._src.types import DisableBit
 from mujoco.mjx._src.types import EnableBit
+from mujoco.mjx._src.types import Impl
 from mujoco.mjx._src.types import IntegratorType
 from mujoco.mjx._src.types import Model
 
@@ -68,14 +70,16 @@ def discrete_acc(m: Model, d: Data) -> Data:
 def inv_constraint(m: Model, d: Data) -> Data:
   """Inverse constraint solver."""
 
+  d = constraint.capstan_refresh_tref(m, d)
+
   # no constraints
-  if d._impl.efc_J.size == 0:  # pytype: disable=attribute-error
+  if d._impl.efc_J.size == 0:  # pyrefly: ignore[missing-attribute]
     return d.replace(qfrc_constraint=jp.zeros(m.nv))
 
   # update
   ctx = solver.Context.create(m, d, grad=False)
 
-  return d.tree_replace({
+  return d.tree_replace({  # pyrefly: ignore[bad-return]
       'qfrc_constraint': ctx.qfrc_constraint,
       '_impl.efc_force': ctx.efc_force,
   })
@@ -83,6 +87,7 @@ def inv_constraint(m: Model, d: Data) -> Data:
 
 def inverse(m: Model, d: Data) -> Data:
   """Inverse dynamics."""
+
   d = forward.fwd_position(m, d)
   d = sensor.sensor_pos(m, d)
   d = forward.fwd_velocity(m, d)
@@ -93,11 +98,15 @@ def inverse(m: Model, d: Data) -> Data:
     d = discrete_acc(m, d)
 
   d = inv_constraint(m, d)
-  d = smooth.rne(m, d, flg_acc=True)
+  d = smooth.rne(m, d)
+  d = smooth.tendon_bias(m, d)
   d = sensor.sensor_acc(m, d)
 
   qfrc_inverse = (
-      d.qfrc_bias + m.dof_armature * d.qacc - d.qfrc_passive - d.qfrc_constraint
+      d.qfrc_bias
+      + support.mul_m(m, d, d.qacc)
+      - d.qfrc_passive
+      - d.qfrc_constraint
   )
 
   if m.opt.enableflags & EnableBit.INVDISCRETE:

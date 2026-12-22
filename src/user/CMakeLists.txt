@@ -17,18 +17,21 @@ set(MUJOCO_USER_SRCS
     user_api.h
     user_cache.cc
     user_cache.h
-    user_composite.cc
-    user_composite.h
     user_flexcomp.cc
     user_flexcomp.h
     user_init.c
+    user_init.h
     user_mesh.cc
     user_model.cc
     user_model.h
     user_objects.cc
     user_objects.h
+    user_resolver.cc
+    user_resolver.h
     user_resource.cc
     user_resource.h
+    user_threadpool.cc
+    user_threadpool.h
     user_util.cc
     user_util.h
     user_vfs.cc
@@ -36,4 +39,3 @@ set(MUJOCO_USER_SRCS
 )
 
 target_sources(mujoco PRIVATE ${MUJOCO_USER_SRCS})
-target_compile_definitions(mujoco PRIVATE MUJOCO_TINYOBJLOADER_IMPL)

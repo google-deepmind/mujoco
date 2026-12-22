@@ -19,8 +19,7 @@ import ctypes.util
 import os
 import platform
 import subprocess
-from typing import Any, IO, Union, Sequence
-from typing_extensions import TypeAlias
+from typing import Any, IO, Sequence, TypeAlias, Union
 import warnings
 import zipfile
 
@@ -33,21 +32,61 @@ import zipfile
 # For more information, see: https://github.com/google-deepmind/mujoco/issues/2119
 __path__ = __import__('pkgutil').extend_path(__path__, __name__)
 
+_DLL_DIRS = []
 _SYSTEM = platform.system()
 if _SYSTEM == 'Windows':
-  ctypes.WinDLL(os.path.join(os.path.dirname(__file__), 'mujoco.dll'))
+  # Register package directories so extension modules in subpackages (such as
+  # mujoco/studio/_studio.pyd) can find DLLs installed in mujoco/.
+  if hasattr(os, 'add_dll_directory'):
+    for _pkg_dir in __path__:
+      if os.path.isdir(_pkg_dir):
+        try:
+          _DLL_DIRS.append(os.add_dll_directory(_pkg_dir))
+        except OSError:
+          pass
+  _dll_path = os.path.join(os.path.dirname(__file__), 'mujoco.dll')
+  if os.path.exists(_dll_path):
+    ctypes.WinDLL(_dll_path)
 elif _SYSTEM == 'Darwin':
-  proc_translated = subprocess.run(
-      ['sysctl', '-n', 'sysctl.proc_translated'], capture_output=True).stdout
+  # sysctl is in /usr/sbin, which is not on minimal PATHs (e.g. the
+  # environment Bazel runs tests in), so don't rely on PATH lookup.
   try:
+    proc_translated = subprocess.run(
+        ['/usr/sbin/sysctl', '-n', 'sysctl.proc_translated'],
+        capture_output=True).stdout
     is_rosetta = bool(int(proc_translated))
-  except ValueError:
+  except (OSError, ValueError):
     is_rosetta = False
   if is_rosetta and platform.machine() == 'x86_64':
     raise ImportError(
         'You are running an x86_64 build of Python on an Apple Silicon '
         'machine. This is not supported by MuJoCo. Please install and run a '
         'native, arm64 build of Python.')
+
+_EXPECTED_VERSION = '4.2.1'
+try:
+  from mujoco._version import __version__ as _core_version
+  import mujoco._specs
+except ModuleNotFoundError as _e:
+  if not (_e.name or '').startswith('mujoco'):
+    raise
+  raise ImportError(
+      "The 'mujoco' package is installed, but its core bindings "
+      "('mujoco-core') are missing or corrupted (for example, after "
+      "uninstalling a previous monolithic 'mujoco' package). "
+      "Repair your environment with:\n"
+      '  pip install --force-reinstall --no-deps '
+      'mujoco mujoco-core mujoco-studio'
+  ) from _e
+if _core_version != _EXPECTED_VERSION:
+  raise ImportError(
+      f"Version mismatch between 'mujoco' ({_EXPECTED_VERSION}) and "
+      f"'mujoco-core' ({_core_version}). Please upgrade all packages "
+      'together:\n'
+      f"  pip install --upgrade 'mujoco=={_EXPECTED_VERSION}' "
+      f"'mujoco-core=={_EXPECTED_VERSION}' "
+      f"'mujoco-studio=={_EXPECTED_VERSION}'"
+  )
 
 from mujoco import _specs
 from mujoco import _structs
@@ -56,11 +95,26 @@ from mujoco._constants import *
 from mujoco._enums import *
 from mujoco._errors import *
 from mujoco._functions import *
-from mujoco._render import *
 from mujoco._specs import *
 from mujoco._structs import *
-from mujoco.gl_context import *
-from mujoco.renderer import Renderer
+
+import numpy as np
+MJTNUM_DTYPE = np.float32 if MJTNUM_BYTES == 4 else np.float64  # pylint: disable=undefined-variable
+
+try:
+  from mujoco._render import *
+except ImportError:
+  pass
+
+try:
+  from mujoco.rendering.classic.renderer import Renderer  # pyrefly: ignore[missing-import]
+except ImportError:
+  pass
+
+try:
+  from mujoco.rendering.classic.gl_context import *  # pyrefly: ignore[missing-import]
+except ImportError:
+  pass
 
 MjStruct: TypeAlias = Union[
     _specs.MjsBody,
@@ -97,15 +151,16 @@ def to_zip(spec: _specs.MjSpec, file: Union[str, IO[bytes]]) -> None:
     spec: The mjSpec to save to a file.
     file: The path to the file to save to or the file object to write to.
   """
-  files_to_zip = spec.assets
+  files_to_zip = dict(spec.assets)
   files_to_zip[spec.modelname + '.xml'] = spec.to_xml()
   if isinstance(file, str):
     directory = os.path.dirname(file)
-    os.makedirs(directory, exist_ok=True)
+    if directory:
+      os.makedirs(directory, exist_ok=True)
     file = open(file, 'wb')
   with zipfile.ZipFile(file, 'w') as zip_file:
     for filename, contents in files_to_zip.items():
-      zip_info = zipfile.ZipInfo(os.path.join(spec.modelname, filename))
+      zip_info = zipfile.ZipInfo(filename)
       zip_file.writestr(zip_info, contents)
 
 
@@ -124,38 +179,90 @@ def from_zip(file: Union[str, IO[bytes]]) -> _specs.MjSpec:
   if not zipfile.is_zipfile(file):
     raise ValueError(f'File {file} is not a zip file.')
   with zipfile.ZipFile(file, 'r') as zip_file:
+    xml_dir = None
     for zip_info in zip_file.infolist():
       if not zip_info.filename.endswith(os.path.sep):
         with zip_file.open(zip_info.filename) as f:
           if zip_info.filename.endswith('.xml'):
             xml_string = f.read()
+            xml_dir = os.path.dirname(zip_info.filename)
           else:
             assets[zip_info.filename] = f.read()
+
   if not xml_string:
     raise ValueError('No XML file found in zip file.')
+
+  relative_assets = {}
+  for key, value in assets.items():
+    new_key = os.path.relpath(key, xml_dir)
+    relative_assets[new_key] = value
+  assets = relative_assets
+
   return _specs.MjSpec.from_string(xml_string, assets=assets)
 
 
+def _bind_getattr(elements: Sequence[Any], key: str):
+  items = []
+  for e in elements:
+    val = getattr(e, key)
+    if isinstance(val, (str, bytes)):
+      items.append(val)
+    else:
+      try:
+        items.extend(val)
+      except TypeError:
+        items.append(val)
+  return items
+
+
 class _MjBindModel:
+  """Wrapper for MjModel that allows binding multiple specs."""
+
   def __init__(self, elements: Sequence[Any]):
-    self.elements = elements
+    object.__setattr__(self, 'elements', elements)
 
   def __getattr__(self, key: str):
-    items = []
-    for e in self.elements:
-      items.extend(getattr(e, key))
-    return items
+    return _bind_getattr(self.elements, key)
+
+  def __setattr__(self, key: str, value: Any):
+    try:
+      values = list(value)
+    except TypeError:
+      raise ValueError(
+          f'Expected {len(self.elements)} values, got non-iterable'
+          f' {type(value).__name__}'
+      ) from None
+    if len(values) != len(self.elements):
+      raise ValueError(
+          f'Expected {len(self.elements)} values, got {len(values)}'
+      )
+    for element, val in zip(self.elements, values):
+      setattr(element, key, val)
 
 
 class _MjBindData:
+  """Wrapper for MjData that allows binding multiple specs."""
+
   def __init__(self, elements: Sequence[Any]):
-    self.elements = elements
+    object.__setattr__(self, 'elements', elements)
 
   def __getattr__(self, key: str):
-    items = []
-    for e in self.elements:
-      items.extend(getattr(e, key))
-    return items
+    return _bind_getattr(self.elements, key)
+
+  def __setattr__(self, key: str, value: Any):
+    try:
+      values = list(value)
+    except TypeError:
+      raise ValueError(
+          f'Expected {len(self.elements)} values, got non-iterable'
+          f' {type(value).__name__}'
+      ) from None
+    if len(values) != len(self.elements):
+      raise ValueError(
+          f'Expected {len(self.elements)} values, got {len(values)}'
+      )
+    for element, val in zip(self.elements, values):
+      setattr(element, key, val)
 
 
 def _bind_model(
@@ -195,8 +302,10 @@ def _bind_data(
 
 _specs.MjSpec.from_zip = from_zip
 _specs.MjSpec.to_zip = to_zip
-_structs.MjData.bind = _bind_data
-_structs.MjModel.bind = _bind_model
+_structs.MjData.bind = _bind_data  # pyrefly: ignore[bad-assignment]
+_structs.MjModel.bind = _bind_model  # pyrefly: ignore[bad-assignment]
+
+__version__ = mj_versionString()  # pylint: disable=undefined-variable
 
 HEADERS_DIR = os.path.join(os.path.dirname(__file__), 'include/mujoco')
 PLUGINS_DIR = os.path.join(os.path.dirname(__file__), 'plugin')
@@ -204,16 +313,28 @@ PLUGINS_DIR = os.path.join(os.path.dirname(__file__), 'plugin')
 PLUGIN_HANDLES = []
 
 def _load_all_bundled_plugins():
-  for directory, _, filenames in os.walk(PLUGINS_DIR):
-    for filename in filenames:
-      if os.path.splitext(filename)[-1] in [".dll", ".dylib", ".so"]:
-        PLUGIN_HANDLES.append(ctypes.CDLL(os.path.join(directory, filename)))
-      elif filename == "__init__.py":
-        pass
-      else:
-        warnings.warn('Ignoring non-library in plugin directory: '
-                      f'{os.path.join(directory, filename)}', ImportWarning)
+  if os.path.isdir(PLUGINS_DIR):
+    for directory, _, filenames in os.walk(PLUGINS_DIR):
+      for filename in filenames:
+        if os.path.splitext(filename)[-1] in [".dll", ".dylib", ".so"]:
+          lib_path = os.path.join(directory, filename)
+          PLUGIN_HANDLES.append(ctypes.CDLL(lib_path))
+        elif filename == "__init__.py":
+          pass
+        else:
+          warnings.warn('Ignoring non-library in plugin directory: '
+                        f'{os.path.join(directory, filename)}', ImportWarning)
+  try:
+    import importlib.metadata as _metadata
+    for _ep in _metadata.entry_points(group='mujoco.plugins'):
+      try:
+        _ep.load()()
+      except Exception as _ep_err:  # pylint: disable=broad-exception-caught
+        warnings.warn(
+            f'Failed to load mujoco plugin entry point {_ep.name}: {_ep_err}',
+            RuntimeWarning,
+        )
+  except Exception:  # pylint: disable=broad-exception-caught
+    pass
 
 _load_all_bundled_plugins()
-
-__version__ = mj_versionString()  # pylint: disable=undefined-variable

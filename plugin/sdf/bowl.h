@@ -19,9 +19,7 @@
 
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmodel.h>
-#include <mujoco/mjtnum.h>
-#include <mujoco/mjvisualize.h>
-#include "sdf.h"
+#include <mujoco/mjtype.h>
 
 namespace mujoco::plugin::sdf {
 
@@ -40,10 +38,6 @@ class Bowl {
   Bowl(Bowl&&) = default;
   ~Bowl() = default;
 
-  void Reset();
-  void Visualize(const mjModel* m, mjData* d, const mjvOption* opt,
-                 mjvScene* scn, int instance);
-  void Compute(const mjModel* m, mjData* d, int instance);
   mjtNum Distance(const mjtNum point[3]) const;
   void Gradient(mjtNum grad[3], const mjtNum point[3]) const;
 
@@ -54,8 +48,6 @@ class Bowl {
 
  private:
   Bowl(const mjModel* m, mjData* d, int instance);
-
-  SdfVisualizer visualizer_;
 };
 
 }  // namespace mujoco::plugin::sdf

@@ -45,6 +45,71 @@ class MinimizeTest(absltest.TestCase):
     self.assertIn('norm(gradient) < tol', out.getvalue())
     self.assertIn('exact minimum found', out.getvalue())
 
+  def test_start_at_minimum_silent(self) -> None:
+    def residual(x):
+      return np.stack([1 - x[0, :], 10 * (x[1, :] - x[0, :] ** 2)])
+
+    out = io.StringIO()
+    x0 = np.array((1.0, 1.0))
+    minimize.least_squares(
+        x0, residual, output=out, verbose=minimize.Verbosity.SILENT
+    )
+    self.assertEqual(out.getvalue(), '')
+
+  def test_xtol_returns_accepted_candidate(self) -> None:
+    def residual(x):
+      return x - 1.0
+
+    out = io.StringIO()
+    x, _ = minimize.least_squares(
+        np.array([0.0]), residual, xtol=2.0, gtol=0.0, output=out
+    )
+    np.testing.assert_array_equal(x, np.array([1.0]))
+    self.assertIn('norm(dx) < tol', out.getvalue())
+
+  def test_nonfinite_trial_recovers(self) -> None:
+    for analytic_jacobian in (False, True):
+      with self.subTest(analytic_jacobian=analytic_jacobian):
+        evaluated = []
+
+        def residual(x):
+          evaluated.append(x.copy())
+          with np.errstate(invalid='ignore'):
+            return np.log(x)
+
+        def jacobian(x, r):
+          del r
+          return 1 / x
+
+        x, trace = minimize.least_squares(
+            np.array([10.0]),
+            residual,
+            jacobian=jacobian if analytic_jacobian else None,
+            output=io.StringIO(),
+        )
+
+        self.assertTrue(any(np.any(point < 0) for point in evaluated))
+        np.testing.assert_allclose(x, [1.0], atol=1e-7)
+        self.assertTrue(all(np.isfinite(log.objective) for log in trace))
+        self.assertTrue(all(np.all(log.candidate > 0) for log in trace))
+
+  def test_nonfinite_trials_keep_last_candidate(self) -> None:
+    for invalid_value in (np.nan, np.inf, -np.inf):
+      with self.subTest(invalid_value=invalid_value):
+
+        def residual(x):
+          return np.where(x >= 0, x + 1, invalid_value)
+
+        out = io.StringIO()
+        x, trace = minimize.least_squares(
+            np.array([0.0]), residual, mu_max=1e-3, output=out
+        )
+
+        np.testing.assert_array_equal(x, [0.0])
+        self.assertLen(trace, 1)
+        self.assertEqual(trace[0].objective, 0.5)
+        self.assertIn('insufficient reduction', out.getvalue())
+
   def test_jac_callback(self) -> None:
     def residual(x):
       return np.stack([1 - x[0, :], 10 * (x[1, :] - x[0, :] ** 2)])
@@ -76,6 +141,60 @@ class MinimizeTest(absltest.TestCase):
           output=out,
           check_derivatives=True,
       )
+
+  def test_check_derivatives_rejects_nonfinite(self) -> None:
+    for value in (np.nan, np.inf, -np.inf):
+      with self.subTest(value=value):
+        # Nonfinite user-provided Jacobian.
+        def jacobian(x, r):
+          del x, r  # Unused.
+          return np.array([[value]])
+
+        out = io.StringIO()
+        with np.errstate(all='ignore'):
+          with self.assertRaisesRegex(ValueError, 'User-provided Jacobian'):
+            minimize.least_squares(
+                np.array([1.0]),
+                lambda x: x - 3.0,
+                jacobian=jacobian,
+                check_derivatives=True,
+                output=out,
+            )
+        self.assertNotIn('matches', out.getvalue())
+
+        # Nonfinite finite-difference Jacobian.
+        def residual(x):
+          r = x.copy()
+          r[1] = value
+          return r
+
+        out = io.StringIO()
+        with np.errstate(all='ignore'):
+          with self.assertRaisesRegex(ValueError, 'Finite-difference Jacobian'):
+            minimize.check_jacobian(
+                residual,
+                np.array([[1.0], [2.0]]),
+                np.array([[1.0], [2.0]]),
+                np.eye(2),
+                np.float64(1e-6),
+                0,
+                output=out,
+            )
+        self.assertNotIn('matches', out.getvalue())
+
+        # Nonfinite norm Hessian.
+        class NonfiniteHess(minimize.Norm):
+
+          def value(self, r):
+            return (r.T @ r).item() / 2
+
+          def grad_hess(self, r, proj):
+            return proj.T @ r, np.full((r.size, r.size), value)
+
+        with self.assertRaisesRegex(ValueError, 'norm Hessian must contain'):
+          minimize.check_norm(
+              np.array([[1.0], [2.0]]), NonfiniteHess(), np.float64(1e-6)
+          )
 
   def test_max_iter(self) -> None:
     dim = 20  # High-D Rosenbrock
@@ -138,6 +257,18 @@ class MinimizeTest(absltest.TestCase):
         else:
           self.assertAlmostEqual(grad[i].item(), 0, places=4)
 
+  def test_bounds_with_different_shapes(self) -> None:
+    # Compare the bounds after flattening them to avoid cross-coordinate
+    # comparisons caused by NumPy broadcasting.
+    target = np.array([[-1.0], [1.5]])
+    x, _ = minimize.least_squares(
+        np.zeros(2),
+        lambda x: x - target,
+        bounds=[np.array([[-2.0], [1.0]]), np.array([0.0, 2.0])],
+        verbose=minimize.Verbosity.SILENT,
+    )
+    np.testing.assert_allclose(x, target.ravel(), atol=1e-7)
+
   def test_bad_bounds(self) -> None:
     def residual(x):
       return np.array([1 - x[0], 10 * (x[1] - x[0] ** 2)])
@@ -155,6 +286,83 @@ class MinimizeTest(absltest.TestCase):
     for bounds in bad_bounds:
       with self.assertRaises(ValueError):
         minimize.least_squares(x0, residual, bounds=bounds, output=out)
+
+  def test_jacobian_fd_respects_bounds(self) -> None:
+    # jacobian_fd must step inward from whichever bound x sits on, which
+    # requires comparing x to the box midpoint (lo+hi)/2, not the half-width.
+    eps = np.float64(np.finfo(np.float64).eps ** 0.5)
+    cases = {
+        'lower_positive_box': (10.0, 20.0, 10.0),
+        'upper_positive_box': (10.0, 20.0, 20.0),
+        'lower_negative_box': (-20.0, -10.0, -20.0),
+        'upper_negative_box': (-20.0, -10.0, -10.0),
+    }
+    for name, (lo, hi, x0) in cases.items():
+      with self.subTest(name):
+        bounds = [np.array([[lo]]), np.array([[hi]])]
+        x = np.array([[x0]])
+        evaluated = []
+
+        def make_eval_residual(eval_list):
+          def residual(xx):
+            eval_list.append(np.asarray(xx, dtype=np.float64).copy())
+            return np.atleast_2d(np.sum(xx, axis=0))
+          return residual
+
+        residual = make_eval_residual(evaluated)
+
+        minimize.jacobian_fd(residual, x, residual(x), eps, 0, bounds)
+        pts = np.concatenate([e.ravel() for e in evaluated])
+        self.assertGreaterEqual(pts.min(), lo)
+        self.assertLessEqual(pts.max(), hi)
+
+  def test_jacobian_fd_narrow_bounds(self) -> None:
+    eps = np.float64(np.finfo(np.float64).eps ** 0.5)
+    one_up = np.nextafter(1.0, np.inf)
+    two_up = np.nextafter(one_up, np.inf)
+    cases = {
+        'mixed_scales': (
+            [1.0, -1.0, -1e-10, 1e8],
+            [1.0 + 1e-10, -1.0 + 1e-10, 1e-11, 1e8 + 1e-4],
+        ),
+        'midpoint_rounds_down': ([1.0], [one_up]),
+        'midpoint_rounds_up': ([one_up], [two_up]),
+    }
+    for name, (lower, upper) in cases.items():
+      bounds = [np.array(lower)[:, None], np.array(upper)[:, None]]
+      points = (bounds[0], 0.5 * bounds[0] + 0.5 * bounds[1], bounds[1])
+      for position, x in enumerate(points):
+        with self.subTest(case=name, position=position):
+
+          def make_bounded_residual(curr_bounds):
+            def residual(xx):
+              self.assertTrue(np.all(xx >= curr_bounds[0]))
+              self.assertTrue(np.all(xx <= curr_bounds[1]))
+              return xx.copy()
+            return residual
+
+          residual = make_bounded_residual(bounds)
+
+          jac, n_res = minimize.jacobian_fd(
+              residual, x, residual(x), eps, 3, bounds
+          )
+          np.testing.assert_array_equal(jac, np.eye(x.size))
+          self.assertEqual(n_res, 3 + x.size)
+
+  def test_least_squares_narrow_bounds(self) -> None:
+    lower = np.array([0.0])
+    upper = np.array([1e-10])
+    target = 0.75 * upper
+
+    def residual(x):
+      self.assertTrue(np.all(x >= lower[:, None]))
+      self.assertTrue(np.all(x <= upper[:, None]))
+      return (x - target[:, None]) / upper[:, None]
+
+    x, _ = minimize.least_squares(
+        lower, residual, bounds=[lower, upper], output=io.StringIO()
+    )
+    np.testing.assert_allclose(x, target, rtol=0, atol=1e-22)
 
   def test_iter_callback(self) -> None:
     def residual(x):
@@ -318,6 +526,110 @@ class MinimizeTest(absltest.TestCase):
     np.testing.assert_array_almost_equal(x, expected_x)
     self.assertIn('User-provided norm gradient matches', out.getvalue())
     self.assertIn('User-provided norm Hessian matches', out.getvalue())
+
+  def test_x_scale_default_is_no_op(self) -> None:
+    """x_scale=1.0 produces an identical trace to the default unscaled run."""
+    def residual(x):
+      return np.stack([1 - x[0, :], 10 * (x[1, :] - x[0, :] ** 2)])
+
+    x0 = np.array((0.0, 0.0))
+    x_default, trace_default = minimize.least_squares(
+        x0, residual, verbose=minimize.Verbosity.SILENT)
+    x_one, trace_one = minimize.least_squares(
+        x0, residual, x_scale=1.0, verbose=minimize.Verbosity.SILENT)
+    np.testing.assert_array_equal(x_default, x_one)
+    self.assertEqual(len(trace_default), len(trace_one))
+
+  def test_x_scale_reaches_same_minimum(self) -> None:
+    """Both 'jac' and an explicit array reach the unscaled run's minimum."""
+    def residual(x):
+      return np.stack([1 - x[0, :], 10 * (x[1, :] - x[0, :] ** 2)])
+
+    x0 = np.array((0.0, 0.0))
+    x_unscaled, _ = minimize.least_squares(
+        x0, residual, verbose=minimize.Verbosity.SILENT)
+    x_jac, _ = minimize.least_squares(
+        x0, residual, x_scale='jac', verbose=minimize.Verbosity.SILENT)
+    x_array, _ = minimize.least_squares(
+        x0, residual, x_scale=np.array([10.0, 0.1]),
+        verbose=minimize.Verbosity.SILENT)
+    np.testing.assert_allclose(x_jac, x_unscaled, atol=1e-6)
+    np.testing.assert_allclose(x_array, x_unscaled, atol=1e-6)
+
+  def test_x_scale_validation(self) -> None:
+    """Invalid x_scale arguments raise ValueError."""
+    def residual(x):
+      return x
+
+    x0 = np.array((1.0, 1.0))
+    bad_values = [
+        'bogus',                          # unknown string
+        np.array([1.0, -1.0]),            # non-positive entry
+        np.array([np.inf, 1.0]),          # non-finite entry
+        np.array([1.0]),                  # wrong shape
+    ]
+    for bad in bad_values:
+      with self.assertRaises(ValueError):
+        minimize.least_squares(
+            x0, residual, x_scale=bad,
+            verbose=minimize.Verbosity.SILENT)
+
+  def test_x_scale_with_bounds(self) -> None:
+    """x_scale combined with bounds reaches the constrained optimum."""
+    def residual(x):
+      return np.stack([1 - x[0, :], 10 * (x[1, :] - x[0, :] ** 2)])
+
+    x0 = np.array((2.0, 0.0))
+    bounds = [np.array((1.5, -10.0)), np.array((10.0, 10.0))]
+    expected = np.array([1.5, 2.25])
+
+    # Without scaling.
+    x_noscale, _ = minimize.least_squares(
+        x0, residual, bounds=bounds, verbose=minimize.Verbosity.SILENT)
+    np.testing.assert_allclose(x_noscale, expected, atol=1e-4)
+
+    # With fixed x_scale array.
+    x_scaled, _ = minimize.least_squares(
+        x0, residual, bounds=bounds, x_scale=np.array([1.0, 1e-5]),
+        verbose=minimize.Verbosity.SILENT)
+    np.testing.assert_allclose(x_scaled, expected, atol=1e-4)
+
+    # With adaptive x_scale='jac'.
+    x_jac, _ = minimize.least_squares(
+        x0, residual, bounds=bounds, x_scale='jac',
+        verbose=minimize.Verbosity.SILENT)
+    np.testing.assert_allclose(x_jac, expected, atol=1e-4)
+
+  def test_x_scale_jac_convergence(self) -> None:
+    """'jac' scaling converges faster on Powell's badly scaled function."""
+    # Powell's badly scaled function (Moré, Garbow, Hillstrom #3):
+    #   r1 = 1e4 * x1 * x2 - 1
+    #   r2 = exp(-x1) + exp(-x2) - 1.0001
+    # The 1e4 multiplier creates Jacobian columns with wildly different
+    # norms, making the unscaled LM regularizer ineffective.
+    def residual(x):
+      return np.stack([
+          1e4 * x[0, :] * x[1, :] - 1,
+          np.exp(-x[0, :]) + np.exp(-x[1, :]) - 1.0001,
+      ])
+
+    x0 = np.array([0.0, 1.0])
+    # Analytical solution: x1*x2 = 1e-4, exp(-x1)+exp(-x2) = 1.0001.
+    x_star = np.array([1.098159e-5, 9.106146])
+
+    x_default, trace_default = minimize.least_squares(
+        x0, residual, verbose=minimize.Verbosity.SILENT, max_iter=400)
+    x_jac, trace_jac = minimize.least_squares(
+        x0, residual, x_scale='jac', verbose=minimize.Verbosity.SILENT)
+
+    # Both reach the correct minimum.
+    np.testing.assert_allclose(x_default, x_star, rtol=1e-4)
+    np.testing.assert_allclose(x_jac, x_star, rtol=1e-4)
+
+    # Without scaling the solver needs 331 iterations to converge.
+    # With 'jac' scaling it converges in 55: a 6x improvement.
+    self.assertGreater(len(trace_default) - 1, 300)
+    self.assertLess(len(trace_jac) - 1, 70)
 
 
 if __name__ == '__main__':

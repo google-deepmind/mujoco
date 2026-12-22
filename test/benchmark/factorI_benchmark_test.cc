@@ -15,7 +15,7 @@
 // A benchmark for comparing different implementations of mj_factorI.
 
 #include <benchmark/benchmark.h>
-#include <absl/base/attributes.h>
+#include "absl/base/attributes.h"
 #include <mujoco/mjdata.h>
 #include <mujoco/mujoco.h>
 #include "src/engine/engine_core_smooth.h"
@@ -30,10 +30,10 @@ static const int kNumBenchmarkSteps = 50;
 
 // ----------------------------- benchmark ------------------------------------
 
-static void BM_factorI(benchmark::State& state, bool legacy, bool coil) {
+static void BM_factorI(benchmark::State& state, bool coil) {
   static mjModel* m;
   if (coil) {
-    m = LoadModelFromPath("plugin/elasticity/coil.xml");
+    m = LoadModelFromPath("flex/coil.xml");
   } else {
     m = LoadModelFromPath("humanoid/humanoid100.xml");
   }
@@ -46,21 +46,14 @@ static void BM_factorI(benchmark::State& state, bool legacy, bool coil) {
 
   // M: mass matrix in CSR format
   mjtNum* M = mj_stackAllocNum(d, m->nC);
-  mju_gather(M, d->qM, d->mapM2M, m->nC);
-
-  // LDlegacy: legacy LD matrix (size nM)
-  mjtNum* LDlegacy = mj_stackAllocNum(d, m->nM);
+  mju_copy(M, d->M, m->nC);
 
   // benchmark
   while (state.KeepRunningBatch(kNumBenchmarkSteps)) {
-    for (int i=0; i < kNumBenchmarkSteps; i++) {
-      if (legacy) {
-        mj_factorI_legacy(m, d, d->qM, LDlegacy, d->qLDiagInv);
-      } else {
-        mju_copy(d->qLD, M, m->nC);
-        mj_factorI(d->qLD, d->qLDiagInv, m->nv,
-                   d->M_rownnz, d->M_rowadr, d->M_colind);
-      }
+    for (int i = 0; i < kNumBenchmarkSteps; i++) {
+      mju_copy(d->qLD, M, m->nC);
+      mj_factorI(d->qLD, d->qLDiagInv, m->nv, m->M_rownnz, m->M_rowadr,
+                 m->M_colind, nullptr);
     }
   }
 
@@ -71,31 +64,15 @@ static void BM_factorI(benchmark::State& state, bool legacy, bool coil) {
   state.SetItemsProcessed(state.iterations());
 }
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_factorI_COIL_LEGACY(benchmark::State& state) {
+void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_factorI_COIL_CSR(benchmark::State& state) {
   MujocoErrorTestGuard guard;
-  BM_factorI(state, /*legacy=*/true, /*coil=*/true);
-}
-BENCHMARK(BM_factorI_COIL_LEGACY);
-
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_factorI_COIL_CSR(benchmark::State& state) {
-  MujocoErrorTestGuard guard;
-  BM_factorI(state, /*legacy=*/false, /*coil=*/true);
+  BM_factorI(state, /*coil=*/true);
 }
 BENCHMARK(BM_factorI_COIL_CSR);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_factorI_H100_LEGACY(benchmark::State& state) {
+void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_factorI_H100_CSR(benchmark::State& state) {
   MujocoErrorTestGuard guard;
-  BM_factorI(state, /*legacy=*/true, /*coil=*/false);
-}
-BENCHMARK(BM_factorI_H100_LEGACY);
-
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_factorI_H100_CSR(benchmark::State& state) {
-  MujocoErrorTestGuard guard;
-  BM_factorI(state, /*legacy=*/false, /*coil=*/false);
+  BM_factorI(state, /*coil=*/false);
 }
 BENCHMARK(BM_factorI_H100_CSR);
 

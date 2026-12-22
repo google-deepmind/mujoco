@@ -31,7 +31,8 @@ public enum IntegratorType {
   Euler,
   RK4,
   @implicit,
-  @implicitfast
+  @implicitfast,
+  discrete
 }
 
 public enum FrictionConeType {
@@ -63,7 +64,8 @@ public struct MjcfOptionFlag {
   public EnableDisableFlag FrictionLoss;
   public EnableDisableFlag Limit;
   public EnableDisableFlag Contact;
-  public EnableDisableFlag Passive;
+  public EnableDisableFlag Spring;
+  public EnableDisableFlag Damper;
   public EnableDisableFlag Gravity;
   public EnableDisableFlag ClampCtrl;
   public EnableDisableFlag WarmStart;
@@ -80,7 +82,8 @@ public struct MjcfOptionFlag {
     FrictionLoss = EnableDisableFlag.enable,
     Limit = EnableDisableFlag.enable,
     Contact = EnableDisableFlag.enable,
-    Passive = EnableDisableFlag.enable,
+    Spring = EnableDisableFlag.enable,
+    Damper = EnableDisableFlag.enable,
     Gravity = EnableDisableFlag.enable,
     ClampCtrl = EnableDisableFlag.enable,
     WarmStart = EnableDisableFlag.enable,
@@ -90,18 +93,26 @@ public struct MjcfOptionFlag {
     Override = EnableDisableFlag.disable,
     Energy = EnableDisableFlag.disable,
     FwdInv = EnableDisableFlag.disable,
-    MultiCCD = EnableDisableFlag.disable
+    MultiCCD = EnableDisableFlag.enable
   };
 
   public void FromMjcf(XmlElement mjcf) {
     var localDefault = MjcfOptionFlag.Default;
+    var springDefault = localDefault.Spring;
+    var damperDefault = localDefault.Damper;
+    if (mjcf.HasAttribute("passive")) {
+      var passive = mjcf.GetEnumAttribute<EnableDisableFlag>("passive", localDefault.Spring);
+      springDefault = passive;
+      damperDefault = passive;
+    }
     Constraint = mjcf.GetEnumAttribute<EnableDisableFlag>("constraint", localDefault.Constraint);
     Equality = mjcf.GetEnumAttribute<EnableDisableFlag>("equality", localDefault.Equality);
     FrictionLoss = mjcf.GetEnumAttribute<EnableDisableFlag>("frictionloss",
                                                             localDefault.FrictionLoss);
     Limit = mjcf.GetEnumAttribute<EnableDisableFlag>("limit", localDefault.Limit);
     Contact = mjcf.GetEnumAttribute<EnableDisableFlag>("contact", localDefault.Contact);
-    Passive = mjcf.GetEnumAttribute<EnableDisableFlag>("passive", localDefault.Passive);
+    Spring = mjcf.GetEnumAttribute<EnableDisableFlag>("spring", springDefault);
+    Damper = mjcf.GetEnumAttribute<EnableDisableFlag>("damper", damperDefault);
     Gravity = mjcf.GetEnumAttribute<EnableDisableFlag>("gravity", localDefault.Gravity);
     ClampCtrl = mjcf.GetEnumAttribute<EnableDisableFlag>("clampctrl", localDefault.ClampCtrl);
     WarmStart = mjcf.GetEnumAttribute<EnableDisableFlag>("warmstart", localDefault.WarmStart);
@@ -121,7 +132,8 @@ public struct MjcfOptionFlag {
     mjcf.SetAttribute("frictionloss", FrictionLoss.ToString());
     mjcf.SetAttribute("limit", Limit.ToString());
     mjcf.SetAttribute("contact", Contact.ToString());
-    mjcf.SetAttribute("passive", Passive.ToString());
+    mjcf.SetAttribute("spring", Spring.ToString());
+    mjcf.SetAttribute("damper", Damper.ToString());
     mjcf.SetAttribute("gravity", Gravity.ToString());
     mjcf.SetAttribute("clampctrl", ClampCtrl.ToString());
     mjcf.SetAttribute("warmstart", WarmStart.ToString());
@@ -156,7 +168,6 @@ public struct MjSizeStruct {
 public struct MjOptionStruct {
 
   // "timestep" and "gravity" come from global settings.
-  // "apirate" is only relevant to HAPTIX.
   [Tooltip("Ratio of frictional-to-normal constraint impedance.")]
   public float ImpRatio;
   [Tooltip("Global magnetic flux used by magnetometer sensors.")]
@@ -271,10 +282,9 @@ public struct MjOptionStruct {
 
   public XmlElement ToMjcf(XmlElement mjcf) {
     mjcf.SetAttribute("impratio", MjEngineTool.MakeLocaleInvariant($"{ImpRatio}"));
-
-    mjcf.SetAttribute("magnetic", MjEngineTool.MakeLocaleInvariant($"{Magnetic.x} {Magnetic.y} {Magnetic.z}"));
+    mjcf.SetAttribute("magnetic",
+        MjEngineTool.MakeLocaleInvariant($"{Magnetic.x} {Magnetic.y} {Magnetic.z}"));
     mjcf.SetAttribute("wind", MjEngineTool.MakeLocaleInvariant($"{Wind.x} {Wind.y} {Wind.z}"));
-
     mjcf.SetAttribute("density", MjEngineTool.MakeLocaleInvariant($"{Density}"));
     mjcf.SetAttribute("viscosity", MjEngineTool.MakeLocaleInvariant($"{Viscosity}"));
     mjcf.SetAttribute("o_margin", MjEngineTool.MakeLocaleInvariant($"{OverrideMargin}"));
@@ -286,7 +296,6 @@ public struct MjOptionStruct {
     mjcf.SetAttribute("cone", Cone.ToString());
     mjcf.SetAttribute("jacobian", Jacobian.ToString());
     mjcf.SetAttribute("solver", Solver.ToString());
-
     mjcf.SetAttribute("iterations", MjEngineTool.MakeLocaleInvariant($"{Iterations}"));
     mjcf.SetAttribute("tolerance", MjEngineTool.MakeLocaleInvariant($"{Tolerance}"));
     mjcf.SetAttribute("noslip_iterations", MjEngineTool.MakeLocaleInvariant($"{NoSlipIterations}"));
@@ -328,7 +337,7 @@ public class MjGlobalSettings : MonoBehaviour {
   public static MjGlobalSettings Instance {
     get {
      if (_instance == null) {
-        var instances = FindObjectsOfType<MjGlobalSettings>();
+        var instances = FindObjectsByType<MjGlobalSettings>(FindObjectsSortMode.None);
         if (instances.Length > 1) {
           throw new InvalidOperationException(
               "Only one MjGlobalSettings instance is allowed - please resolve manually.");
@@ -366,7 +375,7 @@ public class MjGlobalSettings : MonoBehaviour {
     if (customNode != null) {
       foreach (var childNode in customNode.ChildNodes) {
         var child = childNode as XmlElement;
-        if (child.Name == "numeric") {
+        if (child != null && child.Name == "numeric") {
           var numeric = new NumericEntry();
           numeric.Name = child.GetAttribute("name");
           numeric.Data = child.GetAttribute("data");

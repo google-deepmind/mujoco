@@ -1,0 +1,75 @@
+<mujoco model="Procedural texture builtins">
+  <statistic center="0 0 0.20" extent="10.5"/>
+  <visual>
+    <global azimuth="74" elevation="-34" offwidth="1280" offheight="720"/>
+    <quality offsamples="4" shadowsize="4096"/>
+    <headlight diffuse="0.30 0.30 0.32" ambient="0.36 0.38 0.42" specular="0.03 0.03 0.03"/>
+    <rgba haze="0.80 0.83 0.88 1"/>
+  </visual>
+
+  <!-- All twelve procedural builtin textures driving paired heightfields (4x3 grid). Top: perlin, dunes, craters, uniform. Middle: voronoi, voronoiedge, voronoicell, brick. Bottom: waves, pyramid, ramp, dome. -->
+  <asset>
+    <texture type="skybox" builtin="gradient" width="64" height="384" colorspace="sRGB"
+             rgb1="0.70 0.78 0.88" rgb2="0.86 0.88 0.91"/>
+    <material name="floor" rgba="0.56 0.59 0.63 1" specular="0" shininess="0"/>
+
+    <texture name="perlin" type="2d" colorspace="sRGB" builtin="perlin" width="256" height="256" frequency="3 3" seed="13" params="5 0.5" mark="contour" markrgb="0.15 0.15 0.15" colors="0.30 0.48 0.28  0.50 0.62 0.34  0.78 0.68 0.46  0.66 0.58 0.54  0.90 0.91 0.93  0.98 0.98 0.99" stops="0 0.24 0.50 0.74 0.90 1"/>
+    <texture name="dunes" type="2d" colorspace="sRGB" builtin="dunes" width="512" height="512" frequency="4 4" params="0.62 0.72" colors="0.72 0.54 0.34  0.86 0.69 0.47  0.93 0.80 0.58  0.96 0.87 0.70"/>
+    <texture name="craters" type="2d" colorspace="sRGB" builtin="craters" width="512" height="512" frequency="3 3" seed="13" params="4 0.6" colors="0.42 0.43 0.45  0.66 0.67 0.69  0.82 0.82 0.83  0.93 0.93 0.92"/>
+    <texture name="uniform" type="2d" colorspace="sRGB" builtin="uniform" width="256" height="256" frequency="24 24" seed="13" colors="0.46 0.44 0.40  0.66 0.63 0.58  0.82 0.78 0.72"/>
+    <texture name="voronoi" type="2d" colorspace="sRGB" builtin="voronoi" width="512" height="512" frequency="5 5" seed="13" invert="true" colors="0.34 0.32 0.30  0.56 0.57 0.58  0.74 0.72 0.68  0.88 0.85 0.80"/>
+    <texture name="voronoiedge" type="2d" colorspace="sRGB" builtin="voronoiedge" width="512" height="512" frequency="4 4" seed="13" params="0.9 0.16" colors="0.36 0.22 0.15  0.70 0.48 0.34  0.86 0.69 0.53  0.93 0.80 0.65"/>
+    <texture name="voronoicell" type="2d" colorspace="sRGB" builtin="voronoicell" width="512" height="512" frequency="5 5" seed="13" params="0.9 0.06" colors="0.30 0.34 0.40  0.54 0.59 0.64  0.74 0.77 0.80  0.88 0.89 0.91"/>
+    <texture name="brick" type="2d" colorspace="sRGB" builtin="brick" width="512" height="512" frequency="4 8" seed="13" params="0.06 0.25" colors="0.74 0.72 0.68  0.68 0.36 0.28  0.82 0.45 0.34  0.90 0.56 0.42" stops="0 0.18 0.62 1"/>
+    <texture name="waves" type="2d" colorspace="sRGB" builtin="waves" width="256" height="256" frequency="3 3" mark="contour" markrgb="0.15 0.15 0.15" colors="0.28 0.42 0.64  0.52 0.68 0.82  0.86 0.88 0.78  0.94 0.72 0.52"/>
+    <texture name="pyramid" type="2d" colorspace="sRGB" builtin="pyramid" width="256" height="256" mark="contour" markrgb="0.15 0.15 0.15" colors="0.28 0.42 0.64  0.52 0.68 0.82  0.86 0.88 0.78  0.94 0.72 0.52"/>
+    <texture name="ramp" type="2d" colorspace="sRGB" builtin="ramp" width="256" height="256" params="0.5" mark="contour" markrgb="0.15 0.15 0.15" colors="0.28 0.42 0.64  0.52 0.68 0.82  0.86 0.88 0.78  0.94 0.72 0.52"/>
+    <texture name="dome" type="2d" colorspace="sRGB" builtin="dome" width="256" height="256" params="0.15" mark="contour" markrgb="0.15 0.15 0.15" colors="0.20 0.38 0.56  0.34 0.62 0.66  0.72 0.80 0.62  0.94 0.86 0.70"/>
+
+    <material name="perlin" texture="perlin" specular="0.06" shininess="0.14"/>
+    <material name="dunes" texture="dunes" specular="0.06" shininess="0.14"/>
+    <material name="craters" texture="craters" specular="0.06" shininess="0.14"/>
+    <material name="uniform" texture="uniform" specular="0.06" shininess="0.14"/>
+    <material name="voronoi" texture="voronoi" specular="0.06" shininess="0.14"/>
+    <material name="voronoiedge" texture="voronoiedge" specular="0.06" shininess="0.14"/>
+    <material name="voronoicell" texture="voronoicell" specular="0.06" shininess="0.14"/>
+    <material name="brick" texture="brick" specular="0.06" shininess="0.14"/>
+    <material name="waves" texture="waves" specular="0.06" shininess="0.14"/>
+    <material name="pyramid" texture="pyramid" specular="0.06" shininess="0.14"/>
+    <material name="ramp" texture="ramp" specular="0.06" shininess="0.14"/>
+    <material name="dome" texture="dome" specular="0.06" shininess="0.14"/>
+
+    <hfield name="perlin" texture="perlin" nrow="128" ncol="128" size="1.5 1.5 0.90 0.16"/>
+    <hfield name="dunes" texture="dunes" nrow="192" ncol="192" size="1.5 1.5 0.39 0.16"/>
+    <hfield name="craters" texture="craters" nrow="192" ncol="192" size="1.5 1.5 0.51 0.16"/>
+    <hfield name="uniform" texture="uniform" nrow="25" ncol="25" size="1.5 1.5 0.20 0.16"/>
+    <hfield name="voronoi" texture="voronoi" nrow="192" ncol="192" size="1.5 1.5 0.33 0.16"/>
+    <hfield name="voronoiedge" texture="voronoiedge" nrow="192" ncol="192" size="1.5 1.5 0.24 0.16"/>
+    <hfield name="voronoicell" texture="voronoicell" nrow="192" ncol="192" size="1.5 1.5 0.24 0.16"/>
+    <hfield name="brick" texture="brick" nrow="192" ncol="192" size="1.5 1.5 0.12 0.16"/>
+    <hfield name="waves" texture="waves" nrow="128" ncol="128" size="1.5 1.5 0.39 0.16"/>
+    <hfield name="pyramid" texture="pyramid" nrow="128" ncol="128" size="1.5 1.5 0.78 0.16"/>
+    <hfield name="ramp" texture="ramp" nrow="128" ncol="128" size="1.5 1.5 0.66 0.16"/>
+    <hfield name="dome" texture="dome" nrow="128" ncol="128" size="1.5 1.5 0.72 0.16"/>
+  </asset>
+
+  <worldbody>
+    <light type="directional" pos="-10 2 9" dir="0.72 -0.14 -0.68" diffuse="1.65 1.56 1.42" specular="0.08 0.08 0.08"/>
+    <light type="directional" pos="9 -4 7" dir="-0.70 0.30 -0.64" diffuse="0.62 0.70 0.80" specular="0 0 0" castshadow="false"/>
+    <light type="directional" pos="0 9 6" dir="0 -0.78 -0.62" diffuse="0.40 0.44 0.48" specular="0 0 0" castshadow="false"/>
+
+    <geom name="floor" type="plane" size="0 0 0.1" material="floor"/>
+    <geom name="perlin" type="hfield" hfield="perlin" pos="-5.32 3.55 0.16" material="perlin"/>
+    <geom name="dunes" type="hfield" hfield="dunes" pos="-1.77 3.55 0.16" material="dunes"/>
+    <geom name="craters" type="hfield" hfield="craters" pos="1.77 3.55 0.16" material="craters"/>
+    <geom name="uniform" type="hfield" hfield="uniform" pos="5.32 3.55 0.16" material="uniform"/>
+    <geom name="voronoi" type="hfield" hfield="voronoi" pos="-5.32 0.00 0.16" material="voronoi"/>
+    <geom name="voronoiedge" type="hfield" hfield="voronoiedge" pos="-1.77 0.00 0.16" material="voronoiedge"/>
+    <geom name="voronoicell" type="hfield" hfield="voronoicell" pos="1.77 0.00 0.16" material="voronoicell"/>
+    <geom name="brick" type="hfield" hfield="brick" pos="5.32 0.00 0.16" material="brick"/>
+    <geom name="waves" type="hfield" hfield="waves" pos="-5.32 -3.55 0.16" material="waves"/>
+    <geom name="pyramid" type="hfield" hfield="pyramid" pos="-1.77 -3.55 0.16" material="pyramid"/>
+    <geom name="ramp" type="hfield" hfield="ramp" pos="1.77 -3.55 0.16" material="ramp"/>
+    <geom name="dome" type="hfield" hfield="dome" pos="5.32 -3.55 0.16" material="dome"/>
+  </worldbody>
+</mujoco>

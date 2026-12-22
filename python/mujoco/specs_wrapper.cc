@@ -14,15 +14,18 @@
 
 #include "specs_wrapper.h"
 
+#include <Python.h>
+
 #include <cstddef>  // IWYU pragma: keep
+#include <optional>
 #include <string>
 #include <string_view>  // IWYU pragma: keep
 #include <vector>       // IWYU pragma: keep
 
 #include <mujoco/mjspec.h>  // IWYU pragma: keep
 #include <mujoco/mujoco.h>
-#include "errors.h"
 #include "indexers.h"  // IWYU pragma: keep
+#include "private.h"
 #include "raw.h"
 #include "structs.h"  // IWYU pragma: keep
 #include <pybind11/cast.h>
@@ -87,37 +90,113 @@ MjSpec& MjSpec::operator=(MjSpec&& other) {
 
 MjSpec::~MjSpec() { mj_deleteSpec(ptr); }
 
-raw::MjModel* MjSpec::Compile() {
-  if (assets.empty()) {
-    auto m = mj_compile(ptr, 0);
-    if (!m || mjs_isWarning(ptr)) {
-      throw py::value_error(mjs_getError(ptr));
-    }
-    return m;
+mjVFS* MjSpec::AssetsVfs(mjVFS* vfs, ScopedAssetsVfs& local_vfs) {
+  if (vfs != nullptr && !assets.empty()) {
+    throw py::value_error("Cannot specify both 'vfs' and 'assets'.");
   }
-  mjVFS vfs;
-  mj_defaultVFS(&vfs);
-  for (const auto& asset : assets) {
-    std::string buffer_name =
-        _impl::StripPath(py::cast<std::string>(asset.first).c_str());
-    std::string buffer = py::cast<std::string>(asset.second);
-    const int vfs_error = InterceptMjErrors(mj_addBufferVFS)(
-        &vfs, buffer_name.c_str(), buffer.c_str(), buffer.size());
-    if (vfs_error) {
-      mj_deleteVFS(&vfs);
-      if (vfs_error == 2) {
-        throw py::value_error("Repeated file name in assets dict: " +
-                              buffer_name);
-      } else {
-        throw py::value_error("Asset failed to load: " + buffer_name);
+
+  if (vfs == nullptr) {
+    vfs = &local_vfs.vfs.emplace();
+    mj_defaultVFS(vfs);
+    PyObject* raw_items = PyDict_Items(assets.ptr());
+    if (!raw_items) {
+      throw py::error_already_set();
+    }
+    py::list items = py::reinterpret_steal<py::list>(raw_items);
+
+    for (py::handle item : items) {
+      py::handle key = PyTuple_GET_ITEM(item.ptr(), 0);
+      py::handle value = PyTuple_GET_ITEM(item.ptr(), 1);
+      std::string buffer_name = py::cast<std::string>(key);
+      local_vfs.buffers.emplace_back(value, /*allow_str=*/true);
+      const _impl::ScopedBuffer& buf = local_vfs.buffers.back();
+      const int vfs_error = _impl::MountBorrowedBufferVFS(
+          vfs, buffer_name.c_str(), buf.data(), buf.size());
+      if (vfs_error) {
+        local_vfs.Reset();
+        if (vfs_error == 2) {
+          throw py::value_error("Repeated file name in assets dict: " +
+                                buffer_name);
+        } else {
+          throw py::value_error("Asset failed to load: " + buffer_name);
+        }
       }
     }
   }
-  auto m = mj_compile(ptr, &vfs);
-  if (!m || mjs_isWarning(ptr)) {
+  return vfs;
+}
+
+void MjSpec::AdoptInertial(raw::MjsBody* body, mjVFS* vfs) {
+  ScopedAssetsVfs local_vfs;
+  vfs = AssetsVfs(vfs, local_vfs);
+  const int result = mjs_adoptInertial(body, vfs);
+  local_vfs.Reset();
+  if (result) {
     throw py::value_error(mjs_getError(ptr));
   }
-  mj_deleteVFS(&vfs);
+}
+
+int MjSpec::FuseStatic(mjVFS* vfs) {
+  ScopedAssetsVfs local_vfs;
+  vfs = AssetsVfs(vfs, local_vfs);
+  const int result = mjs_fuseStatic(ptr, vfs);
+  local_vfs.Reset();
+  if (result < 0) {
+    throw py::value_error(mjs_getError(ptr));
+  }
+  return result;
+}
+
+int MjSpec::DiscardVisual(mjVFS* vfs) {
+  ScopedAssetsVfs local_vfs;
+  vfs = AssetsVfs(vfs, local_vfs);
+  const int result = mjs_discardVisual(ptr, vfs);
+  local_vfs.Reset();
+  if (result < 0) {
+    throw py::value_error(mjs_getError(ptr));
+  }
+  return result;
+}
+
+int MjSpec::DedupAssets() {
+  const int result = mjs_dedupAssets(ptr);
+  if (result < 0) {
+    throw py::value_error(mjs_getError(ptr));
+  }
+  return result;
+}
+
+raw::MjModel* MjSpec::Compile(mjVFS* vfs) {
+  ScopedAssetsVfs local_vfs;
+  vfs = AssetsVfs(vfs, local_vfs);
+
+  raw::MjModel* m;
+  {
+    py::gil_scoped_release no_gil;
+
+    // Install a no-op handler to suppress stderr output from warnings.
+    // Compile() installs its own (setjmp/longjmp) handler and then chains to
+    // prev. We want to raise a `warnings.warn`, so pass in a no-op handler.
+    mjfLogHandler prev =
+        _mjPRIVATE_setTlsLogHandler([](const mjLogMessage*) {});
+    m = mj_compile(ptr, vfs);
+    _mjPRIVATE_setTlsLogHandler(prev);
+  }
+
+  local_vfs.Reset();
+
+  if (!m) {
+    throw py::value_error(mjs_getError(ptr));
+  }
+
+  int num_warnings = mjs_numWarnings(ptr);
+  if (num_warnings > 0) {
+    py::object warnings = py::module_::import("warnings");
+    for (int i = 0; i < num_warnings; ++i) {
+      warnings.attr("warn")(mjs_getWarning(ptr, i));
+    }
+  }
+
   return m;
 }
 

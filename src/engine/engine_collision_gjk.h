@@ -17,10 +17,11 @@
 
 #include <float.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
-#include <mujoco/mjtnum.h>
+#include <mujoco/mjtype.h>
 
 #include "engine/engine_collision_convex.h"
 
@@ -28,24 +29,21 @@
 extern "C" {
 #endif
 
-// numerical max limit
-#ifndef mjUSESINGLE
-  #define mjMAX_LIMIT DBL_MAX
-#else
+// numerical limits
+#ifdef mjUSESINGLE
   #define mjMAX_LIMIT FLT_MAX
+  // tolerance for normal alignment of two faces (~5.1 deg)
+  #define mjFACE_TOL 0.996f
+  // tolerance for edge-face alignment (~5.1 deg)
+  #define mjEDGE_TOL 0.0888f
+#else
+  #define mjMAX_LIMIT DBL_MAX
+  // tolerance for normal alignment of two faces (~5.1 deg)
+  #define mjFACE_TOL 0.996
+  // tolerance for edge-face alignment (~5.1 deg)
+  #define mjEDGE_TOL 0.0888
 #endif
 
-// max number of EPA iterations
-#define mjMAX_EPA_ITERATIONS 170
-
-// tolerance for normal alignment of two faces (cosine of 1.6e-3)
-#define mjFACE_TOL 0.99999872
-
-// tolerance for edge-face alignment (sine of 1.6e-3)
-#define mjEDGE_TOL 0.00159999931
-
-// max number of supported vertices in a polygon face of a mesh
-#define mjMAX_POLYVERT 150
 
 // Status of an EPA run
 typedef enum {
@@ -62,14 +60,8 @@ typedef enum {
   mjEPA_P4_MISSING_ORIGIN,
 } mjEPAStatus;
 
-// vertex in a polytope
-typedef struct {
-  mjtNum vert[3];   // v1 - v2; vertex in Minkowski sum making up polytope
-  mjtNum vert1[3];  // vertex of polytope in obj1
-  mjtNum vert2[3];  // vertex of polytope in obj2
-  int index1;       // vertex index in mesh 1
-  int index2;       // vertex index in mesh 2
-} Vertex;
+// minimum alignment in bytes required for mjCCDConfig.buffer (pointers and mjtNum)
+#define mjCCD_ALIGN (sizeof(void*) > sizeof(mjtNum) ? sizeof(void*) : sizeof(mjtNum))
 
 // configuration for convex collision detection
 typedef struct {
@@ -77,21 +69,19 @@ typedef struct {
   mjtNum tolerance;    // tolerance used by GJK and EPA
   int max_contacts;    // set to max number of contact points to recover
   mjtNum dist_cutoff;  // set to max geom distance to recover
-  void* context;       // opaque data pointer passed to callbacks
-
-  // callback to allocate memory for polytope (only needed for penetration recovery)
-  void*(*alloc)(void* context, size_t nbytes);
-
-  // callback to free memory from alloc callback
-  void(*free)(void* context, void* buffer);
+  void* buffer;        // scratch buffer (size from mjc_ccdSize, aligned to mjCCD_ALIGN)
+  int npolygonmax;     // max number of vertices in a mesh polygon
+  int nmeshdegmax;     // max number of edges adjacent to a mesh vertex
 } mjCCDConfig;
 
 // data produced from running GJK and EPA
 typedef struct {
   // geom distance information
-  mjtNum dist;                  // distance between geoms
-  mjtNum x1[3 * mjMAXCONPAIR];  // witness points for geom 1
-  mjtNum x2[3 * mjMAXCONPAIR];  // witness points for geom 2
+  int separated;                // set to true if geoms are verified to be separated
+  mjtNum dist[mjMAXCONPAIR];    // distance between witness points
+  mjtNum x1[3*mjMAXCONPAIR];    // witness points for geom 1
+  mjtNum x2[3*mjMAXCONPAIR];    // witness points for geom 2
+  mjtNum normal[3];             // contact normal from geom 1 to geom 2
   int nx;                       // number of witness points
 
   // configurations used
@@ -104,12 +94,25 @@ typedef struct {
   int gjk_iterations;           // number of iterations that GJK ran
   int epa_iterations;           // number of iterations that EPA ran (zero if EPA did not run)
   mjEPAStatus epa_status;       // status of the EPA run
-  Vertex simplex[4];
-  int nsimplex;
 } mjCCDStatus;
+
+// return size in bytes of the buffer needed for mjc_ccd for a given number of iterations
+MJAPI size_t mjc_ccdSize(int npolygonmax, int nmeshdegmax, int iterations);
 
 // run general convex collision detection, returns positive for distance, negative for penetration
 MJAPI mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2);
+
+// run warm-started GJK distance query (no EPA), returns positive distance or 0 if penetrating
+MJAPI mjtNum mjc_gjk(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum x1[3], mjtNum x2[3],
+                     mjtNum dist_cutoff, mjtNum tolerance, int max_iterations);
+
+// compute multiple contacts from GJK/EPA support vertices, assuming 1 initial contact in x1, x2
+// return number of contacts; if normal_out is non-NULL, uses it as initial direction and updates it
+// buffer must be sized by mjc_ccdSize with nmeshdegmax/npolygonmax >= the objects' mesh bounds
+MJAPI int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjtNum* dist,
+                           mjtNum* normal_out, int nconmax, int nmeshdegmax, int npolygonmax,
+                           uint8_t* buffer);
+
 #ifdef __cplusplus
 }
 #endif

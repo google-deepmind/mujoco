@@ -15,9 +15,12 @@
 #ifndef MUJOCO_SRC_ENGINE_ENGINE_DERIVATIVE_H_
 #define MUJOCO_SRC_ENGINE_ENGINE_DERIVATIVE_H_
 
+#include <stddef.h>
+
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
+#include <mujoco/mjtype.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +45,175 @@ MJAPI void mjd_passive_vel(const mjModel* m, mjData* d);
 
 // subtract (d qfrc_bias / d qvel) from qDeriv (dense version)
 MJAPI void mjd_rne_vel_dense(const mjModel* m, mjData* d);
+
+// 6x6 block B = d qfrc_bias / d qvel for the free joint of a rigid subtree
+//   requires valid d->crb, computed by mj_crb
+MJAPI void mjd_freeBias_vel(const mjModel* m, const mjData* d, int jnt, mjtNum B[36]);
+
+// 6x6 block A = M - h * (d qfrc_smooth / d qvel) for the free joint of a rigid subtree
+//   returns 1 and writes A if jnt is the free joint of an awake rigid subtree, 0 otherwise
+//   requires valid d->qDeriv rows for the block, computed with flg_bias = 0
+MJAPI int mjd_freeMhat(const mjModel* m, const mjData* d, int jnt, mjtNum h, mjtNum A[36],
+                       int flg_discrete);
+
+// collect awake free rigid subtrees that can take the local gyroscopic treatment under discrete;
+// writes their joint indices into jnts (capacity m->ntree) and returns the count
+MJAPI int mjd_freeGyroJoints(const mjModel* m, mjData* d, int* jnts);
+
+// compute res += (s1 + s2*damping) * J'*K*J * vec, for all interpolated flexes
+//   K_rot_cache: if non-NULL, use pre-cached K_rot (same layout as m->flex_stiffness)
+MJAPI void mjd_flexInterp_mul(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
+                              mjtNum s1, mjtNum s2, const mjtNum* K_rot_cache);
+
+// stack bytes mjd_flexInterp_mul takes, at most
+size_t mjd_flexInterp_mulBytes(const mjModel* m);
+
+// precompute unscaled K_rot for all elements into cache (same layout as m->flex_stiffness)
+MJAPI void mjd_flexInterp_cacheKrot(const mjModel* m, mjData* d, mjtNum* K_rot_out);
+
+// compute res += scale * K_bend * vec for standard (non-interp) 2D flex bending
+//   scale = s1 + s2 * max(0, flex_damping[f])  per flex
+MJAPI void mjd_flexBend_mul(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
+                            mjtNum s1, mjtNum s2);
+
+// compute res += scale * K_stretch * vec for standard (non-interp) flex stretch,
+// K_stretch is the PSD world-space stretch Hessian projected through the vertex Jacobians
+//   scale = s1 + s2 * max(0, flex_damping[f])  per flex
+MJAPI void mjd_flexStretch_mul(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
+                               mjtNum s1, mjtNum s2);
+
+// The flex-contact law, shared by the passive penalty and the IPC contact mode. A pair with
+// normal row `row` and stiffness `scale` costs
+//
+//   0.5 * scale * d^2,   d = gap - s - lam/k,   s = max(0, gap - lam/k)
+//
+// giving a force -scale*d along the row and a curvature scale*row'row in the metric. `gap` is the
+// pair's signed distance in the producer's own convention (surface distance for the penalty,
+// midsurface distance less the standoff for IPC), `lam` the augmented-Lagrangian multiplier and
+// `k` the stiffness it is defined against. The passive penalty is the case lam = 0, scale = k.
+// The slack is frozen across an inner solve: computed once per outer iteration, passed back in.
+// Convention: scale*row'row must equal h^2 * k * J'J, however the producer splits the factors.
+mjtNum mjd_flexContactResidual(mjtNum k, mjtNum gap, mjtNum s, mjtNum lam);
+
+// natural frequency of the law: pair stiffness = mjFLEXCONTACT_OMEGA2 * min nonzero vertex mass
+#define mjFLEXCONTACT_OMEGA2 ((mjtNum)5e7)
+
+// Lagged Coulomb friction of the flex-contact law, shared by the passive penalty and the IPC
+// contact mode. A pair with friction coefficient `mu` that carries the normal force `fn` and
+// slides at the tangential speed `vt` as the step starts resists tangential motion over the step
+// with the viscous coefficient
+//
+//   c = mu*fn / max(vt, mjFLEXCONTACT_VSLIP)
+//
+// so its force -c*v is linear in the end-of-step tangential velocity v: a damping c along the
+// pair's two tangent rows, which the metric carries as h*c*row'row. A sliding pair is opposed by
+// mu*fn; a sticking one creeps at mjFLEXCONTACT_VSLIP times the fraction of mu*fn in use.
+// Both the normal force and the slip speed are lagged: a pair that starts to slide is held above
+// mu*fn for the step in which it does, and `fn` must be a force the pair has delivered, not one
+// it is about to.
+// c is capped at `cmax`, for which the producers pass h*k with k the pair's normal stiffness: a
+// tangent row is then never stiffer in the metric than the pair's normal row (h*c <= h^2*k), so
+// friction cannot worsen the metric's conditioning beyond what the normal law already costs. The
+// cap binds where the lagged normal force is far above the load, as the penalty's is on impact.
+mjtNum mjd_flexContactFriction(mjtNum mu, mjtNum fn, mjtNum vt, mjtNum cmax);
+
+// slip speed below which the friction law is viscous (m/s)
+#define mjFLEXCONTACT_VSLIP 1e-3
+
+// point mass of global flex vertex gv, 0 when it has no 3-dof body of its own (pinned)
+mjtNum mjd_flexVertMass(const mjModel* m, const mjData* d, int gv);
+
+// assemble the standard-flex implicit stiffness (s1 + s2*damping)*(K_bend + K_stretch) into
+// dof-level CSR; phase 1 (colind==NULL) fills rownnz/rowadr and returns total nnz, phase 2
+// fills colind and, unless val is NULL (structure only), val. Interp flexes are assembled iff
+// Krot (mjd_flexInterp_cacheKrot cache) is non-NULL and every node sits on a fixed or simple
+// 3-dof slider body (check mjd_flexInterpAssemblable first).
+MJAPI int mjd_flexStiff_assemble(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
+                                 int* colind, mjtNum* val, mjtNum s1, mjtNum s2,
+                                 int flg_bend, int flg_stretch, const mjtNum* Krot);
+
+// flex stiffness (s1 + s2*damping)*K as a dof-level CSR in two passes: pass 1 (colind == NULL)
+// fills rownnz (and rowadr, if given) and returns nnz; pass 2 fills colind (and val, if given)
+// with sorted columns. With flg_general == 0 this is mjd_flexStiff_assemble: simple flexes only,
+// as 3x3 vertex blocks. With flg_general == 1 every active flex (standard and, given Krot,
+// interpolated) is pulled back through the sparse point Jacobians of its attachment bodies,
+// J_u'*K_uw*J_w, so vertices and nodes may sit on arbitrary kinematic chains.
+MJAPI int mjd_flexStiff_assembleGen(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
+                                    int* colind, mjtNum* val, mjtNum s1, mjtNum s2,
+                                    int flg_bend, int flg_stretch, const mjtNum* Krot,
+                                    int flg_general);
+
+// can all interp flexes be assembled to dof-level CSR? (simple slider everywhere)
+MJAPI mjtBool mjd_flexInterpAssemblable(const mjModel* m);
+
+// does any flex contribute assemblable implicit stiffness? (existence check)
+mjtBool mjd_flexStiff_any(const mjModel* m, int flg_interp);
+
+//------------------------- helpers shared with engine_metric.c ------------------------------------
+
+// per-actuator skip conditions shared by the qDeriv and discrete-metric assemblers:
+// disabled, sleeping, or force-clamped actuators contribute no derivative
+int mjd_actuatorDerivSkip(const mjModel* m, const mjData* d, int i, int sleep_filter);
+
+// d(force)/d(length) of actuator i: all gain and bias types
+mjtNum mjd_actuatorLenDeriv(const mjModel* m, const mjData* d, int i);
+
+// d(force)/d(velocity) of actuator i: all gain and bias types
+mjtNum mjd_actuatorVelDeriv(const mjModel* m, const mjData* d, int i);
+
+// does this standard flex contribute implicit stiffness under the given term flags?
+mjtBool mjd_flexStiff_active(const mjModel* m, int f, int flg_bend, int flg_stretch);
+mjtBool mjd_flexStiff_activeGen(const mjModel* m, int f, int flg_bend, int flg_stretch,
+                                int flg_general);
+
+// single-pass mjd_flexStiff_assembleGen: fills rownnz and rowadr (nv), allocates colind and val
+// (nnz) from the arena once the pattern is known, and fills them; skips non-awake flexes when
+// sleep_filter is set; returns nnz
+int mjd_flexStiff_assembleGenArena(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
+                                   int** colind, mjtNum** val, mjtNum s1, mjtNum s2,
+                                   int flg_bend, int flg_stretch, const mjtNum* Krot,
+                                   int flg_general, int sleep_filter);
+
+// upper bound on the stack bytes of the pattern passes of the general assembly (no values)
+size_t mjd_flexStiff_assembleGenStack(const mjModel* m, int flg_bend, int flg_stretch,
+                                      int flg_interp);
+
+// is this interpolated flex processed by mjd_flexInterp_mul?
+mjtBool mjd_flexInterp_processed(const mjModel* m, int f);
+
+// precompute unscaled K_rot for processed interpolated flexes, optionally skipping non-awake ones
+void mjd_flexInterp_cacheKrotSleep(const mjModel* m, mjData* d, mjtNum* K_rot_out,
+                                   int sleep_filter);
+
+// compute res += (s1 + s2*damping) * J'*K*J * vec for interpolated flexes in [first, last),
+// skipping non-awake flexes when sleep_filter is set (using flex_awake if non-NULL)
+void mjd_flexInterp_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
+                             mjtNum s1, mjtNum s2, const mjtNum* K_rot_cache,
+                             int first, int last, int sleep_filter, const mjtByte* flex_awake);
+
+// compute res += scale * K_bend * vec for standard (non-interp) 2D flex bending
+//   scale = s1 + s2 * max(0, flex_damping[f])  per flex
+//   for stiffness+damping: s1=h^2, s2=h  =>  scale = h^2 + h*damping
+//   for stiffness only:    s1=h,   s2=0  =>  scale = h
+void mjd_flexBend_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
+                           mjtNum s1, mjtNum s2, int first, int last);
+
+// compute res += (s1 + s2*flex_damping) * K_stretch * vec for standard flexes
+// SNH uses its PSD-projected material Hessian; StVK keeps the material term
+// and tensile geometric stiffness. For articulated attachments the pullback J'KJ
+// omits derivatives of the attachment Jacobian.
+void mjd_flexStretch_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
+                              mjtNum s1, mjtNum s2, int first, int last);
+
+// add d(fluid force)/d(velocity) of body bodyid to res (qDeriv's sparse layout), ellipsoid
+// model; if flg_dragonly, only the drag terms, projected to symmetric negative semidefinite
+// (the variant the metric uses)
+void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
+                        int flg_dragonly);
+
+// add d(fluid force)/d(velocity) of body i to res (qDeriv's sparse layout), inertia-box model
+void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i);
+
 
 #ifdef __cplusplus
 }

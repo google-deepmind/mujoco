@@ -14,12 +14,7 @@
 
 #include "xml/xml_base.h"
 
-#include <cfloat>
-#include <cstddef>
-#include <iostream>
-#include <sstream>
 #include <string>
-#include <vector>
 
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjspec.h>
@@ -42,18 +37,19 @@ mjXBase::mjXBase() {
 }
 
 
-
 // set model field
-void mjXBase::SetModel(mjSpec* _model, const mjModel* m) {
-  spec = _model;
+void mjXBase::SetModel(mjSpec* s, const mjModel* m) {
+  spec = s;
 }
-
 
 
 // read alternative orientation specification
 int mjXBase::ReadAlternative(XMLElement* elem, mjsOrientation& alt) {
   string text;
-  int numspec = (int)(elem->Attribute("quat") != 0);
+  int    numspec = (int)(elem->Attribute("quat") != 0);
+
+  // a quaternion replaces an alternative which the element has from its default class
+  if (numspec) { alt.type = mjORIENTATION_QUAT; }
   if (ReadAttr(elem, "axisangle", 4, alt.axisangle, text)) {
     numspec++;
     alt.type = mjORIENTATION_AXISANGLE;
@@ -70,8 +66,6 @@ int mjXBase::ReadAlternative(XMLElement* elem, mjsOrientation& alt) {
     numspec++;
     alt.type = mjORIENTATION_EULER;
   }
-  if (numspec > 1) {
-    throw mjXError(elem, "multiple orientation specifiers are not allowed");
-  }
+  if (numspec > 1) { throw mjXError(elem, "multiple orientation specifiers are not allowed"); }
   return numspec;
 }

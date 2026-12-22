@@ -156,6 +156,7 @@ def least_squares(
     output: Optional[TextIO] = None,
     iter_callback: Optional[Callable[[List[IterLog]], None]] = None,
     check_derivatives: bool = False,
+    x_scale: Optional[Union[float, np.ndarray, str]] = None,
 ) -> Tuple[np.ndarray, List[IterLog]]:
   """Nonlinear Least Squares minimization with box bounds.
 
@@ -178,6 +179,12 @@ def least_squares(
     output: Optional file or StringIO to which to print messages.
     iter_callback: Optional iteration callback, takes trace argument.
     check_derivatives: Compare user-defined Jacobian and norm against fin-diff.
+    x_scale: Per-parameter scaling (matches scipy's x_scale). Setting
+      x_scale=D solves the problem in the change of variables z = x / D
+      and un-scales the result. None (default) or 1.0 is no scaling.
+      'jac' sets D_i = 1 / ||J(:, i)|| at each iteration. An array of
+      shape (n,) (or a positive scalar) is used as D directly. Note
+      that mu, mu_min and mu_max then act on the scaled subproblem.
 
   Returns:
     x: best solution found
@@ -202,6 +209,24 @@ def least_squares(
   eps = np.float64(eps)
   mu = np.float64(0.0)  # Optimistically start with no regularization.
   n_reduc = 0  # Number of sequential mu reductions.
+
+  # Resolve x_scale -> D of shape (n, 1). For 'jac', D is refreshed each iter;
+  # None means no scaling (D = 1).
+  adaptive_scale = isinstance(x_scale, str)
+  if adaptive_scale and x_scale != 'jac':
+    raise ValueError(
+        f"x_scale must be None, 'jac', a positive scalar, or array, got "
+        f'{x_scale!r}.'
+    )
+  if x_scale is None or adaptive_scale:
+    D = np.ones((n, 1))
+  else:
+    D = np.asarray(x_scale, dtype=np.float64)
+    if D.shape not in ((), (n,)):
+      raise ValueError(f'x_scale array must have shape ({n},), got {D.shape}.')
+    if not np.all(np.isfinite(D)) or np.any(D <= 0):
+      raise ValueError('x_scale must be positive and finite.')
+    D = (np.ones(n) * D).reshape(n, 1)
 
   # Initialize logging.
   trace = []
@@ -236,12 +261,11 @@ def least_squares(
       raise ValueError('bounds must have the same size as x0.')
     if not np.all(np.isfinite(bounds[0])) or not np.all(np.isfinite(bounds[1])):
       raise ValueError('bounds must be finite.')
-    if not np.all(bounds[0] < bounds[1]):
-      raise ValueError('bounds[0] must be smaller than bounds[1].')
-
-    # Reshape and clip.
+    # Reshape before comparing corresponding coordinates, then clip.
     bounds[0] = bounds[0].reshape(n, 1)
     bounds[1] = bounds[1].reshape(n, 1)
+    if not np.all(bounds[0] < bounds[1]):
+      raise ValueError('bounds[0] must be smaller than bounds[1].')
     np.clip(x, bounds[0], bounds[1], out=x)
 
   # Check for NaNs.
@@ -284,8 +308,13 @@ def least_squares(
     if i == 0 and check_derivatives and not isinstance(norm, Quadratic):
       check_norm(r, norm, eps, output)
 
-    # Get gradient, Gauss-Newton Hessian.
-    grad, hess = norm.grad_hess(r, jac)
+    # Refresh D for adaptive ('jac') scaling: column-norm preconditioner.
+    if adaptive_scale:
+      col_norms = np.linalg.norm(jac, axis=0)
+      D = (1.0 / np.maximum(col_norms, eps)).reshape(n, 1)
+
+    # Gradient/Hessian in scaled coords (jac * D.T scales columns).
+    grad, hess = norm.grad_hess(r, jac * D.T)
 
     # Get free (unclamped) gradient.
     if bounds is None:
@@ -300,13 +329,13 @@ def least_squares(
     g_norm = np.linalg.norm(grad_free)
     if g_norm <= gtol:
       status = Status.G_TOL
-      if g_norm == 0:
+      if g_norm == 0 and verbose > Verbosity.SILENT.value:
         print('Zero gradient norm: exact minimum found?', file=output)
       break
 
-    # Bounds relative to x
-    dlower = None if bounds is None else bounds[0] - x
-    dupper = None if bounds is None else bounds[1] - x
+    # Bounds relative to x, expressed in scaled coords (dz = dx / D).
+    dlower = None if bounds is None else (bounds[0] - x) / D
+    dupper = None if bounds is None else (bounds[1] - x) / D
 
     # Find reduction satisfying Armijo's rule.
     armijo = -1
@@ -329,8 +358,8 @@ def least_squares(
       if status != Status.MAX_ITER:
         break
 
-      # New candidate, residual.
-      xnew = x + dx
+      # New candidate (D * dx is the x-space step).
+      xnew = x + D * dx
       t_start = time.time()
       rnew = residual(xnew)
       t_res += time.time() - t_start
@@ -339,7 +368,13 @@ def least_squares(
       # New objective, evaluate reduction.
       ynew = norm.value(rnew)
       reduction = y - ynew
-      armijo = reduction + armijo_c1 * (grad.T @ dx).item()
+
+      # Reject nonfinite trial objectives and retry with more regularization.
+      armijo = (
+          reduction + armijo_c1 * (grad.T @ dx).item()
+          if np.isfinite(ynew)
+          else -np.inf
+      )
 
       if armijo < 0:
         if mu >= mu_max:
@@ -362,8 +397,9 @@ def least_squares(
     else:
       reduction_ratio = reduction / expected_reduction
 
-    # Iteration message.
-    dx_norm = np.linalg.norm(dx)
+    # Iteration message. Step printed in x-space (D * dx).
+    step = D * dx
+    dx_norm = np.linalg.norm(step)
     if verbose >= Verbosity.ITER.value:
       logmu = np.log10(mu) if mu > 0 else -np.inf
       message = (
@@ -374,10 +410,10 @@ def least_squares(
       print(message, file=output)
 
     # Append log to trace, call iter_callback.
-    log = IterLog(candidate=x, objective=y, reduction=reduction, regularizer=mu)
+    log = IterLog(candidate=x, objective=y, reduction=reduction, regularizer=mu)  # pyrefly: ignore[bad-argument-type]
     if verbose >= Verbosity.FULLITER.value:
       log = dataclasses.replace(
-          log, residual=r, jacobian=jac, grad=grad, step=dx
+          log, residual=r, jacobian=jac, grad=grad / D, step=step
       )
     trace.append(log)
     if iter_callback is not None:
@@ -385,10 +421,12 @@ def least_squares(
 
     # Check termination condition on step norm.
     if dx_norm < xtol * (xtol + np.linalg.norm(x)):
+      x = xnew
+      r = rnew
       status = Status.DX_TOL
       break
 
-    # Modify regularizer like in (Bazaraa, Sherali, and Shetty)
+    # Modify regularizer like in (Fletcher, 1971)
     if reduction_ratio > 0.75:
       mu, n_reduc = decrease_mu(mu, n_reduc)
     elif reduction_ratio < 0.25:
@@ -474,11 +512,15 @@ def jacobian_fd(
   if bounds is None:
     eps_vec = eps * np.ones((n, 1))
   else:
-    mid = 0.5 * (bounds[1] - bounds[0])
-    eps_vec = np.where(x > mid, -eps, eps)
+    mid = 0.5 * bounds[0] + 0.5 * bounds[1]
+    # The midpoint can round to the upper bound for adjacent floats.
+    eps_vec = np.where((x > mid) | (x == bounds[1]), -eps, eps)
   eps_vec *= np.maximum(1.0, np.abs(x))
-  eps_vec = (eps_vec + x) - x
   xh = x + np.diag(eps_vec.flatten())
+  if bounds is not None:
+    np.clip(xh, bounds[0], bounds[1], out=xh)
+  # Use the actual step after rounding and clipping the evaluation points.
+  eps_vec = xh.diagonal()[:, None] - x
   rh = residual(xh)
   jac = (rh - r) / eps_vec.T
   return jac, n_res + n
@@ -510,8 +552,18 @@ def check_jacobian(
 
   Returns:
     n_res: updated number of residual evaluations.
+
+  Raises:
+    ValueError: If either Jacobian contains nonfinite values or they disagree.
   """
+  # A NaN relative difference would otherwise pass the comparison below.
+  if not np.all(np.isfinite(jac)):
+    raise ValueError(f'User-provided {name} must contain only finite values.')
   jac_fd, n_res = jacobian_fd(residual, x, r, eps, n_res, bounds)
+  if not np.all(np.isfinite(jac_fd)):
+    raise ValueError(
+        f'Finite-difference {name} must contain only finite values.'
+    )
   denom = np.abs(jac).sum() + np.abs(jac_fd).sum() + 1e-8
   rel_diff = np.abs(jac - jac_fd) / denom
   if np.any(rel_diff > 1e-5):
@@ -542,6 +594,12 @@ def check_norm(
   n = np.atleast_2d(norm.value(r))  # norm value as 1x1 array.
   eye = np.eye(r.size)  # Identity projection.
   n_g, n_h = norm.grad_hess(r, eye)  # Gradient and Hessian.
+
+  # A nonfinite Hessian would fail the checks below with misleading errors.
+  if not np.all(np.isfinite(n_h)):
+    raise ValueError(
+        'User-provided norm Hessian must contain only finite values.'
+    )
 
   # Check that Hessian is symmetric.
   if not np.allclose(n_h, n_h.T):

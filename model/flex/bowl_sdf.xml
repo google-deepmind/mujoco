@@ -1,0 +1,80 @@
+<!-- Copyright 2026 DeepMind Technologies Limited
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<mujoco model="Bowl SDF">
+  <!-- Two 2D cloths and a 3D trilinear soft ball dropping into a concave
+       mujoco.sdf.bowl plugin SDF under IPC contact. -->
+  <extension>
+    <plugin plugin="mujoco.sdf.bowl">
+      <instance name="bowl">
+        <config key="height" value="0.02"/>
+        <config key="radius" value="0.28"/>
+        <config key="thickness" value="0.016"/>
+      </instance>
+    </plugin>
+  </extension>
+
+  <asset>
+    <mesh name="bowl">
+      <plugin instance="bowl"/>
+    </mesh>
+    <material name="bowl" rgba=".22 .60 .72 .35" specular=".6" shininess=".6"/>
+  </asset>
+
+  <include file="scene.xml"/>
+
+  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" tolerance="1e-6"/>
+
+  <size memory="50M"/>
+
+  <statistic center="0 0 0.22" extent="0.55"/>
+
+  <visual>
+    <global elevation="-30" azimuth="135"/>
+  </visual>
+
+  <default>
+    <flex>
+      <contact ipc="true"/>
+    </flex>
+  </default>
+
+  <worldbody>
+    <body pos="0 0 0.296">
+      <geom name="bowl" type="sdf" mesh="bowl" material="bowl"
+            condim="3" friction="0.6 0.005 0.0001">
+        <plugin instance="bowl"/>
+      </geom>
+    </body>
+
+    <flexcomp type="grid" count="13 13 1" spacing=".029 .029 .029" pos="-.01 .01 .34"
+              radius=".003" mass=".14" name="cloth1" dim="2" rgba=".85 .35 .25 1">
+      <contact selfcollide="auto" condim="3" friction="0.6 0.005 0.0001"/>
+      <elasticity young="4000" poisson="0.4" thickness="1.2e-3" elastic2d="both" damping="1e-2"/>
+    </flexcomp>
+
+    <flexcomp type="grid" count="11 11 1" spacing=".029 .029 .029" pos=".015 -.015 .41"
+              euler="0 0 35" radius=".003" mass=".10" name="cloth2" dim="2" rgba=".95 .75 .25 1">
+      <contact selfcollide="auto" condim="3" friction="0.6 0.005 0.0001"/>
+      <elasticity young="4000" poisson="0.4" thickness="1.2e-3" elastic2d="both" damping="1e-2"/>
+    </flexcomp>
+
+    <flexcomp type="ellipsoid" count="6 6 6" spacing=".034 .034 .034" pos="0 0 .54"
+              dim="3" dof="trilinear" radius=".003" mass=".35" name="ball" rgba=".48 .42 .82 1">
+      <contact selfcollide="none" condim="3" friction="0.6 0.005 0.0001"/>
+      <elasticity young="3e3" poisson="0.42" damping="1e-2"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>

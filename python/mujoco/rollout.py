@@ -130,10 +130,19 @@ class Rollout:
       raise ValueError('control_spec can only contain bits in mjSTATE_USER')
 
     # check types
-    if nstep and not isinstance(nstep, int):
+    if nstep is not None and (
+        not isinstance(nstep, (int, np.integer)) or isinstance(nstep, bool)
+    ):
       raise ValueError('nstep must be an integer')
-    if chunk_size and not isinstance(chunk_size, int):
+    if nstep is not None and nstep < 0:
+      raise ValueError('nstep must be non-negative')
+    if chunk_size is not None and (
+        not isinstance(chunk_size, (int, np.integer))
+        or isinstance(chunk_size, bool)
+    ):
       raise ValueError('chunk_size must be an integer')
+    if chunk_size is not None and chunk_size <= 0:
+      raise ValueError('chunk_size must be a positive integer')
     _check_must_be_numeric(
         initial_state=initial_state,
         initial_warmstart=initial_warmstart,
@@ -179,12 +188,19 @@ class Rollout:
     elif not isinstance(model, list):
       model = [model]  # Use a length 1 list to simplify code below
 
-    if not isinstance(data, list):
-      data = [data]  # Use a length 1 list to simplify code below
+    if isinstance(data, mujoco.MjData):
+      data = [data]  # Use a length 1 list to simplify code below  # pyrefly: ignore[bad-assignment]
+    else:
+      data = list(data)  # Sequence: accept tuples and other sequences
 
     # infer nstep, check for incompatibilities
     nstep = _infer_dimension(
-        1, nstep or 1, control=control, state=state, sensordata=sensordata
+        1,
+        1 if nstep is None else nstep,
+        infer_from_singleton=nstep is None,
+        control=control,
+        state=state,
+        sensordata=sensordata,
     )
 
     # get nstate/ncontrol/nv/nsensordata
@@ -219,9 +235,9 @@ class Rollout:
 
     # allocate output if not provided
     if state is None:
-      state = np.empty((nbatch, nstep, nstate))
+      state = np.empty((nbatch, nstep, nstate), dtype=mujoco.MJTNUM_DTYPE)  # pyrefly: ignore[no-matching-overload]
     if sensordata is None:
-      sensordata = np.empty((nbatch, nstep, nsensordata))
+      sensordata = np.empty((nbatch, nstep, nsensordata), dtype=mujoco.MJTNUM_DTYPE)  # pyrefly: ignore[no-matching-overload]
 
     # call rollout
     self.rollout_.rollout(
@@ -309,10 +325,12 @@ def rollout(
   Raises:
     ValueError: bad shapes or sizes.
   """  # fmt: skip
-  if not isinstance(data, list):
-    data = [data]  # Use a length 1 list to simplify code below
+  if isinstance(data, mujoco.MjData):
+    data = [data]  # Use a length 1 list to simplify code below  # pyrefly: ignore[bad-assignment]
+  else:
+    data = list(data)  # Sequence: accept tuples and other sequences
 
-  nthread = len(data) if len(data) > 1 else 0
+  nthread = len(data) if len(data) > 1 else 0  # pyrefly: ignore[bad-argument-type]
 
   # Use a persistent thread pool if requested
   if persistent_pool:
@@ -358,7 +376,7 @@ def _check_number_of_dimensions(ndim, **kwargs):
   for key, value in kwargs.items():
     if value is None:
       continue
-    if value.ndim > ndim:
+    if np.ndim(value) > ndim:
       raise ValueError(f'{key} can have at most {ndim} dimensions')
 
 
@@ -376,13 +394,14 @@ def _ensure_2d(arg):
   if arg is None:
     return None
   else:
-    return np.ascontiguousarray(np.atleast_2d(arg), dtype=np.float64)
+    return np.ascontiguousarray(np.atleast_2d(arg), dtype=mujoco.MJTNUM_DTYPE)
 
 
 def _ensure_3d(arg):
   if arg is None:
     return None
   else:
+    arg = np.asarray(arg)
     # np.atleast_3d adds both leading and trailing dims, we want only leading
     if arg.ndim == 0:
       arg = arg[np.newaxis, np.newaxis, np.newaxis, ...]
@@ -390,15 +409,16 @@ def _ensure_3d(arg):
       arg = arg[np.newaxis, np.newaxis, ...]
     elif arg.ndim == 2:
       arg = arg[np.newaxis, ...]
-    return np.ascontiguousarray(arg, dtype=np.float64)
+    return np.ascontiguousarray(arg, dtype=mujoco.MJTNUM_DTYPE)
 
 
-def _infer_dimension(dim, value, **kwargs):
+def _infer_dimension(dim, value, *, infer_from_singleton=True, **kwargs):
   """Infers dimension `dim` given guess `value` from set of arrays.
 
   Args:
     dim: Dimension to be inferred.
-    value: Initial guess of inferred value (1: unknown).
+    value: Initial guess of inferred value.
+    infer_from_singleton: Whether a value of 1 may be replaced by an array size.
     **kwargs: List of arrays which should all have the same size (or 1) along
       dimension dim.
 
@@ -412,7 +432,7 @@ def _infer_dimension(dim, value, **kwargs):
     if array is None:
       continue
     if array.shape[dim] != value:
-      if value == 1:
+      if value == 1 and infer_from_singleton:
         value = array.shape[dim]
       elif array.shape[dim] != 1:
         raise ValueError(

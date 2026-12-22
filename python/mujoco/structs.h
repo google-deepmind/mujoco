@@ -15,26 +15,33 @@
 #ifndef MUJOCO_PYTHON_STRUCTS_H_
 #define MUJOCO_PYTHON_STRUCTS_H_
 
+#include <Python.h>
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
 #include <functional>
-#include <istream>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
-#include <ostream>
 #include <sstream>
-#include <string_view>
-#include <unordered_map>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
-#include <absl/types/span.h>
-#include <mujoco/mujoco.h>
+#include "absl/types/span.h"
 #include <mujoco/mjxmacro.h>
+#include <mujoco/mujoco.h>
 #include "indexers.h"
 #include "raw.h"
 #include <pybind11/numpy.h>
@@ -44,6 +51,9 @@
 namespace py = ::pybind11;
 
 namespace mujoco::python {
+
+class MjVfs;
+
 namespace _impl {
 
 struct VfsAsset {
@@ -71,16 +81,196 @@ inline std::string StripPath(const char* name) {
 }
 
 
-// Converts a dict with py::bytes value to a vector of standard C++ types.
+// Read-only zero-copy view over a Python bytes object or C-contiguous buffer
+// (and optionally a UTF-8 Python str). Pins non-bytes buffers via Py_buffer so
+// they cannot be resized (BufferError) while detached; does not block
+// concurrent in-place writes to mutable buffers while detached (standard
+// buffer-protocol contract). Must be constructed and destroyed while attached
+// (holding the GIL). Non-movable so Py_buffer is never relocated; store in a
+// container with reference stability such as std::deque.
+class ScopedBuffer {
+ public:
+  ScopedBuffer() = default;
+  explicit ScopedBuffer(py::handle obj, bool allow_str = false) {
+    PyObject* ptr = obj.ptr();
+    if (PyBytes_CheckExact(ptr)) {
+      data_ = PyBytes_AS_STRING(ptr);
+      size_ = static_cast<std::size_t>(PyBytes_GET_SIZE(ptr));
+      Py_INCREF(ptr);
+      owner_ = ptr;
+      return;
+    }
+    if (allow_str && PyUnicode_Check(ptr)) {
+      Py_ssize_t len = 0;
+      const char* utf8 = PyUnicode_AsUTF8AndSize(ptr, &len);
+      if (!utf8) {
+        throw py::error_already_set();
+      }
+      data_ = utf8;
+      size_ = static_cast<std::size_t>(len);
+      Py_INCREF(ptr);
+      owner_ = ptr;
+      return;
+    }
+    py::object keep = py::reinterpret_borrow<py::object>(ptr);
+    if (PyObject_GetBuffer(ptr, &view_, PyBUF_SIMPLE) != 0) {
+      if (PyErr_ExceptionMatches(PyExc_BufferError)) {
+        py::error_already_set err;
+        throw py::value_error(
+            err.value() ? std::string(py::str(err.value())) : std::string());
+      }
+      throw py::error_already_set();
+    }
+    if (view_.len < 0 || (view_.len > 0 && view_.buf == nullptr)) {
+      PyBuffer_Release(&view_);
+      throw py::value_error("Invalid buffer object.");
+    }
+    has_view_ = true;
+    data_ = view_.buf;
+    size_ = static_cast<std::size_t>(view_.len);
+  }
+  ScopedBuffer(const ScopedBuffer&) = delete;
+  ScopedBuffer& operator=(const ScopedBuffer&) = delete;
+  ScopedBuffer(ScopedBuffer&&) = delete;
+  ScopedBuffer& operator=(ScopedBuffer&&) = delete;
+  ~ScopedBuffer() { Release(); }
+
+  const void* data() const { return data_; }
+  std::size_t size() const { return size_; }
+
+ private:
+  void Release() noexcept {
+    if (has_view_) {
+      PyBuffer_Release(&view_);
+      has_view_ = false;
+    }
+    Py_XDECREF(owner_);
+    owner_ = nullptr;
+    data_ = nullptr;
+    size_ = 0;
+  }
+
+  const void* data_ = nullptr;
+  std::size_t size_ = 0;
+  Py_buffer view_{};
+  bool has_view_ = false;
+  PyObject* owner_ = nullptr;
+};
+
+struct PinnedVfsAssets {
+  std::deque<ScopedBuffer> buffers;
+  std::vector<VfsAsset> assets;
+};
+
+// Mounts a non-owning buffer view into `vfs` without copying or eagerly
+// hashing its bytes (falling back to mj_addBufferVFS for non-empty buffers not
+// aligned to alignof(double), since some binary loaders cast the buffer
+// pointer). Makes no Python C API calls and is safe to call detached. On
+// success (returns 0), if `on_unmount` is non-null, it is invoked with
+// `on_unmount_ctx` when the entry is unmounted (or immediately on the copy
+// fallback), possibly while detached, so it must not acquire the GIL or call
+// into Python. Otherwise the caller must keep `data` alive until `vfs` is
+// deleted or `name` is unmounted.
+inline int MountBorrowedBufferVFS(mjVFS* vfs, const char* name,
+                                  const void* data, std::size_t size,
+                                  void (*on_unmount)(void*) = nullptr,
+                                  void* on_unmount_ctx = nullptr) {
+  if ((size > 0 && data == nullptr) ||
+      size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+    return 1;
+  }
+  if (size > 0 &&
+      reinterpret_cast<std::uintptr_t>(data) % alignof(double) != 0) {
+    const int err = mj_addBufferVFS(vfs, name, data, static_cast<int>(size));
+    if (err == 0 && on_unmount != nullptr) {
+      on_unmount(on_unmount_ctx);
+    }
+    return err;
+  }
+  struct BorrowedProvider : mjpResourceProvider {
+    const void* buffer_data = nullptr;
+    std::size_t size = 0;
+    void (*on_unmount)(void*) = nullptr;
+    void* on_unmount_ctx = nullptr;
+    mutable std::once_flag hash_once;
+    mutable char timestamp[40] = {};
+
+    void EnsureTimestamp() const {
+      std::call_once(hash_once, [this]() {
+        std::size_t h = 0;
+        if (buffer_data && size > 0) {
+          h = std::hash<std::string_view>{}(
+              std::string_view(static_cast<const char*>(buffer_data), size));
+        }
+        std::snprintf(timestamp, sizeof(timestamp), "%016zx:%016zx", h, size);
+      });
+    }
+  };
+  auto* provider = new BorrowedProvider();
+  mjp_defaultProvider(provider);
+  provider->buffer_data = data;
+  provider->size = size;
+  provider->on_unmount = on_unmount;
+  provider->on_unmount_ctx = on_unmount_ctx;
+  provider->mount = [](mjResource*) { return 0; };
+  provider->unmount = [](mjResource* res) {
+    auto* self = static_cast<const BorrowedProvider*>(res->provider);
+    auto cb = self->on_unmount;
+    void* ctx = self->on_unmount_ctx;
+    delete self;
+    if (cb) {
+      cb(ctx);
+    }
+    return 0;
+  };
+  provider->open = [](mjResource* res) {
+    static_assert(sizeof(res->timestamp) >= sizeof(BorrowedProvider::timestamp));
+    auto* self = static_cast<const BorrowedProvider*>(res->provider);
+    mjCache* cache = mj_getCache();
+    if (cache && mj_getCacheCapacity(cache) > 0) {
+      self->EnsureTimestamp();
+      std::strcpy(res->timestamp, self->timestamp);
+    }
+    return 1;
+  };
+  provider->read = [](mjResource* res, const void** out) {
+    static constexpr char kEmpty = '\0';
+    auto* self = static_cast<const BorrowedProvider*>(res->provider);
+    if (!self->buffer_data) {
+      *out = &kEmpty;
+      return 0;
+    }
+    *out = self->buffer_data;
+    return static_cast<int>(self->size);
+  };
+  provider->close = [](mjResource*) {};
+  provider->modified = [](const mjResource* res, const char* ts) {
+    if (!ts || !ts[0]) {
+      return 1;
+    }
+    auto* self = static_cast<const BorrowedProvider*>(res->provider);
+    self->EnsureTimestamp();
+    return std::strcmp(self->timestamp, ts) == 0 ? 0 : 1;
+  };
+  const int err = mj_mountVFS(vfs, name, provider);
+  if (err != 0) {
+    delete provider;
+  }
+  return err;
+}
+
+// Converts a dict with buffer values to pinned standard C++ views.
 // This allows us to release the GIL early. Note that the vector consists only
 // of pointers to existing data so no substantial data copies are being made.
-inline std::vector<VfsAsset> ConvertAssetsDict(
-    const std::optional<std::unordered_map<std::string, py::bytes>>& assets) {
-  std::vector<VfsAsset> out;
+inline PinnedVfsAssets ConvertAssetsDict(
+    const std::optional<std::unordered_map<std::string, py::buffer>>& assets) {
+  PinnedVfsAssets out;
   if (assets.has_value()) {
+    out.assets.reserve(assets->size());
     for (const auto& [name, content] : *assets) {
-      out.emplace_back(name.c_str(), PYBIND11_BYTES_AS_STRING(content.ptr()),
-                       py::len(content));
+      out.buffers.emplace_back(content);
+      const ScopedBuffer& buf = out.buffers.back();
+      out.assets.emplace_back(name.c_str(), buf.data(), buf.size());
     }
   }
   return out;
@@ -143,62 +333,132 @@ class MjWrapper {};
 template <typename T>
 class StructListBase {
  public:
-  StructListBase(T* ptr, int num, pybind11::handle owner, bool lazy = false)
-      : ptr_(ptr), num_(num), owner_(owner) {
-    if (!lazy) {
-      PopulateUpTo(size());
-    }
-  }
+  StructListBase(T* ptr, int num, pybind11::handle owner)
+      : ptr_(ptr),
+        num_(num),
+        owner_(pybind11::reinterpret_borrow<pybind11::object>(owner)) {}
 
   StructListBase(const StructListBase& other) = delete;
-  StructListBase(StructListBase&& other) = default;
+  StructListBase(StructListBase&& other) noexcept
+      : ptr_(other.ptr_),
+        num_(other.num_),
+        stride_(other.stride_),
+        owner_(std::move(other.owner_)),
+        buckets_(std::move(other.buckets_)) {}
 
   virtual ~StructListBase() = default;
 
-  MjWrapper<T>& operator[](int i) {
+  TypedPyObject<MjWrapper<T>> operator[](int i) {
     if (i < 0 || i >= size()) {
       throw pybind11::index_error();
     }
-    PopulateUpTo(i);
-    return *wrappers_[i];
+    return {buckets_.EnsureSlot(i).GetOrCreate([this, i]() {
+      return pybind11::cast(std::make_unique<MjWrapper<T>>(
+          ptr_ + static_cast<pybind11::ssize_t>(i) * stride_, owner_));
+    })};
   }
 
   virtual int size() const {
     return num_;
   }
 
+  pybind11::ssize_t stride() const { return stride_; }
   T* get() const { return ptr_; }
   pybind11::handle owner() const { return owner_; }
 
  protected:
-  void PopulateUpTo(int n) {
-    while (wrappers_.size() <= n) {
-      wrappers_.push_back(
-          std::make_shared<MjWrapper<T>>(&ptr_[wrappers_.size()], owner_));
-    }
-  }
-
   // Slicing
   StructListBase(StructListBase& other, pybind11::slice slice)
       : owner_(other.owner_) {
-    pybind11::size_t start, stop, step, slicelength;
+    pybind11::ssize_t start, stop, step, slicelength;
     if (!slice.compute(other.size(), &start, &stop, &step, &slicelength)) {
-      throw pybind11::index_error();
+      throw pybind11::error_already_set();
     }
-    other.PopulateUpTo(stop);
-    ptr_ = &other.ptr_[start];
-    for (int i = start; i < stop; i += step) {
-      wrappers_.push_back(other.wrappers_[i]);
+    num_ = slicelength;
+    stride_ = other.stride_ * step;
+    if (slicelength > 0) {
+      ptr_ = other.ptr_ + start * other.stride_;
+      for (pybind11::ssize_t i = 0, idx = start; i < slicelength;
+           ++i, idx += step) {
+        pybind11::object item = other[static_cast<int>(idx)].obj;
+        buckets_.EnsureSlot(static_cast<int>(i))
+            .StoreOwnedUncontended(std::move(item));
+      }
+    } else {
+      ptr_ = nullptr;
     }
-    num_ = wrappers_.size();
   }
 
   T* ptr_;
   int num_;
-  pybind11::handle owner_;
+  pybind11::ssize_t stride_ = 1;
+  pybind11::object owner_;
 
-  // Using shared_ptr here so that we get identical Python objects when slicing.
-  std::vector<std::shared_ptr<MjWrapper<T>>> wrappers_;
+ private:
+  // Reallocation-free geometric bucket table of lazily cached wrapper PyObjects
+  // (capacities 16, 32, 64, ...; 28 buckets cover all non-negative int indices)
+  // so concurrent indexing never invalidates slots, never pre-sizes to nconmax,
+  // and keeps sliced items identical without std::shared_ptr or a mutex.
+  struct BucketStorage {
+    static_assert(sizeof(unsigned) == 4 && sizeof(int) == 4);
+    static constexpr int kFirstBucketBits = 4;
+    static constexpr int kMaxBuckets = 28;
+    std::array<std::atomic<CachedPyObject*>, kMaxBuckets> buckets_{};
+
+    BucketStorage() = default;
+    BucketStorage(const BucketStorage&) = delete;
+    BucketStorage& operator=(const BucketStorage&) = delete;
+    BucketStorage(BucketStorage&& other) noexcept {
+      for (int b = 0; b < kMaxBuckets; ++b) {
+        buckets_[b].store(other.buckets_[b].exchange(nullptr,
+                                                     std::memory_order_relaxed),
+                          std::memory_order_relaxed);
+      }
+    }
+    ~BucketStorage() {
+      for (auto& b : buckets_) {
+        delete[] b.load(std::memory_order_relaxed);
+      }
+    }
+
+    static int FloorLog2(unsigned u) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+      return 31 - __builtin_clz(u);
+#else
+      int r = 0;
+      while (u >>= 1) ++r;
+      return r;
+#endif
+    }
+
+    CachedPyObject& EnsureSlot(int i) {
+      if (i < 0) {
+        throw pybind11::index_error();
+      }
+      const unsigned u = static_cast<unsigned>(i) + (1u << kFirstBucketBits);
+      const int b = FloorLog2(u) - kFirstBucketBits;
+      const unsigned offset = u - (1u << (b + kFirstBucketBits));
+      CachedPyObject* bucket = buckets_[b].load(std::memory_order_acquire);
+      if (bucket == nullptr) {
+        const std::size_t cap = std::size_t{1} << (b + kFirstBucketBits);
+        auto* fresh = new CachedPyObject[cap]();
+        CachedPyObject* expected = nullptr;
+        if (buckets_[b].compare_exchange_strong(expected, fresh,
+                                                std::memory_order_release,
+                                                std::memory_order_acquire)) {
+          bucket = fresh;
+        } else {
+          delete[] fresh;
+          bucket = expected;
+        }
+      }
+      return bucket[offset];
+    }
+  };
+
+  // Cached wrapper PyObjects are shared by reference count so slicing returns
+  // identical Python objects; each holds owner_ directly to avoid cycles.
+  BucketStorage buckets_;
 };
 
 template <typename T>
@@ -217,11 +477,13 @@ class MjWrapper<raw::MjOption> : public WrapperBase<raw::MjOption> {
   MjWrapper(raw::MjOption* ptr, pybind11::handle owner);
   ~MjWrapper() = default;
 
-  #define X(var, dim)                                            \
+  #define X(type, var, dim)
+  #define XVEC(type, var, dim)                                   \
     py_array_or_tuple_t<                                         \
         std::remove_all_extents_t<decltype(raw::MjOption::var)>> \
         var;
-  MJOPTION_VECTORS
+  MJOPTION_FIELDS
+  #undef XVEC
   #undef X
 };
 
@@ -241,13 +503,13 @@ class MjWrapper<raw::MjVisualHeadlight>
   MjWrapper(raw::MjVisualHeadlight* ptr, pybind11::handle owner);
   ~MjWrapper() = default;
 
-  #define X(var)                                                          \
+  #define X(type, var, dim)
+  #define XVEC(type, var, dim)                                            \
     py_array_or_tuple_t<                                                  \
         std::remove_all_extents_t<decltype(raw::MjVisualHeadlight::var)>> \
-        var
-  X(ambient);
-  X(diffuse);
-  X(specular);
+        var;
+  MJVISUAL_HEADLIGHT_FIELDS
+  #undef XVEC
   #undef X
 };
 
@@ -265,36 +527,12 @@ class MjWrapper<raw::MjVisualRgba> : public WrapperBase<raw::MjVisualRgba> {
   MjWrapper(raw::MjVisualRgba* ptr, pybind11::handle owner);
   ~MjWrapper() = default;
 
-  #define X(var)                                                     \
-    py_array_or_tuple_t<                                             \
-        std::remove_all_extents_t<decltype(raw::MjVisualRgba::var)>> \
-        var
-  X(fog);
-  X(haze);
-  X(force);
-  X(inertia);
-  X(joint);
-  X(actuator);
-  X(actuatornegative);
-  X(actuatorpositive);
-  X(com);
-  X(camera);
-  X(light);
-  X(selectpoint);
-  X(connect);
-  X(contactpoint);
-  X(contactforce);
-  X(contactfriction);
-  X(contacttorque);
-  X(contactgap);
-  X(rangefinder);
-  X(constraint);
-  X(slidercrank);
-  X(crankbroken);
-  X(frustum);
-  X(bv);
-  X(bvactive);
-  #undef X
+#define XVEC(type, var, dim)                                       \
+  py_array_or_tuple_t<                                             \
+      std::remove_all_extents_t<decltype(raw::MjVisualRgba::var)>> \
+      var;
+  MJVISUAL_RGBA_FIELDS
+#undef XVEC
 };
 
 using MjVisualRgbaWrapper = MjWrapper<raw::MjVisualRgba>;
@@ -330,11 +568,13 @@ class MjWrapper<raw::MjStatistic> : public WrapperBase<raw::MjStatistic> {
   MjWrapper(raw::MjStatistic* ptr, pybind11::handle owner);
   ~MjWrapper() = default;
 
-  #define X(var)                                                    \
+  #define X(var, dim)
+  #define XVEC(var, dim)                                            \
     py_array_or_tuple_t<                                            \
         std::remove_all_extents_t<decltype(raw::MjStatistic::var)>> \
-        var
-  X(center);
+        var;
+  MJSTATISTIC_FIELDS
+  #undef XVEC
   #undef X
 };
 
@@ -393,6 +633,38 @@ template <>
 struct is_mj_struct_list<raw::MjWarningStat> {
   static constexpr bool value = true;
 };
+
+// ==================== MJLOGCONFIG ============================================
+template <>
+class MjWrapper<raw::MjLogConfig> : public WrapperBase<raw::MjLogConfig> {
+ public:
+  MjWrapper();
+  MjWrapper(const MjWrapper&);
+  MjWrapper(MjWrapper&&) = default;
+  MjWrapper(raw::MjLogConfig* ptr, pybind11::handle owner);
+  ~MjWrapper() = default;
+};
+
+using MjLogConfigWrapper = MjWrapper<raw::MjLogConfig>;
+
+template <>
+struct enable_if_mj_struct<raw::MjLogConfig> { using type = void; };
+
+// ==================== MJLOGMESSAGE ===========================================
+template <>
+class MjWrapper<raw::MjLogMessage> : public WrapperBase<raw::MjLogMessage> {
+ public:
+  MjWrapper();
+  MjWrapper(const MjWrapper&);
+  MjWrapper(MjWrapper&&) = default;
+  MjWrapper(raw::MjLogMessage* ptr, pybind11::handle owner);
+  ~MjWrapper() = default;
+};
+
+using MjLogMessageWrapper = MjWrapper<raw::MjLogMessage>;
+
+template <>
+struct enable_if_mj_struct<raw::MjLogMessage> { using type = void; };
 
 // ==================== MJTIMERSTAT ============================================
 template <>
@@ -514,24 +786,28 @@ class MjWrapper<raw::MjModel> : public WrapperBase<raw::MjModel> {
 
   MjModelIndexer& indexer() { return indexer_; }
 
-  void Serialize(std::ostream& output) const;
+  std::size_t SerializedSize() const;
+  void Serialize(char* dst, std::size_t size) const;
   static std::unique_ptr<MjWrapper<raw::MjModel>> Deserialize(
-      std::istream& input);
+      const char* data, std::size_t size);
 
   static MjWrapper LoadXMLFile(
       const std::string& filename,
       const std::optional<
-          std::unordered_map<std::string, pybind11::bytes>>& assets);
+          std::unordered_map<std::string, pybind11::buffer>>& assets,
+      MjVfs* vfs = nullptr);
 
   static MjWrapper LoadBinaryFile(
       const std::string& filename,
       const std::optional<
-          std::unordered_map<std::string, pybind11::bytes>>& assets);
+          std::unordered_map<std::string, pybind11::buffer>>& assets,
+      MjVfs* vfs = nullptr);
 
   static MjWrapper LoadXML(
       const std::string& xml,
       const std::optional<
-          std::unordered_map<std::string, pybind11::bytes>>& assets);
+          std::unordered_map<std::string, pybind11::buffer>>& assets,
+      MjVfs* vfs = nullptr);
 
   static MjWrapper WrapRawModel(raw::MjModel* m);
 
@@ -562,6 +838,27 @@ struct enable_if_mj_struct<raw::MjModel> { using type = void; };
 
 // ==================== MJCONTACT ==============================================
 template <>
+class MjWrapper<raw::MjPreContact> : public WrapperBase<raw::MjPreContact> {
+ public:
+  MjWrapper();
+  MjWrapper(const MjWrapper&);
+  MjWrapper(MjWrapper&&) = default;
+  MjWrapper(raw::MjPreContact* ptr, pybind11::handle owner);
+  ~MjWrapper() = default;
+
+  #define X(var)                                                     \
+    py_array_or_tuple_t<                                             \
+        std::remove_all_extents_t<decltype(raw::MjPreContact::var)>> \
+        var
+  X(pos);
+  X(normal);
+  X(tangent);
+  #undef X
+};
+
+using MjPreContactWrapper = MjWrapper<raw::MjPreContact>;
+
+template <>
 class MjWrapper<raw::MjContact> : public WrapperBase<raw::MjContact> {
  public:
   MjWrapper();
@@ -580,7 +877,7 @@ class MjWrapper<raw::MjContact> : public WrapperBase<raw::MjContact> {
   X(solref);
   X(solreffriction);
   X(solimp);
-  X(H);
+  X(surfacevel);
   X(geom);
   X(flex);
   X(elem);
@@ -637,6 +934,7 @@ template <>
 class MjWrapper<raw::MjData>: public WrapperBase<raw::MjData> {
  public:
   explicit MjWrapper(MjModelWrapper* model);
+  MjWrapper(MjModelWrapper* model, pybind11::handle model_ref);
   MjWrapper(const MjWrapper& other);
   MjWrapper(MjWrapper&&);
 
@@ -651,9 +949,18 @@ class MjWrapper<raw::MjData>: public WrapperBase<raw::MjData> {
 
   const MjModelWrapper& model() const { return *model_; }
   MjDataIndexer& indexer() { return indexer_; }
+  TypedPyObject<MjContactList> contact_obj() const {
+    return {contact_obj_.GetOrCreate([this]() {
+      return pybind11::cast(std::make_unique<MjContactList>(
+          ptr_->contact,
+          static_cast<int>(ptr_->narena / sizeof(raw::MjContact)), &ptr_->ncon,
+          owner_));
+    })};
+  }
 
-  void Serialize(std::ostream& output) const;
-  static MjWrapper<raw::MjData> Deserialize(std::istream& input);
+  std::size_t SerializedSize() const;
+  void Serialize(char* dst, std::size_t size) const;
+  static MjWrapper<raw::MjData> Deserialize(const char* data, std::size_t size);
 
   static constexpr char kFromRawPointer[] =
       "__MUJOCO_STRUCTS_MJDATAWRAPPER_LOOKUP";
@@ -664,15 +971,13 @@ class MjWrapper<raw::MjData>: public WrapperBase<raw::MjData> {
   MJDATA_POINTERS
 #undef X
 
-  py_array_or_tuple_t<mjContact> contact;
-
   py_array_or_tuple_t<size_t> maxuse_threadstack;
-  py_array_or_tuple_t<raw::MjWarningStat> warning;
-  py_array_or_tuple_t<raw::MjTimerStat> timer;
   py_array_or_tuple_t<raw::MjSolverStat> solver;
   py_array_or_tuple_t<int> solver_niter;
   py_array_or_tuple_t<int> solver_nnz;
   py_array_or_tuple_t<mjtNum> solver_fwdinv;
+  py_array_or_tuple_t<raw::MjWarningStat> warning;
+  py_array_or_tuple_t<raw::MjTimerStat> timer;
   py_array_or_tuple_t<mjtNum> energy;
 
  protected:
@@ -684,6 +989,7 @@ class MjWrapper<raw::MjData>: public WrapperBase<raw::MjData> {
   // doesn't doesn't garbage collect it until this mjData is released.
   pybind11::object model_ref_;
   MjDataIndexer indexer_;
+  mutable CachedPyObject contact_obj_;
 };
 
 using MjDataWrapper = MjWrapper<raw::MjData>;
@@ -756,6 +1062,7 @@ class MjWrapper<raw::MjvGLCamera> : public WrapperBase<raw::MjvGLCamera> {
   X(pos);
   X(forward);
   X(up);
+  X(distortion);
   #undef X
 };
 
@@ -783,6 +1090,7 @@ class MjWrapper<raw::MjvGeom> : public WrapperBase<raw::MjvGeom> {
   X(pos);
   X(mat);
   X(rgba);
+  X(texrepeat);
   #undef X
 };
 
@@ -840,6 +1148,7 @@ class MjWrapper<raw::MjvOption> : public WrapperBase<raw::MjvOption> {
   X(flexgroup);
   X(skingroup);
   X(flags);
+  X(offset);
   #undef X
 };
 
@@ -970,11 +1279,14 @@ using _impl::MjVisualRgbaWrapper;
 using _impl::MjVisualWrapper;
 using _impl::MjStatisticWrapper;
 using _impl::MjWarningStatWrapper;
+using _impl::MjLogConfigWrapper;
+using _impl::MjLogMessageWrapper;
 using _impl::MjTimerStatWrapper;
 using _impl::MjSolverStatWrapper;
 using _impl::MjModelWrapper;
 using _impl::MjDataWrapper;
 using _impl::MjContactWrapper;
+using _impl::MjPreContactWrapper;
 using _impl::MjvPerturbWrapper;
 using _impl::MjvCameraWrapper;
 using _impl::MjvGLCameraWrapper;
@@ -1006,7 +1318,7 @@ using _impl::MjSolverStatList;
 template <typename T, typename Shape>
 std::enable_if_t<std::is_arithmetic_v<T>, pybind11::array_t<T>>
 static InitPyArray(Shape&& shape, T* buf, pybind11::handle owner) {
-  int size = 1;
+  mjtSize size = 1;
   for (const auto& i : shape) {
     size *= i;
   }
@@ -1043,7 +1355,7 @@ template <typename T, typename Shape>
 std::enable_if_t<!std::is_arithmetic_v<T> && !is_mj_struct_list_v<T>,
                  pybind11::tuple>
 static InitPyArray(Shape&& shape, T* buf, pybind11::handle owner) {
-  int size = 1;
+  mjtSize size = 1;
   for (const auto& i : shape) {
     size *= i;
   }
@@ -1093,6 +1405,93 @@ static InitPyArray(T (&buf)[N], pybind11::handle owner) {
   return MjStructList<T>(buf, N, owner);
 }
 
+// Defined inline in this header because raw::MjVisualHeadlight and
+// raw::MjVisualRgba are aliases of unnamed structs and MSVC cannot link
+// out-of-line specializations across translation units.
+namespace _impl {
+#define X(var) var(InitPyArray(ptr_->var, owner_))
+inline MjVisualHeadlightWrapper::MjWrapper()
+    : WrapperBase(new raw::MjVisualHeadlight{}),
+      X(ambient),
+      X(diffuse),
+      X(specular) {}
+
+inline MjVisualHeadlightWrapper::MjWrapper(raw::MjVisualHeadlight* ptr,
+                                           pybind11::handle owner)
+    : WrapperBase(ptr, owner), X(ambient), X(diffuse), X(specular) {}
+#undef X
+
+inline MjVisualHeadlightWrapper::MjWrapper(
+    const MjVisualHeadlightWrapper& other)
+    : MjVisualHeadlightWrapper() {
+  *this->ptr_ = *other.ptr_;
+}
+
+#define X(var) var(InitPyArray(ptr_->var, owner_))
+inline MjVisualRgbaWrapper::MjWrapper()
+    : WrapperBase(new raw::MjVisualRgba{}),
+      X(fog),
+      X(haze),
+      X(force),
+      X(inertia),
+      X(joint),
+      X(actuator),
+      X(actuatornegative),
+      X(actuatorpositive),
+      X(com),
+      X(camera),
+      X(light),
+      X(selectpoint),
+      X(connect),
+      X(contactpoint),
+      X(contactforce),
+      X(contactfriction),
+      X(contacttorque),
+      X(contactgap),
+      X(rangefinder),
+      X(constraint),
+      X(slidercrank),
+      X(crankbroken),
+      X(frustum),
+      X(bv),
+      X(bvactive) {}
+
+inline MjVisualRgbaWrapper::MjWrapper(raw::MjVisualRgba* ptr,
+                                      pybind11::handle owner)
+    : WrapperBase(ptr, owner),
+      X(fog),
+      X(haze),
+      X(force),
+      X(inertia),
+      X(joint),
+      X(actuator),
+      X(actuatornegative),
+      X(actuatorpositive),
+      X(com),
+      X(camera),
+      X(light),
+      X(selectpoint),
+      X(connect),
+      X(contactpoint),
+      X(contactforce),
+      X(contactfriction),
+      X(contacttorque),
+      X(contactgap),
+      X(rangefinder),
+      X(constraint),
+      X(slidercrank),
+      X(crankbroken),
+      X(frustum),
+      X(bv),
+      X(bvactive) {}
+#undef X
+
+inline MjVisualRgbaWrapper::MjWrapper(const MjVisualRgbaWrapper& other)
+    : MjVisualRgbaWrapper() {
+  *this->ptr_ = *other.ptr_;
+}
+}  // namespace _impl
+
 // Helpers for defining array/tuple properties in pybind11 classes.
 //
 // Defines a NumPy array property of a Python class that supports assignments.
@@ -1103,8 +1502,9 @@ static InitPyArray(T (&buf)[N], pybind11::handle owner) {
 // as a drop-in replacement for
 // `c.def_readonly("somearray", &MjStructHolder<C>::somearray)`.
 template <typename T, typename C, typename... O>
-static void DefinePyArray(pybind11::class_<C, O...> c, const char* name,
-                          pybind11::array_t<T> C::* arr) {
+PYBIND11_NOINLINE void DefinePyArray(pybind11::class_<C, O...>& c,
+                                     const char* name,
+                                     pybind11::array_t<T> C::* arr) {
   namespace py = pybind11;
   c.def_property(
       name,
@@ -1118,30 +1518,51 @@ static void DefinePyArray(pybind11::class_<C, O...> c, const char* name,
 // For array of non-arithmetic type, we bind to tuples rather than NumPy array.
 // These can't be assigned to directly so we just use def_readonly.
 template <typename T, typename C, typename... O>
-static void DefinePyArray(pybind11::class_<C, O...> c, const char* name,
-                          T C::* arr) {
+PYBIND11_NOINLINE void DefinePyArray(pybind11::class_<C, O...>& c,
+                                     const char* name, T C::* arr) {
   c.def_property_readonly(
       name,
       [arr](const C& wrapper) -> auto& { return wrapper.*arr; });
 }
 
+PYBIND11_NOINLINE void SetFixedCharArray(char* dst, std::size_t max_len,
+                                         const char* name,
+                                         std::string_view rhs) {
+  if (rhs.size() >= max_len) {
+    std::ostringstream msg;
+    msg << "len(" << name << ") cannot exceed " << max_len - 1
+        << ": got length " << rhs.size();
+    throw pybind11::value_error(msg.str());
+  }
+  rhs.copy(dst, rhs.size());
+  dst[rhs.size()] = '\0';
+}
+
 template <typename Raw, int N, typename C, typename... O>
-static void DefinePyStr(pybind11::class_<C, O...> c, const char* name,
-                        char (Raw::* arr)[N]) {
+PYBIND11_NOINLINE void DefinePyStr(pybind11::class_<C, O...>& c,
+                                   const char* name, char (Raw::* arr)[N]) {
   c.def_property(
       name,
       [arr](const C& c) { return pybind11::str(c.get()->*arr); },
       [name = std::string(name), arr](C& c, std::string_view rhs) {
-        constexpr int kMaxLen = sizeof(c.get()->*arr);
-        const int actual_len = rhs.size();
-        if (actual_len >= kMaxLen) {
-          std::ostringstream msg;
-          msg << "len(" << name << ") cannot exceed " << kMaxLen - 1
-              << ": got length " << actual_len;
-          throw pybind11::value_error(msg.str());
-        }
-        rhs.copy(c.get()->*arr, actual_len);
-        (c.get()->*arr)[actual_len] = '\0';
+        SetFixedCharArray(c.get()->*arr, N, name.c_str(), rhs);
+      });
+}
+
+// Defines a struct property of a Python class that supports assignments by
+// copying the underlying C struct in place.
+//
+// Use `DefinePyStruct(c, "somestruct", &MjStructHolder<C>::somestruct)`
+// as a drop-in replacement for
+// `c.def_readonly("somestruct", &MjStructHolder<C>::somestruct)`.
+template <typename T, typename C, typename... O>
+PYBIND11_NOINLINE void DefinePyStruct(pybind11::class_<C, O...>& c,
+                                      const char* name, T C::* member) {
+  c.def_property(
+      name,
+      [member](const C& wrapper) -> const T& { return wrapper.*member; },
+      [member](C& wrapper, const T& rhs) {
+        *(wrapper.*member).get() = *rhs.get();
       });
 }
 
@@ -1154,10 +1575,8 @@ inline bool FieldsEqual(pybind11::handle lhs, pybind11::handle rhs,
   return PyObject_IsTrue(array_equal(lhs, rhs).ptr());
 }
 
-// Returns an iterable object for iterating over attributes of T.
-template <typename T>
-pybind11::object Dir() {
-  pybind11::object type = pybind11::type::of<T>();
+// Returns an iterable object for iterating over attributes of `type`.
+inline pybind11::object Dir(pybind11::handle type) {
   auto dir =
       pybind11::reinterpret_steal<pybind11::object>(PyObject_Dir(type.ptr()));
   if (PyErr_Occurred()) {
@@ -1167,12 +1586,12 @@ pybind11::object Dir() {
 }
 
 // Returns true if all public fields in lhs and rhs are equal.
-template <typename T>
-bool StructsEqual(pybind11::object lhs, pybind11::object rhs) {
+PYBIND11_NOINLINE bool StructsEqual(pybind11::object lhs, pybind11::object rhs,
+                                    pybind11::handle base_type) {
   // Equivalent to the following python code:
   // if type(lhs) != type(rhs):
   //   return False
-  // for field in dir(lhs):
+  // for field in dir(base_type):
   //   if field.startswith("_"):
   //     continue
   //   # equal() handles equality of numpy arrays
@@ -1189,7 +1608,7 @@ bool StructsEqual(pybind11::object lhs, pybind11::object rhs) {
   if (!lhs_t.is(rhs_t)) {
     return false;
   }
-  for (pybind11::handle f : Dir<T>()) {
+  for (pybind11::handle f : Dir(base_type)) {
     auto name = f.cast<std::string_view>();
 
     if (name.empty() || name[0] == '_') {
@@ -1205,12 +1624,12 @@ bool StructsEqual(pybind11::object lhs, pybind11::object rhs) {
 }
 
 // Returns a string representation of a struct like object.
-template <typename T>
-void StructReprImpl(pybind11::object self, std::ostringstream& result,
-                    int indent) {
+PYBIND11_NOINLINE void StructReprImpl(pybind11::object self,
+                                      pybind11::handle base_type,
+                                      std::ostringstream& result, int indent) {
   result << "<"
          << self.attr("__class__").attr("__name__").cast<std::string_view>();
-  for (pybind11::handle f : Dir<T>()) {
+  for (pybind11::handle f : Dir(base_type)) {
     auto name = f.cast<std::string_view>();
     if (name.empty() || name[0] == '_') {
       continue;
@@ -1222,10 +1641,10 @@ void StructReprImpl(pybind11::object self, std::ostringstream& result,
   result << "\n" << std::string(indent, ' ') << ">";
 }
 
-template <typename T>
-std::string StructRepr(pybind11::object self) {
+PYBIND11_NOINLINE std::string StructRepr(pybind11::object self,
+                                         pybind11::handle base_type) {
   std::ostringstream result;
-  StructReprImpl<T>(self, result, 0);
+  StructReprImpl(std::move(self), base_type, result, 0);
   return result.str();
 }
 
@@ -1235,7 +1654,7 @@ std::string MjModelStructRepr(pybind11::object self) {
   _impl::ScopedMsanDisabler<raw::MjModel> msan_disabler(
       pybind11::cast<T&>(self).ptr());
 #endif
-  return StructRepr<T>(self);
+  return StructRepr(std::move(self), pybind11::type::of<T>());
 }
 
 template <typename T>
@@ -1244,13 +1663,41 @@ std::string MjDataStructRepr(pybind11::object self) {
   _impl::ScopedMsanDisabler<raw::MjData> msan_disabler(
       pybind11::cast<T&>(self).ptr());
 #endif
-  return StructRepr<T>(self);
+  return StructRepr(std::move(self), pybind11::type::of<T>());
 }
 
-template <typename C, typename... O>
-void DefineStructFunctions(pybind11::class_<C, O...> c) {
-  c.def("__eq__", StructsEqual<C>);
-  c.def("__repr__", StructRepr<C>);
+PYBIND11_NOINLINE void DefineStructRepr(pybind11::handle c) {
+  pybind11::weakref base_type_ref(c);
+  c.attr("__repr__") = pybind11::cpp_function(
+      [base_type_ref = std::move(base_type_ref)](
+          pybind11::object self) -> std::string {
+        pybind11::object base_type = base_type_ref();
+        if (base_type.is_none()) {
+          throw pybind11::type_error("Struct type is no longer alive");
+        }
+        return StructRepr(std::move(self), base_type);
+      },
+      pybind11::name("__repr__"), pybind11::is_method(c));
+}
+
+PYBIND11_NOINLINE void DefineStructEq(pybind11::handle c) {
+  pybind11::weakref base_type_ref(c);
+  c.attr("__eq__") = pybind11::cpp_function(
+      [base_type_ref = std::move(base_type_ref)](
+          pybind11::object lhs, pybind11::object rhs) -> bool {
+        pybind11::object base_type = base_type_ref();
+        if (base_type.is_none()) {
+          throw pybind11::type_error("Struct type is no longer alive");
+        }
+        return StructsEqual(std::move(lhs), std::move(rhs), base_type);
+      },
+      pybind11::name("__eq__"), pybind11::is_method(c));
+  c.attr("__hash__") = pybind11::none();
+}
+
+PYBIND11_NOINLINE void DefineStructFunctions(pybind11::handle c) {
+  DefineStructEq(c);
+  DefineStructRepr(c);
 }
 
 }  // namespace mujoco::python

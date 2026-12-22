@@ -5,91 +5,33 @@ Modeling
 Introduction
 ------------
 
-MuJoCo can load XML model files in its native **MJCF** format, as well as in the popular but more limited **URDF**
-format. This chapter is the MJCF modeling guide. The reference manual is available in the :doc:`XMLreference`
-chapter. The URDF documentation can be found elsewhere; here we only describe
-MuJoCo-specific :ref:`URDF extensions <CURDF>`.
+MuJoCo's native model format is **MJCF**, an XML-based language designed to describe complex dynamical systems. This
+chapter is the primary MJCF modeling guide. The complete element and attribute reference manual is available in the
+:doc:`XMLreference` chapter. MuJoCo also supports loading models from other formats such as URDF (see :ref:`URDF
+extensions <CURDF>`), MJZ Zip archives (see :ref:`MJZ Archives <MJZArchives>`), and OpenUSD (see :doc:`OpenUSD/index`).
 
 MJCF models can represent complex dynamical systems with a wide range of features and model elements. Accessing all
 these features requires a rich modeling format, which can become cumbersome if it is not designed with usability in
 mind. Therefore we have made an effort to design MJCF as a scalable format, allowing users to start small and build
 more detailed models later. Particularly helpful in this regard is the extensive :ref:`default setting <CDefault>`
-mechanism inspired by the idea of Cascading Style Sheets (CSS) inlined in HTML. It enables users to rapidly create
-new models and experiment with them. Experimentation is further aided by numerous :ref:`options <option>` which
-can be used to reconfigure the simulation pipeline, and by quick re-loading that makes model editing an interactive
-process.
+mechanism inspired by the idea of Cascading Style Sheets (CSS) inlined in HTML. It enables users to rapidly create new
+models and experiment with them. Experimentation is further aided by numerous :ref:`options <option>` which can be used
+to reconfigure the simulation pipeline, and by quick re-loading that makes model editing an interactive process.
 
 One can think of MJCF as a hybrid between a modeling format and a programming language. There is a built-in compiler,
 which is a concept normally associated with programming languages. While MJCF does not have the power of a
 general-purpose programming language, a number of sophisticated compile-time computations are invoked automatically
 depending on how the model is designed.
 
-.. _Load:
+.. _ProceduralModeling:
 
-Loading models
-~~~~~~~~~~~~~~
+Procedural Modeling
+~~~~~~~~~~~~~~~~~~~~~
 
-As explained in :ref:`Model instances <Instance>` in the Overview chapter, MuJoCo models can be loaded from plain-text
-XML files in the MJCF or URDF formats, and then compiled into a low-level mjModel. Alternatively a previously saved
-mjModel can be loaded directly from a binary MJB file -- whose format is not documented but is essentially a copy of the
-mjModel memory buffer. MJCF and URDF files are loaded with :ref:`mj_loadXML` while MJB files are loaded with
-:ref:`mj_loadModel`.
+This chapter covers high-level model design. For detailed documentation on programmatic modeling via the :ref:`mjSpec`
+API—including loading, editing, compiling, and saving models in C/C++ or Python—see the
+:doc:`Model Editing <programming/modeledit>` chapter.
 
-When an XML file is loaded, it is first parsed into a document object model (DOM) using the TinyXML parser internally.
-This DOM is then processed and converted into a high-level :ref:`mjSpec` object. The conversion depends on the model
-format -- which is inferred from the top-level element in the XML file, and not from the file extension. Recall that a
-valid XML file has a unique top-level element. This element must be :el:`mujoco` for MJCF, and :el:`robot` for URDF.
-
-.. _Compile:
-
-Compiling models
-~~~~~~~~~~~~~~~~
-
-Once a high-level :ref:`mjSpec` is created---by loading an MJCF file or a URDF file, or
-:doc:`programmatically<programming/modeledit>`---it is compiled into :ref:`mjModel`.
-Compilation is independent of loading, meaning that the compiler works in the same way regardless of how :ref:`mjSpec`
-was created. Both the parser and the compiler perform extensive error checking, and abort
-when the first error is encountered. The resulting error messages contain the row and column number in the XML file,
-and are self-explanatory so we do not document them here. The parser uses a custom schema to make sure that the file
-structure, elements and attributes are valid. The compiler then applies many additional semantic checks. Finally, one
-simulation step of the compiled model is performed and any runtime errors are intercepted. The latter is done by
-(temporarily) setting :ref:`mju_user_error` to point to a function that throws C++
-exceptions; the user can implement similar error-interception functionality at runtime if desired.
-
-The entire process of parsing and compilation is very fast -- less than a second if the model does not contain large
-meshes or actuator lengthranges that need to be computed via simulation. This makes it possible to design models
-interactively, by re-loading often and visualizing the changes. Note that the :ref:`simulate.cc <saSimulate>` code
-sample has a keyboard shortcut for re-loading the current model (Ctrl+L).
-
-.. _Save:
-
-Saving models
-~~~~~~~~~~~~~
-
-An MJCF model can consist of multiple (included) XML files as well as meshes, height fields and textures referenced
-from the XML. After compilation, the contents of all these files are assembled into mjModel, which can be saved into a
-binary MJB file with :ref:`mj_saveModel`. The MJB is a stand-alone file and does not
-refer to any other files. It also loads faster. So we recommend saving commonly used models as MJB and loading them
-when needed for simulation.
-
-It is also possible to save a compiled :ref:`mjSpec` as MJCF with :ref:`mj_saveLastXML`. If any real-valued fields in
-the corresponding mjModel were modified after compilation (which is unusual but can happen in system identification
-applications for example), the modifications are automatically copied back into :ref:`mjSpec` before saving. Note that
-structural changes cannot be made in the compiled model. The XML writer attempts to generate the smallest MJCF file
-which is guaranteed to compile into the same model, modulo negligible numeric differences caused by the plain text
-representation of real values. The resulting file may not have the same structure as the original because MJCF has many
-user convenience features, allowing the same model to be specified in different ways. The XML writer uses a "canonical"
-subset of MJCF where all coordinates are local and all body positions, orientations and inertial properties are
-explicitly specified. In the Computation chapter we showed an `example <_static/example.xml>`__ MJCF file and the
-corresponding `saved example <_static/example_saved.xml>`__.
-
-.. _EditModel:
-
-Editing models
-~~~~~~~~~~~~~~
-
-As of MuJoCo 3.2, it is possible to create and modify models using the :ref:`mjSpec` struct and related API.
-For further documentation, please see the :doc:`Model Editing<programming/modeledit>` chapter.
 
 .. _Mechanisms:
 
@@ -238,7 +180,9 @@ specified by the user, the frame is not rotated.
 :at:`quat`: :at-val:`real(4), "1 0 0 0"`
    If the quaternion is known, this is the preferred was to specify the frame orientation because it does not involve
    conversions. Instead it is normalized to unit length and copied into mjModel during compilation. When a model is
-   saved as MJCF, all frame orientations are expressed as quaternions using this attribute.
+   saved as MJCF in the canonical notation (:ref:`savecanonical<compiler-savecanonical>`), or with the values which
+   compilation made (:ref:`savecompiled<compiler-savecompiled>`), all frame orientations are expressed as quaternions
+   using this attribute; otherwise each is saved as it was written.
 :at:`axisangle`: :at-val:`real(4), optional`
    These are the quantities :math:`(x, y, z, a)` mentioned above. The last number is the angle of rotation, in degrees
    or radians as specified by the :at:`angle` attribute of :ref:`compiler <compiler>`. The first three numbers determine
@@ -263,18 +207,21 @@ specified by the user, the frame is not rotated.
 Solver parameters
 ~~~~~~~~~~~~~~~~~
 
-The solver :ref:`Parameters <soParameters>` section of the Computation chapter explained the mathematical and
-algorithmic meaning of the quantities :math:`d, b, k` which determine the behavior of the constraints in MuJoCo. Here we
-explain how to set them. Setting is done indirectly, through the attributes :at:`solref` and :at:`solimp` which are
-available in all MJCF elements involving constraints. These parameters can be adjusted per constraint, or per defaults
-class, or left undefined -- in which case MuJoCo uses the internal defaults shown below. Note also the override mechanism
-available in :ref:`option <option>`; it can be used to change all contact-related solver parameters at runtime, so as to
-experiment interactively with parameter settings or implement continuation methods for numerical optimization.
+The constraint solver finds forces that satisfy soft constraints, parameterized by three quantities: the *impedance*
+:math:`d` (how strongly to enforce the constraint), *stiffness* :math:`k`, and *damping* :math:`b` (how to respond to
+violations). These are described mathematically in the :ref:`Parameters <soParameters>` section of the Computation
+chapter. Here we explain how to set them. Setting is done indirectly, through the attributes :at:`solref` and
+:at:`solimp` which are available in all MJCF elements involving constraints. These parameters can be adjusted per
+constraint, or per defaults class, or left undefined -- in which case MuJoCo uses the internal defaults shown below.
+Note also the override mechanism available in :ref:`option <option>`; it can be used to change all contact-related
+solver parameters at runtime, so as to experiment interactively with parameter settings or implement continuation
+methods for numerical optimization.
 
 Here we focus on a single scalar constraint. Using slightly different notation from the Computation chapter, let
 :math:`\ac` denote the acceleration, :math:`v` the velocity, :math:`r` the position or residual (defined as 0 in
 friction dimensions), :math:`k` and :math:`b` the stiffness and damping of the virtual spring used to define the
-reference acceleration :math:`\ar = -b v - k r`. Let :math:`d` be the constraint impedance, and :math:`\au` the
+reference acceleration :math:`\ar = -b v - k r` (see :eq:`eq:aref`).
+Let :math:`d` be the constraint impedance, and :math:`\au` the
 acceleration in the absence of constraint force. Our earlier analysis revealed that the dynamics in constraint space are
 approximately
 
@@ -300,7 +247,7 @@ We begin by explaining the constraint impedance :math:`d`.
    at rest. Impedance is set using the :at:`solimp` attribute.
 
 Recall that :math:`d` must lie between 0 and 1; internally MuJoCo clamps it to the range [:ref:`mjMINIMP mjMAXIMP
-<glNumeric>`] which is currently set to [0.0001 0.9999]. It causes the solver to interpolate between the unforced
+<glNumericEngine>`] which is currently set to [0.0001 0.9999]. It causes the solver to interpolate between the unforced
 acceleration :math:`\au` and reference acceleration :math:`\ar`. The user can set :math:`d` to a constant, or
 take advantage of its interpolating property and make it position-dependent, i.e., a function of the constraint
 violation :math:`r`. Position-dependent impedance can be used to model soft contact layers around objects, or define
@@ -308,7 +255,7 @@ equality constraints that become stronger with larger violation (so as to approx
 of the function :math:`d(r)` is determined by the element-specific parameter vector :at:`solimp`.
 
 **solimp :** real(5), "0.9 0.95 0.001 0.5 2"
-   The five numbers (:math:`d_0`, :math:`d_\text{width}`, :math:`\text{width}`, :math:`\text{midpoint}`,
+   The five numbers (:math:`d_0`, :math:`d_\mathrm{w}`, :math:`\text{width}`, :math:`\text{midpoint}`,
    :math:`\text{power}`) parameterize :math:`d(r)` -- the impedance :math:`d` as a function of the constraint
    violation :math:`r`.
 
@@ -316,36 +263,37 @@ of the function :math:`d(r)` is determined by the element-specific parameter vec
    :math:`0` to :math:`\text{width}`:
 
    .. math::
-      d(0) = d_0, \quad d(\text{width}) = d_\text{width}
+      d(0) = d_0, \quad d(\text{width}) = d_\mathrm{w}
 
    The 4th and 5th values, :math:`\text{midpoint}` and :math:`\text{power}`, control the shape of the sigmoidal
-   function that interpolates between :math:`d_0` and :math:`d_\text{width}`, as shown in the plots below.
+   function that interpolates between :math:`d_0` and :math:`d_\mathrm{w}`, as shown in the plots below.
    The plots show two reflected sigmoids, because the impedance :math:`d(r)` depends on the absolute
    value of :math:`r`. The :math:`\text{power}` (of the polynomial spline used to generate the function) must be 1 or
    greater. The :math:`\text{midpoint}` (specifying the inflection point) must be between 0 and 1, and is expressed in
    units of :math:`\text{width}`. Note that when :math:`\text{power}` is 1, the function is linear regardless of the
    :math:`\text{midpoint}`.
 
-   .. image:: images/modeling/impedance.png
-      :width: 600px
+   .. image:: images/modeling/impedance.svg
+      :alt: Impedance curves with midpoint 0.2, 0.5 and 0.8 by row and power 1, 2 and 6 by column.
+            The negative-residual half is shaded; dotted lines mark midpoint times width.
+      :width: 99%
       :align: center
       :class: only-light
 
-   .. image:: images/modeling/impedance_dark.png
-      :width: 600px
+   .. image:: images/modeling/impedance_dark.svg
+      :alt: Impedance curves with midpoint 0.2, 0.5 and 0.8 by row and power 1, 2 and 6 by column.
+            The negative-residual half is shaded; dotted lines mark midpoint times width.
+      :width: 99%
       :align: center
       :class: only-dark
 
-   These plots show the impedance :math:`d(r)` on the vertical axis, as a function of the constraint violation :math:`r`
-   on the horizontal axis.
+   These plots show the impedance :math:`d(r)` as a function of the constraint violation :math:`r`. For equality
+   constraints, :math:`r` is the constraint violation itself. For limits, normal directions of elliptic cones and all
+   directions of pyramidal cones, :math:`r` is the distance minus the margin at which the constraint becomes active
+   (the :ref:`margin<body-geom-margin>` attribute for contacts). These unilateral constraints are active only when
+   :math:`r<0`, shown by the shaded region.
 
-   For equality constraints, :math:`r` is the constraint violation. For limits, normal directions of elliptic cones and
-   all directions of pyramidal cones, :math:`r` is the (limit or contact) distance minus the margin at which the
-   constraint becomes active; for contacts this margin is :ref:`margin<body-geom-margin>`-:ref:`gap<body-geom-gap>`.
-   Limit and contact constraints are active when :math:`r < 0` (penetration).
-
-   For friction loss or friction dimensions of elliptic cones, the violation :math:`r` is identically zero, so
-   only :math:`d(0)` affects these constraints, all other :at:`solimp` values are ignored.
+   For frictional constraints, see :ref:`Friction<CSolverFriction>`.
 
    .. _solimp0:
 
@@ -353,9 +301,11 @@ of the function :math:`d(r)` is determined by the element-specific parameter vec
       :class: tip
 
       For completely smooth (differentiable) dynamics, limits and contacts should have :math:`d_0=0` (``solimp[0]=0``).
-      Specifically for contacts, the :ref:`mixing rules<solmixing>` of geom-associated solver parameters should be kept
-      in mind. See also discussion of derivatives in the :ref:`Computation chapter<derivatives>` and in the
-      :ref:`mjd_transitionFD` documentation.
+      Specifically for contacts, note that the legacy default ``option/solmix="average"`` averages :math:`d_0=0` with a
+      default geom's ``0.9`` to ``0.45``, introducing a force jump at contact onset; setting
+      :ref:`option/solmix <option-solmix>` to ``"series"`` preserves :math:`d_0=0` (even against flat-impedance geoms
+      with ``width="0"``). See :ref:`mixing rules<solmixing>`, the discussion of derivatives in the
+      :ref:`Computation chapter<derivatives>`, and the :ref:`mjd_transitionFD` documentation.
 
 .. _CSolverReference:
 
@@ -385,28 +335,30 @@ There are two formats for this attribute, determined by the sign of the numbers.
 specification is considered to be in the :math:`(\text{timeconst}, \text{dampratio})` format. If negative it is in the
 "direct" :math:`(-\text{stiffness}, -\text{damping})` format.
 
-Frictional constraints whose residual is identically 0 have first-order dynamics and the mass-spring-damper analysis
-below does not apply. In this case the time constant is the rate of exponential decay of the constraint velocity,
-and the damping ratio is ignored. Equivalently, in the direct format, the :math:`\text{stiffness}` is ignored.
+For frictional constraints, the mass-spring-damper analysis below does not directly apply;
+see :ref:`Friction<CSolverFriction>`.
 
 **solref :** real(2), "0.02 1"
    We first describe the default, positive-value format where the two numbers are
    :math:`(\text{timeconst}, \text{dampratio})`.
 
+   .. _soRefScaling:
+
    The idea here is to re-parameterize the model in terms of the time constant and damping ratio of a mass-spring-damper
-   system. By "time constant" we mean the inverse of the natural frequency times the damping ratio. In this case we use
-   a mass-spring-damper model to compute :math:`k, b` after suitable scaling. Note that the effective stiffness
-   :math:`d(r) \cdot k` and damping :math:`d(r) \cdot b` are scaled by the impedance :math:`d(r)` which is a function of
-   the distance :math:`r`. Thus we cannot always achieve the specified mass-spring-damper properties, unless we
-   completely undo the scaling by :math:`d`. But the latter is undesirable because it would ruin the interpolating
-   property, in particular the limit :math:`d=0` would no longer disable the constraint. Instead we scale the stiffness
-   and damping so that the damping ratio remains constant, while the time constant increases when :math:`d(r)` gets
-   smaller. The scaling formulas are
+   system. By "time constant" we mean the inverse of the natural frequency times the damping ratio. Now recall that the
+   products :math:`d \cdot k` and :math:`d \cdot b` in :eq:`eq:constraint` are the effective stiffness and damping in
+   constraint space. Because the impedance :math:`d(r)` varies with the
+   position residual :math:`r`, we cannot achieve constant mass-spring-damper properties; completely undoing the scaling
+   by :math:`d` is undesirable because the limit :math:`d = 0` would no longer disable the constraint. Instead, we
+   absorb one factor of :math:`d(r)` into :math:`k` (but not into :math:`b`), so that the damping ratio remains constant
+   while the time constant scales with :math:`d(r)`. The formulas are
 
    .. math::
+      :label: eq:solref_standard
+
       \begin{aligned}
-      b &= 2 / (d_\text{width}\cdot \text{timeconst}) \\
-      k &= d(r) / (d_\text{width}^2 \cdot \text{timeconst}^2 \cdot \text{dampratio}^2) \\
+      b &= 2 / (d_\mathrm{w}\cdot \text{timeconst}) \\
+      k &= d(r) / (d_\mathrm{w}^2 \cdot \text{timeconst}^2 \cdot \text{dampratio}^2) \\
       \end{aligned}
 
    The timeconst parameter should be at least two times larger than the simulation time step, otherwise the system can
@@ -414,9 +366,9 @@ and the damping ratio is ignored. Equivalently, in the direct format, the :math:
    can go unstable. This is enforced internally, unless the :ref:`refsafe<option-flag-refsafe>` attribute of :ref:`flag
    <option-flag>` is set to false. The :math:`\text{dampratio}` parameter would normally be set to 1, corresponding to
    critical damping. Smaller values result in under-damped or bouncy constraints, while larger values result in
-   over-damped constraints. Combining the above formula with :eq:`eq:constraint`, we can derive the following result.
+   over-damped constraints. Combining :eq:`eq:solref_standard` with :eq:`eq:constraint`, we can derive the following
    If the reference acceleration is given using the positive number format and the impedance is constant
-   :math:`d = d_0 = d_\text{width}`, then the penetration depth at rest is
+   :math:`d = d_0 = d_\mathrm{w}`, then the penetration depth at rest is
 
    .. math::
       r = \au \cdot (1 - d) \cdot \text{timeconst}^2 \cdot \text{dampratio}^2
@@ -427,12 +379,14 @@ and the damping ratio is ignored. Equivalently, in the direct format, the :math:
    interact. The scaling formulas are
 
    .. math::
+      :label: eq:solref_direct
+
       \begin{aligned}
-      b &= \text{damping} / d_\text{width} \\
-      k &= \text{stiffness} \cdot d(r) / d_\text{width}^2 \\
+      b &= \text{damping} / d_\mathrm{w} \\
+      k &= \text{stiffness} \cdot d(r) / d_\mathrm{w}^2 \\
       \end{aligned}
 
-   Similarly to the above derivation, if the reference acceleration is given using the negative number format and the
+   Similarly to the derivation following :eq:`eq:solref_standard`, if the reference acceleration is given using the
    impedance is constant, then the penetration depth at rest is
 
    .. math::
@@ -449,6 +403,26 @@ and the damping ratio is ignored. Equivalently, in the direct format, the :math:
    A :math:`\text{dampratio}` of 1 in the positive-value format is equivalent to
    :math:`\text{damping} = 2 \sqrt{ \text{stiffness} }` in the direct format.
 
+.. _CSolverFriction:
+
+Friction
+^^^^^^^^
+
+Friction loss constraints (in joints and tendons) and friction dimensions of elliptic contact cones have zero position
+violation: :math:`r \equiv 0`. This simplifies the constraint model (see also :ref:`soParameters`):
+
+- The **impedance** is always :math:`d_0` (:at:`solimp[0]`), since :math:`d(r)` is evaluated at :math:`r=0`.
+  The sigmoid shape parameters (:math:`\text{width}`, :math:`\text{midpoint}`, :math:`\text{power}`) have no effect.
+- The dynamics are **first-order** (exponential decay of constraint velocity, no spring): the stiffness :math:`k` is
+  always 0.
+- In the standard :at:`solref` format, the time constant controls exponential velocity decay. The damping ratio is
+  ignored (it only appears in the :math:`k` formula).
+- In the direct :at:`solref` format, the damping (second value) is used but the stiffness (first value) is ignored.
+- :math:`d_\mathrm{w}` (:at:`solimp[1]`) still affects the damping :math:`b` as a scaling denominator
+  (:eq:`eq:solref_standard`, :eq:`eq:solref_direct`), even though it does not affect the impedance.
+
+See :ref:`slow slippage<CSlowSlippage>` for the implications of this model for exact sticking and practical guidance.
+
 .. _CContact:
 
 Contact parameters
@@ -459,9 +433,10 @@ chapter. Here we explain how these parameters are set. If the geom pair is expli
 :ref:`pair <contact-pair>`, it has attributes specifying all contact parameters directly. In that case the
 parameters of the individual geoms are ignored. If on the other hand the contact is generated by the dynamic mechanism,
 its parameters need to be inferred from the two geoms in the contact pair. If the two geoms have identical parameters
-there is nothing to do, but what if their parameters are different? In that case we use the geom attributes
-:at:`solmix` and :at:`priority` to decide how to combine them. The combination rules for each contact parameter
-are as follows:
+there is nothing to do, but what if their parameters are different? In that case we use the geom attribute
+:at:`priority`, along with the global :ref:`option/fricmix <option-fricmix>` and :ref:`option/solmix <option-solmix>`
+rules, to decide how to combine them. The
+combination rules for each contact parameter are as follows:
 
 **condim**
    If one of the two geoms has higher priority, its condim is used. If both geoms have the same priority, the maximum of
@@ -473,12 +448,13 @@ are as follows:
    in mjData.contact actually has all 5 of them, even if condim is less than 6 and not all coefficients are used. In
    contrast, geoms have only 3 friction coefficients: tangential (same for both axes), torsional, rolling (same for both
    axes). Each of these 3D vectors of friction coefficients is expanded into a 5D vector of friction coefficients by
-   replicating the tangetial and rolling components. See the :ref:`Contact<coContact>` section in the Computation
+   replicating the tangential and rolling components. See the :ref:`Contact<coContact>` section in the Computation
    chapter for an intuitive description of the semantics of tangential, torsional and rolling coefficients.
 
    The contact friction coefficients are then computed according to the following rule: if one of the two geoms has
-   higher priority, its friction coefficients are used. Otherwise the **element-wise maximum** of each friction
-   coefficient over the two geoms is used.
+   higher priority, its friction coefficients are used. Otherwise, the friction coefficients of the two geoms are
+   combined element-wise according to :ref:`option/fricmix <option-fricmix>`: maximum (:at-val:`max`, the default),
+   geometric mean (:at-val:`geometric`), or minimum (:at-val:`min`).
 
    The reason for having 5 coefficients per contact and only 3 per geom is as follows. For a contact pair, we want to
    allow the most flexible model our solver can handle. As mentioned earlier, anisotropic friction can be exploited to
@@ -490,18 +466,76 @@ are as follows:
    an individual geom. This is why MuJoCo does not allow anisotropic friction in the individual geom specifications, but
    only in the explicit contact pair specifications.
 **margin**, **gap**
-   The maximum of the two geom margins (or gaps respectively) is used. The geom priority is ignored here, because the
+   The sum of the two geom margins (or gaps respectively) is used. The geom priority is ignored here, because the
    margin and gap are distance properties and a one-sided specification makes little sense.
+   See :ref:`margin and gap<coMarginGap>`.
 
 .. _solmixing:
 
 **solref**, **solimp**
-   If one of the two geoms has higher :ref:`priority<body-geom-priority>`, its solref and solimp parameters are used. If
-   both geoms have the same priority, the weighted average is used. The weights are proportional to the solmix
-   attributes, i.e., weight1 = solmix1 / (solmix1 + solmix2) and similarly for weight2. There is one important exception
-   to this weighted averaging rule. If solref for either geom is non-positive, i.e., it relies on the direct format,
-   then the element-wise minimum is used regardless of solmix. This is because averaging solref parameters in different
-   formats would be meaningless.
+   If one of the two geoms has higher :ref:`priority<body-geom-priority>`, its :at:`solref` and :at:`solimp` parameters
+   are used. If both geoms have the same priority, the parameters are combined according to the global
+   :ref:`option/solmix <option-solmix>` rule (:ref:`mjtSolMix`). Both modes are symmetric and idempotent (two identical
+   geoms reproduce their own parameters).
+
+   - :at-val:`average` *(default, legacy)*:
+     For :at:`solref`, uses the element-wise arithmetic average when both geoms use the standard format
+     (``solref[0] > 0``); if either uses the direct format (non-positive), uses the element-wise minimum (for two direct
+     values this selects the larger stiffness and larger damping; for mixed formats it selects the direct value). For
+     :at:`solimp`, uses the element-wise arithmetic average of all five components.
+
+   - :at-val:`series` *(viscoelastic compliance in series; softer surface dominates)*:
+     Models two compliant surfaces in series under a complex modulus :math:`E^* = E(1 + 2 i \zeta)` (normalized so
+     identical surfaces preserve their parameters). First, :at:`solref` is converted to acceleration-space stiffness and
+     damping :math:`(k, b)` (prior to the :math:`d_\mathrm{w}` scaling applied in :eq:`eq:solref_standard` and
+     :eq:`eq:solref_direct`), unifying the standard and direct formats:
+
+     .. math::
+        \begin{aligned}
+        k_i &= \begin{cases} (\tau_i \zeta_i)^{-2} & \text{standard } (\tau_i, \zeta_i) > 0 \\ -\text{solref}_i[0] & \text{direct } \le 0 \end{cases} \\
+        b_i &= \begin{cases} 2 / \tau_i & \text{standard } (\tau_i, \zeta_i) > 0 \\ -\text{solref}_i[1] & \text{direct } \le 0 \end{cases}
+        \end{aligned}
+
+     The combined parameters are then:
+
+     .. math::
+        k = \frac{2 k_1 k_2}{k_1 + k_2},
+        \qquad
+        \zeta = \frac{k_2 \zeta_1 + k_1 \zeta_2}{k_1 + k_2},
+        \qquad
+        b = 2 \sqrt{k}\,\zeta
+
+     where :math:`\zeta_i = b_i / (2\sqrt{k_i})`. The combined :math:`(k, b)` is converted back to standard format
+     :math:`(\tau, \zeta) = (2/b,\; b / (2\sqrt{k}))` when both inputs are in standard format (preserving
+     :ref:`refsafe <option-flag-refsafe>`), and written in direct format :math:`(-k, -b)` when either input is direct
+     or when :math:`k = 0` or :math:`b = 0`. When both surfaces are critically damped (:math:`\zeta_1 = \zeta_2 = 1`),
+     this preserves :math:`\zeta = 1` and reduces to the RMS time constant :math:`\tau = \sqrt{(\tau_1^2 + \tau_2^2)/2}`.
+     Weighting :math:`\zeta` by each surface's share of elastic strain energy (:math:`k_2 / (k_1 + k_2)` for surface 1)
+     means a bouncy object rebounds off a rigid damped floor (which barely deforms) while coming to rest on a soft
+     damped cushion (which absorbs the deformation). Pure-damper edge case: if one surface has :math:`k_i = 0`, the
+     contact has :math:`k = 0` and takes that surface's damping; if both have :math:`k = 0`, :math:`b` uses the harmonic
+     mean.
+
+     For :at:`solimp`, in MuJoCo's primal formulation (:eq:`eq:impedance_R`) the regularizer
+     :math:`R = \frac{1 - d}{d}\hat{A}` is the inverse deformation inertia. Averaging two series compliances
+     :math:`R = \frac{1}{2}(R_1 + R_2)` simplifies identically to the **harmonic mean of impedance** for :math:`d_0` and
+     :math:`d_\mathrm{w}`:
+
+     .. math::
+        d = \frac{2 d_1 d_2}{d_1 + d_2} \quad (d = 0 \text{ if either } d_i = 0)
+
+     (Impedance is clamped to ``[mjMINIMP, mjMAXIMP]`` after mixing.) The sigmoid shape parameters (:math:`\text{width}`,
+     :math:`\text{midpoint}`, :math:`\text{power}`) use the arithmetic average so that a flat rigid geom
+     (:math:`\text{width} = 0`) does not collapse a soft or differentiable ramp and :math:`\text{midpoint}` remains
+     symmetric around ``0.5``.
+
+   **Contact differentiability**:
+   Under :at-val:`series`, smooth contact onset is preserved: if either geom has :math:`d_0 = 0` (with positive
+   :math:`\text{width}`), the combined contact has :math:`d_0 = 0` and positive :math:`\text{width}` even against
+   default (``d_0 = 0.9``) or flat-impedance (``width = 0``) geoms. Under the legacy :at-val:`average` mode, ``0`` and
+   ``0.9`` average to ``0.45``, introducing a force discontinuity at contact onset. See
+   :ref:`Smoothness and differentiability <solimp0>` and the :ref:`Derivatives <derivatives>` section of the
+   Computation chapter.
 
 .. _COverride:
 
@@ -561,11 +595,11 @@ Solver settings
 ~~~~~~~~~~~~~~~
 
 The computation of constraint forces and constrained accelerations involves solving an optimization problem
-numerically. MuJoCo has three algorithms for solving this optimization problem: CG, Newton, PGS. Each of them can be
+numerically. MuJoCo has three algorithms for solving this optimization problem: Newton, CG, PGS. Each of them can be
 applied to a pyramidal or elliptic model of the friction cones, and with dense or sparse constraint Jacobians. In
 addition, the user can specify the maximum number of iterations, and tolerance level which controls early termination.
-There is also a second Noslip solver, which is a post-processing step enabled by specifying a positive number of
-noslip iterations. All these algorithm settings can be specified in the :ref:`option <option>` element.
+There is also a NoSlip solver, which is a post-processing step enabled by specifying a positive number of NoSlip
+iterations. All these algorithm settings can be specified in the :ref:`option <option>` element.
 
 The default settings work well for most models, but in some cases it is necessary to tune the algorithm. The best way to
 do this is to experiment with the relevant settings and use the visual profiler in :ref:`simulate.cc <saSimulate>`,
@@ -584,34 +618,60 @@ general guidelines and observations:
 -  The Newton algorithm is the best choice for most models. It has quadratic convergence near the global minimum and
    gets there in surprisingly few iterations -- usually around 5, and rarely more than 20. It should be used with
    aggressive tolerance values, say 1e-10, because it is capable of achieving high accuracy without added delay (due to
-   quadratic convergence at the end). The only situation where we have seen it slow down are large models with elliptic
-   cones and many slipping contacts. In that regime the Hessian factorization needs a lot of updates. It may also slow
-   down in some large models with unfortunate ordering of model elements that results in high fill-in (computing the
-   optimal elimination order is NP-hard, so we are relying on a heuristic). Note that the number of non-zeros in the
-   factorized Hessian can be monitored in the profiler.
--  The CG algorithm works well in the situation described above where Newton slows down. In general CG shows linear
-   convergence with a good rate, but it cannot compete with Newton in terms of number of iterations, especially when
-   high accuracy is desired. However its iterations are much faster, and are not affected by fill-in or increased
-   complexity due to elliptic cones. If Newton proves to be too slow, try CG next.
+   quadratic convergence at the end). Sparse Newton folds elliptic friction cones into the Hessian, batches Cholesky
+   updates, and automatically reorders :el:`flex` DOFs, so slowdowns mainly occur in very large scenes where sparse
+   Cholesky fill-in still dominates (for instance, un-reordered rigid hub bodies; see
+   :ref:`Body ordering and fill-in <CBodyOrdering>` below) or under heavy active-set churn across many slipping
+   contacts. Note that the number of non-zeros in the factorized Hessian can be monitored in the profiler.
+-  The CG algorithm can be faster in those very large or high-fill-in regimes. In general CG shows linear convergence
+   with a good rate, though it requires many more iterations than Newton, especially when high accuracy is desired.
+   However each iteration is cheap and unaffected by Cholesky fill-in or elliptic-cone Hessian updates, making CG a
+   useful alternative when Hessian factorization dominates step time.
 -  The PGS solver is best when the number of degrees of freedom is larger than the number of constraints. PGS solves a
    constrained optimization problem and has sub-linear convergence in our experience, however it usually makes rapid
    progress on the first few iterations. So it is a good choice when inaccurate solutions can be tolerated. For systems
    with large mass ratios or other model properties causing poor conditioning, PGS convergence tends to be rather slow.
    Keep in mind that PGS performs sequential updates, and therefore breaks symmetry in systems where the physics should
    be symmetric. In contrast, CG and Newton perform parallel updates and preserve symmetry.
--  The Noslip solver is a modified PGS solver. It is executed as a post-processing step after the main solver (which can
-   be Newton, CG or PGS). The main solver updates all unknowns. In contrast, the Noslip solver updates only the
-   constraint forces in friction dimensions, and ignores constraint regularization. This has the effect of suppressing
-   the drift or slip caused by the soft-constraint model. However, this cascade of optimization steps is no longer
-   solving a well-defined optimization problem (or any other problem); instead it is just an adhoc mechanism. While it
-   usually does its job, we have seen some instabilities in models with more complex interactions among multiple
-   contacts.
+-  The default NoSlip solver is a modified PGS solver executed as a post-processing step after the main solver (Newton,
+   CG, or PGS). It updates only the constraint forces in friction dimensions with regularization disabled, which
+   suppresses soft-constraint drift but is an ad-hoc cascade that can occasionally cause instabilities in complex
+   multi-contact models. With Newton or CG, the :ref:`primalnoslip<option-flag-primalnoslip>` flag runs NoSlip inside
+   the main solver instead, which is faster on contact-rich models; see :ref:`NoSlip<soNoSlip>` for its mechanics and
+   for when to keep the default.
 -  PGS has a setup cost (in terms of CPU time) for computing the inverse inertia in constraint space. Similarly, Newton
    has a setup cost for the initial factorization of the Hessian, and incurs additional factorization costs depending on
-   how many factorization updates are needed later. CG does not have any setup cost. Since the Noslip solver is also a
-   PGS solver, the PGS setup cost will be paid whenever Noslip is enabled, even if the main solver is CG or Newton. The
-   setup operation for the main PGS and Noslip PGS is the same, thus the setup cost is paid only once when both are
-   enabled.
+   how many factorization updates are needed later. CG does not have any setup cost. Since the default NoSlip solver is
+   also a PGS solver, the PGS setup cost is paid whenever NoSlip is enabled unless
+   :ref:`primalnoslip<option-flag-primalnoslip>` is set with Newton or CG; when both PGS and dual NoSlip are enabled,
+   the setup operation is shared and paid once.
+
+.. _CBodyOrdering:
+
+Body ordering and fill-in
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. tip::
+   Declare moving bodies with many contacts *before* the objects they interact with in :el:`worldbody`, so they receive
+   lower DOF indices and avoid dense Cholesky fill-in.
+
+In sparse mode, the Newton solver factorizes the Hessian :math:`H = \widehat{M} + J^T D J` using reverse-order Cholesky,
+eliminating degrees of freedom from last to first (:math:`\nv - 1` down to :math:`0`, i.e., from leaves to root). For
+the tree-structured matrix :math:`\widehat{M}` alone, this elimination order is `optimal and produces zero fill-in
+<https://link.springer.com/book/10.1007/978-1-4899-7560-7>`_. Contacts, tendons, and equality constraints add off-tree
+couplings in :math:`J^T D J`: when DOF :math:`r` is eliminated, it creates fill-in between **all lower-indexed DOFs**
+(:math:`c < r`) currently coupled to :math:`r`, forming a dense clique among them.
+
+Consequently, the declaration order of bodies in :el:`worldbody` can strongly affect solver speed without changing the
+physics. A moving "hub" body that simultaneously contacts many other bodies -- such as an actuated tray, sieve,
+container, or platform -- should be declared *before* the objects resting on or inside it. If a moving tray is declared
+first (low DOFs) and :math:`N` free bodies are declared after it (high DOFs), the free bodies are eliminated first and
+only fill into the tray's DOFs, giving an arrowhead sparsity pattern with zero fill-in and :math:`O(N)` factorization
+cost. If the tray is declared *last*, it is eliminated first and couples all :math:`N` bodies into a single dense block
+with :math:`O(N^3)` cost. Static geoms attached directly to :el:`worldbody` or to welded bodies have no DOFs and are
+unaffected by ordering. When a model contains :el:`flex` elements, sparse ``Newton`` automatically computes a
+minimum-degree DOF permutation whenever it lowers factorization cost enough to amortize the reordering overhead, so
+manual XML ordering of flex bodies or vertices is unnecessary.
 
 .. _CActuators:
 
@@ -658,11 +718,14 @@ actuator model with transmission, activation dynamics and force generation compo
 independently. The full functionality can be accessed via the XML element :ref:`general <actuator-general>` which allows
 the user to create a variety of custom actuators. In addition, MJCF provides shortcuts for configuring common actuators.
 This is done via the XML elements :ref:`motor <actuator-motor>`, :ref:`position <actuator-position>`, :ref:`velocity
-<actuator-velocity>`, :ref:`intvelocity <actuator-intvelocity>`, :ref:`damper<actuator-damper>`,
-:ref:`cylinder<actuator-cylinder>`, :ref:`muscle <actuator-muscle>`, and :ref:`adhesion <actuator-adhesion>`. These are
-*not* separate model elements. Internally MuJoCo supports only one actuator type -which is why when an MJCF model is
-saved all actuators are written as :el:`general`. Shortcuts create general actuators implicitly, set their attributes to
-suitable values, and expose a subset of attributes with possibly different names. For example, :el:`position` creates a
+<actuator-velocity>`, :ref:`intvelocity <actuator-intvelocity>`, :ref:`orientation<actuator-orientation>`,
+:ref:`pid<actuator-pid>`, :ref:`damper<actuator-damper>`, :ref:`cylinder<actuator-cylinder>`,
+:ref:`muscle <actuator-muscle>`, :ref:`adhesion <actuator-adhesion>`, and :ref:`dcmotor<actuator-dcmotor>`. These are
+*not* separate model elements. Internally MuJoCo supports only one actuator type. Shortcuts create general actuators
+implicitly, set their attributes to suitable values, and expose a subset of attributes with possibly different names.
+When a model is saved in the notation it was written in, an actuator is written with its shortcut if reading the
+shortcut back gives the same actuator, and as :el:`general` otherwise; in the canonical notation every actuator is
+:el:`general`. For example, :el:`position` creates a
 position servo with attribute :at:`kp` which is the servo gain. However :el:`general` does not have an attribute
 :at:`kp`. Instead the parser adjusts the gain and bias parameters of the general actuator in a coordinated way so as to
 mimic a position servo. The same effect could have been achieved by using :el:`general` directly, and setting its
@@ -670,19 +733,20 @@ attributes to certain values as described below.
 
 Actuator shortcuts also interact with defaults. Recall that the :ref:`default setting <CDefault>` mechanism involves
 classes, each of which has a complete collection of dummy elements (one of each element type) used to initialize the
-attributes of the actual model elements. In particular, each defaults class has only one general actuator element.
-What happens if we specify :el:`position` and later :el:`velocity` in the same defaults class? The XML elements are
-processed in order, and the attributes of the single general actuator are set every time an actuator-related element
-is encountered. Thus :el:`velocity` has precedence. If however we specify :el:`general` in the defaults class, it will
-only set the attributes that are given explicitly, and leave the rest unchanged. A similar complication arises when
-creating actual model elements. Suppose the active defaults class specified :el:`position`, and now we create an
-actuator using :el:`general` and omit some of its attributes. The missing attributes will be set to whatever values
-are used to model a position servo, even though this actuator may not be intended as a position servo.
-
-In light of these potential complications, we recommend a simple approach: use the same actuator shortcut in both the
-defaults class and in the creation of actual model elements. If a given model requires different actuators, either
-create multiple defaults classes, or avoid using defaults for actuators and instead specify all their attributes
-explicitly.
+attributes of the actual model elements. In particular, each defaults class has a single actuator default, written with
+:el:`general` or with one of the shortcuts. An actuator inherits all of its class's actuator defaults, including
+mechanical attributes like :at:`ctrlrange` and :at:`gear`. Shortcut parameters (:at:`kp`, :at:`kv`, :at:`area`, ...) are
+inherited from a default written with the same shortcut, or from a :el:`general` default with the shortcut's gain type,
+whose raw gain and bias parameters are read as the shortcut's; they are not inherited from a default written with
+another shortcut. In that case the nearest ancestor class whose default the shortcut can inherit from is used, and if
+there is none, the shortcut's own documented defaults apply. So a :el:`motor` in a class whose default is
+:el:`position` is a plain motor with the class's :at:`ctrlrange`, not a position servo; a :el:`position` in a class
+whose default is :el:`general` with :at:`gainprm` "400" has :at:`kp` 400; and a :el:`position` in a child class whose
+default is :el:`velocity` has the :at:`kp` of the parent class's :el:`position` default. :el:`general` itself inherits
+the raw gain, bias and dynamics parameters of any default, so a :el:`general` which omits these attributes in a class
+with a :el:`position` default is a position servo. If several actuator elements are given in one class they are
+processed in order: each shortcut resets the gain, bias and dynamics parameters and the activation layout, while
+:el:`general` sets only the attributes given explicitly.
 
 .. _CForceRange:
 
@@ -701,17 +765,18 @@ Force clamping at actuator output with :ref:`forcerange<actuator-general-forcera
   usually also require control range clamping to avoid hitting joint limits.
 
 Force clamping at joint input with :ref:`joint/actuatorfrcrange<body-joint-actuatorfrcrange>`:
-  This joint attribute clamps input forces from all actuators acting on the joint, after passing through the
-  :ref:`transmission<geTransmission>`. Clamping actuator forces at the joint is equivalent to clamping them at the
-  actuator if the transmission is trivial (there is a one-to-one relationship between the actuator and the joint).
-  However, in situations where multiple actuators act on one joint or one actuator acts on multiple joints---yet the
-  actual torque is applied by a single physical actuator at the joint---it is desirable to clamp the forces at the joint
-  itself. Below are three examples where it is desirable to clamp actuator forces at the joint, rather than the
-  actuator:
+  This joint attribute clamps the total force from all actuators acting on the joint, after passing through the
+  :ref:`transmission<geTransmission>`. It dates from when every actuator had a single input, so that modeling one
+  physical actuator with several commands (e.g., a position servo plus a velocity servo, or a motor plus velocity
+  feedback) required stacking actuators on the joint and clamping their sum. Prefer a single multi-input actuator
+  instead: a :ref:`pid<actuator-pid>` or :ref:`dcmotor<actuator-dcmotor>` with the required subset of ``pos``, ``vel``
+  and ``ff`` :ref:`inputs<actuator-pid-input>`, its output bounded by :ref:`forcerange<actuator-general-forcerange>`.
+  This keeps the limit on the actuator that produces the force, and the :ref:`actuatorfrc<sensor-actuatorfrc>` sensor
+  reports the force actually applied.
 
-  - In `this example model
-    <https://github.com/google-deepmind/mujoco/blob/main/test/engine/testdata/actuation/joint_force_clamp.xml>`__ ,
-    two actuators, a :ref:`motor<actuator-motor>` and a :ref:`damper<actuator-damper>`, act on a single joint.
+  Joint clamping remains useful when the transmission combines actuator forces across joints, yet each joint is
+  driven by a single torque-limited motor:
+
   - In `this example model <https://github.com/google-deepmind/mujoco/blob/main/model/car/car.xml>`__ (similar to a "Dubin's
     Car"), two actuators act on two wheels via a :ref:`fixed tendon<tendon-fixed>` transmission in order to apply
     symmetric (roll forward/back) and antisymmetric (turn right/left) torques.
@@ -725,9 +790,11 @@ Force clamping at joint input with :ref:`joint/actuatorfrcrange<body-joint-actua
   The standard :ref:`actuatorfrc<sensor-actuatorfrc>` sensor will continue to report the pre-clamped actuator force.
 
 Force clamping at tendon input with :ref:`tendon/actuatorfrcrange<tendon-spatial-actuatorfrcrange>`:
-  This tendon attribute clamps input forces from all actuators acting on the tendon.
+  This tendon attribute clamps input forces from all actuators acting on the tendon. The same considerations as for
+  joints apply: prefer a single multi-input actuator over clamping the sum of several.
 
-The clamping options above are non-exclusive and can be combined as required.
+The clamping options above are non-exclusive and can be combined as required. A saturated :at:`forcerange` or tendon
+:at:`actuatorfrcrange` contributes no implicit damping, since the clamped force does not depend on velocity.
 
 .. _CLengthRange:
 
@@ -742,16 +809,18 @@ Unlike all other fields of mjModel which are exact physical or geometric quantit
 approximation. Intuitively it corresponds to the minimum and maximum length that the actuator's transmission can reach
 over all "feasible" configurations of the model. However MuJoCo constraints are soft, so in principle any
 configuration is feasible. Yet we need a well-defined range for muscle modeling. There are three ways to set this
-range: (1) provide it explicitly using the new attribute lengthrange available in all actuators; (2) copy it from the
+range: (1) provide it explicitly using the attribute lengthrange available in all actuators; (2) copy it from the
 limits of the joint or tendon to which the actuator is attached; (3) compute it automatically, as explained in the
-rest of this section. There are many options here, controlled with the new XML element
+rest of this section. There are many options here, controlled with the XML element
 :ref:`lengthrange <compiler-lengthrange>`.
 
 Automatic computation of actuator length ranges is done at compile time, and the results are stored in
-mjModel.actuator_lengthrange of the compiled model. If the model is then saved (either as XML or MJB), the computation
-does not need to be repeated at the next load. This is important because the computation can slow down the model
-compiler with large musculo-skeletal models. Indeed we have made the compiler multi-threaded just to speed up this
-operation (different actuators are processed in parallel in different threads).
+mjModel.actuator_lengthrange of the compiled model. If the model is then saved as MJB, or as XML with the values which
+compilation made (:ref:`savecompiled<compiler-savecompiled>`), the computation does not need to be repeated at the next
+load; saved as it is written, the model keeps the settings which compute the ranges, and computes them again. This is
+important because the computation can slow down the model compiler with large musculo-skeletal models. Indeed we have
+made the compiler multi-threaded just to speed up this operation (different actuators are processed in parallel in
+different threads).
 
 Automatic computation relies on modified physics simulation. For each actuator we apply force (negative when computing
 the minimum, positive when computing the maximum) through the actuator's transmission, advance the simulation in a
@@ -802,8 +871,9 @@ is the most common implementation of actuators with velocity semantics, rather t
 often quite unstable (both in real life and in simulation).
 
 In the case of integrated-velocity actuators, it is often desirable to *clamp* the activation state, since otherwise the
-position target would keep integrating beyond the joint limits, leading to loss of controllabillity. To see the effect
-of activation clamping, load the example model below:
+position target would keep integrating beyond the joint limits, leading to loss of controllabillity. (On purely
+rotational transmissions, the setpoint wraps on the circle and stays bounded without clamping; see
+:ref:`gear<actuator-general-gear>`.) To see the effect of activation clamping, load the example model below:
 
 .. collapse:: Example model with activation limits
 
@@ -827,8 +897,7 @@ of activation clamping, load the example model below:
       </worldbody>
 
       <actuator>
-         <general name="unclamped" joint="joint1" gainprm="1" biastype="affine"
-            biasprm="0 -1" dyntype="integrator"/>
+         <intvelocity name="unclamped" joint="joint1"/>
          <intvelocity name="clamped" joint="joint2" actrange="-1.57 1.57"/>
       </actuator>
       </mujoco>
@@ -1055,19 +1124,453 @@ instability. In practice tendons are quite stiff, and their effect can be captur
 Pennation angle (i.e., the angle between the muscle and the line of force) is not modeled in MuJoCo and is assumed to
 be 0. This effect can be approximated by scaling down the muscle force and also adjusting the operating range.
 
-Tendon wrapping is also more limited in MuJoCo. We allow spheres and infinite cylinders as wrapping objects, and require
-two wrapping objects to be separated by a fixed site in the tendon path. This is to avoid the need for iterative
-computations of tendon paths. We also allow "side sites" to be placed inside the sphere or cylinder,
-which causes an inverse wrap: the tendon path is constrained to pass through the object instead of going around it. This
-can replace torus wrapping objects used in OpenSim to keep the tendon path within a given area. Overall, tendon wrapping
-is the most challenging part of converting an OpenSim model to a MuJoCo model, and requires some manual work. On the
-bright side, there is a small number of high-quality OpenSim models in use, so once they are converted we are done.
+Tendon wrapping is also more limited in MuJoCo, see :ref:`Tendon wrapping<CWrap>`. We allow spheres and infinite
+cylinders as wrapping objects; spheres must be separated by sites in the tendon path, while parallel cylinders with side
+sites can form :ref:`wrapping chains<CWrapChain>` with lift-off. Side sites placed inside the sphere or cylinder can
+replace torus wrapping objects used in OpenSim to keep the tendon path within a given area. Overall, tendon wrapping is
+the most challenging part of converting an OpenSim model to a MuJoCo model, and requires some manual work. On the bright
+side, there is a small number of high-quality OpenSim models in use, so once they are converted we are done.
 
-Below we illustrate the four types of tendon wrapping available. Note that the curved sections of the
-wrapping tendons are rendered as straight, but the geometry pipeline works with the actual curves and computes their
-lengths and moments analytically:
+.. _CWrap:
 
-|image3|
+Tendon wrapping
+~~~~~~~~~~~~~~~
+
+A :ref:`spatial tendon<tendon-spatial>` is a minimum-length path which passes through a sequence of
+:ref:`sites<spatial-site>` and wraps around :ref:`geoms<spatial-geom>` placed between them. A geom in the path is an
+obstacle: if the straight segment between the sites before and after it does not intersect the geom, the tendon goes
+straight; otherwise it follows the surface of the geom along the shortest path. We allow spheres and infinite cylinders
+as wrapping objects. A sphere must have a site before and after it in the tendon path. Cylinders can also follow each
+other with no sites between them, forming a :ref:`wrapping chain<CWrapChain>`. In both cases the geometry pipeline
+computes the curved paths, lengths and moments analytically, with no iterative computations.
+
+A :ref:`side site<spatial-geom-sidesite>` selects the side of the geom on which the tendon passes, which prevents the
+path from snapping from one side to the other as the configuration changes. We also allow side sites to be placed inside
+the sphere or cylinder, which causes an inside wrap: the tendon path is constrained to pass through the object instead
+of going around it.
+
+.. image:: images/modeling/tendonwraps.png
+   :width: 450px
+   :align: right
+
+On the right we illustrate the four types of tendon wrapping which this gives, around and through a sphere (left) and a
+cylinder (right).
+
+.. container:: custom-clear
+
+   .. raw:: html
+
+      <div style="clear: both;"></div>
+
+.. _CWrapChain:
+
+Wrapping chains
+^^^^^^^^^^^^^^^
+
+A *wrapping chain* is a run of consecutive cylinder :ref:`geoms<spatial-geom>` in the path of a spatial tendon, with no
+sites between them. The cylinders must have parallel axes and each needs a :ref:`side site<spatial-geom-sidesite>`
+outside it in ``qpos0``; the bodies between them can only be connected by slide joints and by hinge joints parallel to
+the axes, and cannot be mocap bodies, so that the cylinders stay in one plane. Each geom can appear only once in a
+wrapping chain. The compiler checks these requirements. A wrapping chain models a tendon running over several idlers,
+each of which the tendon touches or lifts off as the configuration changes.
+
+.. code-block:: xml
+
+   <geom name="idler1" type="cylinder" size=".15 .03" pos="1 0 0"/>
+   <site name="side1" pos="1 .25 0"/>
+   <site name="origin" pos=".2 .05 0"/>
+   <body name="forearm" pos="1 0 0">
+     <joint name="elbow" axis="0 0 1"/>
+     <geom name="idler2" type="cylinder" size=".15 .03" pos=".45 0 0"/>
+     <site name="side2" pos=".45 .25 0"/>
+     <site name="insertion" pos=".9 -.1 0"/>
+   </body>
+
+   <tendon>
+     <spatial>
+       <site site="origin"/>
+       <geom geom="idler1" sidesite="side1"/>
+       <geom geom="idler2" sidesite="side2"/>
+       <site site="insertion"/>
+     </spatial>
+   </tendon>
+
+The tendon runs from the site before the idlers, the *origin*, to the site after them, the *insertion*. Each side site
+selects the side of its idler that the tendon passes, and the tendon is the shortest path from the origin to the
+insertion that passes every idler on that side. Precisely, it is the shortest path that is homotopic to the polyline
+through the side sites (each projected onto its cylinder), in the plane of the idlers with the cylinders removed. The
+figure below shows the flexor of the
+`idler elbow <https://github.com/google-deepmind/mujoco/blob/main/model/tendon/idler_elbow.xml>`__ example at three
+angles of the elbow (a-c), and the role of the side sites (d).
+
+.. _CWrapChainFigure:
+
+.. image:: images/modeling/tendon_wrap_chain_light.svg
+   :width: 100%
+   :align: center
+   :class: only-light
+
+.. image:: images/modeling/tendon_wrap_chain_dark.svg
+   :width: 100%
+   :align: center
+   :class: only-dark
+
+Where the path touches an idler, the tendon is wrapped on it (a). Where the straight segment between the nearest touched
+elements on either side of an idler clears it on the side of its side site, the idler is lifted off (b), and when the
+tendon touches no idler it is straight from the origin to the insertion (c). An idler lifts off, and touches down again,
+where that straight segment is tangent to it, so the length of the tendon and its moment arm are continuous through
+lift-off and touchdown. In (d) the flexor and the extensor of the example pass the same idlers on opposite sides, each
+on the side of its own side sites. As for single geoms, the path is computed in closed form. See the
+`idler elbow <https://github.com/google-deepmind/mujoco/blob/main/model/tendon/idler_elbow.xml>`__ and
+`wrapping chain
+<https://github.com/google-deepmind/mujoco/blob/main/test/engine/testdata/core_smooth/tendon_wrap_chain.xml>`__
+examples.
+
+The following limitations apply:
+
+- Only cylinders can form a wrapping chain, and a side site inside a cylinder (an inside wrap) is not allowed in it. The
+  compiler checks the side sites in ``qpos0`` only; a side site that later moves into its cylinder is not an error, and
+  the tendon passes the side of the cylinder that the side site is on. A :ref:`spool<CSpool>` can only be the first geom
+  of a wrapping chain.
+- An idler that contains the origin or the insertion, or that lies inside another idler, is skipped. When this starts,
+  for example when the insertion moves into an idler, the length of the tendon jumps.
+- The origin and the insertion need not lie in the plane of the idlers: an offset along the axes unrolls the whole
+  wrapping chain into a helix of constant pitch, as for a single cylinder.
+- The tendon passes the idlers in the order in which they are listed. Place the idlers in that order along the path,
+  and keep the polyline through the side sites clear of the other idlers; otherwise the tendon can wind around an idler
+  once more or less than intended.
+- A side site also determines how the tendon passes the neighbors of its idler. If the projection of a side site onto
+  its idler moves relative to a neighboring idler and crosses the ray from that idler's center opposite the projection
+  of the idler's own side site, the tendon jumps to the other side of the neighbor, with a jump in length. In the
+  example this happens beyond 100°, and the range of the elbow, ±80°, keeps a margin from it. A model should not start
+  at such a crossing, where the side is ambiguous; the compiler warns when a side site is within 0.001 rad of it in the
+  initial configuration.
+- Cylinders that overlap while the tendon passes them on opposite sides pinch the tendon at a single point. While
+  pinched, the moment arm differs from the derivative of the length by an amount proportional to the overlap, and
+  :ref:`mj_rnePostConstraint` (``cfrc_ext``, ``cfrc_int``, and force/torque sensors) omits the zero-length bridge
+  segment between pinched cylinders on different bodies. Keep idlers that the tendon passes on opposite sides from
+  overlapping, for example with joint limits.
+- Like other geoms in a tendon path, a wrapping chain cannot be combined with tendon
+  :ref:`armature<tendon-spatial-armature>`.
+
+.. _CSpool:
+
+Spools
+^^^^^^
+
+The wraps described above follow the shortest path around the geom, which covers less than one turn. The drum of a winch
+or of a capstan drive holds many turns, and how many depends on the history of the motion. Such a drum is modeled as a
+*spool*: a cylinder :ref:`geom<spatial-geom>` on a body with a hinge joint, which is in the tendon path with the
+:ref:`turns<spatial-geom-turns>` attribute. The tendon is anchored to the cylinder, and the angle of the hinge
+determines how many turns are wound on it.
+
+.. code-block:: xml
+
+   <body name="drum">
+     <joint name="drum" axis="0 1 0"/>
+     <geom name="drum" type="cylinder" size=".04 .03" zaxis="0 1 0"/>
+     <site name="anchor" pos="0 0 .04"/>
+   </body>
+
+   <tendon>
+     <spatial>
+       <site site="anchor"/>
+       <geom geom="drum" turns="5"/>
+       <site site="fairlead"/>
+       <site site="hook"/>
+     </spatial>
+   </tendon>
+
+The tendon is anchored to the drum at the site before the geom, the *anchor*, which is in the body of the drum. From
+there it follows the surface around the cylinder and leaves it toward the element after the geom, which is either a
+site, the *fairlead*, or the first idler of a :ref:`wrapping chain<CWrapChain>`. The fairlead is any site that the hinge
+does not move, on a fixed or a moving body, and the tendon leaves the drum along the tangent to it. The point that the
+turns are counted around, the *reference*, is the fairlead, or the center of the first idler listed. The figure below
+shows one drum seen along its hinge axis, with the fairlead fixed, at three angles of the hinge (a-c), and a fairlead
+displaced along the axis (d).
+
+.. _CSpoolFigure:
+
+.. image:: images/modeling/tendon_spool_light.svg
+   :width: 100%
+   :align: center
+   :class: only-light
+
+.. image:: images/modeling/tendon_spool_dark.svg
+   :width: 100%
+   :align: center
+   :class: only-dark
+
+A spool requires a hinge joint: the last joint of the drum's body must be a hinge, parallel to the axis of the cylinder.
+The number of turns is not a state variable. The :at:`turns` attribute gives it for the reference configuration of the
+model, ``qpos0``, and in any other configuration it follows from how far the hinge has rotated from its reference angle.
+In ``qpos0`` the tendon takes the path with the number of turns nearest to :at:`turns` that the anchor and the
+reference allow. :ref:`mj_setConst` computes this path again, with the number of turns nearest to the previous one, so
+after the anchor, the reference or the drum are moved in :ref:`mjModel`, calling it keeps the number of turns, provided
+the edit moves the anchor relative to the reference by less than half a turn around the axis; a larger move in one step
+shifts the count by one turn. The turns are stored in the sense of the hinge, so reversing the axis of the cylinder
+keeps them, while reversing the axis of the hinge reverses their sense, as recompiling with the same :at:`turns` would.
+
+While the tendon is wound (a), its length changes by the radius of the cylinder times the angle of the hinge, as it
+would with a :ref:`fixed tendon<tendon-fixed>` on the hinge. In (a) the hinge axis points toward the viewer and the
+turns are positive: positive rotation of the hinge winds the tendon on. Tendon tension pulls the drum at the point
+where the tendon leaves it, so the hinge receives the tension times the radius :math:`r` as a torque, and the bearing
+of the drum carries the pull. Unlike with a fixed tendon, the tendon can run out. When all of it is paid out, it goes
+straight from the anchor to the fairlead (b), and if the drum keeps turning it winds up the other way (c). The length
+of the tendon and its moment arm are continuous through this transition.
+
+When the drum is followed by idlers, the idlers end at the next site, the *end site*, and the drum is the first cylinder
+of the wrapping chain:
+
+.. code-block:: xml
+
+   <spatial>
+     <site site="anchor"/>
+     <geom geom="drum" turns="5"/>
+     <geom geom="idler" sidesite="side"/>
+     <site site="hook"/>
+   </spatial>
+
+While the tendon is wound, it leaves the drum along the common tangent to the first idler it touches, or to the end
+site if it touches none, and the idlers take the path that a wrapping chain would take from there. The turns are
+counted around the center of the first idler listed, touched or not (a in the figure below). An idler lifts off and
+touches down again with continuous length and moment arm (b). When all of the tendon is paid out, the wrapping chain
+starts at the anchor instead, as at the origin of an ordinary one (c), and the length and moment arm are continuous
+through this transition. The side of each idler is decided along the polyline through the side sites from the center
+of the drum, also when the tendon is paid out. The rules of wrapping chains apply to the drum: its axis is parallel to
+the axes of the idlers, and the joints between the drum and the idlers are hinges parallel to the axes or slides. The
+idlers and the end site must be in bodies that the hinge does not move. See the
+`winch <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__ and
+`spool <https://github.com/google-deepmind/mujoco/blob/main/test/engine/testdata/core_smooth/tendon_wrap_spool.xml>`__
+examples.
+
+.. _CSpoolIdlerFigure:
+
+.. image:: images/modeling/tendon_spool_idler_light.svg
+   :width: 100%
+   :align: center
+   :class: only-light
+
+.. image:: images/modeling/tendon_spool_idler_dark.svg
+   :width: 100%
+   :align: center
+   :class: only-dark
+
+The following limitations apply:
+
+- The hinge angle is the only memory of the number of turns. The angle around the cylinder axis between the reference
+  and its position in ``qpos0``, measured in the frame of the hinge's parent (so any parallel joints upstream of the
+  hinge count against it), must stay below half a turn: the reference must not cross the ray opposite to its position
+  in ``qpos0``, dashed in (b) of the :ref:`first figure<CSpoolFigure>`. If it goes further around the drum, the tendon
+  length jumps by one turn. With idlers, the point where the tendon leaves the drum must also stay within half a turn of
+  the reference, around the drum axis. For the same reason the hinge angle must not be wrapped: adding :math:`2\pi` to
+  it adds one turn.
+- The anchor cannot lie on the axis of the cylinder. An anchor inside the cylinder is treated as on its surface: it
+  is projected radially onto the surface while the tendon is wound, and the tendon runs from the anchor to that
+  projection; when the tendon is paid out, it runs straight from the anchor, so the length jumps at payout.
+- The fairlead must stay outside the infinite cylinder of the drum: if it is closer to the cylinder axis than the
+  radius (even beyond the axial ends of the geom), in ``qpos0`` or later, the wrap is skipped and the tendon runs
+  straight from the anchor to the fairlead. With idlers, the drum wrap is skipped the same way once every idler is
+  lifted off and the end site is inside the infinite cylinder of the drum.
+- With idlers, an idler that contains the anchor of a paid out tendon is skipped, as for the origin of a wrapping
+  chain, so the length jumps when the anchor sweeps into an idler. It also jumps at payout if an anchor outside the
+  drum is shadowed by an idler as seen from the center of the drum, that is, if the segment from the center to the
+  anchor crosses an idler.
+- If the fairlead is in the plane of the anchor, perpendicular to the axis of the cylinder, all turns lie on one circle.
+  If it is displaced along the axis (d), the turns form a helix between the anchor and the point where the tendon leaves
+  the cylinder, as with other :ref:`cylinder wraps<spatial-geom>`. The helix is the shortest path, so the axial offset
+  is spread evenly over the turns: their pitch changes as the tendon is paid out, and they can run past the end of the
+  geom, since the cylinder has no ends for the purpose of wrapping. There is no level winding as on a real drum.
+- All turns are on the surface of the cylinder: the tendon has no thickness and the turns do not stack.
+- Like other geoms in a tendon path, a spool cannot be combined with tendon
+  :ref:`armature<tendon-spatial-armature>`.
+
+.. _CCapstan:
+
+Capstan friction
+^^^^^^^^^^^^^^^^
+
+.. youtube:: bOz-b5bSbcM
+   :align: right
+   :width: 40%
+
+A rope wound around a post holds a heavy load with a small pull, because the friction at the post grows with the
+tension of the rope. *Capstan friction* models this for a :ref:`spatial tendon<tendon-spatial>` at an interior
+:ref:`site<spatial-site>` or at a wrapped :ref:`geom<spatial-geom>`. At such a
+*frictional bend*, the tensions :math:`T_{\text{before}}` and :math:`T_{\text{after}}` of the tendon on its two sides
+can differ, within the bound of the `Euler–Eytelwein law <https://en.wikipedia.org/wiki/Capstan_equation>`__,
+also known as the capstan equation:
+
+.. math::
+
+   e^{-\mu\theta} \le \frac{T_{\text{after}}}{T_{\text{before}}} \le e^{\mu\theta},
+
+where :math:`\mu` is the friction coefficient and :math:`\theta` is the angle through which the tendon turns at the
+bend. Within the bound the bend holds; at the bound the tendon slides through it. Unlike
+:ref:`frictionloss<tendon-spatial-frictionloss>`, which is independent of the tension, capstan friction is proportional
+to it.
+
+The :at:`capstan` attribute of an interior :ref:`site<spatial-site-capstan>` or of a wrapping
+:ref:`geom<spatial-geom-capstan>` (sphere, cylinder, or wrapping-chain idler) sets :math:`\mu` and makes that element a
+frictional bend:
+
+.. code-block:: xml
+
+   <tendon>
+     <spatial name="cable" springlength="0 0.5" stiffness="1e4" damping="10" tensionref="mean">
+       <site site="origin"/>
+       <geom geom="cylinder" sidesite="cyl_side" capstan="0.4"/>
+       <site site="mid" capstan="0.5"/>
+       <site site="insertion"/>
+     </spatial>
+   </tendon>
+
+The video shows the capstan `example models <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__. In
+the `capstan_wrap <https://github.com/google-deepmind/mujoco/blob/main/model/tendon/capstan_wrap.xml>`__ example model,
+a 1 kg counterweight holds a 3 kg load over a fixed post as long as the tendon wraps the post by more than
+:math:`\ln(3)/\mu`. The figure below shows a frictional site (a) and a wrapped cylinder (b), which turns with the
+tendon if it is on a hinge. Panel (c) shows a tendon with two frictional bends and the tensions :math:`T_0, T_1, T_2`
+on either side of them.
+
+.. _CCapstanFigure:
+
+.. image:: images/modeling/tendon_capstan_light.svg
+   :width: 100%
+   :align: center
+   :class: only-light
+
+.. image:: images/modeling/tendon_capstan_dark.svg
+   :width: 100%
+   :align: center
+   :class: only-dark
+
+The angle :math:`\theta` is the total turn of the tendon direction at the bend, computed from the current
+configuration:
+
+- **Site:** the angle between the directions of the tendon into and out of the site, :math:`\theta \in [0, \pi]`.
+- **Sphere:** the angle of the wrapped arc, :math:`\theta = s / r`, where :math:`s` is the length of the arc and
+  :math:`r` is the radius of the sphere.
+- **Cylinder and wrapping-chain idler:** :math:`\theta = \Delta\phi \cos\gamma`, where :math:`\Delta\phi` is the angle
+  of the arc around the axis of the cylinder and :math:`\gamma` is the pitch angle of the helix.
+- **Inside wrap** (side site inside a sphere or cylinder): the angle between the directions of the tendon into and out
+  of the geom, as for a site.
+- **No contact:** while the tendon does not wrap the geom, or lifts off an idler of a wrapping chain,
+  :math:`\theta = 0` and the bend has no friction.
+
+The tension is constant between frictional bends and changes only at them, so a tendon with :math:`n` frictional bends
+has :math:`n+1` tensions, as in panel (c). The scalar force of the tendon sets a reference tension, and friction
+determines the tensions around it. The :ref:`tensionref<tendon-spatial-tensionref>` attribute selects the reference:
+
+- ``mean`` (default): the average tension over the length of the tendon, with each frictional wrapped arc counted half
+  on either side and turns wound on a :ref:`spool<CSpool>` not counted. It is unchanged when the path is reversed.
+- ``first``: the tension at the start of the path.
+- ``last``: the tension at the end of the path.
+
+With ``first``, for example, the force of the tendon acts at the start of the path, and the friction at each bend
+changes the tension that reaches the end. Choose ``first`` or ``last`` when the spring or actuator of the tendon stands
+for one at that end of the path, such as a motor pulling a cable.
+
+A tendon with capstan friction that has the default :ref:`rgba<tendon-spatial-rgba>` and no material is drawn orange
+where its tension is above the reference tension and blue where it is below.
+
+Capstan friction adds no state. The tension it acts on comes from the spring, damper, and actuators of the tendon, so a
+tendon without these has no capstan friction. Forces from :ref:`frictionloss<tendon-spatial-frictionloss>`, length
+limits, equality constraints, and armature do not contribute to this tension.
+
+Friction acts on the motion of the tendon relative to the surface of the bend. A wrapped geom on a hinge turns with the
+tendon as long as the torque needed to turn it stays within the capstan bound; beyond it the tendon slides over the
+geom. Without :at:`capstan` the tendon applies no friction torque to the geom, so a geom that should turn with the
+tendon, or drive it, needs a positive :at:`capstan`.
+
+The coefficient ``m->wrap_capstan`` can be changed at run time on any element that accepts :at:`capstan`, including
+setting it to 0 to remove the friction at that bend. The number of frictional bends of each tendon,
+``m->tendon_capnum``, is fixed at compile time (see limitations below). The
+:ref:`frictionloss<option-flag-frictionloss>` disable flag also disables capstan friction.
+
+Like contact friction and :ref:`frictionloss<tendon-spatial-frictionloss>`, capstan friction is a soft constraint, with
+impedance given by :ref:`solreffriction<tendon-spatial-solreffriction>` and
+:ref:`solimpfriction<tendon-spatial-solimpfriction>`. Under MuJoCo's :ref:`soft constraint model<Constraint>`, a holding
+bend *creeps* at a speed proportional to the friction force it holds, as described below. :ref:`NoSlip<soNoSlip>`
+removes such creep, but its default dual mode does not apply to capstan friction: set
+:ref:`noslip_iterations<option-noslip_iterations>` together with the :ref:`primalnoslip<option-flag-primalnoslip>` flag
+(Newton and CG solvers, in C and MuJoCo Warp). A single bend needs a few passes, while a tendon with several bends and a
+large total :math:`\sum\mu\theta` can need tens of passes.
+
+The bends of a tendon are coupled: while one bend slides, the other bends of the tendon slip as well, even within their
+bounds. Setting :at:`tensionref` to the end of the path next to the sliding bends avoids this when they all lie on one
+side of the holding bends; :ref:`primalnoslip<option-flag-primalnoslip>` does not remove it.
+
+Unless the primal :ref:`NoSlip<soNoSlip>` is active, a holding bend creeps at the speed
+:math:`v = \tau_{\text{creep}}\,a`, where :math:`a` is the acceleration at which the bend would slip without friction
+(the friction force it holds times the inverse inertia of the slip motion), and
+
+.. math::
+
+   \tau_{\text{creep}} = \frac{1 - d_0}{d_0}\,\frac{d_1 \tau}{2}
+
+is the creep time constant, with time constant :math:`\tau` from :ref:`solreffriction<tendon-spatial-solreffriction>`
+and impedance values :math:`d_0, d_1` from :ref:`solimpfriction<tendon-spatial-solimpfriction>`. On serial chains, the
+solver's diagonal estimate of the inverse inertia, computed in ``qpos0``, can differ from the true value and changes the
+creep by the same ratio. A bend holds friction forces up to :math:`(e^{\mu\theta} - 1)\,T`, where :math:`T` is the
+smaller of its two tensions, so :math:`a` can exceed gravity many times over when a small tension holds a heavy load
+across a large :math:`\sum\mu\theta`. Moving :at:`solimpfriction` toward 1 and shortening :math:`\tau` reduce the creep,
+as the table shows. Unless :ref:`refsafe<option-flag-refsafe>` is disabled, integrators other than ``discrete`` clamp
+:math:`\tau` to at least :math:`2h`, where :math:`h` is the timestep. The ``discrete`` integrator bounds
+:math:`\tau_{\text{creep}}` from below at about :math:`10^{-4} h`.
+
+.. list-table::
+   :header-rows: 1
+
+   * - :at:`solreffriction`
+     - :at:`solimpfriction`
+     - Creep time constant :math:`\tau_{\text{creep}}`
+   * - ``0.02 1`` (default)
+     - ``0.9 0.95`` (default)
+     - 1.1 ms
+   * - ``0.02 1``
+     - ``0.999 0.999``
+     - 10 µs
+   * - ``0.004 1``
+     - ``0.999 0.999``
+     - 2 µs
+   * - ``0.004 1``
+     - ``0.9999 0.9999``
+     - 0.2 µs
+
+Tight impedance can make the tension at a sliding bend oscillate from step to step, because the friction bounds use the
+tension at the start of the step and the damping and stiffness of the tendon, amplified by friction, act explicitly.
+Oscillation is avoided if
+
+.. math::
+
+   h\,A\,e^{\sum\mu\theta}\,(b + h\,k) \le 1,
+
+where :math:`b` and :math:`k` are the damping and stiffness of the tendon, the sum is over all frictional bends of the
+tendon, and :math:`A` is the inverse inertia of the tendon length (:math:`1/m` for one moving body of mass :math:`m`,
+or :math:`1/m_0 + 1/m_1` when both ends move). Beyond this bound, oscillation is most likely with ``Euler`` (less so
+with ``implicitfast`` or ``discrete``), with :at:`tensionref` far from the moving load, and under ``mean`` with
+unequal lengths between the bends. ``mean`` with similar lengths between the bends is the most robust, and taut cables
+(``springlength="0 L"``) and undamped springs are rarely affected. If oscillation appears, reduce :math:`h` or
+:math:`b`, or loosen the friction impedance.
+
+The following limitations apply:
+
+- :at:`capstan` cannot be set on path endpoints, fixed tendons, or :ref:`spool<spatial-geom-turns>` drums; idlers of a
+  wrapping chain after a spool can have it.
+- A tendon can have at most 8 frictional bends, counting sites and geoms together.
+- A tendon with capstan friction cannot contain a :ref:`pulley<spatial-pulley>`.
+- The tendon needs nonzero :ref:`stiffness<tendon-spatial-stiffness>` or a tendon actuator to provide the tension
+  that sets the bounds; a tendon held taut only by a length :ref:`limit<tendon-spatial-limited>` is rejected at compile
+  time.
+- Setting ``m->tendon_stiffness`` to 0 at run time removes the spring from that tension, and on a cable
+  (``springlength="0 L"``) the damper as well.
+- At run time only the first ``m->tendon_capnum`` bends with positive ``m->wrap_capstan`` in path order have friction,
+  so making a bend compiled with ``capstan="0"`` frictional can take friction away from a bend further along the path;
+  compile such a bend with a small positive :at:`capstan` instead, and set it to 0 after loading to start frictionless.
+- The default dual :ref:`NoSlip<soNoSlip>` does not apply to capstan friction, and MuJoCo Warp rejects it on models with
+  capstan friction; use :ref:`primalnoslip<option-flag-primalnoslip>` instead.
+- To prevent overflow, :math:`\mu\theta` is clamped at 36 in double precision and at 16 in single precision, MuJoCo
+  Warp, and single-precision MJX-JAX, which caps the tension ratio across a bend.
 
 .. _CSensor:
 
@@ -1081,18 +1584,187 @@ copied in the array mjData.sensordata and are available for user processing.
 
 Here we describe the XML attributes common to all sensor types, so as to avoid repetition later.
 
+.. _sensor-name:
+
 :at:`name`: :at-val:`string, optional`
    Name of the sensor.
+
+.. _sensor-noise:
+
 :at:`noise`: :at-val:`real, "0"`
-   The standard deviation of the noise model of this sensor. In versions prior to 3.1.4, this would lead to noise being
-   added to the sensors. In release 3.1.4 this feature was removed, see :doc:`3.1.4 changelog <changelog>` for a
-   detailed justification. As of subsequent versions, this attrbute serves as a convenient location for saving standard
-   deviation information for later use.
+   The standard deviation of the noise model of this sensor. This attribute does not affect the simulation; it serves as
+   a convenient location for storing standard deviation information for later use.
+
+.. _sensor-cutoff:
+
 :at:`cutoff`: :at-val:`real, "0"`
    When this value is positive, it limits the absolute value of the sensor output. It is also used to normalize the
-   sensor output in the sensor data plots in :ref:`simulate.cc <saSimulate>`.
+   sensor data plots in :ref:`simulate.cc <saSimulate>`. Note that :at:`cutoff` has a different meaning for
+   :ref:`collision sensors<collision-sensors>`.
+
+.. _sensor-nsample:
+
+:at:`nsample`: :at-val:`int, "0"`
+   If :at-val:`nsample` is greater than 0, creates a time-indexed ring buffer with :at:`nsample` slots of sensor data.
+   During state advancement, the current sensor data is appended to the buffer with timestamp ``time``, and the oldest
+   sample is removed. Values in the history buffer can be read via :ref:`mj_readSensor`. A positive :at-val:`nsample`
+   is required for both :ref:`delay<sensor-delay>` and :ref:`interval<sensor-interval>` features.
+
+   See :ref:`Delays<CDelay>` for details.
+
+.. _sensor-interp:
+
+:at:`interp`: :at-val:`[zoh, linear, cubic], "zoh"`
+   The interpolation method used when reading from the history buffer. Corresponds to the ``interp`` argument in
+   :ref:`mj_readSensor`.
+
+   - ``zoh``: Zero-order hold (piecewise constant).
+   - ``linear``: Piecewise linear interpolation.
+   - ``cubic``: Cubic spline interpolation (Catmull-Rom).
+
+   The :at:`interp` value is for advanced use-cases, see :ref:`Delays<CDelay>` for details.
+
+.. _sensor-delay:
+
+:at:`delay`: :at-val:`real, "0"`
+   If greater than 0, sensor values in ``mjData.sensordata`` are read from the history buffer at ``time - delay`` rather
+   than computed directly. Requires positive :ref:`nsample<sensor-nsample>`, cannot be negative.
+
+   In the most common case, ``delay = nsample * timestep``, see :ref:`Delays<CDelay>` for details.
+
+.. _sensor-interval:
+
+:at:`interval`: :at-val:`real, "0 0"`
+   This attribute controls how often sensor values are recomputed. It is useful for modeling sensors that have a larger
+   sampling period than the simulation timestep. Requires a history buffer (:ref:`nsample <sensor-nsample>` > 0).
+
+   This attribute is defined by two real-valued numbers, both in units of time, called :at:`interval` =
+   ":at-val:`period` :at-val:`phase`". It is possible to only specify the :at-val:`period`, in which case the
+   :at-val:`phase` is assumed to be 0.
+
+   The :at-val:`period` specifies the interval period between recomputations. The default value of 0 has the special
+   meaning "every simulation timestep". Note that the period is not required to be an integer multiple of the timestep.
+   For example, if the simulation timestep is 1.0, and :at-val:`period` is 2.5, the sensor will be computed at times
+   0.0, 3.0, 5.0, 8.0, 10.0, 13.0, ... with the actual interval alternating between 2 and 3 timesteps. :at-val:`period`
+   cannot be negative. Note that only ``period > timestep`` values make sense; values smaller than or equal to the
+   timestep will not lead to an error but merely cause the sensor to be recomputed at every timestep.
+
+   The :at-val:`phase` only takes effect during history buffer initialization in :ref:`mj_resetData`. It specifies the
+   last time that the sensor was computed "before the simulation started" in continuous time (i.e., disregarding the
+   quantization of timesteps). It is useful for precisely controlling the *relative phase* of sensor computation and
+   simulation time, when interval is used. The default value of 0 has the special meaning ":at-val:`-period`", i.e.
+   specifying that the sensor should be computed at the first timestep of the simulation. Continuing our example from
+   earlier, if the timestep is 1.0 and interval is ":at-val:`2.5 -1.5`", the sensor will be computed at times 1.0, 4.0,
+   6.0, 9.0, 11.0, 14.0, etc. :at-val:`phase` must be in the range :math:`(-\text{period}, 0]`.
+
 :at:`user`: :at-val:`real(nuser_sensor), "0 0 ..."`
    See :ref:`User parameters <CUser>`.
+
+.. _CDelay:
+
+Delays
+~~~~~~
+
+Both actuators and sensors support time delays via a ring buffer that stores timestamped samples. When the integer
+attribute :at:`nsample` (:ref:`actuators<actuator-general-nsample>`, :ref:`sensors<sensor-nsample>`) is positive, a
+buffer with :at:`nsample` slots is included in the :ref:`physics state<siPhysicsState>` component ``mjData.history``
+and the samples and current timestamps are written into the buffer upon state advancement.
+
+If additionally the real-valued :at:`delay` attribute (:ref:`actuators<actuator-general-delay>`,
+:ref:`sensors<sensor-delay>`) is positive, then during the forward dynamics the control or sensor values are read from
+the history buffer (instead of being read from ``ctrl`` or recomputed, respectively). Positive :at:`delay` requires
+positive :at:`nsample`.
+
+Note that since reading happens before writing, the minimum positive delay is effectively one timestep, despite
+:at:`delay` being real-valued.
+
+Delayed reading in the engine is triggered by positive :at:`delay`, and performed by the API functions
+:ref:`mj_readCtrl` and :ref:`mj_readSensor`, which read from the buffer at ``time - delay``, effectively implementing
+the requested delay. These functions take ``time`` as an argument and can be used whenever :at:`nsample` is positive,
+allowing the user to inspect the contents of the history buffer at any time, including in a "history-only" mode
+(:at:`nsample` > 0, :at:`delay` = 0), where past values are accessible via the API but the simulation is unaffected.
+
+**Sensor Modes**
+
+Sensors support both :ref:`delay<sensor-delay>` and :ref:`interval/period<sensor-interval>` attributes.
+The combination determines behavior:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 10 80
+
+   * - delay
+     - period
+     - Write / Read behavior
+   * - = 0
+     - = 0
+     - History-only: computed every step, written to ``sensordata``, pushed into history buffer
+   * - > 0
+     - = 0
+     - Delayed: computed every step, ``sensordata`` contains delayed reading (read from buffer)
+   * - = 0
+     - > 0
+     - Periodic: computed on period, ``sensordata`` contains last computed value (no delay)
+   * - > 0
+     - > 0
+     - Periodic + Delayed: computed on period, ``sensordata`` contains delayed reading (read from buffer)
+
+**Initialization**
+
+History buffers are initialized by :ref:`mj_resetData` as follows:
+
+- **Values**: Always initialized to zero. For custom initialization after reset, call :ref:`mj_initCtrlHistory`
+  and :ref:`mj_initSensorHistory`.
+
+- **Actuator timestamps**: ``[..., -2*dt, -dt]``.
+
+- **Sensor timestamps** without :ref:`interval<sensor-interval>`: ``[..., -2*dt, -dt]``.
+
+- **Sensor timestamps** with :ref:`interval<sensor-interval>`: Samples are spaced at ``period`` intervals rather than
+  ``dt``. The continuous-time timestamps ``[..., phase-2*period, phase-period, phase]`` are rounded up to the nearest
+  multiple of ``dt``, since that is when samples could have been computed. If ``phase = 0`` (the default), it is
+  interpreted as ``-period``, meaning the first sample will be computed at ``t = 0``.
+
+History buffers require a positive :ref:`timestep<option-timestep>`; models which violate this are rejected by the
+compiler. If the timestep is subsequently set to a non-positive value, :ref:`mj_resetData` issues a warning and the
+behavior of history buffers is undefined.
+
+**Causality and interpolation**
+
+The most common positive delay value is ``delay = timestep * nsample``, which implements a simple
+history buffer, with no causality issues.
+
+.. warning::
+
+   If ``delay > timestep * nsample``, then data will be read before the earliest buffer bound, resulting in non-causal
+   extrapolation: using a value from before it was actually recorded. This scenario will not lead to a runtime error,
+   so it is up to the user to avoid it.
+
+Setting ``delay < timestep * nsample`` is not problematic and can be useful for :ref:`system identification <PySysid>`
+and stochastic delays. In these use cases, one should choose a maximum possible ``delay_max`` and set
+``nsample = ceil(delay_max / timestep)``. Then at run-time or sysID-time, the :ref:`mjModel` fields ``actuator_delay``
+or ``sensor_delay`` can be safely modified, so long as ``delay_max`` is not exceeded.
+
+.. image:: images/modeling/delay_buffer_light.svg
+   :width: 50%
+   :align: right
+   :class: only-light
+
+.. image:: images/modeling/delay_buffer_dark.svg
+   :width: 50%
+   :align: right
+   :class: only-dark
+
+These two use cases are the reason for including the :at:`interp` attribute (:ref:`actuators<actuator-general-interp>`,
+:ref:`sensors<sensor-interp>`). While real-world exogenous delays are generally a zero-order-hold phenomenon, this
+implies discontinuity: a small change in the delay has no effect, until the timestep threshold is crossed. For example
+with ``dt = 0.1`` and ``nsample = 2``, there is no functional difference between ``delay = 0.2`` and ``delay = 0.101``
+(both read from the oldest sample), but stepping from ``delay = 0.101`` to ``delay = 0.1`` crosses a threshold and
+changes behavior. By allowing higher order interpolation, the effect of delays becomes continuous (``interp = linear``)
+and differentiable (``interp = cubic``).
+
+Note that interpolation does not makes sense for some types of sensors, for example sensors that report integer values
+(e.g. :ref:`insidesite<sensor-insidesite>`).
 
 .. _CCamera:
 
@@ -1103,9 +1775,14 @@ Besides the default, user-controllable, free camera, "fixed" cameras can be atta
 
 Extrinsics
    By default, camera frames are attached to the containing body. The optional :ref:`mode<body-camera-mode>` and
-   :ref:`target<body-camera-target>` attributes can be used to specify camera that track (move with) or target (look at)
-   a body or subtree. Cameras look towards the negative Z axis of the camera frame, while positive X and Y correspond to
+   :ref:`target<body-camera-target>` attributes can be used to specify cameras that track (move with) or target (look
+   at) a body or subtree. Cameras look towards the negative Z axis of the camera frame, while positive X and Y correspond to
    *right* and *up* in the image plane, respectively.
+
+Projection
+   Cameras use :ref:`perspective<body-camera-projection>` projection by default. Setting
+   :ref:`projection<body-camera-projection>` to ``orthographic`` switches to an orthographic projection, where the
+   :ref:`fovy<body-camera-fovy>` attribute is interpreted as the vertical extent in length units rather than degrees.
 
 Intrinsics
    Camera intrinsics are specified using :ref:`ipd<body-camera-ipd>` (inter-pupilary distance, required for
@@ -1119,126 +1796,23 @@ Intrinsics
    :ref:`sensor size<body-camera-sensorsize>` and camera :ref:`resolution<body-camera-resolution>` must also be
    specified. In this case, the rendering frustum can be visualized.
 
-.. _CComposite:
-
-Composite objects
-~~~~~~~~~~~~~~~~~
-
-Composite objects are not new model elements. Instead, they are collections of existing element originally designed to
-simulate particle systems, ropes, cloth, and soft bodies. Over time, most of these types have been replaced by
-:ref:`replicate<replicate>` (for repeated objects) and :ref:`flexcomp<body-flexcomp>` (for soft objects). Therefore, the
-only supported composite type is now ``cable``, which produces an inextensible chain of bodies connected with ball
-joints.
-
-Composite objects are made up of regular MuJoCo bodies, which we call "element bodies" in this context. The collection
-of element bodies is generated by the model compiler automatically. The user configures the automatic generator on a
-high level, using the new XML element :ref:`composite <body-composite>` and its attributes and sub-elements, as
-described in the XML reference chapter. If the compiled model is then saved, :el:`composite` is no longer present and is
-replaced with the collection of regular model elements that were automatically generated. So think of it as a macro that
-gets expanded by the model compiler. The element bodies are created as children of the body within which :el:`composite`
-appears; thus a composite object appears in the same place in the XML where a regular child body may have been defined.
-Each automatically-generated element body has a single geom attached to it. We have designed the composite object
-generator to have intuitive high-level controls as much as possible, but at the same time it exposes a large number of
-options that interact with each other and can profoundly affect the resulting physics. So at some point users should
-read the :ref:`reference documentation <body-composite>` carefully.
-
-In addition to setting up the physics, the composite object generator creates suitable rendering. Objects can be
-rendered as :ref:`skins <asset-skin>`. The skin is generated automatically, and can be textured as well as subdivided
-using bi-cubic interpolation. The actual physics and in particular the collision detection are based on the element
-bodies and their geoms, while the skin is purely a visualization object. Yet in some situations we prefer to look at the
-skin representation, as in `this model
-<https://github.com/google-deepmind/mujoco/blob/main/model/plugin/elasticity/belt.xml>`__, whose skin is a continuous
-flexible surface and not a collection of discontinuous thin boxes. However when fine-tuning the model and trying to
-understand the physics behind it, it is useful to be able to render the geoms. To switch the rendering style, disable
-the rendering of skins and enable group 3 for geoms and tendons.
-
-**Cable**.
-
-As a quick start, MuJoCo comes with an example of composite cables. In all examples we have a static scene which is
-included in the model, followed by a single composite object. The XML snippets below are just the definition of the
-composite object; see the XML model files in the distribution for the complete examples.
-
-|coil|
-
-.. code-block:: xml
-
-   <extension>
-      <plugin plugin="mujoco.elasticity.cable"/>
-   </extension>
-
-   <worldbody>
-      <composite prefix="actuated" type="cable" curve="cos(s) sin(s) s" count="41 1 1"
-                 size="0.25 .1 4" offset="0.25 0 .05" initial="none">
-         <plugin plugin="mujoco.elasticity.cable">
-            <!--Units are in Pa (SI)-->
-            <config key="twist" value="5e8"/>
-            <config key="bend" value="15e8"/>
-            <config key="vmax" value="0"/>
-         </plugin>
-         <joint kind="main" damping="0.15" armature="0.01"/>
-         <geom type="capsule" size=".005" rgba=".8 .2 .1 1"/>
-      </composite>
-   </worldbody>
-
-The cable simulates an inextensible elastic 1D object having twist and bending stiffness. It is discretized using a
-sequence of capsules or boxes. Its stiffness and inertia properties are computed directly from the given parameters and
-the shape of the cross section, which allows for anisotropic behaviors, which can be found in e.g. belts or computer
-cables. It is a single kinematic tree, so it is exactly inextensible without the use of additional constraints, enabling
-the use of large time steps. The elastic model is geometrically exact and based on computing the Bishop or twist-free
-frame of the centerline, i.e., the line passing through the center of the cross section. The orientations of the geoms
-are expressed with respect to this frame and then decomposed into twist and bending components, hence different
-stiffnesses can be set independently. Moreover, it is possible to specify if the stress-free configuration is flat or
-curve, such as in the case of coil springs. The cable requires using a first-party :ref:`engine plugin<exPlugin>`, which
-may be integrated directly into the engine in the future.
-
-**Particle**.
-
-The particle type is deprecated. It is recommended to use the more generic :ref:`replicate<replicate>` instead, for
-example `this model <https://github.com/google-deepmind/mujoco/blob/main/model/replicate/particle.xml>`__.
-
-**Grid**.
-
-The grid composite type has been removed. It is recommended to use 2D flex :ref:`deformable objects <CDeformable>` for
-simulating thin elastic structures.
-
-**Rope and loop**.
-
-The rope and loop are deprecated. It is recommended to use the cable for simulating inextensible elastic rods that are
-bent and twisted and 1D flex :ref:`deformable objects <CDeformable>` for extensible strings in a tensile loading
-scenario (e.g. a stretched rubber band).
-
-**Cloth**.
-
-The cloth is deprecated. It is recommended to use 2D flex :ref:`deformable objects <CDeformable>` for simulating thin
-elastic structures.
-
-**Box, cylinder and ellipsoid**.
-
-
-The box type, as well as the cylinder and ellipsoid types, are now deprecated in favor of 3D flex :ref:`deformable
-objects <CDeformable>`. element.
-
 .. _CDeformable:
 
 Deformable objects
 ~~~~~~~~~~~~~~~~~~
 
-The :ref:`composite objects <CComposite>` described earlier were intended to emulate soft bodies in what is effectively
-a rigid-body simulator. This was possible because MuJoCo constraints are soft, but nevertheless it was limited in
-functionality and modeling power. In MuJoCo 3.0 we have introduced true deformable objects involving new model elements.
+In MuJoCo 3.0 we have introduced true deformable objects involving new model elements.
 The :ref:`skin<deformable-skin>` described earlier was actually one such element, but it is merely used for
 visualization. We now have a related element :ref:`flex<deformable-flex>` which generates contact forces, constraint
 forces and passive forces as needed to model a wide range of deformable entities. Both skins and flexes are now defined
 within a new grouping element in the XML called :ref:`deformable<deformable>`. A flex is a low-level element that
 specifies everything needed at runtime, but is difficult to design at modeling time. To aid with modeling, we have
-further introduced the element :ref:`flexcomp<body-flexcomp>` which automates the creation of the low-level flex,
-similar to how :ref:`composite<body-composite>` automates the creation of (collections of) MuJoCo objects needed to
-emulate a soft body. Flexes may eventually supersede composites, but for now both are useful for somewhat different
-purposes.
+further introduced the element :ref:`flexcomp<body-flexcomp>` which automates the creation of the low-level flex.
 
 A flex is a collection of MuJoCo bodies that are connected with massless stretchable elements. These elements can be
-capsules (1D flex), triangles (2D flex), or tetrahedra (3D flex). In all cases we allow a radius, which makes the
-elements smooth and also volumetric in 1D and 2D. The primitive elements are illustrated below:
+spheres (0D particle flex), capsules (1D flex), triangles (2D flex), or tetrahedra (3D flex). In all cases we allow a
+radius, which makes the elements smooth and also volumetric in 0D, 1D and 2D. The primitive elements are illustrated
+below:
 
 .. image:: images/modeling/flexelem.png
    :width: 600px
@@ -1265,9 +1839,78 @@ that applies to all edges of a given flex, which permits large time steps, or a 
 where each element is in a constant stress state, which is equivalent to piecewise linear finite elements and achieves
 improved realism and accuracy. The edge-based model could be seen as a "lumped" stiffness model, where the correct
 coupling of deformation modes (e.g. shear and volumetric) is averaged in a single quantity. The continuum model enables
-instead to specify shear and volumetic stiffnesses separately using the `Poisson's ratio
+instead to specify shear and volumetric stiffnesses separately using the `Poisson's ratio
 <https://en.wikipedia.org/wiki/Poisson%27s_ratio>`__ of the material. For more details, see the `Saint Venant-Kirchhoff
 <https://en.wikipedia.org/wiki/Hyperelastic_material#Saint_Venant%E2%80%93Kirchhoff_model>`__ hyperelastic model.
+
+.. _CParticles:
+
+**Particles**.
+
+A 0D flex (``dim="0"`` on :ref:`flexcomp<body-flexcomp>` or :ref:`flex<deformable-flex>`) models an edgeless cloud of
+spherical particles with positive :ref:`radius<body-flexcomp-radius>` (as in `pour.xml
+<https://github.com/google-deepmind/mujoco/blob/main/model/flex/pour.xml>`__). Each unpinned particle is compiled as a
+body with 3 translational slide joints (no rotational DOFs), and the total :ref:`mass<body-flexcomp-mass>` is split
+evenly across particles. Because free particles do not rotate, torsional and rolling friction components
+(``condim="4"`` / ``condim="6"``) have no rotational DOFs to couple into on particle-particle contacts; use
+``condim="3"`` for sliding friction, or :ref:`replicate<replicate>` with free bodies when individual grain spin and
+rolling resistance are important.
+
+Unlike higher-dimensional flexes, 0D particles have no mesh adjacency, so self-collision honors both
+:ref:`margin<flex-contact-margin>` and :ref:`gap<flex-contact-gap>` (matching cross-flex and geom contacts). Setting
+:ref:`adhesion<flex-contact-adhesion>` (in :math:`\text{N/m}^2`) adds a per-particle contact adhesive force of
+:math:`\text{adhesion} \cdot \pi r^2` (in N) through MuJoCo's translated friction cone (Mohr--Coulomb cohesion, matching
+:ref:`geom/adhesion<body-geom-adhesion>` priority and summation rules, as in `sand_castle.xml
+<https://github.com/google-deepmind/mujoco/blob/main/model/flex/sand_castle.xml>`__); in-gap adhesive pairs remain
+active as normal-only (``condim="1"``) tensile bridges. Because bulk cohesive stress scales with :math:`\rho g H`
+independently of grain radius :math:`r`, values around :math:`\rho g H` hold a cohesive mound of height :math:`H`.
+``selfcollide="auto"`` uses an :math:`O(N)` uniform spatial hash for both self- and cross-flex 0D
+collisions. Setting ``rigid="true"`` binds all particles to a single parent body as a rigid sphere-cloud collider.
+Because 0D flexes have no edges or continua, interpolated :ref:`dof<body-flexcomp-dof>`,
+:ref:`elasticity<flex-elasticity>`, :ref:`edge<flex-edge>` stiffness/damping/equality, ``yield``, ``pingrid`` /
+``pingridrange``, ``<equality><flex>``, and non-identity ``element`` indices (``elem[i] != i``) are rejected at compile
+time. For 0D flexes created via :el:`flexcomp`, :ref:`inertiabox<body-flexcomp-inertiabox>` defaults to ``radius``
+unless explicitly specified, so MuJoCo's ambient medium fluid model (:ref:`option/density<option-density>`,
+:ref:`option/viscosity<option-viscosity>`, :ref:`option/wind<option-wind>`) applies drag using the particle diameter
+``2 * radius`` (matching Stokes drag :math:`-6\pi r \mu v`).
+
+.. _CRod:
+
+**Rods**.
+
+For 1D flexes, :ref:`elasticity<flex-elasticity>` implements the `discrete elastic rod
+<https://www.cs.columbia.edu/cg/pdfs/143-rods.pdf>`__ (DER) model of bending and torsion. For open chains with at least
+two elements (both **circle** and **box** :ref:`sections<flex-elasticity-section>`), :ref:`flexcomp<body-flexcomp>`
+creates per-edge twist bodies and hinge joints (``<name>_twist_0``, ..., ``<name>_twist``, omitting ``<name>_twist_0``
+when the first edge is clamped to a body via ``<pin id="0 1"/>``, and ``<name>_twist`` when the last two points of a rod
+with at least three elements are pinned). Each edge carries a material frame rotated by an angle :math:`\theta_e` about
+its tangent relative to a per-edge reference frame ``(t_old, u_old)`` that is parallel-transported in time and stored
+in ``mjData.plastic`` (``mjSTATE_PLASTIC``), together with the reference twist of each interior vertex, unwrapped
+across steps. A clamped end fixes that end's material frame to the pinning body, which receives the reaction torque of
+the rod, while an unclamped ``<name>_twist`` controls or actuates the terminal material angle. Time-parallel transport
+keeps both torsion and curved reference bending continuous and drift-free as the rod coils, writhes, or tumbles in 3D
+(as in `cable.xml <https://github.com/google-deepmind/mujoco/blob/main/model/flex/cable.xml>`__, `belt.xml
+<https://github.com/google-deepmind/mujoco/blob/main/model/flex/belt.xml>`__, and `curved_rods.xml
+<https://github.com/google-deepmind/mujoco/blob/main/model/flex/curved_rods.xml>`__), while frictional contact forces
+couple into the per-edge twist DOFs through their cross-sectional lever arm so circular cables roll on surfaces and
+twist in grippers and rectangular (**box**) ribbons couple anisotropic bending, torsion, and oriented-box contact.
+
+For closed circular loops (such as the ring in `curved_rods.xml
+<https://github.com/google-deepmind/mujoco/blob/main/model/flex/curved_rods.xml>`__) or raw ``<flex dim="1">`` elements
+without twist joints whose reference configuration ``qpos0`` has adjacent curved vertices (bent by more than
+:math:`10^{-4}` rad), adjacent curved vertices are paired across their shared edge: each vertex's bending stiffness is
+split evenly among its pairs and the dihedral twist between their osculating planes around the shared edge is penalized
+relative to its reference value in ``qpos0``, preserving 3D rest curvature and torsion.
+
+**Parametrization types**.
+
+While the default behavior of :el:`flexcomp` produces a "full" flex where every node corresponds to a MuJoCo body, it
+also supports specialized :ref:`parametrizations<body-flexcomp-dof>` for volumetric objects: **trilinear** and
+**quadratic**. Instead of directly simulating all nodes, these options define a background grid of cells. The positions
+of the interior vertices are computed by interpolating the positions of the cell corners. Trilinear flexes use 8-node
+hexahedral cells with linear interpolation along each axis, while quadratic flexes use 27-node cells with quadratic
+interpolation, allowing for curved deformation modes. These grid-based parametrizations require fewer degrees of freedom
+than full flexes and can result in significantly faster simulation times, especially for large volumetric soft bodies.
 
 **Creation and visualization**.
 
@@ -1323,7 +1966,7 @@ are allowed even when that does not make sense semantically in the context of a 
 the kinematic tree to have multiple roots (i.e., multiple :el:`worldbody` elements) which are merged automatically by
 the parser. Otherwise including robots into scenes would be impossible.
 
-The flexibility of repeated MCJF sections comes at a price: global settings that apply to the entire model, such as
+The flexibility of repeated MJCF sections comes at a price: global settings that apply to the entire model, such as
 the :at:`angle` attribute of :ref:`compiler <compiler>` for example, can be defined multiple times.
 MuJoCo allows this, and uses the last definition encountered in the composite model, after all include elements have
 been processed. So if model A is defined in degrees and model B is defined in radians, and A is included in B after
@@ -1381,6 +2024,11 @@ unmodified. This extension is also needed to specify mesh directories. Also note
 :ref:`strippath<compiler-strippath>`, :ref:`angle<compiler-angle>`, :ref:`fusestatic<compiler-fusestatic>` and
 :ref:`discardvisual<compiler-discardvisual>` have different default values for URDF and MJCF.
 
+URDF specifies effort limits on joints and has no actuator model, so a joint's ``<limit effort="...">`` becomes its
+:ref:`actuatorfrcrange<body-joint-actuatorfrcrange>`. When adding actuators to the converted MJCF, either keep this
+joint-level clamp or move the limit to the actuators' :ref:`forcerange<actuator-general-forcerange>` (see
+:ref:`CForceRange`).
+
 Note that the while MJCF models are checked against a custom XML schema by the parser, URDF models are not. Even the
 MuJoCo-specific elements embedded in the URDF file are not checked. As a result, mis-typed attribute names are
 silently ignored, which can result in major confusion if the typo remains unnoticed.
@@ -1418,10 +2066,17 @@ virtual objects cannot push on your physical hand, so your hand (and thereby the
 violate the simulated physics. But at the same time we want the resulting simulation to be reasonable. How do we do
 this?
 
+Mocap bodies and their dof-less descendants form their own *weld group*, rooted at the mocap body
+(``mjModel.body_weldid`` equals the mocap body's own id rather than 0, the world). This has several consequences:
+children of mocap bodies receive the standard parent-child collision exclusion; mocap bodies do not generate contacts
+with static geometry or with each other; and when :ref:`sleeping<Sleeping>` is enabled, mocap bodies count as awake —
+contact with a mocap body, or an active equality constraint connecting to one, wakes sleeping objects, so dragging a
+mocap body through a pile of sleeping objects behaves as expected.
+
 The first step is to define a mocap body in the MJCF model, and implement code that reads the data stream at runtime and
-sets mjModel.mocap_pos and mjModel.mocap_quat to the position and orientation received from the motion capture system.
-The :ref:`simulate.cc <saSimulate>` code sample uses the mouse as a motion capture device, allowing the user to move
-mocap bodies around:
+sets :ref:`mjData.mocap_pos <siMocap>` and :ref:`mjData.mocap_quat <siMocap>` to the position and orientation received
+from the motion capture system. The :ref:`simulate.cc <saSimulate>` code sample uses the mouse as a motion capture
+device, allowing the user to move mocap bodies around:
 
 |particle|
 
@@ -1442,7 +2097,7 @@ perfectly (and much better than a spring-damper would) because the constraints a
 large forces without destabilizing the simulation. But if the hand is forced to make contact with the table for example
 (right plot) it cannot simultaneously respect the contact constraint and track the mocap body. This is because the
 mocap body is free to go through the table. So which constraint wins? That depends on the softness of the weld
-constraint realtive to the contact constraint. The corresponding :at:`solref` and :at:`solimp` parameters need to be
+constraint relative to the contact constraint. The corresponding :at:`solref` and :at:`solimp` parameters need to be
 adjusted so as to achieve the desired trade-off. See the Modular Prosthetic Limb (MPL) hand model available on the
 MuJoCo Forum for an example; the plots below are generated with that model.
 
@@ -1467,7 +2122,7 @@ There are two types of dynamic arrays allocated in the ``arena`` memory space.
 By allocating dynamic quantities from both sides of the ``arena`` space, variable-sized memory allocation is controlled
 by a single number: the :at:`memory` attribute of the :ref:`size <size>` MJCF element. Unlike the fixed-size arrays in
 the ``buffer``, variable-sized arrays in the arena can be ``NULL``, for example after a call to :ref:`mj_resetData`.
-When ``arena`` memory runs out, one of three things will happen, depending on the type of memory requested:
+When ``arena`` memory runs out, one of four things will happen, depending on the type of memory requested:
 
 - If memory runs out during contact allocation, a warning will be raised and subsequent contacts will not be added in
   this step, but simulation continues as usual.
@@ -1475,12 +2130,19 @@ When ``arena`` memory runs out, one of three things will happen, depending on th
   disabled in this step, but simulation continues as usual. Note that physics without the constraint solver will
   generally be very different, but allowing the simulation to continue can still be useful, e.g. during
   scene initialization when many bodies are temporarily overlapping.
+- If memory runs out while the Newton solver is constructing or refactoring its Hessian/Cholesky factor (for example,
+  under heavy contact fill-in on a deformable ``flex``), ``mjWARN_CNSTRFULL`` will be raised and the solver will fall
+  back to CG (or to incremental rank-1 cone updates) for that step. If this warning fires repeatedly, each step still
+  incurs symbolic Hessian counting before falling back, so :at:`memory` should be increased.
 - If memory runs out during stack array allocation, a hard error will occur.
 
 Unlike the size of the ``buffer``, the size of the ``arena`` cannot be pre-computed, since the number of contacts and
-stack usage is not known in advance. So how should one choose it? The following simple heuristic is currently used,
-though it may be improved in the future: enough memory is allocated for 100 contacts and 500 scalar constraints, under
-worst-case conditions. If this heuristic is insufficient, we recommend the following procedure. Increase the ``arena``
+stack usage is not known in advance. So how should one choose it? The following heuristic is currently used: for rigid
+degrees of freedom, enough memory is allocated for 100 contacts and 500 scalar constraints under worst-case dense
+conditions; for deformable ``flex`` degrees of freedom, the sparse Newton Hessian and Cholesky factor are estimated
+from a symbolic reverse-Cholesky count on the static flex mesh topology (with a 1.5x safety margin) plus a bounded
+allowance for colliding flex contacts. If this heuristic is insufficient, we recommend the following procedure. Increase
+the ``arena``
 memory significantly using the :at:`memory` attribute, and inspect the actual memory used at runtime.
 ``mjData.maxuse_arena`` keeps track of the maximum ``arena`` memory utilization since the last reset. The :ref:`simulate
 <saSimulate>` viewer shows this number as a fraction of the total arena space (in the info window in the lower-left
@@ -1491,13 +2153,57 @@ memory efficient, followed by the Newton solver, while the PGS solver is the mos
 models, we usually aim for 50% utilization in the worst-case scenario encountered while exploring the model. If you only
 intend to use the CG solver, you can get away with significantly smaller arena allocation.
 
-.. attention::
+.. _CAssetReference:
 
-   Memory allocation behaviour changed in MuJoCo 2.3.0. Before this version, the :at:`njmax`, :at:`nconmax` and
-   :at:`nstack` attributes of the :ref:`size <size>` MJCF element had the semantics of maximum memory allocated for
-   contacts, constraints and stack, respectively. If you are using an earlier version of MuJoCo, please switch to an
-   `earlier <https://mujoco.readthedocs.io/en/2.2.2/modeling.html#model-sizes>`_ documentation version to read about the
-   previous behaviour.
+Assets by reference
+~~~~~~~~~~~~~~~~~~~
+
+An asset in :ref:`mjModel` is *embedded* when its payload is in the model buffer, which is the default, or *by
+reference* when the model holds a resolved path and the parameters a consumer needs to load it, and no payload. Textures
+are the first asset type which can be by reference; the compiler never reads a texture, so leaving it out of the model
+saves the decoding time and the memory of the pixels, which in texture-heavy scenes is most of the model. The mode is
+the :ref:`passthrough<compiler-passthrough>` attribute of :ref:`compiler<compiler>`, overridden per texture by
+:ref:`embed<asset-texture-embed>` (``mjsCompiler.passthrough`` and ``mjsTexture.embed`` in the :ref:`mjSpec`).
+
+A texture ``i`` of :ref:`mjModel` is in one of three modes: *decoded* (``tex_adr[i] >= 0`` with positive
+``tex_width[i]`` and ``tex_height[i]``, and ``tex_datanum[i] == tex_nchannel[i] * tex_width[i] * tex_height[i]``),
+*raw* (``tex_adr[i] >= 0``, ``tex_width[i] == 0``, ``tex_height[i] == 0``, with ``tex_datanum[i]`` verbatim file bytes
+in ``tex_data``), or *by reference* (``tex_adr[i] == -1``, ``tex_datanum[i] == 0``). When by reference:
+
+- ``tex_width[i]`` and ``tex_height[i]`` are 0, since the size is not known without reading the file. ``tex_type``,
+  ``tex_colorspace`` and ``tex_nchannel`` are as authored, except that a KTX has 1 channel, as when embedded; in
+  particular a :ref:`colorspace<asset-texture-colorspace>` of "auto" stays ``mjCOLORSPACE_AUTO``, to be resolved by
+  whoever decodes the file. ``ntexdata`` excludes the texture.
+- ``paths + tex_pathadr[i]`` is the resolved path of the file: the directory of the model file, the
+  :ref:`texturedir<compiler-texturedir>` and the :ref:`file<asset-texture-file>` attribute, after
+  :ref:`strippath<compiler-strippath>`, unless the file is absolute or has a scheme (e.g. ``https://``) handled by a
+  :ref:`resource provider<exProvider>`. As for every asset, this holds whether or not the texture is by reference.
+  ``paths + tex_contenttypeadr[i]`` is the authored :ref:`content_type<asset-texture-content_type>`, or
+  ``tex_contenttypeadr[i] == -1`` to infer it from the extension.
+- The bytes of the file are read with :ref:`mju_openResource` and :ref:`mju_readResource` on that path, with no
+  virtual file system. The compiler does not check that the file exists or that it can decode it; a path which does not
+  resolve is an error for whoever reads it. :ref:`mj_loadTexture` handles all three texture modes, writing the byte
+  count to ``nbytes``: for a by-reference texture it reads and decodes the file (or returns raw bytes with
+  ``width = height = 0`` for KTX), resolving a colorspace of "auto"; for a raw embedded texture it decodes the stored
+  bytes without opening a file; for a decoded embedded texture it returns a copy. The built-in renderer
+  loads by-reference textures through it, in :ref:`mjr_makeContext` and :ref:`mjr_uploadTexture`, so a file which does
+  not resolve or decode is a warning and an untextured material rather than an error. The Filament renderer loads them
+  through :ref:`mj_loadTexture` too, uploading the data as it would that of an embedded texture (a KTX file is its
+  bytes, which Filament decodes), and uploads a file once for all textures that share it and its decode parameters.
+
+A by-reference texture is always the file as a consumer would read it. Textures which the compiler would transform stay
+embedded, so that the model needs no fields describing the transformation: flipped textures, composite
+:ref:`grids<asset-texture-gridsize>`, cubes from six :ref:`separate files<asset-texture-fileright>`,
+:ref:`procedural<asset-texture-builtin>` textures and textures given as a buffer. A file served from memory by a
+:ref:`virtual file system<Virtualfilesystem>` also stays embedded, since the memory has no lifetime beyond compilation.
+
+Compilation does not modify the :ref:`mjSpec`: the resolved path is computed when the model is written, the texture
+element keeps its :at:`file` and :at:`embed` attributes, and every spec texture has exactly one model texture, with the
+same id and name, whether or not it is by reference. Recompiling after changing the policy switches the representation.
+:ref:`mj_saveModel` writes the model as it is, so an MJB file keeps its by-reference textures as references, and loads
+wherever the paths resolve. :ref:`mj_embedAssets` makes a new model with every by-reference texture loaded into it,
+equal to the eager compile of the same spec; a hermetic MJB file is :ref:`mj_embedAssets`, :ref:`mj_saveModel`,
+:ref:`mj_deleteModel`.
 
 .. _Tips:
 
@@ -1507,59 +2213,6 @@ Tips and tricks
 Here we provide guidance on how to accomplish some common modeling tasks. There is no new material here, in the sense
 that everything in this section can be inferred from the rest of the documentation. Nevertheless the inference process
 is not always obvious, so it may be useful to have it spelled out.
-
-.. _CPerformance:
-
-Performance tuning
-~~~~~~~~~~~~~~~~~~
-
-Below is a list of steps one can take in order to maximize simulation throughput. All of the recommendations
-involve parameter tweaking. It is recommended that these be carried out in interactive fashion while looking at the
-:ref:`simulate<saSimulate>` utility's built-in profiler. A detailed and sometimes more useful profile is also reported
-by the :ref:`testspeed<saTestspeed>` utility. When embarking on the more elaborate steps below, target the most
-expensive pipeline component reported by the profiler. Note that some of these are subtly different for MJX, see
-dedicated section :ref:`therein<MjxPerformance>`.
-
-1. :ref:`Timestep<option-timestep>`: Try to increase the simulation timestep. As explained at the end of the
-   :ref:`Numerical Integration<geIntegration>` section, the timestep is the single most important parameter in any
-   model. The default value is chosen for stability rather than efficiency, and can often be increased. At some point,
-   increasing it further will cause diveregence, so the optimal timestep is the largest timestep at which divergence
-   never happens or is very rare. The actual value is model-dependent.
-2. :ref:`Integrator<option-integrator>`: Choose your integrator according to the recommendations at the end of the
-   :ref:`Numerical Integration<geIntegration>` section. The default recommended choice is the ``implicitfast``
-   integrator.
-3. :ref:`Constraint Jacobians<option-jacobian>`: Try switching the Jacobian setting between "dense" and "sparse". These
-   two options use separate code paths using dense or sparse algebra, but are otherwise computationally identical, so
-   the faster one is always preferred. The default "auto" heuristic does not always make the right choice.
-4. **Constraint solver:** If the profiler reports that a large chunk of time is spent in the solver, consider the
-   following:
-
-   - :ref:`solver<option-solver>`: The default Newton is often the fastest solver, as it requires the smallest
-     number of iterations to converge. For large models the CG solver might be faster, for models with more degrees of
-     freedom than constraints, the PGS solver will be fastest, though this situation is not common.
-   - :ref:`iterations<option-iterations>` and :ref:`tolerance<option-tolerance>`: Try reducing the number of iterations
-     or, equivalently, increasing the solver's termination tolerance. In particular for the Newton solver, which
-     typically achieves numerical convergence in 2-3 (expensive) iterations, the last iteration increases the precision
-     to a level that has no noticeable effect, and can be skipped.
-5. **Collisions:** If the profiler reports that collision detection takes up a large chunk of the computation
-   time, consider the following steps:
-
-   - Reduce the number of checked collisions using the
-     :ref:`contype<body-geom-contype>` / :ref:`conaffinity<body-geom-conaffinity>` mechanism described in the
-     :ref:`Collison detection<Collision>` section.
-   - Modify collision geometries, replacing expensive collision tests (e.g. mesh-mesh) with cheaper primitive-primitive
-     collisions. As a rule of thumb, collisions which have custom pair functions in the collision table at the top of
-     `engine_collision_driver.c <https://github.com/google-deepmind/mujoco/blob/main/src/engine/engine_collision_driver.c>`__
-     are significantly cheaper than those that use the generic convex-convex collider ``mjc_Convex``. The most expensive
-     collisions are those involving SDF geometries.
-   - If replacing collision meshes with primitives is not feasible, decimate the meshes as much as possible. Open source
-     tools like trimesh, Blender, MeshLab and CoACD are very useful in this regard.
-6. :ref:`Friction cones<option-cone>`: Elliptic cones are more accurate and better at preventing slip with high
-   :ref:`impratio<option-impratio>`, but are more expensive. If accurate friction is not important, try switching
-   to pyramidal cones.
-7. Compile MuJoCo with 32-bit floating point precision (rather than the default 64). For large models running in
-   multi-threaded mode, where memory access is more expensive than computation, this can lead to (up to) 2x performance
-   improvement. See :ref:`mjtNum` for more information.
 
 .. _CSlippage:
 
@@ -1577,46 +2230,78 @@ better visualize and understand the contact configuration and resulting forces.
 **Slip-preventing contact forces are outside the friction cone**
   This implies that the physics cannot prevent slip, even in principle. This occurs when:
 
-  a. *The normal force is too small.* Ensure that the maximum force that can be applied by the gripper mutiplied by
+  a. *The normal force is too small.* Ensure that the maximum force that can be applied by the gripper multiplied by
      the sliding friction coefficient is significantly greater than the weight of the object.
   b. *The sliding friction coefficient is too low.* Increase the sliding :ref:`friction<body-geom-friction>`
-     coefficient.
+     coefficient. Under ``option/fricmix="min"``, the lower of the two coefficients governs, so raise friction on both
+     surfaces (or use :ref:`priority<body-geom-priority>`).
   c. *Torsional friction is insufficient to apply the required torques.* Increase :ref:`condim<body-geom-condim>` to
      4 or 6 and choose appropriate friction coefficients.
      **condim 4** enables torsional friction, preventing rotation around the normal.
      **condim 6** also enables rolling friction, preventing rotation around the tangential directions.
-     See the :ref:`Contact<coContact>` section for details and the specifc semantics of these coefficients.
+     See the :ref:`Contact<coContact>` section for details and the specific semantics of these coefficients.
 
 **The geometry does not support the required forces or torques**
   This is a common real-world problem, solved by improved design of grippers and handles.
 
   a. Improve the geometry of the contacting geoms in order to add more contact points, possibly with non-flat
      geometry (e.g., bumps), so slippage is prevented by the normal force and not only frictional components.
-  b. If contacts are between flat surfaces, try enabling the :ref:`multiccd<option-flag-multiccd>` flag, which allows
-     the detector to find more contacts than the single contact returned by the convex-convex collider.
-  c. Try enabling the native collision detection pipeline by setting the :ref:`nativeccd<option-flag-nativeccd>` flag,
-     which uses a more accurate and efficient convex collision detection algorithm.
+  b. If contacts are between flat surfaces, make sure that the flag :ref:`multiccd<option-flag-multiccd>` is not
+     disabled (enabled by default), as it allows the detector to find more contacts than the single contact
+     returned by the convex-convex collider.
+  c. Make sure that the flag :ref:`nativeccd<option-flag-nativeccd>` is not disabled (enabled by default),
+     as NativeCCD is a more accurate and efficient convex collision detection algorithm.
 
 **High-frequency vibration**
   High-frequency, low-amplitude vibrations are also a real-world problem in many industrial settings, but unlike in
   simulation, in the real world they are audible. Such vibration is often caused by controllers with very
   high gains and sometimes by stick-slip feedback from contacts or joints, resonating with the eigen-modes of the
-  mechanism. The easist way to diagnose such vibration is to visualize contact forces in
+  mechanism. The easiest way to diagnose such vibration is to visualize contact forces in
   :ref:`simulate<saSimulate>`. The solution is usually to reduce the :ref:`timestep<option-timestep>` and/or add
   some :ref:`armature<body-joint-armature>` to the relevant joints. Another reason for vibration is feedback from
   explicit damping. Use the implicit or implicitfast integrators, as documented in the
   :ref:`Numerical Integration<geIntegration>` section.
 
-**Slow slippage**
-  Unlike the above problems which lead to fast slippage, slow, gradual slippage is a property of MuJoCo's contact
-  model by design, since without it the inverse dynamics are not defined. This is discussed in detail in the
-  :ref:`softness and slip<Soft>` clarification. This type of slippage can be addressed in two ways.
+.. _CSlowSlippage:
 
-  a. Increase the :ref:`impratio<option-impratio>` parameter. This will reduce (but not entirely prevent) slow
-     slippage. Note that high impratio values work well only with :ref:`elliptic cones<option-cone>`.
-  b. Enable the noslip solver by increasing :ref:`noslip_iterations<option-noslip_iterations>` to a positive integer.
-     A small number (1, 2 or 3) is usually sufficient. The noslip post-processing solver will entirely prevent slip,
-     at the cost of making inverse dynamics ill-defined and additional computational cost.
+**Slow slippage**
+  Even when the tangential force required for static equilibrium lies strictly inside the contact friction cone,
+  MuJoCo's regularized soft-contact model does not guarantee an exact zero-velocity stick state. In the
+  recommended elliptic contact model, friction dimensions have no position residual and are purely damped, so a
+  persistent tangential load can produce a nonzero steady slip velocity. This is expected behavior; see
+  :ref:`Friction<CSolverFriction>` and the :ref:`softness and slip<Soft>` clarification.
+
+  After ruling out the faster failure modes above, slow slippage can be reduced in two ways.
+
+  a. Use :ref:`elliptic cones<option-cone>` and increase :ref:`impratio<option-impratio>`. This makes the friction
+     dimensions harder relative to the normal dimension without increasing the friction coefficient. It reduces slow
+     slippage but does not guarantee exact sticking. The slip rate also depends on contact parameters, loading,
+     geometry and dynamics, so ``impratio`` alone does not define a universal rate.
+  b. For stronger suppression, enable :ref:`NoSlip<soNoSlip>` by setting
+     :ref:`noslip_iterations<option-noslip_iterations>` to a positive integer. A small number (1, 2 or 3) is usually
+     sufficient. By default, NoSlip runs a friction-only dual post-processing sweep with zero regularization; with
+     Newton or CG, the :ref:`primalnoslip<option-flag-primalnoslip>` flag runs it inside the main solver instead, which
+     is faster on contact-rich models (see :ref:`NoSlip<soNoSlip>` for mechanics, option semantics, and when to keep the
+     default). The degree of suppression depends on solver convergence; the iteration limit caps the work, while
+     :ref:`noslip_tolerance<option-noslip_tolerance>` is an early-termination threshold rather than a bound on residual
+     slip. NoSlip adds computational cost and makes inverse dynamics ill-defined.
+
+.. _CTunneling:
+
+Preventing tunneling
+~~~~~~~~~~~~~~~~~~~~
+
+Collision detection only inspects geom poses at discrete timesteps, so thin or fast-moving geoms (plates, walls,
+projectiles, swinging links) can pass through each other within a single step. Rather than shrinking the
+:ref:`timestep <option-timestep>` or thickening geoms, enable the :ref:`speculative <option-flag-speculative>` flag,
+which adds contacts before impact at a collision cost that is often repaid by the larger timestep it allows. Height
+fields, SDFs and flexes are not supported. See :ref:`Speculative contacts <coSpeculative>` for details and
+`model/speculative/ <https://github.com/google-deepmind/mujoco/tree/main/model/speculative>`__ for examples.
+
+.. admonition:: New feature
+   :class: attention
+
+   Speculative contacts were added in October 2026; their behavior may still change.
 
 .. _CBacklash:
 
@@ -1678,8 +2363,332 @@ in a visible way, and the energy fluctuates around the initial value instead of 
    </worldbody>
 
 
-.. |image3| image:: images/modeling/tendonwraps.png
-   :width: 500px
+.. _CConstraintImpedance:
+
+Constraint accuracy
+~~~~~~~~~~~~~~~~~~~
+MuJoCo's :ref:`constraint impedance<soParameters>` computation relies on an approximate diagonal of the constraint-space
+inertia matrix, computed once at compile time from the initial configuration ``qpos0``.
+
+In the vast majority of models this approximation is entirely adequate. However, in certain situations—such as models
+with highly anisotropic inertias, complex kinematic chains, or bodies operating far from ``qpos0``—the approximation
+may become inaccurate. This can occasionally manifest as unexplained solver divergence (``badqacc`` warnings),
+excessive penetration, unrealistic slip, or poor solver convergence. A useful diagnostic is the
+:ref:`fwdinv<option-flag-fwdinv>` flag: if the forward-inverse discrepancy is large, inaccurate constraint scaling may
+be a contributing factor.
+
+If you suspect that the compile-time approximation is insufficient for your model, you can enable the
+:ref:`diagexact<option-flag-diagexact>` flag to compute the exact diagonal at runtime. See :ref:`Diagonal approximation
+<soExactDiag>` for details on the underlying mechanics and performance implications.
+
+
+.. _CTuning:
+.. _CPerformance:
+
+Model tuning
+------------
+
+Physical fidelity and simulation speed are two sides of the same coin: almost every change that improves accuracy costs
+compute, while relaxing accuracy buys throughput at the expense of realism. Model tuning is the process of choosing the
+right point on this speed--fidelity trade-off for a given task, while taking advantage of the few changes that improve
+*both*.
+
+Before tuning parameters, load the model paused in :ref:`MuJoCo Studio <StudioApp>` (or :ref:`simulate <saSimulate>`)
+and rule out modeling bugs that masquerade as bad contacts: intersecting geoms at ``t = 0`` (toggle contact
+points/forces), visual/collision geom mismatches (toggle geom groups), concave collision meshes replaced by their
+:ref:`convex hulls <coChecking>` (toggle convex hulls; see :ref:`convex decomposition <coDecomposition>`), implausible
+CAD/URDF inertias (toggle equivalent inertia boxes), millimeter/meter :ref:`unit or scale <Units>` mismatches (check
+:ref:`mesh/scale <asset-mesh-scale>` and total mass), degree/radian or joint-axis mismatches (toggle joint axes;
+:ref:`compiler/angle <compiler-angle>` defaults to ``"degree"``), and position targets driving past joint limits or
+into surfaces. Stiffening contacts to mask these issues can cause chatter or divergence. Once the model is clean, tune
+interactively using the viewer's contact-force and profiler overlays, and measure headless throughput with
+:ref:`testspeed <saTestspeed>` so changes target the stage dominating step time.
+
+.. _CTuningDefaults:
+
+Tuning defaults
+~~~~~~~~~~~~~~~
+
+**Unfortunate defaults**:
+   Several of MuJoCo's internal defaults (e.g. ``integrator="Euler"``, ``cone="pyramidal"``, ``solref="0.02 1"``,
+   ``fricmix="max"``, ``solmix="average"``) date back to early versions of the engine and are not what we recommend for
+   new models
+   today. Changing a physics default is difficult because it silently alters simulation trajectories across every
+   existing model that omits the attribute. We may revise some of these defaults in a future release, but for now
+   backwards compatibility keeps them fixed.
+
+**Context-dependent defaults**:
+   Other defaults (e.g. ``damping="0"``, ``condim="3"``, ``contype=conaffinity="1"``) are sensible baselines, but
+   usually need to be overridden on real robots, so we note them in the table below.
+
+Overriding these defaults at the start of a project, typically once in :ref:`option <option>` and the top-level
+:ref:`default <CDefault>` class, avoids the most common modeling pitfalls:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 18 22 36
+
+   * - Setting
+     - Internal default
+     - Recommended initial value
+     - Why?
+   * - :ref:`integrator <option-integrator>`
+     - ``"Euler"``
+     - ``"implicitfast"`` (``"discrete"`` for flex elasticity or stiff springs/servos; see note below)
+     - Cheap implicit integration of velocity-dependent forces.
+   * - :ref:`cone <option-cone>`, :ref:`impratio <option-impratio>`
+     - ``"pyramidal"``, ``"1"``
+     - ``"elliptic"``, ``"10"``
+     - Isotropic friction cones and stronger tangential resistance to slip.
+   * - :ref:`solref[0]<CSolver>`
+     - ``"0.02"``
+     - ``"0.004"`` --- ``"0.01"``
+     - Crisper rigid contacts and tighter equality constraints.
+   * - :ref:`solimp[0]<CSolver>`
+     - ``"0.9"``
+     - Keep, or ``"0.95"`` if needed
+     - Halves rest penetration and creep, at the cost of more solver iterations.
+   * - :ref:`solmix <option-solmix>`
+     - ``"average"``
+     - ``"series"``
+     - Soft surfaces dominate physically (steel + foam behaves like foam), standard/direct ``solref`` mix consistently,
+       and ``solimp[0]="0"`` stays differentiable against default geoms.
+   * - :ref:`contype <body-geom-contype>`, :ref:`conaffinity <body-geom-conaffinity>`
+     - ``"1"``, ``"1"``
+     - Separate visual / collision classes
+     - Keeps detailed visual meshes out of collision detection.
+   * - :ref:`condim <body-geom-condim>`
+     - ``"3"``
+     - ``"4"`` or ``"6"`` on grasp pads and rolling props
+     - Adds torsional (and rolling) friction for stable pinch grasps and settling on flat surfaces.
+   * - :ref:`fricmix <option-fricmix>`
+     - ``"max"``
+     - ``"geometric"`` (or ``"min"``)
+     - Equal-priority contacts no longer inherit the higher friction (a slick object on a ``friction="1"`` floor keeps
+       its low friction).
+   * - :ref:`joint/armature <body-joint-armature>`, :ref:`damping <body-joint-damping>`
+     - ``"0"``, ``"0"``
+     - Nonzero rotor inertia & light damping
+     - Better mass-matrix conditioning and free implicit damping of chatter.
+   * - :ref:`actuator/position <actuator-position>`
+     - ``kv="0"``, unlimited force
+     - ``dampratio="1"`` (or ``kv``) + :at:`forcerange`
+     - Critically damped servo response and bounded contact impulses.
+
+The lists below walk through global and model-level knobs in rough order of importance when tuning.
+
+.. _CTuningGlobal:
+
+Global options
+~~~~~~~~~~~~~~
+
+**Timestep** (:ref:`timestep <option-timestep>`: ``"0.002"``):
+   See note under :ref:`Numerical Integration <geChoosingTimestepIntegrator>`. The primary speed--fidelity knob:
+   throughput scales linearly with :at:`timestep` up to the stability limit where simulation diverges. ``2 ms`` is
+   usually reasonable, or slightly high, for contact-rich manipulation (stiff grippers, high gains, or thin objects
+   often prefer ``0.5–2 ms``), whereas ``5–15 ms`` can work well for locomotion. When
+   :ref:`refsafe <option-flag-refsafe>` is enabled, standard integrators clamp effective ``solref[0]`` to at least
+   ``2 * timestep`` (under ``discrete``, equality and friction rows stay unclamped while contact and limit springs that
+   the step cannot resolve are clamped to the stiffest zero-restitution spring for :at:`timestep`), so raising
+   :at:`timestep` past the clamp threshold also softens contacts. If thin or fast-moving geoms start tunneling through
+   each other at the larger timestep, enable :ref:`speculative contacts <CTunneling>` rather than shrinking it.
+
+**Integrator** (:ref:`integrator <option-integrator>`: ``"Euler"``):
+   See note under :ref:`Numerical Integration <geChoosingTimestepIntegrator>`. Use ``implicitfast`` for most models: it
+   has nearly the same per-step cost as ``Euler`` (symmetric Cholesky factorization) while integrating actuator velocity
+   feedback (:at:`kv`, :at:`dampratio`), tendon damping, and fluid viscosity implicitly, and applying exact
+   :ref:`gyroscopic derivatives <geFreeBody>` to standalone free bodies (``Euler`` handles only joint :at:`damping`
+   implicitly). Use ``RK4`` (4x cost per step) for nearly energy-conserving or tumbling systems, and ``implicit``
+   (unsymmetric LU) for fast-spinning coupled multi-link chains where Coriolis derivatives matter. Models with flex
+   :ref:`elasticity <flex-elasticity>` require ``discrete`` (they raise an error under
+   ``implicit`` and ``implicitfast``); see :ref:`Deformables <CTuningDeformable>`.
+
+   .. note::
+      We are currently trialling :at:`discrete` as a candidate to replace ``implicitfast`` as the recommended
+      integrator. ``discrete`` folds position stiffness (joint and tendon springs, flex elasticity, and actuator
+      :at:`kp`) jointly with the constraints into a single effective metric :math:`\widehat{M} = M + hD + h^2K`,
+      remaining stable at much larger timesteps when stiff servos or springs interact with contacts; see
+      :ref:`Integrators <geIntegrators>` for details and current limitations.
+
+**Solver, iterations, and tolerance** (:ref:`solver <option-solver>`: ``"Newton"``, :ref:`iterations <option-iterations>`: ``"100"``, :ref:`tolerance <option-tolerance>`: ``"1e-8"``):
+   See :ref:`Solver settings <CAlgorithms>`. ``Newton`` is the best choice for most models, converging quadratically in
+   ~2--3 iterations. With :ref:`warmstart <option-flag-warmstart>` and early termination enabled by default, the
+   ``100``-iteration cap is rarely reached: tightening :at:`tolerance` (e.g. ``1e-10``) improves constraint accuracy
+   cheaply, while capping :at:`iterations` to ``2–4`` (or loosening :at:`tolerance`) skips the final polishing step when
+   maximizing speed. Switch to ``CG`` only when Hessian factorization dominates step time, such as on very large
+   particle or high-fill-in scenes, or under heavy active-set churn across many slipping contacts. ``PGS`` is rarely
+   warranted, with the exception of reduced-contact scenes (roughly ``ncon < nv``) like legged locomotion.
+
+**Friction cones, impratio, and NoSlip** (:ref:`cone <option-cone>`: ``"pyramidal"``, :ref:`impratio <option-impratio>`: ``"1"``, :ref:`noslip_iterations <option-noslip_iterations>`: ``"0"``):
+   ``elliptic`` cones model isotropic Coulomb friction and decouple tangential from normal impedance at modest extra
+   cost over ``pyramidal`` cones. When grasp stability or foot slip on slopes matters (see
+   :ref:`Preventing slip <CSlippage>`), set ``cone="elliptic"`` and raise :at:`impratio` (``10`` for manipulation,
+   ``10–100`` for legged locomotion) to stiffen tangential resistance without raising the friction coefficient (avoid
+   large :at:`impratio` with ``pyramidal`` cones). For residual :ref:`slow slippage <CSlowSlippage>`,
+   ``noslip_iterations`` of ``1–3`` suppresses drift strongly, at roughly 2x step time, ill-defined inverse dynamics,
+   and occasional chatter in overconstrained grasps.
+
+**Jacobian sparsity** (:ref:`jacobian <option-jacobian>`: ``"auto"``):
+   ``dense`` and ``sparse`` compute identical physics. The ``auto`` threshold (``nv = 60``) is usually fine, though
+   medium-sized models are worth timing both ways. With ``sparse`` ``Newton`` on rigid scenes, declare moving bodies
+   that contact many objects (such as a tray) *before* those objects in :el:`worldbody` to avoid Cholesky fill-in
+   (models with :el:`flex` elements reorder DOFs automatically when beneficial); see
+   :ref:`Body ordering and fill-in <CBodyOrdering>`.
+
+**Situational flags and overrides**:
+   - :ref:`sleep <option-flag-sleep>` (``"disable"``): freezes settled kinematic trees below
+     :ref:`sleep_tolerance <option-sleep_tolerance>`, giving large speedups in scenes with resting clutter or piles.
+   - :ref:`diagexact <option-flag-diagexact>` (``"disable"``): computes the exact constraint-space inertia diagonal at
+     runtime rather than the compile-time ``qpos0`` approximation; useful when bodies operate far from ``qpos0`` or have
+     strongly anisotropic inertias (see :ref:`Constraint accuracy <CConstraintImpedance>`).
+   - :ref:`Contact override <COverride>` (:ref:`override <option-flag-override>`: ``"disable"``, :at:`o_solref`,
+     :at:`o_solimp`, :at:`o_margin`, :at:`o_friction`): globally replaces contact parameters at runtime, useful in
+     :ref:`Studio <StudioApp>` for sweeping contact softness interactively before editing defaults.
+
+.. _CTuningModel:
+
+Model parameters
+~~~~~~~~~~~~~~~~
+
+**Solver parameters** (:ref:`solref <CSolver>`: ``"0.02 1"``, :ref:`solimp <CSolver>`: ``"0.9 0.95 0.001 0.5 2"``):
+   - :at:`solref`: the ``20 ms`` default time constant (``solref[0] = 0.02``) is 10x the default ``2 ms`` timestep,
+     often too soft for rigid contacts and loop-closure :el:`equality` constraints (roughly speaking, a hard rubber
+     surface). Rigid contacts usually prefer lowering it to ``0.004–0.01`` and loop closures to ``0.004–0.005``, keeping
+     ``solref[0] >= 2 * timestep``. Note that in ``(timeconst, dampratio)`` format, raising ``dampratio`` at fixed
+     ``timeconst`` lowers stiffness (:math:`k \propto 1/(\tau^2 \zeta^2)`) rather than adding damping; to tune stiffness
+     and damping independently (e.g. for :ref:`restitution <CRestitution>` or :ref:`system identification <PySysid>`),
+     use the direct ``-stiffness -damping`` format.
+   - :at:`solimp`: rest penetration and static-friction creep both scale with ``1 - d_0`` (static friction sees zero
+     position residual and therefore uses only ``solimp[0]``; see :ref:`Friction <CSolverFriction>`), so raising
+     ``d_0`` from ``0.9`` to ``0.95`` halves both, but costs solver iterations, especially with ``CG`` and ``PGS``.
+     Lowering :at:`solref` and switching to ``elliptic`` cones are much stronger levers, so try those first. ``d_w``
+     (``solimp[1]``) only applies at penetrations approaching ``width`` (``solimp[2]``, default ``1 mm``); scale
+     ``width`` to the compliant layer or object size, and do not confuse :at:`solimp` with :at:`solref`
+     (``solimp="0.01 1 ..."`` sets ``d_0 = 0.01``, nearly disabling the constraint).
+
+**Collision detection and filtering** (:ref:`contype <body-geom-contype>`: ``"1"``, :ref:`conaffinity <body-geom-conaffinity>`: ``"1"``):
+   See :ref:`Collision detection <Collision>`. Every geom both renders and collides by default; put visual meshes in a
+   :ref:`default <CDefault>` class with ``contype="0" conaffinity="0"`` to keep them out of collision detection, and
+   when inferring inertia from geoms, use :ref:`inertiagrouprange <compiler-inertiagrouprange>` or ``density="0"`` to
+   compute inertia from either the visual mesh or the collision geoms rather than counting both. Replacing collision
+   meshes with primitives (``sphere``, ``capsule``, ``box``, ``cylinder``) improves *both* speed and contact normals:
+   dedicated pair functions (see `engine_collision_driver.c
+   <https://github.com/google-deepmind/mujoco/blob/main/src/engine/engine_collision_driver.c>`__) are much cheaper
+   than generic convex ``mjc_Convex`` CCD and far cheaper than ``sdf`` collisions. Where meshes are unavoidable,
+   decimate or :ref:`convex-decompose <coDecomposition>` them, cap :ref:`maxhullvert <asset-mesh-maxhullvert>`, prune
+   pairs via :at:`contype`/:at:`conaffinity` or :ref:`exclude <contact-exclude>`, and attach a thread pool with
+   :ref:`mju_threadpool` when narrowphase dominates. For fast-moving or thin convex geoms, the
+   :ref:`speculative <option-flag-speculative>` flag (``"disable"``) adds contacts before impact to prevent tunneling,
+   at a scene-dependent collision cost (see :ref:`Preventing tunneling <CTunneling>`).
+
+**Contact dimension, friction, and mixing** (:ref:`Contact parameters <CContact>`):
+   - :ref:`condim <body-geom-condim>` (``"3"``): ``"3"`` models sliding friction only. Set ``"4"`` (torsional) or
+     ``"6"`` (torsional + rolling) on fingertips, grasp pads, and curved objects that should settle on flat surfaces
+     rather than roll indefinitely (raising rolling ``friction[2]`` from its ``0.0001`` default when needed), keeping
+     ``"3"`` elsewhere; note ``friction[1]`` and ``friction[2]`` have units of *length* (contact-patch radii). For
+     frictionless contacts use ``condim="1"`` rather than near-zero ``friction`` (under ``pyramidal`` cones, facet
+     regularization scales as :math:`\mu^2`, severely ill-conditioning tiny-friction contacts; use ``cone="elliptic"``
+     if very low friction is needed).
+   - :ref:`priority <body-geom-priority>` (``"0"``) and mixing: equal-priority geoms combine :at:`solref`/:at:`solimp`
+     according to :ref:`option/solmix <option-solmix>` (default ``"average"``; prefer ``"series"`` for physical
+     multi-material compliance and smooth contact onset) and take the **maximum** :at:`condim` and, by default, the
+     element-wise **maximum** :at:`friction` (so a low-friction object on a ``friction="1"`` floor gets ``"1"``). Set
+     :ref:`option/fricmix <option-fricmix>` (``"geometric"`` or ``"min"``) to change pairwise friction mixing, or set
+     ``priority="1"`` on the geom whose parameters should govern.
+   - :ref:`margin <body-geom-margin>` and :ref:`gap <body-geom-gap>` (``"0"``): leave ``margin="0"`` unless paired with
+     matching ``gap``, otherwise contact forces activate at a distance and objects hover by ``margin - gap``.
+
+**Joints: armature, damping, and frictionloss** (:ref:`armature <body-joint-armature>`: ``"0"``, :ref:`damping <body-joint-damping>`: ``"0"``, :ref:`frictionloss <body-joint-frictionloss>`: ``"0"``):
+   Geared actuators add reflected rotor inertia (:math:`I_{\text{rotor}} N^2`) that often exceeds the link inertia of
+   wrists, fingers, and ankles; adding realistic :at:`armature` improves realism, mass-matrix conditioning, and
+   timestep stability for free. Viscous joint :at:`damping` likewise enters :math:`M + hD` implicitly (even under
+   ``Euler``) and damps chatter at no solver cost, whereas dry :at:`frictionloss` adds an active constraint row per
+   joint; reserve it for joints where Coulomb stiction matters.
+
+**Actuator gains and force limits** (:ref:`position <actuator-position>`, :ref:`forcerange <actuator-general-forcerange>`):
+   See :ref:`Shortcuts <CActShortcuts>`. A :el:`position` actuator defaults to ``kv="0"`` and unlimited force. Pair
+   ``dampratio="1"`` (computed at ``qpos0`` from reflected inertia including :at:`armature`, or set :at:`kv` directly)
+   with ``implicitfast`` and bound output via :at:`forcerange` so large setpoint steps do not inject excessive contact
+   impulses; for combined position, velocity or feedforward commands, use a single :ref:`pid <actuator-pid>` rather than
+   stacking actuators and clamping their sum at the joint (see :ref:`Force limits <CForceRange>`). While
+   :at:`forcerange` (or joint :ref:`actuatorfrcrange <body-joint-actuatorfrcrange>`) is saturated the actuator adds no
+   implicit damping, so a single step can accelerate a light link by up to ``h * forcerange / M``; give such joints
+   some :at:`armature` and passive joint :at:`damping` (which stays implicit during saturation), or use a smaller
+   timestep. Keep :at:`ctrlrange` within joint :at:`range` so servos do not fight joint limits, except on grippers where
+   extending slightly past pad contact lets a closed command generate grip force on thin objects.
+
+**Masses and inertias** (:ref:`inertial <body-inertial>`, :ref:`mass <body-geom-mass>`, :ref:`density <body-geom-density>`: ``"1000"``):
+   When :el:`inertial` and geom :at:`mass` are omitted, MuJoCo infers mass and inertia from geom volume assuming water
+   :at:`density` (``1000 kg/m^3``), which can badly misestimate hollow shells or dense metal links (for thin 2D or
+   non-watertight meshes, set :ref:`inertia <asset-mesh-inertia>` ``="shell"`` on :el:`mesh` so compile-time volume
+   calculation does not fail). Mass or inertia ratios ``> 1000:1`` across contacts or joints (a heavy robot grasping a
+   gram-scale object, or URDF dummy links with ``1e-6`` inertia) also degrade solver conditioning and accuracy; fix
+   implausible CAD/URDF inertias at the source, or clamp messy imports at compile time with
+   :ref:`boundmass <compiler-boundmass>` and :ref:`boundinertia <compiler-boundinertia>`.
+
+.. _CTuningDeformable:
+
+Deformables
+~~~~~~~~~~~
+
+**Parametrization** (:ref:`dof <body-flexcomp-dof>`: ``"full"``):
+   A deformable body approximates a continuum with infinitely many degrees of freedom, so its discretization is the
+   sharpest form of the speed--fidelity trade-off: the same shape can be represented with a few dozen dofs or with tens
+   of thousands, and cost grows quickly with their number. The default ``full`` gives every vertex three dofs, so cost
+   scales with mesh resolution. Interpolated ``trilinear`` and ``quadratic`` flexes instead move the mesh with a coarse
+   grid of nodes (refined with :ref:`cellcount <body-flexcomp-cellcount>`), decoupling cost from mesh resolution while
+   collisions still use the full mesh. Use ``trilinear`` unless the body is a true thin rod or plate, or undergoes
+   extremely large deformations with a lot of bending; ``quadratic`` captures bending without shear locking at higher
+   cost. Model thin rods as ``dim="1"`` flexes with an elasticity :at:`section` and thin plates as ``dim="2"`` shells,
+   which are far cheaper than 3D volumes. Flexes whose parent body has joints must :ref:`pin <flexcomp-pin>` at least
+   one vertex to it.
+
+**Integrator and solver** (:ref:`integrator <option-integrator>`: ``"discrete"``, :ref:`solver <option-solver>`: ``"Newton"``):
+   Flex :ref:`elasticity <flex-elasticity>` is usually the stiffest force in a deformable model, and only ``discrete``
+   integrates it implicitly in position. Under ``implicit`` and ``implicitfast`` it raises a runtime error, while
+   ``Euler`` integrates it explicitly and needs sub-millisecond timesteps; with ``discrete``, ``1–4 ms`` is typical.
+   ``Newton`` (the default) uses direct Cholesky factorization for both the unconstrained smooth solve
+   (``qacc_smooth``) and the constraint solve, making it the best choice under ``discrete`` for stiff rods, shells,
+   moderate cloth, articulated or interpolated flexes, and most :ref:`ipc <option-flag-ipc>` contact -- typically with
+   :at:`tolerance` ``1e-6``. Prefer ``CG`` (which uses iterative matrix-free / block-SGS preconditioned CG for both
+   the smooth and constraint solves, typically with :at:`tolerance` ``1e-5``--``1e-6``) in three cases: multi-cell
+   ``equality="strain"`` grids (whose dense per-cell constraint blocks cause heavy Cholesky fill-in), large but
+   relatively soft 3D tetrahedral meshes, and large, high-fill-in 2D cloth (including :ref:`ipc <option-flag-ipc>`
+   cloth, raising :at:`iterations` as needed -- e.g. ``200``--``500`` -- when ``solver_niter`` stays below the cap),
+   where ``CG`` avoids Cholesky fill-in without needing tight force-gradient convergence. ``PGS`` and
+   :at:`noslip_iterations` are not supported with flex; see
+   :ref:`Integrators <geIntegrators>` for current limitations.
+
+**Stiffness and damping** (:ref:`elasticity <flex-elasticity>`, :ref:`edge <flexcomp-edge-equality>`):
+   For quick but approximate simulations, edge equality constraints (``true``, or ``strain`` for interpolated flexes)
+   work under ``implicitfast`` or ``Euler``, but are typically softer than the material they stand for; they do not
+   inherit the :el:`equality` default, so set :at:`solref` on :el:`edge` explicitly. For accurate deformations, use
+   continuum :at:`young`/:at:`poisson` (plus :at:`thickness` and :at:`elastic2d` for shells) with Rayleigh
+   :ref:`damping <flex-elasticity-damping>` (units of time, ``0.002``--``0.05``) under ``discrete``; since 1D elasticity
+   is bending-only, rods combine it with edge equality for stretching. Avoid edge :at:`stiffness` and :at:`damping`,
+   which are explicit and rejected by ``discrete``.
+
+**Contact** (:ref:`selfcollide <flex-contact-selfcollide>`: ``"auto"``):
+   Set ``selfcollide="none"`` unless the flex folds onto itself. Standard constraint-solver contacts handle unilateral
+   contact and exact friction cones (use ``<option cone="elliptic" impratio="10"/>`` for grasping/stiction). Per-flex
+   :ref:`contact/ipc="true" <flex-contact-ipc>` gives intersection-free contact with lagged Coulomb sliding
+   friction (regularized below ``1e-3`` m/s) for supported flexes under ``discrete`` + ``Newton`` or ``CG``, allowing
+   IPC and standard constraint-solved flexes to coexist in the same model, and supports
+   cohesive :ref:`adhesion <flex-contact-adhesion>` (with optional one-sided :ref:`adhesionside <flex-contact-adhesionside>`
+   on 2D shells) against static geoms and other flexes.
+
+.. _CTuningSysid:
+
+System identification
+~~~~~~~~~~~~~~~~~~~~~
+
+Interactive tuning establishes numerical stability, throughput, and qualitative behavior, whereas matching a *specific
+physical system* (sim-to-real) is best cast as optimization against hardware logs. Rather than hand-tuning joint
+:at:`armature`, :at:`damping`, :at:`frictionloss`, actuator gains (:at:`kp`, :at:`kv`), link inertias, or
+:ref:`delays <CDelay>`, the Python :ref:`mujoco.sysid <PySysid>` toolbox fits these parameters directly to recorded
+control and sensor trajectories via box-constrained nonlinear least squares over batched parallel rollouts.
+
+
 .. |image4| image:: images/modeling/particle.png
    :height: 300px
 .. |image5| image:: images/modeling/particle2.png

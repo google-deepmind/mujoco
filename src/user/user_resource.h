@@ -14,13 +14,16 @@
 // IWYU pragma: private, include "third_party/mujoco/include/mujoco.h"
 // IWYU pragma: friend "third_party/mujoco/src/.*"
 
-#ifndef MUJOCO_SRC_ENGINE_ENGINE_RESOURCE_H_
-#define MUJOCO_SRC_ENGINE_ENGINE_RESOURCE_H_
+#ifndef MUJOCO_SRC_USER_USER_RESOURCE_H_
+#define MUJOCO_SRC_USER_USER_RESOURCE_H_
 
 #include <cstddef>
 
 #include <mujoco/mjexport.h>
-#include <mujoco/mujoco.h>
+#include <mujoco/mjmodel.h>
+#include <mujoco/mjplugin.h>
+#include <mujoco/mjspec.h>
+#include <mujoco/mjtype.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,8 +31,8 @@ extern "C" {
 
 // open the given resource; if the name doesn't have a prefix matching with a
 // resource provider, then the OS filesystem is used
-MJAPI mjResource* mju_openResource(const char* dir, const char* name,
-                                   const mjVFS* vfs, char* error, size_t nerror);
+MJAPI mjResource* mju_openResource(
+    const char* dir, const char* name, const mjVFS* vfs, char* error, size_t nerror);
 
 // close the given resource; no-op if resource is NULL
 MJAPI void mju_closeResource(mjResource* resource);
@@ -37,6 +40,14 @@ MJAPI void mju_closeResource(mjResource* resource);
 // set buffer to bytes read from the resource and return number of bytes in buffer;
 // return negative value if error
 MJAPI int mju_readResource(mjResource* resource, const void** buffer);
+
+// write nbytes from buffer to the named resource; return bytes written or -1 on error
+MJAPI mjtSize mju_writeResource(const char*  name,
+                                const void*  buffer,
+                                mjtSize      nbytes,
+                                const mjVFS* vfs,
+                                char*        error,
+                                size_t       nerror);
 
 // set for a resource with a name partitioned as {dir}{filename}, the dir and ndir pointers
 MJAPI void mju_getResourceDir(mjResource* resource, const char** dir, int* ndir);
@@ -46,8 +57,13 @@ MJAPI void mju_getResourceDir(mjResource* resource, const char** dir, int* ndir)
 // return < 0 if the resource is older than the given timestamp
 MJAPI int mju_isModifiedResource(const mjResource* resource, const char* timestamp);
 
+// given a resource, find its decoder and return the decoded spec
+// the caller takes ownership of the spec and is responsible for cleaning it up
+MJAPI mjSpec* mju_decodeResource(
+    mjResource* resource, const char* content_type, const mjVFS* vfs, char* error, int error_sz);
+
 #ifdef __cplusplus
 }
 #endif
 
-#endif  // MUJOCO_SRC_ENGINE_ENGINE_RESOURCE_H_
+#endif  // MUJOCO_SRC_USER_USER_RESOURCE_H_

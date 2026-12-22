@@ -1,0 +1,9 @@
+# Test data for mjStage.
+package(default_visibility = [
+    "//:__subpackages__",
+])
+
+filegroup(
+    name = "testdata",
+    srcs = glob(["**"]),
+)

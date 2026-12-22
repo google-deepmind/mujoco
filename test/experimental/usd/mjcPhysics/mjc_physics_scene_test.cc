@@ -14,8 +14,8 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <mujoco/experimental/usd/mjcPhysics/sceneAPI.h>
 #include <mujoco/mujoco.h>
-#include "src/experimental/usd/mjcPhysics/sceneAPI.h"
 #include "test/fixture.h"
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/vt/types.h>
@@ -104,7 +104,6 @@ TEST_F(MjcPhysicsSceneTest, TestDefaults) {
   // If this test is failing due to an update of defaults in Mujoco you need to
   // update mjcPhysics/schema.usda.
   EXPECT_REAL_USD_FALLBACK_EQ_MODEL_DEFAULT(Timestep, timestep);
-  EXPECT_REAL_USD_FALLBACK_EQ_MODEL_DEFAULT(ApiRate, apirate);
   EXPECT_REAL_USD_FALLBACK_EQ_MODEL_DEFAULT(ImpRatio, impratio);
 
   EXPECT_VEC3_USD_FALLBACK_EQ_MODEL_DEFAULT(Wind, wind);
@@ -128,6 +127,7 @@ TEST_F(MjcPhysicsSceneTest, TestDefaults) {
   EXPECT_REAL_USD_FALLBACK_EQ_MODEL_DEFAULT(CCDTolerance, ccd_tolerance);
   EXPECT_INT_USD_FALLBACK_EQ_MODEL_DEFAULT(SDFIterations, sdf_iterations);
   EXPECT_INT_USD_FALLBACK_EQ_MODEL_DEFAULT(SDFInitPoints, sdf_initpoints);
+  EXPECT_REAL_USD_FALLBACK_EQ_MODEL_DEFAULT(SleepTolerance, sleep_tolerance);
 
   // We store the actuator disable groups as an array of integers, but the
   // model stores it as a bitmask.
@@ -148,8 +148,8 @@ TEST_F(MjcPhysicsSceneTest, TestDefaults) {
   EXPECT_DISABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(LimitFlag, mjDSBL_LIMIT);
   EXPECT_DISABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(ContactFlag,
                                                     mjDSBL_CONTACT);
-  EXPECT_DISABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(PassiveFlag,
-                                                    mjDSBL_PASSIVE);
+  EXPECT_DISABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(SpringFlag, mjDSBL_SPRING);
+  EXPECT_DISABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(DamperFlag, mjDSBL_DAMPER);
   EXPECT_DISABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(GravityFlag,
                                                     mjDSBL_GRAVITY);
   EXPECT_DISABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(ClampCtrlFlag,
@@ -171,6 +171,8 @@ TEST_F(MjcPhysicsSceneTest, TestDefaults) {
                                                     mjDSBL_EULERDAMP);
   EXPECT_DISABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(AutoResetFlag,
                                                     mjDSBL_AUTORESET);
+  EXPECT_DISABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(MultiCCDFlag,
+                                                    mjDSBL_MULTICCD);
 
   EXPECT_ENABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(OverrideFlag,
                                                    mjENBL_OVERRIDE);
@@ -178,9 +180,7 @@ TEST_F(MjcPhysicsSceneTest, TestDefaults) {
   EXPECT_ENABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(FwdinvFlag, mjENBL_FWDINV);
   EXPECT_ENABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(InvDiscreteFlag,
                                                    mjENBL_INVDISCRETE);
-  EXPECT_ENABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(MultiCCDFlag,
-                                                   mjENBL_MULTICCD);
-  EXPECT_ENABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(IslandFlag, mjENBL_ISLAND);
+  EXPECT_ENABLE_FLAG_USD_FALLBACK_EQ_MODEL_DEFAULT(SleepFlag, mjENBL_SLEEP);
 
   mj_deleteModel(default_model);
   mj_deleteSpec(empty_spec);

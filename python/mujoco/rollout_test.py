@@ -21,10 +21,26 @@ import threading
 
 from absl.testing import absltest
 from absl.testing import parameterized
-import numpy as np
 
 import mujoco
 from mujoco import rollout
+
+import numpy as np
+
+
+DTYPE = mujoco.MJTNUM_DTYPE
+
+
+def randn(*shape):
+  return np.random.standard_normal(shape).astype(DTYPE)
+
+
+def empty(*shape):
+  return np.empty(shape, dtype=DTYPE)
+
+
+def zeros(*shape):
+  return np.zeros(shape, dtype=DTYPE)
 
 # -------------------------- models used for testing ---------------------------
 
@@ -154,14 +170,47 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
     data = mujoco.MjData(model)
 
-    initial_state = np.random.randn(nstate)
-    control = np.random.randn(model.nu)
+    initial_state = randn(nstate)
+    control = randn(model.nu)
     state, sensordata = rollout.rollout(model, data, initial_state, control)
 
     mujoco.mj_resetData(model, data)
     py_state, py_sensordata = py_rollout(model, data, initial_state, control)
     np.testing.assert_array_equal(state, py_state)
     np.testing.assert_array_equal(sensordata, py_sensordata)
+
+  @parameterized.parameters(1, 2)
+  def test_data_accepts_a_sequence(self, num_workers):
+    model = mujoco.MjModel.from_xml_string(TEST_XML)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    data = [mujoco.MjData(model) for _ in range(num_workers)]
+    initial_state = randn(4, nstate)
+
+    state_list, sensordata_list = rollout.rollout(
+        model, data, initial_state, nstep=2
+    )
+    state_tuple, sensordata_tuple = rollout.rollout(
+        model, tuple(data), initial_state, nstep=2
+    )
+    np.testing.assert_array_equal(state_list, state_tuple)
+    np.testing.assert_array_equal(sensordata_list, sensordata_tuple)
+
+    try:
+      state_persistent, sensordata_persistent = rollout.rollout(
+          model, tuple(data), initial_state, nstep=2, persistent_pool=True
+      )
+    finally:
+      rollout.shutdown_persistent_pool()
+    np.testing.assert_array_equal(state_list, state_persistent)
+    np.testing.assert_array_equal(sensordata_list, sensordata_persistent)
+
+    nthread = num_workers if num_workers > 1 else 0
+    with rollout.Rollout(nthread=nthread) as rollout_:
+      state_obj, sensordata_obj = rollout_.rollout(
+          model, tuple(data), initial_state, nstep=2
+      )
+    np.testing.assert_array_equal(state_list, state_obj)
+    np.testing.assert_array_equal(sensordata_list, sensordata_obj)
 
   @parameterized.parameters(ALL_MODELS.keys())
   def test_one_rollout(self, model_name):
@@ -171,8 +220,8 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
     data = mujoco.MjData(model)
 
-    initial_state = np.random.randn(nstate)
-    control = np.random.randn(nstep, model.nu)
+    initial_state = randn(nstate)
+    control = randn(nstep, model.nu)
     state, sensordata = rollout.rollout(model, data, initial_state, control)
 
     py_state, py_sensordata = py_rollout(model, data, initial_state, control)
@@ -188,8 +237,8 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nbatch = 5  # number of rollouts
     nstep = 1  # number of steps
 
-    initial_state = np.random.randn(nbatch, nstate)
-    control = np.random.randn(nbatch, nstep, model.nu)
+    initial_state = randn(nbatch, nstate)
+    control = randn(nbatch, nstep, model.nu)
     state, sensordata = rollout.rollout(model, data, initial_state, control)
 
     mujoco.mj_resetData(model, data)
@@ -206,8 +255,8 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nbatch = 5  # number of rollouts
     nstep = 1  # number of steps
 
-    initial_state = np.random.randn(nbatch, nstate)
-    control = np.random.randn(nstep, model.nu)
+    initial_state = randn(nbatch, nstate)
+    control = randn(nstep, model.nu)
     state, sensordata = rollout.rollout(model, data, initial_state, control)
 
     mujoco.mj_resetData(model, data)
@@ -225,8 +274,8 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nbatch = 5  # number of rollouts
     nstep = 1  # number of steps
 
-    initial_state = np.random.randn(nstate)
-    control = np.random.randn(nbatch, nstep, model.nu)
+    initial_state = randn(nstate)
+    control = randn(nbatch, nstep, model.nu)
     state, sensordata = rollout.rollout(model, data, initial_state, control)
 
     mujoco.mj_resetData(model, data)
@@ -244,8 +293,8 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nbatch = 5  # number of rollouts
     nstep = 1  # number of steps
 
-    initial_state = np.random.randn(nstate)
-    control = np.random.randn(nstep, model.nu)
+    initial_state = randn(nstate)
+    control = randn(nstep, model.nu)
     initial_warmstart = np.tile(data.qacc_warmstart.copy(), (nbatch, 1))
     state, sensordata = rollout.rollout(
         model, data, initial_state, control, initial_warmstart=initial_warmstart
@@ -267,9 +316,9 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nbatch = 5  # number of rollouts
     nstep = 1  # number of steps
 
-    initial_state = np.random.randn(nstate)
-    control = np.random.randn(nstep, model.nu)
-    state = np.empty((nbatch, nstep, nstate))
+    initial_state = randn(nstate)
+    control = randn(nstep, model.nu)
+    state = empty(nbatch, nstep, nstate)
     state, sensordata = rollout.rollout(
         model, data, initial_state, control, state=state
     )
@@ -290,9 +339,9 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nbatch = 5  # number of rollouts
     nstep = 1  # number of steps
 
-    initial_state = np.random.randn(nstate)
-    control = np.random.randn(nstep, model.nu)
-    sensordata = np.empty((nbatch, nstep, model.nsensordata))
+    initial_state = randn(nstate)
+    control = randn(nstep, model.nu)
+    sensordata = empty(nbatch, nstep, model.nsensordata)
     state, sensordata = rollout.rollout(
         model, data, initial_state, control, sensordata=sensordata
     )
@@ -313,10 +362,10 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nbatch = 1  # number of rollouts
     nstep = 3  # number of steps
 
-    initial_state = np.random.randn(nstate)
-    control = np.random.randn(model.nu)
-    state = np.empty((nbatch, nstep, nstate))
-    sensordata = np.empty((nbatch, nstep, model.nsensordata))
+    initial_state = randn(nstate)
+    control = randn(model.nu)
+    state = empty(nbatch, nstep, nstate)
+    sensordata = empty(nbatch, nstep, model.nsensordata)
     rollout.rollout(
         model, data, initial_state, control, state=state, sensordata=sensordata
     )
@@ -335,8 +384,8 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nbatch = 2  # number of initial states
     nstep = 3  # number of timesteps
 
-    initial_state = np.random.randn(nbatch, nstate)
-    control = np.random.randn(nbatch, nstep, model.nu)
+    initial_state = randn(nbatch, nstate)
+    control = randn(nbatch, nstep, model.nu)
     state, sensordata = rollout.rollout(model, data, initial_state, control)
 
     py_state, py_sensordata = py_rollout(model, data, initial_state, control)
@@ -363,8 +412,8 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nstate = mujoco.mj_stateSize(model[0], mujoco.mjtState.mjSTATE_FULLPHYSICS)
     data = mujoco.MjData(model[0])
 
-    initial_state = np.random.randn(nbatch, nstate)
-    control = np.random.randn(nbatch, nstep, model[0].nu)
+    initial_state = randn(nbatch, nstate)
+    control = randn(nbatch, nstep, model[0].nu)
     state, sensordata = rollout.rollout(model, data, initial_state, control)
 
     py_state, py_sensordata = py_rollout(model, data, initial_state, control)
@@ -380,9 +429,9 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nbatch = 2  # number of rollouts
     nstep = 3  # number of timesteps
 
-    initial_state = np.random.randn(nbatch, nstate)
-    control = np.random.randn(nbatch, 1, model.nu)
-    state = np.empty((nbatch, nstep, nstate))
+    initial_state = randn(nbatch, nstate)
+    control = randn(nbatch, 1, model.nu)
+    state = empty(nbatch, nstep, nstate)
     state, sensordata = rollout.rollout(
         model, data, initial_state, control, state=state
     )
@@ -401,7 +450,7 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nbatch = 4  # number of rollouts
     nstep = 3  # number of timesteps
 
-    initial_state = np.random.randn(nbatch, nstate)
+    initial_state = randn(nbatch, nstate)
 
     control_spec = (
         mujoco.mjtState.mjSTATE_CTRL
@@ -409,7 +458,7 @@ class MuJoCoRolloutTest(parameterized.TestCase):
         | mujoco.mjtState.mjSTATE_XFRC_APPLIED
     )
     ncontrol = mujoco.mj_stateSize(model, control_spec)
-    control = np.random.randn(nbatch, nstep, ncontrol)
+    control = randn(nbatch, nstep, ncontrol)
 
     state, sensordata = rollout.rollout(
         model, data, initial_state, control, control_spec=control_spec
@@ -427,7 +476,7 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     data = mujoco.MjData(model)
 
     nbatch = 4  # number of rollouts
-    initial_state = np.empty((nbatch, nstate))
+    initial_state = empty(nbatch, nstate)
 
     # get diverging (0, 2) and non-diverging (1, 3) states
     mujoco.mj_getState(
@@ -446,7 +495,7 @@ class MuJoCoRolloutTest(parameterized.TestCase):
 
     nstep = 10000  # divergence after ~15s, timestep = 2e-3
 
-    state = np.random.randn(nbatch, nstep, nstate)
+    state = randn(nbatch, nstep, nstate)
 
     rollout.rollout(model, data, initial_state, state=state)
 
@@ -466,10 +515,10 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     num_workers = 32
     nbatch = 100
     nstep = 5
-    initial_state = np.random.randn(nbatch, nstate)
-    state = np.empty((nbatch, nstep, nstate))
-    sensordata = np.empty((nbatch, nstep, model.nsensordata))
-    control = np.random.randn(nbatch, nstep, model.nu)
+    initial_state = randn(nbatch, nstate)
+    state = empty(nbatch, nstep, nstate)
+    sensordata = empty(nbatch, nstep, model.nsensordata)
+    control = randn(nbatch, nstep, model.nu)
 
     thread_local = threading.local()
 
@@ -528,10 +577,10 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     num_workers = 32
     nbatch = 100
     nstep = 5
-    initial_state = np.random.randn(nbatch, nstate)
-    state = np.empty((nbatch, nstep, nstate))
-    sensordata = np.empty((nbatch, nstep, model.nsensordata))
-    control = np.random.randn(nbatch, nstep, model.nu)
+    initial_state = randn(nbatch, nstate)
+    state = empty(nbatch, nstep, nstate)
+    sensordata = empty(nbatch, nstep, model.nsensordata)
+    control = randn(nbatch, nstep, model.nu)
 
     model_list = [copy.copy(model) for _ in range(nbatch)]
     data_list = [mujoco.MjData(model) for _ in range(num_workers)]
@@ -557,10 +606,10 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     num_workers = 32
     nbatch = 100
     nstep = 5
-    initial_state = np.random.randn(nbatch, nstate)
-    state = np.empty((nbatch, nstep, nstate))
-    sensordata = np.empty((nbatch, nstep, model.nsensordata))
-    control = np.random.randn(nbatch, nstep, model.nu)
+    initial_state = randn(nbatch, nstate)
+    state = empty(nbatch, nstep, nstate)
+    sensordata = empty(nbatch, nstep, model.nsensordata)
+    control = randn(nbatch, nstep, model.nu)
 
     model_list = [copy.copy(model) for _ in range(nbatch)]
     data_list = [mujoco.MjData(model) for _ in range(num_workers)]
@@ -606,10 +655,10 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     num_workers = 32
     nbatch = 100
     nstep = 5
-    initial_state = np.random.randn(nbatch, nstate)
-    state = np.empty((nbatch, nstep, nstate))
-    sensordata = np.empty((nbatch, nstep, model.nsensordata))
-    control = np.random.randn(nbatch, nstep, model.nu)
+    initial_state = randn(nbatch, nstate)
+    state = empty(nbatch, nstep, nstate)
+    sensordata = empty(nbatch, nstep, model.nsensordata)
+    control = randn(nbatch, nstep, model.nu)
 
     model_list = [copy.copy(model) for _ in range(nbatch)]
     data_list = [mujoco.MjData(model) for _ in range(num_workers)]
@@ -640,8 +689,8 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     data = mujoco.MjData(model)
 
     # take one step, save the state
-    state0 = np.zeros(nstate)
-    control = np.zeros(model.nu)
+    state0 = zeros(nstate)
+    control = zeros(model.nu)
     state1, _ = step(model, data, state0, control)
 
     # save qacc_warmstart
@@ -671,17 +720,17 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
     data = mujoco.MjData(model)
 
-    initial_state = np.zeros(nstate)
+    initial_state = zeros(nstate)
 
     control_spec = (
         mujoco.mjtState.mjSTATE_MOCAP_POS | mujoco.mjtState.mjSTATE_MOCAP_QUAT
     )
 
-    pos1 = np.array((1.0, 2.0, 3.0))
-    quat1 = np.array((1.0, 2.0, 3.0, 4.0))
+    pos1 = np.array((1.0, 2.0, 3.0), dtype=DTYPE)
+    quat1 = np.array((1.0, 2.0, 3.0, 4.0), dtype=DTYPE)
     quat1 /= np.linalg.norm(quat1)
-    pos2 = np.array((2.0, 3.0, 4.0))
-    quat2 = np.array((2.0, 3.0, 4.0, 5.0))
+    pos2 = np.array((2.0, 3.0, 4.0), dtype=DTYPE)
+    quat2 = np.array((2.0, 3.0, 4.0, 5.0), dtype=DTYPE)
     quat2 /= np.linalg.norm(quat2)
     control = np.hstack((pos1, pos2, quat1, quat2))
 
@@ -702,8 +751,8 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nbatch = 1
     nstep = 3
 
-    initial_state = np.zeros((nbatch, nstate))
-    ctrl = np.zeros((nbatch, nstep, model.nu))
+    initial_state = zeros(nbatch, nstate)
+    ctrl = zeros(nbatch, nstep, model.nu)
 
     model.opt.solver = 10  # invalid solver type
     with self.assertRaisesWithLiteralMatch(
@@ -718,7 +767,7 @@ class MuJoCoRolloutTest(parameterized.TestCase):
 
     nbatch = 1
 
-    initial_state = np.zeros((nbatch, nstate))
+    initial_state = zeros(nbatch, nstate)
 
     control = 'string'
     with self.assertRaisesWithLiteralMatch(
@@ -726,11 +775,152 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     ):
       rollout.rollout(model, data, initial_state, control)
 
-    control = np.zeros((2, 3, 4, 5))
+    control = zeros(2, 3, 4, 5)
     with self.assertRaisesWithLiteralMatch(
         ValueError, 'control can have at most 3 dimensions'
     ):
       rollout.rollout(model, data, initial_state, control)
+
+  def test_nstep_zero_and_negative(self):
+    model = mujoco.MjModel.from_xml_string(TEST_XML)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    nbatch = 4
+    initial_state = zeros(nbatch, nstate)
+
+    for data in (
+        mujoco.MjData(model),
+        [mujoco.MjData(model), mujoco.MjData(model)],
+    ):
+      state, sensordata = rollout.rollout(
+          model, data, initial_state, nstep=0
+      )
+      self.assertEqual(state.shape, (nbatch, 0, nstate))
+      self.assertEqual(sensordata.shape, (nbatch, 0, model.nsensordata))
+
+      state_ctrl, sensordata_ctrl = rollout.rollout(
+          model, data, initial_state, zeros(model.nu), nstep=0
+      )
+      self.assertEqual(state_ctrl.shape, (nbatch, 0, nstate))
+      self.assertEqual(sensordata_ctrl.shape, (nbatch, 0, model.nsensordata))
+
+    data = mujoco.MjData(model)
+    with self.assertRaisesRegex(ValueError, 'dimension 1 inferred as 0'):
+      rollout.rollout(
+          model, data, initial_state, zeros(nbatch, 3, model.nu), nstep=0
+      )
+
+    for bad_nstep in (-1, 1.5, False):
+      with self.assertRaises(ValueError):
+        rollout.rollout(model, data, initial_state, nstep=bad_nstep)
+
+    with self.assertRaisesRegex(ValueError, 'nstep must be non-negative'):
+      rollout.rollout(
+          [model] * nbatch,
+          [data],
+          initial_state,
+          nstep=-1,
+          skip_checks=True,
+      )
+
+  def test_explicit_single_step(self):
+    model = mujoco.MjModel.from_xml_string(TEST_XML)
+    data = mujoco.MjData(model)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    initial_state = zeros(nstate)
+    control = zeros(3, model.nu)
+
+    with self.assertRaisesRegex(ValueError, 'dimension 1 inferred as 1'):
+      rollout.rollout(model, data, initial_state, control, nstep=1)
+
+    # With no explicit step count, infer it from the control trajectory.
+    state, _ = rollout.rollout(model, data, initial_state, control)
+    self.assertEqual(state.shape, (1, 3, nstate))
+
+    state, _ = rollout.rollout(
+        model, data, initial_state, control[:1], nstep=1
+    )
+    self.assertEqual(state.shape, (1, 1, nstate))
+
+  def test_chunk_size_validation(self):
+    model = mujoco.MjModel.from_xml_string(TEST_XML)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    nbatch = 4
+    initial_state = zeros(nbatch, nstate)
+    threaded_data = [mujoco.MjData(model), mujoco.MjData(model)]
+
+    for bad_chunk in (0, -1, 1.5, False):
+      with self.assertRaises(ValueError):
+        rollout.rollout(
+            model, threaded_data, initial_state, chunk_size=bad_chunk
+        )
+
+    for bad_chunk in (0, -1):
+      with self.assertRaisesRegex(
+          ValueError, 'chunk_size must be a positive integer'
+      ):
+        rollout.rollout(
+            [model] * nbatch,
+            threaded_data,
+            initial_state,
+            nstep=2,
+            state=empty(nbatch, 2, nstate),
+            sensordata=empty(nbatch, 2, model.nsensordata),
+            chunk_size=bad_chunk,
+            skip_checks=True,
+        )
+
+  def test_scalar_float_inputs(self):
+    xml_1d = """
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint name="j" type="slide"/>
+          <geom size="0.1"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <motor joint="j"/>
+      </actuator>
+    </mujoco>
+    """
+    model = mujoco.MjModel.from_xml_string(xml_1d)
+    data = mujoco.MjData(model)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    initial_state = zeros(1, nstate)
+
+    state_float, _ = rollout.rollout(
+        model, data, initial_state, control=0.5, initial_warmstart=0.25, nstep=3
+    )
+    state_array, _ = rollout.rollout(
+        model,
+        data,
+        initial_state,
+        control=np.array([0.5], dtype=DTYPE),
+        initial_warmstart=np.array([0.25], dtype=DTYPE),
+        nstep=3,
+    )
+    np.testing.assert_array_equal(state_float, state_array)
+
+    model_2u = mujoco.MjModel.from_xml_string(TEST_XML)
+    data_2u = mujoco.MjData(model_2u)
+    nstate_2u = mujoco.mj_stateSize(
+        model_2u, mujoco.mjtState.mjSTATE_FULLPHYSICS
+    )
+    with self.assertRaisesWithLiteralMatch(
+        ValueError, 'trailing dimension of control must be 2, got 1'
+    ):
+      rollout.rollout(model_2u, data_2u, zeros(1, nstate_2u), control=0.5)
+
+  def test_threadpool_rejected(self):
+    model = mujoco.MjModel.from_xml_string(TEST_XML)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    data = [mujoco.MjData(model) for _ in range(2)]
+    mujoco.mju_threadpool(data[1], 2)
+    initial_state = zeros(4, nstate)
+    with self.assertRaisesRegex(ValueError, r'data\[1\] has a thread pool'):
+      rollout.rollout(model, data, initial_state)
+    with self.assertRaisesRegex(ValueError, r'data\[0\] has a thread pool'):
+      rollout.rollout(model, data[1], initial_state)
 
   def test_bad_sizes(self):
     model = mujoco.MjModel.from_xml_string(TEST_XML)
@@ -740,28 +930,28 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nbatch = 1
     nstep = 3
 
-    initial_state = np.random.randn(nbatch, nstate + 1)
+    initial_state = randn(nbatch, nstate + 1)
     with self.assertRaisesWithLiteralMatch(
         ValueError, 'trailing dimension of initial_state must be 6, got 7'
     ):
       rollout.rollout(model, data, initial_state)
 
-    initial_state = np.random.randn(nbatch, nstate)
-    control = np.random.randn(1, nstep, model.nu + 1)
+    initial_state = randn(nbatch, nstate)
+    control = randn(1, nstep, model.nu + 1)
     with self.assertRaisesWithLiteralMatch(
         ValueError, 'trailing dimension of control must be 2, got 3'
     ):
       rollout.rollout(model, data, initial_state, control)
 
-    control = np.random.randn(nbatch, nstep, model.nu)
-    state = np.random.randn(nbatch, nstep + 1, nstate)  # incompatible nstep
+    control = randn(nbatch, nstep, model.nu)
+    state = randn(nbatch, nstep + 1, nstate)  # incompatible nstep
     with self.assertRaisesWithLiteralMatch(
         ValueError, 'dimension 1 inferred as 3 but state has 4'
     ):
       rollout.rollout(model, data, initial_state, control, state=state)
 
-    initial_state = np.random.randn(nbatch, nstate)
-    control = np.random.randn(nbatch, nstep, model.nu)
+    initial_state = randn(nbatch, nstate)
+    control = randn(nbatch, nstep, model.nu)
     bad_spec = mujoco.mjtState.mjSTATE_ACT
     with self.assertRaisesWithLiteralMatch(
         ValueError, 'control_spec can only contain bits in mjSTATE_USER'
@@ -770,14 +960,147 @@ class MuJoCoRolloutTest(parameterized.TestCase):
           model, data, initial_state, control, control_spec=bad_spec
       )
 
+  @parameterized.product(
+      nthread=(1, 2),
+      control_spec=(mujoco.mjtState.mjSTATE_CTRL, mujoco.mjtState.mjSTATE_USER),
+      xml=(TEST_XML, TEST_XML_MOCAP),
+  )
+  def test_no_control_is_stateless(self, nthread, control_spec, xml):
+    model = mujoco.MjModel.from_xml_string(xml)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    data = [mujoco.MjData(model) for _ in range(nthread)]
+    initial_state = randn(4, nstate)
+    expected = rollout.rollout(
+        model, data, initial_state, nstep=3, control_spec=control_spec
+    )
+    for d in data:
+      d.ctrl[:] = randn(model.nu)
+      d.qfrc_applied[:] = randn(model.nv)
+      d.xfrc_applied[:] = randn(model.nbody, 6)
+      d.mocap_pos[:] = randn(model.nmocap, 3)
+      d.mocap_quat[:] = randn(model.nmocap, 4)
+      d.eq_active[:] = 1 - model.eq_active0
+    actual = rollout.rollout(
+        model, data, initial_state, nstep=3, control_spec=control_spec
+    )
+    for want, got in zip(expected, actual):
+      np.testing.assert_array_equal(want, got)
+
+  @parameterized.parameters(False, True)
+  def test_unspecified_userdata_is_reset(self, provide_control):
+    model = mujoco.MjModel.from_xml_string(
+        TEST_XML.replace('<worldbody>', '<size nuserdata="2"/><worldbody>')
+    )
+    data = mujoco.MjData(model)
+    data.userdata[:] = [1, 2]
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    control = zeros(model.nu) if provide_control else None
+    rollout.rollout(model, data, zeros(nstate), control)
+    np.testing.assert_array_equal(data.userdata, zeros(model.nuserdata))
+
+  def test_no_control_resets_quaternion_ctrl_to_identity(self):
+    xml = """
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint name="ball" type="ball"/>
+          <geom size="0.1"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <orientation joint="ball" kp="10" input="quat"/>
+      </actuator>
+    </mujoco>
+    """
+    model = mujoco.MjModel.from_xml_string(xml)
+    data = mujoco.MjData(model)
+    data.ctrl[:] = [0, 1, 0, 0]
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    state0 = zeros(nstate)
+    mujoco.mj_getState(model, data, state0, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    rollout.rollout(model, data, state0, nstep=1)
+    np.testing.assert_array_equal(data.ctrl, [1, 0, 0, 0])
+
+  def test_mismatched_data_layout_rejected(self):
+    model_userdata = mujoco.MjModel.from_xml_string(
+        TEST_XML.replace('<worldbody>', '<size nuserdata="4"/><worldbody>')
+    )
+    model_plain = mujoco.MjModel.from_xml_string(TEST_XML)
+    data_plain = mujoco.MjData(model_plain)
+    nstate = mujoco.mj_stateSize(
+        model_userdata, mujoco.mjtState.mjSTATE_FULLPHYSICS
+    )
+    with self.assertRaisesRegex(ValueError, r'data\[0\].*mjData layout'):
+      rollout.rollout(model_userdata, data_plain, zeros(1, nstate), nstep=1)
+    with self.assertRaisesRegex(ValueError, r'model\[1\].*mjData layout'):
+      rollout.rollout(
+          [model_userdata, model_plain],
+          mujoco.MjData(model_userdata),
+          zeros(2, nstate),
+          nstep=1,
+      )
+
+  def test_mismatched_plugin_config_rejected(self):
+    plugin_xml = """
+    <mujoco>
+      <extension>
+        <plugin plugin="mujoco.pid"/>
+      </extension>
+      <worldbody>
+        <body pos="0 0 1">
+          <joint name="j" type="slide" axis="0 0 1"/>
+          <geom size=".1"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <plugin plugin="mujoco.pid" joint="j" actdim="0">
+          <config key="kp" value="{kp}"/>
+        </plugin>
+      </actuator>
+    </mujoco>
+    """
+    model_a = mujoco.MjModel.from_xml_string(plugin_xml.format(kp='10'))
+    model_b = mujoco.MjModel.from_xml_string(plugin_xml.format(kp='20'))
+    data_b = mujoco.MjData(model_b)
+    nstate = mujoco.mj_stateSize(model_a, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    with self.assertRaisesRegex(ValueError, r'data\[0\].*mjData layout'):
+      rollout.rollout(model_a, data_b, zeros(1, nstate), nstep=1)
+    with self.assertRaisesRegex(ValueError, r'model\[1\].*mjData layout'):
+      rollout.rollout(
+          [model_a, model_b],
+          mujoco.MjData(model_a),
+          zeros(2, nstate),
+          nstep=1,
+      )
+
+  @parameterized.parameters(0, 1)
+  def test_empty_batch(self, nstep):
+    model = mujoco.MjModel.from_xml_string(TEST_XML)
+    data = mujoco.MjData(model)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    state, sensordata = rollout.rollout(
+        model, data, zeros(0, nstate), nstep=nstep
+    )
+    self.assertEqual(state.shape, (0, nstep, nstate))
+    self.assertEqual(sensordata.shape, (0, nstep, model.nsensordata))
+
+  def test_none_element_in_model_or_data_rejected(self):
+    model = mujoco.MjModel.from_xml_string(TEST_XML)
+    data = mujoco.MjData(model)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    with self.assertRaisesRegex(TypeError, r'data\[0\].*MjData'):
+      rollout.rollout(model, [None], zeros(1, nstate), nstep=1)
+    with self.assertRaisesRegex(TypeError, r'model\[0\].*MjModel'):
+      rollout.rollout([None], data, zeros(1, nstate), nstep=1, skip_checks=True)
+
   def test_stateless(self):
     model = mujoco.MjModel.from_xml_string(TEST_XML)
     nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
     data = mujoco.MjData(model)
 
     # step with a clean mjData
-    initial_state = np.random.randn(nstate)
-    control = np.random.randn(3, 3, model.nu)
+    initial_state = randn(nstate)
+    control = randn(3, 3, model.nu)
     state, sensordata = rollout.rollout(model, data, initial_state, control)
 
     # fill user fields with random values
@@ -788,7 +1111,7 @@ class MuJoCoRolloutTest(parameterized.TestCase):
         'mocap_pos',
         'mocap_quat',
     ]:
-      setattr(data, attr, np.random.randn(*getattr(data, attr).shape))
+      setattr(data, attr, randn(*getattr(data, attr).shape))
 
     # roll out again
     state2, sensordata2 = rollout.rollout(model, data, initial_state, control)
@@ -802,8 +1125,8 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
     data = mujoco.MjData(model)
 
-    initial_state = np.random.randn(nstate)
-    control = np.random.randn(3, 3, model.nu)
+    initial_state = randn(nstate)
+    control = randn(3, 3, model.nu)
 
     state, sensordata = rollout.rollout(model, data, initial_state, control)
     state2, sensordata2 = rollout.rollout([model], data, initial_state, control)
@@ -817,8 +1140,8 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
     data = mujoco.MjData(model)
 
-    initial_state = np.random.randn(nstate)
-    control = np.random.randn(3, 3, model.nu)
+    initial_state = randn(nstate)
+    control = randn(3, 3, model.nu)
 
     # Test passing empty lists for data
     with self.assertRaisesWithLiteralMatch(
@@ -852,7 +1175,7 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     ):
       with rollout.Rollout(nthread=0) as rollout_:
         rollout_.rollout(
-            model, [copy.copy(data) for i in range(2)], initial_state, control
+            model, [copy.copy(data) for _ in range(2)], initial_state, control
         )
 
     with self.assertRaisesWithLiteralMatch(
@@ -872,7 +1195,7 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     ):
       with rollout.Rollout(nthread=2) as rollout_:
         rollout_.rollout(
-            model, [copy.copy(data) for i in range(3)], initial_state, control
+            model, [copy.copy(data) for _ in range(3)], initial_state, control
         )
 
   @absltest.skip(reason='Takes a long time to run')
@@ -887,7 +1210,7 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     nstep = ((2**31) // (nstate * nbatch)) + 2
     assert nstep * nstate * nbatch > 2**31
 
-    initial_state = np.random.randn(nbatch, nstate)
+    initial_state = randn(nbatch, nstate)
     rollout.rollout(
         model,
         [copy.copy(data) for _ in range(nthread)],
@@ -901,7 +1224,7 @@ class MuJoCoRolloutTest(parameterized.TestCase):
 
 def get_state(model, data):
   nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
-  state = np.empty(nstate)
+  state = empty(nstate)
   mujoco.mj_getState(model, data, state, mujoco.mjtState.mjSTATE_FULLPHYSICS)
   return state.reshape((1, nstate))
 
@@ -925,8 +1248,8 @@ def one_rollout(
 ):
   nstep = control.shape[0]
   nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
-  state = np.empty((nstep, nstate))
-  sensordata = np.empty((nstep, model.nsensordata))
+  state = empty(nstep, nstate)
+  sensordata = empty(nstep, model.nsensordata)
 
   mujoco.mj_resetData(model, data)
   for t in range(nstep):
@@ -940,7 +1263,7 @@ def ensure_2d(arg):
   if arg is None:
     return None
   else:
-    return np.ascontiguousarray(np.atleast_2d(arg), dtype=np.float64)
+    return np.ascontiguousarray(np.atleast_2d(arg), dtype=DTYPE)
 
 
 def ensure_3d(arg):
@@ -954,7 +1277,7 @@ def ensure_3d(arg):
       arg = arg[np.newaxis, np.newaxis, ...]
     elif arg.ndim == 2:
       arg = arg[np.newaxis, ...]
-    return np.ascontiguousarray(arg, dtype=np.float64)
+    return np.ascontiguousarray(arg, dtype=DTYPE)
 
 
 def py_rollout(
@@ -974,8 +1297,8 @@ def py_rollout(
 
   nstate = mujoco.mj_stateSize(model[0], mujoco.mjtState.mjSTATE_FULLPHYSICS)
 
-  state = np.empty((nbatch, nstep, nstate))
-  sensordata = np.empty((nbatch, nstep, model[0].nsensordata))
+  state = empty(nbatch, nstep, nstate)
+  sensordata = empty(nbatch, nstep, model[0].nsensordata)
   for r in range(nbatch):
     state_r, sensordata_r = one_rollout(
         model[r], data, initial_state[r], control[r], control_spec

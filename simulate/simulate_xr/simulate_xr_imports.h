@@ -21,7 +21,9 @@
 
 // Windows is needed but without minmax
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <Windows.h>
 #include <unknwn.h>
 

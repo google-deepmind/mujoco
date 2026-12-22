@@ -18,14 +18,11 @@ cmake_minimum_required(VERSION 3.16)
 set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
 # Default to GLVND if available.
 set(CMAKE_POLICY_DEFAULT_CMP0072 NEW)
+# Allow normal variables to override option() in FetchContent dependencies.
+set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 
 # This line has to appear before 'PROJECT' in order to be able to disable incremental linking
 set(MSVC_INCREMENTAL_DEFAULT ON)
-
-set(MUJOCO_DEP_VERSION_lodepng
-    b4ed2cd7ecf61d29076169b49199371456d4f90b
-    CACHE STRING "Version of `lodepng` to be fetched."
-)
 
 set(MUJOCO_URL_openxr
     https://github.com/KhronosGroup/OpenXR-SDK-Source/archive/refs/tags/release-1.0.34.zip
@@ -37,9 +34,12 @@ set(MUJOCO_URL_HASH_openxr
     CACHE STRING "URL hash to check fetched `openxr`."
 )
 
+mark_as_advanced(MUJOCO_URL_openxr)
+mark_as_advanced(MUJOCO_URL_HASH_openxr)
+
 project(
   mujoco_simulate
-  VERSION 3.3.3
+  VERSION 4.2.1
   DESCRIPTION "MuJoCo simulate binaries"
   HOMEPAGE_URL "https://mujoco.org"
 )
@@ -53,76 +53,152 @@ endif()
 
 option(SIMULATE_BUILD_EXECUTABLE "Build the simulate executable binary." ON)
 option(SIMULATE_GLFW_DYNAMIC_SYMBOLS "Whether to resolve GLFW symbols dynamically." OFF)
-option(SIMULATE_BUILD_XR "Build XR-enabled simulate library and executable in addition to the normal ones." ON)
+# XR code only supports Windows, so it is only enabled by default there.
+option(SIMULATE_BUILD_XR "Build XR-enabled simulate library and executable in addition to the normal ones." ${WIN32})
 
 # Check if we are building as standalone project.
 set(SIMULATE_STANDALONE OFF)
 set(_INSTALL_SIMULATE ON)
+
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(SIMULATE_STANDALONE ON)
   # If standalone, do not install the samples.
   set(_INSTALL_SIMULATE OFF)
 endif()
 
-list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
-list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/../cmake")
+find_package(Threads REQUIRED)
+
+set(MUJOCO_SIMULATE_COMPILE_OPTIONS)
+set(MUJOCO_SIMULATE_LINK_OPTIONS)
 
 if(SIMULATE_STANDALONE)
-  include(SimulateOptions)
-else()
-  enforce_mujoco_macosx_min_version()
-endif()
-include(SimulateDependencies)
+  set(CMAKE_C_STANDARD 11)
+  set(CMAKE_C_STANDARD_REQUIRED ON)
+  set(CMAKE_C_EXTENSIONS OFF)
+  set(CMAKE_CXX_STANDARD 20)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(MUJOCO_SIMULATE_COMPILE_OPTIONS "${AVX_COMPILE_OPTIONS}" "${EXTRA_COMPILE_OPTIONS}")
-set(MUJOCO_SIMULATE_LINK_OPTIONS "${EXTRA_LINK_OPTIONS}")
+  if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+  endif()
 
-if(MUJOCO_HARDEN)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
   if(WIN32)
-    set(MUJOCO_SIMULATE_LINK_OPTIONS "${MUJOCO_SIMULATE_LINK_OPTIONS}" -Wl,/DYNAMICBASE)
-  else()
-    set(MUJOCO_SIMULATE_COMPILE_OPTIONS "${MUJOCO_SIMULATE_COMPILE_OPTIONS}" -fPIE -fPIC)
-    if(APPLE)
-      set(MUJOCO_SIMULATE_LINK_OPTIONS "${MUJOCO_SIMULATE_LINK_OPTIONS}" -Wl,-pie)
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_SECURE_NO_DEPRECATE NOMINMAX)
+  endif()
+
+  if(MSVC)
+    list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS /STACK:16777216)
+  elseif(WIN32)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+      list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS -Wl,/STACK:16777216)
     else()
-      set(MUJOCO_SIMULATE_LINK_OPTIONS "${MUJOCO_SIMULATE_LINK_OPTIONS}" -pie)
+      list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS -Wl,--stack,16777216)
     endif()
   endif()
-endif()
 
+  include(FetchContent)
 
-# Fetch lodepng dependency.
-if(NOT TARGET lodepng)
-  FetchContent_Declare(
-    lodepng
-    GIT_REPOSITORY https://github.com/lvandeve/lodepng.git
-    GIT_TAG ${MUJOCO_DEP_VERSION_lodepng}
-  )
-
-  FetchContent_GetProperties(lodepng)
-  if(NOT lodepng_POPULATED)
-    FetchContent_Populate(lodepng)
-    # This is not a CMake project.
-    set(LODEPNG_SRCS ${lodepng_SOURCE_DIR}/lodepng.cpp)
-    set(LODEPNG_HEADERS ${lodepng_SOURCE_DIR}/lodepng.h)
-    add_library(lodepng STATIC ${LODEPNG_HEADERS} ${LODEPNG_SRCS})
-    target_compile_options(lodepng PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
-    target_link_options(lodepng PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
-    target_include_directories(lodepng PUBLIC ${lodepng_SOURCE_DIR})
+  option(MUJOCO_SIMULATE_USE_SYSTEM_MUJOCO "Use installed MuJoCo version." ON)
+  if(NOT TARGET mujoco::mujoco)
+    if(MUJOCO_SIMULATE_USE_SYSTEM_MUJOCO)
+      find_package(mujoco REQUIRED)
+    else()
+      set(MUJOCO_BUILD_EXAMPLES OFF)
+      set(MUJOCO_BUILD_SIMULATE OFF)
+      set(MUJOCO_BUILD_STUDIO OFF)
+      set(MUJOCO_BUILD_TESTS OFF)
+      set(MUJOCO_TEST_PYTHON_UTIL OFF)
+      FetchContent_Declare(
+        mujoco
+        GIT_REPOSITORY https://github.com/google-deepmind/mujoco.git
+        GIT_TAG main
+      )
+      FetchContent_MakeAvailable(mujoco)
+    endif()
   endif()
-endif()
 
+  option(MUJOCO_SIMULATE_USE_SYSTEM_GLFW "Use installed GLFW version." OFF)
+  if(NOT TARGET glfw)
+    if(MUJOCO_SIMULATE_USE_SYSTEM_GLFW)
+      find_package(glfw3 REQUIRED)
+    else()
+      # Keep in sync with cmake/third_party_deps/glfw.cmake.
+      option(MUJOCO_EXTRAS_STATIC_GLFW "Link simulate against GLFW statically." ON)
+      if(MUJOCO_EXTRAS_STATIC_GLFW)
+        if(DEFINED BUILD_SHARED_LIBS)
+          set(_MUJOCO_GLFW_BUILD_SHARED_LIBS_OLD "${BUILD_SHARED_LIBS}")
+          set(_MUJOCO_GLFW_BUILD_SHARED_LIBS_WAS_DEFINED TRUE)
+        else()
+          set(_MUJOCO_GLFW_BUILD_SHARED_LIBS_WAS_DEFINED FALSE)
+        endif()
+        set(BUILD_SHARED_LIBS OFF CACHE INTERNAL "Build SHARED libraries")
+      endif()
 
-# Fetch OpenXR dependency.
-if(NOT TARGET openxr)
-  FetchContent_Declare(
-      openxr
-      URL_HASH MD5=${MUJOCO_URL_HASH_openxr}
-      URL ${MUJOCO_URL_openxr}
-          SOURCE_DIR
-          openxr
-  )
-  FetchContent_MakeAvailable(OpenXR)
+      set(GLFW_BUILD_EXAMPLES OFF)
+      set(GLFW_BUILD_TESTS OFF)
+      set(GLFW_BUILD_DOCS OFF)
+      set(GLFW_INSTALL OFF)
+      FetchContent_Declare(
+        glfw3
+        GIT_REPOSITORY https://github.com/glfw/glfw.git
+        GIT_TAG 7b6aead9fb88b3623e3b3725ebb42670cbe4c579
+      )
+      FetchContent_MakeAvailable(glfw3)
+
+      if(MUJOCO_EXTRAS_STATIC_GLFW)
+        if(_MUJOCO_GLFW_BUILD_SHARED_LIBS_WAS_DEFINED)
+          set(BUILD_SHARED_LIBS
+              "${_MUJOCO_GLFW_BUILD_SHARED_LIBS_OLD}"
+              CACHE BOOL "Build SHARED libraries" FORCE
+          )
+          unset(_MUJOCO_GLFW_BUILD_SHARED_LIBS_OLD)
+        else()
+          unset(BUILD_SHARED_LIBS CACHE)
+        endif()
+        unset(_MUJOCO_GLFW_BUILD_SHARED_LIBS_WAS_DEFINED)
+      endif()
+    endif()
+  endif()
+
+  if(NOT TARGET lodepng)
+    # Keep in sync with cmake/third_party_deps/lodepng.cmake.
+    FetchContent_Declare(
+      lodepng
+      GIT_REPOSITORY https://github.com/lvandeve/lodepng.git
+      GIT_TAG 7b2893e35891c0c85bee5595caafaf3c2044b409
+    )
+    FetchContent_MakeAvailable(lodepng)
+    if(NOT TARGET lodepng)
+      add_library(
+        lodepng OBJECT "${lodepng_SOURCE_DIR}/lodepng.cpp" "${lodepng_SOURCE_DIR}/lodepng.h"
+      )
+      set_target_properties(lodepng PROPERTIES POSITION_INDEPENDENT_CODE ON)
+      target_include_directories(lodepng PUBLIC "${lodepng_SOURCE_DIR}")
+    endif()
+  endif()
+else()
+  enforce_mujoco_macosx_min_version()
+  include(third_party_deps/glfw)
+  include(third_party_deps/lodepng)
+
+  list(APPEND MUJOCO_SIMULATE_COMPILE_OPTIONS ${AVX_COMPILE_OPTIONS} ${EXTRA_COMPILE_OPTIONS})
+  list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS ${EXTRA_LINK_OPTIONS})
+
+  if(MUJOCO_HARDEN)
+    if(WIN32)
+      list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS -Wl,/DYNAMICBASE)
+    else()
+      list(APPEND MUJOCO_SIMULATE_COMPILE_OPTIONS -fPIE -fPIC)
+      if(APPLE)
+        list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS -Wl,-pie)
+      else()
+        list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS -pie)
+      endif()
+    endif()
+  endif()
 endif()
 
 # Simulate library
@@ -139,7 +215,7 @@ if(APPLE)
   target_link_libraries(platform_ui_adapter PUBLIC "-framework CoreVideo")
 endif()
 target_include_directories(
-  platform_ui_adapter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+  platform_ui_adapter PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
                              $<TARGET_PROPERTY:glfw,INTERFACE_INCLUDE_DIRECTORIES>
 )
 target_link_libraries(platform_ui_adapter PUBLIC mujoco::mujoco)
@@ -148,27 +224,50 @@ if(SIMULATE_GLFW_DYNAMIC_SYMBOLS)
 endif()
 add_library(mujoco::platform_ui_adapter ALIAS platform_ui_adapter)
 
-add_library(libsimulate STATIC $<TARGET_OBJECTS:platform_ui_adapter>)
-set_target_properties(libsimulate PROPERTIES OUTPUT_NAME simulate)
-add_library(mujoco::libsimulate ALIAS libsimulate)
+add_library(libmujoco_simulate STATIC $<TARGET_OBJECTS:platform_ui_adapter> $<TARGET_OBJECTS:lodepng>)
+set_target_properties(libmujoco_simulate PROPERTIES OUTPUT_NAME simulate)
+add_library(mujoco::libmujoco_simulate ALIAS libmujoco_simulate)
+set_target_properties(libmujoco_simulate PROPERTIES PUBLIC_HEADER "simulate.h;platform_ui_adapter.h;glfw_adapter.h;glfw_dispatch.h;glfw_corevideo.h;array_safety.h")
+
 
 target_sources(
-  libsimulate
-  PUBLIC simulate.h
-  PRIVATE simulate.cc array_safety.h
+  libmujoco_simulate
+  PRIVATE simulate.cc
 )
-target_compile_options(libsimulate PRIVATE ${MUJOCO_SIMULATE_COMPILE_OPTIONS})
-target_include_directories(libsimulate PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(libsimulate PUBLIC lodepng mujoco::platform_ui_adapter mujoco::mujoco)
-target_link_options(libsimulate PRIVATE ${MUJOCO_SIMULATE_LINK_OPTIONS})
+target_include_directories(libmujoco_simulate
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+    PRIVATE
+        $<TARGET_PROPERTY:lodepng,INTERFACE_INCLUDE_DIRECTORIES>
+)
+if(NOT SIMULATE_STANDALONE)
+  target_include_directories(
+    libmujoco_simulate PUBLIC $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/simulate>
+  )
+endif()
+target_compile_options(libmujoco_simulate PRIVATE ${MUJOCO_SIMULATE_COMPILE_OPTIONS})
+target_link_libraries(libmujoco_simulate PUBLIC mujoco::mujoco)
+target_link_options(libmujoco_simulate PRIVATE ${MUJOCO_SIMULATE_LINK_OPTIONS})
 
 if(APPLE)
-  target_sources(libsimulate PRIVATE macos_gui.mm)
-  target_link_libraries(libsimulate PUBLIC "-framework Cocoa")
+  target_sources(libmujoco_simulate PRIVATE macos_gui.mm)
+  target_link_libraries(libmujoco_simulate PUBLIC "-framework Cocoa")
 endif()
 
 # Simulate library with XR
 if(SIMULATE_BUILD_XR)
+  # Fetch OpenXR dependency.
+  if(NOT TARGET openxr)
+    FetchContent_Declare(
+        openxr
+        URL_HASH MD5=${MUJOCO_URL_HASH_openxr}
+        URL ${MUJOCO_URL_openxr}
+            SOURCE_DIR
+            openxr
+    )
+    FetchContent_MakeAvailable(OpenXR)
+  endif()
+
   add_library(platform_ui_adapter_xr OBJECT)
   target_sources(
     platform_ui_adapter_xr
@@ -184,59 +283,63 @@ if(SIMULATE_BUILD_XR)
   if(SIMULATE_GLFW_DYNAMIC_SYMBOLS)
     target_compile_definitions(platform_ui_adapter_xr PUBLIC mjGLFW_DYNAMIC_SYMBOLS)
   endif()
-  # DEFINE to change the code, propagates to everything that links to the XR library
+  # DEFINE to change the code
   target_compile_definitions(platform_ui_adapter_xr PUBLIC mjBUILDSIMULATEXR)
   add_library(mujoco::platform_ui_adapter_xr ALIAS platform_ui_adapter_xr)
 
-  add_library(libsimulate_xr STATIC $<TARGET_OBJECTS:platform_ui_adapter_xr>)
-  set_target_properties(libsimulate_xr PROPERTIES OUTPUT_NAME simulate_xr)
-  add_library(mujoco::libsimulate_xr ALIAS libsimulate_xr)
+  add_library(
+    libmujoco_simulate_xr STATIC $<TARGET_OBJECTS:platform_ui_adapter_xr> $<TARGET_OBJECTS:lodepng>
+  )
+  set_target_properties(libmujoco_simulate_xr PROPERTIES OUTPUT_NAME simulate_xr)
+  add_library(mujoco::libmujoco_simulate_xr ALIAS libmujoco_simulate_xr)
 
-  set(SIMULATE_OPENXR_HEADERS
-      simulate_xr/simulate_xr_imports.h
-      simulate_xr/simulate_xr_controllers.h
-      simulate_xr/simulate_xr.h)
-  set(SIMULATE_OPENXR_SOURCES
-      simulate_xr/simulate_xr_controllers.cc
-      simulate_xr/simulate_xr.cc)
-  set(SIMULATE_OPENXR_GLAD
-      simulate_xr/glad/glad.h simulate_xr/glad/glad.c)
   target_sources(
-    libsimulate_xr
-    PUBLIC simulate.h ${SIMULATE_OPENXR_HEADERS}
-    PRIVATE simulate.cc array_safety.h ${SIMULATE_OPENXR_SOURCES} ${SIMULATE_OPENXR_GLAD}
+    libmujoco_simulate_xr
+    PRIVATE simulate.cc
+            simulate_xr/simulate_xr_imports.h
+            simulate_xr/simulate_xr_controllers.h
+            simulate_xr/simulate_xr_controllers.cc
+            simulate_xr/simulate_xr.h
+            simulate_xr/simulate_xr.cc
+            simulate_xr/glad/glad.h
+            simulate_xr/glad/glad.c
   )
-  target_compile_options(libsimulate_xr PRIVATE ${MUJOCO_SIMULATE_COMPILE_OPTIONS})
-  target_include_directories(libsimulate_xr PUBLIC
-      ${CMAKE_CURRENT_SOURCE_DIR}
-      # From OpenXR repo
-      "${openxr_SOURCE_DIR}/src/common"
-      "${openxr_SOURCE_DIR}/external/include"
+  target_include_directories(
+    libmujoco_simulate_xr
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+           # From OpenXR repo
+           "${openxr_SOURCE_DIR}/src/common"
+           "${openxr_SOURCE_DIR}/external/include"
+    PRIVATE $<TARGET_PROPERTY:lodepng,INTERFACE_INCLUDE_DIRECTORIES>
+            $<TARGET_PROPERTY:glfw,INTERFACE_INCLUDE_DIRECTORIES>
   )
-  target_link_libraries(
-    libsimulate_xr PUBLIC lodepng mujoco::platform_ui_adapter_xr mujoco::mujoco openxr_loader
-  )
-  target_link_options(libsimulate_xr PRIVATE ${MUJOCO_SIMULATE_LINK_OPTIONS})
+  # DEFINE to change the code, propagates to everything that links to the XR library
+  target_compile_definitions(libmujoco_simulate_xr PUBLIC mjBUILDSIMULATEXR)
+  target_compile_options(libmujoco_simulate_xr PRIVATE ${MUJOCO_SIMULATE_COMPILE_OPTIONS})
+  target_link_libraries(libmujoco_simulate_xr PUBLIC mujoco::mujoco openxr_loader)
+  target_link_options(libmujoco_simulate_xr PRIVATE ${MUJOCO_SIMULATE_LINK_OPTIONS})
 endif()
 
 # Build simulate executable
 if(SIMULATE_BUILD_EXECUTABLE)
-  if(APPLE)
+  set(SIMULATE_RESOURCE_FILES "")
+  if(APPLE AND NOT SIMULATE_STANDALONE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../dist/mujoco.icns")
     set(SIMULATE_RESOURCE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../dist/mujoco.icns)
-  elseif(WIN32)
+  elseif(WIN32 AND NOT SIMULATE_STANDALONE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../dist/simulate.rc")
     set(SIMULATE_RESOURCE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../dist/simulate.rc)
-  else()
-    set(SIMULATE_RESOURCE_FILES "")
   endif()
 
   add_executable(simulate main.cc array_safety.h ${SIMULATE_RESOURCE_FILES})
   target_compile_options(simulate PUBLIC ${MUJOCO_SIMULATE_COMPILE_OPTIONS})
-  if(WIN32)
+  if(WIN32 AND NOT SIMULATE_STANDALONE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../dist/mujoco.ico")
     add_custom_command(
       TARGET simulate
       PRE_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/../dist/mujoco.ico
               ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    add_custom_command(
+      TARGET simulate
       POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E rm ${CMAKE_CURRENT_SOURCE_DIR}/mujoco.ico
     )
@@ -244,12 +347,15 @@ if(SIMULATE_BUILD_EXECUTABLE)
 
   target_link_libraries(
     simulate
-    libsimulate
+    libmujoco_simulate
     mujoco::mujoco
     glfw
     Threads::Threads
-    lodepng
   )
+
+  if(APPLE)
+    target_link_libraries(simulate "-framework CoreVideo")
+  endif()
 
   target_link_options(simulate PRIVATE ${MUJOCO_SIMULATE_LINK_OPTIONS})
 
@@ -261,11 +367,10 @@ if(SIMULATE_BUILD_EXECUTABLE)
     target_compile_options(simulate_xr PUBLIC ${MUJOCO_SIMULATE_COMPILE_OPTIONS})
     target_link_libraries(
       simulate_xr
-      libsimulate_xr
+      libmujoco_simulate_xr
       mujoco::mujoco
       glfw
       Threads::Threads
-      lodepng
     )
 
     target_link_options(simulate_xr PRIVATE ${MUJOCO_SIMULATE_LINK_OPTIONS})
@@ -273,7 +378,7 @@ if(SIMULATE_BUILD_EXECUTABLE)
     list(APPEND SIMULATE_EXECUTABLES simulate_xr)
   endif()
 
-  if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS)
+  if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS AND NOT SIMULATE_STANDALONE)
     set_target_properties(
       simulate
       PROPERTIES INSTALL_RPATH @executable_path/../Frameworks
@@ -301,6 +406,10 @@ if(SIMULATE_BUILD_EXECUTABLE)
       )
     endmacro()
 
+    if(TARGET mujoco_filament)
+      add_dependencies(simulate mujoco_filament)
+    endif()
+
     # Embed mujoco.framework inside the App bundle ane move the icon file over too.
     add_custom_command(
       TARGET simulate
@@ -317,7 +426,7 @@ if(SIMULATE_BUILD_EXECUTABLE)
   endif()
 
   # Do not install if macOS Bundles are created as RPATH is managed manually there.
-  if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS)
+  if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS AND NOT SIMULATE_STANDALONE)
     set(_INSTALL_SIMULATE OFF)
   endif()
 
@@ -337,30 +446,36 @@ if(SIMULATE_BUILD_EXECUTABLE)
       MUJOCO_ENABLE_RPATH
     )
 
+    get_target_property(MJ_GLFW_IMPORTED glfw IMPORTED)
+    get_target_property(MJ_GLFW_LIBRARY_TYPE glfw TYPE)
+    if(NOT MJ_GLFW_IMPORTED AND MJ_GLFW_LIBRARY_TYPE STREQUAL SHARED_LIBRARY)
+      # We downloaded GLFW as a shared library, so install it alongside simulate.
+      install(
+        TARGETS glfw
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT simulate
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
+        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
+        PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT simulate
+      )
+    endif()
+
     install(
       TARGETS ${SIMULATE_EXECUTABLES}
-      EXPORT ${PROJECT_NAME}
       RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT simulate
       LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
       ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
       BUNDLE DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT simulate
-      PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT simulate
+      PUBLIC_HEADER DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" COMPONENT simulate
     )
 
-    if(NOT MUJOCO_SIMULATE_USE_SYSTEM_GLFW)
-      # We downloaded GLFW. Depending if it is a static or shared LIBRARY we might
-      # need to install it.
-      get_target_property(MJ_GLFW_LIBRARY_TYPE glfw TYPE)
-      if(MJ_GLFW_LIBRARY_TYPE STREQUAL SHARED_LIBRARY)
-        install(
-          TARGETS glfw
-          EXPORT ${PROJECT_NAME}
-          RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT simulate
-          LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
-          ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
-          PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT simulate
-        )
-      endif()
-    endif()
+    # Specify public headers for libmujoco_simulate
+
+    install(
+      TARGETS libmujoco_simulate
+      RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT simulate
+      LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
+      ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
+      PUBLIC_HEADER DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/simulate" COMPONENT simulate
+    )
   endif()
 endif()

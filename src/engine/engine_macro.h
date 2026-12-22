@@ -15,29 +15,28 @@
 #ifndef MUJOCO_SRC_ENGINE_ENGINE_MACRO_H_
 #define MUJOCO_SRC_ENGINE_ENGINE_MACRO_H_
 
-#include <stdint.h>
-
-#include <mujoco/mjmacro.h>
 #include "engine/engine_callback.h"  // IWYU pragma: export
 
 //-------------------------------- utility macros --------------------------------------------------
 
 // thread local macro
-#ifdef _MSC_VER
-  #define mjTHREADLOCAL __declspec(thread)
-#else
-  #define mjTHREADLOCAL _Thread_local
+#if !defined(mjTHREADLOCAL)
+  #ifdef _MSC_VER
+    #define mjTHREADLOCAL __declspec(thread)
+  #else
+    #define mjTHREADLOCAL _Thread_local
+  #endif
 #endif
 
 
 //-------------------------- timer macros ----------------------------------------------------------
 
-#define TM_START mjtNum _tm = (mjcb_time ? mjcb_time() : 0);
-#define TM_RESTART _tm = (mjcb_time ? mjcb_time() : 0);
-#define TM_END(i) {d->timer[i].duration += ((mjcb_time ? mjcb_time() : 0) - _tm); d->timer[i].number++;}
-#define TM_ADD(i) {d->timer[i].duration += ((mjcb_time ? mjcb_time() : 0) - _tm);}
-#define TM_START1 mjtNum _tm1 = (mjcb_time ? mjcb_time() : 0);
-#define TM_END1(i) {d->timer[i].duration += ((mjcb_time ? mjcb_time() : 0) - _tm1); d->timer[i].number++;}
+#define TM_START mjtNum _tm = (mjcb_time ? mj_callTime() : 0);
+#define TM_RESTART _tm = (mjcb_time ? mj_callTime() : 0);
+#define TM_END(i) {d->timer[i].duration += ((mjcb_time ? mj_callTime() : 0) - _tm); d->timer[i].number++;}
+#define TM_ADD(i) {d->timer[i].duration += ((mjcb_time ? mj_callTime() : 0) - _tm);}
+#define TM_START1 mjtNum _tm1 = (mjcb_time ? mj_callTime() : 0);
+#define TM_END1(i) {d->timer[i].duration += ((mjcb_time ? mj_callTime() : 0) - _tm1); d->timer[i].number++;}
 
 //-------------------------- compiler builtin ------------------------------------------------------
 

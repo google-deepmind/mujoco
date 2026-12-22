@@ -14,13 +14,13 @@
 
 #include "engine/engine_vis_init.h"
 
-#include <math.h>
 #include <string.h>
 
 #include <mujoco/mjmacro.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjvisualize.h>
 #include "engine/engine_array_safety.h"
+#include "engine/engine_core_util.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
 
@@ -83,7 +83,7 @@ const char* mjVISSTRING[mjNVISFLAG][3] = {
   {"Perturb Force",   "0", "B"},
   {"Perturb Object",  "1", "O"},
   {"Contact Point",   "0", "C"},
-  {"Island",          "1", ""},   // TODO(b/295296178): turn off after islands are on by default.
+  {"Island",          "0", "N"},
   {"Contact Force",   "0", "F"},
   {"Contact Split",   "0", "P"},
   {"Transparent",     "0", "T"},
@@ -97,24 +97,25 @@ const char* mjVISSTRING[mjNVISFLAG][3] = {
   {"Flex Face",       "0", ""},
   {"Flex Skin",       "1", ""},
   {"Body Tree",       "0", "`"},
-  {"Flex Tree",       "0", ""},
   {"Mesh Tree",       "0", "\\"},
-  {"SDF iters",       "0", ""}
+  {"SDF",             "0", ""}
 };
 
 
 // render options: {name, initial value, shortcut}
 const char* mjRNDSTRING[mjNRNDFLAG][3] = {
-  {"Shadow",      "1", "S"},
-  {"Wireframe",   "0", "W"},
-  {"Reflection",  "1", "R"},
-  {"Additive",    "0", "L"},
-  {"Skybox",      "1", "K"},
-  {"Fog",         "0", "G"},
-  {"Haze",        "1", "/"},
-  {"Segment",     "0", ","},
-  {"Id Color",    "0", ""},
-  {"Cull Face",   "1", ""}
+  {"Shadow",          "1", "S"},
+  {"Wireframe",       "0", "W"},
+  {"Reflection",      "1", "R"},
+  {"Additive",        "0", "L"},
+  {"Skybox",          "1", "K"},
+  {"Fog",             "0", "G"},
+  {"Haze",            "1", "/"},
+  {"Depth",           "0", ""},
+  {"Segment",         "0", ","},
+  {"Id Color",        "0", ""},
+  {"Cull Face",       "1", ""},
+  {"Post Processing", "1", ""}
 };
 
 
@@ -164,15 +165,20 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
     scn->flexfaceadr = (int*) mju_malloc(nflex*sizeof(int));
     scn->flexfacenum = (int*) mju_malloc(nflex*sizeof(int));
     scn->flexfaceused= (int*) mju_malloc(nflex*sizeof(int));
-    scn->flexedge    = (int*) mju_malloc(2*m->nflexedge*sizeof(int));
+    scn->flexedge    = m->nflexedge ? (int*) mju_malloc(2*m->nflexedge*sizeof(int)) : NULL;
     scn->flexvert    = (float*) mju_malloc(3*m->nflexvert*sizeof(float));
 
     // count max number of flex faces to be rendered (depending on vis options)
     int nface = 0;
     for (int f=0; f < nflex; f++) {
-      // 1D : 0
+      // 0D: vertex spheres only, no faces
       if (m->flex_dim[f] == 0) {
         scn->flexfacenum[f] = 0;
+      }
+
+      // 1D : 12*elements for box section, 0 otherwise
+      else if (m->flex_dim[f] == 1) {
+        scn->flexfacenum[f] = mj_rodBoxSize(m, f, NULL) ? 12*m->flex_elemnum[f] : 0;
       }
 
       // 2D: 2*fragments + 2*elements
@@ -218,12 +224,12 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
         !scn->flexfaceused||
         !scn->flexvertadr ||
         !scn->flexvertnum ||
-        !scn->flexedge    ||
+        (m->nflexedge && !scn->flexedge) ||
         !scn->flexvert    ||
         (nface && !scn->flexface)   ||
         (nface && !scn->flexnormal) ||
         (nface && !scn->flextexcoord)) {
-      mju_error("Could not allocate flex buffers");
+      mjERROR("could not allocate flex buffers");
     }
 
     // copy constant edge and vertex data
@@ -231,7 +237,9 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
     memcpy(scn->flexedgenum, m->flex_edgenum, nflex*sizeof(int));
     memcpy(scn->flexvertadr, m->flex_vertadr, nflex*sizeof(int));
     memcpy(scn->flexvertnum, m->flex_vertnum, nflex*sizeof(int));
-    memcpy(scn->flexedge, m->flex_edge, 2*m->nflexedge*sizeof(int));
+    if (m->nflexedge) {
+      memcpy(scn->flexedge, m->flex_edge, 2*m->nflexedge*sizeof(int));
+    }
 
     // compute flexfaceadr
     for (int f=0; f < nflex; f++) {
@@ -240,11 +248,7 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
   }
 
   // set number of skins
-  if (m) {
-    scn->nskin = m->nskin;
-  } else {
-    scn->nskin = 0;
-  }
+  scn->nskin = m ? m->nskin : 0;
 
   // allocate skin data
   if (scn->nskin) {
@@ -274,7 +278,6 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
 
   // mjvGeom, mjvLight, mjvGLCamera objects are invalid
 }
-
 
 
 // free abstract scene
@@ -307,16 +310,16 @@ void mjv_freeScene(mjvScene* scn) {
 }
 
 
-
 // set default scene
 void mjv_defaultScene(mjvScene* scn) {
   memset(scn, 0, sizeof(mjvScene));
 }
 
 
-
 // set default visualization options
 void mjv_defaultOption(mjvOption* vopt) {
+  memset(vopt, 0, sizeof(mjvOption));
+
   vopt->label = mjLABEL_NONE;
   vopt->frame = mjFRAME_NONE;
 
@@ -337,8 +340,10 @@ void mjv_defaultOption(mjvOption* vopt) {
 
   vopt->bvh_depth = 1;
   vopt->flex_layer = 0;
+  vopt->sdf_axis = 2;
+  vopt->sdf_position = 0.5f;
+  vopt->sdf_opacity = 0.75f;
 }
-
 
 
 // set default camera
@@ -354,7 +359,6 @@ void mjv_defaultCamera(mjvCamera* cam) {
 }
 
 
-
 // set default free camera
 void mjv_defaultFreeCamera(const mjModel* m, mjvCamera* cam) {
   memset(cam, 0, sizeof(mjvCamera));
@@ -365,12 +369,11 @@ void mjv_defaultFreeCamera(const mjModel* m, mjvCamera* cam) {
   cam->lookat[0]    = m->stat.center[0];
   cam->lookat[1]    = m->stat.center[1];
   cam->lookat[2]    = m->stat.center[2];
-  cam->distance     = 1.5 * m->stat.extent;
+  cam->distance     = 1.5f * m->stat.extent;
   cam->azimuth      = m->vis.global.azimuth;
   cam->elevation    = m->vis.global.elevation;
   cam->orthographic = m->vis.global.orthographic;
 }
-
 
 
 // set default perturbation
@@ -384,9 +387,8 @@ void mjv_defaultPerturb(mjvPerturb* pert) {
 }
 
 
-
 // predefined line colors
-static const float _linergb[8][3] = {
+static const float linergb[8][3] = {
   {1.0, 0.3, 0.3},
   {0.1, 1.0, 0.1},
   {0.3, 0.3, 1.0},
@@ -439,9 +441,9 @@ void mjv_defaultFigure(mjvFigure* fig) {
   for (int n=0; n < mjMAXLINE; n++) {
     // predefined colors
     if (n < 8) {
-      fig->linergb[n][0] = _linergb[n][0];
-      fig->linergb[n][1] = _linergb[n][1];
-      fig->linergb[n][2] = _linergb[n][2];
+      fig->linergb[n][0] = linergb[n][0];
+      fig->linergb[n][1] = linergb[n][1];
+      fig->linergb[n][2] = linergb[n][2];
     }
 
     // automatically generated colors: Halton sequence
@@ -450,35 +452,5 @@ void mjv_defaultFigure(mjvFigure* fig) {
       fig->linergb[n][1] = 0.1f + 0.8f*mju_Halton(n, 3);
       fig->linergb[n][2] = 0.1f + 0.8f*mju_Halton(n, 5);
     }
-  }
-}
-
-
-
-// compute rbound for mjvGeom
-float mjv_rbound(const mjvGeom* geom) {
-  // model geom: return
-  if (geom->objtype == mjOBJ_GEOM) {
-    return geom->modelrbound;
-  }
-
-  // compute rbound according to type
-  const float* s = geom->size;
-  switch ((mjtMouse) geom->type) {
-  case mjGEOM_SPHERE:
-    return s[0];
-
-  case mjGEOM_CAPSULE:
-    return (s[0]+s[2]);
-
-  case mjGEOM_CYLINDER:
-    return sqrtf(s[0]*s[0] + s[2]*s[2]);
-
-  case mjGEOM_BOX:
-    return sqrtf(s[0]*s[0] + s[1]*s[1] + s[2]*s[2]);
-    break;
-
-  default:  // not accurate for arrows, but they are not transparent
-    return mjMAX(s[0], mjMAX(s[1], s[2]));
   }
 }

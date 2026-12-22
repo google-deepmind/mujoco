@@ -15,11 +15,13 @@
 #ifndef MUJOCO_SRC_ENGINE_ENGINE_COLLISION_SDF_H_
 #define MUJOCO_SRC_ENGINE_ENGINE_COLLISION_SDF_H_
 
+#include <stddef.h>
+
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjplugin.h>
-#include <mujoco/mjtnum.h>
+#include <mujoco/mjtype.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +29,16 @@ extern "C" {
 
 // get sdf from geom id
 MJAPI const mjpPlugin* mjc_getSDF(const mjModel* m, int id);
+
+// initialize an mjSDF descriptor for a single SDF geom (output storage must outlive sdf)
+void mjc_initSingleSDF(mjSDF* sdf, int* instance, const mjpPlugin** plugin, mjtGeom* geomtype,
+                       const mjModel* m, int g);
+
+// size in bytes of per-thread scratch buffer used by SDF narrowphase
+size_t mjc_sdfBufferSize(void);
+
+// set thread-local scratch buffer for batched SDF narrowphase (NULL restores per-call stack alloc)
+void mjc_setSdfBuffer(void* buffer);
 
 // signed distance function
 MJAPI mjtNum mjc_distance(const mjModel* m, const mjData* d, const mjSDF* s, const mjtNum x[3]);
@@ -36,13 +48,17 @@ MJAPI void mjc_gradient(const mjModel* m, const mjData* d, const mjSDF* s, mjtNu
                         const mjtNum x[3]);
 
 // collision between a height field and a signed distance field
-int mjc_HFieldSDF(const mjModel* m, const mjData* d, mjContact* con, int g1, int g2, mjtNum margin);
+int mjc_HFieldSDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtNum margin);
 
 // collision between a mesh and a signed distance field
-int mjc_MeshSDF(const mjModel* m, const mjData* d, mjContact* con, int g1, int g2, mjtNum margin);
+int mjc_MeshSDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtNum margin);
 
 // collision between two signed distance fields
-int mjc_SDF(const mjModel* m, const mjData* d, mjContact* con, int g1, int g2, mjtNum margin);
+int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtNum margin);
+
+// collision between entire flex and SDF geom (batched processing)
+int mjc_FlexSDF(const mjModel* m, mjData* d, mjPreContact* con, int* elem,
+                int g, int f, mjtNum margin);
 
 #ifdef __cplusplus
 }

@@ -15,14 +15,14 @@
 #ifndef MUJOCO_PYTHON_INDEXERS_H_
 #define MUJOCO_PYTHON_INDEXERS_H_
 
-#include <optional>
+#include <atomic>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
-#include <absl/container/flat_hash_map.h>
+#include "absl/container/flat_hash_map.h"
 #include <mujoco/mjxmacro.h>
 #include "indexer_xmacro.h"
 #include "raw.h"
@@ -32,6 +32,65 @@
 namespace mujoco::python {
 using NameToID = absl::flat_hash_map<std::string, int>;
 using IDToName = std::vector<std::string>;
+
+// Write-once owning PyObject* cache with wait-free reads and lock-free CAS
+// initialization (never holds a mutex across Python allocations or decrefs).
+struct CachedPyObject {
+ public:
+  CachedPyObject() = default;
+  ~CachedPyObject() {
+    PyObject* p = ptr_.load(std::memory_order_relaxed);
+    Py_XDECREF(p);
+  }
+  CachedPyObject(const CachedPyObject&) = delete;
+  CachedPyObject& operator=(const CachedPyObject&) = delete;
+
+  PyObject* load_acquire() const noexcept {
+    return ptr_.load(std::memory_order_acquire);
+  }
+
+  template <typename MakeFn>
+  pybind11::object GetOrCreate(MakeFn&& make) {
+    PyObject* p = ptr_.load(std::memory_order_acquire);
+    if (p != nullptr) {
+      return pybind11::reinterpret_borrow<pybind11::object>(p);
+    }
+    pybind11::object created = make();
+    PyObject* desired = created.ptr();
+    if (desired == nullptr) {
+      if (PyErr_Occurred()) {
+        throw pybind11::error_already_set();
+      }
+      throw pybind11::cast_error("CachedPyObject factory returned null.");
+    }
+    Py_INCREF(desired);
+    PyObject* expected = nullptr;
+    if (ptr_.compare_exchange_strong(expected, desired,
+                                     std::memory_order_release,
+                                     std::memory_order_acquire)) {
+      return created;
+    }
+    // Lost the race: drop the slot's extra ref outside any lock and return the
+    // winning object so Python identity (`is`) holds across racing threads.
+    Py_DECREF(desired);
+    return pybind11::reinterpret_borrow<pybind11::object>(expected);
+  }
+
+  // Only valid on an uncontended slot; takes ownership of `owned`.
+  void StoreOwnedUncontended(pybind11::object owned) noexcept {
+    Py_XDECREF(ptr_.exchange(owned.release().ptr(), std::memory_order_relaxed));
+  }
+
+ private:
+  std::atomic<PyObject*> ptr_{nullptr};
+};
+
+// Returns a cached py::object while preserving T's pybind11 stub/docstring type
+// and bypassing instance-map lookup and keep_alive bookkeeping.
+template <typename T>
+struct TypedPyObject {
+  pybind11::object obj;
+};
 
 struct NameToIDMappings {
   explicit NameToIDMappings(const raw::MjModel& m);
@@ -93,7 +152,10 @@ class MjModelGroupedViewsBase {
  public:
   MjModelGroupedViewsBase(int index, std::string_view name, raw::MjModel* m,
                           pybind11::handle owner)
-      : index_(index), name_(name), m_(m), owner_(owner) {}
+      : index_(index),
+        name_(name),
+        m_(m),
+        owner_(pybind11::reinterpret_borrow<pybind11::object>(owner)) {}
 
   int index() const { return index_; }
   const std::string& name() const { return name_; }
@@ -103,7 +165,7 @@ class MjModelGroupedViewsBase {
   int index_;
   std::string name_;
   raw::MjModel* m_;
-  pybind11::handle owner_;
+  pybind11::object owner_;
 };
 
 #define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS) \
@@ -115,9 +177,9 @@ class MjModelGroupedViewsBase {
 
 // Lazily instantiate a NumPy array view object when accessed from Python, but
 // cache it once made so that we can return the same one if requested again.
-#define X(type, prefix, var, dim0, dim1)         \
-  pybind11::array_t<type> var();                 \
-  std::optional<pybind11::array_t<type>> var##_;
+#define X(type, prefix, var, dim0, dim1) \
+  pybind11::array_t<type> var();         \
+  CachedPyObject var##_;
 
 MJMODEL_VIEW_GROUPS
 
@@ -130,9 +192,10 @@ class MjModelIndexer {
  public:
   MjModelIndexer(raw::MjModel* m, pybind11::handle owner);
 
-#define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS) \
-  MjModelGroupedViews& field(int i);                              \
-  MjModelGroupedViews& field##_by_name(std::string_view name);
+#define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS)   \
+  TypedPyObject<MjModelGroupedViews> field(int i);                  \
+  TypedPyObject<MjModelGroupedViews> field##_by_name(               \
+      std::string_view name);
 
   MJMODEL_VIEW_GROUPS
 #undef XGROUP
@@ -146,7 +209,7 @@ class MjModelIndexer {
   // Lazily instantiate a grouped views object when accessed from Python, but
   // cache it once made so that we can return the same one if requested again.
 #define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS) \
-  std::vector<std::optional<MjModelGroupedViews>> field##_;
+  std::vector<CachedPyObject> field##_;
 
   MJMODEL_VIEW_GROUPS
 #undef XGROUP
@@ -158,20 +221,28 @@ class MjModelIndexer {
 class MjDataGroupedViewsBase {
  public:
   MjDataGroupedViewsBase(int index, std::string_view name, raw::MjData* d,
-                         const raw::MjModel* m,
-                         pybind11::handle owner)
-      : index_(index), name_(name), d_(d), m_(m), owner_(owner) {}
+                         const raw::MjModel* m, pybind11::handle owner,
+                         pybind11::handle model_owner)
+      : index_(index),
+        name_(name),
+        d_(d),
+        m_(m),
+        owner_(pybind11::reinterpret_borrow<pybind11::object>(owner)),
+        model_owner_(
+            pybind11::reinterpret_borrow<pybind11::object>(model_owner)) {}
 
   int index() const { return index_; }
   const std::string& name() const { return name_; }
   raw::MjData* ptr() { return d_; }
+  const raw::MjModel* model() const { return m_; }
 
  protected:
   int index_;
   std::string name_;
   raw::MjData* d_;
   const raw::MjModel* m_;
-  pybind11::handle owner_;
+  pybind11::object owner_;
+  pybind11::object model_owner_;
 };
 
 #define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS) \
@@ -183,9 +254,9 @@ class MjDataGroupedViewsBase {
 
 // Lazily instantiate a NumPy array view object when accessed from Python, but
 // cache it once made so that we can return the same one if requested again.
-#define X(type, prefix, var, dim0, dim1)         \
-  pybind11::array_t<type> var();                 \
-  std::optional<pybind11::array_t<type>> var##_;
+#define X(type, prefix, var, dim0, dim1) \
+  pybind11::array_t<type> var();         \
+  CachedPyObject var##_;
 
 MJDATA_VIEW_GROUPS
 
@@ -196,12 +267,12 @@ MJDATA_VIEW_GROUPS
 // (e.g. a particular geom or joint) either by name or by ID.
 class MjDataIndexer {
  public:
-  MjDataIndexer(raw::MjData* d, const raw::MjModel* m,
-                pybind11::handle owner);
+  MjDataIndexer(raw::MjData* d, const raw::MjModel* m, pybind11::handle owner,
+                pybind11::handle model_owner);
 
 #define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS) \
-  MjDataGroupedViews& field(int i);                              \
-  MjDataGroupedViews& field##_by_name(std::string_view name);
+  TypedPyObject<MjDataGroupedViews> field(int i);                \
+  TypedPyObject<MjDataGroupedViews> field##_by_name(std::string_view name);
 
   MJDATA_VIEW_GROUPS
 #undef XGROUP
@@ -210,13 +281,14 @@ class MjDataIndexer {
   raw::MjData* d_;
   const raw::MjModel* m_;
   pybind11::handle owner_;
+  pybind11::handle model_owner_;
   NameToIDMappings name_to_id_;
   IDToNameMappings id_to_name_;
 
   // Lazily instantiate a grouped views object when accessed from Python, but
   // cache it once made so that we can return the same one if requested again.
 #define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS) \
-  std::vector<std::optional<MjDataGroupedViews>> field##_;
+  std::vector<CachedPyObject> field##_;
 
   MJDATA_VIEW_GROUPS
 #undef XGROUP
@@ -228,5 +300,22 @@ std::string KeyErrorMessage(const NameToID& map, std::string_view name);
 // Returns an error message when an invalid numeric index is provided.
 std::string IndexErrorMessage(int index, int size);
 }  // namespace mujoco::python
+
+namespace pybind11::detail {
+template <typename T>
+struct type_caster<mujoco::python::TypedPyObject<T>> {
+ public:
+  static constexpr auto name = make_caster<T>::name;
+  static handle cast(const mujoco::python::TypedPyObject<T>& src,
+                     return_value_policy, handle) {
+    return src.obj.inc_ref();
+  }
+  static handle cast(mujoco::python::TypedPyObject<T>&& src,
+                     return_value_policy, handle) {
+    return src.obj.release();
+  }
+  bool load(handle, bool) { return false; }
+};
+}  // namespace pybind11::detail
 
 #endif  // MUJOCO_PYTHON_INDEXERS_H_

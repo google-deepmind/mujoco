@@ -178,12 +178,12 @@ void SimulateXr::set_vis_params(mjModel *m) {
 void SimulateXr::add_mocap_welds(mjSpec *s) {
   for (const char *name : kMocapNames) {
     mjsBody *body = mjs_addBody(mjs_findBody(s, "world"), nullptr);
-    mjs_setString(body->name, name);
+    mjs_setName(body->element, name);
     body->mocap = 1;
 
     // second body is set when grabbing
     mjsEquality *weld = mjs_addEquality(s, nullptr);
-    mjs_setString(weld->name, name);
+    mjs_setName(weld->element, name);
     mjs_setString(weld->name1, name);
     weld->type = mjEQ_WELD;
     weld->objtype = mjOBJ_BODY;
@@ -1175,20 +1175,10 @@ void SimulateXr::_add_controller_geom(mjvScene *scn,
 
   // Add BOX
   // default geom
-  g->type = mjGEOM_BOX;
-  g->dataid = -1;
+  mjv_initGeom(g, mjGEOM_BOX, nullptr, nullptr, nullptr, nullptr);
   g->objtype = mjOBJ_UNKNOWN;
   g->objid = -1;
   g->category = mjCAT_DECOR;
-  //g->texid = -1;
-  //g->texuniform = 0;
-  //g->texrepeat[0] = 1;
-  //g->texrepeat[1] = 1;
-  g->emission = 0;
-  g->specular = 0.5;
-  g->shininess = 0.5;
-  g->reflectance = 0;
-  g->label[0] = 0;
 
   // size
   g->size[0] = 0.02f / scn->scale;
@@ -1207,16 +1197,10 @@ void SimulateXr::_add_controller_geom(mjvScene *scn,
   // Add Line
   g++;
   // default geom
-  g->type = mjGEOM_LINE;
-  g->dataid = -1;
+  mjv_initGeom(g, mjGEOM_LINE, nullptr, nullptr, nullptr, nullptr);
   g->objtype = mjOBJ_UNKNOWN;
   g->objid = -1;
   g->category = mjCAT_DECOR;
-  g->emission = 0;
-  g->specular = 0.5;
-  g->shininess = 0.5;
-  g->reflectance = 0;
-  g->label[0] = 0;
 
   // size
   g->size[0] = 3;  // linewidth
@@ -1295,7 +1279,7 @@ void SimulateXr::_perform_controller_action(mjModel *m, mjData *d,
 
       // ray_pos and ray are already expressed in model coordinates
       mjtNum geomdist = mj_ray(m, d, ctl.ray_pos, ctl.ray, vopt->geomgroup,
-                               vopt->flags[mjVIS_STATIC], -1, geomid);
+                               vopt->flags[mjVIS_STATIC], -1, geomid, nullptr);
 
       // TODO add skins and flexes? see mjv_select source
 
@@ -1444,6 +1428,7 @@ void SimulateXr::_apply_mocap_weld(mjModel *m, mjData *d,
     mju_copy3(eq_data, m->body_ipos + 3 * pert.select);
     mju_zero3(eq_data + 3);
     mju_negQuat(eq_data + 6, m->body_iquat + 4 * pert.select);
+    eq_data[11] = 0;  // pose is given, mj_setConst should not recompute it
 
     m->eq_obj2id[ctl.weld_id] = pert.select;
     d->eq_active[ctl.weld_id] = 1;

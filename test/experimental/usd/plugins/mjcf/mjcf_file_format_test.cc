@@ -12,19 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
+#include <numbers>
 #include <string>
 #include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
-#include "src/experimental/usd/mjcPhysics/actuatorAPI.h"
-#include "src/experimental/usd/mjcPhysics/collisionAPI.h"
-#include "src/experimental/usd/mjcPhysics/meshCollisionAPI.h"
-#include "src/experimental/usd/mjcPhysics/sceneAPI.h"
-#include "src/experimental/usd/mjcPhysics/siteAPI.h"
-#include "src/experimental/usd/mjcPhysics/tokens.h"
+#include <mujoco/experimental/usd/mjcPhysics/actuator.h>
+#include <mujoco/experimental/usd/mjcPhysics/collisionAPI.h>
+#include <mujoco/experimental/usd/mjcPhysics/imageableAPI.h>
+#include <mujoco/experimental/usd/mjcPhysics/jointAPI.h>
+#include <mujoco/experimental/usd/mjcPhysics/meshCollisionAPI.h>
+#include <mujoco/experimental/usd/mjcPhysics/sceneAPI.h>
+#include <mujoco/experimental/usd/mjcPhysics/siteAPI.h>
+#include <mujoco/experimental/usd/mjcPhysics/tokens.h>
+#include "src/experimental/usd/plugins/mjcf/utils.h"
 #include "test/experimental/usd/test_utils.h"
 #include "test/fixture.h"
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/quatd.h>
+#include <pxr/base/gf/quatf.h>
+#include <pxr/base/gf/rotation.h>
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
@@ -38,13 +47,19 @@
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/declareHandles.h>
 #include <pxr/usd/sdf/fileFormat.h>
+#include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/sdf/path.h>
+#include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/schema.h>
+#include <pxr/usd/sdf/types.h>
 #include <pxr/usd/usd/common.h>
 #include <pxr/usd/usd/modelAPI.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/primRange.h>  // IWYU pragma: keep, used for TraverseAll
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usd/timeCode.h>
+#include <pxr/usd/usd/tokens.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/capsule.h>
 #include <pxr/usd/usdGeom/cube.h>
 #include <pxr/usd/usdGeom/cylinder.h>
@@ -54,10 +69,15 @@
 #include <pxr/usd/usdGeom/primvarsAPI.h>
 #include <pxr/usd/usdGeom/sphere.h>
 #include <pxr/usd/usdGeom/tokens.h>
+#include <pxr/usd/usdGeom/xformCache.h>
 #include <pxr/usd/usdPhysics/articulationRootAPI.h>
 #include <pxr/usd/usdPhysics/collisionAPI.h>
+#include <pxr/usd/usdPhysics/fixedJoint.h>
+#include <pxr/usd/usdPhysics/joint.h>
 #include <pxr/usd/usdPhysics/massAPI.h>
 #include <pxr/usd/usdPhysics/meshCollisionAPI.h>
+#include <pxr/usd/usdPhysics/prismaticJoint.h>
+#include <pxr/usd/usdPhysics/revoluteJoint.h>
 #include <pxr/usd/usdPhysics/rigidBodyAPI.h>
 #include <pxr/usd/usdPhysics/scene.h>
 #include <pxr/usd/usdPhysics/tokens.h>
@@ -66,13 +86,15 @@ PXR_NAMESPACE_OPEN_SCOPE
 // clang-format off
 TF_DEFINE_PRIVATE_TOKENS(_tokens,
                          (st)
+                         ((newtonTimeStepsPerSecond, "newton:timeStepsPerSecond"))
+                         ((newtonMaxSolverIterations, "newton:maxSolverIterations"))
+                         ((newtonGravityEnabled, "newton:gravityEnabled"))
                          );
 // clang-format on
 PXR_NAMESPACE_CLOSE_SCOPE
 
 namespace mujoco {
 namespace usd {
-namespace {
 
 using pxr::MjcPhysicsSiteAPI;
 using pxr::MjcPhysicsTokens;
@@ -99,11 +121,41 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestClassAuthored) {
     </mujoco>
   )";
 
-  pxr::SdfLayerRefPtr layer = LoadLayer(kXml);
+  auto stage = OpenStage(kXml);
 
-  auto stage = pxr::UsdStage::Open(layer);
   EXPECT_PRIM_VALID(stage, "/__class__");
   EXPECT_PRIM_VALID(stage, "/__class__/test");
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestCameraClippingRangeInStageUnits) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="camera_test">
+      <statistic extent="2.5"/>
+      <visual>
+        <map znear="0.02" zfar="20"/>
+      </visual>
+      <worldbody>
+        <camera name="cam" pos="0 -1 0.5" fovy="90"/>
+        <geom type="sphere" size="0.1"/>
+      </worldbody>
+    </mujoco>
+  )";
+  auto stage = OpenStage(kXml);
+  auto camera = pxr::UsdGeomCamera::Get(stage, SdfPath("/camera_test/cam"));
+  ASSERT_TRUE(camera);
+
+  pxr::GfVec2f range;
+  ASSERT_TRUE(camera.GetClippingRangeAttr().Get(&range));
+  EXPECT_NEAR(range[0], 0.05f, 1e-6f);
+  EXPECT_NEAR(range[1], 50.0f, 1e-5f);
+
+  float focal_length, vertical_aperture, horizontal_aperture;
+  ASSERT_TRUE(camera.GetFocalLengthAttr().Get(&focal_length));
+  ASSERT_TRUE(camera.GetVerticalApertureAttr().Get(&vertical_aperture));
+  ASSERT_TRUE(camera.GetHorizontalApertureAttr().Get(&horizontal_aperture));
+  EXPECT_NEAR(focal_length, 5.0f, 1e-5f);
+  EXPECT_NEAR(vertical_aperture, 10.0f, 1e-5f);
+  EXPECT_NEAR(horizontal_aperture / vertical_aperture, 4.0f / 3.0f, 1e-6f);
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestBasicMeshSources) {
@@ -120,12 +172,54 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestBasicMeshSources) {
     </mujoco>
   )";
 
-  pxr::SdfLayerRefPtr layer = LoadLayer(kXml);
-
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kXml);
   EXPECT_PRIM_VALID(stage, "/mesh_test");
   EXPECT_PRIM_VALID(stage, "/mesh_test/test_body/tetrahedron");
   EXPECT_PRIM_VALID(stage, "/mesh_test/test_body/tetrahedron/Mesh");
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsMaterials) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="physics materials test">
+      <worldbody>
+        <body name="test_body">
+          <geom name="geom_with_friction" type="sphere" size="1"
+                friction="4 5 6" adhesion="0.05"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+  auto stage = OpenStage(kXml);
+  EXPECT_PRIM_VALID(
+      stage, "/physics_materials_test/PhysicsMaterials/geom_with_friction");
+  EXPECT_REL_HAS_TARGET(
+      stage,
+      "/physics_materials_test/test_body/geom_with_friction.material:binding",
+      "/physics_materials_test/PhysicsMaterials/geom_with_friction");
+  ExpectAttributeEqual(stage,
+                       "/physics_materials_test/PhysicsMaterials/"
+                       "geom_with_friction.physics:dynamicFriction",
+                       4.0f);
+  ExpectAttributeEqual(stage,
+                       "/physics_materials_test/PhysicsMaterials/"
+                       "geom_with_friction.newton:torsionalFriction",
+                       5.0f);
+  ExpectAttributeEqual(stage,
+                       "/physics_materials_test/PhysicsMaterials/"
+                       "geom_with_friction.newton:rollingFriction",
+                       6.0f);
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage,
+      "/physics_materials_test/PhysicsMaterials/"
+      "geom_with_friction.mjc:torsionalfriction");
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage,
+      "/physics_materials_test/PhysicsMaterials/"
+      "geom_with_friction.mjc:rollingfriction");
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage,
+      "/physics_materials_test/PhysicsMaterials/"
+      "geom_with_friction.newton:contactAdhesion");
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestMaterials) {
@@ -143,20 +237,122 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMaterials) {
       stage,
       "/mesh_test/Materials/material_red/PreviewSurface.inputs:diffuseColor",
       pxr::GfVec3f(0.8, 0, 0));
+  ExpectAttributeHasConnection(
+      stage, "/mesh_test/Materials/material_red.outputs:surface",
+      "/mesh_test/Materials/material_red/PreviewSurface.outputs:surface");
+  ExpectAttributeHasConnection(
+      stage, "/mesh_test/Materials/material_red.outputs:displacement",
+      "/mesh_test/Materials/material_red/PreviewSurface.outputs:displacement");
 
   EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_texture");
   EXPECT_PRIM_VALID(stage,
                     "/mesh_test/Materials/material_texture/PreviewSurface");
   EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_texture/uvmap");
-  EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_texture/texture");
+  EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_texture/diffuse");
   ExpectAttributeHasConnection(
       stage,
       "/mesh_test/Materials/material_texture/"
       "PreviewSurface.inputs:diffuseColor",
-      "/mesh_test/Materials/material_texture/texture.outputs:rgb");
+      "/mesh_test/Materials/material_texture/diffuse.outputs:rgb");
   ExpectAttributeEqual(
-      stage, "/mesh_test/Materials/material_texture/texture.inputs:file",
+      stage, "/mesh_test/Materials/material_texture/diffuse.inputs:file",
       pxr::SdfAssetPath("textures/cube.png"));
+
+  EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_metallic");
+  EXPECT_PRIM_VALID(stage,
+                    "/mesh_test/Materials/material_metallic/PreviewSurface");
+  ExpectAttributeEqual(
+      stage,
+      "/mesh_test/Materials/material_metallic/PreviewSurface.inputs:metallic",
+      0.6f);
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestMaterialLayers) {
+  const std::string xml_path = GetTestDataFilePath(kMaterialsPath);
+  auto stage = pxr::UsdStage::Open(xml_path);
+  EXPECT_THAT(stage, testing::NotNull());
+
+  EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_layered");
+  EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_layered/uvmap");
+  EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_layered/diffuse");
+
+  EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_layered/normal");
+  ExpectAttributeHasConnection(
+      stage,
+      "/mesh_test/Materials/material_layered/"
+      "PreviewSurface.inputs:normal",
+      "/mesh_test/Materials/material_layered/normal.outputs:rgb");
+  ExpectAttributeEqual(
+      stage, "/mesh_test/Materials/material_layered/normal.inputs:file",
+      pxr::SdfAssetPath("textures/normal.png"));
+
+  EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_layered/orm_packed");
+  ExpectAttributeHasConnection(
+      stage,
+      "/mesh_test/Materials/material_layered/"
+      "PreviewSurface.inputs:occlusion",
+      "/mesh_test/Materials/material_layered/orm_packed.outputs:r");
+  ExpectAttributeHasConnection(
+      stage,
+      "/mesh_test/Materials/material_layered/"
+      "PreviewSurface.inputs:roughness",
+      "/mesh_test/Materials/material_layered/orm_packed.outputs:g");
+  ExpectAttributeHasConnection(
+      stage,
+      "/mesh_test/Materials/material_layered/"
+      "PreviewSurface.inputs:metallic",
+      "/mesh_test/Materials/material_layered/orm_packed.outputs:b");
+  ExpectAttributeEqual(
+      stage, "/mesh_test/Materials/material_layered/orm_packed.inputs:file",
+      pxr::SdfAssetPath("textures/orm.png"));
+
+  EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_layered/emissive");
+  ExpectAttributeHasConnection(
+      stage,
+      "/mesh_test/Materials/material_layered/"
+      "PreviewSurface.inputs:emissiveColor",
+      "/mesh_test/Materials/material_layered/emissive.outputs:rgb");
+  ExpectAttributeEqual(
+      stage, "/mesh_test/Materials/material_layered/emissive.inputs:file",
+      pxr::SdfAssetPath("textures/emissive.png"));
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestMaterialPBRSeparate) {
+  const std::string xml_path = GetTestDataFilePath(kMaterialsPath);
+  auto stage = pxr::UsdStage::Open(xml_path);
+
+  EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_pbr_separate");
+  EXPECT_PRIM_VALID(stage, "/mesh_test/Materials/material_pbr_separate/uvmap");
+  EXPECT_PRIM_VALID(stage,
+                    "/mesh_test/Materials/material_pbr_separate/occlusion");
+  ExpectAttributeHasConnection(
+      stage,
+      "/mesh_test/Materials/material_pbr_separate/"
+      "PreviewSurface.inputs:occlusion",
+      "/mesh_test/Materials/material_pbr_separate/occlusion.outputs:rgb");
+  ExpectAttributeEqual(
+      stage, "/mesh_test/Materials/material_pbr_separate/occlusion.inputs:file",
+      pxr::SdfAssetPath("textures/occlusion.png"));
+  EXPECT_PRIM_VALID(stage,
+                    "/mesh_test/Materials/material_pbr_separate/roughness");
+  ExpectAttributeHasConnection(
+      stage,
+      "/mesh_test/Materials/material_pbr_separate/"
+      "PreviewSurface.inputs:roughness",
+      "/mesh_test/Materials/material_pbr_separate/roughness.outputs:rgb");
+  ExpectAttributeEqual(
+      stage, "/mesh_test/Materials/material_pbr_separate/roughness.inputs:file",
+      pxr::SdfAssetPath("textures/roughness.png"));
+  EXPECT_PRIM_VALID(stage,
+                    "/mesh_test/Materials/material_pbr_separate/metallic");
+  ExpectAttributeHasConnection(
+      stage,
+      "/mesh_test/Materials/material_pbr_separate/"
+      "PreviewSurface.inputs:metallic",
+      "/mesh_test/Materials/material_pbr_separate/metallic.outputs:rgb");
+  ExpectAttributeEqual(
+      stage, "/mesh_test/Materials/material_pbr_separate/metallic.inputs:file",
+      pxr::SdfAssetPath("textures/metallic.png"));
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestGeomRgba) {
@@ -171,8 +367,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestGeomRgba) {
     </mujoco>
   )";
 
-  pxr::SdfLayerRefPtr layer = LoadLayer(kXml);
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kXml);
 
   EXPECT_PRIM_VALID(stage, "/test/sphere_red");
   ExpectAttributeEqual(stage, "/test/sphere_red.primvars:displayColor",
@@ -206,6 +401,25 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestGeomRgba) {
                        pxr::VtArray<float>{0.9});
 }
 
+TEST_F(MjcfSdfFileFormatPluginTest, TestSiteRgba) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="test">
+      <worldbody>
+        <site type="sphere" name="sphere_red" size="1" rgba="1 0 0 1"/>
+      </worldbody>
+    </mujoco>
+  )";
+
+  pxr::SdfLayerRefPtr layer = LoadLayer(kXml);
+  auto stage = pxr::UsdStage::Open(layer);
+
+  EXPECT_PRIM_VALID(stage, "/test/sphere_red");
+  ExpectAttributeEqual(stage, "/test/sphere_red.primvars:displayColor",
+                       pxr::VtArray<pxr::GfVec3f>{{1, 0, 0}});
+  EXPECT_ATTRIBUTE_HAS_NO_VALUE(stage,
+                                "/test/sphere_red.primvars:displayOpacity");
+}
+
 TEST_F(MjcfSdfFileFormatPluginTest, TestFaceVaryingMeshSourcesSimpleMjcfMesh) {
   static constexpr char kXml[] = R"(
     <mujoco model="mesh test">
@@ -225,9 +439,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestFaceVaryingMeshSourcesSimpleMjcfMesh) {
     </mujoco>
   )";
 
-  pxr::SdfLayerRefPtr layer = LoadLayer(kXml);
-
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kXml);
 
   auto mesh = pxr::UsdGeomMesh::Get(
       stage, SdfPath("/mesh_test/test_body/tetrahedron/Mesh"));
@@ -362,9 +574,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestBody) {
     </mujoco>
   )";
 
-  pxr::SdfLayerRefPtr layer = LoadLayer(kXml);
-
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kXml);
 
   EXPECT_PRIM_VALID(stage, "/body_test");
   EXPECT_PRIM_VALID(stage, "/body_test/test_body");
@@ -385,9 +595,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestBasicParenting) {
     </mujoco>
   )";
 
-  pxr::SdfLayerRefPtr layer = LoadLayer(kXml);
-
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kXml);
   EXPECT_PRIM_VALID(stage, "/test/root");
   EXPECT_PRIM_VALID(stage, "/test/root/root_body_1");
   EXPECT_PRIM_VALID(stage, "/test/root/root_body_2");
@@ -415,9 +623,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestJointsDoNotAffectParenting) {
     </mujoco>
   )";
 
-  pxr::SdfLayerRefPtr layer = LoadLayer(kXml);
-
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kXml);
   EXPECT_PRIM_VALID(stage, "/test/root");
   EXPECT_PRIM_VALID(stage, "/test/root/middle");
   EXPECT_PRIM_VALID(stage, "/test/root/middle/tet");
@@ -444,9 +650,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestKindAuthoring) {
     </mujoco>
   )";
 
-  pxr::SdfLayerRefPtr layer = LoadLayer(kXml);
-
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kXml);
   EXPECT_PRIM_KIND(stage, "/test", pxr::KindTokens->group);
   EXPECT_PRIM_KIND(stage, "/test/root", pxr::KindTokens->component);
   EXPECT_PRIM_KIND(stage, "/test/root/middle", pxr::KindTokens->subcomponent);
@@ -470,8 +674,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestAttributesMatchSchemaTypes) {
     </mujoco>
   )";
 
-  pxr::SdfLayerRefPtr layer = LoadLayer(kXml);
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kXml);
 
   for (const auto& prim : stage->TraverseAll()) {
     ExpectAllAuthoredAttributesMatchSchemaTypes(prim);
@@ -492,8 +695,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestGeomsPrims) {
     </mujoco>
   )";
 
-  pxr::SdfLayerRefPtr layer = LoadLayer(kXml);
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kXml);
 
   // Note that all sizes are multiplied by 2 because Mujoco uses half sizes.
 
@@ -506,8 +708,10 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestGeomsPrims) {
   EXPECT_PRIM_VALID(stage, "/test/box_geom");
   EXPECT_PRIM_IS_A(stage, "/test/box_geom", pxr::UsdGeomCube);
   // Box is a special case, it uses a UsdGeomCube and scales it with
-  // xformOp:scale. The radius is always set to 2.
+  // xformOp:scale. The radius is always set to 2 and the extent from -1 to 1.
   ExpectAttributeEqual(stage, "/test/box_geom.size", 2.0);
+  ExpectAttributeEqual(stage, "/test/box_geom.extent",
+                       pxr::VtArray<pxr::GfVec3f>({{-1, -1, -1}, {1, 1, 1}}));
   ExpectAttributeEqual(stage, "/test/box_geom.xformOp:scale",
                        pxr::GfVec3f(10.0, 20.0, 30.0));
   // Sphere
@@ -537,24 +741,29 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestGeomsPrims) {
 static const pxr::SdfPath kPhysicsScenePrimPath("/test/PhysicsScene");
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimTimestep) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option timestep="0.005"> </option>
     </mujoco>
-  )"));
+  )");
 
-  ExpectAttributeEqual(
-      stage,
-      kPhysicsScenePrimPath.AppendProperty(MjcPhysicsTokens->mjcOptionTimestep),
-      0.005);
+  // newton:timeStepsPerSecond = round(1/0.005) = 200
+  ExpectAttributeEqual(stage,
+                       kPhysicsScenePrimPath.AppendProperty(
+                           pxr::_tokens->newtonTimeStepsPerSecond),
+                       200);
+  // deprecated mjc:option:timestep should not be authored
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage, kPhysicsScenePrimPath.AppendProperty(
+                 MjcPhysicsTokens->mjcOptionTimestep));
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimCone) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option cone="elliptic"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(
       stage,
@@ -563,11 +772,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimCone) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimWind) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option wind="1 2 3"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(
       stage,
@@ -575,25 +784,12 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimWind) {
       pxr::GfVec3d(1, 2, 3));
 }
 
-TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimApirate) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
-    <mujoco model="test">
-      <option apirate="1.2"> </option>
-    </mujoco>
-  )"));
-
-  ExpectAttributeEqual(
-      stage,
-      kPhysicsScenePrimPath.AppendProperty(MjcPhysicsTokens->mjcOptionApirate),
-      1.2);
-}
-
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimImpratio) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option impratio="0.8"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(
       stage,
@@ -602,11 +798,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimImpratio) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimMagnetic) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option magnetic="1 2 3"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(
       stage,
@@ -615,11 +811,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimMagnetic) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimDensity) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option density="1.2"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(
       stage,
@@ -628,11 +824,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimDensity) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimViscosity) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option viscosity="0.8"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
@@ -641,11 +837,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimViscosity) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimO_margin) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option o_margin="0.001"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(
       stage,
@@ -654,11 +850,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimO_margin) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimO_solref) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option o_solref="0.1 0.2"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(
       stage,
@@ -667,11 +863,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimO_solref) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimO_solimp) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option o_solimp="0.1 0.2 0.3 0.4 0.5"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(
       stage,
@@ -680,11 +876,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimO_solimp) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimTolerance) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option tolerance="0.0012"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
@@ -693,11 +889,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimTolerance) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimLSTolerance) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option ls_tolerance="0.0034"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
@@ -706,11 +902,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimLSTolerance) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimNoslipTolerance) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option noslip_tolerance="0.0056"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
@@ -719,11 +915,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimNoslipTolerance) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimCCDTolerance) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option ccd_tolerance="0.0078"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
@@ -731,12 +927,25 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimCCDTolerance) {
                        0.0078);
 }
 
+TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimSleepTolerance) {
+  auto stage = OpenStage(R"(
+    <mujoco model="test">
+      <option sleep_tolerance="0.0091"> </option>
+    </mujoco>
+  )");
+
+  ExpectAttributeEqual(stage,
+                       kPhysicsScenePrimPath.AppendProperty(
+                           MjcPhysicsTokens->mjcOptionSleep_tolerance),
+                       0.0091);
+}
+
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimOFriction) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option o_friction="0.1 0.2 0.3 0.4 0.5"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
@@ -745,11 +954,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimOFriction) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimIntegrator) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option integrator="RK4"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
@@ -758,11 +967,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimIntegrator) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimJacobian) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option jacobian="sparse"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(
       stage,
@@ -771,11 +980,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimJacobian) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimSolver) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option solver="CG"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(
       stage,
@@ -784,24 +993,27 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimSolver) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimIterations) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option iterations="10"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
-                           MjcPhysicsTokens->mjcOptionIterations),
+                           pxr::_tokens->newtonMaxSolverIterations),
                        10);
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage, kPhysicsScenePrimPath.AppendProperty(
+                 MjcPhysicsTokens->mjcOptionIterations));
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimLSIterations) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option ls_iterations="20"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
@@ -810,11 +1022,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimLSIterations) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimNoslipIterations) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option noslip_iterations="30"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
@@ -823,11 +1035,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimNoslipIterations) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimCCDIterations) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option ccd_iterations="40"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
@@ -836,11 +1048,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimCCDIterations) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimSDFInitPoints) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option sdf_initpoints="50"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
@@ -849,11 +1061,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimSDFInitPoints) {
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimSDFIterations) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option sdf_iterations="60"> </option>
     </mujoco>
-  )"));
+  )");
 
   ExpectAttributeEqual(stage,
                        kPhysicsScenePrimPath.AppendProperty(
@@ -861,8 +1073,40 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimSDFIterations) {
                        60);
 }
 
+TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimGravity) {
+  auto stage = OpenStage(R"(
+    <mujoco model="test">
+      <option gravity="-123 0 0"> </option>
+    </mujoco>
+  )");
+
+  ExpectAttributeEqual(stage,
+                       kPhysicsScenePrimPath.AppendProperty(
+                           pxr::UsdPhysicsTokens->physicsGravityMagnitude),
+                       123.0f);
+  ExpectAttributeEqual(stage,
+                       kPhysicsScenePrimPath.AppendProperty(
+                           pxr::UsdPhysicsTokens->physicsGravityDirection),
+                       pxr::GfVec3f(-1.0f, 0.0f, 0.0f));
+
+  stage = OpenStage(R"(
+    <mujoco model="test">
+      <option gravity="2 3 6"> </option>
+    </mujoco>
+  )");
+
+  ExpectAttributeEqual(stage,
+                       kPhysicsScenePrimPath.AppendProperty(
+                           pxr::UsdPhysicsTokens->physicsGravityMagnitude),
+                       7.0f);
+  ExpectAttributeEqual(stage,
+                       kPhysicsScenePrimPath.AppendProperty(
+                           pxr::UsdPhysicsTokens->physicsGravityDirection),
+                       pxr::GfVec3f(0.2857143f, 0.42857143f, 0.85714287f));
+}
+
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimDisableFlags) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option>
         <flag
@@ -871,7 +1115,8 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimDisableFlags) {
           frictionloss="disable"
           limit="disable"
           contact="disable"
-          passive="disable"
+          spring="disable"
+          damper="disable"
           gravity="disable"
           clampctrl="disable"
           warmstart="disable"
@@ -883,10 +1128,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimDisableFlags) {
           nativeccd="disable"
           eulerdamp="disable"
           autoreset="disable"
+          island="disable"
         />
       </option>
     </mujoco>
-  )"));
+  )");
 
   const std::vector<pxr::TfToken> kFlags = {
       MjcPhysicsTokens->mjcFlagConstraint,
@@ -894,8 +1140,9 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimDisableFlags) {
       MjcPhysicsTokens->mjcFlagFrictionloss,
       MjcPhysicsTokens->mjcFlagLimit,
       MjcPhysicsTokens->mjcFlagContact,
-      MjcPhysicsTokens->mjcFlagPassive,
-      MjcPhysicsTokens->mjcFlagGravity,
+      MjcPhysicsTokens->mjcFlagSpring,
+      MjcPhysicsTokens->mjcFlagDamper,
+      // mjc:flag:gravity is deprecated, now exported as newton:gravityEnabled
       MjcPhysicsTokens->mjcFlagClampctrl,
       MjcPhysicsTokens->mjcFlagWarmstart,
       MjcPhysicsTokens->mjcFlagFilterparent,
@@ -906,15 +1153,20 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimDisableFlags) {
       MjcPhysicsTokens->mjcFlagNativeccd,
       MjcPhysicsTokens->mjcFlagEulerdamp,
       MjcPhysicsTokens->mjcFlagAutoreset,
+      MjcPhysicsTokens->mjcFlagIsland,
   };
   for (const auto& flag : kFlags) {
     ExpectAttributeEqual(stage, kPhysicsScenePrimPath.AppendProperty(flag),
                          false);
   }
+  ExpectAttributeEqual(
+      stage,
+      kPhysicsScenePrimPath.AppendProperty(pxr::_tokens->newtonGravityEnabled),
+      false);
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimEnableFlags) {
-  auto stage = pxr::UsdStage::Open(LoadLayer(R"(
+  auto stage = OpenStage(R"(
     <mujoco model="test">
       <option>
         <flag
@@ -923,11 +1175,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimEnableFlags) {
           fwdinv="enable"
           invdiscrete="enable"
           multiccd="enable"
-          island="enable"
+          sleep="enable"
         />
       </option>
     </mujoco>
-  )"));
+  )");
 
   // clang-format off
   const std::vector<pxr::TfToken> kFlags = {
@@ -936,7 +1188,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsScenePrimEnableFlags) {
       MjcPhysicsTokens->mjcFlagFwdinv,
       MjcPhysicsTokens->mjcFlagInvdiscrete,
       MjcPhysicsTokens->mjcFlagMulticcd,
-      MjcPhysicsTokens->mjcFlagIsland,
+      MjcPhysicsTokens->mjcFlagSleep,
   };
   // clang-format on
   for (const auto& flag : kFlags) {
@@ -950,10 +1202,10 @@ static constexpr char kSiteXml[] = R"(
       <worldbody>
         <site type="box" name="box_site"/>
         <body name="ball">
-          <site type="sphere" name="sphere_site"/>
-          <site type="capsule" name="capsule_site"/>
-          <site type="cylinder" name="cylinder_site"/>
-          <site type="ellipsoid" name="ellipsoid_site"/>
+          <site type="sphere" name="sphere_site" group="1"/>
+          <site type="capsule" name="capsule_site" group="2"/>
+          <site type="cylinder" name="cylinder_site" group="3"/>
+          <site type="ellipsoid" name="ellipsoid_site" group="4"/>
           <geom type="sphere" size="1 1 1"/>
         </body>
       </worldbody>
@@ -961,9 +1213,7 @@ static constexpr char kSiteXml[] = R"(
   )";
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestSitePrimsAuthored) {
-  pxr::SdfLayerRefPtr layer = LoadLayer(kSiteXml);
-
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kSiteXml);
   EXPECT_PRIM_VALID(stage, "/test/box_site");
   EXPECT_PRIM_IS_A(stage, "/test/box_site", pxr::UsdGeomCube);
   EXPECT_PRIM_API_APPLIED(stage, "/test/box_site", pxr::MjcPhysicsSiteAPI);
@@ -983,12 +1233,16 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestSitePrimsAuthored) {
   EXPECT_PRIM_IS_A(stage, "/test/ball/ellipsoid_site", pxr::UsdGeomSphere);
   EXPECT_PRIM_API_APPLIED(stage, "/test/ball/ellipsoid_site",
                           pxr::MjcPhysicsSiteAPI);
+
+  ExpectAttributeEqual(stage, "/test/box_site.mjc:group", 0);
+  ExpectAttributeEqual(stage, "/test/ball/sphere_site.mjc:group", 1);
+  ExpectAttributeEqual(stage, "/test/ball/capsule_site.mjc:group", 2);
+  ExpectAttributeEqual(stage, "/test/ball/cylinder_site.mjc:group", 3);
+  ExpectAttributeEqual(stage, "/test/ball/ellipsoid_site.mjc:group", 4);
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestSitePrimsPurpose) {
-  pxr::SdfLayerRefPtr layer = LoadLayer(kSiteXml);
-
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kSiteXml);
   EXPECT_PRIM_PURPOSE(stage, "/test/box_site", pxr::UsdGeomTokens->guide);
   EXPECT_PRIM_PURPOSE(stage, "/test/ball/sphere_site",
                       pxr::UsdGeomTokens->guide);
@@ -1000,25 +1254,42 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestSitePrimsPurpose) {
                       pxr::UsdGeomTokens->guide);
 }
 
-TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsToggleSdfFormatArg) {
-  std::string xml_path = GetTestDataFilePath(kMeshObjPath);
+TEST_F(MjcfSdfFileFormatPluginTest, TestArticulationRootAppliedOnce) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="physics_test">
+      <worldbody>
+        <body name="parent" pos="0 0 0">
+          <geom name="parent_geom" type="sphere" size="1"/>
+          <body name="child_1" pos="1 0 0">
+            <geom name="child_1_geom" type="sphere" size="1"/>
+          </body>
+          <body name="child_2" pos="2 0 0">
+            <geom name="child_2_geom" type="sphere" size="1"/>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
 
-  // Test that the default is no physics.
-  auto stage_no_physics = pxr::UsdStage::Open(xml_path);
-  EXPECT_THAT(stage_no_physics, testing::NotNull());
-  EXPECT_PRIM_VALID(stage_no_physics, "/mesh_test/test_body");
-  EXPECT_PRIM_API_NOT_APPLIED(stage_no_physics, "/mesh_test/test_body",
-                              pxr::UsdPhysicsRigidBodyAPI);
+  pxr::SdfLayerRefPtr layer = LoadLayer(kXml);
+  ;
 
-  // Then test that the physics flag enables physics.
-  std::string xml_path_physics_flag =
-      xml_path + ":SDF_FORMAT_ARGS:usdMjcfToggleUsdPhysics=true";
-  auto stage_with_physics = pxr::UsdStage::Open(xml_path_physics_flag);
-  EXPECT_THAT(stage_with_physics, testing::NotNull());
+  // This test is particular in the sense that the authoring mistake, which is
+  // made on the SdfLayer level, would disappear when we access the COMPOSED
+  // stage because duplicates are removed. So we need to check the SdfLayer
+  // directly to see the problem.
+  auto primSpec = layer->GetPrimAtPath(pxr::SdfPath("/physics_test/parent"));
+  EXPECT_TRUE(primSpec);
 
-  EXPECT_PRIM_VALID(stage_with_physics, "/mesh_test/test_body");
-  EXPECT_PRIM_API_APPLIED(stage_with_physics, "/mesh_test/test_body",
-                          pxr::UsdPhysicsRigidBodyAPI);
+  pxr::VtValue apiSchemasValue = primSpec->GetInfo(pxr::UsdTokens->apiSchemas);
+  const pxr::SdfTokenListOp& listOp =
+      apiSchemasValue.UncheckedGet<pxr::SdfTokenListOp>();
+  const pxr::SdfTokenListOp::ItemVector& prependedItems =
+      listOp.GetPrependedItems();
+
+  int count = std::count(prependedItems.begin(), prependedItems.end(),
+                         pxr::UsdPhysicsTokens->PhysicsArticulationRootAPI);
+  EXPECT_EQ(count, 1);
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsRigidBody) {
@@ -1031,14 +1302,14 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsRigidBody) {
             <geom name="test_geom_2" type="sphere" size="1"/>
           </body>
         </body>
+        <body name="test_body_3" pos="0 0 0">
+          <geom name="test_geom_3" type="sphere" size="1"/>
+        </body>
       </worldbody>
     </mujoco>
   )";
 
-  pxr::SdfFileFormat::FileFormatArguments args;
-  args["usdMjcfToggleUsdPhysics"] = "true";
-  pxr::SdfLayerRefPtr layer = LoadLayer(kXml, args);
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kXml);
 
   EXPECT_THAT(stage, testing::NotNull());
   EXPECT_PRIM_VALID(stage, "/physics_test");
@@ -1047,12 +1318,22 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsRigidBody) {
 
   EXPECT_PRIM_API_APPLIED(stage, "/physics_test/test_body",
                           pxr::UsdPhysicsRigidBodyAPI);
-  EXPECT_PRIM_API_APPLIED(stage, "/physics_test/test_body",
-                          pxr::UsdPhysicsArticulationRootAPI);
   EXPECT_PRIM_API_APPLIED(stage, "/physics_test/test_body/test_body_2",
                           pxr::UsdPhysicsRigidBodyAPI);
+  EXPECT_PRIM_API_APPLIED(stage, "/physics_test/test_body_3",
+                          pxr::UsdPhysicsRigidBodyAPI);
 
-  // Only the root body should have the articulation API applied.
+  // Articulation root is applied to the children of the world body.
+  EXPECT_PRIM_API_APPLIED(stage, "/physics_test/test_body",
+                          pxr::UsdPhysicsArticulationRootAPI);
+  // test_body_3 is a child of the world but has no children so should not be
+  // an articulation root.
+  EXPECT_PRIM_API_NOT_APPLIED(stage, "/physics_test/test_body_3",
+                              pxr::UsdPhysicsArticulationRootAPI);
+
+  // Articulation root is not applied to other bodies or world body.
+  EXPECT_PRIM_API_NOT_APPLIED(stage, "/physics_test",
+                              pxr::UsdPhysicsArticulationRootAPI);
   EXPECT_PRIM_API_NOT_APPLIED(stage, "/physics_test/test_body/test_body_2",
                               pxr::UsdPhysicsArticulationRootAPI);
 
@@ -1103,10 +1384,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsColliders) {
     </mujoco>
   )";
 
-  pxr::SdfFileFormat::FileFormatArguments args;
-  args["usdMjcfToggleUsdPhysics"] = "true";
-  pxr::SdfLayerRefPtr layer = LoadLayer(kXml, args);
-  auto stage = pxr::UsdStage::Open(layer);
+  auto stage = OpenStage(kXml);
 
   EXPECT_THAT(stage, testing::NotNull());
   EXPECT_PRIM_VALID(stage, "/test");
@@ -1218,19 +1496,72 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsColliders) {
                        pxr::UsdPhysicsTokens->convexHull);
 }
 
+TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsImageableAPI) {
+  static constexpr char xml[] = R"(
+  <mujoco model="test">
+    <asset>
+      <mesh name="tetrahedron" vertex="0 0 0  1 0 0  0 1 0  0 0 1"/>
+    </asset>
+    <worldbody>
+      <body name="body">
+        <geom
+          name="mesh"
+          type="mesh"
+          mesh="tetrahedron"
+          group="4"
+          contype="0"
+          conaffinity="0"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  auto stage = OpenStage(xml);
+
+  EXPECT_PRIM_API_APPLIED(stage, "/test/body/mesh/Mesh",
+                          pxr::MjcPhysicsImageableAPI);
+  ExpectAttributeEqual(stage, "/test/body/mesh/Mesh.mjc:group", 4);
+}
+
 TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsCollisionAPI) {
   static constexpr char xml[] = R"(
   <mujoco model="test">
     <worldbody>
       <body name="body">
-        <geom name="box" type="box" size=".05 .05 .05" mass="0.1" shellinertia="true"/>
+        <geom
+          name="box"
+          type="box"
+          size=".05 .05 .05"
+          mass="0.1"
+          group="4"
+          priority="2"
+          condim="4"
+          solref="0.1 0.2"
+          solimp="0.3 0.4 0.5 0.6 0.7"
+          margin="0.8"
+          gap="0.9"
+          shellinertia="true"/>
       </body>
     </worldbody>
   </mujoco>
   )";
-  auto stage = OpenStageWithPhysics(xml);
+  auto stage = OpenStage(xml);
 
-  ExpectAttributeEqual(stage, "/test/body/box.mjc:shellinertia", true);
+  ExpectAttributeEqual(stage, "/test/body/box.mjc:group", 4);
+  ExpectAttributeEqual(stage, "/test/body/box.mjc:priority", 2);
+  ExpectAttributeEqual(stage, "/test/body/box.mjc:condim", 4);
+  ExpectAttributeEqual(stage, "/test/body/box.mjc:solref",
+                       pxr::VtArray<double>({0.1, 0.2}));
+  ExpectAttributeEqual(stage, "/test/body/box.mjc:solimp",
+                       pxr::VtArray<double>({0.3, 0.4, 0.5, 0.6, 0.7}));
+  // margin and gap are now exported as Newton attributes
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(stage, "/test/body/box.mjc:margin");
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(stage, "/test/body/box.mjc:gap");
+  ExpectAttributeEqual(stage, "/test/body/box.newton:contactMargin", 0.8f);
+  ExpectAttributeEqual(stage, "/test/body/box.newton:contactGap", 0.9f);
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(stage,
+                                         "/test/body/box.mjc:shellinertia");
+  ExpectAttributeEqual(stage, "/test/body/box.newton:massModel",
+                       pxr::TfToken("shell"));
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsMeshCollisionAPI) {
@@ -1241,6 +1572,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsMeshCollisionAPI) {
       <mesh name="tet_exact" inertia="exact" vertex="0 0 0  1 0 0  0 1 0  0 0 1"/>
       <mesh name="tet_convex" inertia="convex" vertex="0 0 0  1 0 0  0 1 0  0 0 1"/>
       <mesh name="tet_shell" inertia="shell" vertex="0 0 0  1 0 0  0 1 0  0 0 1"/>
+      <mesh name="tet_max_vert" inertia="shell" maxhullvert="12" vertex="0 0 0  1 0 0  0 1 0  0 0 1"/>
     </asset>
     <worldbody>
       <body name="body">
@@ -1248,11 +1580,12 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsMeshCollisionAPI) {
         <geom name="tet_exact" type="mesh" mesh="tet_exact"/>
         <geom name="tet_convex" type="mesh" mesh="tet_convex"/>
         <geom name="tet_shell" type="mesh" mesh="tet_shell"/>
+        <geom name="tet_max_vert" type="mesh" mesh="tet_max_vert"/>
       </body>
     </worldbody>
   </mujoco>
   )";
-  auto stage = OpenStageWithPhysics(xml);
+  auto stage = OpenStage(xml);
 
   ExpectAttributeEqual(stage, "/test/body/tet_legacy/Mesh.mjc:inertia",
                        MjcPhysicsTokens->legacy);
@@ -1262,6 +1595,11 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsMeshCollisionAPI) {
                        MjcPhysicsTokens->convex);
   ExpectAttributeEqual(stage, "/test/body/tet_shell/Mesh.mjc:inertia",
                        MjcPhysicsTokens->shell);
+  // mjc:maxhullvert deprecated, newton:maxHullVertices used instead
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage, "/test/body/tet_max_vert/Mesh.mjc:maxhullvert");
+  ExpectAttributeEqual(
+      stage, "/test/body/tet_max_vert/Mesh.newton:maxHullVertices", 12);
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestMassAPIApplied) {
@@ -1270,17 +1608,71 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMassAPIApplied) {
     <worldbody>
       <body name="body">
         <geom name="box" type="box" size=".05 .05 .05" mass="0.1"/>
+        <geom
+          name="massless_collider"
+          type="box"
+          size=".05 .05 .05"
+          mass="0"/>
+        <geom
+          name="zero_density_collider"
+          type="box"
+          size=".05 .05 .05"
+          density="0"/>
+        <geom
+          name="visual"
+          type="box"
+          size=".05 .05 .05"
+          mass="0.2"
+          contype="0"
+          conaffinity="0"/>
+        <geom
+          name="massless_visual"
+          type="box"
+          size=".05 .05 .05"
+          mass="0"
+          contype="0"
+          conaffinity="0"/>
+        <geom
+          name="zero_density_visual"
+          type="box"
+          size=".05 .05 .05"
+          density="0"
+          contype="0"
+          conaffinity="0"/>
       </body>
     </worldbody>
   </mujoco>
   )";
-  auto stage = OpenStageWithPhysics(xml);
+  auto stage = OpenStage(xml);
 
   EXPECT_PRIM_VALID(stage, "/test/body");
   EXPECT_PRIM_VALID(stage, "/test/body/box");
+  EXPECT_PRIM_VALID(stage, "/test/body/massless_collider");
+  EXPECT_PRIM_VALID(stage, "/test/body/zero_density_collider");
+  EXPECT_PRIM_VALID(stage, "/test/body/visual");
+  EXPECT_PRIM_VALID(stage, "/test/body/massless_visual");
+  EXPECT_PRIM_VALID(stage, "/test/body/zero_density_visual");
   EXPECT_PRIM_API_APPLIED(stage, "/test/body/box", pxr::UsdPhysicsMassAPI);
+  EXPECT_PRIM_API_APPLIED(stage, "/test/body/massless_collider",
+                          pxr::UsdPhysicsMassAPI);
+  EXPECT_PRIM_API_APPLIED(stage, "/test/body/zero_density_collider",
+                          pxr::UsdPhysicsMassAPI);
+  EXPECT_PRIM_API_APPLIED(stage, "/test/body/visual", pxr::UsdPhysicsMassAPI);
+  EXPECT_PRIM_API_APPLIED(stage, "/test/body/massless_visual",
+                          pxr::UsdPhysicsMassAPI);
+  EXPECT_PRIM_API_APPLIED(stage, "/test/body/zero_density_visual",
+                          pxr::UsdPhysicsMassAPI);
   EXPECT_PRIM_API_NOT_APPLIED(stage, "/test/body", pxr::UsdPhysicsMassAPI);
   ExpectAttributeEqual(stage, "/test/body/box.physics:mass", 0.1f);
+  ExpectAttributeEqual(stage, "/test/body/massless_collider.physics:density",
+                       0.0f);
+  ExpectAttributeEqual(
+      stage, "/test/body/zero_density_collider.physics:density", 0.0f);
+  ExpectAttributeEqual(stage, "/test/body/visual.physics:mass", 0.2f);
+  ExpectAttributeEqual(stage, "/test/body/massless_visual.physics:density",
+                       0.0f);
+  ExpectAttributeEqual(stage, "/test/body/zero_density_visual.physics:density",
+                       0.0f);
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestMassAPIAppliedToBody) {
@@ -1294,7 +1686,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMassAPIAppliedToBody) {
     </worldbody>
   </mujoco>
   )";
-  auto stage = OpenStageWithPhysics(xml);
+  auto stage = OpenStage(xml);
 
   EXPECT_PRIM_VALID(stage, "/test/body");
   EXPECT_PRIM_VALID(stage, "/test/body/box");
@@ -1317,12 +1709,12 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMassAPIDensity) {
     </worldbody>
   </mujoco>
   )";
-  auto stage = OpenStageWithPhysics(xml);
+  auto stage = OpenStage(xml);
 
   ExpectAttributeEqual(stage, "/test/body/box.physics:density", 1234.0f);
 }
 
-TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsActuatorGeneral) {
+TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsActuator) {
   static constexpr char xml[] = R"(
   <mujoco model="test">
     <worldbody>
@@ -1335,6 +1727,7 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsActuatorGeneral) {
     <actuator>
       <general
         name="general"
+        group="123"
         site="site"
         refsite="ref"
         ctrllimited="true"
@@ -1357,40 +1750,103 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsActuatorGeneral) {
     </actuator>
   </mujoco>
   )";
-  auto stage = OpenStageWithPhysics(xml);
+  auto stage = OpenStage(xml);
 
-  EXPECT_PRIM_API_APPLIED(stage, "/test/body/site", pxr::MjcPhysicsActuatorAPI);
-  EXPECT_REL_HAS_TARGET(stage, "/test/body/site.mjc:refSite", "/test/body/ref");
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:ctrlLimited",
+  EXPECT_PRIM_VALID(stage, "/test/Actuators/general");
+  EXPECT_PRIM_IS_A(stage, "/test/Actuators/general", pxr::MjcPhysicsActuator);
+  EXPECT_REL_HAS_TARGET(stage, "/test/Actuators/general.mjc:target",
+                        "/test/body/site");
+  EXPECT_REL_HAS_TARGET(stage, "/test/Actuators/general.mjc:refSite",
+                        "/test/body/ref");
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:group", 123);
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:ctrlLimited",
                        pxr::MjcPhysicsTokens->true_);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:ctrlRange:min", 0.0);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:ctrlRange:max", 1.0);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:forceLimited",
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:ctrlRange:min", 0.0);
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:ctrlRange:max", 1.0);
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:forceLimited",
                        pxr::MjcPhysicsTokens->true_);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:forceRange:min", 2.0);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:forceRange:max", 3.0);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:actLimited",
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:forceRange:min",
+                       2.0);
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:forceRange:max",
+                       3.0);
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:actLimited",
                        pxr::MjcPhysicsTokens->false_);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:actRange:min", 4.0);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:actRange:max", 5.0);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:lengthRange:min", 6.0);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:lengthRange:max", 7.0);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:actDim", 1);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:dynType",
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:actRange:min", 4.0);
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:actRange:max", 5.0);
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:lengthRange:min",
+                       6.0);
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:lengthRange:max",
+                       7.0);
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:actDim", 1);
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:dynType",
                        MjcPhysicsTokens->filter);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:gainType",
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:gainType",
                        MjcPhysicsTokens->user);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:biasType",
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:biasType",
                        MjcPhysicsTokens->user);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:actEarly", true);
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:gear",
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:actEarly", true);
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:gear",
                        pxr::VtDoubleArray{{1, 2, 3, 4, 5, 6}});
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:dynPrm",
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:dynPrm",
                        pxr::VtDoubleArray{{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}});
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:gainPrm",
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:gainPrm",
                        pxr::VtDoubleArray{{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}});
-  ExpectAttributeEqual(stage, "/test/body/site.mjc:biasPrm",
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:biasPrm",
                        pxr::VtDoubleArray{{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}});
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsPositionActuator) {
+  static constexpr char xml[] = R"(
+  <mujoco model="test">
+    <worldbody>
+      <body name="body">
+        <geom name="box" type="box" size=".05 .05 .05" density="1234"/>
+        <joint name="hinge" range="12 34"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <position
+        name="position"
+        joint="hinge"
+        inheritrange="1"
+      />
+    </actuator>
+  </mujoco>
+  )";
+  auto stage = OpenStage(xml);
+
+  EXPECT_PRIM_VALID(stage, "/test/Actuators/position");
+  EXPECT_PRIM_IS_A(stage, "/test/Actuators/position", pxr::MjcPhysicsActuator);
+  EXPECT_REL_HAS_TARGET(stage, "/test/Actuators/position.mjc:target",
+                        "/test/body/hinge");
+  ExpectAttributeEqual(stage, "/test/Actuators/position.mjc:inheritRange", 1.0);
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsJointActuator) {
+  static constexpr char xml[] = R"(
+  <mujoco model="test">
+    <worldbody>
+      <body name="axle">
+        <body name="rod">
+          <joint name="rod_hinge" type="hinge"/>
+          <geom name="box" type="box" size=".05 .05 .05" density="1234"/>
+        </body>
+      </body>
+    </worldbody>
+    <actuator>
+      <general
+        name="general"
+        joint="rod_hinge"
+      />
+    </actuator>
+  </mujoco>
+  )";
+  auto stage = OpenStage(xml);
+
+  EXPECT_PRIM_VALID(stage, "/test/Actuators/general");
+  EXPECT_PRIM_IS_A(stage, "/test/Actuators/general", pxr::MjcPhysicsActuator);
+  EXPECT_REL_HAS_TARGET(stage, "/test/Actuators/general.mjc:target",
+                        "/test/axle/rod/rod_hinge");
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsBodyActuator) {
@@ -1409,9 +1865,12 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsBodyActuator) {
     </actuator>
   </mujoco>
   )";
-  auto stage = OpenStageWithPhysics(xml);
+  auto stage = OpenStage(xml);
 
-  EXPECT_PRIM_API_APPLIED(stage, "/test/body", pxr::MjcPhysicsActuatorAPI);
+  EXPECT_PRIM_VALID(stage, "/test/Actuators/general");
+  EXPECT_PRIM_IS_A(stage, "/test/Actuators/general", pxr::MjcPhysicsActuator);
+  EXPECT_REL_HAS_TARGET(stage, "/test/Actuators/general.mjc:target",
+                        "/test/body");
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsSliderCrankActuator) {
@@ -1434,15 +1893,771 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsSliderCrankActuator) {
     </actuator>
   </mujoco>
   )";
-  auto stage = OpenStageWithPhysics(xml);
+  auto stage = OpenStage(xml);
 
-  EXPECT_PRIM_API_APPLIED(stage, "/test/body/crank",
-                          pxr::MjcPhysicsActuatorAPI);
-  EXPECT_REL_HAS_TARGET(stage, "/test/body/crank.mjc:sliderSite",
+  EXPECT_PRIM_VALID(stage, "/test/Actuators/general");
+  EXPECT_PRIM_IS_A(stage, "/test/Actuators/general", pxr::MjcPhysicsActuator);
+  EXPECT_REL_HAS_TARGET(stage, "/test/Actuators/general.mjc:target",
+                        "/test/body/crank");
+  EXPECT_REL_HAS_TARGET(stage, "/test/Actuators/general.mjc:sliderSite",
                         "/test/body/slider");
-  ExpectAttributeEqual(stage, "/test/body/crank.mjc:crankLength", 1.23);
+  ExpectAttributeEqual(stage, "/test/Actuators/general.mjc:crankLength", 1.23);
 }
 
-}  // namespace
+TEST_F(MjcfSdfFileFormatPluginTest, NewtonDampingUnits) {
+  for (const char* angle : {"degree", "radian"}) {
+    for (const char* type : {"hinge", "slide"}) {
+      SCOPED_TRACE(angle);
+      SCOPED_TRACE(type);
+      const std::string xml =
+          std::string("<mujoco model='test'><compiler angle='") + angle +
+          "'/><worldbody><body name='body'><joint name='joint' type='" + type +
+          "' damping='0.7'/><geom type='sphere' size='1'/></body>"
+          "</worldbody></mujoco>";
+      auto stage = OpenStage(xml);
+      const float expected =
+          std::string(type) == "hinge" ? 0.7 * std::numbers::pi / 180.0 : 0.7;
+      ExpectAttributeEqual(stage, "/test/body/joint.newton:damping", expected);
+      EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(stage,
+                                             "/test/body/joint.mjc:damping");
+    }
+  }
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsJointAPI) {
+  static constexpr char xml[] = R"(
+  <mujoco model="test">
+    <worldbody>
+      <body name="parent">
+        <body name="child">
+          <joint name="my_joint" type="hinge"
+            group="4"
+            springdamper="1 2"
+            solreflimit="0.1 0.2"
+            solimplimit="0.3 0.4 0.5 0.6 0.7"
+            solreffriction="0.8 0.9"
+            solimpfriction="1.0 1.1 1.2 1.3 1.4"
+            stiffness="1.5"
+            actuatorfrcrange="-1.6 1.7"
+            actuatorfrclimited="true"
+            actuatorgravcomp="true"
+            margin="1.8"
+            ref="1.9"
+            springref="2.0"
+            armature="2.1"
+            damping="2.2"
+            frictionloss="2.3"
+          />
+          <geom type="sphere" size="1"/>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  auto stage = OpenStage(xml);
+
+  const SdfPath joint_path("/test/parent/child/my_joint");
+  EXPECT_PRIM_API_APPLIED(stage, joint_path, pxr::MjcPhysicsJointAPI);
+
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.mjc:group", 4);
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.mjc:springdamper",
+                       pxr::VtArray<double>({1, 2}));
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.mjc:solreflimit",
+                       pxr::VtArray<double>({0.1, 0.2}));
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.mjc:solimplimit",
+                       pxr::VtArray<double>({0.3, 0.4, 0.5, 0.6, 0.7}));
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.mjc:solreffriction",
+                       pxr::VtArray<double>({0.8, 0.9}));
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.mjc:solimpfriction",
+                       pxr::VtArray<double>({1.0, 1.1, 1.2, 1.3, 1.4}));
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.mjc:stiffness", 1.5);
+  ExpectAttributeEqual(
+      stage, "/test/parent/child/my_joint.mjc:actuatorfrcrange:min", -1.6);
+  ExpectAttributeEqual(
+      stage, "/test/parent/child/my_joint.mjc:actuatorfrcrange:max", 1.7);
+  ExpectAttributeEqual(stage,
+                       "/test/parent/child/my_joint.mjc:actuatorfrclimited",
+                       MjcPhysicsTokens->true_);
+  ExpectAttributeEqual(
+      stage, "/test/parent/child/my_joint.mjc:actuatorgravcomp", true);
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.mjc:margin", 1.8);
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.mjc:ref", 1.9);
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.mjc:springref", 2.0);
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage, "/test/parent/child/my_joint.mjc:armature");
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage, "/test/parent/child/my_joint.mjc:damping");
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage, "/test/parent/child/my_joint.mjc:frictionloss");
+
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.newton:armature",
+                       2.1f);
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.newton:damping",
+                       static_cast<float>(2.2 * std::numbers::pi / 180.0));
+  ExpectAttributeEqual(stage, "/test/parent/child/my_joint.newton:friction",
+                       2.3f);
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsFloatingAndFixedBaseBody) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="test">
+      <worldbody>
+        <body name="fixed_base">
+          <geom type="sphere" size="1"/>
+        </body>
+        <body name="floating_base">
+          <joint type="free"/>
+          <geom type="sphere" size="1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+
+  auto stage = OpenStage(kXml);
+  EXPECT_THAT(stage, testing::NotNull());
+
+  // Test that the fixed_base body has a UsdPhysicsJoint child connected to the
+  // worldbody.
+  EXPECT_PRIM_VALID(stage, "/test/fixed_base/FixedJoint");
+  auto joint = pxr::UsdPhysicsFixedJoint::Get(
+      stage, SdfPath("/test/fixed_base/FixedJoint"));
+  ASSERT_TRUE(joint);
+
+  // Initial joint to the worldbody does't set a body0 rel.
+  EXPECT_REL_TARGET_COUNT(stage, "/test/fixed_base/FixedJoint.physics:body0",
+                          0);
+  EXPECT_REL_HAS_TARGET(stage, "/test/fixed_base/FixedJoint.physics:body1",
+                        "/test/fixed_base");
+
+  // Test that the floating_base body has no UsdPhysicsJoint children.
+  auto floating_base = stage->GetPrimAtPath(SdfPath("/test/floating_base"));
+  ASSERT_TRUE(floating_base);
+  for (const auto& child : floating_base.GetChildren()) {
+    EXPECT_FALSE(child.IsA<pxr::UsdPhysicsJoint>());
+  }
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsFixedJoint) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="test">
+      <worldbody>
+        <body name="parent">
+          <geom type="sphere" size="1"/>
+          <body name="child" pos="1 0 0">
+            <geom type="sphere" size="1"/>
+            <body name="grandchild" pos="1 0 0">
+              <geom type="sphere" size="1"/>
+            </body>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+
+  auto stage = OpenStage(kXml);
+  EXPECT_THAT(stage, testing::NotNull());
+
+  EXPECT_PRIM_IS_A(stage, "/test/parent/FixedJoint", pxr::UsdPhysicsFixedJoint);
+  // Initial joint to the worldbody does't set a body0 rel.
+  EXPECT_REL_TARGET_COUNT(stage, "/test/parent/FixedJoint.physics:body0", 0);
+  EXPECT_REL_HAS_TARGET(stage, "/test/parent/FixedJoint.physics:body1",
+                        "/test/parent");
+
+  EXPECT_PRIM_IS_A(stage, "/test/parent/child/FixedJoint",
+                   pxr::UsdPhysicsFixedJoint);
+  EXPECT_REL_HAS_TARGET(stage, "/test/parent/child/FixedJoint.physics:body0",
+                        "/test/parent");
+  EXPECT_REL_HAS_TARGET(stage, "/test/parent/child/FixedJoint.physics:body1",
+                        "/test/parent/child");
+
+  EXPECT_PRIM_IS_A(stage, "/test/parent/child/grandchild/FixedJoint",
+                   pxr::UsdPhysicsFixedJoint);
+  EXPECT_REL_HAS_TARGET(
+      stage, "/test/parent/child/grandchild/FixedJoint.physics:body0",
+      "/test/parent/child");
+  EXPECT_REL_HAS_TARGET(
+      stage, "/test/parent/child/grandchild/FixedJoint.physics:body1",
+      "/test/parent/child/grandchild");
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsRevoluteJoint) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="test">
+      <worldbody>
+        <body name="parent">
+          <joint name="hinge_root"/>
+          <geom type="sphere" size="1"/>
+          <body name="child0" pos="1 0 0">
+            <joint name="hinge_normal" type="hinge" axis="0 0 1"/>
+            <geom type="sphere" size="1"/>
+          </body>
+          <body name="child1" pos="1 0 0">
+            <joint name="hinge_limited" type="hinge" axis="0 0 1" limited="true" range="-30 45"/>
+            <geom type="sphere" size="1"/>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+
+  auto stage = OpenStage(kXml);
+  EXPECT_THAT(stage, testing::NotNull());
+
+  // hinge_root doesn't set a type so it's the default: a revolute joint.
+  EXPECT_PRIM_IS_A(stage, "/test/parent/hinge_root",
+                   pxr::UsdPhysicsRevoluteJoint);
+  // Initial joint to the worldbody does't set a body0 rel.
+  EXPECT_REL_TARGET_COUNT(stage, "/test/parent/hinge_root.physics:body0", 0);
+  EXPECT_REL_HAS_TARGET(stage, "/test/parent/hinge_root.physics:body1",
+                        "/test/parent");
+
+  EXPECT_PRIM_IS_A(stage, "/test/parent/child0/hinge_normal",
+                   pxr::UsdPhysicsRevoluteJoint);
+  EXPECT_REL_HAS_TARGET(stage, "/test/parent/child0/hinge_normal.physics:body0",
+                        "/test/parent");
+  EXPECT_REL_HAS_TARGET(stage, "/test/parent/child0/hinge_normal.physics:body1",
+                        "/test/parent/child0");
+  ExpectAttributeEqual(stage, "/test/parent/child0/hinge_normal.physics:axis",
+                       pxr::UsdPhysicsTokens->z);
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage, "/test/parent/child0/hinge_normal.physics:lowerLimit");
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage, "/test/parent/child0/hinge_normal.physics:upperLimit");
+
+  EXPECT_PRIM_IS_A(stage, "/test/parent/child1/hinge_limited",
+                   pxr::UsdPhysicsRevoluteJoint);
+  EXPECT_REL_HAS_TARGET(
+      stage, "/test/parent/child1/hinge_limited.physics:body0", "/test/parent");
+  EXPECT_REL_HAS_TARGET(stage,
+                        "/test/parent/child1/hinge_limited.physics:body1",
+                        "/test/parent/child1");
+  ExpectAttributeEqual(stage, "/test/parent/child1/hinge_limited.physics:axis",
+                       pxr::UsdPhysicsTokens->z);
+  ExpectAttributeEqual(
+      stage, "/test/parent/child1/hinge_limited.physics:lowerLimit", -30.0f);
+  ExpectAttributeEqual(
+      stage, "/test/parent/child1/hinge_limited.physics:upperLimit", 45.0f);
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsPrismaticJoint) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="test">
+      <worldbody>
+        <body name="parent">
+          <joint name="slide_root" type="slide"/>
+          <geom type="sphere" size="1"/>
+          <body name="child0" pos="1 0 0">
+            <joint name="slide_normal" type="slide" axis="1 0 0"/>
+            <geom type="sphere" size="1"/>
+          </body>
+          <body name="child1" pos="1 0 0">
+            <joint name="slide_limited" type="slide" axis="1 0 0" limited="true" range="-2.5 2.5"/>
+            <geom type="sphere" size="1"/>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+
+  auto stage = OpenStage(kXml);
+  EXPECT_THAT(stage, testing::NotNull());
+
+  EXPECT_PRIM_IS_A(stage, "/test/parent/slide_root",
+                   pxr::UsdPhysicsPrismaticJoint);
+  // Initial joint to the worldbody does't set a body0 rel.
+  EXPECT_REL_TARGET_COUNT(stage, "/test/parent/slide_root.physics:body0", 0);
+  EXPECT_REL_HAS_TARGET(stage, "/test/parent/slide_root.physics:body1",
+                        "/test/parent");
+
+  EXPECT_PRIM_IS_A(stage, "/test/parent/child0/slide_normal",
+                   pxr::UsdPhysicsPrismaticJoint);
+  EXPECT_REL_HAS_TARGET(stage, "/test/parent/child0/slide_normal.physics:body0",
+                        "/test/parent");
+  EXPECT_REL_HAS_TARGET(stage, "/test/parent/child0/slide_normal.physics:body1",
+                        "/test/parent/child0");
+  ExpectAttributeEqual(stage, "/test/parent/child0/slide_normal.physics:axis",
+                       pxr::UsdPhysicsTokens->z);
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage, "/test/parent/child0/slide_normal.physics:lowerLimit");
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage, "/test/parent/child0/slide_normal.physics:upperLimit");
+
+  EXPECT_PRIM_IS_A(stage, "/test/parent/child1/slide_limited",
+                   pxr::UsdPhysicsPrismaticJoint);
+  EXPECT_REL_HAS_TARGET(
+      stage, "/test/parent/child1/slide_limited.physics:body0", "/test/parent");
+  EXPECT_REL_HAS_TARGET(stage,
+                        "/test/parent/child1/slide_limited.physics:body1",
+                        "/test/parent/child1");
+  ExpectAttributeEqual(stage, "/test/parent/child1/slide_limited.physics:axis",
+                       pxr::UsdPhysicsTokens->z);
+  ExpectAttributeEqual(
+      stage, "/test/parent/child1/slide_limited.physics:lowerLimit", -2.5f);
+  ExpectAttributeEqual(
+      stage, "/test/parent/child1/slide_limited.physics:upperLimit", 2.5f);
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestRadianAnglesAreConvertedToDegrees) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="test">
+      <compiler angle="radian"/>
+
+      <worldbody>
+        <body name="parent">
+          <joint name="hinge" type="hinge" axis="0 0 1" limited="true" range="-3.14159265359 0.78539816339"/>
+          <geom type="sphere" size="1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+
+  auto stage = OpenStage(kXml);
+  EXPECT_THAT(stage, testing::NotNull());
+
+  EXPECT_PRIM_VALID(stage, "/test/parent/hinge");
+  ExpectAttributeEqual(stage, "/test/parent/hinge.physics:lowerLimit", -180.0f);
+  ExpectAttributeEqual(stage, "/test/parent/hinge.physics:upperLimit", 45.0f);
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsJointFrames) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="test">
+      <worldbody>
+        <body name="parent" pos="0 1 0">
+          <body name="child0" pos="1 0 0">
+            <joint name="hinge" type="hinge" pos="0.1 0.2 0.3" axis="0 1 0"/>
+            <geom type="sphere" size="0.1"/>
+          </body>
+          <body name="child1" pos="2 3 4">
+            <joint name="slide" type="slide" pos="0.4 0.5 0.6" axis="-1 0 0"/>
+            <geom type="sphere" size="0.1"/>
+          </body>
+          <body name="child2" pos="5 6 7">
+            <joint name="slide_nonaxis" type="slide" pos="0.7 0.8 0.9" axis="1 1 1"/>
+            <geom type="sphere" size="0.1"/>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+
+  auto stage = OpenStage(kXml);
+  EXPECT_THAT(stage, testing::NotNull());
+
+  // Test the hinge joint.
+  EXPECT_PRIM_VALID(stage, "/test/parent/child0/hinge");
+  auto hinge_joint = pxr::UsdPhysicsRevoluteJoint::Get(
+      stage, SdfPath("/test/parent/child0/hinge"));
+  ASSERT_TRUE(hinge_joint);
+
+  ExpectAttributeEqual(stage, "/test/parent/child0/hinge.physics:localPos0",
+                       pxr::GfVec3f(1.1, 0.2, 0.3));
+
+  pxr::GfRotation hinge_rot;
+  hinge_rot.SetRotateInto({0, 0, 1}, {0, 1, 0});
+  pxr::GfQuatf expected_hinge_rot(hinge_rot.GetQuat());
+
+  pxr::GfQuatf hinge_local_rot0;
+  hinge_joint.GetLocalRot0Attr().Get(&hinge_local_rot0);
+  EXPECT_TRUE(AreQuatsSameRotation(expected_hinge_rot, hinge_local_rot0));
+
+  ExpectAttributeEqual(stage, "/test/parent/child0/hinge.physics:localPos1",
+                       pxr::GfVec3f(0.1, 0.2, 0.3));
+
+  pxr::GfQuatf hinge_local_rot1;
+  hinge_joint.GetLocalRot1Attr().Get(&hinge_local_rot1);
+  EXPECT_TRUE(AreQuatsSameRotation(expected_hinge_rot, hinge_local_rot1));
+
+  // Test the slide joint.
+  EXPECT_PRIM_VALID(stage, "/test/parent/child1/slide");
+  auto slide_joint = pxr::UsdPhysicsPrismaticJoint::Get(
+      stage, SdfPath("/test/parent/child1/slide"));
+  ASSERT_TRUE(slide_joint);
+
+  ExpectAttributeEqual(stage, "/test/parent/child1/slide.physics:localPos0",
+                       pxr::GfVec3f(2.4, 3.5, 4.6));
+
+  pxr::GfRotation slide_rot;
+  slide_rot.SetRotateInto({0, 0, 1}, {-1, 0, 0});
+  pxr::GfQuatf expected_slide_rot(slide_rot.GetQuat());
+
+  pxr::GfQuatf slide_local_rot0;
+  slide_joint.GetLocalRot0Attr().Get(&slide_local_rot0);
+  EXPECT_TRUE(AreQuatsSameRotation(expected_slide_rot, slide_local_rot0));
+
+  ExpectAttributeEqual(stage, "/test/parent/child1/slide.physics:localPos1",
+                       pxr::GfVec3f(0.4, 0.5, 0.6));
+
+  pxr::GfQuatf slide_local_rot1;
+  slide_joint.GetLocalRot1Attr().Get(&slide_local_rot1);
+  EXPECT_TRUE(AreQuatsSameRotation(expected_slide_rot, slide_local_rot1));
+
+  // Test the slide_nonaxis joint.
+  EXPECT_PRIM_VALID(stage, "/test/parent/child2/slide_nonaxis");
+  auto slide_nonaxis_joint = pxr::UsdPhysicsPrismaticJoint::Get(
+      stage, SdfPath("/test/parent/child2/slide_nonaxis"));
+  ASSERT_TRUE(slide_nonaxis_joint);
+
+  ExpectAttributeEqual(stage,
+                       "/test/parent/child2/slide_nonaxis.physics:localPos0",
+                       pxr::GfVec3f(5.7, 6.8, 7.9));
+
+  pxr::GfRotation slide_nonaxis_rot;
+  slide_nonaxis_rot.SetRotateInto({0, 0, 1}, {1, 1, 1});
+  pxr::GfQuatf expected_slide_nonaxis_rot(slide_nonaxis_rot.GetQuat());
+
+  pxr::GfQuatf slide_nonaxis_local_rot0;
+  slide_nonaxis_joint.GetLocalRot0Attr().Get(&slide_nonaxis_local_rot0);
+  EXPECT_TRUE(AreQuatsSameRotation(expected_slide_nonaxis_rot,
+                                   slide_nonaxis_local_rot0));
+
+  ExpectAttributeEqual(stage,
+                       "/test/parent/child2/slide_nonaxis.physics:localPos1",
+                       pxr::GfVec3f(0.7, 0.8, 0.9));
+
+  pxr::GfQuatf slide_nonaxis_local_rot1;
+  slide_nonaxis_joint.GetLocalRot1Attr().Get(&slide_nonaxis_local_rot1);
+  EXPECT_TRUE(AreQuatsSameRotation(expected_slide_nonaxis_rot,
+                                   slide_nonaxis_local_rot1));
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsUnsupportedJoint) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="test">
+      <worldbody>
+        <body name="parent">
+          <joint type="ball" name="ball_joint"/>
+          <geom type="sphere" size="1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+
+  auto stage = OpenStage(kXml);
+  EXPECT_THAT(stage, testing::NotNull());
+
+  EXPECT_PRIM_INVALID(stage, "/test/parent/ball_joint");
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsKeyframe) {
+  static constexpr char xml[] = R"(
+  <mujoco model="test">
+      <worldbody>
+        <frame name="frame"/>
+        <body name="body">
+          <joint/>
+          <geom size="0.1"/>
+        </body>
+      </worldbody>
+      <keyframe>
+        <key name="home" qpos="1"/>
+        <key time="1" qpos="2"/>
+        <key time="2" qpos="3"/>
+      </keyframe>
+    </mujoco>)";
+  auto stage = OpenStage(xml);
+
+  EXPECT_PRIM_VALID(stage, "/test/Keyframes/home");
+  EXPECT_PRIM_VALID(stage, "/test/Keyframes/Keyframe");
+  ExpectAttributeEqual(stage, "/test/Keyframes/home.mjc:qpos",
+                       pxr::VtDoubleArray({1}));
+
+  // Check time samples are correctly authored.
+  ExpectAttributeEqual(stage, "/test/Keyframes/Keyframe.mjc:qpos",
+                       pxr::VtDoubleArray({2}), pxr::UsdTimeCode(1.0));
+
+  ExpectAttributeEqual(stage, "/test/Keyframes/Keyframe.mjc:qpos",
+                       pxr::VtDoubleArray({3}), pxr::UsdTimeCode(2.0));
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestCompilerOptions) {
+  // settotalmass is deprecated
+  mock_warning_handler.ExpectWarnings("settotalmass");
+
+  static constexpr char xml[] = R"(
+<mujoco model="test">
+  <compiler
+    autolimits="true"
+    boundmass="1.2"
+    boundinertia="3.4"
+    settotalmass="5.6"
+    usethread="false"
+    balanceinertia="true"
+    angle="radian"
+    fitaabb="true"
+    fusestatic="true"
+    inertiafromgeom="true"
+    alignfree="true"
+    inertiagrouprange="1 6"
+    saveinertial="true"
+  />
+</mujoco>
+)";
+  auto stage = OpenStage(xml);
+
+  EXPECT_PRIM_VALID(stage, "/test/PhysicsScene");
+
+  ExpectAttributeEqual(stage, "/test/PhysicsScene.mjc:compiler:autoLimits",
+                       true);
+  ExpectAttributeEqual(stage, "/test/PhysicsScene.mjc:compiler:boundMass", 1.2);
+  ExpectAttributeEqual(stage, "/test/PhysicsScene.mjc:compiler:boundInertia",
+                       3.4);
+  ExpectAttributeEqual(stage, "/test/PhysicsScene.mjc:compiler:setTotalMass",
+                       5.6);
+  ExpectAttributeEqual(stage, "/test/PhysicsScene.mjc:compiler:useThread",
+                       false);
+  ExpectAttributeEqual(stage, "/test/PhysicsScene.mjc:compiler:balanceInertia",
+                       true);
+  ExpectAttributeEqual(stage, "/test/PhysicsScene.mjc:compiler:angle",
+                       MjcPhysicsTokens->radian);
+  ExpectAttributeEqual(stage, "/test/PhysicsScene.mjc:compiler:fitAABB", true);
+  ExpectAttributeEqual(stage, "/test/PhysicsScene.mjc:compiler:fuseStatic",
+                       true);
+  ExpectAttributeEqual(stage, "/test/PhysicsScene.mjc:compiler:inertiaFromGeom",
+                       MjcPhysicsTokens->true_);
+  ExpectAttributeEqual(stage, "/test/PhysicsScene.mjc:compiler:alignFree",
+                       true);
+  ExpectAttributeEqual(
+      stage, "/test/PhysicsScene.mjc:compiler:inertiaGroupRange:min", 1);
+  ExpectAttributeEqual(
+      stage, "/test/PhysicsScene.mjc:compiler:inertiaGroupRange:max", 6);
+  ExpectAttributeEqual(stage, "/test/PhysicsScene.mjc:compiler:saveInertial",
+                       true);
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, LightDirectionAndTransform) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="light_test">
+      <worldbody>
+        <light name="light_x" pos="1 2 3" dir="1 0 0"/>
+        <light name="light_y" pos="4 5 6" dir="0 1 0"/>
+        <light name="light_neg_z" pos="7 8 9" dir="0 0 -1"/>
+        <light name="light_pos_z" pos="-1 -2 -3" dir="0 0 1"/>
+      </worldbody>
+    </mujoco>
+  )";
+
+  auto stage = OpenStage(kXml);
+  ASSERT_THAT(stage, testing::NotNull());
+
+  struct LightExpectation {
+    const char* prim_path;
+    pxr::GfVec3d pos;
+    pxr::GfVec3d dir;
+  };
+  const LightExpectation kExpected[] = {
+      {"/light_test/light_x", {1, 2, 3}, {1, 0, 0}},
+      {"/light_test/light_y", {4, 5, 6}, {0, 1, 0}},
+      {"/light_test/light_neg_z", {7, 8, 9}, {0, 0, -1}},
+      {"/light_test/light_pos_z", {-1, -2, -3}, {0, 0, 1}},
+  };
+
+  pxr::UsdGeomXformCache xform_cache;
+  for (const auto& expected : kExpected) {
+    SCOPED_TRACE(expected.prim_path);
+    pxr::UsdPrim prim = stage->GetPrimAtPath(pxr::SdfPath(expected.prim_path));
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_FALSE(prim.HasAttribute(pxr::TfToken("xformOp:transform")));
+
+    auto translate_attr = prim.GetAttribute(pxr::TfToken("xformOp:translate"));
+    ASSERT_TRUE(translate_attr.IsValid());
+    pxr::GfVec3d trans;
+    ASSERT_TRUE(translate_attr.Get(&trans));
+    EXPECT_NEAR(trans[0], expected.pos[0], 1e-5);
+    EXPECT_NEAR(trans[1], expected.pos[1], 1e-5);
+    EXPECT_NEAR(trans[2], expected.pos[2], 1e-5);
+
+    auto orient_attr = prim.GetAttribute(pxr::TfToken("xformOp:orient"));
+    ASSERT_TRUE(orient_attr.IsValid());
+    pxr::GfQuatd orient;
+    ASSERT_TRUE(orient_attr.Get(&orient));
+    EXPECT_NEAR(orient.GetLength(), 1.0, 1e-6);
+
+    pxr::GfMatrix4d xf = xform_cache.GetLocalToWorldTransform(prim);
+    pxr::GfVec3d world_dir = xf.TransformDir(pxr::GfVec3d(0, 0, -1));
+    EXPECT_NEAR(world_dir[0], expected.dir[0], 1e-5);
+    EXPECT_NEAR(world_dir[1], expected.dir[1], 1e-5);
+    EXPECT_NEAR(world_dir[2], expected.dir[2], 1e-5);
+  }
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, BoxAndEllipsoidPreserveScaleXformOpOrder) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="scale_test">
+      <compiler angle="degree"/>
+      <worldbody>
+        <geom name="box_geom" type="box" pos="1 2 3" euler="0 0 90"
+              size="2 3 4"/>
+        <geom name="ellipsoid_geom" type="ellipsoid" pos="4 5 6" euler="0 0 90"
+              size="0.2 0.3 0.4"/>
+        <body name="b">
+          <site name="box_site" type="box" pos="-1 0 2" euler="0 0 90"
+                size="0.5 1.5 2.5"/>
+          <site name="ellipsoid_site" type="ellipsoid" pos="0 -2 1"
+                euler="0 0 90" size="0.1 0.2 0.3"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+
+  auto stage = OpenStage(kXml);
+  ASSERT_THAT(stage, testing::NotNull());
+
+  const pxr::VtTokenArray kExpectedOpOrder({pxr::TfToken("xformOp:translate"),
+                                            pxr::TfToken("xformOp:orient"),
+                                            pxr::TfToken("xformOp:scale")});
+
+  struct ScaledPrimExpectation {
+    const char* prim_path;
+    pxr::GfVec3d world_corner;
+  };
+  const ScaledPrimExpectation kExpected[] = {
+      {"/scale_test/box_geom", {-2.0, 4.0, 7.0}},
+      {"/scale_test/ellipsoid_geom", {3.7, 5.2, 6.4}},
+      {"/scale_test/b/box_site", {-2.5, 0.5, 4.5}},
+      {"/scale_test/b/ellipsoid_site", {-0.2, -1.9, 1.3}},
+  };
+
+  pxr::UsdGeomXformCache xform_cache;
+  for (const auto& expected : kExpected) {
+    SCOPED_TRACE(expected.prim_path);
+    pxr::SdfPath prim_path(expected.prim_path);
+    ExpectAttributeEqual(
+        stage, prim_path.AppendProperty(pxr::UsdGeomTokens->xformOpOrder),
+        kExpectedOpOrder);
+
+    pxr::UsdPrim prim = stage->GetPrimAtPath(prim_path);
+    ASSERT_TRUE(prim.IsValid());
+    pxr::GfMatrix4d world_xf = xform_cache.GetLocalToWorldTransform(prim);
+    pxr::GfVec3d pt = world_xf.Transform(pxr::GfVec3d(1.0, 1.0, 1.0));
+    EXPECT_NEAR(pt[0], expected.world_corner[0], 1e-5);
+    EXPECT_NEAR(pt[1], expected.world_corner[1], 1e-5);
+    EXPECT_NEAR(pt[2], expected.world_corner[2], 1e-5);
+  }
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, PrimsAuthorTranslateAndOrientOps) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="pose_ops_test">
+      <compiler angle="degree"/>
+      <worldbody>
+        <body name="body_a" pos="1 2 3" euler="0 0 90">
+          <geom name="sphere_geom" type="sphere" pos="0.5 0 0" euler="90 0 0"
+                size="0.2"/>
+          <site name="sphere_site" type="sphere" pos="0 0.5 0" euler="0 90 0"
+                size="0.1"/>
+          <camera name="cam" pos="0 0 1" euler="0 0 180"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+
+  auto stage = OpenStage(kXml);
+  ASSERT_THAT(stage, testing::NotNull());
+
+  const pxr::VtTokenArray kExpectedOpOrder(
+      {pxr::TfToken("xformOp:translate"), pxr::TfToken("xformOp:orient")});
+
+  for (const char* path_str :
+       {"/pose_ops_test/body_a", "/pose_ops_test/body_a/sphere_geom",
+        "/pose_ops_test/body_a/sphere_site", "/pose_ops_test/body_a/cam"}) {
+    SCOPED_TRACE(path_str);
+    pxr::SdfPath prim_path(path_str);
+    pxr::UsdPrim prim = stage->GetPrimAtPath(prim_path);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_FALSE(prim.HasAttribute(pxr::TfToken("xformOp:transform")));
+    ExpectAttributeEqual(
+        stage, prim_path.AppendProperty(pxr::UsdGeomTokens->xformOpOrder),
+        kExpectedOpOrder);
+
+    auto translate_attr = prim.GetAttribute(pxr::TfToken("xformOp:translate"));
+    ASSERT_TRUE(translate_attr.IsValid());
+    EXPECT_EQ(translate_attr.GetTypeName(), pxr::SdfValueTypeNames->Double3);
+
+    auto orient_attr = prim.GetAttribute(pxr::TfToken("xformOp:orient"));
+    ASSERT_TRUE(orient_attr.IsValid());
+    EXPECT_EQ(orient_attr.GetTypeName(), pxr::SdfValueTypeNames->Quatd);
+    pxr::GfQuatd orient;
+    ASSERT_TRUE(orient_attr.Get(&orient));
+    EXPECT_NEAR(orient.GetLength(), 1.0, 1e-6);
+  }
+
+  pxr::UsdGeomXformCache xform_cache;
+  pxr::GfMatrix4d geom_world_xf = xform_cache.GetLocalToWorldTransform(
+      stage->GetPrimAtPath(pxr::SdfPath("/pose_ops_test/body_a/sphere_geom")));
+  // body_a is at (1, 2, 3) rotated +90 deg around Z, so local (0.5, 0, 0) maps
+  // to world (1, 2.5, 3).
+  pxr::GfVec3d geom_world_pos = geom_world_xf.ExtractTranslation();
+  EXPECT_NEAR(geom_world_pos[0], 1.0, 1e-5);
+  EXPECT_NEAR(geom_world_pos[1], 2.5, 1e-5);
+  EXPECT_NEAR(geom_world_pos[2], 3.0, 1e-5);
+
+  pxr::GfMatrix4d cam_world_xf = xform_cache.GetLocalToWorldTransform(
+      stage->GetPrimAtPath(pxr::SdfPath("/pose_ops_test/body_a/cam")));
+  // cam is at local (0, 0, 1) rotated +180 deg around Z under body_a (+90 deg
+  // around Z), so world pos is (1, 2, 4) and local +X maps to world (0, -1, 0).
+  pxr::GfVec3d cam_world_pos = cam_world_xf.ExtractTranslation();
+  EXPECT_NEAR(cam_world_pos[0], 1.0, 1e-5);
+  EXPECT_NEAR(cam_world_pos[1], 2.0, 1e-5);
+  EXPECT_NEAR(cam_world_pos[2], 4.0, 1e-5);
+  pxr::GfVec3d cam_world_x = cam_world_xf.TransformDir(pxr::GfVec3d(1, 0, 0));
+  EXPECT_NEAR(cam_world_x[0], 0.0, 1e-5);
+  EXPECT_NEAR(cam_world_x[1], -1.0, 1e-5);
+  EXPECT_NEAR(cam_world_x[2], 0.0, 1e-5);
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, CreateRelationshipSpecDuplicate) {
+  auto layer = pxr::SdfLayer::CreateAnonymous();
+  auto prim_spec = pxr::SdfCreatePrimInLayer(layer, pxr::SdfPath("/World"));
+  auto rel_name = pxr::TfToken("my_relationship");
+  auto target1 = pxr::SdfPath("/World/Target1");
+  auto target2 = pxr::SdfPath("/World/Target2");
+
+  auto rel1 = CreateRelationshipSpec(layer, prim_spec, rel_name, target1);
+  ASSERT_TRUE(rel1);
+  EXPECT_THAT(rel1->GetTargetPathList().GetAppendedItems(),
+              testing::ElementsAre(target1));
+
+  auto rel2 = CreateRelationshipSpec(layer, prim_spec, rel_name, target2);
+  ASSERT_TRUE(rel2);
+  EXPECT_THAT(rel2->GetTargetPathList().GetAppendedItems(),
+              testing::ElementsAre(target1, target2));
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest,
+       GeomWithCustomFrictionAndMaterialAppendsMaterialBindings) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="mat_friction_test">
+      <asset>
+        <material name="mat" rgba="1 0 0 1"/>
+      </asset>
+      <worldbody>
+        <geom name="g" type="sphere" size="0.1" friction="0.8 0.01 0.001"
+              material="mat"/>
+      </worldbody>
+    </mujoco>
+  )";
+
+  auto stage = OpenStage(kXml);
+  ASSERT_THAT(stage, testing::NotNull());
+  EXPECT_PRIM_VALID(stage, "/mat_friction_test/g");
+  EXPECT_REL_TARGET_COUNT(stage, "/mat_friction_test/g.material:binding", 2);
+  EXPECT_REL_HAS_TARGET(stage, "/mat_friction_test/g.material:binding",
+                        "/mat_friction_test/Materials/mat");
+}
+
+TEST_F(MjcfSdfFileFormatPluginTest, TestActuatorGroupDisableOption) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="test">
+      <option actuatorgroupdisable="0 2"/>
+    </mujoco>
+  )";
+  auto stage = OpenStage(kXml);
+  EXPECT_PRIM_VALID(stage, "/test/PhysicsScene");
+  ExpectAttributeEqual(stage,
+                       "/test/PhysicsScene.mjc:option:actuatorgroupdisable",
+                       pxr::VtIntArray({0, 2}));
+}
+
 }  // namespace usd
 }  // namespace mujoco

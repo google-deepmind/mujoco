@@ -15,7 +15,9 @@
 """Tests for io functions."""
 
 import os
+import tempfile
 from unittest import mock
+
 from absl.testing import absltest
 from absl.testing import parameterized
 import jax
@@ -24,11 +26,16 @@ import mujoco
 from mujoco import mjx
 from mujoco.mjx._src import io as mjx_io
 from mujoco.mjx._src import test_util
-
 # pylint: disable=g-importing-member
-from mujoco.mjx._src.types import BackendImpl
 from mujoco.mjx._src.types import ConeType
+from mujoco.mjx._src.types import EnableBit
+from mujoco.mjx._src.types import Impl
+from mujoco.mjx._src.types import IntegratorType
+from mujoco.mjx._src.types import JacobianType
 # pylint: enable=g-importing-member
+import mujoco.mjx.warp as mjxw
+from mujoco.mjx.warp import types as mjxw_types
+from mujoco.mjx.warp import warp as wp  # pylint: disable=g-importing-member
 import numpy as np
 
 
@@ -108,17 +115,49 @@ _SIMPLE_BODY = """
   </mujoco>
 """
 
+_LIGHTS = """
+  <mujoco>
+    <worldbody>
+      <light name="inactive" active="false"/>
+      <light name="active" active="true"/>
+    </worldbody>
+  </mujoco>
+"""
+
+
+def _get_name_from_path(path: jax.tree_util.KeyPath) -> str:
+  """Returns a flattened name from a jax.tree_util.KeyPath."""
+  if any(isinstance(p, jax.tree_util.SequenceKey) for p in path):
+    is_seq_key = [isinstance(p, jax.tree_util.SequenceKey) for p in path]
+    path = path[: is_seq_key.index(True)]
+  assert all(isinstance(p, jax.tree_util.GetAttrKey) for p in path)
+  path = [p for p in path if p.name != '_impl']
+  attr = '__'.join(p.name for p in path)
+  return attr
+
 
 class ModelIOTest(parameterized.TestCase):
   """IO tests for mjx.Model."""
 
+  def setUp(self):
+    super().setUp()
+    if mjxw.WARP_INSTALLED:
+      self.tempdir = tempfile.TemporaryDirectory()
+      wp.config.kernel_cache_dir = self.tempdir.name
+
   @parameterized.product(
       xml=(_MULTIPLE_CONVEX_OBJECTS, _MULTIPLE_CONSTRAINTS),
-      backend_impl=('jax', 'c'),
+      impl=('jax', 'warp', 'cpp'),
   )
-  def test_put_model(self, xml, backend_impl):
+  @mock.patch.dict(os.environ, {'MJX_GPU_DEFAULT_WARP': 'true'})
+  def test_put_model(self, xml, impl):
+    if impl == 'warp' and not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp not installed.')
+    if impl == 'warp' and not mjx_io.has_cuda_gpu_device():
+      self.skipTest('No CUDA GPU device available.')
+
     m = mujoco.MjModel.from_xml_string(xml)
-    mx = mjx.put_model(m, backend_impl=backend_impl)
+    mx = mjx.put_model(m, impl=impl)
 
     def assert_not_weak_type(x):
       if isinstance(x, jax.Array):
@@ -140,14 +179,16 @@ class ModelIOTest(parameterized.TestCase):
     self.assertEqual(mx.nM, m.nM)
     self.assertAlmostEqual(mx.opt.timestep, m.opt.timestep)
 
-    if backend_impl == 'jax':
+    if impl == 'jax':
       # fields restricted to MuJoCo should not be populated
       self.assertFalse(hasattr(mx, 'bvh_aabb'))
-    elif backend_impl == 'c':
-      # Options specific to C are populated.
-      self.assertEqual(mx.opt.apirate, m.opt.apirate)
-      # Fields private to C backend impl are populated.
-      self.assertTrue(hasattr(mx._impl, 'bvh_aabb'))
+
+    elif impl == 'warp':
+      # Fields private to Warp backend impl are populated.
+      self.assertTrue(hasattr(mx._impl, 'nxn_geom_pair'))
+    elif impl == 'cpp':
+      self.assertTrue(hasattr(mx._impl, 'pointer_lo'))
+      self.assertTrue(hasattr(mx._impl, 'pointer_hi'))
 
     np.testing.assert_allclose(mx.body_parentid, m.body_parentid)
     np.testing.assert_allclose(mx.geom_type, m.geom_type)
@@ -167,9 +208,28 @@ class ModelIOTest(parameterized.TestCase):
     np.testing.assert_allclose(mx.actuator_biastype, m.actuator_biastype)
     np.testing.assert_allclose(mx.actuator_trnid, m.actuator_trnid)
 
+    np.testing.assert_equal(mx.mesh_faceadr, m.mesh_faceadr)
+    np.testing.assert_equal(mx.mesh_facenum, m.mesh_facenum)
+
+    np.testing.assert_equal(mx.tendon_type, m.tendon_type)
     np.testing.assert_equal(mx.wrap_type, m.wrap_type)
     np.testing.assert_equal(mx.wrap_objid, m.wrap_objid)
-    np.testing.assert_equal(mx.wrap_prm, m.wrap_prm)
+    np.testing.assert_almost_equal(mx.wrap_prm, m.wrap_prm)
+
+  @parameterized.parameters('jax', 'warp', 'cpp')
+  def test_put_model_light_active(self, impl):
+    """Tests that light_active is copied to the public Model field."""
+    if impl == 'warp' and not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp not installed.')
+
+    m = mujoco.MjModel.from_xml_string(_LIGHTS)
+    mx = mjx.put_model(m, impl=impl)
+
+    self.assertIn('light_active', [f.name for f in mx.fields()])
+    np.testing.assert_array_equal(
+        np.asarray(mx.light_active),
+        m.light_active.astype(np.asarray(mx.light_active).dtype),
+    )
 
   def test_fluid_params(self):
     """Test that has_fluid_params is set when fluid params are present."""
@@ -177,9 +237,9 @@ class ModelIOTest(parameterized.TestCase):
         mujoco.MjModel.from_xml_string(
             '<mujoco><option viscosity="3.0"/><worldbody/></mujoco>'
         ),
-        backend_impl='jax',
+        impl='jax',
     )
-    self.assertTrue(m.opt.has_fluid_params)
+    self.assertTrue(m.opt._impl.has_fluid_params)
 
   def test_implicit_not_implemented(self):
     """Test that MJX guards against models with unimplemented features."""
@@ -191,6 +251,62 @@ class ModelIOTest(parameterized.TestCase):
           )
       )
 
+  def test_discrete_integrator(self):
+    m = mujoco.MjModel.from_xml_string(
+        '<mujoco><option integrator="discrete"/><worldbody/></mujoco>'
+    )
+    mx = mjx.put_model(m)
+    self.assertEqual(mx.opt.integrator, IntegratorType.DISCRETE)
+
+  def test_ipc_enableflag(self):
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option integrator="discrete" solver="CG">
+          <flag ipc="enable"/>
+        </option>
+        <worldbody/>
+      </mujoco>
+    """)
+    mx = mjx.put_model(m)
+    self.assertTrue(mx.opt.enableflags & EnableBit.IPC)
+
+  def test_spool_idler(self):
+    """A spool followed by idlers is supported."""
+    mx = mjx.put_model(
+        mujoco.MjModel.from_xml_string("""
+        <mujoco>
+        <worldbody>
+          <body>
+            <joint axis="0 1 0"/>
+            <geom name="drum" type="cylinder" size=".04 .03" zaxis="0 1 0"/>
+            <site name="anchor" pos="0 0 .04"/>
+          </body>
+          <geom name="idler" type="cylinder" size=".02 .02" pos=".15 0 .08" zaxis="0 1 0"/>
+          <site name="side" pos=".15 0 .11"/>
+          <site name="load" pos=".3 0 -.1"/>
+        </worldbody>
+        <tendon>
+          <spatial>
+            <site site="anchor"/>
+            <geom geom="drum" turns="2"/>
+            <geom geom="idler" sidesite="side"/>
+            <site site="load"/>
+          </spatial>
+        </tendon>
+        </mujoco>
+      """),
+        impl='jax',
+    )
+    self.assertEqual(mx.wrap_type[1], mujoco.mjtWrap.mjWRAP_SPOOL)
+    self.assertEqual(mx.wrap_type[2], mujoco.mjtWrap.mjWRAP_CYLINDER)
+
+  def test_proximal_enableflag_not_implemented(self):
+    m = mujoco.MjModel.from_xml_string(
+        '<mujoco><option><flag primalnoslip="enable"/></option><worldbody/></mujoco>'
+    )
+    with self.assertRaisesRegex(NotImplementedError, 'mjENBL_PRIMALNOSLIP'):
+      mjx.put_model(m)
+
   def test_pgs_not_implemented(self):
     with self.assertRaises(NotImplementedError):
       mjx.put_model(
@@ -198,6 +314,239 @@ class ModelIOTest(parameterized.TestCase):
               '<mujoco><option solver="PGS"/><worldbody/></mujoco>'
           )
       )
+
+  def test_capstan_io(self):
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body pos="-1 0 0">
+            <joint type="slide" axis="0 0 1" frictionloss="0.5"/>
+            <geom size=".05"/>
+            <site name="s0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <geom name="c0" type="cylinder" pos="-0.3 0 0.4" size="0.1 0.1"
+                euler="90 0 0"/>
+          <site name="side0" pos="-0.3 0 0.6"/>
+          <geom name="c1" type="cylinder" pos="0.3 0 0.4" size="0.1 0.1"
+                euler="90 0 0"/>
+          <site name="side1" pos="0.3 0 0.6"/>
+          <body pos="1 0 0">
+            <joint type="slide" axis="0 0 1"/>
+            <geom size=".05"/>
+            <site name="s1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial stiffness="10" frictionloss="0.2" tensionref="first">
+            <site site="s0"/>
+            <site site="peg" capstan="0.4"/>
+            <site site="s1"/>
+          </spatial>
+          <spatial stiffness="10">
+            <site site="s0"/>
+            <geom geom="c0" sidesite="side0" capstan="0.3"/>
+            <geom geom="c1" sidesite="side1" capstan="0.3"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    mx = mjx.put_model(m, impl='jax')
+    self.assertEqual(mx._impl.ncap, 3)
+    np.testing.assert_array_equal(mx._impl.tendon_capadr, [0, 1])
+    np.testing.assert_array_equal(mx._impl.tendon_capnum, [1, 2])
+    np.testing.assert_array_equal(mx._impl.cap_tendonid, [0, 1, 1])
+    np.testing.assert_array_equal(mx._impl.cap_wrapid, [1, 4, 5])
+    np.testing.assert_allclose(mx._impl.wrap_capstan, m.wrap_capstan)
+
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    dx = mjx.put_data(m, d, impl='jax')
+    d_out = mjx.get_data(m, dx)
+    for attr in ('cap_beta', 'cap_weight', 'ten_tref'):
+      np.testing.assert_allclose(
+          getattr(dx._impl, attr), getattr(d, attr), atol=1e-6
+      )
+      np.testing.assert_allclose(
+          getattr(d_out, attr), getattr(d, attr), atol=1e-6
+      )
+    np.testing.assert_allclose(d_out.ten_Jslip, d.ten_Jslip, atol=1e-6)
+
+  @parameterized.named_parameters(
+      ('poly_stiffness', 'stiffness="10 1 0"', '',
+       'Polynomial tendon stiffness or damping'),
+      ('poly_damping', 'stiffness="10" damping="10 1 0"', '',
+       'Polynomial tendon stiffness or damping'),
+      (
+          'actuator_damping',
+          'name="t" stiffness="10"',
+          '<actuator><general tendon="t" damping="5"/></actuator>',
+          'Actuator damping',
+      ),
+      (
+          'actuator_dampingpoly',
+          'name="t" stiffness="10"',
+          '<actuator><general tendon="t" damping="0 1 0"/></actuator>',
+          'Actuator damping',
+      ),
+  )
+  def test_capstan_not_implemented(self, spatial_attrs, extra_xml, regex):
+    m = mujoco.MjModel.from_xml_string(f"""
+      <mujoco>
+        <worldbody>
+          <body>
+            <joint type="slide" axis="0 0 1"/>
+            <geom size=".05"/>
+            <site name="s0" pos="-1 0 0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <site name="s1" pos="1 0 0"/>
+        </worldbody>
+        <tendon>
+          <spatial {spatial_attrs}>
+            <site site="s0"/>
+            <site site="peg" capstan="0.4"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+        {extra_xml}
+      </mujoco>
+    """)
+    with self.assertRaisesRegex(NotImplementedError, regex):
+      mjx.put_model(m, impl='jax')
+
+  def test_capstan_put_data_row_order(self):
+    """Both C and MJX emit capstan friction rows after scalar tendon rows."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option><flag contact="disable"/></option>
+        <worldbody>
+          <body pos="-1 0 0">
+            <joint type="slide" axis="0 0 1"/>
+            <geom size=".05"/>
+            <site name="a0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <site name="a1" pos="1 0 0"/>
+          <body pos="0 2 0">
+            <joint type="slide" axis="1 0 0"/>
+            <geom size=".05"/>
+            <site name="b0"/>
+          </body>
+          <site name="b1" pos="1 2 0"/>
+        </worldbody>
+        <tendon>
+          <spatial stiffness="10" springlength="0">
+            <site site="a0"/>
+            <site site="peg" capstan="0.4"/>
+            <site site="a1"/>
+          </spatial>
+          <spatial frictionloss="0.3">
+            <site site="b0"/>
+            <site site="b1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.qvel[:] = [1.0, -1.0]
+    mujoco.mj_forward(m, d)
+    expected_types = [
+        mujoco.mjtConstraint.mjCNSTR_FRICTION_TENDON,
+        mujoco.mjtConstraint.mjCNSTR_FRICTION_CAPSTAN,
+    ]
+    self.assertSequenceEqual(list(d.efc_type[: d.nefc]), expected_types)
+
+    mx = mjx.put_model(m, impl='jax')
+    dx = mjx.put_data(m, d, impl='jax')
+    expected_force = [d.efc_force[0], d.efc_force[1]]
+    np.testing.assert_array_equal(dx._impl.efc_type, expected_types)
+    np.testing.assert_allclose(dx._impl.efc_force, expected_force, atol=1e-5)
+    d_out = mjx.get_data(m, dx)
+    np.testing.assert_array_equal(d_out.efc_type, expected_types)
+    np.testing.assert_allclose(d_out.efc_force, expected_force, atol=1e-5)
+    dx = jax.jit(mjx.forward)(mx, dx)
+    np.testing.assert_allclose(dx.qacc, d.qacc, atol=1e-3, rtol=1e-3)
+    np.testing.assert_allclose(dx._impl.efc_force, expected_force, atol=1e-3)
+
+  def test_capstan_get_data_zeroslip(self):
+    """get_data keeps zero-Jslip bends inside active multi-bend tendons."""
+    xml_tpl = """
+      <mujoco>
+        <option jacobian="{jac}"/>
+        <worldbody>
+          <site name="s0" pos="0 1 0"/>
+          <site name="pm" pos="0 0.5 0"/>
+          <site name="p0" pos="0 0 0"/>
+          <site name="s1" pos="1 0 0"/>
+          <body pos="0.5 -0.4 0">
+            <joint name="j0" type="slide" axis="1 0 0"
+                   limited="true" range="-0.1 0.1"/>
+            <geom size="0.05" mass="1"/>
+            <site name="p1"/>
+          </body>
+        </worldbody>
+        <equality>
+          <joint joint1="j0" active="true"/>
+        </equality>
+        <tendon>
+          <spatial name="ten" stiffness="100" springlength="1.0"
+                   tensionref="first">
+            <site site="s0"/>
+            <site site="pm" capstan="0.1"/>
+            <site site="p0" capstan="0.5"/>
+            <site site="p1" capstan="0.5"/>
+            <site site="s1"/>
+          </spatial>
+          <spatial name="ten_drop" stiffness="100">
+            <site site="s0"/>
+            <site site="p0" capstan="0.5"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """
+    for jac in ('dense', 'sparse'):
+      m = mujoco.MjModel.from_xml_string(xml_tpl.format(jac=jac))
+      mx = mjx.put_model(m, impl='jax')
+      d_base = mjx.make_data(mx, impl='jax')
+      d_a = mjx.forward(
+          mx,
+          d_base.replace(
+              qpos=jp.array([0.0]),
+              qvel=jp.array([0.5]),
+              eq_active=jp.array([False]),
+          ),
+      )
+      self.assertEqual(float(d_a._impl.cap_beta[0]), 0.0)
+      self.assertGreater(float(d_a._impl.cap_beta[1]), 0.0)
+      self.assertEqual(float(d_a._impl.ten_Jslip[1, 0]), 0.0)
+      d_out = mjx.get_data(m, d_a)
+      self.assertEqual((d_out.ne, d_out.nf, d_out.nl, d_out.nefc), (0, 2, 0, 2))
+      np.testing.assert_allclose(
+          d_out.efc_force, d_a._impl.efc_force[2:4], atol=1e-5
+      )
+      if jac == 'sparse':
+        # get_data packs efc_J with mju_dense2sparse, omitting explicit zeros
+        # that C mj_addConstraint retains for zero-slip rows ([1, 1]).
+        np.testing.assert_array_equal(d_out.efc_J_rownnz, [0, 1])
+      else:
+        self.assertEqual(float(d_out.efc_J[0]), 0.0)
+        self.assertGreater(abs(float(d_out.efc_J[1])), 0.1)
+        # batched get_data recomputes ne/nf/nl across equality, capstan, limit
+        d_b = mjx.forward(
+            mx,
+            d_base.replace(qpos=jp.array([0.2]), eq_active=jp.array([True])),
+        )
+        d_batch = jax.tree_util.tree_map(lambda a, b: jp.stack([a, b]), d_a, d_b)
+        out_a, out_b = mjx.get_data(m, d_batch)
+        self.assertEqual(
+            (out_a.ne, out_a.nf, out_a.nl, out_a.nefc), (0, 2, 0, 2)
+        )
+        self.assertEqual(
+            (out_b.ne, out_b.nf, out_b.nl, out_b.nefc), (1, 2, 1, 4)
+        )
 
   def test_margin_gap_mesh_not_implemented(self):
     with self.assertRaises(NotImplementedError):
@@ -218,7 +567,7 @@ class ModelIOTest(parameterized.TestCase):
             </body>
           </worldbody>
         </mujoco>"""),
-          backend_impl='jax',
+          impl='jax',
       )
 
   def test_implicitfast_fluid_not_implemented(self):
@@ -229,32 +578,199 @@ class ModelIOTest(parameterized.TestCase):
           <option viscosity="3.0" integrator="implicitfast"/>
           <worldbody/>
         </mujoco>"""),
-          backend_impl='jax',
+          impl='jax',
       )
+
+  @parameterized.parameters('max', 'geometric', 'min')
+  def test_fricmix_backend_support(self, fricmix):
+    m = mujoco.MjModel.from_xml_string(f"""
+      <mujoco>
+        <option fricmix="{fricmix}"/>
+        <worldbody>
+          <geom size="0.1"/>
+        </worldbody>
+      </mujoco>""")
+    mx_jax = mjx.put_model(m, impl='jax')
+    self.assertEqual(mx_jax.opt.fricmix, m.opt.fricmix)
+    if mjxw.WARP_INSTALLED and mjx_io.has_cuda_gpu_device():
+      mx_warp = mjx.put_model(m, impl='warp')
+      self.assertEqual(mx_warp.opt.fricmix, m.opt.fricmix)
+
+  @parameterized.parameters('average', 'series')
+  def test_solmix_backend_support(self, solmix):
+    m = mujoco.MjModel.from_xml_string(f"""
+      <mujoco>
+        <option solmix="{solmix}"/>
+        <worldbody>
+          <geom size="0.1"/>
+        </worldbody>
+      </mujoco>""")
+    mx_jax = mjx.put_model(m, impl='jax')
+    self.assertEqual(mx_jax.opt.solmix, m.opt.solmix)
+    if mjxw.WARP_INSTALLED and mjx_io.has_cuda_gpu_device():
+      mx_warp = mjx.put_model(m, impl='warp')
+      self.assertEqual(mx_warp.opt.solmix, m.opt.solmix)
 
   def test_wrap_inside(self):
     m = test_util.load_test_file('tendon/wrap_sidesite.xml')
-    mx0 = mjx.put_model(m, backend_impl='jax')
+    mx0 = mjx.put_model(m, impl='jax')
     np.testing.assert_equal(
         mx0._impl.is_wrap_inside,
         np.array([1, 0, 1, 0, 1, 1, 0]),
     )
     m.site_pos[2] = m.site_pos[1]
-    mx1 = mjx.put_model(m, backend_impl='jax')
+    mx1 = mjx.put_model(m, impl='jax')
     np.testing.assert_equal(
         mx1._impl.is_wrap_inside,
         np.array([0, 0, 1, 0, 1, 0, 0]),
     )
 
+  @parameterized.parameters(
+      '<contact site="site"/>',
+      '<contact reduce="netforce"/>',
+      '<contact body1="body"/>',
+      '<contact body2="body"/>',
+      '<contact body1="body" body2="body"/>'
+      '<contact subtree1="body"/>',
+      '<contact subtree2="body"/>',
+      '<contact subtree1="body" subtree2="body"/>',
+  )
+  def test_contact_sensor_jax(self, contact_sensor):
+    m = mujoco.MjModel.from_xml_string(f"""
+      <mujoco>
+        <worldbody>
+          <site name="site"/>
+          <geom name="plane" type="plane" size="10 10 .001"/>
+          <body name="body">
+            <geom type="sphere" size=".1"/>
+            <joint type="slide" axis="0 0 1"/>
+          </body>
+        </worldbody>
+        <sensor>
+          {contact_sensor}
+        </sensor>
+      </mujoco>
+    """)
+    with self.assertRaises(NotImplementedError):
+      mjx.put_model(m, impl='jax')
+
+  def test_put_model_warp_has_expected_shapes(self):
+    """Tests that put_model produces expected shapes for MuJoCo Warp."""
+    if not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp not installed.')
+    if not mjx_io.has_cuda_gpu_device():
+      self.skipTest('No CUDA GPU device available.')
+
+    m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
+    mx = mjx.put_model(m, impl='warp')
+
+    def check_ndim(path, x):
+      k = _get_name_from_path(path)
+      if k not in mjxw_types._NDIM['Model']:
+        return
+      is_batched = mjxw_types._BATCH_DIM['Model'][k]
+      expected_ndim = mjxw_types._NDIM['Model'][k] - is_batched
+      if not hasattr(x, 'ndim'):
+        return
+      msg = f'Field {k} has ndim {x.ndim} but expected {expected_ndim}'
+      self.assertEqual(x.ndim, expected_ndim, msg)
+
+    _ = jax.tree.map_with_path(check_ndim, mx)
+
+  def test_put_model_warp_batch_sizes(self):
+    """Tests put_model can add an nworld axis to selected Warp model fields."""
+    if not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp not installed.')
+    if not hasattr(mjxw_types.GraphMode, 'WARP'):
+      self.skipTest('Warp JAX FFI graph modes unavailable.')
+
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <asset>
+          <texture name="red" type="2d" builtin="flat" width="4" height="4"
+            rgb1="1 0 0" rgb2="1 0 0"/>
+          <material name="mat" texture="red" rgba="0.5 0.6 0.7 1"/>
+        </asset>
+        <worldbody>
+          <geom type="sphere" size="0.1" material="mat"/>
+        </worldbody>
+      </mujoco>
+    """)
+
+    nworld = 3
+    mx = mjx.put_model(m, impl='warp', batch_sizes={'mat_texid': nworld})
+
+    self.assertEqual(mx.mat_texid.shape, (nworld,) + m.mat_texid.shape)
+    self.assertEqual(mx.geom_pos.shape, (m.ngeom, 3))
+    self.assertEqual(mx.geom_size.shape, (m.ngeom, 3))
+    self.assertEqual(mx.mat_rgba.shape, (m.nmat, 4))
+    self.assertEqual(mx.geom_type.shape, (m.ngeom,))
+    self.assertEqual(mx.geom_dataid.shape, (m.ngeom,))
+
+    np.testing.assert_array_equal(
+        np.asarray(mx.mat_texid), np.repeat(m.mat_texid[None], nworld, axis=0)
+    )
+    np.testing.assert_allclose(np.asarray(mx.geom_pos), m.geom_pos)
+    np.testing.assert_allclose(np.asarray(mx.geom_size), m.geom_size)
+    np.testing.assert_allclose(np.asarray(mx.mat_rgba), m.mat_rgba)
+
+  @parameterized.parameters('JAX', 'WARP', None)
+  def test_put_model_warp_graph_mode(self, mode: str | None):
+    """Tests that put_model accepts graph_mode parameter."""
+    if not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp not installed.')
+    if not mjx_io.has_cuda_gpu_device():
+      self.skipTest('No CUDA GPU device available.')
+
+    if mode is None:
+      graph_mode = None
+    else:
+      graph_mode = getattr(mjxw_types.GraphMode, mode)
+
+    m = mujoco.MjModel.from_xml_string(_SIMPLE_BODY)
+    mx = mjx.put_model(m, impl='warp', graph_mode=graph_mode)
+
+    expected = graph_mode or mjxw_types.GraphMode.WARP
+    self.assertEqual(mx.opt._impl.graph_mode, expected)
+
+  def test_unsupported_contact_types(self):
+    """Tests that unsupported contact types raise an error."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <asset>
+          <mesh name="box" vertex="-1 -1 -1 1 -1 -1 1 1 -1 1 1 1 1 -1 1 -1 1 -1 -1 1 1 -1 -1 1" scale="1 1 .1"/>
+        </asset>
+        <worldbody>
+        <body name="meshbox">
+          <freejoint/>
+          <geom type="mesh" mesh="box" pos="0 0 -.15" euler="3 7 30"/>
+        </body>
+        <body name="cylinder">
+          <freejoint/>
+          <geom type="cylinder" size="1.0 0.1"/>
+        </body>
+        </worldbody>
+      </mujoco>
+    """)
+
+    with self.assertRaises(ValueError):
+      mjx.make_data(m, impl='jax')
+
 
 class DataIOTest(parameterized.TestCase):
   """IO tests for mjx.Data."""
 
-  @parameterized.parameters('jax', 'c')
-  def test_make_data(self, backend_impl: str):
+  def setUp(self):
+    super().setUp()
+    if mjxw.WARP_INSTALLED:
+      self.tempdir = tempfile.TemporaryDirectory()
+      wp.config.kernel_cache_dir = self.tempdir.name
+
+  @parameterized.parameters('jax', 'cpp')
+  def test_make_data(self, impl: str):
     """Test that make_data returns the correct shapes."""
     m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONVEX_OBJECTS)
-    d = mjx.make_data(m, backend_impl=backend_impl)
+    d = mjx.make_data(m, impl=impl)
 
     nq = 22
     nbody = 5
@@ -263,7 +779,7 @@ class DataIOTest(parameterized.TestCase):
     nv = 19
     nefc = 185
 
-    self.assertEqual(d._impl.nefc, nefc)
+    # Check public Data fields that exist for all impls
     self.assertEqual(d.qpos.shape, (nq,))
     self.assertEqual(d.qvel.shape, (nv,))
     self.assertEqual(d.act.shape, (0,))
@@ -284,11 +800,20 @@ class DataIOTest(parameterized.TestCase):
     self.assertEqual(d.geom_xpos.shape, (6, 3))
     self.assertEqual(d.geom_xmat.shape, (6, 3, 3))
     self.assertEqual(d.subtree_com.shape, (nbody, 3))
-    self.assertEqual(d._impl.cdof.shape, (nv, 6))
+    self.assertEqual(d.cdof.shape, (nv, 6))
+    self.assertEqual(d.actuator_length.shape, (1,))
+
+    if impl == 'cpp':
+      self.assertTrue(hasattr(d._impl, 'pointer_lo'))
+      self.assertTrue(hasattr(d._impl, 'pointer_hi'))
+      return  # cpp does not populate other _impl fields
+
+    self.assertEqual(d._impl.nefc, nefc)
     self.assertEqual(d._impl.cinert.shape, (nbody, 10))
     self.assertEqual(d._impl.crb.shape, (nbody, 10))
-    self.assertEqual(d._impl.actuator_length.shape, (1,))
-    self.assertEqual(d._impl.actuator_moment.shape, (1, nv))
+    if impl == 'jax':
+      self.assertEqual(d._impl.actuator_moment.shape, (1, nv))
+
     self.assertEqual(d._impl.contact.dist.shape, (ncon,))
     self.assertEqual(d._impl.contact.pos.shape, (ncon, 3))
     self.assertEqual(d._impl.contact.frame.shape, (ncon, 3, 3))
@@ -301,7 +826,7 @@ class DataIOTest(parameterized.TestCase):
     self.assertEqual(d._impl.efc_D.shape, (nefc,))
     self.assertEqual(d._impl.actuator_velocity.shape, (1,))
     self.assertEqual(d.cvel.shape, (nbody, 6))
-    self.assertEqual(d._impl.cdof_dot.shape, (nv, 6))
+    self.assertEqual(d.cdof_dot.shape, (nv, 6))
     self.assertEqual(d.qfrc_bias.shape, (nv,))
     self.assertEqual(d.qfrc_passive.shape, (nv,))
     self.assertEqual(d._impl.efc_aref.shape, (nefc,))
@@ -312,40 +837,60 @@ class DataIOTest(parameterized.TestCase):
     self.assertEqual(d.qfrc_inverse.shape, (nv,))
     self.assertEqual(d._impl.efc_force.shape, (nefc,))
 
-    if backend_impl == 'jax':
-      self.assertEqual(d._impl.qM.shape, (nv, nv))
+    if impl == 'jax':
+      self.assertEqual(d._impl.M.shape, (nv, nv))
       self.assertEqual(d._impl.qLD.shape, (nv, nv))
       self.assertEqual(d._impl.qLDiagInv.shape, (0,))
-    elif backend_impl == 'c':
-      self.assertEqual(d._impl.qM.shape, (nm,))
-      self.assertEqual(d._impl.qLD.shape, (nm,))
-      self.assertEqual(d._impl.qLDiagInv.shape, (nv,))
 
     # test sparse
     m.opt.jacobian = mujoco.mjtJacobian.mjJAC_SPARSE
-    d = mjx.make_data(m, backend_impl=backend_impl)
-    self.assertEqual(d._impl.qM.shape, (nm,))
-    self.assertEqual(d._impl.qLD.shape, (nm,))
+    d = mjx.make_data(m, impl=impl)
+    self.assertEqual(d._impl.M.shape, (m.nC,))
+    self.assertEqual(d._impl.qLD.shape, (m.nC,))
     self.assertEqual(d._impl.qLDiagInv.shape, (nv,))
 
-    if backend_impl == 'c':
-      # check C specific fields
-      self.assertEqual(d._impl.light_xpos.shape, (m.nlight, 3))
-      self.assertEqual(d._impl.bvh_active.shape, (m.nbvh,))
 
-  @parameterized.parameters('jax', 'c')
-  def test_put_data(self, backend_impl: str):
+  @mock.patch.dict(os.environ, {'MJX_GPU_DEFAULT_WARP': 'true'})
+  def test_make_data_warp(self):
+    if not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp is not installed.')
+    if not mjx_io.has_cuda_gpu_device():
+      self.skipTest('No CUDA GPU device.')
+    m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONVEX_OBJECTS)
+    d = mjx.make_data(m, impl='warp', naconmax=9, naccdmax=7, njmax=23)
+    self.assertEqual(d._impl.contact__dist.shape[0], 9)
+    self.assertEqual(d._impl.naccdmax, 7)
+    self.assertEqual(d._impl.efc__pos.shape[0], 23)
+
+  def test_put_data_warp(self):
+    if not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp is not installed.')
+    if not mjx_io.has_cuda_gpu_device():
+      self.skipTest('No CUDA GPU device.')
+    m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONVEX_OBJECTS)
+    d = mujoco.MjData(m)
+    dx = mjx.put_data(m, d, impl='warp', naccdmax=7)
+    self.assertEqual(dx._impl.naccdmax, 7)
+
+  @parameterized.parameters('jax', 'cpp', 'warp')
+  def test_put_data(self, impl: str):
     """Test that put_data puts the correct data for dense and sparse."""
+    if impl == 'warp':
+      if not mjxw.WARP_INSTALLED:
+        self.skipTest('Warp is not installed.')
+      if not mjx_io.has_cuda_gpu_device():
+        self.skipTest('No CUDA GPU device.')
+
     m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
     d = mujoco.MjData(m)
     mujoco.mj_step(m, d, 2)
-    dx = mjx.put_data(m, d, backend_impl=backend_impl)
+    dx = mjx.put_data(m, d, impl=impl)
 
     # check a few fields
     np.testing.assert_allclose(dx.qpos, d.qpos)
     np.testing.assert_allclose(dx.xpos, d.xpos)
     np.testing.assert_allclose(dx.cvel, d.cvel)
-    np.testing.assert_allclose(dx._impl.cdof_dot, d.cdof_dot)
+    np.testing.assert_allclose(dx.cdof_dot, d.cdof_dot)
 
     # check that there are no weak types
     self.assertFalse(
@@ -356,15 +901,48 @@ class DataIOTest(parameterized.TestCase):
         )
     )
 
-    if backend_impl == 'jax':
+    # xmat, ximat, geom_xmat are all shape transformed
+    np.testing.assert_allclose(dx.xmat.reshape((-1, 9)), d.xmat)
+    np.testing.assert_allclose(dx.ximat.reshape((-1, 9)), d.ximat)
+    np.testing.assert_allclose(dx.geom_xmat.reshape((-1, 9)), d.geom_xmat)
+    np.testing.assert_allclose(dx.site_xmat.reshape((-1, 9)), d.site_xmat)
+
+    # tendon length is correct
+    np.testing.assert_allclose(dx.ten_length, d.ten_length)
+
+    if impl == 'jax':
       # check that qM is transformed properly
       qm = np.zeros((m.nv, m.nv), dtype=np.float64)
-      mujoco.mj_fullM(m, qm, d.qM)
+      mujoco.mju_sym2dense(qm, d.M, m.M_rownnz, m.M_rowadr, m.M_colind)
       np.testing.assert_allclose(qm, mjx.full_m(mjx.put_model(m), dx))
-    elif backend_impl == 'c':
-      np.testing.assert_allclose(dx._impl.qM, d.qM)
-      np.testing.assert_allclose(dx._impl.qLD, d.qLD)
-      np.testing.assert_allclose(dx._impl.qLDiagInv, d.qLDiagInv)
+
+    elif impl == 'cpp':
+      self.assertTrue(hasattr(dx._impl, 'pointer_lo'))
+      self.assertTrue(hasattr(dx._impl, 'pointer_hi'))
+      return  # cpp does not populate other fields in _impl
+    elif impl == 'warp':
+      qm = np.zeros((m.nv, m.nv), dtype=np.float64)
+      mujoco.mju_sym2dense(qm, d.M, m.M_rownnz, m.M_rowadr, m.M_colind)
+      warp_M = np.zeros((m.nv, m.nv))
+      mujoco.mju_sym2dense(
+          warp_M,
+          np.array(dx._impl.M),
+          m.M_rownnz,
+          m.M_rowadr,
+          m.M_colind,
+      )
+      np.testing.assert_allclose(warp_M, qm)
+      # TODO(taylorhowell): test efc__J
+      np.testing.assert_allclose(dx._impl.efc__aref[:3], d.efc_aref[:3])
+
+    # tendon impl data is correct
+    np.testing.assert_equal(dx._impl.ten_wrapadr, np.zeros((1,)))
+    np.testing.assert_equal(dx._impl.ten_wrapnum, np.zeros((1,)))
+    np.testing.assert_equal(dx._impl.wrap_obj, np.zeros((2, 2)))
+    np.testing.assert_equal(dx._impl.wrap_xpos, np.zeros((2, 6)))
+
+    if impl == 'warp':
+      return
 
     # 4 contacts, 2 for each capsule against the plane
     self.assertEqual(dx._impl.contact.dist.shape, (4,))
@@ -376,23 +954,6 @@ class DataIOTest(parameterized.TestCase):
         dx._impl.contact.frame[0].reshape(9), d.contact.frame[0]
     )
     np.testing.assert_allclose(dx._impl.contact.frame[1:], 0)
-
-    # xmat, ximat, geom_xmat are all shape transformed
-    self.assertEqual(dx.xmat.shape, (3, 3, 3))
-    self.assertEqual(dx.ximat.shape, (3, 3, 3))
-    self.assertEqual(dx.geom_xmat.shape, (3, 3, 3))
-    self.assertEqual(dx.site_xmat.shape, (1, 3, 3))
-    np.testing.assert_allclose(dx.xmat.reshape((3, 9)), d.xmat)
-    np.testing.assert_allclose(dx.ximat.reshape((3, 9)), d.ximat)
-    np.testing.assert_allclose(dx.geom_xmat.reshape((3, 9)), d.geom_xmat)
-    np.testing.assert_allclose(dx.site_xmat.reshape((1, 9)), d.site_xmat)
-
-    # tendon data is correct
-    np.testing.assert_allclose(dx._impl.ten_length, d.ten_length)
-    np.testing.assert_equal(dx._impl.ten_wrapadr, np.zeros((1,)))
-    np.testing.assert_equal(dx._impl.ten_wrapnum, np.zeros((1,)))
-    np.testing.assert_equal(dx._impl.wrap_obj, np.zeros((2, 2)))
-    np.testing.assert_equal(dx._impl.wrap_xpos, np.zeros((2, 6)))
 
     # efc_ are also shape transformed and padded
     self.assertEqual(dx._impl.efc_J.shape, (45, 8))  # nefc, nv
@@ -417,11 +978,13 @@ class DataIOTest(parameterized.TestCase):
     m.opt.jacobian = mujoco.mjtJacobian.mjJAC_SPARSE
     d = mujoco.MjData(m)
     mujoco.mj_step(m, d, 2)
-    dx_sparse = mjx.put_data(m, d, backend_impl=backend_impl)
-    np.testing.assert_allclose(dx_sparse._impl.efc_J, dx._impl.efc_J, atol=1e-8)
+    dx_sparse = mjx.put_data(m, d, impl=impl)
+    np.testing.assert_allclose(
+        dx_sparse._impl.efc_J, dx._impl.efc_J, atol=1e-8
+    )
 
     # check sparse mass matrices are correct
-    np.testing.assert_allclose(dx_sparse._impl.qM, d.qM, atol=1e-8)
+    np.testing.assert_allclose(dx_sparse._impl.M, d.M, atol=1e-8)
     np.testing.assert_allclose(dx_sparse._impl.qLD, d.qLD, atol=1e-8)
     np.testing.assert_allclose(
         dx_sparse._impl.qLDiagInv, d.qLDiagInv, atol=1e-8
@@ -431,25 +994,49 @@ class DataIOTest(parameterized.TestCase):
     m.opt.jacobian = mujoco.mjtJacobian.mjJAC_DENSE
     d = mujoco.MjData(m)
     mujoco.mj_step(m, d, 2)
-    dx_from_dense = mjx.put_data(m, d, backend_impl=backend_impl)
-    if backend_impl == 'jax':
+    dx_from_dense = mjx.put_data(m, d, impl=impl)
+    if impl == 'jax':
       qm = np.zeros((m.nv, m.nv))
-      mujoco.mj_fullM(m, qm, d.qM)
-      np.testing.assert_allclose(dx_from_dense._impl.qM, qm, atol=1e-8)
-    elif backend_impl == 'c':
-      np.testing.assert_allclose(dx_from_dense._impl.qM, d.qM, atol=1e-8)
+      mujoco.mju_sym2dense(qm, d.M, m.M_rownnz, m.M_rowadr, m.M_colind)
+      np.testing.assert_allclose(dx_from_dense._impl.M, qm, atol=1e-8)
+
+
+  def test_put_data_warp_ndim(self):
+    """Tests that put_data produces expected dimensions for Warp fields."""
+    if not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp is not installed.')
+    if not mjx_io.has_cuda_gpu_device():
+      self.skipTest('No CUDA GPU device.')
+
+    m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
+    d = mujoco.MjData(m)
+    mujoco.mj_step(m, d, 2)
+    dx = mjx.put_data(m, d, impl='warp')
+
+    def check_ndim(path, x):
+      k = _get_name_from_path(path)
+      if k not in mjxw_types._NDIM['Data']:
+        return
+      is_batched = mjxw_types._BATCH_DIM['Data'][k]
+      expected_ndim = mjxw_types._NDIM['Data'][k] - is_batched
+      if not hasattr(x, 'ndim'):
+        return
+      msg = f'Field {k} has ndim {x.ndim} but expected {expected_ndim}'
+      self.assertEqual(x.ndim, expected_ndim, msg)
+
+    _ = jax.tree.map_with_path(check_ndim, dx)
 
   @parameterized.parameters(
-      ('jax', False), ('jax', True), ('c', False), ('c', True)
+      ('jax', False), ('jax', True)
   )
-  def test_get_data(self, backend_impl: str, sparse: bool):
+  def test_get_data(self, impl: str, sparse: bool):
     """Test that get_data makes correct MjData."""
     m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
     if sparse:
       m.opt.jacobian = mujoco.mjtJacobian.mjJAC_SPARSE
     d = mujoco.MjData(m)
     mujoco.mj_step(m, d, 2)
-    dx = mjx.put_data(m, d, backend_impl=backend_impl)
+    dx = mjx.put_data(m, d, impl=impl)
     d_2: mujoco.MjData = mjx.get_data(m, dx)
 
     # check a few fields
@@ -457,7 +1044,6 @@ class DataIOTest(parameterized.TestCase):
     np.testing.assert_allclose(d_2.xpos, d.xpos)
     np.testing.assert_allclose(d_2.cvel, d.cvel)
     np.testing.assert_allclose(d_2.cdof_dot, d.cdof_dot)
-    np.testing.assert_allclose(d_2.qM, d.qM)
     np.testing.assert_allclose(d_2.qLD, d.qLD, atol=1e-6)
     np.testing.assert_allclose(d_2.qLDiagInv, d.qLDiagInv, atol=1e-6)
 
@@ -505,9 +1091,6 @@ class DataIOTest(parameterized.TestCase):
     np.testing.assert_allclose(d_2.efc_aref, d.efc_aref)
     np.testing.assert_allclose(d_2.contact.efc_address, d.contact.efc_address)
 
-    if backend_impl == 'c':
-      # check fields specific to the C implementation
-      np.testing.assert_allclose(d_2.bvh_active, d.bvh_active)
 
   def test_get_data_simplebody(self):
     """Test that get_data works with simple bodies where nC < nM."""
@@ -539,14 +1122,14 @@ class DataIOTest(parameterized.TestCase):
     dx = mjx.put_data(m, d)
     mjx.get_data(m, dx)
 
-  @parameterized.parameters('jax', 'c')
-  def test_get_data_batched(self, backend_impl):
+  @parameterized.parameters(('jax',))
+  def test_get_data_batched(self, impl):
     """Test that get_data makes correct List[MjData] for batched Data."""
 
     m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
     d = mujoco.MjData(m)
     mujoco.mj_step(m, d, 2)
-    dx = mjx.put_data(m, d, backend_impl=backend_impl)
+    dx = mjx.put_data(m, d, impl=impl)
     # second data in batch has contact dist > 0, disables contact
     dx_b = jax.tree_util.tree_map(lambda x: jp.stack((x, x + 0.05)), dx)
     ds = mjx.get_data(m, dx_b)
@@ -556,21 +1139,21 @@ class DataIOTest(parameterized.TestCase):
     self.assertEqual(ds[0].ncon, 1)
     self.assertEqual(ds[1].ncon, 0)
 
-  @parameterized.parameters('jax', 'c')
-  def test_get_data_into(self, backend_impl):
+  @parameterized.parameters('jax', 'cpp')
+  def test_get_data_into(self, impl):
     """Test that get_data_into correctly populates an MjData."""
 
     m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
     d = mujoco.MjData(m)
     mujoco.mj_step(m, d, 2)
-    dx = mjx.put_data(m, d, backend_impl=backend_impl)
+    keepalive = {} if impl == 'cpp' else None
+    dx = mjx.put_data(m, d, impl=impl, keepalive_refs=keepalive)
     d_2 = mujoco.MjData(m)
-    mjx.get_data_into(d_2, m, dx)
+    mjx.get_data_into(d_2, m, dx, keepalive_refs=keepalive)
 
     # check a few fields
     np.testing.assert_allclose(d_2.qpos, d.qpos)
     np.testing.assert_allclose(d_2.xpos, d.xpos)
-    np.testing.assert_allclose(d_2.qM, d.qM)
 
     # only 1 contact active
     self.assertEqual(d_2.contact.dist.shape, (1,))
@@ -579,33 +1162,61 @@ class DataIOTest(parameterized.TestCase):
     self.assertEqual(d_2.contact.frame.shape, (1, 9))
     np.testing.assert_allclose(d_2.contact.frame, d.contact.frame)
 
-  @parameterized.parameters('jax', 'c')
-  def test_get_data_into_wrong_shape(self, backend_impl):
+  def test_get_data_into_warp(self):
+    """Test get_data_into for impl='warp'."""
+
+    # TODO(taylorhowell): After put_data supports impl='warp' update test above
+    # and remove this test.
+    if not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp is not installed.')
+    if not mjx_io.has_cuda_gpu_device():
+      self.skipTest('No CUDA GPU device.')
+
+    # Use a model with at least one kinematic tree so that island
+    # fields (e.g. dof_island, tree_island) are populated on the host
+    # MjData.
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body>
+            <freejoint/>
+            <geom size="0.1"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    mx = mjx.put_model(m, impl='warp')
+    dx = mjx.make_data(m, impl='warp')
+    mjx.get_data_into(d, mx, dx)
+
+  @parameterized.parameters(('jax',))
+  def test_get_data_into_wrong_shape(self, impl):
     """Tests that get_data_into throwsif input and output shapes don't match."""
 
     m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
     d = mujoco.MjData(m)
     mujoco.mj_step(m, d, 2)
-    dx = mjx.put_data(m, d, backend_impl=backend_impl)
+    dx = mjx.put_data(m, d, impl=impl)
     m_2 = mujoco.MjModel.from_xml_string(_MULTIPLE_CONVEX_OBJECTS)
     d_2 = mujoco.MjData(m_2)
     with self.assertRaisesRegex(ValueError, r'Input field.*has shape.*'):
       mjx.get_data_into(d_2, m, dx)
 
-  @parameterized.parameters('jax', 'c')
-  def test_make_matches_put(self, backend_impl):
+  @parameterized.parameters(('jax',))
+  def test_make_matches_put(self, impl):
     """Test that make_data produces a pytree that matches put_data."""
     m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
     d = mujoco.MjData(m)
     mujoco.mj_step(m, d, 2)
-    dx = mjx.put_data(m, d, backend_impl=backend_impl)
+    dx = mjx.put_data(m, d, impl=impl)
 
     step_fn = lambda d: d.replace(time=d.time + 1)
     step_fn_jit = jax.jit(step_fn).lower(dx).compile()
 
     # placing an MjData onto device should yield the same treedef mjx.Data as
     # calling make_data.  they should be interchangeable for jax functions:
-    step_fn_jit(mjx.make_data(m, backend_impl=backend_impl))
+    step_fn_jit(mjx.make_data(m, impl=impl))
 
   def test_contact_elliptic_condim1(self):
     """Test that condim=1 with ConeType.ELLIPTIC is not implemented."""
@@ -624,125 +1235,163 @@ class DataIOTest(parameterized.TestCase):
     with self.assertRaises(NotImplementedError):
       mjx.make_data(m)
 
-  @parameterized.product(
-      sensor=['accelerometer', 'force', 'torque'], equality=['connect', 'weld']
-  )
-  def test_sensor_constraint_compatibility(self, sensor, equality):
-    """Test unsupported sensor and equality constraint combinations."""
-    equality_constraint = f'{equality} body1="body1" body2="body2"'
-    if equality == 'connect':
-      equality_constraint += ' anchor="0 0 0"'
-    m = mujoco.MjModel.from_xml_string(f"""
-        <mujoco>
-          <worldbody>
-            <body name="body1">
-              <freejoint/>
-              <geom size="0.1"/>
-              <site name="site1"/>
-            </body>
-            <body name="body2">
-              <freejoint/>
-              <geom size="0.1"/>
-            </body>
-          </worldbody>
-          <equality>
-            <{equality_constraint}/>
-          </equality>
-          <sensor>
-            <{sensor} site="site1"/>
-          </sensor>
-        </mujoco>
-      """)
-    with self.assertRaises(NotImplementedError):
-      mjx.put_model(m, backend_impl='jax')
+  @parameterized.parameters(JacobianType.DENSE, JacobianType.SPARSE)
+  def test_m_mapm2m(self, jacobian):
+    """Test that M matches MuJoCo."""
+    m = test_util.load_test_file('humanoid/humanoid.xml')
+    m.opt.jacobian = jacobian
+    d = mujoco.MjData(m)
+    mx = mjx.put_model(m, impl='jax')
+    dx = mjx.make_data(m, impl='jax')
+    dx = mjx.forward(mx, dx)
 
+    mjx.get_data_into(d, m, dx)
 
-class FullCompatTest(parameterized.TestCase):
-  """Tests for the _full_compat flag."""
+    res_mj = np.zeros((1, m.nv))
+    mujoco.mj_solveM(m, d, res_mj, np.ones((1, m.nv)))
 
-  def test_full_compat_deprecated(self):
-    """Tests that _full_compat is deprecated."""
-    xml = """
+    res = mjx._src.smooth.solve_m(mx, dx, jp.ones(m.nv))
+
+    np.testing.assert_allclose(res_mj[0], res, rtol=1e-3, atol=1e-3)
+
+  def test_make_data_warp_has_expected_shapes(self):
+    """Tests that make_data produces expected shapes for MuJoCo Warp."""
+    if not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp is not installed.')
+    if not mjx_io.has_cuda_gpu_device():
+      self.skipTest('No CUDA GPU device.')
+
+    m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
+    dx = mjx.make_data(m, impl='warp')
+
+    def check_ndim(path, x):
+      k = _get_name_from_path(path)
+      if k not in mjxw_types._NDIM['Data']:
+        return
+      is_batched = mjxw_types._BATCH_DIM['Data'][k]
+      expected_ndim = mjxw_types._NDIM['Data'][k] - is_batched
+      if not hasattr(x, 'ndim'):
+        return
+      msg = f'Field {k} has ndim {x.ndim} but expected {expected_ndim}'
+      self.assertEqual(x.ndim, expected_ndim, msg)
+
+    _ = jax.tree.map_with_path(check_ndim, dx)
+
+  @parameterized.parameters('jax', 'warp', 'cpp')
+  def test_data_slice(self, impl):
+    """Tests that slice on Data works as expected."""
+    if impl == 'warp' and not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp is not installed.')
+    if impl == 'warp' and not mjx_io.has_cuda_gpu_device():
+      self.skipTest('No CUDA GPU device.')
+
+    m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
+    dx = jax.vmap(lambda x: mjx.make_data(m, impl=impl))(jp.arange(10))
+
+    self.assertEqual(dx.qpos.shape, (10, m.nq))
+    self.assertEqual(dx[0].qpos.shape, (m.nq,))
+
+    if impl == 'warp':
+      self.assertEqual(dx._impl.contact__dist.shape, (dx._impl.naconmax,))
+      self.assertEqual(dx[0]._impl.contact__dist.shape, (dx._impl.naconmax,))
+
+  def test_put_data_cpp(self):
+    m = mujoco.MjModel.from_xml_string("""
       <mujoco>
         <worldbody>
-          <body name="box">
-            <joint name="slide1" type="slide" axis="1 0 0" />
-            <geom type="box" size=".05 .05 .05" mass="1"/>
+          <body name="body1" pos="0 0 1">
+            <joint type="free"/>
+            <geom type="sphere" size="0.1"/>
           </body>
         </worldbody>
-        <actuator>
-          <motor joint="slide1"/>
-        </actuator>
       </mujoco>
-    """
-    m = mujoco.MjModel.from_xml_string(xml)
-    with self.assertWarns(DeprecationWarning):
-      out = mjx_io.put_model(m, _full_compat=True)
-      self.assertEqual(out.backend_impl, BackendImpl.C)
-    with self.assertWarns(DeprecationWarning):
-      out = mjx_io.make_data(m, _full_compat=True)
-      self.assertEqual(out.backend_impl, BackendImpl.C)
+    """)
+    d = mujoco.MjData(m)
+    d.qpos[0] = 1.0
+    unused_mjx_data = mjx_io.put_data(m, d, impl='cpp')
+
+    def put_data(dummy_arg_for_batching):
+      dx = mjx_io.put_data(
+          m, d, impl='cpp', dummy_arg_for_batching=dummy_arg_for_batching
+      )
+      return dx
+
+    vmjx_data = jax.vmap(put_data, in_axes=0, out_axes=0)(
+        jp.zeros(2, dtype=jp.uint32)
+    )
+
+    self.assertEqual(vmjx_data.qpos.shape, (2, m.nq))
+    lo = vmjx_data._impl.pointer_lo
+    hi = vmjx_data._impl.pointer_hi
+    addr0 = int(lo[0]) | (int(hi[0]) << 32)
+    addr1 = int(lo[1]) | (int(hi[1]) << 32)
+    self.assertNotEqual(addr0, addr1)
+
+    jit_vmjx_data = jax.jit(jax.vmap(put_data, in_axes=0, out_axes=0))(
+        jp.zeros(2, dtype=jp.uint32)
+    )
+    np.testing.assert_allclose(jit_vmjx_data.qpos[:, 0], [1.0, 1.0])
 
 
-# Test cases for `_resolve_backend_impl_and_device` where the device is
+# Test cases for `_resolve_impl_and_device` where the device is
 # specified by the user and the device is available.
 _DEVICE_TEST_CASES = [
     # Arguments use the following format:
-    # (device_type_str, backend_impl_str,
-    #  (expected_device, expected_backend_impl)))
+    # (device_type_str, impl_str,
+    #  (expected_device, expected_impl)))
     # No backend specified.
-    ('cpu', None, ('cpu', BackendImpl.C)),
-    ('gpu-notnvidia', None, ('gpu', BackendImpl.JAX)),
-    ('gpu-nvidia', None, ('gpu', BackendImpl.WARP)),
-    ('tpu', None, ('tpu', BackendImpl.JAX)),
+    ('cpu', None, ('cpu', Impl.JAX)),
+    ('gpu-notnvidia', None, ('gpu', Impl.JAX)),
+    ('gpu-nvidia', None, ('gpu', Impl.WARP)),
+    ('tpu', None, ('tpu', Impl.JAX)),
     # JAX backend specified.
-    ('cpu', 'jax', ('cpu', BackendImpl.JAX)),
-    ('gpu-notnvidia', 'jax', ('gpu', BackendImpl.JAX)),
-    ('gpu-nvidia', 'jax', ('gpu', BackendImpl.JAX)),
-    ('tpu', 'jax', ('tpu', BackendImpl.JAX)),
+    ('cpu', 'jax', ('cpu', Impl.JAX)),
+    ('gpu-notnvidia', 'jax', ('gpu', Impl.JAX)),
+    ('gpu-nvidia', 'jax', ('gpu', Impl.JAX)),
+    ('tpu', 'jax', ('tpu', Impl.JAX)),
     # WARP backend specified.
-    ('cpu', 'warp', ('cpu', 'error')),
-    ('gpu-notnvidia', 'warp', ('cpu', 'error')),
-    ('gpu-nvidia', 'warp', ('gpu', BackendImpl.WARP)),
+    ('cpu', 'warp', ('cpu', Impl.WARP)),
+    ('gpu-notnvidia', 'warp', ('gpu', 'error')),
+    ('gpu-nvidia', 'warp', ('gpu', Impl.WARP)),
     ('tpu', 'warp', ('tpu', 'error')),
-    # C backend specified.
-    ('cpu', 'c', ('cpu', BackendImpl.C)),
-    ('gpu-notnvidia', 'c', ('cpu', 'error')),
-    ('gpu-nvidia', 'c', ('cpu', 'error')),
-    ('tpu', 'c', ('tpu', 'error')),
+    # CPP backend specified.
+    ('cpu', 'cpp', ('cpu', Impl.CPP)),
+    ('gpu-notnvidia', 'cpp', ('cpu', 'error')),
+    ('gpu-nvidia', 'cpp', ('cpu', 'error')),
+    ('tpu', 'cpp', ('tpu', 'error')),
 ]
 
-# Test cases for `_resolve_backend_impl_and_device` where the user does NOT
+# Test cases for `_resolve_impl_and_device` where the user does NOT
 # specify a device. We mock the JAX default device.
 _DEFAULT_DEVICE_TEST_CASES = [
     # Arguments use the following format:
-    # (jax.default_device, backend_impl_str,
-    #  (expected_device, expected_backend_impl))
+    # (jax.default_device, impl_str,
+    #  (expected_device, expected_impl))
     # No backend impl specified.
-    ('cpu', None, ('cpu', BackendImpl.C)),
-    ('gpu-notnvidia', None, ('gpu', BackendImpl.JAX)),
-    ('gpu-nvidia', None, ('gpu', BackendImpl.WARP)),
-    ('tpu', None, ('tpu', BackendImpl.JAX)),
+    ('cpu', None, ('cpu', Impl.JAX)),
+    ('gpu-notnvidia', None, ('gpu', Impl.JAX)),
+    ('gpu-nvidia', None, ('gpu', Impl.WARP)),
+    ('tpu', None, ('tpu', Impl.JAX)),
     # JAX backend impl specified.
-    ('cpu', 'jax', ('cpu', BackendImpl.JAX)),
-    ('gpu-notnvidia', 'jax', ('gpu', BackendImpl.JAX)),
-    ('gpu-nvidia', 'jax', ('gpu', BackendImpl.JAX)),
-    ('tpu', 'jax', ('tpu', BackendImpl.JAX)),
+    ('cpu', 'jax', ('cpu', Impl.JAX)),
+    ('gpu-notnvidia', 'jax', ('gpu', Impl.JAX)),
+    ('gpu-nvidia', 'jax', ('gpu', Impl.JAX)),
+    ('tpu', 'jax', ('tpu', Impl.JAX)),
     # WARP backend impl specified.
-    ('cpu', 'warp', ('cpu', 'error')),
-    ('gpu-notnvidia', 'warp', ('cpu', 'error')),
-    ('gpu-nvidia', 'warp', ('gpu', BackendImpl.WARP)),
-    ('tpu', 'warp', ('tpu', 'error')),
-    # C backend impl specified, CPU should always be available.
-    ('cpu', 'c', ('cpu', BackendImpl.C)),
-    ('gpu-notnvidia', 'c', ('cpu', BackendImpl.C)),
-    ('gpu-nvidia', 'c', ('cpu', BackendImpl.C)),
-    ('tpu', 'c', ('cpu', BackendImpl.C)),
+    ('cpu', 'warp', ('cpu', Impl.WARP)),
+    ('gpu-notnvidia', 'warp', ('cpu', Impl.WARP)),
+    ('gpu-nvidia', 'warp', ('gpu', Impl.WARP)),
+    ('tpu', 'warp', ('cpu', Impl.WARP)),
+    # CPP backend impl specified, CPU should always be available.
+    ('cpu', 'cpp', ('cpu', Impl.CPP)),
+    ('gpu-notnvidia', 'cpp', ('cpu', Impl.CPP)),
+    ('gpu-nvidia', 'cpp', ('cpu', Impl.CPP)),
+    ('tpu', 'cpp', ('cpu', Impl.CPP)),
 ]
 
 
-class ResolveBackendImplAndDeviceTest(parameterized.TestCase):
-  """Tests for the _resolve_backend_impl_and_device function."""
+class ResolveImplAndDeviceTest(parameterized.TestCase):
+  """Tests for the _resolve_impl_and_device function."""
 
   def setUp(self):
     super().setUp()
@@ -770,6 +1419,9 @@ class ResolveBackendImplAndDeviceTest(parameterized.TestCase):
 
     # Patch jax.devices for the entire test class using enter_context
     self.mock_jax_devices = self.enter_context(mock.patch('jax.devices'))
+    self.mock_jax_backends = self.enter_context(
+        mock.patch('jax.extend.backend.backends')
+    )
     self.mock_default_backend = self.enter_context(
         mock.patch('jax.default_backend')
     )
@@ -777,13 +1429,11 @@ class ResolveBackendImplAndDeviceTest(parameterized.TestCase):
   @parameterized.named_parameters(
       (f'{str(args[0])}_{str(args[1])}', *args) for args in _DEVICE_TEST_CASES
   )
-  @mock.patch.dict(
-      os.environ, {'MJX_WARP_ENABLED': 'true', 'MJX_C_DEFAULT_ENABLED': 'true'}
-  )
+  @mock.patch.dict(os.environ, {'MJX_GPU_DEFAULT_WARP': 'true'})
   def test_resolve_with_device(
       self,
       device_type_str,
-      backend_impl_str,
+      impl_str,
       expected,
   ):
     """Tests various combinations of device and backend impls."""
@@ -799,7 +1449,7 @@ class ResolveBackendImplAndDeviceTest(parameterized.TestCase):
       if backend == 'cpu':
         return [self.mock_cpu]
       elif backend == 'gpu':
-        if 'nvidia' in device_type_str:
+        if device_type_str == 'gpu-nvidia':
           return [self.mock_nvidia_gpu]
         return [self.mock_other_gpu]
       elif backend == 'tpu':
@@ -808,24 +1458,42 @@ class ResolveBackendImplAndDeviceTest(parameterized.TestCase):
         return [self.mock_nvidia_gpu]
 
       raise AssertionError('Should not be called.')
-
     self.mock_jax_devices.side_effect = devices_side_effect
 
-    expected_device, expected_backend_impl = expected
-    if expected_backend_impl == 'error':
+    def backends_side_effect():
+      if device_type_str == 'gpu-nvidia':
+        return ['cuda', 'cpu']
+      if 'tpu' in device_type_str:
+        return ['tpu', 'cpu']
+      if 'gpu' in device_type_str:
+        return ['gpu', 'cpu']
+      return ['cpu']
+
+    self.mock_jax_backends.side_effect = backends_side_effect
+
+    expected_device, expected_impl = expected
+    if expected_impl == 'error':
       with self.assertRaises(AssertionError):
-        mjx_io._resolve_backend_impl_and_device(
-            backend_impl=backend_impl_str, device=input_device
+        mjx_io._resolve_impl_and_device(
+            impl=impl_str, device=input_device
         )
       return
 
-    actual_backend_impl, actual_device = (
-        mjx_io._resolve_backend_impl_and_device(
-            backend_impl=backend_impl_str, device=input_device
+    if impl_str == 'warp' and not mjxw.WARP_INSTALLED:
+      with self.assertRaisesRegex(RuntimeError, 'not installed'):
+        mjx_io._resolve_impl_and_device(impl=impl_str, device=input_device)
+      return
+
+    if impl_str is None and not mjxw.WARP_INSTALLED:
+      expected_impl = Impl.JAX
+
+    actual_impl, actual_device = (
+        mjx_io._resolve_impl_and_device(
+            impl=impl_str, device=input_device
         )
     )
 
-    self.assertEqual(actual_backend_impl, expected_backend_impl)
+    self.assertEqual(actual_impl, expected_impl)
     self.assertIsNotNone(actual_device)
     self.assertEqual(actual_device.platform, expected_device)
 
@@ -833,13 +1501,11 @@ class ResolveBackendImplAndDeviceTest(parameterized.TestCase):
       (f'{str(args[0])}_{str(args[1])}', *args)
       for args in _DEFAULT_DEVICE_TEST_CASES
   )
-  @mock.patch.dict(
-      os.environ, {'MJX_WARP_ENABLED': 'true', 'MJX_C_DEFAULT_ENABLED': 'true'}
-  )
+  @mock.patch.dict(os.environ, {'MJX_GPU_DEFAULT_WARP': 'true'})
   def test_resolve_without_device(
       self,
       default_device_str,
-      backend_impl_str,
+      impl_str,
       expected,
   ):
     """Tests various combinations of jax.default_device and backend impls."""
@@ -866,8 +1532,8 @@ class ResolveBackendImplAndDeviceTest(parameterized.TestCase):
       if backend == 'cuda':
         raise RuntimeError('cuda backend not supported')
       raise AssertionError('jax.devices error')
-
     self.mock_jax_devices.side_effect = devices_side_effect
+
     default_device_side_effect_str = {
         'cpu': 'cpu',
         'gpu-nvidia': 'gpu',
@@ -878,38 +1544,45 @@ class ResolveBackendImplAndDeviceTest(parameterized.TestCase):
         lambda: default_device_side_effect_str
     )
 
-    expected_device, expected_backend_impl = expected
-    if (
-        expected_backend_impl == 'error'
-        and default_device_str != 'gpu-nvidia'
-        and backend_impl_str == 'warp'
-    ):
-      with self.assertRaisesRegex(RuntimeError, 'cuda backend not supported'):
-        mjx_io._resolve_backend_impl_and_device(
-            backend_impl=backend_impl_str, device=None
-        )
-      return
+    def backends_side_effect():
+      if default_device_str == 'gpu-nvidia':
+        return ['cuda', 'cpu']
+      if 'tpu' in default_device_str:
+        return ['tpu', 'cpu']
+      if 'gpu' in default_device_str:
+        return ['gpu', 'cpu']
+      return ['cpu']
 
-    if expected_backend_impl == 'error':
+    self.mock_jax_backends.side_effect = backends_side_effect
+
+    expected_device, expected_impl = expected
+    if expected_impl == 'error':
       with self.assertRaises(AssertionError):
-        mjx_io._resolve_backend_impl_and_device(
-            backend_impl=backend_impl_str, device=None
-        )
+        mjx_io._resolve_impl_and_device(impl=impl_str, device=None)
       return
 
-    actual_backend_impl, actual_device = (
-        mjx_io._resolve_backend_impl_and_device(
-            backend_impl=backend_impl_str, device=None
-        )
+    if impl_str == 'warp' and not mjxw.WARP_INSTALLED:
+      with self.assertRaises(RuntimeError):
+        mjx_io._resolve_impl_and_device(impl=impl_str, device=None)
+      return
+
+    if impl_str is None and not mjxw.WARP_INSTALLED:
+      expected_impl = Impl.JAX
+
+    actual_impl, actual_device = mjx_io._resolve_impl_and_device(
+        impl=impl_str, device=None
     )
 
-    self.assertEqual(actual_backend_impl, expected_backend_impl)
+    self.assertEqual(actual_impl, expected_impl)
     self.assertIsNotNone(actual_device)
     self.assertEqual(actual_device.platform, expected_device)
 
-  @mock.patch.dict(os.environ, {'MJX_WARP_ENABLED': 'false'})
+  @mock.patch.dict(os.environ, {'MJX_GPU_DEFAULT_WARP': 'false'})
   def test_resolve_warp_disabled(self):
-    """Tests behavior when MJX_WARP_ENABLED is false."""
+    """Tests behavior when MJX_GPU_DEFAULT_WARP is false."""
+    if not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp is not installed.')
+
     self.mock_jax_devices.side_effect = lambda backend=None: (
         [self.mock_nvidia_gpu, self.mock_cpu]
         if backend is None
@@ -918,63 +1591,152 @@ class ResolveBackendImplAndDeviceTest(parameterized.TestCase):
     self.mock_default_backend.side_effect = lambda: 'gpu'
 
     # Default to JAX instead of WARP on NVIDIA GPU.
-    backend_impl, device = mjx_io._resolve_backend_impl_and_device(
-        backend_impl=None, device=None
+    impl, device = mjx_io._resolve_impl_and_device(
+        impl=None, device=None
     )
-    self.assertEqual(backend_impl, BackendImpl.JAX)
+    self.assertEqual(impl, Impl.JAX)
     self.assertEqual(device.platform, 'gpu')
 
     # Specifying an NVIDIA GPU should still choose JAX.
-    backend_impl, device = mjx_io._resolve_backend_impl_and_device(
-        backend_impl=None, device=self.mock_nvidia_gpu
+    impl, device = mjx_io._resolve_impl_and_device(
+        impl=None, device=self.mock_nvidia_gpu
     )
-    self.assertEqual(backend_impl, BackendImpl.JAX)
+    self.assertEqual(impl, Impl.JAX)
     self.assertEqual(device.platform, 'gpu')
 
-    # Requesting warp explicitly should fail since it is disabled.
-    with self.assertRaises(AssertionError):
-      mjx_io._resolve_backend_impl_and_device(
-          backend_impl='warp', device=self.mock_nvidia_gpu
+
+class StateIOTest(parameterized.TestCase):
+
+  @parameterized.parameters(
+      mujoco.mjtState.mjSTATE_TIME,
+      mujoco.mjtState.mjSTATE_QPOS,
+      mujoco.mjtState.mjSTATE_QVEL,
+      mujoco.mjtState.mjSTATE_ACT,
+      mujoco.mjtState.mjSTATE_WARMSTART,
+      mujoco.mjtState.mjSTATE_CTRL,
+      mujoco.mjtState.mjSTATE_QFRC_APPLIED,
+      mujoco.mjtState.mjSTATE_XFRC_APPLIED,
+      mujoco.mjtState.mjSTATE_EQ_ACTIVE,
+      mujoco.mjtState.mjSTATE_INTEGRATION,
+  )
+  def test_state_size(self, spec):
+    m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
+    mx = mjx.put_model(m)
+    self.assertEqual(mjx.state_size(mx, spec), mujoco.mj_stateSize(m, spec))
+
+  def test_put_data_cpp(self):
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body name="body1" pos="0 0 1">
+            <joint type="free"/>
+            <geom type="sphere" size="0.1"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.qpos[0] = 1.0
+    unused_mjx_data = mjx_io.put_data(m, d, impl='cpp')
+
+    def put_data(dummy_arg_for_batching):
+      dx = mjx_io.put_data(
+          m, d, impl='cpp', dummy_arg_for_batching=dummy_arg_for_batching
       )
-    with self.assertRaises(AssertionError):
-      mjx_io._resolve_backend_impl_and_device(backend_impl='warp', device=None)
+      return dx
 
-  @mock.patch.dict(os.environ, {'MJX_C_DEFAULT_ENABLED': 'false'})
-  def test_resolve_c_disabled(self):
-    """Tests behavior when MJX_C_DEFAULT_ENABLED is false."""
-    # Users expect that CPU defaults to the JAX impl. But in the future, it will
-    # default to the C backend implementation. This test checks that
-    # MJX_C_DEFAULT_ENABLED=false defaults to the old behavior, until the
-    # migration to MJEP-15 is complete.
-    self.mock_jax_devices.side_effect = lambda backend=None: ([self.mock_cpu])
-    self.mock_default_backend.side_effect = lambda: 'cpu'
-
-    # Default to JAX instead of C on CPU.
-    backend_impl, device = mjx_io._resolve_backend_impl_and_device(
-        backend_impl=None, device=None
+    vmjx_data = jax.vmap(put_data, in_axes=0, out_axes=0)(
+        jp.zeros(2, dtype=jp.uint32)
     )
-    self.assertEqual(backend_impl, BackendImpl.JAX)
-    self.assertEqual(device.platform, 'cpu')
 
-    # Specifing CPU should still choose JAX.
-    backend_impl, device = mjx_io._resolve_backend_impl_and_device(
-        backend_impl=None, device=self.mock_cpu
-    )
-    self.assertEqual(backend_impl, BackendImpl.JAX)
-    self.assertEqual(device.platform, 'cpu')
+    self.assertEqual(vmjx_data.qpos.shape, (2, m.nq))
+    lo = vmjx_data._impl.pointer_lo
+    hi = vmjx_data._impl.pointer_hi
+    addr0 = int(lo[0]) | (int(hi[0]) << 32)
+    addr1 = int(lo[1]) | (int(hi[1]) << 32)
+    self.assertNotEqual(addr0, addr1)
 
-    # Specifying C should choose C!
-    backend_impl, device = mjx_io._resolve_backend_impl_and_device(
-        backend_impl='c', device=None
-    )
-    self.assertEqual(backend_impl, BackendImpl.C)
-    self.assertEqual(device.platform, 'cpu')
+  def test_get_set_state(self):
+    m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
+    d = mujoco.MjData(m)
+    # give the model a little kick to get some non-zero state
+    d.qvel = np.random.random(m.nv)
+    mujoco.mj_step(m, d)
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
 
-    backend_impl, device = mjx_io._resolve_backend_impl_and_device(
-        backend_impl='c', device=self.mock_cpu
+    # test full state
+    spec_full = mujoco.mjtState.mjSTATE_INTEGRATION
+    state = mjx.get_state(mx, dx, spec_full)
+    state_mj = np.empty(state.shape, dtype=np.float64)
+    mujoco.mj_getState(m, d, state_mj, int(spec_full))
+    np.testing.assert_allclose(state, state_mj, atol=1e-6)
+    dx2 = mjx.set_state(mx, mjx.make_data(m), state, spec_full)
+    np.testing.assert_allclose(dx.qpos, dx2.qpos)
+    np.testing.assert_allclose(dx.qvel, dx2.qvel)
+    np.testing.assert_allclose(dx.act, dx2.act)
+    np.testing.assert_allclose(dx.qacc_warmstart, dx2.qacc_warmstart)
+    np.testing.assert_allclose(dx.ctrl, dx2.ctrl)
+    np.testing.assert_allclose(dx.qfrc_applied, dx2.qfrc_applied)
+    np.testing.assert_allclose(dx.xfrc_applied, dx2.xfrc_applied)
+    np.testing.assert_allclose(dx.eq_active, dx2.eq_active)
+
+    # test single state
+    for spec in [
+        mujoco.mjtState.mjSTATE_TIME,
+        mujoco.mjtState.mjSTATE_QPOS,
+        mujoco.mjtState.mjSTATE_QVEL,
+        mujoco.mjtState.mjSTATE_ACT,
+        mujoco.mjtState.mjSTATE_WARMSTART,
+        mujoco.mjtState.mjSTATE_CTRL,
+        mujoco.mjtState.mjSTATE_QFRC_APPLIED,
+        mujoco.mjtState.mjSTATE_XFRC_APPLIED,
+        mujoco.mjtState.mjSTATE_EQ_ACTIVE,
+    ]:
+      state = mjx.get_state(mx, dx, spec)
+      state_mj = np.empty(state.shape, dtype=np.float64)
+      mujoco.mj_getState(m, d, state_mj, int(spec))
+      np.testing.assert_allclose(state, state_mj)
+      dx2 = mjx.set_state(mx, mjx.make_data(m), state, spec)
+      np.testing.assert_allclose(
+          getattr(dx, mjx_io._STATE_MAP[spec]),
+          getattr(dx2, mjx_io._STATE_MAP[spec]),
+      )
+
+    # test partial state
+    spec = (
+        mujoco.mjtState.mjSTATE_QPOS
+        | mujoco.mjtState.mjSTATE_QVEL
     )
-    self.assertEqual(backend_impl, BackendImpl.C)
-    self.assertEqual(device.platform, 'cpu')
+    state = mjx.get_state(mx, dx, spec)
+    state_mj = np.empty(state.shape, dtype=np.float64)
+    mujoco.mj_getState(m, d, state_mj, int(spec))
+    np.testing.assert_allclose(state, state_mj)
+
+    # check that we only set qpos/qvel and other values are at init
+    dx_init = mjx.make_data(m)
+    dx2 = mjx.set_state(mx, dx_init, state, spec)
+    np.testing.assert_allclose(dx.qpos, dx2.qpos)
+    np.testing.assert_allclose(dx.qvel, dx2.qvel)
+    np.testing.assert_allclose(dx_init.time, dx2.time)
+    np.testing.assert_allclose(dx_init.act, dx2.act)
+
+  def test_jit(self):
+    m = mujoco.MjModel.from_xml_string(_MULTIPLE_CONSTRAINTS)
+    d = mujoco.MjData(m)
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+    spec = mujoco.mjtState.mjSTATE_INTEGRATION
+
+    get_state_jit = jax.jit(mjx.get_state, static_argnames='spec')
+    state = get_state_jit(mx, dx, spec)
+    state_nojit = mjx.get_state(mx, dx, spec)
+    np.testing.assert_allclose(state, state_nojit)
+
+    set_state_jit = jax.jit(mjx.set_state, static_argnames='spec')
+    dx2 = set_state_jit(mx, dx, state, spec)
+    dx2_nojit = mjx.set_state(mx, dx, state, spec)
+    np.testing.assert_allclose(dx2.qpos, dx2_nojit.qpos)
 
 
 if __name__ == '__main__':

@@ -17,9 +17,15 @@ using UnityEngine;
 
 namespace Mujoco {
 
+[InitializeOnLoad]
 [CustomEditor(typeof(MjGeom), true)]
 [CanEditMultipleObjects]
 public class MjGeomEditor : MjShapeComponentEditor {
+
+  static MjGeomEditor() {
+    EditorApplication.contextualPropertyMenu += OnHeightFieldContextMenu;
+  }
+
   public override void OnInspectorGUI() {
     serializedObject.Update();
     EditorGUILayout.PropertyField(serializedObject.FindProperty("Mass"));
@@ -31,9 +37,20 @@ public class MjGeomEditor : MjShapeComponentEditor {
 
   [MenuItem("CONTEXT/MjGeom/Add mesh renderer")]
   private static void AddMeshComponents(MenuCommand menuCommand) {
-    var geom = menuCommand.context as MjGeom;
-    geom.gameObject.AddComponent<MjMeshFilter>();
-    geom.gameObject.AddComponent<MeshRenderer>().material = new Material(Shader.Find("Diffuse"));
+    AddMeshComponents(menuCommand.context as MjGeom);
+  }
+
+  // Uses the importer's default material, whose shader matches the active render pipeline. The
+  // legacy "Diffuse" shader renders magenta in URP and HDRP projects.
+  public static void AddMeshComponents(MjGeom geom) {
+    if (geom == null) return;
+    if (!geom.TryGetComponent<MjMeshFilter>(out _)) {
+      geom.gameObject.AddComponent<MjMeshFilter>();
+    }
+    if (!geom.TryGetComponent<MeshRenderer>(out var renderer)) {
+      renderer = geom.gameObject.AddComponent<MeshRenderer>();
+    }
+    renderer.sharedMaterial = MjcfImporter.DefaultMujocoMaterial;
   }
 
   [MenuItem("CONTEXT/MjGeom/Convert to free object")]
@@ -76,6 +93,20 @@ public class MjGeomEditor : MjShapeComponentEditor {
       collider.enabled = true;
       GameObject.DestroyImmediate(geom);
     }
+  }
+
+  public static void AddUnityTerrainWithUndo(MjGeom geom) {
+    Undo.RecordObject(geom, "Add Unity Terrain");
+    geom.HField.AddTerrain(geom.transform);
+    Undo.RegisterCreatedObjectUndo(geom.HField.Terrain.gameObject, "Add Unity Terrain");
+    EditorUtility.SetDirty(geom);
+  }
+
+  private static void OnHeightFieldContextMenu(GenericMenu menu, SerializedProperty property) {
+    if (property.type != nameof(MjHeightFieldShape)) return;
+    if (!(property.serializedObject.targetObject is MjGeom geom)) return;
+
+    menu.AddItem(new GUIContent("Add Unity Terrain"), false, () => AddUnityTerrainWithUndo(geom));
   }
 }
 }

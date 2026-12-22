@@ -15,7 +15,9 @@
 #include <stdalign.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <optional>
@@ -26,16 +28,104 @@
 #include "errors.h"
 #include "function_traits.h"
 #include "functions.h"
+#include "gil.h"
 #include "private.h"
 #include "raw.h"
 #include "structs.h"
+#include "util/func_wrap.h"
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
 namespace mujoco::python {
+
+template <typename T>
+struct WithPyHandle {
+  T* ptr = nullptr;
+  PyObject* py_obj = nullptr;
+};
+
+}  // namespace mujoco::python
+
+namespace pybind11::detail {
+template <typename T>
+struct type_caster<mujoco::python::WithPyHandle<T>> {
+ public:
+  using Value = mujoco::python::WithPyHandle<T>;
+  using Inner = make_caster<T>;
+  static constexpr auto name = Inner::name;
+
+  bool load(handle src, bool convert) {
+    if (src.is_none() || !inner_.load(src, convert)) {
+      return false;
+    }
+    value.ptr = static_cast<T*>(inner_);
+    if (value.ptr == nullptr) {
+      return false;
+    }
+    value.py_obj = src.ptr();
+    return true;
+  }
+
+  explicit operator Value() const { return value; }
+  explicit operator Value&() { return value; }
+  template <typename T_>
+  using cast_op_type = Value;
+
+ private:
+  Inner inner_;
+  Value value;
+};
+}  // namespace pybind11::detail
+
+namespace mujoco::python {
 namespace {
-PYBIND11_MODULE(_functions, pymodule) {
+
+ActiveCallbackContext** GetActiveCallbackContextSlot() {
+  static thread_local ActiveCallbackContext** tls_slot = nullptr;
+  if (tls_slot != nullptr) {
+    return tls_slot;
+  }
+  using Fn = ActiveCallbackContext** (*)() noexcept;
+  static std::atomic<Fn> fn_cache{nullptr};
+  Fn fn = fn_cache.load(std::memory_order_acquire);
+  if (!fn) {
+    if (void* ptr = LookupInterpreterCapsule(kGetActiveCallbackContext)) {
+      fn = reinterpret_cast<Fn>(ptr);
+      fn_cache.store(fn, std::memory_order_release);
+    }
+  }
+  if (!fn) {
+    return nullptr;
+  }
+  tls_slot = fn();
+  return tls_slot;
+}
+
+class ScopedActiveCallbackContext {
+ public:
+  ScopedActiveCallbackContext(const void* model, PyObject* py_model,
+                              const void* data, PyObject* py_data)
+      : slot_(GetActiveCallbackContextSlot()) {
+    if (slot_ != nullptr) {
+      ctx_ = {model, py_model, data, py_data, *slot_};
+      *slot_ = &ctx_;
+    }
+  }
+  ~ScopedActiveCallbackContext() {
+    if (slot_ != nullptr) {
+      *slot_ = ctx_.prev;
+    }
+  }
+  ScopedActiveCallbackContext(const ScopedActiveCallbackContext&) = delete;
+  ScopedActiveCallbackContext& operator=(const ScopedActiveCallbackContext&) =
+      delete;
+
+ private:
+  ActiveCallbackContext** slot_;
+  ActiveCallbackContext ctx_{};
+};
+PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
   namespace py = ::pybind11;
   namespace traits = python_traits;
 
@@ -51,6 +141,27 @@ PYBIND11_MODULE(_functions, pymodule) {
 
   // Virtual file system
   // Skipped entire section
+
+  // Asset cache
+  Def<traits::mj_getCacheSize>(pymodule, [](void* cache) {
+        return mj_getCacheSize(static_cast<mjCache*>(cache));
+      });
+
+  Def<traits::mj_getCacheCapacity>(pymodule, [](void* cache) {
+        return mj_getCacheCapacity(static_cast<mjCache*>(cache));
+      });
+
+  Def<traits::mj_setCacheCapacity>(pymodule, [](void* cache, std::size_t size) {
+        return mj_setCacheCapacity(static_cast<mjCache*>(cache), size);
+      });
+
+  Def<traits::mj_getCache>(pymodule, []() {
+        return static_cast<void*>(mj_getCache());
+      });
+
+  Def<traits::mj_clearCache>(pymodule, [](void* cache) {
+        return mj_clearCache(static_cast<mjCache*>(cache));
+      });
 
   // Parse and compile
   // Skipped: mj_loadXML (have MjModel.from_xml_string)
@@ -68,7 +179,7 @@ PYBIND11_MODULE(_functions, pymodule) {
   DEF_WITH_OMITTED_PY_ARGS(traits::mj_printSchema,
                            "filename", "buffer", "buffer_sz")(
       pymodule, [](bool flg_html, bool flg_pad) {
-        constexpr int kBufferSize = 40000;
+        constexpr int kBufferSize = 60000;
         auto buffer = std::unique_ptr<char[]>(new char[kBufferSize]);
         const int out_length = InterceptMjErrors(::mj_printSchema)(
             nullptr, buffer.get(), kBufferSize, flg_html, flg_pad);
@@ -78,31 +189,137 @@ PYBIND11_MODULE(_functions, pymodule) {
         return std::string(buffer.get(), out_length);
       });
 
+  DEF_WITH_OMITTED_PY_ARGS(traits::mju_getXMLDependencies,
+                           "dependencies")(
+      pymodule, [](const char* filename){
+        mjStringVec dependencies;
+        InterceptMjErrors(::mju_getXMLDependencies)(filename, &dependencies);
+        return dependencies;
+      });
+
+  // mj_loadTexture returns its out-parameters: a (height, width, nchannel)
+  // uint8 array for decoded pixels (or a 1D (nbytes,) uint8 array for raw KTX
+  // bytes where width == height == 0), which owns the mju_malloc'ed buffer, and
+  // the colorspace
+  pymodule.def(
+      "mj_loadTexture",
+      [](const MjModelWrapper& m, int id) {
+        std::array<char, 1024> error;
+        mjtByte* data = nullptr;
+        mjtSize nbytes = 0;
+        int width = 0, height = 0, colorspace = 0, status = 0;
+        {
+          py::gil_scoped_release no_gil;
+          status = InterceptMjErrors(::mj_loadTexture)(
+              m.get(), id, &data, &nbytes, &width, &height, &colorspace,
+              error.data(), error.size());
+        }
+        if (status) {
+          throw py::value_error(std::string(error.data()));
+        }
+        int nchannel = m.get()->tex_nchannel[id];
+        py::capsule owner(data, [](void* p) { mju_free(p); });
+        py::array_t<std::uint8_t> pixels =
+            (width == 0 && height == 0)
+                ? py::array_t<std::uint8_t>(static_cast<py::ssize_t>(nbytes),
+                                            data, owner)
+                : py::array_t<std::uint8_t>({height, width, nchannel}, data,
+                                            owner);
+        return std::make_pair(pixels, colorspace);
+      },
+      py::arg("m"), py::arg("id"),
+      py::doc((std::string(traits::mj_loadTexture::doc) +
+               std::string(" Returns (pixels, colorspace), pixels an array of "
+                           "shape (height, width, nchannel), or (nbytes,) for "
+                           "raw KTX bytes."))
+                  .c_str()));
+
+  // mj_embedAssets returns a new MjModel which owns the model
+  py::function mjmodel_from_raw_ptr = py::module::import("mujoco._structs")
+                                          .attr("MjModel")
+                                          .attr("_from_model_ptr");
+  pymodule.def(
+      "mj_embedAssets",
+      [mjmodel_from_raw_ptr](const MjModelWrapper& m) -> py::object {
+        std::array<char, 1024> error;
+        raw::MjModel* embedded = nullptr;
+        {
+          py::gil_scoped_release no_gil;
+          embedded = InterceptMjErrors(::mj_embedAssets)(
+              m.get(), error.data(), error.size());
+        }
+        if (!embedded) {
+          throw py::value_error(std::string(error.data()));
+        }
+        // wrapped by _structs, which owns MjModelWrapper's symbols
+        return mjmodel_from_raw_ptr(reinterpret_cast<std::uintptr_t>(embedded));
+      },
+      py::arg("m"), py::doc(traits::mj_embedAssets::doc));
+
   // Main simulation
   pymodule.def(
       "mj_step",
-      InterceptMjErrors(
-          [](const MjModelWrapper& m, MjDataWrapper& d, int nstep) {
-            const raw::MjModel* const m_ptr = m.get();
-            raw::MjData* const d_ptr = d.get();
-            for (int i = 0; i < nstep; ++i) {
-              ::mj_step(m_ptr, d_ptr);
-            }
-          }),
+      [](WithPyHandle<const MjModelWrapper> m, WithPyHandle<MjDataWrapper> d,
+         int nstep) {
+        ScopedActiveCallbackContext ctx(m.ptr->get(), m.py_obj, d.ptr->get(),
+                                        d.py_obj);
+        py::gil_scoped_release no_gil;
+        InterceptMjErrors(
+            [](const raw::MjModel* m_ptr, raw::MjData* d_ptr, int n) {
+              for (int i = 0; i < n; ++i) {
+                ::mj_step(m_ptr, d_ptr);
+              }
+            })(m.ptr->get(), d.ptr->get(), nstep);
+      },
       py::arg("m"), py::arg("d"), py::arg_v("nstep", 1),
       py::doc((std::string(traits::mj_step::doc) +
-               std::string(" Optionally, repeat nstep times.")).c_str()),
-      py::call_guard<py::gil_scoped_release>());
-  Def<traits::mj_step1>(pymodule);
-  Def<traits::mj_step2>(pymodule);
-  Def<traits::mj_forward>(pymodule);
-  Def<traits::mj_inverse>(pymodule);
-  Def<traits::mj_forwardSkip>(pymodule);
-  Def<traits::mj_inverseSkip>(pymodule);
+               std::string(" Optionally, repeat nstep times.")).c_str()));
+  auto def_md_with_ctx = [&pymodule](auto traits_tag) {
+    using Traits = decltype(traits_tag);
+    WithNamedArgs(Traits::param_names)
+        .def(
+            pymodule, Traits::name,
+            [](WithPyHandle<const MjModelWrapper> m,
+               WithPyHandle<MjDataWrapper> d) {
+              ScopedActiveCallbackContext ctx(m.ptr->get(), m.py_obj,
+                                              d.ptr->get(), d.py_obj);
+              py::gil_scoped_release no_gil;
+              InterceptMjErrors(Traits::GetFunc())(m.ptr->get(), d.ptr->get());
+            },
+            py::doc(Traits::doc));
+  };
+  auto def_md_skip_with_ctx = [&pymodule](auto traits_tag) {
+    using Traits = decltype(traits_tag);
+    WithNamedArgs(Traits::param_names)
+        .def(
+            pymodule, Traits::name,
+            [](WithPyHandle<const MjModelWrapper> m,
+               WithPyHandle<MjDataWrapper> d, int skipstage, int skipsensor) {
+              ScopedActiveCallbackContext ctx(m.ptr->get(), m.py_obj,
+                                              d.ptr->get(), d.py_obj);
+              py::gil_scoped_release no_gil;
+              InterceptMjErrors(Traits::GetFunc())(m.ptr->get(), d.ptr->get(),
+                                                   skipstage, skipsensor);
+            },
+            py::doc(Traits::doc));
+  };
+  def_md_with_ctx(traits::mj_step1{});
+  def_md_with_ctx(traits::mj_step2{});
+  def_md_with_ctx(traits::mj_forward{});
+  def_md_with_ctx(traits::mj_inverse{});
+  def_md_skip_with_ctx(traits::mj_forwardSkip{});
+  def_md_skip_with_ctx(traits::mj_inverseSkip{});
 
   // Initialization
   Def<traits::mj_defaultLROpt>(pymodule);
-  Def<traits::mj_defaultSolRefImp>(pymodule);
+  Def<traits::mj_defaultSolRefImp>(
+      pymodule,
+      [](std::optional<Eigen::Ref<Eigen::Vector<mjtNum, mjNREF>>> solref,
+         std::optional<Eigen::Ref<Eigen::Vector<mjtNum, mjNIMP>>> solimp) {
+        return InterceptMjErrors(::mj_defaultSolRefImp)(
+            solref.has_value() ? solref->data() : nullptr,
+            solimp.has_value() ? solimp->data() : nullptr);
+      });
   Def<traits::mj_defaultOption>(pymodule);
   Def<traits::mj_defaultVisual>(pymodule);
   // Skipped: mj_copyModel (have MjModel.__copy__, memory managed by MjModel)
@@ -113,7 +330,7 @@ PYBIND11_MODULE(_functions, pymodule) {
          std::optional<Eigen::Ref<Eigen::Vector<std::uint8_t, Eigen::Dynamic>>>
              buffer = std::nullopt) {
         void* buffer_ptr = nullptr;
-        int buffer_sz = 0;
+        mjtSize buffer_sz = 0;
         if (buffer.has_value()) {
           buffer_ptr = buffer->data();
           buffer_sz = buffer->size();
@@ -129,8 +346,13 @@ PYBIND11_MODULE(_functions, pymodule) {
   // Skipped: mj_deleteModel (have MjModel.__del__)
   Def<traits::mj_sizeModel>(pymodule);
   // Skipped: mj_makeData (have MjData.__init__)
-  // Skipped: mj_copyData (have MjData.__copy__, memory managed by MjData)
+  DEF_WITH_OMITTED_PY_ARGS(traits::mj_copyData)(
+      pymodule,
+      [](raw::MjData* dest, const raw::MjModel* m, const raw::MjData* src) {
+        InterceptMjErrors(::mj_copyData)(dest, m, src);
+      });
   Def<traits::mj_resetData>(pymodule);
+  Def<traits::mj_resetCtrl>(pymodule);
   Def<traits::mj_resetDataDebug>(pymodule);
   Def<traits::mj_resetDataKeyframe>(pymodule);
   // Skipped: mj_stackAllocByte (doesn't make sense in Python)
@@ -153,6 +375,8 @@ PYBIND11_MODULE(_functions, pymodule) {
   Def<traits::mj_printModel>(pymodule);
   Def<traits::mj_printFormattedData>(pymodule);
   Def<traits::mj_printData>(pymodule);
+  Def<traits::mj_printFormattedScene>(pymodule);
+  Def<traits::mj_printScene>(pymodule);
   DEF_WITH_OMITTED_PY_ARGS(traits::mju_printMat, "nr", "nc")(
       pymodule,
       [](Eigen::Ref<const EigenArrayXX> mat) {
@@ -182,6 +406,7 @@ PYBIND11_MODULE(_functions, pymodule) {
       });
 
   // Components
+  Def<traits::mj_fwdKinematics>(pymodule);
   Def<traits::mj_fwdPosition>(pymodule);
   Def<traits::mj_fwdVelocity>(pymodule);
   Def<traits::mj_fwdActuation>(pymodule);
@@ -233,27 +458,24 @@ PYBIND11_MODULE(_functions, pymodule) {
             m, d, x.data(), y.data(), y.rows());
       });
   DEF_WITH_OMITTED_PY_ARGS(traits::mj_solveM2, "n")(
-      pymodule,
-      [](const raw::MjModel* m, raw::MjData* d, Eigen::Ref<EigenArrayXX> x,
-         Eigen::Ref<const EigenArrayXX> y, Eigen::Ref<const EigenArrayXX> sqrtInvD) {
+      pymodule, [](const raw::MjModel* m, raw::MjData* d,
+                   Eigen::Ref<EigenArrayXX> x, Eigen::Ref<const EigenArrayXX> y,
+                   Eigen::Ref<const EigenArrayXX> sqrtInvD) {
         if (x.rows() != y.rows()) {
           throw py::type_error(
               "the first dimension of x and y should be of the same size");
         }
         if (x.cols() != m->nv) {
-          throw py::type_error(
-              "the last dimension of x should be of size nv");
+          throw py::type_error("the last dimension of x should be of size nv");
         }
         if (y.cols() != m->nv) {
-          throw py::type_error(
-              "the last dimension of y should be of size nv");
+          throw py::type_error("the last dimension of y should be of size nv");
         }
         if (sqrtInvD.size() != m->nv) {
-          throw py::type_error(
-              "the size of sqrtInvD should be nv");
+          throw py::type_error("the size of sqrtInvD should be nv");
         }
-        return InterceptMjErrors(::mj_solveM2)(
-            m, d, x.data(), y.data(), sqrtInvD.data(), y.rows());
+        return InterceptMjErrors(::mj_solveM2)(m, d, x.data(), y.data(),
+                                               sqrtInvD.data(), y.rows());
       });
   Def<traits::mj_comVel>(pymodule);
   Def<traits::mj_passive>(pymodule);
@@ -269,6 +491,7 @@ PYBIND11_MODULE(_functions, pymodule) {
             m, d, flg_acc, result.data());
       });
   Def<traits::mj_rnePostConstraint>(pymodule);
+  Def<traits::mj_maxContact>(pymodule);
   Def<traits::mj_collision>(pymodule);
   Def<traits::mj_makeConstraint>(pymodule);
   Def<traits::mj_island>(pymodule);
@@ -277,14 +500,12 @@ PYBIND11_MODULE(_functions, pymodule) {
   Def<traits::mj_constraintUpdate>(
       pymodule, [](const raw::MjModel* m, raw::MjData* d,
                    Eigen::Ref<const EigenVectorX> jar,
-                   std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 1>>> cost,
-                   int flg_coneHessian) {
+                   std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 1>>> cost) {
         if (jar.size() != d->nefc) {
           throw py::type_error("size of jar should equal nefc");
         }
         return InterceptMjErrors(::mj_constraintUpdate)(
-            m, d, jar.data(), cost.has_value() ? cost->data() : nullptr,
-            flg_coneHessian);
+            m, d, jar.data(), cost.has_value() ? cost->data() : nullptr);
       });
 
   // Support
@@ -292,20 +513,121 @@ PYBIND11_MODULE(_functions, pymodule) {
   Def<traits::mj_getState>(
       pymodule,
       [](const raw::MjModel* m, const raw::MjData* d,
-         Eigen::Ref<EigenVectorX> state, unsigned int spec) {
-        if (state.size() != mj_stateSize(m, spec)) {
-          throw py::type_error("state size should equal mj_stateSize(m, spec)");
+         Eigen::Ref<EigenVectorX> state, unsigned int sig) {
+        if (state.size() != mj_stateSize(m, sig)) {
+          throw py::type_error("state size should equal mj_stateSize(m, sig)");
         }
-        return InterceptMjErrors(::mj_getState)(m, d, state.data(), spec);
+        return InterceptMjErrors(::mj_getState)(m, d, state.data(), sig);
+      });
+  Def<traits::mj_extractState>(
+    pymodule,
+    [](const raw::MjModel* m,
+       Eigen::Ref<const EigenVectorX> src, unsigned int srcsig,
+       Eigen::Ref<EigenVectorX> dst, unsigned int dstsig) {
+        if (src.size() != mj_stateSize(m, srcsig)) {
+          throw py::type_error("src size should equal mj_stateSize(m, srcsig)");
+        }
+        if (dst.size() != mj_stateSize(m, dstsig)) {
+          throw py::type_error("dst size should equal mj_stateSize(m, dstsig)");
+        }
+        return InterceptMjErrors(::mj_extractState)(m, src.data(), srcsig,
+                                                    dst.data(), dstsig);
       });
   Def<traits::mj_setState>(
       pymodule,
       [](const raw::MjModel* m, raw::MjData* d,
-         const Eigen::Ref<EigenVectorX> state, unsigned int spec) {
-        if (state.size() != mj_stateSize(m, spec)) {
-          throw py::type_error("state size should equal mj_stateSize(m, spec)");
+         Eigen::Ref<const EigenVectorX> state, unsigned int sig) {
+        if (state.size() != mj_stateSize(m, sig)) {
+          throw py::type_error("state size should equal mj_stateSize(m, sig)");
         }
-        return InterceptMjErrors(::mj_setState)(m, d, state.data(), spec);
+        return InterceptMjErrors(::mj_setState)(m, d, state.data(), sig);
+      });
+  Def<traits::mj_copyState>(pymodule);
+  Def<traits::mj_wake>(pymodule);
+  Def<traits::mj_readCtrl>(
+      pymodule,
+      [](const raw::MjModel* m, const raw::MjData* d, int id, mjtNum time,
+         Eigen::Ref<EigenVectorX> result, int interp) {
+        if (id < 0 || id >= m->nactuator) {
+          throw py::index_error("actuator id out of range");
+        }
+        int dim = m->actuator_ctrlnum[id];
+        if (result.size() != dim) {
+          throw py::type_error(
+              "result should have length actuator_ctrlnum[id]");
+        }
+        const mjtNum* ptr = InterceptMjErrors(::mj_readCtrl)(
+            m, d, id, time, result.data(), interp);
+        if (ptr && ptr != result.data()) {
+          for (int i = 0; i < dim; ++i) {
+            result[i] = ptr[i];
+          }
+        }
+        return result;
+      });
+  Def<traits::mj_readSensor>(
+      pymodule,
+      [](const raw::MjModel* m, const raw::MjData* d, int id, mjtNum time,
+         Eigen::Ref<EigenVectorX> result, int interp) {
+        if (id < 0 || id >= m->nsensor) {
+          throw py::index_error("sensor id out of range");
+        }
+        int dim = m->sensor_dim[id];
+        if (result.size() != dim) {
+          throw py::type_error("result should have length sensor_dim[id]");
+        }
+        const mjtNum* ptr = InterceptMjErrors(::mj_readSensor)(
+            m, d, id, time, result.data(), interp);
+        if (ptr && ptr != result.data()) {
+          for (int i = 0; i < dim; ++i) {
+            result[i] = ptr[i];
+          }
+        }
+        return result;
+      });
+  Def<traits::mj_initCtrlHistory>(
+      pymodule,
+      [](const raw::MjModel* m, raw::MjData* d, int id,
+         std::optional<Eigen::Ref<const EigenVectorX>> times,
+         Eigen::Ref<const EigenArrayXX> values) {
+        if (id < 0 || id >= m->nactuator) {
+          throw py::index_error("actuator id out of range");
+        }
+        int nhistory = m->actuator_history[2 * id];
+        int dim = m->actuator_ctrlnum[id];
+        if (times.has_value() && times->size() != nhistory) {
+          throw py::type_error(
+              "times should have length actuator_history[2*id]");
+        }
+        if (values.rows() != nhistory || values.cols() != dim) {
+          throw py::type_error(
+              "values should have shape (actuator_history[2*id], "
+              "actuator_ctrlnum[id])");
+        }
+        return InterceptMjErrors(::mj_initCtrlHistory)(
+            m, d, id,
+            times.has_value() ? times->data() : nullptr, values.data());
+      });
+  Def<traits::mj_initSensorHistory>(
+      pymodule, [](const raw::MjModel* m, raw::MjData* d, int id,
+                   std::optional<Eigen::Ref<const EigenVectorX>> times,
+                   Eigen::Ref<const EigenArrayXX> values, mjtNum phase) {
+        if (id < 0 || id >= m->nsensor) {
+          throw py::index_error("sensor id out of range");
+        }
+        int nhistory = m->sensor_history[2 * id];
+        int dim = m->sensor_dim[id];
+        if (times.has_value() && times->size() != nhistory) {
+          throw py::type_error("times should have length sensor_history[2*id]");
+        }
+        if (values.rows() != nhistory || values.cols() != dim) {
+          throw py::type_error(
+              "values should have shape (sensor_history[2*id], "
+              "sensor_dim[id])");
+        }
+        return InterceptMjErrors(::mj_initSensorHistory)(
+            m, d, id, times.has_value() ? times->data() : nullptr,
+            values.data(), phase);
       });
   Def<traits::mj_setKeyframe>(pymodule);
   Def<traits::mj_addContact>(pymodule);
@@ -484,17 +806,15 @@ PYBIND11_MODULE(_functions, pymodule) {
       });
   Def<traits::mj_name2id>(pymodule);
   Def<traits::mj_id2name>(pymodule);
+  Def<traits::mj_actuatorInputName>(pymodule);
   Def<traits::mj_fullM>(
       pymodule,
-      [](const raw::MjModel* m, Eigen::Ref<EigenArrayXX> dst,
-         Eigen::Ref<const EigenVectorX> M) {
-        if (M.size() != m->nM) {
-          throw py::type_error("M should be of size nM");
-        }
+      [](const raw::MjModel* m, const raw::MjData* d,
+         Eigen::Ref<EigenArrayXX> dst) {
         if (dst.cols() != m->nv || dst.rows() != m->nv) {
           throw py::type_error("dst should be of shape (nv, nv)");
         }
-        return ::mj_fullM(m, dst.data(), M.data());
+        return ::mj_fullM(m, d, dst.data());
       });
   Def<traits::mj_mulM>(
       pymodule,
@@ -559,7 +879,7 @@ PYBIND11_MODULE(_functions, pymodule) {
   Def<traits::mj_contactForce>(pymodule);
   Def<traits::mj_geomDistance>(
       pymodule,
-      [](const raw::MjModel* m, const raw::MjData* d,
+      [](const raw::MjModel* m, raw::MjData* d,
          int geom1, int geom2, mjtNum distmax,
          std::optional<Eigen::Ref<EigenArrayXX>> fromto) {
         if (fromto.has_value() && fromto->size() != 6) {
@@ -617,8 +937,11 @@ PYBIND11_MODULE(_functions, pymodule) {
         InterceptMjErrors(::mj_loadAllPluginLibraries)(
             directory.c_str(), nullptr);
       });
-  Def<traits::mj_version>(pymodule);
-  Def<traits::mj_versionString>(pymodule);
+  DefLeaf<traits::mj_version>(pymodule);
+  DefLeaf<traits::mj_versionString>(pymodule);
+
+  // Thread pool
+  Def<traits::mju_threadpool>(pymodule);
 
   // Ray collision
   Def<traits::mj_multiRay>(
@@ -627,35 +950,150 @@ PYBIND11_MODULE(_functions, pymodule) {
          Eigen::Ref<const EigenVectorX> vec,
          std::optional<Eigen::Ref<const Eigen::Vector<mjtByte, mjNGROUP>>>
              geomgroup,
-         mjtByte flg_static, int bodyexclude, Eigen::Ref<EigenVectorI> geomid,
-         Eigen::Ref<EigenVectorX> dist, int nray, mjtNum cutoff) {
+         mjtBool flg_static, int bodyexclude, Eigen::Ref<EigenVectorI> geomid,
+         Eigen::Ref<EigenVectorX> dist,
+         std::optional<Eigen::Ref<EigenVectorX>> normal,
+         int nray, mjtNum cutoff) {
         if (dist.size() != nray || geomid.size() != nray) {
           throw py::type_error("dist and geomid should be of size nray");
         }
         if (vec.size() != 3 * nray) {
           throw py::type_error("vec should be of size 3*nray");
         }
+        if (normal.has_value() && normal->size() != 3 * nray) {
+          throw py::type_error("normal should be of size 3*nray");
+        }
         InterceptMjErrors(::mj_multiRay)(
             m, d, &(*pnt)[0], vec.data(),
             geomgroup.has_value() ? geomgroup->data() : nullptr, flg_static,
-            bodyexclude, geomid.data(), dist.data(), nray, cutoff);
+            bodyexclude, geomid.data(), dist.data(),
+            normal.has_value() ? normal->data() : nullptr, nray, cutoff);
       });
-  Def<traits::mj_ray>(
+  pymodule.def(
+      "mj_ray",
+      util::UnwrapArgs(
+          [](const raw::MjModel* m, const raw::MjData* d, const mjtNum(*pnt)[3],
+             const mjtNum(*vec)[3],
+             std::optional<Eigen::Ref<const Eigen::Vector<mjtByte, mjNGROUP>>>
+                 geomgroup,
+             mjtBool flg_static, int bodyexclude,
+             std::optional<Eigen::Ref<Eigen::Vector<int, 1>>> geomid,
+             std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 3>>> normal) {
+            return mj_ray(m, d, &(*pnt)[0], &(*vec)[0],
+                          geomgroup.has_value() ? geomgroup->data() : nullptr,
+                          flg_static, bodyexclude,
+                          geomid.has_value() ? geomid->data() : nullptr,
+                          normal.has_value() ? normal->data() : nullptr);
+          }),
+      py::arg("m"), py::arg("d"), py::arg("pnt"), py::arg("vec"),
+      py::arg("geomgroup"), py::arg("flg_static"), py::arg("bodyexclude"),
+      py::arg("geomid"), py::arg("normal") = std::nullopt,
+      py::doc(traits::mj_ray::doc),
+      py::call_guard<py::gil_scoped_release>());
+  pymodule.def(
+      "mj_rayHfield",
+      util::UnwrapArgs(
+          [](const raw::MjModel* m, const raw::MjData* d, int geomid,
+             const mjtNum(*pnt)[3], const mjtNum(*vec)[3],
+             std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 3>>> normal) {
+            return mj_rayHfield(m, d, geomid, &(*pnt)[0], &(*vec)[0],
+                                normal.has_value() ? normal->data() : nullptr);
+          }),
+      py::arg("m"), py::arg("d"), py::arg("geomid"), py::arg("pnt"),
+      py::arg("vec"), py::arg("normal") = std::nullopt,
+      py::doc(traits::mj_rayHfield::doc),
+      py::call_guard<py::gil_scoped_release>());
+  pymodule.def(
+      "mj_rayMesh",
+      util::UnwrapArgs(
+          [](const raw::MjModel* m, const raw::MjData* d, int geomid,
+             const mjtNum(*pnt)[3], const mjtNum(*vec)[3],
+             std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 3>>> normal) {
+            return mj_rayMesh(m, d, geomid, &(*pnt)[0], &(*vec)[0],
+                              normal.has_value() ? normal->data() : nullptr);
+          }),
+      py::arg("m"), py::arg("d"), py::arg("geomid"), py::arg("pnt"),
+      py::arg("vec"), py::arg("normal") = std::nullopt,
+      py::doc(traits::mj_rayMesh::doc),
+      py::call_guard<py::gil_scoped_release>());
+  pymodule.def(
+      "mju_rayGeom",
+      util::UnwrapArgs(
+          [](const mjtNum(*pos)[3], const mjtNum(*mat)[9],
+             const mjtNum(*size)[3], const mjtNum(*pnt)[3],
+             const mjtNum(*vec)[3], int geomtype,
+             std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 3>>> normal) {
+            return mju_rayGeom(&(*pos)[0], &(*mat)[0], &(*size)[0], &(*pnt)[0],
+                               &(*vec)[0], geomtype,
+                               normal.has_value() ? normal->data() : nullptr);
+          }),
+      py::arg("pos"), py::arg("mat"), py::arg("size"), py::arg("pnt"),
+      py::arg("vec"), py::arg("geomtype"), py::arg("normal") = std::nullopt,
+      py::doc(traits::mju_rayGeom::doc),
+      py::call_guard<py::gil_scoped_release>());
+  pymodule.def(
+      "mj_rayFlex",
+      util::UnwrapArgs(
+          [](const raw::MjModel* m, const raw::MjData* d, int flex_layer,
+             mjtBool flg_vert, mjtBool flg_edge, mjtBool flg_face,
+             mjtBool flg_skin, int flexid, const mjtNum(*pnt)[3],
+             const mjtNum(*vec)[3],
+             std::optional<Eigen::Ref<Eigen::Vector<int, 1>>> vertid,
+             std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 3>>> normal) {
+            return mj_rayFlex(m, d, flex_layer, flg_vert, flg_edge, flg_face,
+                              flg_skin, flexid, &(*pnt)[0], &(*vec)[0],
+                              vertid.has_value() ? vertid->data() : nullptr,
+                              normal.has_value() ? normal->data() : nullptr);
+          }),
+      py::arg("m"), py::arg("d"), py::arg("flex_layer"), py::arg("flg_vert"),
+      py::arg("flg_edge"), py::arg("flg_face"), py::arg("flg_skin"),
+      py::arg("flexid"), py::arg("pnt"), py::arg("vec"),
+      py::arg("vertid") = std::nullopt, py::arg("normal") = std::nullopt,
+      py::doc(traits::mj_rayFlex::doc),
+      py::call_guard<py::gil_scoped_release>());
+  Def<traits::mju_raySkin>(
       pymodule,
-      [](const raw::MjModel* m, const raw::MjData* d, const mjtNum(*pnt)[3],
-         const mjtNum(*vec)[3],
-         std::optional<Eigen::Ref<const Eigen::Vector<mjtByte, mjNGROUP>>>
-             geomgroup,
-         mjtByte flg_static, int bodyexclude, int(*geomid)[1]) {
-        return mj_ray(m, d, &(*pnt)[0], &(*vec)[0],
-                      geomgroup.has_value() ? geomgroup->data() : nullptr,
-                      flg_static, bodyexclude, &(*geomid)[0]);
+      [](int nface, int nvert,
+         Eigen::Ref<const Eigen::Array<int, Eigen::Dynamic, Eigen::Dynamic,
+                                       Eigen::RowMajor>>
+             face,
+         Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::Dynamic,
+                                       Eigen::RowMajor>>
+             vert,
+         const mjtNum(*pnt)[3], const mjtNum(*vec)[3],
+         std::optional<Eigen::Ref<Eigen::Vector<int, 1>>> vertid) {
+        if (nface < 0 || nvert < 0) {
+          throw py::value_error("nface and nvert must be non-negative");
+        }
+        if (face.size() != 3 * static_cast<Eigen::Index>(nface)) {
+          throw py::type_error("face should be of size 3*nface");
+        }
+        if (vert.size() != 3 * static_cast<Eigen::Index>(nvert)) {
+          throw py::type_error("vert should be of size 3*nvert");
+        }
+        Eigen::Array<int, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>
+            face_copy;
+        const int* face_ptr = face.data();
+        if (face.outerStride() != face.cols()) {
+          face_copy = face;
+          face_ptr = face_copy.data();
+        }
+        Eigen::Array<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>
+            vert_copy;
+        const float* vert_ptr = vert.data();
+        if (vert.outerStride() != vert.cols()) {
+          vert_copy = vert;
+          vert_ptr = vert_copy.data();
+        }
+        for (Eigen::Index i = 0; i < face.size(); ++i) {
+          if (face_ptr[i] < 0 || face_ptr[i] >= nvert) {
+            throw py::value_error("face vertex index out of bounds");
+          }
+        }
+        return InterceptMjErrors(::mju_raySkin)(
+            nface, nvert, face_ptr, vert_ptr, &(*pnt)[0], &(*vec)[0],
+            vertid.has_value() ? vertid->data() : nullptr);
       });
-  Def<traits::mj_rayHfield>(pymodule);
-  Def<traits::mj_rayMesh>(pymodule);
-  Def<traits::mju_rayGeom>(pymodule);
-  Def<traits::mju_rayFlex>(pymodule);
-  Def<traits::mju_raySkin>(pymodule);
 
   // Interaction
   Def<traits::mjv_defaultCamera>(pymodule);
@@ -674,6 +1112,7 @@ PYBIND11_MODULE(_functions, pymodule) {
   Def<traits::mjv_applyPerturbPose>(pymodule);
   Def<traits::mjv_applyPerturbForce>(pymodule);
   // Skipped: mjv_averageCamera (defined in structs.cc due to the return type)
+  // Skipped: mjv_camera2GLCamera (defined in structs.cc due to the return type)
   Def<traits::mjv_select>(pymodule);
 
   // Visualization
@@ -697,6 +1136,8 @@ PYBIND11_MODULE(_functions, pymodule) {
   Def<traits::mjv_makeLights>(pymodule);
   Def<traits::mjv_updateCamera>(pymodule);
   Def<traits::mjv_updateSkin>(pymodule);
+  Def<traits::mjv_cameraFrame>(pymodule);
+  Def<traits::mjv_cameraFrustum>(pymodule);
 
   // UI framework
   // Skipped: entire section (can add this if there's demand)
@@ -709,26 +1150,26 @@ PYBIND11_MODULE(_functions, pymodule) {
   // This section consists only of preprocessor macros.
 
   // Vector math
-  Def<traits::mju_zero3>(pymodule);
-  Def<traits::mju_copy3>(pymodule);
-  Def<traits::mju_scl3>(pymodule);
-  Def<traits::mju_add3>(pymodule);
-  Def<traits::mju_sub3>(pymodule);
-  Def<traits::mju_addTo3>(pymodule);
-  Def<traits::mju_subFrom3>(pymodule);
-  Def<traits::mju_addToScl3>(pymodule);
-  Def<traits::mju_addScl3>(pymodule);
-  Def<traits::mju_normalize3>(pymodule);
-  Def<traits::mju_norm3>(pymodule);
-  Def<traits::mju_dot3>(pymodule);
-  Def<traits::mju_dist3>(pymodule);
-  Def<traits::mju_mulMatVec3>(pymodule);
-  Def<traits::mju_mulMatTVec3>(pymodule);
-  Def<traits::mju_cross>(pymodule);
-  Def<traits::mju_zero4>(pymodule);
-  Def<traits::mju_unit4>(pymodule);
-  Def<traits::mju_copy4>(pymodule);
-  Def<traits::mju_normalize4>(pymodule);
+  DefLeaf<traits::mju_zero3>(pymodule);
+  DefLeaf<traits::mju_copy3>(pymodule);
+  DefLeaf<traits::mju_scl3>(pymodule);
+  DefLeaf<traits::mju_add3>(pymodule);
+  DefLeaf<traits::mju_sub3>(pymodule);
+  DefLeaf<traits::mju_addTo3>(pymodule);
+  DefLeaf<traits::mju_subFrom3>(pymodule);
+  DefLeaf<traits::mju_addToScl3>(pymodule);
+  DefLeaf<traits::mju_addScl3>(pymodule);
+  DefLeaf<traits::mju_normalize3>(pymodule);
+  DefLeaf<traits::mju_norm3>(pymodule);
+  DefLeaf<traits::mju_dot3>(pymodule);
+  DefLeaf<traits::mju_dist3>(pymodule);
+  DefLeaf<traits::mju_mulMatVec3>(pymodule);
+  DefLeaf<traits::mju_mulMatTVec3>(pymodule);
+  DefLeaf<traits::mju_cross>(pymodule);
+  DefLeaf<traits::mju_zero4>(pymodule);
+  DefLeaf<traits::mju_unit4>(pymodule);
+  DefLeaf<traits::mju_copy4>(pymodule);
+  DefLeaf<traits::mju_normalize4>(pymodule);
   DEF_WITH_OMITTED_PY_ARGS(traits::mju_zero, "n")(
       pymodule,
       [](Eigen::Ref<EigenVectorX> res) {
@@ -1021,7 +1462,7 @@ PYBIND11_MODULE(_functions, pymodule) {
             diag.has_value() ? diag->data() : nullptr,
             mat.rows(), mat.cols());
       });
-  Def<traits::mju_transformSpatial>(pymodule);
+  DefLeaf<traits::mju_transformSpatial>(pymodule);
 
   // Sparse math
   DEF_WITH_OMITTED_PY_ARGS(traits::mju_dense2sparse, "nr", "nc", "nnz")(
@@ -1061,26 +1502,57 @@ PYBIND11_MODULE(_functions, pymodule) {
                                   colind.data());
       });
 
+  DEF_WITH_OMITTED_PY_ARGS(traits::mju_sym2dense, "n")(
+      pymodule,
+      [](Eigen::Ref<EigenArrayXX> res,
+         Eigen::Ref<const EigenVectorX> mat,
+         Eigen::Ref<const EigenVectorI> rownnz,
+         Eigen::Ref<const EigenVectorI> rowadr,
+         Eigen::Ref<const EigenVectorI> colind) {
+        if (res.rows() != res.cols()) {
+          throw py::type_error("res should be a square matrix");
+        }
+        if (res.rows() != rownnz.size()) {
+          throw py::type_error("#rows in res should equal size of rownnz");
+        }
+        if (res.rows() != rowadr.size()) {
+          throw py::type_error("#rows in res should equal size of rowadr");
+        }
+        if (res.rows() > 0) {
+          int nnz = rowadr.array().tail(1)[0] + rownnz.array().tail(1)[0];
+          if (mat.size() < nnz) {
+            throw py::type_error("mat size is too small for the given sparse "
+                                 "structure");
+          }
+          if (colind.size() < nnz) {
+            throw py::type_error("colind size is too small for the given "
+                                 "sparse structure");
+          }
+        }
+        return ::mju_sym2dense(res.data(), mat.data(), res.rows(),
+                               rownnz.data(), rowadr.data(), colind.data());
+      });
+
   // Quaternions
-  Def<traits::mju_rotVecQuat>(pymodule);
-  Def<traits::mju_negQuat>(pymodule);
-  Def<traits::mju_mulQuat>(pymodule);
-  Def<traits::mju_mulQuatAxis>(pymodule);
-  Def<traits::mju_axisAngle2Quat>(pymodule);
-  Def<traits::mju_quat2Vel>(pymodule);
-  Def<traits::mju_subQuat>(pymodule);
-  Def<traits::mju_quat2Mat>(pymodule);
-  Def<traits::mju_mat2Quat>(pymodule);
-  Def<traits::mju_derivQuat>(pymodule);
-  Def<traits::mju_quatIntegrate>(pymodule);
-  Def<traits::mju_quatZ2Vec>(pymodule);
+  DefLeaf<traits::mju_rotVecQuat>(pymodule);
+  DefLeaf<traits::mju_negQuat>(pymodule);
+  DefLeaf<traits::mju_mulQuat>(pymodule);
+  DefLeaf<traits::mju_mulQuatAxis>(pymodule);
+  DefLeaf<traits::mju_axisAngle2Quat>(pymodule);
+  DefLeaf<traits::mju_quat2Vel>(pymodule);
+  DefLeaf<traits::mju_subQuat>(pymodule);
+  DefLeaf<traits::mju_quat2Mat>(pymodule);
+  DefLeaf<traits::mju_mat2Quat>(pymodule);
+  DefLeaf<traits::mju_derivQuat>(pymodule);
+  DefLeaf<traits::mju_quatIntegrate>(pymodule);
+  DefLeaf<traits::mju_quatZ2Vec>(pymodule);
   Def<traits::mju_mat2Rot>(pymodule);
   Def<traits::mju_euler2Quat>(pymodule);
 
   // Poses
-  Def<traits::mju_mulPose>(pymodule);
-  Def<traits::mju_negPose>(pymodule);
-  Def<traits::mju_trnVecPose>(pymodule);
+  DefLeaf<traits::mju_mulPose>(pymodule);
+  DefLeaf<traits::mju_negPose>(pymodule);
+  DefLeaf<traits::mju_trnVecPose>(pymodule);
 
   // Decompositions
   DEF_WITH_OMITTED_PY_ARGS(traits::mju_cholFactor, "n")(
@@ -1159,7 +1631,7 @@ PYBIND11_MODULE(_functions, pymodule) {
   Def<traits::mju_band2Dense>(
       pymodule,
       [](Eigen::Ref<EigenArrayXX> res, Eigen::Ref<const EigenVectorX> mat,
-         int ntotal, int nband, int ndense, mjtByte flg_sym) {
+         int ntotal, int nband, int ndense, mjtBool flg_sym) {
         int nMat = (ntotal - ndense) * nband + ndense * ntotal;
         if (mat.size() != nMat) {
           throw py::type_error(
@@ -1195,7 +1667,7 @@ PYBIND11_MODULE(_functions, pymodule) {
       pymodule,
       [](Eigen::Ref<EigenVectorX> res, Eigen::Ref<const EigenArrayXX> mat,
          Eigen::Ref<const EigenArrayXX> vec, int ntotal, int nband, int ndense,
-         int nVec, mjtByte flg_sym) {
+         int nVec, mjtBool flg_sym) {
         int nMat = (ntotal - ndense) * nband + ndense * ntotal;
         if (mat.size() != nMat) {
           throw py::type_error(
@@ -1254,6 +1726,73 @@ PYBIND11_MODULE(_functions, pymodule) {
             lower.has_value() ? lower->data() : nullptr,
             upper.has_value() ? upper->data() : nullptr);
       });
+  DEF_WITH_OMITTED_PY_ARGS(traits::mju_QP, "n", "m")(
+      pymodule,
+      [](Eigen::Ref<EigenVectorX> res,
+         std::optional<Eigen::Ref<EigenVectorX>> dual,
+         std::optional<Eigen::Ref<Eigen::Vector<int, Eigen::Dynamic>>> active,
+         std::optional<Eigen::Ref<EigenVectorX>> work,
+         Eigen::Ref<const EigenArrayXX> H,
+         Eigen::Ref<const EigenVectorX> g,
+         std::optional<Eigen::Ref<const EigenVectorX>> lower,
+         std::optional<Eigen::Ref<const EigenVectorX>> upper,
+         std::optional<Eigen::Ref<const EigenArrayXX>> A,
+         std::optional<Eigen::Ref<const EigenVectorX>> alower,
+         std::optional<Eigen::Ref<const EigenVectorX>> aupper,
+         std::optional<Eigen::Ref<const EigenVectorX>> threshold,
+         std::optional<Eigen::Ref<const EigenVectorX>> compliance) {
+        int n = res.size();
+        int m = A.has_value() ? A->rows() : 0;
+        if (H.rows() != n || H.cols() != n) {
+          throw py::type_error("H should be of shape (n, n)");
+        }
+        if (g.size() != n) {
+          throw py::type_error("size of g should equal n");
+        }
+        if (lower.has_value() && (lower->size() != n)) {
+          throw py::type_error("size of lower should equal n");
+        }
+        if (upper.has_value() && (upper->size() != n)) {
+          throw py::type_error("size of upper should equal n");
+        }
+        if (A.has_value() && m > 0 && A->cols() != n) {
+          throw py::type_error("A should be of shape (m, n)");
+        }
+        if (alower.has_value() && (alower->size() != m)) {
+          throw py::type_error("size of alower should equal m");
+        }
+        if (aupper.has_value() && (aupper->size() != m)) {
+          throw py::type_error("size of aupper should equal m");
+        }
+        if (dual.has_value() && (dual->size() != n + m)) {
+          throw py::type_error("size of dual should equal n + m");
+        }
+        if (active.has_value() && (active->size() != n + m)) {
+          throw py::type_error("size of active should equal n + m");
+        }
+        if (threshold.has_value() && (threshold->size() != n + m)) {
+          throw py::type_error("size of threshold should equal n + m");
+        }
+        if (compliance.has_value() && (compliance->size() != n + m)) {
+          throw py::type_error("size of compliance should equal n + m");
+        }
+        if (work.has_value() &&
+            (work->size() < n * n + (n + m) * (2 * n + m + 13))) {
+          throw py::type_error(
+              "size of work should be at least n*n + (n+m)*(2*n+m+13)");
+        }
+        return InterceptMjErrors(::mju_QP)(
+            res.data(), dual.has_value() ? dual->data() : nullptr,
+            active.has_value() ? active->data() : nullptr,
+            work.has_value() ? work->data() : nullptr, H.data(), g.data(), n,
+            lower.has_value() ? lower->data() : nullptr,
+            upper.has_value() ? upper->data() : nullptr,
+            m > 0 ? A->data() : nullptr,
+            alower.has_value() ? alower->data() : nullptr,
+            aupper.has_value() ? aupper->data() : nullptr, m,
+            threshold.has_value() ? threshold->data() : nullptr,
+            compliance.has_value() ? compliance->data() : nullptr);
+      });
   // Miscellaneous
   Def<traits::mju_muscleGain>(pymodule);
   Def<traits::mju_muscleBias>(pymodule);
@@ -1289,11 +1828,11 @@ PYBIND11_MODULE(_functions, pymodule) {
             force.data(), pyramid.data(), mu.data(), mu.size());
       });
   Def<traits::mju_springDamper>(pymodule);
-  Def<traits::mju_min>(pymodule);
-  Def<traits::mju_max>(pymodule);
-  Def<traits::mju_clip>(pymodule);
-  Def<traits::mju_sign>(pymodule);
-  Def<traits::mju_round>(pymodule);
+  DefLeaf<traits::mju_min>(pymodule);
+  DefLeaf<traits::mju_max>(pymodule);
+  DefLeaf<traits::mju_clip>(pymodule);
+  DefLeaf<traits::mju_sign>(pymodule);
+  DefLeaf<traits::mju_round>(pymodule);
   Def<traits::mju_type2Str>(pymodule);
   Def<traits::mju_str2Type>(pymodule);
   Def<traits::mju_writeNumBytes>(pymodule);
@@ -1360,12 +1899,13 @@ PYBIND11_MODULE(_functions, pymodule) {
   Def<traits::mju_Halton>(pymodule);
   // Skipped: mju_strncpy (doesn't make sense in Python)
   Def<traits::mju_sigmoid>(pymodule);
+  Def<traits::mj_insideSite>(pymodule);
 
   // Derivatives
   Def<traits::mjd_transitionFD>(
       pymodule,
       [](const raw::MjModel* m, raw::MjData* d,
-         mjtNum eps, mjtByte flg_centered,
+         mjtNum eps, mjtBool flg_centered,
          std::optional<Eigen::Ref<EigenArrayXX>> A,
          std::optional<Eigen::Ref<EigenArrayXX>> B,
          std::optional<Eigen::Ref<EigenArrayXX>> C,
@@ -1396,7 +1936,7 @@ PYBIND11_MODULE(_functions, pymodule) {
   Def<traits::mjd_inverseFD>(
       pymodule,
       [](const raw::MjModel* m, raw::MjData* d,
-         mjtNum eps, mjtByte flg_actuation,
+         mjtNum eps, mjtBool flg_actuation,
          std::optional<Eigen::Ref<EigenArrayXX>> DfDq,
          std::optional<Eigen::Ref<EigenArrayXX>> DfDv,
          std::optional<Eigen::Ref<EigenArrayXX>> DfDa,
@@ -1429,8 +1969,8 @@ PYBIND11_MODULE(_functions, pymodule) {
           throw py::type_error("DsDa should be of shape (nv, nsensordata)");
         }
         if (DmDq.has_value() &&
-            (DmDq->rows() != m->nv || DmDq->cols() != m->nM)) {
-          throw py::type_error("DmDq should be of shape (nv, nM)");
+            (DmDq->rows() != m->nv || DmDq->cols() != m->nC)) {
+          throw py::type_error("DmDq should be of shape (nv, nC)");
         }
         return InterceptMjErrors(::mjd_inverseFD)(
             m, d, eps, flg_actuation,
@@ -1471,7 +2011,9 @@ PYBIND11_MODULE(_functions, pymodule) {
       [](MjDataWrapper& d, int ncon, int nefc, int nJ) {
         raw::MjData* data = d.get();
 
-        auto cleanup = [](raw::MjData* data, int nJ) {
+        // discard all contacts and constraint rows: like mj_clearEfc, clear the
+        // arena pointers and every count that sizes or indexes them
+        auto cleanup = [](raw::MjData* data) {
 #ifdef ADDRESS_SANITIZER
         ASAN_POISON_MEMORY_REGION(
             static_cast<char*>(data->arena),
@@ -1479,25 +2021,39 @@ PYBIND11_MODULE(_functions, pymodule) {
 #endif
           data->parena = 0;
           data->ncon = 0;
-          data->nefc = 0;
-          if (nJ > -1) data->nJ = 0;
+          data->ne = data->nf = data->nl = data->nefc = 0;
+          data->nisland = data->nidof = 0;
+          data->nJ = data->nY = data->nA = 0;
+          data->efm_active = 0;
+          data->nefmT = data->nefmA = data->nefmK = data->nefmL = 0;
+          data->nefmdof = data->nefmcon = data->nefmconK = data->nefmvisc = 0;
           data->contact = static_cast<raw::MjContact*>(data->arena);
 #define X(type, name, nr, nc) data->name = nullptr;
           MJDATA_ARENA_POINTERS_SOLVER
           MJDATA_ARENA_POINTERS_DUAL
+          MJDATA_ARENA_POINTERS_ISLAND
+          MJDATA_ARENA_POINTERS_EFM
 #undef X
         };
 
-        cleanup(data, nJ);
+        char error_msg[128];
+        error_msg[0] = '\0';
+        const char* error_msg_fmt =
+            "Insufficient arena memory, currently allocated memory=\"%s\". "
+            "Increase using <size memory=\"X\"/>.";
+        if (nJ < 0) nJ = data->nJ;  // by default, keep the current size
+        cleanup(data);
         data->ncon = ncon;
         data->nefc = nefc;
-        if (nJ > -1) data->nJ = nJ;
+        data->nJ = nJ;
         data->contact =
             static_cast<raw::MjContact*>(InterceptMjErrors(::mj_arenaAllocByte)(
                 data, ncon * sizeof(raw::MjContact), alignof(raw::MjContact)));
         if (!data->contact) {
-          cleanup(data, nJ);
-          throw FatalError("insufficient arena memory available");
+          cleanup(data);
+          std::snprintf(error_msg, sizeof(error_msg), error_msg_fmt,
+                        mju_writeNumBytes(data->narena));
+          throw FatalError(error_msg);
         }
 
 #undef MJ_M
@@ -1508,8 +2064,10 @@ PYBIND11_MODULE(_functions, pymodule) {
   data->name = static_cast<type*>(InterceptMjErrors(::mj_arenaAllocByte)( \
       data, sizeof(type) * (nr) * (nc), alignof(type)));                  \
   if (!data->name) {                                                      \
-    cleanup(data, nJ);                                                        \
-    throw FatalError("insufficient arena memory available");              \
+    cleanup(data);                                                        \
+    std::snprintf(error_msg, sizeof(error_msg), error_msg_fmt,            \
+                  mju_writeNumBytes(data->narena));                       \
+    throw FatalError(error_msg);                                          \
   }
 
         MJDATA_ARENA_POINTERS_SOLVER
@@ -1523,6 +2081,90 @@ PYBIND11_MODULE(_functions, pymodule) {
 #define MJ_M(x) x
       },
       py::arg("d"), py::arg("ncon"), py::arg("nefc"), py::arg("nJ") = -1,
+      py::call_guard<py::gil_scoped_release>());
+
+  pymodule.def(
+      "_realloc_island",
+      [](MjDataWrapper& d, int nisland, int nidof) {
+        raw::MjData* data = d.get();
+
+        size_t parena_start = data->parena;
+        // Find island block start in arena to reclaim memory on re-allocation.
+        char* min_ptr = nullptr;
+#define X(type, name, nr, nc)                                        \
+  if (data->name &&                                                  \
+      (!min_ptr || reinterpret_cast<char*>(data->name) < min_ptr)) { \
+    min_ptr = reinterpret_cast<char*>(data->name);                   \
+  }
+        MJDATA_ARENA_POINTERS_ISLAND
+#undef X
+
+#undef MJ_M
+#define MJ_M(x) d.model().get()->x
+#undef MJ_D
+#define MJ_D(x) data->x
+        // Reclaim the island block only if no other arena array follows it; a
+        // forward pass allocates the dual and effective-metric arrays after it.
+        if (min_ptr && data->arena) {
+          bool followed = false;
+#define X(type, name, nr, nc)                           \
+  if (data->name && (nr) * (nc) > 0 &&                  \
+      reinterpret_cast<char*>(data->name) >= min_ptr) { \
+    followed = true;                                    \
+  }
+          MJDATA_ARENA_POINTERS_CONTACT
+          MJDATA_ARENA_POINTERS_SOLVER
+          MJDATA_ARENA_POINTERS_DUAL
+          MJDATA_ARENA_POINTERS_EFM
+#undef X
+          if (!followed) {
+            parena_start = min_ptr - static_cast<char*>(data->arena);
+          }
+        }
+
+        auto cleanup = [](raw::MjData* data, size_t target_parena) {
+#define X(type, name, nr, nc) data->name = nullptr;
+          MJDATA_ARENA_POINTERS_ISLAND
+#undef X
+          data->nisland = 0;
+          data->nidof = 0;
+          data->parena = target_parena;
+#ifdef ADDRESS_SANITIZER
+          ASAN_POISON_MEMORY_REGION(
+              static_cast<char*>(data->arena) + target_parena,
+              data->narena - data->pstack - target_parena);
+#endif
+        };
+
+        cleanup(data, parena_start);
+
+        char error_msg[128];
+        error_msg[0] = '\0';
+        const char* error_msg_fmt =
+            "Insufficient arena memory, currently allocated memory=\"%s\". "
+            "Increase using <size memory=\"X\"/>.";
+
+        data->nisland = nisland;
+        data->nidof = nidof;
+
+#define X(type, name, nr, nc)                                             \
+  data->name = static_cast<type*>(InterceptMjErrors(::mj_arenaAllocByte)( \
+      data, sizeof(type) * (nr) * (nc), alignof(type)));                  \
+  if (!data->name) {                                                      \
+    cleanup(data, parena_start);                                          \
+    std::snprintf(error_msg, sizeof(error_msg), error_msg_fmt,            \
+                  mju_writeNumBytes(data->narena));                       \
+    throw FatalError(error_msg);                                          \
+  }
+
+        MJDATA_ARENA_POINTERS_ISLAND
+#undef X
+#undef MJ_D
+#define MJ_D(x) x
+#undef MJ_M
+#define MJ_M(x) x
+      },
+      py::arg("d"), py::arg("nisland"), py::arg("nidof"),
       py::call_guard<py::gil_scoped_release>());
 }  // PYBIND11_MODULE NOLINT(readability/fn_size)
 }  // namespace

@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-cmake_minimum_required(VERSION 3.16)
+set(MUJOCO_CMAKE_MIN_REQ "3.16")
+cmake_minimum_required(VERSION ${MUJOCO_CMAKE_MIN_REQ})
 
 # Make CMAKE_C_VISIBILITY_PRESET work properly.
 set(CMAKE_POLICY_DEFAULT_CMP0063 NEW)
@@ -28,7 +29,7 @@ set(MSVC_INCREMENTAL_DEFAULT ON)
 
 project(
   mujoco
-  VERSION 3.3.3
+  VERSION 4.2.1
   DESCRIPTION "MuJoCo Physics Simulator"
   HOMEPAGE_URL "https://mujoco.org"
 )
@@ -38,20 +39,70 @@ enable_language(CXX)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
-option(MUJOCO_BUILD_EXAMPLES "Build samples for MuJoCo" ON)
-option(MUJOCO_BUILD_SIMULATE "Build simulate library for MuJoCo" ON)
-option(MUJOCO_BUILD_TESTS "Build tests for MuJoCo" ON)
-option(MUJOCO_TEST_PYTHON_UTIL "Build and test utility libraries for Python bindings" ON)
-option(MUJOCO_BUILD_USD_PLUGINS "Build OpenUSD plugins" OFF)
+if(NOT EMSCRIPTEN)
+  option(MUJOCO_BUILD_EXAMPLES "Build samples for MuJoCo" ON)
+  option(MUJOCO_BUILD_SIMULATE "Build simulate library for MuJoCo" ON)
+  option(MUJOCO_BUILD_STUDIO "Build studio library for MuJoCo" OFF)
+  option(MUJOCO_BUILD_TESTS "Build tests for MuJoCo" ON)
+  option(MUJOCO_TEST_PYTHON_UTIL "Build and test utility libraries for Python bindings" ON)
+  option(MUJOCO_WITH_USD "Build with OpenUSD" OFF)
+  option(MUJOCO_USE_FILAMENT "Use filament rendering" OFF)
+  # Allows filament renderer to be used with mjr API; disables src/render to prevent conflicts.
+  option(MUJOCO_USE_FILAMENT_MJR_COMPAT "Use filament mjr compatibility layer" OFF)
+endif()
 
-# USD libs to compile against.
-set(MUJOCO_USD_ALLOWED_TARGET_VALUES "USD" "Houdini")
-set(MUJOCO_USD_TARGET "USD" CACHE STRING "Select the USD target for the project.")
-set_property(CACHE MUJOCO_USD_TARGET
-  PROPERTY STRINGS ${MUJOCO_USD_ALLOWED_TARGET_VALUES}
-)
+if(EMSCRIPTEN)
+  option(MUJOCO_BUILD_TESTS_WASM "Build tests for WASM bindings" ON)
+  option(MUJOCO_BUILD_STUDIO "Build studio for MuJoCo (WASM)" OFF)
+  option(MUJOCO_USE_FILAMENT "Use filament rendering" OFF)
+  option(MUJOCO_WASM_THREADS "Build with multi-threading support" ON)
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++20 -O3 -fexceptions")
+  if(MUJOCO_WASM_THREADS)
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -pthread")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread")
+  endif()
 
-if(APPLE AND (MUJOCO_BUILD_EXAMPLES OR MUJOCO_BUILD_SIMULATE))
+  # Filament uses the WASM variable (not EMSCRIPTEN) to identify web builds.
+  # Without this, it falls into the LINUX path and tries to compile with
+  # futex, X11, Vulkan, etc.
+  if(MUJOCO_USE_FILAMENT)
+    set(WASM ON CACHE BOOL "Filament WASM mode" FORCE)
+  endif()
+
+  # Automatically generate host tool imports for Filament cross-compilation.
+  # When WASM is true, Filament hardcodes the path to:
+  #   ${FILAMENT}/${IMPORT_EXECUTABLES_DIR}/ImportExecutables-Release.cmake
+  # So we write our file with that exact name and set IMPORT_EXECUTABLES_DIR
+  # to point at CMAKE_BINARY_DIR (which is ../../ relative to filament-src).
+  set(MUJOCO_NATIVE_BUILD_DIR "${PROJECT_SOURCE_DIR}/build-host" CACHE PATH "Path to native build directory containing host tools")
+  find_program(MATC_EXE matc PATHS "${MUJOCO_NATIVE_BUILD_DIR}/bin" NO_DEFAULT_PATH)
+  find_program(RESGEN_EXE resgen PATHS "${MUJOCO_NATIVE_BUILD_DIR}/bin" NO_DEFAULT_PATH)
+  find_program(CMGEN_EXE cmgen PATHS "${MUJOCO_NATIVE_BUILD_DIR}/bin" NO_DEFAULT_PATH)
+
+  if(MATC_EXE AND RESGEN_EXE AND CMGEN_EXE)
+    message(STATUS "Found host tools in ${MUJOCO_NATIVE_BUILD_DIR}/bin")
+    set(IMPORT_EXECUTABLES_FILE "${CMAKE_BINARY_DIR}/ImportExecutables-Release.cmake")
+    file(WRITE "${IMPORT_EXECUTABLES_FILE}"
+      "add_executable(matc IMPORTED)\n"
+      "set_property(TARGET matc PROPERTY IMPORTED_LOCATION \"${MATC_EXE}\")\n"
+      "add_executable(resgen IMPORTED)\n"
+      "set_property(TARGET resgen PROPERTY IMPORTED_LOCATION \"${RESGEN_EXE}\")\n"
+      "add_executable(cmgen IMPORTED)\n"
+      "set_property(TARGET cmgen PROPERTY IMPORTED_LOCATION \"${CMGEN_EXE}\")\n"
+    )
+    # Filament's WASM path resolves: ${FILAMENT}/${IMPORT_EXECUTABLES_DIR}/ImportExecutables-Release.cmake
+    # FILAMENT = _deps/filament-src, so ../../ resolves to CMAKE_BINARY_DIR.
+    set(IMPORT_EXECUTABLES_DIR "../../" CACHE PATH "" FORCE)
+  else()
+    message(WARNING "Host tools (matc, resgen, cmgen) not found in ${MUJOCO_NATIVE_BUILD_DIR}/bin. WASM build of Studio might fail.")
+  endif()
+endif()
+
+if(APPLE AND (MUJOCO_BUILD_EXAMPLES OR MUJOCO_BUILD_SIMULATE OR MUJOCO_USE_FILAMENT))
+  # NOTE: OBJC* languages are proactively enabled when using Filament to
+  # workaround a CMake bug triggered by Filament recently adding:
+  #   set(EXTRA_LANGS OBJC OBJCXX)
+  # See also: https://gitlab.kitware.com/cmake/cmake/-/work_items/24104
   enable_language(OBJC)
   enable_language(OBJCXX)
 endif()
@@ -61,16 +112,19 @@ include(MujocoMacOS)
 include(MujocoDependencies)
 
 set(MUJOCO_HEADERS
+    include/mujoco/mjassert.h
+    include/mujoco/mjbatch.h
     include/mujoco/mjdata.h
     include/mujoco/mjexport.h
     include/mujoco/mjmacro.h
     include/mujoco/mjmodel.h
     include/mujoco/mjplugin.h
     include/mujoco/mjrender.h
+    include/mujoco/mjrfilament.h
     include/mujoco/mjsan.h
     include/mujoco/mjspec.h
-    include/mujoco/mjthread.h
-    include/mujoco/mjtnum.h
+    include/mujoco/mjspecmacro.h
+    include/mujoco/mjtype.h
     include/mujoco/mjui.h
     include/mujoco/mjvisualize.h
     include/mujoco/mjxmacro.h
@@ -84,7 +138,14 @@ else()
   set(MUJOCO_RESOURCE_FILES "")
 endif()
 
-add_library(mujoco SHARED ${MUJOCO_RESOURCE_FILES})
+# Emscripten does not support SHARED libs
+if(NOT EMSCRIPTEN)
+  find_package(Threads REQUIRED)
+  add_library(mujoco SHARED ${MUJOCO_RESOURCE_FILES})
+else()
+  add_library(mujoco STATIC ${MUJOCO_RESOURCE_FILES})
+endif()
+
 target_include_directories(
   mujoco
   PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -92,16 +153,41 @@ target_include_directories(
   PRIVATE src
 )
 
-add_subdirectory(plugin/elasticity)
-add_subdirectory(plugin/actuator)
-add_subdirectory(plugin/sensor)
-add_subdirectory(plugin/sdf)
+if(NOT EMSCRIPTEN)
+  add_subdirectory(plugin/actuator)
+  add_subdirectory(plugin/sensor)
+  add_subdirectory(plugin/sdf)
+  add_subdirectory(plugin/package_uri)
+endif()
+add_subdirectory(plugin/gmsh_decoder)
+add_subdirectory(plugin/obj_decoder)
+add_subdirectory(plugin/stl_decoder)
+
 add_subdirectory(src/engine)
 add_subdirectory(src/user)
 add_subdirectory(src/xml)
-add_subdirectory(src/render)
-add_subdirectory(src/thread)
-add_subdirectory(src/ui)
+add_subdirectory(src/xml/mjz)
+add_subdirectory(src/xml/mjdb)
+add_subdirectory(src/batch)
+
+add_subdirectory(src/render/noop)
+
+if(NOT EMSCRIPTEN AND NOT MUJOCO_USE_FILAMENT_MJR_COMPAT)
+  add_subdirectory(src/render/classic)
+  add_subdirectory(src/ui)
+endif()
+
+if(MUJOCO_USE_FILAMENT)
+  add_subdirectory(src/render/filament)
+  if(MUJOCO_USE_FILAMENT_MJR_COMPAT)
+    add_subdirectory(src/experimental/filament)
+  endif()
+endif()
+
+if(EMSCRIPTEN)
+  add_subdirectory(wasm)
+endif()
+
 
 target_compile_definitions(mujoco PRIVATE _GNU_SOURCE CCD_STATIC_DEFINE MUJOCO_DLL_EXPORTS -DMC_IMPLEM_ENABLE)
 if(MUJOCO_ENABLE_AVX_INTRINSICS)
@@ -111,14 +197,18 @@ endif()
 target_compile_options(
   mujoco
   PRIVATE ${AVX_COMPILE_OPTIONS}
+          ${MUJOCO_MATH_COMPILE_OPTIONS}
+          ${MUJOCO_OUTLINE_ATOMICS_OPTION}
           ${MUJOCO_MACOS_COMPILE_OPTIONS}
           ${EXTRA_COMPILE_OPTIONS}
+          ${MUJOCO_PGO_COMPILE_OPTIONS}
           ${MUJOCO_CXX_FLAGS}
 )
 target_link_options(
   mujoco
   PRIVATE
   ${MUJOCO_MACOS_LINK_OPTIONS}
+  ${MUJOCO_PGO_LINK_OPTIONS}
   ${EXTRA_LINK_OPTIONS}
 )
 
@@ -131,9 +221,56 @@ target_link_libraries(
           tinyxml2
 )
 
+if(NOT EMSCRIPTEN)
+  target_link_libraries(mujoco PRIVATE Threads::Threads)
+  if(APPLE)
+    target_link_options(
+      mujoco PRIVATE "-Wl,-unexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/mujoco.unexported_symbols"
+    )
+    set_property(
+      TARGET mujoco
+      APPEND
+      PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/mujoco.unexported_symbols"
+    )
+  elseif(UNIX)
+    target_link_options(
+      mujoco PRIVATE "-Wl,--version-script,${CMAKE_CURRENT_SOURCE_DIR}/mujoco.lds"
+    )
+    # Bind internal function calls directly to bypass the PLT.
+    target_link_options(mujoco PRIVATE -Wl,-Bsymbolic-functions)
+    # Match -Wl,-Bsymbolic-functions at compile/LTO time so GCC can inline and
+    # specialize internal C MJAPI calls (Clang defaults to
+    # -fhalf-no-semantic-interposition). Restricted to C because hot engine
+    # helpers are all in C, and enabling this on C++ triggers a GCC 15 LTO ICE
+    # in xml_util.cc (local-dynamic TLS '%&' output_operand error).
+    target_compile_options(
+      mujoco PRIVATE $<$<COMPILE_LANG_AND_ID:C,GNU>:-fno-semantic-interposition>
+    )
+    # GCC < 12 does not mark -fsemantic-interposition as an Optimization option,
+    # so lto-wrapper drops it from per-TU LTO bytecode and only forwards it to
+    # lto1 when passed on the link command line.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 12)
+      target_link_options(mujoco PRIVATE -fno-semantic-interposition)
+    endif()
+    set_property(
+      TARGET mujoco
+      APPEND
+      PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/mujoco.lds"
+    )
+  endif()
+endif()
+
 set_target_properties(
   mujoco PROPERTIES VERSION "${mujoco_VERSION}" PUBLIC_HEADER "${MUJOCO_HEADERS}"
 )
+
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND MUJOCO_ENABLE_LTO)
+  # Keep whole-program optimization (/GL + /LTCG) on the core mujoco DLL even
+  # when global CMAKE_INTERPROCEDURAL_OPTIMIZATION is disabled in CI: turning
+  # off /GL on mujoco exposes an MSVC /EHsc + longjmp stack-unwinding crash in
+  # SetConstTest.SleepingNotAllowed.
+  set_target_properties(mujoco PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
+endif()
 
 # CMake's built-in FRAMEWORK option doesn't give us control over the dylib name inside the
 # Framework. We instead make our own Framework here.
@@ -185,12 +322,25 @@ if(MUJOCO_BUILD_SIMULATE)
   add_subdirectory(simulate)
 endif()
 
+if(MUJOCO_BUILD_STUDIO)
+  add_subdirectory(studio)
+endif()
+
 if(MUJOCO_BUILD_EXAMPLES)
   add_subdirectory(sample)
 endif()
 
-if(MUJOCO_BUILD_USD_PLUGINS)
-  add_subdirectory(src/experimental/usd/plugins)
+if(MUJOCO_WITH_USD)
+  include(third_party_deps/openusd)
+
+  get_filename_component(USD_INSTALL_ROOT "${pxr_DIR}/lib" ABSOLUTE)
+  install(
+    DIRECTORY ${USD_INSTALL_ROOT}/
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  )
+
+  add_subdirectory(src/experimental/usd)
+  add_subdirectory(plugin/usd_decoder)
 endif()
 
 if(BUILD_TESTING AND MUJOCO_BUILD_TESTS)
@@ -201,10 +351,12 @@ if(BUILD_TESTING AND MUJOCO_BUILD_TESTS)
   endif()
 endif()
 
-if(NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
+if(NOT EMSCRIPTEN AND NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
+  set(MUJOCO_TARGETS mujoco)
+
   # Install the libraries.
   install(
-    TARGETS mujoco
+    TARGETS ${MUJOCO_TARGETS}
     EXPORT ${PROJECT_NAME}
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT runtime
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT runtime
@@ -241,10 +393,59 @@ if(NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
           DESTINATION ${CONFIG_PACKAGE_LOCATION}
   )
 
+  # Provide relocatable pkg-config metadata for shared Unix builds (static builds
+  # would also require linking unexported vendored dependencies).
+  get_target_property(_mujoco_library_type mujoco TYPE)
+  if(UNIX AND _mujoco_library_type STREQUAL "SHARED_LIBRARY")
+    if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+      set(MUJOCO_PC_PREFIX "${CMAKE_INSTALL_PREFIX}")
+      set(MUJOCO_PC_LIBDIR "${CMAKE_INSTALL_LIBDIR}")
+    else()
+      file(
+        RELATIVE_PATH
+        _mujoco_pc_prefix_rel
+        "/${CMAKE_INSTALL_LIBDIR}/pkgconfig"
+        "/"
+      )
+      string(
+        REGEX
+        REPLACE "/$"
+                ""
+                _mujoco_pc_prefix_rel
+                "${_mujoco_pc_prefix_rel}"
+      )
+      set(MUJOCO_PC_PREFIX "\${pcfiledir}/${_mujoco_pc_prefix_rel}")
+      set(MUJOCO_PC_LIBDIR "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
+    endif()
+    if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
+      set(MUJOCO_PC_INCLUDEDIR "${CMAKE_INSTALL_INCLUDEDIR}")
+    else()
+      set(MUJOCO_PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+    endif()
+    configure_file(cmake/mujoco.pc.in "${CMAKE_CURRENT_BINARY_DIR}/mujoco.pc" @ONLY)
+    install(
+      FILES "${CMAKE_CURRENT_BINARY_DIR}/mujoco.pc"
+      DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
+      COMPONENT dev
+    )
+  endif()
+
   # Install also models into share folder.
   install(
     DIRECTORY model
     DESTINATION "${CMAKE_INSTALL_DATADIR}/mujoco"
     PATTERN "CMakeLists.txt" EXCLUDE
   )
+endif()
+
+if(MUJOCO_REQUIRED_TARGETS)
+  foreach(target IN LISTS MUJOCO_REQUIRED_TARGETS)
+    if(NOT TARGET ${target})
+      message(
+        FATAL_ERROR
+        "Required target '${target}' is not defined. "
+        "This target is required by the internal packaging workflow."
+      )
+    endif()
+  endforeach()
 endif()

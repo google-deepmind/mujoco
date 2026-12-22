@@ -19,18 +19,15 @@
 
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmodel.h>
-#include <mujoco/mjtnum.h>
-#include <mujoco/mjvisualize.h>
-#include "sdf.h"
+#include <mujoco/mjtype.h>
 
 namespace mujoco::plugin::sdf {
 
 struct GearAttribute {
   static constexpr int nattribute = 5;
-  static constexpr char const* names[nattribute] = {"alpha", "diameter",
-                                                    "teeth", "thickness",
-                                                    "innerdiameter"};
-  static constexpr mjtNum defaults[nattribute] = { 0, 2.8, 25, .2 , -1};
+  static constexpr char const* names[nattribute] = {
+      "alpha", "diameter", "teeth", "thickness", "innerdiameter"};
+  static constexpr mjtNum defaults[nattribute] = {0, 2.8, 25, .2, -1};
 };
 
 class Gear {
@@ -41,10 +38,6 @@ class Gear {
   Gear(Gear&&) = default;
   ~Gear() = default;
 
-  void Reset();
-  void Visualize(const mjModel* m, mjData* d, const mjvOption* opt,
-                 mjvScene* scn, int instance);
-  void Compute(const mjModel* m, mjData* d, int instance);
   mjtNum Distance(const mjtNum point[3]) const;
   void Gradient(mjtNum grad[3], const mjtNum point[3]) const;
 
@@ -54,8 +47,6 @@ class Gear {
 
  private:
   Gear(const mjModel* m, mjData* d, int instance);
-
-  SdfVisualizer visualizer_;
 };
 
 }  // namespace mujoco::plugin::sdf

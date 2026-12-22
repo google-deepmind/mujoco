@@ -16,9 +16,10 @@
 
 #include <Python.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
-#include <ios>
-#include <iostream>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -40,6 +41,48 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/pytypes.h>
 #include <pybind11/stl.h>
+#include "vfs.h"
+
+namespace mujoco::python::_impl {
+
+struct NullableModelHandle {
+  MjModelWrapper* ptr = nullptr;
+  PyObject* py_obj = nullptr;
+};
+
+}  // namespace mujoco::python::_impl
+
+namespace pybind11::detail {
+template <>
+struct type_caster<mujoco::python::_impl::NullableModelHandle> {
+ public:
+  using Value = mujoco::python::_impl::NullableModelHandle;
+  using Inner = make_caster<mujoco::python::_impl::MjModelWrapper>;
+  static constexpr auto name = Inner::name;
+
+  bool load(handle src, bool /*convert*/) {
+    if (src.is_none()) {
+      value = {};
+      return true;
+    }
+    if (!inner_.load(src, /*convert=*/false)) {
+      return false;
+    }
+    value.ptr = static_cast<mujoco::python::_impl::MjModelWrapper*>(inner_);
+    value.py_obj = src.ptr();
+    return true;
+  }
+
+  explicit operator Value() const { return value; }
+  explicit operator Value&() { return value; }
+  template <typename T_>
+  using cast_op_type = Value;
+
+ private:
+  Inner inner_;
+  Value value;
+};
+}  // namespace pybind11::detail
 
 namespace mujoco::python::_impl {
 
@@ -55,9 +98,13 @@ namespace {
 // (dim0, dim1).
 #define X_ARRAY_SHAPE(dim0, dim1) XArrayShapeImpl(#dim1)((dim0), (dim1))
 
-std::vector<int> XArrayShapeImpl1D(int dim0, int dim1) { return {dim0}; }
+std::vector<mjtSize> XArrayShapeImpl1D(mjtSize dim0, mjtSize dim1) {
+  return {dim0};
+}
 
-std::vector<int> XArrayShapeImpl2D(int dim0, int dim1) { return {dim0, dim1}; }
+std::vector<mjtSize> XArrayShapeImpl2D(mjtSize dim0, mjtSize dim1) {
+  return {dim0, dim1};
+}
 
 constexpr auto XArrayShapeImpl(const std::string_view dim1_str) {
   if (dim1_str == "1") {
@@ -67,12 +114,74 @@ constexpr auto XArrayShapeImpl(const std::string_view dim1_str) {
   }
 }
 
-py::tuple RecompileSpec(raw::MjSpec* spec, const MjModelWrapper& old_m,
+template <typename Wrapper>
+py::bytes PickleGetState(const Wrapper& obj) {
+  const std::size_t size = obj.SerializedSize();
+  if (size > static_cast<std::size_t>(std::numeric_limits<Py_ssize_t>::max())) {
+    throw py::value_error("Serialized object exceeds maximum bytes size.");
+  }
+  PyObject* raw =
+      PyBytes_FromStringAndSize(nullptr, static_cast<Py_ssize_t>(size));
+  if (!raw) {
+    throw py::error_already_set();
+  }
+  py::bytes out = py::reinterpret_steal<py::bytes>(raw);
+  char* dst = PyBytes_AS_STRING(raw);
+  {
+    py::gil_scoped_release no_gil;
+    obj.Serialize(dst, size);
+  }
+  return out;
+}
+
+template <typename Wrapper>
+auto PickleSetState(const py::bytes& b) {
+  char* data = nullptr;
+  Py_ssize_t size = 0;
+  if (PyBytes_AsStringAndSize(b.ptr(), &data, &size) != 0) {
+    throw py::error_already_set();
+  }
+  return Wrapper::Deserialize(data, static_cast<std::size_t>(size));
+}
+
+// Wraps an arena array, or returns an array of the same shape filled with
+// `fill` if it is not allocated (e.g. efm_* arrays when the discrete integrator
+// is not used).
+template <typename T>
+py::array_t<T> InitArenaArray(const std::vector<mjtSize>& shape, T* buf,
+                              py::handle owner, T fill) {
+  if (!buf) {
+    py::array_t<T> arr(shape);
+    std::fill_n(arr.mutable_data(), arr.size(), fill);
+    return arr;
+  }
+  return InitPyArray(shape, buf, owner);
+}
+
+// arena fields where -1 means "none"
+constexpr bool IsNoneIndex(std::string_view name) {
+  return name == "tendon_efcadr" || name == "tree_island" ||
+         name == "dof_island";
+}
+
+py::tuple RecompileSpec(raw::MjSpec* spec, const mjVFS* vfs,
+                        const MjModelWrapper& old_m,
                         const MjDataWrapper& old_d) {
   raw::MjModel* m = static_cast<raw::MjModel*>(mju_malloc(sizeof(mjModel)));
   m->buffer = nullptr;
   raw::MjData* d = mj_copyData(nullptr, old_m.get(), old_d.get());
-  if (mj_recompile(spec, nullptr, m, d)) {
+
+  bool compile_failed = false;
+
+  {
+    // Release GIL before calling mj_recompile which may spawn threads
+    py::gil_scoped_release no_gil;
+    if (mj_recompile(spec, vfs, m, d)) {
+      compile_failed = true;
+    }
+  }
+
+  if (compile_failed) {
     throw py::value_error(mjs_getError(spec));
   }
 
@@ -82,10 +191,58 @@ py::tuple RecompileSpec(raw::MjSpec* spec, const MjModelWrapper& old_m,
   return py::make_tuple(m_pyobj, d_pyobj);
 }
 
+// properties of a group of named views that are not views of a field
+template <typename GroupedViews>
+void DefineComputedViews(py::class_<GroupedViews>&) {}
+
+// an actuator's rows of the sparse actuator_moment, as a dense read-only copy:
+// (nv,) for an actuator with one force output, else (outnum, nv)
+template <>
+void DefineComputedViews(py::class_<MjDataActuatorViews>& views) {
+  views.def_property_readonly("moment", [](MjDataActuatorViews& v) {
+    const raw::MjModel* m = v.model();
+    const raw::MjData* d = v.ptr();
+    int adr = m->actuator_outadr[v.index()];
+    int num = m->actuator_outnum[v.index()];
+    std::vector<py::ssize_t> shape = {num, static_cast<py::ssize_t>(m->nv)};
+    if (num == 1) shape.erase(shape.begin());
+    py::array_t<mjtNum> out(shape);
+    mju_sparse2dense(out.mutable_data(), d->actuator_moment, num, m->nv,
+                     d->moment_rownnz + adr, d->moment_rowadr + adr,
+                     d->moment_colind);
+    out.attr("flags").attr("writeable") = false;
+    return out;
+  });
+}
+
+PYBIND11_NOINLINE py::tuple MakeStrTuple(const char* const* names,
+                                         std::size_t n) {
+  py::tuple out(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    out[i] = py::str(names[i]);
+  }
+  return out;
+}
+
+struct SetConstEntry {
+  const char* name;
+  int fixed;
+  int kin0;
+  int inert0;
+  int spring;
+};
+
 }  // namespace
 
-PYBIND11_MODULE(_structs, m) {
+PYBIND11_MODULE(_structs, m, pybind11::mod_gil_not_used()) {
   py::module_::import("mujoco._enums");
+
+  // We import _callbacks so that a default timer is installed.
+  try {
+    py::module_::import("mujoco._callbacks");
+  } catch (py::error_already_set&) {
+    // In stubgen or isolated extension loading, _callbacks may not be present.
+  }
 
   // ==================== MJOPTION =============================================
   py::class_<MjOptionWrapper> mjOption(m, "MjOption");
@@ -96,41 +253,67 @@ PYBIND11_MODULE(_structs, m) {
   mjOption.def("__deepcopy__", [](const MjOptionWrapper& other, py::dict) {
     return MjOptionWrapper(other);
   });
+  mjOption.def_property_readonly_static("_all_fields", [](py::object) {
+    static constexpr const char* const kFields[] = {
+#define X(type, var, dim) #var,
+#define XVEC X
+        MJOPTION_FIELDS
+#undef XVEC
+#undef X
+    };
+    return MakeStrTuple(kFields, std::size(kFields));
+  });
   DefineStructFunctions(mjOption);
 
-#define X(type, var)                                               \
+#define X(type, var, dim)                                          \
   mjOption.def_property(                                           \
       #var, [](const MjOptionWrapper& c) { return c.get()->var; }, \
       [](MjOptionWrapper& c, type rhs) { c.get()->var = rhs; });
-  MJOPTION_SCALARS
+#define XVEC(type, var, dim) \
+  DefinePyArray(mjOption, #var, &MjOptionWrapper::var);
+  MJOPTION_FIELDS
+#undef XVEC
 #undef X
 
-#define X(var, dim) DefinePyArray(mjOption, #var, &MjOptionWrapper::var);
-  MJOPTION_VECTORS
+  struct OptionFieldKind {
+    const char* name;
+    bool is_float;
+    bool is_int;
+  };
+  static constexpr OptionFieldKind kOptionScalars[] = {
+#define X(type, var, dim) \
+  {#var, std::is_floating_point_v<type>, std::is_integral_v<type>},
+#define XVEC(type, var, dim)
+      MJOPTION_FIELDS
+#undef XVEC
 #undef X
+  };
 
   mjOption.def_property_readonly_static("_float_fields", [](py::object) {
-    std::vector<std::string> field_names;
-#define X(type, var) field_names.push_back(#var);
-    MJOPTION_FLOATS
-#undef X
-    return py::tuple(py::cast(field_names));
+    py::list out;
+    for (const auto& f : kOptionScalars) {
+      if (f.is_float) out.append(py::str(f.name));
+    }
+    return py::tuple(out);
   });
 
   mjOption.def_property_readonly_static("_int_fields", [](py::object) {
-    std::vector<std::string> field_names;
-#define X(type, var) field_names.push_back(#var);
-    MJOPTION_INTS
-#undef X
-    return py::tuple(py::cast(field_names));
+    py::list out;
+    for (const auto& f : kOptionScalars) {
+      if (f.is_int) out.append(py::str(f.name));
+    }
+    return py::tuple(out);
   });
 
   mjOption.def_property_readonly_static("_floatarray_fields", [](py::object) {
-    std::vector<std::string> field_names;
-#define X(var, sz) field_names.push_back(#var);
-    MJOPTION_VECTORS
+    static constexpr const char* const kFields[] = {
+#define X(type, var, dim)
+#define XVEC(type, var, dim) #var,
+        MJOPTION_FIELDS
+#undef XVEC
 #undef X
-    return py::tuple(py::cast(field_names));
+    };
+    return MakeStrTuple(kFields, std::size(kFields));
   });
 
   // ==================== MJVISUAL =============================================
@@ -141,7 +324,7 @@ PYBIND11_MODULE(_structs, m) {
   mjVisual.def("__deepcopy__", [](const MjVisualWrapper& other, py::dict) {
     return MjVisualWrapper(other);
   });
-  mjVisual.def("__eq__", StructsEqual<MjVisualWrapper>);
+  DefineStructEq(mjVisual);
   // Special __repr__ implementation for MjVisual, since:
   // 1. Types under MjVisual confuse StructRepr;
   // 2. StructRepr does not handle the indentation of nested structs well.
@@ -150,9 +333,9 @@ PYBIND11_MODULE(_structs, m) {
     result << "<"
            << self.attr("__class__").attr("__name__").cast<std::string_view>();
 
-#define X(type, var)          \
+#define X(T, var)             \
   result << "\n  " #var ": "; \
-  StructReprImpl<type>(self.attr(#var), result, 2);
+  StructReprImpl(self.attr(#var), py::type::of<T>(), result, 2);
 
     X(raw::MjVisualGlobal, global_)
     X(raw::MjVisualQuality, quality)
@@ -174,19 +357,9 @@ PYBIND11_MODULE(_structs, m) {
                        return raw::MjVisualGlobal(other);
                      });
   DefineStructFunctions(mjVisualGlobal);
-#define X(var) mjVisualGlobal.def_readwrite(#var, &raw::MjVisualGlobal::var)
-  X(orthographic);
-  X(fovy);
-  X(ipd);
-  X(azimuth);
-  X(elevation);
-  X(linewidth);
-  X(glow);
-  X(realtime);
-  X(offwidth);
-  X(offheight);
-  X(ellipsoidinertia);
-  X(bvactive);
+#define X(type, var, dim) \
+  mjVisualGlobal.def_readwrite(#var, &raw::MjVisualGlobal::var);
+  MJVISUAL_GLOBAL_FIELDS
 #undef X
 
   py::class_<raw::MjVisualQuality> mjVisualQuality(mjVisual, "Quality");
@@ -198,12 +371,9 @@ PYBIND11_MODULE(_structs, m) {
                         return raw::MjVisualQuality(other);
                       });
   DefineStructFunctions(mjVisualQuality);
-#define X(var) mjVisualQuality.def_readwrite(#var, &raw::MjVisualQuality::var)
-  X(shadowsize);
-  X(offsamples);
-  X(numslices);
-  X(numstacks);
-  X(numquads);
+#define X(type, var, dim) \
+  mjVisualQuality.def_readwrite(#var, &raw::MjVisualQuality::var);
+  MJVISUAL_QUALITY_FIELDS
 #undef X
 
   py::class_<MjVisualHeadlightWrapper> mjVisualHeadlight(mjVisual, "Headlight");
@@ -215,18 +385,17 @@ PYBIND11_MODULE(_structs, m) {
                           return MjVisualHeadlightWrapper(other);
                         });
   DefineStructFunctions(mjVisualHeadlight);
-#define X(var) \
-  DefinePyArray(mjVisualHeadlight, #var, &MjVisualHeadlightWrapper::var)
-  X(ambient);
-  X(diffuse);
-  X(specular);
-#undef X
-  mjVisualHeadlight.def_property(
-      "active",
-      [](const MjVisualHeadlightWrapper& c) { return c.get()->active; },
-      [](MjVisualHeadlightWrapper& c, int rhs) {
-        return c.get()->active = rhs;
+#define X(type, var, dim)                                                   \
+  mjVisualHeadlight.def_property(                                           \
+      #var, [](const MjVisualHeadlightWrapper& c) { return c.get()->var; }, \
+      [](MjVisualHeadlightWrapper& c, type rhs) {                           \
+        return c.get()->var = rhs;                                          \
       });
+#define XVEC(type, var, dim) \
+  DefinePyArray(mjVisualHeadlight, #var, &MjVisualHeadlightWrapper::var);
+  MJVISUAL_HEADLIGHT_FIELDS
+#undef XVEC
+#undef X
 
   py::class_<raw::MjVisualMap> mjVisualMap(mjVisual, "Map");
   mjVisualMap.def("__copy__", [](const raw::MjVisualMap& other) {
@@ -236,20 +405,9 @@ PYBIND11_MODULE(_structs, m) {
     return raw::MjVisualMap(other);
   });
   DefineStructFunctions(mjVisualMap);
-#define X(var) mjVisualMap.def_readwrite(#var, &raw::MjVisualMap::var)
-  X(stiffness);
-  X(stiffnessrot);
-  X(force);
-  X(torque);
-  X(alpha);
-  X(fogstart);
-  X(fogend);
-  X(znear);
-  X(zfar);
-  X(haze);
-  X(shadowclip);
-  X(shadowscale);
-  X(actuatortendon);
+#define X(type, var, dim) \
+  mjVisualMap.def_readwrite(#var, &raw::MjVisualMap::var);
+  MJVISUAL_MAP_FIELDS
 #undef X
 
   py::class_<raw::MjVisualScale> mjVisualScale(mjVisual, "Scale");
@@ -261,24 +419,9 @@ PYBIND11_MODULE(_structs, m) {
                       return raw::MjVisualScale(other);
                     });
   DefineStructFunctions(mjVisualScale);
-#define X(var) mjVisualScale.def_readwrite(#var, &raw::MjVisualScale::var)
-  X(forcewidth);
-  X(contactwidth);
-  X(contactheight);
-  X(connect);
-  X(com);
-  X(camera);
-  X(light);
-  X(selectpoint);
-  X(jointlength);
-  X(jointwidth);
-  X(actuatorlength);
-  X(actuatorwidth);
-  X(framelength);
-  X(framewidth);
-  X(constraint);
-  X(slidercrank);
-  X(frustum);
+#define X(type, var, dim) \
+  mjVisualScale.def_readwrite(#var, &raw::MjVisualScale::var);
+  MJVISUAL_SCALE_FIELDS
 #undef X
 
   py::class_<MjVisualRgbaWrapper> mjVisualRgba(mjVisual, "Rgba");
@@ -290,70 +433,50 @@ PYBIND11_MODULE(_structs, m) {
                      return MjVisualRgbaWrapper(other);
                    });
   DefineStructFunctions(mjVisualRgba);
-#define X(var) DefinePyArray(mjVisualRgba, #var, &MjVisualRgbaWrapper::var)
-  X(fog);
-  X(haze);
-  X(force);
-  X(inertia);
-  X(joint);
-  X(actuator);
-  X(actuatornegative);
-  X(actuatorpositive);
-  X(com);
-  X(camera);
-  X(light);
-  X(selectpoint);
-  X(connect);
-  X(contactpoint);
-  X(contactforce);
-  X(contactfriction);
-  X(contacttorque);
-  X(contactgap);
-  X(rangefinder);
-  X(constraint);
-  X(slidercrank);
-  X(crankbroken);
-  X(frustum);
-  X(bv);
-  X(bvactive);
-#undef X
+#define XVEC(type, var, dim) \
+  DefinePyArray(mjVisualRgba, #var, &MjVisualRgbaWrapper::var);
+  MJVISUAL_RGBA_FIELDS
+#undef XVEC
 
-#define X(var)                    \
-  mjVisual.def_property_readonly( \
-      #var, [](const MjVisualWrapper& c) -> auto& { return c.get()->var; });
+#define X(var)                                                              \
+  mjVisual.def_property(                                                    \
+      #var, [](const MjVisualWrapper& c) -> auto& { return c.get()->var; }, \
+      [](MjVisualWrapper& c, const decltype(raw::MjVisual::var)& rhs) {     \
+        c.get()->var = rhs;                                                 \
+      });
   // mjVisual.global is exposed as "global_" to avoid clash with the Python
   // keyword.
-  mjVisual.def_property_readonly(
+  mjVisual.def_property(
       "global_",
-      [](const MjVisualWrapper& c) -> auto& { return c.get()->global; });
+      [](const MjVisualWrapper& c) -> auto& { return c.get()->global; },
+      [](MjVisualWrapper& c, const raw::MjVisualGlobal& rhs) {
+        c.get()->global = rhs;
+      });
   X(quality);
-  mjVisual.def_readonly("headlight", &MjVisualWrapper::headlight);
+  DefinePyStruct(mjVisual, "headlight", &MjVisualWrapper::headlight);
   X(map);
   X(scale);
-  mjVisual.def_readonly("rgba", &MjVisualWrapper::rgba);
+  DefinePyStruct(mjVisual, "rgba", &MjVisualWrapper::rgba);
 #undef X
 
   // ==================== MJMODEL ==============================================
   py::class_<MjModelWrapper> mjModel(m, "MjModel");
   mjModel.def_static(
-      "from_xml_string", &MjModelWrapper::LoadXML, py::arg("xml"),
-      py::arg_v("assets", py::none()),
+      "from_xml_string", MjModelWrapper::LoadXML, py::arg("xml"),
+      py::arg_v("assets", py::none()), py::arg("vfs") = py::none(),
       py::doc(
-          R"(Loads an MjModel from an XML string and an optional assets dictionary.)"));
+          R"(Loads an MjModel from an XML string and optional assets dict or VFS.)"));
   mjModel.def_static("_from_model_ptr", [](uintptr_t addr) {
     return MjModelWrapper::WrapRawModel(reinterpret_cast<raw::MjModel*>(addr));
   });
   mjModel.def_static(
-      "from_xml_path", &MjModelWrapper::LoadXMLFile, py::arg("filename"),
-      py::arg_v("assets", py::none()),
+      "from_xml_path", MjModelWrapper::LoadXMLFile, py::arg("filename"),
+      py::arg_v("assets", py::none()), py::arg("vfs") = py::none(),
       py::doc(
-          R"(Loads an MjModel from an XML file and an optional assets dictionary.
-
-The filename for the XML can also refer to a key in the assets dictionary.
-This is useful for example when the XML is not available as a file on disk.)"));
+          R"(Loads an MjModel from an XML file and optional assets dict or VFS.)"));
   mjModel.def_static(
       "from_binary_path", &MjModelWrapper::LoadBinaryFile, py::arg("filename"),
-      py::arg_v("assets", py::none()),
+      py::arg_v("assets", py::none()), py::arg("vfs") = py::none(),
       py::doc(
           R"(Loads an MjModel from an MJB file and an optional assets dictionary.
 
@@ -368,38 +491,52 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   mjModel.def("__deepcopy__", [](const MjModelWrapper& other, py::dict) {
     return MjModelWrapper(other);
   });
-  mjModel.def(py::pickle(
-      [](const MjModelWrapper& m) {  // __getstate__
-        std::ostringstream output(std::ios::out | std::ios::binary);
-        m.Serialize(output);
-        return py::bytes(output.str());
-      },
-      [](py::bytes b) {  // __setstate__
-        std::istringstream input(b, std::ios::in | std::ios::binary);
-        return MjModelWrapper::Deserialize(input);
-      }));
+  mjModel.def(py::pickle(&PickleGetState<MjModelWrapper>,
+                         &PickleSetState<MjModelWrapper>));
 
-  mjModel.def_readonly("opt", &MjModelWrapper::opt);
-  mjModel.def_readonly("vis", &MjModelWrapper::vis);
-  mjModel.def_readonly("stat", &MjModelWrapper::stat);
+  DefinePyStruct(mjModel, "opt", &MjModelWrapper::opt);
+  DefinePyStruct(mjModel, "vis", &MjModelWrapper::vis);
+  DefinePyStruct(mjModel, "stat", &MjModelWrapper::stat);
+
+  mjModel.def_property(
+      "flg_gravcomp",
+      [](const MjModelWrapper& m) { return m.get()->flg_gravcomp; },
+      [](MjModelWrapper& m, bool val) {
+        m.get()->flg_gravcomp = val;
+        m.get()->ngravcomp = val ? 1 : 0;
+      });
+
+  mjModel.def_property(
+      "flg_surfacevel",
+      [](const MjModelWrapper& m) { return m.get()->flg_surfacevel; },
+      [](MjModelWrapper& m, bool val) {
+        m.get()->flg_surfacevel = val;
+      });
+
+  mjModel.def_property(
+      "flg_adhesion",
+      [](const MjModelWrapper& m) { return m.get()->flg_adhesion; },
+      [](MjModelWrapper& m, bool val) {
+        m.get()->flg_adhesion = val;
+      });
 
 #define X(var)                   \
   mjModel.def_property_readonly( \
       #var, [](const MjModelWrapper& m) { return m.get()->var; });
-  MJMODEL_INTS
+  MJMODEL_SIZES
 #undef X
 
   mjModel.def_property_readonly("_sizes", [](const MjModelWrapper& m) {
     int nint = 0;
 #define X(var) ++nint;
-    MJMODEL_INTS
+    MJMODEL_SIZES
 #undef X
     py::array_t<std::int64_t> sizes(nint);
     {
       int i = 0;
       auto data = sizes.mutable_unchecked();
 #define X(var) data[i++] = m.get()->var;
-      MJMODEL_INTS
+      MJMODEL_SIZES
 #undef X
     }
     py::detail::array_proxy(sizes.ptr())->flags &=
@@ -408,11 +545,82 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   });
 
   mjModel.def_property_readonly_static("_size_fields", [](py::object) {
-    std::vector<std::string> fields;
-#define X(var) fields.push_back(#var);
-    MJMODEL_INTS
+    static constexpr const char* const kFields[] = {
+#define X(var) #var,
+        MJMODEL_SIZES
 #undef X
-    return py::tuple(py::cast(fields));
+    };
+    return MakeStrTuple(kFields, std::size(kFields));
+  });
+
+  mjModel.def_property_readonly_static("_all_fields", [](py::object) {
+    static constexpr const char* const kFields[] = {
+#define X(var) #var,
+        MJMODEL_SIZES
+#undef X
+#define X(type, name, nr, nc) #name,
+        MJMODEL_POINTERS
+#undef X
+    };
+    return MakeStrTuple(kFields, std::size(kFields));
+  });
+
+  static constexpr SetConstEntry kSetConstArrays[] = {
+#define X(name, fixed, kin0, inert0, spring) \
+  {#name, fixed, kin0, inert0, spring},
+      MJSETCONST_ARRAYS
+#undef X
+  };
+
+  // arrays which mj_setConst uses, with how each group of its computations
+  // (fixed, kin0, inert0, spring) uses them: 0, mjSC_IN, mjSC_OUT or mjSC_INOUT
+  mjModel.def_property_readonly_static("_setconst_fields", [](py::object) {
+    py::dict fields;
+    for (const auto& e : kSetConstArrays) {
+      fields[e.name] = py::make_tuple(e.fixed, e.kin0, e.inert0, e.spring);
+    }
+    return fields;
+  });
+
+  // the groups of mj_setConst computations, in the order of the columns
+  mjModel.def_property_readonly_static("_setconst_groups", [](py::object) {
+    return py::make_tuple("fixed", "kin0", "inert0", "spring");
+  });
+
+  // arrays which are inputs of mj_setConst: the first group which uses them
+  // reads them before writing them
+  mjModel.def_property_readonly_static("_setconst_inputs", [](py::object) {
+    py::list inputs;
+    for (const auto& e : kSetConstArrays) {
+      for (int access : {e.fixed, e.kin0, e.inert0, e.spring}) {
+        if (access) {
+          if (access & mjSC_IN) inputs.append(py::str(e.name));
+          break;
+        }
+      }
+    }
+    return py::tuple(inputs);
+  });
+
+  // arrays which mj_setConst writes
+  mjModel.def_property_readonly_static("_setconst_outputs", [](py::object) {
+    py::list outputs;
+    for (const auto& e : kSetConstArrays) {
+      if ((e.fixed | e.kin0 | e.inert0 | e.spring) & mjSC_OUT) {
+        outputs.append(py::str(e.name));
+      }
+    }
+    return py::tuple(outputs);
+  });
+
+  // scalars which mj_setConst writes
+  mjModel.def_property_readonly_static("_setconst_scalars", [](py::object) {
+    static constexpr const char* const kScalars[] = {
+#define X(name) #name,
+        MJSETCONST_SCALARS
+#undef X
+    };
+    return MakeStrTuple(kScalars, std::size(kScalars));
   });
 
 #define X(dtype, var, dim0, dim1)                        \
@@ -447,17 +655,17 @@ This is useful for example when the MJB is not available as a file on disk.)"));
                                   return m.get()->signature;
                                 });
 
-#define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS)             \
-  mjModel.def(                                                                \
-      #field,                                                                 \
-      [](MjModelWrapper& m, int i) -> auto& { return m.indexer().field(i); }, \
-      py::return_value_policy::reference_internal);                           \
-  mjModel.def(                                                                \
-      #field,                                                                 \
-      [](MjModelWrapper& m, std::string_view name) -> auto& {                 \
-        return m.indexer().field##_by_name(name);                             \
-      },                                                                      \
-      py::return_value_policy::reference_internal, py::arg_v("name", ""));
+#define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS)   \
+  mjModel.def(#field,                                               \
+              [](MjModelWrapper& m, int i) {                        \
+                return m.indexer().field(i);                        \
+              });                                                   \
+  mjModel.def(                                                      \
+      #field,                                                       \
+      [](MjModelWrapper& m, std::string_view name) {                \
+        return m.indexer().field##_by_name(name);                   \
+      },                                                            \
+      py::arg_v("name", ""));
 
   MJMODEL_VIEW_GROUPS
 #undef XGROUP
@@ -465,7 +673,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #define XGROUP(spectype, field)                                      \
   mjModel.def(                                                       \
       "bind_scalar",                                                 \
-      [](MjModelWrapper& m, spectype& spec) -> auto& {               \
+      [](MjModelWrapper& m, spectype& spec) {                        \
         if (mjs_getSpec(spec.element)->element->signature !=         \
             m.get()->signature) {                                    \
           throw py::value_error(                                     \
@@ -474,33 +682,39 @@ This is useful for example when the MJB is not available as a file on disk.)"));
         }                                                            \
         return m.indexer().field(mjs_getId(spec.element));           \
       },                                                             \
-      py::return_value_policy::reference_internal,                   \
       py::arg_v("spec", py::none()));
 
   MJMODEL_BIND_GROUPS
 #undef XGROUP
 
-#define XGROUP(field, altname, FIELD_XMACROS)                                 \
-  mjModel.def(                                                                \
-      #altname,                                                               \
-      [](MjModelWrapper& m, int i) -> auto& { return m.indexer().field(i); }, \
-      py::return_value_policy::reference_internal);                           \
-  mjModel.def(                                                                \
-      #altname,                                                               \
-      [](MjModelWrapper& m, std::string_view name) -> auto& {                 \
-        return m.indexer().field##_by_name(name);                             \
-      },                                                                      \
-      py::return_value_policy::reference_internal, py::arg_v("name", ""));
+#define XGROUP(field, altname, FIELD_XMACROS)        \
+  mjModel.def(#altname,                              \
+              [](MjModelWrapper& m, int i) {         \
+                return m.indexer().field(i);         \
+              });                                    \
+  mjModel.def(                                       \
+      #altname,                                      \
+      [](MjModelWrapper& m, std::string_view name) { \
+        return m.indexer().field##_by_name(name);    \
+      },                                             \
+      py::arg_v("name", ""));
 
   MJMODEL_VIEW_GROUPS_ALTNAMES
 #undef XGROUP
+
+#ifdef MEMORY_SANITIZER
+#define DEFINE_MJMODEL_GROUPED_REPR(cls, type) \
+  cls.def("__repr__", MjModelStructRepr<type>)
+#else
+#define DEFINE_MJMODEL_GROUPED_REPR(cls, type) DefineStructRepr(cls)
+#endif
 
 #define XGROUP(MjModelGroupedViews, field, nfield, FIELD_XMACROS)              \
   {                                                                            \
     using GroupedViews = MjModelGroupedViews;                                  \
     py::class_<MjModelGroupedViews> groupedViews(m, "_" #MjModelGroupedViews); \
     FIELD_XMACROS                                                              \
-    groupedViews.def("__repr__", MjModelStructRepr<GroupedViews>);             \
+    DEFINE_MJMODEL_GROUPED_REPR(groupedViews, GroupedViews);                   \
     groupedViews.def_property_readonly(                                        \
         "id", [](GroupedViews& views) { return views.index(); });              \
     groupedViews.def_property_readonly(                                        \
@@ -515,12 +729,12 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   MJMODEL_VIEW_GROUPS
 #undef X
 #undef XGROUP
+#undef DEFINE_MJMODEL_GROUPED_REPR
 
-  {
-    py::handle builtins(PyEval_GetBuiltins());
-    builtins[MjModelWrapper::kFromRawPointer] =
-        reinterpret_cast<std::uintptr_t>(
-            reinterpret_cast<void*>(&MjModelWrapper::FromRawPointer));
+  if (!RegisterInterpreterCapsule(
+          MjModelWrapper::kFromRawPointer,
+          reinterpret_cast<void*>(&MjModelWrapper::FromRawPointer))) {
+    throw py::error_already_set();
   }
 
   // ==================== MJWARNINGSTAT ========================================
@@ -545,13 +759,13 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #undef X
 
   py::class_<MjWarningStatList> mjWarningStatList(m, "_MjWarningStatList");
-  mjWarningStatList.def("__getitem__", &MjWarningStatList::operator[],
-                        py::return_value_policy::reference);
-  mjWarningStatList.def(
-      "__getitem__",
-      [](MjWarningStatList& list, ::mjtWarning idx) { return list[idx]; },
-      py::return_value_policy::reference);
-  mjWarningStatList.def("__getitem__", &MjWarningStatList::Slice);
+  mjWarningStatList.def("__getitem__", &MjWarningStatList::operator[]);
+  mjWarningStatList.def("__getitem__",
+                        [](MjWarningStatList& list, ::mjtWarning idx) {
+                          return list[idx];
+                        });
+  mjWarningStatList.def("__getitem__", &MjWarningStatList::Slice,
+                        py::keep_alive<0, 1>());
   mjWarningStatList.def("__len__", &MjWarningStatList::size);
   DefineStructFunctions(mjWarningStatList);
 
@@ -560,6 +774,96 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(int, lastinfo);
   X(int, number);
 #undef X
+
+  // ==================== MJLOGCONFIG ==========================================
+  py::class_<MjLogConfigWrapper> mjLogConfig(m, "MjLogConfig");
+  mjLogConfig.def(py::init<>());
+  mjLogConfig.def("__copy__", [](const MjLogConfigWrapper& other) {
+    return MjLogConfigWrapper(other);
+  });
+  mjLogConfig.def("__deepcopy__",
+                  [](const MjLogConfigWrapper& other, py::dict) {
+                    return MjLogConfigWrapper(other);
+                  });
+  DefineStructFunctions(mjLogConfig);
+  mjLogConfig.def_property(
+      "logto_console",
+      [](const MjLogConfigWrapper& d) { return d.get()->logto_console; },
+      [](MjLogConfigWrapper& d, bool rhs) { d.get()->logto_console = rhs; });
+  mjLogConfig.def_property(
+      "logto_file",
+      [](const MjLogConfigWrapper& d) { return d.get()->logto_file; },
+      [](MjLogConfigWrapper& d, bool rhs) { d.get()->logto_file = rhs; });
+  mjLogConfig.def_property(
+      "logfile",
+      [](const MjLogConfigWrapper& d) { return std::string(d.get()->logfile); },
+      [](MjLogConfigWrapper& d, const std::string& rhs) {
+        std::strncpy(d.get()->logfile, rhs.c_str(), 1023);
+        d.get()->logfile[1023] = '\0';
+      });
+  mjLogConfig.def_property(
+      "topics", [](const MjLogConfigWrapper& d) { return d.get()->topics; },
+      [](MjLogConfigWrapper& d, int rhs) { d.get()->topics = rhs; });
+  mjLogConfig.def_static("get", []() {
+    MjLogConfigWrapper wrapper;
+    *wrapper.get() = mju_getLogConfig();
+    return wrapper;
+  });
+  mjLogConfig.def("set", [](const MjLogConfigWrapper& self) {
+    mju_setLogConfig(*self.get());
+  });
+
+  // ==================== MJLOGMESSAGE =========================================
+  py::class_<MjLogMessageWrapper> mjLogMessage(m, "MjLogMessage");
+  mjLogMessage.def(py::init<>());
+  mjLogMessage.def("__copy__", [](const MjLogMessageWrapper& other) {
+    return MjLogMessageWrapper(other);
+  });
+  mjLogMessage.def("__deepcopy__",
+                   [](const MjLogMessageWrapper& other, py::dict) {
+                     return MjLogMessageWrapper(other);
+                   });
+  DefineStructFunctions(mjLogMessage);
+  mjLogMessage.def_property(
+      "level", [](const MjLogMessageWrapper& d) { return d.get()->level; },
+      [](MjLogMessageWrapper& d, int rhs) { d.get()->level = rhs; });
+  mjLogMessage.def_property(
+      "topic", [](const MjLogMessageWrapper& d) { return d.get()->topic; },
+      [](MjLogMessageWrapper& d, int rhs) { d.get()->topic = rhs; });
+  mjLogMessage.def_property(
+      "subject",
+      [](const MjLogMessageWrapper& d) {
+        return std::string(d.get()->subject);
+      },
+      [](MjLogMessageWrapper& d, const std::string& rhs) {
+        std::strncpy(d.get()->subject, rhs.c_str(), 1023);
+        d.get()->subject[1023] = '\0';
+      });
+  mjLogMessage.def_property_readonly(
+      "body",
+      [](const MjLogMessageWrapper& d) -> py::object {
+        if (d.get()->body) return py::str(d.get()->body);
+        return py::none();
+      });
+  mjLogMessage.def_property_readonly(
+      "func",
+      [](const MjLogMessageWrapper& d) -> py::object {
+        if (d.get()->func) return py::str(d.get()->func);
+        return py::none();
+      });
+  mjLogMessage.def_property_readonly(
+      "file",
+      [](const MjLogMessageWrapper& d) -> py::object {
+        if (d.get()->file) return py::str(d.get()->file);
+        return py::none();
+      });
+  mjLogMessage.def_property(
+      "line", [](const MjLogMessageWrapper& d) { return d.get()->line; },
+      [](MjLogMessageWrapper& d, int rhs) { d.get()->line = rhs; });
+  mjLogMessage.def_property(
+      "timestamp",
+      [](const MjLogMessageWrapper& d) { return d.get()->timestamp; },
+      [](MjLogMessageWrapper& d, bool rhs) { d.get()->timestamp = rhs; });
 
   // ==================== MJTIMERSTAT ==========================================
   py::class_<MjTimerStatWrapper> mjTimerStat(m, "MjTimerStat");
@@ -583,13 +887,12 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #undef X
 
   py::class_<MjTimerStatList> mjTimerStatList(m, "_MjTimerStatList");
-  mjTimerStatList.def("__getitem__", &MjTimerStatList::operator[],
-                      py::return_value_policy::reference);
+  mjTimerStatList.def("__getitem__", &MjTimerStatList::operator[]);
   mjTimerStatList.def(
       "__getitem__",
-      [](MjTimerStatList& list, ::mjtTimer idx) { return list[idx]; },
-      py::return_value_policy::reference);
-  mjTimerStatList.def("__getitem__", &MjTimerStatList::Slice);
+      [](MjTimerStatList& list, ::mjtTimer idx) { return list[idx]; });
+  mjTimerStatList.def("__getitem__", &MjTimerStatList::Slice,
+                      py::keep_alive<0, 1>());
   mjTimerStatList.def("__len__", &MjTimerStatList::size);
   DefineStructFunctions(mjTimerStatList);
 
@@ -625,9 +928,9 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #undef X
 
   py::class_<MjSolverStatList> mjSolverStatList(m, "_MjSolverStatList");
-  mjSolverStatList.def("__getitem__", &MjSolverStatList::operator[],
-                       py::return_value_policy::reference);
-  mjSolverStatList.def("__getitem__", &MjSolverStatList::Slice);
+  mjSolverStatList.def("__getitem__", &MjSolverStatList::operator[]);
+  mjSolverStatList.def("__getitem__", &MjSolverStatList::Slice,
+                       py::keep_alive<0, 1>());
   mjSolverStatList.def("__len__", &MjSolverStatList::size);
   DefineStructFunctions(mjSolverStatList);
 
@@ -639,6 +942,33 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(int, nchange);
   X(int, neval);
   X(int, nupdate);
+#undef X
+
+  // ==================== MJPRECONTACT =========================================
+  py::class_<MjPreContactWrapper> mjPreContact(m, "MjPreContact");
+  mjPreContact.def(py::init<>());
+  mjPreContact.def("__copy__", [](const MjPreContactWrapper& self) {
+    return MjPreContactWrapper(self);
+  });
+  mjPreContact.def("__deepcopy__",
+                   [](const MjPreContactWrapper& self, py::dict) {
+                     return MjPreContactWrapper(self);
+                   });
+  DefineStructFunctions(mjPreContact);
+
+#define X(var)                                                           \
+  mjPreContact.def_property(                                             \
+      #var, [](const MjPreContactWrapper& c) { return c.get()->var; },   \
+      [](MjPreContactWrapper& c, decltype(raw::MjPreContact::var) rhs) { \
+        c.get()->var = rhs;                                              \
+      })
+  X(dist);
+#undef X
+
+#define X(var) DefinePyArray(mjPreContact, #var, &MjPreContactWrapper::var)
+  X(pos);
+  X(normal);
+  X(tangent);
 #undef X
 
   // ==================== MJCONTACT ============================================
@@ -660,6 +990,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
       })
   X(dist);
   X(includemargin);
+  X(adhesion);
   X(mu);
   X(dim);
   X(geom1);
@@ -675,7 +1006,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(solref);
   X(solreffriction);
   X(solimp);
-  X(H);
+  X(surfacevel);
   X(geom);
   X(flex);
   X(elem);
@@ -683,25 +1014,31 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #undef X
 
   py::class_<MjContactList> mjContactList(m, "_MjContactList");
-  mjContactList.def("__getitem__", &MjContactList::operator[],
-                    py::return_value_policy::reference);
-  mjContactList.def("__getitem__", &MjContactList::Slice);
+  mjContactList.def("__getitem__", &MjContactList::operator[]);
+  mjContactList.def("__getitem__", &MjContactList::Slice,
+                    py::keep_alive<0, 1>());
   mjContactList.def("__len__", &MjContactList::size);
   DefineStructFunctions(mjContactList);
 
-#define X(type, var)                                                     \
-  mjContactList.def_property_readonly(#var, [](const MjContactList& c) { \
-    return py::array_t<type>(std::vector<int>{c.size()},                 \
-                             std::vector<int>{sizeof(raw::MjContact)},   \
-                             &c.get()->var, c.owner());                  \
+#define X(type, var)                                                      \
+  mjContactList.def_property_readonly(#var, [](const MjContactList& c) {  \
+    const py::ssize_t n = c.size();                                       \
+    const py::ssize_t s =                                                 \
+        c.stride() * static_cast<py::ssize_t>(sizeof(raw::MjContact));    \
+    return py::array_t<type>(std::vector<py::ssize_t>{n},                 \
+                             std::vector<py::ssize_t>{s},                 \
+                             n > 0 ? &c.get()->var : nullptr, c.owner()); \
   });
-#define XN(type, var)                                                    \
-  mjContactList.def_property_readonly(#var, [](const MjContactList& c) { \
-    return py::array_t<type>(                                            \
-        std::vector<int>{c.size(),                                       \
-                         sizeof(raw::MjContact::var) / sizeof(type)},    \
-        std::vector<int>{sizeof(raw::MjContact), sizeof(type)},          \
-        &c.get()->var[0], c.owner());                                    \
+#define XN(type, var)                                                        \
+  mjContactList.def_property_readonly(#var, [](const MjContactList& c) {     \
+    const py::ssize_t n = c.size();                                          \
+    const py::ssize_t dim = sizeof(raw::MjContact::var) / sizeof(type);      \
+    const py::ssize_t s =                                                    \
+        c.stride() * static_cast<py::ssize_t>(sizeof(raw::MjContact));       \
+    return py::array_t<type>(                                                \
+        std::vector<py::ssize_t>{n, dim},                                    \
+        std::vector<py::ssize_t>{s, static_cast<py::ssize_t>(sizeof(type))}, \
+        n > 0 ? &c.get()->var[0] : nullptr, c.owner());                      \
   });
   X(mjtNum, dist);
   XN(mjtNum, pos);
@@ -711,8 +1048,9 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   XN(mjtNum, solref);
   XN(mjtNum, solreffriction);
   XN(mjtNum, solimp);
+  X(mjtNum, adhesion);
+  XN(mjtNum, surfacevel);
   X(mjtNum, mu);
-  XN(mjtNum, H);
   X(int, dim);
   X(int, geom1);
   X(int, geom2);
@@ -727,30 +1065,41 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 
   // ==================== MJDATA ===============================================
   py::class_<MjDataWrapper> mjData(m, "MjData");
-  mjData.def(py::init<MjModelWrapper*>());
+  mjData.def(py::init([](NullableModelHandle m) {
+    if (!m.ptr) {
+      throw py::type_error("MjModel cannot be None");
+    }
+    return std::make_unique<MjDataWrapper>(m.ptr, m.py_obj);
+  }));
   mjData.def_property_readonly("_address", [](const MjDataWrapper& d) {
     return reinterpret_cast<std::uintptr_t>(d.get());
   });
   mjData.def_property_readonly(
       "model", [](const MjDataWrapper& d) { return &d.model(); });
-  mjData.def("__copy__",
-             [](const MjDataWrapper& other) { return MjDataWrapper(other); });
-  mjData.def("__deepcopy__", [](const MjDataWrapper& other, py::dict memo) {
-    // Use copy.deepcopy(model) to make a model that Python is aware of.
-    py::object new_model_py =
-        py::cast(other.model()).attr("__deepcopy__")(memo);
-    return MjDataWrapper(other, new_model_py.cast<MjModelWrapper*>());
+  mjData.def("__copy__", [](const MjDataWrapper& other) {
+    return std::make_unique<MjDataWrapper>(other);
   });
-  mjData.def(py::pickle(
-      [](const MjDataWrapper& d) {  // __getstate__
-        std::ostringstream output(std::ios::out | std::ios::binary);
-        d.Serialize(output);
-        return py::bytes(output.str());
-      },
-      [](py::bytes b) {  // __setstate__
-        std::istringstream input(b, std::ios::in | std::ios::binary);
-        return MjDataWrapper::Deserialize(input);
-      }));
+  mjData.def("__deepcopy__", [](const MjDataWrapper& other, py::dict memo) {
+    // Preserve shared models in the object graph using deepcopy's memo.
+    py::object new_model_py = py::module_::import("copy").attr("deepcopy")(
+        py::cast(other.model()), memo);
+    return std::make_unique<MjDataWrapper>(
+        other, &new_model_py.cast<MjModelWrapper&>());
+  });
+  mjData.def_property_readonly_static("_all_fields", [](py::object) {
+    static constexpr const char* const kFields[] = {
+#define X(dtype, name) #name,
+        MJDATA_SCALAR
+#undef X
+#define X(dtype, name, dim0, dim1) #name,
+        MJDATA_VECTOR
+        MJDATA_POINTERS
+#undef X
+    };
+    return MakeStrTuple(kFields, std::size(kFields));
+  });
+  mjData.def(py::pickle(&PickleGetState<MjDataWrapper>,
+                        &PickleSetState<MjDataWrapper>));
   mjData.def_property_readonly(
       "signature",
       [](const MjDataWrapper& d) -> uint64_t { return d.get()->signature; });
@@ -767,21 +1116,24 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #define X(dtype, var, dim0, dim1) \
   DefinePyArray(mjData, #var, &MjDataWrapper::var);
   MJDATA_POINTERS
-  MJDATA_ARENA_POINTERS_CONTACT
 #undef X
+  mjData.def_property_readonly("contact", &MjDataWrapper::contact_obj);
 
 #undef MJ_M
 #define MJ_M(x) d.model().get()->x
 #undef MJ_D
 #define MJ_D(x) d.get()->x
-#define X(dtype, var, dim0, dim1)                                           \
-  mjData.def_property_readonly(#var, [](const MjDataWrapper& d) {           \
-    return InitPyArray(X_ARRAY_SHAPE(dim0, dim1), d.get()->var, d.owner()); \
+#define X(dtype, var, dim0, dim1)                                         \
+  mjData.def_property_readonly(#var, [](const MjDataWrapper& d) {         \
+    return InitArenaArray(X_ARRAY_SHAPE(dim0, dim1), d.get()->var,        \
+                          d.owner(),                                      \
+                          static_cast<dtype>(IsNoneIndex(#var) ? -1 : 0)); \
   });
 
   MJDATA_ARENA_POINTERS_SOLVER
   MJDATA_ARENA_POINTERS_DUAL
   MJDATA_ARENA_POINTERS_ISLAND
+  MJDATA_ARENA_POINTERS_EFM
 
 #undef MJ_M
 #define MJ_M(x) (x)
@@ -794,17 +1146,17 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   MJDATA_VECTOR
 #undef X
 
-#define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS)             \
-  mjData.def(                                                                \
-      #field,                                                                \
-      [](MjDataWrapper& d, int i) -> auto& { return d.indexer().field(i); }, \
-      py::return_value_policy::reference_internal);                          \
-  mjData.def(                                                                \
-      #field,                                                                \
-      [](MjDataWrapper& d, std::string_view name) -> auto& {                 \
-        return d.indexer().field##_by_name(name);                            \
-      },                                                                     \
-      py::return_value_policy::reference_internal, py::arg_v("name", ""));
+#define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS)   \
+  mjData.def(#field,                                               \
+             [](MjDataWrapper& d, int i) {                         \
+               return d.indexer().field(i);                        \
+             });                                                   \
+  mjData.def(                                                      \
+      #field,                                                      \
+      [](MjDataWrapper& d, std::string_view name) {                \
+        return d.indexer().field##_by_name(name);                  \
+      },                                                           \
+      py::arg_v("name", ""));
 
   MJDATA_VIEW_GROUPS
 #undef XGROUP
@@ -812,7 +1164,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #define XGROUP(spectype, field)                                     \
   mjData.def(                                                       \
       "bind_scalar",                                                \
-      [](MjDataWrapper& d, spectype& spec) -> auto& {               \
+      [](MjDataWrapper& d, spectype& spec) {                        \
         if (mjs_getSpec(spec.element)->element->signature !=        \
             d.get()->signature) {                                   \
           throw py::value_error(                                    \
@@ -821,33 +1173,40 @@ This is useful for example when the MJB is not available as a file on disk.)"));
         }                                                           \
         return d.indexer().field(mjs_getId(spec.element));          \
       },                                                            \
-      py::return_value_policy::reference_internal,                  \
       py::arg_v("spec", py::none()));
 
   MJDATA_BIND_GROUPS
 #undef XGROUP
 
-#define XGROUP(field, altname, FIELD_XMACROS)                                \
-  mjData.def(                                                                \
-      #altname,                                                              \
-      [](MjDataWrapper& d, int i) -> auto& { return d.indexer().field(i); }, \
-      py::return_value_policy::reference_internal);                          \
-  mjData.def(                                                                \
-      #altname,                                                              \
-      [](MjDataWrapper& d, std::string_view name) -> auto& {                 \
-        return d.indexer().field##_by_name(name);                            \
-      },                                                                     \
-      py::return_value_policy::reference_internal, py::arg_v("name", ""));
+#define XGROUP(field, altname, FIELD_XMACROS)       \
+  mjData.def(#altname,                              \
+             [](MjDataWrapper& d, int i) {          \
+               return d.indexer().field(i);         \
+             });                                    \
+  mjData.def(                                       \
+      #altname,                                     \
+      [](MjDataWrapper& d, std::string_view name) { \
+        return d.indexer().field##_by_name(name);   \
+      },                                            \
+      py::arg_v("name", ""));
 
   MJDATA_VIEW_GROUPS_ALTNAMES
 #undef XGROUP
+
+#ifdef MEMORY_SANITIZER
+#define DEFINE_MJDATA_GROUPED_REPR(cls, type) \
+  cls.def("__repr__", MjDataStructRepr<type>)
+#else
+#define DEFINE_MJDATA_GROUPED_REPR(cls, type) DefineStructRepr(cls)
+#endif
 
 #define XGROUP(MjDataGroupedViews, field, nfield, FIELD_XMACROS)             \
   {                                                                          \
     using GroupedViews = MjDataGroupedViews;                                 \
     py::class_<MjDataGroupedViews> groupedViews(m, "_" #MjDataGroupedViews); \
     FIELD_XMACROS                                                            \
-    groupedViews.def("__repr__", MjDataStructRepr<GroupedViews>);            \
+    DefineComputedViews(groupedViews);                                       \
+    DEFINE_MJDATA_GROUPED_REPR(groupedViews, GroupedViews);                  \
     groupedViews.def_property_readonly(                                      \
         "id", [](GroupedViews& views) { return views.index(); });            \
     groupedViews.def_property_readonly(                                      \
@@ -862,11 +1221,12 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   MJDATA_VIEW_GROUPS
 #undef X
 #undef XGROUP
+#undef DEFINE_MJDATA_GROUPED_REPR
 
-  {
-    py::handle builtins(PyEval_GetBuiltins());
-    builtins[MjDataWrapper::kFromRawPointer] = reinterpret_cast<std::uintptr_t>(
-        reinterpret_cast<void*>(&MjDataWrapper::FromRawPointer));
+  if (!RegisterInterpreterCapsule(
+          MjDataWrapper::kFromRawPointer,
+          reinterpret_cast<void*>(&MjDataWrapper::FromRawPointer))) {
+    throw py::error_already_set();
   }
 
   // ==================== MJSTATISTIC ==========================================
@@ -881,20 +1241,18 @@ This is useful for example when the MJB is not available as a file on disk.)"));
                   });
   DefineStructFunctions(mjStatistic);
 
-#define X(var)                                                         \
+#define X(var, dim)                                                    \
   mjStatistic.def_property(                                            \
       #var, [](const MjStatisticWrapper& c) { return c.get()->var; },  \
       [](MjStatisticWrapper& c, decltype(raw::MjStatistic::var) rhs) { \
         c.get()->var = rhs;                                            \
-      })
-  X(meaninertia);
-  X(meanmass);
-  X(meansize);
-  X(extent);
-#undef X
+      });
+#define XVEC(var, dim) \
+  DefinePyArray(mjStatistic, #var, &MjStatisticWrapper::var);
 
-#define X(var) DefinePyArray(mjStatistic, #var, &MjStatisticWrapper::var)
-  X(center);
+  MJSTATISTIC_FIELDS
+
+#undef XVEC
 #undef X
 
   // ==================== MJLROPT ==============================================
@@ -917,6 +1275,48 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(inttotal);
   X(interval);
   X(tolrange);
+#undef X
+
+
+  // ==================== MJRRECT ==============================================
+  py::class_<raw::MjrRect> mjrRect(m, "MjrRect");
+  mjrRect.def(py::init([](int left, int bottom, int width, int height) {
+                return raw::MjrRect{left, bottom, width, height};
+              }),
+              py::arg("left"), py::arg("bottom"), py::arg("width"),
+              py::arg("height"));
+  mjrRect.def("__copy__",
+              [](const raw::MjrRect& other) { return raw::MjrRect(other); });
+  mjrRect.def("__deepcopy__", [](const raw::MjrRect& other, py::dict) {
+    return raw::MjrRect(other);
+  });
+  DefineStructFunctions(mjrRect);
+#define X(var) mjrRect.def_readwrite(#var, &raw::MjrRect::var)
+  X(left);
+  X(bottom);
+  X(width);
+  X(height);
+#undef X
+
+  // ==================== MJRVERTEXATTRIBUTE ===================================
+  py::class_<raw::MjrVertexAttribute> mjrVertexAttribute(m,
+                                                         "MjrVertexAttribute");
+  mjrVertexAttribute.def(py::init([](int usage, int type) {
+                           return raw::MjrVertexAttribute{usage, type};
+                         }),
+                         py::arg("usage") = 0, py::arg("type") = 0);
+  mjrVertexAttribute.def("__copy__", [](const raw::MjrVertexAttribute& other) {
+    return raw::MjrVertexAttribute(other);
+  });
+  mjrVertexAttribute.def("__deepcopy__",
+                         [](const raw::MjrVertexAttribute& other, py::dict) {
+                           return raw::MjrVertexAttribute(other);
+                         });
+  DefineStructFunctions(mjrVertexAttribute);
+#define X(var) \
+  mjrVertexAttribute.def_readwrite(#var, &raw::MjrVertexAttribute::var)
+  X(usage);
+  X(type);
 #undef X
 
   // ==================== MJVPERTURB ===========================================
@@ -1004,12 +1404,14 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(frustum_near);
   X(frustum_far);
   X(orthographic);
+  X(projection);
 #undef X
 
 #define X(var) DefinePyArray(mjvGLCamera, #var, &MjvGLCameraWrapper::var)
   X(pos);
   X(forward);
   X(up);
+  X(distortion);
 #undef X
 
   // ==================== MJVGEOM ==============================================
@@ -1034,12 +1436,15 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(objid);
   X(category);
   X(matid);
+  X(texid);
+  X(texuniform);
   X(texcoord);
   X(segid);
   X(emission);
   X(specular);
   X(shininess);
   X(reflectance);
+  X(castshadow);
   X(camdist);
   X(modelrbound);
   X(transparent);
@@ -1050,6 +1455,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(pos);
   X(mat);
   X(rgba);
+  X(texrepeat);
 #undef X
 
   DefinePyStr(mjvGeom, "label", &raw::MjvGeom::label);
@@ -1070,6 +1476,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
       [](MjvLightWrapper& c, decltype(raw::MjvLight::var) rhs) {   \
         c.get()->var = rhs;                                        \
       })
+  X(id);
   X(cutoff);
   X(exponent);
   X(headlight);
@@ -1079,6 +1486,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(bulbradius);
   X(intensity);
   X(range);
+  X(softness);
 #undef X
 
 #define X(var) DefinePyArray(mjvLight, #var, &MjvLightWrapper::var)
@@ -1110,6 +1518,9 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(frame);
   X(bvh_depth);
   X(flex_layer);
+  X(sdf_axis);
+  X(sdf_position);
+  X(sdf_opacity);
 #undef X
 
 #define X(var) DefinePyArray(mjvOption, #var, &MjvOptionWrapper::var)
@@ -1121,6 +1532,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(flexgroup);
   X(skingroup);
   X(flags);
+  X(offset);
 #undef X
 
   // ==================== MJVSCENE =============================================
@@ -1153,6 +1565,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(scale);
   X(stereo);
   X(framewidth);
+  X(status);
 #undef X
 
 #define X(var) DefinePyArray(mjvScene, #var, &MjvSceneWrapper::var)
@@ -1240,9 +1653,10 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 
   mjvFigure.def_readonly("linename", &MjvFigureWrapper::linename);
 
-  // mjv_averageCamera returns an mjvGLCamera and we need to call the wrapper's
-  // constructor on the return value. Defining the binding for this function
-  // in this file to avoid symbol dependency across modules.
+  // mjv_averageCamera and mjv_camera2GLCamera both return an mjvGLCamera.
+  // We need to call the wrapper's constructor on the return value. Defining the
+  // binding for these functions in this file to avoid symbol dependency across
+  // modules.
   m.def(
       "mjv_averageCamera",
       [](const MjvGLCameraWrapper& cam1, const MjvGLCameraWrapper& cam2) {
@@ -1254,9 +1668,27 @@ This is useful for example when the MJB is not available as a file on disk.)"));
       py::arg("cam1"), py::arg("cam2"),
       py::doc(python_traits::mjv_averageCamera::doc));
 
-  m.def("_recompile_spec_addr", [](uintptr_t spec_addr, const MjModelWrapper& m,
-                                   const MjDataWrapper& d) {
-    return RecompileSpec(reinterpret_cast<raw::MjSpec*>(spec_addr), m, d);
-  });
+  m.def(
+      "mjv_camera2GLCamera",
+      [](const MjModelWrapper& m, const MjDataWrapper& d,
+         const MjvCameraWrapper& cam) {
+        return MjvGLCameraWrapper([&m, &d, &cam]() {
+          py::gil_scoped_release no_gil;
+          return InterceptMjErrors(mjv_camera2GLCamera)(m.get(), d.get(),
+                                                        cam.get());
+        }());
+      },
+      py::arg("m"), py::arg("d"), py::arg("cam"),
+      py::doc(python_traits::mjv_camera2GLCamera::doc));
+
+  m.def(
+      "_recompile_spec_addr",
+      [](uintptr_t spec_addr, const MjModelWrapper& m, const MjDataWrapper& d,
+         uintptr_t vfs_addr) {
+        return RecompileSpec(reinterpret_cast<raw::MjSpec*>(spec_addr),
+                             reinterpret_cast<const mjVFS*>(vfs_addr), m, d);
+      },
+      py::arg("spec_addr"), py::arg("m"), py::arg("d"),
+      py::arg("vfs_addr") = 0);
 }  // PYBIND11_MODULE NOLINT(readability/fn_size)
 }  // namespace mujoco::python::_impl

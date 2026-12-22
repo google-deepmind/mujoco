@@ -12,16 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef MUJOCO_SRC_USER_CACHE_H_
-#define MUJOCO_SRC_USER_CACHE_H_
+#ifndef MUJOCO_SRC_USER_USER_CACHE_H_
+#define MUJOCO_SRC_USER_USER_CACHE_H_
 
 #include <cstddef>
-#include <cstdlib>
 #include <functional>
-#include <set>
-#include <string>
 #include <memory>
 #include <mutex>
+#include <set>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -29,51 +28,65 @@
 #include <mujoco/mjplugin.h>
 
 typedef std::function<bool(const void*)> mjCDataFunc;
-typedef void (*mjCDeallocFunc)(const void*);
 
-// A class container for a thread-safe asset cache
+// distinct RTTI-free caller type tags for built-in mjCCache asset types
+namespace mjCCacheTag {
+inline constexpr char kMesh          = 'm';
+inline constexpr char kHField        = 'h';
+inline constexpr char kTexture       = 't';
+inline constexpr char kFlexFcm       = 'f';
+inline constexpr char kFlexStiffness = 's';
+}  // namespace mjCCacheTag
+
+// An entry stored in mjCCache.
 //
 // Each mjCAsset is used to store raw and/or processed data loaded from a
 // resource and is defined by a unique ID (usually the full filename of the
 // asset).
 class mjCAsset {
   friend class mjCCache;
+
  public:
-  mjCAsset(std::string modelname, const mjResource* resource,
-           std::shared_ptr<const void> data, std::size_t size) :
-             id_(resource->name), timestamp_(resource->timestamp),
-             size_(size), data_(std::move(data)) {
+  mjCAsset(std::string                 modelname,
+           std::string                 id,
+           const mjResource*           resource,
+           std::shared_ptr<const void> data,
+           std::size_t                 size,
+           const void*                 type_tag)
+      : id_(id),
+        timestamp_(resource->timestamp),
+        size_(size),
+        data_(std::move(data)),
+        type_tag_(type_tag) {
     AddReference(modelname);
   }
 
   // move and copy constructors
-  mjCAsset(mjCAsset&& other) = default;
-  mjCAsset& operator=(mjCAsset&& other) = default;
-  mjCAsset(const mjCAsset& other) = default;
+  mjCAsset(mjCAsset&& other)                 = default;
+  mjCAsset& operator=(mjCAsset&& other)      = default;
+  mjCAsset(const mjCAsset& other)            = default;
   mjCAsset& operator=(const mjCAsset& other) = default;
 
   const std::string& Timestamp() const { return timestamp_; }
   const std::string& Id() const { return id_; }
-  std::size_t InsertNum() const { return insert_num_; }
-  std::size_t AccessCount() const { return access_count_; }
+  const void*        TypeTag() const { return type_tag_; }
+  std::size_t        InsertNum() const { return insert_num_; }
+  std::size_t        AccessCount() const { return access_count_; }
 
   // pass data in the cache to the given function, return true if data was copied
-  bool PopulateData(mjCDataFunc fn) const {
-    return fn(data_.get());
-  }
+  bool PopulateData(mjCDataFunc fn) const { return fn(data_.get()); }
 
  private:
   mjCAsset() = default;
 
   // helpers for managing models referencing this asset
   void AddReference(std::string xml_file) { references_.insert(xml_file); }
-  void RemoveReference(const std::string& xml_file) {
-    references_.erase(xml_file);
-  }
+  void RemoveReference(const std::string& xml_file) { references_.erase(xml_file); }
 
-  void ReplaceData(const mjCAsset& other)  {
-    data_ = other.data_;
-    size_ = other.size_;
+  void ReplaceData(const mjCAsset& other) {
+    data_     = other.data_;
+    size_     = other.size_;
+    type_tag_ = other.type_tag_;
   }
 
   bool HasReferences() const { return !references_.empty(); }
@@ -88,18 +101,17 @@ class mjCAsset {
   void SetTimestamp(std::string timestamp) { timestamp_ = timestamp; }
 
   // accessors
-  std::size_t BytesCount() const { return size_; }
-  const void* Data() const {
-    return data_.get();
-  }
+  std::size_t                  BytesCount() const { return size_; }
+  const void*                  Data() const { return data_.get(); }
   const std::set<std::string>& References() const { return references_; }
 
-  std::string id_;                    // unique id associated with asset
-  std::string timestamp_;             // opaque timestamp of asset
-  std::size_t insert_num_;            // number when asset was inserted
-  std::size_t access_count_ = 0;      // incremented when getting 0th block
-  std::size_t size_ = 0;              // how many bytes taken up by the asset
-  std::shared_ptr<const void> data_;  // actual data of the asset
+  std::string                 id_;                  // unique id associated with asset
+  std::string                 timestamp_;           // opaque timestamp of asset
+  std::size_t                 insert_num_;          // number when asset was inserted
+  std::size_t                 access_count_ = 0;    // incremented when getting 0th block
+  std::size_t                 size_         = 0;    // how many bytes taken up by the asset
+  std::shared_ptr<const void> data_;                // actual data of the asset
+  const void*                 type_tag_ = nullptr;  // required RTTI-free caller type tag
 
   // list of models referencing this asset
   std::set<std::string> references_;
@@ -107,9 +119,7 @@ class mjCAsset {
 
 struct mjCAssetCompare {
   bool operator()(const mjCAsset* e1, const mjCAsset* e2) const {
-    if (e1->AccessCount() != e2->AccessCount()) {
-      return e1->AccessCount() < e2->AccessCount();
-    }
+    if (e1->AccessCount() != e2->AccessCount()) { return e1->AccessCount() < e2->AccessCount(); }
     return e1->InsertNum() < e2->InsertNum();
   }
 };
@@ -117,30 +127,39 @@ struct mjCAssetCompare {
 // the class container for a thread-safe asset cache
 class mjCCache {
  public:
-  explicit mjCCache(std::size_t size)  :  max_size_(size) {}
+  explicit mjCCache(std::size_t size) : capacity_(size) {}
 
-  // move only
-  mjCCache(mjCCache&& other) = delete;
-  mjCCache& operator=(mjCCache&& other) = delete;
-  mjCCache(const mjCCache& other) = delete;
+  // non-copyable, non-movable
+  mjCCache(mjCCache&& other)                 = delete;
+  mjCCache& operator=(mjCCache&& other)      = delete;
+  mjCCache(const mjCCache& other)            = delete;
   mjCCache& operator=(const mjCCache& other) = delete;
 
-  // sets the total maximum size of the cache in bytes
+  // sets the capacity of the cache in bytes
   // low-priority cached assets will be dropped to make the new memory
   // requirement
-  void SetMaxSize(std::size_t size);
+  void SetCapacity(std::size_t size);
 
   // returns the corresponding timestamp, if the given asset is stored in
   // the cache
   const std::string* HasAsset(const std::string& id);
 
-  // inserts an asset into the cache, if asset is already in the cache, its data
-  // is updated only if the timestamps disagree
-  bool Insert(const std::string& modelname, const mjResource *resource,
-              std::shared_ptr<const void> data, std::size_t size);
+  // inserts an asset into the cache; if an asset with the same id is already
+  // present, its data and timestamp are replaced; requires a non-null type_tag
+  // and refuses to alias or overwrite an entry with a different type_tag
+  bool Insert(const std::string&          modelname,
+              const std::string&          id,
+              const mjResource*           resource,
+              std::shared_ptr<const void> data,
+              std::size_t                 size,
+              const void*                 type_tag);
 
-  // populate data from the cache into the given function
-  bool PopulateData(const mjResource* resource, mjCDataFunc fn);
+  // populate data from the cache into the given function; returns false if
+  // type_tag is null or the entry is missing, modified, or tagged differently
+  bool PopulateData(const std::string& id,
+                    const mjResource*  resource,
+                    mjCDataFunc        fn,
+                    const void*        type_tag);
 
   // deletes the asset from the cache with the given id
   void DeleteAsset(const std::string& id);
@@ -155,22 +174,25 @@ class mjCCache {
   // Wipes out all internal data
   void Reset();
 
+  // returns true if resource carries a modification callback and non-empty
+  // timestamp (cheap check, does not invoke provider->modified)
+  static bool HasTimestamp(const mjResource* resource);
+
   // accessors
-  std::size_t MaxSize() const;
+  std::size_t Capacity() const;
   std::size_t Size() const;
 
  private:
-  void Delete(mjCAsset* asset);
-  void Delete(mjCAsset* asset, const std::string& skip);
+  void Delete(mjCAsset* asset, const std::string* skip = nullptr);
   void Trim();
 
   // TODO(kylebayes): We should consider a shared mutex like in
   // engine/engine_plugin.cc as some of these methods don't need to be fully
   // locked.
   mutable std::mutex mutex_;
-  std::size_t insert_num_ = 0;  // a running counter of assets being inserted
-  std::size_t size_ = 0;        // current size of the cache in bytes
-  std::size_t max_size_ = 0;    // max size of the cache in bytes
+  std::size_t        insert_num_ = 0;  // a running counter of assets being inserted
+  std::size_t        size_       = 0;  // current size of the cache in bytes
+  std::size_t        capacity_   = 0;  // capacity of the cache in bytes
 
   // internal constant look up table for assets
   std::unordered_map<std::string, mjCAsset> lookup_;
@@ -182,4 +204,4 @@ class mjCCache {
   std::unordered_map<std::string, std::unordered_set<mjCAsset*>> models_;
 };
 
-#endif  // MUJOCO_SRC_USER_CACHE_H_
+#endif  // MUJOCO_SRC_USER_USER_CACHE_H_

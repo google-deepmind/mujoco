@@ -60,14 +60,8 @@ def make_m(
 ) -> jax.Array:
   """Computes M = a @ b.T + diag(d)."""
 
-  ij = []
-  for i in range(m.nv):
-    j = i
-    while j > -1:
-      ij.append((i, j))
-      j = m.dof_parentid[j]
-
-  i, j = (jp.array(x) for x in zip(*ij))
+  i = np.repeat(np.arange(m.nv), m.M_rownnz)
+  j = m.M_colind
 
   if not is_sparse(m):
     qm = a @ b.T
@@ -82,29 +76,23 @@ def make_m(
   b_j = jp.take(b, j, axis=0)
   qm = jax.vmap(jp.dot)(a_i, b_j)
 
-  # add diagonal
   if d is not None:
-    qm = qm.at[m.dof_Madr].add(d)
+    diag_adr = m.M_rowadr + m.M_rownnz - 1
+    qm = qm.at[diag_adr].add(d)
 
   return qm
 
 
 def full_m(m: Model, d: Data) -> jax.Array:
-  """Reconstitute dense mass matrix from qM."""
+  """Reconstitute dense mass matrix from M."""
 
   if not is_sparse(m):
-    return d._impl.qM  # pytype: disable=attribute-error
+    return d._impl.M  # pyrefly: ignore[missing-attribute]
 
-  ij = []
-  for i in range(m.nv):
-    j = i
-    while j > -1:
-      ij.append((i, j))
-      j = m.dof_parentid[j]
+  i = np.repeat(np.arange(m.nv), m.M_rownnz)
+  j = m.M_colind
 
-  i, j = (jp.array(x) for x in zip(*ij))
-
-  mat = jp.zeros((m.nv, m.nv)).at[(i, j)].set(d._impl.qM)  # pytype: disable=attribute-error
+  mat = jp.zeros((m.nv, m.nv)).at[(i, j)].set(d._impl.M)  # pyrefly: ignore[missing-attribute]
 
   # also set upper triangular
   mat = mat + jp.tril(mat, -1).T
@@ -116,24 +104,23 @@ def mul_m(m: Model, d: Data, vec: jax.Array) -> jax.Array:
   """Multiply vector by inertia matrix."""
 
   if not is_sparse(m):
-    return d._impl.qM @ vec  # pytype: disable=attribute-error
+    return d._impl.M @ vec  # pyrefly: ignore[missing-attribute]
 
-  diag_mul = d._impl.qM[jp.array(m.dof_Madr)] * vec  # pytype: disable=attribute-error
+  diag_adr = m.M_rowadr + m.M_rownnz - 1
+  diag_mul = d._impl.M[diag_adr] * vec  # pyrefly: ignore[missing-attribute]
 
   is_, js, madr_ijs = [], [], []
   for i in range(m.nv):
-    madr_ij, j = m.dof_Madr[i], i
+    adr = m.M_rowadr[i]
+    for k in range(m.M_rownnz[i] - 1):
+      is_.append(i)
+      js.append(m.M_colind[adr + k])
+      madr_ijs.append(adr + k)
 
-    while True:
-      madr_ij, j = madr_ij + 1, m.dof_parentid[j]
-      if j == -1:
-        break
-      is_, js, madr_ijs = is_ + [i], js + [j], madr_ijs + [madr_ij]
+  i, j, madr_ij = (np.array(x, dtype=np.int32) for x in (is_, js, madr_ijs))
 
-  i, j, madr_ij = (jp.array(x, dtype=jp.int32) for x in (is_, js, madr_ijs))
-
-  out = diag_mul.at[i].add(d._impl.qM[madr_ij] * vec[j])  # pytype: disable=attribute-error
-  out = out.at[j].add(d._impl.qM[madr_ij] * vec[i])  # pytype: disable=attribute-error
+  out = diag_mul.at[i].add(d._impl.M[madr_ij] * vec[j])  # pyrefly: ignore[missing-attribute]
+  out = out.at[j].add(d._impl.M[madr_ij] * vec[i])  # pyrefly: ignore[missing-attribute]
 
   return out
 
@@ -142,15 +129,52 @@ def jac(
     m: Model, d: Data, point: jax.Array, body_id: jax.Array
 ) -> Tuple[jax.Array, jax.Array]:
   """Compute pair of (NV, 3) Jacobians of global point attached to body."""
+  # TODO(taylorhowell): statically construct mask
   fn = lambda carry, b: b if carry is None else b + carry
   mask = (jp.arange(m.nbody) == body_id) * 1
   mask = scan.body_tree(m, fn, 'b', 'b', mask, reverse=True)
   mask = mask[jp.array(m.dof_bodyid)] > 0
 
   offset = point - d.subtree_com[jp.array(m.body_rootid)[body_id]]
-  jacp = jax.vmap(lambda a, b=offset: a[3:] + jp.cross(a[:3], b))(d._impl.cdof)  # pytype: disable=attribute-error
+  jacp = jax.vmap(lambda a, b=offset: a[3:] + jp.cross(a[:3], b))(d.cdof)
   jacp = jax.vmap(jp.multiply)(jacp, mask)
-  jacr = jax.vmap(jp.multiply)(d._impl.cdof[:, :3], mask)  # pytype: disable=attribute-error
+  jacr = jax.vmap(jp.multiply)(d.cdof[:, :3], mask)
+
+  return jacp, jacr
+
+
+def jac_dot(
+    m: Model, d: Data, point: jax.Array, body_id: jax.Array
+) -> Tuple[jax.Array, jax.Array]:
+  """Compute pair of (NV, 3) Jacobian time derivatives of global point attached to body."""
+  # TODO(taylorhowell): statically construct mask
+  fn = lambda carry, b: b if carry is None else b + carry
+  mask = (jp.arange(m.nbody) == body_id) * 1
+  mask = scan.body_tree(m, fn, 'b', 'b', mask, reverse=True)
+  mask = mask[jp.array(m.dof_bodyid)] > 0
+
+  offset = point - d.subtree_com[jp.array(m.body_rootid)[body_id]]
+  pvel_lin = d.cvel[body_id][3:] - jp.cross(offset, d.cvel[body_id][:3])
+
+  cdof = d.cdof
+  cdof_dot = d.cdof_dot
+
+  # check for quaternion
+  jnt_type = m.jnt_type[m.dof_jntid]
+  dof_adr = m.jnt_dofadr[m.dof_jntid]
+  is_quat = (jnt_type == JointType.BALL) | (
+      (jnt_type == JointType.FREE) & (np.arange(m.nv) >= dof_adr + 3)
+  )
+
+  # compute cdof_dot for quaternion (use current body cvel)
+  cdof_dot_quat = jax.vmap(math.motion_cross)(d.cvel[m.dof_bodyid], cdof)
+  cdof_dot = jp.where(is_quat[:, None], cdof_dot_quat, cdof_dot)
+
+  jacp = jax.vmap(
+      lambda a, b: a[3:] + jp.cross(a[:3], offset) + jp.cross(b[:3], pvel_lin)
+  )(cdof_dot, cdof)
+  jacp = jax.vmap(jp.multiply)(jacp, mask)
+  jacr = jax.vmap(jp.multiply)(cdof_dot[:, :3], mask)
 
   return jacp, jacr
 
@@ -193,9 +217,22 @@ def local_to_global(
   return pos, mat
 
 
+def sync_warp_xmat(d: Data) -> Data:
+  """Populates public Data rotation matrices from Warp quaternion poses."""
+  quat_to_mat = jax.vmap(math.quat_to_mat)
+  # pylint: disable=protected-access
+  return d.replace(
+      xmat=quat_to_mat(d.xquat),
+      ximat=quat_to_mat(d._impl.xiquat),  # pyrefly: ignore[missing-attribute]
+      geom_xmat=quat_to_mat(d._impl.geom_xquat),  # pyrefly: ignore[missing-attribute]
+      site_xmat=quat_to_mat(d._impl.site_xquat),  # pyrefly: ignore[missing-attribute]
+  )
+  # pylint: enable=protected-access
+
+
 def _getnum(m: Union[Model, mujoco.MjModel], obj: mujoco._enums.mjtObj) -> int:
   """Gets the number of objects for the given object type."""
-  return {
+  counts = {
       mujoco.mjtObj.mjOBJ_BODY: m.nbody,
       mujoco.mjtObj.mjOBJ_JOINT: m.njnt,
       mujoco.mjtObj.mjOBJ_GEOM: m.ngeom,
@@ -211,14 +248,16 @@ def _getnum(m: Union[Model, mujoco.MjModel], obj: mujoco._enums.mjtObj) -> int:
       mujoco.mjtObj.mjOBJ_NUMERIC: m.nnumeric,
       mujoco.mjtObj.mjOBJ_TUPLE: m.ntuple,
       mujoco.mjtObj.mjOBJ_KEY: m.nkey,
-  }.get(obj, 0)
+      mujoco.mjtObj.mjOBJ_FLEX: m.nflex,
+  }
+  return {int(k): v for k, v in counts.items()}.get(int(obj), 0)
 
 
 def _getadr(
     m: Union[Model, mujoco.MjModel], obj: mujoco._enums.mjtObj
 ) -> np.ndarray:
   """Gets the name addresses for the given object type."""
-  return {
+  adrs = {
       mujoco.mjtObj.mjOBJ_BODY: m.name_bodyadr,
       mujoco.mjtObj.mjOBJ_JOINT: m.name_jntadr,
       mujoco.mjtObj.mjOBJ_GEOM: m.name_geomadr,
@@ -234,7 +273,9 @@ def _getadr(
       mujoco.mjtObj.mjOBJ_NUMERIC: m.name_numericadr,
       mujoco.mjtObj.mjOBJ_TUPLE: m.name_tupleadr,
       mujoco.mjtObj.mjOBJ_KEY: m.name_keyadr,
-  }[obj]
+      mujoco.mjtObj.mjOBJ_FLEX: m.name_flexadr,
+  }
+  return {int(k): v for k, v in adrs.items()}[int(obj)]
 
 
 def id2name(
@@ -433,7 +474,12 @@ class BindData(object):
         return name
       else:
         raise AttributeError('ctrl is not available for this type')
-    if name == 'qpos' or name == 'qvel' or name == 'qacc' or name.startswith('qfrc_'):
+    if (
+        name == 'qpos'
+        or name == 'qvel'
+        or name == 'qacc'
+        or name.startswith('qfrc_')
+    ):
       if self.prefix == 'jnt_':
         return name
       else:
@@ -470,15 +516,15 @@ class BindData(object):
         num = sum((typ == jt) * jt.dof_width() for jt in JointType)
       if isinstance(self.id, list):
         idx = []
-        for a, n in zip(adr, num):
+        for a, n in zip(adr, num):  # pyrefly: ignore[bad-argument-type]
           idx.extend(a + j for j in range(n))
         return self._slice(self.__getname(name), idx)
       elif num > 1:
         return self._slice(self.__getname(name), slice(adr, adr + num))
       else:
-        return self._slice(self.__getname(name), adr)
+        return self._slice(self.__getname(name), adr)  # pyrefly: ignore[bad-argument-type]
     elif name in ('mocap_pos', 'mocap_quat'):
-      return self._slice(self.__getname(name), self.model.body_mocapid[self.id])
+      return self._slice(self.__getname(name), self.model.body_mocapid[self.id])  # pyrefly: ignore[bad-argument-type]
     return self._slice(self.__getname(name), self.id)
 
   def set(self, name: str, value: jax.Array) -> Data:
@@ -490,7 +536,7 @@ class BindData(object):
     try:
       iter(value)
     except TypeError:
-      value = [value]
+      value = [value]  # pyrefly: ignore[bad-assignment]
     if name in ('qpos', 'qvel', 'qacc', 'mocap_pos', 'mocap_quat'):
       adr = num = 0
       if name == 'qpos':
@@ -518,7 +564,7 @@ class BindData(object):
       num = [dim]
     i = 0
     value = jax.numpy.array(value).flatten()
-    for a, n in zip(adr, num):
+    for a, n in zip(adr, num):  # pyrefly: ignore[bad-argument-type]
       shape = array.shape
       array = array.flatten().at[a : a + n].set(value[i : i + n]).reshape(shape)
       i += n
@@ -562,20 +608,20 @@ def contact_force(
     m: Model, d: Data, contact_id: int, to_world_frame: bool = False
 ) -> jax.Array:
   """Extract 6D force:torque for one contact, in contact frame by default."""
-  efc_address = d._impl.contact.efc_address[contact_id]  # pytype: disable=attribute-error
-  condim = d._impl.contact.dim[contact_id]  # pytype: disable=attribute-error
+  efc_address = d._impl.contact.efc_address[contact_id]  # pyrefly: ignore[missing-attribute]
+  condim = d._impl.contact.dim[contact_id]  # pyrefly: ignore[missing-attribute]
   if m.opt.cone == ConeType.PYRAMIDAL:
     force = _decode_pyramid(
-        d._impl.efc_force[efc_address:], d._impl.contact.friction[contact_id], condim  # pytype: disable=attribute-error
+        d._impl.efc_force[efc_address:], d._impl.contact.friction[contact_id], condim  # pyrefly: ignore[missing-attribute]
     )
   elif m.opt.cone == ConeType.ELLIPTIC:
-    force = d._impl.efc_force[efc_address : efc_address + condim]  # pytype: disable=attribute-error
+    force = d._impl.efc_force[efc_address : efc_address + condim]  # pyrefly: ignore[missing-attribute]
     force = jp.concatenate([force, jp.zeros((6 - condim))])
   else:
     raise ValueError(f'Unknown cone type: {m.opt.cone}')
 
   if to_world_frame:
-    force = force.reshape((-1, 3)) @ d._impl.contact.frame[contact_id]  # pytype: disable=attribute-error
+    force = force.reshape((-1, 3)) @ d._impl.contact.frame[contact_id]  # pyrefly: ignore[missing-attribute]
     force = force.reshape(-1)
 
   return force * (efc_address >= 0)
@@ -586,21 +632,21 @@ def contact_force_dim(
 ) -> Tuple[jax.Array, np.ndarray]:
   """Extract 6D force:torque for contacts with dimension dim."""
   # valid contact and condim indices
-  idx_dim = (d._impl.contact.efc_address >= 0) & (d._impl.contact.dim == dim)  # pytype: disable=attribute-error
+  idx_dim = (d._impl.contact.efc_address >= 0) & (d._impl.contact.dim == dim)  # pyrefly: ignore[missing-attribute]
 
   # contact force from efc
   if m.opt.cone == ConeType.PYRAMIDAL:
     efc_address = (
-        d._impl.contact.efc_address[idx_dim, None]  # pytype: disable=attribute-error
-        + np.arange(np.where(dim == 1, 1, 2 * (dim - 1)))[None]
+        d._impl.contact.efc_address[idx_dim, None]  # pyrefly: ignore[missing-attribute]
+        + np.arange(np.where(dim == 1, 1, 2 * (dim - 1)))[None]  # pyrefly: ignore[no-matching-overload]
     )
-    efc_force = d._impl.efc_force[efc_address]  # pytype: disable=attribute-error
+    efc_force = d._impl.efc_force[efc_address]  # pyrefly: ignore[missing-attribute]
     force = jax.vmap(_decode_pyramid, in_axes=(0, 0, None))(
-        efc_force, d._impl.contact.friction[idx_dim], dim  # pytype: disable=attribute-error
+        efc_force, d._impl.contact.friction[idx_dim], dim  # pyrefly: ignore[missing-attribute]
     )
   elif m.opt.cone == ConeType.ELLIPTIC:
-    efc_address = d._impl.contact.efc_address[idx_dim, None] + np.arange(dim)[None]  # pytype: disable=attribute-error
-    force = d._impl.efc_force[efc_address]  # pytype: disable=attribute-error
+    efc_address = d._impl.contact.efc_address[idx_dim, None] + np.arange(dim)[None]  # pyrefly: ignore[missing-attribute]
+    force = d._impl.efc_force[efc_address]  # pyrefly: ignore[missing-attribute]
     force = jp.hstack([force, jp.zeros((force.shape[0], 6 - dim))])
   else:
     raise ValueError(f'Unknown cone type: {m.opt.cone}.')
@@ -611,19 +657,12 @@ def _length_circle(
     p0: jax.Array, p1: jax.Array, ind: jax.Array, rad: jax.Array
 ) -> jax.Array:
   """Compute length of circle."""
-  # compute angle between 0 and pi
+  # use arctan2 via _winding_angle instead of arccos so AD stays finite at 0/pi
   p0n = math.normalize(p0).reshape(-1)
   p1n = math.normalize(p1).reshape(-1)
-
-  # clip input to closed interval for jp.arccos to prevent potential nan
-  # TODO(taylorhowell): add test for case where clip is necessary
-  angle = jp.arccos(jp.clip(jp.dot(p0n, p1n), -1, 1))
-
-  # flip if necessary
-  cross = p0[1] * p1[0] - p0[0] * p1[1]
-  flip = ((cross > 0) & (ind != 0)) | ((cross < 0) & (ind == 0))
-  angle = jp.where(flip, 2 * jp.pi - angle, angle)
-
+  signed = _winding_angle(p0n, p1n)
+  signed = jp.where(ind == 0, -signed, signed)
+  angle = jp.where(signed < -1e-6, signed + 2 * jp.pi, jp.abs(signed))
   return rad * angle
 
 
@@ -635,17 +674,27 @@ def _is_intersect(
   det = (p4[1] - p3[1]) * (p2[0] - p1[0]) - (p4[0] - p3[0]) * (p2[1] - p1[1])
 
   # compute intersection point on each line
-  a = (
-      (p4[0] - p3[0]) * (p1[1] - p3[1]) - (p4[1] - p3[1]) * (p1[0] - p3[0])
-  ) / det
-  b = (
-      (p2[0] - p1[0]) * (p1[1] - p3[1]) - (p2[1] - p1[1]) * (p1[0] - p3[0])
-  ) / det
+  a = math.safe_div(
+      (p4[0] - p3[0]) * (p1[1] - p3[1]) - (p4[1] - p3[1]) * (p1[0] - p3[0]), det
+  )
+  b = math.safe_div(
+      (p2[0] - p1[0]) * (p1[1] - p3[1]) - (p2[1] - p1[1]) * (p1[0] - p3[0]), det
+  )
 
   return jp.where(
       jp.abs(det) < mujoco.mjMINVAL,
       0,
       (a >= 0) & (a <= 1) & (b >= 0) & (b <= 1),
+  )
+
+
+def _winding_angle(p: jax.Array, q: jax.Array) -> jax.Array:
+  """Signed angle swept from p to q around the origin, in (-pi, pi]."""
+  y = p[0] * q[1] - p[1] * q[0]
+  x = p[0] * q[0] + p[1] * q[1]
+  nz = (x != 0) | (y != 0)
+  return jp.where(
+      nz, jp.arctan2(jp.where(nz, y, 0.0), jp.where(nz, x, 1.0)), 0.0
   )
 
 
@@ -669,9 +718,16 @@ def wrap_circle(
   circle_too_small = rad < mujoco.mjMINVAL
   points_too_close = dd < mujoco.mjMINVAL
 
-  intersect_and_side = (seg[0] ** 2 + seg[1] ** 2 > sqrad) & (
-      jp.where(sidesite, 0, 1) | (jp.dot(sd, seg) >= 0)
-  )
+  # check for intersection
+  clear = (seg[0] ** 2 + seg[1] ** 2) > sqrad
+
+  # side: the path is homotopic to the polyline d0 -> sd -> d1, whose winding
+  # angle around the center determines the wrap orientation; the segment
+  # d0 -> d1 is in the same homotopy class iff its winding angle is the same
+  # (they differ by multiples of 2*pi)
+  wside = _winding_angle(d[:2], sd) + _winding_angle(sd, d[2:])
+  wline = _winding_angle(d[:2], d[2:])
+  straight = jp.where(sidesite, clear & (jp.abs(wside - wline) < jp.pi), clear)
 
   # construct the two solutions, compute goodness
   def _sol(sgn):
@@ -693,15 +749,9 @@ def wrap_circle(
 
     sol = jp.array([[d00, d01], [d10, d11]])
 
-    # goodness: close to sd, or shorter path
-    tmp0 = sol[0] + sol[1]
-    tmp0 = math.normalize(tmp0).reshape(-1)
-    good0 = jp.dot(tmp0, sd)
-
-    tmp1 = (sol[0] - sol[1]).reshape(-1)
-    good1 = -jp.dot(tmp1, tmp1)
-
-    good = jp.where(sidesite, good0, good1)
+    # goodness: shorter path
+    tmp = (sol[0] - sol[1]).reshape(-1)
+    good = -jp.dot(tmp, tmp)
 
     # penalize for intersection
     intersect = _is_intersect(d[:2], sol[0], d[2:], sol[1])
@@ -711,16 +761,22 @@ def wrap_circle(
 
   sol, good = jax.vmap(_sol)(jp.array([1, -1]))
 
-  # select the better solution
-  i = jp.argmax(good)
+  # select the solution: with side, by orientation (i=1 is counterclockwise),
+  # otherwise the better
+  i = jp.where(sidesite, wside > 0, good[0] <= good[1]).astype(int)
+  i = i.reshape(())
   sol = sol[i]
   pnt = sol.reshape(-1)
 
   # check for intersection
   intersect = _is_intersect(d[:2], pnt[:2], d[2:], pnt[2:])
 
-  # compute curve length
-  wlen = _length_circle(sol[0], sol[1], i, rad)
+  # compute curve length; side: the path winds like the polyline, so the arc
+  # angle is its winding minus that of the tangent segments
+  arc = wside - _winding_angle(d[:2], sol[0]) - _winding_angle(sol[1], d[2:])
+  wlen = jp.where(
+      sidesite, rad * jp.abs(arc), _length_circle(sol[0], sol[1], i, rad)
+  )
 
   # check cases
   invalid = (
@@ -728,7 +784,7 @@ def wrap_circle(
       | point_inside1
       | circle_too_small
       | points_too_close
-      | intersect_and_side
+      | straight
       | intersect
   )
 
@@ -736,6 +792,134 @@ def wrap_circle(
   pnt = jp.where(invalid, jp.zeros(4), pnt)
 
   return wlen, pnt
+
+
+def wrap_spool_circle(
+    d: jax.Array, wind: jax.Array, rad: jax.Array
+) -> Tuple[jax.Array, jax.Array]:
+  """Compute winding wrap arc length and end points.
+
+  The path starts at the first point, which is fixed to the circle, and winds
+  around the circle to the second point by any number of turns.
+
+  Args:
+    d: two 2D points
+    wind: predicted winding angle from the first point to the second around the
+      origin; the winding angle is the branch of the angle between the points
+      that is nearest to it
+    rad: radius of circle
+
+  Returns:
+    length of circular wrap or -1 if no wrap
+    concatenated 2D wrap points
+  """
+  sqlen0 = d[0] ** 2 + d[1] ** 2
+  sqlen1 = d[2] ** 2 + d[3] ** 2
+  sqrad = rad * rad
+
+  # first point at origin, second point inside circle, or circle too small:
+  # no wrap
+  invalid = (
+      (sqlen0 < mujoco.mjMINVAL) | (sqlen1 < sqrad) | (rad < mujoco.mjMINVAL)
+  )
+
+  # winding angle: the branch nearest to the prediction, which only selects the
+  # number of turns and does not contribute to derivatives
+  winding = _winding_angle(d[:2], d[2:])
+  turns = jp.round((wind - winding) / (2 * jp.pi))
+  winding = winding + 2 * jp.pi * jax.lax.stop_gradient(turns)
+
+  # lengths of the tangent segments; an endpoint inside the circle is treated as
+  # on the circle
+  outside0 = sqlen0 > sqrad
+  outside1 = sqlen1 > sqrad
+  sqrt0 = jp.where(outside0, jp.sqrt(jp.where(outside0, sqlen0 - sqrad, 1)), 0)
+  sqrt1 = jp.where(outside1, jp.sqrt(jp.where(outside1, sqlen1 - sqrad, 1)), 0)
+
+  # wrap angle: winding angle minus the angles of the tangent segments
+  rad_s = jp.where(rad < mujoco.mjMINVAL, 1.0, rad)
+  angle = (
+      jp.abs(winding) - jp.arctan2(sqrt0, rad_s) - jp.arctan2(sqrt1, rad_s)
+  )
+
+  # tangent points in the orientation of the winding, or projection of an
+  # endpoint inside
+  sgn = jp.where(winding > 0, -1, 1)
+  safe0 = jp.maximum(mujoco.mjMINVAL, sqlen0)
+  safe1 = jp.maximum(mujoco.mjMINVAL, sqlen1)
+  pnt0 = jp.where(
+      outside0,
+      jp.array([
+          d[0] * sqrad + sgn * rad * d[1] * sqrt0,
+          d[1] * sqrad - sgn * rad * d[0] * sqrt0,
+      ])
+      / safe0,
+      d[:2] * rad / jp.sqrt(safe0),
+  )
+  pnt1 = jp.where(
+      outside1,
+      jp.array([
+          d[2] * sqrad - sgn * rad * d[3] * sqrt1,
+          d[3] * sqrad + sgn * rad * d[2] * sqrt1,
+      ])
+      / safe1,
+      d[2:] * rad / jp.sqrt(safe1),
+  )
+
+  # wrap angle not positive: no wrap
+  invalid = invalid | (angle <= 0)
+  wlen = jp.where(invalid, -1, rad * angle)
+  pnt = jp.where(invalid, jp.zeros(4), jp.concatenate([pnt0, pnt1]))
+
+  return wlen, pnt
+
+
+def axis_frame(z: jax.Array) -> jax.Array:
+  """Builds an SO(3) frame whose z-axis is normalized z, spin-independent."""
+  a = math.normalize(z)
+  b, c = math.orthogonals(a)
+  return jp.stack([b, c, a], axis=1)
+
+
+def wrap_spool(
+    x0: jax.Array,
+    x1: jax.Array,
+    xpos: jax.Array,
+    xmat: jax.Array,
+    size: jax.Array,
+    wind: jax.Array,
+) -> Tuple[jax.Array, jax.Array, jax.Array]:
+  """Wind tendon around a cylinder, starting at a point fixed to it."""
+  # map sites to an axis-only frame (independent of spin about cylinder axis)
+  xmat = axis_frame(xmat[:, 2])
+  p0 = (x0 - xpos) @ xmat
+  p1 = (x1 - xpos) @ xmat
+
+  close_to_origin = (jp.linalg.norm(p0) < mujoco.mjMINVAL) | (
+      jp.linalg.norm(p1) < mujoco.mjMINVAL
+  )
+
+  # wind in the plane of the cylinder
+  wlen, pnt = wrap_spool_circle(jp.concatenate([p0[:2], p1[:2]]), wind, size)
+  invalid = close_to_origin | (wlen < 0)
+
+  # correct along the axis: the height is linear in the length of the path
+  l0 = math.norm(p0[:2] - pnt[:2])
+  l1 = math.norm(p1[:2] - pnt[2:])
+  r2 = p0[2] + (p1[2] - p0[2]) * math.safe_div(l0, l0 + wlen + l1)
+  r5 = p0[2] + (p1[2] - p0[2]) * math.safe_div(l0 + wlen, l0 + wlen + l1)
+  height = r5 - r2
+  wlen = jp.sqrt(wlen * wlen + height * height)
+
+  # map wrap points back to global frame
+  wpnt0 = xmat @ jp.append(pnt[:2], r2) + xpos
+  wpnt1 = xmat @ jp.append(pnt[2:], r5) + xpos
+
+  wlen = jp.where(invalid, -1, wlen)
+  wpnt0 = jp.where(invalid, jp.zeros(3), wpnt0)
+  wpnt1 = jp.where(invalid, jp.zeros(3), wpnt1)
+
+  return wlen, wpnt0, wpnt1
 
 
 def wrap_inside(
@@ -791,11 +975,23 @@ def wrap_inside(
   no_wrap2 = cosG < -1 + mjMINVAL
   early_return0 = cosG > 1 - mjMINVAL
 
-  G = jp.arccos(cosG)  # pylint: disable=invalid-name
+  def _safe_sqrt1m(v: jax.Array) -> jax.Array:
+    inner = jp.abs(v) < 1.0
+    vs = jp.where(inner, v, 0.0)
+    rem = 1.0 - vs * vs
+    ok = inner & (rem > 0.0)
+    return jp.where(ok, jp.sqrt(jp.where(ok, rem, 1.0)), 0.0)
+
+  in_cos = jp.abs(cosG) < 1.0
+  G = jp.where(  # pylint: disable=invalid-name
+      in_cos,
+      jp.arccos(jp.where(in_cos, cosG, 0.0)),
+      jp.where(cosG <= -1.0, jp.pi, 0.0),
+  )
 
   # initialize solver
   z = jp.array([z_init])
-  f = jp.arcsin(A * z) + jp.arcsin(B * z) - 2 * jp.arcsin(z) + G
+  f = _safe_arcsin(A * z) + _safe_arcsin(B * z) - 2 * _safe_arcsin(z) + G
 
   # make sure initialization is not on the other side
   early_return1 = f > 0
@@ -810,27 +1006,25 @@ def wrap_inside(
 
     # compute derivative
     df = (
-        A / jp.maximum(mjMINVAL, jp.sqrt(1 - z * z * A * A))
-        + B / jp.maximum(mjMINVAL, jp.sqrt(1 - z * z * B * B))
-        - 2 / jp.maximum(mjMINVAL, jp.sqrt(1 - z * z))
+        A / jp.maximum(mjMINVAL, _safe_sqrt1m(A * z))
+        + B / jp.maximum(mjMINVAL, _safe_sqrt1m(B * z))
+        - 2 / jp.maximum(mjMINVAL, _safe_sqrt1m(z))
     )
 
     # check sign; SHOULD NOT OCCUR
     status0 = df > -mjMINVAL
 
     # new point
-    z_next = z - (1 - converged) * f / jp.where(
-        jp.abs(df) < mjMINVAL, mjMINVAL, df
-    )
+    z_next = z - (1 - converged) * math.safe_div(f, df)
 
     # make sure we are moving to the left; SHOULD NOT OCCUR
     status1 = z_next > z
 
     # evaluate solution
     f_next = (
-        jp.arcsin(A * z_next)
-        + jp.arcsin(B * z_next)
-        - 2 * jp.arcsin(z_next)
+        _safe_arcsin(A * z_next)
+        + _safe_arcsin(B * z_next)
+        - 2 * _safe_arcsin(z_next)
         + G
     )
 
@@ -852,7 +1046,9 @@ def wrap_inside(
   sign = end[0] * end[3] - end[1] * end[2] > 0
   vec = jp.where(sign, end[:2], end[2:])
   vec = math.normalize(vec)
-  ang = jp.arcsin(z) - jp.where(sign, jp.arcsin(A * z), jp.arcsin(B * z))
+  ang = _safe_arcsin(z) - jp.where(
+      sign, _safe_arcsin(A * z), _safe_arcsin(B * z)
+  )
   pnt_sol = radius * jp.array([
       jp.cos(ang) * vec[0] - jp.sin(ang) * vec[1],
       jp.sin(ang) * vec[0] + jp.cos(ang) * vec[1],
@@ -881,7 +1077,8 @@ def wrap(
     wrap_inside_maxiter: int,
     wrap_inside_tolerance: float,
     wrap_inside_z_init: float,
-) -> Tuple[jax.Array, jax.Array, jax.Array]:
+    return_theta: bool = False,
+) -> Tuple[jax.Array, ...]:
   """Wrap tendon around sphere or cylinder."""
   # map sites to wrap object's local frame
   p0 = xmat.T @ (x0 - xpos)
@@ -927,7 +1124,8 @@ def wrap(
   # compute sidesite projection
   s = xmat.T @ (side - xpos)
   sd = jp.array([jp.dot(s, axis0), jp.dot(s, axis1)])
-  sd = math.normalize(sd) * size
+  sd, sdnrm = math.normalize_with_norm(sd)
+  sd = jp.where(sdnrm < mujoco.mjMINVAL, jp.array([1.0, 0.0]), sd) * size
 
   if is_wrap_inside:
     wlen, pnt = wrap_inside(
@@ -944,17 +1142,14 @@ def wrap(
   res = jp.concatenate([res0, res1])
 
   # perform correction for cylinder case
-  l0 = jp.sqrt(
-      (p0[0] - res[0]) * (p0[0] - res[0]) + (p0[1] - res[1]) * (p0[1] - res[1])
-  )
-  l1 = jp.sqrt(
-      (p1[0] - res[3]) * (p1[0] - res[3]) + (p1[1] - res[4]) * (p1[1] - res[4])
-  )
-  r2 = p0[2] + (p1[2] - p0[2]) * l0 / (l0 + wlen + l1)
-  r5 = p0[2] + (p1[2] - p0[2]) * (l0 + wlen) / (l0 + wlen + l1)
+  l0 = _norm2(p0[:2] - res[:2])
+  l1 = _norm2(p1[:2] - res[3:5])
+  r2 = p0[2] + (p1[2] - p0[2]) * math.safe_div(l0, l0 + wlen + l1)
+  r5 = p0[2] + (p1[2] - p0[2]) * math.safe_div(l0 + wlen, l0 + wlen + l1)
   height = jp.abs(r5 - r2)
 
-  wlen = jp.where(is_sphere, wlen, jp.sqrt(wlen * wlen + height * height))
+  wlen_2d = wlen
+  wlen = jp.where(is_sphere, wlen, _norm2(jp.stack([wlen, height], axis=-1)))
   res = jp.where(
       is_sphere, res, res.at[jp.array([2, 5])].set(jp.concatenate([r2, r5]))
   )
@@ -970,7 +1165,388 @@ def wrap(
   wpnt0 = jp.where(invalid, jp.zeros(3), wpnt0)
   wpnt1 = jp.where(invalid, jp.zeros(3), wpnt1)
 
-  return wlen, wpnt0, wpnt1
+  if not return_theta:
+    return wlen, wpnt0, wpnt1
+
+  # geodesic turning angle delta_phi * cos(pitch) from local planar lengths
+  r_pos = size > mujoco.mjMINVAL
+  r_safe = jp.where(r_pos, size, 1.0)
+  tot = l0 + jp.maximum(0.0, wlen_2d) + l1
+  dz = p1[2] - p0[2]
+  adz = jp.abs(dz)
+  dz_le = adz <= tot
+  lo_ok = dz_le & (tot > 0)
+  safe_tot = jp.where(lo_ok, tot, 1.0)
+  s_lo = jp.where(lo_ok, dz, 0.0) / safe_tot
+  hi_ok = ~dz_le & (adz > 0)
+  safe_dz = jp.where(hi_ok, adz, 1.0)
+  s_hi = jp.where(hi_ok, tot, 0.0) / safe_dz
+  cosg = jp.where(
+      dz_le,
+      jp.reciprocal(jp.sqrt(1.0 + s_lo * s_lo)),
+      s_hi * jp.reciprocal(jp.sqrt(1.0 + s_hi * s_hi)),
+  )
+  valid_theta = ~invalid & (wlen_2d > 0) & r_pos
+  phi = jp.where(valid_theta, wlen_2d, 0.0) / r_safe
+  theta = jp.where(valid_theta, jp.where(is_sphere, phi, phi * cosg), 0.0)
+  return wlen, wpnt0, wpnt1, theta
+
+
+def _norm2(x: jax.Array) -> jax.Array:
+  """Norm over the last axis, with a finite gradient at zero."""
+  sq = jp.sum(x * x, axis=-1)
+  pos = sq > 0
+  return jp.where(pos, jp.sqrt(jp.where(pos, sq, 1.0)), 0.0)
+
+
+def _safe_arcsin(v: jax.Array) -> jax.Array:
+  """Clamped arcsin with finite forward/reverse gradient at and past +-1."""
+  inner = jp.abs(v) < 1.0
+  return jp.where(
+      inner,
+      jp.arcsin(jp.where(inner, v, 0.0)),
+      jp.sign(v) * (0.5 * jp.pi),
+  )
+
+
+def _sweep(c: jax.Array, a: jax.Array, b: jax.Array) -> jax.Array:
+  """Signed angle swept by the segment a -> b around c, in (-pi, pi]."""
+  p, q = a - c, b - c
+  y = p[..., 0] * q[..., 1] - p[..., 1] * q[..., 0]
+  x = p[..., 0] * q[..., 0] + p[..., 1] * q[..., 1]
+  nz = (x != 0) | (y != 0)
+  return jp.where(
+      nz, jp.arctan2(jp.where(nz, y, 0.0), jp.where(nz, x, 1.0)), 0.0
+  )
+
+
+def _seg_dist2(p: jax.Array, a: jax.Array, b: jax.Array) -> jax.Array:
+  """Squared distance from point p to segment a-b, over the last axis."""
+  ab, ap = b - a, p - a
+  dd = jp.sum(ab * ab, axis=-1)
+  t = jp.sum(ap * ab, axis=-1) / jp.where(dd > 0, dd, 1.0)
+  t = jp.where(dd > 0, jp.clip(t, 0, 1), 0)
+  e = ap - t[..., None] * ab
+  return jp.sum(e * e, axis=-1)
+
+
+def _chain_tangent(
+    ci: jax.Array,
+    ri: jax.Array,
+    oi: jax.Array,
+    cj: jax.Array,
+    rj: jax.Array,
+    oj: jax.Array,
+) -> Tuple[jax.Array, jax.Array, jax.Array]:
+  """Common tangent leaving circle i with orientation oi, arriving at j.
+
+  Orientations are 1 (counterclockwise), -1 (clockwise) or 0 (endpoints with
+  zero radius). Overlapping circles on opposite sides are pinched at a common
+  point. Inputs broadcast, centers have a trailing axis of size 2.
+
+  Args:
+    ci: center of circle i
+    ri: radius of circle i
+    oi: orientation of circle i
+    cj: center of circle j
+    rj: radius of circle j
+    oj: orientation of circle j
+
+  Returns:
+    tangent points ti, tj and unit direction u
+  """
+  dif = cj - ci
+  dist = _norm2(dif)
+
+  # tangent line: dif . w = oi*ri - oj*rj, with w the right perpendicular of u
+  rho = oi * ri - oj * rj
+  far = dist > mujoco.mjMINVAL
+  x = jp.where(far, rho / jp.where(far, dist, 1.0), jp.where(rho < 0, -2, 2))
+  asin = _safe_arcsin(x)
+  phi = (
+      jp.arctan2(
+          jp.where(far, dif[..., 1], 0.0), jp.where(far, dif[..., 0], 1.0)
+      )
+      + asin
+  )
+  u = jp.stack([jp.cos(phi), jp.sin(phi)], axis=-1)
+  w = jp.stack([u[..., 1], -u[..., 0]], axis=-1)
+
+  # tangent points: the outward normal is o*w at both ends
+  ti = ci + (oi * ri)[..., None] * w
+  tj = cj + (oj * rj)[..., None] * w
+
+  # no cross tangent (overlapping circles, opposite sides): pinch at the
+  # radius-weighted point
+  pinch = (jp.abs(x) >= 1) & (oi * oj < 0) & (ri > 0) & (rj > 0)
+  rsum = jp.where(pinch, ri + rj, 1.0)[..., None]
+  pp = (rj[..., None] * ci + ri[..., None] * cj) / rsum
+  ti = jp.where(pinch[..., None], pp, ti)
+  tj = jp.where(pinch[..., None], pp, tj)
+
+  return ti, tj, u
+
+
+def wrap_chain(
+    end: jax.Array,
+    center: jax.Array,
+    radius: jax.Array,
+    side: jax.Array,
+    start_circle: Optional[Tuple[jax.Array, jax.Array]] = None,
+    poly0: Optional[jax.Array] = None,
+) -> Tuple[jax.Array, ...]:
+  """Planar wrap over a chain of m circles, see mju_wrapChain.
+
+  The shortest path from end[:2] to end[2:] that is homotopic, in the plane
+  minus the circles, to the polyline through the sidesites projected onto their
+  circles; circles are visited in order, and lifted off when the path does not
+  touch them. The path is the shortest path through the graph of valid tangent
+  pieces, checked against all circles or only those between the piece ends,
+  else all touchable circles with local orientations. The path selection is not
+  differentiated.
+
+  With start_circle, the path starts on a circle instead, see
+  mju_wrapChainCircle.
+
+  Args:
+    end: (4,) endpoints
+    center: (m, 2) circle centers
+    radius: (m,) circle radii
+    side: (m, 2) sidesites
+    start_circle: radius r0 and orientation o0 (1: counterclockwise, -1:
+      clockwise) of a start circle with center end[:2]; if r0 == 0, the path
+      starts at end[:2] and nonzero o0 resolves antiparallel initial sweep ties
+    poly0: (2,) start of the polyline through the sidesites, end[:2] if None
+
+  Returns:
+    length: planar path length
+    pnt: (m, 4) entry and exit points on each circle, zero if lifted
+    angle: (m,) signed arc angle on each circle (counterclockwise is positive)
+    active: (m,) True if the path touches the circle
+    dir_in: (m + 1, 2) unit direction of the straight segment arriving at each
+      circle and at the end point
+    start: (2,) point where the path leaves the start circle, only with
+      start_circle
+  """
+  m = radius.shape[0]
+  mjminval = mujoco.mjMINVAL
+  big = 1e30
+
+  # elements: start point (or circle), circles, end point
+  ctr = jp.concatenate([end[None, :2], center, end[None, 2:]])
+  rad = jp.concatenate([jp.zeros(1), radius, jp.zeros(1)])
+  if start_circle is not None:
+    rad = rad.at[0].set(start_circle[0])
+
+  # polyline: endpoints, sidesites projected onto their circles
+  dif = side - center
+  nrm = _norm2(dif)
+  dif = jp.where(
+      (nrm < mjminval)[:, None],
+      jp.array([1.0, 0.0]),
+      dif / jp.where(nrm < mjminval, 1.0, nrm)[:, None],
+  )
+  start = end[None, :2] if poly0 is None else poly0[None]
+  poly = jp.concatenate([start, center + radius[:, None] * dif, end[None, 2:]])
+
+  # prefix windings around each center (m, m + 2), local turn signs
+  sweeps = _sweep(center[:, None], poly[None, :-1], poly[None, 1:])
+  if start_circle is not None:
+    o0 = start_circle[1]
+    p0, q0 = poly[0] - center, poly[1] - center
+    cr = p0[:, 0] * q0[:, 1] - p0[:, 1] * q0[:, 0]
+    dt = p0[:, 0] * q0[:, 0] + p0[:, 1] * q0[:, 1]
+    tol = 128.0 * jp.finfo(sweeps.dtype).eps
+    anti = (dt < 0.0) & (jp.abs(cr) <= tol * (-dt))
+    s0 = sweeps[:, 0]
+    shift = jp.where(
+        anti & (o0 > 0) & (s0 < 0),
+        2 * jp.pi,
+        jp.where(anti & (o0 < 0) & (s0 > 0), -2 * jp.pi, 0.0),
+    )
+    sweeps = sweeps.at[:, 0].add(jax.lax.stop_gradient(shift))
+  pre = jp.concatenate([jp.zeros((m, 1)), jp.cumsum(sweeps, axis=1)], axis=1)
+  k = np.arange(m)
+  orient = jp.where(pre[k, k + 2] - pre[k, k] > 0, 1.0, -1.0)
+
+  # touchable circles: positive radius, no endpoint inside, not contained in
+  # another circle
+  dcc = _norm2(center[:, None] - center[None])
+  contained = (
+      (dcc + radius[:, None] <= radius[None])
+      & ((radius[:, None] < radius[None]) | (k[None] < k[:, None]))
+      & (k[:, None] != k[None])
+  )
+  keep = (
+      (radius >= mjminval)
+      & (_norm2(end[:2] - center) >= radius)
+      & (_norm2(end[2:] - center) >= radius)
+      & ~jp.any(contained, axis=1)
+  )
+
+  # nodes: start, (circle, orientation) for both orientations, end
+  n = 2 * m + 2
+  nelem = np.concatenate([[0], np.repeat(np.arange(1, m + 1), 2), [m + 1]])
+  nori = np.concatenate([[0], np.tile([1.0, -1.0], m), [0]])
+  ncirc = np.clip(nelem - 1, 0, m - 1)
+
+  # shortest path through the graph of tangent pieces, not differentiated
+  sg = jax.lax.stop_gradient
+  ctr_s, rad_s, poly_s, pre_s, keep_s = (
+      sg(ctr), sg(rad), sg(poly), sg(pre), sg(keep)
+  )
+  cn, rn, pn = ctr_s[nelem], rad_s[nelem], poly_s[nelem]
+  enabled = jp.concatenate(
+      [jp.ones(1, bool), keep_s[ncirc[1:-1]], jp.ones(1, bool)]
+  )
+
+  # tangent pieces a -> b (n, n)
+  nori_j = jp.array(nori)
+  if start_circle is not None:
+    o0_start = jp.where(start_circle[0] > 0, start_circle[1], 0.0)
+    nori_j = nori_j.at[0].set(sg(o0_start))
+  ti, tj, _ = _chain_tangent(
+      cn[:, None],
+      rn[:, None],
+      nori_j[:, None],
+      cn[None],
+      rn[None],
+      nori_j[None],
+  )
+  seg = _norm2(tj - ti)
+  order = nelem[:, None] < nelem[None]
+
+  # check pieces against circles (n, n, m): clear the circle, same winding as
+  # the polyline when closed onto it
+  ck = ctr_s[1 : m + 1]
+  rk = rad_s[1 : m + 1]
+  ke = np.arange(1, m + 1)
+  between = (nelem[:, None, None] < ke) & (ke < nelem[None, :, None])
+  clash = _seg_dist2(ck, ti[:, :, None], tj[:, :, None]) < rk**2
+  w = (
+      _sweep(ck, pn[:, None, None], ti[:, :, None])
+      + _sweep(ck, ti[:, :, None], tj[:, :, None])
+      + _sweep(ck, tj[:, :, None], pn[None, :, None])
+  )
+  pre_n = pre_s.T[nelem]  # (n, m)
+  wind = pre_n[None, :] - pre_n[:, None]
+  ok = ~clash & (jp.abs(w - wind) < jp.pi)
+  relevant = (
+      keep_s
+      & (ke != nelem[:, None, None])
+      & (ke != nelem[None, :, None])
+  )
+  pair = order & enabled[:, None] & enabled[None]
+  valid_all = pair & jp.all(ok | ~relevant, axis=-1)
+  valid_between = pair & jp.all(ok | ~(relevant & between), axis=-1)
+
+  # arc angle at a, entered from h, left towards b (n, n, n)
+  ca = cn[None, :, None]
+  rest = (
+      _sweep(ca, pn[:, None, None], ti[:, :, None])
+      + _sweep(ca, ti[:, :, None], tj[:, :, None])
+      + _sweep(ca, ti[None], tj[None])
+      + _sweep(ca, tj[None], pn[None, None])
+  )
+  pre_a = pre_s[ncirc][:, nelem]  # (a, x): winding around a up to x
+  alpha = pre_a[None] - pre_a.T[:, :, None] - rest
+
+  hidx = np.arange(n)
+  nelem_j = jp.array(nelem)
+
+  def _dp(valid):
+    best = jp.full((n, n), big).at[0].set(jp.where(valid[0], seg[0], big))
+    arg = jp.zeros((n, n), dtype=int)
+    for a in range(1, n - 1):
+      ra = rn[a]
+      cand = best[:, a, None] + ra * jp.abs(alpha[:, a]) + seg[a][None]
+      good = (
+          ((hidx < a) & (nelem < nelem[a]))[:, None]
+          & (best[:, a] < big)[:, None]
+          & (nori[a] * alpha[:, a] >= -mjminval)
+          & valid[a][None]
+          & (hidx > a)[None]
+      )
+      cand = jp.where(good, cand, big)
+      best = best.at[a].set(jp.min(cand, axis=0))
+      arg = arg.at[a].set(jp.argmin(cand, axis=0))
+
+    # shortest last piece, backtrack
+    last = jp.argmin(best[: n - 1, n - 1])
+    found = best[last, n - 1] < big
+    act = jp.zeros(m, dtype=bool)
+    ori = jp.zeros(m)
+    a, b = last, n - 1
+    for _ in range(m):
+      circ = a > 0
+      kk = jp.clip(nelem_j[a] - 1, 0, m - 1)
+      act = act.at[kk].set(act[kk] | circ)
+      ori = ori.at[kk].set(jp.where(circ, nori_j[a], ori[kk]))
+      h = arg[a, b]
+      b = jp.where(circ, a, b)
+      a = jp.where(circ, h, 0)
+    return act, ori, found
+
+  act1, ori1, found1 = _dp(valid_all)
+  act0, ori0, found0 = _dp(valid_between)
+  active = jp.where(found1, act1, jp.where(found0, act0, keep_s))
+  ori = jp.where(found1, ori1, jp.where(found0, ori0, sg(orient)))
+
+  # path through the active circles: previous and next active elements
+  active_e = jp.concatenate([jp.ones(1, bool), active, jp.ones(1, bool)])
+  ori_e = jp.concatenate([jp.zeros(1), ori, jp.zeros(1)])
+  if start_circle is not None:
+    ori_e = ori_e.at[0].set(
+        sg(jp.where(start_circle[0] > 0, start_circle[1], 0.0))
+    )
+  prv, cur = [], jp.array(0)
+  for e in range(1, m + 2):
+    prv.append(cur)
+    cur = jp.where(active_e[e], e, cur)
+  nxt, cur = [], jp.array(m + 1)
+  for e in range(m, 0, -1):
+    nxt.append(cur)
+    cur = jp.where(active_e[e], e, cur)
+  prv, nxt = jp.stack(prv), jp.stack(nxt[::-1])
+  el = np.arange(1, m + 2)
+
+  # pieces arriving at each circle and at the end point, leaving each circle
+  tin0, tin1, dir_in = _chain_tangent(
+      ctr[prv], rad[prv], ori_e[prv], ctr[el], rad[el], ori_e[el]
+  )
+  el = el[:-1]
+  prv = prv[:-1]
+  tout0, tout1, _ = _chain_tangent(
+      ctr[el], rad[el], ori_e[el], ctr[nxt], rad[nxt], ori_e[nxt]
+  )
+
+  # arc angles; the points of lifted circles are replaced, so that their masked
+  # angles have finite gradients
+  def _safe(x, offset):
+    return jp.where(active[:, None], x, center + jp.array(offset))
+
+  rest = (
+      _sweep(center, _safe(poly[prv], [1.0, 0.0]), _safe(tin0[:m], [0.0, 1.0]))
+      + _sweep(
+          center, _safe(tin0[:m], [0.0, 1.0]), _safe(tin1[:m], [-1.0, 0.0])
+      )
+      + _sweep(center, _safe(tout0, [-1.0, 0.0]), _safe(tout1, [0.0, -1.0]))
+      + _sweep(center, _safe(tout1, [0.0, -1.0]), _safe(poly[nxt], [1.0, 0.0]))
+  )
+  angle = pre[k, nxt] - pre[k, prv] - rest
+  angle = jp.where(active, angle, 0.0)
+
+  length = jp.sum(jp.where(active_e[1:], _norm2(tin1 - tin0), 0.0))
+  length += jp.sum(radius * jp.abs(angle))
+  pnt = jp.concatenate([tin1[:m], tout0], axis=1)
+  pnt = jp.where(active[:, None], pnt, 0.0)
+
+  if start_circle is None:
+    return length, pnt, angle, active, dir_in
+
+  # the piece leaving the start circle arrives at the first active element
+  first = jp.argmax(active_e[1:])
+  return length, pnt, angle, active, dir_in, tin0[first]
 
 
 def muscle_gain_length(
@@ -1085,15 +1661,13 @@ def muscle_dynamics_timescale(
     # sigmoid function over 0 <= x <= 1 using quintic polynomial
     # sigmoid: f(x) = 6 * x^5 - 15 * x^4 + 10 * x^3
     # solution of f(0) = f'(0) = f''(0) = 0, f(1) = 1, f'(1) = f''(1) = 0
-    sol = x * x * x * (3 * x * (2 * x - 5) + 10)
-    sol = jp.where(x <= 0, 0, sol)
-    sol = jp.where(x >= 1, 1, sol)
-    return sol
+    x = jp.clip(x, 0, 1)
+    return x * x * x * (3 * x * (2 * x - 5) + 10)
 
   # smooth switching
   # scale by width, center around 0.5 midpoint, rescale to bounds
   tau_smooth = tau_deact + (tau_act - tau_deact) * _sigmoid(
-      dctrl / smoothing_width + 0.5
+      math.safe_div(dctrl, smoothing_width) + 0.5
   )
 
   return jp.where(smoothing_width < mujoco.mjMINVAL, tau_hard, tau_smooth)

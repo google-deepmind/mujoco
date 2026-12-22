@@ -5,7 +5,7 @@ Simulate XR is an extension of `simulate` that renders the scene for VR/XR/AR he
 
 ## Installation
 
-Configure, build and install normally. With the `SIMULATE_BUILD_XR` option in [simulate CMakeLists](/simulate/CMakeLists.txt#L56) set to ON (default), `simulate_xr` and `libsimulate_xr` are built in addition to the normal `simulate` and `libsimulate`. Python bindings use `libsimulate`, link them to `libsimulate_xr` to use XR (untested).
+Configure, build and install normally. With the `SIMULATE_BUILD_XR` option in [simulate CMakeLists](/simulate/CMakeLists.txt#L57) set to ON (default on Windows), `simulate_xr` and `libmujoco_simulate_xr` are built in addition to the normal `simulate` and `libmujoco_simulate`. Python bindings use `libmujoco_simulate`, link them to `libmujoco_simulate_xr` to use XR (untested).
 
 
 ## Running

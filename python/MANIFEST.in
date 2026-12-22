@@ -1,3 +1,15 @@
 include LICENSE *.md
-recursive-include mujoco *.h *.cc *.cc.inc *.mm CMakeLists.txt *.cmake
+recursive-include mujoco *.h *.cc *.cc.inc *.html *.mm CMakeLists.txt *.cmake
+recursive-include mujoco/doc *.rst *.md
 recursive-include mujoco/mjpython mjpython.* Info.plist
+prune mujoco/simulate/build*
+prune mujoco/simulate/cmake-build*
+prune mujoco_full
+prune studio
+prune studio_wasm
+prune usd
+prune mujoco/mujoco_full
+prune mujoco/sample/studio
+prune mujoco/studio
+prune mujoco/studio_wasm
+prune mujoco/usd/MjcPhysics

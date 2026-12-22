@@ -12,17 +12,44 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-mujoco_test(engine_collision_box_test)
+# the pre-rewrite box-box collider, linked only into the box-box tests so the rewrite is
+# measured against it rather than asserted to be better; see boxbox_legacy.h
+add_library(boxbox_legacy STATIC boxbox_legacy.h boxbox_legacy.c)
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR (CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT MSVC))
+  target_compile_options(boxbox_legacy PRIVATE -Wno-psabi)
+endif()
+target_include_directories(boxbox_legacy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+target_include_directories(boxbox_legacy PRIVATE ${mujoco_SOURCE_DIR}/include ${mujoco_SOURCE_DIR}/src)
+target_compile_definitions(boxbox_legacy PUBLIC MJSTATIC)
+target_link_libraries(boxbox_legacy PUBLIC mujoco::mujoco)
 
-mujoco_test(engine_collision_convex_test)
+mujoco_test(engine_collision_box_test ADDITIONAL_LINK_LIBRARIES ccd boxbox_legacy)
 
-mujoco_test(engine_collision_driver_test)
+mujoco_test(engine_collision_box_fuzz_test ADDITIONAL_LINK_LIBRARIES ccd)
+
+mujoco_test(engine_collision_continuous_test ADDITIONAL_LINK_LIBRARIES ccd)
+
+mujoco_test(engine_collision_convex_test ADDITIONAL_LINK_LIBRARIES ccd)
+
+mujoco_test(engine_collision_driver_test ADDITIONAL_LINK_LIBRARIES ccd)
 
 mujoco_test(engine_collision_gjk_test ADDITIONAL_LINK_LIBRARIES ccd)
+
+mujoco_test(engine_collision_gjk_fuzz_test ADDITIONAL_LINK_LIBRARIES ccd)
+
+mujoco_test(
+  engine_collision_sdf_test
+  PROPERTIES
+  ENVIRONMENT
+  "MUJOCO_PLUGIN_DIR=$<TARGET_FILE_DIR:sdf_plugin>"
+)
+add_dependencies(engine_collision_sdf_test sdf_plugin)
 
 mujoco_test(engine_core_constraint_test)
 
 mujoco_test(engine_core_smooth_test ADDITIONAL_LINK_LIBRARIES absl::span)
+
+mujoco_test(engine_core_util_test)
 
 mujoco_test(engine_derivative_test)
 
@@ -34,22 +61,44 @@ mujoco_test(engine_island_test)
 
 mujoco_test(engine_io_test ADDITIONAL_LINK_LIBRARIES absl::str_format)
 
+mujoco_test(engine_ipc_test)
+
+mujoco_test(engine_lengthrange_test)
+
+mujoco_test(engine_metric_test)
+
 mujoco_test(
   engine_plugin_test
   ADDITIONAL_LINK_LIBRARIES
   absl::str_format
   PROPERTIES
   ENVIRONMENT
-  "MUJOCO_PLUGIN_DIR=$<TARGET_FILE_DIR:elasticity>"
+  "MUJOCO_PLUGIN_DIR=$<TARGET_FILE_DIR:actuator>"
 )
+add_dependencies(engine_plugin_test actuator sensor sdf_plugin)
 
 mujoco_test(engine_passive_test)
 
 mujoco_test(engine_print_test)
 
-mujoco_test(engine_ray_test)
+mujoco_test(
+  engine_ray_test
+  PROPERTIES
+  ENVIRONMENT
+  "MUJOCO_PLUGIN_DIR=$<TARGET_FILE_DIR:sdf_plugin>")
 
 mujoco_test(engine_sensor_test)
+
+mujoco_test(engine_setconst_test)
+
+mujoco_test(engine_simd_test)
+target_compile_options(
+  engine_simd_test
+  PRIVATE ${AVX_COMPILE_OPTIONS}
+          $<$<CXX_COMPILER_ID:GNU>:-Wno-psabi>
+)
+
+mujoco_test(engine_sleep_test)
 
 mujoco_test(engine_solver_test)
 
@@ -63,7 +112,11 @@ mujoco_test(engine_util_blas_test)
 
 mujoco_test(engine_util_errmem_test)
 
+mujoco_test(engine_util_misc_test)
+
 mujoco_test(engine_util_solve_test)
+
+mujoco_test(engine_util_sparse_test)
 
 mujoco_test(engine_util_spatial_test)
 

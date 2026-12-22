@@ -18,63 +18,14 @@
 #include <cstdlib>
 #include <string>
 
-#include "tinyxml2.h"
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjspec.h>
 #include "xml/xml_util.h"
+#include "tinyxml2.h"
 
 
-// keyword maps (defined in implementation files)
-extern const int joint_sz;
-extern const int camlight_sz;
-extern const int lighttype_sz;
-extern const int integrator_sz;
-extern const int collision_sz;
-extern const int cone_sz;
-extern const int jac_sz;
-extern const int solver_sz;
-extern const int equality_sz;
-extern const int texture_sz;
-extern const int colorspace_sz;
-extern const int builtin_sz;
-extern const int mark_sz;
-extern const int dyn_sz;
-extern const int gain_sz;
-extern const int bias_sz;
-extern const int stage_sz;
-extern const int datatype_sz;
-extern const mjMap angle_map[];
-extern const mjMap enable_map[];
-extern const mjMap bool_map[];
-extern const mjMap fluid_map[];
-extern const mjMap TFAuto_map[];
-extern const mjMap joint_map[];
-extern const mjMap geom_map[];
-extern const mjMap camlight_map[];
-extern const mjMap lighttype_map[];
-extern const mjMap integrator_map[];
-extern const mjMap collision_map[];
-extern const mjMap impedance_map[];
-extern const mjMap reference_map[];
-extern const mjMap cone_map[];
-extern const mjMap jac_map[];
-extern const mjMap solver_map[];
-extern const mjMap equality_map[];
-extern const mjMap texture_map[];
-extern const mjMap colorspace_map[];
-extern const mjMap texrole_map[];
-extern const mjMap builtin_map[];
-extern const mjMap mark_map[];
-extern const mjMap dyn_map[];
-extern const mjMap gain_map[];
-extern const mjMap bias_map[];
-extern const mjMap stage_map[];
-extern const mjMap datatype_map[];
-extern const mjMap meshtype_map[];
-extern const mjMap meshinertia_map[];
-extern const mjMap flexself_map[];
-extern const mjMap elastic2d_map[];
-
+// keyword maps, one per schema enum, generated into mjcf_map.h
+#include "xml/generated/mjcf_map.h"  // IWYU pragma: export
 
 //---------------------------------- Base XML class ------------------------------------------------
 
@@ -84,12 +35,10 @@ class mjXBase : public mjXUtil {
   virtual ~mjXBase() = default;
 
   // parse: implemented in derived parser classes
-  virtual void Parse(tinyxml2::XMLElement* root, const mjVFS* vfs = nullptr) {};
+  virtual void Parse(tinyxml2::XMLElement* root, const mjVFS* vfs = nullptr) {}
 
   // write: implemented in derived writer class
-  virtual std::string Write(char *error, std::size_t error_sz) {
-    return "";
-  };
+  virtual std::string Write(char* error, std::size_t error_sz) { return ""; }
 
   // set the model allocated externally
   virtual void SetModel(mjSpec*, const mjModel* = nullptr);
@@ -98,7 +47,80 @@ class mjXBase : public mjXUtil {
   static int ReadAlternative(tinyxml2::XMLElement* elem, mjsOrientation& alt);
 
  protected:
-  mjSpec* spec;                    // internally-allocated model
+  mjSpec* spec;  // model spec provided via SetModel
+};
+
+// typed attribute row for table-driven reading/writing; per-element row arrays are
+// generated from mjcf.schema into mjcf_read_table.inc
+struct mjXAttr {
+  enum Kind {
+    kName,       // element name, set via mjs_setName
+    kString,     // mjString* field, set via mjs_setString
+    kStringVec,  // mjStringVec* field: space-separated names
+    kInt,        // int field
+    kDouble,     // double field, scalar or vector
+    kNum,        // mjtNum field, scalar or vector
+    kFloat,      // float field, scalar or vector
+    kEnum,       // int-sized enum field, keyword mapped through `map`
+    kFlags,      // int field ORing several keywords through `map`
+    kEnumByte,   // mjtByte enum field, keyword mapped through `map`
+    kBool,       // mjtBool field, keywords true/false
+    kConst,      // int-sized field set to `value`: what the tag implies
+    kDoubleVec,  // mjDoubleVec* field, set via mjs_setDouble
+    kFloatVec,   // mjFloatVec* field, set via mjs_setFloat
+    kIntVec,     // mjIntVec* field, set via mjs_setInt
+    kChars,      // char[len] field: text copied in place, length-checked
+  };
+  const char*  attr;  // XML attribute name
+  Kind         kind;
+  int          len;    // number of values (1 = scalar); numeric kinds only
+  bool         exact;  // exactly len values, else up to len
+  bool         required;
+  bool         nodefault;  // not read in default classes
+  bool         handwrite;  // custom save policy (writing=custom): OneX() remnant
+  int          offset;     // byte offset of the bound field; -1 for kName
+  const mjMap* map;        // keyword map; kEnum, kFlags, and kEnumByte only
+  int          mapsz;      // keyword map size; kEnum, kFlags, and kEnumByte only
+  int          value;      // constant the field takes; kConst only
+};
+
+// number of actuator groups addressable by mjOption::disableactuator
+inline constexpr int kNumActuatorGroups = 31;
+
+// <option><flag> attribute names mapped to mjDSBL_* and mjENBL_* bit masks
+inline constexpr mjMap kDisableFlags[] = {
+    {"constraint",   mjDSBL_CONSTRAINT  },
+    {"equality",     mjDSBL_EQUALITY    },
+    {"frictionloss", mjDSBL_FRICTIONLOSS},
+    {"limit",        mjDSBL_LIMIT       },
+    {"contact",      mjDSBL_CONTACT     },
+    {"spring",       mjDSBL_SPRING      },
+    {"damper",       mjDSBL_DAMPER      },
+    {"gravity",      mjDSBL_GRAVITY     },
+    {"clampctrl",    mjDSBL_CLAMPCTRL   },
+    {"warmstart",    mjDSBL_WARMSTART   },
+    {"filterparent", mjDSBL_FILTERPARENT},
+    {"actuation",    mjDSBL_ACTUATION   },
+    {"refsafe",      mjDSBL_REFSAFE     },
+    {"sensor",       mjDSBL_SENSOR      },
+    {"midphase",     mjDSBL_MIDPHASE    },
+    {"eulerdamp",    mjDSBL_EULERDAMP   },
+    {"autoreset",    mjDSBL_AUTORESET   },
+    {"nativeccd",    mjDSBL_NATIVECCD   },
+    {"island",       mjDSBL_ISLAND      },
+    {"multiccd",     mjDSBL_MULTICCD    },
+};
+
+inline constexpr mjMap kEnableFlags[] = {
+    {"override",     mjENBL_OVERRIDE    },
+    {"energy",       mjENBL_ENERGY      },
+    {"fwdinv",       mjENBL_FWDINV      },
+    {"invdiscrete",  mjENBL_INVDISCRETE },
+    {"sleep",        mjENBL_SLEEP       },
+    {"diagexact",    mjENBL_DIAGEXACT   },
+    {"ipc",          mjENBL_IPC         },
+    {"speculative",  mjENBL_SPECULATIVE },
+    {"primalnoslip", mjENBL_PRIMALNOSLIP},
 };
 
 #endif  // MUJOCO_SRC_XML_XML_BASE_H_

@@ -40,11 +40,11 @@ EXT_PREFIX = 'mujoco.'
 
 def get_long_description():
   """Creates a long description for the package from bundled markdown files."""
-  current_dir = os.path.dirname('__file__')
-  with open(os.path.join(current_dir, 'README.md')) as f:
+  current_dir = os.path.abspath(os.path.dirname(__file__))
+  with open(os.path.join(current_dir, 'README.md'), encoding='utf-8') as f:
     description = f.read()
   try:
-    with open(os.path.join(current_dir, 'LICENSES_THIRD_PARTY.md')) as f:
+    with open(os.path.join(current_dir, 'LICENSES_THIRD_PARTY.md'), encoding='utf-8') as f:
       description = f'{description}\n{f.read()}'
   except FileNotFoundError:
     pass
@@ -155,7 +155,6 @@ class BuildCMakeExtension(build_ext.build_ext):
     self._configure_cmake()
     for ext in self.extensions:
       assert ext.name.startswith(EXT_PREFIX)
-      assert '.' not in ext.name[len(EXT_PREFIX) :]
       self.build_extension(ext)
     self._copy_external_libraries()
     self._copy_mujoco_headers()
@@ -203,10 +202,16 @@ class BuildCMakeExtension(build_ext.build_ext):
         os.path.dirname(self.get_ext_fullpath(self.extensions[0].name)),
         'plugin',
     )
-    os.makedirs(dst)
+    os.makedirs(dst, exist_ok=True)
     for directory, _, filenames in os.walk(self._mujoco_plugins_path):
       for pattern in get_plugin_lib_patterns():
         for filename in fnmatch.filter(filenames, pattern):
+          if filename in (
+              'libusd_decoder_plugin.so',
+              'libusd_decoder_plugin.dylib',
+              'usd_decoder_plugin.dll',
+          ):
+            continue
           shutil.copyfile(
               os.path.join(directory, filename), os.path.join(dst, filename)
           )
@@ -216,12 +221,36 @@ class BuildCMakeExtension(build_ext.build_ext):
         os.path.dirname(self.get_ext_fullpath(self.extensions[0].name)),
         'include/mujoco',
     )
-    os.makedirs(dst)
+    os.makedirs(dst, exist_ok=True)
     for directory, _, filenames in os.walk(self._mujoco_include_path):
+      rel_dir = os.path.relpath(directory, self._mujoco_include_path)
+
+      # Only copy top-level MuJoCo C headers (under '.' for macOS framework or
+      # 'mujoco' for standard include layout).
+      if rel_dir not in ('.', 'mujoco'):
+        continue
+
       for filename in fnmatch.filter(filenames, '*.h'):
-        shutil.copyfile(
-            os.path.join(directory, filename), os.path.join(dst, filename)
+        rel_file_path = os.path.relpath(
+            os.path.join(directory, filename), self._mujoco_include_path
         )
+
+        # Skip third-party files in the root include path (for framework case)
+        if rel_dir == '.' and not (
+            filename == 'mujoco.h' or filename.startswith('mj')
+        ):
+          continue
+
+        # Reconstruct destination path preserving structure
+        # Strip leading 'mujoco/' if present to avoid duplicate 'mujoco/mujoco/'
+        if rel_file_path.startswith('mujoco' + os.sep):
+          target_rel_path = rel_file_path[len('mujoco' + os.sep) :]
+        else:
+          target_rel_path = rel_file_path
+
+        target_dst = os.path.join(dst, target_rel_path)
+        os.makedirs(os.path.dirname(target_dst), exist_ok=True)
+        shutil.copyfile(os.path.join(directory, filename), target_dst)
 
   def _copy_mjpython(self):
     src_dir = os.path.join(os.path.dirname(__file__), 'mujoco/mjpython')
@@ -229,14 +258,14 @@ class BuildCMakeExtension(build_ext.build_ext):
         os.path.dirname(self.get_ext_fullpath(self.extensions[0].name)),
         'MuJoCo_(mjpython).app/Contents',
     )
-    os.makedirs(dst_contents_dir)
+    os.makedirs(dst_contents_dir, exist_ok=True)
     shutil.copyfile(
         os.path.join(src_dir, 'Info.plist'),
         os.path.join(dst_contents_dir, 'Info.plist'),
     )
 
     dst_bin_dir = os.path.join(dst_contents_dir, 'MacOS')
-    os.makedirs(dst_bin_dir)
+    os.makedirs(dst_bin_dir, exist_ok=True)
     shutil.copyfile(
         os.path.join(self.build_temp, 'mjpython'),
         os.path.join(dst_bin_dir, 'mjpython'),
@@ -244,7 +273,7 @@ class BuildCMakeExtension(build_ext.build_ext):
     os.chmod(os.path.join(dst_bin_dir, 'mjpython'), 0o755)
 
     dst_resources_dir = os.path.join(dst_contents_dir, 'Resources')
-    os.makedirs(dst_resources_dir)
+    os.makedirs(dst_resources_dir, exist_ok=True)
     shutil.copyfile(
         os.path.join(src_dir, 'mjpython.icns'),
         os.path.join(dst_resources_dir, 'mjpython.icns'),
@@ -268,6 +297,8 @@ class BuildCMakeExtension(build_ext.build_ext):
         ),
         '-DCMAKE_Fortran_COMPILER:STRING=',
         '-DBUILD_TESTING:BOOL=OFF',
+        '-DMUJOCO_PYTHON_BUILD_CORE:BOOL=ON',
+        '-DMUJOCO_PYTHON_BUILD_STUDIO:BOOL=OFF',
     ]
 
     if self._mujoco_framework_path is not None:
@@ -317,8 +348,19 @@ class BuildCMakeExtension(build_ext.build_ext):
 
   def build_extension(self, ext):
     dest_path = self.get_ext_fullpath(ext.name)
-    build_path = os.path.join(self.build_temp, os.path.basename(dest_path))
-    shutil.copyfile(build_path, dest_path)
+    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+
+    # Reconstruct relative path from extension name to support nested extensions
+    rel_ext_name = ext.name[len(EXT_PREFIX):]
+    rel_path = rel_ext_name.replace('.', '/')
+    filename = os.path.basename(dest_path)
+    rel_dir = os.path.dirname(rel_path)
+
+    build_path = os.path.join(self.build_temp, rel_dir, filename)
+    if os.path.exists(build_path):
+      shutil.copyfile(build_path, dest_path)
+    else:
+      raise RuntimeError(f'Extension {ext.name} was not built by CMake.')
 
 
 class InstallScripts(install_scripts.install_scripts):
@@ -362,6 +404,7 @@ setuptools.setup(
         install_scripts=InstallScripts,
     ),
     ext_modules=[
+        CMakeExtension('mujoco._batch'),
         CMakeExtension('mujoco._callbacks'),
         CMakeExtension('mujoco._constants'),
         CMakeExtension('mujoco._enums'),

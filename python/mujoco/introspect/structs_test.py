@@ -14,8 +14,6 @@
 # ==============================================================================
 """Tests for structs.py."""
 
-import re
-
 from absl.testing import absltest
 
 from . import ast_nodes
@@ -36,8 +34,8 @@ class StructsTest(absltest.TestCase):
       field_names.add(field.name)
       if field.name == 'warning':
         self.assertEqual(field.type,
-                         type_parsing.parse_type('mjWarningStat[8]'))
-        self.assertEqual(field.doc, 'warning statistics')
+                         type_parsing.parse_type('mjWarningStat[7]'))
+        self.assertEqual(field.doc, 'warning statistics (mutable)')
       elif field.name == 'qpos':
         self.assertEqual(field.type, type_parsing.parse_type('mjtNum*'))
         self.assertEqual(field.doc, 'position')
@@ -64,7 +62,7 @@ class StructsTest(absltest.TestCase):
           if inner_field.name == 'ipd':
             self.assertEqual(inner_field.type, type_parsing.parse_type('float'))
             self.assertEqual(
-                inner_field.doc, 'inter-pupilary distance for free camera'
+                inner_field.doc, 'inter-pupillary distance for free camera'
             )
           elif inner_field.name == 'offwidth':
             self.assertEqual(inner_field.type, type_parsing.parse_type('int'))
@@ -82,7 +80,9 @@ class StructsTest(absltest.TestCase):
                              f'{inner_field.name} rgb (alpha=1)')
           elif inner_field.name == 'active':
             self.assertEqual(inner_field.type, type_parsing.parse_type('int'))
-            self.assertEqual(inner_field.doc, 'is headlight active')
+            self.assertEqual(
+                inner_field.doc, 'is headlight active (0: no, 1: yes, 2: auto)'
+            )
         self.assertIn('ambient', inner_fields)
         self.assertIn('diffuse', inner_fields)
         self.assertIn('specular', inner_fields)

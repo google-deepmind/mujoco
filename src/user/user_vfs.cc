@@ -14,265 +14,634 @@
 
 #include "user/user_vfs.h"
 
+#include <sys/stat.h>
+
+#include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <cstddef>
-#include <cstring>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include <mujoco/mjplugin.h>
+#include <mujoco/mujoco.h>
+#include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
 #include "user/user_util.h"
 
 namespace {
 
-using mujoco::user::FilePath;
-using mujoco::user::FileToMemory;
-
-// internal struct for VFS files
-struct VFSFile {
-  FilePath filename;
-  std::vector<uint8_t> filedata;
-  std::size_t filesize;
-  uint64_t filestamp;
+// opaque file timestamp combining modification time (sub-second when available) and size
+struct FileTimestamp {
+  std::int64_t sec  = 0;
+  std::int64_t nsec = 0;
+  std::int64_t size = 0;
 };
 
-// internal container class for VFS
-class VFS {
- public:
-  // returns true if the file exists in the VFS
-  bool HasFile(const FilePath& filename) const;
+template <typename StatT>
+FileTimestamp ExtractFileTimestamp(const StatT& file_stat) {
+  FileTimestamp ts;
+  ts.size = static_cast<std::int64_t>(file_stat.st_size);
+  if constexpr (requires {
+                  file_stat.st_mtim.tv_sec;
+                  file_stat.st_mtim.tv_nsec;
+                }) {
+    ts.sec  = static_cast<std::int64_t>(file_stat.st_mtim.tv_sec);
+    ts.nsec = static_cast<std::int64_t>(file_stat.st_mtim.tv_nsec);
+  } else if constexpr (requires {
+                         file_stat.st_mtimespec.tv_sec;
+                         file_stat.st_mtimespec.tv_nsec;
+                       }) {
+    ts.sec  = static_cast<std::int64_t>(file_stat.st_mtimespec.tv_sec);
+    ts.nsec = static_cast<std::int64_t>(file_stat.st_mtimespec.tv_nsec);
+  } else {
+    ts.sec  = static_cast<std::int64_t>(file_stat.st_mtime);
+    ts.nsec = 0;
+  }
+  return ts;
+}
 
-  // returns inserted mjuuVFSFile if the file was added successfully. This class
-  // assumes ownership of the buffer.
-  VFSFile* AddFile(const FilePath& filename, std::vector<uint8_t>&& buffer,
-                   uint64_t filestamp);
+void FormatFileTimestamp(char* dst, std::size_t dst_size, const FileTimestamp& ts) {
+  std::snprintf(dst,
+                dst_size,
+                "%lld.%09lld:%lld",
+                static_cast<long long>(ts.sec),
+                static_cast<long long>(ts.nsec),
+                static_cast<long long>(ts.size));
+}
 
-  // returns the internal file struct for the given filename
-  const VFSFile* GetFile(const FilePath& filename) const;
+bool ParseFileTimestamp(const char* timestamp, FileTimestamp* out) {
+  if (!timestamp) { return false; }
+  const char* end = timestamp + std::strlen(timestamp);
+  auto        r1  = std::from_chars(timestamp, end, out->sec);
+  if (r1.ec != std::errc{} || r1.ptr == end || *r1.ptr != '.') { return false; }
+  const char* nsec_begin = r1.ptr + 1;
+  auto        r2         = std::from_chars(nsec_begin, end, out->nsec);
+  if (r2.ec != std::errc{} ||
+      r2.ptr - nsec_begin != 9 ||
+      *nsec_begin == '-' ||
+      r2.ptr == end ||
+      *r2.ptr != ':') {
+    return false;
+  }
+  const char* size_begin = r2.ptr + 1;
+  auto        r3         = std::from_chars(size_begin, end, out->size);
+  return r3.ec == std::errc{} && r3.ptr == end && *size_begin != '-';
+}
 
-  // deletes file from VFS, return 0: success, -1: not found
-  int DeleteFile(const FilePath& filename);
-
- private:
-  std::unordered_map<std::string, VFSFile> files_;
+// struct for holding the contents of a file
+struct ResourceFileData {
+  std::vector<uint8_t> contents;
+  FileTimestamp        timestamp;
+  bool                 is_read = false;
 };
 
-// returns the internal VFS class pointer from the VFS C struct
-inline VFS* GetVFSImpl(const mjVFS* vfs) {
-  return vfs->impl_ ? static_cast<VFS*>(vfs->impl_) : nullptr;
-}
+int OpenFile(const char* filename, mjResource* resource) {
+  struct stat file_stat;
+  if (mju_stat(filename, &file_stat) == 0) {
+    ResourceFileData* data = new ResourceFileData();
+    resource->data         = data;
 
-// strip path prefix from filename and make lowercase
-FilePath StripPath(const char* filename) {
-  return FilePath(filename).StripPath().Lower();
-}
-
-// copies data into a buffer and produces a hash of the data
-uint64_t vfs_memcpy(std::vector<uint8_t>& dest, const void* src, size_t n) {
-  uint64_t hash = 0xcbf29ce484222325;  // magic number
-  uint64_t prime = 0x100000001b3;      // magic prime
-  const uint8_t* bytes = (uint8_t*) src;
-  for (size_t i = 0; i < n; i++) {
-    dest.push_back(bytes[i]);
-
-    // do FNV-1 hash
-    hash |= bytes[i];
-    hash *= prime;
+    data->timestamp = ExtractFileTimestamp(file_stat);
+    static_assert(sizeof(resource->timestamp) >= 64);
+    FormatFileTimestamp(resource->timestamp, sizeof(resource->timestamp), data->timestamp);
+    return 1;
   }
-  return hash;
-}
-
-// VFS hash function implemented using the FNV-1 hash
-uint64_t vfs_hash(const std::vector<uint8_t>& buffer) {
-  uint64_t hash = 0xcbf29ce484222325;  // magic number
-  uint64_t prime = 0x100000001b3;      // magic prime
-  const uint8_t* bytes = (uint8_t*) buffer.data();
-  std::size_t n = buffer.size();
-  for (std::size_t i = 0; i < n; i++) {
-    hash |= bytes[i];
-    hash *= prime;
-  }
-  return hash;
-}
-
-bool VFS::HasFile(const FilePath& filename) const {
-  return files_.find(filename.Str()) != files_.end();
-}
-
-VFSFile* VFS::AddFile(const FilePath& filename, std::vector<uint8_t>&& buffer,
-                      uint64_t filestamp) {
-  auto [it, inserted] = files_.insert({filename.Str(), VFSFile()});
-  if (!inserted) {
-    return nullptr;  // repeated name
-  }
-  it->second.filename = filename;
-  it->second.filedata = buffer;
-  it->second.filestamp = filestamp;
-  return &(it->second);
-}
-
-const VFSFile* VFS::GetFile(const FilePath& filename) const {
-  auto it = files_.find(filename.Str());
-  if (it == files_.end()) {
-    return nullptr;
-  }
-  return &it->second;
-}
-
-int VFS::DeleteFile(const FilePath& filename) {
-  auto it = files_.find(filename.Str());
-  if (it == files_.end()) {
-    return -1;
-  }
-  files_.erase(it);
   return 0;
 }
 
-// open callback for the VFS resource provider
-int Open(mjResource* resource) {
-  if (!resource || !resource->name || !resource->data) {
-    return 0;
+int ReadFile(const char* filename, mjResource* resource, const void** buffer) {
+  ResourceFileData* data = (ResourceFileData*)resource->data;
+  if (!data->is_read) {
+    data->contents = mujoco::user::FileToMemory(filename);
+    data->is_read  = true;
   }
-
-  const mjVFS* vfs = (const mjVFS*) resource->data;
-  const VFS* cvfs = GetVFSImpl(vfs);
-  const VFSFile* file = cvfs->GetFile(StripPath(resource->name));
-  if (file == nullptr) {
-    file = cvfs->GetFile(FilePath(resource->name));
-    if (file == nullptr) {
-      return 0;
-    }
-  }
-
-  resource->data = (void*) file;
-  resource->timestamp[0] = '\0';
-  if (file->filestamp) {
-    mju_encodeBase64(resource->timestamp, (uint8_t*) &file->filestamp,
-                     sizeof(uint64_t));
-  }
-  return 1;
+  *buffer = data->contents.data();
+  return static_cast<int>(data->contents.size());
 }
 
-// read callback for the VFS resource provider
-int Read(mjResource* resource, const void** buffer) {
-  if (!resource || !resource->name || !resource->data) {
-    *buffer = nullptr;
-    return -1;
-  }
-
-  const VFSFile* file = static_cast<const VFSFile*>(resource->data);
-  if (file == nullptr) {
-    *buffer = nullptr;
-    return -1;
-  }
-
-  *buffer = file->filedata.data();
-  return file->filedata.size();
+void CloseFile(mjResource* resource) {
+  delete (ResourceFileData*)resource->data;
+  resource->data = nullptr;
 }
 
-// close callback for the VFS resource provider
-void Close(mjResource* resource) {
+int FileModified(const mjResource* resource, const char* timestamp) {
+  FileTimestamp prev;
+  if (!resource || !resource->data || !ParseFileTimestamp(timestamp, &prev)) { return 1; }
+  const ResourceFileData* data = static_cast<const ResourceFileData*>(resource->data);
+  const FileTimestamp&    cur  = data->timestamp;
+  if (cur.sec != prev.sec) { return cur.sec > prev.sec ? 1 : -1; }
+  if (cur.nsec != prev.nsec) { return cur.nsec > prev.nsec ? 1 : -1; }
+  if (cur.size != prev.size) { return 1; }
+  return 0;
 }
 
-// getdir callback for the VFS resource provider
-void GetDir(mjResource* resource, const char** dir, int* ndir) {
-  *dir = (resource) ? resource->name : nullptr;
-  *ndir = (resource) ? mjuu_dirnamelen(resource->name) : 0;
-}
-
-// modified callback for the VFS resource provider
-// return > 0 if modified and 0 if unmodified
-int Modified(const mjResource* resource, const char* timestamp) {
-  uint64_t filestamp;
-  if (mju_isValidBase64(timestamp) > sizeof(uint64_t)) {
-    return 2;  // error (assume modified)
-  }
-
-  mju_decodeBase64((uint8_t*) &filestamp, timestamp);
-  if (!filestamp) return 3;  // no hash (assume modified)
-
-  if (resource) {
-    const VFSFile* file = static_cast<const VFSFile*>(resource->data);
-    if (file == nullptr) return 4;  // missing file (assume modified)
-    if (!file->filestamp) return 5;  // missing filestamp (assume modified)
-
-    if (file->filestamp == filestamp) {
-      return 0;  // unmodified
-    }
-  }
-  return 1;  // modified
+std::string StripPathAndLower(std::string path) {
+  std::size_t n = path.find_last_of("/\\");
+  if (n != std::string::npos) { path = path.substr(n + 1); }
+  std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) {
+    return std::tolower(c);
+  });
+  return path;
 }
 
 }  // namespace
 
-// initialize to empty (no deallocation)
+namespace mujoco::user {
+
+VFS::VFS() {
+  wrapped_vfs_.impl_ = this;
+  mjp_defaultProvider(&default_provider_);
+  default_provider_.open = [](mjResource* res) { return OpenFile(res->name, res); };
+  default_provider_.read = [](mjResource* res, const void** buffer) {
+    return ReadFile(res->name, res, buffer);
+  };
+  default_provider_.close    = [](mjResource* res) { CloseFile(res); };
+  default_provider_.modified = [](const mjResource* res, const char* time) {
+    return FileModified(res, time);
+  };
+  default_provider_.write = [](mjResource* res, const void* buffer, mjtSize nbytes) -> mjtSize {
+    FILE* fp = mju_fopen(res->name, "wb");
+    if (!fp) { return -1; }
+    mjtSize written = static_cast<mjtSize>(fwrite(buffer, 1, nbytes, fp));
+    fclose(fp);
+    return written == nbytes ? written : -1;
+  };
+
+  default_provider_.prefix = nullptr;
+  default_mount_.vfs       = &wrapped_vfs_;
+  default_mount_.provider  = &default_provider_;
+  default_mount_.data      = nullptr;
+  default_mount_.name      = nullptr;
+}
+
+VFS::~VFS() {
+  if (!open_resources_.empty()) {
+    mju_warning("VFS destroyed with %zu open resources. Resources will be invalidated.",
+                open_resources_.size());
+  }
+  for (auto& [ptr, entry] : open_resources_) {
+    if (entry.resource->provider->close) { entry.resource->provider->close(entry.resource.get()); }
+  }
+  open_resources_.clear();
+  archive_mounts_.clear();
+  mounts_.clear();
+}
+
+mjResource* VFS::Open(const char* dir, const char* name, char* error, size_t nerror) {
+  {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    ++in_flight_open_;
+  }
+
+  MountRef mount;
+  struct OpenGuard {
+    VFS*      vfs;
+    MountRef* mount;
+    bool      active = true;
+    ~OpenGuard() {
+      if (!active) { return; }
+      mount->pin.reset();
+      {
+        std::lock_guard<std::recursive_mutex> lock(vfs->mutex_);
+        --vfs->in_flight_open_;
+      }
+      vfs->MaybeSelfDestruct();
+    }
+  } guard{this, &mount};
+
+  const std::string path = FilePath(dir, name).Str();
+
+  mount = FindMount(path);
+  if (!mount.res || !mount.res->provider) {
+    if (error) { std::snprintf(error, nerror, "No provider found for '%s'", name); }
+    return nullptr;
+  }
+
+  const mjpResourceProvider* provider = mount.res->provider;
+
+  ResourcePtr res = CreateResource(path.c_str(), provider);
+
+  // Smuggle the mounted resource provider's mount-specific data pointer in the
+  // requested resource's data pointer. This allows the provider to access its
+  // own per-mount data without any intrusive changes to the provider interface.
+  res->data        = mount.res->data;
+  const int result = provider->open ? provider->open(res.get()) : 0;
+  // If the data pointer was not modified, then that means the resource did not
+  // set its own data pointer. So, we need to set it back to nullptr.
+  if (res->data == mount.res->data) { res->data = nullptr; }
+
+  if (result == 0) { return nullptr; }
+
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  mjResource*                           res_ptr = res.get();
+  open_resources_.emplace(res_ptr, OpenResource{std::move(mount.pin), std::move(res)});
+  --in_flight_open_;
+  guard.active = false;
+  return res_ptr;
+}
+
+VFS::Status VFS::Mount(const FilePath& path, const mjpResourceProvider* provider) {
+  if (!provider) { return kInvalidProvider; }
+  MountPtr mount;
+  {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (mounts_.contains(path.Str())) { return kRepeatedName; }
+
+    mount = MountLocked(path.Str(), provider);
+  }
+  return kSuccess;
+}
+
+VFS::Status VFS::Close(mjResource* res) {
+  VFS::Status status        = kInvalidResource;
+  bool        last_resource = false;
+  MountPtr    mount;
+  {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (auto it = open_resources_.find(res); it != open_resources_.end()) {
+      if (res->provider->close) { res->provider->close(res); }
+      mount = std::move(it->second.mount);
+      open_resources_.erase(it);
+      last_resource = open_resources_.empty() && in_flight_open_ == 0;
+      status        = kSuccess;
+    }
+  }
+
+  mount.reset();
+  if (status == kSuccess && last_resource) { MaybeSelfDestruct(); }
+  return status;
+}
+
+VFS::Status VFS::Unmount(const FilePath& path) {
+  // Declared before `removed_archives` so archive mounts unmount first.
+  MountPtr              removed_mount;
+  std::vector<MountPtr> removed_archives;
+  VFS::Status           status = kInvalidProvider;
+  {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    const std::string                     path_str = path.Str();
+    const std::string                     stripped = StripPathAndLower(path_str);
+    for (auto it = archive_mounts_.begin(); it != archive_mounts_.end();) {
+      const std::string& arch_path = it->first;
+      const bool         is_child =
+          arch_path.starts_with(path_str) &&
+          arch_path.size() > path_str.size() &&
+          (arch_path[path_str.size()] == '/' || arch_path[path_str.size()] == '\\');
+      if (arch_path == path_str || is_child || StripPathAndLower(arch_path) == stripped) {
+        removed_archives.push_back(std::move(it->second));
+        it = archive_mounts_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (auto it = mounts_.find(path_str); it != mounts_.end()) {
+      removed_mount = std::move(it->second);
+      mounts_.erase(it);
+      status = kSuccess;
+    }
+  }
+  return status;
+}
+
+bool VFS::ContainsBuffer(const char* name) const {
+  if (name == nullptr) { return false; }
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return mounts_.contains(name);
+}
+
+bool VFS::ContainsFile(const char* directory, const char* filename) const {
+  if (filename == nullptr) { return false; }
+  mujoco::user::FilePath                path(directory ? directory : "", filename);
+  std::string                           key = path.StripPath().Lower().Str();
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return mounts_.contains(key);
+}
+
+bool VFS::InMemory(const char* dir, const char* name) {
+  if (name == nullptr) { return false; }
+  const std::string path = FilePath(dir ? dir : "", name).Str();
+  if (mjp_findProvider(path.c_str())) { return false; }
+  MountRef mount = FindMount(path);
+  return mount.res && mount.res != &default_mount_;
+}
+
+int VFS::Read(mjResource* resource, const void** buffer) {
+  if (resource && resource->provider && resource->provider->read) {
+    return resource->provider->read(resource, buffer);
+  }
+  return kFailedToRead;
+}
+
+mjtSize VFS::Write(mjResource* resource, const void* buffer, mjtSize nbytes) {
+  if (resource) {
+    MountRef mount;
+    if (!resource->provider) {
+      mount = FindMount(resource->name);
+      if (mount.res) {
+        resource->provider = mount.res->provider;
+        // Smuggle mount data if not already set.
+        if (!resource->data) { resource->data = mount.res->data; }
+      }
+    }
+    if (resource->provider && resource->provider->write) {
+      return resource->provider->write(resource, buffer, nbytes);
+    }
+  }
+  return -1;
+}
+
+void VFS::DestroyResource(mjResource* ptr) {
+  if (ptr->data) {
+    // TODO: Make this an error eventually. For now, we continue to allow
+    // users to free their data pointers without resetting them to nullptr.
+    mju_warning("mjResource::data is not null; did you forget to close/unmount it?");
+  }
+  delete[] ptr->name;
+  delete ptr;
+}
+
+VFS::MountPtr VFS::MakeMount(ResourcePtr res) {
+  return MountPtr(res.release(), [](mjResource* ptr) {
+    if (ptr->provider->unmount) { ptr->provider->unmount(ptr); }
+    DestroyResource(ptr);
+  });
+}
+
+VFS::ResourcePtr VFS::CreateResource(std::string_view name, const mjpResourceProvider* provider) {
+  mjResource* res = new mjResource();
+  res->vfs        = &wrapped_vfs_;
+  res->provider   = provider;
+  res->data       = nullptr;
+  res->name       = new char[name.size() + 1];
+  std::strncpy(res->name, name.data(), name.size());
+  res->name[name.size()] = 0;
+  res->timestamp[0]      = 0;
+
+  return ResourcePtr(res, DestroyResource);
+}
+
+VFS::MountPtr VFS::MountLocked(std::string_view key, const mjpResourceProvider* provider) {
+  ResourcePtr res     = CreateResource(key, provider);
+  mjResource* res_ptr = res.get();
+  MountPtr    mount   = MakeMount(std::move(res));
+  mounts_.emplace(std::string(key), mount);
+  if (provider->mount) { provider->mount(res_ptr); }
+  return mount;
+}
+
+VFS::MountRef VFS::FindMount(const std::string& fullpath) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+
+  std::string str = fullpath;
+  while (!str.empty()) {
+    if (str.size() < fullpath.size() &&
+        (fullpath[str.size()] == '/' || fullpath[str.size()] == '\\')) {
+      if (auto it = archive_mounts_.find(str); it != archive_mounts_.end()) {
+        return {it->second.get(), it->second};
+      }
+      const mjpResourceProvider* archive_prov = mjp_findArchiveProvider(str.c_str());
+      if (archive_prov) {
+        ResourcePtr res = CreateResource(str, archive_prov);
+        if (archive_prov->mount(res.get())) {
+          MountPtr mount = MakeMount(std::move(res));
+          archive_mounts_.emplace(str, mount);
+          return {mount.get(), std::move(mount)};
+        }
+        return {};
+      }
+    }
+
+    auto it = mounts_.find(str);
+    if (it != mounts_.end()) { return {it->second.get(), it->second}; }
+
+    std::size_t n = str.find_last_of("/\\");
+    if (n == std::string::npos) {
+      str = "";
+    } else {
+      str = str.substr(0, n);
+    }
+  }
+
+  const mjpResourceProvider* provider = mjp_findProvider(fullpath.c_str());
+  if (provider) {
+    if (auto it = mounts_.find(provider->prefix); it != mounts_.end()) {
+      return {it->second.get(), it->second};
+    }
+
+    MountPtr mount = MountLocked(provider->prefix, provider);
+    return {mount.get(), std::move(mount)};
+  }
+
+  // Legacy use-case: match on just the case-insensitive filename.
+  const std::string filename = StripPathAndLower(fullpath);
+  for (auto& [path, res] : mounts_) {
+    if (StripPathAndLower(path) == filename) { return {res.get(), res}; }
+  }
+
+  return {&default_mount_, {}};
+}
+
+void VFS::MaybeSelfDestruct() {
+  {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (in_flight_open_ > 0 || !open_resources_.empty()) { return; }
+  }
+  if (destructor_) {
+    // Copy the destructor to a local variable so that we can destroy `this`
+    // object within the destructor.
+    auto fn = std::move(destructor_);
+    fn();
+  }
+}
+
+void VFS::SetToSelfDestruct(std::function<void()> destructor) {
+  destructor_ = std::move(destructor);
+}
+
+VFS* VFS::Upcast(mjVFS* vfs) {
+  return vfs ? static_cast<VFS*>(vfs->impl_) : nullptr;
+}
+
+const VFS* VFS::Upcast(const mjVFS* vfs) {
+  return vfs ? static_cast<const VFS*>(vfs->impl_) : nullptr;
+}
+
+}  // namespace mujoco::user
+
 void mj_defaultVFS(mjVFS* vfs) {
-  vfs->impl_ = new VFS();
+  if (vfs == nullptr) {
+    mju_error("mjVFS is null.");
+  } else {
+    vfs->impl_ = new mujoco::user::VFS();
+  }
 }
 
-// add file to VFS, return 0: success, 2: repeated name, -1: failed to load
-int mj_addFileVFS(mjVFS* vfs, const char* directory, const char* filename) {
-  VFS* cvfs = GetVFSImpl(vfs);
-
-  // make full name
-  FilePath fullname = FilePath(directory, filename);
-
-  // strip path
-  FilePath newname = StripPath(filename);
-
-  // check beforehand for repeated name, to avoid reading file into memory
-  if (cvfs->HasFile(newname)) {
-    return 2;
-  }
-
-  // allocate and read
-  std::vector<uint8_t> buffer = FileToMemory(fullname.c_str());
-  if (buffer.empty()) {
-    return -1;
-  }
-
-  if (!cvfs->AddFile(newname, std::move(buffer), vfs_hash(buffer))) {
-    return 2;  // AddFile failed, SHOULD NOT OCCUR
-  }
-  return 0;
-}
-
-// add file from buffer into VFS
-int mj_addBufferVFS(mjVFS* vfs, const char* name, const void* buffer,
-                    int nbuffer) {
-  std::vector<uint8_t> inbuffer;
-  VFS* cvfs = GetVFSImpl(vfs);
-  VFSFile* file;
-  if (!(file = cvfs->AddFile(FilePath(name), std::move(inbuffer), 0))) {
-    return 2;  // AddFile failed, repeated name
-  }
-  file->filedata.reserve(nbuffer);
-  file->filestamp = vfs_memcpy(file->filedata, buffer, nbuffer);
-  return 0;
-}
-
-// delete file from VFS, return 0: success, -1: not found in VFS
-int mj_deleteFileVFS(mjVFS* vfs, const char* filename) {
-  VFS* cvfs = GetVFSImpl(vfs);
-  if (cvfs->DeleteFile(StripPath(filename))) {
-    return cvfs->DeleteFile(FilePath(filename));
-  }
-  return 0;
-}
-
-// delete all files from VFS
 void mj_deleteVFS(mjVFS* vfs) {
   if (vfs) {
-    delete GetVFSImpl(vfs);
+    delete mujoco::user::VFS::Upcast(vfs);
+    vfs->impl_ = nullptr;
   }
 }
 
-const mjpResourceProvider* GetVfsResourceProvider() {
-  static mjpResourceProvider provider
-    = { nullptr, &Open, &Read, &Close, &GetDir, &Modified, nullptr };
-  return &provider;
+namespace {
+
+mujoco::user::VFS* RequireVFS(mjVFS* vfs) {
+  mujoco::user::VFS* impl = mujoco::user::VFS::Upcast(vfs);
+  if (impl == nullptr) { mju_error("mjVFS is null."); }
+  return impl;
+}
+
+}  // namespace
+
+int mj_mountVFS(mjVFS* vfs, const char* filepath, const mjpResourceProvider* provider) {
+  mujoco::user::VFS* impl = RequireVFS(vfs);
+  if (impl == nullptr) { return mujoco::user::VFS::kInvalidVfs; }
+
+  if (filepath == nullptr) { return mujoco::user::VFS::kNotFound; }
+  const mujoco::user::FilePath    path(filepath);
+  const mujoco::user::VFS::Status status = impl->Mount(path, provider);
+  return static_cast<int>(status);
+}
+
+int mj_unmountVFS(mjVFS* vfs, const char* filename) {
+  mujoco::user::VFS* impl = RequireVFS(vfs);
+  if (impl == nullptr) { return mujoco::user::VFS::kInvalidVfs; }
+
+  if (filename == nullptr) { return mujoco::user::VFS::kNotFound; }
+  const mujoco::user::FilePath    path(filename);
+  const mujoco::user::VFS::Status status = impl->Unmount(path);
+  return static_cast<int>(status);
+}
+
+namespace {
+
+// Custom provider for mj_addFileVFS and mj_addBufferVFS.
+class BufferProvider : public mjpResourceProvider {
+ public:
+  template <typename... Args>
+  static int Mount(mjVFS* vfs, Args&&... args) {
+    mujoco::user::VFS* impl = RequireVFS(vfs);
+    if (impl == nullptr) { return -1; }
+
+    BufferProvider* provider = new BufferProvider(std::forward<Args>(args)...);
+    provider->mount = [](mjResource* res) { return static_cast<int>(mujoco::user::VFS::kSuccess); };
+    provider->unmount = [](mjResource* res) {
+      delete (BufferProvider*)res->provider;
+      return static_cast<int>(mujoco::user::VFS::kSuccess);
+    };
+    provider->open = [](mjResource* res) {
+      const BufferProvider* self = static_cast<const BufferProvider*>(res->provider);
+      const std::uint64_t   hash = self->Hash();
+      mju_encodeBase64(res->timestamp, reinterpret_cast<const std::uint8_t*>(&hash), sizeof(hash));
+      return 1;
+    };
+    provider->read = [](mjResource* res, const void** out) {
+      BufferProvider* self = (BufferProvider*)res->provider;
+
+      *out = reinterpret_cast<void*>(self->contents_.data());
+      return static_cast<int>(self->contents_.size());
+    };
+    provider->close = [](mjResource* res) {
+      // no-op
+    };
+    provider->modified = [](const mjResource* res, const char* timestamp) {
+      if (!timestamp) { return 1; }
+      const BufferProvider* self = (const BufferProvider*)res->provider;
+      if (mju_isValidBase64(timestamp) != sizeof(std::uint64_t)) { return 1; }
+      std::uint64_t test = 0;
+      mju_decodeBase64((std::uint8_t*)&test, timestamp);
+      if (self->Hash() != test) { return 1; }
+      return 0;
+    };
+
+    const mujoco::user::VFS::Status status = impl->Mount(provider->path_, provider);
+    if (status != mujoco::user::VFS::kSuccess) { delete provider; }
+    return static_cast<int>(status);
+  }
+
+ private:
+  static std::uint64_t ComputeFnv1a64(const std::vector<std::uint8_t>& bytes) noexcept {
+    static constexpr std::uint64_t kFnvOffsetBasis = 0xcbf29ce484222325;
+    static constexpr std::uint64_t kFnvPrime       = 0x100000001b3;
+    if (bytes.empty()) { return 0; }
+    std::uint64_t hash = kFnvOffsetBasis;
+    for (std::uint8_t byte : bytes) {
+      hash ^= byte;
+      hash *= kFnvPrime;
+    }
+    return hash;
+  }
+
+  std::uint64_t Hash() const noexcept {
+    std::call_once(hash_once_, [this]() noexcept { hash_ = ComputeFnv1a64(contents_); });
+    return hash_;
+  }
+
+  BufferProvider(const char* dir, const char* filename) {
+    mjp_defaultProvider(this);
+
+    mujoco::user::FilePath file_path(dir ? dir : "", filename);
+    path_     = file_path.StripPath().Lower();
+    contents_ = mujoco::user::FileToMemory(file_path.c_str());
+  }
+
+  BufferProvider(const char* name, const void* src, size_t n) {
+    mjp_defaultProvider(this);
+    path_ = mujoco::user::FilePath(name);
+    if (n > 0) {
+      const std::uint8_t* src_bytes = static_cast<const std::uint8_t*>(src);
+      contents_.assign(src_bytes, src_bytes + n);
+    }
+  }
+
+  mujoco::user::FilePath    path_;
+  std::vector<std::uint8_t> contents_;
+  mutable std::once_flag    hash_once_;
+  mutable std::uint64_t     hash_ = 0;
+};
+
+}  // namespace
+
+int mj_addFileVFS(mjVFS* vfs, const char* directory, const char* filename) {
+  // Opens the file and copies its contents into the BufferProvider, then
+  // mounts the provider at the given path.
+  return BufferProvider::Mount(vfs, directory, filename);
+}
+
+int mj_addBufferVFS(mjVFS* vfs, const char* name, const void* buffer, int nbuffer) {
+  // Copies the buffer into the BufferProvider and mounts it at the given path.
+  return BufferProvider::Mount(vfs, name, buffer, nbuffer);
+}
+
+int mj_deleteFileVFS(mjVFS* vfs, const char* filename) {
+  if (filename == nullptr) { return mujoco::user::VFS::kNotFound; }
+
+  if (mj_unmountVFS(vfs, filename) != 0) {
+    mujoco::user::FilePath path(filename);
+    return mj_unmountVFS(vfs, path.StripPath().Lower().c_str());
+  }
+  return mujoco::user::VFS::kSuccess;
+}
+
+int mj_containsBufferVFS(mjVFS* vfs, const char* name) {
+  mujoco::user::VFS* impl = RequireVFS(vfs);
+  if (impl == nullptr) { return -1; }
+  return impl->ContainsBuffer(name);
+}
+
+int mj_containsFileVFS(mjVFS* vfs, const char* directory, const char* filename) {
+  mujoco::user::VFS* impl = RequireVFS(vfs);
+  if (impl == nullptr) { return -1; }
+  return impl->ContainsFile(directory, filename);
 }
