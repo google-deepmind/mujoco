@@ -115,6 +115,9 @@ enum {
   NSECT1
 };
 
+// leading item ids in SECT_CONTROL (must match defControl in MakeControlSection)
+enum { CTRL_NOISE_SCALE = 0, CTRL_NOISE_RATE, CTRL_CLEAR, CTRL_FIRST };
+
 // file section of UI
 const mjuiDef defFile[] = {
     // clang-format off
@@ -1276,9 +1279,12 @@ void MakeJointSection(mj::Simulate* sim) {
 void MakeControlSection(mj::Simulate* sim) {
   mjuiDef defControl[] = {
       {mjITEM_SECTION, "Control", mjPRESERVE, nullptr, "AC"},
+      {mjITEM_SLIDERNUM, "Noise scale", 5, &sim->ctrl_noise_std, "0 1"},
+      {mjITEM_SLIDERNUM, "Noise rate", 5, &sim->ctrl_noise_rate, "0 4"},
       {mjITEM_BUTTON, "Clear all", 2},
       {mjITEM_END}
   };
+  static_assert(sizeof(defControl) / sizeof(mjuiDef) == CTRL_FIRST + 2);
   mjuiDef defSlider[] = {
       {mjITEM_SLIDERNUM, "", 2, nullptr, "0 1"},
       {mjITEM_END}
@@ -1287,8 +1293,8 @@ void MakeControlSection(mj::Simulate* sim) {
   // add section
   mjui_add(&sim->ui1, defControl);
 
-  // add controls, exit if UI limit reached (Clear button already added)
-  int itemcnt = 1;
+  // add controls, exit if UI limit reached (noise sliders and Clear button already added)
+  int itemcnt = CTRL_FIRST;
   for (int i = 0; i < sim->actuator_ctrlrange_.size() && itemcnt < mjMAXUIITEM; i++) {
     // skip if actuator vis group is disabled
     int group = sim->actuator_group_[i];
@@ -1770,7 +1776,7 @@ void UiEvent(mjuiState* state) {
           sim->pending_.save_key = true;
           break;
 
-        case 12:  // History scrubber
+        case 10:  // History scrubber
           sim->run = 0;
 
           sim->pending_.load_from_history = true;
@@ -1909,9 +1915,10 @@ void UiEvent(mjuiState* state) {
     // control section
     if (it && it->sectionid == SECT_CONTROL) {
       // clear controls
-      if (it->itemid == 0) {
+      if (it->itemid == CTRL_CLEAR) {
         sim->pending_.zero_ctrl = true;
-      } else if (!sim->is_passive_ &&
+      } else if (it->itemid >= CTRL_FIRST &&
+                 !sim->is_passive_ &&
                  sim->m_ &&
                  sim->d_ &&
                  sim->m_->nu > 0 &&
@@ -2733,8 +2740,8 @@ void Simulate::LoadOnRenderThread() {
   this->ui0.sect[SECT_SIMULATION].item[6].slider.divisions = mjMAX(1, this->m_->nkey - 1);
 
   // set scrubber range and divisions
-  this->ui0.sect[SECT_SIMULATION].item[12].slider.range[0]  = 1 - nhistory_;
-  this->ui0.sect[SECT_SIMULATION].item[12].slider.divisions = nhistory_;
+  this->ui0.sect[SECT_SIMULATION].item[10].slider.range[0]  = 1 - nhistory_;
+  this->ui0.sect[SECT_SIMULATION].item[10].slider.divisions = nhistory_;
 
   // detect image sensors for visualization
   DetectImageSensors(this, this->m_);
