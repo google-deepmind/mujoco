@@ -986,7 +986,6 @@ class CollisionContext:
     hf_hit_v1: packed prism feature flag & vertex ids     (nhitmax,)
     hf_hit_v2: geom 2 simplex vertex indices per hit      (nhitmax,) or (0,)
     hf_pair_cid: active heightfield broadphase pair ids   (naccdmax,)
-    hf_pair_ccdid: active heightfield CCD scratch ids     (naccdmax,)
     hf_pair_head: head hit index per active hfield pair   (naccdmax,)
     flex_ws: pre-allocated flex collision scratch buffers (or None)
   """
@@ -1070,7 +1069,6 @@ class CollisionContext:
   hf_hit_v1: wp.array = None
   hf_hit_v2: wp.array = None
   hf_pair_cid: wp.array = None
-  hf_pair_ccdid: wp.array = None
   hf_pair_head: wp.array = None
   flex_ws: FlexWorkspace | None = None
 

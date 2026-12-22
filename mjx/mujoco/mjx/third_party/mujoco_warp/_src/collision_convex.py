@@ -937,7 +937,6 @@ def ccd_hfield_scan_kernel_builder(
     hf_hit_v1_out: wp.array[int],
     hf_hit_v2_out: wp.array[wp.vec3i],
     hf_pair_cid_out: wp.array[int],
-    hf_pair_ccdid_out: wp.array[int],
     hf_pair_head_out: wp.array[int],
   ):
     tid = wp.tid()
@@ -1043,12 +1042,14 @@ def ccd_hfield_scan_kernel_builder(
       geom1.margin = total_margin
       geom2.margin = total_margin
 
-      epa_vert = epa_vert_in[ccdid]
-      epa_vert_index = epa_vert_index_in[ccdid]
-      epa_face = epa_face_in[ccdid]
-      epa_pr = epa_pr_in[ccdid]
-      epa_norm2 = epa_norm2_in[ccdid]
-      epa_horizon = epa_horizon_in[ccdid]
+      # use the thread's own scratch row when there are fewer rows than candidates
+      row = wp.where(epa_vert_in.shape[0] < naccdmax_in, tid, ccdid)
+      epa_vert = epa_vert_in[row]
+      epa_vert_index = epa_vert_index_in[row]
+      epa_face = epa_face_in[row]
+      epa_pr = epa_pr_in[row]
+      epa_norm2 = epa_norm2_in[row]
+      epa_horizon = epa_horizon_in[row]
 
       ccd_tol = opt_ccd_tolerance[worldid % opt_ccd_tolerance.shape[0]]
 
@@ -1223,7 +1224,6 @@ def ccd_hfield_scan_kernel_builder(
         if q < naccdmax_in:
           hf_hit_next_out[hit_tail] = -1
           hf_pair_cid_out[q] = collisionid
-          hf_pair_ccdid_out[q] = ccdid
           hf_pair_head_out[q] = hit_head
 
   return ccd_hfield_scan_kernel
@@ -1314,7 +1314,6 @@ def ccd_hfield_resolve_kernel_builder(
     hf_hit_v1_in: wp.array[int],
     hf_hit_v2_in: wp.array[wp.vec3i],
     hf_pair_cid_in: wp.array[int],
-    hf_pair_ccdid_in: wp.array[int],
     hf_pair_head_in: wp.array[int],
     multiccd_polygon_in: wp.array2d[wp.vec3],
     multiccd_clipped_in: wp.array2d[wp.vec3],
@@ -1349,6 +1348,8 @@ def ccd_hfield_resolve_kernel_builder(
   ):
     tid = wp.tid()
     nactive = wp.min(hf_counts_in[1], naccdmax_in)
+    if tid >= nactive:
+      return
 
     hfield_contact_dist = wp.empty(shape=MJ_MAXCONPAIR, dtype=float)
     hfield_contact_pos = wp.empty(shape=MJ_MAXCONPAIR, dtype=wp.vec3)
@@ -1357,7 +1358,6 @@ def ccd_hfield_resolve_kernel_builder(
 
     for q in range(tid, nactive, grid_stride_in):
       collisionid = hf_pair_cid_in[q]
-      ccdid = hf_pair_ccdid_in[q]
       h = hf_pair_head_in[q]
 
       geoms = collision_pair_in[collisionid]
@@ -1545,18 +1545,18 @@ def ccd_hfield_resolve_kernel_builder(
 
           if nface1 > 0:
             ncon_prism, witness1, witness2, dists = multicontact_from_features(
-              multiccd_polygon_in[ccdid],
-              multiccd_clipped_in[ccdid],
-              multiccd_pnormal_in[ccdid],
-              multiccd_pdist_in[ccdid],
-              multiccd_idx1_in[ccdid],
-              multiccd_idx2_in[ccdid],
-              multiccd_n1_in[ccdid],
-              multiccd_n2_in[ccdid],
-              multiccd_edge_in[ccdid],
-              multiccd_endvert_in[ccdid],
-              multiccd_face1_in[ccdid],
-              multiccd_face2_in[ccdid],
+              multiccd_polygon_in[tid],
+              multiccd_clipped_in[tid],
+              multiccd_pnormal_in[tid],
+              multiccd_pdist_in[tid],
+              multiccd_idx1_in[tid],
+              multiccd_idx2_in[tid],
+              multiccd_n1_in[tid],
+              multiccd_n2_in[tid],
+              multiccd_edge_in[tid],
+              multiccd_endvert_in[tid],
+              multiccd_face1_in[tid],
+              multiccd_face2_in[tid],
               nface1,
               feature_index1,
               nface2,
@@ -3696,8 +3696,7 @@ def ccd_grid_size(kernel, naconmax: int, device) -> int:
 def _ccd_scratch_rows(m: Model, d: Data) -> int:
   """Returns the number of EPA and multiccd scratch rows."""
   device = d.ncollision.device
-  # the height field kernel runs a thread per candidate
-  if device.is_cpu or m.nhfield:
+  if device.is_cpu:
     return d.naccdmax
   # a thread of the CCD kernel finishes a candidate before it takes the next, so a row per thread
   # of the grid its launch bounds guarantee is enough
@@ -3792,7 +3791,6 @@ def prepare_convex_context(m: Model, d: Data, ctx: CollisionContext, collision_t
     ctx.hf_hit_v1 = wp.empty(nhitmax, dtype=int)
     ctx.hf_hit_v2 = wp.empty(nhitmax if need_hf_v2 else 0, dtype=wp.vec3i)
     ctx.hf_pair_cid = wp.empty(d.naccdmax, dtype=int)
-    ctx.hf_pair_ccdid = wp.empty(d.naccdmax, dtype=int)
     ctx.hf_pair_head = wp.empty(d.naccdmax, dtype=int)
 
 
@@ -3873,6 +3871,9 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
         m.block_dim.convex_ccd,
       )
       scan_grid = ccd_grid_size(scan_kernel, d.naconmax, device)
+      if ctx.epa_vert.shape[0] < d.naccdmax:
+        # a scratch row per thread
+        scan_grid = min(scan_grid, ctx.epa_vert.shape[0])
       wp.launch(
         scan_kernel,
         dim=scan_grid,
@@ -3940,7 +3941,6 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
           ctx.hf_hit_v1,
           ctx.hf_hit_v2,
           ctx.hf_pair_cid,
-          ctx.hf_pair_ccdid,
           ctx.hf_pair_head,
         ],
       )
@@ -3951,7 +3951,7 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
         int(m.opt.warn_overflow),
         m.block_dim.convex_ccd,
       )
-      resolve_grid = ccd_grid_size(resolve_kernel, d.naccdmax, device)
+      resolve_grid = min(ccd_grid_size(resolve_kernel, d.naccdmax, device), ctx.multiccd_polygon.shape[0])
       wp.launch(
         resolve_kernel,
         dim=resolve_grid,
@@ -4021,7 +4021,6 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
           ctx.hf_hit_v1,
           ctx.hf_hit_v2,
           ctx.hf_pair_cid,
-          ctx.hf_pair_ccdid,
           ctx.hf_pair_head,
           ctx.multiccd_polygon,
           ctx.multiccd_clipped,
