@@ -977,6 +977,17 @@ class CollisionContext:
     epa_simplex2: GJK simplex vertices on geom 2          (4, naccdmax)
     epa_simplex_index1: simplex vertex indices on geom 1  (naccdmax,)
     epa_simplex_index2: simplex vertex indices on geom 2  (naccdmax,)
+    hf_counts: heightfield [hit, active pair] counters    (2,)
+    hf_hit_next: next hit index in per-pair linked list   (nhitmax,)
+    hf_hit_prism: hitting prism id (r * nc + c) * 2 + tri (nhitmax,)
+    hf_hit_dist: inflated GJK/EPA distance per prism hit  (nhitmax,)
+    hf_hit_w1: hfield-local witness on prism per hit      (nhitmax,)
+    hf_hit_w2: hfield-local witness on geom 2 per hit     (nhitmax,)
+    hf_hit_v1: packed prism feature flag & vertex ids     (nhitmax,)
+    hf_hit_v2: geom 2 simplex vertex indices per hit      (nhitmax,) or (0,)
+    hf_pair_cid: active heightfield broadphase pair ids   (naccdmax,)
+    hf_pair_ccdid: active heightfield CCD scratch ids     (naccdmax,)
+    hf_pair_head: head hit index per active hfield pair   (naccdmax,)
     flex_ws: pre-allocated flex collision scratch buffers (or None)
   """
 
@@ -1049,6 +1060,18 @@ class CollisionContext:
   epa_simplex2: wp.array = None
   epa_simplex_index1: wp.array = None
   epa_simplex_index2: wp.array = None
+  # Compacted Stage 2 heightfield hit pool and active-pair queue
+  hf_counts: wp.array = None
+  hf_hit_next: wp.array = None
+  hf_hit_prism: wp.array = None
+  hf_hit_dist: wp.array = None
+  hf_hit_w1: wp.array = None
+  hf_hit_w2: wp.array = None
+  hf_hit_v1: wp.array = None
+  hf_hit_v2: wp.array = None
+  hf_pair_cid: wp.array = None
+  hf_pair_ccdid: wp.array = None
+  hf_pair_head: wp.array = None
   flex_ws: FlexWorkspace | None = None
 
 
@@ -1113,6 +1136,8 @@ def multiccd_scratch_dims(
         or (g1 == GeomType.CAPSULE and g2 == GeomType.CAPSULE)
         or (g1 == GeomType.HFIELD and g2 == GeomType.HFIELD)
         or (g1 == GeomType.PLANE and g2 == GeomType.HFIELD)
+        or (g1 == GeomType.HFIELD and g2 == GeomType.CAPSULE)
+        or (g1 == GeomType.CAPSULE and g2 == GeomType.HFIELD)
       ):
         continue
       if m.geom_pair_type_count[upper_trid_index(ngeom_types, g1.value, g2.value)] == 0:

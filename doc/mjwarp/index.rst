@@ -453,7 +453,9 @@ execution. When simulation demands exceed these pre-allocated limits, an overflo
 (The ``nvmax`` argument and :attr:`OverflowType.NVMAX <mujoco_warp.OverflowType.NVMAX>` flag are deprecated and unused;
 sleeping models use the :ref:`island solver <mjwIsland>` directly.)
 MJWarp also detects numerical acceleration instability (:attr:`OverflowType.BADQACC <mujoco_warp.OverflowType.BADQACC>`,
-when ``qacc`` is ``NaN``, ``Inf``, or exceeds ``mjMAXVAL``).
+when ``qacc`` is ``NaN``, ``Inf``, or exceeds ``mjMAXVAL``). Heightfield narrowphase sets
+:attr:`OverflowType.HFIELD <mujoco_warp.OverflowType.HFIELD>` when a pair exceeds its per-pair prism-hit or contact
+limit or when total queued prism hits across all worlds exceed the shared hit pool ``max(8 * naconmax, 65536)``.
 
 Unlike MuJoCo (CPU), MJWarp does not automatically reset unstable worlds: worlds continue integrating and will
 propagate ``NaN``/``Inf`` unless explicitly reset.

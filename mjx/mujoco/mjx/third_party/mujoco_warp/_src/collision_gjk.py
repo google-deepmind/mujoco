@@ -2304,6 +2304,79 @@ def _witness_on_face(v: wp.vec3, p: wp.vec3, n: wp.vec3, dir: wp.vec3) -> Tuple[
   return w1, w2, dist
 
 
+@wp.func
+def _clip_segment_to_edge(
+  # In:
+  v0: wp.vec3,
+  v1: wp.vec3,
+  n: wp.vec3,
+  p0: wp.vec3,
+  p1: wp.vec3,
+) -> Tuple[bool, wp.vec3, wp.vec3]:
+  """Clip segment (p0, p1) against the halfspace of polygon edge (v0, v1)."""
+  _, pn = _plane_normal(v0, v1, n)
+  inside1 = _halfspace(v0, pn, p0)
+  inside2 = _halfspace(v0, pn, p1)
+  if not inside1 and not inside2:
+    return False, p0, p1
+  if not (inside1 and inside2):
+    dist_p = wp.dot(p0 - v0, pn)
+    dist_q = wp.dot(p1 - v0, pn)
+    denom = dist_p - dist_q
+    if denom != 0.0:
+      t = wp.clamp(dist_p / denom, 0.0, 1.0)
+      pt = p0 + t * (p1 - p0)
+      if inside1:
+        p1 = pt
+      else:
+        p0 = pt
+  return True, p0, p1
+
+
+@wp.func
+def _prune_edge_contacts(
+  # In:
+  p0: wp.vec3,
+  p1: wp.vec3,
+  span: wp.vec3,
+  f0: wp.vec3,
+  n: wp.vec3,
+  dir: wp.vec3,
+  margin: float,
+) -> Tuple[int, wp.vec3, wp.vec3, float, wp.vec3, wp.vec3, float]:
+  """Prune clipped endpoints beyond margin and collapse coincident endpoints."""
+  nx = int(0)
+  w1_0 = wp.vec3()
+  w2_0 = wp.vec3()
+  d0 = float(0.0)
+  w1_1 = wp.vec3()
+  w2_1 = wp.vec3()
+  d1 = float(0.0)
+  if wp.dot(p0 - f0, n) <= margin:
+    w1_0, w2_0, d0 = _witness_on_face(p0, f0, n, dir)
+    nx = 1
+  if wp.dot(p1 - f0, n) <= margin:
+    emit = True
+    if nx == 1:
+      # bound ULP scale by max of edge length and world coordinate magnitudes
+      scale2 = wp.max(wp.dot(span, span), wp.max(wp.dot(p0, p0), wp.dot(p1, p1)))
+      sep = p1 - p0
+      if wp.dot(sep, sep) <= 1e-12 * scale2:
+        emit = False
+    if emit:
+      cw1, cw2, cd = _witness_on_face(p1, f0, n, dir)
+      if nx == 0:
+        w1_0 = cw1
+        w2_0 = cw2
+        d0 = cd
+      else:
+        w1_1 = cw1
+        w2_1 = cw2
+        d1 = cd
+      nx += 1
+  return nx, w1_0, w2_0, d0, w1_1, w2_1, d1
+
+
 # clip a 2-vertex edge against a convex polygon
 @wp.func
 def _edge_clip(
@@ -2333,55 +2406,90 @@ def _edge_clip(
   for e in range(nface1):
     v0 = v1
     v1 = face1[e + 1] if e + 1 < nface1 else f0
-    _, pn = _plane_normal(v0, v1, n)
-
-    # determine if clipped endpoints are in the halfspace of the clipping edge
-    inside1 = _halfspace(v0, pn, p0)
-    inside2 = _halfspace(v0, pn, p1)
-
-    # edge entirely outside the clipping edge, no contacts
-    if not inside1 and not inside2:
+    ok, p0, p1 = _clip_segment_to_edge(v0, v1, n, p0, p1)
+    if not ok:
       return 0, witness1, witness2, dists
 
-    # edge entirely inside the clipping edge, keep as is
-    if inside1 and inside2:
-      continue
-
-    # replace the outside endpoint with the intersection with the clipping edge
-    dist_p = wp.dot(p0 - v0, pn)
-    dist_q = wp.dot(p1 - v0, pn)
-    denom = dist_p - dist_q
-    if denom != 0.0:
-      t = wp.clamp(dist_p / denom, 0.0, 1.0)
-      pt = p0 + t * (p1 - p0)
-      if inside1:
-        p1 = pt
-      else:
-        p0 = pt
-
-  # prune endpoints beyond margin and collapse coincident endpoints to one contact
-  nx = int(0)
-  if wp.dot(p0 - f0, n) <= margin:
-    w1, w2, d = _witness_on_face(p0, f0, n, dir)
-    witness1[0] = w1
-    witness2[0] = w2
-    dists[0] = d
-    nx = 1
-  if wp.dot(p1 - f0, n) <= margin:
-    emit = True
-    if nx == 1:
-      # bound ULP scale by max of edge length and world coordinate magnitudes
-      scale2 = wp.max(wp.dot(span, span), wp.max(wp.dot(p0, p0), wp.dot(p1, p1)))
-      sep = p1 - p0
-      if wp.dot(sep, sep) <= 1e-12 * scale2:
-        emit = False
-    if emit:
-      w1, w2, d = _witness_on_face(p1, f0, n, dir)
-      witness1[nx] = w1
-      witness2[nx] = w2
-      dists[nx] = d
-      nx += 1
+  nx, w1_0, w2_0, d0, w1_1, w2_1, d1 = _prune_edge_contacts(p0, p1, span, f0, n, dir, margin)
+  if nx >= 1:
+    witness1[0] = w1_0
+    witness2[0] = w2_0
+    dists[0] = d0
+  if nx >= 2:
+    witness1[1] = w1_1
+    witness2[1] = w2_1
+    dists[1] = d1
   return nx, witness1, witness2, dists
+
+
+@wp.func
+def hfield_capsule_multicontact(
+  # In:
+  prism: mat63,
+  tri_n: wp.vec3,
+  hf_face: int,
+  x1: wp.vec3,
+  x2: wp.vec3,
+  dist: float,
+  cap_pos: wp.vec3,
+  cap_axis: wp.vec3,
+  cap_radius: float,
+  cap_halflen: float,
+  margin1: float,
+  margin2: float,
+) -> Tuple[int, wp.vec3, wp.vec3, float, wp.vec3, wp.vec3, float]:
+  """Register-only multicontact for an hfield prism top/bottom triangle against a capsule."""
+  if hf_face < 0:
+    return 1, x1, x2, dist, wp.vec3(), wp.vec3(), 0.0
+
+  n = wp.where(hf_face == 0, tri_n, wp.vec3(0.0, 0.0, -1.0))
+  dir_neg = x1 - x2
+  best = wp.max(FACE_TOL * wp.norm_l2(dir_neg), MINVAL)
+  if wp.dot(n, dir_neg) <= best or wp.abs(wp.dot(cap_axis, n)) >= EDGE_TOL:
+    return 1, x1, x2, dist, wp.vec3(), wp.vec3(), 0.0
+
+  if hf_face == 0:
+    v0 = prism[3]
+    v1 = prism[5]
+    v2 = prism[4]
+  else:
+    v0 = prism[0]
+    v1 = prism[1]
+    v2 = prism[2]
+
+  center = cap_pos - cap_radius * n
+  p0 = center - cap_halflen * cap_axis
+  p1 = center + cap_halflen * cap_axis
+  span = p1 - p0
+
+  e = int(0)
+  while e < 3:
+    va = wp.where(e == 0, v0, wp.where(e == 1, v1, v2))
+    vb = wp.where(e == 0, v1, wp.where(e == 1, v2, v0))
+    ok, p0, p1 = _clip_segment_to_edge(va, vb, n, p0, p1)
+    if not ok:
+      return 1, x1, x2, dist, wp.vec3(), wp.vec3(), 0.0
+    e += 1
+
+  margin = margin1 + margin2
+  nx, w1_0, w2_0, d0, w1_1, w2_1, d1 = _prune_edge_contacts(p0, p1, span, v0, n, -n, margin)
+  if nx < 1:
+    return 1, x1, x2, dist, wp.vec3(), wp.vec3(), 0.0
+
+  if margin1 != 0.0 or margin2 != 0.0:
+    if margin1 != 0.0:
+      w1_0 = w1_0 + margin1 * n
+    if margin2 != 0.0:
+      w2_0 = w2_0 - margin2 * n
+    d0 -= margin
+    if nx > 1:
+      if margin1 != 0.0:
+        w1_1 = w1_1 + margin1 * n
+      if margin2 != 0.0:
+        w2_1 = w2_1 - margin2 * n
+      d1 -= margin
+
+  return nx, w1_0, w2_0, d0, w1_1, w2_1, d1
 
 
 # clip a polygon against another polygon
