@@ -53,7 +53,7 @@ endif()
 
 option(SIMULATE_BUILD_EXECUTABLE "Build the simulate executable binary." ON)
 option(SIMULATE_GLFW_DYNAMIC_SYMBOLS "Whether to resolve GLFW symbols dynamically." OFF)
-option(SIMULATE_BUILD_XR "Build XR-enabled simulate executable binary." ON)
+option(SIMULATE_BUILD_XR "Build XR-enabled simulate library and executable in addition to the normal ones." ON)
 
 # Check if we are building as standalone project.
 set(SIMULATE_STANDALONE OFF)
@@ -162,7 +162,36 @@ target_include_directories(libsimulate PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(libsimulate PUBLIC lodepng mujoco::platform_ui_adapter mujoco::mujoco)
 target_link_options(libsimulate PRIVATE ${MUJOCO_SIMULATE_LINK_OPTIONS})
 
+if(APPLE)
+  target_sources(libsimulate PRIVATE macos_gui.mm)
+  target_link_libraries(libsimulate PUBLIC "-framework Cocoa")
+endif()
+
+# Simulate library with XR
 if(SIMULATE_BUILD_XR)
+  add_library(platform_ui_adapter_xr OBJECT)
+  target_sources(
+    platform_ui_adapter_xr
+    PUBLIC glfw_adapter.h glfw_dispatch.h platform_ui_adapter.h
+    PRIVATE glfw_adapter.cc glfw_dispatch.cc platform_ui_adapter.cc
+  )
+  target_compile_options(platform_ui_adapter_xr PRIVATE ${MUJOCO_SIMULATE_COMPILE_OPTIONS})
+  target_include_directories(
+    platform_ui_adapter_xr PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+                                  $<TARGET_PROPERTY:glfw,INTERFACE_INCLUDE_DIRECTORIES>
+  )
+  target_link_libraries(platform_ui_adapter_xr PUBLIC mujoco::mujoco)
+  if(SIMULATE_GLFW_DYNAMIC_SYMBOLS)
+    target_compile_definitions(platform_ui_adapter_xr PUBLIC mjGLFW_DYNAMIC_SYMBOLS)
+  endif()
+  # DEFINE to change the code, propagates to everything that links to the XR library
+  target_compile_definitions(platform_ui_adapter_xr PUBLIC mjBUILDSIMULATEXR)
+  add_library(mujoco::platform_ui_adapter_xr ALIAS platform_ui_adapter_xr)
+
+  add_library(libsimulate_xr STATIC $<TARGET_OBJECTS:platform_ui_adapter_xr>)
+  set_target_properties(libsimulate_xr PROPERTIES OUTPUT_NAME simulate_xr)
+  add_library(mujoco::libsimulate_xr ALIAS libsimulate_xr)
+
   set(SIMULATE_OPENXR_HEADERS
       simulate_xr/simulate_xr_imports.h
       simulate_xr/simulate_xr_controllers.h
@@ -172,26 +201,22 @@ if(SIMULATE_BUILD_XR)
       simulate_xr/simulate_xr.cc)
   set(SIMULATE_OPENXR_GLAD
       simulate_xr/glad/glad.h simulate_xr/glad/glad.c)
-  target_include_directories(libsimulate PUBLIC
-      ${SIMULATE_OPENXR_HEADERS} ${SIMULATE_OPENXR_SOURCES}
+  target_sources(
+    libsimulate_xr
+    PUBLIC simulate.h ${SIMULATE_OPENXR_HEADERS}
+    PRIVATE simulate.cc array_safety.h ${SIMULATE_OPENXR_SOURCES} ${SIMULATE_OPENXR_GLAD}
+  )
+  target_compile_options(libsimulate_xr PRIVATE ${MUJOCO_SIMULATE_COMPILE_OPTIONS})
+  target_include_directories(libsimulate_xr PUBLIC
+      ${CMAKE_CURRENT_SOURCE_DIR}
       # From OpenXR repo
       "${openxr_SOURCE_DIR}/src/common"
       "${openxr_SOURCE_DIR}/external/include"
   )
-  target_link_libraries(libsimulate PUBLIC openxr_loader)
-  target_sources(
-    libsimulate
-    PUBLIC ${SIMULATE_OPENXR_HEADERS}
-    PRIVATE ${SIMULATE_OPENXR_SOURCES} ${SIMULATE_OPENXR_GLAD}
+  target_link_libraries(
+    libsimulate_xr PUBLIC lodepng mujoco::platform_ui_adapter_xr mujoco::mujoco openxr_loader
   )
-
-  # DEFINE to change the code
-  target_compile_definitions(mujoco PUBLIC mjBUILDSIMULATEXR)
-endif()
-
-if(APPLE)
-  target_sources(libsimulate PRIVATE macos_gui.mm)
-  target_link_libraries(libsimulate PUBLIC "-framework Cocoa")
+  target_link_options(libsimulate_xr PRIVATE ${MUJOCO_SIMULATE_LINK_OPTIONS})
 endif()
 
 # Build simulate executable
@@ -227,6 +252,26 @@ if(SIMULATE_BUILD_EXECUTABLE)
   )
 
   target_link_options(simulate PRIVATE ${MUJOCO_SIMULATE_LINK_OPTIONS})
+
+  set(SIMULATE_EXECUTABLES simulate)
+
+  # Build simulate executable with XR
+  if(SIMULATE_BUILD_XR)
+    add_executable(simulate_xr main.cc array_safety.h ${SIMULATE_RESOURCE_FILES})
+    target_compile_options(simulate_xr PUBLIC ${MUJOCO_SIMULATE_COMPILE_OPTIONS})
+    target_link_libraries(
+      simulate_xr
+      libsimulate_xr
+      mujoco::mujoco
+      glfw
+      Threads::Threads
+      lodepng
+    )
+
+    target_link_options(simulate_xr PRIVATE ${MUJOCO_SIMULATE_LINK_OPTIONS})
+
+    list(APPEND SIMULATE_EXECUTABLES simulate_xr)
+  endif()
 
   if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS)
     set_target_properties(
@@ -283,7 +328,7 @@ if(SIMULATE_BUILD_EXECUTABLE)
     # Add support to RPATH for the samples.
     target_add_rpath(
       TARGETS
-      simulate
+      ${SIMULATE_EXECUTABLES}
       INSTALL_DIRECTORY
       "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}"
       LIB_DIRS
@@ -293,7 +338,7 @@ if(SIMULATE_BUILD_EXECUTABLE)
     )
 
     install(
-      TARGETS simulate
+      TARGETS ${SIMULATE_EXECUTABLES}
       EXPORT ${PROJECT_NAME}
       RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT simulate
       LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate

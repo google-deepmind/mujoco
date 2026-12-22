@@ -26,6 +26,9 @@
 #include <GLFW/glfw3native.h>
 
 
+// names of the mocap bodies and welds, in the order of simxr_controllers
+static const char *kMocapNames[2] = {"mocap:xr_left", "mocap:xr_right"};
+
 // res = vec
 void _mju_copy3_f(float res[3], const float data[3]) {
   res[0] = data[0];
@@ -172,6 +175,54 @@ void SimulateXr::set_vis_params(mjModel *m) {
 }
 
 
+void SimulateXr::add_mocap_welds(mjSpec *s) {
+  for (const char *name : kMocapNames) {
+    mjsBody *body = mjs_addBody(mjs_findBody(s, "world"), nullptr);
+    mjs_setString(body->name, name);
+    body->mocap = 1;
+
+    // second body is set when grabbing
+    mjsEquality *weld = mjs_addEquality(s, nullptr);
+    mjs_setString(weld->name, name);
+    mjs_setString(weld->name1, name);
+    weld->type = mjEQ_WELD;
+    weld->objtype = mjOBJ_BODY;
+    weld->active = 0;
+    weld->solref[0] = 0.01;
+    weld->solimp[0] = weld->solimp[1] = 0.9999;
+    weld->solimp[2] = 0.0001;
+  }
+
+  // keyframes with mocap poses have to include the new bodies
+  for (mjsElement *el = mjs_firstElement(s, mjOBJ_KEY); el;
+       el = mjs_nextElement(s, el)) {
+    mjsKey *key = mjs_asKey(el);
+    int n;
+    const double *data = mjs_getDouble(key->mpos, &n);
+    if (n) {
+      std::vector<double> mpos(data, data + n);
+      mpos.resize(n + 6, 0);
+      mjs_setDouble(key->mpos, mpos.data(), n + 6);
+    }
+    data = mjs_getDouble(key->mquat, &n);
+    if (n) {
+      std::vector<double> mquat(data, data + n);
+      mquat.insert(mquat.end(), {1, 0, 0, 0, 1, 0, 0, 0});
+      mjs_setDouble(key->mquat, mquat.data(), n + 8);
+    }
+  }
+}
+
+
+void SimulateXr::reset_controllers(const mjModel *m) {
+  for (int i = 0; i < 2; i++) {
+    simxr_controllers[i].target_body = -1;
+    simxr_controllers[i].weld_id =
+        mj_name2id(m, mjOBJ_EQUALITY, kMocapNames[i]);
+  }
+}
+
+
 bool SimulateXr::before_render(mjvScene *scn, mjModel *m) {
   rendered = false;
 
@@ -295,6 +346,20 @@ void SimulateXr::add_controller_geoms(mjvScene *scn) {
   }
 }
 
+void SimulateXr::add_perturb_geoms(const mjModel *m, mjData *d,
+                                   const mjvOption *vopt, mjvScene *scn) {
+  // disable everything except perturbation objects
+  mjvOption opt;
+  mjv_defaultOption(&opt);
+  memset(opt.flags, 0, sizeof(opt.flags));
+  opt.flags[mjVIS_PERTOBJ] = vopt->flags[mjVIS_PERTOBJ];
+
+  for (const SimulateXrController &ctl : simxr_controllers) {
+    mjvPerturb pert = _get_controller_perturb(ctl);
+    mjv_addGeoms(m, d, &opt, &pert, mjCAT_DECOR, scn);
+  }
+}
+
 void SimulateXr::perform_controller_actions(mjModel *m, mjData *d,
                                             const mjvOption *vopt,
                                             mjvScene *scn) {
@@ -307,13 +372,13 @@ void SimulateXr::perform_controller_actions(mjModel *m, mjData *d,
   }
 }
 
-void SimulateXr::enact_controller_effects(mjModel *m, mjData *d, mjvScene *scn, 
-                                          mjvPerturb &pert) {
+void SimulateXr::enact_controller_effects(mjModel *m, mjData *d,
+                                          mjvScene *scn) {
   if (this->is_controllers_initialized()) {
-    mju_zero(d->xfrc_applied, 6 * m->nbody);
+    // inactive controllers are included to release their welds
     for (int i_controller = 0; i_controller < 2; i_controller++) {
-      if (simxr_controllers[i_controller].is_active)
-        this->_enact_controller_effects(m, d, scn, pert, simxr_controllers[i_controller]);
+      this->_enact_controller_effects(m, d, scn,
+                                      simxr_controllers[i_controller]);
     }
   }
 }
@@ -1298,46 +1363,93 @@ void SimulateXr::_perform_controller_action(mjModel *m, mjData *d,
   }
 }
 
-void SimulateXr::_enact_controller_effects(mjModel *m, mjData *d, mjvScene *scn, 
-                                           mjvPerturb &pert,
-                                           SimulateXrController &ctl) {
-  if (ctl.grab && ctl.target_body > 0) {
-    // perpare mjvPerturb object
-    int active_flag = 0;
-    switch (simxr_control_state.grab_state) {
-      case SIMXR_CONTROLLER_GRAB_ACTIONS::TRANSLATE:
-        active_flag = mjPERT_TRANSLATE;
-        break;
-      case SIMXR_CONTROLLER_GRAB_ACTIONS::ROTATE:
-        active_flag = mjPERT_ROTATE;
-        break;
-      case SIMXR_CONTROLLER_GRAB_ACTIONS::BOTH:
-        active_flag = mjPERT_TRANSLATE | mjPERT_ROTATE;
-        break;
-      default:
-        mju_error("Wrong simxr controller grab action detected.");
-        break;
-    }
-    pert.select = 0;
-    pert.flexselect = -1;
-    pert.skinselect = -1;
+mjvPerturb SimulateXr::_get_controller_perturb(
+    const SimulateXrController &ctl) {
+  mjvPerturb pert;
+  mjv_defaultPerturb(&pert);
+  if (!ctl.is_active || !ctl.grab || ctl.target_body <= 0) return pert;
 
-    pert.active = active_flag;
-    pert.select = ctl.target_body;
-
-    // selection point (body COM) must be set before mjv_initPerturb so the
-    // spatial-inertia scaling is evaluated at the point the force acts on
-    mju_copy3(pert.localpos, ctl.localpos);
-    mjv_initPerturb(m, d, scn, &pert);
-
-    //mju_copy3(pert.refpos, ctl.target_pos);
-    mju_copy3(pert.refselpos, ctl.refselpos);
-
-    mju_copy4(pert.refquat, ctl.target_quat);
-
-    // apply
-    //mjv_applyPerturbPose(m, d, &pert, 0);  // TODO reenable - for paused after testing
-    mjv_applyPerturbForce(m, d, &pert);
-
+  switch (simxr_control_state.grab_state) {
+    case SIMXR_CONTROLLER_GRAB_ACTIONS::TRANSLATE:
+      pert.active = mjPERT_TRANSLATE;
+      break;
+    case SIMXR_CONTROLLER_GRAB_ACTIONS::ROTATE:
+      pert.active = mjPERT_ROTATE;
+      break;
+    case SIMXR_CONTROLLER_GRAB_ACTIONS::BOTH:
+      pert.active = mjPERT_TRANSLATE | mjPERT_ROTATE;
+      break;
+    default:
+      mju_error("Wrong simxr controller grab action detected.");
+      break;
   }
+  pert.select = ctl.target_body;
+  mju_copy3(pert.localpos, ctl.localpos);
+  mju_copy3(pert.refselpos, ctl.refselpos);
+  mju_copy4(pert.refquat, ctl.target_quat);
+  return pert;
+}
+
+void SimulateXr::_enact_controller_effects(mjModel *m, mjData *d, mjvScene *scn,
+                                           SimulateXrController &ctl) {
+  mjvPerturb pert = _get_controller_perturb(ctl);
+  bool weld = mocap_weld && ctl.weld_id >= 0;
+
+  // release the weld
+  if (ctl.weld_id >= 0 && !(weld && pert.active)) {
+    d->eq_active[ctl.weld_id] = 0;
+  }
+
+  if (!pert.active) return;
+
+  if (weld) {
+    _apply_mocap_weld(m, d, pert, ctl);
+  } else {
+    _apply_force(m, d, scn, pert);
+  }
+}
+
+void SimulateXr::_apply_force(mjModel *m, mjData *d, mjvScene *scn,
+                              mjvPerturb &pert) {
+  // mjv_initPerturb computes localmass, but overwrites the references
+  mjvPerturb init = pert;
+  mjv_initPerturb(m, d, scn, &init);
+  pert.localmass = init.localmass;
+
+  // mjv_applyPerturbForce overwrites xfrc_applied: add the previous value back,
+  // so that multiple controllers can act on the same body
+  mjtNum *xfrc = d->xfrc_applied + 6 * pert.select;
+  mjtNum xfrc_prev[6];
+  mju_copy(xfrc_prev, xfrc, 6);
+  mju_zero(xfrc, 6);
+  mjv_applyPerturbForce(m, d, &pert);
+  mju_addTo(xfrc, xfrc_prev, 6);
+}
+
+void SimulateXr::_apply_mocap_weld(mjModel *m, mjData *d,
+                                   const mjvPerturb &pert,
+                                   const SimulateXrController &ctl) {
+  int mocapid = m->body_mocapid[m->eq_obj1id[ctl.weld_id]];
+  mjtNum *mocap_pos = d->mocap_pos + 3 * mocapid;
+  mjtNum *mocap_quat = d->mocap_quat + 4 * mocapid;
+
+  // new grab: weld mocap body to the inertial frame of the target
+  if (!d->eq_active[ctl.weld_id] ||
+      m->eq_obj2id[ctl.weld_id] != pert.select) {
+    mju_copy3(mocap_pos, ctl.target_pos0);
+    mju_copy4(mocap_quat, ctl.target_quat0);
+
+    // anchor in target frame, anchor in mocap frame, relative orientation
+    mjtNum *eq_data = m->eq_data + mjNEQDATA * ctl.weld_id;
+    mju_copy3(eq_data, m->body_ipos + 3 * pert.select);
+    mju_zero3(eq_data + 3);
+    mju_negQuat(eq_data + 6, m->body_iquat + 4 * pert.select);
+
+    m->eq_obj2id[ctl.weld_id] = pert.select;
+    d->eq_active[ctl.weld_id] = 1;
+  }
+
+  // the component that is not controlled is held in place
+  if (pert.active & mjPERT_TRANSLATE) mju_copy3(mocap_pos, pert.refselpos);
+  if (pert.active & mjPERT_ROTATE) mju_copy4(mocap_quat, pert.refquat);
 }

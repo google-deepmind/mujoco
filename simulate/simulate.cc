@@ -2103,11 +2103,12 @@ void Simulate::Sync() {
     pending_.select = false;
   }
 
-  this->simxr_controller_effects();
-
   // update scene or sync data from user in passive mode
   if (!is_passive_) {
     mjv_updateScene(m_, d_, &this->opt, &this->pert, &this->cam, mjCAT_ALL, &this->scn);
+#ifdef mjBUILDSIMULATEXR
+    this->simXr.add_perturb_geoms(m_, d_, &this->opt, &this->scn);
+#endif  // mjBUILDSIMULATEXR
   } else {
     mjv_copyModel(m_passive_, m_);
     mjv_copyData(d_passive_, m_passive_, d_);
@@ -2157,14 +2158,15 @@ void Simulate::Sync() {
   // clear timers once profiler info has been copied
   ClearTimers(d_);
 
-  //if (this->run || this->is_passive_) {
-  //  // clear old perturbations, apply new
-  //  mju_zero(d_->xfrc_applied, 6*m_->nbody);
-  //  mjv_applyPerturbPose(m_, d_, &this->pert, 0);  // mocap bodies only
-  //  mjv_applyPerturbForce(m_, d_, &this->pert);
-  //} else {
-  //  mjv_applyPerturbPose(m_, d_, &this->pert, 1);  // mocap and dynamic bodies
-  //}
+  if (this->run || this->is_passive_) {
+    // clear old perturbations, apply new
+    mju_zero(d_->xfrc_applied, 6*m_->nbody);
+    mjv_applyPerturbPose(m_, d_, &this->pert, 0);  // mocap bodies only
+    mjv_applyPerturbForce(m_, d_, &this->pert);
+    this->simxr_controller_effects();              // add XR controllers
+  } else {
+    mjv_applyPerturbPose(m_, d_, &this->pert, 1);  // mocap and dynamic bodies
+  }
 }
 
 //------------------------- Tell the render thread to load a file and wait -------------------------
@@ -2296,7 +2298,10 @@ void Simulate::LoadOnRenderThread() {
   }
 
 #ifdef mjBUILDSIMULATEXR
-  if (this->simXr.is_initialized()) this->simXr.set_vis_params(this->m_);
+  if (this->simXr.is_initialized()) {
+    this->simXr.set_vis_params(this->m_);
+    this->simXr.reset_controllers(this->m_);
+  }
 #endif  // mjBUILDSIMULATEXR
 
   // re-create scene
@@ -2921,7 +2926,7 @@ void Simulate::InjectNoise() {
 void Simulate::simxr_controller_effects() {
 #ifdef mjBUILDSIMULATEXR
   if (this->simXr.is_initialized()) {
-    this->simXr.enact_controller_effects(this->m_, this->d_, &this->scn, this->pert);
+    this->simXr.enact_controller_effects(this->m_, this->d_, &this->scn);
   }
 #endif  // mjBUILDSIMULATEXR
 }

@@ -5,13 +5,20 @@ Simulate XR is an extension of `simulate` that renders the scene for VR/XR/AR he
 
 ## Installation
 
-To build simulate with XR, switch the `SIMULATE_BUILD_XR` option in [simulate CMakeLists](/simulate/CMakeLists.txt#L56) to ON, then configure, build and install normally. I prefer to keep it in a separate location from usual build and install, because launching with built-in XR takes a bit longer. The XR capability is also fully integrated into `libsimulate`, so should be usable from the loaded library or python bindings (untested).
+Configure, build and install normally. With the `SIMULATE_BUILD_XR` option in [simulate CMakeLists](/simulate/CMakeLists.txt#L56) set to ON (default), `simulate_xr` and `libsimulate_xr` are built in addition to the normal `simulate` and `libsimulate`. Python bindings use `libsimulate`, link them to `libsimulate_xr` to use XR (untested).
 
 
 ## Running
 
 1. Connect the headset to the computer and to the SteamVR. For non-native integration with SteamVR see [Supported devices](#supported-devices).
-2. Run simulate as you normally do.
+2. Run `simulate_xr` as you normally run `simulate`.
+
+
+## Controllers
+
+Point at a body and hold the trigger to grab it. Both controllers can grab the same body, in which case their effects add up. The `A` button of the right controller switches between translation, rotation, and both.
+
+By default, bodies are moved with perturbation forces. With "XR Mocap Weld" enabled in the Option section of the UI, the grabbed body is instead welded to a mocap body that follows the controller. In translation or rotation mode the other component is held in place. The mocap bodies and welds (`mocap:xr_left`, `mocap:xr_right`) are added when an XML model is loaded, so the mode is not available for MJB files saved without them, and "Save xml" does not work in `simulate_xr`.
 
 
 ## Used libraries

@@ -232,7 +232,18 @@ mjModel* LoadModel(const char* file, mj::Simulate& sim) {
       mju::strcpy_arr(loadError, "could not load binary model");
     }
   } else {
+#ifdef mjBUILDSIMULATEXR
+    // add mocap welds for the XR controllers before compiling
+    mjSpec* spec = mj_parseXML(filename, nullptr, loadError, kErrorLength);
+    if (spec) {
+      SimulateXr::add_mocap_welds(spec);
+      mnew = mj_compile(spec, nullptr);
+      mju::strcpy_arr(loadError, mjs_getError(spec));
+      mj_deleteSpec(spec);
+    }
+#else
     mnew = mj_loadXML(filename, nullptr, loadError, kErrorLength);
+#endif  // mjBUILDSIMULATEXR
 
     // remove trailing newline character from loadError
     if (loadError[0]) {

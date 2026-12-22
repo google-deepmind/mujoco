@@ -54,6 +54,8 @@ struct SimulateXrController_ {
   
   mjtNum localpos[3] = {0};
   mjtNum refselpos[3] = {0};
+
+  int weld_id = -1;  // weld between controller mocap body and target body
 };
 typedef struct SimulateXrController_ SimulateXrController;
 
@@ -79,11 +81,20 @@ class SimulateXr {
   // 4 frame-by-frame info
   int verbose = 2;
 
+  // move grabbed bodies with a mocap weld instead of perturbation forces
+  int mocap_weld = 0;
+
   void init();
   void deinit();
 
   void set_scn_params(mjvScene *scn);
   void set_vis_params(mjModel *m);
+
+  // add a mocap body and an inactive weld for each controller
+  static void add_mocap_welds(mjSpec *s);
+
+  // release grabbed bodies and find controller welds in the new model
+  void reset_controllers(const mjModel *m);
 
   bool before_render(mjvScene *scn, mjModel *m);
 
@@ -99,13 +110,16 @@ class SimulateXr {
 
   void add_controller_geoms(mjvScene *scn);
 
+  // visualize perturbations from all controllers
+  void add_perturb_geoms(const mjModel *m, mjData *d, const mjvOption *vopt,
+                         mjvScene *scn);
+
   // within rendering
   void perform_controller_actions(mjModel *m, mjData *d, const mjvOption *vopt,
                                   mjvScene *scn);
 
-  // within physical sim
-  void enact_controller_effects(mjModel *m, mjData *d, mjvScene *scn,
-                                mjvPerturb &pert);
+  // within physical sim, adds to existing d->xfrc_applied
+  void enact_controller_effects(mjModel *m, mjData *d, mjvScene *scn);
 
  private:
   bool m_initialized = false;
@@ -258,9 +272,16 @@ class SimulateXr {
   void _perform_controller_action(mjModel *m, mjData *d, const mjvOption *vopt,
                                   mjvScene *scn, SimulateXrController &ctl);
 
+  // perturbation of the grabbed body, inactive if nothing is grabbed
+  mjvPerturb _get_controller_perturb(const SimulateXrController &ctl);
+
   void _enact_controller_effects(mjModel *m, mjData *d, mjvScene *scn,
-                                 mjvPerturb &pert,
                                  SimulateXrController &ctl);
+
+  void _apply_force(mjModel *m, mjData *d, mjvScene *scn, mjvPerturb &pert);
+
+  void _apply_mocap_weld(mjModel *m, mjData *d, const mjvPerturb &pert,
+                         const SimulateXrController &ctl);
 };
 
 #endif  // SIMULATE_XR_H_
