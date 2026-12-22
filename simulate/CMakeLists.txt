@@ -53,8 +53,7 @@ endif()
 
 option(SIMULATE_BUILD_EXECUTABLE "Build the simulate executable binary." ON)
 option(SIMULATE_GLFW_DYNAMIC_SYMBOLS "Whether to resolve GLFW symbols dynamically." OFF)
-# XR code only supports Windows, so it is only enabled by default there.
-option(SIMULATE_BUILD_XR "Build XR-enabled simulate library and executable in addition to the normal ones." ${WIN32})
+option(SIMULATE_BUILD_XR "Build XR-enabled simulate library and executable in addition to the normal ones (Windows only)." OFF)
 
 # Check if we are building as standalone project.
 set(SIMULATE_STANDALONE OFF)
