@@ -13,8 +13,10 @@
 // limitations under the License.
 
 #include <algorithm>
+#include <cstddef>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -38,16 +40,16 @@ namespace {
 //     each name in the `names` array.
 //   names: Character arrays consisting of the concatenation of all names.
 template <typename IntPtr, typename CharPtr>
-NameToID MakeNameToID(int count, IntPtr name_offsets, CharPtr names)
-{
-  NameToID name_to_id;
+NameToID MakeNameToID(int count, IntPtr name_offsets, CharPtr names) {
+  std::vector<NameToID::value_type> entries;
+  entries.reserve(count);
   for (int index = 0; index < count; ++index) {
     const char* name = &names[name_offsets[index]];
     if (name[0] != '\0') {
-      name_to_id.insert({name, index});
+      entries.emplace_back(name, index);
     }
   }
-  return name_to_id;
+  return NameToID(std::move(entries));
 }
 
 // Parses raw mjModel to create a mapping from array indices to names.
@@ -477,21 +479,13 @@ MJDATA_TENDON
 // Returns an error message when a non-existent name is requested from an
 // indexer, which includes all valid names.
 std::string KeyErrorMessage(const NameToID& map, std::string_view name) {
-  // Make a sorted list of valid names
-  std::vector<std::string_view> valid_names;
-  valid_names.reserve(map.size());
-  for (const auto& [key, value] : map) {
-    valid_names.push_back(key);
-  }
-  std::sort(valid_names.begin(), valid_names.end());
-
-  // Construct the error message
+  // Construct the error message (entries in NameToID are already sorted).
   std::ostringstream message;
   message << "Invalid name '" << name << "'. Valid names: [";
-  int i = 0;
-  for (const auto& key : valid_names) {
-    message << "'" << key << "'";
-    if (i < map.size() - 1) message << ", ";
+  std::size_t i = 0;
+  for (const auto& entry : map) {
+    message << "'" << entry.first << "'";
+    if (i + 1 < map.size()) message << ", ";
     i++;
   }
   message << "]";

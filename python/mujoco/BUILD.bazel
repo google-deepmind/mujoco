@@ -292,8 +292,6 @@ pybind_library(
     deps = [
         ":raw",
         "//:libmujoco_hdrs",
-        "@abseil-cpp//absl/container:flat_hash_map",
-        "@abseil-cpp//absl/types:span",
     ],
 )
 
@@ -316,7 +314,6 @@ pybind_library(
         ":vfs",
         "//:libmujoco_hdrs",
         "//python/mujoco/util:crossplatform",
-        "@abseil-cpp//absl/container:flat_hash_map",
     ],
 )
 
@@ -382,7 +379,6 @@ cc_library(
     hdrs = ["threadpool.h"],
     conlyopts = ["-std=c11"],
     cxxopts = ["-std=c++20"],
-    deps = ["@abseil-cpp//absl/base:core_headers"],
 )
 
 cc_library(
