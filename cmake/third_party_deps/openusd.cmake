@@ -37,6 +37,58 @@ if(NOT pxr_FOUND)
     )
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # SdfPath takes a std::string by reference, so linking its constructor tests
+  # the ABI of the actual pxr installation, independent of the USD version.
+  include(CheckCXXSourceCompiles)
+  function(mujoco_check_usd_abi)
+    set(CMAKE_CXX_STANDARD 17)
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+    string(REPLACE "-stdlib=libc++" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    if(TARGET usd_m)
+      set(CMAKE_REQUIRED_LIBRARIES usd_m)
+    else()
+      set(CMAKE_REQUIRED_LIBRARIES sdf)
+    endif()
+    set(CMAKE_REQUIRED_LINK_OPTIONS "-Wl,--allow-shlib-undefined")
+    set(CMAKE_REQUIRED_INCLUDES "${PXR_INCLUDE_DIRS}")
+    foreach(abi 1 0)
+      # Recheck if pxr_DIR or its contents change between configurations.
+      unset(MUJOCO_USD_LINKS_ABI_${abi} CACHE)
+      check_cxx_source_compiles("
+        #ifndef _GLIBCXX_USE_CXX11_ABI
+        #define _GLIBCXX_USE_CXX11_ABI ${abi}
+        #endif
+        #include <string>
+        #include <pxr/usd/sdf/path.h>
+        static_assert(_GLIBCXX_USE_CXX11_ABI == ${abi});
+        int main() { pxr::SdfPath path(std::string(\"/World\")); }
+      " MUJOCO_USD_LINKS_ABI_${abi})
+      if(MUJOCO_USD_LINKS_ABI_${abi})
+        set(MUJOCO_USD_ABI ${abi} PARENT_SCOPE)
+        return()
+      endif()
+    endforeach()
+    message(FATAL_ERROR
+      "Cannot link SdfPath with either libstdc++ string ABI. Check pxr_DIR, "
+      "OpenUSD dependencies and any _GLIBCXX_USE_CXX11_ABI in CMAKE_CXX_FLAGS.")
+  endfunction()
+
+  mujoco_check_usd_abi()
+  # USD tests also link the root C++ test libraries, which must match USD.
+  unset(MUJOCO_USD_TEST_ABI_MATCHES CACHE)
+  check_cxx_source_compiles("
+    #include <string>
+    static_assert(_GLIBCXX_USE_CXX11_ABI == ${MUJOCO_USD_ABI}, \"ABI mismatch\");
+    int main() {}
+  " MUJOCO_USD_TEST_ABI_MATCHES)
+elseif(UNIX AND NOT APPLE)
+  set(MUJOCO_USD_ABI 0)
+  if(NOT CMAKE_CXX_FLAGS MATCHES "-stdlib=libc\\+\\+" AND CMAKE_CXX_FLAGS MATCHES "_GLIBCXX_USE_CXX11_ABI=0")
+    set(MUJOCO_USD_TEST_ABI_MATCHES TRUE)
+  endif()
+endif()
+
 if(WIN32)
   # Link pure-C++ USD libraries against CPython's version-independent
   # python3.lib forwarder (PEP 384) and suppress pyconfig.h's auto-linked
