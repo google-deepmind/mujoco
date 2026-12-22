@@ -307,6 +307,7 @@
     X   ( double,         poisson,       1      ) \
     X   ( double,         shear,         1      ) \
     X   ( double,         damping,       1      ) \
+    X   ( double,         viscosity,     1      ) \
     X   ( double,         thickness,     1      ) \
     XVEC( double,         stressyield,   2      ) \
     X   ( int,            elastic2d,     1      ) \
@@ -359,6 +360,7 @@
     X   ( mjsElement*,  element,      1 ) \
     X   ( mjString*,    content_type, 1 ) \
     X   ( mjString*,    file,         1 ) \
+    X   ( mjString*,    texture,      1 ) \
     XVEC( double,       size,         4 ) \
     X   ( int,          nrow,         1 ) \
     X   ( int,          ncol,         1 ) \
@@ -396,8 +398,19 @@
     X   ( mjtMark,        mark,         1  ) \
     XVEC( double,         rgb1,         3  ) \
     XVEC( double,         rgb2,         3  ) \
+    X   ( mjDoubleVec*,   colors,       1  ) \
+    X   ( mjDoubleVec*,   stops,        1  ) \
     XVEC( double,         markrgb,      3  ) \
     X   ( double,         random,       1  ) \
+    XVEC( double,         frequency,    2  ) \
+    X   ( int,            seed,         1  ) \
+    X   ( double,         warp,         1  ) \
+    XVEC( double,         clip,         2  ) \
+    X   ( double,         power,        1  ) \
+    X   ( int,            levels,       1  ) \
+    X   ( double,         softness,     1  ) \
+    X   ( mjtBool,        invert,       1  ) \
+    X   ( mjDoubleVec*,   params,       1  ) \
     X   ( int,            height,       1  ) \
     X   ( int,            width,        1  ) \
     X   ( int,            nchannel,     1  ) \

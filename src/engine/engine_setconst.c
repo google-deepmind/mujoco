@@ -530,7 +530,7 @@ static void setFixed(mjModel* m, mjData* d) {
   }
   m->flg_surfacevel = flg_surfacevel;
 
-  // compute flg_adhesion: whether any geom or pair has nonzero adhesion
+  // compute flg_adhesion: whether any geom, pair, or 0D flex has nonzero adhesion
   mjtBool flg_adhesion = 0;
   for (int i=0; i < m->ngeom; i++) {
     if (m->geom_adhesion[i]) {
@@ -540,6 +540,11 @@ static void setFixed(mjModel* m, mjData* d) {
   }
   for (int i=0; i < m->npair && !flg_adhesion; i++) {
     if (m->pair_adhesion[i]) {
+      flg_adhesion = 1;
+    }
+  }
+  for (int i=0; i < m->nflex && !flg_adhesion; i++) {
+    if (m->flex_dim[i] == 0 && m->flex_adhesion[i]) {
       flg_adhesion = 1;
     }
   }
@@ -1078,7 +1083,11 @@ static void setFlexContactWeights(mjModel* m, mjData* d) {
     mjtNum* vw = m->flexvert_weight0 + vadr;
     mjtNum* ew = m->flexelem_weight0 + eadr;
 
-    if (dim == 1) {
+    if (dim == 0) {
+      // 0D: uniform particle quadrature
+      mju_fill(vw, 1/(mjtNum)nvert, nvert);
+      mju_fill(ew, 1/(mjtNum)nelem, nelem);
+    } else if (dim == 1) {
       // 1D: arc-length quadrature
       mjtNum total = 0;
       for (int e=0; e < nelem; e++) {

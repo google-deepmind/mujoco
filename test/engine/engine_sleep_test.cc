@@ -17,10 +17,13 @@
 #include "src/engine/engine_sleep.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <string>
 #include <vector>
@@ -40,7 +43,6 @@ using ::std::string;
 using ::std::vector;
 using ::testing::ElementsAre;
 using ::testing::HasSubstr;
-using ::testing::IsNull;
 using ::testing::NotNull;
 
 using SleepTest = MujocoTest;
@@ -1093,6 +1095,484 @@ TEST_F(SleepTest, PassiveFlexSleepDiscrete) {
   EXPECT_EQ(df->ntree_awake, mf->ntree);
 }
 
+// Test that a metric-coupled elastic flex under integrator="discrete" wakes all
+// its dynamic trees as a unit when partially awake (via mj_wakePerturbed,
+// mj_wakeCollision, mj_wakeTendon, and mj_wakeEquality), never coupling awake
+// and sleeping DOFs.
+TEST_F(SleepTest, MetricFlexPartialSleepDiscrete) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" viscosity="5" sleep_tolerance="0.05">
+      <flag sleep="enable" gravity="disable" contact="disable"/>
+    </option>
+    <worldbody>
+      <flexcomp name="cloth" count="2 2 1" spacing=".05 .05 .05"
+                radius=".01" dim="2" mass=".2">
+        <elasticity young="1e3" poisson="0.2" damping="0.2" elastic2d="both"
+          thickness="0.01"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_EQ(m->ntree, 4);
+
+  for (mjtSolver solver : {mjSOL_CG, mjSOL_NEWTON}) {
+    m->opt.solver = solver;
+
+    // Reference step with all trees awake, perturbing a non-zero tree.
+    const int dof1 = m->tree_dofadr[1];
+    MjDataPtr d_ref = MakeData(m);
+    d_ref->qvel[dof1] = 0.5;
+    mj_step(m.get(), d_ref.get());
+
+    // Put all 4 trees into separate sleeping self-cycles, then perturb tree 1.
+    // Calling mj_kinematics isolates mj_wakePerturbed (including stale
+    // tree_awake == 0 on tree 1) before mj_wakeEquality runs.
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    for (int t = 0; t < m->ntree; t++) {
+      d->tree_asleep[t] = t;
+    }
+    mj_updateSleep(m.get(), d.get());
+    ASSERT_EQ(d->ntree_awake, 0);
+
+    d->qvel[dof1] = 0.5;
+    mj_kinematics(m.get(), d.get());
+    EXPECT_EQ(d->ntree_awake, m->ntree) << "solver " << solver;
+
+    // Re-sleep all 4 trees, perturb tree 1, and step to check qacc parity.
+    for (int t = 0; t < m->ntree; t++) {
+      d->tree_asleep[t] = t;
+    }
+    mj_updateSleep(m.get(), d.get());
+    ASSERT_EQ(d->ntree_awake, 0);
+    d->qvel[dof1] = 0.5;
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->ntree_awake, m->ntree) << "solver " << solver;
+    for (int i = 0; i < m->nv; i++) {
+      EXPECT_NEAR(d->qacc[i], d_ref->qacc[i], MjTol(1e-10, 1e-3))
+          << "solver " << solver << " dof " << i;
+    }
+
+    // All vertex trees settle and fall asleep together as one island.
+    for (int step = 0; step < 500; step++) {
+      mj_step(m.get(), d.get());
+      if (d->ntree_awake == 0) {
+        break;
+      }
+    }
+    EXPECT_EQ(d->ntree_awake, 0) << "solver " << solver;
+    for (int t = 0; t < m->ntree; t++) {
+      EXPECT_EQ(mj_sleepCycle(d->tree_asleep, m->ntree, t), 0)
+          << "solver " << solver << " tree " << t;
+    }
+  }
+
+  // Verify collision-triggered partial wake: striker touches vertex 0 while a
+  // static floor touches all vertices, so mj_wakeCollision must wake trees 1..3
+  // before the second mj_collision or floor contacts on trees 1..3 are dropped.
+  static constexpr char col_xml[] = R"(
+  <mujoco>
+    <option integrator="discrete">
+      <flag sleep="enable" gravity="disable"/>
+    </option>
+    <worldbody>
+      <geom name="floor" type="plane" pos="0 0 -.008" size="1 1 .1"/>
+      <flexcomp name="cloth" count="2 2 1" spacing=".05 .05 .05"
+                radius=".01" dim="2" mass=".2">
+        <elasticity young="1e3" poisson="0.2" damping="0.2" elastic2d="both"
+          thickness="0.01"/>
+      </flexcomp>
+      <body name="striker" pos="-.04 -.025 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".02" mass=".05"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr mc = LoadModelFromString(col_xml, error, sizeof(error));
+  ASSERT_THAT(mc.get(), NotNull()) << error;
+  ASSERT_EQ(mc->neq, 0);
+  ASSERT_EQ(mc->ntree, 5);
+  for (mjtSolver solver : {mjSOL_CG, mjSOL_NEWTON}) {
+    mc->opt.solver = solver;
+
+    MjDataPtr dc_ref = MakeData(mc);
+    mj_step(mc.get(), dc_ref.get());
+    ASSERT_GT(dc_ref->ncon, 0);
+
+    MjDataPtr dc = MakeData(mc);
+    mj_forward(mc.get(), dc.get());
+    // Put all 4 flex vertex trees into separate sleeping self-cycles; striker
+    // (tree 4) starts awake and overlapping vertex 0.
+    for (int t = 0; t < 4; t++) {
+      dc->tree_asleep[t] = t;
+    }
+    mj_updateSleep(mc.get(), dc.get());
+    ASSERT_EQ(dc->ntree_awake, 1);
+
+    mj_step(mc.get(), dc.get());
+    EXPECT_EQ(dc->ntree_awake, mc->ntree) << "solver " << solver;
+    ASSERT_GT(dc->ncon, 0);
+    EXPECT_EQ(dc->ncon, dc_ref->ncon) << "solver " << solver;
+    for (int i = 0; i < mc->nv; i++) {
+      EXPECT_NEAR(dc->qacc[i], dc_ref->qacc[i], MjTol(1e-10, 1e-3))
+          << "solver " << solver << " dof " << i;
+    }
+  }
+}
+
+// Test reverse-order multi-flex fixed-point waking, unrelated sleeping flex
+// isolation, tendon-triggered partial wake, and shared non-metric flex
+// equality waking under integrator="discrete".
+TEST_F(SleepTest, MetricFlexChainTendonAndEqualityDiscrete) {
+  // f0={b0,b1,b2} and f1={b1,b3,b4} are chained metric flexes; f2={b5,b6,b7}
+  // is an unrelated sleeping metric flex; tendon couples awake puller (b8) to
+  // b3 via frictionloss (zero stiffness/damping so it is allowed to sleep).
+  static constexpr char chain_xml[] = R"(
+  <mujoco>
+    <option integrator="discrete">
+      <flag sleep="enable" gravity="disable"/>
+    </option>
+    <worldbody>
+      <body name="b0" pos="-.05 .05 0">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="b1">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="b2" pos="-.05 -.05 0">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="b3" pos=".05 .05 0">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+        <site name="s3"/>
+      </body>
+      <body name="b4" pos=".05 -.05 0">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="b5" pos="1 .05 0">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="b6" pos="1.05 0 0">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="b7" pos="1 -.05 0">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="puller" pos=".15 .05 0">
+        <joint type="slide" axis="1 0 0"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+        <site name="sp"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="f0" dim="2" radius=".01" body="b0 b1 b2"
+            vertex="0 0 0  0 0 0  0 0 0" element="0 1 2">
+        <elasticity young="1e3" poisson="0.2" damping="0.2" elastic2d="both"
+                    thickness="0.01"/>
+      </flex>
+      <flex name="f1" dim="2" radius=".01" body="b1 b3 b4"
+            vertex="0 0 0  0 0 0  0 0 0" element="0 1 2">
+        <elasticity young="1e3" poisson="0.2" damping="0.2" elastic2d="both"
+                    thickness="0.01"/>
+      </flex>
+      <flex name="f2" dim="2" radius=".01" body="b5 b6 b7"
+            vertex="0 0 0  0 0 0  0 0 0" element="0 1 2">
+        <elasticity young="1e3" poisson="0.2" damping="0.2" elastic2d="both"
+                    thickness="0.01"/>
+      </flex>
+    </deformable>
+    <tendon>
+      <spatial name="ten" frictionloss="1">
+        <site site="s3"/><site site="sp"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(chain_xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_EQ(m->ntree, 9);
+  ASSERT_EQ(m->nflex, 3);
+
+  // Subtest 1: reverse-order wake via mj_wakePerturbed (perturbing b3 in f1
+  // wakes f1 including shared b1 on pass 1, then f0 on pass 2; f2 and puller
+  // remain asleep).
+  {
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    for (int t = 0; t < m->ntree; t++) {
+      d->tree_asleep[t] = t;
+    }
+    mj_updateSleep(m.get(), d.get());
+    ASSERT_EQ(d->ntree_awake, 0);
+
+    d->qvel[m->tree_dofadr[3]] = 0.5;
+    mj_kinematics(m.get(), d.get());
+    for (int t = 0; t < 5; t++) {
+      EXPECT_EQ(d->tree_awake[t], 1) << "tree " << t;
+    }
+    for (int t = 5; t < 9; t++) {
+      EXPECT_EQ(d->tree_awake[t], 0) << "tree " << t;
+    }
+  }
+
+  // Subtest 2: tendon-triggered partial wake via mj_fwdKinematics (awake puller
+  // wakes b3 via frictionloss tendon -> mj_wakeTendon wakes f1 and f0 before
+  // mj_collision; unrelated f2 remains asleep).
+  {
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    for (int t = 0; t < 8; t++) {
+      d->tree_asleep[t] = t;
+    }
+    mj_updateSleep(m.get(), d.get());
+    ASSERT_EQ(d->ntree_awake, 1);
+
+    mj_fwdKinematics(m.get(), d.get());
+    for (int t = 0; t < 5; t++) {
+      EXPECT_EQ(d->tree_awake[t], 1) << "tree " << t;
+    }
+    for (int t = 5; t < 8; t++) {
+      EXPECT_EQ(d->tree_awake[t], 0) << "tree " << t;
+    }
+    EXPECT_EQ(d->tree_awake[8], 1);
+
+    // Full step succeeds with no sleeping-contact error and leaves f2 asleep.
+    mj_step(m.get(), d.get());
+    for (int t = 5; t < 8; t++) {
+      EXPECT_EQ(d->tree_awake[t], 0) << "tree " << t;
+    }
+  }
+
+  // Subtest 3: non-metric flex equality (f_eq={b0,b1,b2}) sharing b1 with a
+  // metric flex (f_met={b1,b3,b4}) woken by a connect equality on b3.
+  static constexpr char eq_xml[] = R"(
+  <mujoco>
+    <option integrator="discrete">
+      <flag sleep="enable" gravity="disable" contact="disable"/>
+    </option>
+    <worldbody>
+      <body name="b0" pos="-.05 .05 0">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="b1">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="b2" pos="-.05 -.05 0">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="b3" pos=".05 .05 0">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="b4" pos=".05 -.05 0">
+        <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
+        <joint type="slide"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="driver" pos=".05 .05 0">
+        <joint type="slide" axis="1 0 0"/>
+        <inertial pos="0 0 0" mass=".05" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="f_eq" dim="2" radius=".01" body="b0 b1 b2"
+            vertex="0 0 0  0 0 0  0 0 0" element="0 1 2"/>
+      <flex name="f_met" dim="2" radius=".01" body="b1 b3 b4"
+            vertex="0 0 0  0 0 0  0 0 0" element="0 1 2">
+        <elasticity young="1e3" poisson="0.2" damping="0.2" elastic2d="both"
+                    thickness="0.01"/>
+      </flex>
+    </deformable>
+    <equality>
+      <flex flex="f_eq"/>
+      <connect body1="driver" body2="b3" anchor="0 0 0"/>
+    </equality>
+  </mujoco>
+  )";
+  MjModelPtr meq = LoadModelFromString(eq_xml, error, sizeof(error));
+  ASSERT_THAT(meq.get(), NotNull()) << error;
+  ASSERT_EQ(meq->ntree, 6);
+  MjDataPtr deq = MakeData(meq);
+  mj_forward(meq.get(), deq.get());
+  for (int t = 0; t < 5; t++) {
+    deq->tree_asleep[t] = t;
+  }
+  mj_updateSleep(meq.get(), deq.get());
+  ASSERT_EQ(deq->ntree_awake, 1);
+
+  mj_step(meq.get(), deq.get());
+  EXPECT_EQ(deq->ntree_awake, meq->ntree);
+}
+
+// Test that a dim="0" viscous flex under integrator="discrete" wakes all its
+// dynamic trees as a unit when partially awake (both via mj_wakePerturbed and
+// via mj_wakeCollision), never coupling awake and sleeping DOFs.
+TEST_F(SleepTest, Dim0ViscousFlexMixedSleepDiscrete) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" sleep_tolerance="0.05">
+      <flag sleep="enable" gravity="disable"/>
+    </option>
+    <worldbody>
+      <body name="p0" pos="0 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="p1" pos="0.02 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="p2" pos="0 0.02 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="visc" dim="0" radius="0.01" body="world p0 p1 p2"
+            vertex="0.01 0.01 0  0 0 0  0.02 0 0  0 0.02 0" element="0 1 2 3"/>
+    </deformable>
+  </mujoco>
+  )";
+  char error[1024];
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error, sizeof(error));
+  ASSERT_THAT(spec, NotNull()) << error;
+  mjsFlex* flex = mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "visc"));
+  ASSERT_THAT(flex, NotNull());
+  flex->viscosity = 10;
+  MjModelPtr m(mj_compile(spec, nullptr));
+  mj_deleteSpec(spec);
+  ASSERT_THAT(m.get(), NotNull());
+
+  for (mjtSolver solver : {mjSOL_CG, mjSOL_NEWTON}) {
+    m->opt.solver = solver;
+
+    // Reference step with all trees awake.
+    MjDataPtr d_ref = MakeData(m);
+    d_ref->qvel[0] = 0.5;
+    mj_step(m.get(), d_ref.get());
+
+    // Force p1 and p2 into sleeping self-cycles while p0 is awake and moving.
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    d->tree_asleep[1] = 1;
+    d->tree_asleep[2] = 2;
+    mj_updateSleep(m.get(), d.get());
+    ASSERT_EQ(d->ntree_awake, 1);
+
+    d->qvel[0] = 0.5;
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->ntree_awake, m->ntree) << "solver " << solver;
+    for (int i = 0; i < m->nv; i++) {
+      EXPECT_NEAR(d->qacc[i], d_ref->qacc[i], MjTol(1e-10, 1e-3))
+          << "solver " << solver << " dof " << i;
+      EXPECT_NEAR(d->qfrc_damper[i], d_ref->qfrc_damper[i], MjTol(1e-10, 1e-3))
+          << "solver " << solver << " dof " << i;
+    }
+
+    // All three particles settle and fall asleep together as one island.
+    for (int step = 0; step < 500; step++) {
+      mj_step(m.get(), d.get());
+      if (d->ntree_awake == 0) {
+        break;
+      }
+    }
+    EXPECT_EQ(d->ntree_awake, 0) << "solver " << solver;
+  }
+
+  // Also test collision-triggered partial wake (separate sleeping cycles woken
+  // via mj_wakeCollision -> mj_wakeEquality).
+  static constexpr char col_xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" sleep_tolerance="0.05">
+      <flag sleep="enable" gravity="disable"/>
+    </option>
+    <worldbody>
+      <body name="p0" pos="0 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="p1" pos="0.02 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+      </body>
+      <body name="striker" pos="-0.025 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom type="sphere" size="0.016" mass="0.05"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="visc" dim="0" radius="0.01" body="p0 p1"
+            vertex="0 0 0  0.02 0 0" element="0 1"/>
+    </deformable>
+  </mujoco>
+  )";
+  mjSpec* spec_c = mj_parseXMLString(col_xml, nullptr, error, sizeof(error));
+  ASSERT_THAT(spec_c, NotNull()) << error;
+  mjsFlex* flex_c = mjs_asFlex(mjs_findElement(spec_c, mjOBJ_FLEX, "visc"));
+  ASSERT_THAT(flex_c, NotNull());
+  flex_c->viscosity = 10;
+  MjModelPtr mc(mj_compile(spec_c, nullptr));
+  mj_deleteSpec(spec_c);
+  ASSERT_THAT(mc.get(), NotNull());
+  for (mjtSolver solver : {mjSOL_CG, mjSOL_NEWTON}) {
+    mc->opt.solver = solver;
+    MjDataPtr dc = MakeData(mc);
+    mj_forward(mc.get(), dc.get());
+    // Put p0 and p1 into separate sleeping cycles; striker starts awake and
+    // overlapping p0 so mj_wakeCollision wakes only p0's cycle.
+    dc->tree_asleep[0] = 0;
+    dc->tree_asleep[1] = 1;
+    mj_updateSleep(mc.get(), dc.get());
+    ASSERT_EQ(dc->ntree_awake, 1);
+
+    mj_step(mc.get(), dc.get());
+    EXPECT_EQ(dc->ntree_awake, mc->ntree) << "solver " << solver;
+    for (int i = 0; i < mc->nv; i++) {
+      EXPECT_TRUE(std::isfinite(dc->qacc[i]))
+          << "solver " << solver << " dof " << i;
+    }
+  }
+}
+
 // Test that a sleeping flex touching a non-world static body doesn't crash.
 TEST_F(SleepTest, FlexStaticContact) {
   const std::string xml_path =
@@ -2010,6 +2490,1183 @@ TEST_F(SleepTest, CapstanThreeTreeSleepPolicy) {
   std::snprintf(xml, sizeof(xml), kXmlFmt, "Euler", R"(sleep="allowed")");
   EXPECT_EQ(LoadModelFromString(xml, error, sizeof(error)).get(), nullptr);
   EXPECT_THAT(error, testing::HasSubstr("spans more than 2 trees"));
+}
+
+// trackcom and targetbodycom cameras and lights on or targeting static bodies
+// (including worldbody) update and report accurate sleep states when their
+// dynamic or mocap descendants move.
+TEST_F(SleepTest, CamLightStaticSubtree) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <site name="ref" pos="0 0 1"/>
+      <light name="world_trackcom" pos="0 0 3" mode="trackcom"/>
+      <camera name="world_trackcom" pos="0 -3 2" mode="trackcom"/>
+      <light name="world_tgt_base" pos="0 -4 3" mode="targetbodycom"
+        target="base"/>
+      <camera name="world_tgt_world" pos="0 -5 2" mode="targetbodycom"
+        target="world"/>
+      <light name="world_tgt_mover" pos="1 -3 2" mode="targetbody"
+        target="mover"/>
+      <camera name="world_fixed" pos="2 0 1"/>
+      <body name="pedestal" pos="-4 0 0">
+        <geom size=".1"/>
+        <light name="ped_trackcom" pos="0 0 2" mode="trackcom"/>
+        <camera name="ped_tgt_ped" pos="0 -2 1" mode="targetbodycom"
+          target="pedestal"/>
+      </body>
+      <body name="base" pos="1 0 0">
+        <geom size=".1"/>
+        <light name="base_trackcom" pos="0 0 2" mode="trackcom"/>
+        <camera name="base_trackcom" pos="0 -2 1" mode="trackcom"/>
+        <camera name="base_track" pos="0 -2 2" mode="track"/>
+        <body name="mover" sleep="init">
+          <joint type="slide" axis="1 0 0"/>
+          <geom size=".1" mass="1"/>
+        </body>
+      </body>
+      <body name="sleeper" pos="0 3 0" sleep="init">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".1" mass="1"/>
+        <light name="sleep_tgt_base" pos="0 -1 1" mode="targetbodycom"
+          target="base"/>
+        <camera name="sleep_tgt_base" pos="0 -1 2" mode="targetbodycom"
+          target="base"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <framepos name="cam_world_pos" objtype="camera" objname="world_trackcom"
+        reftype="site" refname="ref"/>
+      <framepos name="cam_base_pos" objtype="camera" objname="base_trackcom"
+        reftype="site" refname="ref"/>
+      <framezaxis name="cam_sleep_z" objtype="camera" objname="sleep_tgt_base"
+        reftype="site" refname="ref"/>
+    </sensor>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  MjDataPtr d_ref = MakeData(m);
+
+  auto id = [&](mjtObj type, const char* name) {
+    return mj_name2id(m.get(), type, name);
+  };
+  auto state = [&](mjtObj type, const char* name) {
+    return mj_sleepState(m.get(), d.get(), type, id(type, name));
+  };
+  auto check_matches_nosleep = [&]() {
+    mju_copy(d_ref->qpos, d->qpos, m->nq);
+    m->opt.enableflags &= ~mjENBL_SLEEP;
+    mj_forward(m.get(), d_ref.get());
+    m->opt.enableflags |= mjENBL_SLEEP;
+    for (int i = 0; i < 3 * m->nlight; i++) {
+      EXPECT_MJTNUM_EQ(d->light_xpos[i], d_ref->light_xpos[i]) << i;
+      EXPECT_MJTNUM_EQ(d->light_xdir[i], d_ref->light_xdir[i]) << i;
+    }
+    for (int i = 0; i < 3 * m->ncam; i++) {
+      EXPECT_MJTNUM_EQ(d->cam_xpos[i], d_ref->cam_xpos[i]) << i;
+    }
+    for (int i = 0; i < 9 * m->ncam; i++) {
+      EXPECT_MJTNUM_EQ(d->cam_xmat[i], d_ref->cam_xmat[i]) << i;
+    }
+    for (int i = 0; i < m->nsensordata; i++) {
+      EXPECT_MJTNUM_EQ(d->sensordata[i], d_ref->sensordata[i]) << i;
+    }
+  };
+
+  int l_world = id(mjOBJ_LIGHT, "world_trackcom");
+  int l_base = id(mjOBJ_LIGHT, "base_trackcom");
+  mjtNum init_world_x = d->light_xpos[3 * l_world];
+  mjtNum init_base_x = d->light_xpos[3 * l_base];
+
+  // both trees start asleep
+  ASSERT_EQ(d->ntree_awake, 0);
+  EXPECT_EQ(d->body_awake[0], mjS_STATIC);
+  EXPECT_EQ(d->body_awake[id(mjOBJ_BODY, "base")], mjS_STATIC);
+  for (const char* name : {"world_trackcom", "base_trackcom", "world_tgt_base",
+                           "world_tgt_mover", "sleep_tgt_base"}) {
+    EXPECT_EQ(state(mjOBJ_LIGHT, name), mjS_ASLEEP) << name;
+  }
+  for (const char* name : {"world_trackcom", "base_trackcom", "world_tgt_world",
+                           "sleep_tgt_base"}) {
+    EXPECT_EQ(state(mjOBJ_CAMERA, name), mjS_ASLEEP) << name;
+  }
+  EXPECT_EQ(state(mjOBJ_LIGHT, "ped_trackcom"), mjS_STATIC);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "ped_tgt_ped"), mjS_STATIC);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "world_fixed"), mjS_STATIC);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "base_track"), mjS_STATIC);
+  for (const char* name : {"cam_world_pos", "cam_base_pos", "cam_sleep_z"}) {
+    EXPECT_EQ(state(mjOBJ_SENSOR, name), mjS_ASLEEP) << name;
+  }
+
+  // wake mover only (nbody_awake < nbody): exercises sensorSleepState filtering
+  d->qpos[0] = 2.5;
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->tree_awake[0], 1);
+  ASSERT_EQ(d->tree_awake[1], 0);
+  ASSERT_LT(d->nbody_awake, m->nbody);
+  EXPECT_GT(d->light_xpos[3 * l_world], init_world_x);
+  EXPECT_GT(d->light_xpos[3 * l_base], init_base_x);
+  for (const char* name : {"world_trackcom", "base_trackcom", "world_tgt_base",
+                           "world_tgt_mover", "sleep_tgt_base"}) {
+    EXPECT_EQ(state(mjOBJ_LIGHT, name), mjS_AWAKE) << name;
+  }
+  for (const char* name : {"world_trackcom", "base_trackcom", "world_tgt_world",
+                           "sleep_tgt_base"}) {
+    EXPECT_EQ(state(mjOBJ_CAMERA, name), mjS_AWAKE) << name;
+  }
+  EXPECT_EQ(state(mjOBJ_LIGHT, "ped_trackcom"), mjS_STATIC);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "ped_tgt_ped"), mjS_STATIC);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "world_fixed"), mjS_STATIC);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "base_track"), mjS_STATIC);
+  for (const char* name : {"cam_world_pos", "cam_base_pos", "cam_sleep_z"}) {
+    EXPECT_EQ(state(mjOBJ_SENSOR, name), mjS_AWAKE) << name;
+  }
+  check_matches_nosleep();
+
+  // wake sleeper too (nbody_awake == nbody): mj_camlight still sleep-filters
+  d->qpos[1] = -1.5;
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->nbody_awake, m->nbody);
+  check_matches_nosleep();
+
+  // wake sleeper only: base's subtree stays asleep while world's is awake
+  mj_resetData(m.get(), d.get());
+  d->qpos[1] = -1.5;
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(state(mjOBJ_LIGHT, "world_trackcom"), mjS_AWAKE);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "world_trackcom"), mjS_AWAKE);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "world_tgt_world"), mjS_AWAKE);
+  EXPECT_EQ(state(mjOBJ_LIGHT, "sleep_tgt_base"), mjS_AWAKE);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "sleep_tgt_base"), mjS_AWAKE);
+  EXPECT_EQ(state(mjOBJ_LIGHT, "base_trackcom"), mjS_ASLEEP);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "base_trackcom"), mjS_ASLEEP);
+  EXPECT_EQ(state(mjOBJ_LIGHT, "world_tgt_base"), mjS_ASLEEP);
+  EXPECT_EQ(state(mjOBJ_LIGHT, "world_tgt_mover"), mjS_ASLEEP);
+  EXPECT_EQ(state(mjOBJ_SENSOR, "cam_world_pos"), mjS_AWAKE);
+  EXPECT_EQ(state(mjOBJ_SENSOR, "cam_base_pos"), mjS_ASLEEP);
+  EXPECT_EQ(state(mjOBJ_SENSOR, "cam_sleep_z"), mjS_AWAKE);
+  check_matches_nosleep();
+
+  // moving mocap body with all dynamic trees asleep updates world trackcom
+  static constexpr char kMocapXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <light name="top" pos="0 0 3" mode="trackcom"/>
+      <body mocap="true">
+        <geom size=".1" mass="1"/>
+      </body>
+      <body pos="2 0 0" sleep="init">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".1" mass="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr mm = LoadModelFromString(kMocapXml, error, sizeof(error));
+  ASSERT_THAT(mm.get(), NotNull()) << error;
+  MjDataPtr dm = MakeData(mm);
+  MjDataPtr dm_ref = MakeData(mm);
+  ASSERT_EQ(dm->ntree_awake, 0);
+  EXPECT_EQ(mj_sleepState(mm.get(), dm.get(), mjOBJ_LIGHT, 0), mjS_AWAKE);
+  dm->mocap_pos[0] = 3;
+  mj_forward(mm.get(), dm.get());
+  dm_ref->mocap_pos[0] = 3;
+  mm->opt.enableflags &= ~mjENBL_SLEEP;
+  mj_forward(mm.get(), dm_ref.get());
+  EXPECT_GT(dm->light_xpos[0], 0);
+  for (int i = 0; i < 3; i++) {
+    EXPECT_MJTNUM_EQ(dm->light_xpos[i], dm_ref->light_xpos[i]) << i;
+  }
+}
+
+TEST_F(SleepTest, FlexSkipPreservesSleepingState) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body name="awake_b" sleep="allowed">
+        <joint name="awake_j" type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <body name="sleep_b" pos="0 2 0" sleep="allowed">
+        <joint name="sleep_j" type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <body name="static_b" pos="0 4 0"/>
+      <flexcomp name="awake_f" type="grid" count="2 2 1" spacing=".1 .1 .1"
+                radius=".01" dim="2" mass=".2" pos="1 0 0" dof="full">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <edge equality="true"/>
+      </flexcomp>
+      <flexcomp name="sleep_f" type="grid" count="2 2 1" spacing=".1 .1 .1"
+                radius=".01" dim="2" mass=".2" pos="1 2 0" dof="full">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <edge equality="true"/>
+      </flexcomp>
+      <flexcomp name="static_f" type="grid" count="2 2 1" spacing=".1 .1 .1"
+                radius=".01" dim="2" mass=".2" pos="1 4 0" dof="full">
+        <pin id="0 1 2 3"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+      </flexcomp>
+    </worldbody>
+    <tendon>
+      <fixed name="awake_t">
+        <joint joint="awake_j" coef="1"/>
+      </fixed>
+      <fixed name="sleep_t">
+        <joint joint="sleep_j" coef="1"/>
+      </fixed>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  int fa = mj_name2id(m.get(), mjOBJ_FLEX, "awake_f");
+  int fs = mj_name2id(m.get(), mjOBJ_FLEX, "sleep_f");
+  int f0 = mj_name2id(m.get(), mjOBJ_FLEX, "static_f");
+  int ta = mj_name2id(m.get(), mjOBJ_TENDON, "awake_t");
+  int ts = mj_name2id(m.get(), mjOBJ_TENDON, "sleep_t");
+  int ba = mj_name2id(m.get(), mjOBJ_BODY, "awake_b");
+  int bs = mj_name2id(m.get(), mjOBJ_BODY, "sleep_b");
+  ASSERT_GE(fa, 0);
+  ASSERT_GE(fs, 0);
+  ASSERT_GE(f0, 0);
+
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // put sleep_f and sleep_b to sleep
+  d->tree_asleep[m->body_treeid[bs]] = m->body_treeid[bs];
+  for (int i = 0; i < m->flex_vertnum[fs]; i++) {
+    int t = m->body_treeid[m->flex_vertbodyid[m->flex_vertadr[fs] + i]];
+    if (t >= 0) d->tree_asleep[t] = t;
+  }
+  mj_updateSleep(m.get(), d.get());
+  ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, fa), mjS_AWAKE);
+  ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, fs), mjS_ASLEEP);
+  ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, f0), mjS_STATIC);
+
+  // perturb awake_b and one unpinned vertex of awake_f
+  int va_dyn = m->flex_vertadr[fa] + 1;
+  int ba_dyn = m->flex_vertbodyid[va_dyn];
+  d->qpos[m->jnt_qposadr[m->body_jntadr[ba]]] = 0.3;
+  d->qvel[m->body_dofadr[ba]] = 1.7;
+  d->qpos[m->jnt_qposadr[m->body_jntadr[ba_dyn]]] = 0.04;
+  d->qvel[m->body_dofadr[ba_dyn]] = -0.5;
+
+  // reference without sleep
+  MjDataPtr d_ref = MakeData(m);
+  mju_copy(d_ref->qpos, d->qpos, m->nq);
+  mju_copy(d_ref->qvel, d->qvel, m->nv);
+  m->opt.enableflags &= ~mjENBL_SLEEP;
+  mj_forward(m.get(), d_ref.get());
+  m->opt.enableflags |= mjENBL_SLEEP;
+
+  // sentinel sleeping flex outputs and NaN-poison sleeping flexedge_J
+  const mjtNum kSentinel = 123.5;
+  const mjtNum kNan = std::numeric_limits<mjtNum>::quiet_NaN();
+  d->flex_hessian_valid[fa] = 1;
+  d->flex_hessian_valid[fs] = 1;
+  d->flexvert_xpos[3 * (m->flex_vertadr[fs] + 1)] = kSentinel;
+  d->flexelem_aabb[6 * m->flex_elemadr[fs]] = kSentinel;
+  d->flexedge_length[m->flex_edgeadr[fs]] = kSentinel;
+  d->flexvert_xpos[3 * m->flex_vertadr[f0]] = kSentinel;
+  int es = m->flex_edgeadr[fs];
+  for (int e = 0; e < m->flex_edgenum[fs]; e++) {
+    int nnz = m->flexedge_J_rownnz[es + e];
+    int adr = m->flexedge_J_rowadr[es + e];
+    for (int k = 0; k < nnz; k++) d->flexedge_J[adr + k] = kNan;
+  }
+
+  mj_forward(m.get(), d.get());
+
+  // sleeping flex state preserved; NaN Jacobian did not pollute velocity
+  EXPECT_EQ(d->flex_hessian_valid[fa], 0);
+  EXPECT_EQ(d->flex_hessian_valid[fs], 1);
+  EXPECT_EQ(d->flexvert_xpos[3 * (m->flex_vertadr[fs] + 1)], kSentinel);
+  EXPECT_EQ(d->flexelem_aabb[6 * m->flex_elemadr[fs]], kSentinel);
+  EXPECT_EQ(d->flexedge_length[es], kSentinel);
+  bool saw_nan = false;
+  for (int e = 0; e < m->flex_edgenum[fs]; e++) {
+    EXPECT_EQ(d->flexedge_velocity[es + e], 0);
+    int adr = m->flexedge_J_rowadr[es + e];
+    for (int k = 0; k < m->flexedge_J_rownnz[es + e]; k++) {
+      EXPECT_TRUE(std::isnan(d->flexedge_J[adr + k]));
+      saw_nan = true;
+    }
+  }
+  EXPECT_TRUE(saw_nan);
+
+  // static flex still updated
+  EXPECT_EQ(d->flexvert_xpos[3 * m->flex_vertadr[f0]],
+            d_ref->flexvert_xpos[3 * m->flex_vertadr[f0]]);
+
+  // awake flex and tendons match no-sleep bit-exactly
+  for (int i = 0; i < 3 * m->flex_vertnum[fa]; i++) {
+    EXPECT_EQ(d->flexvert_xpos[3 * m->flex_vertadr[fa] + i],
+              d_ref->flexvert_xpos[3 * m->flex_vertadr[fa] + i]);
+  }
+  int ea = m->flex_edgeadr[fa];
+  for (int e = 0; e < m->flex_edgenum[fa]; e++) {
+    EXPECT_EQ(d->flexedge_length[ea + e], d_ref->flexedge_length[ea + e]);
+    EXPECT_EQ(d->flexedge_velocity[ea + e], d_ref->flexedge_velocity[ea + e]);
+  }
+  EXPECT_EQ(d->ten_velocity[ta], d_ref->ten_velocity[ta]);
+  EXPECT_EQ(d->ten_velocity[ts], 0);
+
+  // NaN-poison sleeping tendon Jacobian and call mj_fwdVelocity directly
+  for (int k = 0; k < m->ten_J_rownnz[ts]; k++) {
+    d->ten_J[m->ten_J_rowadr[ts] + k] = kNan;
+  }
+  mj_fwdVelocity(m.get(), d.get());
+  EXPECT_EQ(d->ten_velocity[ts], 0);
+
+  // waking sleep_f recomputes geometry and clears flex_hessian_valid
+  for (int i = 0; i < m->flex_vertnum[fs]; i++) {
+    int t = m->body_treeid[m->flex_vertbodyid[m->flex_vertadr[fs] + i]];
+    if (t >= 0) d->tree_asleep[t] = -(1 + mjMINAWAKE);
+  }
+  mj_updateSleep(m.get(), d.get());
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->flex_hessian_valid[fs], 0);
+  EXPECT_EQ(d->flexvert_xpos[3 * (m->flex_vertadr[fs] + 1)],
+            d_ref->flexvert_xpos[3 * (m->flex_vertadr[fs] + 1)]);
+}
+
+TEST_F(SleepTest, FlexSkipMocapAndResetData) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" gravity="0 0 0">
+      <flag sleep="enable" contact="disable"/>
+    </option>
+    <worldbody>
+      <body name="b0" pos="0 0 1"/>
+      <body name="b1" pos="0.3 0 1" sleep="allowed">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size="0.02"/>
+      </body>
+      <body name="m0" mocap="true" pos="0 1 0.5">
+        <body name="mc" pos="0 0 0.1"/>
+      </body>
+      <body name="d0" pos="0.2 1 0.6" sleep="allowed">
+        <joint type="slide" axis="0 1 0"/>
+        <geom size="0.02"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="dyn_f" dim="1" body="b0 b1"
+            vertex="0 0 0  0 0 0" element="0 1"/>
+      <flex name="mocap_f" dim="1" body="mc d0"
+            vertex="0 0 0  0 0 0" element="0 1"/>
+    </deformable>
+    <equality>
+      <flex flex="dyn_f"/>
+      <flex flex="mocap_f"/>
+    </equality>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_GT(m->nJfe, 0);
+  int fd = mj_name2id(m.get(), mjOBJ_FLEX, "dyn_f");
+  int fm = mj_name2id(m.get(), mjOBJ_FLEX, "mocap_f");
+  ASSERT_GE(fd, 0);
+  ASSERT_GE(fm, 0);
+
+  MjModelPtr m_ref = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m_ref.get(), NotNull()) << error;
+  m_ref->opt.enableflags &= ~mjENBL_SLEEP;
+
+  auto expect_flex_matches = [&](const mjData* d, const mjData* ref, int f) {
+    int vadr = 3 * m->flex_vertadr[f];
+    for (int i = 0; i < 3 * m->flex_vertnum[f]; i++) {
+      EXPECT_EQ(d->flexvert_xpos[vadr + i], ref->flexvert_xpos[vadr + i]);
+    }
+    int aadr = 6 * m->flex_elemadr[f];
+    for (int i = 0; i < 6 * m->flex_elemnum[f]; i++) {
+      EXPECT_EQ(d->flexelem_aabb[aadr + i], ref->flexelem_aabb[aadr + i]);
+    }
+    int eadr = m->flex_edgeadr[f];
+    for (int e = 0; e < m->flex_edgenum[f]; e++) {
+      EXPECT_EQ(d->flexedge_length[eadr + e], ref->flexedge_length[eadr + e]);
+      int jadr = m->flexedge_J_rowadr[eadr + e];
+      for (int k = 0; k < m->flexedge_J_rownnz[eadr + e]; k++) {
+        EXPECT_EQ(d->flexedge_J[jadr + k], ref->flexedge_J[jadr + k]);
+      }
+    }
+  };
+
+  // mj_resetData initializes non-mocap flex arrays before any mj_forward
+  // (d->mocap_pos is populated after the mj_kinematics block in resetData)
+  MjDataPtr d = MakeData(m);
+  MjDataPtr d_ref = MakeData(m_ref);
+  mj_forward(m_ref.get(), d_ref.get());
+  expect_flex_matches(d.get(), d_ref.get(), fd);
+
+  // manually sleep all trees before the first mj_forward and move mocap_pos
+  for (int t = 0; t < m->ntree; t++) d->tree_asleep[t] = t;
+  mj_updateSleep(m.get(), d.get());
+  ASSERT_EQ(d->ntree_awake, 0);
+  ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, fd), mjS_ASLEEP);
+  ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, fm), mjS_ASLEEP);
+
+  d->mocap_pos[0] = 0.4;
+  d->mocap_pos[1] = 1.25;
+  d->mocap_pos[2] = 0.7;
+  mju_copy(d_ref->mocap_pos, d->mocap_pos, 3 * m->nmocap);
+  mj_forward(m.get(), d.get());
+  mj_forward(m_ref.get(), d_ref.get());
+
+  expect_flex_matches(d.get(), d_ref.get(), fd);
+  expect_flex_matches(d.get(), d_ref.get(), fm);
+  for (int i = 0; i < 6 * m->nbvhdynamic; i++) {
+    EXPECT_EQ(d->bvh_aabb_dyn[i], d_ref->bvh_aabb_dyn[i]);
+  }
+}
+
+TEST_F(SleepTest, DiscreteMetricAllAsleepAndPartialWake) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" integrator="discrete" viscosity="1.5">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body name="hinge_b" pos="-2 0 0" sleep="allowed">
+        <joint name="hinge_j" stiffness="10" damping="2"/>
+        <geom size=".1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <body name="slider_b" pos="-2 2 0" sleep="allowed">
+        <joint name="slider_j" type="slide" axis="1 0 0"
+               stiffness="8" damping="1.5"/>
+        <geom size=".1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <flexcomp name="cloth" type="grid" count="2 2 1" spacing=".1 .1 .1"
+                radius=".01" dim="2" mass=".2" dof="full">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e3" poisson="0.2" damping="0.1"
+                    elastic2d="both" thickness="0.01"/>
+      </flexcomp>
+      <flexcomp name="solid" type="grid" count="2 2 2" spacing=".1 .1 .1"
+                radius=".01" dim="3" mass=".3" pos="1 0 0" dof="trilinear">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e3" poisson="0.2" damping="0.1"/>
+      </flexcomp>
+      <flexcomp name="rod" type="grid" count="3 1 1" spacing=".1 .1 .1"
+                radius=".005" dim="1" mass=".05" pos="2 0 0">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e4" damping="0.01" section="circle"/>
+      </flexcomp>
+    </worldbody>
+    <tendon>
+      <fixed name="t_slider" stiffness="5" damping="1">
+        <joint joint="slider_j" coef="1"/>
+      </fixed>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  int f_cloth = mj_name2id(m.get(), mjOBJ_FLEX, "cloth");
+  int f_solid = mj_name2id(m.get(), mjOBJ_FLEX, "solid");
+  int b_hinge = mj_name2id(m.get(), mjOBJ_BODY, "hinge_b");
+  int b_slider = mj_name2id(m.get(), mjOBJ_BODY, "slider_b");
+  int t_hinge = m->body_treeid[b_hinge];
+  int d_hinge = m->body_dofadr[b_hinge];
+  int d_slider = m->body_dofadr[b_slider];
+
+  auto flex_trees = [&](int f) {
+    vector<bool> mask(m->ntree, false);
+    const int* bid = m->flex_interp[f]
+                         ? (m->flex_nodebodyid + m->flex_nodeadr[f])
+                         : (m->flex_vertbodyid + m->flex_vertadr[f]);
+    int n = m->flex_interp[f] ? m->flex_nodenum[f] : m->flex_vertnum[f];
+    for (int i = 0; i < n; i++) {
+      int t = m->body_treeid[bid[i]];
+      if (t >= 0) mask[t] = true;
+    }
+    return mask;
+  };
+  vector<bool> cloth_trees = flex_trees(f_cloth);
+  vector<bool> solid_trees = flex_trees(f_solid);
+  const mjtNum kSentinel = 42.25;
+  int krot_adr = m->flex_stiffnessadr[f_solid];
+  ASSERT_GE(krot_adr, 0);
+
+  for (mjtSolver solver : {mjSOL_CG, mjSOL_NEWTON}) {
+    m->opt.solver = solver;
+
+    // 1. all asleep: mj_effBuild returns early with efm_active == 0
+    {
+      MjDataPtr d = MakeData(m);
+      mj_forward(m.get(), d.get());
+      for (int t = 0; t < m->ntree; t++) d->tree_asleep[t] = t;
+      mj_updateSleep(m.get(), d.get());
+      d->qH[m->M_rowadr[d_slider]] = kSentinel;
+      d->qacc_smooth[d_slider] = kSentinel;
+      d->flexelem_krot[krot_adr] = kSentinel;
+      mj_forward(m.get(), d.get());
+      EXPECT_EQ(d->ntree_awake, 0);
+      EXPECT_EQ(d->efm_active, 0);
+      EXPECT_EQ(d->nefmK, 0);
+      EXPECT_EQ(d->nisland, 0);
+      EXPECT_EQ(d->qH[m->M_rowadr[d_slider]], kSentinel);
+      EXPECT_EQ(d->qacc_smooth[d_slider], kSentinel);
+      EXPECT_EQ(d->flexelem_krot[krot_adr], kSentinel);
+    }
+
+    // 2. only hinge awake: all flexes skipped, nefmK == 0, within 1-2 ULPs
+    {
+      MjDataPtr d = MakeData(m);
+      mj_forward(m.get(), d.get());
+      for (int t = 0; t < m->ntree; t++) {
+        if (t != t_hinge) d->tree_asleep[t] = t;
+      }
+      mj_updateSleep(m.get(), d.get());
+      d->qpos[m->jnt_qposadr[m->body_jntadr[b_hinge]]] = 0.25;
+      d->qvel[d_hinge] = -0.8;
+      d->qH[m->M_rowadr[d_slider]] = kSentinel;
+      d->flexelem_krot[krot_adr] = kSentinel;
+      mj_forward(m.get(), d.get());
+
+      MjDataPtr d_ref = MakeData(m);
+      mju_copy(d_ref->qpos, d->qpos, m->nq);
+      mju_copy(d_ref->qvel, d->qvel, m->nv);
+      m->opt.enableflags &= ~mjENBL_SLEEP;
+      mj_forward(m.get(), d_ref.get());
+      m->opt.enableflags |= mjENBL_SLEEP;
+
+      EXPECT_GT(d->efm_active, 0);
+      EXPECT_EQ(d->nefmK, 0);
+      EXPECT_EQ(d->nisland, 0);
+      EXPECT_EQ(d->qH[m->M_rowadr[d_slider]], kSentinel);
+      EXPECT_EQ(d->flexelem_krot[krot_adr], kSentinel);
+      EXPECT_EQ(d->efm_ck[d_slider], 0);
+      // backbone shortcut uses mj_solveLD while d_ref runs PCG / Cholesky
+      EXPECT_NEAR(d->qacc_smooth[d_hinge], d_ref->qacc_smooth[d_hinge],
+                  MjTol(1e-12, 1e-4));
+      EXPECT_NEAR(d->qacc[d_hinge], d_ref->qacc[d_hinge], MjTol(1e-12, 1e-4));
+    }
+
+    // 3. cloth + hinge awake; solid + rod + slider asleep (exercises
+    // effShiftFlexCSR with a sleeping 1D rod and sleeping interp flex)
+    {
+      MjDataPtr d = MakeData(m);
+      mj_forward(m.get(), d.get());
+      for (int t = 0; t < m->ntree; t++) {
+        if (t != t_hinge && !cloth_trees[t]) d->tree_asleep[t] = t;
+      }
+      mj_updateSleep(m.get(), d.get());
+      int bc_dyn = m->flex_vertbodyid[m->flex_vertadr[f_cloth] + 1];
+      d->qpos[m->jnt_qposadr[m->body_jntadr[bc_dyn]]] = 0.03;
+      d->qvel[m->body_dofadr[bc_dyn]] = 0.4;
+      d->qpos[m->jnt_qposadr[m->body_jntadr[b_hinge]]] = -0.2;
+      d->qvel[d_hinge] = 0.6;
+      d->qH[m->M_rowadr[d_slider]] = kSentinel;
+      d->flexelem_krot[krot_adr] = kSentinel;
+      mj_forward(m.get(), d.get());
+
+      MjDataPtr d_ref = MakeData(m);
+      mju_copy(d_ref->qpos, d->qpos, m->nq);
+      mju_copy(d_ref->qvel, d->qvel, m->nv);
+      m->opt.enableflags &= ~mjENBL_SLEEP;
+      mj_forward(m.get(), d_ref.get());
+      m->opt.enableflags |= mjENBL_SLEEP;
+
+      EXPECT_GT(d->nefmK, 0);
+      EXPECT_EQ(d->qH[m->M_rowadr[d_slider]], kSentinel);
+      EXPECT_EQ(d->flexelem_krot[krot_adr], kSentinel);
+      EXPECT_EQ(d->efm_ck[d_slider], 0);
+      // sleeping rod lets effShiftFlexCSR stay on the CSR path (1-2 ULP vs
+      // d_ref's matrix-free fallback)
+      for (int i = 0; i < d->nv_awake; i++) {
+        int dof = d->dof_awake_ind[i];
+        EXPECT_NEAR(d->qacc_smooth[dof], d_ref->qacc_smooth[dof],
+                    MjTol(1e-13, 1e-5));
+        EXPECT_NEAR(d->qacc[dof], d_ref->qacc[dof], MjTol(1e-13, 1e-5));
+      }
+    }
+
+    // 4. solid awake; cloth + rod + hinge + slider asleep
+    {
+      MjDataPtr d = MakeData(m);
+      mj_forward(m.get(), d.get());
+      for (int t = 0; t < m->ntree; t++) {
+        if (!solid_trees[t]) d->tree_asleep[t] = t;
+      }
+      mj_updateSleep(m.get(), d.get());
+      int bs_dyn = m->flex_nodebodyid[m->flex_nodeadr[f_solid] + 1];
+      d->qpos[m->jnt_qposadr[m->body_jntadr[bs_dyn]]] = 0.02;
+      d->qvel[m->body_dofadr[bs_dyn]] = -0.3;
+      mj_forward(m.get(), d.get());
+
+      MjDataPtr d_ref = MakeData(m);
+      mju_copy(d_ref->qpos, d->qpos, m->nq);
+      mju_copy(d_ref->qvel, d->qvel, m->nv);
+      m->opt.enableflags &= ~mjENBL_SLEEP;
+      mj_forward(m.get(), d_ref.get());
+      m->opt.enableflags |= mjENBL_SLEEP;
+
+      EXPECT_GT(d->nefmK, 0);
+      // sleeping rod lets effShiftFlexCSR stay on the CSR path (1-2 ULP vs
+      // d_ref's matrix-free fallback)
+      for (int i = 0; i < d->nv_awake; i++) {
+        int dof = d->dof_awake_ind[i];
+        EXPECT_NEAR(d->qacc_smooth[dof], d_ref->qacc_smooth[dof],
+                    MjTol(1e-13, 1e-5));
+        EXPECT_NEAR(d->qacc[dof], d_ref->qacc[dof], MjTol(1e-13, 1e-5));
+      }
+    }
+  }
+}
+
+TEST_F(SleepTest, DiscreteMetricConstrainedAndSleepTransition) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" integrator="discrete" viscosity="1.5"
+      sleep_tolerance="1e-2">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="5 5 .1"/>
+      <body name="hinge_b" pos="-2 0 .5" sleep="allowed">
+        <joint name="hinge_j" stiffness="10" damping="2"/>
+        <geom size=".1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <body name="slider_b" pos="-2 2 .5" sleep="never">
+        <joint name="slider_j" type="slide" axis="1 0 0" stiffness="8"
+          damping="1.5" limited="true" range="-.02 .02"/>
+        <geom size=".1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <flexcomp name="cloth" type="grid" count="2 2 1" spacing=".1 .1 .1"
+        radius=".01" dim="2" mass=".2" pos="0 0 .02" dof="full">
+        <pin id="0"/>
+        <contact selfcollide="none"/>
+        <elasticity young="1e3" poisson="0.2" damping="0.1"
+          elastic2d="both" thickness="0.01"/>
+      </flexcomp>
+      <flexcomp name="rod" type="grid" count="3 1 1" spacing=".1 .1 .1"
+        radius=".005" dim="1" mass=".05" pos="2 0 .1">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e4" damping="0.01" section="circle"/>
+      </flexcomp>
+    </worldbody>
+    <tendon>
+      <fixed name="t_slider" stiffness="5" damping="1">
+        <joint joint="slider_j" coef="1"/>
+      </fixed>
+    </tendon>
+    <actuator>
+      <general name="a_slider" tendon="t_slider" biastype="affine"
+        gainprm="4" biasprm="0 -4 -1"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  int f_cloth = mj_name2id(m.get(), mjOBJ_FLEX, "cloth");
+  int f_rod = mj_name2id(m.get(), mjOBJ_FLEX, "rod");
+  int b_hinge = mj_name2id(m.get(), mjOBJ_BODY, "hinge_b");
+  int b_slider = mj_name2id(m.get(), mjOBJ_BODY, "slider_b");
+  int q_slider = m->jnt_qposadr[m->body_jntadr[b_slider]];
+  int d_slider = m->body_dofadr[b_slider];
+  int d_hinge = m->body_dofadr[b_hinge];
+  int bc_dyn = m->flex_vertbodyid[m->flex_vertadr[f_cloth] + 1];
+  int qc_z = m->jnt_qposadr[m->body_jntadr[bc_dyn] + 2];
+  int dc_z = m->body_dofadr[bc_dyn] + 2;
+
+  auto step_and_compare = [&](mjData* d, mjtNum tol, bool check_smooth) {
+    MjDataPtr d_ref = MakeData(m);
+    mju_copy(d_ref->qpos, d->qpos, m->nq);
+    mju_copy(d_ref->qvel, d->qvel, m->nv);
+    mju_copy(d_ref->qacc_warmstart, d->qacc_warmstart, m->nv);
+    mju_copy(d_ref->ctrl, d->ctrl, m->nu);
+    d_ref->time = d->time;
+    m->opt.enableflags &= ~mjENBL_SLEEP;
+    mj_forward(m.get(), d_ref.get());
+    m->opt.enableflags |= mjENBL_SLEEP;
+
+    mj_step(m.get(), d);
+    for (int i = 0; i < d->nv_awake; i++) {
+      int dof = d->dof_awake_ind[i];
+      if (check_smooth) {
+        EXPECT_NEAR(d->qacc_smooth[dof], d_ref->qacc_smooth[dof], tol) << dof;
+      }
+      EXPECT_NEAR(d->qacc[dof], d_ref->qacc[dof], tol) << dof;
+    }
+  };
+
+  for (mjtSolver solver : {mjSOL_CG, mjSOL_NEWTON}) {
+    SCOPED_TRACE(solver == mjSOL_CG ? "CG" : "NEWTON");
+    m->opt.solver = solver;
+    MjDataPtr d = MakeData(m);
+
+    // let hinge, cloth, and rod sleep naturally while slider stays awake
+    for (int i = 0; i < mjMINAWAKE + 3; i++) {
+      mj_step(m.get(), d.get());
+    }
+    ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_BODY, b_hinge), mjS_ASLEEP);
+    ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, f_cloth), mjS_ASLEEP);
+    ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, f_rod), mjS_ASLEEP);
+    ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_BODY, b_slider), mjS_AWAKE);
+    EXPECT_GT(d->efm_active, 0);
+    EXPECT_EQ(d->nefmK, 0);
+    EXPECT_GT(d->nefmT, 0);
+    EXPECT_GT(d->nefmA, 0);
+    EXPECT_EQ(d->nefc, 0);
+    ASSERT_THAT(d->efm_ck, NotNull());
+    EXPECT_EQ(d->efm_ck[d_hinge], 0);
+    if (solver == mjSOL_CG) {
+      ASSERT_EQ(d->nefmL, 1);
+      EXPECT_EQ(d->efm_L[0], -3);  // EFF_NOMF_TAG
+    }
+
+    // constrained slider with islands while all flexes remain asleep
+    // (mj_effSkipQaccSmooth skips qacc_smooth when all awake DOFs are
+    // constrained)
+    d->qpos[q_slider] = 0.03;
+    d->qvel[d_slider] = 0.5;
+    d->ctrl[0] = 0.5;
+    for (int step = 0; step < 3; step++) {
+      if (step > 0) {
+        EXPECT_NE(d->qacc_warmstart[d_slider], 0);
+      }
+      step_and_compare(d.get(), MjTol(2e-13, 1e-4), /*check_smooth=*/false);
+      EXPECT_GT(d->nefc, 0);
+      EXPECT_GT(d->nisland, 0);
+      EXPECT_EQ(d->nefmK, 0);
+      EXPECT_EQ(d->efm_ck[d_hinge], 0);
+    }
+
+    // wake cloth without contact while slider is constrained: an unconstrained
+    // flex island disables mj_effSkipQaccSmooth so warmstart() -> mj_effMulAdd
+    // and qacc_smooth both run with rod and hinge still asleep
+    d->qpos[qc_z] = 0.005;
+    d->qvel[dc_z] = 0.2;
+    d->qpos[q_slider] = 0.03;
+    d->ctrl[0] = 0.5;
+    EXPECT_NE(d->qacc_warmstart[d_slider], 0);
+    mjtNum cg_wake_tol = MjTol(6e-5, 6e-5);
+    mjtNum newt_tol = MjTol(1e-13, 1e-4);
+    step_and_compare(d.get(), solver == mjSOL_CG ? cg_wake_tol : newt_tol,
+                     /*check_smooth=*/true);
+    EXPECT_NE(d->qacc_smooth[dc_z], 0);
+    ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, f_cloth), mjS_AWAKE);
+    EXPECT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, f_rod), mjS_ASLEEP);
+    EXPECT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_BODY, b_hinge), mjS_ASLEEP);
+    EXPECT_GT(d->nefc, 0);
+    EXPECT_GT(d->nefmK, 0);
+    EXPECT_EQ(d->efm_ck[d_hinge], 0);
+
+    // push cloth into plane contact while rod and hinge stay asleep (two
+    // constrained islands; per-island CG with skip_smooth differs from
+    // monolithic d_ref at solver tolerance)
+    d->qpos[qc_z] = -0.015;
+    d->qvel[dc_z] = -0.2;
+    d->qpos[q_slider] = 0.03;
+    d->ctrl[0] = 0.5;
+    for (int step = 0; step < 3; step++) {
+      step_and_compare(d.get(), solver == mjSOL_CG ? cg_wake_tol : newt_tol,
+                       /*check_smooth=*/false);
+      EXPECT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, f_cloth),
+                mjS_AWAKE);
+      EXPECT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, f_rod), mjS_ASLEEP);
+      EXPECT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_BODY, b_hinge),
+                mjS_ASLEEP);
+      EXPECT_GT(d->nefmK, 0);
+      EXPECT_GT(d->nefc, 0);
+      if (step == 0) {
+        EXPECT_GE(d->nisland, 2);
+      }
+      EXPECT_EQ(d->efm_ck[d_hinge], 0);
+    }
+  }
+}
+
+TEST_F(SleepTest, DiscreteMetricMultiTreeActuatorSleep) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" integrator="discrete">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body name="awake_b" sleep="never">
+        <joint name="j_awake" type="slide" axis="1 0 0"/>
+        <geom size=".1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <body name="sleep_b" pos="1 0 0" sleep="allowed">
+        <joint name="j_sleep" type="slide" axis="1 0 0"/>
+        <geom size=".1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="t_pair">
+        <joint joint="j_awake" coef="1"/>
+        <joint joint="j_sleep" coef="1"/>
+      </fixed>
+    </tendon>
+    <actuator>
+      <general name="a_pair" tendon="t_pair" biastype="affine"
+        gainprm="4" biasprm="0 -4 -1"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  int b_awake = mj_name2id(m.get(), mjOBJ_BODY, "awake_b");
+  int b_sleep = mj_name2id(m.get(), mjOBJ_BODY, "sleep_b");
+  int t_sleep = m->body_treeid[b_sleep];
+  int d_awake = m->body_dofadr[b_awake];
+  int d_sleep = m->body_dofadr[b_sleep];
+  int qh_sleep = m->M_rowadr[d_sleep] + m->M_rownnz[d_sleep] - 1;
+  const mjtNum kSentinel = 42.25;
+
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  d->tree_asleep[t_sleep] = t_sleep;
+  mj_updateSleep(m.get(), d.get());
+  d->qvel[d_awake] = 0.5;
+  d->qH[qh_sleep] = kSentinel;
+  mj_forward(m.get(), d.get());
+
+  ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_BODY, b_awake), mjS_AWAKE);
+  ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_BODY, b_sleep), mjS_ASLEEP);
+  ASSERT_GT(d->efm_active, 0);
+  ASSERT_THAT(d->efm_ca, NotNull());
+  ASSERT_EQ(d->nefmA, 1);
+  mjtNum ca_awake = d->efm_ca[d_awake];
+  mjtNum ca_sleep = d->efm_ca[d_sleep];
+  ASSERT_NE(ca_sleep, 0);
+  EXPECT_EQ(d->qH[qh_sleep], kSentinel);
+
+  // skip calls re-run mj_effActuation without mj_effBuild
+  mj_forwardSkip(m.get(), d.get(), mjSTAGE_VEL, 0);
+  EXPECT_EQ(d->efm_ca[d_awake], ca_awake);
+  EXPECT_EQ(d->efm_ca[d_sleep], ca_sleep);
+  EXPECT_EQ(d->qH[qh_sleep], kSentinel);
+
+  mj_inverseSkip(m.get(), d.get(), mjSTAGE_VEL, 0);
+  EXPECT_EQ(d->efm_ca[d_sleep], ca_sleep);
+  EXPECT_EQ(d->qH[qh_sleep], kSentinel);
+
+  // repeated steps must not drift sleeping qH diagonals
+  mj_step(m.get(), d.get());
+  mj_step(m.get(), d.get());
+  EXPECT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_BODY, b_sleep), mjS_ASLEEP);
+  EXPECT_EQ(d->qH[qh_sleep], kSentinel);
+}
+
+TEST_F(SleepTest, WakeObjectsAndTransmissions) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.005" gravity="0 0 0" sleep_tolerance="0.01">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body name="b_static" pos="-2 0 0">
+        <geom type="sphere" size="0.05"/>
+        <site name="s_static"/>
+      </body>
+      <body name="b0" pos="0 0 0" sleep="init">
+        <joint name="j0" type="hinge"/>
+        <geom name="g0" type="sphere" size="0.05" mass="1"/>
+        <site name="s0"/>
+      </body>
+      <body name="b1" pos="1 0 0" sleep="init">
+        <joint name="j1" type="hinge"/>
+        <geom type="sphere" size="0.05" mass="1"/>
+        <site name="s1" pos="0.2 0 0"/>
+      </body>
+      <body name="b2" pos="3 0 0" sleep="init">
+        <joint name="j2" type="slide" axis="1 0 0"/>
+        <geom type="sphere" size="0.05" mass="1"/>
+        <site name="s2"/>
+      </body>
+      <body name="b3" pos="5 0 0" sleep="init">
+        <joint name="j3" type="ball"/>
+        <geom type="sphere" size="0.05" mass="1"/>
+      </body>
+      <body name="b4" pos="6 0 0" sleep="init">
+        <joint name="j4" type="hinge"/>
+        <geom type="sphere" size="0.05" mass="1"/>
+      </body>
+      <body name="b5" pos="7 0 0" sleep="init">
+        <joint name="j5" type="hinge"/>
+        <geom type="sphere" size="0.05" mass="1"/>
+      </body>
+      <body name="bf0" pos="0 2 0" sleep="init">
+        <joint type="slide" axis="1 0 0"/>
+        <geom type="sphere" size="0.02" mass="1"/>
+      </body>
+      <body name="bf1" pos="0.2 2 0" sleep="init">
+        <joint type="slide" axis="1 0 0"/>
+        <geom type="sphere" size="0.02" mass="1"/>
+      </body>
+      <body name="b_idle" pos="0 -2 0" sleep="init">
+        <joint type="hinge"/>
+        <geom type="sphere" size="0.05" mass="1"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="f0" dim="1" body="bf0 bf1" vertex="0 0 0 0 0 0"
+        element="0 1"/>
+    </deformable>
+    <tendon>
+      <fixed name="t1">
+        <joint joint="j0" coef="1"/>
+      </fixed>
+      <fixed name="t2">
+        <joint joint="j1" coef="1"/>
+        <joint joint="j2" coef="1"/>
+      </fixed>
+    </tendon>
+    <equality>
+      <flex flex="f0"/>
+      <joint name="eq_jnt" joint1="j4" joint2="j5" active="false"/>
+      <connect name="eq_site" site1="s0" site2="s1" active="false"/>
+    </equality>
+    <actuator>
+      <motor name="a_jnt" joint="j0"/>
+      <motor name="a_ten1" tendon="t1"/>
+      <motor name="a_ten2" tendon="t2"/>
+      <motor name="a_site" site="s1" refsite="s2" gear="1 0 0 0 0 0"/>
+      <motor name="a_crank" cranksite="s1" slidersite="s2" cranklength="2.0"/>
+      <adhesion name="a_body" body="b0" ctrlrange="0 1"/>
+      <orientation name="a_so3_jnt" joint="j3" kp="1" input="expmap"/>
+      <orientation name="a_so3_site" site="s1" refsite="s2" kp="1"
+        input="expmap"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  int t_idle = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "b_idle")];
+
+  auto expect_wakes = [&](int type, const char* name, int expected) {
+    mj_resetData(m.get(), d.get());
+    ASSERT_EQ(d->ntree_awake, 0);
+    int id = name ? mj_name2id(m.get(), type, name) : 0;
+    if (name) {
+      ASSERT_GE(id, 0) << name;
+    }
+    EXPECT_EQ(mj_wake(m.get(), d.get(), type, id), expected)
+        << "type=" << type << " name=" << (name ? name : "null");
+    EXPECT_EQ(mj_wake(m.get(), d.get(), type, id), 0);
+    EXPECT_EQ(d->ntree_awake, 0);  // deferred until position stage
+    mj_forward(m.get(), d.get());
+    EXPECT_EQ(d->ntree_awake, expected);
+    if (type != mjOBJ_MODEL) {
+      EXPECT_GE(d->tree_asleep[t_idle], 0);
+    }
+  };
+
+  expect_wakes(mjOBJ_BODY, "b_static", 0);
+  expect_wakes(mjOBJ_SITE, "s_static", 0);
+  expect_wakes(mjOBJ_BODY, "b0", 1);
+  expect_wakes(mjOBJ_XBODY, "b0", 1);
+  expect_wakes(mjOBJ_JOINT, "j0", 1);
+  expect_wakes(mjOBJ_DOF, nullptr, 1);
+  expect_wakes(mjOBJ_GEOM, "g0", 1);
+  expect_wakes(mjOBJ_SITE, "s0", 1);
+  expect_wakes(mjOBJ_TENDON, "t1", 1);
+  expect_wakes(mjOBJ_TENDON, "t2", 2);
+  expect_wakes(mjOBJ_FLEX, "f0", 2);
+  expect_wakes(mjOBJ_EQUALITY, "eq_jnt", 2);
+  expect_wakes(mjOBJ_EQUALITY, "eq_site", 2);
+  expect_wakes(mjOBJ_ACTUATOR, "a_jnt", 1);
+  expect_wakes(mjOBJ_ACTUATOR, "a_ten1", 1);
+  expect_wakes(mjOBJ_ACTUATOR, "a_ten2", 2);
+  expect_wakes(mjOBJ_ACTUATOR, "a_site", 2);
+  expect_wakes(mjOBJ_ACTUATOR, "a_crank", 2);
+  expect_wakes(mjOBJ_ACTUATOR, "a_body", 1);
+  expect_wakes(mjOBJ_ACTUATOR, "a_so3_jnt", 1);
+  expect_wakes(mjOBJ_ACTUATOR, "a_so3_site", 2);
+
+  // mjOBJ_MODEL wakes all trees and ignores id.
+  mj_resetData(m.get(), d.get());
+  EXPECT_EQ(mj_wake(m.get(), d.get(), mjOBJ_MODEL, -42), m->ntree);
+  EXPECT_EQ(mj_wake(m.get(), d.get(), mjOBJ_MODEL, 99), 0);
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->ntree_awake, m->ntree);
+}
+
+TEST_F(SleepTest, WakeIslandCountdownStepSplitAndErrors) {
+  static constexpr char kStackXml[] = R"(
+  <mujoco>
+    <option timestep="0.005" gravity="0 0 -9.81" sleep_tolerance="0.05">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="5 5 0.1"/>
+      <body name="b0" pos="0 0 0.1" sleep="allowed">
+        <freejoint/>
+        <geom type="box" size="0.1 0.1 0.1" mass="1"/>
+      </body>
+      <body name="b1" pos="0 0 0.3" sleep="allowed">
+        <freejoint/>
+        <geom type="box" size="0.1 0.1 0.1" mass="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr ms = LoadModelFromString(kStackXml, error, sizeof(error));
+  ASSERT_THAT(ms.get(), NotNull()) << error;
+  MjDataPtr ds = MakeData(ms);
+  for (int i = 0; i < 2000 && ds->ntree_awake > 0; ++i) {
+    mj_step(ms.get(), ds.get());
+  }
+  ASSERT_EQ(ds->ntree_awake, 0);
+  int b0 = mj_name2id(ms.get(), mjOBJ_BODY, "b0");
+  int b1 = mj_name2id(ms.get(), mjOBJ_BODY, "b1");
+  int t0 = ms->body_treeid[b0];
+  int t1 = ms->body_treeid[b1];
+  ASSERT_EQ(ds->tree_asleep[t0], t1);
+  ASSERT_EQ(ds->tree_asleep[t1], t0);
+
+  // Waking one tree in a 2-tree sleeping island schedules both once, and
+  // mjOBJ_MODEL visits the cycle once and frees its stack marker on error.
+  MjDataPtr ds2 = MakeData(ms);
+  mj_copyData(ds2.get(), ms.get(), ds.get());
+  EXPECT_EQ(mj_wake(ms.get(), ds.get(), mjOBJ_BODY, b0), 2);
+  EXPECT_EQ(mj_wake(ms.get(), ds.get(), mjOBJ_BODY, b1), 0);
+  mj_forward(ms.get(), ds.get());
+  EXPECT_EQ(ds->ntree_awake, 2);
+
+  EXPECT_EQ(mj_wake(ms.get(), ds2.get(), mjOBJ_MODEL, 0), 2);
+  EXPECT_EQ(mj_wake(ms.get(), ds2.get(), mjOBJ_MODEL, 0), 0);
+  ds2->qvel[ms->tree_dofadr[t0]] = 0;
+  ds2->qvel[ms->tree_dofadr[t1]] = -(mjtNum)0.0;
+  EXPECT_EQ(mj_wake(ms.get(), ds2.get(), mjOBJ_MODEL, 0), 0);
+  size_t pstack0 = ds2->pstack;
+  ds2->tree_asleep[t0] = t1;
+  ds2->tree_asleep[t1] = t1;
+  EXPECT_THAT(MjuErrorMessageFrom(mj_wake)(ms.get(), ds2.get(), mjOBJ_MODEL, 0),
+              HasSubstr("invalid sleep state cycle"));
+  EXPECT_EQ(ds2->pstack, pstack0);
+
+  // Countdown reset, mj_step1/mj_step2 survival, nonzero qvel, sleep off, and
+  // errors.
+  static constexpr char kPairXml[] = R"(
+  <mujoco>
+    <option timestep="0.005" gravity="0 0 0" sleep_tolerance="0.01">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body name="p0" sleep="init">
+        <joint name="jp0" type="hinge"/>
+        <geom type="sphere" size="0.05" mass="1"/>
+      </body>
+      <body name="p1" pos="1 0 0" sleep="allowed">
+        <joint name="jp1" type="hinge"/>
+        <geom type="sphere" size="0.05" mass="1"/>
+      </body>
+      <body name="n0" pos="2 0 0">
+        <joint name="jn0"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body name="n1" pos="3 0 0">
+        <joint name="jn1"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body name="n2" pos="4 0 0">
+        <joint name="jn2"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="t3">
+        <joint joint="jn0" coef="1"/>
+        <joint joint="jn1" coef="1"/>
+        <joint joint="jn2" coef="1"/>
+      </fixed>
+    </tendon>
+  </mujoco>
+  )";
+  MjModelPtr m = LoadModelFromString(kPairXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  int p0 = mj_name2id(m.get(), mjOBJ_BODY, "p0");
+  int p1 = mj_name2id(m.get(), mjOBJ_BODY, "p1");
+  int tp0 = m->body_treeid[p0];
+  int tp1 = m->body_treeid[p1];
+  ASSERT_GE(d->tree_asleep[tp0], 0);
+  ASSERT_LT(d->tree_asleep[tp1], 0);
+
+  // >2-tree tendon cannot sleep: no-op.
+  EXPECT_EQ(mj_wake(m.get(), d.get(), mjOBJ_TENDON, 0), 0);
+
+  // Already-awake countdown reset keeps p1 awake across a step.
+  d->tree_asleep[tp1] = -2;
+  EXPECT_EQ(mj_wake(m.get(), d.get(), mjOBJ_BODY, p1), 0);
+  EXPECT_EQ(d->tree_asleep[tp1], -(1 + mjMINAWAKE));
+  mj_step(m.get(), d.get());
+  EXPECT_LT(d->tree_asleep[tp1], 0);
+
+  // Calling mj_wake between mj_step1 and mj_step2 keeps tree_awake consistent
+  // and survives mj_updateSleep when p1 falls asleep during mj_step2.
+  d->tree_asleep[tp1] = -2;
+  mj_step1(m.get(), d.get());
+  EXPECT_EQ(mj_wake(m.get(), d.get(), mjOBJ_BODY, p0), 1);
+  EXPECT_EQ(d->tree_awake[tp0], 0);
+  mj_step2(m.get(), d.get());
+  EXPECT_GE(d->tree_asleep[tp1], 0);
+  EXPECT_EQ(d->tree_awake[tp0], 0);
+  mj_step1(m.get(), d.get());
+  EXPECT_LT(d->tree_asleep[tp0], 0);
+  EXPECT_GE(d->tree_asleep[tp1], 0);
+
+  // Nonzero qvel is not overwritten with -0.0.
+  int dof1 = m->tree_dofadr[tp1];
+  d->qvel[dof1] = 0.25;
+  EXPECT_EQ(mj_wake(m.get(), d.get(), mjOBJ_BODY, p1), 0);
+  EXPECT_EQ(d->qvel[dof1], 0.25);
+
+  // Sleep disabled: no-op and leaves qvel positive zero; invalid args still
+  // error.
+  mj_resetData(m.get(), d.get());
+  m->opt.enableflags &= ~mjENBL_SLEEP;
+  int dof0 = m->tree_dofadr[tp0];
+  EXPECT_EQ(mj_wake(m.get(), d.get(), mjOBJ_BODY, p0), 0);
+  EXPECT_FALSE(std::signbit(d->qvel[dof0]));
+
+  auto wake_err = MjuErrorMessageFrom(mj_wake);
+  EXPECT_THAT(wake_err(m.get(), d.get(), mjOBJ_CAMERA, 0),
+              HasSubstr("unsupported object type 'camera'"));
+  EXPECT_THAT(wake_err(m.get(), d.get(), mjOBJ_UNKNOWN, 0),
+              HasSubstr("unsupported object type 0"));
+  EXPECT_THAT(wake_err(m.get(), d.get(), 999, 0),
+              HasSubstr("unsupported object type 999"));
+  EXPECT_THAT(wake_err(m.get(), d.get(), mjOBJ_BODY, -1),
+              HasSubstr("invalid body id -1"));
+  EXPECT_THAT(wake_err(m.get(), d.get(), mjOBJ_BODY, m->nbody),
+              HasSubstr("invalid body id 6"));
+  EXPECT_THAT(wake_err(m.get(), d.get(), mjOBJ_ACTUATOR, 0),
+              HasSubstr("invalid actuator id 0"));
 }
 
 }  // namespace

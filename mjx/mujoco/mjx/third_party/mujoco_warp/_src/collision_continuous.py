@@ -37,6 +37,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.math import safe_div
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import Data
 from mujoco.mjx.third_party.mujoco_warp._src.types import DisableBit
+from mujoco.mjx.third_party.mujoco_warp._src.types import EnableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
 from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType
@@ -85,37 +86,95 @@ def _geom_supported(
 
 
 @wp.func
+def ipc_flex_active(
+  # Model:
+  opt_enableflags: int,
+  flex_ipc: wp.array[bool],
+  flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_bvhadr: wp.array[int],
+  # In:
+  f: int,
+) -> bool:
+  """Returns True if flex f is handled by IPC (2D direct/trilinear or 3D trilinear w/ shell+BVH)."""
+  if not (bool(opt_enableflags & int(EnableBit.IPC)) or flex_ipc[f]):
+    return False
+  dim = flex_dim[f]
+  interp = flex_interp[f]
+  if dim == 2:
+    return interp == 0 or interp == 1
+  if dim == 3:
+    return interp == 1 and flex_shellnum[f] > 0 and flex_bvhadr[f] >= 0
+  return False
+
+
+@wp.func
 def ipc_owns_flex_flex(
   # Model:
+  opt_enableflags: int,
+  flex_ipc: wp.array[bool],
   flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_bvhadr: wp.array[int],
   # In:
   f1: int,
   f2: int,
 ) -> bool:
   """Returns True if IPC handles collision between flexes f1 and f2 (mjc_ipcOwnsFlexFlex)."""
-  return flex_dim[f1] == 2 and flex_dim[f2] == 2
+  return ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f1) and ipc_flex_active(
+    opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f2
+  )
 
 
 @wp.func
 def ipc_owns_flex_geom(
   # Model:
+  opt_enableflags: int,
   body_weldid: wp.array[int],
   geom_type: wp.array[int],
   geom_bodyid: wp.array[int],
   geom_dataid: wp.array2d[int],
+  flex_ipc: wp.array[bool],
   flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_bvhadr: wp.array[int],
   # In:
   worldid: int,
   f: int,
   gi: int,
 ) -> bool:
   """Returns True if IPC handles collision between flex f and static geom gi."""
-  if flex_dim[f] != 2:
+  if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f):
     return False
   b = geom_bodyid[gi]
   if b >= 0 and body_weldid[b] != 0:
     return False
   return _geom_supported(geom_type, geom_dataid, worldid, gi)
+
+
+@wp.func
+def _cell_range_shared(lo1: wp.vec3i, hi1: wp.vec3i, lo2: wp.vec3i, hi2: wp.vec3i) -> bool:
+  """Returns True if two vertex cell ranges are within distance 1 on every axis."""
+  return (
+    lo2[0] - hi1[0] <= 1
+    and lo1[0] - hi2[0] <= 1
+    and lo2[1] - hi1[1] <= 1
+    and lo1[1] - hi2[1] <= 1
+    and lo2[2] - hi1[2] <= 1
+    and lo1[2] - hi2[2] <= 1
+  )
+
+
+@wp.func
+def _self_interp_skip(flex_interp: wp.array[int], flex_cellnum: wp.array[wp.vec3i], f: int) -> bool:
+  """Returns True if interpolated flex f has <= 2 cells on every axis (all cells are neighbors)."""
+  if flex_interp[f] <= 0:
+    return False
+  cn = flex_cellnum[f]
+  return cn[0] <= 2 and cn[1] <= 2 and cn[2] <= 2
 
 
 @wp.func
@@ -180,6 +239,34 @@ def _pair_bo_and_band(
 def _mask_filtered(c1: int, a1: int, c2: int, a2: int) -> bool:
   """Returns True if contype/conaffinity bitmasks filter out the pair (maskFiltered)."""
   return (c1 & a2) == 0 and (c2 & a1) == 0
+
+
+@wp.func
+def _vec3_isfinite(v: wp.vec3) -> bool:
+  return wp.isfinite(v[0]) and wp.isfinite(v[1]) and wp.isfinite(v[2])
+
+
+@wp.func
+def _vec3_l1(v: wp.vec3) -> float:
+  return wp.abs(v[0]) + wp.abs(v[1]) + wp.abs(v[2])
+
+
+@wp.func
+def _swept_aabb_separated(
+  # In:
+  a_min: wp.vec3,
+  a_max: wp.vec3,
+  b_min: wp.vec3,
+  b_max: wp.vec3,
+  base: float,
+  scale: float,
+) -> bool:
+  """Conservative directional swept-AABB distance check matching C addCand (float32)."""
+  lim = base + 1e-4 * (wp.abs(base) + scale) + 1e-5
+  dx = wp.max(0.0, wp.max(a_min[0] - b_max[0], b_min[0] - a_max[0]))
+  dy = wp.max(0.0, wp.max(a_min[1] - b_max[1], b_min[1] - a_max[1]))
+  dz = wp.max(0.0, wp.max(a_min[2] - b_max[2], b_min[2] - a_max[2]))
+  return dx * dx + dy * dy + dz * dz > lim * lim
 
 
 @wp.func
@@ -1063,17 +1150,22 @@ def _flex_edge_edge_leaf(
 @wp.func
 def _flex_vert_tri_pair(
   # Model:
+  opt_enableflags: int,
   flex_contype: wp.array[int],
   flex_conaffinity: wp.array[int],
   flex_selfcollide: wp.array[int],
+  flex_ipc: wp.array[bool],
   flex_dim: wp.array[int],
-  flex_vertadr: wp.array[int],
-  flex_elemadr: wp.array[int],
-  flex_elemdataadr: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_cellnum: wp.array[wp.vec3i],
+  flex_shellnum: wp.array[int],
   flex_vertbodyid: wp.array[int],
-  flex_elem: wp.array[int],
-  flex_elemflexid: wp.array[int],
+  flex_bvhadr: wp.array[int],
   flex_vertflexid: wp.array[int],
+  ipc_tri: wp.array[wp.vec3i],
+  ipc_vert_is_surf: wp.array[bool],
+  ipc_vert_cell_lo: wp.array[wp.vec3i],
+  ipc_vert_cell_hi: wp.array[wp.vec3i],
   # In:
   rad: wp.array[float],
   x: wp.array2d[wp.vec3],
@@ -1084,7 +1176,7 @@ def _flex_vert_tri_pair(
   ghat: float,
   worldid: int,
   v: int,
-  e: int,
+  t: int,
   warn_overflow: bool,
   # Data out:
   overflow_out: wp.array[int],
@@ -1095,26 +1187,36 @@ def _flex_vert_tri_pair(
   cand_geom_out: wp.array2d[int],
   cand_ld0_out: wp.array2d[float],
 ):
-  """Tests 2D flex vertex v against triangle e and emits a FLEX_VERT_TRI candidate."""
+  """Tests IPC surface vertex v against surface triangle t and emits a FLEX_VERT_TRI candidate."""
+  if not ipc_vert_is_surf[v]:
+    return
+  tri = ipc_tri[t]
+  v0 = tri[0]
+  v1 = tri[1]
+  v2 = tri[2]
+  if v == v0 or v == v1 or v == v2:
+    return
   f1 = flex_vertflexid[v]
-  f2 = flex_elemflexid[e]
-  if not ipc_owns_flex_flex(flex_dim, f1, f2):
+  f2 = flex_vertflexid[v0]
+  if not ipc_owns_flex_flex(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f1, f2):
     return
   fc1 = flex_contype[f1]
   fa1 = flex_conaffinity[f1]
   if f1 == f2:
-    if flex_selfcollide[f1] == 0 or (fc1 & fa1) == 0:
+    if flex_selfcollide[f1] == 0 or (fc1 & fa1) == 0 or _self_interp_skip(flex_interp, flex_cellnum, f1):
       return
+    if flex_interp[f1] > 0:
+      vlo = ipc_vert_cell_lo[v]
+      vhi = ipc_vert_cell_hi[v]
+      if (
+        _cell_range_shared(vlo, vhi, ipc_vert_cell_lo[v0], ipc_vert_cell_hi[v0])
+        or _cell_range_shared(vlo, vhi, ipc_vert_cell_lo[v1], ipc_vert_cell_hi[v1])
+        or _cell_range_shared(vlo, vhi, ipc_vert_cell_lo[v2], ipc_vert_cell_hi[v2])
+      ):
+        return
   elif _mask_filtered(fc1, fa1, flex_contype[f2], flex_conaffinity[f2]):
     return
 
-  eadr = flex_elemdataadr[f2] + 3 * (e - flex_elemadr[f2])
-  va2 = flex_vertadr[f2]
-  v0 = va2 + flex_elem[eadr]
-  v1 = va2 + flex_elem[eadr + 1]
-  v2 = va2 + flex_elem[eadr + 2]
-  if v == v0 or v == v1 or v == v2:
-    return
   _flex_vert_tri_leaf(
     flex_vertbodyid,
     rad,
@@ -1146,15 +1248,22 @@ def _flex_vert_tri_pair(
 @wp.func
 def _flex_edge_edge_pair(
   # Model:
+  opt_enableflags: int,
   flex_contype: wp.array[int],
   flex_conaffinity: wp.array[int],
   flex_selfcollide: wp.array[int],
+  flex_ipc: wp.array[bool],
   flex_dim: wp.array[int],
-  flex_vertadr: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_cellnum: wp.array[wp.vec3i],
   flex_elemnum: wp.array[int],
+  flex_shellnum: wp.array[int],
   flex_vertbodyid: wp.array[int],
-  flex_edge: wp.array[wp.vec2i],
-  flex_edgeflexid: wp.array[int],
+  flex_bvhadr: wp.array[int],
+  flex_vertflexid: wp.array[int],
+  ipc_edge: wp.array[wp.vec2i],
+  ipc_vert_cell_lo: wp.array[wp.vec3i],
+  ipc_vert_cell_hi: wp.array[wp.vec3i],
   # In:
   rad: wp.array[float],
   x: wp.array2d[wp.vec3],
@@ -1176,32 +1285,45 @@ def _flex_edge_edge_pair(
   cand_geom_out: wp.array2d[int],
   cand_ld0_out: wp.array2d[float],
 ):
-  """Tests 2D flex edges e1 < e2 and emits a FLEX_EDGE_EDGE candidate when they are non-adjacent."""
-  f1 = flex_edgeflexid[e1]
-  f2 = flex_edgeflexid[e2]
-  if not ipc_owns_flex_flex(flex_dim, f1, f2):
+  """Tests IPC surface edges e1 < e2 and emits a FLEX_EDGE_EDGE candidate when non-adjacent."""
+  ev1 = ipc_edge[e1]
+  a1 = ev1[0]
+  b1 = ev1[1]
+  ev2 = ipc_edge[e2]
+  a2 = ev2[0]
+  b2 = ev2[1]
+  if a1 == a2 or a1 == b2 or b1 == a2 or b1 == b2:
+    return
+  f1 = flex_vertflexid[a1]
+  f2 = flex_vertflexid[a2]
+  if not ipc_owns_flex_flex(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f1, f2):
     return
   if flex_elemnum[f1] <= 0 or flex_elemnum[f2] <= 0:
     return
   fc1 = flex_contype[f1]
   fa1 = flex_conaffinity[f1]
   if f1 == f2:
-    if flex_selfcollide[f1] == 0 or (fc1 & fa1) == 0:
+    if flex_selfcollide[f1] == 0 or (fc1 & fa1) == 0 or _self_interp_skip(flex_interp, flex_cellnum, f1):
       return
+    if flex_interp[f1] > 0:
+      la1 = ipc_vert_cell_lo[a1]
+      ha1 = ipc_vert_cell_hi[a1]
+      lb1 = ipc_vert_cell_lo[b1]
+      hb1 = ipc_vert_cell_hi[b1]
+      la2 = ipc_vert_cell_lo[a2]
+      ha2 = ipc_vert_cell_hi[a2]
+      lb2 = ipc_vert_cell_lo[b2]
+      hb2 = ipc_vert_cell_hi[b2]
+      if (
+        _cell_range_shared(la1, ha1, la2, ha2)
+        or _cell_range_shared(la1, ha1, lb2, hb2)
+        or _cell_range_shared(lb1, hb1, la2, ha2)
+        or _cell_range_shared(lb1, hb1, lb2, hb2)
+      ):
+        return
   elif _mask_filtered(fc1, fa1, flex_contype[f2], flex_conaffinity[f2]):
     return
 
-  va1 = flex_vertadr[f1]
-  ev1 = flex_edge[e1]
-  a1 = va1 + ev1[0]
-  b1 = va1 + ev1[1]
-
-  va2 = flex_vertadr[f2]
-  ev2 = flex_edge[e2]
-  a2 = va2 + ev2[0]
-  b2 = va2 + ev2[1]
-  if a1 == a2 or a1 == b2 or b1 == a2 or b1 == b2:
-    return
   p0 = x[worldid, a1]
   p1 = x[worldid, b1]
   _flex_edge_edge_leaf(
@@ -1505,8 +1627,14 @@ def ipc_update_geom_features(m: Model, d: Data, ws: "IpcWorkspace"):
 @wp.kernel
 def _ipc_compute_fsweep_kernel(
   # Model:
+  opt_enableflags: int,
+  flex_ipc: wp.array[bool],
   flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_bvhadr: wp.array[int],
   flex_vertflexid: wp.array[int],
+  ipc_vert_is_surf: wp.array[bool],
   # In:
   dfrom: wp.array2d[wp.vec3],
   dto: wp.array2d[wp.vec3],
@@ -1520,7 +1648,9 @@ def _ipc_compute_fsweep_kernel(
   if world_done[worldid] != 0:
     return
   f = flex_vertflexid[v]
-  if flex_dim[f] != 2:
+  if not ipc_vert_is_surf[v] or not ipc_flex_active(
+    opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f
+  ):
     dl_out[worldid, v] = 0.0
     return
   dl_v = wp.length(dto[worldid, v] - dfrom[worldid, v])
@@ -1533,6 +1663,7 @@ def _ipc_cand_vert_geom_kernel(warn_overflow: int):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
+    opt_enableflags: int,
     body_weldid: wp.array[int],
     geom_type: wp.array[int],
     geom_contype: wp.array[int],
@@ -1540,9 +1671,14 @@ def _ipc_cand_vert_geom_kernel(warn_overflow: int):
     geom_bodyid: wp.array[int],
     geom_dataid: wp.array2d[int],
     geom_size: wp.array2d[wp.vec3],
+    geom_aabb: wp.array3d[wp.vec3],
     flex_contype: wp.array[int],
     flex_conaffinity: wp.array[int],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_shellnum: wp.array[int],
+    flex_bvhadr: wp.array[int],
     mesh_vertadr: wp.array[int],
     mesh_vert: wp.array[wp.vec3],
     mesh_polynum: wp.array[int],
@@ -1552,6 +1688,7 @@ def _ipc_cand_vert_geom_kernel(warn_overflow: int):
     mesh_polyvertnum: wp.array[int],
     mesh_polyvert: wp.array[int],
     flex_vertflexid: wp.array[int],
+    ipc_vert_is_surf: wp.array[bool],
     # Data in:
     geom_xpos_in: wp.array2d[wp.vec3],
     geom_xquat_in: wp.array2d[wp.quat],
@@ -1563,6 +1700,8 @@ def _ipc_cand_vert_geom_kernel(warn_overflow: int):
     geom_aabb_max: wp.array2d[wp.vec3],
     world_done: wp.array[int],
     x: wp.array2d[wp.vec3],
+    dfrom: wp.array2d[wp.vec3],
+    dto: wp.array2d[wp.vec3],
     dl: wp.array2d[float],
     thresh: float,
     ghat: float,
@@ -1575,14 +1714,30 @@ def _ipc_cand_vert_geom_kernel(warn_overflow: int):
     cand_geom_out: wp.array2d[int],
     cand_ld0_out: wp.array2d[float],
   ):
-    """Discovers FLEX_VERT_GEOM candidates between 2D flex vertices and static geoms."""
+    """Discovers FLEX_VERT_GEOM candidates between IPC surface vertices and static geoms."""
     worldid, v, gi = wp.tid()
     if world_done[worldid] != 0:
+      return
+    if not ipc_vert_is_surf[v]:
       return
     if fidx[v] < 0 and not pin_has_chain[v]:
       return
     f = flex_vertflexid[v]
-    if not ipc_owns_flex_geom(body_weldid, geom_type, geom_bodyid, geom_dataid, flex_dim, worldid, f, gi):
+    if not ipc_owns_flex_geom(
+      opt_enableflags,
+      body_weldid,
+      geom_type,
+      geom_bodyid,
+      geom_dataid,
+      flex_ipc,
+      flex_dim,
+      flex_interp,
+      flex_shellnum,
+      flex_bvhadr,
+      worldid,
+      f,
+      gi,
+    ):
       return
     fc = flex_contype[f]
     fa = flex_conaffinity[f]
@@ -1611,10 +1766,25 @@ def _ipc_cand_vert_geom_kernel(warn_overflow: int):
     if gt != int(GeomType.PLANE):
       if _aabb_separated(pv, pv, geom_aabb_min[worldid, gi], geom_aabb_max[worldid, gi], bo + reach):
         return
-
-    gsz = geom_size[worldid % geom_size.shape[0], gi]
-    gp = geom_xpos_in[worldid, gi]
-    gR = quat_to_mat(geom_xquat_in[worldid, gi])
+      gp = geom_xpos_in[worldid, gi]
+      gR = quat_to_mat(geom_xquat_in[worldid, gi])
+      # directional swept-OBB pre-cull matching C addCand (mjcFLEX_VERT_GEOM)
+      x1 = pv + (dto[worldid, v] - dfrom[worldid, v])
+      if _vec3_isfinite(pv) and _vec3_isfinite(x1):
+        gr_t = wp.transpose(gR)
+        l0 = gr_t * (pv - gp)
+        l1 = gr_t * (x1 - gp)
+        aabb_w = worldid % geom_aabb.shape[0]
+        la_c = geom_aabb[aabb_w, gi, 0]
+        la_h = geom_aabb[aabb_w, gi, 1]
+        scale = _vec3_l1(pv) + _vec3_l1(x1) + _vec3_l1(gp) + _vec3_l1(la_c) + _vec3_l1(la_h)
+        if _swept_aabb_separated(wp.min(l0, l1), wp.max(l0, l1), la_c - la_h, la_c + la_h, bo + band, scale):
+          return
+      gsz = geom_size[worldid % geom_size.shape[0], gi]
+    else:
+      gp = geom_xpos_in[worldid, gi]
+      gR = quat_to_mat(geom_xquat_in[worldid, gi])
+      gsz = wp.vec3(0.0, 0.0, 0.0)
     dd, _n = _geom_point_dist_normal(
       mesh_vert,
       mesh_polynormal,
@@ -1659,18 +1829,20 @@ def _ipc_cand_corner_tri_kernel(warn_overflow: int):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
+    opt_enableflags: int,
     geom_type: wp.array[int],
     geom_contype: wp.array[int],
     geom_conaffinity: wp.array[int],
     geom_size: wp.array2d[wp.vec3],
     flex_contype: wp.array[int],
     flex_conaffinity: wp.array[int],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
-    flex_vertadr: wp.array[int],
-    flex_elemadr: wp.array[int],
-    flex_elemdataadr: wp.array[int],
-    flex_elem: wp.array[int],
-    flex_elemflexid: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_shellnum: wp.array[int],
+    flex_bvhadr: wp.array[int],
+    flex_vertflexid: wp.array[int],
+    ipc_tri: wp.array[wp.vec3i],
     # In:
     rad: wp.array[float],
     ngv: wp.array[int],
@@ -1678,6 +1850,8 @@ def _ipc_cand_corner_tri_kernel(warn_overflow: int):
     corner_geom: wp.array2d[int],
     world_done: wp.array[int],
     x: wp.array2d[wp.vec3],
+    dfrom: wp.array2d[wp.vec3],
+    dto: wp.array2d[wp.vec3],
     dl: wp.array2d[float],
     fsweep: wp.array2d[float],
     thresh_geom: float,
@@ -1691,19 +1865,18 @@ def _ipc_cand_corner_tri_kernel(warn_overflow: int):
     cand_geom_out: wp.array2d[int],
     cand_ld0_out: wp.array2d[float],
   ):
-    """Discovers GEOM_CORNER_TRI candidates between static geom corners and a 2D flex triangle."""
-    worldid, e = wp.tid()
+    """Discovers GEOM_CORNER_TRI candidates between static geom corners and an IPC surface tri."""
+    worldid, t = wp.tid()
     if world_done[worldid] != 0:
       return
-    f = flex_elemflexid[e]
-    if flex_dim[f] != 2:
+    tri = ipc_tri[t]
+    v0 = tri[0]
+    f = flex_vertflexid[v0]
+    if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f):
       return
 
-    eadr = flex_elemdataadr[f] + 3 * (e - flex_elemadr[f])
-    va = flex_vertadr[f]
-    v0 = va + flex_elem[eadr]
-    v1 = va + flex_elem[eadr + 1]
-    v2 = va + flex_elem[eadr + 2]
+    v1 = tri[1]
+    v2 = tri[2]
     fc = flex_contype[f]
     fa = flex_conaffinity[f]
 
@@ -1712,6 +1885,20 @@ def _ipc_cand_corner_tri_kernel(warn_overflow: int):
     p3 = x[worldid, v2]
     tri_min = wp.min(wp.min(p1, p2), p3)
     tri_max = wp.max(wp.max(p1, p2), p3)
+    q1 = p1 + (dto[worldid, v0] - dfrom[worldid, v0])
+    q2 = p2 + (dto[worldid, v1] - dfrom[worldid, v1])
+    q3 = p3 + (dto[worldid, v2] - dfrom[worldid, v2])
+    swept_finite = (
+      _vec3_isfinite(p1)
+      and _vec3_isfinite(q1)
+      and _vec3_isfinite(p2)
+      and _vec3_isfinite(q2)
+      and _vec3_isfinite(p3)
+      and _vec3_isfinite(q3)
+    )
+    flo = wp.min(tri_min, wp.min(wp.min(q1, q2), q3))
+    fhi = wp.max(tri_max, wp.max(wp.max(q1, q2), q3))
+    f_scale = _vec3_l1(flo) + _vec3_l1(fhi)
     reach = thresh_geom + fsweep[worldid, f]
     bo = rad[v0]
     band = wp.min(ghat, bo)
@@ -1725,6 +1912,9 @@ def _ipc_cand_corner_tri_kernel(warn_overflow: int):
       corner = geom_corners[worldid, c_i]
       if _aabb_separated(corner, corner, tri_min, tri_max, bo + reach + fr):
         continue
+      if swept_finite:
+        if _swept_aabb_separated(flo, fhi, corner, corner, bo + band + fr, f_scale + _vec3_l1(corner)):
+          continue
 
       d_val, _cp, _w = _pt_tri_dist(corner, p1, p2, p3)
       _add_cand_geom(
@@ -1754,17 +1944,21 @@ def _ipc_cand_geom_edge_edge_kernel(warn_overflow: int):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
+    opt_enableflags: int,
     geom_type: wp.array[int],
     geom_contype: wp.array[int],
     geom_conaffinity: wp.array[int],
     geom_size: wp.array2d[wp.vec3],
     flex_contype: wp.array[int],
     flex_conaffinity: wp.array[int],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
-    flex_vertadr: wp.array[int],
+    flex_interp: wp.array[int],
     flex_elemnum: wp.array[int],
-    flex_edge: wp.array[wp.vec2i],
-    flex_edgeflexid: wp.array[int],
+    flex_shellnum: wp.array[int],
+    flex_bvhadr: wp.array[int],
+    flex_vertflexid: wp.array[int],
+    ipc_edge: wp.array[wp.vec2i],
     # In:
     rad: wp.array[float],
     nge: wp.array[int],
@@ -1772,6 +1966,8 @@ def _ipc_cand_geom_edge_edge_kernel(warn_overflow: int):
     edge_geom: wp.array2d[int],
     world_done: wp.array[int],
     x: wp.array2d[wp.vec3],
+    dfrom: wp.array2d[wp.vec3],
+    dto: wp.array2d[wp.vec3],
     dl: wp.array2d[float],
     fsweep: wp.array2d[float],
     thresh_geom: float,
@@ -1785,18 +1981,20 @@ def _ipc_cand_geom_edge_edge_kernel(warn_overflow: int):
     cand_geom_out: wp.array2d[int],
     cand_ld0_out: wp.array2d[float],
   ):
-    """Discovers GEOM_EDGE_EDGE candidates between static geom edges and a 2D flex edge."""
+    """Discovers GEOM_EDGE_EDGE candidates between static geom edges and an IPC surface edge."""
     worldid, fe = wp.tid()
     if world_done[worldid] != 0:
       return
-    f = flex_edgeflexid[fe]
-    if flex_dim[f] != 2 or flex_elemnum[f] <= 0:
+    ev = ipc_edge[fe]
+    v0 = ev[0]
+    f = flex_vertflexid[v0]
+    if (
+      not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f)
+      or flex_elemnum[f] <= 0
+    ):
       return
 
-    va = flex_vertadr[f]
-    ev = flex_edge[fe]
-    v0 = va + ev[0]
-    v1 = va + ev[1]
+    v1 = ev[1]
     fc = flex_contype[f]
     fa = flex_conaffinity[f]
 
@@ -1804,6 +2002,12 @@ def _ipc_cand_geom_edge_edge_kernel(warn_overflow: int):
     p2 = x[worldid, v1]
     seg_min = wp.min(p1, p2)
     seg_max = wp.max(p1, p2)
+    q1 = p1 + (dto[worldid, v0] - dfrom[worldid, v0])
+    q2 = p2 + (dto[worldid, v1] - dfrom[worldid, v1])
+    swept_finite = _vec3_isfinite(p1) and _vec3_isfinite(q1) and _vec3_isfinite(p2) and _vec3_isfinite(q2)
+    flo = wp.min(seg_min, wp.min(q1, q2))
+    fhi = wp.max(seg_max, wp.max(q1, q2))
+    f_scale = _vec3_l1(flo) + _vec3_l1(fhi)
     reach = thresh_geom + fsweep[worldid, f]
     bo = rad[v0]
     band = wp.min(ghat, bo)
@@ -1816,8 +2020,13 @@ def _ipc_cand_geom_edge_edge_kernel(warn_overflow: int):
       fr = _feat_radius(geom_type[gi], geom_size[worldid % geom_size.shape[0], gi])
       eg0 = geom_edges[worldid, e_i, 0]
       eg1 = geom_edges[worldid, e_i, 1]
-      if _aabb_separated(wp.min(eg0, eg1), wp.max(eg0, eg1), seg_min, seg_max, bo + reach + fr):
+      eg_min = wp.min(eg0, eg1)
+      eg_max = wp.max(eg0, eg1)
+      if _aabb_separated(eg_min, eg_max, seg_min, seg_max, bo + reach + fr):
         continue
+      if swept_finite:
+        if _swept_aabb_separated(flo, fhi, eg_min, eg_max, bo + band + fr, f_scale + _vec3_l1(eg_min) + _vec3_l1(eg_max)):
+          continue
 
       d_val, _cp1, _cp2, _s, _t = _seg_seg_dist(eg0, eg1, p1, p2)
       _add_cand_geom(
@@ -1847,17 +2056,22 @@ def _ipc_cand_vert_tri_kernel(warn_overflow: int):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
+    opt_enableflags: int,
     flex_contype: wp.array[int],
     flex_conaffinity: wp.array[int],
     flex_selfcollide: wp.array[int],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
-    flex_vertadr: wp.array[int],
-    flex_elemadr: wp.array[int],
-    flex_elemdataadr: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_cellnum: wp.array[wp.vec3i],
+    flex_shellnum: wp.array[int],
     flex_vertbodyid: wp.array[int],
-    flex_elem: wp.array[int],
-    flex_elemflexid: wp.array[int],
+    flex_bvhadr: wp.array[int],
     flex_vertflexid: wp.array[int],
+    ipc_tri: wp.array[wp.vec3i],
+    ipc_vert_is_surf: wp.array[bool],
+    ipc_vert_cell_lo: wp.array[wp.vec3i],
+    ipc_vert_cell_hi: wp.array[wp.vec3i],
     # In:
     rad: wp.array[float],
     world_done: wp.array[int],
@@ -1877,21 +2091,26 @@ def _ipc_cand_vert_tri_kernel(warn_overflow: int):
     cand_ld0_out: wp.array2d[float],
   ):
     """Discovers FLEX_VERT_TRI candidates by testing every vertex-triangle pair."""
-    worldid, v, e = wp.tid()
+    worldid, v, t = wp.tid()
     if world_done[worldid] != 0:
       return
     _flex_vert_tri_pair(
+      opt_enableflags,
       flex_contype,
       flex_conaffinity,
       flex_selfcollide,
+      flex_ipc,
       flex_dim,
-      flex_vertadr,
-      flex_elemadr,
-      flex_elemdataadr,
+      flex_interp,
+      flex_cellnum,
+      flex_shellnum,
       flex_vertbodyid,
-      flex_elem,
-      flex_elemflexid,
+      flex_bvhadr,
       flex_vertflexid,
+      ipc_tri,
+      ipc_vert_is_surf,
+      ipc_vert_cell_lo,
+      ipc_vert_cell_hi,
       rad,
       x,
       dfrom,
@@ -1901,7 +2120,7 @@ def _ipc_cand_vert_tri_kernel(warn_overflow: int):
       ghat,
       worldid,
       v,
-      e,
+      t,
       wp.static(bool(warn_overflow & OverflowType.BROADPHASE)),
       overflow_out,
       ncand_out,
@@ -1919,15 +2138,22 @@ def _ipc_cand_flex_edge_edge_kernel(warn_overflow: int):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
+    opt_enableflags: int,
     flex_contype: wp.array[int],
     flex_conaffinity: wp.array[int],
     flex_selfcollide: wp.array[int],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
-    flex_vertadr: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_cellnum: wp.array[wp.vec3i],
     flex_elemnum: wp.array[int],
+    flex_shellnum: wp.array[int],
     flex_vertbodyid: wp.array[int],
-    flex_edge: wp.array[wp.vec2i],
-    flex_edgeflexid: wp.array[int],
+    flex_bvhadr: wp.array[int],
+    flex_vertflexid: wp.array[int],
+    ipc_edge: wp.array[wp.vec2i],
+    ipc_vert_cell_lo: wp.array[wp.vec3i],
+    ipc_vert_cell_hi: wp.array[wp.vec3i],
     # In:
     rad: wp.array[float],
     world_done: wp.array[int],
@@ -1951,15 +2177,22 @@ def _ipc_cand_flex_edge_edge_kernel(warn_overflow: int):
     if world_done[worldid] != 0 or e2 <= e1:
       return
     _flex_edge_edge_pair(
+      opt_enableflags,
       flex_contype,
       flex_conaffinity,
       flex_selfcollide,
+      flex_ipc,
       flex_dim,
-      flex_vertadr,
+      flex_interp,
+      flex_cellnum,
       flex_elemnum,
+      flex_shellnum,
       flex_vertbodyid,
-      flex_edge,
-      flex_edgeflexid,
+      flex_bvhadr,
+      flex_vertflexid,
+      ipc_edge,
+      ipc_vert_cell_lo,
+      ipc_vert_cell_hi,
       rad,
       x,
       dfrom,
@@ -1986,12 +2219,19 @@ def _ipc_cand_flex_edge_edge_kernel(warn_overflow: int):
 def _ipc_bvh_leaf_kernel(
   # Model:
   nbvhstatic: int,
+  opt_enableflags: int,
   bvh_nodeid: wp.array[int],
+  flex_ipc: wp.array[bool],
   flex_dim: wp.array[int],
-  flex_vertadr: wp.array[int],
-  flex_elemdataadr: wp.array[int],
-  flex_elem: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_bvhadr: wp.array[int],
   flex_bvhflexid: wp.array[int],
+  flex_bvh_leaf: wp.array[int],
+  ipc_tri_adr: wp.array[int],
+  ipc_tri: wp.array[wp.vec3i],
+  ipc_tet_adr: wp.array[int],
+  ipc_tet_tri: wp.array[wp.vec4i],
   # In:
   world_done: wp.array[int],
   x: wp.array2d[wp.vec3],
@@ -1999,45 +2239,71 @@ def _ipc_bvh_leaf_kernel(
   bvh_lower_out: wp.array2d[wp.vec3],
   bvh_upper_out: wp.array2d[wp.vec3],
 ):
-  """Computes 2D flex triangle leaf AABBs at x for per-flex BVH refitting."""
-  worldid, nodeid = wp.tid()
+  """Computes IPC surface leaf AABBs at x for per-flex BVH refitting."""
+  worldid, leaf_idx = wp.tid()
   if world_done[worldid] != 0:
     return
+  nodeid = flex_bvh_leaf[leaf_idx]
   e = bvh_nodeid[nbvhstatic + nodeid]
   if e < 0:
     return
   f = flex_bvhflexid[nodeid]
-  if flex_dim[f] != 2:
+  if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f):
     return
-  va = flex_vertadr[f]
-  eadr = flex_elemdataadr[f] + 3 * e
-  p0 = x[worldid, va + flex_elem[eadr]]
-  p1 = x[worldid, va + flex_elem[eadr + 1]]
-  p2 = x[worldid, va + flex_elem[eadr + 2]]
-  bvh_lower_out[worldid, nodeid] = wp.min(wp.min(p0, p1), p2)
-  bvh_upper_out[worldid, nodeid] = wp.max(wp.max(p0, p1), p2)
+  if flex_dim[f] == 2:
+    tri = ipc_tri[ipc_tri_adr[f] + e]
+    p0 = x[worldid, tri[0]]
+    p1 = x[worldid, tri[1]]
+    p2 = x[worldid, tri[2]]
+    bvh_lower_out[worldid, nodeid] = wp.min(wp.min(p0, p1), p2)
+    bvh_upper_out[worldid, nodeid] = wp.max(wp.max(p0, p1), p2)
+  else:
+    tids = ipc_tet_tri[ipc_tet_adr[f] + e]
+    lo = wp.vec3(1e30, 1e30, 1e30)
+    hi = wp.vec3(-1e30, -1e30, -1e30)
+    for k in range(4):
+      tid = tids[k]
+      if tid < 0:
+        break
+      tri = ipc_tri[tid]
+      p0 = x[worldid, tri[0]]
+      p1 = x[worldid, tri[1]]
+      p2 = x[worldid, tri[2]]
+      lo = wp.min(lo, wp.min(wp.min(p0, p1), p2))
+      hi = wp.max(hi, wp.max(wp.max(p0, p1), p2))
+    bvh_lower_out[worldid, nodeid] = lo
+    bvh_upper_out[worldid, nodeid] = hi
 
 
 @cache_kernel
-def _ipc_bvh_vert_tri_kernel(warn_overflow: int):
+def _ipc_bvh_vert_tri_kernel(warn_overflow: int, has_interp: bool):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
     nbvhstatic: int,
     nflex: int,
+    opt_enableflags: int,
     bvh_child: wp.array[wp.vec2i],
     bvh_nodeid: wp.array[int],
     flex_contype: wp.array[int],
     flex_conaffinity: wp.array[int],
     flex_selfcollide: wp.array[int],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
-    flex_vertadr: wp.array[int],
-    flex_elemdataadr: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_cellnum: wp.array[wp.vec3i],
+    flex_shellnum: wp.array[int],
     flex_vertbodyid: wp.array[int],
-    flex_elem: wp.array[int],
     flex_radius: wp.array[float],
     flex_bvhadr: wp.array[int],
     flex_vertflexid: wp.array[int],
+    ipc_tri_adr: wp.array[int],
+    ipc_tri: wp.array[wp.vec3i],
+    ipc_vert_is_surf: wp.array[bool],
+    ipc_tet_adr: wp.array[int],
+    ipc_tet_tri: wp.array[wp.vec4i],
+    ipc_vert_cell_lo: wp.array[wp.vec3i],
+    ipc_vert_cell_hi: wp.array[wp.vec3i],
     # In:
     rad: wp.array[float],
     world_done: wp.array[int],
@@ -2061,8 +2327,10 @@ def _ipc_bvh_vert_tri_kernel(warn_overflow: int):
     worldid, v = wp.tid()
     if world_done[worldid] != 0:
       return
+    if not ipc_vert_is_surf[v]:
+      return
     f1 = flex_vertflexid[v]
-    if flex_dim[f1] != 2:
+    if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f1):
       return
     fc1 = flex_contype[f1]
     fa1 = flex_conaffinity[f1]
@@ -2070,10 +2338,16 @@ def _ipc_bvh_vert_tri_kernel(warn_overflow: int):
     p0 = x[worldid, v]
     r1 = rad[v]
     dl_v = dl[worldid, v]
+    vlo = wp.vec3i(0, 0, 0)
+    vhi = wp.vec3i(0, 0, 0)
+    if wp.static(has_interp):
+      if flex_interp[f1] > 0:
+        vlo = ipc_vert_cell_lo[v]
+        vhi = ipc_vert_cell_hi[v]
     stack = _vec_bvh_stack()
 
     for f2 in range(nflex):
-      if not ipc_owns_flex_flex(flex_dim, f1, f2):
+      if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f2):
         continue
       bvhadr = flex_bvhadr[f2]
       if bvhadr < 0:
@@ -2081,9 +2355,13 @@ def _ipc_bvh_vert_tri_kernel(warn_overflow: int):
       if f1 == f2:
         if flex_selfcollide[f1] == 0 or (fc1 & fa1) == 0:
           continue
+        if wp.static(has_interp):
+          if _self_interp_skip(flex_interp, flex_cellnum, f1):
+            continue
       elif _mask_filtered(fc1, fa1, flex_contype[f2], flex_conaffinity[f2]):
         continue
 
+      check_cell = (f1 == f2) and (flex_interp[f1] > 0) if wp.static(has_interp) else False
       r2 = flex_radius[f2]
       band = wp.min(ghat, wp.min(r1, r2))
       fsweep_f2 = fsweep[worldid, f2]
@@ -2094,43 +2372,57 @@ def _ipc_bvh_vert_tri_kernel(warn_overflow: int):
       base = bvhadr - nbvhstatic
       if not _aabb_overlap(qlo, qhi, bvh_lower[worldid, base], bvh_upper[worldid, base]):
         continue
-      va2 = flex_vertadr[f2]
-      ed_adr = flex_elemdataadr[f2]
+      is_dim2 = True if not wp.static(has_interp) else (flex_dim[f2] == 2)
+      t_adr = ipc_tri_adr[f2]
+      tet_base = int(0) if not wp.static(has_interp) else (int(0) if is_dim2 else ipc_tet_adr[f2])
       node = int(0)
       sp = int(0)
       while True:
         e_local = bvh_nodeid[bvhadr + node]
         if e_local >= 0:
-          eadr = ed_adr + 3 * e_local
-          v0 = va2 + flex_elem[eadr]
-          v1 = va2 + flex_elem[eadr + 1]
-          v2 = va2 + flex_elem[eadr + 2]
-          _flex_vert_tri_leaf(
-            flex_vertbodyid,
-            rad,
-            x,
-            dfrom,
-            dto,
-            dl,
-            ghat,
-            worldid,
-            v,
-            bv,
-            p0,
-            r1,
-            dl_v,
-            fsweep_f2,
-            v0,
-            v1,
-            v2,
-            wp.static(bool(warn_overflow & OverflowType.BROADPHASE)),
-            overflow_out,
-            ncand_out,
-            cand_type_out,
-            cand_idx_out,
-            cand_geom_out,
-            cand_ld0_out,
-          )
+          tids = wp.vec4i(t_adr + e_local, -1, -1, -1) if is_dim2 else ipc_tet_tri[tet_base + e_local]
+          max_ti = int(1) if not wp.static(has_interp) else (int(1) if is_dim2 else int(4))
+          for ti in range(max_ti):
+            tid = tids[ti]
+            if tid < 0:
+              break
+            tri = ipc_tri[tid]
+            v0 = tri[0]
+            v1 = tri[1]
+            v2 = tri[2]
+            if wp.static(has_interp):
+              if check_cell and (
+                _cell_range_shared(vlo, vhi, ipc_vert_cell_lo[v0], ipc_vert_cell_hi[v0])
+                or _cell_range_shared(vlo, vhi, ipc_vert_cell_lo[v1], ipc_vert_cell_hi[v1])
+                or _cell_range_shared(vlo, vhi, ipc_vert_cell_lo[v2], ipc_vert_cell_hi[v2])
+              ):
+                continue
+            _flex_vert_tri_leaf(
+              flex_vertbodyid,
+              rad,
+              x,
+              dfrom,
+              dto,
+              dl,
+              ghat,
+              worldid,
+              v,
+              bv,
+              p0,
+              r1,
+              dl_v,
+              fsweep_f2,
+              v0,
+              v1,
+              v2,
+              wp.static(bool(warn_overflow & OverflowType.BROADPHASE)),
+              overflow_out,
+              ncand_out,
+              cand_type_out,
+              cand_idx_out,
+              cand_geom_out,
+              cand_ld0_out,
+            )
           if sp == 0:
             break
           sp -= 1
@@ -2156,29 +2448,36 @@ def _ipc_bvh_vert_tri_kernel(warn_overflow: int):
 
 
 @cache_kernel
-def _ipc_bvh_edge_edge_kernel(warn_overflow: int):
+def _ipc_bvh_edge_edge_kernel(warn_overflow: int, has_interp: bool):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
     nbvhstatic: int,
     nflex: int,
+    opt_enableflags: int,
     bvh_child: wp.array[wp.vec2i],
     bvh_nodeid: wp.array[int],
     flex_contype: wp.array[int],
     flex_conaffinity: wp.array[int],
     flex_selfcollide: wp.array[int],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
-    flex_vertadr: wp.array[int],
-    flex_edgeadr: wp.array[int],
-    flex_elemadr: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_cellnum: wp.array[wp.vec3i],
     flex_elemnum: wp.array[int],
-    flex_elemedgeadr: wp.array[int],
+    flex_shellnum: wp.array[int],
     flex_vertbodyid: wp.array[int],
-    flex_edge: wp.array[wp.vec2i],
-    flex_elemedge: wp.array[int],
     flex_radius: wp.array[float],
     flex_bvhadr: wp.array[int],
-    flex_edgeflexid: wp.array[int],
+    flex_vertflexid: wp.array[int],
+    ipc_tri_adr: wp.array[int],
+    ipc_tri_edge: wp.array[wp.vec3i],
+    ipc_edge: wp.array[wp.vec2i],
+    ipc_edge_tri: wp.array[int],
+    ipc_tet_adr: wp.array[int],
+    ipc_tet_tri: wp.array[wp.vec4i],
+    ipc_vert_cell_lo: wp.array[wp.vec3i],
+    ipc_vert_cell_hi: wp.array[wp.vec3i],
     # In:
     rad: wp.array[float],
     world_done: wp.array[int],
@@ -2190,7 +2489,6 @@ def _ipc_bvh_edge_edge_kernel(warn_overflow: int):
     ghat: float,
     bvh_lower: wp.array2d[wp.vec3],
     bvh_upper: wp.array2d[wp.vec3],
-    edge_elem: wp.array[int],
     # Data out:
     overflow_out: wp.array[int],
     # Out:
@@ -2203,15 +2501,17 @@ def _ipc_bvh_edge_edge_kernel(warn_overflow: int):
     worldid, e1 = wp.tid()
     if world_done[worldid] != 0:
       return
-    f1 = flex_edgeflexid[e1]
-    if flex_dim[f1] != 2 or flex_elemnum[f1] <= 0:
+    ev1 = ipc_edge[e1]
+    a1 = ev1[0]
+    b1 = ev1[1]
+    f1 = flex_vertflexid[a1]
+    if (
+      not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f1)
+      or flex_elemnum[f1] <= 0
+    ):
       return
     fc1 = flex_contype[f1]
     fa1 = flex_conaffinity[f1]
-    va1 = flex_vertadr[f1]
-    ev1 = flex_edge[e1]
-    a1 = va1 + ev1[0]
-    b1 = va1 + ev1[1]
     ba1 = flex_vertbodyid[a1]
     bb1 = flex_vertbodyid[b1]
     p0 = x[worldid, a1]
@@ -2220,21 +2520,37 @@ def _ipc_bvh_edge_edge_kernel(warn_overflow: int):
     ehi = wp.max(p0, p1)
     r1 = rad[a1]
     dl_e = wp.max(dl[worldid, a1], dl[worldid, b1])
+    la1 = wp.vec3i(0, 0, 0)
+    ha1 = wp.vec3i(0, 0, 0)
+    lb1 = wp.vec3i(0, 0, 0)
+    hb1 = wp.vec3i(0, 0, 0)
+    if wp.static(has_interp):
+      if flex_interp[f1] > 0:
+        la1 = ipc_vert_cell_lo[a1]
+        ha1 = ipc_vert_cell_hi[a1]
+        lb1 = ipc_vert_cell_lo[b1]
+        hb1 = ipc_vert_cell_hi[b1]
     stack = _vec_bvh_stack()
 
     for f2 in range(f1, nflex):
-      if not ipc_owns_flex_flex(flex_dim, f1, f2) or flex_elemnum[f2] <= 0:
+      if (
+        not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f2)
+        or flex_elemnum[f2] <= 0
+      ):
         continue
       bvhadr = flex_bvhadr[f2]
-      ee_adr = flex_elemedgeadr[f2]
-      if bvhadr < 0 or ee_adr < 0:
+      if bvhadr < 0:
         continue
       if f1 == f2:
         if flex_selfcollide[f1] == 0 or (fc1 & fa1) == 0:
           continue
+        if wp.static(has_interp):
+          if _self_interp_skip(flex_interp, flex_cellnum, f1):
+            continue
       elif _mask_filtered(fc1, fa1, flex_contype[f2], flex_conaffinity[f2]):
         continue
 
+      check_cell = (f1 == f2) and (flex_interp[f1] > 0) if wp.static(has_interp) else False
       r2 = flex_radius[f2]
       band = wp.min(ghat, wp.min(r1, r2))
       fsweep_f2 = fsweep[worldid, f2]
@@ -2245,51 +2561,71 @@ def _ipc_bvh_edge_edge_kernel(warn_overflow: int):
       base = bvhadr - nbvhstatic
       if not _aabb_overlap(qlo, qhi, bvh_lower[worldid, base], bvh_upper[worldid, base]):
         continue
-      ebase = flex_edgeadr[f2]
-      va2 = flex_vertadr[f2]
-      elem_base = flex_elemadr[f2]
+      is_dim2 = True if not wp.static(has_interp) else (flex_dim[f2] == 2)
+      t_adr = ipc_tri_adr[f2]
+      tet_base = int(0) if not wp.static(has_interp) else (int(0) if is_dim2 else ipc_tet_adr[f2])
       node = int(0)
       sp = int(0)
       while True:
         e_local = bvh_nodeid[bvhadr + node]
         if e_local >= 0:
-          t2 = elem_base + e_local
-          ee_base = ee_adr + 3 * e_local
-          for k in range(3):
-            e2 = ebase + flex_elemedge[ee_base + k]
-            # each edge is owned by its minimum-index incident triangle so (e1, e2) is tested once
-            if e2 > e1 and edge_elem[e2] == t2:
-              ev2 = flex_edge[e2]
-              _flex_edge_edge_leaf(
-                flex_vertbodyid,
-                rad,
-                x,
-                dfrom,
-                dto,
-                dl,
-                ghat,
-                worldid,
-                a1,
-                b1,
-                ba1,
-                bb1,
-                p0,
-                p1,
-                elo,
-                ehi,
-                r1,
-                dl_e,
-                fsweep_f2,
-                va2 + ev2[0],
-                va2 + ev2[1],
-                wp.static(bool(warn_overflow & OverflowType.BROADPHASE)),
-                overflow_out,
-                ncand_out,
-                cand_type_out,
-                cand_idx_out,
-                cand_geom_out,
-                cand_ld0_out,
-              )
+          tids = wp.vec4i(t_adr + e_local, -1, -1, -1) if is_dim2 else ipc_tet_tri[tet_base + e_local]
+          max_ti = int(1) if not wp.static(has_interp) else (int(1) if is_dim2 else int(4))
+          for ti in range(max_ti):
+            t2 = tids[ti]
+            if t2 < 0:
+              break
+            te = ipc_tri_edge[t2]
+            for k in range(3):
+              e2 = te[k]
+              # each edge is owned by its minimum-index incident triangle so (e1, e2) is tested once
+              if e2 > e1 and ipc_edge_tri[e2] == t2:
+                ev2 = ipc_edge[e2]
+                a2 = ev2[0]
+                b2 = ev2[1]
+                if wp.static(has_interp):
+                  if check_cell:
+                    la2 = ipc_vert_cell_lo[a2]
+                    ha2 = ipc_vert_cell_hi[a2]
+                    lb2 = ipc_vert_cell_lo[b2]
+                    hb2 = ipc_vert_cell_hi[b2]
+                    if (
+                      _cell_range_shared(la1, ha1, la2, ha2)
+                      or _cell_range_shared(la1, ha1, lb2, hb2)
+                      or _cell_range_shared(lb1, hb1, la2, ha2)
+                      or _cell_range_shared(lb1, hb1, lb2, hb2)
+                    ):
+                      continue
+                _flex_edge_edge_leaf(
+                  flex_vertbodyid,
+                  rad,
+                  x,
+                  dfrom,
+                  dto,
+                  dl,
+                  ghat,
+                  worldid,
+                  a1,
+                  b1,
+                  ba1,
+                  bb1,
+                  p0,
+                  p1,
+                  elo,
+                  ehi,
+                  r1,
+                  dl_e,
+                  fsweep_f2,
+                  a2,
+                  b2,
+                  wp.static(bool(warn_overflow & OverflowType.BROADPHASE)),
+                  overflow_out,
+                  ncand_out,
+                  cand_type_out,
+                  cand_idx_out,
+                  cand_geom_out,
+                  cand_ld0_out,
+                )
           if sp == 0:
             break
           sp -= 1
@@ -2332,23 +2668,33 @@ def ipc_discover_candidates(
   if bool(m.opt.disableflags & (DisableBit.CONTACT | DisableBit.CONSTRAINT)):
     return
 
+  nipctri = m.ipc_tri.shape[0]
+  nipcedge = m.ipc_edge.shape[0]
+  has_interp = m.has_ipc_interp_flex if bool(m.opt.enableflags & EnableBit.IPC) else m.has_flex_ipc_interp
   has_flex_flex = m.has_flex_selfcollide or m.nflex > 1
-  run_bvh = has_flex_flex and use_bvh and m.nbvhdynamic > 0 and m.flex_elemedge.shape[0] > 0
+  run_bvh = has_flex_flex and use_bvh and m.flex_bvh_leaf.shape[0] > 0 and nipctri > 0
   # BVH leaf bounds and refit only read x, independent of fsweep and flex-geom candidates
   bvh_stream = side_stream(d.qacc.device) if run_bvh else None
   if run_bvh:
     with wp.ScopedStream(bvh_stream):
       wp.launch(
         _ipc_bvh_leaf_kernel,
-        dim=(d.nworld, m.nbvhdynamic),
+        dim=(d.nworld, m.flex_bvh_leaf.shape[0]),
         inputs=[
           m.nbvhstatic,
+          m.opt.enableflags,
           m.bvh_nodeid,
+          m.flex_ipc,
           m.flex_dim,
-          m.flex_vertadr,
-          m.flex_elemdataadr,
-          m.flex_elem,
+          m.flex_interp,
+          m.flex_shellnum,
+          m.flex_bvhadr,
           m.flex_bvhflexid,
+          m.flex_bvh_leaf,
+          m.ipc_tri_adr,
+          m.ipc_tri,
+          m.ipc_tet_adr,
+          m.ipc_tet_tri,
           ws.world_done,
           x,
         ],
@@ -2365,7 +2711,19 @@ def ipc_discover_candidates(
   wp.launch(
     _ipc_compute_fsweep_kernel,
     dim=(d.nworld, m.nflexvert),
-    inputs=[m.flex_dim, m.flex_vertflexid, dfrom, dto, ws.world_done],
+    inputs=[
+      m.opt.enableflags,
+      m.flex_ipc,
+      m.flex_dim,
+      m.flex_interp,
+      m.flex_shellnum,
+      m.flex_bvhadr,
+      m.flex_vertflexid,
+      m.ipc_vert_is_surf,
+      dfrom,
+      dto,
+      ws.world_done,
+    ],
     outputs=[ws.dl, ws.fsweep],
   )
 
@@ -2375,6 +2733,7 @@ def ipc_discover_candidates(
     _ipc_cand_vert_geom_kernel(warn_overflow),
     dim=(d.nworld, m.nflexvert, m.ngeom),
     inputs=[
+      m.opt.enableflags,
       m.body_weldid,
       m.geom_type,
       m.geom_contype,
@@ -2382,9 +2741,14 @@ def ipc_discover_candidates(
       m.geom_bodyid,
       m.geom_dataid,
       m.geom_size,
+      m.geom_aabb,
       m.flex_contype,
       m.flex_conaffinity,
+      m.flex_ipc,
       m.flex_dim,
+      m.flex_interp,
+      m.flex_shellnum,
+      m.flex_bvhadr,
       m.mesh_vertadr,
       m.mesh_vert,
       m.mesh_polynum,
@@ -2394,6 +2758,7 @@ def ipc_discover_candidates(
       m.mesh_polyvertnum,
       m.mesh_polyvert,
       m.flex_vertflexid,
+      m.ipc_vert_is_surf,
       d.geom_xpos,
       d.geom_xquat,
       ws.fidx,
@@ -2403,6 +2768,8 @@ def ipc_discover_candidates(
       ws.geom_aabb_max,
       ws.world_done,
       x,
+      dfrom,
+      dto,
       ws.dl,
       thresh,
       ghat,
@@ -2411,26 +2778,30 @@ def ipc_discover_candidates(
   )
   wp.launch(
     _ipc_cand_corner_tri_kernel(warn_overflow),
-    dim=(d.nworld, m.nflexelem),
+    dim=(d.nworld, nipctri),
     inputs=[
+      m.opt.enableflags,
       m.geom_type,
       m.geom_contype,
       m.geom_conaffinity,
       m.geom_size,
       m.flex_contype,
       m.flex_conaffinity,
+      m.flex_ipc,
       m.flex_dim,
-      m.flex_vertadr,
-      m.flex_elemadr,
-      m.flex_elemdataadr,
-      m.flex_elem,
-      m.flex_elemflexid,
+      m.flex_interp,
+      m.flex_shellnum,
+      m.flex_bvhadr,
+      m.flex_vertflexid,
+      m.ipc_tri,
       ws.rad,
       ws.ngv,
       ws.geom_corners,
       ws.corner_geom,
       ws.world_done,
       x,
+      dfrom,
+      dto,
       ws.dl,
       ws.fsweep,
       thresh_geom,
@@ -2440,25 +2811,31 @@ def ipc_discover_candidates(
   )
   wp.launch(
     _ipc_cand_geom_edge_edge_kernel(warn_overflow),
-    dim=(d.nworld, m.nflexedge),
+    dim=(d.nworld, nipcedge),
     inputs=[
+      m.opt.enableflags,
       m.geom_type,
       m.geom_contype,
       m.geom_conaffinity,
       m.geom_size,
       m.flex_contype,
       m.flex_conaffinity,
+      m.flex_ipc,
       m.flex_dim,
-      m.flex_vertadr,
+      m.flex_interp,
       m.flex_elemnum,
-      m.flex_edge,
-      m.flex_edgeflexid,
+      m.flex_shellnum,
+      m.flex_bvhadr,
+      m.flex_vertflexid,
+      m.ipc_edge,
       ws.rad,
       ws.nge,
       ws.geom_edges,
       ws.edge_geom,
       ws.world_done,
       x,
+      dfrom,
+      dto,
       ws.dl,
       ws.fsweep,
       thresh_geom,
@@ -2473,24 +2850,33 @@ def ipc_discover_candidates(
     if bvh_stream is not None:
       wp.wait_stream(bvh_stream)
     wp.launch(
-      _ipc_bvh_vert_tri_kernel(warn_overflow),
+      _ipc_bvh_vert_tri_kernel(warn_overflow, has_interp),
       dim=(d.nworld, m.nflexvert),
       inputs=[
         m.nbvhstatic,
         m.nflex,
+        m.opt.enableflags,
         m.bvh_child,
         m.bvh_nodeid,
         m.flex_contype,
         m.flex_conaffinity,
         m.flex_selfcollide,
+        m.flex_ipc,
         m.flex_dim,
-        m.flex_vertadr,
-        m.flex_elemdataadr,
+        m.flex_interp,
+        m.flex_cellnum,
+        m.flex_shellnum,
         m.flex_vertbodyid,
-        m.flex_elem,
         m.flex_radius,
         m.flex_bvhadr,
         m.flex_vertflexid,
+        m.ipc_tri_adr,
+        m.ipc_tri,
+        m.ipc_vert_is_surf,
+        m.ipc_tet_adr,
+        m.ipc_tet_tri,
+        m.ipc_vert_cell_lo,
+        m.ipc_vert_cell_hi,
         ws.rad,
         ws.world_done,
         x,
@@ -2505,28 +2891,35 @@ def ipc_discover_candidates(
       outputs=[d.overflow, ws.ncand, ws.cand_type, ws.cand_idx, ws.cand_geom, ws.cand_ld0],
     )
     wp.launch(
-      _ipc_bvh_edge_edge_kernel(warn_overflow),
-      dim=(d.nworld, m.nflexedge),
+      _ipc_bvh_edge_edge_kernel(warn_overflow, has_interp),
+      dim=(d.nworld, nipcedge),
       inputs=[
         m.nbvhstatic,
         m.nflex,
+        m.opt.enableflags,
         m.bvh_child,
         m.bvh_nodeid,
         m.flex_contype,
         m.flex_conaffinity,
         m.flex_selfcollide,
+        m.flex_ipc,
         m.flex_dim,
-        m.flex_vertadr,
-        m.flex_edgeadr,
-        m.flex_elemadr,
+        m.flex_interp,
+        m.flex_cellnum,
         m.flex_elemnum,
-        m.flex_elemedgeadr,
+        m.flex_shellnum,
         m.flex_vertbodyid,
-        m.flex_edge,
-        m.flex_elemedge,
         m.flex_radius,
         m.flex_bvhadr,
-        m.flex_edgeflexid,
+        m.flex_vertflexid,
+        m.ipc_tri_adr,
+        m.ipc_tri_edge,
+        m.ipc_edge,
+        m.ipc_edge_tri,
+        m.ipc_tet_adr,
+        m.ipc_tet_tri,
+        m.ipc_vert_cell_lo,
+        m.ipc_vert_cell_hi,
         ws.rad,
         ws.world_done,
         x,
@@ -2537,7 +2930,6 @@ def ipc_discover_candidates(
         ghat,
         ws.bvh_lower,
         ws.bvh_upper,
-        ws.edge_elem,
       ],
       outputs=[d.overflow, ws.ncand, ws.cand_type, ws.cand_idx, ws.cand_geom, ws.cand_ld0],
       block_dim=128,
@@ -2545,19 +2937,24 @@ def ipc_discover_candidates(
   else:
     wp.launch(
       _ipc_cand_vert_tri_kernel(warn_overflow),
-      dim=(d.nworld, m.nflexvert, m.nflexelem),
+      dim=(d.nworld, m.nflexvert, nipctri),
       inputs=[
+        m.opt.enableflags,
         m.flex_contype,
         m.flex_conaffinity,
         m.flex_selfcollide,
+        m.flex_ipc,
         m.flex_dim,
-        m.flex_vertadr,
-        m.flex_elemadr,
-        m.flex_elemdataadr,
+        m.flex_interp,
+        m.flex_cellnum,
+        m.flex_shellnum,
         m.flex_vertbodyid,
-        m.flex_elem,
-        m.flex_elemflexid,
+        m.flex_bvhadr,
         m.flex_vertflexid,
+        m.ipc_tri,
+        m.ipc_vert_is_surf,
+        m.ipc_vert_cell_lo,
+        m.ipc_vert_cell_hi,
         ws.rad,
         ws.world_done,
         x,
@@ -2571,17 +2968,24 @@ def ipc_discover_candidates(
     )
     wp.launch(
       _ipc_cand_flex_edge_edge_kernel(warn_overflow),
-      dim=(d.nworld, m.nflexedge, m.nflexedge),
+      dim=(d.nworld, nipcedge, nipcedge),
       inputs=[
+        m.opt.enableflags,
         m.flex_contype,
         m.flex_conaffinity,
         m.flex_selfcollide,
+        m.flex_ipc,
         m.flex_dim,
-        m.flex_vertadr,
+        m.flex_interp,
+        m.flex_cellnum,
         m.flex_elemnum,
+        m.flex_shellnum,
         m.flex_vertbodyid,
-        m.flex_edge,
-        m.flex_edgeflexid,
+        m.flex_bvhadr,
+        m.flex_vertflexid,
+        m.ipc_edge,
+        m.ipc_vert_cell_lo,
+        m.ipc_vert_cell_hi,
         ws.rad,
         ws.world_done,
         x,

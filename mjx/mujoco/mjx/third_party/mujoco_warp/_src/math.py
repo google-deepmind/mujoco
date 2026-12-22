@@ -118,6 +118,16 @@ def quat_inv(quat: wp.quat) -> wp.quat:
 
 
 @wp.func
+def normalize_quat(q: wp.quat) -> wp.quat:
+  """Normalizes a (w, x, y, z) quaternion, returning identity below MJ_MINVAL."""
+  # Match mju_normalize4: wp.normalize assumes (x, y, z, w) and returns (0, 0, 0, 1) at zero norm.
+  norm = wp.length(q)
+  if norm < types.MJ_MINVAL:
+    return wp.quat(1.0, 0.0, 0.0, 0.0)
+  return q * (1.0 / norm)
+
+
+@wp.func
 def inert_vec(i: types.vec10, v: wp.spatial_vector) -> wp.spatial_vector:
   """mju_mulInertVec: multiply 6D vector (rotation, translation) by 6D inertia matrix."""
   return wp.spatial_vector(

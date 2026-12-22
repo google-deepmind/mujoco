@@ -11,19 +11,20 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Barrier-free augmented Lagrangian contact for 2D flexes (mj_ipc).
+"""Barrier-free augmented Lagrangian contact for flexes (mj_ipc).
 
 Matches MuJoCo C engine_ipc.c / engine_ipc.h.
 """
 
 import dataclasses
-from typing import Optional
+from typing import Literal, Optional
 
 import warp as wp
 
 from mujoco.mjx.third_party.mujoco_warp._src import derivative
 from mujoco.mjx.third_party.mujoco_warp._src import forward
 from mujoco.mjx.third_party.mujoco_warp._src import math
+from mujoco.mjx.third_party.mujoco_warp._src import passive
 from mujoco.mjx.third_party.mujoco_warp._src import sensor
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
 from mujoco.mjx.third_party.mujoco_warp._src import solver
@@ -31,6 +32,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import FlexPai
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import eval_pair_gap
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_advance
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_discover_candidates
+from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_flex_active
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_init_geom_features_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_update_geom_features
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import pair_vert_range
@@ -41,16 +43,25 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import Data
 from mujoco.mjx.third_party.mujoco_warp._src.types import DeterminismType
 from mujoco.mjx.third_party.mujoco_warp._src.types import DisableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import EnableBit
+from mujoco.mjx.third_party.mujoco_warp._src.types import FLEXCONTACT_OMEGA2
+from mujoco.mjx.third_party.mujoco_warp._src.types import IPC_FLEX_ERRORS
 from mujoco.mjx.third_party.mujoco_warp._src.types import IntegratorType
 from mujoco.mjx.third_party.mujoco_warp._src.types import JointType
+from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXVAL
+from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
 from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType
 from mujoco.mjx.third_party.mujoco_warp._src.types import SolverContext
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec5
+from mujoco.mjx.third_party.mujoco_warp._src.types import vec8
+from mujoco.mjx.third_party.mujoco_warp._src.types import vec8i
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import cache_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import event_scope
 
 wp.set_module_options({"enable_backward": False})
+
+_vec32i = wp.types.vector(length=32, dtype=int)
+_vec32 = wp.types.vector(length=32, dtype=float)
 
 IPC_ASET_AGE = 25
 IPC_EVICT = 44
@@ -63,7 +74,6 @@ IPC_GHAT = 3.0 * IPC_DELTACAP
 IPC_VEL_TOL = 0.05
 IPC_FRIC_REST = 0.1
 IPC_FRIC_VSLIP = 1e-3
-FLEXCONTACT_OMEGA2 = 5e7
 IPC_WS_ROUNDS = 8
 IPC_WS_ROUNDS_WHILE = 64
 IPC_LS_ITERATIONS = 8
@@ -81,6 +91,8 @@ class IpcWorkspace:
   ddw: wp.array2d  # (nworld, nv) float
   da: wp.array2d  # (nworld, nv) float
   M_da: wp.array2d  # (nworld, nv) float
+  merit_qacc0: wp.array2d  # (nworld, nv) float
+  merit_Ma0: wp.array2d  # (nworld, nv) float
   wn: wp.array2d  # (nworld, nv) float
 
   xold: wp.array2d  # (nworld, nfv) vec3
@@ -107,6 +119,7 @@ class IpcWorkspace:
   merit_energy_trial: wp.array  # (nworld,) float
 
   nvertbody: wp.array  # (nbody,) int
+  nnodebody: wp.array  # (nbody,) int
   isflexvert_body: wp.array  # (nbody,) int
   npin: wp.array  # (nbody,) int
   apinned: wp.array  # (ntree,) int
@@ -125,6 +138,19 @@ class IpcWorkspace:
   pin_chain_dof: wp.array  # (max_pin_dofs,) int
   npin_dofs: wp.array  # (1,) int
   pin_dof_axis: wp.array2d  # (nworld, nv) vec3
+  node_dofadr: wp.array  # (nfn,) int
+  node_pbody: wp.array  # (nfn,) int
+  node_pin_has_chain: wp.array  # (nfn,) bool
+  node_pin_num_chain: wp.array  # (nfn,) int
+  node_pin_chain_adr: wp.array  # (nfn,) int
+  node_pin_chain_dof: wp.array  # (max_node_pin_dofs,) int
+  node_npin_dofs: wp.array  # (1,) int
+  nmass: wp.array2d  # (nworld, nfn) float
+  narea: wp.array2d  # (nworld, nfn) float
+  nxold: wp.array2d  # (nworld, nfn) vec3
+  nx: wp.array2d  # (nworld, nfn) vec3
+  nvel: wp.array2d  # (nworld, nfn) vec3
+  flex_has_dyn_node: wp.array  # (nflex,) int
 
   max_ngv: int
   max_nge: int
@@ -208,13 +234,22 @@ class IpcWorkspace:
   fsweep: wp.array2d  # (nworld, nflex) float
   bvh_lower: wp.array2d  # (nworld, max(nbvhdynamic, 1)) vec3
   bvh_upper: wp.array2d  # (nworld, max(nbvhdynamic, 1)) vec3
-  edge_elem: wp.array  # (max(nflexedge, 1),) int, canonical owning triangle per edge
   solver_ctx: SolverContext
+
+
+def is_ipc(m: Model) -> bool:
+  """Returns True if IPC flex contact mode is active (per-flex flex_ipc or global EnableBit.IPC)."""
+  return bool((m.opt.enableflags & EnableBit.IPC) or m.has_flex_ipc)
 
 
 def ipc_skip_constraint(m: Model) -> bool:
   """Returns True if the constraint stage should be skipped during forward dynamics."""
-  return bool((m.opt.enableflags & EnableBit.IPC) and m.opt.integrator == IntegratorType.DISCRETE and m.has_2d_flex)
+  return bool(is_ipc(m) and m.opt.integrator == IntegratorType.DISCRETE and m.has_ipc_eligible_flex)
+
+
+def _has_active_ipc_interp(m: Model) -> bool:
+  """Returns True if any trilinear flex is active under the current IPC mode."""
+  return bool(m.has_ipc_interp_flex if (m.opt.enableflags & EnableBit.IPC) else m.has_flex_ipc_interp)
 
 
 @wp.func
@@ -344,6 +379,151 @@ def _ipc_pair_friction(
 
 
 @wp.func
+def _trilinear_vert_weights(
+  # Model:
+  flex_cellnum: wp.array[wp.vec3i],
+  flex_nodeadr: wp.array[int],
+  flex_vertcell: wp.array[int],
+  flex_vert0: wp.array[wp.vec3],
+  # In:
+  f: int,
+  v: int,
+) -> tuple[vec8i, vec8]:
+  """Returns (8 global lattice node ids, 8 trilinear weights) for vertex v of flex f."""
+  coord = flex_vert0[v]
+  cn = flex_cellnum[f]
+  cx = cn[0]
+  cy = cn[1]
+  cz = cn[2]
+  ux = coord[0] * float(cx)
+  uy = coord[1] * float(cy)
+  uz = coord[2] * float(cz)
+  ci = wp.clamp(int(wp.floor(ux)), 0, cx - 1)
+  cj = wp.clamp(int(wp.floor(uy)), 0, cy - 1)
+  ck = wp.clamp(int(wp.floor(uz)), 0, cz - 1)
+  cell = flex_vertcell[v]
+  if cell >= 0 and cell != ci * cy * cz + cj * cz + ck:
+    ck = cell % cz
+    cj = (cell // cz) % cy
+    ci = cell // (cy * cz)
+    lx = wp.clamp(ux - float(ci), -0.02, 1.02)
+    ly = wp.clamp(uy - float(cj), -0.02, 1.02)
+    lz = wp.clamp(uz - float(ck), -0.02, 1.02)
+  else:
+    lx = wp.clamp(ux - float(ci), 0.0, 1.0)
+    ly = wp.clamp(uy - float(cj), 0.0, 1.0)
+    lz = wp.clamp(uz - float(ck), 0.0, 1.0)
+  ny_g = cy + 1
+  nz_g = cz + 1
+  base = flex_nodeadr[f] + (ci * ny_g + cj) * nz_g + ck
+  sy = nz_g
+  sx = ny_g * nz_g
+  wx0 = 1.0 - lx
+  wy0 = 1.0 - ly
+  wz0 = 1.0 - lz
+  nodes = vec8i(
+    base,
+    base + 1,
+    base + sy,
+    base + sy + 1,
+    base + sx,
+    base + sx + 1,
+    base + sx + sy,
+    base + sx + sy + 1,
+  )
+  weights = vec8(
+    wx0 * wy0 * wz0,
+    wx0 * wy0 * lz,
+    wx0 * ly * wz0,
+    wx0 * ly * lz,
+    lx * wy0 * wz0,
+    lx * wy0 * lz,
+    lx * ly * wz0,
+    lx * ly * lz,
+  )
+  return nodes, weights
+
+
+@wp.func
+def _ipc_collect_interp_nodes(
+  # Model:
+  flex_interp: wp.array[int],
+  flex_cellnum: wp.array[wp.vec3i],
+  flex_nodeadr: wp.array[int],
+  flex_vertcell: wp.array[int],
+  flex_vert0: wp.array[wp.vec3],
+  flex_vertflexid: wp.array[int],
+  # In:
+  node_dofadr: wp.array[int],
+  node_pin_has_chain: wp.array[bool],
+  lniv: int,
+  liv: wp.vec4i,
+  lcw: wp.vec4,
+) -> tuple[_vec32i, _vec32, int]:
+  """Accumulates deduplicated dynamic trilinear node weights for a pair (ipc_addInterpRow)."""
+  pnode = _vec32i()
+  pnw = _vec32()
+  npn = int(0)
+  for p in range(lniv):
+    v = liv[p]
+    f = flex_vertflexid[v]
+    if flex_interp[f] != 1:
+      continue
+    nodes, weights = _trilinear_vert_weights(flex_cellnum, flex_nodeadr, flex_vertcell, flex_vert0, f, v)
+    cw = lcw[p]
+    for q in range(8):
+      w = cw * weights[q]
+      if w == 0.0:
+        continue
+      ni = nodes[q]
+      if node_dofadr[ni] < 0 and not node_pin_has_chain[ni]:
+        continue
+      found = bool(False)
+      for i in range(npn):
+        if pnode[i] == ni:
+          pnw[i] = pnw[i] + w
+          found = True
+          break
+      if not found and npn < 32:
+        pnode[npn] = ni
+        pnw[npn] = w
+        npn += 1
+  return pnode, pnw, npn
+
+
+@wp.func
+def _ipc_efc_row_add(
+  # In:
+  worldid: int,
+  rowadr: int,
+  max_nnz: int,
+  n: int,
+  c: int,
+  x: float,
+  # Data out:
+  efc_J_colind_out: wp.array3d[int],
+  efc_J_out: wp.array3d[float],
+) -> int:
+  """Adds x at column c of a sparse EFC Jacobian row kept ascending and unique."""
+  i = int(0)
+  while i < n and efc_J_colind_out[worldid, 0, rowadr + i] < c:
+    i += 1
+  if i < n and efc_J_colind_out[worldid, 0, rowadr + i] == c:
+    efc_J_out[worldid, 0, rowadr + i] += x
+    return n
+  if n >= max_nnz:
+    return n
+  j = n
+  while j > i:
+    efc_J_colind_out[worldid, 0, rowadr + j] = efc_J_colind_out[worldid, 0, rowadr + j - 1]
+    efc_J_out[worldid, 0, rowadr + j] = efc_J_out[worldid, 0, rowadr + j - 1]
+    j -= 1
+  efc_J_colind_out[worldid, 0, rowadr + i] = c
+  efc_J_out[worldid, 0, rowadr + i] = x
+  return n + 1
+
+
+@wp.func
 def _ipc_row_add(
   # In:
   rowid: int,
@@ -397,7 +577,7 @@ def _ipc_tangent_row(
   fric_dof_out: wp.array2d[int],
   fric_val_out: wp.array2d[float],
 ) -> int:
-  """Builds one sparse tangent row over model DOFs along world direction t (ipc_tangentRow)."""
+  """Builds one sparse tangent row over direct flex vertex DOFs along world direction t."""
   n = int(0)
   for p in range(lniv):
     v = liv[p]
@@ -563,23 +743,80 @@ def _init_published_efc_row(
   return h, h2, refc
 
 
+@wp.func
+def _flex_body_simple_wp(
+  # Model:
+  body_parentid: wp.array[int],
+  body_weldid: wp.array[int],
+  body_jntnum: wp.array[int],
+  body_jntadr: wp.array[int],
+  body_dofnum: wp.array[int],
+  jnt_type: wp.array[int],
+  jnt_axis: wp.array2d[wp.vec3],
+  # In:
+  b: int,
+) -> bool:
+  """Returns True if body b's weld body has 3 ordered XYZ slide joints under a static parent."""
+  wb = body_weldid[b]
+  if body_dofnum[wb] != 3 or body_jntnum[wb] != 3 or body_dofnum[body_weldid[body_parentid[wb]]] != 0:
+    return False
+  ja = body_jntadr[wb]
+  for j in range(3):
+    if jnt_type[ja + j] != int(JointType.SLIDE):
+      return False
+    # Flex node slide axes are assumed unbatched/fixed across worlds.
+    ax = jnt_axis[0, ja + j]
+    ex = 1.0 if j == 0 else 0.0
+    ey = 1.0 if j == 1 else 0.0
+    ez = 1.0 if j == 2 else 0.0
+    if wp.abs(ax[0] - ex) > MJ_MINVAL or wp.abs(ax[1] - ey) > MJ_MINVAL or wp.abs(ax[2] - ez) > MJ_MINVAL:
+      return False
+  return True
+
+
 @wp.kernel
 def _ipc_count_body_verts_kernel(
   # Model:
+  body_weldid: wp.array[int],
+  flex_interp: wp.array[int],
   flex_vertbodyid: wp.array[int],
+  flex_vertflexid: wp.array[int],
   # Out:
   nvertbody_out: wp.array[int],
 ):
-  """Counts how many flex vertices belong to each body."""
+  """Counts how many direct flex vertices belong to each weld body."""
   vg = wp.tid()
+  if flex_interp[flex_vertflexid[vg]] != 0:
+    return
   bid = flex_vertbodyid[vg]
   if bid >= 0:
-    wp.atomic_add(nvertbody_out, bid, 1)  # kernel_analyzer: ignore[atomic]
+    wp.atomic_add(nvertbody_out, body_weldid[bid], 1)  # kernel_analyzer: ignore[atomic]
+
+
+@wp.kernel
+def _ipc_count_body_nodes_kernel(
+  # Model:
+  body_weldid: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_nodebodyid: wp.array[int],
+  flex_nodeflexid: wp.array[int],
+  # Out:
+  nnodebody_out: wp.array[int],
+):
+  """Counts how many interpolated flex lattice nodes belong to each weld body."""
+  ng = wp.tid()
+  f = flex_nodeflexid[ng]
+  if flex_interp[f] == 0:
+    return
+  nb = flex_nodebodyid[ng]
+  if nb >= 0:
+    wp.atomic_add(nnodebody_out, body_weldid[nb], 1)  # kernel_analyzer: ignore[atomic]
 
 
 @wp.kernel
 def _ipc_init_verts_and_bodies_kernel(
   # Model:
+  opt_enableflags: int,
   body_jntnum: wp.array[int],
   body_jntadr: wp.array[int],
   body_dofadr: wp.array[int],
@@ -587,14 +824,19 @@ def _ipc_init_verts_and_bodies_kernel(
   body_subtreemass: wp.array2d[float],
   jnt_type: wp.array[int],
   dof_armature: wp.array2d[float],
+  flex_ipc: wp.array[bool],
   flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_shellnum: wp.array[int],
   flex_vertbodyid: wp.array[int],
   flex_vert: wp.array[wp.vec3],
   flex_radius: wp.array[float],
   flex_centered: wp.array[bool],
+  flex_bvhadr: wp.array[int],
   flex_vertflexid: wp.array[int],
   # In:
   nvertbody: wp.array[int],
+  nnodebody: wp.array[int],
   # Out:
   dofadr_out: wp.array[int],
   fidx_out: wp.array[int],
@@ -608,8 +850,26 @@ def _ipc_init_verts_and_bodies_kernel(
   """Initializes per-vertex IPC attributes and identifies free 3-slide flex vertices."""
   vg = wp.tid()
   f = flex_vertflexid[vg]
+  if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f):
+    dofadr_out[vg] = -1
+    fidx_out[vg] = -1
+    for w in range(mass_out.shape[0]):
+      mass_out[w, vg] = 0.0
+    rad_out[vg] = 0.0
+    pbody_out[vg] = -1
+    return
+
+  if flex_interp[f] != 0:
+    dofadr_out[vg] = -1
+    fidx_out[vg] = -1
+    for w in range(mass_out.shape[0]):
+      mass_out[w, vg] = 0.0
+    rad_out[vg] = flex_radius[f]
+    pbody_out[vg] = -1
+    return
+
   bid = flex_vertbodyid[vg]
-  if flex_dim[f] != 2 or bid < 0:
+  if bid < 0:
     dofadr_out[vg] = -1
     fidx_out[vg] = -1
     for w in range(mass_out.shape[0]):
@@ -629,6 +889,7 @@ def _ipc_init_verts_and_bodies_kernel(
     and jnt_type[ja + 1] == int(JointType.SLIDE)
     and jnt_type[ja + 2] == int(JointType.SLIDE)
     and nvertbody[bid] == 1
+    and nnodebody[bid] == 0
     and at_origin
   )
   if slides:
@@ -651,6 +912,101 @@ def _ipc_init_verts_and_bodies_kernel(
     fidx_out[vg] = -1
     for w in range(mass_out.shape[0]):
       mass_out[w, vg] = 0.0
+
+
+@wp.kernel
+def _ipc_init_nodes_and_bodies_kernel(
+  # Model:
+  opt_disableflags: int,
+  opt_enableflags: int,
+  body_parentid: wp.array[int],
+  body_weldid: wp.array[int],
+  body_jntnum: wp.array[int],
+  body_jntadr: wp.array[int],
+  body_dofnum: wp.array[int],
+  body_dofadr: wp.array[int],
+  body_treeid: wp.array[int],
+  body_mass: wp.array2d[float],
+  body_subtreemass: wp.array2d[float],
+  jnt_type: wp.array[int],
+  jnt_axis: wp.array2d[wp.vec3],
+  dof_armature: wp.array2d[float],
+  tree_dofnum: wp.array[int],
+  flex_ipc: wp.array[bool],
+  flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_nodebodyid: wp.array[int],
+  flex_node: wp.array[wp.vec3],
+  flex_centered: wp.array[bool],
+  flex_bvhadr: wp.array[int],
+  flex_nodeflexid: wp.array[int],
+  ipc_node_emass: wp.array[float],
+  # In:
+  nvertbody: wp.array[int],
+  nnodebody: wp.array[int],
+  # Out:
+  node_dofadr_out: wp.array[int],
+  node_pbody_out: wp.array[int],
+  nmass_out: wp.array2d[float],
+  isflexvert_body_out: wp.array[int],
+  own_out: wp.array[bool],
+  isflexdof_out: wp.array[bool],
+  flex_has_dyn_node_out: wp.array[int],
+):
+  """Initializes trilinear IPC lattice nodes and identifies simple free 3-slide nodes."""
+  ng = wp.tid()
+  f = flex_nodeflexid[ng]
+  if (
+    flex_interp[f] != 1
+    or not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f)
+  ):
+    node_dofadr_out[ng] = -1
+    node_pbody_out[ng] = -1
+    for w in range(nmass_out.shape[0]):
+      nmass_out[w, ng] = 0.0
+    return
+
+  nbid = flex_nodebodyid[ng]
+  node_pbody_out[ng] = nbid
+  if nbid <= 0:
+    node_dofadr_out[ng] = -1
+    for w in range(nmass_out.shape[0]):
+      nmass_out[w, ng] = 0.0
+    return
+
+  t = body_treeid[nbid]
+  ln = flex_node[ng]
+  at_origin = flex_centered[f] or (ln[0] == 0.0 and ln[1] == 0.0 and ln[2] == 0.0)
+  slides = (
+    _flex_body_simple_wp(body_parentid, body_weldid, body_jntnum, body_jntadr, body_dofnum, jnt_type, jnt_axis, nbid)
+    and body_weldid[nbid] == nbid
+    and t >= 0
+    and tree_dofnum[t] == 3
+    and nnodebody[nbid] == 1
+    and nvertbody[nbid] == 0
+    and at_origin
+  )
+  if slides:
+    da = body_dofadr[nbid]
+    node_dofadr_out[ng] = da
+    emass = 0.0 if bool(opt_disableflags & int(DisableBit.SPRING)) else ipc_node_emass[ng]
+    for w in range(nmass_out.shape[0]):
+      bsm = body_subtreemass[w % body_subtreemass.shape[0], nbid]
+      m_base = bsm if bsm > 0.0 else body_mass[w % body_mass.shape[0], nbid]
+      nmass_out[w, ng] = m_base + dof_armature[w % dof_armature.shape[0], da] + emass
+    isflexvert_body_out[nbid] = 1
+    own_out[da] = True
+    own_out[da + 1] = True
+    own_out[da + 2] = True
+    isflexdof_out[da] = True
+    isflexdof_out[da + 1] = True
+    isflexdof_out[da + 2] = True
+    flex_has_dyn_node_out[f] = 1
+  else:
+    node_dofadr_out[ng] = -1
+    for w in range(nmass_out.shape[0]):
+      nmass_out[w, ng] = 0.0
 
 
 @wp.kernel
@@ -684,13 +1040,19 @@ def _ipc_init_pins_kernel(warn_overflow: int):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
+    opt_enableflags: int,
     body_parentid: wp.array[int],
+    body_weldid: wp.array[int],
     body_jntnum: wp.array[int],
     body_jntadr: wp.array[int],
     body_treeid: wp.array[int],
     jnt_type: wp.array[int],
     jnt_dofadr: wp.array[int],
+    flex_ipc: wp.array[bool],
     flex_dim: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_shellnum: wp.array[int],
+    flex_bvhadr: wp.array[int],
     flex_vertflexid: wp.array[int],
     # In:
     fidx: wp.array[int],
@@ -708,10 +1070,14 @@ def _ipc_init_pins_kernel(warn_overflow: int):
     apinned_out: wp.array[int],
     npin_out: wp.array[int],
   ):
-    """Extracts CSR slide joint chains for pinned 2D flex vertices on articulated bodies."""
+    """Extracts CSR slide joint chains for pinned direct flex vertices on articulated bodies."""
     vg = wp.tid()
     f = flex_vertflexid[vg]
-    if flex_dim[f] != 2 or fidx[vg] >= 0:
+    if (
+      flex_interp[f] != 0
+      or not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f)
+      or fidx[vg] >= 0
+    ):
       return
     b = pbody[vg]
     if b <= 0:
@@ -761,7 +1127,105 @@ def _ipc_init_pins_kernel(warn_overflow: int):
     pin_num_chain_out[vg] = cnt
     pin_chain_adr_out[vg] = adr
     apinned_out[t] = 1
-    wp.atomic_add(npin_out, b, 1)  # kernel_analyzer: ignore[atomic]
+    wp.atomic_add(npin_out, body_weldid[b], 1)  # kernel_analyzer: ignore[atomic]
+
+  return kernel
+
+
+@cache_kernel
+def _ipc_init_node_pins_kernel(warn_overflow: int):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    opt_enableflags: int,
+    body_parentid: wp.array[int],
+    body_weldid: wp.array[int],
+    body_jntnum: wp.array[int],
+    body_jntadr: wp.array[int],
+    body_treeid: wp.array[int],
+    jnt_type: wp.array[int],
+    jnt_dofadr: wp.array[int],
+    flex_ipc: wp.array[bool],
+    flex_dim: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_shellnum: wp.array[int],
+    flex_bvhadr: wp.array[int],
+    flex_nodeflexid: wp.array[int],
+    # In:
+    node_dofadr: wp.array[int],
+    node_pbody: wp.array[int],
+    isartictree: wp.array[bool],
+    # Data out:
+    overflow_out: wp.array[int],
+    # Out:
+    node_pin_has_chain_out: wp.array[bool],
+    node_pin_num_chain_out: wp.array[int],
+    node_pin_chain_adr_out: wp.array[int],
+    node_pin_chain_dof_out: wp.array[int],
+    node_npin_dofs_out: wp.array[int],
+    own_out: wp.array[bool],
+    apinned_out: wp.array[int],
+    npin_out: wp.array[int],
+    flex_has_dyn_node_out: wp.array[int],
+  ):
+    """Extracts CSR slide joint chains for trilinear IPC lattice nodes on articulated bodies."""
+    ng = wp.tid()
+    f = flex_nodeflexid[ng]
+    if (
+      flex_interp[f] != 1
+      or not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f)
+      or node_dofadr[ng] >= 0
+    ):
+      return
+    b = node_pbody[ng]
+    if b <= 0:
+      return
+    t = body_treeid[b]
+    if t < 0 or not isartictree[t]:
+      return
+
+    cnt = int(0)
+    curr = b
+    while curr > 0:
+      ja = body_jntadr[curr]
+      for j in range(body_jntnum[curr]):
+        if jnt_type[ja + j] == int(JointType.SLIDE):
+          own_out[jnt_dofadr[ja + j]] = True
+          cnt += 1
+      curr = body_parentid[curr]
+    if cnt == 0:
+      return
+
+    adr = wp.atomic_add(node_npin_dofs_out, 0, cnt)  # kernel_analyzer: ignore[atomic]
+    max_pin_dofs = node_pin_chain_dof_out.shape[0]
+    if adr + cnt > max_pin_dofs:
+      if wp.static(bool(warn_overflow & OverflowType.BROADPHASE)):
+        wp.printf(
+          "IPC pinned node chain overflow (%d > %d)\n"
+          "To disable the print warning: m.opt.warn_overflow &= ~mjw.OverflowType.BROADPHASE (or = 0 for all)\n",
+          adr + cnt,
+          max_pin_dofs,
+        )
+      for w in range(overflow_out.shape[0]):
+        wp.atomic_or(overflow_out, w, wp.static(OverflowType.BROADPHASE))
+      return
+
+    k = adr + cnt - 1
+    curr = b
+    while curr > 0:
+      ja = body_jntadr[curr]
+      for j in range(body_jntnum[curr]):
+        if jnt_type[ja + j] == int(JointType.SLIDE):
+          node_pin_chain_dof_out[k] = jnt_dofadr[ja + j]
+          k -= 1
+      curr = body_parentid[curr]
+
+    node_pin_has_chain_out[ng] = True
+    node_pin_num_chain_out[ng] = cnt
+    node_pin_chain_adr_out[ng] = adr
+    apinned_out[t] = 1
+    wp.atomic_add(npin_out, body_weldid[b], 1)  # kernel_analyzer: ignore[atomic]
+    flex_has_dyn_node_out[f] = 1
 
   return kernel
 
@@ -771,6 +1235,7 @@ def _ipc_finalize_meta_kernel(
   # Model:
   nv: int,
   nflexvert: int,
+  body_weldid: wp.array[int],
   body_subtreemass: wp.array2d[float],
   dof_treeid: wp.array[int],
   # In:
@@ -790,12 +1255,119 @@ def _ipc_finalize_meta_kernel(
     is_throttled_out[tid] = isflexdof[tid] or (treeid >= 0 and apinned[treeid] != 0)
   if tid < nflexvert:
     if pin_has_chain[tid]:
-      b = pbody[tid]
-      np_b = npin[b]
+      wb = body_weldid[pbody[tid]]
+      np_b = npin[wb]
       if np_b > 0:
         inv_np = 1.0 / float(np_b)
         for w in range(mass_out.shape[0]):
-          mass_out[w, tid] = body_subtreemass[w % body_subtreemass.shape[0], b] * inv_np
+          mass_out[w, tid] = body_subtreemass[w % body_subtreemass.shape[0], wb] * inv_np
+
+
+@wp.kernel
+def _ipc_finalize_nodes_kernel(
+  # Model:
+  opt_disableflags: int,
+  body_weldid: wp.array[int],
+  body_jntnum: wp.array[int],
+  body_jntadr: wp.array[int],
+  body_dofnum: wp.array[int],
+  body_subtreemass: wp.array2d[float],
+  jnt_type: wp.array[int],
+  ipc_node_emass: wp.array[float],
+  # In:
+  node_pin_has_chain: wp.array[bool],
+  node_pbody: wp.array[int],
+  npin: wp.array[int],
+  # Out:
+  nmass_out: wp.array2d[float],
+):
+  """Distributes carrier subtree mass and elastic stiffness floor to slide-chain lattice nodes."""
+  ng = wp.tid()
+  if not node_pin_has_chain[ng]:
+    return
+  nbid = node_pbody[ng]
+  wb = body_weldid[nbid]
+  np_b = npin[wb]
+  if np_b <= 0:
+    return
+  inv_np = 1.0 / float(np_b)
+  add_emass = float(0.0)
+  if (
+    wb == nbid
+    and body_dofnum[nbid] == 3
+    and body_jntnum[nbid] == 3
+    and np_b == 1
+    and not bool(opt_disableflags & int(DisableBit.SPRING))
+  ):
+    ja = body_jntadr[nbid]
+    if (
+      jnt_type[ja] == int(JointType.SLIDE)
+      and jnt_type[ja + 1] == int(JointType.SLIDE)
+      and jnt_type[ja + 2] == int(JointType.SLIDE)
+    ):
+      add_emass = ipc_node_emass[ng]
+  for w in range(nmass_out.shape[0]):
+    nmass_out[w, ng] = body_subtreemass[w % body_subtreemass.shape[0], wb] * inv_np + add_emass
+
+
+@wp.kernel
+def _ipc_init_interp_verts_kernel(
+  # Model:
+  opt_enableflags: int,
+  flex_ipc: wp.array[bool],
+  flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_cellnum: wp.array[wp.vec3i],
+  flex_nodeadr: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_vertcell: wp.array[int],
+  flex_vert0: wp.array[wp.vec3],
+  flex_bvhadr: wp.array[int],
+  flex_vertflexid: wp.array[int],
+  # In:
+  flex_has_dyn_node: wp.array[int],
+  node_dofadr: wp.array[int],
+  node_pin_has_chain: wp.array[bool],
+  nmass: wp.array2d[float],
+  # Out:
+  fidx_out: wp.array[int],
+  mass_out: wp.array2d[float],
+):
+  """Sets moving flags (fidx) and isolated effective vertex mass for trilinear IPC vertices."""
+  vg = wp.tid()
+  f = flex_vertflexid[vg]
+  if (
+    flex_interp[f] != 1
+    or not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f)
+  ):
+    return
+  if flex_has_dyn_node[f] != 0:
+    fidx_out[vg] = vg
+  nodes, weights = _trilinear_vert_weights(flex_cellnum, flex_nodeadr, flex_vertcell, flex_vert0, f, vg)
+  w_dyn = vec8()
+  for q in range(8):
+    wq = weights[q]
+    ni = nodes[q]
+    if wq != 0.0 and (node_dofadr[ni] >= 0 or node_pin_has_chain[ni]):
+      w_dyn[q] = wq
+  for w in range(mass_out.shape[0]):
+    inv_m = float(0.0)
+    m_dyn_max = float(0.0)
+    for q in range(8):
+      wq = w_dyn[q]
+      if wq == 0.0:
+        continue
+      nm = nmass[w, nodes[q]]
+      if nm > 0.0:
+        inv_m += (wq * wq) / nm
+        if nm > m_dyn_max:
+          m_dyn_max = nm
+    if inv_m > 0.0:
+      mv = 1.0 / inv_m
+      mcap = 10000.0 * m_dyn_max
+      mass_out[w, vg] = mv if mv < mcap else mcap
+    else:
+      mass_out[w, vg] = 0.0
 
 
 @wp.kernel
@@ -813,35 +1385,11 @@ def _ipc_init_fric_meta_kernel(
     fric_nworld_out[0] = nworld_in
 
 
-@wp.kernel
-def _ipc_init_edge_elem_kernel(
-  # Model:
-  flex_dim: wp.array[int],
-  flex_edgeadr: wp.array[int],
-  flex_elemadr: wp.array[int],
-  flex_elemedgeadr: wp.array[int],
-  flex_elemedge: wp.array[int],
-  flex_elemflexid: wp.array[int],
-  # Out:
-  edge_elem_out: wp.array[int],
-):
-  """Records the minimum-index incident 2D flex triangle owning each flex edge."""
-  elemid = wp.tid()
-  f = flex_elemflexid[elemid]
-  if flex_dim[f] != 2:
-    return
-  ee_adr = flex_elemedgeadr[f]
-  if ee_adr < 0 or flex_elemedge.shape[0] == 0:
-    return
-  ebase = flex_edgeadr[f]
-  ee_base = ee_adr + 3 * (elemid - flex_elemadr[f])
-  for k in range(3):
-    wp.atomic_min(edge_elem_out, ebase + flex_elemedge[ee_base + k], elemid)  # kernel_analyzer: ignore[atomic]
-
-
 def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
-  """Populates IPC vertex, DOF, pinned-chain, and static geom topology arrays on GPU."""
+  """Populates IPC vertex, node, DOF, pinned-chain, and static geom topology arrays on GPU."""
+  has_interp = _has_active_ipc_interp(m)
   ws.nvertbody.zero_()
+  ws.nnodebody.zero_()
   ws.isflexvert_body.zero_()
   ws.npin.zero_()
   ws.apinned.zero_()
@@ -851,17 +1399,29 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
   ws.pin_has_chain.zero_()
   ws.pin_num_chain.zero_()
   ws.npin_dofs.zero_()
+  if has_interp:
+    ws.node_pin_has_chain.zero_()
+    ws.node_pin_num_chain.zero_()
+    ws.node_npin_dofs.zero_()
+    ws.flex_has_dyn_node.zero_()
 
   wp.launch(
     _ipc_count_body_verts_kernel,
     dim=m.nflexvert,
-    inputs=[m.flex_vertbodyid],
+    inputs=[m.body_weldid, m.flex_interp, m.flex_vertbodyid, m.flex_vertflexid],
     outputs=[ws.nvertbody],
+  )
+  wp.launch(
+    _ipc_count_body_nodes_kernel,
+    dim=m.nflexnode,
+    inputs=[m.body_weldid, m.flex_interp, m.flex_nodebodyid, m.flex_nodeflexid],
+    outputs=[ws.nnodebody],
   )
   wp.launch(
     _ipc_init_verts_and_bodies_kernel,
     dim=m.nflexvert,
     inputs=[
+      m.opt.enableflags,
       m.body_jntnum,
       m.body_jntadr,
       m.body_dofadr,
@@ -869,13 +1429,18 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
       m.body_subtreemass,
       m.jnt_type,
       m.dof_armature,
+      m.flex_ipc,
       m.flex_dim,
+      m.flex_interp,
+      m.flex_shellnum,
       m.flex_vertbodyid,
       m.flex_vert,
       m.flex_radius,
       m.flex_centered,
+      m.flex_bvhadr,
       m.flex_vertflexid,
       ws.nvertbody,
+      ws.nnodebody,
     ],
     outputs=[
       ws.dofadr,
@@ -888,6 +1453,49 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
       ws.isflexdof,
     ],
   )
+  if has_interp:
+    wp.launch(
+      _ipc_init_nodes_and_bodies_kernel,
+      dim=m.nflexnode,
+      inputs=[
+        m.opt.disableflags,
+        m.opt.enableflags,
+        m.body_parentid,
+        m.body_weldid,
+        m.body_jntnum,
+        m.body_jntadr,
+        m.body_dofnum,
+        m.body_dofadr,
+        m.body_treeid,
+        m.body_mass,
+        m.body_subtreemass,
+        m.jnt_type,
+        m.jnt_axis,
+        m.dof_armature,
+        m.tree_dofnum,
+        m.flex_ipc,
+        m.flex_dim,
+        m.flex_interp,
+        m.flex_shellnum,
+        m.flex_nodebodyid,
+        m.flex_node,
+        m.flex_centered,
+        m.flex_bvhadr,
+        m.flex_nodeflexid,
+        m.ipc_node_emass,
+        ws.nvertbody,
+        ws.nnodebody,
+      ],
+      outputs=[
+        ws.node_dofadr,
+        ws.node_pbody,
+        ws.nmass,
+        ws.isflexvert_body,
+        ws.own,
+        ws.isflexdof,
+        ws.flex_has_dyn_node,
+      ],
+    )
   wp.launch(
     _ipc_init_trees_kernel,
     dim=m.nbody,
@@ -905,13 +1513,19 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
     _ipc_init_pins_kernel(int(m.opt.warn_overflow)),
     dim=m.nflexvert,
     inputs=[
+      m.opt.enableflags,
       m.body_parentid,
+      m.body_weldid,
       m.body_jntnum,
       m.body_jntadr,
       m.body_treeid,
       m.jnt_type,
       m.jnt_dofadr,
+      m.flex_ipc,
       m.flex_dim,
+      m.flex_interp,
+      m.flex_shellnum,
+      m.flex_bvhadr,
       m.flex_vertflexid,
       ws.fidx,
       ws.pbody,
@@ -929,12 +1543,49 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
       ws.npin,
     ],
   )
+  if has_interp:
+    wp.launch(
+      _ipc_init_node_pins_kernel(int(m.opt.warn_overflow)),
+      dim=m.nflexnode,
+      inputs=[
+        m.opt.enableflags,
+        m.body_parentid,
+        m.body_weldid,
+        m.body_jntnum,
+        m.body_jntadr,
+        m.body_treeid,
+        m.jnt_type,
+        m.jnt_dofadr,
+        m.flex_ipc,
+        m.flex_dim,
+        m.flex_interp,
+        m.flex_shellnum,
+        m.flex_bvhadr,
+        m.flex_nodeflexid,
+        ws.node_dofadr,
+        ws.node_pbody,
+        ws.isartictree,
+      ],
+      outputs=[
+        d.overflow,
+        ws.node_pin_has_chain,
+        ws.node_pin_num_chain,
+        ws.node_pin_chain_adr,
+        ws.node_pin_chain_dof,
+        ws.node_npin_dofs,
+        ws.own,
+        ws.apinned,
+        ws.npin,
+        ws.flex_has_dyn_node,
+      ],
+    )
   wp.launch(
     _ipc_finalize_meta_kernel,
     dim=max(m.nv, m.nflexvert, 1),
     inputs=[
       m.nv,
       m.nflexvert,
+      m.body_weldid,
       m.body_subtreemass,
       m.dof_treeid,
       ws.isflexdof,
@@ -945,6 +1596,47 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
     ],
     outputs=[ws.is_throttled, ws.mass],
   )
+  if has_interp:
+    wp.launch(
+      _ipc_finalize_nodes_kernel,
+      dim=m.nflexnode,
+      inputs=[
+        m.opt.disableflags,
+        m.body_weldid,
+        m.body_jntnum,
+        m.body_jntadr,
+        m.body_dofnum,
+        m.body_subtreemass,
+        m.jnt_type,
+        m.ipc_node_emass,
+        ws.node_pin_has_chain,
+        ws.node_pbody,
+        ws.npin,
+      ],
+      outputs=[ws.nmass],
+    )
+    wp.launch(
+      _ipc_init_interp_verts_kernel,
+      dim=m.nflexvert,
+      inputs=[
+        m.opt.enableflags,
+        m.flex_ipc,
+        m.flex_dim,
+        m.flex_interp,
+        m.flex_cellnum,
+        m.flex_nodeadr,
+        m.flex_shellnum,
+        m.flex_vertcell,
+        m.flex_vert0,
+        m.flex_bvhadr,
+        m.flex_vertflexid,
+        ws.flex_has_dyn_node,
+        ws.node_dofadr,
+        ws.node_pin_has_chain,
+        ws.nmass,
+      ],
+      outputs=[ws.fidx, ws.mass],
+    )
   wp.launch(
     ipc_init_geom_features_kernel,
     dim=ws.ngv.shape[0],
@@ -981,21 +1673,6 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
     inputs=[d.nworld],
     outputs=[ws.fric_worldid, ws.fric_nworld],
   )
-  ws.edge_elem.fill_(1 << 30)
-  if m.flex_elemedge.shape[0] > 0:
-    wp.launch(
-      _ipc_init_edge_elem_kernel,
-      dim=m.nflexelem,
-      inputs=[
-        m.flex_dim,
-        m.flex_edgeadr,
-        m.flex_elemadr,
-        m.flex_elemedgeadr,
-        m.flex_elemedge,
-        m.flex_elemflexid,
-      ],
-      outputs=[ws.edge_elem],
-    )
 
 
 def _get_ipc_workspace(m: Model, d: Data) -> IpcWorkspace:
@@ -1005,22 +1682,24 @@ def _get_ipc_workspace(m: Model, d: Data) -> IpcWorkspace:
   storage (ret_* alias pair_* and aset_ld0, vmin aliases dl, and the free-flight velocity wtil
   is reused for the merit acceleration and the committed velocity).
   """
+  has_interp = _has_active_ipc_interp(m)
   nv = max(m.nv, 1)
   nbody = max(m.nbody, 1)
   ntree = max(m.ntree, 1)
   ngeom = max(m.ngeom, 1)
   nfv = max(m.nflexvert, 1)
+  nfn = max(m.nflexnode, 1) if has_interp else 1
   nflex = max(m.nflex, 1)
   nbvh_dyn = max(m.nbvhdynamic, 1)
-  nedge = max(m.nflexedge, 1)
   nconmax = max(d.naconmax // d.nworld, 1)
   nccdmax = max(d.naccdmax // d.nworld, 1)
   max_pin_dofs = max(m.nflexvert * m.ipc_max_pin_dofs, 1)
+  max_node_pin_dofs = max(m.nflexnode * m.ipc_max_pin_dofs, 1) if has_interp else 1
   max_ngv = max(m.ipc_max_ngv, 1)
   max_nge = max(m.ipc_max_nge, 1)
   max_aset = nconmax if m.nflexvert > 0 else 1
   max_cand = nccdmax if m.nflexvert > 0 else 1
-  fric_max_dof = max(min(m.nv, 4 * max(3, m.ipc_max_pin_dofs)), 1)
+  fric_max_dof = m.ipc_fric_max_dof if has_interp else max(min(m.nv, 4 * max(3, m.ipc_max_pin_dofs)), 1)
 
   def vec_nv():
     return wp.empty((d.nworld, nv), dtype=float, device=d.qacc.device)
@@ -1056,8 +1735,12 @@ def _get_ipc_workspace(m: Model, d: Data) -> IpcWorkspace:
     wfree=vec_nv(),
     wtil=vec_nv(),
     ddw=vec_nv(),
-    da=vec_nv(),
+    # zero-initialized (and zeroed on skipped worlds) because eff_mul_m takes a bool skip mask,
+    # whereas world_done and ls_done are int arrays
+    da=wp.zeros((d.nworld, nv), dtype=float, device=d.qacc.device),
     M_da=vec_nv(),
+    merit_qacc0=wp.zeros((d.nworld, nv), dtype=float, device=d.qacc.device),
+    merit_Ma0=wp.zeros((d.nworld, nv), dtype=float, device=d.qacc.device),
     wn=vec_nv(),
     xold=vec3_nfv(),
     x=vec3_nfv(),
@@ -1080,6 +1763,7 @@ def _get_ipc_workspace(m: Model, d: Data) -> IpcWorkspace:
     merit_energy=float_nworld(),
     merit_energy_trial=float_nworld(),
     nvertbody=wp.empty(nbody, dtype=int, device=d.qacc.device),
+    nnodebody=wp.empty(nbody, dtype=int, device=d.qacc.device),
     isflexvert_body=wp.empty(nbody, dtype=int, device=d.qacc.device),
     npin=wp.empty(nbody, dtype=int, device=d.qacc.device),
     apinned=wp.empty(ntree, dtype=int, device=d.qacc.device),
@@ -1098,6 +1782,19 @@ def _get_ipc_workspace(m: Model, d: Data) -> IpcWorkspace:
     pin_chain_dof=wp.empty(max_pin_dofs, dtype=int, device=d.qacc.device),
     npin_dofs=wp.empty(1, dtype=int, device=d.qacc.device),
     pin_dof_axis=wp.empty((d.nworld, nv), dtype=wp.vec3, device=d.qacc.device),
+    node_dofadr=wp.empty(nfn, dtype=int, device=d.qacc.device),
+    node_pbody=wp.empty(nfn, dtype=int, device=d.qacc.device),
+    node_pin_has_chain=wp.empty(nfn, dtype=bool, device=d.qacc.device),
+    node_pin_num_chain=wp.empty(nfn, dtype=int, device=d.qacc.device),
+    node_pin_chain_adr=wp.empty(nfn, dtype=int, device=d.qacc.device),
+    node_pin_chain_dof=wp.empty(max_node_pin_dofs, dtype=int, device=d.qacc.device),
+    node_npin_dofs=wp.empty(1, dtype=int, device=d.qacc.device),
+    nmass=wp.empty((d.nworld, nfn), dtype=float, device=d.qacc.device),
+    narea=wp.empty((d.nworld, nfn), dtype=float, device=d.qacc.device),
+    nxold=wp.empty((d.nworld, nfn), dtype=wp.vec3, device=d.qacc.device),
+    nx=wp.empty((d.nworld, nfn), dtype=wp.vec3, device=d.qacc.device),
+    nvel=wp.empty((d.nworld, nfn), dtype=wp.vec3, device=d.qacc.device),
+    flex_has_dyn_node=wp.empty(nflex, dtype=int, device=d.qacc.device),
     max_ngv=max_ngv,
     max_nge=max_nge,
     ngv=int_nworld(),
@@ -1172,7 +1869,6 @@ def _get_ipc_workspace(m: Model, d: Data) -> IpcWorkspace:
     fsweep=wp.empty((d.nworld, nflex), dtype=float, device=d.qacc.device),
     bvh_lower=wp.zeros((d.nworld, nbvh_dyn), dtype=wp.vec3, device=d.qacc.device),
     bvh_upper=wp.zeros((d.nworld, nbvh_dyn), dtype=wp.vec3, device=d.qacc.device),
-    edge_elem=wp.empty(nedge, dtype=int, device=d.qacc.device),
     solver_ctx=solver.create_solver_context(m, d, inplace_cholesky=True),
   )
   _ipc_init_topology(m, d, ws)
@@ -1769,145 +2465,491 @@ def _ipc_seed_lambda(m: Model, d: Data, ws: IpcWorkspace, max_aset: int):
   )
 
 
+@cache_kernel
+def _ipc_build_friction_kernel(has_interp: bool):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    opt_timestep: wp.array[float],
+    geom_condim: wp.array[int],
+    geom_priority: wp.array[int],
+    geom_friction: wp.array2d[wp.vec3],
+    flex_condim: wp.array[int],
+    flex_priority: wp.array[int],
+    flex_friction: wp.array[wp.vec3],
+    flex_interp: wp.array[int],
+    flex_cellnum: wp.array[wp.vec3i],
+    flex_nodeadr: wp.array[int],
+    flex_vertcell: wp.array[int],
+    flex_vert0: wp.array[wp.vec3],
+    flex_vertflexid: wp.array[int],
+    # Data in:
+    qvel_in: wp.array2d[float],
+    xquat_in: wp.array2d[wp.quat],
+    # In:
+    naset: wp.array[int],
+    aset_type: wp.array2d[int],
+    aset_idx: wp.array2d[wp.vec4i],
+    aset_geom: wp.array2d[int],
+    aset_standoff: wp.array2d[float],
+    aset_mu: wp.array2d[float],
+    aset_ld0: wp.array2d[float],
+    aset_lam: wp.array2d[float],
+    pair_ln: wp.array2d[wp.vec3],
+    pair_liv: wp.array2d[wp.vec4i],
+    pair_lcw: wp.array2d[wp.vec4],
+    pair_lniv: wp.array2d[int],
+    dofadr: wp.array[int],
+    pbody: wp.array[int],
+    pin_has_chain: wp.array[bool],
+    pin_num_chain: wp.array[int],
+    pin_chain_adr: wp.array[int],
+    pin_chain_dof: wp.array[int],
+    pin_dof_axis: wp.array2d[wp.vec3],
+    node_dofadr: wp.array[int],
+    node_pbody: wp.array[int],
+    node_pin_has_chain: wp.array[bool],
+    node_pin_num_chain: wp.array[int],
+    node_pin_chain_adr: wp.array[int],
+    node_pin_chain_dof: wp.array[int],
+    # Out:
+    fric_dof_out: wp.array2d[int],
+    fric_val_out: wp.array2d[float],
+    fric_scale_out: wp.array[float],
+    fric_nnz_out: wp.array[int],
+    fric_world_skip_out: wp.array[bool],
+  ):
+    """Builds lagged Coulomb friction tangent rows for resting pairs (ipc_friction)."""
+    worldid, s = wp.tid()
+    max_aset = aset_type.shape[1]
+    r0 = (worldid * max_aset + s) * 2
+    r1 = r0 + 1
+    fric_nnz_out[r0] = 0
+    fric_scale_out[r0] = 0.0
+    fric_nnz_out[r1] = 0
+    fric_scale_out[r1] = 0.0
+
+    if s >= wp.min(naset[worldid], max_aset):
+      return
+    fn = aset_lam[worldid, s]
+    lniv = pair_lniv[worldid, s]
+    ln = pair_ln[worldid, s]
+    if lniv <= 0 or fn <= 0.0 or wp.dot(ln, ln) < 0.25:
+      return
+    delta = aset_standoff[worldid, s]
+    if aset_ld0[worldid, s] - delta > IPC_FRIC_REST * delta:
+      return
+    mu_fric = _ipc_pair_friction(
+      geom_condim,
+      geom_priority,
+      geom_friction,
+      flex_condim,
+      flex_priority,
+      flex_friction,
+      flex_vertflexid,
+      worldid,
+      aset_type[worldid, s],
+      aset_idx[worldid, s],
+      aset_geom[worldid, s],
+    )
+    if mu_fric <= 0.0:
+      return
+
+    frame = math.make_frame(ln)
+    liv = pair_liv[worldid, s]
+    lcw = pair_lcw[worldid, s]
+    max_dof = fric_dof_out.shape[1]
+    t0 = frame[1]
+    t1 = frame[2]
+    rn0 = _ipc_tangent_row(
+      xquat_in,
+      dofadr,
+      pbody,
+      pin_has_chain,
+      pin_num_chain,
+      pin_chain_adr,
+      pin_chain_dof,
+      pin_dof_axis,
+      worldid,
+      r0,
+      max_dof,
+      lniv,
+      liv,
+      lcw,
+      t0,
+      fric_dof_out,
+      fric_val_out,
+    )
+    rn1 = _ipc_tangent_row(
+      xquat_in,
+      dofadr,
+      pbody,
+      pin_has_chain,
+      pin_num_chain,
+      pin_chain_adr,
+      pin_chain_dof,
+      pin_dof_axis,
+      worldid,
+      r1,
+      max_dof,
+      lniv,
+      liv,
+      lcw,
+      t1,
+      fric_dof_out,
+      fric_val_out,
+    )
+    if wp.static(has_interp):
+      pnode, pnw, npn = _ipc_collect_interp_nodes(
+        flex_interp,
+        flex_cellnum,
+        flex_nodeadr,
+        flex_vertcell,
+        flex_vert0,
+        flex_vertflexid,
+        node_dofadr,
+        node_pin_has_chain,
+        lniv,
+        liv,
+        lcw,
+      )
+      for i in range(npn):
+        w = pnw[i]
+        if w == 0.0:
+          continue
+        ni = pnode[i]
+        da = node_dofadr[ni]
+        if da >= 0:
+          Rt = wp.transpose(math.quat_to_mat(xquat_in[worldid, node_pbody[ni]]))
+          Rtt0 = Rt * t0
+          Rtt1 = Rt * t1
+          rn0 = _ipc_row_add(r0, max_dof, rn0, da, w * Rtt0[0], fric_dof_out, fric_val_out)
+          rn0 = _ipc_row_add(r0, max_dof, rn0, da + 1, w * Rtt0[1], fric_dof_out, fric_val_out)
+          rn0 = _ipc_row_add(r0, max_dof, rn0, da + 2, w * Rtt0[2], fric_dof_out, fric_val_out)
+          rn1 = _ipc_row_add(r1, max_dof, rn1, da, w * Rtt1[0], fric_dof_out, fric_val_out)
+          rn1 = _ipc_row_add(r1, max_dof, rn1, da + 1, w * Rtt1[1], fric_dof_out, fric_val_out)
+          rn1 = _ipc_row_add(r1, max_dof, rn1, da + 2, w * Rtt1[2], fric_dof_out, fric_val_out)
+        elif node_pin_has_chain[ni]:
+          nchain = node_pin_num_chain[ni]
+          adr = node_pin_chain_adr[ni]
+          for j in range(nchain):
+            jdof = node_pin_chain_dof[adr + j]
+            ax = pin_dof_axis[worldid, jdof]
+            rn0 = _ipc_row_add(r0, max_dof, rn0, jdof, w * wp.dot(t0, ax), fric_dof_out, fric_val_out)
+            rn1 = _ipc_row_add(r1, max_dof, rn1, jdof, w * wp.dot(t1, ax), fric_dof_out, fric_val_out)
+    if rn0 == 0 and rn1 == 0:
+      return
+
+    vt0 = float(0.0)
+    for a in range(rn0):
+      vt0 += fric_val_out[r0, a] * qvel_in[worldid, fric_dof_out[r0, a]]
+    vt1 = float(0.0)
+    for a in range(rn1):
+      vt1 += fric_val_out[r1, a] * qvel_in[worldid, fric_dof_out[r1, a]]
+
+    h = opt_timestep[worldid % opt_timestep.shape[0]]
+    vt = wp.sqrt(vt0 * vt0 + vt1 * vt1)
+    cf = wp.min(math.safe_div(mu_fric * fn, wp.max(vt, IPC_FRIC_VSLIP)), h * aset_mu[worldid, s])
+    if rn0 > 0:
+      fric_nnz_out[r0] = rn0
+      fric_scale_out[r0] = h * cf
+    if rn1 > 0:
+      fric_nnz_out[r1] = rn1
+      fric_scale_out[r1] = h * cf
+    fric_world_skip_out[worldid] = False
+
+  return kernel
+
+
 @wp.kernel
-def _ipc_build_friction_kernel(
+def _ipc_active_area_mark_kernel(
   # Model:
-  opt_timestep: wp.array[float],
-  geom_condim: wp.array[int],
-  geom_priority: wp.array[int],
-  geom_friction: wp.array2d[wp.vec3],
-  flex_condim: wp.array[int],
-  flex_priority: wp.array[int],
-  flex_friction: wp.array[wp.vec3],
+  flex_interp: wp.array[int],
   flex_vertflexid: wp.array[int],
-  # Data in:
-  qvel_in: wp.array2d[float],
-  xquat_in: wp.array2d[wp.quat],
   # In:
   naset: wp.array[int],
-  aset_type: wp.array2d[int],
-  aset_idx: wp.array2d[wp.vec4i],
-  aset_geom: wp.array2d[int],
   aset_standoff: wp.array2d[float],
-  aset_mu: wp.array2d[float],
   aset_ld0: wp.array2d[float],
   aset_lam: wp.array2d[float],
-  pair_ln: wp.array2d[wp.vec3],
   pair_liv: wp.array2d[wp.vec4i],
   pair_lcw: wp.array2d[wp.vec4],
   pair_lniv: wp.array2d[int],
-  dofadr: wp.array[int],
-  pbody: wp.array[int],
-  pin_has_chain: wp.array[bool],
-  pin_num_chain: wp.array[int],
-  pin_chain_adr: wp.array[int],
-  pin_chain_dof: wp.array[int],
-  pin_dof_axis: wp.array2d[wp.vec3],
+  world_done: wp.array[int],
   # Out:
-  fric_dof_out: wp.array2d[int],
-  fric_val_out: wp.array2d[float],
-  fric_scale_out: wp.array[float],
-  fric_nnz_out: wp.array[int],
-  fric_world_skip_out: wp.array[bool],
+  vert_active_out: wp.array2d[int],
 ):
-  """Builds lagged Coulomb friction tangent rows for resting pairs (ipc_friction)."""
+  """Marks interpolated flex vertices involved in active/near pairs for active-area mass."""
   worldid, s = wp.tid()
-  max_aset = aset_type.shape[1]
-  r0 = (worldid * max_aset + s) * 2
-  r1 = r0 + 1
-  fric_nnz_out[r0] = 0
-  fric_scale_out[r0] = 0.0
-  fric_nnz_out[r1] = 0
-  fric_scale_out[r1] = 0.0
-
-  if s >= wp.min(naset[worldid], max_aset):
-    return
-  fn = aset_lam[worldid, s]
-  lniv = pair_lniv[worldid, s]
-  ln = pair_ln[worldid, s]
-  if lniv <= 0 or fn <= 0.0 or wp.dot(ln, ln) < 0.25:
+  if world_done[worldid] != 0 or s >= wp.min(naset[worldid], aset_ld0.shape[1]):
     return
   delta = aset_standoff[worldid, s]
-  if aset_ld0[worldid, s] - delta > IPC_FRIC_REST * delta:
-    return
-  mu_fric = _ipc_pair_friction(
-    geom_condim,
-    geom_priority,
-    geom_friction,
-    flex_condim,
-    flex_priority,
-    flex_friction,
-    flex_vertflexid,
-    worldid,
-    aset_type[worldid, s],
-    aset_idx[worldid, s],
-    aset_geom[worldid, s],
-  )
-  if mu_fric <= 0.0:
-    return
+  if aset_lam[worldid, s] > 0.0 or aset_ld0[worldid, s] - delta <= 3.0 * delta:
+    lniv = pair_lniv[worldid, s]
+    liv = pair_liv[worldid, s]
+    lcw = pair_lcw[worldid, s]
+    for p in range(lniv):
+      if wp.abs(lcw[p]) <= 1e-6:
+        continue
+      v = liv[p]
+      if flex_interp[flex_vertflexid[v]] == 1:
+        vert_active_out[worldid, v] = 1
 
-  frame = math.make_frame(ln)
-  liv = pair_liv[worldid, s]
-  lcw = pair_lcw[worldid, s]
-  max_dof = fric_dof_out.shape[1]
-  rn0 = _ipc_tangent_row(
-    xquat_in,
-    dofadr,
-    pbody,
-    pin_has_chain,
-    pin_num_chain,
-    pin_chain_adr,
-    pin_chain_dof,
-    pin_dof_axis,
-    worldid,
-    r0,
-    max_dof,
-    lniv,
-    liv,
-    lcw,
-    frame[1],
-    fric_dof_out,
-    fric_val_out,
-  )
-  rn1 = _ipc_tangent_row(
-    xquat_in,
-    dofadr,
-    pbody,
-    pin_has_chain,
-    pin_num_chain,
-    pin_chain_adr,
-    pin_chain_dof,
-    pin_dof_axis,
-    worldid,
-    r1,
-    max_dof,
-    lniv,
-    liv,
-    lcw,
-    frame[2],
-    fric_dof_out,
-    fric_val_out,
-  )
-  if rn0 == 0 and rn1 == 0:
+
+@cache_kernel
+def _ipc_active_area_accum_kernel(deterministic: bool = False):
+  module_options = {"enable_backward": False}
+  if deterministic:
+    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
+    module_options["deterministic_max_records"] = 8
+
+  @wp.kernel(module="unique", module_options=module_options)
+  def kernel(
+    # Model:
+    flex_interp: wp.array[int],
+    flex_cellnum: wp.array[wp.vec3i],
+    flex_nodeadr: wp.array[int],
+    flex_vertcell: wp.array[int],
+    flex_vert0: wp.array[wp.vec3],
+    flex_vertflexid: wp.array[int],
+    ipc_vert_varea: wp.array[float],
+    # In:
+    vert_active: wp.array2d[int],
+    world_done: wp.array[int],
+    # Out:
+    narea_out: wp.array2d[float],
+  ):
+    """Accumulates S_j^act = sum_{u active} |w_{u,j}| * A_u onto trilinear lattice nodes."""
+    worldid, v = wp.tid()
+    if world_done[worldid] != 0 or vert_active[worldid, v] == 0:
+      return
+    f = flex_vertflexid[v]
+    if flex_interp[f] != 1:
+      return
+    av = ipc_vert_varea[v]
+    if av <= 0.0:
+      return
+    nodes, weights = _trilinear_vert_weights(flex_cellnum, flex_nodeadr, flex_vertcell, flex_vert0, f, v)
+    for q in range(8):
+      wq = weights[q]
+      if wq != 0.0:
+        wp.atomic_add(narea_out, worldid, nodes[q], wp.abs(wq) * av)
+
+  return kernel
+
+
+@wp.kernel
+def _ipc_active_area_mass_kernel(
+  # Model:
+  opt_enableflags: int,
+  flex_ipc: wp.array[bool],
+  flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_cellnum: wp.array[wp.vec3i],
+  flex_nodeadr: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_vertcell: wp.array[int],
+  flex_vert0: wp.array[wp.vec3],
+  flex_bvhadr: wp.array[int],
+  flex_vertflexid: wp.array[int],
+  ipc_vert_is_surf: wp.array[bool],
+  ipc_vert_varea: wp.array[float],
+  # In:
+  vert_active: wp.array2d[int],
+  node_dofadr: wp.array[int],
+  node_pin_has_chain: wp.array[bool],
+  nmass: wp.array2d[float],
+  narea: wp.array2d[float],
+  world_done: wp.array[int],
+  # Out:
+  mass_out: wp.array2d[float],
+):
+  """Updates effective vertex mass m_v from active-area distribution (ipc_updateActiveAreaMass)."""
+  worldid, v = wp.tid()
+  if world_done[worldid] != 0 or not ipc_vert_is_surf[v]:
     return
+  f = flex_vertflexid[v]
+  if (
+    flex_interp[f] != 1
+    or not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f)
+  ):
+    return
+  vact = vert_active[worldid, v] != 0
+  av = ipc_vert_varea[v]
+  nodes, weights = _trilinear_vert_weights(flex_cellnum, flex_nodeadr, flex_vertcell, flex_vert0, f, v)
+  inv_m = float(0.0)
+  inv_m_act = float(0.0)
+  m_dyn_max = float(0.0)
+  for q in range(8):
+    wq = weights[q]
+    if wq == 0.0:
+      continue
+    ni = nodes[q]
+    if node_dofadr[ni] < 0 and not node_pin_has_chain[ni]:
+      continue
+    nm = nmass[worldid, ni]
+    if nm > 0.0:
+      inv_nm = 1.0 / nm
+      inv_m += (wq * wq) * inv_nm
+      if nm > m_dyn_max:
+        m_dyn_max = nm
+      if vact:
+        na = narea[worldid, ni]
+        if na > 0.0:
+          inv_m_act += wp.abs(wq) * na * inv_nm
+  mcap = 10000.0 * m_dyn_max
+  if vact and inv_m_act > 0.0 and av > 0.0:
+    mv = av / inv_m_act
+    mass_out[worldid, v] = mv if mv < mcap else mcap
+  elif inv_m > 0.0:
+    mv = 1.0 / inv_m
+    mass_out[worldid, v] = mv if mv < mcap else mcap
+  else:
+    mass_out[worldid, v] = 0.0
 
-  vt0 = float(0.0)
-  for a in range(rn0):
-    vt0 += fric_val_out[r0, a] * qvel_in[worldid, fric_dof_out[r0, a]]
-  vt1 = float(0.0)
-  for a in range(rn1):
-    vt1 += fric_val_out[r1, a] * qvel_in[worldid, fric_dof_out[r1, a]]
 
-  h = opt_timestep[worldid % opt_timestep.shape[0]]
-  vt = wp.sqrt(vt0 * vt0 + vt1 * vt1)
-  cf = wp.min(math.safe_div(mu_fric * fn, wp.max(vt, IPC_FRIC_VSLIP)), h * aset_mu[worldid, s])
-  if rn0 > 0:
-    fric_nnz_out[r0] = rn0
-    fric_scale_out[r0] = h * cf
-  if rn1 > 0:
-    fric_nnz_out[r1] = rn1
-    fric_scale_out[r1] = h * cf
-  fric_world_skip_out[worldid] = False
+@cache_kernel
+def _ipc_refresh_aset_mu_kernel(refresh_mu: bool):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # In:
+    naset: wp.array[int],
+    aset_type: wp.array2d[int],
+    aset_idx: wp.array2d[wp.vec4i],
+    aset_standoff: wp.array2d[float],
+    aset_ld0: wp.array2d[float],
+    aset_lam: wp.array2d[float],
+    pair_ln: wp.array2d[wp.vec3],
+    pair_liv: wp.array2d[wp.vec4i],
+    pair_lcw: wp.array2d[wp.vec4],
+    pair_lniv: wp.array2d[int],
+    pair_rownnz: wp.array2d[int],
+    rad: wp.array[float],
+    mass: wp.array2d[float],
+    x: wp.array2d[wp.vec3],
+    xtil: wp.array2d[wp.vec3],
+    xfree: wp.array2d[wp.vec3],
+    world_done: wp.array[int],
+    # Out:
+    aset_mu_out: wp.array2d[float],
+    pair_in_ws_out: wp.array2d[int],
+  ):
+    """Refreshes cached AL stiffness mu (optionally) and initial working-set mask."""
+    worldid, s = wp.tid()
+    if world_done[worldid] != 0 or s >= wp.min(naset[worldid], aset_type.shape[1]):
+      return
+    if wp.static(refresh_mu):
+      sm = _pair_standoff_and_mu(worldid, aset_type[worldid, s], aset_idx[worldid, s], rad, mass)
+      mu = sm[1]
+      aset_mu_out[worldid, s] = mu
+    else:
+      mu = aset_mu_out[worldid, s]
+    lniv = pair_lniv[worldid, s]
+    if lniv <= 0 or pair_rownnz[worldid, s] == 0:
+      pair_in_ws_out[worldid, s] = 0
+      return
+    dd = aset_ld0[worldid, s]
+    delta = aset_standoff[worldid, s]
+    ln = pair_ln[worldid, s]
+    liv = pair_liv[worldid, s]
+    lcw = pair_lcw[worldid, s]
+    lam_over_mu = aset_lam[worldid, s] / wp.max(mu, 1e-12)
+    r_til = _pair_linear_gap(dd, delta, ln, liv, lcw, lniv, xtil, xfree, worldid) - lam_over_mu
+    r_x = _pair_linear_gap(dd, delta, ln, liv, lcw, lniv, x, xfree, worldid) - lam_over_mu
+    pair_in_ws_out[worldid, s] = 1 if (r_til < 0.0 or r_x < 0.0) else 0
+
+  return kernel
+
+
+def _ipc_update_active_area_mass(m: Model, d: Data, ws: IpcWorkspace, max_aset: int):
+  """Updates active-area effective masses and refreshes aset_mu for trilinear IPC flexes."""
+  if not _has_active_ipc_interp(m) or max_aset <= 0:
+    return
+  det_atomics = bool(m.opt.deterministic & DeterminismType.ATOMICS)
+  ws.vert_nnew.zero_()
+  ws.narea.zero_()
+  wp.launch(
+    _ipc_active_area_mark_kernel,
+    dim=(d.nworld, max_aset),
+    inputs=[
+      m.flex_interp,
+      m.flex_vertflexid,
+      ws.naset,
+      ws.aset_standoff,
+      ws.aset_ld0,
+      ws.aset_lam,
+      ws.pair_liv,
+      ws.pair_lcw,
+      ws.pair_lniv,
+      ws.world_done,
+    ],
+    outputs=[ws.vert_nnew],
+  )
+  wp.launch(
+    _ipc_active_area_accum_kernel(det_atomics),
+    dim=(d.nworld, m.nflexvert),
+    inputs=[
+      m.flex_interp,
+      m.flex_cellnum,
+      m.flex_nodeadr,
+      m.flex_vertcell,
+      m.flex_vert0,
+      m.flex_vertflexid,
+      m.ipc_vert_varea,
+      ws.vert_nnew,
+      ws.world_done,
+    ],
+    outputs=[ws.narea],
+  )
+  wp.launch(
+    _ipc_active_area_mass_kernel,
+    dim=(d.nworld, m.nflexvert),
+    inputs=[
+      m.opt.enableflags,
+      m.flex_ipc,
+      m.flex_dim,
+      m.flex_interp,
+      m.flex_cellnum,
+      m.flex_nodeadr,
+      m.flex_shellnum,
+      m.flex_vertcell,
+      m.flex_vert0,
+      m.flex_bvhadr,
+      m.flex_vertflexid,
+      m.ipc_vert_is_surf,
+      m.ipc_vert_varea,
+      ws.vert_nnew,
+      ws.node_dofadr,
+      ws.node_pin_has_chain,
+      ws.nmass,
+      ws.narea,
+      ws.world_done,
+    ],
+    outputs=[ws.mass],
+  )
+  wp.launch(
+    _ipc_refresh_aset_mu_kernel(True),
+    dim=(d.nworld, max_aset),
+    inputs=[
+      ws.naset,
+      ws.aset_type,
+      ws.aset_idx,
+      ws.aset_standoff,
+      ws.aset_ld0,
+      ws.aset_lam,
+      ws.pair_ln,
+      ws.pair_liv,
+      ws.pair_lcw,
+      ws.pair_lniv,
+      ws.pair_rownnz,
+      ws.rad,
+      ws.mass,
+      ws.x,
+      ws.xtil,
+      ws.xfree,
+      ws.world_done,
+    ],
+    outputs=[ws.aset_mu, ws.pair_in_ws],
+  )
 
 
 @wp.kernel
@@ -2423,26 +3465,71 @@ def _ipc_init_step_kernel(
 
 
 @wp.kernel
+def _ipc_check_init_bad_kernel(
+  # Model:
+  nv: int,
+  # Data in:
+  qacc_smooth_in: wp.array2d[float],
+  # In:
+  nfv: int,
+  own: wp.array[bool],
+  fidx: wp.array[int],
+  pin_has_chain: wp.array[bool],
+  wtil: wp.array2d[float],
+  xtil: wp.array2d[wp.vec3],
+  # Data out:
+  overflow_out: wp.array[int],
+  # Out:
+  world_done_out: wp.array[int],
+):
+  """Aborts worlds with bad or non-finite free-flight predictors before broadphase."""
+  worldid, tid = wp.tid()
+  bad = False
+  if tid < nv and own[tid]:
+    qa = qacc_smooth_in[worldid, tid]
+    wt = wtil[worldid, tid]
+    if not wp.isfinite(qa) or wp.abs(qa) > MJ_MAXVAL or not wp.isfinite(wt) or wp.abs(wt) > MJ_MAXVAL:
+      bad = True
+  if tid < nfv and (fidx[tid] >= 0 or pin_has_chain[tid]):
+    xt = xtil[worldid, tid]
+    if not (wp.isfinite(xt[0]) and wp.isfinite(xt[1]) and wp.isfinite(xt[2])):
+      bad = True
+  if bad:
+    world_done_out[worldid] = 2
+    wp.atomic_or(overflow_out, worldid, int(OverflowType.BADQACC))  # kernel_analyzer: ignore[atomic]
+
+
+@wp.kernel
 def _ipc_free_flight_init_wx_kernel(
   # Model:
   nv: int,
   # In:
   nfv: int,
   isflexdof: wp.array[bool],
-  fidx: wp.array[int],
+  dofadr: wp.array[int],
   init_ncand: wp.array[int],
+  world_done: wp.array[int],
   wtil: wp.array2d[float],
   xtil: wp.array2d[wp.vec3],
+  # Data out:
+  flexvert_lambda_out: wp.array2d[float],
   # Out:
   w_out: wp.array2d[float],
   x_out: wp.array2d[wp.vec3],
+  interp_skip_out: wp.array[int],
 ):
   worldid, tid = wp.tid()
-  if init_ncand[worldid] != 0:
+  if tid == 0:
+    interp_skip_out[worldid] = 0 if (world_done[worldid] == 0 and init_ncand[worldid] == 0) else 1
+  if world_done[worldid] == 2:
+    if tid < nfv:
+      flexvert_lambda_out[worldid, tid] = 0.0
+    return
+  if world_done[worldid] != 0 or init_ncand[worldid] != 0:
     return
   if tid < nv and isflexdof[tid]:
     w_out[worldid, tid] = wtil[worldid, tid]
-  if tid < nfv and fidx[tid] >= 0:
+  if tid < nfv and dofadr[tid] >= 0:
     x_out[worldid, tid] = xtil[worldid, tid]
 
 
@@ -2458,7 +3545,6 @@ def _ipc_init_verts_step_kernel(
   cdof_in: wp.array2d[wp.spatial_vector],
   flexvert_xpos_in: wp.array2d[wp.vec3],
   # In:
-  fidx: wp.array[int],
   dofadr: wp.array[int],
   pbody: wp.array[int],
   pin_has_chain: wp.array[bool],
@@ -2484,8 +3570,8 @@ def _ipc_init_verts_step_kernel(
   x_out[worldid, vg] = x0
 
   pv = wp.vec3(0.0, 0.0, 0.0)
-  if fidx[vg] >= 0:
-    da = dofadr[vg]
+  da = dofadr[vg]
+  if da >= 0:
     R = math.quat_to_mat(xquat_in[worldid, pbody[vg]])
     wv = wp.vec3(wtil[worldid, da], wtil[worldid, da + 1], wtil[worldid, da + 2])
     xtil_out[worldid, vg] = x0 + (R * wv) * h
@@ -2494,19 +3580,19 @@ def _ipc_init_verts_step_kernel(
     adr = pin_chain_adr[vg]
     disp = wp.vec3(0.0, 0.0, 0.0)
     for j in range(nchain):
-      da = pin_chain_dof[adr + j]
-      ax = wp.spatial_bottom(cdof_in[worldid, da])
+      jda = pin_chain_dof[adr + j]
+      ax = wp.spatial_bottom(cdof_in[worldid, jda])
       if wp.dot(ax, ax) < 1e-12:
-        jid = dof_jntid[da]
+        jid = dof_jntid[jda]
         bid = jnt_bodyid[jid]
         loc_ax = jnt_axis[worldid % jnt_axis.shape[0], jid]
         ax = math.quat_to_mat(xquat_in[worldid, bid]) * loc_ax
         ax_len = wp.length(ax)
         if ax_len > 1e-12:
           ax = ax / ax_len
-      pin_dof_axis_out[worldid, da] = ax
-      pv += ax * qvel_in[worldid, da]
-      disp += ax * wtil[worldid, da]
+      pin_dof_axis_out[worldid, jda] = ax
+      pv += ax * qvel_in[worldid, jda]
+      disp += ax * wtil[worldid, jda]
     xtil_out[worldid, vg] = x0 + disp * h
   else:
     xtil_out[worldid, vg] = x0
@@ -2514,11 +3600,116 @@ def _ipc_init_verts_step_kernel(
 
 
 @wp.kernel
+def _ipc_init_nodes_step_kernel(
+  # Model:
+  jnt_bodyid: wp.array[int],
+  jnt_axis: wp.array2d[wp.vec3],
+  dof_jntid: wp.array[int],
+  # Data in:
+  qvel_in: wp.array2d[float],
+  xquat_in: wp.array2d[wp.quat],
+  cdof_in: wp.array2d[wp.spatial_vector],
+  flexnode_xpos_in: wp.array2d[wp.vec3],
+  # In:
+  node_dofadr: wp.array[int],
+  node_pbody: wp.array[int],
+  node_pin_has_chain: wp.array[bool],
+  node_pin_num_chain: wp.array[int],
+  node_pin_chain_adr: wp.array[int],
+  node_pin_chain_dof: wp.array[int],
+  wtil: wp.array2d[float],
+  timestep: wp.array[float],
+  # Out:
+  pin_dof_axis_out: wp.array2d[wp.vec3],
+  nxold_out: wp.array2d[wp.vec3],
+  nx_out: wp.array2d[wp.vec3],
+  nvel_out: wp.array2d[wp.vec3],
+):
+  """Initializes trilinear lattice node rest positions, velocities, and free-flight predictors."""
+  worldid, ng = wp.tid()
+  h = timestep[worldid % timestep.shape[0]]
+  nx0 = flexnode_xpos_in[worldid, ng]
+  nxold_out[worldid, ng] = nx0
+
+  da = node_dofadr[ng]
+  if da >= 0:
+    R = math.quat_to_mat(xquat_in[worldid, node_pbody[ng]])
+    qv = wp.vec3(qvel_in[worldid, da], qvel_in[worldid, da + 1], qvel_in[worldid, da + 2])
+    wv = wp.vec3(wtil[worldid, da], wtil[worldid, da + 1], wtil[worldid, da + 2])
+    nvel_out[worldid, ng] = R * qv
+    nx_out[worldid, ng] = nx0 + (R * wv) * h
+  elif node_pin_has_chain[ng]:
+    nchain = node_pin_num_chain[ng]
+    adr = node_pin_chain_adr[ng]
+    nv_node = wp.vec3(0.0, 0.0, 0.0)
+    disp = wp.vec3(0.0, 0.0, 0.0)
+    for j in range(nchain):
+      jda = node_pin_chain_dof[adr + j]
+      ax = wp.spatial_bottom(cdof_in[worldid, jda])
+      if wp.dot(ax, ax) < 1e-12:
+        jid = dof_jntid[jda]
+        bid = jnt_bodyid[jid]
+        loc_ax = jnt_axis[worldid % jnt_axis.shape[0], jid]
+        ax = math.quat_to_mat(xquat_in[worldid, bid]) * loc_ax
+        ax_len = wp.length(ax)
+        if ax_len > 1e-12:
+          ax = ax / ax_len
+      pin_dof_axis_out[worldid, jda] = ax
+      nv_node += ax * qvel_in[worldid, jda]
+      disp += ax * wtil[worldid, jda]
+    nvel_out[worldid, ng] = nv_node
+    nx_out[worldid, ng] = nx0 + disp * h
+  else:
+    nvel_out[worldid, ng] = wp.vec3(0.0, 0.0, 0.0)
+    nx_out[worldid, ng] = nx0
+
+
+@wp.kernel
+def _ipc_interp_verts_init_kernel(
+  # Model:
+  opt_enableflags: int,
+  flex_ipc: wp.array[bool],
+  flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_cellnum: wp.array[wp.vec3i],
+  flex_nodeadr: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_vertcell: wp.array[int],
+  flex_vert0: wp.array[wp.vec3],
+  flex_bvhadr: wp.array[int],
+  flex_vertflexid: wp.array[int],
+  # In:
+  nx: wp.array2d[wp.vec3],
+  nvel: wp.array2d[wp.vec3],
+  # Out:
+  xtil_out: wp.array2d[wp.vec3],
+  pvel_out: wp.array2d[wp.vec3],
+):
+  """Trilinearly interpolates node predictors and velocities to trilinear IPC flex vertices."""
+  worldid, vg = wp.tid()
+  f = flex_vertflexid[vg]
+  if (
+    flex_interp[f] != 1
+    or not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f)
+  ):
+    return
+  nodes, weights = _trilinear_vert_weights(flex_cellnum, flex_nodeadr, flex_vertcell, flex_vert0, f, vg)
+  pos = wp.vec3(0.0, 0.0, 0.0)
+  vel = wp.vec3(0.0, 0.0, 0.0)
+  for q in range(8):
+    wq = weights[q]
+    ni = nodes[q]
+    pos += wq * nx[worldid, ni]
+    vel += wq * nvel[worldid, ni]
+  xtil_out[worldid, vg] = pos
+  pvel_out[worldid, vg] = vel
+
+
+@wp.kernel
 def _ipc_points_kernel(
   # Data in:
   xquat_in: wp.array2d[wp.quat],
   # In:
-  fidx: wp.array[int],
   dofadr: wp.array[int],
   pbody: wp.array[int],
   pin_has_chain: wp.array[bool],
@@ -2538,8 +3729,8 @@ def _ipc_points_kernel(
     return
   h = timestep[worldid % timestep.shape[0]]
   x0 = xold[worldid, pt]
-  if fidx[pt] >= 0:
-    da = dofadr[pt]
+  da = dofadr[pt]
+  if da >= 0:
     R = math.quat_to_mat(xquat_in[worldid, pbody[pt]])
     wv = wp.vec3(w_arr[worldid, da], w_arr[worldid, da + 1], w_arr[worldid, da + 2])
     x_out[worldid, pt] = x0 + (R * wv) * h
@@ -2555,6 +3746,82 @@ def _ipc_points_kernel(
     x_out[worldid, pt] = x0
 
 
+@wp.kernel
+def _ipc_points_interp_kernel(
+  # Model:
+  flex_interp: wp.array[int],
+  flex_cellnum: wp.array[wp.vec3i],
+  flex_nodeadr: wp.array[int],
+  flex_vertcell: wp.array[int],
+  flex_vert0: wp.array[wp.vec3],
+  flex_vertflexid: wp.array[int],
+  # In:
+  fidx: wp.array[int],
+  nx: wp.array2d[wp.vec3],
+  skip_world: wp.array[int],
+  # Out:
+  x_out: wp.array2d[wp.vec3],
+):
+  """Interpolates advanced lattice node positions nx to dynamic trilinear IPC flex vertices."""
+  worldid, vg = wp.tid()
+  if skip_world[worldid] != 0 or fidx[vg] < 0:
+    return
+  f = flex_vertflexid[vg]
+  if flex_interp[f] != 1:
+    return
+  nodes, weights = _trilinear_vert_weights(flex_cellnum, flex_nodeadr, flex_vertcell, flex_vert0, f, vg)
+  pos = wp.vec3(0.0, 0.0, 0.0)
+  for q in range(8):
+    pos += weights[q] * nx[worldid, nodes[q]]
+  x_out[worldid, vg] = pos
+
+
+def _points_interp(
+  m: Model,
+  d: Data,
+  ws: IpcWorkspace,
+  w_arr: wp.array2d[float],
+  x_out: wp.array2d[wp.vec3],
+  skip_world: wp.array[int],
+):
+  """Evaluates trilinear IPC flex vertex positions under velocity proposal w_arr."""
+  wp.launch(
+    _ipc_points_kernel,
+    dim=(d.nworld, m.nflexnode),
+    inputs=[
+      d.xquat,
+      ws.node_dofadr,
+      ws.node_pbody,
+      ws.node_pin_has_chain,
+      ws.node_pin_num_chain,
+      ws.node_pin_chain_adr,
+      ws.node_pin_chain_dof,
+      ws.pin_dof_axis,
+      w_arr,
+      ws.nxold,
+      m.opt.timestep,
+      skip_world,
+    ],
+    outputs=[ws.nx],
+  )
+  wp.launch(
+    _ipc_points_interp_kernel,
+    dim=(d.nworld, m.nflexvert),
+    inputs=[
+      m.flex_interp,
+      m.flex_cellnum,
+      m.flex_nodeadr,
+      m.flex_vertcell,
+      m.flex_vert0,
+      m.flex_vertflexid,
+      ws.fidx,
+      ws.nx,
+      skip_world,
+    ],
+    outputs=[x_out],
+  )
+
+
 def _points(
   m: Model,
   d: Data,
@@ -2563,13 +3830,12 @@ def _points(
   x_out: wp.array2d[wp.vec3],
   skip_world: wp.array[int],
 ):
-  """Evaluates world positions of 2D flex vertices under velocity proposal w_arr (ipc_points)."""
+  """Evaluates world positions of IPC flex vertices under velocity proposal w_arr (ipc_points)."""
   wp.launch(
     _ipc_points_kernel,
     dim=(d.nworld, m.nflexvert),
     inputs=[
       d.xquat,
-      ws.fidx,
       ws.dofadr,
       ws.pbody,
       ws.pin_has_chain,
@@ -2584,6 +3850,8 @@ def _points(
     ],
     outputs=[x_out],
   )
+  if _has_active_ipc_interp(m):
+    _points_interp(m, d, ws, w_arr, x_out, skip_world)
 
 
 @wp.kernel(module="unique")
@@ -2613,6 +3881,14 @@ def _ipc_check_convergence_kernel(
 
 @wp.kernel
 def _ipc_clear_flexvert_lambda_kernel(
+  # Model:
+  opt_enableflags: int,
+  flex_ipc: wp.array[bool],
+  flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_bvhadr: wp.array[int],
+  flex_vertflexid: wp.array[int],
   # In:
   world_done: wp.array[int],
   # Data out:
@@ -2622,6 +3898,8 @@ def _ipc_clear_flexvert_lambda_kernel(
 ):
   worldid, v = wp.tid()
   if world_done[worldid] != 0:
+    return
+  if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, flex_vertflexid[v]):
     return
   flexvert_lambda_out[worldid, v] = 0.0
   vert_loaded_out[worldid, v] = 0
@@ -2802,6 +4080,7 @@ def _ipc_tangent_da_kernel(
 ):
   worldid, dofid = wp.tid()
   if skip_world[worldid] != 0:
+    da_out[worldid, dofid] = 0.0
     return
   h = timestep[worldid % timestep.shape[0]]
   if own[dofid]:
@@ -2840,6 +4119,61 @@ def _ipc_eval_gauss_energy_kernel(
   val_sum = wp.tile_reduce(wp.add, val_tile)
   if tid == 0:
     merit_energy_out[worldid] = val_sum[0]
+
+
+@wp.kernel
+def _ipc_anchor_qacc_kernel(
+  # Data in:
+  qvel_in: wp.array2d[float],
+  qacc_smooth_in: wp.array2d[float],
+  # In:
+  own: wp.array[bool],
+  timestep: wp.array[float],
+  w: wp.array2d[float],
+  skip_world: wp.array[int],
+  # Out:
+  qacc0_out: wp.array2d[float],
+):
+  worldid, dofid = wp.tid()
+  if skip_world[worldid] != 0:
+    qacc0_out[worldid, dofid] = 0.0
+    return
+  h = timestep[worldid % timestep.shape[0]]
+  if own[dofid]:
+    qacc0_out[worldid, dofid] = (w[worldid, dofid] - qvel_in[worldid, dofid]) / h
+  else:
+    qacc0_out[worldid, dofid] = qacc_smooth_in[worldid, dofid]
+
+
+@wp.kernel(module="unique")
+def _ipc_eval_gauss_diff_kernel(
+  # Model:
+  nv: int,
+  # In:
+  timestep: wp.array[float],
+  da: wp.array2d[float],
+  M_a0: wp.array2d[float],
+  qfrc_smooth_eff: wp.array2d[float],
+  M_da: wp.array2d[float],
+  skip_world: wp.array[int],
+  # Out:
+  merit_energy_out: wp.array[float],
+):
+  """Evaluates anchored Gauss energy diff h^2 * da' * (M_hat*a0 - b + 0.5*M_hat*da)."""
+  worldid, tid = wp.tid()
+  if skip_world[worldid] != 0:
+    return
+  local_val = float(0.0)
+  BLOCK_DIM = wp.block_dim()
+  for dofid in range(tid, nv, BLOCK_DIM):
+    g0 = M_a0[worldid, dofid] - qfrc_smooth_eff[worldid, dofid]
+    local_val += da[worldid, dofid] * (g0 + 0.5 * M_da[worldid, dofid])
+
+  val_tile = wp.tile(local_val, preserve_type=True)
+  val_sum = wp.tile_reduce(wp.add, val_tile)
+  if tid == 0:
+    h = timestep[worldid % timestep.shape[0]]
+    merit_energy_out[worldid] = h * h * val_sum[0]
 
 
 @cache_kernel
@@ -3072,7 +4406,12 @@ def _ipc_add_qfrc_rows_kernel(
 @wp.kernel
 def _ipc_flexvert_age_step_kernel(
   # Model:
+  opt_enableflags: int,
+  flex_ipc: wp.array[bool],
   flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_bvhadr: wp.array[int],
   flex_vertflexid: wp.array[int],
   # In:
   vert_loaded_in: wp.array2d[int],
@@ -3083,7 +4422,7 @@ def _ipc_flexvert_age_step_kernel(
   worldid, v = wp.tid()
   if world_done[worldid] != 0:
     return
-  if flex_dim[flex_vertflexid[v]] != 2:
+  if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, flex_vertflexid[v]):
     return
   flexvert_conage_out[worldid, v] = _ipc_age_step(
     flexvert_conage_out[worldid, v],
@@ -3091,117 +4430,156 @@ def _ipc_flexvert_age_step_kernel(
   )
 
 
-@wp.kernel
-def _ipc_eval_pairs_kernel(
-  # Model:
-  geom_type: wp.array[int],
-  geom_dataid: wp.array2d[int],
-  geom_size: wp.array2d[wp.vec3],
-  mesh_vertadr: wp.array[int],
-  mesh_vert: wp.array[wp.vec3],
-  mesh_polynum: wp.array[int],
-  mesh_polyadr: wp.array[int],
-  mesh_polynormal: wp.array[wp.vec3],
-  mesh_polyvertadr: wp.array[int],
-  mesh_polyvertnum: wp.array[int],
-  mesh_polyvert: wp.array[int],
-  # Data in:
-  geom_xpos_in: wp.array2d[wp.vec3],
-  geom_xquat_in: wp.array2d[wp.quat],
-  # In:
-  naset: wp.array[int],
-  aset_type: wp.array2d[int],
-  aset_idx: wp.array2d[wp.vec4i],
-  aset_geom: wp.array2d[int],
-  aset_standoff: wp.array2d[float],
-  aset_mu: wp.array2d[float],
-  aset_lam: wp.array2d[float],
-  geom_corners: wp.array2d[wp.vec3],
-  geom_edges: wp.array3d[wp.vec3],
-  world_done: wp.array[int],
-  x: wp.array2d[wp.vec3],
-  xtil: wp.array2d[wp.vec3],
-  xfree: wp.array2d[wp.vec3],
-  dofadr: wp.array[int],
-  pin_has_chain: wp.array[bool],
-  pin_num_chain: wp.array[int],
-  # Out:
-  aset_ld0_out: wp.array2d[float],
-  pair_ln_out: wp.array2d[wp.vec3],
-  pair_lcw_out: wp.array2d[wp.vec4],
-  pair_liv_out: wp.array2d[wp.vec4i],
-  pair_lniv_out: wp.array2d[int],
-  pair_rownnz_out: wp.array2d[int],
-  pair_in_ws_out: wp.array2d[int],
-):
-  """Linearizes active-set pairs at xfree using pair_gap and selects initial working set."""
-  worldid, s = wp.tid()
-  if world_done[worldid] != 0 or s >= wp.min(naset[worldid], aset_type.shape[1]):
-    return
+@cache_kernel
+def _ipc_eval_pairs_kernel(has_interp: bool):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    nv: int,
+    geom_type: wp.array[int],
+    geom_dataid: wp.array2d[int],
+    geom_size: wp.array2d[wp.vec3],
+    flex_interp: wp.array[int],
+    flex_cellnum: wp.array[wp.vec3i],
+    flex_nodeadr: wp.array[int],
+    flex_vertcell: wp.array[int],
+    flex_vert0: wp.array[wp.vec3],
+    mesh_vertadr: wp.array[int],
+    mesh_vert: wp.array[wp.vec3],
+    mesh_polynum: wp.array[int],
+    mesh_polyadr: wp.array[int],
+    mesh_polynormal: wp.array[wp.vec3],
+    mesh_polyvertadr: wp.array[int],
+    mesh_polyvertnum: wp.array[int],
+    mesh_polyvert: wp.array[int],
+    flex_vertflexid: wp.array[int],
+    # Data in:
+    geom_xpos_in: wp.array2d[wp.vec3],
+    geom_xquat_in: wp.array2d[wp.quat],
+    # In:
+    naset: wp.array[int],
+    aset_type: wp.array2d[int],
+    aset_idx: wp.array2d[wp.vec4i],
+    aset_geom: wp.array2d[int],
+    aset_standoff: wp.array2d[float],
+    aset_mu: wp.array2d[float],
+    aset_lam: wp.array2d[float],
+    geom_corners: wp.array2d[wp.vec3],
+    geom_edges: wp.array3d[wp.vec3],
+    world_done: wp.array[int],
+    x: wp.array2d[wp.vec3],
+    xtil: wp.array2d[wp.vec3],
+    xfree: wp.array2d[wp.vec3],
+    dofadr: wp.array[int],
+    pin_has_chain: wp.array[bool],
+    pin_num_chain: wp.array[int],
+    node_dofadr: wp.array[int],
+    node_pin_has_chain: wp.array[bool],
+    node_pin_num_chain: wp.array[int],
+    # Out:
+    aset_ld0_out: wp.array2d[float],
+    pair_ln_out: wp.array2d[wp.vec3],
+    pair_lcw_out: wp.array2d[wp.vec4],
+    pair_liv_out: wp.array2d[wp.vec4i],
+    pair_lniv_out: wp.array2d[int],
+    pair_rownnz_out: wp.array2d[int],
+    pair_in_ws_out: wp.array2d[int],
+  ):
+    """Linearizes active-set pairs at xfree using pair_gap and selects initial working set."""
+    worldid, s = wp.tid()
+    if world_done[worldid] != 0 or s >= wp.min(naset[worldid], aset_type.shape[1]):
+      return
 
-  pt = aset_type[worldid, s]
-  idx = aset_idx[worldid, s]
-  gi = aset_geom[worldid, s]
-  delta = aset_standoff[worldid, s]
-  mu = aset_mu[worldid, s]
+    pt = aset_type[worldid, s]
+    idx = aset_idx[worldid, s]
+    gi = aset_geom[worldid, s]
+    delta = aset_standoff[worldid, s]
+    mu = aset_mu[worldid, s]
 
-  off, nv = pair_vert_range(pt)
-  xf0 = xfree[worldid, idx[off]]
-  xf1 = xfree[worldid, idx[off + 1]] if nv > 1 else wp.vec3(0.0, 0.0, 0.0)
-  xf2 = xfree[worldid, idx[off + 2]] if nv > 2 else wp.vec3(0.0, 0.0, 0.0)
-  xf3 = xfree[worldid, idx[off + 3]] if nv > 3 else wp.vec3(0.0, 0.0, 0.0)
+    off, nvert = pair_vert_range(pt)
+    xf0 = xfree[worldid, idx[off]]
+    xf1 = xfree[worldid, idx[off + 1]] if nvert > 1 else wp.vec3(0.0, 0.0, 0.0)
+    xf2 = xfree[worldid, idx[off + 2]] if nvert > 2 else wp.vec3(0.0, 0.0, 0.0)
+    xf3 = xfree[worldid, idx[off + 3]] if nvert > 3 else wp.vec3(0.0, 0.0, 0.0)
 
-  dd, n, liv, lcw, lniv = eval_pair_gap(
-    geom_type,
-    geom_dataid,
-    geom_size,
-    mesh_vertadr,
-    mesh_vert,
-    mesh_polynum,
-    mesh_polyadr,
-    mesh_polynormal,
-    mesh_polyvertadr,
-    mesh_polyvertnum,
-    mesh_polyvert,
-    geom_xpos_in,
-    geom_xquat_in,
-    geom_corners,
-    geom_edges,
-    worldid,
-    pt,
-    idx,
-    gi,
-    xf0,
-    xf1,
-    xf2,
-    xf3,
-  )
+    dd, n, liv, lcw, lniv = eval_pair_gap(
+      geom_type,
+      geom_dataid,
+      geom_size,
+      mesh_vertadr,
+      mesh_vert,
+      mesh_polynum,
+      mesh_polyadr,
+      mesh_polynormal,
+      mesh_polyvertadr,
+      mesh_polyvertnum,
+      mesh_polyvert,
+      geom_xpos_in,
+      geom_xquat_in,
+      geom_corners,
+      geom_edges,
+      worldid,
+      pt,
+      idx,
+      gi,
+      xf0,
+      xf1,
+      xf2,
+      xf3,
+    )
 
-  row_entries = int(0)
-  for k in range(lniv):
-    vk = liv[k]
-    if dofadr[vk] >= 0:
-      row_entries += 3
-    elif pin_has_chain[vk]:
-      row_entries += pin_num_chain[vk]
-  pair_rownnz_out[worldid, s] = row_entries
-  if row_entries == 0:
-    pair_in_ws_out[worldid, s] = 0
-    pair_lniv_out[worldid, s] = 0
-    pair_ln_out[worldid, s] = wp.vec3(0.0, 0.0, 0.0)
+    row_entries = int(0)
+    has_nonzero = bool(False)
+    for k in range(lniv):
+      vk = liv[k]
+      if dofadr[vk] >= 0:
+        row_entries += 3
+        has_nonzero = True
+      elif pin_has_chain[vk]:
+        row_entries += pin_num_chain[vk]
+        has_nonzero = True
+    if wp.static(has_interp):
+      pnode, pnw, npn = _ipc_collect_interp_nodes(
+        flex_interp,
+        flex_cellnum,
+        flex_nodeadr,
+        flex_vertcell,
+        flex_vert0,
+        flex_vertflexid,
+        node_dofadr,
+        node_pin_has_chain,
+        lniv,
+        liv,
+        lcw,
+      )
+      for i in range(npn):
+        ni = pnode[i]
+        if node_dofadr[ni] >= 0:
+          row_entries += 3
+          if pnw[i] != 0.0:
+            has_nonzero = True
+        elif node_pin_has_chain[ni]:
+          row_entries += node_pin_num_chain[ni]
+          if pnw[i] != 0.0:
+            has_nonzero = True
+      row_entries = wp.min(row_entries, nv)
     aset_ld0_out[worldid, s] = dd
-    return
+    pair_ln_out[worldid, s] = n
+    pair_lcw_out[worldid, s] = lcw
+    pair_liv_out[worldid, s] = liv
+    pair_lniv_out[worldid, s] = lniv
+    if lniv == 0 or row_entries == 0 or not has_nonzero:
+      pair_rownnz_out[worldid, s] = 0
+      pair_in_ws_out[worldid, s] = 0
+      return
+    pair_rownnz_out[worldid, s] = row_entries
 
-  aset_ld0_out[worldid, s] = dd
-  pair_ln_out[worldid, s] = n
-  pair_lcw_out[worldid, s] = lcw
-  pair_liv_out[worldid, s] = liv
-  pair_lniv_out[worldid, s] = lniv
+    lam_over_mu = aset_lam[worldid, s] / wp.max(mu, 1e-12)
+    r_til = _pair_linear_gap(dd, delta, n, liv, lcw, lniv, xtil, xfree, worldid) - lam_over_mu
+    r_x = _pair_linear_gap(dd, delta, n, liv, lcw, lniv, x, xfree, worldid) - lam_over_mu
+    pair_in_ws_out[worldid, s] = 1 if (r_til < 0.0 or r_x < 0.0) else 0
 
-  lam_over_mu = aset_lam[worldid, s] / wp.max(mu, 1e-12)
-  r_til = _pair_linear_gap(dd, delta, n, liv, lcw, lniv, xtil, xfree, worldid) - lam_over_mu
-  r_x = _pair_linear_gap(dd, delta, n, liv, lcw, lniv, x, xfree, worldid) - lam_over_mu
-  pair_in_ws_out[worldid, s] = 1 if (r_til < 0.0 or r_x < 0.0) else 0
+  return kernel
 
 
 @wp.kernel
@@ -3216,6 +4594,7 @@ def _ipc_check_omitted_pairs_kernel(
   pair_liv: wp.array2d[wp.vec4i],
   pair_lcw: wp.array2d[wp.vec4],
   pair_lniv: wp.array2d[int],
+  pair_rownnz: wp.array2d[int],
   xprop: wp.array2d[wp.vec3],
   xfree: wp.array2d[wp.vec3],
   ws_done: wp.array[int],
@@ -3230,7 +4609,7 @@ def _ipc_check_omitted_pairs_kernel(
   if pair_in_ws_out[worldid, s] != 0:
     return
   lniv = pair_lniv[worldid, s]
-  if lniv == 0:
+  if lniv == 0 or pair_rownnz[worldid, s] == 0:
     return
   craw = _pair_linear_gap(
     aset_ld0[worldid, s],
@@ -3457,9 +4836,16 @@ def _ipc_zero_dense_efc_rows_kernel(
 
 
 @cache_kernel
-def _ipc_publish_pairs_kernel(is_sparse: bool):
+def _ipc_publish_pairs_kernel(is_sparse: bool, has_interp: bool):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
+    # Model:
+    flex_interp: wp.array[int],
+    flex_cellnum: wp.array[wp.vec3i],
+    flex_nodeadr: wp.array[int],
+    flex_vertcell: wp.array[int],
+    flex_vert0: wp.array[wp.vec3],
+    flex_vertflexid: wp.array[int],
     # Data in:
     qvel_in: wp.array2d[float],
     xquat_in: wp.array2d[wp.quat],
@@ -3476,9 +4862,11 @@ def _ipc_publish_pairs_kernel(is_sparse: bool):
     pair_lcw: wp.array2d[wp.vec4],
     pair_liv: wp.array2d[wp.vec4i],
     pair_lniv: wp.array2d[int],
+    pair_rownnz: wp.array2d[int],
     xold: wp.array2d[wp.vec3],
     xfree: wp.array2d[wp.vec3],
     pvel: wp.array2d[wp.vec3],
+    fidx: wp.array[int],
     dofadr: wp.array[int],
     pbody: wp.array[int],
     timestep: wp.array[float],
@@ -3487,6 +4875,12 @@ def _ipc_publish_pairs_kernel(is_sparse: bool):
     pin_chain_adr: wp.array[int],
     pin_chain_dof: wp.array[int],
     pin_dof_axis: wp.array2d[wp.vec3],
+    node_dofadr: wp.array[int],
+    node_pbody: wp.array[int],
+    node_pin_has_chain: wp.array[bool],
+    node_pin_num_chain: wp.array[int],
+    node_pin_chain_adr: wp.array[int],
+    node_pin_chain_dof: wp.array[int],
     # Data out:
     efc_type_out: wp.array2d[int],
     efc_id_out: wp.array2d[int],
@@ -3533,6 +4927,7 @@ def _ipc_publish_pairs_kernel(is_sparse: bool):
     liv = pair_liv[worldid, s]
     lcw = pair_lcw[worldid, s]
     rowadr = efc_J_rowadr_in[worldid, r] if wp.static(is_sparse) else 0
+    max_nnz = pair_rownnz[worldid, s] if wp.static(is_sparse) else 0
     cur = int(0)
 
     for k in range(lniv):
@@ -3547,10 +4942,14 @@ def _ipc_publish_pairs_kernel(is_sparse: bool):
         refc -= cwk * wp.dot(ln, xo_minus_xf + (R * qv) * h)
         rtn = wp.transpose(R) * ln
         if wp.static(is_sparse):
-          for a in range(3):
-            efc_J_colind_out[worldid, 0, rowadr + cur] = da + a
-            efc_J_out[worldid, 0, rowadr + cur] = cwk_h2 * rtn[a]
-            cur += 1
+          if wp.static(has_interp):
+            for a in range(3):
+              cur = _ipc_efc_row_add(worldid, rowadr, max_nnz, cur, da + a, cwk_h2 * rtn[a], efc_J_colind_out, efc_J_out)
+          else:
+            for a in range(3):
+              efc_J_colind_out[worldid, 0, rowadr + cur] = da + a
+              efc_J_out[worldid, 0, rowadr + cur] = cwk_h2 * rtn[a]
+              cur += 1
         else:
           for a in range(3):
             efc_J_out[worldid, r, da + a] += cwk_h2 * rtn[a]
@@ -3562,37 +4961,87 @@ def _ipc_publish_pairs_kernel(is_sparse: bool):
           jdof = pin_chain_dof[adr + j]
           val = cwk_h2 * wp.dot(ln, pin_dof_axis[worldid, jdof])
           if wp.static(is_sparse):
-            efc_J_colind_out[worldid, 0, rowadr + cur] = jdof
-            efc_J_out[worldid, 0, rowadr + cur] = val
-            cur += 1
+            if wp.static(has_interp):
+              cur = _ipc_efc_row_add(worldid, rowadr, max_nnz, cur, jdof, val, efc_J_colind_out, efc_J_out)
+            else:
+              efc_J_colind_out[worldid, 0, rowadr + cur] = jdof
+              efc_J_out[worldid, 0, rowadr + cur] = val
+              cur += 1
           else:
             efc_J_out[worldid, r, jdof] += val
+      elif wp.static(has_interp):
+        if flex_interp[flex_vertflexid[vk]] == 1 and fidx[vk] >= 0:
+          refc -= cwk * wp.dot(ln, xo_minus_xf + pvel[worldid, vk] * h)
+
+    if wp.static(has_interp):
+      pnode, pnw, npn = _ipc_collect_interp_nodes(
+        flex_interp,
+        flex_cellnum,
+        flex_nodeadr,
+        flex_vertcell,
+        flex_vert0,
+        flex_vertflexid,
+        node_dofadr,
+        node_pin_has_chain,
+        lniv,
+        liv,
+        lcw,
+      )
+      for i in range(npn):
+        w = pnw[i]
+        if w == 0.0:
+          continue
+        w_h2 = w * h2
+        ni = pnode[i]
+        da = node_dofadr[ni]
+        if da >= 0:
+          R = math.quat_to_mat(xquat_in[worldid, node_pbody[ni]])
+          rtn = wp.transpose(R) * ln
+          if wp.static(is_sparse):
+            for a in range(3):
+              cur = _ipc_efc_row_add(worldid, rowadr, max_nnz, cur, da + a, w_h2 * rtn[a], efc_J_colind_out, efc_J_out)
+          else:
+            for a in range(3):
+              efc_J_out[worldid, r, da + a] += w_h2 * rtn[a]
+        elif node_pin_has_chain[ni]:
+          nchain = node_pin_num_chain[ni]
+          adr = node_pin_chain_adr[ni]
+          for j in range(nchain):
+            jdof = node_pin_chain_dof[adr + j]
+            val = w_h2 * wp.dot(ln, pin_dof_axis[worldid, jdof])
+            if wp.static(is_sparse):
+              cur = _ipc_efc_row_add(worldid, rowadr, max_nnz, cur, jdof, val, efc_J_colind_out, efc_J_out)
+            else:
+              efc_J_out[worldid, r, jdof] += val
 
     efc_aref_out[worldid, r] = refc
 
     if wp.static(is_sparse):
-      # Insertion sort by column index and merge duplicate column entries
-      for i in range(1, cur):
-        ci = efc_J_colind_out[worldid, 0, rowadr + i]
-        ji = efc_J_out[worldid, 0, rowadr + i]
-        j = i - 1
-        while j >= 0 and efc_J_colind_out[worldid, 0, rowadr + j] > ci:
-          efc_J_colind_out[worldid, 0, rowadr + j + 1] = efc_J_colind_out[worldid, 0, rowadr + j]
-          efc_J_out[worldid, 0, rowadr + j + 1] = efc_J_out[worldid, 0, rowadr + j]
-          j -= 1
-        efc_J_colind_out[worldid, 0, rowadr + j + 1] = ci
-        efc_J_out[worldid, 0, rowadr + j + 1] = ji
+      if wp.static(has_interp):
+        efc_J_rownnz_out[worldid, r] = cur
+      else:
+        # Insertion sort by column index and merge duplicate column entries
+        for i in range(1, cur):
+          ci = efc_J_colind_out[worldid, 0, rowadr + i]
+          ji = efc_J_out[worldid, 0, rowadr + i]
+          j = i - 1
+          while j >= 0 and efc_J_colind_out[worldid, 0, rowadr + j] > ci:
+            efc_J_colind_out[worldid, 0, rowadr + j + 1] = efc_J_colind_out[worldid, 0, rowadr + j]
+            efc_J_out[worldid, 0, rowadr + j + 1] = efc_J_out[worldid, 0, rowadr + j]
+            j -= 1
+          efc_J_colind_out[worldid, 0, rowadr + j + 1] = ci
+          efc_J_out[worldid, 0, rowadr + j + 1] = ji
 
-      w = int(0)
-      for i in range(cur):
-        if w > 0 and efc_J_colind_out[worldid, 0, rowadr + w - 1] == efc_J_colind_out[worldid, 0, rowadr + i]:
-          efc_J_out[worldid, 0, rowadr + w - 1] += efc_J_out[worldid, 0, rowadr + i]
-        else:
-          if w != i:
-            efc_J_colind_out[worldid, 0, rowadr + w] = efc_J_colind_out[worldid, 0, rowadr + i]
-            efc_J_out[worldid, 0, rowadr + w] = efc_J_out[worldid, 0, rowadr + i]
-          w += 1
-      efc_J_rownnz_out[worldid, r] = w
+        w = int(0)
+        for i in range(cur):
+          if w > 0 and efc_J_colind_out[worldid, 0, rowadr + w - 1] == efc_J_colind_out[worldid, 0, rowadr + i]:
+            efc_J_out[worldid, 0, rowadr + w - 1] += efc_J_out[worldid, 0, rowadr + i]
+          else:
+            if w != i:
+              efc_J_colind_out[worldid, 0, rowadr + w] = efc_J_colind_out[worldid, 0, rowadr + i]
+              efc_J_out[worldid, 0, rowadr + w] = efc_J_out[worldid, 0, rowadr + i]
+            w += 1
+        efc_J_rownnz_out[worldid, r] = w
 
   return kernel
 
@@ -3637,9 +5086,15 @@ def _efc_publish(m: Model, d: Data, ws: IpcWorkspace, max_aset: int):
       outputs=[d.efc.J],
     )
   wp.launch(
-    _ipc_publish_pairs_kernel(m.is_sparse),
+    _ipc_publish_pairs_kernel(m.is_sparse, _has_active_ipc_interp(m)),
     dim=(d.nworld, max_aset),
     inputs=[
+      m.flex_interp,
+      m.flex_cellnum,
+      m.flex_nodeadr,
+      m.flex_vertcell,
+      m.flex_vert0,
+      m.flex_vertflexid,
       d.qvel,
       d.xquat,
       d.efc.J_rowadr,
@@ -3654,9 +5109,11 @@ def _efc_publish(m: Model, d: Data, ws: IpcWorkspace, max_aset: int):
       ws.pair_lcw,
       ws.pair_liv,
       ws.pair_lniv,
+      ws.pair_rownnz,
       ws.xold,
       ws.xfree,
       ws.pvel,
+      ws.fidx,
       ws.dofadr,
       ws.pbody,
       m.opt.timestep,
@@ -3665,6 +5122,12 @@ def _efc_publish(m: Model, d: Data, ws: IpcWorkspace, max_aset: int):
       ws.pin_chain_adr,
       ws.pin_chain_dof,
       ws.pin_dof_axis,
+      ws.node_dofadr,
+      ws.node_pbody,
+      ws.node_pin_has_chain,
+      ws.node_pin_num_chain,
+      ws.node_pin_chain_adr,
+      ws.node_pin_chain_dof,
     ],
     outputs=[
       d.efc.type,
@@ -3873,7 +5336,16 @@ def _flex_lam_update(m: Model, d: Data, ws: IpcWorkspace, max_aset: int):
   wp.launch(
     _ipc_clear_flexvert_lambda_kernel,
     dim=(d.nworld, m.nflexvert),
-    inputs=[ws.world_done],
+    inputs=[
+      m.opt.enableflags,
+      m.flex_ipc,
+      m.flex_dim,
+      m.flex_interp,
+      m.flex_shellnum,
+      m.flex_bvhadr,
+      m.flex_vertflexid,
+      ws.world_done,
+    ],
     outputs=[d.flexvert_lambda, ws.vert_nnew],
   )
   wp.launch(
@@ -3899,7 +5371,12 @@ def _flex_lam_update(m: Model, d: Data, ws: IpcWorkspace, max_aset: int):
     _ipc_flexvert_age_step_kernel,
     dim=(d.nworld, m.nflexvert),
     inputs=[
+      m.opt.enableflags,
+      m.flex_ipc,
       m.flex_dim,
+      m.flex_interp,
+      m.flex_shellnum,
+      m.flex_bvhadr,
       m.flex_vertflexid,
       ws.vert_nnew,
       ws.world_done,
@@ -3975,6 +5452,7 @@ def _ipc_prepare_commit_kernel(warn_overflow: int):
     total_solver_niter: wp.array[int],
     beta: wp.array[float],
     stall: wp.array[int],
+    world_done: wp.array[int],
     # Data out:
     solver_niter_out: wp.array[int],
     qacc_out: wp.array2d[float],
@@ -3984,6 +5462,20 @@ def _ipc_prepare_commit_kernel(warn_overflow: int):
     qvel_new_out: wp.array2d[float],
   ):
     worldid, dofid = wp.tid()
+    if world_done[worldid] == 2:
+      if dofid == 0:
+        solver_niter_out[worldid] = 0
+      qa = qacc_smooth_in[worldid, dofid]
+      if own[dofid]:
+        wt = qvel_new_out[worldid, dofid]
+        qa_bad = not wp.isfinite(qa) or wp.abs(qa) > MJ_MAXVAL
+        wt_bad = not wp.isfinite(wt) or wp.abs(wt) > MJ_MAXVAL
+        qacc_out[worldid, dofid] = qa if qa_bad else (wt if wt_bad else qa)
+      else:
+        qacc_out[worldid, dofid] = qa
+      wfree_out[worldid, dofid] = 0.0
+      qvel_new_out[worldid, dofid] = qvel_in[worldid, dofid]
+      return
     h = timestep[worldid % timestep.shape[0]]
     if dofid == 0:
       solver_niter_out[worldid] = total_solver_niter[worldid]
@@ -4048,38 +5540,84 @@ def _eval_merit_energy(
   x_in: wp.array2d[wp.vec3],
   out_energy: wp.array[float],
   skip_world: wp.array[int],
+  gauss_mode: Literal["eager", "anchor", "diff"] = "eager",
 ):
-  """Evaluates total augmented-Lagrangian merit energy (Gauss + native EFC + contact)."""
+  """Evaluates augmented-Lagrangian merit energy (Gauss + native EFC + contact).
+
+  ``gauss_mode`` selects the Gauss term: ``"eager"`` evaluates it directly against
+  ``d.qacc_smooth``, ``"anchor"`` caches ``a0`` and ``M_hat * a0`` while omitting the canceling
+  base Gauss offset, and ``"diff"`` evaluates the anchored force-form Gauss difference relative to
+  ``a0`` without reading ``d.qacc_smooth``.
+  """
+  if gauss_mode not in ("eager", "anchor", "diff"):
+    raise ValueError(f"Unknown gauss_mode: {gauss_mode!r}")
   out_energy.zero_()
-  qacc_eval = ws.wtil
-  wp.launch(
-    _ipc_tangent_da_kernel,
-    dim=(d.nworld, m.nv),
-    inputs=[
-      d.qvel,
-      d.qacc_smooth,
-      ws.own,
-      m.opt.timestep,
-      w_in,
-      skip_world,
-    ],
-    outputs=[ws.da, qacc_eval],
-  )
-  derivative.eff_mul_m(
-    m,
-    d,
-    ws.M_da,
-    ws.da,
-    efm_con=ws.solver_ctx.efm_con,
-    flex_scratch=ws.solver_ctx.flex_scratch,
-  )
-  wp.launch_tiled(
-    _ipc_eval_gauss_energy_kernel,
-    dim=d.nworld,
-    inputs=[m.nv, m.opt.timestep, ws.da, ws.M_da, skip_world],
-    outputs=[out_energy],
-    block_dim=m.block_dim.ipc_merit,
-  )
+  if gauss_mode == "anchor":
+    qacc_eval = ws.merit_qacc0
+    wp.launch(
+      _ipc_anchor_qacc_kernel,
+      dim=(d.nworld, m.nv),
+      inputs=[d.qvel, d.qacc_smooth, ws.own, m.opt.timestep, w_in, skip_world],
+      outputs=[ws.merit_qacc0],
+    )
+    derivative.eff_mul_m(
+      m,
+      d,
+      ws.merit_Ma0,
+      ws.merit_qacc0,
+      efm_con=ws.solver_ctx.efm_con,
+      flex_scratch=ws.solver_ctx.flex_scratch,
+      visc_state=ws.solver_ctx.visc_state,
+    )
+  else:
+    qacc_eval = ws.wtil
+    qacc_ref = ws.merit_qacc0 if gauss_mode == "diff" else d.qacc_smooth
+    wp.launch(
+      _ipc_tangent_da_kernel,
+      dim=(d.nworld, m.nv),
+      inputs=[
+        d.qvel,
+        qacc_ref,
+        ws.own,
+        m.opt.timestep,
+        w_in,
+        skip_world,
+      ],
+      outputs=[ws.da, qacc_eval],
+    )
+    derivative.eff_mul_m(
+      m,
+      d,
+      ws.M_da,
+      ws.da,
+      efm_con=ws.solver_ctx.efm_con,
+      flex_scratch=ws.solver_ctx.flex_scratch,
+      visc_state=ws.solver_ctx.visc_state,
+    )
+    if gauss_mode == "diff":
+      wp.launch_tiled(
+        _ipc_eval_gauss_diff_kernel,
+        dim=d.nworld,
+        inputs=[
+          m.nv,
+          m.opt.timestep,
+          ws.da,
+          ws.merit_Ma0,
+          ws.solver_ctx.qfrc_smooth_eff,
+          ws.M_da,
+          skip_world,
+        ],
+        outputs=[out_energy],
+        block_dim=m.block_dim.ipc_merit,
+      )
+    else:
+      wp.launch_tiled(
+        _ipc_eval_gauss_energy_kernel,
+        dim=d.nworld,
+        inputs=[m.nv, m.opt.timestep, ws.da, ws.M_da, skip_world],
+        outputs=[out_energy],
+        block_dim=m.block_dim.ipc_merit,
+      )
   wp.launch_tiled(
     _ipc_eval_merit_native_efc_kernel(m.is_sparse),
     dim=d.nworld,
@@ -4131,14 +5669,23 @@ def _eval_merit_energy(
 
 
 @event_scope
-def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
+def ipc(
+  m: Model,
+  d: Data,
+  ws: Optional[IpcWorkspace] = None,
+  visc_state: Optional[passive.FlexViscState] = None,
+):
   """Executes the barrier-free augmented-Lagrangian IPC contact step across all worlds (mj_ipc)."""
   if m.ncap > 0:
     raise NotImplementedError("IPC is not supported with capstan friction.")
-  if not m.has_2d_flex or m.nflexvert == 0 or m.nv == 0:
+  if bool(m.opt.enableflags & EnableBit.IPC) and m.ipc_flex_error != 0:
+    exc = NotImplementedError if m.ipc_flex_error >= 3 else ValueError
+    raise exc(IPC_FLEX_ERRORS[m.ipc_flex_error])
+  if not m.has_ipc_eligible_flex or m.nflexvert == 0 or m.nv == 0:
     forward.advance(m, d, d.qacc)
     return
 
+  has_interp = _has_active_ipc_interp(m)
   if ws is None:
     ws = _get_ipc_workspace(m, d)
   max_aset = 0 if bool(m.opt.disableflags & (DisableBit.CONTACT | DisableBit.CONSTRAINT)) else ws.max_aset
@@ -4147,6 +5694,10 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
   ipc_update_geom_features(m, d, ws)
 
   ctx = ws.solver_ctx
+  if visc_state is not None:
+    ctx.visc_state = visc_state
+  elif m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER):
+    ctx.visc_state = passive.flex_visc_refresh_state(m, d, ctx.visc_state)
 
   # Initialize step
   wp.launch(
@@ -4188,7 +5739,6 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
       d.xquat,
       d.cdof,
       d.flexvert_xpos,
-      ws.fidx,
       ws.dofadr,
       ws.pbody,
       ws.pin_has_chain,
@@ -4207,6 +5757,74 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
       ws.xtil,
     ],
   )
+  if has_interp:
+    wp.launch(
+      _ipc_init_nodes_step_kernel,
+      dim=(d.nworld, m.nflexnode),
+      inputs=[
+        m.jnt_bodyid,
+        m.jnt_axis,
+        m.dof_jntid,
+        d.qvel,
+        d.xquat,
+        d.cdof,
+        d.flexnode_xpos,
+        ws.node_dofadr,
+        ws.node_pbody,
+        ws.node_pin_has_chain,
+        ws.node_pin_num_chain,
+        ws.node_pin_chain_adr,
+        ws.node_pin_chain_dof,
+        ws.wtil,
+        m.opt.timestep,
+      ],
+      outputs=[
+        ws.pin_dof_axis,
+        ws.nxold,
+        ws.nx,
+        ws.nvel,
+      ],
+    )
+    wp.launch(
+      _ipc_interp_verts_init_kernel,
+      dim=(d.nworld, m.nflexvert),
+      inputs=[
+        m.opt.enableflags,
+        m.flex_ipc,
+        m.flex_dim,
+        m.flex_interp,
+        m.flex_cellnum,
+        m.flex_nodeadr,
+        m.flex_shellnum,
+        m.flex_vertcell,
+        m.flex_vert0,
+        m.flex_bvhadr,
+        m.flex_vertflexid,
+        ws.nx,
+        ws.nvel,
+      ],
+      outputs=[ws.xtil, ws.pvel],
+    )
+
+  # Abort worlds with bad/non-finite free-flight predictors before broadphase
+  wp.launch(
+    _ipc_check_init_bad_kernel,
+    dim=(d.nworld, max(m.nv, m.nflexvert)),
+    inputs=[
+      m.nv,
+      d.qacc_smooth,
+      m.nflexvert,
+      ws.own,
+      ws.fidx,
+      ws.pin_has_chain,
+      ws.wtil,
+      ws.xtil,
+    ],
+    outputs=[
+      d.overflow,
+      ws.world_done,
+    ],
+  )
 
   # Save existing nefc and JTDAJ block count
   wp.copy(ws.saved_nefc, d.nefc)
@@ -4221,18 +5839,26 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
   wp.launch(
     _ipc_free_flight_init_wx_kernel,
     dim=(d.nworld, max(m.nv, m.nflexvert)),
-    inputs=[m.nv, m.nflexvert, ws.isflexdof, ws.fidx, ws.init_ncand, ws.wtil, ws.xtil],
-    outputs=[ws.w, ws.x],
+    inputs=[m.nv, m.nflexvert, ws.isflexdof, ws.dofadr, ws.init_ncand, ws.world_done, ws.wtil, ws.xtil],
+    outputs=[d.flexvert_lambda, ws.w, ws.x, ws.ls_done],
   )
+  if has_interp:
+    _points_interp(m, d, ws, ws.w, ws.x, ws.ls_done)
 
   def _eval_pairs():
     wp.launch(
-      _ipc_eval_pairs_kernel,
+      _ipc_eval_pairs_kernel(has_interp),
       dim=(d.nworld, max_aset),
       inputs=[
+        m.nv,
         m.geom_type,
         m.geom_dataid,
         m.geom_size,
+        m.flex_interp,
+        m.flex_cellnum,
+        m.flex_nodeadr,
+        m.flex_vertcell,
+        m.flex_vert0,
         m.mesh_vertadr,
         m.mesh_vert,
         m.mesh_polynum,
@@ -4241,6 +5867,7 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
         m.mesh_polyvertadr,
         m.mesh_polyvertnum,
         m.mesh_polyvert,
+        m.flex_vertflexid,
         d.geom_xpos,
         d.geom_xquat,
         ws.naset,
@@ -4259,6 +5886,9 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
         ws.dofadr,
         ws.pin_has_chain,
         ws.pin_num_chain,
+        ws.node_dofadr,
+        ws.node_pin_has_chain,
+        ws.node_pin_num_chain,
       ],
       outputs=[
         ws.aset_ld0,
@@ -4270,6 +5900,19 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
         ws.pair_in_ws,
       ],
     )
+    if has_interp:
+      _ipc_update_active_area_mass(m, d, ws, max_aset)
+
+  # Defer the post-friction smooth solve when the inner solver starts from qacc_warmstart;
+  # _ipc_init_verts_and_bodies_kernel and _ipc_init_trees_kernel mark every DOF owned, so
+  # d.qacc_smooth is unread on tangent and commit projections (matching engine_ipc.c).
+  skip_fric_smooth = (
+    max_aset > 0
+    and m.opt.integrator == IntegratorType.DISCRETE
+    and not (m.opt.enableflags & EnableBit.SLEEP)
+    and smooth.skip_qacc_smooth(m, d, allow_ipc=True)
+    and ctx.qfrc_smooth_eff is not None
+  )
 
   # Linearize seeded pairs at xfree, partition flexvert_lambda across resting pairs, and publish
   # lagged Coulomb friction rows into the discrete effective metric before preparing smooth forces
@@ -4277,10 +5920,11 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
     _eval_pairs()
     _ipc_seed_lambda(m, d, ws, max_aset)
     wp.copy(ws.efm_c_saved, d.efm_c)
-    wp.copy(ws.qacc_smooth_saved, d.qacc_smooth)
+    if not skip_fric_smooth:
+      wp.copy(ws.qacc_smooth_saved, d.qacc_smooth)
     ws.fric_world_skip.fill_(True)
     wp.launch(
-      _ipc_build_friction_kernel,
+      _ipc_build_friction_kernel(has_interp),
       dim=(d.nworld, max_aset),
       inputs=[
         m.opt.timestep,
@@ -4290,6 +5934,11 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
         m.flex_condim,
         m.flex_priority,
         m.flex_friction,
+        m.flex_interp,
+        m.flex_cellnum,
+        m.flex_nodeadr,
+        m.flex_vertcell,
+        m.flex_vert0,
         m.flex_vertflexid,
         d.qvel,
         d.xquat,
@@ -4312,6 +5961,12 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
         ws.pin_chain_adr,
         ws.pin_chain_dof,
         ws.pin_dof_axis,
+        ws.node_dofadr,
+        ws.node_pbody,
+        ws.node_pin_has_chain,
+        ws.node_pin_num_chain,
+        ws.node_pin_chain_adr,
+        ws.node_pin_chain_dof,
       ],
       outputs=[
         ws.fric_dof,
@@ -4346,17 +6001,46 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
       ws.fric_worldid,
       ws.fric_nworld,
     )
-    if solver.use_eff_solve_newton(m, d, has_efm_con=True):
-      solver.eff_solve_newton(m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, ctx=ctx)
-    else:
-      derivative.eff_solve(m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, tol_floor=1e-6)
+    if not skip_fric_smooth:
+      if solver.use_eff_solve_newton(m, d, has_efm_con=True):
+        solver.eff_solve_newton(m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, ctx=ctx)
+      else:
+        derivative.eff_solve(
+          m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, tol_floor=1e-6, visc_state=ctx.visc_state
+        )
+      wp.launch(
+        _ipc_update_wtil_friction_kernel,
+        dim=(d.nworld, m.nv),
+        inputs=[d.qvel, d.qacc_smooth, ws.own, m.opt.timestep, ws.fric_world_skip],
+        outputs=[ws.wtil],
+      )
+      _points(m, d, ws, ws.wtil, ws.xtil, ws.world_done)
+    # Refresh initial working-set flags for outer == 0 using seeded aset_lam and post-friction
+    # xtil without re-running active-area mass (matching engine_ipc.c:3472-3476).
     wp.launch(
-      _ipc_update_wtil_friction_kernel,
-      dim=(d.nworld, m.nv),
-      inputs=[d.qvel, d.qacc_smooth, ws.own, m.opt.timestep, ws.fric_world_skip],
-      outputs=[ws.wtil],
+      _ipc_refresh_aset_mu_kernel(False),
+      dim=(d.nworld, max_aset),
+      inputs=[
+        ws.naset,
+        ws.aset_type,
+        ws.aset_idx,
+        ws.aset_standoff,
+        ws.aset_ld0,
+        ws.aset_lam,
+        ws.pair_ln,
+        ws.pair_liv,
+        ws.pair_lcw,
+        ws.pair_lniv,
+        ws.pair_rownnz,
+        ws.rad,
+        ws.mass,
+        ws.x,
+        ws.xtil,
+        ws.xfree,
+        ws.world_done,
+      ],
+      outputs=[ws.aset_mu, ws.pair_in_ws],
     )
-    _points(m, d, ws, ws.wtil, ws.xtil, ws.world_done)
     ctx.efm_con = fric_efm_con
   else:
     ctx.efm_con = None
@@ -4371,9 +6055,6 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
   warn_overflow = int(m.opt.warn_overflow)
 
   def _ipc_outer_iteration():
-    # Linearize active set (aset) at xfree and build initial working set
-    _eval_pairs()
-
     # Initialize working-set rounds, warmstart, and incremental EFC publishing state
     wp.launch(
       _ipc_init_ws_kernel,
@@ -4400,7 +6081,14 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
       _efc_publish(m, d, ws, max_aset)
 
       # Solve coupled subproblem on GPU across all worlds (includes discrete warmstart selection)
-      solver.solve(m, d, ctx=ctx, skip=ws.ws_done, qfrc_smooth_eff_ready=True)
+      solver.solve(
+        m,
+        d,
+        ctx=ctx,
+        skip=ws.ws_done,
+        qfrc_smooth_eff_ready=True,
+        qacc_smooth_valid=ws.fric_world_skip if skip_fric_smooth else None,
+      )
       forward.launch_discrete_free_gyro(m, d, d.qacc, d.qacc, False, skip=ws.ws_done)
       _efc_row_force(m, d, ws)
 
@@ -4435,6 +6123,7 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
           ws.pair_liv,
           ws.pair_lcw,
           ws.pair_lniv,
+          ws.pair_rownnz,
           ws.xn,
           ws.xfree,
           ws.ws_done,
@@ -4471,7 +6160,9 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
     )
 
     # Base merit energy at current w
-    _eval_merit_energy(m, d, ws, ws.w, ws.x, ws.merit_energy, ws.world_done)
+    _eval_merit_energy(
+      m, d, ws, ws.w, ws.x, ws.merit_energy, ws.world_done, gauss_mode="anchor" if skip_fric_smooth else "eager"
+    )
 
     def _ipc_ls_round():
       wp.launch(
@@ -4481,7 +6172,9 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
         outputs=[ws.wn],
       )
       _points(m, d, ws, ws.wn, ws.xn, ws.ls_done)
-      _eval_merit_energy(m, d, ws, ws.wn, ws.xn, ws.merit_energy_trial, ws.ls_done)
+      _eval_merit_energy(
+        m, d, ws, ws.wn, ws.xn, ws.merit_energy_trial, ws.ls_done, gauss_mode="diff" if skip_fric_smooth else "eager"
+      )
 
       wp.launch(
         _ipc_linesearch_eval_trial_kernel(warn_overflow),
@@ -4568,8 +6261,10 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
       ],
     )
 
-    # Update xfree = points(wfree)
+    # Update xfree = points(wfree) and re-linearize active set for the next outer iteration
     _points(m, d, ws, ws.wfree, ws.xfree, ws.world_done)
+    if max_aset > 0:
+      _eval_pairs()
 
     wp.launch(
       _ipc_check_outer_done_kernel,
@@ -4603,6 +6298,7 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
       ws.total_solver_niter,
       ws.beta,
       ws.stall,
+      ws.world_done,
     ],
     outputs=[
       d.solver_niter,
@@ -4637,7 +6333,8 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
       outputs=[d.qfrc_constraint],
     )
     wp.copy(d.efm_c, ws.efm_c_saved)
-    wp.copy(d.qacc_smooth, ws.qacc_smooth_saved)
+    if not skip_fric_smooth:
+      wp.copy(d.qacc_smooth, ws.qacc_smooth_saved)
     ctx.efm_con = None
 
   # Acceleration sensors

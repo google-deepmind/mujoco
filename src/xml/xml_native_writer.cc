@@ -838,7 +838,7 @@ void mjXWriter::OneSkin(XMLElement* elem, const mjCSkin* skin) {
 // write texture
 void mjXWriter::OneTexture(XMLElement* elem, const mjCTexture* texture, mjCDef* def) {
   const mjsTexture* values = Values<mjsTexture>(texture);
-  const mjsTexture* deftex = &def->Texture().spec;
+  const mjsTexture* deftex = Values<mjsTexture>(&def->Texture());
   int               ncells = std::clamp(values->gridsize[0] * values->gridsize[1], 0, 12);
   bool              gridsize_differs =
       values->gridsize[0] != deftex->gridsize[0] || values->gridsize[1] != deftex->gridsize[1];
@@ -849,9 +849,34 @@ void mjXWriter::OneTexture(XMLElement* elem, const mjCTexture* texture, mjCDef* 
           ? string(ncells, '.')
           : string(deftex->gridlayout, std::min<size_t>(ncells, strnlen(deftex->gridlayout, 12)));
 
+  const auto& colors    = Pick(authored_, texture->spec.colors, texture->get_colors());
+  const auto& stops     = Pick(authored_, texture->spec.stops, texture->get_stops());
+  const auto& params    = Pick(authored_, texture->spec.params, texture->get_params());
+  const auto& defcolors = Pick(authored_, deftex->colors, def->Texture().get_colors());
+  const std::vector<double> empty_vec;
+  const bool  colors_len_differs = !defcolors.empty() && colors.size() != defcolors.size();
+  const auto& defstops =
+      colors_len_differs ? empty_vec : Pick(authored_, deftex->stops, def->Texture().get_stops());
+  const mjtBuiltin defbuiltin      = deftex->builtin;
+  const bool       builtin_differs = defbuiltin != mjBUILTIN_NONE && values->builtin != defbuiltin;
+  const auto&      defparams =
+      builtin_differs ? empty_vec : Pick(authored_, deftex->params, def->Texture().get_params());
+  auto write_vec_attr =
+      [&](const char* attr, const std::vector<double>& val, const std::vector<double>& defval) {
+        if (val == defval) { return; }
+        if (!val.empty()) {
+          WriteAttrTxt(elem, attr, Numbers(val));
+        } else {
+          elem->SetAttribute(attr, "");
+        }
+      };
+
   // defaults: what differs from the parent class
   if (writingdefaults) {
     WriteAttrTable(elem, values, deftex, kTextureAttrs, kTextureAttrsN);
+    write_vec_attr("colors", colors, defcolors);
+    write_vec_attr("stops", stops, defstops);
+    write_vec_attr("params", params, defparams);
     if (gridlayout != defgridlayout) { WriteAttrTxt(elem, "gridlayout", gridlayout); }
     return;
   }
@@ -864,18 +889,29 @@ void mjXWriter::OneTexture(XMLElement* elem, const mjCTexture* texture, mjCDef* 
   if (!authored_ || values->colorspace != deftex->colorspace) {
     WriteAttrKey(elem, "colorspace", colorspace_map, colorspace_sz, values->colorspace);
   }
-  WriteAttrKey(elem, "embed", FalseTrueAuto_map, 3, values->embed, deftex->embed);
+  WriteAttrKey(elem, "embed", embed_map, embed_sz, values->embed, deftex->embed);
   WriteAttrTxt(elem, "name", texture->name);
   if (texture->classname != "main") { WriteAttrTxt(elem, "class", texture->classname); }
 
   // write builtin
-  WriteAttrKey(elem, "builtin", builtin_map, builtin_sz, values->builtin, deftex->builtin);
+  WriteAttrKey(elem, "builtin", builtin_map, builtin_sz, values->builtin, defbuiltin);
   if (values->builtin != mjBUILTIN_NONE) {
     WriteAttrKey(elem, "mark", mark_map, mark_sz, values->mark, deftex->mark);
     WriteAttr(elem, "rgb1", 3, values->rgb1, deftex->rgb1);
     WriteAttr(elem, "rgb2", 3, values->rgb2, deftex->rgb2);
+    write_vec_attr("colors", colors, defcolors);
+    write_vec_attr("stops", stops, defstops);
     WriteAttr(elem, "markrgb", 3, values->markrgb, deftex->markrgb);
     WriteAttr(elem, "random", 1, &values->random, &deftex->random);
+    WriteAttr(elem, "frequency", 2, values->frequency, deftex->frequency);
+    WriteAttrInt(elem, "seed", values->seed, deftex->seed);
+    WriteAttr(elem, "warp", 1, &values->warp, &deftex->warp);
+    WriteAttr(elem, "clip", 2, values->clip, deftex->clip);
+    WriteAttr(elem, "power", 1, &values->power, &deftex->power);
+    WriteAttrInt(elem, "levels", values->levels, deftex->levels);
+    WriteAttr(elem, "softness", 1, &values->softness, &deftex->softness);
+    WriteAttrKey(elem, "invert", bool_map, 2, values->invert, deftex->invert);
+    write_vec_attr("params", params, defparams);
     WriteAttrInt(elem, "width", values->width, deftex->width);
     WriteAttrInt(elem, "height", values->height, deftex->height);
   }
@@ -2379,6 +2415,7 @@ void mjXWriter::Asset(XMLElement* root) {
     mjCHField*       phfield = hfields[i];
     const mjsHField* hfield  = Values<mjsHField>(phfield);
     const string&    file    = authored_ ? phfield->spec_file_ : phfield->file_;
+    const string&    texture = authored_ ? phfield->spec_texture_ : phfield->texture_;
 
     elem = InsertEnd(section, "hfield");
 
@@ -2390,6 +2427,22 @@ void mjXWriter::Asset(XMLElement* root) {
                    "content_type",
                    authored_ ? phfield->spec_content_type_ : phfield->content_type_);
       WriteAttrTxt(elem, "file", file);
+    } else if (!texture.empty()) {
+      WriteAttrTxt(elem, "texture", texture);
+      if (authored_) {
+        if (hfield->nrow > 0 || hfield->ncol > 0) {
+          WriteAttrInt(elem, "nrow", hfield->nrow);
+          WriteAttrInt(elem, "ncol", hfield->ncol);
+        }
+      } else if (hfield->nrow > 0 && hfield->ncol > 0) {
+        const mjCTexture* tex =
+            static_cast<const mjCTexture*>(model->FindObject(mjOBJ_TEXTURE, texture));
+        const mjsTexture* tval = tex ? Values<mjsTexture>(tex) : nullptr;
+        if (!tval || hfield->nrow != tval->height || hfield->ncol != tval->width) {
+          WriteAttrInt(elem, "nrow", hfield->nrow);
+          WriteAttrInt(elem, "ncol", hfield->ncol);
+        }
+      }
     } else {
       int nrow = hfield->nrow;
       int ncol = hfield->ncol;

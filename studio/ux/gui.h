@@ -42,28 +42,13 @@ namespace mujoco::studio {
 // expand/collapse arrow.
 bool SectionHeader(const char* label, ImGuiTreeNodeFlags flags = 0, float arrow_scale = 0.55f);
 
-// Returns the default INI settings file path (~/.mujoco.ini).
-std::string GetDefaultIniPath();
-
-// Loads the GUI theme from an INI file (defaults to ~/.mujoco.ini if empty).
-GuiTheme LoadTheme(const std::string& ini_path = "", GuiTheme def_theme = GuiTheme::kLight);
-
-// Loads settings from an INI file into ImGui and returns the loaded theme.
-GuiTheme LoadSettings(const std::string& ini_path = "", GuiTheme def_theme = GuiTheme::kLight);
-
-// Saves settings (including ImGui state and theme) to an INI file.
-void SaveSettings(GuiTheme theme, const std::string& ini_path = "");
-
-// Resets configuration INI file.
-void ResetConfig(const std::string& ini_path = "");
-
 // Rescales all dock node widths by the given ratio.
 void RescaleDock(float ratio);
 
 // Configures the ImGui docking module to the standard layout used by Studio.
 // This includes the following named sections:
-//   "ToolBar": fixed size bar spanning the top of the window; for placing
-//       buttons and other controls that are always needed.
+//   "PlayBar": fixed size bar spanning the bottom of the window, above the
+//       status bar; for the simulation transport controls (PlaybarGui).
 //   "StatusBar": fixed size bar spanning the bottom of the window; for
 //       placing information and controls that are always needed.
 //   "Options": resizable section of the left; designed for GUI elements that
@@ -80,8 +65,9 @@ void RescaleDock(float ratio);
 // be used to place additional elements (e.g. floating charts).
 // Reserves `status_bar_height` logical pixels below the dockspace (0 when no
 // status bar is shown). Creating and positioning the "StatusBar" window is
-// owned by BeginStatusBarWindow().
-ImVec4 ConfigureDockingLayout(bool show_toolbar = true, float status_bar_height = 0.0f);
+// owned by BeginStatusBarWindow(). When `show_playbar` is true, also creates
+// and positions the "PlayBar" window above the status bar.
+ImVec4 ConfigureDockingLayout(bool show_playbar = false, float status_bar_height = 0.0f);
 
 // Dock node IDs created by ConfigureDockingLayout(). Fields are 0 when no
 // corresponding dock node exists in the current ImGui context.
@@ -98,6 +84,17 @@ struct DockNodes {
 // Returns the dock node IDs from the standard Studio docking layout.
 DockNodes GetDockNodes();
 
+// Draws the viewport overlay in the top-left corner of `workspace_rect`
+// (x, y, w, h from ConfigureDockingLayout): a camera selector and Align split
+// pill (muted reticle when already aligned, bright once moved) plus quick
+// toggles for common visualization flags (contact points/forces, joints,
+// convex hull, transparency, wireframe, center of mass). Null `vis_options` or
+// `draw_mode` omit their toggles. Returns the height taken from the top of the
+// view so other overlays can sit below it (0 if `model` is null).
+float ViewportOverlayGui(const mjModel* model, mjvCamera& camera, int& camera_index,
+                         mjvOption* vis_options, mjrDrawMode* draw_mode,
+                         const ImVec4& workspace_rect);
+
 // logarithmically spaced real-time slow-down coefficients (percent)
 // clang-format off
 static constexpr std::array<const char*, 31> kPercentRealTime = {
@@ -108,12 +105,10 @@ static constexpr std::array<const char*, 31> kPercentRealTime = {
 };
 // clang-format on
 
-// UX for controlling the simulation stepping. `speed_index` is an index into
-// kPercentRealTime, an array of available speeds (indices in range [0, 30] map
-// to real-time percentages in range [100%, 0.1%]).
-void StepControlGui(StepControl* step_control, int& speed_index);
-
 // Sets the simulation speed index and updates the StepControl object.
+// `speed_index` is an index into kPercentRealTime, an array of available speeds
+// (indices in range [0, 30] map to real-time percentages in range [100%,
+// 0.1%]).
 void SetSpeedIndex(StepControl* step_control, int& speed_index, int request_idx);
 
 // Loads history frame `index` into `data`. A no-op if the requested frame is
@@ -153,9 +148,25 @@ void ResetHistory(SimHistory& history, SimulationTimelineState& timeline, const 
                   const mjData* data);
 
 // The timeline scrubber row: a spine with a draggable knob that scrubs through
-// the simulation history. Used by the Simulation panel and the toolbar.
+// the simulation history. Used by the playbar.
 void TimelineScrubberGui(const mjModel* model, mjData* data, StepControl& step_control,
                          SimulationTimelineState& timeline);
+
+// Height (in pixels) of the PlayBar window for the given viewport width and
+// DPI scale (one row when wide, two rows when narrow).
+float PlaybarHeight(float viewport_width, float dpi_scale);
+
+// The playbar: reset and reload, the transport controls (jump to the oldest
+// frame, step back, play/pause, step forward, jump to the latest frame), the
+// speed selector and the timeline scrubber, like the timeline bar of a DCC
+// tool. Laid out on one row, or stacked into two rows (scrubber above controls)
+// below 720 dp. Meant for the "PlayBar" window of ConfigureDockingLayout. Edits
+// `step_control`, `timeline.history_index` and `speed_index`; the caller loads
+// the selected history frame, as for TimelineScrubberGui. `reset` and `reload`
+// are called for their buttons.
+void PlaybarGui(const mjModel* model, mjData* data, StepControl& step_control,
+                SimulationTimelineState& timeline, int& speed_index,
+                const std::function<void()>& reset, const std::function<void()>& reload);
 
 // Everything the Simulation panel reads or drives. All pointers are owned by
 // the caller and edited in place; the callbacks perform application actions the
@@ -163,21 +174,16 @@ void TimelineScrubberGui(const mjModel* model, mjData* data, StepControl& step_c
 struct SimulationGuiContext {
   const mjModel* model = nullptr;
   mjData* data = nullptr;
-  StepControl* step_control = nullptr;
-  SimulationTimelineState* timeline = nullptr;
-  int* speed_index = nullptr;
   int* key_idx = nullptr;
   int* nthread = nullptr;
   bool* update_threadpool = nullptr;
   std::function<void()> reset;          // reset the physics state
-  std::function<void()> reload;         // reload the model
-  std::function<void()> align;          // recenter the camera on the model
   std::function<void()> save_keyframe;  // save active state to key_idx
 };
 
-// The Simulation panel: reset / reload / align, a pause-run toggle, the speed
-// slider, the history scrubber, keyframe controls and the thread count. This is
-// a reusable view over the platform simulation objects; it holds no application
+// The Simulation panel: keyframe controls and the thread count (reset, reload
+// and the transport controls live in the playbar, PlaybarGui). This is a
+// reusable view over the platform simulation objects; it holds no application
 // state of its own.
 void SimulationGui(const SimulationGuiContext& ctx);
 

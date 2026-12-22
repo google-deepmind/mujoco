@@ -38,7 +38,7 @@ MJAPI int mj_wakeIsland(int* tree_asleep, int ntree, int i, int wakeval,
                         const char* reason, mjtNum time);
 
 // wake trees with nonzero velocity or external forces, return number of woke trees
-int mj_wake(const mjModel* m, mjData* d);
+int mj_wakePerturbed(const mjModel* m, mjData* d);
 
 // wake sleeping trees that touch awake trees, return number of woke trees
 int mj_wakeCollision(const mjModel* m, mjData* d);
@@ -46,8 +46,13 @@ int mj_wakeCollision(const mjModel* m, mjData* d);
 // wake sleeping trees with a constrained tendon to a waking tree, return number of woke trees
 int mj_wakeTendon(const mjModel* m, mjData* d);
 
-// wake sleeping trees with an equality to a waking tree, return number of woke trees
+// wake sleeping trees with an equality or metric-coupled flex to a waking tree,
+// return number of woke trees
 int mj_wakeEquality(const mjModel* m, mjData* d);
+
+// wake sleeping trees of object (mjtObj) on next position stage, or reset awake countdown;
+// return number of sleeping trees newly scheduled to wake
+MJAPI int mj_wake(const mjModel* m, mjData* d, int type, int id);
 
 // put trees to sleep according to tolerance, return number of slept trees
 int mj_sleep(const mjModel* m, mjData* d);

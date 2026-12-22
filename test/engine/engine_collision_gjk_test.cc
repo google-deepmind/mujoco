@@ -16,9 +16,11 @@
 
 #include "src/engine/engine_collision_gjk.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <random>
 #include <string>
@@ -157,6 +159,29 @@ int Penetration(mjCCDStatus& status, mjtNum& depth, std::vector<mjtNum>& dir,
 
   // no contacts
   return 0;
+}
+
+// build whitespace-separated vertex string for a 32x32 UV sphere mesh
+std::string MakeUvSphereVerts(double radius) {
+  std::string out;
+  out.reserve(40000);
+  constexpr int kGrid = 32;
+  char buf[96];
+  for (int p = 0; p < kGrid; ++p) {
+    float theta = static_cast<float>(p * mjPI / (kGrid - 1));
+    float st = std::sin(theta);
+    float ct = std::cos(theta);
+    for (int a = 0; a < kGrid; ++a) {
+      float phi = static_cast<float>(a * 2.0 * mjPI / (kGrid - 1));
+      int n = std::snprintf(buf, sizeof(buf), "%s%.8g %.8g %.8g",
+                            out.empty() ? "" : " ", radius * st * std::cos(phi),
+                            radius * st * std::sin(phi), radius * ct);
+      if (n > 0) {
+        out.append(buf, n);
+      }
+    }
+  }
+  return out;
 }
 
 using MjGjkTest = MujocoTest;
@@ -4165,5 +4190,675 @@ TEST_F(MjGjkTest, EdgeClipSingleEndpointMarginPrune) {
         << "sign=" << sign;
     EXPECT_LT(dist, 0) << "sign=" << sign;
   }
+}
+
+TEST_F(MjGjkTest, UvSphereHillclimbOverlap) {
+  // UV-sphere meshes at pole-aligned rotations stall float32 hillclimbing on
+  // dot-product rounding ties without edge-difference tie-breaking.
+  std::string v2 = MakeUvSphereVerts(2.0);
+  std::string v1 = MakeUvSphereVerts(1.0);
+  std::string xml = std::string(R"(
+  <mujoco>
+    <compiler inertiafromgeom="false"/>
+    <asset>
+      <mesh name="m2" vertex=")") +
+                    v2 + R"("/>
+      <mesh name="m1" vertex=")" +
+                    v1 + R"("/>
+    </asset>
+    <worldbody>
+      <body name="a">
+        <freejoint/>
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <geom name="g2" type="mesh" mesh="m2"/>
+      </body>
+      <body name="b">
+        <freejoint/>
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <geom name="g1" type="mesh" mesh="m1"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  const int m2 = mj_name2id(model.get(), mjOBJ_MESH, "m2");
+  const int m1 = mj_name2id(model.get(), mjOBJ_MESH, "m1");
+  ASSERT_GE(model->mesh_graphadr[m2], 0);
+  ASSERT_GE(model->mesh_graphadr[m1], 0);
+  ASSERT_GE(model->mesh_hullvertadr[m2], 0);
+  ASSERT_GE(model->mesh_hullvertadr[m1], 0);
+  MjDataPtr data = MakeData(model);
+
+  const int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "g2");
+  const int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "g1");
+  // 32x32 UV-sphere tessellation departs from ideal sphere radius by ~0.016.
+  constexpr mjtNum kTessTol = static_cast<mjtNum>(0.025);
+
+  const struct {
+    double rz_deg;
+    double ry_deg;
+    double py;
+  } cases[] = {
+      {86.0, 52.0, -1.0},
+      {64.0, 151.0, 1.0},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.rz_deg);
+    mj_resetData(model.get(), data.get());
+    mjtNum az[3] = {0, 0, 1}, ay[3] = {0, 1, 0};
+    mjtNum qz[4], qy[4];
+    mju_axisAngle2Quat(qz, az, static_cast<mjtNum>(c.rz_deg * mjPI / 180.0));
+    mju_axisAngle2Quat(qy, ay, static_cast<mjtNum>(c.ry_deg * mjPI / 180.0));
+    data->qpos[1] = static_cast<mjtNum>(c.py);
+    mju_mulQuat(data->qpos + 3, qz, qy);
+    mj_kinematics(model.get(), data.get());
+
+    mjCCDStatus status = {};
+    std::vector<mjtNum> dir, pos;
+    mjtNum dist = 0;
+    int ncons = Penetration(status, dist, dir, pos, model, data, g2, g1);
+    ASSERT_EQ(ncons, 1);
+    EXPECT_EQ(status.nx, 1);
+    EXPECT_EQ(status.epa_status, mjEPA_SUCCESS);
+    EXPECT_NEAR(dist, -2.0, kTessTol);
+    EXPECT_GT(-c.py * status.normal[1], 0.99);
+  }
+}
+
+TEST_F(MjGjkTest, HillclimbRoundingTieBreak) {
+  // On a flat cap z=+1 of a 24-gon prism, a 1e-8 tilt changes dot(dir, v)
+  // below float32 rounding (1.0f + 1e-8f == 1.0f), stalling absolute-dot
+  // hillclimbing at the seed vertex without edge-difference tie-breaking.
+  constexpr int kSides = 24;
+  std::string verts;
+  char buf[96];
+  for (int k = 0; k < kSides; ++k) {
+    double a = 2.0 * mjPI * k / kSides;
+    double x = std::cos(a);
+    double y = std::sin(a);
+    for (double z : {-1.0, 1.0}) {
+      int n = std::snprintf(buf, sizeof(buf), "%s%.8g %.8g %.8g",
+                            verts.empty() ? "" : " ", x, y, z);
+      if (n > 0) {
+        verts.append(buf, n);
+      }
+    }
+  }
+  std::string xml = std::string(R"(
+  <mujoco>
+    <asset>
+      <mesh name="prism" vertex=")") +
+                    verts + R"("/>
+    </asset>
+    <worldbody>
+      <geom name="g" type="mesh" mesh="prism"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  const int mid = mj_name2id(model.get(), mjOBJ_MESH, "prism");
+  ASSERT_GE(model->mesh_graphadr[mid], 0);
+  ASSERT_GE(model->mesh_hullvertadr[mid], 0);
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  const int g = mj_name2id(model.get(), mjOBJ_GEOM, "g");
+  mjCCDObj obj;
+  mjc_initCCDObj(&obj, model.get(), data.get(), g, 0);
+  ASSERT_NE(obj.data.mesh.graph, nullptr);
+
+  constexpr mjtNum kTilt = static_cast<mjtNum>(1e-8);
+  const struct {
+    mjtNum dir[3];
+    mjtNum expected[3];
+  } cases[] = {
+      {{kTilt, 0, 1}, {1, 0, 1}},
+      {{-kTilt, 0, 1}, {-1, 0, 1}},
+      {{0, kTilt, 1}, {0, 1, 1}},
+      {{0, -kTilt, 1}, {0, -1, 1}},
+  };
+  for (const auto& c : cases) {
+    for (bool cold : {false, true}) {
+      if (cold) obj.meshindex = -1;
+      mjtNum res[3];
+      obj.support(res, &obj, c.dir);
+      EXPECT_NEAR(res[0], c.expected[0], MjTol(1e-6, 1e-6));
+      EXPECT_NEAR(res[1], c.expected[1], MjTol(1e-6, 1e-6));
+      EXPECT_NEAR(res[2], c.expected[2], MjTol(1e-6, 1e-6));
+    }
+  }
+}
+
+static_assert(mjCCD_ALIGN >= alignof(void*) && mjCCD_ALIGN >= alignof(mjtNum),
+              "mjCCD_ALIGN must satisfy both pointer and mjtNum alignment");
+
+TEST_F(MjGjkTest, MulticontactRespectsNconmaxWithCanaries) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="box1" type="box" size="1 1 1" pos="0 0 0"/>
+      <geom name="box2" type="box" size="1 1 1" pos="0 0 1.8" euler="0 0 45"/>
+      <geom name="cap" type="capsule" size="0.1 0.5" pos="0 0 1.05"
+            euler="0 90 0"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  int g_box1 = mj_name2id(model.get(), mjOBJ_GEOM, "box1");
+  int g_box2 = mj_name2id(model.get(), mjOBJ_GEOM, "box2");
+  int g_cap = mj_name2id(model.get(), mjOBJ_GEOM, "cap");
+
+  constexpr int kCap = 8;
+  constexpr mjtNum kSentinel = static_cast<mjtNum>(123456.75);
+  std::vector<uint8_t> buf(mjc_ccdSize(4, 3, 35));
+
+  auto init_box1_face = [&](mjCCDObj& obj) {
+    mjc_initCCDObj(&obj, model.get(), data.get(), g_box1, 0);
+    obj.nsupp = 3;
+    obj.suppind[0] = 4;
+    obj.suppind[1] = 5;
+    obj.suppind[2] = 6;
+    const mjtNum s1[9] = {-1, -1, 1, 1, -1, 1, 1, 1, 1};
+    mju_copy(obj.suppvert, s1, 9);
+  };
+
+  auto check_canaries = [&](const std::vector<mjtNum>& x1,
+                            const std::vector<mjtNum>& x2,
+                            const std::vector<mjtNum>& dist, int nconmax) {
+    int start = nconmax <= 0 ? 1 : nconmax;
+    for (int i = start; i < kCap; ++i) {
+      EXPECT_EQ(dist[i], kSentinel);
+      for (int c = 0; c < 3; ++c) {
+        EXPECT_EQ(x1[3 * i + c], kSentinel);
+        EXPECT_EQ(x2[3 * i + c], kSentinel);
+      }
+    }
+  };
+
+  // Face-face 45-degree rotated boxes produce an 8-gon intersection (> 4).
+  for (int nconmax : {-1, 0, 1, 2, 3, 4, 8}) {
+    SCOPED_TRACE(nconmax);
+    mjCCDObj obj1, obj2;
+    init_box1_face(obj1);
+    mjc_initCCDObj(&obj2, model.get(), data.get(), g_box2, 0);
+    obj2.nsupp = 3;
+    obj2.suppind[0] = 0;
+    obj2.suppind[1] = 1;
+    obj2.suppind[2] = 2;
+    mjtNum r = static_cast<mjtNum>(std::sqrt(2.0));
+    const mjtNum z2 = static_cast<mjtNum>(0.8);
+    const mjtNum s2[9] = {0, -r, z2, r, 0, z2, 0, r, z2};
+    mju_copy(obj2.suppvert, s2, 9);
+
+    std::vector<mjtNum> x1(3 * kCap, kSentinel);
+    std::vector<mjtNum> x2(3 * kCap, kSentinel);
+    std::vector<mjtNum> dist(kCap, kSentinel);
+    x1[0] = 0;
+    x1[1] = 0;
+    x1[2] = 1.0;
+    x2[0] = 0;
+    x2[1] = 0;
+    x2[2] = 0.8;
+    dist[0] = static_cast<mjtNum>(-0.2);
+
+    int nx = mjc_multicontact(&obj1, &obj2, x1.data(), x2.data(), dist.data(),
+                              nullptr, nconmax, 3, 4, buf.data());
+    EXPECT_EQ(nx, nconmax <= 0 ? 0 : nconmax);
+    check_canaries(x1, x2, dist, nconmax);
+    if (nconmax <= 0) {
+      EXPECT_EQ(dist[0], static_cast<mjtNum>(-0.2));
+    }
+  }
+
+  // Same guarantee via mjc_ccd with max_contacts in {-1, 0, 1, 2, 3, 4}.
+  for (int max_contacts : {-1, 0, 1, 2, 3, 4}) {
+    SCOPED_TRACE(max_contacts);
+    mjCCDObj obj1, obj2;
+    mjc_initCCDObj(&obj1, model.get(), data.get(), g_box1, 0);
+    mjc_initCCDObj(&obj2, model.get(), data.get(), g_box2, 0);
+    mjCCDConfig cfg = {};
+    cfg.max_iterations = 35;
+    cfg.tolerance = static_cast<mjtNum>(1e-6);
+    cfg.max_contacts = max_contacts;
+    cfg.npolygonmax = 4;
+    cfg.nmeshdegmax = 3;
+    cfg.buffer = buf.data();
+    mjCCDStatus status;
+    mjc_ccd(&cfg, &status, &obj1, &obj2);
+    if (max_contacts <= 0) {
+      EXPECT_EQ(status.max_contacts, 0);
+    } else {
+      EXPECT_EQ(status.nx, max_contacts);
+    }
+  }
+
+  // Edge-clip path (capsule-box) with nconmax in {-1, 0, 1, 2}.
+  for (int nconmax : {-1, 0, 1, 2}) {
+    SCOPED_TRACE(nconmax);
+    mjCCDObj obj1, obj2;
+    init_box1_face(obj1);
+    mjc_initCCDObj(&obj2, model.get(), data.get(), g_cap, 0);
+    obj2.nsupp = 1;
+    obj2.suppind[0] = -1;
+    obj2.suppvert[0] = 0;
+    obj2.suppvert[1] = 0;
+    obj2.suppvert[2] = static_cast<mjtNum>(0.95);
+
+    std::vector<mjtNum> x1(3 * kCap, kSentinel);
+    std::vector<mjtNum> x2(3 * kCap, kSentinel);
+    std::vector<mjtNum> dist(kCap, kSentinel);
+    x1[0] = 0;
+    x1[1] = 0;
+    x1[2] = 1.0;
+    x2[0] = 0;
+    x2[1] = 0;
+    x2[2] = static_cast<mjtNum>(0.95);
+    dist[0] = static_cast<mjtNum>(-0.05);
+
+    int nx = mjc_multicontact(&obj1, &obj2, x1.data(), x2.data(), dist.data(),
+                              nullptr, nconmax, 3, 4, buf.data());
+    EXPECT_EQ(nx, nconmax <= 0 ? 0 : nconmax);
+    check_canaries(x1, x2, dist, nconmax);
+  }
+}
+
+TEST_F(MjGjkTest, CcdSizeIterationsAndAlignment) {
+  EXPECT_EQ(mjc_ccdSize(0, 0, -2), mjc_ccdSize(0, 0, 0));
+  EXPECT_EQ(mjc_ccdSize(0, 0, -1), mjc_ccdSize(0, 0, 0));
+  EXPECT_EQ(mjc_ccdSize(0, 0, 100000), mjc_ccdSize(0, 0, 1000));
+  EXPECT_EQ(mjc_ccdSize(0, 0, 35) % mjCCD_ALIGN, 0u);
+
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="b1" type="box" size="1 1 1"/>
+      <geom name="b2" type="box" size="1 1 1"/>
+      <geom name="s1" type="sphere" size="1"/>
+      <geom name="s2" type="sphere" size="1" pos="3 0 0"/>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  // Buffer allocated with mjCCD_ALIGN remains aligned after a 4-byte offset.
+  mj_markStack(data.get());
+  mj_stackAllocByte(data.get(), 4, 4);
+  void* aligned_buf =
+      mj_stackAllocByte(data.get(), mjc_ccdSize(0, 0, 35), mjCCD_ALIGN);
+  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(aligned_buf) % mjCCD_ALIGN, 0u);
+  mj_freeStack(data.get());
+
+  // Zero and negative iteration counts return mjMAX_LIMIT with nx == 0.
+  int g_b1 = mj_name2id(model.get(), mjOBJ_GEOM, "b1");
+  int g_b2 = mj_name2id(model.get(), mjOBJ_GEOM, "b2");
+  int g_s1 = mj_name2id(model.get(), mjOBJ_GEOM, "s1");
+  int g_s2 = mj_name2id(model.get(), mjOBJ_GEOM, "s2");
+  std::vector<uint8_t> buf(mjc_ccdSize(0, 0, 0));
+  for (int iters : {-2, 0}) {
+    mjCCDObj obj1, obj2;
+    mjc_initCCDObj(&obj1, model.get(), data.get(), g_b1, 0);
+    mjc_initCCDObj(&obj2, model.get(), data.get(), g_b2, 0);
+    mjCCDConfig cfg = {};
+    cfg.max_iterations = iters;
+    cfg.tolerance = static_cast<mjtNum>(1e-6);
+    cfg.max_contacts = 1;
+    cfg.dist_cutoff = 10;
+    cfg.buffer = buf.data();
+    mjCCDStatus status;
+    EXPECT_EQ(mjc_ccd(&cfg, &status, &obj1, &obj2), mjMAX_LIMIT);
+    EXPECT_EQ(status.nx, 0);
+    EXPECT_EQ(status.gjk_iterations, 0);
+
+    mjtNum x1[3] = {0, 0, 0};
+    mjtNum x2[3] = {0, 0, 0};
+    EXPECT_EQ(mjc_gjk(&obj1, &obj2, x1, x2, 10, 1e-6, iters), mjMAX_LIMIT);
+  }
+
+  // Regular mjc_gjk distance query works without full-struct memset.
+  mjCCDObj s1, s2;
+  mjc_initCCDObj(&s1, model.get(), data.get(), g_s1, 0);
+  mjc_initCCDObj(&s2, model.get(), data.get(), g_s2, 0);
+  mjtNum x1[3] = {0, 0, 0};
+  mjtNum x2[3] = {3, 0, 0};
+  mjtNum d_sep = mjc_gjk(&s1, &s2, x1, x2, 10, static_cast<mjtNum>(1e-6), 35);
+  EXPECT_NEAR(d_sep, 1.0, MjTol(1e-6, 1e-4));
+}
+
+TEST_F(MjGjkTest, DiscreteSupportScaleInvariance) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="tet" vertex="-2 0 0  -1 0.1 -0.1  -1.5 1 0  -1.5 0 1"/>
+      <mesh name="ico"
+        vertex="0 1 1.618  0 -1 1.618  0 1 -1.618  0 -1 -1.618
+                1 1.618 0  -1 1.618 0  1 -1.618 0  -1 -1.618 0
+                1.618 0 1  1.618 0 -1  -1.618 0 1  -1.618 0 -1"/>
+      <hfield name="hf" nrow="2" ncol="2" size="0.5 0.5 0.2 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="tet" type="mesh" mesh="tet"/>
+      <geom name="ico" type="mesh" mesh="ico" euler="17 29 43"/>
+      <geom name="box" type="box" size="0.3 0.5 0.7" euler="13 27 41"/>
+      <geom name="hf" type="hfield" hfield="hf" euler="7 11 19"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  auto init = [&](const char* name) {
+    mjCCDObj obj = {};
+    mjc_initCCDObj(&obj, model.get(), data.get(),
+                   mj_name2id(model.get(), mjOBJ_GEOM, name), 0);
+    return obj;
+  };
+  mjCCDObj tet = init("tet"), ico = init("ico"), box = init("box"),
+           hf = init("hf");
+  const mjtNum prism[18] = {
+      0, 0, -0.1f, 0.5f, 0, -0.1f, 0, 0.4f, -0.1f,
+      0, 0, 0.2f,  0.5f, 0, 0.1f,  0, 0.4f, 0.3f,
+  };
+  mju_copy(hf.data.hfield.prism, prism, 18);
+  ASSERT_EQ(tet.data.mesh.graph, nullptr);
+  ASSERT_NE(ico.data.mesh.graph, nullptr);
+
+#ifdef mjUSESINGLE
+  const mjtNum scales[] = {1e-6f, 1e-2f, 1e2f, 1e6f};
+#else
+  const mjtNum scales[] = {1e-12, 1e-4, 1e4, 1e20};
+#endif
+  mjtNum dir[3] = {0.37f, -0.81f, 0.45f};
+  mju_normalize3(dir);
+  for (mjCCDObj* obj : {&tet, &ico, &box, &hf}) {
+    mjtNum ref[3];
+    obj->support(ref, obj, dir);
+    int ref_idx = obj->vertindex;
+    for (mjtNum s : scales) {
+      SCOPED_TRACE(s);
+      mjtNum sdir[3] = {s * dir[0], s * dir[1], s * dir[2]};
+      mjtNum got[3];
+      obj->vertindex = obj->meshindex = -1;
+      obj->support(got, obj, sdir);
+      EXPECT_EQ(obj->vertindex, ref_idx);
+      EXPECT_EQ(got[0], ref[0]);
+      EXPECT_EQ(got[1], ref[1]);
+      EXPECT_EQ(got[2], ref[2]);
+    }
+  }
+
+#ifndef mjUSESINGLE
+  // Verify mjc_meshSupport handles dot products below -FLT_MAX in float64.
+  const float neg_verts[12] = {
+      -2.0f, 0.0f, 0.0f, -1.0f, 0.1f, -0.1f,
+      -1.5f, 1.0f, 0.0f, -1.5f, 0.0f, 1.0f,
+  };
+  tet.data.mesh.vert = neg_verts;
+  tet.data.mesh.mesh_polynum = 0;
+  mju_zero3(tet.pos);
+  mju_eye(tet.mat, 3);
+  tet.vertindex = -1;
+  const mjtNum huge_dir[3] = {1e40, 0, 0};
+  mjtNum huge_res[3];
+  tet.support(huge_res, &tet, huge_dir);
+  EXPECT_EQ(tet.vertindex, 1);
+  EXPECT_EQ(huge_res[0], -1.0);
+#endif
+}
+
+TEST_F(MjGjkTest, DiscreteGjkDirNormFallback) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="box1" type="box" size="0.3 0.5 0.7" euler="13 27 41"/>
+      <geom name="box2" type="box" size="0.4 0.3 0.6" pos="0 0 2"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  mjCCDObj b1, b2;
+  mjc_initCCDObj(&b1, model.get(), data.get(),
+                 mj_name2id(model.get(), mjOBJ_GEOM, "box1"), 0);
+  mjc_initCCDObj(&b2, model.get(), data.get(),
+                 mj_name2id(model.get(), mjOBJ_GEOM, "box2"), 0);
+
+#ifdef mjUSESINGLE
+  constexpr mjtNum kHuge = 1e9f;
+#else
+  constexpr mjtNum kHuge = 1e31;
+#endif
+
+  // Above safe norm range: falls back to normalized support direction.
+  b2.pos[0] = kHuge;
+  b2.pos[2] = 0;
+  mjCCDConfig config = {};
+  config.max_iterations = 35;
+  config.tolerance = kTolerance;
+  config.max_contacts = 1;
+  mjCCDStatus status = {};
+  EXPECT_EQ(mjc_ccd(&config, &status, &b1, &b2), mjMAX_LIMIT);
+  EXPECT_EQ(status.separated, 1);
+
+  // Below safe norm range in f32 (safe in f64).
+  b2.pos[0] = 0;
+  b2.pos[2] = 2;
+  auto dist = [&](mjtNum x2x, mjtNum x2z) {
+    mjtNum x1[3] = {0, 0, 0};
+    mjtNum x2[3] = {x2x, 0, x2z};
+    return mjc_gjk(&b1, &b2, x1, x2, 10, kTolerance, 35);
+  };
+  mjtNum d_ref = dist(0, 2);
+  ASSERT_GT(d_ref, 0);
+  EXPECT_NEAR(dist(1e-9f, 0), d_ref, MjTol(1e-12, 1e-6));
+}
+
+// coplanar ties must not extrapolate witness points outside concentric boxes
+TEST_F(MjGjkTest, ConcentricNeedleWitnessInside) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="box" size="0.01 0.01 0.5"/>
+      <geom type="box" size="0.001 0.001 0.5"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  mjCCDStatus status = {};
+  mjtNum dist = 0;
+  std::vector<mjtNum> dir, pos;
+  ASSERT_EQ(Penetration(status, dist, dir, pos, model, data, 0, 1), 1);
+  ASSERT_EQ(status.nx, 1);
+  EXPECT_EQ(status.epa_status, mjEPA_SUCCESS);
+  const mjtNum tol = MjTol(1e-12, 1e-6);
+  EXPECT_NEAR(dist, -0.011, tol);
+  EXPECT_NEAR(mju_dist3(status.x1, status.x2), 0.011, tol);
+
+  // witnesses must remain inside both concentric boxes (no extrapolation)
+  for (int i = 0; i < 3; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_LE(mju_abs(status.x1[i]), model->geom_size[i] + tol);
+    EXPECT_LE(mju_abs(status.x2[i]), model->geom_size[3 + i] + tol);
+  }
+}
+
+namespace {
+
+// Stores triangle vertices in data.hfield.prism as scratch storage.
+void TriCenter(mjtNum res[3], const mjCCDObj* obj) {
+  const mjtNum* v = obj->data.hfield.prism;
+  for (int j = 0; j < 3; ++j) {
+    res[j] = (v[j] + v[3 + j] + v[6 + j]) / 3;
+  }
+}
+
+void TriSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
+  const mjtNum* v = obj->data.hfield.prism;
+  int best = 0;
+  mjtNum best_dot = mju_dot3(v, dir);
+  for (int i = 1; i < 3; ++i) {
+    mjtNum d = mju_dot3(v + 3 * i, dir);
+    if (d > best_dot) {
+      best_dot = d;
+      best = i;
+    }
+  }
+  mju_copy3(res, v + 3 * best);
+  obj->vertindex = best;
+}
+
+void PointCenter(mjtNum res[3], const mjCCDObj* obj) {
+  mju_copy3(res, obj->pos);
+}
+
+void PointSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum[3]) {
+  mju_copy3(res, obj->pos);
+  obj->vertindex = 0;
+}
+
+mjtNum QueryTriangle(const mjtNum tri[9], mjtNum dist_cutoff,
+                     mjCCDStatus* status, int* nsupp_out) {
+  mjCCDObj obj1 = {};
+  obj1.geom_type = mjGEOM_MESH;
+  obj1.center = TriCenter;
+  obj1.support = TriSupport;
+  for (int i = 0; i < 9; ++i) {
+    obj1.data.hfield.prism[i] = tri[i];
+  }
+
+  mjCCDObj obj2 = {};
+  obj2.geom_type = mjGEOM_MESH;
+  obj2.center = PointCenter;
+  obj2.support = PointSupport;
+
+  mjCCDConfig config = {};
+  config.max_iterations = kMaxIterations;
+  config.tolerance = kTolerance;
+  config.max_contacts = 0;
+  config.dist_cutoff = dist_cutoff;
+  mjtNum dist = mjc_ccd(&config, status, &obj1, &obj2);
+  if (nsupp_out) *nsupp_out = obj1.nsupp;
+  return dist;
+}
+
+void RotatePoint(const double p[3], double rx, double ry, mjtNum out[3]) {
+  // R = Rx(rx) * Ry(ry)
+  const double c1 = std::cos(rx), s1 = std::sin(rx);
+  const double c2 = std::cos(ry), s2 = std::sin(ry);
+  const double t[3] = {c2 * p[0] + s2 * p[2], p[1], -s2 * p[0] + c2 * p[2]};
+  out[0] = static_cast<mjtNum>(t[0]);
+  out[1] = static_cast<mjtNum>(c1 * t[1] - s1 * t[2]);
+  out[2] = static_cast<mjtNum>(s1 * t[1] + c1 * t[2]);
+}
+
+}  // namespace
+
+TEST_F(MjGjkTest, ProjectOriginPlaneNeedlePermutationsAndScale) {
+  // Rotated 20,000:1 needle triangle positioned so the origin projects inside
+  // it (z = 1e-3 so single-precision GJK expands to the 3-vertex simplex).
+  const double a1 = 0.7;
+  const double a2 = -0.45;
+  const double z_needle = 1e-3;
+  const double local_tri[3][3] = {
+      {0.5, 0.0, z_needle},
+      {-0.5, -2.5e-5, z_needle},
+      {-0.5, 2.5e-5, z_needle},
+  };
+  mjtNum verts[3][3];
+  for (int i = 0; i < 3; ++i) {
+    RotatePoint(local_tri[i], a1, a2, verts[i]);
+  }
+  const double local_proj[3] = {0.0, 0.0, z_needle};
+  mjtNum expected_proj[3];
+  RotatePoint(local_proj, a1, a2, expected_proj);
+
+  int perm[3] = {0, 1, 2};
+  do {
+    mjtNum tri[9];
+    for (int i = 0; i < 3; ++i) {
+      mju_copy3(tri + 3 * i, verts[perm[i]]);
+    }
+    mjCCDStatus status = {};
+    int nsupp = 0;
+    mjtNum dist = QueryTriangle(tri, mjMAX_LIMIT, &status, &nsupp);
+    ASSERT_TRUE(std::isfinite(dist));
+    EXPECT_EQ(nsupp, 3);
+    EXPECT_EQ(status.separated, 1);
+    EXPECT_NEAR(dist, static_cast<mjtNum>(z_needle), MjTol(1e-12, 2e-6));
+    for (int j = 0; j < 3; ++j) {
+      EXPECT_NEAR(status.x1[j], expected_proj[j], MjTol(1e-12, 2e-6));
+    }
+  } while (std::next_permutation(perm, perm + 3));
+
+  // Scale invariance from tiny (1e-10) to huge (5e9 where f32 L^4 overflows,
+  // and 1e80 in f64 where DBL L^4 overflows).
+  const std::vector<double> scales = {
+      1e-10, 1e-6, 1.0, 1e6, 5e9,
+#ifndef mjUSESINGLE
+      1e80,
+#endif
+  };
+  for (double s : scales) {
+    SCOPED_TRACE(testing::Message() << "scale=" << s);
+    const mjtNum ms = static_cast<mjtNum>(s);
+    const mjtNum tri[9] = {
+        -ms, -ms, ms, ms, -ms, ms, 0, ms, ms,
+    };
+    mjCCDStatus status = {};
+    int nsupp = 0;
+    mjtNum dist = QueryTriangle(tri, mjMAX_LIMIT, &status, &nsupp);
+    ASSERT_TRUE(std::isfinite(dist));
+    EXPECT_EQ(nsupp, 3);
+    EXPECT_EQ(status.separated, 1);
+    EXPECT_NEAR(dist, ms, ms * MjTol(1e-12, 1e-5));
+  }
+
+  // Degenerate off-axis collinear triangle: GJK visits both endpoints on
+  // iterations 0-1 (edge length squared is 16, so S1D lands on (0, 1, 0)
+  // exactly in float32/float64), then enters S2D / projectOriginPlane on
+  // iteration 2 via the zero-gap discrete tie-break (three distinct collinear
+  // points when the interior vertex is first, duplicate endpoint otherwise).
+  const mjtNum col[3][3] = {
+      {0, 1, 0},
+      {-1, 1, 0},
+      {3, 1, 0},
+  };
+  int cperm[3] = {0, 1, 2};
+  do {
+    mjtNum tri[9];
+    for (int i = 0; i < 3; ++i) {
+      mju_copy3(tri + 3 * i, col[cperm[i]]);
+    }
+    mjCCDStatus status = {};
+    int nsupp = 0;
+    mjtNum dist = QueryTriangle(tri, mjMAX_LIMIT, &status, &nsupp);
+    ASSERT_TRUE(std::isfinite(dist));
+    EXPECT_EQ(status.separated, 1);
+    EXPECT_GE(status.gjk_iterations, 2);
+    if (cperm[0] == 0) {
+      EXPECT_EQ(nsupp, 1);
+    }
+    EXPECT_NEAR(dist, 1, MjTol(1e-14, 1e-6));
+  } while (std::next_permutation(cperm, cperm + 3));
 }
 }  // namespace mujoco

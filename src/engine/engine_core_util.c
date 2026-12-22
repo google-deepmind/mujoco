@@ -14,7 +14,9 @@
 
 #include "engine/engine_core_util.h"
 
+#include <math.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 #include <mujoco/mjdata.h>
@@ -2585,13 +2587,19 @@ int mj_effFlexStiffPossible(const mjModel* m, int f) {
 }
 
 
-// does flex f need the implicit metric treatment: elastic stiffness
-int mj_effFlexPossible(const mjModel* m, int f) {
-  return mj_effFlexStiffPossible(m, f);
+// does flex f contribute 0D SPH viscosity to the metric
+int mj_effFlexViscPossible(const mjModel* m, int f) {
+  return !m->flex_rigid[f] && m->flex_dim[f] == 0 && m->flex_viscosity[f] > 0;
 }
 
 
-// does any flex need the implicit metric treatment: elastic stiffness
+// does flex f need the implicit metric treatment: elastic stiffness or 0D SPH viscosity
+int mj_effFlexPossible(const mjModel* m, int f) {
+  return mj_effFlexStiffPossible(m, f) || mj_effFlexViscPossible(m, f);
+}
+
+
+// does any flex need the implicit metric treatment: elastic stiffness or 0D SPH viscosity
 int mj_effFlexAny(const mjModel* m) {
   for (int f=0; f < m->nflex; f++) {
     if (mj_effFlexPossible(m, f)) {
@@ -5806,4 +5814,253 @@ void mj_snhCubic(mjtNum tension[6], const mjtNum s[6], mjtNum gamma) {
   mjtNum g[6] = {cof[0]+cof[3]+cof[4], -cof[3], cof[1]+cof[3]+cof[5],
                  -cof[5], cof[2]+cof[4]+cof[5], -cof[4]};
   mju_addToScl(tension, g, 2*gamma, 6);
+}
+
+
+//-------------------------- uniform spatial hash --------------------------------------------------
+
+// hash integer 3D cell coordinate to power-of-two bucket index
+static inline int spatialHashBucket(int64_t cx, int64_t cy, int64_t cz, int mask) {
+  uint64_t h = ((uint64_t)cx * 73856093ULL) ^
+               ((uint64_t)cy * 19349663ULL) ^
+               ((uint64_t)cz * 83492791ULL);
+  h ^= h >> 32;
+  h *= 0x9e3779b97f4a7c15ULL;
+  h ^= h >> 29;
+  return (int)(h & (uint64_t)mask);
+}
+
+
+// map coordinate to integer cell index; return 0 on out-of-range or non-finite input
+static inline int spatialCellCoord(double x, double origin, double inv_cell, int64_t* out) {
+  double s = (x - origin) * inv_cell;
+  if (!(s >= -1e15 && s <= 1e15)) {
+    return 0;
+  }
+  *out = (int64_t)floor(s);
+  return 1;
+}
+
+
+// build uniform spatial hash on mjData's arena stack (caller owns mj_markStack / mj_freeStack)
+void mj_spatialHashBuild(mjData* d, mjSpatialHash* hash, const mjtNum* pos,
+                         int npoint, mjtNum cell_size) {
+  memset(hash, 0, sizeof(*hash));
+  if (npoint <= 0 || !(cell_size > 0)) {
+    return;
+  }
+
+  // inflate cell_size slightly so pairs at exact distance <= cell_size always lie within +-1 cell
+  double h = (double)cell_size * (1.0 + 1e-4);
+  if (!(h > (double)mjMINVAL)) {
+    h = (double)mjMINVAL;
+  }
+
+  // power-of-two bucket count >= 2 * npoint (min 64)
+  int nbuckets = 64;
+  while (nbuckets < 2 * npoint && nbuckets < (1 << 24)) {
+    nbuckets <<= 1;
+  }
+
+  hash->npoint = npoint;
+  hash->nbuckets = nbuckets;
+  hash->mask = nbuckets - 1;
+  hash->cell_size = cell_size;
+  hash->inv_cell = 1.0 / h;
+  for (int i = 0; i < npoint; i++) {
+    double x = (double)pos[3*i+0];
+    double y = (double)pos[3*i+1];
+    double z = (double)pos[3*i+2];
+    if (isfinite(x) && isfinite(y) && isfinite(z)) {
+      hash->origin[0] = x;
+      hash->origin[1] = y;
+      hash->origin[2] = z;
+      break;
+    }
+  }
+
+  hash->cell_start = mjSTACKALLOC(d, nbuckets + 1, int);
+  hash->order = mjSTACKALLOC(d, npoint, int);
+  hash->sorted_coord = mjSTACKALLOC(d, 3 * npoint, int64_t);
+  hash->sorted_pos = mjSTACKALLOC(d, 3 * npoint, mjtNum);
+
+  mj_markStack(d);
+  int64_t* cell_coord = mjSTACKALLOC(d, 3 * npoint, int64_t);
+  int* cursor = mjSTACKALLOC(d, nbuckets, int);
+  int* bucket = mjSTACKALLOC(d, npoint, int);
+  mju_zeroInt(cursor, nbuckets);
+
+  // pass 1: compute integer cell coords and bucket histograms
+  for (int i = 0; i < npoint; i++) {
+    int64_t cx, cy, cz;
+    if (spatialCellCoord((double)pos[3*i+0], hash->origin[0], hash->inv_cell, &cx) &&
+        spatialCellCoord((double)pos[3*i+1], hash->origin[1], hash->inv_cell, &cy) &&
+        spatialCellCoord((double)pos[3*i+2], hash->origin[2], hash->inv_cell, &cz)) {
+      cell_coord[3*i+0] = cx;
+      cell_coord[3*i+1] = cy;
+      cell_coord[3*i+2] = cz;
+      int b = spatialHashBucket(cx, cy, cz, hash->mask);
+      bucket[i] = b;
+      cursor[b]++;
+    } else {
+      bucket[i] = -1;
+    }
+  }
+
+  // exclusive prefix sum into cell_start[0..nbuckets] and running write cursor
+  int sum = 0;
+  for (int b = 0; b < nbuckets; b++) {
+    hash->cell_start[b] = sum;
+    int cnt = cursor[b];
+    cursor[b] = sum;
+    sum += cnt;
+  }
+  hash->cell_start[nbuckets] = sum;
+
+  // pass 2: scatter point indices, coords, and positions into bucket-contiguous arrays
+  for (int i = 0; i < npoint; i++) {
+    int b = bucket[i];
+    if (b >= 0) {
+      int dst = cursor[b]++;
+      hash->order[dst] = i;
+      hash->sorted_coord[3*dst+0] = cell_coord[3*i+0];
+      hash->sorted_coord[3*dst+1] = cell_coord[3*i+1];
+      hash->sorted_coord[3*dst+2] = cell_coord[3*i+2];
+      hash->sorted_pos[3*dst+0] = pos[3*i+0];
+      hash->sorted_pos[3*dst+1] = pos[3*i+1];
+      hash->sorted_pos[3*dst+2] = pos[3*i+2];
+    }
+  }
+  mj_freeStack(d);
+}
+
+
+// visit every unordered pair (i < j) in hash with Euclidean distance <= radius (<= hash->cell_size)
+void mj_spatialHashPairs(const mjSpatialHash* hash, mjtNum radius,
+                         mjfSpatialPair cb, void* ctx) {
+  if (hash->npoint < 2 || !(radius >= 0)) {
+    return;
+  }
+
+  // 13 strictly forward neighbor cell offsets (same cell handled separately with k2 > k1)
+  static const int kFwdOffset[13][3] = {
+    { 0,  0,  1},
+    { 0,  1, -1}, { 0,  1,  0}, { 0,  1,  1},
+    { 1, -1, -1}, { 1, -1,  0}, { 1, -1,  1},
+    { 1,  0, -1}, { 1,  0,  0}, { 1,  0,  1},
+    { 1,  1, -1}, { 1,  1,  0}, { 1,  1,  1},
+  };
+
+  const int* cell_start = hash->cell_start;
+  const int* order = hash->order;
+  const int64_t* scoord = hash->sorted_coord;
+  const mjtNum* spos = hash->sorted_pos;
+  const int mask = hash->mask;
+  const int nbuckets = hash->nbuckets;
+  const mjtNum r2 = radius * radius;
+
+  // iterate non-empty buckets in contiguous order for L1 cache locality
+  for (int b = 0; b < nbuckets; b++) {
+    int start = cell_start[b];
+    int end = cell_start[b + 1];
+    if (start == end) {
+      continue;
+    }
+
+    for (int k1 = start; k1 < end; k1++) {
+      int i1 = order[k1];
+      const int64_t* c1 = scoord + 3 * k1;
+      const mjtNum* p1 = spos + 3 * k1;
+
+      // 1. same-cell pairs within bucket b
+      for (int k2 = k1 + 1; k2 < end; k2++) {
+        const int64_t* c2 = scoord + 3 * k2;
+        if (c2[0] != c1[0] || c2[1] != c1[1] || c2[2] != c1[2]) {
+          continue;
+        }
+        const mjtNum* p2 = spos + 3 * k2;
+        mjtNum d0 = p2[0] - p1[0], d1 = p2[1] - p1[1], d2 = p2[2] - p1[2];
+        mjtNum dist2 = d0*d0 + d1*d1 + d2*d2;
+        if (dist2 <= r2) {
+          int i2 = order[k2];
+          cb(i1 < i2 ? i1 : i2, i1 < i2 ? i2 : i1, dist2, ctx);
+        }
+      }
+
+      // 2. 13 forward neighbor cells
+      for (int o = 0; o < 13; o++) {
+        int64_t nx = c1[0] + kFwdOffset[o][0];
+        int64_t ny = c1[1] + kFwdOffset[o][1];
+        int64_t nz = c1[2] + kFwdOffset[o][2];
+        int nb = spatialHashBucket(nx, ny, nz, mask);
+        int nstart = cell_start[nb];
+        int nend = cell_start[nb + 1];
+        for (int k2 = nstart; k2 < nend; k2++) {
+          const int64_t* c2 = scoord + 3 * k2;
+          if (c2[0] != nx || c2[1] != ny || c2[2] != nz) {
+            continue;
+          }
+          const mjtNum* p2 = spos + 3 * k2;
+          mjtNum d0 = p2[0] - p1[0], d1 = p2[1] - p1[1], d2 = p2[2] - p1[2];
+          mjtNum dist2 = d0*d0 + d1*d1 + d2*d2;
+          if (dist2 <= r2) {
+            int i2 = order[k2];
+            cb(i1 < i2 ? i1 : i2, i1 < i2 ? i2 : i1, dist2, ctx);
+          }
+        }
+      }
+    }
+  }
+}
+
+
+// visit every cross-pair (i in query_pos, j in hash) with Euclidean distance <= radius
+// (<= hash->cell_size)
+void mj_spatialHashQueryPairs(const mjSpatialHash* hash, const mjtNum* query_pos,
+                              int nquery, mjtNum radius, mjfSpatialPair cb, void* ctx) {
+  if (hash->npoint <= 0 || nquery <= 0 || !(radius >= 0)) {
+    return;
+  }
+
+  const int* cell_start = hash->cell_start;
+  const int* order = hash->order;
+  const int64_t* scoord = hash->sorted_coord;
+  const mjtNum* spos = hash->sorted_pos;
+  const int mask = hash->mask;
+  const mjtNum r2 = radius * radius;
+
+  for (int i = 0; i < nquery; i++) {
+    mjtNum qx = query_pos[3*i+0], qy = query_pos[3*i+1], qz = query_pos[3*i+2];
+    int64_t cx, cy, cz;
+    if (!spatialCellCoord((double)qx, hash->origin[0], hash->inv_cell, &cx) ||
+        !spatialCellCoord((double)qy, hash->origin[1], hash->inv_cell, &cy) ||
+        !spatialCellCoord((double)qz, hash->origin[2], hash->inv_cell, &cz)) {
+      continue;
+    }
+
+    for (int64_t dx = -1; dx <= 1; dx++) {
+      int64_t nx = cx + dx;
+      for (int64_t dy = -1; dy <= 1; dy++) {
+        int64_t ny = cy + dy;
+        for (int64_t dz = -1; dz <= 1; dz++) {
+          int64_t nz = cz + dz;
+          int b = spatialHashBucket(nx, ny, nz, mask);
+          int start = cell_start[b];
+          int end = cell_start[b + 1];
+          for (int k = start; k < end; k++) {
+            const int64_t* jc = scoord + 3 * k;
+            if (jc[0] != nx || jc[1] != ny || jc[2] != nz) {
+              continue;
+            }
+            const mjtNum* pj = spos + 3 * k;
+            mjtNum d0 = pj[0] - qx, d1 = pj[1] - qy, d2 = pj[2] - qz;
+            mjtNum dist2 = d0*d0 + d1*d1 + d2*d2;
+            if (dist2 <= r2) {
+              cb(i, order[k], dist2, ctx);
+            }
+          }
+        }
+      }
+    }
+  }
 }

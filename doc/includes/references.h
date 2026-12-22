@@ -128,6 +128,7 @@ typedef struct mjData_ {
   int     nefmK;             // number of non-zeros in effective-stiffness CSR
   int     nefmcon;           // packed length of the contact rank-1 rows
   int     nefmconK;          // size of efm_conK (packed aggregated contact CSR)
+  int     nefmvisc;          // packed length of the 0D SPH viscosity rank-1 rows
   int     nefmT;             // number of tendons with terms in the metric
   int     nefmA;             // number of actuators with terms in the metric
   int     nefmdof;           // number of covered vertex triples in the effective metric
@@ -428,6 +429,8 @@ typedef struct mjData_ {
   int*    efm_con_ind;       // contact rows, packed [nnz, conid, colind...]     (nefmcon x 1)
   mjtNum* efm_con_val;       // contact rows, packed [scale, force, val...]      (nefmcon x 1)
   mjtNum* efm_conK;          // packed aggregated contact lower-triangle CSR     (nefmconK x 1)
+  int*    efm_visc_ind;      // 0D SPH viscosity rows, packed [nnz, colind...]   (nefmvisc x 1)
+  mjtNum* efm_visc_val;      // 0D SPH viscosity rows, packed [coeff, val...]    (nefmvisc x 1)
   mjtNum* efm_L;             // packed Cholesky factor of M+K or island lists    (nefmL x 1)
 
   //-------------------- arena-allocated: POSITION, VELOCITY, CONTROL/ACCELERATION dependent
@@ -731,7 +734,7 @@ typedef struct mjModel_ {
 
   mjtBool flg_gravcomp;           // whether any body has nonzero gravcomp
   mjtBool flg_surfacevel;         // whether any geom has nonzero surfacevel
-  mjtBool flg_adhesion;           // whether any geom or pair has nonzero adhesion
+  mjtBool flg_adhesion;           // whether any geom, pair, or 0D flex has nonzero adhesion
 
   // ------------------------------- options and statistics
 
@@ -940,7 +943,7 @@ typedef struct mjModel_ {
   mjtBool*  flex_ipc;             // enable IPC for this flex (0:no, 1:yes)   (nflex x 1)
 
   // flexes: other properties
-  int*      flex_dim;             // 1: lines, 2: triangles, 3: tetrahedra    (nflex x 1)
+  int*      flex_dim;             // 0: points, 1: lines, 2: tris, 3: tets    (nflex x 1)
   int*      flex_matid;           // material id for rendering                (nflexelem x 1)
   int*      flex_group;           // group for visibility                     (nflex x 1)
   int*      flex_interp;          // interp (0: vertex, >0: vol, <0: shell)   (nflex x 1)
@@ -992,6 +995,7 @@ typedef struct mjModel_ {
   mjtNum*   flex_bending;         // bending stiffness                        (nflexbending x 1)
   int*      efmC_perm;            // sparse factor order: vertex dof or -1    (nefmCvert x 1)
   mjtNum*   flex_damping;         // Rayleigh's damping coefficient           (nflex x 1)
+  mjtNum*   flex_viscosity;       // SPH dynamic viscosity (dim=0 only)       (nflex x 1)
   mjtNum*   flex_yield;           // yield strain (stretch, bend); 0: elastic (nflex x 2)
   mjtNum*   flex_edgestiffness;   // edge stiffness                           (nflex x 1)
   mjtNum*   flex_edgedamping;     // edge damping                             (nflex x 1)
@@ -1086,8 +1090,9 @@ typedef struct mjModel_ {
   int*      tex_height;           // number of rows in texture image          (ntex x 1)
   int*      tex_width;            // number of columns in texture image       (ntex x 1)
   int*      tex_nchannel;         // number of channels in texture image      (ntex x 1)
-  mjtSize*  tex_adr;              // start address in tex_data                (ntex x 1)
-  mjtByte*  tex_data;             // pixel values                             (ntexdata x 1)
+  mjtSize*  tex_adr;              // start address in tex_data; -1: by-ref    (ntex x 1)
+  mjtSize*  tex_datanum;          // number of bytes in tex_data; 0: by-ref   (ntex x 1)
+  mjtByte*  tex_data;             // pixel values or raw file bytes           (ntexdata x 1)
   int*      tex_pathadr;          // address of texture asset path; -1: none  (ntex x 1)
   int*      tex_contenttypeadr;   // content type address in paths; -1: none  (ntex x 1)
 
@@ -1644,6 +1649,11 @@ typedef enum mjrDitheringType_ {
   mjDITHERING_TYPE_NONE = 0,
   mjDITHERING_TYPE_TEMPORAL,      // temporal dithering
 } mjrDitheringType;
+typedef enum mjrWireframeMode_ {
+  mjWIREFRAME_MODE_DISABLED = 0,  // normal rendering without wireframe
+  mjWIREFRAME_MODE_OVERLAY,       // overlay wireframe edges on shaded geometry
+  mjWIREFRAME_MODE_EXCLUSIVE,     // render wireframe edges only
+} mjrWireframeMode;
 typedef struct mjrfShadowOpts_ {
   int type;                       // shadow algorithm type [mjrShadowType]; defaults to hard
 } mjrfShadowOpts;
@@ -1742,6 +1752,9 @@ typedef struct mjrfAmbientOcclusionOpts_ {
   float radius;                   // radius in meters [0, ~10]; defaults to 1.0
   mjtBool bent_normals;           // enables bent normals
 } mjrfAmbientOcclusionOpts;
+typedef struct mjrfWireframeOpts_ {
+  int mode;                       // wireframe rendering mode [mjrWireframeMode]; defaults to disabled
+} mjrfWireframeOpts;
 typedef struct mjrfRenderOpts_ {
   mjrfAmbientOcclusionOpts ambient_occlusion;
   mjrfAntialiasingOpts antialiasing;
@@ -1757,6 +1770,7 @@ typedef struct mjrfRenderOpts_ {
   mjrfShadowOpts shadow;
   mjrfSkyboxOpts skybox;
   mjrfVignetteOpts vignette;
+  mjrfWireframeOpts wireframe;
   mjtBool post_processing;        // all post-processing effects; enabled by default
 } mjrfRenderOpts;
 typedef struct mjrfRenderRequest_ {
@@ -1765,18 +1779,7 @@ typedef struct mjrfRenderRequest_ {
   mjrRect viewport;               // viewport (rect area) into which to render
   mjrfRenderTarget* target;       // target used for rendering (or nullptr for window rendering)
   int draw_mode;                  // method to use for drawing objects [mjrDrawMode]
-  mjtBool post_processing;        // enable post processing, enabled by default
-  mjtBool reflections;            // enable reflections, enabled by default
-  mjtBool shadows;                // enable shadows, enabled by default
-  mjtBool skybox;                 // enable skybox rendering, enabled by default
-  mjtBool haze;                   // enable horizon haze, enabled by default
-
-  // The headlight is a directional light aligned with this request's camera. It
-  // is a property of the request rather than of the scene, so that a scene
-  // rendered from several cameras is not lit by any one of them.
-  mjtBool headlight;              // enable the headlight, disabled by default
-  float headlight_color[3];       // headlight color, RGB
-  float headlight_intensity;      // headlight intensity, in lux
+  mjrfRenderOpts render_opts;     // additional rendering options [mjrfRenderOpts]
 } mjrfRenderRequest;
 typedef struct mjrfReadPixelsRequest_ {
   mjrfRenderTarget* target;       // render target from which to read the image pixels
@@ -1804,6 +1807,7 @@ typedef struct mjrfTextureData_ {
 typedef struct mjrfMeshConfig_ {
   mjtSize max_vertices;           // maximum number of vertices
   mjtSize max_indices;            // maximum number of indices
+  mjtSize max_wireframe_indices;  // wireframe line index count (even); 0 to auto-generate
   int num_attributes;             // number of defined attributes
   mjrVertexAttribute attributes[mjMAX_VERTEX_ATTRIBUTES];  // per-vertex attribute information
   mjtBool interleaved;            // true if vertex attributes are interleaved
@@ -1815,6 +1819,8 @@ typedef struct mjrfMeshData_ {
   const void* vertices[mjMAX_VERTEX_ATTRIBUTES];  // per-vertex attribute data arrays
   mjtSize num_indices;            // number of indices
   const void* indices;            // indices data array
+  mjtSize num_wireframe_indices;  // wireframe line indices (match config initially; 0 to keep)
+  const void* wireframe_indices;  // wireframe line indices (required if num_wireframe_indices > 0)
   mjtBool compute_bounds;         // if true, compute bounds from vertex positions
   float bounds_min[3];            // min bounds; assume unset if bounds_min == bounds_max
   float bounds_max[3];            // max bounds; assume unset if bounds_min == bounds_max
@@ -1865,6 +1871,10 @@ typedef struct mjrfMaterial_ {
   float reflection_normal[3];      // mirror normal, gates reflection to front face (internal)
   float reflection_view_proj[16];  // main camera view-proj for reflection UV mapping (internal)
   float haze_ratio;                // horizon haze ratio [0, 1]; disabled if < 0 (internal)
+  float polygon_offset[2];         // polygon offset (scale, constant); disabled if 0 (internal)
+  int depth_write;                 // depth write override: <0 default, 0 off, >0 on (internal)
+  int depth_culling;               // depth culling override: <0 default, 0 off, >0 on (internal)
+  int color_write;                 // color write override: <0 default, 0 off, >0 on (internal)
 } mjrfMaterial;
 typedef struct mjrfRenderableParams_ {
   mjtBool cast_shadow;            // if true, casts shadows
@@ -1911,13 +1921,26 @@ typedef enum mjtBuiltin {          // type of built-in procedural texture
   mjBUILTIN_NONE = 0,              // no built-in texture
   mjBUILTIN_GRADIENT,              // gradient: rgb1->rgb2
   mjBUILTIN_CHECKER,               // checker pattern: rgb1, rgb2
-  mjBUILTIN_FLAT                   // 2d: rgb1; cube: rgb1-up, rgb2-side, rgb3-down
+  mjBUILTIN_FLAT,                  // 2d: rgb1; cube: rgb1-up, rgb2-side, rgb3-down
+  mjBUILTIN_PERLIN,                // Perlin fractal Brownian motion: rgb1->rgb2
+  mjBUILTIN_WAVES,                 // sinusoidal waves: rgb1->rgb2
+  mjBUILTIN_PYRAMID,               // square pyramid: rgb1->rgb2
+  mjBUILTIN_RAMP,                  // 1D linear slope or gable: rgb1->rgb2
+  mjBUILTIN_DOME,                  // radial smooth dome: rgb1->rgb2
+  mjBUILTIN_VORONOI,               // Voronoi F1 cell distance: rgb1->rgb2
+  mjBUILTIN_VORONOI_EDGE,          // Voronoi F2-F1 edge distance: rgb1->rgb2
+  mjBUILTIN_VORONOI_CELL,          // Voronoi constant per-cell value: rgb1->rgb2
+  mjBUILTIN_DUNES,                 // asymmetric wind dunes: rgb1->rgb2
+  mjBUILTIN_BRICK,                 // staggered running-bond brick: rgb1->rgb2
+  mjBUILTIN_CRATERS,               // multi-scale impact craters: rgb1->rgb2
+  mjBUILTIN_UNIFORM                // bilinearly interpolated uniform noise: rgb1->rgb2
 } mjtBuiltin;
 typedef enum mjtMark {             // mark type for procedural textures
   mjMARK_NONE = 0,                 // no mark
   mjMARK_EDGE,                     // edges
   mjMARK_CROSS,                    // cross
-  mjMARK_RANDOM                    // random dots
+  mjMARK_RANDOM,                   // random dots
+  mjMARK_CONTOUR                   // iso-value contour lines
 } mjtMark;
 typedef enum mjtLimited {          // type of limit specification
   mjLIMITED_FALSE = 0,             // not limited
@@ -1935,8 +1958,9 @@ typedef enum mjtPassthrough {      // which assets the compiler leaves by refere
 } mjtPassthrough;
 typedef enum mjtEmbed {            // whether an asset's payload is in the model
   mjEMBED_FALSE = 0,               // by reference
-  mjEMBED_TRUE,                    // embedded
+  mjEMBED_TRUE,                    // embedded, decoded
   mjEMBED_AUTO,                    // respect the global compiler flag
+  mjEMBED_RAW,                     // embedded as raw file bytes
 } mjtEmbed;
 typedef enum mjtInertiaFromGeom {  // whether to infer body inertias from child geoms
   mjINERTIAFROMGEOM_FALSE = 0,     // do not use; inertial element required
@@ -2320,6 +2344,7 @@ typedef struct mjsFlex_ {          // flex specification
   double poisson;                  // Poisson's ratio
   double shear;                    // shear modulus (1D torsion, 2D in-plane); 0: isotropic
   double damping;                  // Rayleigh's damping
+  double viscosity;                // SPH dynamic viscosity (dim=0 only)
   double thickness;                // thickness (2D only)
   double stressyield[2];           // yield strain thresholds (stretch, bend); 0: elastic
   int elastic2d;                   // 2D passive forces; 0: none, 1: bending, 2: stretching, 3: both
@@ -2371,6 +2396,7 @@ typedef struct mjsHField_ {        // height field specification
   mjsElement* element;             // element type
   mjString* content_type;          // content type of file
   mjString* file;                  // file: (nrow, ncol, [elevation data])
+  mjString* texture;               // builtin 2D texture for elevation data
   double size[4];                  // hfield size (ignore referencing geom size)
   int nrow;                        // number of rows
   int ncol;                        // number of columns
@@ -2410,8 +2436,19 @@ typedef struct mjsTexture_ {       // texture specification
   mjtMark mark;                    // mark type
   double rgb1[3];                  // first color for builtin
   double rgb2[3];                  // second color for builtin
+  mjDoubleVec* colors;             // multi-stop RGB color ramp (3*k values, k >= 2)
+  mjDoubleVec* stops;              // stop positions in [0, 1] matching colors (optional)
   double markrgb[3];               // mark color
   double random;                   // probability of random dots
+  double frequency[2];             // spatial cycles per texture in (u, v)
+  int seed;                        // random seed for stochastic builtins and warp
+  double warp;                     // periodic domain warp strength in cycles (0: off)
+  double clip[2];                  // input scalar clamp window [lo, hi] mapped to [0, 1]
+  double power;                    // gamma exponent applied to scalar field (t -> t^power)
+  int levels;                      // quantization level count (0: off, >= 2)
+  double softness;                 // smoothstep transition width for levels in [0, 1]
+  mjtBool invert;                  // invert scalar field (t -> 1 - t)
+  mjDoubleVec* params;             // builtin-specific parameters (optional)
   int height;                      // height in pixels (square for cube and skybox)
   int width;                       // width in pixels
   int nchannel;                    // number of channels
@@ -3504,7 +3541,7 @@ typedef enum mjtVisFlag_ {        // flags enabling model element visualization
   mjVIS_FLEXSKIN,                 // flex smooth skin (disables the rest)
   mjVIS_BODYBVH,                  // body bounding volume hierarchy
   mjVIS_MESHBVH,                  // mesh bounding volume hierarchy
-  mjVIS_SDFITER,                  // iterations of SDF gradient descent
+  mjVIS_SDF,                      // SDF cross-section
 
   mjNVISFLAG                      // number of visualization flags
 } mjtVisFlag;
@@ -3521,6 +3558,7 @@ typedef enum mjtRndFlag_ {        // flags enabling rendering effects
   mjRND_IDCOLOR,                  // segmentation with segid+1 color
   mjRND_CULL_FACE,                // cull backward faces
   mjRND_POST_PROCESSING,          // post-processing (e.g. color grading, bloom, etc.)
+  mjRND_WIREFRAME_OVERLAY,        // wireframe overlay on shaded geometry
 
   mjNRNDFLAG                      // number of rendering flags
 } mjtRndFlag;
@@ -3645,6 +3683,9 @@ typedef struct mjvOption_ {          // abstract visualization options
   int      bvh_depth;                // depth of the bounding volume hierarchy to be visualized
   int      flex_layer;               // element layer to be visualized for 3D flex
   float    offset[3];                // offset added to rendered positions
+  int      sdf_axis;                 // SDF cross-section normal axis in local frame (0=X, 1=Y, 2=Z)
+  float    sdf_position;             // normalized SDF cross-section position in [0, 1]
+  float    sdf_opacity;              // SDF cross-section opacity in [0, 1]
 } mjvOption;
 typedef struct mjvScene_ {        // abstract scene passed to OpenGL renderer
   // abstract geoms
@@ -3867,7 +3908,7 @@ const char* mjVISSTRING[mjNVISFLAG][3] = {
   {"Flex Skin",       "1", ""},
   {"Body Tree",       "0", "`"},
   {"Mesh Tree",       "0", "\\"},
-  {"SDF iters",       "0", ""}
+  {"SDF",             "0", ""}
 };
 const char* mjRNDSTRING[mjNRNDFLAG][3] = {
   {"Shadow",          "1", "S"},
@@ -3881,7 +3922,8 @@ const char* mjRNDSTRING[mjNRNDFLAG][3] = {
   {"Segment",         "0", ","},
   {"Id Color",        "0", ""},
   {"Cull Face",       "1", ""},
-  {"Post Processing", "1", ""}
+  {"Post Processing", "1", ""},
+  {"Wire Overlay",    "0", ""}
 };
 
 //----------------------------- MJAPI FUNCTIONS --------------------------------
@@ -3931,6 +3973,7 @@ void mjrf_defaultDitheringOpts(mjrfDitheringOpts* opts);
 void mjrf_defaultColorGradingOpts(mjrfColorGradingOpts* opts);
 void mjrf_defaultAntialiasingOpts(mjrfAntialiasingOpts* opts);
 void mjrf_defaultAmbientOcclusionOpts(mjrfAmbientOcclusionOpts* opts);
+void mjrf_defaultWireframeOpts(mjrfWireframeOpts* opts);
 void mjrf_defaultRenderOpts(mjrfRenderOpts* opts);
 void mjrf_modelRenderOpts(mjrfRenderOpts* opts, const mjModel* model);
 void mjrf_defaultRenderRequest(mjrfRenderRequest* request);
@@ -3963,8 +4006,6 @@ void mjrf_removeSceneLight(mjrfScene* scene, mjrfLight* light);
 void mjrf_addSceneRenderable(mjrfScene* scene, mjrfRenderable* renderable);
 void mjrf_removeSceneRenderable(mjrfScene* scene, mjrfRenderable* renderable);
 void mjrf_setSceneSkybox(mjrfScene* scene, const mjrfTexture* texture);
-void mjrf_configureSceneFromModel(mjrfScene* scene, const mjModel* model);
-void mjrf_setSceneMsaa(mjrfScene* scene, int samples);
 void mjrf_defaultLightParams(mjrfLightParams* params);
 mjrfLight* mjrf_createLight(mjrfContext* ctx, const mjrfLightParams* params);
 void mjrf_destroyLight(mjrfLight* light);
@@ -4023,8 +4064,9 @@ mjtSize mj_encode(const mjSpec* s, const mjModel* m, const char* filename,
 mjModel* mj_compile(mjSpec* s, const mjVFS* vfs);
 int mj_copyBack(mjSpec* s, const mjModel* m);
 int mj_recompile(mjSpec* s, const mjVFS* vfs, mjModel* m, mjData* d);
-int mj_loadTexture(const mjModel* m, int id, mjtByte** data, int* width, int* height,
-                   int* colorspace, char* error, int error_sz);
+int mj_loadTexture(const mjModel* m, int id, mjtByte** data, mjtSize* nbytes,
+                   int* width, int* height, int* colorspace,
+                   char* error, int error_sz);
 mjModel* mj_embedAssets(const mjModel* m, char* error, int error_sz);
 int mj_saveLastXML(const char* filename, const mjModel* m, char* error, int error_sz);
 void mj_freeLastXML(void);
@@ -4134,6 +4176,7 @@ void mj_extractState(const mjModel* m, const mjtNum* src, int srcsig,
                      mjtNum* dst, int dstsig);
 void mj_setState(const mjModel* m, mjData* d, const mjtNum* state, int sig);
 void mj_copyState(const mjModel* m, const mjData* src, mjData* dst, int sig);
+int mj_wake(const mjModel* m, mjData* d, int type, int id);
 const mjtNum* mj_readCtrl(const mjModel* m, const mjData* d, int id, mjtNum time,
                           mjtNum* result, int interp);
 const mjtNum* mj_readSensor(const mjModel* m, const mjData* d, int id, mjtNum time,

@@ -99,6 +99,9 @@ void mj_capstanRefreshTref(const mjModel* m, mjData* d);
 // forward constraint
 MJAPI void mj_fwdConstraint(const mjModel* m, mjData* d);
 
+// forward constraint with explicit skip_smooth policy (1 skips efc_b and warmstart comparison)
+void mj_fwdConstraintSkip(const mjModel* m, mjData* d, int skip_smooth);
+
 // effective actuation, deferred discrete constraint prep, and smooth acceleration;
 // returns skip mode (0/1/2, see mj_effSkipQaccSmooth; threaded into mj_fwdConstraintStage)
 int mj_fwdMetricAcc(const mjModel* m, mjData* d, int flg_diag);

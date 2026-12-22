@@ -2999,6 +2999,115 @@ TEST_F(MetricTest, IpcFrictionConKCleanupAndParity) {
   d->nefmcon = 0;
 }
 
+// Under IPC, effBlocks eagerly reserves effChol while d->nefmcon == 0, before
+// ipc_friction appends contact rows. effCholCoversMetric must return 0 once
+// d->nefmcon > 0 (both before and after effChol is factored) so mj_effSolve
+// routes to effSolveNewton instead of solving with a factor missing the
+// post-build cross-sheet couplings.
+TEST_F(MetricTest, EffCholDoesNotCoverIpcPostBuildEfmCon) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" iterations="1" tolerance="1e-10"
+            gravity="0 0 0"/>
+    <default>
+      <flex>
+        <contact ipc="true"/>
+      </flex>
+    </default>
+    <worldbody>
+      <flexcomp name="a" type="grid" count="3 3 1" spacing="0.04 0.04 1"
+                pos="0 0 0.5" radius="0.002" mass="0.09">
+        <elasticity young="1e4" poisson="0.2" thickness="0.002"
+                    elastic2d="both" damping="0.01"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+      </flexcomp>
+      <flexcomp name="b" type="grid" count="3 3 1" spacing="0.04 0.04 1"
+                pos="0 0 0.6" radius="0.002" mass="0.09">
+        <elasticity young="1e4" poisson="0.2" thickness="0.002"
+                    elastic2d="both" damping="0.01"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  const int nv = m->nv;
+  ASSERT_EQ(nv, 54);
+  ASSERT_EQ(3 * d->nefmdof, nv);
+  ASSERT_EQ(d->nefmcon, 0);
+  ASSERT_GT(d->nefmL, 1);
+  // Zero RHS during mj_forward leaves eagerly reserved effChol pending (2).
+  EXPECT_EQ(d->efm_L[0], 2);
+
+  std::vector<mjtNum> rhs(nv), x(nv), lhs(nv);
+  for (int i = 0; i < nv; i++) {
+    rhs[i] = mju_Halton(i + 1, 3) - 0.5;
+  }
+  auto check_solve = [&]() {
+    d->warning[mjWARN_INERTIA].number = 0;
+    mj_effSolve(m.get(), d.get(), x.data(), rhs.data());
+    EXPECT_EQ(d->warning[mjWARN_INERTIA].number, 0);
+    mj_mulM(m.get(), d.get(), lhs.data(), x.data());
+    mj_effMulAdd(m.get(), d.get(), lhs.data(), x.data(), /*flg_contact=*/1);
+    mjtNum err = 0;
+    mjtNum norm = mju_norm(rhs.data(), nv);
+    for (int i = 0; i < nv; i++) {
+      mjtNum diff = lhs[i] - rhs[i];
+      err += diff * diff;
+    }
+    EXPECT_NEAR(mju_sqrt(err) / norm, 0.0, MjTol(1e-10, 5e-4));
+  };
+
+  // Use MjEps (not MjTol) so fixture stiffnesses do not shrink under
+  // MJTOL_SCALE=0.
+  const mjtNum s0 = MjEps(1e4, 100.0);
+  const mjtNum s1 = MjEps(1.7e4, 170.0);
+  const mjtNum s2 = MjEps(0.8e4, 80.0);
+  std::vector<int> con_ind = {
+      6, ~0, 0,  1,  2, 27, 28, 29, 6, ~1, 3,  4,
+      5, 30, 31, 32, 6, ~2, 6,  7,  8, 33, 34, 35,
+  };
+  std::vector<mjtNum> con_val = {
+      s0,   0.0,  0.6,  -0.3, 0.2, -0.6, 0.3, -0.2, s1,  0.0,  0.5, 0.4,
+      -0.2, -0.5, -0.4, 0.2,  s2,  0.0,  0.3, -0.5, 0.4, -0.3, 0.5, -0.4,
+  };
+
+  // 1. Before effChol is factored: cross-sheet efm_con routes to
+  // effSolveNewton without factoring effChol.
+  d->efm_con_ind = con_ind.data();
+  d->efm_con_val = con_val.data();
+  d->nefmcon = static_cast<int>(con_ind.size());
+  check_solve();
+  EXPECT_EQ(d->efm_L[0], 2);
+
+  // 2. With nefmcon == 0, effChol covers the metric and gets factored (1).
+  // Allow enough PCG iterations to polish the 2D bending preconditioner solve.
+  d->efm_con_ind = nullptr;
+  d->efm_con_val = nullptr;
+  d->nefmcon = 0;
+  m->opt.iterations = 100;
+  check_solve();
+  EXPECT_EQ(d->efm_L[0], 1);
+
+  // 3. After effChol is already factored: re-injecting efm_con at
+  // iterations == 1 still routes to effSolveNewton instead of reusing the stale
+  // factor.
+  m->opt.iterations = 1;
+  d->efm_con_ind = con_ind.data();
+  d->efm_con_val = con_val.data();
+  d->nefmcon = static_cast<int>(con_ind.size());
+  check_solve();
+
+  d->efm_con_ind = nullptr;
+  d->efm_con_val = nullptr;
+  d->nefmcon = 0;
+}
+
 // Verify sparse Newton reordering (zero-sort in-place permutation of discrete
 // metric S in primalTryReorder) actually runs and matches dense Newton.
 TEST_F(MetricTest, SparseNewtonPermutedMetricParity) {

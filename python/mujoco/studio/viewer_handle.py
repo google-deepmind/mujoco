@@ -50,7 +50,8 @@ class SimInitEvent(messages.Event):
 
   ``plugin.SimPlugin`` caches ``event.handle`` as ``self.handle`` above
   ``CRITICAL`` priority, so ``self.handle`` is already set when subclass
-  handlers run (raising aborts the launch and shuts down the viewer).
+  handlers run (raising aborts the launch and shuts down the viewer unless the
+  plugin is watched for hot reload).
   """
 
   handle: 'ViewerHandle'
@@ -269,6 +270,7 @@ class ViewerHandle:
     # Hand the plugins a reference to this handle. Dispatched last, so that a
     # plugin's handler sees a fully constructed handle.
     try:
+      hot_reload.register(self._sim_plugins, self)
       self._sim_plugins.dispatch(SimInitEvent(handle=self))
     except BaseException as ex:  # pylint: disable=broad-exception-caught
       # Launchers start the viewer before they construct the handle, so one is
@@ -533,8 +535,8 @@ class ViewerHandle:
     if not hot_reload.watches_model():
       self._model_files = None
     elif self._model_files is None and self._watched:
-      # If set_model() on the sim thread ran before Viewer.__init__ enabled
-      # hot_reload on the viewer thread, start the watcher on the next sync().
+      # If hot reload was enabled after set_model() (for example when
+      # constructing the handle directly), start watching on the next sync().
       self._watch_model(self._watched)
     if self._model_files is not None and self._model_files.poll():
       # An edit to the model should not restart the simulation.
@@ -772,25 +774,34 @@ class ViewerHandle:
       state_sig: int,
       *,
       forward: bool = False,
+      wake_ctrl: bool = False,
   ) -> None:
     """Applies a state array to sim data and optionally runs mj_forward."""
     if self.model is not None and self.data is not None:
       state_size = mujoco.mj_stateSize(self.model, state_sig)
       if len(state) == state_size:
-        mujoco.mj_setState(self.model, self.data, state, state_sig)
+        messages.apply_state(
+            self.model, self.data, state, state_sig, wake_ctrl=wake_ctrl
+        )
         if forward:
           mujoco.mj_forward(self.model, self.data)
 
-  def _apply_batch_state(self, state: np.ndarray, state_sig: int) -> None:
+  def _apply_batch_state(
+      self, state: np.ndarray, state_sig: int, *, wake_ctrl: bool = False
+  ) -> None:
     matched = self._matching_batch()
     if matched is not None:
       batch, model, data = matched
-      batch.apply_state(model, data, state, state_sig)
+      batch.apply_state(model, data, state, state_sig, wake_ctrl=wake_ctrl)
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_state(self, event: messages.StateEvent) -> bool:
-    self._set_state(event.state, event.state_sig, forward=True)
-    self._apply_batch_state(event.state, event.state_sig)
+    self._set_state(
+        event.state, event.state_sig, forward=True, wake_ctrl=event.wake_ctrl
+    )
+    self._apply_batch_state(
+        event.state, event.state_sig, wake_ctrl=event.wake_ctrl
+    )
     return True
 
   @messages.handler(priority=messages.Priority.INTERNAL)

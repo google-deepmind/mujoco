@@ -516,12 +516,20 @@ static const mjXDefaultEntry kDefaults_mjsTexture[] = {
   {"mark", (int)offsetof(mjsTexture, mark), 2, 1, 0, 0, {0}},
   {"markrgb", (int)offsetof(mjsTexture, markrgb), 0, 3, 0, 0, {0}},
   {"random", (int)offsetof(mjsTexture, random), 0, 1, 1, 0, {0.01}},
+  {"frequency", (int)offsetof(mjsTexture, frequency), 0, 2, 2, 0, {1.0, 1.0}},
+  {"seed", (int)offsetof(mjsTexture, seed), 2, 1, 0, 0, {0}},
+  {"warp", (int)offsetof(mjsTexture, warp), 0, 1, 0, 0, {0}},
+  {"clip", (int)offsetof(mjsTexture, clip), 0, 2, 2, 0, {0.0, 1.0}},
+  {"power", (int)offsetof(mjsTexture, power), 0, 1, 1, 0, {1.0}},
+  {"levels", (int)offsetof(mjsTexture, levels), 2, 1, 0, 0, {0}},
+  {"softness", (int)offsetof(mjsTexture, softness), 0, 1, 0, 0, {0}},
+  {"invert", (int)offsetof(mjsTexture, invert), 3, 1, 0, 0, {0}},
   {"width", (int)offsetof(mjsTexture, width), 2, 1, 0, 0, {0}},
   {"height", (int)offsetof(mjsTexture, height), 2, 1, 0, 0, {0}},
   {"hflip", (int)offsetof(mjsTexture, hflip), 3, 1, 0, 0, {0}},
   {"vflip", (int)offsetof(mjsTexture, vflip), 3, 1, 0, 0, {0}},
   {"nchannel", (int)offsetof(mjsTexture, nchannel), 2, 1, 1, 0, {3.0}},
-  {"embed", (int)offsetof(mjsTexture, embed), 2, 1, 1, 0, {(double)2}},
+  {"embed", (int)offsetof(mjsTexture, embed), 2, 1, 1, 0, {(double)mjEMBED_AUTO}},
 };
 
 static const mjXDefaultTable kDefaultTables[] = {

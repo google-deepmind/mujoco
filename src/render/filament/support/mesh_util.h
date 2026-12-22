@@ -50,6 +50,12 @@ MJRFAPI UniquePtr<mjrfMesh> CreateSkinMesh(mjrfContext* ctx,
 MJRFAPI UniquePtr<mjrfMesh> CreateDiscMesh(mjrfContext* ctx, float inner_radius,
                                            int nslice, int nquad);
 
+// Creates a double-sided unit quad in [-1, 1]^2 on z = 0 with symmetric +/-z
+// normals and half-texel inset UVs so REPEAT wrap mode never bleeds across
+// opposite edges.
+MJRFAPI UniquePtr<mjrfMesh> CreateDoubleSidedQuad(mjrfContext* ctx,
+                                                  int resolution);
+
 // Populates the set of points that define the given tendon. Points are
 // added in pairs, representing the start and end of a segment of the tendon.
 // The w-component of the point stores the width/radius of the tendon. If

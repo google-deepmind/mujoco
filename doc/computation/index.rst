@@ -1538,6 +1538,8 @@ representations of the constraint Jacobian and related matrices.
    the gradient norm, and the Newton decrement :math:`\tfrac{1}{2} g^T H^{-1} g` -- the predicted cost improvement of
    the next iteration. It is the default solver.
 
+.. _soPGS:
+
 **PGS** : Projected Gauss-Seidel method
    This is the most common algorithm used in physics simulators, and used to be the default in MuJoCo, until we
    developed the Newton method which appears to be better in every way. PGS uses the dual formulation. Unlike
@@ -1570,6 +1572,14 @@ representations of the constraint Jacobian and related matrices.
    and involves small matrices. Overall this algorithm has similar behavior to PGS for pyramidal cones, but it can
    handle elliptic cones without approximating them. It does more work per contact, however the contact dimensionality
    is smaller, and these two factors roughly balance each other.
+
+   To accelerate convergence, PGS visits constraint blocks in a pseudo-random order and applies Nesterov momentum
+   extrapolation between sweeps with :math:`\beta_k = (k - 1) / (k + 2)`, projecting the extrapolated forces back onto
+   the feasible set before each sweep. Following `O'Donoghue and Candès (2015)
+   <https://doi.org/10.1007/s10208-013-9150-3>`__, when a swept correction opposes the extrapolation step, the counter
+   resets to :math:`k = 1`, taking one plain sweep (:math:`\beta = 0`) before extrapolating again. See
+   `Mazhar et al. (2015) <https://doi.org/10.1145/2735627>`__ for the related accelerated projected gradient (APGD)
+   method on dual contact problems.
 
 .. _soNoSlip:
 

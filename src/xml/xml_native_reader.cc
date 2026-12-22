@@ -599,11 +599,38 @@ void mjXReader::OneSkin(XMLElement* elem, mjsSkin* skin, const mjVFS* vfs) {
 
 // texture element parser
 void mjXReader::OneTexture(XMLElement* elem, mjsTexture* texture, const mjVFS* vfs) {
-  string text;
-  int    inherited_gridsize[2] = {texture->gridsize[0], texture->gridsize[1]};
+  string     text;
+  int        inherited_gridsize[2] = {texture->gridsize[0], texture->gridsize[1]};
+  size_t     inherited_ncolors     = texture->colors->size();
+  mjtBuiltin inherited_builtin     = texture->builtin;
 
   // mechanical attributes
   ReadAttrTable(elem, texture, texture->element, kTextureAttrs, kTextureAttrsN);
+
+  // clear inherited colors/stops/params on explicit empty attributes; reset stale inherited stops
+  // when colors changes length from a non-empty inherited default, and reset stale inherited params
+  // when builtin changes from a non-none inherited default
+  auto clear_if_empty = [&](const char* attr, mjDoubleVec* dst) {
+    const char* s = elem->Attribute(attr);
+    if (s && string_view(s).find_first_not_of(" \t\r\n") == string_view::npos) {
+      mjs_setDouble(dst, nullptr, 0);
+    }
+  };
+  clear_if_empty("colors", texture->colors);
+  clear_if_empty("stops", texture->stops);
+  clear_if_empty("params", texture->params);
+  if (!elem->Attribute("stops") &&
+      elem->Attribute("colors") &&
+      inherited_ncolors > 0 &&
+      texture->colors->size() != inherited_ncolors) {
+    mjs_setDouble(texture->stops, nullptr, 0);
+  }
+  if (!elem->Attribute("params") &&
+      elem->Attribute("builtin") &&
+      inherited_builtin != mjBUILTIN_NONE &&
+      texture->builtin != inherited_builtin) {
+    mjs_setDouble(texture->params, nullptr, 0);
+  }
 
   // file, resolved against the texture directory
   auto file = ReadAttrFile(elem, "file", vfs, TextureDir());
@@ -1259,7 +1286,7 @@ void mjXReader::OneFlexcomp(
   ReadAttr(elem, "spacing", 3, fcomp.spacing, text);
   ReadAttr(elem, "scale", 3, fcomp.scale, text);
   ReadAttr(elem, "mass", 1, &fcomp.mass, text);
-  ReadAttr(elem, "inertiabox", 1, &fcomp.inertiabox, text);
+  if (ReadAttr(elem, "inertiabox", 1, &fcomp.inertiabox, text)) { fcomp.has_inertiabox = true; }
   auto maybe_file = ReadAttrFile(elem, "file", vfs, MeshDir());
   if (maybe_file.has_value()) {
     fcomp.file = std::move(maybe_file.value().Str());
@@ -1852,7 +1879,7 @@ void mjXReader::Asset(XMLElement* section, const mjVFS* vfs) {
       NameFromFile(elem, hfield->element, hfield->file);
 
       // allocate buffer for dynamic hfield, copy user data if given
-      if (!file.has_value() && hfield->nrow > 0 && hfield->ncol > 0) {
+      if (!file.has_value() && hfield->texture->empty() && hfield->nrow > 0 && hfield->ncol > 0) {
         int nrow = hfield->nrow;
         int ncol = hfield->ncol;
         if ((int64_t)nrow * (int64_t)ncol > INT_MAX) {

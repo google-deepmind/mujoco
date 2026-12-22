@@ -486,12 +486,12 @@ cc_library(
         "_GNU_SOURCE",
     ],
     deps = [
-        ":engine_core_constraint",
         ":engine_core_smooth",
         ":engine_core_util",
         ":engine_crossplatform",
         ":engine_derivative",
         ":engine_memory",
+        ":engine_passive",
         ":engine_simd",
         ":engine_sleep",
         ":engine_util_blas",
@@ -815,6 +815,7 @@ cc_library(
     ],
     deps = [
         ":ccd_deps",
+        ":engine_crossplatform",
         ":engine_inline",
         ":engine_macro",
         ":engine_memory",
@@ -1526,9 +1527,11 @@ cc_library(
     deps = [
         ":engine_core_util",
         ":engine_crossplatform",
+        ":engine_memory",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
+        "//:libmujoco_hdrs",
         "//:mjdata_hdrs",
         "//:mjmodel_hdrs",
         "//:mjtype_hdrs",

@@ -216,6 +216,9 @@ void mjrf_defaultMaterial(mjrfMaterial* material) {
   material->metallic = -1.0f;
   material->roughness = -1.0f;
   material->haze_ratio = -1.0f;
+  material->depth_write = -1;
+  material->depth_culling = -1;
+  material->color_write = -1;
 }
 
 void mjrf_defaultRenderableParams(mjrfRenderableParams* params) {
@@ -233,11 +236,7 @@ void mjrf_defaultRenderTargetConfig(mjrfRenderTargetConfig* config) {
 
 void mjrf_defaultRenderRequest(mjrfRenderRequest* request) {
   memset(request, 0, sizeof(mjrfRenderRequest));
-  request->post_processing = true;
-  request->reflections = true;
-  request->shadows = true;
-  request->skybox = true;
-  request->haze = true;
+  mjrf_defaultRenderOpts(&request->render_opts);
 }
 
 void mjrf_defaultReadRequest(mjrfReadRequest* request) {
@@ -372,6 +371,11 @@ void mjrf_defaultAmbientOcclusionOpts(mjrfAmbientOcclusionOpts* opts) {
   opts->bent_normals = false;
 }
 
+void mjrf_defaultWireframeOpts(mjrfWireframeOpts* opts) {
+  std::memset(opts, 0, sizeof(mjrfWireframeOpts));
+  opts->mode = mjWIREFRAME_MODE_DISABLED;
+}
+
 void mjrf_defaultRenderOpts(mjrfRenderOpts* opts) {
   std::memset(opts, 0, sizeof(mjrfRenderOpts));
   mjrf_defaultAmbientOcclusionOpts(&opts->ambient_occlusion);
@@ -388,6 +392,7 @@ void mjrf_defaultRenderOpts(mjrfRenderOpts* opts) {
   mjrf_defaultShadowOpts(&opts->shadow);
   mjrf_defaultSkyboxOpts(&opts->skybox);
   mjrf_defaultVignetteOpts(&opts->vignette);
+  mjrf_defaultWireframeOpts(&opts->wireframe);
   opts->post_processing = true;
 }
 
@@ -571,14 +576,6 @@ void mjrf_removeSceneRenderable(mjrfScene* scene,
 
 void mjrf_setSceneSkybox(mjrfScene* scene, const mjrfTexture* texture) {
   MJRF_CALL(scene, setSceneSkybox, texture);
-}
-
-void mjrf_configureSceneFromModel(mjrfScene* scene, const mjModel* model) {
-  MJRF_CALL(scene, configureSceneFromModel, model);
-}
-
-void mjrf_setSceneMsaa(mjrfScene* scene, int samples) {
-  MJRF_CALL(scene, setSceneMsaa, samples);
 }
 
 void mjrf_resizeRenderTarget(mjrfRenderTarget* render_target, int width,

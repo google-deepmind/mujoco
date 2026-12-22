@@ -199,7 +199,7 @@ static void mj_kinematics1(const mjModel* m, mjData* d) {
         continue;
       }
 
-      // mismatch: mark the tree for waking later (in mj_wake)
+      // mismatch: mark the tree for waking later (in mj_wakePerturbed)
       else {
         d->tree_awake[m->body_treeid[i]] = 1;
       }
@@ -297,7 +297,7 @@ static void mj_kinematics2(const mjModel* m, mjData* d) {
 // forward kinematics
 void mj_kinematics(const mjModel* m, mjData* d) {
   mj_kinematics1(m, d);
-  if (mj_wake(m, d)) {
+  if (mj_wakePerturbed(m, d)) {
     mj_updateSleep(m, d);
   }
   mj_kinematics2(m, d);
@@ -412,6 +412,27 @@ void mj_comPos(const mjModel* m, mjData* d) {
 }
 
 
+// return 1 if a camera or light is guaranteed stationary; static *COM subtrees may still move
+static inline int camLightSkip(const mjData* d, int id, int id1, mjtCamLight mode) {
+  if (d->body_awake[id] == mjS_AWAKE) {
+    return 0;
+  }
+
+  switch (mode) {
+  case mjCAMLIGHT_FIXED:
+  case mjCAMLIGHT_TRACK:
+    return 1;
+  case mjCAMLIGHT_TRACKCOM:
+    return d->body_awake[id] == mjS_ASLEEP;
+  case mjCAMLIGHT_TARGETBODY:
+    return id1 < 0 || d->body_awake[id1] != mjS_AWAKE;
+  case mjCAMLIGHT_TARGETBODYCOM:
+    return id1 < 0 || d->body_awake[id1] == mjS_ASLEEP;
+  }
+  return 0;
+}
+
+
 // compute camera and light positions and orientations
 void mj_camlight(const mjModel* m, mjData* d) {
   int ncam = m->ncam, nlight = m->nlight;
@@ -419,15 +440,14 @@ void mj_camlight(const mjModel* m, mjData* d) {
 
   // compute Cartesian positions and orientations of cameras
   for (int i=0; i < ncam; i++) {
-    // get camera body id and target body id
+    // get camera body id, target body id, and mode
     int id = m->cam_bodyid[i];
     int id1 = m->cam_targetbodyid[i];
+    mjtCamLight mode = (mjtCamLight) m->cam_mode[i];
 
-    // skip camera if both body and target body are asleep or static
-    if (sleep_filter && d->body_awake[id] != mjS_AWAKE) {
-      if (id1 < 0 || d->body_awake[id1] != mjS_AWAKE) {
-        continue;
-      }
+    // skip camera if its reference bodies are asleep or static (static subtrees may still move)
+    if (sleep_filter && camLightSkip(d, id, id1, mode)) {
+      continue;
     }
 
     // default processing for fixed mode
@@ -435,7 +455,7 @@ void mj_camlight(const mjModel* m, mjData* d) {
                     m->cam_pos+3*i, m->cam_quat+4*i, id, 0);
 
     // adjust for mode
-    switch ((mjtCamLight) m->cam_mode[i]) {
+    switch (mode) {
     case mjCAMLIGHT_FIXED:
       break;
     case mjCAMLIGHT_TRACK:
@@ -490,15 +510,14 @@ void mj_camlight(const mjModel* m, mjData* d) {
 
   // compute Cartesian positions and directions of lights
   for (int i=0; i < nlight; i++) {
-    // get light body id and target body id
+    // get light body id, target body id, and mode
     int id = m->light_bodyid[i];
     int id1 = m->light_targetbodyid[i];
+    mjtCamLight mode = (mjtCamLight) m->light_mode[i];
 
-    // skip light if both body and target body are asleep or static
-    if (sleep_filter && d->body_awake[id] != mjS_AWAKE) {
-      if (id1 < 0 || d->body_awake[id1] != mjS_AWAKE) {
-        continue;
-      }
+    // skip light if its reference bodies are asleep or static (static subtrees may still move)
+    if (sleep_filter && camLightSkip(d, id, id1, mode)) {
+      continue;
     }
 
     // default processing for fixed mode
@@ -506,7 +525,7 @@ void mj_camlight(const mjModel* m, mjData* d) {
     mju_rotVecQuat(d->light_xdir+3*i, m->light_dir+3*i, d->xquat+4*id);
 
     // adjust for mode
-    switch ((mjtCamLight) m->light_mode[i]) {
+    switch (mode) {
     case mjCAMLIGHT_FIXED:
       break;
     case mjCAMLIGHT_TRACK:
@@ -675,6 +694,21 @@ static void updateDynamicBVH(const mjModel* m, mjData* d, int bvhadr, int bvhnum
 }
 
 
+// return 1 if any vertex or node body of flex f is a mocap body or descendant of one
+static int flexHasMocap(const mjModel* m, int f) {
+  const int* bodyid = m->flex_interp[f] ? m->flex_nodebodyid + m->flex_nodeadr[f]
+                                        : m->flex_vertbodyid + m->flex_vertadr[f];
+  int num = m->flex_interp[f] ? m->flex_nodenum[f] : m->flex_vertnum[f];
+  for (int i=0; i < num; i++) {
+    int b = bodyid[i];
+    if (b >= 0 && m->body_treeid[b] < 0 && m->body_mocapid[m->body_rootid[b]] >= 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
 // compute flex-related quantities, optionally skipping rigid flexes
 void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
   int nv = m->nv;
@@ -685,11 +719,42 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
     return;
   }
 
-  // geometry updates invalidate the lazily prepared Cartesian stretch Hessian
-  memset(d->flex_hessian_valid, 0, m->nflex * sizeof(mjtBool));
+  // sleep filtering: skip sleeping flexes without mocap bodies (static/mocap still update)
+  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
+  mjtByte* skip = NULL;
+  if (sleep_filter) {
+    mj_markStack(d);
+    skip = mjSTACKALLOC(d, m->nflex, mjtByte);
+    int any_active = 0, any_skip = 0;
+    for (int f=0; f < m->nflex; f++) {
+      skip[f] = (mj_sleepState(m, d, mjOBJ_FLEX, f) == mjS_ASLEEP) &&
+                (!m->nmocap || !flexHasMocap(m, f));
+      any_active |= !skip[f];
+      any_skip |= skip[f];
+    }
+    if (!any_active) {
+      mj_freeStack(d);
+      return;
+    }
+    if (!any_skip) {
+      // all flexes are active (only unrelated rigid bodies sleep): keep unfiltered path
+      mj_freeStack(d);
+      skip = NULL;
+    }
+  }
+  if (!skip) {
+    // geometry updates invalidate the lazily prepared Cartesian stretch Hessian
+    memset(d->flex_hessian_valid, 0, m->nflex * sizeof(mjtBool));
+  }
 
   // compute Cartesian positions of flex vertices
   for (int f=0; f < m->nflex; f++) {
+    if (skip) {
+      if (skip[f]) {
+        continue;
+      }
+      d->flex_hessian_valid[f] = 0;
+    }
     int vstart = m->flex_vertadr[f];
     int vend = m->flex_vertadr[f] + m->flex_vertnum[f];
     int nstart = m->flex_nodeadr[f];
@@ -734,6 +799,9 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
   mjtNum4 half = v4_splat(0.5);
   int update_bvh = !mjDISABLED(mjDSBL_MIDPHASE);
   for (int f=0; f < m->nflex; f++) {
+    if (skip && skip[f]) {
+      continue;
+    }
     int dim = m->flex_dim[f];
     mjtNum box[2];
     mjtNum pad = mj_rodBoxSize(m, f, box) ? mju_max(m->flex_radius[f], mju_norm(box, 2))
@@ -745,7 +813,18 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
     const mjtNum* restrict vert = d->flexvert_xpos + 3*m->flex_vertadr[f];
     mjtNum* restrict aabb = d->flexelem_aabb + 6*m->flex_elemadr[f];
 
-    if (dim == 1) {
+    if (dim == 0) {
+      for (int e=0; e < elemnum; e++) {
+        const mjtNum* v = vert + 3*edata[e];
+        mjtNum* box_e = aabb + 6*e;
+        box_e[0] = v[0];
+        box_e[1] = v[1];
+        box_e[2] = v[2];
+        box_e[3] = pad;
+        box_e[4] = pad;
+        box_e[5] = pad;
+      }
+    } else if (dim == 1) {
       flexElemAABB(aabb, vert, edata, elemnum, 2, lastvert, half, vpad);
     } else if (dim == 2) {
       flexElemAABB(aabb, vert, edata, elemnum, 3, lastvert, half, vpad);
@@ -766,13 +845,15 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
   mjtNum* jacdif = mjSTACKALLOC(d, 3*nv, mjtNum);
   int* chain = mjSTACKALLOC(d, nv, int);
 
-  // clear Jacobian
-  mju_zero(d->flexedge_J, m->nJfe);
+  // clear Jacobian (per active flex when sleep-filtering so sleeping flexes retain theirs)
+  if (!skip) {
+    mju_zero(d->flexedge_J, m->nJfe);
+  }
 
   // compute lengths and Jacobians of edges
   for (int f=0; f < m->nflex; f++) {
     // skip if edges cannot generate forces
-    if ((skiprigid && m->flex_rigid[f]) || m->flex_interp[f]) {
+    if ((skiprigid && m->flex_rigid[f]) || m->flex_interp[f] || (skip && skip[f])) {
       continue;
     }
 
@@ -788,6 +869,16 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
     int vbase = m->flex_vertadr[f];
     int ebase = m->flex_edgeadr[f];
     int edgenum = m->flex_edgenum[f];
+
+    // zero this flex's contiguous Jacobian span once before the edge loop when sleep-filtering
+    if (skip && m->nJfe && edgenum > 0) {
+      int start = rowadr[ebase];
+      int last = ebase + edgenum - 1;
+      int span = rowadr[last] + m->flexedge_J_rownnz[last] - start;
+      if (span > 0) {
+        mju_zero(d->flexedge_J + start, span);
+      }
+    }
     for (int e=0; e < edgenum; e++) {
       int v1 = m->flex_edge[2*(ebase+e)];
       int v2 = m->flex_edge[2*(ebase+e)+1];
@@ -825,6 +916,9 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
   }
 
   mj_freeStack(d);
+  if (skip) {
+    mj_freeStack(d);
+  }
 }
 
 

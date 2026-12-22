@@ -243,6 +243,7 @@ mujoco_pybind_extension(
         ":errors_header",
         ":function_traits",
         ":functions_header",
+        ":gil_header",
         ":mujoco_private_api_header",
         ":raw",
         ":structs_header",
@@ -289,7 +290,6 @@ pybind_library(
     cxxopts = ["-std=c++20"],
     visibility = [":visibility"],
     deps = [
-        ":gil_header",
         ":raw",
         "//:libmujoco_hdrs",
         "@abseil-cpp//absl/container:flat_hash_map",
@@ -332,7 +332,6 @@ pybind_library(
     cxxopts = ["-std=c++20"],
     visibility = [":visibility"],
     deps = [
-        ":errors_header",
         ":mujoco_private_api_header",
         ":raw",
         ":structs_header",
@@ -505,7 +504,6 @@ mujoco_pybind_extension(
         ":structs_header",
         ":vfs",
         "//:mujoco",  # buildcleaner: keep
-        "@eigen",
     ],
 )
 

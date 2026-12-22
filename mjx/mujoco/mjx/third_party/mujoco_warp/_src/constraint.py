@@ -382,7 +382,11 @@ def _efc_row(
     Rmin = wp.max(types.MJ_MINVAL, (1.0 - types.MJ_MAXIMP) * invweight / types.MJ_MAXIMP)
     R = wp.max(R0 / f, Rmin)
     D_out[worldid, efcid] = 1.0 / R
-    aref_out[worldid, efcid] = (-k * imp * pos_aref - (b + timestep * k * imp) * vel - aref_shift) / f
+    aref = (-k * imp * pos_aref - (b + timestep * k * imp) * vel) / f
+    if aref_shift != 0.0:
+      # chord-consistent midpoint factor for Jdot*v (avoids f * aref_shift overflow)
+      aref -= 0.5 * (1.0 + 1.0 / f) * aref_shift
+    aref_out[worldid, efcid] = aref
   else:
     D_out[worldid, efcid] = _efc_D(invweight, imp)
     aref_out[worldid, efcid] = -k * imp * pos_aref - b * vel - aref_shift
@@ -542,14 +546,19 @@ def _equality_connect(is_sparse: bool, newton: bool, is_discrete: bool = False, 
 
     rownnz = int(0)
     rowadr = int(0)
+    da1 = int(-1)
+    da2 = int(-1)
     if wp.static(is_sparse):
       # TODO(team): pre-compute number of non-zeros
-      body1 = body_weldid[body1]
-      body2 = body_weldid[body2]
+      # keep body1 and body2 for body_invweight0 lookup
+      weld1 = body_weldid[body1]
+      weld2 = body_weldid[body2]
+      da1 = int(body_dofadr[weld1] + body_dofnum[weld1] - 1)
+      da2 = int(body_dofadr[weld2] + body_dofnum[weld2] - 1)
 
       # count non-zeros
-      pda1 = int(body_dofadr[body1] + body_dofnum[body1] - 1)
-      pda2 = int(body_dofadr[body2] + body_dofnum[body2] - 1)
+      pda1 = da1
+      pda2 = da2
       while pda1 >= 0 or pda2 >= 0:
         da = wp.max(pda1, pda2)
         if pda1 == da:
@@ -609,9 +618,6 @@ def _equality_connect(is_sparse: bool, newton: bool, is_discrete: bool = False, 
     Jdotv = wp.vec3f(0.0, 0.0, 0.0)
 
     if wp.static(is_sparse):
-      da1 = int(body_dofadr[body1] + body_dofnum[body1] - 1)
-      da2 = int(body_dofadr[body2] + body_dofnum[body2] - 1)
-
       for i in range(3):
         if i < nrow:
           # a row without storage keeps the address the layout gave it
@@ -1642,14 +1648,19 @@ def _equality_weld(is_sparse: bool, newton: bool, is_discrete: bool = False, ena
 
     rownnz = int(0)
     rowadr = int(0)
+    da1 = int(-1)
+    da2 = int(-1)
     if wp.static(is_sparse):
       # TODO(team): pre-compute number of non-zeros
-      body1 = body_weldid[body1]
-      body2 = body_weldid[body2]
+      # keep body1 and body2 for body_invweight0 lookup
+      weld1 = body_weldid[body1]
+      weld2 = body_weldid[body2]
+      da1 = int(body_dofadr[weld1] + body_dofnum[weld1] - 1)
+      da2 = int(body_dofadr[weld2] + body_dofnum[weld2] - 1)
 
       # count non-zeros
-      pda1 = int(body_dofadr[body1] + body_dofnum[body1] - 1)
-      pda2 = int(body_dofadr[body2] + body_dofnum[body2] - 1)
+      pda1 = da1
+      pda2 = da2
       while pda1 >= 0 or pda2 >= 0:
         da = wp.max(pda1, pda2)
         if pda1 == da:
@@ -1711,9 +1722,6 @@ def _equality_weld(is_sparse: bool, newton: bool, is_discrete: bool = False, ena
     Jdotv_r0 = wp.vec3f(0.0, 0.0, 0.0)
 
     if wp.static(is_sparse):
-      da1 = int(body_dofadr[body1] + body_dofnum[body1] - 1)
-      da2 = int(body_dofadr[body2] + body_dofnum[body2] - 1)
-
       for i in range(6):
         if i < nrow:
           # a row without storage keeps the address the layout gave it

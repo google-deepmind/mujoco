@@ -263,7 +263,8 @@ enum {
   mjrRND_SHADOWMAP    = 1,
   mjrRND_SHADOWCAST   = 2,
   mjrRND_SEGMENT      = 3,
-  mjrRND_IDCOLOR      = 4
+  mjrRND_IDCOLOR      = 4,
+  mjrRND_WIREOVERLAY  = 5
 };
 
 
@@ -303,25 +304,28 @@ static void renderGeom(const mjvGeom* geom, int mode, const float* headpos,
     rgba[3] *= 0.3;
   }
 
-  // set material emission: none in shadow mode
-  if (mode == mjrRND_NORMAL) {
-    mjr_setf4(temp,
-              geom->emission*rgba[0],
-              geom->emission*rgba[1],
-              geom->emission*rgba[2], 1);
-  } else {
-    mjr_setf4(temp, 0, 0, 0, 1);
-  }
-  glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, temp);
+  // set color and material (wireframe overlay keeps caller's unlit color)
+  if (mode != mjrRND_WIREOVERLAY) {
+    // set material emission: none in shadow mode
+    if (mode == mjrRND_NORMAL) {
+      mjr_setf4(temp,
+                geom->emission*rgba[0],
+                geom->emission*rgba[1],
+                geom->emission*rgba[2], 1);
+    } else {
+      mjr_setf4(temp, 0, 0, 0, 1);
+    }
+    glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, temp);
 
-  // set color and material
-  glColor4fv(rgba);
-  glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, geom->shininess * 128.0f);
-  mjr_setf4(temp, geom->specular, geom->specular, geom->specular, 1);
-  glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, temp);
+    // set color and material
+    glColor4fv(rgba);
+    glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, geom->shininess * 128.0f);
+    mjr_setf4(temp, geom->specular, geom->specular, geom->specular, 1);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, temp);
+  }
 
   // set color for segmentation mode
-  if (mode >= mjrRND_SEGMENT) {
+  if (mode == mjrRND_SEGMENT || mode == mjrRND_IDCOLOR) {
     // segid color
     if (mode == mjrRND_IDCOLOR) {
       unsigned char seg[4] = {
@@ -716,6 +720,83 @@ void renderGeomReflection(int id, float reflectance, float headpos[3],
   for (int k=0; k < 3; k++) {
     scn->geoms[id].rgba[k] = old_rgb[k];
   }
+}
+
+
+// check if geom receives a wireframe overlay
+static int isWireframeOverlayGeom(const mjvGeom* geom) {
+  if (geom->category == mjCAT_DECOR || geom->rgba[3] <= 0.0f) {
+    return 0;
+  }
+  switch (geom->type) {
+  case mjGEOM_PLANE:
+    // skip infinite planes to avoid dense horizon-grid clutter
+    return geom->size[0] > 0.0f && geom->size[1] > 0.0f;
+  case mjGEOM_HFIELD:
+  case mjGEOM_SPHERE:
+  case mjGEOM_CAPSULE:
+  case mjGEOM_ELLIPSOID:
+  case mjGEOM_CYLINDER:
+  case mjGEOM_BOX:
+  case mjGEOM_MESH:
+  case mjGEOM_SDF:
+  case mjGEOM_TRIANGLE:
+  case mjGEOM_DISC:
+  case mjGEOM_FLEX:
+  case mjGEOM_SKIN:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+
+// render unlit wireframe overlay over opaque or transparent surface geoms
+static void renderWireframeOverlay(int transparent, int nt, const float* headpos,
+                                   const mjvScene* scn, const mjrContext* con) {
+  glDisable(GL_LIGHTING);
+  glDisable(GL_COLOR_MATERIAL);
+  glActiveTexture(GL_TEXTURE1);
+  glDisable(GL_TEXTURE_2D);
+  glActiveTexture(GL_TEXTURE0);
+  glDisable(GL_TEXTURE_2D);
+  glDisable(GL_TEXTURE_CUBE_MAP);
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_GEQUAL);
+  glDepthMask(GL_FALSE);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+  glEnable(GL_POLYGON_OFFSET_LINE);
+
+  // reverse Z (near = 1, far = 0, GL_GEQUAL): positive offset pulls lines toward camera
+  glPolygonOffset(1.0f, 1.0f);
+  glColor4f(0.05f, 0.05f, 0.08f, 0.45f);
+
+  if (transparent) {
+    for (int i=0; i < nt; i++) {
+      const mjvGeom* geom = scn->geoms + scn->geomorder[i];
+      if (isWireframeOverlayGeom(geom)) {
+        renderGeom(geom, mjrRND_WIREOVERLAY, headpos, scn, con);
+      }
+    }
+  } else {
+    for (int i=0; i < scn->ngeom; i++) {
+      const mjvGeom* geom = scn->geoms + i;
+      if (!geom->transparent && isWireframeOverlayGeom(geom)) {
+        renderGeom(geom, mjrRND_WIREOVERLAY, headpos, scn, con);
+      }
+    }
+  }
+
+  // restore OpenGL settings
+  glDisable(GL_POLYGON_OFFSET_LINE);
+  glPolygonOffset(0.0f, 0.0f);
+  glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+  glDisable(GL_BLEND);
+  glDepthMask(GL_TRUE);
+  glEnable(GL_COLOR_MATERIAL);
+  glEnable(GL_LIGHTING);
 }
 
 
@@ -1532,6 +1613,15 @@ void mjr_render(mjrRect viewport, mjvScene* scn, const mjrContext* con) {
       glPolygonMode(GL_FRONT_AND_BACK, scn->flags[mjRND_WIREFRAME] ? GL_LINE : GL_FILL);
     }
 
+    //------------------------------------ opaque wireframe overlay
+
+    int wireframe_overlay = scn->flags[mjRND_WIREFRAME_OVERLAY] &&
+                            !scn->flags[mjRND_WIREFRAME] &&
+                            !scn->flags[mjRND_DEPTH];
+    if (wireframe_overlay) {
+      renderWireframeOverlay(0, 0, headpos, scn, con);
+    }
+
     //------------------------------------ transparent regular rendering
 
     // enable supported lights
@@ -1567,6 +1657,12 @@ void mjr_render(mjrRect viewport, mjvScene* scn, const mjrContext* con) {
     // disable lights
     for (int i=0; i < nlight; i++) {
       glDisable(GL_LIGHT0+i);
+    }
+
+    //------------------------------------ transparent wireframe overlay
+
+    if (wireframe_overlay && nt > 0) {
+      renderWireframeOverlay(1, nt, headpos, scn, con);
     }
 
     //------------------------------------ label rendering

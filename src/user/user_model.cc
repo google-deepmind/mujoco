@@ -2087,6 +2087,23 @@ void mjCModel::IndexAssets() {
       }
     }
   }
+
+  // textures referenced in hfields
+  for (int i = 0; i < hfields_.size(); i++) {
+    mjCHField* hfield = hfields_[i];
+    if (!hfield->spec_texture_.empty()) {
+      mjCTexture* tex = static_cast<mjCTexture*>(require(hfield,
+                                                         i,
+                                                         mjOBJ_TEXTURE,
+                                                         hfield->spec_texture_,
+                                                         "texture '%s' not found in hfield %d"));
+      if (hfield->spec.nrow == 0 &&
+          hfield->spec.ncol == 0 &&
+          !mjCTexture::IsHalfOpen2D(tex->spec.builtin)) {
+        tex->SetNeedScalar(true);
+      }
+    }
+  }
 }
 
 
@@ -2339,7 +2356,7 @@ void mjCModel::SetSizes() {
     nflexedge      += flexes_[i]->nedge;
     nflexelem      += flexes_[i]->nelem;
     nflexelemdata  += flexes_[i]->nelem * (flexes_[i]->dim + 1);
-    nflexelemedge  += flexes_[i]->nelem * mjCFlex::kNumEdges[flexes_[i]->dim - 1];
+    nflexelemedge  += flexes_[i]->nelem * mjCFlex::kNumEdges[flexes_[i]->dim];
     nflexshelldata += (int)flexes_[i]->shell.size();
     nflexcell      += flexes_[i]->NumCells();
     if (flexes_[i]->interpolated && flexes_[i]->elastic2d) { nflexcagevert += flexes_[i]->nvert; }
@@ -2419,10 +2436,7 @@ void mjCModel::SetSizes() {
   }
 
   // ntexdata
-  for (int i = 0; i < ntex; i++) {
-    const mjCTexture* tex  = textures_[i];
-    ntexdata              += static_cast<mjtSize>(tex->nchannel) * tex->width * tex->height;
-  }
+  for (int i = 0; i < ntex; i++) { ntexdata += textures_[i]->DataNum(); }
 
   // nwrap and ncap
   for (int i = 0; i < ntendon; i++) {
@@ -3595,7 +3609,8 @@ void mjCModel::CopyObjects(mjModel* m) {
                    pfl->bending.data(),
                    pfl->bending.size());
     }
-    m->flex_damping[i] = (mjtNum)pfl->damping;
+    m->flex_damping[i]   = (mjtNum)pfl->damping;
+    m->flex_viscosity[i] = (mjtNum)pfl->viscosity;
     mjuu_copyvec(m->flex_yield + 2 * i, pfl->stressyield, 2);
     int flex_pnum           = pfl->PlasticNum();
     m->flex_plasticadr[i]   = flex_pnum > 0 ? flex_padr : -1;
@@ -3614,8 +3629,8 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->flex_edgenum[i]      = pfl->nedge;
     m->flex_elemadr[i]      = elem_adr;
     m->flex_elemdataadr[i]  = elemdata_adr;
-    m->flex_elemedgeadr[i]  = elemedge_adr;
-    m->flex_shellnum[i]     = (int)pfl->shell.size() / pfl->dim;
+    m->flex_elemedgeadr[i]  = (pfl->dim > 0 && pfl->nelem > 0) ? elemedge_adr : -1;
+    m->flex_shellnum[i]     = pfl->dim > 0 ? (int)pfl->shell.size() / pfl->dim : 0;
     m->flex_shelldataadr[i] = m->flex_shellnum[i] ? shelldata_adr : -1;
     if (pfl->texcoord_.empty()) {
       m->flex_texcoordadr[i] = -1;
@@ -3633,9 +3648,11 @@ void mjCModel::CopyObjects(mjModel* m) {
     }
     m->flex_elemnum[i] = pfl->nelem;
     memcpy(m->flex_elem + elemdata_adr, pfl->elem_.data(), pfl->elem_.size() * sizeof(int));
-    memcpy(m->flex_elemedge + elemedge_adr,
-           pfl->edgeidx_.data(),
-           pfl->edgeidx_.size() * sizeof(int));
+    if (!pfl->edgeidx_.empty()) {
+      memcpy(m->flex_elemedge + elemedge_adr,
+             pfl->edgeidx_.data(),
+             pfl->edgeidx_.size() * sizeof(int));
+    }
     memcpy(m->flex_elemlayer + elem_adr, pfl->elemlayer.data(), pfl->nelem * sizeof(int));
     if (m->flex_shellnum[i]) {
       memcpy(m->flex_shell + shelldata_adr, pfl->shell.data(), pfl->shell.size() * sizeof(int));
@@ -3668,7 +3685,8 @@ void mjCModel::CopyObjects(mjModel* m) {
       }
     }
 
-    if (!pfl->rigid &&
+    if (pfl->dim > 0 &&
+        !pfl->rigid &&
         m->flex_edgeequality[i] == 0 &&
         !pfl->edgestiffness &&
         !pfl->edgedamping &&
@@ -3797,7 +3815,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     edge_adr      += pfl->nedge;
     elem_adr      += pfl->nelem;
     elemdata_adr  += (pfl->dim + 1) * pfl->nelem;
-    elemedge_adr  += (pfl->kNumEdges[pfl->dim - 1]) * pfl->nelem;
+    elemedge_adr  += (pfl->kNumEdges[pfl->dim]) * pfl->nelem;
     shelldata_adr += (int)pfl->shell.size();
     texcoord_adr  += (int)pfl->texcoord_.size() / 2;
     bvh_adr       += pfl->tree.Nbvh();
@@ -3908,6 +3926,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->tex_width[i]      = ptex->width;
     m->tex_nchannel[i]   = ptex->nchannel;
     m->tex_adr[i]        = data_adr;
+    m->tex_datanum[i]    = 0;
 
     // by reference: no payload, the resolved path is in paths at tex_pathadr
     if (ptex->ByReference()) {
@@ -3915,8 +3934,9 @@ void mjCModel::CopyObjects(mjModel* m) {
       continue;
     }
 
-    // copy rgb data
-    mjtSize nbytes = static_cast<mjtSize>(ptex->nchannel) * ptex->width * ptex->height;
+    // copy pixel or raw file bytes
+    mjtSize nbytes    = ptex->DataNum();
+    m->tex_datanum[i] = nbytes;
     memcpy(m->tex_data + data_adr, ptex->data_.data(), nbytes);
 
     // the model has the pixels now; the next compile loads them again
@@ -5391,11 +5411,13 @@ int mjCModel::DiscardVisual(const mjVFS* vfs) {
   }
 
   // a mesh is kept if a geom which is kept or a site uses it, or if another element refers to
-  // it; a material or texture only if a sensor or tuple refers to it, see above
+  // it; a material only if a sensor or tuple refers to it; a texture if a sensor, tuple, or
+  // height field refers to it
   for (const mjCGeom* geom : geoms_) {
     if (keepgeom[geom->id]) { keep(mjOBJ_MESH, geom->get_meshname()); }
   }
   for (const mjCSite* site : sites_) { keep(mjOBJ_MESH, site->get_meshname()); }
+  for (const mjCHField* hfield : hfields_) { keep(mjOBJ_TEXTURE, hfield->spec_texture_); }
 
   // bodies which infer their inertia from geoms and lose a geom which is counted for it
   auto counted = [&](const mjCBody* body, const mjCGeom* geom) {
@@ -5620,6 +5642,10 @@ int mjCModel::DedupAssets() {
     texture(l->spec_texture_);
     texture(l->texture_);
   };
+  auto hfield = [&](mjCHField* h) {
+    texture(h->spec_texture_);
+    texture(h->texture_);
+  };
   auto geom = [&](mjCGeom* g) {
     mesh(g->spec_meshname_);
     mesh(g->meshname_);
@@ -5632,6 +5658,8 @@ int mjCModel::DedupAssets() {
   };
   for (mjCMaterial* mat : materials_) { material(mat); }
   for (mjCLight* l : lights_) { light(l); }
+  for (mjCHField* h : hfields_) { hfield(h); }
+  for (mjCHField* h : hfieldinstances_) { hfield(h); }
   for (mjCGeom* g : geoms_) { geom(g); }
   for (mjCSite* s : sites_) { site(s); }
   for (mjCDef* def : defaults_) {
@@ -6751,6 +6779,7 @@ void mjCModel::CompileTree(const mjVFS* vfs, bool textures, bool keyframes) {
 
   // map names to asset references, and give each use the instance of its asset at its scale
   for (mjCMesh* mesh : meshes_) { mesh->SetNeedSDF(false); }
+  for (mjCTexture* tex : textures_) { tex->SetNeedScalar(false); }
   IndexAssets();
   MakeInstances(/*reuse=*/!compileassets);
   if (compileassets) {
@@ -6985,6 +7014,20 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
         "release: scale the masses and densities in the model, or call mj_setTotalmass "
         "and mj_setConst on the compiled model");
     mj_setTotalmass(m, compiler.settotalmass);
+  }
+
+  // KTX embed="true" (deprecated): warn here rather than in mjCTexture::Compile, which runs on
+  // the asset thread pool
+  for (const mjCTexture* tex : textures_) {
+    if (tex->IsRaw() &&
+        tex->embed == mjEMBED_TRUE &&
+        !tex->file_.empty() &&
+        mjCBase::GetAssetContentType(tex->file_, tex->content_type_) == "image/ktx") {
+      AddWarning(
+          "embed=\"true\" on KTX textures is deprecated and will become an error in a future "
+          "release: embedding as raw bytes; use embed=\"raw\" or embed=\"auto\"",
+          tex);
+    }
   }
 
   // cable with zero stiffness: the pull-only tension is zero, so damping has no effect
@@ -7974,8 +8017,8 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
   }
 
   // heightfield: the model holds the elevation data scaled to [0, 1]. Data which the spec gives
-  // stays as it was given unless the model changed it, and data which was read from a file is
-  // then given in place of the file. A height field which is used at several scales is written
+  // stays as it was given unless the model changed it, and data which was read from a file or
+  // texture is then given in place of it. A height field which is used at several scales is written
   // once, from its instances, which must then agree
   const std::vector<mjCHField*> hfields = CompiledHFields();
   for (int i = 0; i < nhfield; i++) {
@@ -8008,15 +8051,19 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
     }
     if (write) {
       Back(ph->data.data(), model, n);
-      if (tospec && !ph->primary_) {
+      if (tospec) {
         ph->userdata_ = ph->data;
         ph->file_.clear();
         ph->content_type_.clear();
-        ph->spec_userdata_ = ph->data;
-        ph->spec_file_.clear();
-        ph->spec_content_type_.clear();
-        ph->spec.nrow = ph->nrow;
-        ph->spec.ncol = ph->ncol;
+        ph->texture_.clear();
+        if (!ph->primary_) {
+          ph->spec_userdata_ = ph->data;
+          ph->spec_file_.clear();
+          ph->spec_content_type_.clear();
+          ph->spec_texture_.clear();
+          ph->spec.nrow = ph->nrow;
+          ph->spec.ncol = ph->ncol;
+        }
       } else if (!ph->userdata_.empty()) {
         ph->userdata_ = ph->data;
       }

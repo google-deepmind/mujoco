@@ -16,10 +16,11 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <exception>
-#include <ios>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -81,9 +82,6 @@ constexpr auto XArrayShapeImpl(const std::string_view dim1_str) {
   }
 }
 
-inline std::size_t NConMax(const mjData* d) {
-  return d->narena / sizeof(mjContact);
-}
 template <typename Callback = void()>
 struct Cleanup final {
   Callback clean_func;
@@ -198,9 +196,9 @@ MjModelWrapper::MjWrapper(MjModelWrapper&& other)
       opt(&ptr_->opt, owner_),
       vis(&ptr_->vis, owner_),
       stat(&ptr_->stat, owner_) MJMODEL_POINTERS,
-      text_data_bytes(ptr_->text_data, ptr_->ntextdata),
-      names_bytes(ptr_->names, ptr_->nnames),
-      paths_bytes(ptr_->paths, ptr_->npaths),
+      text_data_bytes(std::move(other.text_data_bytes)),
+      names_bytes(std::move(other.names_bytes)),
+      paths_bytes(std::move(other.paths_bytes)),
       indexer_(ptr_, owner_) {
   bool is_newly_inserted = false;
   {
@@ -241,14 +239,15 @@ MjModelWrapper::~MjWrapper() {
 }
 
 namespace {
-mjVFS* GetOpenVfs(MjVfs* vfs) {
+MjVfs::Lease GetOpenVfs(MjVfs* vfs) {
   if (vfs) {
-    if (!vfs->is_open()) {
+    MjVfs::Lease lease = vfs->AcquireLease();
+    if (!lease) {
       throw py_runtime_error("VFS is closed");
     }
-    return vfs->get();
+    return lease;
   }
-  return nullptr;
+  return {};
 }
 }  // namespace
 
@@ -276,9 +275,8 @@ static raw::MjModel* LoadModelFileImpl(const std::string& filename,
 
     for (const auto& asset : assets) {
       std::string buffer_name = StripPath(asset.name);
-      const int vfs_error = InterceptMjErrors(mj_addBufferVFS)(
-          vfs, buffer_name.c_str(), asset.content,
-          asset.content_size);
+      const int vfs_error = MountBorrowedBufferVFS(
+          vfs, buffer_name.c_str(), asset.content, asset.content_size);
       if (vfs_error) {
         if (vfs_error == 2) {
           throw py::value_error("Repeated file name in assets dict: " +
@@ -301,12 +299,13 @@ static raw::MjModel* LoadModelFileImpl(const std::string& filename,
 
 MjModelWrapper MjModelWrapper::LoadXMLFile(
     const std::string& filename,
-    const std::optional<std::unordered_map<std::string, py::bytes>>& assets,
+    const std::optional<std::unordered_map<std::string, py::buffer>>& assets,
     MjVfs* vfs) {
   if (assets.has_value() && vfs != nullptr) {
     throw py::value_error("Cannot specify both 'assets' and 'vfs'.");
   }
-  mjVFS* vfs_ptr = GetOpenVfs(vfs);
+  const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+  mjVFS* vfs_ptr = vfs_handle.get();
 
   const auto converted_assets = ConvertAssetsDict(assets);
   raw::MjModel* model;
@@ -314,7 +313,7 @@ MjModelWrapper MjModelWrapper::LoadXMLFile(
     py::gil_scoped_release no_gil;
     char error[1024];
     model = LoadModelFileImpl(
-        filename, converted_assets, vfs_ptr,
+        filename, converted_assets.assets, vfs_ptr,
         [&error](const char* filename, const mjVFS* vfs) {
           return InterceptMjErrors(mj_loadXML)(
               filename, vfs, error, sizeof(error));
@@ -328,18 +327,19 @@ MjModelWrapper MjModelWrapper::LoadXMLFile(
 
 MjModelWrapper MjModelWrapper::LoadBinaryFile(
     const std::string& filename,
-    const std::optional<std::unordered_map<std::string, py::bytes>>& assets,
+    const std::optional<std::unordered_map<std::string, py::buffer>>& assets,
     MjVfs* vfs) {
   if (assets.has_value() && vfs != nullptr) {
     throw py::value_error("Cannot specify both 'assets' and 'vfs'.");
   }
-  mjVFS* vfs_ptr = GetOpenVfs(vfs);
+  const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+  mjVFS* vfs_ptr = vfs_handle.get();
 
   const auto converted_assets = ConvertAssetsDict(assets);
   raw::MjModel* model;
   {
     py::gil_scoped_release no_gil;
-    model = LoadModelFileImpl(filename, converted_assets,
+    model = LoadModelFileImpl(filename, converted_assets.assets,
                               vfs_ptr,
                               InterceptMjErrors(mj_loadModel));
     if (!model) {
@@ -351,12 +351,13 @@ MjModelWrapper MjModelWrapper::LoadBinaryFile(
 
 MjModelWrapper MjModelWrapper::LoadXML(
     const std::string& xml,
-    const std::optional<std::unordered_map<std::string, py::bytes>>& assets,
+    const std::optional<std::unordered_map<std::string, py::buffer>>& assets,
     MjVfs* vfs) {
   if (assets.has_value() && vfs != nullptr) {
     throw py::value_error("Cannot specify both 'assets' and 'vfs'.");
   }
-  mjVFS* vfs_ptr = GetOpenVfs(vfs);
+  const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+  mjVFS* vfs_ptr = vfs_handle.get();
 
   auto converted_assets = ConvertAssetsDict(assets);
   raw::MjModel* model;
@@ -384,11 +385,11 @@ MjModelWrapper MjModelWrapper::LoadXML(
         model_identifier =
             model_identifier.substr(0, model_identifier.size() - 4) + "_.xml";
       }
-      converted_assets.emplace_back(model_identifier.c_str(), xml.c_str(),
-                                    xml.length());
+      converted_assets.assets.emplace_back(model_identifier.c_str(),
+                                           xml.c_str(), xml.length());
     }
     char error[1024];
-    model = LoadModelFileImpl(model_identifier, converted_assets,
+    model = LoadModelFileImpl(model_identifier, converted_assets.assets,
                               vfs_ptr,
                               [&error](const char* filename, const mjVFS* vfs) {
                                 return InterceptMjErrors(mj_loadXML)(
@@ -412,53 +413,187 @@ namespace {
 // future version.
 constexpr static char kSerializationVersion = 1;
 
-void CheckInput(const std::istream& input, std::string class_name) {
+using RawModelPtr = std::unique_ptr<raw::MjModel, decltype(&mj_deleteModel)>;
+using RawDataPtr = std::unique_ptr<raw::MjData, decltype(&mj_deleteData)>;
+
+void CheckInput(const ByteReader& input, const char* class_name) {
   if (input.fail()) {
-    throw py::value_error("Invalid serialized " + class_name + ".");
+    throw py::value_error(std::string("Invalid serialized ") + class_name +
+                          ".");
   }
 }
 
-}  // namespace
-
-void MjModelWrapper::Serialize(std::ostream& output) const {
-  WriteChar(output, kSerializationVersion);
-
-  mjtSize model_size = mj_sizeModel(get());
-  WriteInt(output, model_size);
-  std::string buffer(model_size, 0);
-  mj_saveModel(get(), nullptr, buffer.data(), model_size);
-  WriteBytes(output, buffer.data(), model_size);
+bool ComputeArenaBytes(mjtSize nr, mjtSize nc, std::size_t elem_size,
+                       std::size_t* out) {
+  if (nr < 0 || nc < 0) {
+    return false;
+  }
+  const std::size_t rows = static_cast<std::size_t>(nr);
+  const std::size_t cols = static_cast<std::size_t>(nc);
+  const std::size_t max_bytes = std::numeric_limits<std::size_t>::max();
+  if (cols != 0 && rows > max_bytes / cols) {
+    return false;
+  }
+  const std::size_t count = rows * cols;
+  if (elem_size != 0 && count > max_bytes / elem_size) {
+    return false;
+  }
+  *out = count * elem_size;
+  return true;
 }
 
-std::unique_ptr<MjModelWrapper> MjModelWrapper::Deserialize(
-    std::istream& input) {
-  CheckInput(input, "mjModel");
+bool ArenaSliceInBounds(const raw::MjData* d, const void* ptr,
+                        std::size_t nbytes) {
+  if (nbytes == 0) {
+    return true;
+  }
+  if (ptr == nullptr || d->arena == nullptr || d->narena < 0) {
+    return false;
+  }
+  const auto base = reinterpret_cast<std::uintptr_t>(d->arena);
+  const auto addr = reinterpret_cast<std::uintptr_t>(ptr);
+  const auto arena_size = static_cast<std::size_t>(d->narena);
+  return addr >= base && addr - base <= arena_size &&
+         nbytes <= arena_size - (addr - base);
+}
 
-  char serializationVersion = ReadChar(input);
+std::size_t RawModelSerializedSize(const raw::MjModel* m) {
+  const mjtSize model_size = mj_sizeModel(m);
+  return 1 + 2 * sizeof(std::size_t) + static_cast<std::size_t>(model_size);
+}
+
+void SerializeRawModel(const raw::MjModel* m, ByteWriter& output) {
+  output.WriteChar(kSerializationVersion);
+
+  const mjtSize model_size = mj_sizeModel(m);
+  const auto nbytes = static_cast<std::size_t>(model_size);
+  output.WriteInt(nbytes);
+  // Preserve the length prefix previously written by WriteBytes.
+  output.WriteInt(nbytes);
+  char* dst = output.Advance(nbytes);
+  if (dst && nbytes > 0) {
+    InterceptMjErrors(mj_saveModel)(m, nullptr, dst, model_size);
+  }
+}
+
+RawModelPtr DeserializeRawModel(ByteReader& input) {
+  const char serializationVersion = input.ReadChar();
   CheckInput(input, "mjModel");
 
   if (serializationVersion != kSerializationVersion) {
     throw py::value_error("Incompatible serialization version.");
   }
 
-  std::size_t model_size = ReadInt(input);
+  const std::size_t model_size = input.ReadInt();
   CheckInput(input, "mjModel");
-  if (model_size < 0) {
-    throw py::value_error("Invalid serialized mjModel.");
-  }
-  std::string model_bytes(model_size, 0);
-  ReadBytes(input, model_bytes.data(), model_size);
+  const char* model_bytes = input.ReadBytesView(model_size);
   CheckInput(input, "mjModel");
 
-  raw::MjModel* model = LoadModelFileImpl(
-      "model.mjb",
-      {{"model.mjb", model_bytes.data(), static_cast<std::size_t>(model_size)}},
-      nullptr,
-      InterceptMjErrors(mj_loadModel));
-  if (!model) {
+  RawModelPtr model(
+      InterceptMjErrors(mj_loadModelBuffer)(model_bytes, model_size),
+      &mj_deleteModel);
+  if (!model || !model->buffer) {
     throw py::value_error("Invalid serialized mjModel.");
   }
-  return std::unique_ptr<MjModelWrapper>(new MjModelWrapper(model));
+  return model;
+}
+
+template <typename Fn>
+void VisitDataFields(const raw::MjModel* m, const raw::MjData* d, Fn&& fn) {
+  // Visit struct and scalar fields
+#define X(var) fn(&d->var, sizeof(d->var), false)
+  X(maxuse_stack);
+  X(maxuse_arena);
+  X(maxuse_con);
+  X(maxuse_efc);
+  X(solver);
+  X(timer);
+  X(warning);
+  X(ncon);
+  X(ne);
+  X(nf);
+  X(nJ);
+  X(nY);
+  X(nA);
+  X(nefc);
+  X(nisland);
+  X(nidof);
+  X(time);
+  X(energy);
+#undef X
+
+  // Visit buffer and arena contents
+#define X(type, name, nr, nc)                                        \
+  {                                                                  \
+    const std::size_t nbytes =                                       \
+        d->name ? sizeof(type) * (m->nr) * (nc) : 0;                 \
+    constexpr bool is_plugin_data =                                  \
+        std::string_view(#name) == "plugin_data";                    \
+    fn(is_plugin_data ? nullptr : static_cast<const void*>(d->name), \
+       nbytes, is_plugin_data);                                      \
+  }
+  MJDATA_POINTERS
+#undef X
+
+#undef MJ_M
+#define MJ_M(x) m->x
+#undef MJ_D
+#define MJ_D(x) d->x
+#define X(type, name, nr, nc)                                    \
+  {                                                              \
+    std::size_t nbytes = 0;                                      \
+    if (!ComputeArenaBytes((nr), (nc), sizeof(type), &nbytes)) { \
+      throw py::value_error("Invalid mjData arena size.");       \
+    }                                                            \
+    if (nbytes > 0) {                                            \
+      const std::size_t written = d->name ? nbytes : 0;          \
+      if (!ArenaSliceInBounds(d, d->name, written)) {            \
+        throw py::value_error("Invalid mjData arena pointer.");  \
+      }                                                          \
+      fn(d->name, written, false);                               \
+    }                                                            \
+  }
+  MJDATA_ARENA_POINTERS_CONTACT
+  MJDATA_ARENA_POINTERS_SOLVER
+  if (mj_isDual(m)) {
+    MJDATA_ARENA_POINTERS_DUAL
+  }
+  if (d->nisland) {
+    MJDATA_ARENA_POINTERS_ISLAND
+  }
+#undef MJ_M
+#define MJ_M(x) x
+#undef MJ_D
+#define MJ_D(x) x
+#undef X
+}
+
+}  // namespace
+
+std::size_t MjModelWrapper::SerializedSize() const {
+  return RawModelSerializedSize(get());
+}
+
+void MjModelWrapper::Serialize(char* dst, std::size_t size) const {
+  ByteWriter output(dst, size);
+  SerializeRawModel(get(), output);
+  if (output.fail() || output.pos() != size) {
+    throw UnexpectedError("Failed to serialize mjModel.");
+  }
+}
+
+std::unique_ptr<MjModelWrapper> MjModelWrapper::Deserialize(const char* data,
+                                                            std::size_t size) {
+  RawModelPtr model(nullptr, &mj_deleteModel);
+  {
+    py::gil_scoped_release no_gil;
+    ByteReader input(data, size);
+    model = DeserializeRawModel(input);
+    if (input.remaining() != 0) {
+      throw py::value_error("Invalid serialized mjModel.");
+    }
+  }
+  return std::unique_ptr<MjModelWrapper>(new MjModelWrapper(model.release()));
 }
 
 // ==================== MJPRECONTACT ==========================================
@@ -519,7 +654,7 @@ MjContactWrapper::MjWrapper(const MjContactWrapper& other)
 
 MjContactList::MjStructList(raw::MjContact* ptr, int nconmax, int* ncon,
                             py::handle owner)
-    : StructListBase(ptr, nconmax, owner, /* lazy = */ true), ncon_(ncon) {}
+    : StructListBase(ptr, nconmax, owner), ncon_(ncon) {}
 
 // Slicing
 MjContactList::MjStructList(MjContactList& other, py::slice slice)
@@ -557,6 +692,9 @@ MjDataWrapper* MjDataWrapper::FromRawPointer(raw::MjData* m) noexcept {
 }
 
 MjDataWrapper::MjWrapper(MjModelWrapper* model)
+    : MjWrapper(model, py::cast(model)) {}
+
+MjDataWrapper::MjWrapper(MjModelWrapper* model, py::handle model_ref)
     : WrapperBase(InterceptMjErrors(mj_makeData)(model->get()),
                   &MjDataCapsuleDestructor),
 #undef MJ_M
@@ -568,14 +706,13 @@ MjDataWrapper::MjWrapper(MjModelWrapper* model)
 #define MJ_M(x) (x)
 #undef X
 
-      contact(MjContactList(ptr_->contact, NConMax(ptr_), &ptr_->ncon, owner_)),
 
 #define X(dtype, var, dim0, dim1) var(InitPyArray(ptr_->var, owner_)),
       MJDATA_VECTOR
 #undef X
       model_(model),
-      model_ref_(py::cast(model_)),
-      indexer_(ptr_, model_->get(), owner_) {
+      model_ref_(py::reinterpret_borrow<py::object>(model_ref)),
+      indexer_(ptr_, model_->get(), owner_, model_->owner()) {
   bool is_newly_inserted = false;
   {
     py::gil_scoped_acquire gil;
@@ -600,17 +737,17 @@ MjDataWrapper::MjWrapper(const MjDataWrapper& other)
 #define MJ_M(x) (x)
 #undef X
 
-      contact(MjContactList(ptr_->contact, NConMax(ptr_), &ptr_->ncon, owner_)),
 
 #define X(dtype, var, dim0, dim1) var(InitPyArray(ptr_->var, owner_)),
       MJDATA_VECTOR
 #undef X
       model_(other.model_),
       model_ref_(other.model_ref_),
-      indexer_(ptr_, model_->get(), owner_) {
+      indexer_(ptr_, model_->get(), owner_, model_->owner()) {
   bool is_newly_inserted = false;
   {
     py::gil_scoped_acquire gil;
+    MutexLockIfGilDisabled lock(MjDataMapMutex());
     is_newly_inserted = MjDataRawPointerMap().insert({ptr_, this}).second;
   }
   if (!is_newly_inserted) {
@@ -631,14 +768,13 @@ MjDataWrapper::MjWrapper(MjDataWrapper&& other)
 #define MJ_M(x) (x)
 #undef X
 
-      contact(MjContactList(ptr_->contact, NConMax(ptr_), &ptr_->ncon, owner_)),
 
 #define X(dtype, var, dim0, dim1) var(InitPyArray(ptr_->var, owner_)),
       MJDATA_VECTOR
 #undef X
       model_(other.model_),
       model_ref_(std::move(other.model_ref_)),
-      indexer_(ptr_, model_->get(), owner_) {
+      indexer_(ptr_, model_->get(), owner_, model_->owner()) {
   bool is_newly_inserted = false;
   {
     py::gil_scoped_acquire gil;
@@ -665,14 +801,13 @@ MjDataWrapper::MjWrapper(const MjDataWrapper& other, MjModelWrapper* model)
 #define MJ_M(x) (x)
 #undef X
 
-      contact(MjContactList(ptr_->contact, NConMax(ptr_), &ptr_->ncon, owner_)),
 
 #define X(dtype, var, dim0, dim1) var(InitPyArray(ptr_->var, owner_)),
       MJDATA_VECTOR
 #undef X
       model_(model),
       model_ref_(py::cast(model_)),
-      indexer_(ptr_, model_->get(), owner_) {
+      indexer_(ptr_, model_->get(), owner_, model_->owner()) {
   bool is_newly_inserted = false;
   {
     py::gil_scoped_acquire gil;
@@ -696,14 +831,13 @@ MjDataWrapper::MjWrapper(MjModelWrapper* model, raw::MjData* d)
 #define MJ_M(x) (x)
 #undef X
 
-      contact(MjContactList(ptr_->contact, NConMax(ptr_), &ptr_->ncon, owner_)),
 
 #define X(dtype, var, dim0, dim1) var(InitPyArray(ptr_->var, owner_)),
       MJDATA_VECTOR
 #undef X
       model_(model),
       model_ref_(py::cast(model_)),
-      indexer_(ptr_, model_->get(), owner_) {
+      indexer_(ptr_, model_->get(), owner_, model_->owner()) {
   bool is_newly_inserted = false;
   {
     py::gil_scoped_acquire gil;
@@ -732,120 +866,104 @@ MjDataWrapper::~MjWrapper() {
   }
 }
 
-void MjDataWrapper::Serialize(std::ostream& output) const {
+std::size_t MjDataWrapper::SerializedSize() const {
+  std::size_t total = 1 + RawModelSerializedSize(model_->get());
+  constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+  VisitDataFields(model_->get(), ptr_,
+                  [&total](const void*, std::size_t nbytes, bool) {
+                    if (nbytes > kMax - sizeof(std::size_t) ||
+                        sizeof(std::size_t) + nbytes > kMax - total) {
+                      throw py::value_error("Serialized mjData size overflow.");
+                    }
+                    total += sizeof(std::size_t) + nbytes;
+                  });
+  return total;
+}
+
+void MjDataWrapper::Serialize(char* dst, std::size_t size) const {
   // TODO: Replace this custom serialization with a protobuf
-  WriteChar(output, kSerializationVersion);
+  ByteWriter output(dst, size);
+  output.WriteChar(kSerializationVersion);
 
-  model_->Serialize(output);
-
-  // Write struct and scalar fields
-#define X(var) WriteBytes(output, &ptr_->var, sizeof(ptr_->var))
-  X(maxuse_stack);
-  X(maxuse_arena);
-  X(maxuse_con);
-  X(maxuse_efc);
-  X(solver);
-  X(timer);
-  X(warning);
-  X(ncon);
-  X(ne);
-  X(nf);
-  X(nJ);
-  X(nY);
-  X(nA);
-  X(nefc);
-  X(nisland);
-  X(nidof);
-  X(time);
-  X(energy);
-#undef X
-
-  // Write buffer and arena contents
-  {
-
-#define X(type, name, nr, nc)    \
-  WriteBytes(output, ptr_->name, \
-             sizeof(type) * (this->model_->get()->nr) * (nc));
-    MJDATA_POINTERS
-#undef X
-
-#undef MJ_M
-#define MJ_M(x) this->model_->get()->x
-#undef MJ_D
-#define MJ_D(x) this->ptr_->x
-#define X(type, name, nr, nc)                                \
-  if ((nr) * (nc)) {                                         \
-    WriteBytes(output, ptr_->name,                           \
-               ptr_->name ? sizeof(type) * (nr) * (nc) : 0); \
-  }
-
-    MJDATA_ARENA_POINTERS_CONTACT
-    MJDATA_ARENA_POINTERS_SOLVER
-    if (mj_isDual(this->model_->get())) {
-      MJDATA_ARENA_POINTERS_DUAL
-    }
-    if (this->ptr_->nisland) {
-      MJDATA_ARENA_POINTERS_ISLAND
-    }
-#undef MJ_M
-#define MJ_M(x) x
-#undef MJ_D
-#define MJ_D(x) x
-#undef X
+  SerializeRawModel(model_->get(), output);
+  VisitDataFields(model_->get(), ptr_,
+                  [&output](const void* src, std::size_t nbytes,
+                            bool zero_fill) {
+                    if (zero_fill) {
+                      output.WriteZeroBytes(nbytes);
+                    } else {
+                      output.WriteBytes(src, nbytes);
+                    }
+                  });
+  if (output.fail() || output.pos() != size) {
+    throw UnexpectedError("Failed to serialize mjData.");
   }
 }
 
-MjDataWrapper MjDataWrapper::Deserialize(std::istream& input) {
-  char serializationVersion = ReadChar(input);
-  CheckInput(input, "mjData");
-
-  if (serializationVersion != kSerializationVersion) {
-    throw py::value_error("Incompatible serialization version.");
-  }
-
-  // Read the model that was used to create the mjData.
-  std::unique_ptr<MjModelWrapper> m_wrapper =
-      MjModelWrapper::Deserialize(input);
-  raw::MjModel& m = *m_wrapper->get();
-
-  bool is_dual = mj_isDual(&m);
-
-  raw::MjData* d = mj_makeData(&m);
-  if (!d) {
-    throw py::value_error("Failed to create mjData.");
-  }
-
-  // Read structs and scalar fields
-#define X(var)                                      \
-  ReadBytes(input, (void*)&d->var, sizeof(d->var)); \
-  CheckInput(input, "mjData");
-
-  X(maxuse_stack);
-  X(maxuse_arena);
-  X(maxuse_con);
-  X(maxuse_efc);
-  X(solver);
-  X(timer);
-  X(warning);
-  X(ncon);
-  X(ne);
-  X(nf);
-  X(nJ);
-  X(nY);
-  X(nA);
-  X(nefc);
-  X(nisland);
-  X(nidof);
-  X(time);
-  X(energy);
-#undef X
-
-  // Read buffer and arena contents
+MjDataWrapper MjDataWrapper::Deserialize(const char* data, std::size_t size) {
+  RawModelPtr m_raw(nullptr, &mj_deleteModel);
+  RawDataPtr d_raw(nullptr, &mj_deleteData);
   {
+    py::gil_scoped_release no_gil;
+    ByteReader input(data, size);
+    const char serializationVersion = input.ReadChar();
+    CheckInput(input, "mjData");
 
-#define X(type, name, nr, nc) \
-  ReadBytes(input, d->name, sizeof(type) * (m.nr) * (nc));
-    MJDATA_POINTERS
+    if (serializationVersion != kSerializationVersion) {
+      throw py::value_error("Incompatible serialization version.");
+    }
+
+    // Read the model that was used to create the mjData.
+    m_raw = DeserializeRawModel(input);
+    raw::MjModel& m = *m_raw;
+
+    const bool is_dual = mj_isDual(&m);
+
+    d_raw.reset(InterceptMjErrors(mj_makeData)(&m));
+    if (!d_raw) {
+      throw py::value_error("Failed to create mjData.");
+    }
+    raw::MjData* d = d_raw.get();
+
+    // Read structs and scalar fields
+#define X(var)                                       \
+  input.ReadBytes((void*)&d->var, sizeof(d->var));   \
+  CheckInput(input, "mjData");
+
+    X(maxuse_stack);
+    X(maxuse_arena);
+    X(maxuse_con);
+    X(maxuse_efc);
+    X(solver);
+    X(timer);
+    X(warning);
+    X(ncon);
+    X(ne);
+    X(nf);
+    X(nJ);
+    X(nY);
+    X(nA);
+    X(nefc);
+    X(nisland);
+    X(nidof);
+    X(time);
+    X(energy);
+#undef X
+    if (d->ncon < 0 || d->ne < 0 || d->nf < 0 || d->nJ < 0 || d->nY < 0 ||
+        d->nA < 0 || d->nefc < 0 || d->nisland < 0 || d->nidof < 0) {
+      throw py::value_error("Invalid serialized mjData.");
+    }
+
+    // Read buffer and arena contents
+    {
+#define X(type, name, nr, nc)                                  \
+  if constexpr (std::string_view(#name) == "plugin" ||         \
+                std::string_view(#name) == "plugin_data") {    \
+    input.ReadBytesView(sizeof(type) * (m.nr) * (nc));         \
+  } else {                                                     \
+    input.ReadBytes(d->name, sizeof(type) * (m.nr) * (nc));    \
+  }
+      MJDATA_POINTERS
 #undef X
 
 #undef MJ_M
@@ -854,46 +972,56 @@ MjDataWrapper MjDataWrapper::Deserialize(std::istream& input) {
 #define MJ_D(x) d->x
 // arena pointers might be null, so we need to check the size before allocating.
 #define X(type, name, nr, nc)                                                 \
-  if ((nr) * (nc)) {                                                          \
-    std::size_t actual_nbytes = ReadInt(input);                               \
-    if (actual_nbytes) {                                                      \
-      if (actual_nbytes != sizeof(type) * (nr) * (nc)) {                      \
-        input.setstate(input.rdstate() | std::ios_base::failbit);             \
-      } else {                                                                \
-        d->name = static_cast<decltype(d->name)>(                             \
-            mj_arenaAllocByte(d, sizeof(type) * (nr) * (nc), alignof(type))); \
-        input.read(reinterpret_cast<char*>(d->name), actual_nbytes);          \
+  {                                                                           \
+    std::size_t expected = 0;                                                 \
+    if (!ComputeArenaBytes((nr), (nc), sizeof(type), &expected)) {            \
+      input.set_fail();                                                       \
+    } else if (expected) {                                                    \
+      const std::size_t actual_nbytes = input.ReadInt();                      \
+      if (!input.fail() && actual_nbytes) {                                   \
+        if (actual_nbytes != expected || actual_nbytes > input.remaining()) { \
+          input.set_fail();                                                   \
+        } else {                                                              \
+          d->name = static_cast<decltype(d->name)>(                           \
+              mj_arenaAllocByte(d, expected, alignof(type)));                 \
+          input.ReadRaw(d->name, actual_nbytes);                              \
+        }                                                                     \
+      } else if (!input.fail()) {                                             \
+        d->name = nullptr;                                                    \
       }                                                                       \
-    } else {                                                                  \
-      d->name = nullptr;                                                      \
     }                                                                         \
   }
 
-    MJDATA_ARENA_POINTERS_CONTACT
-    MJDATA_ARENA_POINTERS_SOLVER
-    if (is_dual) {
-      MJDATA_ARENA_POINTERS_DUAL
-    }
-    if (d->nisland) {
-      MJDATA_ARENA_POINTERS_ISLAND
-    }
+      MJDATA_ARENA_POINTERS_CONTACT
+      if (d->ncon > 0 && d->contact == nullptr) {
+        input.set_fail();
+      }
+      MJDATA_ARENA_POINTERS_SOLVER
+      if (is_dual) {
+        MJDATA_ARENA_POINTERS_DUAL
+      }
+      if (d->nisland) {
+        MJDATA_ARENA_POINTERS_ISLAND
+      }
 #undef MJ_M
 #define MJ_M(x) x
 #undef MJ_D
 #define MJ_D(x) x
 #undef X
-  }
-  CheckInput(input, "mjData");
+    }
+    CheckInput(input, "mjData");
 
-  // All bytes should have been used.
-  input.ignore(1);
-  if (!input.eof()) {
-    throw py::value_error("Invalid serialized mjData.");
+    // All bytes should have been used.
+    if (input.remaining() != 0) {
+      throw py::value_error("Invalid serialized mjData.");
+    }
   }
 
   // Let Python own the model, since MjDataWrapper only keeps a reference to it.
+  auto m_wrapper = std::make_unique<MjModelWrapper>(m_raw.release());
   py::object model_ref = py::cast(std::move(m_wrapper));
-  return MjDataWrapper(model_ref.cast<MjModelWrapper*>(), d);
+  auto* m_ptr = model_ref.cast<MjModelWrapper*>();
+  return MjDataWrapper(m_ptr, d_raw.release());
 }
 
 raw::MjData* MjDataWrapper::Copy() const {

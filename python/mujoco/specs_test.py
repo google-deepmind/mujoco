@@ -19,8 +19,9 @@ import inspect
 import math
 import os
 import textwrap
+import threading
 import typing
-import zipfile  # pylint: disable=unused-import
+import zipfile
 
 from absl import flags
 from absl.testing import absltest
@@ -52,6 +53,18 @@ class SpecsTest(absltest.TestCase):
     # Mark flags as parsed to avoid pytest errors about unparsed flags.
     # This is needed for `create_tempdir()` calls below.
     flags.FLAGS.mark_as_parsed()
+
+  def test_asset_buffer_types(self):
+    obj = b'v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n'
+    for value in (obj, bytearray(obj), obj.decode()):
+      with self.subTest(type=type(value).__name__):
+        spec = mujoco.MjSpec.from_string(
+            '<mujoco><asset><mesh name="mesh" file="mesh.obj"/></asset></mujoco>'
+        )
+        spec.assets = {'mesh.obj': value}
+        model = spec.compile()
+        self.assertEqual(model.nmesh, 1)
+        self.assertEqual(model.nmeshvert, 4)
 
   def test_typing(self):
     spec = mujoco.MjSpec()
@@ -294,7 +307,7 @@ class SpecsTest(absltest.TestCase):
     self.assertEqual(body_with_plugin.plugin.name, 'instance_name')
     self.assertEqual(body_with_plugin.plugin.plugin_name, 'mujoco.plugin')
     self.assertEqual(body_with_plugin.plugin.active, True)
-    self.assertEqual(body_with_plugin.plugin.info, 'info')
+    self.assertIsNone(body_with_plugin.plugin.info)
 
     # Add a geom.
     geom = body.add_geom(
@@ -990,6 +1003,60 @@ class SpecsTest(absltest.TestCase):
         spec.worldbody.first_body().first_geom().type, mujoco.mjtGeom.mjGEOM_BOX
     )
 
+    include_xml = """
+    <mujoco>
+      <include file="included.xml"/>
+    </mujoco>
+    """
+    spec_mv = mujoco.MjSpec.from_string(
+        include_xml,
+        include={'included.xml': memoryview(included_xml.encode('utf-8'))},
+    )
+    self.assertEqual(
+        spec_mv.worldbody.first_body().first_geom().type,
+        mujoco.mjtGeom.mjGEOM_BOX,
+    )
+    with self.assertRaises(ValueError):
+      mujoco.MjSpec.from_string(
+          include_xml,
+          include={'included.xml': memoryview(bytearray(8))[::2]},
+      )
+
+  def test_assets_buffer_protocol_and_encode(self):
+    cube = (
+        b'v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\n'
+        b'v -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\n'
+        b'f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n'
+    )
+    xml = """
+    <mujoco>
+      <asset>
+        <mesh name="c" file="c.obj"/>
+      </asset>
+      <worldbody>
+        <geom type="mesh" mesh="c"/>
+      </worldbody>
+    </mujoco>
+    """
+    for buf in (
+        cube,
+        cube.decode('utf-8'),
+        bytearray(cube),
+        memoryview(cube),
+        np.frombuffer(cube, dtype=np.uint8),
+    ):
+      spec = mujoco.MjSpec.from_string(xml, assets={'c.obj': buf})
+      model = spec.compile()
+      self.assertEqual(model.nmeshvert, 8)
+    spec = mujoco.MjSpec.from_string(xml, assets={'c.obj': memoryview(cube)})
+    spec.compile()
+    out_path = os.path.join(self.create_tempdir().full_path, 'out.mjz')
+    self.assertGreater(spec.encode(out_path), 0)
+    with zipfile.ZipFile(out_path) as zf:
+      matches = [name for name in zf.namelist() if name.endswith('c.obj')]
+      self.assertLen(matches, 1)
+      self.assertEqual(zf.read(matches[0]), cube)
+
   def test_delete(self):
     file_path = epath.resource_path("mujoco") / "testdata" / "model.xml"
     spec = mujoco.MjSpec.from_file(file_path.as_posix())
@@ -1327,6 +1394,36 @@ class SpecsTest(absltest.TestCase):
     texture.data = np.zeros((2, 2, 3), dtype=np.uint8).tobytes()
     spec.compile()
 
+  def test_procedural_texture_fields(self):
+    spec = mujoco.MjSpec()
+    tex = spec.add_texture(
+        name='proc',
+        type=mujoco.mjtTexture.mjTEXTURE_2D,
+        builtin=mujoco.mjtBuiltin.mjBUILTIN_PERLIN,
+        width=8,
+        height=8,
+        frequency=[2, 3],
+        seed=7,
+        warp=0.25,
+        clip=[0.1, 0.9],
+        power=1.5,
+        levels=4,
+        softness=0.25,
+        invert=True,
+        params=[3, 0.5, 2.5],
+    )
+    np.testing.assert_allclose(tex.frequency, [2, 3])
+    self.assertEqual(tex.seed, 7)
+    self.assertEqual(tex.warp, 0.25)
+    np.testing.assert_allclose(tex.clip, [0.1, 0.9])
+    self.assertEqual(tex.power, 1.5)
+    self.assertEqual(tex.levels, 4)
+    self.assertEqual(tex.softness, 0.25)
+    self.assertTrue(tex.invert)
+    np.testing.assert_allclose(tex.params, [3, 0.5, 2.5])
+    model = spec.compile()
+    self.assertEqual(model.ntex, 1)
+
   def test_texture_defaults(self):
     spec = mujoco.MjSpec()
     main = spec.default
@@ -1381,6 +1478,31 @@ class SpecsTest(absltest.TestCase):
     texture.data = bytes([1, 2, 3, 4, 5, 6])
     read_bytes = texture.data
     self.assertEqual(read_bytes, bytes([1, 2, 3, 4, 5, 6]))
+
+  def test_texture_data_buffer_protocol(self):
+    spec = mujoco.MjSpec()
+    texture = spec.add_texture(name='texture', height=1, width=2, nchannel=3)
+    raw = bytes([1, 2, 3, 4, 5, 6])
+    for buf in (
+        bytearray(raw),
+        memoryview(raw),
+        np.frombuffer(raw, dtype=np.uint8).reshape(1, 2, 3),
+        np.frombuffer(raw, dtype=np.uint16),
+    ):
+      texture.data = buf
+      self.assertIsInstance(texture.data, bytes)
+      self.assertEqual(texture.data, raw)
+    texture.data = b''
+    self.assertEqual(texture.data, b'')
+    for bad in (
+        np.zeros((4, 4), dtype=np.uint8)[:, ::2],
+        np.asfortranarray(np.zeros((2, 3), dtype=np.uint8)),
+    ):
+      with self.assertRaises(ValueError):
+        texture.data = bad
+    for bad in ('abc', 123):
+      with self.assertRaises(TypeError):
+        texture.data = bad
 
   def test_texture_by_reference(self):
     # a file texture under the passthrough policy has no pixels in the model
@@ -3455,6 +3577,658 @@ class SpecsTest(absltest.TestCase):
         m2.tendon_tensionref[0], mujoco.mjtTendonRef.mjTENREF_LAST
     )
     self.assertAlmostEqual(m2.wrap_capstan[1], 0.25)
+
+  def test_concurrent_element_refcount(self):
+    xml = textwrap.dedent("""
+      <mujoco>
+        <worldbody>
+          <body name="b"/>
+        </worldbody>
+      </mujoco>
+    """)
+    child_xml = textwrap.dedent("""
+      <mujoco>
+        <worldbody>
+          <body name="c"/>
+        </worldbody>
+      </mujoco>
+    """)
+    # Wrap handles and copies before each barrier so concurrent drops isolate
+    # mjCBase/mjCDef/mjCModel Release() refcounts without hitting pybind11's
+    # custom-holder init_instance race on concurrent first-time wrapping.
+    num_workers = 5
+    iters = 200
+    slots = [None] * num_workers
+    start_barrier = threading.Barrier(num_workers + 1)
+    done_barrier = threading.Barrier(num_workers + 1)
+    errors = []
+
+    def worker(idx):
+      try:
+        for _ in range(iters):
+          start_barrier.wait()
+          slots[idx] = None
+          done_barrier.wait()
+      except BaseException as exc:  # pylint: disable=broad-exception-caught
+        errors.append(exc)
+        start_barrier.abort()
+        done_barrier.abort()
+
+    threads = [
+        threading.Thread(target=worker, args=(i,)) for i in range(num_workers)
+    ]
+    for t in threads:
+      t.start()
+    try:
+      for _ in range(iters):
+        s = mujoco.MjSpec.from_string(xml)
+        body = s.body('b')
+        default = s.default
+        self.assertEqual(body.name, 'b')
+        self.assertEqual(default.name, 'main')
+        child = mujoco.MjSpec.from_string(child_xml)
+        frame = s.worldbody.add_frame()
+        s.attach(child, frame=frame, prefix='c_')
+        copy0 = s.copy()
+        copy1 = s.copy()
+        self.assertIsNotNone(copy0.body('c_c'))
+        del child, frame
+        slots[:] = [s, body, default, copy0, copy1]
+        del s, body, default, copy0, copy1
+        start_barrier.wait()
+        done_barrier.wait()
+    except BaseException:
+      start_barrier.abort()
+      done_barrier.abort()
+      raise
+    finally:
+      for t in threads:
+        t.join()
+    self.assertEmpty(errors)
+
+  def test_add_material_textures_validation(self):
+    ntexrole = mujoco.mjtTextureRole.mjNTEXROLE
+    spec = mujoco.MjSpec()
+    with self.assertRaises(ValueError):
+      spec.add_material(name='bad1', textures=[])
+    self.assertEmpty(spec.materials)
+    with self.assertRaises(ValueError):
+      spec.add_material(name='bad2', textures=['tex'])
+    self.assertEmpty(spec.materials)
+    mat = spec.add_material(name='m', textures=[''] * ntexrole)
+    self.assertLen(mat.textures, ntexrole)
+    for m in spec.materials:
+      self.assertLen(m.textures, ntexrole)
+    spec.compile()
+
+  def test_add_frame_parentframe_validation(self):
+    spec1 = mujoco.MjSpec()
+    spec2 = mujoco.MjSpec()
+    f2 = spec2.worldbody.add_frame(name='f2')
+    with self.assertRaises(ValueError):
+      spec1.worldbody.add_frame(f2)
+
+    body1 = spec1.worldbody.add_body(name='b1')
+    body2 = spec1.worldbody.add_body(name='b2')
+    f_b1 = body1.add_frame(name='fb1')
+    with self.assertRaises(ValueError):
+      body2.add_frame(f_b1)
+
+    nested = body1.add_frame(f_b1, name='nested')
+    self.assertEqual(nested.frame.name, 'fb1')
+
+  def test_deleted_frame_add_child_raises(self):
+    spec = mujoco.MjSpec()
+    frame = spec.worldbody.add_frame(name='f')
+    spec.delete(frame)
+    for method in (
+        'add_body',
+        'add_frame',
+        'add_geom',
+        'add_site',
+        'add_joint',
+        'add_camera',
+        'add_light',
+    ):
+      with self.subTest(method=method):
+        with self.assertRaises(ValueError):
+          getattr(frame, method)()
+
+  def test_unattached_and_embedded_element_guards(self):
+    spec = mujoco.MjSpec()
+    frame = spec.worldbody.add_frame()
+    embedded = spec.worldbody.plugin
+    self.assertIsNone(embedded.info)
+    self.assertEqual(embedded.id, -1)
+    with self.assertRaises(ValueError):
+      embedded.info = 'x'
+    with self.assertRaises(ValueError):
+      _ = embedded.signature
+    with self.assertRaises(ValueError):
+      _ = embedded.compiler
+    with self.assertRaises(ValueError):
+      _ = embedded.config
+    with self.assertRaises(ValueError):
+      embedded.config = {}
+
+    default_geom = spec.default.geom
+    self.assertEqual(default_geom.name, '')
+    with self.assertRaises(ValueError):
+      _ = default_geom.signature
+    with self.assertRaises(ValueError):
+      _ = default_geom.compiler
+    with self.assertRaises(ValueError):
+      _ = default_geom.classname
+    with self.assertRaises(ValueError):
+      default_geom.classname = spec.default
+    with self.assertRaises(ValueError):
+      default_geom.name = 'bad'
+    with self.assertRaises(ValueError):
+      default_geom.set_frame(frame)
+    with self.assertRaises(ValueError):
+      spec.default.tendon.default()
+
+    # MjsDefault.name mutation remains valid.
+    d = spec.add_default('d1', None)
+    d.name = 'd2'
+    self.assertEqual(d.name, 'd2')
+
+  def test_compiler_assignment_deep_copies_strings(self):
+    spec1 = mujoco.MjSpec()
+    spec2 = mujoco.MjSpec()
+    spec2.compiler.meshdir = 'meshes'
+    spec2.compiler.texturedir = 'textures'
+    spec2.compiler.degree = False
+    spec1.compiler = spec2.compiler
+    del spec2
+    gc.collect()
+    self.assertEqual(spec1.compiler.meshdir, 'meshes')
+    self.assertEqual(spec1.meshdir, 'meshes')
+    self.assertEqual(spec1.compiler.texturedir, 'textures')
+    self.assertEqual(spec1.texturedir, 'textures')
+    self.assertFalse(spec1.compiler.degree)
+    # Self-assignment remains valid.
+    spec1.compiler = spec1.compiler
+    self.assertEqual(spec1.compiler.meshdir, 'meshes')
+    spec1.compile()
+
+  def test_default_sub_elements_readonly(self):
+    spec = mujoco.MjSpec()
+    geom = spec.worldbody.add_geom()
+    with self.assertRaises(AttributeError):
+      spec.default.geom = geom
+    with self.assertRaises(AttributeError):
+      spec.default.geom = None
+    for attr in (
+        'joint',
+        'geom',
+        'site',
+        'camera',
+        'light',
+        'flex',
+        'mesh',
+        'texture',
+        'material',
+        'pair',
+        'equality',
+        'tendon',
+        'actuator',
+    ):
+      with self.subTest(attr=attr):
+        with self.assertRaises(AttributeError):
+          setattr(spec.default, attr, getattr(spec.default, attr))
+
+  def test_type_vec_lifetime_and_dynamic_backing(self):
+    eulerseq = mujoco.MjSpec().compiler.eulerseq
+    gc.collect()
+    self.assertEqual(''.join(eulerseq), 'xyz')
+
+    userdata = mujoco.MjSpec().worldbody.add_geom(userdata=[1.5, 2.5]).userdata
+    gc.collect()
+    self.assertEqual(list(userdata), [1.5, 2.5])
+    userdata[0] = 9.0
+    self.assertEqual(userdata[0], 9.0)
+
+    spec = mujoco.MjSpec()
+    geom = spec.worldbody.add_geom(userdata=[1.0])
+    view = geom.userdata
+    geom.userdata = [float(i) for i in range(100)]
+    self.assertLen(view, 100)
+    self.assertEqual(view[99], 99.0)
+
+    it = iter(view)
+    self.assertEqual(next(it), 0.0)
+    geom.userdata = [42.0]
+    self.assertEqual(list(it), [])
+
+  def test_vector_self_assignment_and_material_textures_atomicity(self):
+    ntexrole = mujoco.mjtTextureRole.mjNTEXROLE
+    spec = mujoco.MjSpec()
+    geom = spec.worldbody.add_geom(userdata=[1.0, 2.0, 3.0])
+    geom.userdata = geom.userdata
+    self.assertEqual(list(geom.userdata), [1.0, 2.0, 3.0])
+
+    tup = spec.add_tuple(name='t', objname=['a', 'b'])
+    tup.objname = tup.objname
+    self.assertEqual(list(tup.objname), ['a', 'b'])
+
+    expected = ['tex0'] + [''] * (ntexrole - 1)
+    mat = spec.add_material(name='m', textures=expected)
+    mat.textures = mat.textures
+    self.assertEqual(list(mat.textures), expected)
+
+    bad_list = ['ok', 123] + [''] * (ntexrole - 2)
+    with self.assertRaises(RuntimeError):
+      mat.textures = bad_list
+    self.assertLen(mat.textures, ntexrole)
+    self.assertEqual(list(mat.textures), expected)
+
+    class ShortSeq:
+
+      def __len__(self):
+        return ntexrole
+
+      def __iter__(self):
+        yield 'only_one'
+
+    with self.assertRaises(ValueError):
+      mat.textures = ShortSeq()
+    self.assertLen(mat.textures, ntexrole)
+    self.assertEqual(list(mat.textures), expected)
+
+  def test_add_plugin_kwarg_deep_copies(self):
+    spec2 = mujoco.MjSpec()
+    plugin = spec2.add_plugin(
+        name='inst', plugin_name='mujoco.pid', active=True, info='info'
+    )
+    spec1 = mujoco.MjSpec()
+    geom = spec1.worldbody.add_geom(plugin=plugin)
+    del plugin, spec2
+    gc.collect()
+    self.assertEqual(geom.plugin.name, 'inst')
+    self.assertEqual(geom.plugin.plugin_name, 'mujoco.pid')
+    self.assertTrue(geom.plugin.active)
+    self.assertIsNone(geom.plugin.info)
+
+  def test_list_elements_keep_spec_alive(self):
+    def make_body_from_spec_list():
+      s = mujoco.MjSpec()
+      s.worldbody.add_body(name='child')
+      return s.bodies[1]
+
+    def make_body_from_body_list():
+      s = mujoco.MjSpec()
+      s.worldbody.add_body(name='child')
+      return s.worldbody.bodies[0]
+
+    def make_body_from_find_all():
+      s = mujoco.MjSpec()
+      s.worldbody.add_body(name='child')
+      return s.worldbody.find_all('body')[0]
+
+    for fn in (
+        make_body_from_spec_list,
+        make_body_from_body_list,
+        make_body_from_find_all,
+    ):
+      with self.subTest(fn=fn.__name__):
+        b = fn()
+        gc.collect()
+        _ = b.signature
+        _ = b.compiler
+        b.name = 'renamed'
+        self.assertEqual(b.name, 'renamed')
+
+  def test_tendon_path_and_wrap_target_keep_spec_alive(self):
+    def make_path():
+      s = mujoco.MjSpec()
+      s.worldbody.add_site(name='s1')
+      t = s.add_tendon(name='t')
+      t.wrap_site('s1')
+      return t.path
+
+    def make_target_from_path():
+      s = mujoco.MjSpec()
+      s.worldbody.add_site(name='s1')
+      t = s.add_tendon(name='t')
+      t.wrap_site('s1')
+      return t.path[0].target
+
+    path = make_path()
+    gc.collect()
+    self.assertLen(path, 1)
+    self.assertEqual(path[0].target.name, 's1')
+
+    target = make_target_from_path()
+    gc.collect()
+    _ = target.signature
+    _ = target.compiler
+    self.assertEqual(target.name, 's1')
+
+  def test_set_frame_rejects_deleted_frame_and_cycles(self):
+    spec = mujoco.MjSpec()
+    f1 = spec.worldbody.add_frame(name='f1')
+    f2 = spec.worldbody.add_frame(name='f2')
+    geom = spec.worldbody.add_geom(name='g')
+    f2.set_frame(f1)
+    with self.assertRaises(ValueError):
+      f1.set_frame(f1)
+    with self.assertRaises(ValueError):
+      f1.set_frame(f2)
+    spec.delete(f2)
+    with self.assertRaises(ValueError):
+      geom.set_frame(f2)
+    with self.assertRaises(ValueError):
+      f1.set_frame(f2)
+
+  def test_plugin_id_readonly_and_resolve_orientation_none(self):
+    spec = mujoco.MjSpec()
+    plugin = spec.add_plugin(name='p', plugin_name='mujoco.pid')
+    with self.assertRaises(AttributeError):
+      spec.worldbody.plugin.id = plugin
+    with self.assertRaises(AttributeError):
+      plugin.id = plugin
+    with self.assertRaises(TypeError):
+      mujoco.MjSpec.resolve_orientation(True, spec.compiler.eulerseq, None)
+
+  def test_default_sub_element_methods_rejected(self):
+    spec = mujoco.MjSpec()
+    child = mujoco.MjSpec()
+    body = child.worldbody.add_body(name='b')
+    with self.assertRaises(ValueError):
+      spec.default.tendon.wrap_site('s')
+    with self.assertRaises(ValueError):
+      spec.default.tendon.wrap_geom('g', '')
+    with self.assertRaises(ValueError):
+      spec.default.tendon.wrap_joint('j', 1.0)
+    with self.assertRaises(ValueError):
+      spec.default.tendon.wrap_pulley(2.0)
+    with self.assertRaises(ValueError):
+      spec.default.site.attach_body(body)
+    with self.assertRaises(ValueError):
+      spec.attach(child, site=spec.default.site)
+    with self.assertRaises(ValueError):
+      spec.default.mesh.make_sphere(1)
+    with self.assertRaises(ValueError):
+      spec.default.mesh.make_grid([2, 2, 2], [1.0, 1.0, 1.0])
+    with self.assertRaises(ValueError):
+      spec.default.mesh.make_square([2, 2], [1.0, 1.0])
+
+  def test_multiple_inheritance_and_unbound_descriptors_rejected(self):
+    class SpecAndKey(mujoco.MjSpec, mujoco.MjsKey):
+      pass
+
+    obj = SpecAndKey.__new__(SpecAndKey)
+    mujoco.MjSpec.__init__(obj)
+    with self.assertRaises(TypeError):
+      _ = obj.time
+    with self.assertRaises(TypeError):
+      obj.time = 1.0
+
+    class SlottedBody(mujoco.MjsBody):
+      __slots__ = ('a',)
+
+    class SpecAndSlottedBody(mujoco.MjSpec, SlottedBody):
+      pass
+
+    obj2 = SpecAndSlottedBody.__new__(SpecAndSlottedBody)
+    mujoco.MjSpec.__init__(obj2)
+    with self.assertRaises(TypeError):
+      _ = obj2.signature
+    with self.assertRaises(TypeError):
+      mujoco.MjSpec().delete(obj2)
+
+    spec = mujoco.MjSpec()
+    frame = spec.worldbody.add_frame()
+    mat = spec.add_material(name='m')
+    with self.assertRaises(TypeError):
+      mujoco.MjsBody.set_frame(spec.default, frame)
+    with self.assertRaises(TypeError):
+      mujoco.MjsBody.classname.fget(spec.default)
+    with self.assertRaises(TypeError):
+      mujoco.MjsBody.classname.fset(spec.default, spec.default)
+    with self.assertRaises(TypeError):
+      mujoco.MjsBody.compiler.fget(spec.default)
+    with self.assertRaises(TypeError):
+      mujoco.MjsBody.signature.fget(spec.default)
+    with self.assertRaises(TypeError):
+      mujoco.MjsBody.id.fget(spec.default)
+    with self.assertRaises(TypeError):
+      mujoco.MjsBody.set_frame(mat, frame)
+    with self.assertRaises(TypeError):
+      mujoco.MjsBody.classname.fget(frame)
+
+  def test_fixed_array_self_assign_and_broadcast_shape_check(self):
+    spec = mujoco.MjSpec()
+    geom = spec.worldbody.add_geom(pos=[1.0, 2.0, 3.0])
+    geom.pos = geom.pos
+    np.testing.assert_array_equal(geom.pos, [1.0, 2.0, 3.0])
+    with self.assertRaises(ValueError):
+      geom.pos = np.broadcast_to(0.0, (10**9,))
+
+  def test_add_method_stages_args_before_element_creation(self):
+    spec = mujoco.MjSpec()
+    seen_geom_counts = []
+
+    class CallbackFloat:
+
+      def __float__(self):
+        seen_geom_counts.append(len(spec.worldbody.geoms))
+        return 1.0
+
+    geom = spec.worldbody.add_geom(pos=[CallbackFloat(), 0.0, 0.0])
+    self.assertEqual(seen_geom_counts, [0])
+    np.testing.assert_array_equal(geom.pos, [1.0, 0.0, 0.0])
+
+    class FailingFloat:
+
+      def __float__(self):
+        seen_geom_counts.append(len(spec.worldbody.geoms))
+        raise RuntimeError('boom')
+
+    with self.assertRaises((RuntimeError, TypeError)):
+      spec.worldbody.add_geom(pos=[FailingFloat(), 0.0, 0.0])
+    self.assertGreaterEqual(len(seen_geom_counts), 2)
+    self.assertEqual(set(seen_geom_counts[1:]), {1})
+    self.assertLen(spec.worldbody.geoms, 1)
+
+    seq_counts = []
+
+    class FailingSeq:
+
+      def __len__(self):
+        return 3
+
+      def __getitem__(self, idx):
+        seq_counts.append(len(spec.worldbody.geoms))
+        raise RuntimeError('boom')
+
+    with self.assertRaises(RuntimeError):
+      spec.worldbody.add_geom(pos=FailingSeq())
+    self.assertEqual(seq_counts, [1])
+    self.assertLen(spec.worldbody.geoms, 1)
+
+  def test_uninitialized_new_objects_rejected_across_bindings(self):
+    spec = mujoco.MjSpec()
+    body = mujoco.MjsBody.__new__(mujoco.MjsBody)
+    with self.assertRaises(TypeError):
+      body.add_geom(bad=1)
+    with self.assertRaises(TypeError):
+      _ = body.pos
+    with self.assertRaises(TypeError):
+      _ = body.signature
+    with self.assertRaises(TypeError):
+      _ = body.first_geom()
+    with self.assertRaises(TypeError):
+      _ = body.geoms
+    with self.assertRaises(TypeError):
+      spec.delete(body)
+
+    uninit_spec = mujoco.MjSpec.__new__(mujoco.MjSpec)
+    with self.assertRaises(TypeError):
+      uninit_spec.add_mesh(bad=1)
+    with self.assertRaises(TypeError):
+      _ = uninit_spec.modelname
+    with self.assertRaises(TypeError):
+      _ = uninit_spec.meshes
+    with self.assertRaises(TypeError):
+      _ = uninit_spec.mesh('m')
+    with self.assertRaises(TypeError):
+      _ = uninit_spec.timer
+
+    with self.assertRaises(TypeError):
+      spec.worldbody.alt = mujoco.MjsOrientation.__new__(mujoco.MjsOrientation)
+    with self.assertRaises(TypeError):
+      spec.compiler = mujoco.MjsCompiler.__new__(mujoco.MjsCompiler)
+    with self.assertRaises(TypeError):
+      spec.worldbody.plugin = mujoco.MjsPlugin.__new__(mujoco.MjsPlugin)
+    with self.assertRaises(TypeError):
+      spec.worldbody.add_geom(plugin=mujoco.MjsPlugin.__new__(mujoco.MjsPlugin))
+    with self.assertRaises(TypeError):
+      spec.worldbody.add_geom(mujoco.MjsDefault.__new__(mujoco.MjsDefault))
+    with self.assertRaises(TypeError):
+      spec.worldbody.add_frame(mujoco.MjsFrame.__new__(mujoco.MjsFrame))
+    with self.assertRaises(TypeError):
+      spec.worldbody.classname = mujoco.MjsDefault.__new__(mujoco.MjsDefault)
+    with self.assertRaises(TypeError):
+      spec.worldbody.set_frame(mujoco.MjsFrame.__new__(mujoco.MjsFrame))
+    with self.assertRaises(TypeError):
+      spec.worldbody.next_geom(mujoco.MjsGeom.__new__(mujoco.MjsGeom))
+    with self.assertRaises(TypeError):
+      mujoco.MjsMesh.__new__(mujoco.MjsMesh).make_grid([2, 2, 2], [1, 1, 1])
+    with self.assertRaises(TypeError):
+      _ = mujoco.MjsWrap.target.fget(mujoco.MjsWrap.__new__(mujoco.MjsWrap))
+    with self.assertRaises(TypeError):
+      spec.delete(123)
+
+    class SubGeom(mujoco.MjsGeom):
+      pass
+
+    with self.assertRaisesRegex(TypeError, 'uninitialized'):
+      spec.delete(SubGeom.__new__(SubGeom))
+
+    class SpoofMroMeta(type):
+
+      @property
+      def __mro__(cls):
+        return (mujoco.MjsBody,)
+
+    class FakeBody(metaclass=SpoofMroMeta):
+      pass
+
+    fake = FakeBody()
+    with self.assertRaises(TypeError):
+      spec.delete(fake)
+    with self.assertRaises(TypeError):
+      _ = mujoco.MjsBody.signature.fget(fake)
+
+  def test_frame_scale_and_iter_propagate_runtime_errors(self):
+    spec = mujoco.MjSpec()
+    frame = spec.worldbody.add_frame(name='f')
+
+    class FailingSeq:
+
+      def __len__(self):
+        return 3
+
+      def __getitem__(self, idx):
+        raise RuntimeError('boom_seq')
+
+    with self.assertRaisesRegex(RuntimeError, 'boom_seq'):
+      frame.scale = FailingSeq()
+
+    class FailingIter:
+
+      def __iter__(self):
+        raise RuntimeError('boom_iter')
+
+    with self.assertRaisesRegex(RuntimeError, 'boom_iter'):
+      spec.worldbody.add_geom(pos=FailingIter())
+    with self.assertRaisesRegex(RuntimeError, 'boom_iter'):
+      spec.worldbody.add_geom(size=FailingIter())
+
+  def test_docstring_signatures_preserved(self):
+    self.assertIn('add_geom(self: mujoco._specs.MjsBody,', mujoco.MjsBody.add_geom.__doc__)
+    self.assertIn('-> mujoco._specs.MjsGeom', mujoco.MjsBody.add_geom.__doc__)
+    self.assertIn('pos: collections.abc.Sequence[float] | None = None', mujoco.MjsBody.add_geom.__doc__)
+    self.assertEqual(
+        mujoco.MjsGeom.pos.fget.__doc__,
+        '(self: mujoco._specs.MjsGeom) -> numpy.typing.NDArray[numpy.float64]',
+    )
+    self.assertEqual(
+        mujoco.MjsGeom.pos.fset.__doc__,
+        '(self: mujoco._specs.MjsGeom, arg0: collections.abc.Sequence[float])'
+        ' -> None',
+    )
+    self.assertEqual(
+        mujoco.MjsGeom.type.fget.__doc__,
+        '(self: mujoco._specs.MjsGeom) -> mujoco._enums.mjtGeom',
+    )
+    self.assertEqual(
+        mujoco.MjsGeom.type.fset.__doc__,
+        '(self: mujoco._specs.MjsGeom, arg0: mujoco._enums.mjtGeom | int)'
+        ' -> None',
+    )
+    self.assertEqual(
+        mujoco.MjsFrame.scale.fset.__doc__,
+        '(self: mujoco._specs.MjsFrame, arg0: float |'
+        ' collections.abc.Sequence[float]) -> None',
+    )
+    self.assertEqual(
+        mujoco.MjSpec.geom.__doc__,
+        'geom(self: mujoco._specs.MjSpec, arg0: str) -> mujoco._specs.MjsGeom',
+    )
+    self.assertIn(
+        'delete(self: mujoco._specs.MjSpec, arg0:', mujoco.MjSpec.delete.__doc__
+    )
+    self.assertIn(
+        'make_grid(self: mujoco._specs.MjsMesh,',
+        mujoco.MjsMesh.make_grid.__doc__,
+    )
+    self.assertIn(
+        'find_all(self: mujoco._specs.MjsBody,',
+        mujoco.MjsBody.find_all.__doc__,
+    )
+    self.assertEqual(
+        mujoco.MjSpec.timer.fget.__doc__,
+        '(self: mujoco._specs.MjSpec) -> numpy.typing.NDArray[numpy.float64]',
+    )
+    self.assertIn(
+        '(self: mujoco._specs.MjsWrap) ->', mujoco.MjsWrap.target.fget.__doc__
+    )
+
+  def test_add_fixed_arrays_and_textures_reject_oversized_and_nan(self):
+    spec = mujoco.MjSpec()
+    with self.assertRaises(ValueError):
+      spec.worldbody.add_geom(pos=np.broadcast_to(0.0, (10**9,)))
+    with self.assertRaises(ValueError):
+      spec.worldbody.add_geom(size=np.broadcast_to(1.0, (10**9,)))
+    with self.assertRaises(ValueError):
+      spec.worldbody.add_frame(scale=np.broadcast_to(1.0, (10**9,)))
+    with self.assertRaises(ValueError):
+      spec.add_material(textures=np.broadcast_to('a', (10**9,)))
+    with self.assertRaises(TypeError):
+      spec.worldbody.add_camera(resolution=[float('nan'), 0])
+    cam = spec.worldbody.add_camera(resolution=[10, 20])
+    with self.assertRaises(TypeError):
+      cam.resolution = np.array([float('nan'), 0.0])
+
+    ntexrole = mujoco.mjtTextureRole.mjNTEXROLE
+    mat = spec.add_material(name='m_lie')
+
+    class LyingIterable:
+
+      def __len__(self):
+        return ntexrole
+
+      def __iter__(self):
+        while True:
+          yield ''
+
+    with self.assertRaises(ValueError):
+      mat.textures = LyingIterable()
+    with self.assertRaises(ValueError):
+      spec.add_material(textures=LyingIterable())
 
 
 if __name__ == '__main__':

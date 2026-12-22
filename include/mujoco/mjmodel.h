@@ -358,7 +358,7 @@ typedef struct mjModel_ {
 
   mjtBool flg_gravcomp;           // whether any body has nonzero gravcomp
   mjtBool flg_surfacevel;         // whether any geom has nonzero surfacevel
-  mjtBool flg_adhesion;           // whether any geom or pair has nonzero adhesion
+  mjtBool flg_adhesion;           // whether any geom, pair, or 0D flex has nonzero adhesion
 
   // ------------------------------- options and statistics
 
@@ -567,7 +567,7 @@ typedef struct mjModel_ {
   mjtBool*  flex_ipc;             // enable IPC for this flex (0:no, 1:yes)   (nflex x 1)
 
   // flexes: other properties
-  int*      flex_dim;             // 1: lines, 2: triangles, 3: tetrahedra    (nflex x 1)
+  int*      flex_dim;             // 0: points, 1: lines, 2: tris, 3: tets    (nflex x 1)
   int*      flex_matid;           // material id for rendering                (nflexelem x 1)
   int*      flex_group;           // group for visibility                     (nflex x 1)
   int*      flex_interp;          // interp (0: vertex, >0: vol, <0: shell)   (nflex x 1)
@@ -619,6 +619,7 @@ typedef struct mjModel_ {
   mjtNum*   flex_bending;         // bending stiffness                        (nflexbending x 1)
   int*      efmC_perm;            // sparse factor order: vertex dof or -1    (nefmCvert x 1)
   mjtNum*   flex_damping;         // Rayleigh's damping coefficient           (nflex x 1)
+  mjtNum*   flex_viscosity;       // SPH dynamic viscosity (dim=0 only)       (nflex x 1)
   mjtNum*   flex_yield;           // yield strain (stretch, bend); 0: elastic (nflex x 2)
   mjtNum*   flex_edgestiffness;   // edge stiffness                           (nflex x 1)
   mjtNum*   flex_edgedamping;     // edge damping                             (nflex x 1)
@@ -713,8 +714,9 @@ typedef struct mjModel_ {
   int*      tex_height;           // number of rows in texture image          (ntex x 1)
   int*      tex_width;            // number of columns in texture image       (ntex x 1)
   int*      tex_nchannel;         // number of channels in texture image      (ntex x 1)
-  mjtSize*  tex_adr;              // start address in tex_data                (ntex x 1)
-  mjtByte*  tex_data;             // pixel values                             (ntexdata x 1)
+  mjtSize*  tex_adr;              // start address in tex_data; -1: by-ref    (ntex x 1)
+  mjtSize*  tex_datanum;          // number of bytes in tex_data; 0: by-ref   (ntex x 1)
+  mjtByte*  tex_data;             // pixel values or raw file bytes           (ntexdata x 1)
   int*      tex_pathadr;          // address of texture asset path; -1: none  (ntex x 1)
   int*      tex_contenttypeadr;   // content type address in paths; -1: none  (ntex x 1)
 

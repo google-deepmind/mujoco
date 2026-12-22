@@ -29,6 +29,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.collision_core import sap_binary_se
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import sap_range
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import speculative_enabled
 from mujoco.mjx.third_party.mujoco_warp._src.collision_flex import flex_collision
+from mujoco.mjx.third_party.mujoco_warp._src.collision_flex import prepare_flex_context
 from mujoco.mjx.third_party.mujoco_warp._src.collision_primitive import primitive_narrowphase
 from mujoco.mjx.third_party.mujoco_warp._src.collision_sdf import prepare_sdf_context
 from mujoco.mjx.third_party.mujoco_warp._src.collision_sdf import sdf_narrowphase
@@ -1325,6 +1326,9 @@ def _contact_surfacevel(
     return
 
   worldid = contact_worldid_in[conid]
+  if worldid < 0:
+    contact_surfacevel_out[conid] = wp.vec3(0.0)
+    return
   sv_id = worldid % geom_surfacevel.shape[0]
   sv0 = geom_surfacevel[sv_id, g0] if g0 >= 0 else vec6(0.0)
   sv1 = geom_surfacevel[sv_id, g1] if g1 >= 0 else vec6(0.0)
@@ -1595,6 +1599,8 @@ def prepare_collision_context(m: Model, d: Data) -> CollisionContext:
     prepare_convex_context(m, d, ctx, convex_pairs)
     if m.has_sdf_geom:
       prepare_sdf_context(m, d, ctx)
+    if m.nflex > 0 and (m.opt.enableflags & EnableBit.SLEEP):
+      prepare_flex_context(m, d, ctx)
   return ctx
 
 
@@ -1702,11 +1708,9 @@ def collision(
   if incremental:
     wp.launch(_accum_ncollision, dim=1, inputs=[ctx.ncollision_inc], outputs=[d.ncollision])
 
-  # Flex collision is not sleeping-aware: pass 1 emits every flex contact regardless of awake state,
-  # so the incremental pass has nothing to add (and re-running it would duplicate those contacts).
-  # It therefore only runs on the full pass.
-  if m.nflex > 0 and not incremental:
-    flex_collision(m, d, ctx)
+  # Pass d_col so incremental flex BVH queries use ctx.ncollision_inc, preserving d.ncollision.
+  if m.nflex > 0 and (not incremental or (m.opt.enableflags & EnableBit.SLEEP)):
+    flex_collision(m, d_col, ctx, awake_prev=awake_prev, woke=woke)
 
   if m.flg_surfacevel:
     wp.launch(

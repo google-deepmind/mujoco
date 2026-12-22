@@ -126,9 +126,13 @@ void mj_fwdVelocity(const mjModel* m, mjData* d) {
   d->flg_energyvel = 0;
 
   // flexedge velocity: skip interp and rigid flexes (edge Jacobians are zero)
+  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
   mju_zero(d->flexedge_velocity, m->nflexedge);
-  for (int f = 0; f < m->nflex; f++) {
-    if (m->flex_rigid[f] || m->flex_interp[f]) continue;
+  for (int f=0; f < m->nflex; f++) {
+    if (m->flex_rigid[f] || m->flex_interp[f] ||
+        (sleep_filter && mj_sleepState(m, d, mjOBJ_FLEX, f) == mjS_ASLEEP)) {
+      continue;
+    }
     int adr = m->flex_edgeadr[f];
     int num = m->flex_edgenum[f];
     mju_mulMatVecSparse(d->flexedge_velocity + adr, d->flexedge_J, d->qvel, num,
@@ -137,8 +141,16 @@ void mj_fwdVelocity(const mjModel* m, mjData* d) {
   }
 
   // tendon velocity: always sparse
-  mju_mulMatVecSparse(d->ten_velocity, d->ten_J, d->qvel, m->ntendon,
-                      m->ten_J_rownnz, m->ten_J_rowadr, m->ten_J_colind, NULL);
+  if (!sleep_filter) {
+    mju_mulMatVecSparse(d->ten_velocity, d->ten_J, d->qvel, m->ntendon,
+                        m->ten_J_rownnz, m->ten_J_rowadr, m->ten_J_colind, NULL);
+  } else {
+    for (int i=0; i < m->ntendon; i++) {
+      d->ten_velocity[i] = (mj_tendonSleepState(m, d, i) == mjS_ASLEEP) ? 0 :
+          mju_dotSparse(d->ten_J + m->ten_J_rowadr[i], d->qvel,
+                        m->ten_J_rownnz[i], m->ten_J_colind + m->ten_J_rowadr[i]);
+    }
+  }
 
   // actuator velocity: always sparse
   if (!mjDISABLED(mjDSBL_ACTUATION)) {
@@ -1069,6 +1081,22 @@ void mj_fwdAcceleration(const mjModel* m, mjData* d) {
 }
 
 
+// update efc_state, efc_force, and cost for warmstart evaluation
+static void warmstartConstraintUpdate(const mjModel* m, mjData* d, const mjtNum* jar,
+                                      mjtNum cost[1]) {
+  if (m->ncap) {
+    mj_constraintUpdateCapstan(d->ne, d->nf, d->nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
+                               jar, d->efc_type, d->efc_id, d->contact, m->cap_tendonid,
+                               d->cap_beta, d->cap_weight, d->ten_tref, d->efc_state,
+                               d->efc_force, cost);
+  } else {
+    mj_constraintUpdate_impl(d->ne, d->nf, d->nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
+                             jar, d->efc_type, d->efc_id, d->contact, d->efc_state,
+                             d->efc_force, cost);
+  }
+}
+
+
 // warmstart/init solver
 static void warmstart(const mjModel* m, mjData* d) {
   int nv = m->nv, nefc = d->nefc;
@@ -1087,10 +1115,7 @@ static void warmstart(const mjModel* m, mjData* d) {
 
     // update constraints and cost(qacc_warmstart); qfrc_constraint is set by solver/dualFinish
     mjtNum cost_warmstart;
-    mj_constraintUpdate_impl(d->ne, d->nf, nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
-                             jar, d->efc_type, d->efc_id, d->contact,
-                             m->ncap ? m->cap_tendonid : NULL, d->cap_beta, d->cap_weight,
-                             d->ten_tref, d->efc_state, d->efc_force, &cost_warmstart);
+    warmstartConstraintUpdate(m, d, jar, &cost_warmstart);
 
     // PGS
     if (m->opt.solver == mjSOL_PGS) {
@@ -1126,10 +1151,7 @@ static void warmstart(const mjModel* m, mjData* d) {
 
       // cost(qacc_smooth)
       mjtNum cost_smooth;
-      mj_constraintUpdate_impl(d->ne, d->nf, nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
-                               d->efc_b, d->efc_type, d->efc_id, d->contact,
-                               m->ncap ? m->cap_tendonid : NULL, d->cap_beta, d->cap_weight,
-                               d->ten_tref, d->efc_state, d->efc_force, &cost_smooth);
+      warmstartConstraintUpdate(m, d, d->efc_b, &cost_smooth);
 
       // use qacc_smooth if better
       if (cost_warmstart > cost_smooth) {
@@ -1463,6 +1485,12 @@ static void fwdConstraintChecked(const mjModel* m, mjData* d, int skip_smooth) {
 // forward constraint
 void mj_fwdConstraint(const mjModel* m, mjData* d) {
   fwdConstraintChecked(m, d, /*skip_smooth=*/0);
+}
+
+
+// forward constraint with explicit skip_smooth policy
+void mj_fwdConstraintSkip(const mjModel* m, mjData* d, int skip_smooth) {
+  fwdConstraintChecked(m, d, skip_smooth);
 }
 
 

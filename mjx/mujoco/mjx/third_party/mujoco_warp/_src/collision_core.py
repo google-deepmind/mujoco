@@ -121,24 +121,32 @@ def mesh_outline_support(geom: Geom, local_dir: wp.vec3, vertid: int) -> int:
 
 
 @wp.func
-def hillclimb_hull(geom: Geom, local_dir: wp.vec3, imax: int, max_dist: float) -> int:
+def hillclimb_hull(geom: Geom, local_dir: wp.vec3, imax: int) -> int:
   """Returns the local id of the hull vertex furthest along local_dir, starting from imax.
 
-  Walks 4-wide SoA neighbor blocks (x0..3, y0..3, z0..3); tail lanes repeat the owner vertex,
-  which never beats max_dist.
+  Walks 4-wide SoA neighbor blocks (x0..3, y0..3, z0..3) using edge differences relative to
+  the current vertex so float32 dot-product rounding ties do not stall on near-coincident
+  vertices. Tail lanes repeat the owner vertex (zero edge difference), which never beats
+  best_delta. Bounded by numvert steps to guarantee termination on rounding cycles.
   """
-  prev = int(-1)
-  while imax != prev:
+  numvert = geom.graph[geom.graphadr]
+  vc = geom.graphvert[geom.vertadr + imax]
+  for _ in range(numvert):
     prev = imax
-    blk = geom.hullblk[geom.hullvertadr + imax]
+    best_delta = float(0.0)
+    blk = geom.hullblk[geom.hullvertadr + prev]
     for b in range(blk[0], blk[1]):
       ev = geom.hulledge_vert[b]
+      # keep the vec4i load hoisted; indexing hulledge_id[b][k] inside the branch spills heavily
       ids = geom.hulledge_id[b]
       for k in range(4):
-        dist = wp.dot(local_dir, wp.vec3(ev[k], ev[4 + k], ev[8 + k]))
-        if dist > max_dist:
-          max_dist = dist
+        delta = wp.dot(local_dir, wp.vec3(ev[k], ev[4 + k], ev[8 + k]) - vc)
+        if delta > best_delta:
+          best_delta = delta
           imax = ids[k]
+    if imax == prev:
+      break
+    vc = geom.graphvert[geom.vertadr + imax]
   return imax
 
 
@@ -842,6 +850,57 @@ def contact_params(
 
 
 @dataclasses.dataclass
+class FlexWorkspace:
+  """GPU workspace buffers for flex collision detection, EPA CCD, and contact filtering."""
+
+  # Candidate buffers
+  dist: wp.array
+  pos: wp.array
+  nrm: wp.array
+  geom: wp.array
+  flex: wp.array
+  elem: wp.array
+  vert: wp.array
+  worldid: wp.array
+  ncand: wp.array
+
+  # Filtering & FPS buffers
+  filter_key: wp.array
+  filter_val: wp.array
+  cand_active: wp.array
+
+  # Rod box buffers
+  rod_box: wp.array
+  rod_box_pos: wp.array
+  rod_box_mat: wp.array
+  rod_box_size: wp.array
+
+  # EPA Narrowphase buffers
+  epa_vert: wp.array
+  epa_vert_index: wp.array
+  epa_face: wp.array
+  epa_pr: wp.array
+  epa_norm2: wp.array
+  epa_horizon: wp.array
+
+  # Optional FPS, CCD, vertex-claim, BVH, and sleep buffers
+  cand_active_sorted: wp.array | None = None
+  flex_group_bounds: wp.array | None = None
+  flex_fps_min_dist: wp.array | None = None
+  flex_num_groups: wp.array | None = None
+  nccd: wp.array | None = None
+  nthread: int = 0  # the EPA kernels' threads when they stride with a row each, else 0
+  vert_claim_key: wp.array | None = None
+  vert_claim_win: wp.array | None = None
+  cand_claim_slot: wp.array | None = None
+  claim_mask: int = 0
+  bvh_lower: wp.array | None = None
+  bvh_upper: wp.array | None = None
+  workspace_verts: wp.array | None = None
+  bodyflex_awake: wp.array | None = None
+
+
+@dataclasses.dataclass
 class CollisionContext:
   """Collision driver intermediate arrays.
 
@@ -898,14 +957,19 @@ class CollisionContext:
     spec_pair_table: open-addressed pair hash table (table_size,)
     spec_fast_cid: compacted fast broadphase pairs  (naconmax,)
     spec_pair_state: per-pair speculative state     (naconmax,)
-    spec_state: speculative pass counters           (4,)
+    spec_state: speculative pass counters           (5,)
+    spec_hit_meta: (cid, nx) per hitting fast pair  (naconmax,)
+    spec_hit_normal: contact normal per hit pair    (naconmax,)
+    spec_hit_params: (margin, t, closing_dist)      (naconmax,)
+    spec_hit_x1_0: geom 1 initial-pose witnesses    (naconmax, 4)
+    spec_hit_x1_t: geom 1 TOI-pose witnesses        (naconmax, 4)
+    spec_hit_x2_0: geom 2 initial-pose witnesses    (naconmax, 4)
+    spec_hit_x2_t: geom 2 TOI-pose witnesses        (naconmax, 4)
     sensor_collision_due: per-world due mask        (nworld,)
     packed_candidate_indices: broadphase ids by pair type (naconmax,)
     bucket_offsets: CSR offsets into packed candidates    (npairtype + 1,)
-    bucket_block_offsets: starting CCD block per bucket   (npairtype + 1,)
-    nepa: number of queued Stage 2 EPA/MultiCCD pairs     (1,)
     epa_collisionid: queued broadphase collision ids      (naccdmax,)
-    epa_meta: (raw_bucket, dim, index1, index2) per pair  (naccdmax,)
+    epa_meta: (needs_epa, dim, index1, index2) per pair   (naccdmax,)
     epa_dist: GJK distance per queued pair                (naccdmax,)
     epa_x1: GJK witness 1 per queued pair                 (naccdmax,)
     epa_x2: GJK witness 2 per queued pair                 (naccdmax,)
@@ -913,6 +977,18 @@ class CollisionContext:
     epa_simplex2: GJK simplex vertices on geom 2          (4, naccdmax)
     epa_simplex_index1: simplex vertex indices on geom 1  (naccdmax,)
     epa_simplex_index2: simplex vertex indices on geom 2  (naccdmax,)
+    hf_counts: heightfield [hit, active pair] counters    (2,)
+    hf_hit_next: next hit index in per-pair linked list   (nhitmax,)
+    hf_hit_prism: hitting prism id (r * nc + c) * 2 + tri (nhitmax,)
+    hf_hit_dist: inflated GJK/EPA distance per prism hit  (nhitmax,)
+    hf_hit_w1: hfield-local witness on prism per hit      (nhitmax,)
+    hf_hit_w2: hfield-local witness on geom 2 per hit     (nhitmax,)
+    hf_hit_v1: packed prism feature flag & vertex ids     (nhitmax,)
+    hf_hit_v2: geom 2 simplex vertex indices per hit      (nhitmax,) or (0,)
+    hf_pair_cid: active heightfield broadphase pair ids   (naccdmax,)
+    hf_pair_ccdid: active heightfield CCD scratch ids     (naccdmax,)
+    hf_pair_head: head hit index per active hfield pair   (naccdmax,)
+    flex_ws: pre-allocated flex collision scratch buffers (or None)
   """
 
   collision_pair: wp.array
@@ -964,12 +1040,17 @@ class CollisionContext:
   spec_fast_cid: wp.array = None
   spec_pair_state: wp.array = None
   spec_state: wp.array = None
+  spec_hit_meta: wp.array = None
+  spec_hit_normal: wp.array = None
+  spec_hit_params: wp.array = None
+  spec_hit_x1_0: wp.array = None
+  spec_hit_x1_t: wp.array = None
+  spec_hit_x2_0: wp.array = None
+  spec_hit_x2_t: wp.array = None
   sensor_collision_due: wp.array = None
   packed_candidate_indices: wp.array = None
   bucket_offsets: wp.array = None
-  bucket_block_offsets: wp.array = None
   # Compacted Stage 2 (EPA / MultiCCD) SoA queue
-  nepa: wp.array = None
   epa_collisionid: wp.array = None
   epa_meta: wp.array = None
   epa_dist: wp.array = None
@@ -979,6 +1060,19 @@ class CollisionContext:
   epa_simplex2: wp.array = None
   epa_simplex_index1: wp.array = None
   epa_simplex_index2: wp.array = None
+  # Compacted Stage 2 heightfield hit pool and active-pair queue
+  hf_counts: wp.array = None
+  hf_hit_next: wp.array = None
+  hf_hit_prism: wp.array = None
+  hf_hit_dist: wp.array = None
+  hf_hit_w1: wp.array = None
+  hf_hit_w2: wp.array = None
+  hf_hit_v1: wp.array = None
+  hf_hit_v2: wp.array = None
+  hf_pair_cid: wp.array = None
+  hf_pair_ccdid: wp.array = None
+  hf_pair_head: wp.array = None
+  flex_ws: FlexWorkspace | None = None
 
 
 @wp.func
@@ -1024,6 +1118,7 @@ def multiccd_scratch_dims(
   use_multiccd = (m.opt.disableflags & DisableBit.MULTICCD) == 0
   geom_dims = {
     GeomType.PLANE: (1, 1),
+    GeomType.HFIELD: (4, 3),
     GeomType.CAPSULE: (2, 2),
     GeomType.CYLINDER: (16, 3),
     GeomType.BOX: (4, 3),
@@ -1036,13 +1131,21 @@ def multiccd_scratch_dims(
   nmeshdegmax = 0
   for idx1, g1 in enumerate(types_list):
     for g2 in types_list[idx1:]:
-      if (g1 == GeomType.PLANE and g2 == GeomType.PLANE) or (g1 == GeomType.CAPSULE and g2 == GeomType.CAPSULE):
+      if (
+        (g1 == GeomType.PLANE and g2 == GeomType.PLANE)
+        or (g1 == GeomType.CAPSULE and g2 == GeomType.CAPSULE)
+        or (g1 == GeomType.HFIELD and g2 == GeomType.HFIELD)
+        or (g1 == GeomType.PLANE and g2 == GeomType.HFIELD)
+        or (g1 == GeomType.HFIELD and g2 == GeomType.CAPSULE)
+        or (g1 == GeomType.CAPSULE and g2 == GeomType.HFIELD)
+      ):
         continue
       if m.geom_pair_type_count[upper_trid_index(ngeom_types, g1.value, g2.value)] == 0:
         continue
       has_plane = (g1 == GeomType.PLANE) or (g2 == GeomType.PLANE)
+      has_hfield = (g1 == GeomType.HFIELD) or (g2 == GeomType.HFIELD)
       need_conv = (g1, g2) in convex_set and ((g1 == GeomType.BOX and g2 == GeomType.BOX) or use_multiccd)
-      need_spec = speculative and (has_plane or use_multiccd)
+      need_spec = speculative and not has_hfield and (has_plane or use_multiccd)
       if need_conv or need_spec:
         p1, d1 = geom_dims[g1]
         p2, d2 = geom_dims[g2]

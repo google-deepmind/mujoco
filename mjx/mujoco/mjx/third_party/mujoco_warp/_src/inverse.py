@@ -18,6 +18,7 @@ import warp as wp
 from mujoco.mjx.third_party.mujoco_warp._src import constraint
 from mujoco.mjx.third_party.mujoco_warp._src import derivative
 from mujoco.mjx.third_party.mujoco_warp._src import forward
+from mujoco.mjx.third_party.mujoco_warp._src import passive
 from mujoco.mjx.third_party.mujoco_warp._src import sensor
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
 from mujoco.mjx.third_party.mujoco_warp._src import solver
@@ -126,7 +127,7 @@ def discrete_acc(m: Model, d: Data, qacc: wp.array2d[float]):
     d: The data object containing the current state and output arrays.
     qacc: Acceleration.
   """
-  if m.opt.enableflags & EnableBit.IPC:
+  if (m.opt.enableflags & EnableBit.IPC) or m.has_flex_ipc:
     raise ValueError("discrete inverse dynamics is not supported with flag ipc")
 
   qfrc = wp.empty((d.nworld, m.nv), dtype=float)
@@ -267,10 +268,16 @@ def inverse(m: Model, d: Data):
   sensor.sensor_pos(m, d, skip_energy_pos=energy, skip_energy_vel=e_kinetic_in_pos)
 
   is_discrete = m.opt.integrator == IntegratorType.DISCRETE
+  visc_state = (
+    passive.flex_visc_build_state(m, d)
+    if m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER)
+    else None
+  )
   forward.fwd_velocity(
     m,
     d,
     skip_com_vel=forward.needs_eq_com_vel(m) and not bool(m.opt.enableflags & EnableBit.SLEEP),
+    visc_state=visc_state,
   )
   sensor.sensor_vel(m, d)
   if energy and not e_kinetic_in_pos:
@@ -283,7 +290,7 @@ def inverse(m: Model, d: Data):
     discrete_acc(m, d, d.qacc)
 
   if is_discrete:
-    derivative.eff_actuation(m, d)
+    derivative.eff_actuation(m, d, visc_state=visc_state)
     constraint.regularize_constraint(m, d)
 
   inv_constraint(m, d)
@@ -292,7 +299,7 @@ def inverse(m: Model, d: Data):
   sensor.sensor_acc(m, d)
 
   if is_discrete:
-    derivative.eff_mul_m(m, d, d.qfrc_inverse, d.qacc)
+    derivative.eff_mul_m(m, d, d.qfrc_inverse, d.qacc, visc_state=visc_state)
     forward.launch_discrete_free_gyro(m, d, d.qfrc_inverse, d.qacc, True)
     wp.launch(
       _qfrc_inverse_discrete,

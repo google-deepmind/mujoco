@@ -15,6 +15,8 @@
 #ifndef MUJOCO_SRC_ENGINE_ENGINE_CORE_UTIL_H_
 #define MUJOCO_SRC_ENGINE_ENGINE_CORE_UTIL_H_
 
+#include <stdint.h>
+
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
@@ -292,10 +294,13 @@ int mj_flexHasStiffness(const mjModel* m, int f);
 // does flex f contribute elastic stiffness to the metric
 int mj_effFlexStiffPossible(const mjModel* m, int f);
 
-// does flex f need the implicit metric treatment: elastic stiffness
+// does flex f contribute 0D SPH viscosity to the metric
+int mj_effFlexViscPossible(const mjModel* m, int f);
+
+// does flex f need the implicit metric treatment: elastic stiffness or 0D SPH viscosity
 MJAPI int mj_effFlexPossible(const mjModel* m, int f);
 
-// does any flex need the implicit metric treatment: elastic stiffness
+// does any flex need the implicit metric treatment: elastic stiffness or 0D SPH viscosity
 int mj_effFlexAny(const mjModel* m);
 
 // damping of flex f in the metric: flex_damping clamped at 0
@@ -676,6 +681,39 @@ static inline mjtNum mj_snhVolume(mjtNum grad[4][3], mjtNum edgevec[6][3],
   }
   return J;
 }
+
+
+//-------------------------- uniform spatial hash --------------------------------------------------
+
+// stateless arena-allocated O(N) uniform spatial hash grid
+typedef struct mjSpatialHash_ {
+  int npoint;             // number of indexed points
+  int nbuckets;           // power-of-two hash table size
+  int mask;               // nbuckets - 1
+  mjtNum cell_size;       // build cell size
+  double origin[3];       // coordinate shift for precision at large coordinates (first finite point)
+  double inv_cell;        // 1 / inflated_cell_size
+  int* cell_start;        // [nbuckets + 1] CSR offsets into order[], sorted_coord[], sorted_pos[]
+  int* order;             // [npoint] original point indices grouped by hash bucket
+  int64_t* sorted_coord;  // [3*npoint] integer cell coords in bucket-contiguous order
+  mjtNum* sorted_pos;     // [3*npoint] positions in bucket-contiguous order
+} mjSpatialHash;
+
+// callback for each pair (i, j) within Euclidean distance <= radius
+typedef void (*mjfSpatialPair)(int i, int j, mjtNum d2, void* ctx);
+
+// build uniform spatial hash on mjData's arena stack (caller owns mj_markStack / mj_freeStack)
+MJAPI void mj_spatialHashBuild(mjData* d, mjSpatialHash* hash, const mjtNum* pos,
+                               int npoint, mjtNum cell_size);
+
+// visit every unordered pair (i < j) in hash with Euclidean distance <= radius (<= hash->cell_size)
+MJAPI void mj_spatialHashPairs(const mjSpatialHash* hash, mjtNum radius,
+                               mjfSpatialPair cb, void* ctx);
+
+// visit every cross-pair (i in query_pos, j in hash) with Euclidean distance <= radius
+// (<= hash->cell_size)
+MJAPI void mj_spatialHashQueryPairs(const mjSpatialHash* hash, const mjtNum* query_pos,
+                                    int nquery, mjtNum radius, mjfSpatialPair cb, void* ctx);
 
 
 #ifdef __cplusplus

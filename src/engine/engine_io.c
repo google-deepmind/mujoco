@@ -1391,6 +1391,7 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
   d->nefmK = 0;
   d->nefmcon = 0;
   d->nefmconK = 0;
+  d->nefmvisc = 0;
   d->nefmT = 0;
   d->nefmA = 0;
   d->nefmdof = 0;
@@ -1580,6 +1581,7 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
       mj_kinematics(m, d);
       mj_comPos(m, d);
       mj_camlight(m, d);
+      mj_flex(m, d);
       mj_tendon(m, d);
     }
 
@@ -1764,7 +1766,7 @@ void mj_resetDataKeyframe(const mjModel* m, mjData* d, int key) {
     d->time = m->key_time[key];
 
     // sleep='init' trees with displaced key_qpos or nonzero key_qvel are left for
-    // mj_kinematics and mj_wake to wake on the next forward pass
+    // mj_kinematics and mj_wakePerturbed to wake on the next forward pass
     mju_copy(d->qpos, m->key_qpos+key*m->nq, m->nq);
     mju_copy(d->qvel, m->key_qvel+key*m->nv, m->nv);
     mju_copy(d->act,  m->key_act+ key*m->na, m->na);
@@ -2883,11 +2885,20 @@ static const char* validateFlexes(const mjModel* m) {
     int elemnum = m->flex_elemnum[f];
 
     // the dimension defines the number of vertices and edges per element
-    if (dim < 1 || dim > 3) {
+    if (dim < 0 || dim > 3) {
       return "Invalid model: flex_dim out of bounds.";
     }
     if (m->flex_interp[f] < -1 || m->flex_interp[f] > 2) {
       return "Invalid model: flex_interp out of bounds.";
+    }
+    if (dim == 0 && (edgenum != 0 || m->flex_shellnum[f] != 0 || m->flex_interp[f] != 0)) {
+      return "Invalid model: dim=0 flex cannot have edges, shells, or interpolation.";
+    }
+    if (!isfinite(m->flex_viscosity[f]) || m->flex_viscosity[f] < 0) {
+      return "Invalid model: flex_viscosity must be finite and non-negative.";
+    }
+    if (m->flex_viscosity[f] > 0 && (dim != 0 || m->flex_rigid[f])) {
+      return "Invalid model: flex_viscosity requires non-rigid dim=0 flex.";
     }
 
     // vertices of the elements, and their texture coordinates
@@ -2920,14 +2931,16 @@ static const char* validateFlexes(const mjModel* m) {
     }
 
     // edges of the elements
-    int nelemedge = (dim == 1) ? 1 : (dim == 2) ? 3 : 6;
+    int nelemedge = (dim == 0) ? 0 : (dim == 1) ? 1 : (dim == 2) ? 3 : 6;
     mjtSize elemedgeadr = m->flex_elemedgeadr[f];
-    if (!validRange(elemedgeadr, (mjtSize)elemnum*nelemedge, m->nflexelemedge)) {
-      return "Invalid model: flex_elemedgeadr out of bounds.";
-    }
-    for (mjtSize j=elemedgeadr; j < elemedgeadr + (mjtSize)elemnum*nelemedge; j++) {
-      if (m->flex_elemedge[j] >= edgenum) {
-        return "Invalid model: flex_elemedge out of bounds.";
+    if (nelemedge > 0) {
+      if (!validRange(elemedgeadr, (mjtSize)elemnum*nelemedge, m->nflexelemedge)) {
+        return "Invalid model: flex_elemedgeadr out of bounds.";
+      }
+      for (mjtSize j=elemedgeadr; j < elemedgeadr + (mjtSize)elemnum*nelemedge; j++) {
+        if (m->flex_elemedge[j] >= edgenum) {
+          return "Invalid model: flex_elemedge out of bounds.";
+        }
       }
     }
 
@@ -3121,7 +3134,6 @@ const char* mj_validateReferences(const mjModel* m) {
   X(flex_elemedge,     nflexelemedge)
   X(flex_shell,        nflexshelldata)
   X(flex_elemdataadr,  nflex)
-  X(flex_elemedgeadr,  nflex)
   X(flex_nodebodyid,   nflexnode)
   X(skin_bonebodyid,   nskinbone)
   X(skin_bonevertid,   nskinbonevert)
@@ -3468,24 +3480,19 @@ const char* mj_validateReferences(const mjModel* m) {
       return "Invalid model: geom_type out of bounds.";
     }
 
-    // height field and mesh geoms always have data, an SDF geom can have a plugin instead
+    // height field, mesh, and SDF geoms always have data
     if (m->geom_type[i] == mjGEOM_HFIELD) {
       if (m->geom_dataid[i] >= m->nhfield || m->geom_dataid[i] < 0) {
         return "Invalid model: geom_dataid out of bounds.";
       }
-    } else if (m->geom_type[i] == mjGEOM_MESH) {
+    } else if (m->geom_type[i] == mjGEOM_MESH || m->geom_type[i] == mjGEOM_SDF) {
       if (m->geom_dataid[i] >= m->nmesh || m->geom_dataid[i] < 0) {
         return "Invalid model: geom_dataid out of bounds.";
       }
       if (m->mesh_vertnum[m->geom_dataid[i]] <= 0) {
-        return "Invalid model: mesh geom references empty mesh.";
-      }
-    } else if (m->geom_type[i] == mjGEOM_SDF) {
-      if (m->geom_dataid[i] >= m->nmesh || m->geom_dataid[i] < -1) {
-        return "Invalid model: geom_dataid out of bounds.";
-      }
-      if (m->geom_dataid[i] >= 0 && m->mesh_vertnum[m->geom_dataid[i]] <= 0) {
-        return "Invalid model: SDF geom references empty mesh.";
+        return m->geom_type[i] == mjGEOM_MESH
+               ? "Invalid model: mesh geom references empty mesh."
+               : "Invalid model: SDF geom references empty mesh.";
       }
     }
   }
@@ -3520,17 +3527,32 @@ const char* mj_validateReferences(const mjModel* m) {
       if (m->tex_pathadr[i] < 0) {
         return "Invalid model: by-reference texture has no path.";
       }
+      if (m->tex_datanum[i] != 0) {
+        return "Invalid model: by-reference texture has nonzero tex_datanum.";
+      }
       continue;
     }
 
-    // number of bytes, computed without overflow
     if (m->tex_nchannel[i] < 0 || m->tex_height[i] < 0 || m->tex_width[i] < 0) {
       return "Invalid model: negative texture size.";
     }
+
+    // raw embedded file bytes: width and height are 0, byte count is tex_datanum
+    if (m->tex_width[i] == 0 && m->tex_height[i] == 0) {
+      if (m->tex_datanum[i] < 0 || !validRange(m->tex_adr[i], m->tex_datanum[i], m->ntexdata)) {
+        return "Invalid model: tex_adr out of bounds.";
+      }
+      continue;
+    }
+
+    // decoded pixel buffer: number of bytes computed without overflow
     mjtSize npixel = boundedProduct(m->tex_height[i], m->tex_width[i], m->ntexdata);
     mjtSize nbytes = boundedProduct(npixel, m->tex_nchannel[i], m->ntexdata);
     if (!validRange(m->tex_adr[i], nbytes, m->ntexdata)) {
       return "Invalid model: tex_adr out of bounds.";
+    }
+    if (m->tex_datanum[i] != nbytes) {
+      return "Invalid model: tex_datanum does not match texture dimensions.";
     }
   }
 
@@ -3655,6 +3677,9 @@ const char* mj_validateReferences(const mjModel* m) {
     case mjEQ_FLEXSTRAIN:
       if (obj1id >= m->nflex || obj1id < 0) {
         return "Invalid model: eq_obj1id out of bounds.";
+      }
+      if (m->flex_dim[obj1id] == 0) {
+        return "Invalid model: flex equality is not supported on dim=0 flexes.";
       }
       if (m->eq_type[i] == mjEQ_FLEXSTRAIN && m->flex_interp[obj1id] < 0) {
         return "Invalid model: mjEQ_FLEXSTRAIN is not supported on shell flexes.";
@@ -3900,6 +3925,9 @@ const char* mj_validateReferences(const mjModel* m) {
     }
   }
 
+  if (m->opt.ccd_iterations < 0) {
+    return "Invalid model: opt.ccd_iterations out of bounds.";
+  }
   if (m->opt.fricmix < mjFRICMIX_MAX || m->opt.fricmix > mjFRICMIX_MIN) {
     return "Invalid model: opt.fricmix out of bounds.";
   }

@@ -14,11 +14,13 @@
 
 #include "engine/engine_collision_gjk.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include <mujoco/mjtype.h>
 #include "engine/engine_collision_convex.h"
+#include "engine/engine_crossplatform.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 
@@ -40,6 +42,17 @@
   #define mjMINEPATOL2 (mjMINEPATOL * mjMINEPATOL)
   // relative squared tolerance for coincident clipped endpoints
   #define mjCLIPTOL2 1e-12f
+  // safe norm range for unnormalized directions passed to discrete support maps;
+  // avoids underflow/overflow in squared direction and dot products
+  #define mjDIR_MIN 1e-8f
+  #define mjDIR_MAX 1e8f
+  // skip full-polytope ray-exit scan when barycentric noise stays inside this margin
+  #define mjWITNESSTOL 1e-6f
+  // squared sine tolerances and safe edge-product bounds for projectOriginPlane
+  #define mjPLANETOL2 1e-12f
+  #define mjPLANEFAST2 1e-2f
+  #define mjPLANEMIN2 1e-24f
+  #define mjPLANEMAX2 1e36f
 #else
   #define mjMINDIST2 mjMINVAL2
   #define mjMINDIST3 mjMINVAL2
@@ -47,6 +60,13 @@
   #define mjMINEPATOL mjMINVAL
   #define mjMINEPATOL2 (mjMINEPATOL * mjMINEPATOL)
   #define mjCLIPTOL2 1e-24
+  #define mjDIR_MIN mjMINVAL
+  #define mjDIR_MAX 1e30
+  #define mjWITNESSTOL 1e-12
+  #define mjPLANETOL2 1e-24
+  #define mjPLANEFAST2 1e-6
+  #define mjPLANEMIN2 1e-280
+  #define mjPLANEMAX2 1e300
 #endif  // mjUSESINGLE
 
 // align memory size on 8-byte boundary; needed for single precision
@@ -78,7 +98,7 @@ static int S2D(mjtNum lambda[3], mjtNum p_out[3], const mjtNum s1[3], const mjtN
                const mjtNum s3[3]);
 static inline int S1D(mjtNum lambda[2], mjtNum p_out[3], const mjtNum s1[3], const mjtNum s2[3]);
 
-// compute the support point for GJK
+// compute the support point for GJK (negative x_norm skips normalization)
 static inline void gjkSupport(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
                               int* index1, int* index2, mjCCDObj* obj1, mjCCDObj* obj2,
                               const mjtNum x_k[3], mjtNum x_norm);
@@ -88,8 +108,8 @@ static inline void lincomb(mjtNum res[3], const mjtNum* coef, int n, const mjtNu
                            const mjtNum v2[3], const mjtNum v3[3], const mjtNum v4[3]);
 
 // res = origin projected onto plane defined by v1, v2, v3
-static int projectOriginPlane(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3],
-                              const mjtNum v3[3]);
+static inline int projectOriginPlane(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3],
+                                     const mjtNum v3[3]);
 
 // res = origin projected onto line defined by v1, v2
 static inline int projectOriginLine(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3]);
@@ -129,7 +149,7 @@ typedef struct {
   } horizon;
 } Polytope;
 
-// compute the support point for EPA
+// compute the support point for EPA (negative dnorm skips normalization)
 static int epaSupport(Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2,
                       const mjtNum d[3], mjtNum dnorm);
 
@@ -228,6 +248,12 @@ static int discreteGeom(const mjCCDObj* obj) {
 }
 
 
+// return 1 if norm is in the safe range for unnormalized discrete support
+static inline int safeDirNorm(mjtNum n) {
+  return n > mjDIR_MIN && n <= mjDIR_MAX;
+}
+
+
 // GJK algorithm
 static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
   int get_dist = status->dist_cutoff > 0;  // need to recover geom distances if not in contact
@@ -248,6 +274,14 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
   obj1->nsupp = 0;
   obj2->nsupp = 0;
 
+  // no iterations: report no contact
+  if (kmax <= 0) {
+    status->gjk_iterations = 0;
+    status->nx = 0;
+    status->dist[0] = mjMAX_LIMIT;
+    return;
+  }
+
   // if both geoms are discrete, finite convergence is guaranteed; set tolerance to 0
   int discrete = discreteGeom(obj1) && discreteGeom(obj2);
   mjtNum epsilon = discrete ? 0 : tol2/2;
@@ -264,10 +298,11 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
   }
 
   for (; k < kmax; k++) {
-    // compute the kth support point
+    // compute the kth support point (skip normalization for discrete geoms in safe range)
     mjtNum* s_k = simplex + 3*n;
+    mjtNum dnorm = (discrete && safeDirNorm(x_norm)) ? -1 : x_norm;
     gjkSupport(s_k, simplex1 + 3*n, simplex2 + 3*n, index1 + n, index2 + n,
-               obj1, obj2, x_k, x_norm);
+               obj1, obj2, x_k, dnorm);
 
     // the lower bound on distance between the two geoms is (lower / x_norm)
     // if lower > 0, then the geoms are separated
@@ -388,7 +423,8 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
   if (!status->separated && n < 4 && x_norm >= mjMINVAL) {
     mjtNum tmp_v[3], tmp_v1[3], tmp_v2[3];
     int tmp_i1, tmp_i2;
-    gjkSupport(tmp_v, tmp_v1, tmp_v2, &tmp_i1, &tmp_i2, obj1, obj2, x_k, x_norm);
+    mjtNum dnorm = (discrete && safeDirNorm(x_norm)) ? -1 : x_norm;
+    gjkSupport(tmp_v, tmp_v1, tmp_v2, &tmp_i1, &tmp_i2, obj1, obj2, x_k, dnorm);
     if (dot3(x_k, tmp_v) > 0) {
       status->separated = 1;
     }
@@ -439,30 +475,39 @@ static inline void support(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
 }
 
 
-// compute the support points in obj1 and obj2 for the kth approximation point
+// compute the support points in obj1 and obj2 for the kth approximation point;
+// negative x_norm skips normalization for discrete shapes in safe range
 static inline void gjkSupport(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
                               int* index1, int* index2, mjCCDObj* obj1, mjCCDObj* obj2,
                               const mjtNum x_k[3], mjtNum x_norm) {
   mjtNum dir[3], dir_neg[3];
 
-  // mjc_support requires a normalized direction
-  scl3(dir_neg, x_k, 1 / x_norm);
+  // mjc_support requires a normalized direction unless skipped for discrete shapes
+  if (x_norm < 0) {
+    copy3(dir_neg, x_k);
+  } else {
+    scl3(dir_neg, x_k, 1 / x_norm);
+  }
   scl3(dir, dir_neg, -1);
   support(vert, vert1, vert2, index1, index2, obj1, obj2, dir, dir_neg);
 }
 
 
-// compute support points in Minkowski difference, return index of new vertex in polytope
+// compute support points in Minkowski difference, return index of new vertex in polytope;
+// negative dnorm skips normalization for discrete shapes in safe range
 static int epaSupport(Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2,
                      const mjtNum d[3], mjtNum dnorm) {
   mjtNum dir[3] = {1, 0, 0}, dir_neg[3] = {-1, 0, 0};
 
-  // mjc_support assumes a normalized direction
+  // mjc_support assumes a normalized direction unless skipped for discrete shapes
   if (dnorm > mjMINVAL) {
     dir[0] = d[0] / dnorm;
     dir[1] = d[1] / dnorm;
     dir[2] = d[2] / dnorm;
     scl3(dir_neg, dir, -1);
+  } else if (dnorm < 0) {
+    copy3(dir, d);
+    scl3(dir_neg, d, -1);
   }
 
   int n = pt->nverts++;
@@ -503,45 +548,106 @@ static inline void lincomb(mjtNum res[3], const mjtNum* coef, int n, const mjtNu
 }
 
 
-// res = origin projected onto plane defined by v1, v2, v3
-static int projectOriginPlane(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3],
-                              const mjtNum v3[3]) {
-  mjtNum diff21[3], diff31[3], diff32[3], n[3], nv, nn;
-  sub3(diff21, v2, v1);
-  sub3(diff31, v3, v1);
-  sub3(diff32, v3, v2);
+// return the two shortest edges of triangle (v1, v2, v3) oriented like (v2-v1) x (v3-v1)
+static inline void shortestEdges(mjtNum ea[3], mjtNum eb[3], mjtNum* la, mjtNum* lb,
+                                 const mjtNum v1[3], const mjtNum v2[3], const mjtNum v3[3]) {
+  mjtNum d21[3], d31[3], d32[3];
+  sub3(d21, v2, v1);
+  sub3(d31, v3, v1);
+  sub3(d32, v3, v2);
+  mjtNum l21 = dot3(d21, d21);
+  mjtNum l31 = dot3(d31, d31);
+  mjtNum l32 = dot3(d32, d32);
+  if (l32 >= l21 && l32 >= l31) {
+    copy3(ea, d21);
+    copy3(eb, d31);
+    *la = l21;
+    *lb = l31;
+  } else if (l31 >= l21) {
+    copy3(ea, d21);
+    copy3(eb, d32);
+    *la = l21;
+    *lb = l32;
+  } else {
+    copy3(ea, d31);
+    copy3(eb, d32);
+    *la = l31;
+    *lb = l32;
+  }
+}
+
+
+// cold fallback for ill-conditioned, extreme-scale, or degenerate triangles;
+// when n_out is non-NULL, also store a normal oriented like (v2 - v1) x (v3 - v1)
+static mjNOINLINE int projectOriginPlaneSlow(mjtNum res[3], mjtNum n_out[3],
+                                             const mjtNum v1[3], const mjtNum v2[3],
+                                             const mjtNum v3[3]) {
+  // cross the two shortest edges to avoid needle-triangle cancellation
+  mjtNum ea[3], eb[3], la, lb;
+  shortestEdges(ea, eb, &la, &lb, v1, v2, v3);
+  if (!(la > 0 && lb > 0)) {  // also rejects NaN
+    return 1;
+  }
+
+  mjtNum lalb = la * lb;
+  mjtNum tol2 = mjPLANETOL2;
+  if (lalb > mjPLANEMIN2 && lalb < mjPLANEMAX2) {
+    tol2 *= lalb;
+  } else {
+    // rescale to unit edges when edge product leaves safe floating-point range
+    scl3(ea, ea, 1 / mju_sqrt(la));
+    scl3(eb, eb, 1 / mju_sqrt(lb));
+  }
+
+  mjtNum n[3];
+  cross3(n, ea, eb);
+  mjtNum nn = dot3(n, n);
+  if (!(nn > tol2)) {  // also rejects NaN
+    return 1;
+  }
 
   // pick vertex closest to the origin to minimize cancellation in dot(n, v)
   mjtNum d1 = dot3(v1, v1), d2 = dot3(v2, v2), d3 = dot3(v3, v3);
   const mjtNum* vmin = (d1 <= d2 && d1 <= d3) ? v1 : (d2 <= d3 ? v2 : v3);
-
-  // n = (v1 - v2) x (v3 - v2)
-  cross3(n, diff32, diff21);
-  nv = dot3(n, vmin);
-  nn = dot3(n, n);
-  if (nn == 0) return 1;
-  if (nv != 0 && nn > mjMINVAL) {
-    scl3(res, n, nv / nn);
-    return 0;
-  }
-
-  // n = (v2 - v1) x (v3 - v1)
-  cross3(n, diff21, diff31);
-  nv = dot3(n, vmin);
-  nn = dot3(n, n);
-  if (nn == 0) return 1;
-  if (nv != 0 && nn > mjMINVAL) {
-    scl3(res, n, nv / nn);
-    return 0;
-  }
-
-  // n = (v1 - v3) x (v2 - v3)
-  cross3(n, diff31, diff32);
-  nv = dot3(n, vmin);
-  nn = dot3(n, n);
-  if (nn == 0) return 1;
-  scl3(res, n, nv / nn);
+  scl3(res, n, dot3(n, vmin) / nn);
+  if (n_out) copy3(n_out, n);
   return 0;
+}
+
+
+// res = origin projected onto plane defined by v1, v2, v3;
+// when n_out is non-NULL, also store a normal oriented like (v2 - v1) x (v3 - v1)
+static inline int projectOriginPlaneCore(mjtNum res[3], mjtNum n_out[3],
+                                         const mjtNum v1[3], const mjtNum v2[3],
+                                         const mjtNum v3[3]) {
+  mjtNum diff21[3], diff32[3], n[3];
+  sub3(diff21, v2, v1);
+  sub3(diff32, v3, v2);
+  cross3(n, diff32, diff21);
+  mjtNum nn = dot3(n, n);
+  mjtNum lalb = dot3(diff21, diff21) * dot3(diff32, diff32);
+  // fast path for well-conditioned triangles (also rejects NaN and Inf)
+  if (lalb > mjPLANEMIN2 && lalb < mjPLANEMAX2 && nn > mjPLANEFAST2 * lalb) {
+    // pick vertex closest to the origin to minimize cancellation in dot(n, v)
+    mjtNum d1 = dot3(v1, v1), d2 = dot3(v2, v2), d3 = dot3(v3, v3);
+    const mjtNum* vmin = (d1 <= d2 && d1 <= d3) ? v1 : (d2 <= d3 ? v2 : v3);
+    scl3(res, n, dot3(n, vmin) / nn);
+    if (n_out) {
+      // diff32 x diff21 == -((v2 - v1) x (v3 - v1))
+      n_out[0] = -n[0];
+      n_out[1] = -n[1];
+      n_out[2] = -n[2];
+    }
+    return 0;
+  }
+  return projectOriginPlaneSlow(res, n_out, v1, v2, v3);
+}
+
+
+// res = origin projected onto plane defined by v1, v2, v3
+static inline int projectOriginPlane(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3],
+                                     const mjtNum v3[3]) {
+  return projectOriginPlaneCore(res, NULL, v1, v2, v3);
 }
 
 
@@ -705,8 +811,8 @@ static int S2D(mjtNum lambda[3], mjtNum p_out[3], const mjtNum s1[3], const mjtN
   int comp1 = 0, comp2 = 0, comp3 = 0;
 
   // project origin onto affine hull of the simplex (plane)
-  mjtNum p_o[3];
-  int proj_err = projectOriginPlane(p_o, s1, s2, s3);
+  mjtNum p_o[3], n[3];
+  int proj_err = projectOriginPlaneCore(p_o, n, s1, s2, s3);
 
   if (!proj_err) {
     // Below are the minors M_i4 of the matrix M given by
@@ -714,11 +820,9 @@ static int S2D(mjtNum lambda[3], mjtNum p_out[3], const mjtNum s1[3], const mjtN
     //  [ s1_y, s2_y, s3_y, s4_y ],
     //  [ s1_z, s2_z, s3_z, s4_z ],
     //  [ 1,    1,    1,    1    ]]
-    mjtNum d21[3] = {s2[0] - s1[0], s2[1] - s1[1], s2[2] - s1[2]};
-    mjtNum d31[3] = {s3[0] - s1[0], s3[1] - s1[1], s3[2] - s1[2]};
-    mjtNum M_14 = d21[1]*d31[2] - d21[2]*d31[1];
-    mjtNum M_24 = d21[0]*d31[2] - d21[2]*d31[0];
-    mjtNum M_34 = d21[0]*d31[1] - d21[1]*d31[0];
+    mjtNum M_14 = n[0];
+    mjtNum M_24 = -n[1];
+    mjtNum M_34 = n[2];
 
     // exclude the axis with the largest projection of the simplex using the computed minors
     mjtNum M_max = 0;
@@ -1240,6 +1344,10 @@ static void triAffineCoord(mjtNum lambda[3], const mjtNum v1[3], const mjtNum v2
 
   // compute affine coordinates
   mjtNum m_det = C31 + C32 + C33;
+  if (m_det == 0) {
+    lambda[0] = lambda[1] = lambda[2] = -1;
+    return;
+  }
   lambda[0] = C31 / m_det;
   lambda[1] = C32 / m_det;
   lambda[2] = C33 / m_det;
@@ -1530,6 +1638,8 @@ static inline mjtNum attachFace(Polytope* pt, int v1, int v2, int v3,
   // compute witness point v
   int ret = projectOriginPlane(face->v, pt->verts[v3].vert, pt->verts[v2].vert, pt->verts[v1].vert);
   if (ret) {
+    face->dist2 = 0;
+    face->index = -2;
     return 0;
   }
 
@@ -1623,9 +1733,102 @@ static int horizon(Polytope* pt, Face* face) {
 }
 
 
-// recover witness points from EPA polytope, return signed distance between witness points
-static mjtNum epaWitness(const Polytope* pt, const Face* face, mjtNum x1[3], mjtNum x2[3]) {
+// scan live faces for the positive ray exit along unit outward normal dir (Moller-Trumbore);
+// returns replacement face, updating lambda and dist when a hit within mjWITNESSTOL is found
+static Face* rayExitFace(const Polytope* pt, const Face* orig, const mjtNum dir[3],
+                         mjtNum lambda[3], mjtNum* dist) {
+  Face* best = NULL;
+  mjtNum best_lambda[3] = {0, 0, 0};
+  mjtNum best_min = -mjWITNESSTOL;
+  mjtNum best_t = 0;
+
+  // scan active map faces newest-first (coplanar ties), then remaining live faces newest-first;
+  // when nmap == 0 (e.g. aborted attachFace), map indices may be stale so scan all live faces
+  int nmap = pt->nmap;
+  for (int i=-nmap; i < pt->nfaces; i++) {
+    Face* fi = i < 0 ? pt->map[-1-i] : pt->faces + (pt->nfaces - 1 - i);
+    if (fi == orig || fi->index <= -2 || (i >= 0 && nmap > 0 && fi->index >= 0)) {
+      continue;
+    }
+    int fv[3] = EPA_VERT_EXPAND(fi->verts);
+    const mjtNum* u0 = pt->verts[fv[0]].vert;
+    const mjtNum* u1 = pt->verts[fv[1]].vert;
+    const mjtNum* u2 = pt->verts[fv[2]].vert;
+    mjtNum e1[3], e2[3], pvec[3], tvec[3], qvec[3];
+    sub3(e1, u1, u0);
+    sub3(e2, u2, u0);
+    cross3(pvec, dir, e2);
+    mjtNum det = dot3(e1, pvec);
+
+    // flip tvec with det so det > 0, keeping num_u, num_v, and num_t consistently signed
+    if (det < 0) {
+      det = -det;
+      copy3(tvec, u0);
+    } else if (det > 0) {
+      scl3(tvec, u0, -1);
+    } else {
+      continue;
+    }
+
+    // reject out-of-bounds barycentric numerators before dividing (2x slack guards rounding)
+    mjtNum tol = 2 * mjWITNESSTOL * det;
+    mjtNum num_u = dot3(tvec, pvec);
+    if (!(num_u >= -tol && num_u <= det + 2*tol)) {
+      continue;
+    }
+    cross3(qvec, tvec, e1);
+    mjtNum num_v = dot3(dir, qvec);
+    if (!(num_v >= -tol && num_u + num_v <= det + tol)) {
+      continue;
+    }
+
+    // allow t == 0 only when the origin lies on the original face plane; reject infinite det
+    mjtNum num_t = dot3(e2, qvec);
+    if (!(num_t > 0 || (num_t == 0 && orig->dist2 == 0)) || !isfinite(det)) {
+      continue;
+    }
+
+    // divide directly (avoid 1/det overflow on subnormal det) and reject non-finite hits
+    mjtNum t = num_t / det;
+    mjtNum lu = num_u / det;
+    mjtNum lv = num_v / det;
+    mjtNum lw = 1 - lu - lv;
+    mjtNum chk = t + lu + lv + lw;
+    if (!isfinite(chk)) {
+      continue;
+    }
+    mjtNum lmin = lw < lu ? lw : lu;
+    if (lv < lmin) lmin = lv;
+    if (lmin >= -mjWITNESSTOL && (!best || lmin > best_min)) {
+      best_min = lmin;
+      best = fi;
+      best_lambda[0] = lw;
+      best_lambda[1] = lu;
+      best_lambda[2] = lv;
+      best_t = t;
+      if (lmin >= 0) {
+        break;
+      }
+    }
+  }
+  if (best) {
+    copy3(lambda, best_lambda);
+
+    // deepen distance to the coplanar ray exit if the hit stays inside the face within rounding
+    if (best_min >= -mjMINEPATOL && best_t > -(*dist)) {
+      *dist = -best_t;
+    }
+  }
+  return best;
+}
+
+
+// recover witness points from EPA polytope; updates *face_out when the witness exits outside
+// along unit outward normal dir (if non-NULL), avoiding extrapolation outside convex hulls
+static mjtNum epaWitness(const Polytope* pt, Face** face_out, const mjtNum* dir, mjtNum dist,
+                         mjtNum x1[3], mjtNum x2[3]) {
   // compute affine coordinates for witness points on plane defined by face
+  Face* face = *face_out;
   mjtNum lambda[3];
   int verts[3] = EPA_VERT_EXPAND(face->verts);
   Vertex* v1 = pt->verts + verts[0];
@@ -1633,13 +1836,42 @@ static mjtNum epaWitness(const Polytope* pt, const Face* face, mjtNum x1[3], mjt
   Vertex* v3 = pt->verts + verts[2];
   triAffineCoord(lambda, v1->vert, v2->vert, v3->vert, face->v);
 
+  if (!(lambda[0] >= 0 && lambda[1] >= 0 && lambda[2] >= 0)) {
+    // scan live faces only when witness falls noticeably outside (skip minor rounding noise)
+    if (dir && !(lambda[0] >= -mjWITNESSTOL && lambda[1] >= -mjWITNESSTOL &&
+                 lambda[2] >= -mjWITNESSTOL)) {
+      Face* hit = rayExitFace(pt, face, dir, lambda, &dist);
+      if (hit) {
+        *face_out = hit;
+        int bv[3] = EPA_VERT_EXPAND(hit->verts);
+        v1 = pt->verts + bv[0];
+        v2 = pt->verts + bv[1];
+        v3 = pt->verts + bv[2];
+      }
+    }
+
+    // clamp any residual negative or NaN weights so witness points stay inside both convex hulls
+    if (!(lambda[0] >= 0 && lambda[1] >= 0 && lambda[2] >= 0)) {
+      mjtNum sum = 0;
+      for (int i=0; i < 3; i++) {
+        lambda[i] = lambda[i] > 0 ? lambda[i] : 0;
+        sum += lambda[i];
+      }
+      if (sum > 0 && isfinite(sum)) {
+        scl3(lambda, lambda, 1 / sum);
+      } else {
+        lambda[0] = lambda[1] = lambda[2] = (mjtNum)1/3;
+      }
+    }
+  }
+
   // witness point on geom 1
   lincomb(x1, lambda, 3, v1->vert1, v2->vert1, v3->vert1, NULL);
 
   // witness point on geom 2
   lincomb(x2, lambda, 3, v1->vert2, v2->vert2, v3->vert2, NULL);
 
-  return -mju_sqrt(face->dist2);
+  return dist;
 }
 
 
@@ -1685,7 +1917,8 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
     // compute support point w from the closest face's normal
     mjtNum vnorm = mju_sqrt(mju_abs(lower2));
     mjtNum lower = lower2 >= 0 ? vnorm : -vnorm;
-    int wi = epaSupport(pt, obj1, obj2, face->v, vnorm);
+    int wi = epaSupport(pt, obj1, obj2, face->v,
+                        (discrete && safeDirNorm(vnorm)) ? -1 : vnorm);
     const Vertex* w = pt->verts + wi;
     mjtNum upper_k = dot3(face->v, w->vert) / vnorm;  // upper bound for kth iteration
     if (upper_k < upper) {
@@ -1793,10 +2026,13 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
     status->epa_status = mjEPA_NOCONTACT;
   }
   if (face) {
-    status->dist[0] = epaWitness(pt, face, status->x1, status->x2);
-    if (status->dist[0] < 0) {
-      scl3(status->normal, face->v, -1 / status->dist[0]);
+    const mjtNum* dir_ptr = NULL;
+    mjtNum d = face->dist2 > 0 ? mju_sqrt(face->dist2) : 0;
+    if (d > 0) {
+      scl3(status->normal, face->v, 1 / d);
+      dir_ptr = status->normal;
     }
+    status->dist[0] = epaWitness(pt, &face, dir_ptr, -d, status->x1, status->x2);
     status->nx = 1;
     int verts[3] = EPA_VERT_EXPAND(face->verts);
     copySimplex(pt, obj1, obj2, verts, 3);
@@ -2108,11 +2344,11 @@ static inline int polygonClip(mjtNum* restrict x1, mjtNum* restrict x2, mjtNum* 
   if (nconmax < 5 && npolygon > 4) {
     int idx[4];
     hull4(idx, polygon, npolygon);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < nconmax; i++) {
       mjtNum d = witnessOnFace(x1 + 3*i, x2 + 3*i, polygon + 3*idx[i], face1, n, dir);
       if (dist) dist[i] = d;
     }
-    return 4;
+    return nconmax;
   }
 
   // no pruning needed (cap to max contacts)
@@ -2789,6 +3025,9 @@ static inline int geomEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const 
 int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjtNum* dist,
                      mjtNum* normal_out, int nconmax, int nmeshdegmax, int npolygonmax,
                      uint8_t* buffer) {
+  if (nconmax <= 0) {
+    return 0;
+  }
   if ((obj1->geom_type != mjGEOM_PLANE && obj1->nsupp < 1) ||
       (obj2->geom_type != mjGEOM_PLANE && obj2->nsupp < 1)) {
     return 1;
@@ -3050,6 +3289,8 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
 
 // return byte size for EPA polytope buffers; if pt and buffer are non-NULL, populate slice pointers
 static size_t epaBufferLayout(Polytope* pt, uint8_t* buffer, int iterations) {
+  // clip iterations to [0, mjEPA_MAXITER]
+  iterations = (iterations < 0) ? 0 : ((iterations > mjEPA_MAXITER) ? mjEPA_MAXITER : iterations);
   int maxfaces = 6 * iterations;
   int maxedges = 24 + (iterations > 35 ? iterations - 35 : 0);
   size_t off_verts = 0;
@@ -3105,8 +3346,20 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
   status->tolerance = config->tolerance;
   status->max_iterations = config->max_iterations;
   int maxcon = sizeof(status->dist) / sizeof(status->dist[0]);
-  status->max_contacts = config->max_contacts < maxcon ? config->max_contacts : maxcon;
+  status->max_contacts = config->max_contacts;
+  if (status->max_contacts < 0) status->max_contacts = 0;
+  if (status->max_contacts > maxcon) status->max_contacts = maxcon;
   status->dist_cutoff = config->dist_cutoff;
+
+  // no iterations: skip shrink and EPA passes so status->normal stays zeroed
+  if (config->max_iterations <= 0) {
+    status->separated = 0;
+    status->nx = 0;
+    status->dist[0] = mjMAX_LIMIT;
+    obj1->nsupp = 0;
+    obj2->nsupp = 0;
+    return mjMAX_LIMIT;
+  }
 
   // special handling for sphere, capsule, and margin (shrink to underlying geom)
   if (obj1->geom_type == mjGEOM_SPHERE || obj2->geom_type == mjGEOM_SPHERE ||
@@ -3159,7 +3412,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
               full_margin1, full_margin2, status->normal);
       if (status->dist[0] > status->dist_cutoff) {
         status->dist[0] = mjMAX_LIMIT;
-      } else if (config->max_contacts > 1 && status->dist[0] < 0
+      } else if (status->max_contacts > 1 && status->dist[0] < 0
                  && config->buffer && obj1->nsupp > 0) {
         status->nx = mjc_multicontact(obj1, obj2, status->x1, status->x2, status->dist,
                                       status->normal, status->max_contacts, config->nmeshdegmax,
@@ -3176,7 +3429,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
     }
 
     // contact not needed
-    if (!config->max_contacts) {
+    if (!status->max_contacts) {
       status->nx = 0;
       status->dist[0] = 0;
       return 0;
@@ -3190,7 +3443,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
   gjk(status, obj1, obj2);
 
   // penetration recovery for contacts not needed
-  if (!config->max_contacts) {
+  if (!status->max_contacts) {
     return status->dist[0];
   }
 
@@ -3227,7 +3480,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
       }
 
       // get multiple contacts if requested
-      if (config->max_contacts > 1 && face && status->dist[0] < 0) {
+      if (status->max_contacts > 1 && face && status->dist[0] < 0) {
         status->nx = mjc_multicontact(obj1, obj2, status->x1, status->x2, status->dist,
                                       status->normal, status->max_contacts, config->nmeshdegmax,
                                       config->npolygonmax, config->buffer);
@@ -3253,7 +3506,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
 // warm-started GJK distance query (no EPA), returns positive distance or 0 if penetrating
 mjtNum mjc_gjk(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum x1[3], mjtNum x2[3],
                mjtNum dist_cutoff, mjtNum tolerance, int max_iterations) {
-  mjCCDStatus status = {0};
+  mjCCDStatus status;
   mju_copy3(status.x1, x1);
   mju_copy3(status.x2, x2);
   status.dist_cutoff = dist_cutoff;

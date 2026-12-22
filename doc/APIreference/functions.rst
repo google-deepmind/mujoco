@@ -128,7 +128,7 @@ it:
   set if the new range would be inferred otherwise.
 - A stiffness or damping of a joint with :ref:`springdamper<body-joint-springdamper>`, and a control or activation
   range which was inherited with :ref:`inheritrange<actuator-position-inheritrange>`, are written in its place.
-- Elevation data of a height field which was read from a file is written in place of the file.
+- Elevation data of a height field which was read from a file or texture is written in place of it.
 - The relative pose of a :ref:`weld<equality-weld>` between bodies which is marked by a nonzero
   ``mjModel.eq_data[11]`` is written as computed, with a zero quaternion.
 
@@ -167,13 +167,12 @@ instances will be deleted; as in :ref:`mj_compile`, the compilation error can be
 
 .. mujoco-include:: mj_loadTexture
 
-Decode texture id to raw bytes, exactly what compilation would store in tex_data, with
-tex_nchannel channels; embedded textures are copied from the model. The buffer is allocated with
-mju_malloc and freed by the caller; colorspace receives the resolved colorspace (mjtColorSpace).
+Decode texture id to pixels (or raw bytes with width=height=0 for KTX), writing the allocated
+buffer size to nbytes; already-decoded embedded textures are copied from the model, while raw
+embedded and by-reference textures are decoded. The buffer is allocated with mju_malloc and freed
+by the caller; colorspace receives the resolved colorspace (mjtColorSpace). Return 0 on success.
 
-Return 0 on success.
-
-*Nullable:* ``width``, ``height``, ``colorspace``, ``error``
+*Nullable:* ``nbytes``, ``width``, ``height``, ``colorspace``, ``error``
 
 .. _mj_embedAssets:
 
@@ -398,6 +397,28 @@ Copy concatenated state components specified by ``sig`` from  ``state`` into ``d
 .. mujoco-include:: mj_copyState
 
 Copy state from src to dst.
+
+.. _mj_wake:
+
+`mj_wake <#mj_wake>`__
+~~~~~~~~~~~~~~~~~~~~~~
+
+.. mujoco-include:: mj_wake
+
+Wake sleeping trees associated with an object of :ref:`mjtObj` type ``type`` and index ``id`` on the next
+:ref:`position stage <piStages>` (using the ``-0.0`` velocity sentinel described in :ref:`siSleepWaking`), or reset
+their sleep countdown if already awake. Because waking takes effect on the next :ref:`mj_kinematics` call, this
+function is safe to call anywhere in the simulation loop, including inside :ref:`mjcb_control` or between
+:ref:`mj_step1` and :ref:`mj_step2`.
+
+Supported object types are ``mjOBJ_BODY``, ``mjOBJ_XBODY``, ``mjOBJ_JOINT``, ``mjOBJ_DOF``, ``mjOBJ_GEOM``,
+``mjOBJ_SITE``, ``mjOBJ_TENDON``, ``mjOBJ_ACTUATOR``, ``mjOBJ_EQUALITY``, ``mjOBJ_FLEX``, and ``mjOBJ_MODEL`` (which
+wakes all trees in the model and ignores ``id``). Static objects and tendons spanning more than two trees are no-ops.
+Fails with :ref:`mju_error` if ``type`` is unsupported or ``id`` is out of range.
+
+Returns the number of sleeping trees newly scheduled to wake (including other trees in the same sleeping island, counted
+once per island), or ``0`` if :ref:`sleep <option-flag-sleep>` is disabled or all associated trees are already awake or
+scheduled to wake.
 
 .. _mj_readCtrl:
 
@@ -3010,8 +3031,8 @@ Resize offscreen buffers.
 
 .. mujoco-include:: mjr_uploadTexture
 
-Upload texture to GPU, overwriting previous upload if any. A by-reference texture (tex_adr == -1)
-is decoded with mj_loadTexture.
+Upload texture to GPU, overwriting previous upload if any. By-reference (tex_adr == -1) and raw
+embedded (tex_width == tex_height == 0) textures are decoded with mj_loadTexture.
 
 .. _mjr_uploadMesh:
 
@@ -3362,6 +3383,15 @@ Initializes the mjrfAntialiasingOpts to default values.
 
 Initializes the mjrfAmbientOcclusionOpts to default values.
 
+.. _mjrf_defaultWireframeOpts:
+
+`mjrf_defaultWireframeOpts <#mjrf_defaultWireframeOpts>`__
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. mujoco-include:: mjrf_defaultWireframeOpts
+
+Initializes the mjrfWireframeOpts to default values.
+
 .. _mjrf_defaultRenderOpts:
 
 `mjrf_defaultRenderOpts <#mjrf_defaultRenderOpts>`__
@@ -3650,24 +3680,6 @@ Removes the renderable from the scene.
 .. mujoco-include:: mjrf_setSceneSkybox
 
 Sets the skybox (cube texture) for the scene.
-
-.. _mjrf_configureSceneFromModel:
-
-`mjrf_configureSceneFromModel <#mjrf_configureSceneFromModel>`__
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. mujoco-include:: mjrf_configureSceneFromModel
-
-Configures the scene based on the parameters in an mjModel.
-
-.. _mjrf_setSceneMsaa:
-
-`mjrf_setSceneMsaa <#mjrf_setSceneMsaa>`__
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. mujoco-include:: mjrf_setSceneMsaa
-
-Sets the number of multi-sample anti-aliasing samples; values <= 1 disable MSAA.
 
 .. _mjrf_defaultLightParams:
 
@@ -6903,10 +6915,10 @@ nothing is discarded.
 Merge the textures and meshes of the spec which would compile to the same asset: textures with the same resolved file
 or buffer and the same parameters, meshes with the same resolved file or arrays and the same parameters, names
 excluded. The first asset of each group keeps its name, every reference to the others (materials, lights, geoms, sites,
-default classes, sensors, tuples) is rewritten to it, and the others are deleted as by :ref:`mjs_delete`, so pointers
-to them are no longer valid. An unnamed asset is left alone, as is a mesh with a plugin. Nothing is read from disk: a
-model which attaches the same sub-model several times is merged without its asset files. Returns the number of assets
-merged, 0 if the spec is unchanged, or -1 on error, in which case nothing is merged.
+height fields, default classes, sensors, tuples) is rewritten to it, and the others are deleted as by
+:ref:`mjs_delete`, so pointers to them are no longer valid. An unnamed asset is left alone, as is a mesh with a plugin.
+Nothing is read from disk: a model which attaches the same sub-model several times is merged without its asset files.
+Returns the number of assets merged, 0 if the spec is unchanged, or -1 on error, in which case nothing is merged.
 
 .. _mjs_adoptInertial:
 

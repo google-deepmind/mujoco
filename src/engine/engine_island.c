@@ -586,19 +586,22 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
     }
   }
 
-  // multi-tree metric couplings only merge distinct dynamic trees; nothing to union for <= 1 tree
-  if (m->ntree < 2) {
+  // multi-tree metric couplings only merge distinct awake dynamic trees; none activate singletons
+  if (m->ntree < 2 || (mjENABLED(mjENBL_SLEEP) && d->ntree_awake < 2)) {
     return NULL;
   }
 
   // flexes with metric terms couple all their vertices (nodes for interpolated flexes) without
   // any constraint row representing the coupling: union the trees of every such flex
   // (star around the first dynamic tree). This keeps the partition valid when the implicit
-  // effective metric (integrator=discrete) carries the coupling inside the constraint solve. Awake
-  // trees only: sleeping trees must stay out of islands (mj_sleep invariant, matching the
-  // constraint filter); waking a flex as a unit remains the wake machinery's job.
+  // effective metric (integrator=discrete) carries the coupling inside the constraint solve.
+  // 0D viscous flexes only couple implicitly under metric integrators; under explicit/implicitfast
+  // integrators their viscosity is purely explicit so keeping particles in separate contact islands
+  // avoids merging an entire particle bed into one island. Awake trees only: sleeping trees must
+  // stay out of islands (mj_sleep invariant, matching the constraint filter); waking a flex as a
+  // unit remains the wake machinery's job.
   for (int f=0; f < m->nflex; f++) {
-    if (!mj_effFlexPossible(m, f)) {
+    if (!mj_effFlexStiffPossible(m, f) && !(mj_isMetric(m) && mj_effFlexViscPossible(m, f))) {
       continue;
     }
 
@@ -681,9 +684,10 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
 void mj_island(const mjModel* m, mjData* d) {
   int nv = m->nv, nefc = d->nefc, ntree = m->ntree;
 
-  // no constraints (and no sleeping metric-coupled flexes) or islands disabled: quick return
-  if (mjDISABLED(mjDSBL_ISLAND) ||
-      (!nefc && !(mjENABLED(mjENBL_SLEEP) && mj_isMetric(m) && mj_effFlexAny(m)))) {
+  // no constraints (and no >= 2 awake trees for metric-coupled flexes) or islands disabled
+  int sleep_flex = mjENABLED(mjENBL_SLEEP) && d->ntree_awake > 1 &&
+                   mj_isMetric(m) && mj_effFlexAny(m);
+  if (mjDISABLED(mjDSBL_ISLAND) || (!nefc && !sleep_flex)) {
     d->nisland = d->nidof = 0;
     return;
   }

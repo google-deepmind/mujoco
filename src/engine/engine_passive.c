@@ -14,6 +14,7 @@
 
 #include "engine/engine_passive.h"
 
+#include <limits.h>
 #include <stddef.h>
 
 #include <mujoco/mjdata.h>
@@ -764,6 +765,519 @@ static void mj_flexPassiveStretch(const mjModel* m, mjData* d, int f,
 }
 
 
+// 3D Cubic Spline SPH kernel W_tilde(q) (unnormalized by 8 / (pi * h^3))
+static inline mjtNum sphCubicW(mjtNum q) {
+  if (q <= (mjtNum)0.5) {
+    return 6 * (q * q * q - q * q) + 1;
+  }
+  mjtNum u = 1 - q;
+  return 2 * u * u * u;
+}
+
+
+// 3D Cubic Spline SPH negative radial derivative G_tilde(q) (unnormalized by 48 / (pi * h^4))
+static inline mjtNum sphCubicNegDW(mjtNum q) {
+  if (q <= (mjtNum)0.5) {
+    return q * (2 - 3 * q);
+  }
+  mjtNum u = 1 - q;
+  return u * u;
+}
+
+
+// context for SPH density accumulation over spatial hash pairs
+typedef struct {
+  const mjtNum* mass;
+  const int* weld;
+  const int* chain_len;
+  mjtNum inv_h;
+  mjtNum h2;
+  mjtNum* rho;
+  int has_pair;
+  size_t upper_len;
+} flexViscDensityCtx;
+
+
+static void flexViscDensityCb(int i, int j, mjtNum r2, void* ctx) {
+  flexViscDensityCtx* c = (flexViscDensityCtx*)ctx;
+  if (r2 >= c->h2) {
+    return;
+  }
+  mjtNum w = sphCubicW(mju_sqrt(r2) * c->inv_h);
+  c->rho[i] += c->mass[j] * w;
+  c->rho[j] += c->mass[i] * w;
+  c->has_pair = 1;
+  if (c->chain_len && c->weld[i] != c->weld[j] && r2 > mjMINVAL) {
+    int pnnz = c->chain_len[i] + c->chain_len[j];
+    if (pnnz > 0) {
+      c->upper_len += (size_t)(1 + pnnz);
+    }
+  }
+}
+
+
+// compute sorted sparse DOF row r^T = n^T * (J(p1, b1) - J(p2, b2)); returns nnz
+static int flexViscPairRow(const mjModel* m, const mjData* d,
+                           int w1, const mjtNum p1[3],
+                           int w2, const mjtNum p2[3],
+                           const mjtNum n[3], int* colind, mjtNum* val) {
+  int dn1 = m->body_dofnum[w1];
+  int dn2 = m->body_dofnum[w2];
+  if (!dn1 && !dn2) {
+    return 0;
+  }
+
+  // fast path: both dynamic bodies are standalone simple translational sliders
+  if ((!dn1 || m->body_simple[w1] == 2) && (!dn2 || m->body_simple[w2] == 2)) {
+    int da1 = m->body_dofadr[w1];
+    int da2 = m->body_dofadr[w2];
+    int nnz = 0;
+    if (dn1 && dn2) {
+      int first_da, first_dn, second_da, second_dn;
+      mjtNum first_sgn, second_sgn;
+      if (da1 < da2) {
+        first_da = da1; first_dn = dn1; first_sgn = 1;
+        second_da = da2; second_dn = dn2; second_sgn = -1;
+      } else {
+        first_da = da2; first_dn = dn2; first_sgn = -1;
+        second_da = da1; second_dn = dn1; second_sgn = 1;
+      }
+      for (int k = 0; k < first_dn; k++) {
+        mjtNum v = first_sgn * mju_dot3(d->cdof + 6*(first_da + k) + 3, n);
+        if (v) {
+          colind[nnz] = first_da + k;
+          val[nnz++] = v;
+        }
+      }
+      for (int k = 0; k < second_dn; k++) {
+        mjtNum v = second_sgn * mju_dot3(d->cdof + 6*(second_da + k) + 3, n);
+        if (v) {
+          colind[nnz] = second_da + k;
+          val[nnz++] = v;
+        }
+      }
+      return nnz;
+    }
+    int da = dn1 ? da1 : da2;
+    int dn = dn1 ? dn1 : dn2;
+    mjtNum sgn = dn1 ? (mjtNum)1 : (mjtNum)-1;
+    for (int k = 0; k < dn; k++) {
+      mjtNum v = sgn * mju_dot3(d->cdof + 6*(da + k) + 3, n);
+      if (v) {
+        colind[nnz] = da + k;
+        val[nnz++] = v;
+      }
+    }
+    return nnz;
+  }
+
+  // general articulated path: merge ancestor DOF chains in descending order, then reverse
+  mjtNum off1[3], off2[3];
+  int d1 = -1, d2 = -1;
+  if (dn1) {
+    mju_sub3(off1, p1, d->subtree_com + 3*m->body_rootid[w1]);
+    d1 = m->body_dofadr[w1] + dn1 - 1;
+  }
+  if (dn2) {
+    mju_sub3(off2, p2, d->subtree_com + 3*m->body_rootid[w2]);
+    d2 = m->body_dofadr[w2] + dn2 - 1;
+  }
+
+  int nnz = 0;
+  while (d1 >= 0 || d2 >= 0) {
+    if (d1 > d2) {
+      mjtNum col[3];
+      mji_cross(col, d->cdof + 6*d1, off1);
+      mju_addTo3(col, d->cdof + 6*d1 + 3);
+      mjtNum v = mju_dot3(col, n);
+      if (v) {
+        colind[nnz] = d1;
+        val[nnz++] = v;
+      }
+      d1 = m->dof_parentid[d1];
+    } else if (d2 > d1) {
+      mjtNum col[3];
+      mji_cross(col, d->cdof + 6*d2, off2);
+      mju_addTo3(col, d->cdof + 6*d2 + 3);
+      mjtNum v = -mju_dot3(col, n);
+      if (v) {
+        colind[nnz] = d2;
+        val[nnz++] = v;
+      }
+      d2 = m->dof_parentid[d2];
+    } else {
+      mjtNum col1[3], col2[3];
+      mji_cross(col1, d->cdof + 6*d1, off1);
+      mju_addTo3(col1, d->cdof + 6*d1 + 3);
+      mji_cross(col2, d->cdof + 6*d2, off2);
+      mju_addTo3(col2, d->cdof + 6*d2 + 3);
+      mjtNum v = mju_dot3(col1, n) - mju_dot3(col2, n);
+      if (v) {
+        colind[nnz] = d1;
+        val[nnz++] = v;
+      }
+      d1 = m->dof_parentid[d1];
+      d2 = m->dof_parentid[d2];
+    }
+  }
+
+  for (int lo = 0, hi = nnz - 1; lo < hi; lo++, hi--) {
+    int ti = colind[lo];
+    colind[lo] = colind[hi];
+    colind[hi] = ti;
+    mjtNum tv = val[lo];
+    val[lo] = val[hi];
+    val[hi] = tv;
+  }
+  return nnz;
+}
+
+
+// context for packing SPH viscosity rank-1 metric rows into efm_visc_ind / efm_visc_val
+typedef struct {
+  const mjModel* m;
+  const mjData* d;
+  const mjtNum* pos;
+  const int* weld;
+  const mjtNum* vol;
+  mjtNum h2;
+  mjtNum inv_h;
+  mjtNum prefactor;
+  int* out_ind;
+  mjtNum* out_val;
+  size_t adr;
+} flexViscMetricCtx;
+
+
+static void flexViscMetricCb(int i, int j, mjtNum r2, void* ctx) {
+  flexViscMetricCtx* c = (flexViscMetricCtx*)ctx;
+  if (c->weld[i] == c->weld[j] || r2 >= c->h2 || r2 <= mjMINVAL) {
+    return;
+  }
+  mjtNum r = mju_sqrt(r2);
+  mjtNum q = r * c->inv_h;
+  mjtNum g = q * sphCubicNegDW(q) / (q * q + (mjtNum)0.01);
+  mjtNum coeff = c->prefactor * c->vol[i] * c->vol[j] * g;
+  if (coeff <= 0) {
+    return;
+  }
+  const mjtNum* p1 = c->pos + 3 * i;
+  const mjtNum* p2 = c->pos + 3 * j;
+  mjtNum inv_r = 1 / r;
+  mjtNum n[3] = {(p1[0] - p2[0]) * inv_r, (p1[1] - p2[1]) * inv_r, (p1[2] - p2[2]) * inv_r};
+  int nnz = flexViscPairRow(c->m, c->d, c->weld[i], p1, c->weld[j], p2, n,
+                            c->out_ind + c->adr + 1, c->out_val + c->adr + 1);
+  if (!nnz) {
+    return;
+  }
+  c->out_ind[c->adr] = nnz;
+  c->out_val[c->adr] = coeff;
+  c->adr += (size_t)(1 + nnz);
+}
+
+
+// prepared per-flex SPH viscosity state (stack-allocated arrays owned by caller's mj_markStack)
+typedef struct {
+  mjtNum h;
+  mjtNum prefactor;
+  const mjtNum* xpos;
+  mjSpatialHash hash;
+  int* weld;
+  mjtNum* vol;
+  mjtNum* inv_mass;
+} flexViscState;
+
+
+// build spatial hash, gather per-particle weld/mass (plus optional inv_mass or chain_len), and
+// run Pass 1 SPH density accumulation; returns 1 if active pairs exist, 0 otherwise
+static int flexViscPrep(const mjModel* m, mjData* d, int f, int need_inv_mass,
+                        flexViscState* st, size_t* upper_len) {
+  int nvert = m->flex_vertnum[f];
+  mjtNum mu = m->flex_viscosity[f];
+  mjtNum h = mjSPH_SUPPORT_RATIO * m->flex_radius[f];
+  if (nvert < 2 || mu <= 0 || h <= mjMINVAL) {
+    return 0;
+  }
+
+  int vadr = m->flex_vertadr[f];
+  const mjtNum* xpos = d->flexvert_xpos + 3 * vadr;
+  const int* bodyid = m->flex_vertbodyid + vadr;
+
+  mjSpatialHash hash;
+  mj_spatialHashBuild(d, &hash, xpos, nvert, h);
+  if (!hash.nbuckets || hash.cell_start[hash.nbuckets] < 2) {
+    return 0;
+  }
+
+  mjtNum* mass = mjSTACKALLOC(d, nvert, mjtNum);
+  mjtNum* inv_mass = need_inv_mass ? mjSTACKALLOC(d, nvert, mjtNum) : NULL;
+  int* weld = mjSTACKALLOC(d, nvert, int);
+  int* chain_len = upper_len ? mjSTACKALLOC(d, nvert, int) : NULL;
+
+  mjtNum mass_sum = 0;
+  int dyn_count = 0;
+  for (int i = 0; i < nvert; i++) {
+    int w = m->body_weldid[bodyid[i]];
+    weld[i] = w;
+    int dn = m->body_dofnum[w];
+    if (dn > 0 && m->body_mass[w] > mjMINVAL) {
+      mjtNum bm = m->body_mass[w];
+      mass[i] = bm;
+      if (inv_mass) {
+        inv_mass[i] = 1 / bm;
+      }
+      mass_sum += bm;
+      dyn_count++;
+    } else {
+      mass[i] = 0;
+      if (inv_mass) {
+        inv_mass[i] = 0;
+      }
+    }
+    if (chain_len) {
+      if (!dn) {
+        chain_len[i] = 0;
+      } else if (m->body_simple[w] == 2) {
+        chain_len[i] = dn;
+      } else {
+        int len = 0;
+        for (int k = m->body_dofadr[w] + dn - 1; k >= 0; k = m->dof_parentid[k]) {
+          len++;
+        }
+        chain_len[i] = len;
+      }
+    }
+  }
+  if (!dyn_count) {
+    return 0;
+  }
+  mjtNum m_avg = mass_sum / dyn_count;
+  for (int i = 0; i < nvert; i++) {
+    if (mass[i] <= 0) {
+      mass[i] = m_avg;
+    }
+  }
+
+  // Pass 1: initialize dimensionless SPH density with self-term W_tilde(0) = 1 and accumulate pairs
+  mjtNum* rho = mjSTACKALLOC(d, nvert, mjtNum);
+  for (int i = 0; i < nvert; i++) {
+    rho[i] = mass[i];
+  }
+  flexViscDensityCtx dctx = {mass, weld, chain_len, 1 / h, h * h, rho, 0, 0};
+  mj_spatialHashPairs(&hash, h, flexViscDensityCb, &dctx);
+  if (!dctx.has_pair || (upper_len && !dctx.upper_len)) {
+    return 0;
+  }
+
+  // dimensionless volume weight vol[i] = mass[i] / rho[i] (rho[i] >= mass[i] > 0)
+  mjtNum* vol = rho;
+  for (int i = 0; i < nvert; i++) {
+    vol[i] = mass[i] / rho[i];
+  }
+
+  // exact 3D Monaghan (2005) prefactor after cancelling sigma_3 = 8/(pi*h^3):
+  //   10 * mu * (48 / (pi * h^5)) * (pi * h^3 / 8)^2 = 7.5 * pi * mu * h
+  st->h = h;
+  st->prefactor = (mjtNum)7.5 * (mjtNum)mjPI * mu * h;
+  st->xpos = xpos;
+  st->hash = hash;
+  st->weld = weld;
+  st->vol = vol;
+  st->inv_mass = inv_mass;
+  if (upper_len) {
+    *upper_len = dctx.upper_len;
+  }
+  return 1;
+}
+
+
+// build packed 0D SPH viscosity rank-1 metric rows (d->efm_visc_ind / efm_visc_val) on the arena
+void mj_effBuildFlexVisc(const mjModel* m, mjData* d) {
+  d->nefmvisc = 0;
+  d->efm_visc_ind = NULL;
+  d->efm_visc_val = NULL;
+
+  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
+  int nvisc_flex = 0;
+  for (int f = 0; f < m->nflex; f++) {
+    if (mj_effFlexViscPossible(m, f) && m->flex_vertnum[f] >= 2 &&
+        mjSPH_SUPPORT_RATIO * m->flex_radius[f] > mjMINVAL &&
+        (!sleep_filter || mj_sleepState(m, d, mjOBJ_FLEX, f) == mjS_AWAKE)) {
+      nvisc_flex++;
+    }
+  }
+  if (!nvisc_flex) {
+    return;
+  }
+
+  mj_markStack(d);
+  flexViscState* states = mjSTACKALLOC(d, nvisc_flex, flexViscState);
+  int kflex = 0;
+  size_t total_upper = 0;
+
+  // Pass 1: prepare each active viscous flex and sum packed-row upper bounds
+  for (int f = 0; f < m->nflex; f++) {
+    if (!mj_effFlexViscPossible(m, f) ||
+        (sleep_filter && mj_sleepState(m, d, mjOBJ_FLEX, f) != mjS_AWAKE)) {
+      continue;
+    }
+    size_t ulen = 0;
+    if (!flexViscPrep(m, d, f, /*need_inv_mass=*/0, states + kflex, &ulen)) {
+      continue;
+    }
+    if (total_upper > (size_t)INT_MAX - ulen) {
+      mjERROR("0D SPH viscosity metric overflow");
+    }
+    total_upper += ulen;
+    kflex++;
+  }
+
+  // Pass 2: allocate once on the arena and fill all active viscous flexes directly
+  if (total_upper > 0) {
+    int* ind = (int*)mj_arenaAllocByte(d, sizeof(int) * total_upper, _Alignof(int));
+    mjtNum* val = (mjtNum*)mj_arenaAllocByte(d, sizeof(mjtNum) * total_upper, _Alignof(mjtNum));
+    if (!ind || !val) {
+      mjERROR("arena overflow in implicit effective metric");
+    }
+    size_t adr = 0;
+    for (int k = 0; k < kflex; k++) {
+      const flexViscState* st = states + k;
+      flexViscMetricCtx mctx = {
+        m, d, st->xpos, st->weld, st->vol, st->h * st->h, 1 / st->h, st->prefactor, ind, val, adr
+      };
+      mj_spatialHashPairs(&st->hash, st->h, flexViscMetricCb, &mctx);
+      adr = mctx.adr;
+    }
+    if (adr > 0) {
+      d->efm_visc_ind = ind;
+      d->efm_visc_val = val;
+      d->nefmvisc = (int)adr;
+    }
+  }
+
+  mj_freeStack(d);
+}
+
+
+// context for SPH pairwise viscosity force accumulation over spatial hash pairs
+typedef struct {
+  const mjtNum* pos;
+  const mjtNum* vel;
+  const int* weld;
+  const mjtNum* vol;
+  const mjtNum* stab;
+  mjtNum h2;
+  mjtNum inv_h;
+  mjtNum prefactor;
+  int clipped;
+  mjtNum* c_sum;
+  mjtNum* frc;
+} flexViscForceCtx;
+
+
+// Pass 2/3 callback: accumulate central SPH viscous forces (and row sums when !clipped)
+static void flexViscForceCb(int i, int j, mjtNum r2, void* ctx) {
+  flexViscForceCtx* c = (flexViscForceCtx*)ctx;
+  if (c->weld[i] == c->weld[j] || r2 >= c->h2 || r2 <= mjMINVAL) {
+    return;
+  }
+  mjtNum q = mju_sqrt(r2) * c->inv_h;
+  mjtNum g = q * sphCubicNegDW(q) / (q * q + (mjtNum)0.01);
+  mjtNum coeff = c->prefactor * c->vol[i] * c->vol[j] * g;
+  if (!c->clipped) {
+    c->c_sum[i] += coeff;
+    c->c_sum[j] += coeff;
+  } else {
+    mjtNum smax = c->stab[i] > c->stab[j] ? c->stab[i] : c->stab[j];
+    if (smax > 1) {
+      coeff /= smax;
+    }
+  }
+  const mjtNum* p1 = c->pos + 3 * i;
+  const mjtNum* p2 = c->pos + 3 * j;
+  const mjtNum* v1 = c->vel + 3 * i;
+  const mjtNum* v2 = c->vel + 3 * j;
+  mjtNum dx0 = p1[0] - p2[0], dx1 = p1[1] - p2[1], dx2 = p1[2] - p2[2];
+  mjtNum dv0 = v1[0] - v2[0], dv1 = v1[1] - v2[1], dv2 = v1[2] - v2[2];
+  mjtNum scl = -coeff * (dv0*dx0 + dv1*dx1 + dv2*dx2) / r2;
+  mjtNum fx = scl * dx0, fy = scl * dx1, fz = scl * dx2;
+  c->frc[3*i + 0] += fx;
+  c->frc[3*i + 1] += fy;
+  c->frc[3*i + 2] += fz;
+  c->frc[3*j + 0] -= fx;
+  c->frc[3*j + 1] -= fy;
+  c->frc[3*j + 2] -= fz;
+}
+
+
+// meshless SPH viscosity forces for 0D particle flexes (Monaghan 2005 central Laplacian;
+// applies symmetric Gershgorin explicit stability guard when clip != 0)
+static void flexPassiveViscosity(const mjModel* m, mjData* d, int f, int clip) {
+  int nvert = m->flex_vertnum[f];
+  mjtNum mu = m->flex_viscosity[f];
+  mjtNum h = mjSPH_SUPPORT_RATIO * m->flex_radius[f];
+  if (nvert < 2 || mu <= 0 || h <= mjMINVAL) {
+    return;
+  }
+
+  mj_markStack(d);
+
+  // gather world particle velocities; early exit if all particles are at rest
+  mjtNum* vvel = mjSTACKALLOC(d, (size_t)3 * nvert, mjtNum);
+  mj_flexGather(m, d, f, vvel, d->qvel);
+  if (mju_isZero(vvel, 3 * nvert)) {
+    mj_freeStack(d);
+    return;
+  }
+
+  flexViscState st;
+  if (!flexViscPrep(m, d, f, /*need_inv_mass=*/1, &st, NULL)) {
+    mj_freeStack(d);
+    return;
+  }
+
+  mjtNum* c_sum = mjSTACKALLOC(d, nvert, mjtNum);
+  mjtNum* frc = mjSTACKALLOC(d, (size_t)3 * nvert, mjtNum);
+  mju_zero(c_sum, nvert);
+  mju_zero(frc, 3 * nvert);
+
+  const mjtNum two_dt = m->opt.timestep > 0 ? 2 * m->opt.timestep : 0;
+
+  // Pass 2: accumulate raw viscous forces and per-particle damping sums simultaneously
+  flexViscForceCtx fctx = {
+    st.xpos, vvel, st.weld, st.vol, NULL, st.h * st.h, 1 / st.h, st.prefactor,
+    /*clipped=*/0, c_sum, frc
+  };
+  mj_spatialHashPairs(&st.hash, st.h, flexViscForceCb, &fctx);
+
+  // symmetric Gershgorin explicit stability bound: s_i = 2 * dt * sum_j c_ij / m_i
+  if (clip && two_dt > 0) {
+    mjtNum* stab = c_sum;
+    int any_clipped = 0;
+    for (int i = 0; i < nvert; i++) {
+      mjtNum s = two_dt * c_sum[i] * st.inv_mass[i];
+      stab[i] = s;
+      if (s > 1) {
+        any_clipped = 1;
+      }
+    }
+
+    // Conditional Pass 3: only if max_i s_i > 1, re-accumulate forces scaled by 1 / max(1, s_i, s_j)
+    if (any_clipped) {
+      mju_zero(frc, 3 * nvert);
+      fctx.clipped = 1;
+      fctx.stab = stab;
+      fctx.c_sum = NULL;
+      mj_spatialHashPairs(&st.hash, st.h, flexViscForceCb, &fctx);
+    }
+  }
+
+  mj_flexScatter(m, d, f, d->qfrc_damper, frc, 1);
+
+  mj_freeStack(d);
+}
+
+
 // spring and damper forces
 static void mj_springdamper(const mjModel* m, mjData* d) {
   int nv = m->nv, ntendon = m->ntendon;
@@ -860,6 +1374,13 @@ static void mj_springdamper(const mjModel* m, mjData* d) {
       continue;
     }
 
+    if (m->flex_dim[f] == 0) {
+      if (enbl_damper && m->flex_viscosity[f] > 0 && !(d->efm_active && mj_effCouplings(m))) {
+        flexPassiveViscosity(m, d, f, /*clip=*/!mj_isMetric(m));
+      }
+      continue;
+    }
+
     if (m->flex_dim[f] == 1) {
       // rod bending forces
       mj_flexPassiveBend1D(m, d, f, enbl_spring, enbl_damper);
@@ -873,6 +1394,27 @@ static void mj_springdamper(const mjModel* m, mjData* d) {
       // standard flex or shrink-wrapped shell cage (flex_interp < 0): bend + stretch
       mj_flexPassiveBend(m, d, f, enbl_spring, enbl_damper);
       mj_flexPassiveStretch(m, d, f, enbl_spring, enbl_damper);
+    }
+  }
+
+  // 0D SPH viscosity under discrete metric: apply unclipped -D * qvel from prebuilt efm_visc rows
+  if (enbl_damper && d->efm_active && d->nefmvisc > 0 && mj_effCouplings(m)) {
+    const int* ind = d->efm_visc_ind;
+    const mjtNum* val = d->efm_visc_val;
+    for (int adr = 0; adr < d->nefmvisc; ) {
+      int nnz = ind[adr];
+      mjtNum c = val[adr];
+      const int* ci = ind + adr + 1;
+      const mjtNum* rv = val + adr + 1;
+      adr += 1 + nnz;
+      mjtNum dot = 0;
+      for (int k = 0; k < nnz; k++) {
+        dot += rv[k] * d->qvel[ci[k]];
+      }
+      mjtNum scl = -c * dot;
+      for (int k = 0; k < nnz; k++) {
+        d->qfrc_damper[ci[k]] += scl * rv[k];
+      }
     }
   }
 

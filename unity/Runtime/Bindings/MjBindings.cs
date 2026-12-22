@@ -125,7 +125,7 @@ public const int mjSC_IN = 1;
 public const int mjSC_OUT = 2;
 public const int mjSC_INOUT = 3;
 public const bool THIRD_PARTY_MUJOCO_MUJOCO_H_ = true;
-public const int mjVERSION_HEADER = 4002000;
+public const int mjVERSION_HEADER = 4002001;
 
 
 // ------------------------------------Enums------------------------------------
@@ -620,12 +620,25 @@ public enum mjtBuiltin : int{
   mjBUILTIN_GRADIENT = 1,
   mjBUILTIN_CHECKER = 2,
   mjBUILTIN_FLAT = 3,
+  mjBUILTIN_PERLIN = 4,
+  mjBUILTIN_WAVES = 5,
+  mjBUILTIN_PYRAMID = 6,
+  mjBUILTIN_RAMP = 7,
+  mjBUILTIN_DOME = 8,
+  mjBUILTIN_VORONOI = 9,
+  mjBUILTIN_VORONOI_EDGE = 10,
+  mjBUILTIN_VORONOI_CELL = 11,
+  mjBUILTIN_DUNES = 12,
+  mjBUILTIN_BRICK = 13,
+  mjBUILTIN_CRATERS = 14,
+  mjBUILTIN_UNIFORM = 15,
 }
 public enum mjtMark : int{
   mjMARK_NONE = 0,
   mjMARK_EDGE = 1,
   mjMARK_CROSS = 2,
   mjMARK_RANDOM = 3,
+  mjMARK_CONTOUR = 4,
 }
 public enum mjtLimited : int{
   mjLIMITED_FALSE = 0,
@@ -645,6 +658,7 @@ public enum mjtEmbed : int{
   mjEMBED_FALSE = 0,
   mjEMBED_TRUE = 1,
   mjEMBED_AUTO = 2,
+  mjEMBED_RAW = 3,
 }
 public enum mjtInertiaFromGeom : int{
   mjINERTIAFROMGEOM_FALSE = 0,
@@ -783,7 +797,7 @@ public enum mjtVisFlag : int{
   mjVIS_FLEXSKIN = 27,
   mjVIS_BODYBVH = 28,
   mjVIS_MESHBVH = 29,
-  mjVIS_SDFITER = 30,
+  mjVIS_SDF = 30,
   mjNVISFLAG = 31,
 }
 public enum mjtRndFlag : int{
@@ -799,7 +813,8 @@ public enum mjtRndFlag : int{
   mjRND_IDCOLOR = 9,
   mjRND_CULL_FACE = 10,
   mjRND_POST_PROCESSING = 11,
-  mjNRNDFLAG = 12,
+  mjRND_WIREFRAME_OVERLAY = 12,
+  mjNRNDFLAG = 13,
 }
 public enum mjtStereo : int{
   mjSTEREO_NONE = 0,
@@ -1445,6 +1460,7 @@ public unsafe struct mjModel_ {
   public double* flex_bending;
   public int* efmC_perm;
   public double* flex_damping;
+  public double* flex_viscosity;
   public double* flex_yield;
   public double* flex_edgestiffness;
   public double* flex_edgedamping;
@@ -1532,6 +1548,7 @@ public unsafe struct mjModel_ {
   public int* tex_width;
   public int* tex_nchannel;
   public UInt64* tex_adr;
+  public UInt64* tex_datanum;
   public byte* tex_data;
   public int* tex_pathadr;
   public int* tex_contenttypeadr;
@@ -5832,6 +5849,7 @@ public unsafe struct mjData_ {
   public int nefmK;
   public int nefmcon;
   public int nefmconK;
+  public int nefmvisc;
   public int nefmT;
   public int nefmA;
   public int nefmdof;
@@ -6027,6 +6045,8 @@ public unsafe struct mjData_ {
   public int* efm_con_ind;
   public double* efm_con_val;
   public double* efm_conK;
+  public int* efm_visc_ind;
+  public double* efm_visc_val;
   public double* efm_L;
   public double* efc_b;
   public double* iefc_aref;
@@ -6186,6 +6206,9 @@ public unsafe struct mjvOption_ {
   public int bvh_depth;
   public int flex_layer;
   public fixed float offset[3];
+  public int sdf_axis;
+  public float sdf_position;
+  public float sdf_opacity;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -6325,7 +6348,7 @@ public unsafe struct mjvScene_ {
   public fixed float rotate[4];
   public float scale;
   public int stereo;
-  public fixed byte flags[12];
+  public fixed byte flags[13];
   public int framewidth;
   public fixed float framergb[3];
   public int status;
@@ -6893,7 +6916,7 @@ public static unsafe extern mjModel_* mj_loadXML([MarshalAs(UnmanagedType.LPStr)
 public static unsafe extern UInt64 mj_encode(void* s, mjModel_* m, [MarshalAs(UnmanagedType.LPStr)]string filename, [MarshalAs(UnmanagedType.LPStr)]string content_type, void* vfs, StringBuilder error, int error_sz);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
-public static unsafe extern int mj_loadTexture(mjModel_* m, int id, byte** data, int* width, int* height, int* colorspace, StringBuilder error, int error_sz);
+public static unsafe extern int mj_loadTexture(mjModel_* m, int id, byte** data, UInt64* nbytes, int* width, int* height, int* colorspace, StringBuilder error, int error_sz);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern mjModel_* mj_embedAssets(mjModel_* m, StringBuilder error, int error_sz);
@@ -7179,6 +7202,9 @@ public static unsafe extern void mj_setState(mjModel_* m, mjData_* d, double* st
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern void mj_copyState(mjModel_* m, mjData_* src, mjData_* dst, int sig);
+
+[DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
+public static unsafe extern int mj_wake(mjModel_* m, mjData_* d, int type, int id);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern double* mj_readCtrl(mjModel_* m, mjData_* d, int id, double time, double* result, int interp);

@@ -41,13 +41,11 @@
 #include <vector>
 
 #include <imgui.h>
-#include <imgui_internal.h>
 #include <implot.h>
 #include "webp/encode.h"
 #include "webp/types.h"
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
-#include "render/filament/core/imgui_editor.h"
 #include "render/filament/support/imgui_bridge.h"
 #include "render/filament/support/renderer.h"
 #include "studio/hal/graphics_mode.h"
@@ -63,6 +61,7 @@
 #include "studio/ux/gui_helpers.h"
 #include "studio/ux/gui_spec.h"
 #include "studio/ux/imgui_widgets.h"
+#include "studio/ux/ini_settings.h"
 #include "studio/ux/interaction.h"
 #include "studio/ux/picture_gui.h"
 #include "studio/ux/plugin.h"
@@ -150,18 +149,21 @@ static void SaveToWebp(int width, int height, const std::byte* data, const std::
   WebPFree(webp);
 }
 
-static constexpr const char* ICON_RELOAD_MODEL = ICON_FA_REFRESH;
-static constexpr const char* ICON_RESET_MODEL = ICON_FA_UNDO;
 static constexpr const char* ICON_UNDO_SPEC = ICON_FA_UNDO;
 static constexpr const char* ICON_REDO_SPEC = ICON_FA_REPEAT;
 
 App::App(Config config)
-    : app_title_(std::move(config.title)), ini_path_(std::move(config.ini_path)) {
+    : app_title_(std::move(config.title)),
+      initial_theme_(config.initial_theme),
+      ini_settings_({
+          .ini_path = std::move(config.ini_path),
+          .default_ini_path = std::move(config.default_ini_path),
+      }) {
   Console::Init();
   SwitchGraphicsMode(config.width, config.height, config.gfx_mode);
 
-  if (config.initial_theme.has_value()) {
-    ui_.theme = *config.initial_theme;
+  if (initial_theme_.has_value()) {
+    ui_.theme = *initial_theme_;
   }
 
   ImPlot::CreateContext();
@@ -169,9 +171,8 @@ App::App(Config config)
   mjv_defaultPerturb(&perturb_);
   mjv_defaultCamera(&camera_);
   mjv_defaultOption(&vis_options_);
-  for (int i = 0; i < mjNRNDFLAG; i++) {
-    render_flags_[i] = (mjRNDSTRING[i][1][0] == '1');
-  }
+  mjrf_defaultRenderOpts(&render_opts_);
+
   std::memset(&plugin_scene_, 0, sizeof(mjvScene));
   mjv_makeScene(nullptr, &plugin_scene_, 2000);
 
@@ -180,6 +181,8 @@ App::App(Config config)
   step_control_.SetPreStepCallback([this](const mjModel* m, mjData* d) { PreStep(m, d); });
   step_control_.SetPostStepCallback([this](const mjModel* m, mjData* d) { PostStep(m, d); });
 
+  ForEachPlugin<GuiPlugin>(
+      [&](auto* plugin) { initial_plugin_active_.emplace(plugin->name, plugin->active); });
   LoadSettings();
 
 #ifndef __EMSCRIPTEN__
@@ -597,33 +600,8 @@ Renderer::View App::GetSceneView() {
   Renderer::View view;
   view.scene = renderer_->GetSceneHandle("studio");
   view.camera = ViewCamera(model(), data(), &camera_, window_->GetDrawableAspectRatio());
-  if (render_flags_[mjRND_SEGMENT]) {
-    if (render_flags_[mjRND_IDCOLOR]) {
-      view.draw_mode = mjDRAW_MODE_SEGMENTATION_BY_ID;
-    } else {
-      view.draw_mode = mjDRAW_MODE_SEGMENTATION_BY_COLOR;
-    }
-  } else if (render_flags_[mjRND_DEPTH]) {
-    view.draw_mode = mjDRAW_MODE_DEPTH;
-  } else if (render_flags_[mjRND_WIREFRAME]) {
-    view.draw_mode = mjDRAW_MODE_WIREFRAME;
-  } else if (vis_options_.flags[mjVIS_ISLAND]) {
-    view.draw_mode = mjDRAW_MODE_ISLANDS;
-  } else {
-    view.draw_mode = mjDRAW_MODE_DEFAULT;
-  }
-  view.haze = render_flags_[mjRND_HAZE];
-  view.skybox = render_flags_[mjRND_SKYBOX];
-  view.shadows = render_flags_[mjRND_SHADOW];
-  view.reflections = render_flags_[mjRND_REFLECTION];
-  view.post_processing = render_flags_[mjRND_POST_PROCESSING];
-  if (model()->vis.headlight.active) {
-    view.headlight = Renderer::View::Headlight();
-    view.headlight->color[0] = model()->vis.headlight.diffuse[0];
-    view.headlight->color[1] = model()->vis.headlight.diffuse[1];
-    view.headlight->color[2] = model()->vis.headlight.diffuse[2];
-    view.headlight->intensity = model_scene_->GetHeadlightIntensity();
-  }
+  view.draw_mode = draw_mode_;
+  view.render_opts = render_opts_;
   return view;
 }
 
@@ -634,9 +612,8 @@ Renderer::View App::GetUxView() {
 
   Renderer::View view;
   view.scene = renderer_->GetSceneHandle("ux");
-  view.shadows = false;
-  view.reflections = false;
-  view.post_processing = false;
+  view.render_opts.post_processing = false;
+  view.render_opts.shadow.type = mjSHADOW_TYPE_NONE;
   view.camera.orthographic = true;
   view.camera.pos[0] = 0.0f;
   view.camera.pos[1] = 0.0f;
@@ -694,6 +671,7 @@ void App::BuildModel(const BuildModelInfo& info) {
     last_buffer_.clear();
     last_content_type_.clear();
     OnModelLoaded("", kEmptyModel);
+    mjrf_modelRenderOpts(&render_opts_, model());
     spec_editor_.Reset(*spec());
   } else if (std::holds_alternative<FileModel>(info)) {
     auto& load = std::get<FileModel>(info);
@@ -709,6 +687,7 @@ void App::BuildModel(const BuildModelInfo& info) {
       last_content_type_.clear();
       RestoreKeyframeSelection(saved_key);
       OnModelLoaded(load.filepath, kModelFromFile);
+      mjrf_modelRenderOpts(&render_opts_, model());
       if (spec()) {
         spec_editor_.Reset(*spec());
       } else {
@@ -742,6 +721,7 @@ void App::BuildModel(const BuildModelInfo& info) {
       last_content_type_ = std::string(load.content_type);
       RestoreKeyframeSelection(saved_key);
       OnModelLoaded(load.name, kModelFromFile);
+      mjrf_modelRenderOpts(&render_opts_, model());
     } else {
       SetLoadError(std::string(model_holder_->error()));
     }
@@ -779,12 +759,7 @@ void App::OnModelLoaded(std::string_view filename, ModelKind model_kind) {
   ResetPhysics();
 
   if (!preserve_camera_on_load_) {
-    const int model_cam = model->vis.global.cameraid;
-    if (model_cam >= 0 && model_cam < model->ncam) {
-      tmp_.camera_idx = SetCamera(model, &camera_, model_cam);
-    } else {
-      mjv_defaultFreeCamera(model, &camera_);
-    }
+    tmp_.camera_idx = AlignCamera(model, &camera_, tmp_.camera_idx);
   }
   preserve_camera_on_load_ = false;
 
@@ -1047,12 +1022,7 @@ void App::HandleKeyboardEvents() {
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Q | ImGuiMod_Ctrl)) {
     tmp_.should_exit = true;
   } else if (ImGui_IsChordJustPressed(ImGuiKey_A | ImGuiMod_Ctrl)) {
-    const int cam_id = model()->vis.global.cameraid;
-    if (cam_id >= 0 && cam_id < model()->ncam) {
-      tmp_.camera_idx = SetCamera(model(), &camera_, cam_id);
-    } else {
-      mjv_defaultFreeCamera(model(), &camera_);
-    }
+    tmp_.camera_idx = AlignCamera(model(), &camera_, tmp_.camera_idx);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Tab | ImGuiMod_Shift)) {
     tmp_.inspector_panel = !tmp_.inspector_panel;
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Tab)) {
@@ -1144,7 +1114,8 @@ void App::HandleKeyboardEvents() {
   } else if (ImGui_IsChordJustPressed(ImGuiKey_C)) {
     ToggleFlag(vis_options_.flags[mjVIS_CONTACTPOINT]);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_N)) {
-    ToggleFlag(vis_options_.flags[mjVIS_ISLAND]);
+    draw_mode_ = draw_mode_ == mjDRAW_MODE_ISLANDS ? mjDRAW_MODE_DEFAULT : mjDRAW_MODE_ISLANDS;
+    vis_options_.flags[mjVIS_ISLAND] = (draw_mode_ == mjDRAW_MODE_ISLANDS ? 1 : 0);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_F)) {
     ToggleFlag(vis_options_.flags[mjVIS_CONTACTFORCE]);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_P)) {
@@ -1158,7 +1129,8 @@ void App::HandleKeyboardEvents() {
   } else if (!is_freecam_wasd && ImGui_IsChordJustPressed(ImGuiKey_D)) {
     ToggleFlag(vis_options_.flags[mjVIS_STATIC]);
   } else if (!is_freecam_wasd && ImGui_IsChordJustPressed(ImGuiKey_W)) {
-    ToggleFlag(render_flags_[mjRND_WIREFRAME]);
+    draw_mode_ = draw_mode_ == mjDRAW_MODE_WIREFRAME ? mjDRAW_MODE_DEFAULT : mjDRAW_MODE_WIREFRAME;
+    vis_options_.flags[mjVIS_ISLAND] = (draw_mode_ == mjDRAW_MODE_ISLANDS ? 1 : 0);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Semicolon)) {
     ToggleFlag(vis_options_.flags[mjVIS_SKIN]);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_GraveAccent)) {
@@ -1208,91 +1180,51 @@ void App::HandleKeyboardEvents() {
   }
 }
 
+void App::ApplyLoadedSettings() {
+  ui_.theme = ini_settings_.GetTheme(ui_.theme);
+  ui_.font_scale = std::clamp(
+      static_cast<float>(ini_settings_.Get("UX", "font_scale", ui_.font_scale)), 0.5f, 3.0f);
+  ui_.window_width = static_cast<int>(ini_settings_.Get("UX", "window_width", ui_.window_width));
+  ui_.window_height = static_cast<int>(ini_settings_.Get("UX", "window_height", ui_.window_height));
+  ui_.nthread = std::max(0, static_cast<int>(ini_settings_.Get("UX", "nthread", ui_.nthread)));
+  ForEachPlugin<GuiPlugin>([&](auto* plugin) {
+    plugin->active = ini_settings_.Get("Plugins", plugin->name, plugin->active) != 0;
+  });
+}
+
 void App::LoadSettings() {
-  if (!ini_path_.empty()) {
-    std::string settings = LoadText(ini_path_);
-    if (!settings.empty()) {
-      ui_.FromDict(ReadIniSection(settings, "[Studio][UX]"));
-      ImGui::LoadIniSettingsFromMemory(settings.data(), settings.size());
-
-      KeyValues plugin_names = ReadIniSection(settings, "[Studio][Plugins]");
-      ForEachPlugin<GuiPlugin>([&](auto* plugin) {
-        auto it = plugin_names.find(plugin->name);
-        if (it != plugin_names.end()) {
-          plugin->active = std::stoi(it->second) != 0;
-        }
-      });
-
-      // Applied later: the owning windows do not exist until first submitted.
-      window_state_storage_ = ReadIniSection(settings, "[Studio][WindowStateStorage]");
-    }
-  }
-}
-
-// Key for one entry in state storage; the window name locates its owner on
-// load.
-static std::string WindowStateStorageKey(const char* window_name, ImGuiID id) {
-  char id_str[16];
-  std::snprintf(id_str, sizeof(id_str), "%08X", id);
-  return std::string(window_name) + "/" + id_str;
-}
-
-void App::ApplyWindowStateStorage() {
-  for (auto it = window_state_storage_.begin(); it != window_state_storage_.end();) {
-    const std::string::size_type sep = it->first.rfind('/');
-    if (sep == std::string::npos) {
-      it = window_state_storage_.erase(it);
-      continue;
-    }
-    // Child windows are "<parent>/<child>_<id>": id follows the last '/'.
-    ImGuiWindow* window = ImGui::FindWindowByName(it->first.substr(0, sep).c_str());
-    if (window == nullptr) {
-      ++it;  // Window not submitted yet; try again next frame.
-      continue;
-    }
-    // Windows that opt out of saved settings may keep non-boolean state in their storage.
-    if (window->Flags & ImGuiWindowFlags_NoSavedSettings) {
-      it = window_state_storage_.erase(it);
-      continue;
-    }
-    const ImGuiID id = std::strtoul(it->first.c_str() + sep + 1, nullptr, 16);
-    window->StateStorage.SetInt(id, std::stoi(it->second) != 0);
-    it = window_state_storage_.erase(it);
+  if (ini_settings_.Load()) {
+    ApplyLoadedSettings();
   }
 }
 
 void App::SaveSettings() {
-  if (!ini_path_.empty()) {
-    std::string settings = ImGui::SaveIniSettingsToMemory();
-    if (window_) {
-      ui_.window_width = window_->GetWidth();
-      ui_.window_height = window_->GetHeight();
-    }
-    AppendIniSection(settings, "[Studio][UX]", ui_.ToDict());
+  ui_.window_width = window_->GetWidth();
+  ui_.window_height = window_->GetHeight();
+  ini_settings_.SetTheme(ui_.theme);
+  ini_settings_.Set("UX", "font_scale", ui_.font_scale);
+  ini_settings_.Set("UX", "window_width", ui_.window_width);
+  ini_settings_.Set("UX", "window_height", ui_.window_height);
+  ini_settings_.Set("UX", "nthread", ui_.nthread);
+  ForEachPlugin<GuiPlugin>(
+      [&](auto* plugin) { ini_settings_.Set("Plugins", plugin->name, plugin->active); });
+  ini_settings_.Save();
+}
 
-    KeyValues plugin_names;
-    ForEachPlugin<GuiPlugin>(
-        [&](auto* plugin) { plugin_names[plugin->name] = std::to_string((int)plugin->active); });
-    AppendIniSection(settings, "[Studio][Plugins]", plugin_names);
-
-    // Pending entries first, so state for windows never opened this session is
-    // not dropped, then let the live windows override. Merge into a local copy:
-    // window_state_storage_ must stay pending-only, or a stale value could
-    // re-apply over a newer toggle.
-    KeyValues window_state_storage = window_state_storage_;
-    ImGuiContext& g = *ImGui::GetCurrentContext();
-    for (ImGuiWindow* window : g.Windows) {
-      if (window->Flags & ImGuiWindowFlags_NoSavedSettings) {
-        continue;
-      }
-      for (const ImGuiStoragePair& pair : window->StateStorage.Data) {
-        window_state_storage[WindowStateStorageKey(window->Name, pair.key)] =
-            std::to_string(pair.val_i);
-      }
-    }
-    AppendIniSection(settings, "[Studio][WindowStateStorage]", window_state_storage);
-
-    SaveText(settings, ini_path_);
+void App::ResetSettings() {
+  const int prev_nthread = ui_.nthread;
+  ini_settings_.Reset();
+  ui_ = UiState();
+  if (initial_theme_.has_value()) {
+    ui_.theme = *initial_theme_;
+  }
+  ForEachPlugin<GuiPlugin>([&](auto* plugin) {
+    const auto it = initial_plugin_active_.find(plugin->name);
+    plugin->active = it != initial_plugin_active_.end() ? it->second : false;
+  });
+  ApplyLoadedSettings();
+  if (ui_.nthread != prev_nthread) {
+    tmp_.update_threadpool = true;
   }
 }
 
@@ -1312,8 +1244,11 @@ void App::BuildGui() {
 
   ImGui::GetIO().FontGlobalScale = ui_.font_scale;
 
+  // Snapshot before MainMenuGui() so toggling View > Playbar on takes effect on
+  // the next frame, after ConfigureDockingLayout positions and styles PlayBar.
+  const bool show_playbar = tmp_.playbar;
   const ImVec4 workspace_rect =
-      ConfigureDockingLayout(tmp_.toolbar, tmp_.status_bar ? StatusBarHeight() : 0.0f);
+      ConfigureDockingLayout(show_playbar, tmp_.status_bar ? StatusBarHeight() : 0.0f);
 
   // Place charts in bottom right corner of the workspace.
   const ImVec2 chart_size(250, 500);
@@ -1322,9 +1257,17 @@ void App::BuildGui() {
 
   MainMenuGui();
 
-  if (tmp_.toolbar) {
-    if (ImGui::Begin("ToolBar")) {
-      ToolBarGui();
+  if (has_model()) {
+    ViewportOverlayGui(model(), camera_, tmp_.camera_idx, &vis_options_, &draw_mode_,
+                       workspace_rect);
+  }
+
+  if (show_playbar) {
+    if (ImGui::Begin("PlayBar")) {
+      PlaybarGui(
+          model(), data(), step_control_, timeline_, tmp_.speed_index, [this] { ResetPhysics(); },
+          [this] { RequestModelReload(); });
+      ApplyTimelineScrub();
     }
     ImGui::End();
   }
@@ -1464,8 +1407,9 @@ void App::BuildGui() {
       } else {
         std::snprintf(rtlabel, sizeof(rtlabel), "%g%%", desired);
       }
-      TextOverlay("Realtime", OverlayPos::kTopLeft, workspace_rect, rtlabel, ImVec4(0, 0, 0, 0),
-                  2.0f);
+      // At the top, where the pause overlay shows while paused: the top-left
+      // corner holds the viewport overlay.
+      TextOverlay("Realtime", OverlayPos::kTop, workspace_rect, rtlabel, ImVec4(0, 0, 0, 0), 2.0f);
     }
   }
 
@@ -1513,29 +1457,6 @@ void App::BuildGui() {
     ImGui::End();
   }
 
-  mjrfScene* scene = renderer_->GetScene("studio");
-  if (scene) {
-    if (ImGui::BeginMainMenuBar()) {
-      if (ImGui::BeginMenu("Plugins")) {
-        if (ImGui::MenuItem("Filament", "", tmp_.filament_editor)) {
-          tmp_.filament_editor = !tmp_.filament_editor;
-        }
-        ImGui::EndMenu();
-      }
-      ImGui::EndMainMenuBar();
-    }
-    if (tmp_.filament_editor) {
-      if (ImGui::Begin("Filament", &tmp_.filament_editor)) {
-        ImGuiContext* imgui_ctx = ImGui::GetCurrentContext();
-        ImGuiMemAllocFunc alloc_fn = nullptr;
-        ImGuiMemFreeFunc free_fn = nullptr;
-        void* user_data = nullptr;
-        ImGui::GetAllocatorFunctions(&alloc_fn, &free_fn, &user_data);
-        DrawSceneEditor(scene, imgui_ctx, alloc_fn, free_fn, user_data);
-      }
-      ImGui::End();
-    }
-  }
   ForEachPlugin<GuiPlugin>([](auto* plugin) {
     if (!plugin->update) {
       return;
@@ -1560,7 +1481,7 @@ void App::BuildGui() {
   // This frame's windows are submitted, so pending state storage can be
   // restored. Must precede the save below, which would otherwise write the
   // defaults.
-  ApplyWindowStateStorage();
+  ini_settings_.ApplyWindowStateStorage();
 
   ImGuiIO& io = ImGui::GetIO();
   if (io.WantSaveIniSettings) {
@@ -1579,26 +1500,13 @@ void App::ModelOptionsGui() {
   const SimulationGuiContext sim_ctx = {
       .model = model(),
       .data = data(),
-      .step_control = &step_control_,
-      .timeline = &timeline_,
-      .speed_index = &tmp_.speed_index,
       .key_idx = &tmp_.key_idx,
       .nthread = &ui_.nthread,
       .update_threadpool = &tmp_.update_threadpool,
       .reset = [this] { ResetPhysics(); },
-      .reload = [this] { RequestModelReload(); },
-      .align = [this] {
-        const int cam_id = model()->vis.global.cameraid;
-        if (cam_id >= 0 && cam_id < model()->ncam) {
-          tmp_.camera_idx = SetCamera(model(), &camera_, cam_id);
-        } else {
-          mjv_defaultFreeCamera(model(), &camera_);
-        }
-      },
       .save_keyframe = [this] { mj_setKeyframe(model(), data(), tmp_.key_idx); },
   };
   SimulationGui(sim_ctx);
-  ApplyTimelineScrub();
 
   ImGui::BeginChild("PhysicsGui", {0, 0}, child_flags);
   if (SectionHeader("Physics", node_flags, 0.65f)) {
@@ -1686,10 +1594,10 @@ void App::ModelOptionsGui() {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
-
+    RenderOptsGui(&render_opts_, &draw_mode_);
+    vis_options_.flags[mjVIS_ISLAND] = (draw_mode_ == mjDRAW_MODE_ISLANDS ? 1 : 0);
+    RenderingGui(model(), &vis_options_, nullptr, min_width);
     ImGui::PopID();
-
-    RenderingGui(model(), &vis_options_, render_flags_, min_width);
     ImGui::TreePop();
   }
   ImGui::EndChild();
@@ -2091,68 +1999,6 @@ void App::HelpGui() {
   ImGui::Columns();
 }
 
-void App::ToolBarGui() {
-  ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(0, 0));
-  if (ImGui::BeginTable("##ToolBarTable", 2)) {
-    ScopedStyle style;
-    style.Var(ImGuiStyleVar_ItemSpacing,
-              ImVec2(ImGui::GetStyle().ItemSpacing.x * 2.0f, ImGui::GetStyle().ItemSpacing.y));
-
-    const float label_width = GetExpectedLabelWidth();
-    const float copy_btn_width = ImGui::GetFrameHeight();
-    const float sp = ImGui::GetStyle().ItemSpacing.x;
-    const float right_width = copy_btn_width + label_width + sp + label_width + sp + label_width;
-    const float separator_width = ImGui::GetFrameHeight() * .6f;
-
-    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, right_width);
-
-    ImGui::TableNextColumn();
-    ImGui::Dummy(ImVec2(ImGui::GetStyle().WindowPadding.x, 0.0f));
-    ImGui::SameLine(0.0f, 0.0f);
-
-    const float btn_size = ImGui::GetFrameHeight();
-    const ImVec2 square_size(btn_size, btn_size);
-
-    // Reload button.
-    {
-      style.Var(ImGuiStyleVar_FrameRounding, 2.0f);
-      if (ImGui::Button(ICON_RELOAD_MODEL, square_size)) {
-        RequestModelReload();
-      }
-      ImGui::SetItemTooltip("%s", "Reload");
-    }
-
-    // Reset button.
-    ImGui::SameLine(0, 0.5 * separator_width);
-    if (ImGui::Button(ICON_RESET_MODEL, square_size)) {
-      ResetPhysics();
-    }
-    ImGui::SetItemTooltip("%s", "Reset");
-
-    // Combined (Pause, Play) widget and Speed selection.
-    ImGui::SameLine(0, separator_width);
-    StepControlGui(&step_control_, tmp_.speed_index);
-
-    ImGui::SameLine(0, separator_width);
-    TimelineScrubberGui(model(), data(), step_control_, timeline_);
-    ApplyTimelineScrub();
-
-    ImGui::TableNextColumn();
-
-    CameraSelectionGui(model(), data(), camera_, tmp_.camera_idx);
-
-    ImGui::SameLine();
-    LabelSelectionGui(&vis_options_);
-
-    ImGui::SameLine();
-    FrameSelectionGui(&vis_options_);
-
-    ImGui::EndTable();
-  }
-  ImGui::PopStyleVar();
-}
-
 void App::StatusBarGui() {
   const char* status_text = nullptr;
   if (!has_model()) {
@@ -2272,8 +2118,7 @@ void App::MainMenuGui() {
         SaveSettings();
       }
       if (ImGui::MenuItem("Reset Config")) {
-        ResetConfig(ini_path_);
-        LoadSettings();
+        ResetSettings();
       }
       ImGui::Separator();
 
@@ -2289,8 +2134,8 @@ void App::MainMenuGui() {
           tmp_.inspector_panel = true;
         }
       }
-      if (ImGui::MenuItem("Toolbar", nullptr, tmp_.toolbar)) {
-        tmp_.toolbar = !tmp_.toolbar;
+      if (ImGui::MenuItem("Playbar", nullptr, tmp_.playbar)) {
+        tmp_.playbar = !tmp_.playbar;
       }
       if (ImGui::MenuItem("View Gizmo", nullptr, tmp_.view_gizmo)) {
         tmp_.view_gizmo = !tmp_.view_gizmo;
@@ -2454,24 +2299,5 @@ void App::FileDialogGui() {
     ImGui::OpenPopup("FileDialog");
     window_->DisableWindowResizing();
   }
-}
-
-App::UiState::Dict App::UiState::ToDict() const {
-  return {
-      {"theme", std::to_string(static_cast<int>(theme))},
-      {"font_scale", std::to_string(font_scale)},
-      {"window_width", std::to_string(window_width)},
-      {"window_height", std::to_string(window_height)},
-      {"nthread", std::to_string(nthread)},
-  };
-}
-
-void App::UiState::FromDict(const Dict& dict) {
-  *this = UiState();
-  theme = ReadIniValue(dict, "theme", theme);
-  window_width = ReadIniValue(dict, "window_width", window_width);
-  window_height = ReadIniValue(dict, "window_height", window_height);
-  font_scale = ReadIniValue(dict, "font_scale", font_scale);
-  nthread = ReadIniValue(dict, "nthread", nthread);
 }
 }  // namespace mujoco::studio

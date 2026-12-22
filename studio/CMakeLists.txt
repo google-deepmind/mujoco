@@ -39,6 +39,8 @@ target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
         render/batched_model_scene.h
         render/model_scene.cc
         render/model_scene.h
+        render/sdf_section.cc
+        render/sdf_section.h
         sim/batch_view.h
         sim/batched_model.cc
         sim/batched_model.h
@@ -66,8 +68,12 @@ target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
         ux/gui_helpers.h
         ux/gui_spec.cc
         ux/gui_spec.h
+        ux/icons.cc
+        ux/icons.h
         ux/imgui_widgets.cc
         ux/imgui_widgets.h
+        ux/ini_settings.cc
+        ux/ini_settings.h
         ux/interaction.cc
         ux/interaction.h
         ux/picture_gui.h
@@ -134,6 +140,15 @@ target_link_libraries(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
 )
 
 add_library(mujoco::platform ALIAS ${MUJOCO_STUDIO_PLATFORM_TARGET_NAME})
+
+if(EMSCRIPTEN)
+    set(MUJOCO_STUDIO_BROWSER_HELPERS_JS
+        "${CMAKE_CURRENT_SOURCE_DIR}/browser_helpers.js")
+    target_link_options(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME} PUBLIC
+        "--pre-js=${MUJOCO_STUDIO_BROWSER_HELPERS_JS}")
+    set_property(TARGET ${MUJOCO_STUDIO_PLATFORM_TARGET_NAME} APPEND PROPERTY
+        INTERFACE_LINK_DEPENDS "${MUJOCO_STUDIO_BROWSER_HELPERS_JS}")
+endif()
 
 if(NOT TARGET mujoco_studio_assets)
     set(STUDIO_ASSETS_STAGE_DIR ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/assets)

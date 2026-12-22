@@ -26,9 +26,11 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "lodepng.h"
 #include <mujoco/mjdata.h>
+#include <mujoco/mjmodel.h>
 #include <mujoco/mjui.h>
 #include <mujoco/mjvisualize.h>
 #include <mujoco/mjxmacro.h>
@@ -960,6 +962,7 @@ void MakeRenderingSection(mj::Simulate* sim, const mjModel* m) {
       {mjITEM_END}
   };
   for (int i = 0; i < mjNVISFLAG; i++) {
+    if (i == mjVIS_SDF) { continue; }
     // set name
     mju::strcpy_arr(defFlag[0].name, mjVISSTRING[i][0]);
 
@@ -1906,7 +1909,20 @@ void UiEvent(mjuiState* state) {
     // control section
     if (it && it->sectionid == SECT_CONTROL) {
       // clear controls
-      if (it->itemid == 0) { sim->pending_.zero_ctrl = true; }
+      if (it->itemid == 0) {
+        sim->pending_.zero_ctrl = true;
+      } else if (!sim->is_passive_ &&
+                 sim->m_ &&
+                 sim->d_ &&
+                 sim->m_->nu > 0 &&
+                 it->type == mjITEM_SLIDERNUM &&
+                 it->pdata != nullptr) {
+        const auto* pctrl = static_cast<const mjtNum*>(it->pdata);
+        const int   u     = static_cast<int>(pctrl - sim->d_->ctrl);
+        if (u >= 0 && u < static_cast<int>(sim->ctrl_actuator_.size())) {
+          mj_wake(sim->m_, sim->d_, mjOBJ_ACTUATOR, sim->ctrl_actuator_[u]);
+        }
+      }
     }
 
     // stop if UI processed event
@@ -2214,6 +2230,9 @@ void Simulate::Sync(bool state_only) {
   for (int i = 0; i < m_->nu; ++i) {
     if (ctrl_[i] != ctrl_prev_[i]) {
       d_->ctrl[i] = ctrl_[i];
+      if (i < static_cast<int>(ctrl_actuator_.size())) {
+        mj_wake(m_, d_, mjOBJ_ACTUATOR, ctrl_actuator_[i]);
+      }
     } else {
       ctrl_[i] = d_->ctrl[i];
     }
@@ -2333,7 +2352,22 @@ void Simulate::Sync(bool state_only) {
   }
 
   if (pending_.zero_ctrl) {
-    mj_resetCtrl(m_, d_);
+    if (m_->nu > 0 && (m_->opt.enableflags & mjENBL_SLEEP)) {
+      std::vector<mjtNum> prev_ctrl(d_->ctrl, d_->ctrl + m_->nu);
+      mj_resetCtrl(m_, d_);
+      for (int i = 0; i < m_->nactuator; ++i) {
+        int uadr = m_->actuator_ctrladr[i];
+        int unum = m_->actuator_ctrlnum[i];
+        for (int k = 0; k < unum; ++k) {
+          if (d_->ctrl[uadr + k] != prev_ctrl[uadr + k]) {
+            mj_wake(m_, d_, mjOBJ_ACTUATOR, i);
+            break;
+          }
+        }
+      }
+    } else {
+      mj_resetCtrl(m_, d_);
+    }
     pending_.zero_ctrl = false;
   }
 
@@ -2572,16 +2606,19 @@ void Simulate::LoadOnRenderThread() {
     }
   }
 
-  // per-control group and name; multi-input actuators suffix the input name
+  // per-control group, actuator index, and name; multi-input actuators suffix the input name
   actuator_group_.resize(this->m_->nu);
+  ctrl_actuator_.resize(this->m_->nu);
   actuator_names_.clear();
   actuator_names_.reserve(this->m_->nu);
   for (int i = 0; i < this->m_->nactuator; ++i) {
     const char* actname = mj_id2name(this->m_, mjOBJ_ACTUATOR, i);
     int         ctrlnum = this->m_->actuator_ctrlnum[i];
     for (int k = 0; k < ctrlnum; ++k) {
-      actuator_group_[this->m_->actuator_ctrladr[i] + k] = this->m_->actuator_group[i];
-      std::string name                                   = actname ? actname : "";
+      int u              = this->m_->actuator_ctrladr[i] + k;
+      actuator_group_[u] = this->m_->actuator_group[i];
+      ctrl_actuator_[u]  = i;
+      std::string name   = actname ? actname : "";
       if (ctrlnum > 1 && actname) {
         const char* input_name = mj_actuatorInputName(this->m_, i, k);
 

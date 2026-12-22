@@ -22,6 +22,7 @@ import logging
 from typing import Any
 
 import mujoco
+from mujoco import mjrf
 from mujoco.studio import batch
 from mujoco.studio import endpoints
 from mujoco.studio import hot_reload
@@ -29,6 +30,7 @@ from mujoco.studio import messages
 from mujoco.studio import plugin_registry
 from mujoco.studio import ux
 from mujoco.studio.web import client_camera
+import numpy as np
 
 from mujoco.studio.dear_imgui import dear_imgui as imgui
 
@@ -104,6 +106,54 @@ class ThemeEvent(messages.Event):
   theme: ux.GuiTheme
 
 
+# Maximum pending (queued or completed-but-undelivered) screenshot requests
+# accepted per viewer.
+MAX_PENDING_SCREENSHOTS = 16
+# Deadline in seconds before WebViewer fails an unanswered screenshot request.
+WEB_SCREENSHOT_TIMEOUT_SEC = 10.0
+
+
+class ScreenshotErrorCode(enum.StrEnum):
+  """Reason a ``Viewer.request_screenshot`` call was not accepted.
+
+  Members are non-empty (truthy) strings; check results with ``isinstance``
+  rather than truthiness.
+  """
+
+  UNSUPPORTED = 'unsupported'
+  CLOSED = 'closed'
+  NO_CONTROLLER = 'no_controller'
+  CONTROLLER_CHANGED = 'controller_changed'
+  QUEUE_FULL = 'queue_full'
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class Screenshot:
+  """Read-only ``(H, W, 3)`` uint8 RGB pixels, ordered top to bottom."""
+
+  pixels: np.ndarray
+  sim_time: float
+  include_ui: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class ScreenshotEvent(messages.Event):
+  """Dispatched on the viewer when a ``request_screenshot`` call finishes.
+
+  Exactly one of ``screenshot`` and ``error`` is set.
+  """
+
+  request_id: int
+  screenshot: Screenshot | None = None
+  error: str = ''
+
+  def __post_init__(self) -> None:
+    if self.request_id <= 0:
+      raise ValueError('Expected a positive screenshot request ID.')
+    if (self.screenshot is not None) == bool(self.error):
+      raise ValueError('Expected either a screenshot or an error.')
+
+
 # -----------------------------------------------------------------------------
 # Base class for any viewer.
 # -----------------------------------------------------------------------------
@@ -126,7 +176,6 @@ class Viewer(abc.ABC):
       camera: mujoco.MjvCamera | None = None,
       vis_options: mujoco.MjvOption | None = None,
       perturb: mujoco.MjvPerturb | None = None,
-      render_flags: ux.RenderFlags | None = None,
       extra_geoms: list[mujoco.MjvGeom] | None = None,
   ) -> None:
     """Initializes the Viewer.
@@ -141,9 +190,10 @@ class Viewer(abc.ABC):
       camera: Camera parameters. Internal object is created if None.
       vis_options: Visualization options. Internal object is created if None.
       perturb: Perturbation parameters. Internal object is created if None.
-      render_flags: Render flags. Internal object is created if None.
       extra_geoms: List of extra geoms. Internal list is created if None.
     """
+    self.draw_mode = mjrf.DrawMode.DRAW_MODE_DEFAULT
+    self.render_opts = mjrf.RenderOpts()
     self.config = config
     self._endpoint = endpoint
     self._is_running = True
@@ -170,12 +220,6 @@ class Viewer(abc.ABC):
     self.extra_geoms = extra_geoms or []
     # The simulations of a batched simulation, if the sim side streams them.
     self.batch = batch.Batch()
-    if render_flags is not None:
-      self.render_flags = render_flags
-    else:
-      self.render_flags = ux.RenderFlags()
-      # Initted to match mujoco/src/engine/engine_vis_init.c
-      self.render_flags.flags = [1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 1]
 
     # Plugin infrastructure.
     all_plugins = [self] + list(plugins or [])
@@ -191,8 +235,9 @@ class Viewer(abc.ABC):
     self._hosted_gui_active_event: messages.HostGuiEvent | None = None
     self._hosted_gui_warned_duplicates: set[str] = set()
     if config.hot_reload:
-      # Process-wide; also covers the sim's plugins.
+      # Process-wide; also covers viewers constructed outside the launchers.
       hot_reload.enable(config.hot_reload)
+    hot_reload.register(self.plugins, self)
 
   def close(self) -> None:
     """Closes the viewer, sends an exit event and shuts down the endpoint."""
@@ -446,7 +491,7 @@ class Viewer(abc.ABC):
     }
     by_id = {id(sub.gui): sub for sub in submissions}
 
-    # Wrap callbacks on demand so hot-reloaded plugins stay isolated from hosts.
+    # A panel follows its own hot-reload setting, not its host's.
     def build_one(gui: messages.HostedGui) -> None:
       if self._hosted_gui_active_event is not host_event:
         raise RuntimeError(
@@ -505,6 +550,7 @@ class Viewer(abc.ABC):
     self.data = mujoco.MjData(self.model)
     assert id(self.model) != id(model)
     mujoco.mj_forward(self.model, self.data)
+    mjrf.model_render_opts(self.render_opts, self.model)
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_model(self, event: messages.ModelEvent) -> None:
@@ -561,7 +607,52 @@ class Viewer(abc.ABC):
   def upload_image(
       self, tex_id: int, img: str | bytes, width: int, height: int, bpp: int
   ) -> int:
+    """Uploads an image for GUI rendering and returns its texture ID.
+
+    A ``tex_id`` of 0 allocates a new texture. Passing an empty ``img`` frees
+    ``tex_id`` if it exists and returns 0.
+    """
     ...
+
+  def request_screenshot(
+      self, *, include_ui: bool = False
+  ) -> int | ScreenshotErrorCode:
+    """Queues a screenshot on the viewer thread.
+
+    The renderer handles requests in order, one per frame. It captures the
+    next available frame, not necessarily the one visible when the request
+    was made. Pause first to capture an exact moment in time.
+
+    ``viewer.extra_geoms`` are part of the 3D scene, so they appear whether
+    ``include_ui`` is ``True`` or ``False``. Unlike the native viewer, the web
+    viewer caps the longest edge at 1920 px and excludes the bottom role bar
+    when ``include_ui`` is ``False``.
+
+    Unlike ``mujoco.mjrf`` render requests, which are low-level, in-process
+    draw commands for caller-chosen scenes, cameras, targets, and formats, this
+    method only captures what the live viewer is displaying (including in the
+    web viewer, where rendering runs in the browser with no local Filament
+    context). Use ``mujoco.mjrf`` for headless, batch, or custom-camera
+    rendering.
+
+    Each accepted request produces one ``ScreenshotEvent`` on a later viewer
+    update or idle tick, unless the viewer exits first (handle ``ExitEvent`` to
+    unblock any waiters). As with other events, an earlier handler can consume
+    it.
+
+    Args:
+      include_ui: Whether to include the Studio UI overlay in the capture.
+
+    Returns:
+      A positive viewer-local request ID echoed on the resulting
+      ``ScreenshotEvent``, or a ``ScreenshotErrorCode`` explaining why the
+      request was not accepted (unsupported, closed, no active controller,
+      controller changed during the frame, or ``MAX_PENDING_SCREENSHOTS``
+      already pending). Because error codes are non-empty (truthy) strings,
+      check the return value with ``isinstance`` rather than truthiness.
+    """
+    del include_ui
+    return ScreenshotErrorCode.UNSUPPORTED
 
 
 # -----------------------------------------------------------------------------

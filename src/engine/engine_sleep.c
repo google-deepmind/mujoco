@@ -23,6 +23,7 @@
 #include <mujoco/mjtype.h>
 #include "engine/engine_core_util.h"
 #include "engine/engine_crossplatform.h"
+#include "engine/engine_memory.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
@@ -351,8 +352,92 @@ static int wakeNonMetricFlex(const mjModel* m, mjData* d, int flg_wake) {
 }
 
 
+// wake all sleeping trees of flex f if any dynamic tree is awake, return number of woke trees;
+// if use_asleep is set, read live tree_asleep (< 0) instead of the pre-call tree_awake snapshot;
+// if has_asleep is non-NULL, set *has_asleep = 1 when flex f remains completely asleep
+static int wakeFlexTrees(const mjModel* m, mjData* d, int f, const char* reason,
+                         int use_asleep, int* has_asleep) {
+  const int* bodyid;
+  int num;
+  int total = flexBodySlice(m, f, &bodyid, &num);
+
+  // check if any dynamic tree is awake and track most-awake countdown and first sleeping index
+  int any_awake = 0, wakeval = 0, first_asleep = -1;
+  for (int j=0; j < total; j++) {
+    int b = flexBodyAt(m, f, bodyid, num, j);
+    int treeid = b >= 0 ? m->body_treeid[b] : -1;
+    if (treeid < 0) {
+      continue;
+    }
+    int asleep = d->tree_asleep[treeid];
+    int awake = use_asleep ? (asleep < 0) : d->tree_awake[treeid];
+    if (awake) {
+      any_awake = 1;
+      wakeval = mjMIN(wakeval, asleep);
+    } else if (first_asleep < 0) {
+      first_asleep = j;
+    }
+  }
+
+  // flex remains completely asleep
+  if (!any_awake) {
+    if (has_asleep && first_asleep >= 0) {
+      *has_asleep = 1;
+    }
+    return 0;
+  }
+
+  // all dynamic trees are already awake
+  if (first_asleep < 0) {
+    return 0;
+  }
+
+  // wake all sleeping islands spanned by the flex
+  int nwoke = 0;
+  for (int j=first_asleep; j < total; j++) {
+    int b = flexBodyAt(m, f, bodyid, num, j);
+    int treeid = b >= 0 ? m->body_treeid[b] : -1;
+    if (treeid >= 0 && d->tree_asleep[treeid] >= 0) {
+      nwoke += mj_wakeIsland(d->tree_asleep, m->ntree, treeid, wakeval, reason, d->time);
+    }
+  }
+  return nwoke;
+}
+
+
+// under metric integrators, wake all sleeping trees of any partially-awake metric-coupled flex
+// (and, when flg_eq is set, active flex equalities), return number of woke trees
+// (mirrors mj_island's flex tree union so metric rows never couple awake and sleeping DOFs)
+static int wakeMetricFlex(const mjModel* m, mjData* d, int flg_eq) {
+  if (!mj_isMetric(m)) {
+    return 0;
+  }
+  int nwoke = 0, pass, any_asleep;
+  do {
+    pass = 0;
+    any_asleep = 0;
+    for (int f=0; f < m->nflex; f++) {
+      if (mj_effFlexPossible(m, f)) {
+        pass += wakeFlexTrees(m, d, f, "flex metric", /*use_asleep=*/1, &any_asleep);
+      }
+    }
+    if (flg_eq) {
+      for (int i=0; i < m->neq; i++) {
+        if (d->eq_active[i] &&
+            (m->eq_type[i] == mjEQ_FLEX || m->eq_type[i] == mjEQ_FLEXSTRAIN)) {
+          pass += wakeFlexTrees(m, d, m->eq_obj1id[i], "flex equality",
+                                /*use_asleep=*/1, &any_asleep);
+        }
+      }
+    }
+    nwoke += pass;
+  } while (pass && any_asleep);
+  return nwoke;
+}
+
+
 // wake sleeping trees due to changes by user, return number of woke trees
-int mj_wake(const mjModel* m, mjData* d) {
+int mj_wakePerturbed(const mjModel* m, mjData* d) {
   int ntree = m->ntree, nwoke = 0;
 
   // sleep disabled
@@ -370,18 +455,28 @@ int mj_wake(const mjModel* m, mjData* d) {
   }
 
   // sweep over trees, wake if required
+  int any_awake = 0, any_asleep = 0;
   for (int i=0; i < ntree; i++) {
     int asleep = d->tree_asleep[i] >= 0;
 
     // awake: nothing to do
     if (!asleep) {
+      any_awake = 1;
       continue;
     }
 
     // if awake flag disagrees with tree_asleep or tree cannot sleep: wake up
     if (d->tree_awake[i] || !treeCanSleep(m, d, i, 0)) {
       nwoke += mj_wakeIsland(d->tree_asleep, ntree, i, kAwake, "perturbation", d->time);
+      any_awake = 1;
+    } else {
+      any_asleep = 1;
     }
+  }
+
+  // wake metric-coupled flexes as a unit after user perturbations
+  if (m->nflex && any_awake && any_asleep) {
+    nwoke += wakeMetricFlex(m, d, /*flg_eq=*/0);
   }
 
   return nwoke;
@@ -434,6 +529,11 @@ int mj_wakeCollision(const mjModel* m, mjData* d) {
     int sleeping_tree = awake1 ? tree2 : tree1;
     int wakeval = awake1 ? d->tree_asleep[tree1] : d->tree_asleep[tree2];
     nwoke += mj_wakeIsland(d->tree_asleep, ntree, sleeping_tree, wakeval, "contact", d->time);
+  }
+
+  // wake metric-coupled flexes as a unit after collision wakes
+  if (nwoke && m->nflex && d->ntree_awake + nwoke < ntree) {
+    nwoke += wakeMetricFlex(m, d, /*flg_eq=*/0);
   }
 
   return nwoke;
@@ -530,11 +630,17 @@ int mj_wakeTendon(const mjModel* m, mjData* d) {
     }
   }
 
+  // wake metric-coupled flexes as a unit after tendon wakes
+  if (nwoke && m->nflex && d->ntree_awake + nwoke < m->ntree) {
+    nwoke += wakeMetricFlex(m, d, /*flg_eq=*/0);
+  }
+
   return nwoke;
 }
 
 
-// wake sleeping trees with an equality to a waking tree, return number of woke trees
+// wake sleeping trees with an equality or metric-coupled flex to a waking tree,
+// return number of woke trees
 int mj_wakeEquality(const mjModel* m, mjData* d) {
   int neq = m->neq, nwoke = 0;
 
@@ -579,36 +685,9 @@ int mj_wakeEquality(const mjModel* m, mjData* d) {
       continue;
 
     case mjEQ_FLEX:
-    case mjEQ_FLEXSTRAIN: {
-      int f = id1;
-      const int* bodyid;
-      int num;
-      int total = flexBodySlice(m, f, &bodyid, &num);
-
-      // check if any dynamic tree is awake and track most-awake countdown
-      int any_awake = 0, wakeval = 0;
-      for (int j = 0; j < total; j++) {
-        int b = flexBodyAt(m, f, bodyid, num, j);
-        int treeid = b >= 0 ? m->body_treeid[b] : -1;
-        if (treeid >= 0 && d->tree_awake[treeid]) {
-          any_awake = 1;
-          wakeval = mjMIN(wakeval, d->tree_asleep[treeid]);
-        }
-      }
-
-      // wake all sleeping islands spanned by the flex
-      if (any_awake) {
-        for (int j = 0; j < total; j++) {
-          int b = flexBodyAt(m, f, bodyid, num, j);
-          int treeid = b >= 0 ? m->body_treeid[b] : -1;
-          if (treeid >= 0 && d->tree_asleep[treeid] >= 0) {
-            nwoke += mj_wakeIsland(d->tree_asleep, m->ntree, treeid, wakeval,
-                                   "flex equality", d->time);
-          }
-        }
-      }
+    case mjEQ_FLEXSTRAIN:
+      nwoke += wakeFlexTrees(m, d, id1, "flex equality", /*use_asleep=*/0, NULL);
       continue;
-    }
 
     default:
       continue;
@@ -651,6 +730,11 @@ int mj_wakeEquality(const mjModel* m, mjData* d) {
     // one is asleep and one is awake, wake the sleeping tree
     int sleeping_tree = s1 == mjS_ASLEEP ? tree1 : tree2;
     nwoke += mj_wakeIsland(d->tree_asleep, m->ntree, sleeping_tree, kAwake, "equality", d->time);
+  }
+
+  // wake metric-coupled flexes as a unit after equality wakes
+  if (m->nflex && d->ntree_awake + nwoke < m->ntree) {
+    nwoke += wakeMetricFlex(m, d, /*flg_eq=*/1);
   }
 
   return nwoke;
@@ -772,71 +856,91 @@ int mj_sleep(const mjModel* m, mjData* d) {
 
 //-------------------------------- sleep state -----------------------------------------------------
 
-// return sleep state of non-joint/non-tendon actuator i (outlined to keep mj_sleepState compact)
-static mjNOINLINE mjtSleepState actuatorSleepStateOther(const mjModel* m, const mjData* d, int i) {
+// populate up to two body ids targeted by non-tendon actuator i (unused slots set to -1)
+static void actuatorBodies(const mjModel* m, int i, int body[2]) {
   int trnid = m->actuator_trnid[2*i];
   int trnid2 = m->actuator_trnid[2*i+1];
+  body[0] = -1;
+  body[1] = -1;
 
-  switch ((mjtTrn)m->actuator_trntype[i]) {
-  case mjTRN_SLIDERCRANK: {
-    mjtSleepState s1 = (mjtSleepState) d->body_awake[m->site_bodyid[trnid]];
-    mjtSleepState s2 = (mjtSleepState) d->body_awake[m->site_bodyid[trnid2]];
-    return (s1 == mjS_AWAKE || s2 == mjS_AWAKE) ? mjS_AWAKE : mjS_ASLEEP;
-  }
+  switch ((mjtTrn) m->actuator_trntype[i]) {
+  case mjTRN_JOINT:
+  case mjTRN_JOINTINPARENT:
+    body[0] = m->jnt_bodyid[trnid];
+    break;
 
-  case mjTRN_SITE: {
-    mjtSleepState s1 = (mjtSleepState) d->body_awake[m->site_bodyid[trnid]];
-    if (trnid2 == -1) {
-      return s1;
+  case mjTRN_SLIDERCRANK:
+  case mjTRN_SITE:
+    body[0] = m->site_bodyid[trnid];
+    if (trnid2 >= 0) {
+      body[1] = m->site_bodyid[trnid2];
     }
-    mjtSleepState s2 = (mjtSleepState) d->body_awake[m->site_bodyid[trnid2]];
-    if (s1 == mjS_AWAKE || s2 == mjS_AWAKE) {
-      return mjS_AWAKE;
-    }
-    return (s1 == mjS_ASLEEP || s2 == mjS_ASLEEP) ? mjS_ASLEEP : mjS_STATIC;
-  }
+    break;
 
-  case mjTRN_SO3: {
-    // ball joint target or site + refsite target
-    if (trnid2 == -1) {
-      return mj_jointSleepState(m, d, trnid);
+  case mjTRN_SO3:
+    if (trnid2 < 0) {
+      body[0] = m->jnt_bodyid[trnid];
+    } else {
+      body[0] = m->site_bodyid[trnid];
+      body[1] = m->site_bodyid[trnid2];
     }
-    mjtSleepState s1 = (mjtSleepState) d->body_awake[m->site_bodyid[trnid]];
-    mjtSleepState s2 = (mjtSleepState) d->body_awake[m->site_bodyid[trnid2]];
-    return (s1 == mjS_AWAKE || s2 == mjS_AWAKE) ? mjS_AWAKE : mjS_ASLEEP;
-  }
+    break;
 
   case mjTRN_BODY:
-    return (mjtSleepState) d->body_awake[trnid];
+    body[0] = trnid;
+    break;
 
   case mjTRN_UNDEFINED:
   default:
+    break;
+  }
+}
+
+
+// return sleep state of non-joint/non-tendon actuator i (outlined to keep mj_sleepState compact)
+static mjNOINLINE mjtSleepState actuatorSleepStateOther(const mjModel* m, const mjData* d, int i) {
+  int body[2];
+  actuatorBodies(m, i, body);
+  if (body[0] < 0) {
     return mjS_AWAKE;
+  }
+  mjtSleepState s = (mjtSleepState) d->body_awake[body[0]];
+  if (body[1] >= 0) {
+    mjtSleepState s2 = (mjtSleepState) d->body_awake[body[1]];
+    s = mjMAX(s, s2);
+    // slidercrank and two-site SO3 treat all-static targets as asleep
+    if (s == mjS_STATIC &&
+        (m->actuator_trntype[i] == mjTRN_SLIDERCRANK || m->actuator_trntype[i] == mjTRN_SO3)) {
+      return mjS_ASLEEP;
+    }
+  }
+  return s;
+}
+
+
+// return mjtObj referenced by equality i, or mjOBJ_UNKNOWN if unsupported for sleep
+static mjtObj equalityObjType(const mjModel* m, int i) {
+  switch ((mjtEq) m->eq_type[i]) {
+  case mjEQ_CONNECT:
+  case mjEQ_WELD:
+    return (mjtObj) m->eq_objtype[i];
+  case mjEQ_JOINT:
+    return mjOBJ_JOINT;
+  case mjEQ_TENDON:
+    return mjOBJ_TENDON;
+  case mjEQ_FLEX:
+  case mjEQ_FLEXSTRAIN:
+    return mjOBJ_FLEX;
+  default:
+    return mjOBJ_UNKNOWN;
   }
 }
 
 
 // return sleep state of equality i (outlined to keep mj_sleepState compact on simple-object paths)
 static mjNOINLINE mjtSleepState equalitySleepState(const mjModel* m, const mjData* d, int i) {
-  mjtEq eqtype = m->eq_type[i];
-  mjtObj objtype;
-
-  switch (eqtype) {
-  case mjEQ_CONNECT:
-  case mjEQ_WELD:
-    objtype = m->eq_objtype[i];
-    break;
-  case mjEQ_JOINT:
-    objtype = mjOBJ_JOINT;
-    break;
-  case mjEQ_TENDON:
-    objtype = mjOBJ_TENDON;
-    break;
-  case mjEQ_FLEX:
-  case mjEQ_FLEXSTRAIN:
-    objtype = mjOBJ_FLEX;
-    break;
-  default:
+  mjtObj objtype = equalityObjType(m, i);
+  if (objtype == mjOBJ_UNKNOWN) {
     return mjS_AWAKE;
   }
 
@@ -876,6 +980,33 @@ static mjtSleepState subtreeSleepState(const mjModel* m, const mjData* d, int i)
     }
   }
   return has_asleep ? mjS_ASLEEP : mjS_STATIC;
+}
+
+
+// return sleep state of a camera or light (outlined to keep mj_sleepState compact)
+static mjNOINLINE mjtSleepState camLightSleepState(const mjModel* m, const mjData* d,
+                                                   int bodyid, int targetid, int mode) {
+  mjtSleepState body = (mjtSleepState) d->body_awake[bodyid];
+  if (body == mjS_AWAKE) {
+    return mjS_AWAKE;
+  }
+
+  // combine body and target using mjS_STATIC < mjS_ASLEEP < mjS_AWAKE
+  mjtSleepState target = mjS_STATIC;
+  switch ((mjtCamLight) mode) {
+  case mjCAMLIGHT_FIXED:
+  case mjCAMLIGHT_TRACK:
+    return body;
+  case mjCAMLIGHT_TRACKCOM:
+    return subtreeSleepState(m, d, bodyid);
+  case mjCAMLIGHT_TARGETBODY:
+    if (targetid >= 0) target = (mjtSleepState) d->body_awake[targetid];
+    return mjMAX(body, target);
+  case mjCAMLIGHT_TARGETBODYCOM:
+    if (targetid >= 0) target = subtreeSleepState(m, d, targetid);
+    return mjMAX(body, target);
+  }
+  return mjS_AWAKE;
 }
 
 
@@ -1005,14 +1136,14 @@ mjtSleepState mj_sleepState(const mjModel* m, const mjData* d, mjtObj type, int 
     return mj_dofSleepState(m, d, i);
   case mjOBJ_GEOM:
     return (mjtSleepState) d->body_awake[m->geom_bodyid[i]];
-  case mjOBJ_CAMERA:
-    return (mjtSleepState) d->body_awake[m->cam_bodyid[i]];
-  case mjOBJ_LIGHT:
-    return (mjtSleepState) d->body_awake[m->light_bodyid[i]];
   case mjOBJ_MESH:
     return mjS_STATIC;
 
   // complex types
+  case mjOBJ_CAMERA:
+    return camLightSleepState(m, d, m->cam_bodyid[i], m->cam_targetbodyid[i], m->cam_mode[i]);
+  case mjOBJ_LIGHT:
+    return camLightSleepState(m, d, m->light_bodyid[i], m->light_targetbodyid[i], m->light_mode[i]);
   case mjOBJ_EQUALITY:
     return equalitySleepState(m, d, i);
   case mjOBJ_TENDON:
@@ -1042,4 +1173,231 @@ mjtSleepState mj_sleepState(const mjModel* m, const mjData* d, mjtObj type, int 
   default:
     return sleepStateError(type);
   }
+}
+
+
+// schedule sleeping tree (and its island cycle) to wake on the next position stage, or reset its
+// sleep countdown if already awake; if visited is non-NULL, skip and mark trees already inspected;
+// return newly scheduled tree count, or -1 on a corrupt cycle
+static int wakeTree(const mjModel* m, mjData* d, int tree, int* visited) {
+  int ntree = m->ntree;
+  if (tree < 0 || tree >= ntree || (visited && visited[tree])) {
+    return 0;
+  }
+
+  // already awake: reset sleep countdown
+  if (d->tree_asleep[tree] < 0) {
+    if (visited) {
+      visited[tree] = 1;
+    }
+    if (d->tree_asleep[tree] > kAwake) {
+      d->tree_asleep[tree] = kAwake;
+    }
+    return 0;
+  }
+
+  // traverse sleeping cycle to count trees and detect an already-pending wake
+  int current = tree;
+  int count = 0;
+  int already_waking = 0;
+  do {
+    int next = d->tree_asleep[current];
+    if (next < 0 || next >= ntree) {
+      return -1;
+    }
+    if (visited) {
+      visited[current] = 1;
+    }
+    if (!already_waking && (d->tree_awake[current] || !treeCanSleep(m, d, current, 0))) {
+      already_waking = 1;
+    }
+    current = next;
+    count++;
+  } while (current != tree && count < ntree);
+
+  if (current != tree) {
+    return -1;
+  }
+
+  // mark via -0.0 in qvel (documented wake sentinel); treeCanSleep already verified zero qvel
+  if (!already_waking && m->tree_dofnum[tree] > 0) {
+    d->qvel[m->tree_dofadr[tree]] = -(mjtNum) 0.0;
+    return count;
+  }
+  return 0;
+}
+
+
+// return number of elements for a wakeable object type, or -1 if unsupported
+static int wakeObjectCount(const mjModel* m, mjtObj type) {
+  switch (type) {
+  case mjOBJ_BODY:
+  case mjOBJ_XBODY:    return m->nbody;
+  case mjOBJ_JOINT:    return m->njnt;
+  case mjOBJ_DOF:      return m->nv;
+  case mjOBJ_GEOM:     return m->ngeom;
+  case mjOBJ_SITE:     return m->nsite;
+  case mjOBJ_FLEX:     return m->nflex;
+  case mjOBJ_EQUALITY: return m->neq;
+  case mjOBJ_TENDON:   return m->ntendon;
+  case mjOBJ_ACTUATOR: return m->nactuator;
+  default:             return -1;
+  }
+}
+
+
+// schedule tree(s) associated with validated object (type, id); return newly scheduled count or -1
+static int wakeObject(const mjModel* m, mjData* d, mjtObj type, int id) {
+  int nwoke = 0;
+
+  switch (type) {
+  case mjOBJ_BODY:  // same as XBODY
+  case mjOBJ_XBODY:
+    return wakeTree(m, d, m->body_treeid[id], NULL);
+
+  case mjOBJ_JOINT:
+    return wakeTree(m, d, m->body_treeid[m->jnt_bodyid[id]], NULL);
+
+  case mjOBJ_DOF:
+    return wakeTree(m, d, m->dof_treeid[id], NULL);
+
+  case mjOBJ_GEOM:
+    return wakeTree(m, d, m->body_treeid[m->geom_bodyid[id]], NULL);
+
+  case mjOBJ_SITE:
+    return wakeTree(m, d, m->body_treeid[m->site_bodyid[id]], NULL);
+
+  case mjOBJ_TENDON: {
+    // 0-tree tendons are static; >2-tree tendons are forbidden from sleeping
+    int treenum = m->tendon_treenum[id];
+    if (treenum == 1 || treenum == 2) {
+      for (int k=0; k < treenum; k++) {
+        int w = wakeTree(m, d, m->tendon_treeid[2*id+k], NULL);
+        if (w < 0) {
+          return -1;
+        }
+        nwoke += w;
+      }
+    }
+    return nwoke;
+  }
+
+  case mjOBJ_ACTUATOR: {
+    if ((mjtTrn) m->actuator_trntype[id] == mjTRN_TENDON) {
+      return wakeObject(m, d, mjOBJ_TENDON, m->actuator_trnid[2*id]);
+    }
+    int body[2];
+    actuatorBodies(m, id, body);
+    for (int k=0; k < 2; k++) {
+      if (body[k] >= 0) {
+        int w = wakeTree(m, d, m->body_treeid[body[k]], NULL);
+        if (w < 0) {
+          return -1;
+        }
+        nwoke += w;
+      }
+    }
+    return nwoke;
+  }
+
+  case mjOBJ_EQUALITY: {
+    mjtObj objtype = equalityObjType(m, id);
+    if (objtype == mjOBJ_UNKNOWN) {
+      return 0;
+    }
+    int ids[2] = {m->eq_obj1id[id], m->eq_obj2id[id]};
+    for (int k=0; k < 2; k++) {
+      if (ids[k] >= 0) {
+        int w = wakeObject(m, d, objtype, ids[k]);
+        if (w < 0) {
+          return -1;
+        }
+        nwoke += w;
+      }
+    }
+    return nwoke;
+  }
+
+  case mjOBJ_FLEX: {
+    if (m->ntree <= 0) {
+      return 0;
+    }
+    const int* bodyid;
+    int num;
+    int total = flexBodySlice(m, id, &bodyid, &num);
+    if (total <= 0) {
+      return 0;
+    }
+    mj_markStack(d);
+    int* visited = mjSTACKALLOC(d, m->ntree, int);
+    mju_zeroInt(visited, m->ntree);
+    for (int j=0; j < total; j++) {
+      int b = flexBodyAt(m, id, bodyid, num, j);
+      int w = wakeTree(m, d, b >= 0 ? m->body_treeid[b] : -1, visited);
+      if (w < 0) {
+        mj_freeStack(d);
+        return -1;
+      }
+      nwoke += w;
+    }
+    mj_freeStack(d);
+    return nwoke;
+  }
+
+  case mjOBJ_MODEL: {
+    if (m->ntree <= 0) {
+      return 0;
+    }
+    mj_markStack(d);
+    int* visited = mjSTACKALLOC(d, m->ntree, int);
+    mju_zeroInt(visited, m->ntree);
+    for (int t=0; t < m->ntree; t++) {
+      int w = wakeTree(m, d, t, visited);
+      if (w < 0) {
+        mj_freeStack(d);
+        return -1;
+      }
+      nwoke += w;
+    }
+    mj_freeStack(d);
+    return nwoke;
+  }
+
+  default:
+    return 0;
+  }
+}
+
+
+// wake sleeping trees of object (mjtObj) on next position stage, or reset awake countdown;
+// return number of sleeping trees newly scheduled to wake
+int mj_wake(const mjModel* m, mjData* d, int type, int id) {
+  mjtObj objtype = (mjtObj) type;
+  if (objtype != mjOBJ_MODEL) {
+    int count = wakeObjectCount(m, objtype);
+    if (count < 0) {
+      const char* name = mju_type2Str(type);
+      if (name) {
+        mjERROR("unsupported object type '%s'", name);
+      } else {
+        mjERROR("unsupported object type %d", type);
+      }
+      return 0;
+    }
+    if (id < 0 || id >= count) {
+      mjERROR("invalid %s id %d", mju_type2Str(type), id);
+      return 0;
+    }
+  }
+
+  if (!mjENABLED(mjENBL_SLEEP)) {
+    return 0;
+  }
+
+  int nwoke = wakeObject(m, d, objtype, id);
+  if (nwoke < 0) {
+    mjERROR("invalid sleep state cycle");
+    return 0;
+  }
+  return nwoke;
 }

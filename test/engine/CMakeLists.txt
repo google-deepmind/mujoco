@@ -35,6 +35,8 @@ mujoco_test(engine_collision_driver_test ADDITIONAL_LINK_LIBRARIES ccd)
 
 mujoco_test(engine_collision_gjk_test ADDITIONAL_LINK_LIBRARIES ccd)
 
+mujoco_test(engine_collision_gjk_fuzz_test ADDITIONAL_LINK_LIBRARIES ccd)
+
 mujoco_test(
   engine_collision_sdf_test
   PROPERTIES

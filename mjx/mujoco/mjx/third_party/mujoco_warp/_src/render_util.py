@@ -65,10 +65,11 @@ def _convert_texture_data(
 def texture_pixels(mjm: mujoco.MjModel, tex_id: int) -> np.ndarray:
   """Host pixels of a MuJoCo model texture as a (height, width, nchannel) uint8 array.
 
-  A by-reference texture (tex_adr == -1) is decoded from its file; a load failure raises.
+  A by-reference texture (tex_adr == -1) or raw embedded texture (width == height == 0) is decoded
+  via mj_loadTexture; a load failure raises.
   """
   tex_adr = mjm.tex_adr[tex_id]
-  if tex_adr == -1:
+  if tex_adr == -1 or (mjm.tex_width[tex_id] == 0 and mjm.tex_height[tex_id] == 0):
     return mujoco.mj_loadTexture(mjm, tex_id)[0]
   shape = (mjm.tex_height[tex_id], mjm.tex_width[tex_id], mjm.tex_nchannel[tex_id])
   return mjm.tex_data[tex_adr : tex_adr + int(np.prod(shape))].reshape(shape)
@@ -715,8 +716,8 @@ def create_render_context(
     wo = render_optix.get_wo()
     if wo is None:
       reason = "warp-optix is not installed (pip install mujoco-warp[optix])"
-    elif splat_count or np.any(mjm.flex_dim == 1):
-      reason = "the OptiX backend does not support 1D flexes or splats yet"
+    elif splat_count or np.any(mjm.flex_dim <= 1):
+      reason = "the OptiX backend does not support 0D/1D flexes or splats yet"
     elif not flex_render_smooth and np.any(mjm.flex_dim == 2):
       reason = "the OptiX backend renders 2D flexes smooth only"
     elif nworld * mjm.ngeom + mjm.nflex >= 1 << 24:
@@ -744,7 +745,12 @@ def create_render_context(
   flex_group_root = np.full((nworld, nflex), -1, dtype=int)
 
   for f in range(nflex):
-    if mjm.flex_dim[f] == 1:
+    if mjm.flex_dim[f] == 0:
+      elem_adr = mjm.flex_elemdataadr[f]
+      vert_adr = mjm.flex_vertadr[f]
+      flex_geom_flexid.extend([f] * mjm.flex_elemnum[f])
+      flex_geom_edgeid.extend([-(vert_adr + int(mjm.flex_elem[elem_adr + e]) + 2) for e in range(mjm.flex_elemnum[f])])
+    elif mjm.flex_dim[f] == 1:
       edge_adr = mjm.flex_edgeadr[f]
       flex_geom_flexid.extend([f] * mjm.flex_edgenum[f])
       flex_geom_edgeid.extend([edge_adr + e for e in range(mjm.flex_edgenum[f])])

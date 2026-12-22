@@ -259,6 +259,18 @@ enum builtin : mjtBuiltin {
   gradient   = mjBUILTIN_GRADIENT
   checker    = mjBUILTIN_CHECKER
   flat       = mjBUILTIN_FLAT
+  perlin       = mjBUILTIN_PERLIN
+  waves        = mjBUILTIN_WAVES
+  pyramid      = mjBUILTIN_PYRAMID
+  ramp         = mjBUILTIN_RAMP
+  dome         = mjBUILTIN_DOME
+  voronoi      = mjBUILTIN_VORONOI
+  voronoiedge = mjBUILTIN_VORONOI_EDGE
+  voronoicell = mjBUILTIN_VORONOI_CELL
+  dunes        = mjBUILTIN_DUNES
+  brick        = mjBUILTIN_BRICK
+  craters      = mjBUILTIN_CRATERS
+  uniform      = mjBUILTIN_UNIFORM
 }
 
 enum mark : mjtMark {
@@ -266,6 +278,7 @@ enum mark : mjtMark {
   edge     = mjMARK_EDGE
   cross    = mjMARK_CROSS
   random   = mjMARK_RANDOM
+  contour  = mjMARK_CONTOUR
 }
 
 enum actuatortype : mjtActuator {   # the element an actuator is written with
@@ -398,6 +411,13 @@ enum conflict : mjtConflict {
   warning   = mjCONFLICT_WARNING
   merge     = mjCONFLICT_MERGE
   error     = mjCONFLICT_ERROR
+}
+
+enum embed : mjtEmbed {
+  false     = mjEMBED_FALSE
+  true      = mjEMBED_TRUE
+  auto      = mjEMBED_AUTO
+  raw       = mjEMBED_RAW
 }
 
 enum passthrough : mjtPassthrough {
@@ -955,10 +975,13 @@ element hfield : mjsHField {
   name               : id<hfield>
   content_type       : string
   file               : file
+  texture            : ref<texture>
   nrow               : int
   ncol               : int
   size               : double[4] (required, dim=L)
   elevation          : double[] (reading=custom, dim=1)  # flipped and zero-filled
+  exclusive texture file
+  exclusive texture elevation
 }
 
 element skin : mjsSkin {
@@ -1000,15 +1023,26 @@ element texture : mjsTexture {
   builtin            : enum<builtin>
   rgb1               : double[3] = {0.8, 0.8, 0.8} (dim=1)
   rgb2               : double[3] = {0.5, 0.5, 0.5} (dim=1)
+  colors             : double[] (dim=1)
+  stops              : double[] (dim=1)
   mark               : enum<mark>
   markrgb            : double[3] (dim=1)
   random             : double = 0.01 (dim=1)
+  frequency          : double[2] = {1, 1} (dim=1)
+  seed               : int
+  warp               : double (dim=1)
+  clip               : double[2] = {0, 1} (dim=1)
+  power              : double = 1 (dim=1)
+  levels             : int
+  softness           : double (dim=1)
+  invert             : bool
+  params             : double[] (dim=custom)
   width              : int
   height             : int
   hflip              : bool
   vflip              : bool
   nchannel           : int = 3
-  embed              : enum<FalseTrueAuto> = auto
+  embed              : enum<embed> = auto
 }
 
 element material : mjsMaterial {

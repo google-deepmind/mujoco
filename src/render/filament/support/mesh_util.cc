@@ -18,6 +18,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <numbers>
 #include <vector>
@@ -662,6 +663,94 @@ UniquePtr<mjrfMesh> CreateDiscMesh(mjrfContext* ctx, float inner_radius,
   } else if (mesh_data.release) {
     mesh_data.release(mesh_data.user_data);
   }
+  return mesh;
+}
+
+UniquePtr<mjrfMesh> CreateDoubleSidedQuad(mjrfContext* ctx, int resolution) {
+  if (resolution <= 0) {
+    return {nullptr, nullptr};
+  }
+  const float uv_min = 0.5f / static_cast<float>(resolution);
+  const float uv_max = 1.0f - uv_min;
+
+  // clang-format off
+  static const float kPositions[8 * 3] = {
+      // Front face (+Z)
+      -1.0f, -1.0f,  0.0f,
+       1.0f, -1.0f,  0.0f,
+       1.0f,  1.0f,  0.0f,
+      -1.0f,  1.0f,  0.0f,
+      // Back face (-Z)
+      -1.0f, -1.0f,  0.0f,
+       1.0f, -1.0f,  0.0f,
+       1.0f,  1.0f,  0.0f,
+      -1.0f,  1.0f,  0.0f,
+  };
+  static const float kNormals[8 * 3] = {
+      // Front face (+Z)
+       0.0f,  0.0f,  1.0f,
+       0.0f,  0.0f,  1.0f,
+       0.0f,  0.0f,  1.0f,
+       0.0f,  0.0f,  1.0f,
+      // Back face (-Z)
+       0.0f,  0.0f, -1.0f,
+       0.0f,  0.0f, -1.0f,
+       0.0f,  0.0f, -1.0f,
+       0.0f,  0.0f, -1.0f,
+  };
+  static const uint16_t kIndices[12] = {
+      // Front (+Z, CCW)
+      0, 1, 2,  0, 2, 3,
+      // Back (-Z, CCW when viewed from -Z)
+      4, 6, 5,  4, 7, 6,
+  };
+  // clang-format on
+
+  float* uvs = new float[8 * 2]{
+      uv_min, uv_min, uv_max, uv_min, uv_max, uv_max, uv_min, uv_max,
+      uv_min, uv_min, uv_max, uv_min, uv_max, uv_max, uv_min, uv_max,
+  };
+
+  mjrfMeshConfig config;
+  mjrf_defaultMeshConfig(&config);
+  config.max_vertices = 8;
+  config.max_indices = 12;
+  config.num_attributes = 3;
+  config.attributes[0].usage = mjVERTEX_ATTRIBUTE_USAGE_POSITION;
+  config.attributes[0].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT3;
+  config.attributes[1].usage = mjVERTEX_ATTRIBUTE_USAGE_NORMAL;
+  config.attributes[1].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT3;
+  config.attributes[2].usage = mjVERTEX_ATTRIBUTE_USAGE_UV;
+  config.attributes[2].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT2;
+  config.interleaved = false;
+  config.index_type = mjINDEX_TYPE_U16;
+  config.primitive_type = mjMESH_PRIMITIVE_TYPE_TRIANGLES;
+
+  auto mesh = CreateMesh(ctx, config);
+  if (!mesh) {
+    delete[] uvs;
+    return mesh;
+  }
+
+  mjrfMeshData data;
+  mjrf_defaultMeshData(&data);
+  data.num_vertices = 8;
+  data.vertices[0] = kPositions;
+  data.vertices[1] = kNormals;
+  data.vertices[2] = uvs;
+  data.num_indices = 12;
+  data.indices = kIndices;
+  data.compute_bounds = false;
+  data.bounds_min[0] = -1.0f;
+  data.bounds_min[1] = -1.0f;
+  data.bounds_min[2] = -1e-4f;
+  data.bounds_max[0] = 1.0f;
+  data.bounds_max[1] = 1.0f;
+  data.bounds_max[2] = 1e-4f;
+  data.release = [](void* ptr) { delete[] static_cast<float*>(ptr); };
+  data.user_data = uvs;
+  mjrf_uploadMesh(mesh.get(), &data);
+
   return mesh;
 }
 

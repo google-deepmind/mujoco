@@ -264,13 +264,12 @@ int mjc_PlaneBox(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2,
 
 //--------------------------- sphere and capsule collisions ----------------------------------------
 
-// sphere : sphere (actual implementation, can be called with modified parameters)
-static int mjraw_SphereSphere(mjPreContact* con, mjtNum margin,
-                              const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
-                              const mjtNum* pos2, const mjtNum* mat2, const mjtNum* size2) {
+// sphere : sphere from separation vector dir = pos2 - pos1; pos is in the same frame as pos1
+static int sphereSphereDir(mjPreContact* con, mjtNum margin, const mjtNum dir[3],
+                           const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
+                           const mjtNum* mat2, const mjtNum* size2) {
   // check bounding spheres (this is called from other functions)
-  mjtNum dif[3] = {pos1[0] - pos2[0], pos1[1] - pos2[1], pos1[2] - pos2[2]};
-  mjtNum cdist_sqr = mju_dot3(dif, dif);
+  mjtNum cdist_sqr = mju_dot3(dir, dir);
   mjtNum min_dist = margin + size1[0] + size2[0];
   if (cdist_sqr > min_dist*min_dist) {
     return 0;
@@ -278,7 +277,7 @@ static int mjraw_SphereSphere(mjPreContact* con, mjtNum margin,
 
   // depth and normal
   con[0].dist = mju_sqrt(cdist_sqr) - size1[0] - size2[0];
-  mju_sub3(con[0].normal, pos2, pos1);
+  mju_copy3(con[0].normal, dir);
   mjtNum len = mju_normalize3(con[0].normal);
 
   // if centers are the same, norm = cross-product of z axes
@@ -291,13 +290,22 @@ static int mjraw_SphereSphere(mjPreContact* con, mjtNum margin,
   }
 
   // position
-  mju_scl3(con[0].pos, con[0].normal, size1[0] + con[0].dist / 2);
-  mju_addTo3(con[0].pos, pos1);
+  mju_addScl3(con[0].pos, pos1, con[0].normal, size1[0] + con[0].dist / 2);
 
   // axis
   mju_zero3(con[0].tangent);
 
   return 1;
+}
+
+
+// sphere : sphere (actual implementation, can be called with modified parameters)
+int mjraw_SphereSphere(mjPreContact* con, mjtNum margin,
+                       const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
+                       const mjtNum* pos2, const mjtNum* mat2, const mjtNum* size2) {
+  mjtNum dir[3];
+  mju_sub3(dir, pos2, pos1);
+  return sphereSphereDir(con, margin, dir, pos1, mat1, size1, mat2, size2);
 }
 
 
@@ -322,14 +330,15 @@ int mjraw_SphereCapsule(mjPreContact* con, mjtNum margin,
   mjtNum len = size2[1];
   mjtNum axis[3] = {mat2[2], mat2[5], mat2[8]};
 
-  // find projection, clip to segment
+  // find projection relative to capsule center, clip to segment
   mjtNum vec[3] = {pos1[0] - pos2[0], pos1[1] - pos2[1], pos1[2] - pos2[2]};
   mjtNum x = mju_clip(mju_dot3(axis, vec), -len, len);
 
-  // find nearest point on segment, do sphere-sphere test
-  mju_scl3(vec, axis, x);
-  mju_addTo3(vec, pos2);
-  return mjraw_SphereSphere(con, margin, pos1, mat1, size1, vec, mat2, size2);
+  // separation vector from sphere center to closest point on segment
+  mjtNum dir[3];
+  mju_scl3(dir, axis, x);
+  mju_subFrom3(dir, vec);
+  return sphereSphereDir(con, margin, dir, pos1, mat1, size1, mat2, size2);
 }
 
 
@@ -346,16 +355,10 @@ int mjc_SphereCapsule(const mjModel* m, mjData* d, mjPreContact* con, int g1, in
 }
 
 
-// sphere : cylinder
-int mjc_SphereCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2,
-                       mjtNum margin) {
-  const mjtNum* pos1 = d->geom_xpos + 3*g1;
-  const mjtNum* pos2 = d->geom_xpos + 3*g2;
-  const mjtNum* mat1 = d->geom_xmat + 9*g1;
-  const mjtNum* mat2 = d->geom_xmat + 9*g2;
-  const mjtNum* size1 = m->geom_size + 3*g1;
-  const mjtNum* size2 = m->geom_size + 3*g2;
-
+// raw sphere : cylinder
+int mjraw_SphereCylinder(mjPreContact* con, mjtNum margin,
+                         const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
+                         const mjtNum* pos2, const mjtNum* mat2, const mjtNum* size2) {
   // get cylinder sizes and axis
   mjtNum radius = size2[0];
   mjtNum height = size2[1];
@@ -426,30 +429,42 @@ int mjc_SphereCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, i
 }
 
 
+// sphere : cylinder
+int mjc_SphereCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2,
+                       mjtNum margin) {
+  const mjtNum* pos1 = d->geom_xpos + 3*g1;
+  const mjtNum* pos2 = d->geom_xpos + 3*g2;
+  const mjtNum* mat1 = d->geom_xmat + 9*g1;
+  const mjtNum* mat2 = d->geom_xmat + 9*g2;
+  const mjtNum* size1 = m->geom_size + 3*g1;
+  const mjtNum* size2 = m->geom_size + 3*g2;
+  return mjraw_SphereCylinder(con, margin, pos1, mat1, size1, pos2, mat2, size2);
+}
+
+
 // raw capsule : capsule
 int mjraw_CapsuleCapsule(mjPreContact* con, mjtNum margin,
                          const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
                          const mjtNum* pos2, const mjtNum* mat2, const mjtNum* size2) {
-  // get capsule axes (scaled) and segment endpoints
+  // get scaled capsule axes and relative center offset
   mjtNum axis1[3] = {mat1[2] * size1[1], mat1[5] * size1[1], mat1[8] * size1[1]};
   mjtNum axis2[3] = {mat2[2] * size2[1], mat2[5] * size2[1], mat2[8] * size2[1]};
-  mjtNum p1[3], p2[3], q1[3], q2[3];
-  mju_sub3(p1, pos1, axis1);
-  mju_add3(p2, pos1, axis1);
-  mju_sub3(q1, pos2, axis2);
-  mju_add3(q2, pos2, axis2);
+  mjtNum rel[3];
+  mju_sub3(rel, pos2, pos1);
 
   mjtNum w[4];
-  int n = mjc_segWeights(w, p1, p2, q1, q2);
+  int n = mjc_segWeightsCentered(w, axis1, axis2, rel);
 
   int ncon = 0;
-  for (int i = 0; i < n; i++) {
-    mjtNum vec1[3], vec2[3];
-    for (int k = 0; k < 3; k++) {
-      vec1[k] = p1[k] + w[2*i] * (p2[k] - p1[k]);
-      vec2[k] = q1[k] + w[2*i+1] * (q2[k] - q1[k]);
+  for (int i=0; i < n; i++) {
+    mjtNum vec1[3], dir[3];
+    mju_scl3(vec1, axis1, w[2*i]);
+    mju_sub3(dir, rel, vec1);
+    mju_addToScl3(dir, axis2, w[2*i+1]);
+    if (sphereSphereDir(con + ncon, margin, dir, vec1, mat1, size1, mat2, size2)) {
+      mju_addTo3(con[ncon].pos, pos1);
+      ncon++;
     }
-    ncon += mjraw_SphereSphere(con + ncon, margin, vec1, mat1, size1, vec2, mat2, size2);
   }
   return ncon;
 }

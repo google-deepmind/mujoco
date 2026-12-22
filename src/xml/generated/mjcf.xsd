@@ -215,6 +215,18 @@
       <xs:enumeration value="gradient"/>
       <xs:enumeration value="checker"/>
       <xs:enumeration value="flat"/>
+      <xs:enumeration value="perlin"/>
+      <xs:enumeration value="waves"/>
+      <xs:enumeration value="pyramid"/>
+      <xs:enumeration value="ramp"/>
+      <xs:enumeration value="dome"/>
+      <xs:enumeration value="voronoi"/>
+      <xs:enumeration value="voronoiedge"/>
+      <xs:enumeration value="voronoicell"/>
+      <xs:enumeration value="dunes"/>
+      <xs:enumeration value="brick"/>
+      <xs:enumeration value="craters"/>
+      <xs:enumeration value="uniform"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -224,6 +236,7 @@
       <xs:enumeration value="edge"/>
       <xs:enumeration value="cross"/>
       <xs:enumeration value="random"/>
+      <xs:enumeration value="contour"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -421,6 +434,15 @@
       <xs:enumeration value="warning"/>
       <xs:enumeration value="merge"/>
       <xs:enumeration value="error"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="kw_embed">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="false"/>
+      <xs:enumeration value="true"/>
+      <xs:enumeration value="auto"/>
+      <xs:enumeration value="raw"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -1373,15 +1395,26 @@
     <xs:attribute name="builtin" type="kw_builtin"/>
     <xs:attribute name="rgb1" type="double3" default="0.8 0.8 0.8"/>
     <xs:attribute name="rgb2" type="double3" default="0.5 0.5 0.5"/>
+    <xs:attribute name="colors" type="doublelist"/>
+    <xs:attribute name="stops" type="doublelist"/>
     <xs:attribute name="mark" type="kw_mark"/>
     <xs:attribute name="markrgb" type="double3"/>
     <xs:attribute name="random" type="xs:double" default="0.01"/>
+    <xs:attribute name="frequency" type="double2" default="1 1"/>
+    <xs:attribute name="seed" type="xs:int"/>
+    <xs:attribute name="warp" type="xs:double"/>
+    <xs:attribute name="clip" type="double2" default="0 1"/>
+    <xs:attribute name="power" type="xs:double" default="1"/>
+    <xs:attribute name="levels" type="xs:int"/>
+    <xs:attribute name="softness" type="xs:double"/>
+    <xs:attribute name="invert" type="kw_bool"/>
+    <xs:attribute name="params" type="doublelist"/>
     <xs:attribute name="width" type="xs:int"/>
     <xs:attribute name="height" type="xs:int"/>
     <xs:attribute name="hflip" type="kw_bool"/>
     <xs:attribute name="vflip" type="kw_bool"/>
     <xs:attribute name="nchannel" type="xs:int" default="3"/>
-    <xs:attribute name="embed" type="kw_FalseTrueAuto" default="auto"/>
+    <xs:attribute name="embed" type="kw_embed" default="auto"/>
   </xs:complexType>
 
   <xs:complexType name="default_material">
@@ -2064,9 +2097,14 @@
   </xs:complexType>
 
   <xs:complexType name="hfield">
+    <xs:annotation>
+      <xs:documentation>constraint: at most one of: texture, file</xs:documentation>
+      <xs:documentation>constraint: at most one of: texture, elevation</xs:documentation>
+    </xs:annotation>
     <xs:attribute name="name" type="xs:string"/>
     <xs:attribute name="content_type" type="xs:string"/>
     <xs:attribute name="file" type="xs:string"/>
+    <xs:attribute name="texture" type="xs:string"/>
     <xs:attribute name="nrow" type="xs:int"/>
     <xs:attribute name="ncol" type="xs:int"/>
     <xs:attribute name="size" type="double4" use="required"/>
@@ -2131,15 +2169,26 @@
     <xs:attribute name="builtin" type="kw_builtin"/>
     <xs:attribute name="rgb1" type="double3" default="0.8 0.8 0.8"/>
     <xs:attribute name="rgb2" type="double3" default="0.5 0.5 0.5"/>
+    <xs:attribute name="colors" type="doublelist"/>
+    <xs:attribute name="stops" type="doublelist"/>
     <xs:attribute name="mark" type="kw_mark"/>
     <xs:attribute name="markrgb" type="double3"/>
     <xs:attribute name="random" type="xs:double" default="0.01"/>
+    <xs:attribute name="frequency" type="double2" default="1 1"/>
+    <xs:attribute name="seed" type="xs:int"/>
+    <xs:attribute name="warp" type="xs:double"/>
+    <xs:attribute name="clip" type="double2" default="0 1"/>
+    <xs:attribute name="power" type="xs:double" default="1"/>
+    <xs:attribute name="levels" type="xs:int"/>
+    <xs:attribute name="softness" type="xs:double"/>
+    <xs:attribute name="invert" type="kw_bool"/>
+    <xs:attribute name="params" type="doublelist"/>
     <xs:attribute name="width" type="xs:int"/>
     <xs:attribute name="height" type="xs:int"/>
     <xs:attribute name="hflip" type="kw_bool"/>
     <xs:attribute name="vflip" type="kw_bool"/>
     <xs:attribute name="nchannel" type="xs:int" default="3"/>
-    <xs:attribute name="embed" type="kw_FalseTrueAuto" default="auto"/>
+    <xs:attribute name="embed" type="kw_embed" default="auto"/>
   </xs:complexType>
 
   <xs:complexType name="material">

@@ -489,6 +489,9 @@
                :ref:`file<asset-hfield-file>`
 
             .. grid-item::
+               :ref:`texture<asset-hfield-texture>`
+
+            .. grid-item::
                :ref:`nrow<asset-hfield-nrow>`
 
             .. grid-item::
@@ -612,6 +615,12 @@
                :ref:`rgb2<asset-texture-rgb2>`
 
             .. grid-item::
+               :ref:`colors<asset-texture-colors>`
+
+            .. grid-item::
+               :ref:`stops<asset-texture-stops>`
+
+            .. grid-item::
                :ref:`mark<asset-texture-mark>`
 
             .. grid-item::
@@ -619,6 +628,33 @@
 
             .. grid-item::
                :ref:`random<asset-texture-random>`
+
+            .. grid-item::
+               :ref:`frequency<asset-texture-frequency>`
+
+            .. grid-item::
+               :ref:`seed<asset-texture-seed>`
+
+            .. grid-item::
+               :ref:`warp<asset-texture-warp>`
+
+            .. grid-item::
+               :ref:`clip<asset-texture-clip>`
+
+            .. grid-item::
+               :ref:`power<asset-texture-power>`
+
+            .. grid-item::
+               :ref:`levels<asset-texture-levels>`
+
+            .. grid-item::
+               :ref:`softness<asset-texture-softness>`
+
+            .. grid-item::
+               :ref:`invert<asset-texture-invert>`
+
+            .. grid-item::
+               :ref:`params<asset-texture-params>`
 
             .. grid-item::
                :ref:`width<asset-texture-width>`
@@ -5427,6 +5463,12 @@
                :ref:`rgb2<default-texture-rgb2>`
 
             .. grid-item::
+               :ref:`colors<default-texture-colors>`
+
+            .. grid-item::
+               :ref:`stops<default-texture-stops>`
+
+            .. grid-item::
                :ref:`mark<default-texture-mark>`
 
             .. grid-item::
@@ -5434,6 +5476,33 @@
 
             .. grid-item::
                :ref:`random<default-texture-random>`
+
+            .. grid-item::
+               :ref:`frequency<default-texture-frequency>`
+
+            .. grid-item::
+               :ref:`seed<default-texture-seed>`
+
+            .. grid-item::
+               :ref:`warp<default-texture-warp>`
+
+            .. grid-item::
+               :ref:`clip<default-texture-clip>`
+
+            .. grid-item::
+               :ref:`power<default-texture-power>`
+
+            .. grid-item::
+               :ref:`levels<default-texture-levels>`
+
+            .. grid-item::
+               :ref:`softness<default-texture-softness>`
+
+            .. grid-item::
+               :ref:`invert<default-texture-invert>`
+
+            .. grid-item::
+               :ref:`params<default-texture-params>`
 
             .. grid-item::
                :ref:`width<default-texture-width>`

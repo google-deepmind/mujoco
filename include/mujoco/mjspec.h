@@ -99,7 +99,19 @@ typedef enum mjtBuiltin {          // type of built-in procedural texture
   mjBUILTIN_NONE = 0,              // no built-in texture
   mjBUILTIN_GRADIENT,              // gradient: rgb1->rgb2
   mjBUILTIN_CHECKER,               // checker pattern: rgb1, rgb2
-  mjBUILTIN_FLAT                   // 2d: rgb1; cube: rgb1-up, rgb2-side, rgb3-down
+  mjBUILTIN_FLAT,                  // 2d: rgb1; cube: rgb1-up, rgb2-side, rgb3-down
+  mjBUILTIN_PERLIN,                // Perlin fractal Brownian motion: rgb1->rgb2
+  mjBUILTIN_WAVES,                 // sinusoidal waves: rgb1->rgb2
+  mjBUILTIN_PYRAMID,               // square pyramid: rgb1->rgb2
+  mjBUILTIN_RAMP,                  // 1D linear slope or gable: rgb1->rgb2
+  mjBUILTIN_DOME,                  // radial smooth dome: rgb1->rgb2
+  mjBUILTIN_VORONOI,               // Voronoi F1 cell distance: rgb1->rgb2
+  mjBUILTIN_VORONOI_EDGE,          // Voronoi F2-F1 edge distance: rgb1->rgb2
+  mjBUILTIN_VORONOI_CELL,          // Voronoi constant per-cell value: rgb1->rgb2
+  mjBUILTIN_DUNES,                 // asymmetric wind dunes: rgb1->rgb2
+  mjBUILTIN_BRICK,                 // staggered running-bond brick: rgb1->rgb2
+  mjBUILTIN_CRATERS,               // multi-scale impact craters: rgb1->rgb2
+  mjBUILTIN_UNIFORM                // bilinearly interpolated uniform noise: rgb1->rgb2
 } mjtBuiltin;
 
 
@@ -107,7 +119,8 @@ typedef enum mjtMark {             // mark type for procedural textures
   mjMARK_NONE = 0,                 // no mark
   mjMARK_EDGE,                     // edges
   mjMARK_CROSS,                    // cross
-  mjMARK_RANDOM                    // random dots
+  mjMARK_RANDOM,                   // random dots
+  mjMARK_CONTOUR                   // iso-value contour lines
 } mjtMark;
 
 
@@ -133,8 +146,9 @@ typedef enum mjtPassthrough {      // which assets the compiler leaves by refere
 
 typedef enum mjtEmbed {            // whether an asset's payload is in the model
   mjEMBED_FALSE = 0,               // by reference
-  mjEMBED_TRUE,                    // embedded
+  mjEMBED_TRUE,                    // embedded, decoded
   mjEMBED_AUTO,                    // respect the global compiler flag
+  mjEMBED_RAW,                     // embedded as raw file bytes
 } mjtEmbed;
 
 
@@ -560,6 +574,7 @@ typedef struct mjsFlex_ {          // flex specification
   double poisson;                  // Poisson's ratio
   double shear;                    // shear modulus (1D torsion, 2D in-plane); 0: isotropic
   double damping;                  // Rayleigh's damping
+  double viscosity;                // SPH dynamic viscosity (dim=0 only)
   double thickness;                // thickness (2D only)
   double stressyield[2];           // yield strain thresholds (stretch, bend); 0: elastic
   int elastic2d;                   // 2D passive forces; 0: none, 1: bending, 2: stretching, 3: both
@@ -615,6 +630,7 @@ typedef struct mjsHField_ {        // height field specification
   mjsElement* element;             // element type
   mjString* content_type;          // content type of file
   mjString* file;                  // file: (nrow, ncol, [elevation data])
+  mjString* texture;               // builtin 2D texture for elevation data
   double size[4];                  // hfield size (ignore referencing geom size)
   int nrow;                        // number of rows
   int ncol;                        // number of columns
@@ -658,8 +674,19 @@ typedef struct mjsTexture_ {       // texture specification
   mjtMark mark;                    // mark type
   double rgb1[3];                  // first color for builtin
   double rgb2[3];                  // second color for builtin
+  mjDoubleVec* colors;             // multi-stop RGB color ramp (3*k values, k >= 2)
+  mjDoubleVec* stops;              // stop positions in [0, 1] matching colors (optional)
   double markrgb[3];               // mark color
   double random;                   // probability of random dots
+  double frequency[2];             // spatial cycles per texture in (u, v)
+  int seed;                        // random seed for stochastic builtins and warp
+  double warp;                     // periodic domain warp strength in cycles (0: off)
+  double clip[2];                  // input scalar clamp window [lo, hi] mapped to [0, 1]
+  double power;                    // gamma exponent applied to scalar field (t -> t^power)
+  int levels;                      // quantization level count (0: off, >= 2)
+  double softness;                 // smoothstep transition width for levels in [0, 1]
+  mjtBool invert;                  // invert scalar field (t -> 1 - t)
+  mjDoubleVec* params;             // builtin-specific parameters (optional)
   int height;                      // height in pixels (square for cube and skybox)
   int width;                       // width in pixels
   int nchannel;                    // number of channels

@@ -28,6 +28,7 @@
 #include "render/filament/support/model_lights.h"
 #include "render/filament/support/model_renderables.h"
 #include "render/filament/support/model_resources.h"
+#include "studio/render/sdf_section.h"
 #include "studio/sim/batch_view.h"
 
 namespace mujoco::studio {
@@ -49,9 +50,6 @@ class BatchedModelScene {
   void Sync(mjModel* model, mjData* data, mjrRect viewport, const mjvOption* vis_options,
             const mjvPerturb* perturb, mjvCamera* camera, std::span<const mjvGeom> extra_geoms,
             const BatchView* batch);
-
-  // Returns the headlight intensity computed for the current scene lights.
-  float GetHeadlightIntensity() const { return model_lights_.GetHeadlightIntensity(); }
 
  private:
   struct Sim {
@@ -101,8 +99,8 @@ class BatchedModelScene {
   ModelLights model_lights_;
   std::optional<ModelRenderables> model_renderables_;
   ModelDecorations model_decorations_;
+  SdfSection sdf_section_;
   DrawTextAtFn draw_text_at_fn_;
-  int offsamples_ = -1;
   std::unique_ptr<mjData, DataDeleter> scratch_data_;
   std::vector<Sim> sims_;  // one per sim; the active one's is unused
   std::vector<std::byte> active_shape_row_;

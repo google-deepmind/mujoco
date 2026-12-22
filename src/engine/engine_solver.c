@@ -1624,7 +1624,7 @@ static void solPGS(const mjModel* m, mjData* d, int island,
       }
 
       if (restart) {
-        nesterov_k = 0;
+        nesterov_k = 1;  // one plain sweep (beta = 0) before extrapolating again
       } else {
         nesterov_k++;
       }
@@ -2780,18 +2780,30 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
 }
 
 
+// update constraints with capstan friction, outlined to keep caller call frame compact
+static mjNOINLINE void primalUpdateConstraintCapstan(mjPrimalContext* ctx) {
+  mj_constraintUpdateCapstan(ctx->ne, ctx->nf, ctx->nefc, ctx->efc_D, ctx->efc_R,
+                             ctx->efc_frictionloss, ctx->Jaref, ctx->efc_type, ctx->efc_id,
+                             ctx->is_elliptic ? ctx->contact : NULL,
+                             ctx->cap_tendonid, ctx->cap_beta, ctx->cap_weight,
+                             ctx->ten_tref, ctx->efc_state, ctx->efc_force, &(ctx->cost));
+}
+
+
 // update efc_force, qfrc_constraint, cost-related
 static void PrimalUpdateConstraint(mjPrimalContext* ctx) {
   int nefc = ctx->nefc, nv = ctx->nv;
 
   // update constraints
-  mj_constraintUpdate_impl(ctx->ne, ctx->nf, ctx->nefc, ctx->efc_D, ctx->efc_R,
-                           ctx->efc_frictionloss, ctx->Jaref, ctx->efc_type, ctx->efc_id,
-                           ctx->is_elliptic ? ctx->contact : NULL,
-                           ctx->cap_tendonid, ctx->cap_beta, ctx->cap_weight,
-                           ctx->ten_tref,
-                           ctx->efc_state, ctx->efc_force,
-                           &(ctx->cost));
+  if (ctx->has_capstan) {
+    primalUpdateConstraintCapstan(ctx);
+  } else {
+    mj_constraintUpdate_impl(ctx->ne, ctx->nf, ctx->nefc, ctx->efc_D, ctx->efc_R,
+                             ctx->efc_frictionloss, ctx->Jaref, ctx->efc_type, ctx->efc_id,
+                             ctx->is_elliptic ? ctx->contact : NULL,
+                             ctx->efc_state, ctx->efc_force,
+                             &(ctx->cost));
+  }
 
   // compute qfrc_constraint (dense or sparse)
   if (!ctx->is_sparse) {

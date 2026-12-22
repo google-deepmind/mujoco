@@ -236,10 +236,26 @@
      - :math:`1`
    * - :ref:`asset/texture/rgb2<asset-texture-rgb2>`
      - :math:`1`
+   * - :ref:`asset/texture/colors<asset-texture-colors>`
+     - :math:`1`
+   * - :ref:`asset/texture/stops<asset-texture-stops>`
+     - :math:`1`
    * - :ref:`asset/texture/markrgb<asset-texture-markrgb>`
      - :math:`1`
    * - :ref:`asset/texture/random<asset-texture-random>`
      - :math:`1`
+   * - :ref:`asset/texture/frequency<asset-texture-frequency>`
+     - :math:`1`
+   * - :ref:`asset/texture/warp<asset-texture-warp>`
+     - :math:`1`
+   * - :ref:`asset/texture/clip<asset-texture-clip>`
+     - :math:`1`
+   * - :ref:`asset/texture/power<asset-texture-power>`
+     - :math:`1`
+   * - :ref:`asset/texture/softness<asset-texture-softness>`
+     - :math:`1`
+   * - :ref:`asset/texture/params<asset-texture-params>`
+     - *varies*
    * - :ref:`asset/material/texrepeat<asset-material-texrepeat>`
      - *varies*
    * - :ref:`asset/material/emission<asset-material-emission>`

@@ -1,11 +1,22 @@
 # Flexible objects (flexes)
 
 Example models demonstrating MuJoCo's [deformable objects](https://mujoco.readthedocs.io/en/latest/modeling.html#cdeformable)
-authored with [`<flexcomp>`](https://mujoco.readthedocs.io/en/latest/XMLreference.html#body-flexcomp) across 1D rods
-and cables, 2D cloths and shells, 3D continuum solids, interpolated reduced-DOF meshes, and contact modes including
+authored with [`<flexcomp>`](https://mujoco.readthedocs.io/en/latest/XMLreference.html#body-flexcomp) across 0D particles,
+1D rods and cables, 2D cloths and shells, 3D continuum solids, interpolated reduced-DOF meshes, and contact modes including
 standard constraint contact and [IPC contact](https://mujoco.readthedocs.io/en/latest/XMLreference.html#option-flag-ipc).
 
 Click any image to open the model in the browser viewer at [live.mujoco.org](https://live.mujoco.org).
+
+## 0D particles
+
+<p float="left">
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/sand_castle.xml" title="Open sand_castle.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/sand_castle.webp" width="32%"></a>
+</p>
+
+| Model | Contact | DOFs | Timestep | Description |
+| --- | --- | --- | --- | --- |
+| [`pour.xml`](pour.xml) | `dim="0"`, O(N) spatial hash (`selfcollide="auto"`) | 958 | 2 ms | 319 granular beads pouring from a tilting translucent beaker into a receiving glass beaker |
+| [`sand_castle.xml`](sand_castle.xml) | `dim="0"`, `selfcollide="auto"`, Mohr–Coulomb `adhesion` | 1944 | 4 ms | Three 6×6×6 particle cubes (`0`, `80`, `300 Pa`) dropped onto 28° ramps: dry avalanches, damp slumps, wet stands intact |
 
 ## 1D rods, cables, and knots
 
@@ -37,7 +48,7 @@ Click any image to open the model in the browser viewer at [live.mujoco.org](htt
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/drape.xml" title="Open drape.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/drape.png" width="32%"></a>
 </p>
 <p float="left">
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/pinch.xml" title="Open pinch.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/pinch_v2.png" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/pinch.xml" title="Open pinch.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/pinch_v3.png" width="32%"></a>
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/poncho.xml" title="Open poncho.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/poncho.png" width="32%"></a>
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/poncho_edgeequality.xml" title="Open poncho_edgeequality.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/poncho_edgeequality.png" width="32%"></a>
 </p>
@@ -61,7 +72,7 @@ Click any image to open the model in the browser viewer at [live.mujoco.org](htt
 | [`bag.xml`](bag.xml) | `elastic2d="both"`, IPC | 2049 | 2 ms | Liner bag on a rigid-flex bin with a ribbon drawstring sliding inside a stitched sleeve; raise `pull` to cinch |
 | [`bag_hoop.xml`](bag_hoop.xml) | `elastic2d="both"`, IPC | 2049 | 2 ms | Variant of `bag.xml` suspended from a capsule hoop so the bag and contents stay fully visible |
 | [`drape.xml`](drape.xml) | `elastic2d="both"` | 1521 | 2 ms | Three `13 × 13` cloths draped over a sphere with cloth–cloth, self-, and sphere contacts |
-| [`pinch.xml`](pinch.xml) | `elastic2d="both"`, elliptic cones | 246 | 2 ms | Two-finger pinch-and-lift of a 2D cloth with elliptic friction cones |
+| [`pinch.xml`](pinch.xml) | `elastic2d="both"`, elliptic cones vs. IPC | 515 | 2 ms | Side-by-side pinch-and-lift comparing standard constraint contact (blue) against per-flex IPC (`ipc="true"`, green) with compliant trilinear rubber pads |
 | [`poncho.xml`](poncho.xml) | `elastic2d="both"` | 1458 | 5 ms | Direct-mesh 2D poncho draping over a static humanoid mannequin (`mannequin.xml`) |
 | [`poncho_edgeequality.xml`](poncho_edgeequality.xml) | `elastic2d="bend"`, edge equalities | 1458 | 5 ms | Same poncho using inextensible edge equalities with bend-only shell elasticity |
 | [`basket.xml`](basket.xml) | `type="box"`, `elastic2d="bend"`, edge equalities | 1050 | 1 ms | Hollow `8 × 8 × 8` box shell catching 45 falling spheres |
@@ -81,9 +92,9 @@ Examples combining `rigid="true"` concave housings with multi-cell `dof="triline
 hardware-scale connector insertion, latching, and release without convex decomposition or SDFs.
 
 <p float="left">
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/osfp.xml" title="Open osfp.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/osfp.png" width="32%"></a>
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/usbc.xml" title="Open usbc.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/usbc.png" width="32%"></a>
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/rj45.xml" title="Open rj45.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/rj45.png" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/osfp.xml" title="Open osfp.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/osfp.webp" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/usbc.xml" title="Open usbc.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/usbc.webp" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/rj45.xml" title="Open rj45.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/rj45.webp" width="32%"></a>
 </p>
 
 | Model | Discretization | Elasticity / contact | DOFs | Timestep | Description |

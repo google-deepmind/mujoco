@@ -1031,7 +1031,7 @@ TEST_F(XMLReaderTest, LargeTextureAddressTest) {
       The first texture has size 6*10923*10923*3 > 2^31-1 bytes.
       tex_adr[1] should correctly point beyond this offset.
     -->
-    <texture name="tex0" builtin="gradient" width="10923" height="2"/>
+    <texture name="tex0" builtin="flat" width="10923" height="2"/>
     <texture name="tex1" builtin="flat" width="2" height="2"/>
   </asset>
   </mujoco>
@@ -3283,6 +3283,33 @@ TEST_F(HfieldParsingTest, DimensionProductOverflowNoData) {
   MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
   EXPECT_THAT(model.get(), IsNull());
   EXPECT_THAT(error.data(), HasSubstr("hfield nrow*ncol overflows int"));
+}
+
+TEST_F(HfieldParsingTest, TextureMutualExclusion) {
+  static constexpr const char* kCases[] = {
+      R"(
+      <mujoco>
+        <asset>
+          <texture name="g" type="2d" builtin="gradient" width="4" height="4"/>
+          <hfield name="hf" texture="g" file="foo.png" size="1 1 1 0.1"/>
+        </asset>
+      </mujoco>
+      )",
+      R"(
+      <mujoco>
+        <asset>
+          <texture name="g" type="2d" builtin="gradient" width="4" height="4"/>
+          <hfield name="hf" texture="g" elevation="0 1 2 3" size="1 1 1 0.1"/>
+        </asset>
+      </mujoco>
+      )",
+  };
+  for (const char* xml : kCases) {
+    std::array<char, 1024> error;
+    MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+    EXPECT_THAT(model.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr("at most one of"));
+  }
 }
 
 // ------------- test relative frame sensor parsing ----------------------------

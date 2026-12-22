@@ -1140,7 +1140,6 @@ def _ray_geom_mesh_bvh(
 @wp.kernel
 def _ray_bvh(
   # Model:
-  ngeom: int,
   body_weldid: wp.array[int],
   geom_type: wp.array[int],
   geom_bodyid: wp.array[int],
@@ -1159,6 +1158,8 @@ def _ray_bvh(
   geomgroup: vec6,
   flg_static: bool,
   bodyexclude: wp.array[int],
+  bvh_ngeom: int,
+  total_bvh_size: int,
   bvh_id: wp.uint64,
   group_root: wp.array[int],
   enabled_geom_ids: wp.array[int],
@@ -1192,7 +1193,10 @@ def _ray_bvh(
   bounds_nr = int(0)
 
   while wp.bvh_query_next(query, bounds_nr, min_dist):
-    bvh_local = bounds_nr - (worldid * ngeom)
+    bvh_local = bounds_nr - (worldid * total_bvh_size)
+    # Skip flex leaves to match mj_ray, which only intersects geoms.
+    if bvh_local >= bvh_ngeom:
+      continue
     geomid = enabled_geom_ids[bvh_local]
 
     dist, normal = _ray_geom_mesh_bvh(
@@ -1402,6 +1406,7 @@ def rays(
           flg_static,
           bodyexclude,
           rc.bvh_id,
+          rc.optix.cell_extent,
           rc.mesh_bvh_id,
           rc.mesh_bvh_rot,
           rc.hfield_bvh_id,
@@ -1415,7 +1420,6 @@ def rays(
       _ray_bvh,
       dim=(d.nworld, pnt.shape[1]),
       inputs=[
-        rc.bvh_ngeom,
         m.body_weldid,
         m.geom_type,
         m.geom_bodyid,
@@ -1432,6 +1436,8 @@ def rays(
         geomgroup,
         flg_static,
         bodyexclude,
+        rc.bvh_ngeom,
+        rc.bvh_ngeom + rc.bvh_nflexgeom,
         rc.bvh_id,
         rc.group_root,
         rc.enabled_geom_ids,

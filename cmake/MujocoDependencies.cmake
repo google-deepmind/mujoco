@@ -283,6 +283,16 @@ if(TARGET miniz)
 endif()
 
 
+# Disable LTO for test and non-core third-party dependencies (abseil, gtest,
+# benchmark); core static dependencies linked into libmujoco above keep LTO.
+if(DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+  set(_MUJOCO_DEPS_IPO_OLD "${CMAKE_INTERPROCEDURAL_OPTIMIZATION}")
+  set(_MUJOCO_DEPS_IPO_WAS_DEFINED TRUE)
+else()
+  set(_MUJOCO_DEPS_IPO_WAS_DEFINED FALSE)
+endif()
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+
 if(MUJOCO_BUILD_TESTS OR MUJOCO_BUILD_STUDIO OR MUJOCO_USE_FILAMENT)
   set(ABSL_PROPAGATE_CXX_STD ON)
 
@@ -293,8 +303,12 @@ if(MUJOCO_BUILD_TESTS OR MUJOCO_BUILD_STUDIO OR MUJOCO_USE_FILAMENT)
       CACHE INTERNAL "Build tests."
   )
 
+  # abseil-cpp-mingw.patch backports https://github.com/abseil/abseil-cpp/commit/ddbdebc6
+  # and can be removed on the next Abseil LTS bump.
   set(ABSL_PATCH_COMMAND
-    git --git-dir=. -c core.autocrlf=false -c core.whitespace=cr-at-eol apply --verbose --whitespace=fix --ignore-space-change ${mujoco_SOURCE_DIR}/cmake/abseil-cpp-source_location.patch
+    git --git-dir=. -c core.autocrlf=false -c core.whitespace=cr-at-eol apply --verbose --whitespace=fix --ignore-space-change
+      ${mujoco_SOURCE_DIR}/cmake/abseil-cpp-source_location.patch
+      ${mujoco_SOURCE_DIR}/cmake/abseil-cpp-mingw.patch
   )
   set(ABSL_BUILD_TESTING OFF)
   if(APPLE)
@@ -393,6 +407,14 @@ if(MUJOCO_BUILD_TESTS)
     EXCLUDE_FROM_ALL
   )
 endif()
+
+if(_MUJOCO_DEPS_IPO_WAS_DEFINED)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION "${_MUJOCO_DEPS_IPO_OLD}")
+  unset(_MUJOCO_DEPS_IPO_OLD)
+else()
+  unset(CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+endif()
+unset(_MUJOCO_DEPS_IPO_WAS_DEFINED)
 
 if(MUJOCO_TEST_PYTHON_UTIL)
   add_compile_definitions(EIGEN_MPL2_ONLY)

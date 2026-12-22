@@ -386,6 +386,9 @@ jobs:
         CMAKE_ARGS: ${{ env.cmake_args }}
       run: bash ./.github/workflows/build_steps.sh build_studio_wasm
 
+    - name: Test MuJoCo Studio Web Client Page
+      run: bash ./.github/workflows/build_steps.sh test_studio_web_page
+
     - name: Notify team chat
       if: failure() && github.ref_name == 'main' && github.event_name == 'push'
       uses: ./.github/actions/notify-chat

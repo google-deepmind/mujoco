@@ -145,16 +145,17 @@ mjCFlexcomp::mjCFlexcomp() {
   equality   = 0;
   mjuu_setvec(pos, 0, 0, 0);
   mjuu_setvec(quat, 1, 0, 0, 0);
-  frame        = nullptr;
-  rigid        = false;
-  centered     = false;
-  doftype      = mjFCOMPDOF_FULL;
-  has_dim      = false;
-  has_origin   = false;
-  has_flatskin = false;
-  yield_single = false;
-  file_or_mesh = false;
-  gen_texcoord = false;
+  frame          = nullptr;
+  rigid          = false;
+  centered       = false;
+  doftype        = mjFCOMPDOF_FULL;
+  has_dim        = false;
+  has_origin     = false;
+  has_flatskin   = false;
+  has_inertiabox = false;
+  yield_single   = false;
+  file_or_mesh   = false;
+  gen_texcoord   = false;
 
   mjs_defaultPlugin(&plugin);
   mjs_defaultOrientation(&alt);
@@ -809,8 +810,22 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
   }
 
   // check dim
-  if (dflex->dim < 1 || dflex->dim > 3) {
-    return comperr(error, "Invalid dim, must be between 1 and 3", error_sz);
+  if (dflex->dim < 0 || dflex->dim > 3) {
+    return comperr(error, "Invalid dim, must be between 0 and 3", error_sz);
+  }
+
+  // dim=0 particle cloud checks
+  if (dflex->dim == 0) {
+    if (dflex->radius <= 0) {
+      return comperr(error, "dim=0 flex requires positive radius", error_sz);
+    }
+    if (doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC) {
+      return comperr(error, "dim=0 flex does not support interpolated dof", error_sz);
+    }
+    if (equality != 0) {
+      return comperr(error, "dim=0 flex does not support edge equality", error_sz);
+    }
+    if (!has_inertiabox) { inertiabox = dflex->radius; }
   }
 
   // shell cages are piecewise-linear triangulated surfaces; disallow quadratic order and strain
@@ -909,7 +924,11 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
       break;
 
     case mjFCOMPTYPE_DIRECT:
-      if (dflex->dim == 1 && element.empty() && point.size() >= 6 && point.size() % 3 == 0) {
+      if (dflex->dim == 0 && element.empty() && point.size() >= 3 && point.size() % 3 == 0) {
+        int n = point.size() / 3;
+        element.reserve(n);
+        for (int i = 0; i < n; i++) { element.push_back(i); }
+      } else if (dflex->dim == 1 && element.empty() && point.size() >= 6 && point.size() % 3 == 0) {
         int n = point.size() / 3;
         for (int i = 0; i < n - 1; i++) {
           element.push_back(i);
@@ -935,19 +954,24 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
   if (pinrange.size() % 2) {
     return comperr(error, "Pin range number must be multiple of 2", error_sz);
   }
-  if (pingrid.size() % dflex->dim) {
-    return comperr(error, "Pin grid number must be multiple of dim", error_sz);
+  if (dflex->dim <= 1 && !(pingrid.empty() && pingridrange.empty())) {
+    return comperr(error,
+                   dflex->dim == 0 ? "Pin grid(range) cannot be used with dim=0"
+                                   : "Pin grid(range) cannot be used with dim=1",
+                   error_sz);
   }
-  if (pingridrange.size() % (2 * dflex->dim)) {
-    return comperr(error, "Pin grid range number of must be multiple of 2*dim", error_sz);
+  if (dflex->dim >= 2) {
+    if (pingrid.size() % dflex->dim) {
+      return comperr(error, "Pin grid number must be multiple of dim", error_sz);
+    }
+    if (pingridrange.size() % (2 * dflex->dim)) {
+      return comperr(error, "Pin grid range number of must be multiple of 2*dim", error_sz);
+    }
   }
   if (type != mjFCOMPTYPE_GRID &&
       !(pingrid.empty() && pingridrange.empty()) &&
       !IsInterpolated(doftype)) {
     return comperr(error, "Pin grid(range) can only be used with grid or interpolated", error_sz);
-  }
-  if (dflex->dim == 1 && !(pingrid.empty() && pingridrange.empty())) {
-    return comperr(error, "Pin grid(range) cannot be used with dim=1", error_sz);
   }
 
   // require element and point
@@ -1072,43 +1096,45 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
     }
 
     // process pingrid
-    for (int i = 0; i < (int)pingrid.size(); i += dflex->dim) {
-      // check range
-      for (int k = 0; k < dflex->dim; k++) {
-        if (pingrid[i + k] < 0 || pingrid[i + k] >= count_check[k]) {
-          return comperr(error, "pingrid out of range", error_sz);
-        }
-      }
-
-      // set
-      if (dflex->dim == 2) {
-        pinned[GridID(pingrid[i], pingrid[i + 1])] = true;
-      } else if (dflex->dim == 3) {
-        pinned[GridID(pingrid[i], pingrid[i + 1], pingrid[i + 2])] = true;
-      }
-    }
-
-    // process pingridrange
-    for (int i = 0; i < (int)pingridrange.size(); i += 2 * dflex->dim) {
-      // check range
-      for (int k = 0; k < 2 * dflex->dim; k++) {
-        if (pingridrange[i + k] < 0 || pingridrange[i + k] >= count_check[k % dflex->dim]) {
-          return comperr(error, "pingridrange out of range", error_sz);
-        }
-      }
-
-      // set
-      if (dflex->dim == 2) {
-        for (int ix = pingridrange[i]; ix <= pingridrange[i + 2]; ix++) {
-          for (int iy = pingridrange[i + 1]; iy <= pingridrange[i + 3]; iy++) {
-            pinned[GridID(ix, iy)] = true;
+    if (dflex->dim >= 2) {
+      for (int i = 0; i < (int)pingrid.size(); i += dflex->dim) {
+        // check range
+        for (int k = 0; k < dflex->dim; k++) {
+          if (pingrid[i + k] < 0 || pingrid[i + k] >= count_check[k]) {
+            return comperr(error, "pingrid out of range", error_sz);
           }
         }
-      } else if (dflex->dim == 3) {
-        for (int ix = pingridrange[i]; ix <= pingridrange[i + 3]; ix++) {
-          for (int iy = pingridrange[i + 1]; iy <= pingridrange[i + 4]; iy++) {
-            for (int iz = pingridrange[i + 2]; iz <= pingridrange[i + 5]; iz++) {
-              pinned[GridID(ix, iy, iz)] = true;
+
+        // set
+        if (dflex->dim == 2) {
+          pinned[GridID(pingrid[i], pingrid[i + 1])] = true;
+        } else if (dflex->dim == 3) {
+          pinned[GridID(pingrid[i], pingrid[i + 1], pingrid[i + 2])] = true;
+        }
+      }
+
+      // process pingridrange
+      for (int i = 0; i < (int)pingridrange.size(); i += 2 * dflex->dim) {
+        // check range
+        for (int k = 0; k < 2 * dflex->dim; k++) {
+          if (pingridrange[i + k] < 0 || pingridrange[i + k] >= count_check[k % dflex->dim]) {
+            return comperr(error, "pingridrange out of range", error_sz);
+          }
+        }
+
+        // set
+        if (dflex->dim == 2) {
+          for (int ix = pingridrange[i]; ix <= pingridrange[i + 2]; ix++) {
+            for (int iy = pingridrange[i + 1]; iy <= pingridrange[i + 3]; iy++) {
+              pinned[GridID(ix, iy)] = true;
+            }
+          }
+        } else if (dflex->dim == 3) {
+          for (int ix = pingridrange[i]; ix <= pingridrange[i + 3]; ix++) {
+            for (int iy = pingridrange[i + 1]; iy <= pingridrange[i + 4]; iy++) {
+              for (int iz = pingridrange[i + 2]; iz <= pingridrange[i + 5]; iz++) {
+                pinned[GridID(ix, iy, iz)] = true;
+              }
             }
           }
         }
@@ -1596,8 +1622,31 @@ static bool NeedTexcoord(const mjsFlex* flex, int dim, mjtDof doftype, bool gen_
 bool mjCFlexcomp::MakeGrid(char* error, int error_sz) {
   int  dim     = def.Flex().spec.dim;
   bool needtex = texcoord.empty() && NeedTexcoord(def.spec.flex, dim, doftype, gen_texcoord);
-  bool circle  = dim == 1 && type == mjFCOMPTYPE_CIRCLE;
 
+  if (dim == 0) {
+    if (type == mjFCOMPTYPE_CIRCLE) {
+      mjCMesh mesh;
+      mesh.MakeCircle(count, spacing);
+      point.insert(point.end(), mesh.spec.usernode->begin(), mesh.spec.usernode->end());
+    } else {
+      for (int ix = 0; ix < count[0]; ix++) {
+        for (int iy = 0; iy < count[1]; iy++) {
+          for (int iz = 0; iz < count[2]; iz++) {
+            point.push_back(spacing[0] * (ix - 0.5 * (count[0] - 1)));
+            point.push_back(spacing[1] * (iy - 0.5 * (count[1] - 1)));
+            point.push_back(spacing[2] * (iz - 0.5 * (count[2] - 1)));
+          }
+        }
+      }
+    }
+    int n = static_cast<int>(point.size()) / 3;
+    element.reserve(n);
+    for (int i = 0; i < n; i++) { element.push_back(i); }
+    if (element.empty()) { return comperr(error, "No elements were created in grid", error_sz); }
+    return true;
+  }
+
+  bool    circle = dim == 1 && type == mjFCOMPTYPE_CIRCLE;
   mjCMesh mesh;
   if (circle) {
     mesh.MakeCircle(count, spacing);
@@ -1615,6 +1664,24 @@ bool mjCFlexcomp::MakeGrid(char* error, int error_sz) {
 
 // make 2d square or disc
 bool mjCFlexcomp::MakeSquare(char* error, int error_sz) {
+  if (has_dim && def.spec.flex->dim == 0) {
+    for (int ix = 0; ix < count[0]; ix++) {
+      double nx = count[0] > 1 ? 2.0 * ix / (count[0] - 1) - 1.0 : 0.0;
+      for (int iy = 0; iy < count[1]; iy++) {
+        double ny = count[1] > 1 ? 2.0 * iy / (count[1] - 1) - 1.0 : 0.0;
+        if (type == mjFCOMPTYPE_DISC && nx * nx + ny * ny > 1.0 + 1e-12) { continue; }
+        point.push_back(spacing[0] * (ix - 0.5 * (count[0] - 1)));
+        point.push_back(spacing[1] * (iy - 0.5 * (count[1] - 1)));
+        point.push_back(0);
+      }
+    }
+    int n = static_cast<int>(point.size()) / 3;
+    element.reserve(n);
+    for (int i = 0; i < n; i++) { element.push_back(i); }
+    if (element.empty()) { return comperr(error, "No elements were created in grid", error_sz); }
+    return true;
+  }
+
   // set 2D
   def.spec.flex->dim = 2;
   bool needtex       = texcoord.empty() && NeedTexcoord(def.spec.flex, 2, doftype, gen_texcoord);
@@ -1636,6 +1703,31 @@ bool mjCFlexcomp::MakeSquare(char* error, int error_sz) {
 
 // make 2d or 3d box, ellipsoid or cylinder
 bool mjCFlexcomp::MakeBox(char* error, int error_sz, int dim, bool open) {
+  if (dim == 0) {
+    def.spec.flex->dim = 0;
+    for (int ix = 0; ix < count[0]; ix++) {
+      double nx = count[0] > 1 ? 2.0 * ix / (count[0] - 1) - 1.0 : 0.0;
+      for (int iy = 0; iy < count[1]; iy++) {
+        double ny = count[1] > 1 ? 2.0 * iy / (count[1] - 1) - 1.0 : 0.0;
+        if (type == mjFCOMPTYPE_CYLINDER && nx * nx + ny * ny > 1.0 + 1e-12) { continue; }
+        for (int iz = 0; iz < count[2]; iz++) {
+          double nz = count[2] > 1 ? 2.0 * iz / (count[2] - 1) - 1.0 : 0.0;
+          if (type == mjFCOMPTYPE_ELLIPSOID && nx * nx + ny * ny + nz * nz > 1.0 + 1e-12) {
+            continue;
+          }
+          point.push_back(spacing[0] * (ix - 0.5 * (count[0] - 1)));
+          point.push_back(spacing[1] * (iy - 0.5 * (count[1] - 1)));
+          point.push_back(spacing[2] * (iz - 0.5 * (count[2] - 1)));
+        }
+      }
+    }
+    int n = static_cast<int>(point.size()) / 3;
+    element.reserve(n);
+    for (int i = 0; i < n; i++) { element.push_back(i); }
+    if (element.empty()) { return comperr(error, "No elements were created in box", error_sz); }
+    return true;
+  }
+
   bool needtex = texcoord.empty() && !def.spec.flex->material->empty();
 
   // set dimension
@@ -1735,6 +1827,25 @@ bool mjCFlexcomp::MakeMesh(
       return comperr(error, err.message, error_sz);
     }
     cmesh = &local_mesh;
+  }
+
+  // 0D point cloud from mesh vertices/nodes
+  if (has_dim && def.spec.flex->dim == 0) {
+    if (!cmesh->Node().empty()) {
+      point.assign(cmesh->Node().begin(), cmesh->Node().end());
+    } else if (!cmesh->Vert().empty()) {
+      point.assign(cmesh->Vert().begin(), cmesh->Vert().end());
+    } else {
+      return comperr(error, "Vertex data required", error_sz);
+    }
+    if (!mesh.empty()) { ToAssetFrame(point, cmesh->GetPosPtr(), cmesh->GetQuatPtr()); }
+    int n = static_cast<int>(point.size()) / 3;
+    if (cmesh->HasTexcoord() && static_cast<int>(cmesh->Texcoord().size()) == 2 * n) {
+      texcoord = cmesh->Texcoord();
+    }
+    element.reserve(n);
+    for (int i = 0; i < n; i++) { element.push_back(i); }
+    return true;
   }
 
   // volumetric mesh (e.g. from GMSH)
@@ -3677,6 +3788,7 @@ void mjCFlex::ApplyGauge() {
   friction[2]     *= fl;
   young           *= g.Force(-1, 1);
   shear           *= g.Force(-1, 1);
+  viscosity       *= g.Force(-1, 1);
   edgestiffness   *= g.Force(0, 1);
   edgedamping     *= g.Force(0, 1);
 }
@@ -4134,7 +4246,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   interpolated = !nodebody_.empty();
 
   // set nelem; check sizes
-  if (dim < 1 || dim > 3) { throw mjCError(this, "dim must be 1, 2 or 3"); }
+  if (dim < 0 || dim > 3) { throw mjCError(this, "dim must be 0, 1, 2 or 3"); }
   if (condim != 1 && condim != 3 && condim != 4 && condim != 6) {
     throw mjCError(this, "invalid condim in flex");
   }
@@ -4153,6 +4265,23 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     throw mjCError(this, "vertbody and nodebody are both empty");
   }
   if (vert_.size() % 3) { throw mjCError(this, "vert size must be a multiple of 3"); }
+  if (dim == 0) {
+    if (radius <= 0) { throw mjCError(this, "dim=0 flex requires positive radius"); }
+    if (interpolated || spec.order > 0) {
+      throw mjCError(this, "dim=0 flex does not support interpolation");
+    }
+    if (elastic2d) { throw mjCError(this, "2d elasticity is not supported for dim=0 flex"); }
+    if (elastic3d) { throw mjCError(this, "3d elasticity is not supported for dim=0 flex"); }
+    if (young > 0 || shear > 0 || damping > 0) {
+      throw mjCError(this, "elasticity is not supported for dim=0 flex");
+    }
+    if (edgestiffness != 0 || edgedamping != 0) {
+      throw mjCError(this, "edge stiffness and damping are not supported for dim=0 flex");
+    }
+    if (stressyield[0] > 0 || stressyield[1] > 0) {
+      throw mjCError(this, "yield is not supported for dim=0 flex");
+    }
+  }
   if (edgestiffness != 0 && dim > 1) {
     throw mjCError(this, "edge stiffness only available for dim=1, please use <elasticity>");
   }
@@ -4241,6 +4370,16 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   for (const auto& elem : elem_) {
     if (elem < 0 || elem >= nvert) { throw mjCError(this, "elem vertex id out of range"); }
   }
+  if (dim == 0) {
+    if (nelem != nvert) {
+      throw mjCError(this, "dim=0 flex requires one element per vertex (elem[i] == i)");
+    }
+    for (int i = 0; i < nelem; i++) {
+      if (elem_[i] != i) {
+        throw mjCError(this, "dim=0 flex requires identity element indices (elem[i] == i)");
+      }
+    }
+  }
 
   // check texcoord
   if (texcoord_.size() % 2) { throw mjCError(this, "texcoord size must be even"); }
@@ -4315,6 +4454,17 @@ void mjCFlex::Compile(const mjVFS* vfs) {
         break;
       }
     }
+  }
+
+  // fluid viscosity checks
+  if (!std::isfinite(viscosity) ||
+      viscosity < 0 ||
+      !std::isfinite(static_cast<mjtNum>(viscosity))) {
+    throw mjCError(this, "fluid viscosity must be finite and non-negative");
+  }
+  if (viscosity > 0) {
+    if (dim != 0) { throw mjCError(this, "fluid viscosity is only supported for dim=0 flex"); }
+    if (rigid) { throw mjCError(this, "fluid viscosity is not supported for rigid flex"); }
   }
 
   // determine centered if not already set
@@ -4425,32 +4575,37 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   }
 
   // create edges
-  edgeidx_.assign(elem_.size() * kNumEdges[dim - 1] / (dim + 1), 0);
+  if (dim > 0) {
+    edgeidx_.assign(elem_.size() * kNumEdges[dim] / (dim + 1), 0);
 
-  // map from edge vertices to their index in `edges` vector
-  std::unordered_map<std::pair<int, int>, int, PairHash> edge_indices;
+    // map from edge vertices to their index in `edges` vector
+    std::unordered_map<std::pair<int, int>, int, PairHash> edge_indices;
 
-  // insert local edges into global vector
-  for (unsigned f = 0; f < elem_.size() / (dim + 1); f++) {
-    int* v = elem_.data() + f * (dim + 1);
-    for (int e = 0; e < kNumEdges[dim - 1]; e++) {
-      auto pair = std::pair(std::min(v[eledge[dim - 1][e][0]], v[eledge[dim - 1][e][1]]),
-                            std::max(v[eledge[dim - 1][e][0]], v[eledge[dim - 1][e][1]]));
+    // insert local edges into global vector
+    for (unsigned f = 0; f < elem_.size() / (dim + 1); f++) {
+      int* v = elem_.data() + f * (dim + 1);
+      for (int e = 0; e < kNumEdges[dim]; e++) {
+        auto pair = std::pair(std::min(v[eledge[dim - 1][e][0]], v[eledge[dim - 1][e][1]]),
+                              std::max(v[eledge[dim - 1][e][0]], v[eledge[dim - 1][e][1]]));
 
-      // if edge is already present in the vector only store its index
-      auto [it, inserted] = edge_indices.insert({pair, nedge});
+        // if edge is already present in the vector only store its index
+        auto [it, inserted] = edge_indices.insert({pair, nedge});
 
-      if (inserted) {
-        edge.push_back(pair);
-        edgeidx_[f * kNumEdges[dim - 1] + e] = nedge++;
-      } else {
-        edgeidx_[f * kNumEdges[dim - 1] + e] = it->second;
+        if (inserted) {
+          edge.push_back(pair);
+          edgeidx_[f * kNumEdges[dim] + e] = nedge++;
+        } else {
+          edgeidx_[f * kNumEdges[dim] + e] = it->second;
+        }
       }
     }
-  }
 
-  // set size
-  nedge = (int)edge.size();
+    // set size
+    nedge = (int)edge.size();
+  } else {
+    edgeidx_.clear();
+    nedge = 0;
+  }
 
   // create flap stencil
   if (dim == 2) { CreateFlapStencil(flaps, elem_, edgeidx_, this); }
@@ -6743,6 +6898,12 @@ void mjCFlex::CreateBVH() {
 
 // create shells
 void mjCFlex::CreateShell() {
+  if (dim == 0) {
+    shell.clear();
+    elemlayer.assign(nelem, 0);
+    return;
+  }
+
   std::vector<std::vector<int>> fragspec(
       nelem * (dim + 1));  // [sorted frag vertices, elem, original frag vertices]
   std::vector<std::vector<int>> connectspec;  // [elem1, elem2, common sorted frag vertices]

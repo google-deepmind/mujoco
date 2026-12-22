@@ -16,6 +16,7 @@
 #define MUJOCO_SRC_USER_USER_MODEL_H_
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -426,14 +427,14 @@ class mjCModel : public mjCModel_, private mjSpec {
   bool StructureChanged() const { return compiled && spec.element->signature == 0; }
 
   // increment and decrement reference count
-  void AddRef() { ++refcount; }
-  int  GetRef() const { return refcount; }
+  void AddRef() { refcount.fetch_add(1, std::memory_order_relaxed); }
+  int  GetRef() const { return refcount.load(std::memory_order_acquire); }
   void Release() {
-    if (--refcount == 0) { delete this; }
+    if (refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) { delete this; }
   }
 
  private:
-  int refcount = 1;
+  std::atomic<int> refcount{1};
 
   // settings for each defaults class
   std::vector<mjCDef*> defaults_;

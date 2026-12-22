@@ -62,6 +62,30 @@ _SPHERE_CENTER_EPS = 1e-6
 
 
 @wp.func
+def _sphere_sphere_dir(
+  # In:
+  dif: wp.vec3,
+  pos1: wp.vec3,
+  radius1: float,
+  radius2: float,
+  axis1: wp.vec3,
+  axis2: wp.vec3,
+) -> Tuple[float, wp.vec3, wp.vec3]:
+  """Sphere-sphere collision from dif = pos2 - pos1; pos is in the same frame as pos1."""
+  dist = wp.length(dif)
+  if dist < wp.max(MJ_MINVAL, _SPHERE_CENTER_EPS * (radius1 + radius2)):
+    # coincident centers: use the cross product of the geom z-axes, as MuJoCo C does
+    n, n_norm = normalize_with_norm(wp.cross(axis1, axis2))
+    if n_norm < 1.0e-4:
+      n = wp.vec3(1.0, 0.0, 0.0)
+  else:
+    n = dif / dist
+  dist = dist - (radius1 + radius2)
+  pos = pos1 + n * (radius1 + 0.5 * dist)
+  return dist, pos, n
+
+
+@wp.func
 def sphere_sphere(
   # In:
   pos1: wp.vec3,
@@ -86,18 +110,7 @@ def sphere_sphere(
     - Contact position.
     - Contact normal vector.
   """
-  dir = pos2 - pos1
-  dist = wp.length(dir)
-  if dist < wp.max(MJ_MINVAL, _SPHERE_CENTER_EPS * (radius1 + radius2)):
-    # coincident centers: use the cross product of the geom z-axes, as MuJoCo C does
-    n, n_norm = normalize_with_norm(wp.cross(axis1, axis2))
-    if n_norm < 1.0e-4:
-      n = wp.vec3(1.0, 0.0, 0.0)
-  else:
-    n = dir / dist
-  dist = dist - (radius1 + radius2)
-  pos = pos1 + n * (radius1 + 0.5 * dist)
-  return dist, pos, n
+  return _sphere_sphere_dir(pos2 - pos1, pos1, radius1, radius2, axis1, axis2)
 
 
 @wp.func
@@ -127,81 +140,78 @@ def sphere_capsule(
     - Matrix of contact positions (one per row).
     - Matrix of contact normal vectors (one per row).
   """
-  # Project the sphere center directly onto the capsule centerline.
+  # Project the sphere center onto the capsule centerline in local coordinates.
   offset = sphere_pos - capsule_pos
   projection = wp.clamp(
     wp.dot(capsule_axis, offset),
     -capsule_half_length,
     capsule_half_length,
   )
-  pt = capsule_pos + capsule_axis * projection
-
-  # Use sphere-sphere collision between sphere and closest point
-  return sphere_sphere(sphere_pos, sphere_radius, pt, capsule_radius, sphere_axis, capsule_axis)
+  return _sphere_sphere_dir(
+    capsule_axis * projection - offset, sphere_pos, sphere_radius, capsule_radius, sphere_axis, capsule_axis
+  )
 
 
 @wp.func
-def _clamp_segment_weights(s: float, t: float, s0: float, s1: float) -> wp.vec2:
-  """Clamps t to [0, 1] and recomputes s on the first segment (s0 at t = 0, s1 at t = 1)."""
-  if t < 0.0:
-    return wp.vec2(wp.clamp(s0, 0.0, 1.0), 0.0)
+def _clamp_segment_weights(s: float, t: float, s_lo: float, s_hi: float, lo: float) -> wp.vec2:
+  """Clamps t to [lo, 1] and recomputes s on the first segment (s_lo at t = lo, s_hi at t = 1)."""
+  if t < lo:
+    return wp.vec2(wp.clamp(s_lo, lo, 1.0), lo)
   if t > 1.0:
-    return wp.vec2(wp.clamp(s1, 0.0, 1.0), 1.0)
+    return wp.vec2(wp.clamp(s_hi, lo, 1.0), 1.0)
   return wp.vec2(s, t)
+
+
+@wp.func
+def _segment_weights_dir(d1: wp.vec3, d2: wp.vec3, ca: wp.vec3, centered: bool) -> Tuple[int, wp.vec2, wp.vec2]:
+  """Closest-point weights for segments with directions (d1, d2) and offset ca.
+
+  Port of segWeightsCore (MuJoCo engine_util_misc.c). When centered is False, solves in [0, 1]
+  for a + s * d1 and c + t * d2 with ca = a - c; when True, solves in [-1, 1] for u * d1 and
+  rel + v * d2 with ca = -rel.
+  """
+  lo = wp.where(centered, -1.0, 0.0)
+
+  dot1 = wp.dot(d1, d1)
+  dot2 = wp.dot(d2, d2)
+  dot3 = wp.dot(d2, ca)
+  dot4 = wp.dot(d1, ca)
+  dot5 = wp.dot(d1, d2)
+
+  # degenerate segments (points)
+  if dot1 <= MJ_MINVAL and dot2 <= MJ_MINVAL:
+    return 1, wp.vec2(0.0, 0.0), wp.vec2(0.0, 0.0)
+  if dot1 <= MJ_MINVAL:
+    return 1, wp.vec2(0.0, wp.clamp(dot3 / dot2, lo, 1.0)), wp.vec2(0.0, 0.0)
+  if dot2 <= MJ_MINVAL:
+    return 1, wp.vec2(wp.clamp(-dot4 / dot1, lo, 1.0), 0.0), wp.vec2(0.0, 0.0)
+
+  # projections of t = lo and t = 1 onto d1
+  s_lo = wp.where(centered, -dot4 - dot5, -dot4) / dot1
+  s_hi = (dot5 - dot4) / dot1
+
+  # determinant via Lagrange's identity to avoid cancellation for parallel segments
+  cross = wp.cross(d1, d2)
+  det = wp.dot(cross, cross)
+
+  # non-parallel segments (sin^2 of the angle > 1e-8): s via Binet-Cauchy identity
+  if det > 1.0e-8 * dot1 * dot2:
+    s = wp.clamp(wp.dot(cross, wp.cross(d2, ca)) / det, lo, 1.0)
+    return 1, _clamp_segment_weights(s, (dot5 * s + dot3) / dot2, s_lo, s_hi, lo), wp.vec2(0.0, 0.0)
+
+  # parallel segments: closest points at both ends of the overlap
+  w0 = _clamp_segment_weights(lo, wp.where(centered, dot3 - dot5, dot3) / dot2, s_lo, s_hi, lo)
+  w1 = _clamp_segment_weights(1.0, (dot5 + dot3) / dot2, s_lo, s_hi, lo)
+  return 2, w0, w1
 
 
 @wp.func
 def _segment_weights(a: wp.vec3, b: wp.vec3, c: wp.vec3, d: wp.vec3) -> Tuple[int, wp.vec2, wp.vec2]:
   """Barycentric weights (s, t) of the closest points a + s (b - a) and c + t (d - c).
 
-  Port of mjc_segWeights (MuJoCo engine_collision_primitive.c).
-
-  Args:
-    a: First endpoint of the first segment.
-    b: Second endpoint of the first segment.
-    c: First endpoint of the second segment.
-    d: Second endpoint of the second segment.
-
-  Returns:
-    - Number of closest point pairs: 1, or 2 if the segments are parallel.
-    - Weights (s, t) of the first pair.
-    - Weights (s, t) of the second pair (parallel segments only).
+  Port of mjc_segWeights (MuJoCo engine_util_misc.c).
   """
-  ab = b - a
-  cd = d - c
-  ca = a - c
-
-  dot1 = wp.dot(ab, ab)
-  dot2 = wp.dot(cd, cd)
-  dot3 = wp.dot(cd, ca)
-  dot4 = wp.dot(ab, ca)
-  dot5 = wp.dot(ab, cd)
-
-  # degenerate segments (points)
-  if dot1 <= MJ_MINVAL and dot2 <= MJ_MINVAL:
-    return 1, wp.vec2(0.0, 0.0), wp.vec2(0.0, 0.0)
-  if dot1 <= MJ_MINVAL:
-    return 1, wp.vec2(0.0, wp.clamp(dot3 / dot2, 0.0, 1.0)), wp.vec2(0.0, 0.0)
-  if dot2 <= MJ_MINVAL:
-    return 1, wp.vec2(wp.clamp(-dot4 / dot1, 0.0, 1.0), 0.0), wp.vec2(0.0, 0.0)
-
-  # projections of c (t = 0) and d (t = 1) onto ab
-  s0 = -dot4 / dot1
-  s1 = (dot5 - dot4) / dot1
-
-  # determinant via Lagrange's identity to avoid cancellation for parallel segments
-  cross = wp.cross(ab, cd)
-  det = wp.dot(cross, cross)
-
-  # non-parallel segments (sin^2 of the angle > 1e-8): s via Binet-Cauchy identity
-  if det > 1.0e-8 * dot1 * dot2:
-    s = wp.clamp(wp.dot(cross, wp.cross(cd, ca)) / det, 0.0, 1.0)
-    return 1, _clamp_segment_weights(s, (dot5 * s + dot3) / dot2, s0, s1), wp.vec2(0.0, 0.0)
-
-  # parallel segments: closest points at both ends of the overlap
-  w0 = _clamp_segment_weights(0.0, dot3 / dot2, s0, s1)
-  w1 = _clamp_segment_weights(1.0, (dot5 + dot3) / dot2, s0, s1)
-  return 2, w0, w1
+  return _segment_weights_dir(b - a, d - c, a - c, False)
 
 
 @wp.func
@@ -237,30 +247,29 @@ def capsule_capsule(
   contact_pos = mat23()
   contact_normal = mat23()
 
-  # segment endpoints
+  # scaled capsule axes and relative center offset
   axis1 = cap1_axis * cap1_half_length
   axis2 = cap2_axis * cap2_half_length
-  p1 = cap1_pos - axis1
-  p2 = cap1_pos + axis1
-  q1 = cap2_pos - axis2
-  q2 = cap2_pos + axis2
+  rel = cap2_pos - cap1_pos
 
   # closest point pairs (2 for parallel axes), sphere-sphere test for each
-  n, w0, w1 = _segment_weights(p1, p2, q1, q2)
+  n, w0, w1 = _segment_weights_dir(axis1, axis2, -rel, True)
 
-  dist, pos, normal = sphere_sphere(
-    p1 + w0[0] * (p2 - p1), cap1_radius, q1 + w0[1] * (q2 - q1), cap2_radius, cap1_axis, cap2_axis
+  vec1 = w0[0] * axis1
+  dist, pos, normal = _sphere_sphere_dir(
+    (rel - vec1) + w0[1] * axis2, vec1, cap1_radius, cap2_radius, cap1_axis, cap2_axis
   )
   contact_dist[0] = dist
-  contact_pos[0] = pos
+  contact_pos[0] = cap1_pos + pos
   contact_normal[0] = normal
 
   if n == 2:
-    dist, pos, normal = sphere_sphere(
-      p1 + w1[0] * (p2 - p1), cap1_radius, q1 + w1[1] * (q2 - q1), cap2_radius, cap1_axis, cap2_axis
+    vec1 = w1[0] * axis1
+    dist, pos, normal = _sphere_sphere_dir(
+      (rel - vec1) + w1[1] * axis2, vec1, cap1_radius, cap2_radius, cap1_axis, cap2_axis
     )
     contact_dist[1] = dist
-    contact_pos[1] = pos
+    contact_pos[1] = cap1_pos + pos
     contact_normal[1] = normal
 
   return contact_dist, contact_pos, contact_normal

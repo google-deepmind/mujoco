@@ -61,8 +61,6 @@ def next_act(
   if actuator_dyntype == DynType.FILTEREXACT:
     tau = wp.max(MJ_MINVAL, actuator_dynprm[0])
     act = act_in + act_dot_scale * act_dot_in * tau * (1.0 - wp.exp(-opt_timestep / tau))
-  elif actuator_dyntype == DynType.USER:
-    return act_in
   else:
     act = act_in + act_dot_scale * act_dot_in * opt_timestep
 
@@ -2294,6 +2292,8 @@ def flex_elem_weights(
     Weights of the dim + 1 element vertices, in element order, zero-padded to 4.
   """
   dim = flex_dim[flexid]
+  if dim == 0:
+    return wp.vec4(1.0, 0.0, 0.0, 0.0)
   vertadr = flex_vertadr[flexid]
   edata = flex_elemdataadr[flexid] + elemid * (dim + 1)
 
@@ -2442,6 +2442,10 @@ def contact_bodies_and_weights(
     return body_ids, weights
 
   dim = flex_dim[flex_id]
+  if dim == 0:
+    v0 = flex_elem[flex_elemdataadr[flex_id] + elem_id]
+    b0 = flex_vertbodyid[flex_vert_start + v0]
+    return wp.vec4i(b0, -1, -1, -1), wp.vec4(1.0, 0.0, 0.0, 0.0)
   if dim < 1 or dim > 3:
     return wp.vec4i(-1, -1, -1, -1), wp.vec4(0.0, 0.0, 0.0, 0.0)
 

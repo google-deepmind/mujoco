@@ -3223,8 +3223,45 @@ int mjc_SubGeomElem(const mjModel* m, mjData* d, mjPreContact* con, int g, int s
     }
   }
 
+  // sphere/capsule/cylinder/box : 0D particle sphere
+  if (dim == 0 && (type == mjGEOM_SPHERE || type == mjGEOM_CAPSULE ||
+                   type == mjGEOM_CYLINDER || type == mjGEOM_BOX)) {
+    const mjtNum* vpos = d->flexvert_xpos + 3*(m->flex_vertadr[f] + edata[0]);
+    const mjtNum ident[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const mjtNum vsize[3] = {m->flex_radius[f], 0, 0};
+    switch (type) {
+      case mjGEOM_SPHERE:
+        ncon = mjraw_SphereSphere(con, margin, d->geom_xpos + 3*g, d->geom_xmat + 9*g,
+                                  m->geom_size + 3*g, vpos, ident, vsize);
+        break;
+      case mjGEOM_CAPSULE:
+        ncon = mjraw_SphereCapsule(con, margin, vpos, ident, vsize, d->geom_xpos + 3*g,
+                                   d->geom_xmat + 9*g, m->geom_size + 3*g);
+        for (int i = 0; i < ncon; i++) {
+          mju_scl3(con[i].normal, con[i].normal, -1);
+        }
+        break;
+      case mjGEOM_CYLINDER:
+        ncon = mjraw_SphereCylinder(con, margin, vpos, ident, vsize, d->geom_xpos + 3*g,
+                                    d->geom_xmat + 9*g, m->geom_size + 3*g);
+        for (int i = 0; i < ncon; i++) {
+          mju_scl3(con[i].normal, con[i].normal, -1);
+        }
+        break;
+      case mjGEOM_BOX:
+        ncon = mjraw_SphereBox(con, margin, vpos, ident, vsize, d->geom_xpos + 3*g,
+                               d->geom_xmat + 9*g, m->geom_size + 3*g);
+        for (int i = 0; i < ncon; i++) {
+          mju_scl3(con[i].normal, con[i].normal, -1);
+        }
+        break;
+      default:
+        ncon = 0;
+    }
+  }
+
   // sphere/capsule/box : 1D element (box or capsule)
-  if (dim == 1 && (type == mjGEOM_SPHERE || type == mjGEOM_CAPSULE || type == mjGEOM_BOX)) {
+  else if (dim == 1 && (type == mjGEOM_SPHERE || type == mjGEOM_CAPSULE || type == mjGEOM_BOX)) {
     mjtNum bpos[3], bmat[9], bsize[3];
     if (mj_rodBoxElem(m, d, f, e, bpos, bmat, bsize)) {
       switch (type) {
@@ -3441,8 +3478,8 @@ int mjc_ElemElem(const mjModel* m, mjData* d, mjPreContact* con, int f1, int e1,
   int dim1 = m->flex_dim[f1], dim2 = m->flex_dim[f2];
   int ncon = 0;
 
-  // ignore margin and gap in self-collisions
-  if (f1 == f2) {
+  // ignore margin and gap in self-collisions of dim >= 1 flexes
+  if (f1 == f2 && dim1 > 0) {
     margin = 0;
   }
 
@@ -3464,6 +3501,60 @@ int mjc_ElemElem(const mjModel* m, mjData* d, mjPreContact* con, int f1, int e1,
         return 0;
       }
     }
+  }
+
+  // 0D : 0D (sphere : sphere)
+  if (dim1 == 0 && dim2 == 0) {
+    const mjtNum* v1 = d->flexvert_xpos + 3*(m->flex_vertadr[f1] + edata1[0]);
+    const mjtNum* v2 = d->flexvert_xpos + 3*(m->flex_vertadr[f2] + edata2[0]);
+    const mjtNum ident[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const mjtNum s1[3] = {m->flex_radius[f1], 0, 0};
+    const mjtNum s2[3] = {m->flex_radius[f2], 0, 0};
+    return mjraw_SphereSphere(con, margin, v1, ident, s1, v2, ident, s2);
+  }
+
+  // 0D : 1D/2D/3D (or symmetric 1D/2D/3D : 0D)
+  if (dim1 == 0 || dim2 == 0) {
+    int flip = (dim2 == 0);
+    int fs = flip ? f2 : f1;
+    int fo = flip ? f1 : f2;
+    int eo = flip ? e1 : e2;
+    int dimo = flip ? dim1 : dim2;
+    const int* eds = flip ? edata2 : edata1;
+    const int* edo = flip ? edata1 : edata2;
+    const mjtNum* vs = d->flexvert_xpos + 3*(m->flex_vertadr[fs] + eds[0]);
+    const mjtNum* vert_o = d->flexvert_xpos + 3*m->flex_vertadr[fo];
+    const mjtNum ident[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const mjtNum ss[3] = {m->flex_radius[fs], 0, 0};
+
+    if (dimo == 1) {
+      mjtNum bpos[3], bmat[9], bsize[3];
+      if (mj_rodBoxElem(m, d, fo, eo, bpos, bmat, bsize)) {
+        ncon = mjraw_SphereBox(con, margin, vs, ident, ss, bpos, bmat, bsize);
+      } else {
+        mjtNum cpos[3], cmat[9], csize[2];
+        makeCapsule(m, d, fo, edo, cpos, cmat, csize);
+        ncon = mjraw_SphereCapsule(con, margin, vs, ident, ss, cpos, cmat, csize);
+      }
+    } else if (dimo == 2) {
+      ncon = sphereTriangle(con, margin, vs, m->flex_radius[fs],
+                            vert_o + 3*edo[0], vert_o + 3*edo[1], vert_o + 3*edo[2],
+                            m->flex_radius[fo]);
+    } else {
+      const mjtNum* v[4] = {vert_o + 3*edo[0], vert_o + 3*edo[1],
+                            vert_o + 3*edo[2], vert_o + 3*edo[3]};
+      ncon = capsuleTetrahedron(con, margin, vs, vs, m->flex_radius[fs], v, m->flex_radius[fo]);
+      if (ncon < 0) {
+        return mjc_ConvexElem(m, d, con, -1, f1, e1, -1, f2, e2, margin);
+      }
+    }
+
+    if (flip) {
+      for (int i = 0; i < ncon; i++) {
+        mju_scl3(con[i].normal, con[i].normal, -1);
+      }
+    }
+    return ncon;
   }
 
   // 1D : 1D (box or capsule)

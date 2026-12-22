@@ -23,6 +23,7 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
+
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -57,11 +58,13 @@ def _collision_shim(
     body_geomnum: wp.array[int],
     body_parentid: wp.array[int],
     body_rootid: wp.array[int],
+    body_treeid: wp.array[int],
     body_weldid: wp.array[int],
     bvh_aabb: wp.array2d[wp.vec3],
     bvh_child: wp.array[wp.vec2i],
     bvh_nodeid: wp.array[int],
     flex_activelayers: wp.array[int],
+    flex_adhesion: wp.array[float],
     flex_bvh_leaf: wp.array[int],
     flex_bvh_tree: tuple[wp.array[int], ...],
     flex_bvhadr: wp.array[int],
@@ -86,7 +89,11 @@ def _collision_shim(
     flex_gap: wp.array[float],
     flex_geom_id: wp.array[int],
     flex_interp: wp.array[int],
+    flex_ipc: wp.array[bool],
     flex_margin: wp.array[float],
+    flex_nodeadr: wp.array[int],
+    flex_nodebodyid: wp.array[int],
+    flex_nodenum: wp.array[int],
     flex_plane_id: wp.array[int],
     flex_plasticadr: wp.array[int],
     flex_priority: wp.array[int],
@@ -95,12 +102,14 @@ def _collision_shim(
     flex_rod_box_size: wp.array[wp.vec2],
     flex_rod_edgeadr: wp.array[int],
     flex_rod_edgenum: wp.array[int],
+    flex_rod_has_twist: wp.array[bool],
     flex_rod_is_box: wp.array[bool],
     flex_rod_root_clamped: wp.array[bool],
     flex_rod_tail_clamped: wp.array[bool],
     flex_rodedge_jnt: wp.array[int],
     flex_rodedge_vert: wp.array[wp.vec2i],
     flex_selfcollide: wp.array[int],
+    flex_shellnum: wp.array[int],
     flex_solimp: wp.array[mjwp_types.vec5],
     flex_solref: wp.array[wp.vec2],
     flex_vert_rodelem: wp.array[int],
@@ -129,6 +138,7 @@ def _collision_shim(
     geom_solref: wp.array2d[wp.vec2],
     geom_surfacevel: wp.array2d[mjwp_types.vec6],
     geom_type: wp.array[int],
+    has_0d_flex: bool,
     has_1d_flex: bool,
     has_2d_flex: bool,
     has_3d_flex: bool,
@@ -138,8 +148,11 @@ def _collision_shim(
     has_flex_flex_collide: bool,
     has_flex_flex_contact: bool,
     has_flex_geom_contact: bool,
+    has_flex_ipc: bool,
     has_flex_rod_box: bool,
     has_flex_selfcollide: bool,
+    has_non_ipc_flex: bool,
+    has_non_ipc_global_flex: bool,
     has_plane_geom: bool,
     has_reducible_flex: bool,
     has_reducible_flex_pair: bool,
@@ -150,6 +163,7 @@ def _collision_shim(
     hfield_ncol: wp.array[int],
     hfield_nrow: wp.array[int],
     hfield_size: wp.array[wp.vec4],
+    jnt_bodyid: wp.array[int],
     jnt_qposadr: wp.array[int],
     mesh_bvhadr: wp.array[int],
     mesh_extrema: wp.array2d[int],
@@ -291,11 +305,13 @@ def _collision_shim(
   _m.body_geomnum = body_geomnum
   _m.body_parentid = body_parentid
   _m.body_rootid = body_rootid
+  _m.body_treeid = body_treeid
   _m.body_weldid = body_weldid
   _m.bvh_aabb = bvh_aabb
   _m.bvh_child = bvh_child
   _m.bvh_nodeid = bvh_nodeid
   _m.flex_activelayers = flex_activelayers
+  _m.flex_adhesion = flex_adhesion
   _m.flex_bvh_leaf = flex_bvh_leaf
   _m.flex_bvh_tree = flex_bvh_tree
   _m.flex_bvhadr = flex_bvhadr
@@ -320,7 +336,11 @@ def _collision_shim(
   _m.flex_gap = flex_gap
   _m.flex_geom_id = flex_geom_id
   _m.flex_interp = flex_interp
+  _m.flex_ipc = flex_ipc
   _m.flex_margin = flex_margin
+  _m.flex_nodeadr = flex_nodeadr
+  _m.flex_nodebodyid = flex_nodebodyid
+  _m.flex_nodenum = flex_nodenum
   _m.flex_plane_id = flex_plane_id
   _m.flex_plasticadr = flex_plasticadr
   _m.flex_priority = flex_priority
@@ -329,12 +349,14 @@ def _collision_shim(
   _m.flex_rod_box_size = flex_rod_box_size
   _m.flex_rod_edgeadr = flex_rod_edgeadr
   _m.flex_rod_edgenum = flex_rod_edgenum
+  _m.flex_rod_has_twist = flex_rod_has_twist
   _m.flex_rod_is_box = flex_rod_is_box
   _m.flex_rod_root_clamped = flex_rod_root_clamped
   _m.flex_rod_tail_clamped = flex_rod_tail_clamped
   _m.flex_rodedge_jnt = flex_rodedge_jnt
   _m.flex_rodedge_vert = flex_rodedge_vert
   _m.flex_selfcollide = flex_selfcollide
+  _m.flex_shellnum = flex_shellnum
   _m.flex_solimp = flex_solimp
   _m.flex_solref = flex_solref
   _m.flex_vert_rodelem = flex_vert_rodelem
@@ -363,6 +385,7 @@ def _collision_shim(
   _m.geom_solref = geom_solref
   _m.geom_surfacevel = geom_surfacevel
   _m.geom_type = geom_type
+  _m.has_0d_flex = has_0d_flex
   _m.has_1d_flex = has_1d_flex
   _m.has_2d_flex = has_2d_flex
   _m.has_3d_flex = has_3d_flex
@@ -372,8 +395,11 @@ def _collision_shim(
   _m.has_flex_flex_collide = has_flex_flex_collide
   _m.has_flex_flex_contact = has_flex_flex_contact
   _m.has_flex_geom_contact = has_flex_geom_contact
+  _m.has_flex_ipc = has_flex_ipc
   _m.has_flex_rod_box = has_flex_rod_box
   _m.has_flex_selfcollide = has_flex_selfcollide
+  _m.has_non_ipc_flex = has_non_ipc_flex
+  _m.has_non_ipc_global_flex = has_non_ipc_global_flex
   _m.has_plane_geom = has_plane_geom
   _m.has_reducible_flex = has_reducible_flex
   _m.has_reducible_flex_pair = has_reducible_flex_pair
@@ -384,6 +410,7 @@ def _collision_shim(
   _m.hfield_ncol = hfield_ncol
   _m.hfield_nrow = hfield_nrow
   _m.hfield_size = hfield_size
+  _m.jnt_bodyid = jnt_bodyid
   _m.jnt_qposadr = jnt_qposadr
   _m.mesh_bvhadr = mesh_bvhadr
   _m.mesh_extrema = mesh_extrema
@@ -691,11 +718,13 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.body_geomnum,
       m.body_parentid,
       m.body_rootid,
+      m.body_treeid,
       m.body_weldid,
       m._impl.bvh_aabb,
       m._impl.bvh_child,
       m._impl.bvh_nodeid,
       m._impl.flex_activelayers,
+      m._impl.flex_adhesion,
       m._impl.flex_bvh_leaf,
       m._impl.flex_bvh_tree,
       m._impl.flex_bvhadr,
@@ -720,7 +749,11 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_gap,
       m._impl.flex_geom_id,
       m.flex_interp,
+      m._impl.flex_ipc,
       m._impl.flex_margin,
+      m.flex_nodeadr,
+      m.flex_nodebodyid,
+      m.flex_nodenum,
       m._impl.flex_plane_id,
       m._impl.flex_plasticadr,
       m._impl.flex_priority,
@@ -729,12 +762,14 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_rod_box_size,
       m._impl.flex_rod_edgeadr,
       m._impl.flex_rod_edgenum,
+      m._impl.flex_rod_has_twist,
       m._impl.flex_rod_is_box,
       m._impl.flex_rod_root_clamped,
       m._impl.flex_rod_tail_clamped,
       m._impl.flex_rodedge_jnt,
       m._impl.flex_rodedge_vert,
       m._impl.flex_selfcollide,
+      m._impl.flex_shellnum,
       m._impl.flex_solimp,
       m._impl.flex_solref,
       m._impl.flex_vert_rodelem,
@@ -763,6 +798,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.geom_solref,
       m._impl.geom_surfacevel,
       m.geom_type,
+      m._impl.has_0d_flex,
       m._impl.has_1d_flex,
       m._impl.has_2d_flex,
       m._impl.has_3d_flex,
@@ -772,8 +808,11 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_flex_flex_collide,
       m._impl.has_flex_flex_contact,
       m._impl.has_flex_geom_contact,
+      m._impl.has_flex_ipc,
       m._impl.has_flex_rod_box,
       m._impl.has_flex_selfcollide,
+      m._impl.has_non_ipc_flex,
+      m._impl.has_non_ipc_global_flex,
       m._impl.has_plane_geom,
       m._impl.has_reducible_flex,
       m._impl.has_reducible_flex_pair,
@@ -784,6 +823,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.hfield_ncol,
       m.hfield_nrow,
       m.hfield_size,
+      m.jnt_bodyid,
       m.jnt_qposadr,
       m.mesh_bvhadr,
       m._impl.mesh_extrema,
