@@ -1026,11 +1026,19 @@ void mj_collision(const mjModel* m, mjData* d) {
   mj_markStack(d);
 
   // broadphase collision detector
-  int ncollidable = 0;
-  for (int i=0; i < nbodyflex; i++) {
+  // Two world-welded bodies are filtered before pairing and both are
+  // passive in SAP. Keep mocap bodies and flexes in the upper bound.
+  int ncollidable = 0, nstatic = 0;
+  for (int i=0; i < nbody; i++) {
+    int can_collide = bodyCollidable(m, i);
+    ncollidable += can_collide;
+    nstatic += can_collide && !m->body_weldid[i];
+  }
+  for (int i=nbody; i < nbodyflex; i++) {
     ncollidable += collidable(m, i);
   }
-  int64_t nmaxpairs64 = ((int64_t)ncollidable*(ncollidable - 1))/2;
+  int64_t nmaxpairs64 = ((int64_t)ncollidable*(ncollidable - 1) -
+                         (int64_t)nstatic*(nstatic - 1))/2;
   int nmaxpairs = (nmaxpairs64 > INT_MAX) ? INT_MAX : (int)nmaxpairs64;
   mjPacked32* broadphasepair = NULL;
   int nbfpair = 0;
@@ -3201,13 +3209,14 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
                        aamm + 5*ncollide + i, bfid[i], &sap_frame, spec);
       }
 
-      // call SAP (pass active mask only when passive entries exist)
-      int maxsappair = ncollide*(ncollide-1)/2;
-      mjPacked32* sappair = mjSTACKALLOC(d, maxsappair, mjPacked32);
+      // SAP excludes the always-colliding bodies already paired above, so all
+      // candidates fit in the unused tail of the broadphase pair buffer.
+      int maxsappair = maxpair - npair;
+      mjPacked32* sappair = bfpair + npair;
       const mjtByte* sap_active = (nactive < ncollide) ? active : NULL;
       int nsappair = runSAP(d, aamm, sap_active, ncollide, sap_axis, 0, sappair, maxsappair);
 
-      // filter SAP pairs, convert to bodyflex pairs
+      // Compact in place: each candidate produces at most one bodyflex pair.
       for (int i=0; i < nsappair; i++) {
         int bf1 = bfid[sappair[i].hi];
         int bf2 = bfid[sappair[i].lo];

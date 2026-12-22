@@ -4119,6 +4119,68 @@ TEST_F(MjCollisionTest, BroadphaseSleepMatchesUnfiltered) {
   }
 }
 
+TEST_F(MjCollisionTest, BroadphaseSparsePairStorage) {
+  // The plane contributes a prefix of pairs before SAP finds the last two spheres.
+  constexpr int kCount = 512;
+  std::string xml = R"(
+    <mujoco>
+      <worldbody>
+        <geom type="plane" size="0 0 1"/>
+  )";
+  for (int i = 0; i < kCount; ++i) {
+    double x = i == kCount - 1 ? i - 0.9 : i;
+    xml += "<body pos='" + std::to_string(x) + " 0 " + (i ? "1" : "0") +
+           "'><joint type='slide'/><geom size='0.1'/></body>";
+  }
+  xml += "</worldbody></mujoco>";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+  d->maxuse_stack = 0;
+  mj_collision(m.get(), d.get());
+
+  ASSERT_EQ(d->ncon, 2);
+  EXPECT_EQ(d->contact[0].geom[0], 0);
+  EXPECT_EQ(d->contact[0].geom[1], 1);
+  EXPECT_EQ(d->contact[1].geom[0], kCount - 1);
+  EXPECT_EQ(d->contact[1].geom[1], kCount);
+
+  // One packed pair per possible interaction, plus room for linear scratch space.
+  constexpr int kPairBytes = kCount * (kCount + 1) / 2 * sizeof(uint32_t);
+  EXPECT_LT(d->maxuse_stack, kPairBytes + 512 * kCount);
+}
+
+TEST_F(MjCollisionTest, BroadphaseStaticPairStorage) {
+  // Every fixed sphere overlaps the moving sphere. All dynamic-static
+  // pairs are needed, but no storage is needed for static-static pairs.
+  constexpr int kCount = 512;
+  std::string xml = R"(
+    <mujoco>
+      <worldbody>
+        <body pos="0 0 0.15"><freejoint/><geom size="0.1"/></body>
+  )";
+  for (int i = 0; i < kCount; ++i) {
+    xml += "<body><geom size='0.1'/></body>";
+  }
+  xml += "</worldbody></mujoco>";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+  d->maxuse_stack = 0;
+  mj_collision(m.get(), d.get());
+
+  EXPECT_EQ(d->ncon, kCount);
+  EXPECT_LT(d->maxuse_stack, 512 * kCount);
+}
+
 TEST_F(MjCollisionTest, BroadphaseSAPMatchesBruteForce) {
   std::string xml = R"(
   <mujoco>
