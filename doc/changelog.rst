@@ -195,6 +195,9 @@ System Identification
 
      **Migration:** Pass ``target="both"`` explicitly to preserve the previous behavior.
 
+- Added ``mujoco.sysid.calculate_robust_intervals`` and ``mujoco.sysid.RobustIntervals`` for correlation-aware
+  cluster-jackknife (CR3) confidence intervals on autocorrelated tracking residuals, with proportional sub-window
+  fallback for fewer than ``min_clusters`` sequences and reliability diagnostics (``warnings`` and ``is_reliable``).
 - Fixed a one-timestep lag in ``mujoco.sysid`` simulated sensor timestamps: ``arrays2traj`` now stamps ``sensordata``
   with exact pre-step simulation times (matching when :ref:`mj_step` evaluates sensors), ``timeseries2array`` rolls out
   all control steps instead of dropping the last control, and ``model_residual`` aligns pre-step states and
