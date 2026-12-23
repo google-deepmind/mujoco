@@ -2070,7 +2070,7 @@ class Model:
     flex_shelladr: maps each flex to its start shell index                  (nflex,)
     flex_simple: whether all vertices of flex are on simple bodies          (nflex,)
     flex_stiff_possible: whether flex contributes elastic stiffness         (nflex,)
-    flex_efcnum: number of edge equality rows (non-rigid edges)             (nflex,)
+    flex_efcnum: number of edge equality rows (non-rigid edges with DOFs)   (nflex,)
     flex_efcnnz: number of Jacobian nonzeros in edge equality rows          (nflex,)
     flexedge_efcadr: row of the edge among its flex's edge equality rows,   (nflexedge,)
                      -1 if the edge has no row

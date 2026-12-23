@@ -235,6 +235,11 @@ Bug fixes
 - Fixed an ``ImportError`` when importing ``mujoco.rendering.filament.renderer`` on Python 3.11. Previously, the module
   imported ``collections.abc.Buffer``, which only exists in Python 3.12 and later (:issue:`3726`, reported by
   :github:user:`wpumacay`). Based on a fix by :github:user:`guptaishaan`.
+- Fixed constraint row counts for flex equalities. With dense Jacobians, dropping zero rows from edge or strain
+  constraints could give subsequent rows the wrong ``mjData.efc_diagA``. Dropped edge rows could also give bodies in
+  later :ref:`connect<equality-connect>` and :ref:`weld<equality-weld>` constraints the wrong ``mjData.cfrc_ext``.
+  With sparse Jacobians, a flex with both a moving edge and an edge between a static and a mocap body could fail to
+  load with a ``ne mis-allocation`` error. MuJoCo Warp now also skips edges with no DOFs.
 - When converting MJCF to USD, ``UsdGeomCamera`` ``clippingRange`` now correctly exports in stage units (previously
   exported 100x too large; :issue:`3990`, reported by :github:user:`code3hr`). Contribution by
   :github:user:`sylvesterkaczmarek` (:pr:`4000`).

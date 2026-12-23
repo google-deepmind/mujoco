@@ -1424,7 +1424,7 @@ def _equality_flex(is_sparse: bool, newton: bool, is_discrete: bool = False):
     if edgeid < edgeadr or edgeid >= edgeadr + flex_edgenum[flexid]:
       return
 
-    # rigid edges and interpolated flexes have no rows
+    # rigid edges, edges without DOFs and interpolated flexes have no rows
     row = flexedge_efcadr[edgeid]
     if row < 0:
       return

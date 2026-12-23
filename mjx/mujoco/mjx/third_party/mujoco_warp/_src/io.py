@@ -2340,11 +2340,11 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
       edge_num = mjm.flex_edgenum[fi]
       flex_edgeflexid[edge_start : edge_start + edge_num] = fi
 
-      # edge equality rows of a flex are allocated as one block: rigid edges and interpolated
-      # flexes have no rows
+      # edge equality rows of a flex are allocated as one block: rigid edges, edges without
+      # DOFs and interpolated flexes have no rows
       if mjm.flex_interp[fi] == 0:
         edges = np.arange(edge_start, edge_start + edge_num)
-        edges = edges[~mjm.flexedge_rigid[edges].astype(bool)]
+        edges = edges[~mjm.flexedge_rigid[edges].astype(bool) & (mjm.flexedge_J_rownnz[edges] > 0)]
         edge_nnz = mjm.flexedge_J_rownnz[edges]
         flexedge_efcadr[edges] = np.arange(edges.size)
         flexedge_efcnnzadr[edges] = np.cumsum(edge_nnz) - edge_nnz
@@ -4020,7 +4020,8 @@ def _efc_rownnz(mjm: mujoco.MjModel) -> list[tuple[int, int]]:
         for e in range(edge_count):
           if mjm.flexedge_rigid is not None and mjm.flexedge_rigid[edge_start + e]:
             continue
-          rows.append((1, mjm.flexedge_J_rownnz[edge_start + e]))
+          if mjm.flexedge_J_rownnz[edge_start + e]:
+            rows.append((1, mjm.flexedge_J_rownnz[edge_start + e]))
 
     elif eq_type == mujoco.mjtEq.mjEQ_FLEXSTRAIN:
       # strain constraints: volume cells emit eigenmode rows

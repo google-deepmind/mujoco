@@ -591,17 +591,35 @@ static const mjtNum* flexStrainCell(const mjModel* m, int eq_id, int* npe_out, i
   int ndof_elem = 3*npe;
 
   *npe_out = npe;
-  *neig_out = 0;
   const mjtNum* k_elem = NULL;
   if (m->flex_stiffnessadr[f] >= 0) {
     k_elem = m->flex_stiffness + m->flex_stiffnessadr[f] + elem_idx*ndof_elem*ndof_elem;
-    *neig_out = (int)k_elem[0];
+  }
+  if (neig_out) {
+    *neig_out = k_elem ? (int)k_elem[0] : 0;
   }
   if (gindices) {
     mju_flexGatherCellState(order, cy, cz, ci, cj, ck,
                             NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
   }
   return k_elem;
+}
+
+
+// structural nonzeros in the edge constraint; distinct weld roots can both be DOF-less
+static inline int flexEdgeNnz(const mjModel* m, int e) {
+  return m->flexedge_rigid[e] ? 0 : m->flexedge_J_rownnz[e];
+}
+
+
+// return 1 if flex edge e has a constraint row: rigid edges have none, and mj_addConstraint drops
+// rows with an empty (sparse) or all-zero (dense) Jacobian
+static inline int flexEdgeHasRow(const mjModel* m, const mjData* d, int e, int issparse) {
+  int nnz = flexEdgeNnz(m, e);
+  if (!nnz) {
+    return 0;
+  }
+  return issparse || !mju_isZero(d->flexedge_J + m->flexedge_J_rowadr[e], nnz);
 }
 
 
@@ -991,12 +1009,12 @@ static void mj_instantiateEquality(const mjModel* m, mjData* d) {
     }
 
   case mjEQ_FLEX:
-    // edge constraint mode: add one constraint per non-rigid edge
+    // edge constraint mode: add one constraint per non-rigid edge with nonzero Jacobian
     flex_edgeadr = m->flex_edgeadr[id[0]];
     flex_edgenum = m->flex_edgenum[id[0]];
     for (int e=flex_edgeadr; e < flex_edgeadr+flex_edgenum; e++) {
-      // skip rigid
-      if (m->flexedge_rigid[e]) {
+      // skip rigid or zero Jacobian
+      if (!flexEdgeHasRow(m, d, e, issparse)) {
         continue;
       }
 
@@ -2575,14 +2593,15 @@ static mjNOINLINE mjtNum diagApproxCapstan(const mjModel* m, const mjData* d, in
 // compute diagApprox, optionally reusing precomputed flex contact (tran, rot) from con_diag
 static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
   int id, dim, b1, b2, f, weldcnt = 0;
-  int nefc = d->nefc;
+  int ne = d->ne, nefc = d->nefc, issparse = mj_isSparse(m);
+  const int* efc_id = d->efc_id;
   mjtNum tran, rot, fri, *dA = d->efc_diagA;
   mjContact* con = NULL;
 
   // loop over all constraints, compute approximate inverse inertia
   for (int i=0; i < nefc; i++) {
     // get constraint id
-    id = d->efc_id[i];
+    id = efc_id[i];
 
     // process according to constraint type
     switch ((mjtConstraint) d->efc_type[i]) {
@@ -2624,12 +2643,12 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
         break;
 
       case mjEQ_FLEX:
-        // process all non-rigid edges for this flex
+        // process all edges of this flex which have a row
         f = m->eq_obj1id[id];
         int flex_edgeadr = m->flex_edgeadr[f];
         int flex_edgenum = m->flex_edgenum[f];
         for (int e=flex_edgeadr; e<flex_edgeadr+flex_edgenum; e++) {
-          if (!m->flexedge_rigid[e]) {
+          if (flexEdgeHasRow(m, d, e, issparse)) {
             dA[i++] = m->flexedge_invweight0[e];
           }
         }
@@ -2646,9 +2665,9 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
 
         // volume mode: avg inv weight of 3D cell's nodes
         int nstart = m->flex_nodeadr[flex_id];
-        int npe, nconstraint;
+        int npe;
         int gindices[125];
-        flexStrainCell(m, id, &npe, &nconstraint, gindices);
+        flexStrainCell(m, id, &npe, NULL, gindices);
 
         mjtNum avg_invweight = 0;
         for (int n = 0; n < npe; n++) {
@@ -2656,7 +2675,9 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
           avg_invweight += m->body_invweight0[2*bodyid];
         }
         avg_invweight /= npe;
-        for (int c = 0; c < nconstraint; c++) {
+
+        // dense mode can drop individual eigenmodes with zero Jacobian
+        while (i < ne && efc_id[i] == id) {
           dA[i++] = avg_invweight;
         }
 
@@ -3571,25 +3592,11 @@ static int countEquality(const mjModel* m, mjData* d, int* nnz) {
       flex_edgeadr = m->flex_edgeadr[id[0]];
       flex_edgenum = m->flex_edgenum[id[0]];
 
-      // init with all edges, subtract rigid later
-      size = flex_edgenum;
-
-      // process edges of this flex
+      // count structurally nonempty edges; dense mode may drop more at instantiation
       for (int e=flex_edgeadr; e < flex_edgeadr+flex_edgenum; e++) {
-        // rigid: reduce size and skip
-        if (m->flexedge_rigid[e]) {
-          size--;
-          continue;
-        }
-
-        // accumulate NV if needed
-        if (nnz) {
-          int b1 = m->flex_vertbodyid[m->flex_vertadr[id[0]] + m->flex_edge[2*e]];
-          int b2 = m->flex_vertbodyid[m->flex_vertadr[id[0]] + m->flex_edge[2*e+1]];
-          NV += mj_jacDifPair(m, NULL, chain, b1, b2, NULL, NULL,
-                              NULL, NULL, NULL, NULL, NULL, NULL, issparse,
-                              /*flg_skipcommon=*/0);
-        }
+        int n = flexEdgeNnz(m, e);
+        size += (n > 0);
+        NV += n;
       }
       break;
 

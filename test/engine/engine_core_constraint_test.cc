@@ -2740,6 +2740,177 @@ TEST_F(CoreConstraintTest, ZeroJacobianTendonDoesNotSetEfcadr) {
   }
 }
 
+// A mode supported only on pinned nodes has no dense row. The next equality
+// must start immediately after the surviving modes.
+TEST_F(CoreConstraintTest, DroppedFlexStrainRowKeepsAlignment) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option jacobian="dense"/>
+    <worldbody>
+      <flexcomp name="f" type="grid" dim="3" dof="trilinear" mass="1"
+                count="3 3 3" spacing=".1 .1 .1" radius=".001">
+        <pin id="0 1"/>
+      </flexcomp>
+      <body name="welded" pos="0 0 1">
+        <freejoint/>
+        <geom size=".05" mass="7"/>
+      </body>
+    </worldbody>
+    <equality>
+      <flexstrain flex="f" cell="0 0 0"/>
+      <weld body1="welded"/>
+    </equality>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  // Make the first mode stretch only the pinned edge, independent of the
+  // eigenbasis chosen by the compiler.
+  ASSERT_EQ(m->flex_nodenum[0], 8);
+  ASSERT_EQ(m->flex_nodebodyid[0], 0);
+  ASSERT_EQ(m->flex_nodebodyid[1], 0);
+  ASSERT_GE(m->flex_stiffnessadr[0], 0);
+  mjtNum* modes = m->flex_stiffness + m->flex_stiffnessadr[0];
+  int neig = static_cast<int>(modes[0]);
+  ASSERT_GT(neig, 1);
+  mjtNum* mode = modes + 1;
+  mju_zero(mode, 3 * m->flex_nodenum[0]);
+  mode[2] = -1;
+  mode[5] = 1;
+
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ne, neig - 1 + 6);
+  const int welded = mj_name2id(m.get(), mjOBJ_BODY, "welded");
+  ASSERT_GE(welded, 0);
+  EXPECT_EQ(d->efc_diagA[d->ne - 6], m->body_invweight0[2 * welded]);
+}
+
+// The static and mocap vertices have distinct weld IDs but neither has DOFs.
+TEST_F(CoreConstraintTest, SparseFlexEdgeWithoutDofs) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option jacobian="sparse"/>
+    <worldbody>
+      <body name="anchor" mocap="true" pos=".1 0 0"/>
+      <body name="tip" pos=".2 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".01" mass="2"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="f" dim="1" body="world anchor tip" element="0 1 1 2">
+        <contact contype="0" conaffinity="0"/>
+      </flex>
+    </deformable>
+    <equality>
+      <flex flex="f"/>
+    </equality>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ne, 1);
+  EXPECT_EQ(d->efc_J_rownnz[0], 1);
+  EXPECT_EQ(d->efc_diagA[0], m->flexedge_invweight0[1]);
+}
+
+// Dense mode drops flex edge rows whose Jacobian is all zeros: efc_diagA and
+// cfrc_ext must stay aligned with the remaining edges and later constraints.
+TEST_F(CoreConstraintTest, DroppedFlexEdgeRowsKeepAlignment) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <geom size=".01" contype="0" conaffinity="0"/>
+    </default>
+    <worldbody>
+      <body name="v0" pos="0 0 0">
+        <joint type="slide" axis="0 0 1"/>
+        <geom mass="1"/>
+      </body>
+      <body name="v1" pos=".1 0 0">
+        <joint type="slide" axis="0 0 1"/>
+        <geom mass="2"/>
+      </body>
+      <body name="v2" pos=".2 0 0">
+        <joint type="slide" axis="0 0 1"/>
+        <geom mass="3"/>
+      </body>
+      <body name="v3" pos=".3 0 0">
+        <joint type="slide" axis="0 0 1"/>
+        <geom mass="4"/>
+      </body>
+      <body name="v4" pos=".4 0 0">
+        <joint type="slide" axis="0 0 1"/>
+        <geom mass="5"/>
+      </body>
+      <body name="welded" pos="0 1 0">
+        <freejoint/>
+        <geom size=".05" mass="7"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="f" dim="1" radius=".001" body="v0 v1 v2 v3 v4"
+            vertex="0 0 0  0 0 0  0 0 0  0 0 0  0 0 0"
+            element="0 1  1 2  2 3  3 4">
+        <contact contype="0" conaffinity="0"/>
+      </flex>
+    </deformable>
+    <equality>
+      <flex flex="f"/>
+      <weld body1="welded"/>
+    </equality>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  ASSERT_EQ(m->nflexedge, 4);
+
+  // expect the weights of the given edges, followed by those of the weld, and
+  // the weld force on the welded body
+  const int welded = mj_name2id(m.get(), mjOBJ_BODY, "welded");
+  const mjtNum* edge = m->flexedge_invweight0;
+  const mjtNum* body = m->body_invweight0 + 2 * welded;
+  auto expect_aligned = [&](mjData* d, const std::vector<int>& edges) {
+    std::vector<mjtNum> dA;
+    for (int e : edges) dA.push_back(edge[e]);
+    dA.insert(dA.end(), 3, body[0]);
+    dA.insert(dA.end(), 3, body[1]);
+    EXPECT_THAT(AsVector(d->efc_diagA, d->nefc),
+                Pointwise(MjNear(1e-10, 1e-4), dA));
+
+    mj_rnePostConstraint(m.get(), d);
+    const mjtNum* weld_force = d->efc_force + d->nefc - 6;
+    EXPECT_GT(weld_force[2], 0);
+    EXPECT_THAT(AsVector(d->cfrc_ext + 6 * welded + 3, 3),
+                Pointwise(MjNear(1e-10, 1e-4), AsVector(weld_force, 3)));
+  };
+
+  // flat: vertices slide orthogonally to every edge, dense drops all edge rows
+  m->opt.jacobian = mjJAC_DENSE;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  expect_aligned(d.get(), {});
+
+  // middle vertex raised: dense keeps only the two edges touching it
+  d->qpos[2] = 0.05;
+  mj_forward(m.get(), d.get());
+  expect_aligned(d.get(), {1, 2});
+
+  // sparse keeps all edge rows
+  m->opt.jacobian = mjJAC_SPARSE;
+  MjDataPtr d_sparse = MakeData(m);
+  d_sparse->qpos[2] = 0.05;
+  mj_forward(m.get(), d_sparse.get());
+  expect_aligned(d_sparse.get(), {0, 1, 2, 3});
+}
+
 TEST_F(CoreConstraintTest, DiscreteCoarseTimestepTangentialStiction) {
   static constexpr char xml[] = R"(
   <mujoco>
