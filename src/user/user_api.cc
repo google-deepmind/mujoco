@@ -752,6 +752,19 @@ mjsElement* mjs_attach(mjsElement*       parent,
     }
   }
 
+  // Check times before resolving global attributes or reparenting the child.
+  if (model->spec.merge_keyframes && child_spec != &model->spec) {
+    const auto* source = static_cast<const mjCModel*>(child_spec->element);
+    for (const mjCKey* key : source->Keys()) {
+      if (key->name.empty()) { continue; }
+      auto* match = static_cast<mjCKey*>(model->SearchObject(mjOBJ_KEY, key->name));
+      if (match && match->spec.time != key->spec.time) {
+        model->SetError(mjCError(nullptr, "Conflicting times for keyframe '%s'", key->name.c_str()));
+        return nullptr;
+      }
+    }
+  }
+
   // handle global attribute conflicts
   if (child_spec && child_spec != &model->spec) {
     std::string error_msg, warning_subject, warning_body;

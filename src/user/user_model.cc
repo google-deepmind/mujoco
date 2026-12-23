@@ -28,6 +28,7 @@
 #include <exception>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -4982,6 +4983,14 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
     }
   }
 
+  // Match only keys that existed before the attachment, before namespacing the child.
+  std::map<std::string, mjCKey*> matches;
+  if (dest && dest != this && dest->spec.merge_keyframes) {
+    for (mjCKey* key : dest->keys_) {
+      if (!key->name.empty()) { matches.emplace(key->name, key); }
+    }
+  }
+
   // the list grows while it is traversed when a model is attached to itself
   std::vector<mjCKey*> keys   = keys_;
   bool                 warned = false;
@@ -5087,10 +5096,10 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
     const double* mquat   = vmquat.empty() ? nullptr : vmquat.data();
     const double* plastic = vplastic.empty() ? nullptr : vplastic.data();
 
-    // store the vectors of the keyframe under a new name
-    auto store = [&]() {
+    // store the vectors of the keyframe under the given internal name
+    auto store = [&](const std::string& name) {
       mjKeyInfo stored;
-      stored.name    = PendingKeyName();
+      stored.name    = name;
       stored.time    = key->spec.time;
       stored.qpos    = qpos != nullptr;
       stored.qvel    = qvel != nullptr;
@@ -5118,12 +5127,28 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
       info.time     = key->spec.time;
     }
 
-    // the model is being attached: a copy of its keyframe is added to the destination, under the
-    // namespace of the attachment
+    // Merge matching keys before applying the attachment namespace to new keys.
     bool stays = this == dest && prefix.empty() && suffix.empty();
     bool last  = key->ispending_ && !key->inplace_;
-    if (dest && !stays && !last) {
-      mjKeyInfo copy = key->ispending_ ? info : store();
+    if (auto it = matches.find(key->name); it != matches.end()) {
+      // The parent and child own disjoint elements. Saving under the same internal
+      // name lets ResolveKeyframes assemble both parts in the final model layout.
+      mjCKey* target = it->second;
+      if (!target->ispending_) {
+        throw mjCError(nullptr, "Cannot merge keyframe '%s' with invalid size", key->name.c_str());
+      }
+      mjKeyInfo& merged   = target->pending_;
+      mjKeyInfo incoming = key->ispending_ ? info : store(merged.name);
+      if (key->ispending_) { CopyState(info.name, merged.name); }
+      merged.qpos    |= incoming.qpos;
+      merged.qvel    |= incoming.qvel;
+      merged.act     |= incoming.act;
+      merged.ctrl    |= incoming.ctrl;
+      merged.mpos    |= incoming.mpos;
+      merged.mquat   |= incoming.mquat;
+      merged.plastic |= incoming.plastic;
+    } else if (dest && !stays && !last) {
+      mjKeyInfo copy = key->ispending_ ? info : store(PendingKeyName());
       if (key->ispending_) {
         copy.name = PendingKeyName();
         CopyState(info.name, copy.name);
@@ -5144,7 +5169,7 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
     // the tree of this model is about to change: the keyframe stays in place, without its vectors
     if (!dest || this == dest) {
       if (!key->ispending_) {
-        info            = store();
+        info            = store(PendingKeyName());
         key->ispending_ = true;
         key->inplace_   = true;
       }
