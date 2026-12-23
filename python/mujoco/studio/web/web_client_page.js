@@ -67,6 +67,7 @@
     "outline_jumpflood.filamat",
     "decor.filamat",
     "decor_fade.filamat",
+    "point_cloud.filamat",
     "haze.filamat",
     "unlit_depth.filamat",
     "unlit_segmentation.filamat",

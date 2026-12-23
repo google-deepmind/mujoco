@@ -68,7 +68,9 @@ def launch(
   # SimInitEvent can run before the viewer thread constructs its viewer.
   if config.hot_reload:
     hot_reload.enable(config.hot_reload)
-  return launch_thread.launch_thread(target, sim_plugins=sim_plugins)
+  return launch_thread.launch_thread(
+      target, sim_plugins=sim_plugins, supports_point_cloud=True
+  )
 
 
 def run(

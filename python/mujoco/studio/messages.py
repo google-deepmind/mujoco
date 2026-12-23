@@ -246,6 +246,13 @@ class BatchStates:
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
+class PointCloudSnapshot(Snapshot):
+  """Packed XYZ, RGBA8 and point size for the native Studio renderer."""
+
+  vertices: bytes
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
 class StateSnapshot(Snapshot):
   """A snapshot message that transports a MuJoCo state.
 

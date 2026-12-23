@@ -123,6 +123,21 @@ playback-speed controls; see `custom_sim_loop.py
 <https://github.com/google-deepmind/mujoco/blob/main/python/mujoco/sample/studio/custom_sim_loop.py>`__ for how to
 wire up viewer controls in a custom loop.
 
+To display a depth-tested point cloud in native Studio, call
+``handle.set_point_cloud(points, colors=None, point_size=2)`` inside the context above.
+Pass world-space XYZ coordinates with shape ``(N, 3)`` and optional RGB rows of the same shape in [0, 1].
+Points default to white. Size is in pixels and depends on the graphics backend's limits.
+The viewer copies the data and displays only the latest update. The cloud is independent of the physics model
+and persists until replaced or cleared, including across model reloads. This method is unavailable in the web viewer.
+
+.. code-block:: python
+
+   import numpy as np
+
+   handle.set_point_cloud(np.array([[0, 0, 1]]), np.array([[1, 0, 0]]), 4)
+   # To clear the cloud later:
+   handle.set_point_cloud(np.empty((0, 3)))
+
 Key details when driving a ``ViewerHandle`` loop directly:
 
 - **Always rebind** ``model, data = handle.sync(model, data)`` on every iteration. ``sync()`` publishes ``model`` and

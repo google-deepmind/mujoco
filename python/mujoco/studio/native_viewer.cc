@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -41,6 +42,40 @@ namespace {
 std::unique_ptr<ImguiBridge> MakeImguiBridge(mujoco::python::PyContext& ctx,
                                              PyScene& scene) {
   return std::make_unique<ImguiBridge>(ctx.get(), scene.get());
+}
+
+PyMesh CreatePointCloud(mujoco::python::PyContext& ctx,
+                        std::string vertices) {
+  // XYZ float3, RGBA ubyte4, size in UV.x. Filament reads asynchronously.
+  constexpr size_t kStride = 6 * sizeof(float);
+  const size_t count = vertices.size() / kStride;
+  if (!count || vertices.size() % kStride ||
+      count > std::numeric_limits<int>::max() / sizeof(uint32_t)) {
+    throw py::value_error("Invalid point cloud buffer size.");
+  }
+  mjrfMeshConfig config;
+  mjrf_defaultMeshConfig(&config);
+  config.primitive_type = mjMESH_PRIMITIVE_TYPE_POINTS;
+  config.max_vertices = config.max_indices = count;
+  config.index_type = mjINDEX_TYPE_U32;
+  config.interleaved = true;
+  config.num_attributes = 3;
+  config.attributes[0] = {mjVERTEX_ATTRIBUTE_USAGE_POSITION,
+                          mjVERTEX_ATTRIBUTE_TYPE_FLOAT3};
+  config.attributes[1] = {mjVERTEX_ATTRIBUTE_USAGE_COLOR,
+                          mjVERTEX_ATTRIBUTE_TYPE_UBYTE4};
+  config.attributes[2] = {mjVERTEX_ATTRIBUTE_USAGE_UV,
+                          mjVERTEX_ATTRIBUTE_TYPE_FLOAT2};
+  PyMesh mesh(ctx.get(), &config);
+  mjrfMeshData data;
+  mjrf_defaultMeshData(&data);
+  data.num_vertices = data.num_indices = count;  // Generate sequential indices.
+  auto* buffer = new std::string(std::move(vertices));
+  data.vertices[0] = buffer->data();
+  data.user_data = buffer;
+  data.release = [](void* p) { delete static_cast<std::string*>(p); };
+  mjrf_uploadMesh(mesh.get(), &data);
+  return mesh;
 }
 
 intptr_t UploadImage(ImguiBridge& imgui_bridge, intptr_t tex_id,
@@ -129,6 +164,7 @@ void InitNativeViewer(pybind11::module_& m) {
             py::arg("extra_geoms") = py::tuple(),
             py::arg("batch") = py::none());
   }
+  m.def("create_point_cloud", &CreatePointCloud);
   m.def("render_to_pixels", &RenderToPixels);
 }
 
