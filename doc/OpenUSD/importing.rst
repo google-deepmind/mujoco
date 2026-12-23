@@ -22,9 +22,12 @@ enabled <building>`, you can reference USD assets from MJCF via the ``<model`` t
       </asset>
 
       <worldbody>
-        ...
+        <attach model="chair" prefix="chair_"/>
       </worldbody>
     </mujoco>
 
 In this example the ``<model file="chair.usdz"/>`` line in ``<asset>`` tells MuJoCo to load and process the USD file.
+As with any other :ref:`model asset<asset-model>`, this does not add anything to the scene by itself: the
+:ref:`attach<body-attach>` element inserts the contents of the USD file into the kinematic tree. Without it, the
+compiled model contains only the world body.
 
