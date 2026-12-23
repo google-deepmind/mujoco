@@ -3606,5 +3606,102 @@ TEST_F(MjCMeshTest, LoadSdfThinAndDegenerateAabb) {
   EXPECT_THAT(error.data(), HasSubstr("invalid SDF bounding box"));
 }
 
+TEST_F(MjCMeshTest, ObjDecoderDiscardsMissingFaceNormals) {
+  static constexpr char obj[] = R"(
+    v 0 0 0
+    v 1 0 0
+    v 0 1 0
+    v 0 0 1
+    vn 0 0 1
+    f 1//1 2//1 3//1
+    f 1 2 4
+    f 2 3 4
+    f 3 1 4
+  )";
+  static constexpr char xml[] = R"(
+    <mujoco>
+      <asset>
+        <mesh name="tet" file="tet.obj"/>
+      </asset>
+      <worldbody>
+        <geom type="mesh" mesh="tet"/>
+      </worldbody>
+    </mujoco>
+  )";
+
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  mj_addBufferVFS(&vfs, "tet.obj", obj, sizeof(obj) - 1);
+  mj_addBufferVFS(&vfs, "model.xml", xml, sizeof(xml) - 1);
+
+  MockWarningHandler warning_handler;
+  warning_handler.ExpectWarnings();
+
+  std::array<char, 1024> error;
+  mjModel* model = mj_loadXML("model.xml", &vfs, error.data(), error.size());
+  ASSERT_THAT(model, NotNull()) << error.data();
+  EXPECT_GT(model->nmeshnormal, 0);
+  for (int i = 0; i < 3 * model->nmeshface; i++) {
+    EXPECT_GE(model->mesh_facenormal[i], 0);
+    EXPECT_LT(model->mesh_facenormal[i], model->nmeshnormal);
+  }
+
+  mj_deleteModel(model);
+  mj_deleteVFS(&vfs);
+}
+
+TEST_F(MjCMeshTest, InvalidFaceNormalRejected) {
+  auto make_spec = []() {
+    mjSpec* spec = mj_makeSpec();
+    mjsMesh* mesh = mjs_addMesh(spec, nullptr);
+    mjs_setName(mesh->element, "tet");
+    const float vert[] = {0, 0, 0,  1, 0, 0,  0, 1, 0,  0, 0, 1};
+    const int face[] = {0, 1, 2,  0, 1, 3,  1, 2, 3,  2, 0, 3};
+    mjs_setFloat(mesh->uservert, vert, 12);
+    mjs_setInt(mesh->userface, face, 12);
+    return std::pair{spec, mesh};
+  };
+
+  // facenormal without normal
+  {
+    auto [spec, mesh] = make_spec();
+    const int fn[] = {0, 0, 0,  0, 0, 0,  0, 0, 0,  0, 0, 0};
+    mjs_setInt(mesh->userfacenormal, fn, 12);
+    mjModel* m = mj_compile(spec, nullptr);
+    EXPECT_THAT(m, IsNull());
+    EXPECT_THAT(mjs_getError(spec),
+                HasSubstr("facenormal specified without normal"));
+    mj_deleteSpec(spec);
+  }
+
+  // negative facenormal index
+  {
+    auto [spec, mesh] = make_spec();
+    const float normal[] = {0, 0, 1};
+    const int fn[] = {0, 0, -1,  0, 0, 0,  0, 0, 0,  0, 0, 0};
+    mjs_setFloat(mesh->usernormal, normal, 3);
+    mjs_setInt(mesh->userfacenormal, fn, 12);
+    mjModel* m = mj_compile(spec, nullptr);
+    EXPECT_THAT(m, IsNull());
+    EXPECT_THAT(mjs_getError(spec),
+                HasSubstr("normal index -1 does not exist"));
+    mj_deleteSpec(spec);
+  }
+
+  // out-of-range facenormal index
+  {
+    auto [spec, mesh] = make_spec();
+    const float normal[] = {0, 0, 1};
+    const int fn[] = {0, 0, 0,  0, 1, 0,  0, 0, 0,  0, 0, 0};
+    mjs_setFloat(mesh->usernormal, normal, 3);
+    mjs_setInt(mesh->userfacenormal, fn, 12);
+    mjModel* m = mj_compile(spec, nullptr);
+    EXPECT_THAT(m, IsNull());
+    EXPECT_THAT(mjs_getError(spec),
+                HasSubstr("normal index 1 does not exist"));
+    mj_deleteSpec(spec);
+  }
+}
+
 }  // namespace
 }  // namespace mujoco
