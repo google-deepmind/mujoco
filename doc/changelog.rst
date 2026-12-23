@@ -272,8 +272,11 @@ Significant new features
    the creep of holding bends, which the default :ref:`NoSlip<soNoSlip>` does not. Also available in MJX (without
    :ref:`primalnoslip<option-flag-primalnoslip>`) and MuJoCo Warp. In the visualizer, tendons with capstan friction and
    the default color are colored by tension. Example models are in
-   `model/tendon <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__ (:issue:`3005`). Below, a
-   frictional site (a), a wrapped cylinder (b), and the tensions on either side of two frictional bends (c).
+   `model/tendon <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__ (:issue:`3005`). Inspired by
+   `MuJoCable <https://github.com/MuJoCable/mujoco-cable-dynamics>`__
+   (`Zhang et al., 2026 <https://arxiv.org/abs/2609.09612>`__), a complementary plugin that supports iterative routing
+   over general and mesh surfaces. Below, a frictional site (a), a wrapped cylinder (b), and the tensions on either
+   side of two frictional bends (c).
 
    .. image:: images/modeling/tendon_capstan_light.svg
       :align: center
@@ -704,8 +707,11 @@ Significant new features
      angle of the hinge, so the tendon can be reeled in, paid out completely and wound the other way without additional
      state. Instead of a site, the drum can be followed by the idlers of a wrapping chain. See :ref:`Spools<CSpool>` and
      the `winch example <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__. Added
-     :ref:`mjWRAP_SPOOL<mjtWrap>` and ``mjsWrap.turns``. Below, a drum at three angles of the hinge and a fairlead
-     displaced along the axis.
+     :ref:`mjWRAP_SPOOL<mjtWrap>` and ``mjsWrap.turns``. For related winch and spool support, as well as iterative
+     routing over general and mesh surfaces, see the complementary
+     `MuJoCable <https://github.com/MuJoCable/mujoco-cable-dynamics>`__ plugin
+     (`Zhang et al., 2026 <https://arxiv.org/abs/2609.09612>`__). Below, a drum at three angles of the hinge and a
+     fairlead displaced along the axis.
 
      .. image:: images/modeling/tendon_spool_light.svg
         :align: center
@@ -734,7 +740,9 @@ Engine
       damping and a taut one could push. Now the spring and damper combine into a smooth tension that is zero when
       slack, never negative and at most three times the spring force. A cable with zero stiffness now applies no force,
       including from its damping, and the compiler warns when such a cable is damped. Damped cables now also render as
-      catenaries when slack. All other tendons are unchanged. This applies to MJX and MuJoCo Warp as well.
+      catenaries when slack. All other tendons are unchanged. This applies to MJX and MuJoCo Warp as well. Inspired by
+      `MuJoCable <https://github.com/MuJoCable/mujoco-cable-dynamics>`__
+      (`Zhang et al., 2026 <https://arxiv.org/abs/2609.09612>`__).
 
       **Migration:** To keep the previous behavior for lengths above a small :math:`\epsilon > 0`, set
       :at:`springlength` to ``"eps L"`` (for example ``"1e-6 L"``; this disables catenary rendering and lets tensile

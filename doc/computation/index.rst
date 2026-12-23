@@ -509,7 +509,10 @@ and the force along the tendon is :math:`-T`. The tension is never negative (the
 :math:`3S`, vanishes continuously as :math:`x \to 0`, and is twice continuously differentiable across :math:`D = 0`. For
 small :math:`|D|` it equals the usual :math:`S + D`. The spring part is reported in ``mjData.qfrc_spring`` (:math:`-S`)
 and the rest in ``mjData.qfrc_damper`` (:math:`-(T - S)`). Disabling springs (:ref:`spring<option-flag-spring>`)
-removes the force entirely; disabling dampers (:ref:`damper<option-flag-damper>`) gives :math:`T = S`.
+removes the force entirely; disabling dampers (:ref:`damper<option-flag-damper>`) gives :math:`T = S`. The unilateral,
+slack-gated cable behavior was inspired by `MuJoCable <https://github.com/MuJoCable/mujoco-cable-dynamics>`__
+(`Zhang et al., 2026 <https://arxiv.org/abs/2609.09612>`__), formulated here as a stateless, smooth force law without
+hysteresis.
 
 - A cable with zero stiffness applies no force, including from its damping or from actuator damping on the tendon;
   the compiler warns when such damping is present.

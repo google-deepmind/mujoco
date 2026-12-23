@@ -1142,7 +1142,10 @@ obstacle: if the straight segment between the sites before and after it does not
 straight; otherwise it follows the surface of the geom along the shortest path. We allow spheres and infinite cylinders
 as wrapping objects. A sphere must have a site before and after it in the tendon path. Cylinders can also follow each
 other with no sites between them, forming a :ref:`wrapping chain<CWrapChain>`. In both cases the geometry pipeline
-computes the curved paths, lengths and moments analytically, with no iterative computations.
+computes the curved paths, lengths and moments analytically, with no iterative computations. For iterative cable
+routing over arbitrary moving analytic or mesh surfaces, see the third-party `MuJoCable
+<https://github.com/MuJoCable/mujoco-cable-dynamics>`__ plugin (`Zhang et al., 2026
+<https://arxiv.org/abs/2609.09612>`__).
 
 A :ref:`side site<spatial-geom-sidesite>` selects the side of the geom on which the tendon passes, which prevents the
 path from snapping from one side to the other as the configuration changes. We also allow side sites to be placed inside
@@ -1410,6 +1413,12 @@ bend. Within the bound the bend holds; at the bound the tendon slides through it
 :ref:`frictionloss<tendon-spatial-frictionloss>`, which is independent of the tension, capstan friction is proportional
 to it.
 
+MuJoCo's segment-wise capstan friction was inspired by `MuJoCable
+<https://github.com/MuJoCable/mujoco-cable-dynamics>`__ (`Zhang et al., 2026
+<https://arxiv.org/abs/2609.09612>`__) [1]_, which propagates tension directionally in a stateful plugin. Unlike
+MuJoCable, MuJoCo enforces the capstan bounds through a stateless coupled constraint block so it integrates with the
+constraint solver (including stiction) and GPU backends.
+
 The :at:`capstan` attribute of an interior :ref:`site<spatial-site-capstan>` or of a wrapping
 :ref:`geom<spatial-geom-capstan>` (sphere, cylinder, or wrapping-chain idler) sets :math:`\mu` and makes that element a
 frictional bend:
@@ -1571,6 +1580,9 @@ The following limitations apply:
   capstan friction; use :ref:`primalnoslip<option-flag-primalnoslip>` instead.
 - To prevent overflow, :math:`\mu\theta` is clamped at 36 in double precision and at 16 in single precision, MuJoCo
   Warp, and single-precision MJX-JAX, which caps the tension ratio across a bend.
+
+.. [1] Yi Zhang, Qi Shao, Yicong Lin, Muyuan Ma, Tao Sun, and Yue Xie, "MuJoCable: Reduced-Order Surface-Routed Cable
+       Transmission for Tendon-Driven Robots," `arXiv:2609.09612 <https://arxiv.org/abs/2609.09612>`__, 2026.
 
 .. _CSensor:
 
