@@ -23,7 +23,6 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
-
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -64,6 +63,7 @@ def _forward_shim(
     M_tile_offdiag: wp.array[int],
     M_tile_size: int,
     M_tiles: tuple[mjwp_types.TileSet, ...],
+    Minv_block_dofmax: int,
     actuator_acc0: wp.array2d[float],
     actuator_actadr: wp.array[int],
     actuator_actearly: wp.array[bool],
@@ -904,6 +904,7 @@ def _forward_shim(
   _m.M_tile_offdiag = M_tile_offdiag
   _m.M_tile_size = M_tile_size
   _m.M_tiles = M_tiles
+  _m.Minv_block_dofmax = Minv_block_dofmax
   _m.actuator_acc0 = actuator_acc0
   _m.actuator_actadr = actuator_actadr
   _m.actuator_actearly = actuator_actearly
@@ -2701,6 +2702,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.M_tile_offdiag,
       m._impl.M_tile_size,
       m._impl.M_tiles,
+      m._impl.Minv_block_dofmax,
       m.actuator_acc0,
       m.actuator_actadr,
       m.actuator_actearly,
@@ -3760,6 +3762,7 @@ def _step_shim(
     M_tile_offdiag: wp.array[int],
     M_tile_size: int,
     M_tiles: tuple[mjwp_types.TileSet, ...],
+    Minv_block_dofmax: int,
     actuator_acc0: wp.array2d[float],
     actuator_actadr: wp.array[int],
     actuator_actearly: wp.array[bool],
@@ -4645,6 +4648,7 @@ def _step_shim(
   _m.M_tile_offdiag = M_tile_offdiag
   _m.M_tile_size = M_tile_size
   _m.M_tiles = M_tiles
+  _m.Minv_block_dofmax = Minv_block_dofmax
   _m.actuator_acc0 = actuator_acc0
   _m.actuator_actadr = actuator_actadr
   _m.actuator_actearly = actuator_actearly
@@ -6523,6 +6527,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.M_tile_offdiag,
       m._impl.M_tile_size,
       m._impl.M_tiles,
+      m._impl.Minv_block_dofmax,
       m.actuator_acc0,
       m.actuator_actadr,
       m.actuator_actearly,

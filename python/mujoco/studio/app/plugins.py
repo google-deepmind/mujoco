@@ -877,6 +877,7 @@ class App(plugin.ViewerPlugin):
           self.viewer.camera,
           self.ux_state,
           self.viewer.vis_options,
+          self.viewer.render_opts,
           self.viewer.draw_mode,
           workspace_rect,
       )

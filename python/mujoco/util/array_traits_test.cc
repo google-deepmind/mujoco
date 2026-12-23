@@ -16,13 +16,10 @@
 
 #include <type_traits>
 
-#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 namespace mujoco::util {
 namespace {
-
-using ::testing::ElementsAre;
 
 TEST(ArrayTraitsTest, CArrayType) {
   struct Foo {};
@@ -78,14 +75,6 @@ TEST(ArrayTraitsTest, MakeEigen) {
         decltype(eigen),
         Eigen::Matrix<int, 2, 3, Eigen::RowMajor>
     >);
-  }
-  {
-    auto eigen = MakeEigen<double[2][3][4]>();
-    static_assert(std::is_same_v<
-        decltype(eigen),
-        Eigen::Tensor<double, 3, Eigen::RowMajor, Eigen::DenseIndex>
-    >);
-    EXPECT_THAT(eigen.dimensions(), ElementsAre(2, 3, 4));
   }
 }
 

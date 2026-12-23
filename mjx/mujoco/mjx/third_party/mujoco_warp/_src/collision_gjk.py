@@ -1450,13 +1450,17 @@ def _epa(
 
     # compute horizon for w
     for i in range(pt.nface):
-      if _is_face_deleted(pt.face[i]):
+      fi = pt.face[i]
+      if _is_face_deleted(fi):
         continue
 
-      if wp.dot(pt.face_pr[i], w) - pt.face_norm2[i] > 1e-10:
-        nvalid = wp.where(_is_invalid_face(pt.face[i]), nvalid, nvalid - 1)
-        pt.face[i] = _delete_face(pt.face[i])
-        face = _get_face_verts(pt.face[i])
+      # scale visibility tolerance with face distance so float32 dot noise does not split coplanar faces
+      fnorm2 = pt.face_norm2[i]
+      diff = wp.dot(pt.face_pr[i], w) - fnorm2
+      if diff > 1e-10 and diff > MIN_EPATOL * wp.sqrt(fnorm2):
+        nvalid = wp.where(_is_invalid_face(fi), nvalid, nvalid - 1)
+        pt.face[i] = _delete_face(fi)
+        face = _get_face_verts(fi)
         pt.nhorizon = _add_edge(pt, face[0], face[1])
         pt.nhorizon = _add_edge(pt, face[1], face[2])
         pt.nhorizon = _add_edge(pt, face[2], face[0])

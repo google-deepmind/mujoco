@@ -1129,7 +1129,7 @@ void App::HandleKeyboardEvents() {
   } else if (!is_freecam_wasd && ImGui_IsChordJustPressed(ImGuiKey_D)) {
     ToggleFlag(vis_options_.flags[mjVIS_STATIC]);
   } else if (!is_freecam_wasd && ImGui_IsChordJustPressed(ImGuiKey_W)) {
-    draw_mode_ = draw_mode_ == mjDRAW_MODE_WIREFRAME ? mjDRAW_MODE_DEFAULT : mjDRAW_MODE_WIREFRAME;
+    CycleWireframeMode(render_opts_.wireframe.mode, draw_mode_);
     vis_options_.flags[mjVIS_ISLAND] = (draw_mode_ == mjDRAW_MODE_ISLANDS ? 1 : 0);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Semicolon)) {
     ToggleFlag(vis_options_.flags[mjVIS_SKIN]);
@@ -1258,7 +1258,7 @@ void App::BuildGui() {
   MainMenuGui();
 
   if (has_model()) {
-    ViewportOverlayGui(model(), camera_, tmp_.camera_idx, &vis_options_, &draw_mode_,
+    ViewportOverlayGui(model(), camera_, tmp_.camera_idx, &vis_options_, &render_opts_, &draw_mode_,
                        workspace_rect);
   }
 
@@ -1849,7 +1849,7 @@ void App::HelpGui() {
   const float indent = pad * 2;
   const float col0 = ImGui::CalcTextSize("Toggle Fullscreen").x + pad;
   const float col1 = ImGui::CalcTextSize("Ctrl+R-Dblclick").x + pad + indent;
-  const float col2 = ImGui::CalcTextSize("Center of Mass").x + pad + indent;
+  const float col2 = ImGui::CalcTextSize("Cycle Wireframe").x + pad + indent;
   const float col3 = ImGui::CalcTextSize("M").x + pad + indent;
   ImGui::Dummy(ImVec2(col0 + col1 + col2 + col3, 0));
   ImGui::Columns(4);
@@ -1964,7 +1964,7 @@ void App::HelpGui() {
   ImGui::Text("Tendon");
   ImGui::Text("Texture");
   ImGui::Text("Transparent");
-  ImGui::Text("Wireframe");
+  ImGui::Text("Cycle Wireframe");
 
   ImGui::NextColumn();
   ImGui::Indent(indent);

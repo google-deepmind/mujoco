@@ -506,24 +506,37 @@ void InitUx(py::module_& m) {
       "non-zero Dear ImGui dock IDs.");
 
   m.def(
+      "cycle_wireframe_mode",
+      [](mjrfRenderOpts& render_opts, mjrDrawMode draw_mode) -> mjrDrawMode {
+        mujoco::studio::CycleWireframeMode(render_opts.wireframe.mode,
+                                           draw_mode);
+        return draw_mode;
+      },
+      py::arg("render_opts"), py::arg("draw_mode"),
+      "Cycle wireframe rendering (disabled, exclusive, overlay), modifying "
+      "render_opts. Returns the new draw mode.");
+
+  m.def(
       "viewport_overlay_gui",
       [](const mujoco::python::MjModelWrapper& model,
          mujoco::python::MjvCameraWrapper& camera, UxState& ux_state,
-         mujoco::python::MjvOptionWrapper& vis_options, mjrDrawMode draw_mode,
+         mujoco::python::MjvOptionWrapper& vis_options,
+         mjrfRenderOpts& render_opts, mjrDrawMode draw_mode,
          const std::array<float, 4>& workspace_rect) -> mjrDrawMode {
         py::gil_scoped_release no_gil;
         mujoco::studio::ViewportOverlayGui(
             model.get(), *camera.get(), ux_state.camera_index,
-            vis_options.get(), &draw_mode,
+            vis_options.get(), &render_opts, &draw_mode,
             ImVec4(workspace_rect[0], workspace_rect[1], workspace_rect[2],
                    workspace_rect[3]));
         return draw_mode;
       },
       py::arg("model"), py::arg("camera"), py::arg("ux_state"),
-      py::arg("vis_options"), py::arg("draw_mode"), py::arg("workspace_rect"),
+      py::arg("vis_options"), py::arg("render_opts"), py::arg("draw_mode"),
+      py::arg("workspace_rect"),
       "Render the viewport overlay (camera/align split pill and quick toggles "
-      "for common visualization flags, modifying vis_options) in the top-left "
-      "corner of workspace_rect (x, y, w, h) as returned by "
+      "for common visualization flags, modifying vis_options and render_opts) "
+      "in the top-left corner of workspace_rect (x, y, w, h) as returned by "
       "configure_docking_layout. Modifies ux_state.camera_index and returns "
       "the new draw mode.");
 

@@ -366,6 +366,13 @@ if(BUILD_TESTING AND MUJOCO_BUILD_TESTS)
   unset(_MUJOCO_TESTS_IPO_WAS_DEFINED)
 endif()
 
+set(MUJOCO_PLUGIN_TARGETS
+    actuator
+    package_uri
+    sdf_plugin
+    sensor
+)
+
 if(NOT EMSCRIPTEN AND NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
   set(MUJOCO_TARGETS mujoco)
 
@@ -377,6 +384,22 @@ if(NOT EMSCRIPTEN AND NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT runtime
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT dev
     PUBLIC_HEADER DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/mujoco" COMPONENT dev
+  )
+
+  if(MUJOCO_ENABLE_RPATH AND NOT WIN32)
+    mujoco_get_plugin_install_rpath(_mujoco_plugin_rpath)
+    set_property(
+      TARGET ${MUJOCO_PLUGIN_TARGETS}
+      APPEND
+      PROPERTY INSTALL_RPATH "${_mujoco_plugin_rpath}"
+    )
+    unset(_mujoco_plugin_rpath)
+  endif()
+  install(
+    TARGETS ${MUJOCO_PLUGIN_TARGETS}
+    RUNTIME DESTINATION "${MUJOCO_INSTALL_PLUGIN_DIR}" COMPONENT runtime
+    LIBRARY DESTINATION "${MUJOCO_INSTALL_PLUGIN_DIR}" COMPONENT runtime
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT _mujoco_unused EXCLUDE_FROM_ALL OPTIONAL
   )
 
   set(CONFIG_PACKAGE_LOCATION "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}")
@@ -450,6 +473,14 @@ if(NOT EMSCRIPTEN AND NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
     DIRECTORY model
     DESTINATION "${CMAKE_INSTALL_DATADIR}/mujoco"
     PATTERN "CMakeLists.txt" EXCLUDE
+  )
+elseif(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS)
+  # Match macOS .app bundle RPATH handling in simulate/CMakeLists.txt
+  # unconditionally so bundled plugins locate mujoco.framework relocatably.
+  set_target_properties(
+    ${MUJOCO_PLUGIN_TARGETS}
+    PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE
+               INSTALL_RPATH "@loader_path/../../Frameworks;@loader_path/.."
   )
 endif()
 

@@ -4198,6 +4198,7 @@ def _allocate_island_solver(mjm: mujoco.MjModel, d: types.Data):
   islands = is_sparse(mjm) and mjm.nflex == 0 and _capstan_sizes(mjm)["ncap"] == 0 and mjm.ntree > 0 and d.njmax > 0
   islands = islands and (sleep_enabled or (mjm.nv > island.MIN_NV and mjm.ntree > 1))
   islands = islands and mjm.nv <= island.MAX_NV
+  islands = islands and int(mjm.tree_dofnum.max(initial=0)) <= island.MAX_TREE_NV
   # the options of island.island_rows that MuJoCo's model has
   islands = islands and not (mjm.opt.disableflags & mujoco.mjtDisableBit.mjDSBL_ISLAND)
   islands = islands and mjm.opt.solver == mujoco.mjtSolver.mjSOL_NEWTON

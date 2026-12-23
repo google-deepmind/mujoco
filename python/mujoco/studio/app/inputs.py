@@ -177,12 +177,13 @@ def handle_draw_mode_keyboard_events(
     viewer: Any,
     is_freecam_wasd: bool,
 ) -> bool:
-  """Toggles draw mode (islands, wireframe) based on keyboard shortcuts.
+  """Handles draw mode (islands) and wireframe keyboard shortcuts.
 
   Args:
-    viewer: The viewer instance whose `draw_mode` and `vis_options` are updated.
+    viewer: The viewer instance whose `draw_mode`, `render_opts`, and
+      `vis_options` are updated.
     is_freecam_wasd: If True, W is reserved for camera movement and will not
-      toggle wireframe mode.
+      cycle wireframe mode.
 
   Returns:
     True if a key was handled, False otherwise.
@@ -198,10 +199,8 @@ def handle_draw_mode_keyboard_events(
         else mjrf.DrawMode.DRAW_MODE_ISLANDS
     )
   elif not is_freecam_wasd and pressed(imgui.Key.W):
-    viewer.draw_mode = (
-        mjrf.DrawMode.DRAW_MODE_DEFAULT
-        if viewer.draw_mode == mjrf.DrawMode.DRAW_MODE_WIREFRAME
-        else mjrf.DrawMode.DRAW_MODE_WIREFRAME
+    viewer.draw_mode = ux.cycle_wireframe_mode(
+        viewer.render_opts, viewer.draw_mode
     )
   else:
     return False
