@@ -322,6 +322,33 @@ TEST_F(SetConstTest, AccessMatchesTable) {
     ASSERT_THAT(cap.get(), NotNull()) << error;
     check_model(cap.get(), "inline_capstan");
   }
+  {
+    // a tendon anchored to a mocap body sets the sleep policy of its tree
+    static constexpr char kMocapTendonXml[] = R"(
+    <mujoco>
+      <worldbody>
+        <body mocap="true">
+          <site name="anchor"/>
+        </body>
+        <body>
+          <joint type="slide" axis="0 0 1"/>
+          <geom size=".05"/>
+          <site name="s0" pos=".5 0 0"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial stiffness="100">
+          <site site="anchor"/>
+          <site site="s0"/>
+        </spatial>
+      </tendon>
+    </mujoco>
+    )";
+    char error[1024];
+    MjModelPtr mocap = LoadModelFromString(kMocapTendonXml, error, sizeof(error));
+    ASSERT_THAT(mocap.get(), NotNull()) << error;
+    check_model(mocap.get(), "inline_mocap_tendon");
+  }
 
   for (const auto& [name, mark] : declared) {
     EXPECT_EQ(observed[name], mark) << name;
