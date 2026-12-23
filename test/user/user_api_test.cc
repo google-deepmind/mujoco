@@ -2572,6 +2572,117 @@ TEST_F(MujocoTest, TextureDefaults) {
   mj_deleteSpec(spec);
 }
 
+// an attachment copies the assets which the attached elements reference,
+// directly or through other assets, and the skybox; a copy of the spec keeps
+// all of them
+TEST_F(MujocoTest, AttachCopiesReferencedAssets) {
+  static constexpr char xml_child[] = R"(
+  <mujoco>
+    <asset>
+      <texture type="skybox" builtin="gradient" width="4" height="4"/>
+      <texture name="geomtex" type="2d" builtin="checker" width="4" height="4"/>
+      <texture name="meshtex" type="2d" builtin="checker" width="4" height="4"/>
+      <texture name="lighttex" type="2d" builtin="checker" width="4" height="4"/>
+      <texture name="unusedtex" type="2d" builtin="checker" width="4" height="4"/>
+      <material name="geommat" texture="geomtex"/>
+      <material name="meshmat" texture="meshtex"/>
+      <material name="tendonmat"/>
+      <material name="unusedmat" texture="unusedtex"/>
+      <mesh name="geommesh" material="meshmat" vertex="0 0 0  1 0 0  0 1 0  0 0 1"/>
+      <mesh name="sitemesh" vertex="0 0 0  1 0 0  0 1 0  0 0 1"/>
+      <mesh name="othermesh" vertex="0 0 0  1 0 0  0 1 0  0 0 1"/>
+      <mesh name="unusedmesh" vertex="0 0 0  1 0 0  0 1 0  0 0 1"/>
+      <hfield name="hfield" nrow="2" ncol="2" size="1 1 1 1"/>
+      <hfield name="unusedhfield" nrow="2" ncol="2" size="1 1 1 1"/>
+    </asset>
+    <worldbody>
+      <body name="body">
+        <geom type="mesh" mesh="geommesh"/>
+        <geom size="1" material="geommat"/>
+        <geom type="hfield" hfield="hfield"/>
+        <site name="site1" type="mesh" mesh="sitemesh"/>
+        <site name="site2" pos="1 0 0"/>
+        <light texture="lighttex"/>
+      </body>
+      <body name="other">
+        <geom type="mesh" mesh="othermesh"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial material="tendonmat">
+        <site site="site1"/>
+        <site site="site2"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  static constexpr std::array<std::pair<mjtObj, const char*>, 9> kCopied = {{
+      {mjOBJ_TEXTURE, "geomtex"},
+      {mjOBJ_TEXTURE, "meshtex"},
+      {mjOBJ_TEXTURE, "lighttex"},
+      {mjOBJ_MATERIAL, "geommat"},
+      {mjOBJ_MATERIAL, "meshmat"},
+      {mjOBJ_MATERIAL, "tendonmat"},
+      {mjOBJ_MESH, "geommesh"},
+      {mjOBJ_MESH, "sitemesh"},
+      {mjOBJ_HFIELD, "hfield"},
+  }};
+  static constexpr std::array<std::pair<mjtObj, const char*>, 5> kLeft = {{
+      {mjOBJ_TEXTURE, "unusedtex"},
+      {mjOBJ_MATERIAL, "unusedmat"},
+      {mjOBJ_MESH, "othermesh"},
+      {mjOBJ_MESH, "unusedmesh"},
+      {mjOBJ_HFIELD, "unusedhfield"},
+  }};
+
+  for (bool deepcopy : {false, true}) {
+    std::array<char, 1024> err;
+    mjSpec* child = mj_parseXMLString(xml_child, 0, err.data(), err.size());
+    ASSERT_THAT(child, NotNull()) << err.data();
+    mjSpec* parent = mj_makeSpec();
+    mjs_setDeepCopy(parent, deepcopy);
+
+    // a copy of the child keeps its unreferenced assets
+    mjSpec* copy = mj_copySpec(child);
+    ASSERT_THAT(copy, NotNull());
+    for (const auto& [type, name] : kLeft) {
+      EXPECT_THAT(mjs_findElement(copy, type, name), NotNull()) << name;
+    }
+    mj_deleteSpec(copy);
+
+    mjsFrame* frame = mjs_addFrame(mjs_findBody(parent, "world"), nullptr);
+    mjsElement* attached = mjs_attach(
+        frame->element, mjs_findBody(child, "body")->element, "child-", "");
+    ASSERT_THAT(attached, NotNull()) << mjs_getError(parent);
+
+    for (const auto& [type, name] : kCopied) {
+      std::string prefixed = std::string("child-") + name;
+      EXPECT_THAT(mjs_findElement(parent, type, prefixed.c_str()), NotNull())
+          << prefixed << ", deepcopy " << deepcopy;
+    }
+    for (const auto& [type, name] : kLeft) {
+      std::string prefixed = std::string("child-") + name;
+      EXPECT_THAT(mjs_findElement(parent, type, prefixed.c_str()), IsNull())
+          << prefixed << ", deepcopy " << deepcopy;
+    }
+
+    mjModel* model = mj_compile(parent, 0);
+    ASSERT_THAT(model, NotNull()) << mjs_getError(parent);
+    EXPECT_EQ(model->ntex, 4);
+    EXPECT_EQ(model->nmat, 3);
+    EXPECT_EQ(model->nmesh, 2);
+    EXPECT_EQ(model->nhfield, 1);
+    EXPECT_EQ(model->tex_type[0], mjTEXTURE_SKYBOX);  // unnamed, kept
+    EXPECT_EQ(model->ntendon, 1);
+    EXPECT_EQ(model->tendon_matid[0],
+              mj_name2id(model, mjOBJ_MATERIAL, "child-tendonmat"));
+
+    mj_deleteModel(model);
+    mj_deleteSpec(parent);
+    mj_deleteSpec(child);
+  }
+}
+
 // texture classes of an attached spec are kept, under the attach prefix
 TEST_F(MujocoTest, AttachKeepsTextureDefaults) {
   static constexpr char xml_child[] = R"(

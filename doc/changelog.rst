@@ -69,6 +69,10 @@ Compiler
   fields to source float32 elevation data directly from 2D :ref:`builtin textures<asset-texture>` before RGB
   colorization and marks, with optional :ref:`nrow<asset-hfield-nrow>` and :ref:`ncol<asset-hfield-ncol>` overrides
   (both at least 2) to evaluate the scalar field directly at a different resolution from the visual texture.
+- :ref:`Attaching<meAttachment>` a child spec to a different parent now copies only the assets (meshes, height fields,
+  textures and materials) which the attached elements reference, directly or through other assets, and the child's
+  skybox. Previously all of the child's assets were copied, so attaching one body of a large model carried every mesh
+  and texture of that model into the parent (:issue:`2526`).
 
 Rendering
 ^^^^^^^^^

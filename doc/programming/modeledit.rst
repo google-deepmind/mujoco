@@ -287,6 +287,10 @@ corresponding to the :ref:`compiler/angle<compiler-angle>` attribute, specifying
 interpreted. Compiler flags are carried over during attachment, so the child model will be compiled using the child
 flags, while the parent will be compiled using the parent flags.
 
+The meshes, height fields, textures and materials of the child are copied to the parent only if the attached elements
+reference them, directly or through other assets (e.g. a material which an attached geom uses, and its textures). A
+skybox texture, which no element references, is always copied.
+
 Note also that once a child is attached by reference to a parent, the child cannot be compiled on its own or attached
 again as a whole. Its bodies and frames which are not attached yet can be attached, if they contain nothing which is
 attached already. An element of the parent, including one attached to it by reference, can be attached to the parent
@@ -297,10 +301,8 @@ only as a copy, see :ref:`mjs_setDeepCopy`.
 
    The following known limitations exist:
 
-   - All assets from the child model will be copied in, whether they are referenced or not, if the parent and the child
-     are not the same mjSpec.
-   - A child attached by reference more than once moves its assets to the parent with the first attachment. The elements
-     of a later attachment find them only if it has the same prefix and suffix.
+   - A child attached by reference more than once moves an asset to the parent with the first attachment which
+     references it. The elements of a later attachment find it only if it has the same prefix and suffix.
    - Circular references are not checked for and will lead to infinite loops.
    - When attaching a model with :ref:`keyframes<keyframe>`, its keyframes are added to the parent right away, but
      their vectors, and those of the keyframes of the parent, are assembled for the combined model only by the next

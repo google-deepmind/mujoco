@@ -530,6 +530,9 @@ class mjCModel : public mjCModel_, private mjSpec {
   template <class T>
   void CopyList(std::vector<T*>& dest, const std::vector<T*>& sources, const mjCModel& other);
 
+  // copy the assets of an attached model which the attached elements reference
+  void CopyReferencedAssets(const mjCModel& other);
+
   // copy plugins that are explicitly instantiated by the argument object to this model
   template <class T>
   void CopyExplicitPlugin(T* obj);
