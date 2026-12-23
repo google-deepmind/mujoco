@@ -553,7 +553,7 @@ class SpecsTest(absltest.TestCase):
     data1 = mujoco.MjData(model1)
     mujoco.mj_step(model1, data1)
     size1 = mujoco.mj_stateSize(model1, state_type)
-    state1 = np.empty(size1, np.float64)
+    state1 = np.empty(size1, mujoco.MJTNUM_DTYPE)
     mujoco.mj_getState(model1, data1, state1, state_type)
 
     # Load from string.
@@ -563,7 +563,7 @@ class SpecsTest(absltest.TestCase):
     data2 = mujoco.MjData(model2)
     mujoco.mj_step(model2, data2)
     size2 = mujoco.mj_stateSize(model2, state_type)
-    state2 = np.empty(size2, np.float64)
+    state2 = np.empty(size2, mujoco.MJTNUM_DTYPE)
     mujoco.mj_getState(model2, data2, state2, state_type)
 
     # Check that the state is the same.
@@ -1320,8 +1320,8 @@ class SpecsTest(absltest.TestCase):
         </visual>
       </mujoco>
     """)
-    self.assertEqual(spec.option.timestep, 0.001)
-    self.assertEqual(spec.stat.meansize, 0.05)
+    self.assertEqual(spec.option.timestep, mujoco.MJTNUM_DTYPE(0.001))
+    self.assertEqual(spec.stat.meansize, mujoco.MJTNUM_DTYPE(0.05))
     self.assertEqual(spec.visual.quality.shadowsize, 4096)
     self.assertEqual(spec.visual.headlight.active, 0)
     self.assertEqual(spec.visual.global_, getattr(spec.visual, 'global'))
@@ -1335,8 +1335,8 @@ class SpecsTest(absltest.TestCase):
 
     model = spec.compile()
 
-    self.assertEqual(model.opt.timestep, 0.002)
-    self.assertEqual(model.stat.meansize, 0.06)
+    self.assertEqual(model.opt.timestep, mujoco.MJTNUM_DTYPE(0.002))
+    self.assertEqual(model.stat.meansize, mujoco.MJTNUM_DTYPE(0.06))
     self.assertEqual(model.vis.quality.shadowsize, 8192)
     self.assertEqual(model.vis.headlight.active, 1)
     np.testing.assert_array_equal(model.vis.rgba.camera, [1, 1, 1, 1])
@@ -2436,7 +2436,11 @@ class SpecsTest(absltest.TestCase):
     self.assertGreater(length, 2.5 * 2 * np.pi * 0.04)
     data.qpos[0] = 1
     mujoco.mj_forward(model, data)
-    self.assertAlmostEqual(data.ten_length[0], length + 0.04)
+    np.testing.assert_allclose(
+        data.ten_length[0],
+        length + 0.04,
+        rtol=2 * np.finfo(mujoco.MJTNUM_DTYPE).eps,
+    )
 
     xml = spec.to_xml()
     self.assertIn('<geom geom="drum" turns="3"/>', xml)
@@ -3122,13 +3126,13 @@ class SpecsTest(absltest.TestCase):
     frame.attach_body(child_body, prefix='child_')
 
     # merged values are applied immediately at attach time
-    self.assertEqual(parent.option.timestep, 0.001)
+    self.assertEqual(parent.option.timestep, mujoco.MJTNUM_DTYPE(0.001))
     self.assertEqual(parent.option.iterations, 200)
 
     # compile succeeds with the merged values
     model = parent.compile()
     self.assertIsNotNone(model)
-    self.assertEqual(model.opt.timestep, 0.001)
+    self.assertEqual(model.opt.timestep, mujoco.MJTNUM_DTYPE(0.001))
     self.assertEqual(model.opt.iterations, 200)
 
   def test_attach_conflict_error_procedural(self):
@@ -3151,7 +3155,7 @@ class SpecsTest(absltest.TestCase):
       frame.attach_body(child_body, prefix='child_')
 
     # parent spec should be unchanged (two-pass guarantee)
-    self.assertEqual(parent.option.timestep, 0.005)
+    self.assertEqual(parent.option.timestep, mujoco.MJTNUM_DTYPE(0.005))
     self.assertEqual(parent.option.integrator, mujoco.mjtIntegrator.mjINT_RK4)
 
   def test_attach_conflict_merge_xml(self):
@@ -3189,7 +3193,7 @@ class SpecsTest(absltest.TestCase):
     )
     model = spec.compile()
     self.assertIsNotNone(model)
-    self.assertEqual(model.opt.timestep, 0.001)  # min
+    self.assertEqual(model.opt.timestep, mujoco.MJTNUM_DTYPE(0.001))  # min
     self.assertEqual(model.opt.iterations, 150)  # max
 
   def test_attach_conflict_error_xml(self):
