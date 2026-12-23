@@ -979,7 +979,8 @@ std::string FilePath::StrLower() const {
 }
 
 // read file into memory buffer
-std::vector<uint8_t> FileToMemory(const char* filename) {
+std::vector<uint8_t> FileToMemory(const char* filename, bool* success) {
+  if (success) { *success = false; }
   FILE* fp = mju_fopen(filename, "rb");
   if (!fp) { return {}; }
   Cleanup cleanup;
@@ -1025,6 +1026,7 @@ std::vector<uint8_t> FileToMemory(const char* filename) {
     }
   }
 
+  if (success) { *success = true; }
   return buffer;
 }
 
