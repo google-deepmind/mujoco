@@ -360,6 +360,9 @@ def least_squares(
 
       # New candidate (D * dx is the x-space step).
       xnew = x + D * dx
+      # Converting the bounded step back to x can round past a bound.
+      if bounds is not None:
+        np.clip(xnew, bounds[0], bounds[1], out=xnew)
       t_start = time.time()
       rnew = residual(xnew)
       t_res += time.time() - t_start
