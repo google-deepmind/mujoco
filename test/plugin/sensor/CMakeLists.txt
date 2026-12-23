@@ -18,3 +18,4 @@ mujoco_test(
   ENVIRONMENT
   "MUJOCO_PLUGIN_DIR=$<TARGET_FILE_DIR:sensor>"
 )
+add_dependencies(sensor_test sensor)
