@@ -42,7 +42,9 @@ function(get_mujoco_extra_link_options OUTPUT_VAR)
         set(EXTRA_LINK_OPTIONS ${EXTRA_LINK_OPTIONS} -Wl,--stack,16777216)
       endif()
     else()
-      if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+      # AppleClang LTO bitcode can use stack probes unsupported by upstream
+      # LLD, even when linking a trivial C program succeeds.
+      if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
         set(CMAKE_REQUIRED_FLAGS "-fuse-ld=lld")
         check_c_source_compiles("int main() {}" SUPPORTS_LLD)
       else()
