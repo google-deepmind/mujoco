@@ -28,7 +28,6 @@
 #include <vector>
 
 #include <Eigen/Core>
-#include <Eigen/Eigen>
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "render/filament/support/model_decorations.h"
@@ -37,7 +36,6 @@
 #include "render/filament/support/model_renderables.h"
 #include "structs.h"
 #include <pybind11/eigen.h>
-#include <pybind11/eigen/matrix.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 

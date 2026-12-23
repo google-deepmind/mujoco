@@ -611,8 +611,8 @@ if(MUJOCO_PYTHON_BUILD_CORE)
 
   mujoco_pybind11_module(_rollout rollout.cc threadpool.cc)
 
-  target_link_libraries(_batch PRIVATE functions_header mujoco raw)
-  target_link_libraries(_rollout PRIVATE functions_header mujoco raw)
+  target_link_libraries(_batch PRIVATE errors_header mujoco raw structs_header)
+  target_link_libraries(_rollout PRIVATE errors_header mujoco raw structs_header)
 
   mujoco_pybind11_module(_structs serialization.h structs.cc)
   target_link_libraries(

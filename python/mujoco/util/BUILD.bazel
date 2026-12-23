@@ -61,10 +61,8 @@ cc_library(
     conlyopts = ["-std=c11"],
     cxxopts = ["-std=c++20"],
     deps = [
-        ":array_traits",
         ":crossplatform",
         ":func_traits",
-        "@eigen",
     ],
 )
 
