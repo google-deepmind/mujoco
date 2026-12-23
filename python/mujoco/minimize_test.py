@@ -316,6 +316,23 @@ class MinimizeTest(absltest.TestCase):
         self.assertGreaterEqual(pts.min(), lo)
         self.assertLessEqual(pts.max(), hi)
 
+  def test_jacobian_fd_step_below_float_spacing(self) -> None:
+    eps = np.float64(1e-20)
+    x = np.array([[1.0], [-2.0]])
+    for bounds in (None, [x - 1.0, x.copy()], [x.copy(), x + 1.0]):
+      with self.subTest(bounds=bounds):
+        def residual(xx):
+          if bounds is not None:
+            self.assertTrue(np.all(xx >= bounds[0]))
+            self.assertTrue(np.all(xx <= bounds[1]))
+          return xx.copy()
+
+        jac, n_res = minimize.jacobian_fd(
+            residual, x, residual(x), eps, 0, bounds
+        )
+        np.testing.assert_array_equal(jac, np.eye(x.size))
+        self.assertEqual(n_res, x.size)
+
   def test_jacobian_fd_narrow_bounds(self) -> None:
     eps = np.float64(np.finfo(np.float64).eps ** 0.5)
     one_up = np.nextafter(1.0, np.inf)
