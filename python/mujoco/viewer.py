@@ -121,6 +121,14 @@ class Handle:
       return sim.viewport
     return None
 
+  def set_window_title(self, title: str):
+    """Queues a window title for the next render, ignoring closed viewers."""
+    if '\x00' in title:
+      raise ValueError('Window title cannot contain a null character.')
+    sim = self._get_sim()
+    if sim is not None:
+      sim.set_window_title(title)
+
   def set_figures(
       self, viewports_figures: Union[Tuple[mujoco.MjrRect, mujoco.MjvFigure],
                                    List[Tuple[mujoco.MjrRect, mujoco.MjvFigure]]]

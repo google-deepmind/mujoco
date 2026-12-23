@@ -77,6 +77,9 @@ class Simulate {
   // requesting the UI load a model
   void LoadMessageClear(void);
 
+  // Queue a window title for the render thread.
+  void SetWindowTitle(std::string title);
+
   // functions below are used by the renderthread
   // load mjb or xml model that has been requested by load()
   void LoadOnRenderThread();
@@ -181,6 +184,8 @@ class Simulate {
     bool      ui_update_logging;
     bool      ui_remake_ctrl;
   } pending_ = {};
+
+  std::optional<std::string> pending_window_title_;
 
   SimulateMutex               mtx;
   std::condition_variable_any cond_loadrequest;
