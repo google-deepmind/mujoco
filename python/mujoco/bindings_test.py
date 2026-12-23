@@ -22,6 +22,8 @@ import os
 import pickle
 import struct
 import sys
+import tempfile
+from unittest import mock
 import weakref
 
 from absl import flags
@@ -2649,6 +2651,29 @@ Euler integrator, semi-implicit in velocity.
     model = mujoco.MjModel.from_xml_string(TEST_XML_PLUGIN)
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
+
+  def test_package_uri_plugin(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      pkg = os.path.join(tmp, 'test_pkg')
+      os.makedirs(pkg)
+      with open(os.path.join(pkg, 'package.xml'), 'w') as f:
+        f.write('<package/>')
+      with open(os.path.join(pkg, 'tet.obj'), 'w') as f:
+        f.write(
+            'v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n'
+            'f 1 2 3\nf 1 4 2\nf 1 3 4\nf 2 4 3\n'
+        )
+      with mock.patch.dict(
+          os.environ,
+          {'ROS_PACKAGE_PATH': tmp, 'AMENT_PREFIX_PATH': ''},
+      ):
+        model = mujoco.MjModel.from_xml_string(
+            '<mujoco><asset>'
+            '<mesh name="t" file="package://test_pkg/tet.obj"/>'
+            '</asset><worldbody><geom type="mesh" mesh="t"/></worldbody>'
+            '</mujoco>'
+        )
+      self.assertEqual(model.nmeshvert, 4)
 
   def test_copy_mjdata_with_plugin(self):
     model = mujoco.MjModel.from_xml_string(TEST_XML_PLUGIN)

@@ -282,7 +282,7 @@ configure_mujoco() {
 
 build_mujoco_core() {
     echo "Building MuJoCo core and plugins..."
-    cmake --build . --config=Release --target mujoco actuator sensor sdf_plugin ${CMAKE_BUILD_ARGS}
+    cmake --build . --config=Release --target mujoco actuator package_uri sdf_plugin sensor ${CMAKE_BUILD_ARGS}
 }
 
 
@@ -309,28 +309,7 @@ test_mujoco() {
 
 install_mujoco() {
     echo "Installing MuJoCo..."
-    cmake --install .
-}
-
-
-copy_plugins_posix() {
-    echo "Copying plugins..."
-    mkdir -p ${TMPDIR}/mujoco_install/mujoco_plugin &&
-    find lib -maxdepth 2 -name "libactuator.*" -exec cp {} ${TMPDIR}/mujoco_install/mujoco_plugin \; &&
-    find lib -maxdepth 2 -name "libsensor.*" -exec cp {} ${TMPDIR}/mujoco_install/mujoco_plugin \; &&
-    find lib -maxdepth 2 -name "libsdf_plugin.*" -exec cp {} ${TMPDIR}/mujoco_install/mujoco_plugin \;
-}
-
-
-copy_plugins_window() {
-    echo "Copying plugins..."
-    mkdir -p ${TMPDIR}/mujoco_install/mujoco_plugin &&
-    local dll_dir="bin"
-    if [[ -d "bin/Release" ]]; then
-        dll_dir="bin/Release"
-    fi
-    cp ${dll_dir}/actuator.dll ${TMPDIR}/mujoco_install/mujoco_plugin &&
-    cp ${dll_dir}/sensor.dll ${TMPDIR}/mujoco_install/mujoco_plugin
+    cmake --install . --config Release
 }
 
 
@@ -491,7 +470,7 @@ build_python_bindings() {
         sdists+=(mujoco_usd-*.tar.gz)
     fi
     MUJOCO_PATH="${TMPDIR}/mujoco_install" \
-    MUJOCO_PLUGIN_PATH="${TMPDIR}/mujoco_install/mujoco_plugin" \
+    MUJOCO_PLUGIN_PATH="${TMPDIR}/mujoco_install/bin/mujoco_plugin" \
     MUJOCO_CMAKE_ARGS="--no-warn-unused-cli -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF -DFETCHCONTENT_BASE_DIR=${py_deps_dir}/_deps ${CCACHE_ARGS} ${CMAKE_ARGS} ${ext_deps_args[*]}" \
     pip wheel -v --no-deps --no-build-isolation "${sdists[@]}"
     _populate_ext_deps_cache "${py_deps_dir}"
@@ -529,18 +508,31 @@ install_python_bindings() {
 }
 
 
-# Verify bundled plugin RPATHs and isolated loading in the currently active
+# Verify bundled plugins, RPATHs, and isolated loading in the currently active
 # Python environment (assumes the target venv is already on PATH).
 verify_wheel_plugins() {
     (
         set -euo pipefail
         os="$(uname -s)"
+        plugins_dir="$(python -c 'import mujoco; print(mujoco.PLUGINS_DIR)' | tr -d '\r')"
+        if command -v cygpath >/dev/null 2>&1; then
+            plugins_dir="$(cygpath -u "${plugins_dir}")"
+        fi
+        case "${os}" in
+            Darwin) plugin_prefix="lib"; ext="dylib" ;;
+            CYGWIN*|MINGW*|MSYS*) plugin_prefix=""; ext="dll" ;;
+            *) plugin_prefix="lib"; ext="so" ;;
+        esac
+        for plugin_name in actuator package_uri sdf_plugin sensor; do
+            if [[ ! -f "${plugins_dir}/${plugin_prefix}${plugin_name}.${ext}" ]]; then
+                echo "ERROR: Missing bundled plugin: ${plugins_dir}/${plugin_prefix}${plugin_name}.${ext}" >&2
+                exit 1
+            fi
+        done
+
         if [[ "${os}" != "Linux" && "${os}" != "Darwin" ]]; then
             exit 0
         fi
-
-        plugins_dir="$(python -c 'import mujoco; print(mujoco.PLUGINS_DIR)')"
-        [[ "${os}" == "Linux" ]] && ext="so" || ext="dylib"
         found=0
 
         shopt -s nullglob
@@ -834,7 +826,7 @@ _build_python_wheel() {
     local ext_deps_args=()
     _setup_ext_deps_args
     MUJOCO_PATH="${prefix}" \
-    MUJOCO_PLUGIN_PATH="${prefix}/mujoco_plugin" \
+    MUJOCO_PLUGIN_PATH="${prefix}/bin/mujoco_plugin" \
     MUJOCO_CMAKE_ARGS="--no-warn-unused-cli -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF -DFETCHCONTENT_BASE_DIR=${py_deps_dir}/_deps ${CCACHE_ARGS} ${CMAKE_ARGS} ${ext_deps_args[*]}" \
     pip wheel -v --no-deps -w python/dist "${sdists[@]}"
     _populate_ext_deps_cache "${py_deps_dir}"
@@ -935,7 +927,7 @@ build_studio_platform_libs() {
     _configure_studio_host
     echo "Building the Studio platform libraries, assets and engine plugins..."
     cmake --build build_host -j"${NJOBS}" \
-        --target mujoco_filament mujoco_studio_platform mujoco_studio_assets matc resgen cmgen actuator sensor sdf_plugin
+        --target mujoco_filament mujoco_studio_platform mujoco_studio_assets matc resgen cmgen actuator package_uri sdf_plugin sensor
 }
 
 
@@ -950,7 +942,7 @@ build_studio_cpp_viewer() {
     fi
     echo "Building the C++ Studio viewer app (mujoco_studio) in ${host_dir}..."
     cmake --build "${host_dir}" -j"${NJOBS}" \
-        --target mujoco_studio actuator sensor sdf_plugin
+        --target mujoco_studio actuator package_uri sdf_plugin sensor
 }
 
 
@@ -958,7 +950,7 @@ build_studio_cpp_viewer() {
 # extensions compile against from the host build into ${TMPDIR:-build}/mujoco_install/.
 install_studio_platform() {
     echo "Gathering the headers + libraries the Studio Python modules compile against..."
-    local build_dir install_dir prefix deps plugin_ext plugin_dir
+    local build_dir install_dir prefix deps
     build_dir="$(_resolve_studio_host_dir)"
     install_dir="${TMPDIR:-build}/mujoco_install"
     # Recreate the prefix every time. cmake --install and the copies below only
@@ -969,12 +961,6 @@ install_studio_platform() {
     rm -rf "${install_dir}"
     mkdir -p "${install_dir}"
     prefix="$(cd "${install_dir}" && pwd)"
-    # Per-OS engine-plugin layout.
-    case "$(uname -s)" in
-        Darwin) plugin_ext="dylib"; plugin_dir="${build_dir}/lib" ;;
-        MINGW*|MSYS*|CYGWIN*) plugin_ext="dll"; plugin_dir="${build_dir}/bin" ;;
-        *) plugin_ext="so"; plugin_dir="${build_dir}/lib" ;;
-    esac
 
     # Portable copy helpers. They preserve timestamps (cp -p): the Python
     # extensions depend on these headers, so a copy that looked new would make
@@ -991,34 +977,28 @@ install_studio_platform() {
         mkdir -p "$2" && cp -rp "${s}/." "$2/"
     }
 
-    # 1. Standard install: libmujoco (runtime), headers + archives (dev), the
-    #    export and models (Unspecified). Not the studio component: it holds
-    #    the app, which the Python builds do not need and may not have built.
+    # 1. Standard install: libmujoco and engine plugins (runtime), headers +
+    #    archives (dev), the export and models (Unspecified). Not the studio
+    #    component: it holds the app, which the Python builds do not need and
+    #    may not have built.
     local component
     for component in runtime dev Unspecified; do
         cmake --install "${build_dir}" --config Release --prefix "${prefix}" --component "${component}"
     done
 
-    # 2. Engine plugins (setup.py packages them from MUJOCO_PLUGIN_PATH).
-    mkdir -p "${prefix}/mujoco_plugin"
-    for plugin in actuator sensor sdf_plugin; do
-        find "${plugin_dir}" -name "*${plugin}.${plugin_ext}" \
-            -exec cp {} "${prefix}/mujoco_plugin/" \; 2>/dev/null || true
-    done
-
-    # 3. Static archives: mujoco_platform + every dependency archive; the Python
+    # 2. Static archives: mujoco_platform + every dependency archive; the Python
     #    build looks each one up by name with find_library().
     mkdir -p "${prefix}/lib"
     find "${build_dir}" -path "${prefix}" -prune -o \
         \( -name "*.a" -o -name "*.lib" \) ! -name "mujoco.lib" ! -name "mujoco_filament.lib" \
         -exec cp -p {} "${prefix}/lib/" \;
 
-    # 4. Source-tree headers for studio / platform / filament-compat / render.
+    # 3. Source-tree headers for studio / platform / filament-compat / render.
     _copy_headers studio "${prefix}/include/mujoco/studio"
     _copy_headers src/experimental "${prefix}/include/mujoco/experimental"
     _copy_headers src/render "${prefix}/include/mujoco/render"
 
-    # 5. Third-party headers.
+    # 4. Third-party headers.
     deps="${build_dir}/_deps"
     # Dear ImGui.
     cp -p "${deps}/dear_imgui-src/"im*.h "${prefix}/include/"
@@ -1042,7 +1022,7 @@ install_studio_platform() {
     _copy_tree "${deps}/filament-src/filament/include" "${prefix}/include"
     _copy_tree "${deps}/filament-src/filament/backend/include" "${prefix}/include"
 
-    # 6. Studio runtime assets (fonts + Filament materials), staged by the
+    # 5. Studio runtime assets (fonts + Filament materials), staged by the
     #    mujoco_studio_assets target.
     if [[ ! -d "${build_dir}/bin/assets" ]]; then
         echo "ERROR: ${build_dir}/bin/assets is missing; build the mujoco_studio_assets target first" >&2
@@ -1133,15 +1113,7 @@ build_engine() {
         "${ext_deps_args[@]}"
     _populate_ext_deps_cache build
     cmake --build build -j"${NJOBS}"
-    cmake --install build --prefix "${prefix}"
-
-    mkdir -p "${prefix}/mujoco_plugin"
-    local plugin
-    for plugin in actuator sensor sdf_plugin; do
-        find build/lib build/bin -maxdepth 2 \
-            \( -name "lib${plugin}.so" -o -name "lib${plugin}.dylib" -o -name "${plugin}.dll" \) \
-            -exec cp {} "${prefix}/mujoco_plugin/" \; 2>/dev/null || true
-    done
+    cmake --install build --config Release --prefix "${prefix}"
 
     _install_python_wheel "${prefix}"
 }

@@ -215,6 +215,10 @@ General
 ^^^^^^^
 - Enabled Clang IR profile-guided optimization (PGO) for pre-built Windows releases (~6% faster simulation, ~8%
   smaller ``mujoco.dll``).
+- ``cmake --install`` now installs bundled shared plugins (``actuator``, ``package_uri``, ``sdf_plugin``, ``sensor``,
+  and ``usd_decoder_plugin`` when ``MUJOCO_WITH_USD`` is enabled) to ``MUJOCO_INSTALL_PLUGIN_DIR`` (defaulting to
+  ``bin/mujoco_plugin``) with relative ``INSTALL_RPATH`` entries, and ``package_uri`` is now included in pre-built
+  release archives, Python wheels, and Bazel builds.
 
 Bug fixes
 ^^^^^^^^^

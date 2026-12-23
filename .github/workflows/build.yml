@@ -219,20 +219,6 @@ jobs:
       working-directory: build
       run: bash ../.github/workflows/build_steps.sh install_mujoco
 
-    - name: Copy plugins (POSIX)
-      if: ${{ runner.os != 'Windows' }}
-      working-directory: build
-      env:
-        TMPDIR: ${{ matrix.tmpdir }}
-      run: bash ../.github/workflows/build_steps.sh copy_plugins_posix
-
-    - name: Copy plugins (Windows)
-      if: ${{ runner.os == 'Windows' }}
-      working-directory: build
-      env:
-        TMPDIR: ${{ matrix.tmpdir }}
-      run: bash ../.github/workflows/build_steps.sh copy_plugins_window
-
     - name: Install MuJoCo Studio platform
       if: ${{ contains(matrix.cmake_args, 'MUJOCO_BUILD_STUDIO:BOOL=ON') }}
       shell: bash
@@ -473,10 +459,6 @@ jobs:
     - name: Install MuJoCo
       working-directory: build
       run: bash ../.github/workflows/build_steps.sh install_mujoco
-
-    - name: Copy plugins
-      working-directory: build
-      run: bash ../.github/workflows/build_steps.sh copy_plugins_posix
 
     - name: Make Python sdist
       working-directory: python

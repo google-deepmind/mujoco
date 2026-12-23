@@ -80,6 +80,57 @@ option(MUJOCO_ENABLE_AVX_INTRINSICS "Make use of hand-written AVX intrinsics, if
 option(MUJOCO_ENABLE_RPATH "Enable RPath support when installing Mujoco." ON)
 mark_as_advanced(MUJOCO_ENABLE_RPATH)
 
+set(MUJOCO_INSTALL_PLUGIN_DIR
+    "${CMAKE_INSTALL_BINDIR}/mujoco_plugin"
+    CACHE STRING "Installation directory for MuJoCo plugins."
+)
+mark_as_advanced(MUJOCO_INSTALL_PLUGIN_DIR)
+
+# Compute the relative INSTALL_RPATH entry so installed plugins locate libmujoco
+# in the CMake install layout.
+function(mujoco_get_plugin_install_rpath OUTPUT_VAR)
+  if(WIN32 OR EMSCRIPTEN)
+    set(${OUTPUT_VAR}
+        ""
+        PARENT_SCOPE
+    )
+    return()
+  endif()
+  if(APPLE)
+    set(_origin "@loader_path")
+  else()
+    set(_origin "\$ORIGIN")
+  endif()
+  if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+    set(_rpath "${CMAKE_INSTALL_LIBDIR}")
+  elseif(IS_ABSOLUTE "${MUJOCO_INSTALL_PLUGIN_DIR}")
+    set(_rpath "${CMAKE_INSTALL_FULL_LIBDIR}")
+  else()
+    file(
+      RELATIVE_PATH
+      _rel_libdir
+      "/${MUJOCO_INSTALL_PLUGIN_DIR}"
+      "/${CMAKE_INSTALL_LIBDIR}"
+    )
+    string(
+      REGEX
+      REPLACE "/$"
+              ""
+              _rel_libdir
+              "${_rel_libdir}"
+    )
+    if(_rel_libdir STREQUAL "")
+      set(_rpath "${_origin}")
+    else()
+      set(_rpath "${_origin}/${_rel_libdir}")
+    endif()
+  endif()
+  set(${OUTPUT_VAR}
+      "${_rpath}"
+      PARENT_SCOPE
+  )
+endfunction()
+
 if(MUJOCO_ENABLE_AVX)
   include(CheckAvxSupport)
   get_avx_compile_options(AVX_COMPILE_OPTIONS)
