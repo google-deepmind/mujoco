@@ -907,7 +907,7 @@
     X( body_parentid,        mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( body_rootid,          0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( body_weldid,          mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
-    X( body_mocapid,         0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( body_mocapid,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( body_jntnum,          0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( body_jntadr,          0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( body_dofnum,          mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
@@ -1065,11 +1065,13 @@
     X( ten_J_rownnz,         mjSC_OUT,   mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( ten_J_rowadr,         mjSC_OUT,   mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( ten_J_colind,         mjSC_OUT,   mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( tendon_limited,       mjSC_IN,    0,          0,          0          ) \
     X( tendon_stiffness,     mjSC_IN,    0,          0,          0          ) \
     X( tendon_stiffnesspoly, mjSC_IN,    0,          0,          0          ) \
     X( tendon_damping,       mjSC_IN,    0,          0,          0          ) \
     X( tendon_dampingpoly,   mjSC_IN,    0,          0,          0          ) \
     X( tendon_armature,      0,          0,          mjSC_IN,    0          ) \
+    X( tendon_frictionloss,  mjSC_IN,    0,          0,          0          ) \
     X( tendon_length0,       0,          mjSC_OUT,   0,          0          ) \
     X( tendon_invweight0,    0,          0,          mjSC_OUT,   0          ) \
     X( wrap_type,            mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
