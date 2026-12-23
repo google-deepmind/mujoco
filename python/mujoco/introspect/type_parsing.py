@@ -37,7 +37,7 @@ def _parse_qualifiers(
     if part in qualifiers:
       counter[part] += 1
       if counter[part] > 1:
-        raise ValueError('duplicate qualifier: {part!r}')
+        raise ValueError(f'duplicate qualifier: {part!r}')
     else:
       non_qualifiers.append(part)
   is_qualifier = dict()
@@ -75,7 +75,7 @@ def _parse_maybe_pointer(
     leftover, is_qualifier = _parse_qualifiers(
         type_name[p + 1:].strip(), ('const', 'volatile', 'restrict'))
     if leftover:
-      raise ValueError('invalid qualifier for pointer: {leftover!r}')
+      raise ValueError(f'invalid qualifier for pointer: {leftover!r}')
 
     inner_type_str = type_name[:p].strip()
     if inner_type_str:
