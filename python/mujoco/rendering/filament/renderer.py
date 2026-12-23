@@ -211,8 +211,20 @@ class Renderer:
     return read.target
 
   def set_window_size(self, width: int, height: int) -> None:
-    """Sets the pixel size of the window used by views with target=None."""
-    self._window_size = (int(width), int(height))
+    """Sets the pixel size of the window used by views with target=None.
+
+    Args:
+      width: The width of the window in pixels, must be positive.
+      height: The height of the window in pixels, must be positive.
+
+    Raises:
+      ValueError: If width or height is not positive.
+    """
+    width = int(width)
+    height = int(height)
+    if width <= 0 or height <= 0:
+      raise ValueError(f"Window size must be positive, got {width}x{height}.")
+    self._window_size = (width, height)
 
   def close(self) -> None:
     """Releases the render targets, scenes and context."""
@@ -227,6 +239,10 @@ class Renderer:
     for view in views:
       if view.target is None:
         # None renders to the window; the viewport is in window pixels.
+        if self._window_size[0] <= 0 or self._window_size[1] <= 0:
+          raise ValueError(
+              "Cannot render to the window before calling set_window_size."
+          )
         target = None
         size = self._window_size
       else:
