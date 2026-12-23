@@ -73,6 +73,7 @@ prepare_linux() {
         libxrandr-dev \
         libxi-dev \
         ninja-build \
+        patchelf \
         "${extra_pkgs[@]}"
 }
 
@@ -528,6 +529,62 @@ install_python_bindings() {
 }
 
 
+# Verify bundled plugin RPATHs and isolated loading in the currently active
+# Python environment (assumes the target venv is already on PATH).
+verify_wheel_plugins() {
+    (
+        set -euo pipefail
+        os="$(uname -s)"
+        if [[ "${os}" != "Linux" && "${os}" != "Darwin" ]]; then
+            exit 0
+        fi
+
+        plugins_dir="$(python -c 'import mujoco; print(mujoco.PLUGINS_DIR)')"
+        [[ "${os}" == "Linux" ]] && ext="so" || ext="dylib"
+        found=0
+
+        shopt -s nullglob
+        for plugin in "${plugins_dir}"/lib*."${ext}"; do
+            found=1
+            if [[ "${os}" == "Linux" ]]; then
+                readelf_out="$(readelf -Wd "${plugin}")"
+                rpath_val="$(printf '%s\n' "${readelf_out}" | sed -n 's/.*(\(RUNPATH\|RPATH\)).*\[\(.*\)\]/\2/p' | paste -s -d ':' -)"
+                if [[ "${rpath_val}" != '$ORIGIN/..' ]]; then
+                    echo "ERROR: ${plugin}: unexpected RPATH/RUNPATH '${rpath_val}'" >&2
+                    exit 1
+                fi
+            else
+                otool_l_out="$(otool -l "${plugin}")"
+                rpaths="$(printf '%s\n' "${otool_l_out}" | awk '/cmd LC_RPATH/{f=1; next} /cmd /{f=0} f && /path /{sub(/.*path /, ""); sub(/ \(offset .*/, ""); print; f=0}' | paste -s -d ':' -)"
+                if [[ "${rpaths}" != '@loader_path/..' ]]; then
+                    echo "ERROR: ${plugin}: unexpected LC_RPATH '${rpaths}'" >&2
+                    exit 1
+                fi
+                otool_deps="$(otool -L "${plugin}")"
+                mj_deps="$(printf '%s\n' "${otool_deps}" | tail -n +3 | sed -n 's/^[[:space:]]*\(.*\) (compatibility version.*/\1/p' | grep -E '(^|/)libmujoco[^/]*$' || true)"
+                if [[ -z "${mj_deps}" ]]; then
+                    echo "ERROR: ${plugin}: no libmujoco dependency found" >&2
+                    exit 1
+                fi
+                while IFS= read -r dep; do
+                    if [[ ! "${dep}" =~ ^@rpath/libmujoco\.[^/]+\.dylib$ ]]; then
+                        echo "ERROR: ${plugin}: unexpected libmujoco dep '${dep}'" >&2
+                        exit 1
+                    fi
+                done <<< "${mj_deps}"
+            fi
+            env -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
+                python -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "${plugin}"
+        done
+
+        if (( ! found )); then
+            echo "ERROR: No bundled plugins found in ${plugins_dir}" >&2
+            exit 1
+        fi
+    )
+}
+
+
 smoke_test_python_bindings() {
     echo "Smoke testing Python bindings..."
     source ${TMPDIR}/venv/bin/activate
@@ -552,6 +609,7 @@ smoke_test_python_bindings() {
         python -c "import mujoco.studio.window, mujoco.studio.ux, mujoco.studio.sim, mujoco.studio.native_viewer, mujoco.studio.web.headless_ui, mujoco.studio.web.state_payload"
         python -c "import mujoco._render_filament, mujoco.mjrf, mujoco.rendering.filament"
     fi
+    verify_wheel_plugins
 }
 
 
