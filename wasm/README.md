@@ -312,9 +312,9 @@ the JavaScript side. We provide helper classes for this: `mujoco.Uint8Buffer`,
 
 Here's how to use them:
 
-1.  Create a buffer: Instantiate the appropriate buffer class with an initial array of the correct size (e.g., an array of zeros).
+1.  Create a buffer: Instantiate the appropriate buffer class with the number of elements (e.g., `new mujoco.DoubleBuffer(3)`), or copy an existing array with the static `FromArray` method.
 2.  Call the function: Pass the buffer instance to the function as the out parameter.
-3.  Access the result: Use the `.getView()` method on the buffer to get a `TypedArray` view of the data written by the C++ function.
+3.  Access the result: Use the `.GetView()` method on the buffer to get a `TypedArray` view of the data written by the C++ function.
 4.  Free the memory: When you are done with the buffer, you must call the `.delete()` method to free the underlying memory and prevent memory leaks.
 
 Example: Rotating a vector
@@ -324,7 +324,7 @@ stores the result in the `res` out parameter.
 
 ```typescript
 // Create a buffer to hold the 3D vector result.
-const res = new mujoco.DoubleBuffer([0, 0, 0]);
+const res = new mujoco.DoubleBuffer(3);
 
 const vec = [1, 0, 0];
 const quat = [0.707, 0, 0, 0.707]; // 90-degree rotation around z-axis
@@ -334,7 +334,7 @@ try {
   mujoco.mju_rotVecQuat(res, vec, quat);
 
   // Get the result as a Float64Array.
-  const resultView = res.getView();
+  const resultView = res.GetView();
   console.log(resultView); // Expected: approximately [0, 1, 0]
 
 } finally {
