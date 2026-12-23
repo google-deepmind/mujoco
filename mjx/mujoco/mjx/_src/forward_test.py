@@ -504,6 +504,59 @@ class ForwardTest(parameterized.TestCase):
           dx_out.sensordata, d_d.sensordata, atol=1e-3, rtol=1e-3
       )
 
+  @parameterized.parameters(
+      ('joint', 'actuator'),
+      ('joint', 'joint'),
+      ('jointinparent', 'joint'),
+      ('tendon', 'tendon'),
+  )
+  def test_implicitfast_clamped_force(self, trn, limit):
+    """Actuators with a clamped force add no implicit damping."""
+    actuator = 'forcerange="-20 20"' if limit == 'actuator' else ''
+    joint = 'actuatorfrcrange="-20 20"' if limit == 'joint' else ''
+    tendon = 'actuatorfrcrange="-20 20"' if limit == 'tendon' else ''
+    m = mujoco.MjModel.from_xml_string(f"""
+      <mujoco>
+        <option integrator="implicitfast"/>
+        <worldbody>
+          <body>
+            <joint name="0" type="slide" axis="1 0 0" {joint}/>
+            <geom size=".1" mass="1"/>
+          </body>
+          <body pos="0 1 0">
+            <joint name="1" type="slide" axis="1 0 0" {joint}/>
+            <geom size=".1" mass="1"/>
+          </body>
+          <body pos="0 2 0">
+            <joint name="2" type="slide" axis="1 0 0" {joint}/>
+            <geom size=".1" mass="1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <fixed name="0" {tendon}><joint joint="0" coef="1"/></fixed>
+          <fixed name="1" {tendon}><joint joint="1" coef="1"/></fixed>
+          <fixed name="2" {tendon}><joint joint="2" coef="1"/></fixed>
+        </tendon>
+        <actuator>
+          <position {trn}="0" kp="1000" kv="100" {actuator}/>
+          <position {trn}="1" kp="1000" kv="100" {actuator}/>
+          <position {trn}="2" kp="1000" kv="100" {actuator}/>
+          <position {trn}="0" kp="300" kv="30" {actuator}/>
+          <position {trn}="1" kp="300" kv="30" {actuator}/>
+          <position {trn}="2" kp="300" kv="30" {actuator}/>
+        </actuator>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    # clamped at the upper limit, clamped at the lower limit, not clamped
+    d.ctrl[:] = [1, -1, 0.01, 1, -1, 0.01]
+
+    dx = jax.jit(mjx.step)(mjx.put_model(m), mjx.put_data(m, d))
+    mujoco.mj_step(m, d)
+
+    _assert_attr_eq(d, dx, 'qfrc_actuator')
+    _assert_attr_eq(d, dx, 'qvel')
+
   def test_implicitfast_cross_branch_tendon_dense_vs_c(self):
     """Documents intentional MJX-vs-C diff on cross-branch damping."""
     xml = """
