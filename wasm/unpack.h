@@ -137,6 +137,32 @@ class UnpackedParam {
     return p.isUndefined() || p.isNull();
   }
 
+  // Returns true if the TypedArray is a view of the WASM heap with elements of
+  // type T (e.g. MjData.qpos or WasmBuffer.GetView()). Only then is its
+  // byteOffset a heap address.
+  static bool IsHeapView(const emscripten::val& p) {
+    thread_local const emscripten::val tag =
+        emscripten::val::global("Symbol")["toStringTag"];
+    thread_local const emscripten::val type = emscripten::val(
+        emscripten::typed_memory_view(0, static_cast<T*>(nullptr)))[tag];
+    if (!p[tag].strictlyEquals(type)) {
+      return false;
+    }
+    // Only a view of this module's memory sees a change to this marker. A copy
+    // of it, another buffer, or a view detached by memory growth does not.
+    thread_local volatile uint32_t marker = 0;
+    const auto address = reinterpret_cast<uintptr_t>(&marker);
+    const emscripten::val buffer = p["buffer"];
+    if (buffer["byteLength"].as<double>() < address + sizeof(marker)) {
+      return false;
+    }
+    thread_local const emscripten::val uint32_array =
+        emscripten::val::global("Uint32Array");
+    const emscripten::val word = uint32_array.new_(buffer, address, 1);
+    marker = ~word[0].as<uint32_t>();
+    return word[0].as<uint32_t>() == marker;
+  }
+
  public:
   // Create from a nullable Javascript val. Call via UNPACK_NULLABLE_VALUE.
   static UnpackedParam<T> FromNullableValue(const emscripten::val& p,
@@ -190,6 +216,14 @@ class UnpackedParam {
     ErrorOnNullOrUndefined(p, func, "TypedArray or WasmBuffer");
 
     if (!p["byteOffset"].isUndefined()) {  // Javascript TypedArray
+      if (!IsHeapView(p)) {
+        auto param = UnpackedParam<T>(repr, func);
+        mju_error(
+            "[%s] Invalid argument. Expected a WasmBuffer or a TypedArray view "
+            "of MuJoCo's memory for %s.",
+            param.func().c_str(), param.repr());
+        return param;
+      }
       T* data = reinterpret_cast<T*>(p["byteOffset"].as<uintptr_t>());
       std::size_t count = p["length"].as<std::size_t>();
       return UnpackedParam<T>(data, count, repr, func);

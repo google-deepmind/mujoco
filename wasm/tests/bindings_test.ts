@@ -165,6 +165,78 @@ describe('MuJoCo WASM Bindings', () => {
     });
   });
 
+  describe('TypedArray out parameters', () => {
+    const vec = [1, 0, 0];
+    const quat = [Math.SQRT1_2, 0, 0, Math.SQRT1_2];  // 90 degrees about z
+    const notAView = /Invalid argument\. Expected a WasmBuffer or a TypedArray/;
+
+    it('should write into a view of WASM memory', () => {
+      const buf = new mujoco.DoubleBuffer(3);
+      try {
+        mujoco.mju_rotVecQuat(buf.GetView(), vec, quat);
+        expectArraysClose(buf.GetView(), new Float64Array([0, 1, 0]), 6);
+      } finally {
+        buf.delete();
+      }
+    });
+
+    it('should reject a TypedArray that is not a view of WASM memory', () => {
+      const res = new Float64Array([7, 7, 7]);
+      expect(() => mujoco.mju_rotVecQuat(res, vec, quat))
+          .toThrowError(notAView);
+      expectArraysEqual(res, new Float64Array([7, 7, 7]));
+    });
+
+    it('should reject a copy of WASM memory', () => {
+      const buf = new mujoco.DoubleBuffer(3);
+      try {
+        const view = buf.GetView();
+        const copy = new Float64Array(view.buffer.slice(0), view.byteOffset, 3);
+        expect(() => mujoco.mju_rotVecQuat(copy, vec, quat))
+            .toThrowError(notAView);
+        expectArraysEqual(buf.GetView(), new Float64Array([0, 0, 0]));
+      } finally {
+        buf.delete();
+      }
+    });
+
+    it('should reject a view of WASM memory with another element type', () => {
+      const buf = new mujoco.DoubleBuffer(3);
+      try {
+        const view = buf.GetView();
+        const floats = new Float32Array(view.buffer, view.byteOffset, 3);
+        expect(() => mujoco.mju_rotVecQuat(floats, vec, quat))
+            .toThrowError(notAView);
+        expectArraysEqual(buf.GetView(), new Float64Array([0, 0, 0]));
+      } finally {
+        buf.delete();
+      }
+    });
+
+    it('should handle a view taken before the memory grew', () => {
+      const buf = new mujoco.DoubleBuffer(3);
+      const oldView = buf.GetView();
+      const oldSize = oldView.buffer.byteLength;
+      const big = new mujoco.DoubleBuffer(oldSize / 8);  // Grows the memory.
+      try {
+        expect(buf.GetView().buffer.byteLength).toBeGreaterThan(oldSize);
+        if (typeof SharedArrayBuffer !== 'undefined' &&
+            oldView.buffer instanceof SharedArrayBuffer) {
+          // Views of shared memory stay valid when it grows.
+          mujoco.mju_rotVecQuat(oldView, vec, quat);
+          expectArraysClose(buf.GetView(), new Float64Array([0, 1, 0]), 6);
+        } else {
+          // Views of the previous ArrayBuffer are detached.
+          expect(() => mujoco.mju_rotVecQuat(oldView, vec, quat))
+              .toThrowError(notAView);
+        }
+      } finally {
+        big.delete();
+        buf.delete();
+      }
+    });
+  });
+
   describe('mj_addM', () => {
     let simpleModel: MjModel|null = null;
     let simpleData: MjData|null = null;
