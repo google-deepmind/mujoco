@@ -57,12 +57,20 @@ def deriv_smooth_vel(m: Model, d: Data) -> Optional[jax.Array]:
 
   # qDeriv += d qfrc_passive / d qvel
   if not m.opt.disableflags & DisableBit.DAMPER:
+    dof_damping = passive.poly_force_deriv(
+        m.dof_damping, m.dof_dampingpoly, d.qvel, True
+    )
     if qderiv is None:
-      qderiv = -jp.diag(m.dof_damping)
+      qderiv = -jp.diag(dof_damping)
     else:
-      qderiv -= jp.diag(m.dof_damping)
+      qderiv -= jp.diag(dof_damping)
     if m.ntendon:
-      tendon_damping = m.tendon_damping
+      tendon_damping = passive.poly_force_deriv(
+          m.tendon_damping,
+          m.tendon_dampingpoly,
+          d._impl.ten_velocity,
+          True,
+      )
       # cables: derivative of the pull-only tension
       if m._impl.tendon_iscable.any():
         _, dtdv, iscable = passive.cable(m, d)

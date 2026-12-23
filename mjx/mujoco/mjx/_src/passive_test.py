@@ -14,6 +14,8 @@
 # ==============================================================================
 """Tests passive forces."""
 
+import copy
+
 from absl.testing import absltest
 import jax
 import mujoco
@@ -83,6 +85,86 @@ class PassiveTest(absltest.TestCase):
     )
     dx = jax.jit(mjx.passive)(mx, mjx.put_data(m, d))
     np.testing.assert_allclose(dx.qfrc_passive, 0)
+
+  def test_polynomial_spring_damper(self):
+    """Polynomial joint and tendon stiffness and damping match MuJoCo C."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 0"/>
+        <worldbody>
+          <site name="w0" pos="0 0 1"/>
+          <body name="b0">
+            <joint name="hinge" axis="0 1 0" stiffness="1 2 3" damping=".5 1 2"
+                   springref="10"/>
+            <geom type="capsule" fromto="0 0 0 .3 0 0" size=".03"/>
+            <body pos=".3 0 0">
+              <joint name="slide" type="slide" axis="1 0 0" stiffness="0 5 4"
+                     damping="0 0 3"/>
+              <geom size=".05"/>
+              <site name="s0"/>
+            </body>
+          </body>
+          <body pos="1 0 0">
+            <joint type="ball" stiffness="1 .5 2" damping=".2 .3 .4"/>
+            <geom type="capsule" fromto="0 0 0 0 0 -.3" size=".03"/>
+          </body>
+          <body pos="2 0 0">
+            <joint type="free" stiffness="1 2 1"/>
+            <geom type="box" size=".1 .05 .02"/>
+            <site name="s1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <fixed stiffness="1 2 3" damping=".5 1 2" springlength="-.1 .1">
+            <joint joint="hinge" coef="1"/>
+            <joint joint="slide" coef="1"/>
+          </fixed>
+          <spatial stiffness="2 3 1" damping="0 1 1" springlength=".8">
+            <site site="w0"/>
+            <site site="s0"/>
+          </spatial>
+          <spatial stiffness="20 10 5" damping="1 2 3" springlength="0 1.5">
+            <site site="w0"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    self.assertTrue(m.jnt_stiffnesspoly.any())
+    self.assertTrue(m.dof_dampingpoly.any())
+    self.assertTrue(m.tendon_stiffnesspoly.any())
+    self.assertTrue(m.tendon_dampingpoly.any())
+
+    d = mujoco.MjData(m)
+    rng = np.random.default_rng(0)
+    d.qpos = m.qpos0 + 0.3 * rng.standard_normal(m.nq)
+    d.qpos[2:6] /= np.linalg.norm(d.qpos[2:6])
+    d.qpos[9:13] /= np.linalg.norm(d.qpos[9:13])
+    d.qvel = rng.standard_normal(m.nv)
+    mujoco.mj_forward(m, d)
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+
+    # passive forces
+    out = jax.jit(mjx.passive)(mx, dx)
+    _assert_eq(out.qfrc_passive, d.qfrc_passive, 'qfrc_passive')
+
+    # Euler step with implicit damping
+    out = jax.jit(mjx.step)(mx, dx)
+    d_euler = copy.copy(d)
+    mujoco.mj_step(m, d_euler)
+    np.testing.assert_allclose(out.qvel, d_euler.qvel, atol=1e-5, rtol=1e-5)
+
+    # implicitfast velocity derivative
+    m.opt.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    mx = mjx.put_model(m)
+    qderiv = jax.jit(derivative.deriv_smooth_vel)(mx, dx)
+    mujoco.mj_step(m, d)
+    qderiv_c = np.zeros((m.nv, m.nv))
+    mujoco.mju_sparse2dense(
+        qderiv_c, d.qDeriv, m.D_rownnz, m.D_rowadr, m.D_colind
+    )
+    np.testing.assert_allclose(qderiv, qderiv_c, atol=1e-5, rtol=1e-5)
 
   _CABLE_XML = """
     <mujoco>
