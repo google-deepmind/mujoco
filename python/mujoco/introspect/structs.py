@@ -7891,6 +7891,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='path to model file',
              ),
              StructFieldDecl(
+                 name='merge_keyframes',
+                 type=ValueType(name='mjtBool'),
+                 doc='merge same-named keys when attaching another spec',
+             ),
+             StructFieldDecl(
                  name='hasImplicitPluginElem',
                  type=ValueType(name='mjtBool'),
                  doc='already encountered an implicit plugin sensor/actuator',

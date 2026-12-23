@@ -553,7 +553,7 @@ class SpecsTest(absltest.TestCase):
     data1 = mujoco.MjData(model1)
     mujoco.mj_step(model1, data1)
     size1 = mujoco.mj_stateSize(model1, state_type)
-    state1 = np.empty(size1, np.float64)
+    state1 = np.empty(size1, mujoco.MJTNUM_DTYPE)
     mujoco.mj_getState(model1, data1, state1, state_type)
 
     # Load from string.
@@ -563,7 +563,7 @@ class SpecsTest(absltest.TestCase):
     data2 = mujoco.MjData(model2)
     mujoco.mj_step(model2, data2)
     size2 = mujoco.mj_stateSize(model2, state_type)
-    state2 = np.empty(size2, np.float64)
+    state2 = np.empty(size2, mujoco.MJTNUM_DTYPE)
     mujoco.mj_getState(model2, data2, state2, state_type)
 
     # Check that the state is the same.
@@ -1320,8 +1320,8 @@ class SpecsTest(absltest.TestCase):
         </visual>
       </mujoco>
     """)
-    self.assertEqual(spec.option.timestep, 0.001)
-    self.assertEqual(spec.stat.meansize, 0.05)
+    self.assertEqual(spec.option.timestep, mujoco.MJTNUM_DTYPE(0.001))
+    self.assertEqual(spec.stat.meansize, mujoco.MJTNUM_DTYPE(0.05))
     self.assertEqual(spec.visual.quality.shadowsize, 4096)
     self.assertEqual(spec.visual.headlight.active, 0)
     self.assertEqual(spec.visual.global_, getattr(spec.visual, 'global'))
@@ -1335,8 +1335,8 @@ class SpecsTest(absltest.TestCase):
 
     model = spec.compile()
 
-    self.assertEqual(model.opt.timestep, 0.002)
-    self.assertEqual(model.stat.meansize, 0.06)
+    self.assertEqual(model.opt.timestep, mujoco.MJTNUM_DTYPE(0.002))
+    self.assertEqual(model.stat.meansize, mujoco.MJTNUM_DTYPE(0.06))
     self.assertEqual(model.vis.quality.shadowsize, 8192)
     self.assertEqual(model.vis.headlight.active, 1)
     np.testing.assert_array_equal(model.vis.rgba.camera, [1, 1, 1, 1])
@@ -2436,7 +2436,11 @@ class SpecsTest(absltest.TestCase):
     self.assertGreater(length, 2.5 * 2 * np.pi * 0.04)
     data.qpos[0] = 1
     mujoco.mj_forward(model, data)
-    self.assertAlmostEqual(data.ten_length[0], length + 0.04)
+    np.testing.assert_allclose(
+        data.ten_length[0],
+        length + 0.04,
+        rtol=2 * np.finfo(mujoco.MJTNUM_DTYPE).eps,
+    )
 
     xml = spec.to_xml()
     self.assertIn('<geom geom="drum" turns="3"/>', xml)
@@ -3104,6 +3108,99 @@ class SpecsTest(absltest.TestCase):
     self.assertEqual(spec.authored.visual_quality, 0)
     self.assertEqual(spec.authored.visual_map, 0)
 
+  def test_merge_keyframes_on_attach(self):
+    def make_spec(value, unique):
+      return mujoco.MjSpec.from_string(f"""
+        <mujoco>
+          <worldbody>
+            <frame name="mount"/>
+            <body><joint name="j"/><geom size=".1"/></body>
+            <body mocap="true" name="target"/>
+          </worldbody>
+          <actuator><general joint="j" dyntype="filter"/></actuator>
+          <keyframe>
+            <key name="home" time="1" qpos="{value}" qvel="{value}"
+                 act="{value}" ctrl="{value}" mpos="{value} 2 3" mquat="0 1 0 0"/>
+            <key name="{unique}"/>
+          </keyframe>
+        </mujoco>
+      """)
+
+    parent, child = make_spec(1, 'left'), make_spec(2, 'right')
+    self.assertFalse(parent.merge_keyframes)
+    parent.copy_during_attach = True
+    separate = parent.copy()
+    separate.attach(child, frame='mount', prefix='arm_')
+    self.assertEqual(separate.compile().nkey, 4)
+    self.assertIsNotNone(separate.key('arm_home'))
+
+    parent.merge_keyframes = True
+    child.key('home').time = 2
+    with self.assertRaisesRegex(ValueError, 'Conflicting times.*home'):
+      parent.attach(child, frame='mount', prefix='arm_')
+    self.assertEqual(parent.compile().nkey, 2)
+    child.key('home').time = 1
+    child.compile()
+    parent.attach(child, frame='mount', prefix='arm_')
+    self.assertEqual(child.compile().nkey, 2)
+    for spec in (parent, mujoco.MjSpec.from_string(parent.to_xml())):
+      model = spec.compile()
+      self.assertEqual(model.nkey, 3)
+      self.assertIsNotNone(spec.key('left'))
+      self.assertIsNotNone(spec.key('arm_right'))
+      home = model.key('home')
+      self.assertEqual(home.time[0], 1)
+      for field in ('qpos', 'qvel', 'ctrl', 'act'):
+        np.testing.assert_allclose(getattr(home, field), [1, 2])
+      np.testing.assert_allclose(home.mpos, [1, 2, 3, 2, 2, 3])
+      np.testing.assert_allclose(home.mquat, [0, 1, 0, 0] * 2)
+
+  def test_merge_keyframes_on_body_attachment(self):
+    parent = mujoco.MjSpec.from_string("""
+      <mujoco>
+        <worldbody>
+          <frame name="mount"/>
+          <body><joint type="slide" ref="5"/><geom size=".1"/></body>
+        </worldbody>
+        <keyframe><key name="home" qvel="1"/><key qpos="1"/></keyframe>
+      </mujoco>
+    """)
+    child = mujoco.MjSpec.from_string("""
+      <mujoco>
+        <worldbody>
+          <body name="arm"><joint type="slide" ref="6"/><geom size=".1"/></body>
+        </worldbody>
+        <keyframe><key name="home" qpos="2"/><key qpos="3"/></keyframe>
+      </mujoco>
+    """)
+    parent.merge_keyframes = True
+    parent.frame('mount').attach_body(child.body('arm'), prefix='arm_')
+    model = parent.compile()
+    # Only named keys merge. Missing positions use the joint references.
+    np.testing.assert_array_equal(model.key_qpos, [[5, 2], [1, 6], [5, 3]])
+    np.testing.assert_array_equal(model.key('home').qvel, [1, 0])
+
+  def test_merge_pending_keyframes(self):
+    def make_spec(value):
+      spec = mujoco.MjSpec.from_string(f"""
+        <mujoco>
+          <worldbody>
+            <site name="mount"/>
+            <body><joint/><geom size=".1"/></body>
+          </worldbody>
+          <keyframe><key name="home" qpos="{value}"/></keyframe>
+        </mujoco>
+      """)
+      spec.merge_keyframes = True
+      return spec
+
+    parent, child = make_spec(1), make_spec(2)
+    child.attach(make_spec(3), site='mount', prefix='inner_')
+    parent.attach(child, site='mount', prefix='outer_')
+    model = parent.compile()
+    self.assertEqual(model.nkey, 1)
+    np.testing.assert_allclose(model.key('home').qpos, [1, 2, 3])
+
   def test_attach_conflict_merge_procedural(self):
     # Procedural attach with merge mode: min/max fields are merged.
     parent = mujoco.MjSpec()
@@ -3122,13 +3219,13 @@ class SpecsTest(absltest.TestCase):
     frame.attach_body(child_body, prefix='child_')
 
     # merged values are applied immediately at attach time
-    self.assertEqual(parent.option.timestep, 0.001)
+    self.assertEqual(parent.option.timestep, mujoco.MJTNUM_DTYPE(0.001))
     self.assertEqual(parent.option.iterations, 200)
 
     # compile succeeds with the merged values
     model = parent.compile()
     self.assertIsNotNone(model)
-    self.assertEqual(model.opt.timestep, 0.001)
+    self.assertEqual(model.opt.timestep, mujoco.MJTNUM_DTYPE(0.001))
     self.assertEqual(model.opt.iterations, 200)
 
   def test_attach_conflict_error_procedural(self):
@@ -3151,7 +3248,7 @@ class SpecsTest(absltest.TestCase):
       frame.attach_body(child_body, prefix='child_')
 
     # parent spec should be unchanged (two-pass guarantee)
-    self.assertEqual(parent.option.timestep, 0.005)
+    self.assertEqual(parent.option.timestep, mujoco.MJTNUM_DTYPE(0.005))
     self.assertEqual(parent.option.integrator, mujoco.mjtIntegrator.mjINT_RK4)
 
   def test_attach_conflict_merge_xml(self):
@@ -3189,7 +3286,7 @@ class SpecsTest(absltest.TestCase):
     )
     model = spec.compile()
     self.assertIsNotNone(model)
-    self.assertEqual(model.opt.timestep, 0.001)  # min
+    self.assertEqual(model.opt.timestep, mujoco.MJTNUM_DTYPE(0.001))  # min
     self.assertEqual(model.opt.iterations, 150)  # max
 
   def test_attach_conflict_error_xml(self):

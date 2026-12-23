@@ -292,6 +292,11 @@ again as a whole. Its bodies and frames which are not attached yet can be attach
 attached already. An element of the parent, including one attached to it by reference, can be attached to the parent
 only as a copy, see :ref:`mjs_setDeepCopy`.
 
+Set ``parent->merge_keyframes = 1`` before :ref:`mjs_attach` to combine keyframes with matching nonempty names
+across two specs. The child name is matched before adding the prefix and suffix. Matching times must be equal.
+At compilation, each element contributes its own state to the combined keyframe. Unmatched and unnamed keys are
+added separately, as they are by default. This setting controls editing and is not saved in MJCF.
+
 .. admonition:: Known issues
    :class: note
 
