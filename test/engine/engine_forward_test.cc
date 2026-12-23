@@ -3233,6 +3233,47 @@ TEST_F(ForwardTest, ActuatorDelay) {
   EXPECT_NEAR(data->actuator_force[0], 10.0, 1e-10);
 }
 
+// Test that the delay is the same at every step if nsample > delay/timestep
+TEST_F(ForwardTest, ActuatorDelayConstantWithLongerBuffer) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint name="slide" type="slide"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="slide" delay="0.05" nsample="10"/>
+    </actuator>
+    <sensor>
+      <clock/>
+      <clock delay="0.05" nsample="10"/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  // delay = 5*timestep: force and delayed clock lag by 5 steps
+  constexpr int nstep = 2000;
+  int nwrong_ctrl = 0, nwrong_sensor = 0;
+  for (int step = 0; step < nstep; step++) {
+    data->ctrl[0] = step;
+    mj_step(model.get(), data.get());
+    if (step >= 5) {
+      nwrong_ctrl += data->actuator_force[0] != step - 5;
+      mjtNum lag = data->sensordata[0] - data->sensordata[1];
+      nwrong_sensor += mju_abs(lag - 0.05) > 0.005;
+    }
+  }
+  EXPECT_EQ(nwrong_ctrl, 0);
+  EXPECT_EQ(nwrong_sensor, 0);
+}
+
 // Test actuator delay with linear interpolation (interp=1)
 // Uses delay = 1.5*timestep so interpolation is meaningful
 TEST_F(ForwardTest, ActuatorDelayLinearInterp) {

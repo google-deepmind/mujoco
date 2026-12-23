@@ -1950,6 +1950,75 @@ TEST_F(HistoryTest, ReadVector_ZOH) {
   EXPECT_EQ(ptr[1], 2.0);
 }
 
+// times are accumulated like mjData.time, so t - delay carries rounding error
+TEST_F(HistoryTest, ReadZOH_AccumulatedTime) {
+  constexpr int n = 8;
+  constexpr int dim = 1;
+  constexpr int nstep = 5000;
+
+  for (mjtNum dt : {0.001, 0.002, 0.005, 0.01}) {
+    for (int ndelay : {1, 2, 3, 5}) {
+      mjtNum buf[2 + 2 * n];
+      mjtNum init_times[n];
+      mjtNum init_values[n];
+      for (int i = 0; i < n; i++) {
+        init_times[i] = (i - n) * dt;
+        init_values[i] = i - n;
+      }
+      mju_historyInit(buf, n, dim, init_times, init_values, 0.0);
+
+      // the value of each sample is the index of its step
+      mjtNum time = 0;
+      mjtNum res;
+      int nwrong = 0, nwrong_between = 0;
+      for (int step = 0; step < nstep; step++) {
+        // delay is a multiple of dt: read the sample from ndelay steps ago
+        mjtNum t = time - ndelay * dt;
+        nwrong += *mju_historyRead(buf, n, dim, &res, t, 0) != step - ndelay;
+
+        // delay is between multiples of dt: hold the older sample
+        t = time - (ndelay + 0.5) * dt;
+        nwrong_between +=
+            *mju_historyRead(buf, n, dim, &res, t, 0) != step - ndelay - 1;
+
+        *mju_historyInsert(buf, n, dim, time) = step;
+        time += dt;
+      }
+      EXPECT_EQ(nwrong, 0) << "dt " << dt << ", ndelay " << ndelay;
+      EXPECT_EQ(nwrong_between, 0) << "dt " << dt << ", ndelay " << ndelay;
+    }
+  }
+}
+
+// a delay between multiples of dt holds the older sample, even at large time
+TEST_F(HistoryTest, ReadZOH_FractionalDelayLargeTime) {
+  constexpr int n = 8;
+  constexpr int dim = 1;
+  constexpr mjtNum dt = 0.002;
+
+  for (mjtNum time : {100, 500, 2000}) {
+    mjtNum buf[2 + 2 * n];
+    mjtNum init_times[n];
+    mjtNum init_values[n];
+    for (int i = 0; i < n; i++) {
+      init_times[i] = time + (i - n) * dt;
+      init_values[i] = i - n;
+    }
+    mju_historyInit(buf, n, dim, init_times, init_values, 0.0);
+
+    // delay is 2.1*dt: read the sample from 3 steps ago
+    mjtNum res;
+    int nwrong = 0;
+    for (int step = 0; step < 1000; step++) {
+      mjtNum t = time - 2.1 * dt;
+      nwrong += *mju_historyRead(buf, n, dim, &res, t, 0) != step - 3;
+      *mju_historyInsert(buf, n, dim, time) = step;
+      time += dt;
+    }
+    EXPECT_EQ(nwrong, 0) << "final time " << time;
+  }
+}
+
 TEST_F(HistoryTest, ReadVector_Linear) {
   constexpr int n = 3;
   constexpr int dim = 2;
