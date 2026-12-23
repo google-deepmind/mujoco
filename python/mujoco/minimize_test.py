@@ -196,6 +196,49 @@ class MinimizeTest(absltest.TestCase):
               np.array([[1.0], [2.0]]), NonfiniteHess(), np.float64(1e-6)
           )
 
+  def test_check_jacobian_rejects_broadcastable_shapes(self) -> None:
+    def residual(x):
+      return np.broadcast_to(np.sum(x, axis=0), (2, x.shape[1]))
+
+    x = np.array([[1.0], [2.0], [3.0]])
+    r = residual(x)
+    eps = np.float64(1e-6)
+
+    for shape in ((), (3,), (1, 3), (2, 1), (1, 2, 3)):
+      with self.subTest(shape=shape):
+        out = io.StringIO()
+        with self.assertRaisesRegex(ValueError, 'Jacobian must have shape'):
+          minimize.check_jacobian(
+              residual, x, r, np.ones(shape), eps, 0, output=out
+          )
+        self.assertNotIn('matches', out.getvalue())
+
+    out = io.StringIO()
+    n_res = minimize.check_jacobian(
+        residual, x, r, np.ones((2, 3)), eps, 0, output=out
+    )
+    self.assertEqual(n_res, 3)
+    self.assertIn('Jacobian matches', out.getvalue())
+
+  def test_least_squares_rejects_broadcastable_jacobian(self) -> None:
+    def residual(x):
+      return np.broadcast_to(np.sum(x, axis=0), (2, x.shape[1]))
+
+    def jacobian(x, r):
+      del x, r  # Unused.
+      return np.ones((1, 3))
+
+    out = io.StringIO()
+    with self.assertRaisesRegex(ValueError, 'Jacobian must have shape'):
+      minimize.least_squares(
+          np.array([1.0, 2.0, 3.0]),
+          residual,
+          jacobian=jacobian,
+          check_derivatives=True,
+          output=out,
+      )
+    self.assertNotIn('matches', out.getvalue())
+
   def test_max_iter(self) -> None:
     dim = 20  # High-D Rosenbrock
 

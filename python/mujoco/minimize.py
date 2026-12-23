@@ -554,7 +554,8 @@ def check_jacobian(
     n_res: updated number of residual evaluations.
 
   Raises:
-    ValueError: If either Jacobian contains nonfinite values or they disagree.
+    ValueError: If the Jacobians have different shapes, contain nonfinite
+      values, or disagree.
   """
   # A NaN relative difference would otherwise pass the comparison below.
   if not np.all(np.isfinite(jac)):
@@ -563,6 +564,11 @@ def check_jacobian(
   if not np.all(np.isfinite(jac_fd)):
     raise ValueError(
         f'Finite-difference {name} must contain only finite values.'
+    )
+  jac_shape = np.shape(jac)
+  if jac_shape != jac_fd.shape:
+    raise ValueError(
+        f'User-provided {name} must have shape {jac_fd.shape}, got {jac_shape}.'
     )
   denom = np.abs(jac).sum() + np.abs(jac_fd).sum() + 1e-8
   rel_diff = np.abs(jac - jac_fd) / denom
