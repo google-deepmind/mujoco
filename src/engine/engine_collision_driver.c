@@ -4904,7 +4904,7 @@ static void mj_collideFlexSAPPairs(const mjModel* m, mjData* d, mjcPairArena* ar
   int axis = (bvh[3] > bvh[4] && bvh[3] > bvh[5]) ? 0 : (bvh[4] > bvh[5] ? 1 : 2);
 
   // call SAP; hard limit on number of pairs to avoid out-of-memory
-  int maxsappair = mjMIN(nactive*(nactive-1)/2, 1000000);
+  int maxsappair = mjMIN((int64_t)nactive*(nactive-1)/2, 1000000);
   mjPacked32* sappair = mjSTACKALLOC(d, maxsappair, mjPacked32);
   int nsappair = runSAP(d, aamm, NULL, nactive, axis, 1, sappair, maxsappair);
 

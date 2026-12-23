@@ -5573,6 +5573,31 @@ TEST_F(MjCollisionTest, BroadphaseSparseHighIdRadix) {
   }
 }
 
+TEST_F(MjCollisionTest, FlexSAPLargeElementCount) {
+  // Use a fine grid on a small interpolated cage to exercise the SAP
+  // pair count above the signed 32-bit multiplication limit.
+  static constexpr char xml[] = R"(
+    <mujoco>
+      <size memory="128M"/>
+      <worldbody>
+        <flexcomp name="cloth" type="box" dim="2" count="155 155 3"
+          spacing="0.04 0.04 0.04" radius="0.001" mass="1"
+          dof="trilinear" cellcount="3 3 3">
+          <elasticity young="1"/>
+          <contact selfcollide="sap"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_GT(m->flex_elemnum[0], 46341);
+  ASSERT_LT(m->flex_elemnum[0], 65536);
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->ncon, 0);
+}
+
 TEST_F(MjCollisionTest, FlexSAPOrderedLargeMatchesNarrow) {
   // 8x8 grid -> 128 triangles (>= 96), exercising sapRadixSort with ordered=1
   auto make_xml = [](const char* mode) {
