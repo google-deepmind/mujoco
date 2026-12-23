@@ -63,6 +63,35 @@ static std::vector<mjtNum> GetRow(const mjtNum* array, int ncolumn, int row) {
 
 using UserModelTest = MujocoTest;
 
+TEST_F(UserModelTest, SparseDisconnectedTreesUseBlockArenaEstimate) {
+  auto compile = [](bool collision) {
+    std::string xml = R"(<mujoco>
+      <option jacobian="sparse"/>
+      <worldbody>)";
+    for (int i = 0; i < 16; ++i) {
+      xml += collision
+                 ? "<body pos='" + std::to_string(i) + " 0 0'><freejoint/>"
+                   "<geom type='sphere' size='.05'/></body>"
+                 : "<body pos='" + std::to_string(i) + " 0 0'><freejoint/>"
+                   "<geom type='sphere' size='.05' contype='0' conaffinity='0'/></body>";
+    }
+    xml += "</worldbody></mujoco>";
+    std::array<char, 1024> error;
+    mjSpec* spec = mj_parseXMLString(xml.c_str(), nullptr, error.data(), error.size());
+    if (!spec) return std::unique_ptr<mjModel, decltype(&mj_deleteModel)>(nullptr, mj_deleteModel);
+    mjModel* model = mj_compile(spec, nullptr);
+    mj_deleteSpec(spec);
+    return std::unique_ptr<mjModel, decltype(&mj_deleteModel)>(model, mj_deleteModel);
+  };
+
+  auto disconnected = compile(false);
+  auto contact_capable = compile(true);
+  ASSERT_THAT(disconnected, NotNull());
+  ASSERT_THAT(contact_capable, NotNull());
+  EXPECT_EQ(disconnected->nv, contact_capable->nv);
+  EXPECT_LT(disconnected->narena, contact_capable->narena);
+}
+
 // clarify the semantic of body_rootid and body_weldid
 TEST_F(UserModelTest, WeldRootID) {
   static constexpr char xml[] = R"(
