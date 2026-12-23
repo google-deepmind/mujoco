@@ -2132,9 +2132,20 @@ const mjtNum* mju_historyRead(const mjtNum* buf, int n, int dim, mjtNum* res,
   int phys_lo = historyPhysicalIndex(cursor, n, i-1);
   int phys_hi = phys_i;
 
-  // zero-order hold: return pointer to lo (most recent sample <= t)
+  // zero-order hold: return pointer to most recent sample <= t, up to rounding error in t
   if (interp == 0) {
-    return values + phys_lo*dim;
+#ifdef mjUSESINGLE
+    const mjtNum reltol = 1e-6f;
+#else
+    const mjtNum reltol = 1e-12;
+#endif
+    mjtNum tol = reltol * mju_max(1, mju_abs(t));
+
+    // at most 1% of the sample spacing, so that fractional delays keep the older sample
+    tol = mju_min(tol, (mjtNum)0.01 * (times[phys_hi] - times[phys_lo]));
+
+    int phys = times[phys_hi] - t <= tol ? phys_hi : phys_lo;
+    return values + phys*dim;
   }
 
   mjtNum dt = times[phys_hi] - times[phys_lo];
