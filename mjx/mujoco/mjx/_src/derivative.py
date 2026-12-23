@@ -29,7 +29,49 @@ from mujoco.mjx._src.types import GainType
 from mujoco.mjx._src.types import Model
 from mujoco.mjx._src.types import ModelJAX
 from mujoco.mjx._src.types import OptionJAX
+from mujoco.mjx._src.types import TrnType
 # pylint: enable=g-importing-member
+import numpy as np
+
+
+def _actuator_force_clamped(m: Model, d: Data) -> jax.Array:
+  """Returns a mask of actuators whose force is clamped by a force limit."""
+
+  def at_limit(force, frcrange, limited, tol=0.0):
+    lower, upper = frcrange.T
+    lower, upper = lower + tol * jp.abs(lower), upper - tol * jp.abs(upper)
+    return limited & ((force <= lower) | (force >= upper))
+
+  # force clamped by forcerange
+  force = d.actuator_force
+  clamped = at_limit(force, m.actuator_forcerange, m.actuator_forcelimited)
+
+  # tendon total actuator force clamped by actfrcrange
+  if np.any(m.tendon_actfrclimited):
+    (act_id,) = np.nonzero(m.actuator_trntype == TrnType.TENDON)
+    ten_id = m.actuator_trnid[act_id, 0]
+    ten_force = jp.zeros(m.ntendon, dtype=force.dtype)
+    ten_force = ten_force.at[ten_id].add(force[act_id])
+    # relative tolerance for rounding in proportional force scaling
+    tol = 1e-5 if force.dtype == jp.float32 else 1e-10
+    ten_clamped = at_limit(
+        ten_force, m.tendon_actfrcrange, m.tendon_actfrclimited, tol
+    )
+    clamped = clamped.at[act_id].set(clamped[act_id] | ten_clamped[ten_id])
+
+  # joint total actuator force clamped by actfrcrange
+  if np.any(m.jnt_actfrclimited):
+    is_joint = np.isin(
+        m.actuator_trntype, (TrnType.JOINT, TrnType.JOINTINPARENT)
+    )
+    (act_id,) = np.nonzero(is_joint)
+    jnt_id = m.actuator_trnid[act_id, 0]
+    jnt_clamped = at_limit(
+        d.qfrc_actuator[m.jnt_dofadr], m.jnt_actfrcrange, m.jnt_actfrclimited
+    )
+    clamped = clamped.at[act_id].set(clamped[act_id] | jnt_clamped[jnt_id])
+
+  return clamped
 
 
 def deriv_smooth_vel(m: Model, d: Data) -> Optional[jax.Array]:
@@ -51,6 +93,8 @@ def deriv_smooth_vel(m: Model, d: Data) -> Optional[jax.Array]:
     gain_vel = m.actuator_gainprm[:, 2] * affine_gain
     ctrl = d.ctrl.at[m.actuator_dyntype != DynType.NONE].set(d.act)
     vel = bias_vel + gain_vel * ctrl
+    # a clamped force does not depend on velocity
+    vel = jp.where(_actuator_force_clamped(m, d), 0.0, vel)
     qderiv = d._impl.actuator_moment.T @ jax.vmap(jp.multiply)(
         d._impl.actuator_moment, vel
     )
