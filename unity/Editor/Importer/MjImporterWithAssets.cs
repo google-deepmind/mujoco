@@ -97,6 +97,14 @@ public class MjImporterWithAssets : MjcfImporter {
     }
   }
 
+  protected override void ParseSpatialTendon(GameObject parentObject, XmlElement child) {
+    var gameObject = CreateGameObjectWithUniqueName<MjSpatialTendon>(parentObject, child);
+    var tendon = gameObject.GetComponent<MjSpatialTendon>();
+    var renderer = ConfigureSpatialTendonRenderer(tendon);
+    ResolveOrCreateMaterial(renderer, child);
+    tendon.UpdateEditModeLineRenderer();
+  }
+
   private void ConfigureMeshPath(string path, string projectName, XmlDocument mjcf) {
     // Crate the mesh target directory.
     _targetMeshesDir = Path.Combine(
@@ -278,7 +286,7 @@ public class MjImporterWithAssets : MjcfImporter {
   }
 
   // Loads a named material asset, or creates an ad-hoc material asset for the specific node.
-  private void ResolveOrCreateMaterial(MeshRenderer renderer, XmlElement parentNode) {
+  private void ResolveOrCreateMaterial(Renderer renderer, XmlElement parentNode) {
     // When the asset was parsed and stored its name was sanitized, so we should load it using a
     // sanitized name:
     var materialName =
