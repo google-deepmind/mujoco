@@ -84,7 +84,7 @@ Plugins
   instance is one string between two sites; it is fretted at runtime by an actuator or by finger geoms that press it
   onto a fret, plucked by a sphere or capsule geom, applies its tension to its anchor bodies and to the fingers, and
   reports speaking length, tension, pitch, deflection and bridge force as sensor values. Tuner joints stretch the string
-  to tune it, and bridge joints model a resonating body. Open and fretted pitch are within 0.03 cents of the analytic
+  to tune it, and bridge joints model a resonating body. Open and fretted pitch are within 0.04 cents of the analytic
   string. See the
   `documentation <https://github.com/google-deepmind/mujoco/blob/main/plugin/string/README.md>`__ and the
   `string.xml <https://github.com/google-deepmind/mujoco/blob/main/model/plugin/string/string.xml>`__,
