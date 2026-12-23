@@ -3151,6 +3151,99 @@ TEST_F(SensorTest, EnergyPosIncludesSleepingSprings) {
   EXPECT_NEAR(d->energy[0], 5.0, MjTol(1e-7, 1e-4));
 }
 
+TEST_F(SensorTest, BodyDistanceMatchesAllPairs) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <default><geom size=".25" contype="0" conaffinity="0"/></default>
+    <worldbody>
+      <body name="a">
+        <geom pos="0 -1 0"/>
+        <geom pos="0 1 0"/>
+        <geom pos="0 10 0"/>
+        <geom pos="0 -10 0"/>
+      </body>
+      <body name="b">
+        <freejoint/>
+        <geom pos="0 -1 0"/>
+        <geom pos="0 1 0"/>
+        <geom pos="-.25 3 0"/>
+        <geom pos="1 0 0" size=".5"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <distance body1="a" body2="b" cutoff="2"/>
+      <normal body1="a" body2="b" cutoff="2"/>
+      <fromto body1="a" body2="b" cutoff="2"/>
+      <distance body1="a" body2="b" cutoff="0"/>
+    </sensor>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // Include a tie, separation past the cutoff, and a deeper penetration in a
+  // later pair.
+  for (mjtNum x : {4.0, 2.5, 1.0, 0.5, 0.375}) {
+    for (mjtNum y : {0.0, -3.0, -2.0}) {
+      d->qpos[0] = x;
+      d->qpos[1] = y;
+      mj_forward(m.get(), d.get());
+      mjtNum best = 2, segment[6] = {};
+      for (int g1 = 0; g1 < 4; ++g1) {
+        for (int g2 = 4; g2 < 8; ++g2) {
+          mjtNum points[6];
+          mjtNum dist = mj_geomDistance(m.get(), d.get(), g1, g2, 2, points);
+          if (dist < best) {
+            best = dist;
+            mju_copy(segment, points, 6);
+          }
+        }
+      }
+      mjtNum normal[3];
+      mju_sub3(normal, segment + 3, segment);
+      if (mju_norm3(normal)) {
+        mju_normalize3(normal);
+      }
+      EXPECT_EQ(d->sensordata[0], best);
+      EXPECT_THAT(GetSensor(m.get(), d.get(), 1), ElementsAreArray(normal));
+      EXPECT_THAT(GetSensor(m.get(), d.get(), 2), ElementsAreArray(segment));
+      EXPECT_EQ(d->sensordata[10], std::min(mjtNum{0}, best));
+    }
+  }
+}
+
+TEST_F(SensorTest, BodyDistanceHonorsCustomCollider) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="target" size=".1"/>
+      <body name="a" pos="5 0 0">
+        <geom size=".1"/>
+        <geom size=".1" pos="0 1 0"/>
+      </body>
+    </worldbody>
+    <sensor><distance body1="a" geom2="target" cutoff="1"/></sensor>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->sensordata[0], 1);
+
+  mjfCollision original = mjCOLLISIONFUNC[mjGEOM_SPHERE][mjGEOM_SPHERE];
+  mjCOLLISIONFUNC[mjGEOM_SPHERE][mjGEOM_SPHERE] =
+      [](const mjModel*, mjData*, mjPreContact* c, int, int, mjtNum) {
+        c[0] = {};
+        c[0].dist = .25;
+        return 1;
+      };
+  mj_sensorPos(m.get(), d.get());
+  mjCOLLISIONFUNC[mjGEOM_SPHERE][mjGEOM_SPHERE] = original;
+  EXPECT_EQ(d->sensordata[0], .25);
+}
+
 TEST_F(SensorTest, SiteDistanceNormalFromto) {
   static constexpr char xml[] = R"(
   <mujoco>

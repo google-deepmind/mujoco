@@ -566,6 +566,7 @@ cc_library(
     ],
     deps = [
         ":engine_callback",
+        ":engine_collision",
         ":engine_collision_convex",
         ":engine_collision_sdf",
         ":engine_core_constraint",
