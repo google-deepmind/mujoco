@@ -14,7 +14,10 @@
 
 #include "engine/engine_collision_primitive.h"
 
+#include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
+#include "engine/engine_collision_convex.h"
+#include "engine/engine_collision_gjk.h"
 #include "engine/engine_inline.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_misc.h"
@@ -687,6 +690,72 @@ int mjc_clipHalfPlane(int nin, mjtNum (**cur)[3], mjtNum (**spare)[3],
 }
 
 
+// center callback for box GJK query
+static void boxGjkCenter(mjtNum res[3], const mjCCDObj* obj) {
+  mju_copy3(res, obj->pos);
+}
+
+
+// support callback for box GJK query
+static void boxGjkSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
+  mjtNum local_dir[3], local_supp[3];
+  mji_mulMatTVec3(local_dir, obj->mat, dir);
+  local_supp[0] = local_dir[0] >= 0 ? obj->size[0] : -obj->size[0];
+  local_supp[1] = local_dir[1] >= 0 ? obj->size[1] : -obj->size[1];
+  local_supp[2] = local_dir[2] >= 0 ? obj->size[2] : -obj->size[2];
+  obj->vertindex  = (local_supp[0] > 0) ? 1 : 0;
+  obj->vertindex |= (local_supp[1] > 0) ? 2 : 0;
+  obj->vertindex |= (local_supp[2] > 0) ? 4 : 0;
+  mjc_localToGlobal(res, obj->mat, local_supp, obj->pos);
+}
+
+
+// exact closest-point contact for two strictly separated boxes within margin;
+// SAT's 15 axes only bound Euclidean separation from below, so vertex-edge and
+// vertex-vertex pairs near a box edge can be missed or mismeasured by SAT clipping
+static int boxBoxSeparated(mjPreContact* con, mjtNum margin, mjtNum septol,
+                           const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
+                           const mjtNum* pos2, const mjtNum* mat2, const mjtNum* size2) {
+  mjCCDObj obj1 = {0}, obj2 = {0};
+  obj1.geom_type = mjGEOM_BOX;
+  obj2.geom_type = mjGEOM_BOX;
+  mju_copy3(obj1.pos, pos1);
+  mju_copy(obj1.mat, mat1, 9);
+  mju_copy3(obj1.size, size1);
+  obj1.center = boxGjkCenter;
+  obj1.support = boxGjkSupport;
+
+  mju_copy3(obj2.pos, pos2);
+  mju_copy(obj2.mat, mat2, 9);
+  mju_copy3(obj2.size, size2);
+  obj2.center = boxGjkCenter;
+  obj2.support = boxGjkSupport;
+
+  mjtNum x1[3], x2[3];
+  mju_copy3(x1, pos1);
+  mju_copy3(x2, pos2);
+  mjtNum dist = mjc_gjk(&obj1, &obj2, x1, x2, septol, mjMINVAL, 50);
+  if (dist > margin || dist <= mjMINVAL) {
+    return 0;
+  }
+
+  mjtNum normal[3];
+  mju_sub3(normal, x2, x1);
+  mjtNum norm = mju_normalize3(normal);
+  if (norm <= mjMINVAL) {
+    return 0;
+  }
+
+  con[0].dist = dist;
+  con[0].pos[0] = (x1[0] + x2[0]) / 2;
+  con[0].pos[1] = (x1[1] + x2[1]) / 2;
+  con[0].pos[2] = (x1[2] + x2[2]) / 2;
+  mju_copy3(con[0].normal, normal);
+  mju_zero3(con[0].tangent);
+  return 1;
+}
+
+
 // raw box : box
 int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
                  const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
@@ -709,8 +778,9 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
   // the separation tests decide contact against no contact, so they carry rounding slack:
   // without it a box pair that genuinely overlaps by less than the rounding error of its
   // own support evaluation is reported as separated, and the boxes pass through each other
-  mjtNum septol = margin + mjBOXBOX_SEPEPS*(size1[0] + size1[1] + size1[2] +
-                                            size2[0] + size2[1] + size2[2]);
+  mjtNum sepslack = mjBOXBOX_SEPEPS*(size1[0] + size1[1] + size1[2] +
+                                     size2[0] + size2[1] + size2[2]);
+  mjtNum septol = margin + sepslack;
 
   // best separation so far (most positive; negative = penetration), and the winning axis:
   // code 0..2 face of box1, 3..5 face of box2, >= 6 edge pair (i, j) as 6 + 3*i + j
@@ -916,7 +986,19 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
     mjtNum gap[3];
     mju_sub3(gap, w2, w1);
     mjtNum dist = mju_dot3(gap, axis);
-    if (dist > septol) {
+
+    // for strictly separated boxes within a positive margin, SAT only lower-bounds true
+    // Euclidean distance; if clamping to an edge endpoint left gap misaligned with axis,
+    // fall back to exact GJK distance
+    if (margin > 0 && sep_best > mjMINVAL) {
+      mjtNum dist_euclid = mju_norm3(gap);
+      if (dist_euclid > sep_best + sepslack) {
+        return boxBoxSeparated(con, margin, septol, pos1, mat1, size1, pos2, mat2, size2);
+      }
+      if (dist > margin) {
+        return 0;
+      }
+    } else if (dist > septol) {
       return 0;
     }
 
@@ -1020,6 +1102,20 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
     }
     if (!dupe) {
       mju_copy3(accepted[naccept++], cur[k]);
+    }
+  }
+  // for strictly separated boxes within a positive margin, a clipped face manifold is
+  // exact only when its minimum distance matches the SAT lower bound; otherwise the
+  // closest feature lies outside the reference face (e.g. vertex-edge near a box edge)
+  if (margin > 0 && sep_best > mjMINVAL) {
+    mjtNum min_z = mjMAXVAL;
+    for (int k = 0; k < naccept; k++) {
+      if (accepted[k][2] < min_z) {
+        min_z = accepted[k][2];
+      }
+    }
+    if (naccept == 0 || min_z > sep_best + sepslack) {
+      return boxBoxSeparated(con, margin, septol, pos1, mat1, size1, pos2, mat2, size2);
     }
   }
   if (naccept == 0) {
