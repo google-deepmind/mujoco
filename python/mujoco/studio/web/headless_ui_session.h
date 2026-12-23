@@ -19,10 +19,11 @@
 // delta-compressed draw frames) and converts browser Input messages into Dear
 // ImGui input events.
 //
-// Threading: the UI thread calls ApplyInput(), CaptureFrame(), and
-// QueueClipboard(); the web server thread calls StartSession(), EndSession(),
-// IsActive(), HasInput(), PushInput(), TakeMessages(), and LastFrameIndex().
-// All Dear ImGui calls and frame encoding happen on the UI thread.
+// Threading: the UI thread calls InstallPlatformCallbacks(), ApplyInput(),
+// CaptureFrame(), and the Dear ImGui clipboard/open-in-shell callbacks; the
+// web server thread calls StartSession(), EndSession(), IsActive(), HasInput(),
+// PushInput(), TakeMessages(), and LastFrameIndex(). All Dear ImGui calls and
+// frame encoding happen on the UI thread.
 
 #ifndef MUJOCO_PYTHON_STUDIO_WEB_HEADLESS_UI_SESSION_H_
 #define MUJOCO_PYTHON_STUDIO_WEB_HEADLESS_UI_SESSION_H_
@@ -87,13 +88,9 @@ class HeadlessUiSession {
   // Call after ImGui::Render() on the current Dear ImGui context.
   void CaptureFrame(ImGuiMouseCursor mouse_cursor);
 
-  // Queues UTF-8 clipboard text (or an open-URL command) from Dear ImGui's
-  // Platform_SetClipboardTextFn to be sent before the next draw frame.
-  void QueueClipboard(std::string_view text);
-
-  // Returns the latest UTF-8 clipboard text for Dear ImGui's
-  // Platform_GetClipboardTextFn (UI thread only).
-  const char* GetClipboardText() const;
+  // Wires Dear ImGui's clipboard and open-in-shell PlatformIO callbacks to
+  // this session. The session must outlive the ImGui context.
+  void InstallPlatformCallbacks(ImGuiPlatformIO& platform_io);
 
   // Returns the browser's reported remote "StatusBar" window rect
   // [x, y, width, height] in logical pixels (UI thread only, updated by
@@ -117,6 +114,23 @@ class HeadlessUiSession {
 
   // Releases every key and button the previous browser left pressed.
   void ReleaseInput();
+
+  // Queues UTF-8 clipboard text (or a prefixed open-URL command) from Dear
+  // ImGui's Platform_SetClipboardTextFn to be sent before the next draw frame.
+  void QueueClipboard(std::string_view text);
+
+  // Queues an open-URL command for the next draw frame. Only http:// and
+  // https:// URLs are accepted; returns false for unsupported schemes or
+  // inactive sessions.
+  bool QueueOpenUrl(std::string_view url);
+
+  // Returns the latest UTF-8 clipboard text for Dear ImGui's
+  // Platform_GetClipboardTextFn (UI thread only).
+  const char* GetClipboardText() const;
+
+  // Appends an encoded clipboard/open-URL wire message if the frame's session
+  // is still active. Returns true when queued.
+  bool EnqueueClipboardMessage(netui::Bytes message);
 
   // Clears the per-session state. Requires mutex_.
   void ResetLocked();

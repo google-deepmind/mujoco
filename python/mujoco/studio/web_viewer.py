@@ -37,6 +37,7 @@ The WebViewer streams UI and simulation state to a browser:
     switch to them instantly when they become the current model.
 """
 
+import logging
 import os
 import queue
 import shutil
@@ -73,6 +74,50 @@ _STATE_FRAME_PERIOD = 1.0 / 60.0
 _THEMES = {
     name.lower(): member for name, member in ux.GuiTheme.__members__.items()
 }
+
+_SCREENSHOT_REFUSALS = {
+    web_server.ScreenshotErrorCode.NO_CONTROLLER: (
+        viewer_protocol.ScreenshotErrorCode.NO_CONTROLLER
+    ),
+    web_server.ScreenshotErrorCode.CONTROLLER_CHANGED: (
+        viewer_protocol.ScreenshotErrorCode.CONTROLLER_CHANGED
+    ),
+    web_server.ScreenshotErrorCode.QUEUE_FULL: (
+        viewer_protocol.ScreenshotErrorCode.QUEUE_FULL
+    ),
+}
+
+logger = logging.getLogger(__name__)
+
+
+def _decode_screenshot(
+    item: web_server.ScreenshotPayload,
+) -> viewer_protocol.Screenshot:
+  """Decodes the browser's reply with the simulation time it rendered."""
+  # The server checked the dimensions and raw length before keeping the frame.
+  raw: memoryview | bytes = item.payload  # pylint: disable=g-bare-generic
+  if item.flags & web_server.SCREENSHOT_FLAG_COMPRESSED:
+    # Limit output even if the compressed stream exceeds its declared size.
+    expected_bytes = item.width * item.height * 3
+    try:
+      decompressor = zlib.decompressobj()
+      raw = decompressor.decompress(item.payload, expected_bytes + 1)
+    except zlib.error as exc:
+      raise ValueError(f'Corrupt compressed screenshot: {exc}') from exc
+    if (
+        len(raw) != expected_bytes
+        or not decompressor.eof
+        or decompressor.unused_data
+    ):
+      raise ValueError('Unexpected decompressed screenshot size.')
+
+  # Give plugins a read-only view over the immutable RGB bytes.
+  rgb = np.frombuffer(raw, dtype=np.uint8).reshape(item.height, item.width, 3)
+  return viewer_protocol.Screenshot(
+      pixels=rgb,
+      sim_time=item.sim_time,
+      include_ui=bool(item.flags & web_server.SCREENSHOT_FLAG_INCLUDE_UI),
+  )
 
 
 def _find_assets_dir() -> str:
@@ -200,7 +245,6 @@ class WebViewer(viewer_protocol.Viewer):
       camera: mujoco.MjvCamera | None = None,
       vis_options: mujoco.MjvOption | None = None,
       perturb: mujoco.MjvPerturb | None = None,
-      render_flags: ux.RenderFlags | None = None,
       extra_geoms: list[mujoco.MjvGeom] | None = None,
   ) -> None:
     """Initializes the WebViewer.
@@ -213,7 +257,6 @@ class WebViewer(viewer_protocol.Viewer):
       camera: Camera parameters. Internal object is created if None.
       vis_options: Visualization options. Internal object is created if None.
       perturb: Perturbation parameters. Internal object is created if None.
-      render_flags: Render flags. Internal object is created if None.
       extra_geoms: List of extra geoms. Internal list is created if None.
     """
     super().__init__(
@@ -224,7 +267,6 @@ class WebViewer(viewer_protocol.Viewer):
         camera=camera,
         vis_options=vis_options,
         perturb=perturb,
-        render_flags=render_flags,
         extra_geoms=extra_geoms,
     )
 
@@ -274,6 +316,7 @@ class WebViewer(viewer_protocol.Viewer):
     # Files dropped onto the browser page arrive here from the server thread as
     # a dict of relative path -> bytes.
     self._drop_queue: queue.Queue[Any] = queue.Queue()
+    self._frame_session_gen: int | None = None
 
     # Temp dir holding the most recent drop's files; removed when the next drop
     # supersedes it (its model is already parsed) and on close.
@@ -387,7 +430,7 @@ class WebViewer(viewer_protocol.Viewer):
 
   @messages.handler(priority=messages.Priority.CRITICAL)
   def _on_update(self, _: messages.UpdateEvent) -> None:
-    """Applies any UI theme picked by the controller browser."""
+    """Applies browser-picked themes and dispatches completed screenshots."""
     if self._web_server is None:
       return
     theme = _THEMES.get(self._web_server.pop_theme() or '')
@@ -395,6 +438,7 @@ class WebViewer(viewer_protocol.Viewer):
       self._theme = theme
       ux.setup_theme(theme)
       self.dispatch(viewer_protocol.ThemeEvent(theme=theme))
+    self._dispatch_screenshots()
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_theme(self, event: viewer_protocol.ThemeEvent) -> None:
@@ -410,7 +454,13 @@ class WebViewer(viewer_protocol.Viewer):
 
   def prepare_next_frame(self) -> bool:
     """Advances to the next headless frame; returns False when disconnected."""
+    # Admission compares this generation under the server lock. A controller
+    # change during new_frame() or a later handler invalidates the whole frame.
+    if self._web_server is not None:
+      self._frame_session_gen = self._web_server.ui_session_generation
     frame = self._headless_ui.new_frame()
+    if not frame:
+      self._frame_session_gen = None
     if self._web_server is not None:
       camera = self._web_server.take_client_camera()
       if camera is not None:
@@ -444,7 +494,8 @@ class WebViewer(viewer_protocol.Viewer):
         self.perturb,
         self.vis_options,
         self.model,
-        list(self.render_flags.flags),
+        self.render_opts,
+        self.draw_mode,
         self.extra_geoms[: state_payload.MAX_EXTRA_GEOMS],
         state_payload.ViewerInputState(
             mouse_focus=io is not None and not io.WantCaptureMouse,
@@ -464,13 +515,16 @@ class WebViewer(viewer_protocol.Viewer):
 
     # Finish the ImGui frame and send it to the browser.
     self._headless_ui.end_frame()
+    self._frame_session_gen = None
     if self._web_server is not None:
       self._web_server.notify_ui_frame()
 
   def sync_idle(self) -> None:
-    """Streams state to spectators when nobody controls."""
+    """Streams state to spectators and drains all ready screenshot results."""
     if self._web_server is None:
       return
+    self._frame_session_gen = None
+    self._dispatch_screenshots()
     if self._model_dirty or (
         self._web_server.viewer_count > 0
         and time.monotonic() >= self._next_state_time
@@ -571,7 +625,70 @@ class WebViewer(viewer_protocol.Viewer):
   def upload_image(
       self, tex_id: int, img: str | bytes, width: int, height: int, bpp: int
   ) -> int:
-    """Uploads an image to the browser over the UI stream."""
+    """Uploads an image to the browser over the UI stream.
+
+    A ``tex_id`` of 0 allocates a new texture. Passing an empty ``img`` frees
+    ``tex_id`` if it exists and returns 0.
+
+    Args:
+      tex_id: The texture ID, or 0 to create a new texture.
+      img: The image data as string or bytes, or empty to free ``tex_id``.
+      width: Width of the image in pixels.
+      height: Height of the image in pixels.
+      bpp: Bytes per pixel.
+
+    Returns:
+      The texture ID, or 0 when freed.
+    """
     if isinstance(img, str):
       img = img.encode('latin-1')
     return self._headless_ui.upload_image(tex_id, img, width, height, bpp)
+
+  def request_screenshot(
+      self, *, include_ui: bool = False
+  ) -> int | viewer_protocol.ScreenshotErrorCode:
+    """Requests a screenshot from the controlling browser over /ui.
+
+    Must be called during an active frame (between ``prepare_next_frame`` and
+    ``sync``) so the request is bound to that frame's controller session;
+    out-of-frame calls return ``ScreenshotErrorCode.NO_CONTROLLER``.
+
+    Args:
+      include_ui: Whether to include the Studio UI overlay in the capture.
+
+    Returns:
+      A positive request ID, or a ``ScreenshotErrorCode`` if not accepted.
+    """
+    if self._web_server is None or not self._is_running:
+      return viewer_protocol.ScreenshotErrorCode.CLOSED
+    if self._frame_session_gen is None:
+      return viewer_protocol.ScreenshotErrorCode.NO_CONTROLLER
+    result = self._web_server.request_screenshot(
+        include_ui=include_ui,
+        session_gen=self._frame_session_gen,
+    )
+    if isinstance(result, web_server.ScreenshotErrorCode):
+      return _SCREENSHOT_REFUSALS[result]
+    return result
+
+  def _dispatch_screenshots(self) -> None:
+    if self._web_server is None or not self._is_running:
+      return
+
+    # A plugin may stop the viewer while handling an earlier result.
+    for result in self._web_server.drain_screenshot_results():
+      if not self._is_running:
+        break
+      req_id = result.request_id
+      if isinstance(result, web_server.ScreenshotError):
+        event = viewer_protocol.ScreenshotEvent(req_id, error=result.error)
+      else:
+        # Decode outside the server lock. A bad upload fails only this request.
+        try:
+          shot = _decode_screenshot(result)
+        except ValueError as exc:
+          logger.warning('Screenshot %d failed: %s', req_id, exc)
+          event = viewer_protocol.ScreenshotEvent(req_id, error=str(exc))
+        else:
+          event = viewer_protocol.ScreenshotEvent(req_id, screenshot=shot)
+      self.dispatch(event)

@@ -277,7 +277,7 @@ TEST_F(UserUtilTest, StringToVectorNan) {
 
 TEST_F(UserUtilTest, StringToVectorRange) {
   int err = 0;
-  auto v = StringToVector<unsigned char>("-10", &err);
+  StringToVector<unsigned char>("-10", &err);
   EXPECT_EQ(err, ERANGE);
 }
 
@@ -309,7 +309,7 @@ TEST_F(UserUtilTest, StringToVectorSubnormalAndUnderflow) {
   EXPECT_EQ(err, EDOM);
 
   err = 0;
-  auto vovf = StringToVector<float>("1.0 1e40", &err);
+  StringToVector<float>("1.0 1e40", &err);
   EXPECT_EQ(err, ERANGE);
 }
 

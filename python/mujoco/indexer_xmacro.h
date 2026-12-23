@@ -248,8 +248,12 @@
 
 #define MJMODEL_TENDON                                             \
   X( int,     tendon, _type,         ntendon, 1                  ) \
+  X( int,     tendon_, tensionref,   ntendon, 1                  ) \
   X( int,     tendon, _adr,          ntendon, 1                  ) \
   X( int,     tendon, _num,          ntendon, 1                  ) \
+  X( int,     tendon_, capadr,       ntendon, 1                  ) \
+  X( int,     tendon_, capnum,       ntendon, 1                  ) \
+  X( int,     tendon_, slipadr,      ntendon, 1                  ) \
   X( int,     tendon, _matid,        ntendon, 1                  ) \
   X( int,     tendon, _group,        ntendon, 1                  ) \
   X( int,     tendon_, plasticadr,   ntendon, 1                  ) \
@@ -283,6 +287,7 @@
   X( int,     tex_, width,          ntex,     1 ) \
   X( int,     tex_, nchannel,       ntex,     1 ) \
   X( mjtSize, tex_, adr,            ntex,     1 ) \
+  X( mjtSize, tex_, datanum,        ntex,     1 ) \
   X( mjtByte, tex_, data,           ntexdata, 1 ) \
   X( int,     tex_, pathadr,        ntex,     1 ) \
   X( int,     tex_, contenttypeadr, ntex,     1 )
@@ -422,12 +427,13 @@
   X( mjtNum, site_, xquat, nsite, 4 ) \
   X( mjtNum, site_, xmat,  nsite, 9 )
 
-#define MJDATA_TENDON                            \
-  X( int, ten_,    wrapadr , ntendon,  1       ) \
-  X( int, ten_,    wrapnum , ntendon,  1       ) \
-  X( mjtNum, ten_, length  , ntendon,  1       ) \
-  X( mjtNum, ten_, velocity, ntendon,  1       ) \
-  X( mjtNum, ,     plastic , nplastic, 2       )
+#define MJDATA_TENDON                              \
+  X( int, ten_,    wrapadr   , ntendon,  1       ) \
+  X( int, ten_,    wrapnum   , ntendon,  1       ) \
+  X( mjtNum, ten_, length    , ntendon,  1       ) \
+  X( mjtNum, ten_, velocity  , ntendon,  1       ) \
+  X( mjtNum, ten_, tref,       ntendon,  1       ) \
+  X( mjtNum, ,     plastic   , nplastic, 2       )
 
 #define MJDATA_VIEW_GROUPS                                            \
   XGROUP( MjDataActuatorViews, actuator, nactuator, MJDATA_ACTUATOR ) \

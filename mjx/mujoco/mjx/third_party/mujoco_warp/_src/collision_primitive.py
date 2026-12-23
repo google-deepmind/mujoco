@@ -53,23 +53,43 @@ wp.set_module_options({"enable_backward": False})
 
 
 @wp.func
-def _area4(
+def _face_vert(
   # In:
   vert: wp.array[wp.vec3],
   vertadr: int,
   polyvert: wp.array[int],
   face_vertadr: int,
+  idx: int,
+) -> wp.vec3:
+  """Returns the mesh vertex at polygon slot `idx`."""
+  return vert[vertadr + polyvert[face_vertadr + idx]]
+
+
+@wp.func
+def _next_plane_vert(
+  # In:
+  vert: wp.array[wp.vec3],
+  vertadr: int,
+  polyvert: wp.array[int],
+  face_vertadr: int,
+  nhull: int,
   a: int,
-  b: int,
-  c: int,
-  d: int,
-) -> float:
-  """Returns the area of a quadrilateral on a mesh polygon."""
-  va = vert[vertadr + polyvert[face_vertadr + a]]
-  vb = vert[vertadr + polyvert[face_vertadr + b]]
-  vc = vert[vertadr + polyvert[face_vertadr + c]]
-  vd = vert[vertadr + polyvert[face_vertadr + d]]
-  return 0.5 * wp.length(wp.cross(va - vc, vb - vd))
+  start: int,
+  local_normal: wp.vec3,
+  limit: float,
+) -> int:
+  """Returns the next step >= start whose vertex lies within `limit`, or `nhull`."""
+  for s in range(start, nhull):
+    if wp.dot(local_normal, _face_vert(vert, vertadr, polyvert, face_vertadr, (a + s) % nhull)) <= limit:
+      return s
+  return nhull
+
+
+@wp.func
+def _tri_cross2(ac: wp.vec3, va: wp.vec3, vp: wp.vec3) -> float:
+  """Squared magnitude of twice the triangle area (ac x (vp - va))."""
+  cr = wp.cross(ac, vp - va)
+  return wp.dot(cr, cr)
 
 
 @wp.func
@@ -81,40 +101,84 @@ def _hull4(
   face_vertadr: int,
   nhull: int,
   a: int,
+  local_normal: wp.vec3,
+  limit: float,
 ) -> Tuple[int, wp.vec4i]:
-  """Prunes a convex polygon to at most four vertices, keeping anchor `a` (MuJoCo's hull4f)."""
-  b = (a + 1) % nhull
-  c = (a + 2) % nhull
-  d = (a + 3) % nhull
-  res = wp.vec4i(a, b, c, d)
+  """Prunes valid vertices of a convex polygon to a max-area quad anchored at `a`."""
   if nhull <= 4:
-    return nhull, res
+    if nhull <= 0:
+      return 0, wp.vec4i(a, a, a, a)
+    return nhull, wp.vec4i(a, (a + 1) % nhull, (a + 2) % nhull, (a + 3) % nhull)
 
-  m = _area4(vert, vertadr, polyvert, face_vertadr, a, b, c, d)
-  while True:
-    d_next = (d + 1) % nhull
-    m_next = _area4(vert, vertadr, polyvert, face_vertadr, a, b, c, d_next)
-    if m_next <= m:
-      break
-    d = d_next
-    m = m_next
-    res = wp.vec4i(a, b, c, d)
-    while True:
-      c_next = (c + 1) % nhull
-      m_next = _area4(vert, vertadr, polyvert, face_vertadr, a, b, c_next, d)
-      if m_next <= m:
+  sb = int(nhull)
+  sb_next = int(nhull)
+  sd = int(nhull)
+  sd_next = int(nhull)
+  n = int(1)
+  for s in range(1, nhull):
+    if wp.dot(local_normal, _face_vert(vert, vertadr, polyvert, face_vertadr, (a + s) % nhull)) <= limit:
+      if n == 1:
+        sb = s
+      elif n == 2:
+        sb_next = s
+      elif n == 3:
+        sd = s
+      else:
+        sd_next = s
+        n = 5
         break
-      c = c_next
-      m = m_next
-      res = wp.vec4i(a, b, c, d)
-    while True:
-      b_next = (b + 1) % nhull
-      m_next = _area4(vert, vertadr, polyvert, face_vertadr, a, b_next, c, d)
-      if m_next <= m:
+      n += 1
+  res = wp.vec4i(a, (a + sb) % nhull, (a + sb_next) % nhull, (a + sd) % nhull)
+  if n <= 4:
+    return n, res
+
+  # exact O(nhull) two-pointer sweep over valid vertices anchored at a
+  va = _face_vert(vert, vertadr, polyvert, face_vertadr, a)
+  sc = int(sb_next)
+  vb = _face_vert(vert, vertadr, polyvert, face_vertadr, (a + sb) % nhull)
+  vd = _face_vert(vert, vertadr, polyvert, face_vertadr, (a + sd) % nhull)
+  best = float(-1.0)
+  while sc < nhull:
+    if sd <= sc:
+      sd = sd_next
+      if sd >= nhull:
         break
-      b = b_next
-      m = m_next
-      res = wp.vec4i(a, b, c, d)
+      vd = _face_vert(vert, vertadr, polyvert, face_vertadr, (a + sd) % nhull)
+      sd_next = _next_plane_vert(vert, vertadr, polyvert, face_vertadr, nhull, a, sd + 1, local_normal, limit)
+    c = (a + sc) % nhull
+    ac = _face_vert(vert, vertadr, polyvert, face_vertadr, c) - va
+    if wp.dot(ac, ac) == 0.0:
+      sc = _next_plane_vert(vert, vertadr, polyvert, face_vertadr, nhull, a, sc + 1, local_normal, limit)
+      continue
+
+    bb = _tri_cross2(ac, va, vb)
+    while sb_next < sc:
+      vb_next = _face_vert(vert, vertadr, polyvert, face_vertadr, (a + sb_next) % nhull)
+      bn = _tri_cross2(ac, va, vb_next)
+      if bn < bb:
+        break
+      sb = sb_next
+      vb = vb_next
+      bb = bn
+      sb_next = _next_plane_vert(vert, vertadr, polyvert, face_vertadr, nhull, a, sb + 1, local_normal, limit)
+
+    dd = _tri_cross2(ac, va, vd)
+    while sd_next < nhull:
+      vd_next = _face_vert(vert, vertadr, polyvert, face_vertadr, (a + sd_next) % nhull)
+      dn = _tri_cross2(ac, va, vd_next)
+      if dn < dd:
+        break
+      sd = sd_next
+      vd = vd_next
+      dd = dn
+      sd_next = _next_plane_vert(vert, vertadr, polyvert, face_vertadr, nhull, a, sd + 1, local_normal, limit)
+
+    cr = wp.cross(ac, vd - vb)
+    area2 = wp.dot(cr, cr)
+    if area2 > best:
+      best = area2
+      res = wp.vec4i(a, (a + sb) % nhull, c, (a + sd) % nhull)
+    sc = _next_plane_vert(vert, vertadr, polyvert, face_vertadr, nhull, a, sc + 1, local_normal, limit)
   return 4, res
 
 
@@ -141,8 +205,7 @@ def plane_convex(plane_normal: wp.vec3, plane_pos: wp.vec3, convex: Geom, margin
     vert_globalid = convex.graphadr + 2 + numvert
 
     imax = convex.extrema[convex.dataid, mesh_extrema_index(local_dir)]
-    max_support = wp.dot(local_dir, convex.vert[convex.vertadr + convex.graph[vert_globalid + imax]])
-    imax = hillclimb_hull(convex, local_dir, imax, max_support)
+    imax = hillclimb_hull(convex, local_dir, imax)
     vertindex = convex.graph[vert_globalid + imax]
 
   if vertindex < 0:
@@ -184,7 +247,8 @@ def plane_convex(plane_normal: wp.vec3, plane_pos: wp.vec3, convex: Geom, margin
       a = i
       break
 
-  n, indices = _hull4(convex.vert, convex.vertadr, convex.mesh_polyvert, face_vertadr, face_vertnum, a)
+  limit = wp.min(0.0, margin - wp.dot(plane_normal, convex.pos - plane_pos))
+  n, indices = _hull4(convex.vert, convex.vertadr, convex.mesh_polyvert, face_vertadr, face_vertnum, a, local_normal, limit)
 
   ncon = int(1)
   for i in range(1, n):
@@ -314,7 +378,9 @@ def sphere_sphere_wrapper(
   nacon_out: wp.array[int],
 ):
   """Calculates contact between two spheres."""
-  dist, pos, normal = sphere_sphere(sphere1.pos, sphere1.size[0], sphere2.pos, sphere2.size[0])
+  dist, pos, normal = sphere_sphere(
+    sphere1.pos, sphere1.size[0], sphere2.pos, sphere2.size[0], sphere1.rot[:, 2], sphere2.rot[:, 2]
+  )
 
   write_contact(
     naconmax_in,
@@ -389,10 +455,9 @@ def sphere_capsule_wrapper(
   nacon_out: wp.array[int],
 ):
   """Calculates one contact between a sphere and a capsule."""
-  # capsule axis
-  axis = wp.vec3(cap.rot[0, 2], cap.rot[1, 2], cap.rot[2, 2])
-
-  dist, pos, normal = sphere_capsule(sphere.pos, sphere.size[0], cap.pos, axis, cap.size[0], cap.size[1])
+  dist, pos, normal = sphere_capsule(
+    sphere.pos, sphere.rot[:, 2], sphere.size[0], cap.pos, cap.rot[:, 2], cap.size[0], cap.size[1]
+  )
 
   write_contact(
     naconmax_in,
@@ -871,11 +936,13 @@ def sphere_cylinder_wrapper(
   nacon_out: wp.array[int],
 ):
   """Calculates contacts between a sphere and a cylinder."""
-  # cylinder axis
-  cylinder_axis = wp.vec3(cylinder.rot[0, 2], cylinder.rot[1, 2], cylinder.rot[2, 2])
+  # sphere and cylinder axes
+  sphere_axis = sphere.rot[:, 2]
+  cylinder_axis = cylinder.rot[:, 2]
 
   dist, pos, normal = sphere_cylinder(
     sphere.pos,
+    sphere_axis,
     sphere.size[0],  # sphere radius
     cylinder.pos,
     cylinder_axis,
@@ -1318,6 +1385,7 @@ def _primitive_narrowphase(primitive_collisions_types, primitive_collisions_func
     pair_gap: wp.array2d[float],
     pair_adhesion: wp.array2d[float],
     pair_friction: wp.array2d[vec5],
+    mesh_graphvert: wp.array[wp.vec3],
     # Data in:
     geom_xpos_in: wp.array2d[wp.vec3],
     geom_xquat_in: wp.array2d[wp.quat],
@@ -1401,6 +1469,7 @@ def _primitive_narrowphase(primitive_collisions_types, primitive_collisions_func
       mesh_polymapadr,
       mesh_polymapnum,
       mesh_polymap,
+      mesh_graphvert,
       geom_xpos_in,
       geom_xquat_in,
       geoms,
@@ -1524,6 +1593,7 @@ def primitive_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_ta
       m.pair_gap,
       m.pair_adhesion,
       m.pair_friction,
+      m.mesh_graphvert,
       d.geom_xpos,
       d.geom_xquat,
       d.naconmax,

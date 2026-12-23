@@ -28,8 +28,8 @@ from mujoco.sysid._src import parameter
 from mujoco.sysid._src import signal_modifier
 from mujoco.sysid._src import timeseries
 from mujoco.sysid._src.trajectory import ModelSequences
-from mujoco.sysid._src.trajectory import SystemTrajectory
 from mujoco.sysid._src.trajectory import sysid_rollout
+from mujoco.sysid._src.trajectory import SystemTrajectory
 import numpy as np
 
 _NUM_CPUS: int = os.cpu_count() or 1
@@ -41,14 +41,18 @@ BuildModelFn: TypeAlias = Callable[
 CustomRolloutFn: TypeAlias = Callable[..., Sequence[SystemTrajectory]]
 """Replaces the default sysid_rollout. Called with keyword arguments:
 models, datas, control_signal, initial_states, param_dicts,
-rollout_signal_mapping, rollout_state_mapping, ctrl_mapping."""
+rollout_signal_mapping, rollout_state_mapping, ctrl_mapping.
+Returned trajectories must follow the same convention as sysid_rollout:
+``sensordata`` is pre-step and ``state`` is post-step."""
 
 ModifyResidualFn: TypeAlias = Callable[
     ..., tuple[np.ndarray, timeseries.TimeSeries, timeseries.TimeSeries]
 ]
 """Custom residual computation. Called as:
 modify_residual(params, sensordata_predicted, sensordata_measured,
-model, return_pred_all, state=..., sensor_weights=...)."""
+model, return_pred_all, state=..., sensor_weights=...).
+``state`` holds the pre-step full-physics states aligned with
+``sensordata_predicted``."""
 
 
 def construct_ts_from_defaults(
@@ -67,7 +71,10 @@ def construct_ts_from_defaults(
   the measured data.
 
   Args:
-    state_ts: Predicted state TimeSeries (time column already stripped).
+    state_ts: Predicted state TimeSeries (time column already stripped). When
+      state observations are enabled, ``state_ts.times`` must match
+      ``pred_sensordata.times`` (note that rolled-out ``state`` and
+      ``sensordata`` differ by one timestep).
     pred_sensordata: Raw predicted sensor TimeSeries from rollout.
     measured_sensordata: Measured sensor TimeSeries (defines the target layout).
     enabled_observations: Subset of observations to include.  If None, all
@@ -102,6 +109,7 @@ def construct_ts_from_defaults(
   predicted_data_out = np.zeros(shape)
 
   measured_signal_mapping = measured_sensordata.signal_mapping
+  state_times_checked = False
   for enabled_obs_name, enabled_obs_type in zip(
       enabled_observations_names, enabled_observations_types, strict=True
   ):
@@ -140,6 +148,19 @@ def construct_ts_from_defaults(
         or obs_type == timeseries.SignalType.MjStateQVel
         or obs_type == timeseries.SignalType.MjStateAct
     ):
+      if not state_times_checked:
+        if (
+            state_ts.times.shape != pred_sensordata.times.shape
+            or not np.allclose(
+                state_ts.times, pred_sensordata.times, rtol=1e-13, atol=1e-12
+            )
+        ):
+          raise ValueError(
+              "state_ts.times must match pred_sensordata.times when combining"
+              " state observations with pred_sensordata (rolled-out state is"
+              " post-step while sensordata is pre-step)."
+          )
+        state_times_checked = True
       state_indices = state_ts.signal_mapping[enabled_obs_name][1]
 
       values = state_ts.data[:, ..., state_indices]
@@ -153,6 +174,19 @@ def construct_ts_from_defaults(
   )
 
   return selected_measured_sensordata, ts_predicted_data
+
+
+def _mappings_equal(
+    a: timeseries.SignalMappingType | None,
+    b: timeseries.SignalMappingType | None,
+) -> bool:
+  if a is b:
+    return True
+  if a is None or b is None or a.keys() != b.keys():
+    return False
+  return all(
+      a[k][0] == b[k][0] and np.array_equal(a[k][1], b[k][1]) for k in a
+  )
 
 
 # Lowest level residual function, works on one model
@@ -276,11 +310,9 @@ def model_residual(
     assert pred_traj.state is not None
     pred_state = pred_traj.state.data
 
-    rollout_state_ts = timeseries.TimeSeries(
-        times=pred_state[:, 0],
-        data=pred_state[:, 1:],
-        signal_mapping=rollout_state_mapping,
-    )
+    # Sensor sample k is evaluated before step k, so align state with the
+    # pre-step state (initial_state, then pred_state[:-1]).
+    pre_step_state = np.vstack([pred_traj.initial_state, pred_state[:-1]])
 
     measuredidx = i % n_chunks
     measuredtraj = traj_measured[measuredidx]
@@ -292,18 +324,30 @@ def model_residual(
     # handle all resampling, etc.
     if modify_residual is not None:
       params.update_from_vector(models_x[i])
+      # Keep callbacks without a sensor_weights argument working by default.
+      weight_kwargs = (
+          {"sensor_weights": sensor_weights}
+          if sensor_weights is not None
+          else {}
+      )
       res, pred_sensordata, measured_sensordata = modify_residual(
           params,
           pred_sensordata,
           measured_sensordata,
           model,
           return_pred_all,
-          state=pred_state,
+          state=pre_step_state,
+          **weight_kwargs,
       )
 
     # If the user does not pass a residual function, resample
     # the ground truth data to match the sime times if requested.
     else:
+      rollout_state_ts = timeseries.TimeSeries(
+          times=pre_step_state[:, 0],
+          data=pre_step_state[:, 1:],
+          signal_mapping=rollout_state_mapping,
+      )
       measured_sensordata, pred_sensordata = construct_ts_from_defaults(
           rollout_state_ts,
           pred_sensordata,
@@ -320,26 +364,42 @@ def model_residual(
         pred_sensordata = pred_sensordata.resample(measured_sensordata.times)
 
       else:
-        # Do not include difference in first sensor outputs in residual vector.
-        # It corresponds to the initial condition and so provides little new
-        # information. Additionally the semantics of rollout
-        # make it difficult to
-        # simulate the sensor output corresponding to the initial condition.
+        # Predicted sample k is evaluated at the k-th control time, so pair
+        # samples by index; measured data may carry one extra trailing sample.
+        n_pred = pred_sensordata.data.shape[0]
+        n_meas = measured_sensordata.data.shape[0]
+        if n_meas not in (n_pred, n_pred + 1):
+          raise ValueError(
+              "With resample_true=False, measured_sensordata must have"
+              f" {n_pred} or {n_pred + 1} samples to match predicted"
+              f" sensordata, got {n_meas}."
+          )
         measured_sensordata = timeseries.TimeSeries(
-            measured_sensordata.times[1:],
-            measured_sensordata.data[1:, :],
+            measured_sensordata.times[:n_pred],
+            measured_sensordata.data[:n_pred, :],
             measured_sensordata.signal_mapping,
         )
 
+      # Weights follow the measured layout; unknown keys raise ValueError.
+      weights = signal_modifier.resolve_sensor_weights(
+          measured_sensordata.signal_mapping,
+          sensor_weights,
+          measured_sensordata.data.shape[1],
+          valid_names=(
+              rollout_signal_mapping.keys() | rollout_state_mapping.keys()
+          ),
+      )
       res = signal_modifier.weighted_diff(
           predicted_data=pred_sensordata.data,
           measured_data=measured_sensordata.data,
           model=model,
-          sensor_weights=sensor_weights,
+          sensor_weights=weights,
       )
       res = signal_modifier.normalize_residual(res, measured_sensordata.data)
 
-    if pred_sensordata.signal_mapping != measured_sensordata.signal_mapping:
+    if not _mappings_equal(
+        pred_sensordata.signal_mapping, measured_sensordata.signal_mapping
+    ):
       raise ValueError(
           "The observation mapping between the measured data and predicted"
           " rollout data is not the same. You have not modified the observation"
@@ -373,7 +433,7 @@ def build_residual_fn(**captured_kwargs):
 
       residual_fn = build_residual_fn(
           models_sequences=seqs,
-          signal_transform=transform,
+          modify_residual=transform.apply,
       )
       opt_params, result = optimize(params, residual_fn)
   """

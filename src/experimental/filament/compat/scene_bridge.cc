@@ -46,8 +46,6 @@ SceneBridge::SceneBridge(mjrfContext* ctx, mjrfScene* scene,
   model_resources_ = std::make_unique<ModelResources>(model, ctx_);
   scene_objects_ = std::make_unique<SceneObjects>(ctx_);
 
-  mjrf_configureSceneFromModel(scene_, model);
-
   auto clear_color = ReadElement(model, "filament.clear_color",
                                  filament::math::float4(0, 0, 0, 1));
   mjrf_setClearColor(ctx_, &clear_color[0]);
@@ -122,7 +120,7 @@ void SceneBridge::Update(const mjrRect& viewport, const mjvScene* scene) {
 
     // Draw flex edges and vertices as separate renderables.
     if (geom->type == mjGEOM_FLEX &&
-        (!scene->flexskinopt || model->flex_dim[geom->objid] == 1)) {
+        (!scene->flexskinopt || model->flex_dim[geom->objid] <= 1)) {
       mjrfMaterial material;
       mjrf_defaultMaterial(&material);
       material.color[0] = model->flex_rgba[4 * geom->objid + 0];
@@ -142,7 +140,9 @@ void SceneBridge::Update(const mjrRect& viewport, const mjvScene* scene) {
       const bool flexskin =
           scene->flexskinopt && !scene->flexfaceused[geom->objid];
 
-      if (radius > 0 && geom->dataid <= 0 && scene->flexvertopt &&
+      if (radius > 0 && geom->dataid <= 0 &&
+          (scene->flexvertopt ||
+           (flexskin && model->flex_dim[geom->objid] == 0)) &&
           !(scene->flexskinopt && scene->flexfaceused[geom->objid])) {
         // Use small spheres to represent vertices.
         const float rot[] = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f};
@@ -222,11 +222,12 @@ void SceneBridge::Update(const mjrRect& viewport, const mjvScene* scene) {
 
   // The headlight is a render request option rather than a scene light; record
   // its state here for GetHeadlight().
-  headlight_enabled_ = false;
+  headlight_color_[0] = 0.f;
+  headlight_color_[1] = 0.f;
+  headlight_color_[2] = 0.f;
   for (int i = 0; i < scene->nlight; ++i) {
     const mjvLight& scene_light = scene->lights[i];
     if (scene_light.id < 0 && scene_light.headlight) {
-      headlight_enabled_ = true;
       headlight_color_[0] = scene_light.diffuse[0];
       headlight_color_[1] = scene_light.diffuse[1];
       headlight_color_[2] = scene_light.diffuse[2];

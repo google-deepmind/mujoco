@@ -117,14 +117,18 @@
   #define mjNO_SANITIZE_CFI
 #endif
 
-// Atomics helper for size_t.
+// Atomics helpers for size_t.
 #if defined(_MSC_VER) && !defined(__clang__)
   #include <intrin.h>
   #define mj_atomic_add_size_t(ptr, val) \
       (size_t)_InterlockedExchangeAdd64((__int64 volatile*)(ptr), (__int64)(val))
+  #define mj_atomic_load_size_t(ptr) \
+      (size_t)_InterlockedCompareExchange64((__int64 volatile*)(ptr), 0, 0)
 #else
   #define mj_atomic_add_size_t(ptr, val) \
       __atomic_fetch_add(ptr, val, __ATOMIC_RELAXED)
+  #define mj_atomic_load_size_t(ptr) \
+      __atomic_load_n(ptr, __ATOMIC_RELAXED)
 #endif
 
 // Atomics helpers for mjtBool (1-byte _Bool) with acquire/release semantics.
@@ -153,6 +157,20 @@ static inline int mju_ctz64(uint64_t x) {
   int b = 0;
   while (!((x >> b) & 1ULL)) b++;
   return b;
+#endif
+}
+
+
+// count set bits in 64-bit integer
+static inline
+int mju_popcount64(uint64_t x) {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_popcountll(x);
+#else
+  x = x - ((x >> 1) & 0x5555555555555555ULL);
+  x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
+  x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
+  return (int)((x * 0x0101010101010101ULL) >> 56);
 #endif
 }
 

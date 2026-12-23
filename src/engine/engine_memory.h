@@ -64,7 +64,7 @@ MJAPI mjtNum* mj_stackAllocNum(mjData* d, size_t size);
 MJAPI int* mj_stackAllocInt(mjData* d, size_t size);
 
 // free bytes between the arena and the stack
-size_t mj_stackBytesAvailable(const mjData* d);
+MJAPI size_t mj_stackBytesAvailable(const mjData* d);
 
 // stack bytes one allocation of the given size and alignment takes, at most
 MJAPI size_t mj_stackBytes(size_t bytes, size_t alignment);
@@ -86,7 +86,7 @@ static inline void mj_clearEfc(mjData* d) {
   // deactivate the effective metric: its arena pointers were cleared above, so the
   // activity flag and counts consumers gate on must clear with them
   d->efm_active = 0;
-  d->nefmT = d->nefmA = d->nefmK = d->nefmL = d->nefmdof = d->nefmcon = d->nefmconK = 0;
+  d->nefmT = d->nefmA = d->nefmK = d->nefmL = d->nefmdof = d->nefmcon = d->nefmconK = d->nefmvisc = 0;
   d->contact = (mjContact*) d->arena;
 
   // if any contacts are allocated, clear their efc_address

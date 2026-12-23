@@ -17,8 +17,10 @@
 from unittest import mock
 
 import mujoco
+from mujoco import rollout
 from mujoco.sysid._src import timeseries
 from mujoco.sysid._src.trajectory import create_initial_state
+from mujoco.sysid._src.trajectory import ModelSequences
 from mujoco.sysid._src.trajectory import sysid_rollout
 from mujoco.sysid._src.trajectory import SystemTrajectory
 import numpy as np
@@ -75,6 +77,26 @@ def sample_trajectory(mock_model):
         state=state,
     )
     yield traj, control_mapping, sensordata_mapping, state_mapping
+
+
+@pytest.mark.parametrize("names", ["only_one", ["extra", "unexpected"]])
+def test_model_sequences_rejects_mismatched_names(names):
+  spec = mujoco.MjSpec.from_string("<mujoco/>")
+  model = spec.compile()
+  signal = timeseries.TimeSeries(np.array([0.0]), np.empty((1, 0)))
+  initial_state = np.zeros(
+      mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS.value)
+  )
+  count = 2 if isinstance(names, str) else 1
+  with pytest.raises(ValueError, match="sequence_name"):
+    ModelSequences(
+        "model",
+        spec,
+        names,
+        [initial_state] * count,
+        [signal] * count,
+        [signal] * count,
+    )
 
 
 def test_save_and_load_with_signal_mapping(
@@ -271,6 +293,14 @@ def test_split(sample_trajectory):
     assert chunk.state.signal_mapping == traj.state.signal_mapping
 
 
+@pytest.mark.parametrize("chunk_size", [0, -1])
+def test_split_rejects_nonpositive_chunk_sizes(sample_trajectory, chunk_size):
+  """Splitting with a zero or negative chunk size raises ValueError."""
+  traj, _, _, _ = sample_trajectory
+  with pytest.raises(ValueError, match="chunk_size must be positive"):
+    traj.split(chunk_size)
+
+
 def test_check_compatible_sensor_mismatch(box_model):
   """Mismatched sensor dimensions between data and model are caught before rollout."""
   times = np.array([0.0, 0.01, 0.02])
@@ -362,10 +392,247 @@ def test_sysid_rollout_broadcasts_inputs(
 
     assert actual_traj.model is model
     np.testing.assert_array_equal(actual_traj.initial_state, initial_state)
-    np.testing.assert_array_equal(actual_traj.control.times, control.times[:-1])
-    np.testing.assert_array_equal(actual_traj.control.data, control.data[:-1])
+    np.testing.assert_array_equal(actual_traj.control.times, control.times)
+    np.testing.assert_array_equal(actual_traj.control.data, control.data)
     assert actual_traj.state is not None and expected.state is not None
     np.testing.assert_array_equal(actual_traj.state.data, expected.state.data)
     np.testing.assert_array_equal(
         actual_traj.sensordata.data, expected.sensordata.data
     )
+
+
+_TWO_MOTOR_XML = """
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body name="x_body">
+        <joint name="x" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <body name="y_body" pos="0 1 0">
+        <joint name="y" type="slide" axis="0 1 0"/>
+        <geom size="0.1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor name="mx" joint="x"/>
+      <motor name="my" joint="y"/>
+    </actuator>
+    <sensor>
+      <jointactuatorfrc name="fx" joint="x"/>
+      <jointactuatorfrc name="fy" joint="y"/>
+    </sensor>
+  </mujoco>
+"""
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("precomputed_mappings", [False, True])
+def test_rollout_applies_reordered_named_controls(named, precomputed_mappings):
+  """Named controls are reordered to model actuator order during rollout."""
+  model = mujoco.MjModel.from_xml_string(_TWO_MOTOR_XML)
+  initial = create_initial_state(model, np.array([0.2, 0.3]))
+  times = np.arange(4) * model.opt.timestep
+  canonical = np.tile([1.0, 2.0], (len(times), 1))
+  recorded = canonical[:, ::-1].copy() if named else canonical.copy()
+  if named:
+    control = timeseries.TimeSeries.from_control_names(
+        times, recorded, model, names=["my", "mx"]
+    )
+  else:
+    control = timeseries.TimeSeries(times, recorded)
+  expected_state, expected_sensor = rollout.rollout(
+      model, mujoco.MjData(model), initial, canonical
+  )
+
+  kwargs = {}
+  if precomputed_mappings:
+    qpos, qvel, act, ctrl = timeseries.TimeSeries.compute_all_state_mappings(
+        model
+    )
+    kwargs = {
+        "rollout_signal_mapping": (
+            timeseries.TimeSeries.compute_all_sensor_mapping(model)
+        ),
+        "rollout_state_mapping": qpos | qvel | act,
+        "ctrl_mapping": ctrl,
+    }
+    with mock.patch.object(
+        timeseries.TimeSeries,
+        "compute_all_control_mapping",
+        autospec=True,
+        side_effect=AssertionError("should reuse precomputed ctrl_mapping"),
+    ):
+      actual = sysid_rollout(
+          model, mujoco.MjData(model), control, initial, **kwargs
+      )[0]
+  else:
+    actual = sysid_rollout(
+        model, mujoco.MjData(model), control, initial, **kwargs
+    )[0]
+
+  np.testing.assert_array_equal(actual.sensordata.data, expected_sensor[0])
+  np.testing.assert_array_equal(actual.state.data, expected_state[0])
+  np.testing.assert_array_equal(actual.control.data, canonical)
+  np.testing.assert_array_equal(actual.control.get_indices("mx_ctrl")[1], [0])
+  np.testing.assert_array_equal(actual.control.get_indices("my_ctrl")[1], [1])
+  np.testing.assert_array_equal(control.data, recorded)
+
+
+def test_each_batch_uses_its_own_control_mapping():
+  """Batched rollouts resolve each trajectory's controls independently."""
+  model = mujoco.MjModel.from_xml_string(_TWO_MOTOR_XML)
+  initial = create_initial_state(model, np.array([0.2, 0.3]))
+  times = np.arange(4) * model.opt.timestep
+  controls = [
+      timeseries.TimeSeries.from_control_names(
+          times, np.tile([1.0, 2.0], (len(times), 1)), model
+      ),
+      timeseries.TimeSeries.from_control_names(
+          times, np.tile([4.0, 3.0], (len(times), 1)), model, names=["my", "mx"]
+      ),
+  ]
+
+  actual = sysid_rollout(
+      model, mujoco.MjData(model), controls, [initial, initial]
+  )
+
+  for trajectory, expected in zip(
+      actual, [[1.0, 2.0], [3.0, 4.0]], strict=True
+  ):
+    np.testing.assert_array_equal(
+        trajectory.sensordata.data, np.tile(expected, (len(times), 1))
+    )
+    np.testing.assert_array_equal(
+        trajectory.control.data, np.tile(expected, (len(times), 1))
+    )
+
+
+def test_rollout_without_actuators():
+  """Models with no actuators roll out cleanly with zero-column controls."""
+  model = mujoco.MjModel.from_xml_string("""
+  <mujoco>
+    <worldbody><body><joint name="j"/><geom size="0.1"/></body></worldbody>
+    <sensor><jointpos name="pos" joint="j"/></sensor>
+  </mujoco>
+  """)
+  initial = create_initial_state(model, np.array([0.2]))
+  times = np.arange(4) * model.opt.timestep
+  control = timeseries.TimeSeries.from_control_names(
+      times, np.empty((len(times), 0)), model
+  )
+
+  actual = sysid_rollout(model, mujoco.MjData(model), control, initial)[0]
+
+  assert actual.control.data.shape == (len(times), 0)
+  np.testing.assert_allclose(actual.sensordata.data, 0.2)
+
+
+def test_canonical_controls_for_unnamed_actuators_keep_their_order():
+  """Unnamed actuators keep their canonical control column order."""
+  xml = _TWO_MOTOR_XML.replace('name="mx"', "").replace('name="my"', "")
+  model = mujoco.MjModel.from_xml_string(xml)
+  initial = create_initial_state(model, np.array([0.2, 0.3]))
+  times = np.arange(4) * model.opt.timestep
+  control = timeseries.TimeSeries.from_control_names(
+      times, np.tile([1.0, 2.0], (len(times), 1)), model
+  )
+
+  actual = sysid_rollout(model, mujoco.MjData(model), control, initial)[0]
+
+  np.testing.assert_array_equal(actual.sensordata.data, control.data)
+
+
+def test_reordered_controls_for_unnamed_actuators_raises():
+  """Reordering controls raises ValueError when actuators lack unique names."""
+  xml = """
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint name="x" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body>
+        <joint name="y" type="slide" axis="0 1 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body>
+        <joint name="z" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="x"/>
+      <motor joint="y"/>
+      <motor name="mz" joint="z"/>
+    </actuator>
+  </mujoco>
+  """
+  model = mujoco.MjModel.from_xml_string(xml)
+  initial = create_initial_state(model, np.array([0.1, 0.2, 0.3]))
+  times = np.arange(4) * model.opt.timestep
+  mapping = {
+      "_ctrl": (timeseries.SignalType.MjCtrl, np.array([2])),
+      "mz_ctrl": (timeseries.SignalType.MjCtrl, np.array([1])),
+  }
+  control = timeseries.TimeSeries(
+      times, np.tile([1.0, 2.0, 3.0], (len(times), 1)), mapping
+  )
+
+  with pytest.raises(ValueError, match="unique names"):
+    sysid_rollout(model, mujoco.MjData(model), control, initial)
+
+
+@pytest.mark.parametrize(
+    "invalid,message", [("missing", "mx_ctrl"), ("duplicate", "exactly once")]
+)
+def test_invalid_control_mapping_is_not_silently_ignored(invalid, message):
+  """Missing or duplicate control mappings raise ValueError during rollout."""
+  model = mujoco.MjModel.from_xml_string(_TWO_MOTOR_XML)
+  initial = create_initial_state(model, np.array([0.2, 0.3]))
+  times = np.arange(4) * model.opt.timestep
+  mapping = timeseries.TimeSeries.compute_all_control_mapping(model)
+  if invalid == "missing":
+    del mapping["mx_ctrl"]
+  else:
+    mapping["my_ctrl"] = (timeseries.SignalType.MjCtrl, np.array([0]))
+  control = timeseries.TimeSeries(
+      times, np.ones((len(times), model.nu)), mapping
+  )
+
+  with pytest.raises(ValueError, match=message):
+    sysid_rollout(model, mujoco.MjData(model), control, initial)
+
+
+@pytest.mark.parametrize("start_time", [0.0, 0.12])
+def test_sysid_rollout_stamps_sensors_when_they_are_evaluated(start_time):
+  """Sensor sample k is computed at the start of step k and stamped t_k."""
+  model = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option timestep="0.01" gravity="0 0 0"/>
+        <worldbody>
+          <body>
+            <joint name="slide" type="slide" axis="1 0 0"/>
+            <geom size="0.1" mass="1"/>
+          </body>
+        </worldbody>
+        <sensor><jointpos name="position" joint="slide"/></sensor>
+      </mujoco>
+      """)
+  # Unit velocity and no forces, so position(t) = t.
+  initial_state = create_initial_state(
+      model, np.array([start_time]), np.array([1.0])
+  )
+  initial_state[0] = start_time
+  times = start_time + np.arange(4) * model.opt.timestep
+  control = timeseries.TimeSeries(times, np.zeros((len(times), 0)))
+
+  traj = sysid_rollout(model, mujoco.MjData(model), control, initial_state)[0]
+
+  assert traj.state is not None
+  expected_times = np.concatenate(([initial_state[0]], traj.state.times[:-1]))
+  np.testing.assert_array_equal(traj.sensordata.times, expected_times)
+  np.testing.assert_allclose(
+      traj.sensordata.data[:, 0], traj.sensordata.times, atol=1e-12
+  )

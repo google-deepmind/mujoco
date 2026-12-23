@@ -1143,5 +1143,40 @@ TEST_F(PickBatchTest, PicksPosedActiveSimAtItsGridCell) {
   EXPECT_NEAR(fixed_hit.point[0], 2.0, 1e-4);
 }
 
+TEST(InteractionTest, AlignCameraUsesHomeOrResetsToTumble) {
+  mjSpec* spec = mj_makeSpec();
+  mjs_addCamera(mjs_findBody(spec, "world"), nullptr);
+  ModelPtr model(mj_compile(spec, nullptr), mj_deleteModel);
+  mj_deleteSpec(spec);
+  ASSERT_NE(model, nullptr);
+
+  mjvCamera camera;
+  mjv_defaultFreeCamera(model.get(), &camera);
+  const double default_azimuth = camera.azimuth;
+
+  // Without a home camera, fixed and tracking modes reset to tumble.
+  camera.azimuth = default_azimuth + 30.0;
+  EXPECT_EQ(AlignCamera(model.get(), &camera, 0), kTumbleCameraIdx);
+  EXPECT_EQ(camera.type, mjCAMERA_FREE);
+  EXPECT_DOUBLE_EQ(camera.azimuth, default_azimuth);
+  EXPECT_EQ(AlignCamera(model.get(), &camera, kTrackingCameraIdx), kTumbleCameraIdx);
+
+  // Free (WASD) mode keeps its index while recentering.
+  camera.azimuth = default_azimuth + 45.0;
+  EXPECT_EQ(AlignCamera(model.get(), &camera, kFreeCameraIdx), kFreeCameraIdx);
+  EXPECT_DOUBLE_EQ(camera.azimuth, default_azimuth);
+
+  // With a valid home camera, AlignCamera switches to it.
+  model->vis.global.cameraid = 0;
+  EXPECT_EQ(AlignCamera(model.get(), &camera, kTumbleCameraIdx), 0);
+  EXPECT_EQ(camera.type, mjCAMERA_FIXED);
+  EXPECT_EQ(camera.fixedcamid, 0);
+
+  // Out-of-range home camera falls back to the default free camera.
+  model->vis.global.cameraid = 99;
+  EXPECT_EQ(AlignCamera(model.get(), &camera, 0), kTumbleCameraIdx);
+  EXPECT_EQ(camera.type, mjCAMERA_FREE);
+}
+
 }  // namespace
 }  // namespace mujoco::studio

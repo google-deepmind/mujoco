@@ -19,6 +19,7 @@ from collections.abc import Mapping
 import contextlib
 import dataclasses
 import enum
+import functools
 import importlib
 import os
 import sys
@@ -65,6 +66,10 @@ class FileWatcher:
       self._stats[path] = _stat(path)
     return path
 
+  def unwatch(self, path: str) -> None:
+    """Stops polling a resolved path returned by watch()."""
+    self._stats.pop(path, None)
+
   def poll(self) -> set[str]:
     """Returns the resolved paths that changed since the previous poll."""
     now = time.monotonic()
@@ -96,14 +101,10 @@ def module_dir(name: str) -> str | None:
   return os.path.dirname(path) if path is not None else None
 
 
-def local_imports(module: types.ModuleType) -> list[types.ModuleType]:
-  """Returns the ``.py`` modules in the same directory that ``module`` uses."""
+def module_imports(module: types.ModuleType) -> list[types.ModuleType]:
+  """Returns the ``.py`` modules that ``module`` uses, wherever they live."""
   # Found through the module's globals: `import m` binds a module, and
   # `from m import f` binds an object whose `__module__` is `m`.
-  path = source_path(module)
-  if path is None:
-    return []
-  directory = os.path.dirname(path)
   found: dict[str, types.ModuleType] = {}
   for value in list(vars(module).values()):
     if isinstance(value, types.ModuleType):
@@ -116,10 +117,22 @@ def local_imports(module: types.ModuleType) -> list[types.ModuleType]:
       dep = sys.modules.get(name) if isinstance(name, str) else None
     if dep is None or dep is module or dep.__name__ in found:
       continue
-    dep_path = source_path(dep)
-    if dep_path is not None and os.path.dirname(dep_path) == directory:
+    if source_path(dep) is not None:
       found[dep.__name__] = dep
   return list(found.values())
+
+
+def local_imports(module: types.ModuleType) -> list[types.ModuleType]:
+  """Returns the ``.py`` modules in the same directory that ``module`` uses."""
+  path = source_path(module)
+  if path is None:
+    return []
+  directory = os.path.dirname(path)
+  return [
+      dep
+      for dep in module_imports(module)
+      if os.path.dirname(source_path(dep) or '') == directory
+  ]
 
 
 def reload_module(module: types.ModuleType) -> None:
@@ -133,7 +146,10 @@ def reload_module(module: types.ModuleType) -> None:
   snapshot = dict(vars(module))
   try:
     # importlib.reload (rather than exec) lets absl recognize a reload and
-    # accept the module's flag definitions again.
+    # accept the module's flag definitions again. Invalidate finder caches so
+    # recreating a transiently missing file within the same directory mtime
+    # tick is still discovered.
+    importlib.invalidate_caches()
     importlib.reload(module)
   except BaseException:
     vars(module).clear()
@@ -180,14 +196,50 @@ def reload_order(
   return order
 
 
-def current_class(cls: type[Any]) -> type[Any] | None:
-  """Returns the class now bound to ``cls``'s module and qualified name."""
-  obj: Any = sys.modules.get(cls.__module__)
-  for part in cls.__qualname__.split('.'):
+def _lookup(module: str, qualname: str) -> Any:
+  """Returns the current binding of a module-level or nested class name."""
+  obj: Any = sys.modules.get(module)
+  for part in qualname.split('.'):
     if obj is None or part == '<locals>':
       return None
     obj = getattr(obj, part, None)
+  return obj
+
+
+def current_class(cls: type[Any]) -> type[Any] | None:
+  """Returns the class now bound to ``cls``'s module and qualified name."""
+  obj = _lookup(cls.__module__, cls.__qualname__)
   return obj if isinstance(obj, type) else None
+
+
+def current_callable(fn: Any) -> Any:
+  """Returns the current implementation of a stored callback after a reload.
+
+  Resolve instance methods on their owner: a helper whose class was not
+  swapped still needs its old implementation. Class methods follow the new
+  class. Partials keep their arguments. Local functions, lambdas and other
+  callables without a stable binding are returned unchanged.
+
+  Args:
+    fn: The stored callback.
+  """
+  if isinstance(fn, functools.partial):
+    func = current_callable(fn.func)
+    if func is fn.func:
+      return fn
+    return functools.partial(func, *fn.args, **fn.keywords)
+  if isinstance(fn, types.MethodType):
+    owner = fn.__self__
+    if isinstance(owner, type):
+      owner = current_class(owner) or owner
+    method = getattr(owner, fn.__name__, None)
+    if isinstance(method, types.MethodType) and method != fn:
+      return method
+  elif isinstance(fn, types.FunctionType):
+    current = _lookup(fn.__module__, fn.__qualname__)
+    if isinstance(current, types.FunctionType):
+      return current
+  return fn
 
 
 def class_name(cls: type[Any]) -> str:

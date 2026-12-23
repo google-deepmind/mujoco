@@ -26,9 +26,11 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "lodepng.h"
 #include <mujoco/mjdata.h>
+#include <mujoco/mjmodel.h>
 #include <mujoco/mjui.h>
 #include <mujoco/mjvisualize.h>
 #include <mujoco/mjxmacro.h>
@@ -112,6 +114,9 @@ enum {
   SECT_EQUALITY,
   NSECT1
 };
+
+// leading item ids in SECT_CONTROL (must match defControl in MakeControlSection)
+enum { CTRL_NOISE_SCALE = 0, CTRL_NOISE_RATE, CTRL_CLEAR, CTRL_FIRST };
 
 // file section of UI
 const mjuiDef defFile[] = {
@@ -832,8 +837,7 @@ void MakePhysicsSection(mj::Simulate* sim) {
     {mjITEM_EDITINT,   "CCD Iter",      2, &(opt->ccd_iterations),    "1 0 1000"},
     {mjITEM_EDITNUM,   "CCD Tol",       2, &(opt->ccd_tolerance),     "1 0 1"},
     {mjITEM_EDITNUM,   "Sleep Tol",     2, &(opt->sleep_tolerance),   "1 0 1"},
-    {mjITEM_EDITINT,   "SDF Iter",      2, &(opt->sdf_iterations),    "1 1 20"},
-    {mjITEM_EDITINT,   "SDF Init",      2, &(opt->sdf_initpoints),    "1 1 100"},
+    {mjITEM_EDITINT,   "SDF Iter",      2, &(opt->sdf_iterations),    "1 0 3"},
     {mjITEM_SEPARATOR, "Physical Parameters", mjPRESERVE},
     {mjITEM_EDITNUM,   "Gravity",       2, opt->gravity,              "3"},
     {mjITEM_EDITNUM,   "Wind",          2, opt->wind,                 "3"},
@@ -961,6 +965,7 @@ void MakeRenderingSection(mj::Simulate* sim, const mjModel* m) {
       {mjITEM_END}
   };
   for (int i = 0; i < mjNVISFLAG; i++) {
+    if (i == mjVIS_SDF) { continue; }
     // set name
     mju::strcpy_arr(defFlag[0].name, mjVISSTRING[i][0]);
 
@@ -1274,9 +1279,12 @@ void MakeJointSection(mj::Simulate* sim) {
 void MakeControlSection(mj::Simulate* sim) {
   mjuiDef defControl[] = {
       {mjITEM_SECTION, "Control", mjPRESERVE, nullptr, "AC"},
+      {mjITEM_SLIDERNUM, "Noise scale", 5, &sim->ctrl_noise_std, "0 1"},
+      {mjITEM_SLIDERNUM, "Noise rate", 5, &sim->ctrl_noise_rate, "0 4"},
       {mjITEM_BUTTON, "Clear all", 2},
       {mjITEM_END}
   };
+  static_assert(sizeof(defControl) / sizeof(mjuiDef) == CTRL_FIRST + 2);
   mjuiDef defSlider[] = {
       {mjITEM_SLIDERNUM, "", 2, nullptr, "0 1"},
       {mjITEM_END}
@@ -1285,8 +1293,8 @@ void MakeControlSection(mj::Simulate* sim) {
   // add section
   mjui_add(&sim->ui1, defControl);
 
-  // add controls, exit if UI limit reached (Clear button already added)
-  int itemcnt = 1;
+  // add controls, exit if UI limit reached (noise sliders and Clear button already added)
+  int itemcnt = CTRL_FIRST;
   for (int i = 0; i < sim->actuator_ctrlrange_.size() && itemcnt < mjMAXUIITEM; i++) {
     // skip if actuator vis group is disabled
     int group = sim->actuator_group_[i];
@@ -1768,7 +1776,7 @@ void UiEvent(mjuiState* state) {
           sim->pending_.save_key = true;
           break;
 
-        case 12:  // History scrubber
+        case 10:  // History scrubber
           sim->run = 0;
 
           sim->pending_.load_from_history = true;
@@ -1832,6 +1840,25 @@ void UiEvent(mjuiState* state) {
           sim->cam.type       = mjCAMERA_FIXED;
           sim->cam.fixedcamid = sim->camera - 2;
         }
+      }
+
+      // W cycles off -> unshaded (Wireframe) -> shaded (Wire Overlay) -> off;
+      // clicking either button still toggles it independently. mjui_event
+      // already flipped mjRND_WIREFRAME before returning it.
+      if (state->type == mjEVENT_KEY && it->pdata == sim->scn.flags + mjRND_WIREFRAME) {
+        mjtByte& wf = sim->scn.flags[mjRND_WIREFRAME];
+        mjtByte& ov = sim->scn.flags[mjRND_WIREFRAME_OVERLAY];
+        if (!wf) {
+          wf = 0;
+          ov = 1;
+        } else if (ov) {
+          wf = 0;
+          ov = 0;
+        } else {
+          wf = 1;
+          ov = 0;
+        }
+        mjui0_update_section(sim, SECT_RENDERING);
       }
 
       // copy camera spec to clipboard (as MJCF element)
@@ -1907,7 +1934,21 @@ void UiEvent(mjuiState* state) {
     // control section
     if (it && it->sectionid == SECT_CONTROL) {
       // clear controls
-      if (it->itemid == 0) { sim->pending_.zero_ctrl = true; }
+      if (it->itemid == CTRL_CLEAR) {
+        sim->pending_.zero_ctrl = true;
+      } else if (it->itemid >= CTRL_FIRST &&
+                 !sim->is_passive_ &&
+                 sim->m_ &&
+                 sim->d_ &&
+                 sim->m_->nu > 0 &&
+                 it->type == mjITEM_SLIDERNUM &&
+                 it->pdata != nullptr) {
+        const auto* pctrl = static_cast<const mjtNum*>(it->pdata);
+        const int   u     = static_cast<int>(pctrl - sim->d_->ctrl);
+        if (u >= 0 && u < static_cast<int>(sim->ctrl_actuator_.size())) {
+          mj_wake(sim->m_, sim->d_, mjOBJ_ACTUATOR, sim->ctrl_actuator_[u]);
+        }
+      }
     }
 
     // stop if UI processed event
@@ -2215,6 +2256,9 @@ void Simulate::Sync(bool state_only) {
   for (int i = 0; i < m_->nu; ++i) {
     if (ctrl_[i] != ctrl_prev_[i]) {
       d_->ctrl[i] = ctrl_[i];
+      if (i < static_cast<int>(ctrl_actuator_.size())) {
+        mj_wake(m_, d_, mjOBJ_ACTUATOR, ctrl_actuator_[i]);
+      }
     } else {
       ctrl_[i] = d_->ctrl[i];
     }
@@ -2334,7 +2378,22 @@ void Simulate::Sync(bool state_only) {
   }
 
   if (pending_.zero_ctrl) {
-    mj_resetCtrl(m_, d_);
+    if (m_->nu > 0 && (m_->opt.enableflags & mjENBL_SLEEP)) {
+      std::vector<mjtNum> prev_ctrl(d_->ctrl, d_->ctrl + m_->nu);
+      mj_resetCtrl(m_, d_);
+      for (int i = 0; i < m_->nactuator; ++i) {
+        int uadr = m_->actuator_ctrladr[i];
+        int unum = m_->actuator_ctrlnum[i];
+        for (int k = 0; k < unum; ++k) {
+          if (d_->ctrl[uadr + k] != prev_ctrl[uadr + k]) {
+            mj_wake(m_, d_, mjOBJ_ACTUATOR, i);
+            break;
+          }
+        }
+      }
+    } else {
+      mj_resetCtrl(m_, d_);
+    }
     pending_.zero_ctrl = false;
   }
 
@@ -2573,16 +2632,19 @@ void Simulate::LoadOnRenderThread() {
     }
   }
 
-  // per-control group and name; multi-input actuators suffix the input name
+  // per-control group, actuator index, and name; multi-input actuators suffix the input name
   actuator_group_.resize(this->m_->nu);
+  ctrl_actuator_.resize(this->m_->nu);
   actuator_names_.clear();
   actuator_names_.reserve(this->m_->nu);
   for (int i = 0; i < this->m_->nactuator; ++i) {
     const char* actname = mj_id2name(this->m_, mjOBJ_ACTUATOR, i);
     int         ctrlnum = this->m_->actuator_ctrlnum[i];
     for (int k = 0; k < ctrlnum; ++k) {
-      actuator_group_[this->m_->actuator_ctrladr[i] + k] = this->m_->actuator_group[i];
-      std::string name                                   = actname ? actname : "";
+      int u              = this->m_->actuator_ctrladr[i] + k;
+      actuator_group_[u] = this->m_->actuator_group[i];
+      ctrl_actuator_[u]  = i;
+      std::string name   = actname ? actname : "";
       if (ctrlnum > 1 && actname) {
         const char* input_name = mj_actuatorInputName(this->m_, i, k);
 
@@ -2697,8 +2759,8 @@ void Simulate::LoadOnRenderThread() {
   this->ui0.sect[SECT_SIMULATION].item[6].slider.divisions = mjMAX(1, this->m_->nkey - 1);
 
   // set scrubber range and divisions
-  this->ui0.sect[SECT_SIMULATION].item[12].slider.range[0]  = 1 - nhistory_;
-  this->ui0.sect[SECT_SIMULATION].item[12].slider.divisions = nhistory_;
+  this->ui0.sect[SECT_SIMULATION].item[10].slider.range[0]  = 1 - nhistory_;
+  this->ui0.sect[SECT_SIMULATION].item[10].slider.divisions = nhistory_;
 
   // detect image sensors for visualization
   DetectImageSensors(this, this->m_);

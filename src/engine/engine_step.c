@@ -26,6 +26,7 @@
 #include "engine/engine_ipc.h"
 #include "engine/engine_macro.h"
 #include "engine/engine_sensor.h"
+#include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
 
@@ -74,8 +75,8 @@ void mj_checkVel(const mjModel* m, mjData* d) {
 }
 
 
-// check accelerations, reset if bad
-void mj_checkAcc(const mjModel* m, mjData* d) {
+// check accelerations, reset if bad; return 1 if bad and left unreset
+static int checkAcc(const mjModel* m, mjData* d) {
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv;
   int nv = sleep_filter ? d->nv_awake : m->nv;
 
@@ -85,10 +86,18 @@ void mj_checkAcc(const mjModel* m, mjData* d) {
     if (mju_isBad(d->qacc[i])) {
       if (warnAndReset(m, d, mjWARN_BADQACC, i)) {
         mj_forward(m, d);
+        return 0;
       }
-      return;
+      return 1;
     }
   }
+  return 0;
+}
+
+
+// check accelerations, reset if bad; wrapper around checkAcc
+void mj_checkAcc(const mjModel* m, mjData* d) {
+  checkAcc(m, d);
 }
 
 
@@ -103,7 +112,7 @@ void mj_step(const mjModel* m, mjData* d) {
   // is the free-flight acceleration mj_ipc linearizes about, and mj_ipc runs the solves itself and
   // recomputes the acceleration-stage sensors from its result
   mj_forward(m, d);
-  mj_checkAcc(m, d);
+  int badacc = checkAcc(m, d);
 
   // compare forward and inverse solutions if enabled
   if (mjENABLED(mjENBL_FWDINV)) {
@@ -126,8 +135,11 @@ void mj_step(const mjModel* m, mjData* d) {
     break;
 
   case mjINT_DISCRETE:
-    if (mjENABLED(mjENBL_IPC)) {
+    if (mj_isIPC(m)) {
       mj_ipc(m, d);
+      if (!badacc) {
+        mj_checkAcc(m, d);
+      }
     } else {
       mj_discrete(m, d);
     }
@@ -182,7 +194,7 @@ void mj_step2(const mjModel* m, mjData* d) {
   mj_fwdConstraintStage(m, d, skip_smooth);
   d->flg_rnepost = 0;  // clear flag for lazy evaluation
   mj_sensorAcc(m, d);
-  mj_checkAcc(m, d);
+  int badacc = checkAcc(m, d);
 
   // compare forward and inverse solutions if enabled
   if (mjENABLED(mjENBL_FWDINV)) {
@@ -191,8 +203,11 @@ void mj_step2(const mjModel* m, mjData* d) {
 
   // integrate with Euler, implicit or discrete; RK4 defaults to Euler
   if (m->opt.integrator == mjINT_DISCRETE) {
-    if (mjENABLED(mjENBL_IPC)) {
+    if (mj_isIPC(m)) {
       mj_ipc(m, d);
+      if (!badacc) {
+        mj_checkAcc(m, d);
+      }
     } else {
       mj_discrete(m, d);
     }
@@ -203,5 +218,91 @@ void mj_step2(const mjModel* m, mjData* d) {
   }
 
   d->timer[mjTIMER_STEP].number--;  // step was already counted in mj_step1
+  TM_END(mjTIMER_STEP);
+}
+
+
+// return 1 if Euler damping matrix depends on qvel (nonlinear polynomial damping)
+static int eulerDampDependsOnVel(const mjModel* m) {
+  if (mjDISABLED(mjDSBL_EULERDAMP) || mjDISABLED(mjDSBL_DAMPER)) {
+    return 0;
+  }
+
+  // check DOF damping polynomial
+  for (int i=0; i < m->nv; i++) {
+    if (!mju_isZero(m->dof_dampingpoly + mjNPOLY*i, mjNPOLY)) {
+      return 1;
+    }
+  }
+
+  // check joint actuator damping polynomial
+  for (int i=0; i < m->nactuator; i++) {
+    mjtTrn trntype = m->actuator_trntype[i];
+    if (trntype == mjTRN_JOINT || trntype == mjTRN_JOINTINPARENT) {
+      mjtNum gear = m->actuator_gear[6*m->actuator_outadr[i]];
+      if (gear && !mju_isZero(m->actuator_dampingpoly + mjNPOLY*i, mjNPOLY)) {
+        return 1;
+      }
+    }
+  }
+
+  return 0;
+}
+
+
+// advance simulation using control callback, skipstage is mjtStage
+void mj_stepSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor) {
+  TM_START;
+
+  // common to all integrators
+  mj_checkPos(m, d);
+  mj_checkVel(m, d);
+  mj_forwardSkip(m, d, skipstage, skipsensor);
+  int badacc = checkAcc(m, d);
+
+  // compare forward and inverse solutions if enabled
+  if (mjENABLED(mjENBL_FWDINV)) {
+    mj_compareFwdInv(m, d);
+  }
+
+  // use selected integrator
+  switch ((mjtIntegrator) m->opt.integrator) {
+  case mjINT_EULER: {
+    int skipfactor = (skipstage > mjSTAGE_POS) ||
+                     (skipstage == mjSTAGE_POS && !eulerDampDependsOnVel(m));
+    mj_EulerSkip(m, d, skipfactor);
+    break;
+  }
+
+  case mjINT_RK4:
+    // ignore skipstage
+    mj_RungeKutta(m, d, 4);
+    break;
+
+  case mjINT_IMPLICIT:
+  case mjINT_IMPLICITFAST: {
+    int skipfactor = (skipstage > mjSTAGE_VEL) ||
+                     (skipstage == mjSTAGE_VEL &&
+                      (mjDISABLED(mjDSBL_ACTUATION) || !m->nactuator));
+    mj_implicitSkip(m, d, skipfactor);
+    break;
+  }
+
+  case mjINT_DISCRETE:
+    // the solve already performed the velocity update: no skip-dependent work
+    if (mj_isIPC(m)) {
+      mj_ipc(m, d);
+      if (!badacc) {
+        mj_checkAcc(m, d);
+      }
+    } else {
+      mj_discrete(m, d);
+    }
+    break;
+
+  default:
+    mjERROR("invalid integrator");
+  }
+
   TM_END(mjTIMER_STEP);
 }

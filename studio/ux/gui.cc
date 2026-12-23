@@ -19,12 +19,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <span>
-#include <sstream>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -38,6 +37,7 @@
 #include "studio/sim/step_control.h"
 #include "studio/ux/clipboard.h"
 #include "studio/ux/gui_helpers.h"
+#include "studio/ux/icons.h"
 #include "studio/ux/imgui_widgets.h"
 #include "studio/ux/interaction.h"
 #include "studio/ux/theme.h"
@@ -50,12 +50,16 @@ struct SpeedStatus {
 };
 
 // Reports whether the measured step speed has drifted from the desired speed
-// enough for the toolbar to surface it, plus the measured value itself.
+// enough for the playbar to surface it, plus the measured value itself.
 static SpeedStatus IsSpeedMisaligned(const StepControl& step_control) {
   static bool misaligned = false;
 
   const float desired = step_control.GetSpeed();
   const float measured = step_control.GetSpeedMeasured();
+  if (measured < 0.0f) {
+    misaligned = false;
+    return {false, measured};
+  }
   const float deviation = std::abs(measured - desired);
 
   // Hysteresis: a raw threshold flips at exactly the 10% band edge, and
@@ -149,79 +153,6 @@ bool SectionHeader(const char* label, ImGuiTreeNodeFlags flags, float arrow_scal
   return is_open;
 }
 
-std::string GetDefaultIniPath() {
-  const char* home = std::getenv("HOME");
-  if (!home) {
-    home = std::getenv("USERPROFILE");
-  }
-  return std::string(home ? home : ".") + "/.mujoco.ini";
-}
-
-GuiTheme LoadTheme(const std::string& ini_path, GuiTheme def_theme) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  const std::string settings = LoadText(path);
-  if (settings.empty()) {
-    return def_theme;
-  }
-  KeyValues ux_section = ReadIniSection(settings, "[Studio][UX]");
-  return ReadIniValue(ux_section, "theme", def_theme);
-}
-
-GuiTheme LoadSettings(const std::string& ini_path, GuiTheme def_theme) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  const std::string settings = LoadText(path);
-  if (settings.empty()) {
-    return def_theme;
-  }
-  KeyValues ux_section = ReadIniSection(settings, "[Studio][UX]");
-  GuiTheme theme = ReadIniValue(ux_section, "theme", def_theme);
-  if (ImGui::GetCurrentContext() != nullptr) {
-    ImGui::LoadIniSettingsFromMemory(settings.data(), settings.size());
-  }
-  return theme;
-}
-
-void SaveSettings(GuiTheme theme, const std::string& ini_path) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  const std::string existing = LoadText(path);
-  std::string settings;
-  if (ImGui::GetCurrentContext() != nullptr) {
-    settings = ImGui::SaveIniSettingsToMemory();
-  }
-
-  // Preserve existing [Studio][UX] keys while updating theme.
-  KeyValues ux_dict = ReadIniSection(existing, "[Studio][UX]");
-  ux_dict["theme"] = std::to_string(static_cast<int>(theme));
-  AppendIniSection(settings, "[Studio][UX]", ux_dict);
-
-  // Preserve other Studio custom sections (e.g. [Studio][Plugins],
-  // [Studio][WindowStateStorage]).
-  std::istringstream f(existing);
-  std::string line;
-  std::vector<std::string> custom_sections;
-  while (std::getline(f, line)) {
-    if (!line.empty() && line.front() == '[' && line.back() == ']') {
-      if (line.rfind("[Studio]", 0) == 0 && line != "[Studio][UX]") {
-        if (std::find(custom_sections.begin(), custom_sections.end(), line) ==
-            custom_sections.end()) {
-          custom_sections.push_back(line);
-        }
-      }
-    }
-  }
-  for (const auto& sec : custom_sections) {
-    KeyValues kv = ReadIniSection(existing, sec);
-    AppendIniSection(settings, sec, kv);
-  }
-
-  SaveText(settings, path);
-}
-
-void ResetConfig(const std::string& ini_path) {
-  const std::string path = ini_path.empty() ? GetDefaultIniPath() : ini_path;
-  SaveText("\n\n", path);
-}
-
 void RescaleDock(float ratio) {
   if (ratio == 1) return;
   ImGuiID root = ImGui::GetID("Root");
@@ -238,14 +169,36 @@ void RescaleDock(float ratio) {
   }
 }
 
-ImVec4 ConfigureDockingLayout(bool show_toolbar, float status_bar_height) {
+namespace {
+
+// Below this DPI-independent width, docked panels drop their pixel floors and
+// the playbar stacks the timeline scrubber above the transport controls so the
+// scrubber gets the full bar width.
+constexpr float kCompactViewportWidth = 720.f;
+constexpr float kPlayBarSingleRowHeight = 44.f;
+constexpr float kPlayBarTwoRowHeight = 76.f;
+
+bool IsPlaybarCompact(float width, float dpi_scale) {
+  return dpi_scale > 0.0f && width < kCompactViewportWidth * dpi_scale;
+}
+
+}  // namespace
+
+float PlaybarHeight(float viewport_width, float dpi_scale) {
+  return (IsPlaybarCompact(viewport_width, dpi_scale) ? kPlayBarTwoRowHeight
+                                                      : kPlayBarSingleRowHeight) *
+         dpi_scale;
+}
+
+ImVec4 ConfigureDockingLayout(bool show_playbar, float status_bar_height) {
   ImGuiViewport* viewport = ImGui::GetMainViewport();
   const float scale = ImGui::GetWindowDpiScale();
   const float font_scale = ImGui::GetIO().FontGlobalScale;
+  const float dpi_scale = scale * font_scale;
 
   const float kPropertiesRelHeight = 0.3f;
-  const float kToolsBarHeight = show_toolbar ? 36.f * scale * font_scale : 0.0f;
   const float reserved_bottom = std::max(0.0f, status_bar_height);
+  const float kPlayBarHeight = show_playbar ? PlaybarHeight(viewport->Size.x, dpi_scale) : 0.0f;
 
   // Lay out from the absolute viewport origin with an explicitly computed
   // menu bar height, NOT from WorkPos/WorkSize: the work area only reflects
@@ -254,19 +207,16 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, float status_bar_height) {
   // a frame and every docked window re-clips (visible as UI-wide flicker).
   // The menu bar's height equals the frame height by definition.
   const float menu_bar_height = ImGui::GetFrameHeight();
-  const ImVec2 toolbar_pos{viewport->Pos.x, viewport->Pos.y + menu_bar_height};
-  const ImVec2 dockspace_pos{viewport->Pos.x, viewport->Pos.y + menu_bar_height + kToolsBarHeight};
+  const ImVec2 dockspace_pos{viewport->Pos.x, viewport->Pos.y + menu_bar_height};
   const ImVec2 dockspace_size{
-      viewport->Size.x, viewport->Size.y - menu_bar_height - kToolsBarHeight - reserved_bottom};
+      viewport->Size.x, viewport->Size.y - menu_bar_height - kPlayBarHeight - reserved_bottom};
   // Apply DPI-scaled pixel floors only when the viewport can fit both panels
   // and the 3D scene (>= 720 dp leaves > 30% for the central viewport).
   constexpr float kMinOptionsWidth = 248.f;
   constexpr float kMinInspectorWidth = 255.f;
-  constexpr float kMinFloorViewportWidth = 720.f;
-  const float dpi_scale = scale * font_scale;
   float options_rel_width = 0.15f;
   float inspector_rel_width = 0.22f;
-  if (dockspace_size.x > 0.0f && dockspace_size.x >= kMinFloorViewportWidth * dpi_scale) {
+  if (dockspace_size.x > 0.0f && dockspace_size.x >= kCompactViewportWidth * dpi_scale) {
     options_rel_width =
         std::max(options_rel_width, (kMinOptionsWidth * dpi_scale) / dockspace_size.x);
     const float remaining_width = dockspace_size.x * (1.0f - options_rel_width);
@@ -276,6 +226,8 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, float status_bar_height) {
 
   ImGuiID root = ImGui::GetID("Root");
   const bool first_time = (ImGui::DockBuilderGetNode(root) == nullptr);
+  DockNodes created_nodes;
+  created_nodes.root = root;
 
   const ImGuiID dpi_scale_key = ImHashStr("DockDpiScale");
   if (ImGuiWindow* dock_win = ImGui::FindWindowByName("Dockspace")) {
@@ -318,6 +270,13 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, float status_bar_height) {
     ImGui::DockBuilderDockWindow("Console", console);
     ImGui::DockBuilderDockWindow("Profiler", profiler);
     ImGui::DockBuilderFinish(root);
+
+    created_nodes.main = main;
+    created_nodes.options = options;
+    created_nodes.inspector = inspector;
+    created_nodes.properties = properties;
+    created_nodes.console = console;
+    created_nodes.profiler = profiler;
   }
 
   // Create a dummy window filling the entire workspace in which we can perform
@@ -346,22 +305,34 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, float status_bar_height) {
     const ImGuiDockNodeFlags kDockSpaceFlags =
         ImGuiDockNodeFlags_PassthruCentralNode | ImGuiDockNodeFlags_NoDockingOverCentralNode;
     ImGui::DockSpace(root, ImVec2(0.0f, 0.0f), kDockSpaceFlags);
-    ImGui::GetStateStorage()->SetFloat(dpi_scale_key, scale);
+    // Persist initial dock node IDs in Dockspace storage for GetDockNodes().
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    storage->SetFloat(dpi_scale_key, scale);
+    storage->SetInt(ImHashStr("DockNodeRoot"), static_cast<int>(root));
+    if (first_time) {
+      storage->SetInt(ImHashStr("DockNodeMain"), static_cast<int>(created_nodes.main));
+      storage->SetInt(ImHashStr("DockNodeOptions"), static_cast<int>(created_nodes.options));
+      storage->SetInt(ImHashStr("DockNodeInspector"), static_cast<int>(created_nodes.inspector));
+      storage->SetInt(ImHashStr("DockNodeProperties"), static_cast<int>(created_nodes.properties));
+      storage->SetInt(ImHashStr("DockNodeConsole"), static_cast<int>(created_nodes.console));
+      storage->SetInt(ImHashStr("DockNodeProfiler"), static_cast<int>(created_nodes.profiler));
+    }
     ImGui::End();
   }
 
-  // Toolbar is fixed at the top.
-  if (show_toolbar) {
+  // PlayBar is fixed at the bottom, above the status bar.
+  if (show_playbar) {
     ScopedStyle style;
     style.Var(ImGuiStyleVar_WindowBorderSize, 1.0f);
     style.Var(ImGuiStyleVar_WindowRounding, 0.0f);
     style.Var(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
-    const float toolbar_vpad =
-        std::max(0.f, (36.f * scale * font_scale - ImGui::GetFrameHeight()) * 0.5f);
-    style.Var(ImGuiStyleVar_WindowPadding, ImVec2(4 * scale, toolbar_vpad));
-    ImGui::SetNextWindowPos(toolbar_pos, ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(viewport->Size.x, 36.f * scale * font_scale), ImGuiCond_Always);
-    ImGui::Begin("ToolBar", nullptr, kFixedFlags);
+    // No vertical padding: PlaybarGui centers its row in the bar.
+    style.Var(ImGuiStyleVar_WindowPadding, ImVec2(6 * dpi_scale, 0));
+    ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x, viewport->Pos.y + viewport->Size.y -
+                                                        reserved_bottom - kPlayBarHeight),
+                            ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(viewport->Size.x, kPlayBarHeight), ImGuiCond_Always);
+    ImGui::Begin("PlayBar", nullptr, kFixedFlags);
     ImGui::End();
   }
 
@@ -378,78 +349,497 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, float status_bar_height) {
   return ImVec4(workspace_x, workspace_y, workspace_w, workspace_h);
 }
 
-void StepControlGui(StepControl* step_control, int& speed_index) {
-  ScopedStyle style;
+DockNodes GetDockNodes() {
+  DockNodes nodes;
+  if (ImGui::GetCurrentContext() == nullptr) return nodes;
 
-  bool is_dark = ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x < 0.5f;
-  const ImColor yellow = is_dark ? ImColor(158, 115, 18, 255) : ImColor(255, 215, 0, 255);
-  const ImColor green = is_dark ? ImColor(40, 125, 60, 255) : ImColor(40, 180, 40, 255);
+  ImGuiWindow* dock_win = ImGui::FindWindowByName("Dockspace");
 
-  auto make_button = [&](const char* icon, StepControl::PauseState target_state, ImColor color,
-                         ImDrawFlags corners, const char* tooltip = "", float hover_alpha = 1.f,
-                         float width_scale = 1.f) {
-    ImVec2 size(0, 0);
-    if (width_scale != 1.f) {
-      const ImGuiStyle& s = ImGui::GetStyle();
-      const float w = ImGui::CalcTextSize(icon).x + s.FramePadding.x * 2;
-      size.x = w * width_scale;
-    }
-    bool active = step_control->GetPauseState() == target_state;
-    if (ImGui_ColorButtonEx(icon, active, color, corners, size, hover_alpha)) {
-      step_control->SetPauseState(target_state);
-    }
-    if (!std::string_view(tooltip).empty()) {
-      ImGui::SetItemTooltip("%s", tooltip);
-    }
+  // Look up a live dock node ID stored during initial layout creation.
+  auto stored_node = [&](const char* key) -> ImGuiID {
+    if (dock_win == nullptr) return 0;
+    const ImGuiID id = static_cast<ImGuiID>(dock_win->StateStorage.GetInt(ImHashStr(key), 0));
+    return (id != 0 && ImGui::DockBuilderGetNode(id) != nullptr) ? id : 0;
   };
 
-  make_button(ICON_FA_PAUSE, StepControl::PauseState::kNormalPaused, yellow,
-              ImDrawFlags_RoundCornersLeft, "Pause", .3f, 1.6f);
-  ImGui::SameLine(0.f, 0.f);
-  make_button(ICON_FA_PLAY, StepControl::PauseState::kUnpaused, green,
-              ImDrawFlags_RoundCornersRight, "", .3f, 1.6f);
-
-  // Speed selection.
-  style.Reset();
-  ImGui::SameLine(0, ImGui::GetFrameHeight() * .6f);
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x +
-                                                             5.f * ImGui::GetStyle().FontScaleDpi,
-                                                         ImGui::GetStyle().FramePadding.y));
-
-  const auto [misaligned, measured] = IsSpeedMisaligned(*step_control);
-
-  char speed_preview[64];
-  if (misaligned) {
-    snprintf(speed_preview, sizeof(speed_preview), "%s %s (%-4.1f%%)", ICON_FA_TACHOMETER,
-             kPercentRealTime[speed_index], measured);
-  } else {
-    snprintf(speed_preview, sizeof(speed_preview), "%s %s", ICON_FA_TACHOMETER,
-             kPercentRealTime[speed_index]);
-  }
-
-  // Size the combo for the worst-case text so toggling the measured-speed
-  // suffix (or its digit count changing) never shifts the toolbar layout.
-  char speed_sizing[64];
-  snprintf(speed_sizing, sizeof(speed_sizing), "%s %s (-99.9%%)", ICON_FA_TACHOMETER,
-           kPercentRealTime[speed_index]);
-  ImGui::SetNextItemWidth(ImGui::CalcTextSize(speed_sizing).x +
-                          ImGui::GetStyle().FramePadding.x * 2.f);
-  if (ImGui::BeginCombo("##Speed", speed_preview, ImGuiComboFlags_NoArrowButton)) {
-    for (int n = 0; n < kPercentRealTime.size(); n++) {
-      if (ImGui::Selectable(kPercentRealTime[n], (speed_index == n))) {
-        SetSpeedIndex(step_control, speed_index, n);
-      }
+  // Prefer the live window or INI-restored dock ID, falling back to storage.
+  auto pane_node = [&](const char* window_name, const char* storage_key) -> ImGuiID {
+    if (ImGuiWindow* win = ImGui::FindWindowByName(window_name);
+        win != nullptr && win->DockId != 0 && ImGui::DockBuilderGetNode(win->DockId) != nullptr) {
+      return win->DockId;
     }
+    if (ImGuiWindowSettings* s = ImGui::FindWindowSettingsByID(ImHashStr(window_name));
+        s != nullptr && s->DockId != 0 && ImGui::DockBuilderGetNode(s->DockId) != nullptr) {
+      return s->DockId;
+    }
+    return stored_node(storage_key);
+  };
+
+  // Resolve root and central viewport nodes, then each built-in pane.
+  nodes.root = stored_node("DockNodeRoot");
+  if (nodes.root != 0) {
+    if (ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(nodes.root)) {
+      nodes.main = central->ID;
+    }
+  }
+  if (nodes.main == 0) {
+    nodes.main = stored_node("DockNodeMain");
+  }
+  nodes.options = pane_node("Options", "DockNodeOptions");
+  nodes.inspector = pane_node("Inspector", "DockNodeInspector");
+  nodes.properties = pane_node("Properties", "DockNodeProperties");
+  nodes.console = pane_node("Console", "DockNodeConsole");
+  nodes.profiler = pane_node("Profiler", "DockNodeProfiler");
+  return nodes;
+}
+
+namespace {
+
+// Returns `model`'s home camera ID when valid, or -1 otherwise.
+int HomeCameraId(const mjModel* model) {
+  const int home = model->vis.global.cameraid;
+  return (home >= 0 && home < model->ncam) ? home : -1;
+}
+
+// Returns whether `camera` already matches the pose AlignCamera would set.
+bool IsCameraAligned(const mjModel* model, const mjvCamera& camera, int camera_index) {
+  if (const int home = HomeCameraId(model); home >= 0) {
+    return camera_index == home && camera.type == mjCAMERA_FIXED && camera.fixedcamid == home;
+  }
+  if (camera_index != kTumbleCameraIdx && camera_index != kFreeCameraIdx) {
+    return false;
+  }
+  mjvCamera def;
+  mjv_defaultFreeCamera(model, &def);
+  if (camera.type != def.type || camera.orthographic != def.orthographic) {
+    return false;
+  }
+  const double pos_tol = std::max(1e-4, 1e-3 * std::abs(def.distance));
+  constexpr double kAngleTolDeg = 1e-2;
+  for (int i = 0; i < 3; ++i) {
+    if (std::abs(camera.lookat[i] - def.lookat[i]) > pos_tol) return false;
+  }
+  return std::abs(camera.distance - def.distance) <= pos_tol &&
+         std::abs(std::remainder(camera.azimuth - def.azimuth, 360.0)) <= kAngleTolDeg &&
+         std::abs(camera.elevation - def.elevation) <= kAngleTolDeg;
+}
+
+// Populates an open camera combo popup and updates `camera`/`index` on selection.
+bool CameraSelectionItems(const mjModel* model, mjvCamera& camera, int& index) {
+  if (model == nullptr) return false;
+  bool changed = false;
+  auto add_item = [&](int id) {
+    if (ImGui::Selectable(GetCameraName(model, camera, id).c_str(), id == index)) {
+      index = SetCamera(model, &camera, id);
+      changed = true;
+    }
+  };
+  add_item(kTumbleCameraIdx);
+  add_item(kFreeCameraIdx);
+  add_item(kTrackingCameraIdx);
+  for (int cam = 0; cam < model->ncam; ++cam) {
+    add_item(cam);
+  }
+  return changed;
+}
+
+// Draws a hairline divider between the halves of a joined control.
+void DrawPillDivider(ImDrawList* dl, float x, float min_y, float max_y) {
+  const float fb_scale = std::max(1.0f, ImGui::GetIO().DisplayFramebufferScale.x);
+  const float pad = std::round((max_y - min_y) * 0.22f);
+  ImVec4 col = ImGui::GetStyle().Colors[ImGuiCol_TextDisabled];
+  col.w *= 0.4f;
+  dl->AddRectFilled(ImVec2(x, min_y + pad), ImVec2(x + 1.0f / fb_scale, max_y - pad),
+                    ImGui::GetColorU32(col));
+}
+
+// Renders the camera selector and Align action as one continuous split pill.
+// The Align reticle rests muted while already aligned and brightens once the
+// camera moves or switches away from its home/default view.
+void CameraPillGui(const mjModel* model, mjvCamera& camera, int& camera_index, float scale) {
+  const ImGuiStyle& s = ImGui::GetStyle();
+  const float frame_h = ImGui::GetFrameHeight();
+  const float pad_x = std::max(s.FramePadding.x, std::round(6.0f * scale));
+  const float chevron_size = std::round(frame_h * 0.5f);
+  const float chevron_pad = std::round(4.0f * scale);
+  const float chevron_gap = std::round(2.0f * scale);
+
+  // Keep the selector width stable across camera switches so adjacent toggles
+  // do not jump sideways.
+  const float default_text_w =
+      ImGui::CalcTextSize((std::string(ICON_FA_CAMERA) + " Free: tumble").c_str()).x;
+  const float min_combo_w =
+      default_text_w + pad_x + chevron_gap + chevron_size + 2.0f * chevron_pad;
+  const float combo_w = std::round(std::max(GetExpectedLabelWidth(), min_combo_w));
+
+  const ImVec2 pill_min = ImGui::GetCursorScreenPos();
+  const float split_x = pill_min.x + combo_w;
+  const ImVec2 pill_max(split_x + frame_h, pill_min.y + frame_h);
+  const ImVec2 chevron_pos(split_x - chevron_pad - chevron_size,
+                           pill_min.y + std::round((frame_h - chevron_size) * 0.5f));
+  const float text_min_x = pill_min.x + pad_x;
+  const float text_max_x = chevron_pos.x - chevron_gap;
+
+  // Left half: transparent native combo for popup behavior and sizing, spanning
+  // at least the full pill width when open.
+  ImGui::SetNextItemWidth(combo_w);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(combo_w + frame_h, 0.0f),
+                                      ImVec2(std::numeric_limits<float>::max(), frame_h * 10.0f));
+  bool popup_open = false;
+  {
+    ScopedStyle combo_style;
+    combo_style.Color(ImGuiCol_FrameBg, ImColor(0, 0, 0, 0));
+    combo_style.Color(ImGuiCol_FrameBgHovered, ImColor(0, 0, 0, 0));
+    combo_style.Var(ImGuiStyleVar_FrameBorderSize, 0.0f);
+    popup_open = ImGui::BeginCombo("##Camera", nullptr, ImGuiComboFlags_NoArrowButton);
+  }
+  if (popup_open) {
+    CameraSelectionItems(model, camera, camera_index);
     ImGui::EndCombo();
   }
+  const bool cam_hovered = !popup_open && ImGui::IsItemHovered();
+  const bool cam_active = !popup_open && ImGui::IsItemActive();
 
-  ImGui::PopStyleVar();
-  if (misaligned) {
+  std::string cam_name;
+  std::string preview;
+  ImVec2 preview_size;
+  auto refresh_preview = [&]() {
+    cam_name = GetCameraName(model, camera, camera_index);
+    preview = std::string(ICON_FA_CAMERA) + " " + cam_name;
+    preview_size = ImGui::CalcTextSize(preview.c_str());
+  };
+  refresh_preview();
+  if (!popup_open) {
+    if (preview_size.x > text_max_x - text_min_x) {
+      ImGui::SetItemTooltip("Camera: %s\nSwitch camera ([ / ])", cam_name.c_str());
+    } else {
+      ImGui::SetItemTooltip("%s", "Switch camera ([ / ])");
+    }
+  }
+
+  // Right half: integrated Align action (kept clickable when aligned so drifts
+  // smaller than IsCameraAligned's tolerance still snap back).
+  ImGui::SameLine(0.0f, 0.0f);
+  const bool align_clicked = ImGui::InvisibleButton("##align", ImVec2(frame_h, frame_h));
+  const bool align_hovered = ImGui::IsItemHovered();
+  const bool align_active = ImGui::IsItemActive();
+  if (align_clicked) {
+    camera_index = AlignCamera(model, &camera, camera_index);
+    refresh_preview();
+  }
+  const bool has_home = HomeCameraId(model) >= 0;
+  const bool aligned = IsCameraAligned(model, camera, camera_index);
+  const char* mod = ImGui::GetIO().ConfigMacOSXBehaviors ? "Cmd" : "Ctrl";
+  const char* hint = has_home ? "Return to home camera" : "Recenter on the model";
+  if (aligned) {
+    hint = has_home ? "Already at home camera" : "Already at default view";
+  }
+  ImGui::SetItemTooltip("Align camera (%s+A)\n%s", mod, hint);
+
+  // Paint the unified pill back-to-front.
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const float rounding = s.FrameRounding;
+  dl->AddRectFilled(pill_min, pill_max, ImGui::GetColorU32(ImGuiCol_Button), rounding);
+
+  const bool cam_lit = popup_open || cam_hovered || cam_active;
+  const bool align_lit = align_hovered || align_active;
+  auto fill_half = [&](float x0, float x1, bool lit, bool active, ImDrawFlags corners) {
+    if (!lit) return;
+    const ImU32 col = ImGui::GetColorU32(active ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered);
+    dl->AddRectFilled(ImVec2(x0, pill_min.y), ImVec2(x1, pill_max.y), col, rounding, corners);
+  };
+  fill_half(pill_min.x, split_x, cam_lit, cam_active, ImDrawFlags_RoundCornersLeft);
+  fill_half(split_x, pill_max.x, align_lit, align_active, ImDrawFlags_RoundCornersRight);
+  if (!cam_lit && !align_lit) {
+    DrawPillDivider(dl, split_x, pill_min.y, pill_max.y);
+  }
+
+  ImGui::RenderTextEllipsis(dl, ImVec2(text_min_x, pill_min.y + s.FramePadding.y),
+                            ImVec2(text_max_x, pill_max.y), text_max_x, preview.c_str(), nullptr,
+                            &preview_size);
+  DrawIcon(dl, popup_open ? Icon::kChevronUp : Icon::kChevronDown, chevron_pos, chevron_size,
+           ImGui::GetColorU32(cam_lit ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+
+  const float icon_size = std::round(frame_h * 0.66f);
+  const float icon_inset = std::round((frame_h - icon_size) * 0.5f);
+  const ImU32 align_col =
+      ImGui::GetColorU32((!aligned || align_lit) ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+  DrawIcon(dl, Icon::kAlign, ImVec2(split_x + icon_inset, pill_min.y + icon_inset), icon_size,
+           align_col);
+
+  if (s.FrameBorderSize > 0.0f) {
+    dl->AddRect(pill_min, pill_max, ImGui::GetColorU32(ImGuiCol_Border), rounding,
+                s.FrameBorderSize);
+  }
+}
+
+// Returns true if the draw mode renders shaded geometry. Twin of
+// IsShadedDrawMode in src/render/filament/core/renderable.h; no default case, so
+// that the compiler flags new draw modes.
+bool IsShadedDrawMode(mjrDrawMode mode) {
+  switch (mode) {
+    case mjDRAW_MODE_DEFAULT:
+    case mjDRAW_MODE_DEFAULT_NO_TEXTURES:
+    case mjDRAW_MODE_ISLANDS:
+      return true;
+    case mjDRAW_MODE_WIREFRAME:
+    case mjDRAW_MODE_DEPTH:
+    case mjDRAW_MODE_SEGMENTATION_BY_ID:
+    case mjDRAW_MODE_SEGMENTATION_BY_COLOR:
+      return false;
+  }
+  return false;
+}
+
+// Returns the visible wireframe mode: mjDRAW_MODE_WIREFRAME counts as exclusive,
+// and other non-shaded draw modes ignore `wireframe_mode`.
+int VisibleWireframeMode(int wireframe_mode, mjrDrawMode draw_mode) {
+  if (draw_mode == mjDRAW_MODE_WIREFRAME) return mjWIREFRAME_MODE_EXCLUSIVE;
+  return IsShadedDrawMode(draw_mode) ? wireframe_mode : mjWIREFRAME_MODE_DISABLED;
+}
+
+// Sets the wireframe mode, leaving non-shaded draw modes so that it is visible.
+void SetWireframeMode(int new_mode, int& wireframe_mode, mjrDrawMode& draw_mode) {
+  if (!IsShadedDrawMode(draw_mode)) draw_mode = mjDRAW_MODE_DEFAULT;
+  wireframe_mode = new_mode;
+}
+
+// Renders the wireframe and wireframe overlay toggles as one joined, mutually
+// exclusive pair; clicking the active one turns it off. Returns true if clicked.
+bool WireframePairGui(int& wireframe_mode, mjrDrawMode& draw_mode, const char* shortcut) {
+  struct Half {
+    int mode;
+    Icon icon;
+    const char* id;
+    const char* tooltip;
+  };
+  constexpr Half kHalves[] = {
+      {mjWIREFRAME_MODE_EXCLUSIVE, Icon::kWireframe, "##wireframe", "Wireframe\nEdges only"},
+      {mjWIREFRAME_MODE_OVERLAY, Icon::kWireframeOverlay, "##wireframe_overlay",
+       "Wireframe overlay\nEdges over shaded geometry"},
+  };
+  const ImGuiStyle& s = ImGui::GetStyle();
+  const float size = ImGui::GetFrameHeight();
+  const ImVec2 pair_min = ImGui::GetCursorScreenPos();
+  const float split_x = pair_min.x + size;
+  const ImVec2 pair_max(split_x + size, pair_min.y + size);
+
+  bool clicked = false;
+  bool hovered[2];
+  bool held[2];
+  for (int i = 0; i < 2; ++i) {
+    const Half& half = kHalves[i];
+    if (i > 0) ImGui::SameLine(0.0f, 0.0f);
+    if (ImGui::InvisibleButton(half.id, ImVec2(size, size))) {
+      const bool on = VisibleWireframeMode(wireframe_mode, draw_mode) == half.mode;
+      SetWireframeMode(on ? mjWIREFRAME_MODE_DISABLED : half.mode, wireframe_mode, draw_mode);
+      clicked = true;
+    }
+    hovered[i] = ImGui::IsItemHovered();
+    held[i] = ImGui::IsItemActive();
+    if (shortcut != nullptr && shortcut[0] != '\0') {
+      ImGui::SetItemTooltip("%s (%s cycles)", half.tooltip, shortcut);
+    } else {
+      ImGui::SetItemTooltip("%s", half.tooltip);
+    }
+  }
+
+  // Paint the pair back-to-front, after both clicks are resolved.
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(pair_min, pair_max, ImGui::GetColorU32(ImGuiCol_Button), s.FrameRounding);
+  const int visible_mode = VisibleWireframeMode(wireframe_mode, draw_mode);
+  const float icon_size = std::round(size * 0.66f);
+  const float icon_inset = std::round((size - icon_size) * 0.5f);
+  bool any_filled = false;
+  for (int i = 0; i < 2; ++i) {
+    const bool on = visible_mode == kHalves[i].mode;
+    const float x = pair_min.x + i * size;
+    if (on || hovered[i] || held[i]) {
+      dl->AddRectFilled(
+          ImVec2(x, pair_min.y), ImVec2(x + size, pair_max.y),
+          ImGui::GetColorU32(on || held[i] ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered),
+          s.FrameRounding, i == 0 ? ImDrawFlags_RoundCornersLeft : ImDrawFlags_RoundCornersRight);
+      any_filled = true;
+    }
+    // Match IconToggle's dimmed icon while off.
+    const ImVec4 icon_color =
+        on ? s.Colors[ImGuiCol_Text]
+           : ImLerp(s.Colors[ImGuiCol_TextDisabled], s.Colors[ImGuiCol_Text], 0.5f);
+    DrawIcon(dl, kHalves[i].icon, ImVec2(x + icon_inset, pair_min.y + icon_inset), icon_size,
+             ImGui::GetColorU32(icon_color));
+  }
+  if (!any_filled) {
+    DrawPillDivider(dl, split_x, pair_min.y, pair_max.y);
+  }
+  if (s.FrameBorderSize > 0.0f) {
+    dl->AddRect(pair_min, pair_max, ImGui::GetColorU32(ImGuiCol_Border), s.FrameRounding,
+                s.FrameBorderSize);
+  }
+  return clicked;
+}
+
+}  // namespace
+
+void CycleWireframeMode(int& wireframe_mode, mjrDrawMode& draw_mode) {
+  int next = mjWIREFRAME_MODE_DISABLED;
+  switch (VisibleWireframeMode(wireframe_mode, draw_mode)) {
+    case mjWIREFRAME_MODE_DISABLED:
+      next = mjWIREFRAME_MODE_EXCLUSIVE;
+      break;
+    case mjWIREFRAME_MODE_EXCLUSIVE:
+      next = mjWIREFRAME_MODE_OVERLAY;
+      break;
+  }
+  SetWireframeMode(next, wireframe_mode, draw_mode);
+}
+
+float ViewportOverlayGui(const mjModel* model, mjvCamera& camera, int& camera_index,
+                         mjvOption* vis_options, mjrfRenderOpts* render_opts,
+                         mjrDrawMode* draw_mode, const ImVec4& workspace_rect) {
+  if (model == nullptr) return 0.0f;
+  const float scale = ImGui::GetWindowDpiScale();
+  const float margin = 8.0f * scale;
+  constexpr ImGuiWindowFlags kOverlayFlags =
+      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
+      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoBackground;
+  ImGui::SetNextWindowPos(ImVec2(workspace_rect.x + margin, workspace_rect.y + margin),
+                          ImGuiCond_Always);
+  // Scope zero padding/border to Begin so the combo popup and tooltips keep
+  // their default padding and border.
+  bool open = false;
+  {
+    ScopedStyle window_style;
+    window_style.Var(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    window_style.Var(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    open = ImGui::Begin("##ViewportOverlay", nullptr, kOverlayFlags);
+  }
+  float height = 0.0f;
+  if (open) {
+    // Composite translucent hover fills (e.g. Light theme) over Button so
+    // hovered overlay controls stay opaque over the 3D scene.
+    ScopedStyle overlay_style;
+    const ImVec4 btn = ImGui::GetStyleColorVec4(ImGuiCol_Button);
+    const ImVec4 hover = ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered);
+    if (hover.w < 1.0f) {
+      ImVec4 opaque_hover = ImLerp(btn, hover, hover.w);
+      opaque_hover.w = btn.w;
+      overlay_style.Color(ImGuiCol_ButtonHovered, ImColor(opaque_hover));
+    }
+
+    CameraPillGui(model, camera, camera_index, scale);
+
+    // Quick toggles for the most used visualization flags.
+    const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+    bool first = true;
+    auto next_toggle = [&]() {
+      ImGui::SameLine(0, first ? 2.0f * spacing : spacing);
+      first = false;
+    };
+    auto add_toggle = [&](Icon icon, const char* label, const char* shortcut, bool on) {
+      next_toggle();
+      ImGui::PushID(label);
+      const bool clicked = IconToggle("##toggle", icon, &on);
+      if (shortcut != nullptr && shortcut[0] != '\0') {
+        ImGui::SetItemTooltip("%s (%s)", label, shortcut);
+      } else {
+        ImGui::SetItemTooltip("%s", label);
+      }
+      ImGui::PopID();
+      return clicked;
+    };
+    auto add_vis_toggle = [&](Icon icon, const char* label, int flag) {
+      if (vis_options == nullptr) return;
+      mjtByte& value = vis_options->flags[flag];
+      if (add_toggle(icon, label, mjVISSTRING[flag][2], value != 0)) {
+        value = value ? 0 : 1;
+      }
+    };
+    const bool is_wasd = camera_index == kFreeCameraIdx;
+    add_vis_toggle(Icon::kContactPoints, "Contact points", mjVIS_CONTACTPOINT);
+    add_vis_toggle(Icon::kContactForces, "Contact forces", mjVIS_CONTACTFORCE);
+    add_vis_toggle(Icon::kJoints, "Joints", mjVIS_JOINT);
+    add_vis_toggle(Icon::kConvexHull, "Convex hull", mjVIS_CONVEXHULL);
+    add_vis_toggle(Icon::kTransparent, "Transparent", mjVIS_TRANSPARENT);
+    if (draw_mode != nullptr && render_opts != nullptr) {
+      // W flies the camera in WASD mode instead of cycling wireframe.
+      const char* shortcut = is_wasd ? nullptr : mjRNDSTRING[mjRND_WIREFRAME][2];
+      next_toggle();
+      if (WireframePairGui(render_opts->wireframe.mode, *draw_mode, shortcut)) {
+        if (vis_options != nullptr) {
+          vis_options->flags[mjVIS_ISLAND] = *draw_mode == mjDRAW_MODE_ISLANDS ? 1 : 0;
+        }
+      }
+    }
+    add_vis_toggle(Icon::kCenterOfMass, "Center of mass", mjVIS_COM);
+    height = ImGui::GetWindowSize().y;
+  }
+  ImGui::End();
+  return margin + height;
+}
+
+namespace {
+
+float SpeedComboExtraPadX(bool compact) {
+  return compact ? 0.f : 5.f * ImGui::GetStyle().FontScaleDpi;
+}
+
+// Worst-case width of SpeedComboGui so toggling the measured-speed suffix (or
+// its digit count changing) never shifts the surrounding layout. In compact
+// mode, omits the measured-speed suffix so the combo fits beside centered
+// transport controls on narrow screens.
+float SpeedComboWidth(int speed_index, bool compact = false) {
+  const int idx = std::clamp<int>(speed_index, 0, kPercentRealTime.size() - 1);
+  const char* suffix = compact ? "" : " (-99.9%)";
+  char speed_sizing[64];
+  std::snprintf(speed_sizing, sizeof(speed_sizing), "%s %s%s", ICON_FA_TACHOMETER,
+                kPercentRealTime[idx], suffix);
+  const float pad_x = ImGui::GetStyle().FramePadding.x + SpeedComboExtraPadX(compact);
+  return ImGui::CalcTextSize(speed_sizing).x + pad_x * 2.f;
+}
+
+// The speed selector: a combo of kPercentRealTime speeds, showing the measured
+// speed too when the simulation can't keep up (unless `compact` is true).
+void SpeedComboGui(StepControl& step_control, int& speed_index, bool compact = false) {
+  const int idx = std::clamp<int>(speed_index, 0, kPercentRealTime.size() - 1);
+  const float combo_width = SpeedComboWidth(idx, compact);
+  const ImVec2 frame_pad = ImGui::GetStyle().FramePadding;
+  const auto [misaligned, measured] = IsSpeedMisaligned(step_control);
+
+  char speed_preview[64];
+  if (misaligned && !compact) {
+    std::snprintf(speed_preview, sizeof(speed_preview), "%s %s (%-4.1f%%)", ICON_FA_TACHOMETER,
+                  kPercentRealTime[idx], measured);
+  } else {
+    std::snprintf(speed_preview, sizeof(speed_preview), "%s %s", ICON_FA_TACHOMETER,
+                  kPercentRealTime[idx]);
+  }
+
+  {
+    ScopedStyle style;
+    style.Var(ImGuiStyleVar_FramePadding,
+              ImVec2(frame_pad.x + SpeedComboExtraPadX(compact), frame_pad.y));
+    ImGui::SetNextItemWidth(combo_width);
+    if (ImGui::BeginCombo("##Speed", speed_preview, ImGuiComboFlags_NoArrowButton)) {
+      for (int n = 0; n < kPercentRealTime.size(); n++) {
+        if (ImGui::Selectable(kPercentRealTime[n], (idx == n))) {
+          SetSpeedIndex(&step_control, speed_index, n);
+        }
+      }
+      ImGui::EndCombo();
+    }
+  }
+
+  if (misaligned && compact) {
+    ImGui::SetItemTooltip("Desired Speed (Measured: %.1f%%)", measured);
+  } else if (misaligned) {
     ImGui::SetItemTooltip("%s", "Desired Speed (Measured Speed)");
   } else {
     ImGui::SetItemTooltip("%s", "Desired Speed");
   }
 }
+
+}  // namespace
 
 void SetSpeedIndex(StepControl* step_control, int& speed_index, int request_idx) {
   if (!step_control || request_idx == speed_index || kPercentRealTime.empty()) {
@@ -534,6 +924,23 @@ static std::string FormatTimelineTime(double time_in_s) {
   return buf;
 }
 
+namespace {
+
+constexpr float kScrubberFontScale = 0.9f;
+constexpr float kScrubberLineSpacing = 1.0f;
+constexpr float kScrubberMinHeight = 24.0f;
+
+// Two lines of scaled label text, or the 24 dp hit row if taller. Must be
+// called at the window's unscaled (1.0) font scale.
+float TimelineScrubberHeight() {
+  const float dpi_scale = ImGui::GetWindowDpiScale() * ImGui::GetIO().FontGlobalScale;
+  const float text_2lines_h =
+      ImGui::GetTextLineHeight() * kScrubberFontScale * 2.0f + kScrubberLineSpacing;
+  return std::max(kScrubberMinHeight * dpi_scale, text_2lines_h);
+}
+
+}  // namespace
+
 void TimelineScrubberGui(const mjModel* model, mjData* data, StepControl& step_control,
                          SimulationTimelineState& timeline) {
   // Timeline scrubber: spine + sliding knob widget.
@@ -567,8 +974,10 @@ void TimelineScrubberGui(const mjModel* model, mjData* data, StepControl& step_c
   const char* lh_bot_label = lh_bot_str.c_str();
   const char* rh_bot_label = rh_bot_str.c_str();
 
+  const float total_h = TimelineScrubberHeight();
+
   // Use slightly smaller text for timeline labels (e.g. 90% scale).
-  ImGui::SetWindowFontScale(0.9f);
+  ImGui::SetWindowFontScale(kScrubberFontScale);
 
   const ImVec2 cursor = ImGui::GetCursorScreenPos();
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
@@ -589,13 +998,12 @@ void TimelineScrubberGui(const mjModel* model, mjData* data, StepControl& step_c
   const float track_w =
       std::max(10.0f, ImGui::GetContentRegionAvail().x - lh_box_w - rh_box_w - spacing * 2.0f);
 
-  const float spine_h = 3.0f;
-  const float knob_w = 12.0f;
-  const float knob_h = 27.0f;  // 1.5x taller than 18.0f
+  const float dpi_scale = ImGui::GetWindowDpiScale() * ImGui::GetIO().FontGlobalScale;
+  const float spine_h = 4.0f * dpi_scale;
+  const float knob_w = 6.0f * dpi_scale;
+  const float knob_h = 18.0f * dpi_scale;
   const float text_line_h = ImGui::GetTextLineHeight();
-  const float custom_line_spacing = 1.0f;  // Decreased spacing between the two lines
-  const float text_2lines_h = text_line_h * 2.0f + custom_line_spacing;
-  const float total_h = std::max(knob_h, text_2lines_h);
+  const float text_2lines_h = text_line_h * 2.0f + kScrubberLineSpacing;
 
   // Vertical center of the track row.
   const float row_center_y = cursor.y + total_h * 0.5f;
@@ -673,9 +1081,9 @@ void TimelineScrubberGui(const mjModel* model, mjData* data, StepControl& step_c
     timeline.scrubber_active = false;
   }
 
-  // Draw LH labels (two lines, both right-aligned).
+  // Draw LH labels (two lines, both right-aligned; step count muted).
   const float text_y0 = row_center_y - text_2lines_h * 0.5f;
-  const float text_y1 = text_y0 + text_line_h + custom_line_spacing;
+  const float text_y1 = text_y0 + text_line_h + kScrubberLineSpacing;
 
   const float lh_top_x = cursor.x + lh_box_w - ImGui::CalcTextSize(lh_top_label).x;
   ImGui::SetCursorScreenPos(ImVec2(lh_top_x, text_y0));
@@ -684,28 +1092,28 @@ void TimelineScrubberGui(const mjModel* model, mjData* data, StepControl& step_c
 
   const float lh_bot_x = cursor.x + lh_box_w - ImGui::CalcTextSize(lh_bot_label).x;
   ImGui::SetCursorScreenPos(ImVec2(lh_bot_x, text_y1));
-  ImGui::TextUnformatted(lh_bot_label);
+  ImGui::TextDisabled("%s", lh_bot_label);
   ImGui::SetItemTooltip("%s", "Current simulation step");
 
-  // Draw RH labels (two lines, both left-aligned).
+  // Draw RH labels (two lines, both left-aligned; step count muted).
   const float rh_x0 = track_x0 + track_w + spacing;
   ImGui::SetCursorScreenPos(ImVec2(rh_x0, text_y0));
   ImGui::TextUnformatted(rh_top_label);
   ImGui::SetItemTooltip("%s", "Latest recorded time");
 
   ImGui::SetCursorScreenPos(ImVec2(rh_x0, text_y1));
-  ImGui::TextUnformatted(rh_bot_label);
+  ImGui::TextDisabled("%s", rh_bot_label);
   ImGui::SetItemTooltip("%s", "Latest recorded step");
 
   // Restore window font scale.
   ImGui::SetWindowFontScale(1.0f);
 
-  // Draw spine and knob on the draw list.
+  // Draw spine, filled progress track, and sleek capsule playhead.
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImGuiStyle& style = ImGui::GetStyle();
 
   // Spine.
-  const ImVec4 scrollbar_bg = ImGui::GetStyle().Colors[ImGuiCol_ScrollbarBg];
+  const ImVec4 scrollbar_bg = style.Colors[ImGuiCol_ScrollbarBg];
   ImGuiCol bg_col_idx;
   if (active) {
     bg_col_idx = ImGuiCol_FrameBgActive;
@@ -718,29 +1126,187 @@ void TimelineScrubberGui(const mjModel* model, mjData* data, StepControl& step_c
   dl->AddRectFilled(ImVec2(spine_x0, spine_y0), ImVec2(spine_x1, spine_y1), spine_col,
                     spine_h * 0.5f);
 
-  // Knob rectangle.
-  const float knob_x0 = knob_cx - knob_w * 0.5f;
-  const float knob_x1 = knob_cx + knob_w * 0.5f;
+  // Filled progress portion to the left of the playhead.
+  ImVec4 fill_col = style.Colors[active ? ImGuiCol_SliderGrabActive : ImGuiCol_SliderGrab];
+  fill_col.w *= (hovered || active) ? 0.85f : 0.6f;
+  if (knob_cx > spine_x0) {
+    dl->AddRectFilled(ImVec2(spine_x0, spine_y0), ImVec2(knob_cx, spine_y1),
+                      ImGui::GetColorU32(fill_col), spine_h * 0.5f);
+  }
+
+  // Capsule playhead (slightly wider when hovered or dragged).
+  const float draw_knob_w = (hovered || active) ? (knob_w + 2.0f * dpi_scale) : knob_w;
+  const float knob_x0 = knob_cx - draw_knob_w * 0.5f;
+  const float knob_x1 = knob_cx + draw_knob_w * 0.5f;
   const float knob_y0 = row_center_y - knob_h * 0.5f;
   const float knob_y1 = row_center_y + knob_h * 0.5f;
 
-  ImU32 knob_col;
-  if (active) {
-    knob_col = ImGui::GetColorU32(ImGuiCol_SliderGrabActive);
-  } else if (hovered) {
-    knob_col = ImGui::GetColorU32(ImGuiCol_SliderGrab);
-  } else {
-    knob_col = ImGui::GetColorU32(ImGuiCol_SliderGrab);
-  }
+  const ImU32 knob_col =
+      ImGui::GetColorU32((hovered || active) ? ImGuiCol_SliderGrabActive : ImGuiCol_SliderGrab);
   dl->AddRectFilled(ImVec2(knob_x0, knob_y0), ImVec2(knob_x1, knob_y1), knob_col,
-                    style.GrabRounding);
-  // Knob border.
-  dl->AddRect(ImVec2(knob_x0, knob_y0), ImVec2(knob_x1, knob_y1),
-              ImGui::GetColorU32(ImGuiCol_Border), style.GrabRounding);
+                    draw_knob_w * 0.5f);
 
   // Advance layout cursor past this row.
   ImGui::SetCursorScreenPos(ImVec2(cursor.x, cursor.y + total_h));
   ImGui::Dummy(ImVec2(0.0f, 0.0f));
+}
+
+void PlaybarGui(const mjModel* model, mjData* data, StepControl& step_control,
+                SimulationTimelineState& timeline, int& speed_index,
+                const std::function<void()>& reset, const std::function<void()>& reload) {
+  using PauseState = StepControl::PauseState;
+  ImGui::PushID("Playbar");
+
+  const float dpi_scale = ImGui::GetWindowDpiScale() * ImGui::GetIO().FontGlobalScale;
+  const float start_x = ImGui::GetCursorPosX();
+  const float row_y = ImGui::GetCursorPosY();
+  const float avail_w = ImGui::GetContentRegionAvail().x;
+  const float row_h = std::max(ImGui::GetContentRegionAvail().y, ImGui::GetFrameHeight());
+  const bool compact = IsPlaybarCompact(ImGui::GetWindowWidth(), dpi_scale);
+
+  const float frame_h = ImGui::GetFrameHeight();
+  const float tight_sp = ImGui::GetStyle().ItemInnerSpacing.x;
+  const float group_spacing = frame_h * 0.8f;
+  const ImVec2 button(frame_h * 1.35f, frame_h);
+  const float play_w = frame_h * 2.1f;
+  const float scrubber_h = TimelineScrubberHeight();
+
+  const int oldest = std::min(0, 1 - timeline.history_size);
+  const bool at_oldest = timeline.history_index <= oldest;
+  const bool at_latest = timeline.history_index >= 0;
+  const bool running = step_control.GetPauseState() == PauseState::kUnpaused;
+  // Viewing history needs the simulation paused, as for the scrubber.
+  auto load_frame = [&](int index) {
+    timeline.SetHistoryIndex(index);
+    step_control.SetPauseState(PauseState::kNormalPaused);
+  };
+
+  auto draw_divider = [&]() {
+    ImGui::SameLine(0, group_spacing * 0.5f);
+    ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
+    ImGui::SameLine(0, group_spacing * 0.5f);
+  };
+
+  bool show_jump = true;
+  float transport_x = 0.0f;
+  float speed_x = 0.0f;
+  float controls_y = row_y + std::max(0.0f, (row_h - frame_h) * 0.5f);
+  if (compact) {
+    // Place Reset/Reload on the left, Speed on the right, and center the
+    // symmetric transport group on Play/Pause. Drop the jump-to-end buttons if
+    // they would collide with the left or right group.
+    const float left_w = 2.0f * button.x + tight_sp;
+    const float speed_w = SpeedComboWidth(speed_index, /*compact=*/true);
+    const float base_transport_w = play_w + 2.0f * (button.x + tight_sp);
+    const float full_transport_w = base_transport_w + 2.0f * (button.x + tight_sp);
+    const float min_side_clearance = std::max(left_w, speed_w) + group_spacing;
+    show_jump = full_transport_w * 0.5f + min_side_clearance <= avail_w * 0.5f;
+    const float transport_w = show_jump ? full_transport_w : base_transport_w;
+    transport_x =
+        std::max(start_x + left_w + group_spacing, start_x + (avail_w - transport_w) * 0.5f);
+    speed_x = std::max(transport_x + transport_w + group_spacing, start_x + avail_w - speed_w);
+
+    const float row_gap = 6.0f * dpi_scale;
+    const float total_h = scrubber_h + row_gap + frame_h;
+    const float top_y = row_y + std::max(0.0f, (row_h - total_h) * 0.5f);
+    ImGui::SetCursorPosY(top_y);
+    TimelineScrubberGui(model, data, step_control, timeline);
+    controls_y = top_y + scrubber_h + row_gap;
+  }
+
+  // Borderless at rest, hover/press fill from theme, so Play/Pause and the
+  // scrubber carry the visual focus. Use a stable "###id" suffix so icon swaps
+  // do not change the ImGui item ID.
+  auto ghost_button = [&](const char* icon, const char* id, const char* tooltip,
+                          bool disabled = false) {
+    char label[32];
+    std::snprintf(label, sizeof(label), "%s###%s", icon, id);
+    ScopedStyle ghost;
+    ghost.Var(ImGuiStyleVar_FrameBorderSize, 0.0f);
+    ghost.Color(ImGuiCol_Button, ImColor(0, 0, 0, 0));
+    ImGui::BeginDisabled(disabled);
+    const bool clicked = ImGui::Button(label, button);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", tooltip);
+    }
+    return clicked;
+  };
+
+  ImGui::SetCursorPos(ImVec2(start_x, controls_y));
+  if (ghost_button(ICON_FA_UNDO, "Reset", "Reset (Backspace)")) {
+    reset();
+  }
+  ImGui::SameLine(0, tight_sp);
+  if (ghost_button(ICON_FA_REFRESH, "Reload", "Reload model")) {
+    reload();
+  }
+
+  if (compact) {
+    ImGui::SetCursorPos(ImVec2(transport_x, controls_y));
+  } else {
+    draw_divider();
+  }
+  if (show_jump) {
+    if (ghost_button(ICON_FA_FAST_BACKWARD, "JumpOldest", "Jump to the oldest recorded frame",
+                     at_oldest)) {
+      load_frame(oldest);
+    }
+    ImGui::SameLine(0, tight_sp);
+  }
+  if (ghost_button(ICON_FA_CARET_LEFT, "StepBack", "Step back one frame (Left)", at_oldest)) {
+    load_frame(timeline.history_index - 1);
+  }
+
+  // Play / pause toggle, green while running. Use "###" so the ImGui ID stays
+  // stable when the icon flips between play and pause.
+  ImGui::SameLine(0, tight_sp);
+  const bool is_dark = ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x < 0.5f;
+  const ImColor green = is_dark ? ImColor(40, 125, 60, 255) : ImColor(40, 180, 40, 255);
+  char play_label[32];
+  std::snprintf(play_label, sizeof(play_label), "%s###PlayPause",
+                running ? ICON_FA_PAUSE : ICON_FA_PLAY);
+  if (ImGui_ColorButton(play_label, running, green, ImVec2(play_w, frame_h))) {
+    step_control.SetPauseState(running ? PauseState::kNormalPaused : PauseState::kUnpaused);
+  }
+  ImGui::SetItemTooltip("%s", running ? "Pause (Space)" : "Play (Space)");
+
+  // Disable single-stepping while running: StepControl only consumes a single
+  // step request once paused, so clicking it while running would defer a step.
+  ImGui::SameLine(0, tight_sp);
+  const char* step_fwd_tooltip =
+      !at_latest ? "Step forward one frame (Right)"
+                 : (running ? "Pause to single step (Right)" : "Single step (Right)");
+  if (ghost_button(ICON_FA_CARET_RIGHT, "StepForward", step_fwd_tooltip,
+                   /*disabled=*/running && at_latest)) {
+    if (at_latest) {
+      step_control.RequestSingleStep();
+    } else {
+      load_frame(timeline.history_index + 1);
+    }
+  }
+  if (show_jump) {
+    ImGui::SameLine(0, tight_sp);
+    if (ghost_button(ICON_FA_FAST_FORWARD, "JumpLatest", "Jump to the latest frame", at_latest)) {
+      load_frame(0);
+    }
+  }
+
+  if (compact) {
+    ImGui::SetCursorPos(ImVec2(speed_x, controls_y));
+  } else {
+    draw_divider();
+  }
+  SpeedComboGui(step_control, speed_index, compact);
+
+  if (!compact) {
+    draw_divider();
+    // The scrubber fills the rest of the row.
+    ImGui::SetCursorPosY(row_y + std::max(0.0f, (row_h - scrubber_h) * 0.5f));
+    TimelineScrubberGui(model, data, step_control, timeline);
+  }
+
+  ImGui::PopID();
 }
 
 void SimulationGui(const SimulationGuiContext& ctx) {
@@ -756,130 +1322,8 @@ void SimulationGui(const SimulationGuiContext& ctx) {
     const float slider_w =
         -ImGui::CalcTextSize(" Keyframe").x - ImGui::GetStyle().ItemInnerSpacing.x;
 
-    bool is_dark = ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x < 0.5f;
-    const ImColor green = is_dark ? ImColor(40, 125, 60, 255) : ImColor(40, 180, 40, 255);
-    const ImColor yellow = is_dark ? ImColor(158, 115, 18, 255) : ImColor(255, 215, 0, 255);
-
-    // Reset / Reload / Align buttons.
-    {
-      char reset_label[32];
-      std::snprintf(reset_label, sizeof(reset_label), "%s  Reset", ICON_FA_UNDO);
-      char reload_label[32];
-      std::snprintf(reload_label, sizeof(reload_label), "%s  Reload", ICON_FA_REFRESH);
-      char align_label[32];
-      std::snprintf(align_label, sizeof(align_label), "%s  Align", ICON_FA_CROSSHAIRS);
-
-      const float avail = ImGui::GetContentRegionAvail().x;
-      const float spacing = ImGui::GetStyle().ItemSpacing.x;
-      const float btn_w = (avail - spacing * 2) / 3.0f;
-
-      if (ImGui::Button(reset_label, ImVec2(btn_w, 0))) {
-        ctx.reset();
-      }
-      ImGui::SameLine();
-      if (ImGui::Button(reload_label, ImVec2(btn_w, 0))) {
-        ctx.reload();
-      }
-      ImGui::SameLine();
-      if (ImGui::Button(align_label, ImVec2(btn_w, 0))) {
-        ctx.align();
-      }
-    }
-
-    // Pause / Run toggle.
-    {
-      ImGui::Spacing();
-      char pause_label[32];
-      std::snprintf(pause_label, sizeof(pause_label), "%s  Pause", ICON_FA_PAUSE);
-      char run_label[32];
-      std::snprintf(run_label, sizeof(run_label), "%s  Run", ICON_FA_PLAY);
-
-      bool paused = ctx.step_control->GetPauseState() != StepControl::PauseState::kUnpaused;
-      bool running = ctx.step_control->GetPauseState() == StepControl::PauseState::kUnpaused;
-
-      const float avail = ImGui::GetContentRegionAvail().x;
-      const float half = avail * 0.5f;
-      const float h = ImGui::GetFrameHeight() * 1.4f;
-
-      ImGui::SetWindowFontScale(1.3f);
-      if (ImGui_ColorButtonEx(pause_label, paused, yellow, ImDrawFlags_RoundCornersLeft,
-                              ImVec2(half, h))) {
-        ctx.step_control->SetPauseState(StepControl::PauseState::kNormalPaused);
-      }
-      ImGui::SameLine(0.f, 0.f);
-      if (ImGui_ColorButtonEx(run_label, running, green, ImDrawFlags_RoundCornersRight,
-                              ImVec2(half, h))) {
-        ctx.step_control->SetPauseState(StepControl::PauseState::kUnpaused);
-      }
-      ImGui::SetWindowFontScale(1.0f);
-    }
-
-    // Speed slider.
-    {
-      const int max_idx = kPercentRealTime.size() - 1;
-      int slider_val = max_idx - (*ctx.speed_index);
-      float speed_pct = std::stof(kPercentRealTime[(*ctx.speed_index)]);
-
-      char fmt[64];
-      const float desired = ctx.step_control->GetSpeed();
-      const float measured = ctx.step_control->GetSpeedMeasured();
-      bool misaligned = std::abs(measured - desired) > 0.1f * desired;
-      if (misaligned) {
-        std::snprintf(fmt, sizeof(fmt), "%.1f%%%% (%.1f%%%%)", speed_pct, measured);
-      } else {
-        std::snprintf(fmt, sizeof(fmt), "%.1f%%%%", speed_pct);
-      }
-
-      ImGui::SetNextItemWidth(slider_w);
-      if (ImGui::SliderInt("Speed", &slider_val, 0, max_idx, fmt)) {
-        SetSpeedIndex(ctx.step_control, *ctx.speed_index, max_idx - slider_val);
-      }
-      if (misaligned) {
-        ImGui::SetItemTooltip("%s", "Desired Speed (Measured Speed)");
-      } else {
-        ImGui::SetItemTooltip("%s", "Percent of real-time");
-      }
-    }
-
-    // History controls (Frame Scrubber).
-    if (ctx.timeline != nullptr && ctx.timeline->history_size > 0) {
-      ImGui::Spacing();
-      ImGui::Separator();
-      ImGui::Spacing();
-      char prev_label[32];
-      std::snprintf(prev_label, sizeof(prev_label), "%s Step Back", ICON_FA_CARET_LEFT);
-      char next_label[32];
-      std::snprintf(next_label, sizeof(next_label), "%s Step Fwd", ICON_FA_CARET_RIGHT);
-
-      const float avail = ImGui::GetContentRegionAvail().x;
-      const float spacing = ImGui::GetStyle().ItemSpacing.x;
-      const float btn_w = (avail - spacing) / 2.0f;
-
-      if (ImGui::Button(prev_label, ImVec2(btn_w, 0))) {
-        ctx.timeline->SetHistoryIndex(ctx.timeline->history_index - 1);
-        ctx.step_control->SetPauseState(StepControl::PauseState::kNormalPaused);
-      }
-      ImGui::SetItemTooltip("%s", "Load previous frame from history");
-      ImGui::SameLine();
-      if (ImGui::Button(next_label, ImVec2(btn_w, 0))) {
-        if (ctx.timeline->history_index == 0) {
-          ctx.step_control->RequestSingleStep();
-        } else {
-          ctx.timeline->SetHistoryIndex(ctx.timeline->history_index + 1);
-          ctx.step_control->SetPauseState(StepControl::PauseState::kNormalPaused);
-        }
-      }
-      ImGui::SetItemTooltip("%s", "Load next frame from history / Single step");
-
-      // Timeline scrubber.
-      TimelineScrubberGui(ctx.model, ctx.data, *ctx.step_control, *ctx.timeline);
-    }
-
     // Keyframe controls.
     if (ctx.model->nkey > 0) {
-      ImGui::Spacing();
-      ImGui::Separator();
-      ImGui::Spacing();
       {
         if (*ctx.key_idx >= ctx.model->nkey || *ctx.key_idx < -1) {
           *ctx.key_idx = -1;
@@ -928,11 +1372,11 @@ void SimulationGui(const SimulationGuiContext& ctx) {
         }
         ImGui::SetItemTooltip("%s", "Copy active state to clipboard as MJCF XML");
       }
-    }
 
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
+      ImGui::Spacing();
+      ImGui::Separator();
+      ImGui::Spacing();
+    }
 
     // Thread control.
     ImGui::SetNextItemWidth(slider_w);
@@ -1087,35 +1531,10 @@ bool CameraSelectionGui(const mjModel* model, mjData* data, mjvCamera& camera, i
 
   ImGui::SetNextItemWidth(GetExpectedLabelWidth());
 
-  auto select = [&](int type, int idx) {
-    if (ImGui::Selectable(GetCameraName(model, camera, type).c_str(), (type == idx))) {
-      return true;
-    }
-    return false;
-  };
-
   bool changed = false;
-
   const std::string preview = std::string(ICON_CAMERA) + " " + GetCameraName(model, camera, index);
   if (ImGui::BeginCombo("##Camera", preview.c_str(), ImGuiComboFlags_NoArrowButton)) {
-    if (select(kTumbleCameraIdx, index)) {
-      index = SetCamera(model, &camera, kTumbleCameraIdx);
-      changed = true;
-    }
-    if (select(kFreeCameraIdx, index)) {
-      index = SetCamera(model, &camera, kFreeCameraIdx);
-      changed = true;
-    }
-    if (select(kTrackingCameraIdx, index)) {
-      index = SetCamera(model, &camera, kTrackingCameraIdx);
-      changed = true;
-    }
-    for (int cam = 0; cam < model->ncam; cam++) {
-      if (select(cam, index)) {
-        index = SetCamera(model, &camera, cam);
-        changed = true;
-      }
-    }
+    changed = CameraSelectionItems(model, camera, index);
     ImGui::EndCombo();
   }
   ImGui::SetItemTooltip("%s", "Camera");
@@ -1577,8 +1996,7 @@ void PhysicsGui(mjModel* model, mjSpec* spec, float min_width) {
     ImGui_LogStepper("CCD Tol", &opt.ccd_tolerance, {.min = 0.0, .max = 1.0, .zero_below = 1e-8});
     ImGui_LogStepper("Sleep Tol", &opt.sleep_tolerance,
                      {.min = 0.0, .max = 1.0, .zero_below = 1e-6});
-    ImGui_Input("SDF Iter", &opt.sdf_iterations, {1, 20, 1, 10});
-    ImGui_Input("SDF Init", &opt.sdf_initpoints, {1, 100, 1, 10});
+    ImGui_Input("SDF Iter", &opt.sdf_iterations, {0, 3, 1, 1});
     ImGui::TreePop();
   }
 
@@ -1673,6 +2091,11 @@ void VisualizationGui(mjModel* model, mjvOption* vis_options, mjvCamera* camera,
 
   ImGui::SliderInt("Tree depth", &vis_options->bvh_depth, 0, 20);
   ImGui::SliderInt("Flex layer", &vis_options->flex_layer, 0, 10);
+
+  const char* axes[] = {"X", "Y", "Z"};
+  ImGui::Combo("SDF axis", &vis_options->sdf_axis, axes, IM_ARRAYSIZE(axes));
+  ImGui::SliderFloat("SDF plane", &vis_options->sdf_position, 0.0f, 1.0f, "%.2f");
+  ImGui::SliderFloat("SDF opacity", &vis_options->sdf_opacity, 0.0f, 1.0f, "%.2f");
 
   if (SectionHeader("Headlight")) {
     const char* opts[] = {"Off", "On", "Auto"};
@@ -1844,6 +2267,7 @@ void RenderOptsGui(mjrfRenderOpts* render_opts, mjrDrawMode* draw_mode) {
   ImGui_EnumCombo("Draw Mode", *draw_mode);
 
   ImGui_Checkbox("Post Processing", render_opts->post_processing);
+  ImGui_EnumCombo<mjrWireframeMode>("Wireframe", render_opts->wireframe.mode);
 
   if (SectionHeader("Ambient Occlusion")) {
     auto& ao = render_opts->ambient_occlusion;
@@ -2036,8 +2460,9 @@ void NoiseGui(StepControl* step_control) {
 }
 
 // Slider row with a clipped label and a right-aligned reset button; the
-// button is disabled while the value is at its reset target.
-static void SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtNum max,
+// button is disabled while the value is at its reset target. Returns true if
+// the user changed the value via the slider or reset button.
+static bool SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtNum max,
                                mjtNum reset) {
   const float btn = ImGui::GetFrameHeight();
   const float spacing = ImGui::GetStyle().ItemSpacing.x;
@@ -2046,7 +2471,7 @@ static void SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtN
   ImGui::SetNextItemWidth(usable * 0.5f);
   char hidden[104];
   std::snprintf(hidden, sizeof(hidden), "##%s", name);
-  ImGui_Slider(hidden, value, min, max);
+  bool changed = ImGui_Slider(hidden, value, min, max);
   ImGui::SameLine();
   const ImVec2 clip_min = ImGui::GetCursorScreenPos();
   const ImVec2 clip_max(ImGui::GetWindowPos().x + usable_end, clip_min.y + ImGui::GetFrameHeight());
@@ -2056,8 +2481,10 @@ static void SliderRowWithReset(const char* name, mjtNum* value, mjtNum min, mjtN
   ImGui::BeginDisabled(*value == reset);
   if (ImGui_ResetButton(name)) {
     *value = reset;
+    changed = true;
   }
   ImGui::EndDisabled();
+  return changed;
 }
 
 void JointsGui(const mjModel* model, const mjData* data, const mjvOption* vis_options) {
@@ -2098,7 +2525,22 @@ void JointsGui(const mjModel* model, const mjData* data, const mjvOption* vis_op
 
 void ControlsGui(const mjModel* model, mjData* data, const mjvOption* vis_options) {
   if (ImGui::Button("Clear All")) {
-    mj_resetCtrl(model, data);
+    if (model->nu > 0 && (model->opt.enableflags & mjENBL_SLEEP)) {
+      std::vector<mjtNum> prev_ctrl(data->ctrl, data->ctrl + model->nu);
+      mj_resetCtrl(model, data);
+      for (int i = 0; i < model->nactuator; ++i) {
+        int uadr = model->actuator_ctrladr[i];
+        int unum = model->actuator_ctrlnum[i];
+        for (int k = 0; k < unum; ++k) {
+          if (data->ctrl[uadr + k] != prev_ctrl[uadr + k]) {
+            mj_wake(model, data, mjOBJ_ACTUATOR, i);
+            break;
+          }
+        }
+      }
+    } else {
+      mj_resetCtrl(model, data);
+    }
   }
 
   char name[100];
@@ -2137,7 +2579,9 @@ void ControlsGui(const mjModel* model, mjData* data, const mjvOption* vis_option
         min = model->actuator_ctrlrange[2 * j + 0];
         max = model->actuator_ctrlrange[2 * j + 1];
       }
-      SliderRowWithReset(name, &data->ctrl[j], min, max, mju_clip(0.0, min, max));
+      if (SliderRowWithReset(name, &data->ctrl[j], min, max, mju_clip(0.0, min, max))) {
+        mj_wake(model, data, mjOBJ_ACTUATOR, i);
+      }
     }
   }
 }

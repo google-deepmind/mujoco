@@ -548,6 +548,129 @@ class ForwardTest(parameterized.TestCase):
         atol=1e-5,
     )
 
+  @parameterized.parameters(
+      mujoco.mjtIntegrator.mjINT_EULER,
+      mujoco.mjtIntegrator.mjINT_IMPLICITFAST,
+      mujoco.mjtIntegrator.mjINT_RK4,
+  )
+  def test_capstan_step(self, integrator):
+    """Tests multi-step capstan hold/slip rollout parity with MuJoCo C."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option timestep="0.002" gravity="0 0 -10" iterations="100"
+                tolerance="1e-10"/>
+        <worldbody>
+          <body pos="-1 0 0">
+            <joint type="slide" axis="0 0 -1"/>
+            <geom size="0.05" mass="1.0"/>
+            <site name="s0" pos="0 0 0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <body pos="1 0 0">
+            <joint type="slide" axis="0 0 -1"/>
+            <geom size="0.05" mass="3.0"/>
+            <site name="s1" pos="0 0 0"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial stiffness="2000" damping="10" springlength="2.8"
+                   solreffriction="0.004 1"
+                   solimpfriction="0.99 0.999 0.0001">
+            <site site="s0"/>
+            <site site="peg" capstan="0.5"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    m.opt.integrator = integrator
+    d = mujoco.MjData(m)
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+    step_fn = jax.jit(mjx.step)
+    for _ in range(25):
+      mujoco.mj_step(m, d)
+      dx = step_fn(mx, dx)
+    _assert_attr_eq(d, dx, 'qpos', tol=2e-3)
+    _assert_attr_eq(d, dx, 'qvel', tol=5e-3)
+
+  @parameterized.named_parameters(
+      (
+          'site',
+          """
+          <mujoco>
+            <option gravity="0 0 -10" iterations="1"/>
+            <worldbody>
+              <body pos="-1 0 0">
+                <joint type="slide" axis="0 0 -1"/>
+                <geom size="0.05" mass="1"/>
+                <site name="s0"/>
+              </body>
+              <site name="p1" pos="-0.3 0 0.8"/>
+              <site name="p2" pos="0.3 0 0.8"/>
+              <body pos="1 0 0">
+                <joint type="slide" axis="0 0 -1"/>
+                <geom size="0.05" mass="2.5"/>
+                <site name="s1"/>
+              </body>
+            </worldbody>
+            <tendon>
+              <spatial stiffness="500" springlength="2.0">
+                <site site="s0"/>
+                <site site="p1" capstan="0.4"/>
+                <site site="p2" capstan="0.3"/>
+                <site site="s1"/>
+              </spatial>
+            </tendon>
+          </mujoco>
+          """,
+      ),
+      (
+          'geom',
+          """
+          <mujoco>
+            <option gravity="0 0 -10" iterations="1"/>
+            <worldbody>
+              <body pos="-0.8 -0.3 0">
+                <joint type="slide" axis="0 -1 0"/>
+                <geom size="0.04" mass="1"/>
+                <site name="s0"/>
+              </body>
+              <body pos="0 0.2 0">
+                <joint type="hinge" axis="0 0 1"/>
+                <geom name="cyl" type="cylinder" size="0.12 0.2" mass="1"/>
+              </body>
+              <site name="side" pos="0 0.5 0"/>
+              <body pos="0.8 -0.3 0">
+                <joint type="slide" axis="0 -1 0"/>
+                <geom size="0.04" mass="2.5"/>
+                <site name="s1"/>
+              </body>
+            </worldbody>
+            <tendon>
+              <spatial stiffness="500" springlength="1.5">
+                <site site="s0"/>
+                <geom geom="cyl" sidesite="side" capstan="0.4"/>
+                <site site="s1"/>
+              </spatial>
+            </tendon>
+          </mujoco>
+          """,
+      ),
+  )
+  def test_capstan_grad_one_iter(self, xml):
+    """Reverse-mode grad through 1-iteration Newton step with capstan."""
+    m = mujoco.MjModel.from_xml_string(xml)
+    mx = mjx.put_model(m)
+    dx = mjx.make_data(m)
+
+    def loss(qpos):
+      dn = mjx.step(mx, dx.replace(qpos=qpos))
+      return jp.sum(dn.qvel * dn.qvel)
+
+    g = jax.jit(jax.grad(loss))(dx.qpos)
+    self.assertTrue(np.all(np.isfinite(g)))
+
 
 class ActuatorTest(parameterized.TestCase):
 

@@ -34,11 +34,11 @@
       </flexcomp>
     </body>
 
-    <!-- 2D full-DOF continuum cloth with stretch, bending, SAP midphase, and passive contact -->
+    <!-- 2D full-DOF continuum cloth with stretch, bending, and SAP midphase -->
     <flexcomp name="f2" type="grid" rgba="1 1 0 1" radius="0.003" dim="2" pos="-0.03 0 0.052"
               zaxis="0 0 1" count="3 2 1" mass="0.3" spacing="0.03 0.03 0.03" material="grid">
       <elasticity young="1e3" poisson="0.2" damping="0.01" thickness="0.005" elastic2d="both"/>
-      <contact passive="true" selfcollide="auto"/>
+      <contact selfcollide="auto"/>
     </flexcomp>
 
     <!-- 1D elastic rod with box cross-section and edge equality, bridging both stacks -->

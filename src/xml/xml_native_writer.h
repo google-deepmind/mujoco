@@ -24,6 +24,7 @@
 #include <mujoco/mjspec.h>
 #include "user/user_objects.h"
 #include "xml/xml_base.h"
+#include "xml/xml_shortcut.h"
 #include "tinyxml2.h"
 
 class mjXWriter : public mjXBase {
@@ -85,7 +86,7 @@ class mjXWriter : public mjXBase {
                       const T*              field = nullptr);
 
   // single element writers, used in defaults and main body
-  void OneFlex(tinyxml2::XMLElement* elem, const mjCFlex* pflex);
+  void OneFlex(tinyxml2::XMLElement* elem, const mjCFlex* pflex, mjCDef* def);
   void OneMesh(tinyxml2::XMLElement* elem, const mjCMesh* pmesh, mjCDef* def);
   void OneSkin(tinyxml2::XMLElement* elem, const mjCSkin* pskin);
   void OneTexture(tinyxml2::XMLElement* elem, const mjCTexture* ptexture, mjCDef* def);

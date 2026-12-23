@@ -31,9 +31,11 @@ mujoco_test(engine_collision_continuous_test ADDITIONAL_LINK_LIBRARIES ccd)
 
 mujoco_test(engine_collision_convex_test ADDITIONAL_LINK_LIBRARIES ccd)
 
-mujoco_test(engine_collision_driver_test)
+mujoco_test(engine_collision_driver_test ADDITIONAL_LINK_LIBRARIES ccd)
 
 mujoco_test(engine_collision_gjk_test ADDITIONAL_LINK_LIBRARIES ccd)
+
+mujoco_test(engine_collision_gjk_fuzz_test ADDITIONAL_LINK_LIBRARIES ccd)
 
 mujoco_test(
   engine_collision_sdf_test
@@ -60,6 +62,8 @@ mujoco_test(engine_island_test)
 mujoco_test(engine_io_test ADDITIONAL_LINK_LIBRARIES absl::str_format)
 
 mujoco_test(engine_ipc_test)
+
+mujoco_test(engine_lengthrange_test)
 
 mujoco_test(engine_metric_test)
 

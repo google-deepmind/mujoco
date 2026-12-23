@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "user/user_init.h"
+
 #include <string.h>
+
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
 #include <mujoco/mjvisualize.h>
 #include <mujoco/mjspec.h>
 #include "engine/engine_init.h"
 #include "engine/engine_io.h"
-#include "user/user_api.h"
 
 
 // default model attributes
@@ -231,6 +233,7 @@ void mjs_defaultFlex(mjsFlex* flex) {
   flex->friction[1] = 0.005;
   flex->friction[2] = 0.0001;
   mj_defaultSolRefImp(flex->solref, flex->solimp);
+  flex->ipc         = 0;
 
   // set other defaults
   flex->dim          = 2;
@@ -279,6 +282,9 @@ void mjs_defaultTexture(mjsTexture* texture) {
   texture->rgb1[0] = texture->rgb1[1] = texture->rgb1[2] = 0.8;
   texture->rgb2[0] = texture->rgb2[1] = texture->rgb2[2] = 0.5;
   texture->random                                        = 0.01;
+  texture->frequency[0] = texture->frequency[1] = 1.0;
+  texture->clip[1]                              = 1.0;
+  texture->power                                = 1.0;
   texture->gridsize[0] = texture->gridsize[1] = 1;
   texture->nchannel                           = 3;
   texture->embed                              = mjEMBED_AUTO;

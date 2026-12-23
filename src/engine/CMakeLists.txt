@@ -59,6 +59,8 @@ set(MUJOCO_ENGINE_SRCS
     engine_island.h
     engine_io.c
     engine_io.h
+    engine_lengthrange.c
+    engine_lengthrange.h
     engine_macro.h
     engine_memory.c
     engine_memory.h

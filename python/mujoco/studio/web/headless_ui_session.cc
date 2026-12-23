@@ -29,6 +29,7 @@
 #include <vector>
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include "studio/ux/clipboard.h"
 #include "logging.h"
 #include "ui_codec.h"
@@ -341,9 +342,9 @@ void HeadlessUiSession::ApplyInput() {
       has_paste = true;
     }
     // Record which session this frame is laid out for once its browser has sent
-    // input (its screen size). CaptureFrame() and QueueClipboard() drop work if
-    // the session changes or ends before ImGui::Render() finishes. Session IDs
-    // start at 1, so 0 stands for no session.
+    // input (its screen size). CaptureFrame() and clipboard/open-URL callbacks
+    // drop work if the session changes or ends before ImGui::Render() finishes.
+    // Session IDs start at 1, so 0 stands for no session.
     frame_session_id_ = (session_active_ && has_input_) ? session_id_ : 0;
   }
   if (release) {
@@ -503,23 +504,65 @@ void HeadlessUiSession::CaptureFrame(ImGuiMouseCursor mouse_cursor) {
   has_pending_frame_ = true;
 }
 
+void HeadlessUiSession::InstallPlatformCallbacks(ImGuiPlatformIO& platform_io) {
+  platform_io.Platform_ClipboardUserData = this;
+  platform_io.Platform_SetClipboardTextFn = [](ImGuiContext* ctx,
+                                               const char* text) {
+    if (!ctx || !text) return;
+    auto* session = static_cast<HeadlessUiSession*>(
+        ctx->PlatformIO.Platform_ClipboardUserData);
+    if (session) session->QueueClipboard(text);
+  };
+  platform_io.Platform_GetClipboardTextFn =
+      [](ImGuiContext* ctx) -> const char* {
+    if (!ctx) return nullptr;
+    const auto* session = static_cast<const HeadlessUiSession*>(
+        ctx->PlatformIO.Platform_ClipboardUserData);
+    return session ? session->GetClipboardText() : nullptr;
+  };
+  platform_io.Platform_OpenInShellUserData = this;
+  platform_io.Platform_OpenInShellFn = [](ImGuiContext* ctx,
+                                          const char* path) -> bool {
+    if (!ctx || !path) return false;
+    auto* session = static_cast<HeadlessUiSession*>(
+        ctx->PlatformIO.Platform_OpenInShellUserData);
+    return session ? session->QueueOpenUrl(path) : false;
+  };
+}
+
+bool HeadlessUiSession::EnqueueClipboardMessage(netui::Bytes message) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!session_active_ || session_id_ != frame_session_id_) return false;
+  if (pending_clipboards_.size() >= kMaxPendingClipboards) {
+    pending_clipboards_.erase(pending_clipboards_.begin());
+  }
+  pending_clipboards_.push_back(std::move(message));
+  return true;
+}
+
 void HeadlessUiSession::QueueClipboard(std::string_view text) {
-  const bool open_url = text.starts_with(kOpenUrlPrefix);
-  netui::Bytes message = netui::EncodeClipboard(
-      open_url ? text.substr(kOpenUrlPrefix.size()) : text, open_url);
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!session_active_ || session_id_ != frame_session_id_) return;
-    if (pending_clipboards_.size() >= kMaxPendingClipboards) {
-      pending_clipboards_.erase(pending_clipboards_.begin());
-    }
-    pending_clipboards_.push_back(std::move(message));
+  if (text.starts_with(kOpenUrlPrefix)) {
+    QueueOpenUrl(text.substr(kOpenUrlPrefix.size()));
+    return;
+  }
+  if (!EnqueueClipboardMessage(netui::EncodeClipboard(text))) {
+    return;
   }
   // Only reached for the session this frame was laid out for, so text copied
   // during the previous browser's frame is never left for the next to paste.
-  if (!open_url) {
-    ui_clipboard_text_.assign(text.data(), text.size());
+  ui_clipboard_text_.assign(text.data(), text.size());
+}
+
+bool HeadlessUiSession::QueueOpenUrl(std::string_view url) {
+  if (!netui::IsOpenableUrl(url)) {
+    // Dear ImGui's TextLinkOpenURL ignores the bool return value, so log here
+    // instead of dropping a bad link silently.
+    LOG(Warning,
+        "QueueOpenUrl: ignoring URL without http:// or https:// scheme");
+    return false;
   }
+  return EnqueueClipboardMessage(
+      netui::EncodeClipboard(url, /*open_url=*/true));
 }
 
 const char* HeadlessUiSession::GetClipboardText() const {

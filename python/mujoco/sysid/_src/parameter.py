@@ -142,17 +142,35 @@ class Parameter:
   def move_off_bound(
       self, fraction: float = 0.05, at_bound_tol: float = 1e-3
   ) -> None:
-    """Shift values within ``at_bound_tol * (hi - lo)`` of a bound to
-    ``lo + fraction*(hi-lo)`` (or symmetric for the upper bound). Interior
-    components are unchanged."""
+    """Shift values near a finite bound inward.
+
+    Values within ``at_bound_tol * scale`` of a finite bound are shifted inward
+    by ``fraction * scale``, where ``scale`` is ``hi - lo`` for two-sided finite
+    bounds and ``max(|bound|, 1.0)`` for one-sided finite bounds. Interior,
+    pinned, and fully unbounded components are unchanged.
+    """
     lo, hi = self.get_bounds()
-    rng = hi - lo
-    safe_rng = np.where(rng > 0, rng, 1.0)
+    lo_finite = np.isfinite(lo)
+    hi_finite = np.isfinite(hi)
+    both_finite = lo_finite & hi_finite
+    # Keep unused arithmetic finite for components with infinite bounds.
+    safe_lo = np.where(lo_finite, lo, 0.0)
+    safe_hi = np.where(hi_finite, hi, 0.0)
+    scale = np.where(
+        both_finite,
+        safe_hi - safe_lo,
+        np.where(
+            lo_finite,
+            np.maximum(np.abs(safe_lo), 1.0),
+            np.where(hi_finite, np.maximum(np.abs(safe_hi), 1.0), 0.0),
+        ),
+    )
+    safe_scale = np.where(scale > 0, scale, 1.0)
     v = self.as_vector().copy()
-    at_lo = (v - lo) <= at_bound_tol * safe_rng
-    at_hi = (hi - v) <= at_bound_tol * safe_rng
-    v = np.where(at_lo, lo + fraction * rng, v)
-    v = np.where(at_hi, hi - fraction * rng, v)
+    at_lo = lo_finite & ((v - safe_lo) <= at_bound_tol * safe_scale)
+    at_hi = hi_finite & ((safe_hi - v) <= at_bound_tol * safe_scale)
+    v = np.where(at_lo, safe_lo + fraction * scale, v)
+    v = np.where(at_hi, safe_hi - fraction * scale, v)
     self.update_from_vector(v)
 
   def __str__(self) -> str:

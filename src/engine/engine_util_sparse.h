@@ -16,13 +16,14 @@
 #define MUJOCO_SRC_ENGINE_ENGINE_UTIL_SPARSE_H_
 
 #include <stdint.h>
-#include <string.h>
 
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjtype.h>
 #include "engine/engine_crossplatform.h"  // IWYU pragma: export
+#include "engine/engine_inline.h"
 #include "engine/engine_simd.h"
+#include "engine/engine_util_misc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -197,20 +198,20 @@ MJAPI int mju_minDegree(int* bperm, uint64_t* adj, int nb, const int* bsz,
                         size_t* nL_out, mjtSize* flops_out, mjtSize max_flops,
                         int* deg_scratch, uint64_t* nz_bits);
 
-//------------------------------- inlined functions ------------------------------------------------
+// build gather indices mapping src to res, assumes pattern(res) \subseteq pattern(src)
+MJAPI void mju_sparseMap(int* map, int nr,
+                         const int* res_rowadr, const int* res_rownnz, const int* res_colind,
+                         const int* src_rowadr, const int* src_rownnz, const int* src_colind);
 
-// count set bits in 64-bit integer
-static inline
-int mju_popcount64(uint64_t x) {
-#if defined(__GNUC__) || defined(__clang__)
-  return __builtin_popcountll(x);
-#else
-  x = x - ((x >> 1) & 0x5555555555555555ULL);
-  x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
-  x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
-  return (int)((x * 0x0101010101010101ULL) >> 56);
-#endif
-}
+// build masked-gather map to copy a lower-triangular src into symmetric res
+//  `cursor` is a preallocated buffer of size `nr`
+MJAPI void mju_lower2SymMap(int* map, int nr,
+                            const int* res_rowadr, const int* res_rownnz, const int* res_colind,
+                            const int* src_rowadr, const int* src_rownnz, const int* src_colind,
+                            int* cursor);
+
+
+//------------------------------- inlined functions ------------------------------------------------
 
 
 // dot-product, first vector is sparse
@@ -244,103 +245,6 @@ mjtNum mju_dotSparse(const mjtNum* vec1, const mjtNum* vec2, int nnz1, const int
   }
 
   return res;
-}
-
-
-// return 1 if vec1==vec2, 0 otherwise
-static inline
-int mju_compare(const int* vec1, const int* vec2, int n) {
-  if (n <= 0) {
-    return 1;
-  }
-  return !memcmp(vec1, vec2, (size_t)n*sizeof(int));
-}
-
-
-// merge unique sorted integers, merge array must be large enough (not checked for)
-static inline
-int mj_mergeSorted(int* merge, const int* chain1, int n1, const int* chain2, int n2) {
-  // special case: one or both empty
-  if (n1 == 0) {
-    if (n2 == 0) {
-      return 0;
-    }
-    memcpy(merge, chain2, n2 * sizeof(int));
-    return n2;
-  } else if (n2 == 0) {
-    memcpy(merge, chain1, n1 * sizeof(int));
-    return n1;
-  }
-
-  // special case: identical pattern
-  if (n1 == n2 && mju_compare(chain1, chain2, n1)) {
-    memcpy(merge, chain1, n1 * sizeof(int));
-    return n1;
-  }
-
-  // merge while both chains are non-empty
-  int i = 0, j = 0, k = 0;
-  while (i < n1 && j < n2) {
-    int c1 = chain1[i];
-    int c2 = chain2[j];
-
-    if (c1 < c2) {
-      merge[k++] = c1;
-      i++;
-    } else if (c1 > c2) {
-      merge[k++] = c2;
-      j++;
-    } else {  // c1 == c2
-      merge[k++] = c1;
-      i++;
-      j++;
-    }
-  }
-
-  // copy remaining
-  if (i < n1) {
-    memcpy(merge + k, chain1 + i, (n1 - i)*sizeof(int));
-    k += n1 - i;
-  } else if (j < n2) {
-    memcpy(merge + k, chain2 + j, (n2 - j)*sizeof(int));
-    k += n2 - j;
-  }
-
-  return k;
-}
-
-
-// res = res*scl1 + vec*scl2
-static inline
-void mju_addToSclScl(mjtNum* res, const mjtNum* vec, mjtNum scl1, mjtNum scl2, int n) {
-  int i = 0;
-  int n_4 = n - 4;
-
-  // vector part
-  if (n_4 >= 0) {
-    mjtNum4 sclpar1 = v4_splat(scl1);
-    mjtNum4 sclpar2 = v4_splat(scl2);
-
-    while (i <= n_4) {
-      mjtNum4 val1 = v4_mul(v4_load(res + i), sclpar1);
-      mjtNum4 val2 = v4_mul(v4_load(vec + i), sclpar2);
-      v4_store(res + i, v4_add(val1, val2));
-      i += 4;
-    }
-  }
-
-  // process remaining
-  int n_i = n - i;
-  if (n_i == 3) {
-    res[i] = res[i]*scl1 + vec[i]*scl2;
-    res[i+1] = res[i+1]*scl1 + vec[i+1]*scl2;
-    res[i+2] = res[i+2]*scl1 + vec[i+2]*scl2;
-  } else if (n_i == 2) {
-    res[i] = res[i]*scl1 + vec[i]*scl2;
-    res[i+1] = res[i+1]*scl1 + vec[i+1]*scl2;
-  } else if (n_i == 1) {
-    res[i] = res[i]*scl1 + vec[i]*scl2;
-  }
 }
 
 

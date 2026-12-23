@@ -104,7 +104,8 @@ In GitHub Actions:
   wheel (`build_python_bindings`), and smoke-import them in
   `test_python_bindings`.
 - **WebViewer browser client (`build.yml` `wasm` job)**: Runs
-  `build_studio_wasm` alongside the JavaScript WASM bindings check.
+  `build_studio_wasm` and `test_studio_web_page` alongside the JavaScript WASM
+  bindings check.
 - **MuJoCo Live (`live.yml`)**: Compiles the standalone desktop (`build_wasm/`)
   and iOS (`build_wasm_ios/`) WebAssembly apps via `build_mujoco_live` and
   deploys them to GitHub Pages.
@@ -188,6 +189,8 @@ bash .github/workflows/build_steps.sh test_wasm        # Jasmine suite against w
   ```sh
   bash .github/workflows/build_steps.sh test_bazel  # bazel test //... + sample/ Bzlmod check
   ```
+  To quickly check BUILD file changes without building anything, run
+  `analyze_bazel` instead (`bazel build --nobuild` for both modules).
 </details>
 
 ## Developer workflows
@@ -221,12 +224,12 @@ incremental, so any source edit — Python or C++ — needs the step re-run.
 
 #### Prerequisites
 
-- **Platforms**: Linux (Ubuntu 24.04 with clang-18, as in CI) or macOS
+- **Platforms**: Linux (Ubuntu 26.04 with clang-20, as in CI) or macOS
   (Apple Silicon). Windows is untested.
 - **Tools**: a native CMake 3.26 or newer (a pip-installed `cmake` cannot be
   used from pip's isolated build environment, which `build_wheel` relies on;
   older CMake places the C++-standard flag after spirv-cross's own
-  `-std=c++11 -Werror`, which fails under clang-18), Ninja, git.
+  `-std=c++11 -Werror`, which fails under clang-18+), Ninja, git.
 - **Browser client**: Node.js and npm, used by `setup_emsdk` (installs
   Emscripten 4.0.10 into `./emsdk`; `build_studio_wasm` runs it when `emsdk/`
   is missing).
@@ -236,7 +239,7 @@ incremental, so any source edit — Python or C++ — needs the step re-run.
 - **ccache** is strongly recommended: the wheel is compiled from a fresh sdist
   on every install, and ccache is what keeps that to a tolerable length.
 - **Compiler selection** goes through `CMAKE_ARGS`, e.g.
-  `CMAKE_ARGS="-DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18"`.
+  `CMAKE_ARGS="-DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20"`.
 
 | Step | What it builds | Output |
 |------|----------------|--------|

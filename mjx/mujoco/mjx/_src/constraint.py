@@ -21,6 +21,7 @@ from jax import numpy as jp
 import mujoco
 from mujoco.mjx._src import collision_driver
 from mujoco.mjx._src import math
+from mujoco.mjx._src import passive
 from mujoco.mjx._src import support
 # pylint: disable=g-importing-member
 from mujoco.mjx._src.dataclasses import PyTreeNode
@@ -36,6 +37,7 @@ from mujoco.mjx._src.types import Model
 from mujoco.mjx._src.types import ModelJAX
 from mujoco.mjx._src.types import ObjType
 from mujoco.mjx._src.types import OptionJAX
+from mujoco.mjx._src.types import TrnType
 # pylint: enable=g-importing-member
 import numpy as np
 
@@ -363,6 +365,78 @@ def _efc_friction(m: Model, d: Data) -> Optional[_Efc]:
   return rows(*args)
 
 
+def _efc_friction_capstan(m: Model, d: Data) -> Optional[_Efc]:
+  """Calculates constraint rows for tendon capstan friction."""
+  if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
+    raise ValueError(
+        '_efc_friction_capstan requires JAX backend implementation.'
+    )
+
+  if (m.opt.disableflags & DisableBit.FRICTIONLOSS) or not m._impl.ncap:
+    return None
+
+  @jax.vmap
+  def rows(j_slip, beta, solref, solimp):
+    j = jp.where(beta > 0, j_slip, jp.zeros_like(j_slip))
+    invweight = jp.maximum(mujoco.mjMINVAL, jp.sum(j * j * m.dof_invweight0))
+    z = jp.zeros((), dtype=beta.dtype)
+    return _row(j, z, z, invweight, solref, solimp, z, z)
+
+  tid = m._impl.cap_tendonid
+  return rows(
+      d._impl.ten_Jslip,
+      d._impl.cap_beta,
+      m.tendon_solref_fri[tid],
+      m.tendon_solimp_fri[tid],
+  )
+
+
+def capstan_efc_adr(m: Model, d: Data) -> int:
+  """Returns the starting efc row index of capstan friction rows."""
+  if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
+    raise ValueError('capstan_efc_adr requires JAX backend implementation.')
+  return int(
+      d._impl.ne
+      + m._impl.dof_hasfrictionloss.sum()
+      + m._impl.tendon_hasfrictionloss.sum()
+  )
+
+
+def capstan_tref(m: Model, d: Data) -> jax.Array:
+  """Returns per-bend reference tension Tref (single read accessor)."""
+  if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
+    raise ValueError('capstan_tref requires JAX backend implementation.')
+  return d._impl.ten_tref[m._impl.cap_tendonid]
+
+
+def capstan_refresh_tref(m: Model, d: Data) -> Data:
+  """Refreshes start-of-step per-tendon reference tension ten_tref."""
+  if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
+    raise ValueError(
+        'capstan_refresh_tref requires JAX backend implementation.'
+    )
+  if not m._impl.ncap:
+    return d
+
+  ten_f = jp.zeros(m.ntendon, dtype=d.ten_length.dtype)
+  if m.nu and not (m.opt.disableflags & DisableBit.ACTUATION):
+    (act_ten,) = np.nonzero(m.actuator_trntype == TrnType.TENDON)
+    if act_ten.size:
+      act_ids = act_ten[
+          m._impl.tendon_capnum[m.actuator_trnid[act_ten, 0]] > 0
+      ]
+      if act_ids.size:
+        ten_ids = m.actuator_trnid[act_ids, 0]
+        ten_f = ten_f.at[ten_ids].add(
+            d.actuator_force[act_ids] * m.actuator_gear[act_ids, 0]
+        )
+
+  val = -(ten_f + passive.tendon_force(m, d))
+  ok = (m._impl.tendon_capnum > 0) & (val > 0.0) & jp.isfinite(val)
+  tref = jp.where(ok, jp.where(ok, val, 0.0), 0.0)
+  return d.tree_replace({'_impl.ten_tref': tref})  # pyrefly: ignore[bad-return]
+
+
 def _efc_limit_ball(m: Model, d: Data) -> Optional[_Efc]:
   """Calculates constraint rows for ball joint limits."""
 
@@ -606,6 +680,7 @@ def counts(efc_type: np.ndarray) -> Tuple[int, int, int, int]:
   ne = (efc_type == ConstraintType.EQUALITY).sum()
   nf = (efc_type == ConstraintType.FRICTION_DOF).sum()
   nf += (efc_type == ConstraintType.FRICTION_TENDON).sum()
+  nf += (efc_type == ConstraintType.FRICTION_CAPSTAN).sum()
   nl = (efc_type == ConstraintType.LIMIT_JOINT).sum()
   nl += (efc_type == ConstraintType.LIMIT_TENDON).sum()
   nc_f = (efc_type == ConstraintType.CONTACT_FRICTIONLESS).sum()
@@ -613,7 +688,7 @@ def counts(efc_type: np.ndarray) -> Tuple[int, int, int, int]:
   nc_e = (efc_type == ConstraintType.CONTACT_ELLIPTIC).sum()
   nc = nc_f + nc_p + nc_e
 
-  return ne, nf, nl, nc
+  return ne, nf, nl, nc  # pyrefly: ignore[bad-return]
 
 
 def make_efc_type(
@@ -646,6 +721,12 @@ def make_efc_type(
         else (m.tendon_frictionloss > 0).sum()
     )
     efc_types += [ConstraintType.FRICTION_TENDON] * nf_tendon
+    nf_cap = (
+        m._impl.ncap
+        if isinstance(m, Model) and isinstance(m._impl, ModelJAX)
+        else int(m.ncap)
+    )
+    efc_types += [ConstraintType.FRICTION_CAPSTAN] * nf_cap
 
   if not m.opt.disableflags & DisableBit.LIMIT:
     efc_types += [ConstraintType.LIMIT_JOINT] * m.jnt_limited.sum()
@@ -705,6 +786,7 @@ def make_constraint(m: Model, d: Data) -> Data:
         _efc_equality_joint(m, d),
         _efc_equality_tendon(m, d),
         _efc_friction(m, d),
+        _efc_friction_capstan(m, d),
         _efc_limit_ball(m, d),
         _efc_limit_slide_hinge(m, d),
         _efc_limit_tendon(m, d),

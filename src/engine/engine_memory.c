@@ -366,7 +366,9 @@ int* mj_stackAllocInt(mjData* d, size_t size) {
 
 // free bytes between the arena and the stack
 size_t mj_stackBytesAvailable(const mjData* d) {
-  return d->narena - d->pstack - d->parena;
+  size_t pstack = d->threadlock ? mj_atomic_load_size_t(&d->pstack) : d->pstack;
+  size_t avail = (d->parena < d->narena) ? (d->narena - d->parena) : 0;
+  return (pstack < avail) ? (avail - pstack) : 0;
 }
 
 

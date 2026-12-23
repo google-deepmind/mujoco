@@ -145,16 +145,17 @@ mjCFlexcomp::mjCFlexcomp() {
   equality   = 0;
   mjuu_setvec(pos, 0, 0, 0);
   mjuu_setvec(quat, 1, 0, 0, 0);
-  frame        = nullptr;
-  rigid        = false;
-  centered     = false;
-  doftype      = mjFCOMPDOF_FULL;
-  has_dim      = false;
-  has_origin   = false;
-  has_flatskin = false;
-  yield_single = false;
-  file_or_mesh = false;
-  gen_texcoord = false;
+  frame          = nullptr;
+  rigid          = false;
+  centered       = false;
+  doftype        = mjFCOMPDOF_FULL;
+  has_dim        = false;
+  has_origin     = false;
+  has_flatskin   = false;
+  has_inertiabox = false;
+  yield_single   = false;
+  file_or_mesh   = false;
+  gen_texcoord   = false;
 
   mjs_defaultPlugin(&plugin);
   mjs_defaultOrientation(&alt);
@@ -162,6 +163,17 @@ mjCFlexcomp::mjCFlexcomp() {
   plugin_instance_name = "";
   plugin.plugin_name   = (mjString*)&plugin_name;
   plugin.name          = (mjString*)&plugin_instance_name;
+}
+
+
+// copy flex default properties from a default class
+void mjCFlexcomp::CopyDefault(const mjCDef* cdef) {
+  if (!cdef) { return; }
+  def.Flex()   = cdef->Flex();
+  def.name     = cdef->name;
+  yield_single = cdef->Flex().yield_single;
+  has_flatskin = cdef->Flex().has_flatskin;
+  def.PointToLocal();
 }
 
 
@@ -685,7 +697,19 @@ static void ShrinkWrapCage(int                              nx,
 
   std::vector<double> normals(3 * nc, 0.0);
   std::vector<double> next_pos(3 * nc, 0.0);
-  constexpr int       kNumIters = 20;
+  auto                neighbor_delta = [&](int c, const double* pc, double d[3]) {
+    double avg[3] = {0.0, 0.0, 0.0};
+    for (int nb : nbrs[c]) {
+      avg[0] += cage_pos[3 * nb + 0];
+      avg[1] += cage_pos[3 * nb + 1];
+      avg[2] += cage_pos[3 * nb + 2];
+    }
+    double inv = nbrs[c].empty() ? 0.0 : 1.0 / static_cast<double>(nbrs[c].size());
+    d[0]       = avg[0] * inv - pc[0];
+    d[1]       = avg[1] * inv - pc[1];
+    d[2]       = avg[2] * inv - pc[2];
+  };
+  constexpr int kNumIters = 20;
   for (int iter = 0; iter < kNumIters; iter++) {
     // closest-point projection onto surface
     for (int c = 0; c < nc; c++) {
@@ -715,17 +739,11 @@ static void ShrinkWrapCage(int                              nx,
 
     // tangential Laplacian smoothing
     for (int c = 0; c < nc; c++) {
-      double*       nrm    = normals.data() + 3 * c;
-      double        nlen   = std::sqrt(mjuu_dot3(nrm, nrm));
-      const double* pc     = cage_pos.data() + 3 * c;
-      double        avg[3] = {0.0, 0.0, 0.0};
-      for (int nb : nbrs[c]) {
-        avg[0] += cage_pos[3 * nb + 0];
-        avg[1] += cage_pos[3 * nb + 1];
-        avg[2] += cage_pos[3 * nb + 2];
-      }
-      double inv  = nbrs[c].empty() ? 0.0 : 1.0 / static_cast<double>(nbrs[c].size());
-      double d[3] = {avg[0] * inv - pc[0], avg[1] * inv - pc[1], avg[2] * inv - pc[2]};
+      double*       nrm  = normals.data() + 3 * c;
+      double        nlen = std::sqrt(mjuu_dot3(nrm, nrm));
+      const double* pc   = cage_pos.data() + 3 * c;
+      double        d[3];
+      neighbor_delta(c, pc, d);
       if (nlen > 1e-12) {
         double nh[3]  = {nrm[0] / nlen, nrm[1] / nlen, nrm[2] / nlen};
         double dn     = mjuu_dot3(d, nh);
@@ -760,17 +778,12 @@ static void ShrinkWrapCage(int                              nx,
         }
       }
       if (!short_edge) { continue; }
-      any_short     = true;
-      double avg[3] = {0.0, 0.0, 0.0};
-      for (int nb : nbrs[c]) {
-        avg[0] += cage_pos[3 * nb + 0];
-        avg[1] += cage_pos[3 * nb + 1];
-        avg[2] += cage_pos[3 * nb + 2];
-      }
-      double inv          = 1.0 / static_cast<double>(nbrs[c].size());
-      next_pos[3 * c + 0] = pc[0] + 0.25 * (avg[0] * inv - pc[0]);
-      next_pos[3 * c + 1] = pc[1] + 0.25 * (avg[1] * inv - pc[1]);
-      next_pos[3 * c + 2] = pc[2] + 0.25 * (avg[2] * inv - pc[2]);
+      any_short = true;
+      double d[3];
+      neighbor_delta(c, pc, d);
+      next_pos[3 * c + 0] = pc[0] + 0.25 * d[0];
+      next_pos[3 * c + 1] = pc[1] + 0.25 * d[1];
+      next_pos[3 * c + 2] = pc[2] + 0.25 * d[2];
     }
     if (!any_short) { break; }
     cage_pos.swap(next_pos);
@@ -797,8 +810,22 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
   }
 
   // check dim
-  if (dflex->dim < 1 || dflex->dim > 3) {
-    return comperr(error, "Invalid dim, must be between 1 and 3", error_sz);
+  if (dflex->dim < 0 || dflex->dim > 3) {
+    return comperr(error, "Invalid dim, must be between 0 and 3", error_sz);
+  }
+
+  // dim=0 particle cloud checks
+  if (dflex->dim == 0) {
+    if (dflex->radius <= 0) {
+      return comperr(error, "dim=0 flex requires positive radius", error_sz);
+    }
+    if (doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC) {
+      return comperr(error, "dim=0 flex does not support interpolated dof", error_sz);
+    }
+    if (equality != 0) {
+      return comperr(error, "dim=0 flex does not support edge equality", error_sz);
+    }
+    if (!has_inertiabox) { inertiabox = dflex->radius; }
   }
 
   // shell cages are piecewise-linear triangulated surfaces; disallow quadratic order and strain
@@ -897,7 +924,11 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
       break;
 
     case mjFCOMPTYPE_DIRECT:
-      if (dflex->dim == 1 && element.empty() && point.size() >= 6 && point.size() % 3 == 0) {
+      if (dflex->dim == 0 && element.empty() && point.size() >= 3 && point.size() % 3 == 0) {
+        int n = point.size() / 3;
+        element.reserve(n);
+        for (int i = 0; i < n; i++) { element.push_back(i); }
+      } else if (dflex->dim == 1 && element.empty() && point.size() >= 6 && point.size() % 3 == 0) {
         int n = point.size() / 3;
         for (int i = 0; i < n - 1; i++) {
           element.push_back(i);
@@ -923,19 +954,24 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
   if (pinrange.size() % 2) {
     return comperr(error, "Pin range number must be multiple of 2", error_sz);
   }
-  if (pingrid.size() % dflex->dim) {
-    return comperr(error, "Pin grid number must be multiple of dim", error_sz);
+  if (dflex->dim <= 1 && !(pingrid.empty() && pingridrange.empty())) {
+    return comperr(error,
+                   dflex->dim == 0 ? "Pin grid(range) cannot be used with dim=0"
+                                   : "Pin grid(range) cannot be used with dim=1",
+                   error_sz);
   }
-  if (pingridrange.size() % (2 * dflex->dim)) {
-    return comperr(error, "Pin grid range number of must be multiple of 2*dim", error_sz);
+  if (dflex->dim >= 2) {
+    if (pingrid.size() % dflex->dim) {
+      return comperr(error, "Pin grid number must be multiple of dim", error_sz);
+    }
+    if (pingridrange.size() % (2 * dflex->dim)) {
+      return comperr(error, "Pin grid range number of must be multiple of 2*dim", error_sz);
+    }
   }
   if (type != mjFCOMPTYPE_GRID &&
       !(pingrid.empty() && pingridrange.empty()) &&
       !IsInterpolated(doftype)) {
     return comperr(error, "Pin grid(range) can only be used with grid or interpolated", error_sz);
-  }
-  if (dflex->dim == 1 && !(pingrid.empty() && pingridrange.empty())) {
-    return comperr(error, "Pin grid(range) cannot be used with dim=1", error_sz);
   }
 
   // require element and point
@@ -1060,43 +1096,45 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
     }
 
     // process pingrid
-    for (int i = 0; i < (int)pingrid.size(); i += dflex->dim) {
-      // check range
-      for (int k = 0; k < dflex->dim; k++) {
-        if (pingrid[i + k] < 0 || pingrid[i + k] >= count_check[k]) {
-          return comperr(error, "pingrid out of range", error_sz);
-        }
-      }
-
-      // set
-      if (dflex->dim == 2) {
-        pinned[GridID(pingrid[i], pingrid[i + 1])] = true;
-      } else if (dflex->dim == 3) {
-        pinned[GridID(pingrid[i], pingrid[i + 1], pingrid[i + 2])] = true;
-      }
-    }
-
-    // process pingridrange
-    for (int i = 0; i < (int)pingridrange.size(); i += 2 * dflex->dim) {
-      // check range
-      for (int k = 0; k < 2 * dflex->dim; k++) {
-        if (pingridrange[i + k] < 0 || pingridrange[i + k] >= count_check[k % dflex->dim]) {
-          return comperr(error, "pingridrange out of range", error_sz);
-        }
-      }
-
-      // set
-      if (dflex->dim == 2) {
-        for (int ix = pingridrange[i]; ix <= pingridrange[i + 2]; ix++) {
-          for (int iy = pingridrange[i + 1]; iy <= pingridrange[i + 3]; iy++) {
-            pinned[GridID(ix, iy)] = true;
+    if (dflex->dim >= 2) {
+      for (int i = 0; i < (int)pingrid.size(); i += dflex->dim) {
+        // check range
+        for (int k = 0; k < dflex->dim; k++) {
+          if (pingrid[i + k] < 0 || pingrid[i + k] >= count_check[k]) {
+            return comperr(error, "pingrid out of range", error_sz);
           }
         }
-      } else if (dflex->dim == 3) {
-        for (int ix = pingridrange[i]; ix <= pingridrange[i + 3]; ix++) {
-          for (int iy = pingridrange[i + 1]; iy <= pingridrange[i + 4]; iy++) {
-            for (int iz = pingridrange[i + 2]; iz <= pingridrange[i + 5]; iz++) {
-              pinned[GridID(ix, iy, iz)] = true;
+
+        // set
+        if (dflex->dim == 2) {
+          pinned[GridID(pingrid[i], pingrid[i + 1])] = true;
+        } else if (dflex->dim == 3) {
+          pinned[GridID(pingrid[i], pingrid[i + 1], pingrid[i + 2])] = true;
+        }
+      }
+
+      // process pingridrange
+      for (int i = 0; i < (int)pingridrange.size(); i += 2 * dflex->dim) {
+        // check range
+        for (int k = 0; k < 2 * dflex->dim; k++) {
+          if (pingridrange[i + k] < 0 || pingridrange[i + k] >= count_check[k % dflex->dim]) {
+            return comperr(error, "pingridrange out of range", error_sz);
+          }
+        }
+
+        // set
+        if (dflex->dim == 2) {
+          for (int ix = pingridrange[i]; ix <= pingridrange[i + 2]; ix++) {
+            for (int iy = pingridrange[i + 1]; iy <= pingridrange[i + 3]; iy++) {
+              pinned[GridID(ix, iy)] = true;
+            }
+          }
+        } else if (dflex->dim == 3) {
+          for (int ix = pingridrange[i]; ix <= pingridrange[i + 3]; ix++) {
+            for (int iy = pingridrange[i + 1]; iy <= pingridrange[i + 4]; iy++) {
+              for (int iz = pingridrange[i + 2]; iz <= pingridrange[i + 5]; iz++) {
+                pinned[GridID(ix, iy, iz)] = true;
+              }
             }
           }
         }
@@ -1193,8 +1231,9 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
     pf->stressyield[1] = 0;
   }
 
-  flex->model = model;
-  flex->id    = id;
+  flex->model     = model;
+  flex->id        = id;
+  flex->classname = def.name.empty() ? "main" : def.name;
   mjs_setName(pf->element, name.c_str());
   mjs_setInt(pf->elem, element.data(), element.size());
   mjs_setFloat(pf->texcoord, texcoord.data(), texcoord.size());
@@ -1583,8 +1622,31 @@ static bool NeedTexcoord(const mjsFlex* flex, int dim, mjtDof doftype, bool gen_
 bool mjCFlexcomp::MakeGrid(char* error, int error_sz) {
   int  dim     = def.Flex().spec.dim;
   bool needtex = texcoord.empty() && NeedTexcoord(def.spec.flex, dim, doftype, gen_texcoord);
-  bool circle  = dim == 1 && type == mjFCOMPTYPE_CIRCLE;
 
+  if (dim == 0) {
+    if (type == mjFCOMPTYPE_CIRCLE) {
+      mjCMesh mesh;
+      mesh.MakeCircle(count, spacing);
+      point.insert(point.end(), mesh.spec.usernode->begin(), mesh.spec.usernode->end());
+    } else {
+      for (int ix = 0; ix < count[0]; ix++) {
+        for (int iy = 0; iy < count[1]; iy++) {
+          for (int iz = 0; iz < count[2]; iz++) {
+            point.push_back(spacing[0] * (ix - 0.5 * (count[0] - 1)));
+            point.push_back(spacing[1] * (iy - 0.5 * (count[1] - 1)));
+            point.push_back(spacing[2] * (iz - 0.5 * (count[2] - 1)));
+          }
+        }
+      }
+    }
+    int n = static_cast<int>(point.size()) / 3;
+    element.reserve(n);
+    for (int i = 0; i < n; i++) { element.push_back(i); }
+    if (element.empty()) { return comperr(error, "No elements were created in grid", error_sz); }
+    return true;
+  }
+
+  bool    circle = dim == 1 && type == mjFCOMPTYPE_CIRCLE;
   mjCMesh mesh;
   if (circle) {
     mesh.MakeCircle(count, spacing);
@@ -1602,6 +1664,24 @@ bool mjCFlexcomp::MakeGrid(char* error, int error_sz) {
 
 // make 2d square or disc
 bool mjCFlexcomp::MakeSquare(char* error, int error_sz) {
+  if (has_dim && def.spec.flex->dim == 0) {
+    for (int ix = 0; ix < count[0]; ix++) {
+      double nx = count[0] > 1 ? 2.0 * ix / (count[0] - 1) - 1.0 : 0.0;
+      for (int iy = 0; iy < count[1]; iy++) {
+        double ny = count[1] > 1 ? 2.0 * iy / (count[1] - 1) - 1.0 : 0.0;
+        if (type == mjFCOMPTYPE_DISC && nx * nx + ny * ny > 1.0 + 1e-12) { continue; }
+        point.push_back(spacing[0] * (ix - 0.5 * (count[0] - 1)));
+        point.push_back(spacing[1] * (iy - 0.5 * (count[1] - 1)));
+        point.push_back(0);
+      }
+    }
+    int n = static_cast<int>(point.size()) / 3;
+    element.reserve(n);
+    for (int i = 0; i < n; i++) { element.push_back(i); }
+    if (element.empty()) { return comperr(error, "No elements were created in grid", error_sz); }
+    return true;
+  }
+
   // set 2D
   def.spec.flex->dim = 2;
   bool needtex       = texcoord.empty() && NeedTexcoord(def.spec.flex, 2, doftype, gen_texcoord);
@@ -1623,6 +1703,31 @@ bool mjCFlexcomp::MakeSquare(char* error, int error_sz) {
 
 // make 2d or 3d box, ellipsoid or cylinder
 bool mjCFlexcomp::MakeBox(char* error, int error_sz, int dim, bool open) {
+  if (dim == 0) {
+    def.spec.flex->dim = 0;
+    for (int ix = 0; ix < count[0]; ix++) {
+      double nx = count[0] > 1 ? 2.0 * ix / (count[0] - 1) - 1.0 : 0.0;
+      for (int iy = 0; iy < count[1]; iy++) {
+        double ny = count[1] > 1 ? 2.0 * iy / (count[1] - 1) - 1.0 : 0.0;
+        if (type == mjFCOMPTYPE_CYLINDER && nx * nx + ny * ny > 1.0 + 1e-12) { continue; }
+        for (int iz = 0; iz < count[2]; iz++) {
+          double nz = count[2] > 1 ? 2.0 * iz / (count[2] - 1) - 1.0 : 0.0;
+          if (type == mjFCOMPTYPE_ELLIPSOID && nx * nx + ny * ny + nz * nz > 1.0 + 1e-12) {
+            continue;
+          }
+          point.push_back(spacing[0] * (ix - 0.5 * (count[0] - 1)));
+          point.push_back(spacing[1] * (iy - 0.5 * (count[1] - 1)));
+          point.push_back(spacing[2] * (iz - 0.5 * (count[2] - 1)));
+        }
+      }
+    }
+    int n = static_cast<int>(point.size()) / 3;
+    element.reserve(n);
+    for (int i = 0; i < n; i++) { element.push_back(i); }
+    if (element.empty()) { return comperr(error, "No elements were created in box", error_sz); }
+    return true;
+  }
+
   bool needtex = texcoord.empty() && !def.spec.flex->material->empty();
 
   // set dimension
@@ -1722,6 +1827,25 @@ bool mjCFlexcomp::MakeMesh(
       return comperr(error, err.message, error_sz);
     }
     cmesh = &local_mesh;
+  }
+
+  // 0D point cloud from mesh vertices/nodes
+  if (has_dim && def.spec.flex->dim == 0) {
+    if (!cmesh->Node().empty()) {
+      point.assign(cmesh->Node().begin(), cmesh->Node().end());
+    } else if (!cmesh->Vert().empty()) {
+      point.assign(cmesh->Vert().begin(), cmesh->Vert().end());
+    } else {
+      return comperr(error, "Vertex data required", error_sz);
+    }
+    if (!mesh.empty()) { ToAssetFrame(point, cmesh->GetPosPtr(), cmesh->GetQuatPtr()); }
+    int n = static_cast<int>(point.size()) / 3;
+    if (cmesh->HasTexcoord() && static_cast<int>(cmesh->Texcoord().size()) == 2 * n) {
+      texcoord = cmesh->Texcoord();
+    }
+    element.reserve(n);
+    for (int i = 0; i < n; i++) { element.push_back(i); }
+    return true;
   }
 
   // volumetric mesh (e.g. from GMSH)
@@ -2423,29 +2547,35 @@ static void BindVerticesToCage(const std::vector<double>& vertxpos,
     double d11   = mjuu_dot3(ac, ac);
     double denom = d00 * d11 - d01 * d01;
 
+    auto set_binding =
+        [&](int i0, int i1, int i2, int i3, double w0, double w1, double w2, double w3) {
+          vertnode[4 * vi + 0]   = i0;
+          vertnode[4 * vi + 1]   = i1;
+          vertnode[4 * vi + 2]   = i2;
+          vertnode[4 * vi + 3]   = i3;
+          vertweight[4 * vi + 0] = w0;
+          vertweight[4 * vi + 1] = w1;
+          vertweight[4 * vi + 2] = w2;
+          vertweight[4 * vi + 3] = w3;
+        };
+
     if (denom <= denom_tol) {
-      vertnode[4 * vi + 0]   = n0;
-      vertnode[4 * vi + 1]   = n0;
-      vertnode[4 * vi + 2]   = n0;
-      vertnode[4 * vi + 3]   = n0;
-      vertweight[4 * vi + 0] = 1.0;
+      set_binding(n0, n0, n0, n0, 1.0, 0.0, 0.0, 0.0);
       continue;
     }
 
+    auto solve_bary = [&](const double r[3], double& u, double& v) {
+      double r_ab = mjuu_dot3(r, ab);
+      double r_ac = mjuu_dot3(r, ac);
+      u           = (d11 * r_ab - d01 * r_ac) / denom;
+      v           = (d00 * r_ac - d01 * r_ab) / denom;
+    };
+
     double h = mjuu_dot3(ap, nh);
     if (std::abs(h) <= 1e-12 * diag) {
-      double r_ab            = mjuu_dot3(ap, ab);
-      double r_ac            = mjuu_dot3(ap, ac);
-      double u               = (d11 * r_ab - d01 * r_ac) / denom;
-      double v               = (d00 * r_ac - d01 * r_ab) / denom;
-      vertnode[4 * vi + 0]   = n0;
-      vertnode[4 * vi + 1]   = n1;
-      vertnode[4 * vi + 2]   = n2;
-      vertnode[4 * vi + 3]   = n0;
-      vertweight[4 * vi + 0] = 1.0 - u - v;
-      vertweight[4 * vi + 1] = u;
-      vertweight[4 * vi + 2] = v;
-      vertweight[4 * vi + 3] = 0.0;
+      double u, v;
+      solve_bary(ap, u, v);
+      set_binding(n0, n1, n2, n0, 1.0 - u - v, u, v, 0.0);
     } else {
       int    best_n3    = -1;
       double best_score = std::numeric_limits<double>::infinity();
@@ -2459,14 +2589,12 @@ static void BindVerticesToCage(const std::vector<double>& vertxpos,
           if (std::abs(h3) <= thresh) { continue; }
           double w3     = h / h3;
           double res[3] = {ap[0] - w3 * d3[0], ap[1] - w3 * d3[1], ap[2] - w3 * d3[2]};
-          double r_ab   = mjuu_dot3(res, ab);
-          double r_ac   = mjuu_dot3(res, ac);
-          double u      = (d11 * r_ab - d01 * r_ac) / denom;
-          double v      = (d00 * r_ac - d01 * r_ab) / denom;
-          double w0     = 1.0 - u - v - w3;
-          double leb    = std::abs(w0) + std::abs(u) + std::abs(v) + std::abs(w3);
-          double dt[3]  = {p3[0] - tc[0], p3[1] - tc[1], p3[2] - tc[2]};
-          double score  = leb + 0.25 * std::sqrt(mjuu_dot3(dt, dt)) / diag;
+          double u, v;
+          solve_bary(res, u, v);
+          double w0    = 1.0 - u - v - w3;
+          double leb   = std::abs(w0) + std::abs(u) + std::abs(v) + std::abs(w3);
+          double dt[3] = {p3[0] - tc[0], p3[1] - tc[1], p3[2] - tc[2]};
+          double score = leb + 0.25 * std::sqrt(mjuu_dot3(dt, dt)) / diag;
           if (score < best_score) {
             best_score = score;
             best_leb   = leb;
@@ -2484,32 +2612,18 @@ static void BindVerticesToCage(const std::vector<double>& vertxpos,
       // vertex far outside a thin 1-cell cage), fall back to convex projection onto closest point q
       if (best_n3 < 0 || best_leb > 4.0) {
         double aq[3] = {q[0] - p0[0], q[1] - p0[1], q[2] - p0[2]};
-        double r_ab  = mjuu_dot3(aq, ab);
-        double r_ac  = mjuu_dot3(aq, ac);
-        double u     = std::clamp((d11 * r_ab - d01 * r_ac) / denom, 0.0, 1.0);
-        double v     = std::clamp((d00 * r_ac - d01 * r_ab) / denom, 0.0, 1.0);
+        double u, v;
+        solve_bary(aq, u, v);
+        u = std::clamp(u, 0.0, 1.0);
+        v = std::clamp(v, 0.0, 1.0);
         if (u + v > 1.0) {
           double s  = 1.0 / (u + v);
           u        *= s;
           v        *= s;
         }
-        vertnode[4 * vi + 0]   = n0;
-        vertnode[4 * vi + 1]   = n1;
-        vertnode[4 * vi + 2]   = n2;
-        vertnode[4 * vi + 3]   = n0;
-        vertweight[4 * vi + 0] = 1.0 - u - v;
-        vertweight[4 * vi + 1] = u;
-        vertweight[4 * vi + 2] = v;
-        vertweight[4 * vi + 3] = 0.0;
+        set_binding(n0, n1, n2, n0, 1.0 - u - v, u, v, 0.0);
       } else {
-        vertnode[4 * vi + 0]   = n0;
-        vertnode[4 * vi + 1]   = n1;
-        vertnode[4 * vi + 2]   = n2;
-        vertnode[4 * vi + 3]   = best_n3;
-        vertweight[4 * vi + 0] = best_w[0];
-        vertweight[4 * vi + 1] = best_w[1];
-        vertweight[4 * vi + 2] = best_w[2];
-        vertweight[4 * vi + 3] = best_w[3];
+        set_binding(n0, n1, n2, best_n3, best_w[0], best_w[1], best_w[2], best_w[3]);
       }
     }
 
@@ -3043,6 +3157,19 @@ constexpr double kFcmAlphaMin = 1e-6;
 constexpr double kFcmMassMin = 2e-2;
 
 
+// build composite Gauss-Legendre rule on [0, 1] with kFcmSubdiv panels of order + 1 points
+void CompositeGaussLegendre(int order, double* qpts, double* qwts) {
+  int nbasis = order + 1;
+  for (int sub = 0; sub < kFcmSubdiv; sub++) {
+    quadratureGaussLegendre(qpts + sub * nbasis,
+                            qwts + sub * nbasis,
+                            nbasis,
+                            static_cast<double>(sub) / kFcmSubdiv,
+                            static_cast<double>(sub + 1) / kFcmSubdiv);
+  }
+}
+
+
 // compute the linear stiffness matrix for a 3D hexahedral element
 void inline ComputeLinearStiffness(std::vector<double>&       K,
                                    const double*              pos,
@@ -3070,13 +3197,7 @@ void inline ComputeLinearStiffness(std::vector<double>&       K,
     int                 nq_axis = kFcmSubdiv * nbasis;
     std::vector<double> points(nq_axis);
     std::vector<double> weight(nq_axis);
-    for (int sub = 0; sub < kFcmSubdiv; sub++) {
-      quadratureGaussLegendre(points.data() + sub * nbasis,
-                              weight.data() + sub * nbasis,
-                              nbasis,
-                              static_cast<double>(sub) / kFcmSubdiv,
-                              static_cast<double>(sub + 1) / kFcmSubdiv);
-    }
+    CompositeGaussLegendre(order, points.data(), weight.data());
 
     // precompute 1D basis function values and derivatives at quadrature points
     std::vector<double> phi_tab(nbasis * nq_axis);
@@ -3270,13 +3391,9 @@ static int EigendecomposeStiffness(const double* K_cell_data, double* out, int n
 //------------------ class mjCFlex implementation --------------------------------------------------
 
 // constructor
-mjCFlex::mjCFlex(mjCModel* _model) {
+mjCFlex::mjCFlex(mjCModel* _model, mjCDef* _def) {
   mjs_defaultFlex(&spec);
   elemtype = mjOBJ_FLEX;
-
-  // set model
-  model = _model;
-  if (_model) compiler = &_model->spec.compiler;
 
   // clear internal variables
   nvert       = 0;
@@ -3287,6 +3404,14 @@ mjCFlex::mjCFlex(mjCModel* _model) {
   plasticnum_ = 0;
   rigid       = false;
   centered    = false;
+
+  // reset to default if given
+  if (_def) { *this = _def->Flex(); }
+
+  // set model, def
+  model = _model;
+  if (_model) compiler = &_model->spec.compiler;
+  classname = (_def ? _def->name : (_model ? "main" : ""));
 
   PointToLocal();
   CopyFromSpec();
@@ -3663,6 +3788,7 @@ void mjCFlex::ApplyGauge() {
   friction[2]     *= fl;
   young           *= g.Force(-1, 1);
   shear           *= g.Force(-1, 1);
+  viscosity       *= g.Force(-1, 1);
   edgestiffness   *= g.Force(0, 1);
   edgedamping     *= g.Force(0, 1);
 }
@@ -4120,7 +4246,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   interpolated = !nodebody_.empty();
 
   // set nelem; check sizes
-  if (dim < 1 || dim > 3) { throw mjCError(this, "dim must be 1, 2 or 3"); }
+  if (dim < 0 || dim > 3) { throw mjCError(this, "dim must be 0, 1, 2 or 3"); }
   if (condim != 1 && condim != 3 && condim != 4 && condim != 6) {
     throw mjCError(this, "invalid condim in flex");
   }
@@ -4139,6 +4265,23 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     throw mjCError(this, "vertbody and nodebody are both empty");
   }
   if (vert_.size() % 3) { throw mjCError(this, "vert size must be a multiple of 3"); }
+  if (dim == 0) {
+    if (radius <= 0) { throw mjCError(this, "dim=0 flex requires positive radius"); }
+    if (interpolated || spec.order > 0) {
+      throw mjCError(this, "dim=0 flex does not support interpolation");
+    }
+    if (elastic2d) { throw mjCError(this, "2d elasticity is not supported for dim=0 flex"); }
+    if (elastic3d) { throw mjCError(this, "3d elasticity is not supported for dim=0 flex"); }
+    if (young > 0 || shear > 0 || damping > 0) {
+      throw mjCError(this, "elasticity is not supported for dim=0 flex");
+    }
+    if (edgestiffness != 0 || edgedamping != 0) {
+      throw mjCError(this, "edge stiffness and damping are not supported for dim=0 flex");
+    }
+    if (stressyield[0] > 0 || stressyield[1] > 0) {
+      throw mjCError(this, "yield is not supported for dim=0 flex");
+    }
+  }
   if (edgestiffness != 0 && dim > 1) {
     throw mjCError(this, "edge stiffness only available for dim=1, please use <elasticity>");
   }
@@ -4227,6 +4370,16 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   for (const auto& elem : elem_) {
     if (elem < 0 || elem >= nvert) { throw mjCError(this, "elem vertex id out of range"); }
   }
+  if (dim == 0) {
+    if (nelem != nvert) {
+      throw mjCError(this, "dim=0 flex requires one element per vertex (elem[i] == i)");
+    }
+    for (int i = 0; i < nelem; i++) {
+      if (elem_[i] != i) {
+        throw mjCError(this, "dim=0 flex requires identity element indices (elem[i] == i)");
+      }
+    }
+  }
 
   // check texcoord
   if (texcoord_.size() % 2) { throw mjCError(this, "texcoord size must be even"); }
@@ -4301,6 +4454,17 @@ void mjCFlex::Compile(const mjVFS* vfs) {
         break;
       }
     }
+  }
+
+  // fluid viscosity checks
+  if (!std::isfinite(viscosity) ||
+      viscosity < 0 ||
+      !std::isfinite(static_cast<mjtNum>(viscosity))) {
+    throw mjCError(this, "fluid viscosity must be finite and non-negative");
+  }
+  if (viscosity > 0) {
+    if (dim != 0) { throw mjCError(this, "fluid viscosity is only supported for dim=0 flex"); }
+    if (rigid) { throw mjCError(this, "fluid viscosity is not supported for rigid flex"); }
   }
 
   // determine centered if not already set
@@ -4411,32 +4575,37 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   }
 
   // create edges
-  edgeidx_.assign(elem_.size() * kNumEdges[dim - 1] / (dim + 1), 0);
+  if (dim > 0) {
+    edgeidx_.assign(elem_.size() * kNumEdges[dim] / (dim + 1), 0);
 
-  // map from edge vertices to their index in `edges` vector
-  std::unordered_map<std::pair<int, int>, int, PairHash> edge_indices;
+    // map from edge vertices to their index in `edges` vector
+    std::unordered_map<std::pair<int, int>, int, PairHash> edge_indices;
 
-  // insert local edges into global vector
-  for (unsigned f = 0; f < elem_.size() / (dim + 1); f++) {
-    int* v = elem_.data() + f * (dim + 1);
-    for (int e = 0; e < kNumEdges[dim - 1]; e++) {
-      auto pair = std::pair(std::min(v[eledge[dim - 1][e][0]], v[eledge[dim - 1][e][1]]),
-                            std::max(v[eledge[dim - 1][e][0]], v[eledge[dim - 1][e][1]]));
+    // insert local edges into global vector
+    for (unsigned f = 0; f < elem_.size() / (dim + 1); f++) {
+      int* v = elem_.data() + f * (dim + 1);
+      for (int e = 0; e < kNumEdges[dim]; e++) {
+        auto pair = std::pair(std::min(v[eledge[dim - 1][e][0]], v[eledge[dim - 1][e][1]]),
+                              std::max(v[eledge[dim - 1][e][0]], v[eledge[dim - 1][e][1]]));
 
-      // if edge is already present in the vector only store its index
-      auto [it, inserted] = edge_indices.insert({pair, nedge});
+        // if edge is already present in the vector only store its index
+        auto [it, inserted] = edge_indices.insert({pair, nedge});
 
-      if (inserted) {
-        edge.push_back(pair);
-        edgeidx_[f * kNumEdges[dim - 1] + e] = nedge++;
-      } else {
-        edgeidx_[f * kNumEdges[dim - 1] + e] = it->second;
+        if (inserted) {
+          edge.push_back(pair);
+          edgeidx_[f * kNumEdges[dim] + e] = nedge++;
+        } else {
+          edgeidx_[f * kNumEdges[dim] + e] = it->second;
+        }
       }
     }
-  }
 
-  // set size
-  nedge = (int)edge.size();
+    // set size
+    nedge = (int)edge.size();
+  } else {
+    edgeidx_.clear();
+    nedge = 0;
+  }
 
   // create flap stencil
   if (dim == 2) { CreateFlapStencil(flaps, elem_, edgeidx_, this); }
@@ -5518,6 +5687,13 @@ static void AccumulateClippedTetMoments(const double  v0[3],
     return;
   }
 
+  auto clip_tu = [](double buf0[16][3], int n, double buf1[16][3]) {
+    n = ClipPolygonAxis(buf0, n, 1, 0.0, -1.0, buf1);
+    n = ClipPolygonAxis(buf1, n, 1, 1.0, +1.0, buf0);
+    n = ClipPolygonAxis(buf0, n, 2, 0.0, -1.0, buf1);
+    return ClipPolygonAxis(buf1, n, 2, 1.0, +1.0, buf0);
+  };
+
   auto integrate_clipped_poly = [&](const double poly[][3], int npoly, bool on_s1_cap) {
     if (npoly < 3) return;
     int           nq    = on_s1_cap ? n_duffy_cap : n_duffy;
@@ -5615,10 +5791,7 @@ static void AccumulateClippedTetMoments(const double  v0[3],
       n = ClipPolygonAxis(buf0, n, 0, 0.0, -1.0, buf1);
       n = ClipPolygonAxis(buf1, n, 0, 1.0, +1.0, buf0);
     }
-    n = ClipPolygonAxis(buf0, n, 1, 0.0, -1.0, buf1);
-    n = ClipPolygonAxis(buf1, n, 1, 1.0, +1.0, buf0);
-    n = ClipPolygonAxis(buf0, n, 2, 0.0, -1.0, buf1);
-    n = ClipPolygonAxis(buf1, n, 2, 1.0, +1.0, buf0);
+    n = clip_tu(buf0, n, buf1);
     integrate_clipped_poly(buf0, n, on_s1_cap);
   }
 
@@ -5673,10 +5846,7 @@ static void AccumulateClippedTetMoments(const double  v0[3],
         }
       }
 
-      n = ClipPolygonAxis(buf0, n, 1, 0.0, -1.0, buf1);
-      n = ClipPolygonAxis(buf1, n, 1, 1.0, +1.0, buf0);
-      n = ClipPolygonAxis(buf0, n, 2, 0.0, -1.0, buf1);
-      n = ClipPolygonAxis(buf1, n, 2, 1.0, +1.0, buf0);
+      n = clip_tu(buf0, n, buf1);
       integrate_clipped_poly(buf0, n, true);
     }
   }
@@ -5791,6 +5961,14 @@ void mjCFlex::ComputeCellEmpty(
     int    c   = static_cast<int>(std::floor((coord + eps - lo) / d * nc));
     return std::max(0, std::min(nc - 1, c));
   };
+  auto cell_range = [&](const double elo[3], const double ehi[3], int c0[3], int c1[3]) {
+    c0[0] = cellIdxLo(elo[0], minmax[0], dx, cx);
+    c1[0] = cellIdxHi(ehi[0], minmax[0], dx, cx);
+    c0[1] = cellIdxLo(elo[1], minmax[1], dy, cy);
+    c1[1] = cellIdxHi(ehi[1], minmax[1], dy, cy);
+    c0[2] = cellIdxLo(elo[2], minmax[2], dz, cz);
+    c1[2] = cellIdxHi(ehi[2], minmax[2], dz, cz);
+  };
 
   // fallback to AABB overlap if any grid box dimension is degenerate
   if (dx <= mjMINVAL || dy <= mjMINVAL || dz <= mjMINVAL) {
@@ -5805,15 +5983,13 @@ void mjCFlex::ComputeCellEmpty(
           ehi[j] = std::max(ehi[j], vpos[3 * vid + j]);
         }
       }
-      int ci0 = cellIdxLo(elo[0], minmax[0], dx, cx);
-      int ci1 = cellIdxHi(ehi[0], minmax[0], dx, cx);
-      int cj0 = cellIdxLo(elo[1], minmax[1], dy, cy);
-      int cj1 = cellIdxHi(ehi[1], minmax[1], dy, cy);
-      int ck0 = cellIdxLo(elo[2], minmax[2], dz, cz);
-      int ck1 = cellIdxHi(ehi[2], minmax[2], dz, cz);
-      for (int ci = ci0; ci <= ci1; ci++) {
-        for (int cj = cj0; cj <= cj1; cj++) {
-          for (int ck = ck0; ck <= ck1; ck++) { has_element[ci * cy * cz + cj * cz + ck] = true; }
+      int c0[3], c1[3];
+      cell_range(elo, ehi, c0, c1);
+      for (int ci = c0[0]; ci <= c1[0]; ci++) {
+        for (int cj = c0[1]; cj <= c1[1]; cj++) {
+          for (int ck = c0[2]; ck <= c1[2]; ck++) {
+            has_element[ci * cy * cz + cj * cz + ck] = true;
+          }
         }
       }
     }
@@ -5861,13 +6037,7 @@ void mjCFlex::ComputeCellEmpty(
   int                 nmom    = 2 * order + 1;
   std::vector<double> qpts(nq_axis);
   std::vector<double> qwts(nq_axis);
-  for (int sub = 0; sub < kFcmSubdiv; sub++) {
-    quadratureGaussLegendre(qpts.data() + sub * nbasis,
-                            qwts.data() + sub * nbasis,
-                            nbasis,
-                            static_cast<double>(sub) / kFcmSubdiv,
-                            static_cast<double>(sub + 1) / kFcmSubdiv);
-  }
+  CompositeGaussLegendre(order, qpts.data(), qwts.data());
 
   double H[6][5] = {};
   BuildLegendreMomentProjector(order, qpts.data(), qwts.data(), H);
@@ -5937,6 +6107,50 @@ void mjCFlex::ComputeCellEmpty(
   std::vector<bool> has_element(ncells, false);
   std::vector<bool> has_core(ncells, false);
 
+  auto rasterize_bbox =
+      [&](const double elo[3], const double ehi[3], auto intersects, auto on_hit) {
+        int c0[3], c1[3];
+        cell_range(elo, ehi, c0, c1);
+        for (int ci = c0[0]; ci <= c1[0]; ci++) {
+          double bmin_x = minmax[0] + ci * hx;
+          double bmax_x = bmin_x + hx;
+          for (int cj = c0[1]; cj <= c1[1]; cj++) {
+            double bmin_y = minmax[1] + cj * hy;
+            double bmax_y = bmin_y + hy;
+            for (int ck = c0[2]; ck <= c1[2]; ck++) {
+              double bmin_z  = minmax[2] + ck * hz;
+              double bmax_z  = bmin_z + hz;
+              double bmin[3] = {bmin_x, bmin_y, bmin_z};
+              double bmax[3] = {bmax_x, bmax_y, bmax_z};
+              if (intersects(bmin, bmax)) {
+                int c          = ci * cy * cz + cj * cz + ck;
+                has_element[c] = true;
+                double cmin[3] = {bmin_x + mx, bmin_y + my, bmin_z + mz};
+                double cmax[3] = {bmax_x - mx, bmax_y - my, bmax_z - mz};
+                if (intersects(cmin, cmax)) { has_core[c] = true; }
+                on_hit(c);
+              }
+            }
+          }
+        }
+      };
+  auto has_any_core = [&]() {
+    for (bool core : has_core) {
+      if (core) return true;
+    }
+    return false;
+  };
+  auto finalize_binary_occupancy = [&](bool any_core) {
+    for (int c = 0; c < ncells; c++) {
+      bool active   = any_core ? has_core[c] : has_element[c];
+      bool empty    = (ncells > 1) && !active;
+      cell_empty[c] = empty;
+      cell_full[c]  = !empty;
+      cell_vol[c]   = empty ? 0.0 : 1.0;
+      cell_alphas[c].clear();
+    }
+  };
+
   auto integrate_tet_collection = [&](auto get_tet_verts) {
     std::vector<TetCellData>      valid_tets;
     std::vector<std::vector<int>> cell_tets(ncells);
@@ -5989,53 +6203,20 @@ void mjCFlex::ComputeCellEmpty(
         tet_ptr = &valid_tets.back();
       }
 
-      int ci0 = cellIdxLo(elo[0], minmax[0], dx, cx);
-      int ci1 = cellIdxHi(ehi[0], minmax[0], dx, cx);
-      int cj0 = cellIdxLo(elo[1], minmax[1], dy, cy);
-      int cj1 = cellIdxHi(ehi[1], minmax[1], dy, cy);
-      int ck0 = cellIdxLo(elo[2], minmax[2], dz, cz);
-      int ck1 = cellIdxHi(ehi[2], minmax[2], dz, cz);
-
-      for (int ci = ci0; ci <= ci1; ci++) {
-        double bmin_x = minmax[0] + ci * hx;
-        double bmax_x = bmin_x + hx;
-        for (int cj = cj0; cj <= cj1; cj++) {
-          double bmin_y = minmax[1] + cj * hy;
-          double bmax_y = bmin_y + hy;
-          for (int ck = ck0; ck <= ck1; ck++) {
-            double bmin_z  = minmax[2] + ck * hz;
-            double bmax_z  = bmin_z + hz;
-            double bmin[3] = {bmin_x, bmin_y, bmin_z};
-            double bmax[3] = {bmax_x, bmax_y, bmax_z};
-            if (TetIntersectsBox(v0, v1, v2, v3, tet_ptr, bmin, bmax)) {
-              int c          = ci * cy * cz + cj * cz + ck;
-              has_element[c] = true;
-              double cmin[3] = {bmin_x + mx, bmin_y + my, bmin_z + mz};
-              double cmax[3] = {bmax_x - mx, bmax_y - my, bmax_z - mz};
-              if (TetIntersectsBox(v0, v1, v2, v3, tet_ptr, cmin, cmax)) { has_core[c] = true; }
-              if (tet_id >= 0) { cell_tets[c].push_back(tet_id); }
-            }
-          }
-        }
-      }
+      rasterize_bbox(
+          elo,
+          ehi,
+          [&](const double bmin[3], const double bmax[3]) {
+            return TetIntersectsBox(v0, v1, v2, v3, tet_ptr, bmin, bmax);
+          },
+          [&](int c) {
+            if (tet_id >= 0) { cell_tets[c].push_back(tet_id); }
+          });
     }
 
-    bool any_core = false;
-    for (bool core : has_core) {
-      if (core) {
-        any_core = true;
-        break;
-      }
-    }
-
+    bool any_core = has_any_core();
     if (valid_tets.empty()) {
-      for (int c = 0; c < ncells; c++) {
-        bool active   = any_core ? has_core[c] : has_element[c];
-        bool empty    = (ncells > 1) && !active;
-        cell_empty[c] = empty;
-        cell_full[c]  = !empty;
-        cell_vol[c]   = empty ? 0.0 : 1.0;
-      }
+      finalize_binary_occupancy(any_core);
       return;
     }
 
@@ -6297,35 +6478,13 @@ void mjCFlex::ComputeCellEmpty(
         ehi[j] = std::max({v0[j], v1[j], v2[j]});
       }
 
-      int ci0 = cellIdxLo(elo[0], minmax[0], dx, cx);
-      int ci1 = cellIdxHi(ehi[0], minmax[0], dx, cx);
-      int cj0 = cellIdxLo(elo[1], minmax[1], dy, cy);
-      int cj1 = cellIdxHi(ehi[1], minmax[1], dy, cy);
-      int ck0 = cellIdxLo(elo[2], minmax[2], dz, cz);
-      int ck1 = cellIdxHi(ehi[2], minmax[2], dz, cz);
-
-      for (int ci = ci0; ci <= ci1; ci++) {
-        double bmin_x = minmax[0] + ci * hx;
-        double bmax_x = bmin_x + hx;
-        for (int cj = cj0; cj <= cj1; cj++) {
-          double bmin_y = minmax[1] + cj * hy;
-          double bmax_y = bmin_y + hy;
-          for (int ck = ck0; ck <= ck1; ck++) {
-            double bmin_z  = minmax[2] + ck * hz;
-            double bmax_z  = bmin_z + hz;
-            double bmin[3] = {bmin_x, bmin_y, bmin_z};
-            double bmax[3] = {bmax_x, bmax_y, bmax_z};
-            if (TriangleIntersectsBox(v0, v1, v2, bmin, bmax)) {
-              int c          = ci * cy * cz + cj * cz + ck;
-              has_element[c] = true;
-              double cmin[3] = {bmin_x + mx, bmin_y + my, bmin_z + mz};
-              double cmax[3] = {bmax_x - mx, bmax_y - my, bmax_z - mz};
-              if (TriangleIntersectsBox(v0, v1, v2, cmin, cmax)) { has_core[c] = true; }
-              cell_tris[c].push_back(e);
-            }
-          }
-        }
-      }
+      rasterize_bbox(
+          elo,
+          ehi,
+          [&](const double bmin[3], const double bmax[3]) {
+            return TriangleIntersectsBox(v0, v1, v2, bmin, bmax);
+          },
+          [&](int c) { cell_tris[c].push_back(e); });
     }
 
     // Build Fast Winding Number BVH (Barill et al. 2018) once for the mesh
@@ -6513,18 +6672,14 @@ void mjCFlex::ComputeCellEmpty(
           ehi[j] = std::max({origin[j], a[j], b[j], c[j]});
         }
 
-        int ci0 = cellIdxLo(elo[0], minmax[0], dx, cx);
-        int ci1 = cellIdxHi(ehi[0], minmax[0], dx, cx);
-        int cj0 = cellIdxLo(elo[1], minmax[1], dy, cy);
-        int cj1 = cellIdxHi(ehi[1], minmax[1], dy, cy);
-        int ck0 = cellIdxLo(elo[2], minmax[2], dz, cz);
-        int ck1 = cellIdxHi(ehi[2], minmax[2], dz, cz);
+        int c_lo[3], c_hi[3];
+        cell_range(elo, ehi, c_lo, c_hi);
 
-        for (int ci = ci0; ci <= ci1; ci++) {
+        for (int ci = c_lo[0]; ci <= c_hi[0]; ci++) {
           double bmin_x = minmax[0] + ci * hx;
-          for (int cj = cj0; cj <= cj1; cj++) {
+          for (int cj = c_lo[1]; cj <= c_hi[1]; cj++) {
             double bmin_y = minmax[1] + cj * hy;
-            for (int ck = ck0; ck <= ck1; ck++) {
+            for (int ck = c_lo[2]; ck <= c_hi[2]; ck++) {
               int cell_idx = ci * cy * cz + cj * cz + ck;
               if (!is_cut_cell[cell_idx]) continue;
               double bmin_z = minmax[2] + ck * hz;
@@ -6561,23 +6716,7 @@ void mjCFlex::ComputeCellEmpty(
 
     // if surface is open and encloses no volume, fallback to has_core /
     // has_element with full occupancy
-    if (!any_inside) {
-      bool any_core = false;
-      for (bool core : has_core) {
-        if (core) {
-          any_core = true;
-          break;
-        }
-      }
-      for (int c = 0; c < ncells; c++) {
-        bool active   = any_core ? has_core[c] : has_element[c];
-        bool empty    = (ncells > 1) && !active;
-        cell_empty[c] = empty;
-        cell_full[c]  = !empty;
-        cell_vol[c]   = empty ? 0.0 : 1.0;
-        cell_alphas[c].clear();
-      }
-    }
+    if (!any_inside) { finalize_binary_occupancy(has_any_core()); }
   } else {
     for (int e = 0; e < ne; e++) {
       const double* v0 = vpos + 3 * elems[2 * e + 0];
@@ -6587,48 +6726,15 @@ void mjCFlex::ComputeCellEmpty(
         elo[j] = std::min(v0[j], v1[j]);
         ehi[j] = std::max(v0[j], v1[j]);
       }
-      int ci0 = cellIdxLo(elo[0], minmax[0], dx, cx);
-      int ci1 = cellIdxHi(ehi[0], minmax[0], dx, cx);
-      int cj0 = cellIdxLo(elo[1], minmax[1], dy, cy);
-      int cj1 = cellIdxHi(ehi[1], minmax[1], dy, cy);
-      int ck0 = cellIdxLo(elo[2], minmax[2], dz, cz);
-      int ck1 = cellIdxHi(ehi[2], minmax[2], dz, cz);
-      for (int ci = ci0; ci <= ci1; ci++) {
-        double bmin_x = minmax[0] + ci * hx;
-        double bmax_x = bmin_x + hx;
-        for (int cj = cj0; cj <= cj1; cj++) {
-          double bmin_y = minmax[1] + cj * hy;
-          double bmax_y = bmin_y + hy;
-          for (int ck = ck0; ck <= ck1; ck++) {
-            double bmin_z  = minmax[2] + ck * hz;
-            double bmax_z  = bmin_z + hz;
-            double bmin[3] = {bmin_x, bmin_y, bmin_z};
-            double bmax[3] = {bmax_x, bmax_y, bmax_z};
-            if (SegmentIntersectsBox(v0, v1, bmin, bmax)) {
-              int c          = ci * cy * cz + cj * cz + ck;
-              has_element[c] = true;
-              double cmin[3] = {bmin_x + mx, bmin_y + my, bmin_z + mz};
-              double cmax[3] = {bmax_x - mx, bmax_y - my, bmax_z - mz};
-              if (SegmentIntersectsBox(v0, v1, cmin, cmax)) { has_core[c] = true; }
-            }
-          }
-        }
-      }
+      rasterize_bbox(
+          elo,
+          ehi,
+          [&](const double bmin[3], const double bmax[3]) {
+            return SegmentIntersectsBox(v0, v1, bmin, bmax);
+          },
+          [](int) {});
     }
-    bool any_core = false;
-    for (bool core : has_core) {
-      if (core) {
-        any_core = true;
-        break;
-      }
-    }
-    for (int c = 0; c < ncells; c++) {
-      bool active   = any_core ? has_core[c] : has_element[c];
-      bool empty    = (ncells > 1) && !active;
-      cell_empty[c] = empty;
-      cell_full[c]  = !empty;
-      cell_vol[c]   = empty ? 0.0 : 1.0;
-    }
+    finalize_binary_occupancy(has_any_core());
   }
   if (use_cache) {
     StoreFcmInCache(cache,
@@ -6642,19 +6748,24 @@ void mjCFlex::ComputeCellEmpty(
 }
 
 
+// inclusive cell-index range along one axis adjacent to grid node g
+static void NodeCellRange(int g, int order, int nc, int& cmin, int& cmax) {
+  cmin = std::max(0, g == 0 ? 0 : (g - 1) / order);
+  cmax = std::min(nc - 1, g / order);
+}
+
+
 // return true if all cells adjacent to node (gi, gj, gk) are empty
 bool mjCFlex::NodeInEmptyCells(int gi, int gj, int gk) const {
   if (cell_empty.empty() || spec.order <= 0) { return false; }
-  int cx     = spec.cellcount[0];
-  int cy     = spec.cellcount[1];
-  int cz     = spec.cellcount[2];
-  int order  = spec.order;
-  int ci_min = std::max(0, gi == 0 ? 0 : (gi - 1) / order);
-  int ci_max = std::min(cx - 1, gi / order);
-  int cj_min = std::max(0, gj == 0 ? 0 : (gj - 1) / order);
-  int cj_max = std::min(cy - 1, gj / order);
-  int ck_min = std::max(0, gk == 0 ? 0 : (gk - 1) / order);
-  int ck_max = std::min(cz - 1, gk / order);
+  int cx    = spec.cellcount[0];
+  int cy    = spec.cellcount[1];
+  int cz    = spec.cellcount[2];
+  int order = spec.order;
+  int ci_min, ci_max, cj_min, cj_max, ck_min, ck_max;
+  NodeCellRange(gi, order, cx, ci_min, ci_max);
+  NodeCellRange(gj, order, cy, cj_min, cj_max);
+  NodeCellRange(gk, order, cz, ck_min, ck_max);
 
   for (int ci = ci_min; ci <= ci_max; ci++) {
     for (int cj = cj_min; cj <= cj_max; cj++) {
@@ -6688,13 +6799,7 @@ double mjCFlex::NodeMassWeight(int gi, int gj, int gk) const {
 
   double qpts[6];
   double qwts[6];
-  for (int sub = 0; sub < kFcmSubdiv; sub++) {
-    quadratureGaussLegendre(qpts + sub * nbasis,
-                            qwts + sub * nbasis,
-                            nbasis,
-                            static_cast<double>(sub) / kFcmSubdiv,
-                            static_cast<double>(sub + 1) / kFcmSubdiv);
-  }
+  CompositeGaussLegendre(order, qpts, qwts);
   double m1d[3][6] = {};
   for (int l = 0; l < nbasis; l++) {
     for (int p = 0; p < nq_axis; p++) { m1d[l][p] = qwts[p] * MassBasis1D(qpts[p], l, order); }
@@ -6704,12 +6809,10 @@ double mjCFlex::NodeMassWeight(int gi, int gj, int gk) const {
   const double  massP2[3] = {1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0};
   const double* full_w    = (order == 1) ? massP1 : massP2;
 
-  int ci_min = std::max(0, gi == 0 ? 0 : (gi - 1) / order);
-  int ci_max = std::min(cx - 1, gi / order);
-  int cj_min = std::max(0, gj == 0 ? 0 : (gj - 1) / order);
-  int cj_max = std::min(cy - 1, gj / order);
-  int ck_min = std::max(0, gk == 0 ? 0 : (gk - 1) / order);
-  int ck_max = std::min(cz - 1, gk / order);
+  int ci_min, ci_max, cj_min, cj_max, ck_min, ck_max;
+  NodeCellRange(gi, order, cx, ci_min, ci_max);
+  NodeCellRange(gj, order, cy, cj_min, cj_max);
+  NodeCellRange(gk, order, cz, ck_min, ck_max);
 
   double weight = 0.0;
   for (int ci = ci_min; ci <= ci_max; ci++) {
@@ -6795,6 +6898,12 @@ void mjCFlex::CreateBVH() {
 
 // create shells
 void mjCFlex::CreateShell() {
+  if (dim == 0) {
+    shell.clear();
+    elemlayer.assign(nelem, 0);
+    return;
+  }
+
   std::vector<std::vector<int>> fragspec(
       nelem * (dim + 1));  // [sorted frag vertices, elem, original frag vertices]
   std::vector<std::vector<int>> connectspec;  // [elem1, elem2, common sorted frag vertices]

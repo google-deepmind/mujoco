@@ -13,7 +13,7 @@
 # limitations under the License.
 
 set(MUJOCO_DEP_VERSION_filament
-    1c5c51c2e40759235a9c0adc0b435d5273830773  # rc/1.81.0
+    f39ed466a0ed281d933e92cd91fd615f7cb616ea  # rc/1.81.2
     CACHE STRING "Tag/version of `filament` to be fetched."
 )
 mark_as_advanced(MUJOCO_DEP_VERSION_filament)
@@ -22,6 +22,13 @@ include(FindOrFetch)
 
 set(BUILD_SHARED_LIBS_OLD ${BUILD_SHARED_LIBS})
 set(BUILD_SHARED_LIBS OFF)
+if(DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    set(_FILAMENT_IPO_OLD "${CMAKE_INTERPROCEDURAL_OPTIMIZATION}")
+    set(_FILAMENT_IPO_WAS_DEFINED TRUE)
+else()
+    set(_FILAMENT_IPO_WAS_DEFINED FALSE)
+endif()
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
 
 # Filament's ShaderMinifier.cpp uses strlen without including <cstring>, and
 # PostProcessManager.h uses std::optional without including <optional>.
@@ -92,6 +99,13 @@ endif()
 unset(MUJOCO_CMAKE_DISABLE_FIND_PACKAGE_ABSL_WAS_DEFINED)
 unset(MUJOCO_CMAKE_DISABLE_FIND_PACKAGE_ABSL_OLD)
 
+if(_FILAMENT_IPO_WAS_DEFINED)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION "${_FILAMENT_IPO_OLD}")
+    unset(_FILAMENT_IPO_OLD)
+else()
+    unset(CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+endif()
+unset(_FILAMENT_IPO_WAS_DEFINED)
 set(BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS_OLD})
 set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS_OLD}")
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS_OLD}")

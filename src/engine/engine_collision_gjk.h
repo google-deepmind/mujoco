@@ -60,13 +60,16 @@ typedef enum {
   mjEPA_P4_MISSING_ORIGIN,
 } mjEPAStatus;
 
+// minimum alignment in bytes required for mjCCDConfig.buffer (pointers and mjtNum)
+#define mjCCD_ALIGN (sizeof(void*) > sizeof(mjtNum) ? sizeof(void*) : sizeof(mjtNum))
+
 // configuration for convex collision detection
 typedef struct {
   int max_iterations;  // the maximum number of iterations for GJK and EPA
   mjtNum tolerance;    // tolerance used by GJK and EPA
   int max_contacts;    // set to max number of contact points to recover
   mjtNum dist_cutoff;  // set to max geom distance to recover
-  void* buffer;        // buffer memory for polytope (should be sized given by mjc_ccdSize)
+  void* buffer;        // scratch buffer (size from mjc_ccdSize, aligned to mjCCD_ALIGN)
   int npolygonmax;     // max number of vertices in a mesh polygon
   int nmeshdegmax;     // max number of edges adjacent to a mesh vertex
 } mjCCDConfig;
@@ -78,6 +81,7 @@ typedef struct {
   mjtNum dist[mjMAXCONPAIR];    // distance between witness points
   mjtNum x1[3*mjMAXCONPAIR];    // witness points for geom 1
   mjtNum x2[3*mjMAXCONPAIR];    // witness points for geom 2
+  mjtNum normal[3];             // contact normal from geom 1 to geom 2
   int nx;                       // number of witness points
 
   // configurations used
@@ -103,9 +107,11 @@ MJAPI mjtNum mjc_gjk(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum x1[3], mjtNum x2[3],
                      mjtNum dist_cutoff, mjtNum tolerance, int max_iterations);
 
 // compute multiple contacts from GJK/EPA support vertices, assuming 1 initial contact in x1, x2
-// return number of contacts
+// return number of contacts; if normal_out is non-NULL, uses it as initial direction and updates it
+// buffer must be sized by mjc_ccdSize with nmeshdegmax/npolygonmax >= the objects' mesh bounds
 MJAPI int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjtNum* dist,
-                           int nconmax, int nmeshdegmax, int npolygonmax, uint8_t* buffer);
+                           mjtNum* normal_out, int nconmax, int nmeshdegmax, int npolygonmax,
+                           uint8_t* buffer);
 
 #ifdef __cplusplus
 }

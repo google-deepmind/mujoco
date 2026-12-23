@@ -14,7 +14,6 @@
 
 #include "engine/engine_vis_init.h"
 
-#include <math.h>
 #include <string.h>
 
 #include <mujoco/mjmacro.h>
@@ -99,7 +98,7 @@ const char* mjVISSTRING[mjNVISFLAG][3] = {
   {"Flex Skin",       "1", ""},
   {"Body Tree",       "0", "`"},
   {"Mesh Tree",       "0", "\\"},
-  {"SDF iters",       "0", ""}
+  {"SDF",             "0", ""}
 };
 
 
@@ -116,7 +115,8 @@ const char* mjRNDSTRING[mjNRNDFLAG][3] = {
   {"Segment",         "0", ","},
   {"Id Color",        "0", ""},
   {"Cull Face",       "1", ""},
-  {"Post Processing", "1", ""}
+  {"Post Processing", "1", ""},
+  {"Wire Overlay",    "0", ""}
 };
 
 
@@ -166,14 +166,19 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
     scn->flexfaceadr = (int*) mju_malloc(nflex*sizeof(int));
     scn->flexfacenum = (int*) mju_malloc(nflex*sizeof(int));
     scn->flexfaceused= (int*) mju_malloc(nflex*sizeof(int));
-    scn->flexedge    = (int*) mju_malloc(2*m->nflexedge*sizeof(int));
+    scn->flexedge    = m->nflexedge ? (int*) mju_malloc(2*m->nflexedge*sizeof(int)) : NULL;
     scn->flexvert    = (float*) mju_malloc(3*m->nflexvert*sizeof(float));
 
     // count max number of flex faces to be rendered (depending on vis options)
     int nface = 0;
     for (int f=0; f < nflex; f++) {
+      // 0D: vertex spheres only, no faces
+      if (m->flex_dim[f] == 0) {
+        scn->flexfacenum[f] = 0;
+      }
+
       // 1D : 12*elements for box section, 0 otherwise
-      if (m->flex_dim[f] == 1) {
+      else if (m->flex_dim[f] == 1) {
         scn->flexfacenum[f] = mj_rodBoxSize(m, f, NULL) ? 12*m->flex_elemnum[f] : 0;
       }
 
@@ -220,7 +225,7 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
         !scn->flexfaceused||
         !scn->flexvertadr ||
         !scn->flexvertnum ||
-        !scn->flexedge    ||
+        (m->nflexedge && !scn->flexedge) ||
         !scn->flexvert    ||
         (nface && !scn->flexface)   ||
         (nface && !scn->flexnormal) ||
@@ -233,7 +238,9 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
     memcpy(scn->flexedgenum, m->flex_edgenum, nflex*sizeof(int));
     memcpy(scn->flexvertadr, m->flex_vertadr, nflex*sizeof(int));
     memcpy(scn->flexvertnum, m->flex_vertnum, nflex*sizeof(int));
-    memcpy(scn->flexedge, m->flex_edge, 2*m->nflexedge*sizeof(int));
+    if (m->nflexedge) {
+      memcpy(scn->flexedge, m->flex_edge, 2*m->nflexedge*sizeof(int));
+    }
 
     // compute flexfaceadr
     for (int f=0; f < nflex; f++) {
@@ -334,6 +341,9 @@ void mjv_defaultOption(mjvOption* vopt) {
 
   vopt->bvh_depth = 1;
   vopt->flex_layer = 0;
+  vopt->sdf_axis = 2;
+  vopt->sdf_position = 0.5f;
+  vopt->sdf_opacity = 0.75f;
 }
 
 
@@ -443,34 +453,5 @@ void mjv_defaultFigure(mjvFigure* fig) {
       fig->linergb[n][1] = 0.1f + 0.8f*mju_Halton(n, 3);
       fig->linergb[n][2] = 0.1f + 0.8f*mju_Halton(n, 5);
     }
-  }
-}
-
-
-// compute rbound for mjvGeom
-float mjv_rbound(const mjvGeom* geom) {
-  // model geom: return
-  if (geom->objtype == mjOBJ_GEOM) {
-    return geom->modelrbound;
-  }
-
-  // compute rbound according to type
-  const float* s = geom->size;
-  switch ((mjtGeom) geom->type) {
-  case mjGEOM_SPHERE:
-  case mjGEOM_DISC:
-    return s[0];
-
-  case mjGEOM_CAPSULE:
-    return (s[0]+s[2]);
-
-  case mjGEOM_CYLINDER:
-    return sqrtf(s[0]*s[0] + s[2]*s[2]);
-
-  case mjGEOM_BOX:
-    return sqrtf(s[0]*s[0] + s[1]*s[1] + s[2]*s[2]);
-
-  default:  // not accurate for arrows, but they are not transparent
-    return mjMAX(s[0], mjMAX(s[1], s[2]));
   }
 }

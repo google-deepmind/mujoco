@@ -29,7 +29,7 @@ set(MSVC_INCREMENTAL_DEFAULT ON)
 
 project(
   mujoco
-  VERSION 4.1.1
+  VERSION 4.2.1
   DESCRIPTION "MuJoCo Physics Simulator"
   HOMEPAGE_URL "https://mujoco.org"
 )
@@ -238,6 +238,20 @@ if(NOT EMSCRIPTEN)
     )
     # Bind internal function calls directly to bypass the PLT.
     target_link_options(mujoco PRIVATE -Wl,-Bsymbolic-functions)
+    # Match -Wl,-Bsymbolic-functions at compile/LTO time so GCC can inline and
+    # specialize internal C MJAPI calls (Clang defaults to
+    # -fhalf-no-semantic-interposition). Restricted to C because hot engine
+    # helpers are all in C, and enabling this on C++ triggers a GCC 15 LTO ICE
+    # in xml_util.cc (local-dynamic TLS '%&' output_operand error).
+    target_compile_options(
+      mujoco PRIVATE $<$<COMPILE_LANG_AND_ID:C,GNU>:-fno-semantic-interposition>
+    )
+    # GCC < 12 does not mark -fsemantic-interposition as an Optimization option,
+    # so lto-wrapper drops it from per-TU LTO bytecode and only forwards it to
+    # lto1 when passed on the link command line.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 12)
+      target_link_options(mujoco PRIVATE -fno-semantic-interposition)
+    endif()
     set_property(
       TARGET mujoco
       APPEND
@@ -331,10 +345,25 @@ endif()
 
 if(BUILD_TESTING AND MUJOCO_BUILD_TESTS)
   enable_testing()
+  if(DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    set(_MUJOCO_TESTS_IPO_OLD "${CMAKE_INTERPROCEDURAL_OPTIMIZATION}")
+    set(_MUJOCO_TESTS_IPO_WAS_DEFINED TRUE)
+  else()
+    set(_MUJOCO_TESTS_IPO_OLD OFF)
+    set(_MUJOCO_TESTS_IPO_WAS_DEFINED FALSE)
+  endif()
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
   add_subdirectory(test)
   if(MUJOCO_TEST_PYTHON_UTIL)
     add_subdirectory(python/mujoco/util)
   endif()
+  if(_MUJOCO_TESTS_IPO_WAS_DEFINED)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION "${_MUJOCO_TESTS_IPO_OLD}")
+  else()
+    unset(CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+  endif()
+  unset(_MUJOCO_TESTS_IPO_OLD)
+  unset(_MUJOCO_TESTS_IPO_WAS_DEFINED)
 endif()
 
 if(NOT EMSCRIPTEN AND NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))

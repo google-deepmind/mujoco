@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -492,10 +493,10 @@ class mjCBase : public mjCBase_ {
   virtual void ResetId() { id = -1; }
 
   // increment, read, and decrement reference count; deletes this when count reaches zero
-  virtual void AddRef() { ++refcount; }
-  virtual int  GetRef() const { return refcount; }
+  virtual void AddRef() { refcount.fetch_add(1, std::memory_order_relaxed); }
+  virtual int  GetRef() const { return refcount.load(std::memory_order_acquire); }
   virtual void Release() {
-    if (--refcount == 0) { delete this; }
+    if (refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) { delete this; }
   }
 
   // Set and get user payload
@@ -508,7 +509,7 @@ class mjCBase : public mjCBase_ {
   mjCBase(const mjCBase& other);  // copy constructor
 
   // reference count for allowing deleting an attached object
-  int refcount = 1;
+  std::atomic<int> refcount{1};
 
   // Arbitrary user value that cleans up the data when destroyed.
   struct UserValue {
@@ -1213,6 +1214,8 @@ class mjCFlex_ : public mjCBase {
   std::vector<double>              stiffness;     // elasticity stiffness matrix
   std::vector<double>              bending;       // bending stiffness matrix
   bool                has_strain_eq = false;      // true if strain constraints reference this flex
+  bool                yield_single  = false;      // true if elasticity yield was given as 1 value
+  bool                has_flatskin  = false;      // true if flatskin was explicitly set in XML
   std::vector<bool>   cell_empty;                 // true if cell contains no mesh geometry
   std::vector<bool>   cell_full;                  // true if cell is 100% inside mesh
   std::vector<double> cell_vol;                   // material volume fraction per cell
@@ -1247,10 +1250,11 @@ class mjCFlex : public mjCFlex_, private mjsFlex {
   friend class mjCModel;
   friend class mjCFlexcomp;
   friend class mjCEquality;
+  friend class mjXReader;
   friend class mjXWriter;
 
  public:
-  explicit mjCFlex(mjCModel* = nullptr);
+  explicit mjCFlex(mjCModel* = nullptr, mjCDef* = nullptr);
   mjCFlex(const mjCFlex& other);
   mjCFlex& operator=(const mjCFlex& other);
 
@@ -1294,7 +1298,7 @@ class mjCFlex : public mjCFlex_, private mjsFlex {
   // gauge of the lowest frame or body which contains the bodies of the vertices and nodes
   mjCGauge BodyGauge() const;
 
-  static constexpr int kNumEdges[3] = {1, 3, 6};  // number of edges per element indexed by dim
+  static constexpr int kNumEdges[4] = {0, 1, 3, 6};  // number of edges per element indexed by dim
 
 
  private:
@@ -1709,9 +1713,11 @@ class mjCHField_ : public mjCBase {
 
   std::string        file_;
   std::string        content_type_;
+  std::string        texture_;
   std::vector<float> userdata_;
   std::string        spec_file_;
   std::string        spec_content_type_;
+  std::string        spec_texture_;
   std::vector<float> spec_userdata_;
 
  public:
@@ -1737,6 +1743,7 @@ class mjCHField : public mjCHField_, private mjsHField {
 
   void CopyFromSpec(void);
   void PointToLocal(void);
+  void NameSpace(const mjCModel* m);
 
   std::string File() const { return file_; }
   std::string ResolvedFilePath() const;  // modelfiledir + meshdir + file
@@ -1760,18 +1767,28 @@ class mjCTexture_ : public mjCBase {
  protected:
   std::vector<std::byte> data_;       // texture data (rgb, roughness, etc.)
   std::vector<std::byte> spec_data_;  // texture data given by the user
+  std::vector<float>     scalar_;     // 2D builtin scalar field in [0, 1], kept when needed
+  bool                   need_scalar_ = false;
 
   std::string              file_;
   std::string              content_type_;
   std::vector<std::string> cubefiles_;
+  std::vector<double>      colors_;
+  std::vector<double>      stops_;
+  std::vector<double>      params_;
   std::string              spec_file_;
   std::string              spec_content_type_;
   std::vector<std::string> spec_cubefiles_;
+  std::vector<double>      spec_colors_;
+  std::vector<double>      spec_stops_;
+  std::vector<double>      spec_params_;
   bool                     byref_ = false;  // compiled by reference: no payload in the model
+  bool                     raw_   = false;  // compiled as verbatim file bytes in tex_data
 };
 
 class mjCTexture : public mjCTexture_, private mjsTexture {
   friend class mjCDef;
+  friend class mjCHField;
   friend class mjCModel;
   friend class mjXReader;
   friend class mjXWriter;
@@ -1793,14 +1810,36 @@ class mjCTexture : public mjCTexture_, private mjsTexture {
   // what compilation reads from the spec, names excluded: the key of mjs_dedupAssets
   std::string AssetKey() const;
 
-  std::string              File() const { return file_; }
-  std::string              ResolvedFilePath() const;  // modelfiledir + texturedir + file
-  std::string              get_content_type() const { return content_type_; }
-  std::vector<std::string> get_cubefiles() const { return cubefiles_; }
-  bool                     ByReference() const { return byref_; }
+  std::string                File() const { return file_; }
+  std::string                ResolvedFilePath() const;  // modelfiledir + texturedir + file
+  std::string                get_content_type() const { return content_type_; }
+  std::vector<std::string>   get_cubefiles() const { return cubefiles_; }
+  const std::vector<double>& get_colors() const { return colors_; }
+  const std::vector<double>& get_stops() const { return stops_; }
+  const std::vector<double>& get_params() const { return params_; }
+  bool                       ByReference() const { return byref_; }
+  bool                       IsRaw() const { return raw_; }
+  mjtSize                    DataNum() const {
+    if (byref_) { return 0; }
+    if (raw_) { return data_.size(); }
+    return static_cast<mjtSize>(nchannel) * width * height;
+  }
+  void                      SetNeedScalar(bool need_scalar) { need_scalar_ = need_scalar; }
+  const std::vector<float>& ScalarData() const { return scalar_; }
+  void                      EvalScalar2D(int w, int h, std::vector<float>& out) const;
+  static bool               IsHalfOpen2D(mjtBuiltin b) {
+    return b != mjBUILTIN_NONE &&
+           b != mjBUILTIN_GRADIENT &&
+           b != mjBUILTIN_CHECKER &&
+           b != mjBUILTIN_FLAT &&
+           b != mjBUILTIN_PYRAMID &&
+           b != mjBUILTIN_RAMP &&
+           b != mjBUILTIN_DOME;
+  }
 
-  // decode a texture file as compilation stores it: a PNG to the given channels, a KTX as the raw
-  // blob of height 1, which requires channels 1; obj is only for error messages and may be null
+  // decode a texture file as compilation stores it: a PNG to the given channels, a KTX as raw
+  // bytes (returning w=0, h=0, requiring channels 1); obj is only for error messages and may be
+  // null
   static void Decode(const mjCBase*          obj,
                      mjResource*             resource,
                      const std::string&      mime_type,
@@ -1809,14 +1848,25 @@ class mjCTexture : public mjCTexture_, private mjsTexture {
                      unsigned int&           w,
                      unsigned int&           h,
                      bool&                   is_srgb);
+  static void DecodeBytes(const mjCBase*          obj,
+                          const char*             resource_name,
+                          const void*             buffer,
+                          mjtSize                 nbuffer,
+                          const std::string&      mime_type,
+                          int                     channels,
+                          std::vector<std::byte>& image,
+                          unsigned int&           w,
+                          unsigned int&           h,
+                          bool&                   is_srgb);
 
  private:
   // store texture into asset cache
   std::string GetCacheId(const mjResource* resource, const std::string& asset_type) const;
-  const char* Ineligible(const mjVFS* vfs) const;              // why not by reference, or nullptr
-  void        Builtin2D(void);                                 // make builtin 2D
-  void        BuiltinCube(void);                               // make builtin cube
-  void        Load2D(std::string filename, const mjVFS* vfs);  // load 2D from file
+  const char* Ineligible(const mjVFS* vfs) const;               // why not by reference, or nullptr
+  void        Builtin2D(void);                                  // make builtin 2D
+  void        BuiltinCube(void);                                // make builtin cube
+  void        LoadRaw(std::string filename, const mjVFS* vfs);  // load raw bytes from file
+  void        Load2D(std::string filename, const mjVFS* vfs);   // load 2D from file
   void        LoadCubeSingle(std::string  filename,
                              const mjVFS* vfs);    // load cube from single file
   void        LoadCubeSeparate(const mjVFS* vfs);  // load cube from separate files
@@ -1829,21 +1879,6 @@ class mjCTexture : public mjCTexture_, private mjsTexture {
                 unsigned int&           w,
                 unsigned int&           h,
                 bool&                   is_srgb);
-
-  static void LoadPNG(const mjCBase*          obj,
-                      mjResource*             resource,
-                      int                     channels,
-                      std::vector<std::byte>& image,
-                      unsigned int&           w,
-                      unsigned int&           h,
-                      bool&                   is_srgb);
-  static void LoadKTX(const mjCBase*          obj,
-                      mjResource*             resource,
-                      int                     channels,
-                      std::vector<std::byte>& image,
-                      unsigned int&           w,
-                      unsigned int&           h,
-                      bool&                   is_srgb);
 };
 
 
@@ -2121,6 +2156,7 @@ class mjCWrap_ : public mjCBase {
 class mjCWrap : public mjCWrap_, private mjsWrap {
   friend class mjCTendon;
   friend class mjCModel;
+  friend class mjXWriter;
 
  public:
   mjsWrap spec;
@@ -2512,19 +2548,20 @@ class mjCDef : public mjsElement {
   void Compile(const mjCModel* model);
 
   // accessors
-  mjCJoint&    Joint() { return joint_; }
-  mjCGeom&     Geom() { return geom_; }
-  mjCSite&     Site() { return site_; }
-  mjCCamera&   Camera() { return camera_; }
-  mjCLight&    Light() { return light_; }
-  mjCFlex&     Flex() { return flex_; }
-  mjCMesh&     Mesh() { return mesh_; }
-  mjCTexture&  Texture() { return texture_; }
-  mjCMaterial& Material() { return material_; }
-  mjCPair&     Pair() { return pair_; }
-  mjCEquality& Equality() { return equality_; }
-  mjCTendon&   Tendon() { return tendon_; }
-  mjCActuator& Actuator() { return actuator_; }
+  mjCJoint&      Joint() { return joint_; }
+  mjCGeom&       Geom() { return geom_; }
+  mjCSite&       Site() { return site_; }
+  mjCCamera&     Camera() { return camera_; }
+  mjCLight&      Light() { return light_; }
+  mjCFlex&       Flex() { return flex_; }
+  const mjCFlex& Flex() const { return flex_; }
+  mjCMesh&       Mesh() { return mesh_; }
+  mjCTexture&    Texture() { return texture_; }
+  mjCMaterial&   Material() { return material_; }
+  mjCPair&       Pair() { return pair_; }
+  mjCEquality&   Equality() { return equality_; }
+  mjCTendon&     Tendon() { return tendon_; }
+  mjCActuator&   Actuator() { return actuator_; }
 
   // identifiers
   std::string          name;    // class name
@@ -2535,27 +2572,27 @@ class mjCDef : public mjsElement {
   mjsDefault spec;
   mjCModel*  model;  // pointer to model that owns object
 
-  void AddRef() { ++refcount; }
-  int  GetRef() const { return refcount; }
+  void AddRef() { refcount.fetch_add(1, std::memory_order_relaxed); }
+  int  GetRef() const { return refcount.load(std::memory_order_acquire); }
   void Release() {
-    if (--refcount == 0) { delete this; }
+    if (refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) { delete this; }
   }
 
  private:
-  int         refcount = 1;
-  mjCJoint    joint_;
-  mjCGeom     geom_;
-  mjCSite     site_;
-  mjCCamera   camera_;
-  mjCLight    light_;
-  mjCFlex     flex_;
-  mjCMesh     mesh_;
-  mjCTexture  texture_;
-  mjCMaterial material_;
-  mjCPair     pair_;
-  mjCEquality equality_;
-  mjCTendon   tendon_;
-  mjCActuator actuator_;
+  std::atomic<int> refcount{1};
+  mjCJoint         joint_;
+  mjCGeom          geom_;
+  mjCSite          site_;
+  mjCCamera        camera_;
+  mjCLight         light_;
+  mjCFlex          flex_;
+  mjCMesh          mesh_;
+  mjCTexture       texture_;
+  mjCMaterial      material_;
+  mjCPair          pair_;
+  mjCEquality      equality_;
+  mjCTendon        tendon_;
+  mjCActuator      actuator_;
 };
 
 #endif  // MUJOCO_SRC_USER_USER_OBJECTS_H_
