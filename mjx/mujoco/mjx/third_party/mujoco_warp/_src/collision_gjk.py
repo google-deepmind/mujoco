@@ -26,6 +26,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.math import safe_div
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat43
+from mujoco.mjx.third_party.mujoco_warp._src.types import mat63
 
 # TODO(team): improve compile time to enable backward pass
 wp.set_module_options({"enable_backward": False})
@@ -46,6 +47,11 @@ MIN_DIST4 = 1e-17
 
 # minimal tolerance for EPA
 MIN_EPATOL = 1e-7
+
+# squared sine tolerance and safe edge-product bounds for _project_origin_plane
+PLANE_TOL2 = 1e-12
+PLANE_MIN2 = 1e-24
+PLANE_MAX2 = 1e36
 
 FACE_TOL = wp.static(math.cos(0.0889))
 EDGE_TOL = wp.static(math.sin(0.0889))
@@ -186,18 +192,16 @@ def _support(geom: Geom, geomtype: int, dir: wp.vec3, use_extrema: bool) -> Supp
         # warm start: pick the better of cached vertex vs grid seed; cold start: grid seed
         grid_idx = geom.extrema[geom.dataid, mesh_extrema_index(local_dir)]
         imax = wp.where(geom.index >= 0, geom.index, grid_idx)
-        max_dist = wp.dot(local_dir, geom.graphvert[geom.vertadr + imax])
         if grid_idx != imax:
+          max_dist = wp.dot(local_dir, geom.graphvert[geom.vertadr + imax])
           seed_dist = wp.dot(local_dir, geom.graphvert[geom.vertadr + grid_idx])
           if seed_dist > max_dist:
-            max_dist = seed_dist
             imax = grid_idx
       else:
         imax = wp.where(geom.index > -1, geom.index, 0)
-        max_dist = wp.dot(local_dir, geom.graphvert[geom.vertadr + imax])
 
       # hillclimb until no change
-      imax = hillclimb_hull(geom, local_dir, imax, max_dist)
+      imax = hillclimb_hull(geom, local_dir, imax)
 
       sp.cached_index = imax
       orig_vertid = geom.graph[vert_globalid + imax]
@@ -211,15 +215,17 @@ def _support(geom: Geom, geomtype: int, dir: wp.vec3, use_extrema: bool) -> Supp
 
     sp.point = geom.rot @ sp.point + geom.pos
   elif geomtype == GeomType.HFIELD:
+    # break dir[2] == 0 ties toward top vertices (3..5), matching MuJoCo mjc_prism_support;
+    # static indices keep the prism in registers
+    bottom = dir[2] < 0.0
     max_dist = float(FLOAT_MIN)
-    # TODO(kbayes): Support edge prisms
-    sp.vertex_index = wp.where(dir[2] < 0.0, -2, -3)
-    for i in range(6):
-      vert = geom.polyvert[i]
+    for i in range(3):
+      vert = wp.where(bottom, geom.polyvert[i], geom.polyvert[3 + i])
       dist = wp.dot(vert, dir)
       if dist > max_dist:
         max_dist = dist
         sp.point = vert
+        sp.vertex_index = wp.where(bottom, i, 3 + i)
   elif geomtype == GeomType.TRIANGLE:
     t1 = geom.rot[0, :]
     t2 = geom.rot[1, :]
@@ -351,42 +357,144 @@ def _same_sign(a: float, b: float) -> int:
 
 
 @wp.func
-def _project_origin_line(v1: wp.vec3, v2: wp.vec3) -> wp.vec3:
+def _project_origin_line(v1: wp.vec3, v2: wp.vec3) -> Tuple[wp.vec3, int]:
+  # res = diff x ((vmin x diff) / <diff, diff>)
   diff = v2 - v1
-  scl = -(wp.dot(v2, diff) / wp.dot(diff, diff))
-  return v2 + scl * diff
+  dd = wp.dot(diff, diff)
+  if not (dd >= MINVAL2):  # also rejects NaN
+    return wp.vec3(0.0), 1
+  vmin = wp.where(wp.dot(v1, v1) <= wp.dot(v2, v2), v1, v2)
+  temp = wp.cross(vmin, diff) / dd
+  return wp.cross(diff, temp), 0
+
+
+@wp.func
+def _shortest_edges(v1: wp.vec3, v2: wp.vec3, v3: wp.vec3) -> Tuple[wp.vec3, wp.vec3, float, float]:
+  # two shortest edges of triangle (v1, v2, v3) oriented like (v2 - v1) x (v3 - v1)
+  d21 = v2 - v1
+  d31 = v3 - v1
+  d32 = v3 - v2
+  l21 = wp.dot(d21, d21)
+  l31 = wp.dot(d31, d31)
+  l32 = wp.dot(d32, d32)
+  if l32 >= l21 and l32 >= l31:
+    return d21, d31, l21, l31
+  if l31 >= l21:
+    return d21, d32, l21, l32
+  return d31, d32, l31, l32
 
 
 @wp.func
 def _project_origin_plane(v1: wp.vec3, v2: wp.vec3, v3: wp.vec3) -> Tuple[wp.vec3, int]:
-  z = wp.vec3(0.0)
-  diff21 = v2 - v1
-  diff31 = v3 - v1
-  diff32 = v3 - v2
+  # cross the two shortest edges to avoid needle-triangle cancellation
+  ea, eb, la, lb = _shortest_edges(v1, v2, v3)
+  if not (la > 0.0 and lb > 0.0):  # also rejects NaN
+    return wp.vec3(0.0), 1
 
-  # n = (v1 - v2) x (v3 - v2)
-  n = wp.cross(diff32, diff21)
-  nv = wp.dot(n, v2)
-  nn = wp.dot(n, n)
-  if nn == 0.0:
-    return z, 1
-  if nv != 0.0 and nn > MINVAL:
-    return (nv / nn) * n, 0
+  lalb = la * lb
+  tol2 = float(PLANE_TOL2)
+  if lalb > PLANE_MIN2 and lalb < PLANE_MAX2:
+    tol2 = PLANE_TOL2 * lalb
+  else:
+    # rescale to unit edges when edge product leaves safe single-precision range
+    ea = ea / wp.sqrt(la)
+    eb = eb / wp.sqrt(lb)
 
-  # n = (v2 - v1) x (v3 - v1)
-  n = wp.cross(diff21, diff31)
-  nv = wp.dot(n, v1)
+  n = wp.cross(ea, eb)
   nn = wp.dot(n, n)
-  if nn == 0.0:
-    return z, 1
-  if nv != 0.0 and nn > MINVAL:
-    return (nv / nn) * n, 0
+  if not (nn > tol2):  # also rejects NaN
+    return wp.vec3(0.0), 1
 
-  # n = (v1 - v3) x (v2 - v3)
-  n = wp.cross(diff31, diff32)
-  nv = wp.dot(n, v3)
-  nn = wp.dot(n, n)
-  return (nv / nn) * n, 0
+  # pick vertex closest to the origin to minimize cancellation in dot(n, v)
+  d1 = wp.dot(v1, v1)
+  d2 = wp.dot(v2, v2)
+  d3 = wp.dot(v3, v3)
+  vmin = wp.where(d1 <= d2 and d1 <= d3, v1, wp.where(d2 <= d3, v2, v3))
+  return (wp.dot(n, vmin) / nn) * n, 0
+
+
+@wp.func
+def _tri_area2d(a: wp.vec2, b: wp.vec2, edge: wp.vec2) -> float:
+  # signed 2*area(0, a, b) where edge = b - a; unlike C, float32 needs the two shortest sides
+  # to avoid O(R^2) cancellation when p is far outside (e.g. _tri_affine_coord)
+  la = wp.abs(a[0]) + wp.abs(a[1])
+  lb = wp.abs(b[0]) + wp.abs(b[1])
+  le = wp.abs(edge[0]) + wp.abs(edge[1])
+  if le >= la and le >= lb:
+    return a[0] * b[1] - a[1] * b[0]
+  p = wp.where(la <= lb, a, b)
+  return p[0] * edge[1] - p[1] * edge[0]
+
+
+@wp.func
+def _tri_areas(v1: wp.vec3, v2: wp.vec3, v3: wp.vec3, p: wp.vec3) -> Tuple[float, float, float, float]:
+  # Below are the minors M_i4 of the matrix M given by
+  # [[ v1_x, v2_x, v3_x, v4_x ],
+  #  [ v1_y, v2_y, v3_y, v4_y ],
+  #  [ v1_z, v2_z, v3_z, v4_z ],
+  #  [ 1,    1,    1,    1    ]]
+  ea, eb, _la, _lb = _shortest_edges(v1, v2, v3)
+  M_14 = ea[1] * eb[2] - ea[2] * eb[1]
+  M_24 = ea[0] * eb[2] - ea[2] * eb[0]
+  M_34 = ea[0] * eb[1] - ea[1] * eb[0]
+
+  # exclude the axis with the largest projection of the simplex using the computed minors
+  mu1 = wp.abs(M_14)
+  mu2 = wp.abs(M_24)
+  mu3 = wp.abs(M_34)
+
+  d21 = v2 - v1
+  d32 = v3 - v2
+  d13 = v1 - v3
+  r1 = v1 - p
+  r2 = v2 - p
+  r3 = v3 - p
+  M_max = float(0.0)
+  d1 = wp.vec2(0.0)
+  d2 = wp.vec2(0.0)
+  d3 = wp.vec2(0.0)
+  e12 = wp.vec2(0.0)
+  e23 = wp.vec2(0.0)
+  e31 = wp.vec2(0.0)
+  if mu1 >= mu2 and mu1 >= mu3:
+    M_max = M_14
+    d1 = wp.vec2(r1[1], r1[2])
+    d2 = wp.vec2(r2[1], r2[2])
+    d3 = wp.vec2(r3[1], r3[2])
+    e12 = wp.vec2(d21[1], d21[2])
+    e23 = wp.vec2(d32[1], d32[2])
+    e31 = wp.vec2(d13[1], d13[2])
+  elif mu2 >= mu3:
+    M_max = M_24
+    d1 = wp.vec2(r1[0], r1[2])
+    d2 = wp.vec2(r2[0], r2[2])
+    d3 = wp.vec2(r3[0], r3[2])
+    e12 = wp.vec2(d21[0], d21[2])
+    e23 = wp.vec2(d32[0], d32[2])
+    e31 = wp.vec2(d13[0], d13[2])
+  else:
+    M_max = M_34
+    d1 = wp.vec2(r1[0], r1[1])
+    d2 = wp.vec2(r2[0], r2[1])
+    d3 = wp.vec2(r3[0], r3[1])
+    e12 = wp.vec2(d21[0], d21[1])
+    e23 = wp.vec2(d32[0], d32[1])
+    e31 = wp.vec2(d13[0], d13[1])
+
+  # compute the cofactors C3i of the following matrix:
+  # [[ v1_2D[0] - p_2D[0], v2_2D[0] - p_2D[0], v3_2D[0] - p_2D[0] ],
+  #  [ v1_2D[1] - p_2D[1], v2_2D[1] - p_2D[1], v3_2D[1] - p_2D[1] ],
+  #  [ 1,                  1,                  1                  ]]
+
+  # C31 corresponds to the signed area of 2-simplex: (p_2D, v2_2D, v3_2D)
+  C31 = _tri_area2d(d2, d3, e23)
+
+  # C32 corresponds to the signed area of 2-simplex: (p_2D, v3_2D, v1_2D)
+  C32 = _tri_area2d(d3, d1, e31)
+
+  # C33 corresponds to the signed area of 2-simplex: (p_2D, v1_2D, v2_2D)
+  C33 = _tri_area2d(d1, d2, e12)
+  return M_max, C31, C32, C33
 
 
 @wp.func
@@ -452,114 +560,22 @@ def _S3D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3, s4: wp.vec3) -> wp.vec4:
 
 @wp.func
 def _S2D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3) -> wp.vec3:
-  # project origin onto affine hull of the simplex
-  p_o, ret = _project_origin_plane(s1, s2, s3)
-  if ret:
-    v = _S1D(s1, s2)
-    return wp.vec3(v[0], v[1], 0.0)
+  comp1 = int(0)
+  comp2 = int(0)
+  comp3 = int(0)
 
-  # Below are the minors M_i4 of the matrix M given by
-  # [[ s1_x, s2_x, s3_x, s4_x ],
-  #  [ s1_y, s2_y, s3_y, s4_y ],
-  #  [ s1_z, s2_z, s3_z, s4_z ],
-  #  [ 1,    1,    1,    1    ]]
-  M_14 = s2[1] * s3[2] - s2[2] * s3[1] - s1[1] * s3[2] + s1[2] * s3[1] + s1[1] * s2[2] - s1[2] * s2[1]
-  M_24 = s2[0] * s3[2] - s2[2] * s3[0] - s1[0] * s3[2] + s1[2] * s3[0] + s1[0] * s2[2] - s1[2] * s2[0]
-  M_34 = s2[0] * s3[1] - s2[1] * s3[0] - s1[0] * s3[1] + s1[1] * s3[0] + s1[0] * s2[1] - s1[1] * s2[0]
+  # project origin onto affine hull of the simplex (plane)
+  p_o, proj_err = _project_origin_plane(s1, s2, s3)
+  if proj_err == 0:
+    M_max, C31, C32, C33 = _tri_areas(s1, s2, s3, p_o)
+    comp1 = _same_sign(M_max, C31)
+    comp2 = _same_sign(M_max, C32)
+    comp3 = _same_sign(M_max, C33)
 
-  # exclude the axis with the largest projection of the simplex using the computed minors
-  M_max = 0.0
-  s1_2D = wp.vec2(0.0)
-  s2_2D = wp.vec2(0.0)
-  s3_2D = wp.vec2(0.0)
-  p_o_2D = wp.vec2(0.0)
-
-  mu1 = wp.abs(M_14)
-  mu2 = wp.abs(M_24)
-  mu3 = wp.abs(M_34)
-
-  if mu1 >= mu2 and mu1 >= mu3:
-    M_max = M_14
-    s1_2D[0] = s1[1]
-    s1_2D[1] = s1[2]
-
-    s2_2D[0] = s2[1]
-    s2_2D[1] = s2[2]
-
-    s3_2D[0] = s3[1]
-    s3_2D[1] = s3[2]
-
-    p_o_2D[0] = p_o[1]
-    p_o_2D[1] = p_o[2]
-  elif mu2 >= mu3:
-    M_max = M_24
-    s1_2D[0] = s1[0]
-    s1_2D[1] = s1[2]
-
-    s2_2D[0] = s2[0]
-    s2_2D[1] = s2[2]
-
-    s3_2D[0] = s3[0]
-    s3_2D[1] = s3[2]
-
-    p_o_2D[0] = p_o[0]
-    p_o_2D[1] = p_o[2]
-  else:
-    M_max = M_34
-    s1_2D[0] = s1[0]
-    s1_2D[1] = s1[1]
-
-    s2_2D[0] = s2[0]
-    s2_2D[1] = s2[1]
-
-    s3_2D[0] = s3[0]
-    s3_2D[1] = s3[1]
-
-    p_o_2D[0] = p_o[0]
-    p_o_2D[1] = p_o[1]
-
-  # compute the cofactors C3i of the following matrix:
-  # [[ s1_2D[0] - p_o_2D[0], s2_2D[0] - p_o_2D[0], s3_2D[0] - p_o_2D[0] ],
-  #  [ s1_2D[1] - p_o_2D[1], s2_2D[1] - p_o_2D[1], s3_2D[1] - p_o_2D[1] ],
-  #  [ 1,                    1,                    1                    ]]
-
-  # C31 corresponds to the signed area of 2-simplex: (p_o_2D, s2_2D, s3_2D)
-  C31 = (
-    p_o_2D[0] * s2_2D[1]
-    + p_o_2D[1] * s3_2D[0]
-    + s2_2D[0] * s3_2D[1]
-    - p_o_2D[0] * s3_2D[1]
-    - p_o_2D[1] * s2_2D[0]
-    - s3_2D[0] * s2_2D[1]
-  )
-
-  # C32 corresponds to the signed area of 2-simplex: (_po_2D, s1_2D, s3_2D)
-  C32 = (
-    p_o_2D[0] * s3_2D[1]
-    + p_o_2D[1] * s1_2D[0]
-    + s3_2D[0] * s1_2D[1]
-    - p_o_2D[0] * s1_2D[1]
-    - p_o_2D[1] * s3_2D[0]
-    - s1_2D[0] * s3_2D[1]
-  )
-
-  # C33 corresponds to the signed area of 2-simplex: (p_o_2D, s1_2D, s2_2D)
-  C33 = (
-    p_o_2D[0] * s1_2D[1]
-    + p_o_2D[1] * s2_2D[0]
-    + s1_2D[0] * s2_2D[1]
-    - p_o_2D[0] * s2_2D[1]
-    - p_o_2D[1] * s1_2D[0]
-    - s2_2D[0] * s1_2D[1]
-  )
-
-  comp1 = _same_sign(M_max, C31)
-  comp2 = _same_sign(M_max, C32)
-  comp3 = _same_sign(M_max, C33)
-
-  # all the same sign, p_o is inside the 2-simplex
-  if comp1 and comp2 and comp3:
-    return wp.vec3(C31 / M_max, C32 / M_max, C33 / M_max)
+    # all the same sign, p_o is inside the 2-simplex
+    if comp1 and comp2 and comp3:
+      m_det = C31 + C32 + C33
+      return wp.vec3(C31 / m_det, C32 / m_det, C33 / m_det)
 
   # find the smallest distance, and use the corresponding barycentric coordinates
   dmin = FLOAT_MAX
@@ -598,7 +614,9 @@ def _S2D(s1: wp.vec3, s2: wp.vec3, s3: wp.vec3) -> wp.vec3:
 @wp.func
 def _S1D(s1: wp.vec3, s2: wp.vec3) -> wp.vec2:
   # find projection of origin onto the 1-simplex:
-  p_o = _project_origin_line(s1, s2)
+  p_o, ret = _project_origin_line(s1, s2)
+  if ret:
+    return wp.vec2(0.0, 1.0)
 
   # find the axis with the largest projection "shadow" of the simplex
   mu_max = s1[0] - s2[0]
@@ -617,9 +635,13 @@ def _S1D(s1: wp.vec3, s2: wp.vec3) -> wp.vec2:
   C1 = p_o[index] - s2[index]
   C2 = s1[index] - p_o[index]
 
-  # inside the simplex
-  if _same_sign(mu_max, C1) and _same_sign(mu_max, C2):
+  # determine if projection of origin lies inside 1-simplex
+  comp1 = _same_sign(mu_max, C1)
+  comp2 = _same_sign(mu_max, C2)
+  if comp1 and comp2:
     return wp.vec2(C1 / mu_max, C2 / mu_max)
+  if comp1:
+    return wp.vec2(1.0, 0.0)
   return wp.vec2(0.0, 1.0)
 
 
@@ -690,6 +712,14 @@ def gjk(
   use_extrema: bool,
 ) -> GJKResult:
   """Find distance within a tolerance between two geoms."""
+  if gjk_iterations <= 0:
+    result = GJKResult()
+    result.separated = False
+    result.dist = FLOAT_MAX
+    result.dim = 0
+    result.index1 = geom1.index
+    result.index2 = geom2.index
+    return result
   simplex = mat43()
   simplex1 = mat43()
   simplex2 = mat43()
@@ -848,45 +878,17 @@ def _test_tetra(p0: wp.vec3, p1: wp.vec3, p2: wp.vec3, p3: wp.vec3) -> bool:
 
 @wp.func
 def _tri_affine_coord(v1: wp.vec3, v2: wp.vec3, v3: wp.vec3, p: wp.vec3) -> wp.vec3:
-  # compute minors as in S2D
-  M_14 = v2[1] * v3[2] - v2[2] * v3[1] - v1[1] * v3[2] + v1[2] * v3[1] + v1[1] * v2[2] - v1[2] * v2[1]
-  M_24 = v2[0] * v3[2] - v2[2] * v3[0] - v1[0] * v3[2] + v1[2] * v3[0] + v1[0] * v2[2] - v1[2] * v2[0]
-  M_34 = v2[0] * v3[1] - v2[1] * v3[0] - v1[0] * v3[1] + v1[1] * v3[0] + v1[0] * v2[1] - v1[1] * v2[0]
+  M_max, C31, C32, C33 = _tri_areas(v1, v2, v3, p)
+  if not (wp.abs(M_max) > 0.0):  # also rejects NaN
+    return wp.vec3(1.0, 0.0, 0.0)
 
-  # exclude one of the axes with the largest projection
-  # of the simplex using the computed minors
-  M_max = 0.0
-  x = 0
-  y = 0
-
-  mu1 = wp.abs(M_14)
-  mu2 = wp.abs(M_24)
-  mu3 = wp.abs(M_34)
-
-  if mu1 >= mu2 and mu1 >= mu3:
-    M_max = M_14
-    x = 1
-    y = 2
-  elif mu2 >= mu3:
-    M_max = M_24
-    x = 0
-    y = 2
-  else:
-    M_max = M_34
-    x = 0
-    y = 1
-
-  # C31 corresponds to the signed area of 2-simplex: (v, s2, s3)
-  C31 = p[x] * v2[y] + p[y] * v3[x] + v2[x] * v3[y] - p[x] * v3[y] - p[y] * v2[x] - v3[x] * v2[y]
-
-  # C32 corresponds to the signed area of 2-simplex: (v, s1, s3)
-  C32 = p[x] * v3[y] + p[y] * v1[x] + v3[x] * v1[y] - p[x] * v1[y] - p[y] * v3[x] - v1[x] * v3[y]
-
-  # C33 corresponds to the signed area of 2-simplex: (v, s1, s2)
-  C33 = p[x] * v1[y] + p[y] * v2[x] + v1[x] * v2[y] - p[x] * v2[y] - p[y] * v1[x] - v2[x] * v1[y]
-
-  # compute affine coordinates
-  return wp.vec3(C31 / M_max, C32 / M_max, C33 / M_max)
+  # normalize by C31 + C32 + C33 inside the triangle so weights sum to 1
+  interior = (M_max > 0.0 and C31 >= 0.0 and C32 >= 0.0 and C33 >= 0.0) or (
+    M_max < 0.0 and C31 <= 0.0 and C32 <= 0.0 and C33 <= 0.0
+  )
+  m_det = C31 + C32 + C33
+  det = wp.where(interior and m_det != 0.0, m_det, M_max)
+  return wp.vec3(C31 / det, C32 / det, C33 / det)
 
 
 @wp.func
@@ -1008,9 +1010,7 @@ def _add_edge(pt: Polytope, e1: int, e2: int) -> int:
 
 
 @wp.func
-def _epa_witness(
-  pt: Polytope, geom1: Geom, geom2: Geom, geomtype1: int, geomtype2: int, face_idx: int, use_extrema: bool
-) -> Tuple[wp.vec3, wp.vec3, float]:
+def _epa_witness(pt: Polytope, face_idx: int) -> Tuple[wp.vec3, wp.vec3, float, int]:
   face = _get_face_verts(pt.face[face_idx])
   # compute affine coordinates for witness points on plane defined by face
   v1 = pt.vert[2 * face[0]] - pt.vert[2 * face[0] + 1]
@@ -1019,6 +1019,7 @@ def _epa_witness(
 
   n = pt.face_pr[face_idx]
   coordinates = _tri_affine_coord(v1, v2, v3, n)
+  out_idx = face_idx
 
   # coplanar faces tie for closest, so the selected face may not contain the witness; extrapolating
   # outside it is inaccurate and unbounded for sliver faces, so use the face the ray along n exits
@@ -1043,6 +1044,7 @@ def _epa_witness(
       if wp.min(coord_i) >= -EPA_WITNESS_TOL:
         face = face_i
         coordinates = coord_i
+        out_idx = i
         break
 
   l1 = coordinates[0]
@@ -1058,44 +1060,6 @@ def _epa_witness(
   x2[1] = v1[1] * l1 + v2[1] * l2 + v3[1] * l3
   x2[2] = v1[2] * l1 + v2[2] * l2 + v3[2] * l3
 
-  # correct witness points for hfield geoms
-  i1 = pt.vert_index[2 * face[0]]
-  i2 = pt.vert_index[2 * face[1]]
-  i3 = pt.vert_index[2 * face[2]]
-  if geomtype1 == GeomType.HFIELD and (i1 != i2 or i1 != i3):
-    # TODO(kbayes): Fix case where geom2 is near bottom of height field or "extreme" prism heights
-    n = wp.vec3(0.0, 0.0, 1.0)
-
-    # height field prism vertices
-    a = geom1.polyvert[3]
-    b = geom1.polyvert[4]
-    c = geom1.polyvert[5]
-
-    # TODO(kbayes): Support cases where geom2 is larger than the height field
-    if geomtype2 == GeomType.CAPSULE or geomtype2 == GeomType.SPHERE:
-      radius = geom2.size[0]
-      margin = geom2.margin
-      geom2.margin = 0.0
-      geom2.size = wp.vec3(0.0, geom2.size[1], geom2.size[2])
-      sp = _support(geom2, geomtype2, x2, use_extrema)
-      x2 = sp.point - (0.5 * margin + radius) * n
-      geom2.size[0] = radius
-      geom2.margin = margin
-    else:
-      x2 = wp.normalize(x2)
-      sp = _support(geom2, geomtype2, x2, use_extrema)
-      x2 = sp.point
-
-    coordinates2 = _tri_affine_coord(a, b, c, x2)
-    if coordinates2[0] > 0.0 and coordinates2[1] > 0.0 and coordinates2[2] > 0.0:
-      x1 = coordinates2[0] * a + coordinates2[1] * b + coordinates2[2] * c
-    else:
-      p = c
-      p = wp.where(coordinates2[1] > 0, b, p)
-      p = wp.where(coordinates2[0] > 0, a, p)
-      x1 = x2 - wp.dot(x2 - p, n) * n
-    return x1, x2, -wp.norm_l2(x1 - x2)
-
   # face on geom 1
   v1 = pt.vert[2 * face[0]]
   v2 = pt.vert[2 * face[1]]
@@ -1105,7 +1069,7 @@ def _epa_witness(
   x1[1] = v1[1] * l1 + v2[1] * l2 + v3[1] * l3
   x1[2] = v1[2] * l1 + v2[2] * l2 + v3[2] * l3
 
-  return x1, x2, -wp.sqrt(pt.face_norm2[face_idx])
+  return x1, x2, -wp.sqrt(pt.face_norm2[face_idx]), out_idx
 
 
 @wp.func
@@ -1486,13 +1450,17 @@ def _epa(
 
     # compute horizon for w
     for i in range(pt.nface):
-      if _is_face_deleted(pt.face[i]):
+      fi = pt.face[i]
+      if _is_face_deleted(fi):
         continue
 
-      if wp.dot(pt.face_pr[i], w) - pt.face_norm2[i] > 1e-10:
-        nvalid = wp.where(_is_invalid_face(pt.face[i]), nvalid, nvalid - 1)
-        pt.face[i] = _delete_face(pt.face[i])
-        face = _get_face_verts(pt.face[i])
+      # scale visibility tolerance with face distance so float32 dot noise does not split coplanar faces
+      fnorm2 = pt.face_norm2[i]
+      diff = wp.dot(pt.face_pr[i], w) - fnorm2
+      if diff > 1e-10 and diff > MIN_EPATOL * wp.sqrt(fnorm2):
+        nvalid = wp.where(_is_invalid_face(fi), nvalid, nvalid - 1)
+        pt.face[i] = _delete_face(fi)
+        face = _get_face_verts(fi)
         pt.nhorizon = _add_edge(pt, face[0], face[1])
         pt.nhorizon = _add_edge(pt, face[1], face[2])
         pt.nhorizon = _add_edge(pt, face[2], face[0])
@@ -1531,7 +1499,7 @@ def _epa(
 
   # return from valid face
   if idx > -1:
-    x1, x2, dist = _epa_witness(pt, geom1, geom2, geomtype1, geomtype2, idx, use_extrema)
+    x1, x2, dist, idx = _epa_witness(pt, idx)
     return dist, x1, x2, idx
   return 0.0, wp.vec3(), wp.vec3(), -1
 
@@ -2202,6 +2170,104 @@ def _capsule_edge(
   return 2
 
 
+# compute possible face normal of an hfield prism given up to 3 vertices;
+# only top/bottom faces are handled (vertical side walls fall back to 1 contact)
+@wp.func
+def _hfield_normals(
+  # In:
+  feature_dim: int,
+  feature_index: wp.vec3i,
+  mat: wp.mat33,
+  prism: mat63,
+  # Out:
+  normal_out: wp.array[wp.vec3],
+  index_out: wp.array[int],
+) -> int:
+  if feature_dim == 0:
+    return 0
+  top = bool(True)
+  bottom = bool(True)
+  for i in range(feature_dim):
+    vi = feature_index[i]
+    if vi < 3 or vi > 5:
+      top = False
+    if vi < 0 or vi > 2:
+      bottom = False
+  if top:
+    local = wp.normalize(wp.cross(prism[4] - prism[3], prism[5] - prism[3]))
+    normal_out[0] = mat @ local
+    index_out[0] = 0
+    return 1
+  if bottom:
+    normal_out[0] = -mat[:, 2]
+    index_out[0] = 1
+    return 1
+  return 0
+
+
+# compute possible edge normals of an hfield prism top or bottom triangle
+@wp.func
+def _hfield_edge_normals(
+  # In:
+  dim: int,
+  mat: wp.mat33,
+  pos: wp.vec3,
+  prism: mat63,
+  v1i: int,
+  v2i: int,
+  # Out:
+  normal_out: wp.array[wp.vec3],
+  endvert_out: wp.array[wp.vec3],
+) -> Tuple[int, wp.vec3]:
+  if v1i < 0 or v1i > 5:
+    return 0, wp.vec3()
+
+  base = wp.where(v1i >= 3, 3, 0)
+  v1 = mat @ prism[v1i] + pos
+  if dim == 2:
+    if v2i < base or v2i > base + 2 or v2i == v1i:
+      return 0, v1
+    v2 = mat @ prism[v2i] + pos
+    endvert_out[0] = v2
+    normal_out[0] = wp.normalize(v2 - v1)
+    return 1, v1
+  if dim == 1:
+    cnt = int(0)
+    for k in range(base, base + 3):
+      if k == v1i:
+        continue
+      vk = mat @ prism[k] + pos
+      endvert_out[cnt] = vk
+      normal_out[cnt] = wp.normalize(vk - v1)
+      cnt += 1
+    return cnt, v1
+  return 0, v1
+
+
+# recover top (idx == 0) or bottom (idx == 1) triangle vertices of an hfield prism in global frame
+@wp.func
+def _hfield_face(
+  # In:
+  mat: wp.mat33,
+  pos: wp.vec3,
+  prism: mat63,
+  idx: int,
+  # Out:
+  face_out: wp.array[wp.vec3],
+) -> int:
+  if idx == 0:
+    face_out[0] = mat @ prism[3] + pos
+    face_out[1] = mat @ prism[5] + pos
+    face_out[2] = mat @ prism[4] + pos
+    return 3
+  if idx == 1:
+    face_out[0] = mat @ prism[0] + pos
+    face_out[1] = mat @ prism[1] + pos
+    face_out[2] = mat @ prism[2] + pos
+    return 3
+  return 0
+
+
 @wp.func
 def _plane_normal(v1: wp.vec3, v2: wp.vec3, n: wp.vec3) -> Tuple[float, wp.vec3]:
   v3 = v1 + n
@@ -2235,6 +2301,79 @@ def _witness_on_face(v: wp.vec3, p: wp.vec3, n: wp.vec3, dir: wp.vec3) -> Tuple[
   return w1, w2, dist
 
 
+@wp.func
+def _clip_segment_to_edge(
+  # In:
+  v0: wp.vec3,
+  v1: wp.vec3,
+  n: wp.vec3,
+  p0: wp.vec3,
+  p1: wp.vec3,
+) -> Tuple[bool, wp.vec3, wp.vec3]:
+  """Clip segment (p0, p1) against the halfspace of polygon edge (v0, v1)."""
+  _, pn = _plane_normal(v0, v1, n)
+  inside1 = _halfspace(v0, pn, p0)
+  inside2 = _halfspace(v0, pn, p1)
+  if not inside1 and not inside2:
+    return False, p0, p1
+  if not (inside1 and inside2):
+    dist_p = wp.dot(p0 - v0, pn)
+    dist_q = wp.dot(p1 - v0, pn)
+    denom = dist_p - dist_q
+    if denom != 0.0:
+      t = wp.clamp(dist_p / denom, 0.0, 1.0)
+      pt = p0 + t * (p1 - p0)
+      if inside1:
+        p1 = pt
+      else:
+        p0 = pt
+  return True, p0, p1
+
+
+@wp.func
+def _prune_edge_contacts(
+  # In:
+  p0: wp.vec3,
+  p1: wp.vec3,
+  span: wp.vec3,
+  f0: wp.vec3,
+  n: wp.vec3,
+  dir: wp.vec3,
+  margin: float,
+) -> Tuple[int, wp.vec3, wp.vec3, float, wp.vec3, wp.vec3, float]:
+  """Prune clipped endpoints beyond margin and collapse coincident endpoints."""
+  nx = int(0)
+  w1_0 = wp.vec3()
+  w2_0 = wp.vec3()
+  d0 = float(0.0)
+  w1_1 = wp.vec3()
+  w2_1 = wp.vec3()
+  d1 = float(0.0)
+  if wp.dot(p0 - f0, n) <= margin:
+    w1_0, w2_0, d0 = _witness_on_face(p0, f0, n, dir)
+    nx = 1
+  if wp.dot(p1 - f0, n) <= margin:
+    emit = True
+    if nx == 1:
+      # bound ULP scale by max of edge length and world coordinate magnitudes
+      scale2 = wp.max(wp.dot(span, span), wp.max(wp.dot(p0, p0), wp.dot(p1, p1)))
+      sep = p1 - p0
+      if wp.dot(sep, sep) <= 1e-12 * scale2:
+        emit = False
+    if emit:
+      cw1, cw2, cd = _witness_on_face(p1, f0, n, dir)
+      if nx == 0:
+        w1_0 = cw1
+        w2_0 = cw2
+        d0 = cd
+      else:
+        w1_1 = cw1
+        w2_1 = cw2
+        d1 = cd
+      nx += 1
+  return nx, w1_0, w2_0, d0, w1_1, w2_1, d1
+
+
 # clip a 2-vertex edge against a convex polygon
 @wp.func
 def _edge_clip(
@@ -2264,55 +2403,90 @@ def _edge_clip(
   for e in range(nface1):
     v0 = v1
     v1 = face1[e + 1] if e + 1 < nface1 else f0
-    _, pn = _plane_normal(v0, v1, n)
-
-    # determine if clipped endpoints are in the halfspace of the clipping edge
-    inside1 = _halfspace(v0, pn, p0)
-    inside2 = _halfspace(v0, pn, p1)
-
-    # edge entirely outside the clipping edge, no contacts
-    if not inside1 and not inside2:
+    ok, p0, p1 = _clip_segment_to_edge(v0, v1, n, p0, p1)
+    if not ok:
       return 0, witness1, witness2, dists
 
-    # edge entirely inside the clipping edge, keep as is
-    if inside1 and inside2:
-      continue
-
-    # replace the outside endpoint with the intersection with the clipping edge
-    dist_p = wp.dot(p0 - v0, pn)
-    dist_q = wp.dot(p1 - v0, pn)
-    denom = dist_p - dist_q
-    if denom != 0.0:
-      t = wp.clamp(dist_p / denom, 0.0, 1.0)
-      pt = p0 + t * (p1 - p0)
-      if inside1:
-        p1 = pt
-      else:
-        p0 = pt
-
-  # prune endpoints beyond margin and collapse coincident endpoints to one contact
-  nx = int(0)
-  if wp.dot(p0 - f0, n) <= margin:
-    w1, w2, d = _witness_on_face(p0, f0, n, dir)
-    witness1[0] = w1
-    witness2[0] = w2
-    dists[0] = d
-    nx = 1
-  if wp.dot(p1 - f0, n) <= margin:
-    emit = True
-    if nx == 1:
-      # bound ULP scale by max of edge length and world coordinate magnitudes
-      scale2 = wp.max(wp.dot(span, span), wp.max(wp.dot(p0, p0), wp.dot(p1, p1)))
-      sep = p1 - p0
-      if wp.dot(sep, sep) <= 1e-12 * scale2:
-        emit = False
-    if emit:
-      w1, w2, d = _witness_on_face(p1, f0, n, dir)
-      witness1[nx] = w1
-      witness2[nx] = w2
-      dists[nx] = d
-      nx += 1
+  nx, w1_0, w2_0, d0, w1_1, w2_1, d1 = _prune_edge_contacts(p0, p1, span, f0, n, dir, margin)
+  if nx >= 1:
+    witness1[0] = w1_0
+    witness2[0] = w2_0
+    dists[0] = d0
+  if nx >= 2:
+    witness1[1] = w1_1
+    witness2[1] = w2_1
+    dists[1] = d1
   return nx, witness1, witness2, dists
+
+
+@wp.func
+def hfield_capsule_multicontact(
+  # In:
+  prism: mat63,
+  tri_n: wp.vec3,
+  hf_face: int,
+  x1: wp.vec3,
+  x2: wp.vec3,
+  dist: float,
+  cap_pos: wp.vec3,
+  cap_axis: wp.vec3,
+  cap_radius: float,
+  cap_halflen: float,
+  margin1: float,
+  margin2: float,
+) -> Tuple[int, wp.vec3, wp.vec3, float, wp.vec3, wp.vec3, float]:
+  """Register-only multicontact for an hfield prism top/bottom triangle against a capsule."""
+  if hf_face < 0:
+    return 1, x1, x2, dist, wp.vec3(), wp.vec3(), 0.0
+
+  n = wp.where(hf_face == 0, tri_n, wp.vec3(0.0, 0.0, -1.0))
+  dir_neg = x1 - x2
+  best = wp.max(FACE_TOL * wp.norm_l2(dir_neg), MINVAL)
+  if wp.dot(n, dir_neg) <= best or wp.abs(wp.dot(cap_axis, n)) >= EDGE_TOL:
+    return 1, x1, x2, dist, wp.vec3(), wp.vec3(), 0.0
+
+  if hf_face == 0:
+    v0 = prism[3]
+    v1 = prism[5]
+    v2 = prism[4]
+  else:
+    v0 = prism[0]
+    v1 = prism[1]
+    v2 = prism[2]
+
+  center = cap_pos - cap_radius * n
+  p0 = center - cap_halflen * cap_axis
+  p1 = center + cap_halflen * cap_axis
+  span = p1 - p0
+
+  e = int(0)
+  while e < 3:
+    va = wp.where(e == 0, v0, wp.where(e == 1, v1, v2))
+    vb = wp.where(e == 0, v1, wp.where(e == 1, v2, v0))
+    ok, p0, p1 = _clip_segment_to_edge(va, vb, n, p0, p1)
+    if not ok:
+      return 1, x1, x2, dist, wp.vec3(), wp.vec3(), 0.0
+    e += 1
+
+  margin = margin1 + margin2
+  nx, w1_0, w2_0, d0, w1_1, w2_1, d1 = _prune_edge_contacts(p0, p1, span, v0, n, -n, margin)
+  if nx < 1:
+    return 1, x1, x2, dist, wp.vec3(), wp.vec3(), 0.0
+
+  if margin1 != 0.0 or margin2 != 0.0:
+    if margin1 != 0.0:
+      w1_0 = w1_0 + margin1 * n
+    if margin2 != 0.0:
+      w2_0 = w2_0 - margin2 * n
+    d0 -= margin
+    if nx > 1:
+      if margin1 != 0.0:
+        w1_1 = w1_1 + margin1 * n
+      if margin2 != 0.0:
+        w2_1 = w2_1 - margin2 * n
+      d1 -= margin
+
+  return nx, w1_0, w2_0, d0, w1_1, w2_1, d1
 
 
 # clip a polygon against another polygon
@@ -2477,6 +2651,8 @@ def _geom_face_normals(
     return _cylinder_normals(nface, feature_index, geom.rot, normals_out, idx_out)
   if geomtype == GeomType.PLANE:
     return _plane_normals(geom.rot, normals_out, idx_out)
+  if geomtype == GeomType.HFIELD:
+    return _hfield_normals(nface, feature_index, geom.rot, geom.polyvert, normals_out, idx_out)
   return int(0)
 
 
@@ -2509,6 +2685,8 @@ def _geom_face(
     return _cylinder_face(geom.rot, geom.pos, geom.size, ind, face_out)
   if geomtype == GeomType.PLANE:
     return _plane_face(geom.pos, face_out)
+  if geomtype == GeomType.HFIELD:
+    return _hfield_face(geom.rot, geom.pos, geom.polyvert, ind, face_out)
   return int(0)
 
 
@@ -2549,6 +2727,10 @@ def _geom_edge_normals(
     return _cylinder_edge_normals(nface, geom.rot, edge_out), wp.vec3()
   if geomtype == GeomType.CAPSULE:
     return _capsule_edge_normals(geom.rot, edge_out), wp.vec3()
+  if geomtype == GeomType.HFIELD:
+    return _hfield_edge_normals(
+      nface, geom.rot, geom.pos, geom.polyvert, feature_index[0], feature_index[1], edge_out, endvert_out
+    )
   return int(0), wp.vec3()
 
 
@@ -2594,9 +2776,9 @@ def multicontact_from_features(
 
   if (geomtype1 != GeomType.PLANE and nface1_in < 1) or (geomtype2 != GeomType.PLANE and nface2_in < 1):
     return 1, witness1, witness2, dists
-  if geomtype1 == GeomType.MESH and geom1.mesh_polynum <= 0:
+  if geomtype1 == GeomType.MESH and (geom1.mesh_polynum <= 0 or geom1.mesh_polyadr < 0):
     return 1, witness1, witness2, dists
-  if geomtype2 == GeomType.MESH and geom2.mesh_polynum <= 0:
+  if geomtype2 == GeomType.MESH and (geom2.mesh_polynum <= 0 or geom2.mesh_polyadr < 0):
     return 1, witness1, witness2, dists
 
   nface1 = wp.where(geomtype1 == GeomType.PLANE, 3, nface1_in)
@@ -2823,49 +3005,10 @@ def multicontact(
 
 
 @wp.func
-def _inflate(
-  # In:
-  result: GJKResult,
-  geom1: Geom,
-  geom2: Geom,
-  geomtype1: int,
-  geomtype2: int,
-  margin1: float,
-  margin2: float,
-  use_extrema: bool,
-) -> Tuple[float, wp.vec3, wp.vec3]:
+def _inflate(result: GJKResult, margin1: float, margin2: float) -> Tuple[float, wp.vec3, wp.vec3]:
   dist = result.dist
   x1 = result.x1
   x2 = result.x2
-
-  if geomtype1 == GeomType.HFIELD:
-    v = result.simplex_index1[0]
-    is_side = bool(False)
-    for i in range(result.dim):
-      if result.simplex_index1[i] != v:
-        is_side = True
-        break
-
-    if is_side:
-      n = wp.vec3(0.0, 0.0, 1.0)
-      sp = _support(geom2, geomtype2, x2, use_extrema)
-      x2 = sp.point - margin2 * n
-
-      # height field prism vertices
-      a = geom1.polyvert[3]
-      b = geom1.polyvert[4]
-      c = geom1.polyvert[5]
-
-      coordinates = _tri_affine_coord(a, b, c, x2)
-      if coordinates[0] > 0.0 and coordinates[1] > 0.0 and coordinates[2] > 0.0:
-        x1 = coordinates[0] * a + coordinates[1] * b + coordinates[2] * c
-      else:
-        p = c
-        p = wp.where(coordinates[1] > 0.0, b, p)
-        p = wp.where(coordinates[0] > 0.0, a, p)
-        x1 = x2 - wp.dot(x2 - p, n) * n
-      dist = -wp.norm_l2(x1 - x2)
-      return dist, x1, x2
 
   n = wp.normalize(x2 - x1)
   if margin1 > 0.0:
@@ -2883,10 +3026,18 @@ def supports_multiccd(geomtype1: int, geomtype2: int) -> bool:
   if geomtype1 == GeomType.PLANE and geomtype2 == GeomType.PLANE:
     return False
   has_face1 = (
-    geomtype1 == GeomType.PLANE or geomtype1 == GeomType.BOX or geomtype1 == GeomType.MESH or geomtype1 == GeomType.CYLINDER
+    geomtype1 == GeomType.PLANE
+    or geomtype1 == GeomType.BOX
+    or geomtype1 == GeomType.MESH
+    or geomtype1 == GeomType.CYLINDER
+    or geomtype1 == GeomType.HFIELD
   )
   has_face2 = (
-    geomtype2 == GeomType.PLANE or geomtype2 == GeomType.BOX or geomtype2 == GeomType.MESH or geomtype2 == GeomType.CYLINDER
+    geomtype2 == GeomType.PLANE
+    or geomtype2 == GeomType.BOX
+    or geomtype2 == GeomType.MESH
+    or geomtype2 == GeomType.CYLINDER
+    or geomtype2 == GeomType.HFIELD
   )
   has_edge1 = geomtype1 == GeomType.CAPSULE
   has_edge2 = geomtype2 == GeomType.CAPSULE
@@ -2942,14 +3093,18 @@ def gjk_phase(
   full_margin1 = 0.0
   full_margin2 = 0.0
   empty = GJKResult()
+  if gjk_iterations <= 0:
+    return False, FLOAT_MAX, 0, wp.vec3(0.0), wp.vec3(0.0), empty, geom1, geom2
 
   # special handling for sphere, capsule, and margin (shrink to underlying geom)
-  has_non_hfield_margin = supports_multiccd(geomtype1, geomtype2) and (orig_margin1 > 0.0 or orig_margin2 > 0.0)
+  has_shape_margin = (supports_multiccd(geomtype1, geomtype2) or geomtype1 == GeomType.HFIELD) and (
+    orig_margin1 > 0.0 or orig_margin2 > 0.0
+  )
   if geomtype1 == GeomType.SPHERE or geomtype1 == GeomType.CAPSULE:
     full_margin1 = geom1.size[0] + 0.5 * orig_margin1
     geom1.margin = 0.0
     geom1.size = wp.vec3(0.0, geom1.size[1], geom1.size[2])
-  elif has_non_hfield_margin:
+  elif has_shape_margin:
     full_margin1 = 0.5 * orig_margin1
     geom1.margin = 0.0
 
@@ -2957,7 +3112,7 @@ def gjk_phase(
     full_margin2 = geom2.size[0] + 0.5 * orig_margin2
     geom2.margin = 0.0
     geom2.size = wp.vec3(0.0, geom2.size[1], geom2.size[2])
-  elif has_non_hfield_margin or (geomtype1 == GeomType.MESH and (geomtype2 == GeomType.TRIANGLE or geomtype2 == GeomType.FLEX)):
+  elif has_shape_margin or (geomtype1 == GeomType.MESH and (geomtype2 == GeomType.TRIANGLE or geomtype2 == GeomType.FLEX)):
     # mesh-vs-flex elements (always geom2) carry their radius in margin: run GJK on the bare
     # element and only run EPA on the inflated element when the bare element overlaps, at a depth
     # of at least the radius. MuJoCo C runs GJK/EPA on the inflated element, with the same result.
@@ -2986,7 +3141,7 @@ def gjk_phase(
           geom2.margin = orig_margin2
           geom2.size = orig_size2
           return False, result.dist, 1, result.x1, result.x2, empty, geom1, geom2
-        dist, x1, x2 = _inflate(result, geom1, geom2, geomtype1, geomtype2, full_margin1, full_margin2, use_extrema)
+        dist, x1, x2 = _inflate(result, full_margin1, full_margin2)
         geom1.margin = orig_margin1
         geom1.size = orig_size1
         geom2.margin = orig_margin2
@@ -3119,7 +3274,7 @@ def epa_phase(
   if idx == -1:
     return FLOAT_MAX, 0, wp.vec3(), wp.vec3(), -1
 
-  if not supports_multiccd(geomtype1, geomtype2):
+  if not supports_multiccd(geomtype1, geomtype2) and geomtype1 != GeomType.HFIELD:
     idx = -1
 
   return dist, 1, x1, x2, idx
@@ -3155,7 +3310,11 @@ def ccd(
   )
   if not needs_epa:
     idx = -1
-    if dist < 0.0 and result.dim > 0 and supports_multiccd(geomtype1, geomtype2):
+    if (
+      dist < 0.0
+      and result.dim > 0
+      and (supports_multiccd(geomtype1, geomtype2) or geomtype1 == GeomType.HFIELD)
+    ):
       idx = _gjk_simplex_to_epa(result, vert, vert_index, face)
     return dist, ncontact, x1, x2, idx
   return epa_phase(

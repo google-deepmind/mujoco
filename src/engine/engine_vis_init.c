@@ -115,7 +115,8 @@ const char* mjRNDSTRING[mjNRNDFLAG][3] = {
   {"Segment",         "0", ","},
   {"Id Color",        "0", ""},
   {"Cull Face",       "1", ""},
-  {"Post Processing", "1", ""}
+  {"Post Processing", "1", ""},
+  {"Wire Overlay",    "0", ""}
 };
 
 

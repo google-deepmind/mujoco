@@ -1,0 +1,15 @@
+{% extends "!page.html" %}
+{% block extrahead %}
+  {{ super() }}
+  <meta property="og:site_name" content="{{ docstitle|striptags|e }}">
+  <meta property="og:title" content="{% if title and pagename != master_doc %}{{ title|striptags|e }} - {% endif %}{{ docstitle|striptags|e }}">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://www.gstatic.com/mujoco/doc/0/og_image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="MuJoCo Documentation">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://www.gstatic.com/mujoco/doc/0/og_image.png">
+  <meta name="twitter:image:alt" content="MuJoCo Documentation">
+{% endblock %}

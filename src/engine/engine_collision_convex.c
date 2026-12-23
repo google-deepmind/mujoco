@@ -14,7 +14,6 @@
 
 #include "engine/engine_collision_convex.h"
 
-#include <float.h>
 #include <stddef.h>
 
 #include <ccd/ccd.h>
@@ -106,21 +105,23 @@ static int mjc_penetration(const mjModel* m, mjData* d, mjCCDObj* obj1, mjCCDObj
   int is_prism = ((obj1->geom_type == mjGEOM_HFIELD && obj1->data.hfield.prism_id >= 0) ||
                   (obj2->geom_type == mjGEOM_HFIELD && obj2->data.hfield.prism_id >= 0));
 
+  // match config bounds to allocated scratch size
+  int npolygonmax = mjDISABLED(mjDSBL_MULTICCD) ? 0 : m->npolygonmax;
+  int nmeshdegmax = mjDISABLED(mjDSBL_MULTICCD) ? 0 : m->nmeshdegmax;
+
   // set config (for prisms, run multicontact after exterior-face projection)
   config.max_iterations = m->opt.ccd_iterations;
   config.tolerance = m->opt.ccd_tolerance;
   config.max_contacts = is_prism ? 1 : nconmax;
   config.dist_cutoff = 0;  // no geom distances needed
-  config.npolygonmax = m->npolygonmax;
-  config.nmeshdegmax = m->nmeshdegmax;
+  config.npolygonmax = npolygonmax;
+  config.nmeshdegmax = nmeshdegmax;
   if (buffer) {
     config.buffer = buffer;
   } else {
     mj_markStack(d);
-    int npolygonmax = mjDISABLED(mjDSBL_MULTICCD) ? 0 : m->npolygonmax;
-    int nmeshdegmax = mjDISABLED(mjDSBL_MULTICCD) ? 0 : m->nmeshdegmax;
     config.buffer = mj_stackAllocByte(d, mjc_ccdSize(npolygonmax, nmeshdegmax,
-                                                     config.max_iterations), sizeof(mjtNum));
+                                                     config.max_iterations), mjCCD_ALIGN);
   }
 
   int ncon = 0;
@@ -392,7 +393,7 @@ static int meshOutlineSupport(const mjCCDObj* obj, const mjtNum local_dir[3], in
   const float* verts = obj->data.mesh.vert;
 
   int best = vertid;
-  mjtNum max = -FLT_MAX;
+  mjtNum max = -mjMAX_LIMIT;
   for (int i=0; i < noutline; i++) {
     // vertex on the outline: not interior
     if (outline[i] == vertid) {
@@ -418,7 +419,7 @@ static void mjc_meshSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
   mjtNum local_dir[3];
   mulMatTVec3(local_dir, mat, dir);
 
-  mjtNum max = -FLT_MAX;
+  mjtNum max = -mjMAX_LIMIT;
   int imax = 0;
 
   // used cached results from previous search
@@ -460,10 +461,13 @@ static inline int hillclimbSeed(mjtNum local_dir[3], mjtNum* max,
   // rotate dir to geom local frame
   mulMatTVec3(local_dir, obj->mat, dir);
 
-  // map continuous direction to discrete 3x3x3 grid (-1, 0, 1) indices
-  int cx = (local_dir[0] > (mjtNum)0.4) - (local_dir[0] < -(mjtNum)0.4) + 1;
-  int cy = (local_dir[1] > (mjtNum)0.4) - (local_dir[1] < -(mjtNum)0.4) + 1;
-  int cz = (local_dir[2] > (mjtNum)0.4) - (local_dir[2] < -(mjtNum)0.4) + 1;
+  // map direction to discrete 3x3x3 grid (-1, 0, 1); squared form matches unit |d_i| > 0.4
+  mjtNum d0 = local_dir[0], d1 = local_dir[1], d2 = local_dir[2];
+  mjtNum d0s = d0*d0, d1s = d1*d1, d2s = d2*d2;
+  mjtNum thr2 = (mjtNum)0.16 * (d0s + d1s + d2s);
+  int cx = (d0s > thr2) ? (d0 > 0 ? 2 : 0) : 1;
+  int cy = (d1s > thr2) ? (d1 > 0 ? 2 : 0) : 1;
+  int cz = (d2s > thr2) ? (d2 > 0 ? 2 : 0) : 1;
   int grid_idx = obj->data.mesh.extrema[cx*9 + cy*3 + cz];
 
   // warm start: pick the better of cached vertex vs grid seed; cold start: grid seed
@@ -1259,51 +1263,123 @@ static inline void sub3f(mjtNum res[3], const float* a, const float* b) {
   res[2] = (mjtNum)a[2] - (mjtNum)b[2];
 }
 
-// compute area of a quadrilateral (helper for hull4f)
-static inline mjtNum area4f(const float* hull, const int* idx, int a, int b, int c, int d) {
-  mjtNum ca[3], db[3], cross[3];
-  sub3f(ca, hull + 3*idx[a], hull + 3*idx[c]);
-  sub3f(db, hull + 3*idx[b], hull + 3*idx[d]);
-  mji_cross(cross, ca, db);
-  return mju_norm3(cross)/2;
+
+// return whether a mesh polygon vertex lies within plane margin and not above mesh center
+static inline int planeVertValid(const float* vert, int vi, const mjtNum local_n[3], mjtNum limit) {
+  const float* v = vert + 3*vi;
+  return local_n[0]*(mjtNum)v[0] + local_n[1]*(mjtNum)v[1] + local_n[2]*(mjtNum)v[2] <= limit;
 }
 
 
-// prune a convex hull to a maximum area quadrilateral using an anchor vertex
-// returns number of vertices in the pruned hull
-static inline int hull4f(int res[4], const float* hull, const int* idx, int nhull, int a) {
-  int b = (a + 1) % nhull, c = (a + 2) % nhull, d = (a + 3) % nhull;
-  res[0] = a, res[1] = b, res[2] = c, res[3] = d;
+// return next step >= start in [start, nhull) whose vertex satisfies planeVertValid, or nhull
+static inline int nextPlaneVert(const float* vert, const int* idx, int nhull, int a, int start,
+                                const mjtNum local_n[3], mjtNum limit) {
+  for (int s = start; s < nhull; s++) {
+    int vi = idx[(a + s) % nhull];
+    if (planeVertValid(vert, vi, local_n, limit)) {
+      return s;
+    }
+  }
+  return nhull;
+}
+
+
+// compute squared magnitude of twice the triangle area (ac x (vp - va)) for float vertices
+static inline mjtNum triCross2f(const mjtNum ac[3], const float* va, const float* vp) {
+  mjtNum diff[3], cr[3];
+  sub3f(diff, vp, va);
+  mji_cross(cr, ac, diff);
+  return mju_dot3(cr, cr);
+}
+
+
+// prune valid vertices of a convex polygon to a maximum-area quadrilateral using anchor a
+// returns number of vertices kept in res (res[0] == a)
+static inline int hull4f(int res[4], const float* hull, const int* idx, int nhull, int a,
+                         const mjtNum local_n[3], mjtNum limit) {
+  res[0] = a;
   if (nhull <= 4) {
+    for (int i = 1; i < nhull; i++) {
+      res[i] = (a + i) % nhull;
+    }
     return nhull;
   }
-  mjtNum m = area4f(hull, idx, a, b, c, d), m_next;
-  while (1) {
-    int d_next = (d + 1) % nhull;
-    m_next = area4f(hull, idx, a, b, c, d_next);
-    if (m_next <= m) {
-      break;
-    }
-    d = d_next, m = m_next;
-    res[0] = a, res[1] = b, res[2] = c, res[3] = d;
-    while (1) {
-      int c_next = (c + 1) % nhull;
-      m_next = area4f(hull, idx, a, b, c_next, d);
-      if (m_next <= m) {
+
+  int steps[4];
+  int n = 1;
+  for (int s = 1; s < nhull; s++) {
+    int k = (a + s) % nhull;
+    if (planeVertValid(hull, idx[k], local_n, limit)) {
+      steps[n - 1] = s;
+      if (n < 4) {
+        res[n] = k;
+      }
+      n++;
+      if (n == 5) {
         break;
       }
-      c = c_next, m = m_next;
-      res[0] = a, res[1] = b, res[2] = c, res[3] = d;
     }
-    while (1) {
-      int b_next = (b + 1) % nhull;
-      m_next = area4f(hull, idx, a, b_next, c, d);
-      if (m_next <= m) {
+  }
+  if (n <= 4) {
+    return n;
+  }
+
+  // exact O(nhull) two-pointer sweep over valid vertices anchored at a
+  const float* va = hull + 3*idx[a];
+  int sb = steps[0];
+  int sb_next = steps[1];
+  int sc = sb_next;
+  int sd = steps[2];
+  int sd_next = steps[3];
+  mjtNum best = -1;
+  while (sc < nhull) {
+    if (sd <= sc) {
+      sd = sd_next;
+      if (sd >= nhull) {
         break;
       }
-      b = b_next, m = m_next;
+      sd_next = nextPlaneVert(hull, idx, nhull, a, sd + 1, local_n, limit);
+    }
+    int c = (a + sc) % nhull;
+    mjtNum ac[3];
+    sub3f(ac, hull + 3*idx[c], va);
+    if (mju_dot3(ac, ac) == 0) {
+      sc = nextPlaneVert(hull, idx, nhull, a, sc + 1, local_n, limit);
+      continue;
+    }
+
+    mjtNum bb = triCross2f(ac, va, hull + 3*idx[(a + sb) % nhull]);
+    while (sb_next < sc) {
+      mjtNum bn = triCross2f(ac, va, hull + 3*idx[(a + sb_next) % nhull]);
+      if (bn < bb) {
+        break;
+      }
+      sb = sb_next;
+      bb = bn;
+      sb_next = nextPlaneVert(hull, idx, nhull, a, sb + 1, local_n, limit);
+    }
+    mjtNum dd = triCross2f(ac, va, hull + 3*idx[(a + sd) % nhull]);
+    while (sd_next < nhull) {
+      mjtNum dn = triCross2f(ac, va, hull + 3*idx[(a + sd_next) % nhull]);
+      if (dn < dd) {
+        break;
+      }
+      sd = sd_next;
+      dd = dn;
+      sd_next = nextPlaneVert(hull, idx, nhull, a, sd + 1, local_n, limit);
+    }
+
+    int b = (a + sb) % nhull;
+    int d = (a + sd) % nhull;
+    mjtNum bd[3], cr[3];
+    sub3f(bd, hull + 3*idx[d], hull + 3*idx[b]);
+    mji_cross(cr, ac, bd);
+    mjtNum area2 = mju_dot3(cr, cr);
+    if (area2 > best) {
+      best = area2;
       res[0] = a, res[1] = b, res[2] = c, res[3] = d;
     }
+    sc = nextPlaneVert(hull, idx, nhull, a, sc + 1, local_n, limit);
   }
   return 4;
 }
@@ -1338,7 +1414,8 @@ int mjc_PlaneConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int 
   mju_zero3(con[0].tangent);
 
   // geom without mesh data (e.g. ellipsoid): return single contact only
-  if (m->geom_dataid[g2] == -1 || !obj.data.mesh.mesh_polynum || obj.vertindex < 0) {
+  if ((obj.geom_type != mjGEOM_MESH && obj.geom_type != mjGEOM_SDF) ||
+      m->geom_dataid[g2] < 0 || !obj.data.mesh.mesh_polynum || obj.vertindex < 0) {
     return 1;
   }
 
@@ -1384,9 +1461,16 @@ int mjc_PlaneConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int 
     }
   }
 
-  // prune to 4 supporting vertices if face has more than 4
+  // local height bound combining plane margin (offset + d <= margin) and mesh-center test (d <= 0)
+  mjtNum limit = 0;
+  if (face_vertnum > 4) {
+    mju_sub3(diff, pos2, pos1);
+    limit = mju_min(margin - mju_dot3(normal, diff), 0);
+  }
+
+  // filter to valid vertices and prune to 4 supporting contacts
   int ncon = 1, indices[4];
-  int n = hull4f(indices, vertdata, face_polyvert, face_vertnum, a);
+  int n = hull4f(indices, vertdata, face_polyvert, face_vertnum, a, local_normal, limit);
 
   // add supporting face vertices (skip the anchor vertex)
   for (int i = 1; i < n; i++) {
@@ -1850,6 +1934,8 @@ mjtNum mjc_hausdorff(mjCCDObj* obj1, mjCCDObj* obj2, int nitermax,
     x_k[s][0] = sgn * obj2->mat[0+axis];
     x_k[s][1] = sgn * obj2->mat[3+axis];
     x_k[s][2] = sgn * obj2->mat[6+axis];
+    mju_copy3(best_x[s], x_k[s]);
+    mju_zero3(best_grad[s]);
     best_val[s] = -mjMAXVAL;
     step[s] = stepsize;
   }
@@ -1873,7 +1959,7 @@ mjtNum mjc_hausdorff(mjCCDObj* obj1, mjCCDObj* obj2, int nitermax,
       mju_sub3(grad, vert, scaled_x);
       mjtNum grad_norm = mju_norm3(grad);
 
-      if (val > best_val[s]) {
+      if (k == 0 || val > best_val[s]) {
         best_val[s] = val;
         mju_copy3(best_x[s], x_k[s]);
 

@@ -423,6 +423,15 @@ inline constexpr mjMap conflict_map[] = {
 };
 inline constexpr int conflict_sz = 3;
 
+// enum embed
+inline constexpr mjMap embed_map[] = {
+  {"false",  mjEMBED_FALSE},
+  {"true",   mjEMBED_TRUE},
+  {"auto",   mjEMBED_AUTO},
+  {"raw",    mjEMBED_RAW},
+};
+inline constexpr int embed_sz = 4;
+
 // enum passthrough
 inline constexpr mjMap passthrough_map[] = {
   {"none",      mjPASSTHROUGH_NONE},

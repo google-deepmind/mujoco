@@ -1124,11 +1124,140 @@ static void addJTBJ(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* J,
 }
 
 
+// accumulate one row of J'*B*J into dst when D_colind[colik] exactly matches colind[0..nnz-1]
+static inline void addJTBJRowExact(mjtNum* restrict dst, const mjtNum* restrict J,
+                                   const mjtNum* B, const int* bj, const int* row_end,
+                                   int n, int nnz, int k) {
+  for (int i=0, t0=0; i < n; t0 = row_end[i++]) {
+    if (t0 == row_end[i]) {
+      continue;
+    }
+    mjtNum jik = J[i*nnz+k];
+    if (!jik) {
+      continue;
+    }
+    for (int t=t0; t < row_end[i]; t++) {
+      int j = bj[t];
+      mjtNum scl = jik * B[i*n+j];
+      if (scl) {
+        mji_addToScl(dst, J + j*nnz, scl, nnz);
+      }
+    }
+  }
+}
+
+
+// add J'*B*J to res (in qDeriv's sparsity layout) when all n rows (n <= 6) share colind[0..nnz-1]
+static void addJTBJSparseShared(const mjModel* m, mjtNum* restrict res, const mjtNum* restrict J,
+                                const mjtNum* B, int n, int nnz, const int* colind, int* pos) {
+  if (n <= 0 || nnz <= 0) {
+    return;
+  }
+  if (n > 6) {
+    mjERROR("n must be at most 6, got %d", n);
+    return;
+  }
+
+  // collect nonzero B entries per row, preserving exact row-major (i, j) order
+  int bj[36], row_end[6], nb = 0;
+  for (int i=0; i < n; i++) {
+    for (int j=0; j < n; j++) {
+      if (B[i*n+j]) {
+        bj[nb++] = j;
+      }
+    }
+    row_end[i] = nb;
+  }
+  if (!nb) {
+    return;
+  }
+
+  for (int k=0; k < nnz; k++) {
+    int colik = colind[k];
+    int dadr = m->D_rowadr[colik];
+    int dnnz = m->D_rownnz[colik];
+    const int* dc = m->D_colind + dadr;
+    mjtNum* dres = res + dadr;
+
+    // exact sparsity match: accumulate directly without sparse index merging
+    if (dnnz == nnz && mju_compare(dc, colind, nnz)) {
+      addJTBJRowExact(dres, J, B, bj, row_end, n, nnz, k);
+      continue;
+    }
+
+    // general case: compute column match once per row k instead of once per nonzero (i, j)
+    int nmatch = 0, adrs = 0, adrd = 0;
+    while (adrs < nnz && adrd < dnnz) {
+      int inds = colind[adrs];
+      int indd = dc[adrd];
+      if (inds == indd) {
+        pos[adrs++] = adrd++;
+        nmatch++;
+      } else if (inds < indd) {
+        pos[adrs++] = -1;
+      } else {
+        adrd++;
+      }
+    }
+    while (adrs < nnz) {
+      pos[adrs++] = -1;
+    }
+    if (!nmatch) {
+      continue;
+    }
+
+    for (int i=0, t0=0; i < n; t0 = row_end[i++]) {
+      if (t0 == row_end[i]) {
+        continue;
+      }
+      mjtNum jik = J[i*nnz+k];
+      if (!jik) {
+        continue;
+      }
+      for (int t=t0; t < row_end[i]; t++) {
+        int j = bj[t];
+        mjtNum scl = jik * B[i*n+j];
+        if (!scl) {
+          continue;
+        }
+        const mjtNum* Jj = J + j*nnz;
+        if (nmatch == nnz) {
+          for (int p=0; p < nnz; p++) {
+            dres[pos[p]] += scl * Jj[p];
+          }
+        } else {
+          for (int p=0; p < nnz; p++) {
+            if (pos[p] >= 0) {
+              dres[pos[p]] += scl * Jj[p];
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+
 // add J'*B*J to res (in qDeriv's sparsity layout), sparse version
 static void addJTBJSparse(
   const mjModel* m, mjtNum* res, const mjtNum* J,
   const mjtNum* B, int n, int offset,
   const int* J_rownnz, const int* J_rowadr, const int* J_colind) {
+
+  // single-DOF rank-1 fast path (e.g. joint actuators)
+  if (n == 1 && J_rownnz[offset] == 1) {
+    if (!B[0]) {
+      return;
+    }
+    int adr = J_rowadr[offset];
+    int c = J_colind[adr];
+    mjtNum j0 = J[adr];
+    mjtNum scl = j0 * B[0];
+    if (scl) {
+      res[m->D_rowadr[c]+m->D_diag[c]] += scl * j0;
+    }
+    return;
+  }
 
   // compute res(k,p) += sum_{i,j} ( J(i,k)*B(i,j)*J(j,p) )
   for (int i = 0; i < n; i++) {
@@ -5334,31 +5463,26 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
 
   int nv = m->nv;
   int nnz = nv;
-  int rownnz[6], rowadr[6];
-  mjtNum* J = mjSTACKALLOC(d, 6*nv, mjtNum);
-  mjtNum* tmp = mjSTACKALLOC(d, 3*nv, mjtNum);
-  int* colind = mjSTACKALLOC(d, 6*nv, int);
+  int is_sparse = mj_isSparse(m);
+  int* colind = NULL;
+  int* pos = NULL;
+  if (is_sparse) {
+    // get sparse body Jacobian structure (shared by all 6 rows)
+    colind = mjSTACKALLOC(d, nv, int);
+    nnz = mj_bodyChain(m, bodyid, colind);
+    if (!nnz) {
+      mj_freeStack(d);
+      return;
+    }
+    pos = mjSTACKALLOC(d, nnz, int);
+  }
+  mjtNum* J = mjSTACKALLOC(d, 6*nnz, mjtNum);
+  mjtNum* tmp = mjSTACKALLOC(d, 3*nnz, mjtNum);
 
   mjtNum lvel[6], wind[6], lwind[6];
   mjtNum geom_interaction_coef, magnus_lift_coef, kutta_lift_coef;
   mjtNum semiaxes[3], virtual_mass[3], virtual_inertia[3];
   mjtNum blunt_drag_coef, slender_drag_coef, ang_drag_coef;
-
-  if (mj_isSparse(m)) {
-    // get sparse body Jacobian structure
-    nnz = mj_bodyChain(m, bodyid, colind);
-
-    // prepare rownnz, rowadr, colind for all 6 rows
-    rownnz[0] = nnz;
-    rowadr[0] = 0;
-    for (int i=1; i < 6; i++) {
-      rownnz[i] = nnz;
-      rowadr[i] = rowadr[i-1] + nnz;
-      for (int k=0; k < nnz; k++) {
-        colind[i*nnz+k] = colind[k];
-      }
-    }
-  }
 
   for (int j=0; j < m->body_geomnum[bodyid]; j++) {
     const int geomid = m->body_geomadr[bodyid] + j;
@@ -5389,7 +5513,7 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
     mju_subFrom3(lvel+3, lwind+3);
 
     // get geom global Jacobian: rotation then translation
-    if (mj_isSparse(m)) {
+    if (is_sparse) {
       mj_jacSparse(m, d, J+3*nnz, J, d->geom_xpos+3*geomid, m->geom_bodyid[geomid], nnz, colind,
                    /*flg_skipcommon=*/0);
     } else {
@@ -5440,8 +5564,8 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
       mju_symmetrize(B, B, 6);
     }
 
-    if (mj_isSparse(m)) {
-      addJTBJSparse(m, res, J, B, 6, 0, rownnz, rowadr, colind);
+    if (is_sparse) {
+      addJTBJSparseShared(m, res, J, B, 6, nnz, colind, pos);
     } else {
       addJTBJ(m, d, res, J, B, 6);
     }

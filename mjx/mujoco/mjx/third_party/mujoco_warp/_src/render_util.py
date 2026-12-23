@@ -65,10 +65,11 @@ def _convert_texture_data(
 def texture_pixels(mjm: mujoco.MjModel, tex_id: int) -> np.ndarray:
   """Host pixels of a MuJoCo model texture as a (height, width, nchannel) uint8 array.
 
-  A by-reference texture (tex_adr == -1) is decoded from its file; a load failure raises.
+  A by-reference texture (tex_adr == -1) or raw embedded texture (width == height == 0) is decoded
+  via mj_loadTexture; a load failure raises.
   """
   tex_adr = mjm.tex_adr[tex_id]
-  if tex_adr == -1:
+  if tex_adr == -1 or (mjm.tex_width[tex_id] == 0 and mjm.tex_height[tex_id] == 0):
     return mujoco.mj_loadTexture(mjm, tex_id)[0]
   shape = (mjm.tex_height[tex_id], mjm.tex_width[tex_id], mjm.tex_nchannel[tex_id])
   return mjm.tex_data[tex_adr : tex_adr + int(np.prod(shape))].reshape(shape)

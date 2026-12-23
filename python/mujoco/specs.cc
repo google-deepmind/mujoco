@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -50,17 +51,18 @@ namespace py = ::pybind11;
 namespace mujoco::python {
 
 namespace {
-mjVFS* GetOpenVfs(MjVfs* vfs) {
+MjVfs::Lease GetOpenVfs(MjVfs* vfs) {
   if (vfs) {
-    if (!vfs->is_open()) {
+    MjVfs::Lease lease = vfs->AcquireLease();
+    if (!lease) {
       throw py_runtime_error("VFS is closed");
     }
-    return vfs->get();
+    return lease;
   }
-  return nullptr;
+  return {};
 }
 
-mjVFS* GetOpenVfs(std::optional<MjVfs*> vfs) {
+MjVfs::Lease GetOpenVfs(std::optional<MjVfs*> vfs) {
   return GetOpenVfs(vfs.value_or(nullptr));
 }
 
@@ -111,16 +113,17 @@ static raw::MjSpec* LoadSpecFileImpl(const std::string& filename,
                                      const std::vector<_impl::VfsAsset>& assets,
                                      LoadFunc&& loadfunc) {
   mjVFS vfs;
-  mjVFS* vfs_ptr = nullptr;
+  std::unique_ptr<mjVFS, decltype(&mj_deleteVFS)> vfs_guard(nullptr,
+                                                            &mj_deleteVFS);
   if (!assets.empty()) {
     mj_defaultVFS(&vfs);
-    vfs_ptr = &vfs;
+    vfs_guard.reset(&vfs);
     for (const auto& asset : assets) {
       std::string buffer_name = _impl::StripPath(asset.name);
-      const int vfs_error = InterceptMjErrors(mj_addBufferVFS)(
-          vfs_ptr, buffer_name.c_str(), asset.content, asset.content_size);
+      const int vfs_error = _impl::MountBorrowedBufferVFS(
+          vfs_guard.get(), buffer_name.c_str(), asset.content,
+          asset.content_size);
       if (vfs_error) {
-        mj_deleteVFS(vfs_ptr);
         if (vfs_error == 2) {
           throw py::value_error("Repeated file name in assets dict: " +
                                 buffer_name);
@@ -131,9 +134,7 @@ static raw::MjSpec* LoadSpecFileImpl(const std::string& filename,
     }
   }
 
-  raw::MjSpec* spec = loadfunc(filename.c_str(), vfs_ptr);
-  mj_deleteVFS(vfs_ptr);
-  return spec;
+  return loadfunc(filename.c_str(), vfs_guard.get());
 }
 
 template <typename T>
@@ -592,14 +593,18 @@ PYBIND11_NOINLINE void AssignStdVector(std::vector<T>* dst, py::handle rhs) {
 }
 
 PYBIND11_NOINLINE void SetByteVec(mjByteVec* dst, py::handle rhs) {
-  py::bytes b = CastArg<py::bytes>(rhs, "data");
-  std::string_view rhs_view = py::cast<std::string_view>(b);
-  mjByteVec tmp;
-  tmp.reserve(rhs_view.length());
-  for (char val : rhs_view) {
-    tmp.push_back(static_cast<std::byte>(val));
+  _impl::ScopedBuffer buf(rhs);
+  if (buf.size() == 0) {
+    dst->clear();
+    return;
   }
-  *dst = std::move(tmp);
+  mjByteVec tmp;
+  {
+    py::gil_scoped_release no_gil;
+    const auto* src = static_cast<const std::byte*>(buf.data());
+    tmp.assign(src, src + buf.size());
+  }
+  dst->swap(tmp);
 }
 
 template <typename T>
@@ -882,6 +887,8 @@ std::string FieldSetterPyType(const FieldDesc* desc) {
       return std::string(FieldPyType(desc)) + " | int";
     case FieldKind::kString:
       return "str";
+    case FieldKind::kByteVec:
+      return PYBIND11_BUFFER_TYPE_HINT;
     case FieldKind::kIntArray:
     case FieldKind::kIntVec:
       return "collections.abc.Sequence[int]";
@@ -2472,20 +2479,96 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   DefineArray<int>(m, "MjIntVec");
 
   // ============================= MJVFS =====================================
+  struct OwnedBytesNode : RetiredVfsNode {
+    PyObject* owner = nullptr;
+    std::shared_ptr<RetiredVfsQueue> retired;
+  };
+  auto destroy_owned_bytes = +[](RetiredVfsNode* raw, bool acquire_gil) {
+    auto* node = static_cast<OwnedBytesNode*>(raw);
+    PyObject* owner = node->owner;
+    delete node;
+    bool finalizing = false;
+#if PY_VERSION_HEX >= 0x030D0000
+    finalizing = Py_IsFinalizing() != 0;
+#elif !defined(Py_LIMITED_API)
+    finalizing = _Py_IsFinalizing() != 0;
+#endif
+    if (owner && Py_IsInitialized() && !finalizing) {
+      if (acquire_gil) {
+        py::gil_scoped_acquire gil;
+        Py_DECREF(owner);
+      } else {
+        Py_DECREF(owner);
+      }
+    }
+  };
+  auto retire_owned_bytes = +[](void* ctx) {
+    auto* node = static_cast<OwnedBytesNode*>(ctx);
+    auto queue = std::move(node->retired);
+    queue->Push(node);
+  };
+  auto close_vfs = [](MjVfs& self) {
+    {
+      py::gil_scoped_release no_gil;
+      self.Close();
+    }
+    self.DrainRetired();
+  };
   py::class_<MjVfs>(m, "MjVfs")
       .def(py::init<>())
-      .def("close", &MjVfs::Close)
+      .def("close", close_vfs)
       .def("__enter__", [](MjVfs& self) -> MjVfs& { return self; })
-      .def("__exit__", [](MjVfs& self, py::object, py::object,
-                          py::object) { self.Close(); })
+      .def("__exit__", [close_vfs](MjVfs& self, py::object, py::object,
+                                   py::object) { close_vfs(self); })
       .def("__setitem__",
-           [](MjVfs& self, const std::string& name, py::bytes data) {
-             if (!self.is_open()) {
+           [destroy_owned_bytes, retire_owned_bytes](
+               MjVfs& self, const std::string& name, const py::buffer& data) {
+             MjVfs::Lease lease = self.AcquireLease();
+             if (!lease) {
                throw py_runtime_error("VFS is closed");
              }
-             std::string_view buffer = data;
-             const int err = mj_addBufferVFS(self.get(), name.c_str(),
-                                             buffer.data(), buffer.size());
+             int err = 0;
+             if (PyBytes_CheckExact(data.ptr())) {
+               // Exact `bytes` is immutable: retain a reference instead of
+               // copying or eagerly hashing into the VFS. Defer Py_DECREF via
+               // `retired()` so unmount never touches Python while detached.
+               const char* ptr = PyBytes_AS_STRING(data.ptr());
+               const std::size_t size =
+                   static_cast<std::size_t>(PyBytes_GET_SIZE(data.ptr()));
+               py::object keep = py::reinterpret_borrow<py::object>(data.ptr());
+               auto node = std::make_unique<OwnedBytesNode>();
+               node->destroy = destroy_owned_bytes;
+               node->owner = keep.ptr();
+               node->retired = self.retired();
+               {
+                 py::gil_scoped_release no_gil;
+                 err = _impl::MountBorrowedBufferVFS(
+                     lease.get(), name.c_str(), ptr, size, retire_owned_bytes,
+                     node.get());
+                 if (err == 0) {
+                   // Release ownership before dropping the handle so a
+                   // concurrent close() cannot retire `node` while locals still
+                   // own it.
+                   node.release();
+                   keep.release();
+                 }
+                 lease.ReleaseVfs();
+               }
+             } else {
+               // Copy potentially mutable buffers to preserve snapshot
+               // semantics if the caller mutates them after insertion.
+               _impl::ScopedBuffer buffer(data);
+               if (buffer.size() >
+                   static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+                 err = 1;
+               } else {
+                 py::gil_scoped_release no_gil;
+                 err = mj_addBufferVFS(lease.get(), name.c_str(), buffer.data(),
+                                       static_cast<int>(buffer.size()));
+                 lease.ReleaseVfs();
+               }
+             }
+             lease.Reset();
              if (err == 2) {
                throw py::value_error("Repeated file name in VFS: " + name);
              } else if (err) {
@@ -2494,18 +2577,34 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
            })
       .def("__delitem__",
            [](MjVfs& self, const std::string& name) {
-             if (!self.is_open()) {
+             MjVfs::Lease lease = self.AcquireLease();
+             if (!lease) {
                throw py_runtime_error("VFS is closed");
              }
-             if (mj_deleteFileVFS(self.get(), name.c_str())) {
+             int err = 0;
+             {
+               py::gil_scoped_release no_gil;
+               err = mj_deleteFileVFS(lease.get(), name.c_str());
+               lease.ReleaseVfs();
+             }
+             lease.Reset();
+             if (err) {
                throw py::key_error(name);
              }
            })
       .def("__contains__", [](MjVfs& self, const std::string& name) {
-        if (!self.is_open()) {
+        MjVfs::Lease lease = self.AcquireLease();
+        if (!lease) {
           throw py_runtime_error("VFS is closed");
         }
-        return mj_containsBufferVFS(self.get(), name.c_str()) == 1;
+        int present = 0;
+        {
+          py::gil_scoped_release no_gil;
+          present = mj_containsBufferVFS(lease.get(), name.c_str());
+          lease.ReleaseVfs();
+        }
+        lease.Reset();
+        return present == 1;
       });
 
   // ============================= MJSPEC =====================================
@@ -2515,13 +2614,15 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjSpec.def_static(
       "from_file",
       [](std::string& filename,
-         std::optional<std::unordered_map<std::string, py::bytes>>& include,
+         const std::optional<std::unordered_map<std::string, py::buffer>>&
+             include,
          std::optional<py::dict>& assets, MjVfs* vfs) -> MjSpec {
         if (vfs && (include.has_value() || assets.has_value())) {
           throw py::value_error(
               "Cannot specify both 'vfs' and 'include'/'assets'.");
         }
-        mjVFS* vfs_ptr = GetOpenVfs(vfs);
+        const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+        mjVFS* vfs_ptr = vfs_handle.get();
         if (vfs_ptr) {
           raw::MjSpec* spec;
           {
@@ -2541,7 +2642,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
           py::gil_scoped_release no_gil;
           char error[1024];
           spec = LoadSpecFileImpl(
-              filename, files,
+              filename, files.assets,
               [&error](const char* filename, const mjVFS* vfs) {
                 return InterceptMjErrors(mj_parse)(filename, nullptr, vfs,
                                                    error, sizeof(error));
@@ -2578,13 +2679,15 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjSpec.def_static(
       "from_string",
       [](std::string& xml,
-         std::optional<std::unordered_map<std::string, py::bytes>>& include,
+         const std::optional<std::unordered_map<std::string, py::buffer>>&
+             include,
          std::optional<py::dict>& assets, MjVfs* vfs) -> MjSpec {
         if (vfs && (include.has_value() || assets.has_value())) {
           throw py::value_error(
               "Cannot specify both 'vfs' and 'include'/'assets'.");
         }
-        mjVFS* vfs_ptr = GetOpenVfs(vfs);
+        const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+        mjVFS* vfs_ptr = vfs_handle.get();
         if (vfs_ptr) {
           raw::MjSpec* spec;
           {
@@ -2609,10 +2712,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
                   model_filename.substr(0, model_filename.size() - 4) + "_.xml";
             }
           }
-          files.emplace_back(model_filename.c_str(), xml.c_str(), xml.length());
+          files.assets.emplace_back(model_filename.c_str(), xml.c_str(),
+                                    xml.length());
           char error[1024];
           spec = LoadSpecFileImpl(
-              model_filename, files,
+              model_filename, files.assets,
               [&error](const char* filename, const mjVFS* vfs) {
                 return InterceptMjErrors(mj_parseXML)(filename, vfs, error,
                                                       sizeof(error));
@@ -2650,18 +2754,9 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       "recompile",
       [mjmodel_mjdata_from_spec_ptr](MjSpec& self, py::object m, py::object d,
                                      std::optional<MjVfs*> vfs) {
-        mjVFS* user_vfs = GetOpenVfs(vfs);
-        std::optional<mjVFS> local_vfs;
-        mjVFS* vfs_ptr = self.AssetsVfs(user_vfs, local_vfs);
-        struct LocalVfsGuard {
-          mjVFS* vfs;
-          bool active;
-          ~LocalVfsGuard() {
-            if (active) {
-              mj_deleteVFS(vfs);
-            }
-          }
-        } guard{vfs_ptr, local_vfs.has_value()};
+        const MjVfs::Lease user_vfs = GetOpenVfs(vfs);
+        ScopedAssetsVfs local_vfs;
+        mjVFS* vfs_ptr = self.AssetsVfs(user_vfs.get(), local_vfs);
         return mjmodel_mjdata_from_spec_ptr(
             reinterpret_cast<uintptr_t>(self.ptr), m, d,
             reinterpret_cast<uintptr_t>(vfs_ptr));
@@ -2711,7 +2806,8 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       "compile",
       [mjmodel_from_raw_ptr](MjSpec& self,
                              std::optional<MjVfs*> vfs) -> py::object {
-        mjVFS* vfs_ptr = GetOpenVfs(vfs);
+        const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+        mjVFS* vfs_ptr = vfs_handle.get();
         return mjmodel_from_raw_ptr(
             reinterpret_cast<uintptr_t>(self.Compile(vfs_ptr)));
       },
@@ -2719,7 +2815,8 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjSpec.def(
       "fuse_static",
       [](MjSpec& self, std::optional<MjVfs*> vfs) {
-        return self.FuseStatic(GetOpenVfs(vfs));
+        const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+        return self.FuseStatic(vfs_handle.get());
       },
       py::arg("vfs") = py::none(),
       R"mydelimiter(
@@ -2737,7 +2834,8 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjSpec.def(
       "discard_visual",
       [](MjSpec& self, std::optional<MjVfs*> vfs) {
-        return self.DiscardVisual(GetOpenVfs(vfs));
+        const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+        return self.DiscardVisual(vfs_handle.get());
       },
       py::arg("vfs") = py::none(),
       R"mydelimiter(
@@ -2769,7 +2867,8 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjSpec.def(
       "adopt_inertial",
       [](MjSpec& self, raw::MjsBody* body, std::optional<MjVfs*> vfs) {
-        self.AdoptInertial(body, GetOpenVfs(vfs));
+        const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+        self.AdoptInertial(body, vfs_handle.get());
       },
       py::arg("body"), py::arg("vfs") = py::none(),
       R"mydelimiter(
@@ -2852,29 +2951,21 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
           m = wrapper.get();
         }
 
-        mjVFS vfs;
-        mjVFS* vfs_ptr = nullptr;
-        if (!self.assets.empty()) {
-          mj_defaultVFS(&vfs);
-          vfs_ptr = &vfs;
-          for (const auto& asset : self.assets) {
-            std::string buffer_name = py::cast<std::string>(asset.first);
-            std::string buffer = py::cast<std::string>(asset.second);
-            mj_addBufferVFS(vfs_ptr, buffer_name.c_str(), buffer.c_str(),
-                            buffer.size());
-          }
-        }
+        ScopedAssetsVfs local_vfs;
+        mjVFS* vfs_ptr =
+            self.assets.empty() ? nullptr : self.AssetsVfs(nullptr, local_vfs);
 
         std::array<char, 1024> err;
         err[0] = '\0';
         const char* ct =
             content_type.has_value() ? content_type->c_str() : nullptr;
-        mjtSize nbytes = mj_encode(self.ptr, m, filename.c_str(), ct, vfs_ptr,
-                                   err.data(), err.size());
-
-        if (vfs_ptr) {
-          mj_deleteVFS(vfs_ptr);
+        mjtSize nbytes;
+        {
+          py::gil_scoped_release no_gil;
+          nbytes = mj_encode(self.ptr, m, filename.c_str(), ct, vfs_ptr,
+                             err.data(), err.size());
         }
+        local_vfs.Reset();
 
         if (nbytes < 0) {
           throw FatalError(std::string(err.data()));
@@ -3194,7 +3285,8 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
           }
           file_str = mesh->c_str();
         }
-        const mjVFS* vfs_ptr = GetOpenVfs(vfs);
+        const MjVfs::Lease vfs_handle = GetOpenVfs(vfs);
+        const mjVFS* vfs_ptr = vfs_handle.get();
 
         int count_arr[3] = {10, 10, 10};
         if (count.has_value()) {

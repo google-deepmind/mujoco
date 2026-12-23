@@ -175,7 +175,7 @@ class App {
     bool profiler_show_iter = false;
     bool picture_in_picture = false;
     bool options_panel = true;
-    bool toolbar = false;
+    bool playbar = true;
     bool view_gizmo = true;
     bool status_bar = true;
     bool console = false;
@@ -294,7 +294,6 @@ class App {
   void ProcessPendingLoads();
 
   void MainMenuGui();
-  void ToolBarGui();
   void StatusBarGui();
   void HelpGui();
   void FileDialogGui();

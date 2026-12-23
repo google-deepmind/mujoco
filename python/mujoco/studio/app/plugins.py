@@ -234,7 +234,7 @@ class Config:
   show_profiler: bool = False
   show_console: bool = False
   show_options: bool = True
-  show_toolbar: bool = False
+  show_playbar: bool = True
   show_view_gizmo: bool = True
   show_status_bar: bool = True
   show_inspector: bool = True
@@ -403,18 +403,9 @@ class App(plugin.ViewerPlugin):
 
   def align_camera(self) -> None:
     """Recenter the camera on the model's home camera, else the free camera."""
-    cam_id = self.model.vis.global_.cameraid
-    if 0 <= cam_id < self.model.ncam:
-      self.ux_state.camera_index = ux.set_camera(
-          self.model, self.viewer.camera, cam_id
-      )
-    else:
-      mujoco.mjv_defaultFreeCamera(self.model, self.viewer.camera)
-      if self.ux_state.camera_index not in (
-          ux.TUMBLE_CAMERA_IDX,
-          ux.FREE_CAMERA_IDX,
-      ):
-        self.ux_state.camera_index = ux.TUMBLE_CAMERA_IDX
+    self.ux_state.camera_index = ux.align_camera(
+        self.model, self.viewer.camera, self.ux_state.camera_index
+    )
 
   def reload_model(self) -> None:
     """Asks the sim to reload the current model."""
@@ -449,7 +440,7 @@ class App(plugin.ViewerPlugin):
       return
 
     if inputs.handle_camera_select_keyboard_events(
-        self.model, self.viewer.camera, self.ux_state
+        self.model, self.viewer.camera, self.ux_state, self.align_camera
     ):
       return
 
@@ -697,15 +688,6 @@ class App(plugin.ViewerPlugin):
     )
     viewer_utils.apply_perturb(self.viewer, self.model, self.data, is_paused)
 
-  def reset_physics_gui(self) -> None:
-    """GUI to Reset the physics i.e., the reset button."""
-    button_size = imgui.GetFrameHeight()
-    square_size = imgui.Vec2(button_size, button_size)
-    icon_reset_model = '\uf0e2'  # FontAwesome "undo" icon.
-    if imgui.Button(icon_reset_model, square_size):
-      self.reset_physics()
-    imgui.SetItemTooltip('Reset')
-
   def is_running(self) -> bool:
     """Returns True if the application should continue running."""
     return self.viewer.is_running()
@@ -830,8 +812,11 @@ class App(plugin.ViewerPlugin):
     status_bar_height = self._status_bar_bottom_inset() or (
         ux.status_bar_height() if self.config.show_status_bar else 0.0
     )
+    # Snapshot before the menu bar so toggling View > Playbar on takes effect
+    # next frame, after configure_docking_layout positions and styles PlayBar.
+    show_playbar = self.config.show_playbar
     workspace_rect = ux.configure_docking_layout(
-        show_toolbar=self.config.show_toolbar,
+        show_playbar=show_playbar,
         status_bar_height=status_bar_height,
     )
     # Cache workspace bounds and dock node aliases for _on_host_gui.
@@ -865,8 +850,8 @@ class App(plugin.ViewerPlugin):
               'Inspector', 'Shift+Tab', self.config.show_inspector
           ):
             self.config.show_inspector = not self.config.show_inspector
-          if imgui.MenuItem('Toolbar', '', self.config.show_toolbar):
-            self.config.show_toolbar = not self.config.show_toolbar
+          if imgui.MenuItem('Playbar', '', self.config.show_playbar):
+            self.config.show_playbar = not self.config.show_playbar
           if imgui.MenuItem('View Gizmo', '', self.config.show_view_gizmo):
             self.config.show_view_gizmo = not self.config.show_view_gizmo
           if imgui.MenuItem('Status Bar', '', self.config.show_status_bar):
@@ -886,36 +871,28 @@ class App(plugin.ViewerPlugin):
         # The Plugins and Help menus are appended by _build_host_menus_gui.
         imgui.EndMainMenuBar()
 
-      # -- Tool Bar -----------------------------------------------------------
-      if self.config.show_toolbar:
-        if imgui.Begin('ToolBar'):
-          imgui.PushStyleVar(imgui.StyleVar.CellPadding, imgui.Vec2(0, 0))
-          if imgui.BeginTable('##ToolBarTable', 2):
-            imgui.TableSetupColumn('', int(imgui.TableColumnFlags.WidthStretch))
-            imgui.TableSetupColumn('', int(imgui.TableColumnFlags.WidthFixed))
+      # -- Viewport overlay (camera selector, align, quick toggles) ------------
+      self.viewer.draw_mode = ux.viewport_overlay_gui(
+          self.model,
+          self.viewer.camera,
+          self.ux_state,
+          self.viewer.vis_options,
+          self.viewer.render_opts,
+          self.viewer.draw_mode,
+          workspace_rect,
+      )
 
-            imgui.TableNextColumn()
-            self.reset_physics_gui()
-
-            imgui.SameLine()
-            ux.step_control_gui(self.step_control_state, self.ux_state)
-
-            imgui.TableNextColumn()
-            ux.camera_selection_gui(
-                self.model,
-                self.data,
-                self.viewer.camera,
-                self.ux_state,
-            )
-
-            imgui.SameLine()
-            ux.label_selection_gui(self.viewer.vis_options)
-
-            imgui.SameLine()
-            ux.frame_selection_gui(self.viewer.vis_options)
-
-            imgui.EndTable()
-          imgui.PopStyleVar()
+      # -- Play Bar -----------------------------------------------------------
+      if show_playbar:
+        if imgui.Begin('PlayBar')[0]:
+          ux.playbar_gui(
+              self.model,
+              self.data,
+              self.step_control_state,
+              self.ux_state,
+              self.reset_physics,
+              self.reload_model,
+          )
         imgui.End()
 
       # -- View gizmo ---------------------------------------------------------
@@ -940,17 +917,24 @@ class App(plugin.ViewerPlugin):
         ux.simulation_gui(
             self.model,
             self.data,
-            self.step_control_state,
             self.ux_state,
             self.reset_physics,
-            self.reload_model,
-            self.align_camera,
             self.save_keyframe,
         )
         if imgui.TreeNodeEx('Physics Settings', node_flags):
           ux.physics_gui(self.model)
           imgui.TreePop()
         if imgui.TreeNodeEx('Rendering Settings', node_flags):
+          ux.label_selection_gui(self.viewer.vis_options)
+          ux.frame_selection_gui(self.viewer.vis_options)
+          if imgui.Button('\uf0c5  Copy Camera'):
+            imgui.SetClipboardText(
+                ux.camera_to_string(self.data, self.viewer.camera)
+            )
+          imgui.SetItemTooltip(
+              'Copy the current camera pose as an MJCF XML string'
+          )
+          imgui.Separator()
           ux.rendering_gui(
               self.model,
               self.viewer.vis_options,

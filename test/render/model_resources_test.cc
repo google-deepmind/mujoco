@@ -16,11 +16,17 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -28,6 +34,7 @@
 #include "absl/strings/substitute.h"
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
+#include "src/render/filament/private/types.h"
 #include "src/render/filament/support/mjrf_ptr.h"
 #include "src/render/filament/support/model_lights.h"
 #include "src/render/filament/support/model_renderables.h"
@@ -159,6 +166,69 @@ TEST_F(ModelTextureTest, ByReferenceRendersLikeEager) {
   EXPECT_EQ(actual, expected);
 }
 
+// A 1x1 single-channel decoded texture is uploaded as R8, not misclassified as
+// a KTX blob, and KTX content_type detection strips MIME parameters.
+TEST_F(ModelTextureTest, SingleChannel1x1IsNotKtx) {
+  Renderer renderer(MakeOffscreenConfig());
+  mjSpec* spec = mj_makeSpec();
+  mjsTexture* r8 = mjs_addTexture(spec, nullptr);
+  mjs_setName(r8->element, "r8");
+  r8->type = mjTEXTURE_2D;
+  r8->width = 1;
+  r8->height = 1;
+  r8->nchannel = 1;
+  const std::byte px[1] = {std::byte{128}};
+  mjs_setBuffer(r8->data, px, 1);
+  MjModelPtr r8_model(mj_compile(spec, nullptr));
+  mj_deleteSpec(spec);
+  ASSERT_THAT(r8_model, NotNull());
+  ModelResources r8_resources(r8_model.get(), renderer.GetContext());
+  const mjrfTexture* r8_tex = r8_resources.GetTexture(0);
+  ASSERT_THAT(r8_tex, NotNull());
+  EXPECT_EQ(mjrf_getTextureWidth(r8_tex), 1);
+  EXPECT_EQ(mjrf_getTextureHeight(r8_tex), 1);
+
+  static constexpr char kParamMime[] = R"(
+      <texture name="ibl" type="2d" file="ibl.ktx"
+          content_type="image/ktx;version=1"/>
+  )";
+  MjModelPtr ktx = LoadTexturedModel(kParamMime, "", false);
+  ASSERT_THAT(ktx, NotNull());
+  ModelResources ktx_resources(ktx.get(), renderer.GetContext());
+  const mjrfTexture* ktx_tex = ktx_resources.GetTexture(0);
+  ASSERT_THAT(ktx_tex, NotNull());
+  EXPECT_GT(mjrf_getTextureHeight(ktx_tex), 1);
+}
+
+// Raw embedded PNG and KTX textures (width == height == 0, verbatim bytes in
+// tex_data) render identically to eager decoded textures.
+TEST_F(ModelTextureTest, RawEmbeddedRendersLikeEager) {
+  static constexpr char kRawAssets[] = R"(
+      <texture name="pattern" type="2d" file="test-pattern.png" embed="raw"/>
+      <texture name="ibl" type="2d" file="ibl.ktx" embed="raw"/>
+      <material name="pattern" texture="pattern"/>
+  )";
+  MjModelPtr eager = LoadTexturedModel(kPngAndKtxAssets, kPngAndKtxBody, false);
+  MjModelPtr raw = LoadTexturedModel(kRawAssets, kPngAndKtxBody, false);
+  ASSERT_THAT(eager, NotNull());
+  ASSERT_THAT(raw, NotNull());
+  EXPECT_GE(raw->tex_adr[0], 0);
+  EXPECT_EQ(raw->tex_width[0], 0);
+  EXPECT_EQ(raw->tex_height[0], 0);
+  EXPECT_GT(raw->tex_datanum[0], 0);
+  EXPECT_LT(raw->tex_datanum[0], eager->tex_datanum[0]);
+  EXPECT_EQ(eager->tex_width[1], 0);
+  EXPECT_EQ(eager->tex_height[1], 0);
+  EXPECT_EQ(raw->tex_datanum[1], eager->tex_datanum[1]);
+
+  Renderer renderer(MakeOffscreenConfig());
+  ModelResources eager_resources(eager.get(), renderer.GetContext());
+  ModelResources raw_resources(raw.get(), renderer.GetContext());
+  EXPECT_THAT(raw_resources.GetTexture(0), NotNull());
+  EXPECT_THAT(raw_resources.GetTexture(1), NotNull());
+  EXPECT_EQ(RenderModel(renderer, raw_resources),
+            RenderModel(renderer, eager_resources));
+}
 // A by-reference PNG authored colorspace="auto" keeps auto in the model; the
 // renderer uploads it with the colorspace the file resolves to (sRGB here).
 TEST_F(ModelTextureTest, ByReferenceResolvesAutoColorspace) {
@@ -450,6 +520,258 @@ TEST_F(ModelTextureTest, InvalidUploadIndicesAndModelMismatchWarn) {
               Warn(HasSubstr("Invalid height field index")))
       .WillOnce(Return());
   resources.UploadHeightField(model.get(), -1);
+}
+
+using ModelResourcesTest = MujocoTest;
+
+MjModelPtr MakeHFieldModel(int nrow, int ncol, int numquads,
+                           const double size[4]) {
+  std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)> spec(mj_makeSpec(),
+                                                         mj_deleteSpec);
+  spec->visual.quality.numquads = numquads;
+  mjsHField* hf = mjs_addHField(spec.get());
+  mjs_setName(hf->element, "hf");
+  hf->nrow = nrow;
+  hf->ncol = ncol;
+  for (int i = 0; i < 4; ++i) {
+    hf->size[i] = size[i];
+  }
+  std::vector<float> elev(nrow * ncol);
+  for (int r = 0; r < nrow; ++r) {
+    for (int c = 0; c < ncol; ++c) {
+      elev[r * ncol + c] =
+          0.2f + 0.8f * static_cast<float>((r * 3 + c * 5) % 11) / 10.0f;
+    }
+  }
+  mjs_setFloat(hf->userdata, elev.data(), elev.size());
+  mjsGeom* geom = mjs_addGeom(mjs_findBody(spec.get(), "world"), nullptr);
+  geom->type = mjGEOM_HFIELD;
+  mjs_setString(geom->hfieldname, "hf");
+  MjModelPtr model(mj_compile(spec.get(), nullptr));
+  EXPECT_THAT(model, NotNull()) << mjs_getError(spec.get());
+  return model;
+}
+
+using Vec3 = std::array<float, 3>;
+
+struct CapturedMesh {
+  mjrfMeshConfig config{};
+  std::vector<Vec3> positions;
+  std::vector<uint32_t> wireframe_indices;
+  bool has_wireframe = false;
+};
+
+struct CaptureMesh : mjrfMesh_ {
+  struct CaptureContext* owner = nullptr;
+  size_t record_index = 0;
+};
+
+struct CaptureContext : mjrfContext_ {
+  mjrfVtable_ table{};
+  std::vector<CapturedMesh> meshes;
+  int live_meshes = 0;
+
+  CaptureContext() {
+    table.createMesh =
+        +[](mjrfContext* ctx, const mjrfMeshConfig* config) -> mjrfMesh* {
+      auto* self = static_cast<CaptureContext*>(ctx);
+      auto* mesh = new CaptureMesh();
+      mesh->vtable = ctx->vtable;
+      mesh->owner = self;
+      mesh->record_index = self->meshes.size();
+      CapturedMesh rec;
+      rec.config = *config;
+      self->meshes.push_back(std::move(rec));
+      self->live_meshes++;
+      return mesh;
+    };
+    table.uploadMesh = +[](mjrfMesh* raw, const mjrfMeshData* data) {
+      auto* mesh = static_cast<CaptureMesh*>(raw);
+      CapturedMesh& rec = mesh->owner->meshes[mesh->record_index];
+      rec.positions.resize(data->num_vertices);
+      if (data->num_vertices > 0 && data->vertices[0] != nullptr) {
+        std::memcpy(rec.positions.data(), data->vertices[0],
+                    data->num_vertices * sizeof(Vec3));
+      }
+      rec.has_wireframe = (data->wireframe_indices != nullptr &&
+                           data->num_wireframe_indices > 0);
+      rec.wireframe_indices.clear();
+      if (rec.has_wireframe) {
+        rec.wireframe_indices.reserve(data->num_wireframe_indices);
+        if (rec.config.index_type == mjINDEX_TYPE_U16) {
+          const auto* src =
+              static_cast<const uint16_t*>(data->wireframe_indices);
+          for (mjtSize i = 0; i < data->num_wireframe_indices; ++i) {
+            rec.wireframe_indices.push_back(src[i]);
+          }
+        } else {
+          const auto* src =
+              static_cast<const uint32_t*>(data->wireframe_indices);
+          for (mjtSize i = 0; i < data->num_wireframe_indices; ++i) {
+            rec.wireframe_indices.push_back(src[i]);
+          }
+        }
+      }
+      if (data->release) {
+        data->release(data->user_data);
+      }
+    };
+    table.destroyMesh = +[](mjrfMesh* raw) {
+      auto* mesh = static_cast<CaptureMesh*>(raw);
+      mesh->owner->live_meshes--;
+      delete mesh;
+    };
+    vtable = &table;
+  }
+};
+
+using QPos = std::tuple<int64_t, int64_t, int64_t>;
+using QEdge = std::pair<QPos, QPos>;
+
+QEdge MakeQEdge(const Vec3& a, const Vec3& b, double scale) {
+  auto q = [scale](const Vec3& p) -> QPos {
+    return {std::llround(p[0] * scale), std::llround(p[1] * scale),
+            std::llround(p[2] * scale)};
+  };
+  QPos qa = q(a);
+  QPos qb = q(b);
+  if (qb < qa) std::swap(qa, qb);
+  return {qa, qb};
+}
+
+int ExpectedHFieldEdges(int nrow, int ncol, int numquads) {
+  const int r = nrow - 1;
+  const int c = ncol - 1;
+  // Top grid + (a, c) diagonals, skirt posts + bottom rim, interior base grid.
+  return (3 * r * c + r + c) + 4 * (r + c) + 2 * numquads * (numquads - 1);
+}
+
+TEST_F(ModelResourcesTest, HeightFieldWireframeEdgesMatchTopology) {
+  const double size[4] = {1.5, 0.9, 0.4, 0.12};
+
+  // Asymmetric grid with numquads != nrow - 1 and != ncol - 1.
+  {
+    constexpr int kRows = 4;
+    constexpr int kCols = 6;
+    constexpr int kQuads = 3;
+    MjModelPtr model = MakeHFieldModel(kRows, kCols, kQuads, size);
+    CaptureContext ctx;
+    {
+      ModelResources resources(model.get(), &ctx);
+      ASSERT_EQ(ctx.meshes.size(), 1);
+    }
+    EXPECT_EQ(ctx.live_meshes, 0);
+
+    const CapturedMesh& captured = ctx.meshes[0];
+    EXPECT_EQ(captured.config.index_type, mjINDEX_TYPE_U16);
+    EXPECT_TRUE(captured.has_wireframe);
+    const int expected_edges = ExpectedHFieldEdges(kRows, kCols, kQuads);
+    EXPECT_EQ(captured.config.max_wireframe_indices, 2 * expected_edges);
+    ASSERT_EQ(captured.wireframe_indices.size(),
+              static_cast<size_t>(2 * expected_edges));
+
+    constexpr double kScale = 1e4;
+    const float base_z = -static_cast<float>(size[3]);
+    std::set<QEdge> edge_set;
+    for (size_t i = 0; i < captured.wireframe_indices.size(); i += 2) {
+      ASSERT_LT(captured.wireframe_indices[i], captured.positions.size());
+      ASSERT_LT(captured.wireframe_indices[i + 1], captured.positions.size());
+      const Vec3& a = captured.positions[captured.wireframe_indices[i]];
+      const Vec3& b = captured.positions[captured.wireframe_indices[i + 1]];
+      QEdge e = MakeQEdge(a, b, kScale);
+      EXPECT_NE(e.first, e.second) << "degenerate edge at " << i;
+      EXPECT_TRUE(edge_set.insert(e).second) << "duplicate edge at " << i;
+
+      const bool a_base = std::abs(a[2] - base_z) < 1e-5f;
+      const bool b_base = std::abs(b[2] - base_z) < 1e-5f;
+      if (a_base != b_base) {
+        EXPECT_NEAR(a[0], b[0], 1e-5f);
+        EXPECT_NEAR(a[1], b[1], 1e-5f);
+      } else if (a_base && b_base) {
+        EXPECT_TRUE(std::abs(a[0] - b[0]) < 1e-5f ||
+                    std::abs(a[1] - b[1]) < 1e-5f);
+      }
+    }
+
+    const float* data = model->hfield_data + model->hfield_adr[0];
+    const float height = 0.5f * (kRows - 1);
+    const float width = 0.5f * (kCols - 1);
+    auto get_pos = [&](int r, int c) {
+      return Vec3{
+          static_cast<float>(size[0]) * (c / width - 1.0f),
+          static_cast<float>(size[1]) * (r / height - 1.0f),
+          static_cast<float>(size[2]) * data[r * kCols + c],
+      };
+    };
+    for (int r = 0; r < kRows - 1; ++r) {
+      for (int c = 0; c < kCols - 1; ++c) {
+        const Vec3 a = get_pos(r, c);
+        const Vec3 b = get_pos(r, c + 1);
+        const Vec3 cc = get_pos(r + 1, c + 1);
+        const Vec3 d = get_pos(r + 1, c);
+        EXPECT_TRUE(edge_set.contains(MakeQEdge(a, b, kScale)));
+        EXPECT_TRUE(edge_set.contains(MakeQEdge(b, cc, kScale)));
+        EXPECT_TRUE(edge_set.contains(MakeQEdge(cc, d, kScale)));
+        EXPECT_TRUE(edge_set.contains(MakeQEdge(d, a, kScale)));
+        EXPECT_TRUE(edge_set.contains(MakeQEdge(a, cc, kScale)));
+        EXPECT_FALSE(edge_set.contains(MakeQEdge(b, d, kScale)));
+      }
+    }
+  }
+
+  // Matching numquads, smoke 16x16, 64x64, U32-sized 106x106, and thin skirts.
+  struct Case {
+    int nrow;
+    int ncol;
+    int numquads;
+    mjrIndexType index_type;
+    double size[4];
+  };
+  for (const Case& tc : {
+           Case{5, 5, 4, mjINDEX_TYPE_U16, {1.5, 0.9, 0.4, 0.12}},
+           Case{16, 16, 4, mjINDEX_TYPE_U16, {1.5, 0.9, 0.4, 0.12}},
+           Case{64, 64, 4, mjINDEX_TYPE_U16, {1.5, 0.9, 0.4, 0.12}},
+           Case{106, 106, 4, mjINDEX_TYPE_U32, {1.5, 0.9, 0.4, 0.12}},
+           Case{4, 4, 2, mjINDEX_TYPE_U16, {1000.0, 1000.0, 1.0, 0.001}},
+       }) {
+    MjModelPtr model = MakeHFieldModel(tc.nrow, tc.ncol, tc.numquads, tc.size);
+    CaptureContext ctx;
+    {
+      ModelResources resources(model.get(), &ctx);
+      ASSERT_EQ(ctx.meshes.size(), 1);
+    }
+    const CapturedMesh& captured = ctx.meshes[0];
+    EXPECT_EQ(captured.config.index_type, tc.index_type)
+        << tc.nrow << "x" << tc.ncol;
+    const int expected = ExpectedHFieldEdges(tc.nrow, tc.ncol, tc.numquads);
+    EXPECT_EQ(captured.config.max_wireframe_indices, 2 * expected)
+        << tc.nrow << "x" << tc.ncol;
+    EXPECT_EQ(captured.wireframe_indices.size(),
+              static_cast<size_t>(2 * expected))
+        << tc.nrow << "x" << tc.ncol;
+  }
+
+  // Regular mjGEOM_MESH keeps auto-generated wireframe (no custom indices).
+  static constexpr char kMeshXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="tet" vertex="0 0 0  1 0 0  0 1 0  0 0 1"/>
+    </asset>
+    <worldbody>
+      <geom type="mesh" mesh="tet"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> err;
+  MjModelPtr mesh_model = LoadModelFromString(kMeshXml, err.data(), err.size());
+  ASSERT_THAT(mesh_model, NotNull()) << err.data();
+  CaptureContext ctx;
+  {
+    ModelResources resources(mesh_model.get(), &ctx);
+    ASSERT_GE(ctx.meshes.size(), 1);
+  }
+  EXPECT_EQ(ctx.meshes[0].config.max_wireframe_indices, 0);
+  EXPECT_FALSE(ctx.meshes[0].has_wireframe);
 }
 
 }  // namespace

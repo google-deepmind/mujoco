@@ -86,7 +86,9 @@ Five examples of [capstan friction](https://mujoco.readthedocs.io/en/latest/mode
 `capstan` attribute of a wrapped [geom](https://mujoco.readthedocs.io/en/latest/XMLreference.html#spatial-geom-capstan)
 or of a [site](https://mujoco.readthedocs.io/en/latest/XMLreference.html#spatial-site-capstan). The ropes have the
 default color, so the visualizer colors them by tension: orange where it is above the reference tension, blue
-where it is below.
+where it is below. See also [MuJoCable](https://github.com/MuJoCable/mujoco-cable-dynamics)
+([Zhang et al., 2026](https://arxiv.org/abs/2609.09612)), which inspired MuJoCo's capstan friction and supports
+iterative cable routing over general and mesh surfaces.
 
 **Wrap angle.** In `capstan_wrap.xml` a 1 kg counterweight holds a 3 kg load over a fixed post. The `wrap` slider
 swings an idler arm, which changes the angle of the rope around the post. The load hangs still while the angle is

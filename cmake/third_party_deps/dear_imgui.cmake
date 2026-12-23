@@ -20,9 +20,25 @@ mark_as_advanced(MUJOCO_DEP_VERSION_dear_imgui)
 
 include(FindOrFetch)
 
+if(DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    set(_IMGUI_IPO_OLD "${CMAKE_INTERPROCEDURAL_OPTIMIZATION}")
+    set(_IMGUI_IPO_WAS_DEFINED TRUE)
+else()
+    set(_IMGUI_IPO_WAS_DEFINED FALSE)
+endif()
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+
 fetchpackage(
     PACKAGE_NAME  dear_imgui
     GIT_REPO      https://github.com/ocornut/imgui.git
     GIT_TAG       ${MUJOCO_DEP_VERSION_dear_imgui}
     CUSTOM_CMAKE  "${CMAKE_SOURCE_DIR}/cmake/third_party_deps/dear_imgui/CMakeLists.txt"
 )
+
+if(_IMGUI_IPO_WAS_DEFINED)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION "${_IMGUI_IPO_OLD}")
+    unset(_IMGUI_IPO_OLD)
+else()
+    unset(CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+endif()
+unset(_IMGUI_IPO_WAS_DEFINED)

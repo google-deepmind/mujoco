@@ -3480,24 +3480,19 @@ const char* mj_validateReferences(const mjModel* m) {
       return "Invalid model: geom_type out of bounds.";
     }
 
-    // height field and mesh geoms always have data, an SDF geom can have a plugin instead
+    // height field, mesh, and SDF geoms always have data
     if (m->geom_type[i] == mjGEOM_HFIELD) {
       if (m->geom_dataid[i] >= m->nhfield || m->geom_dataid[i] < 0) {
         return "Invalid model: geom_dataid out of bounds.";
       }
-    } else if (m->geom_type[i] == mjGEOM_MESH) {
+    } else if (m->geom_type[i] == mjGEOM_MESH || m->geom_type[i] == mjGEOM_SDF) {
       if (m->geom_dataid[i] >= m->nmesh || m->geom_dataid[i] < 0) {
         return "Invalid model: geom_dataid out of bounds.";
       }
       if (m->mesh_vertnum[m->geom_dataid[i]] <= 0) {
-        return "Invalid model: mesh geom references empty mesh.";
-      }
-    } else if (m->geom_type[i] == mjGEOM_SDF) {
-      if (m->geom_dataid[i] >= m->nmesh || m->geom_dataid[i] < -1) {
-        return "Invalid model: geom_dataid out of bounds.";
-      }
-      if (m->geom_dataid[i] >= 0 && m->mesh_vertnum[m->geom_dataid[i]] <= 0) {
-        return "Invalid model: SDF geom references empty mesh.";
+        return m->geom_type[i] == mjGEOM_MESH
+               ? "Invalid model: mesh geom references empty mesh."
+               : "Invalid model: SDF geom references empty mesh.";
       }
     }
   }
@@ -3532,17 +3527,32 @@ const char* mj_validateReferences(const mjModel* m) {
       if (m->tex_pathadr[i] < 0) {
         return "Invalid model: by-reference texture has no path.";
       }
+      if (m->tex_datanum[i] != 0) {
+        return "Invalid model: by-reference texture has nonzero tex_datanum.";
+      }
       continue;
     }
 
-    // number of bytes, computed without overflow
     if (m->tex_nchannel[i] < 0 || m->tex_height[i] < 0 || m->tex_width[i] < 0) {
       return "Invalid model: negative texture size.";
     }
+
+    // raw embedded file bytes: width and height are 0, byte count is tex_datanum
+    if (m->tex_width[i] == 0 && m->tex_height[i] == 0) {
+      if (m->tex_datanum[i] < 0 || !validRange(m->tex_adr[i], m->tex_datanum[i], m->ntexdata)) {
+        return "Invalid model: tex_adr out of bounds.";
+      }
+      continue;
+    }
+
+    // decoded pixel buffer: number of bytes computed without overflow
     mjtSize npixel = boundedProduct(m->tex_height[i], m->tex_width[i], m->ntexdata);
     mjtSize nbytes = boundedProduct(npixel, m->tex_nchannel[i], m->ntexdata);
     if (!validRange(m->tex_adr[i], nbytes, m->ntexdata)) {
       return "Invalid model: tex_adr out of bounds.";
+    }
+    if (m->tex_datanum[i] != nbytes) {
+      return "Invalid model: tex_datanum does not match texture dimensions.";
     }
   }
 
@@ -3915,6 +3925,9 @@ const char* mj_validateReferences(const mjModel* m) {
     }
   }
 
+  if (m->opt.ccd_iterations < 0) {
+    return "Invalid model: opt.ccd_iterations out of bounds.";
+  }
   if (m->opt.fricmix < mjFRICMIX_MAX || m->opt.fricmix > mjFRICMIX_MIN) {
     return "Invalid model: opt.fricmix out of bounds.";
   }

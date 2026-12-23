@@ -6397,5 +6397,84 @@ TEST_F(DerivativeTest, CapstanTransitionFD) {
   }
 }
 
+TEST_F(DerivativeTest, AddJTBJSparseMatchesDense) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option density="1.2" viscosity="0.01" wind="0.5 -0.3 0.2"/>
+    <default>
+      <geom type="ellipsoid" fluidshape="ellipsoid"/>
+    </default>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom size="0.4 0.1 0.05" pos="0.05 -0.02 0.01"/>
+      </body>
+      <body pos="0 2 0">
+        <joint name="single" axis="0 1 0"/>
+        <geom size="0.3 0.08 0.04"/>
+      </body>
+      <body pos="0 -2 0">
+        <freejoint/>
+        <geom size="0.25 0.2 0.1"/>
+        <body pos="0.3 0 0">
+          <joint name="arm1" axis="0 0 1"/>
+          <geom size="0.3 0.06 0.04" pos="0.2 0 0"/>
+        </body>
+        <body pos="-0.3 0 0">
+          <joint name="arm2" axis="1 0 0"/>
+          <geom size="0.2 0.09 0.05" pos="-0.15 0 0"/>
+        </body>
+      </body>
+    </worldbody>
+    <actuator>
+      <position joint="arm1" kp="10" kv="3" gear="2.5"/>
+    </actuator>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(kXml);
+  ASSERT_THAT(m, NotNull());
+
+  // Confirm both addJTBJSparseShared paths and mji_addToScl SIMD/tail sizes are
+  // exercised: free body (nnz == dnnz == 6), single hinge (nnz == dnnz == 1),
+  // and branched tree root (dnnz == 8 > chain nnz 6 or 7).
+  int dof_single = m->jnt_dofadr[mj_name2id(m.get(), mjOBJ_JOINT, "single")];
+  int dof_arm1 = m->jnt_dofadr[mj_name2id(m.get(), mjOBJ_JOINT, "arm1")];
+  ASSERT_EQ(m->D_rownnz[0], 6);
+  ASSERT_EQ(m->D_rownnz[dof_single], 1);
+  ASSERT_EQ(m->D_rownnz[dof_single + 1], 8);
+  ASSERT_GT(m->D_rownnz[dof_arm1], 1);
+
+  MjDataPtr d_dense = MakeData(m);
+  MjDataPtr d_sparse = MakeData(m);
+  for (int i = 0; i < m->nv; ++i) {
+    d_dense->qvel[i] = static_cast<mjtNum>(0.3) * (i + 1) - 1;
+  }
+  d_dense->ctrl[0] = 0.4;
+  mj_copyData(d_sparse.get(), m.get(), d_dense.get());
+
+  for (mjtIntegrator integ : {mjINT_IMPLICIT, mjINT_IMPLICITFAST}) {
+    m->opt.integrator = integ;
+    m->opt.jacobian = mjJAC_DENSE;
+    mj_forward(m.get(), d_dense.get());
+    mjd_smooth_vel(m.get(), d_dense.get(), /*flg_bias=*/0);
+
+    m->opt.jacobian = mjJAC_SPARSE;
+    mj_forward(m.get(), d_sparse.get());
+    mjd_smooth_vel(m.get(), d_sparse.get(), /*flg_bias=*/0);
+
+    EXPECT_GT(mju_norm(d_sparse->qDeriv, m->nD), 0);
+    for (int i = 0; i < m->nD; ++i) {
+      EXPECT_EQ(d_sparse->qDeriv[i], d_dense->qDeriv[i]) << integ << " i=" << i;
+    }
+
+    // Verify 1x1 actuator diagonal entry directly via mjd_actuator_vel.
+    mju_zero(d_sparse->qDeriv, m->nD);
+    mjd_actuator_vel(m.get(), d_sparse.get());
+    int diag_adr = m->D_rowadr[dof_arm1] + m->D_diag[dof_arm1];
+    mjtNum expected =
+        (static_cast<mjtNum>(2.5) * -3) * static_cast<mjtNum>(2.5);
+    EXPECT_EQ(d_sparse->qDeriv[diag_adr], expected);
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

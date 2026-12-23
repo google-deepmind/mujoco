@@ -173,6 +173,25 @@ cc_test(
 )
 
 cc_test(
+    name = "engine_collision_gjk_fuzz_test",
+    srcs = ["engine_collision_gjk_fuzz_test.cc"],
+    conlyopts = ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT,
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
+    cxxopts = ["-std=c++20"],
+    deps = [
+        "//:mujoco",
+        "//src/engine:engine_collision_convex",
+        "//test:fixture",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "engine_collision_driver_test",
     srcs = ["engine_collision_driver_test.cc"],
     conlyopts = ["-std=c11"],
@@ -421,6 +440,7 @@ cc_test(
 
 cc_test(
     name = "engine_ipc_test",
+    timeout = "long",
     srcs = ["engine_ipc_test.cc"],
     conlyopts = ["-std=c11"],
     copts = [
@@ -430,6 +450,7 @@ cc_test(
         "-fno-math-errno",
     ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
+    shard_count = 4,
     deps = [
         "//:mujoco",
         "//src/engine:engine_collision_continuous",

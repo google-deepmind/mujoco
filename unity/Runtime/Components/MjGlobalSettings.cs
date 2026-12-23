@@ -31,7 +31,8 @@ public enum IntegratorType {
   Euler,
   RK4,
   @implicit,
-  @implicitfast
+  @implicitfast,
+  discrete
 }
 
 public enum FrictionConeType {
@@ -97,14 +98,21 @@ public struct MjcfOptionFlag {
 
   public void FromMjcf(XmlElement mjcf) {
     var localDefault = MjcfOptionFlag.Default;
+    var springDefault = localDefault.Spring;
+    var damperDefault = localDefault.Damper;
+    if (mjcf.HasAttribute("passive")) {
+      var passive = mjcf.GetEnumAttribute<EnableDisableFlag>("passive", localDefault.Spring);
+      springDefault = passive;
+      damperDefault = passive;
+    }
     Constraint = mjcf.GetEnumAttribute<EnableDisableFlag>("constraint", localDefault.Constraint);
     Equality = mjcf.GetEnumAttribute<EnableDisableFlag>("equality", localDefault.Equality);
     FrictionLoss = mjcf.GetEnumAttribute<EnableDisableFlag>("frictionloss",
                                                             localDefault.FrictionLoss);
     Limit = mjcf.GetEnumAttribute<EnableDisableFlag>("limit", localDefault.Limit);
     Contact = mjcf.GetEnumAttribute<EnableDisableFlag>("contact", localDefault.Contact);
-    Spring = mjcf.GetEnumAttribute<EnableDisableFlag>("spring", localDefault.Spring);
-    Damper = mjcf.GetEnumAttribute<EnableDisableFlag>("damper", localDefault.Damper);
+    Spring = mjcf.GetEnumAttribute<EnableDisableFlag>("spring", springDefault);
+    Damper = mjcf.GetEnumAttribute<EnableDisableFlag>("damper", damperDefault);
     Gravity = mjcf.GetEnumAttribute<EnableDisableFlag>("gravity", localDefault.Gravity);
     ClampCtrl = mjcf.GetEnumAttribute<EnableDisableFlag>("clampctrl", localDefault.ClampCtrl);
     WarmStart = mjcf.GetEnumAttribute<EnableDisableFlag>("warmstart", localDefault.WarmStart);
@@ -367,7 +375,7 @@ public class MjGlobalSettings : MonoBehaviour {
     if (customNode != null) {
       foreach (var childNode in customNode.ChildNodes) {
         var child = childNode as XmlElement;
-        if (child.Name == "numeric") {
+        if (child != null && child.Name == "numeric") {
           var numeric = new NumericEntry();
           numeric.Name = child.GetAttribute("name");
           numeric.Data = child.GetAttribute("data");

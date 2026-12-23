@@ -100,6 +100,10 @@ void CompatContext::Render(const mjrRect& viewport, const mjvScene* scene) {
 
   render_opts_.skybox.enable = (draw_mode_ == mjDRAW_MODE_DEFAULT && scene->flags[mjRND_SKYBOX]);
   render_opts_.haze.enable = (draw_mode_ == mjDRAW_MODE_DEFAULT && scene->flags[mjRND_HAZE]);
+  render_opts_.wireframe.mode =
+      (draw_mode_ == mjDRAW_MODE_DEFAULT && scene->flags[mjRND_WIREFRAME_OVERLAY])
+          ? mjWIREFRAME_MODE_OVERLAY
+          : mjWIREFRAME_MODE_DISABLED;
 
   mjrf_defaultHeadlightOpts(&render_opts_.headlight);
   const float* color = scene_bridge_->GetHeadlightColor();

@@ -59,6 +59,11 @@ using mujoco::user::FilePath;
 class PNGImage {
  public:
   static PNGImage Load(const mjCBase* obj, mjResource* resource, LodePNGColorType color_type);
+  static PNGImage LoadBuffer(const mjCBase*       obj,
+                             const char*          name,
+                             const unsigned char* buffer,
+                             std::size_t          nbuffer,
+                             LodePNGColorType     color_type);
 
   int  Width() const { return width_; }
   int  Height() const { return height_; }
@@ -78,17 +83,30 @@ class PNGImage {
 };
 
 PNGImage PNGImage::Load(const mjCBase* obj, mjResource* resource, LodePNGColorType color_type) {
-  PNGImage image;
-  image.color_type_ = color_type;
-
   // open PNG resource
-  const unsigned char* buffer;
+  const void* buffer = nullptr;
 
-  int nbuffer = mju_readResource(resource, (const void**)&buffer);
+  int nbuffer = mju_readResource(resource, &buffer);
 
   if (nbuffer < 0) { throw mjCError(obj, "could not read PNG file '%s'", resource->name); }
 
-  if (!nbuffer) { throw mjCError(obj, "empty PNG file '%s'", resource->name); }
+  return LoadBuffer(obj,
+                    resource->name,
+                    static_cast<const unsigned char*>(buffer),
+                    static_cast<std::size_t>(nbuffer),
+                    color_type);
+}
+
+PNGImage PNGImage::LoadBuffer(const mjCBase*       obj,
+                              const char*          name,
+                              const unsigned char* buffer,
+                              std::size_t          nbuffer,
+                              LodePNGColorType     color_type) {
+  PNGImage image;
+  image.color_type_ = color_type;
+
+  if (!nbuffer) { throw mjCError(obj, "empty PNG file '%s'", name); }
+  if (!buffer) { throw mjCError(obj, "could not read PNG file '%s'", name); }
 
   // decode PNG from buffer
   unsigned int w, h;
@@ -106,7 +124,7 @@ PNGImage PNGImage::Load(const mjCBase* obj, mjResource* resource, LodePNGColorTy
   // check for errors
   if (err) {
     std::stringstream ss;
-    ss << "error decoding PNG file '" << resource->name << "': " << lodepng_error_text(err);
+    ss << "error decoding PNG file '" << name << "': " << lodepng_error_text(err);
     throw mjCError(obj, "%s", ss.str().c_str());
   }
 
@@ -115,7 +133,7 @@ PNGImage PNGImage::Load(const mjCBase* obj, mjResource* resource, LodePNGColorTy
       w > static_cast<unsigned int>(std::numeric_limits<int>::max()) ||
       h > static_cast<unsigned int>(std::numeric_limits<int>::max())) {
     std::stringstream ss;
-    ss << "error decoding PNG file '" << resource->name << "': " << "dimensions are invalid";
+    ss << "error decoding PNG file '" << name << "': " << "dimensions are invalid";
     throw mjCError(obj, "%s", ss.str().c_str());
   }
 
@@ -7295,60 +7313,66 @@ void mjCTexture::BuiltinCube(void) {
   }
 }
 
-// load PNG file
-void mjCTexture::LoadPNG(const mjCBase*          obj,
-                         mjResource*             resource,
-                         int                     channels,
-                         std::vector<std::byte>& image,
-                         unsigned int&           w,
-                         unsigned int&           h,
-                         bool&                   is_srgb) {
-  LodePNGColorType color_type;
-  if (channels == 4) {
-    color_type = LCT_RGBA;
-  } else if (channels == 3) {
-    color_type = LCT_RGB;
-  } else if (channels == 1) {
-    color_type = LCT_GREY;
+static void ValidateDecodeFormat(const mjCBase*     obj,
+                                 const char*        resource_name,
+                                 const std::string& mime_type,
+                                 int                channels) {
+  if (mime_type == "image/png") {
+    if (channels != 1 && channels != 3 && channels != 4) {
+      throw mjCError(obj, "Unsupported number of channels: %s", std::to_string(channels).c_str());
+    }
+  } else if (mime_type == "image/ktx") {
+    if (channels != 1) {
+      throw mjCError(obj, "KTX textures must have 1 channel, got %d", nullptr, channels);
+    }
   } else {
-    throw mjCError(obj, "Unsupported number of channels: %s", std::to_string(channels).c_str());
+    std::string msg  = "unsupported content type: '" + mime_type + "' for file '";
+    msg             += std::string(resource_name) + "'";
+    throw mjCError(obj, "%s", msg.c_str());
   }
-  PNGImage png_image = PNGImage::Load(obj, resource, color_type);
-  w                  = png_image.Width();
-  h                  = png_image.Height();
-  is_srgb            = png_image.IsSRGB();
-
-  // Move data into image.
-  image = std::move(png_image).MoveData();
 }
 
-// load KTX file
-void mjCTexture::LoadKTX(const mjCBase*          obj,
-                         mjResource*             resource,
-                         int                     channels,
-                         std::vector<std::byte>& image,
-                         unsigned int&           w,
-                         unsigned int&           h,
-                         bool&                   is_srgb) {
-  if (channels != 1) {
-    throw mjCError(obj, "KTX textures must have 1 channel, got %d", nullptr, channels);
+// decode a texture buffer as compilation stores it, without an element
+void mjCTexture::DecodeBytes(const mjCBase*          obj,
+                             const char*             resource_name,
+                             const void*             buffer,
+                             mjtSize                 nbuffer,
+                             const std::string&      mime_type,
+                             int                     channels,
+                             std::vector<std::byte>& image,
+                             unsigned int&           w,
+                             unsigned int&           h,
+                             bool&                   is_srgb) {
+  const char* safe_name = resource_name ? resource_name : "";
+  ValidateDecodeFormat(obj, safe_name, mime_type, channels);
+  if (nbuffer < 0) { throw mjCError(obj, "could not read texture file '%s'", safe_name); }
+  if constexpr (sizeof(mjtSize) > sizeof(std::size_t)) {
+    if (static_cast<unsigned long long>(nbuffer) > std::numeric_limits<std::size_t>::max()) {
+      throw mjCError(obj, "texture exceeds maximum size: '%s'", safe_name);
+    }
   }
-  const void* buffer    = 0;
-  int         buffer_sz = mju_readResource(resource, &buffer);
-
-  // still not found
-  if (buffer_sz < 0) {
-    throw mjCError(obj, "could not read texture file '%s'", resource->name);
-  } else if (!buffer_sz) {
-    throw mjCError(obj, "texture file is empty: '%s'", resource->name);
+  if (nbuffer > 0 && !buffer) {
+    throw mjCError(obj, "could not read texture file '%s'", safe_name);
   }
-
-  w       = buffer_sz;
-  h       = 1;
-  is_srgb = false;
-
-  image.resize(buffer_sz);
-  memcpy(image.data(), buffer, buffer_sz);
+  if (mime_type == "image/png") {
+    LodePNGColorType color_type = channels == 4 ? LCT_RGBA : channels == 3 ? LCT_RGB : LCT_GREY;
+    PNGImage         png_image  = PNGImage::LoadBuffer(obj,
+                                                       safe_name,
+                                                       static_cast<const unsigned char*>(buffer),
+                                                       static_cast<std::size_t>(nbuffer),
+                                                       color_type);
+    w                           = png_image.Width();
+    h                           = png_image.Height();
+    is_srgb                     = png_image.IsSRGB();
+    image                       = std::move(png_image).MoveData();
+  } else {
+    if (nbuffer == 0) { throw mjCError(obj, "texture file is empty: '%s'", safe_name); }
+    w                 = 0;
+    h                 = 0;
+    is_srgb           = false;
+    const auto* bytes = static_cast<const std::byte*>(buffer);
+    image.assign(bytes, bytes + nbuffer);
+  }
 }
 
 // decode a texture file as compilation stores it, without an element
@@ -7360,15 +7384,21 @@ void mjCTexture::Decode(const mjCBase*          obj,
                         unsigned int&           w,
                         unsigned int&           h,
                         bool&                   is_srgb) {
-  if (mime_type == "image/png") {
-    LoadPNG(obj, resource, channels, image, w, h, is_srgb);
-  } else if (mime_type == "image/ktx") {
-    LoadKTX(obj, resource, channels, image, w, h, is_srgb);
-  } else {
-    std::string msg  = "unsupported content type: '" + mime_type + "' for file '";
-    msg             += std::string(resource->name) + "'";
-    throw mjCError(obj, "%s", msg.c_str());
-  }
+  const char* safe_name = resource->name ? resource->name : "";
+  ValidateDecodeFormat(obj, safe_name, mime_type, channels);
+  const void* buffer    = nullptr;
+  int         buffer_sz = mju_readResource(resource, &buffer);
+  if (buffer_sz < 0) { throw mjCError(obj, "could not read texture file '%s'", safe_name); }
+  DecodeBytes(obj,
+              safe_name,
+              buffer,
+              static_cast<mjtSize>(buffer_sz),
+              mime_type,
+              channels,
+              image,
+              w,
+              h,
+              is_srgb);
 }
 
 void mjCTexture::FlipIfNeeded(std::vector<std::byte>& image, unsigned int w, unsigned int h) {
@@ -7481,6 +7511,31 @@ void mjCTexture::LoadFlip(std::string             filename,
                   &mjCCacheTag::kTexture);
   }
   mju_closeResource(resource);
+}
+
+// load verbatim file bytes without decoding
+void mjCTexture::LoadRaw(std::string filename, const mjVFS* vfs) {
+  mjSpec* owning_spec = model->FindSpec(compiler);
+  if (!owning_spec) { owning_spec = &model->spec; }
+  mjResource* resource  = LoadResource(owning_spec->modelfiledir->c_str(), filename, vfs);
+  const void* buffer    = nullptr;
+  int         buffer_sz = mju_readResource(resource, &buffer);
+  if (buffer_sz < 0) {
+    std::string resource_name = resource->name ? resource->name : filename;
+    mju_closeResource(resource);
+    throw mjCError(this, "could not read texture file '%s'", resource_name.c_str());
+  }
+  if (!buffer_sz) {
+    std::string resource_name = resource->name ? resource->name : filename;
+    mju_closeResource(resource);
+    throw mjCError(this, "texture file is empty: '%s'", resource_name.c_str());
+  }
+  const auto* bytes = static_cast<const std::byte*>(buffer);
+  data_.assign(bytes, bytes + buffer_sz);
+  mju_closeResource(resource);
+  width  = 0;
+  height = 0;
+  raw_   = true;
 }
 
 // load 2D
@@ -7719,6 +7774,7 @@ void mjCTexture::Compile(const mjVFS* vfs) {
 
   // by reference: the policy of the model being compiled, unless this texture says otherwise
   byref_      = false;
+  raw_        = false;
   bool policy = model->spec.compiler.passthrough & mjPASSTHROUGH_TEXTURES;
   if ((policy && embed == mjEMBED_AUTO) || embed == mjEMBED_FALSE) {
     if (const char* reason = Ineligible(vfs)) {
@@ -7733,6 +7789,23 @@ void mjCTexture::Compile(const mjVFS* vfs) {
       byref_         = true;
       return;
     }
+  }
+
+  // raw file bytes: explicit embed="raw", or KTX under embed="auto" or deprecated embed="true"
+  // (no CPU decoder; TryCompile emits the deprecation warning off the asset thread pool)
+  const bool is_ktx = !file_.empty() && GetAssetContentType(file_, content_type_) == "image/ktx";
+  if (embed == mjEMBED_RAW || (is_ktx && (embed == mjEMBED_AUTO || embed == mjEMBED_TRUE))) {
+    if (const char* reason = Ineligible(/*vfs=*/nullptr)) {
+      if (is_ktx && (hflip || vflip)) { throw mjCError(this, "cannot flip KTX textures"); }
+      throw mjCError(this, "texture cannot be embedded raw: %s", reason);
+    }
+    if (is_ktx) { nchannel = 1; }
+    if (type != mjTEXTURE_2D && nchannel != 3) {
+      throw mjCError(this, "cube and skybox textures loaded from files must have 3 channels");
+    }
+    if (model->strippath) { file_ = mjuu_stripLocalPath(file_); }
+    LoadRaw((texturedir_ + FilePath(file_)).Str(), vfs);
+    return;
   }
 
   // buffer from user

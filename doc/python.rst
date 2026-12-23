@@ -665,7 +665,9 @@ You can also create an instance directly and call ``close()`` when done:
 
 The ``MjVfs`` object supports dictionary-like operations to manage buffers:
 
-- ``vfs["name"] = data``: Adds a buffer to the VFS. ``data`` must be of type ``bytes``.
+- ``vfs["name"] = data``: Adds a buffer to the VFS. ``data`` must be a C-contiguous buffer (such as ``bytes``,
+  ``bytearray``, ``memoryview``, or a NumPy array). Exact ``bytes`` objects are kept by reference without copying; other
+  buffers are copied.
 - ``del vfs["name"]``: Deletes a file from the VFS.
 - ``"name" in vfs``: Checks if a file exists in the VFS.
 
@@ -921,7 +923,7 @@ Building from source
     If that's not the case, then we recommend installing the prebuilt binaries
     from PyPI.
 
-1. Make sure you have CMake and a C++17 compiler installed.
+1. Make sure you have CMake, a C++17 compiler, and (on Linux) ``patchelf`` installed.
 
 2. Clone the entire ``mujoco`` repository from GitHub.
 

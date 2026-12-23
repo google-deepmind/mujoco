@@ -343,10 +343,25 @@ static void CopyError(char* error, int error_sz, const std::string& msg) {
 }
 
 
-// decode texture id into pixels, exactly the bytes compilation would store in tex_data for it
+// inferred content type of texture id (authored content_type, else from resolved path extension)
+static std::string TextureContentType(const mjModel* m, int id) {
+  const char* path = m->tex_pathadr[id] >= 0 ? m->paths + m->tex_pathadr[id] : "";
+  const char* type = m->tex_contenttypeadr[id] >= 0 ? m->paths + m->tex_contenttypeadr[id] : "";
+  return mjCBase::GetAssetContentType(path, type);
+}
+
+
+// whether texture id holds verbatim raw file bytes in tex_data
+static bool IsRawTexture(const mjModel* m, int id) {
+  return m->tex_adr[id] >= 0 && m->tex_width[id] == 0 && m->tex_height[id] == 0;
+}
+
+
+// decode texture id into pixels (or raw bytes with width=height=0 for KTX)
 int mj_loadTexture(const mjModel* m,
                    int            id,
                    mjtByte**      data,
+                   mjtSize*       nbytes,
                    int*           width,
                    int*           height,
                    int*           colorspace,
@@ -357,46 +372,63 @@ int mj_loadTexture(const mjModel* m,
     return 1;
   }
 
-  // embedded: a copy of the slice
-  if (m->tex_adr[id] >= 0) {
-    mjtSize nbytes =
-        static_cast<mjtSize>(m->tex_nchannel[id]) * m->tex_width[id] * m->tex_height[id];
-    *data = static_cast<mjtByte*>(mju_malloc(nbytes));
-    memcpy(*data, m->tex_data + m->tex_adr[id], nbytes);
+  // embedded decoded pixels: a copy of the slice
+  if (m->tex_adr[id] >= 0 && !IsRawTexture(m, id)) {
+    mjtSize sz = m->tex_datanum[id];
+    *data      = static_cast<mjtByte*>(mju_malloc(sz));
+    memcpy(*data, m->tex_data + m->tex_adr[id], sz);
+    if (nbytes) { *nbytes = sz; }
     if (width) { *width = m->tex_width[id]; }
     if (height) { *height = m->tex_height[id]; }
     if (colorspace) { *colorspace = m->tex_colorspace[id]; }
     return 0;
   }
 
-  // by reference: the path and content type are in the model, the file is read with no VFS
-  if (m->tex_pathadr[id] < 0) {
-    CopyError(error, error_sz, "texture " + std::to_string(id) + " has no path");
-    return 1;
-  }
-  const char* path = m->paths + m->tex_pathadr[id];
-  const char* type = m->tex_contenttypeadr[id] >= 0 ? m->paths + m->tex_contenttypeadr[id] : "";
-  std::string content_type = mjCBase::GetAssetContentType(path, type);
-  std::array<char, 1024> err;
-  mjResource*            resource = mju_openResource("", path, nullptr, err.data(), err.size());
-  if (!resource) {
-    CopyError(error, error_sz, err.data());
-    return 1;
-  }
-
-  // decode as the compiler does, with the authored type, channels and colorspace as inputs
+  // decode raw embedded bytes or a by-reference file
+  std::string            content_type = TextureContentType(m, id);
   std::vector<std::byte> image;
   unsigned int           w, h;
   bool                   is_srgb;
   int                    nch = m->tex_nchannel[id];
-  try {
-    mjCTexture::Decode(nullptr, resource, content_type, nch, image, w, h, is_srgb);
-  } catch (mjCError& e) {
+  if (IsRawTexture(m, id)) {
+    const char* name = m->tex_pathadr[id] >= 0 ? m->paths + m->tex_pathadr[id] : "";
+    try {
+      mjCTexture::DecodeBytes(nullptr,
+                              name,
+                              m->tex_data + m->tex_adr[id],
+                              m->tex_datanum[id],
+                              content_type,
+                              nch,
+                              image,
+                              w,
+                              h,
+                              is_srgb);
+    } catch (mjCError& e) {
+      CopyError(error, error_sz, e.message);
+      return 1;
+    }
+  } else {
+    // by reference: the path and content type are in the model, the file is read with no VFS
+    if (m->tex_pathadr[id] < 0) {
+      CopyError(error, error_sz, "texture " + std::to_string(id) + " has no path");
+      return 1;
+    }
+    const char*            path = m->paths + m->tex_pathadr[id];
+    std::array<char, 1024> err;
+    mjResource*            resource = mju_openResource("", path, nullptr, err.data(), err.size());
+    if (!resource) {
+      CopyError(error, error_sz, err.data());
+      return 1;
+    }
+    try {
+      mjCTexture::Decode(nullptr, resource, content_type, nch, image, w, h, is_srgb);
+    } catch (mjCError& e) {
+      mju_closeResource(resource);
+      CopyError(error, error_sz, e.message);
+      return 1;
+    }
     mju_closeResource(resource);
-    CopyError(error, error_sz, e.message);
-    return 1;
   }
-  mju_closeResource(resource);
 
   // cube or skybox from a single file: a square 3-channel image, repeated on the six faces
   if (m->tex_type[id] != mjTEXTURE_2D) {
@@ -412,6 +444,7 @@ int mj_loadTexture(const mjModel* m,
 
   *data = static_cast<mjtByte*>(mju_malloc(image.size()));
   memcpy(*data, image.data(), image.size());
+  if (nbytes) { *nbytes = static_cast<mjtSize>(image.size()); }
   if (width) { *width = w; }
   if (height) { *height = h; }
   if (colorspace) {
@@ -427,11 +460,11 @@ int mj_loadTexture(const mjModel* m,
 // copy of m with every by-reference asset loaded into it; NULL with error on a file that does not
 // resolve
 mjModel* mj_embedAssets(const mjModel* m, char* error, int error_sz) {
-  // the pixels of a by-reference texture, as mj_loadTexture returns them
+  // the bytes of a by-reference texture, as mj_loadTexture returns them
   struct Pixels {
-    mjtByte* data  = nullptr;
+    mjtByte* data   = nullptr;
+    mjtSize  nbytes = 0;
     int      width = 0, height = 0, colorspace = 0;
-    mjtSize  nbytes(int nchannel) const { return static_cast<mjtSize>(nchannel) * width * height; }
   };
   std::vector<Pixels> pixels(m->ntex);
   auto                free_pixels = [&pixels]() {
@@ -444,12 +477,20 @@ mjModel* mj_embedAssets(const mjModel* m, char* error, int error_sz) {
     if (m->tex_adr[i] != -1) { continue; }
     Pixels&                p = pixels[i];
     std::array<char, 1024> err;
-    if (mj_loadTexture(m, i, &p.data, &p.width, &p.height, &p.colorspace, err.data(), err.size())) {
+    if (mj_loadTexture(m,
+                       i,
+                       &p.data,
+                       &p.nbytes,
+                       &p.width,
+                       &p.height,
+                       &p.colorspace,
+                       err.data(),
+                       err.size())) {
       free_pixels();
       CopyError(error, error_sz, "texture " + std::to_string(i) + ": " + err.data());
       return nullptr;
     }
-    ntexdata += p.nbytes(m->tex_nchannel[i]);
+    ntexdata += p.nbytes;
   }
 
   // a new model, with ntexdata and nbuffer for the embedded textures
@@ -490,14 +531,16 @@ mjModel* mj_embedAssets(const mjModel* m, char* error, int error_sz) {
     const Pixels& p = pixels[i];
     mjtSize       nbytes;
     if (m->tex_adr[i] >= 0) {
-      nbytes = static_cast<mjtSize>(m->tex_nchannel[i]) * m->tex_width[i] * m->tex_height[i];
+      nbytes = m->tex_datanum[i];
       memcpy(dest->tex_data + adr, m->tex_data + m->tex_adr[i], nbytes);
     } else {
-      nbytes = p.nbytes(m->tex_nchannel[i]);
+      nbytes = p.nbytes;
       memcpy(dest->tex_data + adr, p.data, nbytes);
-      dest->tex_width[i]      = p.width;
-      dest->tex_height[i]     = p.height;
-      dest->tex_colorspace[i] = p.colorspace;
+      dest->tex_datanum[i] = nbytes;
+      dest->tex_width[i]   = p.width;
+      dest->tex_height[i]  = p.height;
+      dest->tex_colorspace[i] =
+          (p.width == 0 && p.height == 0) ? m->tex_colorspace[i] : p.colorspace;
     }
     dest->tex_adr[i]  = adr;
     adr              += nbytes;

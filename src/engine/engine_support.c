@@ -500,7 +500,7 @@ static mjtNum ccdDistance(const mjModel* m, mjData* d, mjCCDObj* obj1,
   config.nmeshdegmax = 0;
   config.max_contacts = 1;        // want contacts
   config.dist_cutoff = distmax;   // want distances
-  config.buffer = mj_stackAllocByte(d, mjc_ccdSize(0, 0, config.max_iterations), sizeof(mjtNum));
+  config.buffer = mj_stackAllocByte(d, mjc_ccdSize(0, 0, config.max_iterations), mjCCD_ALIGN);
 
   mjtNum dist = mjc_ccd(&config, &status, obj1, obj2);
   mj_freeStack(d);

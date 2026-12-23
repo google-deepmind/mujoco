@@ -815,6 +815,7 @@ cc_library(
     ],
     deps = [
         ":ccd_deps",
+        ":engine_crossplatform",
         ":engine_inline",
         ":engine_macro",
         ":engine_memory",
