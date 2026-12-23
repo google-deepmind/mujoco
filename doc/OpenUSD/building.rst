@@ -61,6 +61,12 @@ Otherwise, if you have a pre-built USD library, you must also pass the pxr_DIR f
    cmake --build build -j 64
 
 
+On Linux, CMake links a small program against OpenUSD to detect its libstdc++ string ABI. The USD plugins use that ABI.
+The C++ USD tests also link MuJoCo's test libraries, so CMake skips them when the root build uses a different ABI.
+For example, to run these tests with a legacy ABI build of OpenUSD, configure MuJoCo with
+``-DCMAKE_CXX_FLAGS=-D_GLIBCXX_USE_CXX11_ABI=0``.
+
+
 If we now run :ref:`simulate.cc <saSimulate>`, we will be able to drag and drop USD files.
 
 .. code-block:: bash
