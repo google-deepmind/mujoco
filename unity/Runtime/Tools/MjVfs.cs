@@ -66,6 +66,7 @@ public sealed class MjVfs : IDisposable {
   }
 
   public unsafe MjVfs() {
+    MjEngineTool.CheckNativeLibraryVersion();
     _unmanagedVfs = Marshal.AllocHGlobal(Marshal.SizeOf(_managedVfs));
     mj_defaultVFS(_unmanagedVfs.ToPointer());
     _managedVfs = (_mjVFS)Marshal.PtrToStructure(_unmanagedVfs, typeof(_mjVFS));
