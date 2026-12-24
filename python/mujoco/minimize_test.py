@@ -22,6 +22,58 @@ import numpy as np
 
 class MinimizeTest(absltest.TestCase):
 
+  def test_jacobian_fd_reused_residual_buffer(self) -> None:
+    for n in (1, 2):
+      with self.subTest(n=n):
+        matrix = np.array([[2.0, -1.0], [3.0, 4.0]])[:, :n]
+        workspace = np.empty((2, n))
+
+        def residual(x):
+          result = workspace[:, : x.shape[1]]
+          np.matmul(matrix, x, out=result)
+          return result
+
+        x = np.ones((n, 1))
+        jac, n_res = minimize.jacobian_fd(
+            residual, x, residual(x), np.float64(1e-6), 3
+        )
+        np.testing.assert_allclose(jac, matrix, rtol=1e-8)
+        self.assertEqual(n_res, 3 + n)
+
+  def test_least_squares_reused_residual_buffer(self) -> None:
+    for n in (1, 2):
+      for analytic in (False, True):
+        with self.subTest(n=n, analytic=analytic):
+          matrix = np.array([[2.0, -1.0], [3.0, 4.0]])[:, :n]
+          expected = np.arange(1.0, n + 1)
+          target = matrix @ expected[:, None]
+          workspace = np.empty((2, n))
+
+          def residual(x):
+            result = workspace[:, : x.shape[1]]
+            np.matmul(matrix, x, out=result)
+            result -= target
+            return result
+
+          def jacobian(x, r):
+            del x, r
+            return matrix
+
+          x, trace = minimize.least_squares(
+              np.zeros(n),
+              residual,
+              jacobian=jacobian if analytic else None,
+              verbose=minimize.Verbosity.FULLITER,
+              output=io.StringIO(),
+          )
+          np.testing.assert_allclose(x, expected, atol=1e-7)
+          for entry in trace:
+            expected_residual = matrix @ entry.candidate - target
+            np.testing.assert_allclose(entry.residual, expected_residual)
+            np.testing.assert_allclose(
+                entry.objective, 0.5 * np.sum(expected_residual**2)
+            )
+
   def test_basic(self) -> None:
     def residual(x):
       return np.stack([1 - x[0, :], 10 * (x[1, :] - x[0, :] ** 2)])

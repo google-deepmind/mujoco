@@ -274,7 +274,8 @@ def least_squares(
 
   # Get initial residual.
   t_start = time.time()
-  r = residual(x)
+  # Residual callbacks may reuse their output workspace on the next call.
+  r = residual(x).copy()
   rnew = r
   t_res += time.time() - t_start
   n_res += 1
@@ -361,7 +362,7 @@ def least_squares(
       # New candidate (D * dx is the x-space step).
       xnew = x + D * dx
       t_start = time.time()
-      rnew = residual(xnew)
+      rnew = residual(xnew).copy()
       t_res += time.time() - t_start
       n_res += 1
 
@@ -521,6 +522,8 @@ def jacobian_fd(
     np.clip(xh, bounds[0], bounds[1], out=xh)
   # Use the actual step after rounding and clipping the evaluation points.
   eps_vec = xh.diagonal()[:, None] - x
+  # Preserve the base value if the callback overwrites the same output buffer.
+  r = r.copy()
   rh = residual(xh)
   jac = (rh - r) / eps_vec.T
   return jac, n_res + n
