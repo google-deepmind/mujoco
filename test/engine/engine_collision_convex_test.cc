@@ -111,6 +111,75 @@ TEST_F(MjcConvexTest, PlaneConvexMultipleFaces) {
   EXPECT_EQ(data->ncon, 7);
 }
 
+TEST_F(MjcConvexTest, NegativeMarginCapsuleEllipsoid) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option ccd_iterations="128" ccd_tolerance="1e-10"/>
+    <worldbody>
+      <geom name="a" type="capsule" size=".007 .008"/>
+      <body>
+        <freejoint/>
+        <geom name="b" type="ellipsoid" size=".006 .007 .008" mass="1"/>
+      </body>
+    </worldbody>
+    <contact>
+      <pair geom1="a" geom2="b" margin="-.004"/>
+    </contact>
+  </mujoco>)";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+
+  // Cross the capsule axis with the near surface of the ellipsoid.
+  for (mjtNum x : {0.0062, 0.0058}) {
+    data->qpos[0] = x;
+    mj_forward(model.get(), data.get());
+    ASSERT_EQ(data->ncon, 1);
+    EXPECT_THAT(data->contact[0].dist, MjNear(x - 0.013, 3e-10, 1e-7));
+    EXPECT_EQ(data->contact[0].includemargin, model->pair_margin[0]);
+  }
+
+  // A depth of 7.2 mm is below the 8 mm activation threshold.
+  model->pair_margin[0] = -0.008;
+  mj_forward(model.get(), data.get());
+  EXPECT_EQ(data->ncon, 0);
+
+  model->pair_gap[0] = 0.001;
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_EQ(data->contact[0].efc_address, -1);
+}
+
+TEST_F(MjcConvexTest, NegativeMarginCylinderEllipsoid) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option ccd_iterations="128" ccd_tolerance="1e-10"/>
+    <worldbody>
+      <geom name="a" type="cylinder" size=".007 .008"/>
+      <body>
+        <freejoint/>
+        <geom name="b" type="ellipsoid" size=".006 .007 .008" mass="1"/>
+      </body>
+    </worldbody>
+    <contact>
+      <pair geom1="a" geom2="b" margin="-.004"/>
+    </contact>
+  </mujoco>)";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+
+  // The cylinder and ellipsoid overlap by only 2 mm.
+  data->qpos[0] = 0.011;
+  mj_forward(model.get(), data.get());
+  EXPECT_EQ(data->ncon, 0);
+
+  data->qpos[0] = 0.0058;
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_THAT(data->contact[0].dist, MjNear(-0.0072, 3e-10, 1e-7));
+}
+
 TEST_F(MjcConvexTest, CylinderBoxHorizontal) {
   static constexpr char xml[] = R"(
   <mujoco>
