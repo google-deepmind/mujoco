@@ -59,6 +59,7 @@
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/timeCode.h>
 #include <pxr/usd/usd/tokens.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/capsule.h>
 #include <pxr/usd/usdGeom/cube.h>
 #include <pxr/usd/usdGeom/cylinder.h>
@@ -126,6 +127,37 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestClassAuthored) {
   EXPECT_PRIM_VALID(stage, "/__class__/test");
 }
 
+TEST_F(MjcfSdfFileFormatPluginTest, TestCameraClippingRangeInStageUnits) {
+  static constexpr char kXml[] = R"(
+    <mujoco model="camera_test">
+      <statistic extent="2.5"/>
+      <visual>
+        <map znear="0.02" zfar="20"/>
+      </visual>
+      <worldbody>
+        <camera name="cam" pos="0 -1 0.5" fovy="90"/>
+        <geom type="sphere" size="0.1"/>
+      </worldbody>
+    </mujoco>
+  )";
+  auto stage = OpenStage(kXml);
+  auto camera = pxr::UsdGeomCamera::Get(stage, SdfPath("/camera_test/cam"));
+  ASSERT_TRUE(camera);
+
+  pxr::GfVec2f range;
+  ASSERT_TRUE(camera.GetClippingRangeAttr().Get(&range));
+  EXPECT_NEAR(range[0], 0.05f, 1e-6f);
+  EXPECT_NEAR(range[1], 50.0f, 1e-5f);
+
+  float focal_length, vertical_aperture, horizontal_aperture;
+  ASSERT_TRUE(camera.GetFocalLengthAttr().Get(&focal_length));
+  ASSERT_TRUE(camera.GetVerticalApertureAttr().Get(&vertical_aperture));
+  ASSERT_TRUE(camera.GetHorizontalApertureAttr().Get(&horizontal_aperture));
+  EXPECT_NEAR(focal_length, 5.0f, 1e-5f);
+  EXPECT_NEAR(vertical_aperture, 10.0f, 1e-5f);
+  EXPECT_NEAR(horizontal_aperture / vertical_aperture, 4.0f / 3.0f, 1e-6f);
+}
+
 TEST_F(MjcfSdfFileFormatPluginTest, TestBasicMeshSources) {
   static constexpr char kXml[] = R"(
     <mujoco model="mesh test">
@@ -151,7 +183,8 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsMaterials) {
     <mujoco model="physics materials test">
       <worldbody>
         <body name="test_body">
-          <geom name="geom_with_friction" type="sphere" size="1" friction="4 5 6"/>
+          <geom name="geom_with_friction" type="sphere" size="1"
+                friction="4 5 6" adhesion="0.05"/>
         </body>
       </worldbody>
     </mujoco>
@@ -183,6 +216,10 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestPhysicsMaterials) {
       stage,
       "/physics_materials_test/PhysicsMaterials/"
       "geom_with_friction.mjc:rollingfriction");
+  EXPECT_ATTRIBUTE_HAS_NO_AUTHORED_VALUE(
+      stage,
+      "/physics_materials_test/PhysicsMaterials/"
+      "geom_with_friction.newton:contactAdhesion");
 }
 
 TEST_F(MjcfSdfFileFormatPluginTest, TestMaterials) {
@@ -1498,7 +1535,6 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsCollisionAPI) {
           group="4"
           priority="2"
           condim="4"
-          solmix="0.5"
           solref="0.1 0.2"
           solimp="0.3 0.4 0.5 0.6 0.7"
           margin="0.8"
@@ -1513,7 +1549,6 @@ TEST_F(MjcfSdfFileFormatPluginTest, TestMjcPhysicsCollisionAPI) {
   ExpectAttributeEqual(stage, "/test/body/box.mjc:group", 4);
   ExpectAttributeEqual(stage, "/test/body/box.mjc:priority", 2);
   ExpectAttributeEqual(stage, "/test/body/box.mjc:condim", 4);
-  ExpectAttributeEqual(stage, "/test/body/box.mjc:solmix", 0.5);
   ExpectAttributeEqual(stage, "/test/body/box.mjc:solref",
                        pxr::VtArray<double>({0.1, 0.2}));
   ExpectAttributeEqual(stage, "/test/body/box.mjc:solimp",

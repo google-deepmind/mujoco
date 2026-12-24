@@ -17,8 +17,10 @@
 #include "src/engine/engine_util_solve.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -83,6 +85,154 @@ TEST_F(QCQP3Test, DegenerateAMatrix) {
   EXPECT_EQ(res[2], 0);
 }
 
+TEST_F(QCQP2Test, NonPositiveRadiusZeroed) {
+  const mjtNum nan_val = std::numeric_limits<mjtNum>::quiet_NaN();
+  for (int n : {2, 3, 5}) {
+    mjtNum Ain[25]{0}, bin[5]{1, -1, 2, -2, 3}, d[5]{1, 1, 1, 1, 1};
+    for (int i = 0; i < n; i++) {
+      Ain[i * n + i] = static_cast<mjtNum>(i + 2);
+    }
+    for (mjtNum r :
+         {static_cast<mjtNum>(0), static_cast<mjtNum>(-1), nan_val}) {
+      mjtNum res[5]{99, 99, 99, 99, 99};
+      int active = (n == 2)   ? mju_QCQP2(res, Ain, bin, d, r)
+                   : (n == 3) ? mju_QCQP3(res, Ain, bin, d, r)
+                              : mju_QCQP(res, Ain, bin, d, r, n);
+      EXPECT_EQ(active, 0);
+      for (int i = 0; i < n; i++) {
+        EXPECT_EQ(res[i], 0);
+      }
+    }
+  }
+}
+
+TEST_F(QCQP2Test, SmallRadiusRespectsCone) {
+  // With tiny r, absolute tolerance ||v||^2 - r^2 < 1e-10 would leave an
+  // unconstrained vector far outside the friction cone.
+  const mjtNum Ain[4]{1, 0, 0, 1};
+  const mjtNum bin[2]{-5e-6, 0};
+  const mjtNum d[2]{1, 1};
+  const mjtNum r = 1e-6;
+  mjtNum res[2]{0, 0};
+
+  EXPECT_EQ(mju_QCQP2(res, Ain, bin, d, r), 1);
+  EXPECT_NEAR(res[0], r, MjTol(1e-15, 1e-11));
+  EXPECT_NEAR(res[1], 0, MjTol(1e-15, 1e-11));
+}
+
+TEST_F(QCQP2Test, IllConditionedScaling) {
+  // Anisotropic d causes delta = -val/deriv < 1e-10 under naive Newton.
+  const mjtNum Ain[4]{1.0, 0.05, 0.05, 0.02};
+  const mjtNum bin[2]{-2.0, -50.0};
+  const mjtNum d[2]{1.0, 1e-4};
+  const mjtNum r = 1.0;
+  mjtNum res[2]{0, 0};
+
+  EXPECT_EQ(mju_QCQP2(res, Ain, bin, d, r), 1);
+  const mjtNum norm = mju_sqrt((res[0] / d[0]) * (res[0] / d[0]) +
+                               (res[1] / d[1]) * (res[1] / d[1]));
+  EXPECT_NEAR(norm, r, MjTol(1e-9, 1e-4));
+}
+
+using QCQPTest = MujocoTest;
+
+// Verify constrained KKT optimality: A*x + b = -la * x / d^2 with la >= 0.
+void ExpectQCQPOptimal(const mjtNum* Ain, const mjtNum* bin, const mjtNum* d,
+                       mjtNum r, int n, const mjtNum* res, int active) {
+  mjtNum v[5], g[5];
+  mjtNum norm2 = 0;
+  for (int i = 0; i < n; i++) {
+    v[i] = res[i] / d[i];
+    norm2 += v[i] * v[i];
+    mjtNum ax = 0;
+    for (int j = 0; j < n; j++) {
+      ax += Ain[i * n + j] * res[j];
+    }
+    g[i] = (ax + bin[i]) * d[i];
+  }
+  const mjtNum norm = mju_sqrt(norm2);
+  if (active == 0) {
+    EXPECT_LE(norm, r * (1 + MjTol(1e-9, 1e-4)));
+    for (int i = 0; i < n; i++) {
+      EXPECT_NEAR(g[i], 0, MjTol(1e-7, 1e-2));
+    }
+    return;
+  }
+  EXPECT_NEAR(norm, r, r * MjTol(1e-9, 1e-3));
+  const mjtNum g_dot_v = mju_dot(g, v, n);
+  const mjtNum la = -g_dot_v / norm2;
+  EXPECT_GE(la, -MjTol(1e-9, 1e-4));
+  mjtNum g_norm = mju_sqrt(mju_dot(g, g, n));
+  mjtNum err2 = 0;
+  for (int i = 0; i < n; i++) {
+    const mjtNum ri = g[i] + la * v[i];
+    err2 += ri * ri;
+  }
+  EXPECT_LE(mju_sqrt(err2), std::max<mjtNum>(1, g_norm) * MjTol(1e-8, 1e-3));
+}
+
+TEST_F(QCQPTest, Condim6TinyRollingFrictionNoStall) {
+  // Reproduces a condim=6 elliptic contact block with default rolling friction
+  // d = [1, 1, 0.005, 1e-4, 1e-4], whose 5th Cholesky pivot (~1.19e-10) sits
+  // just above mju_cholFactor's 1e-10 threshold. Under naive Newton on
+  // ||v||^2 - r^2, iter 0 produces delta ~ 6e-11 < 1e-10, stalling with la=0
+  // and returning an unflagged solution >1e5*r outside the cone.
+  const mjtNum d[5]{1.0, 1.0, 0.005, 1e-4, 1e-4};
+  const mjtNum Ain[25]{
+      0.80, 0.12,  -0.05, 0.02, -0.01, 0.12,  0.65,   0.08,  -0.01,
+      0.03, -0.05, 0.08,  2.50, 0.10,  -0.08, 0.02,   -0.01, 0.10,
+      1.20, 0.15,  -0.01, 0.03, -0.08, 0.15,  0.0365,
+  };
+  const mjtNum bin[5]{15.0, -8.0, 12.0, -5.0, 18.0};
+  const mjtNum r = 95.5;
+  mjtNum res[5]{0};
+
+  int active = mju_QCQP(res, Ain, bin, d, r, 5);
+  EXPECT_EQ(active, 1);
+  ExpectQCQPOptimal(Ain, bin, d, r, 5, res, active);
+}
+
+TEST_F(QCQPTest, UnconstrainedAndConstrainedRandom) {
+  std::mt19937_64 rng(42);
+  std::normal_distribution<double> normal(0.0, 1.0);
+  for (int trial = 0; trial < 50; trial++) {
+    for (int n : {2, 3, 5}) {
+      mjtNum G[25]{0}, Ain[25]{0}, bin[5]{0}, d[5]{0}, res[5]{0};
+      for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+          G[i * n + j] = normal(rng);
+        }
+        bin[i] = 5.0 * normal(rng);
+      }
+      for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+          mjtNum s = (i == j) ? 0.5 : 0.0;
+          for (int k = 0; k < n; k++) {
+            s += G[k * n + i] * G[k * n + j];
+          }
+          Ain[i * n + j] = s;
+        }
+      }
+      d[0] = 1.0;
+      d[1] = 1.0;
+      if (n >= 3) d[2] = 0.01;
+      if (n == 5) {
+        d[3] = 1e-3;
+        d[4] = 1e-3;
+      }
+      const mjtNum r = (trial % 2 == 0) ? 1.5 : 100.0;
+      int active = 0;
+      if (n == 2) {
+        active = mju_QCQP2(res, Ain, bin, d, r);
+      } else if (n == 3) {
+        active = mju_QCQP3(res, Ain, bin, d, r);
+      } else {
+        active = mju_QCQP(res, Ain, bin, d, r, n);
+      }
+      ExpectQCQPOptimal(Ain, bin, d, r, n, res, active);
+    }
+  }
+}
 // --------------------------- mju_boxQP ---------------------------------------
 
 using BoxQPTest = MujocoTest;
@@ -1517,6 +1667,217 @@ TEST_F(QPTest, SoftInfeasible) {
   }
 }
 
+// large multipliers (> 1e30) do not trigger false yield, infeasibility, or
+// crash
+TEST_F(QPTest, LargeMultipliers) {
+  // hard lower bound with compliance == nullptr and |dual| > 1e30 (used to
+  // SIGSEGV)
+  {
+    mjtNum H[1] = {1};
+    mjtNum g[1] = {2e30};
+    mjtNum lower[1] = {0};
+    mjtNum upper[1] = {mjMAXVAL};
+    mjtNum res[1] = {0}, dual[1] = {0};
+    int active[1] = {0};
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, lower, upper, nullptr,
+                     nullptr, nullptr, 0, nullptr, nullptr),
+              1);
+    EXPECT_NEAR(res[0], 0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[0] / 2e30, -1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(active[0], -1);
+  }
+
+  // hard upper bound with compliance == nullptr and dual > 1e30
+  {
+    mjtNum H[1] = {2e30};
+    mjtNum g[1] = {-4e30};
+    mjtNum upper[1] = {0};
+    mjtNum res[1] = {0}, dual[1] = {0};
+    int active[1] = {0};
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, nullptr, upper,
+                     nullptr, nullptr, nullptr, 0, nullptr, nullptr),
+              1);
+    EXPECT_NEAR(res[0], 0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[0] / 4e30, 1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(active[0], 1);
+  }
+
+  // hard equality with compliance == nullptr and |dual| > 1e30
+  {
+    for (mjtNum sign : {-1.0, 1.0}) {
+      mjtNum H[1] = {2e30};
+      mjtNum g[1] = {sign * static_cast<mjtNum>(4e30)};
+      mjtNum bound[1] = {0};
+      mjtNum res[1] = {0}, dual[1] = {0};
+      int active[1] = {0};
+      EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, bound, bound,
+                       nullptr, nullptr, nullptr, 0, nullptr, nullptr),
+                1);
+      EXPECT_NEAR(res[0], 0, MjTol(1e-14, 1e-6));
+      EXPECT_NEAR(dual[0] / 4e30, -sign, MjTol(1e-14, 1e-6));
+      EXPECT_EQ(active[0], sign > 0 ? -1 : 1);
+    }
+  }
+
+  // hard constraint with non-null zero compliance array (must stay rigid, not
+  // yield)
+  {
+    QP qp(1, 0);
+    qp.H = {2e30};
+    qp.g = {4e30};
+    qp.lower = {0};
+    qp.threshold = {1.0};
+    qp.compliance = {0.0};
+    EXPECT_EQ(qp.Solve(), 1);
+    EXPECT_NEAR(qp.res[0], 0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(qp.dual[0] / 4e30, -1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(qp.active[0], -1);
+  }
+
+  // dependent hard constraint replacing an active multiplier > 1e30 (qpAdd)
+  {
+    mjtNum H[1] = {2e30};
+    mjtNum g[1] = {-4e30};
+    mjtNum A[2] = {1, 1};
+    mjtNum aupper[2] = {1, 0};
+    mjtNum res[1] = {0}, dual[3] = {0};
+    int active[3] = {0, 1, 0};  // warmstart looser bound x <= 1 (dual = 2e30)
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, nullptr, nullptr, A,
+                     nullptr, aupper, 2, nullptr, nullptr),
+              1);
+    EXPECT_NEAR(res[0], 0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[1], 0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[2] / 4e30, 1, MjTol(1e-14, 1e-6));
+    EXPECT_THAT(active, ElementsAre(0, 0, 1));
+  }
+
+  // linear program (H = 0) with compliance == nullptr and |dual| > 1e30
+  {
+    mjtNum H[1] = {0};
+    mjtNum g[1] = {2e30};
+    mjtNum lower[1] = {0}, upper[1] = {1};
+    mjtNum res[1] = {0}, dual[1] = {0};
+    int active[1] = {0};
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, lower, upper, nullptr,
+                     nullptr, nullptr, 0, nullptr, nullptr),
+              1);
+    EXPECT_NEAR(res[0], 0, MjTol(1e-14, 1e-5));
+    EXPECT_NEAR(dual[0] / 2e30, -1, MjTol(1e-12, 1e-5));
+    EXPECT_EQ(active[0], -1);
+  }
+
+  // soft constraint with yielding excess > 1e30 (zero and nonzero threshold)
+  {
+    mjtNum H[1] = {2e30};
+    mjtNum g[1] = {-4e30};
+    mjtNum upper[1] = {0};
+    mjtNum compliance[1] = {0.5e-30};
+    mjtNum res[1] = {0}, dual[1] = {0};
+    int active[1] = {0};
+
+    // zero threshold: min 0.5*2e30*x^2 - 4e30*x + 0.5*2e30*x^2 => x = 1,
+    // dual = 2e30
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, nullptr, upper,
+                     nullptr, nullptr, nullptr, 0, nullptr, compliance),
+              1);
+    EXPECT_NEAR(res[0], 1, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[0] / 2e30, 1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(active[0], 2);
+
+    // positive threshold below 4e30: excess = 1.5e30 > 1e30
+    mjtNum threshold[1] = {1e30};
+    active[0] = 0;
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, nullptr, upper,
+                     nullptr, nullptr, nullptr, 0, threshold, compliance),
+              1);
+    EXPECT_NEAR(res[0], 0.75, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[0] / 2.5e30, 1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(active[0], 2);
+
+    // large threshold >= 1e30 holding rigid (g = -2e30)
+    mjtNum threshold_hi[1] = {2.5e30};
+    mjtNum g_small[1] = {-2e30};
+    active[0] = 0;
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g_small, 1, nullptr, upper,
+                     nullptr, nullptr, nullptr, 0, threshold_hi, compliance),
+              1);
+    EXPECT_NEAR(res[0], 0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[0] / 2e30, 1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(active[0], 1);
+
+    // large soft equality with excess > 1e30 (lower side)
+    mjtNum g_pos[1] = {4e30};
+    mjtNum threshold_eq[1] = {1e30};
+    active[0] = 0;
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g_pos, 1, upper, upper,
+                     nullptr, nullptr, nullptr, 0, threshold_eq, compliance),
+              1);
+    EXPECT_NEAR(res[0], -0.75, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[0] / -2.5e30, 1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(active[0], -2);
+  }
+
+  // soft dependent constraint reaching threshold > 1e30 inside qpAdd
+  {
+    QP qp(1, 2);
+    qp.H = {2e30};
+    qp.g = {-4e30};
+    qp.A = {1, 1};
+    qp.alower = qp.aupper = {0, 0};
+    qp.threshold = {0, 1.5e30, 1.5e30};
+    qp.compliance = {0, 0.5e-30, 0.5e-30};
+    EXPECT_EQ(qp.Solve(), 2);
+    EXPECT_NEAR(qp.res[0], 1.0 / 6.0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR((qp.dual[1] + qp.dual[2]) / (11.0 / 3.0 * 1e30), 1,
+                MjTol(1e-14, 1e-6));
+    EXPECT_EQ(qp.Count(2), 2);
+  }
+
+  // step ratio overflowing IEEE max inside qpAdd must not produce NaN via
+  // (+inf) * 0 on an unrelated active constraint
+  {
+#ifdef mjUSESINGLE
+    const mjtNum huge = 1e36f;
+#else
+    const mjtNum huge = 1e306;
+#endif
+    mjtNum H[4] = {huge, 0, 0, 1};
+    mjtNum g[2] = {-2 * huge, -1};
+    mjtNum upper[2] = {mjMAXVAL, 0};
+    mjtNum A[4] = {1, 0, static_cast<mjtNum>(1e-4), 0};
+    mjtNum aupper[2] = {1, 0};
+    mjtNum res[2] = {0, 0}, dual[4] = {0, 0, 0, 0};
+    int active[4] = {0, 1, 1, 0};
+    int status = mju_QP(res, dual, active, nullptr, H, g, 2, nullptr, upper, A,
+                        nullptr, aupper, 2, nullptr, nullptr);
+    EXPECT_EQ(status, -2);
+    for (int i = 0; i < 2; i++) {
+      EXPECT_TRUE(std::isfinite(res[i])) << "res[" << i << "]=" << res[i];
+    }
+    for (int i = 0; i < 4; i++) {
+      EXPECT_TRUE(std::isfinite(dual[i])) << "dual[" << i << "]=" << dual[i];
+    }
+    EXPECT_NEAR(dual[1], 1, MjTol(1e-14, 1e-6));
+  }
+
+#ifndef mjUSESINGLE
+  // far above 1e30 in double precision to verify no finite multiplier sentinel
+  {
+    mjtNum H[1] = {1e100};
+    mjtNum g[1] = {-2e100};
+    mjtNum upper[1] = {0};
+    mjtNum res[1] = {0}, dual[1] = {0};
+    int active[1] = {0};
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, nullptr, upper,
+                     nullptr, nullptr, nullptr, 0, nullptr, nullptr),
+              1);
+    EXPECT_NEAR(res[0], 0, 1e-14);
+    EXPECT_NEAR(dual[0] / 2e100, 1, 1e-14);
+    EXPECT_EQ(active[0], 1);
+  }
+#endif
+}
+
 // ------------------------- band matrices -------------------------------------
 
 using BandMatrixTest = MujocoTest;
@@ -1978,6 +2339,106 @@ TEST_F(EngineUtilSolveTest, MjuCholUpdate) {
   }
 }
 
+TEST_F(EngineUtilSolveTest, MjuCholUpdateParity) {
+  // Frozen verbatim copy of HEAD mju_cholUpdate
+  auto ref_chol_update = [](mjtNum* mat, mjtNum* x, int n, int flg_plus) {
+    int rank = n;
+    mjtNum r, c, cinv, s, Lkk, tmp;
+
+    for (int k = 0; k < n; k++) {
+      if (x[k]) {
+        Lkk = mat[k * (n + 1)];
+        tmp = Lkk * Lkk + (flg_plus ? x[k] * x[k] : -x[k] * x[k]);
+        if (!(tmp >= mjMINVAL)) {
+          tmp = mjMINVAL;
+          rank--;
+        }
+        r = mju_sqrt(tmp);
+        c = r / Lkk;
+        cinv = 1 / c;
+        s = x[k] / Lkk;
+
+        mat[k * (n + 1)] = r;
+
+        mjtNum s_signed = flg_plus ? s : -s;
+        for (int i = k + 1; i < n; i++) {
+          mjtNum m = (mat[i * n + k] + s_signed * x[i]) * cinv;
+          mat[i * n + k] = m;
+          x[i] = c * x[i] - s * m;
+        }
+      }
+    }
+    return rank;
+  };
+
+  for (int n = 1; n <= 35; n++) {
+    for (int flg_plus : {0, 1}) {
+      for (int pattern = 0; pattern < 6; pattern++) {
+        vector<mjtNum> mat(n * n);
+        for (int i = 0; i < n; i++) {
+          for (int j = 0; j < n; j++) {
+            if (j < i) {
+              bool zero_row =
+                  (pattern == 4 && i % 2 == 1) || (pattern == 5 && i == 1);
+              mat[i * n + j] =
+                  zero_row ? 0.0 : 0.2 * (mju_Halton(i * n + j + 1, 2) - 0.5);
+            } else if (j == i) {
+              mat[i * n + j] = 1.5 + mju_Halton(i + 1, 3);
+            } else {
+              // upper triangle sentinel
+              mat[i * n + j] = -77.0 - (i * n + j);
+            }
+          }
+        }
+
+        vector<mjtNum> x(n, 0.0);
+        for (int i = 0; i < n; i++) {
+          mjtNum val = mju_Halton(i + 1, 5) - 0.5;
+          if (pattern == 0) {
+            // dense
+            x[i] = val;
+          } else if (pattern == 1) {
+            // alternating zeros and non-zeros (tests xk == 0 and fill-in)
+            x[i] = (i % 2 == 0) ? val : 0.0;
+          } else if (pattern == 2) {
+            // leading and trailing zeros with sparse interior
+            x[i] = (i >= n / 4 && i < (3 * n) / 4 && (i % 3 != 1)) ? val : 0.0;
+          } else if (pattern == 3) {
+            // large magnitude to trigger rank deficiency when flg_plus == 0
+            x[i] = 4.0 * val;
+          } else if (pattern == 4) {
+            // alternating zeros with zero odd-row lower triangle (tests xk1==0)
+            x[i] = (i % 2 == 0) ? val : 0.0;
+          } else {
+            // single zero row k=1 (tests xk1==0 with all 4 unrolled lanes != 0)
+            x[i] = (i == 1) ? 0.0 : val;
+          }
+        }
+
+        vector<mjtNum> mat_ref = mat;
+        vector<mjtNum> x_ref = x;
+
+        int rank = mju_cholUpdate(mat.data(), x.data(), n, flg_plus);
+        int rank_ref =
+            ref_chol_update(mat_ref.data(), x_ref.data(), n, flg_plus);
+
+        EXPECT_EQ(rank, rank_ref)
+            << "n=" << n << " flg_plus=" << flg_plus << " pattern=" << pattern;
+        for (int i = 0; i < n * n; i++) {
+          EXPECT_EQ(mat[i], mat_ref[i])
+              << "mat mismatch at " << i << " n=" << n
+              << " flg_plus=" << flg_plus << " pattern=" << pattern;
+        }
+        for (int i = 0; i < n; i++) {
+          EXPECT_EQ(x[i], x_ref[i])
+              << "x mismatch at " << i << " n=" << n << " flg_plus=" << flg_plus
+              << " pattern=" << pattern;
+        }
+      }
+    }
+  }
+}
+
 // Test for mju_cholUpdateSparse: sparse rank-one Cholesky update L'*L +/- x*x'
 // Uses sparse reverse Cholesky factorization and sparse rank-one update.
 TEST_F(EngineUtilSolveTest, MjuCholUpdateSparse) {
@@ -2112,7 +2573,7 @@ TEST_F(EngineUtilSolveTest, CholFactorSymbolicNumeric) {
   // transpose for upper triangle (needed by cholFactorSymbolic)
   int HT_rownnz[4], HT_rowadr[4], HT_colind[16];
   mju_transposeSparse(nullptr, nullptr, n, n, HT_rownnz, HT_rowadr, HT_colind,
-                      nullptr, H_rownnz, H_rowadr, H_colind);
+                      nullptr, H_rownnz, H_rowadr, H_colind, nullptr);
 
   // count fill-in (also computes LT structure)
   int L_rownnz[4], L_rowadr[4];
@@ -2130,7 +2591,8 @@ TEST_F(EngineUtilSolveTest, CholFactorSymbolicNumeric) {
   // verify LT structure matches what we'd get from a separate transpose
   int LT_rownnz_ref[4], LT_rowadr_ref[4], LT_colind_ref[16];
   mju_transposeSparse(nullptr, nullptr, n, n, LT_rownnz_ref, LT_rowadr_ref,
-                      LT_colind_ref, nullptr, L_rownnz, L_rowadr, L_colind);
+                      LT_colind_ref, nullptr, L_rownnz, L_rowadr, L_colind,
+                      nullptr);
 
   // LT structure should match
   EXPECT_THAT(AsVector(LT_rownnz, 4),
@@ -2591,6 +3053,176 @@ TEST_F(EngineUtilSolveTest, CholFactorNumericSupernodeNonSuffix) {
   }
 }
 
+// Verify mju_cholFactorNumeric on cholInitMappedH matching/mismatching H
+// patterns, multi-batch suffix and mapped updates, and rank-deficient / NaN
+// pivots at every position within ns=1,2,3 supernodes.
+TEST_F(EngineUtilSolveTest, CholFactorNumericSupernodeAndDeficient) {
+  MjModelPtr model = LoadModelFromString("<mujoco/>");
+  MjDataPtr d = MakeData(model);
+
+  std::mt19937_64 rng(99);
+  std::normal_distribution<double> normal(0.0, 1.0);
+  const mjtNum eps = MjTol(1e-10, 5e-3);
+
+  // helper: run symbolic + numeric factorization on CSR H and compare against
+  // mju_cholFactorSparse
+  auto check_csr = [&](int n, const vector<mjtNum>& H_val,
+                       const vector<int>& H_rownnz, const vector<int>& H_rowadr,
+                       const vector<int>& H_colind, bool expect_full_rank,
+                       const std::string& ctx) {
+    vector<int> L_rownnz(n), L_rowadr(n), LT_rownnz(n), LT_rowadr(n);
+    int l_nnz = mju_cholFactorSymbolic(
+        nullptr, L_rownnz.data(), L_rowadr.data(), nullptr, LT_rownnz.data(),
+        LT_rowadr.data(), nullptr, nullptr, H_rownnz.data(), H_rowadr.data(),
+        H_colind.data(), n, d.get());
+    vector<int> L_colind(l_nnz), LT_colind(l_nnz), LT_map(l_nnz), L_super(n);
+    mju_cholFactorSymbolic(L_colind.data(), L_rownnz.data(), L_rowadr.data(),
+                           LT_colind.data(), LT_rownnz.data(), LT_rowadr.data(),
+                           LT_map.data(), L_super.data(), H_rownnz.data(),
+                           H_rowadr.data(), H_colind.data(), n, d.get());
+
+    vector<mjtNum> L_num(l_nnz), L_ref(l_nnz);
+    vector<int> scratch(n, 0x7f7f7f7f);
+    int rank_num = mju_cholFactorNumeric(
+        L_num.data(), n, mjMINVAL, L_rownnz.data(), L_rowadr.data(),
+        L_colind.data(), LT_rownnz.data(), LT_rowadr.data(), LT_colind.data(),
+        LT_map.data(), L_super.data(), H_val.data(), H_rownnz.data(),
+        H_rowadr.data(), H_colind.data(), scratch.data());
+
+    vector<int> L_ref_rownnz(n), L_ref_colind(l_nnz);
+    for (int r = 0; r < n; r++) {
+      int lower_nnz = 0;
+      for (int i = 0; i < H_rownnz[r]; i++) {
+        int c = H_colind[H_rowadr[r] + i];
+        if (c <= r) {
+          L_ref[L_rowadr[r] + lower_nnz] = H_val[H_rowadr[r] + i];
+          L_ref_colind[L_rowadr[r] + lower_nnz] = c;
+          lower_nnz++;
+        }
+      }
+      L_ref_rownnz[r] = lower_nnz;
+    }
+    int rank_ref =
+        mju_cholFactorSparse(L_ref.data(), n, mjMINVAL, L_ref_rownnz.data(),
+                             L_rowadr.data(), L_ref_colind.data(), d.get());
+
+    EXPECT_EQ(rank_num, rank_ref) << ctx;
+    if (expect_full_rank) {
+      EXPECT_EQ(rank_num, n) << ctx;
+    }
+    for (int i = 0; i < l_nnz; i++) {
+      EXPECT_NEAR(L_num[i], L_ref[i], eps) << ctx << " idx=" << i;
+    }
+  };
+
+  // helper: convert dense H to CSR and verify via check_csr
+  auto check_matrix = [&](int n, const vector<mjtNum>& H_dense) {
+    int max_nnz = n * n;
+    vector<mjtNum> H_val(max_nnz);
+    vector<int> H_rownnz(n), H_rowadr(n), H_colind(max_nnz);
+    ASSERT_EQ(
+        mju_dense2sparse(H_val.data(), H_dense.data(), n, n, H_rownnz.data(),
+                         H_rowadr.data(), H_colind.data(), max_nnz),
+        0);
+    int h_nnz = H_rowadr[n - 1] + H_rownnz[n - 1];
+    H_val.resize(h_nnz);
+    H_colind.resize(h_nnz);
+    check_csr(n, H_val, H_rownnz, H_rowadr, H_colind,
+              /*expect_full_rank=*/true, "n=" + std::to_string(n));
+  };
+
+  // 1. Multi-batch suffix and mapped updates plus fill-in in cholInitMappedH.
+  {
+    // 12-row dense trailing block + leading sparse blocks of sizes 3, 2, 1, 3,
+    // 6, 3 creating multi-batch suffix and non-contiguous mapped updates into
+    // leading ns=3 supernodes.
+    vector<int> bsize = {3, 2, 1, 3, 6, 3, 3, 12};
+    int nb = bsize.size();
+    vector<int> badr(nb + 1, 0);
+    for (int p = 0; p < nb; p++) badr[p + 1] = badr[p] + bsize[p];
+    int n = badr[nb];
+    vector<mjtNum> A(n * n, 0);
+    // connect trailing 12-row block to blocks 0, 2, 3, 4, 6 (non-contiguous
+    // gaps at blocks 1 and 5) and couple block 6 to blocks 1 and 5 so fill-in
+    // occurs in cholInitMappedH.
+    vector<int> active = {0, 2, 3, 4, 6, 7};
+    for (int r = 0; r < n; r++) A[r * n + r] = 2.0;
+    for (int p : active) {
+      for (int q : active) {
+        if (q > p) continue;
+        for (int a = badr[p]; a < badr[p + 1]; a++) {
+          for (int b = badr[q]; b < badr[q + 1]; b++) {
+            A[a * n + b] = 0.2 * normal(rng);
+          }
+        }
+      }
+    }
+    for (int a = badr[5]; a < badr[7]; a++) {
+      for (int b = badr[1]; b < badr[2]; b++) {
+        A[a * n + b] = 0.2 * normal(rng);
+      }
+    }
+    vector<mjtNum> H(n * n, 0);
+    mju_mulMatMatT(H.data(), A.data(), A.data(), n, n, n);
+    for (int i = 0; i < n; i++) H[i * n + i] += n;
+    check_matrix(n, H);
+
+    // Zero off-diagonal pairs in ns=3 blocks to exercise cholInitMappedH
+    // fallbacks: block 5 (s_start=0, ci0 != ci2), block 4 (s_start=0,
+    // ci1 != ci2), and block 6 (s_start=2 after mju_copy on s=0,1), plus
+    // missing intra-supernode (r, r-1) on the block 3 fast path.
+    H[badr[5] * n + badr[1]] = H[badr[1] * n + badr[5]] = 0;
+    H[(badr[4] + 1) * n + badr[0]] = H[badr[0] * n + badr[4] + 1] = 0;
+    H[badr[6] * n + badr[1]] = H[badr[1] * n + badr[6]] = 0;
+    H[(badr[3] + 2) * n + badr[3] + 1] = H[(badr[3] + 1) * n + badr[3] + 2] = 0;
+    check_matrix(n, H);
+  }
+
+  // 2. Rank-deficient and NaN pivots at every position s=0,1,2 of ns=1,2,3
+  //    supernodes (exercises cholFactorSupernodeGeneral fallback).
+  const mjtNum nan = std::numeric_limits<mjtNum>::quiet_NaN();
+  for (int bs : {1, 2, 3}) {
+    int n = bs * 3;
+    for (int bad_pos = 0; bad_pos < bs; bad_pos++) {
+      for (int use_nan : {0, 1}) {
+        vector<mjtNum> A(n * n, 0);
+        for (int i = 0; i < n; i++) {
+          for (int j = 0; j <= i; j++) {
+            A[i * n + j] = 0.3 * normal(rng);
+          }
+        }
+        vector<mjtNum> H(n * n, 0);
+        mju_mulMatMatT(H.data(), A.data(), A.data(), n, n, n);
+        for (int i = 0; i < n; i++) H[i * n + i] += 2 * n;
+
+        // corrupt pivot in middle supernode (rows bs .. 2*bs-1)
+        int r = 2 * bs - 1 - bad_pos;
+        H[r * n + r] = use_nan ? nan : -1.0;
+
+        // build full CSR including explicit NaN diagonal if use_nan
+        vector<mjtNum> H_val;
+        vector<int> H_rownnz(n), H_rowadr(n), H_colind;
+        for (int i = 0; i < n; i++) {
+          H_rowadr[i] = H_colind.size();
+          for (int j = 0; j < n; j++) {
+            if (H[i * n + j] != 0 || i == j) {
+              H_val.push_back(H[i * n + j]);
+              H_colind.push_back(j);
+            }
+          }
+          H_rownnz[i] = static_cast<int>(H_colind.size()) - H_rowadr[i];
+        }
+
+        std::string ctx = "bs=" + std::to_string(bs) +
+                          " bad_pos=" + std::to_string(bad_pos) +
+                          " nan=" + std::to_string(use_nan);
+        check_csr(n, H_val, H_rownnz, H_rowadr, H_colind,
+                  /*expect_full_rank=*/false, ctx);
+      }
+    }
+  }
+}
+
 // ----------------------------- dense LU --------------------------------------
 
 // mju_cholFactorSymbolicBlocked on a block pattern computes the same L arrays,
@@ -2606,7 +3238,6 @@ TEST_F(EngineUtilSolveTest, CholFactorSymbolicBlocked) {
 
       // a random symmetric block pattern, columns ascending, diagonal listed
       // on odd trials only
-      vector<vector<int>> rows(nb);
       vector<vector<bool>> adj(nb, vector<bool>(nb, false));
       for (int p = 0; p < nb; p++) {
         for (int q = p + 1; q < nb; q++) {
@@ -2965,6 +3596,11 @@ TEST_F(Eig3Test, ConvergesAtAnyScale) {
     Eig3Residual(&recon, &orth, mat, eigval, eigvec);
     EXPECT_LE(recon, MjTol(1e-13, 3e-5)) << "scale " << scale;
     EXPECT_LE(orth, MjTol(5e-14, 5e-6)) << "scale " << scale;
+
+    // eigvec is the rotation matrix of quat
+    mjtNum quat_mat[9];
+    mju_quat2Mat(quat_mat, quat);
+    EXPECT_THAT(quat_mat, Pointwise(MjNear(0, 0), eigvec)) << "scale " << scale;
   }
 }
 
@@ -3033,6 +3669,408 @@ TEST_F(Eig3Test, Tolerance) {
   mjtNum recon, orth;
   Eig3Residual(&recon, &orth, mat, eigval, eigvec);
   EXPECT_LE(orth, MjTol(5e-14, 5e-6));
+}
+
+// Verify mju_cholFactorSymbolic matches a scalar reference bit-for-bit
+// (including exact LT_colind traversal order and L_super) on mixed supernodes,
+// partial lower-triangle coupling, empty rows, and n = 0/1.
+TEST_F(EngineUtilSolveTest, CholFactorSymbolicExactMatchesScalar) {
+  MjModelPtr model = LoadModelFromString("<mujoco/>");
+  MjDataPtr d = MakeData(model);
+
+  auto scalar_ref = [](int n, const vector<int>& rownnz,
+                       const vector<int>& rowadr, const vector<int>& colind,
+                       vector<int>& L_rownnz, vector<int>& L_rowadr,
+                       vector<int>& L_colind, vector<int>& LT_rownnz,
+                       vector<int>& LT_rowadr, vector<int>& LT_colind,
+                       vector<int>& LT_map, vector<int>& L_super) {
+    if (n <= 0) return 0;
+    vector<int> parent(n), flag(n);
+    L_rownnz.assign(n, 0);
+    LT_rownnz.assign(n, 0);
+    auto ustart = [&](int r) {
+      int s = rowadr[r], e = s + rownnz[r];
+      while (s < e && colind[s] <= r) s++;
+      return s;
+    };
+    for (int r = n - 1; r >= 0; r--) {
+      parent[r] = -1;
+      flag[r] = r;
+      L_rownnz[r] = 1;
+      int lt_nnz = 1;
+      int end = rowadr[r] + rownnz[r];
+      for (int c = ustart(r); c < end; c++) {
+        int i = colind[c];
+        while (flag[i] != r) {
+          L_rownnz[i]++;
+          lt_nnz++;
+          flag[i] = r;
+          int p = parent[i];
+          if (p == -1) {
+            parent[i] = r;
+            break;
+          }
+          i = p;
+        }
+      }
+      LT_rownnz[r] = lt_nnz;
+    }
+    L_rowadr.resize(n);
+    LT_rowadr.resize(n);
+    L_rowadr[0] = LT_rowadr[0] = 0;
+    int nnz = L_rownnz[0];
+    for (int r = 1; r < n; r++) {
+      L_rowadr[r] = L_rowadr[r - 1] + L_rownnz[r - 1];
+      LT_rowadr[r] = LT_rowadr[r - 1] + LT_rownnz[r - 1];
+      nnz += L_rownnz[r];
+    }
+    L_colind.assign(nnz, -1);
+    LT_colind.assign(nnz, -1);
+    LT_map.assign(nnz, -1);
+    L_super.assign(n, 0);
+    vector<int> cursor(n);
+    for (int r = n - 1; r >= 0; r--) {
+      parent[r] = -1;
+      flag[r] = r;
+      int diag_idx = L_rowadr[r] + L_rownnz[r] - 1;
+      cursor[r] = diag_idx - 1;
+      L_colind[diag_idx] = r;
+      int lt_write = LT_rowadr[r];
+      LT_colind[lt_write] = r;
+      LT_map[lt_write] = diag_idx;
+      lt_write++;
+      int end = rowadr[r] + rownnz[r];
+      int overlap = 0;
+      for (int c = ustart(r); c < end; c++) {
+        int i = colind[c];
+        while (flag[i] != r) {
+          overlap += (flag[i] == r + 1);
+          int L_idx = cursor[i]--;
+          L_colind[L_idx] = r;
+          LT_colind[lt_write] = i;
+          LT_map[lt_write] = L_idx;
+          lt_write++;
+          flag[i] = r;
+          int p = parent[i];
+          if (p == -1) {
+            parent[i] = r;
+            break;
+          }
+          i = p;
+        }
+      }
+      if (r < n - 1) {
+        L_super[r + 1] =
+            (parent[r + 1] == r && L_rownnz[r] == L_rownnz[r + 1] - 1 &&
+             LT_rownnz[r] == LT_rownnz[r + 1] + 1 &&
+             overlap == LT_rownnz[r + 1]);
+      }
+    }
+    L_super[0] = 0;
+    for (int r = n - 1; r >= 0; r--) {
+      int merge = L_super[r];
+      L_super[r] = 1 + merge + (merge && r > 0 && L_super[r - 1]);
+    }
+    return nnz;
+  };
+
+  // n = 0 edge case
+  EXPECT_EQ(mju_cholFactorSymbolic(nullptr, nullptr, nullptr, nullptr, nullptr,
+                                   nullptr, nullptr, nullptr, nullptr, nullptr,
+                                   nullptr, 0, d.get()),
+            0);
+
+  std::mt19937 rng(42);
+  auto check_graph = [&](int n, const vector<vector<int>>& adj, bool upper_only,
+                         mjData* data_ptr) {
+    vector<int> rownnz(n), rowadr(n), colind;
+    for (int r = 0; r < n; r++) {
+      rowadr[r] = colind.size();
+      for (int c : adj[r]) {
+        if (!upper_only || c >= r) {
+          colind.push_back(c);
+        }
+      }
+      rownnz[r] = static_cast<int>(colind.size()) - rowadr[r];
+    }
+
+    vector<int> r_L_nnz, r_L_adr, r_L_col, r_LT_nnz, r_LT_adr, r_LT_col,
+        r_LT_map, r_L_sup;
+    int ref_nnz =
+        scalar_ref(n, rownnz, rowadr, colind, r_L_nnz, r_L_adr, r_L_col,
+                   r_LT_nnz, r_LT_adr, r_LT_col, r_LT_map, r_L_sup);
+
+    vector<int> L_nnz(n), L_adr(n), LT_nnz(n), LT_adr(n);
+    int nnz = mju_cholFactorSymbolic(nullptr, L_nnz.data(), L_adr.data(),
+                                     nullptr, LT_nnz.data(), LT_adr.data(),
+                                     nullptr, nullptr, rownnz.data(),
+                                     rowadr.data(), colind.data(), n, data_ptr);
+    ASSERT_EQ(nnz, ref_nnz);
+    EXPECT_EQ(L_nnz, r_L_nnz);
+    EXPECT_EQ(L_adr, r_L_adr);
+    EXPECT_EQ(LT_nnz, r_LT_nnz);
+    EXPECT_EQ(LT_adr, r_LT_adr);
+
+    vector<int> L_col(nnz), LT_col(nnz), LT_map(nnz), L_sup(n);
+    mju_cholFactorSymbolic(L_col.data(), L_nnz.data(), L_adr.data(),
+                           LT_col.data(), LT_nnz.data(), LT_adr.data(),
+                           LT_map.data(), L_sup.data(), rownnz.data(),
+                           rowadr.data(), colind.data(), n, data_ptr);
+    EXPECT_EQ(L_col, r_L_col);
+    EXPECT_EQ(LT_col, r_LT_col);
+    EXPECT_EQ(LT_map, r_LT_map);
+    EXPECT_EQ(L_sup, r_L_sup);
+  };
+
+  // n = 1
+  check_graph(1, {{0}}, /*upper_only=*/true, d.get());
+  check_graph(1, {{}}, /*upper_only=*/true, nullptr);
+
+  // mixed supernode blocks (1, 2, 3, 6) with partial lower-triangle coupling
+  for (int trial = 0; trial < 40; trial++) {
+    vector<int> bsizes;
+    int n = 0;
+    while (n < 36) {
+      int choices[] = {1, 2, 3, 6};
+      int bs = choices[rng() % 4];
+      bsizes.push_back(bs);
+      n += bs;
+    }
+    int nb = bsizes.size();
+    vector<int> badr(nb + 1, 0);
+    for (int b = 0; b < nb; b++) badr[b + 1] = badr[b] + bsizes[b];
+
+    vector<vector<bool>> mat(n, vector<bool>(n, false));
+    for (int b = 0; b < nb; b++) {
+      // block diagonal clique (occasionally omit diagonal to test empty rows)
+      if (trial % 7 != 0 || b != nb - 1) {
+        for (int i = badr[b]; i < badr[b + 1]; i++) {
+          for (int j = badr[b]; j < badr[b + 1]; j++) {
+            mat[i][j] = true;
+          }
+        }
+      }
+      // block-level couplings
+      for (int b2 = b + 1; b2 < nb; b2++) {
+        if (rng() % 4 == 0) {
+          for (int i = badr[b]; i < badr[b + 1]; i++) {
+            for (int j = badr[b2]; j < badr[b2 + 1]; j++) {
+              mat[i][j] = mat[j][i] = true;
+            }
+          }
+        }
+      }
+    }
+    // add sparse single-DOF partial couplings so rows sharing an upper pattern
+    // can differ in lower triangle (exercises partial target-block hits)
+    for (int k = 0; k < 6; k++) {
+      int u = rng() % n, v = rng() % n;
+      if (u != v) mat[u][v] = mat[v][u] = true;
+    }
+    vector<vector<int>> adj(n);
+    for (int r = 0; r < n; r++) {
+      for (int c = 0; c < n; c++) {
+        if (mat[r][c]) adj[r].push_back(c);
+      }
+    }
+    check_graph(n, adj, /*upper_only=*/(trial % 2 == 0),
+                (trial % 5 == 0) ? nullptr : d.get());
+  }
+}
+
+// --------------------------- mju_cholFactor ----------------------------------
+
+using DenseCholFactorTest = MujocoTest;
+
+// verify mju_cholFactor matches the scalar reference bit-for-bit across sizes,
+// rank deficiency, NaN diagonals, and strict upper-triangle NaN poisoning
+TEST_F(DenseCholFactorTest, BitExactParityAndUpperPoisoned) {
+  auto ref_chol_factor = [](mjtNum* mat, int n, mjtNum mindiag) {
+    int rank = n;
+    for (int j = 0; j < n; j++) {
+      mjtNum tmp = mat[j * (n + 1)];
+      if (j) {
+        tmp -= mju_dot(mat + j * n, mat + j * n, j);
+      }
+      int deficient = !(tmp >= mindiag);
+      if (deficient) {
+        tmp = mindiag;
+        rank--;
+      }
+      mat[j * (n + 1)] = mju_sqrt(tmp);
+      if (deficient) {
+        for (int i = j + 1; i < n; i++) {
+          mat[i * n + j] = 0;
+        }
+      } else {
+        tmp = 1 / mat[j * (n + 1)];
+        for (int i = j + 1; i < n; i++) {
+          mat[i * n + j] =
+              (mat[i * n + j] - mju_dot(mat + i * n, mat + j * n, j)) * tmp;
+        }
+      }
+    }
+    return rank;
+  };
+
+  EXPECT_EQ(mju_cholFactor(nullptr, 0, mjMINVAL), 0);
+
+  std::mt19937_64 rng(77);
+  std::normal_distribution<double> dist(0, 1);
+  const mjtNum nan = std::numeric_limits<mjtNum>::quiet_NaN();
+
+  for (int n : {1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12,
+                13, 15, 16, 17, 18, 27, 30, 31, 32, 33, 49, 50}) {
+    for (int mode = 0; mode < 4; mode++) {
+      vector<mjtNum> sqrtH(n * n);
+      vector<mjtNum> A(n * n);
+      for (int i = 0; i < n * n; i++) {
+        sqrtH[i] = dist(rng);
+      }
+      mju_mulMatTMat(A.data(), sqrtH.data(), sqrtH.data(), n, n, n);
+      for (int i = 0; i < n; i++) {
+        A[i * n + i] += n;
+      }
+
+      if (mode == 1) {
+        // rank-deficient rows at multiple panel positions
+        for (int r : {0, 1, 2, 3, 4, 5, n - 1}) {
+          if (r < n) {
+            A[r * n + r] = -1;
+          }
+        }
+      } else if (mode == 2) {
+        // deficient columns and NaN diagonals on both even (diag0) and odd
+        // (diag1) panel slots
+        if (n > 2) A[1 * n + 1] = -0.5;
+        if (n > 6) A[6 * n + 6] = nan;
+        if (n > 11) A[11 * n + 11] = -0.5;
+        if (n > 15) A[15 * n + 15] = nan;
+      } else if (mode == 3) {
+        // signed zeros in lower triangle, including rows with -0.0 in column 1
+        // paired with both -0.0 and +0.0 in column 0 so j == 0 hits
+        // ri[1] == -0.0 with l0 * L10 == -0.0 regardless of L10's sign
+        for (int i = 0; i < n; i++) {
+          for (int j = 0; j < i; j++) {
+            if ((i + j) % 3 == 0) A[i * n + j] = -0.0;
+          }
+          if (i >= 2 && i % 4 == 0) {
+            A[i * n + 0] = -0.0;
+            A[i * n + 1] = -0.0;
+          } else if (i >= 2 && i % 4 == 1) {
+            A[i * n + 0] = 0.0;
+            A[i * n + 1] = -0.0;
+          }
+        }
+      }
+
+      // poison strict upper triangle with NaN (must not be read or overwritten)
+      for (int i = 0; i < n; i++) {
+        for (int j = i + 1; j < n; j++) {
+          A[i * n + j] = nan;
+        }
+      }
+
+      vector<mjtNum> L = A;
+      vector<mjtNum> L_ref = A;
+      int rank = mju_cholFactor(L.data(), n, mjMINVAL);
+      int rank_ref = ref_chol_factor(L_ref.data(), n, mjMINVAL);
+      EXPECT_EQ(rank, rank_ref) << "n=" << n << " mode=" << mode;
+      for (int i = 0; i < n; i++) {
+        for (int j = 0; j <= i; j++) {
+          int idx = i * n + j;
+          EXPECT_EQ(std::memcmp(&L[idx], &L_ref[idx], sizeof(mjtNum)), 0)
+              << "n=" << n << " mode=" << mode << " (" << i << "," << j
+              << ") got=" << L[idx] << " ref=" << L_ref[idx];
+        }
+        for (int j = i + 1; j < n; j++) {
+          EXPECT_TRUE(std::isnan(L[i * n + j]))
+              << "upper triangle clobbered at n=" << n << " (" << i << "," << j
+              << ")";
+        }
+      }
+    }
+  }
+}
+
+// --------------------------- mju_cholSolve -----------------------------------
+
+using DenseCholSolveTest = MujocoTest;
+
+// verify mju_cholSolve across all n % 4 remainders, in-place aliasing, zero
+// blocks, and strict upper-triangle NaN poisoning
+TEST_F(DenseCholSolveTest, SizesInPlaceAndUpperPoisoned) {
+  std::mt19937_64 rng(123);
+  std::normal_distribution<double> dist(0, 1);
+  const mjtNum nan = std::numeric_limits<mjtNum>::quiet_NaN();
+  const mjtNum eps = MjTol(1e-12, 1e-4);
+
+  // n = 0 must be a safe no-op
+  mju_cholSolve(nullptr, nullptr, nullptr, 0);
+
+  for (int n : {1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 15, 16, 27, 30, 50}) {
+    vector<mjtNum> sqrtH(n * n);
+    vector<mjtNum> A(n * n);
+    vector<mjtNum> L(n * n);
+    vector<mjtNum> b(n);
+    vector<mjtNum> x(n);
+    vector<mjtNum> Ax(n);
+
+    for (int i = 0; i < n * n; i++) sqrtH[i] = dist(rng);
+    mju_mulMatTMat(A.data(), sqrtH.data(), sqrtH.data(), n, n, n);
+    for (int i = 0; i < n; i++) A[i * n + i] += n;
+
+    mju_copy(L.data(), A.data(), n * n);
+    ASSERT_EQ(mju_cholFactor(L.data(), n, 0), n);
+
+    // poison strict upper triangle of L with NaN
+    for (int i = 0; i < n; i++) {
+      for (int j = i + 1; j < n; j++) {
+        L[i * n + j] = nan;
+      }
+    }
+
+    // dense RHS, out-of-place
+    for (int i = 0; i < n; i++) b[i] = dist(rng);
+    mju_cholSolve(x.data(), L.data(), b.data(), n);
+    mju_mulMatVec(Ax.data(), A.data(), x.data(), n, n);
+    EXPECT_THAT(AsVector(Ax.data(), n),
+                Pointwise(MjNear(eps, eps), AsVector(b.data(), n)))
+        << "out-of-place n=" << n;
+
+    // in-place (res == vec) must match out-of-place bit-for-bit
+    vector<mjtNum> x_inplace = b;
+    mju_cholSolve(x_inplace.data(), L.data(), x_inplace.data(), n);
+    EXPECT_EQ(x_inplace, x) << "in-place n=" << n;
+
+    // block-diagonal A (rows 0..3 decoupled from the rest) with zero trailing
+    // RHS: the trailing solution is zero, so the backward pass skips those
+    // blocks while still solving the leading one
+    if (n > 4) {
+      for (int i = 0; i < 4; i++) {
+        for (int j = 4; j < n; j++) {
+          A[i * n + j] = A[j * n + i] = 0;
+        }
+      }
+      mju_copy(L.data(), A.data(), n * n);
+      ASSERT_EQ(mju_cholFactor(L.data(), n, 0), n);
+      for (int i = 0; i < n; i++) {
+        for (int j = i + 1; j < n; j++) {
+          L[i * n + j] = nan;
+        }
+      }
+      std::fill(b.begin(), b.end(), 0);
+      for (int i = 0; i < 4; i++) b[i] = dist(rng);
+      mju_cholSolve(x.data(), L.data(), b.data(), n);
+      mju_mulMatVec(Ax.data(), A.data(), x.data(), n, n);
+      EXPECT_THAT(AsVector(Ax.data(), n),
+                  Pointwise(MjNear(eps, eps), AsVector(b.data(), n)))
+          << "block-diagonal n=" << n;
+      for (int i = 4; i < n; i++) {
+        EXPECT_EQ(x[i], 0) << "block-diagonal n=" << n << " i=" << i;
+      }
+    }
+  }
 }
 
 }  // namespace

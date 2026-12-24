@@ -79,7 +79,49 @@ bar, model hierarchy
 and property inspector, visualization options panel, simulation profiler, timeline scrubber, status bar, and an
 integrated Studio Console that captures MuJoCo log messages, Python ``logging`` records, ``warnings.warn`` calls, and
 uncaught thread exceptions. Click the status bar counts to toggle the Console, or right-click inside it to clear, copy,
-or configure engine logging.
+or configure engine logging. ``studio_app.App`` also registers as ``viewer.gui_host`` to host plugins that use
+:ref:`app-hosted GUIs <StudioHostedGui>`: it places ``TALL``, ``SQUARE``, or unspecified panels on the right pane and
+``WIDE`` panels on the bottom console pane (bringing newly docked panels to the front on first sight), exposes toggles
+(with description tooltips) in a **Plugins** menu, accepts startup visibility and dock overrides (including
+``dock='floating'``) through ``studio_app.Config``, and shares the same ``.ini`` persistence layer as the C++ Studio
+application (saving window/dock layout, theme, thread count, hosted panel open state, and collapsing-header state). By
+default settings live in ``~/.mujoco_studio.ini``; pass ``ini_path=''`` to disable user-file persistence, or ship a checked-in
+layout saved with **View → Save Config** via ``studio_app.Config(default_ini_path=...)`` (optionally paired with an
+app-specific ``ini_path`` or ``--ini_path`` / ``--default_ini_path`` on the CLI): it loads whenever ``ini_path`` is
+empty, missing, or cleared by **View → Reset Config**, and is never overwritten.
+
+.. _StudioPromptComposer:
+
+PromptComposerPlugin
+--------------------
+
+``PromptComposerPlugin`` (`prompt_composer_plugin.py
+<https://github.com/google-deepmind/mujoco/blob/main/python/mujoco/studio/prompt_composer_plugin.py>`__) is an opt-in
+viewer plugin for capturing and annotating screenshots for debugging. Press ``F8`` to capture the 3D scene with the UI
+hidden, or ``Shift+F8`` to capture the full window including the UI; both shortcuts work even when the panel is closed
+or the annotation editor is open.
+
+Inside the editor, you can crop frames, write sequence or per-frame notes, and mark pixels with numbered pins or
+freehand paths. Note numbers are unique across the whole sequence and stay fixed when earlier notes or frames are
+deleted, restarting only when all frames are cleared, so notes can safely refer to each other by number. Clicking
+**Copy Prompt** saves PNGs on the viewer's machine in a background thread—the original image for every frame, plus an
+annotated copy for frames with visible markers—and copies the file paths, pixel coordinates, colors, and notes to the
+clipboard. By default, files are saved under a private (``0700``) temporary directory; pass ``output_dir`` to
+``PromptComposerPlugin(output_dir=...)`` to write elsewhere (individual PNGs are still written with mode ``0600`` on
+POSIX).
+
+Pass an instance in ``plugins=[...]`` from Python, or load the file from the command line:
+
+.. code-block:: shell
+
+   python -m mujoco.studio.viewer \
+       --model=model/humanoid/humanoid.xml \
+       --plugins=python/mujoco/studio/prompt_composer_plugin.py
+
+The plugin's UI-free logic lives in ``mujoco.studio.prompt_composer`` (`prompt_composer.py
+<https://github.com/google-deepmind/mujoco/blob/main/python/mujoco/studio/prompt_composer.py>`__), which depends only on
+the Python standard library and NumPy. It provides the annotation data types, crop and marker geometry, rasterizer, PNG
+encoder, atomic file export helpers, and prompt formatter for reuse outside Dear ImGui.
 
 .. _StudioSceneOverlays:
 
@@ -139,6 +181,74 @@ complete time-delayed ghost-body sample.
    ``viewer.extra_geoms`` provides transient per-frame decorative overlays via :ref:`mjvGeom`; persistent scene objects
    are managed directly through :ref:`mujoco.mjrf <FilamentRendering>`.
 
+.. _StudioScreenshots:
+
+Screenshot Capture
+------------------
+
+Viewer plugins can capture rendered frames by calling ``self.viewer.request_screenshot(include_ui=False)`` on the viewer
+thread. It returns a positive viewer-local request ID, or a ``plugin.ScreenshotErrorCode`` enum value explaining why the
+request was refused: ``UNSUPPORTED``, ``CLOSED``, ``NO_CONTROLLER``, ``CONTROLLER_CHANGED`` (control changed during the
+current frame), or ``QUEUE_FULL`` (``plugin.MAX_PENDING_SCREENSHOTS``, 16, already pending or awaiting delivery).
+Accepted requests run in order, one per frame, and capture the next frame the renderer produces rather than the frame
+already on screen; pause the simulation first to capture an exact moment. ``viewer.extra_geoms`` are part of the 3D
+scene, so they appear in both ``include_ui=False`` and ``include_ui=True`` captures.
+
+Every accepted request completes once with a ``plugin.ScreenshotEvent`` carrying either a ``plugin.Screenshot`` or a
+non-empty ``error`` string, unless the viewer exits first (plugins that wait on pending captures should also handle
+``ExitEvent``). Filter by ``request_id`` and return ``None`` so your plugin ignores and does not consume captures
+requested by sibling plugins:
+
+.. code-block:: python
+
+   from mujoco.studio import messages, plugin
+
+
+   class SnapshotPlugin(plugin.ViewerPlugin):
+
+     def __init__(self) -> None:
+       self._pending: set[int] = set()
+
+     def capture(self, *, include_ui: bool = False) -> None:
+       result = self.viewer.request_screenshot(include_ui=include_ui)
+       if isinstance(result, plugin.ScreenshotErrorCode):
+         print(f'Capture refused: {result}')
+         return
+       self._pending.add(result)
+
+     @messages.handler
+     def on_screenshot(self, event: plugin.ScreenshotEvent) -> None:
+       if event.request_id not in self._pending:
+         return
+       self._pending.remove(event.request_id)
+       if event.screenshot is None:
+         print(f'Capture failed: {event.error}')
+         return
+       # Read-only (H, W, 3) uint8 RGB array, ordered top to bottom.
+       pixels = event.screenshot.pixels
+       print(f'Captured {pixels.shape[1]}x{pixels.shape[0]} at t={event.screenshot.sim_time:.3f}s')
+
+Both viewers deliver an error event if the captured frame's simulation time is not finite. ``NativeViewer`` also reports
+an error when the window has zero width or height. In :ref:`WebViewer <StudioWebViewer>`, captures are scaled down so
+the longest edge is at most 1920 px, the bottom role bar is excluded when ``include_ui=False``, and requests fail after
+``plugin.WEB_SCREENSHOT_TIMEOUT_SEC`` (10 seconds). ``WebViewer`` also skips ``UpdateEvent`` while no browser holds
+control, so plugins queuing requests from a background thread onto ``UpdateEvent`` should apply a dispatch timeout; all
+ready ``ScreenshotEvent`` completions (including disconnects, timeouts, and any successful capture unblocked behind a
+timed-out request) still drain on idle ticks. Call ``request_screenshot`` during an active frame (such as
+``UpdateEvent`` or ``BuildGuiEvent``); ``WebViewer`` returns ``NO_CONTROLLER`` outside an active frame so idle-tick
+handlers cannot accidentally capture from a newly connected controller.
+
+.. note::
+   **Screenshots vs. Filament render requests:** ``request_screenshot`` and :ref:`mujoco.mjrf <FilamentRendering>`
+   render requests (``mjrf.RenderRequest`` / ``mjrf.ReadRequest``) solve different problems. A screenshot captures what
+   the live viewer is already displaying—its active camera, visualization options, overlays, and optionally the
+   composited Dear ImGui UI—at the viewer's own size (capped at 1920 px on the web), and works the same in both viewers
+   even though the web viewer renders in the browser with no local Filament context in Python. A Filament render request
+   is a low-level, in-process draw command where the caller owns the context and specifies the scene, camera, viewport,
+   exact output target, draw mode, render options, and pixel buffer. Use ``request_screenshot`` for interactive capture
+   of a running viewer, and ``mujoco.mjrf`` for headless or batch rendering, robot-camera observations, custom cameras,
+   or exact offscreen resolutions and formats.
+
 .. _StudioUiPlugins:
 
 Custom UI Panels
@@ -146,6 +256,114 @@ Custom UI Panels
 
 Custom viewer plugins build user interfaces by handling ``BuildGuiEvent`` and calling MuJoCo's Python bindings for `Dear
 ImGui <https://github.com/ocornut/imgui>`__.
+
+.. _StudioHostedGui:
+
+App-Hosted GUI
+^^^^^^^^^^^^^^
+
+Plugins that want to work across different application layouts—such as ``studio_app.App``'s dockspace, a custom tabbed
+sidebar, or a standalone viewer—can submit their widgets via ``self.submit_hosted_gui(name, build_gui)`` inside
+``BuildGuiEvent`` instead of calling ``imgui.Begin`` and ``imgui.End`` directly:
+
+.. code-block:: python
+
+   from mujoco.studio.dear_imgui import dear_imgui as imgui
+   from mujoco.studio import messages, plugin
+
+
+   class TimerPanel(plugin.ViewerPlugin):
+
+     @messages.handler
+     def on_build_gui(self, _: messages.BuildGuiEvent) -> None:
+       self.submit_hosted_gui('Sim Timer', self.build_timer_gui)
+
+     def build_timer_gui(self) -> None:
+       imgui.TextUnformatted(f't = {self.viewer.data.time:.2f} s')
+
+Each frame, the viewer collects every plugin's ``submit_hosted_gui`` submissions during ``BuildGuiEvent`` and then
+dispatches ``HostGuiEvent(guis=...)`` with the exact current-frame list. Hosts inspect unclaimed entries via
+``event.is_claimed(...)`` or ``event.unclaimed``, claim entries via ``event.claim(...)`` or ``event.claim_all()``, open
+whatever Dear ImGui container they choose (docked window, tile, tab, collapsing header, child pane, modal, or menu),
+call ``event.build(gui)`` (or ``self.viewer.build_hosted_gui(gui)``) when visible, and close the container. Any entry
+left unclaimed after ``HostGuiEvent`` falls back to a plain floating window.
+
+``submit_hosted_gui`` accepts optional metadata and initial state:
+
+- ``default_open=False`` starts the panel hidden.
+- ``Title###Id`` updates the visible title across frames while keeping a stable Dear ImGui ID (and saved ``.ini``
+  dock/window state).
+- ``description`` supplies a short summary that hosts can display in tooltips, menus, or headers.
+- ``shape_hint`` supplies an advisory ``plugin.GuiShapeHint`` (``TALL``, ``WIDE``, or ``SQUARE``; ``None`` by default)
+  so hosts can pick an appropriate initial pane or layout proportion while still letting explicit configuration or user
+  ``.ini`` layouts take precedence.
+
+On first submission, the viewer creates a ``plugin.HostedGui`` entry and removes it from ``viewer.hosted_guis`` on any
+frame where no plugin submits it while retaining its ``open`` state if submitted again later; ``name``,
+``description``, and ``shape_hint`` refresh on every submission. ``submit_hosted_gui`` returns that live entry, so a
+plugin can set ``open`` itself, for example to reopen a panel when a new body is selected. Plugins that prefer direct
+control can call ``imgui.Begin`` / ``imgui.End`` directly in ``BuildGuiEvent``.
+
+**Writing a designated host plugin**
+
+Only one top-level application plugin should own global viewer chrome (theme, dockspace, toolbar, main menu bar) and
+catch-all GUI hosting. Follow this three-handler pattern:
+
+1. In ``ViewerInitEvent`` at ``Priority.CRITICAL``, set ``self.viewer.gui_host = self``. If another plugin has already
+   registered as ``gui_host``, the viewer raises a ``RuntimeError`` naming both plugins so conflicting applications
+   fail fast instead of drawing colliding menu bars and dockspaces.
+2. In ``BuildGuiEvent`` at ``Priority.CRITICAL``, set up the theme, dockspace, and top-level chrome so they exist
+   before normal-priority plugins run.
+3. In ``HostGuiEvent`` at ``Priority.LOWEST``, claim everything left unclaimed via ``event.claim_all()``, draw those
+   panels into your layout, and append host-managed menus (such as a **Plugins** menu for the entries you host).
+
+**Cooperating plugin suites**
+
+A cooperating plugin suite—where one plugin groups and arranges the panels of its sibling plugins—should **not** set
+``viewer.gui_host``. Instead, handle ``HostGuiEvent`` at default ``Priority.USER`` (which runs before the designated
+host's ``Priority.LOWEST``) and claim only the sibling entries you manage.
+
+If you want the cooperating suite's combined window to still be docked and managed by the active designated host (such
+as ``studio_app.App``), submit one parent hosted GUI during ``BuildGuiEvent``, claim the sibling GUIs in
+``HostGuiEvent`` at ``Priority.USER``, and call ``self.viewer.build_hosted_gui(child)`` from inside the parent's
+callback:
+
+.. code-block:: python
+
+   class SuiteHost(plugin.ViewerPlugin):
+     _child_ids = frozenset({'SensorPlot', 'JointControl'})
+
+     def __init__(self) -> None:
+       self._children: list[plugin.HostedGui] = []
+
+     @messages.handler
+     def on_build_gui(self, _: messages.BuildGuiEvent) -> None:
+       self.submit_hosted_gui('Robot Suite', self.build_suite_gui)
+
+     @messages.handler
+     def on_host_gui(self, event: messages.HostGuiEvent) -> None:
+       self._children = [
+           gui for gui in event.guis
+           if gui.id in self._child_ids and event.claim(gui)
+       ]
+
+     def build_suite_gui(self) -> None:
+       if not imgui.BeginTabBar('##SuiteTabs'):
+         return
+       for child in self._children:
+         if imgui.BeginTabItem(child.name):
+           self.viewer.build_hosted_gui(child)
+           imgui.EndTabItem()
+       imgui.EndTabBar()
+
+Because ``SuiteHost`` claims its children at ``Priority.USER``, the designated host never docks them individually or
+duplicates them in its **Plugins** menu—only ``Robot Suite`` is hosted as a single dockable window.
+
+.. note::
+   In a ``HostGuiEvent`` handler, pair each ``Begin*`` / ``End*`` and ``Push*`` / ``Pop*`` call in straight-line code
+   around ``event.build(gui)``. Do not put the closing call in a ``try`` / ``finally`` block or a context manager that
+   closes on error. If a watched plugin raises while it builds, the viewer closes everything left open in the
+   frame, so a closing call that still runs would close something twice and Dear ImGui would abort.
 
 .. _StudioViewerBestPractices:
 .. _StudioImGuiTips:
@@ -191,7 +409,8 @@ the header comments at the top of `imgui.cpp <https://github.com/ocornut/imgui/b
   dock cleanly into ``studio_app.App``'s dockspaces alongside built-in tools.
 - **Separate data preparation from layout** (``UpdateEvent`` **vs.** ``BuildGuiEvent``): Dear ImGui builds draw command
   lists rather than rasterizing pixels directly. Prepare plot buffers or upload GUI textures via
-  ``self.viewer.upload_image(...)`` during ``UpdateEvent``, and keep ``BuildGuiEvent`` strictly focused on widget
+  ``self.viewer.upload_image(...)`` during ``UpdateEvent`` (pass empty image data such as ``b''`` to free an existing
+  texture and return ``0``), and keep ``BuildGuiEvent`` strictly focused on widget
   submission, naming layout methods ``build_gui`` or ``build_*_gui`` rather than ``render`` or ``draw``. Never run
   simulation steps, file I/O, or blocking calls inside GUI methods.
 - **Runtime IDs** (``##`` **vs.** ``###``): Dear ImGui hashes each window or widget's label string against the current
@@ -269,7 +488,7 @@ or a helper module imported from the same directory is saved, preserving camera 
 
 When a Python scene also reads base XML files—for example via ``mujoco.MjSpec.from_file('robot.xml')``—pass them via
 ``self.handle.set_model(spec, watch=['robot.xml'])`` so saving those XMLs or their ``<include>`` and mesh assets
-triggers ``reload()`` as well. See `python_scene.py
+triggers ``reload(keep_state=True)`` as well. See `python_scene.py
 <https://github.com/google-deepmind/mujoco/blob/main/python/mujoco/sample/studio/python_scene.py>`__ for a complete
 parametric scene paired with a Dear ImGui control panel.
 
@@ -390,11 +609,24 @@ events to ``ViewerPlugin`` instances in chronological order:
        connected browsers download it in the background, so the later ``ModelEvent`` switches without a download.
    * - ``HotReloadEvent(plugins)``
      - Dispatched between frames when :ref:`hot reload <StudioHotReload>` swaps modified plugin classes.
+   * - ``ReloadStatusEvent(name, status, details, handler)``
+     - Reports how loading or reloading a plugin module or the model file went: ``OK``, ``FAILED``, or
+       ``RESTART_REQUIRED``. Viewer and simulation plugins receive the same statuses.
+   * - ``ScreenshotEvent(request_id, screenshot, error)``
+     - Dispatched once per accepted :ref:`screenshot request <StudioScreenshots>` (unless the viewer exits first) with
+       either a ``plugin.Screenshot`` (read-only RGB ``pixels``, ``sim_time``, ``include_ui``) or a non-empty ``error``
+       message.
    * - ``UpdateEvent()``
      - Dispatched every active frame after incoming simulation events and snapshots are applied, to update visuals,
        populate ``viewer.extra_geoms``, prepare GUI data, or upload textures via ``viewer.upload_image``.
    * - ``BuildGuiEvent()``
-     - Dispatched every active frame immediately after ``UpdateEvent`` to submit Dear ImGui widgets.
+     - Dispatched every active frame immediately after ``UpdateEvent`` to submit Dear ImGui widgets or queue
+       app-hosted panels via ``submit_hosted_gui``.
+   * - ``HostGuiEvent(guis)``
+     - Dispatched immediately after ``BuildGuiEvent`` with the tuple of ``HostedGui`` entries submitted this frame.
+       Cooperating plugins (``Priority.USER``) may claim sibling entries first, and the designated host
+       (``Priority.LOWEST``) claims the rest and calls ``event.build(gui)`` inside its chosen Dear ImGui containers;
+       any unclaimed open entries fall back to floating windows.
    * - ``ExitEvent(reason)``
      - Dispatched once when the viewer shuts down. Release resources here; never return ``True`` so teardown reaches
        every plugin.
@@ -433,6 +665,11 @@ events to ``SimPlugin`` instances in chronological order:
    * - ``HotReloadEvent(plugins)``
      - Dispatched inside ``handle.sync()`` when :ref:`hot reload <StudioHotReload>` swaps modified simulation plugin
        classes.
+   * - ``ReloadStatusEvent(name, status, details, handler)``
+     - Dispatched inside ``handle.sync()`` for each plugin module that was reloaded, failed to reload, or needs a
+       restart, and wherever ``ViewerHandle`` loads a model file or fails to: on startup, UI Reload, file
+       drag-and-drop, and model file hot-reload. Handle it to show these outcomes somewhere other than the Studio
+       Console, for example in a status file that an editor or agent reads.
    * - ``PreStepEvent(model, data)``
      - Dispatched on each ``handle.sync()`` after incoming viewer resets, state overrides, and perturbations are applied
        and before physics advances. Write controls, external forces, or ``model.opt`` edits, or call
@@ -558,8 +795,20 @@ restarting the process:
   pose, UI docking layout, and ``WebViewer`` browser connections—and dispatches ``HotReloadEvent(plugins=...)`` so
   swapped plugins can reconcile state or call ``self.handle.reload()``. Saving the active XML/URDF model file, files
   passed to ``handle.set_model(..., watch=[...])``, or their ``<include>`` and mesh assets automatically triggers
-  ``handle.reload()``.
+  ``handle.reload(keep_state=True)``.
+- **External Python modules**: Set ``watched_modules = (task, rewards)`` on a watched plugin to track loaded
+  modules outside its directory. You can also use module names. When one reloads, Studio includes the plugin in
+  ``HotReloadEvent.plugins`` even if its class did not change. Read functions from the module again when rebuilding
+  state. Studio reads ``watched_modules`` during registration (before ``SimInitEvent``, ``ViewerInitEvent``, and
+  ``LoadModelEvent``) and again after ``HotReloadEvent``, so supply the initial list at construction and avoid
+  reading ``self.handle`` or ``self.viewer`` before init.
 - **Fixed boundary & error recovery**: Framework modules, ``__main__``, the C++ binary, and the set of registered plugin
   instances are fixed across reloads. Syntax, import, or model compilation errors leave the previous code and model
-  running and retry on the next save; exceptions raised by a swapped plugin's handlers are logged once to the Studio
-  Console rather than terminating the loop.
+  running and retry on the next save. Studio reports these outcomes and edits that require a restart through
+  ``ReloadStatusEvent``.
+- **Handler errors**: Studio catches and reports exceptions in plugins it watches for hot reload. Errors in other
+  plugins propagate normally. For example, ``--hot_reload=model,MyScene`` watches the model files and catches
+  handler errors in ``MyScene`` only. A hosted panel follows its own plugin's setting, not its host's.
+  Studio skips a failed panel until reload. A failed scene builder prevents the default file loader from taking
+  over. A successful retry reports ``OK`` for that handler. Catching an exception does not undo changes the handler
+  made before it raised.

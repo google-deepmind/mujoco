@@ -35,12 +35,14 @@ static inline bool CaseInsensitiveEqual(std::string_view s1, std::string_view s2
   }
   auto len = s1.length();
   for (decltype(len) i = 0; i < len; ++i) {
-    if (std::tolower(s1[i]) != std::tolower(s2[i])) {
+    if (std::tolower(static_cast<unsigned char>(s1[i])) !=
+        std::tolower(static_cast<unsigned char>(s2[i]))) {
       return false;
     }
   }
   return true;
 }
+
 
 // A table intended for use as global storage for extension objects such as plugins, implemented as
 // a linked list of array "blocks". This is a compromise that maintains a good degree of memory
@@ -202,7 +204,7 @@ class GlobalTable {
     T* obj = &(block->objects[local_idx]);
 
     // check if obj has been initialized
-    if (obj && ObjectKey(*obj).empty()) {
+    if (ObjectKey(*obj).empty()) {
       return nullptr;
     }
 

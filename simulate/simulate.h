@@ -122,6 +122,7 @@ class Simulate {
   std::vector<std::string>                              jnt_names_;
 
   std::vector<int>                                      actuator_group_;
+  std::vector<int>                                      ctrl_actuator_;
   std::vector<std::optional<std::pair<mjtNum, mjtNum>>> actuator_ctrlrange_;
   std::vector<std::string>                              actuator_names_;
 
@@ -255,8 +256,11 @@ class Simulate {
   // clang-format on
 
   // control noise
-  double ctrl_noise_std  = 0.0;
-  double ctrl_noise_rate = 0.0;
+  mjtNum ctrl_noise_std  = 0;
+  mjtNum ctrl_noise_rate = 0;
+
+  // field of view shown in the UI: degrees if perspective, view height if orthographic
+  float fov_ = 45.0f;
 
   // watch
   char field[mjMAXUITEXT] = "qpos";
@@ -351,7 +355,7 @@ class Simulate {
 
 
   // simulation section of UI
-  const mjuiDef def_simulation[15] = {
+  const mjuiDef def_simulation[13] = {
     {mjITEM_SECTION,   "Simulation",    mjPRESERVE, nullptr,     "AS"},
     {mjITEM_RADIO,     "",              5, &this->run,           "Pause\nRun"},
     {mjITEM_SLIDERINT, "Num threads",   5, &this->nthread,       "0 10"},
@@ -362,8 +366,6 @@ class Simulate {
     {mjITEM_SLIDERINT, "Key",           3, &this->key,           "0 0"},
     {mjITEM_BUTTON,    "Load key",      3},
     {mjITEM_BUTTON,    "Save key",      3},
-    {mjITEM_SLIDERNUM, "Noise scale",   5, &this->ctrl_noise_std,  "0 1"},
-    {mjITEM_SLIDERNUM, "Noise rate",    5, &this->ctrl_noise_rate, "0 4"},
     {mjITEM_SEPARATOR, "History",       1},
     {mjITEM_SLIDERINT, "",              5, &this->scrub_index,     "0 0"},
     {mjITEM_END}

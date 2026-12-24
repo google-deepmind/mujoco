@@ -35,10 +35,12 @@ class SystemTrajectory:
   Attributes:
     model: MuJoCo model used to simulate the trajectory.
     control: A TimeSeries instance containing control signals.
-    sensordata: A TimeSeries instance containing sensor data.
+    sensordata: A TimeSeries instance containing sensor data. For rolled-out
+      trajectories, timestamps are pre-step (start of each step), one timestep
+      earlier than ``state.times`` (post-step).
     initial_state: Initial state of the simulation. Shape (n_state,).
-    state: Simulation states over time. Shape (n_steps, n_state). Optional for
-      real robot trajectories.
+    state: Simulation states over time (post-step for rolled-out trajectories).
+      Shape (n_steps, n_state). Optional for real robot trajectories.
   """
 
   model: mujoco.MjModel
@@ -52,7 +54,7 @@ class SystemTrajectory:
     return dataclasses.replace(self, **kwargs)
 
   def get_sensordata_slice(self, sensor: str = "joint_pos") -> np.ndarray:
-    """Extract contiguous sensor columns by type.
+    """Extract sensor columns by type.
 
     Args:
       sensor: One of ``"joint_pos"``, ``"joint_vel"``, or ``"joint_torque"``.
@@ -68,18 +70,12 @@ class SystemTrajectory:
       sensor_type = mujoco.mjtSensor.mjSENS_JOINTACTFRC
     else:
       raise ValueError(f"Unsupported sensor type: {sensor}")
-    adr = []
-    dims = []
+    columns = []
     for i in range(self.model.nsensor):
-      if self.model.sensor(i).type == sensor_type:
-        sensor_id = self.model.sensor(i).id
-        adr.append(self.model.sensor_adr[sensor_id])
-        dims.append(self.model.sensor_dim[sensor_id])
-    sensors = sorted(zip(adr, dims, strict=True), key=lambda x: x[0])
-    start = sensors[0][0]
-    total_dim = sum(d for _, d in sensors)
-    end = start + total_dim
-    return self.sensordata.data[:, start:end]
+      if self.model.sensor_type[i] == sensor_type:
+        start = self.model.sensor_adr[i]
+        columns.extend(range(start, start + self.model.sensor_dim[i]))
+    return self.sensordata.data[:, columns]
 
   @property
   def sensordim(self) -> int:
@@ -223,11 +219,16 @@ class SystemTrajectory:
     (needed to extract the initial state for each chunk).
 
     Args:
-      chunk_size: Number of time steps per chunk.
+      chunk_size: Positive number of time steps per chunk.
 
     Returns:
       A list of SystemTrajectory chunks.
+
+    Raises:
+      ValueError: If chunk_size is not positive or state is missing.
     """
+    if chunk_size <= 0:
+      raise ValueError(f"chunk_size must be positive, got {chunk_size}.")
     if self.state is None:
       raise ValueError("Cannot split rollout with missing state field.")
     steps = len(self.sensordata.times)
@@ -312,6 +313,7 @@ class SystemTrajectory:
         width=width,
         height=height,
     )
+
 
 def _map_states(from_array, to_array, from_names, to_mapping, map_offset):
   i = 0
@@ -440,7 +442,8 @@ class ModelSequences:
   Args:
     name: Identifier for this model group (used for file-naming on save).
     spec: MjSpec that will be recompiled with candidate parameters.
-    sequence_name: Name(s) identifying each measured sequence.
+    sequence_name: Name(s) identifying each measured sequence, one per
+      initial state.
     initial_state: Initial state(s) for each sequence.
     control: Measured control TimeSeries for each sequence.
     sensordata: Measured sensor TimeSeries for each sequence.
@@ -485,6 +488,13 @@ class ModelSequences:
         else list(sensordata)
     )
 
+    if len(self.sequence_name) != len(self.initial_state):
+      raise ValueError(
+          "sequence_name must contain one name per measured sequence; got"
+          f" {len(self.sequence_name)} names for {len(self.initial_state)}"
+          " initial states"
+      )
+
     self.measured_rollout: list[SystemTrajectory] = []
     for initial_state_, control_, sensordata_ in zip(
         self.initial_state, self.control, self.sensordata, strict=True
@@ -513,35 +523,83 @@ class ModelSequences:
     )
 
 
+def _control_data_in_model_order(
+    ts: timeseries.TimeSeries,
+    model: mujoco.MjModel | None,
+    ctrl_mapping: timeseries.SignalMappingType | None = None,
+) -> np.ndarray:
+  """Resolve named control columns to the actuator order used by rollout."""
+  if model is None or not ts.signal_mapping:
+    return ts.data
+  if ts.data.shape[1] != model.nu:
+    raise ValueError(
+        f"Control data dimension {ts.data.shape[1]} does not match model"
+        f" control dimension {model.nu}"
+    )
+  if ctrl_mapping is None:
+    ctrl_mapping = timeseries.TimeSeries.compute_all_control_mapping(model)
+  expected = np.arange(model.nu)
+  order = expected.copy()
+  for name, (_, target) in ctrl_mapping.items():
+    signal_type, source = ts.get_indices(name)
+    source = np.asarray(source)
+    if (
+        signal_type != timeseries.SignalType.MjCtrl
+        or source.shape != (1,)
+        or not np.issubdtype(source.dtype, np.integer)
+    ):
+      raise ValueError(f"Control {name} must map to one integer MjCtrl column")
+    order[target] = source
+  if np.array_equal(order, expected):
+    return ts.data
+  if len(ctrl_mapping) != model.nu:
+    raise ValueError(
+        "Cannot reorder controls when actuators do not have unique names"
+    )
+  if not np.array_equal(np.sort(order), expected):
+    raise ValueError(
+        "Control mapping must use each control column exactly once"
+    )
+  return ts.data[:, order]
+
+
 def timeseries2array(
     control_signal: timeseries.TimeSeries | Sequence[timeseries.TimeSeries],
+    model: mujoco.MjModel | None = None,
+    ctrl_mapping: timeseries.SignalMappingType | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-  """Convert control TimeSeries to stacked arrays, dropping the last step.
+  """Convert control TimeSeries to stacked arrays.
 
   Args:
     control_signal: Control TimeSeries or sequence of TimeSeries.
+    model: Model whose actuator order is used to resolve mapped controls.
+      Unmapped controls, or controls without a model, retain their data order.
+    ctrl_mapping: Optional precomputed model control mapping to avoid
+      recomputing it from ``model`` on every call. If ``None``, computed from
+      ``model`` when needed.
 
   Returns:
-    ``(control_array, control_times)`` with the last time step removed.
+    ``(control_array, control_times)`` for all control steps.
   """
   if isinstance(control_signal, timeseries.TimeSeries):
-    control = control_signal.data
+    control = _control_data_in_model_order(control_signal, model, ctrl_mapping)
     control_times = control_signal.times
   else:
-    control = np.stack([ts.data for ts in control_signal], axis=0)
+    if (
+        ctrl_mapping is None
+        and model is not None
+        and any(ts.signal_mapping for ts in control_signal)
+    ):
+      ctrl_mapping = timeseries.TimeSeries.compute_all_control_mapping(model)
+    control = np.stack(
+        [
+            _control_data_in_model_order(ts, model, ctrl_mapping)
+            for ts in control_signal
+        ],
+        axis=0,
+    )
     control_times = np.stack([ts.times for ts in control_signal], axis=0)
-  # The measured data has N sensor measurements and N controls,
-  # where the first sensor measurement corresponds to the initial
-  # condition. Thus we don't have ground truth for the N+1'th state
-  # produced by the N'th control and so there is no point in
-  # simulating it.
-  if control.ndim == 3:
-    control_applied_times = control_times[:, :-1]
-    control_applied = control[:, :-1, :]
-  else:
-    control_applied_times = control_times[:-1]
-    control_applied = control[:-1, :]
-  return control_applied, control_applied_times
+  return control, control_times
 
 
 def sequence2array(
@@ -582,32 +640,40 @@ def arrays2traj(
     ctrl_mapping: Signal mapping for control data.
   """
   nbatch = state.shape[0]
-  # TODO(kevin): When is np.tile/atleast_2d/etc necessary?
-  # initial_states = np.tile(initial_states, (nbatch, 1))
-  # control = np.tile(control, (nbatch, 1, 1))
-  # control_times = np.tile(control_times, (nbatch, 1))
   initial_states = np.atleast_2d(initial_states)
-  if control.ndim == 2:
-    control = control[np.newaxis, :, :]
-  control_times = np.atleast_2d(control_times)
+  initial_states = np.broadcast_to(
+      initial_states, (nbatch, initial_states.shape[-1])
+  )
+  control = np.broadcast_to(control, (nbatch, *control.shape[-2:]))
+  control_times = np.broadcast_to(
+      control_times, (nbatch, control_times.shape[-1])
+  )
 
   if isinstance(models, mujoco.MjModel):
     models_list = [models] * nbatch
   else:
     models_list = list(models)
+    if len(models_list) == 1:
+      models_list *= nbatch
 
   return [
       SystemTrajectory(
           model=models_list[i],
           control=timeseries.TimeSeries(
-              control_times[i], control[i], signal_mapping=ctrl_mapping
+              control_times[i],
+              control[i],
+              signal_mapping=ctrl_mapping,
           ),
           # NOTE(kevin): When using mjSTATE_FULLPHYSICS, the first element of
-          # the state corresponds to the simulation time. The reason we do not
-          # use control_times[i] is because sensordata times are shifted by
-          # one time step.
+          # the state corresponds to the simulation time.
+          # mj_step evaluates sensors before integrating, so sensordata[k]
+          # belongs to the start of step k (initial_state for k=0, then
+          # state[k-1] for k>0). Using the exact pre-step simulation times
+          # avoids 1-ULP drift from subtracting opt.timestep.
           sensordata=timeseries.TimeSeries(
-              state[i][:, 0], sensordata[i], signal_mapping
+              np.concatenate(([initial_states[i, 0]], state[i][:-1, 0])),
+              sensordata[i],
+              signal_mapping,
           ),
           initial_state=initial_states[i],
           state=timeseries.TimeSeries(
@@ -633,6 +699,8 @@ def sysid_rollout(
     models: MuJoCo model or sequence of models.
     datas: MuJoCo data or sequence of data.
     control_signal: Control signals as TimeSeries or sequence of TimeSeries.
+      Mapped columns are resolved by actuator name; unmapped columns must
+      already be in model order.
     initial_states: Initial states of the simulation. Shape (n_state,) or
       (n_batch, n_state).
     rollout_signal_mapping: Optional signal mapping for sensordata.
@@ -643,6 +711,7 @@ def sysid_rollout(
     Sequence of SystemTrajectory instances containing the simulation results.
   """
 
+  model0 = models if isinstance(models, mujoco.MjModel) else models[0]
   # if the user does not supply it, we create it.
   # Note that this will impact perf.
   if (
@@ -650,10 +719,6 @@ def sysid_rollout(
       or not rollout_state_mapping
       or not ctrl_mapping
   ):
-    if isinstance(models, mujoco.MjModel):
-      model0 = models
-    else:
-      model0 = models[0]
     qpos_map, qvel_map, act_map, ctrl_mapping = (
         timeseries.TimeSeries.compute_all_state_mappings(model0)
     )
@@ -662,7 +727,9 @@ def sysid_rollout(
         model0
     )
 
-  control, control_times = timeseries2array(control_signal)
+  control, control_times = timeseries2array(
+      control_signal, model0, ctrl_mapping=ctrl_mapping
+  )
   initial_states = sequence2array(initial_states)
   state, sensordata = mj_rollout.rollout(models, datas, initial_states, control)
   assert isinstance(state, np.ndarray)

@@ -23,8 +23,10 @@ mujoco_test(
   ADDITIONAL_LINK_LIBRARIES
   ${PXR_LIBRARIES}
   usd
+  usdGeom
   sdf
   tf
+  gf
   arch
   mujoco_usd
   $<$<TARGET_EXISTS:Python3::Python>:Python3::Python>

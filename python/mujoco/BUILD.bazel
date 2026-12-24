@@ -26,7 +26,6 @@ exports_files([
     "studio_wasm/setup.py",
     "build_requirements.txt",
     "CMakeLists.txt",
-    "render_filament.cc",
 ])
 
 # The bundled plugins as separate shared libraries in plugin/, linked against
@@ -37,6 +36,12 @@ mujoco_plugin(
     name = "plugin_actuator",
     library_name = "plugin/libactuator",
     deps = ["//plugin/actuator:register"],
+)
+
+mujoco_plugin(
+    name = "plugin_package_uri",
+    library_name = "plugin/libpackage_uri",
+    deps = ["//plugin/package_uri"],
 )
 
 mujoco_plugin(
@@ -74,6 +79,7 @@ py_library(
         ":_specs",
         ":_structs",
         ":plugin_actuator",
+        ":plugin_package_uri",
         ":plugin_sdf",
         ":plugin_sensor",
     ],
@@ -172,7 +178,6 @@ mujoco_pybind_extension(
         ":enum_traits",
         "//:mujoco",  # buildcleaner: keep
         "//python/mujoco/util:crossplatform",
-        "//python/mujoco/util:tuple_tools",
     ],
 )
 
@@ -245,6 +250,7 @@ mujoco_pybind_extension(
         ":errors_header",
         ":function_traits",
         ":functions_header",
+        ":gil_header",
         ":mujoco_private_api_header",
         ":raw",
         ":structs_header",
@@ -291,11 +297,8 @@ pybind_library(
     cxxopts = ["-std=c++20"],
     visibility = [":visibility"],
     deps = [
-        ":gil_header",
         ":raw",
         "//:libmujoco_hdrs",
-        "@abseil-cpp//absl/container:flat_hash_map",
-        "@abseil-cpp//absl/types:span",
     ],
 )
 
@@ -318,7 +321,6 @@ pybind_library(
         ":vfs",
         "//:libmujoco_hdrs",
         "//python/mujoco/util:crossplatform",
-        "@abseil-cpp//absl/container:flat_hash_map",
     ],
 )
 
@@ -334,7 +336,6 @@ pybind_library(
     cxxopts = ["-std=c++20"],
     visibility = [":visibility"],
     deps = [
-        ":errors_header",
         ":mujoco_private_api_header",
         ":raw",
         ":structs_header",
@@ -385,7 +386,6 @@ cc_library(
     hdrs = ["threadpool.h"],
     conlyopts = ["-std=c11"],
     cxxopts = ["-std=c++20"],
-    deps = ["@abseil-cpp//absl/base:core_headers"],
 )
 
 cc_library(
@@ -469,6 +469,7 @@ py_test(
     srcs = ["rollout_test.py"],
     deps = [
         ":mujoco",
+        "//plugin/actuator:register",
         "//python/mujoco/pypi:absltest",
         "//python/mujoco/pypi:numpy",
         "//python/mujoco/pypi:parameterized",
@@ -506,7 +507,6 @@ mujoco_pybind_extension(
         ":structs_header",
         ":vfs",
         "//:mujoco",  # buildcleaner: keep
-        "@eigen",
     ],
 )
 

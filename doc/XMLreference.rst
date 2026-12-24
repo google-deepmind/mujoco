@@ -495,15 +495,24 @@ adjust it properly through the XML.
 .. _option-noslip_iterations:
 
 :at:`noslip_iterations`: :at-val:`int, "0"`
-   Maximum number of iterations of the NoSlip solver. This is a post-processing step executed after the main solver. It
-   uses a modified PGS method to suppress slip/drift in friction dimensions resulting from the soft-constraint model.
-   The default setting 0 disables this post-processing step. See the :ref:`NoSlip solver<soNoSlip>` for its mechanics
-   and tradeoffs, and :ref:`slow slippage<CSlowSlippage>` for practical guidance.
+   Maximum number of iterations of the :ref:`NoSlip<soNoSlip>` solver, which suppresses the slip/drift in friction
+   dimensions resulting from the soft-constraint model. The default setting 0 disables NoSlip. By default NoSlip is a
+   post-processing step that runs PGS sweeps over the friction dimensions after the main solver, and this attribute is
+   the maximum number of sweeps. With the :ref:`primalnoslip<option-flag-primalnoslip>` flag and the Newton or CG
+   solver, NoSlip runs inside the main solver and this attribute is the maximum number of passes, where each pass solves
+   the full problem again from a warm start. One pass does more than one sweep, so choose the value again when setting
+   the flag; 1 to 5 passes are typical. Under the ``discrete`` integrator the default NoSlip uses an approximate matrix
+   and can over-predict friction on models with multi-DOF tendon or actuator stiffness or damping; with Newton or CG,
+   prefer :ref:`primalnoslip<option-flag-primalnoslip>` there. See :ref:`NoSlip<soNoSlip>` for mechanics and tradeoffs,
+   and :ref:`slow slippage<CSlowSlippage>` for practical guidance.
 
 .. _option-noslip_tolerance:
 
 :at:`noslip_tolerance`: :at-val:`real, "1e-6"`
-   Tolerance threshold used for early termination of the Noslip solver.
+   Early-termination threshold for NoSlip. By default (or with PGS), dual post-processing sweeps stop when the
+   per-sweep cost improvement falls below this threshold. When :ref:`primalnoslip<option-flag-primalnoslip>` is
+   enabled with Newton or CG, outer proximal passes stop when the change of the reference shift on active friction rows
+   (measured in shift energy) falls below this threshold.
 
 .. _option-ccd_iterations:
 
@@ -524,12 +533,14 @@ adjust it properly through the XML.
 .. _option-sdf_iterations:
 
 :at:`sdf_iterations`: :at-val:`int, "10"`
-   Number of iterations used for Signed Distance Field collisions (per initial point).
+   Maximum number of local surface-polish iterations per surviving contact candidate in Signed Distance Field
+   collisions (capped internally at 3; setting ``0`` skips polishing and emits raw surface-seeded contacts).
 
 .. _option-sdf_initpoints:
 
 :at:`sdf_initpoints`: :at-val:`int, "40"`
-   Number of starting points used for finding contacts with Signed Distance Field collisions.
+   Deprecated and ignored by the unified Signed Distance Field narrowphase (retained for backwards compatibility); SDF
+   collision pairs emit up to ``mjMAXCONPAIR`` contacts.
 
 .. youtube:: H9qG9Zf2W44
    :align: right
@@ -544,6 +555,33 @@ adjust it properly through the XML.
    groups are enabled. See `example model
    <https://github.com/google-deepmind/mujoco/blob/main/test/engine/testdata/actuation/actuator_group_disable.xml>`__
    and associated screen-capture on the right.
+
+.. _option-fricmix:
+
+:at:`fricmix`: :at-val:`[max, geometric, min], "max"`
+   Rule used to combine the friction coefficients of two colliding elements (geoms or flexes) with equal
+   :at:`priority`:
+
+   - :at-val:`max`: element-wise maximum :math:`\max(f_1, f_2)` (default).
+   - :at-val:`geometric`: element-wise geometric mean :math:`\sqrt{f_1 f_2}`.
+   - :at-val:`min`: element-wise minimum :math:`\min(f_1, f_2)`.
+
+   See :ref:`Contact parameters <CContact>`.
+
+.. _option-solmix:
+
+:at:`solmix`: :at-val:`[average, series], "average"`
+   Rule used to combine the :at:`solref` and :at:`solimp` parameters of two colliding elements (geoms or flexes) with
+   equal :at:`priority` (and compiled :ref:`pair <contact-pair>` elements whose :at:`solref` or :at:`solimp` is left
+   undefined); see :ref:`Contact parameters <solmixing>` for full mathematical details:
+
+   - :at-val:`average`: legacy element-wise arithmetic average for standard :at:`solref` and :at:`solimp`, and
+     element-wise minimum for direct or mixed-format :at:`solref` (default).
+   - :at-val:`series`: viscoelastic series compliance (softer surface dominates). Unifies standard and direct
+     :at:`solref` in :math:`(k, b)` space, combines stiffness via the harmonic mean, weights the damping ratio by each
+     surface's share of strain energy, averages deformation compliance :math:`R` (equivalently the *harmonic* mean of
+     :math:`d_0, d_\mathrm{w}`, preserving smooth :math:`d_0 = 0` contact onset), and averages the sigmoid shape
+     parameters (:math:`\text{width}`, :math:`\text{midpoint}`, :math:`\text{power}`) arithmetically.
 
 .. _option-flag:
 
@@ -573,7 +611,8 @@ from its default.
 .. _option-flag-frictionloss:
 
 :at:`frictionloss`: :at-val:`[disable, enable], "enable"`
-   This flag disables all standard computations related to friction loss constraints.
+   This flag disables all standard computations related to friction loss constraints, including
+   :ref:`capstan friction<CCapstan>` on spatial tendons.
 
 .. _option-flag-limit:
 
@@ -751,7 +790,7 @@ from its default.
    :ref:`impedance<soParameters>` computation, which can improve solver quality for models with complex kinematic
    coupling. See :ref:`Diagonal approximation <soExactDiag>` for details on the approximation errors that this flag
    eliminates. The cost is one back-substitution with the Cholesky factor of the mass matrix per active constraint row;
-   if dual solvers are used (:ref:`PGS<option-solver>` or :ref:`NoSlip<option-noslip_iterations>`), the cost is
+   if dual solvers are used (:ref:`PGS<option-solver>` or dual :ref:`NoSlip<option-noslip_iterations>`), the cost is
    negligible since :math:`Y` is computed anyway. Consider enabling this flag when observing divergence or poor
    constraint quality, particularly in models with highly anisotropic body inertias or bodies operating far from the
    initial configuration ``qpos0``.
@@ -762,35 +801,57 @@ from its default.
 .. _option-flag-ipc:
 
 :at:`ipc`: :at-val:`[disable, enable], "disable"`
-   This flag selects the IPC contact mode of the ``discrete`` :ref:`integrator<option-integrator>`; it is an error
-   with any other integrator. The mode is experimental. It keeps contact multipliers in :ref:`mjData` across steps
+   **Deprecated** (will be removed in a future release; use per-flex :ref:`contact/ipc="true"<flex-contact-ipc>`
+   or ``<default><flex><contact ipc="true"/></flex></default>`` instead). When enabled, emits a compile warning and
+   overrides ``ipc="false"`` on all supported flexes, activating the IPC contact mode of the ``discrete``
+   :ref:`integrator<option-integrator>` model-wide; it is an error with any other
+   integrator. It keeps contact multipliers in :ref:`mjData` across steps
    that no :ref:`state specification<mjtState>` covers, so :ref:`mj_getState` and :ref:`mj_setState` do not capture
    its full state and exact replay from a saved state is not supported. The mode solves its subproblems with a primal
    solver (``Newton`` by default, or ``CG``), so :ref:`solver<option-solver>` cannot be ``PGS``, and it cannot be
-   combined with the ``fwdinv`` or ``sleep`` flags. It applies model-wide: every flex the mode supports has its contact
-   solved this way. Contacts between two supported flexes, and between a supported flex and a static plane, sphere,
-   capsule, box or mesh, are resolved by the mode and the collision pipeline does not generate them; contacts with
-   moving bodies and with the other geom types keep their constraint rows. The pairs the mode resolves are
-   frictionless: they carry normal forces only, and the friction parameters of the flexes and geoms involved do not
-   apply to them.
-   The usual collision filtering applies to the pairs the mode resolves: none with the ``contact`` flag disabled, the
+   combined with the ``fwdinv`` or ``sleep`` flags. Every supported flex (``dim="2"`` vertex or
+   interpolated flexes, interpolated ``dim="3"`` flexes via their boundary shell, and positive-radius circular
+   ``dim="1"`` flexes) with :ref:`ipc="true"<flex-contact-ipc>` (or any supported flex when this deprecated flag is
+   enabled) has its contact solved this way, while non-interpolated ``dim="3"``, zero-radius 1D, and box-section 1D
+   flexes stay native under the deprecated flag (setting ``ipc="true"`` on an unsupported flex, including via
+   ``<default><flex>`` unless overridden with ``ipc="false"``, is a compile error).
+   Contacts between two supported IPC flexes, and between a supported IPC flex and a static plane, sphere, capsule, box
+   or mesh (plus static cylinders, ellipsoids and SDFs for ``dim >= 2``), are resolved by the mode and the collision
+   pipeline does not generate them; contacts with moving bodies and with the other geom types keep their constraint
+   rows. Static cylinders, ellipsoids and SDFs (both mesh octree SDFs and analytic plugin SDFs) are tested at flex
+   vertices only without geom edge or corner features against flex faces, so thin rims or sharp ridges narrower than the
+   flex mesh spacing can poke between vertices (refine the flex mesh or use a ``rigid="true"`` flex for sharp-edged
+   concave housings). Broad-phase pruning for plugin SDFs assumes :math:`\|\nabla \phi\| \le 2` (consistent with the
+   :ref:`SDF plugin<exSDF>` gradient guideline). Pairs with combined ``condim >= 3`` carry
+   isotropic lagged Coulomb sliding friction using the pair's first ``friction`` coefficient (regularized below
+   ``1e-3`` m/s and evaluated from the normal load and slip velocity at the start of the step); on circular 1D DER
+   rods this sliding friction also couples into the rod's explicit axial twist DOFs. ``condim="1"`` keeps a pair
+   frictionless, and torsional and rolling contact friction (``condim="4"`` / ``"6"``) are not modelled. Supported
+   ``dim >= 2`` flexes can also enable cohesive :ref:`adhesion<flex-contact-adhesion>` (with optional one-sided
+   :ref:`adhesionside<flex-contact-adhesionside>` on 2D shells) against static geoms and other flexes; static geoms
+   with :ref:`geom/adhesion<body-geom-adhesion>` participate in flex--geom adhesion as well. The usual
+   collision filtering applies to the pairs the mode resolves: none with the ``contact`` flag disabled, the
    contype/conaffinity rule of contact :ref:`selection<coSelection>` between a flex and a geom or between two flexes,
-   and each flex's ``selfcollide`` for its self-contact. A pinned flex vertex may ride a static body or a body reached
-   through slide joints only, whose points move on the straight segments the mode sweeps; a hinge, ball or free joint
-   on that chain is an error. The mode assumes metre-scale models with millimetre-thick flexes: its detection band, rest
-   gap between flex surfaces and convergence speed are fixed at 3 mm, 1 mm and 0.05 m/s.
-   Contact is passive under this flag whatever :ref:`passive<flex-contact-passive>` says, since the flag replaces
-   the penalty form of passive contact — the same contact law with the multiplier held at zero — with the
-   augmented-Lagrangian solve, rather than returning any flex to the constraint solver. Flex contact is solved by a
+   and each flex's ``selfcollide`` for its self-contact (for interpolated flexes, vertices in the same or neighboring
+   lattice cells are excluded, matching the native pipeline). For self-colliding 1D flexes, rest edge lengths should be
+   at least ``2 * radius`` (shorter segments start with non-adjacent edges inside the physical standoff and trigger a
+   compile warning). For non-interpolated 1D and 2D flexes, free vertices cannot sit under a jointed body, and pinned
+   vertices may ride a static body or a body reached through slide joints only; for interpolated flexes, lattice nodes
+   (free or pinned) may ride a static body or a body reached through slide joints only. In all cases, points move on the
+   straight segments the mode sweeps; a hinge, ball or free joint on that chain is an error. The mode assumes
+   metre-scale models with millimetre-thick flexes: its detection band and convergence speed are fixed at 3 mm and
+   0.05 m/s, and its rest standoff is capped at 1 mm for ``dim >= 2`` flexes while pairs involving a 1D flex use the
+   flex's physical radius.
+   Flex contact is solved by a
    barrier-free augmented-Lagrangian outer loop around the discrete solve: each step minimizes an incremental
    potential subject to linearized contact constraints, carried as one-sided rows of the constraint solver whose
    multipliers are updated between solves, re-linearizing contact at trial positions, and every committed position
    update is verified intersection-free by continuous collision detection, so flex contact cannot tunnel. Rigid bodies
    are carried through the same position-level step with their contacts kept in the constraint solver, and a model
-   without 2D flexes takes that step as well. Supported for dim-2 flexes: a flex with edge equality constraints keeps
-   its elasticity in the constraint solver, while :ref:`elastic2d<flex-elasticity-elastic2d>` elasticity is integrated
-   implicitly through the effective metric.
-   Under this flag the constraint stage of :ref:`mj_forward` is skipped for a model with a 2D flex: after
+   without supported flexes takes that step as well. Supported for dim-2 flexes: a flex with edge equality constraints
+   keeps its elasticity in the constraint solver, while :ref:`elastic2d<flex-elasticity-elastic2d>` elasticity is
+   integrated implicitly through the effective metric.
+   Under this flag the constraint stage of :ref:`mj_forward` is skipped for a model with a supported flex: after
    :ref:`mj_forward`, ``mjData.qacc`` holds the free-flight acceleration and the acceleration-stage sensors are
    computed from it. The step recomputes those sensors from its own acceleration and constraint force before it
    commits, so after :ref:`mj_step` they read as under the plain ``discrete`` integrator; a user or plugin sensor
@@ -801,6 +862,40 @@ from its default.
 :at:`speculative`: :at-val:`[disable, enable], "disable"`
    This flag enables speculative contacts for fast-moving convex geoms, adding contacts before impact to prevent
    tunneling through thin obstacles within a single timestep. See :ref:`speculative contacts<coSpeculative>` for more
+   details.
+
+.. _option-flag-primalnoslip:
+
+:at:`primalnoslip`: :at-val:`[disable, enable], "disable"`
+   This flag runs :ref:`NoSlip<soNoSlip>` inside the Newton or CG solver instead of as a dual PGS post-processing pass.
+   This is faster on contact-rich models (about 2x faster on the
+   `Roman arch <https://github.com/google-deepmind/mujoco/tree/main/model/arch/>`__ example model), because the dual
+   matrix :math:`AR` is not built, and it solves normal forces together with friction instead of holding them fixed.
+   Under the ``discrete`` integrator it uses the full metric, including coupled tendons, actuators and flexes, where the
+   default NoSlip uses an approximation. It also covers :ref:`capstan friction<CCapstan>`, to which the default
+   NoSlip does not apply. The flag has no effect if :ref:`noslip_iterations<option-noslip_iterations>` is 0 or the
+   solver is PGS.
+
+   With the flag set, :ref:`noslip_iterations<option-noslip_iterations>` is the maximum number of passes, each a
+   warm-started solve of the full problem (1 to 5 are typical), rather than the number of PGS sweeps;
+   :ref:`noslip_tolerance<option-noslip_tolerance>` is the threshold on the change of the shift on active friction
+   dimensions between passes; and :ref:`iterations<option-iterations>` caps the total solver iterations over all passes.
+   Sliding contacts are part of the loop: with elliptic cones their normal force no longer depends on
+   :ref:`impratio<option-impratio>`, and with pyramidal cones the dependence is reduced rather than removed. Convergence
+   of the passes is not reported: ``mjData.solver`` holds the statistics of the inner solves only, so check the residual
+   slip when choosing the number of passes.
+
+   The flag is off by default because the default NoSlip holds some constraints better:
+
+   - Torsional and rolling friction (``condim`` 4 or 6) with small coefficients, including the defaults, are not held
+     with the flag set, with either elliptic or pyramidal cones. With elliptic cones the default NoSlip holds them in
+     one sweep.
+   - ``frictionloss`` and soft constraints in general need more passes: each pass leaves a fraction :math:`1 - d` of the
+     remaining slip of an uncoupled row, where :math:`d` is the impedance (0.1 at the default
+     :ref:`solimp<CSolverImpedance>`). The default NoSlip is exact in one sweep on such a row.
+
+   The flag is not implemented in MJX, and in MuJoCo Warp it is slower than the default NoSlip on very small models,
+   with the CG solver, and with Newton and elliptic cones at large batch sizes. See :ref:`NoSlip<soNoSlip>` for
    details.
 
 .. _compiler:
@@ -926,7 +1021,7 @@ has any effect. The settings here are global and apply to the entire model.
    physics (with one exception, see below). This often enables smaller :ref:`mjModel` structs and faster simulation.
 
    - All materials and textures are discarded, unless they are referenced by a sensor or a custom
-     :ref:`tuple<custom-tuple>`.
+     :ref:`tuple<custom-tuple>`, or (for textures) by a :ref:`height field<asset-hfield>`.
    - All geoms with :ref:`contype<body-geom-contype>` |-| = |-| :ref:`conaffinity<body-geom-conaffinity>` |-| =0 are
      discarded, if they are not referenced in another MJCF element and do not use the ellipsoid
      :ref:`fluid model<body-geom-fluidshape>`. If a discarded geom was used for inferring body inertia, an explicit
@@ -1338,9 +1433,11 @@ the :ref:`geom <body-geom>` element below.
 MuJoCo works with triangulated meshes. They can be loaded from binary STL files, OBJ files or MSH files with custom
 format described below, or vertex and face data specified directly in the XML. Software such as MeshLab can be used to
 convert from other mesh formats to STL or OBJ. While any collection of triangles can be loaded as a mesh and rendered,
-collision detection works with the convex hull of the mesh as explained in :ref:`Collision`. The mesh appearance
-(including texture mapping) is controlled by the :at:`material` and :at:`rgba` attributes of the referencing geom,
-similarly to height fields.
+collision detection works with the convex hull of the mesh as explained in :ref:`Collision`. For collisions, nearly
+coplanar hull faces (whose normals are within 0.01 rad) are merged into flat polygons, and hull vertices slightly
+protruding from such a polygon are ignored, so the collision shape can be slightly smaller than the convex hull. The
+mesh appearance (including texture mapping) is controlled by the :at:`material` and :at:`rgba` attributes of the
+referencing geom, similarly to height fields.
 
 Meshes can have explicit texture coordinates instead of relying on the automated texture
 mapping mechanism. When provided, these explicit coordinates have priority. Note that texture coordinates can be
@@ -1522,15 +1619,21 @@ The full list of processing steps applied by the compiler to each mesh is as fol
 
 .. _asset-mesh-texcoord:
 
-:at:`texcoord`: :at-val:`real(2*nvert), optional`
-   Vertex 2D texture coordinates, which are numbers between 0 and 1. If specified, the number of texture coordinate
-   pairs must equal the number of vertices.
+:at:`texcoord`: :at-val:`real(2*ntexcoord), optional`
+   2D texture coordinates, which are numbers between 0 and 1. If :at:`facetexcoord` is omitted, the number of texture
+   coordinate pairs must equal the number of vertices.
 
 .. _asset-mesh-face:
 
 :at:`face`: :at-val:`int(3*nface), optional`
    Faces of the mesh. Each face is a sequence of 3 vertex indices, in counter-clockwise order. The indices must be
    integers between 0 and nvert-1.
+
+.. _asset-mesh-facetexcoord:
+
+:at:`facetexcoord`: :at-val:`int(3*nface), optional`
+   Texture coordinate indices for each face corner, corresponding to :at:`face`. Each index must be an integer between
+   0 and ntexcoord-1. If omitted, texture coordinates are assumed to be per-vertex and indexed by :at:`face`.
 
 .. _asset-mesh-refpos:
 
@@ -1722,7 +1825,7 @@ Associate this mesh with an :ref:`engine plugin<exPlugin>`. Either :at:`plugin` 
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 This element creates a height field asset, which can then be referenced from geoms with type "hfield". A height field,
-also known as terrain map, is a 2D matrix of elevation data. The data can be specified in one of three ways:
+also known as terrain map, is a 2D matrix of elevation data. The data can be specified in one of four ways:
 
 #. The elevation data can be loaded from a PNG file. The image is converted internally to gray scale, and the intensity
    of each pixel is used to define elevation; white is high and black is low.
@@ -1737,6 +1840,10 @@ also known as terrain map, is a 2D matrix of elevation data. The data can be spe
               (int32)   ncol
               (float32) data[nrow*ncol]
 
+
+#. The elevation data can be generated from a 2D :ref:`builtin texture <asset-texture>` via the :at:`texture`
+   attribute. The compiler copies the procedural texture's float32 scalar field directly (before RGB colorization and
+   marks) with bottom-to-top row ordering, and infers ``nrow`` and ``ncol`` from the texture's height and width.
 
 #. The elevation data can be left undefined at compile time. This is done by specifying the attributes nrow and ncol.
    The compiler allocates space for the height field data in mjModel and sets it to 0. The user can then generate a
@@ -1780,13 +1887,36 @@ also known as terrain map, is a 2D matrix of elevation data. The data can be spe
    and setting nrow or ncol below to non-zero values results is compile error, even if these settings are consistent
    with the file contents.
 
+.. _asset-hfield-texture:
+
+:at:`texture`: :at-val:`string, optional`
+   Name of a 2D :ref:`builtin texture <asset-texture>` whose scalar field provides the elevation data. The texture must
+   have ``type="2d"`` and a non-``none`` :ref:`builtin <asset-texture-builtin>`. Elevation values are taken from the
+   texture's float32 scalar field in [0, 1] (0 corresponds to :at:`rgb1` and 1 to :at:`rgb2`, so ``gradient`` is 0 at
+   the center and 1 toward the edges) before RGB colorization and marks, with rows reversed (bottom-to-top, matching
+   PNG loading).
+
+   When :at:`nrow` and :at:`ncol` are omitted (both ``0``), the dimensions are taken from the texture's height and
+   width; when specified (both required, each at least 2), the 2D builtin scalar field is evaluated directly at ``(ncol,
+   nrow)`` so a coarse collision height field (faster collision detection) can share a high-resolution visual
+   texture (more attractive rendering).
+
+   For repeating procedural builtins (``perlin``, ``waves``, ``voronoi``, ``voronoiedge``, ``voronoicell``, ``dunes``,
+   ``brick``, ``craters``, ``uniform``), height fields always sample inclusively at ``c / (ncol - 1)``, ``r / (nrow -
+   1)`` to match height field vertex positions and stitch adjacent integer-frequency tiles seamlessly (with integer
+   ``lacunarity`` for ``perlin``, ``angle = 0`` for ``dunes``, and even integer ``rows`` for ``brick``; the 2D texture
+   itself stays half-open for ``texrepeat``). Mutually exclusive with :at:`file` and :at:`elevation`. See
+   :ref:`builtin<asset-texture-builtin>` and `model/texture/
+   <https://github.com/google-deepmind/mujoco/tree/main/model/texture/>`__ for visual examples.
+
 .. _asset-hfield-nrow:
 
 :at:`nrow`: :at-val:`int, "0"`
    This attribute and the next are used to allocate a height field in mjModel. If the :at:`elevation` attribute is not
    set, the elevation data is set to 0. This attribute specifies the number of rows in the elevation data matrix. The
-   default value of 0 means that the data will be loaded from a file, which will be used to infer the size of the
-   matrix.
+   default value of 0 means that the data will be loaded from a file or texture, which will be used to infer the size
+   of the matrix. When combined with :at:`texture`, both ``nrow`` and ``ncol`` must be specified together to override
+   the texture's height and width.
 
 .. _asset-hfield-ncol:
 
@@ -1855,16 +1985,16 @@ different texture types require different parameters, only a subset of the attri
 texture. Provisions are provided for loading cube and skybox textures from individual image files.
 
 Two file formats are supported for loading textures: PNG and KTX. The loader will use the extension of the file name to
-determine which format to use. Alternatively, the content_type attribute can be used to specify the format explicitly.
-Only ``image/png`` and ``image/ktx`` are supported.
+determine which format to use. Alternatively, the :ref:`content_type<asset-texture-content_type>` attribute can be used
+to specify the format explicitly. Only ``image/png`` and ``image/ktx`` are supported.
 
 .. _asset-texture-name:
 
 :at:`name`: :at-val:`string, optional`
    As with all other assets, a texture must have a name in order to be referenced. However if the texture is loaded from
-   a single file with the file attribute, the explicit name can be omitted and the file name (without the path and
-   extension) becomes the texture name. If the name after parsing is empty and the texture type is not "skybox", the
-   compiler will generate an error.
+   a single file with the :ref:`file<asset-texture-file>` attribute, the explicit name can be omitted and the file name
+   (without the path and extension) becomes the texture name. If the name after parsing is empty and the texture type is
+   not "skybox", the compiler will generate an error.
 
 .. _asset-texture-class:
 
@@ -1877,21 +2007,24 @@ Only ``image/png`` and ``image/ktx`` are supported.
    This attribute determines how the texture is represented and mapped to objects. It also determines which of the
    remaining attributes are relevant. The keywords have the following meaning:
 
-   The **cube** type has the effect of shrink-wrapping a texture cube over an object. Apart from
-   the adjustment provided by the texuniform attribute of :ref:`material <asset-material>`, the process is automatic.
-   Internally the GPU constructs a ray from the center of the object to each pixel (or rather fragment), finds the
-   intersection of this ray with the cube surface (the cube and the object have the same center), and uses the
+   The **cube** type has the effect of shrink-wrapping a texture cube over an object. Apart from the adjustment provided
+   by the :ref:`texuniform<asset-material-texuniform>` attribute of :ref:`material <asset-material>`, the process is
+   automatic. Internally the GPU constructs a ray from the center of the object to each pixel (or rather fragment),
+   finds the intersection of this ray with the cube surface (the cube and the object have the same center), and uses the
    corresponding texture color. The six square images defining the cube can be the same or different; if they are the
    same, only one copy is stored in mjModel. There are four mechanisms for specifying the texture data:
 
-   #. Single file (PNG or KTX) specified with the file attribute, containing a square image which is repeated on each
-      side of the cube. This is the most common approach. If for example the goal is to create the appearance of wood,
-      repeating the same image on all sides is sufficient.
+   #. Single file (PNG or KTX) specified with the :ref:`file<asset-texture-file>` attribute, containing a square image
+      which is repeated on each side of the cube. This is the most common approach. If for example the goal is to create
+      the appearance of wood, repeating the same image on all sides is sufficient.
    #. Single file containing a composite image from which the six squares are extracted by the compiler. The layout of
-      the composite image is determined by the gridsize and gridlayout attributes.
-   #. Six separate files specified with the attributes fileright, fileleft etc, each containing one square image.
-   #. Procedural texture generated internally. The type of procedural texture is determined by the builtin attribute.
-      The texture data also depends on a number of parameters documented below.
+      the composite image is determined by the :ref:`gridsize<asset-texture-gridsize>` and
+      :ref:`gridlayout<asset-texture-gridlayout>` attributes.
+   #. Six separate files specified with the attributes :ref:`fileright<asset-texture-fileright>`,
+      :ref:`fileleft<asset-texture-fileleft>` etc, each containing one square image.
+   #. Procedural texture generated internally. The type of procedural texture is determined by the
+      :ref:`builtin<asset-texture-builtin>` attribute. The texture data also depends on a number of parameters
+      documented below.
 
    The **skybox** type is very similar to cube mapping, and in fact the texture data is specified in exactly the same
    way. The only difference is that the visualizer uses the first such texture defined in the model to render a skybox.
@@ -1905,8 +2038,8 @@ Only ``image/png`` and ``image/ktx`` are supported.
    the object surface using the local XY coordinates of the geom, effectively projecting the texture along the Z axis.
    This sort of mapping is only suitable for planes and height fields, since their top surfaces always face the Z axis.
    2d textures can be rectangular, unlike the sides of cube textures which must be square. The scaling can be controlled
-   with the texrepeat attribute of :ref:`material <asset-material>`. The data can be loaded from a single file or
-   created procedurally.
+   with the :ref:`texrepeat<asset-material-texrepeat>` attribute of :ref:`material <asset-material>`. The data can be
+   loaded from a single file or created procedurally.
 
 .. _asset-texture-colorspace:
 
@@ -1914,18 +2047,19 @@ Only ``image/png`` and ``image/ktx`` are supported.
    This attribute determines the color space of the texture. The default value ``auto`` means that the color space will
    be determined from the image file itself.  If no color space is defined in the file, then ``linear`` is assumed.
 
-.. _asset-texture-content_type:
-
-:at:`content_type`: :at-val:`string, optional`
-   If the file attribute is specified, then this sets the
-   `Media Type <https://www.iana.org/assignments/media-types/media-types.xhtml>`_ (formerly known as MIME types) of the
-   file to be loaded. Any filename extensions will be ignored.  Currently ``image/png`` and ``image/ktx`` are supported.
-
 .. _asset-texture-file:
 
 :at:`file`: :at-val:`string, optional`
-   If this attribute is specified, and the builtin attribute below is set to "none", the texture data is loaded from a
-   single file. See the texturedir attribute of :ref:`compiler <compiler>` regarding the file path.
+   If this attribute is specified, and the :ref:`builtin<asset-texture-builtin>` attribute below is set to "none", the
+   texture data is loaded from a single file. See the :ref:`texturedir<compiler-texturedir>` attribute of
+   :ref:`compiler <compiler>` regarding the file path.
+
+.. _asset-texture-content_type:
+
+:at:`content_type`: :at-val:`string, optional`
+   If the :ref:`file<asset-texture-file>` attribute is specified, then this sets the
+   `Media Type <https://www.iana.org/assignments/media-types/media-types.xhtml>`_ (formerly known as MIME types) of the
+   file to be loaded. Any filename extensions will be ignored.  Currently ``image/png`` and ``image/ktx`` are supported.
 
 .. _asset-texture-gridsize:
 
@@ -1950,13 +2084,14 @@ Only ``image/png`` and ``image/ktx`` are supported.
    available online as composite images, but they do not use the same convention, which is why we have designed a
    flexible mechanism for decoding them. The string specified here must be composed of characters from the set {'.',
    'R', 'L', 'U', 'D', 'F', 'B'}. The number of characters must equal the product of the two grid sizes. Setting
-   :at:`gridsize` to a value that differs from the inherited default without specifying :at:`gridlayout` resets
-   :at:`gridlayout` to all ``'.'``. The grid is scanned in row-major order. The '.' character denotes an unused cell.
-   The other characters are the first letters of Right, Left, Up, Down, Front, Back; see below for coordinate frame
-   description. If the symbol for a given side appears more than once, the last definition is used. If a given side is
-   omitted, it is filled with the color specified by the rgb1 attribute. For example, the desert landscape below can be
-   loaded as a skybox or a cube map using gridsize = "3 4" and gridlayout = ".U..LFRB.D.." The full-resolution image
-   file without the markings can be downloaded `here <_static/desert.png>`__.
+   :ref:`gridsize<asset-texture-gridsize>` to a value that differs from the inherited default without specifying
+   ``gridlayout`` resets ``gridlayout`` to all ``'.'``. The grid is scanned in row-major order. The '.' character
+   denotes an unused cell. The other characters are the first letters of Right, Left, Up, Down, Front, Back; see below
+   for coordinate frame description. If the symbol for a given side appears more than once, the last definition is used.
+   If a given side is omitted, it is filled with the color specified by the :ref:`rgb1<asset-texture-rgb1>` attribute.
+   For example, the desert landscape below can be loaded as a skybox or a cube map using gridsize = "3 4" and
+   gridlayout = ".U..LFRB.D.." The full-resolution image file without the markings can be downloaded
+   `here <_static/desert.png>`__.
 
 .. _asset-texture-fileright:
 
@@ -1971,86 +2106,19 @@ Only ``image/png`` and ``image/ktx`` are supported.
 .. _asset-texture-fileback:
 
 :at:`fileright`, :at:`fileleft`, :at:`fileup`, :at:`filedown`, :at:`filefront`, :at:`fileback` : string, optional
-   These attributes are used to load the six sides of a cube or skybox texture from separate files, but only if the file
-   attribute is omitted and the builtin attribute is set to "none". If any one of these attributes are omitted, the
-   corresponding side is filled with the color specified by the rgb1 attribute. The coordinate frame here is unusual.
-   When a skybox is viewed with the default free camera in its initial configuration, the Right, Left, Up, Down sides
-   appear where one would expect them. The Back side appears in front of the viewer, because the viewer is in the middle
-   of the box and is facing its back. There is however a complication. In MuJoCo the +Z axis points up, while existing
-   skybox textures (which are non-trivial to design) tend to assume that the +Y axis points up. Changing coordinates
-   cannot be done by merely renaming files; instead one would have to transpose and/or mirror some of the images. To
-   avoid this complication, we render the skybox rotated by 90 deg around the +X axis, in violation of our convention.
-   However we cannot do the same for regular objects. Thus the mapping of skybox and cube textures on regular objects,
-   expressed in the local frame of the object, is as follows:
+   These attributes are used to load the six sides of a cube or skybox texture from separate files, but only if the
+   :ref:`file<asset-texture-file>` attribute is omitted and the :ref:`builtin<asset-texture-builtin>` attribute is set
+   to "none". If any one of these attributes are omitted, the corresponding side is filled with the color specified by
+   the :ref:`rgb1<asset-texture-rgb1>` attribute. The coordinate frame here is unusual. When a skybox is viewed with the
+   default free camera in its initial configuration, the Right, Left, Up, Down sides appear where one would expect them.
+   The Back side appears in front of the viewer, because the viewer is in the middle of the box and is facing its back.
+   There is however a complication. In MuJoCo the +Z axis points up, while existing skybox textures (which are
+   non-trivial to design) tend to assume that the +Y axis points up. Changing coordinates cannot be done by merely
+   renaming files; instead one would have to transpose and/or mirror some of the images. To avoid this complication, we
+   render the skybox rotated by 90 deg around the +X axis, in violation of our convention. However we cannot do the same
+   for regular objects. Thus the mapping of skybox and cube textures on regular objects, expressed in the local frame of
+   the object, is as follows:
    Right = +X, Left = -X, Up = +Y, Down = -Y, Front = +Z, Back = -Z.
-
-.. _asset-texture-builtin:
-
-:at:`builtin`: :at-val:`[none, gradient, checker, flat], "none"`
-   This and the remaining attributes control the generation of procedural textures. If the value of this attribute is
-   different from "none", the texture is treated as procedural and any file names are ignored. The keywords have the
-   following meaning:
-
-   **gradient**
-      Generates a color gradient from rgb1 to rgb2. The interpolation in color space is done through
-      a sigmoid function. For cube and skybox textures the gradient is along the +Y axis, i.e., from top to bottom for
-      skybox rendering.
-
-   **checker**
-      Generates a 2-by-2 checker pattern with alternating colors given by rgb1 and rgb2. This is suitable for rendering
-      ground planes and also for marking objects with rotational symmetries. Note that 2d textures can be scaled so as
-      to repeat the pattern as many times as necessary. For cube and skybox textures, the checker pattern is painted on
-      each side of the cube.
-
-   **flat**
-      Fills the entire texture with rgb1, except for the bottom face of cube and skybox textures which is
-      filled with rgb2.
-
-.. _asset-texture-rgb1:
-
-:at:`rgb1`: :at-val:`real(3), "0.8 0.8 0.8"`
-   The first color used for procedural texture generation. This color is also used to fill missing sides of cube and
-   skybox textures loaded from files. The components of this and all other RGB(A) vectors should be in the range [0 1].
-
-.. _asset-texture-rgb2:
-
-:at:`rgb2`: :at-val:`real(3), "0.5 0.5 0.5"`
-   The second color used for procedural texture generation.
-
-.. _asset-texture-mark:
-
-:at:`mark`: :at-val:`[none, edge, cross, random], "none"`
-   Procedural textures can be marked with the markrgb color, on top of the colors determined by the builtin type. "edge"
-   means that the edges of all texture images are marked. "cross" means that a cross is marked in the middle of each
-   image. "random" means that randomly chosen pixels are marked. All markings are one-pixel wide, thus the markings
-   appear larger and more diffuse on smaller textures.
-
-.. _asset-texture-markrgb:
-
-:at:`markrgb`: :at-val:`real(3), "0 0 0"`
-   The color used for procedural texture markings.
-
-.. _asset-texture-random:
-
-:at:`random`: :at-val:`real, "0.01"`
-   When the mark attribute is set to "random", this attribute determines the probability of turning on each pixel. Note
-   that larger textures have more pixels, and the probability here is applied independently to each pixel -- thus the
-   texture size and probability need to be adjusted jointly. Together with a gradient skybox texture, this can create
-   the appearance of a night sky with stars. The random number generator is initialized with a fixed seed.
-
-.. _asset-texture-width:
-
-:at:`width`: :at-val:`int, "0"`
-   The width of a procedural texture, i.e., the number of columns in the image. Larger values usually result in higher
-   quality images, although in some cases (e.g. checker patterns) small values are sufficient. For textures loaded from
-   files, this attribute is ignored.
-
-.. _asset-texture-height:
-
-:at:`height`: :at-val:`int, "0"`
-   The height of the procedural texture, i.e., the number of rows in the image. For cube and skybox textures, this
-   attribute is ignored and the height is set to 6 times the width. For textures loaded from files, this attribute is
-   ignored.
 
 .. _asset-texture-hflip:
 
@@ -2071,13 +2139,524 @@ Only ``image/png`` and ``image/ktx`` are supported.
 
 .. _asset-texture-embed:
 
-:at:`embed`: :at-val:`[false, true, auto], "auto"`
-   Whether the pixels of this texture are in :ref:`mjModel` or the texture is left :ref:`by reference<CAssetReference>`.
-   "auto" follows the :ref:`passthrough<compiler-passthrough>` policy of the compiler. "true" keeps the pixels in the
-   model whatever the policy says, for example for a texture which is written into at runtime. "false" asks for the
-   texture to be by reference whatever the policy says, and is a compile error for a texture which cannot be: one which
-   is procedural, given as a buffer or as six separate files, flipped, a composite grid, or whose file is served from
-   memory by a :ref:`virtual file system<Virtualfilesystem>`.
+:at:`embed`: :at-val:`[false, true, auto, raw], "auto"`
+   How the payload of this texture is stored in :ref:`mjModel` (:ref:`mjtEmbed`). "auto" follows the
+   :ref:`passthrough<compiler-passthrough>` policy of the compiler; when embedding, PNG files are decoded to pixels and
+   KTX files are stored as verbatim raw bytes. "true" decodes the texture to pixels in the model whatever the policy
+   says; for KTX, which has no CPU pixel decoder, "true" is deprecated and embeds verbatim raw bytes with a compile
+   warning (it will become an error in a future release). "raw" embeds the verbatim file bytes in ``tex_data`` with
+   ``tex_width`` and ``tex_height`` set to 0 and the byte count in ``tex_datanum`` (eligible for any single untransformed
+   file, including files served from memory by a :ref:`virtual file system<Virtualfilesystem>`). "false" leaves the
+   texture :ref:`by reference<CAssetReference>` whatever the policy says, and is a compile error for a texture which
+   cannot be: one which is procedural, given as a buffer or as six separate files, flipped, a composite grid, or whose
+   file is served from memory by a :ref:`virtual file system<Virtualfilesystem>`.
+
+.. _asset-texture-builtin:
+
+:at:`builtin`: :at-val:`[none, gradient, checker, flat, perlin, waves, pyramid, ramp, dome, voronoi, voronoiedge, voronoicell, dunes, brick, craters, uniform], "none"`
+   This and the remaining attributes control the generation of procedural textures. If the value of this attribute is
+   different from "none", the texture is treated as procedural and any file names are ignored. Every builtin emits a
+   scalar field ``t`` in ``[0, 1]`` (``0`` maps to :ref:`rgb1<asset-texture-rgb1>`, ``1`` maps to
+   :ref:`rgb2<asset-texture-rgb2>`, or across :ref:`colors<asset-texture-colors>` when specified; ``flat`` and
+   ``checker`` take only ``0`` and ``1``) shared with :ref:`height field<asset-hfield-texture>` export. Where a two-row
+   strip is shown below, the top row is the raw grayscale 2D texture (``rgb1="0 0 0"``, ``rgb2="1 1 1"``) and the bottom
+   row is the matching height field colored with an illustrative ``colors`` ramp (height fields automatically normalize
+   elevation to ``[0, 1]``). See
+   `model/texture/ <https://github.com/google-deepmind/mujoco/tree/main/model/texture/>`__ for interactive 3D gallery
+   models. The keywords have the following meaning:
+
+   **flat**
+      Fills the entire texture with :ref:`rgb1<asset-texture-rgb1>`, except for the bottom face of cube and skybox
+      textures which is filled with :ref:`rgb2<asset-texture-rgb2>`.
+
+   **checker**
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_checker.png
+         :width: 25%
+         :align: right
+
+      Generates a 2-by-2 checker pattern with alternating colors given by :ref:`rgb1<asset-texture-rgb1>` and
+      :ref:`rgb2<asset-texture-rgb2>` (shown at right with ``rgb1="0.1 0.2 0.3"``, ``rgb2="0.2 0.3 0.4"``). This is
+      suitable for rendering ground planes and also for marking objects with rotational symmetries. Note that 2d
+      textures can be scaled so as to repeat the pattern as many times as necessary. For cube and skybox textures, the
+      checker pattern is painted on each side of the cube.
+
+   **gradient**
+      Generates a color gradient from :ref:`rgb1<asset-texture-rgb1>` to :ref:`rgb2<asset-texture-rgb2>` (see
+      :ref:`stops<asset-texture-stops>` and :ref:`mark<asset-texture-mark>` for examples). The interpolation in color
+      space is done through a sigmoid function. For cube and skybox textures the gradient is along the +Y axis, i.e.,
+      from top to bottom for skybox rendering.
+
+   **perlin**
+      Sums octaves of `Perlin noise <https://en.wikipedia.org/wiki/Perlin_noise>`__
+      (`fractional Brownian motion <https://en.wikipedia.org/wiki/Fractional_Brownian_motion>`__), each successive
+      octave multiplying the spatial frequency by ``lacunarity`` and amplitude by ``gain``, mapped to ``[0, 1]`` via
+      ``0.5 + 0.6 * sum / sqrt(total_sq)`` (where ``total_sq`` is the sum of squared octave amplitudes, clamped). The
+      lowest octave spans :ref:`frequency<asset-texture-frequency>` cycles across the texture, so the coarse structure
+      stays fixed as octaves are added. Accepts optional :ref:`params<asset-texture-params>`
+      ``[octaves, gain, lacunarity]`` (defaults ``4``, ``0.5``, and ``2``; ``octaves`` is an integer in ``[1, 16]``,
+      ``gain`` is in ``[0, 10]``, ``lacunarity`` is in ``[1, 1e6]`` with
+      ``(max(fx, fy) + warp) * lacunarity^(octaves - 1) <= 1e15``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_perlin.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``octaves``, ``gain``) at ``frequency="2 2"``, ``seed="4"``; each column changes one of the two.
+      ``octaves`` adds finer detail and ``gain`` sets how much weight that detail carries, so the two interact:
+      ``gain`` has no effect when ``octaves`` is ``1``, and a small ``gain`` leaves high octaves faint. 3D height is
+      scaled down toward the right so fine detail stays legible.
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_perlin_lacunarity.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with ``lacunarity`` at ``frequency="2 2"``, ``seed="4"``, ``octaves = 4``, and ``gain = 0.5``
+      (default ``2``). Larger values widen the frequency jump between successive octaves, mixing broad hills with finer
+      grit; ``2``, ``3``, and ``4`` tile seamlessly in 2D, while ``1.4`` does not. 3D height is scaled down toward the
+      right so fine detail stays legible.
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/perlin_cubemap.png
+         :width: 38%
+         :align: right
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/perlin_cubemap.xml
+
+      Uses :ref:`seed<asset-texture-seed>`. 2D textures sample half-open at ``c / width``, ``r / height``, wrapping each
+      octave whose frequency is an exact integer (so 2D textures tile seamlessly for
+      :ref:`texrepeat<asset-material-texrepeat>` when :ref:`frequency<asset-texture-frequency>` and ``lacunarity`` are
+      integers). Cube and skybox textures sample along the unit face direction scaled by ``frequency[0]`` (or
+      ``frequency[1]`` when ``0``), so they are continuous across cube edges. The image on the right shows two seamless
+      3D ``perlin`` cube maps (a clipped hypsometric ramp on the left; ``warp="0.65"``, ``levels="7"``, and
+      ``softness="0.28"`` on the right) with a warped ``gradient`` skybox
+      (`perlin_cubemap.xml <https://github.com/google-deepmind/mujoco/blob/main/model/texture/perlin_cubemap.xml>`__,
+      `open in MuJoCo Live <https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/texture/perlin_cubemap.xml>`__).
+      Assigning ``perlin`` to a :ref:`material layer<material-layer>` such as roughness or occlusion also breaks up
+      uniform PBR surfaces without an external image asset.
+
+   **waves**
+      Sinusoidal wave pattern in ``[0, 1]``: a 2D egg-crate
+      ``0.5 + 0.25 * (sin(2*pi*fx*u + phase_x) + sin(2*pi*fy*v + phase_y))`` when both
+      :ref:`frequency<asset-texture-frequency>` components are positive, or a 1D ``sin`` wave along the active axis when
+      one component is ``0``. Accepts optional :ref:`params<asset-texture-params>` ``[phase_x, phase_y]`` in radians
+      (defaults ``0`` and ``0``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_waves.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``frequency``; ``phase_x``); each column changes one value. Increasing ``frequency[0]`` packs more
+      1D crests along ``u``, shifting ``phase_x`` by ``1.57`` (roughly ``pi / 2``) moves the crests by a quarter cycle,
+      and raising ``frequency[1]`` turns the 1D wave into a 2D egg-crate while keeping those ``u`` positions fixed.
+
+      Samples half-open in 2D, tiles seamlessly on integer :ref:`frequency<asset-texture-frequency>`, and is evaluated
+      per face on cube and skybox textures.
+
+   **pyramid**
+      Square pyramid with ``0`` on cell borders and ``1`` at the cell center. Accepts no
+      :ref:`params<asset-texture-params>`; setting either :ref:`frequency<asset-texture-frequency>` component to ``0``
+      collapses it to a 1D ridge, and values greater than ``1`` repeat the cell.
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_pyramid.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with :ref:`frequency<asset-texture-frequency>` (and :ref:`clip<asset-texture-clip>` in the rightmost
+      column). Combine with :ref:`clip<asset-texture-clip>` (here ``clip="0 0.6"``) for a truncated frustum or flat
+      floor apron, and with :ref:`levels<asset-texture-levels>` and :ref:`invert<asset-texture-invert>` for stepped
+      pyramid pits.
+
+      Sampled inclusively at ``c / (width - 1)``, ``r / (height - 1)`` so both textures and height fields hit ``0``
+      and ``1`` on the exact corners and center. Evaluated per face on cube and skybox textures.
+
+   **ramp**
+      1D piecewise-linear slope or gable roof along ``u`` (or along ``v`` when ``frequency[0] == 0``), ranging from
+      ``0`` to ``1`` and repeated when the active :ref:`frequency<asset-texture-frequency>` component is not ``1``.
+      Accepts optional :ref:`params<asset-texture-params>` ``[symmetry]`` in ``[0, 1]`` (default ``1``), giving the peak
+      position within each cycle.
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_ramp.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with ``symmetry``: ``1`` rises from left to right, ``0.7`` yields an asymmetric ridge, ``0.5`` produces a
+      symmetric gable roof, and ``0`` descends from left to right. Combine with :ref:`clip<asset-texture-clip>` for a
+      flat top or floor, :ref:`invert<asset-texture-invert>` for a V-trough, or :ref:`levels<asset-texture-levels>` for
+      linear stairs. Because height field rows are reversed, ``frequency[0] == 0`` with ``symmetry = 1`` ascends toward
+      ``-Y``.
+
+      Sampled inclusively in both 2D textures and height fields, and evaluated per face on cube and skybox textures.
+
+   **dome**
+      Radial smoothstep dome with ``1`` at the cell center and ``0`` at radius ``>= 1``, repeated by
+      :ref:`frequency<asset-texture-frequency>` (setting one component to ``0`` yields a 1D arch; combine with
+      :ref:`invert<asset-texture-invert>` for a bowl). Accepts optional :ref:`params<asset-texture-params>`
+      ``[plateau]`` in ``[0, 1)`` (default ``0``), giving the flat center radius before the smoothstep falloff begins
+      (spanning an elliptical pad in meters on non-square height fields).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_dome.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with ``plateau`` (and :ref:`clip<asset-texture-clip>` in the rightmost column). Because ``dome``
+      transitions smoothly from ``plateau`` to ``1``, widening ``plateau`` preserves a rounded shoulder; compare the
+      last two columns, where ``plateau = 0.6`` stays smooth while ``clip="0 0.6"`` cuts a sharp flat-topped rim.
+
+      Sampled inclusively in both 2D textures and height fields, and evaluated per face on cube and skybox textures.
+
+   **voronoi**
+      `Worley / Voronoi <https://en.wikipedia.org/wiki/Worley_noise>`__ distance ``F1`` to the nearest jittered cell
+      site, scaled by ``1.15`` and clamped to ``[0, 1]`` (``0`` at each site, rising toward cell boundaries). Accepts
+      optional :ref:`params<asset-texture-params>` ``[jitter]`` in ``[0, 1]`` (default ``0.9``), controlling how far
+      each site may move randomly within its grid cell.
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_voronoi.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with ``jitter`` at ``frequency="4 4"``, ``seed="13"``. At ``0`` the sites sit on a regular square grid;
+      raising ``jitter`` breaks up the lattice into irregular pits. Setting ``invert="true"`` (rightmost column) flips
+      the pits into rounded cobbles.
+
+      Uses :ref:`seed<asset-texture-seed>`, samples half-open in 2D, tiles on integer
+      :ref:`frequency<asset-texture-frequency>`, and is evaluated per face on cube and skybox textures.
+
+   **voronoiedge**
+      Distance ``F2 - F1`` between the two nearest jittered Voronoi sites, passed through a smoothstep of width
+      ``width`` so cell seams are ``0`` and cell interiors are ``1``. Accepts optional
+      :ref:`params<asset-texture-params>` ``[jitter, width]`` in ``[0, 1]`` (defaults ``0.9`` and ``0.15``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_voronoiedge.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``jitter``, ``width``) at ``frequency="4 4"``, ``seed="13"``; each column changes one value.
+      ``jitter`` controls site irregularity and ``width`` widens and softens the seam groove. As a special case,
+      ``width = 0`` (rightmost column) skips the smoothstep and returns raw ``clamp(F2 - F1, 0, 1)``. Combine with
+      :ref:`warp<asset-texture-warp>` for organic mud cracks.
+
+      Uses :ref:`seed<asset-texture-seed>`, samples half-open in 2D, tiles on integer
+      :ref:`frequency<asset-texture-frequency>`, and is evaluated per face on cube and skybox textures.
+
+   **voronoicell**
+      Assigns one constant deterministic value per Voronoi cell. Accepts optional :ref:`params<asset-texture-params>`
+      ``[jitter, gap]`` in ``[0, 1]`` (defaults ``0.9`` and ``0.05``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_voronoicell.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``jitter``, ``gap``) at ``frequency="4 4"``, ``seed="13"``; each column changes one value.
+      ``jitter`` turns a regular tile grid (``0``) into irregular polygons. With ``gap = 0``, cells span the full
+      ``[0, 1]`` range with no mortar (mosaic). When ``gap > 0``, seams bevel down to ``0`` and cell interiors are
+      rescaled into ``[0.25, 1]`` so every slab stays distinct from the mortar joints (flagstones).
+
+      Uses :ref:`seed<asset-texture-seed>`, samples half-open in 2D, tiles on integer
+      :ref:`frequency<asset-texture-frequency>`, and is evaluated per face on cube and skybox textures.
+
+   **dunes**
+      Asymmetric wind-wave ridges sharpened by exponent ``1.35`` (``0`` in troughs, ``1`` at crests). Uses
+      ``frequency[0]`` along ``u`` (or ``frequency[1]`` rotating from ``v`` when ``frequency[0] == 0``) and is unwarped
+      by default; add :ref:`warp<asset-texture-warp>` for wind-swept curves. Accepts optional
+      :ref:`params<asset-texture-params>` ``[angle, symmetry]`` (defaults ``0`` radians and ``0.72``; ``symmetry`` is in
+      ``[0, 1]``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_dunes.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``angle``, ``symmetry``) at ``frequency="3 3"``; each column changes one value. ``symmetry``
+      shifts the crest within each cycle (``0.5`` symmetric; higher values steepen the lee slip face), and ``angle``
+      rotates the ridge direction in radians.
+
+      Samples half-open in 2D, tiles seamlessly on integer :ref:`frequency<asset-texture-frequency>` when ``angle = 0``,
+      and is evaluated per face on cube and skybox textures.
+
+   **brick**
+      Staggered running-bond brick or paver pattern with beveled mortar joints (``0``) and per-brick height variation.
+      Uses :ref:`frequency<asset-texture-frequency>` as ``(cols, rows)`` (substituting the nonzero component when one is
+      ``0``). Accepts optional :ref:`params<asset-texture-params>` ``[mortar, variation]`` (defaults ``0.06`` in
+      ``[0, 0.5)`` and ``0.25`` in ``[0, 1]``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_brick.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``mortar``, ``variation``) at ``frequency="4 8"``, ``seed="13"``; each column changes one value.
+      ``variation`` controls how strongly individual bricks differ in value (``0`` leaves all bricks flat at the same
+      height), and ``mortar`` sets the joint width fraction.
+
+      Uses :ref:`seed<asset-texture-seed>` and samples half-open in 2D. Because alternate rows shift by half a brick, it
+      tiles seamlessly when ``cols`` is an integer and ``rows`` is an even integer. Evaluated per face on cube and
+      skybox textures.
+
+   **craters**
+      Multi-scale jittered parabolic impact bowls with raised rims, starting from a baseline of ``0.65``, doubling
+      frequency and scaling depth by ``0.48`` at each layer, and clamping to ``[0, 1]``. Accepts optional
+      :ref:`params<asset-texture-params>` ``[layers, density]`` (defaults ``3`` integer in ``[1, 8]`` and ``0.6`` in
+      ``[0, 1]``).
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_craters.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with (``layers``, ``density``) at ``frequency="2 2"``, ``seed="13"``; each column changes one value.
+      ``layers`` adds finer, shallower impact passes, while ``density`` sets the probability that each cell contains a
+      crater (``0`` leaves the baseline flat; ``1`` fills every cell).
+
+      Uses :ref:`seed<asset-texture-seed>`, samples half-open in 2D, tiles on integer
+      :ref:`frequency<asset-texture-frequency>`, and is evaluated per face on cube and skybox textures.
+
+   **uniform**
+      Bilinearly interpolated uniform random values in ``[0, 1]`` on a periodic lattice of size
+      :ref:`frequency<asset-texture-frequency>`. Accepts no :ref:`params<asset-texture-params>`.
+
+      .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_uniform.png
+         :width: 100%
+         :align: center
+         :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+      Labelled with :ref:`frequency<asset-texture-frequency>` at ``seed="13"``. Because values are anchored to the
+      ``frequency`` lattice rather than individual pixels, the pattern scales cleanly with resolution and a coarse
+      height field stays aligned with a higher-resolution texture. The default ``frequency="1 1"`` is constant. Because
+      height fields sample inclusively at ``c / (ncol - 1)``, ``r / (nrow - 1)``, un-attenuated lattice sampling
+      requires ``frequency = (ncol - 1, nrow - 1)`` (for example, ``nrow="65" ncol="65"`` for ``frequency="64 64"``, or
+      a divisor when upsampling); pairing ``frequency="64 64"`` with ``64x64`` hits mid-cell averages near the center.
+      3D height is scaled down toward the right so fine detail stays legible.
+
+      Uses :ref:`seed<asset-texture-seed>`, samples half-open in 2D, tiles on integer
+      :ref:`frequency<asset-texture-frequency>`, and is evaluated per face on cube and skybox textures.
+
+.. _asset-texture-width:
+
+:at:`width`: :at-val:`int, "0"`
+   The width of a procedural texture, i.e., the number of columns in the image. Larger values usually result in higher
+   quality images, although in some cases (e.g. checker patterns) small values are sufficient. For textures loaded from
+   files, this attribute is ignored.
+
+.. _asset-texture-height:
+
+:at:`height`: :at-val:`int, "0"`
+   The height of the procedural texture, i.e., the number of rows in the image. For cube and skybox textures, this
+   attribute is ignored and the height is set to 6 times the :ref:`width<asset-texture-width>`. For textures loaded from
+   files, this attribute is ignored.
+
+.. _asset-texture-params:
+
+:at:`params`: :at-val:`real(k), optional`
+   Optional builtin-specific positional parameters (see :ref:`builtin<asset-texture-builtin>` for each generator's
+   signature and defaults). Omitted trailing parameters use their defaults; passing more parameters than a builtin
+   accepts is an error. Overriding a non-``none`` inherited :ref:`builtin<asset-texture-builtin>` with a different
+   builtin clears inherited ``params`` unless ``params`` is also given; pass ``params=""`` to clear an inherited default
+   explicitly.
+
+.. _asset-texture-frequency:
+
+:at:`frequency`: :at-val:`real(2), "1 1"`
+   Spatial cycles ``(fx, fy)`` across the texture for procedural builtins (and the noise scale when
+   :ref:`warp<asset-texture-warp>` is positive on ``gradient`` and ``checker``). Both components must lie in
+   ``[0, 1e6]`` with at least one positive. Ignored by ``gradient``, ``checker``, and ``flat`` when ``warp = 0``.
+
+.. _asset-texture-seed:
+
+:at:`seed`: :at-val:`int, "0"`
+   Deterministic integer seed for stochastic builtins and :ref:`warp<asset-texture-warp>`. Does not affect
+   ``mark="random"``.
+
+**Modifiers:** The following six attributes modify procedural textures in fixed order: :ref:`warp<asset-texture-warp>`
+(applied before evaluating the base generator), :ref:`clip<asset-texture-clip>`, :ref:`power<asset-texture-power>`,
+:ref:`levels<asset-texture-levels>` (with :ref:`softness<asset-texture-softness>`), and
+:ref:`invert<asset-texture-invert>`, followed by colorization and :ref:`mark<asset-texture-mark>`. They also apply to
+``flat``, ``checker``, and ``gradient``, leaving all builtins unchanged at their defaults. See `procedural_modifiers.xml
+<https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_modifiers.xml>`__ (`open in MuJoCo Live
+<https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/texture/procedural_modifiers.xml>`__) for
+combined examples.
+
+.. _asset-texture-warp:
+
+:at:`warp`: :at-val:`real, "0"`
+   Strength of periodic 3-octave Perlin domain warping applied in cycle units before evaluating any non-constant builtin
+   (and in 3D along the face direction for cube/skybox ``perlin`` and ``gradient``). Must lie in ``[0, 1e6]`` and
+   satisfy ``warp <= 1e6 * f`` for each positive :ref:`frequency<asset-texture-frequency>` component ``f``; ``0``
+   disables warping. Preserves tiling when :ref:`frequency<asset-texture-frequency>` components are integers.
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_warp.png
+      :width: 100%
+      :align: center
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_modifiers.xml
+
+   Labelled with ``warp`` on ``dunes`` (``frequency="3 3"``, ``seed="4"``). At ``0`` the ridges are straight; small
+   values bend them into wind-swept curves, and values near ``1`` fold the pattern into swirling contours.
+
+.. _asset-texture-clip:
+
+:at:`clip`: :at-val:`real(2), "0 1"`
+   Input scalar clamp window ``[lo, hi]`` mapped linearly to ``[0, 1]`` via ``clamp((t - lo) / (hi - lo), 0, 1)`` before
+   :ref:`power<asset-texture-power>`, :ref:`levels<asset-texture-levels>`, and :ref:`invert<asset-texture-invert>`. Must
+   satisfy ``0 <= lo < hi <= 1``; ``0 1`` leaves ``t`` unchanged. Values below ``lo`` flatten to ``0`` (flat floors) and
+   values above ``hi`` flatten to ``1`` (flat tops or frustums).
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_clip.png
+      :width: 100%
+      :align: center
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_modifiers.xml
+
+   Labelled with ``lo hi`` on ``waves`` (``frequency="2 2"``). Raising ``lo`` flattens troughs into a floor, lowering
+   ``hi`` slices peaks into flat plateaus (and turns ``pyramid`` or ``ramp`` into a frustum), and tightening both
+   stretches mid-range contrast.
+
+.. _asset-texture-power:
+
+:at:`power`: :at-val:`real, "1"`
+   Gamma exponent replacing the clamped ``[0, 1]`` scalar ``t`` with ``t^power`` after :ref:`clip<asset-texture-clip>`
+   and before :ref:`levels<asset-texture-levels>` and :ref:`invert<asset-texture-invert>`. Must be finite and strictly
+   positive; ``1`` leaves ``t`` unchanged.
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_power.png
+      :width: 100%
+      :align: center
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_modifiers.xml
+
+   Labelled with ``power`` on ``perlin`` (``frequency="2 2"``, ``seed="4"``, ``params="4 0.5"``). Values below ``1``
+   lift lows into broad plateaus with narrow valleys; values above ``1`` widen valleys and sharpen peaks.
+
+.. _asset-texture-levels:
+
+:at:`levels`: :at-val:`int, "0"`
+   Number of quantization levels applied to the ``[0, 1]`` scalar field of any builtin after
+   :ref:`power<asset-texture-power>` and before :ref:`invert<asset-texture-invert>`, colorization, and height field
+   export. ``0`` disables quantization; otherwise must be at least ``2``. Hard quantization (when
+   :ref:`softness<asset-texture-softness>` is ``0``) computes
+   ``clamp(floor(t * levels), 0, levels - 1) / (levels - 1)``.
+
+.. _asset-texture-softness:
+
+:at:`softness`: :at-val:`real, "0"`
+   Smoothstep transition width for :ref:`levels<asset-texture-levels>`, as a fraction of a step bin. Must lie in
+   ``[0, 1]``; ignored when :ref:`levels<asset-texture-levels>` is ``0``. ``0`` produces hard steps; positive values
+   replace each step cliff with a smoothstep ramp; ``1`` removes interior flat treads, while outer half-bins
+   ``[0, 0.5 / levels]`` and ``[1 - 0.5 / levels, 1]`` remain flat at ``0`` and ``1``.
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_softness_light.png
+      :width: 78%
+      :align: center
+      :class: only-light
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_softness_dark.png
+      :width: 78%
+      :align: center
+      :class: only-dark
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_levels.png
+      :width: 100%
+      :align: center
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_modifiers.xml
+
+   Labelled with :ref:`levels<asset-texture-levels>` (or ``levels; softness``) on the same ``perlin`` field: ``0``
+   disables quantization, ``4`` produces hard flat terraces, ``4; 0.35`` adds smoothstep risers between treads, and
+   ``4; 0.85`` softens almost the entire step into a wavy slope.
+
+.. _asset-texture-invert:
+
+:at:`invert`: :at-val:`[false, true], "false"`
+   .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_invert.png
+      :width: 15%
+      :align: right
+
+   If "true", replaces the ``[0, 1]`` scalar field ``t`` with ``1 - t`` (after :ref:`levels<asset-texture-levels>`) for
+   any builtin before colorization and height field export, for example turning ``voronoi`` pits into cobbles or a
+   ``dome`` into the bowl shown on the right (``builtin="dome" invert="true"``).
+
+.. _asset-texture-rgb1:
+
+:at:`rgb1`: :at-val:`real(3), "0.8 0.8 0.8"`
+   The first color used for procedural texture generation. This color is also used to fill missing sides of cube and
+   skybox textures loaded from files. The components of this and all other RGB(A) vectors should be in the range [0 1].
+
+.. _asset-texture-rgb2:
+
+:at:`rgb2`: :at-val:`real(3), "0.5 0.5 0.5"`
+   The second color used for procedural texture generation.
+
+.. _asset-texture-colors:
+
+:at:`colors`: :at-val:`real(3*k), optional`
+   Multi-stop RGB color ramp for procedural textures, given as a sequence of ``k >= 2`` RGB triples with components in
+   ``[0, 1]``. When specified, overrides :ref:`rgb1<asset-texture-rgb1>` and :ref:`rgb2<asset-texture-rgb2>` and
+   interpolates across stops in Oklab color space (treating RGB components as linear unless
+   :ref:`colorspace<asset-texture-colorspace>` is ``"sRGB"``). The scalar parameter maps ``0`` to the ``rgb1`` end and
+   ``1`` to the ``rgb2`` end: for ``gradient``, this is the sigmoid-mapped scalar from center to edge for ``2d`` and
+   from ``+Y`` (top) to bottom for ``cube``/``skybox``; ``checker`` and ``flat`` only sample ``0`` and ``1`` (using only
+   the first and last colors and ignoring intermediate stops, and ``2d`` ``flat`` uses only the first). ``colors`` does
+   not replace ``rgb1`` when filling omitted faces of file-backed ``cube``/``skybox`` textures. The procedural builtins
+   map their ``[0, 1]`` scalar (after optional :ref:`warp<asset-texture-warp>`, :ref:`clip<asset-texture-clip>`,
+   :ref:`power<asset-texture-power>`, :ref:`levels<asset-texture-levels>`, :ref:`softness<asset-texture-softness>`, and
+   :ref:`invert<asset-texture-invert>`) across the same ramp. Legacy two-color ``rgb1``/``rgb2`` interpolation remains
+   linear RGB when ``colors`` is omitted; pass ``colors=""`` to clear an inherited default.
+
+.. _asset-texture-stops:
+
+:at:`stops`: :at-val:`real(k), optional`
+   Non-decreasing stop positions in ``[0, 1]`` corresponding to the ``k`` RGB triples in
+   :ref:`colors<asset-texture-colors>`. Requires ``colors`` and must have length ``k``. When omitted, stops are spaced
+   evenly from ``0`` to ``1``. Values below the first stop or above the last stop clamp to the endpoint colors; equal
+   adjacent stops create sharp color bands. Overriding a non-empty inherited ``colors`` with a different length clears
+   inherited ``stops`` unless ``stops`` is also given; pass ``stops=""`` to clear an inherited default explicitly.
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/color_ramps_light.png
+      :width: 90%
+      :align: center
+      :class: only-light
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/color_ramps.xml
+
+   .. image:: https://www.gstatic.com/mujoco/model/texture/color_ramps_dark.png
+      :width: 90%
+      :align: center
+      :class: only-dark
+      :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/color_ramps.xml
+
+.. _asset-texture-mark:
+
+:at:`mark`: :at-val:`[none, edge, cross, random, contour], "none"`
+   Procedural textures can be marked with the :ref:`markrgb<asset-texture-markrgb>` color, on top of the colors
+   determined by the :ref:`builtin<asset-texture-builtin>` type. "edge" means that the edges of all texture images are
+   marked. "cross" means that a cross is marked in the middle of each image. "random" means that randomly chosen pixels
+   are marked (controlled by :ref:`random<asset-texture-random>`). "contour" draws 1-pixel iso-value contour lines
+   across 10 evenly spaced elevation bands of the underlying scalar field (marks affect only the rendered RGB texture,
+   never :ref:`height field<asset-hfield-texture>` elevation). All other markings are either one or two pixels wide,
+   thus the markings may appear larger and more diffuse on smaller textures. See
+   `model/texture/ <https://github.com/google-deepmind/mujoco/tree/main/model/texture/>`__ for example models.
+
+   .. figure:: https://www.gstatic.com/mujoco/model/texture/texture_marks.png
+      :width: 100%
+      :align: center
+
+      The four non-empty ``mark`` modes on a ``128 x 128`` 2D ``gradient`` texture (``markrgb="0.98 0.97 0.94"``,
+      default ``random="0.01"``), shown with nearest-neighbor upscaling so 1-texel marks remain visible.
+
+.. _asset-texture-markrgb:
+
+:at:`markrgb`: :at-val:`real(3), "0 0 0"`
+   The color used for procedural texture markings.
+
+.. _asset-texture-random:
+
+:at:`random`: :at-val:`real, "0.01"`
+   When the :ref:`mark<asset-texture-mark>` attribute is set to "random", this attribute determines the probability of
+   turning on each pixel. Note that larger textures have more pixels, and the probability here is applied independently
+   to each pixel -- thus the texture size and probability need to be adjusted jointly. Together with a gradient skybox
+   texture, this can create the appearance of a night sky with stars. The random number generator is initialized with a
+   fixed seed.
 
 
 .. _asset-material:
@@ -2371,8 +2950,8 @@ defined. Its body name is automatically defined as "world".
    - **Kinematic root**: The body's parent is either the world body or a static body.
    - **Leaf body**: The body is a leaf node in the kinematic tree (it has no child bodies).
    - **Origin-centered joints**: All joints belonging to this body must reside at the body's origin.
-   - **Aligned joint axes**: Any hinge or slide joint axes must be aligned with the local coordinate axes, and at most
-     one joint with rotational degrees of freedom (hinge or ball) is permitted.
+   - **Aligned joint axes**: Any hinge or slide joint axes must be aligned with the local coordinate axes, slide joints
+     must not share an axis, and at most one joint with rotational degrees of freedom (hinge or ball) is permitted.
    - **No inertia-bearing tendons**: The body must not contain sites or geoms used as wrap objects by any tendon that
      has non-zero :ref:`armature<tendon-spatial-armature>`.
 
@@ -2894,7 +3473,8 @@ helps clarify the role of bodies and geoms in MuJoCo.
 
 :at:`priority`: :at-val:`int, "0"`
    The geom priority determines how the properties of two colliding geoms are combined to form the properties of the
-   contact. This interacts with the solmix attribute. See :ref:`CContact`.
+   contact. This interacts with :ref:`option/fricmix <option-fricmix>` and :ref:`option/solmix <option-solmix>`.
+   See :ref:`CContact`.
 
 .. _body-geom-size:
 
@@ -2962,9 +3542,9 @@ helps clarify the role of bodies and geoms in MuJoCo.
    Contact friction parameters for dynamically generated contact pairs. The first number is the sliding friction, acting
    along both axes of the tangent plane. The second number is the torsional friction, acting around the contact normal.
    The third number is the rolling friction, acting around both axes of the tangent plane. The friction parameters for
-   the contact pair are combined depending on the solmix and priority attributes, as explained in :ref:`Contact
-   parameters <CContact>`. See the general :ref:`Contact<coContact>` section for descriptions of the semantics of this
-   attribute.
+   the contact pair are combined depending on :ref:`option/fricmix <option-fricmix>` and :at:`priority`, as explained in
+   :ref:`Contact parameters <CContact>`. See the general :ref:`Contact<coContact>` section for descriptions of the
+   semantics of this attribute.
 
 .. _body-geom-mass:
 
@@ -2993,16 +3573,18 @@ helps clarify the role of bodies and geoms in MuJoCo.
 
 .. _body-geom-solmix:
 
-:at:`solmix`: :at-val:`real, "1"`
-   This attribute specifies the weight used for averaging of contact parameters, and interacts with the priority
-   attribute. See :ref:`CContact`.
+:at:`solmix`: :at-val:`real`
+   Removed in MuJoCo 4.1.0. This attribute is still accepted for backwards compatibility but is ignored and is not
+   saved. It will be removed in a future release. Equal-priority contacts now combine :at:`solref` and :at:`solimp`
+   according to the global :ref:`option/solmix <option-solmix>` attribute.
 
 .. _body-geom-solref:
 
 .. _body-geom-solimp:
 
 :at:`solref`, :at:`solimp`
-   Constraint solver parameters for contact simulation. See :ref:`CSolver`.
+   Constraint solver parameters for contact simulation. Equal-priority pairs combine these parameters according to
+   :ref:`option/solmix <option-solmix>`. See :ref:`CSolver` and :ref:`Contact parameters <solmixing>`.
 
 .. _body-geom-margin:
 
@@ -3068,7 +3650,10 @@ helps clarify the role of bodies and geoms in MuJoCo.
    the desired interaction range. This can be used to model magnets. Resting penetration is unaffected by adhesion (the
    compression behavior of the contact is unchanged; only a tensile branch is added), and :ref:`mj_contactForce` reports
    the net interface force, whose normal component can be negative under tension. The underlying model is described in
-   the :ref:`Computation chapter<soAdhesion>`. For adhesion as a *controlled* force — switched on and off like a vacuum
+   the :ref:`Computation chapter<soAdhesion>`. Under :ref:`IPC<option-flag-ipc>`, static geoms
+   (``body_weldid == 0``) with nonzero ``adhesion`` also participate in flex--geom
+   :ref:`flex adhesion<flex-contact-adhesion>` (as a per-vertex force in N using :ref:`gap<body-geom-gap>` as the
+   detachment range). For adhesion as a *controlled* force — switched on and off like a vacuum
    gripper, dividing a total force between a body's contacts and pressing the bodies together — see the :ref:`adhesion
    actuator<actuator-adhesion>`.
 
@@ -3346,9 +3931,15 @@ and the +Y axis points up. Thus the frame position and orientation are the key a
 
 .. _body-camera-projection:
 
-:at:`projection`: :at-val:`[perspective, orthographic], "perspective"`
-   Whether the camera uses a perspective (the default) or orthographic projection. Setting this
-   attribute to "orthographic" changes the semantic of the :ref:`fovy<body-camera-fovy>` attribute, see below.
+:at:`projection`: :at-val:`[perspective, orthographic, fisheye], "perspective"`
+   Projection model of the camera:
+
+   - :at-val:`perspective`: Standard pinhole projection, optionally with lens distortion; see
+     :ref:`distortion<body-camera-distortion>`.
+   - :at-val:`orthographic`: Orthographic projection. Setting this attribute to "orthographic" changes the semantics of
+     the :ref:`fovy<body-camera-fovy>` attribute, see below. Non-zero :ref:`distortion<body-camera-distortion>` is not
+     supported.
+   - :at-val:`fisheye`: Kannala-Brandt fisheye projection; see :ref:`distortion<body-camera-distortion>`.
 
 .. _body-camera-fovy:
 
@@ -3357,7 +3948,11 @@ and the +Y axis points up. Thus the frame position and orientation are the key a
    degrees, regardless of the global :ref:`compiler/angle <compiler-angle>` setting. If the camera uses an orthographic
    projection, the field-of-view is expressed in units of length; note that in this case the default of 45 is too large
    for most scenes and should likely be reduced. In either case, the horizontal field of view is computed automatically
-   given the window size and the vertical field of view.
+   given the window size and the vertical field of view. When :ref:`projection<body-camera-projection>` is
+   :at-val:`fisheye` or :ref:`distortion<body-camera-distortion>` is non-zero, :at:`fovy` sets the pinhole focal length
+   applied to distorted normalized coordinates rather than the actual optical field of view. Specifying
+   :ref:`sensorsize<body-camera-sensorsize>` with :ref:`focal<body-camera-focal>` or
+   :ref:`focalpixel<body-camera-focalpixel>` is recommended for fisheye cameras.
 
 .. _body-camera-resolution:
 
@@ -3401,6 +3996,50 @@ and the +Y axis points up. Thus the frame position and orientation are the key a
    Offset of the principal point (optical axis intersection with the image plane) from the image center. If both are
    specified, the pixel value is used. At zero offset, the rendered image is centered on the camera's negative Z axis,
    as in a standard pinhole camera model.
+
+.. _body-camera-distortion:
+
+:at:`distortion`: :at-val:`real(mjNDISTCOEF), "0 0 ..."`
+   Lens distortion coefficients for the camera's :ref:`projection<body-camera-projection>` model. Up to
+   ``mjNDISTCOEF`` = 8 values can be given; unspecified trailing values default to 0, or inherit from the default class
+   if one is set. Pass explicit trailing zeros to clear inherited coefficients. Coefficient ordering matches OpenCV's
+   ``distCoeffs`` and ``cv::fisheye`` ``D`` vectors so OpenCV calibration output can be pasted in directly:
+
+   - For :at-val:`perspective`, these are the Brown-Conrady radial-tangential coefficients with OpenCV's rational
+     extension ``k1 k2 p1 p2 k3 k4 k5 k6``; all zeros gives a standard pinhole camera. For undistorted normalized
+     pinhole coordinates :math:`(x, y)` with :math:`r^2 = x^2 + y^2`, the distorted coordinates are:
+
+     .. math::
+
+        \begin{aligned}
+        s   &= \frac{1 + k_1 r^2 + k_2 r^4 + k_3 r^6}{1 + k_4 r^2 + k_5 r^4 + k_6 r^6} \\
+        x_d &= s x + 2 p_1 x y + p_2 (r^2 + 2 x^2) \\
+        y_d &= s y + p_1 (r^2 + 2 y^2) + 2 p_2 x y
+        \end{aligned}
+
+     See `OpenCV calib3d <https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html>`__ and
+     `Distortion (optics) <https://en.wikipedia.org/wiki/Distortion_(optics)>`__.
+   - For :at-val:`fisheye`, these are the Kannala-Brandt coefficients ``k1 k2 k3 k4``; all zeros gives an ideal
+     equidistant fisheye. A ray at angle :math:`\theta` from the optical axis is imaged at distorted normalized radius:
+
+     .. math::
+
+        \theta_d = \theta (1 + k_1 \theta^2 + k_2 \theta^4 + k_3 \theta^6 + k_4 \theta^8)
+
+     See `OpenCV cv::fisheye <https://docs.opencv.org/4.x/db/d58/group__calib3d__fisheye.html>`__ and
+     `Kannala & Brandt (TPAMI 2006) <https://doi.org/10.1109/TPAMI.2006.153>`__.
+   - For :at-val:`orthographic`, non-zero coefficients are not allowed.
+
+   For both distorted :at-val:`perspective` and :at-val:`fisheye` cameras, :ref:`sensorsize<body-camera-sensorsize>`,
+   :ref:`focal<body-camera-focal>`, :ref:`principal<body-camera-principal>`, and :ref:`fovy<body-camera-fovy>` map
+   *distorted* normalized image coordinates :math:`(x_d, y_d)` to pixels, as in OpenCV. Note that OpenCV's principal
+   point :math:`(c_x, c_y)` is measured in pixels from the center of the top-left pixel with :math:`y` pointing down, so
+   for an image of width :math:`W` and height :math:`H`, :at:`principalpixel` = :math:`((W-1)/2 - c_x, (H-1)/2 - c_y)`.
+
+   Lens distortion is currently ignored by the classic OpenGL renderer and by camera sensors, and attaching a
+   :ref:`rangefinder<sensor-rangefinder>` or :ref:`camprojection<sensor-camprojection>` sensor to a :at-val:`fisheye`
+   camera is rejected at compile time. Fisheye rendering is supported by the :doc:`MuJoCo Warp <mjwarp/index>` batch
+   renderer (see :ref:`Batch Rendering <mjwBatchRendering>`), with Filament support to come.
 
 .. _body-camera-ipd:
 
@@ -3669,12 +4308,20 @@ saving the XML:
    The name of the flex element being generated automatically. This name is used as a prefix for all bodies that are
    automatically generated here, and is also referenced by the corresponding flex equality constraint (if applicable).
 
+.. _body-flexcomp-class:
+
+:at:`class`: :at-val:`string, optional`
+   Defaults class for setting unspecified attributes of the generated :ref:`flex<deformable-flex>`. If omitted,
+   inherits the enclosing body's or frame's ``childclass`` (or the top-level ``main`` defaults class).
+
 .. _body-flexcomp-dim:
 
 :at:`dim`: :at-val:`int(1), "2"`
-   Dimensionality of the flex object. This value must be 1, 2 or 3. The flex elements are capsules in 1D, triangles with
-   radius in 2D, and tetrahedra with radius in 3D. Certain flexcomp types imply a dimensionality, in which case the
-   value specified here is ignored.
+   Dimensionality of the flex object. This value must be 0, 1, 2 or 3. The flex elements are spheres (edgeless point
+   clouds; see :ref:`Particles<CParticles>`) in 0D, capsules in 1D, triangles with radius in 2D, and tetrahedra with
+   radius in 3D. When ``dim="0"``, :at:`radius` must be positive, and ``grid``, ``box``, ``cylinder``, ``ellipsoid``,
+   ``disc``, ``circle``, ``direct``, and ``mesh`` generate filled or vertex point clouds with one 0-simplex element per
+   particle. Certain flexcomp types imply a dimensionality unless ``dim="0"`` is explicitly specified.
 
 .. youtube:: uNt3i8hrJu4
    :align: right
@@ -3702,9 +4349,11 @@ saving the XML:
      parallel to the parent body's X-Y plane.
 
    **trilinear**
-     Three translational dofs at each corner of the bounding box of the flex, for a total of 24 dofs for the entire
-     flex, independent of the number of vertices. The positions of the vertices are updated using trilinear
-     interpolation over the bounding box.
+     Three translational dofs at each node of the interpolation grid (24 dofs for a ``1 1 1`` grid, independent of the
+     number of vertices). In volume mode (``elastic2d="none"``), vertex positions are updated using trilinear
+     interpolation over the bounding-box grid. In shell mode (``elastic2d`` other than ``"none"``), only the boundary
+     nodes are created and shrink-wrapped onto the mesh surface to form a coarse triangulated shell cage, and mesh
+     vertices follow the cage via linear barycentric weights.
 
    .. youtube:: qJFbx-FR7Bc
       :align: right
@@ -3726,7 +4375,8 @@ saving the XML:
      flexes, it enables curved deformation modes, while the only modes achievable for trilinear flexes are
      stretch/compression and shear. To understand the difference between the two parametrizations, see `a trilinear cube
      <https://github.com/google-deepmind/mujoco/blob/main/model/flex/trilinear.xml>`__ and `a quadratic cube
-     <https://github.com/google-deepmind/mujoco/blob/main/model/flex/quadratic.xml>`__.
+     <https://github.com/google-deepmind/mujoco/blob/main/model/flex/quadratic.xml>`__. Not supported in shell mode
+     (``elastic2d`` other than ``"none"``); use **trilinear** with a finer :at:`cellcount` instead.
 
    Note that a higher interpolation order generally requires a smaller time step for stability, although usually not as
    large as with the "full" option and a fine mesh.
@@ -3807,9 +4457,10 @@ saving the XML:
 
 :at:`cellcount`: :at-val:`int(3), "1 1 1"`
    Specifies the number of cells in each dimension for the background interpolation grid when using **trilinear** or
-   **quadratic** dofs. Compilation and simulation cost scale with ``cellcount`` and the interpolation order
-   (:ref:`dof<body-flexcomp-dof>`); compiled cell stiffness and cut-cell quadrature weights are cached across
-   recompilations.
+   **quadratic** dofs. In shell mode (``elastic2d`` other than ``"none"``), only the boundary surface nodes of the
+   grid are created and shrink-wrapped onto the mesh surface. Compilation and simulation cost scale with ``cellcount``
+   and the interpolation order (:ref:`dof<body-flexcomp-dof>`); compiled volumetric cell stiffness and cut-cell
+   quadrature weights are cached across recompilations.
 
 .. _body-flexcomp-spacing:
 
@@ -3849,7 +4500,9 @@ saving the XML:
 :at:`inertiabox`: :at-val:`real(1), "0.005"`
    Even though the automatically-generated bodies have the physics of point masses, with slider joints, MuJoCo still
    requires each body to have rotational inertia. The inertias generated here are diagonal, and are computed such that
-   the corresponding equivalent-inertia boxes have sides equal to this value.
+   the corresponding equivalent-inertia boxes have half-sizes equal to this value (matching Stokes sphere diameter
+   ``2 * inertiabox`` under ambient medium fluid drag). When ``dim="0"``, this defaults to :at:`radius` unless
+   explicitly specified.
 
 .. _body-flexcomp-file:
 
@@ -3938,11 +4591,14 @@ saving the XML:
 .. _flexcomp-contact-solimp:
 .. _flexcomp-contact-margin:
 .. _flexcomp-contact-gap:
-.. _flexcomp-contact-passive:
+.. _flexcomp-contact-adhesion:
+.. _flexcomp-contact-adhesionside:
+.. _flexcomp-contact-ipc:
 
 .. |body/flexcomp/contact attrib list| replace::
    :at:`internal`, :at:`selfcollide`, :at:`activelayers`, :at:`contype`, :at:`conaffinity`, :at:`condim`,
-   :at:`priority`, :at:`friction`, :at:`solmix`, :at:`solimp`, :at:`margin`, :at:`gap`
+   :at:`priority`, :at:`friction`, :at:`solmix`, :at:`solimp`, :at:`margin`, :at:`gap`, :at:`adhesion`, :at:`adhesionside`,
+   :at:`ipc`
 
 |body/flexcomp/contact attrib list|
    Same as in :ref:`flex/contact<flex-contact>`. All attributes are passed through to the automatically-generated flex.
@@ -3961,8 +4617,8 @@ element is used to adjust the properties of all edges in the flex.
 :at:`equality`: :at-val:`[false, true, strain], "false"`
    The type of equality constraint applied to this edge. If :at-val:`false`, no equality constraint is applied. If
    :at-val:`true`, then edge constraints are enforced. If :at-val:`strain`, then a constraint is added to enforce that the
-   invariants of the strain tensor do not change; this is the only equality constraint type supported for trilinear and
-   quadratic :ref:`dofs<body-flexcomp-dof>` elements, see :ref:`here<equality-flexstrain>`.
+   invariants of the strain tensor do not change; this is supported only for volumetric (``elastic2d="none"``) trilinear
+   and quadratic :ref:`dofs<body-flexcomp-dof>` elements, see :ref:`here<equality-flexstrain>`.
 
 .. _flexcomp-edge-solref:
 .. _flexcomp-edge-solimp:
@@ -4412,17 +5068,23 @@ cases, the user will specify a :el:`flexcomp` which will then automatically cons
 :at:`name`: :at-val:`string, optional`
    Name of the flex.
 
+.. _deformable-flex-class:
+
+:at:`class`: :at-val:`string, optional`
+   Defaults class for setting unspecified attributes.
+
 .. _deformable-flex-dim:
 
 :at:`dim`: :at-val:`int, "2"`
-   Dimensionality of the flex. Allowed values are 1, 2 and 3. In 1D the elements are capsules, in 2D the elements are
-   triangles with radius, in 3D the elements are tetrahedra with (optional) radius.
+   Dimensionality of the flex. Allowed values are 0, 1, 2 and 3. In 0D the elements are spheres (single-vertex
+   particles with no edges), in 1D the elements are capsules, in 2D the elements are triangles with radius, in 3D the
+   elements are tetrahedra with (optional) radius.
 
 .. _deformable-flex-radius:
 
 :at:`radius`: :at-val:`real, "0.005"`
-   Radius of all flex elements. It can be zero in 3D, but must be positive in 1D and 2D. The radius affects both
-   collision detection and rendering. In 1D and 2D it is needed to make the elements volumetric.
+   Radius of all flex elements. It can be zero in 3D, but must be positive in 0D, 1D and 2D. The radius affects both
+   collision detection and rendering. In 0D, 1D and 2D it is needed to make the elements volumetric.
 
 .. _deformable-flex-body:
 
@@ -4453,7 +5115,8 @@ cases, the user will specify a :el:`flexcomp` which will then automatically cons
 
 :at:`element`: :at-val:`int((dim+1)*nelem), required`
    For each element of the flex, this lists the zero-based indices of the vertices forming that flex element. We need
-   two vertices to specify a capsule, three vertices to specify a triangle, and four vertices to specify a tetrahedron -
+   one vertex to specify a 0D sphere particle (where ``nelem == nvert`` and ``elem[i] == i`` are required), two vertices
+   to specify a capsule, three vertices to specify a triangle, and four vertices to specify a tetrahedron -
    which is why the number of indices equals (dim+1) times the number of elements. In 2D, the vertices should be listed
    in counter-clockwise order. In 1D and 3D the order is irrelevant; in 3D the model compiler will rearrange the
    vertices as needed. Repeated vertex indices within a flex element are not allowed. The topology of the flex is not
@@ -4555,9 +5218,14 @@ For 3D flexes, the stretching energy density is :math:`\mu \, \textrm{tr}(\varep
 :math:`E` and :ref:`poisson<flex-elasticity-poisson>` :math:`\nu`. For 2D flexes (shells of
 :ref:`thickness<flex-elasticity-thickness>` :math:`t`), the stretching (membrane) energy per unit area is :math:`t` times
 the same density with the plane-stress parameter :math:`\lambda^* = E \nu / (1 - \nu^2)` instead of :math:`\lambda`.
-The bending energy of 2D flexes is a discrete hinge model for flat references, normalized so that bending a flat sheet
-into a cylinder of curvature :math:`\kappa` stores the Kirchhoff plate energy :math:`D \kappa^2 / 2` per unit area, with
-bending rigidity :math:`D = E t^3 / (12 (1 - \nu^2))`. Poisson's ratio enters the bending energy only through :math:`D`.
+The bending energy of 2D flexes uses an area-weighted Crouzeix-Raviart (:math:`CR_1`) triangle bending model
+(`Quaglino, 2012 <https://doi.org/10.53846/goediss-2533>`__, Section 4.1.3) measured from each interior edge's rest
+dihedral angle :math:`\theta_{0,e}`. It is exact for arbitrary curved rest meshes (zero rest force, including sharp
+creases) and for constant-curvature deformations on flat grids: bending a flat sheet into a cylinder of curvature
+:math:`\kappa` stores the Kirchhoff plate energy :math:`D \kappa^2 / 2` per unit area, with bending rigidity
+:math:`D = E t^3 / (12 (1 - \nu^2))`, and couples orthogonal curvatures through Poisson's ratio :math:`\nu`
+(anticlastic bending, twist, and spherical bending). Bending damping proportional to
+:ref:`damping<flex-elasticity-damping>` is frame-indifferent.
 
 **1D flexes** are `discrete elastic rods <https://www.cs.columbia.edu/cg/pdfs/143-rods.pdf>`__ with bending and torsion
 and cross-section given by :ref:`section<flex-elasticity-section>` (see :ref:`Rods <CRod>` for details):
@@ -4599,18 +5267,21 @@ and cross-section given by :ref:`section<flex-elasticity-section>` (see :ref:`Ro
   bending stiffnesses :math:`k_{1,2} = E I_{1,2} / (\ell_0 + \ell_1)` are anisotropic, all interior vertices carry
   directional reference curvature in the material frame, and bending damping uses the geometric mean
   :math:`\sqrt{k_1 k_2}` on the weak axis so that the damping ratio :math:`\zeta_i \propto \sqrt{k_i}` is equalized
-  across both principal axes. Rendering and collisions with planes, spheres, capsules, boxes, and other 1D rods use an
-  oriented box of half-sizes :ref:`sectionsize<flex-elasticity-sectionsize>` in the DER material frame.
-  Against other geom types (meshes, cylinders, ellipsoids, height fields) and 2D or 3D flexes, the elements collide as
-  capsules whose radius is the minor half-size, which the compiler assigns to :at:`radius`; an explicit :at:`radius`
-  that differs from it is a compile error.
+  across both principal axes. Rendering and collisions with planes, spheres, capsules, boxes, and 1D, 2D, or 3D flexes
+  use an oriented box of half-sizes :ref:`sectionsize<flex-elasticity-sectionsize>` in the DER material frame.
+  Against other geom types (meshes, cylinders, ellipsoids, height fields) and degenerate flat tetrahedra, the elements
+  collide as capsules whose radius is the minor half-size, which the compiler assigns to :at:`radius`; an explicit
+  :at:`radius` that differs from it is a compile error.
 - **State:** In ``mjData.plastic`` at ``flex_plasticadr[f]``, an open rod with per-edge twist joints (every box-section
   rod has them) stores ``6 n + (n - 1)`` numbers: the time-parallel reference frames ``(t_old, u_old)`` of its
   :math:`n` edges, followed by the reference twist of each interior vertex, unwrapped across steps so that the twist
-  energy stays continuous when the rod writhes or tumbles. This is not plasticity, but state snapshots must include
-  ``mjSTATE_PLASTIC`` to save and restore it. Without it (after :ref:`mj_resetData` or a keyframe without plastic
-  state), the reference frames restart from the reference frame of the first edge (following its body when clamped, or
-  transported from ``qpos0`` to the current tangent when free), propagated twist-free along the rod.
+  energy stays continuous when the rod writhes or tumbles. When :ref:`yield<flex-elasticity-yield>` is positive,
+  ``3 (n - 1)`` additional entries follow for the per-hinge plastic material curvatures and twist ``(w1_p, w2_p,
+  dtheta_p)`` (and non-DER 1D rods store ``nvert + nedge`` entries for per-vertex plastic curvature magnitude offsets
+  and per-hinge-pair plastic dihedral twist offsets). State snapshots must include ``mjSTATE_PLASTIC`` to save and
+  restore this state. Without it (after :ref:`mj_resetData` or a keyframe without plastic state), the reference frames
+  restart from the reference frame of the first edge (following its body when clamped, or transported from ``qpos0`` to
+  the current tangent when free), propagated twist-free along the rod, and plastic deformation resets to zero.
 - **Limitations:** Stretching is not included; use :ref:`edge<flex-edge>` equality constraints (or edge stiffness under
   integrators other than ``discrete``) instead. Rod elasticity is integrated implicitly by
   :ref:`discrete<option-integrator>` (using a positive semi-definite Hessian approximation) and explicitly by ``Euler``
@@ -4623,9 +5294,8 @@ A vertex or node pinned to a moving body follows that body's motion and applies 
 body. **Newton** is fastest when every vertex and node is fixed or sits on a body with three slide joints along the
 world axes: their stiffness is then assembled as 3x3 vertex blocks. Once any flex in the model has another kind of
 attachment, the stiffness of all its flexes is pulled back through the attachment Jacobians, which costs more per step.
-MuJoCo Warp does not yet support articulated attachments with **Newton**; use **CG** there. Mocap attachments are not
-supported for non-rigid flexes with elasticity because mocap poses do not provide velocities for elastic damping,
-except for 1D flexes with zero :ref:`damping<flex-elasticity-damping>`.
+Mocap attachments are not supported for non-rigid flexes with elasticity because mocap poses do not provide velocities
+for elastic damping, except for 1D flexes with zero :ref:`damping<flex-elasticity-damping>`.
 
 .. _flex-elasticity-young:
 
@@ -4643,10 +5313,33 @@ except for 1D flexes with zero :ref:`damping<flex-elasticity-damping>`.
 .. _flex-elasticity-shear:
 
 :at:`shear`: :at-val:`real(1), "0"`
-   Shear modulus :math:`G` used for the torsional stiffness of 1D flexes, units of
-   :math:`\textrm{pressure}=\textrm{force}/\textrm{area}`. Must be non-negative. If zero, the isotropic value
-   :math:`G = E / (2 (1 + \nu))` is computed from :ref:`young<flex-elasticity-young>` and
-   :ref:`poisson<flex-elasticity-poisson>`; if positive, it overrides that value. Ignored for 2D and 3D flexes.
+   Shear modulus :math:`G`, units of :math:`\textrm{pressure}=\textrm{force}/\textrm{area}`. Must be non-negative. If
+   zero, the isotropic value :math:`G = E / (2 (1 + \nu))` is computed from :ref:`young<flex-elasticity-young>` and
+   :ref:`poisson<flex-elasticity-poisson>`; if positive, it overrides that value:
+
+   - In 1D flexes, it is the modulus of the torsional stiffness.
+   - In flexes whose membrane stretches (:ref:`elastic2d<flex-elasticity-elastic2d>` **stretch** or **both**), it is the
+     in-plane shear modulus in the material axes. The membrane is then orthotropic, like woven cloth, which shears
+     along its bias far more easily than it stretches along its threads: its energy density becomes
+     :math:`\mu \, \textrm{tr}(\varepsilon^2) + \frac{\lambda^*}{2} \textrm{tr}(\varepsilon)^2 + 2 (G - \mu)
+     \varepsilon_{12}^2`, where :math:`\varepsilon_{12}` is the shear strain in the material axes. Stretching along the
+     material axes and bending are unchanged.
+
+     The material axes are attached to the flex. In a non-interpolated 2D flex they are given by its texture
+     coordinates: in each triangle, the first axis is the direction along which :math:`u` increases at constant
+     :math:`v`, and the second is perpendicular to it in the plane of the triangle. :ref:`flexcomp<body-flexcomp>`
+     generates texture coordinates for the types **grid**, **square** and **disc** if none are given, such that the
+     first axis of a **grid** is its x axis; other types and :ref:`flex<deformable-flex>` must be given
+     :ref:`texcoord<deformable-flex-texcoord>`. It is a compiler error if the texture coordinates are missing, if those
+     of a triangle are degenerate, or if stretching is plastic (first value of :ref:`yield<flex-elasticity-yield>`). In
+     an interpolated flex, the material axes are the in-plane axes of each outer face of its grid.
+
+     .. warning::
+        The texture coordinates of a mesh are often laid out for rendering, for example as an atlas whose islands are
+        rotated independently. The material axes then differ from one island to the next. When setting :at:`shear` on
+        such a mesh, give the flex texture coordinates which follow the weave.
+
+   Other flexes do not use the shear modulus.
 
 .. _flex-elasticity-damping:
 
@@ -4670,38 +5363,55 @@ except for 1D flexes with zero :ref:`damping<flex-elasticity-damping>`.
 .. _flex-elasticity-yield:
 
 :at:`yield`: :at-val:`real(1 or 2), "0"`
-   Dimensionless plastic yield strain thresholds :math:`\varepsilon_y` for stretching and bending of 2D and 3D flexes.
-   For non-interpolated 2D flexes, a single value applies to both, e.g., ``yield="0.01"`` is equivalent to
-   ``yield="0.01 0.01"``; for other flexes, a single value is the stretching threshold. A mode (stretching or bending)
-   is plastic if its threshold is positive at compile time; its plastic state is then allocated in ``mjData.plastic``
-   and the bit of the mode is set in ``mjModel.flex_plasticmode[f]`` (1: bending, 2: stretching). A mode whose threshold
-   is zero has no plastic state and remains purely elastic, e.g., ``yield="0.01 0"`` makes only stretching plastic. As
-   for joints and tendons, setting the threshold of a plastic mode to zero at runtime in ``mjModel.flex_yield`` (which
-   has two columns) corresponds to zero yield strain (full plastic flow). If the stretching (first) threshold is
-   positive, each element's (or interpolated cell's/face's) elastic stretching strain tensor is bounded by the von Mises
+   Dimensionless plastic yield strain thresholds :math:`\varepsilon_y` for stretching and bending of flexes.
+   For non-interpolated 1D rods and 2D shells (including ``dof="trilinear"`` interpolated shells), a single value sets
+   both entries, e.g., ``yield="0.01"`` is equivalent to ``yield="0.01 0.01"``; for 3D volumetric flexes, a single value
+   is the stretching threshold. A mode (stretching or bending) is plastic if its threshold is positive at compile time and
+   the flex has that elastic mode; its plastic state is then allocated in ``mjData.plastic`` and the bit of the mode is
+   set in ``mjModel.flex_plasticmode[f]`` (1: bending, 2: stretching). A mode whose threshold is zero has no plastic
+   state and remains purely elastic, e.g., ``yield="0.01 0"`` makes only stretching plastic. As for joints and tendons,
+   setting the threshold of a plastic mode to zero at runtime in ``mjModel.flex_yield`` (which has two columns)
+   corresponds to zero yield strain (full plastic flow). If the stretching (first) threshold is positive, each 2D/3D
+   element's (or interpolated cell's / cage triangle's) elastic stretching strain tensor is bounded by the von Mises
    (:math:`J_2`) yield criterion (3D isochoric in 3D, plane-stress with out-of-plane thinning in tension in 2D) via
-   radial return mapping. If the bending (second) threshold is positive, which requires a non-interpolated 2D flex (a
-   compiler error otherwise), for shells with bending enabled (:ref:`elastic2d<flex-elasticity-elastic2d>` **bend** or
-   **both**), each interior hinge's outer-fiber bending strain :math:`\frac{t}{2} |\Delta\kappa_e| \le \varepsilon_y` is
-   bounded via return mapping in dihedral angle space (assuming an initially flat rest configuration). For example,
-   ``yield="0 0.001"`` makes a shell yield in bending while its stretching remains elastic. 1D flexes do not support
-   plasticity (both values must be zero). In ``mjData.plastic`` at ``flex_plasticadr[f]``, a non-interpolated flex
-   stores its stretching plastic metric offsets first (``3 * elemnum`` entries in 2D or ``6 * elemnum`` entries in 3D
-   when stretching is plastic), followed by ``edgenum`` bending plastic entries in 2D when bending is plastic. An
-   interpolated flex with :ref:`cellcount<body-flexcomp-cellcount>` :math:`(c_x, c_y, c_z)` stores one dimensionless
-   plastic stretching strain per grid cell (``6 * cx * cy * cz`` entries in 3D) or per outer grid face in 2D shell mode
-   (``3 * 2 * (cy*cz + cx*cz + cx*cy)`` entries); the elastic strain is measured in the corotated frame of the polar
-   decomposition of the physical deformation gradient :math:`J_e = \partial x / \partial X`. Bending plasticity is not
-   supported for interpolated flexes: with :ref:`elastic2d<flex-elasticity-elastic2d>` **bend**, :at:`yield` is ignored
-   and the flex remains purely elastic. See
+   radial return mapping. If the bending (second) threshold is positive, which requires a 1D rod or a 2D shell flex (a
+   compiler error otherwise):
+
+   - For 2D shells with bending enabled (:ref:`elastic2d<flex-elasticity-elastic2d>` **bend** or **both**, either
+     ``dof="full"`` or ``dof="trilinear"``), each interior hinge's outer-fiber bending strain
+     :math:`\frac{t}{2} |\Delta\kappa_e| \le \varepsilon_y` is bounded via return mapping directly in wrapped
+     dihedral-angle space (supporting both flat and curved rest configurations), where
+     :math:`\Delta\kappa_e = \frac{\ell_{0,e}}{A_1 + A_2} \Delta\theta_e` maps the elastic dihedral change across rest
+     edge length :math:`\ell_{0,e}` and adjacent triangle areas :math:`A_1, A_2` to curvature. For example,
+     ``yield="0 0.001"`` makes a shell yield in bending while its stretching remains elastic.
+   - For 1D discrete elastic rods, each interior hinge's outer-fiber bending and torsional shear strains are bounded via
+     von Mises radial return mapping: for open DER chains, :math:`\sqrt{(c_1 \Delta\omega_1 / \bar{\ell})^2 +
+     (c_2 \Delta\omega_2 / \bar{\ell})^2 + (c_t \Delta\theta / (\sqrt{3}\bar{\ell}))^2} \le \varepsilon_y` updates the
+     per-hinge plastic material curvature and unwrapped twist offsets :math:`(\omega_{1,p}, \omega_{2,p}, \theta_p)`,
+     where :math:`c_1 = c_2 = c_t = r` for circular sections and :math:`c_1 = b, c_2 = a` with Saint-Venant torsional
+     coefficient :math:`c_t` for rectangular box sections of half-sizes :math:`a \ge b`; for non-DER 1D rods (closed
+     loops, branched or twistless raw flexes), single hinges yield isotropically in scalar curvature magnitude
+     :math:`|\kappa_b|` per vertex, and hinge pairs yield scalar curvature magnitude per vertex and dihedral torsion per
+     pair independently (without combined von Mises coupling).
+
+   In ``mjData.plastic`` at ``flex_plasticadr[f]``, a non-interpolated 2D/3D flex stores its stretching plastic metric
+   offsets first (``3 * elemnum`` entries in 2D or ``6 * elemnum`` entries in 3D when stretching is plastic), followed
+   by ``edgenum`` bending plastic entries in 2D when bending is plastic. A 1D open DER chain stores ``6 * nedge +
+   nhinge`` reference-frame and unwrapped reference-twist entries, followed by ``3 * nhinge`` plastic entries
+   ``(w1_p, w2_p, dtheta_p)`` when bending is plastic; a non-DER plastic 1D rod stores ``vertnum + edgenum`` entries. A
+   volumetric interpolated flex with :ref:`cellcount<body-flexcomp-cellcount>` :math:`(c_x, c_y, c_z)` stores one
+   dimensionless plastic stretching strain per grid cell (``6 * cx * cy * cz`` entries), measured in the corotated frame
+   of the polar decomposition of the deformation gradient :math:`J_e = \partial x / \partial X`. A ``dof="trilinear"``
+   interpolated shell stores ``3 * cageelemnum`` stretching metric offsets (when stretching is plastic) followed by
+   ``cageedgenum`` bending plastic angle offsets (when bending is plastic). See
    `model/plastic/ <https://github.com/google-deepmind/mujoco/tree/main/model/plastic/>`__ for example models.
 
 .. _flex-elasticity-elastic2d:
 
 :at:`elastic2d`: :at-val:`[none, bend, stretch, both], "none"`
    Elastic contribution to passive forces of 2D flexes. "none": none, "bend": bending only, "stretch": stretching only,
-   "both": bending and stretching. Bending is not yet supported by :ref:`dof<body-flexcomp-dof>` **trilinear** and
-   **quadratic**.
+   "both": bending and stretching. Supported with :ref:`dof<body-flexcomp-dof>` **full** and **trilinear** (which
+   shrink-wraps a coarse triangulated shell cage onto the surface); not supported with **quadratic**.
 
 .. _flex-elasticity-section:
 
@@ -4737,8 +5447,8 @@ extensions specific to flexes.
    means flex elements cannot collide with each other. **narrow** means narrow phase only (i.e. all pairs are checked).
    This is a diagnostic tool and is never a good idea in practice. **bvh** and **sap** refer to bounding volume
    hierarchies and sweep-and-prune (which are two different strategies for midphase collision pruning). **auto** selects
-   **sap** in 1D and 2D, and **bvh** in 3D. Which strategy performs better depends on the specifics of the model. The
-   automatic setting is just a simple rule which we have found to perform well in general.
+   a uniform spatial hash in 0D, **sap** in 1D and 2D, and **bvh** in 3D. Which strategy performs better depends on the
+   specifics of the model. The automatic setting is just a simple rule which we have found to perform well in general.
 
    For interpolated flexes (**trilinear** or **quadratic** :ref:`dofs<body-flexcomp-dof>`), elements in the same or
    neighboring :ref:`cells<body-flexcomp-cellcount>` do not self-collide, so self-collision requires at least 3 cells
@@ -4773,29 +5483,58 @@ extensions specific to flexes.
 |deformable/flex/contact attrib list|
    Same meaning as regular :ref:`geom <body-geom>` attributes.
 
-.. _flex-contact-passive:
+.. _flex-contact-adhesion:
 
-:at:`passive`: :at-val:`[true, false], "false"`
-   When enabled, contact of this flex with another flex, with itself, or with static geometry is not added to the
-   contact solver and is instead applied as a passive normal force. Contact with a body that can move is left on the
-   constraint solver.
+:at:`adhesion`: :at-val:`real, "0"`
+   Peak adhesive stress (in :math:`\text{N/m}^2`) for IPC flex adhesion and 0D particle-flex cohesion.
 
-   Friction is not modelled on this path: every passive contact is frictionless (condim 1) regardless of the
-   specified condim, and the force is purely normal. A flex therefore slides freely over static geometry, so a cloth
-   will not stay draped over a fixed shape and will not come to rest on a slope. Where friction matters more than
-   non-penetration, leave this option off.
+   - For **0D particle flexes** (``dim="0"``), each particle contributes a normal adhesive force of
+     ``flex_adhesion * pi * radius^2`` (in N) to standard constraint-solver contacts (translated friction cone, matching
+     :ref:`geom/adhesion<body-geom-adhesion>`): higher :ref:`priority<flex-contact-priority>` overrides the
+     lower-priority partner (so ``adhesion="0"`` with higher priority creates a non-stick surface), while equal
+     priorities sum the two contributions (including ``geom_adhesion + flex_adhesion * pi * radius^2`` on geom--flex
+     pairs and ``2 * flex_adhesion * pi * radius^2`` on same-flex particle pairs). Because 0D particles have no mesh
+     adjacency, self-collision honors both :ref:`margin<flex-contact-margin>` and :ref:`gap<flex-contact-gap>` (like
+     cross-flex and geom contacts); in-gap adhesive contacts (``includemargin <= dist < includemargin + gap_pair``,
+     i.e. ``includemargin + 2 * gap`` on same-flex pairs) remain active as normal-only tensile bridges (``condim="1"``).
+     Scaling stress by :math:`\pi r^2` keeps bulk cohesive
+     strength invariant to grain size: as a rule of thumb, choose ``adhesion`` on the order of :math:`\rho g H` to
+     support a cohesive column of height :math:`H` (and :math:`c \gtrsim \frac{2}{3}\rho g r` to suspend a single grain
+     under gravity, since :math:`2 c \pi r^2 \gtrsim \frac{4}{3}\pi r^3 \rho g`).
+   - For **higher-dimensional flexes** (``dim >= 1``), requires :ref:`ipc="true"<flex-contact-ipc>`
+     (or the deprecated :ref:`option/flag/ipc<option-flag-ipc>`) and is ignored otherwise; applies only to IPC-supported
+     ``dim >= 2`` flexes (2D shells and interpolated 3D flexes, not 1D rods or non-interpolated 3D flexes). When
+     positive, activates a piecewise-quadratic cohesive potential across a detachment zone of width
+     :ref:`gap<flex-contact-gap>` beyond the contact standoff (defaulting to twice the IPC detection band when :at:`gap`
+     is ``0``), and couples tangential shear adhesion into lagged Coulomb friction when ``condim >= 3``. Adhesion
+     applies against static geoms (``body_weldid == 0``) and other flexes (not moving rigid bodies), latches upon
+     physical contact, and exerts zero attractive force on approach before contact is established. Contact
+     :ref:`priority<flex-contact-priority>` is respected as in standard contact parameter mixing: a higher-priority geom
+     or flex overrides the lower-priority surface (so a non-stick release liner with higher ``priority`` and
+     ``adhesion="0"`` disables adhesion), while equal priorities sum flex and geom forces on flex--geom pairs
+     (``flex_adhesion * area + geom_adhesion``, where :ref:`geom/adhesion<body-geom-adhesion>` is a mesh-dependent
+     per-vertex force in N using :ref:`geom/gap<body-geom-gap>` as its detachment range, while ``flex_adhesion`` is
+     stress in :math:`\text{N/m}^2` multiplied by dual vertex area) and take the stronger surface on flex--flex pairs.
+     Note that setting :at:`gap` also expands non-IPC contact detection buffers for the flex.
 
-   The force is a penalty on penetration depth whose stiffness is chosen as a natural frequency scaled by the
-   participating vertex mass (or for interpolated flexes, the effective cage node mass at the contact point scaled by
-   the node-to-vertex ratio), so a single value is appropriate across model scales and mesh resolutions; it is not
-   user-specified. That stiffness is integrated implicitly, its curvature being carried by the effective metric, and is
-   therefore far stiffer than an explicit force at the same timestep could be. It follows that the feature requires the
-   ``discrete`` :ref:`integrator<option-integrator>`, with the ``CG`` or ``Newton`` :ref:`solver<option-solver>`, no
-   :ref:`noslip<option-noslip_iterations>` iterations and the :ref:`sleep<option-flag-sleep>` flag disabled. A model
-   requesting passive flex collisions otherwise is rejected with an error.
+.. _flex-contact-adhesionside:
 
-   Being a penalty force, it does not guarantee non-penetration: a thin flex moving fast enough to cross another
-   within one step will pass through it. This is an experimental feature.
+:at:`adhesionside`: :at-val:`[both, pos, neg], "both"`
+   Sticky face selector for 2D IPC flex adhesion: ``both`` makes both faces sticky, ``pos`` makes the ``+n`` winding
+   face sticky, and ``neg`` makes the ``-n`` face sticky.
+
+.. _flex-contact-ipc:
+
+:at:`ipc`: :at-val:`[false, true], "false"`
+   Enables :ref:`IPC<option-flag-ipc>` contact for this flex (requires ``integrator="discrete"`` and
+   ``solver="Newton"`` or ``"CG"``, without ``fwdinv`` or ``sleep``). The default :at-val:`false` uses standard
+   constraint-solver contacts so IPC and constraint-solved flexes can coexist in the same model. Setting :at-val:`true`
+   resolves self-contacts, contacts with other IPC flexes, and contacts with supported static geoms via IPC for
+   supported flex types (``dim="2"``, interpolated ``dim="3"``, and positive-radius circular ``dim="1"``); setting
+   :at-val:`true` on an unsupported flex type is a compile error. To enable IPC for all flexes in a model or default
+   class, set ``<default><flex><contact ipc="true"/></flex></default>``. The deprecated model-wide
+   ``<flag ipc="enable"/>`` overrides ``ipc="false"`` for backward compatibility and will be removed in a future
+   release.
 
 
 .. _deformable-skin:
@@ -5253,10 +5992,11 @@ constraint type is only supported for dimension 3 flexes with trilinear or quadr
 
 The strain constraint replaces the stretch elasticity of the flex: the compiled element stiffness holds the constraint
 eigenmodes instead of the :ref:`young<flex-elasticity-young>` and :ref:`poisson<flex-elasticity-poisson>` stiffness,
-and the passive stretch force is not computed. A positive :at:`young` is therefore rejected by the compiler unless
-:ref:`elastic2d<flex-elasticity-elastic2d>` is :at-val:`bend`, in which case it only determines the bending stiffness
-of the shell. Note that deactivating the constraint at runtime leaves the flex without stretch elasticity; to simulate
-a volumetric elastic solid, remove the constraint and set :at:`young` and :at:`poisson` before compiling.
+and the passive stretch force is not computed. A positive :at:`young` is therefore rejected by the compiler, and
+:el:`flexstrain` is not supported for interpolated shell flexes (:ref:`elastic2d<flex-elasticity-elastic2d>` other than
+:at-val:`none`; use :at-val:`elastic2d="both"` instead). Note that deactivating the constraint at runtime leaves the
+flex without stretch elasticity; to simulate a volumetric elastic solid, remove the constraint and set :at:`young` and
+:at:`poisson` before compiling.
 
 .. _equality-flexstrain-name:
 .. _equality-flexstrain-class:
@@ -5299,13 +6039,17 @@ can also represent different forms of mechanical coupling.
    :width: 400px
    :align: right
 
-This element creates a spatial tendon, which is a minimum-length path passing through specified via-points and
-wrapping around specified obstacle geoms. The objects along the path are defined with the sub-elements
-:ref:`site <spatial-site>` and :ref:`geom <spatial-geom>` below. One can also define :ref:`pulleys <spatial-pulley>`
-which split the path in multiple branches. Each branch of the tendon path must start and end with a site, and if it
-has multiple obstacle geoms they must be separated by sites - so as to avoid the need for an iterative solver at the
-tendon level. This example illustrates a multi-branch tendon acting as a finger extensor, with a counter-weight
-instead of an actuator: `tendon.xml <_static/tendon.xml>`__.
+This element creates a spatial tendon, which is a minimum-length path passing through specified via-points and wrapping
+around specified obstacle geoms. The objects along the path are defined with the sub-elements :ref:`site <spatial-site>`
+and :ref:`geom <spatial-geom>` below. One can also define :ref:`pulleys <spatial-pulley>` which split the path in
+multiple branches. Each branch of the tendon path must start and end with a site. Obstacle geoms are either separated by
+sites, or form a :ref:`wrapping chain<CWrapChain>` of consecutive cylinders; both cases are solved without an iterative
+solver at the tendon level. This example illustrates a multi-branch tendon acting as a finger extensor, with a
+counter-weight instead of an actuator: `tendon.xml <_static/tendon.xml>`__. See :ref:`Tendon wrapping<CWrap>` for an
+overview.
+
+A cylinder on a hinge can also act as a spool, which the tendon is anchored to and winds around by any number of turns,
+like the drum of a winch. See the :ref:`turns<spatial-geom-turns>` attribute of the geom sub-element.
 
 A second form of wrapping is where the tendon is constrained to pass *through* a geom rather than
 wrap around it. This is enabled automatically when a sidesite is specified and its position is inside the volume of
@@ -5319,9 +6063,9 @@ the obstacle geom.
 :ref:`material<tendon-spatial-material>` and :ref:`rgba<tendon-spatial-rgba>` attributes below. A special kind of
 visualization is used for unactuated 2-point tendons with :ref:`range<tendon-spatial-range>` or
 :ref:`springlength<tendon-spatial-springlength>` of the form :at-val:`[0 X]`, with positive X. Such tendons act like a
-cable, applying force only when stretched. Therefore when not stretched, they are drawn as a catenary of
-length X, as in the clip on the right of `this example model
-<https://github.com/google-deepmind/mujoco/blob/main/test/engine/testdata/catenary.xml>`__.
+:ref:`cable<geCable>`, applying force only when stretched (including damped cables, whose damper does not act while
+slack). Therefore when not stretched, they are drawn as a catenary of length X, as in the clip on the right of `this
+example model <https://github.com/google-deepmind/mujoco/blob/main/test/engine/testdata/catenary.xml>`__.
 
 .. _tendon-spatial-name:
 
@@ -5399,6 +6143,16 @@ length X, as in the clip on the right of `this example model
 :at:`frictionloss`: :at-val:`real, "0"`
    Friction loss caused by dry friction. To enable friction loss, set this attribute to a positive value.
 
+.. _tendon-spatial-tensionref:
+
+:at:`tensionref`: :at-val:`[mean, first, last], "mean"`
+   With :ref:`capstan friction<CCapstan>`, the tension of the tendon changes at each frictional bend. This attribute
+   selects the reference tension that the scalar force of the tendon sets; friction determines the tensions around it.
+   ``mean`` is the average tension over the length of the tendon, not counting turns wound on a spool, which is
+   unchanged when the path is reversed; ``first`` and ``last`` are the tensions at the start and at the end of the path.
+   The attribute has no effect without capstan friction. See panel (c) of the
+   :ref:`capstan friction figure<CCapstanFigure>`.
+
 .. _tendon-spatial-width:
 
 :at:`width`: :at-val:`real, "0.003"`
@@ -5417,6 +6171,11 @@ length X, as in the clip on the right of `this example model
    corresponding material properties. If a :at:`material` is unspecified and :at:`rgba` has the default value, limited
    tendons whose length exceeds the limit are recolored using the value of the :ref:`constraint impedance<soParameters>`
    :math:`d` to mix the default color and :ref:`rgba/constraint<visual-rgba-constraint>`.
+   With :ref:`capstan friction<CCapstan>`, such tendons are also colored by tension: each segment is mixed towards
+   :ref:`rgba/actuatorpositive<visual-rgba-actuatorpositive>` where its tension is above the
+   :ref:`reference tension<tendon-spatial-tensionref>` and towards
+   :ref:`rgba/actuatornegative<visual-rgba-actuatornegative>` where it is below, reaching the full color at a factor
+   of 2.
 
 .. _tendon-spatial-springlength:
 
@@ -5431,6 +6190,10 @@ length X, as in the clip on the right of `this example model
    range. If the tendon length is between the two values, the force is 0. If it is outside this range, the force behaves
    like a regular spring, with the rest-point corresponding to the nearest :at:`springlength` value. A deadband can be
    used to define tendons whose limits are enforced by springs rather than constraints.
+   |br| A spatial tendon with :at:`springlength` :at-val:`"0 L"`, :math:`L > 0`, is a :ref:`cable<geCable>`: its spring
+   and :ref:`damping<tendon-spatial-damping>` combine into a pull-only tension that vanishes when the tendon is shorter
+   than :math:`L`. Such a cable needs positive :ref:`stiffness<tendon-spatial-stiffness>`: without it, it applies no
+   force at all.
 
 .. _tendon-spatial-stiffness:
 
@@ -5496,7 +6259,10 @@ length X, as in the clip on the right of `this example model
    (*right*) an equivalent 1-dof model with an armature-bearing tendon. Like joint :ref:`armature<body-joint-armature>`,
    this added inertia is only associated with changes in tendon length, and would not affect the dynamics of a moving
    fixed-length tendon. Because the tendon Jacobian :math:`J` is position-dependent, tendon armature leads to an
-   additional bias-force term :math:`c = m J \dot{J}^T \dot{q}`.
+   additional bias-force term :math:`c = m J \dot{J}^T \dot{q}`. Tendon armature is not supported on spatial tendons
+   with geom wrapping. When a tendon's DOFs span multiple kinematic branches or trees, inertial coupling between
+   branches is not included in the inertia matrix (each branch still receives its own contribution) and the compiler
+   emits a warning.
 
 .. _tendon-spatial-user:
 
@@ -5517,6 +6283,15 @@ bodies.
 :at:`site`: :at-val:`string, required`
    The name of the site that the tendon must pass through.
 
+.. _spatial-site-capstan:
+
+:at:`capstan`: :at-val:`real, "0"`
+   :ref:`Capstan friction<CCapstan>` coefficient :math:`\mu` at this site. When positive, the tensions of the tendon
+   on the two sides of the site can differ by up to a factor :math:`e^{\mu\theta}`, where :math:`\theta` is the angle
+   through which the tendon turns at the site. Not allowed on the first and last site of the path; the requirements on
+   the tendon are listed in :ref:`capstan friction<CCapstan>`. See panel (a) of the
+   :ref:`capstan friction figure<CCapstanFigure>`.
+
 
 .. _spatial-geom:
 
@@ -5528,6 +6303,14 @@ the geom it has no effect; otherwise the path wraps around the surface of the ge
 which is why we restrict the geom types allowed here to spheres and cylinders. The latter are treated as having infinite
 length for tendon wrapping purposes. If a sidesite is defined, and its position is inside the geom, then the tendon is
 constrained to pass through the geom instead of passing around it.
+
+.. _spatial-geom-wrapchain:
+
+**Wrapping chains:** Consecutive cylinder geoms with no sites between them form a *wrapping chain*, which models a
+tendon running over several idlers, each of which it can lift off. The cylinders must have parallel axes and stay in one
+plane, and each geom in a wrapping chain needs a :at:`sidesite` outside its cylinder, which selects the side of the geom
+that the tendon passes. See :ref:`Wrapping chains<CWrapChain>` and the :ref:`wrapping chain figure<CWrapChainFigure>`
+for the path, the requirements and the limitations.
 
 .. _spatial-geom-geom:
 
@@ -5557,9 +6340,47 @@ constrained to pass through the geom instead of passing around it.
       :class: only-dark
 
    The tendon snaps off the geom when an endpoint crosses the ray opposite the side site, so side sites should be placed
-   such that the endpoints do not cross this ray over the range of motion, typically near the middle of the wrapped
-   arc. Specifying a side site is often needed in practice. If the side site is inside the geom, the tendon is
-   constrained to pass through the interior of the geom.
+   such that the endpoints do not cross this ray over the range of motion, typically near the middle of the wrapped arc.
+   If the geom rotates, as a pulley on a hinge does, place the side site in a body that does not rotate with it;
+   otherwise the rotation carries the side site around the geom and the tendon flips to the other side. Specifying a
+   side site is often needed in practice. If the side site is inside the geom, the tendon is constrained to pass through
+   the interior of the geom.
+
+.. _spatial-geom-turns:
+
+:at:`turns`: :at-val:`real, optional`
+   If specified, the geom is a spool: a cylinder on a hinge joint that the tendon is anchored to and winds around by any
+   number of turns, like the drum of a winch. The last joint of the geom's body must be a hinge parallel to the axis of
+   the cylinder, and :at:`sidesite` cannot be specified. The site before the geom is the anchor. It must be in the body
+   of the geom and not on the axis of the cylinder. An anchor inside the cylinder is treated as on its surface while the
+   tendon is wound; when paid out, the tendon runs straight from the anchor, so the length jumps at payout by the
+   anchor's depth (put anchors on the surface). The element after the geom is either a site, the fairlead, which must be
+   in a body that the hinge does not move and stay outside the infinite cylinder, or the first idler of a
+   :ref:`wrapping chain<CWrapChain>` that starts at the spool and ends at the next site, where the idlers and the end
+   site must be in bodies that the hinge does not move. The tendon follows the surface
+   from the anchor around the cylinder and leaves it along the tangent to the fairlead, or along the common tangent to
+   the first idler it touches. The turns are counted around the fairlead, or around the center of the first idler (see
+   the :ref:`spool figure<CSpoolIdlerFigure>`). If the fairlead is displaced from the plane of the anchor along the axis
+   of the cylinder, the turns form a helix. Rotating the hinge winds the tendon on or pays it out, with a moment arm
+   equal to the radius of the cylinder. When all of it is paid out, the tendon starts straight from the anchor, and
+   winds the other way if the rotation continues. See :ref:`Spools<CSpool>` for details and limitations.
+
+   The value is the number of turns around the cylinder in the reference configuration ``qpos0``. It is positive if the
+   tendon, followed from the fairlead or the first idler to the anchor, turns around the hinge axis in the positive
+   direction (by the right-hand rule). Positive turns are therefore those which a positive rotation of the hinge winds
+   on, as in panel (a) of the :ref:`spool figure<CSpoolFigure>`. The path is the one with the nearest number of turns
+   that the positions of the anchor and of the fairlead or the first idler allow, so the value only has to be accurate
+   to within half a turn; 0 selects the shortest path.
+
+.. _spatial-geom-capstan:
+
+:at:`capstan`: :at-val:`real, "0"`
+   :ref:`Capstan friction<CCapstan>` coefficient :math:`\mu` on this geom (sphere, cylinder, or wrapping-chain idler).
+   When positive, the tensions of the tendon on the two sides of the geom can differ by up to a factor
+   :math:`e^{\mu\theta}`, where :math:`\theta` is the angle through which the tendon turns on the geom, 0 while the
+   tendon does not wrap it. Not allowed on a :ref:`spool<spatial-geom-turns>` drum; the requirements on the tendon are
+   listed in :ref:`capstan friction<CCapstan>`. See panel (b) of the
+   :ref:`capstan friction figure<CCapstanFigure>`.
 
 
 .. _spatial-pulley:
@@ -5827,7 +6648,10 @@ specify them independently.
    only). This is the actual inertia of the spinning element inside the actuator (e.g., a rotor). The contributed value
    is scaled by :ref:`gear<actuator-general-gear>` squared, because the gear ratio scales both forces and velocities,
    leading to reflected inertia. See
-   :ref:`joint<body-joint-armature>` and :ref:`tendon<tendon-fixed-armature>` armature for more details.
+   :ref:`joint<body-joint-armature>` and :ref:`tendon<tendon-fixed-armature>` armature for more details. For tendon
+   transmissions, nonzero actuator armature is not supported on spatial tendons with geom wrapping; when the tendon's
+   DOFs span multiple kinematic branches or trees, inertial coupling between branches is not included in the inertia
+   matrix (each branch still receives its own contribution) and the compiler emits a warning.
 
    See also the note in :ref:`damping<actuator-general-damping>` regarding multiple actuators acting on the same
    transmission target.
@@ -8924,18 +9748,20 @@ pipeline. These 3 sensors share some common properties:
    to geom-geom penetration) will be reported by :ref:`sensor/distance<sensor-distance>`.
    In order to determine collision properties of non-penetrating geom pairs, a positive :at:`cutoff` is required.
 
-:at:`geom1`, :at:`geom2`, :at:`body1`, :at:`body2`
-   For all 3 collision sensor types, the two colliding geoms can be specified explicitly using the :at:`geom1` and
-   :at:`geom2` attributes or implicitly, using :at:`body1`, :at:`body2`. In the latter case the sensor will iterate over
-   all geoms of the specified body or bodies (mixed specification like :at:`geom1`, :at:`body2` are allowed), and
-   select the collision with the smallest signed distance.
+:at:`geom1`, :at:`geom2`, :at:`body1`, :at:`body2`, :at:`site1`, :at:`site2`
+   For all 3 collision sensor types, each colliding shape can be specified explicitly using :at:`geom1`/:at:`geom2` or
+   :at:`site1`/:at:`site2`, or implicitly using :at:`body1`/:at:`body2`. In the body case the sensor iterates over all
+   geoms of the specified body or bodies (mixed specifications like :at:`geom1`, :at:`site2` or :at:`body1`, :at:`site2`
+   are allowed), and selects the pair with the smallest signed distance. Sites must be compact convex shapes (sphere,
+   capsule, ellipsoid, cylinder, box, or mesh) and cannot be paired with hfield or SDF geoms. Pairs involving a site
+   always use native CCD, even when :ref:`nativeccd<option-flag-nativeccd>` is disabled.
 
 .. _sensor-distance:
 
 :el-prefix:`sensor/` |-| **distance** |*|
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-This element creates a sensor that returns the smallest signed distance between the surfaces of two geoms.
+This element creates a sensor that returns the smallest signed distance between the surfaces of two geoms or sites.
 See :ref:`collision-sensors` for more details about sensors of this type.
 
 .. _sensor-distance-cutoff:
@@ -8948,22 +9774,32 @@ See :ref:`collision-sensors` for more details about sensors of this type.
 .. _sensor-distance-geom1:
 
 :at:`geom1`: :at-val:`string, optional`
-   Name of the first geom. Exactly one of (:at:`geom1`, :at:`body1`) must be specified.
+   Name of the first geom. Exactly one of (:at:`geom1`, :at:`body1`, :at:`site1`) must be specified.
 
 .. _sensor-distance-geom2:
 
 :at:`geom2`: :at-val:`string, optional`
-   Name of the second geom. Exactly one of (:at:`geom2`, :at:`body2`) must be specified.
+   Name of the second geom. Exactly one of (:at:`geom2`, :at:`body2`, :at:`site2`) must be specified.
 
 .. _sensor-distance-body1:
 
 :at:`body1`: :at-val:`string, optional`
-   Name of the first body. Exactly one of (:at:`geom1`, :at:`body1`) must be specified.
+   Name of the first body. Exactly one of (:at:`geom1`, :at:`body1`, :at:`site1`) must be specified.
 
 .. _sensor-distance-body2:
 
 :at:`body2`: :at-val:`string, optional`
-   Name of the second body. Exactly one of (:at:`geom2`, :at:`body2`) must be specified.
+   Name of the second body. Exactly one of (:at:`geom2`, :at:`body2`, :at:`site2`) must be specified.
+
+.. _sensor-distance-site1:
+
+:at:`site1`: :at-val:`string, optional`
+   Name of the first site. Exactly one of (:at:`geom1`, :at:`body1`, :at:`site1`) must be specified.
+
+.. _sensor-distance-site2:
+
+:at:`site2`: :at-val:`string, optional`
+   Name of the second site. Exactly one of (:at:`geom2`, :at:`body2`, :at:`site2`) must be specified.
 
 .. _sensor-distance-name:
 
@@ -9003,22 +9839,32 @@ See :ref:`collision-sensors` for more details about sensors of this type.
 .. _sensor-normal-geom1:
 
 :at:`geom1`: :at-val:`string, optional`
-   Name of the first geom. Exactly one of (:at:`geom1`, :at:`body1`) must be specified.
+   Name of the first geom. Exactly one of (:at:`geom1`, :at:`body1`, :at:`site1`) must be specified.
 
 .. _sensor-normal-geom2:
 
 :at:`geom2`: :at-val:`string, optional`
-   Name of the second geom. Exactly one of (:at:`geom2`, :at:`body2`) must be specified.
+   Name of the second geom. Exactly one of (:at:`geom2`, :at:`body2`, :at:`site2`) must be specified.
 
 .. _sensor-normal-body1:
 
 :at:`body1`: :at-val:`string, optional`
-   Name of the first body. Exactly one of (:at:`geom1`, :at:`body1`) must be specified.
+   Name of the first body. Exactly one of (:at:`geom1`, :at:`body1`, :at:`site1`) must be specified.
 
 .. _sensor-normal-body2:
 
 :at:`body2`: :at-val:`string, optional`
-   Name of the second body. Exactly one of (:at:`geom2`, :at:`body2`) must be specified.
+   Name of the second body. Exactly one of (:at:`geom2`, :at:`body2`, :at:`site2`) must be specified.
+
+.. _sensor-normal-site1:
+
+:at:`site1`: :at-val:`string, optional`
+   Name of the first site. Exactly one of (:at:`geom1`, :at:`body1`, :at:`site1`) must be specified.
+
+.. _sensor-normal-site2:
+
+:at:`site2`: :at-val:`string, optional`
+   Name of the second site. Exactly one of (:at:`geom2`, :at:`body2`, :at:`site2`) must be specified.
 
 .. _sensor-normal-name:
 
@@ -9059,22 +9905,32 @@ See :ref:`collision-sensors` for more details about sensors of this type.
 .. _sensor-fromto-geom1:
 
 :at:`geom1`: :at-val:`string, optional`
-   Name of the first geom. Exactly one of (:at:`geom1`, :at:`body1`) must be specified.
+   Name of the first geom. Exactly one of (:at:`geom1`, :at:`body1`, :at:`site1`) must be specified.
 
 .. _sensor-fromto-geom2:
 
 :at:`geom2`: :at-val:`string, optional`
-   Name of the second geom. Exactly one of (:at:`geom2`, :at:`body2`) must be specified.
+   Name of the second geom. Exactly one of (:at:`geom2`, :at:`body2`, :at:`site2`) must be specified.
 
 .. _sensor-fromto-body1:
 
 :at:`body1`: :at-val:`string, optional`
-   Name of the first body. Exactly one of (:at:`geom1`, :at:`body1`) must be specified.
+   Name of the first body. Exactly one of (:at:`geom1`, :at:`body1`, :at:`site1`) must be specified.
 
 .. _sensor-fromto-body2:
 
 :at:`body2`: :at-val:`string, optional`
-   Name of the second body. Exactly one of (:at:`geom2`, :at:`body2`) must be specified.
+   Name of the second body. Exactly one of (:at:`geom2`, :at:`body2`, :at:`site2`) must be specified.
+
+.. _sensor-fromto-site1:
+
+:at:`site1`: :at-val:`string, optional`
+   Name of the first site. Exactly one of (:at:`geom1`, :at:`body1`, :at:`site1`) must be specified.
+
+.. _sensor-fromto-site2:
+
+:at:`site2`: :at-val:`string, optional`
+   Name of the second site. Exactly one of (:at:`geom2`, :at:`body2`, :at:`site2`) must be specified.
 
 .. _sensor-fromto-name:
 
@@ -9677,19 +10533,24 @@ is effectively a miscellaneous subsection.
 .. _visual-global-orthographic:
 
 :at:`orthographic`: :at-val:`[false, true], "false"`
-   Whether the free camera uses a perspective projection (the default) or an orthographic projection. Setting this
-   attribute changes the semantic of the :ref:`global/fovy<visual-global-fovy>` attribute, see below.
+   Whether the free camera defaults to a perspective projection (the default) or an orthographic projection. The eye
+   of an orthographic free or tracking camera is placed behind the model, using :ref:`statistic/center
+   <statistic-center>` and :ref:`statistic/extent<statistic-extent>`, so that zooming in does not clip it. Objects that
+   move far from both the model center and the lookat point can still end up behind the eye and be clipped.
 
 .. _visual-global-fovy:
 
 :at:`fovy`: :at-val:`real, "45"`
-   This attribute specifies the vertical field of view of the free camera, i.e., the camera that is always available in
-   the visualizer even if no cameras are explicitly defined in the model. If the camera uses a perspective projection,
-   the field-of-view is expressed in degrees, regardless of the global :ref:`compiler/angle <compiler-angle>` setting.
-   If the camera uses an orthographic projection, the field-of-view is expressed in units of length; note that in this
-   case the default of 45 is too large for most scenes and should likely be reduced. In either case, the horizontal
-   field of view is computed automatically given the window size and the vertical field of view. The same convention
-   applies to the :ref:`camera/fovy <body-camera-fovy>` attribute.
+   This attribute specifies the vertical field of view of the free camera (and tracking camera), i.e., the camera that
+   is always available in the visualizer even if no cameras are explicitly defined in the model. In perspective
+   projection it is the vertical opening angle in degrees (regardless of the global :ref:`compiler/angle
+   <compiler-angle>` setting). In orthographic projection the vertical view height (the distance between the top and
+   bottom frustum planes, in units of length) is computed from :at:`fovy` and the camera's distance to the lookat point
+   so it matches the perspective view height at the lookat point; in the visualizer UI, the field of view control
+   displays and edits this distance in units of length. In either projection, the horizontal field of view is computed
+   automatically from the viewport aspect ratio and the vertical field of view. For modeled cameras defined in the
+   model, see :ref:`camera/fovy <body-camera-fovy>` (where orthographic :at:`fovy` is specified directly in units of
+   length).
 
 .. _visual-global-ipd:
 
@@ -10090,12 +10951,16 @@ disables the rendering of the corresponding object.
 .. _visual-rgba-actuatornegative:
 
 :at:`actuatornegative`: :at-val:`real(4), "0.2 0.6 0.9 1"`
-   Actuator color for most negative value of the control.
+   Actuator color for most negative value of the control. Also the color of tendon segments whose tension is below the
+   reference tension, for tendons with :ref:`capstan friction<CCapstan>` and the default
+   :ref:`rgba<tendon-spatial-rgba>`.
 
 .. _visual-rgba-actuatorpositive:
 
 :at:`actuatorpositive`: :at-val:`real(4), "0.9 0.4 0.2 1"`
-   Actuator color for most positive value of the control.
+   Actuator color for most positive value of the control. Also the color of tendon segments whose tension is above the
+   reference tension, for tendons with :ref:`capstan friction<CCapstan>` and the default
+   :ref:`rgba<tendon-spatial-rgba>`.
 
 .. _visual-rgba-com:
 
@@ -10233,11 +11098,33 @@ if omitted.
 
 .. _default-texture-rgb2:
 
+.. _default-texture-colors:
+
+.. _default-texture-stops:
+
 .. _default-texture-mark:
 
 .. _default-texture-markrgb:
 
 .. _default-texture-random:
+
+.. _default-texture-frequency:
+
+.. _default-texture-seed:
+
+.. _default-texture-warp:
+
+.. _default-texture-clip:
+
+.. _default-texture-power:
+
+.. _default-texture-levels:
+
+.. _default-texture-softness:
+
+.. _default-texture-invert:
+
+.. _default-texture-params:
 
 .. _default-texture-width:
 
@@ -10492,6 +11379,8 @@ if omitted.
 
 .. _default-camera-sensorsize:
 
+.. _default-camera-distortion:
+
 .. _default-camera:
 
 
@@ -10543,6 +11432,28 @@ if omitted.
 
 | This element sets the attributes of the dummy :ref:`light <body-light>` element of the defaults class.
 | All light attributes are available here except: name, class.
+
+
+.. _default-flex:
+
+.. _default-flex-group:
+
+.. _default-flex-radius:
+
+.. _default-flex-material:
+
+.. _default-flex-rgba:
+
+.. _default-flex-flatskin:
+
+:el-prefix:`default/` |-| **flex** |?|
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+| This element sets the attributes and child elements (``<contact>``, ``<edge>``, ``<elasticity>``) of the dummy
+  :ref:`flex <deformable-flex>` element of the defaults class (inherited by both :ref:`flex <deformable-flex>` and
+  :ref:`flexcomp <body-flexcomp>`).
+| All flex attributes are available here except: name, class, dim, body, vertex, element, texcoord, elemtexcoord, node,
+  nodecoord, cellcount, dof.
 
 
 .. _default-pair:
@@ -10608,6 +11519,8 @@ if omitted.
 .. _default-tendon-solimpfriction:
 
 .. _default-tendon-frictionloss:
+
+.. _default-tendon-tensionref:
 
 .. _default-tendon-springlength:
 

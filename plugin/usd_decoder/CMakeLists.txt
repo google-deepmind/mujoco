@@ -13,13 +13,36 @@
 # limitations under the License.
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
-if(APPLE)
-  set(CMAKE_INSTALL_RPATH "@loader_path;@loader_path/..;@loader_path/../..;@loader_path/../../pxr;@loader_path/../../pxr/.dylibs;@loader_path/../Frameworks;@loader_path/../../Frameworks;${CMAKE_INSTALL_LIBDIR}")
-elseif(UNIX)
-  set(CMAKE_INSTALL_RPATH "$ORIGIN;$ORIGIN/..;$ORIGIN/../..;$ORIGIN/../../pxr;$ORIGIN/../../usd_core.libs;${CMAKE_INSTALL_LIBDIR}")
-else()
-  set(CMAKE_INSTALL_RPATH "${CMAKE_INSTALL_LIBDIR}")
+if(MUJOCO_ENABLE_RPATH AND NOT WIN32)
+  mujoco_get_plugin_install_rpath(_usd_plugin_rpath)
+  if(APPLE)
+    list(
+      APPEND
+      CMAKE_INSTALL_RPATH
+      "@loader_path"
+      "@loader_path/.."
+      "@loader_path/../.."
+      "@loader_path/../../pxr"
+      "@loader_path/../../pxr/.dylibs"
+      "@loader_path/../Frameworks"
+      "@loader_path/../../Frameworks"
+      ${_usd_plugin_rpath}
+    )
+    list(REMOVE_DUPLICATES CMAKE_INSTALL_RPATH)
+  elseif(UNIX)
+    list(
+      APPEND
+      CMAKE_INSTALL_RPATH
+      "$ORIGIN"
+      "$ORIGIN/.."
+      "$ORIGIN/../.."
+      "$ORIGIN/../../pxr"
+      "$ORIGIN/../../usd_core.libs"
+      ${_usd_plugin_rpath}
+    )
+    list(REMOVE_DUPLICATES CMAKE_INSTALL_RPATH)
+  endif()
+  unset(_usd_plugin_rpath)
 endif()
 if(UNIX AND NOT APPLE)
   add_compile_definitions(_GLIBCXX_USE_CXX11_ABI=0 ARCH_HAS_GNU_STL_EXTENSIONS)
@@ -82,11 +105,14 @@ target_link_options(usd_decoder_plugin PRIVATE
   ${EXTRA_LINK_OPTIONS}
 )
 
-# Install to mujoco_plugin directory in bin location so that it is picked up by simulate
-# on startup.
-install(
-  TARGETS usd_decoder_plugin
-  LIBRARY DESTINATION "${CMAKE_INSTALL_BINDIR}/mujoco_plugin"
-)
+if(NOT EMSCRIPTEN AND NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
+  # Install to MUJOCO_INSTALL_PLUGIN_DIR so that it is picked up by simulate on startup.
+  install(
+    TARGETS usd_decoder_plugin
+    RUNTIME DESTINATION "${MUJOCO_INSTALL_PLUGIN_DIR}" COMPONENT runtime
+    LIBRARY DESTINATION "${MUJOCO_INSTALL_PLUGIN_DIR}" COMPONENT runtime
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT _mujoco_unused EXCLUDE_FROM_ALL OPTIONAL
+  )
+endif()
 
 target_link_libraries(usd_decoder_plugin PRIVATE ${PXR_LIBRARIES} usd usdGeom usdPhysics usdShade gf tf ar vt kind)

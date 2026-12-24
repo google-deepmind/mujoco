@@ -12,13 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#if defined(__APPLE__)
-  #include <mach-o/dyld.h>
-  #include <unistd.h>
-#elif defined(_WIN32)
+#if defined(_WIN32)
   #include <fcntl.h>
   #include <io.h>
-  #include <windows.h>
 #else
   #include <unistd.h>
 #endif
@@ -27,14 +23,11 @@
 #include <array>
 #include <cctype>
 #include <charconv>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>  // NOLINT
-#include <fstream>
 #include <functional>
-#include <ios>
 #include <memory>
 #include <optional>
 #include <string>
@@ -433,85 +426,6 @@ static void DrawBitmapText(vector<unsigned char>&   rgb,
 }
 
 
-//-------------------------------- filament backend (asset resolution) -----------------------------
-
-// directory containing the running executable (assets are deployed alongside it)
-static std::string ExecutableDir() {
-  char buf[4096];
-#if defined(__APPLE__)
-  uint32_t size = sizeof(buf);
-  if (_NSGetExecutablePath(buf, &size) != 0) { return ""; }
-#elif defined(_WIN32)
-  DWORD n = GetModuleFileNameA(nullptr, buf, sizeof(buf));
-  if (n == 0 || n >= sizeof(buf)) { return ""; }
-#else
-  ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-  if (n <= 0) { return ""; }
-  buf[n] = '\0';
-#endif
-  return std::filesystem::path(buf).parent_path().string();
-}
-
-
-// resolves a "filament:name" resource to <exe_dir>/assets/name
-static std::string ResolveAsset(string_view path) {
-  string_view           name = path.substr(path.find(':') + 1);
-  std::filesystem::path dir  = ExecutableDir();
-  return ((dir.empty() ? std::filesystem::path("assets") : dir / "assets") / name).string();
-}
-
-
-// reads a file lazily, holding the bytes until the resource is closed
-class FileResource {
- public:
-  explicit FileResource(const std::string& path) : file_(path, std::ios::binary | std::ios::ate) {
-    if (file_.is_open()) {
-      size_ = file_.tellg();
-      file_.seekg(0, std::ios::beg);
-    }
-  }
-  int Size() const { return size_; }
-  int Read(const void** buffer) {
-    buffer_.resize(size_);
-    if (!file_.read(buffer_.data(), size_)) { return 0; }
-    *buffer = buffer_.data();
-    return size_;
-  }
-
- private:
-  std::ifstream     file_;
-  std::vector<char> buffer_;
-  int               size_ = 0;
-};
-
-
-// registers a resource provider so the Filament backend can load its shaders and textures
-// (referenced as "filament:name") from the assets deployed next to the executable
-static void RegisterFilamentAssetProvider() {
-
-  mjpResourceProvider provider;  // NOLINT
-  mjp_defaultProvider(&provider);
-  provider.open = [](mjResource* resource) {
-    FileResource* f = new FileResource(ResolveAsset(resource->name));
-    if (f->Size() == 0) {
-      delete f;
-      return 0;
-    }
-    resource->data = f;
-    return f->Size();
-  };
-  provider.read = [](mjResource* resource, const void** buffer) {
-    return static_cast<FileResource*>(resource->data)->Read(buffer);
-  };
-  provider.close = [](mjResource* resource) {
-    delete static_cast<FileResource*>(resource->data);
-    resource->data = nullptr;
-  };
-  provider.prefix = "filament";
-  mjp_registerProvider(&provider);
-}
-
-
 //-------------------------------- filament backend (rendering) ------------------------------------
 
 // render scene with Filament backend
@@ -526,8 +440,7 @@ static int RenderFilament(const mjModel*   m,
   const size_t frame_bytes = static_cast<size_t>(width) * height * 3;
   const int*   rnd_flags   = cli_opt.rnd_flags;
 
-  RegisterFilamentAssetProvider();
-
+  // CreateContext registers the default "filament:" asset provider
   mjrfContextConfig context_cfg;
   mjrf_defaultContextConfig(&context_cfg);
   context_cfg.graphics_api = mjGRAPHICS_API_OPENGL;
@@ -538,7 +451,6 @@ static int RenderFilament(const mjModel*   m,
   mjrfSceneParams scene_params;
   mjrf_defaultSceneParams(&scene_params);
   auto scene = mujoco::CreateScene(ctx.get(), scene_params);
-  mjrf_configureSceneFromModel(scene.get(), m);
 
   // create scene components
   auto model_resources   = std::make_unique<ModelResources>(m, ctx.get());
@@ -571,16 +483,12 @@ static int RenderFilament(const mjModel*   m,
   // create render request
   mjrfRenderRequest request;
   mjrf_defaultRenderRequest(&request);
-  request.scene               = scene.get();
-  request.viewport            = viewport;
-  request.target              = render_target.get();
-  request.headlight           = m->vis.headlight.active;
-  request.headlight_color[0]  = m->vis.headlight.diffuse[0];
-  request.headlight_color[1]  = m->vis.headlight.diffuse[1];
-  request.headlight_color[2]  = m->vis.headlight.diffuse[2];
-  request.headlight_intensity = model_lights->GetHeadlightIntensity();
+  mjrf_modelRenderOpts(&request.render_opts, m);
+  request.scene    = scene.get();
+  request.viewport = viewport;
+  request.target   = render_target.get();
 
-  // process render flags
+  // map classic render flags to render request
   if (rnd_flags[mjRND_SEGMENT] > 0) {
     if (rnd_flags[mjRND_IDCOLOR] > 0) {
       request.draw_mode = mjDRAW_MODE_SEGMENTATION_BY_ID;
@@ -594,12 +502,21 @@ static int RenderFilament(const mjModel*   m,
   } else if (opt.flags[mjVIS_ISLAND]) {
     request.draw_mode = mjDRAW_MODE_ISLANDS;
   }
-  if (rnd_flags[mjRND_SHADOW] >= 0) { request.shadows = rnd_flags[mjRND_SHADOW]; }
-  if (rnd_flags[mjRND_REFLECTION] >= 0) { request.reflections = rnd_flags[mjRND_REFLECTION]; }
-  if (rnd_flags[mjRND_SKYBOX] >= 0) { request.skybox = rnd_flags[mjRND_SKYBOX]; }
-  if (rnd_flags[mjRND_HAZE] >= 0) { request.haze = rnd_flags[mjRND_HAZE]; }
+  if (rnd_flags[mjRND_SHADOW] >= 0) {
+    request.render_opts.shadow.type =
+        rnd_flags[mjRND_SHADOW] ? mjSHADOW_TYPE_HARD : mjSHADOW_TYPE_NONE;
+  }
+  if (rnd_flags[mjRND_REFLECTION] >= 0) {
+    request.render_opts.reflection.enable = rnd_flags[mjRND_REFLECTION];
+  }
+  if (rnd_flags[mjRND_SKYBOX] >= 0) { request.render_opts.skybox.enable = rnd_flags[mjRND_SKYBOX]; }
+  if (rnd_flags[mjRND_HAZE] >= 0) { request.render_opts.haze.enable = rnd_flags[mjRND_HAZE]; }
   if (rnd_flags[mjRND_POST_PROCESSING] >= 0) {
-    request.post_processing = rnd_flags[mjRND_POST_PROCESSING];
+    request.render_opts.post_processing = rnd_flags[mjRND_POST_PROCESSING];
+  }
+  if (rnd_flags[mjRND_WIREFRAME_OVERLAY] >= 0) {
+    request.render_opts.wireframe.mode =
+        rnd_flags[mjRND_WIREFRAME_OVERLAY] ? mjWIREFRAME_MODE_OVERLAY : mjWIREFRAME_MODE_DISABLED;
   }
 
   // prepare output buffer and read pixels request

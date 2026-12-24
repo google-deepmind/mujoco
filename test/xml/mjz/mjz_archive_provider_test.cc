@@ -40,8 +40,7 @@ using ::testing::IsNull;
 using ::testing::NotNull;
 
 TEST_F(MjzArchiveProviderTest, ProviderIsRegistered) {
-  const mjpResourceProvider* prov_mjz =
-      mjp_findArchiveProvider("model.mjz");
+  const mjpResourceProvider* prov_mjz = mjp_findArchiveProvider("model.mjz");
   ASSERT_THAT(prov_mjz, NotNull());
   EXPECT_THAT(prov_mjz->open, NotNull());
   EXPECT_THAT(prov_mjz->read, NotNull());
@@ -49,12 +48,10 @@ TEST_F(MjzArchiveProviderTest, ProviderIsRegistered) {
   EXPECT_THAT(prov_mjz->mount, NotNull());
   EXPECT_THAT(prov_mjz->unmount, NotNull());
 
-  const mjpResourceProvider* prov_zip =
-      mjp_findArchiveProvider("robot.zip");
+  const mjpResourceProvider* prov_zip = mjp_findArchiveProvider("robot.zip");
   ASSERT_THAT(prov_zip, NotNull());
 
-  const mjpResourceProvider* prov_xml =
-      mjp_findArchiveProvider("model.xml");
+  const mjpResourceProvider* prov_xml = mjp_findArchiveProvider("model.xml");
   EXPECT_THAT(prov_xml, IsNull());
 }
 
@@ -218,12 +215,10 @@ TEST_F(MjzArchiveProviderTest, DotsInDirectoryName) {
 }
 
 TEST_F(MjzArchiveProviderTest, CaseInsensitiveExtension) {
-  const mjpResourceProvider* prov_upper =
-      mjp_findArchiveProvider("model.MJZ");
+  const mjpResourceProvider* prov_upper = mjp_findArchiveProvider("model.MJZ");
   EXPECT_THAT(prov_upper, NotNull());
 
-  const mjpResourceProvider* prov_mixed =
-      mjp_findArchiveProvider("model.Zip");
+  const mjpResourceProvider* prov_mixed = mjp_findArchiveProvider("model.Zip");
   EXPECT_THAT(prov_mixed, NotNull());
 }
 
@@ -470,6 +465,97 @@ TEST_F(MjzArchiveProviderTest, OpenAndReadBufferVFSArchive) {
   EXPECT_THAT(mju_openResource("", "in_memory.mjz/model.xml", &vfs, nullptr, 0),
               IsNull());
 
+  mj_deleteVFS(&vfs);
+}
+
+TEST_F(MjzArchiveProviderTest, CorruptCentralDirectoryDoesNotLeak) {
+  // Single central-directory record with uncomp_size = UINT32_MAX and an empty
+  // ZIP64 extra field (id=0x0001, size=0) so mz_zip_reader_init_mem succeeds
+  // while mz_zip_reader_file_stat fails during mount.
+  const std::vector<uint8_t> bytes = {
+      // Central directory file header (46 bytes + 1-byte name + 4-byte extra).
+      0x50,
+      0x4b,
+      0x01,
+      0x02,
+      20,
+      0,
+      20,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0xff,
+      0xff,
+      0xff,
+      0xff,
+      1,
+      0,
+      4,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      'a',
+      0x01,
+      0x00,
+      0x00,
+      0x00,
+      // End of central directory record (22 bytes).
+      0x50,
+      0x4b,
+      0x05,
+      0x06,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      51,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+  };
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  ASSERT_EQ(mj_addBufferVFS(&vfs, "corrupt.mjz", bytes.data(),
+                            static_cast<int>(bytes.size())),
+            0);
+  EXPECT_THAT(mju_openResource("", "corrupt.mjz/a", &vfs, nullptr, 0),
+              IsNull());
   mj_deleteVFS(&vfs);
 }
 

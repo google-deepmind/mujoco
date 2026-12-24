@@ -31,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -84,19 +85,8 @@ class HeadlessUi {
       main_vp->DpiScale = 1.0f;
     }
 
-    // Forward ImGui::SetClipboardText (used by Studio's Copy buttons and
-    // open-URL commands) to the active browser session over /ui.
-    ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-    platform_io.Platform_ClipboardUserData = &session_;
-    platform_io.Platform_SetClipboardTextFn = [](ImGuiContext* ctx,
-                                                 const char* text) {
-      if (!ctx || !text) return;
-      auto* session = static_cast<mujoco::studio::HeadlessUiSession*>(
-          ctx->PlatformIO.Platform_ClipboardUserData);
-      if (session) {
-        session->QueueClipboard(text);
-      }
-    };
+    // Forward clipboard and TextLinkOpenURL callbacks to the browser over /ui.
+    session_.InstallPlatformCallbacks(ImGui::GetPlatformIO());
 
     ImGui::StyleColorsLight();
 
@@ -221,14 +211,28 @@ class HeadlessUi {
 
   // Uploads an RGB/RGBA image to the browser over the UI stream so handlers can
   // display it with imgui.Image(). Returns the texture id to use (allocates one
-  // when tex_id == 0). This is the UI stream's counterpart of the native
+  // when tex_id == 0). An empty `pixels` argument destroys `tex_id` if it
+  // exists and returns 0. This is the UI stream's counterpart of the native
   // renderer's UploadImage.
   uintptr_t UploadImage(uintptr_t tex_id, const py::bytes& pixels, int width,
                         int height, int bpp) {
+    const std::string_view data(pixels);
+    if (data.empty()) {
+      py::gil_scoped_release no_gil;
+      if (context_ == nullptr || tex_id == 0) {
+        return 0;
+      }
+      ImGui::SetCurrentContext(context_);
+      // Keep the removed texture alive until ImGui has unregistered it.
+      auto texture = textures_.extract(tex_id);
+      if (texture && texture.mapped()) {
+        DetachUserTexture(texture.mapped().get());
+      }
+      return 0;
+    }
     if (tex_id == 0) {
       tex_id = next_tex_id_++;
     }
-    const std::string_view data(pixels);
     if (width <= 0 || height <= 0 ||
         data.size() < static_cast<size_t>(width) * height * bpp) {
       LOG(Error, "UploadImage: bad dimensions %dx%dx%d for %zu bytes", width,
@@ -272,7 +276,7 @@ class HeadlessUi {
     }
 
     if (tex) {
-      ImGui::UnregisterUserTexture(tex.get());
+      DetachUserTexture(tex.get());
       textures_.erase(tex_id);
       tex_id = next_tex_id_++;
     }
@@ -293,6 +297,11 @@ class HeadlessUi {
   // (same pattern as get_context/set_imgui_context).
   intptr_t GetImPlotContext() const {
     return reinterpret_cast<intptr_t>(implot_context_);
+  }
+
+  std::tuple<float, float, float, float> StatusBarWindow() const {
+    const auto rect = session_.StatusBarWindow();
+    return {rect[0], rect[1], rect[2], rect[3]};
   }
 
   // ---- The UI stream, called from the web server's thread. -----------------
@@ -344,6 +353,21 @@ class HeadlessUi {
   }
 
  private:
+  void DetachUserTexture(ImTextureData* tex) {
+    ImGui::UnregisterUserTexture(tex);
+    // UnregisterUserTexture only updates g.UserTextures; also drop stale
+    // pointers from PlatformIO and cached draw commands before freeing `tex`.
+    context_->PlatformIO.Textures.find_erase(tex);
+    for (ImGuiWindow* window : context_->Windows) {
+      if (!window->DrawList) continue;
+      for (ImDrawCmd& cmd : window->DrawList->CmdBuffer) {
+        if (cmd.TexRef._TexData == tex) {
+          cmd.TexRef._TexData = nullptr;
+        }
+      }
+    }
+  }
+
   static constexpr auto kTargetFrameDuration =
       std::chrono::duration<double>(1.0 / 60.0);
 
@@ -386,6 +410,9 @@ void InitHeadlessUi(py::module_& m) {
            "this object is garbage-collected.")
       .def("get_context", &HeadlessUi::GetContext)
       .def("get_implot_context", &HeadlessUi::GetImPlotContext)
+      .def("status_bar_window", &HeadlessUi::StatusBarWindow,
+           "Returns the browser's remote StatusBar window rect (x, y, width, "
+           "height) in logical pixels, or all zeros when none is reported.")
       .def("upload_image", &HeadlessUi::UploadImage)
       .def("start_session", &HeadlessUi::StartSession, py::arg("handshake"),
            "Starts streaming to a newly connected browser. Takes the browser's "

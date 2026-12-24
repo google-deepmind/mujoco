@@ -40,7 +40,7 @@ def _resolve(path: str) -> str:
   """Resolves a relative path against the directory the command was run from."""
   # Build tools such as Bazel run binaries from their output tree and export
   # the invoking directory as BUILD_WORKING_DIRECTORY; elsewhere it is unset.
-  if path:
+  if path and path != '~' and not path.startswith(('~/', '~\\')):
     path = os.path.join(os.environ.get('BUILD_WORKING_DIRECTORY', ''), path)
   return path
 
@@ -77,6 +77,15 @@ def main() -> None:
       help='Accept Web Viewer connections only from this machine (localhost).',
   )
   parser.add_argument(
+      '--max_spectators',
+      type=int,
+      default=32,
+      help=(
+          'Maximum number of Web Viewer spectators in addition to the'
+          ' controller (0 to 32; 0 disables spectators; default 32).'
+      ),
+  )
+  parser.add_argument(
       '--width', type=int, default=1200, help='Width of the output image.'
   )
   parser.add_argument(
@@ -89,6 +98,23 @@ def main() -> None:
       help=(
           "What is reloaded when modified. Options are '', 'plugins', 'model',"
           " 'all', 'Plugin1,Plugin2,...'. Default is '', meaning nothing."
+          ' Studio catches and reports handler errors in watched plugins.'
+      ),
+  )
+  parser.add_argument(
+      '--ini_path',
+      type=str,
+      default=studio_app.Config.ini_path,
+      help=(
+          'Path to user INI settings file (empty string disables persistence).'
+      ),
+  )
+  parser.add_argument(
+      '--default_ini_path',
+      type=str,
+      default='',
+      help=(
+          'Optional read-only fallback INI file loaded when ini_path is absent.'
       ),
   )
   args, _ = parser.parse_known_args()
@@ -99,6 +125,7 @@ def main() -> None:
       gfx=args.gfx or '',
       http_port=args.port,
       private=args.private,
+      max_spectators=args.max_spectators,
       hot_reload=args.hot_reload,
   )
 
@@ -106,11 +133,15 @@ def main() -> None:
   model_path = args.model or args.pos_model
   user_plugins = plugin.load_plugins(map(_resolve, args.plugins))
 
+  app_config = studio_app.Config(
+      ini_path=_resolve(args.ini_path),
+      default_ini_path=_resolve(args.default_ini_path),
+  )
   launch_passive.run(
       config,
       model_path=_resolve(model_path),
       plugins=[
-          studio_app.App(),
+          studio_app.App(app_config),
           *studio_app.SIM_PLUGINS,
           *user_plugins,
       ],

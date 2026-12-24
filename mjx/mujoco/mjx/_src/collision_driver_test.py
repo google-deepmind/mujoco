@@ -904,6 +904,77 @@ class HFieldTest(absltest.TestCase):
       # all contact normals are in the top half-face of the hfield
       self.assertTrue((c.frame[:, 0].dot(np.array([0, 0, 1])) > 0.7).all())
 
+  def test_hfield_rotated_normal(self):
+    """Tests that hfield half-space normal check uses the hfield-local frame."""
+    cases = [
+        # 180 deg around X: hfield +Z is world -Z; sphere hits prism bottom face.
+        ('180 0 0', '0.08 0.18 0.12'),
+        # 90 deg around X: hfield +Z is world -Y; sphere hits prism +Y side face.
+        ('90 0 0', '0 0.05 0.52'),
+    ]
+    for euler, pos in cases:
+      xml = f"""
+        <mujoco>
+          <asset>
+            <hfield name="hf" size="0.5 0.5 0.1 0.1" nrow="3" ncol="3"/>
+          </asset>
+          <worldbody>
+            <geom type="hfield" hfield="hf" euler="{euler}"/>
+            <body pos="{pos}">
+              <freejoint/>
+              <geom size="0.05"/>
+            </body>
+          </worldbody>
+        </mujoco>
+      """
+      m = mujoco.MjModel.from_xml_string(xml)
+      mx = mjx.put_model(m)
+      dx = mjx.make_data(m)
+      dx = jax.jit(mjx.collision)(mx, jax.jit(mjx.kinematics)(mx, dx))
+      c = dx._impl.contact
+      hf_up = np.asarray(dx.geom_xmat[0, :, 2])
+      self.assertTrue((c.dist < 0).any(), msg=f'euler={euler}')
+      self.assertTrue(
+          (np.asarray(c.frame[:, 0]).dot(hf_up) > 0.7).all(),
+          msg=f'euler={euler}, normals={c.frame[:, 0]}, hf_up={hf_up}',
+      )
+
+  def test_hfield_convex_rbound(self):
+    """Tests that hfield_convex covers corners beyond max(size) along -X."""
+    geom_xmls = [
+        '<geom type="box" size="0.2 0.2 0.2"/>',
+        '<geom type="mesh" mesh="cube"/>',
+    ]
+    for geom_xml in geom_xmls:
+      xml = f"""
+        <mujoco>
+          <asset>
+            <hfield name="hf" size="0.5 0.5 0.2 0.1" nrow="3" ncol="11"
+                    elevation="0 0 1 0 0 0 0 0 0 0 0
+                               0 0 1 0 0 0 0 0 0 0 0
+                               0 0 1 0 0 0 0 0 0 0 0"/>
+            <mesh name="cube" vertex="-.2 -.2 -.2  .2 -.2 -.2  .2 .2 -.2
+                                      -.2 .2 -.2  -.2 -.2 .2   .2 -.2 .2
+                                       .2 .2 .2   -.2 .2 .2"/>
+          </asset>
+          <worldbody>
+            <geom type="hfield" hfield="hf"/>
+            <body pos="0.01 0 0.30" euler="0 0 45">
+              <freejoint/>
+              {geom_xml}
+            </body>
+          </worldbody>
+        </mujoco>
+      """
+      m = mujoco.MjModel.from_xml_string(xml)
+      mx = mjx.put_model(m)
+      d = mujoco.MjData(m)
+      mujoco.mj_forward(m, d)
+      dx = mjx.make_data(m)
+      dx = jax.jit(mjx.collision)(mx, jax.jit(mjx.kinematics)(mx, dx))
+      self.assertGreater(d.ncon, 0, msg=geom_xml)
+      self.assertTrue((dx._impl.contact.dist < 0).any(), msg=geom_xml)
+
 
 class BodyPairFilterTest(absltest.TestCase):
   """Tests that certain body pairs get filtered."""
@@ -1107,6 +1178,193 @@ class TopKContactTest(absltest.TestCase):
     self.assertEqual(dx_all._impl.contact.dist.shape, (6,))
     self.assertEqual(dx_top_k._impl.contact.dist.shape, (2,))
     self.assertTrue((dx_top_k._impl.contact.dist < 0).all())
+
+  def test_solmix(self):
+    """Tests that MJX-JAX contact solref/solimp match MuJoCo under solmix."""
+    for solmix in ('average', 'series'):
+      xml = f"""
+        <mujoco>
+          <option solmix="{solmix}"/>
+          <worldbody>
+            <geom name="floor" type="plane" size="5 5 0.1"
+                  solref="0.02 1" solimp="0.9 0.95 0.0 0.5 2"/>
+            <body pos="0 0 0.09">
+              <freejoint/>
+              <geom name="std" type="sphere" size="0.1"
+                    solref="0.004 0.5" solimp="0.0 0.8 0.01 0.3 3"/>
+            </body>
+            <body pos="0.5 0 0.09">
+              <freejoint/>
+              <geom name="dir" type="sphere" size="0.1"
+                    solref="-1000 0" solimp="0.5 0.85 0.004 0.7 2"/>
+            </body>
+            <body pos="1.0 0 0.09">
+              <freejoint/>
+              <geom name="damper" type="sphere" size="0.1"
+                    solref="0 -15" solimp="0.6 0.9 0.002 0.5 2"/>
+            </body>
+            <body pos="1.5 0 0.09">
+              <freejoint/>
+              <geom name="pri" type="sphere" size="0.1" priority="1"
+                    solref="0.01 0.8" solimp="0.4 0.7 0.003 0.4 2"/>
+            </body>
+            <body pos="2.0 0 0.09">
+              <freejoint/>
+              <geom name="paired" type="sphere" size="0.1"
+                    solref="0.004 1" solimp="0.0 0.8 0.01 0.5 2"/>
+            </body>
+          </worldbody>
+          <contact>
+            <pair geom1="floor" geom2="paired"/>
+          </contact>
+        </mujoco>
+      """
+      d, dx = _collide(xml)
+      self.assertEqual(d.ncon, 5)
+      for i in range(d.ncon):
+        g_pair = tuple(sorted(d.contact.geom[i]))
+        matches = [
+            j
+            for j in range(dx._impl.contact.geom.shape[0])
+            if tuple(sorted(np.asarray(dx._impl.contact.geom[j]))) == g_pair
+        ]
+        self.assertLen(matches, 1)
+        j = matches[0]
+        np.testing.assert_allclose(
+            dx._impl.contact.solref[j],
+            d.contact.solref[i],
+            rtol=1e-5,
+            atol=1e-5,
+        )
+        np.testing.assert_allclose(
+            dx._impl.contact.solimp[j],
+            d.contact.solimp[i],
+            rtol=1e-5,
+            atol=1e-5,
+        )
+
+  def test_solmix_grad_finite(self):
+    """Tests that jax.grad through series solref/solimp mixing is finite at 0."""
+    xml = """
+      <mujoco>
+        <option solmix="series"/>
+        <worldbody>
+          <geom type="plane" size="5 5 0.1"
+                solref="0.02 1" solimp="0.9 0.95 0 0.5 2"/>
+          <body pos="0 0 0.09">
+            <freejoint/>
+            <geom type="sphere" size="0.1"
+                  solref="-1000 0" solimp="0 0.8 0.01 0.5 2"/>
+          </body>
+          <body pos="0.5 0 0.09">
+            <freejoint/>
+            <geom type="sphere" size="0.1"
+                  solref="0 -10" solimp="0 0 0.01 0.5 2"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    """
+    m = mujoco.MjModel.from_xml_string(xml)
+    mx = mjx.put_model(m, impl='jax')
+    dx = mjx.make_data(m, impl='jax')
+
+    def loss(geom_solref, geom_solimp):
+      m_mod = mx.replace(geom_solref=geom_solref, geom_solimp=geom_solimp)
+      d_mod = mjx.collision(m_mod, mjx.kinematics(m_mod, dx))
+      return jp.sum(d_mod._impl.contact.solref) + jp.sum(
+          d_mod._impl.contact.solimp
+      )
+
+    g_ref, g_imp = jax.grad(loss, argnums=(0, 1))(
+        mx.geom_solref, mx.geom_solimp
+    )
+    self.assertTrue(np.all(np.isfinite(np.asarray(g_ref))))
+    self.assertTrue(np.all(np.isfinite(np.asarray(g_imp))))
+
+
+class FricMixCollisionTest(parameterized.TestCase):
+  """Tests global option.fricmix for the MJX-JAX collision driver."""
+
+  @parameterized.parameters('max', 'geometric', 'min')
+  def test_collision_fricmix(self, fricmix):
+    xml = f"""
+      <mujoco>
+        <option fricmix="{fricmix}"/>
+        <worldbody>
+          <geom name="ground" type="plane" size="10 10 .01" friction="0.16 0.04 0.01"/>
+          <body pos="0 0 0.09">
+            <freejoint/>
+            <geom name="eq" size="0.1" friction="0.64 0.16 0.09"/>
+          </body>
+          <body pos="5 0 0.09">
+            <freejoint/>
+            <geom name="prio" size="0.1" priority="1" friction="0.64 0.16 0.09"/>
+          </body>
+          <body pos="10 0 0.09">
+            <freejoint/>
+            <geom name="pair_sph" size="0.1" friction="0.64 0.16 0.09"/>
+          </body>
+        </worldbody>
+        <contact>
+          <pair geom1="ground" geom2="pair_sph" friction="0.9 0.9 0.3 0.2 0.2"/>
+        </contact>
+      </mujoco>
+    """
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+    dx = jax.jit(mjx.kinematics)(mx, dx)
+    dx = jax.jit(mjx.collision)(mx, dx)
+
+    c_mj = {
+        tuple(sorted(d.contact.geom[i])): d.contact.friction[i]
+        for i in range(d.ncon)
+    }
+    c_mjx = {
+        tuple(sorted(np.asarray(dx._impl.contact.geom[i]))): np.asarray(
+            dx._impl.contact.friction[i]
+        )
+        for i in range(len(dx._impl.contact.dist))
+    }
+    for key, f_mj in c_mj.items():
+      np.testing.assert_allclose(c_mjx[key], f_mj, rtol=1e-5, atol=1e-5)
+
+  def test_geometric_zero_friction_grad(self):
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option fricmix="geometric"/>
+        <worldbody>
+          <geom name="g1" type="plane" size="2 2 .01" friction="0.16 0.0 0.01"/>
+          <body pos="0 0 0.09">
+            <freejoint/>
+            <geom name="g2" size="0.1" friction="0.64 0.16 0.0"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    mx = mjx.put_model(m)
+    dx = jax.jit(mjx.kinematics)(mx, mjx.put_data(m, d))
+
+    def friction_sum(geom_friction):
+      c = mjx.collision(
+          mx.replace(geom_friction=geom_friction), dx
+      )._impl.contact
+      return jp.sum(c.friction[0, :3])
+
+    grad = np.asarray(jax.grad(friction_sum)(mx.geom_friction))
+    self.assertTrue(np.all(np.isfinite(grad)))
+    # Sliding friction appears twice in 5D contact friction:
+    # 2 * d/df sqrt(f1 * f2).
+    np.testing.assert_allclose(grad[0, 0], 2.0, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(grad[1, 0], 0.5, rtol=1e-5, atol=1e-5)
+    # zero torsional component (f1[1] == 0) has finite zero gradient
+    np.testing.assert_allclose(grad[:, 1], 0.0, atol=1e-6)
+    # zero rolling component (not included in :3 sum) is finite 0
+    np.testing.assert_allclose(grad[:, 2], 0.0, atol=1e-6)
 
 
 if __name__ == '__main__':

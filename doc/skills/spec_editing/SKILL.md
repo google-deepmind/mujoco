@@ -283,16 +283,18 @@ other_geom.classname = rubber
 ### Baseline Tuning Overrides (`<option>` & Root `<default>`)
 
 Several internal defaults (`Euler`, `pyramidal` cones with `impratio=1`, soft
-`solref="0.02 1"`, zero joint `armature`/`damping`) are kept for backwards
-compatibility rather than new robotics models. Override them at the top of a
-project (full rationale and priority-ordered parameter guide in
+`solref="0.02 1"`, `fricmix="max"`, `solmix="average"`, zero joint `armature`/`damping`) are kept
+for backwards compatibility rather than new robotics models. Override them at
+the top of a project (full rationale and priority-ordered parameter guide in
 [modeling.rst](../../modeling.rst), `.. _CTuning:`, `.. _CTuningDefaults:`,
 `.. _CTuningGlobal:`, `.. _CTuningModel:`):
 
 ```python
 spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST  # DISCRETE for flex elasticity
 spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
+spec.option.solmix = mujoco.mjtSolMix.mjSOLMIX_SERIES
 spec.option.impratio = 10.0
+spec.option.fricmix = mujoco.mjtFricMix.mjFRICMIX_GEOMETRIC
 
 spec.default.geom.solref = [0.005, 1.0]                 # Keep solref[0] >= 2 * timestep
 spec.default.joint.armature = 0.01                      # Reflected rotor inertia (I_rotor * N^2)
@@ -339,11 +341,16 @@ finger.add_geom(
 )
 ```
 
+Equal-priority contacts combine friction element-wise via `option.fricmix`
+(`max` by default; `geometric` and `min` also supported), unless one geom has
+higher `priority`.
+
 For contact softness, solver impedance/reference tuning (`solref`, `solimp`,
-`priority`/mixing), and why parent-child geoms omit collisions by default, read
-[modeling.rst](../../modeling.rst) (`.. _CTuning:`, `.. _CTuningModel:`,
-`.. _CSolver:`, `.. _CContact:`) and [overview.rst](../../overview.rst)
-(`.. _SurprisingCollisions:`, `.. _Soft:`, `.. _Units:`).
+`fricmix`, `solmix`, `priority`/mixing), and why parent-child geoms omit collisions by
+default, read [modeling.rst](../../modeling.rst) (`.. _CTuning:`,
+`.. _CTuningModel:`, `.. _CSolver:`, `.. _CContact:`) and
+[overview.rst](../../overview.rst) (`.. _SurprisingCollisions:`, `.. _Soft:`,
+`.. _Units:`).
 
 ## 8. Procedural Meshes, Materials & Sensors
 

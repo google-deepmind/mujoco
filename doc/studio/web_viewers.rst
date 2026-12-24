@@ -129,8 +129,11 @@ Multiple browsers can connect to the same ``WebViewer`` URL simultaneously, coor
 - **Controller vs. Spectators**: Only **one** browser at a time holds the **Controller** role (``CONTROLLING``), which
   owns the ``/ui`` stream, sees and interacts with the Dear ImGui panels, perturbs bodies, and can
   drag-and-drop models onto the page. Additional browsers join as **Spectators** (``SPECTATING``): they receive only the
-  ``/model`` bundle and ``/state`` simulation stream with no ``/ui`` traffic, and can switch their local camera in the
-  Role UI between ``Free: tumble``, ``Free: wasd``, and ``Follow Controller``.
+  ``/model`` bundle and ``/state`` simulation stream with no ``/ui`` traffic, and can switch their local camera between
+  ``Tumble``, ``WASD``, ``Controller`` (follow), and any fixed cameras defined in the model using the Role UI picker or
+  the ``[`` / ``]`` and ``Esc`` shortcuts. Pass ``?camera=<name>`` in the URL (a built-in mode such as ``tumble``,
+  ``wasd``, or ``follow``, or an exact model camera name) to choose the initial spectator camera; model camera
+  selections are preserved by name across model reloads.
 - **Control queue & Steal Control**: A spectator can click **Request control** in the Role UI to join the FIFO control
   queue, pulsing the controller's Role indicator orange with the waiting count, or click **Leave Queue** to cancel.
   When the controller clicks **Release control** or closes their tab, the server grants control to the head of the
@@ -138,9 +141,12 @@ Multiple browsers can connect to the same ``WebViewer`` URL simultaneously, coor
   current controller to a spectator.
 - **Max spectators & outgoing bandwidth**: Because the server streams the 60 Hz ``/state`` payload to every connected
   browser, total outgoing simulation bandwidth scales with the viewer count and is reported in the Role UI as ``Sim Data
-  Rate``. The controller can adjust **Max Spectators** at runtime from ``0`` to ``32`` (default ``8``) to cap outgoing
-  simulation state traffic; excess spectators are disconnected newest-first with a *Session is full* notice and retry
-  automatically until a slot frees up.
+  Rate``. Pass ``ViewerConfig(max_spectators=...)`` or ``--max_spectators`` (``0`` to ``32``, default ``32``) to cap
+  how many spectators may watch alongside the controller (for example, ``0`` to disable spectators altogether for
+  single-user sessions); the Role UI shows the connected count against this limit. When the session is at capacity, new
+  browsers visiting ``/`` receive a lightweight session-full page instead of the WebAssembly client, ``/model`` returns
+  ``503 Service Unavailable`` for unadmitted browsers so surplus connections do not download model bundles, and surplus
+  WebSocket connections close with a *Session is full* notice and retry automatically until a slot frees up.
 - **Idle disconnects & reconnection**: Hidden or backgrounded browser tabs pause their rendering loop and stop sending
   traffic. If a controller tab sends no input for **90 seconds** while someone is waiting in the control queue, control
   is automatically handed off; if a spectator tab sends no 30-second heartbeat for **5 minutes**, it is disconnected to

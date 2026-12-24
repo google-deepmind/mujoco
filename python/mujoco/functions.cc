@@ -15,6 +15,7 @@
 #include <stdalign.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -27,6 +28,7 @@
 #include "errors.h"
 #include "function_traits.h"
 #include "functions.h"
+#include "gil.h"
 #include "private.h"
 #include "raw.h"
 #include "structs.h"
@@ -36,7 +38,93 @@
 #include <pybind11/stl.h>
 
 namespace mujoco::python {
+
+template <typename T>
+struct WithPyHandle {
+  T* ptr = nullptr;
+  PyObject* py_obj = nullptr;
+};
+
+}  // namespace mujoco::python
+
+namespace pybind11::detail {
+template <typename T>
+struct type_caster<mujoco::python::WithPyHandle<T>> {
+ public:
+  using Value = mujoco::python::WithPyHandle<T>;
+  using Inner = make_caster<T>;
+  static constexpr auto name = Inner::name;
+
+  bool load(handle src, bool convert) {
+    if (src.is_none() || !inner_.load(src, convert)) {
+      return false;
+    }
+    value.ptr = static_cast<T*>(inner_);
+    if (value.ptr == nullptr) {
+      return false;
+    }
+    value.py_obj = src.ptr();
+    return true;
+  }
+
+  explicit operator Value() const { return value; }
+  explicit operator Value&() { return value; }
+  template <typename T_>
+  using cast_op_type = Value;
+
+ private:
+  Inner inner_;
+  Value value;
+};
+}  // namespace pybind11::detail
+
+namespace mujoco::python {
 namespace {
+
+ActiveCallbackContext** GetActiveCallbackContextSlot() {
+  static thread_local ActiveCallbackContext** tls_slot = nullptr;
+  if (tls_slot != nullptr) {
+    return tls_slot;
+  }
+  using Fn = ActiveCallbackContext** (*)() noexcept;
+  static std::atomic<Fn> fn_cache{nullptr};
+  Fn fn = fn_cache.load(std::memory_order_acquire);
+  if (!fn) {
+    if (void* ptr = LookupInterpreterCapsule(kGetActiveCallbackContext)) {
+      fn = reinterpret_cast<Fn>(ptr);
+      fn_cache.store(fn, std::memory_order_release);
+    }
+  }
+  if (!fn) {
+    return nullptr;
+  }
+  tls_slot = fn();
+  return tls_slot;
+}
+
+class ScopedActiveCallbackContext {
+ public:
+  ScopedActiveCallbackContext(const void* model, PyObject* py_model,
+                              const void* data, PyObject* py_data)
+      : slot_(GetActiveCallbackContextSlot()) {
+    if (slot_ != nullptr) {
+      ctx_ = {model, py_model, data, py_data, *slot_};
+      *slot_ = &ctx_;
+    }
+  }
+  ~ScopedActiveCallbackContext() {
+    if (slot_ != nullptr) {
+      *slot_ = ctx_.prev;
+    }
+  }
+  ScopedActiveCallbackContext(const ScopedActiveCallbackContext&) = delete;
+  ScopedActiveCallbackContext& operator=(const ScopedActiveCallbackContext&) =
+      delete;
+
+ private:
+  ActiveCallbackContext** slot_;
+  ActiveCallbackContext ctx_{};
+};
 PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
   namespace py = ::pybind11;
   namespace traits = python_traits;
@@ -110,32 +198,40 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
       });
 
   // mj_loadTexture returns its out-parameters: a (height, width, nchannel)
-  // uint8 array which owns the mju_malloc'ed buffer, and the colorspace
+  // uint8 array for decoded pixels (or a 1D (nbytes,) uint8 array for raw KTX
+  // bytes where width == height == 0), which owns the mju_malloc'ed buffer, and
+  // the colorspace
   pymodule.def(
       "mj_loadTexture",
       [](const MjModelWrapper& m, int id) {
         std::array<char, 1024> error;
         mjtByte* data = nullptr;
-        int width, height, colorspace, status;
+        mjtSize nbytes = 0;
+        int width = 0, height = 0, colorspace = 0, status = 0;
         {
           py::gil_scoped_release no_gil;
           status = InterceptMjErrors(::mj_loadTexture)(
-              m.get(), id, &data, &width, &height, &colorspace, error.data(),
-              error.size());
+              m.get(), id, &data, &nbytes, &width, &height, &colorspace,
+              error.data(), error.size());
         }
         if (status) {
           throw py::value_error(std::string(error.data()));
         }
         int nchannel = m.get()->tex_nchannel[id];
         py::capsule owner(data, [](void* p) { mju_free(p); });
-        py::array_t<std::uint8_t> pixels({height, width, nchannel}, data,
-                                         owner);
+        py::array_t<std::uint8_t> pixels =
+            (width == 0 && height == 0)
+                ? py::array_t<std::uint8_t>(static_cast<py::ssize_t>(nbytes),
+                                            data, owner)
+                : py::array_t<std::uint8_t>({height, width, nchannel}, data,
+                                            owner);
         return std::make_pair(pixels, colorspace);
       },
       py::arg("m"), py::arg("id"),
       py::doc((std::string(traits::mj_loadTexture::doc) +
                std::string(" Returns (pixels, colorspace), pixels an array of "
-                           "shape (height, width, nchannel)."))
+                           "shape (height, width, nchannel), or (nbytes,) for "
+                           "raw KTX bytes."))
                   .c_str()));
 
   // mj_embedAssets returns a new MjModel which owns the model
@@ -163,24 +259,56 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
   // Main simulation
   pymodule.def(
       "mj_step",
-      InterceptMjErrors(
-          [](const MjModelWrapper& m, MjDataWrapper& d, int nstep) {
-            const raw::MjModel* const m_ptr = m.get();
-            raw::MjData* const d_ptr = d.get();
-            for (int i = 0; i < nstep; ++i) {
-              ::mj_step(m_ptr, d_ptr);
-            }
-          }),
+      [](WithPyHandle<const MjModelWrapper> m, WithPyHandle<MjDataWrapper> d,
+         int nstep) {
+        ScopedActiveCallbackContext ctx(m.ptr->get(), m.py_obj, d.ptr->get(),
+                                        d.py_obj);
+        py::gil_scoped_release no_gil;
+        InterceptMjErrors(
+            [](const raw::MjModel* m_ptr, raw::MjData* d_ptr, int n) {
+              for (int i = 0; i < n; ++i) {
+                ::mj_step(m_ptr, d_ptr);
+              }
+            })(m.ptr->get(), d.ptr->get(), nstep);
+      },
       py::arg("m"), py::arg("d"), py::arg_v("nstep", 1),
       py::doc((std::string(traits::mj_step::doc) +
-               std::string(" Optionally, repeat nstep times.")).c_str()),
-      py::call_guard<py::gil_scoped_release>());
-  Def<traits::mj_step1>(pymodule);
-  Def<traits::mj_step2>(pymodule);
-  Def<traits::mj_forward>(pymodule);
-  Def<traits::mj_inverse>(pymodule);
-  Def<traits::mj_forwardSkip>(pymodule);
-  Def<traits::mj_inverseSkip>(pymodule);
+               std::string(" Optionally, repeat nstep times.")).c_str()));
+  auto def_md_with_ctx = [&pymodule](auto traits_tag) {
+    using Traits = decltype(traits_tag);
+    WithNamedArgs(Traits::param_names)
+        .def(
+            pymodule, Traits::name,
+            [](WithPyHandle<const MjModelWrapper> m,
+               WithPyHandle<MjDataWrapper> d) {
+              ScopedActiveCallbackContext ctx(m.ptr->get(), m.py_obj,
+                                              d.ptr->get(), d.py_obj);
+              py::gil_scoped_release no_gil;
+              InterceptMjErrors(Traits::GetFunc())(m.ptr->get(), d.ptr->get());
+            },
+            py::doc(Traits::doc));
+  };
+  auto def_md_skip_with_ctx = [&pymodule](auto traits_tag) {
+    using Traits = decltype(traits_tag);
+    WithNamedArgs(Traits::param_names)
+        .def(
+            pymodule, Traits::name,
+            [](WithPyHandle<const MjModelWrapper> m,
+               WithPyHandle<MjDataWrapper> d, int skipstage, int skipsensor) {
+              ScopedActiveCallbackContext ctx(m.ptr->get(), m.py_obj,
+                                              d.ptr->get(), d.py_obj);
+              py::gil_scoped_release no_gil;
+              InterceptMjErrors(Traits::GetFunc())(m.ptr->get(), d.ptr->get(),
+                                                   skipstage, skipsensor);
+            },
+            py::doc(Traits::doc));
+  };
+  def_md_with_ctx(traits::mj_step1{});
+  def_md_with_ctx(traits::mj_step2{});
+  def_md_with_ctx(traits::mj_forward{});
+  def_md_with_ctx(traits::mj_inverse{});
+  def_md_skip_with_ctx(traits::mj_forwardSkip{});
+  def_md_skip_with_ctx(traits::mj_inverseSkip{});
 
   // Initialization
   Def<traits::mj_defaultLROpt>(pymodule);
@@ -372,14 +500,12 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
   Def<traits::mj_constraintUpdate>(
       pymodule, [](const raw::MjModel* m, raw::MjData* d,
                    Eigen::Ref<const EigenVectorX> jar,
-                   std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 1>>> cost,
-                   int flg_coneHessian) {
+                   std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 1>>> cost) {
         if (jar.size() != d->nefc) {
           throw py::type_error("size of jar should equal nefc");
         }
         return InterceptMjErrors(::mj_constraintUpdate)(
-            m, d, jar.data(), cost.has_value() ? cost->data() : nullptr,
-            flg_coneHessian);
+            m, d, jar.data(), cost.has_value() ? cost->data() : nullptr);
       });
 
   // Support
@@ -417,6 +543,7 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
         return InterceptMjErrors(::mj_setState)(m, d, state.data(), sig);
       });
   Def<traits::mj_copyState>(pymodule);
+  Def<traits::mj_wake>(pymodule);
   Def<traits::mj_readCtrl>(
       pymodule,
       [](const raw::MjModel* m, const raw::MjData* d, int id, mjtNum time,
@@ -810,8 +937,8 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
         InterceptMjErrors(::mj_loadAllPluginLibraries)(
             directory.c_str(), nullptr);
       });
-  Def<traits::mj_version>(pymodule);
-  Def<traits::mj_versionString>(pymodule);
+  DefLeaf<traits::mj_version>(pymodule);
+  DefLeaf<traits::mj_versionString>(pymodule);
 
   // Thread pool
   Def<traits::mju_threadpool>(pymodule);
@@ -1023,26 +1150,26 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
   // This section consists only of preprocessor macros.
 
   // Vector math
-  Def<traits::mju_zero3>(pymodule);
-  Def<traits::mju_copy3>(pymodule);
-  Def<traits::mju_scl3>(pymodule);
-  Def<traits::mju_add3>(pymodule);
-  Def<traits::mju_sub3>(pymodule);
-  Def<traits::mju_addTo3>(pymodule);
-  Def<traits::mju_subFrom3>(pymodule);
-  Def<traits::mju_addToScl3>(pymodule);
-  Def<traits::mju_addScl3>(pymodule);
-  Def<traits::mju_normalize3>(pymodule);
-  Def<traits::mju_norm3>(pymodule);
-  Def<traits::mju_dot3>(pymodule);
-  Def<traits::mju_dist3>(pymodule);
-  Def<traits::mju_mulMatVec3>(pymodule);
-  Def<traits::mju_mulMatTVec3>(pymodule);
-  Def<traits::mju_cross>(pymodule);
-  Def<traits::mju_zero4>(pymodule);
-  Def<traits::mju_unit4>(pymodule);
-  Def<traits::mju_copy4>(pymodule);
-  Def<traits::mju_normalize4>(pymodule);
+  DefLeaf<traits::mju_zero3>(pymodule);
+  DefLeaf<traits::mju_copy3>(pymodule);
+  DefLeaf<traits::mju_scl3>(pymodule);
+  DefLeaf<traits::mju_add3>(pymodule);
+  DefLeaf<traits::mju_sub3>(pymodule);
+  DefLeaf<traits::mju_addTo3>(pymodule);
+  DefLeaf<traits::mju_subFrom3>(pymodule);
+  DefLeaf<traits::mju_addToScl3>(pymodule);
+  DefLeaf<traits::mju_addScl3>(pymodule);
+  DefLeaf<traits::mju_normalize3>(pymodule);
+  DefLeaf<traits::mju_norm3>(pymodule);
+  DefLeaf<traits::mju_dot3>(pymodule);
+  DefLeaf<traits::mju_dist3>(pymodule);
+  DefLeaf<traits::mju_mulMatVec3>(pymodule);
+  DefLeaf<traits::mju_mulMatTVec3>(pymodule);
+  DefLeaf<traits::mju_cross>(pymodule);
+  DefLeaf<traits::mju_zero4>(pymodule);
+  DefLeaf<traits::mju_unit4>(pymodule);
+  DefLeaf<traits::mju_copy4>(pymodule);
+  DefLeaf<traits::mju_normalize4>(pymodule);
   DEF_WITH_OMITTED_PY_ARGS(traits::mju_zero, "n")(
       pymodule,
       [](Eigen::Ref<EigenVectorX> res) {
@@ -1335,7 +1462,7 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
             diag.has_value() ? diag->data() : nullptr,
             mat.rows(), mat.cols());
       });
-  Def<traits::mju_transformSpatial>(pymodule);
+  DefLeaf<traits::mju_transformSpatial>(pymodule);
 
   // Sparse math
   DEF_WITH_OMITTED_PY_ARGS(traits::mju_dense2sparse, "nr", "nc", "nnz")(
@@ -1407,25 +1534,25 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
       });
 
   // Quaternions
-  Def<traits::mju_rotVecQuat>(pymodule);
-  Def<traits::mju_negQuat>(pymodule);
-  Def<traits::mju_mulQuat>(pymodule);
-  Def<traits::mju_mulQuatAxis>(pymodule);
-  Def<traits::mju_axisAngle2Quat>(pymodule);
-  Def<traits::mju_quat2Vel>(pymodule);
-  Def<traits::mju_subQuat>(pymodule);
-  Def<traits::mju_quat2Mat>(pymodule);
-  Def<traits::mju_mat2Quat>(pymodule);
-  Def<traits::mju_derivQuat>(pymodule);
-  Def<traits::mju_quatIntegrate>(pymodule);
-  Def<traits::mju_quatZ2Vec>(pymodule);
+  DefLeaf<traits::mju_rotVecQuat>(pymodule);
+  DefLeaf<traits::mju_negQuat>(pymodule);
+  DefLeaf<traits::mju_mulQuat>(pymodule);
+  DefLeaf<traits::mju_mulQuatAxis>(pymodule);
+  DefLeaf<traits::mju_axisAngle2Quat>(pymodule);
+  DefLeaf<traits::mju_quat2Vel>(pymodule);
+  DefLeaf<traits::mju_subQuat>(pymodule);
+  DefLeaf<traits::mju_quat2Mat>(pymodule);
+  DefLeaf<traits::mju_mat2Quat>(pymodule);
+  DefLeaf<traits::mju_derivQuat>(pymodule);
+  DefLeaf<traits::mju_quatIntegrate>(pymodule);
+  DefLeaf<traits::mju_quatZ2Vec>(pymodule);
   Def<traits::mju_mat2Rot>(pymodule);
   Def<traits::mju_euler2Quat>(pymodule);
 
   // Poses
-  Def<traits::mju_mulPose>(pymodule);
-  Def<traits::mju_negPose>(pymodule);
-  Def<traits::mju_trnVecPose>(pymodule);
+  DefLeaf<traits::mju_mulPose>(pymodule);
+  DefLeaf<traits::mju_negPose>(pymodule);
+  DefLeaf<traits::mju_trnVecPose>(pymodule);
 
   // Decompositions
   DEF_WITH_OMITTED_PY_ARGS(traits::mju_cholFactor, "n")(
@@ -1701,11 +1828,11 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
             force.data(), pyramid.data(), mu.data(), mu.size());
       });
   Def<traits::mju_springDamper>(pymodule);
-  Def<traits::mju_min>(pymodule);
-  Def<traits::mju_max>(pymodule);
-  Def<traits::mju_clip>(pymodule);
-  Def<traits::mju_sign>(pymodule);
-  Def<traits::mju_round>(pymodule);
+  DefLeaf<traits::mju_min>(pymodule);
+  DefLeaf<traits::mju_max>(pymodule);
+  DefLeaf<traits::mju_clip>(pymodule);
+  DefLeaf<traits::mju_sign>(pymodule);
+  DefLeaf<traits::mju_round>(pymodule);
   Def<traits::mju_type2Str>(pymodule);
   Def<traits::mju_str2Type>(pymodule);
   Def<traits::mju_writeNumBytes>(pymodule);
@@ -1899,7 +2026,7 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
           data->nJ = data->nY = data->nA = 0;
           data->efm_active = 0;
           data->nefmT = data->nefmA = data->nefmK = data->nefmL = 0;
-          data->nefmdof = data->nefmcon = 0;
+          data->nefmdof = data->nefmcon = data->nefmconK = data->nefmvisc = 0;
           data->contact = static_cast<raw::MjContact*>(data->arena);
 #define X(type, name, nr, nc) data->name = nullptr;
           MJDATA_ARENA_POINTERS_SOLVER

@@ -232,7 +232,7 @@ Optionally, ``viewer.launch_passive`` accepts the following keyword arguments.
 
     def key_callback(keycode):
       if chr(keycode) == ' ':
-        nonlocal paused
+        global paused
         paused = not paused
 
     ...
@@ -242,7 +242,7 @@ Optionally, ``viewer.launch_passive`` accepts the following keyword arguments.
         ...
         if not paused:
           mujoco.mj_step(m, d)
-          viewer.sync()
+        viewer.sync()
         ...
 
 - ``show_left_ui`` and ``show_right_ui``: Boolean arguments indicating whether UI panels should be visible
@@ -528,6 +528,7 @@ Here is a minimal example for rendering an mjModel with the filament renderer:
          target="out",
          camera=mujoco.mjv_camera2GLCamera(model, data, vcam),
      )
+     mjrf.model_render_opts(view.render_opts, model)
 
      # render the scene; blocks until the render has completed writing to the render target
      r.render([view])
@@ -664,7 +665,9 @@ You can also create an instance directly and call ``close()`` when done:
 
 The ``MjVfs`` object supports dictionary-like operations to manage buffers:
 
-- ``vfs["name"] = data``: Adds a buffer to the VFS. ``data`` must be of type ``bytes``.
+- ``vfs["name"] = data``: Adds a buffer to the VFS. ``data`` must be a C-contiguous buffer (such as ``bytes``,
+  ``bytearray``, ``memoryview``, or a NumPy array). Exact ``bytes`` objects are kept by reference without copying; other
+  buffers are copied.
 - ``del vfs["name"]``: Deletes a file from the VFS.
 - ``"name" in vfs``: Checks if a file exists in the VFS.
 
@@ -920,7 +923,7 @@ Building from source
     If that's not the case, then we recommend installing the prebuilt binaries
     from PyPI.
 
-1. Make sure you have CMake and a C++17 compiler installed.
+1. Make sure you have CMake, a C++17 compiler, and (on Linux) ``patchelf`` installed.
 
 2. Clone the entire ``mujoco`` repository from GitHub.
 
@@ -1028,7 +1031,7 @@ To run the bindings' tests from the root of the cloned repository, use ``bazel t
 
 The Bazel build supports the Python versions listed in ``MODULE.bazel``, and installs the bindings' PyPI dependencies
 from ``pypi.org``. It covers the core bindings and offscreen rendering (``mujoco.Renderer`` and the GL contexts, see
-:ref:`PyRender`); the interactive viewer, MJX, and the USD exporter are not yet supported.
+:ref:`PyRender`); the interactive viewer, MuJoCo Studio, ``sysid``, MJX, and the USD exporter are not yet supported.
 
 
 .. _PyModule:

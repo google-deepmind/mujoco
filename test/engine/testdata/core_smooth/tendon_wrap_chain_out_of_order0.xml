@@ -1,0 +1,58 @@
+<mujoco>
+  <!-- a wrapping chain whose idlers are out of order along the path, found by random testing -->
+  <option>
+    <flag gravity="disable" contact="disable"/>
+  </option>
+
+  <worldbody>
+    <body name="frame"
+          pos="0.13174770886485598 0.53314626160471934 0.26457115232740924"
+          quat="-0.77047750408653626 0.24746462950282028 -0.22242405796522285 -0.54374002177501746">
+      <freejoint name="root"/>
+      <geom type="sphere" size=".01" mass="1"/>
+
+      <body name="b0" pos="0.51279498964513759 -0.11293194796348141 0">
+        <joint name="x0" type="slide" axis="1 0 0"/>
+        <joint name="y0" type="slide" axis="0 1 0"/>
+        <geom name="g0" type="cylinder" size="0.063056856670349243 .05" mass=".1"/>
+        <site name="side0" pos="0.089217158931177404 -0.07214478678874281 0"/>
+      </body>
+      <body name="b1" pos="0.93921589125154736 -0.18972874810671511 0">
+        <joint name="x1" type="slide" axis="1 0 0"/>
+        <joint name="y1" type="slide" axis="0 1 0"/>
+        <geom name="g1" type="cylinder" size="0.075788248473673644 .05" mass=".1"/>
+        <site name="side1" pos="-0.073000877433999217 0.10469087156907426 0"/>
+      </body>
+      <body name="ob" pos="-0.6129870703983582 -0.097088872196885834 0">
+        <joint name="ox" type="slide" axis="1 0 0"/>
+        <joint name="oy" type="slide" axis="0 1 0"/>
+        <geom type="sphere" size=".01" mass=".1"/>
+        <site name="origin"/>
+      </body>
+      <body name="ib" pos="1.2673985284961558 -0.0050362602351590735 0">
+        <joint name="ix" type="slide" axis="1 0 0"/>
+        <joint name="iy" type="slide" axis="0 1 0"/>
+        <geom type="sphere" size=".01" mass=".1"/>
+        <site name="insertion"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <tendon>
+    <spatial name="t">
+      <site site="origin"/>
+      <geom geom="g0" sidesite="side0"/>
+      <geom geom="g1" sidesite="side1"/>
+      <site site="insertion"/>
+    </spatial>
+  </tendon>
+
+  <keyframe>
+    <key qpos="0.86439166474736573 0.37100518969434759 -0.75984280417053784
+               0.024081402505660501 0.52593059616446425 -0.38388235812188037 0.75858514960038337
+               0.36483665552402622 0.28566953605221002
+               -0.32660583890891665 0.4002091391965924
+               0.30005527367812168 0.50942061602286104
+               0.1114999083579179 0.010231014101241165"/>
+  </keyframe>
+</mujoco>

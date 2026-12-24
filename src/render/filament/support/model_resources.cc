@@ -14,7 +14,7 @@
 
 #include "render/filament/support/model_resources.h"
 
-#include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -48,7 +49,7 @@ enum class MeshType {
 };
 
 struct MeshBuilder {
-  MeshBuilder(int nvertices) : nvertices(nvertices) {
+  void Reserve(int nvertices) {
     positions.reserve(nvertices);
     orientations.reserve(nvertices);
     uvs.reserve(nvertices);
@@ -63,12 +64,20 @@ struct MeshBuilder {
     bounds_max = max(bounds_max, position);
   }
 
-  int nvertices = 0;
+  void AddWireframeEdge(uint32_t a, uint32_t b) {
+    wireframe_indices.push_back(a);
+    wireframe_indices.push_back(b);
+  }
+
+  int NumVertices() const { return static_cast<int>(positions.size()); }
+
   float3 bounds_min = {FLT_MAX, FLT_MAX, FLT_MAX};
   float3 bounds_max = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
   std::vector<float3> positions;
   std::vector<float4> orientations;
   std::vector<float2> uvs;
+  std::vector<uint32_t> wireframe_indices;
+  std::vector<uint16_t> wireframe_indices_u16;
 };
 
 static bool UseFaceNormal(const float3& face_normal,
@@ -89,10 +98,7 @@ static void FillConvexHullBuffer(MeshBuilder& builder, const mjModel* model,
                                  int meshid) {
   const int numvert = model->mesh_graph[model->mesh_graphadr[meshid]];
   const int numface = model->mesh_graph[model->mesh_graphadr[meshid] + 1];
-  if (builder.nvertices != numface * 3) {
-    mju_error("Invalid vertex count (%d vs %d).", builder.nvertices, numface * 3);
-    return;
-  }
+  builder.Reserve(3 * numface);
 
   const int dataadr = model->mesh_graphadr[meshid] + 2;
   const int vertadr = model->mesh_vertadr[meshid];
@@ -118,10 +124,7 @@ static void FillConvexHullBuffer(MeshBuilder& builder, const mjModel* model,
 static void FillMeshBuffer(MeshBuilder& builder, const mjModel* model, int meshid) {
   const int faceadr = model->mesh_faceadr[meshid];
   const int facenum = model->mesh_facenum[meshid];
-  if (builder.nvertices != facenum * 3) {
-    mju_error("Invalid vertex count (%d vs %d).", builder.nvertices, facenum * 3);
-    return;
-  }
+  builder.Reserve(3 * facenum);
 
   const int vertadr = model->mesh_vertadr[meshid];
   const float* vertices = model->mesh_vert + (3 * vertadr);
@@ -167,21 +170,32 @@ static void FillMeshBuffer(MeshBuilder& builder, const mjModel* model, int meshi
 static void FillHeightFieldBuffer(MeshBuilder& builder, const mjModel* model,
                                   int hfieldid) {
   auto append_tri = [&](float3 a, float3 b, float3 c) {
+    const uint32_t base = static_cast<uint32_t>(builder.NumVertices());
     float4 orientation = CalculateOrientation(a, b, c);
     builder.Append(a, orientation, ProjectUv(a));
     builder.Append(b, orientation, ProjectUv(b));
     builder.Append(c, orientation, ProjectUv(c));
+    return base;
   };
   auto append_quad = [&](float3 a, float3 b, float3 c, float3 d) {
-    append_tri(a, b, d);
-    append_tri(d, b, c);
+    const uint32_t t0 = append_tri(a, b, d);
+    const uint32_t t1 = append_tri(d, b, c);
+    return std::array<uint32_t, 4>{t0, t0 + 1, t1 + 2, t0 + 2};
   };
 
   const float* data = model->hfield_data + model->hfield_adr[hfieldid];
   const int nrow = model->hfield_nrow[hfieldid];
   const int ncol = model->hfield_ncol[hfieldid];
-  const float height = 0.5f * (nrow - 1);
-  const float width = 0.5f * (ncol - 1);
+  const int nquads = model->vis.quality.numquads;
+  const int rcells = nrow - 1;
+  const int ccells = ncol - 1;
+  const size_t base_edges =
+      nquads > 1 ? 2 * static_cast<size_t>(nquads) * (nquads - 1) : 0;
+  builder.wireframe_indices.reserve(
+      2 * (3 * static_cast<size_t>(rcells) * ccells +
+           5 * (static_cast<size_t>(rcells) + ccells) + base_edges));
+  const float height = 0.5f * rcells;
+  const float width = 0.5f * ccells;
   float sz[4];
   for (int i = 0; i < 4; ++i) {
     sz[i] = static_cast<float>(model->hfield_size[4 * hfieldid + i]);
@@ -194,12 +208,11 @@ static void FillHeightFieldBuffer(MeshBuilder& builder, const mjModel* model,
     return float3{x, y, z};
   };
 
-  // For each quad defined by 4 points in the height field, we will create 4
-  // triangles by introducing a vertex in the middle of the quad.
+  // Split each grid cell into 2 triangles along the (a, c) diagonal to match
+  // the height field collision geometry. Emit each wireframe edge once directly
+  // (diagonal, top, and left, plus right/bottom on the last col/row).
   //     a---b
-  //     |\ /|
-  //     | m |
-  //     |/ \|
+  //     | \ |
   //     d---c
   for (int row = 0; row < nrow - 1; ++row) {
     for (int col = 0; col < ncol - 1; ++col) {
@@ -207,108 +220,89 @@ static void FillHeightFieldBuffer(MeshBuilder& builder, const mjModel* model,
       const float3 b = get_pos(row, col + 1);
       const float3 c = get_pos(row + 1, col + 1);
       const float3 d = get_pos(row + 1, col);
-
-      const float mid_x = (a.x + b.x) * 0.5f;
-      const float mid_y = (a.y + d.y) * 0.5f;
-
-      // To determine the height of the middle vertex, we look at the heights
-      // of the opposing corners (i.e. {a, c} and {b, d}). Our goal is to avoid
-      // creating any odd bumps or valleys in the height field if possible.
-      //
-      // If one of the two opposing corners are of the same height, then we
-      // set the middle vertex such that we're effectively rendering two
-      // triangles, preventing an odd bump. Otherwise, we use the higher
-      // midpoint between two opposing corners to prevent valleys.
-      //     0---0      0---0      6---4
-      //     |\  |      |  /|      |\ /|
-      //     | 0 |      | 0 |      | 7 |
-      //     |  \|      |/  |      |/ \|
-      //     2---0      0---2      0---8
-      float mid_z = 0;
-      if (a.z == c.z && b.z != d.z) {
-        mid_z = a.z;
-      } else if (a.z != c.z && b.z == d.z) {
-        mid_z = b.z;
-      } else {
-        const float mid_z_ac = (a.z + c.z) * 0.5f;
-        const float mid_z_bd = (b.z + d.z) * 0.5f;
-        mid_z = std::max(mid_z_ac, mid_z_bd);
+      const uint32_t t0 = append_tri(d, a, c);
+      const uint32_t id = t0;
+      const uint32_t ia = t0 + 1;
+      const uint32_t ic = t0 + 2;
+      const uint32_t ib = append_tri(a, b, c) + 1;
+      builder.AddWireframeEdge(ia, ic);
+      builder.AddWireframeEdge(ia, id);
+      builder.AddWireframeEdge(ia, ib);
+      if (col == ncol - 2) {
+        builder.AddWireframeEdge(ib, ic);
       }
-
-      const float3 mid = {mid_x, mid_y, mid_z};
-      append_tri(a, b, mid);
-      append_tri(b, c, mid);
-      append_tri(c, d, mid);
-      append_tri(d, a, mid);
+      if (row == nrow - 2) {
+        builder.AddWireframeEdge(id, ic);
+      }
     }
   }
-  // Build the left edge.
+  // Build the four skirts. The top grid already covers the top rim; each skirt
+  // quad emits one vertical post (rotated so each corner is emitted once) and
+  // its bottom edge, omitting quad diagonals.
+  // Left edge.
   for (int row = 0; row < nrow - 1; ++row) {
     const float3 a = get_pos(row, 0);
     const float3 b = get_pos(row + 1, 0);
     const float3 c = {b.x, b.y, -sz[3]};
     const float3 d = {a.x, a.y, -sz[3]};
-    append_quad(a, b, c, d);
+    const auto [ia, ib, ic, id] = append_quad(a, b, c, d);
+    builder.AddWireframeEdge(ia, id);
+    builder.AddWireframeEdge(ic, id);
   }
-  // Build the right edge.
+  // Right edge.
   for (int row = 0; row < nrow - 1; ++row) {
     const float3 a = get_pos(row + 1, ncol - 1);
     const float3 b = get_pos(row, ncol - 1);
     const float3 c = {b.x, b.y, -sz[3]};
     const float3 d = {a.x, a.y, -sz[3]};
-    append_quad(a, b, c, d);
+    const auto [ia, ib, ic, id] = append_quad(a, b, c, d);
+    builder.AddWireframeEdge(ia, id);
+    builder.AddWireframeEdge(ic, id);
   }
-  // Build the front edge.
+  // Front edge.
   for (int col = 0; col < ncol - 1; ++col) {
     const float3 a = get_pos(0, col);
     const float3 b = {a.x, a.y, -sz[3]};
     const float3 d = get_pos(0, col + 1);
     const float3 c = {d.x, d.y, -sz[3]};
-    append_quad(a, b, c, d);
+    const auto [ia, ib, ic, id] = append_quad(a, b, c, d);
+    builder.AddWireframeEdge(id, ic);
+    builder.AddWireframeEdge(ib, ic);
   }
-  // Build the back edge.
+  // Back edge.
   for (int col = 0; col < ncol - 1; ++col) {
     const float3 a = get_pos(nrow - 1, col + 1);
     const float3 b = {a.x, a.y, -sz[3]};
     const float3 d = get_pos(nrow - 1, col);
     const float3 c = {d.x, d.y, -sz[3]};
-    append_quad(a, b, c, d);
+    const auto [ia, ib, ic, id] = append_quad(a, b, c, d);
+    builder.AddWireframeEdge(id, ic);
+    builder.AddWireframeEdge(ib, ic);
   }
   // Build the base. We use the visualization quality as the size rather than
   // the height field dimensions.
-  const float base_width = (0.5f * model->vis.quality.numquads);
-  const float base_height = (0.5f * model->vis.quality.numquads);
-  for (int row = 0; row < model->vis.quality.numquads; ++row) {
-    for (int col = 0; col < model->vis.quality.numquads; ++col) {
+  const float base_width = (0.5f * nquads);
+  const float base_height = (0.5f * nquads);
+  for (int row = 0; row < nquads; ++row) {
+    for (int col = 0; col < nquads; ++col) {
       const float x0 = sz[0] * ((col + 0) / base_width - 1.0f);
       const float x1 = sz[0] * ((col + 1) / base_width - 1.0f);
       const float y0 = sz[1] * ((row + 0) / base_height - 1.0f);
       const float y1 = sz[1] * ((row + 1) / base_height - 1.0f);
-      append_quad({x0, y0, -sz[3]}, {x0, y1, -sz[3]}, {x1, y1, -sz[3]},
-                  {x1, y0, -sz[3]});
+      const auto [ia, ib, ic, id] = append_quad(
+          {x0, y0, -sz[3]}, {x0, y1, -sz[3]}, {x1, y1, -sz[3]},
+          {x1, y0, -sz[3]});
+      // Emit only interior base grid edges; the 4 skirts already cover the
+      // bottom perimeter, avoiding collinear overlap when numquads differs from
+      // the height field grid dimensions.
+      if (col > 0) {
+        builder.AddWireframeEdge(ia, ib);
+      }
+      if (row > 0) {
+        builder.AddWireframeEdge(id, ia);
+      }
     }
   }
-}
-
-static int CalculateHeightFieldVertexCount(const mjModel* model, int hfieldid) {
-  const int nrow = model->hfield_nrow[hfieldid];
-  const int ncol = model->hfield_ncol[hfieldid];
-
-  // For details, see the logic in FillHeightFieldBuffer for how many vertices
-  // we need. But, in general...
-
-  // We use 4 triangles (i.e. 12 vertices) per quad.
-  const int surface_count = 12 * (nrow - 1) * (ncol - 1);
-  // We use 1 quad (i.e. 6 vertices) per edge element. We double this because
-  // we have two edges per dimension (e.g. left/right and front/back).
-  const int edge_count = (12 * (nrow - 1)) + (12 * (ncol - 1));
-  // We use 1 quad (i.e. 6 vertices) per base element. We use the visualization
-  // quality as the size rather than the height field dimensions.
-  const int base_count =
-      6 * model->vis.quality.numquads * model->vis.quality.numquads;
-
-  const int total_count = surface_count + edge_count + base_count;
-  return total_count;
 }
 
 static bool IsValidIndex(const mjModel* model, int id, MeshType mesh_type) {
@@ -322,32 +316,15 @@ static bool IsValidIndex(const mjModel* model, int id, MeshType mesh_type) {
   }
 }
 
-static int GetNumVertices(const mjModel* model, int id, MeshType mesh_type) {
-  switch (mesh_type) {
-    case MeshType::kNormal:
-      return 3 * model->mesh_facenum[id];
-    case MeshType::kConvexHull:
-      return 3 * model->mesh_graph[model->mesh_graphadr[id] + 1];
-    case MeshType::kHeightField:
-      return CalculateHeightFieldVertexCount(model, id);
-  }
-}
-
-static void UpdateMeshData(mjrfMeshConfig* config, mjrfMeshData* data,
-                           const mjModel* model, int id, MeshType mesh_type) {
+static UniquePtr<mjrfMesh> BuildMesh(mjrfContext* ctx, const mjModel* model,
+                                     int id, MeshType mesh_type) {
   if (!IsValidIndex(model, id, mesh_type)) {
-    mju_error("Invalid index %d for type %d", id, mesh_type);
-    return;
+    mju_error("Invalid index %d for type %d", id, static_cast<int>(mesh_type));
+    return {nullptr, nullptr};
   }
 
-  const int num_vertices = GetNumVertices(model, id, mesh_type);
-
-  MeshBuilder* builder = new MeshBuilder(num_vertices);
-  data->user_data = builder;
-  data->release = [](void* user_data) {
-    delete static_cast<MeshBuilder*>(user_data);
-  };
-
+  // Fill the vertex buffer first so the mesh is sized by what was appended.
+  MeshBuilder* builder = new MeshBuilder();
   switch (mesh_type) {
     case MeshType::kNormal:
       FillMeshBuffer(*builder, model, id);
@@ -359,33 +336,67 @@ static void UpdateMeshData(mjrfMeshConfig* config, mjrfMeshData* data,
       FillHeightFieldBuffer(*builder, model, id);
       break;
   }
+  const int num_vertices = builder->NumVertices();
+  const bool use_u32 = num_vertices >= std::numeric_limits<uint16_t>::max();
+  const void* wireframe_indices = nullptr;
+  const mjtSize num_wireframe_indices =
+      static_cast<mjtSize>(builder->wireframe_indices.size());
+  if (num_wireframe_indices > 0) {
+    if (use_u32) {
+      wireframe_indices = builder->wireframe_indices.data();
+    } else {
+      builder->wireframe_indices_u16.assign(builder->wireframe_indices.begin(),
+                                            builder->wireframe_indices.end());
+      std::vector<uint32_t>().swap(builder->wireframe_indices);
+      wireframe_indices = builder->wireframe_indices_u16.data();
+    }
+  }
 
-  config->max_vertices = num_vertices;
-  config->max_indices = num_vertices;
-  config->primitive_type = mjMESH_PRIMITIVE_TYPE_TRIANGLES;
-  config->index_type = num_vertices >= std::numeric_limits<uint16_t>::max()
-                           ? mjINDEX_TYPE_U32
-                           : mjINDEX_TYPE_U16;
-  config->num_attributes = 3;
-  config->attributes[0].usage = mjVERTEX_ATTRIBUTE_USAGE_POSITION;
-  config->attributes[0].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT3;
-  config->attributes[1].usage = mjVERTEX_ATTRIBUTE_USAGE_TANGENTS;
-  config->attributes[1].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT4;
-  config->attributes[2].usage = mjVERTEX_ATTRIBUTE_USAGE_UV;
-  config->attributes[2].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT2;
+  mjrfMeshConfig config;
+  mjrf_defaultMeshConfig(&config);
+  config.max_vertices = num_vertices;
+  config.max_indices = num_vertices;
+  config.max_wireframe_indices = num_wireframe_indices;
+  config.primitive_type = mjMESH_PRIMITIVE_TYPE_TRIANGLES;
+  config.index_type = use_u32 ? mjINDEX_TYPE_U32 : mjINDEX_TYPE_U16;
+  config.num_attributes = 3;
+  config.attributes[0].usage = mjVERTEX_ATTRIBUTE_USAGE_POSITION;
+  config.attributes[0].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT3;
+  config.attributes[1].usage = mjVERTEX_ATTRIBUTE_USAGE_TANGENTS;
+  config.attributes[1].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT4;
+  config.attributes[2].usage = mjVERTEX_ATTRIBUTE_USAGE_UV;
+  config.attributes[2].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT2;
 
-  data->num_vertices = num_vertices;
-  data->num_indices = num_vertices;
-  data->indices = nullptr;
-  data->vertices[0] = builder->positions.data();
-  data->vertices[1] = builder->orientations.data();
-  data->vertices[2] = builder->uvs.data();
-  data->bounds_min[0] = builder->bounds_min.x;
-  data->bounds_min[1] = builder->bounds_min.y;
-  data->bounds_min[2] = builder->bounds_min.z;
-  data->bounds_max[0] = builder->bounds_max.x;
-  data->bounds_max[1] = builder->bounds_max.y;
-  data->bounds_max[2] = builder->bounds_max.z;
+  auto mesh = CreateMesh(ctx, config);
+  if (!mesh) {
+    delete builder;
+    return mesh;
+  }
+
+  mjrfMeshData data;
+  mjrf_defaultMeshData(&data);
+  data.user_data = builder;
+  data.release = [](void* user_data) {
+    delete static_cast<MeshBuilder*>(user_data);
+  };
+  data.num_vertices = num_vertices;
+  data.num_indices = num_vertices;
+  data.indices = nullptr;
+  if (num_wireframe_indices > 0) {
+    data.num_wireframe_indices = num_wireframe_indices;
+    data.wireframe_indices = wireframe_indices;
+  }
+  data.vertices[0] = builder->positions.data();
+  data.vertices[1] = builder->orientations.data();
+  data.vertices[2] = builder->uvs.data();
+  data.bounds_min[0] = builder->bounds_min.x;
+  data.bounds_min[1] = builder->bounds_min.y;
+  data.bounds_min[2] = builder->bounds_min.z;
+  data.bounds_max[0] = builder->bounds_max.x;
+  data.bounds_max[1] = builder->bounds_max.y;
+  data.bounds_max[2] = builder->bounds_max.z;
+  mjrf_uploadMesh(mesh.get(), &data);
+  return mesh;
 }
 
 static mjrPixelFormat GetPixelFormat(int nchannel) {
@@ -428,22 +439,49 @@ size_t ModelResources::TextureKeyHash::operator()(const TextureKey& key) const {
   return seed;
 }
 
-// Creates a texture from data laid out as tex_data holds it: nchannel bytes per
-// texel, or a KTX file as a single row of bytes, which Filament decodes. The
-// data is released with release(user_data) after the upload, if release is not
-// null. Returns nullptr, after a warning, if the data cannot be uploaded.
+static char ToLowerAscii(char c) {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+
+static bool EqualsIgnoreCaseAscii(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (ToLowerAscii(a[i]) != ToLowerAscii(b[i])) return false;
+  }
+  return true;
+}
+
+static bool IsKtxTexture(const mjModel* model, int id) {
+  if (model->tex_nchannel[id] != 1) return false;
+  if (model->tex_contenttypeadr[id] >= 0) {
+    std::string_view mime(model->paths + model->tex_contenttypeadr[id]);
+    if (size_t semi = mime.find(';'); semi != std::string_view::npos) {
+      mime = mime.substr(0, semi);
+    }
+    return mime == "image/ktx";
+  }
+  if (model->tex_pathadr[id] >= 0) {
+    std::string_view path(model->paths + model->tex_pathadr[id]);
+    return path.size() >= 4 &&
+           EqualsIgnoreCaseAscii(path.substr(path.size() - 4), ".ktx");
+  }
+  return false;
+}
+
+// Creates a texture from decoded pixel bytes or raw KTX file bytes. The data is
+// released with release(user_data) after the upload, if release is not null.
+// Returns nullptr, after a warning, if the data cannot be uploaded.
 static std::shared_ptr<mjrfTexture> MakeTexture(
     mjrfContext* ctx, int id, int type, int width, int height, int nchannel,
-    int colorspace, const void* bytes, void* user_data,
-    void (*release)(void*)) {
+    int colorspace, const void* bytes, mjtSize num_bytes, bool is_ktx,
+    void* user_data, void (*release)(void*)) {
   mjrfTextureConfig config;
   mjrf_defaultTextureConfig(&config);
   config.width = width;
   config.height = height;
   config.sampler_type = (mjtTexture)type;
   config.color_space = (mjtColorSpace)colorspace;
-  config.format = height == 1 && nchannel == 1 ? mjPIXEL_FORMAT_KTX
-                                               : GetPixelFormat(nchannel);
+  config.format = is_ktx ? mjPIXEL_FORMAT_KTX : GetPixelFormat(nchannel);
   if (config.format == mjPIXEL_FORMAT_UNKNOWN) {
     // skip, like the classic renderer: mju_error here would skip the
     // destructors of the objects being constructed
@@ -456,31 +494,38 @@ static std::shared_ptr<mjrfTexture> MakeTexture(
   mjrfTextureData payload;
   mjrf_defaultTextureData(&payload);
   payload.bytes = bytes;
-  payload.num_bytes = (mjtSize)width * height * nchannel;
+  payload.num_bytes = num_bytes;
   payload.user_data = user_data;
   payload.release = release;
 
   auto texture = CreateTexture(ctx, config);
+  if (!texture) {
+    if (release) release(user_data);
+    return nullptr;
+  }
   mjrf_uploadTexture(texture.get(), &payload);
   return std::shared_ptr<mjrfTexture>(std::move(texture));
 }
 
-// Uploads a by-reference texture: mj_loadTexture returns the data as an
-// embedded texture holds it, which is released when the upload completes.
-// Returns nullptr, after a warning, if the file cannot be loaded.
+// Decodes a by-reference or raw embedded texture with mj_loadTexture and
+// uploads it, releasing the decoded buffer when the upload completes. Returns
+// nullptr, after a warning, if the texture cannot be loaded.
 static std::shared_ptr<mjrfTexture> UploadTextureByReference(
     mjrfContext* ctx, const mjModel* model, int id) {
   mjtByte* data = nullptr;
+  mjtSize num_bytes = 0;
   int width, height, colorspace;
   char err[1024] = "";
-  if (mj_loadTexture(model, id, &data, &width, &height, &colorspace, err,
-                     sizeof(err))) {
+  if (mj_loadTexture(model, id, &data, &num_bytes, &width, &height, &colorspace,
+                     err, sizeof(err))) {
     mju_warning("texture %d not loaded, left untextured: %s", id, err);
     return nullptr;
   }
+  const int nchannel = model->tex_nchannel[id];
+  const bool is_ktx = width == 0 && height == 0;
   std::shared_ptr<mjrfTexture> result =
-      MakeTexture(ctx, id, model->tex_type[id], width, height,
-                  model->tex_nchannel[id], colorspace, data, data, mju_free);
+      MakeTexture(ctx, id, model->tex_type[id], width, height, nchannel,
+                  colorspace, data, num_bytes, is_ktx, data, mju_free);
   // Flush so this decoded buffer is uploaded and freed (via mju_free) before
   // the next texture is decoded. Without it, every decoded buffer stays alive
   // until scene setup ends, which can exhaust the 32-bit WASM heap.
@@ -518,44 +563,30 @@ ModelResources::ModelResources(const mjModel* model, mjrfContext* ctx)
 
 void ModelResources::UploadMesh(const mjModel* model, int id) {
   if (model != model_) {
-    mju_error("Model mismatch.");
+    mju_warning("Model mismatch.");
+    return;
   }
   if (id < 0 || id >= model->nmesh) {
-    mju_error("Invalid mesh index %d", id);
+    mju_warning("Invalid mesh index %d", id);
+    return;
   }
   meshes_[id].reset();
   convex_hulls_[id].reset();
 
-  mjrfMeshConfig config;
-  mjrf_defaultMeshConfig(&config);
-  mjrfMeshData data;
-  mjrf_defaultMeshData(&data);
-  UpdateMeshData(&config, &data, model, id, MeshType::kNormal);
-
-  auto mesh = CreateMesh(ctx_, config);
-  mjrf_uploadMesh(mesh.get(), &data);
-  meshes_[id] = std::move(mesh);
-
+  meshes_[id] = BuildMesh(ctx_, model, id, MeshType::kNormal);
   if (model->mesh_graphadr[id] >= 0) {
-    mjrfMeshConfig convex_hull_config;
-    mjrf_defaultMeshConfig(&convex_hull_config);
-    mjrfMeshData convex_hull_data;
-    mjrf_defaultMeshData(&convex_hull_data);
-    UpdateMeshData(&convex_hull_config, &convex_hull_data, model, id,
-                   MeshType::kConvexHull);
-
-    auto convex_hull = CreateMesh(ctx_, convex_hull_config);
-    mjrf_uploadMesh(convex_hull.get(), &convex_hull_data);
-    convex_hulls_[id] = std::move(convex_hull);
+    convex_hulls_[id] = BuildMesh(ctx_, model, id, MeshType::kConvexHull);
   }
 }
 
 void ModelResources::UploadTexture(const mjModel* model, int id) {
   if (model != model_) {
-    mju_error("Model mismatch.");
+    mju_warning("Model mismatch.");
+    return;
   }
   if (id < 0 || id >= model->ntex) {
-    mju_error("Invalid texture index: %d", id);
+    mju_warning("Invalid texture index: %d", id);
+    return;
   }
 
   // a by-reference id leaves the ids of its previous key, unless it is
@@ -573,12 +604,25 @@ void ModelResources::UploadTexture(const mjModel* model, int id) {
 
   if (key) {
     entry.texture = LoadByReference(model, id, *key, reload);
+  } else if (model->tex_width[id] == 0 && model->tex_height[id] == 0) {
+    if (IsKtxTexture(model, id)) {
+      entry.texture =
+          MakeTexture(ctx_, id, model->tex_type[id], 0, 0,
+                      model->tex_nchannel[id], model->tex_colorspace[id],
+                      model->tex_data + model->tex_adr[id],
+                      model->tex_datanum[id], /*is_ktx=*/true,
+                      // not released: model outlives the engine
+                      nullptr, nullptr);
+    } else {
+      entry.texture = UploadTextureByReference(ctx_, model, id);
+    }
   } else {
     entry.texture =
         MakeTexture(ctx_, id, model->tex_type[id], model->tex_width[id],
                     model->tex_height[id], model->tex_nchannel[id],
                     model->tex_colorspace[id],
                     model->tex_data + model->tex_adr[id],
+                    model->tex_datanum[id], /*is_ktx=*/false,
                     // not released: we assume that the model has the same
                     // lifetime as the engine
                     nullptr, nullptr);
@@ -616,23 +660,17 @@ std::shared_ptr<mjrfTexture> ModelResources::LoadByReference(
 
 void ModelResources::UploadHeightField(const mjModel* model, int id) {
   if (model != model_) {
-    mju_error("Model mismatch.");
+    mju_warning("Model mismatch.");
+    return;
   }
   if (id < 0 || id >= model->nhfield) {
-    mju_error("Invalid height field index %d", id);
+    mju_warning("Invalid height field index %d", id);
+    return;
   }
 
   height_fields_[id].reset();
 
-  mjrfMeshConfig config;
-  mjrf_defaultMeshConfig(&config);
-  mjrfMeshData data;
-  mjrf_defaultMeshData(&data);
-  UpdateMeshData(&config, &data, model, id, MeshType::kHeightField);
-
-  auto mesh = CreateMesh(ctx_, config);
-  mjrf_uploadMesh(mesh.get(), &data);
-  height_fields_[id] = std::move(mesh);
+  height_fields_[id] = BuildMesh(ctx_, model, id, MeshType::kHeightField);
 }
 
 const mjrfMesh* ModelResources::GetMesh(int data_id) const {

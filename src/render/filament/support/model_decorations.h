@@ -19,6 +19,7 @@
 #include <span>
 #include <vector>
 
+#include <mujoco/mjexport.h>
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mjvisualize.h>
 #include <mujoco/mujoco.h>
@@ -32,27 +33,28 @@ namespace mujoco {
 // renderables are then created.
 class ModelDecorations {
  public:
-  ModelDecorations(mjrfContext* ctx, mjrfScene* scene, const mjModel* model,
-                   int num_geoms = 2000);
-  ~ModelDecorations();
+  MJRFAPI ModelDecorations(mjrfContext* ctx, mjrfScene* scene,
+                           const mjModel* model, int num_geoms = 2000);
+  MJRFAPI ~ModelDecorations();
 
   // Function for drawing text at a given position in clip space.
   using DrawTextAtFn = std::function<void(const char*, float, float, float)>;
 
   // Creates and adds decorative renderables to the scene.
-  void Update(mjData* data, const mjvOption* vis_option,
-              const mjvPerturb* perturb, mjvCamera* camera,
-              const mjrRect& viewport, DrawTextAtFn draw_text_at_fn = nullptr,
-              std::span<const mjvGeom> extra_geoms = {});
+  MJRFAPI void Update(mjData* data, const mjvOption* vis_option,
+                      const mjvPerturb* perturb, mjvCamera* camera,
+                      const mjrRect& viewport,
+                      DrawTextAtFn draw_text_at_fn = nullptr,
+                      std::span<const mjvGeom> extra_geoms = {});
 
   // Projects labels from the last Update() into clip space using `camera`
   // (the GL camera actually rendered for the frame) and passes them to
   // `draw_text_at_fn`.
-  void ProjectLabels(const mjrCamera& camera, const mjrRect& viewport,
-                     DrawTextAtFn draw_text_at_fn) const;
+  MJRFAPI void ProjectLabels(const mjrCamera& camera, const mjrRect& viewport,
+                             DrawTextAtFn draw_text_at_fn) const;
 
   // Removes all decorative renderables from the scene.
-  void Clear();
+  MJRFAPI void Clear();
 
   ModelDecorations(const ModelDecorations&) = delete;
   ModelDecorations& operator=(const ModelDecorations&) = delete;

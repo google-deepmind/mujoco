@@ -43,6 +43,7 @@ def main(argv: Sequence[str]) -> None:
 
     # Modify some parameter types.
     parameters = []
+    converted_arrays = []
     modified = False
     for p in func.parameters:
       # Expose array parameters as pointer-to-arrays so that we can determine
@@ -52,15 +53,30 @@ def main(argv: Sequence[str]) -> None:
             name=p.name, type=ast_nodes.PointerType(
                 ast_nodes.ArrayType(
                     inner_type=p.type.inner_type, extents=p.type.extents))))
+        converted_arrays.append(True)
         modified = True
       else:
         parameters.append(p)
+        converted_arrays.append(False)
 
+    forward_decl = ''
     if modified:
       func = ast_nodes.FunctionDecl(
           name=func.name, return_type=func.return_type,
           parameters=parameters, doc=func.doc)
-      getfunc = f'*reinterpret_cast<type*>(&::{func.name})'
+      fwd_params = ', '.join(
+          p.type.decl(f'arg{idx}') for idx, p in enumerate(parameters)
+      )
+      fwd_args = ', '.join(
+          f'arg{idx} ? *arg{idx} : nullptr' if is_arr else f'arg{idx}'
+          for idx, is_arr in enumerate(converted_arrays)
+      )
+      forward_decl = (
+          f'\n\n  static {func.return_type} Forward({fwd_params}) {{\n'
+          f'    return ::{func.name}({fwd_args});\n'
+          '  }'
+      )
+      getfunc = 'Forward'
     else:
       getfunc = f'::{func.name}'
 
@@ -73,7 +89,7 @@ struct {func.name} {{
   static constexpr char name[] = "{func.name}";
   static constexpr char doc[] = "{func.doc}";
   using type = {func.decltype};
-  static constexpr auto param_names = std::make_tuple({param_names});
+  static constexpr auto param_names = std::make_tuple({param_names});{forward_decl}
 
   MUJOCO_ALWAYS_INLINE static type& GetFunc() {{
     return {getfunc};

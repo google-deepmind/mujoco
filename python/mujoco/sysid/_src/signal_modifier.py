@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 import mujoco
 from mujoco.sysid._src import parameter
@@ -76,7 +76,7 @@ def apply_bias(
     bias: Parameter whose ``.value`` is added to the sensor columns.
   """
   indices = ts.get_indices(sensor_name)[1]
-  data_out = ts.data.copy()
+  data_out = ts.data.astype(np.result_type(ts.data, bias.value), copy=True)
   data_out[..., indices] += bias.value
   return timeseries.TimeSeries(ts.times, data_out, ts.signal_mapping)
 
@@ -94,7 +94,7 @@ def apply_gain(
     gain: Parameter whose ``.value`` multiplies the sensor columns.
   """
   indices = ts.get_indices(sensor_name)[1]
-  data_out = ts.data.copy()
+  data_out = ts.data.astype(np.result_type(ts.data, gain.value), copy=True)
   data_out[..., indices] *= gain.value
   return timeseries.TimeSeries(ts.times, data_out, ts.signal_mapping)
 
@@ -118,7 +118,9 @@ def apply_delay(
   )
   ts_sensor_delayed = ts_sensor.resample(ts.times - delay.value)
 
-  data_out = ts.data.copy()
+  data_out = ts.data.astype(
+      np.result_type(ts.data, ts_sensor_delayed.data), copy=True
+  )
   data_out[:, indices] = ts_sensor_delayed.data
 
   return timeseries.TimeSeries(ts.times, data_out, ts.signal_mapping)
@@ -178,13 +180,13 @@ def apply_delayed_ts_window(
   )
 
 
-def _build_per_column_delays(
+def build_per_column_delays(
     ts: timeseries.TimeSeries,
     default_delay: float,
-    sensor_delays: dict[str, float] | None,
+    sensor_delays: Mapping[str, float] | None,
     predicted_data: bool,
 ) -> list[float]:
-  """Build a per-column delay list, shared by both implementations."""
+  """Build a per-column delay list from default and per-sensor delays."""
   delays = [default_delay] * ts.data.shape[1]
   if sensor_delays is None:
     sensor_delays = {}
@@ -195,25 +197,6 @@ def _build_per_column_delays(
   if predicted_data:
     delays = [-d for d in delays]
   return delays
-
-
-def _apply_resample_and_delay_columnwise(
-    ts: timeseries.TimeSeries,
-    times: np.ndarray,
-    delays: list[float],
-) -> np.ndarray:
-  """Reference implementation: resample each column independently."""
-  resampled_ts = []
-  for i, d in enumerate(delays):
-    ts_sliced = timeseries.TimeSeries(
-        ts.times, ts.data[:, i : i + 1], ts.signal_mapping
-    )
-    ts_sliced_resampled = ts_sliced.resample(times + d)
-    resampled_ts.append(ts_sliced_resampled)
-  return np.concatenate([t.data for t in resampled_ts], axis=1)
-
-
-_VERIFY_RESAMPLE_GROUPING = False
 
 
 def apply_resample_and_delay(
@@ -232,7 +215,7 @@ def apply_resample_and_delay(
     sensor_delays: Optional per-sensor delay overrides.
     predicted_data: If True, negate delays (shift predicted to match measured).
   """
-  delays = _build_per_column_delays(
+  delays = build_per_column_delays(
       ts, default_delay, sensor_delays, predicted_data
   )
 
@@ -247,10 +230,6 @@ def apply_resample_and_delay(
     group_ts = timeseries.TimeSeries(ts.times, group_data, ts.signal_mapping)
     resampled = group_ts.resample(times + d)
     data_out[:, cols] = resampled.data
-
-  if _VERIFY_RESAMPLE_GROUPING:
-    reference = _apply_resample_and_delay_columnwise(ts, times, delays)
-    np.testing.assert_array_equal(data_out, reference)
 
   return timeseries.TimeSeries(times, data_out, ts.signal_mapping)
 
@@ -282,6 +261,37 @@ def prepare_sensor_weights(
     return weights
 
 
+def resolve_sensor_weights(
+    mapping: timeseries.SignalMappingType | None,
+    sensor_weights: Mapping[str, float] | np.ndarray | None,
+    n_cols: int,
+    valid_names: Collection[str] | None = None,
+) -> Mapping[str, float] | np.ndarray | None:
+  """Build per-column weights for *mapping*.
+
+  Unlisted mapping names default to 1. Keys absent from *mapping* are ignored if
+  present in *valid_names* (when provided); unknown keys raise ``ValueError``.
+  Arrays, or any weights when *mapping* is ``None``, are returned unchanged:
+  arrays must already be in *mapping*'s (measured) column order, so prefer
+  name-keyed weights.
+  """
+  if not isinstance(sensor_weights, Mapping) or mapping is None:
+    return sensor_weights
+  if not sensor_weights:
+    return None
+  if valid_names is not None:
+    unknown = [
+        k for k in sensor_weights if k not in mapping and k not in valid_names
+    ]
+    if unknown:
+      raise ValueError(f"Unknown sensor weight key(s): {unknown}")
+  weights = np.ones(n_cols)
+  for name, (_, indices) in mapping.items():
+    if name in sensor_weights:
+      weights[indices] = sensor_weights[name]
+  return weights
+
+
 def weighted_diff(
     predicted_data: np.ndarray,
     measured_data: np.ndarray,
@@ -296,8 +306,8 @@ def weighted_diff(
   Args:
     predicted_data: The predicted data, of shape (n_timesteps, n_sensors).
     measured_data: The measured data, of shape (n_timesteps, n_sensors).
-    model: Optional mujoco model. This argument is required if sensor_weights
-      is not None.
+    model: Optional mujoco model. This argument is required if sensor_weights is
+      not None.
     sensor_weights: An optional dict mapping sensor name to weight. Unspecified
       sensors are assumed to have a weight of 1.
 
@@ -316,10 +326,17 @@ def normalize_residual(
     residual: np.ndarray,
     measured_data: np.ndarray,
 ) -> np.ndarray:
-  """Normalize the residual by the standard deviation of the measured data.
+  """Normalize each residual channel by ``||measured_data||_2 / sqrt(2)``.
+
+  Channels with no measured signal have no scale to normalize by, so their
+  residuals are left unscaled.
 
   Args:
     residual: Residual array, shape ``(n_timesteps, n_sensors)``.
     measured_data: Measured data array, same shape as *residual*.
+
+  Returns:
+    Normalized residual array with the same shape as *residual*.
   """
-  return residual / (np.linalg.norm(measured_data, axis=0) / np.sqrt(2))
+  scale = np.linalg.norm(measured_data, axis=0) / np.sqrt(2)
+  return residual / np.where(scale == 0, 1.0, scale)

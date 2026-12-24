@@ -25,7 +25,6 @@
 #include <math/vec3.h>
 #include <math/vec4.h>
 #include <mujoco/mjrender.h>
-#include <mujoco/mujoco.h>
 
 namespace mujoco {
 
@@ -142,8 +141,7 @@ float4 CalculateOrientation(const filament::math::float3& p1,
 }
 
 std::string ResolveFilamentAssetPath(const std::string& filename) {
-  std::string path = "filament:" + filename;
-  return path;
+  return "filament:" + filename;
 }
 
 }  // namespace mujoco

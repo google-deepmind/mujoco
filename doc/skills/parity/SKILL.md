@@ -194,7 +194,7 @@ cause:
 | **2. Tendons & Lengths** | `ten_length`, `actuator_length` | `1e-5` | `1e-4` | Spatial/fixed tendon & transmission lengths |
 | **3. Mass Matrix** | `M` | `1e-8` | `1e-5` | CSR lower triangle (`mjm.M_rownnz`, `mjm.M_colind`); add CRB scale bound |
 | **4. Velocity & Forces** | `actuator_force`, `qfrc_actuator`, `qfrc_bias`, `qfrc_passive` | `1e-3` | `1e-3` | RNE bias, passive springs/dampers, affine actuators; add stiff-actuator bound |
-| **5. Smooth Dynamics** | `qfrc_smooth`, `qacc_smooth` | `1e-3`, `1e-2` | `1e-3` | Unconstrained net force and $M^{-1} q_{\text{frc,smooth}}$; compare on actuation-conditioned CPU `MjData` |
+| **5. Smooth Dynamics** | `qfrc_smooth`, `qacc_smooth` | `1e-3`, `1e-2` | `1e-3` | Unconstrained net force and $M^{-1} q_{\text{frc,smooth}}$; compare on actuation-conditioned CPU `MjData` (under `integrator="discrete"` + `solver="Newton"`/`"CG"`, opt in with `m.opt.run_qacc_smooth = True` on MJWarp and `mujoco.mj_fwdAcceleration` on CPU) |
 | **6. Constraint Dynamics** | `qfrc_constraint`, `qacc` | `1e-1` | `1e-2` | Iterative solver output (CG/Newton stop at `opt.tolerance`); compare on actuation-conditioned CPU `MjData` |
 
 Normalized error is defined as:
@@ -312,6 +312,11 @@ def actuation_conditioned(
       np.asarray(warp_qfrc_actuator, dtype=np.float64) - mjd.qfrc_actuator
   )
   mujoco.mj_forward(mjm, conditioned)
+  if (
+      mjm.opt.integrator == mujoco.mjtIntegrator.mjINT_DISCRETE
+      and mjm.opt.solver in (mujoco.mjtSolver.mjSOL_NEWTON, mujoco.mjtSolver.mjSOL_CG)
+  ):
+    mujoco.mj_fwdAcceleration(mjm, conditioned)
   return conditioned
 ```
 
@@ -411,6 +416,9 @@ def forward_errors(
     mujoco.mj_forward(mjm, mjd)
 
   m, d = put_batched(mjm, mjds)
+  if "qacc_smooth" in tolerances:
+    # Under integrator="discrete" + solver="Newton"/"CG", opt in to qacc_smooth for Stage 5 parity.
+    m.opt.run_qacc_smooth = True
   mjw.forward(m, d)
   check_overflow(d)
   warp_fields = {
@@ -458,7 +466,7 @@ def forward_errors(
    a contact entry for geom pairs participating in collision sensors
    (`distance`, `normal`, `fromto`) even when they do not collide in physics.
    Filter active physics contacts by masking `d.contact.type` with
-   `ContactType.CONSTRAINT | ContactType.PASSIVE` and slicing to
+   `ContactType.CONSTRAINT` and slicing to
    `nacon = min(int(d.nacon.numpy()[0]), d.naconmax)`.
 4. **Threshold-grazing contacts (`includemargin`)**: Contacts with distance
    within `dist_tolerance` (`1e-5` m) of `includemargin` (`margin - gap`) can
@@ -470,7 +478,7 @@ import collections
 from mujoco_warp._src.types import ContactType
 
 DEFAULT_CONTACT_DIST_TOLERANCE = 1e-5
-EXPORTED_CONTACT_TYPES = ContactType.CONSTRAINT | ContactType.PASSIVE
+EXPORTED_CONTACT_TYPES = ContactType.CONSTRAINT
 
 
 def _contact_counts(

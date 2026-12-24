@@ -27,6 +27,8 @@ if(EMSCRIPTEN)
     web_client_local_ui.h
     web_client_remote_ui.cc
     web_client_remote_ui.h
+    web_client_screenshot.cc
+    web_client_screenshot.h
     web_client_session.cc
     web_client_session.h
     web_client_websocket.cc
@@ -45,6 +47,7 @@ if(EMSCRIPTEN)
       dear_imgui
       implot
       mujoco_filament
+      mujoco::filament_imgui_bridge
       mujoco::mujoco
       mujoco::platform
       mujoco::render_noop
@@ -78,13 +81,12 @@ if(EMSCRIPTEN)
     -sMIN_WEBGL_VERSION=2
     -sMAX_WEBGL_VERSION=2
     -sSTACK_SIZE=32mb
-    # INITIAL_MEMORY=3072mb reserves a 3GB contiguous virtual address block upfront. This means
-    # large models do not fail dynamic memory.grow calls due to browser heap fragmentation. OS
-    # lazy page allocation for anonymous virtual memory means reserving 3GB of virtual address
-    # space consumes much less physical RAM when loading small XML models. Therefore, reducing
-    # INITIAL_MEMORY is not necessary for small models. For models that don't fit in 32-bit
-    # address space (~4GB) we can switch to 64-bit WASM.
-    -sINITIAL_MEMORY=3072mb
+    # Pre-import WebAssembly.Memory from index.html (-sIMPORTED_MEMORY=1) so a single WASM binary
+    # can reserve 3 GiB of contiguous address space upfront on desktop browsers (avoiding heap
+    # fragmentation on large models) while allocating a smaller 128..512 MiB arena on iOS WebKit,
+    # where reserving 3 GiB upfront exceeds the tab's Jetsam address-space ceiling.
+    -sIMPORTED_MEMORY=1
+    -sINITIAL_MEMORY=128mb
     -sMAXIMUM_MEMORY=4gb
     -fexceptions
     # Filament's GL backend calls glGetError() on every draw call via even in non-debug builds
@@ -112,30 +114,60 @@ if(EMSCRIPTEN)
 
   # The fonts and Filament assets are served as plain files under dist/assets.
   # The page fetches them and pushes them into the client via registerAsset()
-  # before startApp() runs (see index.html and web_client.cc).
+  # before startApp() runs (see index.html, web_client_page.js, and
+  # web_client.cc).
   set(WEB_CLIENT_FILAMENT_ASSETS_DIR
       ${CMAKE_BINARY_DIR}/src/render/filament/assets
   )
-  add_dependencies(web_client mujoco_filament_assets web_client_fonts)
 
   # Stage the browser artifacts into the source-tree dist/ folder, which
   # web_server.py serves by default (see _find_static_files_dir). Assets go in
   # dist/assets/ so the page can fetch them at /assets/<name>.
   set(WEB_CLIENT_DIST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/dist)
+
+  # Stage the static page files via OUTPUT/DEPENDS so JS/HTML-only edits
+  # re-stage on incremental builds without relinking web_client.
+  set(WEB_CLIENT_STAGED_PAGE_FILES
+      "${WEB_CLIENT_DIST_DIR}/index.html"
+      "${WEB_CLIENT_DIST_DIR}/web_client_page.js"
+      "${WEB_CLIENT_DIST_DIR}/favicon.ico"
+  )
+  add_custom_command(
+    OUTPUT ${WEB_CLIENT_STAGED_PAGE_FILES}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${WEB_CLIENT_DIST_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy
+        "${CMAKE_CURRENT_SOURCE_DIR}/index.html"
+        "${CMAKE_CURRENT_SOURCE_DIR}/web_client_page.js"
+        "${PROJECT_SOURCE_DIR}/studio/favicon.ico"
+        "${WEB_CLIENT_DIST_DIR}"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/index.html"
+        "${CMAKE_CURRENT_SOURCE_DIR}/web_client_page.js"
+        "${PROJECT_SOURCE_DIR}/studio/favicon.ico"
+    COMMENT "Staging web viewer page files into ${WEB_CLIENT_DIST_DIR}"
+  )
+  add_custom_target(web_client_page_assets
+    DEPENDS ${WEB_CLIENT_STAGED_PAGE_FILES}
+  )
+
+  add_dependencies(web_client
+    mujoco_filament_assets
+    web_client_fonts
+    web_client_page_assets
+  )
+
   add_custom_command(
     TARGET web_client
     POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${WEB_CLIENT_DIST_DIR}/assets
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${WEB_CLIENT_DIST_DIR}/assets"
     COMMAND ${CMAKE_COMMAND} -E copy
         $<TARGET_FILE_DIR:web_client>/web_client.js
         $<TARGET_FILE_DIR:web_client>/web_client.wasm
-        ${CMAKE_CURRENT_SOURCE_DIR}/index.html
-        ${PROJECT_SOURCE_DIR}/studio/favicon.ico
-        ${WEB_CLIENT_DIST_DIR}
+        "${WEB_CLIENT_DIST_DIR}"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${WEB_CLIENT_FILAMENT_ASSETS_DIR} ${WEB_CLIENT_DIST_DIR}/assets
+        "${WEB_CLIENT_FILAMENT_ASSETS_DIR}" "${WEB_CLIENT_DIST_DIR}/assets"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${WEB_CLIENT_FONTS_DIR} ${WEB_CLIENT_DIST_DIR}/assets
+        "${WEB_CLIENT_FONTS_DIR}" "${WEB_CLIENT_DIST_DIR}/assets"
     COMMENT "Staging web viewer artifacts + assets into ${WEB_CLIENT_DIST_DIR}"
   )
 else()

@@ -99,7 +99,19 @@ typedef enum mjtBuiltin {          // type of built-in procedural texture
   mjBUILTIN_NONE = 0,              // no built-in texture
   mjBUILTIN_GRADIENT,              // gradient: rgb1->rgb2
   mjBUILTIN_CHECKER,               // checker pattern: rgb1, rgb2
-  mjBUILTIN_FLAT                   // 2d: rgb1; cube: rgb1-up, rgb2-side, rgb3-down
+  mjBUILTIN_FLAT,                  // 2d: rgb1; cube: rgb1-up, rgb2-side, rgb3-down
+  mjBUILTIN_PERLIN,                // Perlin fractal Brownian motion: rgb1->rgb2
+  mjBUILTIN_WAVES,                 // sinusoidal waves: rgb1->rgb2
+  mjBUILTIN_PYRAMID,               // square pyramid: rgb1->rgb2
+  mjBUILTIN_RAMP,                  // 1D linear slope or gable: rgb1->rgb2
+  mjBUILTIN_DOME,                  // radial smooth dome: rgb1->rgb2
+  mjBUILTIN_VORONOI,               // Voronoi F1 cell distance: rgb1->rgb2
+  mjBUILTIN_VORONOI_EDGE,          // Voronoi F2-F1 edge distance: rgb1->rgb2
+  mjBUILTIN_VORONOI_CELL,          // Voronoi constant per-cell value: rgb1->rgb2
+  mjBUILTIN_DUNES,                 // asymmetric wind dunes: rgb1->rgb2
+  mjBUILTIN_BRICK,                 // staggered running-bond brick: rgb1->rgb2
+  mjBUILTIN_CRATERS,               // multi-scale impact craters: rgb1->rgb2
+  mjBUILTIN_UNIFORM                // bilinearly interpolated uniform noise: rgb1->rgb2
 } mjtBuiltin;
 
 
@@ -107,7 +119,8 @@ typedef enum mjtMark {             // mark type for procedural textures
   mjMARK_NONE = 0,                 // no mark
   mjMARK_EDGE,                     // edges
   mjMARK_CROSS,                    // cross
-  mjMARK_RANDOM                    // random dots
+  mjMARK_RANDOM,                   // random dots
+  mjMARK_CONTOUR                   // iso-value contour lines
 } mjtMark;
 
 
@@ -133,8 +146,9 @@ typedef enum mjtPassthrough {      // which assets the compiler leaves by refere
 
 typedef enum mjtEmbed {            // whether an asset's payload is in the model
   mjEMBED_FALSE = 0,               // by reference
-  mjEMBED_TRUE,                    // embedded
+  mjEMBED_TRUE,                    // embedded, decoded
   mjEMBED_AUTO,                    // respect the global compiler flag
+  mjEMBED_RAW,                     // embedded as raw file bytes
 } mjtEmbed;
 
 
@@ -153,16 +167,19 @@ typedef enum mjtOrientation {      // type of orientation specifier
   mjORIENTATION_EULER,             // Euler angles
 } mjtOrientation;
 
+
 typedef enum mjtConflict {         // conflict resolution for attach
   mjCONFLICT_WARNING = 0,          // keep parent, warn on conflict
   mjCONFLICT_MERGE,                // merge: min/max/error per field
   mjCONFLICT_ERROR,                // error on any conflict
 } mjtConflict;
 
+
 typedef enum mjtScaling {          // physical policy of a frame's scale
   mjSCALING_SIMILAR = 0,           // change of length and mass units: same motion in scaled gravity
   mjSCALING_GEOMETRY,              // shape and inertia only: forces and gains unchanged
 } mjtScaling;
+
 
 typedef enum mjtActuator {         // actuator element, which owns its shortcut parameters
   mjACTUATOR_GENERAL = 0,          // general
@@ -178,6 +195,7 @@ typedef enum mjtActuator {         // actuator element, which owns its shortcut 
   mjACTUATOR_ORIENTATION,          // orientation servo
   mjACTUATOR_DCMOTOR               // dc motor
 } mjtActuator;
+
 
 typedef enum mjtCTimer {           // compiler timing categories
   // top-level timers (wall-clock)
@@ -217,7 +235,7 @@ typedef struct mjsCompiler_ {      // compiler options
   mjtBool discardvisual;           // discard visual geoms in parser
   mjtBool usethread;               // use multiple threads to speed up compiler
   mjtBool fusestatic;              // fuse static bodies with parent
-  mjtInertiaFromGeom inertiafromgeom; // use geom inertias
+  mjtInertiaFromGeom inertiafromgeom;  // use geom inertias
   int inertiagrouprange[2];        // range of geom groups used to compute inertia
   mjtBool saveinertial;            // save explicit inertial clause for all bodies to XML
   mjtBool savecompiled;            // save values as compiled, not as written in the spec
@@ -405,8 +423,7 @@ typedef struct mjsGeom_ {          // geom specification
   int conaffinity;                 // contact affinity
   int condim;                      // contact dimensionality
   int priority;                    // contact priority
-  double friction[3];              // one-sided friction coefficients: slide, roll, spin
-  double solmix;                   // solver mixing for contact pairs
+  double friction[3];              // one-sided friction coefficients: slide, spin, roll
   mjtNum solref[mjNREF];           // solver reference
   mjtNum solimp[mjNIMP];           // solver impedance
   double margin;                   // margin for contact detection
@@ -485,6 +502,9 @@ typedef struct mjsCamera_ {        // camera specification
   float principal_length[2];       // principal point (length)
   float principal_pixel[2];        // principal point (pixel)
 
+  // lens distortion
+  float distortion[mjNDISTCOEF];   // lens distortion coefficients
+
   // other
   mjDoubleVec* userdata;           // user data
   mjString* info;                  // message appended to compiler errors
@@ -506,7 +526,7 @@ typedef struct mjsLight_ {         // light specification
   mjString* texture;               // texture name for image lights
   mjtBool castshadow;              // does light cast shadows
   float bulbradius;                // bulb radius, for soft shadows
-  float intensity;                 // intensity, in candelas
+  float intensity;                 // intensity, in candela
   float range;                     // range of effectiveness
   float attenuation[3];            // OpenGL attenuation (quadratic model)
   float cutoff;                    // OpenGL cutoff
@@ -529,12 +549,14 @@ typedef struct mjsFlex_ {          // flex specification
   int conaffinity;                 // contact affinity
   int condim;                      // contact dimensionality
   int priority;                    // contact priority
-  double friction[3];              // one-sided friction coefficients: slide, roll, spin
-  double solmix;                   // solver mixing for contact pairs
+  double friction[3];              // one-sided friction coefficients: slide, spin, roll
   mjtNum solref[mjNREF];           // solver reference
   mjtNum solimp[mjNIMP];           // solver impedance
   double margin;                   // margin for contact detection
   double gap;                      // additional contact detection buffer
+  double adhesion;                 // peak adhesive stress (N/m^2)
+  int adhesionside;                // adhesive side: 0:both, 1:+n, 2:-n
+  mjtBool ipc;                     // enable IPC for this flex (0: false, 1: true)
 
   // other properties
   int dim;                         // element dimensionality
@@ -542,7 +564,6 @@ typedef struct mjsFlex_ {          // flex specification
   double size[3];                  // vertex bounding box half sizes in qpos0
   mjtBool flatskin;                // render flex skin with flat shading
   mjtFlexSelf selfcollide;         // mode for flex self collision
-  int passive;                     // mode for passive collisions
   int activelayers;                // number of active element layers in 3D
   int group;                       // group for visualization
   double edgestiffness;            // edge stiffness
@@ -551,13 +572,14 @@ typedef struct mjsFlex_ {          // flex specification
   mjStringVec* material;           // name of material used for rendering
   double young;                    // Young's modulus
   double poisson;                  // Poisson's ratio
-  double shear;                    // 1D torsion shear modulus; 0: young / (2 (1 + poisson))
+  double shear;                    // shear modulus (1D torsion, 2D in-plane); 0: isotropic
   double damping;                  // Rayleigh's damping
+  double viscosity;                // SPH dynamic viscosity (dim=0 only)
   double thickness;                // thickness (2D only)
   double stressyield[2];           // yield strain thresholds (stretch, bend); 0: elastic
   int elastic2d;                   // 2D passive forces; 0: none, 1: bending, 2: stretching, 3: both
-  int elastic3d;  // experimental 3D material (mjSpec only); 0: Saint
-                  // Venant-Kirchhoff, 1: Stable Neo-Hookean
+  int elastic3d;                   // 3D material (experimental, mjSpec only);
+                                   // 0: Saint Venant-Kirchhoff, 1: Stable Neo-Hookean
   mjtFlexSection section;          // 1D cross-section (mjtFlexSection)
   double sectionsize[2];           // 1D box cross-section half-sizes
   int cellcount[3];                // grid cell count for finite cell method
@@ -587,6 +609,7 @@ typedef struct mjsMesh_ {          // mesh specification
   mjtMeshInertia inertia;          // inertia type (convex, legacy, exact, shell)
   mjtBool smoothnormal;            // do not exclude large-angle faces from normals
   mjtBool needsdf;                 // compute sdf from mesh
+  mjtBool needhull;                // compute convex hull from mesh
   int maxhullvert;                 // maximum vertex count for the convex hull
   mjFloatVec* uservert;            // user vertex data
   mjFloatVec* usernormal;          // user normal data
@@ -607,13 +630,13 @@ typedef struct mjsHField_ {        // height field specification
   mjsElement* element;             // element type
   mjString* content_type;          // content type of file
   mjString* file;                  // file: (nrow, ncol, [elevation data])
+  mjString* texture;               // builtin 2D texture for elevation data
   double size[4];                  // hfield size (ignore referencing geom size)
   int nrow;                        // number of rows
   int ncol;                        // number of columns
   mjFloatVec* userdata;            // user-provided elevation data
   mjString* info;                  // message appended to compiler errors
 } mjsHField;
-
 
 
 typedef struct mjsSkin_ {          // skin specification
@@ -651,8 +674,19 @@ typedef struct mjsTexture_ {       // texture specification
   mjtMark mark;                    // mark type
   double rgb1[3];                  // first color for builtin
   double rgb2[3];                  // second color for builtin
+  mjDoubleVec* colors;             // multi-stop RGB color ramp (3*k values, k >= 2)
+  mjDoubleVec* stops;              // stop positions in [0, 1] matching colors (optional)
   double markrgb[3];               // mark color
   double random;                   // probability of random dots
+  double frequency[2];             // spatial cycles per texture in (u, v)
+  int seed;                        // random seed for stochastic builtins and warp
+  double warp;                     // periodic domain warp strength in cycles (0: off)
+  double clip[2];                  // input scalar clamp window [lo, hi] mapped to [0, 1]
+  double power;                    // gamma exponent applied to scalar field (t -> t^power)
+  int levels;                      // quantization level count (0: off, >= 2)
+  double softness;                 // smoothstep transition width for levels in [0, 1]
+  mjtBool invert;                  // invert scalar field (t -> 1 - t)
+  mjDoubleVec* params;             // builtin-specific parameters (optional)
   int height;                      // height in pixels (square for cube and skybox)
   int width;                       // width in pixels
   int nchannel;                    // number of channels
@@ -717,8 +751,8 @@ typedef struct mjsPair_ {          // pair specification
 
 typedef struct mjsExclude_ {       // exclude specification
   mjsElement* element;             // element type
-  mjString* bodyname1;             // name of geom 1
-  mjString* bodyname2;             // name of geom 2
+  mjString* bodyname1;             // name of body 1
+  mjString* bodyname2;             // name of body 2
   mjString* info;                  // message appended to errors
 } mjsExclude;
 
@@ -746,6 +780,7 @@ typedef struct mjsTendon_ {        // tendon specification
   double springyield;              // plastic yield threshold (0: elastic)
   double damping[mjNPOLY+1];       // damping coefficients
   double frictionloss;             // friction loss
+  mjtTendonRef tensionref;         // tension reference rule for capstan friction
   mjtNum solref_friction[mjNREF];  // solver reference: tendon friction
   mjtNum solimp_friction[mjNIMP];  // solver impedance: tendon friction
   double armature;                 // inertia associated with tendon velocity
@@ -774,6 +809,8 @@ typedef struct mjsTendon_ {        // tendon specification
 typedef struct mjsWrap_ {          // wrapping object specification
   mjsElement* element;             // element type
   mjtWrap type;                    // wrap type
+  double turns;                    // turns wound on a cylinder in qpos0; nan: ordinary wrap
+  double capstan;                  // capstan friction coefficient at interior site or wrapping geom
   mjString* info;                  // message appended to errors
 } mjsWrap;
 
@@ -852,7 +889,7 @@ typedef struct mjsSensor_ {        // sensor specification
   int nsample;                     // number of samples in history buffer
   int interp;                      // interpolation order (0=ZOH, 1=linear, 2=cubic)
   double delay;                    // delay time in seconds
-  double interval[2];              // [period, time_prev] in seconds
+  double interval[2];              // [period, phase] in seconds
 
   // other
   mjDoubleVec* userdata;           // user data

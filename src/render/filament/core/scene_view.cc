@@ -16,13 +16,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <span>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
-#include <filament/Color.h>
 #include <filament/ColorGrading.h>
 #include <filament/ColorSpace.h>
 #include <filament/LightManager.h>
@@ -49,6 +50,7 @@
 #include "render/filament/core/builtins.h"
 #include "render/filament/core/light.h"
 #include "render/filament/core/material_manager.h"
+#include "render/filament/core/mesh.h"
 #include "render/filament/core/object_manager.h"
 #include "render/filament/core/outliner.h"
 #include "render/filament/core/reflection_manager.h"
@@ -209,6 +211,8 @@ static void SetupReflectionCamera(const mat4& surface_xform,
 SceneView::SceneView(ObjectManager* object_mgr, MaterialManager* material_mgr,
                      const mjrfSceneParams& params)
     : object_mgr_(object_mgr), material_mgr_(material_mgr) {
+  mjrf_defaultRenderOpts(&main_render_opts_);
+
   filament::Engine* engine = object_mgr_->GetEngine();
   reflection_mgr_ = std::make_unique<ReflectionManager>(engine, material_mgr);
 
@@ -261,9 +265,28 @@ SceneView::SceneView(ObjectManager* object_mgr, MaterialManager* material_mgr,
   haze_params.receive_shadow = false;
   haze_ = std::make_unique<Renderable>(engine, haze_params, material_mgr_);
   haze_->SetPriority(0);
-  SetHaze(0.3f, nullptr);
-  haze_->SetMesh(object_mgr_->GetBuiltins()->Haze(Builtins::Slices{28}));
+
+  mjrfMaterial material = haze_->GetMaterial();
+  material.haze_ratio = main_render_opts_.haze.ratio;
+  material.color[0] = main_render_opts_.haze.color[0];
+  material.color[1] = main_render_opts_.haze.color[1];
+  material.color[2] = main_render_opts_.haze.color[2];
+  material.color[3] = 1.0f;
+  haze_->UpdateMaterial(material);
+  const Builtins::Slices haze_slices{main_render_opts_.haze.slices};
+  const Mesh* haze_mesh = object_mgr_->GetBuiltins()->Haze(haze_slices);
+  haze_->SetMesh(haze_mesh);
   AddToScene(haze_.get());
+
+  Apply(main_render_opts_.ambient_occlusion);
+  Apply(main_render_opts_.antialiasing);
+  Apply(main_render_opts_.bloom);
+  Apply(main_render_opts_.depth_of_field);
+  Apply(main_render_opts_.dithering);
+  Apply(main_render_opts_.fog);
+  Apply(main_render_opts_.headlight);
+  Apply(main_render_opts_.shadow);
+  Apply(main_render_opts_.vignette);
 }
 
 SceneView::~SceneView() {
@@ -288,8 +311,8 @@ SceneView::~SceneView() {
   engine->destroyCameraComponent(reflect_camera_->getEntity());
   engine->destroy(reflect_view_);
   engine->destroyCameraComponent(camera_->getEntity());
-  if (color_grading_) {
-    engine->destroy(color_grading_);
+  for (auto& it : color_gradings_) {
+    engine->destroy(it.second);
   }
   engine->destroy(scene_);
   engine->destroy(depth_segment_view_);
@@ -363,6 +386,34 @@ void SceneView::PrepareToRender(std::span<const mjrfRenderRequest*> requests) {
     outline_material_key_ = material_mgr_->PrepareMaterialInstance(
         material, mjDRAW_MODE_DEFAULT, mjGEOM_NONE, nullptr);
   }
+
+  std::unordered_set<uint64_t> unused_keys;
+  for (const auto& it : color_gradings_) {
+    unused_keys.insert(it.first);
+  }
+
+  for (const mjrfRenderRequest* request : requests) {
+    if (request->render_opts.haze.enable) {
+      const Builtins::Slices haze_slices{request->render_opts.haze.slices};
+      object_mgr_->GetBuiltins()->Haze(haze_slices);
+    }
+
+    const uint64_t key = StructHash(request->render_opts.color_grading);
+    unused_keys.erase(key);
+
+    if (auto it = color_gradings_.find(key); it == color_gradings_.end()) {
+      color_gradings_[key] = BuildFilamentColorGrading(
+          GetEngine(), request->render_opts.color_grading);
+    }
+  }
+
+  for (const auto& unused : unused_keys) {
+    auto it = color_gradings_.find(unused);
+    if (it != color_gradings_.end()) {
+      GetEngine()->destroy(it->second);
+      color_gradings_.erase(it);
+    }
+  }
 }
 
 void SceneView::Render(filament::Renderer* renderer,
@@ -378,9 +429,10 @@ void SceneView::Render(filament::Renderer* renderer,
       request.draw_mode == mjDRAW_MODE_SEGMENTATION_BY_ID ||
       request.draw_mode == mjDRAW_MODE_SEGMENTATION_BY_COLOR) {
     view = depth_segment_view_;
+    headlight_->Disable();
+    main_render_opts_.headlight.enable = false;
   } else {
-    view->setShadowingEnabled(request.shadows);
-    view->setPostProcessingEnabled(request.post_processing);
+    ApplyRenderOpts(request);
   }
   view->setViewport(viewport);
 
@@ -394,22 +446,13 @@ void SceneView::Render(filament::Renderer* renderer,
   }
 
   SetupCamera(request, camera_);
-  camera_->setFocusDistance(focus_distance_);
+  camera_->setFocusDistance(request.render_opts.depth_of_field.focus_distance);
 
-  // Aim the headlight along this request's camera. Filament re-gathers the
-  // scene's lights for each render() call, so requests batched into one frame
-  // each see their own headlight.
-  if (request.headlight) {
-    const float3 forward = ReadFloat3(request.camera.forward);
-    // Sit slightly behind the eye to avoid clipping artifacts.
-    const float3 position = ReadFloat3(request.camera.pos) - 0.05f * forward;
-    headlight_->SetTransform(position, forward);
-    headlight_->SetColor(ReadFloat3(request.headlight_color));
-    headlight_->SetIntensity(request.headlight_intensity);
-    headlight_->Enable();
-  } else {
-    headlight_->Disable();
-  }
+  // Aim the headlight along this request's camera. Sit it slightly behind the
+  // eye to avoid clipping artifacts.
+  const float3 forward = ReadFloat3(request.camera.forward);
+  const float3 position = ReadFloat3(request.camera.pos) - 0.05f * forward;
+  headlight_->SetTransform(position, forward);
 
   // with a skybox, center the horizon disks of infinite planes beneath the
   // camera and place the haze on the nearest plane below it
@@ -447,17 +490,19 @@ void SceneView::Render(filament::Renderer* renderer,
   }
 
   const bool show_haze =
-      show_skybox && request.haze &&
+      show_skybox && request.render_opts.haze.enable &&
       haze_elevation < std::numeric_limits<float>::infinity();
   if (show_haze) {
     haze_->SetTransform(haze_center, haze_rotation);
     haze_->SetSize(float3{horizon, horizon, haze_elevation});
   }
 
+  const bool show_wireframe_overlay = ShowsWireframeOverlay(request);
   main_view_->setVisibleLayers(
-      kLayerMask_Skybox | kLayerMask_Haze,
+      kLayerMask_Skybox | kLayerMask_Haze | kLayerMask_WireframeOverlay,
       (show_skybox ? kLayerMask_Skybox : 0) |
-          (show_haze ? kLayerMask_Haze : 0));
+          (show_haze ? kLayerMask_Haze : 0) |
+          (show_wireframe_overlay ? kLayerMask_WireframeOverlay : 0));
   reflect_view_->setVisibleLayers(
       0xff, kLayerMask_Object | (show_skybox ? kLayerMask_Skybox : 0));
 
@@ -475,11 +520,28 @@ void SceneView::Render(filament::Renderer* renderer,
   for (int i = 0; i < num_reflective; ++i) {
     Renderable* renderable =
         Renderable::downcast(reflection_mgr_->GetRenderable(i));
-    const mat4 transform(renderable->GetTransform());
+    mat4 transform(renderable->GetTransform());
+
+    // A box mirror reflects at its front face (local +Z), not its center.
+    if (renderable->GetGeomType() == mjGEOM_BOX) {
+      transform[3].xyz += transform[2].xyz;
+    }
     SetupReflectionCamera(transform, camera_, reflect_camera_);
 
     // Hide reflective surface from its own reflection pass.
     std::uint8_t prev_layer_mask = renderable->SetLayerMask(kLayerMask_None);
+
+    // Hide geoms entirely behind the mirror. The clip plane keeps a sliver
+    // behind the mirror (see SetupReflectionCamera) that grows with camera
+    // distance and would otherwise show geoms flush against the mirror's back.
+    const double3 normal = normalize(transform[2].xyz);
+    const double4 plane(normal, -dot(normal, transform[3].xyz));
+    std::vector<std::pair<Renderable*, std::uint8_t>> hidden_behind;
+    for (Renderable* other : renderables_) {
+      if (other != renderable && other->IsBehindPlane(plane)) {
+        hidden_behind.emplace_back(other, other->SetLayerMask(kLayerMask_None));
+      }
+    }
 
     // Render the reflection to its render target.
     viewport.left = 0;
@@ -490,7 +552,10 @@ void SceneView::Render(filament::Renderer* renderer,
     renderer->render(reflect_view_);
     reflect_view_->setRenderTarget(nullptr);
 
-    // Restore the reflective surface.
+    // Restore the behind-mirror geometry and the reflective surface.
+    for (const auto& [other, mask] : hidden_behind) {
+      other->SetLayerMask(mask);
+    }
     renderable->SetLayerMask(prev_layer_mask);
   }
   for (int i = 0; i < num_reflective; ++i) {
@@ -508,7 +573,7 @@ void SceneView::Render(filament::Renderer* renderer,
     if (!outliner_) {
       outliner_ = std::make_unique<Outliner>(
           object_mgr_, kLayerMask_Outline, kLayerMask_Object,
-          float4{0.9f, 0.9f, 0.2f, 0.7f}, 3.5f, 0.25f);
+          float4{0.9f, 0.9f, 0.2f, 0.7f}, 6.0f, 0.25f);
     }
 
     for (Renderable* renderable : selected_renderables) {
@@ -522,94 +587,41 @@ void SceneView::Render(filament::Renderer* renderer,
   }
 }
 
-void SceneView::SetColorGradingOptions(const mjrfColorGradingOpts& opts) {
-  auto color_grading = BuildFilamentColorGrading(GetEngine(), opts);
-  main_view_->setColorGrading(color_grading);
-  if (color_grading_) {
-    GetEngine()->destroy(color_grading_);
-  }
-  color_grading_ = color_grading;
-  color_grading_options_ = opts;
-}
-
-filament::View* SceneView::GetDefaultRenderView() { return main_view_; }
-
-mjrfColorGradingOpts SceneView::GetColorGradingOptions() const {
-  return color_grading_options_;
-}
-
-void SceneView::SetMsaa(int samples) {
-  samples = std::clamp(samples, 1, 255);
-  auto msaa = main_view_->getMultiSampleAntiAliasingOptions();
-  msaa.enabled = samples > 1;
-  msaa.sampleCount = static_cast<uint8_t>(samples);
-  main_view_->setMultiSampleAntiAliasingOptions(msaa);
-}
-
-void SceneView::SetHaze(float ratio, const float rgba[4]) {
-  mjrfMaterial material = haze_->GetMaterial();
-  material.haze_ratio = std::clamp(ratio, 0.0f, 1.0f);
-  if (rgba) {
-    std::copy(rgba, rgba + 4, material.color);
-  }
-  haze_->UpdateMaterial(material);
-}
-
-float SceneView::GetHazeRatio() const {
-  return haze_->GetMaterial().haze_ratio;
-}
-
-float4 SceneView::GetHazeColor() const {
-  return ReadFloat4(haze_->GetMaterial().color);
-}
-
-void SceneView::Configure(const mjModel* model) {
-  mjrfRenderOpts opts;
-  mjrf_modelRenderOpts(&opts, model);
-
-  // The new RenderOpts struct uses slightly different defaults. For now, we're
-  // going to preserve the old defaults if the user hasn't configured these
-  // options. We will remove this logic, but it will affect rendering so we
-  // need to be mindful of how we deploy it.
-  if (mj_name2id(model, mjOBJ_NUMERIC, "filament.cg.shadows") < 0) {
-    opts.color_grading.shadows[3] = 1.0f;
-  }
-  if (mj_name2id(model, mjOBJ_NUMERIC, "filament.cg.midtones") < 0) {
-    opts.color_grading.midtones[3] = 1.0f;
-  }
-  if (mj_name2id(model, mjOBJ_NUMERIC, "filament.cg.highlights") < 0) {
-    opts.color_grading.highlights[3] = 1.0f;
-  }
-  if (mj_name2id(model, mjOBJ_TEXT, "filament.cg.tone_mapping") < 0) {
-    opts.color_grading.tone_mapper = mjTONE_MAPPER_PBR_NEUTRAL;
-  }
-  if (mj_name2id(model, mjOBJ_TEXT, "filament.cg.output_color_space") < 0) {
-    opts.color_grading.output_color_space = mjCOLORSPACE_SRGB;
-  }
-  if (mj_name2id(model, mjOBJ_TEXT, "filament.ao.quality") < 0) {
-    opts.ambient_occlusion.quality = mjQUALITY_ULTRA;
-  }
-  if (mj_name2id(model, mjOBJ_TEXT, "filament.ao.low_pass_filter") < 0) {
-    opts.ambient_occlusion.low_pass_filter = mjQUALITY_ULTRA;
-  }
-  if (mj_name2id(model, mjOBJ_TEXT, "filament.ao.upsampling") < 0) {
-    opts.ambient_occlusion.upsampling = mjQUALITY_ULTRA;
+void SceneView::ApplyRenderOpts(const mjrfRenderRequest& request) {
+  if (request.draw_mode == mjDRAW_MODE_DEPTH ||
+      request.draw_mode == mjDRAW_MODE_SEGMENTATION_BY_ID ||
+      request.draw_mode == mjDRAW_MODE_SEGMENTATION_BY_COLOR) {
+    return;
   }
 
-  main_view_->setPostProcessingEnabled(opts.post_processing);
+  main_view_->setPostProcessingEnabled(request.render_opts.post_processing);
 
-  Apply(opts.ambient_occlusion);
-  Apply(opts.antialiasing);
-  Apply(opts.bloom);
-  Apply(opts.color_grading);
-  Apply(opts.depth_of_field);
-  Apply(opts.dithering);
-  Apply(opts.fog);
-  Apply(opts.haze);
-  Apply(opts.headlight);
-  Apply(opts.material);
-  Apply(opts.shadow);
-  Apply(opts.vignette);
+  auto it = color_gradings_.find(StructHash(request.render_opts.color_grading));
+  if (it != color_gradings_.end()) {
+    main_view_->setColorGrading(it->second);
+  }
+
+  // Apply render options if they have changed. We assume all options have been
+  // initialized to their defaults which includes memsetting the entire struct
+  // to zero.
+#define UPDATE_IF_CHANGED(field)                                        \
+  if (std::memcmp(&request.render_opts.field, &main_render_opts_.field, \
+                  sizeof(request.render_opts.field))) {                 \
+    Apply(request.render_opts.field);                                   \
+  }
+  UPDATE_IF_CHANGED(ambient_occlusion);
+  UPDATE_IF_CHANGED(antialiasing);
+  UPDATE_IF_CHANGED(bloom);
+  UPDATE_IF_CHANGED(depth_of_field);
+  UPDATE_IF_CHANGED(dithering);
+  UPDATE_IF_CHANGED(fog);
+  UPDATE_IF_CHANGED(haze);
+  UPDATE_IF_CHANGED(headlight);
+  UPDATE_IF_CHANGED(shadow);
+  UPDATE_IF_CHANGED(vignette);
+#undef UPDATE_IF_CHANGED
+
+  main_render_opts_ = request.render_opts;
 }
 
 void SceneView::Apply(const mjrfAmbientOcclusionOpts& opts) {
@@ -654,17 +666,12 @@ void SceneView::Apply(const mjrfBloomOpts& opts) {
   main_view_->setBloomOptions(bloom);
 }
 
-void SceneView::Apply(const mjrfColorGradingOpts& opts) {
-  SetColorGradingOptions(opts);
-}
-
 void SceneView::Apply(const mjrfDepthOfFieldOpts& opts) {
   auto dof = main_view_->getDepthOfFieldOptions();
   dof.enabled = opts.enable;
   dof.cocScale = opts.blur_strength;
   dof.maxApertureDiameter = opts.max_aperture_diameter;
   dof.cocAspectRatio = opts.aspect_ratio;
-  focus_distance_ = opts.focus_distance;
   main_view_->setDepthOfFieldOptions(dof);
 }
 
@@ -698,15 +705,11 @@ void SceneView::Apply(const mjrfFogOpts& opts) {
 }
 
 void SceneView::Apply(const mjrfHazeOpts& opts) {
-  mjrfMaterial material = haze_->GetMaterial();
-  material.haze_ratio = std::clamp(opts.ratio, 0.0f, 1.0f);
-  material.color[0] = opts.color[0];
-  material.color[1] = opts.color[1];
-  material.color[2] = opts.color[2];
-  material.color[3] = opts.color[3];
-  haze_->UpdateMaterial(material);
-  const Builtins::Slices nslice{opts.slices};
-  haze_->SetMesh(object_mgr_->GetBuiltins()->Haze(nslice));
+  if (opts.slices != main_render_opts_.haze.slices) {
+    const Builtins::Slices haze_slices{opts.slices};
+    const Mesh* haze_mesh = object_mgr_->GetBuiltins()->Haze(haze_slices);
+    haze_->SetMesh(haze_mesh);
+  }
 }
 
 void SceneView::Apply(const mjrfHeadlightOpts& opts) {
@@ -716,14 +719,6 @@ void SceneView::Apply(const mjrfHeadlightOpts& opts) {
     headlight_->Enable();
   } else {
     headlight_->Disable();
-  }
-}
-
-void SceneView::Apply(const mjrfMaterialOpts& opts) {
-  if (opts.rgb_color_type == mjCOLORSPACE_LINEAR) {
-    material_mgr_->SetBaseColorType(filament::RgbaType::LINEAR);
-  } else {
-    material_mgr_->SetBaseColorType(filament::RgbaType::sRGB);
   }
 }
 

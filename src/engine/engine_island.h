@@ -35,8 +35,7 @@ MJAPI int mj_floodFill(int* island, int nr, const int* rownnz, const int* rowadr
 
 //-------------------------- top-level API for island construction ---------------------------------
 
-// discover islands:
-//   nisland, island_dofadr, dof_island, dof_islandnext, island_efcadr, efc_island, efc_islandnext
+// discover islands and populate tree/dof/efc island counts, offsets, maps, and gathered iefc_*
 MJAPI void mj_island(const mjModel* m, mjData* d);
 
 #ifdef __cplusplus

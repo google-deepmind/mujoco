@@ -43,6 +43,8 @@
 #include <mujoco/mjspecmacro.h>
 #include <mujoco/mujoco.h>
 #include "cc/array_safety.h"
+#include "engine/engine_core_constraint.h"
+#include "engine/engine_util_misc.h"
 #include "user/user_api.h"
 #include "user/user_cache.h"
 #include "user/user_model.h"
@@ -57,6 +59,11 @@ using mujoco::user::FilePath;
 class PNGImage {
  public:
   static PNGImage Load(const mjCBase* obj, mjResource* resource, LodePNGColorType color_type);
+  static PNGImage LoadBuffer(const mjCBase*       obj,
+                             const char*          name,
+                             const unsigned char* buffer,
+                             std::size_t          nbuffer,
+                             LodePNGColorType     color_type);
 
   int  Width() const { return width_; }
   int  Height() const { return height_; }
@@ -67,8 +74,6 @@ class PNGImage {
   mjByteVec&& MoveData() && { return std::move(data_); }
 
  private:
-  std::size_t Size() const { return data_.size() + (3 * sizeof(int)); }
-
   LodePNGColorType color_type_;
 
   int       width_;
@@ -78,17 +83,30 @@ class PNGImage {
 };
 
 PNGImage PNGImage::Load(const mjCBase* obj, mjResource* resource, LodePNGColorType color_type) {
-  PNGImage image;
-  image.color_type_ = color_type;
-
   // open PNG resource
-  const unsigned char* buffer;
+  const void* buffer = nullptr;
 
-  int nbuffer = mju_readResource(resource, (const void**)&buffer);
+  int nbuffer = mju_readResource(resource, &buffer);
 
   if (nbuffer < 0) { throw mjCError(obj, "could not read PNG file '%s'", resource->name); }
 
-  if (!nbuffer) { throw mjCError(obj, "empty PNG file '%s'", resource->name); }
+  return LoadBuffer(obj,
+                    resource->name,
+                    static_cast<const unsigned char*>(buffer),
+                    static_cast<std::size_t>(nbuffer),
+                    color_type);
+}
+
+PNGImage PNGImage::LoadBuffer(const mjCBase*       obj,
+                              const char*          name,
+                              const unsigned char* buffer,
+                              std::size_t          nbuffer,
+                              LodePNGColorType     color_type) {
+  PNGImage image;
+  image.color_type_ = color_type;
+
+  if (!nbuffer) { throw mjCError(obj, "empty PNG file '%s'", name); }
+  if (!buffer) { throw mjCError(obj, "could not read PNG file '%s'", name); }
 
   // decode PNG from buffer
   unsigned int w, h;
@@ -106,7 +124,16 @@ PNGImage PNGImage::Load(const mjCBase* obj, mjResource* resource, LodePNGColorTy
   // check for errors
   if (err) {
     std::stringstream ss;
-    ss << "error decoding PNG file '" << resource->name << "': " << lodepng_error_text(err);
+    ss << "error decoding PNG file '" << name << "': " << lodepng_error_text(err);
+    throw mjCError(obj, "%s", ss.str().c_str());
+  }
+
+  if (w == 0 ||
+      h == 0 ||
+      w > static_cast<unsigned int>(std::numeric_limits<int>::max()) ||
+      h > static_cast<unsigned int>(std::numeric_limits<int>::max())) {
+    std::stringstream ss;
+    ss << "error decoding PNG file '" << name << "': " << "dimensions are invalid";
     throw mjCError(obj, "%s", ss.str().c_str());
   }
 
@@ -117,15 +144,9 @@ PNGImage PNGImage::Load(const mjCBase* obj, mjResource* resource, LodePNGColorTy
                        reinterpret_cast<std::byte*>(&data.get()[buffersize]));
   }
 
-  image.width_   = w;
-  image.height_  = h;
+  image.width_   = static_cast<int>(w);
+  image.height_  = static_cast<int>(h);
   image.is_srgb_ = (state.info_png.srgb_defined == 1);
-
-  if (image.width_ <= 0 || image.height_ < 0) {
-    std::stringstream ss;
-    ss << "error decoding PNG file '" << resource->name << "': " << "dimensions are invalid";
-    throw mjCError(obj, "%s", ss.str().c_str());
-  }
 
   return image;
 }
@@ -162,10 +183,10 @@ void FrameToBody(const mjCFrame* frame, double pos[3], double quat[4]) {
 }
 
 // orientation which a spec gives, its alternative resolved; errors are reported by compilation
-static void SpecQuat(double                res[4],
-                     const double          quat[4],
-                     const mjsOrientation& alt,
-                     const mjsCompiler*    compiler) {
+void SpecQuat(double                res[4],
+              const double          quat[4],
+              const mjsOrientation& alt,
+              const mjsCompiler*    compiler) {
   mjuu_copyvec(res, quat, 4);
   if (alt.type != mjORIENTATION_QUAT) {
     ResolveOrientation(res, compiler->degree, compiler->eulerseq, alt);
@@ -175,12 +196,12 @@ static void SpecQuat(double                res[4],
 
 // orientation of a geom or site which its spec gives, and the type whose size rules apply: fromto
 // gives the axis, and a box or ellipsoid given by fromto is round across it
-static int SpecShape(double                quat[4],
-                     int                   type,
-                     const double          fromto[6],
-                     const double          specquat[4],
-                     const mjsOrientation& alt,
-                     const mjsCompiler*    compiler) {
+int SpecShape(double                quat[4],
+              int                   type,
+              const double          fromto[6],
+              const double          specquat[4],
+              const mjsOrientation& alt,
+              const mjsCompiler*    compiler) {
   if (!mjuu_defined(fromto[0])) {
     SpecQuat(quat, specquat, alt, compiler);
     return type;
@@ -192,6 +213,92 @@ static int SpecShape(double                quat[4],
     mjuu_z2quat(quat, vec);
   }
   return type == mjGEOM_BOX || type == mjGEOM_ELLIPSOID ? mjGEOM_CYLINDER : type;
+}
+
+// map of the gauge in the frame of a geom or site, which its mesh or hfield instance takes
+std::array<double, 9> ComputeShapeMap(mjCGauge              g,
+                                      int                   type,
+                                      const double          fromto[6],
+                                      const double          specquat[4],
+                                      const mjsOrientation& alt,
+                                      const mjsCompiler*    compiler) {
+  if (!g.uniform) {
+    double quat[4];
+    SpecShape(quat, type, fromto, specquat, alt, compiler);
+    g = g.Rotated(quat);
+  }
+  std::array<double, 9> map;
+  std::copy(g.map, g.map + 9, map.begin());
+  return map;
+}
+
+// max absolute half-extents of a mesh bounding box around the mesh origin
+void MeshHalfExtents(double out[3], const mjCMesh* mesh) {
+  const double* aamm = mesh->aamm();
+  out[0]             = std::max(std::abs(aamm[0]), std::abs(aamm[3]));
+  out[1]             = std::max(std::abs(aamm[1]), std::abs(aamm[4]));
+  out[2]             = std::max(std::abs(aamm[2]), std::abs(aamm[5]));
+}
+
+// compute pos, quat, and size from a fromto specification for a geom or site
+void ResolveFromTo(const mjCBase* obj,
+                   const char*    entity,
+                   mjtGeom        type,
+                   const double   fromto[6],
+                   double         pos[3],
+                   double         quat[4],
+                   double         size[3]) {
+  // check type
+  if (type != mjGEOM_CAPSULE &&
+      type != mjGEOM_CYLINDER &&
+      type != mjGEOM_ELLIPSOID &&
+      type != mjGEOM_BOX) {
+    throw mjCError(obj, "fromto requires capsule, cylinder, box or ellipsoid in %s", entity);
+  }
+
+  // make sure pos is not defined; cannot use mjuu_defined because default is (0,0,0)
+  if (pos[0] || pos[1] || pos[2]) {
+    throw mjCError(obj, "both pos and fromto defined in %s", entity);
+  }
+
+  // size[1] = length (for capsule and cylinder)
+  double vec[3] = {fromto[0] - fromto[3], fromto[1] - fromto[4], fromto[2] - fromto[5]};
+  size[1]       = mjuu_normvec(vec, 3) / 2;
+  if (size[1] < mjEPS) { throw mjCError(obj, "fromto points too close in %s", entity); }
+
+  // adjust size for ellipsoid and box
+  if (type == mjGEOM_ELLIPSOID || type == mjGEOM_BOX) {
+    size[2] = size[1];
+    size[1] = size[0];
+  }
+
+  // compute position
+  pos[0] = (fromto[0] + fromto[3]) / 2;
+  pos[1] = (fromto[1] + fromto[4]) / 2;
+  pos[2] = (fromto[2] + fromto[5]) / 2;
+
+  // compute orientation
+  mjuu_z2quat(quat, vec);
+}
+
+// keep fromto unchanged when only the radius of a capsule or cylinder changed
+bool PreserveFromToRadius(const mjCGauge& g,
+                          mjtGeom         type,
+                          const double    fromto[6],
+                          double          compiled_half_length,
+                          double          spec_radius,
+                          double          spec_size[3]) {
+  if (type != mjGEOM_CAPSULE && type != mjGEOM_CYLINDER) { return false; }
+  double ends[6];
+  mjuu_copyvec(ends, fromto, 6);
+  g.Point(ends);
+  g.Point(ends + 3);
+  double vec[3] = {ends[0] - ends[3], ends[1] - ends[4], ends[2] - ends[5]};
+  if (compiled_half_length == mjuu_normvec(vec, 3) / 2) {
+    spec_size[0] = spec_radius;
+    return true;
+  }
+  return false;
 }
 
 // rotate an inertia matrix, given as (xx, yy, zz, xy, xz, yz)
@@ -213,11 +320,126 @@ void RotateInertia(double res[6], const double inert[6], const double quat[4]) {
   res[5] = rotated[5];
 }
 
+// resolve an element's plugin instance and check that it advertises capability
+const mjpPlugin* ResolveElementPlugin(mjCBase*           elem,
+                                      mjsPlugin&         plugin,
+                                      const std::string& plugin_name,
+                                      const std::string& plugin_instance_name,
+                                      int                capability,
+                                      const char*        missing_msg,
+                                      const char*        unsupported_msg,
+                                      bool               include_name_id = false) {
+  if (plugin_name.empty() && plugin_instance_name.empty()) {
+    if (include_name_id) { throw mjCError(elem, missing_msg, elem->name.c_str(), elem->id); }
+    throw mjCError(elem, missing_msg);
+  }
+
+  // resolve plugin instance, or create one if using the "plugin" attribute shortcut
+  mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
+  elem->model->ResolvePlugin(elem, plugin_name, plugin_instance_name, &plugin_instance);
+  plugin.element           = plugin_instance;
+  const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
+  if (!(pplugin->capabilityflags & capability)) {
+    throw mjCError(elem, unsupported_msg, pplugin->name);
+  }
+  return pplugin;
+}
+
+// resolve a namespaced object pair, order by body id, and return the packed body signature
+template <typename T, typename BodyIdFn>
+unsigned int ResolvePairReferences(mjCBase*        owner,
+                                   const mjCModel* m,
+                                   mjtObj          objtype,
+                                   const char*     not_found_msg,
+                                   std::string&    name1,
+                                   std::string&    name2,
+                                   std::string&    spec_name1,
+                                   std::string&    spec_name2,
+                                   T*&             obj1,
+                                   T*&             obj2,
+                                   BodyIdFn        body_id) {
+  name1 = owner->prefix + name1 + owner->suffix;
+  name2 = owner->prefix + name2 + owner->suffix;
+  obj1  = static_cast<T*>(m->FindObject(objtype, name1));
+  obj2  = static_cast<T*>(m->FindObject(objtype, name2));
+
+  if (!obj1 && obj2) {
+    name1 = spec_name1;
+    obj1  = static_cast<T*>(m->FindObject(objtype, name1));
+  }
+  if (obj1 && !obj2) {
+    name2 = spec_name2;
+    obj2  = static_cast<T*>(m->FindObject(objtype, name2));
+  }
+
+  if (!obj1) { throw mjCError(owner, not_found_msg, name1.c_str(), owner->id); }
+  if (!obj2) { throw mjCError(owner, not_found_msg, name2.c_str(), owner->id); }
+
+  // the names which a namespace gives are those of the spec from now on; without one they are
+  // left as written: those of a compiled pair/exclude are in the order of the bodies
+  if (!owner->prefix.empty() || !owner->suffix.empty()) {
+    spec_name1 = name1;
+    spec_name2 = name2;
+  }
+  owner->prefix.clear();
+  owner->suffix.clear();
+
+  // swap if body1 > body2
+  if (body_id(obj1) > body_id(obj2)) {
+    std::swap(name1, name2);
+    std::swap(obj1, obj2);
+  }
+
+  return (static_cast<unsigned int>(body_id(obj1)) << 16) + body_id(obj2);
+}
+
+// true if objtype has a spatial frame
+bool IsSpatialFrameObj(mjtObj objtype) {
+  return objtype == mjOBJ_BODY ||
+         objtype == mjOBJ_XBODY ||
+         objtype == mjOBJ_GEOM ||
+         objtype == mjOBJ_SITE ||
+         objtype == mjOBJ_CAMERA;
+}
+
+// validate a sensor dataspec bitmask in intprm[0]
+void CheckSensorDataspec(const mjCBase* sensor,
+                         int            dataspec,
+                         int            nbits,
+                         const char*    empty_msg,
+                         const char*    overflow_msg) {
+  if (dataspec <= 0) {
+    throw mjCError(sensor, "data spec (intprm[0]) must be positive, got %d", nullptr, dataspec);
+  }
+  int mask = (1 << nbits) - 1;
+  if (!(dataspec & mask)) { throw mjCError(sensor, empty_msg, nullptr, dataspec); }
+  if (dataspec & ~mask) { throw mjCError(sensor, overflow_msg, nullptr, dataspec); }
+}
+
+// scale polynomial springs, dampers, armature, frictionloss, and actuator force range by gauge
+void ScaleDofForces(const mjCGauge& g,
+                    int             q,
+                    double          stiffness[mjNPOLY + 1],
+                    double          damping[mjNPOLY + 1],
+                    double&         armature,
+                    double&         frictionloss,
+                    double          actfrcrange[2]) {
+  const int a = 2 - q;
+  for (int n = 0; n <= mjNPOLY; n++) {
+    stiffness[n] *= g.Force(a - (n + 1) * q, 1);
+    damping[n]   *= g.Force(a - (n + 1) * q, 1);
+  }
+  armature       *= g.Force(a - q, 1);
+  frictionloss   *= g.Force(a, 1);
+  actfrcrange[0] *= g.Force(a, 1);
+  actfrcrange[1] *= g.Force(a, 1);
+}
+
 }  // namespace
 
 
-// utiility function for checking size parameters
-static void checksize(double* size, mjtGeom type, mjCBase* object, const char* name, int id) {
+// utility function for checking size parameters
+static void checksize(double* size, mjtGeom type, mjCBase* object) {
   // plane: handle infinite
   if (type == mjGEOM_PLANE) {
     if (size[2] <= 0) { throw mjCError(object, "plane size(3) must be positive"); }
@@ -238,7 +460,7 @@ static void checklimited(const mjCBase* obj,
                          const char*    attr,
                          int            limited,
                          bool           hasrange) {
-  if (!autolimits && limited == 2 && hasrange) {
+  if (!autolimits && limited == mjLIMITED_AUTO && hasrange) {
     std::stringstream ss;
     ss << entity << " has `" << attr << "range` but not `" << attr << "limited`. "
        << "set the autolimits=\"true\" compiler option, specify `" << attr << "limited` "
@@ -266,6 +488,18 @@ static void forgetvalues(std::map<std::string, T>&       values,
     if (value != values.end()) { named.insert(values.extract(value)); }
   }
   if (keep) { values = std::move(named); }
+}
+
+// history cursor is stored in mjtNum, so cap length at the largest exact float32 integer
+static constexpr int kMaxHistorySamples = 1 << 24;
+
+// return saved state array for state_name, inserting a mjNAN-prefixed entry if absent
+template <std::size_t N>
+static mjtNum* GetOrInitState(std::map<std::string, std::array<mjtNum, N>>& states,
+                              const std::string&                            state_name) {
+  std::array<mjtNum, N> init{};
+  init[0] = mjNAN;
+  return states.try_emplace(state_name, init).first->second.data();
 }
 
 //------------------------- class mjCError implementation ------------------------------------------
@@ -420,7 +654,7 @@ const char* ResolveOrientation(double*               quat,
 
 
 // assign position and orientation
-void mjCBoundingVolumeHierarchy::Set(double ipos_element[3], double iquat_element[4]) {
+void mjCBoundingVolumeHierarchy::Set(const double ipos_element[3], const double iquat_element[4]) {
   mjuu_copyvec(ipos_, ipos_element, 3);
   mjuu_copyvec(iquat_, iquat_element, 4);
 }
@@ -570,7 +804,7 @@ int mjCBoundingVolumeHierarchy::MakeBVH(std::vector<BVElement>::iterator element
     child_[2 * index + 0] = -1;
     child_[2 * index + 1] = -1;
     nodeid_[index]        = *elements_begin->e->Id();
-    nodeidptr_[index]     = (int*)elements_begin->e->Id();
+    nodeidptr_[index]     = elements_begin->e->Id();
     return index;
   }
 
@@ -591,19 +825,9 @@ int mjCBoundingVolumeHierarchy::MakeBVH(std::vector<BVElement>::iterator element
   int m = nelements / 2;
   std::nth_element(elements_begin, elements_begin + m, elements_end, compare);
 
-  // recursive calls
-  if (m > 0) {
-    child_[2 * index + 0] = MakeBVH(elements_begin, elements_begin + m, lev + 1, model, owner);
-  }
-
-  if (m != nelements) {
-    child_[2 * index + 1] = MakeBVH(elements_begin + m, elements_end, lev + 1, model, owner);
-  }
-
-  // SHOULD NOT OCCUR
-  if (child_[2 * index + 0] == -1 && child_[2 * index + 1] == -1) {
-    mju_error("this should have been a leaf, body=%s nelements=%d", name_.c_str(), nelements);
-  }
+  // recursive calls (nelements >= 2, so both halves are non-empty)
+  child_[2 * index + 0] = MakeBVH(elements_begin, elements_begin + m, lev + 1, model, owner);
+  child_[2 * index + 1] = MakeBVH(elements_begin + m, elements_end, lev + 1, model, owner);
 
   if (lev > mjMAXTREEDEPTH) { model->AddWarning("max tree depth exceeded", owner); }
 
@@ -981,7 +1205,7 @@ MeshPseudonormals::MeshPseudonormals(const double* vert, int nvert, const int* f
       // every side has an edge, but a degenerate face does not contribute normals
       auto [lo, hi]       = std::minmax(v[k], v[(k + 1) % 3]);
       std::uint64_t key   = (static_cast<std::uint64_t>(lo) << 32) | static_cast<std::uint32_t>(hi);
-      auto [it, inserted] = edge_index.emplace(key, edge_index.size());
+      auto [it, inserted] = edge_index.emplace(key, static_cast<int>(edge_index.size()));
       if (inserted) { edge.resize(edge.size() + 3, 0); }
       side[3 * f + k] = it->second;
       if (length == 0) { continue; }
@@ -1219,7 +1443,7 @@ void mjCOctree::Subdivide(const OctreeTask&               task,
 
 
 // recursively finds the adjacent ancestor neighbor region
-int mjCOctree::FindCoarseNeighbor(int node_idx, int dir) {
+int mjCOctree::FindCoarseNeighbor(int node_idx, int dir) const {
   if (node_idx == -1) { return -1; }
 
   int parent_idx = node_[node_idx].parent_index;
@@ -1244,7 +1468,7 @@ int mjCOctree::FindCoarseNeighbor(int node_idx, int dir) {
 }
 
 
-int mjCOctree::FindNeighbor(int node_idx, int dir) {
+int mjCOctree::FindNeighbor(int node_idx, int dir) const {
   if (node_idx == -1) { return -1; }
 
   // call the helper to find the adjacent to the coarse neighbor.
@@ -1371,8 +1595,8 @@ void mjCOctree::MarkHangingNodes() {
         bool is_min[3], is_max[3];
         int  on_boundary_planes = 0;
         for (int d = 0; d < 3; ++d) {
-          is_min[d] = std::abs(hv_pos[d] - neighbor_aamm[d]) < 1e-9;
-          is_max[d] = std::abs(hv_pos[d] - neighbor_aamm[d + 3]) < 1e-9;
+          is_min[d] = std::abs(hv_pos[d] - neighbor_aamm[d]) < Point::kEpsilon;
+          is_max[d] = std::abs(hv_pos[d] - neighbor_aamm[d + 3]) < Point::kEpsilon;
           if (is_min[d] || is_max[d]) { on_boundary_planes++; }
         }
 
@@ -1458,7 +1682,7 @@ void mjCOctree::MakeOctree(const std::vector<Triangle*>&   elements,
     Subdivide(task, vert_map, &queue, colliding);
   }
 
-  // store the neighbors of each node
+  // refine nodes so adjacent leaves differ by at most one level
   BalanceOctree(vert_map);
 }
 
@@ -1466,11 +1690,9 @@ void mjCOctree::MakeOctree(const std::vector<Triangle*>&   elements,
 
 // constructor
 mjCDef::mjCDef() {
-  name.clear();
-  id     = 0;
-  parent = nullptr;
-  model  = 0;
-  child.clear();
+  id       = 0;
+  parent   = nullptr;
+  model    = 0;
   elemtype = mjOBJ_DEFAULT;
   mjs_defaultJoint(&joint_.spec);
   mjs_defaultGeom(&geom_.spec);
@@ -1618,8 +1840,6 @@ void mjCDef::CopyFromSpec() {
 
 // constructor
 mjCBase::mjCBase() {
-  name.clear();
-  classname.clear();
   id       = -1;
   info     = "";
   model    = 0;
@@ -1676,7 +1896,7 @@ std::string mjCBase::ResolvePath(const std::string& dir, const std::string& file
 
 
 // Get and sanitize content type from raw_text if not empty, otherwise parse
-// content type from resource_name; throw error on failure
+// content type from resource_name; return empty string on failure
 std::string mjCBase::GetAssetContentType(std::string_view resource_name,
                                          std::string_view raw_text) {
   if (!raw_text.empty()) {
@@ -1713,18 +1933,6 @@ void mjCBase::SetFrame(mjCFrame* _frame) {
 static constexpr double kAlignTol = 0.0349;
 
 
-// product of 3x3 matrices
-static void MulMat3(double res[9], const double a[9], const double b[9]) {
-  double tmp[9];
-  for (int i = 0; i < 3; i++) {
-    for (int j = 0; j < 3; j++) {
-      tmp[3 * i + j] = a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j];
-    }
-  }
-  mjuu_copyvec(res, tmp, 9);
-}
-
-
 // rotation matrix of a quaternion, which need not be normalized
 static void QuatMat(double mat[9], const double quat[4]) {
   double q[4] = {quat[0], quat[1], quat[2], quat[3]};
@@ -1735,9 +1943,9 @@ static void QuatMat(double mat[9], const double quat[4]) {
 
 // R^T M R
 static void Conjugate(double res[9], const double M[9], const double R[9]) {
-  double RT[9] = {R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]}, tmp[9];
-  MulMat3(tmp, RT, M);
-  MulMat3(res, tmp, R);
+  double RT[9];
+  mjuu_transposemat(RT, R);
+  mjuu_mulRMRT(res, RT, M);
 }
 
 
@@ -1899,16 +2107,12 @@ void mjCGauge::Inertia(double&      mass_,
   if (!full && !inertia_[0] && !inertia_[1] && !inertia_[2]) { return; }
 
   // the second moments of the mass, Sigma = tr(I)/2 - I, are mapped as A Sigma A^T
-  double R[9], A[9], AT[9], sigma[9], tmp[9];
+  double R[9], A[9], sigma[9];
   QuatMat(R, iquat);
   Conjugate(A, map, R);
   double half = (I[0] + I[4] + I[8]) / 2;
   for (int i = 0; i < 9; i++) { sigma[i] = (i % 4 ? 0 : half) - I[i]; }
-  for (int i = 0; i < 3; i++) {
-    for (int j = 0; j < 3; j++) { AT[3 * i + j] = A[3 * j + i]; }
-  }
-  MulMat3(tmp, A, sigma);
-  MulMat3(sigma, tmp, AT);
+  mjuu_mulRMRT(sigma, A, sigma);
   double trace = (sigma[0] + sigma[4] + sigma[8]) * Shape(0, 1);
   for (int i = 0; i < 9; i++) { I[i] = (i % 4 ? 0 : trace) - sigma[i] * Shape(0, 1); }
   fullinertia[0] = I[0];
@@ -1973,7 +2177,7 @@ mjCGauge mjCGauge::operator*(const mjCGauge& other) const {
   if (res.uniform) {
     for (int i = 0; i < 3; i++) { res.map[4 * i] = res.shape; }
   } else {
-    MulMat3(res.map, map, other.map);
+    mjuu_mulmat(res.map, map, other.map);
   }
   return res;
 }
@@ -2027,7 +2231,7 @@ void mjCBase::SetUserValue(std::string_view key, const void* data, void (*cleanu
   user_payload_[std::string(key)] = UserValue(data, cleanup);
 }
 
-const void* mjCBase::GetUserValue(std::string_view key) {
+const void* mjCBase::GetUserValue(std::string_view key) const {
   auto found = user_payload_.find(std::string(key));
   return found != user_payload_.end() ? found->second.value : nullptr;
 }
@@ -2046,7 +2250,6 @@ mjCBody::mjCBody(mjCModel* _model) {
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
 
-  refcount = 1;
   mjs_defaultBody(&spec);
   elemtype    = mjOBJ_BODY;
   parent      = nullptr;
@@ -2060,16 +2263,6 @@ mjCBody::mjCBody(mjCModel* _model) {
   last_attached = nullptr;
   mocapid       = -1;
   bodyadr_      = -1;
-
-  // clear object lists
-  bodies.clear();
-  geoms.clear();
-  frames.clear();
-  joints.clear();
-  sites.clear();
-  cameras.clear();
-  lights.clear();
-  spec_userdata_.clear();
 
   // in case this body is not compiled
   CopyFromSpec();
@@ -2183,12 +2376,11 @@ mjCBody& mjCBody::operator+=(const mjCFrame& other) {
   }
 
   // copy input frame
-  mjSpec*   origin = model->FindSpec(other.compiler);
   mjCFrame* newframe(model->deepcopy_ ? new mjCFrame(other) : (mjCFrame*)&other);
   frames.push_back(newframe);
   frames.back()->body     = this;
   frames.back()->model    = model;
-  frames.back()->compiler = origin ? &origin->compiler : &model->spec.compiler;
+  frames.back()->compiler = FindCompiler(other.compiler);
   frames.back()->frame    = nullptr;  // posed in this body, enclosing frames stay behind
   frames.back()->NameSpace(other_model);
   if (!model->deepcopy_) { frames.back()->AddRef(); }
@@ -2262,7 +2454,6 @@ void mjCBody::CopyList(std::vector<T*>&          dst,
     if (pframe && !pframe->IsAncestor(src[i]->frame)) {
       continue;  // skip if the element is not inside pframe
     }
-    mjSpec*   origin       = model->FindSpec(src[i]->compiler);
     mjCModel* source_model = src[i]->model;
     T*        new_obj      = model->deepcopy_ ? new T(*src[i]) : src[i];
 
@@ -2271,7 +2462,7 @@ void mjCBody::CopyList(std::vector<T*>&          dst,
     dst.push_back(new_obj);
     dst.back()->body     = this;
     dst.back()->model    = model;
-    dst.back()->compiler = origin ? &origin->compiler : &model->spec.compiler;
+    dst.back()->compiler = FindCompiler(src[i]->compiler);
     dst.back()->id       = -1;
     dst.back()->CopyPlugin();
     dst.back()->classname = src[i]->classname;
@@ -2317,41 +2508,19 @@ mjCBody& mjCBody::operator-=(const mjCBody& subtree) {
 
 // set model of this body and its subtree
 void mjCBody::SetModel(mjCModel* _model) {
-  model          = _model;
-  mjSpec* origin = _model->FindSpec(compiler);
-  compiler       = origin ? &origin->compiler : &model->spec.compiler;
+  auto set_model = [_model](auto* elem) {
+    elem->model    = _model;
+    elem->compiler = elem->FindCompiler(elem->compiler);
+  };
+  set_model(this);
 
   for (auto& body : bodies) { body->SetModel(_model); }
-  for (auto& frame : frames) {
-    origin          = _model->FindSpec(frame->compiler);
-    frame->model    = _model;
-    frame->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& geom : geoms) {
-    origin         = _model->FindSpec(geom->compiler);
-    geom->model    = _model;
-    geom->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& joint : joints) {
-    origin          = _model->FindSpec(joint->compiler);
-    joint->model    = _model;
-    joint->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& site : sites) {
-    origin         = _model->FindSpec(site->compiler);
-    site->model    = _model;
-    site->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& camera : cameras) {
-    origin           = _model->FindSpec(camera->compiler);
-    camera->model    = _model;
-    camera->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& light : lights) {
-    origin          = _model->FindSpec(light->compiler);
-    light->model    = _model;
-    light->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
+  for (auto& frame : frames) { set_model(frame); }
+  for (auto& geom : geoms) { set_model(geom); }
+  for (auto& joint : joints) { set_model(joint); }
+  for (auto& site : sites) { set_model(site); }
+  for (auto& camera : cameras) { set_model(camera); }
+  for (auto& light : lights) { set_model(light); }
 }
 
 
@@ -2384,11 +2553,7 @@ void mjCBody::PointToLocal() {
 void mjCBody::CopyFromSpec() {
   *static_cast<mjsBody*>(this) = spec;
 
-  userdata_          = spec_userdata_;
-  plugin.active      = spec.plugin.active;
-  plugin.element     = spec.plugin.element;
-  plugin.plugin_name = spec.plugin.plugin_name;
-  plugin.name        = spec.plugin.name;
+  userdata_ = spec_userdata_;
 }
 
 
@@ -2553,98 +2718,45 @@ static mjCDef* FindClassDef(const mjCModel* model, const std::string& classname)
 }
 
 
-// create new joint and add it to body
-mjCJoint* mjCBody::AddJoint(mjCDef* _def) {
-  // create joint
-  mjCJoint* obj = new mjCJoint(model, _def ? _def : FindClassDef(model, classname));
-
-  // set body pointer, add
+// create child element, append to body and model tree lists, and invalidate signature
+template <typename T>
+T* mjCBody::AddTreeObject(std::vector<T*>& body_list, std::vector<T*>& model_list, mjCDef* def) {
+  T* obj    = new T(model, def ? def : FindClassDef(model, classname));
   obj->body = this;
-
-  joints.push_back(obj);
-
-  // recompute lists
-  AppendTreeObject(model->joints_, joints, obj);
-
-  // invalidate signature
+  body_list.push_back(obj);
+  AppendTreeObject(model_list, body_list, obj);
   model->InvalidateSignature();
   return obj;
+}
+
+
+// create new joint and add it to body
+mjCJoint* mjCBody::AddJoint(mjCDef* _def) {
+  return AddTreeObject(joints, model->joints_, _def);
 }
 
 
 // create new geom and add it to body
 mjCGeom* mjCBody::AddGeom(mjCDef* _def) {
-  // create geom
-  mjCGeom* obj = new mjCGeom(model, _def ? _def : FindClassDef(model, classname));
-
-  //  set body pointer, add
-  obj->body = this;
-
-  geoms.push_back(obj);
-
-  // recompute lists
-  AppendTreeObject(model->geoms_, geoms, obj);
-
-  // invalidate signature
-  model->InvalidateSignature();
-  return obj;
+  return AddTreeObject(geoms, model->geoms_, _def);
 }
 
 
 // create new site and add it to body
 mjCSite* mjCBody::AddSite(mjCDef* _def) {
-  // create site
-  mjCSite* obj = new mjCSite(model, _def ? _def : FindClassDef(model, classname));
-
-  // set body pointer, add
-  obj->body = this;
-
-  sites.push_back(obj);
-
-  // recompute lists
-  AppendTreeObject(model->sites_, sites, obj);
-
-  // invalidate signature
-  model->InvalidateSignature();
-  return obj;
+  return AddTreeObject(sites, model->sites_, _def);
 }
 
 
 // create new camera and add it to body
 mjCCamera* mjCBody::AddCamera(mjCDef* _def) {
-  // create camera
-  mjCCamera* obj = new mjCCamera(model, _def ? _def : FindClassDef(model, classname));
-
-  // set body pointer, add
-  obj->body = this;
-
-  cameras.push_back(obj);
-
-  // recompute lists
-  AppendTreeObject(model->cameras_, cameras, obj);
-
-  // invalidate signature
-  model->InvalidateSignature();
-  return obj;
+  return AddTreeObject(cameras, model->cameras_, _def);
 }
 
 
 // create new light and add it to body
 mjCLight* mjCBody::AddLight(mjCDef* _def) {
-  // create light
-  mjCLight* obj = new mjCLight(model, _def ? _def : FindClassDef(model, classname));
-
-  // set body pointer, add
-  obj->body = this;
-
-  lights.push_back(obj);
-
-  // recompute lists
-  AppendTreeObject(model->lights_, lights, obj);
-
-  // invalidate signature
-  model->InvalidateSignature();
-  return obj;
+  return AddTreeObject(lights, model->lights_, _def);
 }
 
 
@@ -2710,7 +2822,7 @@ mjCFrame* mjCBody::ToFrame(bool mergeinertial) {
 
 
 // get number of objects of specified type
-int mjCBody::NumObjects(mjtObj type) {
+int mjCBody::NumObjects(mjtObj type) const {
   switch (type) {
     case mjOBJ_BODY:
     case mjOBJ_XBODY:
@@ -2731,7 +2843,7 @@ int mjCBody::NumObjects(mjtObj type) {
 }
 
 
-// get poiner to specified object
+// get pointer to specified object
 mjCBase* mjCBody::GetObject(mjtObj type, int i) {
   if (i >= 0 && i < NumObjects(type)) {
     switch (type) {
@@ -2850,7 +2962,7 @@ static mjsElement* GetNext(const mjCBody*    body,
                            const mjsElement* child,
                            bool*             found,
                            bool              recursive) {
-  std::vector<T*> list = body->GetList<T>();
+  const std::vector<T*>& list = body->GetList<T>();
 
   for (unsigned int i = 0; i < list.size(); i++) {
     if (*found) { return list[i]->spec.element; }
@@ -2930,7 +3042,6 @@ mjsElement* mjCBody::NextChild(const mjsElement* child, mjtObj type, bool recurs
       throw mjCError(this,
                      "Body.NextChild supports the types: body, frame, geom, "
                      "site, light, camera");
-      break;
   }
 
   return candidate;
@@ -3327,14 +3438,12 @@ void mjCBody::ForgetKeyframes(const std::vector<std::string>& names, bool keep) 
 
 
 mjtNum* mjCBody::mpos(const std::string& state_name) {
-  if (mpos_.find(state_name) == mpos_.end()) { mpos_[state_name] = {mjNAN, 0, 0}; }
-  return mpos_.at(state_name).data();
+  return GetOrInitState(mpos_, state_name);
 }
 
 
 mjtNum* mjCBody::mquat(const std::string& state_name) {
-  if (mquat_.find(state_name) == mquat_.end()) { mquat_[state_name] = {mjNAN, 0, 0, 0}; }
-  return mquat_.at(state_name).data();
+  return GetOrInitState(mquat_, state_name);
 }
 
 
@@ -3407,21 +3516,8 @@ void mjCBody::Compile(void) {
   // process orientation alternatives for inertia
   if (mjuu_defined(fullinertia[0])) {
     // rotate tensor from inertial frame to body frame
-    double mat[9], full[9], full_body[9], fullinertia_body[6];
-    mjuu_quat2mat(mat, iquat);
-    full[0] = this->fullinertia[0];
-    full[4] = this->fullinertia[1];
-    full[8] = this->fullinertia[2];
-    full[1] = full[3] = this->fullinertia[3];
-    full[2] = full[6] = this->fullinertia[4];
-    full[5] = full[7] = this->fullinertia[5];
-    mjuu_mulRMRT(full_body, mat, full);
-    fullinertia_body[0] = full_body[0];
-    fullinertia_body[1] = full_body[4];
-    fullinertia_body[2] = full_body[8];
-    fullinertia_body[3] = full_body[1];
-    fullinertia_body[4] = full_body[2];
-    fullinertia_body[5] = full_body[5];
+    double fullinertia_body[6];
+    RotateInertia(fullinertia_body, this->fullinertia, iquat);
 
     // decompose rotated tensor into principal axes
     const char* err = mjuu_fullInertia(iquat, inertia, fullinertia_body);
@@ -3510,12 +3606,12 @@ void mjCBody::Compile(void) {
   if (frame) { mjuu_frameaccumChild(frame->pos, frame->quat, pos, quat); }
 
   // check conditions for free-joint alignment
-  bool align_free = (joints.size() == 1 &&                  // only one joint AND
-                     joints[0]->spec.type == mjJNT_FREE &&  // it is a free joint AND
-                     bodies.empty() &&                      // no child bodies AND
-                     (joints[0]->spec.align == 1 ||         // either joint.align="true"
-                      (joints[0]->spec.align == 2 &&        // or (joint.align="auto"
-                       compiler->alignfree)));              //     and compiler->align="true")
+  bool align_free = (joints.size() == 1 &&                           // only one joint AND
+                     joints[0]->spec.type == mjJNT_FREE &&           // it is a free joint AND
+                     bodies.empty() &&                               // no child bodies AND
+                     (joints[0]->spec.align == mjALIGNFREE_TRUE ||   // either joint.align="true"
+                      (joints[0]->spec.align == mjALIGNFREE_AUTO &&  // or (joint.align="auto"
+                       compiler->alignfree)));  //     and compiler->align="true")
   aligned_        = align_free;
 
   // free-joint alignment, phase 1 (this body + child geoms)
@@ -3579,20 +3675,14 @@ void mjCBody::Compile(void) {
 
   // plugin
   if (plugin.active) {
-    if (plugin_name.empty() && plugin_instance_name.empty()) {
-      throw mjCError(this,
-                     "neither 'plugin' nor 'instance' is specified for body '%s', (id = %d)",
-                     name.c_str(),
-                     id);
-    }
-
-    mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
-    model->ResolvePlugin(this, plugin_name, plugin_instance_name, &plugin_instance);
-    plugin.element           = plugin_instance;
-    const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
-    if (!(pplugin->capabilityflags & mjPLUGIN_PASSIVE)) {
-      throw mjCError(this, "plugin '%s' does not support passive forces", pplugin->name);
-    }
+    ResolveElementPlugin(this,
+                         plugin,
+                         plugin_name,
+                         plugin_instance_name,
+                         mjPLUGIN_PASSIVE,
+                         "neither 'plugin' nor 'instance' is specified for body '%s', (id = %d)",
+                         "plugin '%s' does not support passive forces",
+                         /*include_name_id=*/true);
   }
 
   // free joint alignment, phase 2 (transform sites, cameras and lights)
@@ -3719,7 +3809,7 @@ mjCFrame& mjCFrame::operator+=(const mjCBody& other) {
 }
 
 
-// return true if child is descendent of this frame
+// return true if child is a descendant of this frame
 bool mjCFrame::IsAncestor(const mjCFrame* child) const {
   if (!child) { return false; }
 
@@ -3756,9 +3846,9 @@ void mjCFrame::Compile() {
 
   CopyFromSpec();
   const char* err = ResolveOrientation(quat, compiler->degree, compiler->eulerseq, alt);
-  if (err) { throw mjCError(this, "orientation specification error '%s' in site %d", err, id); }
+  if (err) { throw mjCError(this, "orientation specification error '%s' in frame %d", err, id); }
 
-  // scale must be finite and positive, and uniform
+  // scale must be finite and positive, and uniform unless scaling is geometry
   for (int i = 0; i < 3; i++) {
     if (!std::isfinite(scale[i]) || scale[i] <= 0) {
       throw mjCError(this, "frame scale must be finite and positive");
@@ -3835,7 +3925,6 @@ mjCJoint::mjCJoint(mjCModel* _model, mjCDef* _def) {
   elemtype = mjOBJ_JOINT;
 
   // clear internal variables
-  spec_userdata_.clear();
   body = 0;
 
   // reset to default if given
@@ -3925,22 +4014,17 @@ int mjCJoint::nv(mjtJoint joint_type) {
 
 
 mjtNum* mjCJoint::qpos(const std::string& state_name) {
-  if (qpos_.find(state_name) == qpos_.end()) { qpos_[state_name] = {mjNAN, 0, 0, 0, 0, 0, 0}; }
-  return qpos_.at(state_name).data();
+  return GetOrInitState(qpos_, state_name);
 }
 
 
 mjtNum* mjCJoint::qvel(const std::string& state_name) {
-  if (qvel_.find(state_name) == qvel_.end()) { qvel_[state_name] = {mjNAN, 0, 0, 0, 0, 0}; }
-  return qvel_.at(state_name).data();
+  return GetOrInitState(qvel_, state_name);
 }
 
 
 mjtNum* mjCJoint::plastic(const std::string& state_name) {
-  if (plastic_.find(state_name) == plastic_.end()) {
-    plastic_[state_name] = {mjNAN, 0, 0, 0, 0, 0, 0};
-  }
-  return plastic_.at(state_name).data();
+  return GetOrInitState(plastic_, state_name);
 }
 
 
@@ -3990,15 +4074,7 @@ void mjCJoint::ApplyGauge(bool inverse) {
   solimp_friction[2] *= fq;
 
   // springs, dampers, armature and forces: force class
-  const int a = 2 - q;
-  for (int n = 0; n <= mjNPOLY; n++) {
-    stiffness[n] *= g.Force(a - (n + 1) * q, 1);
-    damping[n]   *= g.Force(a - (n + 1) * q, 1);
-  }
-  armature       *= g.Force(a - q, 1);
-  frictionloss   *= g.Force(a, 1);
-  actfrcrange[0] *= g.Force(a, 1);
-  actfrcrange[1] *= g.Force(a, 1);
+  ScaleDofForces(g, q, stiffness, damping, armature, frictionloss, actfrcrange);
 }
 
 
@@ -4023,6 +4099,12 @@ int mjCJoint::Compile(void) {
 
   // free joints cannot be limited
   if (type == mjJNT_FREE) {
+    if (limited == mjLIMITED_TRUE) {
+      mjCDef* def = FindClassDef(model, classname);
+      if (!def || def->Joint().spec.limited != mjLIMITED_TRUE) {
+        model->AddWarning("free joint cannot be limited, ignoring limited=\"true\"", this);
+      }
+    }
     limited = mjLIMITED_FALSE;
   }
 
@@ -4083,9 +4165,6 @@ int mjCJoint::Compile(void) {
   if (mjuu_normvec(axis, 3) < mjEPS) { throw mjCError(this, "axis too small in joint"); }
 
   // check data
-  if (type == mjJNT_FREE && limited == mjLIMITED_TRUE) {
-    throw mjCError(this, "limits should not be defined in free joint");
-  }
   if (type == mjJNT_FREE && springyield > 0) {
     throw mjCError(this, "springyield should not be defined in free joint");
   }
@@ -4111,13 +4190,7 @@ int mjCJoint::Compile(void) {
   }
 
   // return dofnum
-  if (type == mjJNT_FREE) {
-    return 6;
-  } else if (type == mjJNT_BALL) {
-    return 3;
-  } else {
-    return 1;
-  }
+  return nv(type);
 }
 
 
@@ -4146,11 +4219,6 @@ mjCGeom::mjCGeom(mjCModel* _model, mjCDef* _def) {
   hfield = nullptr;
   mjuu_setvec(inertia, 0, 0, 0);
   inferinertia = true;
-  spec_material_.clear();
-  spec_userdata_.clear();
-  spec_meshname_.clear();
-  spec_hfieldname_.clear();
-  spec_userdata_.clear();
 
   for (int i = 0; i < mjNFLUID; i++) { fluid[i] = 0; }
 
@@ -4206,14 +4274,10 @@ void mjCGeom::PointToLocal(void) {
 void mjCGeom::CopyFromSpec() {
   *static_cast<mjsGeom*>(this) = spec;
 
-  userdata_          = spec_userdata_;
-  hfieldname_        = spec_hfieldname_;
-  meshname_          = spec_meshname_;
-  material_          = spec_material_;
-  plugin.active      = spec.plugin.active;
-  plugin.element     = spec.plugin.element;
-  plugin.plugin_name = spec.plugin.plugin_name;
-  plugin.name        = spec.plugin.name;
+  userdata_   = spec_userdata_;
+  hfieldname_ = spec_hfieldname_;
+  meshname_   = spec_meshname_;
+  material_   = spec_material_;
 }
 
 
@@ -4243,7 +4307,7 @@ void mjCGeom::NameSpace(const mjCModel* m) {
 double mjCGeom::GetVolume() const {
   // get from mesh
   if (type == mjGEOM_MESH || type == mjGEOM_SDF) {
-    if (mesh->id < 0 || mesh->id > model->NumCompiledMeshes()) {
+    if (mesh->id < 0 || mesh->id >= model->NumCompiledMeshes()) {
       throw mjCError(this, "invalid mesh id in mesh geom");
     }
 
@@ -4321,7 +4385,7 @@ double mjCGeom::GetVolume() const {
 void mjCGeom::SetInertia(void) {
   // get from mesh
   if (type == mjGEOM_MESH || type == mjGEOM_SDF) {
-    if (mesh->id < 0 || mesh->id > model->NumCompiledMeshes()) {
+    if (mesh->id < 0 || mesh->id >= model->NumCompiledMeshes()) {
       throw mjCError(this, "invalid mesh id in mesh geom");
     }
 
@@ -4389,7 +4453,7 @@ void mjCGeom::SetInertia(void) {
           inertia[1] += sphere_inertia + sphere_mass * (hs_pos * hs_pos - hs_com * hs_com);
           inertia[2] += sphere_inertia;
           return;
-        } break;
+        }
       }
       break;
     }
@@ -4516,7 +4580,7 @@ void mjCGeom::SetInertia(void) {
           double Iy1   = mass1 * lz * lz / 12;
           double Iz1   = mass1 * ly * ly / 12;
 
-          // side 3
+          // side 2
           double mass2 = mass_ * A2 / Atotal;
           double Ix2   = mass2 * lz * lz / 12;
           double Iy2   = mass2 * (lx * lx + lz * lz) / 12;
@@ -4527,7 +4591,7 @@ void mjCGeom::SetInertia(void) {
           inertia[1] = 2 * (mass0 * s22 + mass1 * s00 + Iy0 + Iy1 + Iy2);
           inertia[2] = 2 * (mass1 * s00 + mass2 * s11 + Iz0 + Iz1 + Iz2);
           return;
-        } break;
+        }
       }
       break;
     }
@@ -4542,10 +4606,8 @@ void mjCGeom::SetInertia(void) {
 // mj_setConst computes from their size
 double mjCGeom::GetRBound(void) {
   if (type != mjGEOM_MESH && type != mjGEOM_SDF) { return 0; }
-  const double* aamm     = mesh->aamm();
-  double        haabb[3] = {std::max(std::abs(aamm[0]), std::abs(aamm[3])),
-                            std::max(std::abs(aamm[1]), std::abs(aamm[4])),
-                            std::max(std::abs(aamm[2]), std::abs(aamm[5]))};
+  double haabb[3];
+  MeshHalfExtents(haabb, mesh);
   return sqrt(haabb[0] * haabb[0] + haabb[1] * haabb[1] + haabb[2] * haabb[2]);
 }
 
@@ -4612,15 +4674,7 @@ const std::string& mjCGeom::get_material() const {
 
 // map of the gauge in the frame of this geom, which its mesh or height field instance takes
 std::array<double, 9> mjCGeom::ShapeMap() const {
-  mjCGauge g = Gauge();
-  if (!g.uniform) {
-    double quat_[4];
-    SpecShape(quat_, spec.type, spec.fromto, spec.quat, spec.alt, compiler);
-    g = g.Rotated(quat_);
-  }
-  std::array<double, 9> map;
-  std::copy(g.map, g.map + 9, map.begin());
-  return map;
+  return ComputeShapeMap(Gauge(), spec.type, spec.fromto, spec.quat, spec.alt, compiler);
 }
 
 
@@ -4704,35 +4758,7 @@ void mjCGeom::Compile(void) {
 
   // 'fromto': compute pos, quat, size
   if (mjuu_defined(fromto[0])) {
-    // check type
-    if (type != mjGEOM_CAPSULE &&
-        type != mjGEOM_CYLINDER &&
-        type != mjGEOM_ELLIPSOID &&
-        type != mjGEOM_BOX) {
-      throw mjCError(this, "fromto requires capsule, cylinder, box or ellipsoid in geom");
-    }
-
-    // make sure pos is not defined; cannot use mjuu_defined because default is (0,0,0)
-    if (pos[0] || pos[1] || pos[2]) { throw mjCError(this, "both pos and fromto defined in geom"); }
-
-    // size[1] = length (for capsule and cylinder)
-    double vec[3] = {fromto[0] - fromto[3], fromto[1] - fromto[4], fromto[2] - fromto[5]};
-    size[1]       = mjuu_normvec(vec, 3) / 2;
-    if (size[1] < mjEPS) { throw mjCError(this, "fromto points too close in geom"); }
-
-    // adjust size for ellipsoid and box
-    if (type == mjGEOM_ELLIPSOID || type == mjGEOM_BOX) {
-      size[2] = size[1];
-      size[1] = size[0];
-    }
-
-    // compute position
-    pos[0] = (fromto[0] + fromto[3]) / 2;
-    pos[1] = (fromto[1] + fromto[4]) / 2;
-    pos[2] = (fromto[2] + fromto[5]) / 2;
-
-    // compute orientation
-    mjuu_z2quat(quat, vec);
+    ResolveFromTo(this, "geom", type, fromto, pos, quat, size);
   }
 
   // not 'fromto': try alternative
@@ -4793,7 +4819,7 @@ void mjCGeom::Compile(void) {
   }
 
   // check size parameters
-  checksize(size, type, this, name.c_str(), id);
+  checksize(size, type, this);
 
   // set hfield sizes in geom.size
   if (type == mjGEOM_HFIELD) {
@@ -4801,11 +4827,7 @@ void mjCGeom::Compile(void) {
     size[1] = hfield->size[1];
     size[2] = 0.25 * hfield->size[2] + 0.5 * hfield->size[3];
   } else if (type == mjGEOM_MESH || type == mjGEOM_SDF) {
-    const double* aamm = mesh->aamm();
-
-    size[0] = std::max(std::abs(aamm[0]), std::abs(aamm[3]));
-    size[1] = std::max(std::abs(aamm[1]), std::abs(aamm[4]));
-    size[2] = std::max(std::abs(aamm[2]), std::abs(aamm[5]));
+    MeshHalfExtents(size, mesh);
   }
 
   for (double s : size) {
@@ -4853,17 +4875,13 @@ void mjCGeom::Compile(void) {
 
   // plugin
   if (plugin.active) {
-    if (plugin_name.empty() && plugin_instance_name.empty()) {
-      throw mjCError(this, "neither 'plugin' nor 'instance' is specified for geom");
-    }
-
-    mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
-    model->ResolvePlugin(this, plugin_name, plugin_instance_name, &plugin_instance);
-    plugin.element           = plugin_instance;
-    const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
-    if (!(pplugin->capabilityflags & mjPLUGIN_SDF)) {
-      throw mjCError(this, "plugin '%s' does not support sign distance fields", pplugin->name);
-    }
+    ResolveElementPlugin(this,
+                         plugin,
+                         plugin_name,
+                         plugin_instance_name,
+                         mjPLUGIN_SDF,
+                         "neither 'plugin' nor 'instance' is specified for geom",
+                         "plugin '%s' does not support sign distance fields");
   }
 
   // frame
@@ -4909,16 +4927,10 @@ void mjCGeom::ShapeToSpec(bool newsize, bool position, bool orientation, bool ne
   g.Inverse().Size(specsize, type, specquat);
 
   // fromto does not give the radius of a capsule or cylinder: a new one leaves fromto as it is
-  if (span && !newpose && (type == mjGEOM_CAPSULE || type == mjGEOM_CYLINDER)) {
-    double ends[6];
-    mjuu_copyvec(ends, spec.fromto, 6);
-    g.Point(ends);
-    g.Point(ends + 3);
-    double vec[3] = {ends[0] - ends[3], ends[1] - ends[4], ends[2] - ends[5]};
-    if (size[1] == mjuu_normvec(vec, 3) / 2) {
-      spec.size[0] = specsize[0];
-      newsize      = false;
-    }
+  if (span &&
+      !newpose &&
+      PreserveFromToRadius(g, type, spec.fromto, size[1], specsize[0], spec.size)) {
+    newsize = false;
   }
 
   // a size and pose which are given by fromto, or by fitting the geom to a mesh, are written in
@@ -4968,9 +4980,6 @@ mjCSite::mjCSite(mjCModel* _model, mjCDef* _def) {
   body  = 0;
   matid = -1;
   mesh  = 0;
-  spec_material_.clear();
-  spec_meshname_.clear();
-  spec_userdata_.clear();
 
   // reset to default if given
   if (_def) { *this = _def->Site(); }
@@ -5042,21 +5051,13 @@ const std::string& mjCSite::get_material() const {
 }
 
 
-// scale the compiled copy by the gauge, or back
 // map of the gauge in the frame of this site, which its mesh instance takes
 std::array<double, 9> mjCSite::ShapeMap() const {
-  mjCGauge g = Gauge();
-  if (!g.uniform) {
-    double quat_[4];
-    SpecShape(quat_, spec.type, spec.fromto, spec.quat, spec.alt, compiler);
-    g = g.Rotated(quat_);
-  }
-  std::array<double, 9> map;
-  std::copy(g.map, g.map + 9, map.begin());
-  return map;
+  return ComputeShapeMap(Gauge(), spec.type, spec.fromto, spec.quat, spec.alt, compiler);
 }
 
 
+// scale the compiled copy by the gauge, or back
 void mjCSite::ApplyGauge(bool inverse) {
   const mjCGauge g = inverse ? Gauge().Inverse() : Gauge();
   if (g.IsIdentity()) { return; }
@@ -5086,9 +5087,9 @@ void mjCSite::Compile(void) {
   // check type
   if (type < 0 || type >= mjNGEOMTYPES) { throw mjCError(this, "invalid type in site"); }
 
-  // do not allow hfields and planes
-  if (type == mjGEOM_HFIELD || type == mjGEOM_PLANE) {
-    throw mjCError(this, "hfields and planes not allowed in site");
+  // do not allow hfields, planes, and SDFs
+  if (!mju_isCompactConvexGeom(type)) {
+    throw mjCError(this, "hfields, planes, and SDFs not allowed in site");
   }
 
   // check mesh
@@ -5101,35 +5102,7 @@ void mjCSite::Compile(void) {
 
   // 'fromto': compute pos, quat, size
   if (mjuu_defined(fromto[0])) {
-    // check type
-    if (type != mjGEOM_CAPSULE &&
-        type != mjGEOM_CYLINDER &&
-        type != mjGEOM_ELLIPSOID &&
-        type != mjGEOM_BOX) {
-      throw mjCError(this, "fromto requires capsule, cylinder, box or ellipsoid in site");
-    }
-
-    // make sure pos is not defined; cannot use mjuu_defined because default is (0,0,0)
-    if (pos[0] || pos[1] || pos[2]) { throw mjCError(this, "both pos and fromto defined in site"); }
-
-    // size[1] = length (for capsule and cylinder)
-    double vec[3] = {fromto[0] - fromto[3], fromto[1] - fromto[4], fromto[2] - fromto[5]};
-    size[1]       = mjuu_normvec(vec, 3) / 2;
-    if (size[1] < mjEPS) { throw mjCError(this, "fromto points too close in site"); }
-
-    // adjust size for ellipsoid and box
-    if (type == mjGEOM_ELLIPSOID || type == mjGEOM_BOX) {
-      size[2] = size[1];
-      size[1] = size[0];
-    }
-
-    // compute position
-    pos[0] = (fromto[0] + fromto[3]) / 2;
-    pos[1] = (fromto[1] + fromto[4]) / 2;
-    pos[2] = (fromto[2] + fromto[5]) / 2;
-
-    // compute orientation
-    mjuu_z2quat(quat, vec);
+    ResolveFromTo(this, "site", type, fromto, pos, quat, size);
   }
 
   // alternative orientation
@@ -5141,12 +5114,7 @@ void mjCSite::Compile(void) {
   // mesh: set size
   if (mesh) {
     if (mjuu_defined(fromto[0])) { throw mjCError(this, "fromto cannot be used with mesh site"); }
-
-    const double* aamm = mesh->aamm();
-
-    size[0] = std::max(std::abs(aamm[0]), std::abs(aamm[3]));
-    size[1] = std::max(std::abs(aamm[1]), std::abs(aamm[4]));
-    size[2] = std::max(std::abs(aamm[2]), std::abs(aamm[5]));
+    MeshHalfExtents(size, mesh);
   }
 
   // frame
@@ -5156,7 +5124,7 @@ void mjCSite::Compile(void) {
   mjuu_normvec(quat, 4);
 
   // check size parameters
-  checksize(size, type, this, name.c_str(), id);
+  checksize(size, type, this);
 }
 
 
@@ -5188,16 +5156,10 @@ void mjCSite::ShapeToSpec(bool newsize, bool position, bool orientation) {
   for (int i = 0; i < 3; i++) { specsize[i] = size[i] / f[i]; }
 
   // fromto does not give the radius of a capsule or cylinder: a new one leaves fromto as it is
-  if (span && !newpose && (type == mjGEOM_CAPSULE || type == mjGEOM_CYLINDER)) {
-    double ends[6];
-    mjuu_copyvec(ends, spec.fromto, 6);
-    g.Point(ends);
-    g.Point(ends + 3);
-    double vec[3] = {ends[0] - ends[3], ends[1] - ends[4], ends[2] - ends[5]};
-    if (size[1] == mjuu_normvec(vec, 3) / 2) {
-      spec.size[0] = specsize[0];
-      newsize      = false;
-    }
+  if (span &&
+      !newpose &&
+      PreserveFromToRadius(g, type, spec.fromto, size[1], specsize[0], spec.size)) {
+    newsize = false;
   }
 
   // a size and pose which are given by fromto are written in its place
@@ -5221,7 +5183,6 @@ mjCCamera::mjCCamera(mjCModel* _model, mjCDef* _def) {
   // clear private variables
   body         = 0;
   targetbodyid = -1;
-  spec_targetbody_.clear();
 
   // reset to default if given
   if (_def) { *this = _def->Camera(); }
@@ -5333,11 +5294,31 @@ void mjCCamera::Compile(void) {
 
   // make sure the image size is finite
   if (fovy >= 180) {
-    throw mjCError(this,
-                   "fovy too large in camera '%s' (id = %d, value = %d)",
-                   name.c_str(),
-                   id,
-                   fovy);
+    std::stringstream ss;
+    ss << "fovy too large in camera '" << name << "' (id = " << id << ", value = " << fovy << ")";
+    throw mjCError(this, "%s", ss.str().c_str());
+  }
+
+  // check projection and lens distortion
+  if (proj < mjPROJ_PERSPECTIVE || proj > mjPROJ_FISHEYE) {
+    throw mjCError(this, "invalid projection in camera '%s' (id = %d)", name.c_str(), id);
+  }
+  bool has_distortion = false;
+  for (int i = 0; i < mjNDISTCOEF; i++) {
+    if (!std::isfinite(distortion[i])) {
+      throw mjCError(this,
+                     "distortion coefficients must be finite in camera '%s' (id = %d)",
+                     name.c_str(),
+                     id);
+    }
+    if (distortion[i] != 0) { has_distortion = true; }
+  }
+  if (has_distortion && proj == mjPROJ_ORTHOGRAPHIC) {
+    throw mjCError(
+        this,
+        "lens distortion is not supported for orthographic projection in camera '%s' (id = %d)",
+        name.c_str(),
+        id);
   }
 
   // check for advanced camera intrinsic parameters
@@ -5430,8 +5411,6 @@ mjCLight::mjCLight(mjCModel* _model, mjCDef* _def) {
   body         = 0;
   targetbodyid = -1;
   texid        = -1;
-  spec_targetbody_.clear();
-  spec_texture_.clear();
 
 
   // reset to default if given
@@ -5470,6 +5449,7 @@ void mjCLight::PointToLocal() {
   spec.texture    = &spec_texture_;
   spec.info       = &info;
   targetbody      = nullptr;
+  texture         = nullptr;
 }
 
 
@@ -5570,11 +5550,6 @@ mjCHField::mjCHField(mjCModel* _model) {
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
 
-  // clear variables
-  data.clear();
-  spec_file_.clear();
-  spec_userdata_.clear();
-
   // point to local
   PointToLocal();
 
@@ -5604,11 +5579,19 @@ void mjCHField::PointToLocal() {
   spec.element      = static_cast<mjsElement*>(this);
   spec.file         = &spec_file_;
   spec.content_type = &spec_content_type_;
+  spec.texture      = &spec_texture_;
   spec.userdata     = &spec_userdata_;
   spec.info         = &info;
   file              = nullptr;
   content_type      = nullptr;
+  texture           = nullptr;
   userdata          = nullptr;
+}
+
+
+void mjCHField::NameSpace(const mjCModel* m) {
+  mjCBase::NameSpace(m);
+  if (!spec_texture_.empty()) { spec_texture_ = m->prefix + spec_texture_ + m->suffix; }
 }
 
 
@@ -5624,9 +5607,10 @@ void mjCHField::CopyFromSpec() {
 
   file_         = spec_file_;
   content_type_ = spec_content_type_;
+  texture_      = spec_texture_;
   userdata_     = spec_userdata_;
 
-  // clear precompiled asset. TODO: use asset cache
+  // clear precompiled asset (file-backed hfields are cached in Compile)
   data.clear();
   if (!file_.empty()) {
     nrow = 0;
@@ -5636,11 +5620,7 @@ void mjCHField::CopyFromSpec() {
 
 
 // destructor
-mjCHField::~mjCHField() {
-  data.clear();
-  userdata_.clear();
-  spec_userdata_.clear();
-}
+mjCHField::~mjCHField() = default;
 
 
 // file as opened by Compile, which has already applied strippath to file_
@@ -5649,7 +5629,7 @@ std::string mjCHField::ResolvedFilePath() const {
 }
 
 
-std::string mjCHField::GetCacheId(const mjResource* resource, const std::string& asset_type) {
+std::string mjCHField::GetCacheId(const mjResource* resource, const std::string& asset_type) const {
   std::stringstream ss;
   ss << "mjCHField:" << resource->name << ";ARGS:content_type=" << asset_type;
   return ss.str();
@@ -5662,7 +5642,7 @@ void mjCHField::LoadCustom(mjResource* resource) {
   const void* buffer    = 0;
   int         buffer_sz = mju_readResource(resource, &buffer);
 
-  if (buffer_sz < 1) {
+  if (buffer_sz < 0) {
     throw mjCError(this, "could not read hfield file '%s'", resource->name);
   } else if (!buffer_sz) {
     throw mjCError(this, "empty hfield file '%s'", resource->name);
@@ -5694,7 +5674,6 @@ void mjCHField::LoadCustom(mjResource* resource) {
 
   // allocate
   data.assign(npix, 0);
-  if (data.empty()) { throw mjCError(this, "could not allocate buffers in hfield"); }
 
   // copy data
   memcpy(data.data(), (void*)(pint + 2), npix * sizeof(float));
@@ -5726,6 +5705,15 @@ void mjCHField::LoadPNG(mjResource* resource) {
 void mjCHField::Compile(const mjVFS* vfs) {
   CopyFromSpec();
 
+  // check mutually exclusive specification with texture
+  if (!texture_.empty()) {
+    if (!file_.empty()) { throw mjCError(this, "hfield specified from both file and texture"); }
+    if (!userdata_.empty()) { throw mjCError(this, "hfield specified from texture and manually"); }
+    if ((nrow == 0) != (ncol == 0)) {
+      throw mjCError(this, "hfield with texture must specify both nrow and ncol, or neither");
+    }
+  }
+
   // copy userdata into data
   if (!userdata_.empty()) {
     if (nrow < 2 || ncol < 2) { throw mjCError(this, "hfield dimensions must be at least 2"); }
@@ -5737,7 +5725,6 @@ void mjCHField::Compile(const mjVFS* vfs) {
       throw mjCError(this, "elevation data length must match nrow*ncol");
     }
     data.assign(npix, 0);
-    if (data.empty()) { throw mjCError(this, "could not allocate buffers in hfield"); }
     memcpy(data.data(), userdata_.data(), npix * sizeof(float));
   }
 
@@ -5748,8 +5735,49 @@ void mjCHField::Compile(const mjVFS* vfs) {
   // remove path from file if necessary
   if (model->strippath) { file_ = mjuu_stripLocalPath(file_); }
 
+  // load from texture if specified
+  if (!texture_.empty()) {
+    mjCTexture* tex = static_cast<mjCTexture*>(model->FindObject(mjOBJ_TEXTURE, texture_));
+    if (!tex) { throw mjCError(this, "texture '%s' not found in hfield", texture_.c_str()); }
+    if (tex->type != mjTEXTURE_2D) {
+      throw mjCError(this, "hfield texture '%s' must have type '2d'", texture_.c_str());
+    }
+    if (tex->builtin == mjBUILTIN_NONE || !tex->spec_data_.empty()) {
+      throw mjCError(this, "hfield texture '%s' must be a builtin texture", texture_.c_str());
+    }
+
+    std::vector<float>        eval_scalar;
+    const std::vector<float>* scalar_src = nullptr;
+    if (nrow == 0 && ncol == 0) {
+      nrow = tex->height;
+      ncol = tex->width;
+      if (!mjCTexture::IsHalfOpen2D(tex->builtin)) { scalar_src = &tex->ScalarData(); }
+    }
+    if (nrow < 2 || ncol < 2) { throw mjCError(this, "hfield dimensions must be at least 2"); }
+    if ((int64_t)nrow * (int64_t)ncol > std::numeric_limits<int>::max()) {
+      throw mjCError(this, "hfield nrow*ncol overflows int");
+    }
+    if (!scalar_src) {
+      tex->EvalScalar2D(ncol, nrow, eval_scalar);
+      scalar_src = &eval_scalar;
+    }
+
+    const size_t npix = (size_t)nrow * (size_t)ncol;
+    if (scalar_src->size() != npix) {
+      throw mjCError(this, "hfield texture '%s' has no scalar data", texture_.c_str());
+    }
+
+    // copy scalar data with rows reversed (bottom-to-top, matching LoadPNG)
+    data.resize(npix);
+    for (int r = 0; r < nrow; r++) {
+      memcpy(data.data() + (size_t)r * ncol,
+             scalar_src->data() + (size_t)(nrow - 1 - r) * ncol,
+             (size_t)ncol * sizeof(float));
+    }
+  }
+
   // load from file if specified
-  if (!file_.empty()) {
+  else if (!file_.empty()) {
     // make sure hfield was not already specified manually
     if (nrow || ncol || !data.empty()) {
       throw mjCError(this, "hfield specified from file and manually");
@@ -5769,9 +5797,10 @@ void mjCHField::Compile(const mjVFS* vfs) {
     mujoco::user::FilePath meshdir_;
     meshdir_ = FilePath(mjs_getString(compiler->meshdir));
 
-    FilePath    filename    = meshdir_ + FilePath(file_);
-    mjSpec*     owning_spec = model->FindSpec(compiler);
-    mjResource* resource    = LoadResource(owning_spec->modelfiledir->c_str(), filename.Str(), vfs);
+    FilePath filename    = meshdir_ + FilePath(file_);
+    mjSpec*  owning_spec = model->FindSpec(compiler);
+    if (!owning_spec) { owning_spec = &model->spec; }
+    mjResource* resource = LoadResource(owning_spec->modelfiledir->c_str(), filename.Str(), vfs);
 
     struct CachedHField {
       int                nrow, ncol;
@@ -5789,7 +5818,12 @@ void mjCHField::Compile(const mjVFS* vfs) {
     };
 
     // try loading from cache
-    if (cache && cache->PopulateData(GetCacheId(resource, asset_type), resource, callback)) {
+    if (cache &&
+        mjCCache::HasTimestamp(resource) &&
+        cache->PopulateData(GetCacheId(resource, asset_type),
+                            resource,
+                            callback,
+                            &mjCCacheTag::kHField)) {
       mju_closeResource(resource);
     } else {
       try {
@@ -5803,7 +5837,7 @@ void mjCHField::Compile(const mjVFS* vfs) {
         throw err;
       }
 
-      if (cache) {
+      if (cache && cache->Capacity() > 0 && mjCCache::HasTimestamp(resource)) {
         CachedHField* cached_hfield = new CachedHField;
 
         cached_hfield->nrow = nrow;
@@ -5811,7 +5845,12 @@ void mjCHField::Compile(const mjVFS* vfs) {
         cached_hfield->data = this->data;
         std::size_t size    = sizeof(CachedHField) + this->data.size() * sizeof(float);
         std::shared_ptr<CachedHField> cached_data{cached_hfield};
-        cache->Insert("", GetCacheId(resource, asset_type), resource, cached_data, size);
+        cache->Insert("",
+                      GetCacheId(resource, asset_type),
+                      resource,
+                      cached_data,
+                      size,
+                      &mjCCacheTag::kHField);
       }
       mju_closeResource(resource);
     }
@@ -5845,16 +5884,8 @@ mjCTexture::mjCTexture(mjCModel* _model, mjCDef* _def) {
   mjs_defaultTexture(&spec);
   elemtype = mjOBJ_TEXTURE;
 
-  // clear user settings: single file
-  spec_file_.clear();
-  spec_content_type_.clear();
-
   // clear user settings: separate file
   spec_cubefiles_.assign(6, "");
-
-  // clear internal variables
-  data_.clear();
-  spec_data_.clear();
 
   // reset to default if given
   if (_def) { *this = _def->Texture(); }
@@ -5894,10 +5925,17 @@ void mjCTexture::PointToLocal() {
   spec.data         = &spec_data_;
   spec.content_type = &spec_content_type_;
   spec.cubefiles    = &spec_cubefiles_;
+  spec.colors       = &spec_colors_;
+  spec.stops        = &spec_stops_;
+  spec.params       = &spec_params_;
   spec.info         = &info;
   file              = nullptr;
   content_type      = nullptr;
   cubefiles         = nullptr;
+  colors            = nullptr;
+  stops             = nullptr;
+  params            = nullptr;
+  data              = nullptr;
 }
 
 
@@ -5907,7 +5945,7 @@ void mjCTexture::PointToLocal() {
 std::string mjCTexture::AssetKey() const {
 #define X(type, name, dim) +1
 #define XVEC(type, name, dim) +1
-  static_assert((0 MJSTEXTURE_FIELDS) == 22,
+  static_assert((0 MJSTEXTURE_FIELDS) == 33,
                 "a field was added to mjsTexture: decide whether AssetKey reads it");
 #undef X
 #undef XVEC
@@ -5925,8 +5963,22 @@ std::string mjCTexture::AssetKey() const {
   mjuu_addkey(key, s.mark);
   mjuu_addkey(key, s.rgb1);
   mjuu_addkey(key, s.rgb2);
+  mjuu_addkey(key, spec_colors_.size());
+  for (double v : spec_colors_) { mjuu_addkey(key, v); }
+  mjuu_addkey(key, spec_stops_.size());
+  for (double v : spec_stops_) { mjuu_addkey(key, v); }
   mjuu_addkey(key, s.markrgb);
   mjuu_addkey(key, s.random);
+  mjuu_addkey(key, s.frequency);
+  mjuu_addkey(key, s.seed);
+  mjuu_addkey(key, s.warp);
+  mjuu_addkey(key, s.clip);
+  mjuu_addkey(key, s.power);
+  mjuu_addkey(key, s.levels);
+  mjuu_addkey(key, s.softness);
+  mjuu_addkey(key, s.invert);
+  mjuu_addkey(key, spec_params_.size());
+  for (double v : spec_params_) { mjuu_addkey(key, v); }
   mjuu_addkey(key, s.height);
   mjuu_addkey(key, s.width);
   mjuu_addkey(key, s.nchannel);
@@ -5946,16 +5998,18 @@ void mjCTexture::CopyFromSpec() {
   file_         = spec_file_;
   content_type_ = spec_content_type_;
   cubefiles_    = spec_cubefiles_;
+  colors_       = spec_colors_;
+  stops_        = spec_stops_;
+  params_       = spec_params_;
 
   // the buffer given by the user, if any; otherwise Compile fills the data
   data_ = spec_data_;
+  scalar_.clear();
 }
 
 
-// free data storage allocated by lodepng
-mjCTexture::~mjCTexture() {
-  data_.clear();
-}
+// destructor
+mjCTexture::~mjCTexture() = default;
 
 
 // file as opened by Compile, which has already applied strippath to file_
@@ -5985,272 +6039,1340 @@ static void randomdot(
 }
 
 
-// interpolate between colors based on value in (-1, +1)
-static void interp(std::byte* rgb, const double* rgb1, const double* rgb2, double pos) {
+namespace {
+
+// sigmoid mapping (-1, +1) -> [0, 1]
+double Sigmoid(double pos) {
   const double correction = 1.0 / sqrt(2);
   double       alpha      = 0.5 * (1 + pos / sqrt(1 + pos * pos) / correction);
   if (alpha < 0) {
-    alpha = 0;
+    return 0;
   } else if (alpha > 1) {
-    alpha = 1;
+    return 1;
   }
+  return alpha;
+}
 
+
+// blend two RGB colors in double precision using weight alpha in [0, 1] (0 -> rgb2, 1 -> rgb1)
+void BlendRgb(std::byte* rgb, const double* rgb1, const double* rgb2, double alpha) {
   for (int j = 0; j < 3; j++) {
     rgb[j] = (std::byte)(255 * (alpha * rgb1[j] + (1 - alpha) * rgb2[j]));
   }
 }
 
+// sRGB transfer functions (IEC 61966-2-1)
+double SrgbToLinear(double c) {
+  return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+}
 
-// make checker pattern for one side
-static void checker(
-    std::byte* rgb, const std::byte* RGB1, const std::byte* RGB2, int width, int height) {
-  for (int r = 0; r < height / 2; r++) {
-    for (int c = 0; c < width / 2; c++) { memcpy(rgb + 3 * (r * width + c), RGB1, 3); }
+
+double LinearToSrgb(double c) {
+  c = std::clamp(c, 0.0, 1.0);
+  return c <= 0.0031308 ? 12.92 * c : 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
+}
+
+
+// Oklab color coordinates (Bjorn Ottosson, 2020)
+struct Oklab {
+  double L, a, b;
+};
+
+
+Oklab RgbToOklab(double r, double g, double b, bool is_srgb) {
+  if (is_srgb) {
+    r = SrgbToLinear(r);
+    g = SrgbToLinear(g);
+    b = SrgbToLinear(b);
   }
-  for (int r = height / 2; r < height; r++) {
-    for (int c = width / 2; c < width; c++) { memcpy(rgb + 3 * (r * width + c), RGB1, 3); }
+  double l  = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b;
+  double m  = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b;
+  double s  = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b;
+  double l_ = std::cbrt(l);
+  double m_ = std::cbrt(m);
+  double s_ = std::cbrt(s);
+  return {
+      0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+      1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+      0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
+  };
+}
+
+
+void OklabToRgb(double L, double a, double b, bool is_srgb, double rgb[3]) {
+  double l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  double m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  double s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+  double l  = l_ * l_ * l_;
+  double m  = m_ * m_ * m_;
+  double s  = s_ * s_ * s_;
+  double r  = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  double g  = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  double bl = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+  if (is_srgb) {
+    rgb[0] = LinearToSrgb(r);
+    rgb[1] = LinearToSrgb(g);
+    rgb[2] = LinearToSrgb(bl);
+  } else {
+    rgb[0] = std::clamp(r, 0.0, 1.0);
+    rgb[1] = std::clamp(g, 0.0, 1.0);
+    rgb[2] = std::clamp(bl, 0.0, 1.0);
   }
-  for (int r = 0; r < height / 2; r++) {
-    for (int c = width / 2; c < width; c++) { memcpy(rgb + 3 * (r * width + c), RGB2, 3); }
+}
+
+
+std::byte DoubleToByteRound(double c) {
+  return static_cast<std::byte>(std::clamp<int>(static_cast<int>(std::lround(255.0 * c)), 0, 255));
+}
+
+
+// colorize a scalar field in [0, 1] using a multi-stop Oklab color ramp
+void ColorizeRamp(std::byte*                 rgb,
+                  const std::vector<float>&  scalar,
+                  const std::vector<double>& colors,
+                  const std::vector<double>& stops,
+                  bool                       is_srgb) {
+  const size_t        ncolor = colors.size() / 3;
+  std::vector<Oklab>  lab(ncolor);
+  std::vector<double> pos(ncolor);
+  for (size_t k = 0; k < ncolor; k++) {
+    lab[k] = RgbToOklab(colors[3 * k + 0], colors[3 * k + 1], colors[3 * k + 2], is_srgb);
+    pos[k] = stops.empty() ? static_cast<double>(k) / static_cast<double>(ncolor - 1) : stops[k];
   }
-  for (int r = height / 2; r < height; r++) {
-    for (int c = 0; c < width / 2; c++) { memcpy(rgb + 3 * (r * width + c), RGB2, 3); }
+
+  for (size_t i = 0; i < scalar.size(); i++) {
+    double t = scalar[i];
+    if (t <= pos.front()) {
+      for (int j = 0; j < 3; j++) { rgb[3 * i + j] = DoubleToByteRound(colors[j]); }
+      continue;
+    }
+    if (t >= pos.back()) {
+      for (int j = 0; j < 3; j++) {
+        rgb[3 * i + j] = DoubleToByteRound(colors[3 * (ncolor - 1) + j]);
+      }
+      continue;
+    }
+    // endpoint checks guarantee pos[hi - 1] < t <= pos[hi], so repeated stops pick the left color
+    auto   it = std::lower_bound(pos.begin() + 1, pos.end(), t);
+    size_t hi = static_cast<size_t>(it - pos.begin());
+    size_t lo = hi - 1;
+    double u  = (t - pos[lo]) / (pos[hi] - pos[lo]);
+    double out[3];
+    OklabToRgb((1.0 - u) * lab[lo].L + u * lab[hi].L,
+               (1.0 - u) * lab[lo].a + u * lab[hi].a,
+               (1.0 - u) * lab[lo].b + u * lab[hi].b,
+               is_srgb,
+               out);
+    for (int j = 0; j < 3; j++) { rgb[3 * i + j] = DoubleToByteRound(out[j]); }
   }
+}
+
+
+// draw 1-pixel uphill contour lines where adjacent pixels cross a quantized scalar level
+void DrawContourMarks(
+    std::byte* rgb, const float* scalar, const std::byte* RGBm, int width, int height) {
+  constexpr int kDefaultContourLevels = 10;
+  auto          level                 = [](float t) -> int {
+    int l = static_cast<int>(std::floor(t * kDefaultContourLevels));
+    return std::clamp(l, 0, kDefaultContourLevels - 1);
+  };
+  for (int r = 0; r < height; r++) {
+    for (int c = 0; c < width; c++) {
+      int  l    = level(scalar[(size_t)r * width + c]);
+      bool edge = (c > 0 && l > level(scalar[(size_t)r * width + (c - 1)])) ||
+                  (c + 1 < width && l > level(scalar[(size_t)r * width + (c + 1)])) ||
+                  (r > 0 && l > level(scalar[(size_t)(r - 1) * width + c])) ||
+                  (r + 1 < height && l > level(scalar[(size_t)(r + 1) * width + c]));
+      if (edge) { memcpy(rgb + 3 * ((size_t)r * width + c), RGBm, 3); }
+    }
+  }
+}
+
+
+// validate pixel count and zero-allocate a float32 scalar buffer
+void AllocateScalar(const mjCBase* obj, std::int64_t npix, std::vector<float>& out) {
+  if (npix <= 0 || static_cast<std::uint64_t>(npix) > out.max_size()) {
+    throw mjCError(obj, "Builtin texture too large");
+  }
+  try {
+    out.assign(static_cast<size_t>(npix), 0.0f);
+  } catch (const std::bad_alloc&) { throw mjCError(obj, "Could not allocate memory for texture"); }
+}
+
+
+// cubic Hermite smoothstep in [0, 1]
+double Smoothstep(double e0, double e1, double x) {
+  if (e1 <= e0) { return x < e0 ? 0.0 : 1.0; }
+  double t = std::clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+
+// clamp to [0, 1], apply optional clip window, gamma power, quantization, and invert
+double ShapeScalar(
+    double t, const double clip[2], int nlevels, double softness, double power, bool invert) {
+  t = std::clamp(t, 0.0, 1.0);
+  if (clip[0] > 0.0 || clip[1] < 1.0) {
+    t = std::clamp((t - clip[0]) / (clip[1] - clip[0]), 0.0, 1.0);
+  }
+  if (power != 1.0) { t = std::pow(t, power); }
+  if (nlevels >= 2) {
+    if (softness > 0.0) {
+      double x    = t * static_cast<double>(nlevels);
+      double k    = std::clamp(std::round(x), 1.0, static_cast<double>(nlevels - 1));
+      double h    = 0.5 * softness;
+      double step = Smoothstep(k - h, k + h, x);
+      t           = (k - 1.0 + step) / static_cast<double>(nlevels - 1);
+    } else {
+      int l = std::clamp(static_cast<int>(std::floor(t * nlevels)), 0, nlevels - 1);
+      t     = static_cast<double>(l) / static_cast<double>(nlevels - 1);
+    }
+  }
+  if (invert) { t = 1.0 - t; }
+  return t;
+}
+
+
+// integer hash, deterministic on all platforms
+std::uint32_t NoiseHash(std::uint32_t x) {
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+
+
+std::uint32_t Hash2(std::uint32_t ix, std::uint32_t iy, std::uint32_t seed) {
+  return NoiseHash(ix * 374761393u + iy * 668265263u + seed * 1442695041u);
+}
+
+
+double Hash01(std::uint32_t ix, std::uint32_t iy, std::uint32_t seed) {
+  return static_cast<double>(Hash2(ix, iy, seed) & 0xFFFFFFu) / static_cast<double>(0x1000000u);
+}
+
+
+// smootherstep: 6t^5 - 15t^4 + 10t^3
+double Fade(double t) {
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+
+// dot product of lattice gradient at (i, j, k) with offset (x, y, z) using Perlin's 12 cube edges
+double LatticeGrad(std::uint32_t i,
+                   std::uint32_t j,
+                   std::uint32_t k,
+                   std::uint32_t seed,
+                   double        x,
+                   double        y,
+                   double        z) {
+  std::uint32_t h = NoiseHash(i * 73856093u ^ j * 19349663u ^ k * 83492791u ^ seed * 2654435761u);
+  switch (h % 12) {
+    case 0:
+      return x + y;
+    case 1:
+      return -x + y;
+    case 2:
+      return x - y;
+    case 3:
+      return -x - y;
+    case 4:
+      return x + z;
+    case 5:
+      return -x + z;
+    case 6:
+      return x - z;
+    case 7:
+      return -x - z;
+    case 8:
+      return y + z;
+    case 9:
+      return -y + z;
+    case 10:
+      return y - z;
+    default:
+      return -y - z;
+  }
+}
+
+
+std::uint32_t WrapLattice(std::int64_t i, std::int64_t period) {
+  if (period <= 0) { return static_cast<std::uint32_t>(i); }
+  return static_cast<std::uint32_t>(((i % period) + period) % period);
+}
+
+
+std::int64_t PeriodicInt(double f) {
+  if (f >= 1.0 && f <= 1e15 && std::floor(f) == f) { return static_cast<std::int64_t>(f); }
+  return 0;
+}
+
+
+// 3D Perlin noise, optionally periodic along each axis (period <= 0 means unwrapped)
+double Perlin3(double        x,
+               double        y,
+               double        z,
+               std::int64_t  px,
+               std::int64_t  py,
+               std::int64_t  pz,
+               std::uint32_t seed) {
+  std::int64_t i  = static_cast<std::int64_t>(std::floor(x));
+  std::int64_t j  = static_cast<std::int64_t>(std::floor(y));
+  std::int64_t k  = static_cast<std::int64_t>(std::floor(z));
+  double       fx = x - static_cast<double>(i);
+  double       fy = y - static_cast<double>(j);
+  double       fz = z - static_cast<double>(k);
+  double       u  = Fade(fx);
+  double       v  = Fade(fy);
+  double       w  = Fade(fz);
+
+  std::uint32_t i0 = WrapLattice(i, px), i1 = WrapLattice(i + 1, px);
+  std::uint32_t j0 = WrapLattice(j, py), j1 = WrapLattice(j + 1, py);
+  std::uint32_t k0 = WrapLattice(k, pz);
+
+  double n000 = LatticeGrad(i0, j0, k0, seed, fx, fy, fz);
+  double n100 = LatticeGrad(i1, j0, k0, seed, fx - 1, fy, fz);
+  double n010 = LatticeGrad(i0, j1, k0, seed, fx, fy - 1, fz);
+  double n110 = LatticeGrad(i1, j1, k0, seed, fx - 1, fy - 1, fz);
+  double x00  = n000 + u * (n100 - n000);
+  double x10  = n010 + u * (n110 - n010);
+  double y0   = x00 + v * (x10 - x00);
+  if (w == 0.0) { return y0; }
+
+  std::uint32_t k1   = WrapLattice(k + 1, pz);
+  double        n001 = LatticeGrad(i0, j0, k1, seed, fx, fy, fz - 1);
+  double        n101 = LatticeGrad(i1, j0, k1, seed, fx - 1, fy, fz - 1);
+  double        n011 = LatticeGrad(i0, j1, k1, seed, fx, fy - 1, fz - 1);
+  double        n111 = LatticeGrad(i1, j1, k1, seed, fx - 1, fy - 1, fz - 1);
+  double        x01  = n001 + u * (n101 - n001);
+  double        x11  = n011 + u * (n111 - n011);
+  double        y1   = x01 + v * (x11 - x01);
+  return y0 + w * (y1 - y0);
+}
+
+
+// fractal Perlin fBm in [0, 1]
+double Fbm3(double        x,
+            double        y,
+            double        z,
+            double        px,
+            double        py,
+            double        pz,
+            int           octaves,
+            double        gain,
+            double        lacunarity,
+            std::uint32_t seed) {
+  double sum       = 0.0;
+  double amplitude = 1.0;
+  double total_sq  = 0.0;
+  double scale     = 1.0;
+  for (int o = 0; o < octaves; o++) {
+    double n   = Perlin3(x * scale,
+                         y * scale,
+                         z * scale,
+                         px > 0.0 ? PeriodicInt(px * scale) : 0,
+                         py > 0.0 ? PeriodicInt(py * scale) : 0,
+                         pz > 0.0 ? PeriodicInt(pz * scale) : 0,
+                         seed + static_cast<std::uint32_t>(o) * 0x9e3779b9u);
+    sum       += amplitude * n;
+    total_sq  += amplitude * amplitude;
+    amplitude *= gain;
+    scale     *= lacunarity;
+  }
+  return std::clamp(0.5 + 0.6 * sum / std::sqrt(total_sq), 0.0, 1.0);
+}
+
+
+// unit direction of cube-map texel in renderer upload order (+X, -X, +Y, -Y, +Z, -Z)
+void CubeFaceDir(double dir[3], int face, double s, double t) {
+  switch (face) {
+    case 0:
+      dir[0] = 1;
+      dir[1] = -t;
+      dir[2] = -s;
+      break;  // right
+    case 1:
+      dir[0] = -1;
+      dir[1] = -t;
+      dir[2] = s;
+      break;  // left
+    case 2:
+      dir[0] = s;
+      dir[1] = 1;
+      dir[2] = t;
+      break;  // up
+    case 3:
+      dir[0] = s;
+      dir[1] = -1;
+      dir[2] = -t;
+      break;  // down
+    case 4:
+      dir[0] = s;
+      dir[1] = -t;
+      dir[2] = 1;
+      break;  // front
+    default:
+      dir[0] = -s;
+      dir[1] = -t;
+      dir[2] = -1;
+      break;  // back
+  }
+  double norm  = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+  dir[0]      /= norm;
+  dir[1]      /= norm;
+  dir[2]      /= norm;
+}
+
+
+// displace 2D texture coordinates by periodic 3-octave Perlin fBm in cycle units
+void Warp2D(double& u, double& v, double fx, double fy, double warp, std::uint32_t seed) {
+  if (warp <= 0.0) { return; }
+  const double       wfx  = fx > 0.0 ? fx : fy;
+  const double       wfy  = fy > 0.0 ? fy : fx;
+  const std::int64_t px   = PeriodicInt(wfx);
+  const std::int64_t py   = PeriodicInt(wfy);
+  const double       wx   = 2.0 * Fbm3(u * wfx,
+                                       v * wfy,
+                                       0.0,
+                                       static_cast<double>(px),
+                                       static_cast<double>(py),
+                                       0.0,
+                                       3,
+                                       0.5,
+                                       2.0,
+                                       seed + 0x85ebca6bu) -
+                            1.0;
+  const double       wy   = 2.0 * Fbm3(u * wfx,
+                                       v * wfy,
+                                       0.0,
+                                       static_cast<double>(px),
+                                       static_cast<double>(py),
+                                       0.0,
+                                       3,
+                                       0.5,
+                                       2.0,
+                                       seed + 0xc2b2ae35u) -
+                            1.0;
+  u                      += warp * wx / wfx;
+  v                      += warp * wy / wfy;
+}
+
+
+// displace a unit cube-map direction by 3-octave Perlin fBm in cycle units and renormalize
+void Warp3D(double dir[3], double freq, double warp, std::uint32_t seed) {
+  if (warp <= 0.0) { return; }
+  const double x   = dir[0] * freq;
+  const double y   = dir[1] * freq;
+  const double z   = dir[2] * freq;
+  const double wx  = 2.0 * Fbm3(x, y, z, 0.0, 0.0, 0.0, 3, 0.5, 2.0, seed + 0x85ebca6bu) - 1.0;
+  const double wy  = 2.0 * Fbm3(x, y, z, 0.0, 0.0, 0.0, 3, 0.5, 2.0, seed + 0xc2b2ae35u) - 1.0;
+  const double wz  = 2.0 * Fbm3(x, y, z, 0.0, 0.0, 0.0, 3, 0.5, 2.0, seed + 0x27d4eb2fu) - 1.0;
+  const double s   = warp / freq;
+  dir[0]          += s * wx;
+  dir[1]          += s * wy;
+  dir[2]          += s * wz;
+  const double n   = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+  if (n > 1e-12) {
+    dir[0] /= n;
+    dir[1] /= n;
+    dir[2] /= n;
+  }
+}
+
+
+double EvalWaves(double u, double v, double fx, double fy, double phase_x, double phase_y) {
+  double sx = fx * u - std::floor(fx * u);
+  double sy = fy * v - std::floor(fy * v);
+  if (fx > 0.0 && fy > 0.0) {
+    return 0.5 + 0.25 * (std::sin(2.0 * mjPI * sx + phase_x) + std::sin(2.0 * mjPI * sy + phase_y));
+  } else if (fx > 0.0) {
+    return 0.5 + 0.5 * std::sin(2.0 * mjPI * sx + phase_x);
+  }
+  return 0.5 + 0.5 * std::sin(2.0 * mjPI * sy + phase_y);
+}
+
+
+double EvalPyramid(double u, double v, double fx, double fy) {
+  double sx = fx > 0.0 ? u * fx - std::floor(u * fx) : 0.5;
+  double sy = fy > 0.0 ? v * fy - std::floor(v * fy) : 0.5;
+  double d  = std::max(std::abs(2.0 * sx - 1.0), std::abs(2.0 * sy - 1.0));
+  return std::clamp(1.0 - d, 0.0, 1.0);
+}
+
+
+double EvalRamp(double u, double v, double fx, double fy, double symmetry) {
+  double coord = fx > 0.0 ? u : v;
+  double freq  = fx > 0.0 ? fx : fy;
+  double s = freq == 1.0 ? std::clamp(coord, 0.0, 1.0) : coord * freq - std::floor(coord * freq);
+  double h;
+  if (s <= symmetry) {
+    h = symmetry > 0.0 ? s / symmetry : 1.0;
+  } else {
+    h = symmetry < 1.0 ? (1.0 - s) / (1.0 - symmetry) : 1.0;
+  }
+  return std::clamp(h, 0.0, 1.0);
+}
+
+
+double EvalDome(double u, double v, double fx, double fy, double plateau) {
+  double sx = fx > 0.0 ? u * fx - std::floor(u * fx) : 0.5;
+  double sy = fy > 0.0 ? v * fy - std::floor(v * fy) : 0.5;
+  double r  = std::hypot(2.0 * sx - 1.0, 2.0 * sy - 1.0);
+  return 1.0 - Smoothstep(plateau, 1.0, r);
+}
+
+
+struct VoronoiSample {
+  double f1;
+  double f2;
+  double cell_id;
+};
+
+
+VoronoiSample EvalVoronoi(
+    double x, double y, std::int64_t px, std::int64_t py, double jitter, std::uint32_t seed) {
+  std::int64_t ix = static_cast<std::int64_t>(std::floor(x));
+  std::int64_t iy = static_cast<std::int64_t>(std::floor(y));
+  double       fx = x - static_cast<double>(ix);
+  double       fy = y - static_cast<double>(iy);
+  double       d1 = 1e9, d2 = 1e9, id = 0.0;
+  auto         visit = [&](int i, int j) {
+    std::uint32_t wx = WrapLattice(ix + i, px);
+    std::uint32_t wy = WrapLattice(iy + j, py);
+    std::uint32_t h1 = Hash2(wx, wy, seed);
+    std::uint32_t h2 = NoiseHash(h1 ^ 0x9e3779b9u);
+    double        ox = static_cast<double>(h1 & 0xFFFFFFu) / static_cast<double>(0x1000000u);
+    double        oy = static_cast<double>(h2 & 0xFFFFFFu) / static_cast<double>(0x1000000u);
+    double        dx = static_cast<double>(i) + 0.5 + jitter * (ox - 0.5) - fx;
+    double        dy = static_cast<double>(j) + 0.5 + jitter * (oy - 0.5) - fy;
+    double        d  = dx * dx + dy * dy;
+    if (d < d1) {
+      d2 = d1;
+      d1 = d;
+      id = Hash01(wx, wy, seed + 0x85ebca6bu);
+    } else if (d < d2) {
+      d2 = d;
+    }
+  };
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) { visit(i, j); }
+  }
+  const double margin = 1.5 - 0.5 * jitter;
+  if (d2 > margin * margin) {
+    for (int j = -2; j <= 2; j++) {
+      for (int i = -2; i <= 2; i++) {
+        if (std::abs(i) == 2 || std::abs(j) == 2) { visit(i, j); }
+      }
+    }
+  }
+  return {std::sqrt(d1), std::sqrt(d2), id};
+}
+
+
+double EvalDunes(double u, double v, double fx, double fy, double angle, double symmetry) {
+  double freq = fx > 0.0 ? fx : fy;
+  double a    = fx > 0.0 ? u : v;
+  double b    = fx > 0.0 ? v : -u;
+  double rx   = angle != 0.0 ? (a * std::cos(angle) - b * std::sin(angle)) : a;
+  double s    = rx * freq - std::floor(rx * freq);
+  double w;
+  if (s <= symmetry) {
+    w = symmetry > 0.0 ? s / symmetry : 1.0;
+  } else {
+    w = symmetry < 1.0 ? (1.0 - s) / (1.0 - symmetry) : 1.0;
+  }
+  return std::pow(std::clamp(w, 0.0, 1.0), 1.35);
+}
+
+
+double EvalBrick(
+    double u, double v, double fx, double fy, double mortar, double variation, std::uint32_t seed) {
+  double       cols = fx > 0.0 ? fx : fy;
+  double       rows = fy > 0.0 ? fy : fx;
+  std::int64_t px   = PeriodicInt(cols);
+  std::int64_t py   = PeriodicInt(rows);
+  double       y    = v * rows;
+  std::int64_t iy   = static_cast<std::int64_t>(std::floor(y));
+  double       fyf  = y - static_cast<double>(iy);
+  double       x    = u * cols + ((iy & 1) ? 0.5 : 0.0);
+  std::int64_t ix   = static_cast<std::int64_t>(std::floor(x));
+  double       fxf  = x - static_cast<double>(ix);
+  double       top  = 1.0;
+  if (mortar > 0.0) {
+    double mx = mortar;
+    double my = std::min(0.49, mortar * (rows / cols));
+    top       = Smoothstep(0.0, mx, fxf) *
+                Smoothstep(0.0, mx, 1.0 - fxf) *
+                Smoothstep(0.0, my, fyf) *
+                Smoothstep(0.0, my, 1.0 - fyf);
+  }
+  double id = Hash01(WrapLattice(ix, px), WrapLattice(iy, py), seed ^ 0x517cc1b7u);
+  return top * (1.0 - variation * id);
+}
+
+
+double EvalCraters(double        u,
+                   double        v,
+                   double        fx,
+                   double        fy,
+                   std::int64_t  px,
+                   std::int64_t  py,
+                   int           layers,
+                   double        density,
+                   std::uint32_t seed) {
+  double       h     = 0.65;
+  double       depth = 0.36;
+  std::int64_t scale = 1;
+  for (int l = 0; l < layers; l++) {
+    double        s   = static_cast<double>(scale);
+    double        x   = u * fx * s;
+    double        y   = v * fy * s;
+    std::int64_t  ix  = static_cast<std::int64_t>(std::floor(x));
+    std::int64_t  iy  = static_cast<std::int64_t>(std::floor(y));
+    double        fxf = x - static_cast<double>(ix);
+    double        fyf = y - static_cast<double>(iy);
+    std::int64_t  lpx = px * scale;
+    std::int64_t  lpy = py * scale;
+    std::uint32_t ls  = seed + static_cast<std::uint32_t>(l) * 0x9e3779b9u;
+    for (int j = -1; j <= 1; j++) {
+      std::uint32_t wy = WrapLattice(iy + j, lpy);
+      for (int i = -1; i <= 1; i++) {
+        std::uint32_t wx = WrapLattice(ix + i, lpx);
+        if (Hash01(wx, wy, ls + 0x85ebca6bu) >= density) { continue; }
+        std::uint32_t h1  = Hash2(wx, wy, ls);
+        std::uint32_t h2  = NoiseHash(h1 ^ 0x9e3779b9u);
+        double        ox  = static_cast<double>(h1 & 0xFFFFFFu) / static_cast<double>(0x1000000u);
+        double        oy  = static_cast<double>(h2 & 0xFFFFFFu) / static_cast<double>(0x1000000u);
+        double        rad = 0.20 + 0.22 * Hash01(wx, wy, ls + 0xc2b2ae35u);
+        double        dx  = fxf - static_cast<double>(i) - (0.15 + 0.7 * ox);
+        double        dy  = fyf - static_cast<double>(j) - (0.15 + 0.7 * oy);
+        double        r   = std::hypot(dx, dy) / rad;
+        if (r >= 1.6) { continue; }
+        double bowl    = r < 1.0 ? (r * r - 1.0) * (1.0 - 0.18 * (1.0 - r) * (1.0 - r)) : 0.0;
+        double rim_x   = r - 1.0;
+        double rim     = 0.24 * std::exp(-rim_x * rim_x * 9.0);
+        double profile = bowl + rim;
+        if (l == 0 && rad > 0.34 && r < 0.3) { profile += 0.26 * std::exp(-r * r * 55.0); }
+        double fade  = 1.0 - Smoothstep(1.15, 1.6, r);
+        h           += depth * profile * fade * (rad / 0.42);
+      }
+    }
+    depth *= 0.48;
+    scale *= 2;
+  }
+  return std::clamp(h, 0.0, 1.0);
+}
+
+
+double EvalUniform(double        u,
+                   double        v,
+                   double        fx,
+                   double        fy,
+                   std::int64_t  px,
+                   std::int64_t  py,
+                   std::uint32_t seed) {
+  double        x  = u * fx;
+  double        y  = v * fy;
+  std::int64_t  ix = static_cast<std::int64_t>(std::floor(x));
+  std::int64_t  iy = static_cast<std::int64_t>(std::floor(y));
+  double        tx = x - static_cast<double>(ix);
+  double        ty = y - static_cast<double>(iy);
+  std::uint32_t i0 = WrapLattice(ix, px), i1 = WrapLattice(ix + 1, px);
+  std::uint32_t j0 = WrapLattice(iy, py), j1 = WrapLattice(iy + 1, py);
+  double        v00 = Hash01(i0, j0, seed);
+  double        v10 = Hash01(i1, j0, seed);
+  double        v01 = Hash01(i0, j1, seed);
+  double        v11 = Hash01(i1, j1, seed);
+  double        a   = v00 + tx * (v10 - v00);
+  double        b   = v01 + tx * (v11 - v01);
+  return a + ty * (b - a);
+}
+
+
+struct ProceduralSpec {
+  const double*              frequency;
+  int                        seed;
+  double                     warp;
+  const double*              clip;
+  double                     power;
+  int                        nlevels;
+  double                     softness;
+  bool                       invert;
+  const std::vector<double>& params;
+};
+
+
+double ParamOr(const std::vector<double>& params, std::size_t index, double fallback) {
+  return params.size() > index ? params[index] : fallback;
+}
+
+
+// fill one 2D face for any procedural builtin (excluding gradient, checker, flat)
+void FillProceduralFace(std::byte*            rgb,
+                        float*                scalar,
+                        int                   w,
+                        int                   h,
+                        mjtBuiltin            b,
+                        const ProceduralSpec& ps,
+                        const double          rgb1[3],
+                        const double          rgb2[3],
+                        bool                  force_inclusive = false) {
+  const double        fx        = ps.frequency[0];
+  const double        fy        = ps.frequency[1];
+  const std::int64_t  px        = PeriodicInt(fx);
+  const std::int64_t  py        = PeriodicInt(fy);
+  const std::uint32_t useed     = static_cast<std::uint32_t>(ps.seed);
+  const bool          inclusive = force_inclusive || !mjCTexture::IsHalfOpen2D(b);
+  const int    octaves = b == mjBUILTIN_PERLIN ? static_cast<int>(ParamOr(ps.params, 0, 4.0)) : 0;
+  const double gain    = ParamOr(ps.params, 1, 0.5);
+  const double lacunarity = ParamOr(ps.params, 2, 2.0);
+  const double p0         = ParamOr(ps.params, 0, 0.0);
+  const double p1         = ParamOr(ps.params, 1, 0.0);
+  const double sym_ramp   = ParamOr(ps.params, 0, 1.0);
+  const double jitter     = ParamOr(ps.params, 0, 0.9);
+  const double vwidth     = ParamOr(ps.params, 1, 0.15);
+  const double vgap       = ParamOr(ps.params, 1, 0.05);
+  const double sym_dune   = ParamOr(ps.params, 1, 0.72);
+  const double mortar     = ParamOr(ps.params, 0, 0.06);
+  const double variation  = ParamOr(ps.params, 1, 0.25);
+  const int    layers  = b == mjBUILTIN_CRATERS ? static_cast<int>(ParamOr(ps.params, 0, 3.0)) : 0;
+  const double density = ParamOr(ps.params, 1, 0.6);
+  const bool   sym =
+      inclusive &&
+      ps.warp == 0.0 &&
+      (b == mjBUILTIN_PYRAMID || b == mjBUILTIN_DOME || (b == mjBUILTIN_RAMP && sym_ramp == 0.5));
+
+  for (int r = 0; r < h; r++) {
+    int    rs = (sym && py > 0) ? std::min(r, h - 1 - r) : r;
+    double v0 =
+        inclusive ? (h > 1 ? static_cast<double>(rs) / (h - 1) : 0.5) : static_cast<double>(r) / h;
+    for (int c = 0; c < w; c++) {
+      int    cs = (sym && px > 0) ? std::min(c, w - 1 - c) : c;
+      double u  = inclusive ? (w > 1 ? static_cast<double>(cs) / (w - 1) : 0.5)
+                            : static_cast<double>(c) / w;
+      double v  = v0;
+      Warp2D(u, v, fx, fy, ps.warp, useed);
+      double t = 0.0;
+      switch (b) {
+        case mjBUILTIN_PERLIN:
+          t = Fbm3(u * fx, v * fy, 0.0, fx, fy, 0.0, octaves, gain, lacunarity, useed);
+          break;
+        case mjBUILTIN_WAVES:
+          t = EvalWaves(u, v, fx, fy, p0, p1);
+          break;
+        case mjBUILTIN_PYRAMID:
+          t = EvalPyramid(u, v, fx, fy);
+          break;
+        case mjBUILTIN_RAMP:
+          t = EvalRamp(u, v, fx, fy, sym_ramp);
+          break;
+        case mjBUILTIN_DOME:
+          t = EvalDome(u, v, fx, fy, p0);
+          break;
+        case mjBUILTIN_VORONOI:
+          t = std::clamp(EvalVoronoi(u * fx, v * fy, px, py, jitter, useed).f1 * 1.15, 0.0, 1.0);
+          break;
+        case mjBUILTIN_VORONOI_EDGE: {
+          VoronoiSample vs = EvalVoronoi(u * fx, v * fy, px, py, jitter, useed);
+          double        d  = vs.f2 - vs.f1;
+          t                = vwidth > 0.0 ? Smoothstep(0.0, vwidth, d) : std::clamp(d, 0.0, 1.0);
+          break;
+        }
+        case mjBUILTIN_VORONOI_CELL: {
+          VoronoiSample vs = EvalVoronoi(u * fx, v * fy, px, py, jitter, useed);
+          if (vgap > 0.0) {
+            t = Smoothstep(0.3 * vgap, vgap, vs.f2 - vs.f1) * (0.25 + 0.75 * vs.cell_id);
+          } else {
+            t = vs.cell_id;
+          }
+          break;
+        }
+        case mjBUILTIN_DUNES:
+          t = EvalDunes(u, v, fx, fy, p0, sym_dune);
+          break;
+        case mjBUILTIN_BRICK:
+          t = EvalBrick(u, v, fx, fy, mortar, variation, useed);
+          break;
+        case mjBUILTIN_CRATERS:
+          t = EvalCraters(u, v, fx, fy, px, py, layers, density, useed);
+          break;
+        case mjBUILTIN_UNIFORM:
+          t = EvalUniform(u, v, fx, fy, px, py, useed);
+          break;
+        default:
+          break;
+      }
+      t          = ShapeScalar(t, ps.clip, ps.nlevels, ps.softness, ps.power, ps.invert);
+      size_t idx = static_cast<size_t>(r) * w + c;
+      if (scalar) { scalar[idx] = static_cast<float>(t); }
+      if (rgb) { BlendRgb(rgb + 3 * idx, rgb2, rgb1, t); }
+    }
+  }
+}
+
+
+// fill one 2D builtin face (rgb and/or float32 scalar; caller zero-initializes scalar)
+void FillBuiltin2DFace(std::byte*            rgb,
+                       float*                scalar,
+                       int                   w,
+                       int                   h,
+                       mjtBuiltin            b,
+                       const ProceduralSpec& ps,
+                       const double          rgb1[3],
+                       const double          rgb2[3],
+                       const std::byte       RGB1[3],
+                       const std::byte       RGB2[3],
+                       bool                  force_inclusive) {
+  const bool shaped =
+      (ps.clip[0] > 0.0 || ps.clip[1] < 1.0 || ps.nlevels >= 2 || ps.power != 1.0 || ps.invert);
+  if (b == mjBUILTIN_GRADIENT) {
+    for (int r = 0; r < h; r++) {
+      double y0 = h > 1 ? 1.0 - 2.0 * r / ((double)(h - 1)) : 0.0;
+      for (int c = 0; c < w; c++) {
+        // compute normalized coordinates and radius
+        double x = w > 1 ? 2.0 * c / ((double)(w - 1)) - 1.0 : 0.0;
+        double y = y0;
+        if (ps.warp > 0.0) {
+          double u = 0.5 * (x + 1.0);
+          double v = 0.5 * (1.0 - y);
+          Warp2D(u,
+                 v,
+                 ps.frequency[0],
+                 ps.frequency[1],
+                 ps.warp,
+                 static_cast<std::uint32_t>(ps.seed));
+          x = 2.0 * u - 1.0;
+          y = 1.0 - 2.0 * v;
+        }
+        double pos   = 2 * sqrt(x * x + y * y) - 1;
+        double alpha = Sigmoid(pos);
+        double t   = shaped
+                         ? ShapeScalar(alpha, ps.clip, ps.nlevels, ps.softness, ps.power, ps.invert)
+                         : alpha;
+        size_t idx = (size_t)r * w + c;
+        if (scalar) { scalar[idx] = (float)t; }
+        if (rgb) { BlendRgb(rgb + 3 * idx, rgb2, rgb1, t); }
+      }
+    }
+  } else if (b == mjBUILTIN_CHECKER) {
+    for (int r = 0; r < h; r++) {
+      bool top = r < h / 2;
+      for (int c = 0; c < w; c++) {
+        bool alt;
+        if (ps.warp > 0.0) {
+          double u = (static_cast<double>(c) + 0.5) / w;
+          double v = (static_cast<double>(r) + 0.5) / h;
+          Warp2D(u,
+                 v,
+                 ps.frequency[0],
+                 ps.frequency[1],
+                 ps.warp,
+                 static_cast<std::uint32_t>(ps.seed));
+          u   -= std::floor(u);
+          v   -= std::floor(v);
+          alt  = ((v < 0.5) != (u < 0.5)) != ps.invert;
+        } else {
+          alt = (top != (c < w / 2)) != ps.invert;
+        }
+        size_t idx = (size_t)r * w + c;
+        if (scalar) { scalar[idx] = alt ? 1.0f : 0.0f; }
+        if (rgb) { memcpy(rgb + 3 * idx, alt ? RGB2 : RGB1, 3); }
+      }
+    }
+  } else if (b == mjBUILTIN_FLAT) {
+    const size_t npix = (size_t)w * h;
+    if (rgb) {
+      const std::byte* col = ps.invert ? RGB2 : RGB1;
+      for (size_t i = 0; i < npix; i++) { memcpy(rgb + 3 * i, col, 3); }
+    }
+    if (scalar && ps.invert) { std::fill(scalar, scalar + npix, 1.0f); }
+  } else {
+    FillProceduralFace(rgb, scalar, w, h, b, ps, rgb1, rgb2, force_inclusive);
+  }
+}
+
+}  // namespace
+
+
+// draw edge or cross mark on one RGB texture face
+static void DrawFaceMarks(std::byte* rgb, const std::byte* RGBm, int mark, int width, int height) {
+  if (mark == mjMARK_EDGE) {
+    for (mjtSize r = 0; r < height; r++) {
+      memcpy(rgb + 3 * (r * width + 0), RGBm, 3);
+      memcpy(rgb + 3 * (r * width + width - 1), RGBm, 3);
+    }
+    for (mjtSize c = 0; c < width; c++) {
+      memcpy(rgb + 3 * (0 * width + c), RGBm, 3);
+      memcpy(rgb + 3 * (static_cast<mjtSize>(height - 1) * width + c), RGBm, 3);
+    }
+  } else if (mark == mjMARK_CROSS) {
+    // for even dimensions, mark both center pixels so the cross is centered
+    mjtSize col0 = (width - 1) / 2;
+    mjtSize col1 = width / 2;
+    mjtSize row0 = (height - 1) / 2;
+    mjtSize row1 = height / 2;
+    for (mjtSize r = 0; r < height; r++) {
+      memcpy(rgb + 3 * (r * width + col0), RGBm, 3);
+      memcpy(rgb + 3 * (r * width + col1), RGBm, 3);
+    }
+    for (mjtSize c = 0; c < width; c++) {
+      memcpy(rgb + 3 * (row0 * width + c), RGBm, 3);
+      memcpy(rgb + 3 * (row1 * width + c), RGBm, 3);
+    }
+  }
+}
+
+
+// set undefined cube faces to rgb1
+static void FillUndefinedCubeFaces(std::vector<std::byte>& data,
+                                   const int               loaded[6],
+                                   int                     width,
+                                   const double            rgb1[3]) {
+  for (mjtSize i = 0; i < 6; i++) {
+    if (!loaded[i]) {
+      for (mjtSize k = 0; k < width; k++) {
+        for (mjtSize s = 0; s < width; s++) {
+          for (mjtSize j = 0; j < 3; j++) {
+            data[i * 3 * width * width + 3 * (k * width + s) + j] = (std::byte)(255 * rgb1[j]);
+          }
+        }
+      }
+    }
+  }
+}
+
+
+// evaluate the 2D builtin scalar field in [0, 1] directly at (w, h)
+void mjCTexture::EvalScalar2D(int w, int h, std::vector<float>& out) const {
+  if (w < 1 || h < 1) { throw mjCError(this, "Builtin texture too large"); }
+  AllocateScalar(this, static_cast<std::int64_t>(w) * h, out);
+  const ProceduralSpec ps = {
+      frequency,
+      seed,
+      warp,
+      clip,
+      power,
+      levels,
+      softness,
+      invert != 0,
+      params_,
+  };
+  FillBuiltin2DFace(nullptr,
+                    out.data(),
+                    w,
+                    h,
+                    builtin,
+                    ps,
+                    rgb1,
+                    rgb2,
+                    nullptr,
+                    nullptr,
+                    /*force_inclusive=*/true);
 }
 
 
 // make builtin: 2D
 void mjCTexture::Builtin2D(void) {
   std::byte RGB1[3], RGB2[3], RGBm[3];
-  // convert fixed colors
   for (int j = 0; j < 3; j++) {
     RGB1[j] = (std::byte)(255 * rgb1[j]);
     RGB2[j] = (std::byte)(255 * rgb2[j]);
     RGBm[j] = (std::byte)(255 * markrgb[j]);
   }
 
+  // allocate float32 scalar field only when needed (hfield, color ramp, or contour marks)
+  const bool          use_ramp    = !colors_.empty();
+  const bool          want_scalar = need_scalar_ || use_ramp || mark == mjMARK_CONTOUR;
+  std::vector<float>  local_scalar;
+  std::vector<float>* scalar_vec = nullptr;
+  float*              scalar     = nullptr;
+  if (want_scalar) {
+    scalar_vec = need_scalar_ ? &scalar_ : &local_scalar;
+    AllocateScalar(this, static_cast<std::int64_t>(width) * height, *scalar_vec);
+    scalar = scalar_vec->data();
+  }
+  std::byte* rgb = use_ramp ? nullptr : data_.data();
+
   //------------------ face
 
-  // gradient
-  if (builtin == mjBUILTIN_GRADIENT) {
-    for (int r = 0; r < height; r++) {
-      for (int c = 0; c < width; c++) {
-        // compute normalized coordinates and radius
-        double x   = 2 * c / ((double)(width - 1)) - 1;
-        double y   = 1 - 2 * r / ((double)(height - 1));
-        double pos = 2 * sqrt(x * x + y * y) - 1;
+  const ProceduralSpec ps = {
+      frequency,
+      seed,
+      warp,
+      clip,
+      power,
+      levels,
+      softness,
+      invert != 0,
+      params_,
+  };
+  FillBuiltin2DFace(rgb,
+                    scalar,
+                    width,
+                    height,
+                    builtin,
+                    ps,
+                    rgb1,
+                    rgb2,
+                    RGB1,
+                    RGB2,
+                    /*force_inclusive=*/false);
 
-        // interpolate through sigmoid
-        interp(data_.data() + 3 * (r * width + c), rgb2, rgb1, pos);
-      }
-    }
-  }
-
-  // checker
-  else if (builtin == mjBUILTIN_CHECKER) {
-    checker(data_.data(), RGB1, RGB2, width, height);
-  }
-
-  // flat
-  else if (builtin == mjBUILTIN_FLAT) {
-    for (int r = 0; r < height; r++) {
-      for (int c = 0; c < width; c++) { memcpy(data_.data() + 3 * (r * width + c), RGB1, 3); }
-    }
+  if (use_ramp) {
+    ColorizeRamp(data_.data(), *scalar_vec, colors_, stops_, colorspace == mjCOLORSPACE_SRGB);
   }
 
   //------------------ marks
 
-  // edge
-  if (mark == mjMARK_EDGE) {
-    for (int r = 0; r < height; r++) {
-      memcpy(data_.data() + 3 * (r * width + 0), RGBm, 3);
-      memcpy(data_.data() + 3 * (r * width + width - 1), RGBm, 3);
-    }
-    for (int c = 0; c < width; c++) {
-      memcpy(data_.data() + 3 * (0 * width + c), RGBm, 3);
-      memcpy(data_.data() + 3 * ((height - 1) * width + c), RGBm, 3);
-    }
-  }
-
-  // cross
-  else if (mark == mjMARK_CROSS) {
-    for (int r = 0; r < height; r++) {
-      memcpy(data_.data() + 3 * (r * width + width / 2), RGBm, 3);
-    }
-    for (int c = 0; c < width; c++) {
-      memcpy(data_.data() + 3 * (height / 2 * width + c), RGBm, 3);
-    }
+  // edge or cross
+  if (mark == mjMARK_EDGE || mark == mjMARK_CROSS) {
+    DrawFaceMarks(data_.data(), RGBm, mark, width, height);
   }
 
   // random dots
   else if (mark == mjMARK_RANDOM && random > 0) {
     randomdot(data_.data(), markrgb, width, height, random);
   }
+
+  // contour lines
+  else if (mark == mjMARK_CONTOUR) {
+    DrawContourMarks(data_.data(), scalar, RGBm, width, height);
+  }
 }
 
 
 // make builtin: Cube
 void mjCTexture::BuiltinCube(void) {
-  std::byte RGB1[3], RGB2[3], RGBm[3], RGBi[3];
-  int       w = width;
+  int w = width;
   if (w > std::numeric_limits<int>::max() / w) {
     throw mjCError(this, "Cube texture width is too large.");
   }
-  mjtSize ww = width * width;
+  mjtSize ww = (mjtSize)w * (mjtSize)w;
 
-  // convert fixed colors
+  std::byte RGB1[3], RGB2[3], RGBm[3];
   for (int j = 0; j < 3; j++) {
     RGB1[j] = (std::byte)(255 * rgb1[j]);
     RGB2[j] = (std::byte)(255 * rgb2[j]);
     RGBm[j] = (std::byte)(255 * markrgb[j]);
   }
 
+  // allocate float32 scalar field only when needed (color ramp or contour marks)
+  const bool         use_ramp    = !colors_.empty();
+  const bool         want_scalar = use_ramp || mark == mjMARK_CONTOUR;
+  std::vector<float> scalar_vec;
+  float*             scalar = nullptr;
+  if (want_scalar) {
+    AllocateScalar(this, 6 * static_cast<std::int64_t>(ww), scalar_vec);
+    scalar = scalar_vec.data();
+  }
+  std::byte* rgb = use_ramp ? nullptr : data_.data();
+
   //------------------ faces
+
+  const ProceduralSpec ps = {
+      frequency,
+      seed,
+      warp,
+      clip,
+      power,
+      levels,
+      softness,
+      invert != 0,
+      params_,
+  };
+  const bool shaped =
+      (ps.clip[0] > 0.0 || ps.clip[1] < 1.0 || ps.nlevels >= 2 || ps.power != 1.0 || ps.invert);
 
   // gradient
   if (builtin == mjBUILTIN_GRADIENT) {
-    if (ww > std::numeric_limits<std::int64_t>::max() / 18) {
-      throw mjCError(this, "Gradient texture width is too large.");
-    }
-    for (int r = 0; r < w; r++) {
-      for (int c = 0; c < w; c++) {
-        // compute normalized pixel coordinates
-        double x = 2 * c / ((double)(w - 1)) - 1;
-        double y = 1 - 2 * r / ((double)(w - 1));
+    if (ps.warp > 0.0) {
+      const double freq = frequency[0] > 0.0 ? frequency[0] : frequency[1];
+      for (int face = 0; face < 6; face++) {
+        std::byte* face_rgb    = rgb ? rgb + face * 3 * ww : nullptr;
+        float*     face_scalar = scalar ? scalar + face * ww : nullptr;
+        for (int r = 0; r < w; r++) {
+          double ts = w > 1 ? 2.0 * r / ((double)(w - 1)) - 1.0 : 0.0;
+          for (int c = 0; c < w; c++) {
+            double dir[3];
+            CubeFaceDir(dir, face, w > 1 ? 2.0 * c / ((double)(w - 1)) - 1.0 : 0.0, ts);
+            Warp3D(dir, freq, ps.warp, static_cast<std::uint32_t>(ps.seed));
+            double  el  = std::asin(std::clamp(dir[1], -1.0, 1.0)) / (0.5 * mjPI);
+            double  t   = ShapeScalar(1.0 - Sigmoid(el),
+                                      ps.clip,
+                                      ps.nlevels,
+                                      ps.softness,
+                                      ps.power,
+                                      ps.invert);
+            mjtSize idx = (mjtSize)r * w + c;
+            if (face_scalar) { face_scalar[idx] = (float)t; }
+            if (face_rgb) { BlendRgb(face_rgb + 3 * idx, rgb2, rgb1, t); }
+          }
+        }
+      }
+    } else {
+      std::byte RGBi[3];
+      for (int r = 0; r < w; r++) {
+        double y = w > 1 ? 1.0 - 2.0 * r / ((double)(w - 1)) : 0.0;
+        for (int c = 0; c < w; c++) {
+          // compute normalized pixel coordinates
+          double x = w > 1 ? 2.0 * c / ((double)(w - 1)) - 1.0 : 0.0;
 
-        // compute normalized elevation for sides and up/down
-        double elside = asin(y / sqrt(1 + x * x + y * y)) / (0.5 * mjPI);
-        double elup   = 1 - acos(1.0 / sqrt(1 + x * x + y * y)) / (0.5 * mjPI);
+          // compute normalized elevation for sides and up/down
+          double  elside = asin(y / sqrt(1 + x * x + y * y)) / (0.5 * mjPI);
+          double  elup   = 1 - acos(1.0 / sqrt(1 + x * x + y * y)) / (0.5 * mjPI);
+          double  aside  = Sigmoid(elside);
+          double  aup    = Sigmoid(elup);
+          double  adown  = Sigmoid(-elup);
+          mjtSize idx    = (mjtSize)r * w + c;
 
-        // set sides
-        interp(RGBi, rgb1, rgb2, elside);
-        memcpy(data_.data() + 0 * 3 * ww + 3 * (r * w + c), RGBi, 3);  // 0: right
-        memcpy(data_.data() + 1 * 3 * ww + 3 * (r * w + c), RGBi, 3);  // 1: left
-        memcpy(data_.data() + 4 * 3 * ww + 3 * (r * w + c), RGBi, 3);  // 4: front
-        memcpy(data_.data() + 5 * 3 * ww + 3 * (r * w + c), RGBi, 3);  // 5: back
+          if (!shaped) {
+            if (rgb) {
+              // set sides
+              BlendRgb(RGBi, rgb1, rgb2, aside);
+              memcpy(rgb + 0 * 3 * ww + 3 * idx, RGBi, 3);  // 0: right
+              memcpy(rgb + 1 * 3 * ww + 3 * idx, RGBi, 3);  // 1: left
+              memcpy(rgb + 4 * 3 * ww + 3 * idx, RGBi, 3);  // 4: front
+              memcpy(rgb + 5 * 3 * ww + 3 * idx, RGBi, 3);  // 5: back
 
-        // set up and down
-        interp(data_.data() + 2 * 3 * ww + 3 * (r * w + c), rgb1, rgb2, elup);   // 2: up
-        interp(data_.data() + 3 * 3 * ww + 3 * (r * w + c), rgb1, rgb2, -elup);  // 3: down
+              // set up and down
+              BlendRgb(rgb + 2 * 3 * ww + 3 * idx, rgb1, rgb2, aup);    // 2: up
+              BlendRgb(rgb + 3 * 3 * ww + 3 * idx, rgb1, rgb2, adown);  // 3: down
+            }
+            if (scalar) {
+              float tside          = (float)(1.0 - aside);
+              scalar[0 * ww + idx] = tside;                 // 0: right
+              scalar[1 * ww + idx] = tside;                 // 1: left
+              scalar[2 * ww + idx] = (float)(1.0 - aup);    // 2: up
+              scalar[3 * ww + idx] = (float)(1.0 - adown);  // 3: down
+              scalar[4 * ww + idx] = tside;                 // 4: front
+              scalar[5 * ww + idx] = tside;                 // 5: back
+            }
+          } else {
+            double tside =
+                ShapeScalar(1.0 - aside, ps.clip, ps.nlevels, ps.softness, ps.power, ps.invert);
+            double tup =
+                ShapeScalar(1.0 - aup, ps.clip, ps.nlevels, ps.softness, ps.power, ps.invert);
+            double tdown =
+                ShapeScalar(1.0 - adown, ps.clip, ps.nlevels, ps.softness, ps.power, ps.invert);
+            if (rgb) {
+              BlendRgb(RGBi, rgb2, rgb1, tside);
+              memcpy(rgb + 0 * 3 * ww + 3 * idx, RGBi, 3);
+              memcpy(rgb + 1 * 3 * ww + 3 * idx, RGBi, 3);
+              memcpy(rgb + 4 * 3 * ww + 3 * idx, RGBi, 3);
+              memcpy(rgb + 5 * 3 * ww + 3 * idx, RGBi, 3);
+              BlendRgb(rgb + 2 * 3 * ww + 3 * idx, rgb2, rgb1, tup);
+              BlendRgb(rgb + 3 * 3 * ww + 3 * idx, rgb2, rgb1, tdown);
+            }
+            if (scalar) {
+              scalar[0 * ww + idx] = (float)tside;
+              scalar[1 * ww + idx] = (float)tside;
+              scalar[2 * ww + idx] = (float)tup;
+              scalar[3 * ww + idx] = (float)tdown;
+              scalar[4 * ww + idx] = (float)tside;
+              scalar[5 * ww + idx] = (float)tside;
+            }
+          }
+        }
       }
     }
   }
 
   // checker
   else if (builtin == mjBUILTIN_CHECKER) {
-    checker(data_.data() + 0 * 3 * ww, RGB1, RGB2, w, w);
-    checker(data_.data() + 1 * 3 * ww, RGB1, RGB2, w, w);
-    checker(data_.data() + 2 * 3 * ww, RGB1, RGB2, w, w);
-    checker(data_.data() + 3 * 3 * ww, RGB1, RGB2, w, w);
-    checker(data_.data() + 4 * 3 * ww, RGB2, RGB1, w, w);
-    checker(data_.data() + 5 * 3 * ww, RGB2, RGB1, w, w);
-  }
-
-  // flat
-  else if (builtin == mjBUILTIN_FLAT) {
+    const std::uint32_t useed = static_cast<std::uint32_t>(ps.seed);
     for (int r = 0; r < w; r++) {
+      bool top = r < w / 2;
       for (int c = 0; c < w; c++) {
-        // set sides and up
-        memcpy(data_.data() + 0 * 3 * ww + 3 * (r * w + c), RGB1, 3);
-        memcpy(data_.data() + 1 * 3 * ww + 3 * (r * w + c), RGB1, 3);
-        memcpy(data_.data() + 2 * 3 * ww + 3 * (r * w + c), RGB1, 3);
-        memcpy(data_.data() + 4 * 3 * ww + 3 * (r * w + c), RGB1, 3);
-        memcpy(data_.data() + 5 * 3 * ww + 3 * (r * w + c), RGB1, 3);
-
-        // set down
-        memcpy(data_.data() + 3 * 3 * ww + 3 * (r * w + c), RGB2, 3);
+        bool alt;
+        if (ps.warp > 0.0) {
+          double u = (static_cast<double>(c) + 0.5) / w;
+          double v = (static_cast<double>(r) + 0.5) / w;
+          Warp2D(u, v, ps.frequency[0], ps.frequency[1], ps.warp, useed);
+          u   -= std::floor(u);
+          v   -= std::floor(v);
+          alt  = ((v < 0.5) != (u < 0.5)) != ps.invert;
+        } else {
+          alt = (top != (c < w / 2)) != ps.invert;
+        }
+        mjtSize idx = (mjtSize)r * w + c;
+        if (rgb) {
+          const std::byte* c0 = alt ? RGB2 : RGB1;
+          const std::byte* c1 = alt ? RGB1 : RGB2;
+          memcpy(rgb + 0 * 3 * ww + 3 * idx, c0, 3);
+          memcpy(rgb + 1 * 3 * ww + 3 * idx, c0, 3);
+          memcpy(rgb + 2 * 3 * ww + 3 * idx, c0, 3);
+          memcpy(rgb + 3 * 3 * ww + 3 * idx, c0, 3);
+          memcpy(rgb + 4 * 3 * ww + 3 * idx, c1, 3);
+          memcpy(rgb + 5 * 3 * ww + 3 * idx, c1, 3);
+        }
+        if (scalar) {
+          float t0             = alt ? 1.0f : 0.0f;
+          float t1             = alt ? 0.0f : 1.0f;
+          scalar[0 * ww + idx] = t0;
+          scalar[1 * ww + idx] = t0;
+          scalar[2 * ww + idx] = t0;
+          scalar[3 * ww + idx] = t0;
+          scalar[4 * ww + idx] = t1;
+          scalar[5 * ww + idx] = t1;
+        }
       }
     }
+  }
+
+  // flat: sides and up are rgb1 (scalar 0.0f), down is rgb2 (scalar 1.0f)
+  else if (builtin == mjBUILTIN_FLAT) {
+    if (rgb) {
+      const std::byte* top_col = invert ? RGB2 : RGB1;
+      const std::byte* bot_col = invert ? RGB1 : RGB2;
+      for (mjtSize i = 0; i < ww; i++) {
+        memcpy(rgb + 0 * 3 * ww + 3 * i, top_col, 3);
+        memcpy(rgb + 1 * 3 * ww + 3 * i, top_col, 3);
+        memcpy(rgb + 2 * 3 * ww + 3 * i, top_col, 3);
+        memcpy(rgb + 3 * 3 * ww + 3 * i, bot_col, 3);
+        memcpy(rgb + 4 * 3 * ww + 3 * i, top_col, 3);
+        memcpy(rgb + 5 * 3 * ww + 3 * i, top_col, 3);
+      }
+    }
+    if (scalar) {
+      if (invert) {
+        std::fill(scalar, scalar + 3 * ww, 1.0f);
+        std::fill(scalar + 4 * ww, scalar + 6 * ww, 1.0f);
+      } else {
+        std::fill(scalar + 3 * ww, scalar + 4 * ww, 1.0f);
+      }
+    }
+  }
+
+  // perlin: sampled along the unit face direction for seamless cube edges
+  else if (builtin == mjBUILTIN_PERLIN) {
+    const int    octaves    = static_cast<int>(ParamOr(params_, 0, 4.0));
+    const double gain       = ParamOr(params_, 1, 0.5);
+    const double lacunarity = ParamOr(params_, 2, 2.0);
+    const double freq       = frequency[0] > 0.0 ? frequency[0] : frequency[1];
+    for (int face = 0; face < 6; face++) {
+      std::byte* face_rgb    = rgb ? rgb + face * 3 * ww : nullptr;
+      float*     face_scalar = scalar ? scalar + face * ww : nullptr;
+      for (int r = 0; r < w; r++) {
+        double ts = 2.0 * (r + 0.5) / w - 1.0;
+        for (int c = 0; c < w; c++) {
+          double dir[3];
+          CubeFaceDir(dir, face, 2.0 * (c + 0.5) / w - 1.0, ts);
+          const std::uint32_t useed = static_cast<std::uint32_t>(ps.seed);
+          Warp3D(dir, freq, ps.warp, useed);
+          double t   = Fbm3(dir[0] * freq,
+                            dir[1] * freq,
+                            dir[2] * freq,
+                            0.0,
+                            0.0,
+                            0.0,
+                            octaves,
+                            gain,
+                            lacunarity,
+                            useed);
+          t          = ShapeScalar(t, ps.clip, ps.nlevels, ps.softness, ps.power, ps.invert);
+          size_t idx = static_cast<size_t>(r) * w + c;
+          if (face_scalar) { face_scalar[idx] = static_cast<float>(t); }
+          if (face_rgb) { BlendRgb(face_rgb + 3 * idx, rgb2, rgb1, t); }
+        }
+      }
+    }
+  }
+
+  // remaining procedural builtins: evaluated once and copied to all 6 faces
+  else {
+    FillProceduralFace(rgb, scalar, w, w, builtin, ps, rgb1, rgb2);
+    for (mjtSize face = 1; face < 6; face++) {
+      if (rgb) { memcpy(rgb + face * 3 * ww, rgb, 3 * ww); }
+      if (scalar) { memcpy(scalar + face * ww, scalar, ww * sizeof(float)); }
+    }
+  }
+
+  if (use_ramp) {
+    ColorizeRamp(data_.data(), scalar_vec, colors_, stops_, colorspace == mjCOLORSPACE_SRGB);
   }
 
   //------------------ marks
 
-  // edge
-  if (mark == mjMARK_EDGE) {
-    for (int j = 0; j < 6; j++) {
-      for (int r = 0; r < w; r++) {
-        memcpy(data_.data() + j * 3 * ww + 3 * (r * w + 0), RGBm, 3);
-        memcpy(data_.data() + j * 3 * ww + 3 * (r * w + w - 1), RGBm, 3);
-      }
-      for (int c = 0; c < w; c++) {
-        memcpy(data_.data() + j * 3 * ww + 3 * (0 * w + c), RGBm, 3);
-        memcpy(data_.data() + j * 3 * ww + 3 * ((w - 1) * w + c), RGBm, 3);
-      }
-    }
-  }
-
-  // cross
-  else if (mark == mjMARK_CROSS) {
-    for (int j = 0; j < 6; j++) {
-      for (int r = 0; r < w; r++) {
-        memcpy(data_.data() + j * 3 * ww + 3 * (r * w + w / 2), RGBm, 3);
-      }
-      for (int c = 0; c < w; c++) {
-        memcpy(data_.data() + j * 3 * ww + 3 * (w / 2 * w + c), RGBm, 3);
-      }
-    }
+  // edge or cross
+  if (mark == mjMARK_EDGE || mark == mjMARK_CROSS) {
+    for (mjtSize j = 0; j < 6; j++) { DrawFaceMarks(data_.data() + j * 3 * ww, RGBm, mark, w, w); }
   }
 
   // random dots
   else if (mark == mjMARK_RANDOM && random > 0) {
     randomdot(data_.data(), markrgb, w, height, random);
   }
+
+  // contour lines
+  else if (mark == mjMARK_CONTOUR) {
+    for (mjtSize j = 0; j < 6; j++) {
+      DrawContourMarks(data_.data() + j * 3 * ww, scalar + j * ww, RGBm, w, w);
+    }
+  }
 }
 
-// load PNG file
-void mjCTexture::LoadPNG(const mjCBase*          obj,
-                         mjResource*             resource,
-                         int                     channels,
-                         std::vector<std::byte>& image,
-                         unsigned int&           w,
-                         unsigned int&           h,
-                         bool&                   is_srgb) {
-  LodePNGColorType color_type;
-  if (channels == 4) {
-    color_type = LCT_RGBA;
-  } else if (channels == 3) {
-    color_type = LCT_RGB;
-  } else if (channels == 1) {
-    color_type = LCT_GREY;
+static void ValidateDecodeFormat(const mjCBase*     obj,
+                                 const char*        resource_name,
+                                 const std::string& mime_type,
+                                 int                channels) {
+  if (mime_type == "image/png") {
+    if (channels != 1 && channels != 3 && channels != 4) {
+      throw mjCError(obj, "Unsupported number of channels: %s", std::to_string(channels).c_str());
+    }
+  } else if (mime_type == "image/ktx") {
+    if (channels != 1) {
+      throw mjCError(obj, "KTX textures must have 1 channel, got %d", nullptr, channels);
+    }
   } else {
-    throw mjCError(obj, "Unsupported number of channels: %s", std::to_string(channels).c_str());
+    std::string msg  = "unsupported content type: '" + mime_type + "' for file '";
+    msg             += std::string(resource_name) + "'";
+    throw mjCError(obj, "%s", msg.c_str());
   }
-  PNGImage png_image = PNGImage::Load(obj, resource, color_type);
-  w                  = png_image.Width();
-  h                  = png_image.Height();
-  is_srgb            = png_image.IsSRGB();
-
-  // Move data into image.
-  image = std::move(png_image).MoveData();
 }
 
-// load KTX file
-void mjCTexture::LoadKTX(const mjCBase*          obj,
-                         mjResource*             resource,
-                         int                     channels,
-                         std::vector<std::byte>& image,
-                         unsigned int&           w,
-                         unsigned int&           h,
-                         bool&                   is_srgb) {
-  if (channels != 1) {
-    throw mjCError(obj, "KTX textures must have 1 channel, got %d", nullptr, channels);
+// decode a texture buffer as compilation stores it, without an element
+void mjCTexture::DecodeBytes(const mjCBase*          obj,
+                             const char*             resource_name,
+                             const void*             buffer,
+                             mjtSize                 nbuffer,
+                             const std::string&      mime_type,
+                             int                     channels,
+                             std::vector<std::byte>& image,
+                             unsigned int&           w,
+                             unsigned int&           h,
+                             bool&                   is_srgb) {
+  const char* safe_name = resource_name ? resource_name : "";
+  ValidateDecodeFormat(obj, safe_name, mime_type, channels);
+  if (nbuffer < 0) { throw mjCError(obj, "could not read texture file '%s'", safe_name); }
+  if constexpr (sizeof(mjtSize) > sizeof(std::size_t)) {
+    if (static_cast<unsigned long long>(nbuffer) > std::numeric_limits<std::size_t>::max()) {
+      throw mjCError(obj, "texture exceeds maximum size: '%s'", safe_name);
+    }
   }
-  const void* buffer    = 0;
-  int         buffer_sz = mju_readResource(resource, &buffer);
-
-  // still not found
-  if (buffer_sz < 0) {
-    throw mjCError(obj, "could not read texture file '%s'", resource->name);
-  } else if (!buffer_sz) {
-    throw mjCError(obj, "texture file is empty: '%s'", resource->name);
+  if (nbuffer > 0 && !buffer) {
+    throw mjCError(obj, "could not read texture file '%s'", safe_name);
   }
-
-  w       = buffer_sz;
-  h       = 1;
-  is_srgb = false;
-
-  image.resize(buffer_sz);
-  memcpy(image.data(), buffer, buffer_sz);
+  if (mime_type == "image/png") {
+    LodePNGColorType color_type = channels == 4 ? LCT_RGBA : channels == 3 ? LCT_RGB : LCT_GREY;
+    PNGImage         png_image  = PNGImage::LoadBuffer(obj,
+                                                       safe_name,
+                                                       static_cast<const unsigned char*>(buffer),
+                                                       static_cast<std::size_t>(nbuffer),
+                                                       color_type);
+    w                           = png_image.Width();
+    h                           = png_image.Height();
+    is_srgb                     = png_image.IsSRGB();
+    image                       = std::move(png_image).MoveData();
+  } else {
+    if (nbuffer == 0) { throw mjCError(obj, "texture file is empty: '%s'", safe_name); }
+    w                 = 0;
+    h                 = 0;
+    is_srgb           = false;
+    const auto* bytes = static_cast<const std::byte*>(buffer);
+    image.assign(bytes, bytes + nbuffer);
+  }
 }
 
 // decode a texture file as compilation stores it, without an element
@@ -6262,18 +7384,22 @@ void mjCTexture::Decode(const mjCBase*          obj,
                         unsigned int&           w,
                         unsigned int&           h,
                         bool&                   is_srgb) {
-  if (mime_type == "image/png") {
-    LoadPNG(obj, resource, channels, image, w, h, is_srgb);
-  } else if (mime_type == "image/ktx") {
-    LoadKTX(obj, resource, channels, image, w, h, is_srgb);
-  } else {
-    std::string msg  = "unsupported content type: '" + mime_type + "' for file '";
-    msg             += std::string(resource->name) + "'";
-    throw mjCError(obj, "%s", msg.c_str());
-  }
+  const char* safe_name = resource->name ? resource->name : "";
+  ValidateDecodeFormat(obj, safe_name, mime_type, channels);
+  const void* buffer    = nullptr;
+  int         buffer_sz = mju_readResource(resource, &buffer);
+  if (buffer_sz < 0) { throw mjCError(obj, "could not read texture file '%s'", safe_name); }
+  DecodeBytes(obj,
+              safe_name,
+              buffer,
+              static_cast<mjtSize>(buffer_sz),
+              mime_type,
+              channels,
+              image,
+              w,
+              h,
+              is_srgb);
 }
-
-// load custom file
 
 void mjCTexture::FlipIfNeeded(std::vector<std::byte>& image, unsigned int w, unsigned int h) {
   // horizontal flip
@@ -6283,11 +7409,7 @@ void mjCTexture::FlipIfNeeded(std::vector<std::byte>& image, unsigned int w, uns
         int  c1   = w - 1 - c;
         auto val1 = nchannel * (r * w + c);
         auto val2 = nchannel * (r * w + c1);
-        for (int ch = 0; ch < nchannel; ch++) {
-          auto tmp         = image[val1 + ch];
-          image[val1 + ch] = image[val2 + ch];
-          image[val2 + ch] = tmp;
-        }
+        for (int ch = 0; ch < nchannel; ch++) { std::swap(image[val1 + ch], image[val2 + ch]); }
       }
     }
   }
@@ -6299,24 +7421,21 @@ void mjCTexture::FlipIfNeeded(std::vector<std::byte>& image, unsigned int w, uns
         int  r1   = h - 1 - r;
         auto val1 = nchannel * (r * w + c);
         auto val2 = nchannel * (r1 * w + c);
-        for (int ch = 0; ch < nchannel; ch++) {
-          auto tmp         = image[val1 + ch];
-          image[val1 + ch] = image[val2 + ch];
-          image[val2 + ch] = tmp;
-        }
+        for (int ch = 0; ch < nchannel; ch++) { std::swap(image[val1 + ch], image[val2 + ch]); }
       }
     }
   }
 }
 
-std::string mjCTexture::GetCacheId(const mjResource* resource, const std::string& asset_type) {
+std::string mjCTexture::GetCacheId(const mjResource*  resource,
+                                   const std::string& asset_type) const {
   std::stringstream ss;
-  ss << resource->name << ";ARGS:content_type=" << asset_type << ",nchannel=" << nchannel
-     << ",hflip=" << hflip << ",vflip=" << vflip << ";";
+  ss << "mjCTexture:" << resource->name << ";ARGS:content_type=" << asset_type
+     << ",nchannel=" << nchannel << ",hflip=" << hflip << ",vflip=" << vflip << ";";
   return ss.str();
 }
 
-// load from PNG or custom file, flip if specified
+// load from PNG or KTX file, flip if specified
 void mjCTexture::LoadFlip(std::string             filename,
                           const mjVFS*            vfs,
                           std::vector<std::byte>& image,
@@ -6326,7 +7445,7 @@ void mjCTexture::LoadFlip(std::string             filename,
   mjCCache* cache = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
 
   struct CachedImage {
-    unsigned int           w, h, n_ch;
+    unsigned int           w, h;
     bool                   is_srgb;
     std::vector<std::byte> image;
   };
@@ -6354,7 +7473,12 @@ void mjCTexture::LoadFlip(std::string             filename,
   // try loading from cache
   mjSpec*     owning_spec = model->FindSpec(compiler);
   mjResource* resource    = LoadResource(owning_spec->modelfiledir->c_str(), filename, vfs);
-  if (cache && cache->PopulateData(GetCacheId(resource, asset_type), resource, callback)) {
+  if (cache &&
+      mjCCache::HasTimestamp(resource) &&
+      cache->PopulateData(GetCacheId(resource, asset_type),
+                          resource,
+                          callback,
+                          &mjCCacheTag::kTexture)) {
     mju_closeResource(resource);
     return;
   }
@@ -6370,7 +7494,7 @@ void mjCTexture::LoadFlip(std::string             filename,
   }
 
   FlipIfNeeded(image, w, h);
-  if (cache) {
+  if (cache && cache->Capacity() > 0 && mjCCache::HasTimestamp(resource)) {
     CachedImage* cached_texture = new CachedImage;
 
     cached_texture->w                 = w;
@@ -6379,14 +7503,44 @@ void mjCTexture::LoadFlip(std::string             filename,
     cached_texture->image             = image;
     std::size_t                  size = sizeof(CachedImage) + image.size();
     std::shared_ptr<CachedImage> cached_data{cached_texture};
-    cache->Insert("", GetCacheId(resource, asset_type), resource, cached_data, size);
+    cache->Insert("",
+                  GetCacheId(resource, asset_type),
+                  resource,
+                  cached_data,
+                  size,
+                  &mjCCacheTag::kTexture);
   }
   mju_closeResource(resource);
 }
 
+// load verbatim file bytes without decoding
+void mjCTexture::LoadRaw(std::string filename, const mjVFS* vfs) {
+  mjSpec* owning_spec = model->FindSpec(compiler);
+  if (!owning_spec) { owning_spec = &model->spec; }
+  mjResource* resource  = LoadResource(owning_spec->modelfiledir->c_str(), filename, vfs);
+  const void* buffer    = nullptr;
+  int         buffer_sz = mju_readResource(resource, &buffer);
+  if (buffer_sz < 0) {
+    std::string resource_name = resource->name ? resource->name : filename;
+    mju_closeResource(resource);
+    throw mjCError(this, "could not read texture file '%s'", resource_name.c_str());
+  }
+  if (!buffer_sz) {
+    std::string resource_name = resource->name ? resource->name : filename;
+    mju_closeResource(resource);
+    throw mjCError(this, "texture file is empty: '%s'", resource_name.c_str());
+  }
+  const auto* bytes = static_cast<const std::byte*>(buffer);
+  data_.assign(bytes, bytes + buffer_sz);
+  mju_closeResource(resource);
+  width  = 0;
+  height = 0;
+  raw_   = true;
+}
+
 // load 2D
 void mjCTexture::Load2D(std::string filename, const mjVFS* vfs) {
-  // load PNG or custom
+  // load PNG or KTX
   unsigned int w, h;
   bool         is_srgb;
 
@@ -6407,7 +7561,7 @@ void mjCTexture::LoadCubeSingle(std::string filename, const mjVFS* vfs) {
     throw mjCError(this, "gridsize must be non-zero and no more than 12 squares in texture");
   }
 
-  // load PNG or custom
+  // load PNG or KTX
   unsigned int           w, h;
   bool                   is_srgb;
   std::vector<std::byte> image;
@@ -6501,17 +7655,7 @@ void mjCTexture::LoadCubeSingle(std::string filename, const mjVFS* vfs) {
     }
 
     // set undefined faces to rgb1
-    for (int i = 0; i < 6; i++) {
-      if (!loaded[i]) {
-        for (int k = 0; k < width; k++) {
-          for (int s = 0; s < width; s++) {
-            for (int j = 0; j < 3; j++) {
-              data_[i * 3 * width * width + 3 * (k * width + s) + j] = (std::byte)(255 * rgb1[j]);
-            }
-          }
-        }
-      }
-    }
+    FillUndefinedCubeFaces(data_, loaded, width, rgb1);
   }
 
   image.clear();
@@ -6534,7 +7678,7 @@ void mjCTexture::LoadCubeSeparate(const mjVFS* vfs) {
       texturedir_       = FilePath(mjs_getString(compiler->texturedir));
       FilePath filename = texturedir_ + FilePath(cubefiles_[i]);
 
-      // load PNG or custom
+      // load PNG or KTX
       unsigned int w, h;
       bool         is_srgb;
 
@@ -6563,7 +7707,7 @@ void mjCTexture::LoadCubeSeparate(const mjVFS* vfs) {
       if (data_.empty()) {
         width = w;
         if (width >= std::numeric_limits<int>::max() / 6) {
-          throw mjCError(this, "Invalid width of builtin texture");
+          throw mjCError(this, "Invalid width of cube texture");
         }
         height            = 6 * width;
         std::int64_t size = static_cast<std::int64_t>(width) * height;
@@ -6595,17 +7739,7 @@ void mjCTexture::LoadCubeSeparate(const mjVFS* vfs) {
   }
 
   // set undefined faces to rgb1
-  for (int i = 0; i < 6; i++) {
-    if (!loaded[i]) {
-      for (int k = 0; k < width; k++) {
-        for (int s = 0; s < width; s++) {
-          for (int j = 0; j < 3; j++) {
-            data_[i * 3 * width * width + 3 * (k * width + s) + j] = (std::byte)(255 * rgb1[j]);
-          }
-        }
-      }
-    }
-  }
+  FillUndefinedCubeFaces(data_, loaded, width, rgb1);
 }
 
 
@@ -6620,7 +7754,7 @@ const char* mjCTexture::Ineligible(const mjVFS* vfs) const {
   if (vfs) {
     mjSpec* owning_spec = model->FindSpec(compiler);
     if (!owning_spec) { owning_spec = &model->spec; }
-    std::string        file     = model->strippath ? mjuu_strippath(file_) : file_;
+    std::string        file     = model->strippath ? mjuu_stripLocalPath(file_) : file_;
     FilePath           filename = FilePath(mjs_getString(compiler->texturedir)) + FilePath(file);
     mujoco::user::VFS* impl     = mujoco::user::VFS::Upcast(const_cast<mjVFS*>(vfs));
     if (impl->InMemory(owning_spec->modelfiledir->c_str(), filename.c_str())) {
@@ -6640,6 +7774,7 @@ void mjCTexture::Compile(const mjVFS* vfs) {
 
   // by reference: the policy of the model being compiled, unless this texture says otherwise
   byref_      = false;
+  raw_        = false;
   bool policy = model->spec.compiler.passthrough & mjPASSTHROUGH_TEXTURES;
   if ((policy && embed == mjEMBED_AUTO) || embed == mjEMBED_FALSE) {
     if (const char* reason = Ineligible(vfs)) {
@@ -6648,12 +7783,29 @@ void mjCTexture::Compile(const mjVFS* vfs) {
       }
     } else {
       // nothing is read: the model gets the resolved path and no payload
-      if (model->strippath) { file_ = mjuu_strippath(file_); }
+      if (model->strippath) { file_ = mjuu_stripLocalPath(file_); }
       if (GetAssetContentType(file_, content_type_) == "image/ktx") { nchannel = 1; }
       width = height = 0;
       byref_         = true;
       return;
     }
+  }
+
+  // raw file bytes: explicit embed="raw", or KTX under embed="auto" or deprecated embed="true"
+  // (no CPU decoder; TryCompile emits the deprecation warning off the asset thread pool)
+  const bool is_ktx = !file_.empty() && GetAssetContentType(file_, content_type_) == "image/ktx";
+  if (embed == mjEMBED_RAW || (is_ktx && (embed == mjEMBED_AUTO || embed == mjEMBED_TRUE))) {
+    if (const char* reason = Ineligible(/*vfs=*/nullptr)) {
+      if (is_ktx && (hflip || vflip)) { throw mjCError(this, "cannot flip KTX textures"); }
+      throw mjCError(this, "texture cannot be embedded raw: %s", reason);
+    }
+    if (is_ktx) { nchannel = 1; }
+    if (type != mjTEXTURE_2D && nchannel != 3) {
+      throw mjCError(this, "cube and skybox textures loaded from files must have 3 channels");
+    }
+    if (model->strippath) { file_ = mjuu_stripLocalPath(file_); }
+    LoadRaw((texturedir_ + FilePath(file_)).Str(), vfs);
+    return;
   }
 
   // buffer from user
@@ -6676,6 +7828,170 @@ void mjCTexture::Compile(const mjVFS* vfs) {
     // builtin textures are generated with 3 channels
     if (nchannel != 3) { throw mjCError(this, "builtin textures must have 3 channels"); }
 
+    // validate multi-stop color ramp if specified
+    if (!stops_.empty() && colors_.empty()) {
+      throw mjCError(this, "texture 'stops' requires 'colors'");
+    }
+    if (!colors_.empty()) {
+      if (colors_.size() < 6 || colors_.size() % 3 != 0) {
+        throw mjCError(this, "texture 'colors' must contain at least 2 RGB triples (3*k values)");
+      }
+      for (double v : colors_) {
+        if (!(v >= 0.0 && v <= 1.0)) {
+          throw mjCError(this, "texture 'colors' values must be in [0, 1]");
+        }
+      }
+      size_t ncolor = colors_.size() / 3;
+      if (!stops_.empty()) {
+        if (stops_.size() != ncolor) {
+          throw mjCError(this,
+                         "texture 'stops' length (%d) must match number of colors (%d)",
+                         nullptr,
+                         (int)stops_.size(),
+                         (int)ncolor);
+        }
+        for (size_t i = 0; i < ncolor; i++) {
+          if (!(stops_[i] >= 0.0 && stops_[i] <= 1.0)) {
+            throw mjCError(this, "texture 'stops' values must be in [0, 1]");
+          }
+          if (i > 0 && stops_[i] < stops_[i - 1]) {
+            throw mjCError(this, "texture 'stops' must be non-decreasing");
+          }
+        }
+      }
+    }
+
+    // validate procedural parameters and modifiers
+    constexpr double kMaxFrequency = 1e6;
+    if (!(frequency[0] >= 0.0 &&
+          frequency[0] <= kMaxFrequency &&
+          frequency[1] >= 0.0 &&
+          frequency[1] <= kMaxFrequency) ||
+        (frequency[0] == 0.0 && frequency[1] == 0.0)) {
+      throw mjCError(this, "texture 'frequency' must be in [0, 1e6] with at least one positive");
+    }
+    if (!(warp >= 0.0 && warp <= kMaxFrequency)) {
+      throw mjCError(this, "texture 'warp' must be in [0, 1e6]");
+    }
+    if (warp > 0.0 && ((frequency[0] > 0.0 && warp > kMaxFrequency * frequency[0]) ||
+                       (frequency[1] > 0.0 && warp > kMaxFrequency * frequency[1]))) {
+      throw mjCError(this, "texture 'warp' divided by positive 'frequency' must be at most 1e6");
+    }
+    if (!(clip[0] >= 0.0 && clip[0] < clip[1] && clip[1] <= 1.0)) {
+      throw mjCError(this, "texture 'clip' must satisfy 0 <= clip[0] < clip[1] <= 1");
+    }
+    if (!(power > 0.0 && std::isfinite(power))) {
+      throw mjCError(this, "texture 'power' must be finite and positive");
+    }
+    if (levels < 0 || levels == 1) {
+      throw mjCError(this, "texture 'levels' must be 0 or at least 2");
+    }
+    if (!(softness >= 0.0 && softness <= 1.0)) {
+      throw mjCError(this, "texture 'softness' must be in [0, 1]");
+    }
+    int max_params = 0;
+    switch (builtin) {
+      case mjBUILTIN_PERLIN:
+        max_params = 3;
+        break;
+      case mjBUILTIN_WAVES:
+      case mjBUILTIN_VORONOI_EDGE:
+      case mjBUILTIN_VORONOI_CELL:
+      case mjBUILTIN_DUNES:
+      case mjBUILTIN_BRICK:
+      case mjBUILTIN_CRATERS:
+        max_params = 2;
+        break;
+      case mjBUILTIN_RAMP:
+      case mjBUILTIN_DOME:
+      case mjBUILTIN_VORONOI:
+        max_params = 1;
+        break;
+      default:
+        break;
+    }
+    if (params_.size() > static_cast<size_t>(max_params)) {
+      throw mjCError(this,
+                     "texture 'params' accepts at most %d value(s) for this builtin",
+                     nullptr,
+                     max_params);
+    }
+    if (builtin == mjBUILTIN_PERLIN) {
+      int    octaves    = 4;
+      double lacunarity = 2.0;
+      if (!params_.empty()) {
+        if (!(params_[0] >= 1.0 && params_[0] <= 16.0 && std::floor(params_[0]) == params_[0])) {
+          throw mjCError(this, "texture 'params[0]' (octaves) must be an integer in [1, 16]");
+        }
+        octaves = static_cast<int>(params_[0]);
+      }
+      if (params_.size() >= 2 && !(params_[1] >= 0.0 && params_[1] <= 10.0)) {
+        throw mjCError(this, "texture 'params[1]' (gain) must be in [0, 10]");
+      }
+      if (params_.size() >= 3) {
+        if (!(params_[2] >= 1.0 && params_[2] <= kMaxFrequency)) {
+          throw mjCError(this, "texture 'params[2]' (lacunarity) must be in [1, 1e6]");
+        }
+        lacunarity = params_[2];
+      }
+      double max_scale = std::pow(lacunarity, octaves - 1);
+      if (!std::isfinite(max_scale) ||
+          (std::max(frequency[0], frequency[1]) + warp) * max_scale > 1e15) {
+        throw mjCError(this,
+                       "texture 'perlin' effective octave frequency (frequency + warp) * "
+                       "lacunarity^(octaves - 1) must be at most 1e15");
+      }
+    } else if (builtin == mjBUILTIN_WAVES) {
+      if (!params_.empty() && !std::isfinite(params_[0])) {
+        throw mjCError(this, "texture 'params[0]' (phase_x) must be finite");
+      }
+      if (params_.size() >= 2 && !std::isfinite(params_[1])) {
+        throw mjCError(this, "texture 'params[1]' (phase_y) must be finite");
+      }
+    } else if (builtin == mjBUILTIN_DOME) {
+      if (!params_.empty() && !(params_[0] >= 0.0 && params_[0] < 1.0)) {
+        throw mjCError(this, "texture 'params[0]' (plateau) must be in [0, 1)");
+      }
+    } else if (builtin == mjBUILTIN_RAMP) {
+      if (!params_.empty() && !(params_[0] >= 0.0 && params_[0] <= 1.0)) {
+        throw mjCError(this, "texture 'params[0]' (symmetry) must be in [0, 1]");
+      }
+    } else if (builtin == mjBUILTIN_VORONOI ||
+               builtin == mjBUILTIN_VORONOI_EDGE ||
+               builtin == mjBUILTIN_VORONOI_CELL) {
+      if (!params_.empty() && !(params_[0] >= 0.0 && params_[0] <= 1.0)) {
+        throw mjCError(this, "texture 'params[0]' (jitter) must be in [0, 1]");
+      }
+      if (params_.size() >= 2 && !(params_[1] >= 0.0 && params_[1] <= 1.0)) {
+        throw mjCError(this,
+                       builtin == mjBUILTIN_VORONOI_EDGE
+                           ? "texture 'params[1]' (width) must be in [0, 1]"
+                           : "texture 'params[1]' (gap) must be in [0, 1]");
+      }
+    } else if (builtin == mjBUILTIN_DUNES) {
+      if (!params_.empty() && !std::isfinite(params_[0])) {
+        throw mjCError(this, "texture 'params[0]' (angle) must be finite");
+      }
+      if (params_.size() >= 2 && !(params_[1] >= 0.0 && params_[1] <= 1.0)) {
+        throw mjCError(this, "texture 'params[1]' (symmetry) must be in [0, 1]");
+      }
+    } else if (builtin == mjBUILTIN_BRICK) {
+      if (!params_.empty() && !(params_[0] >= 0.0 && params_[0] < 0.5)) {
+        throw mjCError(this, "texture 'params[0]' (mortar) must be in [0, 0.5)");
+      }
+      if (params_.size() >= 2 && !(params_[1] >= 0.0 && params_[1] <= 1.0)) {
+        throw mjCError(this, "texture 'params[1]' (variation) must be in [0, 1]");
+      }
+    } else if (builtin == mjBUILTIN_CRATERS) {
+      if (!params_.empty() &&
+          !(params_[0] >= 1.0 && params_[0] <= 8.0 && std::floor(params_[0]) == params_[0])) {
+        throw mjCError(this, "texture 'params[0]' (layers) must be an integer in [1, 8]");
+      }
+      if (params_.size() >= 2 && !(params_[1] >= 0.0 && params_[1] <= 1.0)) {
+        throw mjCError(this, "texture 'params[1]' (density) must be in [0, 1]");
+      }
+    }
+
     // check width
     if (width < 1) { throw mjCError(this, "Invalid width of builtin texture"); }
 
@@ -6690,12 +8006,14 @@ void mjCTexture::Compile(const mjVFS* vfs) {
     }
 
     std::int64_t size = static_cast<std::int64_t>(width) * height;
-    if (size >= std::numeric_limits<int64_t>::max() / nchannel || size <= 0) {
+    if (size <= 0 ||
+        size >= std::numeric_limits<int64_t>::max() / nchannel ||
+        static_cast<std::uint64_t>(size) > data_.max_size() / static_cast<size_t>(nchannel)) {
       throw mjCError(this, "Builtin texture too large");
     }
     // allocate data
     try {
-      data_.assign(nchannel * size, std::byte(0));
+      data_.assign(static_cast<size_t>(nchannel) * static_cast<size_t>(size), std::byte(0));
     } catch (const std::bad_alloc& e) {
       throw mjCError(this, "Could not allocate memory for texture");
     }
@@ -6833,10 +8151,6 @@ mjCPair::mjCPair(mjCModel* _model, mjCDef* _def) {
   mjs_defaultPair(&spec);
   elemtype = mjOBJ_PAIR;
 
-  // set defaults
-  spec_geomname1_.clear();
-  spec_geomname2_.clear();
-
   // clear internal variables
   geom1     = nullptr;
   geom2     = nullptr;
@@ -6853,7 +8167,7 @@ mjCPair::mjCPair(mjCModel* _model, mjCDef* _def) {
   // point to local
   PointToLocal();
 
-  // in case this camera is not compiled
+  // in case this pair is not compiled
   CopyFromSpec();
 }
 
@@ -6904,51 +8218,17 @@ void mjCPair::CopyFromSpec() {
 
 
 void mjCPair::ResolveReferences(const mjCModel* m) {
-  geomname1_ = prefix + geomname1_ + suffix;
-  geomname2_ = prefix + geomname2_ + suffix;
-  geom1      = (mjCGeom*)m->FindObject(mjOBJ_GEOM, geomname1_);
-  geom2      = (mjCGeom*)m->FindObject(mjOBJ_GEOM, geomname2_);
-
-  if (!geom1 && geom2) {
-    geomname1_ = spec_geomname1_;
-    geom1      = (mjCGeom*)m->FindObject(mjOBJ_GEOM, geomname1_);
-  }
-  if (geom1 && !geom2) {
-    geomname2_ = spec_geomname2_;
-    geom2      = (mjCGeom*)m->FindObject(mjOBJ_GEOM, geomname2_);
-  }
-
-  if (!geom1) {
-    throw mjCError(this, "geom '%s' not found in collision %d", geomname1_.c_str(), id);
-  }
-  if (!geom2) {
-    throw mjCError(this, "geom '%s' not found in collision %d", geomname2_.c_str(), id);
-  }
-
-  // the names which a namespace gives are those of the spec from now on; without one they are
-  // left as written: those of a compiled pair are in the order of the bodies
-  if (!prefix.empty() || !suffix.empty()) {
-    spec_geomname1_ = geomname1_;
-    spec_geomname2_ = geomname2_;
-  }
-  prefix.clear();
-  suffix.clear();
-
-  // swap if body1 > body2
-  if (geom1->body->id > geom2->body->id) {
-    std::string nametmp = geomname1_;
-
-    geomname1_ = geomname2_;
-    geomname2_ = nametmp;
-
-    mjCGeom* geomtmp = geom1;
-
-    geom1 = geom2;
-    geom2 = geomtmp;
-  }
-
-  // get geom ids and body signature
-  signature = ((unsigned int)(geom1->body->id) << 16) + geom2->body->id;
+  signature = ResolvePairReferences(this,
+                                    m,
+                                    mjOBJ_GEOM,
+                                    "geom '%s' not found in collision %d",
+                                    geomname1_,
+                                    geomname2_,
+                                    spec_geomname1_,
+                                    spec_geomname2_,
+                                    geom1,
+                                    geom2,
+                                    [](const mjCGeom* g) { return g->body->id; });
 }
 
 
@@ -6988,12 +8268,9 @@ void mjCPair::Compile(void) {
   // set undefined gap: max
   if (!mjuu_defined(gap)) { gap = std::max(geom1->gap, geom2->gap); }
 
-  // set undefined condim, friction, solref, solimp: different priority
+  // set undefined friction, solref, solimp: different priority
   if (geom1->priority != geom2->priority) {
     mjCGeom* pgh = (geom1->priority > geom2->priority ? geom1 : geom2);
-
-    // condim
-    if (condim < 0) { condim = pgh->condim; }
 
     // friction
     if (!mjuu_defined(friction[0])) {
@@ -7013,52 +8290,47 @@ void mjCPair::Compile(void) {
     }
   }
 
-  // set undefined condim, friction, solref, solimp: same priority
+  // set undefined friction, solref, solimp: same priority
   else {
-    // condim: max
-    if (condim < 0) { condim = std::max(geom1->condim, geom2->condim); }
-
-    // friction: max
+    // friction: mix according to fricmix
     if (!mjuu_defined(friction[0])) {
-      friction[0] = friction[1] = std::max(geom1->friction[0], geom2->friction[0]);
-      friction[2]               = std::max(geom1->friction[1], geom2->friction[1]);
-      friction[3] = friction[4] = std::max(geom1->friction[2], geom2->friction[2]);
+      const mjtNum f1[3] = {
+          static_cast<mjtNum>(geom1->friction[0]),
+          static_cast<mjtNum>(geom1->friction[1]),
+          static_cast<mjtNum>(geom1->friction[2]),
+      };
+      const mjtNum f2[3] = {
+          static_cast<mjtNum>(geom2->friction[0]),
+          static_cast<mjtNum>(geom2->friction[1]),
+          static_cast<mjtNum>(geom2->friction[2]),
+      };
+      mjtNum fri[3];
+      mj_mixFriction(fri, f1, f2, model->option.fricmix);
+      friction[0] = friction[1] = fri[0];
+      friction[2]               = fri[1];
+      friction[3] = friction[4] = fri[2];
     }
 
-    // solver mix factor
-    double mix;
-    if (geom1->solmix >= mjEPS && geom2->solmix >= mjEPS) {
-      mix = geom1->solmix / (geom1->solmix + geom2->solmix);
-    } else if (geom1->solmix < mjEPS && geom2->solmix < mjEPS) {
-      mix = 0.5;
-    } else if (geom1->solmix < mjEPS) {
-      mix = 0.0;
-    } else {
-      mix = 1.0;
-    }
-
-    // reference
+    // reference: mix according to solmix
     if (!mjuu_defined(solref[0])) {
-      // standard: mix
-      if (geom1->solref[0] > 0 && geom2->solref[0] > 0) {
-        for (int i = 0; i < mjNREF; i++) {
-          solref[i] = mix * geom1->solref[i] + (1 - mix) * geom2->solref[i];
-        }
+      mjtNum sr1[mjNREF], sr2[mjNREF], sr[mjNREF];
+      for (int i = 0; i < mjNREF; i++) {
+        sr1[i] = static_cast<mjtNum>(geom1->solref[i]);
+        sr2[i] = static_cast<mjtNum>(geom2->solref[i]);
       }
-
-      // direct: min
-      else {
-        for (int i = 0; i < mjNREF; i++) {
-          solref[i] = std::min(geom1->solref[i], geom2->solref[i]);
-        }
-      }
+      mj_mixSolRef(sr, sr1, sr2, model->option.solmix);
+      for (int i = 0; i < mjNREF; i++) { solref[i] = sr[i]; }
     }
 
-    // impedance
+    // impedance: mix according to solmix
     if (!mjuu_defined(solimp[0])) {
+      mjtNum si1[mjNIMP], si2[mjNIMP], si[mjNIMP];
       for (int i = 0; i < mjNIMP; i++) {
-        solimp[i] = mix * geom1->solimp[i] + (1 - mix) * geom2->solimp[i];
+        si1[i] = static_cast<mjtNum>(geom1->solimp[i]);
+        si2[i] = static_cast<mjtNum>(geom2->solimp[i]);
       }
+      mj_mixSolImp(si, si1, si2, model->option.solmix);
+      for (int i = 0; i < mjNIMP; i++) { solimp[i] = si[i]; }
     }
   }
 }
@@ -7072,10 +8344,6 @@ mjCBodyPair::mjCBodyPair(mjCModel* _model) {
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
   elemtype = mjOBJ_EXCLUDE;
-
-  // set defaults
-  spec_bodyname1_.clear();
-  spec_bodyname2_.clear();
 
   // clear internal variables
   body1 = body2 = signature = -1;
@@ -7127,49 +8395,21 @@ void mjCBodyPair::CopyFromSpec() {
 
 
 void mjCBodyPair::ResolveReferences(const mjCModel* m) {
-  bodyname1_   = prefix + bodyname1_ + suffix;
-  bodyname2_   = prefix + bodyname2_ + suffix;
-  mjCBody* pb1 = (mjCBody*)m->FindObject(mjOBJ_BODY, bodyname1_);
-  mjCBody* pb2 = (mjCBody*)m->FindObject(mjOBJ_BODY, bodyname2_);
-
-  if (!pb1 && pb2) {
-    bodyname1_ = spec_bodyname1_;
-    pb1        = (mjCBody*)m->FindObject(mjOBJ_BODY, bodyname1_);
-  }
-  if (pb1 && !pb2) {
-    bodyname2_ = spec_bodyname2_;
-    pb2        = (mjCBody*)m->FindObject(mjOBJ_BODY, bodyname2_);
-  }
-
-  if (!pb1) { throw mjCError(this, "body '%s' not found in bodypair %d", bodyname1_.c_str(), id); }
-  if (!pb2) { throw mjCError(this, "body '%s' not found in bodypair %d", bodyname2_.c_str(), id); }
-
-  // the names which a namespace gives are those of the spec from now on; without one they are
-  // left as written: those of a compiled exclude are in the order of the bodies
-  if (!prefix.empty() || !suffix.empty()) {
-    spec_bodyname1_ = bodyname1_;
-    spec_bodyname2_ = bodyname2_;
-  }
-  prefix.clear();
-  suffix.clear();
-
-  // swap if body1 > body2
-  if (pb1->id > pb2->id) {
-    std::string nametmp = bodyname1_;
-
-    bodyname1_ = bodyname2_;
-    bodyname2_ = nametmp;
-
-    mjCBody* bodytmp = pb1;
-
-    pb1 = pb2;
-    pb2 = bodytmp;
-  }
-
-  // get body ids and body signature
-  body1     = pb1->id;
-  body2     = pb2->id;
-  signature = ((unsigned int)body1 << 16) + body2;
+  mjCBody* pb1 = nullptr;
+  mjCBody* pb2 = nullptr;
+  signature    = ResolvePairReferences(this,
+                                       m,
+                                       mjOBJ_BODY,
+                                       "body '%s' not found in bodypair %d",
+                                       bodyname1_,
+                                       bodyname2_,
+                                       spec_bodyname1_,
+                                       spec_bodyname2_,
+                                       pb1,
+                                       pb2,
+                                       [](const mjCBody* b) { return b->id; });
+  body1        = pb1->id;
+  body2        = pb2->id;
 }
 
 
@@ -7190,8 +8430,6 @@ mjCEquality::mjCEquality(mjCModel* _model, mjCDef* _def) {
   elemtype = mjOBJ_EQUALITY;
 
   // clear internal variables
-  spec_name1_.clear();
-  spec_name2_.clear();
   eqadr_ = -1;
   obj1id = obj2id = -1;
 
@@ -7206,7 +8444,7 @@ mjCEquality::mjCEquality(mjCModel* _model, mjCDef* _def) {
   // point to local
   PointToLocal();
 
-  // in case this camera is not compiled
+  // in case this equality is not compiled
   CopyFromSpec();
 }
 
@@ -7414,9 +8652,15 @@ void mjCEquality::Compile(void) {
     }
   }
 
-  // make sure flex is not rigid, and has no conflicting stretch forces
+  // make sure flex is not rigid or 0D, and has no conflicting stretch forces
   if (type == mjEQ_FLEX || type == mjEQ_FLEXSTRAIN) {
     mjCFlex* flex = model->Flexes()[obj1id];
+    if (flex->dim == 0) {
+      throw mjCError(this,
+                     "dim=0 flex '%s' cannot be used in equality constraint %d",
+                     name1_.c_str(),
+                     id);
+    }
     if (flex->rigid) {
       throw mjCError(this, "rigid flex '%s' in equality constraint %d", name1_.c_str(), id);
     }
@@ -7424,7 +8668,7 @@ void mjCEquality::Compile(void) {
     if (flex->dim > 1 && flex->elastic2d != 1 && flex->young > 0) {
       throw mjCError(this, "flex constraints and elasticity (young) cannot both be present");
     }
-    if (flex->edgestiffness > 0) {
+    if (flex->edgestiffness != 0) {
       throw mjCError(this, "flex constraints and edge stiffness cannot both be present");
     }
     if (type == mjEQ_FLEXSTRAIN) {
@@ -7440,19 +8684,10 @@ void mjCEquality::Compile(void) {
       int d1 = static_cast<int>(data[1]);
       int d2 = static_cast<int>(data[2]);
       if (flex->elastic2d) {
-        if (d1 != -1 || d2 != -1) {
-          throw mjCError(this,
-                         "volumetric flex strain equality on shell flex '%s' "
-                         "(elastic2d != 0)",
-                         name1_.c_str());
-        }
-        int nfaces = 2 * (cy * cz + cx * cz + cx * cy);
-        if (d0 < 0 || d0 >= nfaces) {
-          throw mjCError(this,
-                         "flex strain face index out of range in equality constraint %d",
-                         nullptr,
-                         id);
-        }
+        throw mjCError(this,
+                       "flex strain equality is not supported for interpolated shell flex '%s'; "
+                       "use elastic2d='both' instead",
+                       name1_.c_str());
       } else {
         if (d1 == -1 || d2 == -1) {
           throw mjCError(this,
@@ -7480,9 +8715,6 @@ mjCTendon::mjCTendon(mjCModel* _model, mjCDef* _def) {
   elemtype = mjOBJ_TENDON;
 
   // clear internal variables
-  spec_material_.clear();
-  spec_userdata_.clear();
-  path.clear();
   matid       = -1;
   plasticadr_ = -1;
 
@@ -7497,7 +8729,7 @@ mjCTendon::mjCTendon(mjCModel* _model, mjCDef* _def) {
   // point to local
   PointToLocal();
 
-  // in case this camera is not compiled
+  // in case this tendon is not compiled
   CopyFromSpec();
 }
 
@@ -7514,6 +8746,8 @@ mjCTendon& mjCTendon::operator=(const mjCTendon& other) {
     *static_cast<mjCTendon_*>(this) = static_cast<const mjCTendon_&>(other);
     *static_cast<mjsTendon*>(this)  = static_cast<const mjsTendon&>(other);
     plasticadr_                     = -1;
+    for (unsigned int i = 0; i < path.size(); i++) { path[i]->Release(); }
+    path.clear();
     for (int i = 0; i < other.path.size(); i++) {
       path.push_back(new mjCWrap(*other.path[i]));
       path.back()->tendon = this;
@@ -7531,8 +8765,7 @@ void mjCTendon::ResetId() {
 
 
 mjtNum* mjCTendon::plastic(const std::string& state_name) {
-  if (plastic_.find(state_name) == plastic_.end()) { plastic_[state_name] = {mjNAN, 0}; }
-  return plastic_.at(state_name).data();
+  return GetOrInitState(plastic_, state_name);
 }
 
 
@@ -7577,12 +8810,14 @@ void mjCTendon::CopyFromSpec() {
   // propagate model pointer to wraps and clear precompiled
   for (int i = 0; i < path.size(); i++) {
     path[i]->model = model;
-    if (path[i]->Type() == mjWRAP_CYLINDER) { path[i]->spec.type = mjWRAP_SPHERE; }
+    if (path[i]->Type() == mjWRAP_CYLINDER || path[i]->Type() == mjWRAP_SPOOL) {
+      path[i]->spec.type = mjWRAP_SPHERE;
+    }
   }
 }
 
 
-// desctructor
+// destructor
 mjCTendon::~mjCTendon() {
   // delete objects allocated here
   for (unsigned int i = 0; i < path.size(); i++) { path[i]->Release(); }
@@ -7681,7 +8916,7 @@ void mjCTendon::ResolveReferences(const mjCModel* m) {
       path[i]->name = prefix + pname + suffix;
       if (!psidesite.empty()) { path[i]->sidesite = prefix + psidesite + suffix; }
       path[i]->ResolveReferences(m);
-    } catch (mjCError) {
+    } catch (const mjCError&) {
       // remove namespace from wrap names
       path[i]->name = pname;
       if (!psidesite.empty()) { path[i]->sidesite = psidesite; }
@@ -7760,15 +8995,380 @@ void mjCTendon::ApplyGauge(bool inverse) {
   width              *= g.Shape(1);
 
   // springs, dampers, armature and forces: force class
-  const int a = 2 - q;
-  for (int n = 0; n <= mjNPOLY; n++) {
-    stiffness[n] *= g.Force(a - (n + 1) * q, 1);
-    damping[n]   *= g.Force(a - (n + 1) * q, 1);
+  ScaleDofForces(g, q, stiffness, damping, armature, frictionloss, actfrcrange);
+}
+
+
+// tolerance on the sine of the angle between parallel tendon-wrapping axes: above what a 6-digit
+// XML round trip or single precision introduces, small enough that the planar solver's Jacobian
+// error stays ~1e-5
+static constexpr double kWrapAxisEps = 1e-4;
+
+
+// true if the wrap object is a geom
+static bool IsGeomWrap(const mjCWrap* wrap) {
+  return wrap->Type() == mjWRAP_SPHERE || wrap->Type() == mjWRAP_CYLINDER;
+}
+
+
+// true if the wrap object is a geom or spool
+static bool IsGeomOrSpoolWrap(const mjCWrap* wrap) {
+  return IsGeomWrap(wrap) || wrap->Type() == mjWRAP_SPOOL;
+}
+
+
+// index of the first geom or spool in the wrapping chain containing path[i]
+static int FindChainStart(const std::vector<mjCWrap*>& path, int i) {
+  int first = i;
+  while (first > 0 && IsGeomOrSpoolWrap(path[first - 1])) { first--; }
+  return first;
+}
+
+
+// global pose in qpos0 of a frame given in a body frame (bpos, bquat), and optionally its z-axis
+static void FrameGlobalPose(double       xpos[3],
+                            double       xquat[4],
+                            double       xaxis[3],
+                            const double bpos[3],
+                            const double bquat[4],
+                            const double pos[3],
+                            const double quat[4]) {
+  mjuu_rotVecQuat(xpos, pos, bquat);
+  for (int k = 0; k < 3; k++) { xpos[k] += bpos[k]; }
+  mjuu_mulquat(xquat, bquat, quat);
+  if (xaxis) {
+    double z[3] = {0, 0, 1};
+    mjuu_rotVecQuat(xaxis, z, xquat);
   }
-  armature       *= g.Force(a - q, 1);
-  frictionloss   *= g.Force(a, 1);
-  actfrcrange[0] *= g.Force(a, 1);
-  actfrcrange[1] *= g.Force(a, 1);
+}
+
+
+// norm of the cross product between two unit axes (sine of angle between them)
+static double AxisCrossNorm(const double a[3], const double b[3]) {
+  double c[3];
+  mjuu_crossvec(c, a, b);
+  return std::sqrt(mjuu_dot3(c, c));
+}
+
+
+// check the geom at path position i, which is in a chain of consecutive geoms: planar wrapping
+// requires cylinders with sidesites outside of them, whose axes stay parallel for all qpos
+void mjCTendon::CheckChainGeom(int i) const {
+  // tolerance on the depth of the side site below the surface of the cylinder, relative to its
+  // radius
+  const double   kChainSideEps = 1e-3;
+  const mjCWrap* wrap          = path[i];
+  const mjCGeom* geom          = static_cast<const mjCGeom*>(wrap->obj);
+
+  // only cylinders, the first may be a spool
+  bool spool = wrap->Type() == mjWRAP_SPOOL;
+  if (wrap->Type() != mjWRAP_CYLINDER && !spool) {
+    throw mjCError(
+        this,
+        "tendon '%s' (id = %d): geom at pos %d is in a wrapping chain, which only supports "
+        "cylinders",
+        name.c_str(),
+        id,
+        i);
+  }
+
+  // sidesite required, except on a spool
+  if (wrap->sideid < 0 && !spool) {
+    throw mjCError(
+        this,
+        "tendon '%s' (id = %d): geom at pos %d is in a wrapping chain and needs a sidesite",
+        name.c_str(),
+        id,
+        i);
+  }
+
+  // sidesite cannot be inside the cylinder: no inside wrapping in chains; a sidesite on the surface
+  // up to a relative tolerance is allowed, so that rounded positions survive a save and reload
+  double gpos[3], gquat[4], gaxis[3];
+  FrameGlobalPose(gpos, gquat, gaxis, geom->body->xpos0, geom->body->xquat0, geom->pos, geom->quat);
+  const mjCSite* side = static_cast<const mjCSite*>(model->FindObject(mjOBJ_SITE, wrap->sidesite));
+  if (side) {
+    double spos[3], squat[4], saxis[3], slocal[3];
+    FrameGlobalPose(spos,
+                    squat,
+                    saxis,
+                    side->body->xpos0,
+                    side->body->xquat0,
+                    side->pos,
+                    side->quat);
+    mjuu_localpos(slocal, spos, gpos, gquat);
+    double rmin = (1 - kChainSideEps) * geom->size[0];
+    if (slocal[0] * slocal[0] + slocal[1] * slocal[1] < rmin * rmin) {
+      throw mjCError(this,
+                     "tendon '%s' (id = %d): sidesite of geom at pos %d is inside the cylinder, "
+                     "which is not supported in a wrapping chain",
+                     name.c_str(),
+                     id,
+                     i);
+    }
+  }
+
+  // a geom appears only once in a chain
+  for (int j = i + 1; j < (int)path.size() && IsGeomWrap(path[j]); j++) {
+    if (path[j]->obj == geom) {
+      throw mjCError(this,
+                     "tendon '%s': geom at pos %d is repeated in a wrapping chain at pos %d",
+                     name.c_str(),
+                     i,
+                     j);
+    }
+  }
+
+  // check the next geom in the chain
+  if (i == (int)path.size() - 1 || !IsGeomWrap(path[i + 1])) { return; }
+  const mjCGeom* next = static_cast<const mjCGeom*>(path[i + 1]->obj);
+  if (path[i + 1]->Type() != mjWRAP_CYLINDER) { return; }
+
+  // parallel axes in qpos0: compare against the first cylinder in the chain, whose frame the
+  // engine projects into, so tilt cannot accumulate across links
+  int    first = FindChainStart(path, i);
+  double faxis[3];
+  if (first == i) {
+    mjuu_copyvec(faxis, gaxis, 3);
+  } else {
+    const mjCGeom* first_geom = static_cast<const mjCGeom*>(path[first]->obj);
+    double         fpos[3], fquat[4];
+    FrameGlobalPose(fpos,
+                    fquat,
+                    faxis,
+                    first_geom->body->xpos0,
+                    first_geom->body->xquat0,
+                    first_geom->pos,
+                    first_geom->quat);
+  }
+
+  double npos[3], nquat[4], naxis[3];
+  FrameGlobalPose(npos, nquat, naxis, next->body->xpos0, next->body->xquat0, next->pos, next->quat);
+  if (!(AxisCrossNorm(faxis, naxis) <= kWrapAxisEps)) {
+    throw mjCError(this,
+                   "tendon '%s': geoms at pos %d and %d in a wrapping chain have non-parallel axes",
+                   name.c_str(),
+                   first,
+                   i + 1);
+  }
+
+  // bodies between the geoms: lowest common ancestor
+  std::set<const mjCBody*> ancestors;
+  for (const mjCBody* b = geom->body; b; b = b->parent) { ancestors.insert(b); }
+  const mjCBody* common = next->body;
+  while (common && !ancestors.count(common)) { common = common->parent; }
+
+  // joints between the geoms: hinges parallel to the axes or slides, no mocap bodies
+  for (const mjCBody* start : {geom->body, next->body}) {
+    for (const mjCBody* b = start; b && b != common; b = b->parent) {
+      if (b->mocap) {
+        throw mjCError(this,
+                       "mocap body '%s' connects geoms at pos %d and %d in a wrapping chain",
+                       b->name.c_str(),
+                       i,
+                       i + 1);
+      }
+      for (const mjCJoint* joint : b->joints) {
+        double jaxis[3];
+        mjuu_rotVecQuat(jaxis, joint->axis, b->xquat0);
+        if (joint->type == mjJNT_SLIDE ||
+            (joint->type == mjJNT_HINGE && AxisCrossNorm(faxis, jaxis) <= kWrapAxisEps)) {
+          continue;
+        }
+        throw mjCError(this,
+                       "joint '%s' between geoms at pos %d and %d in a wrapping chain must be a "
+                       "slide or a hinge parallel to the cylinder axes",
+                       joint->name.c_str(),
+                       i,
+                       i + 1);
+      }
+    }
+  }
+}
+
+
+// check the spool at path position i, which follows its anchor site; the checks use the frame of
+// the body of the geom, no kinematics
+void mjCTendon::CheckSpoolGeom(int i) const {
+  // tolerance on the distance of the anchor site from the axis of the cylinder, relative to its
+  // radius
+  const double kSpoolAnchorEps = 1e-3;
+
+  const mjCGeom* geom   = static_cast<const mjCGeom*>(path[i]->obj);
+  const mjCSite* anchor = static_cast<const mjCSite*>(path[i - 1]->obj);
+  const mjCBody* body   = geom->body;
+  auto           fail   = [&](const char* reason) {
+    char msg[300];
+    snprintf(msg,
+             sizeof(msg),
+             "tendon '%s' (id = %d): geom '%s' at pos %d has turns, %s",
+             name.c_str(),
+             id,
+             geom->name.c_str(),
+             i,
+             reason);
+    return mjCError(this, "%s", msg);
+  };
+
+  // the last joint of the body of the geom is the hinge of the spool
+  if (body->joints.empty() || body->joints.back()->type != mjJNT_HINGE) {
+    throw fail("the last joint of its body must be a hinge");
+  }
+  const mjCJoint* hinge = body->joints.back();
+
+  // the geom after it is an idler: a cylinder in a chain
+  if (path[i + 1]->Type() != mjWRAP_SITE && path[i + 1]->Type() != mjWRAP_CYLINDER) {
+    throw fail("the geom after it must be a cylinder (an idler)");
+  }
+
+  // the fairlead, idlers, and end site after the geom move relative to the body of the geom
+  auto is_in_subtree = [body](const mjCBody* b) {
+    for (; b; b = b->parent) {
+      if (b == body) { return true; }
+    }
+    return false;
+  };
+  if (path[i + 1]->Type() == mjWRAP_SITE) {
+    const mjCBody* next = static_cast<const mjCSite*>(path[i + 1]->obj)->Body();
+    if (is_in_subtree(next)) {
+      throw fail("the site or geom after it cannot be in the body of the geom or in its subtree");
+    }
+  } else {
+    int sz = (int)path.size();
+    int j  = i + 1;
+    for (; j < sz && IsGeomWrap(path[j]); j++) {
+      const mjCGeom* idler = static_cast<const mjCGeom*>(path[j]->obj);
+      if (is_in_subtree(idler->body)) {
+        char reason[200];
+        snprintf(reason,
+                 sizeof(reason),
+                 "idler geom '%s' at pos %d cannot be in the body of the geom or in its subtree",
+                 idler->name.c_str(),
+                 j);
+        throw fail(reason);
+      }
+    }
+    if (j < sz && path[j]->Type() == mjWRAP_SITE) {
+      const mjCSite* end = static_cast<const mjCSite*>(path[j]->obj);
+      if (is_in_subtree(end->Body())) {
+        char reason[200];
+        snprintf(reason,
+                 sizeof(reason),
+                 "end site '%s' at pos %d cannot be in the body of the geom or in its subtree",
+                 end->name.c_str(),
+                 j);
+        throw fail(reason);
+      }
+    }
+  }
+
+  // the hinge is along the axis of the cylinder, in either direction, in the frame of the body
+  double z[3] = {0, 0, 1}, gz[3], h[3];
+  mjuu_rotVecQuat(gz, z, geom->quat);
+  mjuu_copyvec(h, hinge->axis, 3);
+  mjuu_normvec(h, 3);
+  if (AxisCrossNorm(h, gz) > kWrapAxisEps) {
+    throw fail("the hinge of its body must be parallel to the axis of the cylinder");
+  }
+
+  // the anchor cannot be on the axis of the cylinder; an anchor inside is treated as on it
+  double local[3];
+  mjuu_localpos(local, anchor->pos, geom->pos, geom->quat);
+  double radius = geom->size[0];
+  double dist   = std::sqrt(local[0] * local[0] + local[1] * local[1]);
+  if (dist < kSpoolAnchorEps * radius) {
+    throw fail("the site before it cannot be on the axis of the cylinder");
+  }
+}
+
+
+// warn if any polyline segment of the wrapping chain ending at path position last passes
+// nearly collinear (within 1e-3 rad of antiparallel) through a cylinder center in qpos0
+void mjCTendon::CheckChainSideSites(int last) const {
+  const double kChainCollinearEps = 1e-3;
+  int          first              = FindChainStart(path, last);
+  bool         spool              = (path[first]->Type() == mjWRAP_SPOOL);
+  int          idler0             = first + (spool ? 1 : 0);
+  int          m                  = last - idler0 + 1;
+  if (m <= 0) { return; }
+
+  const mjCGeom* fg = static_cast<const mjCGeom*>(path[first]->obj);
+  double         fpos[3], fquat[4];
+  FrameGlobalPose(fpos, fquat, nullptr, fg->body->xpos0, fg->body->xquat0, fg->pos, fg->quat);
+
+  auto proj2d = [&](double out[2], const mjCBody* body, const double pos[3]) {
+    double w[3], loc[3];
+    mjuu_rotVecQuat(w, pos, body->xquat0);
+    for (int k = 0; k < 3; k++) { w[k] += body->xpos0[k]; }
+    mjuu_localpos(loc, w, fpos, fquat);
+    out[0] = loc[0];
+    out[1] = loc[1];
+  };
+
+  std::vector<double> center(2 * m, 0.0);
+  std::vector<double> poly(2 * (m + 2), 0.0);
+  if (!spool) {
+    const mjCSite* s0 = static_cast<const mjCSite*>(path[first - 1]->obj);
+    proj2d(&poly[0], s0->body, s0->pos);
+  }
+  const mjCSite* s1 = static_cast<const mjCSite*>(path[last + 1]->obj);
+  proj2d(&poly[2 * (m + 1)], s1->body, s1->pos);
+  for (int k = 0; k < m; k++) {
+    const mjCWrap* wr = path[idler0 + k];
+    const mjCGeom* g  = static_cast<const mjCGeom*>(wr->obj);
+    proj2d(&center[2 * k], g->body, g->pos);
+    const mjCSite* side = static_cast<const mjCSite*>(model->FindObject(mjOBJ_SITE, wr->sidesite));
+    double         dx = 1.0, dy = 0.0;
+    if (side) {
+      double s2[2];
+      proj2d(s2, side->body, side->pos);
+      double vx = s2[0] - center[2 * k], vy = s2[1] - center[2 * k + 1];
+      double nrm = std::sqrt(vx * vx + vy * vy);
+      if (nrm > mjMINVAL) {
+        dx = vx / nrm;
+        dy = vy / nrm;
+      }
+    }
+    poly[2 * (k + 1)]     = center[2 * k] + g->size[0] * dx;
+    poly[2 * (k + 1) + 1] = center[2 * k + 1] + g->size[0] * dy;
+  }
+
+  for (int k = 0; k < m; k++) {
+    double cx = center[2 * k], cy = center[2 * k + 1];
+    for (int q = 0; q < m + 1; q++) {
+      double px = poly[2 * q] - cx, py = poly[2 * q + 1] - cy;
+      double qx = poly[2 * (q + 1)] - cx, qy = poly[2 * (q + 1) + 1] - cy;
+      if (px * px + py * py <= mjMINVAL * mjMINVAL || qx * qx + qy * qy <= mjMINVAL * mjMINVAL) {
+        continue;
+      }
+      double dot = px * qx + py * qy, cross = px * qy - py * qx;
+      if (dot < 0 && std::atan2(std::abs(cross), -dot) < kChainCollinearEps) {
+        const mjCGeom* g = static_cast<const mjCGeom*>(path[idler0 + k]->obj);
+        std::string    detail =
+            (q == k || q == k + 1)
+                ? "wrapping chain side site '" +
+                      path[idler0 + k]->sidesite +
+                      "' of geom '" +
+                      g->name +
+                      "' at pos " +
+                      std::to_string(idler0 + k) +
+                      " is nearly collinear with a chain segment in qpos0; offset it off the line "
+                      "of centers"
+                : "wrapping chain segment between pos " +
+                      std::to_string(idler0 - 1 + q) +
+                      " and pos " +
+                      std::to_string(idler0 + q) +
+                      " is nearly collinear with the center of geom '" +
+                      g->name +
+                      "' at pos " +
+                      std::to_string(idler0 + k) +
+                      " in qpos0; offset a segment endpoint off the line of centers";
+        model->AddWarning("tendon '" + name + "' (id = " + std::to_string(id) + "): " + detail,
+                          this);
+        break;
+      }
+    }
+  }
 }
 
 
@@ -7807,6 +9407,15 @@ void mjCTendon::Compile(void) {
     throw mjCError(this, "tendon '%s' (id = %d) must have positive width", name.c_str(), id);
   }
 
+  // check tensionref enum range
+  if (tensionref < mjTENREF_MEAN || tensionref > mjTENREF_LAST) {
+    throw mjCError(this,
+                   "tendon '%s' (id = %d): invalid tensionref value %d",
+                   name.c_str(),
+                   id,
+                   tensionref);
+  }
+
   // compile objects in path
   ResolveReferences(model);
   ApplyGauge();
@@ -7814,6 +9423,68 @@ void mjCTendon::Compile(void) {
   if (armature < 0) {
     throw mjCError(this,
                    "tendon '%s' (id = %d): tendon armature cannot be negative",
+                   name.c_str(),
+                   id);
+  }
+
+  // check capstan attributes
+  int  ncap_bends = 0;
+  bool has_pulley = false;
+  for (int i = 0; i < sz; i++) {
+    const mjCWrap* w = path[i];
+    if (w->Type() == mjWRAP_PULLEY) { has_pulley = true; }
+    if (!std::isfinite(w->capstan) || w->capstan < 0 || w->capstan > mjMAXVAL) {
+      char msg[512];
+      mju::sprintf_arr(msg,
+                       "tendon '%s' (id = %d): capstan must be in [0, %g] (pos %d)",
+                       name.c_str(),
+                       id,
+                       (double)mjMAXVAL,
+                       i);
+      throw mjCError(this, "%s", msg);
+    }
+    if (w->capstan > 0) {
+      if (!spatial) {
+        throw mjCError(this,
+                       "tendon '%s' (id = %d): capstan is only supported on spatial tendons",
+                       name.c_str(),
+                       id);
+      }
+      if (w->Type() == mjWRAP_SPOOL) {
+        throw mjCError(this,
+                       "tendon '%s' (id = %d): capstan is not supported on spool wraps (pos %d)",
+                       name.c_str(),
+                       id,
+                       i);
+      }
+      if (w->Type() != mjWRAP_SITE && w->Type() != mjWRAP_SPHERE && w->Type() != mjWRAP_CYLINDER) {
+        throw mjCError(
+            this,
+            "tendon '%s' (id = %d): capstan is only supported on site and geom wraps (pos %d)",
+            name.c_str(),
+            id,
+            i);
+      }
+      if (i == 0 || i == sz - 1) {
+        throw mjCError(this,
+                       "tendon '%s' (id = %d): capstan cannot be set on path endpoints (pos %d)",
+                       name.c_str(),
+                       id,
+                       i);
+      }
+      ncap_bends++;
+      if (ncap_bends > mjMAXCAPBEND) {
+        throw mjCError(this,
+                       "tendon '%s' (id = %d): at most %d frictional bends supported per tendon",
+                       name.c_str(),
+                       id,
+                       mjMAXCAPBEND);
+      }
+    }
+  }
+  if (ncap_bends > 0 && has_pulley) {
+    throw mjCError(this,
+                   "tendon '%s' (id = %d): pulley is not supported with capstan friction",
                    name.c_str(),
                    id);
   }
@@ -7890,17 +9561,23 @@ void mjCTendon::Compile(void) {
 
         case mjWRAP_SPHERE:
         case mjWRAP_CYLINDER:
-          // geom must be bracketed by sites
+        case mjWRAP_SPOOL: {
+          // geom must be bracketed by sites, or by other geoms in a chain
+          bool prevgeom = i > 0 && IsGeomOrSpoolWrap(path[i - 1]);
+          bool nextgeom = i < sz - 1 && IsGeomWrap(path[i + 1]);
           if (i == 0 ||
               i == sz - 1 ||
-              path[i - 1]->Type() != mjWRAP_SITE ||
-              path[i + 1]->Type() != mjWRAP_SITE) {
+              (!prevgeom && path[i - 1]->Type() != mjWRAP_SITE) ||
+              (!nextgeom && path[i + 1]->Type() != mjWRAP_SITE)) {
             throw mjCError(this,
                            "tendon '%s' (id = %d): geom at pos %d not bracketed by sites",
                            name.c_str(),
                            id,
                            i);
           }
+
+          // geom in a chain
+          if (prevgeom || nextgeom) { CheckChainGeom(i); }
 
           if (armature > 0) {
             throw mjCError(this,
@@ -7909,7 +9586,26 @@ void mjCTendon::Compile(void) {
                            id);
           }
 
+          // spool: the tendon is anchored to the body of the geom at the previous site
+          if (path[i]->Type() == mjWRAP_SPOOL &&
+              static_cast<mjCSite*>(path[i - 1]->obj)->Body() !=
+                  static_cast<mjCGeom*>(path[i]->obj)->GetParent()) {
+            throw mjCError(this,
+                           "tendon '%s' (id = %d): geom at pos %d has turns, "
+                           "the site before it must be in the body of the geom",
+                           name.c_str(),
+                           id,
+                           i);
+          }
+
+          // spool: hinge, anchor and requested winding
+          if (path[i]->Type() == mjWRAP_SPOOL) { CheckSpoolGeom(i); }
+
+          // end of wrapping chain: warn on nearly collinear side sites in qpos0
+          if (prevgeom && !nextgeom) { CheckChainSideSites(i); }
+
           break;
+        }
 
         case mjWRAP_JOINT:
           throw mjCError(this,
@@ -7974,10 +9670,12 @@ mjCWrap::mjCWrap(mjCModel* _model, mjCTendon* _tendon) {
   tendon = _tendon;
 
   // clear variables
-  spec.type = mjWRAP_NONE;
-  obj       = nullptr;
-  sideid    = -1;
-  prm       = 0;
+  spec.type    = mjWRAP_NONE;
+  spec.turns   = mjNAN;
+  spec.capstan = 0;
+  obj          = nullptr;
+  sideid       = -1;
+  prm          = 0;
   sidesite.clear();
 
   // point to local
@@ -8024,6 +9722,14 @@ void mjCWrap::Compile(void) {
 void mjCWrap::ResolveReferences(const mjCModel* m) {
   mjCBase* pside;
 
+  if (mjuu_defined(spec.turns) && !IsGeomOrSpoolWrap(this)) {
+    throw mjCError(this,
+                   "turns can only be set on a geom wrap in tendon %d, wrap %d",
+                   0,
+                   tendon->id,
+                   id);
+  }
+
   // handle wrap object types
   switch (spec.type) {
     case mjWRAP_JOINT:  // joint
@@ -8041,6 +9747,7 @@ void mjCWrap::ResolveReferences(const mjCModel* m) {
 
     case mjWRAP_SPHERE:    // geom (cylinder type set here)
     case mjWRAP_CYLINDER:  // a geom whose type was set here before
+    case mjWRAP_SPOOL:     // a cylinder with turns, type set here before
       // find geom by name
       obj = m->FindObject(mjOBJ_GEOM, name);
       if (!obj) {
@@ -8079,6 +9786,42 @@ void mjCWrap::ResolveReferences(const mjCModel* m) {
         // save side site id
         sideid = pside->id;
       }
+
+      // turns: the tendon winds around a cylinder
+      if (mjuu_defined(spec.turns)) {
+        if (!std::isfinite(spec.turns) || std::abs(spec.turns) > 1e6) {
+          throw mjCError(this,
+                         "geom '%s' in tendon %d, wrap %d: turns must be finite and at most 1e6",
+                         name.c_str(),
+                         tendon->id,
+                         id);
+        }
+        if (spec.type != mjWRAP_CYLINDER) {
+          throw mjCError(this,
+                         "geom '%s' in tendon %d, wrap %d has turns but is not a cylinder",
+                         name.c_str(),
+                         tendon->id,
+                         id);
+        }
+        auto self = std::find(tendon->path.begin(), tendon->path.end(), this);
+        if (self != tendon->path.end() &&
+            self > tendon->path.begin() &&
+            IsGeomOrSpoolWrap(*(self - 1))) {
+          throw mjCError(this,
+                         "geom '%s' in tendon %d, wrap %d has turns, it cannot follow another geom",
+                         name.c_str(),
+                         tendon->id,
+                         id);
+        }
+        if (!sidesite.empty()) {
+          throw mjCError(this,
+                         "geom '%s' in tendon %d, wrap %d has turns, it cannot have a side site",
+                         name.c_str(),
+                         tendon->id,
+                         id);
+        }
+        spec.type = mjWRAP_SPOOL;
+      }
       break;
 
     case mjWRAP_PULLEY:  // pulley
@@ -8113,11 +9856,7 @@ mjCActuator::mjCActuator(mjCModel* _model, mjCDef* _def) {
   elemtype = mjOBJ_ACTUATOR;
 
   // clear private variables
-  ptarget = nullptr;
-  spec_target_.clear();
-  spec_slidersite_.clear();
-  spec_refsite_.clear();
-  spec_userdata_.clear();
+  ptarget  = nullptr;
   trnid[0] = trnid[1] = -1;
 
   // reset to default if given
@@ -8140,7 +9879,7 @@ mjCActuator::mjCActuator(mjCModel* _model, mjCDef* _def) {
   historyadr_ = -1;
   historynum_ = 0;
 
-  // input and output blocks, set by mjCModel; all actuator types are currently 1x1
+  // default 1x1 input and output blocks; Compile updates these for multi-input/output actuators
   ctrladr_  = -1;
   ctrlnum_  = 1;
   ctrlspec_ = 0;
@@ -8243,14 +9982,10 @@ void mjCActuator::NameSpace(const mjCModel* m) {
 void mjCActuator::CopyFromSpec() {
   *static_cast<mjsActuator*>(this) = spec;
 
-  userdata_          = spec_userdata_;
-  target_            = spec_target_;
-  refsite_           = spec_refsite_;
-  slidersite_        = spec_slidersite_;
-  plugin.active      = spec.plugin.active;
-  plugin.element     = spec.plugin.element;
-  plugin.plugin_name = spec.plugin.plugin_name;
-  plugin.name        = spec.plugin.name;
+  userdata_   = spec_userdata_;
+  target_     = spec_target_;
+  refsite_    = spec_refsite_;
+  slidersite_ = spec_slidersite_;
 }
 
 
@@ -8812,6 +10547,22 @@ void mjCActuator::Compile(void) {
                    name.c_str(),
                    id);
   }
+  if (armature != 0 && trntype == mjTRN_TENDON) {
+    const mjCTendon* pten = static_cast<const mjCTendon*>(ptarget);
+    for (const mjCWrap* wrap : pten->path) {
+      if (IsGeomOrSpoolWrap(wrap)) {
+        char msg[400];
+        mju::sprintf_arr(msg,
+                         "geom wrapping on tendon '%s' (id = %d) is not supported by armature "
+                         "in actuator '%s' (id = %d)",
+                         pten->name.c_str(),
+                         pten->id,
+                         name.c_str(),
+                         id);
+        throw mjCError(this, "%s", msg);
+      }
+    }
+  }
 
   // handle inheritrange
   if (((gaintype == mjGAIN_FIXED && gainprm[0] == -biasprm[1]) || gaintype == mjGAIN_PID) &&
@@ -8983,20 +10734,15 @@ void mjCActuator::Compile(void) {
 
   // plugin
   if (plugin.active) {
-    if (plugin_name.empty() && plugin_instance_name.empty()) {
-      throw mjCError(this,
-                     "neither 'plugin' nor 'instance' is specified for actuator '%s', (id = %d)",
-                     name.c_str(),
-                     id);
-    }
-
-    mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
-    model->ResolvePlugin(this, plugin_name, plugin_instance_name, &plugin_instance);
-    plugin.element           = plugin_instance;
-    const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
-    if (!(pplugin->capabilityflags & mjPLUGIN_ACTUATOR)) {
-      throw mjCError(this, "plugin '%s' does not support actuators", pplugin->name);
-    }
+    ResolveElementPlugin(
+        this,
+        plugin,
+        plugin_name,
+        plugin_instance_name,
+        mjPLUGIN_ACTUATOR,
+        "neither 'plugin' nor 'instance' is specified for actuator '%s', (id = %d)",
+        "plugin '%s' does not support actuators",
+        /*include_name_id=*/true);
   }
 
   // validate delay
@@ -9012,7 +10758,7 @@ void mjCActuator::Compile(void) {
 
   // nsample is limited to 2^24 because the cursor is stored as an mjtNum, which may be a float
   // single-precision floats can represent all integers up to 2^24 exactly
-  if (nsample > 16777216) {
+  if (nsample > kMaxHistorySamples) {
     throw mjCError(this, "at most 2^24 samples in history buffer, got %d", nullptr, nsample);
   }
 
@@ -9052,9 +10798,6 @@ mjCSensor::mjCSensor(mjCModel* _model) {
   if (_model) compiler = &_model->spec.compiler;
 
   // clear private variables
-  spec_objname_.clear();
-  spec_refname_.clear();
-  spec_userdata_.clear();
   historyadr_ = -1;
   historynum_ = 0;
   obj         = nullptr;
@@ -9125,13 +10868,9 @@ void mjCSensor::NameSpace(const mjCModel* m) {
 void mjCSensor::CopyFromSpec() {
   *static_cast<mjsSensor*>(this) = spec;
 
-  userdata_          = spec_userdata_;
-  objname_           = spec_objname_;
-  refname_           = spec_refname_;
-  plugin.active      = spec.plugin.active;
-  plugin.element     = spec.plugin.element;
-  plugin.plugin_name = spec.plugin.plugin_name;
-  plugin.name        = spec.plugin.name;
+  userdata_ = spec_userdata_;
+  objname_  = spec_objname_;
+  refname_  = spec_refname_;
 }
 
 
@@ -9190,11 +10929,7 @@ void mjCSensor::ResolveReferences(const mjCModel* m) {
     if (!ref) { throw mjCError(this, "unrecognized name '%s' of object", refname_.c_str()); }
 
     // must be attached to object with spatial frame
-    if (reftype != mjOBJ_BODY &&
-        reftype != mjOBJ_XBODY &&
-        reftype != mjOBJ_GEOM &&
-        reftype != mjOBJ_SITE &&
-        reftype != mjOBJ_CAMERA) {
+    if (!IsSpatialFrameObj(reftype)) {
       throw mjCError(this,
                      "reference frame object must be (x)body, geom, site or camera in sensor");
     }
@@ -9207,7 +10942,7 @@ void mjCSensor::ResolveReferences(const mjCModel* m) {
 }
 
 // return sensor datatype
-mjtDataType sensorDatatype(mjtSensor type) {
+static mjtDataType sensorDatatype(mjtSensor type) {
   switch (type) {
     case mjSENS_TOUCH:
     case mjSENS_INSIDESITE:
@@ -9271,7 +11006,7 @@ mjtDataType sensorDatatype(mjtSensor type) {
 }
 
 // return sensor needstage
-mjtStage sensorNeedstage(mjtSensor type) {
+static mjtStage sensorNeedstage(mjtSensor type) {
   switch (type) {
     case mjSENS_TOUCH:
     case mjSENS_ACCELEROMETER:
@@ -9472,7 +11207,7 @@ void mjCSensor::Compile(void) {
   }
 
   // validate nsample size (max 2^24)
-  if (nsample > 16777216) {
+  if (nsample > kMaxHistorySamples) {
     throw mjCError(this, "at most 2^24 samples in sensor history buffer, got %d", nullptr, nsample);
   }
 
@@ -9508,6 +11243,9 @@ void mjCSensor::Compile(void) {
         if (camref->resolution[0] <= 0 || camref->resolution[1] <= 0) {
           throw mjCError(this, "camera projection sensor requires camera resolution");
         }
+        if (camref->proj == mjPROJ_FISHEYE) {
+          throw mjCError(this, "camera projection sensor is not supported for fisheye cameras");
+        }
       }
       break;
 
@@ -9521,28 +11259,18 @@ void mjCSensor::Compile(void) {
         if (cam->resolution[0] <= 0 || cam->resolution[1] <= 0) {
           throw mjCError(this, "rangefinder camera sensor requires positive camera resolution");
         }
+        if (cam->proj == mjPROJ_FISHEYE) {
+          throw mjCError(this, "rangefinder camera sensor is not supported for fisheye cameras");
+        }
       }
 
       // check for dataspec correctness
-      int dataspec = intprm[0];
-      if (dataspec <= 0) {
-        throw mjCError(this, "data spec (intprm[0]) must be positive, got %d", nullptr, dataspec);
-      }
-      int mask = (1 << mjNRAYDATA) - 1;
-      if (!(dataspec & mask)) {
-        throw mjCError(this,
-                       "data spec intprm[0]=%d must have at least one bit set of the first "
-                       "mjNRAYDATA bits",
-                       nullptr,
-                       dataspec);
-      }
-      if (dataspec & ~mask) {
-        throw mjCError(this,
-                       "data spec intprm[0]=%d has bits set beyond the first "
-                       "mjNRAYDATA bits",
-                       nullptr,
-                       dataspec);
-      }
+      CheckSensorDataspec(
+          this,
+          intprm[0],
+          mjNRAYDATA,
+          "data spec intprm[0]=%d must have at least one bit set of the first mjNRAYDATA bits",
+          "data spec intprm[0]=%d has bits set beyond the first mjNRAYDATA bits");
     } break;
 
     case mjSENS_JOINTPOS:
@@ -9558,10 +11286,6 @@ void mjCSensor::Compile(void) {
       break;
 
     case mjSENS_TENDONACTFRC:
-      // must be attached to tendon
-      if (objtype != mjOBJ_TENDON) { throw mjCError(this, "sensor must be attached to tendon"); }
-      break;
-
     case mjSENS_TENDONPOS:
     case mjSENS_TENDONVEL:
       // must be attached to tendon
@@ -9622,11 +11346,7 @@ void mjCSensor::Compile(void) {
     case mjSENS_FRAMELINACC:
     case mjSENS_FRAMEANGACC:
       // must be attached to object with spatial frame
-      if (objtype != mjOBJ_BODY &&
-          objtype != mjOBJ_XBODY &&
-          objtype != mjOBJ_GEOM &&
-          objtype != mjOBJ_SITE &&
-          objtype != mjOBJ_CAMERA) {
+      if (!IsSpatialFrameObj(objtype)) {
         throw mjCError(this, "sensor must be attached to (x)body, geom, site or camera");
       }
       break;
@@ -9639,11 +11359,7 @@ void mjCSensor::Compile(void) {
       break;
 
     case mjSENS_INSIDESITE:
-      if (objtype != mjOBJ_BODY &&
-          objtype != mjOBJ_XBODY &&
-          objtype != mjOBJ_GEOM &&
-          objtype != mjOBJ_SITE &&
-          objtype != mjOBJ_CAMERA) {
+      if (!IsSpatialFrameObj(objtype)) {
         throw mjCError(this, "sensor must be attached to (x)body, geom, site or camera");
       }
       if (reftype != mjOBJ_SITE) { throw mjCError(this, "sensor must be associated with a site"); }
@@ -9653,21 +11369,21 @@ void mjCSensor::Compile(void) {
         }
         datatype  = mjDATATYPE_REAL;
         int stype = static_cast<mjCSite*>(ref)->spec.type;
-        if (stype < mjGEOM_SPHERE || stype > mjGEOM_MESH) {
+        if (!mju_isCompactConvexGeom(stype)) {
           throw mjCError(this,
                          "site '%s' in enclosed insidesite sensor must be a compact convex shape",
                          ref->name.c_str());
         }
         if (objtype == mjOBJ_GEOM) {
           int gtype = static_cast<mjCGeom*>(obj)->Type();
-          if (gtype < mjGEOM_SPHERE || gtype > mjGEOM_MESH) {
+          if (!mju_isCompactConvexGeom(gtype)) {
             throw mjCError(this,
                            "geom '%s' in enclosed insidesite sensor must be a compact convex shape",
                            obj->name.c_str());
           }
         } else if (objtype == mjOBJ_SITE) {
           int o_stype = static_cast<mjCSite*>(obj)->spec.type;
-          if (o_stype < mjGEOM_SPHERE || o_stype > mjGEOM_MESH) {
+          if (!mju_isCompactConvexGeom(o_stype)) {
             throw mjCError(this,
                            "site '%s' in enclosed insidesite sensor must be a compact convex shape",
                            obj->name.c_str());
@@ -9678,7 +11394,7 @@ void mjCSensor::Compile(void) {
           for (size_t i = 0; i < bodies.size(); ++i) {
             for (const mjCGeom* geom : bodies[i]->GetList<mjCGeom>()) {
               ngeom++;
-              if (geom->Type() < mjGEOM_SPHERE || geom->Type() > mjGEOM_MESH) {
+              if (!mju_isCompactConvexGeom(geom->Type())) {
                 throw mjCError(
                     this,
                     "geom '%s' in enclosed insidesite sensor must be a compact convex shape",
@@ -9701,21 +11417,42 @@ void mjCSensor::Compile(void) {
     case mjSENS_GEOMDIST:
     case mjSENS_GEOMNORMAL:
     case mjSENS_GEOMFROMTO:
-      // must be attached to body or geom
-      if ((objtype != mjOBJ_BODY && objtype != mjOBJ_GEOM) ||
-          (reftype != mjOBJ_BODY && reftype != mjOBJ_GEOM)) {
-        throw mjCError(this, "sensor must be attached to body or geom");
+      // must be attached to body, geom, or site
+      if ((objtype != mjOBJ_BODY && objtype != mjOBJ_GEOM && objtype != mjOBJ_SITE) ||
+          (reftype != mjOBJ_BODY && reftype != mjOBJ_GEOM && reftype != mjOBJ_SITE)) {
+        throw mjCError(this, "sensor must be attached to body, geom, or site");
       }
 
       // objects must be different
       if (objtype == reftype && obj == ref) {
-        throw mjCError(this, "1st body/geom must be different from 2nd body/geom");
+        throw mjCError(this, "1st body/geom/site must be different from 2nd body/geom/site");
       }
 
       // height fields are not necessarily convex and are not yet supported
       if ((objtype == mjOBJ_GEOM && static_cast<mjCGeom*>(obj)->Type() == mjGEOM_HFIELD) ||
           (reftype == mjOBJ_GEOM && static_cast<mjCGeom*>(ref)->Type() == mjGEOM_HFIELD)) {
         throw mjCError(this, "height fields are not supported in geom distance sensors");
+      }
+
+      if (objtype == mjOBJ_SITE || reftype == mjOBJ_SITE) {
+        // site distance queries use CCD/plane support and do not go through the
+        // geom-only hfield/SDF collision routines
+        auto has_geom_type = [](mjtObj t, mjCBase* o, mjtGeom geom_type) {
+          if (t == mjOBJ_GEOM) { return static_cast<mjCGeom*>(o)->Type() == geom_type; }
+          if (t == mjOBJ_BODY) {
+            for (const mjCGeom* geom : static_cast<const mjCBody*>(o)->GetList<mjCGeom>()) {
+              if (geom->Type() == geom_type) { return true; }
+            }
+          }
+          return false;
+        };
+        if (has_geom_type(objtype, obj, mjGEOM_HFIELD) ||
+            has_geom_type(reftype, ref, mjGEOM_HFIELD)) {
+          throw mjCError(this, "height fields are not supported in geom distance sensors");
+        }
+        if (has_geom_type(objtype, obj, mjGEOM_SDF) || has_geom_type(reftype, ref, mjGEOM_SDF)) {
+          throw mjCError(this, "SDF geoms are not supported with sites in geom distance sensors");
+        }
       }
       break;
 
@@ -9739,24 +11476,12 @@ void mjCSensor::Compile(void) {
 
       // check for dataspec correctness
       int dataspec = intprm[0];
-      if (dataspec <= 0) {
-        throw mjCError(this, "data spec (intprm[0]) must be positive, got %d", nullptr, dataspec);
-      }
-      int mask = (1 << mjNCONDATA) - 1;
-      if (!(dataspec & mask)) {
-        throw mjCError(this,
-                       "data spec intprm[0]=%d must have at least one bit set of the first "
-                       "mjNCONDATA bits",
-                       nullptr,
-                       dataspec);
-      }
-      if (dataspec & ~mask) {
-        throw mjCError(this,
-                       "data spec intprm[0]=%d has bits set beyond the first "
-                       "mjNCONDATA bits",
-                       nullptr,
-                       dataspec);
-      }
+      CheckSensorDataspec(
+          this,
+          dataspec,
+          mjNCONDATA,
+          "data spec intprm[0]=%d must have at least one bit set of the first mjNCONDATA bits",
+          "data spec intprm[0]=%d has bits set beyond the first mjNCONDATA bits");
 
       // check for reduce correctness
       int reduce = intprm[1];
@@ -9812,22 +11537,15 @@ void mjCSensor::Compile(void) {
       break;
 
     case mjSENS_PLUGIN:
-      if (plugin_name.empty() && plugin_instance_name.empty()) {
-        throw mjCError(this, "neither 'plugin' nor 'instance' is specified for sensor");
-      }
-
-      // resolve plugin instance, or create one if using the "plugin" attribute shortcut
-      {
-        mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
-        model->ResolvePlugin(this, plugin_name, plugin_instance_name, &plugin_instance);
-        plugin.element           = plugin_instance;
-        const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
-        if (!(pplugin->capabilityflags & mjPLUGIN_SENSOR)) {
-          throw mjCError(this, "plugin '%s' does not support sensors", pplugin->name);
-        }
-        needstage = static_cast<mjtStage>(pplugin->needstage);
-      }
-
+      needstage = static_cast<mjtStage>(
+          ResolveElementPlugin(this,
+                               plugin,
+                               plugin_name,
+                               plugin_instance_name,
+                               mjPLUGIN_SENSOR,
+                               "neither 'plugin' nor 'instance' is specified for sensor",
+                               "plugin '%s' does not support sensors")
+              ->needstage);
       break;
 
     default:
@@ -9859,9 +11577,6 @@ mjCNumeric::mjCNumeric(mjCModel* _model) {
   // set model pointer
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
-
-  // clear variables
-  spec_data_.clear();
 
   // point to local
   PointToLocal();
@@ -9902,10 +11617,7 @@ void mjCNumeric::CopyFromSpec() {
 
 
 // destructor
-mjCNumeric::~mjCNumeric() {
-  spec_data_.clear();
-  data_.clear();
-}
+mjCNumeric::~mjCNumeric() = default;
 
 
 // compiler
@@ -9943,9 +11655,6 @@ mjCText::mjCText(mjCModel* _model) {
   // set model pointer
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
-
-  // clear variables
-  spec_data_.clear();
 
   // point to local
   PointToLocal();
@@ -9986,10 +11695,7 @@ void mjCText::CopyFromSpec() {
 
 
 // destructor
-mjCText::~mjCText() {
-  data_.clear();
-  spec_data_.clear();
-}
+mjCText::~mjCText() = default;
 
 
 // compiler
@@ -10013,12 +11719,6 @@ mjCTuple::mjCTuple(mjCModel* _model) {
   // set model pointer
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
-
-  // clear variables
-  spec_objtype_.clear();
-  spec_objname_.clear();
-  spec_objprm_.clear();
-  obj.clear();
 
   // point to local
   PointToLocal();
@@ -10084,15 +11784,7 @@ void mjCTuple::CopyFromSpec() {
 
 
 // destructor
-mjCTuple::~mjCTuple() {
-  objtype_.clear();
-  objname_.clear();
-  objprm_.clear();
-  spec_objtype_.clear();
-  spec_objname_.clear();
-  spec_objprm_.clear();
-  obj.clear();
-}
+mjCTuple::~mjCTuple() = default;
 
 
 void mjCTuple::ResolveReferences(const mjCModel* m) {
@@ -10145,15 +11837,6 @@ mjCKey::mjCKey(mjCModel* _model) {
   // set model pointer
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
-
-  // clear variables
-  spec_qpos_.clear();
-  spec_qvel_.clear();
-  spec_act_.clear();
-  spec_mpos_.clear();
-  spec_mquat_.clear();
-  spec_ctrl_.clear();
-  spec_plastic_.clear();
 
   // point to local
   PointToLocal();
@@ -10214,22 +11897,7 @@ void mjCKey::CopyFromSpec() {
 
 
 // destructor
-mjCKey::~mjCKey() {
-  qpos_.clear();
-  qvel_.clear();
-  act_.clear();
-  mpos_.clear();
-  mquat_.clear();
-  ctrl_.clear();
-  plastic_.clear();
-  spec_qpos_.clear();
-  spec_qvel_.clear();
-  spec_act_.clear();
-  spec_mpos_.clear();
-  spec_mquat_.clear();
-  spec_ctrl_.clear();
-  spec_plastic_.clear();
-}
+mjCKey::~mjCKey() = default;
 
 
 // compiler
@@ -10349,14 +12017,11 @@ mjCPlugin::mjCPlugin(mjCModel* _model) {
   parent      = this;
   model       = _model;
   if (_model) compiler = &_model->spec.compiler;
-  name.clear();
-  plugin_name.clear();
 
   // public interface
   mjs_defaultPlugin(&spec);
   elemtype         = mjOBJ_PLUGIN;
   spec.plugin_name = &plugin_name;
-  spec.info        = &info;
 
   PointToLocal();
 }
@@ -10410,7 +12075,8 @@ void mjCPlugin::Compile(void) {
 
   // concatenate all of the plugin's attribute values (as null-terminated strings) into
   // flattened_attributes, in the order declared in the mjpPlugin
-  // each valid attribute found is appended to flattened_attributes and removed from xml_attributes
+  // each valid attribute found is appended to flattened_attributes and removed from
+  // config_attribs_copy
   for (int i = 0; i < plugin->nattribute; ++i) {
     std::string_view attr(plugin->attributes[i]);
     auto             it = config_attribs_copy.find(attr);
@@ -10427,11 +12093,11 @@ void mjCPlugin::Compile(void) {
   // if there are no attributes, add a null terminator
   if (plugin->nattribute == 0) { flattened_attributes.push_back('\0'); }
 
-  // anything left in xml_attributes at this stage is not a valid attribute
+  // anything left in config_attribs_copy at this stage is not a valid attribute
   if (!config_attribs_copy.empty()) {
     std::string error = "unrecognized attribute 'plugin:" +
                         config_attribs_copy.begin()->first +
-                        "' for plugin " +
+                        "' for plugin '" +
                         std::string(plugin->name) +
                         "'";
     throw mjCError(parent, "%s", error.c_str());

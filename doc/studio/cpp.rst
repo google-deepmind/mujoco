@@ -59,7 +59,11 @@ Custom C++ executables can embed and launch Studio via ``mujoco::studio::LaunchS
 <https://github.com/google-deepmind/mujoco/blob/main/studio/launcher.h>`__ after calling ``absl::ParseCommandLine``.
 ``LaunchStudio`` accepts a ``LauncherConfig`` and manages resource provider registration, ``mujoco::studio::App``
 (`app.h <https://github.com/google-deepmind/mujoco/blob/main/studio/app.h>`__) initialization, the background physics
-thread on desktop builds, and the main UI/render loop.
+thread on desktop builds, and the main UI/render loop. Both ``mujoco_studio`` (via ``--ini_path`` and
+``--default_ini_path``) and ``LauncherConfig`` / ``App::Config`` share the same INI persistence layer as Python
+``studio_app``: ``ini_path`` defaults to ``~/.mujoco_studio.ini`` (pass ``""`` to disable user-file reads and writes), and
+``default_ini_path`` points to an optional read-only fallback INI loaded whenever ``ini_path`` is empty, missing, or
+cleared by **View → Reset Config**.
 
 .. _StudioCppPlugins:
 
