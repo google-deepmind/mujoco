@@ -282,7 +282,7 @@ configure_mujoco() {
 
 build_mujoco_core() {
     echo "Building MuJoCo core and plugins..."
-    cmake --build . --config=Release --target mujoco actuator package_uri sdf_plugin sensor ${CMAKE_BUILD_ARGS}
+    cmake --build . --config=Release --target mujoco actuator package_uri sdf_plugin sensor string_element ${CMAKE_BUILD_ARGS}
 }
 
 
@@ -523,7 +523,7 @@ verify_wheel_plugins() {
             CYGWIN*|MINGW*|MSYS*) plugin_prefix=""; ext="dll" ;;
             *) plugin_prefix="lib"; ext="so" ;;
         esac
-        for plugin_name in actuator package_uri sdf_plugin sensor; do
+        for plugin_name in actuator package_uri sdf_plugin sensor string_element; do
             if [[ ! -f "${plugins_dir}/${plugin_prefix}${plugin_name}.${ext}" ]]; then
                 echo "ERROR: Missing bundled plugin: ${plugins_dir}/${plugin_prefix}${plugin_name}.${ext}" >&2
                 exit 1
@@ -927,7 +927,7 @@ build_studio_platform_libs() {
     _configure_studio_host
     echo "Building the Studio platform libraries, assets and engine plugins..."
     cmake --build build_host -j"${NJOBS}" \
-        --target mujoco_filament mujoco_studio_platform mujoco_studio_assets matc resgen cmgen actuator package_uri sdf_plugin sensor
+        --target mujoco_filament mujoco_studio_platform mujoco_studio_assets matc resgen cmgen actuator package_uri sdf_plugin sensor string_element
 }
 
 
@@ -942,7 +942,7 @@ build_studio_cpp_viewer() {
     fi
     echo "Building the C++ Studio viewer app (mujoco_studio) in ${host_dir}..."
     cmake --build "${host_dir}" -j"${NJOBS}" \
-        --target mujoco_studio actuator package_uri sdf_plugin sensor
+        --target mujoco_studio actuator package_uri sdf_plugin sensor string_element
 }
 
 

@@ -104,6 +104,7 @@ cc_library(
         "//plugin/package_uri",
         "//plugin/sdf:register",
         "//plugin/sensor:register",
+        "//plugin/string:register",
         "//src/cc:array_safety",
         "@lodepng",
     ],

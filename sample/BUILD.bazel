@@ -23,6 +23,7 @@ mujoco_ui_binary(
         "@mujoco//plugin/package_uri",
         "@mujoco//plugin/sdf:register",
         "@mujoco//plugin/sensor:register",
+        "@mujoco//plugin/string:register",
     ],
 )
 
@@ -40,6 +41,7 @@ cc_binary(
         "@mujoco//plugin/package_uri",
         "@mujoco//plugin/sdf:register",
         "@mujoco//plugin/sensor:register",
+        "@mujoco//plugin/string:register",
     ],
 )
 
@@ -67,5 +69,6 @@ cc_binary(
         "@mujoco//plugin/package_uri",
         "@mujoco//plugin/sdf:register",
         "@mujoco//plugin/sensor:register",
+        "@mujoco//plugin/string:register",
     ],
 )

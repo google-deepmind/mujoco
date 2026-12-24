@@ -70,6 +70,20 @@ Compiler
   colorization and marks, with optional :ref:`nrow<asset-hfield-nrow>` and :ref:`ncol<asset-hfield-ncol>` overrides
   (both at least 2) to evaluate the scalar field directly at a different resolution from the visual texture.
 
+Plugins
+^^^^^^^
+- Added the ``mujoco.string`` first-party plugin, a vibrating string for musical instruments: a stiff, lossy string with
+  two transverse polarizations and tension modulation, solved as a finite-difference PDE inside the plugin. Each
+  instance is one string between two sites; it is fretted at runtime by an actuator or by finger geoms that press it
+  onto a fret, plucked by a sphere or capsule geom, applies its tension to its anchor bodies and to the fingers, and
+  reports speaking length, tension, pitch, deflection and bridge force as sensor values. Tuner joints stretch the string
+  to tune it, and bridge joints model a resonating body. Open and fretted pitch are within 0.04 cents of the analytic
+  string. See the
+  `documentation <https://github.com/google-deepmind/mujoco/blob/main/plugin/string/README.md>`__ and the
+  `string.xml <https://github.com/google-deepmind/mujoco/blob/main/model/plugin/string/string.xml>`__,
+  `guitar.xml <https://github.com/google-deepmind/mujoco/blob/main/model/plugin/string/guitar.xml>`__ and
+  `acoustic.xml <https://github.com/google-deepmind/mujoco/blob/main/model/plugin/string/acoustic.xml>`__ example models.
+
 Rendering
 ^^^^^^^^^
 

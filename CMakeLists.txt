@@ -156,6 +156,7 @@ target_include_directories(
 if(NOT EMSCRIPTEN)
   add_subdirectory(plugin/actuator)
   add_subdirectory(plugin/sensor)
+  add_subdirectory(plugin/string)
   add_subdirectory(plugin/sdf)
   add_subdirectory(plugin/package_uri)
 endif()
@@ -371,6 +372,7 @@ set(MUJOCO_PLUGIN_TARGETS
     package_uri
     sdf_plugin
     sensor
+    string_element
 )
 
 if(NOT EMSCRIPTEN AND NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))

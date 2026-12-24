@@ -1,0 +1,85 @@
+<!-- One guitar string (A2, 110 Hz) simulated by the mujoco.string plugin.
+
+     The string starts plucked a fifth of its length from the saddle. In simulate, the "fret" slider sets
+     the fret (0 = open), the "finger x" and "finger press" sliders move a fingertip along the
+     neck and press the string onto the next fret, and the "pick" slider drags a pick across
+     the string; the highest fret wins. The sensor reports speaking length (m), tension (N),
+     frequency (Hz) and deflection (m). The viewer starts at 1% of real time so that the
+     vibration can be followed by eye. -->
+<mujoco model="mujoco.string: one string">
+  <extension>
+    <plugin plugin="mujoco.string">
+      <instance name="A2">
+        <config key="nut" value="nut"/>
+        <config key="saddle" value="saddle"/>
+        <config key="mu" value="6.588e-3"/>
+        <config key="pitch" value="110"/>
+        <config key="ea" value="2.6e4"/>
+        <config key="ei" value="3.3e-4"/>
+        <config key="t60" value="5.5 1.1"/>
+        <config key="pluck" value="0.2 0.003 20"/>
+        <config key="fretactuator" value="fret"/>
+        <config key="pick" value="pick"/>
+        <!-- 0.5 mm above the fret crowns at fret 1, 1.9 mm at fret 12 -->
+        <config key="action" value="0.0005 0.0019"/>
+        <config key="fingers" value="finger"/>
+        <config key="radius" value="0.0005"/>
+      </instance>
+    </plugin>
+  </extension>
+
+  <option timestep="1e-4" gravity="0 0 0"/>
+
+  <visual>
+    <global realtime="0.01" azimuth="-60" elevation="-20"/>
+    <headlight diffuse=".5 .5 .5"/>
+  </visual>
+  <statistic center="0.45 0 0" extent="0.4"/>
+
+  <worldbody>
+    <light pos="0.4 -0.3 0.6" dir="0 0.4 -0.6"/>
+    <!-- fretboard and frets below the string by the action, tilted like a set-up neck -->
+    <geom type="box" size="0.34 0.02 0.004" pos="0.324 0 -0.0071"
+          euler="0 0.00486735 0" rgba="0.25 0.15 0.1 1"/>
+    <geom type="box" size="0.0006 0.02 0.0006" pos="0.0363694 0 -0.0011" euler="0 0.00486735 0" rgba="0.8 0.8 0.8 1"/>
+    <geom type="box" size="0.0006 0.02 0.0006" pos="0.0706976 0 -0.00126709" euler="0 0.00486735 0" rgba="0.8 0.8 0.8 1"/>
+    <geom type="box" size="0.0006 0.02 0.0006" pos="0.103099 0 -0.0014248" euler="0 0.00486735 0" rgba="0.8 0.8 0.8 1"/>
+    <geom type="box" size="0.0006 0.02 0.0006" pos="0.133682 0 -0.00157366" euler="0 0.00486735 0" rgba="0.8 0.8 0.8 1"/>
+    <geom type="box" size="0.0006 0.02 0.0006" pos="0.162549 0 -0.00171416" euler="0 0.00486735 0" rgba="0.8 0.8 0.8 1"/>
+    <geom type="box" size="0.0006 0.02 0.0006" pos="0.189795 0 -0.00184678" euler="0 0.00486735 0" rgba="0.8 0.8 0.8 1"/>
+    <geom type="box" size="0.0006 0.02 0.0006" pos="0.215512 0 -0.00197195" euler="0 0.00486735 0" rgba="0.8 0.8 0.8 1"/>
+    <geom type="box" size="0.0006 0.02 0.0006" pos="0.239786 0 -0.0020901" euler="0 0.00486735 0" rgba="0.8 0.8 0.8 1"/>
+    <geom type="box" size="0.0006 0.02 0.0006" pos="0.262697 0 -0.00220162" euler="0 0.00486735 0" rgba="0.8 0.8 0.8 1"/>
+    <geom type="box" size="0.0006 0.02 0.0006" pos="0.284322 0 -0.00230687" euler="0 0.00486735 0" rgba="0.8 0.8 0.8 1"/>
+    <geom type="box" size="0.0006 0.02 0.0006" pos="0.304734 0 -0.00240623" euler="0 0.00486735 0" rgba="0.8 0.8 0.8 1"/>
+    <geom type="box" size="0.0006 0.02 0.0006" pos="0.324 0 -0.0025" euler="0 0.00486735 0" rgba="0.8 0.8 0.8 1"/>
+    <site name="nut" pos="0 0 0" size="0.001"/>
+    <site name="saddle" pos="0.648 0 0" size="0.001"/>
+    <body name="pick" pos="0.52 -0.006 0">
+      <joint name="pick" type="slide" axis="0 1 0" range="-0.01 0.01" damping="20"/>
+      <!-- leaning into the stroke, so the string slips off the tip -->
+      <geom name="pick" type="capsule" size="0.0004" fromto="0 0 -0.0008 0 0.0068 0.0091"
+            mass="0.008" contype="0" conaffinity="0" rgba="0.8 0.3 0.1 1"/>
+    </body>
+    <!-- a fingertip above the string, between frets 4 and 5 -->
+    <body name="finger" pos="0.15 0 0.012">
+      <joint name="finger x" type="slide" axis="1 0 0" range="-0.14 0.16" damping="20"/>
+      <joint name="finger z" type="slide" axis="0 0 1" range="-0.01 0.01" damping="60"/>
+      <geom name="finger" type="capsule" size="0.006" fromto="0 0 0 0 0 0.03" mass="0.01"
+            contype="0" conaffinity="0" rgba="0.85 0.7 0.6 1"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <position name="pick" joint="pick" kp="20000" ctrlrange="-0.01 0.01"/>
+    <position name="finger x" joint="finger x" kp="2000" ctrlrange="-0.14 0.16"/>
+    <!-- -0.0075: the fingertip pushes the string 2 mm down, onto the fret ahead of it -->
+    <position name="finger press" joint="finger z" kp="100000" ctrlrange="-0.0075 0"/>
+    <!-- no force: the plugin reads its control as the fret number -->
+    <general name="fret" site="saddle" gainprm="0" biasprm="0 0 0" ctrlrange="0 12"/>
+  </actuator>
+
+  <sensor>
+    <plugin name="A2" instance="A2"/>
+  </sensor>
+</mujoco>
