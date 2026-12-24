@@ -1621,12 +1621,29 @@ void mjCMesh::Process() {
   mesh_timer_[mjCTIMER_MESH_HULL] += Seconds(Clock::now() - t0).count();
 
   t0 = Clock::now();
+  // check facenormal requires normal
+  if (!facenormal_.empty() && normal_.empty()) {
+    throw mjCError(this, "facenormal specified without normal");
+  }
+
   // no normals: make
   if (normal_.empty()) { MakeNormal(dvert.data()); }
 
-  // check facenormal size
-  if (!facenormal_.empty() && facenormal_.size() != face_.size()) {
-    throw mjCError(this, "face data must have the same size as face normal data");
+  // check facenormal size and indices
+  if (!facenormal_.empty()) {
+    if (facenormal_.size() != face_.size()) {
+      throw mjCError(this, "face data must have the same size as face normal data");
+    }
+    int nn = nnormal();
+    for (int i = 0; i < (int)facenormal_.size(); i++) {
+      if (facenormal_[i] >= nn || facenormal_[i] < 0) {
+        throw mjCError(this,
+                       "in face %d, normal index %d does not exist",
+                       nullptr,
+                       i / 3,
+                       facenormal_[i]);
+      }
+    }
   }
 
   // check facetexcoord size and indices

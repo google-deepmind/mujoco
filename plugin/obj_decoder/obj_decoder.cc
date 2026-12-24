@@ -118,7 +118,18 @@ mjSpec* Decode(mjResource* resource, const mjVFS* vfs, char* error,
         userface.push_back(mesh_index.vertex_index);
 
         if (!usernormal.empty()) {
-          userfacenormal.push_back(mesh_index.normal_index);
+          if (mesh_index.normal_index < 0 ||
+              mesh_index.normal_index >=
+                  static_cast<int>(usernormal.size() / 3)) {
+            mju_warning(
+                "obj_decoder: invalid or missing face normal in '%s'; "
+                "discarding normals",
+                resource->name);
+            usernormal.clear();
+            userfacenormal.clear();
+          } else {
+            userfacenormal.push_back(mesh_index.normal_index);
+          }
         }
 
         if (!usertexcoord.empty()) {
