@@ -174,7 +174,8 @@ bool Mesh::ValidateConfig(const mjrfMeshConfig& config) {
     return false;
   }
   if (config.primitive_type != mjMESH_PRIMITIVE_TYPE_TRIANGLES &&
-      config.primitive_type != mjMESH_PRIMITIVE_TYPE_LINES) {
+      config.primitive_type != mjMESH_PRIMITIVE_TYPE_LINES &&
+      config.primitive_type != mjMESH_PRIMITIVE_TYPE_POINTS) {
     mju_warning("Unsupported primitive type: %d", config.primitive_type);
     return false;
   }
@@ -568,6 +569,9 @@ filament::VertexBuffer* Mesh::GetFilamentVertexBuffer() const {
 }
 
 filament::RenderableManager::PrimitiveType Mesh::GetPrimitiveType() const {
+  if (config_.primitive_type == mjMESH_PRIMITIVE_TYPE_POINTS) {
+    return filament::RenderableManager::PrimitiveType::POINTS;
+  }
   return config_.primitive_type == mjMESH_PRIMITIVE_TYPE_TRIANGLES
              ? filament::RenderableManager::PrimitiveType::TRIANGLES
              : filament::RenderableManager::PrimitiveType::LINES;

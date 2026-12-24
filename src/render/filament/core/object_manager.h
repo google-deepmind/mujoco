@@ -57,6 +57,7 @@ class ObjectManager {
     kPhongCubeFade,
     kPhongCubeReflect,
     kUnlitSegmentation,
+    kPointCloud,
     kDecor,
     kDecorFade,
     kUnlitDepth,

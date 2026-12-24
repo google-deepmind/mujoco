@@ -20,7 +20,6 @@ from typing import Any, Callable
 from mujoco.studio import endpoints
 from mujoco.studio import messages
 from mujoco.studio import viewer_handle
-from mujoco.studio import viewer_protocol
 
 
 class ThreadSnapshotChannel(messages.SnapshotChannel):
@@ -97,6 +96,7 @@ def launch_thread(
     target_fn: Callable[[endpoints.ViewerEndpoint], None],
     *,
     sim_plugins: list[Any] | None = None,
+    supports_point_cloud: bool = False,
 ) -> viewer_handle.ViewerHandle:
   """Launches a viewer target function in a daemon thread and returns a ViewerHandle."""
   viewer_endpoint, sim_endpoint = make_thread_endpoints()
@@ -128,5 +128,6 @@ def launch_thread(
       shutdown_fn=thread.join,
       forward_error_fn=forward_error,
       sim_plugins=sim_plugins,
+      supports_point_cloud=supports_point_cloud,
   )
   return handle

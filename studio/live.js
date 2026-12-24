@@ -226,6 +226,7 @@ var Module = {
       "assets/outline_jumpflood.filamat",
       "assets/decor.filamat",
       "assets/decor_fade.filamat",
+      "assets/point_cloud.filamat",
       "assets/haze.filamat",
       "assets/unlit_depth.filamat",
       "assets/unlit_segmentation.filamat",

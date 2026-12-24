@@ -218,6 +218,7 @@ class ViewerHandle:
       sim_endpoint: endpoints.SimEndpoint,
       *,
       sim_plugins: list[Any] | None = None,
+      supports_point_cloud: bool = False,
       is_alive_fn: IsAliveFn | None = None,
       shutdown_fn: ShutdownFn | None = None,
       forward_error_fn: ForwardErrorFn | None = None,
@@ -228,6 +229,7 @@ class ViewerHandle:
       sim_endpoint: The endpoint to use for communication with the viewer.
       sim_plugins: Optional list of plugin instances for sim-side processing,
         are classes with methods decorated with ``@handler``.
+      supports_point_cloud: Whether the viewer can display point clouds.
       is_alive_fn: Optional liveness check; without one the viewer is assumed to
         be running until ``close()`` is called.
       shutdown_fn: Optional launcher-owned shutdown hook, called by ``close()``.
@@ -235,6 +237,7 @@ class ViewerHandle:
         the viewer thread.
     """
 
+    self._supports_point_cloud = supports_point_cloud
     self._sim_endpoint = sim_endpoint
     self._is_running = True
     # Set by request_stop(), possibly from another thread.
@@ -344,6 +347,38 @@ class ViewerHandle:
     ):
       self.close()
     return self._is_running
+
+  def set_point_cloud(
+      self, points: np.ndarray, colors: np.ndarray | None = None,
+      point_size: float = 2.0,
+  ) -> None:
+    """Replaces the native Studio cloud, or clears it with zero rows.
+
+    Points are world-space XYZ rows. Optional RGB rows are in [0, 1].
+    Point size is in pixels, subject to the graphics backend's limits.
+    """
+    if not self._supports_point_cloud:
+      raise NotImplementedError('Point clouds require native MuJoCo Studio.')
+    xyz = np.asarray(points, dtype=np.float32)
+    if xyz.ndim != 2 or xyz.shape[1] != 3 or not np.isfinite(xyz).all():
+      raise ValueError('points must be a finite (N, 3) array.')
+    if not 0 < point_size <= np.finfo(np.float32).max:
+      raise ValueError('point_size must be finite and positive.')
+    if colors is not None:
+      rgb = np.asarray(colors, dtype=np.float32)
+      if rgb.shape != xyz.shape or not ((rgb >= 0) & (rgb <= 1)).all():
+        raise ValueError('colors must match points and be in [0, 1].')
+
+    # Interleaved attributes consumed by CreatePointCloud. UV.x carries size.
+    vertices = np.zeros(len(xyz), dtype=[
+        ('xyz', '3f4'), ('rgba', '4u1'), ('uv', '2f4')
+    ])
+    vertices['xyz'] = xyz
+    vertices['rgba'] = 255
+    if colors is not None:
+      vertices['rgba'][:, :3] = np.rint(rgb * 255)
+    vertices['uv'][:, 0] = point_size
+    self.send_to_viewer(messages.PointCloudSnapshot(vertices.tobytes()))
 
   def send_to_viewer(self, message: messages.Message) -> None:
     """Sends an event or snapshot message to the viewer process.
