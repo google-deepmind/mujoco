@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from fnmatch import fnmatch
+from fnmatch import fnmatchcase
 
 import mujoco
 from mujoco.sysid._src import parameter
@@ -41,7 +41,7 @@ class SignalTransform:
   The ``apply`` method has the same signature as ``ModifyResidualFn`` and can
   be passed directly as ``build_residual_fn(modify_residual=transform.apply)``.
   Signals are matched by name, so the measured data may hold any subset of the
-  model's sensors in any order.
+  model's sensors in any order. Patterns are case-sensitive on all platforms.
   """
 
   def __init__(self, normalize: bool = True):
@@ -131,7 +131,7 @@ class SignalTransform:
     for pattern, param_name, _ in self._delays:
       delay_value = params[param_name].value[0]
       for name in sensor_names:
-        if fnmatch(name, pattern):
+        if fnmatchcase(name, pattern):
           resolved[name] = delay_value
     return resolved
 
@@ -144,7 +144,7 @@ class SignalTransform:
     max_delays: dict[str, float] = {}
     for pattern, _, param in self._delays:
       for name in sensor_names:
-        if fnmatch(name, pattern):
+        if fnmatchcase(name, pattern):
           min_delays[name] = float(param.min_value[0])
           max_delays[name] = float(param.max_value[0])
 
@@ -178,7 +178,7 @@ class SignalTransform:
       if target != target_label and target != "both":
         continue
       for name in sensor_names:
-        if fnmatch(name, pattern):
+        if fnmatchcase(name, pattern):
           indices = ts.get_indices(name)[1]
           value = params[param_name].value
           data = data.astype(np.result_type(data, value), copy=False)
@@ -188,7 +188,7 @@ class SignalTransform:
       if target != target_label and target != "both":
         continue
       for name in sensor_names:
-        if fnmatch(name, pattern):
+        if fnmatchcase(name, pattern):
           indices = ts.get_indices(name)[1]
           value = params[param_name].value
           data = data.astype(np.result_type(data, value), copy=False)
