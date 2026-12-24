@@ -5275,8 +5275,23 @@ int mjCModel::FuseStatic(const mjVFS* vfs) {
     if (fusable(body) && !IsReferenced(body)) { candidates.push_back(body); }
   }
 
+  // bodies referenced by a contact exclude: a body with geoms must not be fused into one, or the
+  // exclude would suppress contacts with those geoms too
+  std::vector<bool> excluded(bodies_.size(), false);
+  for (mjCBodyPair* exclude : excludes_) {
+    try {
+      exclude->CopyFromSpec();
+      exclude->ResolveReferences(this);
+      excluded[exclude->body1] = true;
+      excluded[exclude->body2] = true;
+    } catch (const mjCError&) {}
+  }
+
   for (mjCBody* body : candidates) {
     mjCBody* par = body->parent;
+
+    // skip if the parent is in a contact exclude and the body has geoms, which would inherit it
+    if (excluded[par->id] && !body->geoms.empty()) { continue; }
 
     // mass is fused with the parent's (if parent not world)
     bool fusemass = par->name != "world" && body->mass >= mjMINVAL;
