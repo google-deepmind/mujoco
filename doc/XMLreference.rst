@@ -1430,18 +1430,18 @@ This element creates a mesh asset, which can then be referenced from geoms. If t
 :at-val:`mesh` the mesh is instantiated in the model, otherwise a geometric primitive is automatically fitted to it; see
 the :ref:`geom <body-geom>` element below.
 
-MuJoCo works with triangulated meshes. They can be loaded from binary STL files, OBJ files or MSH files with custom
-format described below, or vertex and face data specified directly in the XML. Software such as MeshLab can be used to
-convert from other mesh formats to STL or OBJ. While any collection of triangles can be loaded as a mesh and rendered,
-collision detection works with the convex hull of the mesh as explained in :ref:`Collision`. For collisions, nearly
-coplanar hull faces (whose normals are within 0.01 rad) are merged into flat polygons, and hull vertices slightly
+MuJoCo works with triangulated meshes. They can be loaded from binary STL files, OBJ files, glTF files or MSH files with
+custom format described below, or vertex and face data specified directly in the XML. Software such as MeshLab can be
+used to convert from other mesh formats to STL or OBJ. While any collection of triangles can be loaded as a mesh and
+rendered, collision detection works with the convex hull of the mesh as explained in :ref:`Collision`. For collisions,
+nearly coplanar hull faces (whose normals are within 0.01 rad) are merged into flat polygons, and hull vertices slightly
 protruding from such a polygon are ignored, so the collision shape can be slightly smaller than the convex hull. The
 mesh appearance (including texture mapping) is controlled by the :at:`material` and :at:`rgba` attributes of the
 referencing geom, similarly to height fields.
 
 Meshes can have explicit texture coordinates instead of relying on the automated texture
 mapping mechanism. When provided, these explicit coordinates have priority. Note that texture coordinates can be
-specified with OBJ files and MSH files, as well as explicitly in the XML with the :at:`texcoord` attribute, but not via
+specified with OBJ, glTF and MSH files, as well as explicitly in the XML with the :at:`texcoord` attribute, but not via
 STL files. These mechanism cannot be mixed. So if you have an STL mesh, the only way to add texture coordinates to it is
 to convert to one of the other supported formats.
 
@@ -1557,14 +1557,14 @@ The full list of processing steps applied by the compiler to each mesh is as fol
    If the file attribute is specified, then this sets the
    `Media Type <https://www.iana.org/assignments/media-types/media-types.xhtml>`__ (formerly known as MIME type) of the
    file to be loaded. Any filename extensions will be overloaded.  Currently ``model/vnd.mujoco.msh``, ``model/obj``,
-   and ``model/stl`` are supported.
+   ``model/stl``, ``model/gltf-binary`` and ``model/gltf+json`` are supported.
 
 .. _asset-mesh-file:
 
 :at:`file`: :at-val:`string, optional`
    The file from which the mesh will be loaded. The path is determined as described in the meshdir attribute of
-   :ref:`compiler <compiler>`. The file extension must be "stl", "msh", or "obj" (not case sensitive) specifying the
-   file type.  If the file name is omitted, the vertex attribute becomes required.
+   :ref:`compiler <compiler>`. The file extension must be "stl", "msh", "obj", "glb" or "gltf" (not case sensitive)
+   specifying the file type.  If the file name is omitted, the vertex attribute becomes required.
 
 .. _asset-mesh-scale:
 

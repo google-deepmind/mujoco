@@ -22,6 +22,10 @@ set(MUJOCO_DEP_VERSION_tinyobjloader
     2945a967c5303b2c8c14174117c45f3302591150
     CACHE STRING "Version of `tinyobjloader` to be fetched."
 )
+set(MUJOCO_DEP_VERSION_cgltf
+    360db1a95480fe102ae9c69b27c5d101167ff5ba # v1.15
+    CACHE STRING "Version of `cgltf` to be fetched."
+)
 set(MUJOCO_DEP_VERSION_MarchingCubeCpp
     f03a1b3ec29b1d7d865691ca8aea4f1eb2c2873d
     CACHE STRING "Version of `MarchingCubeCpp` to be fetched."
@@ -61,6 +65,7 @@ set(MUJOCO_DEP_VERSION_benchmark
 mark_as_advanced(MUJOCO_DEP_VERSION_MarchingCubeCpp)
 mark_as_advanced(MUJOCO_DEP_VERSION_tinyxml2)
 mark_as_advanced(MUJOCO_DEP_VERSION_tinyobjloader)
+mark_as_advanced(MUJOCO_DEP_VERSION_cgltf)
 mark_as_advanced(MUJOCO_DEP_VERSION_ccd)
 mark_as_advanced(MUJOCO_DEP_VERSION_qhull)
 mark_as_advanced(MUJOCO_DEP_VERSION_Eigen3)
@@ -103,6 +108,22 @@ findorfetch(
 if(marchingcubecpp_SOURCE_DIR)
   include_directories(${marchingcubecpp_SOURCE_DIR})
 endif()
+
+findorfetch(
+  USE_SYSTEM_PACKAGE
+  OFF
+  PACKAGE_NAME
+  cgltf
+  LIBRARY_NAME
+  cgltf
+  GIT_REPO
+  https://github.com/jkuhlmann/cgltf.git
+  GIT_TAG
+  ${MUJOCO_DEP_VERSION_cgltf}
+  TARGETS
+  cgltf
+  HEADER_ONLY
+)
 
 set(QHULL_ENABLE_TESTING OFF)
 # Patch changes in https://github.com/qhull/qhull/pull/173.patch

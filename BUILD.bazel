@@ -249,6 +249,7 @@ cc_library(
     cxxopts = ["-std=c++20"],
     visibility = ["//visibility:private"],
     deps = [
+        "//plugin/gltf_decoder",
         "//plugin/gmsh_decoder",
         "//plugin/obj_decoder",
         "//plugin/stl_decoder",
