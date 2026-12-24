@@ -243,6 +243,10 @@ Bug fixes
   later :ref:`connect<equality-connect>` and :ref:`weld<equality-weld>` constraints the wrong ``mjData.cfrc_ext``.
   With sparse Jacobians, a flex with both a moving edge and an edge between a static and a mocap body could fail to
   load with a ``ne mis-allocation`` error. MuJoCo Warp now also skips edges with no DOFs.
+- Fixed :ref:`mj_objectVelocity`, :ref:`framelinvel<sensor-framelinvel>` and :ref:`frameangvel<sensor-frameangvel>` for
+  cameras with a tracking or targeting :ref:`mode<body-camera-mode>`. Previously the camera was treated as fixed to its
+  body, so for example a ``targetbody`` camera reported zero angular velocity while turning towards its target
+  (:issue:`4224`).
 - When converting MJCF to USD, ``UsdGeomCamera`` ``clippingRange`` now correctly exports in stage units (previously
   exported 100x too large; :issue:`3990`, reported by :github:user:`code3hr`). Contribution by
   :github:user:`sylvesterkaczmarek` (:pr:`4000`).
