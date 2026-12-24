@@ -99,6 +99,26 @@ def test_model_sequences_rejects_mismatched_names(names):
     )
 
 
+def test_save_and_load_empty_signal_mappings(tmp_path):
+  model = mujoco.MjModel.from_xml_string("<mujoco/>")
+  times = np.arange(3)
+  size = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS.value)
+  traj = SystemTrajectory(
+      model=model,
+      control=timeseries.TimeSeries(times, np.empty((3, 0)), {}),
+      sensordata=timeseries.TimeSeries(times, np.empty((3, 0)), {}),
+      initial_state=np.zeros(size),
+      state=timeseries.TimeSeries(times, np.zeros((3, size)), {}),
+  )
+  path = tmp_path / "empty.npz"
+  traj.save_to_disk(path)
+  loaded = SystemTrajectory.load_from_disk(path, model)
+  assert loaded.control.signal_mapping == {}
+  assert loaded.sensordata.signal_mapping == {}
+  assert loaded.state is not None
+  assert loaded.state.signal_mapping == {}
+
+
 def test_save_and_load_with_signal_mapping(
     sample_trajectory, mock_model, tmp_path
 ):
