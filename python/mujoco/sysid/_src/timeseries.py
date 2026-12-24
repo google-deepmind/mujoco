@@ -605,7 +605,7 @@ class TimeSeries:
       path: Path where the data will be saved.
     """
     save_dict = {"times": self.times, "data": self.data}
-    if self.signal_mapping:
+    if self.signal_mapping is not None:
       save_dict["signal_mapping"] = np.asarray(
           encode_signal_mapping(self.signal_mapping)
       )
