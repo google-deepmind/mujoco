@@ -253,6 +253,10 @@ Bug fixes
   when sleep is enabled (and updated their sleep state tracking, also in MuJoCo Warp).
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
+- Fixed errors raised in a task of the :ref:`thread pool<mju_threadpool>` exiting the process or leaving its
+  threads running (:issue:`4118`). An error raised on a worker thread went to the global handler instead of the
+  handler of the calling thread, and an error on the calling thread unwound past the pool before the workers had
+  stopped, leaving ``mjData`` locked. The error is now raised on the calling thread once all threads have stopped.
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------
