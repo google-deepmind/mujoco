@@ -1037,5 +1037,100 @@ TEST_F(MjCollisionBoxTest, CapsuleBoxParallelEdge) {
 #endif
 }
 
+TEST_F(MjCollisionBoxTest, BoxBoxMarginNearEdge) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="big" type="box" size="0.275 0.02 0.13" margin="0.02"/>
+      <body name="small" pos="0 0 1">
+        <freejoint/>
+        <geom name="small" type="box" size="0.0085 0.004 0.0085"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  // 1. Exact pose where closest pair is near the edge of the big box:
+  //    exact gap is ~0.00229 m, well inside the 0.02 m margin.
+  const mjtNum qpos0[7] = {
+      -0.11007, 0.032, -0.13742, -0.79212, 0.14083, -0.24559, 0.54074};
+  mju_copy(data->qpos, qpos0, 7);
+  mj_kinematics(model.get(), data.get());
+
+  mjtNum fromto[6];
+  mjtNum exact_dist =
+      mj_geomDistance(model.get(), data.get(), 0, 1, 0.5, fromto);
+  ASSERT_GT(exact_dist, 0);
+  ASSERT_LT(exact_dist, 0.02);
+
+  mj_collision(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_NEAR(data->contact[0].dist, exact_dist, MjTol(1e-10, 1e-5));
+
+  // Verify normal and midpoint agree with exact witness points fromto.
+  mjtNum expected_normal[3];
+  mju_sub3(expected_normal, fromto + 3, fromto);
+  mju_normalize3(expected_normal);
+  for (int i = 0; i < 3; i++) {
+    EXPECT_NEAR(data->contact[0].frame[i], expected_normal[i],
+                MjTol(1e-10, 1e-4));
+    EXPECT_NEAR(data->contact[0].pos[i], 0.5 * (fromto[i] + fromto[i + 3]),
+                MjTol(1e-10, 1e-5));
+  }
+
+  // 2. Randomized poses near the edge of the big box: every pose within margin
+  //    must produce a contact whose minimum distance matches mj_geomDistance.
+  std::mt19937 rng(0);
+  std::uniform_real_distribution<double> u_x(-0.26, 0.26);
+  std::uniform_real_distribution<double> u_off(-0.015, 0.015);
+  std::uniform_real_distribution<double> u_gap(0.001, 0.019);
+  std::normal_distribution<double> normal_dist(0.0, 1.0);
+
+  constexpr mjtNum kMargin = 0.02;
+  mjPreContact precon[mjMAXCONPAIR];
+  for (int trial = 0; trial < 500; trial++) {
+    mjtNum q[4];
+    for (int i = 0; i < 4; i++) q[i] = normal_dist(rng);
+    mju_normalize4(q);
+
+    data->qpos[0] = u_x(rng);
+    data->qpos[1] = 0.02 + u_off(rng);
+    data->qpos[2] = 0.13 + u_gap(rng) + 0.0085;
+    mju_copy4(data->qpos + 3, q);
+    mj_kinematics(model.get(), data.get());
+
+    mjtNum gap = mj_geomDistance(model.get(), data.get(), 0, 1, 0.5, nullptr);
+    if (gap <= 1e-4) continue;  // only test strictly separated poses
+
+    int ncon = mjc_BoxBox(model.get(), data.get(), precon, 0, 1, kMargin);
+    if (gap < kMargin - 1e-4) {
+      ASSERT_GT(ncon, 0) << "missed margin contact on trial " << trial
+                         << " with gap=" << gap;
+      mjtNum min_dist = precon[0].dist;
+      for (int i = 1; i < ncon; i++) {
+        if (precon[i].dist < min_dist) min_dist = precon[i].dist;
+      }
+      EXPECT_NEAR(min_dist, gap, MjTol(1e-10, 1e-5)) << "trial " << trial;
+    } else if (gap > kMargin + 1e-4) {
+      EXPECT_EQ(ncon, 0) << "spurious contact on trial " << trial
+                         << " with gap=" << gap;
+    }
+  }
+
+  // 3. Parallel face-interior margin contact still yields a 4-point manifold.
+  const mjtNum qpos_face[7] = {0.0, 0.0, 0.13 + 0.0085 + 0.005, 1, 0, 0, 0};
+  mju_copy(data->qpos, qpos_face, 7);
+  mj_kinematics(model.get(), data.get());
+  int ncon_face = mjc_BoxBox(model.get(), data.get(), precon, 0, 1, kMargin);
+  EXPECT_EQ(ncon_face, 4);
+  for (int i = 0; i < ncon_face; i++) {
+    EXPECT_NEAR(precon[i].dist, 0.005, MjTol(1e-10, 1e-5));
+  }
+}
+
 }  // namespace
 }  // namespace mujoco
