@@ -16,6 +16,7 @@
 #define MUJOCO_SRC_RENDER_FILAMENT_CORE_SCENE_VIEW_H_
 
 #include <cstdint>
+#include <list>
 #include <memory>
 #include <span>
 #include <unordered_map>
@@ -105,7 +106,11 @@ class SceneView : public mjrfScene {
   // Scene objects.
   std::unordered_set<Light*> lights_;
   std::unique_ptr<Light> headlight_;
-  std::unordered_set<Renderable*> renderables_;
+  // In the order they were added, so that every build of a scene prepares
+  // them, and creates their material instances, in the same order.
+  std::list<Renderable*> renderables_;
+  std::unordered_map<Renderable*, std::list<Renderable*>::iterator>
+      renderable_positions_;
   filament::Skybox* skybox_ = nullptr;
   std::unique_ptr<Renderable> haze_;
 
