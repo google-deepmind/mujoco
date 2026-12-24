@@ -125,6 +125,11 @@ def _find_assets_dir() -> str:
   env_dir = os.environ.get('MUJOCO_STUDIO_ASSETS_DIR')
   if env_dir and os.path.isdir(env_dir):
     return env_dir
+  # The mujoco-studio and mujoco-core wheels can have different install roots.
+  studio_dir = os.path.dirname(os.path.abspath(__file__))
+  assets_dir = os.path.join(studio_dir, 'assets')
+  if os.path.isdir(assets_dir):
+    return assets_dir
   package_dir = os.path.dirname(os.path.abspath(mujoco.__file__))
   assets_dir = os.path.join(package_dir, 'studio', 'assets')
   if os.path.isdir(assets_dir):
