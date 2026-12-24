@@ -897,6 +897,64 @@ TEST_F(SensorTest, KineticEnergyFlagEnabled) {
   }
 }
 
+// e_kinetic is a velocity-stage sensor, so skipping POS still updates it and
+// finite-difference velocity derivatives are nonzero (#4228).
+TEST_F(SensorTest, KineticEnergySkipPosAndVelocityDerivatives) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag energy="enable"/>
+    </option>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".1" mass="1"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <e_kinetic/>
+    </sensor>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+
+  EXPECT_EQ(model->sensor_needstage[0], mjSTAGE_VEL);
+
+  // mj_forwardSkip with skipstage=mjSTAGE_POS updates e_kinetic to 0.5*m*v^2.
+  data->qvel[0] = 1;
+  mj_forward(model.get(), data.get());
+  data->qvel[0] = 2;
+  mj_forwardSkip(model.get(), data.get(), mjSTAGE_POS, /*skipsensor=*/0);
+  EXPECT_NEAR(data->sensordata[0], data->energy[1], MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(data->sensordata[0], 2.0, MjTol(1e-12, 1e-5));
+
+  // mj_inverseSkip with skipstage=mjSTAGE_POS updates e_kinetic to 0.5*m*v^2.
+  data->qvel[0] = 1;
+  mj_inverse(model.get(), data.get());
+  data->qvel[0] = 2;
+  mj_inverseSkip(model.get(), data.get(), mjSTAGE_POS, /*skipsensor=*/0);
+  EXPECT_NEAR(data->sensordata[0], data->energy[1], MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(data->sensordata[0], 2.0, MjTol(1e-12, 1e-5));
+
+  // Velocity derivatives: d(0.5*m*v^2)/dv = m*v = 2 at m=1, v=2.
+  const mjtNum eps = 1e-5;
+  mjtNum C[2] = {0, 0};
+  data->qvel[0] = 2;
+  mj_forward(model.get(), data.get());
+  mjd_transitionFD(model.get(), data.get(), eps, /*flg_centered=*/1,
+                   /*A=*/nullptr, /*B=*/nullptr, C, /*D=*/nullptr);
+  EXPECT_NEAR(C[1], 2.0, MjTol(1e-6, 1e-2));
+
+  mjtNum DsDv[1] = {0};
+  data->qvel[0] = 2;
+  mj_inverse(model.get(), data.get());
+  mjd_inverseFD(model.get(), data.get(), eps, /*flg_actuation=*/0,
+                /*DfDq=*/nullptr, /*DfDv=*/nullptr, /*DfDa=*/nullptr,
+                /*DsDq=*/nullptr, DsDv, /*DsDa=*/nullptr, /*DmDq=*/nullptr);
+  EXPECT_NEAR(DsDv[0], 2.0, MjTol(1e-4, 1e-2));
+}
+
 TEST_F(SensorTest, PolyStiffnessEnergy) {
   static constexpr char xml[] = R"(
   <mujoco>

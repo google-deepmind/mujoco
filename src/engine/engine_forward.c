@@ -70,7 +70,7 @@ void mj_fwdPosition(const mjModel* m, mjData* d) {
 
   // clear position-dependent flags for lazy evaluation
   d->flg_energypos = 0;
-  d->flg_energyvel = 0;  // kinetic energy depends on M, e_kinetic is a position-stage sensor
+  d->flg_energyvel = 0;  // kinetic energy depends on M and qvel
 
   TM_START;
   mj_fwdKinematics(m, d);
