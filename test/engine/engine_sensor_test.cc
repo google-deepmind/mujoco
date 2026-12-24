@@ -35,8 +35,10 @@ namespace {
 using ::std::string;
 using ::std::vector;
 
+using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::ElementsAreArray;
+using ::testing::Eq;
 using ::testing::HasSubstr;
 using ::testing::IsNull;
 using ::testing::Not;
@@ -2496,6 +2498,159 @@ TEST_F(SensorTest, AccelerometerStaticAndMocap) {
   EXPECT_THAT(
       AsVector(acc, 6),
       Pointwise(MjNear(1e-12, 1e-5), std::vector<mjtNum>{0, 0, 0, 0, 9.81, 0}));
+}
+
+// velocity of tracking and targeting cameras matches finite-differenced pose
+TEST_F(SensorTest, TrackingCameraVelocity) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag gravity="disable" contact="disable"/>
+    </option>
+    <worldbody>
+      <camera name="world_trackcom" mode="trackcom" pos="0 -5 1"/>
+      <camera name="world_targetbody" mode="targetbody" target="arm" pos="0 -5 1"/>
+      <camera name="world_targetbodycom" mode="targetbodycom" target="arm" pos="0 -5 1"/>
+      <camera name="world_targetworld" mode="targetbodycom" target="world" pos="0 -5 1"/>
+      <body name="arm" pos="1 0 1">
+        <freejoint/>
+        <geom size=".1" pos=".1 .2 .3"/>
+        <camera name="track" mode="track" pos=".3 .4 .5"/>
+        <camera name="trackcom" mode="trackcom" pos=".3 .4 .5"/>
+        <camera name="target_static" mode="targetbody" target="static" pos=".3 .4 .5"/>
+        <camera name="target_child" mode="targetbody" target="hand" pos=".3 .4 .5"/>
+        <body name="hand" pos=".5 0 0">
+          <joint axis="0 1 0"/>
+          <geom type="capsule" size=".05" fromto="0 0 0 .3 .1 .2"/>
+          <camera name="target_ball" mode="targetbodycom" target="ball" pos=".1 0 .2"/>
+        </body>
+      </body>
+      <body name="ball" pos="-1 2 .5">
+        <freejoint/>
+        <geom size=".2"/>
+      </body>
+      <body name="static" pos="0 3 2">
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  int nv = model->nv, nq = model->nq;
+
+  // arbitrary configuration and velocity
+  std::vector<mjtNum> dq(nv), qpos(nq);
+  for (int i = 0; i < nv; i++) {
+    dq[i] = 0.3 * mju_sin(i + 1);
+    data->qvel[i] = mju_cos(2 * i + 1);
+  }
+  mj_integratePos(model.get(), data->qpos, dq.data(), 1);
+  mju_copy(qpos.data(), data->qpos, nq);
+  mj_forward(model.get(), data.get());
+
+  // centered finite differences of the camera poses
+  const mjtNum eps = MjTol(1e-6, 1e-2);
+  MjDataPtr plus = MakeData(model), minus = MakeData(model);
+  mju_copy(plus->qpos, qpos.data(), nq);
+  mju_copy(minus->qpos, qpos.data(), nq);
+  mj_integratePos(model.get(), plus->qpos, data->qvel, eps);
+  mj_integratePos(model.get(), minus->qpos, data->qvel, -eps);
+  mj_forward(model.get(), plus.get());
+  mj_forward(model.get(), minus.get());
+
+  for (int i = 0; i < model->ncam; i++) {
+    std::vector<mjtNum> expected(6), expected_local(6);
+    mjtNum quat_plus[4], quat_minus[4];
+    mju_mat2Quat(quat_plus, plus->cam_xmat + 9 * i);
+    mju_mat2Quat(quat_minus, minus->cam_xmat + 9 * i);
+
+    // subQuat returns a rotation in the local frame of the second argument
+    mjtNum local[3];
+    mju_subQuat(local, quat_plus, quat_minus);
+    mju_rotVecQuat(expected.data(), local, quat_minus);
+    mju_sub3(expected.data() + 3, plus->cam_xpos + 3 * i,
+             minus->cam_xpos + 3 * i);
+    mju_scl(expected.data(), expected.data(), 1 / (2 * eps), 6);
+    mju_mulMatTVec3(expected_local.data(), data->cam_xmat + 9 * i,
+                    expected.data());
+    mju_mulMatTVec3(expected_local.data() + 3, data->cam_xmat + 9 * i,
+                    expected.data() + 3);
+
+    const char* name = mj_id2name(model.get(), mjOBJ_CAMERA, i);
+    mjtNum vel[6];
+    mj_objectVelocity(model.get(), data.get(), mjOBJ_CAMERA, i, vel, 0);
+    EXPECT_THAT(AsVector(vel, 6), Pointwise(MjNear(1e-8, 1e-3), expected))
+        << name;
+    mj_objectVelocity(model.get(), data.get(), mjOBJ_CAMERA, i, vel, 1);
+    EXPECT_THAT(AsVector(vel, 6), Pointwise(MjNear(1e-8, 1e-3), expected_local))
+        << name;
+  }
+}
+
+// orientation of a targeting camera is constant if the direction is degenerate
+TEST_F(SensorTest, TargetingCameraVelocityDegenerate) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <camera name="above" mode="targetbody" target="box" pos="0 0 2"/>
+      <camera name="inside" mode="targetbody" target="box"/>
+      <body name="box">
+        <freejoint/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <frameangvel objtype="camera" objname="above"/>
+      <frameangvel objtype="camera" objname="inside"/>
+      <framelinvel objtype="camera" objname="above"/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  data->qvel[2] = 1;
+  mj_forward(model.get(), data.get());
+  EXPECT_THAT(AsVector(data->sensordata, 9), Each(Eq(0)));
+}
+
+// frame velocity sensors use the actual motion of the camera frame
+TEST_F(SensorTest, TargetingCameraFrameVelocity) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="anchor" pos="0 1 0"/>
+      <body name="slider">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05"/>
+        <camera name="cam" mode="targetbody" target="anchor"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <frameangvel objtype="camera" objname="cam"/>
+      <framelinvel objtype="camera" objname="cam"/>
+      <frameangvel objtype="xbody" objname="anchor" reftype="camera" refname="cam"/>
+      <framelinvel objtype="xbody" objname="anchor" reftype="camera" refname="cam"/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  data->qvel[0] = 1;
+  mj_forward(model.get(), data.get());
+
+  // camera looks along +y and moves along +x at unit distance from the target;
+  // the target is fixed in the camera frame, whose y-axis is vertical
+  std::vector<mjtNum> expected = {0, 0,  1, 1, 0, 0,   // camera in world
+                                  0, -1, 0, 0, 0, 0};  // target in camera
+  EXPECT_THAT(AsVector(data->sensordata, 12),
+              Pointwise(MjNear(1e-12, 1e-5), expected));
 }
 
 // Test tactile sensor reads non-zero values when contacts occur
