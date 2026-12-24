@@ -16,8 +16,9 @@
 
 from typing import Any, Dict, Optional, Tuple, Union
 
-import mujoco
 import numpy as np
+
+import mujoco
 
 
 def get_triangle_uvs(
@@ -239,12 +240,15 @@ class TriangleMesh:
     for i in range(2):
       for j in range(resolution):
         first = (resolution + 1) * i + j
-        triangles.append([first, first + 1, len(vertices) - (2 - i)])
+        if i == 0:
+          triangles.append([first + 1, first, len(vertices) - 2])
+        else:
+          triangles.append([first, first + 1, len(vertices) - 1])
 
     # constructing side of cylinder
     for i in range(resolution):
       second = resolution + 1 + i
-      triangles.append([i, second, second + 1])
+      triangles.append([i, second + 1, second])
       triangles.append([i, i + 1, second + 1])
 
     vertices = np.array(vertices)
