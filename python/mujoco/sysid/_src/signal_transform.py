@@ -219,7 +219,8 @@ class SignalTransform:
       sensordata_predicted: Predicted sensor TimeSeries from rollout.
       sensordata_measured: Measured sensor TimeSeries (ground truth).
       model: MuJoCo model for sensor metadata lookup.
-      return_pred_all: Whether to return all predicted signals.
+      return_pred_all: Whether to return all predicted and measured signals.
+        The residual always includes only the enabled sensors.
       state: Unused; part of the ModifyResidualFn signature.
       sensor_weights: Per-sensor weighting for the residual.
 
@@ -271,7 +272,7 @@ class SignalTransform:
         sensordata_measured.times, meas_data, mapping
     )
     sensor_names = list(mapping)
-    if not return_pred_all and self._enabled_sensors is not None:
+    if self._enabled_sensors is not None:
       missing = [n for n in self._enabled_sensors if n not in mapping]
       if missing:
         raise ValueError(
@@ -327,16 +328,17 @@ class SignalTransform:
       res = signal_modifier.normalize_residual(res, sensordata_measured.data)
 
     # 7. Slice to enabled sensors via slice_by_name for identical column order.
-    if not return_pred_all and self._enabled_sensors is not None:
+    if self._enabled_sensors is not None:
       res = timeseries.TimeSeries.slice_by_name(
           timeseries.TimeSeries(sensordata_measured.times, res, mapping),
           self._enabled_sensors,
       ).data
-      sensordata_measured = timeseries.TimeSeries.slice_by_name(
-          sensordata_measured, self._enabled_sensors
-      )
-      sensordata_predicted = timeseries.TimeSeries.slice_by_name(
-          sensordata_predicted, self._enabled_sensors
-      )
+      if not return_pred_all:
+        sensordata_measured = timeseries.TimeSeries.slice_by_name(
+            sensordata_measured, self._enabled_sensors
+        )
+        sensordata_predicted = timeseries.TimeSeries.slice_by_name(
+            sensordata_predicted, self._enabled_sensors
+        )
 
     return res, sensordata_predicted, sensordata_measured
