@@ -253,6 +253,8 @@ Bug fixes
   when sleep is enabled (and updated their sleep state tracking, also in MuJoCo Warp).
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
+- Fixed stale accelerations and forces from :ref:`mj_sensorAcc` when it is called after :ref:`mj_forwardSkip` or
+  :ref:`mj_inverseSkip` with ``skipsensor=1`` (:issue:`4229`, reported by :github:user:`yyoumaa`).
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------

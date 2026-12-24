@@ -263,8 +263,8 @@ void mj_inverseSkip(const mjModel* m, mjData* d,
   mj_rne(m, d, 0, d->qfrc_inverse);
   mj_tendonBias(m, d, d->qfrc_inverse);
 
+  d->flg_rnepost = 0;  // clear flag for lazy evaluation, even if sensors are skipped
   if (!skipsensor) {
-    d->flg_rnepost = 0;  // clear flag for lazy evaluation
     mj_sensorAcc(m, d);
   }
 
