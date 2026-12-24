@@ -121,22 +121,20 @@ void _unsafe_rollout(std::vector<const mjModel*>& m, mjData* d, int start_roll,
     control_spec = 0;
   }
 
-  // clear user inputs if unspecified
-  if (!(control_spec & mjSTATE_QFRC_APPLIED)) {
-    mju_zero(d->qfrc_applied, nv);
-  }
-  if (!(control_spec & mjSTATE_XFRC_APPLIED)) {
-    mju_zero(d->xfrc_applied, 6*nbody);
-  }
-  if (!(control_spec & mjSTATE_USERDATA)) {
-    mju_zero(d->userdata, m[0]->nuserdata);
-  }
-
   // loop over rollouts
   for (size_t r = start_roll; r < end_roll; r++) {
     // clear user inputs if unspecified
     if (!(control_spec & mjSTATE_CTRL)) {
       mj_resetCtrl(m[r], d);
+    }
+    if (!(control_spec & mjSTATE_QFRC_APPLIED)) {
+      mju_zero(d->qfrc_applied, nv);
+    }
+    if (!(control_spec & mjSTATE_XFRC_APPLIED)) {
+      mju_zero(d->xfrc_applied, 6*nbody);
+    }
+    if (!(control_spec & mjSTATE_USERDATA)) {
+      mju_zero(d->userdata, m[r]->nuserdata);
     }
     if (!(control_spec & mjSTATE_MOCAP_POS)) {
       for (int i = 0; i < nbody; i++) {
