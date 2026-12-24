@@ -1418,7 +1418,9 @@ Sleeping can happen in one of two ways:
   islands are put to sleep, all velocity-dependent quantities must be recomputed before the sleep state is propagated
   using a call to :ref:`mj_forwardSkip`.
 
-  If any tree in the island has the "never" sleep policy, the entire island cannot sleep.
+  If any tree in the island has the "never" sleep policy, the entire island cannot sleep. The same is true if any tree
+  in the island is in contact with a :ref:`mocap body<CMocap>`, or is connected to one by an active equality
+  constraint.
 
 **Initialized asleep:**
   By setting the :ref:`body/sleep<body-sleep>` attribute of a tree root to "init", it is marked as "initialized asleep"

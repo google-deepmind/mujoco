@@ -1749,6 +1749,117 @@ TEST_F(SleepTest, MocapWeldEqualityWakes) {
   EXPECT_EQ(d->ntree_awake, 1);
 }
 
+// a tree resting on a mocap body stays awake, and falls when the mocap body moves
+// away, regardless of the phase of the sleep countdown
+TEST_F(SleepTest, MocapContactPreventsSleep) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body name="platform" mocap="true" pos="0 0 -.05">
+        <geom type="box" size=".3 .3 .05"/>
+      </body>
+      <body name="box" pos="0 0 .05">
+        <freejoint/>
+        <geom type="box" size=".05 .05 .05"/>
+      </body>
+      <body name="stacked" pos="0 0 .15">
+        <freejoint/>
+        <geom type="box" size=".05 .05 .05"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  MjDataPtr d_moved = MakeData(m);
+
+  // let the boxes settle: velocities are below the sleep tolerance
+  while (d->time < 1) {
+    mj_step(m.get(), d.get());
+  }
+  for (int i = 0; i < m->nv; i++) {
+    ASSERT_LT(mju_abs(d->qvel[i]) * m->dof_length[i], m->opt.sleep_tolerance);
+  }
+
+  for (int i = 0; i < 2 * mjMINAWAKE; i++) {
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->ntree_awake, 2) << "step " << i;
+
+    // move the platform away from a copy of the state: boxes fall
+    mj_copyData(d_moved.get(), m.get(), d.get());
+    d_moved->mocap_pos[0] = 10;
+    for (int j = 0; j < 100; j++) {
+      mj_step(m.get(), d_moved.get());
+    }
+    EXPECT_LT(d_moved->qpos[2], -0.05) << "step " << i;
+    EXPECT_LT(d_moved->qpos[9], 0.05) << "step " << i;
+  }
+}
+
+// a tree held by an active equality to a mocap body stays awake, and falls when
+// the equality is deactivated, regardless of the phase of the sleep countdown
+TEST_F(SleepTest, MocapEqualityPreventsSleep) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body name="gripper" mocap="true" pos="0 0 .8">
+        <site name="gripper"/>
+      </body>
+      <body name="box" pos="0 0 .8">
+        <freejoint/>
+        <geom type="box" size=".05 .05 .05"/>
+        <site name="box"/>
+      </body>
+    </worldbody>
+    <equality>
+      <weld body1="gripper" body2="box" active="false"/>
+      <weld body1="box" body2="gripper" active="false"/>
+      <connect body1="gripper" body2="box" anchor="0 0 0" active="false"/>
+      <connect site1="box" site2="gripper" active="false"/>
+    </equality>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  MjDataPtr d_released = MakeData(m);
+
+  for (int eq = 0; eq < m->neq; eq++) {
+    mj_resetData(m.get(), d.get());
+    d->eq_active[eq] = 1;
+
+    // let the box settle: velocities are below the sleep tolerance
+    while (d->time < 1) {
+      mj_step(m.get(), d.get());
+    }
+    for (int i = 0; i < m->nv; i++) {
+      ASSERT_LT(mju_abs(d->qvel[i]) * m->dof_length[i], m->opt.sleep_tolerance);
+    }
+
+    for (int i = 0; i < 2 * mjMINAWAKE; i++) {
+      mj_step(m.get(), d.get());
+      EXPECT_EQ(d->ntree_awake, 1) << "equality " << eq << ", step " << i;
+
+      // deactivate the equality in a copy of the state: box falls
+      mj_copyData(d_released.get(), m.get(), d.get());
+      d_released->eq_active[eq] = 0;
+      for (int j = 0; j < 100; j++) {
+        mj_step(m.get(), d_released.get());
+      }
+      EXPECT_LT(d_released->qpos[2], 0.7) << "equality " << eq << ", step " << i;
+    }
+  }
+}
+
 // plugin whose init runs kinematics before mj_resetData, like the cable plugin
 // state: xpos of the last body, computed at init
 void RegisterKinematicsPlugin() {

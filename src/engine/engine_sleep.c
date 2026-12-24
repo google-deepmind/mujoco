@@ -502,11 +502,12 @@ int mj_wakeCollision(const mjModel* m, mjData* d) {
     int tree1 = m->body_treeid[b1];
     int tree2 = m->body_treeid[b2];
 
-    // contact with a dof-less body: wake if it is marked awake (mocap), otherwise nothing to do
+    // contact with a dof-less body marked awake (mocap): wake sleeping tree or reset the countdown
+    // of an awake tree, so it never sleeps while in contact; otherwise nothing to do
     if (tree1 < 0 || tree2 < 0) {
       int tree = tree1 < 0 ? tree2 : tree1;
       int b = tree1 < 0 ? b1 : b2;
-      if (tree >= 0 && !d->tree_awake[tree] && d->body_awake[b] == mjS_AWAKE) {
+      if (tree >= 0 && d->body_awake[b] == mjS_AWAKE) {
         nwoke += mj_wakeIsland(d->tree_asleep, ntree, tree, kAwake, "mocap contact with", d->time);
       }
       continue;
@@ -699,13 +700,18 @@ int mj_wakeEquality(const mjModel* m, mjData* d) {
     mjtSleepState s2 = tree2 >= 0 ? (mjtSleepState)d->tree_awake[tree2]
                                   : (body2 >= 0 ? (mjtSleepState)d->body_awake[body2] : mjS_STATIC);
 
-    // neither is asleep, nothing to do
-    if (s1 != mjS_ASLEEP && s2 != mjS_ASLEEP) {
+    // one is static, nothing to do
+    if (s1 == mjS_STATIC || s2 == mjS_STATIC) {
       continue;
     }
 
-    // one is static, nothing to do
-    if (s1 == mjS_STATIC || s2 == mjS_STATIC) {
+    // neither is asleep: reset the countdown of a tree coupled to a dof-less body marked awake
+    // (mocap), so it never sleeps while the equality is active; otherwise nothing to do
+    if (s1 != mjS_ASLEEP && s2 != mjS_ASLEEP) {
+      if ((tree1 < 0) != (tree2 < 0)) {
+        int tree = tree1 < 0 ? tree2 : tree1;
+        mj_wakeIsland(d->tree_asleep, m->ntree, tree, kAwake, "equality", d->time);
+      }
       continue;
     }
 

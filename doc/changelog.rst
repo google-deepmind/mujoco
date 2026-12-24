@@ -253,6 +253,10 @@ Bug fixes
   when sleep is enabled (and updated their sleep state tracking, also in MuJoCo Warp).
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
+- Fixed :ref:`sleeping<Sleeping>` of trees in contact with, or connected by an active equality constraint to, a
+  :ref:`mocap body<CMocap>`. Previously, such trees fell asleep and were woken again every ``mjMINAWAKE`` timesteps, and
+  remained frozen in mid-air if the mocap body moved away or the equality was deactivated while they were asleep
+  (:issue:`4210`, reported by :github:user:`enderdzz`).
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------
