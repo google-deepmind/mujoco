@@ -169,9 +169,10 @@ def least_squares(
     norm: Norm object returning norm scalar or its projected gradient and
       Hessian. See Norm class for detailed documentation.
     eps: Perurbation used for automatic finite-differencing.
-    mu_min: Minimum value of the regularizer.
-    mu_max: Maximum value of the regularizer.
-    mu_factor: Factor for increasing or decreasing the regularizer.
+    mu_min: Minimum positive value of the regularizer, must be finite.
+    mu_max: Maximum value of the regularizer, must be finite and >= mu_min.
+    mu_factor: Factor for increasing or decreasing the regularizer, must be
+      finite and > 1.
     xtol: Termination tolerance on relative step size.
     gtol: Termination tolerance on gradient norm.
     max_iter: Maximum number of iterations.
@@ -235,8 +236,12 @@ def least_squares(
   t_res = 0.0
   t_jac = 0.0
 
-  if mu_factor <= 1:
-    raise ValueError('mu_factor must be > 1.')
+  if not np.isfinite(mu_min) or mu_min <= 0:
+    raise ValueError('mu_min must be positive and finite.')
+  if not np.isfinite(mu_max) or mu_max < mu_min:
+    raise ValueError('mu_max must be finite and >= mu_min.')
+  if not np.isfinite(mu_factor) or mu_factor <= 1:
+    raise ValueError('mu_factor must be finite and > 1.')
 
   # Decrease mu agressively: sequential decreases grow exponentially.
   def decrease_mu(mu, n_reduc):
@@ -247,7 +252,10 @@ def least_squares(
 
   # Increase mu carefully: always increase by mu_factor.
   def increase_mu(mu):
-    mu = max(mu_min, mu_factor * mu)
+    mu_new = min(mu_max, max(mu_min, mu_factor * mu))
+    # Multiplication can round back to mu for subnormal regularizers.
+    # In that case try the maximum instead of retrying the same subproblem.
+    mu = mu_new if mu_new > mu else mu_max
     n_reduc = 0  # Reset n_reduc.
     return mu, n_reduc
 
