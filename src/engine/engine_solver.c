@@ -1704,8 +1704,8 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
   int island_stat = mjMAX(0, island);
   mjtNum scale = inertiaScale(m, d, island);
 
-  // precompute inverse diagonal of A
-  ARdiaginv(m, d, ARinv, /*interleaved=*/0, NULL, nefc, efclist, 1);
+  // precompute inverse diagonal of A, only for the rows read below: dry friction [ne, ne+nf)
+  ARdiaginv(m, d, ARinv, /*interleaved=*/0, NULL, ne+nf, efclist, 1);
 
   // initial constraint state
   dualState(m, d, d->efc_state, ne, nf, nefc, efclist);
