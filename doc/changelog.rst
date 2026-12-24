@@ -7,6 +7,9 @@ Upcoming Version (not yet released)
 
 Engine
 ^^^^^^
+- Tasks dispatched to a :ref:`thread pool<mju_threadpool>` now reuse the stack memory of finished tasks on the
+  same thread. Previously, every task's stack allocations were kept until the dispatch ended, so the stack used by a
+  pooled step with many constraint islands grew with the number of islands rather than the number of threads.
 - Added support for 0D particle flexes (``dim="0"`` on :ref:`flexcomp<body-flexcomp>` and :ref:`flex<deformable-flex>`),
   providing sphere-cloud collision with primitives, meshes, SDFs, and other flexes, :math:`O(N)` spatial-hash self- and
   cross-flex collision (honoring :ref:`margin<flex-contact-margin>` and :ref:`gap<flex-contact-gap>` in 0D
