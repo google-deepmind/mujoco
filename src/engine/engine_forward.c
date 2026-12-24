@@ -2796,8 +2796,8 @@ void mj_forwardSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor) 
   mj_fwdActuation(m, d);
   int skip_smooth = mj_fwdMetricAcc(m, d, /*flg_diag=*/skipstage >= mjSTAGE_POS);
   mj_fwdConstraintStage(m, d, skip_smooth);
+  d->flg_rnepost = 0;  // clear flag for lazy evaluation, even if sensors are skipped
   if (!skipsensor) {
-    d->flg_rnepost = 0;  // clear flag for lazy evaluation
     mj_sensorAcc(m, d);
   }
 
