@@ -1296,7 +1296,10 @@ static int polytope2(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
         return polytope3(pt, status, obj1, obj2, 0);
       }
     }
-    return mjEPA_P2_NONCONVEX;
+
+    // keep the GJK edge and one equator vertex, disabling a return to polytope2
+    replaceSimplex3(pt, obj1, obj2, v1i, v2i, v3i);
+    return polytope3(pt, status, obj1, obj2, 0);
   }
 
   // populate face map
