@@ -46,8 +46,11 @@ namespace {
 
 using MjCollisionTest = MujocoTest;
 using GeomPair = std::pair<std::string, std::string>;
+using ::testing::AllOf;
+using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::IsEmpty;
+using ::testing::Not;
 using ::testing::NotNull;
 
 // Returns a sorted list of pairs of colliding geom names, where each pair of
@@ -4116,6 +4119,245 @@ TEST_F(MjCollisionTest, BroadphaseSleepMatchesUnfiltered) {
     }
     EXPECT_GT(d_nosleep->ncon, d_sleep->ncon);
     EXPECT_EQ(ordered_geom_pairs(d_sleep.get()), expected);
+  }
+}
+
+// scene for the passive-cull tests: sleeping and static multi-geom bodies near
+// an actuated arm, a mocap pusher, a static plane, margins and gaps, and an
+// optional flex
+static std::string PassiveCullScene(const std::string& option, bool flex) {
+  std::string xml = "<mujoco><option>" + option + "</option>";
+  xml += R"(
+    <worldbody>
+      <geom name="floor" type="plane" size="3 3 0.1"/>
+      <body name="low_plane_body" pos="0 0 -0.05">
+        <geom type="plane" size="0.5 0.5 0.1"/>
+      </body>
+      <body name="slab" pos="0.5 0 0.3">
+        <geom type="box" size="0.3 0.3 0.01"/>
+        <geom type="box" size="0.02 0.02 0.02" pos="0.25 0.25 0.03" margin="0.01"/>
+        <geom type="box" size="0.02 0.02 0.02" pos="-0.25 0.25 0.03" gap="0.005" margin="0.01"/>
+        <geom type="sphere" size="0.05" pos="0 -0.25 0.06" contype="0" conaffinity="0"/>
+      </body>)";
+  // sleeping free bodies on the slab, each built from many boxes
+  for (int p = 0; p < 6; p++) {
+    double x = 0.3 + 0.2 * (p % 3), y = -0.1 + 0.2 * (p / 3);
+    xml += "<body pos=\"" + std::to_string(x) + " " + std::to_string(y) +
+           " 0.33\" sleep=\"init\"><freejoint/>";
+    for (int g = 0; g < 16; g++) {
+      double gx = -0.045 + 0.03 * (g % 4), gy = -0.045 + 0.03 * (g / 4);
+      xml += "<geom type=\"box\" size=\"0.012 0.012 0.012\" pos=\"" +
+             std::to_string(gx) + " " + std::to_string(gy) + " 0.012\"/>";
+    }
+    xml += "</body>";
+  }
+  xml += R"(
+      <body name="pusher" mocap="true" pos="0.5 -0.6 0.34">
+        <geom type="box" size="0.03 0.03 0.03"/>
+      </body>
+      <body name="arm" pos="0 0 0.45">
+        <joint name="yaw" axis="0 0 1" damping="5" armature="0.05"/>
+        <geom type="capsule" fromto="0 0 -0.45 0 0 0" size="0.03"/>
+        <body>
+          <joint name="pitch" axis="0 1 0" damping="5" armature="0.05"/>
+          <geom type="capsule" fromto="0 0 0 0.45 0 0" size="0.02"/>
+          <geom type="box" size="0.03 0.02 0.03" pos="0.5 0 0" margin="0.002"/>
+        </body>
+      </body>
+      <body name="ball" pos="0.3 -0.1 0.8">
+        <freejoint/>
+        <geom type="sphere" size="0.03"/>
+      </body>)";
+  if (flex) {
+    xml += R"(
+      <flexcomp name="sheet" type="grid" dim="2" count="4 4 1" spacing="0.04 0.04 0.04"
+                pos="0.9 0.6 0.5" radius="0.005" mass="0.02">
+        <contact condim="3" selfcollide="none"/>
+        <edge equality="true"/>
+      </flexcomp>)";
+  }
+  xml += R"(
+    </worldbody>
+    <actuator>
+      <position joint="yaw" kp="20"/>
+      <position joint="pitch" kp="40"/>
+    </actuator>
+  </mujoco>)";
+  return xml;
+}
+
+// reproduces the default bitmask test; any contact filter keeps mj_broadphase
+// on its exact path
+static int DefaultBitmaskFilter(const mjModel* m, mjData*, int g1, int g2) {
+  return !(m->geom_contype[g1] & m->geom_conaffinity[g2]) &&
+         !(m->geom_contype[g2] & m->geom_conaffinity[g1]);
+}
+
+// step two copies in lockstep, one with the default filter (passive cull) and
+// one with an equivalent filter callback (exact path); contacts must be
+// identical at every step
+static void ExpectPassiveCullMatchesExact(const std::string& xml, int nstep,
+                                          bool move_mocap) {
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d_cull = MakeData(m);
+  MjDataPtr d_exact = MakeData(m);
+  int npassive_pair = 0;
+  for (int k = 0; k < nstep; k++) {
+    for (mjData* d : {d_cull.get(), d_exact.get()}) {
+      for (int i = 0; i < m->nu; i++) {
+        d->ctrl[i] = 1.2 * std::sin(0.004 * k * (i + 1));
+      }
+      if (move_mocap && m->nmocap) {
+        d->mocap_pos[1] = -0.6 + 0.0008 * k;
+      }
+    }
+    mjcb_contactfilter = nullptr;
+    mj_step(m.get(), d_cull.get());
+    mjcb_contactfilter = DefaultBitmaskFilter;
+    mj_step(m.get(), d_exact.get());
+    mjcb_contactfilter = nullptr;
+
+    ASSERT_EQ(d_cull->ncon, d_exact->ncon) << "step " << k;
+    for (int i = 0; i < d_cull->ncon; i++) {
+      const mjContact& a = d_cull->contact[i];
+      const mjContact& b = d_exact->contact[i];
+      ASSERT_EQ(a.geom[0], b.geom[0]) << "step " << k << " contact " << i;
+      ASSERT_EQ(a.geom[1], b.geom[1]) << "step " << k << " contact " << i;
+      ASSERT_EQ(a.dist, b.dist) << "step " << k << " contact " << i;
+      for (int j = 0; j < 3; j++) {
+        ASSERT_EQ(a.pos[j], b.pos[j]) << "step " << k << " contact " << i;
+      }
+
+      // count geom contacts between a body without dofs or asleep and one with
+      // awake dofs
+      if (a.geom[0] < 0 || a.geom[1] < 0) {
+        continue;
+      }
+      int b1 = m->geom_bodyid[a.geom[0]];
+      int b2 = m->geom_bodyid[a.geom[1]];
+      int passive1 =
+          m->body_treeid[b1] < 0 || d_cull->body_awake[b1] != mjS_AWAKE;
+      int passive2 =
+          m->body_treeid[b2] < 0 || d_cull->body_awake[b2] != mjS_AWAKE;
+      npassive_pair += (passive1 != passive2);
+    }
+    for (int i = 0; i < m->nq; i++) {
+      ASSERT_EQ(d_cull->qpos[i], d_exact->qpos[i]) << "step " << k;
+    }
+  }
+
+  // the scene exercises contacts across the active/passive boundary
+  EXPECT_GT(npassive_pair, 0);
+}
+
+TEST_F(MjCollisionTest, BroadphasePassiveCullMatchesExactPath) {
+  ExpectPassiveCullMatchesExact(
+      PassiveCullScene("<flag sleep=\"enable\"/>", false), 1500, true);
+}
+
+TEST_F(MjCollisionTest, BroadphasePassiveCullMatchesExactPathNoSleep) {
+  // without sleep, static bodies are the passive entries
+  ExpectPassiveCullMatchesExact(PassiveCullScene("", false), 600, true);
+}
+
+TEST_F(MjCollisionTest, BroadphasePassiveCullMatchesExactPathOverride) {
+  ExpectPassiveCullMatchesExact(
+      PassiveCullScene("<flag sleep=\"enable\" override=\"enable\"/>", false),
+      600, true);
+}
+
+TEST_F(MjCollisionTest, BroadphasePassiveCullMatchesExactPathSpeculative) {
+  ExpectPassiveCullMatchesExact(
+      PassiveCullScene("<flag sleep=\"enable\" speculative=\"enable\"/>",
+                       false),
+      600, true);
+}
+
+TEST_F(MjCollisionTest, BroadphasePassiveCullMatchesExactPathFlex) {
+  ExpectPassiveCullMatchesExact(
+      PassiveCullScene("<flag sleep=\"enable\"/>", true), 600, true);
+}
+
+TEST_F(MjCollisionTest, BroadphasePassiveCullMocapOnly) {
+  // all trees asleep, only the mocap pusher is active and sweeps into the
+  // sleeping free bodies
+  std::string xml = PassiveCullScene("<flag sleep=\"enable\"/>", false);
+  for (const char* drop :
+       {"<joint name=\"yaw\" axis=\"0 0 1\" damping=\"5\" armature=\"0.05\"/>",
+        "<joint name=\"pitch\" axis=\"0 1 0\" damping=\"5\" "
+        "armature=\"0.05\"/>",
+        "<position joint=\"yaw\" kp=\"20\"/>",
+        "<position joint=\"pitch\" kp=\"40\"/>"}) {
+    xml.erase(xml.find(drop), std::string(drop).size());
+  }
+  xml.replace(xml.find("<body name=\"ball\" pos=\"0.3 -0.1 0.8\">"),
+              std::string("<body name=\"ball\" pos=\"0.3 -0.1 0.8\">").size(),
+              "<body name=\"ball\" pos=\"-1 -1 0.03\" sleep=\"init\">");
+  ExpectPassiveCullMatchesExact(xml, 1200, true);
+}
+
+TEST_F(MjCollisionTest, BroadphasePassiveCullNearFlush) {
+  // a static body and one on a slide joint at and around flush contact, with
+  // and without margin on the static one: the edge of the cull; a static body
+  // with one geom is tested with its exact AAMM, a row of three with bounds
+  // that are tight for spheres, and one with far geoms with loose bounds
+  auto check = [](const char* type, int layout, mjtNum margin) {
+    std::string geom =
+        std::string("type=\"") + type + "\" size=\"0.1 0.1 0.1\"";
+    std::string passive = geom + " margin=\"" + std::to_string(margin) + "\"";
+    auto passive_geom = [&](const char* name, const char* pos) {
+      return "<geom name=\"" + std::string(name) + "\" " + passive + " pos=\"" +
+             pos + "\"/>";
+    };
+    std::string block = passive_geom("block", "0 0 0");
+    if (layout == 1) {
+      block += passive_geom("left", "-0.3 0 0");
+      block += passive_geom("right", "0.3 0 0");
+    } else if (layout == 2) {
+      block += passive_geom("far1", "5 5 5");
+      block += passive_geom("far2", "-5 5 5");
+    }
+
+    // two far static bodies make the passive entries the majority, which
+    // enables the cull
+    std::string xml = "<mujoco><worldbody>";
+    xml += "<body pos=\"9 0 0\"><geom " + geom + "/></body>";
+    xml += "<body pos=\"-9 0 0\"><geom " + geom + "/></body>";
+    xml += "<body name=\"block\">" + block + "</body>";
+    xml += "<body name=\"slider\" pos=\"0 0 0.2\">";
+    xml += "<joint type=\"slide\" axis=\"0 0 1\"/>";
+    xml += "<geom name=\"slider\" " + geom + "/>";
+    xml += "</body></worldbody></mujoco>";
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    for (mjtNum offset : {-1e-3, -1e-6, 0.0, 1e-6, 5e-4, 1e-3, 2e-3}) {
+      d->qpos[0] = offset;
+      mjcb_contactfilter = DefaultBitmaskFilter;
+      mj_forward(m.get(), d.get());
+      std::vector<GeomPair> exact = colliding_pairs(m.get(), d.get());
+      mjcb_contactfilter = nullptr;
+      mj_forward(m.get(), d.get());
+      EXPECT_EQ(colliding_pairs(m.get(), d.get()), exact)
+          << type << " layout " << layout << " margin " << margin << " offset "
+          << offset;
+      if (offset < margin) {
+        EXPECT_THAT(colliding_pairs(m.get(), d.get()),
+                    AllOf(Not(IsEmpty()), Each(GeomPair("block", "slider"))))
+            << type << " layout " << layout << " margin " << margin
+            << " offset " << offset;
+      }
+    }
+  };
+  for (const char* type : {"box", "sphere"}) {
+    for (int layout : {0, 1, 2}) {
+      for (mjtNum margin : {0.0, 1e-3}) {
+        check(type, layout, margin);
+      }
+    }
   }
 }
 
