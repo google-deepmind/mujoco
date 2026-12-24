@@ -253,6 +253,8 @@ Bug fixes
   when sleep is enabled (and updated their sleep state tracking, also in MuJoCo Warp).
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
+- Fixed the :ref:`damper<actuator-damper>` actuator shortcut ignoring its documented default damping coefficient.
+  An omitted :at:`kv` now gives a coefficient of 1 instead of 0; specify :at:`kv="0"` to retain zero damping.
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------
