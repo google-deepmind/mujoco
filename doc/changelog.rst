@@ -352,8 +352,7 @@ Bug fixes
   Previously, non-unit interaction coefficients set programmatically (MJCF writes only ``0`` or ``1``) scaled
   ellipsoid fluid forces without scaling their derivatives.
 - Fixed deep lateral contacts between convex geoms and a steep :ref:`height field<asset-hfield>` ridge with native CCD.
-  Previously, a shallow contact on the plateau could be projected onto the steep face when its normal was perpendicular to
-  that face.
+  Previously, a shallow contact at a ridge or vertex could be projected onto a steep face on the other side.
 
 .. mujoco-recent-releases::
 
