@@ -254,8 +254,7 @@ Bug fixes
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
 - Fixed deep lateral contacts between convex geoms and a steep :ref:`height field<asset-hfield>` ridge with native CCD.
-  Previously, a shallow contact on the plateau could be projected onto the steep face when its normal was perpendicular to
-  that face.
+  Previously, a shallow contact at a ridge or vertex could be projected onto a steep face on the other side.
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------

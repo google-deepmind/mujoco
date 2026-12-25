@@ -509,6 +509,41 @@ static inline int hfieldIsOuterCorner(const mjCCDObj* prism, int k) {
 }
 
 
+// return 1 if local contact normal lies in the normal cone of the surface at prism top vertex
+// column k (0..2), i.e. no hfield vertex connected to it is farther along the normal
+static int hfieldInVertexCone(const mjCCDObj* prism, int k, const mjtNum local_n[3]) {
+  // grid offsets (dr, dc) of the vertices that share a triangle edge with a vertex
+  static const int nbr[6][2] = {{0, 1}, {1, 1}, {1, 0}, {0, -1}, {-1, -1}, {-1, 0}};
+  int nrow = prism->data.hfield.hfield_nrow;
+  int ncol = prism->data.hfield.hfield_ncol;
+  const float* hdata = prism->data.hfield.hfield_data;
+  int r, c, tri;
+  mjc_hfieldPrismCoords(prism->data.hfield.prism_id, ncol - 1, &r, &c, &tri);
+  int vr = r + (tri == 0 ? (k != 1) : (k == 2));
+  int vc = c + (tri == 0 ? (k == 2) : (k != 0));
+
+  // the perimeter skirt goes straight down
+  if (local_n[2] < 0) {
+    return 0;
+  }
+  mjtNum dx = (2 * prism->size[0]) / (ncol - 1);
+  mjtNum dy = (2 * prism->size[1]) / (nrow - 1);
+  for (int i = 0; i < 6; i++) {
+    int nr = vr + nbr[i][0];
+    int nc = vc + nbr[i][1];
+    if (nr < 0 || nr >= nrow || nc < 0 || nc >= ncol) {
+      continue;
+    }
+    mjtNum edge[3] = {dx * nbr[i][1], dy * nbr[i][0],
+                      (hdata[nr*ncol + nc] - hdata[vr*ncol + vc]) * prism->size[2]};
+    if (mju_dot3(edge, local_n) > ANG_TOL * mju_norm3(edge)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+
 // return 1 if local contact normal lies in the normal cone of the convex interior ridge above side
 // wall s (2 <= s <= 4), i.e. between the top face normals of this prism and its neighbor
 static inline int hfieldInRidgeCone(const mjCCDObj* obj, const HFieldPrism* hf, int s,
@@ -614,6 +649,9 @@ static inline ConClass hfieldClassifyFeature(const mjCCDObj* prism, const HField
   // top/bottom edges meeting at vertex column k lie above/below side walls 2 + k and 2 + k - 1
   static const int prev[3] = {2, 0, 1};
   int k = v0 % 3, s1 = 2 + k, s2 = 2 + prev[k];
+  if (v0 >= 3 && hfieldInVertexCone(prism, k, local_n)) {
+    return CON_VALID;
+  }
   int saw_seam = 0;
   for (int f = 0; f < 5; f++) {
     if (!(ext & (1 << f))) {
@@ -622,11 +660,6 @@ static inline ConClass hfieldClassifyFeature(const mjCCDObj* prism, const HField
     const mjtNum* fn = hfieldFaceNormal(hf, f);
     mjtNum ndn = mju_dot3(local_n, fn);
     if (ndn <= perp_tol) {
-      // steep ridge: a normal perpendicular to this top face can still point out of the neighbor's
-      if (f == 0 && (hfieldInRidgeCone(prism, hf, s1, local_n) ||
-                     hfieldInRidgeCone(prism, hf, s2, local_n))) {
-        return CON_VALID;
-      }
       continue;
     }
     if (ndn >= 1 - ANG_TOL) {
@@ -661,6 +694,10 @@ static inline ConClass hfieldClassifyFeature(const mjCCDObj* prism, const HField
       return CON_VALID;
     }
     saw_seam |= (cliff == CON_SEAM);
+  }
+  // normal leans over a higher neighbor and away from this top face: the neighbor has the contact
+  if (v0 >= 3 && mju_dot3(local_n, hfieldFaceNormal(hf, 0)) < -perp_tol) {
+    return CON_SEAM;
   }
   return saw_seam ? CON_SEAM : CON_PROJECT;
 }
