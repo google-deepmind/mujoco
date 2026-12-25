@@ -509,6 +509,16 @@ static inline int hfieldIsOuterCorner(const mjCCDObj* prism, int k) {
 }
 
 
+// return 1 if local contact normal lies in the normal cone of the convex interior ridge above side
+// wall s (2 <= s <= 4), i.e. between the top face normals of this prism and its neighbor
+static inline int hfieldInRidgeCone(const mjCCDObj* obj, const HFieldPrism* hf, int s,
+                                    const mjtNum local_n[3]) {
+  int leaned = 0;
+  return !(hf->facemask & (1 << s)) &&
+         hfieldSeamEdgeCliff(obj, hf, s, local_n, &leaned) == CON_VALID && leaned;
+}
+
+
 // classify hfield prism simplex (vertex mask) against the outward unit EPA normal n;
 // ccd_tol is m->opt.ccd_tolerance, used to scale perpendicularity tolerance on early EPA stops
 static inline ConClass hfieldClassifyFeature(const mjCCDObj* prism, const HFieldPrism* hf,
@@ -573,7 +583,9 @@ static inline ConClass hfieldClassifyFeature(const mjCCDObj* prism, const HField
     int f = hfieldFaceIndex(ext);
     mjtNum ndn = mju_dot3(local_n, hfieldFaceNormal(hf, f));
     if (ndn <= perp_tol) {
-      return CON_PROJECT;
+      // steep ridge: a normal perpendicular to this top face can still point out of the neighbor's
+      return (f == 0 && hfieldInRidgeCone(prism, hf, hfieldFaceIndex(common & 0x1c), local_n))
+             ? CON_VALID : CON_PROJECT;
     }
     if (ndn >= 1 - ANG_TOL) {
       return CON_VALID;
@@ -610,6 +622,11 @@ static inline ConClass hfieldClassifyFeature(const mjCCDObj* prism, const HField
     const mjtNum* fn = hfieldFaceNormal(hf, f);
     mjtNum ndn = mju_dot3(local_n, fn);
     if (ndn <= perp_tol) {
+      // steep ridge: a normal perpendicular to this top face can still point out of the neighbor's
+      if (f == 0 && (hfieldInRidgeCone(prism, hf, s1, local_n) ||
+                     hfieldInRidgeCone(prism, hf, s2, local_n))) {
+        return CON_VALID;
+      }
       continue;
     }
     if (ndn >= 1 - ANG_TOL) {
