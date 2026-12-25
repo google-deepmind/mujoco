@@ -988,7 +988,6 @@ TEST_F(MjCGeomTest, ShellInertiaEllipsoid) {
                     "vanish in float32 precision";
   }
   // test special case of ellipsoid with dimensions: a = b = c
-  // TODO(taylorhowell): add test for ellipsoid with dimensions: a != b != c
   static constexpr char xml[] = R"(
   <mujoco>
     <worldbody>
@@ -1045,6 +1044,133 @@ TEST_F(MjCGeomTest, ShellInertiaEllipsoid) {
   EXPECT_NEAR(shell_inertia[0], m->body_inertia[6], 10 * kInertiaTol);
   EXPECT_NEAR(shell_inertia[1], m->body_inertia[7], 10 * kInertiaTol);
   EXPECT_NEAR(shell_inertia[2], m->body_inertia[8], 10 * kInertiaTol);
+}
+
+TEST_F(MjCGeomTest, ShellInertiaEllipsoidAxes) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <geom type="ellipsoid" size="0.3 0.2 0.1" shellinertia="true"/>
+      </body>
+      <body>
+        <geom type="ellipsoid" size="0.3 0.2 0.1" mass="2.5" shellinertia="true"/>
+      </body>
+      <body>
+        <geom type="ellipsoid" size="0.1 0.3 0.2" shellinertia="true"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1000> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  // reference values for (0.3, 0.2, 0.1) from independent surface quadrature
+  constexpr double kArea = 0.4888214630258206;
+  constexpr double kMass1 = 1000.0 * kArea;
+  constexpr double kIx1 = 8.020290265081663;
+  constexpr double kIy1 = 14.27732824166326;
+  constexpr double kIz1 = 18.23815752092737;
+
+  const double tol_mass = MjTol(1e-11, 1e-4);
+  const double tol_inertia = MjTol(1e-11, 1e-5);
+
+  // body 1: default density (1000)
+  EXPECT_NEAR(m->body_mass[1], kMass1, tol_mass);
+  EXPECT_NEAR(m->body_inertia[3], kIx1, tol_inertia);
+  EXPECT_NEAR(m->body_inertia[4], kIy1, tol_inertia);
+  EXPECT_NEAR(m->body_inertia[5], kIz1, tol_inertia);
+
+  // body 2: explicit mass scales inertia linearly
+  constexpr double kScale = 2.5 / kMass1;
+  EXPECT_NEAR(m->body_mass[2], 2.5, tol_mass);
+  EXPECT_NEAR(m->body_inertia[6], kIx1 * kScale, tol_inertia);
+  EXPECT_NEAR(m->body_inertia[7], kIy1 * kScale, tol_inertia);
+  EXPECT_NEAR(m->body_inertia[8], kIz1 * kScale, tol_inertia);
+
+  // body 3: permuted semi-axes (0.1, 0.3, 0.2) permute principal moments
+  EXPECT_NEAR(m->body_mass[3], kMass1, tol_mass);
+  EXPECT_NEAR(m->body_inertia[9], kIz1, tol_inertia);
+  EXPECT_NEAR(m->body_inertia[10], kIx1, tol_inertia);
+  EXPECT_NEAR(m->body_inertia[11], kIy1, tol_inertia);
+}
+
+TEST_F(MjCGeomTest, ShellInertiaEllipsoidExtremeAspectRatios) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <geom type="ellipsoid" size="0.05 0.05 0.4" shellinertia="true"/>
+      </body>
+      <body>
+        <geom type="ellipsoid" size="0.4 0.05 0.05" shellinertia="true"/>
+      </body>
+      <body>
+        <geom type="ellipsoid" size="1.0 1.0 0.01" shellinertia="true"/>
+      </body>
+      <body>
+        <geom type="ellipsoid" size="1.0 0.01 1.0" shellinertia="true"/>
+      </body>
+      <body>
+        <geom type="ellipsoid" size="1.0 0.1 0.01" shellinertia="true"/>
+      </body>
+      <body>
+        <geom type="ellipsoid" size="0.01 1.0 0.1" shellinertia="true"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1000> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  const double tol_prolate  = MjTol(1e-8, 1e-4);
+  const double tol_oblate   = MjTol(1e-8, 2e-3);
+  const double tol_triaxial = MjTol(1e-8, 5e-4);
+
+  // prolate spheroid (0.05, 0.05, 0.4) and permuted (0.4, 0.05, 0.05)
+  constexpr double kProlateMass = 198.7868263640482;
+  constexpr double kProlateITrans = 8.243272729465344;
+  constexpr double kProlateIAxial = 0.371064873839058;
+  EXPECT_NEAR(m->body_mass[1], kProlateMass, tol_prolate);
+  EXPECT_NEAR(m->body_inertia[3], kProlateITrans, tol_prolate);
+  EXPECT_NEAR(m->body_inertia[4], kProlateITrans, tol_prolate);
+  EXPECT_NEAR(m->body_inertia[5], kProlateIAxial, tol_prolate);
+
+  EXPECT_NEAR(m->body_mass[2], kProlateMass, tol_prolate);
+  EXPECT_NEAR(m->body_inertia[6], kProlateIAxial, tol_prolate);
+  EXPECT_NEAR(m->body_inertia[7], kProlateITrans, tol_prolate);
+  EXPECT_NEAR(m->body_inertia[8], kProlateITrans, tol_prolate);
+
+  // oblate spheroid (1.0, 1.0, 0.01) and permuted (1.0, 0.01, 1.0)
+  constexpr double kOblateMass = 6286.51448891731;
+  constexpr double kOblateIEq = 1572.696586578152;
+  constexpr double kOblateIAxial = 3144.764823223166;
+  EXPECT_NEAR(m->body_mass[3], kOblateMass, tol_oblate);
+  EXPECT_NEAR(m->body_inertia[9], kOblateIEq, tol_oblate);
+  EXPECT_NEAR(m->body_inertia[10], kOblateIEq, tol_oblate);
+  EXPECT_NEAR(m->body_inertia[11], kOblateIAxial, tol_oblate);
+
+  EXPECT_NEAR(m->body_mass[4], kOblateMass, tol_oblate);
+  EXPECT_NEAR(m->body_inertia[12], kOblateIEq, tol_oblate);
+  EXPECT_NEAR(m->body_inertia[13], kOblateIAxial, tol_oblate);
+  EXPECT_NEAR(m->body_inertia[14], kOblateIEq, tol_oblate);
+
+  // triaxial ellipsoid (1.0, 0.1, 0.01) and permuted (0.01, 1.0, 0.1)
+  constexpr double kTriMass = 638.4797081950884;
+  constexpr double kTriIx = 1.670141907321803;
+  constexpr double kTriIy = 159.7065504180666;
+  constexpr double kTriIz = 161.3137043534629;
+  EXPECT_NEAR(m->body_mass[5], kTriMass, tol_triaxial);
+  EXPECT_NEAR(m->body_inertia[15], kTriIx, tol_triaxial);
+  EXPECT_NEAR(m->body_inertia[16], kTriIy, tol_triaxial);
+  EXPECT_NEAR(m->body_inertia[17], kTriIz, tol_triaxial);
+
+  EXPECT_NEAR(m->body_mass[6], kTriMass, tol_triaxial);
+  EXPECT_NEAR(m->body_inertia[18], kTriIz, tol_triaxial);
+  EXPECT_NEAR(m->body_inertia[19], kTriIx, tol_triaxial);
+  EXPECT_NEAR(m->body_inertia[20], kTriIy, tol_triaxial);
 }
 
 TEST_F(MjCGeomTest, ShellInertiaBox) {
