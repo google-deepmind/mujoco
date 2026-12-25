@@ -7084,7 +7084,33 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
                                   m->neq +
                                   m->ntendon +
                                   m->nwrap;
-      m->narena                 = sizeof(mjtNum) * mjMAX(1000, 5 * ndense * ndense + 20 * nlinear);
+      std::size_t dense_arena = 5 * ndense * ndense;
+      // In sparse mode, disconnected rigid trees have independent mass-matrix
+      // blocks.  When there are no contacts or cross-tree constraints, reserve
+      // for those blocks separately instead of treating all rigid DOFs as one
+      // dense matrix.  Keep njmax's contribution intact, and use the original
+      // estimate whenever model features can couple trees at runtime.
+      if (mj_isSparse(m) && !m->nflex && !m->neq && !m->ntendon && !m->npair) {
+        int contype = 0;
+        int conaffinity = 0;
+        for (int i = 0; i < m->ngeom; ++i) {
+          contype |= m->geom_contype[i];
+          conaffinity |= m->geom_conaffinity[i];
+        }
+        if (!(contype & conaffinity)) {
+          std::size_t tree_dof_squares = 0;
+          std::size_t tree_dofs_total = 0;
+          for (int tree = 0; tree < m->ntree; ++tree) {
+            std::size_t tree_dofs = m->tree_dofnum[tree];
+            tree_dof_squares += tree_dofs * tree_dofs;
+            tree_dofs_total += tree_dofs;
+          }
+          if (tree_dofs_total == static_cast<std::size_t>(m->nv)) {
+            dense_arena = 5 * ((njmax + m->neq) * (njmax + m->neq) + tree_dof_squares);
+          }
+        }
+      }
+      m->narena = sizeof(mjtNum) * mjMAX(1000, dense_arena + 20 * nlinear);
     } else {
       // (legacy) stack size is user-specified as multiple of sizeof(mjtNum)
       m->narena = sizeof(mjtNum) * nstack;
