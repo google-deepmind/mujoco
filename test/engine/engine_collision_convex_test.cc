@@ -1142,6 +1142,55 @@ TEST_F(MjcConvexTest, HFieldConvexRidgeNormalConeBound) {
   EXPECT_GT(data->contact[0].frame[2], 0.95);
 }
 
+// box barely touching the top of a step whose steep face is perpendicular to the contact normal
+TEST_F(MjcConvexTest, HFieldSteepRidgeKeepsShallowContact) {
+  static constexpr char xml_cols[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="3" size="0.01 0.005 0.08170526325702666 0.05"
+              elevation="0 1 0.9672054046914733  0 1 0.9672054046914733"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <body pos="-0.03178721362964487 -0.05639624196666729 0.10875525933560659"
+            quat="0.9974496160442857 -0.002908575389932469 0.06032518054219775 -0.03803519731587859">
+        <freejoint/>
+        <geom type="box" size="0.0913 0.0656 0.023"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  static constexpr char xml_rows[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="2" size="0.005 0.01 0.07770526260137557 0.05667949169874192"
+              elevation="0 0.034482763084188794  1 1  0.9655172512981973 0.9655172512981973"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <body pos="0.00801783032067549 0.0021761581295583476 0.13823997542468486"
+            quat="0.3977589210463837 -0.5961415712732975 0.30731081993172404 0.6260695869316044">
+        <freejoint/>
+        <geom type="box" size="0.05942 0.0235 0.015"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  for (const char* xml : {xml_cols, xml_rows}) {
+    MjModelPtr model = LoadModelFromString(xml);
+    ASSERT_THAT(model, NotNull());
+    MjDataPtr data = MakeData(model);
+    mj_forward(model.get(), data.get());
+
+    // contacts stay on the plateau, not projected onto the steep face
+    ASSERT_GT(data->ncon, 0);
+    for (int i = 0; i < data->ncon; i++) {
+      EXPECT_GT(data->contact[i].dist, -1e-3);
+      EXPECT_GT(data->contact[i].frame[2], 0.95);
+    }
+  }
+}
+
 TEST_F(MjcConvexTest, HFieldNoOppositeFaceProjection) {
   static constexpr char xml[] = R"(
   <mujoco model="hfield_box">
