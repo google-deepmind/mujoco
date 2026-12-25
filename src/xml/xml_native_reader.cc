@@ -1925,9 +1925,25 @@ void mjXReader::Asset(XMLElement* section, const mjVFS* vfs) {
       std::array<char, 1024> error;
       auto                   filename = modelfiledir_ + ReadAttrFile(elem, "file", vfs).value();
 
+      // a model file that names itself, directly or through other model files, would recurse
+      // until the stack overflows; the depth is kept per thread, since the nested parse goes
+      // through mj_parse and decoders, which cannot pass it on
+      thread_local int      depth     = 0;
+      static constexpr int  kMaxDepth = 32;
+      static constexpr char kTooDeep[] =
+          "recursive or too deeply nested model file '%s' (more than %d levels)";
+      if (depth >= kMaxDepth) { throw mjXError(elem, kTooDeep, filename.c_str(), kMaxDepth); }
+      mujoco::user::Cleanup cleanup;
+      cleanup += [saved = depth]() { depth = saved; };
+      depth++;
+
       mjSpec* child =
           mj_parse(filename.c_str(), content_type.c_str(), vfs, error.data(), error.size());
       if (!child) {
+        // every parent names its own file, so the error shows the outermost one
+        if (std::strstr(error.data(), "too deeply nested model file")) {
+          throw mjXError(elem, kTooDeep, filename.c_str(), kMaxDepth);
+        }
         throw mjXError(elem, "could not parse model file with error: %s", error.data());
       }
 
