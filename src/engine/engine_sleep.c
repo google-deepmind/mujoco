@@ -319,15 +319,50 @@ int mj_wakeIsland(int* tree_asleep, int ntree, int i, int wakeval,
 static const int kAwake = -(1+mjMINAWAKE);  // tree_asleep value for fully awake tree
 
 
-// under non-metric integrators, constraint-free flexes cannot sleep: wake sleeping trees and
-// reset awake countdowns in a single O(nflexvert) pass
-static int wakeNonMetricFlex(const mjModel* m, mjData* d, int flg_wake) {
-  int nwoke = 0;
-  if (mj_isMetric(m)) {
+// return 1 if an active equality constraint couples the trees of flex f
+static int flexHasActiveEquality(const mjModel* m, const mjData* d, int f) {
+  if (!m->flex_edgeequality[f] || mjDISABLED(mjDSBL_EQUALITY)) {
     return 0;
   }
+  for (int i=0; i < m->neq; i++) {
+    if (d->eq_active[i] && m->eq_obj1id[i] == f &&
+        (m->eq_type[i] == mjEQ_FLEX || m->eq_type[i] == mjEQ_FLEXSTRAIN)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
+// return 1 if flex f has vertices or nodes in more than one tree
+static int flexSpansTrees(const mjModel* m, int f) {
+  const int* bodyid;
+  int num, first = -1;
+  int total = flexBodySlice(m, f, &bodyid, &num);
+  for (int j=0; j < total; j++) {
+    int b = flexBodyAt(m, f, bodyid, num, j);
+    int t = b >= 0 ? m->body_treeid[b] : -1;
+    if (t >= 0 && first >= 0 && t != first) {
+      return 1;
+    }
+    first = t >= 0 ? t : first;
+  }
+  return 0;
+}
+
+
+// flexes not coupled by an active equality or by the metric cannot sleep, since their trees would
+// fall asleep one by one: wake sleeping trees and reset awake countdowns
+static int wakeUncoupledFlex(const mjModel* m, mjData* d, int flg_wake) {
+  int nwoke = 0, is_metric = mj_isMetric(m);
   for (int f = 0; f < m->nflex; f++) {
-    if (m->flex_edgeequality[f] || !mj_effFlexPossible(m, f)) {
+    int is_elastic = mj_effFlexPossible(m, f);
+    if ((is_metric && is_elastic) || flexHasActiveEquality(m, d, f)) {
+      continue;
+    }
+
+    // a constraint-free flex in a single tree cannot be partly asleep: respect the sleep policy
+    if (!is_elastic && !flexSpansTrees(m, f)) {
       continue;
     }
     const int* bodyid;
@@ -449,9 +484,9 @@ int mj_wakePerturbed(const mjModel* m, mjData* d) {
     return ntree - d->ntree_awake;
   }
 
-  // wake sleeping elastic flexes if integrator is non-metric
+  // wake sleeping flexes which are not coupled by an equality or by the metric
   if (d->ntree_awake < ntree) {
-    nwoke += wakeNonMetricFlex(m, d, /*flg_wake=*/1);
+    nwoke += wakeUncoupledFlex(m, d, /*flg_wake=*/1);
   }
 
   // sweep over trees, wake if required
@@ -809,8 +844,8 @@ int mj_sleep(const mjModel* m, mjData* d) {
     }
   }
 
-  // under non-metric integrators, prevent constraint-free flex trees from sleeping
-  wakeNonMetricFlex(m, d, /*flg_wake=*/0);
+  // prevent trees of flexes not coupled by an equality or by the metric from sleeping
+  wakeUncoupledFlex(m, d, /*flg_wake=*/0);
 
   // sweep over islands, put to sleep if all trees are under tolerance
   for (int i=0; i < nisland; i++) {

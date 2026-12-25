@@ -724,6 +724,122 @@ TEST_F(SleepTest, FlexNoConstraintNeverSleeps) {
   mj_deleteModel(m);
 }
 
+// Flexes which are not held together by an active equality or by the metric are
+// kept awake: if their vertices could sleep one by one, contacts of the
+// sleeping vertices with static geoms or with each other would raise errors.
+TEST_F(SleepTest, UncoupledFlexStaysAwake) {
+  // tilted cloth: one side lands on the floor while the other is still falling
+  static constexpr char kXmlFmt[] = R"(
+  <mujoco>
+    <option timestep="0.002">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <geom type="%s" pos="0 0 -0.1" size="5 5 0.1"/>
+      <flexcomp name="flex" type="grid" count="3 3 1" spacing="0.1 0.1 0.1"
+                pos="0 0 -0.05" euler="0 25 0" mass="1" dim="2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+    <equality>
+      <flex flex="flex" active="%s"/>
+    </equality>
+  </mujoco>
+  )";
+
+  // ways in which the equality can fail to couple the flex
+  enum { kInactive, kDeactivated, kDisabled };
+
+  for (const char* geom : {"plane", "box"}) {
+    for (int mode : {kInactive, kDeactivated, kDisabled}) {
+      for (int integrator : {mjINT_EULER, mjINT_IMPLICITFAST, mjINT_DISCRETE}) {
+        SCOPED_TRACE(testing::Message() << geom << " mode " << mode
+                                        << " integrator " << integrator);
+        char xml[1024], error[1024];
+        std::snprintf(xml, sizeof(xml), kXmlFmt, geom,
+                      mode == kInactive ? "false" : "true");
+        MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+        ASSERT_THAT(m.get(), NotNull()) << error;
+        m->opt.integrator = integrator;
+        if (mode == kDisabled) {
+          m->opt.disableflags |= mjDSBL_EQUALITY;
+        }
+
+        MjDataPtr d = MakeData(m);
+        for (int step = 0; step < 500; step++) {
+          if (mode == kDeactivated && step == 10) {
+            d->eq_active[0] = 0;
+          }
+          mj_step(m.get(), d.get());
+          ASSERT_EQ(d->ntree_awake, m->ntree) << "step " << step;
+        }
+      }
+    }
+  }
+}
+
+// Deactivating the equality of a sleeping flex wakes it.
+TEST_F(SleepTest, FlexEqualityDeactivationWakes) {
+  const std::string xml_path =
+      GetTestDataFilePath("engine/testdata/sleep/flex_edge.xml");
+  char error[1024];
+  MjModelPtr m(mj_loadXML(xml_path.c_str(), 0, error, sizeof(error)));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  for (int step = 0; step < 2000 && d->ntree_awake; step++) {
+    mj_step(m.get(), d.get());
+  }
+  ASSERT_EQ(d->ntree_awake, 0);
+
+  for (int i = 0; i < m->neq; i++) {
+    d->eq_active[i] = 0;
+  }
+  mj_step(m.get(), d.get());
+  EXPECT_EQ(d->ntree_awake, m->ntree);
+}
+
+// Constraint-free flexes cannot sleep, even if the user marks part of them as
+// initially asleep.
+TEST_F(SleepTest, UncoupledFlexInitSleep) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <default>
+      <geom type="sphere" size="0.01" contype="0" conaffinity="0"/>
+    </default>
+    <worldbody>
+      <body name="v0" pos="0 0 0" sleep="init"><freejoint/><geom/></body>
+      <body name="v1" pos="0.1 0 0" sleep="init"><freejoint/><geom/></body>
+      <body name="v2" pos="0 0 0.005" sleep="init"><freejoint/><geom/></body>
+      <body name="v3" pos="0.1 0 0.005" sleep="init"><freejoint/><geom/></body>
+      <body name="v4" pos="0 0 1"><freejoint/><geom/></body>
+      <body name="v5" pos="0.1 0 1"><freejoint/><geom/></body>
+    </worldbody>
+    <deformable>
+      <flex name="flex" dim="1" radius="0.01" body="v0 v1 v2 v3 v4 v5"
+            element="0 1  2 3  4 5">
+        <contact selfcollide="narrow"/>
+        <edge damping="0.5"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+
+  // the marked trees are reported as not able to sleep
+  mock_warning_handler.ExpectWarnings("could be slept");
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // v0-v1 and v2-v3 overlap, contacts between them must not raise an error
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->ntree_awake, m->ntree);
+  EXPECT_GT(d->ncon, 0);
+}
+
 // Test that mj_sleepState returns correct values for flex objects.
 TEST_F(SleepTest, FlexSleepState) {
   const std::string xml_path =
