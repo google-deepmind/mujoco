@@ -538,14 +538,27 @@ mjCModel& mjCModel::operator+=(const mjCModel& other) {
     CopyList(skins_, explicit_skins, other);
   }
 
-  CopyList(flexes_, other.flexes_, other);
+  // on self-attach, an element which does not refer to the kinematic tree belongs to the model as a
+  // whole: it is found again by every attachment, so copying it would double their number each time
+  auto treerefs = [&](const auto& list) {
+    auto refs = list;
+    if (this == &other) {
+      refs.erase(std::remove_if(refs.begin(),
+                                refs.end(),
+                                [](const auto* element) { return !element->HasTreeReference(); }),
+                 refs.end());
+    }
+    return refs;
+  };
+
+  CopyList(flexes_, treerefs(other.flexes_), other);
   CopyList(pairs_, other.pairs_, other);
   CopyList(excludes_, other.excludes_, other);
   CopyList(tendons_, other.tendons_, other);
   CopyList(equalities_, other.equalities_, other);
   CopyList(actuators_, other.actuators_, other);
-  CopyList(sensors_, other.sensors_, other);
-  CopyList(tuples_, other.tuples_, other);
+  CopyList(sensors_, treerefs(other.sensors_), other);
+  CopyList(tuples_, treerefs(other.tuples_), other);
 
   // create new plugins and map them
   CopyPlugin(other.plugins_, bodies_);

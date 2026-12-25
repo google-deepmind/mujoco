@@ -1265,6 +1265,7 @@ class mjCFlex : public mjCFlex_, private mjsFlex {
   void PointToLocal(void);
   void ResolveReferences(const mjCModel* m);
   void NameSpace(const mjCModel* m);
+  bool HasTreeReference() const;  // attached to a body other than the world
 
   // used by mjXWriter and mjCModel
   const std::vector<std::string>& get_material() const { return material_; }
@@ -2347,6 +2348,8 @@ class mjCSensor : public mjCSensor_, private mjsSensor {
   const mjCBase* get_obj() const { return obj; }
   const mjCBase* get_ref() const { return ref; }
 
+  bool HasTreeReference() const;  // has an object or a reference frame
+
  private:
   void Compile(void);  // compiler
   void CopyFromSpec();
@@ -2455,6 +2458,7 @@ class mjCTuple : public mjCTuple_, private mjsTuple {
   void CopyFromSpec();
   void ResolveReferences(const mjCModel* m);
   void NameSpace(const mjCModel* m);
+  bool HasTreeReference() const;  // has an object other than the world and assets
 
  private:
   void Compile(void);  // compiler
