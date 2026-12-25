@@ -246,6 +246,9 @@ Bug fixes
 - When converting MJCF to USD, ``UsdGeomCamera`` ``clippingRange`` now correctly exports in stage units (previously
   exported 100x too large; :issue:`3990`, reported by :github:user:`code3hr`). Contribution by
   :github:user:`sylvesterkaczmarek` (:pr:`4000`).
+- Fixed a crash when a :ref:`flex<deformable-flex>` without an active equality constraint was partly asleep, for example
+  with an :ref:`inactive<equality-flex-active>` flex equality or with :ref:`sleep<body-sleep>` ``"init"`` on some of its
+  bodies. Such flexes now always stay awake, as documented (:issue:`4233`, reported by :github:user:`enderdzz`).
 - Stopped mapping ``newton:contactAdhesion`` (a distance) to and from :ref:`geom/adhesion<body-geom-adhesion>` (a
   force) in the OpenUSD decoder and exporter; previously, authored values were copied directly despite incompatible
   units (:issue:`3472`, reported by :github:user:`andrewkaufman`).
