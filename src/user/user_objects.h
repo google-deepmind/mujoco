@@ -1662,6 +1662,7 @@ class mjCSkin_ : public mjCBase {
 
 class mjCSkin : public mjCSkin_, private mjsSkin {
   friend class mjCModel;
+  friend class mjXReader;
   friend class mjXWriter;
 
  public:
@@ -1694,8 +1695,11 @@ class mjCSkin : public mjCSkin_, private mjsSkin {
   void PointToLocal();
 
  private:
+  std::vector<std::string> file_bone_names_;
+
   void ResolveReferences(const mjCModel* m);
   void NameSpace(const mjCModel* m);
+  void ReadFileBoneNames(const mjVFS* vfs);
   void Compile(const mjVFS* vfs);      // compiler
   void LoadSKN(mjResource* resource);  // load skin in SKN BIN format
 
