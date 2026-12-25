@@ -69,6 +69,8 @@ Compiler
   fields to source float32 elevation data directly from 2D :ref:`builtin textures<asset-texture>` before RGB
   colorization and marks, with optional :ref:`nrow<asset-hfield-nrow>` and :ref:`ncol<asset-hfield-ncol>` overrides
   (both at least 2) to evaluate the scalar field directly at a different resolution from the visual texture.
+- Added a :ref:`decoder<exDecoder>` for glTF 2.0 files, so :ref:`meshes<asset-mesh>` can be loaded from ``.glb`` and
+  ``.gltf`` files (:issue:`3807`).
 
 Rendering
 ^^^^^^^^^

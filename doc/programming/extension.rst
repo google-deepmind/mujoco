@@ -341,8 +341,12 @@ Decoders
 Decoder plugins extend asset loading capabilities beyond MJCF and URDF. They are :ref:`registered<mjPLUGIN_LIB_INIT>`
 similarly to other MuJoCo plugins.
 
-MuJoCo ships with two built-in decoders for common mesh formats:
+MuJoCo ships with three built-in decoders for common mesh formats:
 
+- **glTF decoder** (``plugin/gltf_decoder``) -- `glTF 2.0 <https://www.khronos.org/gltf/>`_, as ``.glb`` or ``.gltf``.
+  All triangles of the default scene become one mesh, in the coordinates of the file, where y points up. Buffers must be
+  embedded in the file. Materials, animations and the pose of skinned meshes are ignored; sparse accessors, Draco and
+  meshopt compression are not supported.
 - **OBJ decoder** (``plugin/obj_decoder``) -- `Wavefront OBJ <https://en.wikipedia.org/wiki/Wavefront_.obj_file>`_.
 - **STL decoder** (``plugin/stl_decoder``) -- `STL <https://en.wikipedia.org/wiki/STL_(file_format)>`_.
 
