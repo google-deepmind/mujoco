@@ -1226,9 +1226,7 @@ void mj_collision(const mjModel* m, mjData* d) {
 
           // SDF special processing
           if (m->geom_type[g] == mjGEOM_SDF) {
-            if (m->flex_dim[f] == 0 || m->flex_dim[f] == 2 || m->flex_dim[f] == 3) {
-              pushGeomFlex(d, &arena, g, f, group);
-            }
+            pushGeomFlex(d, &arena, g, f, group);
             continue;
           }
 
@@ -1866,8 +1864,7 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
   if (isbody1 && !isbody2) {
     for (int i=geomadr1; i < geomadr1+m->body_geomnum[bf1]; i++) {
       if (m->geom_type[i] == mjGEOM_SDF) {
-        if ((m->flex_dim[f2] == 0 || m->flex_dim[f2] == 2 || m->flex_dim[f2] == 3) &&
-            !filterGeomFlex(m, i, f2) && !mjc_ipcOwnsFlexGeom(m, f2, i)) {
+        if (!filterGeomFlex(m, i, f2) && !mjc_ipcOwnsFlexGeom(m, f2, i)) {
           pushGeomFlex(d, arena, i, f2, geomGroup(group, i, geomadr1));
         }
       }
