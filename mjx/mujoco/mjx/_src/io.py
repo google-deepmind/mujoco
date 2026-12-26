@@ -368,6 +368,14 @@ def _put_model_jax(
     raise NotImplementedError('Flex not implemented for JAX backend.')
   if m.nplastic:
     raise NotImplementedError('Plasticity not implemented for JAX backend.')
+  if (
+      np.any(m.actuator_damping)
+      or np.any(m.actuator_dampingpoly)
+      or np.any(m.actuator_armature)
+  ):
+    raise NotImplementedError(
+        'Actuator damping and armature not implemented for JAX backend.'
+    )
   if m.ncap:
     is_supported = (
         (m.wrap_type == mujoco.mjtWrap.mjWRAP_SITE)
@@ -387,16 +395,6 @@ def _put_model_jax(
       if np.any(m.tendon_stiffnesspoly[t]) or np.any(m.tendon_dampingpoly[t]):
         raise NotImplementedError(
             'Polynomial tendon stiffness or damping with capstan friction not'
-            ' implemented for JAX backend.'
-        )
-      act = (m.actuator_trntype == mujoco.mjtTrn.mjTRN_TENDON) & (
-          m.actuator_trnid[:, 0] == t
-      )
-      if np.any(m.actuator_damping[act]) or np.any(
-          m.actuator_dampingpoly[act]
-      ):
-        raise NotImplementedError(
-            'Actuator damping on a tendon with capstan friction not'
             ' implemented for JAX backend.'
         )
 
