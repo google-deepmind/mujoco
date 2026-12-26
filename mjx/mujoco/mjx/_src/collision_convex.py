@@ -337,8 +337,9 @@ def _capsule_convex(cap: GeomInfo, convex: ConvexInfo) -> Collision:
           edge_penetration < min_face_penetration,
           True,
       )
-      # prefer face contact if the edge axis is parallel to the face normal
-      & ~edge_dir_parallel_to_face
+      # prefer face contact if the edge axis is parallel to the face normal,
+      # unless the segment clips to nothing on the face
+      & ~(edge_dir_parallel_to_face & (face_penetration > 0).any())
       # make sure we have a shallow contact
       & edge_voronoi_front
   )
