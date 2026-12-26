@@ -1042,7 +1042,7 @@ def _hfield_collision(
   # face norm. This resolves issues with cracks of doom.
   n_repeats = dist.shape[0] // n_prisms
   top_norm = jp.repeat(prisms.face_normal[:, 1], n_repeats, axis=0)
-  cond = jax.vmap(jp.dot, in_axes=[0, None])(n, h.mat[2]) < 1e-6
+  cond = n[:, 2] < 1e-6
   n = jp.where(cond[:, None], top_norm, n)
 
   return dist, pos, n
@@ -1101,7 +1101,7 @@ def hfield_convex(
     h: HFieldInfo, c: ConvexInfo, subgrid_size: Tuple[int, int]
 ) -> Collision:
   """Calculates contacts between a hfield and a capsule."""
-  rbound = jp.max(c.size)
+  rbound = math.norm(c.size)
   dist, pos, n = _hfield_collision(_convex_convex, h, c, rbound, subgrid_size)  # pyrefly: ignore[bad-argument-type]
 
   n_mean = jp.mean(n, axis=0)

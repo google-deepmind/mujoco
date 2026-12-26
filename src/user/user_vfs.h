@@ -93,7 +93,10 @@ class VFS {
   // under `path` will be delegated to the `provider` until it is unmounted.
   Status Mount(const FilePath& path, const mjpResourceProvider* provider);
 
-  // Unmounts the Provider from the given path.
+  // Unmounts the Provider from the given path. If any resources are open or
+  // operations are in flight on that mount, removes the mount from lookup
+  // immediately and defers invoking the provider's unmount callback until the
+  // last reference to that mount is released (or ~VFS()).
   Status Unmount(const FilePath& path);
 
   // Returns true if the VFS contains a buffer with the given name.
@@ -120,13 +123,26 @@ class VFS {
 
  private:
   using ResourcePtr = std::unique_ptr<mjResource, void (*)(mjResource*)>;
-  ResourcePtr CreateResource(std::string_view name, const mjpResourceProvider* provider);
-  mjResource* MountLocked(std::string_view key, const mjpResourceProvider* provider);
+  using MountPtr    = std::shared_ptr<mjResource>;
+  struct MountRef {
+    mjResource* res = nullptr;
+    MountPtr    pin;
+  };
+  struct OpenResource {
+    // Declared first so `resource` is destroyed before `mount` is released.
+    MountPtr    mount;
+    ResourcePtr resource;
+  };
+  static void     DestroyResource(mjResource* ptr);
+  static MountPtr MakeMount(ResourcePtr res);
+  ResourcePtr     CreateResource(std::string_view name, const mjpResourceProvider* provider);
+  MountPtr        MountLocked(std::string_view key, const mjpResourceProvider* provider);
 
-  // Returns a mounted mjResource* that matches the given path. If no explicitly
-  // mounted mjResource* is found, returns a "default" mounting that uses the
-  // C file system.
-  mjResource* FindMount(const std::string& fullpath);
+  // Returns a mounted mjResource* that matches the given path, retaining a
+  // reference in `pin` for non-default mounts. If no explicitly mounted
+  // mjResource* is found, returns a "default" mounting that uses the C file
+  // system.
+  MountRef FindMount(const std::string& fullpath);
 
   // Invokes `destructor_`, but only if it has been set previously and there are
   // no open resources or in-flight Open() calls. Callers should assume that
@@ -136,12 +152,12 @@ class VFS {
   mjVFS wrapped_vfs_;
   mutable std::recursive_mutex
       mutex_;  // Protects open_resources_, mounts_, archive_mounts_, and in_flight_open_.
-  std::unordered_map<mjResource*, ResourcePtr> open_resources_;
-  std::unordered_map<std::string, ResourcePtr> mounts_;
-  std::unordered_map<std::string, ResourcePtr> archive_mounts_;
-  mjResource                                   default_mount_;
-  mjpResourceProvider                          default_provider_;
-  std::function<void()>                        destructor_;
+  std::unordered_map<mjResource*, OpenResource> open_resources_;
+  std::unordered_map<std::string, MountPtr>     mounts_;
+  std::unordered_map<std::string, MountPtr>     archive_mounts_;
+  mjResource                                    default_mount_;
+  mjpResourceProvider                           default_provider_;
+  std::function<void()>                         destructor_;
   // Number of Open() calls currently in flight. Used to prevent premature
   // self-destruction of VFS instances when nested resources are
   // opened and closed during mount operations.

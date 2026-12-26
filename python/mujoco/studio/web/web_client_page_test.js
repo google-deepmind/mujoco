@@ -15,7 +15,11 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { describe, test } = require("node:test");
+const vm = require("node:vm");
+const zlib = require("node:zlib");
 
 const page = require("./web_client_page.js");
 
@@ -1366,8 +1370,353 @@ describe("browser UX helpers", () => {
     );
   });
 
+  test("getWsBaseUrl, getOrCreateSessionId, storage, and getUrlParam helpers", () => {
+    assert.equal(
+      page.getWsBaseUrl({ protocol: "https:", host: "example.com:8443" }),
+      "wss://example.com:8443",
+    );
+    assert.equal(
+      page.getWsBaseUrl({ protocol: "http:", host: "localhost:9000" }),
+      "ws://localhost:9000",
+    );
+    assert.equal(
+      page.getWsBaseUrl({ protocol: "file:", host: "" }),
+      "ws://localhost:8080",
+    );
+    assert.equal(page.getWsBaseUrl(null), "ws://localhost:8080");
+
+    const makeStorage = () => {
+      const map = new Map();
+      return {
+        getItem: (k) => (map.has(k) ? map.get(k) : null),
+        setItem: (k, v) => map.set(k, String(v)),
+      };
+    };
+    const throwingStorage = {
+      getItem() {
+        throw new Error("blocked");
+      },
+      setItem() {
+        throw new Error("quota");
+      },
+    };
+
+    const sess = makeStorage();
+    const mod = {};
+    const generated = page.getOrCreateSessionId(mod, {
+      storage: sess,
+      now: () => 36,
+      random: () => 0.5,
+    });
+    assert.equal(generated, "10i");
+    assert.equal(mod.session_id, "10i");
+    assert.equal(sess.getItem("mjwv_sid"), "10i");
+    // Reloading (fresh Module, same sessionStorage) reuses the stored ID.
+    const reloaded = {};
+    assert.equal(page.getOrCreateSessionId(reloaded, { storage: sess }), "10i");
+    assert.equal(reloaded.session_id, "10i");
+    // Existing Module.session_id wins and is persisted.
+    assert.equal(
+      page.getOrCreateSessionId({ session_id: "preset" }, { storage: sess }),
+      "preset",
+    );
+    assert.equal(sess.getItem("mjwv_sid"), "preset");
+    // Blocked sessionStorage still returns a generated ID without throwing.
+    assert.equal(
+      page.getOrCreateSessionId({}, {
+        storage: throwingStorage,
+        now: () => 36,
+        random: () => 0.5,
+      }),
+      "10i",
+    );
+
+    const local = makeStorage();
+    assert.equal(page.readStorage("mjwv_theme", local), "");
+    assert.equal(page.writeStorage("mjwv_theme", "light", local), true);
+    assert.equal(page.readStorage("mjwv_theme", local), "light");
+    assert.equal(page.writeStorage("mjwv_fps_cap", 60, local), true);
+    assert.equal(page.readStorage("mjwv_fps_cap", local), "60");
+    assert.equal(page.readStorage("k", throwingStorage), "");
+    assert.equal(page.writeStorage("k", "v", throwingStorage), false);
+    assert.equal(page.writeStorage("k", "v", null), false);
+
+    assert.equal(page.getUrlParam("camera", "?foo=1&camera=wrist%20left"), "wrist left");
+    assert.equal(page.getUrlParam("camera", "?foo=1"), "");
+    assert.equal(page.getUrlParam("camera", ""), "");
+  });
+
+  test("web_client.cc helpers default to browser globals when called without injected deps", () => {
+    const source = fs.readFileSync(
+      path.join(__dirname, "web_client_page.js"),
+      "utf8",
+    );
+    const makeStorage = () => {
+      const map = new Map();
+      return {
+        getItem: (k) => (map.has(k) ? map.get(k) : null),
+        setItem: (k, v) => map.set(k, String(v)),
+      };
+    };
+    const session = makeStorage();
+    const local = makeStorage();
+    const sandbox = vm.createContext({
+      window: {
+        location: {
+          protocol: "https:",
+          host: "viewer.example:8443",
+          search: "?camera=back",
+        },
+      },
+      Module: {},
+      sessionStorage: session,
+      localStorage: local,
+      URLSearchParams,
+    });
+    vm.runInContext(source, sandbox);
+    const api = sandbox.MuJoCoWebPage;
+    assert.equal(api.getWsBaseUrl(), "wss://viewer.example:8443");
+    const sid = api.getOrCreateSessionId();
+    assert.ok(sid.length > 0);
+    assert.equal(sandbox.Module.session_id, sid);
+    assert.equal(session.getItem("mjwv_sid"), sid);
+    // Simulate reload with a fresh Module and the same sessionStorage.
+    sandbox.Module = {};
+    assert.equal(api.getOrCreateSessionId(), sid);
+    assert.equal(api.readStorage("mjwv_theme"), "");
+    assert.equal(api.writeStorage("mjwv_theme", "light"), true);
+    assert.equal(api.readStorage("mjwv_theme"), "light");
+    assert.equal(api.getUrlParam("camera"), "back");
+
+    // Throwing sessionStorage / localStorage getters (e.g. sandboxed iframes).
+    const blocked = vm.createContext({
+      window: { location: { protocol: "http:", host: "", search: "" } },
+      Module: {},
+      URLSearchParams,
+    });
+    for (const name of ["sessionStorage", "localStorage"]) {
+      Object.defineProperty(blocked, name, {
+        get() {
+          throw new Error(`${name} blocked`);
+        },
+      });
+    }
+    vm.runInContext(source, blocked);
+    const blockedApi = blocked.MuJoCoWebPage;
+    assert.equal(blockedApi.getWsBaseUrl(), "ws://localhost:8080");
+    assert.ok(blockedApi.getOrCreateSessionId().length > 0);
+    assert.equal(blockedApi.readStorage("mjwv_theme"), "");
+    assert.equal(blockedApi.writeStorage("mjwv_theme", "dark"), false);
+  });
+
   test("require() in Node exports the API without polluting globalThis", () => {
     assert.equal("MuJoCoWebPage" in globalThis, false);
     assert.equal(typeof page.createModelLoader, "function");
+  });
+});
+
+describe("captureCanvasScreenshot", () => {
+  function makeFakeCanvas(rgbaFn, { hasContext = true, throwOnDraw = false } = {}) {
+    const calls = [];
+    const canvas = {
+      width: 0,
+      height: 0,
+      calls,
+      getContext(kind, opts) {
+        calls.push(["getContext", kind, opts]);
+        if (!hasContext) return null;
+        return {
+          fillStyle: "",
+          fillRect(...args) {
+            calls.push(["fillRect", ...args]);
+          },
+          drawImage(...args) {
+            if (throwOnDraw) throw new Error("tainted canvas");
+            calls.push(["drawImage", ...args]);
+          },
+          getImageData(x, y, w, h) {
+            calls.push(["getImageData", x, y, w, h]);
+            return { data: rgbaFn(w, h) };
+          },
+        };
+      },
+    };
+    return canvas;
+  }
+
+  function sampleRgba(w, h) {
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      data[i * 4] = (i * 3 + 1) & 0xff;
+      data[i * 4 + 1] = (i * 3 + 2) & 0xff;
+      data[i * 4 + 2] = (i * 3 + 3) & 0xff;
+      data[i * 4 + 3] = 128; // Alpha must be stripped.
+    }
+    return data;
+  }
+
+  test("downscales, strips alpha, compresses with deflate, and reuses canvas", async () => {
+    const delivered = [];
+    const src = { id: "webgl" };
+    let created = 0;
+    let offscreen;
+    const mod = {
+      canvas: src,
+      onScreenshotCaptured(...args) {
+        delivered.push(args);
+      },
+    };
+    const deps = {
+      createCanvas: () => {
+        created++;
+        offscreen = makeFakeCanvas(sampleRgba);
+        return offscreen;
+      },
+      log: SILENT_LOG,
+    };
+
+    // Pass negative signed int32 values to confirm unsigned >>> 0 conversion.
+    await page.captureCanvasScreenshot(
+      mod, 10, 20, 400, 200, 4, -1, -2, 1, 1.625, deps,
+    );
+    assert.equal(delivered.length, 1);
+    const [gen, reqId, w, h, includeUi, compressed, simTime, bytes] =
+      delivered[0];
+    assert.equal(gen, 0xffffffff);
+    assert.equal(reqId, 0xfffffffe);
+    assert.equal(w, 4);
+    assert.equal(h, 2);
+    assert.equal(includeUi, true);
+    assert.equal(compressed, true);
+    assert.equal(simTime, 1.625);
+    assert.equal(offscreen.width, 4);
+    assert.equal(offscreen.height, 2);
+    assert.deepEqual(
+      offscreen.calls.find((c) => c[0] === "drawImage"),
+      ["drawImage", src, 10, 20, 400, 200, 0, 0, 4, 2],
+    );
+
+    const inflated = new Uint8Array(zlib.inflateSync(bytes));
+    assert.equal(inflated.length, 4 * 2 * 3);
+    assert.deepEqual(Array.from(inflated.slice(0, 6)), [1, 2, 3, 4, 5, 6]);
+
+    // Second capture reuses the cached offscreen canvas.
+    await page.captureCanvasScreenshot(
+      mod, 0, 0, 2, 2, 10, 1, 2, 0, 2.0, deps,
+    );
+    assert.equal(created, 1);
+    assert.equal(delivered.length, 2);
+    assert.equal(delivered[1][2], 2);
+    assert.equal(delivered[1][3], 2);
+    assert.equal(delivered[1][4], false);
+  });
+
+  test("falls back to uncompressed RGB when CompressionStream is absent or fails", async () => {
+    const delivered = [];
+    const mod = {
+      canvas: {},
+      onScreenshotCaptured(...args) {
+        delivered.push(args);
+      },
+    };
+    const makeDeps = (extra) => ({
+      createCanvas: () => makeFakeCanvas(sampleRgba),
+      log: SILENT_LOG,
+      ...extra,
+    });
+
+    // Absent CompressionStream.
+    await page.captureCanvasScreenshot(
+      mod, 0, 0, 2, 1, 10, 1, 1, 0, 0.5,
+      makeDeps({ CompressionStreamCtor: null }),
+    );
+    // Synchronous throw in CompressionStream constructor.
+    await page.captureCanvasScreenshot(
+      mod, 0, 0, 2, 1, 10, 1, 2, 0, 0.5,
+      makeDeps({
+        CompressionStreamCtor: class {
+          constructor() {
+            throw new Error("unsupported");
+          }
+        },
+      }),
+    );
+    // Async rejection from arrayBuffer().
+    await page.captureCanvasScreenshot(
+      mod, 0, 0, 2, 1, 10, 1, 3, 0, 0.5,
+      makeDeps({
+        ResponseCtor: class {
+          arrayBuffer() {
+            return Promise.reject(new Error("stream broke"));
+          }
+        },
+      }),
+    );
+
+    assert.equal(delivered.length, 3);
+    for (const call of delivered) {
+      assert.equal(call[2], 2);
+      assert.equal(call[3], 1);
+      assert.equal(call[5], false);
+      assert.deepEqual(Array.from(call[7]), [1, 2, 3, 4, 5, 6]);
+    }
+  });
+
+  test("delivers UTF-8 error reasons once on failure paths", async () => {
+    const decode = (b) => new TextDecoder().decode(b);
+    const delivered = [];
+    const record = (...args) => delivered.push(args);
+
+    // Missing canvas and empty rect.
+    await page.captureCanvasScreenshot(
+      { onScreenshotCaptured: record }, 0, 0, 4, 4, 10, 1, 1, 0, 0,
+      { log: SILENT_LOG },
+    );
+    await page.captureCanvasScreenshot(
+      { canvas: {}, onScreenshotCaptured: record }, 0, 0, 0, 4, 10, 1, 2, 0, 0,
+      { log: SILENT_LOG },
+    );
+    // Missing 2D context.
+    await page.captureCanvasScreenshot(
+      { canvas: {}, onScreenshotCaptured: record }, 0, 0, 4, 4, 10, 1, 3, 0, 0,
+      {
+        createCanvas: () => makeFakeCanvas(sampleRgba, { hasContext: false }),
+        log: SILENT_LOG,
+      },
+    );
+    // Exception during drawImage.
+    await page.captureCanvasScreenshot(
+      { canvas: {}, onScreenshotCaptured: record }, 0, 0, 4, 4, 10, 1, 4, 0, 0,
+      {
+        createCanvas: () => makeFakeCanvas(sampleRgba, { throwOnDraw: true }),
+        log: SILENT_LOG,
+      },
+    );
+
+    assert.equal(delivered.length, 4);
+    for (const call of delivered) {
+      assert.equal(call[2], 0);
+      assert.equal(call[3], 0);
+      assert.equal(call[5], false);
+    }
+    assert.match(decode(delivered[0][7]), /unavailable or empty/);
+    assert.match(decode(delivered[1][7]), /unavailable or empty/);
+    assert.match(decode(delivered[2][7]), /2D canvas context/);
+    assert.match(decode(delivered[3][7]), /failed to capture canvas/);
+
+    // If onScreenshotCaptured itself throws, do not invoke it a second time.
+    let calls = 0;
+    await page.captureCanvasScreenshot(
+      {
+        canvas: {},
+        onScreenshotCaptured() {
+          calls++;
+          throw new Error("boom");
+        },
+      },
+      0, 0, 1, 1, 10, 1, 5, 0, 0,
+      { createCanvas: () => makeFakeCanvas(sampleRgba), log: SILENT_LOG },
+    );
+    assert.equal(calls, 1);
   });
 });

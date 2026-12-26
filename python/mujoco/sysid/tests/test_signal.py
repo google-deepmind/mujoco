@@ -14,6 +14,8 @@
 # ==============================================================================
 """Tests for signal_modifier and SignalTransform."""
 
+import fnmatch
+
 import mujoco
 from mujoco.sysid._src import optimize
 from mujoco.sysid._src import parameter
@@ -86,14 +88,21 @@ def _make_transform_sensor_ts(n_steps=50, n_sensors=15, seed=0):
   return timeseries.TimeSeries(times, data, signal_mapping=mapping)
 
 
+def _resample_and_delay_columnwise(ts, times, delays):
+  """Reference implementation: resample each column independently."""
+  columns = [
+      timeseries.TimeSeries(ts.times, ts.data[:, i : i + 1]).resample(times + d)
+      for i, d in enumerate(delays)
+  ]
+  return np.concatenate([c.data for c in columns], axis=1)
+
+
 def _run_both(ts, times, default_delay, sensor_delays, predicted_data):
   """Run grouped and column-wise implementations, return both."""
   delays = signal_modifier.build_per_column_delays(
       ts, default_delay, sensor_delays, predicted_data
   )
-  reference = signal_modifier._apply_resample_and_delay_columnwise(
-      ts, times, delays
-  )
+  reference = _resample_and_delay_columnwise(ts, times, delays)
   result = signal_modifier.apply_resample_and_delay(
       ts,
       times,
@@ -104,10 +113,24 @@ def _run_both(ts, times, default_delay, sensor_delays, predicted_data):
   return result.data, reference
 
 
+def _gains_biases_reference(transform, ts, target_label, params):
+  """Reference implementation: one full copy per gain/bias application."""
+  names = list(ts.signal_mapping or ())
+  for pattern, param_name, target in transform._gains:
+    if target in (target_label, "both"):
+      for name in fnmatch.filter(names, pattern):
+        ts = signal_modifier.apply_gain(ts, name, params[param_name])
+  for pattern, param_name, target in transform._biases:
+    if target in (target_label, "both"):
+      for name in fnmatch.filter(names, pattern):
+        ts = signal_modifier.apply_bias(ts, name, params[param_name])
+  return ts
+
+
 def _run_gains_biases_both(transform, ts, target_label, params):
   """Run new and reference implementations, return both results."""
   new_result = transform._apply_gains_biases(ts, target_label, params)
-  ref_result = transform._apply_gains_biases_reference(ts, target_label, params)
+  ref_result = _gains_biases_reference(transform, ts, target_label, params)
   return new_result, ref_result
 
 
@@ -562,7 +585,9 @@ def test_fused_gain_and_bias_match_reference(dtype):
   transform.bias("selected", bias, target="measured")
 
   actual = transform._apply_gains_biases(series, "measured", params)
-  expected = transform._apply_gains_biases_reference(series, "measured", params)
+  expected = signal_modifier.apply_bias(
+      signal_modifier.apply_gain(series, "selected", gain), "selected", bias
+  )
 
   np.testing.assert_allclose(actual.data[:, 0], [0.25, 0.75, 1.25])
   np.testing.assert_array_equal(actual.data, expected.data)

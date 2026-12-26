@@ -3949,6 +3949,12 @@ static int effCholHasDof(const int* dofid, int nb, int dof) {
 // return 1 if effChol + qH cover all covered-tree inertia blocks and active metric contacts,
 // tendon, and actuator rank-1 terms without omitting off-diagonals or covered-block diagonals
 static int effCholCoversMetric(const mjModel* m, const mjData* d) {
+  // under IPC, effBlocks reserves effChol before ipc_friction appends efm_con, so contact
+  // off-diagonals may be absent from L_colind and an already-factored effChol is not refilled
+  if (d->nefmcon > 0 && mj_isIPC(m)) {
+    return 0;
+  }
+
   int nb = d->nefmdof;
   const int* dofid = d->efm_dofid;
 

@@ -27,6 +27,8 @@ if(EMSCRIPTEN)
     web_client_local_ui.h
     web_client_remote_ui.cc
     web_client_remote_ui.h
+    web_client_screenshot.cc
+    web_client_screenshot.h
     web_client_session.cc
     web_client_session.h
     web_client_websocket.cc

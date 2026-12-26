@@ -84,7 +84,8 @@ when your task touches these areas:
     (`ssh -L 8080:localhost:8080`), and persistent C++ global/static state
     across WASM and sequential Python sessions.
 -   **[studio/python_plugins.rst](../../studio/python_plugins.rst)**
-    (`.. _StudioViewerPlugins:`, `.. _StudioSceneOverlays:`,
+    (`.. _StudioViewerPlugins:`, `.. _StudioPromptComposer:`,
+    `.. _StudioSceneOverlays:`, `.. _StudioScreenshots:`,
     `.. _StudioImGuiTips:`, `.. _StudioSplitPlugins:`, `.. _StudioLifecycle:`,
     `.. _StudioDiffSync:`, `.. _StudioPriorities:`, `.. _StudioHotReload:`) —
     Authoring `ViewerPlugin` & `SimPlugin` extensions, `viewer.extra_geoms`

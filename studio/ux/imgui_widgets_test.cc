@@ -250,9 +250,9 @@ TEST(DrawTextAtTest, RendersBehindDockedPanelsMenuAndStatusBars) {
       ImGui::TextUnformatted("File");
       ImGui::EndMainMenuBar();
     }
-    ConfigureDockingLayout(/*show_toolbar=*/true, StatusBarHeight());
-    if (ImGui::Begin("ToolBar")) {
-      ImGui::TextUnformatted("Toolbar");
+    ConfigureDockingLayout(/*show_playbar=*/true, StatusBarHeight());
+    if (ImGui::Begin("PlayBar")) {
+      ImGui::TextUnformatted("Playbar");
     }
     ImGui::End();
     if (ImGui::Begin("Options")) {
@@ -276,12 +276,12 @@ TEST(DrawTextAtTest, RendersBehindDockedPanelsMenuAndStatusBars) {
     const int labels_idx = FindDrawListIndexByOwnerPrefix(draw_data, "labels");
     const int options_idx = FindDrawListIndexByOwnerPrefix(draw_data, "Options");
     const int inspector_idx = FindDrawListIndexByOwnerPrefix(draw_data, "Inspector");
-    const int toolbar_idx = FindDrawListIndexByOwnerPrefix(draw_data, "ToolBar");
+    const int playbar_idx = FindDrawListIndexByOwnerPrefix(draw_data, "PlayBar");
     const int status_idx = FindDrawListIndexByOwnerPrefix(draw_data, "StatusBar");
     const int menu_idx = FindDrawListIndexByOwnerPrefix(draw_data, "##MainMenuBar");
 
     ASSERT_EQ(labels_idx, 0);
-    ASSERT_GT(toolbar_idx, labels_idx);
+    ASSERT_GT(playbar_idx, labels_idx);
     ASSERT_GT(status_idx, labels_idx);
     ASSERT_GT(menu_idx, labels_idx);
     // Docked panels without explicit SetNextWindowSize hide on frame 0 while

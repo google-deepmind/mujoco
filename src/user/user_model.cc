@@ -2436,10 +2436,7 @@ void mjCModel::SetSizes() {
   }
 
   // ntexdata
-  for (int i = 0; i < ntex; i++) {
-    const mjCTexture* tex  = textures_[i];
-    ntexdata              += static_cast<mjtSize>(tex->nchannel) * tex->width * tex->height;
-  }
+  for (int i = 0; i < ntex; i++) { ntexdata += textures_[i]->DataNum(); }
 
   // nwrap and ncap
   for (int i = 0; i < ntendon; i++) {
@@ -3929,6 +3926,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->tex_width[i]      = ptex->width;
     m->tex_nchannel[i]   = ptex->nchannel;
     m->tex_adr[i]        = data_adr;
+    m->tex_datanum[i]    = 0;
 
     // by reference: no payload, the resolved path is in paths at tex_pathadr
     if (ptex->ByReference()) {
@@ -3936,8 +3934,9 @@ void mjCModel::CopyObjects(mjModel* m) {
       continue;
     }
 
-    // copy rgb data
-    mjtSize nbytes = static_cast<mjtSize>(ptex->nchannel) * ptex->width * ptex->height;
+    // copy pixel or raw file bytes
+    mjtSize nbytes    = ptex->DataNum();
+    m->tex_datanum[i] = nbytes;
     memcpy(m->tex_data + data_adr, ptex->data_.data(), nbytes);
 
     // the model has the pixels now; the next compile loads them again
@@ -7015,6 +7014,20 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
         "release: scale the masses and densities in the model, or call mj_setTotalmass "
         "and mj_setConst on the compiled model");
     mj_setTotalmass(m, compiler.settotalmass);
+  }
+
+  // KTX embed="true" (deprecated): warn here rather than in mjCTexture::Compile, which runs on
+  // the asset thread pool
+  for (const mjCTexture* tex : textures_) {
+    if (tex->IsRaw() &&
+        tex->embed == mjEMBED_TRUE &&
+        !tex->file_.empty() &&
+        mjCBase::GetAssetContentType(tex->file_, tex->content_type_) == "image/ktx") {
+      AddWarning(
+          "embed=\"true\" on KTX textures is deprecated and will become an error in a future "
+          "release: embedding as raw bytes; use embed=\"raw\" or embed=\"auto\"",
+          tex);
+    }
   }
 
   // cable with zero stiffness: the pull-only tension is zero, so damping has no effect

@@ -20,9 +20,25 @@ mark_as_advanced(MUJOCO_DEP_VERSION_implot)
 
 include(FindOrFetch)
 
+if(DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    set(_IMPLOT_IPO_OLD "${CMAKE_INTERPROCEDURAL_OPTIMIZATION}")
+    set(_IMPLOT_IPO_WAS_DEFINED TRUE)
+else()
+    set(_IMPLOT_IPO_WAS_DEFINED FALSE)
+endif()
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+
 fetchpackage(
     PACKAGE_NAME  implot
     GIT_REPO      https://github.com/epezent/implot.git
     GIT_TAG       ${MUJOCO_DEP_VERSION_implot}
     CUSTOM_CMAKE  "${CMAKE_SOURCE_DIR}/cmake/third_party_deps/implot/CMakeLists.txt"
 )
+
+if(_IMPLOT_IPO_WAS_DEFINED)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION "${_IMPLOT_IPO_OLD}")
+    unset(_IMPLOT_IPO_OLD)
+else()
+    unset(CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+endif()
+unset(_IMPLOT_IPO_WAS_DEFINED)

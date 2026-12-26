@@ -298,7 +298,7 @@ inline constexpr mjXAttr kTextureAttrs[] = {
   {"hflip", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsTexture, hflip)},
   {"vflip", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsTexture, vflip)},
   {"nchannel", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsTexture, nchannel)},
-  {"embed", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsTexture, embed), FalseTrueAuto_map, FalseTrueAuto_sz},
+  {"embed", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsTexture, embed), embed_map, embed_sz},
 };
 inline constexpr int kTextureAttrsN = sizeof(kTextureAttrs) / sizeof(kTextureAttrs[0]);
 

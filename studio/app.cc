@@ -149,8 +149,6 @@ static void SaveToWebp(int width, int height, const std::byte* data, const std::
   WebPFree(webp);
 }
 
-static constexpr const char* ICON_RELOAD_MODEL = ICON_FA_REFRESH;
-static constexpr const char* ICON_RESET_MODEL = ICON_FA_UNDO;
 static constexpr const char* ICON_UNDO_SPEC = ICON_FA_UNDO;
 static constexpr const char* ICON_REDO_SPEC = ICON_FA_REPEAT;
 
@@ -761,12 +759,7 @@ void App::OnModelLoaded(std::string_view filename, ModelKind model_kind) {
   ResetPhysics();
 
   if (!preserve_camera_on_load_) {
-    const int model_cam = model->vis.global.cameraid;
-    if (model_cam >= 0 && model_cam < model->ncam) {
-      tmp_.camera_idx = SetCamera(model, &camera_, model_cam);
-    } else {
-      mjv_defaultFreeCamera(model, &camera_);
-    }
+    tmp_.camera_idx = AlignCamera(model, &camera_, tmp_.camera_idx);
   }
   preserve_camera_on_load_ = false;
 
@@ -1033,12 +1026,7 @@ void App::HandleKeyboardEvents() {
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Q | ImGuiMod_Ctrl)) {
     tmp_.should_exit = true;
   } else if (ImGui_IsChordJustPressed(ImGuiKey_A | ImGuiMod_Ctrl)) {
-    const int cam_id = model()->vis.global.cameraid;
-    if (cam_id >= 0 && cam_id < model()->ncam) {
-      tmp_.camera_idx = SetCamera(model(), &camera_, cam_id);
-    } else {
-      mjv_defaultFreeCamera(model(), &camera_);
-    }
+    tmp_.camera_idx = AlignCamera(model(), &camera_, tmp_.camera_idx);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Tab | ImGuiMod_Shift)) {
     tmp_.inspector_panel = !tmp_.inspector_panel;
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Tab)) {
@@ -1145,7 +1133,7 @@ void App::HandleKeyboardEvents() {
   } else if (!is_freecam_wasd && ImGui_IsChordJustPressed(ImGuiKey_D)) {
     ToggleFlag(vis_options_.flags[mjVIS_STATIC]);
   } else if (!is_freecam_wasd && ImGui_IsChordJustPressed(ImGuiKey_W)) {
-    draw_mode_ = draw_mode_ == mjDRAW_MODE_WIREFRAME ? mjDRAW_MODE_DEFAULT : mjDRAW_MODE_WIREFRAME;
+    CycleWireframeMode(render_opts_.wireframe.mode, draw_mode_);
     vis_options_.flags[mjVIS_ISLAND] = (draw_mode_ == mjDRAW_MODE_ISLANDS ? 1 : 0);
   } else if (ImGui_IsChordJustPressed(ImGuiKey_Semicolon)) {
     ToggleFlag(vis_options_.flags[mjVIS_SKIN]);
@@ -1264,8 +1252,11 @@ void App::BuildGui() {
 
   ImGui::GetIO().FontGlobalScale = ui_.font_scale;
 
+  // Snapshot before MainMenuGui() so toggling View > Playbar on takes effect on
+  // the next frame, after ConfigureDockingLayout positions and styles PlayBar.
+  const bool show_playbar = tmp_.playbar;
   const ImVec4 workspace_rect =
-      ConfigureDockingLayout(tmp_.toolbar, tmp_.status_bar ? StatusBarHeight() : 0.0f);
+      ConfigureDockingLayout(show_playbar, tmp_.status_bar ? StatusBarHeight() : 0.0f);
 
   // Place charts in bottom right corner of the workspace.
   const ImVec2 chart_size(250, 500);
@@ -1274,9 +1265,17 @@ void App::BuildGui() {
 
   MainMenuGui();
 
-  if (tmp_.toolbar) {
-    if (ImGui::Begin("ToolBar")) {
-      ToolBarGui();
+  if (has_model()) {
+    ViewportOverlayGui(model(), camera_, tmp_.camera_idx, &vis_options_, &render_opts_, &draw_mode_,
+                       workspace_rect);
+  }
+
+  if (show_playbar) {
+    if (ImGui::Begin("PlayBar")) {
+      PlaybarGui(
+          model(), data(), step_control_, timeline_, tmp_.speed_index, [this] { ResetPhysics(); },
+          [this] { RequestModelReload(); });
+      ApplyTimelineScrub();
     }
     ImGui::End();
   }
@@ -1416,8 +1415,9 @@ void App::BuildGui() {
       } else {
         std::snprintf(rtlabel, sizeof(rtlabel), "%g%%", desired);
       }
-      TextOverlay("Realtime", OverlayPos::kTopLeft, workspace_rect, rtlabel, ImVec4(0, 0, 0, 0),
-                  2.0f);
+      // At the top, where the pause overlay shows while paused: the top-left
+      // corner holds the viewport overlay.
+      TextOverlay("Realtime", OverlayPos::kTop, workspace_rect, rtlabel, ImVec4(0, 0, 0, 0), 2.0f);
     }
   }
 
@@ -1508,27 +1508,13 @@ void App::ModelOptionsGui() {
   const SimulationGuiContext sim_ctx = {
       .model = model(),
       .data = data(),
-      .step_control = &step_control_,
-      .timeline = &timeline_,
-      .speed_index = &tmp_.speed_index,
       .key_idx = &tmp_.key_idx,
       .nthread = &ui_.nthread,
       .update_threadpool = &tmp_.update_threadpool,
       .reset = [this] { ResetPhysics(); },
-      .reload = [this] { RequestModelReload(); },
-      .align =
-          [this] {
-            const int cam_id = model()->vis.global.cameraid;
-            if (cam_id >= 0 && cam_id < model()->ncam) {
-              tmp_.camera_idx = SetCamera(model(), &camera_, cam_id);
-            } else {
-              mjv_defaultFreeCamera(model(), &camera_);
-            }
-          },
       .save_keyframe = [this] { mj_setKeyframe(model(), data(), tmp_.key_idx); },
   };
   SimulationGui(sim_ctx);
-  ApplyTimelineScrub();
 
   ImGui::BeginChild("PhysicsGui", {0, 0}, child_flags);
   if (SectionHeader("Physics", node_flags, 0.65f)) {
@@ -1871,7 +1857,7 @@ void App::HelpGui() {
   const float indent = pad * 2;
   const float col0 = ImGui::CalcTextSize("Toggle Fullscreen").x + pad;
   const float col1 = ImGui::CalcTextSize("Ctrl+R-Dblclick").x + pad + indent;
-  const float col2 = ImGui::CalcTextSize("Center of Mass").x + pad + indent;
+  const float col2 = ImGui::CalcTextSize("Cycle Wireframe").x + pad + indent;
   const float col3 = ImGui::CalcTextSize("M").x + pad + indent;
   ImGui::Dummy(ImVec2(col0 + col1 + col2 + col3, 0));
   ImGui::Columns(4);
@@ -1992,7 +1978,7 @@ void App::HelpGui() {
   ImGui::Text("Tendon");
   ImGui::Text("Texture");
   ImGui::Text("Transparent");
-  ImGui::Text("Wireframe");
+  ImGui::Text("Cycle Wireframe");
 
   ImGui::NextColumn();
   ImGui::Indent(indent);
@@ -2025,68 +2011,6 @@ void App::HelpGui() {
   ImGui::Text("W");
 
   ImGui::Columns();
-}
-
-void App::ToolBarGui() {
-  ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(0, 0));
-  if (ImGui::BeginTable("##ToolBarTable", 2)) {
-    ScopedStyle style;
-    style.Var(ImGuiStyleVar_ItemSpacing,
-              ImVec2(ImGui::GetStyle().ItemSpacing.x * 2.0f, ImGui::GetStyle().ItemSpacing.y));
-
-    const float label_width = GetExpectedLabelWidth();
-    const float copy_btn_width = ImGui::GetFrameHeight();
-    const float sp = ImGui::GetStyle().ItemSpacing.x;
-    const float right_width = copy_btn_width + label_width + sp + label_width + sp + label_width;
-    const float separator_width = ImGui::GetFrameHeight() * .6f;
-
-    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, right_width);
-
-    ImGui::TableNextColumn();
-    ImGui::Dummy(ImVec2(ImGui::GetStyle().WindowPadding.x, 0.0f));
-    ImGui::SameLine(0.0f, 0.0f);
-
-    const float btn_size = ImGui::GetFrameHeight();
-    const ImVec2 square_size(btn_size, btn_size);
-
-    // Reload button.
-    {
-      style.Var(ImGuiStyleVar_FrameRounding, 2.0f);
-      if (ImGui::Button(ICON_RELOAD_MODEL, square_size)) {
-        RequestModelReload();
-      }
-      ImGui::SetItemTooltip("%s", "Reload");
-    }
-
-    // Reset button.
-    ImGui::SameLine(0, 0.5 * separator_width);
-    if (ImGui::Button(ICON_RESET_MODEL, square_size)) {
-      ResetPhysics();
-    }
-    ImGui::SetItemTooltip("%s", "Reset");
-
-    // Combined (Pause, Play) widget and Speed selection.
-    ImGui::SameLine(0, separator_width);
-    StepControlGui(&step_control_, tmp_.speed_index);
-
-    ImGui::SameLine(0, separator_width);
-    TimelineScrubberGui(model(), data(), step_control_, timeline_);
-    ApplyTimelineScrub();
-
-    ImGui::TableNextColumn();
-
-    CameraSelectionGui(model(), data(), camera_, tmp_.camera_idx);
-
-    ImGui::SameLine();
-    LabelSelectionGui(&vis_options_);
-
-    ImGui::SameLine();
-    FrameSelectionGui(&vis_options_);
-
-    ImGui::EndTable();
-  }
-  ImGui::PopStyleVar();
 }
 
 void App::StatusBarGui() {
@@ -2227,8 +2151,8 @@ void App::MainMenuGui() {
           tmp_.inspector_panel = true;
         }
       }
-      if (ImGui::MenuItem("Toolbar", nullptr, tmp_.toolbar)) {
-        tmp_.toolbar = !tmp_.toolbar;
+      if (ImGui::MenuItem("Playbar", nullptr, tmp_.playbar)) {
+        tmp_.playbar = !tmp_.playbar;
       }
       if (ImGui::MenuItem("View Gizmo", nullptr, tmp_.view_gizmo)) {
         tmp_.view_gizmo = !tmp_.view_gizmo;

@@ -15,6 +15,9 @@
 set(MUJOCO_PACKAGE_URI_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 
 add_library(package_uri SHARED)
+set_target_properties(
+  package_uri PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/mujoco_plugin"
+)
 target_sources(package_uri PRIVATE package_uri.cc)
 target_include_directories(package_uri PRIVATE ${MUJOCO_PACKAGE_URI_INCLUDE})
 target_link_libraries(package_uri PRIVATE mujoco)

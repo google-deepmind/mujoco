@@ -20,9 +20,10 @@ is rejected, so a URI cannot name a path outside its package (symbolic links ins
 ROS workspace sets both variables, but nothing about them requires ROS: point `ROS_PACKAGE_PATH` at any directory of
 packages to use the provider outside of a ROS installation.
 
-The library registers the provider when it is loaded: copy it into the `mujoco_plugin` directory next to `simulate`,
-or load it from any program with `mj_loadPluginLibrary`. Load the plugin before parsing a model (for URDF, `strippath`
-runs at parse time, so a `package://` URI is only preserved if the provider is already registered):
+The library registers the provider when it is loaded: it is installed into `bin/mujoco_plugin` alongside `simulate` by
+`cmake --install` (and bundled in pre-built releases and Python wheels), or can be loaded from any program with
+`mj_loadPluginLibrary`. Load the plugin before parsing a model (for URDF, `strippath` runs at parse time, so a
+`package://` URI is only preserved if the provider is already registered):
 
 ```xml
 <robot name="example">

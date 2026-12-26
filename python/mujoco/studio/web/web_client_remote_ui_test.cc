@@ -125,9 +125,13 @@ class FakeCallbacks : public RemoteUi::Callbacks {
   void OnTheme(std::string_view server_theme) override {
     received_themes.emplace_back(server_theme);
   }
+  void OnScreenshotRequest(uint32_t request_id, bool include_ui) override {
+    screenshot_requests.emplace_back(request_id, include_ui);
+  }
 
   std::unordered_map<uintptr_t, UploadedTexture> textures;
   std::vector<std::string> received_themes;
+  std::vector<std::pair<uint32_t, bool>> screenshot_requests;
   uintptr_t next_handle = 100;
   int upload_calls = 0;
   bool gpu_ready = true;
@@ -1240,5 +1244,111 @@ TEST_F(RemoteUiTest, ClipsRegularStatusBarAndOverlayListsSeparately) {
                                 ImVec4(0.0f, 688.0f, 0.0f, 32.0f));
   EXPECT_EQ(draw_data->CmdLists[1]->CmdBuffer.Size, 0);
 }
+
+TEST_F(RemoteUiTest, ParsesScreenshotRequestsAndFramesUploads) {
+  FakeWebSocket* socket = ConnectFakeSocket();
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/1);
+
+  socket->PushText("screenshot=7:0");
+  socket->PushText("screenshot=42:1");
+  // Malformed screenshot requests are ignored.
+  socket->PushText("screenshot=");
+  socket->PushText("screenshot=:1");
+  socket->PushText("screenshot=0:0");
+  socket->PushText("screenshot=42:0:1");
+  socket->PushText("screenshot=4294967296:0");
+  socket->PushText("screenshot=abc:1");
+  socket->PushText("screenshot=5:2");
+  socket->PushText("screenshot=5:01");
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
+
+  EXPECT_THAT(callbacks_.screenshot_requests,
+              testing::ElementsAre(testing::Pair(7u, false), testing::Pair(42u, true)));
+
+  const std::vector<std::byte> payload = {std::byte{0x10}, std::byte{0x20},
+                                          std::byte{0x30}};
+  EXPECT_TRUE(remote_ui_.SendScreenshot({
+      .request_id = 42u,
+      .width = 1u,
+      .height = 1u,
+      .include_ui = true,
+      .compressed = false,
+      .sim_time = 1.625,
+      .payload = payload,
+  }));
+  ASSERT_EQ(socket->sent.size(), 2u);
+  const netui::Bytes& frame = socket->sent[1];
+  ASSERT_EQ(frame.size(), 31u);
+  EXPECT_EQ(std::memcmp(frame.data(), "MJSC", 4), 0);
+  uint32_t fields[4] = {};
+  std::memcpy(fields, frame.data() + 4, sizeof(fields));
+  EXPECT_EQ(fields[0], 42u);
+  EXPECT_EQ(fields[1], 1u);
+  EXPECT_EQ(fields[2], 1u);
+  EXPECT_EQ(fields[3], 1u);
+  // 1.625 in IEEE-754 binary64 little-endian is 0x3FFA000000000000.
+  const std::byte kExpectedTime[8] = {
+      std::byte{0x00}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},
+      std::byte{0x00}, std::byte{0x00}, std::byte{0xFA}, std::byte{0x3F},
+  };
+  EXPECT_EQ(std::memcmp(frame.data() + 20, kExpectedTime, 8), 0);
+  EXPECT_EQ(frame[28], std::byte{0x10});
+  EXPECT_EQ(frame[29], std::byte{0x20});
+  EXPECT_EQ(frame[30], std::byte{0x30});
+
+  // SendScreenshotFrame writes the header in place and rejects short buffers.
+  netui::Bytes too_short(RemoteUi::kScreenshotHeaderBytes - 1);
+  EXPECT_FALSE(remote_ui_.SendScreenshotFrame({.request_id = 46u}, too_short));
+  netui::Bytes in_place(RemoteUi::kScreenshotHeaderBytes + 1);
+  in_place[RemoteUi::kScreenshotHeaderBytes] = std::byte{0xAB};
+  EXPECT_TRUE(remote_ui_.SendScreenshotFrame(
+      {.request_id = 46u, .width = 1u, .height = 1u, .compressed = true},
+      in_place));
+  ASSERT_EQ(socket->sent.size(), 3u);
+  const netui::Bytes& in_place_frame = socket->sent[2];
+  ASSERT_EQ(in_place_frame.size(), RemoteUi::kScreenshotHeaderBytes + 1);
+  EXPECT_EQ(in_place_frame, in_place);
+  EXPECT_EQ(std::memcmp(in_place_frame.data(), "MJSC", 4), 0);
+  uint32_t in_place_fields[4] = {};
+  std::memcpy(in_place_fields, in_place_frame.data() + 4,
+              sizeof(in_place_fields));
+  EXPECT_EQ(in_place_fields[0], 46u);
+  EXPECT_EQ(in_place_fields[1], 1u);
+  EXPECT_EQ(in_place_fields[2], 1u);
+  EXPECT_EQ(in_place_fields[3], 2u);  // compressed = true, include_ui = false.
+  double in_place_time = -1.0;
+  std::memcpy(&in_place_time, in_place_frame.data() + 20,
+              sizeof(in_place_time));
+  EXPECT_EQ(in_place_time, 0.0);
+  EXPECT_EQ(in_place_frame[RemoteUi::kScreenshotHeaderBytes], std::byte{0xAB});
+
+  // SendScreenshotError sends a 0x0 frame carrying the UTF-8 reason.
+  EXPECT_TRUE(remote_ui_.SendScreenshotError(47u, /*include_ui=*/true, "boom"));
+  ASSERT_EQ(socket->sent.size(), 4u);
+  const netui::Bytes& err_frame = socket->sent[3];
+  ASSERT_EQ(err_frame.size(), RemoteUi::kScreenshotHeaderBytes + 4);
+  uint32_t err_fields[4] = {};
+  std::memcpy(err_fields, err_frame.data() + 4, sizeof(err_fields));
+  EXPECT_EQ(err_fields[0], 47u);
+  EXPECT_EQ(err_fields[1], 0u);
+  EXPECT_EQ(err_fields[2], 0u);
+  EXPECT_EQ(err_fields[3], 1u);
+  EXPECT_EQ(std::memcmp(err_frame.data() + RemoteUi::kScreenshotHeaderBytes,
+                        "boom", 4),
+            0);
+
+  // Non-finite timestamps and sends after shutdown are rejected.
+  EXPECT_FALSE(remote_ui_.SendScreenshot({
+      .request_id = 43u,
+      .sim_time = std::numeric_limits<double>::quiet_NaN(),
+  }));
+  EXPECT_FALSE(remote_ui_.SendScreenshot({
+      .request_id = 44u,
+      .sim_time = std::numeric_limits<double>::infinity(),
+  }));
+  remote_ui_.Shutdown();
+  EXPECT_FALSE(remote_ui_.SendScreenshot({.request_id = 45u}));
+}
+
 }  // namespace
 }  // namespace mujoco::studio

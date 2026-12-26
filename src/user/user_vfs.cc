@@ -190,19 +190,11 @@ VFS::~VFS() {
     mju_warning("VFS destroyed with %zu open resources. Resources will be invalidated.",
                 open_resources_.size());
   }
-  for (auto& [ptr, res] : open_resources_) {
-    if (res->provider->close) { res->provider->close(res.get()); }
+  for (auto& [ptr, entry] : open_resources_) {
+    if (entry.resource->provider->close) { entry.resource->provider->close(entry.resource.get()); }
   }
   open_resources_.clear();
-
-  for (auto& [path, res] : archive_mounts_) {
-    if (res->provider->unmount) { res->provider->unmount(res.get()); }
-  }
   archive_mounts_.clear();
-
-  for (auto& [path, res] : mounts_) {
-    if (res->provider->unmount) { res->provider->unmount(res.get()); }
-  }
   mounts_.clear();
 }
 
@@ -212,96 +204,114 @@ mjResource* VFS::Open(const char* dir, const char* name, char* error, size_t ner
     ++in_flight_open_;
   }
 
-  auto fail_open = [&]() -> mjResource* {
-    {
-      std::lock_guard<std::recursive_mutex> lock(mutex_);
-      --in_flight_open_;
+  MountRef mount;
+  struct OpenGuard {
+    VFS*      vfs;
+    MountRef* mount;
+    bool      active = true;
+    ~OpenGuard() {
+      if (!active) { return; }
+      mount->pin.reset();
+      {
+        std::lock_guard<std::recursive_mutex> lock(vfs->mutex_);
+        --vfs->in_flight_open_;
+      }
+      vfs->MaybeSelfDestruct();
     }
-    MaybeSelfDestruct();
-    return nullptr;
-  };
+  } guard{this, &mount};
 
   const std::string path = FilePath(dir, name).Str();
 
-  const mjResource* mount = FindMount(path);
-  if (!mount || !mount->provider) {
+  mount = FindMount(path);
+  if (!mount.res || !mount.res->provider) {
     if (error) { std::snprintf(error, nerror, "No provider found for '%s'", name); }
-    return fail_open();
+    return nullptr;
   }
 
-  const mjpResourceProvider* provider = mount->provider;
+  const mjpResourceProvider* provider = mount.res->provider;
 
   ResourcePtr res = CreateResource(path.c_str(), provider);
 
   // Smuggle the mounted resource provider's mount-specific data pointer in the
   // requested resource's data pointer. This allows the provider to access its
   // own per-mount data without any intrusive changes to the provider interface.
-  res->data        = mount->data;
+  res->data        = mount.res->data;
   const int result = provider->open ? provider->open(res.get()) : 0;
   // If the data pointer was not modified, then that means the resource did not
   // set its own data pointer. So, we need to set it back to nullptr.
-  if (res->data == mount->data) { res->data = nullptr; }
+  if (res->data == mount.res->data) { res->data = nullptr; }
 
-  if (result == 0) {
-    res.reset();
-    return fail_open();
-  }
+  if (result == 0) { return nullptr; }
 
   std::lock_guard<std::recursive_mutex> lock(mutex_);
+  mjResource*                           res_ptr = res.get();
+  open_resources_.emplace(res_ptr, OpenResource{std::move(mount.pin), std::move(res)});
   --in_flight_open_;
-  mjResource* res_ptr = res.get();
-  open_resources_.emplace(res_ptr, std::move(res));
+  guard.active = false;
   return res_ptr;
 }
 
 VFS::Status VFS::Mount(const FilePath& path, const mjpResourceProvider* provider) {
   if (!provider) { return kInvalidProvider; }
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (mounts_.contains(path.Str())) { return kRepeatedName; }
+  MountPtr mount;
+  {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (mounts_.contains(path.Str())) { return kRepeatedName; }
 
-  MountLocked(path.Str(), provider);
+    mount = MountLocked(path.Str(), provider);
+  }
   return kSuccess;
 }
 
 VFS::Status VFS::Close(mjResource* res) {
   VFS::Status status        = kInvalidResource;
   bool        last_resource = false;
+  MountPtr    mount;
   {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (auto it = open_resources_.find(res); it != open_resources_.end()) {
       if (res->provider->close) { res->provider->close(res); }
+      mount = std::move(it->second.mount);
       open_resources_.erase(it);
       last_resource = open_resources_.empty() && in_flight_open_ == 0;
       status        = kSuccess;
     }
   }
 
+  mount.reset();
   if (status == kSuccess && last_resource) { MaybeSelfDestruct(); }
   return status;
 }
 
 VFS::Status VFS::Unmount(const FilePath& path) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  const std::string                     path_str = path.Str();
-  const std::string                     stripped = StripPathAndLower(path_str);
-  for (auto it = archive_mounts_.begin(); it != archive_mounts_.end();) {
-    const std::string& arch_path = it->first;
-    const bool is_child = arch_path.starts_with(path_str) &&
-                          arch_path.size() > path_str.size() &&
-                          (arch_path[path_str.size()] == '/' || arch_path[path_str.size()] == '\\');
-    if (arch_path == path_str || is_child || StripPathAndLower(arch_path) == stripped) {
-      if (it->second->provider->unmount) { it->second->provider->unmount(it->second.get()); }
-      it = archive_mounts_.erase(it);
-    } else {
-      ++it;
+  // Declared before `removed_archives` so archive mounts unmount first.
+  MountPtr              removed_mount;
+  std::vector<MountPtr> removed_archives;
+  VFS::Status           status = kInvalidProvider;
+  {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    const std::string                     path_str = path.Str();
+    const std::string                     stripped = StripPathAndLower(path_str);
+    for (auto it = archive_mounts_.begin(); it != archive_mounts_.end();) {
+      const std::string& arch_path = it->first;
+      const bool         is_child =
+          arch_path.starts_with(path_str) &&
+          arch_path.size() > path_str.size() &&
+          (arch_path[path_str.size()] == '/' || arch_path[path_str.size()] == '\\');
+      if (arch_path == path_str || is_child || StripPathAndLower(arch_path) == stripped) {
+        removed_archives.push_back(std::move(it->second));
+        it = archive_mounts_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (auto it = mounts_.find(path_str); it != mounts_.end()) {
+      removed_mount = std::move(it->second);
+      mounts_.erase(it);
+      status = kSuccess;
     }
   }
-  if (auto it = mounts_.find(path_str); it != mounts_.end()) {
-    if (it->second->provider->unmount) { it->second->provider->unmount(it->second.get()); }
-    mounts_.erase(it);
-    return kSuccess;
-  }
-  return kInvalidProvider;
+  return status;
 }
 
 bool VFS::ContainsBuffer(const char* name) const {
@@ -322,8 +332,8 @@ bool VFS::InMemory(const char* dir, const char* name) {
   if (name == nullptr) { return false; }
   const std::string path = FilePath(dir ? dir : "", name).Str();
   if (mjp_findProvider(path.c_str())) { return false; }
-  const mjResource* mount = FindMount(path);
-  return mount && mount != &default_mount_;
+  MountRef mount = FindMount(path);
+  return mount.res && mount.res != &default_mount_;
 }
 
 int VFS::Read(mjResource* resource, const void** buffer) {
@@ -335,12 +345,13 @@ int VFS::Read(mjResource* resource, const void** buffer) {
 
 mjtSize VFS::Write(mjResource* resource, const void* buffer, mjtSize nbytes) {
   if (resource) {
+    MountRef mount;
     if (!resource->provider) {
-      const mjResource* mount = FindMount(resource->name);
-      if (mount) {
-        resource->provider = mount->provider;
+      mount = FindMount(resource->name);
+      if (mount.res) {
+        resource->provider = mount.res->provider;
         // Smuggle mount data if not already set.
-        if (!resource->data) { resource->data = mount->data; }
+        if (!resource->data) { resource->data = mount.res->data; }
       }
     }
     if (resource->provider && resource->provider->write) {
@@ -348,6 +359,23 @@ mjtSize VFS::Write(mjResource* resource, const void* buffer, mjtSize nbytes) {
     }
   }
   return -1;
+}
+
+void VFS::DestroyResource(mjResource* ptr) {
+  if (ptr->data) {
+    // TODO: Make this an error eventually. For now, we continue to allow
+    // users to free their data pointers without resetting them to nullptr.
+    mju_warning("mjResource::data is not null; did you forget to close/unmount it?");
+  }
+  delete[] ptr->name;
+  delete ptr;
+}
+
+VFS::MountPtr VFS::MakeMount(ResourcePtr res) {
+  return MountPtr(res.release(), [](mjResource* ptr) {
+    if (ptr->provider->unmount) { ptr->provider->unmount(ptr); }
+    DestroyResource(ptr);
+  });
 }
 
 VFS::ResourcePtr VFS::CreateResource(std::string_view name, const mjpResourceProvider* provider) {
@@ -360,26 +388,19 @@ VFS::ResourcePtr VFS::CreateResource(std::string_view name, const mjpResourcePro
   res->name[name.size()] = 0;
   res->timestamp[0]      = 0;
 
-  return ResourcePtr(res, [](mjResource* ptr) {
-    if (ptr->data) {
-      // TODO: Make this an error eventually. For now, we continue to allow
-      // users to free their data pointers without resetting them to nullptr.
-      mju_warning("mjResource::data is not null; did you forget to close/unmount it?");
-    }
-    delete[] ptr->name;
-    delete ptr;
-  });
+  return ResourcePtr(res, DestroyResource);
 }
 
-mjResource* VFS::MountLocked(std::string_view key, const mjpResourceProvider* provider) {
+VFS::MountPtr VFS::MountLocked(std::string_view key, const mjpResourceProvider* provider) {
   ResourcePtr res     = CreateResource(key, provider);
   mjResource* res_ptr = res.get();
-  mounts_.emplace(std::string(key), std::move(res));
+  MountPtr    mount   = MakeMount(std::move(res));
+  mounts_.emplace(std::string(key), mount);
   if (provider->mount) { provider->mount(res_ptr); }
-  return res_ptr;
+  return mount;
 }
 
-mjResource* VFS::FindMount(const std::string& fullpath) {
+VFS::MountRef VFS::FindMount(const std::string& fullpath) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
 
   std::string str = fullpath;
@@ -387,22 +408,22 @@ mjResource* VFS::FindMount(const std::string& fullpath) {
     if (str.size() < fullpath.size() &&
         (fullpath[str.size()] == '/' || fullpath[str.size()] == '\\')) {
       if (auto it = archive_mounts_.find(str); it != archive_mounts_.end()) {
-        return it->second.get();
+        return {it->second.get(), it->second};
       }
       const mjpResourceProvider* archive_prov = mjp_findArchiveProvider(str.c_str());
       if (archive_prov) {
         ResourcePtr res = CreateResource(str, archive_prov);
         if (archive_prov->mount(res.get())) {
-          mjResource* res_ptr = res.get();
-          archive_mounts_.emplace(str, std::move(res));
-          return res_ptr;
+          MountPtr mount = MakeMount(std::move(res));
+          archive_mounts_.emplace(str, mount);
+          return {mount.get(), std::move(mount)};
         }
-        return nullptr;
+        return {};
       }
     }
 
     auto it = mounts_.find(str);
-    if (it != mounts_.end()) { return it->second.get(); }
+    if (it != mounts_.end()) { return {it->second.get(), it->second}; }
 
     std::size_t n = str.find_last_of("/\\");
     if (n == std::string::npos) {
@@ -414,18 +435,21 @@ mjResource* VFS::FindMount(const std::string& fullpath) {
 
   const mjpResourceProvider* provider = mjp_findProvider(fullpath.c_str());
   if (provider) {
-    if (auto it = mounts_.find(provider->prefix); it != mounts_.end()) { return it->second.get(); }
+    if (auto it = mounts_.find(provider->prefix); it != mounts_.end()) {
+      return {it->second.get(), it->second};
+    }
 
-    return MountLocked(provider->prefix, provider);
+    MountPtr mount = MountLocked(provider->prefix, provider);
+    return {mount.get(), std::move(mount)};
   }
 
   // Legacy use-case: match on just the case-insensitive filename.
   const std::string filename = StripPathAndLower(fullpath);
   for (auto& [path, res] : mounts_) {
-    if (StripPathAndLower(path) == filename) { return res.get(); }
+    if (StripPathAndLower(path) == filename) { return {res.get(), res}; }
   }
 
-  return &default_mount_;
+  return {&default_mount_, {}};
 }
 
 void VFS::MaybeSelfDestruct() {

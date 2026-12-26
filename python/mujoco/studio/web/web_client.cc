@@ -19,6 +19,7 @@
 #include <emscripten.h>
 #include <emscripten/bind.h>
 #include <emscripten/fetch.h>
+#include <emscripten/val.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -61,6 +62,7 @@
 #include "state_payload.h"
 #include "web_client_local_ui.h"
 #include "web_client_remote_ui.h"
+#include "web_client_screenshot.h"
 #include "web_client_session.h"
 #include "web_client_websocket.h"
 
@@ -76,7 +78,9 @@
 extern "C" GLenum __wrap_glGetError(void) { return GL_NO_ERROR; }
 
 using ::mujoco::studio::DisconnectNotice;
+using ::mujoco::studio::GlViewportTopY;
 using ::mujoco::studio::GuiTheme;
+using ::mujoco::studio::kMaxScreenshotDim;
 using ::mujoco::studio::kSpecCamFollow;
 using ::mujoco::studio::kSpecCamModelBase;
 using ::mujoco::studio::kSpecCamTumble;
@@ -87,6 +91,7 @@ using ::mujoco::studio::RemoteUi;
 using ::mujoco::studio::RemoteUiState;
 using ::mujoco::studio::ResolveSpectatorCameraMode;
 using ::mujoco::studio::RoleWindow;
+using ::mujoco::studio::ScreenshotQueue;
 using ::mujoco::studio::Session;
 using ::mujoco::studio::SessionRole;
 using ::mujoco::studio::SessionView;
@@ -116,6 +121,7 @@ class AppCallbacks final : public RemoteUi::Callbacks,
                           uint32_t width, uint32_t height) override;
   bool GpuReady() override;
   void OnTheme(std::string_view theme) override;
+  void OnScreenshotRequest(uint32_t request_id, bool include_ui) override;
 
   // Session::Callbacks
   bool ReadyForPayload() override;
@@ -211,24 +217,34 @@ struct App {
   DisconnectNotice disconnect_notice;
   RoleWindow role_window;
   GuiTheme theme = GuiTheme::kDark;
+
+  ScreenshotQueue screenshots;
 };
 App g_app;
 
+emscripten::val WebPage() { return emscripten::val::global("MuJoCoWebPage"); }
+
+// Copies a rectangle of the WebGL canvas synchronously (while the current
+// frame's drawing buffer is still intact) and delivers it via
+// Module.onScreenshotCaptured; see captureCanvasScreenshot in
+// web_client_page.js.
+void CaptureCanvasScreenshot(int sx, int sy, int sw, int sh, int max_dim,
+                             uint32_t generation, uint32_t request_id,
+                             int include_ui, double sim_time) {
+  EM_ASM(
+      {
+        MuJoCoWebPage.captureCanvasScreenshot(
+            Module, $0, $1, $2, $3, $4, $5, $6, $7, $8);
+      },
+      sx, sy, sw, sh, max_dim, generation, request_id, include_ui, sim_time);
+}
 // WebSocket base URL matching the page origin, e.g. "ws://host:8080" or
 // "wss://tunnel.example.com" behind an HTTPS tunnel. All viewer WebSockets
 // are served as paths (/ui, /state) on the same host and port as the page
 // itself, so exposing or tunneling that single port exposes the whole
 // viewer.
 std::string GetWsBaseUrl() {
-  char* base = emscripten_run_script_string(
-      "(window.location.protocol === 'https:' ? 'wss://' : 'ws://') + "
-      "window.location.host");
-  std::string url = base != nullptr ? base : "";
-  if (url == "ws://" || url == "wss://" || url.empty()) {
-    // No host in the page URL (e.g. file://) — assume a local server.
-    return "ws://localhost:8080";
-  }
-  return url;
+  return WebPage().call<std::string>("getWsBaseUrl");
 }
 
 // Stable per-tab id sent with every WebSocket connect (?sid=...), letting the
@@ -238,14 +254,8 @@ std::string GetWsBaseUrl() {
 // previous controller's sid, a reload-stable id is what lets the controller
 // keep control.
 std::string GetSessionId() {
-  static const std::string sid = emscripten_run_script_string(
-      "(function() {"
-      "  Module.session_id = Module.session_id ||"
-      "      sessionStorage.getItem('mjwv_sid') ||"
-      "      (Date.now().toString(36) + Math.random().toString(36).slice(2));"
-      "  sessionStorage.setItem('mjwv_sid', Module.session_id);"
-      "  return Module.session_id;"
-      "})()");
+  static const std::string sid =
+      WebPage().call<std::string>("getOrCreateSessionId");
   return sid;
 }
 
@@ -598,14 +608,13 @@ void HandleControllerCameraInput() {
 // connect and View -> Theme changes, and picking a theme in the role bar sends
 // it back over /ui (see RemoteUi::SendTheme).
 constexpr char kThemeStorageKey[] = "mjwv_theme";
+constexpr char kFpsCapStorageKey[] = "mjwv_fps_cap";
 
 // The theme stored by a previous page load, or dark.
 GuiTheme LoadTheme() {
-  const std::string script = std::string("(function() { try { return ") +
-                             "localStorage.getItem('" + kThemeStorageKey +
-                             "') || ''; } catch (e) { return ''; } })()";
-  const char* name = emscripten_run_script_string(script.c_str());
-  return ParseTheme(name != nullptr ? name : "").value_or(GuiTheme::kDark);
+  const std::string name =
+      WebPage().call<std::string>("readStorage", std::string(kThemeStorageKey));
+  return ParseTheme(name).value_or(GuiTheme::kDark);
 }
 
 void ApplyTheme(GuiTheme theme) {
@@ -614,10 +623,8 @@ void ApplyTheme(GuiTheme theme) {
   // display's DPI. The font scale itself stays 1: browser zoom scales the
   // whole page, bar included.
   mujoco::studio::SetupTheme(theme);
-  const std::string script = std::string("try { localStorage.setItem('") +
-                             kThemeStorageKey + "', '" + ThemeKey(theme) +
-                             "'); } catch (e) {}";
-  emscripten_run_script(script.c_str());
+  WebPage().call<void>("writeStorage", std::string(kThemeStorageKey),
+                       std::string(ThemeKey(theme)));
 }
 
 // --- AppCallbacks method bodies (see the class declaration above App). ---
@@ -641,6 +648,21 @@ void AppCallbacks::OnTheme(std::string_view theme_name) {
   if (std::optional<GuiTheme> theme = ParseTheme(theme_name);
       theme && *theme != g_app.theme) {
     ApplyTheme(*theme);
+  }
+}
+
+void AppCallbacks::OnScreenshotRequest(uint32_t request_id, bool include_ui) {
+  if (!g_app.remote_ui.HasSocket() ||
+      g_app.remote_ui.ConnectionState() != RemoteUi::ReadyState::kOpen) {
+    return;
+  }
+  if (!g_app.screenshots.Enqueue(request_id, include_ui,
+                                 emscripten_get_now())) {
+    if (!g_app.remote_ui.SendScreenshotError(
+            request_id, include_ui, "Browser screenshot queue is full.")) {
+      LOG(Warning, "Failed to send overflow reply for screenshot %u",
+          request_id);
+    }
   }
 }
 
@@ -673,10 +695,14 @@ void AppCallbacks::OnModelChanged(uint32_t model_crc32) {
 }
 
 void AppCallbacks::ConnectRemoteUi() {
+  g_app.screenshots.Invalidate();
   g_app.remote_ui.Connect(OpenWebSocket(WsUrl("/ui")));
 }
 
-void AppCallbacks::ShutdownRemoteUi() { g_app.remote_ui.Shutdown(); }
+void AppCallbacks::ShutdownRemoteUi() {
+  g_app.screenshots.Invalidate();
+  g_app.remote_ui.Shutdown();
+}
 
 void AppCallbacks::OnRoleChanged(SessionRole role) {
   if (role == SessionRole::kSpectating && g_app.initial_model_loaded &&
@@ -692,9 +718,8 @@ void AppCallbacks::SetFpsCap(int fps_cap) {
   fps_cap = std::max(0, fps_cap);
   g_app.fps_cap = fps_cap;
   g_app.next_frame_time_ms = 0.0;
-  const std::string script = "try { localStorage.setItem('mjwv_fps_cap', '" +
-                             std::to_string(fps_cap) + "'); } catch (e) {}";
-  emscripten_run_script(script.c_str());
+  WebPage().call<void>("writeStorage", std::string(kFpsCapStorageKey),
+                       std::to_string(fps_cap));
 }
 
 void BuildBrowserGui() {
@@ -912,6 +937,12 @@ void MainLoopImpl() {
         ui_state = RemoteUiState::kConnecting;
         break;
     }
+  }
+  if (ui_state == RemoteUiState::kClosedOrError &&
+      g_app.screenshots.HasActive()) {
+    // Drop queued/in-flight captures immediately rather than waiting for the
+    // reconnect retry delay, since the server already failed them on close.
+    g_app.screenshots.Invalidate();
   }
   g_app.session.HandleRemoteUiState(ui_state, g_app.remote_ui.CloseCode());
 
@@ -1166,12 +1197,63 @@ void MainLoopImpl() {
     }
   }
 
-  // Render the scene and all ImGui UI (local and remote).
+  // Render the scene and all ImGui UI (local and remote), fulfilling at most
+  // one pending screenshot request per frame while the drawing buffer is live.
   if (can_submit) {
     g_app.imgui_bridge->Update();
 
-    mujoco::Renderer::View views[2] = {GetSceneView(), GetUxView()};
+    // Service at most one capture per frame once a model is loaded and not
+    // mid-switch, avoiding the emscripten_get_now() JS call on idle frames.
+    const mujoco::Renderer::View views[] = {GetSceneView(), GetUxView()};
+    ScreenshotQueue::NextAction shot;
+    if (g_app.screenshots.HasPending()) {
+      const bool ui_ready =
+          g_app.remote_ui.HasSocket() &&
+          g_app.remote_ui.ConnectionState() == RemoteUi::ReadyState::kOpen &&
+          g_app.remote_ui.IsSessionAccepted();
+      const bool model_ready =
+          g_app.initial_model_loaded && !g_app.download_status.is_downloading;
+      shot = g_app.screenshots.PopReady(
+          emscripten_get_now(),
+          {
+              .ui_ready = ui_ready,
+              .model_ready = model_ready,
+              .is_controlling =
+                  g_app.session.Role() == SessionRole::kControlling,
+              .have_remote_ui = remote_draw_data != nullptr,
+              .sim_time = model_ready ? g_app.model_holder->data()->time : 0.0,
+          });
+      if (shot.kind == ScreenshotQueue::NextAction::Kind::kReject) {
+        // Fail immediately instead of waiting for the server's 10 s timeout.
+        if (!g_app.remote_ui.SendScreenshotError(
+                shot.request_id, shot.include_ui, shot.error)) {
+          LOG(Warning, "Failed to send error reply for screenshot %u",
+              shot.request_id);
+        }
+      }
+    }
+    const bool do_capture =
+        shot.kind == ScreenshotQueue::NextAction::Kind::kCapture;
+
+    // Only a scene-only capture needs an extra pass before drawing the UI.
+    if (do_capture && !shot.include_ui) {
+      const int height = FramebufferHeight();
+      const mjrRect vp = SceneViewport(FramebufferWidth(), height);
+      g_app.renderer->Render(std::span(views).first(1));
+      CaptureCanvasScreenshot(vp.left,
+                              GlViewportTopY(height, vp.bottom, vp.height),
+                              vp.width, vp.height, kMaxScreenshotDim,
+                              shot.generation, shot.request_id, 0,
+                              shot.sim_time);
+    }
+
+    // Present the same full frame whether or not a capture was requested.
     g_app.renderer->Render(views);
+    if (do_capture && shot.include_ui) {
+      CaptureCanvasScreenshot(0, 0, FramebufferWidth(), FramebufferHeight(),
+                              kMaxScreenshotDim, shot.generation,
+                              shot.request_id, 1, shot.sim_time);
+    }
   }
 
   g_app.window->Present();
@@ -1401,6 +1483,46 @@ void OnBrowserPaste(std::string text) {
   g_app.remote_ui.SendBrowserPaste(text);
 }
 
+void OnScreenshotCaptured(uint32_t generation, uint32_t request_id,
+                          uint32_t width, uint32_t height, bool include_ui,
+                          bool compressed, double sim_time,
+                          emscripten::val contents) {
+  if (!g_app.screenshots.CompleteEncoding(generation)) {
+    return;  // Drop async captures from an earlier /ui session.
+  }
+  const bool is_bytes =
+      contents.instanceof(emscripten::val::global("Uint8Array"));
+  const size_t len = is_bytes ? contents["length"].as<size_t>() : 0;
+  if (!is_bytes || len > RemoteUi::kMaxScreenshotPayloadBytes) {
+    if (!g_app.remote_ui.SendScreenshotError(
+            request_id, include_ui,
+            "Browser screenshot payload exceeded the size limit.")) {
+      LOG(Warning, "Failed to send error reply for screenshot %u", request_id);
+    }
+    return;
+  }
+  // Copy straight past the reserved MJSC header to avoid a second WASM copy.
+  std::vector<std::byte> frame(RemoteUi::kScreenshotHeaderBytes + len);
+  if (len > 0) {
+    emscripten::val memory_view(emscripten::typed_memory_view(
+        len, reinterpret_cast<uint8_t*>(frame.data() +
+                                        RemoteUi::kScreenshotHeaderBytes)));
+    memory_view.call<void>("set", contents);
+  }
+  if (!g_app.remote_ui.SendScreenshotFrame(
+          {
+              .request_id = request_id,
+              .width = width,
+              .height = height,
+              .include_ui = include_ui,
+              .compressed = compressed,
+              .sim_time = sim_time,
+          },
+          frame)) {
+    LOG(Warning, "Failed to send screenshot %u", request_id);
+  }
+}
+
 void OnModelDownloadFailed() {
   // A failed model change keeps the download bar up: clearing the flag would
   // apply the new model's state to the old model still on screen.
@@ -1545,24 +1667,21 @@ void StartApp() {
 
   SDL_StartTextInput();
 
-  const char* saved_fps_str = emscripten_run_script_string(
-      "(function() { try { return localStorage.getItem('mjwv_fps_cap') || ''; "
-      "} catch (e) { return ''; } })()");
+  const std::string saved_fps_str = WebPage().call<std::string>(
+      "readStorage", std::string(kFpsCapStorageKey));
   int saved_fps_cap = 60;
-  if (saved_fps_str != nullptr && saved_fps_str[0] != '\0') {
+  if (!saved_fps_str.empty()) {
     char* end = nullptr;
-    const long parsed = std::strtol(saved_fps_str, &end, 10);
-    if (end != saved_fps_str && *end == '\0' && parsed >= 0) {
+    const long parsed = std::strtol(saved_fps_str.c_str(), &end, 10);
+    if (end != saved_fps_str.c_str() && *end == '\0' && parsed >= 0) {
       saved_fps_cap = static_cast<int>(parsed);
     }
   }
   g_app.callbacks.SetFpsCap(saved_fps_cap);
 
-  const char* url_cam = emscripten_run_script_string(
-      "(function() { try { return "
-      "new URLSearchParams(window.location.search).get('camera') || ''; "
-      "} catch (e) { return ''; } })()");
-  if (url_cam != nullptr && url_cam[0] != '\0') {
+  const std::string url_cam =
+      WebPage().call<std::string>("getUrlParam", std::string("camera"));
+  if (!url_cam.empty()) {
     const int resolved =
         ResolveSpectatorCameraMode(url_cam, g_app.model_cameras);
     if (resolved >= 0) {
@@ -1628,6 +1747,9 @@ EMSCRIPTEN_BINDINGS(web_client_bindings) {
   // Forwards plain-text clipboard data from a browser DOM "paste" event to
   // the remote Studio UI over /ui.
   emscripten::function("onBrowserPaste", &OnBrowserPaste);
+
+  // Sends a captured RGB screenshot (optionally zlib-compressed) back over /ui.
+  emscripten::function("onScreenshotCaptured", &OnScreenshotCaptured);
 
   // Clears the downloading flag when the initial /model fetch fails.
   emscripten::function("onModelDownloadFailed", &OnModelDownloadFailed);

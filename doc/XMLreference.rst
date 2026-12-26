@@ -2139,13 +2139,17 @@ to specify the format explicitly. Only ``image/png`` and ``image/ktx`` are suppo
 
 .. _asset-texture-embed:
 
-:at:`embed`: :at-val:`[false, true, auto], "auto"`
-   Whether the pixels of this texture are in :ref:`mjModel` or the texture is left :ref:`by reference<CAssetReference>`.
-   "auto" follows the :ref:`passthrough<compiler-passthrough>` policy of the compiler. "true" keeps the pixels in the
-   model whatever the policy says, for example for a texture which is written into at runtime. "false" asks for the
-   texture to be by reference whatever the policy says, and is a compile error for a texture which cannot be: one which
-   is procedural, given as a buffer or as six separate files, flipped, a composite grid, or whose file is served from
-   memory by a :ref:`virtual file system<Virtualfilesystem>`.
+:at:`embed`: :at-val:`[false, true, auto, raw], "auto"`
+   How the payload of this texture is stored in :ref:`mjModel` (:ref:`mjtEmbed`). "auto" follows the
+   :ref:`passthrough<compiler-passthrough>` policy of the compiler; when embedding, PNG files are decoded to pixels and
+   KTX files are stored as verbatim raw bytes. "true" decodes the texture to pixels in the model whatever the policy
+   says; for KTX, which has no CPU pixel decoder, "true" is deprecated and embeds verbatim raw bytes with a compile
+   warning (it will become an error in a future release). "raw" embeds the verbatim file bytes in ``tex_data`` with
+   ``tex_width`` and ``tex_height`` set to 0 and the byte count in ``tex_datanum`` (eligible for any single untransformed
+   file, including files served from memory by a :ref:`virtual file system<Virtualfilesystem>`). "false" leaves the
+   texture :ref:`by reference<CAssetReference>` whatever the policy says, and is a compile error for a texture which
+   cannot be: one which is procedural, given as a buffer or as six separate files, flipped, a composite grid, or whose
+   file is served from memory by a :ref:`virtual file system<Virtualfilesystem>`.
 
 .. _asset-texture-builtin:
 

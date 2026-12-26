@@ -418,6 +418,7 @@ class ModelWarp(PyTreeNode):
   flex_ipc: np.ndarray
   flex_margin: np.ndarray
   flex_node: np.ndarray
+  flex_nodeflexid: np.ndarray
   flex_plane_id: np.ndarray
   flex_plasticadr: np.ndarray
   flex_plasticmode: np.ndarray
@@ -498,6 +499,7 @@ class ModelWarp(PyTreeNode):
   has_flex_flex_contact: bool
   has_flex_geom_contact: bool
   has_flex_ipc: bool
+  has_flex_ipc_interp: bool
   has_flex_rod_box: bool
   has_flex_selfcollide: bool
   has_flex_snh: bool
@@ -505,7 +507,10 @@ class ModelWarp(PyTreeNode):
   has_flex_viscosity: bool
   has_fluid: bool
   has_h_perm: bool
-  has_non_ipc_2d_flex: bool
+  has_ipc_eligible_flex: bool
+  has_ipc_interp_flex: bool
+  has_non_ipc_flex: bool
+  has_non_ipc_global_flex: bool
   has_non_simple_flex: bool
   has_plane_geom: bool
   has_reducible_flex: bool
@@ -517,10 +522,23 @@ class ModelWarp(PyTreeNode):
   has_tendon_damping: bool
   has_tendon_stiffness: bool
   has_unsupported_flex_interp: bool
+  ipc_edge: np.ndarray
+  ipc_edge_tri: np.ndarray
   ipc_flex_error: int
+  ipc_fric_max_dof: int
   ipc_max_nge: int
   ipc_max_ngv: int
   ipc_max_pin_dofs: int
+  ipc_node_emass: np.ndarray
+  ipc_tet_adr: np.ndarray
+  ipc_tet_tri: np.ndarray
+  ipc_tri: np.ndarray
+  ipc_tri_adr: np.ndarray
+  ipc_tri_edge: np.ndarray
+  ipc_vert_cell_hi: np.ndarray
+  ipc_vert_cell_lo: np.ndarray
+  ipc_vert_is_surf: np.ndarray
+  ipc_vert_varea: np.ndarray
   is_sparse: bool
   island_tree_nv: int
   jnt_actuatorid: np.ndarray
@@ -1454,6 +1472,7 @@ _NDIM = {
         'flex_node0': 2,
         'flex_nodeadr': 1,
         'flex_nodebodyid': 1,
+        'flex_nodeflexid': 1,
         'flex_nodenum': 1,
         'flex_plane_id': 1,
         'flex_plasticadr': 1,
@@ -1561,6 +1580,7 @@ _NDIM = {
         'has_flex_flex_contact': 0,
         'has_flex_geom_contact': 0,
         'has_flex_ipc': 0,
+        'has_flex_ipc_interp': 0,
         'has_flex_rod_box': 0,
         'has_flex_selfcollide': 0,
         'has_flex_snh': 0,
@@ -1568,7 +1588,10 @@ _NDIM = {
         'has_flex_viscosity': 0,
         'has_fluid': 0,
         'has_h_perm': 0,
-        'has_non_ipc_2d_flex': 0,
+        'has_ipc_eligible_flex': 0,
+        'has_ipc_interp_flex': 0,
+        'has_non_ipc_flex': 0,
+        'has_non_ipc_global_flex': 0,
         'has_non_simple_flex': 0,
         'has_plane_geom': 0,
         'has_reducible_flex': 0,
@@ -1585,10 +1608,23 @@ _NDIM = {
         'hfield_ncol': 1,
         'hfield_nrow': 1,
         'hfield_size': 2,
+        'ipc_edge': 2,
+        'ipc_edge_tri': 1,
         'ipc_flex_error': 0,
+        'ipc_fric_max_dof': 0,
         'ipc_max_nge': 0,
         'ipc_max_ngv': 0,
         'ipc_max_pin_dofs': 0,
+        'ipc_node_emass': 1,
+        'ipc_tet_adr': 1,
+        'ipc_tet_tri': 2,
+        'ipc_tri': 2,
+        'ipc_tri_adr': 1,
+        'ipc_tri_edge': 2,
+        'ipc_vert_cell_hi': 2,
+        'ipc_vert_cell_lo': 2,
+        'ipc_vert_is_surf': 1,
+        'ipc_vert_varea': 1,
         'is_sparse': 0,
         'island_tree_nv': 0,
         'jnt_actfrclimited': 1,
@@ -2482,6 +2518,7 @@ _BATCH_DIM = {
         'flex_node0': False,
         'flex_nodeadr': False,
         'flex_nodebodyid': False,
+        'flex_nodeflexid': False,
         'flex_nodenum': False,
         'flex_plane_id': False,
         'flex_plasticadr': False,
@@ -2589,6 +2626,7 @@ _BATCH_DIM = {
         'has_flex_flex_contact': False,
         'has_flex_geom_contact': False,
         'has_flex_ipc': False,
+        'has_flex_ipc_interp': False,
         'has_flex_rod_box': False,
         'has_flex_selfcollide': False,
         'has_flex_snh': False,
@@ -2596,7 +2634,10 @@ _BATCH_DIM = {
         'has_flex_viscosity': False,
         'has_fluid': False,
         'has_h_perm': False,
-        'has_non_ipc_2d_flex': False,
+        'has_ipc_eligible_flex': False,
+        'has_ipc_interp_flex': False,
+        'has_non_ipc_flex': False,
+        'has_non_ipc_global_flex': False,
         'has_non_simple_flex': False,
         'has_plane_geom': False,
         'has_reducible_flex': False,
@@ -2613,10 +2654,23 @@ _BATCH_DIM = {
         'hfield_ncol': False,
         'hfield_nrow': False,
         'hfield_size': False,
+        'ipc_edge': False,
+        'ipc_edge_tri': False,
         'ipc_flex_error': False,
+        'ipc_fric_max_dof': False,
         'ipc_max_nge': False,
         'ipc_max_ngv': False,
         'ipc_max_pin_dofs': False,
+        'ipc_node_emass': False,
+        'ipc_tet_adr': False,
+        'ipc_tet_tri': False,
+        'ipc_tri': False,
+        'ipc_tri_adr': False,
+        'ipc_tri_edge': False,
+        'ipc_vert_cell_hi': False,
+        'ipc_vert_cell_lo': False,
+        'ipc_vert_is_surf': False,
+        'ipc_vert_varea': False,
         'is_sparse': False,
         'island_tree_nv': False,
         'jnt_actfrclimited': False,

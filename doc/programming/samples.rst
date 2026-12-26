@@ -328,7 +328,7 @@ Flags with no shortcut assigned (Depth, Id Color and Cull Face) are omitted.
    * - ``S``
      - Shadow
      - ``W``
-     - Wireframe
+     - Cycle wireframe modes
    * - ``R``
      - Reflection
      - ``L``

@@ -75,9 +75,9 @@ void WriteFile(const std::filesystem::path& dir, const std::string& name,
 // the fields which differ between an embedded and a by-reference compile of the
 // same spec: the payload and the colorspace which only a decode resolves
 bool IsPayloadField(std::string_view name) {
-  return name == "tex_adr" || name == "tex_width" || name == "tex_height" ||
-         name == "tex_data" || name == "tex_colorspace" || name == "ntexdata" ||
-         name == "nbuffer";
+  return name == "tex_adr" || name == "tex_datanum" || name == "tex_width" ||
+         name == "tex_height" || name == "tex_data" ||
+         name == "tex_colorspace" || name == "ntexdata" || name == "nbuffer";
 }
 
 // the first field outside the texture payload which differs between two
@@ -101,21 +101,31 @@ std::string FirstDifference(const mjModel* a, const mjModel* b) {
 // a texture i of m is by reference: no payload, a path which opens
 void ExpectByReference(const mjModel* m, int i) {
   EXPECT_EQ(m->tex_adr[i], -1) << "texture " << i;
+  EXPECT_EQ(m->tex_datanum[i], 0) << "texture " << i;
   EXPECT_EQ(m->tex_width[i], 0) << "texture " << i;
   EXPECT_EQ(m->tex_height[i], 0) << "texture " << i;
   EXPECT_GE(m->tex_pathadr[i], 0) << "texture " << i;
   EXPECT_TRUE(Opens(PathAt(m, m->tex_pathadr[i]))) << "texture " << i;
 }
 
-// a texture i of m is embedded: pixels in the model
+// a texture i of m is embedded decoded: pixels in the model
 void ExpectEmbedded(const mjModel* m, int i) {
   EXPECT_GE(m->tex_adr[i], 0) << "texture " << i;
   EXPECT_GT(m->tex_width[i], 0) << "texture " << i;
   EXPECT_GT(m->tex_height[i], 0) << "texture " << i;
-  EXPECT_LE(m->tex_adr[i] + static_cast<mjtSize>(m->tex_nchannel[i]) *
-                                m->tex_width[i] * m->tex_height[i],
-            m->ntexdata)
-      << "texture " << i;
+  const mjtSize nbytes = static_cast<mjtSize>(m->tex_nchannel[i]) *
+                         m->tex_width[i] * m->tex_height[i];
+  EXPECT_EQ(m->tex_datanum[i], nbytes) << "texture " << i;
+  EXPECT_LE(m->tex_adr[i] + nbytes, m->ntexdata) << "texture " << i;
+}
+
+// a texture i of m is embedded raw: verbatim file bytes in the model
+void ExpectRawEmbedded(const mjModel* m, int i) {
+  EXPECT_GE(m->tex_adr[i], 0) << "texture " << i;
+  EXPECT_EQ(m->tex_width[i], 0) << "texture " << i;
+  EXPECT_EQ(m->tex_height[i], 0) << "texture " << i;
+  EXPECT_GT(m->tex_datanum[i], 0) << "texture " << i;
+  EXPECT_LE(m->tex_adr[i] + m->tex_datanum[i], m->ntexdata) << "texture " << i;
 }
 
 // a scene with file textures: PNG and KTX, 2d and cube, with and without a
@@ -607,14 +617,14 @@ Pixels LoadTexture(const mjModel* m, int i) {
   Pixels p;
   std::array<char, 1024> error;
   mjtByte* data = nullptr;
-  if (mj_loadTexture(m, i, &data, &p.width, &p.height, &p.colorspace,
+  mjtSize nbytes = 0;
+  if (mj_loadTexture(m, i, &data, &nbytes, &p.width, &p.height, &p.colorspace,
                      error.data(), error.size())) {
     p.error = error.data();
     return p;
   }
   p.nchannel = m->tex_nchannel[i];
-  p.data.assign(data,
-                data + static_cast<mjtSize>(p.width) * p.height * p.nchannel);
+  p.data.assign(data, data + nbytes);
   mju_free(data);
   return p;
 }
@@ -686,8 +696,19 @@ TEST_F(LoadTextureTest, MatchesEagerCompile) {
   EXPECT_EQ(byref->ntexdata, 3 * 4 * 4);
 
   for (int i = 0; i < byref->ntex; i++) {
-    ExpectSamePixels(LoadTexture(byref, i), Slice(eager, i), i);
-    ExpectSamePixels(LoadTexture(eager, i), Slice(eager, i), i);
+    Pixels from_byref = LoadTexture(byref, i);
+    Pixels from_eager = LoadTexture(eager, i);
+    ExpectSamePixels(from_byref, from_eager, i);
+    if (eager->tex_width[i] == 0 && eager->tex_height[i] == 0) {
+      ExpectRawEmbedded(eager, i);
+      EXPECT_EQ(from_eager.data.size(), eager->tex_datanum[i]);
+      EXPECT_EQ(std::memcmp(from_eager.data.data(),
+                            eager->tex_data + eager->tex_adr[i],
+                            eager->tex_datanum[i]),
+                0);
+    } else {
+      ExpectSamePixels(from_eager, Slice(eager, i), i);
+    }
   }
 
   // the decoder resolved what the model left as auto
@@ -699,14 +720,15 @@ TEST_F(LoadTextureTest, MatchesEagerCompile) {
   EXPECT_EQ(LoadTexture(byref, rgba3).colorspace, mjCOLORSPACE_LINEAR);
   EXPECT_EQ(LoadTexture(byref, ktx).colorspace, mjCOLORSPACE_LINEAR);
   EXPECT_EQ(byref->tex_nchannel[ktx], 1);
-  EXPECT_EQ(LoadTexture(byref, ktx).height, 1);
+  EXPECT_EQ(LoadTexture(byref, ktx).width, 0);
+  EXPECT_EQ(LoadTexture(byref, ktx).height, 0);
 
   // the out-parameters other than the pixels may be left out
   mjtByte* data = nullptr;
   int w = 0;
-  EXPECT_EQ(
-      mj_loadTexture(byref, palette, &data, &w, nullptr, nullptr, nullptr, 0),
-      0);
+  EXPECT_EQ(mj_loadTexture(byref, palette, &data, nullptr, &w, nullptr, nullptr,
+                           nullptr, 0),
+            0);
   EXPECT_EQ(w, 256);
   mju_free(data);
 
@@ -760,8 +782,9 @@ TEST_F(LoadTextureTest, Errors) {
 
   // a null error buffer is accepted
   mjtByte* data = nullptr;
+  mjtSize nbytes = 0;
   int w, h, c;
-  EXPECT_NE(mj_loadTexture(m, png, &data, &w, &h, &c, nullptr, 0), 0);
+  EXPECT_NE(mj_loadTexture(m, png, &data, &nbytes, &w, &h, &c, nullptr, 0), 0);
   EXPECT_THAT(data, IsNull());
 
   mj_deleteModel(m);
@@ -788,7 +811,15 @@ TEST_F(LoadTextureTest, EmbedAssetsEqualsEagerCompile) {
   EXPECT_EQ(embedded->nbuffer, eager->nbuffer);
   EXPECT_EQ(mj_sizeModel(embedded), mj_sizeModel(eager));
   EXPECT_THAT(mj_validateReferences(embedded), IsNull());
-  for (int i = 0; i < embedded->ntex; i++) ExpectEmbedded(embedded, i);
+  int ktx = mj_name2id(embedded, mjOBJ_TEXTURE, "ktx");
+  int ktxext = mj_name2id(embedded, mjOBJ_TEXTURE, "ktxext");
+  for (int i = 0; i < embedded->ntex; i++) {
+    if (i == ktx || i == ktxext) {
+      ExpectRawEmbedded(embedded, i);
+    } else {
+      ExpectEmbedded(embedded, i);
+    }
+  }
 
   // the by-reference model is untouched
   mjModel* byref2 = Compile(kLoadXml, mjPASSTHROUGH_TEXTURES);
@@ -904,6 +935,261 @@ TEST_F(TextureByReferenceTest, StrippathKeepsResourceProviderName) {
   EXPECT_STREQ(m->paths + m->tex_pathadr[0],
                "texbyreftest://dir/sub/albedo.png");
   mj_deleteModel(m);
+}
+
+// embed="raw" embeds verbatim file bytes (including from VFS and custom MIME
+// types), overrides passthrough, decodes via mj_loadTexture, survives MJB
+// round-trip, and is preserved by mj_embedAssets.
+TEST_F(LoadTextureTest, EmbedRawTextures) {
+  const std::string png_bytes = ReadTestData("user/testdata/hfield.png");
+  const std::string ktx_bytes = ReadTestData("render/testdata/ibl.ktx");
+  const std::string custom_bytes = "raw-custom-payload";
+  WriteFile(root_ / "textures", "custom.bin", custom_bytes);
+
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <compiler texturedir="textures"/>
+    <asset>
+      <texture name="raw_png" type="2d" file="hfield.png" embed="raw"/>
+      <texture name="raw_srgb" type="2d" file="test-pattern.png" embed="raw"/>
+      <texture name="raw_cube" type="cube" file="hfield.png" embed="raw"/>
+      <texture name="raw_ktx" type="2d" file="ibl.ktx" embed="raw"/>
+      <texture name="raw_custom" type="2d" file="custom.bin"
+        content_type="image/x-custom" embed="raw"/>
+      <texture name="byref_png" type="2d" file="hfield.png" embed="false"/>
+    </asset>
+  </mujoco>
+  )";
+
+  for (mjtPassthrough policy : {mjPASSTHROUGH_NONE, mjPASSTHROUGH_TEXTURES}) {
+    mjModel* m = Compile(xml, policy);
+    ASSERT_THAT(m, NotNull()) << error_;
+    EXPECT_THAT(mj_validateReferences(m), IsNull());
+
+    int raw_png = mj_name2id(m, mjOBJ_TEXTURE, "raw_png");
+    int raw_srgb = mj_name2id(m, mjOBJ_TEXTURE, "raw_srgb");
+    int raw_cube = mj_name2id(m, mjOBJ_TEXTURE, "raw_cube");
+    int raw_ktx = mj_name2id(m, mjOBJ_TEXTURE, "raw_ktx");
+    int raw_custom = mj_name2id(m, mjOBJ_TEXTURE, "raw_custom");
+    int byref_png = mj_name2id(m, mjOBJ_TEXTURE, "byref_png");
+
+    for (int id : {raw_png, raw_srgb, raw_cube, raw_ktx, raw_custom}) {
+      ExpectRawEmbedded(m, id);
+    }
+    EXPECT_EQ(m->tex_datanum[raw_png], png_bytes.size());
+    EXPECT_EQ(std::memcmp(m->tex_data + m->tex_adr[raw_png], png_bytes.data(),
+                          png_bytes.size()),
+              0);
+    EXPECT_EQ(m->tex_datanum[raw_ktx], ktx_bytes.size());
+    EXPECT_EQ(std::memcmp(m->tex_data + m->tex_adr[raw_ktx], ktx_bytes.data(),
+                          ktx_bytes.size()),
+              0);
+    EXPECT_EQ(m->tex_datanum[raw_custom], custom_bytes.size());
+    EXPECT_EQ(std::memcmp(m->tex_data + m->tex_adr[raw_custom],
+                          custom_bytes.data(), custom_bytes.size()),
+              0);
+
+    // mj_loadTexture decodes raw PNGs identically to by-reference and resolves
+    // auto colorspace.
+    ExpectSamePixels(LoadTexture(m, raw_png), LoadTexture(m, byref_png),
+                     raw_png);
+    EXPECT_EQ(m->tex_colorspace[raw_srgb], mjCOLORSPACE_AUTO);
+    EXPECT_EQ(LoadTexture(m, raw_srgb).colorspace, mjCOLORSPACE_SRGB);
+    EXPECT_EQ(LoadTexture(m, raw_cube).width, LoadTexture(m, raw_cube).height);
+
+    // MJB round-trip preserves raw textures.
+    std::vector<char> mjb(mj_sizeModel(m));
+    mj_saveModel(m, nullptr, mjb.data(), mjb.size());
+    mjModel* reloaded = mj_loadModelBuffer(mjb.data(), mjb.size());
+    ASSERT_THAT(reloaded, NotNull());
+    EXPECT_THAT(mj_validateReferences(reloaded), IsNull());
+    std::string field;
+    EXPECT_EQ(CompareModel(m, reloaded, field), 0) << field;
+    mj_deleteModel(reloaded);
+
+    // mj_embedAssets preserves already-raw textures while embedding byref.
+    std::array<char, 1024> err;
+    mjModel* embedded = mj_embedAssets(m, err.data(), err.size());
+    ASSERT_THAT(embedded, NotNull()) << err.data();
+    ExpectRawEmbedded(embedded, raw_png);
+    ExpectRawEmbedded(embedded, raw_custom);
+    ExpectEmbedded(embedded, byref_png);
+    mj_deleteModel(embedded);
+
+    // Bad tex_datanum fails validation.
+    m->tex_datanum[raw_png] = m->ntexdata + 1;
+    EXPECT_THAT(mj_validateReferences(m), HasSubstr("tex_adr"));
+    m->tex_datanum[raw_png] = png_bytes.size();
+    m->tex_datanum[byref_png] = 1;
+    EXPECT_THAT(mj_validateReferences(m), HasSubstr("tex_datanum"));
+
+    mj_deleteModel(m);
+  }
+
+  // XML round-trip preserves embed="raw".
+  mjSpec* spec = Parse(xml);
+  ASSERT_THAT(spec, NotNull());
+  mjModel* compiled = mj_compile(spec, nullptr);
+  ASSERT_THAT(compiled, NotNull()) << mjs_getError(spec);
+  mj_deleteModel(compiled);
+  std::vector<char> saved(4096);
+  std::array<char, 1024> err;
+  ASSERT_EQ(mj_saveXMLString(spec, saved.data(), saved.size(), err.data(),
+                             err.size()),
+            0)
+      << err.data();
+  EXPECT_THAT(saved.data(), HasSubstr("embed=\"raw\""));
+  mjSpec* reparsed =
+      mj_parseXMLString(saved.data(), nullptr, err.data(), err.size());
+  ASSERT_THAT(reparsed, NotNull()) << err.data();
+  EXPECT_EQ(
+      mjs_asTexture(mjs_findElement(reparsed, mjOBJ_TEXTURE, "raw_png"))->embed,
+      mjEMBED_RAW);
+  mj_deleteSpec(reparsed);
+  mj_deleteSpec(spec);
+
+  // In-memory VFS files are eligible for embed="raw".
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  mj_addBufferVFS(&vfs, "mem.png", png_bytes.data(), png_bytes.size());
+  static constexpr char kVfsXml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="mem" type="2d" file="mem.png" embed="raw"/>
+    </asset>
+  </mujoco>
+  )";
+  mjModel* vfs_model = Compile(kVfsXml, mjPASSTHROUGH_TEXTURES, &vfs);
+  mj_deleteVFS(&vfs);
+  ASSERT_THAT(vfs_model, NotNull()) << error_;
+  ExpectRawEmbedded(vfs_model, 0);
+  EXPECT_EQ(vfs_model->tex_datanum[0], png_bytes.size());
+  // Decodes on demand after the VFS is gone.
+  Pixels vfs_pixels = LoadTexture(vfs_model, 0);
+  EXPECT_EQ(vfs_pixels.error, "");
+  EXPECT_GT(vfs_pixels.width, 0);
+  EXPECT_GT(vfs_pixels.height, 0);
+  EXPECT_EQ(vfs_pixels.data.size(), static_cast<size_t>(vfs_pixels.width) *
+                                        vfs_pixels.height *
+                                        vfs_pixels.nchannel);
+  mj_deleteModel(vfs_model);
+
+  // Ineligible textures fail embed="raw".
+  for (const Ineligible& c : kIneligible) {
+    mjModel* m = Compile(IneligibleXml(c.texture, "raw"), mjPASSTHROUGH_NONE);
+    if (!c.reason) {
+      ASSERT_THAT(m, NotNull()) << error_;
+      ExpectRawEmbedded(m, 0);
+      mj_deleteModel(m);
+      continue;
+    }
+    EXPECT_THAT(m, IsNull()) << c.texture;
+    EXPECT_THAT(error_, HasSubstr("texture cannot be embedded raw"));
+    EXPECT_THAT(error_, HasSubstr(c.reason));
+  }
+}
+
+// embed="true" on KTX is deprecated: it embeds verbatim raw bytes regardless of
+// passthrough, emits a structured warning per texture, leaves the spec as
+// authored, and still decodes non-KTX textures to pixels.
+TEST_F(LoadTextureTest, KtxEmbedTrueDeprecated) {
+  const std::string ktx_bytes = ReadTestData("render/testdata/ibl.ktx");
+  WriteFile(root_ / "textures", "ibl.bin", ktx_bytes);
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <compiler texturedir="textures"/>
+    <asset>
+      <texture name="ktx_a" type="2d" file="ibl.ktx" embed="true"/>
+      <texture name="ktx_b" type="2d" file="ibl.bin" content_type="image/ktx"
+        embed="true"/>
+      <texture name="png" type="2d" file="hfield.png" embed="true"/>
+      <texture name="raw_png" type="2d" file="hfield.png" embed="raw"/>
+    </asset>
+  </mujoco>
+  )";
+
+  mock_warning_handler.ExpectWarnings(
+      "embed=\"true\" on KTX textures is deprecated");
+  for (mjtPassthrough policy : {mjPASSTHROUGH_NONE, mjPASSTHROUGH_TEXTURES}) {
+    SCOPED_TRACE(policy == mjPASSTHROUGH_TEXTURES ? "passthrough" : "none");
+    mjSpec* spec = Parse(xml);
+    ASSERT_THAT(spec, NotNull());
+    spec->compiler.passthrough = policy;
+    mjModel* m = mj_compile(spec, nullptr);
+    ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+    EXPECT_THAT(mj_validateReferences(m), IsNull());
+
+    ASSERT_EQ(mjs_numWarnings(spec), 2);
+    EXPECT_THAT(
+        mjs_getWarning(spec, 0),
+        AllOf(HasSubstr("deprecated"), HasSubstr("embed=\"raw\""),
+              HasSubstr("embed=\"auto\""), HasSubstr("Element name 'ktx_a'")));
+    EXPECT_THAT(
+        mjs_getWarning(spec, 1),
+        AllOf(HasSubstr("deprecated"), HasSubstr("embed=\"raw\""),
+              HasSubstr("embed=\"auto\""), HasSubstr("Element name 'ktx_b'")));
+
+    for (const char* name : {"ktx_a", "ktx_b"}) {
+      SCOPED_TRACE(name);
+      int id = mj_name2id(m, mjOBJ_TEXTURE, name);
+      ExpectRawEmbedded(m, id);
+      EXPECT_EQ(m->tex_nchannel[id], 1);
+      ASSERT_EQ(m->tex_datanum[id], ktx_bytes.size());
+      EXPECT_EQ(std::memcmp(m->tex_data + m->tex_adr[id], ktx_bytes.data(),
+                            ktx_bytes.size()),
+                0);
+      Pixels loaded = LoadTexture(m, id);
+      EXPECT_EQ(loaded.error, "");
+      EXPECT_EQ(loaded.width, 0);
+      EXPECT_EQ(loaded.height, 0);
+      EXPECT_EQ(loaded.data.size(), ktx_bytes.size());
+    }
+    ExpectEmbedded(m, mj_name2id(m, mjOBJ_TEXTURE, "png"));
+    ExpectRawEmbedded(m, mj_name2id(m, mjOBJ_TEXTURE, "raw_png"));
+
+    // the spec retains embed="true" for XML round-trip
+    mjsTexture* ktx_spec =
+        mjs_asTexture(mjs_findElement(spec, mjOBJ_TEXTURE, "ktx_a"));
+    ASSERT_THAT(ktx_spec, NotNull());
+    EXPECT_EQ(ktx_spec->embed, mjEMBED_TRUE);
+    std::string saved = SaveAndReadXml(spec);
+    EXPECT_THAT(saved, HasSubstr("file=\"ibl.ktx\""));
+    mjSpec* reparsed = Parse(saved);
+    ASSERT_THAT(reparsed, NotNull());
+    EXPECT_EQ(
+        mjs_asTexture(mjs_findElement(reparsed, mjOBJ_TEXTURE, "ktx_a"))->embed,
+        mjEMBED_TRUE);
+
+    mj_deleteSpec(reparsed);
+    mj_deleteModel(m);
+    mj_deleteSpec(spec);
+  }
+}
+
+// Ineligible and non-2D KTX textures still fail under embed="true" without
+// emitting a deprecation warning.
+TEST_F(TextureByReferenceTest, KtxEmbedTrueRejectsIneligible) {
+  static constexpr char kFlippedXml[] = R"(
+  <mujoco>
+    <compiler texturedir="textures"/>
+    <asset>
+      <texture name="ktx" type="2d" file="ibl.ktx" hflip="true" embed="true"/>
+    </asset>
+  </mujoco>
+  )";
+  EXPECT_THAT(Compile(kFlippedXml, mjPASSTHROUGH_NONE), IsNull());
+  EXPECT_THAT(error_, HasSubstr("cannot flip KTX textures"));
+
+  static constexpr char kCubeXml[] = R"(
+  <mujoco>
+    <compiler texturedir="textures"/>
+    <asset>
+      <texture name="ktx" type="cube" file="ibl.ktx" embed="true"/>
+    </asset>
+  </mujoco>
+  )";
+  EXPECT_THAT(Compile(kCubeXml, mjPASSTHROUGH_NONE), IsNull());
+  EXPECT_THAT(error_, HasSubstr("must have 3 channels"));
 }
 
 }  // namespace

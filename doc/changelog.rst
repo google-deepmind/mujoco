@@ -5,11 +5,6 @@ Changelog
 Upcoming Version (not yet released)
 -----------------------------------
 
-General
-^^^^^^^
-- Enabled Clang IR profile-guided optimization (PGO) for pre-built Windows releases (~6% faster simulation, ~8%
-  smaller ``mujoco.dll``).
-
 Engine
 ^^^^^^
 - Added support for 0D particle flexes (``dim="0"`` on :ref:`flexcomp<body-flexcomp>` and :ref:`flex<deformable-flex>`),
@@ -19,19 +14,36 @@ Engine
   scaled by :math:`\pi r^2` per particle), sphere rendering in classic OpenGL and Filament, MJWarp parity, and the
   `pour.xml <https://github.com/google-deepmind/mujoco/blob/main/model/flex/pour.xml>`__ and
   `sand_castle.xml <https://github.com/google-deepmind/mujoco/blob/main/model/flex/sand_castle.xml>`__ example models.
+- Added :ref:`mj_wake` to wake sleeping trees associated with an object (or ``mjOBJ_MODEL``) on the next timestep, or
+  reset their sleep countdown if already awake.
 - Updated the :ref:`PGS solver<soPGS>` to take one plain sweep (:math:`\beta = 0`) after an adaptive Nesterov restart
   instead of two (previously, resetting the counter to 0 skipped extrapolation for two sweeps), speeding up benchmarked
   PGS scenes by ~1.8-2.5% in double precision; existing PGS trajectories can change slightly. Also documented PGS
   Nesterov acceleration and cited `Mazhar et al. (2015) <https://doi.org/10.1145/2735627>`__ (APGD) as related work.
-- Added :ref:`mj_wake` to wake sleeping trees associated with an object (or ``mjOBJ_MODEL``) on the next timestep, or
-  reset their sleep countdown if already awake.
 
 Compiler
 ^^^^^^^^
-- Added :ref:`texture<asset-hfield-texture>` to :ref:`hfield<asset-hfield>` (``mjsHField.texture``), allowing height
-  fields to source float32 elevation data directly from 2D :ref:`builtin textures<asset-texture>` before RGB
-  colorization and marks, with optional :ref:`nrow<asset-hfield-nrow>` and :ref:`ncol<asset-hfield-ncol>` overrides
-  (both at least 2) to evaluate the scalar field directly at a different resolution from the visual texture.
+- Added twelve procedural :ref:`texture builtins<asset-texture-builtin>` (``perlin``, ``waves``, ``pyramid``, ``ramp``,
+  ``dome``, ``voronoi``, ``voronoiedge``, ``voronoicell``, ``dunes``, ``brick``, ``craters``, ``uniform``) and shared
+  pattern controls (:ref:`frequency<asset-texture-frequency>`, :ref:`seed<asset-texture-seed>`,
+  :ref:`warp<asset-texture-warp>`, :ref:`clip<asset-texture-clip>`, :ref:`power<asset-texture-power>`,
+  :ref:`levels<asset-texture-levels>`, :ref:`softness<asset-texture-softness>`, :ref:`invert<asset-texture-invert>`,
+  :ref:`params<asset-texture-params>`) on ``mjsTexture``; ``warp``, ``clip``, ``power``, ``levels``, ``softness``, and
+  ``invert`` also apply to existing ``gradient``, ``checker``, and ``flat`` builtins. See
+  `model/texture/ <https://github.com/google-deepmind/mujoco/tree/main/model/texture/>`__ for example models
+  (:commit:`c2adf116c`).
+
+  .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_builtins_light.png
+     :width: 98%
+     :align: center
+     :class: only-light
+     :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+
+  .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_builtins_dark.png
+     :width: 98%
+     :align: center
+     :class: only-dark
+     :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
 - Added :ref:`colors<asset-texture-colors>` and :ref:`stops<asset-texture-stops>` (interpolated in Oklab) plus
   ``mark="contour"`` (:ref:`mjMARK_CONTOUR<mjtMark>`) to procedural :ref:`textures<asset-texture>`
   (``mjsTexture.colors``, ``mjsTexture.stops``), supporting multi-stop color ramps and iso-value contour lines across
@@ -53,34 +65,49 @@ Compiler
      .. raw:: html
 
         <div style="clear: both;"></div>
-- Added twelve procedural :ref:`texture builtins<asset-texture-builtin>` (``perlin``, ``waves``, ``pyramid``, ``ramp``,
-  ``dome``, ``voronoi``, ``voronoiedge``, ``voronoicell``, ``dunes``, ``brick``, ``craters``, ``uniform``) and shared
-  pattern controls (:ref:`frequency<asset-texture-frequency>`, :ref:`seed<asset-texture-seed>`,
-  :ref:`warp<asset-texture-warp>`, :ref:`clip<asset-texture-clip>`, :ref:`power<asset-texture-power>`,
-  :ref:`levels<asset-texture-levels>`, :ref:`softness<asset-texture-softness>`, :ref:`invert<asset-texture-invert>`,
-  :ref:`params<asset-texture-params>`) on ``mjsTexture``; ``warp``, ``clip``, ``power``, ``levels``, ``softness``, and
-  ``invert`` also apply to existing ``gradient``, ``checker``, and ``flat`` builtins. When exported to
-  ``<hfield texture="...">``, repeating procedural builtins sample inclusively at
-  ``c / (ncol - 1)``, ``r / (nrow - 1)`` (while keeping their 2D textures half-open) so adjacent integer-frequency
-  tiles stitch without edge drift. See
-  `model/texture/ <https://github.com/google-deepmind/mujoco/tree/main/model/texture/>`__ for example models.
-
-  .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_builtins_light.png
-     :width: 98%
-     :align: center
-     :class: only-light
-     :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
-
-  .. image:: https://www.gstatic.com/mujoco/model/texture/procedural_builtins_dark.png
-     :width: 98%
-     :align: center
-     :class: only-dark
-     :target: https://github.com/google-deepmind/mujoco/blob/main/model/texture/procedural_builtins.xml
+- Added :ref:`texture<asset-hfield-texture>` to :ref:`hfield<asset-hfield>` (``mjsHField.texture``), allowing height
+  fields to source float32 elevation data directly from 2D :ref:`builtin textures<asset-texture>` before RGB
+  colorization and marks, with optional :ref:`nrow<asset-hfield-nrow>` and :ref:`ncol<asset-hfield-ncol>` overrides
+  (both at least 2) to evaluate the scalar field directly at a different resolution from the visual texture.
 
 Rendering
 ^^^^^^^^^
+
+.. image:: https://www.gstatic.com/mujoco/doc/images/changelog/wireframe_overlay.webp
+   :align: right
+   :width: 40%
+   :alt: Translucent wireframe overlay rendered over shaded geometry in Filament
+
+- Added :ref:`mjRND_WIREFRAME_OVERLAY<mjtRndFlag>` (``Wire Overlay``) to draw translucent wireframe edges over
+  shaded geometry in classic OpenGL and Filament (skipped on infinite planes, reflections, and wireframe, depth, or
+  segmentation passes), exposed via ``mjrfRenderOpts.wireframe.mode`` (:ref:`mjrWireframeMode`).
+- Added :ref:`mjEMBED_RAW<mjtEmbed>` (``embed="raw"``) and ``mjModel.tex_datanum`` to embed verbatim file bytes in
+  ``mjModel.tex_data`` with ``tex_width == tex_height == 0``. Classic OpenGL :ref:`mjr_uploadTexture`, Filament,
+  MuJoCo Warp, and :ref:`mj_loadTexture` decode supported raw embedded textures on demand (and return raw KTX bytes
+  directly).
+- Added ``pbr_cube``, ``pbr_cube_transparent``, and ``pbr_cube_reflect`` Filament materials so scalar PBR
+  (:ref:`metallic<asset-material-metallic>`, :ref:`roughness<asset-material-roughness>`) works with ``type="cube"``
+  base-color textures instead of silently dropping the cubemap texture.
+
+.. container:: custom-clear
+
+   .. raw:: html
+
+      <div style="clear: both;"></div>
+
 .. admonition:: Breaking API changes
    :class: attention
+
+   - :ref:`mj_loadTexture` now takes a nullable ``mjtSize* nbytes`` out-parameter and returns embedded/by-reference
+     KTX textures with ``width = height = 0`` (a 1D ``(nbytes,)`` NumPy array in Python) rather than packing bytes into
+     ``width = size, height = 1, nchannel = 1``. Embedded KTX textures in :ref:`mjModel` now use the same raw
+     representation, and ``embed="true"`` on KTX textures is now deprecated (it embeds raw bytes with a compile warning
+     and will become an error in a future release; :commit:`9e54ffc9a`, :commit:`4aec0ba4d`).
+
+     **Migration:** Pass a ``mjtSize*`` (or ``NULL``) argument to :ref:`mj_loadTexture` after ``data``. For raw
+     embedded or KTX textures (``tex_width == tex_height == 0``), read byte counts from ``mjModel.tex_datanum`` (or
+     ``nbytes``) instead of ``tex_width * tex_height * tex_nchannel``. Replace ``embed="true"`` on KTX textures with
+     ``embed="raw"`` or ``embed="auto"``.
 
    - Replaced the individual rendering options on :ref:`mjrfRenderRequest` (``post_processing``, ``reflections``,
      ``shadows``, ``skybox``, ``haze``, ``headlight``, ``headlight_color``, and ``headlight_intensity``) with an
@@ -95,31 +122,59 @@ Rendering
      ``render_opts.antialiasing.msaa_samples``, ``render_opts.shadow.type``, ``render_opts.headlight.enable``, and
      ``render_opts.headlight.intensity``).
 
-   - Renamed the unused ``mjVIS_SDFITER`` visualization flag to :ref:`mjVIS_SDF<mjtVisFlag>` (preserving the
-     ``mjtVisFlag`` slot; hidden in Simulate) and updated its :ref:`mjVISSTRING` label.
-
-     **Migration:** Rename as follows:
-     |br| ``mjVIS_SDFITER`` → :ref:`mjVIS_SDF<mjtVisFlag>`
-     |br| ``"SDF iters"`` → ``"SDF"``
-
-- Added ``pbr_cube``, ``pbr_cube_transparent``, and ``pbr_cube_reflect`` Filament materials so scalar PBR
-  (:ref:`metallic<asset-material-metallic>`, :ref:`roughness<asset-material-roughness>`) works with ``type="cube"``
-  base-color textures instead of silently dropping the cubemap texture.
+   - Renamed the unused ``mjVIS_SDFITER`` flag to :ref:`mjVIS_SDF<mjtVisFlag>` (hidden in Simulate) and its
+     :ref:`mjVISSTRING` label from ``"SDF iters"`` to ``"SDF"`` (:commit:`e4bc3329e`).
 
 Studio
 ^^^^^^
-- Unified INI settings persistence across C++ Studio and Python ``studio_app``, adding ``--ini_path`` and
-  ``--default_ini_path`` CLI flags (and matching ``App::Config``, ``LauncherConfig``, and ``studio_app.Config`` fields)
-  and renaming the default user config file from ``~/.mujoco.ini`` to ``~/.mujoco_studio.ini``. Passing an empty
-  ``ini_path`` now disables user-file reads and writes in both apps, ``default_ini_path`` provides a read-only fallback
-  layout loaded when no user file exists or after **View → Reset Config**, and both apps share window layout, theme,
-  thread count, plugin visibility, and collapsing-header state.
-
-  **Migration:** Move ``~/.mujoco.ini`` to ``~/.mujoco_studio.ini`` to carry over an existing saved Studio layout and
-  theme.
+- Replaced the top toolbar and Simulation panel transport controls with a bottom playbar (``View > Playbar``).
+- Added a top-left viewport overlay with camera selection, align, and visualization toggles.
 - Added textured SDF cross-section visualization to Studio (toggled via ``SDF`` in Visualization Flags, with axis,
   plane position, and opacity controls in the Visualization panel), supporting both ``mjGEOM_SDF`` geoms and
   octree-compiled meshes, and added ``sdf_axis``, ``sdf_position``, and ``sdf_opacity`` to :ref:`mjvOption`.
+- Added :ref:`viewer screenshot capture <StudioScreenshots>` (``Viewer.request_screenshot``, ``plugin.Screenshot``,
+  ``plugin.ScreenshotEvent``, and ``plugin.ScreenshotErrorCode``) in both ``NativeViewer`` and ``WebViewer``
+  (:commit:`c147d6606`, :commit:`3a05dd6f3`).
+- Added the opt-in :ref:`PromptComposerPlugin <StudioPromptComposer>` for capturing, cropping, and annotating
+  screenshot sequences (``F8`` / ``Shift+F8``) with persistent sequence-wide note numbering and PNG/prompt export,
+  backed by the UI-free ``mujoco.studio.prompt_composer`` module.
+- Unified INI settings persistence across C++ Studio and Python ``studio_app``, adding ``--ini_path`` and
+  ``--default_ini_path`` CLI flags (and matching ``App::Config``, ``LauncherConfig``, and ``studio_app.Config`` fields)
+  and renaming the default user config file from ``~/.mujoco.ini`` to ``~/.mujoco_studio.ini`` (:commit:`c59c020a2`).
+
+  **Migration:** Move ``~/.mujoco.ini`` to ``~/.mujoco_studio.ini`` to carry over an existing saved Studio layout and
+  theme.
+
+Python bindings
+^^^^^^^^^^^^^^^
+- **Performance, buffer protocol, and free-threaded scaling:** Reduced call overhead, binary size, copies, and lock
+  contention across the Python bindings:
+
+  - **Faster calls and smaller imports:** Removed temporary array conversion overhead for fixed (:commit:`f91a5fb6c`)
+    and dynamic or optional (:commit:`b7bb806a4`) NumPy inputs, and skipped GIL release and error checks on 43
+    infallible math helpers (:commit:`155326ef5`). ``mju_*`` calls are ~3--8x faster (with the fast path) and
+    array-taking ``mj_*`` calls (such as :ref:`mj_getState`, :ref:`mj_setState`, :ref:`mj_jacBody`, and :ref:`mj_mulM`)
+    are ~2--3.5x faster. Shared enum bindings (:commit:`205a1f09b`) shrink the stripped ``_enums`` module by ~90%,
+    speeding up cold ``import mujoco._enums`` by ~4x and ``import mujoco`` by ~15%.
+  - **Buffer protocol and zero-copy inputs:** ``MjVfs``, ``MjModel`` and ``MjSpec`` asset/include dicts
+    (:commit:`45f1a9f93`), ``mjsTexture.data`` (:commit:`831d9be34`), and Filament ``TextureData`` / ``MeshData``
+    setters (:commit:`22e364d8b`) now accept any C-contiguous buffer (such as NumPy arrays or ``memoryview``) without
+    ``.tobytes()``, raising ``ValueError`` for non-contiguous buffers. ``MjVfs`` keeps ``bytes`` by reference (copying
+    mutable buffers to preserve snapshots), scoped asset mounts borrow buffers, and VFS unmount callbacks now wait until
+    open resources close (:commit:`4b83cc496`). Setting ``mjsTexture.data`` is ~50--60x faster, and Filament uploads are
+    ~2x faster.
+  - **Faster pickling** (:commit:`d7d409e6c`): ``MjModel`` and ``MjData`` pickling now writes directly into ``bytes``
+    and reads via :ref:`mj_loadModelBuffer` with the GIL released, avoiding intermediate stream and VFS copies (~2--55x
+    faster depending on model and direction, including ~20x faster ``aloha`` ``MjModel`` dumps). Pickling now also
+    preserves freshly initialized plugin entries on unpickle.
+  - **Free-threaded scaling and lifetime:** Added lazy struct lists and in-place ``MjData`` creation
+    (:commit:`320b53450`), lock-free cached indexed views (:commit:`d63613ccc`), lower-contention Python callback
+    dispatch (:commit:`0c87e385e`), and an atomic exception-type cache (:commit:`a4d418645`). Under ``PYTHON_GIL=0``,
+    single-threaded ``MjData`` creation is ~8x faster, ``d.contact`` ~2--4x, and grouped views ~1.5--3.5x, with
+    substantially better multi-threaded scaling across those paths and Python callbacks. Cached ``d.contact``,
+    struct-list items, and grouped views now keep the underlying C struct alive directly rather than its Python wrapper
+    (matching ``d.qpos``), so ``weakref.ref`` on ``MjModel`` or ``MjData`` returns ``None`` once the wrapper is deleted
+    while the backing memory stays alive.
 
 System Identification
 ^^^^^^^^^^^^^^^^^^^^^
@@ -140,31 +195,62 @@ System Identification
 
      **Migration:** Pass ``target="both"`` explicitly to preserve the previous behavior.
 
-- Fixed ``mujoco.sysid.apply_param_modifiers_spec`` mutating the caller's ``MjSpec`` in place and
-  ``mujoco.sysid.save_results`` writing the initial spec instead of the identified parameters.
-- Fixed ``mujoco.sysid.SignalTransform`` aligning signals and ``sensor_weights`` by index instead of by sensor name.
-- Fixed ``mujoco.sysid.calculate_intervals`` on ill-conditioned, rank-deficient, zero-residual, and low-DOF problems;
-  previously, it could return inaccurate or negative covariance and ``NaN`` confidence intervals.
-- Fixed ``mujoco.sysid.optimize`` ignoring ``verbose`` for backend output and falsely warning that parameters with
-  infinite bounds start at a bound. It now raises ``ValueError`` on a non-finite initial residual (previously,
-  ``optimizer="mujoco"`` ran on silently), and ``optimizer="mujoco"`` now also returns ``fun`` and a 1-D ``grad``
-  (previously ``(n, 1)``).
+- Added ``mujoco.sysid.calculate_robust_intervals`` and ``mujoco.sysid.RobustIntervals`` for correlation-aware
+  cluster-jackknife (CR3) confidence intervals on autocorrelated tracking residuals, with proportional sub-window
+  fallback for fewer than ``min_clusters`` sequences and reliability diagnostics (``warnings`` and ``is_reliable``).
+- Fixed a one-timestep lag in ``mujoco.sysid`` simulated sensor timestamps: ``arrays2traj`` now stamps ``sensordata``
+  with exact pre-step simulation times (matching when :ref:`mj_step` evaluates sensors), ``timeseries2array`` rolls out
+  all control steps instead of dropping the last control, and ``model_residual`` aligns pre-step states and
+  ``resample_true=False`` measured slices accordingly. Existing saved trajectories built with ``times = state[:, 0]`` or
+  previously fitted delay parameters that absorbed this one-step shift will shift by one timestep.
+- Fixed several bugs in ``mujoco.sysid``:
+
+  - ``apply_param_modifiers_spec`` no longer mutates the caller's ``MjSpec`` in place, and ``save_results`` now writes
+    the identified parameters instead of the initial spec (:commit:`750d68e80`).
+  - ``SignalTransform`` now aligns signals and ``sensor_weights`` by sensor name instead of index
+    (:commit:`7ee58d96a`, :commit:`ebce2c735`).
+  - ``calculate_intervals`` now handles ill-conditioned, rank-deficient, zero-residual, and low-DOF problems without
+    returning negative covariance or ``NaN`` intervals (:commit:`28185875f`).
+  - ``optimize`` now honors ``verbose``, stops falsely warning on infinite bounds, raises ``ValueError`` on non-finite
+    initial residuals, and returns ``fun`` plus a 1-D ``grad`` for ``optimizer="mujoco"`` (:commit:`501197cf2`).
+
+General
+^^^^^^^
+- Enabled Clang IR profile-guided optimization (PGO) for pre-built Windows releases (~6% faster simulation, ~8%
+  smaller ``mujoco.dll``).
+- ``cmake --install`` now installs bundled shared plugins (``actuator``, ``package_uri``, ``sdf_plugin``, ``sensor``,
+  and ``usd_decoder_plugin`` when ``MUJOCO_WITH_USD`` is enabled) to ``MUJOCO_INSTALL_PLUGIN_DIR`` (defaulting to
+  ``bin/mujoco_plugin``) with relative ``INSTALL_RPATH`` entries, and ``package_uri`` is now included in pre-built
+  release archives, Python wheels, and Bazel builds.
 
 Bug fixes
 ^^^^^^^^^
+- Fixed :math:`\dot{J}v` scaling for :ref:`connect<equality-connect>` and :ref:`weld<equality-weld>` constraints under
+  the ``discrete`` :ref:`integrator<option-integrator>` in :ref:`mj_referenceConstraint` and MuJoCo Warp. Previously,
+  both backends divided :math:`\dot{J}v` by the full implicit row factor :math:`f = 1 + hB + h^2 KI`, which suppressed
+  it on stiff rows and increased loop-closure drift; they now apply the chord-consistent midpoint factor
+  :math:`(1 + 1/f)/2`. Existing ``discrete`` models with these constraints can change trajectories.
 - Fixed precision loss in capsule--capsule and sphere--capsule collisions under large common translations in MuJoCo
   (especially ``mjUSESINGLE``) and MuJoCo Warp. Previously, closest points and segment endpoints were constructed in
   world coordinates, which could round away small gaps or overlaps and flip contact detection; closest points are now
   solved in centered local coordinates (`mujoco_warp#2169 <https://github.com/google-deepmind/mujoco_warp/pull/2169>`__,
   thanks to :github:user:`M-Colley`).
-- Fixed :ref:`mj_camlight` freezing ``trackcom`` and ``targetbodycom`` cameras and lights on or targeting static bodies
-  when sleep is enabled (and updated their sleep state tracking, also in MuJoCo Warp).
-- Stopped mapping ``newton:contactAdhesion`` (a distance) to and from :ref:`geom/adhesion<body-geom-adhesion>` (a
-  force) in the OpenUSD decoder and exporter; previously, authored values were copied directly despite incompatible
-  units (:issue:`3472`, reported by :github:user:`andrewkaufman`).
 - Fixed an ``ImportError`` when importing ``mujoco.rendering.filament.renderer`` on Python 3.11. Previously, the module
   imported ``collections.abc.Buffer``, which only exists in Python 3.12 and later (:issue:`3726`, reported by
   :github:user:`wpumacay`). Based on a fix by :github:user:`guptaishaan`.
+- Fixed constraint row counts for flex equalities. With dense Jacobians, dropping zero rows from edge or strain
+  constraints could give subsequent rows the wrong ``mjData.efc_diagA``. Dropped edge rows could also give bodies in
+  later :ref:`connect<equality-connect>` and :ref:`weld<equality-weld>` constraints the wrong ``mjData.cfrc_ext``.
+  With sparse Jacobians, a flex with both a moving edge and an edge between a static and a mocap body could fail to
+  load with a ``ne mis-allocation`` error. MuJoCo Warp now also skips edges with no DOFs.
+- When converting MJCF to USD, ``UsdGeomCamera`` ``clippingRange`` now correctly exports in stage units (previously
+  exported 100x too large; :issue:`3990`, reported by :github:user:`code3hr`). Contribution by
+  :github:user:`sylvesterkaczmarek` (:pr:`4000`).
+- Stopped mapping ``newton:contactAdhesion`` (a distance) to and from :ref:`geom/adhesion<body-geom-adhesion>` (a
+  force) in the OpenUSD decoder and exporter; previously, authored values were copied directly despite incompatible
+  units (:issue:`3472`, reported by :github:user:`andrewkaufman`).
+- Fixed :ref:`mj_camlight` freezing ``trackcom`` and ``targetbodycom`` cameras and lights on or targeting static bodies
+  when sleep is enabled (and updated their sleep state tracking, also in MuJoCo Warp).
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
 
@@ -189,8 +275,11 @@ Significant new features
    the creep of holding bends, which the default :ref:`NoSlip<soNoSlip>` does not. Also available in MJX (without
    :ref:`primalnoslip<option-flag-primalnoslip>`) and MuJoCo Warp. In the visualizer, tendons with capstan friction and
    the default color are colored by tension. Example models are in
-   `model/tendon <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__ (:issue:`3005`). Below, a
-   frictional site (a), a wrapped cylinder (b), and the tensions on either side of two frictional bends (c).
+   `model/tendon <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__ (:issue:`3005`). Inspired by
+   `MuJoCable <https://github.com/MuJoCable/mujoco-cable-dynamics>`__
+   (`Zhang et al., 2026 <https://arxiv.org/abs/2609.09612>`__), a complementary plugin that supports iterative routing
+   over general and mesh surfaces. Below, a frictional site (a), a wrapped cylinder (b), and the tensions on either
+   side of two frictional bends (c).
 
    .. image:: images/modeling/tendon_capstan_light.svg
       :align: center
@@ -621,8 +710,11 @@ Significant new features
      angle of the hinge, so the tendon can be reeled in, paid out completely and wound the other way without additional
      state. Instead of a site, the drum can be followed by the idlers of a wrapping chain. See :ref:`Spools<CSpool>` and
      the `winch example <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__. Added
-     :ref:`mjWRAP_SPOOL<mjtWrap>` and ``mjsWrap.turns``. Below, a drum at three angles of the hinge and a fairlead
-     displaced along the axis.
+     :ref:`mjWRAP_SPOOL<mjtWrap>` and ``mjsWrap.turns``. For related winch and spool support, as well as iterative
+     routing over general and mesh surfaces, see the complementary
+     `MuJoCable <https://github.com/MuJoCable/mujoco-cable-dynamics>`__ plugin
+     (`Zhang et al., 2026 <https://arxiv.org/abs/2609.09612>`__). Below, a drum at three angles of the hinge and a
+     fairlead displaced along the axis.
 
      .. image:: images/modeling/tendon_spool_light.svg
         :align: center
@@ -651,7 +743,9 @@ Engine
       damping and a taut one could push. Now the spring and damper combine into a smooth tension that is zero when
       slack, never negative and at most three times the spring force. A cable with zero stiffness now applies no force,
       including from its damping, and the compiler warns when such a cable is damped. Damped cables now also render as
-      catenaries when slack. All other tendons are unchanged. This applies to MJX and MuJoCo Warp as well.
+      catenaries when slack. All other tendons are unchanged. This applies to MJX and MuJoCo Warp as well. Inspired by
+      `MuJoCable <https://github.com/MuJoCable/mujoco-cable-dynamics>`__
+      (`Zhang et al., 2026 <https://arxiv.org/abs/2609.09612>`__).
 
       **Migration:** To keep the previous behavior for lengths above a small :math:`\epsilon > 0`, set
       :at:`springlength` to ``"eps L"`` (for example ``"1e-6 L"``; this disables catenary rendering and lets tensile

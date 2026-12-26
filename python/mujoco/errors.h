@@ -289,6 +289,54 @@ static constexpr auto InterceptMjErrors(Callable&& callable) {
   return util::_impl::WrapFunc<_impl::MjErrorIntercepter<FatalError>>(
       std::forward<Callable>(callable));
 }
+// Registers a non-null pointer in the current interpreter's state dict under a
+// named PyCapsule (`name` must have static storage duration). Returns true on
+// success; on failure returns false with a Python exception set.
+inline bool RegisterInterpreterCapsule(const char* name, void* ptr) {
+  PyObject* interp_dict = PyInterpreterState_GetDict(PyInterpreterState_Get());
+  if (!interp_dict) {
+    if (!PyErr_Occurred()) {
+      PyErr_NoMemory();
+    }
+    return false;
+  }
+  PyObject* capsule = PyCapsule_New(ptr, name, nullptr);
+  if (!capsule) {
+    return false;
+  }
+  const int rc = PyDict_SetItemString(interp_dict, name, capsule);
+  Py_DECREF(capsule);
+  return rc == 0;
+}
+
+// Looks up a named PyCapsule in the current interpreter's state dict. Returns
+// nullptr if absent or invalid, clearing any Python exception.
+inline void* LookupInterpreterCapsule(const char* name) noexcept {
+  PyObject* interp_dict = PyInterpreterState_GetDict(PyInterpreterState_Get());
+  if (!interp_dict) {
+    PyErr_Clear();
+    return nullptr;
+  }
+  PyObject* capsule = nullptr;
+#if PY_VERSION_HEX >= 0x030d0000 && \
+    (!defined(Py_LIMITED_API) || Py_LIMITED_API >= 0x030d0000)
+  if (PyDict_GetItemStringRef(interp_dict, name, &capsule) < 0) {
+    PyErr_Clear();
+  }
+#else
+  capsule = PyDict_GetItemString(interp_dict, name);
+  Py_XINCREF(capsule);
+#endif
+  if (!capsule) {
+    return nullptr;
+  }
+  void* ptr = PyCapsule_GetPointer(capsule, name);
+  if (!ptr) {
+    PyErr_Clear();
+  }
+  Py_DECREF(capsule);
+  return ptr;
+}
 }  // namespace mujoco::python
 
 #endif  // MUJOCO_PYTHON_ERRORS_H_

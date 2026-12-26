@@ -17,9 +17,8 @@
 
 #include <type_traits>
 
+#include <Eigen/Core>
 #include "crossplatform.h"
-#include <Eigen/Eigen>
-#include <unsupported/Eigen/CXX11/Tensor>
 
 namespace mujoco::util {
 
@@ -44,11 +43,9 @@ using array_scalar_t = typename _impl::c_array_traits<T>::scalar_type;
 template <typename T>
 static constexpr int array_ndim_v = _impl::c_array_traits<T>::ndim;
 
-// Makes an Eigen::Matrix or Eigen::Tensor object with the same data type and
-// shape as the given array type. The Eigen object returned is always row-major
-// (i.e. C ordering) and dense. If the array type is one- or two-dimensional
-// then an Eigen::Matrix with compile-time constant shape is returned.
-// Otherwise, an Eigen::Tensor is returned.
+// Makes an Eigen::Matrix object with the same data type and shape as the given
+// 1D or 2D array type. The Eigen object returned is always row-major (i.e. C
+// ordering) and dense with compile-time constant shape.
 template <typename ArrType>
 constexpr auto MUJOCO_ALWAYS_INLINE MakeEigen() {
   return _impl::c_array_traits<ArrType>::template MakeEigen<>();
@@ -89,12 +86,9 @@ struct c_array_traits {
 
   template <int... N>
   static constexpr auto MUJOCO_ALWAYS_INLINE MakeEigen() {
-    if constexpr (c_array<T, N...>::ndim <= 2) {
-      return Eigen::Matrix<T, N..., Eigen::RowMajor>();
-    } else {
-      return Eigen::Tensor<
-          T, c_array<T, N...>::ndim, Eigen::RowMajor, Eigen::DenseIndex>(N...);
-    }
+    static_assert(c_array<T, N...>::ndim <= 2,
+                  "MakeEigen only supports 1D and 2D arrays");
+    return Eigen::Matrix<T, N..., Eigen::RowMajor>();
   }
 };
 

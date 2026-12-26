@@ -219,6 +219,23 @@ MaterialManager::MaterialKey MaterialManager::PrepareMaterialInstance(
     if (geom_type == mjGEOM_PLANE || geom_type == mjGEOM_TRIANGLE) {
       instance->setCullingMode(filament::MaterialInstance::CullingMode::NONE);
     }
+    if (material.polygon_offset[0] != 0.0f ||
+        material.polygon_offset[1] != 0.0f) {
+      // Filament only enables polygon offset for filled polygons (not LINES)
+      // and negates the arguments internally for reversed Z, so positive
+      // values push filled triangles slightly away from the camera.
+      instance->setPolygonOffset(material.polygon_offset[0],
+                                 material.polygon_offset[1]);
+    }
+    if (material.depth_write >= 0) {
+      instance->setDepthWrite(material.depth_write != 0);
+    }
+    if (material.depth_culling >= 0) {
+      instance->setDepthCulling(material.depth_culling != 0);
+    }
+    if (material.color_write >= 0) {
+      instance->setColorWrite(material.color_write != 0);
+    }
     instances_[key] = instance;
   }
   used_keys_.insert(key);

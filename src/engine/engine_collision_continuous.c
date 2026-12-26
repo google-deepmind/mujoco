@@ -556,10 +556,21 @@ mjtNum mjc_pairBand(const mjcFlexPair* pair, const mjtNum* radii, mjtNum band) {
 
 
 // conservative upper bound on pairBand4 for a query feature with positive-or-zero max radius r
-// against a flex whose max vertex radius is rmax_other (matches mjc_pairBand's zero-ignoring rule)
-static inline mjtNum pairBandUpper(mjtNum r, mjtNum rmax_other, mjtNum band) {
-  mjtNum rb = r > 0 ? r : rmax_other;
+// against a flex whose max vertex radius is rmax_other (other_pos == 1 when every vertex of that
+// flex has strictly positive radius; otherwise an all-zero target preserves r under mjc_pairBand)
+static inline mjtNum pairBandUpper(mjtNum r, mjtNum rmax_other, int other_pos, mjtNum band) {
+  mjtNum rb = r > 0 ? (other_pos ? mju_min(r, rmax_other) : r) : rmax_other;
   return rb > 0 ? mju_min(band, rb) : 0;
+}
+
+
+// conservative upper bound on the effective radius passed to pairBandUpper for a pair of flexes
+// (pos == 1 when every vertex of that flex has strictly positive radius)
+static inline mjtNum pairBandFlexMax(int pos_k, mjtNum rmax_k, int pos_j, mjtNum rmax_j) {
+  if (pos_k && pos_j) return mju_min(rmax_k, rmax_j);
+  if (pos_k) return rmax_k;
+  if (pos_j) return rmax_j;
+  return mju_max(rmax_k, rmax_j);
 }
 
 
@@ -798,9 +809,8 @@ typedef struct {
   size_t cap;
 } candBlockPool;
 
-// where addCand puts a candidate: the arena (pool == NULL; the serial broad phase and the merge of
-// a threaded one), or a linked list of stack blocks (pool != NULL; one per task of a threaded
-// broad phase)
+// where addCand puts a candidate: the arena (pool == NULL; serial broad phase), or a linked list
+// of stack blocks (pool != NULL; one per task of a threaded broad phase)
 typedef struct {
   mjData* d;             // arena mode: arena owner
   mjcFlexPair** base;    // arena mode: start of the pushed array
@@ -889,7 +899,7 @@ static inline mjtNum geomBoxReach(mjtNum threshGeom, mjtNum rmax_k, mjtNum rk, m
                                   mjtNum fsweep_k, mjtNum fstale_k, mjtNum* eps_out,
                                   const mjtNum* ra) {
   mjtNum dr = rmax_k > rk ? rmax_k - rk : 0;
-  mjtNum pb_k = pairBandUpper(rmax_k, rmax_k, ghat);
+  mjtNum pb_k = pairBandUpper(rmax_k, rmax_k, 0, ghat);
   if (pb_k < 0) pb_k = 0;
   mjtNum tg_k = (threshGeom < pb_k || threshGeom != threshGeom) ? threshGeom : pb_k;
   mjtNum boxG = tg_k + fsweep_k + fstale_k + dr;
@@ -978,12 +988,13 @@ static inline int exceedsSumSq(mjtNum d2, mjtNum m0e, mjtNum bound2) {
 static void addCandFF(mjcFlexPairType type, int i0, int i1, int i2, int i3, mjtNum bo,
                       mjtNum pb_hint, mjtNum dist2, mjtNum lim, mjtNum known_bound,
                       const mjtNum* x, const mjtNum* radii, const mjtNum* dfrom,
-                      const mjtNum* dto, mjtNum ghat, candSink* sink) {
+                      const mjtNum* dto, mjtNum ghat, mjtNum adh, candSink* sink) {
   if (sink->full) return;
   int n1 = (type == mjcFLEX_EDGE_EDGE) ? 2 : 1;
   int idx[4] = {i0, i1, i2, i3};
   mjtNum pb = pb_hint >= 0 ? pb_hint : pairBand4(idx, radii, ghat);
   mjtNum m0 = bo + pb;
+  if (adh > m0) m0 = adh;
 #ifdef mjUSESINGLE
   mjtNum m0e = m0 * (1 + (mjtNum)1e-4) + (mjtNum)1e-5;
 #else
@@ -1062,10 +1073,12 @@ static void addCandFF(mjcFlexPairType type, int i0, int i1, int i2, int i3, mjtN
 // instead, see candSink.)
 static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mjtNum* x,
                     const mjtNum* gv, const mjtNum* ge, const mjtNum* radii, mjtNum thresh,
-                    const mjtNum* dfrom, const mjtNum* dto, mjtNum ghat, candSink* sink) {
+                    const mjtNum* dfrom, const mjtNum* dto, mjtNum ghat, mjtNum adh,
+                    candSink* sink) {
   if (sink->full) return;
   mjtNum bo = bandOffset(&con, radii);
   mjtNum pb = mjc_pairBand(&con, radii, ghat);
+  mjtNum m0 = adh > bo + pb ? adh : bo + pb;
   int vv[4], nvv = mjc_pairVerts(vv, &con);
 
   // directional swept-AABB pre-cull against static geoms: every point on the flex primitive along
@@ -1145,7 +1158,7 @@ static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mj
           scale += mju_abs(x0[c]) + mju_abs(x1[c]) + mju_abs(gp[c]) +
                    mju_abs(la[c]) + mju_abs(la[3+c]);
         }
-        mjtNum base = bo + pb;
+        mjtNum base = m0;
 #ifdef mjUSESINGLE
         mjtNum rel = swept_rel;
 #else
@@ -1189,7 +1202,7 @@ static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mj
   if (con.type == mjcFLEX_VERT_GEOM && m->geom_type[con.g] == mjGEOM_SDF) {
     bound *= (mjtNum)2.0;  // match mjc_advance's octree SDF Lipschitz bound
   }
-  if (g < bo + pb + bound) {
+  if (g < m0 + bound) {
     sinkPush(sink, &con);
   }
 }
@@ -1625,6 +1638,9 @@ void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv, c
   topo->lazy_geom = 0;
   topo->any_non1d = 0;
   topo->has_sdf = 0;
+  topo->has_adh_reach = 0;
+  topo->adh_reach = NULL;
+  topo->adh_rmax = NULL;
   topo->sg_id = NULL;
   topo->sg_type = NULL;
   topo->sg_ct = NULL;
@@ -1647,6 +1663,7 @@ void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv, c
   topo->nge_cur = 0;
   topo->gv_cap = 0;
   topo->ge_cap = 0;
+  topo->cand_block_hint = 0;
 
   int nfd1 = nfd > 0 ? nfd : 1;
   int nfv1 = nfv > 0 ? nfv : 1;
@@ -1684,6 +1701,7 @@ void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv, c
 
     mjcCandSurf* sk = &topo->surf[k];
     sk->rad_unif = 0;
+    sk->rad_pos = 0;
     if (m->flex_dim[fk] == 3) {
       sk->is_dim3 = 1;
       sk->built = 0;
@@ -1929,6 +1947,13 @@ void mjc_candTopoBindGeomBuf(mjcCandTopo* topo, mjtNum* gv, mjtNum* ge, int* gvg
 }
 
 
+// bind optional per-vertex minimum midsurface detection reach for VERT_TRI and VERT_GEOM pairs
+void mjc_candTopoBindAdhReach(mjcCandTopo* topo, const mjtNum* adh_reach) {
+  topo->adh_reach = adh_reach;
+  topo->has_adh_reach = 0;
+}
+
+
 // the broad phase's inputs and derived per-call tables, shared read-only by its work units
 typedef struct {
   const mjModel* m;
@@ -1954,7 +1979,9 @@ typedef struct {
   const mjtNum* dl;        // per point travel                                       (nfv)
   const mjtNum* fsweep;    // per flex largest travel                                (nfd)
   const mjtNum* fstale;    // per flex largest distance from the BVH's configuration (nfd)
-  const mjtNum* rmax;      // per flex max vertex radius                             (nfd)
+  const mjtNum* rmax;       // per flex max vertex radius                            (nfd)
+  const mjtNum* adh_reach;  // per-vertex minimum midsurface reach (NULL if inactive) (nfv)
+  const mjtNum* adh_rmax;   // per flex max adhesive reach (NULL if inactive)        (nfd)
   const mjtNum* fbox;      // per flex dynamic vert box [c(3), h(3), marg]           (7*nfd)
   const char* fdyn;        // 1 if flex k has any dynamic vertex                     (nfd)
   const char* geom_live;   // 1 if flex k overlaps any static geom corner/edge       (nfd)
@@ -2042,11 +2069,23 @@ static inline void candVertTri(const candCtx* cx, int kt, int kv, int v, int A, 
   mjtNum dlt = dl[A];
   if (dl[B] > dlt) dlt = dl[B];
   if (dl[C] > dlt) dlt = dl[C];
-  mjtNum thv = pb_v + dl[v] + dlt;
-  thv = padEps(thv);
   const mjtNum* radii = cx->radii;
   mjtNum bo = bo_hint >= 0 ? bo_hint : radii[v] + radii[A];
-  mjtNum lim = bo + thv;
+  mjtNum adh = 0;
+  if (cx->adh_reach) {
+    const mjtNum* ar = cx->adh_reach;
+    if (ar[v] > adh) adh = ar[v];
+    if (ar[A] > adh) adh = ar[A];
+    if (ar[B] > adh) adh = ar[B];
+    if (ar[C] > adh) adh = ar[C];
+  }
+  mjtNum lim;
+  if (adh > bo + pb_v) {
+    lim = padEps(adh + dl[v] + dlt);
+  } else {
+    mjtNum thv = padEps(pb_v + dl[v] + dlt);
+    lim = bo + thv;
+  }
   if (lim <= 0) return;
   mjtNum lim_e = padEps(lim);
   const mjtNum* x = cx->x;
@@ -2064,7 +2103,7 @@ static inline void candVertTri(const candCtx* cx, int kt, int kv, int v, int A, 
   if (dist2 > lim_e * lim_e) return;
   mjtNum kb = (dl[v] == 0 || dlt == 0) ? dl[v] + dlt : -1;
   addCandFF(mjcFLEX_VERT_TRI, v, A, B, C, bo, pb_hint, dist2, lim, kb, x, radii, cx->dfrom,
-            cx->dto, cx->ghat, sink);
+            cx->dto, cx->ghat, adh, sink);
 }
 
 
@@ -2111,7 +2150,7 @@ static inline void candEdgePair(const candCtx* cx, int self, int e1, int a1, int
   if (d2box > lim_e * lim_e) return;
   mjtNum kb = (d1 == 0 || d2 == 0) ? d1 + d2 : -1;
   addCandFF(mjcFLEX_EDGE_EDGE, a1, b1, a2, b2, bo, pb_hint, d2box, lim, kb, x, radii, cx->dfrom,
-            cx->dto, cx->ghat, sink);
+            cx->dto, cx->ghat, 0, sink);
 }
 
 
@@ -2230,32 +2269,32 @@ static inline void candCornerHits(const candCtx* cx, const mjcCandSurf* sk, int 
                                   candScratch* w, candSink* sink) {
   int n = bvhBox(cx->m, cx->d, fk, p, qhvG, w->stk, w->outel, ne_k);
   const int* outel = w->outel;
-  for (int i=0; i < n; i++) {
+  for (int i=0; i < n && !sink->full; i++) {
     int e = outel[i];
     if (sk->is_dim3) {
       int tc = sk->tet_cnt[e];
-      for (int t=0; t < tc; t++) {
+      for (int t=0; t < tc && !sink->full; t++) {
         int st = sk->tet_tri[4 * e + t];
         mjcFlexPair con = {mjcGEOM_CORNER_TRI,
                            {c, off_k + tri_k[3 * st], off_k + tri_k[3 * st + 1],
                             off_k + tri_k[3 * st + 2]},
                            gi};
         addCand(con, cx->m, cx->d, cx->x, cx->gv, cx->ge, cx->radii, reachG, cx->dfrom, cx->dto,
-                cx->ghat, sink);
+                cx->ghat, 0, sink);
       }
     } else if (dim_k == 2) {
       mjcFlexPair con = {mjcGEOM_CORNER_TRI,
                          {c, off_k + tri_k[3*e], off_k + tri_k[3*e+1], off_k + tri_k[3*e+2]},
                          gi};
       addCand(con, cx->m, cx->d, cx->x, cx->gv, cx->ge, cx->radii, reachG, cx->dfrom, cx->dto,
-              cx->ghat, sink);
+              cx->ghat, 0, sink);
     } else {
       const int* el_k = cx->m->flex_elem + cx->m->flex_elemdataadr[fk];
       mjcFlexPair con = {mjcGEOM_CORNER_EDGE,
                          {c, off_k + el_k[2*e], off_k + el_k[2*e+1], 0},
                          gi};
       addCand(con, cx->m, cx->d, cx->x, cx->gv, cx->ge, cx->radii, reachG, cx->dfrom, cx->dto,
-              cx->ghat, sink);
+              cx->ghat, 0, sink);
     }
   }
 }
@@ -2271,13 +2310,13 @@ static inline void candGedgeHits(const candCtx* cx, const mjcCandSurf* sk, int f
   const int* outel = w->outel;
   int* stampG = w->stampG;
   int qid = ++w->qid;
-  for (int i=0; i < n; i++) {
+  for (int i=0; i < n && !sink->full; i++) {
     int e = outel[i];
     if (sk->is_dim3) {
       int tc = sk->tet_cnt[e];
-      for (int t=0; t < tc; t++) {
+      for (int t=0; t < tc && !sink->full; t++) {
         int st = sk->tet_tri[4 * e + t];
-        for (int j=0; j < 3; j++) {
+        for (int j=0; j < 3 && !sink->full; j++) {
           int e2 = triedge_k[3 * st + j];
           if (stampG[e2] == qid) continue;
           stampG[e2] = qid;
@@ -2285,11 +2324,11 @@ static inline void candGedgeHits(const candCtx* cx, const mjcCandSurf* sk, int f
                              {c, off_k + edge_k[2 * e2], off_k + edge_k[2 * e2 + 1], 0},
                              gi};
           addCand(con, cx->m, cx->d, cx->x, cx->gv, cx->ge, cx->radii, reachG, cx->dfrom, cx->dto,
-                  cx->ghat, sink);
+                  cx->ghat, 0, sink);
         }
       }
     } else {
-      for (int j=0; j < ned_k; j++) {
+      for (int j=0; j < ned_k && !sink->full; j++) {
         int e2 = triedge_k[ned_k*e+j];
         if (stampG[e2] == qid) continue;
         stampG[e2] = qid;
@@ -2297,7 +2336,7 @@ static inline void candGedgeHits(const candCtx* cx, const mjcCandSurf* sk, int f
                            {c, off_k + edge_k[2 * e2], off_k + edge_k[2 * e2 + 1], 0},
                            gi};
         addCand(con, cx->m, cx->d, cx->x, cx->gv, cx->ge, cx->radii, reachG, cx->dfrom, cx->dto,
-                cx->ghat, sink);
+                cx->ghat, 0, sink);
       }
     }
   }
@@ -2349,7 +2388,18 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
                        pn[2] * (x[3*v+2] - gp[2]);
             mjtNum rv = radii[v];
             mjtNum pb = rv < ghat ? rv : ghat;
-            if (g < rv + (cx->thresh + dl[v]) && g < rv + pb + dl[v]) {
+            mjtNum adh_v = (cx->adh_reach && cx->adh_reach[v] > 0) ? cx->adh_reach[v] : 0;
+            int hit;
+            if (adh_v > 0) {
+              mjtNum base = rv + pb;
+              if (adh_v > base) base = adh_v;
+              mjtNum tlim = rv + cx->thresh;
+              if (adh_v > tlim) tlim = adh_v;
+              hit = (g < tlim + dl[v] && g < base + dl[v]);
+            } else {
+              hit = (g < rv + (cx->thresh + dl[v]) && g < rv + pb + dl[v]);
+            }
+            if (hit) {
               mjcFlexPair con = {mjcFLEX_VERT_GEOM, {v, 0, 0, 0}, gi};
               sinkPush(sink, &con);
             }
@@ -2383,24 +2433,36 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
           if (cx->fidx[v] < 0 && !(cx->pjnv && cx->pjnv[v] > 0)) continue;
           if (cx->is_surf && !cx->is_surf[v]) continue;
           mjtNum rv = radii[v];
+          mjtNum adh_v = (cx->adh_reach && cx->adh_reach[v] > 0) ? cx->adh_reach[v] : 0;
           mjtNum reach, marg;
           if (gtype == mjGEOM_SDF) {
             // keep unclamped thresh + 2*dl[v] to match addCand's SDF Lipschitz closing bound
-            reach = cx->thresh + (mjtNum)2.0 * dl[v];
-            marg = cx->thresh + dl[v] + rv + geps_s;
+            mjtNum t_sdf = adh_v > cx->thresh ? adh_v : cx->thresh;
+            mjtNum m_sdf = adh_v > rv + cx->thresh ? adh_v : rv + cx->thresh;
+            reach = t_sdf + (mjtNum)2.0 * dl[v];
+            marg = m_sdf + dl[v] + geps_s;
           } else {
             mjtNum pb_v = pairBand2(rv, rv, ghat);
             if (pb_v < 0) pb_v = 0;
-            mjtNum tv = pb_v + geomBoxEps(1 + pb_v + rv + dl[v]);
-            if (cx->thresh < tv || cx->thresh != cx->thresh) tv = cx->thresh;
-            reach = tv + dl[v];
-            marg = reach + rv + geps_s;
+            if (adh_v > 0 && adh_v > rv + pb_v) {
+              mjtNum tv = adh_v + geomBoxEps(1 + adh_v + dl[v]);
+              reach = tv + dl[v];
+              marg = reach + geps_s;
+            } else {
+              mjtNum tv = pb_v + geomBoxEps(1 + pb_v + rv + dl[v]);
+              if (cx->thresh < tv || cx->thresh != cx->thresh) tv = cx->thresh;
+              if (adh_v > 0 && rv + tv < adh_v) {
+                tv = adh_v - rv + geomBoxEps(1 + adh_v + dl[v]);
+              }
+              reach = tv + dl[v];
+              marg = reach + rv + geps_s;
+            }
           }
           if (!aabbHit(gbox, x[3*v], x[3*v+1], x[3*v+2], marg, marg, marg)) {
             continue;
           }
           mjcFlexPair con = {mjcFLEX_VERT_GEOM, {v, 0, 0, 0}, gi};
-          addCand(con, m, d, x, gv, ge, radii, reach, dfrom, dto, ghat, sink);
+          addCand(con, m, d, x, gv, ge, radii, reach, dfrom, dto, ghat, adh_v, sink);
         }
       }
     }
@@ -2438,7 +2500,7 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
     mjtNum bx = indexed ? paddedGeomBox(m, gi, boxG_pad) : 0;
     if (u->kind == candCORNER) {
       int base = indexed ? cx->sg_gvadr[u->kj] : 0;
-      for (int c=base + u->lo; c < base + u->hi; c++) {
+      for (int c=base + u->lo; c < base + u->hi && !sink->full; c++) {
         if (!indexed) {
           gi = cx->gvgeom[c];
           if (dim_k == 1 && m->geom_type[gi] != mjGEOM_SPHERE) continue;
@@ -2453,7 +2515,7 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
     }
 
     int base = indexed ? cx->sg_geadr[u->kj] : 0;
-    for (int c=base + u->lo; c < base + u->hi; c++) {
+    for (int c=base + u->lo; c < base + u->hi && !sink->full; c++) {
       if (!indexed) {
         gi = cx->gegeom[c];
         if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
@@ -2478,11 +2540,21 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
   // Query box uses 1*pairBandUpper (matching addCand's exact acceptance band); pre-cull against
   // the target flex's root AABB before per-vertex/per-edge band/query setup.
   mjtNum rmax_j = cx->rmax[u->kj];
+  int pos_k = sk->rad_pos;
   int rad_unif = sk->rad_unif && cx->surf[u->kj].rad_unif;
   mjtNum bo_hint = rad_unif ? rmax_j + rmax_k : -1;
   mjtNum pb_hint = rad_unif ? pairBand2(rmax_j, rmax_k, ghat) : -1;
-  mjtNum root_pad = pairBandUpper(rmax_j > rmax_k ? rmax_j : rmax_k, 0, ghat) +
+  mjtNum rb_pair = pairBandFlexMax(pos_k, rmax_k, cx->surf[u->kj].rad_pos, rmax_j);
+  mjtNum root_pad = pairBandUpper(rb_pair, 0, 0, ghat) +
                     cx->fsweep[u->kj] + fsweep_k + rmax_j + fstale_k + dr_k;
+  if (u->kind == candVERT && cx->adh_reach) {
+    mjtNum adh_pair = mju_max(cx->adh_rmax[u->kj], cx->adh_rmax[k]);
+    if (adh_pair > 0) {
+      mjtNum adh_pad = adh_pair - rk + geomBoxEps(adh_pair + rk) +
+                       cx->fsweep[u->kj] + fsweep_k + fstale_k;
+      if (adh_pad > root_pad) root_pad = adh_pad;
+    }
+  }
   root_pad = padEps(root_pad);
   if (u->kind == candVERT) {
     if (dim_k < 2) return;
@@ -2490,22 +2562,30 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
     int check_cell = (kv == k && cx->vcell_lo != NULL && m->flex_interp[fk] != 0)
                      ? (m->flex_interp[fk] < 0 ? 2 : 1) : 0;
     int off_v = cx->fxadr[kv];
-    for (int lv=u->lo; lv < u->hi; lv++) {
+    for (int lv=u->lo; lv < u->hi && !sink->full; lv++) {
       int v = off_v + lv;
       if (cx->is_surf && !cx->is_surf[v]) continue;  // skip dim-3 interior vertices
       const mjtNum* xv = x + 3 * v;
       if (!aabbHit(root_k, xv[0], xv[1], xv[2], root_pad, root_pad, root_pad)) continue;
       mjtNum rv = radii[v];
-      mjtNum pb = pairBandUpper(rv, rmax_k, ghat);
+      mjtNum pb = pairBandUpper(rv, rmax_k, pos_k, ghat);
       mjtNum bv = pb + dl[v] + fsweep_k + rv + fstale_k + dr_k;
+      if (cx->adh_reach) {
+        mjtNum adh_v = cx->adh_reach[v] > 0 ? cx->adh_reach[v] : 0;
+        mjtNum adh_vk = mju_max(adh_v, cx->adh_rmax[k]);
+        if (adh_vk > 0) {
+          mjtNum bv_adh = adh_vk - rk + geomBoxEps(adh_vk + rk) + dl[v] + fsweep_k + fstale_k;
+          if (bv_adh > bv) bv = bv_adh;
+        }
+      }
       bv = padEps(bv);
       mjtNum qh[3] = {bv, bv, bv};
       int n = bvhBox(m, d, fk, xv, qh, stk, outel, ne_k);
-      for (int i=0; i < n; i++) {
+      for (int i=0; i < n && !sink->full; i++) {
         int e = outel[i];
         if (sk->is_dim3) {
           int tc = sk->tet_cnt[e];
-          for (int t=0; t < tc; t++) {
+          for (int t=0; t < tc && !sink->full; t++) {
             int s = sk->tet_tri[4 * e + t];
             candVertTri(cx, k, kv, v, off_k + tri_k[3 * s], off_k + tri_k[3 * s + 1],
                         off_k + tri_k[3 * s + 2], pb, bo_hint, pb_hint, check_cell, sink);
@@ -2528,7 +2608,7 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
   const mjcCandSurf* sj = &cx->surf[kj];
   const int* edge_j = sj->edge;
   int off_j = cx->fxadr[kj];
-  for (int e1=u->lo; e1 < u->hi; e1++) {
+  for (int e1=u->lo; e1 < u->hi && !sink->full; e1++) {
     int a1 = off_j + edge_j[2*e1], b1 = off_j + edge_j[2*e1+1];
     const mjtNum* xa1 = x + 3 * a1;
     const mjtNum* xb1 = x + 3 * b1;
@@ -2545,7 +2625,7 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
       continue;
     }
     mjtNum r1 = radii[a1] > radii[b1] ? radii[a1] : radii[b1];
-    mjtNum pb = pairBandUpper(r1, rmax_k, ghat);
+    mjtNum pb = pairBandUpper(r1, rmax_k, pos_k, ghat);
     mjtNum d1 = dl[a1] > dl[b1] ? dl[a1] : dl[b1];
     mjtNum pad = pb + d1 + fsweep_k + r1 + fstale_k + dr_k;
     pad = padEps(pad);
@@ -2553,19 +2633,19 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
     int n = bvhBox(m, d, fk, qc, qh, stk, outel, ne_k);
     if (!n) continue;
     int qid = ++w->qid;
-    for (int i=0; i < n; i++) {
+    for (int i=0; i < n && !sink->full; i++) {
       int e = outel[i];
       if (sk->is_dim3) {
         int tc = sk->tet_cnt[e];
-        for (int t=0; t < tc; t++) {
+        for (int t=0; t < tc && !sink->full; t++) {
           int s = sk->tet_tri[4*e+t];
-          for (int j=0; j < 3; j++) {
+          for (int j=0; j < 3 && !sink->full; j++) {
             candEdgePair(cx, self, e1, a1, b1, lo1, hi1, off_k, edge_k, triedge_k[3*s+j],
                          pb, bo_hint, pb_hint, d1, check_cell, qid, stampG, sink);
           }
         }
       } else {
-        for (int j=0; j < ned_k; j++) {
+        for (int j=0; j < ned_k && !sink->full; j++) {
           candEdgePair(cx, self, e1, a1, b1, lo1, hi1, off_k, edge_k, triedge_k[ned_k*e+j],
                        pb, bo_hint, pb_hint, d1, check_cell, qid, stampG, sink);
         }
@@ -2705,6 +2785,7 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
         if (rv > rm) rm = rv;
       }
       topo->surf[k].rad_unif = (rlo == rm);
+      topo->surf[k].rad_pos = (nv_k > 0 && rlo > 0);
       rmax[k] = rm;
       continue;
     }
@@ -2729,8 +2810,26 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
     fsweep[k] = sw2 > 0 ? mju_sqrt(sw2) : 0;
     fstale[k] = st2 > 0 ? mju_sqrt(st2) : 0;
     topo->surf[k].rad_unif = (rlo == rm);
+    topo->surf[k].rad_pos = (nv_k > 0 && rlo > 0);
     rmax[k] = rm;
   }
+  char any_adh = 0;
+  if (topo->adh_reach) {
+    if (!topo->adh_rmax) {
+      topo->adh_rmax = mjSTACKALLOC(d, nfd > 0 ? nfd : 1, mjtNum);
+    }
+    for (int k=0; k < nfd; k++) {
+      int off_k = fxadr[k], nv_k = m->flex_vertnum[flist[k]];
+      mjtNum am = 0;
+      for (int lv=0; lv < nv_k; lv++) {
+        mjtNum av = topo->adh_reach[off_k + lv];
+        if (av > am) am = av;
+      }
+      topo->adh_rmax[k] = am;
+      if (am > 0) any_adh = 1;
+    }
+  }
+  topo->has_adh_reach = any_adh;
 
   // 2) flex-pair root-AABB cull and per-flex geom-feature overlap check (main thread, before
   // lazy dim-3 surface build and inner stack mark; topo->fg_bits lives on the caller's frame and
@@ -2910,8 +3009,18 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
           mjtNum rk = rmax[k], rj = rmax[kj];
           mjtNum drk = rk > m->flex_radius[fk] ? rk - m->flex_radius[fk] : 0;
           mjtNum drj = rj > m->flex_radius[fj] ? rj - m->flex_radius[fj] : 0;
-          mjtNum pad = pairBandUpper(rk > rj ? rk : rj, 0, ghat) + fsweep[k] + fsweep[kj] +
+          mjtNum rb_pair = pairBandFlexMax(topo->surf[k].rad_pos, rk, topo->surf[kj].rad_pos, rj);
+          mjtNum pad = pairBandUpper(rb_pair, 0, 0, ghat) + fsweep[k] + fsweep[kj] +
                        fstale[k] + fstale[kj] + drk + drj;
+          if (topo->has_adh_reach && (m->flex_dim[fk] >= 2 || m->flex_dim[fj] >= 2)) {
+            mjtNum adh_pair = mju_max(topo->adh_rmax[k], topo->adh_rmax[kj]);
+            if (adh_pair > 0) {
+              mjtNum rsum = m->flex_radius[fk] + m->flex_radius[fj];
+              mjtNum adh_pad = adh_pair - rsum + geomBoxEps(adh_pair + rsum) +
+                               fsweep[k] + fsweep[kj] + fstale[k] + fstale[kj];
+              if (adh_pad > pad) pad = adh_pad;
+            }
+          }
           pad = padEps(pad);
           if (!aabbOverlap(ra, rb, pad)) ok = 0;
         }
@@ -2942,6 +3051,8 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
   mj_markStack(d);
   candCtx cx = {m, d, x, gv, ge, gvgeom, gegeom, ngv, nge, radii, thresh, threshGeom, dfrom, dto,
                 ghat, nfv, fidx, pjnv, flist, fxadr, nfd, pt2flex, dl, fsweep, fstale, rmax,
+                topo->has_adh_reach ? topo->adh_reach : NULL,
+                topo->has_adh_reach ? topo->adh_rmax : NULL,
                 topo->fbox, topo->fdyn, topo->geom_live, topo->fok_live, topo->ptbody, topo->surf,
                 topo->is_surf, topo->vcell_lo, topo->vcell_hi, topo->sg_id, topo->sg_type,
                 topo->sg_ct, topo->sg_ca, topo->sg_aabb, topo->sg_eps, topo->sg_gvadr,
@@ -2966,6 +3077,11 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
         tv = (thresh < pb_v || thresh != thresh) ? thresh : pb_v;
       }
       mjtNum marg = tv + dl[v] + rv;
+      if (cx.adh_reach && cx.adh_reach[v] > 0) {
+        mjtNum adh_v = cx.adh_reach[v];
+        mjtNum am = adh_v + geomBoxEps(1 + adh_v + dl[v]) + dl[v];
+        if (am > marg) marg = am;
+      }
       if (!fnpg || marg > fmarg || marg != marg) fmarg = marg;
       for (int c=0; c < 3; c++) {
         mjtNum xv = x[3*v+c];
@@ -3059,36 +3175,92 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
         candScratch w = {stk, outel, stampG, 0};
         scratch[t] = w;
       }
-      // reserve up to half of the remaining stack space for candidate blocks so the other half
-      // stays free for the contiguous arena merge (and the inner mju_dispatch stack frame)
+      // start with a bounded block slab and grow up to half of the remaining stack space on
+      // overflow, leaving the other half free for the contiguous arena merge and dispatch frame
       size_t avail = mj_stackBytesAvailable(d);
-      size_t frame = 2 * mj_stackFrameBytes() +
-                     mj_stackBytes(sizeof(candBlock), _Alignof(candBlock));
+      size_t frame = 3 * mj_stackFrameBytes() +
+                     mj_stackBytes(sizeof(candBlock), _Alignof(candBlock)) +
+                     _Alignof(mjcFlexPair);
       size_t maxblocks = avail > frame ? (avail - frame) / (2 * sizeof(candBlock)) : 0;
-      candBlockPool pool = {NULL, 0, maxblocks};
-      if (maxblocks > 0) {
-        pool.blocks = mjSTACKALLOC(d, maxblocks, candBlock);
-      } else {
+      if (maxblocks > (size_t)INT_MAX) maxblocks = (size_t)INT_MAX;
+      if (maxblocks == 0) {
         full = 1;
-      }
-      for (int i=0; i < nu; i++) {
-        candSink s = {d, NULL, NULL, 0, &pool, -1, -1};
-        sinks[i] = s;
-      }
-      candTaskArg targ = {&cx, units, scratch, sinks};
-      if (!full) {
-        mju_dispatch(m, d, candTask, &targ, nu);
-      }
-      for (int i=0; i < nu && !arena.full; i++) {
-        for (int b=sinks[i].head; b >= 0 && !arena.full; b = pool.blocks[b].next) {
-          const candBlock* blk = &pool.blocks[b];
-          for (int j=0; j < blk->n && !arena.full; j++) {
-            sinkPush(&arena, &blk->pairs[j]);
+      } else {
+        size_t min_cap = (size_t)nu <= SIZE_MAX / 2 ? 2 * (size_t)nu : SIZE_MAX;
+        if (min_cap < 64) min_cap = 64;
+        size_t cap = topo->cand_block_hint > min_cap ? topo->cand_block_hint : min_cap;
+        if (cap > maxblocks) cap = maxblocks;
+        for (;;) {
+          mj_markStack(d);
+          candBlockPool pool = {mjSTACKALLOC(d, cap, candBlock), 0, cap};
+          for (int i=0; i < nu; i++) {
+            candSink s = {d, NULL, NULL, 0, &pool, -1, -1};
+            sinks[i] = s;
           }
+          candTaskArg targ = {&cx, units, scratch, sinks};
+          mju_dispatch(m, d, candTask, &targ, nu);
+          int pool_full = 0;
+          for (int i=0; i < nu; i++) {
+            if (sinks[i].full) {
+              pool_full = 1;
+              break;
+            }
+          }
+          if (pool_full && cap < maxblocks) {
+            mj_freeStack(d);
+            cap = cap <= maxblocks / 4 ? 4 * cap : maxblocks;
+            continue;
+          }
+          if (pool_full) full = 1;
+          size_t used = pool.next < cap ? pool.next : cap;
+          size_t next_hint = used <= SIZE_MAX - (size_t)nu ? used + (size_t)nu : SIZE_MAX;
+          if (next_hint > topo->cand_block_hint) topo->cand_block_hint = next_hint;
+
+          // merge per-unit block lists into one contiguous arena slice in unit order
+          size_t total = 0;
+          for (int i=0; i < nu; i++) {
+            for (int b=sinks[i].head; b >= 0; b = pool.blocks[b].next) {
+              total += (size_t)pool.blocks[b].n;
+            }
+          }
+          if (total > 0) {
+            size_t rem = mj_stackBytesAvailable(d);
+            size_t align = _Alignof(mjcFlexPair);
+            size_t mis = ((uintptr_t)d->arena + d->parena) % align;
+            size_t pad = mis ? align - mis : 0;
+            size_t fit = rem > pad ? (rem - pad) / sizeof(mjcFlexPair) : 0;
+            if (fit > (size_t)INT_MAX) fit = (size_t)INT_MAX;
+            size_t take = total;
+            if (take > fit) {
+              take = fit;
+              arena.full = 1;
+            }
+            if (take > 0) {
+              mjcFlexPair* dst =
+                  (mjcFlexPair*)mj_arenaAllocByte(d, take * sizeof(mjcFlexPair), align);
+              if (!dst) {
+                arena.full = 1;
+              } else {
+                *cand = dst;
+                size_t copied = 0;
+                for (int i=0; i < nu && copied < take; i++) {
+                  for (int b=sinks[i].head; b >= 0 && copied < take; b = pool.blocks[b].next) {
+                    const candBlock* blk = &pool.blocks[b];
+                    size_t copy_n = (size_t)blk->n;
+                    if (copy_n > take - copied) copy_n = take - copied;
+                    if (copy_n > 0) {
+                      memcpy(dst + copied, blk->pairs, copy_n * sizeof(mjcFlexPair));
+                      copied += copy_n;
+                    }
+                  }
+                }
+                nc = (int)copied;
+              }
+            }
+          }
+          mj_freeStack(d);
+          break;
         }
-      }
-      for (int i=0; i < nu; i++) {
-        if (sinks[i].full) full = 1;
       }
     }
   }
@@ -3678,8 +3850,10 @@ int mjc_advanceGeomPairWithSweep(const mjModel* m, const mjData* d, int g1, int 
       obj2.margin = pad;
       mju_addToScl3(x1_all, normal, pad / 2);
       mju_addToScl3(x2_all, normal, -pad / 2);
+      int has_mesh = (type1 == mjGEOM_MESH || type2 == mjGEOM_MESH);
       nx = mjc_multicontact(&obj1, &obj2, x1_all, x2_all, dist_all, NULL, 4,
-                            m->nmeshdegmax, m->npolygonmax, buffer);
+                            has_mesh ? m->nmeshdegmax : 0,
+                            has_mesh ? m->npolygonmax : 0, buffer);
       for (int i = 0; i < nx; i++) {
         mju_addToScl3(x1_all + 3*i, normal, -pad / 2);
         mju_addToScl3(x2_all + 3*i, normal, pad / 2);

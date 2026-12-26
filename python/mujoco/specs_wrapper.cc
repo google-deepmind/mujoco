@@ -14,6 +14,8 @@
 
 #include "specs_wrapper.h"
 
+#include <Python.h>
+
 #include <cstddef>  // IWYU pragma: keep
 #include <optional>
 #include <string>
@@ -22,7 +24,6 @@
 
 #include <mujoco/mjspec.h>  // IWYU pragma: keep
 #include <mujoco/mujoco.h>
-#include "errors.h"
 #include "indexers.h"  // IWYU pragma: keep
 #include "private.h"
 #include "raw.h"
@@ -89,34 +90,30 @@ MjSpec& MjSpec::operator=(MjSpec&& other) {
 
 MjSpec::~MjSpec() { mj_deleteSpec(ptr); }
 
-mjVFS* MjSpec::AssetsVfs(mjVFS* vfs, std::optional<mjVFS>& local_vfs) {
+mjVFS* MjSpec::AssetsVfs(mjVFS* vfs, ScopedAssetsVfs& local_vfs) {
   if (vfs != nullptr && !assets.empty()) {
     throw py::value_error("Cannot specify both 'vfs' and 'assets'.");
   }
 
   if (vfs == nullptr) {
-    vfs = &local_vfs.emplace();
+    vfs = &local_vfs.vfs.emplace();
     mj_defaultVFS(vfs);
+    PyObject* raw_items = PyDict_Items(assets.ptr());
+    if (!raw_items) {
+      throw py::error_already_set();
+    }
+    py::list items = py::reinterpret_steal<py::list>(raw_items);
 
-    for (const auto& asset : assets) {
-      std::string buffer_name = py::cast<std::string>(asset.first).c_str();
-      py::object owner = py::reinterpret_borrow<py::object>(asset.second);
-      std::string converted;
-      const char* data;
-      std::size_t size;
-      if (PyBytes_Check(owner.ptr())) {
-        // The VFS owns a copy; borrow immutable bytes for that single copy.
-        data = PyBytes_AS_STRING(owner.ptr());
-        size = PyBytes_GET_SIZE(owner.ptr());
-      } else {
-        converted = py::cast<std::string>(owner);
-        data = converted.data();
-        size = converted.size();
-      }
-      const int vfs_error = InterceptMjErrors(mj_addBufferVFS)(
-          vfs, buffer_name.c_str(), data, size);
+    for (py::handle item : items) {
+      py::handle key = PyTuple_GET_ITEM(item.ptr(), 0);
+      py::handle value = PyTuple_GET_ITEM(item.ptr(), 1);
+      std::string buffer_name = py::cast<std::string>(key);
+      local_vfs.buffers.emplace_back(value, /*allow_str=*/true);
+      const _impl::ScopedBuffer& buf = local_vfs.buffers.back();
+      const int vfs_error = _impl::MountBorrowedBufferVFS(
+          vfs, buffer_name.c_str(), buf.data(), buf.size());
       if (vfs_error) {
-        mj_deleteVFS(vfs);
+        local_vfs.Reset();
         if (vfs_error == 2) {
           throw py::value_error("Repeated file name in assets dict: " +
                                 buffer_name);
@@ -130,24 +127,20 @@ mjVFS* MjSpec::AssetsVfs(mjVFS* vfs, std::optional<mjVFS>& local_vfs) {
 }
 
 void MjSpec::AdoptInertial(raw::MjsBody* body, mjVFS* vfs) {
-  std::optional<mjVFS> local_vfs;
+  ScopedAssetsVfs local_vfs;
   vfs = AssetsVfs(vfs, local_vfs);
   const int result = mjs_adoptInertial(body, vfs);
-  if (local_vfs.has_value()) {
-    mj_deleteVFS(vfs);
-  }
+  local_vfs.Reset();
   if (result) {
     throw py::value_error(mjs_getError(ptr));
   }
 }
 
 int MjSpec::FuseStatic(mjVFS* vfs) {
-  std::optional<mjVFS> local_vfs;
+  ScopedAssetsVfs local_vfs;
   vfs = AssetsVfs(vfs, local_vfs);
   const int result = mjs_fuseStatic(ptr, vfs);
-  if (local_vfs.has_value()) {
-    mj_deleteVFS(vfs);
-  }
+  local_vfs.Reset();
   if (result < 0) {
     throw py::value_error(mjs_getError(ptr));
   }
@@ -155,12 +148,10 @@ int MjSpec::FuseStatic(mjVFS* vfs) {
 }
 
 int MjSpec::DiscardVisual(mjVFS* vfs) {
-  std::optional<mjVFS> local_vfs;
+  ScopedAssetsVfs local_vfs;
   vfs = AssetsVfs(vfs, local_vfs);
   const int result = mjs_discardVisual(ptr, vfs);
-  if (local_vfs.has_value()) {
-    mj_deleteVFS(vfs);
-  }
+  local_vfs.Reset();
   if (result < 0) {
     throw py::value_error(mjs_getError(ptr));
   }
@@ -176,7 +167,7 @@ int MjSpec::DedupAssets() {
 }
 
 raw::MjModel* MjSpec::Compile(mjVFS* vfs) {
-  std::optional<mjVFS> local_vfs;
+  ScopedAssetsVfs local_vfs;
   vfs = AssetsVfs(vfs, local_vfs);
 
   raw::MjModel* m;
@@ -192,11 +183,7 @@ raw::MjModel* MjSpec::Compile(mjVFS* vfs) {
     _mjPRIVATE_setTlsLogHandler(prev);
   }
 
-  if (local_vfs.has_value()) {
-    // vfs points at local_vfs value.
-    mj_deleteVFS(vfs);
-    local_vfs = std::nullopt;
-  }
+  local_vfs.Reset();
 
   if (!m) {
     throw py::value_error(mjs_getError(ptr));

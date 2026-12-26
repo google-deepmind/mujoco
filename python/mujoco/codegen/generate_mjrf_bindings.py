@@ -61,11 +61,14 @@ _EXCLUDED = [
     'mjrfTextureData.num_bytes',
     # mjrfMeshConfig.attributes is list-assignable, so don't expose the num.
     'mjrfMeshConfig.num_attributes',
+    # Custom wireframe indices do not yet expose a Python setter.
+    'mjrfMeshConfig.max_wireframe_indices',
     # mjrfMeshData implements a custom `set_vertices` function.
     'mjrfMeshData.num_vertices',
     'mjrfMeshData.interleaved',
     # mjrfMeshData implements a custom `set_indices` function.
     'mjrfMeshData.num_indices',
+    'mjrfMeshData.num_wireframe_indices',
     'mjrfMeshData.index_type',
     # placeholder field, not intended to be used
     'mjrfSceneParams.unused',
@@ -74,6 +77,10 @@ _EXCLUDED = [
     'mjrfMaterial.reflection_normal',
     'mjrfMaterial.reflection_view_proj',
     'mjrfMaterial.haze_ratio',
+    'mjrfMaterial.polygon_offset',
+    'mjrfMaterial.depth_write',
+    'mjrfMaterial.depth_culling',
+    'mjrfMaterial.color_write',
     # This getter is implemented with an output pointer, but we want the python
     # implementation to return the value directly.
     'mjrf_getRenderableMaterial',

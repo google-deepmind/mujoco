@@ -199,7 +199,7 @@ TEST(IniSettingsTest, EmptyIniPathDisablesDiskIoAndStillResetsInMemory) {
   EXPECT_EQ(settings.GetTheme(GuiTheme::kDark), GuiTheme::kDark);
 
   ImGui::NewFrame();
-  ConfigureDockingLayout(/*show_toolbar=*/false);
+  ConfigureDockingLayout(/*show_playbar=*/false);
   const ImGuiID root_id = ImGui::GetID("Root");
   ImGui::SetNextWindowPos(ImVec2(250.0f, 180.0f), ImGuiCond_FirstUseEver);
   ImGui::Begin("FloatingPanel");
@@ -305,7 +305,7 @@ TEST(IniSettingsTest, DefaultIniFallbackUserOverrideAndResetRoundTrip) {
     // Mid-frame Reset() removes user_ini, clears live state and pending save
     // flags, and reloads team_ini cleanly without triggering Dear ImGui asserts.
     ImGui::NewFrame();
-    ConfigureDockingLayout(/*show_toolbar=*/false);
+    ConfigureDockingLayout(/*show_playbar=*/false);
     ImGui::GetIO().WantSaveIniSettings = true;
     ImGui::GetCurrentContext()->SettingsDirtyTimer = 5.0f;
     EXPECT_TRUE(user.Reset());
@@ -318,7 +318,7 @@ TEST(IniSettingsTest, DefaultIniFallbackUserOverrideAndResetRoundTrip) {
 
     // Next frame rebuilds dock layout cleanly from team_ini.
     ImGui::NewFrame();
-    ConfigureDockingLayout(/*show_toolbar=*/false);
+    ConfigureDockingLayout(/*show_playbar=*/false);
     ImGui::Begin("TeamPanel");
     ImGui::End();
     user.ApplyWindowStateStorage();

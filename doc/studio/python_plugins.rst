@@ -90,6 +90,39 @@ layout saved with **View → Save Config** via ``studio_app.Config(default_ini_p
 app-specific ``ini_path`` or ``--ini_path`` / ``--default_ini_path`` on the CLI): it loads whenever ``ini_path`` is
 empty, missing, or cleared by **View → Reset Config**, and is never overwritten.
 
+.. _StudioPromptComposer:
+
+PromptComposerPlugin
+--------------------
+
+``PromptComposerPlugin`` (`prompt_composer_plugin.py
+<https://github.com/google-deepmind/mujoco/blob/main/python/mujoco/studio/prompt_composer_plugin.py>`__) is an opt-in
+viewer plugin for capturing and annotating screenshots for debugging. Press ``F8`` to capture the 3D scene with the UI
+hidden, or ``Shift+F8`` to capture the full window including the UI; both shortcuts work even when the panel is closed
+or the annotation editor is open.
+
+Inside the editor, you can crop frames, write sequence or per-frame notes, and mark pixels with numbered pins or
+freehand paths. Note numbers are unique across the whole sequence and stay fixed when earlier notes or frames are
+deleted, restarting only when all frames are cleared, so notes can safely refer to each other by number. Clicking
+**Copy Prompt** saves PNGs on the viewer's machine in a background thread—the original image for every frame, plus an
+annotated copy for frames with visible markers—and copies the file paths, pixel coordinates, colors, and notes to the
+clipboard. By default, files are saved under a private (``0700``) temporary directory; pass ``output_dir`` to
+``PromptComposerPlugin(output_dir=...)`` to write elsewhere (individual PNGs are still written with mode ``0600`` on
+POSIX).
+
+Pass an instance in ``plugins=[...]`` from Python, or load the file from the command line:
+
+.. code-block:: shell
+
+   python -m mujoco.studio.viewer \
+       --model=model/humanoid/humanoid.xml \
+       --plugins=python/mujoco/studio/prompt_composer_plugin.py
+
+The plugin's UI-free logic lives in ``mujoco.studio.prompt_composer`` (`prompt_composer.py
+<https://github.com/google-deepmind/mujoco/blob/main/python/mujoco/studio/prompt_composer.py>`__), which depends only on
+the Python standard library and NumPy. It provides the annotation data types, crop and marker geometry, rasterizer, PNG
+encoder, atomic file export helpers, and prompt formatter for reuse outside Dear ImGui.
+
 .. _StudioSceneOverlays:
 
 3D Scene Overlays
@@ -147,6 +180,74 @@ complete time-delayed ghost-body sample.
 .. note::
    ``viewer.extra_geoms`` provides transient per-frame decorative overlays via :ref:`mjvGeom`; persistent scene objects
    are managed directly through :ref:`mujoco.mjrf <FilamentRendering>`.
+
+.. _StudioScreenshots:
+
+Screenshot Capture
+------------------
+
+Viewer plugins can capture rendered frames by calling ``self.viewer.request_screenshot(include_ui=False)`` on the viewer
+thread. It returns a positive viewer-local request ID, or a ``plugin.ScreenshotErrorCode`` enum value explaining why the
+request was refused: ``UNSUPPORTED``, ``CLOSED``, ``NO_CONTROLLER``, ``CONTROLLER_CHANGED`` (control changed during the
+current frame), or ``QUEUE_FULL`` (``plugin.MAX_PENDING_SCREENSHOTS``, 16, already pending or awaiting delivery).
+Accepted requests run in order, one per frame, and capture the next frame the renderer produces rather than the frame
+already on screen; pause the simulation first to capture an exact moment. ``viewer.extra_geoms`` are part of the 3D
+scene, so they appear in both ``include_ui=False`` and ``include_ui=True`` captures.
+
+Every accepted request completes once with a ``plugin.ScreenshotEvent`` carrying either a ``plugin.Screenshot`` or a
+non-empty ``error`` string, unless the viewer exits first (plugins that wait on pending captures should also handle
+``ExitEvent``). Filter by ``request_id`` and return ``None`` so your plugin ignores and does not consume captures
+requested by sibling plugins:
+
+.. code-block:: python
+
+   from mujoco.studio import messages, plugin
+
+
+   class SnapshotPlugin(plugin.ViewerPlugin):
+
+     def __init__(self) -> None:
+       self._pending: set[int] = set()
+
+     def capture(self, *, include_ui: bool = False) -> None:
+       result = self.viewer.request_screenshot(include_ui=include_ui)
+       if isinstance(result, plugin.ScreenshotErrorCode):
+         print(f'Capture refused: {result}')
+         return
+       self._pending.add(result)
+
+     @messages.handler
+     def on_screenshot(self, event: plugin.ScreenshotEvent) -> None:
+       if event.request_id not in self._pending:
+         return
+       self._pending.remove(event.request_id)
+       if event.screenshot is None:
+         print(f'Capture failed: {event.error}')
+         return
+       # Read-only (H, W, 3) uint8 RGB array, ordered top to bottom.
+       pixels = event.screenshot.pixels
+       print(f'Captured {pixels.shape[1]}x{pixels.shape[0]} at t={event.screenshot.sim_time:.3f}s')
+
+Both viewers deliver an error event if the captured frame's simulation time is not finite. ``NativeViewer`` also reports
+an error when the window has zero width or height. In :ref:`WebViewer <StudioWebViewer>`, captures are scaled down so
+the longest edge is at most 1920 px, the bottom role bar is excluded when ``include_ui=False``, and requests fail after
+``plugin.WEB_SCREENSHOT_TIMEOUT_SEC`` (10 seconds). ``WebViewer`` also skips ``UpdateEvent`` while no browser holds
+control, so plugins queuing requests from a background thread onto ``UpdateEvent`` should apply a dispatch timeout; all
+ready ``ScreenshotEvent`` completions (including disconnects, timeouts, and any successful capture unblocked behind a
+timed-out request) still drain on idle ticks. Call ``request_screenshot`` during an active frame (such as
+``UpdateEvent`` or ``BuildGuiEvent``); ``WebViewer`` returns ``NO_CONTROLLER`` outside an active frame so idle-tick
+handlers cannot accidentally capture from a newly connected controller.
+
+.. note::
+   **Screenshots vs. Filament render requests:** ``request_screenshot`` and :ref:`mujoco.mjrf <FilamentRendering>`
+   render requests (``mjrf.RenderRequest`` / ``mjrf.ReadRequest``) solve different problems. A screenshot captures what
+   the live viewer is already displaying—its active camera, visualization options, overlays, and optionally the
+   composited Dear ImGui UI—at the viewer's own size (capped at 1920 px on the web), and works the same in both viewers
+   even though the web viewer renders in the browser with no local Filament context in Python. A Filament render request
+   is a low-level, in-process draw command where the caller owns the context and specifies the scene, camera, viewport,
+   exact output target, draw mode, render options, and pixel buffer. Use ``request_screenshot`` for interactive capture
+   of a running viewer, and ``mujoco.mjrf`` for headless or batch rendering, robot-camera observations, custom cameras,
+   or exact offscreen resolutions and formats.
 
 .. _StudioUiPlugins:
 
@@ -308,7 +409,8 @@ the header comments at the top of `imgui.cpp <https://github.com/ocornut/imgui/b
   dock cleanly into ``studio_app.App``'s dockspaces alongside built-in tools.
 - **Separate data preparation from layout** (``UpdateEvent`` **vs.** ``BuildGuiEvent``): Dear ImGui builds draw command
   lists rather than rasterizing pixels directly. Prepare plot buffers or upload GUI textures via
-  ``self.viewer.upload_image(...)`` during ``UpdateEvent``, and keep ``BuildGuiEvent`` strictly focused on widget
+  ``self.viewer.upload_image(...)`` during ``UpdateEvent`` (pass empty image data such as ``b''`` to free an existing
+  texture and return ``0``), and keep ``BuildGuiEvent`` strictly focused on widget
   submission, naming layout methods ``build_gui`` or ``build_*_gui`` rather than ``render`` or ``draw``. Never run
   simulation steps, file I/O, or blocking calls inside GUI methods.
 - **Runtime IDs** (``##`` **vs.** ``###``): Dear ImGui hashes each window or widget's label string against the current
@@ -510,6 +612,10 @@ events to ``ViewerPlugin`` instances in chronological order:
    * - ``ReloadStatusEvent(name, status, details, handler)``
      - Reports how loading or reloading a plugin module or the model file went: ``OK``, ``FAILED``, or
        ``RESTART_REQUIRED``. Viewer and simulation plugins receive the same statuses.
+   * - ``ScreenshotEvent(request_id, screenshot, error)``
+     - Dispatched once per accepted :ref:`screenshot request <StudioScreenshots>` (unless the viewer exits first) with
+       either a ``plugin.Screenshot`` (read-only RGB ``pixels``, ``sim_time``, ``include_ui``) or a non-empty ``error``
+       message.
    * - ``UpdateEvent()``
      - Dispatched every active frame after incoming simulation events and snapshots are applied, to update visuals,
        populate ``viewer.extra_geoms``, prepare GUI data, or upload textures via ``viewer.upload_image``.

@@ -1142,7 +1142,10 @@ obstacle: if the straight segment between the sites before and after it does not
 straight; otherwise it follows the surface of the geom along the shortest path. We allow spheres and infinite cylinders
 as wrapping objects. A sphere must have a site before and after it in the tendon path. Cylinders can also follow each
 other with no sites between them, forming a :ref:`wrapping chain<CWrapChain>`. In both cases the geometry pipeline
-computes the curved paths, lengths and moments analytically, with no iterative computations.
+computes the curved paths, lengths and moments analytically, with no iterative computations. For iterative cable
+routing over arbitrary moving analytic or mesh surfaces, see the third-party `MuJoCable
+<https://github.com/MuJoCable/mujoco-cable-dynamics>`__ plugin (`Zhang et al., 2026
+<https://arxiv.org/abs/2609.09612>`__).
 
 A :ref:`side site<spatial-geom-sidesite>` selects the side of the geom on which the tendon passes, which prevents the
 path from snapping from one side to the other as the configuration changes. We also allow side sites to be placed inside
@@ -1410,6 +1413,12 @@ bend. Within the bound the bend holds; at the bound the tendon slides through it
 :ref:`frictionloss<tendon-spatial-frictionloss>`, which is independent of the tension, capstan friction is proportional
 to it.
 
+MuJoCo's segment-wise capstan friction was inspired by `MuJoCable
+<https://github.com/MuJoCable/mujoco-cable-dynamics>`__ (`Zhang et al., 2026
+<https://arxiv.org/abs/2609.09612>`__) [1]_, which propagates tension directionally in a stateful plugin. Unlike
+MuJoCable, MuJoCo enforces the capstan bounds through a stateless coupled constraint block so it integrates with the
+constraint solver (including stiction) and GPU backends.
+
 The :at:`capstan` attribute of an interior :ref:`site<spatial-site-capstan>` or of a wrapping
 :ref:`geom<spatial-geom-capstan>` (sphere, cylinder, or wrapping-chain idler) sets :math:`\mu` and makes that element a
 frictional bend:
@@ -1571,6 +1580,9 @@ The following limitations apply:
   capstan friction; use :ref:`primalnoslip<option-flag-primalnoslip>` instead.
 - To prevent overflow, :math:`\mu\theta` is clamped at 36 in double precision and at 16 in single precision, MuJoCo
   Warp, and single-precision MJX-JAX, which caps the tension ratio across a bend.
+
+.. [1] Yi Zhang, Qi Shao, Yicong Lin, Muyuan Ma, Tao Sun, and Yue Xie, "MuJoCable: Reduced-Order Surface-Routed Cable
+       Transmission for Tendon-Driven Robots," `arXiv:2609.09612 <https://arxiv.org/abs/2609.09612>`__, 2026.
 
 .. _CSensor:
 
@@ -2165,7 +2177,10 @@ saves the decoding time and the memory of the pixels, which in texture-heavy sce
 the :ref:`passthrough<compiler-passthrough>` attribute of :ref:`compiler<compiler>`, overridden per texture by
 :ref:`embed<asset-texture-embed>` (``mjsCompiler.passthrough`` and ``mjsTexture.embed`` in the :ref:`mjSpec`).
 
-A texture ``i`` of :ref:`mjModel` is by reference when ``tex_adr[i] == -1``. Then:
+A texture ``i`` of :ref:`mjModel` is in one of three modes: *decoded* (``tex_adr[i] >= 0`` with positive
+``tex_width[i]`` and ``tex_height[i]``, and ``tex_datanum[i] == tex_nchannel[i] * tex_width[i] * tex_height[i]``),
+*raw* (``tex_adr[i] >= 0``, ``tex_width[i] == 0``, ``tex_height[i] == 0``, with ``tex_datanum[i]`` verbatim file bytes
+in ``tex_data``), or *by reference* (``tex_adr[i] == -1``, ``tex_datanum[i] == 0``). When by reference:
 
 - ``tex_width[i]`` and ``tex_height[i]`` are 0, since the size is not known without reading the file. ``tex_type``,
   ``tex_colorspace`` and ``tex_nchannel`` are as authored, except that a KTX has 1 channel, as when embedded; in
@@ -2179,9 +2194,10 @@ A texture ``i`` of :ref:`mjModel` is by reference when ``tex_adr[i] == -1``. The
   ``tex_contenttypeadr[i] == -1`` to infer it from the extension.
 - The bytes of the file are read with :ref:`mju_openResource` and :ref:`mju_readResource` on that path, with no
   virtual file system. The compiler does not check that the file exists or that it can decode it; a path which does not
-  resolve is an error for whoever reads it. :ref:`mj_loadTexture` decodes a texture into pixels, for both kinds of
-  texture: for a by-reference texture it reads and decodes the file, resolving a colorspace of "auto", and returns
-  exactly the bytes compilation would have stored; for an embedded texture it returns a copy. The built-in renderer
+  resolve is an error for whoever reads it. :ref:`mj_loadTexture` handles all three texture modes, writing the byte
+  count to ``nbytes``: for a by-reference texture it reads and decodes the file (or returns raw bytes with
+  ``width = height = 0`` for KTX), resolving a colorspace of "auto"; for a raw embedded texture it decodes the stored
+  bytes without opening a file; for a decoded embedded texture it returns a copy. The built-in renderer
   loads by-reference textures through it, in :ref:`mjr_makeContext` and :ref:`mjr_uploadTexture`, so a file which does
   not resolve or decode is a warning and an untextured material rather than an error. The Filament renderer loads them
   through :ref:`mj_loadTexture` too, uploading the data as it would that of an embedded texture (a KTX file is its
