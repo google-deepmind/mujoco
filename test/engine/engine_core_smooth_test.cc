@@ -32,6 +32,7 @@
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjxmacro.h>
 #include <mujoco/mujoco.h>
+#include "src/engine/engine_core_util.h"
 #include "src/engine/engine_util_misc.h"
 #include "src/engine/engine_util_sparse.h"
 #include "test/fixture.h"
@@ -7624,6 +7625,181 @@ TEST_F(CoreSmoothTest, CapstanCfrcExtNoCancellation) {
   check(kSingle ? 9.0 : 20.0, 0.5, kSingle ? 1e12 : 1e25, -100.0);
   check(kSingle ? 5.5 : 15.5, 0.6 - 100.123 / 1000.0, kSingle ? 1e8 : 1e18,
         -100.123);
+}
+
+// Project the difference of the endpoint Jacobians onto the edge direction.
+void ComputeFlexEdgeJRef(const mjModel* m, mjData* d,
+                         std::vector<mjtNum>* out) {
+  out->assign(m->nJfe, 0);
+  mj_markStack(d);
+  mjtNum* jac1 = mj_stackAllocNum(d, 3 * m->nv);
+  mjtNum* jac2 = mj_stackAllocNum(d, 3 * m->nv);
+  mjtNum* jacdif = mj_stackAllocNum(d, 3 * m->nv);
+  int* chain = mj_stackAllocInt(d, m->nv);
+  for (int f = 0; f < m->nflex; ++f) {
+    if (m->flex_rigid[f] || m->flex_interp[f]) continue;
+    int skipjac = m->flex_edgeequality[f] != 1 && !m->flex_edgedamping[f] &&
+                  !m->flex_edgestiffness[f] && !m->flex_damping[f];
+    if (skipjac) continue;
+    int vbase = m->flex_vertadr[f];
+    int ebase = m->flex_edgeadr[f];
+    for (int e = 0; e < m->flex_edgenum[f]; ++e) {
+      int v1 = m->flex_edge[2 * (ebase + e)];
+      int v2 = m->flex_edge[2 * (ebase + e) + 1];
+      int b1 = m->flex_vertbodyid[vbase + v1];
+      int b2 = m->flex_vertbodyid[vbase + v2];
+      const mjtNum* pos1 = d->flexvert_xpos + 3 * (vbase + v1);
+      const mjtNum* pos2 = d->flexvert_xpos + 3 * (vbase + v2);
+      mjtNum vec[3];
+      mju_sub3(vec, pos2, pos1);
+      mju_normalize3(vec);
+      int nv = mj_jacDifPair(m, d, chain, b1, b2, pos1, pos2, jac1, jac2,
+                             jacdif, nullptr, nullptr, nullptr,
+                             /*issparse=*/1, /*flg_skipcommon=*/0);
+      if (!nv) continue;
+      ASSERT_EQ(nv, m->flexedge_J_rownnz[ebase + e]);
+      mju_mulMatTVec(out->data() + m->flexedge_J_rowadr[ebase + e], jacdif, vec,
+                     3, nv);
+    }
+  }
+  mj_freeStack(d);
+}
+
+// Compare edge length Jacobians with those computed using mj_jacDifPair.
+TEST_F(CoreSmoothTest, FlexEdgeJacobianMatchesReference) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body name="root1" pos="0 0 0.5">
+        <joint type="free"/>
+        <geom size="0.02" mass="1"/>
+        <body name="weld_child" pos="0.1 0 0">
+          <geom size="0.01" mass="0.2"/>
+        </body>
+        <body name="branch_a" pos="0.2 0.1 0">
+          <joint type="ball"/>
+          <geom size="0.02" mass="0.5"/>
+          <body name="tip_a" pos="0.15 0 0">
+            <joint type="hinge" axis="0 1 0"/>
+            <geom size="0.02" mass="0.5"/>
+          </body>
+        </body>
+        <body name="branch_b" pos="0 -0.15 0">
+          <joint type="slide" axis="1 0 0"/>
+          <geom size="0.02" mass="0.5"/>
+        </body>
+      </body>
+      <body name="root2" pos="0.5 0.2 0.5">
+        <joint type="hinge" axis="0 0 1"/>
+        <geom size="0.02" mass="1"/>
+        <body name="tip2" pos="0.1 0.1 0">
+          <joint type="slide" axis="0 1 0"/>
+          <geom size="0.02" mass="0.5"/>
+        </body>
+      </body>
+      <body name="sleep_a" pos="-1 0 0.5">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size="0.02" mass="0.5"/>
+      </body>
+      <body name="sleep_b" pos="-1.2 0 0.5">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size="0.02" mass="0.5"/>
+      </body>
+      <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
+                spacing="0.08 0.08 0.08" pos="1 0 0.5" radius="0.004" mass="1">
+        <edge equality="true"/>
+      </flexcomp>
+      <flexcomp name="tet" type="grid" dim="3" count="2 2 2"
+                spacing="0.08 0.08 0.08" pos="2 0 0.5" radius="0.004" mass="1">
+        <edge damping="1"/>
+      </flexcomp>
+    </worldbody>
+    <deformable>
+      <flex name="mixed" dim="1"
+            body="world root1 weld_child tip_a branch_b tip2"
+            vertex="0 0 0  0 0 0  0 0 0  0 0 0  0 0 0  0 0 0"
+            element="0 1  1 2  2 3  3 4  4 5  0 5">
+        <edge stiffness="50"/>
+      </flex>
+      <flex name="sleeper" dim="1"
+            body="sleep_a sleep_b"
+            vertex="0 0 0  0 0 0"
+            element="0 1">
+        <edge stiffness="50"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+  const mjtNum tol = MjTol(1e-15, 1e-6);
+
+  for (int i = 0; i < m->nv; ++i) {
+    d->qvel[i] = static_cast<mjtNum>(0.25 * std::sin(0.7 * i + 0.3));
+  }
+  mj_integratePos(m, d->qpos, d->qvel, static_cast<mjtNum>(0.15));
+  mj_kinematics(m, d);
+  mj_comPos(m, d);
+
+  // Use a nonzero initial value to catch unwritten entries.
+  mju_fill(d->flexedge_J, static_cast<mjtNum>(-999), m->nJfe);
+  mj_flex(m, d);
+
+  std::vector<mjtNum> ref;
+  ComputeFlexEdgeJRef(m, d, &ref);
+  for (int i = 0; i < m->nJfe; ++i) {
+    EXPECT_NEAR(d->flexedge_J[i], ref[i], tol) << "idx=" << i;
+  }
+
+  // Make the first edge of the mixed flex zero length.
+  const int f_mixed = mj_name2id(m, mjOBJ_FLEX, "mixed");
+  ASSERT_GE(f_mixed, 0);
+  const int vbase = m->flex_vertadr[f_mixed];
+  const int e0 = m->flex_edgeadr[f_mixed];
+  const int v1 = m->flex_edge[2 * e0];
+  const int v2 = m->flex_edge[2 * e0 + 1];
+  const int b1 = m->flex_vertbodyid[vbase + v1];
+  const int b2 = m->flex_vertbodyid[vbase + v2];
+  mju_copy3(d->xpos + 3 * b2, d->xpos + 3 * b1);
+  mju_copy3(d->flexvert_xpos + 3 * (vbase + v2),
+            d->flexvert_xpos + 3 * (vbase + v1));
+  mju_fill(d->flexedge_J, static_cast<mjtNum>(-999), m->nJfe);
+  mj_flex(m, d);
+  ComputeFlexEdgeJRef(m, d, &ref);
+  const int adr0 = m->flexedge_J_rowadr[e0];
+  const int nnz0 = m->flexedge_J_rownnz[e0];
+  for (int k = 0; k < nnz0; ++k) {
+    EXPECT_NEAR(d->flexedge_J[adr0 + k], ref[adr0 + k], tol) << "k=" << k;
+  }
+
+  // The Jacobian of a sleeping flex should stay unchanged.
+  const int f_sleep = mj_name2id(m, mjOBJ_FLEX, "sleeper");
+  ASSERT_GE(f_sleep, 0);
+  const int s_b1 = m->flex_vertbodyid[m->flex_vertadr[f_sleep]];
+  const int s_b2 = m->flex_vertbodyid[m->flex_vertadr[f_sleep] + 1];
+  const int s_tree = m->body_treeid[s_b1];
+  const int s_tree2 = m->body_treeid[s_b2];
+  d->body_awake[s_b1] = mjS_ASLEEP;
+  d->body_awake[s_b2] = mjS_ASLEEP;
+  d->tree_awake[s_tree] = 0;
+  d->tree_awake[s_tree2] = 0;
+  d->ntree_awake = m->ntree - 2;
+  const int s_e = m->flex_edgeadr[f_sleep];
+  const int s_adr = m->flexedge_J_rowadr[s_e];
+  const int s_nnz = m->flexedge_J_rownnz[s_e];
+  ASSERT_GT(s_nnz, 0);
+  mju_fill(d->flexedge_J + s_adr, static_cast<mjtNum>(42), s_nnz);
+  mj_flex(m, d);
+  for (int k = 0; k < s_nnz; ++k) {
+    EXPECT_EQ(d->flexedge_J[s_adr + k], static_cast<mjtNum>(42));
+  }
 }
 
 }  // namespace

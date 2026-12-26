@@ -709,11 +709,87 @@ static int flexHasMocap(const mjModel* m, int f) {
 }
 
 
+// follow parent dofs with indices greater than limit
+// fill the sparse row from right to left and return the next slot
+static inline int flexEdgeWalkChain(const mjModel* m, const mjData* d,
+                                    const int* restrict colind, int* da_ptr,
+                                    int limit, int ci, const mjtNum tau[3],
+                                    const mjtNum dir[3], mjtNum* restrict out) {
+  const int* restrict dof_parent = m->dof_parentid;
+  const mjtNum* restrict cdof_base = d->cdof;
+  int da = *da_ptr;
+  while (da > limit) {
+    int cur = da;
+    da = dof_parent[cur];
+    while (ci >= 0 && colind[ci] > cur) {
+      out[ci--] = 0;
+    }
+    if (ci < 0) {
+      return -1;
+    }
+    if (colind[ci] == cur) {
+      const mjtNum* cdof = cdof_base + 6*cur;
+      out[ci--] = (cdof[0]*tau[0] + cdof[1]*tau[1] + cdof[2]*tau[2]) +
+                  (cdof[3]*dir[0] + cdof[4]*dir[1] + cdof[5]*dir[2]);
+    }
+  }
+  *da_ptr = da;
+  return ci;
+}
+
+
+// compute the Jacobian of the length of edge eidx
+static void flexEdgeJacobian(const mjModel* m, mjData* d, int eidx, int b1, int b2,
+                             const mjtNum pos1[3], const mjtNum pos2[3], const mjtNum vec[3]) {
+  int nnz = m->flexedge_J_rownnz[eidx];
+  if (!nnz) {
+    return;
+  }
+  int adr = m->flexedge_J_rowadr[eidx];
+  const int* colind = m->flexedge_J_colind + adr;
+  mjtNum* out = d->flexedge_J + adr;
+
+  int b1w = m->body_weldid[b1];
+  int b2w = m->body_weldid[b2];
+  int da0 = m->body_dofnum[b1w] ? m->body_dofadr[b1w] + m->body_dofnum[b1w] - 1 : -1;
+  int da1 = m->body_dofnum[b2w] ? m->body_dofadr[b2w] + m->body_dofnum[b2w] - 1 : -1;
+
+  // compute moments of opposite unit forces along the edge about each subtree COM
+  mjtNum dneg[3] = {-vec[0], -vec[1], -vec[2]};
+  mjtNum tau0[3] = {0, 0, 0}, tau1[3] = {0, 0, 0};
+  if (da0 != da1) {
+    if (da0 >= 0) {
+      mjtNum off0[3];
+      mju_sub3(off0, pos1, d->subtree_com + 3*m->body_rootid[b1]);
+      mji_cross(tau0, off0, dneg);
+    }
+    if (da1 >= 0) {
+      mjtNum off1[3];
+      mju_sub3(off1, pos2, d->subtree_com + 3*m->body_rootid[b2]);
+      mji_cross(tau1, off1, vec);
+    }
+  }
+
+  // stop when the chains meet since a common ancestor moves both endpoints rigidly
+  int ci = nnz - 1;
+  while (da0 != da1) {
+    ci = flexEdgeWalkChain(m, d, colind, &da1, da0, ci, tau1, vec, out);
+    if (ci < 0) {
+      return;
+    }
+    ci = flexEdgeWalkChain(m, d, colind, &da0, da1, ci, tau0, dneg, out);
+    if (ci < 0) {
+      return;
+    }
+  }
+  while (ci >= 0) {
+    out[ci--] = 0;
+  }
+}
+
+
 // compute flex-related quantities, optionally skipping rigid flexes
 void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
-  int nv = m->nv;
-  const int* rowadr = m->flexedge_J_rowadr;
-
   // skip if no flexes
   if (!m->nflex) {
     return;
@@ -838,18 +914,6 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
     }
   }
 
-  // allocate space
-  mj_markStack(d);
-  mjtNum* jac1 = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* jac2 = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* jacdif = mjSTACKALLOC(d, 3*nv, mjtNum);
-  int* chain = mjSTACKALLOC(d, nv, int);
-
-  // clear Jacobian (per active flex when sleep-filtering so sleeping flexes retain theirs)
-  if (!skip) {
-    mju_zero(d->flexedge_J, m->nJfe);
-  }
-
   // compute lengths and Jacobians of edges
   for (int f=0; f < m->nflex; f++) {
     // skip if edges cannot generate forces
@@ -870,15 +934,6 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
     int ebase = m->flex_edgeadr[f];
     int edgenum = m->flex_edgenum[f];
 
-    // zero this flex's contiguous Jacobian span once before the edge loop when sleep-filtering
-    if (skip && m->nJfe && edgenum > 0) {
-      int start = rowadr[ebase];
-      int last = ebase + edgenum - 1;
-      int span = rowadr[last] + m->flexedge_J_rownnz[last] - start;
-      if (span > 0) {
-        mju_zero(d->flexedge_J + start, span);
-      }
-    }
     for (int e=0; e < edgenum; e++) {
       int v1 = m->flex_edge[2*(ebase+e)];
       int v2 = m->flex_edge[2*(ebase+e)+1];
@@ -897,25 +952,10 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
         continue;
       }
 
-      // get endpoint Jacobians, subtract
-      int NV = mj_jacDifPair(m, d, chain, b1, b2, pos1, pos2,
-                              jac1, jac2, jacdif, NULL, NULL, NULL, /*issparse=*/1,
-                              /*skipcommon=*/0);
-
-      // no dofs: skip
-      if (!NV) {
-        continue;
-      }
-      if (NV > m->flexedge_J_rownnz[ebase+e]) {
-        mjERROR("flexedge_J_rownnz too small");
-      }
-
-      // apply chain rule to compute edge Jacobian
-      mju_mulMatTVec(d->flexedge_J + rowadr[ebase+e], jacdif, vec, 3, NV);
+      flexEdgeJacobian(m, d, ebase+e, b1, b2, pos1, pos2, vec);
     }
   }
 
-  mj_freeStack(d);
   if (skip) {
     mj_freeStack(d);
   }
