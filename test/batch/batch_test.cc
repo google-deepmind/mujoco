@@ -1681,6 +1681,140 @@ TEST_F(BatchTest, StepStage) {
   }
 }
 
+// cacc, cfrc_int and cfrc_ext as outputs are what mj_rnePostConstraint gives
+// after the step, or after the forward at mjSTAGE_ACC, without a sensor that
+// needs them; computing them changes no state
+TEST_F(BatchTest, PostConstraintOutputs) {
+  MjModelPtr model = LoadModelFromString(kContactXml);
+  mjModel* m = model.get();
+  ASSERT_EQ(m->nsensor, 0);
+  int size = 6 * m->nbody;
+  int qvel = Offset(m, mjSTATE_QVEL);
+  for (int integrator : {mjINT_EULER, mjINT_RK4, mjINT_IMPLICITFAST}) {
+    m->opt.integrator = integrator;
+    for (int persistent : {0, 1}) {
+      for (int stage : {mjSTAGE_NONE, mjSTAGE_VEL, mjSTAGE_ACC}) {
+        SCOPED_TRACE(testing::Message()
+                     << "integrator " << integrator << " persistent "
+                     << persistent << " stage " << stage);
+        BatchPtr batch(MakeBatch(m, kNsim, 2, persistent));
+        mjBatch* b = batch.b;
+        const mjtNum* got[3];
+        const char* names[3] = {"cacc", "cfrc_int", "cfrc_ext"};
+        for (int f = 0; f < 3; ++f) {
+          got[f] =
+              static_cast<mjtNum*>(mjb_output(b, names[f], nullptr, nullptr));
+        }
+        std::vector<MjDataPtr> data;
+        for (int i = 0; i < kNsim; ++i) {
+          batch.Row(i)[qvel] = 0.1 * i;
+          data.push_back(MakeData(model));
+          data[i]->qvel[0] = 0.1 * i;
+        }
+        for (int call = 0; call < 20; ++call) {
+          ASSERT_EQ(mjb_step(b, nullptr, 0, 3, stage), 0);
+          for (int i = 0; i < kNsim; ++i) {
+            mjData* d = data[i].get();
+            for (int k = 0; k < 3; ++k) mj_step(m, d);
+            if (stage == mjSTAGE_ACC) mj_forward(m, d);
+            mj_rnePostConstraint(m, d);
+            const mjtNum* want[3] = {d->cacc, d->cfrc_int, d->cfrc_ext};
+            for (int f = 0; f < 3; ++f) {
+              ASSERT_EQ(std::vector<mjtNum>(got[f] + i * size,
+                                            got[f] + (i + 1) * size),
+                        std::vector<mjtNum>(want[f], want[f] + size))
+                  << names[f] << " call " << call << " sim " << i;
+            }
+            ASSERT_EQ(
+                std::vector<mjtNum>(batch.Row(i), batch.Row(i) + mjb_nstate(b)),
+                GetState(m, d));
+          }
+        }
+        // the bodies rest on each other: the forces are not all zero
+        EXPECT_NE(std::vector<mjtNum>(got[2], got[2] + size),
+                  std::vector<mjtNum>(size, 0));
+
+        // a reset leaves no force of the step, and a forward computes them
+        ASSERT_EQ(mjb_reset(b, nullptr, 0, nullptr, mjSTAGE_NONE), 0);
+        EXPECT_EQ(std::vector<mjtNum>(got[2], got[2] + kNsim * size),
+                  std::vector<mjtNum>(kNsim * size, 0));
+        for (int i = 0; i < kNsim; ++i) batch.Row(i)[2] = 0.1 - 0.001 * i;
+        ASSERT_EQ(mjb_forward(b, nullptr, 0, mjSTAGE_ACC), 0);
+        for (int i = 0; i < kNsim; ++i) {
+          mjData* d = data[i].get();
+          mj_setState(m, d, batch.Row(i), mjSTATE_INTEGRATION);
+          mj_forward(m, d);
+          mj_rnePostConstraint(m, d);
+          EXPECT_EQ(
+              std::vector<mjtNum>(got[2] + i * size, got[2] + (i + 1) * size),
+              std::vector<mjtNum>(d->cfrc_ext, d->cfrc_ext + size))
+              << "sim " << i;
+        }
+      }
+    }
+  }
+}
+
+// outputs that need mj_rnePostConstraint leave the trajectory and the sensors
+// that call it lazily as they are, including when a step continues
+TEST_F(BatchTest, PostConstraintOutputsChangeNothingElse) {
+  MjModelPtr model = LoadModelFromString(kXml);
+  const mjModel* m = model.get();
+  for (int persistent : {0, 1}) {
+    BatchPtr plain(MakeBatch(m, kNsim, 2, persistent));
+    BatchPtr bound(MakeBatch(m, kNsim, 2, persistent));
+    ASSERT_THAT(mjb_output(bound.b, "cfrc_ext", nullptr, nullptr), NotNull());
+    const mjtNum* sensor[2];
+    int k = 0;
+    for (BatchPtr* batch : {&plain, &bound}) {
+      sensor[k++] = static_cast<mjtNum*>(
+          mjb_output(batch->b, "sensordata", nullptr, nullptr));
+      int ctrl = Offset(m, mjSTATE_CTRL);
+      for (int i = 0; i < kNsim; ++i) batch->Row(i)[ctrl] = 0.1 * i;
+    }
+    for (int call = 0; call < 20; ++call) {
+      for (BatchPtr* batch : {&plain, &bound}) {
+        ASSERT_EQ(mjb_step(batch->b, nullptr, 0, 2, mjSTAGE_VEL), 0);
+      }
+      EXPECT_EQ(std::memcmp(plain.Row(0), bound.Row(0),
+                            sizeof(mjtNum) * kNsim * mjb_nstate(plain.b)),
+                0)
+          << "persistent " << persistent << " call " << call;
+      EXPECT_EQ(std::memcmp(sensor[0], sensor[1],
+                            sizeof(mjtNum) * kNsim * m->nsensordata),
+                0)
+          << "persistent " << persistent << " call " << call;
+    }
+  }
+}
+
+// a rollout records them after every substep, bound as outputs or not
+TEST_F(BatchTest, PostConstraintRecords) {
+  MjModelPtr model = LoadModelFromString(kContactXml);
+  const mjModel* m = model.get();
+  constexpr int nstep = 50;
+  int size = 6 * m->nbody;
+  for (bool output : {false, true}) {
+    BatchPtr batch(MakeBatch(m, kNsim, 2, 0));
+    if (output) mjb_output(batch.b, "cacc", nullptr, nullptr);
+    std::vector<mjtNum> got(kNsim * nstep * size);
+    mjBatchRecord record = {"cfrc_ext", 0, got.data()};
+    ASSERT_EQ(mjb_rollout(batch.b, nullptr, 0, nstep, nullptr, 0, &record, 1),
+              0);
+    MjDataPtr d = MakeData(model);
+    for (int k = 0; k < nstep; ++k) {
+      mj_step(m, d.get());
+      mj_rnePostConstraint(m, d.get());
+      for (int i = 0; i < kNsim; ++i) {
+        auto at = got.begin() + (i * nstep + k) * size;
+        ASSERT_EQ(std::vector<mjtNum>(at, at + size),
+                  std::vector<mjtNum>(d->cfrc_ext, d->cfrc_ext + size))
+            << "sim " << i << " substep " << k;
+      }
+    }
+  }
+}
+
 // reset at a lower stage, followed by randomization and forward, as in
 // reinforcement learning, gives what a reset at mjSTAGE_ACC does, with one
 // forward pass fewer
