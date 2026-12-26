@@ -230,6 +230,10 @@ Bug fixes
   both backends divided :math:`\dot{J}v` by the full implicit row factor :math:`f = 1 + hB + h^2 KI`, which suppressed
   it on stiff rows and increased loop-closure drift; they now apply the chord-consistent midpoint factor
   :math:`(1 + 1/f)/2`. Existing ``discrete`` models with these constraints can change trajectories.
+- Fixed the :ref:`PGS solver<soPGS>` with :ref:`elliptic<option-cone>` friction cones returning zero force for contacts
+  that separate while sliding fast enough for the solution to be non-zero. Previously, such contacts could remain stuck at
+  the tip of the cone for any number of iterations. Existing PGS trajectories with elliptic cones can change
+  (:issue:`4247`, reported by :github:user:`Shakhtar-Sankur`).
 - Fixed precision loss in capsule--capsule and sphere--capsule collisions under large common translations in MuJoCo
   (especially ``mjUSESINGLE``) and MuJoCo Warp. Previously, closest points and segment endpoints were constructed in
   world coordinates, which could round away small gaps or overlaps and flip contact detection; closest points are now

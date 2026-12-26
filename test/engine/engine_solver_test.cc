@@ -32,6 +32,7 @@ namespace {
 
 using ::std::max;
 using ::testing::NotNull;
+using ::testing::Pointwise;
 
 using SolverTest = MujocoTest;
 
@@ -349,6 +350,63 @@ TEST_F(SolverTest, SolversEquivalent) {
     mj_deleteData(data_truth);
     mj_deleteData(data);
     mj_deleteModel(model);
+  }
+}
+
+// A fast sliding contact can have non-zero force even if it is separating. PGS must find this force
+// when starting from zero, the tip of the elliptic cone, and stay at the tip when it is optimal.
+TEST_F(SolverTest, PGSLeavesEllipticConeTip) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" cone="elliptic" tolerance="0" iterations="500">
+      <flag warmstart="disable"/>
+    </option>
+    <worldbody>
+      <geom name="floor" type="plane" size="5 5 .1"/>
+      <body pos="0 0 0.0995">
+        <freejoint/>
+        <geom name="ball" size="0.1"/>
+      </body>
+    </worldbody>
+    <contact>
+      <pair geom1="floor" geom2="ball" friction="1 0.7 0.01 0.02 0.03"/>
+    </contact>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr newton = MakeData(model);
+  MjDataPtr pgs = MakeData(model);
+
+  for (int condim : {3, 4, 6}) {
+    model->pair_dim[0] = condim;
+    for (mjtJacobian jacobian : {mjJAC_DENSE, mjJAC_SPARSE}) {
+      model->opt.jacobian = jacobian;
+      for (mjtNum separation : {0.1, 0.2, 2.0}) {
+        for (mjData* data : {newton.get(), pgs.get()}) {
+          mj_resetData(model.get(), data);
+          data->qvel[0] = 0.5;
+          data->qvel[1] = 0.3;
+          data->qvel[2] = separation;
+          data->qvel[5] = 1;
+          model->opt.solver = data == pgs.get() ? mjSOL_PGS : mjSOL_NEWTON;
+          mj_forward(model.get(), data);
+          ASSERT_EQ(data->nefc, condim);
+        }
+
+        // slow separation: non-zero force, fast separation: zero force
+        if (separation < 1) {
+          EXPECT_GT(newton->efc_force[0], 1);
+        } else {
+          EXPECT_EQ(newton->efc_force[0], 0);
+        }
+        EXPECT_THAT(AsVector(pgs->efc_force, condim),
+                    Pointwise(MjNear(1e-6, 1e-2),
+                              AsVector(newton->efc_force, condim)))
+            << "condim " << condim << " separation " << separation
+            << (jacobian == mjJAC_DENSE ? " dense" : " sparse");
+      }
+    }
   }
 }
 
