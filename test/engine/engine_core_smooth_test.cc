@@ -7565,6 +7565,16 @@ TEST_F(CoreSmoothTest, FlexDynamicBVHBitExact) {
     }
     check_bvh_exact(f);
   }
+
+  // Deform again with midphase disabled. IPC and SDF collision still use the
+  // dynamic bounds, which must follow the new positions.
+  m->opt.disableflags |= mjDSBL_MIDPHASE;
+  mj_integratePos(m, d->qpos, d->qvel, 0.05);
+  mj_kinematics(m, d);
+  mj_flex(m, d);
+  for (int f = 0; f < m->nflex; ++f) {
+    check_bvh_exact(f);
+  }
 }
 
 // mj_rnePostConstraint (addTendon) avoids cancellation on downstream segments
