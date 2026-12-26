@@ -108,6 +108,32 @@ TEST_F(PassiveTest, GravcompNestedBody) {
   EXPECT_NEAR(d->qacc[2], 2.0, 0.1);
 }
 
+// negative gravcomp adds weight, also when no other body has positive gravcomp
+TEST_F(PassiveTest, GravcompNegative) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body gravcomp="-0.5">
+        <joint type="slide"/>
+        <geom size="0.2" mass="2"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  EXPECT_EQ(m->ngravcomp, 1);
+  EXPECT_TRUE(m->flg_gravcomp);
+  mj_forward(m.get(), d.get());
+  EXPECT_MJTNUM_EQ(d->qfrc_gravcomp[0], -10);
+  EXPECT_MJTNUM_EQ(d->qacc[0], -15);
+}
+
 TEST_F(PassiveTest, PolyStiffnessSlide) {
   static constexpr char xml[] = R"(
   <mujoco>
