@@ -6476,5 +6476,350 @@ TEST_F(DerivativeTest, AddJTBJSparseMatchesDense) {
   }
 }
 
+TEST_F(DerivativeTest, TransitionFDForceRangeAndClampCtrl) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="implicitfast"/>
+    <worldbody>
+      <body>
+        <joint name="j0" type="hinge"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body pos="0.5 0 0">
+        <joint name="j1" type="hinge"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body pos="1.0 0 0">
+        <joint name="j2" type="hinge"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body pos="1.5 0 0">
+        <joint name="j3" type="hinge"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <position name="pos_act" joint="j0" kp="10"
+                ctrlrange="-1 1" forcerange="-2 2"/>
+      <general name="neg_gain" joint="j1" biastype="affine"
+               gainprm="-10" biasprm="0 10 0"
+               ctrlrange="-1 1" forcerange="-2 2"/>
+      <position name="pos_damped" joint="j2" kp="10" kv="2"
+                ctrlrange="-1 1" forcerange="-2 2"/>
+      <general name="stateful_filt" joint="j3" dyntype="filter" dynprm="0.05"
+               gainprm="10" ctrlrange="-1 1" forcerange="-2 2"/>
+    </actuator>
+    <sensor>
+      <actuatorfrc actuator="pos_act"/>
+      <actuatorfrc actuator="neg_gain"/>
+      <actuatorfrc actuator="pos_damped"/>
+    </sensor>
+  </mujoco>)";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m, NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  const int nv = m->nv;
+  const int na = m->na;
+  const int nu = m->nu;
+  const int ns = m->nsensordata;
+  const int ndx = 2 * nv + na;
+  const mjtNum eps = MjEps(1e-6, 1e-3);
+
+  const mjtNum q0 = static_cast<mjtNum>(0.15);
+  const mjtNum v2 = static_cast<mjtNum>(-0.3);
+  auto reset_state = [&]() {
+    mj_resetData(m.get(), d.get());
+    d->qpos[0] = q0;
+    d->qpos[1] = q0;
+    d->qpos[2] = q0;
+    d->qvel[2] = v2;
+    d->act[0] = static_cast<mjtNum>(0.5);  // force = 5 > 2 (force-clamped)
+  };
+
+  // Reference interior derivatives (strictly unclamped)
+  reset_state();
+  const mjtNum u0_hi = q0 + static_cast<mjtNum>(0.2);   // algebraic upper force bound
+  const mjtNum u0_lo = q0 - static_cast<mjtNum>(0.2);   // algebraic lower force bound
+  const mjtNum u1_hi_frc = q0 - static_cast<mjtNum>(0.2);  // force = +2 (gain=-10)
+  const mjtNum u1_lo_frc = q0 + static_cast<mjtNum>(0.2);  // force = -2 (gain=-10)
+  const mjtNum bias2 = -10 * q0 - 2 * v2;
+  const mjtNum u2_mid = -bias2 / 10;
+  const mjtNum u2_hi = (static_cast<mjtNum>(2) - bias2) / 10;
+
+  d->ctrl[0] = q0;
+  d->ctrl[1] = q0;
+  d->ctrl[2] = u2_mid;
+  d->ctrl[3] = static_cast<mjtNum>(0.4);
+  std::vector<mjtNum> B_ref(ndx * nu), D_ref(ns * nu);
+  mjd_transitionFD(m.get(), d.get(), eps, /*flg_centered=*/1, nullptr,
+                   B_ref.data(), nullptr, D_ref.data());
+  ASSERT_GT(mju_abs(B_ref[nv * nu + 0]), 0);
+  ASSERT_GT(mju_abs(B_ref[(nv + 1) * nu + 1]), 0);
+  ASSERT_GT(mju_abs(B_ref[(nv + 2) * nu + 2]), 0);
+  EXPECT_NEAR(D_ref[0 * nu + 0], 10, MjTol(1e-9, 1e-3));
+  EXPECT_NEAR(D_ref[1 * nu + 1], -10, MjTol(1e-9, 1e-3));
+  EXPECT_NEAR(D_ref[2 * nu + 2], 10, MjTol(1e-9, 1e-3));
+
+  // Stateful actuator has force saturated (act=0.5 -> force=5 -> clamped to 2),
+  // but d(act_next)/d(ctrl) must remain nonzero.
+  EXPECT_GT(mju_abs(B_ref[(2 * nv) * nu + 3]), 0);
+
+  for (mjtBool centered : {mjtBool(0), mjtBool(1)}) {
+    // Continuous actuators (pos_act, neg_gain): exact inward derivative both on
+    // the forcerange boundary (offset=0) and within eps inside it (-0.3*eps).
+    for (mjtNum offset : {mjtNum(0), static_cast<mjtNum>(-0.3) * eps}) {
+      reset_state();
+      d->ctrl[0] = u0_hi + offset;
+      d->ctrl[1] = u1_hi_frc - offset;
+      d->ctrl[2] = u2_hi - static_cast<mjtNum>(0.3) * eps;
+      std::vector<mjtNum> B(ndx * nu), D(ns * nu);
+      mjd_transitionFD(m.get(), d.get(), eps, centered, nullptr, B.data(),
+                       nullptr, D.data());
+      EXPECT_NEAR(B[0 * nu + 0], B_ref[0 * nu + 0], MjTol(1e-9, 1e-4));
+      EXPECT_NEAR(B[nv * nu + 0], B_ref[nv * nu + 0], MjTol(1e-8, 1e-2));
+      EXPECT_NEAR(D[0 * nu + 0], 10, MjTol(1e-8, 1e-2));
+      EXPECT_NEAR(B[(nv + 1) * nu + 1], B_ref[(nv + 1) * nu + 1],
+                  MjTol(1e-8, 1e-2));
+      EXPECT_NEAR(D[1 * nu + 1], -10, MjTol(1e-8, 1e-2));
+
+      // Implicit-damped actuator within eps of forcerange must nudge inward
+      // rather than differencing across the mjd_actuatorDerivSkip kv-drop jump.
+      EXPECT_NEAR(B[(nv + 2) * nu + 2], B_ref[(nv + 2) * nu + 2],
+                  MjTol(1e-8, 1e-2));
+      EXPECT_NEAR(D[2 * nu + 2], 10, MjTol(1e-8, 1e-2));
+    }
+
+    // Lower force boundary on pos_act (u0_lo) and upper ctrl bound on neg_gain (u1_lo_frc)
+    reset_state();
+    d->ctrl[0] = u0_lo;
+    d->ctrl[1] = u1_lo_frc;
+    d->ctrl[2] = u2_hi;  // on clamped kv-dropped branch under implicitfast
+    std::vector<mjtNum> B(ndx * nu), D(ns * nu);
+    mjd_transitionFD(m.get(), d.get(), eps, centered, nullptr, B.data(),
+                     nullptr, D.data());
+    EXPECT_NEAR(B[nv * nu + 0], B_ref[nv * nu + 0], MjTol(1e-8, 1e-2));
+    EXPECT_NEAR(D[0 * nu + 0], 10, MjTol(1e-8, 1e-2));
+    EXPECT_NEAR(B[(nv + 1) * nu + 1], B_ref[(nv + 1) * nu + 1],
+                MjTol(1e-8, 1e-2));
+    EXPECT_NEAR(D[1 * nu + 1], -10, MjTol(1e-8, 1e-2));
+    EXPECT_EQ(B[(nv + 2) * nu + 2], 0);
+    EXPECT_EQ(D[2 * nu + 2], 0);
+
+    // Strictly force-saturated controls still inside legal ctrlrange=[-1, 1] -> zero B, D
+    reset_state();
+    d->ctrl[0] = static_cast<mjtNum>(0.8);
+    d->ctrl[1] = static_cast<mjtNum>(0.8);
+    d->ctrl[2] = static_cast<mjtNum>(0.8);
+    mjd_transitionFD(m.get(), d.get(), eps, centered, nullptr, B.data(),
+                     nullptr, D.data());
+    EXPECT_EQ(B[0 * nu + 0], 0);
+    EXPECT_EQ(B[nv * nu + 0], 0);
+    EXPECT_EQ(D[0 * nu + 0], 0);
+    EXPECT_EQ(B[(nv + 1) * nu + 1], 0);
+    EXPECT_EQ(D[1 * nu + 1], 0);
+    EXPECT_EQ(B[(nv + 2) * nu + 2], 0);
+    EXPECT_EQ(D[2 * nu + 2], 0);
+  }
+
+  // Verify mjDSBL_CLAMPCTRL allows differentiating outside ctrlrange when not force-clamped.
+  static constexpr char kClampXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="j" type="hinge"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="j" ctrlrange="-1 1"/>
+    </actuator>
+  </mujoco>)";
+  MjModelPtr mc = LoadModelFromString(kClampXml, error, sizeof(error));
+  ASSERT_THAT(mc, NotNull()) << error;
+  MjDataPtr dc = MakeData(mc);
+  dc->ctrl[0] = 2.0;
+  std::vector<mjtNum> Bc(2);
+  mjd_transitionFD(mc.get(), dc.get(), eps, /*flg_centered=*/1, nullptr,
+                   Bc.data(), nullptr, nullptr);
+  EXPECT_EQ(Bc[1], 0);
+
+  mc->opt.disableflags |= mjDSBL_CLAMPCTRL;
+  mjd_transitionFD(mc.get(), dc.get(), eps, /*flg_centered=*/1, nullptr,
+                   Bc.data(), nullptr, nullptr);
+  EXPECT_GT(Bc[1], 0);
+
+  // Large-offset ULP check (|q| = 700, where 0.01*eps < 1 float ULP): inward
+  // slack must remain >= 1 ULP so forward FD one step below u_hi never crosses
+  // the implicitfast damping-drop jump.
+  m->opt.disableflags |= mjDSBL_CLAMPCTRL;
+  mj_resetData(m.get(), d.get());
+  const mjtNum q_big = static_cast<mjtNum>(700);
+  d->qpos[2] = q_big;
+  d->qvel[2] = v2;
+  const mjtNum bias_big = -10 * q_big - 2 * v2;
+  const mjtNum u_big_hi = (static_cast<mjtNum>(2) - bias_big) / 10;
+  d->ctrl[2] = u_big_hi - static_cast<mjtNum>(0.97) * eps;
+  std::vector<mjtNum> B_big(ndx * nu);
+  mjd_transitionFD(m.get(), d.get(), eps, /*flg_centered=*/0, nullptr,
+                   B_big.data(), nullptr, nullptr);
+  EXPECT_NEAR(B_big[(nv + 2) * nu + 2], B_ref[(nv + 2) * nu + 2],
+              MjTol(1e-6, 0.5));
+}
+
+// under the discrete integrator a saturated actuator drops out of the effective
+// metric, so the transition jumps at forcerange even without velocity feedback
+TEST_F(DerivativeTest, TransitionFDForceRangeDiscrete) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete"/>
+    <worldbody>
+      <body>
+        <joint name="j0" type="hinge"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body pos="0.5 0 0">
+        <joint name="j1" type="hinge"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <position name="pos" joint="j0" kp="10"
+                ctrlrange="-1 1" forcerange="-2 2"/>
+      <position name="pos_damped" joint="j1" kp="10" kv="2"
+                ctrlrange="-1 1" forcerange="-2 2"/>
+    </actuator>
+  </mujoco>)";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m, NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  const int nv = m->nv;
+  const int nu = m->nu;
+  const mjtNum eps = MjEps(1e-6, 1e-3);
+
+  const mjtNum q = 0.15;
+  const mjtNum v = -0.3;
+  auto reset_state = [&]() {
+    mj_resetData(m.get(), d.get());
+    d->qpos[0] = q;
+    d->qpos[1] = q;
+    d->qvel[1] = v;
+  };
+
+  // controls at zero force and at the upper force limit
+  const mjtNum bias = -10 * q - 2 * v;
+  const mjtNum mid[2] = {q, -bias / 10};
+  const mjtNum hi[2] = {(2 + 10 * q) / 10, (2 - bias) / 10};
+
+  // unclamped reference
+  reset_state();
+  mju_copy(d->ctrl, mid, nu);
+  std::vector<mjtNum> B_ref(2 * nv * nu);
+  mjd_transitionFD(m.get(), d.get(), eps, /*flg_centered=*/1, nullptr,
+                   B_ref.data(), nullptr, nullptr);
+  ASSERT_GT(B_ref[nv * nu + 0], 0);
+  ASSERT_GT(B_ref[(nv + 1) * nu + 1], 0);
+
+  for (mjtBool centered : {mjtBool(0), mjtBool(1)}) {
+    std::vector<mjtNum> B(2 * nv * nu);
+
+    // within eps of the limit: nudge inward, do not difference across the jump
+    reset_state();
+    for (int i = 0; i < nu; i++) {
+      d->ctrl[i] = hi[i] - eps * 3 / 10;
+    }
+    mjd_transitionFD(m.get(), d.get(), eps, centered, nullptr, B.data(),
+                     nullptr, nullptr);
+    EXPECT_NEAR(B[nv * nu + 0], B_ref[nv * nu + 0], MjTol(5e-9, 5e-3));
+    EXPECT_NEAR(B[(nv + 1) * nu + 1], B_ref[(nv + 1) * nu + 1],
+                MjTol(1e-9, 2e-3));
+
+    // on the limit: saturated branch, zero derivative
+    reset_state();
+    mju_copy(d->ctrl, hi, nu);
+    mjd_transitionFD(m.get(), d.get(), eps, centered, nullptr, B.data(),
+                     nullptr, nullptr);
+    EXPECT_EQ(B[nv * nu + 0], 0);
+    EXPECT_EQ(B[(nv + 1) * nu + 1], 0);
+  }
+}
+
+// a tendon actuator force limit scales forces before forcerange is applied, so
+// a saturated actuator still changes the force of its neighbor on the tendon
+TEST_F(DerivativeTest, TransitionFDForceRangeTendonActuatorFrcRange) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002"/>
+    <worldbody>
+      <body>
+        <joint name="j0" type="hinge"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body pos="0.5 0 0">
+        <joint name="j1" type="hinge"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="t" actuatorfrclimited="true" actuatorfrcrange="-3 3">
+        <joint joint="j0" coef="1"/>
+        <joint joint="j1" coef="0.5"/>
+      </fixed>
+    </tendon>
+    <actuator>
+      <general name="a" tendon="t" gainprm="10"
+               ctrlrange="-1 1" forcerange="-2 2"/>
+      <motor name="b" tendon="t" ctrlrange="-1 1"/>
+    </actuator>
+    <sensor>
+      <actuatorfrc actuator="a"/>
+      <actuatorfrc actuator="b"/>
+    </sensor>
+  </mujoco>)";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m, NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  const int nv = m->nv;
+  const int nu = m->nu;
+  const int ns = m->nsensordata;
+  const mjtNum eps = MjEps(1e-6, 1e-3);
+
+  // raw forces (5, 1) exceed the tendon limit and are scaled to (2.5, 0.5),
+  // then a is clamped to its forcerange
+  d->ctrl[0] = 0.5;
+  d->ctrl[1] = 1;
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->actuator_force[0], 2);
+  ASSERT_EQ(d->actuator_force[1], 0.5);
+
+  for (mjtBool centered : {mjtBool(0), mjtBool(1)}) {
+    std::vector<mjtNum> B(2 * nv * nu), D(ns * nu);
+
+    // force of b is 3/(10*u + 1), with derivative -30/36 at u = 0.5
+    m->tendon_actfrclimited[0] = 1;
+    mjd_transitionFD(m.get(), d.get(), eps, centered, nullptr, B.data(),
+                     nullptr, D.data());
+    EXPECT_EQ(D[0 * nu + 0], 0);
+    EXPECT_NEAR(D[1 * nu + 0], -5.0 / 6, MjTol(2e-5, 2e-2));
+    EXPECT_LT(B[nv * nu + 0], 0);
+
+    // without the tendon limit a is saturated and nothing depends on its ctrl
+    m->tendon_actfrclimited[0] = 0;
+    mjd_transitionFD(m.get(), d.get(), eps, centered, nullptr, B.data(),
+                     nullptr, D.data());
+    EXPECT_EQ(D[0 * nu + 0], 0);
+    EXPECT_EQ(D[1 * nu + 0], 0);
+    EXPECT_EQ(B[nv * nu + 0], 0);
+  }
+}
+
 }  // namespace
 }  // namespace mujoco
