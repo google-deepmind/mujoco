@@ -4115,7 +4115,12 @@ Finite differenced continuous-time inverse-dynamics Jacobians.
 Letting :math:`x, a` denote the current :ref:`state<siPhysicsState>` and acceleration vectors in an mjData instance, and
 letting :math:`f, s` denote the forces computed by the inverse dynamics (``qfrc_inverse``), the function
 :ref:`mj_inverse` computes :math:`(x,a) \rightarrow (f,s)`. :ref:`mjd_inverseFD` computes seven associated Jacobians
-using finite-differencing. These matrices and their dimensions are:
+by finite differences, with one exception. For unconstrained continuous inverse dynamics, the force is affine in
+acceleration, so ``DfDa`` is obtained directly from the mass matrix. Finite differences are retained when subtracting
+actuator forces if actuator callbacks are registered or the model has plugins, since custom actuators can depend on
+acceleration. Sensor derivatives always use finite differences.
+
+The matrices and their dimensions are:
 
 .. csv-table::
    :header: "matrix", "Jacobian", "dimension"
