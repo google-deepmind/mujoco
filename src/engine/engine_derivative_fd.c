@@ -20,6 +20,7 @@
 #include <mujoco/mjmacro.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
+#include "engine/engine_callback.h"
 #include "engine/engine_core_util.h"
 #include "engine/engine_forward.h"
 #include "engine/engine_inverse.h"
@@ -601,6 +602,14 @@ void mjd_inverseFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_actuatio
   inverseSkip(m, d, mjSTAGE_NONE, skipsensor, flg_actuation, force);
   if (sensor) mju_copy(sensor, d->sensordata, ns);
   if (mass) mju_copy(mass, d->M, nC);
+
+  // Unconstrained continuous inverse dynamics is affine in qacc with symmetric slope M.
+  // Custom actuators can read qacc when their forces are subtracted.
+  if (DfDa && !d->nefc && !mjENABLED(mjENBL_INVDISCRETE) && !d->efm_active &&
+      !(flg_actuation && (m->nplugin || mjcb_act_dyn || mjcb_act_gain || mjcb_act_bias))) {
+    mj_fullM(m, d, DfDa);
+    DfDa = NULL;  // still difference acceleration sensors if requested
+  }
 
   // acceleration: skip = mjSTAGE_VEL
   if (DfDa || DsDa) {

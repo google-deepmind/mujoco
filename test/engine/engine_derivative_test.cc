@@ -1482,6 +1482,106 @@ TEST_F(DerivativeTest, LinearSystemInverse) {
   mj_deleteModel(model);
 }
 
+// Parallel slides share the root velocity, but siblings have no cross inertia.
+TEST_F(DerivativeTest, InverseFDAcceleration) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint type="slide"/>
+        <geom size=".1" mass="2"/>
+        <body pos="0 0 1">
+          <joint type="slide"/>
+          <geom size=".1" mass="3"/>
+          <site name="tip"/>
+        </body>
+        <body pos="0 0 2">
+          <joint type="slide"/>
+          <geom size=".1" mass="5"/>
+        </body>
+      </body>
+    </worldbody>
+    <sensor><accelerometer site="tip"/></sensor>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(xml);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  d->qacc[0] = 0.75;
+  mjtNum force[9], sensor[9];
+  for (bool actuation : {false, true}) {
+    mju_fill(force, -1, 9);
+    mjd_inverseFD(m.get(), d.get(), MjEps(1e-6, 1e-2), actuation, nullptr, nullptr, force,
+                  nullptr, nullptr, actuation ? sensor : nullptr, nullptr);
+    EXPECT_EQ(d->nefc, 0);
+    EXPECT_THAT(force, ElementsAre(10, 3, 5, 3, 3, 0, 5, 0, 5));
+    EXPECT_EQ(d->qacc[0], 0.75);
+  }
+  EXPECT_THAT(sensor, Pointwise(MjNear(1e-8, 2e-4),
+                                vector<mjtNum>{0, 0, 1, 0, 0, 1, 0, 0, 0}));
+}
+
+// Compare each excluded case to two independent full inverse evaluations.
+TEST_F(DerivativeTest, InverseFDAccelerationFallback) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="plane" size="1 1 .1"/>
+      <body pos="0 0 .1">
+        <joint type="slide" damping="20"/>
+        <geom size=".1" mass="10"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(xml);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  constexpr mjtNum eps = 0.125;
+  for (int i = 0; i < 3; ++i) {
+    SCOPED_TRACE(i);
+    m->opt.integrator = i == 2 ? mjINT_DISCRETE : mjINT_EULER;
+    m->opt.enableflags = i == 1 ? mjENBL_INVDISCRETE : 0;
+    d->qpos[0] = i == 0 ? -0.01 : 1;
+    mjtNum result;
+    mjd_inverseFD(m.get(), d.get(), eps, false, nullptr, nullptr, &result,
+                  nullptr, nullptr, nullptr, nullptr);
+    EXPECT_EQ(d->nefc > 0, i == 0);
+    EXPECT_EQ(d->efm_active != 0, i == 2);
+    mj_inverse(m.get(), d.get());
+    mjtNum center = d->qfrc_inverse[0];
+    d->qacc[0] += eps;
+    mj_inverse(m.get(), d.get());
+    d->qacc[0] -= eps;
+    EXPECT_MJTNUM_EQ(result, (d->qfrc_inverse[0] - center) / eps);
+    EXPECT_GT(std::abs(result - d->M[0]), 1e-3);
+  }
+}
+
+// User actuator forces can depend on acceleration even with no constraints.
+TEST_F(DerivativeTest, InverseFDAccelerationUserBias) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="j" type="slide"/>
+        <geom size=".1" mass="2"/>
+      </body>
+    </worldbody>
+    <actuator><general joint="j" biastype="user"/></actuator>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(xml);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  mjfAct previous = mjcb_act_bias;
+  mjcb_act_bias = [](const mjModel*, const mjData* d, int) {
+    return 3 * d->qacc[0];
+  };
+  mjtNum result;
+  mjd_inverseFD(m.get(), d.get(), 0.125, true, nullptr, nullptr, &result,
+                nullptr, nullptr, nullptr, nullptr);
+  mjcb_act_bias = previous;
+  EXPECT_MJTNUM_EQ(result, -1);
+}
+
 // mjd_inverseFD updates actuation before acceleration sensors when
 // flg_actuation=1
 TEST_F(DerivativeTest, InverseFDActuationSensor) {
