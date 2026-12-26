@@ -1094,5 +1094,131 @@ TEST_F(SdfTest, FlexDim0SDFCollision) {
   }
 }
 
+// 1D flexes against a table and a ball, as SDFs and as native geoms.
+static std::string RodXml(const char* geom, const char* flex) {
+  return std::string(R"(<mujoco>
+    <option timestep="0.004" integrator="discrete"/>
+    <asset>
+      <mesh name="table" vertex="-.4 -.4 -.1  .4 -.4 -.1  .4 .4 -.1  -.4 .4 -.1
+                                 -.4 -.4  0   .4 -.4  0   .4 .4  0   -.4 .4  0"/>
+      <mesh name="ball" builtin="sphere" params="3" scale=".03 .03 .03"/>
+    </asset>
+    <worldbody>
+      <geom )") + geom + "/>" + flex + "</worldbody></mujoco>";
+}
+
+TEST_F(SdfTest, FlexDim1RestsOnSdf) {
+  // round rope and box-section rod, dropped from 3 cm above the table
+  static constexpr char kRope[] = R"(
+    <flexcomp name="rod" type="grid" count="8 1 1" spacing=".06 .06 .06"
+              pos="0 0 .04" dim="1" mass=".5" radius=".01">
+      <contact ipc="%"/>
+      <edge equality="true"/>
+    </flexcomp>)";
+  static constexpr char kBoxRod[] = R"(
+    <flexcomp name="rod" type="grid" count="8 1 1" spacing=".06 .06 .06"
+              pos="0 0 .04" dim="1" mass=".5" radius=".01">
+      <contact ipc="%"/>
+      <elasticity young="1e6" damping="0.01" section="box"
+                  sectionsize=".02 .01"/>
+    </flexcomp>)";
+  for (const char* flex : {kRope, kBoxRod}) {
+    for (const char* ipc : {"false", "true"}) {
+      // the compiler rejects box-section rods with IPC
+      if (flex == kBoxRod && ipc[0] == 't') continue;
+      std::string flex_xml = flex;
+      flex_xml.replace(flex_xml.find('%'), 1, ipc);
+      std::string xml = RodXml("type=\"sdf\" mesh=\"table\"", flex_xml.c_str());
+      SCOPED_TRACE(xml);
+      char error[1024];
+      MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+      ASSERT_THAT(m.get(), NotNull()) << error;
+      ASSERT_EQ(m->flex_dim[0], 1);
+      MjDataPtr d = MakeData(m);
+      for (int i = 0; i < 300; i++) mj_step(m.get(), d.get());
+      EXPECT_GE(d->ncon, 2);
+      for (int v = 0; v < m->flex_vertnum[0]; v++) {
+        EXPECT_NEAR(d->flexvert_xpos[3*v + 2], 0.01, 0.005);
+      }
+    }
+  }
+}
+
+TEST_F(SdfTest, FlexDim1ContactMatchesNative) {
+  // one segment above the table: a contact at each end, as for a box geom
+  // one segment above the ball, touching between its vertices: one contact
+  static constexpr char kFlat[] = R"(
+    <flexcomp name="rod" type="grid" count="2 1 1" spacing=".2 .2 .2"
+              pos="0 0 .008" dim="1" mass=".5" radius=".01"/>)";
+  static constexpr char kAcross[] = R"(
+    <flexcomp name="rod" type="grid" count="2 1 1" spacing=".2 .2 .2"
+              pos=".03 0 .038" dim="1" mass=".5" radius=".01"/>)";
+  struct Case {
+    const char* sdf;
+    const char* native;
+    const char* flex;
+    int ncon;
+  };
+  for (const Case& c : {
+           Case{"type=\"sdf\" mesh=\"table\"",
+                "type=\"box\" size=\".4 .4 .05\" pos=\"0 0 -.05\"", kFlat, 2},
+           Case{"type=\"sdf\" mesh=\"ball\"", "type=\"sphere\" size=\".03\"",
+                kAcross, 1}}) {
+    char error[1024];
+    MjModelPtr m1 = LoadModelFromString(RodXml(c.sdf, c.flex).c_str(), error,
+                                        sizeof(error));
+    ASSERT_THAT(m1.get(), NotNull()) << error;
+    MjModelPtr m2 = LoadModelFromString(RodXml(c.native, c.flex).c_str(),
+                                        error, sizeof(error));
+    ASSERT_THAT(m2.get(), NotNull()) << error;
+    MjDataPtr d1 = MakeData(m1), d2 = MakeData(m2);
+    mj_fwdPosition(m1.get(), d1.get());
+    mj_fwdPosition(m2.get(), d2.get());
+    ASSERT_EQ(d1->ncon, c.ncon);
+    ASSERT_EQ(d2->ncon, c.ncon);
+    for (int i = 0; i < c.ncon; i++) {
+      // contacts may come in a different order
+      const mjContact& con = d1->contact[i];
+      bool same = c.ncon == 1 ||
+                  (con.pos[0] > 0) == (d2->contact[0].pos[0] > 0);
+      const mjContact& ref = d2->contact[same ? 0 : 1];
+      EXPECT_EQ(con.flex[1], 0);
+      EXPECT_EQ(con.elem[1], 0);
+      EXPECT_NEAR(con.dist, ref.dist, 1e-3);
+      EXPECT_LT(mju_dist3(con.pos, ref.pos), 5e-3);
+      EXPECT_GT(mju_dot3(con.frame, ref.frame), 0.99);
+    }
+  }
+}
+
+TEST_F(SdfTest, FlexDim1AttachedToSdfBody) {
+  // the segment attached to the SDF body does not collide with it
+  static constexpr char kXml[] = R"(<mujoco>
+    <asset>
+      <mesh name="ball" builtin="sphere" params="3" scale=".1 .1 .1"/>
+    </asset>
+    <worldbody>
+      <body name="ball">
+        <freejoint/>
+        <geom type="sdf" mesh="ball"/>
+      </body>
+      <flexcomp name="rope" type="grid" count="3 1 1" spacing=".1 .1 .1"
+                pos=".19 0 0" dim="1" mass=".5" radius=".005">
+        <pin id="0"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  int body = mj_name2id(m.get(), mjOBJ_BODY, "ball");
+  MjDataPtr d = MakeData(m);
+  mj_fwdPosition(m.get(), d.get());
+  EXPECT_GT(d->ncon, 0);
+  m->flex_vertbodyid[0] = body;
+  mj_fwdPosition(m.get(), d.get());
+  EXPECT_EQ(d->ncon, 0);
+}
+
 }  // namespace
 }  // namespace mujoco
