@@ -14,6 +14,7 @@
 
 #include "engine/engine_derivative_fd.h"
 
+#include <float.h>
 #include <stddef.h>
 
 #include <mujoco/mjdata.h>
@@ -120,6 +121,153 @@ static void clampedStateDiff(const mjModel* m, mjtNum* ds, const mjtNum* s, cons
 static int inRange(const mjtNum x1, const mjtNum x2, const mjtNum* range) {
   return x1 >= range[0] && x1 <= range[1] &&
          x2 >= range[0] && x2 <= range[1];
+}
+
+
+// compute effective active control ranges by intersecting ctrlrange with stateless SISO forcerange
+static void effectiveCtrlRanges(const mjModel* m, const mjData* d, mjtNum eps,
+                                mjtBool* limited, mjtNum* range) {
+#ifdef mjUSESINGLE
+  const mjtNum kMachEps = FLT_EPSILON;
+#else
+  const mjtNum kMachEps = DBL_EPSILON;
+#endif
+
+  int nu = m->nu;
+  int clampctrl = !mjDISABLED(mjDSBL_CLAMPCTRL);
+  for (int u=0; u < nu; u++) {
+    if (clampctrl && m->actuator_ctrllimited[u]) {
+      limited[u] = 1;
+      range[2*u] = m->actuator_ctrlrange[2*u];
+      range[2*u+1] = m->actuator_ctrlrange[2*u+1];
+    } else {
+      limited[u] = 0;
+      range[2*u] = -mjMAXVAL;
+      range[2*u+1] = mjMAXVAL;
+    }
+  }
+
+  if (mjDISABLED(mjDSBL_ACTUATION)) {
+    return;
+  }
+
+  for (int i=0; i < m->nactuator; i++) {
+    // restrict to enabled, non-plugin, stateless SISO actuators with per-actuator force limits
+    if (!m->actuator_forcelimited[i] || mj_actuatorDisabled(m, i) || m->actuator_plugin[i] >= 0 ||
+        m->actuator_dyntype[i] != mjDYN_NONE || m->actuator_actnum[i] != 0 ||
+        m->actuator_ctrlnum[i] != 1 || m->actuator_outnum[i] != 1) {
+      continue;
+    }
+
+    // skip periodic wrap-eligible rotational transmissions (ball joints and refsite transmissions)
+    mjtTrn trntype = (mjtTrn)m->actuator_trntype[i];
+    if (trntype == mjTRN_SITE && m->actuator_trnid[2*i+1] >= 0) {
+      continue;
+    }
+    if ((trntype == mjTRN_JOINT || trntype == mjTRN_JOINTINPARENT) &&
+        m->jnt_type[m->actuator_trnid[2*i]] == mjJNT_BALL) {
+      continue;
+    }
+
+    // skip tendons with a total actuator force limit: forces are scaled before the forcerange
+    // clamp, so a saturated actuator can still change the other actuators on its tendon
+    if (trntype == mjTRN_TENDON && m->tendon_actfrclimited[m->actuator_trnid[2*i]]) {
+      continue;
+    }
+
+    int uadr = m->actuator_ctrladr[i];
+    int oadr = m->actuator_outadr[i];
+    mjtNum length = d->actuator_length[oadr];
+    mjtNum velocity = d->actuator_velocity[oadr];
+    const mjtNum* gainprm = m->actuator_gainprm + mjNGAIN*i;
+    const mjtNum* biasprm = m->actuator_biasprm + mjNBIAS*i;
+    int gain_vel_dep = 0;
+    int bias_vel_dep = 0;
+
+    mjtNum gain;
+    switch ((mjtGain)m->actuator_gaintype[i]) {
+    case mjGAIN_FIXED:
+      gain = gainprm[0];
+      break;
+    case mjGAIN_AFFINE:
+      gain = gainprm[0] + gainprm[1]*length + gainprm[2]*velocity;
+      gain_vel_dep = (gainprm[2] != 0);
+      break;
+    case mjGAIN_MUSCLE:
+      gain = mju_muscleGain(length, velocity, m->actuator_lengthrange + 2*oadr,
+                            m->actuator_acc0[oadr], gainprm);
+      gain_vel_dep = 1;
+      break;
+    case mjGAIN_PID:
+      if (m->actuator_ctrlspec[i] == mjINPUT_POS) {
+        gain = -biasprm[1];
+      } else if (m->actuator_ctrlspec[i] == mjINPUT_VEL) {
+        gain = -biasprm[2];
+      } else if (m->actuator_ctrlspec[i] == mjINPUT_FF) {
+        gain = 1;
+      } else {
+        continue;
+      }
+      break;
+    case mjGAIN_DCMOTOR:
+      if (m->actuator_ctrlspec[i] == mjINPUT_VOLTAGE && m->actuator_dynprm[mjNDYN*i] <= 0) {
+        gain = gainprm[1] / mj_dcmotorResistance(m, d, i);
+      } else {
+        continue;
+      }
+      break;
+    default:
+      continue;
+    }
+
+    mjtNum bias;
+    switch ((mjtBias)m->actuator_biastype[i]) {
+    case mjBIAS_NONE:
+      bias = 0;
+      break;
+    case mjBIAS_AFFINE:
+      bias = biasprm[0] + biasprm[1]*length + biasprm[2]*velocity;
+      bias_vel_dep = (biasprm[2] != 0);
+      break;
+    case mjBIAS_MUSCLE:
+      bias = mju_muscleBias(length, m->actuator_lengthrange + 2*oadr,
+                            m->actuator_acc0[oadr], biasprm);
+      break;
+    case mjBIAS_DCMOTOR:
+      if (m->actuator_dynprm[mjNDYN*i] <= 0) {
+        bias = -gain * gainprm[1] * velocity;
+        bias_vel_dep = (gainprm[1] != 0);
+      } else {
+        bias = 0;
+      }
+      break;
+    default:
+      continue;
+    }
+
+    if (mju_abs(gain) > mjMINVAL) {
+      const mjtNum* frange = m->actuator_forcerange + 2*i;
+      mjtNum u0 = (frange[0] - bias) / gain;
+      mjtNum u1 = (frange[1] - bias) / gain;
+      mjtNum ulo = mju_min(u0, u1);
+      mjtNum uhi = mju_max(u0, u1);
+      mjtNum fmax = mju_max(mju_abs(frange[0]), mju_abs(frange[1]));
+      mjtNum tol = 8 * kMachEps * (1 + (fmax + mju_abs(bias)) / mju_abs(gain));
+
+      // mjd_actuatorDerivSkip drops the derivatives of a saturated actuator, so the transition
+      // jumps at ulo/uhi: velocity derivatives under the implicit integrators, position and
+      // velocity derivatives under the discrete integrator; keep the active interval open
+      // there, and closed where the transition is continuous
+      int integrator = m->opt.integrator;
+      int jump = integrator == mjINT_DISCRETE ||
+                 ((integrator == mjINT_IMPLICIT || integrator == mjINT_IMPLICITFAST) &&
+                  (gain_vel_dep || bias_vel_dep));
+      mjtNum signed_slack = jump ? -tol : mju_min((mjtNum)0.25 * eps, tol);
+      limited[uadr] = 1;
+      range[2*uadr] = mju_max(range[2*uadr], ulo - signed_slack);
+      range[2*uadr+1] = mju_min(range[2*uadr+1], uhi + signed_slack);
+    }
+  }
 }
 
 
@@ -413,18 +561,22 @@ static void mjd_stepFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cent
 
   // finite-difference controls: skip=mjSTAGE_VEL, handle ctrl at range limits
   if (DyDu || DsDu) {
+    mjtBool* ctrl_limited = mjSTACKALLOC(d, nu, mjtBool);
+    mjtNum* ctrl_range = mjSTACKALLOC(d, 2*nu, mjtNum);
+    effectiveCtrlRanges(m, d, eps, ctrl_limited, ctrl_range);
+
     for (int i=0; i < nu; i++) {
-      int limited = m->actuator_ctrllimited[i];
-      // nudge forward, if possible given ctrlrange
-      int nudge_fwd = !limited || inRange(ctrl[i], ctrl[i]+eps, m->actuator_ctrlrange+2*i);
+      int limited = ctrl_limited[i];
+      // nudge forward, if possible given effective control range
+      int nudge_fwd = !limited || inRange(ctrl[i], ctrl[i]+eps, ctrl_range+2*i);
       if (nudge_fwd) {
         d->ctrl[i] += eps;
         stepAndCapture(m, d, &ctx, mjSTAGE_VEL, next_plus, sensor_plus);
       }
 
-      // nudge backward, if possible given ctrlrange
+      // nudge backward, if possible given effective control range
       int nudge_back = (flg_centered || !nudge_fwd) &&
-                       (!limited || inRange(ctrl[i]-eps, ctrl[i], m->actuator_ctrlrange+2*i));
+                       (!limited || inRange(ctrl[i]-eps, ctrl[i], ctrl_range+2*i));
       if (nudge_back) {
         d->ctrl[i] -= eps;
         stepAndCapture(m, d, &ctx, mjSTAGE_VEL, next_minus, sensor_minus);
