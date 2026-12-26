@@ -373,6 +373,53 @@ def _hfield_point_in_face_prism(pt: wp.vec3, gv: mat43, nvert: int, n: wp.vec3, 
 
 
 @wp.func
+def _hfield_vertex_in_cone(
+  # Model:
+  hfield_data: wp.array[float],
+  # In:
+  adr: int,
+  nrow: int,
+  ncol: int,
+  size: wp.vec4,
+  dx: float,
+  dy: float,
+  r: int,
+  c: int,
+  tri: int,
+  k: int,
+  local_n: wp.vec3,
+) -> bool:
+  # return True if local_n lies in the normal cone of the hfield surface at top vertex column k:
+  # no surface edge leaving the vertex, in any of the prisms sharing it, points along local_n
+  vr = r + wp.where(tri == 0, int(k != 1), int(k == 2))
+  vc = c + wp.where(tri == 0, int(k == 2), int(k != 0))
+
+  # the surface never overhangs, so its normals never point down
+  if local_n[2] < 0.0:
+    return False
+
+  h = hfield_data[adr + vr * ncol + vc]
+
+  # grid offsets of the surface edges at a vertex, including the cell diagonal:
+  # (0, 1), (1, 0), (1, 1) and their negatives
+  i = int(0)
+  while i < 6:
+    sgn = wp.where(i < 3, 1, -1)
+    j = i % 3
+    dr = sgn * int(j != 0)
+    dc = sgn * int(j != 1)
+    nr = vr + dr
+    nc = vc + dc
+    if nr >= 0 and nr < nrow and nc >= 0 and nc < ncol:
+      dh = hfield_data[adr + nr * ncol + nc] - h
+      edge = wp.vec3(dx * float(dc), dy * float(dr), dh * size[2])
+      if wp.dot(local_n, edge) > _HFIELD_ANG_TOL * wp.length(edge):
+        return False
+    i += 1
+  return True
+
+
+@wp.func
 def _hfield_classify_feature(
   # Model:
   hfield_data: wp.array[float],
@@ -433,9 +480,16 @@ def _hfield_classify_feature(
   n_edges = int(0)
   e0 = int(0)
   e1 = int(0)
+  facing_away = bool(False)
   k = v0 % 3
   s1 = 2 + k
   s2 = 2 + ((k + 2) % 3)
+
+  # top vertex: always valid inside the surface normal cone, which at a sharp peak or ridge includes
+  # normals that are perpendicular to this prism's top face or face away from it
+  if dim == 1 and v0 >= 3:
+    if _hfield_vertex_in_cone(hfield_data, adr, nrow, ncol, size, dx, dy, r, c, tri, k, local_n):
+      return _CON_VALID
 
   # segment: prism edge or side wall diagonal
   if dim == 2:
@@ -452,7 +506,11 @@ def _hfield_classify_feature(
     f = _hfield_face_index(ext)
     ndn = wp.dot(local_n, _hfield_face_normal(tri_n, tri, f))
     if ndn <= perp_tol:
-      return _CON_PROJECT
+      # the normal cone of a sharp convex ridge spans more than 90 deg, so a normal inside it can be
+      # perpendicular to the top face or face away from it
+      if f != 0:
+        return _CON_PROJECT
+      facing_away = True
     if ndn >= 1.0 - _HFIELD_ANG_TOL:
       return _CON_VALID
     if f >= 2:
@@ -489,6 +547,8 @@ def _hfield_classify_feature(
       cliff = wp.max(cliff, ce)
       ei += 1
     cliff = wp.where(any_leaned, cliff, _CON_PROJECT)
+    if facing_away and cliff != _CON_VALID:
+      return _CON_PROJECT
     if dim == 2 or cliff == _CON_VALID:
       return cliff
     if cliff == _CON_SEAM:
@@ -530,6 +590,10 @@ def _hfield_classify_feature(
           return _CON_VALID
         saw_seam = True
     si += 1
+  # top vertex: local_n leans over a higher neighbor and away from this prism's top face, so the
+  # contact belongs to the neighbor
+  if v0 >= 3 and wp.dot(local_n, _hfield_face_normal(tri_n, tri, 0)) < -perp_tol:
+    return _CON_SEAM
   return wp.where(saw_seam, _CON_SEAM, _CON_PROJECT)
 
 
