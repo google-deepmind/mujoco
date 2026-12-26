@@ -872,6 +872,40 @@ static mjtNum pgsSweepScalarDense(const mjData* d, mjtNum* restrict force,
 }
 
 
+// move elliptic contact force away from the cone tip (zero force), unless the tip is optimal
+//   along the cone surface, cost changes at rate res_n - |mu*res_t| per unit normal force: if it is
+//   negative, minimize cost along the ray of steepest descent v = (1, -mu^2*res_t / |mu*res_t|)
+static void pgsLeaveConeTip(mjtNum* fblk, const mjtNum* res, const mjtNum* Athis,
+                            const mjtNum* mu, int dim) {
+  mjtNum v[6], v1[6];
+
+  // slope = |mu*res_t|
+  mjtNum slope = 0;
+  for (int j=1; j < dim; j++) {
+    slope += mu[j-1]*mu[j-1] * res[j]*res[j];
+  }
+  slope = mju_sqrt(slope);
+
+  // tip is optimal
+  if (slope < mjMINVAL || slope <= res[0]) {
+    return;
+  }
+
+  // v = ray, denom = v' * AR(this,this) * v
+  v[0] = 1;
+  for (int j=1; j < dim; j++) {
+    v[j] = -mu[j-1]*mu[j-1] * res[j] / slope;
+  }
+  mju_mulMatVec(v1, Athis, v, dim, dim);
+  mjtNum denom = mju_dot(v, v1, dim);
+
+  // avoid division by 0
+  if (denom >= mjMINVAL) {
+    mju_scl(fblk, v, (slope - res[0]) / denom, dim);
+  }
+}
+
+
 // elliptic dim == 3 block update + costChange; return negative costChange (improvement)
 static inline mjtNum pgsUpdateElliptic3(mjtNum* restrict fblk, const mjtNum res[3],
                                         const mjtNum Athis[9], mjtNum arinv, const mjtNum* mu) {
@@ -892,6 +926,11 @@ static inline mjtNum pgsUpdateElliptic3(mjtNum* restrict fblk, const mjtNum res[
 
     // clear friction (just in case)
     zero2(fblk+1);
+
+    // normal is still zero: try to leave the cone tip along the cone surface
+    if (fblk[0] < mjMINVAL) {
+      pgsLeaveConeTip(fblk, res, Athis, mu, 3);
+    }
   }
 
   // ray update
@@ -986,6 +1025,11 @@ static mjtNum pgsUpdateEllipticGeneral(const mjModel* m, const mjData* d, mjtNum
 
     // clear friction (just in case)
     mju_zero(fblk+1, dim-1);
+
+    // normal is still zero: try to leave the cone tip along the cone surface
+    if (fblk[0] < mjMINVAL) {
+      pgsLeaveConeTip(fblk, res, Athis, mu, dim);
+    }
   }
 
   // ray update
