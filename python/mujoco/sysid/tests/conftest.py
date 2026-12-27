@@ -20,9 +20,9 @@ try:
   import scipy  # pylint: disable=unused-import
 
   import mujoco
+  from mujoco.sysid._src import model_modifier
   from mujoco.sysid._src import parameter
   from mujoco.sysid._src import timeseries
-  from mujoco.sysid._src.model_modifier import _infer_inertial
   import numpy as np
 except ImportError:
   collect_ignore_glob = ["test_*.py"]
@@ -200,8 +200,8 @@ def box_params(box_spec) -> parameter.ParameterDict:
           [5],
           min_value=[4.5],
           max_value=[5.5],
-          modifier=lambda s, p: setattr(
-              _infer_inertial(s, "box"), "mass", p.value[0]
+          modifier=lambda s, p: model_modifier.apply_body_mass_ipos(
+              s, "box", mass=p.value[0]
           ),
       )
   )

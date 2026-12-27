@@ -90,6 +90,11 @@ void mj_xfrcAccumulate(const mjModel* m, mjData* d, mjtNum* qfrc);
 MJAPI mjtNum mj_geomDistance(const mjModel* m, mjData* d, int geom1, int geom2, mjtNum distmax,
                              mjtNum fromto[6]);
 
+// returns the smallest distance between two objects (geom or site)
+mjtNum mj_objectDistance(const mjModel* m, mjData* d,
+                         mjtObj type1, int id1, mjtObj type2, int id2,
+                         mjtNum distmax, mjtNum fromto[6]);
+
 // return 1 if point is inside a site (convex hull for meshes), 0 otherwise
 MJAPI int mj_insideSite(const mjModel* m, const mjData* d, int siteid, const mjtNum point[3]);
 
@@ -98,8 +103,8 @@ MJAPI void mj_differentiatePos(const mjModel* m, mjtNum* qvel, mjtNum dt,
                                const mjtNum* qpos1, const mjtNum* qpos2);
 
 // integrate qpos with given qvel for given body indices
-MJAPI void mj_integratePosInd(const mjModel* m, mjtNum* qpos, const mjtNum* qvel, mjtNum dt,
-                              const int* index, int nbody);
+void mj_integratePosInd(const mjModel* m, mjtNum* qpos, const mjtNum* qvel, mjtNum dt,
+                        const int* index, int nbody);
 
 // integrate position with given velocity
 MJAPI void mj_integratePos(const mjModel* m, mjtNum* qpos, const mjtNum* qvel, mjtNum dt);
@@ -127,7 +132,7 @@ MJAPI int mj_version(void);
 MJAPI const char* mj_versionString(void);
 
 // return total size of data fields in a contact sensor bitfield specification
-MJAPI int mju_condataSize(int dataSpec);
+MJAPI int mju_condataSize(int dataspec);
 
 // return total size of data fields in a rangefinder sensor bitfield specification
 int mju_raydataSize(int dataspec);

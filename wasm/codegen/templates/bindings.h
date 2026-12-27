@@ -175,8 +175,8 @@ inline val ToInt32Array(const T* data, int size) {
       int count = model_->hfield_nrow[id_] * model_->hfield_ncol[id_];                           \
       return val(typed_memory_view(count, model_->hfield_data + start));                         \
     } else if constexpr (std::string_view(#dim0) == "ntexdata") {                                \
-      int start = model_->tex_adr[id_];                                                          \
-      int count = model_->tex_height[id_] * model_->tex_width[id_] * model_->tex_nchannel[id_];  \
+      int start = model_->tex_adr[id_] < 0 ? 0 : model_->tex_adr[id_];                           \
+      int count = model_->tex_adr[id_] < 0 ? 0 : model_->tex_datanum[id_];                       \
       return val(typed_memory_view(count, model_->tex_data + start));                            \
     } else if constexpr (std::string_view(#dim0) == "nnumericdata") {                            \
       int start = model_->numeric_adr[id_];                                                      \
@@ -223,8 +223,8 @@ inline val ToInt32Array(const T* data, int size) {
       val(typed_memory_view(count, model_->hfield_data + start))                                 \
           .call<void>("set", value);                                                             \
     } else if constexpr (std::string_view(#dim0) == "ntexdata") {                                \
-      int start = model_->tex_adr[id_];                                                          \
-      int count = model_->tex_height[id_] * model_->tex_width[id_] * model_->tex_nchannel[id_];  \
+      int start = model_->tex_adr[id_] < 0 ? 0 : model_->tex_adr[id_];                           \
+      int count = model_->tex_adr[id_] < 0 ? 0 : model_->tex_datanum[id_];                       \
       val(typed_memory_view(count, model_->tex_data + start))                                    \
           .call<void>("set", value);                                                             \
     } else if constexpr (std::string_view(#dim0) == "nnumericdata") {                            \

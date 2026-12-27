@@ -1,0 +1,46 @@
+<mujoco model="PBR: cube textures">
+  <!-- Exercises scalar PBR (metallic/roughness) combined with type="cube"
+       base-color textures across all three pbr_cube* variants:
+         matte, metal -> pbr_cube
+         glass        -> pbr_cube_transparent
+         mirror       -> pbr_cube_reflect -->
+
+  <asset>
+    <texture name="sky" type="skybox" builtin="gradient"
+             rgb1=".18 .22 .30" rgb2=".55 .58 .62" width="32" height="512"/>
+    <texture name="ibl" type="cube" builtin="gradient"
+             rgb1=".36 .40 .46" rgb2=".62 .60 .56" width="32" height="32"/>
+    <texture name="grad" type="cube" builtin="gradient"
+             rgb1=".12 .34 .78" rgb2=".84 .38 .14" width="64" height="64"/>
+    <texture name="checker" type="cube" builtin="checker"
+             rgb1=".18 .62 .42" rgb2=".86 .78 .30" width="64" height="64"/>
+    <texture name="tint" type="cube" builtin="gradient"
+             rgb1=".12 .18 .40" rgb2=".40 .20 .14" width="64" height="64"/>
+
+    <material name="floor"  rgba=".32 .34 .38 1" roughness=".85" metallic="0"/>
+    <material name="matte"  texture="grad" roughness=".80" metallic="0"/>
+    <material name="metal"  texture="grad" roughness=".20" metallic=".85"/>
+    <material name="glass"  texture="checker" rgba="1 1 1 .55" roughness=".30" metallic="0"/>
+    <material name="mirror" texture="tint" reflectance=".75" roughness=".15" metallic=".10"/>
+    <material name="post"   rgba=".82 .16 .16 1" roughness=".50" metallic="0"/>
+  </asset>
+
+  <worldbody>
+    <camera name="default" pos="2.8 -1.2 2.4" xyaxes="0.39 0.92 0.00 -0.44 0.19 0.88"/>
+    <light pos="1.8 0.8 3.0" dir="-0.6 -0.25 -1.8" cutoff="55" range="20"
+           intensity="900000" castshadow="true" ambient=".1 .1 .12" type="spot"/>
+    <light type="image" texture="ibl" intensity="10000"/>
+
+    <geom name="floor"  type="plane" size="3 3 .1" material="floor"/>
+    <geom name="mirror" type="box" size="1.0 0.7 0.02" material="mirror"
+          pos="-1.1 0 0.7" euler="0 85 0"/>
+    <geom name="matte"  type="sphere" size=".26" pos="0.1 -0.65 0.26"
+          euler="90 0 0" material="matte"/>
+    <geom name="metal"  type="sphere" size=".26" pos="0.2 0.05 0.26"
+          euler="90 0 0" material="metal"/>
+    <geom name="glass"  type="sphere" size=".26" pos="0.1 0.70 0.26"
+          material="glass"/>
+    <geom name="post"   type="box" size=".05 .05 .45" pos="-0.4 0.70 0.45"
+          material="post"/>
+  </worldbody>
+</mujoco>

@@ -12,8 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-project(mujoco_python)
 cmake_minimum_required(VERSION 3.15)
+project(mujoco_python)
 
 option(MUJOCO_PYTHON_BUILD_CORE "Build core MuJoCo Python extensions." ON)
 option(MUJOCO_PYTHON_BUILD_STUDIO "Build Studio and Filament Python extensions." OFF)
@@ -49,7 +49,9 @@ add_link_options(${CMDLINE_LINK_OPTIONS})
 
 if(MSVC)
   add_compile_options(/Gy /Gw /Oi)
-  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  # Ninja already parallelizes per translation unit, and ccache skips caching
+  # when /MP is passed.
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_GENERATOR MATCHES "Visual Studio")
     add_compile_options(/MP)
   endif()
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -63,10 +65,19 @@ list(FILTER EXTRA_LINK_OPTIONS EXCLUDE REGEX "stack")
 add_link_options(${EXTRA_LINK_OPTIONS})
 
 include(MujocoMacOS)
-enforce_mujoco_macosx_min_version()
+if(MUJOCO_PYTHON_BUILD_STUDIO)
+  # Omit -Wl,-no_weak_imports when linking Studio/Filament extensions: Filament
+  # and SDL2 use guarded @available(...) checks that emit weak references.
+  if(APPLE)
+    add_compile_options(${MUJOCO_MACOS_COMPILE_OPTIONS})
+    add_link_options(-mmacosx-version-min=${MUJOCO_MACOSX_VERSION_MIN})
+  endif()
+else()
+  enforce_mujoco_macosx_min_version()
+endif()
 
 if(WIN32)
-  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 
 include(MujocoHarden)
@@ -106,7 +117,7 @@ if(NOT TARGET mujoco)
     if(MUJOCO_FRAMEWORK)
       message("MuJoCo framework is at ${MUJOCO_FRAMEWORK}/mujoco.framework")
       set(MUJOCO_LIBRARY
-          ${MUJOCO_FRAMEWORK}/mujoco.framework/Versions/A/libmujoco.4.0.2.dylib
+          ${MUJOCO_FRAMEWORK}/mujoco.framework/Versions/A/libmujoco.4.2.1.dylib
       )
       target_compile_options(mujoco INTERFACE -F${MUJOCO_FRAMEWORK})
       set(MUJOCO_INCLUDE "${MUJOCO_FRAMEWORK}/mujoco.framework/Versions/A/Headers")
@@ -115,7 +126,7 @@ if(NOT TARGET mujoco)
 
   if(NOT MUJOCO_FRAMEWORK)
     find_library(
-      MUJOCO_LIBRARY mujoco mujoco.4.0.2 HINTS ${MUJOCO_LIBRARY_DIR} REQUIRED
+      MUJOCO_LIBRARY mujoco mujoco.4.2.1 HINTS ${MUJOCO_LIBRARY_DIR} REQUIRED
     )
     find_path(MUJOCO_INCLUDE mujoco/mujoco.h HINTS ${MUJOCO_INCLUDE_DIR} REQUIRED)
     message("MuJoCo is at ${MUJOCO_LIBRARY}")
@@ -151,6 +162,92 @@ if(NOT TARGET mujoco)
   add_library(mujoco::mujoco ALIAS mujoco)
 endif()
 
+# ==================== MUJOCO FILAMENT SHARED LIBRARY ==========================
+if(MUJOCO_PYTHON_BUILD_STUDIO AND NOT TARGET mujoco::filament)
+  set(_mj_cfg "${CMAKE_BUILD_TYPE}")
+  if(NOT _mj_cfg)
+    set(_mj_cfg "Release")
+  endif()
+  set(MUJOCO_FILAMENT_HINTS)
+  if(MUJOCO_LIBRARY_DIR)
+    list(
+      APPEND MUJOCO_FILAMENT_HINTS
+      ${MUJOCO_LIBRARY_DIR}
+      "${MUJOCO_LIBRARY_DIR}/${_mj_cfg}"
+      "${MUJOCO_LIBRARY_DIR}/Release"
+    )
+  endif()
+  if(MUJOCO_FRAMEWORK)
+    list(APPEND MUJOCO_FILAMENT_HINTS "${MUJOCO_FRAMEWORK}/mujoco.framework/Versions/A")
+  endif()
+  find_library(
+    MUJOCO_FILAMENT_LIBRARY
+    NAMES mujoco_filament libmujoco_filament
+    HINTS ${MUJOCO_FILAMENT_HINTS}
+  )
+  if(MUJOCO_FILAMENT_LIBRARY)
+    message(STATUS "Found mujoco_filament library at ${MUJOCO_FILAMENT_LIBRARY}")
+    add_library(mujoco_filament SHARED IMPORTED GLOBAL)
+    add_library(mujoco::filament ALIAS mujoco_filament)
+    if(WIN32)
+      set_target_properties(mujoco_filament PROPERTIES IMPORTED_IMPLIB "${MUJOCO_FILAMENT_LIBRARY}")
+      find_file(
+        MUJOCO_FILAMENT_DLL
+        NAMES mujoco_filament.dll
+        HINTS
+          ${MUJOCO_BIN_DIR}
+          "${MUJOCO_BIN_DIR}/${_mj_cfg}"
+          "${MUJOCO_BIN_DIR}/Release"
+          "${MUJOCO_LIBRARY_DIR}/../bin"
+          "${MUJOCO_LIBRARY_DIR}/../bin/${_mj_cfg}"
+          "${MUJOCO_LIBRARY_DIR}/../bin/Release"
+          "${MUJOCO_LIBRARY_DIR}"
+          "${MUJOCO_LIBRARY_DIR}/${_mj_cfg}"
+          "${MUJOCO_LIBRARY_DIR}/Release"
+        NO_DEFAULT_PATH
+      )
+      if(MUJOCO_FILAMENT_DLL)
+        set_target_properties(mujoco_filament PROPERTIES IMPORTED_LOCATION "${MUJOCO_FILAMENT_DLL}")
+      endif()
+    else()
+      set_target_properties(mujoco_filament PROPERTIES IMPORTED_LOCATION "${MUJOCO_FILAMENT_LIBRARY}")
+    endif()
+
+    if(APPLE)
+      execute_process(
+        COMMAND otool -XD ${MUJOCO_FILAMENT_LIBRARY}
+        COMMAND head -n 1
+        COMMAND xargs dirname
+        COMMAND xargs echo -n
+        OUTPUT_VARIABLE MUJOCO_FILAMENT_INSTALL_NAME_DIR
+      )
+      set_target_properties(
+        mujoco_filament PROPERTIES INSTALL_NAME_DIR "${MUJOCO_FILAMENT_INSTALL_NAME_DIR}"
+      )
+    elseif(UNIX)
+      execute_process(
+        COMMAND objdump -p ${MUJOCO_FILAMENT_LIBRARY}
+        COMMAND grep SONAME
+        COMMAND grep -Po [^\\s]+$
+        COMMAND xargs echo -n
+        OUTPUT_VARIABLE MUJOCO_FILAMENT_SONAME
+      )
+      if(MUJOCO_FILAMENT_SONAME)
+        set_target_properties(mujoco_filament PROPERTIES IMPORTED_SONAME "${MUJOCO_FILAMENT_SONAME}")
+      endif()
+    endif()
+
+    set_target_properties(
+      mujoco_filament PROPERTIES
+      INTERFACE_INCLUDE_DIRECTORIES "${MUJOCO_INCLUDE};${MUJOCO_INCLUDE}/mujoco"
+    )
+    target_compile_features(mujoco_filament INTERFACE cxx_std_20)
+    target_link_libraries(mujoco_filament INTERFACE mujoco)
+  else()
+    message(FATAL_ERROR "Cannot find mujoco_filament library in ${MUJOCO_FILAMENT_HINTS}")
+  endif()
+endif()
+
 # =================== MUJOCO PLATFORM STATIC LIBRARY ==========================
 if(MUJOCO_PYTHON_BUILD_STUDIO AND NOT TARGET mujoco::platform)
   set(MUJOCO_PLATFORM_HINTS ${MUJOCO_LIBRARY_DIR})
@@ -160,7 +257,7 @@ if(MUJOCO_PYTHON_BUILD_STUDIO AND NOT TARGET mujoco::platform)
   find_library(
     MUJOCO_PLATFORM_LIBRARY mujoco_studio_platform HINTS ${MUJOCO_PLATFORM_HINTS}
   )
-  if(MUJOCO_PLATFORM_LIBRARY)
+  if(MUJOCO_PLATFORM_LIBRARY AND TARGET mujoco::filament)
     message(STATUS "Found mujoco_studio_platform library at ${MUJOCO_PLATFORM_LIBRARY}")
     add_library(mujoco_studio_platform STATIC IMPORTED GLOBAL)
     set_target_properties(mujoco_studio_platform PROPERTIES IMPORTED_LOCATION "${MUJOCO_PLATFORM_LIBRARY}")
@@ -172,39 +269,14 @@ if(MUJOCO_PYTHON_BUILD_STUDIO AND NOT TARGET mujoco::platform)
     )
     target_compile_features(mujoco_studio_platform INTERFACE cxx_std_20)
 
-    set(PLATFORM_DEPS)
+    set(PLATFORM_DEPS mujoco::filament)
     set(dep_libs
-      mujoco_filament
+      mujoco_filament_imgui_bridge
       dear_imgui
       dear_imgui_SDL2
       dear_imgui_OpenGL3
       dear_imgui_stdlib
       implot
-      filament
-      backend
-      glfw3
-      image
-      ktxreader
-      utils
-      math
-      bluegl
-      bluevk
-      filabridge
-      filaflat
-      filamat
-      matlang
-      shaders
-      smol-v
-      glslang
-      SPIRV
-      SPIRV-Tools
-      SPIRV-Tools-opt
-      basis_encoder
-      basis_transcoder
-      zstd
-      webp
-      sharpyuv
-      z
     )
 
    set(platform_system_libs)
@@ -248,59 +320,42 @@ if(MUJOCO_PYTHON_BUILD_STUDIO AND NOT TARGET mujoco::platform)
     list(APPEND PLATFORM_DEPS ${platform_system_libs})
 
     set_target_properties(mujoco_studio_platform PROPERTIES INTERFACE_LINK_LIBRARIES "${PLATFORM_DEPS}")
+  else()
+    message(FATAL_ERROR "Cannot find mujoco_studio_platform library in ${MUJOCO_PLATFORM_HINTS}")
   endif()
 endif()
 
-# ==================== ABSEIL ==================================================
-set(MUJOCO_PYTHON_ABSL_TARGETS absl::core_headers absl::flat_hash_map absl::span)
-findorfetch(
-  USE_SYSTEM_PACKAGE
-  OFF
-  PACKAGE_NAME
-  absl
-  LIBRARY_NAME
-  abseil-cpp
-  GIT_REPO
-  https://github.com/abseil/abseil-cpp
-  GIT_TAG
-  2065f4ded0558c6f89fee67c8e5228feb4eb960e # LTS 20260817.0
-  TARGETS
-  ${MUJOCO_PYTHON_ABSL_TARGETS}
-  EXCLUDE_FROM_ALL
+# ==================== DEPENDENCY VERSIONS =====================================
+set(MUJOCO_DEP_VERSION_Eigen3
+    48f0b66cb2c41a392f88be7485205f71b97b1a16
+    CACHE STRING "Version of `Eigen3` to be fetched."
 )
-foreach(absl_target IN ITEMS ${MUJOCO_PYTHON_ABSL_TARGETS})
-  get_target_property(absl_target_aliased ${absl_target} ALIASED_TARGET)
-  if(absl_target_aliased)
-    set(absl_target ${absl_target_aliased})
-  endif()
-  get_target_property(absl_target_type ${absl_target} TYPE)
-  if(NOT
-     ${absl_target_type}
-     STREQUAL
-     "INTERFACE_LIBRARY"
-  )
-    target_compile_options(${absl_target} PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
-    target_link_options(${absl_target} PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
-  endif()
-endforeach()
+set(MUJOCO_DEP_VERSION_pybind11
+    97bf890db679505a14dfe547a5e77bb2bd05dc90 # v3.1.0
+    CACHE STRING "Version of `pybind11` to be fetched."
+)
+mark_as_advanced(MUJOCO_DEP_VERSION_Eigen3)
+mark_as_advanced(MUJOCO_DEP_VERSION_pybind11)
 
 # ==================== EIGEN ===================================================
-add_compile_definitions(EIGEN_MPL2_ONLY)
-findorfetch(
-  USE_SYSTEM_PACKAGE
-  OFF
-  PACKAGE_NAME
-  Eigen3
-  LIBRARY_NAME
-  eigen
-  GIT_REPO
-  https://gitlab.com/libeigen/eigen
-  GIT_TAG
-  48f0b66cb2c41a392f88be7485205f71b97b1a16
-  TARGETS
-  Eigen3::Eigen
-  EXCLUDE_FROM_ALL
-)
+if(MUJOCO_PYTHON_BUILD_CORE OR MUJOCO_PYTHON_BUILD_STUDIO)
+  add_compile_definitions(EIGEN_MPL2_ONLY)
+  findorfetch(
+    USE_SYSTEM_PACKAGE
+    OFF
+    PACKAGE_NAME
+    Eigen3
+    LIBRARY_NAME
+    eigen
+    GIT_REPO
+    https://gitlab.com/libeigen/eigen
+    GIT_TAG
+    ${MUJOCO_DEP_VERSION_Eigen3}
+    TARGETS
+    Eigen3::Eigen
+    EXCLUDE_FROM_ALL
+  )
+endif()
 
 # ==================== PYBIND11 ================================================
 option(MUJOCO_PYTHON_USE_SYSTEM_PYBIND11 "Use installed pybind11 version." OFF)
@@ -314,42 +369,42 @@ findorfetch(
   GIT_REPO
   https://github.com/pybind/pybind11
   GIT_TAG
-  97bf890db679505a14dfe547a5e77bb2bd05dc90 # v3.1.0
+  ${MUJOCO_DEP_VERSION_pybind11}
   TARGETS
   pybind11::pybind11_headers
   EXCLUDE_FROM_ALL
 )
 
 # ==================== MUJOCO PYTHON BINDINGS ==================================
-add_subdirectory(util)
+if(MUJOCO_PYTHON_BUILD_CORE OR MUJOCO_PYTHON_BUILD_STUDIO)
+  add_subdirectory(util)
 
-add_library(mujoco_private_api_header INTERFACE)
-target_sources(mujoco_private_api_header INTERFACE private.h)
-set_target_properties(mujoco_private_api_header PROPERTIES PUBLIC_HEADER private.h)
-target_link_libraries(mujoco_private_api_header INTERFACE mujoco)
+  add_library(mujoco_private_api_header INTERFACE)
+  target_sources(mujoco_private_api_header INTERFACE private.h)
+  set_target_properties(mujoco_private_api_header PROPERTIES PUBLIC_HEADER private.h)
+  target_link_libraries(mujoco_private_api_header INTERFACE mujoco)
 
-add_library(raw INTERFACE)
-target_sources(raw INTERFACE raw.h)
-set_target_properties(raw PROPERTIES PUBLIC_HEADER raw.h)
-target_link_libraries(raw INTERFACE mujoco)
+  add_library(raw INTERFACE)
+  target_sources(raw INTERFACE raw.h)
+  set_target_properties(raw PROPERTIES PUBLIC_HEADER raw.h)
+  target_link_libraries(raw INTERFACE mujoco)
 
-add_library(structs_header INTERFACE)
-target_sources(
-  structs_header
-  INTERFACE indexer_xmacro.h
-            indexers.h
-            structs.h
-)
-set_target_properties(structs_header PROPERTIES PUBLIC_HEADER structs.h)
-target_include_directories(structs_header INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(
-  structs_header
-  INTERFACE absl::flat_hash_map
-            absl::span
-            crossplatform
-            mujoco
-            raw
-)
+  add_library(structs_header INTERFACE)
+  target_sources(
+    structs_header
+    INTERFACE indexer_xmacro.h
+              indexers.h
+              structs.h
+  )
+  set_target_properties(structs_header PROPERTIES PUBLIC_HEADER structs.h)
+  target_include_directories(structs_header INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(
+    structs_header
+    INTERFACE crossplatform
+              mujoco
+              raw
+  )
+endif()
 
 include(CheckAvxSupport)
 get_avx_compile_options(AVX_COMPILE_OPTIONS)
@@ -377,22 +432,50 @@ macro(mujoco_pybind11_module name)
       endif()
     endif()
   endif()
-  set_target_properties(${name} PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  set_target_properties(${name} PROPERTIES LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}>")
   if(APPLE)
+    set_target_properties(
+      ${name} PROPERTIES INSTALL_RPATH "@loader_path" BUILD_WITH_INSTALL_RPATH TRUE
+    )
     add_custom_command(
       TARGET ${name}
       POST_BUILD
       COMMAND
         install_name_tool -change
         $<TARGET_PROPERTY:mujoco,INSTALL_NAME_DIR>/$<TARGET_FILE_NAME:mujoco>
-        @rpath/$<TARGET_FILE_NAME:mujoco> -add_rpath @loader_path $<TARGET_FILE:${name}>
+        @rpath/$<TARGET_FILE_NAME:mujoco> $<TARGET_FILE:${name}>
     )
   elseif(NOT WIN32)
     set_target_properties(${name} PROPERTIES INSTALL_RPATH $ORIGIN BUILD_WITH_INSTALL_RPATH TRUE)
   endif()
 endmacro()
 
+macro(mujoco_fixup_filament_rpath name)
+  if(APPLE AND TARGET mujoco_filament)
+    add_custom_command(
+      TARGET ${name}
+      POST_BUILD
+      COMMAND
+        install_name_tool -change
+        $<TARGET_PROPERTY:mujoco_filament,INSTALL_NAME_DIR>/$<TARGET_FILE_NAME:mujoco_filament>
+        @rpath/$<TARGET_FILE_NAME:mujoco_filament> $<TARGET_FILE:${name}>
+      VERBATIM
+    )
+  endif()
+endmacro()
+
 if(MUJOCO_PYTHON_BUILD_CORE)
+  add_library(errors_header INTERFACE)
+  target_sources(errors_header INTERFACE errors.h)
+  set_target_properties(errors_header PROPERTIES PUBLIC_HEADER errors.h)
+  target_link_libraries(
+    errors_header
+    INTERFACE crossplatform
+              func_wrap
+              mujoco
+              mujoco_private_api_header
+  )
+
   add_library(structs_wrappers STATIC
     structs_wrappers.cc
     serialization.h
@@ -401,14 +484,12 @@ if(MUJOCO_PYTHON_BUILD_CORE)
   target_include_directories(structs_wrappers PRIVATE ${Python3_INCLUDE_DIRS})
   target_link_libraries(
     structs_wrappers
-    PRIVATE absl::flat_hash_map
-            absl::span
-            crossplatform
+    PRIVATE crossplatform
+            errors_header
             mujoco
             raw
             structs_header
             pybind11::headers
-            Eigen3::Eigen
   )
 
   set(SIMULATE_BUILD_EXECUTABLE OFF)
@@ -443,7 +524,7 @@ if(MUJOCO_PYTHON_BUILD_CORE)
       enum_traits INTERFACE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}
     )
   endif()
-  target_link_libraries(enum_traits INTERFACE mujoco absl::core_headers)
+  target_link_libraries(enum_traits INTERFACE mujoco)
 
   if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/function_traits.h)
     add_library(function_traits INTERFACE)
@@ -461,18 +542,7 @@ if(MUJOCO_PYTHON_BUILD_CORE)
       function_traits INTERFACE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}
     )
   endif()
-  target_link_libraries(function_traits INTERFACE mujoco absl::core_headers)
-
-  add_library(errors_header INTERFACE)
-  target_sources(errors_header INTERFACE errors.h)
-  set_target_properties(errors_header PROPERTIES PUBLIC_HEADER errors.h)
-  target_link_libraries(
-    errors_header
-    INTERFACE crossplatform
-              func_wrap
-              mujoco
-              mujoco_private_api_header
-  )
+  target_link_libraries(function_traits INTERFACE mujoco)
 
   add_library(functions_header INTERFACE)
   target_sources(functions_header INTERFACE functions.h)
@@ -506,7 +576,6 @@ if(MUJOCO_PYTHON_BUILD_CORE)
     PRIVATE crossplatform
             enum_traits
             mujoco
-            tuple_tools
   )
 
   mujoco_pybind11_module(_errors errors.cc)
@@ -542,19 +611,13 @@ if(MUJOCO_PYTHON_BUILD_CORE)
 
   mujoco_pybind11_module(_rollout rollout.cc threadpool.cc)
 
-  target_link_libraries(_batch PRIVATE functions_header mujoco raw)
-  target_link_libraries(_rollout PRIVATE functions_header mujoco raw)
+  target_link_libraries(_batch PRIVATE errors_header mujoco raw structs_header)
+  target_link_libraries(_rollout PRIVATE errors_header mujoco raw structs_header)
 
-  mujoco_pybind11_module(
-    _structs
-    indexers.cc
-    serialization.h
-    structs.cc
-  )
+  mujoco_pybind11_module(_structs serialization.h structs.cc)
   target_link_libraries(
     _structs
-    PRIVATE absl::flat_hash_map
-            crossplatform
+    PRIVATE crossplatform
             mujoco
             mujoco_private_api_header
             raw
@@ -588,7 +651,6 @@ if(MUJOCO_PYTHON_BUILD_CORE)
   target_link_libraries(
     _specs
     PRIVATE mujoco
-            Eigen3::Eigen
             errors_header
             raw
             structs_header
@@ -606,12 +668,10 @@ if(MUJOCO_PYTHON_BUILD_CORE)
   )
 endif()
 
-# The Filament rendering API binding. It needs the Filament C API library, the
-# Filament engine archives and the source-tree headers under
-# MUJOCO_INCLUDE/mujoco, all of which the Studio platform target carries in its
-# interface (includes, C++20, dependency archives); a Studio SDK is what makes
-# the binding buildable, so key on that target.
-if(MUJOCO_PYTHON_BUILD_STUDIO AND TARGET mujoco::platform)
+# The Filament rendering API binding. It needs the Filament shared library and
+# the source-tree headers under MUJOCO_INCLUDE/mujoco, carried in
+# mujoco::filament's interface (includes, C++20, libmujoco_filament).
+if(MUJOCO_PYTHON_BUILD_STUDIO AND TARGET mujoco::filament)
   add_library(_render_filament_header INTERFACE)
   target_sources(
     _render_filament_header
@@ -627,7 +687,7 @@ if(MUJOCO_PYTHON_BUILD_STUDIO AND TARGET mujoco::platform)
     _render_filament_header
     INTERFACE mujoco
               structs_header
-              mujoco::platform
+              mujoco::filament
   )
 
   if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/render_filament_generated.cc.inc)
@@ -642,10 +702,28 @@ if(MUJOCO_PYTHON_BUILD_STUDIO AND TARGET mujoco::platform)
       DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/render_filament_generated.cc.inc"
     )
   endif()
+
+  mujoco_pybind11_module(_render_filament render_filament.cc)
+  target_link_libraries(
+    _render_filament
+    PRIVATE Eigen3::Eigen
+            mujoco
+            mujoco::filament
+            raw
+            structs_header
+            _render_filament_header
+  )
+  mujoco_fixup_filament_rpath(_render_filament)
+  if(TARGET generate_render_filament_inc)
+    add_dependencies(_render_filament generate_render_filament_inc)
+  endif()
 endif()
 
 if(MUJOCO_PYTHON_BUILD_STUDIO)
   add_subdirectory(studio)
+  if(TARGET _render_filament)
+    list(PREPEND MUJOCO_STUDIO_TARGETS _render_filament)
+  endif()
 endif()
 
 if(MUJOCO_PYTHON_BUILD_USD)
@@ -671,6 +749,13 @@ endif()
 set(LIBRARIES_FOR_WHEEL)
 if(MUJOCO_PYTHON_BUILD_CORE)
   list(APPEND LIBRARIES_FOR_WHEEL "$<TARGET_FILE:mujoco>")
+endif()
+if(MUJOCO_PYTHON_BUILD_STUDIO AND TARGET mujoco_filament)
+  get_target_property(_mj_filament_imported mujoco_filament IMPORTED)
+  get_target_property(_mj_filament_loc mujoco_filament IMPORTED_LOCATION)
+  if(NOT _mj_filament_imported OR _mj_filament_loc)
+    list(APPEND LIBRARIES_FOR_WHEEL "$<TARGET_FILE:mujoco_filament>")
+  endif()
 endif()
 foreach(target IN LISTS MUJOCO_CORE_WHEEL_TARGETS MUJOCO_STUDIO_TARGETS)
   list(APPEND LIBRARIES_FOR_WHEEL "$<TARGET_FILE:${target}>")
@@ -705,6 +790,9 @@ if(MUJOCO_PYTHON_MAKE_WHEEL)
   endif()
   if(MUJOCO_CORE_WHEEL_TARGETS)
     add_dependencies(wheel ${MUJOCO_CORE_WHEEL_TARGETS})
+  endif()
+  if(MUJOCO_PYTHON_BUILD_STUDIO AND TARGET mujoco_filament AND NOT _mj_filament_imported)
+    add_dependencies(wheel mujoco_filament)
   endif()
   if(MUJOCO_STUDIO_TARGETS)
     add_dependencies(wheel ${MUJOCO_STUDIO_TARGETS})

@@ -1,0 +1,276 @@
+<mujoco model="capstan_sites">
+  <!-- Crank-driven capstan chain across six world-fixed frictional eyelets (mu = 0.28).
+
+       A spinning crank on the left drives a stiff, uncolored rope (tensionref = "mean") through
+       six evenly spaced frictional sites ("eyelets") and ends at a fixed right anchor. Five
+       identical weights hang in V-sags between adjacent eyelets. The crank already turns at
+       ctrl = 0 (+2.5 rad/s); drag the speed slider to vary angular speed from -2.5 (reverse)
+       through 0 (at ctrl = -2.5) to +4.5 rad/s (at ctrl = 2).
+
+       Watch the cyclic tension pulse (orange = high, gray = mean, blue = low) launch from the
+       crank and shrink across each eyelet's e^(mu*theta) friction band: the leftmost weight climbs
+       and drops widely while each weight to its right moves less, with the last barely moving.
+       Setting capstan = 0 removes the fall-off so all five weights move alike. Keyframes: rest,
+       slack_peak, pull_peak, wave_mid, stopped, reverse. -->
+  <option timestep="0.002" integrator="discrete" solver="Newton"
+          noslip_iterations="30">
+    <flag primalnoslip="enable"/>
+  </option>
+
+  <statistic center="0.08 0.02 0.34" extent="1.58"/>
+
+  <visual>
+    <global azimuth="90" elevation="-8" offwidth="1280" offheight="720"/>
+    <headlight ambient="0.26 0.26 0.28" diffuse="0.26 0.26 0.26" specular="0.08 0.08 0.08"/>
+    <rgba haze="0.69 0.74 0.80 1"/>
+    <quality shadowsize="4096"/>
+    <map shadowclip="3.0"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.48 0.62 0.78"
+             rgb2="0.69 0.74 0.80" width="32" height="512"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.72 0.74 0.77"
+             rgb2="0.67 0.69 0.72" width="512" height="512"/>
+    <material name="ground" texture="grid" texrepeat="2 2" texuniform="true" reflectance="0.05"
+              specular="0.1" shininess="0.2" roughness="0.88" metallic="0.0"/>
+    <material name="frame" rgba="0.30 0.32 0.36 1" specular="0.2" shininess="0.3"
+              roughness="0.58" metallic="0.10"/>
+    <material name="disc" rgba="0.60 0.63 0.67 1" specular="0.3" shininess="0.4"
+              roughness="0.48" metallic="0.20"/>
+    <material name="metal" rgba="0.72 0.74 0.77 1" specular="0.35" shininess="0.45"
+              roughness="0.44" metallic="0.22"/>
+    <material name="rail" rgba="0.76 0.78 0.80 1" specular="0.25" shininess="0.35"
+              roughness="0.48" metallic="0.18"/>
+    <material name="refbar" rgba="0.44 0.46 0.50 1" specular="0.15" shininess="0.25"
+              roughness="0.62" metallic="0.0"/>
+    <material name="weight" rgba="0.30 0.43 0.36 1" specular="0.22" shininess="0.32"
+              roughness="0.48" metallic="0.0"/>
+    <material name="ivory" rgba="0.86 0.86 0.84 1" specular="0.12" shininess="0.2"
+              roughness="0.72" metallic="0.0"/>
+    <material name="dark" rgba="0.18 0.19 0.22 1" specular="0.15" shininess="0.25"
+              roughness="0.68" metallic="0.0"/>
+  </asset>
+
+  <default>
+    <geom contype="0" conaffinity="0"/>
+    <site group="3" size="0.006" rgba="0.3 0.8 0.4 0.6"/>
+    <default class="eye_drop">
+      <geom type="cylinder" size="0.0065 0.026" material="frame"/>
+    </default>
+    <default class="eye_post">
+      <geom type="cylinder" zaxis="0 1 0" size="0.007 0.017" material="metal"/>
+    </default>
+    <default class="eye_rim">
+      <geom type="cylinder" zaxis="0 1 0" size="0.020 0.003" material="metal"/>
+    </default>
+    <default class="eye_bore">
+      <geom type="cylinder" zaxis="0 1 0" size="0.013 0.002" material="dark"/>
+    </default>
+    <default class="eye_pin">
+      <geom type="cylinder" zaxis="0 1 0" size="0.0055 0.0065" material="metal"/>
+    </default>
+    <default class="guide">
+      <geom type="capsule" size="0.004" material="rail"/>
+    </default>
+    <default class="weight_jnt">
+      <joint type="slide" axis="0 0 1" limited="true" range="-0.30 0.09" damping="1.0"/>
+    </default>
+    <default class="weight_clevis">
+      <geom type="cylinder" pos="0 0 -0.007" zaxis="0 1 0" size="0.010 0.008" material="dark"
+            mass="0"/>
+    </default>
+    <default class="weight_box">
+      <geom type="box" pos="0 0 -0.052" size="0.036 0.020 0.039" material="weight" mass="1.0"/>
+    </default>
+    <default class="weight_band">
+      <geom type="box" pos="0 0 -0.052" size="0.037 0.021 0.0035" material="ivory" mass="0"/>
+    </default>
+    <default class="weight_bridge">
+      <geom type="box" pos="0 0.023 -0.052" size="0.009 0.009 0.009" material="metal" mass="0"/>
+    </default>
+    <default class="weight_sleeve">
+      <geom type="cylinder" pos="0 0.034 -0.052" size="0.010 0.016" material="dark" mass="0"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="key" type="directional" pos="1.0 -2.4 3.2" dir="-0.22 0.56 -0.80"
+           diffuse="0.90 0.88 0.84" specular="0.20 0.20 0.20"/>
+    <geom name="ground" type="plane" size="0 0 0.05" material="ground" contype="1" conaffinity="1"/>
+
+    <!-- plinth, uprights, raised beam (clears rope silhouette), and rest-height reference bar -->
+    <geom type="box" pos="0.10 0.048 0.014" size="1.06 0.078 0.014" material="frame"/>
+    <geom type="capsule" fromto="-0.84 0.052 0.026 -0.84 0.052 0.615" size="0.023"
+          material="frame"/>
+    <geom type="capsule" fromto="1.04 0.052 0.026 1.04 0.052 0.615" size="0.023" material="frame"/>
+    <geom type="box" pos="0.10 0.052 0.615" size="0.96 0.017 0.019" material="frame"/>
+    <geom type="cylinder" pos="-0.84 0.039 0.56" zaxis="0 1 0" size="0.022 0.014" material="metal"/>
+    <geom type="capsule" fromto="-0.44 0.046 0.408 0.84 0.046 0.408" size="0.0035"
+          material="refbar"/>
+
+    <!-- vertical guide rails behind the five hanging weights -->
+    <geom class="guide" fromto="-0.36 0.034 0.028 -0.36 0.034 0.60"/>
+    <geom class="guide" fromto="-0.08 0.034 0.028 -0.08 0.034 0.60"/>
+    <geom class="guide" fromto="0.20 0.034 0.028 0.20 0.034 0.60"/>
+    <geom class="guide" fromto="0.48 0.034 0.028 0.48 0.034 0.60"/>
+    <geom class="guide" fromto="0.76 0.034 0.028 0.76 0.034 0.60"/>
+
+    <!-- left crank disc (r_pin = 0.09 m; disc sits behind y = 0 so the rope clears cleanly) -->
+    <body name="crank" pos="-0.84 0 0.56">
+      <joint name="crank" type="hinge" axis="0 1 0" armature="0.2"/>
+      <geom type="cylinder" pos="0 0.028 0" zaxis="0 1 0" size="0.118 0.0035" material="dark"
+            mass="0"/>
+      <geom type="cylinder" pos="0 0.020 0" zaxis="0 1 0" size="0.111 0.007" material="disc"
+            mass="0.5"/>
+      <geom type="box" pos="0 0.0115 0.045" size="0.010 0.0016 0.045" material="dark" mass="0"/>
+      <geom type="cylinder" pos="0 0.011 0" zaxis="0 1 0" size="0.019 0.006" material="dark"
+            mass="0"/>
+      <geom type="cylinder" pos="0 0.0045 0" zaxis="0 1 0" size="0.008 0.0012" material="ivory"
+            mass="0"/>
+      <geom type="cylinder" pos="0 0.004 0.090" zaxis="0 1 0" size="0.0095 0.012" material="dark"
+            mass="0"/>
+      <site name="pin" pos="0 0 0.090"/>
+    </body>
+
+    <!-- six evenly spaced world-fixed eyelets (spacing 0.28 m, z = 0.56 m) -->
+    <geom class="eye_drop" pos="-0.50 0.050 0.586"/>
+    <geom class="eye_post" pos="-0.50 0.033 0.56"/>
+    <geom class="eye_rim" pos="-0.50 0.016 0.56"/>
+    <geom class="eye_bore" pos="-0.50 0.0125 0.56"/>
+    <geom class="eye_pin" pos="-0.50 0.005 0.56"/>
+    <site name="e0" pos="-0.50 0 0.56"/>
+
+    <geom class="eye_drop" pos="-0.22 0.050 0.586"/>
+    <geom class="eye_post" pos="-0.22 0.033 0.56"/>
+    <geom class="eye_rim" pos="-0.22 0.016 0.56"/>
+    <geom class="eye_bore" pos="-0.22 0.0125 0.56"/>
+    <geom class="eye_pin" pos="-0.22 0.005 0.56"/>
+    <site name="e1" pos="-0.22 0 0.56"/>
+
+    <geom class="eye_drop" pos="0.06 0.050 0.586"/>
+    <geom class="eye_post" pos="0.06 0.033 0.56"/>
+    <geom class="eye_rim" pos="0.06 0.016 0.56"/>
+    <geom class="eye_bore" pos="0.06 0.0125 0.56"/>
+    <geom class="eye_pin" pos="0.06 0.005 0.56"/>
+    <site name="e2" pos="0.06 0 0.56"/>
+
+    <geom class="eye_drop" pos="0.34 0.050 0.586"/>
+    <geom class="eye_post" pos="0.34 0.033 0.56"/>
+    <geom class="eye_rim" pos="0.34 0.016 0.56"/>
+    <geom class="eye_bore" pos="0.34 0.0125 0.56"/>
+    <geom class="eye_pin" pos="0.34 0.005 0.56"/>
+    <site name="e3" pos="0.34 0 0.56"/>
+
+    <geom class="eye_drop" pos="0.62 0.050 0.586"/>
+    <geom class="eye_post" pos="0.62 0.033 0.56"/>
+    <geom class="eye_rim" pos="0.62 0.016 0.56"/>
+    <geom class="eye_bore" pos="0.62 0.0125 0.56"/>
+    <geom class="eye_pin" pos="0.62 0.005 0.56"/>
+    <site name="e4" pos="0.62 0 0.56"/>
+
+    <geom class="eye_drop" pos="0.90 0.050 0.586"/>
+    <geom class="eye_post" pos="0.90 0.033 0.56"/>
+    <geom class="eye_rim" pos="0.90 0.016 0.56"/>
+    <geom class="eye_bore" pos="0.90 0.0125 0.56"/>
+    <geom class="eye_pin" pos="0.90 0.005 0.56"/>
+    <site name="e5" pos="0.90 0 0.56"/>
+
+    <!-- fixed right rope anchor -->
+    <geom type="cylinder" pos="1.04 0.030 0.56" zaxis="0 1 0" size="0.009 0.022" material="metal"/>
+    <geom type="box" pos="1.04 0.008 0.56" size="0.015 0.012 0.015" material="dark"/>
+    <site name="anchor" pos="1.04 0 0.56"/>
+
+    <!-- five identical hanging weights (1 kg each, initial V-sag 0.10 m, alpha = 35.5 deg) -->
+    <body name="w0" pos="-0.36 0 0.46">
+      <joint name="w0" class="weight_jnt"/>
+      <geom class="weight_clevis"/>
+      <geom class="weight_box"/>
+      <geom class="weight_band"/>
+      <geom class="weight_bridge"/>
+      <geom class="weight_sleeve"/>
+      <site name="s0" pos="0 0 0"/>
+    </body>
+    <body name="w1" pos="-0.08 0 0.46">
+      <joint name="w1" class="weight_jnt"/>
+      <geom class="weight_clevis"/>
+      <geom class="weight_box"/>
+      <geom class="weight_band"/>
+      <geom class="weight_bridge"/>
+      <geom class="weight_sleeve"/>
+      <site name="s1" pos="0 0 0"/>
+    </body>
+    <body name="w2" pos="0.20 0 0.46">
+      <joint name="w2" class="weight_jnt"/>
+      <geom class="weight_clevis"/>
+      <geom class="weight_box"/>
+      <geom class="weight_band"/>
+      <geom class="weight_bridge"/>
+      <geom class="weight_sleeve"/>
+      <site name="s2" pos="0 0 0"/>
+    </body>
+    <body name="w3" pos="0.48 0 0.46">
+      <joint name="w3" class="weight_jnt"/>
+      <geom class="weight_clevis"/>
+      <geom class="weight_box"/>
+      <geom class="weight_band"/>
+      <geom class="weight_bridge"/>
+      <geom class="weight_sleeve"/>
+      <site name="s3" pos="0 0 0"/>
+    </body>
+    <body name="w4" pos="0.76 0 0.46">
+      <joint name="w4" class="weight_jnt"/>
+      <geom class="weight_clevis"/>
+      <geom class="weight_box"/>
+      <geom class="weight_band"/>
+      <geom class="weight_bridge"/>
+      <geom class="weight_sleeve"/>
+      <site name="s4" pos="0 0 0"/>
+    </body>
+  </worldbody>
+
+  <tendon>
+    <!-- default gray, no material -> per-segment tension color; stiffness supplies all tension -->
+    <spatial name="rope" width="0.0095" stiffness="3000" damping="15" springlength="0 2.209362"
+             tensionref="mean" solreffriction="0.003 1" solimpfriction="0.99 0.999">
+      <site site="pin"/>
+      <site site="e0" capstan="0.28"/>
+      <site site="s0"/>
+      <site site="e1" capstan="0.28"/>
+      <site site="s1"/>
+      <site site="e2" capstan="0.28"/>
+      <site site="s2"/>
+      <site site="e3" capstan="0.28"/>
+      <site site="s3"/>
+      <site site="e4" capstan="0.28"/>
+      <site site="s4"/>
+      <site site="e5" capstan="0.28"/>
+      <site site="anchor"/>
+    </spatial>
+  </tendon>
+
+  <actuator>
+    <!-- velocity servo: force = 20 * (ctrl + 2.5 - qvel); ctrl = 0 spins at +2.5 rad/s -->
+    <general name="speed" joint="crank" biastype="affine" gainprm="20" biasprm="50 0 -20"
+             ctrllimited="true" ctrlrange="-5 2"/>
+  </actuator>
+
+  <keyframe>
+    <key name="rest" ctrl="0" qpos="0 0 0 0 0 0" qvel="0 0 0 0 0 0"/>
+    <key name="slack_peak" ctrl="0"
+         qpos="1.57174 -0.07003 0.01278 0.02595 0.00983 -0.04406"
+         qvel="2.50094 -0.00121 0 0 0 0"/>
+    <key name="pull_peak" ctrl="0"
+         qpos="4.32053 0.05158 0.06183 0.03833 0.00232 -0.05322"
+         qvel="2.47160 0.09518 -0.20325 0.13319 0.00884 -0.00594"/>
+    <key name="wave_mid" ctrl="0"
+         qpos="4.64353 0.05768 0.03727 0.05118 0.01171 -0.05425"
+         qvel="2.49391 -0.00042 -0.10160 0.00351 0.09757 -0.00714"/>
+    <key name="stopped" ctrl="-2.5"
+         qpos="4.29097 0.04405 0.03389 0.03067 0.01364 -0.04031"
+         qvel="-0.01712 -0.00062 -0.00001 -0.00001 -0.00001 -0.00001"/>
+    <key name="reverse" ctrl="-5"
+         qpos="0.64482 -0.02924 0.01291 0.02297 0.00697 -0.05024"
+         qvel="-2.46466 0.16517 -0.00422 -0.00449 -0.00411 -0.00483"/>
+  </keyframe>
+</mujoco>

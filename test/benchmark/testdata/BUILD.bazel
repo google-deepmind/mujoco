@@ -1,4 +1,6 @@
-load("//:build_defs.bzl", "MJ_ROOT", "mj_models_filegroup")
+# Description:
+#   Legacy flag model deprecated since 3.0.0
+load("//:build_defs.bzl", "mj_models_filegroup")
 
 licenses(["notice"])
 

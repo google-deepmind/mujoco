@@ -18,16 +18,11 @@
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
+#include <mujoco/mjtype.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-MJAPI void mju_multiRayPrepare(const mjModel* m, const mjData* d,
-                               const mjtNum pnt[3], const mjtNum ray_xmat[9],
-                               const mjtByte* geomgroup, mjtBool flg_static,
-                               int bodyexclude, mjtNum cutoff, mjtNum* geom_ba,
-                               int* geom_eliminate);
 
 // intersect multiple rays emanating from a single source, compute normals if given
 //  similar semantics to mj_ray, but vec, normal and dist are arrays
@@ -54,6 +49,10 @@ MJAPI mjtNum mju_rayTriangle(mjtNum v[][3], const mjtNum lpnt[3], const mjtNum l
 // intersect ray with mesh, compute normal if given
 MJAPI mjtNum mj_rayMesh(const mjModel* m, const mjData* d, int geomid,
                         const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]);
+
+// intersect ray with mesh site, compute normal if given
+mjtNum mj_raySiteMesh(const mjModel* m, const mjData* d, int siteid,
+                      const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]);
 
 // intersect ray with primitive geom, no meshes or hfields, compute normal if given
 MJAPI mjtNum mju_rayGeom(const mjtNum pos[3], const mjtNum mat[9], const mjtNum size[3],

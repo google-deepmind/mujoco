@@ -24,7 +24,6 @@
 #include <memory>
 #include <span>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace mujoco::studio {
@@ -65,20 +64,9 @@ class WebSocket {
   // Sends one text message. Returns false if the socket is not open.
   virtual bool SendText(const char* text) = 0;
 
-  // Returns the binary messages received since the last call, oldest first.
-  virtual std::vector<Bytes> TakeMessages() = 0;
-
   // Returns all frames (text and binary) received since the last call, oldest
-  // first. Default implementation wraps TakeMessages() as binary frames.
-  virtual std::vector<Frame> TakeFrames() {
-    std::vector<Frame> frames;
-    for (Bytes& message : TakeMessages()) {
-      Frame frame;
-      frame.binary = std::move(message);
-      frames.push_back(std::move(frame));
-    }
-    return frames;
-  }
+  // first.
+  virtual std::vector<Frame> TakeFrames() = 0;
 };
 
 // Human-readable state name, for logs.

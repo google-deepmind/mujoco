@@ -1,0 +1,228 @@
+<mujoco model="capstan_turns">
+  <!-- Four identical fixed posts wrapped with 1/2, 1 1/2, 2 1/2 and 3 1/2 turns of rope
+       (mu = 0.11).
+
+       Each post carries a 6 kg load against a 1 kg counterweight. The holding ratio e^(mu*theta)
+       about doubles with each turn: 1.41, 2.79, 5.51 and 10.87 (a little below the planar values,
+       because the rope climbs the post as a helix). From rest, the first two loads drop, the third
+       is just past its limit and slides slowly to its pad, and the fourth holds. The extra_load
+       slider adds the weight of -5 to 9 kg to every load: start from the all_hold keyframe and
+       raise it to release the loads in order of wrap.
+       Keyframes: rest, all_hold, mid_hold, three_drop, all_slip. -->
+  <option timestep="0.002" integrator="discrete" noslip_iterations="30">
+    <flag primalnoslip="enable"/>
+  </option>
+
+  <statistic center="-0.10 0.00 0.62" extent="1.74"/>
+
+  <visual>
+    <global azimuth="64" elevation="-18" offwidth="1280" offheight="720"/>
+    <headlight ambient="0.26 0.26 0.28" diffuse="0.26 0.26 0.26" specular="0.08 0.08 0.08"/>
+    <rgba haze="0.69 0.74 0.80 1"/>
+    <map shadowclip="2.5"/>
+    <quality shadowsize="4096"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.48 0.62 0.78"
+             rgb2="0.69 0.74 0.80" width="32" height="512"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.72 0.74 0.77"
+             rgb2="0.67 0.69 0.72" width="512" height="512"/>
+    <material name="ground" texture="grid" texrepeat="2 2" texuniform="true" reflectance="0.05"
+              specular="0.1" shininess="0.2" roughness="0.88" metallic="0.0"/>
+    <material name="frame" rgba="0.28 0.33 0.40 1" specular="0.2" shininess="0.3"
+              roughness="0.58" metallic="0.10"/>
+    <material name="metal" rgba="0.72 0.76 0.81 1" specular="0.35" shininess="0.45"
+              roughness="0.46" metallic="0.22"/>
+    <material name="load" rgba="0.30 0.43 0.36 1" specular="0.22" shininess="0.32"
+              roughness="0.48" metallic="0.0"/>
+    <material name="ivory" rgba="0.86 0.86 0.84 1" specular="0.12" shininess="0.2"
+              roughness="0.72" metallic="0.0"/>
+    <material name="dark" rgba="0.17 0.19 0.23 1" specular="0.15" shininess="0.25"
+              roughness="0.68" metallic="0.0"/>
+  </asset>
+
+  <default>
+    <geom contype="0" conaffinity="0"/>
+    <site group="3" size="0.012" rgba="0.3 0.9 0.3 0.5"/>
+    <default class="post">
+      <geom type="cylinder" size="0.10 0.18" zaxis="0 1 0" material="metal"/>
+    </default>
+    <default class="pad">
+      <geom type="box" size="0.095 0.075 0.02" material="dark" contype="1" conaffinity="1"
+            solref="0.012 1"/>
+    </default>
+    <default class="load_j">
+      <joint type="slide" axis="0 0 1" range="-0.555 0.28" damping="40" solreflimit="0.012 1"/>
+    </default>
+    <default class="hold_j">
+      <joint type="slide" axis="0 0 1" range="-0.19 0.62" damping="16" solreflimit="0.012 1"/>
+    </default>
+    <default class="load_g">
+      <geom type="box" size="0.072 0.056 0.10" material="load" mass="6" contype="1"
+            conaffinity="1"/>
+    </default>
+    <default class="hold_g">
+      <geom type="box" size="0.044 0.036 0.06" material="ivory" mass="1" contype="1"
+            conaffinity="1"/>
+    </default>
+    <default class="rope">
+      <tendon width="0.012" stiffness="1500" damping="8"
+              tensionref="mean" solreffriction="0.004 1" solimpfriction="0.98 0.995"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="key" type="directional" pos="-1.4 -1.8 3.2" dir="0.30 0.52 -0.80"
+           diffuse="0.90 0.88 0.84" specular="0.20 0.20 0.20"/>
+    <geom name="ground" type="plane" size="0 0 0.05" material="ground" contype="1" conaffinity="1"/>
+
+    <!-- rack frame and start-height reference bar -->
+    <geom type="box" size="1.08 0.045 0.055" pos="0 0.215 1.24" material="frame"/>
+    <geom type="capsule" fromto="-1.02 0.215 0.04 -1.02 0.215 1.24" size="0.032" material="frame"/>
+    <geom type="capsule" fromto="1.02 0.215 0.04 1.02 0.215 1.24" size="0.032" material="frame"/>
+    <geom type="box" size="0.055 0.24 0.02" pos="-1.02 0.04 0.02" material="frame"/>
+    <geom type="box" size="0.055 0.24 0.02" pos="1.02 0.04 0.02" material="frame"/>
+    <geom type="capsule" fromto="-1.02 0.215 0.68 1.02 0.215 0.68" size="0.009" material="metal"/>
+
+    <!-- post 1: 0.5 turn (pi rad, exp = 1.41) -->
+    <geom name="post1" class="post" pos="-0.75 -0.01 1.24"/>
+    <geom class="pad" pos="-0.85 -0.03 0.02"/>
+    <site name="s1_t" pos="-0.75 -0.01 1.48"/>
+    <body name="load1" pos="-0.85 -0.03 0.68">
+      <joint name="load1" class="load_j"/>
+      <geom name="load1" class="load_g"/>
+      <site name="l1" pos="0 0 0.10"/>
+    </body>
+    <body name="hold1" pos="-0.65 0.01 0.28">
+      <joint name="hold1" class="hold_j"/>
+      <geom name="hold1" class="hold_g"/>
+      <site name="h1" pos="0 0 0.06"/>
+    </body>
+
+    <!-- post 2: 1.5 turns (3*pi rad, exp = 2.82) -->
+    <geom name="post2" class="post" pos="-0.25 -0.01 1.24"/>
+    <geom class="pad" pos="-0.35 -0.07 0.02"/>
+    <site name="s2_t" pos="-0.25 -0.01 1.48"/>
+    <site name="s2_b" pos="-0.25 -0.01 1.00"/>
+    <site name="g2_1" pos="-0.14999 -0.03 1.24"/>
+    <site name="g2_2" pos="-0.35001 0.01 1.24"/>
+    <body name="load2" pos="-0.35 -0.07 0.68">
+      <joint name="load2" class="load_j"/>
+      <geom name="load2" class="load_g"/>
+      <site name="l2" pos="0 0 0.10"/>
+    </body>
+    <body name="hold2" pos="-0.15 0.05 0.28">
+      <joint name="hold2" class="hold_j"/>
+      <geom name="hold2" class="hold_g"/>
+      <site name="h2" pos="0 0 0.06"/>
+    </body>
+
+    <!-- post 3: 2.5 turns (5*pi rad, exp = 5.63) -->
+    <geom name="post3" class="post" pos="0.25 -0.01 1.24"/>
+    <geom class="pad" pos="0.15 -0.11 0.02"/>
+    <site name="s3_t" pos="0.25 -0.01 1.48"/>
+    <site name="s3_b" pos="0.25 -0.01 1.00"/>
+    <site name="g3_1" pos="0.35001 -0.07 1.24"/>
+    <site name="g3_2" pos="0.14999 -0.03 1.24"/>
+    <site name="g3_3" pos="0.35001 0.01 1.24"/>
+    <site name="g3_4" pos="0.14999 0.05 1.24"/>
+    <body name="load3" pos="0.15 -0.11 0.68">
+      <joint name="load3" class="load_j"/>
+      <geom name="load3" class="load_g"/>
+      <site name="l3" pos="0 0 0.10"/>
+    </body>
+    <body name="hold3" pos="0.35 0.09 0.28">
+      <joint name="hold3" class="hold_j"/>
+      <geom name="hold3" class="hold_g"/>
+      <site name="h3" pos="0 0 0.06"/>
+    </body>
+
+    <!-- post 4: 3.5 turns (7*pi rad, exp = 11.23) -->
+    <geom name="post4" class="post" pos="0.75 -0.01 1.24"/>
+    <geom class="pad" pos="0.65 -0.15 0.02"/>
+    <site name="s4_t" pos="0.75 -0.01 1.48"/>
+    <site name="s4_b" pos="0.75 -0.01 1.00"/>
+    <site name="g4_1" pos="0.85001 -0.11 1.24"/>
+    <site name="g4_2" pos="0.64999 -0.07 1.24"/>
+    <site name="g4_3" pos="0.85001 -0.03 1.24"/>
+    <site name="g4_4" pos="0.64999 0.01 1.24"/>
+    <site name="g4_5" pos="0.85001 0.05 1.24"/>
+    <site name="g4_6" pos="0.64999 0.09 1.24"/>
+    <body name="load4" pos="0.65 -0.15 0.68">
+      <joint name="load4" class="load_j"/>
+      <geom name="load4" class="load_g"/>
+      <site name="l4" pos="0 0 0.10"/>
+    </body>
+    <body name="hold4" pos="0.85 0.13 0.28">
+      <joint name="hold4" class="hold_j"/>
+      <geom name="hold4" class="hold_g"/>
+      <site name="h4" pos="0 0 0.06"/>
+    </body>
+  </worldbody>
+
+  <tendon>
+    <spatial name="rope1" class="rope" springlength="0 1.6681">
+      <site site="l1"/>
+      <geom geom="post1" sidesite="s1_t" capstan="0.11"/>
+      <site site="h1"/>
+    </spatial>
+    <spatial name="rope2" class="rope" springlength="0 2.3002">
+      <site site="l2"/>
+      <geom geom="post2" sidesite="s2_t" capstan="0.11"/>
+      <site site="g2_1"/>
+      <geom geom="post2" sidesite="s2_b" capstan="0.11"/>
+      <site site="g2_2"/>
+      <geom geom="post2" sidesite="s2_t" capstan="0.11"/>
+      <site site="h2"/>
+    </spatial>
+    <spatial name="rope3" class="rope" springlength="0 2.9336">
+      <site site="l3"/>
+      <geom geom="post3" sidesite="s3_t" capstan="0.11"/>
+      <site site="g3_1"/>
+      <geom geom="post3" sidesite="s3_b" capstan="0.11"/>
+      <site site="g3_2"/>
+      <geom geom="post3" sidesite="s3_t" capstan="0.11"/>
+      <site site="g3_3"/>
+      <geom geom="post3" sidesite="s3_b" capstan="0.11"/>
+      <site site="g3_4"/>
+      <geom geom="post3" sidesite="s3_t" capstan="0.11"/>
+      <site site="h3"/>
+    </spatial>
+    <spatial name="rope4" class="rope" springlength="0 3.5669">
+      <site site="l4"/>
+      <geom geom="post4" sidesite="s4_t" capstan="0.11"/>
+      <site site="g4_1"/>
+      <geom geom="post4" sidesite="s4_b" capstan="0.11"/>
+      <site site="g4_2"/>
+      <geom geom="post4" sidesite="s4_t" capstan="0.11"/>
+      <site site="g4_3"/>
+      <geom geom="post4" sidesite="s4_b" capstan="0.11"/>
+      <site site="g4_4"/>
+      <geom geom="post4" sidesite="s4_t" capstan="0.11"/>
+      <site site="g4_5"/>
+      <geom geom="post4" sidesite="s4_b" capstan="0.11"/>
+      <site site="g4_6"/>
+      <geom geom="post4" sidesite="s4_t" capstan="0.11"/>
+      <site site="h4"/>
+    </spatial>
+    <fixed name="all_loads">
+      <joint joint="load1" coef="1"/>
+      <joint joint="load2" coef="1"/>
+      <joint joint="load3" coef="1"/>
+      <joint joint="load4" coef="1"/>
+    </fixed>
+  </tendon>
+
+  <actuator>
+    <motor name="extra_load" tendon="all_loads" gear="-9.81" ctrlrange="-5 9"/>
+  </actuator>
+
+  <keyframe>
+    <key name="rest" qpos="0 0 0 0 0 0 0 0" ctrl="0"/>
+    <key name="all_hold" qpos="0 0 0 0 0 0 0 0" ctrl="-5"/>
+    <key name="mid_hold" qpos="-0.540 0.539 -0.540 0.538 -0.007 -0.002 -0.005 -0.005" ctrl="-1"/>
+    <key name="three_drop" qpos="-0.540 0.539 -0.540 0.542 -0.540 0.529 -0.016 -0.002" ctrl="3"/>
+    <key name="all_slip" qpos="-0.540 0.539 -0.540 0.539 -0.540 0.537 -0.540 0.512" ctrl="9"/>
+  </keyframe>
+</mujoco>

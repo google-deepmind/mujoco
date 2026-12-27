@@ -97,6 +97,7 @@ def main(argv: Sequence[str]) -> None:
         target="out",
         viewport=vp,
     )
+    mjrf.model_render_opts(view.render_opts, md.model)
     views.append(view)
     x += dx
     if x >= 1.0:

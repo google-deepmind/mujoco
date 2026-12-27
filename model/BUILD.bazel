@@ -21,6 +21,7 @@ filegroup(
         "//model/slider_crank",
         "//model/speculative",
         "//model/tactile",
+        "//model/tendon",
         "//model/tendon_arm",
         "//model/welcome",
     ],

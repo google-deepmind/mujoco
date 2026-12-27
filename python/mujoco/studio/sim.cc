@@ -17,6 +17,7 @@
 #include <tuple>
 
 #include <mujoco/mujoco.h>
+#include <mujoco/studio/sim/batch_view.h>
 #include <mujoco/studio/sim/sim_history.h>
 #include <mujoco/studio/sim/step_control.h>
 #include "structs.h"
@@ -41,6 +42,12 @@ void InitSim(py::module_& m) {
   py::enum_<StepControl::PauseState>(m, "PauseState")
       .value("UNPAUSED", StepControl::PauseState::kUnpaused)
       .value("NORMAL_PAUSED", StepControl::PauseState::kNormalPaused);
+
+  py::enum_<mujoco::studio::BatchView::OthersVisibility>(m, "OthersVisibility")
+      .value("HIDDEN", mujoco::studio::BatchView::OthersVisibility::kHidden)
+      .value("VISIBLE", mujoco::studio::BatchView::OthersVisibility::kVisible)
+      .value("TRANSPARENT",
+             mujoco::studio::BatchView::OthersVisibility::kTransparent);
 
   py::class_<StepControl>(m, "StepControl")
       .def(py::init<>())

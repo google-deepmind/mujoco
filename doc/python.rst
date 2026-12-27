@@ -12,6 +12,10 @@ low-level bindings that are meant to give as close to a direct access to the MuJ
 order to provide an API and semantics that developers would expect in a typical Python library, the bindings
 deliberately diverge from the raw MuJoCo API in a number of places, which are documented throughout this page.
 
+For reinforcement learning and sim-to-real robotics workflows in PyTorch, see
+`MuJoCo Playground <https://playground.mujoco.org>`__ and `reaf-sim <https://reaf-sim.readthedocs.io>`__, which build on
+``mujoco`` and :ref:`MuJoCo Warp <MJW>`.
+
 Google DeepMind’s `dm_control <https://github.com/google-deepmind/dm_control>`__ reinforcement learning library depends
 on the ``mujoco`` package and continues to be supported by Google DeepMind. For code that depends on dm_control versions
 prior to 1.0.0, consult the
@@ -228,7 +232,7 @@ Optionally, ``viewer.launch_passive`` accepts the following keyword arguments.
 
     def key_callback(keycode):
       if chr(keycode) == ' ':
-        nonlocal paused
+        global paused
         paused = not paused
 
     ...
@@ -238,7 +242,7 @@ Optionally, ``viewer.launch_passive`` accepts the following keyword arguments.
         ...
         if not paused:
           mujoco.mj_step(m, d)
-          viewer.sync()
+        viewer.sync()
         ...
 
 - ``show_left_ui`` and ``show_right_ui``: Boolean arguments indicating whether UI panels should be visible
@@ -524,6 +528,7 @@ Here is a minimal example for rendering an mjModel with the filament renderer:
          target="out",
          camera=mujoco.mjv_camera2GLCamera(model, data, vcam),
      )
+     mjrf.model_render_opts(view.render_opts, model)
 
      # render the scene; blocks until the render has completed writing to the render target
      r.render([view])
@@ -645,7 +650,7 @@ The Python bindings provide the ``mujoco.MjVfs`` as a wrapper around the :ref:`m
 
    with mujoco.MjVfs() as vfs:
        vfs["model.xml"] = b"<mujoco/>"
-       spec = mujoco.MjSpec.from_string("model.xml", vfs=vfs)
+       spec = mujoco.MjSpec.from_file("model.xml", vfs=vfs)
        spec.compile(vfs=vfs)
 
 You can also create an instance directly and call ``close()`` when done:
@@ -660,7 +665,9 @@ You can also create an instance directly and call ``close()`` when done:
 
 The ``MjVfs`` object supports dictionary-like operations to manage buffers:
 
-- ``vfs["name"] = data``: Adds a buffer to the VFS. ``data`` must be of type ``bytes``.
+- ``vfs["name"] = data``: Adds a buffer to the VFS. ``data`` must be a C-contiguous buffer (such as ``bytes``,
+  ``bytearray``, ``memoryview``, or a NumPy array). Exact ``bytes`` objects are kept by reference without copying; other
+  buffers are copied.
 - ``del vfs["name"]``: Deletes a file from the VFS.
 - ``"name" in vfs``: Checks if a file exists in the VFS.
 
@@ -864,7 +871,9 @@ modified, for example:
 
   texture = spec.add_texture(name='texture', height=1, width=3, nchannel=3)
   texture.data = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255])  # Assign red, green and blue pixels.
-  texture.data[1] = 255  # Change the first pixel to yellow.
+  pixels = bytearray(texture.data)  # texture.data is bytes, so edit a copy.
+  pixels[1] = 255  # Change the first pixel to yellow.
+  texture.data = bytes(pixels)
 
 .. _PyMJCF:
 
@@ -914,7 +923,7 @@ Building from source
     If that's not the case, then we recommend installing the prebuilt binaries
     from PyPI.
 
-1. Make sure you have CMake and a C++17 compiler installed.
+1. Make sure you have CMake, a C++17 compiler, and (on Linux) ``patchelf`` installed.
 
 2. Clone the entire ``mujoco`` repository from GitHub.
 
@@ -1022,7 +1031,7 @@ To run the bindings' tests from the root of the cloned repository, use ``bazel t
 
 The Bazel build supports the Python versions listed in ``MODULE.bazel``, and installs the bindings' PyPI dependencies
 from ``pypi.org``. It covers the core bindings and offscreen rendering (``mujoco.Renderer`` and the GL contexts, see
-:ref:`PyRender`); the interactive viewer, MJX, and the USD exporter are not yet supported.
+:ref:`PyRender`); the interactive viewer, MuJoCo Studio, ``sysid``, MJX, and the USD exporter are not yet supported.
 
 
 .. _PyModule:

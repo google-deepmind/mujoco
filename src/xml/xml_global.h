@@ -18,7 +18,9 @@
 
 #include <string>
 
-#include <mujoco/mujoco.h>
+#include <mujoco/mjexport.h>
+#include <mujoco/mjmodel.h>
+#include <mujoco/mjspec.h>
 
 extern "C" {
 MJAPI void _mjPRIVATE__set_xml_spec(mjSpec* spec = nullptr);

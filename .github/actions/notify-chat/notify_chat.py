@@ -15,8 +15,10 @@
 """Sends a Cards V2 build status notification to Google Chat via REST API."""
 
 import base64
+import html
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -102,7 +104,14 @@ def main():
         sys.exit(0)
 
     server_url = os.environ.get('GITHUB_SERVER_URL', 'https://github.com')
-    repo = os.environ.get('GITHUB_REPOSITORY', 'google-deepmind/mujoco')
+    repo = (os.environ.get('CHATMSG_REPO') or os.environ.get('GITHUB_REPOSITORY', '')).strip(' /')
+    branch = (os.environ.get('CHATMSG_BRANCH') or os.environ.get('GITHUB_REF_NAME', '')).strip()
+    repo_path = (
+        repo
+        if re.fullmatch(r'[A-Za-z0-9._-]+/[A-Za-z0-9._-]+', repo)
+        and not any(seg in ('.', '..') for seg in repo.split('/'))
+        else 'google-deepmind/mujoco'
+    )
     build_id = os.environ.get('CHATMSG_BUILD_ID') or os.environ.get('GITHUB_RUN_ID')
     if not build_id:
         print('Error: CHATMSG_BUILD_ID (or GITHUB_RUN_ID) is required.', file=sys.stderr)
@@ -111,7 +120,7 @@ def main():
     build_url = (
         os.environ.get('CHATMSG_BUILD_URL')
         or os.environ.get('JOB_URL')
-        or f'{server_url}/{repo}/actions/runs/{build_id}'
+        or f"{server_url}/{repo_path}/actions/runs/{urllib.parse.quote(build_id, safe='')}"
     )
     workflow = os.environ.get('CHATMSG_WORKFLOW') or os.environ.get('GITHUB_WORKFLOW', 'build')
     icon_url = os.environ.get(
@@ -145,13 +154,20 @@ def main():
     else:
         author_display = 'Unknown Author'
 
+    repo_name = repo.rsplit('/', 1)[-1].strip() if repo else ''
+    if repo_name in ('.', '..'):
+        repo_name = ''
+    title = f'FAILURE: {repo_name}' if repo_name else 'Build Status: FAILURE'
+    if branch:
+        title = f'{title} ({branch})'
+
     payload = {
         'cardsV2': [
             {
                 'cardId': 'buildStatusCard',
                 'card': {
                     'header': {
-                        'title': 'Build Status: FAILURE',
+                        'title': title,
                         'subtitle': f'Workflow: {workflow}',
                         'imageUrl': icon_url,
                         'imageType': 'CIRCLE',
@@ -161,7 +177,7 @@ def main():
                             'widgets': [
                                 {
                                     'decoratedText': {
-                                        'text': f'🔴 Run: <a href="{build_url}">{build_id}</a>',
+                                        'text': f'🔴 Run: <a href="{html.escape(build_url, quote=True)}">{html.escape(build_id)}</a>',
                                     }
                                 }
                             ]

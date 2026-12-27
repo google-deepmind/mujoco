@@ -61,6 +61,10 @@ def main(argv: Sequence[str]) -> None:
   # create a renderer
   r = renderer.Renderer(ctx)
 
+  # setup render options
+  render_opts = mjrf.RenderOpts()
+  mjrf.model_render_opts(render_opts, model)
+
   # create GPU objects (textures, meshes, etc.) from the model
   model_resources = mjrf.ModelResources(ctx, model)
 
@@ -80,6 +84,7 @@ def main(argv: Sequence[str]) -> None:
           target="out",
           viewport=vp,
           draw_mode=mode,
+          render_opts=render_opts,
       )
 
   buf = np.empty((0, 0, 3), dtype=np.uint8)

@@ -38,6 +38,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.collision_primitive import primitiv
 from mujoco.mjx.third_party.mujoco_warp._src.collision_sdf import sdf_narrowphase as sdf_narrowphase
 from mujoco.mjx.third_party.mujoco_warp._src.constraint import make_constraint as make_constraint
 from mujoco.mjx.third_party.mujoco_warp._src.derivative import deriv_smooth_vel as deriv_smooth_vel
+from mujoco.mjx.third_party.mujoco_warp._src.diff import differentiable as _differentiable
 from mujoco.mjx.third_party.mujoco_warp._src.forward import discrete as discrete
 from mujoco.mjx.third_party.mujoco_warp._src.forward import euler as euler
 from mujoco.mjx.third_party.mujoco_warp._src.forward import forward as forward
@@ -62,6 +63,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.io import put_data as put_data
 from mujoco.mjx.third_party.mujoco_warp._src.io import put_model as put_model
 from mujoco.mjx.third_party.mujoco_warp._src.io import reset_data as reset_data
 from mujoco.mjx.third_party.mujoco_warp._src.io import reset_data_keyframe as reset_data_keyframe
+from mujoco.mjx.third_party.mujoco_warp._src.ipc import ipc as ipc
 from mujoco.mjx.third_party.mujoco_warp._src.island import island as island
 from mujoco.mjx.third_party.mujoco_warp._src.passive import passive as passive
 from mujoco.mjx.third_party.mujoco_warp._src.ray import ray as ray
@@ -114,6 +116,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import DeterminismType as Det
 from mujoco.mjx.third_party.mujoco_warp._src.types import DisableBit as DisableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import DynType as DynType
 from mujoco.mjx.third_party.mujoco_warp._src.types import EnableBit as EnableBit
+from mujoco.mjx.third_party.mujoco_warp._src.types import FricMix as FricMix
 from mujoco.mjx.third_party.mujoco_warp._src.types import GainType as GainType
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType as GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import IntegratorType as IntegratorType
@@ -124,6 +127,13 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType as Overfl
 from mujoco.mjx.third_party.mujoco_warp._src.types import RayDataField as RayDataField
 from mujoco.mjx.third_party.mujoco_warp._src.types import RenderContext as RenderContext
 from mujoco.mjx.third_party.mujoco_warp._src.types import SetConstGroup as SetConstGroup
+from mujoco.mjx.third_party.mujoco_warp._src.types import SleepPolicy as SleepPolicy
+from mujoco.mjx.third_party.mujoco_warp._src.types import SleepState as SleepState
+from mujoco.mjx.third_party.mujoco_warp._src.types import SolMix as SolMix
 from mujoco.mjx.third_party.mujoco_warp._src.types import SolverType as SolverType
 from mujoco.mjx.third_party.mujoco_warp._src.types import State as State
 from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType as TrnType
+
+# Wrap all public API functions exported by this module.
+# Internal module bindings stay unchanged; register adjoint rules after this call.
+_differentiable(locals())

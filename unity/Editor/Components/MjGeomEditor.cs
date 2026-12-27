@@ -37,9 +37,20 @@ public class MjGeomEditor : MjShapeComponentEditor {
 
   [MenuItem("CONTEXT/MjGeom/Add mesh renderer")]
   private static void AddMeshComponents(MenuCommand menuCommand) {
-    var geom = menuCommand.context as MjGeom;
-    geom.gameObject.AddComponent<MjMeshFilter>();
-    geom.gameObject.AddComponent<MeshRenderer>().material = new Material(Shader.Find("Diffuse"));
+    AddMeshComponents(menuCommand.context as MjGeom);
+  }
+
+  // Uses the importer's default material, whose shader matches the active render pipeline. The
+  // legacy "Diffuse" shader renders magenta in URP and HDRP projects.
+  public static void AddMeshComponents(MjGeom geom) {
+    if (geom == null) return;
+    if (!geom.TryGetComponent<MjMeshFilter>(out _)) {
+      geom.gameObject.AddComponent<MjMeshFilter>();
+    }
+    if (!geom.TryGetComponent<MeshRenderer>(out var renderer)) {
+      renderer = geom.gameObject.AddComponent<MeshRenderer>();
+    }
+    renderer.sharedMaterial = MjcfImporter.DefaultMujocoMaterial;
   }
 
   [MenuItem("CONTEXT/MjGeom/Convert to free object")]

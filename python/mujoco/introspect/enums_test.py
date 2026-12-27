@@ -46,7 +46,8 @@ class EnumsTest(absltest.TestCase):
                                           ('mjENBL_DIAGEXACT', 1<<5),
                                           ('mjENBL_IPC', 1<<6),
                                           ('mjENBL_SPECULATIVE', 1<<7),
-                                          ('mjNENABLE', 8)))
+                                          ('mjENBL_PRIMALNOSLIP', 1<<8),
+                                          ('mjNENABLE', 9)))
 
   # values mostly increment by one with occasional overrides
   def test_mjtGeom(self):  # pylint: disable=invalid-name
@@ -63,6 +64,7 @@ class EnumsTest(absltest.TestCase):
     self.assertEqual(enum_decl.values['mjGEOM_ARROW1'], 101)
     self.assertEqual(enum_decl.values['mjGEOM_ARROW2'], 102)
     self.assertEqual(enum_decl.values['mjGEOM_TRIANGLE'], 108)
+    self.assertEqual(enum_decl.values['mjGEOM_DISC'], 109)
     # Skip a few...
 
     self.assertEqual(enum_decl.values['mjGEOM_NONE'], 1001)

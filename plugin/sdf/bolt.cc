@@ -85,20 +85,6 @@ Bolt::Bolt(const mjModel* m, mjData* d, int instance) {
   }
 }
 
-// add new element in the vector storing iteration counts
-void Bolt::Compute(const mjModel* m, mjData* d, int instance) {
-  visualizer_.Next();
-}
-
-// reset visualization counter
-void Bolt::Reset() { visualizer_.Reset(); }
-
-// plugin visualization
-void Bolt::Visualize(const mjModel* m, mjData* d, const mjvOption* opt,
-                     mjvScene* scn, int instance) {
-  visualizer_.Visualize(m, d, opt, scn, instance);
-}
-
 // sdf
 mjtNum Bolt::Distance(const mjtNum point[3]) const {
   return distance(point, attribute);
@@ -147,18 +133,11 @@ void Bolt::RegisterPlugin() {
   };
   plugin.reset = +[](const mjModel* m, mjtNum* plugin_state, void* plugin_data,
                      int instance) {
-    auto sdf = reinterpret_cast<Bolt*>(plugin_data);
-    sdf->Reset();
-  };
-  plugin.visualize = +[](const mjModel* m, mjData* d, const mjvOption* opt,
-                         mjvScene* scn, int instance) {
-    auto* sdf = reinterpret_cast<Bolt*>(d->plugin_data[instance]);
-    sdf->Visualize(m, d, opt, scn, instance);
+    // do nothing
   };
   plugin.compute =
       +[](const mjModel* m, mjData* d, int instance, int capability_bit) {
-        auto* sdf = reinterpret_cast<Bolt*>(d->plugin_data[instance]);
-        sdf->Compute(m, d, instance);
+        // do nothing;
       };
   plugin.sdf_distance =
       +[](const mjtNum point[3], const mjData* d, int instance) {
@@ -168,7 +147,6 @@ void Bolt::RegisterPlugin() {
   plugin.sdf_gradient = +[](mjtNum gradient[3], const mjtNum point[3],
                             const mjData* d, int instance) {
     auto* sdf = reinterpret_cast<Bolt*>(d->plugin_data[instance]);
-    sdf->visualizer_.AddPoint(point);
     sdf->Gradient(gradient, point);
   };
   plugin.sdf_staticdistance =

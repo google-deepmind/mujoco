@@ -43,6 +43,20 @@ static constexpr size_t kNumVerticesPerQuad = 4;
 static constexpr size_t kNumIndicesPerTriangle = 3;
 static constexpr size_t kNumIndicesPerQuad = 6;
 
+// Returns a uint64_t key encoding the given parameters.
+static constexpr uint64_t Key() { return 0; }
+
+static constexpr uint64_t Key(Builtins::Stacks nstack, Builtins::Slices nslice,
+                              Builtins::Quads nquad, bool flip_u = false,
+                              bool flip_v = false) {
+  // Assumes nstack, nslice, and nquad are all less than 2^20.
+  return ((static_cast<uint64_t>(nstack) & 0xFFFFF) << 44) |
+         ((static_cast<uint64_t>(nslice) & 0xFFFFF) << 24) |
+         ((static_cast<uint64_t>(nquad)  & 0xFFFFF) << 4) |
+         ((static_cast<uint64_t>(flip_u) & 0x01)    << 2) |
+         ((static_cast<uint64_t>(flip_v) & 0x01)    << 0);
+}
+
 static void AppendQuadIndices(std::vector<uint16_t>& vec, uint16_t a,
                               uint16_t b, uint16_t c, uint16_t d) {
   vec.push_back(a);
@@ -63,6 +77,10 @@ static std::size_t NumIndicesPerSide(int num_quads_per_axis) {
 
 class BuiltinBuilder {
  public:
+  using Quads = Builtins::Quads;
+  using Slices = Builtins::Slices;
+  using Stacks = Builtins::Stacks;
+
   BuiltinBuilder() {}
   virtual ~BuiltinBuilder() = default;
 
@@ -75,6 +93,7 @@ class BuiltinBuilder {
     mjrf_defaultMeshConfig(&config);
     config.max_vertices = builder->positions_.size();
     config.max_indices = builder->indices_.size();
+    config.max_wireframe_indices = builder->wireframe_indices_.size();
     config.index_type = mjINDEX_TYPE_U16;
     config.primitive_type = builder->primitive_type_;
     config.num_attributes = builder->texcoords_.empty() ? 2 : 3;
@@ -97,6 +116,10 @@ class BuiltinBuilder {
     }
     data.num_indices = builder->indices_.size();
     data.indices = builder->indices_.data();
+    if (!builder->wireframe_indices_.empty()) {
+      data.num_wireframe_indices = builder->wireframe_indices_.size();
+      data.wireframe_indices = builder->wireframe_indices_.data();
+    }
     data.bounds_min[0] = builder->bounds_min_.x;
     data.bounds_min[1] = builder->bounds_min_.y;
     data.bounds_min[2] = builder->bounds_min_.z;
@@ -114,6 +137,35 @@ class BuiltinBuilder {
   }
 
  protected:
+  void AppendEdge(uint16_t a, uint16_t b) {
+    wireframe_indices_.push_back(a);
+    wireframe_indices_.push_back(b);
+  }
+
+  // Emits unique wireframe edges for an (nx + 1) x (ny + 1) vertex lattice
+  // indexed as `base + x * (ny + 1) + y`. `border_y` includes edges lying on
+  // `y = 0` and `y = ny`; `border_x` includes edges lying on `x = 0` and `nx`.
+  void AppendGridEdges(int base, int nx, int ny, bool border_y = true,
+                       bool border_x = true) {
+    const int stride = ny + 1;
+    const int y_lo = border_y ? 0 : 1;
+    const int y_hi = border_y ? ny : ny - 1;
+    for (int x = 0; x < nx; ++x) {
+      for (int y = y_lo; y <= y_hi; ++y) {
+        const int idx = base + x * stride + y;
+        AppendEdge(idx, idx + stride);
+      }
+    }
+    const int x_lo = border_x ? 0 : 1;
+    const int x_hi = border_x ? nx : nx - 1;
+    for (int x = x_lo; x <= x_hi; ++x) {
+      for (int y = 0; y < ny; ++y) {
+        const int idx = base + x * stride + y;
+        AppendEdge(idx, idx + 1);
+      }
+    }
+  }
+
   void SetBounds(const float3& min, const float3& max) {
     bounds_min_ = min;
     bounds_max_ = max;
@@ -124,6 +176,7 @@ class BuiltinBuilder {
   std::vector<float4> orientations_;
   std::vector<float2> texcoords_;
   std::vector<uint16_t> indices_;
+  std::vector<uint16_t> wireframe_indices_;
   float3 bounds_min_ = {0, 0, 0};
   float3 bounds_max_ = {0, 0, 0};
 };
@@ -149,7 +202,8 @@ class LineBuilder : public BuiltinBuilder {
 
 class PlaneBuilder : public BuiltinBuilder {
  public:
-  explicit PlaneBuilder(int num_quads_per_axis) {
+  explicit PlaneBuilder(Quads nquads) {
+    int num_quads_per_axis = static_cast<int>(nquads);
     const int num_vertices = NumVerticesPerSide(num_quads_per_axis);
     positions_.reserve(num_vertices);
     texcoords_.reserve(num_vertices);
@@ -178,6 +232,9 @@ class PlaneBuilder : public BuiltinBuilder {
         AppendQuadIndices(indices_, i0, i3, i2, i1);
       }
     }
+    wireframe_indices_.reserve(
+        4 * num_quads_per_axis * (num_quads_per_axis + 1));
+    AppendGridEdges(0, num_quads_per_axis, num_quads_per_axis);
 
     SetBounds({-1, -1, -0.001}, {1, 1, 0.001});
   }
@@ -192,11 +249,11 @@ class PlaneBuilder : public BuiltinBuilder {
 // unset so frustum culling is disabled while haze.mat displaces vertices.
 class HazeBuilder : public BuiltinBuilder {
  public:
-  explicit HazeBuilder(int num_slices) {
-    num_slices = std::max(3, num_slices);
+  explicit HazeBuilder(Slices nslice) {
     static constexpr float kBands[3] = {0.0f, 0.5f, 1.0f};
     static constexpr float kWeights[3] = {0.0f, 1.0f, 0.0f};
 
+    const int num_slices = std::max(3, static_cast<int>(nslice));
     const int num_vertices = 3 * num_slices;
     positions_.reserve(num_vertices);
     texcoords_.reserve(num_vertices);
@@ -215,6 +272,7 @@ class HazeBuilder : public BuiltinBuilder {
 
     const int num_indices = 2 * num_slices * kNumIndicesPerQuad;
     indices_.reserve(num_indices);
+    wireframe_indices_.reserve(10 * num_slices);
     for (int k = 0; k < 2; ++k) {
       const int lower_base = k * num_slices;
       const int upper_base = (k + 1) * num_slices;
@@ -222,6 +280,11 @@ class HazeBuilder : public BuiltinBuilder {
         const int next = (j + 1) % num_slices;
         AppendQuadIndices(indices_, lower_base + j, lower_base + next,
                           upper_base + next, upper_base + j);
+        AppendEdge(lower_base + j, lower_base + next);
+        AppendEdge(lower_base + j, upper_base + j);
+        if (k == 1) {
+          AppendEdge(upper_base + j, upper_base + next);
+        }
       }
     }
   }
@@ -304,8 +367,8 @@ class BoxBuilder : public BuiltinBuilder {
  public:
   static constexpr int kNumSides = 6;
 
-  explicit BoxBuilder(int num_quads_per_axis)
-      : num_quads_per_axis_(num_quads_per_axis) {
+  explicit BoxBuilder(Quads nquad)
+      : num_quads_per_axis_(static_cast<int>(nquad)) {
     quad_size_ = 2.0f / static_cast<float>(num_quads_per_axis_);
 
     const int vertices_per_side = NumVerticesPerSide(num_quads_per_axis_);
@@ -331,6 +394,8 @@ class BoxBuilder : public BuiltinBuilder {
     GenerateVerticesForSide(
         {0, 0, -1}, [](float2 pt) { return float3{pt.x, pt.y, -1.0f}; });
 
+    wireframe_indices_.reserve(
+        24 * num_quads_per_axis_ * num_quads_per_axis_);
     for (int i = 0; i < kNumSides; ++i) {
       for (int x = 0; x < num_quads_per_axis_; ++x) {
         for (int y = 0; y < num_quads_per_axis_; ++y) {
@@ -347,6 +412,11 @@ class BoxBuilder : public BuiltinBuilder {
           }
         }
       }
+      // Faces are ordered ±Y (0, 1), ±X (2, 3), ±Z (4, 5): emit shared X/Z
+      // borders on ±Y, remaining Y borders on ±X, and interior lines only on ±Z.
+      AppendGridEdges(i * vertices_per_side, num_quads_per_axis_,
+                      num_quads_per_axis_, /*border_y=*/i < 4,
+                      /*border_x=*/i < 2);
     }
 
     SetBounds({-1, -1, -1}, {1, 1, 1});
@@ -376,7 +446,10 @@ class BoxBuilder : public BuiltinBuilder {
 
 class TubeBuilder : public BuiltinBuilder {
  public:
-  TubeBuilder(int num_stacks, int num_slices) {
+  TubeBuilder(Stacks nstack, Slices nslice) {
+    const int num_stacks = static_cast<int>(nstack);
+    const int num_slices = static_cast<int>(nslice);
+
     const int verts_per_ring = num_slices + 1;
     const int num_vertices = verts_per_ring * (num_stacks + 1);
     positions_.reserve(num_vertices);
@@ -402,6 +475,7 @@ class TubeBuilder : public BuiltinBuilder {
 
     const int num_indices = kNumIndicesPerQuad * num_slices * num_stacks;
     indices_.reserve(num_indices);
+    wireframe_indices_.reserve(2 * (2 * num_stacks + 1) * num_slices);
 
     const int num_vertices_in_spine = num_stacks + 1;
     for (int i = 0; i < num_slices; ++i) {
@@ -413,6 +487,11 @@ class TubeBuilder : public BuiltinBuilder {
         const int i2 = next_base_idx + 1;
         const int i3 = next_base_idx + 0;
         AppendQuadIndices(indices_, i0, i3, i2, i1);
+        AppendEdge(i0, i1);
+        AppendEdge(i0, i3);
+        if (j + 1 == num_stacks) {
+          AppendEdge(i1, i2);
+        }
       }
     }
 
@@ -422,7 +501,10 @@ class TubeBuilder : public BuiltinBuilder {
 
 class ConeBuilder : public BuiltinBuilder {
  public:
-  ConeBuilder(int num_stacks, int num_slices) {
+  ConeBuilder(Stacks nstack, Slices nslice) {
+    const int num_stacks = static_cast<int>(nstack);
+    const int num_slices = static_cast<int>(nslice);
+
     const int num_vertices =
         (num_slices * kNumVerticesPerTriangle) +
         ((num_stacks - 1) * num_slices * kNumVerticesPerQuad);
@@ -475,8 +557,13 @@ class ConeBuilder : public BuiltinBuilder {
         (num_slices * kNumIndicesPerTriangle) +
         ((num_stacks - 1) * num_slices * kNumIndicesPerQuad);
     indices_.reserve(num_indices);
-    for (int j = 0; j < num_slices * 3; ++j) {
-      indices_.push_back(j);
+    wireframe_indices_.reserve(4 * num_stacks * num_slices);
+    for (int j = 0; j < num_slices; ++j) {
+      indices_.push_back(3 * j);
+      indices_.push_back(3 * j + 1);
+      indices_.push_back(3 * j + 2);
+      AppendEdge(3 * j, 3 * j + 1);
+      AppendEdge(3 * j + 2, 3 * j);
     }
 
     int quad_idx = num_slices * 3;
@@ -488,6 +575,8 @@ class ConeBuilder : public BuiltinBuilder {
         const int i3 = quad_idx + 3;
         quad_idx += 4;
         AppendQuadIndices(indices_, i0, i1, i2, i3);
+        AppendEdge(i0, i1);
+        AppendEdge(i0, i3);
       }
     }
 
@@ -509,9 +598,10 @@ class ConeBuilder : public BuiltinBuilder {
 
 class DiskBuilder : public BuiltinBuilder {
  public:
-  explicit DiskBuilder(int num_slices, int num_rings = 1) {
-    num_slices = std::max(3, num_slices);
-    num_rings = std::clamp(num_rings, 1, std::max(1, 65534 / num_slices));
+  explicit DiskBuilder(Slices nslice, Quads nquad) {
+    const int num_slices = std::max(3, static_cast<int>(nslice));
+    const int num_rings =
+        std::clamp(static_cast<int>(nquad), 1, std::max(1, 65534 / num_slices));
 
     const int num_vertices = 1 + num_rings * num_slices;
     positions_.reserve(num_vertices);
@@ -539,11 +629,14 @@ class DiskBuilder : public BuiltinBuilder {
         num_slices * kNumIndicesPerTriangle +
         (num_rings - 1) * num_slices * kNumIndicesPerQuad;
     indices_.reserve(num_indices);
+    wireframe_indices_.reserve(4 * num_rings * num_slices);
     for (int i = 0; i < num_slices; ++i) {
       const int next = (i + 1) % num_slices;
       indices_.push_back(0);
       indices_.push_back(1 + i);
       indices_.push_back(1 + next);
+      AppendEdge(0, 1 + i);
+      AppendEdge(1 + i, 1 + next);
     }
     for (int r = 1; r < num_rings; ++r) {
       const int inner_base = 1 + (r - 1) * num_slices;
@@ -552,6 +645,8 @@ class DiskBuilder : public BuiltinBuilder {
         const int next = (i + 1) % num_slices;
         AppendQuadIndices(indices_, inner_base + i, outer_base + i,
                           outer_base + next, inner_base + next);
+        AppendEdge(inner_base + i, outer_base + i);
+        AppendEdge(outer_base + i, outer_base + next);
       }
     }
 
@@ -561,7 +656,10 @@ class DiskBuilder : public BuiltinBuilder {
 
 class SphereBuilder : public BuiltinBuilder {
  public:
-  SphereBuilder(int num_stacks, int num_slices) {
+  SphereBuilder(Stacks nstack, Slices nslice) {
+    const int num_stacks = static_cast<int>(nstack);
+    const int num_slices = static_cast<int>(nslice);
+
     // To avoid a UV seam artifact, each latitude ring has num_slices+1
     // vertices: the last vertex is a geometric duplicate of the first but
     // with u=1.0 instead of u=0.0. This prevents the GPU from interpolating
@@ -623,6 +721,7 @@ class SphereBuilder : public BuiltinBuilder {
     const int num_indices = (2 * num_tris_polar_cap * kNumIndicesPerTriangle) +
                             (num_quads_body * kNumIndicesPerQuad);
     indices_.reserve(num_indices);
+    wireframe_indices_.reserve(2 * (2 * num_stacks + 1) * num_slices);
 
     // North polar cap — each triangle uses its own pole vertex.
     const uint16_t first_ring_start = 0;
@@ -630,6 +729,8 @@ class SphereBuilder : public BuiltinBuilder {
       indices_.push_back(north_pole_start + lon);
       indices_.push_back(first_ring_start + lon);
       indices_.push_back(first_ring_start + lon + 1);
+      AppendEdge(north_pole_start + lon, first_ring_start + lon);
+      AppendEdge(first_ring_start + lon, first_ring_start + lon + 1);
     }
 
     // Latitudinal quad strips — no index wrapping needed thanks to seam column.
@@ -642,6 +743,8 @@ class SphereBuilder : public BuiltinBuilder {
         const int i2 = south_start + lon + 1;
         const int i3 = north_start + lon + 1;
         AppendQuadIndices(indices_, i0, i1, i2, i3);
+        AppendEdge(i0, i1);
+        AppendEdge(i1, i2);
       }
     }
 
@@ -651,6 +754,7 @@ class SphereBuilder : public BuiltinBuilder {
       indices_.push_back(south_pole_start + lon);
       indices_.push_back(last_ring_start + lon + 1);
       indices_.push_back(last_ring_start + lon);
+      AppendEdge(south_pole_start + lon, last_ring_start + lon);
     }
 
     SetBounds({-1, -1, -1}, {1, 1, 1});
@@ -667,8 +771,10 @@ class SphereBuilder : public BuiltinBuilder {
 
 class DomeBuilder : public BuiltinBuilder {
  public:
-  DomeBuilder(int num_stacks, int num_slices, bool flip_u = false,
+  DomeBuilder(Stacks nstack, Slices nslice, bool flip_u = false,
               bool flip_v = false) {
+    const int num_stacks = static_cast<int>(nstack);
+    const int num_slices = static_cast<int>(nslice);
     // Same seam-fix strategy as SphereBuilder: extra vertex per ring at u=1.0
     // and per-face pole vertices.
 
@@ -720,6 +826,7 @@ class DomeBuilder : public BuiltinBuilder {
     const int num_indices = (num_tris_polar_cap * kNumIndicesPerTriangle) +
                             (num_quads_body * kNumIndicesPerQuad);
     indices_.reserve(num_indices);
+    wireframe_indices_.reserve(4 * num_stacks * num_slices);
 
     // Polar cap — each triangle uses its own pole vertex.
     const uint16_t first_ring_start = 0;
@@ -727,6 +834,8 @@ class DomeBuilder : public BuiltinBuilder {
       indices_.push_back(pole_start + lon);
       indices_.push_back(first_ring_start + lon);
       indices_.push_back(first_ring_start + lon + 1);
+      AppendEdge(pole_start + lon, first_ring_start + lon);
+      AppendEdge(first_ring_start + lon, first_ring_start + lon + 1);
     }
 
     // Latitudinal quad strips.
@@ -739,6 +848,8 @@ class DomeBuilder : public BuiltinBuilder {
         const int i2 = south_start + lon + 1;
         const int i3 = north_start + lon + 1;
         AppendQuadIndices(indices_, i0, i1, i2, i3);
+        AppendEdge(i0, i1);
+        AppendEdge(i1, i2);
       }
     }
 
@@ -754,35 +865,112 @@ class DomeBuilder : public BuiltinBuilder {
   }
 };
 
-Builtins::Builtins(filament::Engine* engine, int nstack, int nslice,
-                   int nquad) {
-  line_ = BuiltinBuilder::Create<LineBuilder>(engine);
-  plane_ = BuiltinBuilder::Create<PlaneBuilder>(engine, nquad);
-  haze_ = BuiltinBuilder::Create<HazeBuilder>(engine, nslice);
-  triangle_ = BuiltinBuilder::Create<TriangleBuilder>(engine);
-  box_ = BuiltinBuilder::Create<BoxBuilder>(engine, nquad);
-  line_box_ = BuiltinBuilder::Create<LineBoxBuilder>(engine);
-  sphere_ = BuiltinBuilder::Create<SphereBuilder>(engine, nstack, nslice);
-  tube_ = BuiltinBuilder::Create<TubeBuilder>(engine, nstack, nslice);
-  disk_ = BuiltinBuilder::Create<DiskBuilder>(engine, nslice, nquad);
-  dome_top_ =
-      BuiltinBuilder::Create<DomeBuilder>(engine, nstack, nslice, false, true);
-  dome_bottom_ =
-      BuiltinBuilder::Create<DomeBuilder>(engine, nstack, nslice, true, false);
-  cone_ = BuiltinBuilder::Create<ConeBuilder>(engine, nstack, nslice);
+Builtins::Builtins(filament::Engine* engine) : engine_(engine) {}
+
+template <typename Fn>
+const Mesh* Builtins::GetMesh(MeshMap& map, uint64_t key, Fn&& builder) {
+  auto it = map.find(key);
+  if (it == map.end()) {
+    it = map.emplace(key, builder()).first;
+  }
+  return it->second.get();
 }
 
-const Mesh* Builtins::Line() { return line_.get(); }
-const Mesh* Builtins::LineBox() { return line_box_.get(); }
-const Mesh* Builtins::Plane() { return plane_.get(); }
-const Mesh* Builtins::Haze() { return haze_.get(); }
-const Mesh* Builtins::Triangle() { return triangle_.get(); }
-const Mesh* Builtins::Box() { return box_.get(); }
-const Mesh* Builtins::Sphere() { return sphere_.get(); }
-const Mesh* Builtins::Cone() { return cone_.get(); }
-const Mesh* Builtins::Disk() { return disk_.get(); }
-const Mesh* Builtins::DomeTop() { return dome_top_.get(); }
-const Mesh* Builtins::DomeBottom() { return dome_bottom_.get(); }
-const Mesh* Builtins::Tube() { return tube_.get(); }
+const Mesh* Builtins::Line() {
+  auto key = Key();
+  auto build = [=, this]() {
+    return BuiltinBuilder::Create<LineBuilder>(engine_);
+  };
+  return GetMesh(lines_, key, build);
+}
 
+const Mesh* Builtins::Plane(Quads nquad) {
+  auto key = Key(Stacks{0}, Slices{0}, nquad);
+  auto build = [=, this]() {
+    return BuiltinBuilder::Create<PlaneBuilder>(engine_, nquad);
+  };
+  return GetMesh(planes_, key, build);
+}
+
+const Mesh* Builtins::Haze(Slices nslice) {
+  auto key = Key(Stacks{0}, nslice, Quads{0});
+  auto build = [=, this]() {
+    return BuiltinBuilder::Create<HazeBuilder>(engine_, nslice);
+  };
+  return GetMesh(hazes_, key, build);
+}
+
+const Mesh* Builtins::Triangle() {
+  auto key = Key(Stacks{0}, Slices{0}, Quads{0});
+  auto build = [=, this]() {
+    return BuiltinBuilder::Create<TriangleBuilder>(engine_);
+  };
+  return GetMesh(triangles_, key, build);
+}
+
+const Mesh* Builtins::Box(Quads nquad) {
+  auto key = Key(Stacks{0}, Slices{0}, nquad);
+  auto build = [=, this]() {
+    return BuiltinBuilder::Create<BoxBuilder>(engine_, nquad);
+  };
+  return GetMesh(boxes_, key, build);
+}
+
+const Mesh* Builtins::LineBox() {
+  auto key = Key(Stacks{0}, Slices{0}, Quads{0});
+  auto build = [=, this]() {
+    return BuiltinBuilder::Create<LineBoxBuilder>(engine_);
+  };
+  return GetMesh(line_boxes_, key, build);
+}
+
+const Mesh* Builtins::Sphere(Stacks nstack, Slices nslice) {
+  auto key = Key(nstack, nslice, Quads{0});
+  auto build = [=, this]() {
+    return BuiltinBuilder::Create<SphereBuilder>(engine_, nstack, nslice);
+  };
+  return GetMesh(spheres_, key, build);
+}
+
+const Mesh* Builtins::Tube(Stacks nstack, Slices nslice) {
+  auto key = Key(nstack, nslice, Quads{0});
+  auto build = [=, this]() {
+    return BuiltinBuilder::Create<TubeBuilder>(engine_, nstack, nslice);
+  };
+  return GetMesh(tubes_, key, build);
+}
+
+const Mesh* Builtins::Disk(Slices nslice, Quads nquad) {
+  auto key = Key(Stacks{0}, nslice, nquad);
+  auto build = [=, this]() {
+    return BuiltinBuilder::Create<DiskBuilder>(engine_, nslice, nquad);
+  };
+  return GetMesh(disks_, key, build);
+}
+
+const Mesh* Builtins::DomeTop(Stacks nstack, Slices nslice) {
+  auto key = Key(nstack, nslice, Quads{0}, false, true);
+  auto build = [=, this]() {
+    return BuiltinBuilder::Create<DomeBuilder>(engine_, nstack, nslice, false,
+                                               true);
+  };
+  return GetMesh(dome_tops_, key, build);
+}
+
+const Mesh* Builtins::DomeBottom(Stacks nstack, Slices nslice) {
+  auto key = Key(nstack, nslice, Quads{0}, true, false);
+  auto build = [=, this]() {
+    return BuiltinBuilder::Create<DomeBuilder>(engine_, nstack, nslice, true,
+                                               false);
+  };
+  return GetMesh(dome_bottoms_, key, build);
+}
+
+const Mesh* Builtins::Cone(Stacks nstack, Slices nslice) {
+  auto key = Key(nstack, nslice, Quads{0});
+  auto build = [=, this]() {
+    return BuiltinBuilder::Create<ConeBuilder>(engine_, nstack, nslice);
+  };
+  return GetMesh(cones_, key, build);
+}
 }  // namespace mujoco

@@ -24,6 +24,7 @@
 
 mjPLUGIN_LIB_INIT(mjz_decoder) {
   mjpDecoder decoder;
+  mjp_defaultDecoder(&decoder);
   decoder.content_type = "application/zip";
   decoder.extension    = ".mjz|.zip";
   decoder.can_decode   = +[](const mjResource* resource) {

@@ -16,8 +16,11 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <numbers>
 #include <vector>
 
 #include <math/TVecHelpers.h>
@@ -542,10 +545,14 @@ UniquePtr<mjrfMesh> CreateFlexMesh(mjrfContext* ctx, const mjModel* model,
     num_faces += model->flex_shellnum[flex_id];
   } else {
     // 1D flex objects should be rendered as a collection of capsules.
-    mju_error("Unsupported flex dimension: %d", dim);
+    mju_warning("Unsupported flex dimension: %d", dim);
+    return {nullptr, nullptr};
   }
 
   const int num_vertices = num_faces * 3;
+  if (num_vertices <= 0) {
+    return {nullptr, nullptr};
+  }
   const bool has_uvs = model->flex_texcoordadr[flex_id] >= 0;
 
   mjrfMeshConfig mesh_config;
@@ -565,13 +572,20 @@ UniquePtr<mjrfMesh> CreateFlexMesh(mjrfContext* ctx, const mjModel* model,
   SetBounds(&mesh_data, min_pt, max_pt);
 
   auto mesh = CreateMesh(ctx, mesh_config);
-  mjrf_uploadMesh(mesh.get(), &mesh_data);
+  if (mesh) {
+    mjrf_uploadMesh(mesh.get(), &mesh_data);
+  } else if (mesh_data.release) {
+    mesh_data.release(mesh_data.user_data);
+  }
   return mesh;
 }
 
 UniquePtr<mjrfMesh> CreateSkinMesh(mjrfContext* ctx, const mjModel* model,
                                    const mjData* data, int skin_id) {
   const int num_vertices = model->skin_vertnum[skin_id];
+  if (num_vertices <= 0) {
+    return {nullptr, nullptr};
+  }
   const int num_indices = 3 * model->skin_facenum[skin_id];
   const bool has_uvs = model->skin_texcoordadr[skin_id] >= 0;
 
@@ -592,17 +606,165 @@ UniquePtr<mjrfMesh> CreateSkinMesh(mjrfContext* ctx, const mjModel* model,
   SetBounds(&mesh_data, min_pt, max_pt);
 
   auto mesh = CreateMesh(ctx, mesh_config);
-  mjrf_uploadMesh(mesh.get(), &mesh_data);
+  if (mesh) {
+    mjrf_uploadMesh(mesh.get(), &mesh_data);
+  } else if (mesh_data.release) {
+    mesh_data.release(mesh_data.user_data);
+  }
+  return mesh;
+}
+
+UniquePtr<mjrfMesh> CreateDiscMesh(mjrfContext* ctx, float inner_radius,
+                                   int nslice, int nquad) {
+  const int num_slices = std::max(3, nslice);
+  const int num_rings = std::max(1, nquad);
+  const float r_in = std::clamp(inner_radius, 0.0f, 1.0f);
+  const int num_vertices = 2 * num_rings * num_slices * 6;
+
+  mjrfMeshConfig mesh_config;
+  mjrfMeshData mesh_data;
+  PrepareMeshData(&mesh_config, &mesh_data, num_vertices, num_vertices,
+                  /*has_uvs=*/true);
+
+  auto point = [&](int ring, int slice) {
+    const float t = static_cast<float>(ring) / num_rings;
+    const float radius = r_in + t * (1.0f - r_in);
+    const float angle =
+        2.0f * std::numbers::pi_v<float> * static_cast<float>(slice) /
+        num_slices;
+    return float2(radius * std::cos(angle), radius * std::sin(angle));
+  };
+
+  // each quad between two rings is two triangles, wound counterclockwise when
+  // seen from the side the face points to
+  constexpr int kOrder[2][6] = {{0, 1, 2, 0, 2, 3}, {0, 2, 1, 0, 3, 2}};
+  VertexWithUv* vertices = (VertexWithUv*)(mesh_data.user_data);
+  for (int side = 0; side < 2; ++side) {
+    const float4 orientation =
+        CalculateOrientation(float3(0, 0, side ? -1.0f : 1.0f));
+    for (int r = 0; r < num_rings; ++r) {
+      for (int i = 0; i < num_slices; ++i) {
+        const float2 quad[4] = {point(r, i), point(r + 1, i),
+                                point(r + 1, i + 1), point(r, i + 1)};
+        for (int k : kOrder[side]) {
+          vertices->position = float3(quad[k], 0);
+          vertices->orientation = orientation;
+          vertices->uv = 0.5f + 0.5f * quad[k];
+          ++vertices;
+        }
+      }
+    }
+  }
+  SetBounds(&mesh_data, float3(-1, -1, 0), float3(1, 1, 0));
+
+  auto mesh = CreateMesh(ctx, mesh_config);
+  if (mesh) {
+    mjrf_uploadMesh(mesh.get(), &mesh_data);
+  } else if (mesh_data.release) {
+    mesh_data.release(mesh_data.user_data);
+  }
+  return mesh;
+}
+
+UniquePtr<mjrfMesh> CreateDoubleSidedQuad(mjrfContext* ctx, int resolution) {
+  if (resolution <= 0) {
+    return {nullptr, nullptr};
+  }
+  const float uv_min = 0.5f / static_cast<float>(resolution);
+  const float uv_max = 1.0f - uv_min;
+
+  // clang-format off
+  static const float kPositions[8 * 3] = {
+      // Front face (+Z)
+      -1.0f, -1.0f,  0.0f,
+       1.0f, -1.0f,  0.0f,
+       1.0f,  1.0f,  0.0f,
+      -1.0f,  1.0f,  0.0f,
+      // Back face (-Z)
+      -1.0f, -1.0f,  0.0f,
+       1.0f, -1.0f,  0.0f,
+       1.0f,  1.0f,  0.0f,
+      -1.0f,  1.0f,  0.0f,
+  };
+  static const float kNormals[8 * 3] = {
+      // Front face (+Z)
+       0.0f,  0.0f,  1.0f,
+       0.0f,  0.0f,  1.0f,
+       0.0f,  0.0f,  1.0f,
+       0.0f,  0.0f,  1.0f,
+      // Back face (-Z)
+       0.0f,  0.0f, -1.0f,
+       0.0f,  0.0f, -1.0f,
+       0.0f,  0.0f, -1.0f,
+       0.0f,  0.0f, -1.0f,
+  };
+  static const uint16_t kIndices[12] = {
+      // Front (+Z, CCW)
+      0, 1, 2,  0, 2, 3,
+      // Back (-Z, CCW when viewed from -Z)
+      4, 6, 5,  4, 7, 6,
+  };
+  // clang-format on
+
+  float* uvs = new float[8 * 2]{
+      uv_min, uv_min, uv_max, uv_min, uv_max, uv_max, uv_min, uv_max,
+      uv_min, uv_min, uv_max, uv_min, uv_max, uv_max, uv_min, uv_max,
+  };
+
+  mjrfMeshConfig config;
+  mjrf_defaultMeshConfig(&config);
+  config.max_vertices = 8;
+  config.max_indices = 12;
+  config.num_attributes = 3;
+  config.attributes[0].usage = mjVERTEX_ATTRIBUTE_USAGE_POSITION;
+  config.attributes[0].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT3;
+  config.attributes[1].usage = mjVERTEX_ATTRIBUTE_USAGE_NORMAL;
+  config.attributes[1].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT3;
+  config.attributes[2].usage = mjVERTEX_ATTRIBUTE_USAGE_UV;
+  config.attributes[2].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT2;
+  config.interleaved = false;
+  config.index_type = mjINDEX_TYPE_U16;
+  config.primitive_type = mjMESH_PRIMITIVE_TYPE_TRIANGLES;
+
+  auto mesh = CreateMesh(ctx, config);
+  if (!mesh) {
+    delete[] uvs;
+    return mesh;
+  }
+
+  mjrfMeshData data;
+  mjrf_defaultMeshData(&data);
+  data.num_vertices = 8;
+  data.vertices[0] = kPositions;
+  data.vertices[1] = kNormals;
+  data.vertices[2] = uvs;
+  data.num_indices = 12;
+  data.indices = kIndices;
+  data.compute_bounds = false;
+  data.bounds_min[0] = -1.0f;
+  data.bounds_min[1] = -1.0f;
+  data.bounds_min[2] = -1e-4f;
+  data.bounds_max[0] = 1.0f;
+  data.bounds_max[1] = 1.0f;
+  data.bounds_max[2] = 1e-4f;
+  data.release = [](void* ptr) { delete[] static_cast<float*>(ptr); };
+  data.user_data = uvs;
+  mjrf_uploadMesh(mesh.get(), &data);
+
   return mesh;
 }
 
 void GatherSpatialTendonPoints(const mjModel* model, const mjData* data,
-                               int tendon_id, std::vector<float4>& points) {
+                               int tendon_id, std::vector<float4>& points,
+                               std::vector<mjtNum>* tensions) {
+  if (tensions) {
+    tensions->clear();
+  }
   mjtNum length = 0.f;
   const bool is_catenary = mjv_isCatenary(model, data, tendon_id, &length);
   const int max_segments = mjMIN(model->vis.quality.numslices + 1, mjMAXCURVE);
   const float width = model->tendon_width[tendon_id];
-  mjtNum pts[3 * mjMAXCURVE];
+  mjtNum pts[3 * mjMAXSPOOL];
 
   if (is_catenary) {
     mjtNum x0[3];
@@ -619,26 +781,53 @@ void GatherSpatialTendonPoints(const mjModel* model, const mjData* data,
       points.emplace_back(ReadFloat3(pts, j + 1), width);
     }
   } else {
+    mjtNum T[mjMAXCAPBEND + 1];
+    const int has_cap =
+        tensions && mjv_capstanTensions(model, data, tendon_id, T);
     const int adr = data->ten_wrapadr[tendon_id];
     const int num = data->ten_wrapnum[tendon_id];
+    int w = model->tendon_adr[tendon_id], p = adr, grp = 0;
     for (int j = adr; j < adr + num - 1; j++) {
       if (data->wrap_obj[j] == -2 || data->wrap_obj[j + 1] == -2) {
         continue;
       }
+      int g0 = 0, g1 = 0;
+      if (has_cap) {
+        mjv_capstanWrapGroup(model, data, tendon_id, j, &w, &p, &grp, &g0, &g1);
+      }
 
-      if (data->wrap_obj[j] >= 0 && data->wrap_obj[j + 1] >= 0) {
+      // same geom: arc, otherwise straight (e.g. between geoms in a chain)
+      if (data->wrap_obj[j] >= 0 &&
+          data->wrap_obj[j + 1] == data->wrap_obj[j]) {
         const int gid = data->wrap_obj[j];
-        const int npoints = mjv_geodesic(
-            pts, max_segments, data->geom_xpos + 3 * gid,
-            data->geom_xmat + 9 * gid, model->geom_size[3 * gid],
-            model->geom_type[gid], data->wrap_xpos + 3 * j - 3);
+
+        // spool: all turns, otherwise geodesic
+        int npoints = mjv_spool(model, data, tendon_id, j, pts, mjMAXSPOOL);
+        if (!npoints) {
+          npoints = mjv_geodesic(
+              pts, max_segments, data->geom_xpos + 3 * gid,
+              data->geom_xmat + 9 * gid, model->geom_size[3 * gid],
+              model->geom_type[gid], data->wrap_xpos + 3 * j - 3);
+        }
         for (int k = 0; k < npoints - 1; ++k) {
           points.emplace_back(ReadFloat3(pts, k), width);
           points.emplace_back(ReadFloat3(pts, k + 1), width);
+          if (has_cap) {
+            // Tension of this piece; along a frictional arc, interpolate
+            // geometrically between the tensions on its two sides.
+            mjtNum frac = (k + static_cast<mjtNum>(0.5)) / (npoints - 1);
+            tensions->push_back(
+                g0 == g1 ? T[g0]
+                         : std::exp((1 - frac) * std::log(T[g0]) +
+                                    frac * std::log(T[g1])));
+          }
         }
       } else {
         points.emplace_back(ReadFloat3(data->wrap_xpos, j + 0), width);
         points.emplace_back(ReadFloat3(data->wrap_xpos, j + 1), width);
+        if (has_cap) {
+          tensions->push_back(T[g0]);
+        }
       }
     }
   }

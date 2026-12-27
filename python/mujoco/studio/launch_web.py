@@ -21,6 +21,7 @@ from typing import Any
 
 import mujoco
 from mujoco.studio import endpoints
+from mujoco.studio import hot_reload
 from mujoco.studio import launch_thread
 from mujoco.studio import messages
 from mujoco.studio import plugin
@@ -78,6 +79,9 @@ def launch(
         plugins=viewer_plugins,
     )
 
+  # SimInitEvent can run before the viewer thread constructs its viewer.
+  if config.hot_reload:
+    hot_reload.enable(config.hot_reload)
   return launch_thread.launch_thread(target, sim_plugins=sim_plugins)
 
 

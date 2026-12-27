@@ -327,7 +327,7 @@ Next we provide a more elaborate example illustrating several features of MJCF. 
 .. raw:: html
 
    <figure class="align-right">
-      <video width="200" height="295" muted autoplay loop>
+      <video width="200" height="295" muted autoplay loop playsinline>
          <source src="_static/example.mp4" type="video/mp4">
       </video>
    </figure>

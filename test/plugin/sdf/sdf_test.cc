@@ -143,67 +143,10 @@ TEST_F(SdfPluginTest, TorusZAxisGradientIsFiniteUnitVector) {
   }
 }
 
-// the out-of-bounds read of the last trajectory point is only detected under
-// ASan/MSan, since the point it reads is unused for the sphere geoms
-TEST_F(SdfPluginTest, VisualizerCapacityTailSinglePointDoesNotReadOob) {
-  static constexpr char kBoltXml[] = R"(
-  <mujoco>
-    <extension>
-      <plugin plugin="mujoco.sdf.bolt">
-        <instance name="bolt"/>
-      </plugin>
-    </extension>
-    <asset>
-      <mesh name="bolt">
-        <plugin instance="bolt"/>
-      </mesh>
-    </asset>
-    <worldbody>
-      <geom type="sdf" mesh="bolt">
-        <plugin instance="bolt"/>
-      </geom>
-    </worldbody>
-  </mujoco>
-  )";
-  char error[1024] = {0};
-  MjModelPtr m = LoadModelFromString(kBoltXml, error, sizeof(error));
-  ASSERT_THAT(m.get(), NotNull()) << error;
-  MjDataPtr d = MakeData(m);
-  mj_forward(m.get(), d.get());
-
-  const mjpPlugin* bolt = mjp_getPluginAtSlot(m->plugin[0]);
-  ASSERT_THAT(bolt, NotNull());
-  bolt->reset(m.get(), nullptr, reinterpret_cast<void*>(d->plugin_data[0]), 0);
-
-  constexpr int kCapacity = 10 * (mjMAXCONPAIR + 1) * (mjMAXCONPAIR + 1);
-  mjtNum p[3] = {0.1, 0.2, -0.3};
-  mjtNum grad[3];
-
-  // Fill kCapacity - 1 points in the first trajectory.
-  bolt->compute(m.get(), d.get(), 0, mjPLUGIN_SDF);
-  for (int i = 0; i < kCapacity - 1; ++i) {
-    bolt->sdf_gradient(grad, p, d.get(), 0);
-  }
-  // Final 1-point trajectory sits right at buffer capacity.
-  bolt->compute(m.get(), d.get(), 0, mjPLUGIN_SDF);
-  bolt->sdf_gradient(grad, p, d.get(), 0);
-
-  mjvOption opt;
-  mjv_defaultOption(&opt);
-  opt.flags[mjVIS_SDFITER] = 1;
-
-  mjvScene scn;
-  mjv_defaultScene(&scn);
-  mjv_makeScene(m.get(), &scn, kCapacity + 10);
-  bolt->visualize(m.get(), d.get(), &opt, &scn, 0);
-  EXPECT_EQ(scn.ngeom, (2 + (kCapacity - 2)) + 2);
-  mjv_freeScene(&scn);
-}
-
-TEST_F(SdfPluginTest, ConcurrentCollisionAndVisualizeThreadSafe) {
+TEST_F(SdfPluginTest, ConcurrentCollisionThreadSafe) {
   static constexpr char kMultiBoltXml[] = R"(
   <mujoco>
-    <option sdf_iterations="5" sdf_initpoints="8"/>
+    <option sdf_iterations="5"/>
     <extension>
       <plugin plugin="mujoco.sdf.bolt">
         <instance name="bolt"/>
@@ -263,29 +206,10 @@ TEST_F(SdfPluginTest, ConcurrentCollisionAndVisualizeThreadSafe) {
   MjDataPtr d = MakeData(m);
   mju_threadpool(d.get(), 4);
 
-  const mjpPlugin* bolt = mjp_getPluginAtSlot(m->plugin[0]);
-  ASSERT_THAT(bolt, NotNull());
-
-  mjvOption opt;
-  mjv_defaultOption(&opt);
-  opt.flags[mjVIS_SDFITER] = 1;
-
-  mjvScene scn;
-  mjv_defaultScene(&scn);
-  mjv_makeScene(m.get(), &scn, 10000);
-
   for (int step = 0; step < 5; ++step) {
-    bolt->reset(m.get(), nullptr, reinterpret_cast<void*>(d->plugin_data[0]),
-                0);
     mj_step(m.get(), d.get());
     EXPECT_GT(d->ncon, 0);
-
-    scn.ngeom = 0;
-    bolt->visualize(m.get(), d.get(), &opt, &scn, 0);
-    EXPECT_GT(scn.ngeom, 0);
   }
-
-  mjv_freeScene(&scn);
 }
 
 }  // namespace

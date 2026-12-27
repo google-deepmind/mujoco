@@ -22,6 +22,7 @@ import numpy as np
 import warp as wp
 
 from mujoco.mjx.third_party.mujoco_warp._src import math as mjmath
+from mujoco.mjx.third_party.mujoco_warp._src import render_optix
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import Data
 from mujoco.mjx.third_party.mujoco_warp._src.types import DeterminismType
@@ -40,6 +41,9 @@ SPLAT_MIN_RESPONSE = 0.01
 @event_scope
 def refit_bvh(m: Model, d: Data, rc: RenderContext):
   """Refit the dynamic BVH structures in the render context."""
+  if rc.backend == "optix":
+    render_optix.refit_scene_bvh(m, d, rc)
+    return
   refit_scene_bvh(m, d, rc)
   if m.nflex:
     refit_flex_bvh(m, d, rc)
@@ -184,12 +188,13 @@ def _compute_bvh_bounds(
   geom_size: wp.array2d[wp.vec3],
   # Data in:
   geom_xpos_in: wp.array2d[wp.vec3],
-  geom_xmat_in: wp.array2d[wp.mat33],
+  geom_xquat_in: wp.array2d[wp.quat],
   # In:
   bvh_ngeom: int,
   enabled_geom_ids: wp.array[int],
   mesh_bounds_size: wp.array[wp.vec3],
   hfield_bounds_size: wp.array[wp.vec3],
+  hfield_bounds_zcenter: wp.array[float],
   # Out:
   lower_out: wp.array[wp.vec3],
   upper_out: wp.array[wp.vec3],
@@ -199,7 +204,7 @@ def _compute_bvh_bounds(
   geom_id = enabled_geom_ids[geom_local_id]
 
   pos = geom_xpos_in[worldid, geom_id]
-  rot = geom_xmat_in[worldid, geom_id]
+  rot = mjmath.quat_to_mat(geom_xquat_in[worldid, geom_id])
   size = geom_size[worldid % geom_size.shape[0], geom_id]
   type = geom_type[geom_id]
 
@@ -228,7 +233,7 @@ def _compute_bvh_bounds(
     did = geom_dataid[worldid % geom_dataid.shape[0], geom_id]
     if did >= 0:
       size = hfield_bounds_size[did]
-      hfield_center = pos + rot[:, 2] * size[2]
+      hfield_center = pos + rot[:, 2] * hfield_bounds_zcenter[did]
       lower_bound, upper_bound = _compute_box_bounds(hfield_center, rot, size)
     else:
       lower_bound = pos
@@ -298,6 +303,10 @@ def _compute_flex_bvh_bounds(
     v1 = flexvert_xpos_in[worldid, vert_adr + edge[1]]
     lower_out[out_idx] = wp.min(v0, v1) - inflate
     upper_out[out_idx] = wp.max(v0, v1) + inflate
+  elif edge_id <= -2:  # sphere (0D particle)
+    v = flexvert_xpos_in[worldid, -edge_id - 2]
+    lower_out[out_idx] = v - inflate
+    upper_out[out_idx] = v + inflate
   else:  # mesh (2D/3D)
     vert_adr = flex_vertadr[flex_id]
     nvert = flex_vertnum[flex_id]
@@ -321,7 +330,7 @@ def build_scene_bvh(mjm: mujoco.MjModel, mjd: mujoco.MjData, rc: RenderContext, 
   geom_dataid = wp.array(np.tile(mjm.geom_dataid, (nworld, 1)), dtype=int)
   geom_size = wp.array(np.tile(mjm.geom_size[np.newaxis, :, :], (nworld, 1, 1)), dtype=wp.vec3)
   geom_xpos = wp.array(np.tile(mjd.geom_xpos[np.newaxis, :, :], (nworld, 1, 1)), dtype=wp.vec3)
-  geom_xmat = wp.array(np.tile(mjd.geom_xmat.reshape(mjm.ngeom, 3, 3)[np.newaxis, :, :, :], (nworld, 1, 1, 1)), dtype=wp.mat33)
+  geom_xquat = wp.array(np.tile(mjd.geom_xquat[np.newaxis, :, :], (nworld, 1, 1)), dtype=wp.quat)
 
   flex_vertadr = wp.array(mjm.flex_vertadr, dtype=int)
   flex_vertnum = wp.array(mjm.flex_vertnum, dtype=int)
@@ -336,11 +345,12 @@ def build_scene_bvh(mjm: mujoco.MjModel, mjd: mujoco.MjData, rc: RenderContext, 
       geom_dataid,
       geom_size,
       geom_xpos,
-      geom_xmat,
+      geom_xquat,
       total_bvh_size,
       rc.enabled_geom_ids,
       rc.mesh_bounds_size,
       rc.hfield_bounds_size,
+      rc.hfield_bounds_zcenter,
       rc.lower,
       rc.upper,
       rc.group,
@@ -392,11 +402,12 @@ def refit_scene_bvh(m: Model, d: Data, rc: RenderContext):
       m.geom_dataid,
       m.geom_size,
       d.geom_xpos,
-      d.geom_xmat,
+      d.geom_xquat,
       total_bvh_size,
       rc.enabled_geom_ids,
       rc.mesh_bounds_size,
       rc.hfield_bounds_size,
+      rc.hfield_bounds_zcenter,
       rc.lower,
       rc.upper,
       rc.group,
@@ -426,30 +437,106 @@ def refit_scene_bvh(m: Model, d: Data, rc: RenderContext):
   rc.bvh.refit()
 
 
+# Minimum triangle AABB surface-area reduction required to reframe a mesh BVH into authored space.
+_REFRAME_MIN_GAIN = 1.25
+
+
+@wp.kernel(module="unique")
+def _mesh_bvh_frame_area(
+  # In:
+  nface: int,
+  verts: wp.array[wp.vec3],
+  indices: wp.array[int],
+  rot: wp.mat33,
+  # Out:
+  areas_out: wp.array[wp.vec2],
+):
+  _, tid = wp.tid()
+  num_threads = wp.block_dim()
+
+  inertia_sum = float(0.0)
+  authored_sum = float(0.0)
+
+  for fid in range(tid, nface, num_threads):
+    v0 = verts[indices[3 * fid + 0]]
+    v1 = verts[indices[3 * fid + 1]]
+    v2 = verts[indices[3 * fid + 2]]
+
+    lo = wp.min(wp.min(v0, v1), v2)
+    hi = wp.max(wp.max(v0, v1), v2)
+    ext = hi - lo
+    inertia_sum += ext[0] * ext[1] + ext[1] * ext[2] + ext[2] * ext[0]
+
+    u0 = rot * v0
+    u1 = rot * v1
+    u2 = rot * v2
+    ulo = wp.min(wp.min(u0, u1), u2)
+    uhi = wp.max(wp.max(u0, u1), u2)
+    uext = uhi - ulo
+    authored_sum += uext[0] * uext[1] + uext[1] * uext[2] + uext[2] * uext[0]
+
+  total = wp.tile_sum(wp.tile(wp.vec2(inertia_sum, authored_sum), preserve_type=True))
+  if tid == 0:
+    areas_out[0] = total[0]
+
+
+@wp.kernel
+def _rotate_mesh_verts(
+  # In:
+  rot: wp.mat33,
+  # Out:
+  verts_out: wp.array[wp.vec3],
+):
+  vid = wp.tid()
+  verts_out[vid] = rot * verts_out[vid]
+
+
 def build_mesh_bvh(
   mjm: mujoco.MjModel,
   meshid: int,
   constructor: str = "sah",
   leaf_size: int = 2,
-) -> tuple[wp.Mesh, wp.vec3]:
+) -> tuple[wp.Mesh, wp.vec3, wp.mat33, bool]:
   """Create a Warp mesh BVH from mesh data."""
   v_start = mjm.mesh_vertadr[meshid]
   v_end = v_start + mjm.mesh_vertnum[meshid]
-  points = mjm.mesh_vert[v_start:v_end]
+  points_np = mjm.mesh_vert[v_start:v_end]
 
   f_start = mjm.mesh_faceadr[meshid]
   f_end = mjm.mesh_face.shape[0] if (meshid + 1) >= mjm.mesh_faceadr.shape[0] else mjm.mesh_faceadr[meshid + 1]
-  indices = mjm.mesh_face[f_start:f_end]
-  indices = indices.flatten()
-  pmin = np.min(points, axis=0)
-  pmax = np.max(points, axis=0)
+  faces = mjm.mesh_face[f_start:f_end]
+  pmin = np.min(points_np, axis=0)
+  pmax = np.max(points_np, axis=0)
   half = np.maximum(np.abs(pmin), np.abs(pmax))
 
-  points = wp.array(points, dtype=wp.vec3)
-  indices = wp.array(indices, dtype=wp.int32)
+  points = wp.array(points_np, dtype=wp.vec3)
+  indices = wp.array(faces.flatten(), dtype=wp.int32)
+  bvh_rot = wp.mat33(np.eye(3, dtype=np.float32))
+  reframed = False
+
+  quat = mjm.mesh_quat[meshid]
+  if faces.shape[0] > 0 and np.isfinite(_REFRAME_MIN_GAIN) and not np.allclose(quat, (1.0, 0.0, 0.0, 0.0)):
+    rot = np.empty(9, dtype=np.float64)
+    mujoco.mju_quat2Mat(rot, quat)
+    rot_m = rot.reshape(3, 3)
+    rot_wp = wp.mat33(np.ascontiguousarray(rot_m, dtype=np.float32))
+    areas = wp.empty(1, dtype=wp.vec2)
+    wp.launch_tiled(
+      _mesh_bvh_frame_area,
+      dim=1,
+      inputs=[faces.shape[0], points, indices, rot_wp],
+      outputs=[areas],
+      block_dim=256,
+    )
+    areas_np = areas.numpy()[0]
+    if float(areas_np[0]) / max(float(areas_np[1]), 1e-12) >= _REFRAME_MIN_GAIN:
+      wp.launch(_rotate_mesh_verts, dim=points.shape[0], inputs=[rot_wp], outputs=[points])
+      bvh_rot = wp.mat33(np.ascontiguousarray(rot_m.T, dtype=np.float32))
+      reframed = True
+
   mesh = wp.Mesh(points=points, indices=indices, bvh_constructor=constructor, bvh_leaf_size=leaf_size)
 
-  return mesh, half
+  return mesh, half, bvh_rot, reframed
 
 
 def _optimize_hfield_mesh(
@@ -461,11 +548,12 @@ def _optimize_hfield_mesh(
   sz_scale: float,
   width: float,
   height: float,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, dict[tuple[int, int], int]]:
   """Greedy meshing for heightfield optimization.
 
   Merges coplanar adjacent cells into larger rectangles to
-  reduce triangle and vertex count.
+  reduce triangle and vertex count. Also returns the (row, col) -> vertex index map of the emitted
+  grid vertices.
   """
   points_map = {}
   points_list = []
@@ -577,7 +665,51 @@ def _optimize_hfield_mesh(
       # Tri 2: TL, BR, BL
       indices_list.extend([idx_tl, idx_br, idx_bl])
 
-  return np.array(points_list, dtype=np.float32), np.array(indices_list, dtype=np.int32)
+  return np.array(points_list, dtype=np.float32), np.array(indices_list, dtype=np.int32), points_map
+
+
+def _add_hfield_base(
+  points: np.ndarray,
+  indices: np.ndarray,
+  points_map: dict[tuple[int, int], int],
+  nr: int,
+  nc: int,
+  base: float,
+) -> tuple[np.ndarray, np.ndarray]:
+  """Closes the heightfield surface into the solid prism that mj_ray intersects.
+
+  MuJoCo treats a heightfield as a solid: a base box from -size[3] to 0 plus side walls that rise
+  to the elevation profile along the border. The walls reuse the border vertices of the top surface
+  mesh, so the top and bottom seams have no T-junctions, and the bottom face is a fan from its
+  center over the same perimeter. The perimeter runs counterclockwise seen from +z, so the
+  winding below is outward without per-triangle checks.
+  """
+  # border vertices emitted by _optimize_hfield_mesh, without repeating the corners
+  loop = (
+    [(0, c) for c in range(nc - 1)]  # front, c ascending
+    + [(r, nc - 1) for r in range(nr - 1)]  # right, r ascending
+    + [(nr - 1, c) for c in range(nc - 1, 0, -1)]  # back, c descending
+    + [(r, 0) for r in range(nr - 1, 0, -1)]  # left, r descending
+  )
+  top_idx = np.array([points_map[rc] for rc in loop if rc in points_map], dtype=np.int32)
+  m = top_idx.shape[0]
+
+  n_pts = points.shape[0]
+  bot_pts = points[top_idx].copy()
+  bot_pts[:, 2] = -base
+  bot_idx = np.arange(n_pts, n_pts + m, dtype=np.int32)
+  center_idx = n_pts + m
+  next_k = (np.arange(m) + 1) % m
+
+  # outward-wound wall quads (2 triangles per edge) and bottom fan (1 triangle per edge)
+  t0, t1 = top_idx, top_idx[next_k]
+  b0, b1 = bot_idx, bot_idx[next_k]
+  wall_tris = np.stack([t0, b0, b1, t0, b1, t1], axis=1).reshape(-1)
+  bot_tris = np.stack([np.full(m, center_idx, dtype=np.int32), b1, b0], axis=1).reshape(-1)
+
+  points = np.vstack([points, bot_pts, np.array([[0.0, 0.0, -base]], dtype=np.float32)])
+  indices = np.concatenate([indices, wall_tris, bot_tris]).astype(np.int32)
+  return points, indices
 
 
 def build_hfield_bvh(
@@ -585,8 +717,11 @@ def build_hfield_bvh(
   hfieldid: int,
   constructor: str = "sah",
   leaf_size: int = 2,
-) -> tuple[wp.Mesh, wp.vec3]:
-  """Create a Warp mesh BVH from heightfield data."""
+) -> tuple[wp.Mesh, wp.vec3, float]:
+  """Create a Warp mesh BVH from heightfield data.
+
+  Returns the mesh, the half-extents of its bounding box and the local z of the box center.
+  """
   nr = mjm.hfield_nrow[hfieldid]
   nc = mjm.hfield_ncol[hfieldid]
   sz = np.asarray(mjm.hfield_size[hfieldid], dtype=np.float32)
@@ -597,7 +732,7 @@ def build_hfield_bvh(
   width = 0.5 * max(nc - 1, 1)
   height = 0.5 * max(nr - 1, 1)
 
-  points, indices = _optimize_hfield_mesh(
+  points, indices, points_map = _optimize_hfield_mesh(
     data,
     nr,
     nc,
@@ -607,9 +742,13 @@ def build_hfield_bvh(
     width,
     height,
   )
+  points, indices = _add_hfield_base(points, indices, points_map, nr, nc, float(sz[3]))
+
+  # tight local bounds; x and y are centered on the geom frame, z is offset by z_center
   pmin = np.min(points, axis=0)
   pmax = np.max(points, axis=0)
   half = 0.5 * (pmax - pmin)
+  z_center = float(0.5 * (pmin[2] + pmax[2]))
 
   points = wp.array(points, dtype=wp.vec3)
   indices = wp.array(indices, dtype=wp.int32)
@@ -621,7 +760,7 @@ def build_hfield_bvh(
     bvh_leaf_size=leaf_size,
   )
 
-  return mesh, half
+  return mesh, half, z_center
 
 
 @cache_kernel
@@ -654,7 +793,7 @@ def accumulate_flex_vertex_normals(deterministic: bool = False):
         f = i
         break
 
-    if flex_dim[f] == 1 or flex_dim[f] == 3:
+    if flex_dim[f] != 2:
       return
 
     local_elemid = elemid - flex_elemadr[f]
@@ -1122,6 +1261,8 @@ def build_flex_bvh(
 
 def refit_flex_bvh(m: Model, d: Data, rc: RenderContext):
   """Refit per-flex BVHs."""
+  if not rc.flex_mesh_registry:
+    return
   flexvert_norm = wp.zeros(d.flexvert_xpos.shape, dtype=wp.vec3)
 
   wp.launch(
@@ -1147,7 +1288,7 @@ def refit_flex_bvh(m: Model, d: Data, rc: RenderContext):
   )
 
   for i in range(m.nflex):
-    if rc.flex_dim_np[i] == 1:
+    if rc.flex_dim_np[i] <= 1:
       continue
     mesh = rc.flex_mesh_registry[i]
     nface = mesh.points.shape[0] // (3 * d.nworld)

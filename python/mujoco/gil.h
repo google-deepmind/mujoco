@@ -52,10 +52,19 @@ class MutexLockIfGilDisabled {
 };
 #endif
 
-inline std::mutex& GetCallbackMutex() {
-  static std::mutex mtx;
-  return mtx;
-}
+// Per-thread active (mjModel, mjData) Python wrapper stack shared between
+// _functions and _callbacks via the interpreter state dict so synchronous
+// callbacks skip the global pointer-map and pybind11 instance-map locks.
+struct ActiveCallbackContext {
+  const void* model;
+  void* py_model;
+  const void* data;
+  void* py_data;
+  ActiveCallbackContext* prev;
+};
+
+inline constexpr char kGetActiveCallbackContext[] =
+    "__MUJOCO_CALLBACKS_ACTIVE_CONTEXT";
 
 }  // namespace mujoco::python
 

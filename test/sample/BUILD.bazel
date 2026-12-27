@@ -1,7 +1,6 @@
 # Tests for third_party/mujoco/sample
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//:build_defs.bzl", "MJ_ROOT")
 
 licenses(["notice"])
 

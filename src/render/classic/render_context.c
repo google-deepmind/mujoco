@@ -1452,27 +1452,27 @@ void mjr_uploadTexture(const mjModel* m, const mjrContext* con, int texid) {
   mjtByte* loaded = NULL;
   float plane[4];
 
-  // by-reference texture: decode the file into a buffer, skip with a warning on failure
-  if (m->tex_adr[texid] == -1) {
+  // the classic renderer only uploads 3- (RGB) or 4-channel (RGBA) textures. KTX
+  // and other encoded textures are single-channel blobs for the Filament renderer;
+  // check before calling mj_loadTexture so we don't read/copy a blob only to drop it
+  // (issue #3343).
+  if (nchannel != 3 && nchannel != 4) {
+    mju_warning("texture %d: classic renderer can't upload %d-channel data, "
+                "skipping (KTX/encoded textures need the Filament renderer)",
+                texid, nchannel);
+    return;
+  }
+
+  // by-reference or raw embedded texture: decode into a buffer, skip with a warning on failure
+  if (m->tex_adr[texid] == -1 || (w == 0 && h == 0)) {
     char err[500];
-    if (mj_loadTexture(m, texid, &loaded, &w, &h, &colorspace, err, sizeof(err))) {
+    if (mj_loadTexture(m, texid, &loaded, NULL, &w, &h, &colorspace, err, sizeof(err))) {
       mju_warning("texture %d: not uploaded, %s", texid, err);
       return;
     }
     data = loaded;
   } else {
     data = m->tex_data + m->tex_adr[texid];
-  }
-
-  // the classic renderer only uploads 3- (RGB) or 4-channel (RGBA) textures. KTX
-  // and other encoded textures are single-channel blobs for the Filament renderer
-  // (see LoadKTX); skip them with a warning instead of aborting (issue #3343).
-  if (nchannel != 3 && nchannel != 4) {
-    mju_warning("texture %d: classic renderer can't upload %d-channel data, "
-                "skipping (KTX/encoded textures need the Filament renderer)",
-                texid, nchannel);
-    mju_free(loaded);
-    return;
   }
 
   // 2D texture
