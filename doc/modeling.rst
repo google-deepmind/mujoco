@@ -2041,6 +2041,21 @@ URDF specifies effort limits on joints and has no actuator model, so a joint's `
 joint-level clamp or move the limit to the actuators' :ref:`forcerange<actuator-general-forcerange>` (see
 :ref:`CForceRange`).
 
+The root link of a URDF is attached to the world. Because :ref:`fusestatic<compiler-fusestatic>` is on by default for
+URDF, it is then fused with the world body, and its mass and inertia are no longer part of the model. A robot with a
+floating base, such as a quadruped or a humanoid, therefore needs a floating joint between an empty link called
+``world`` and its root link, here ``base_link``:
+
+.. code-block:: xml
+
+   <link name="world"/>
+   <joint name="root" type="floating">
+     <parent link="world"/>
+     <child link="base_link"/>
+   </joint>
+
+In the MJCF this joint becomes a :ref:`joint<body-joint>` of type :at-val:`free`.
+
 Note that the while MJCF models are checked against a custom XML schema by the parser, URDF models are not. Even the
 MuJoCo-specific elements embedded in the URDF file are not checked. As a result, mis-typed attribute names are
 silently ignored, which can result in major confusion if the typo remains unnoticed.
