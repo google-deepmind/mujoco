@@ -443,22 +443,33 @@ void mj_applyFT(const mjModel* m, mjData* d,
     return;
   }
 
-  mjtNum offset[3];
+  // express the torque about the root subtree center of mass
+  mjtNum tau[3] = {0, 0, 0};
   if (force) {
+    mjtNum offset[3];
     mju_sub3(offset, point, d->subtree_com + 3*m->body_rootid[body]);
+    mji_cross(tau, offset, force);
+  }
+  if (torque) {
+    tau[0] += torque[0];
+    tau[1] += torque[1];
+    tau[2] += torque[2];
   }
 
-  // backward pass over ancestor DOFs (matches mj_jac + mju_mulMatTVec)
-  for (int da=m->body_dofadr[b]+m->body_dofnum[b]-1; da >= 0; da=m->dof_parentid[da]) {
-    const mjtNum* cdof = d->cdof + 6*da;
-    if (force) {
-      mjtNum jacp[3];
-      mji_cross(jacp, cdof, offset);
-      mju_addTo3(jacp, cdof+3);
-      qfrc_target[da] += mju_dot3(jacp, force);
+  // backward pass over ancestor DOFs
+  if (force) {
+    mjtNum fx = force[0], fy = force[1], fz = force[2];
+    mjtNum tx = tau[0], ty = tau[1], tz = tau[2];
+    for (int da=m->body_dofadr[b]+m->body_dofnum[b]-1; da >= 0; da=m->dof_parentid[da]) {
+      const mjtNum* cdof = d->cdof + 6*da;
+      qfrc_target[da] += (cdof[0]*tx + cdof[1]*ty + cdof[2]*tz) +
+                         (cdof[3]*fx + cdof[4]*fy + cdof[5]*fz);
     }
-    if (torque) {
-      qfrc_target[da] += mju_dot3(cdof, torque);
+  } else {
+    mjtNum tx = tau[0], ty = tau[1], tz = tau[2];
+    for (int da=m->body_dofadr[b]+m->body_dofnum[b]-1; da >= 0; da=m->dof_parentid[da]) {
+      const mjtNum* cdof = d->cdof + 6*da;
+      qfrc_target[da] += cdof[0]*tx + cdof[1]*ty + cdof[2]*tz;
     }
   }
 }
