@@ -671,7 +671,8 @@ the mjData moves on to the next simulation. :ref:`mjb_output` registers an mjDat
 call, the batch copies it out of each simulation's mjData into an ``nsim x size`` array that the batch owns. While
 ``cacc``, ``cfrc_int`` or ``cfrc_ext`` is an output, the batch also calls :ref:`mj_rnePostConstraint` after the last
 substep, or after :ref:`mj_forward` at ``mjSTAGE_ACC``, since :ref:`mj_step` computes them only for the sensors that
-need them. :ref:`mjb_rollout` does so after every substep if one of them is recorded.
+need them. :ref:`mjb_rollout` does so after every substep if one of them is recorded. They are zero after a call to
+:ref:`mjb_forward` at a lower stage, which does not compute them.
 
 **Shared and persistent mjData.** By default, a batch keeps one mjData per thread, which each thread reuses for the
 simulations it runs, so memory scales with threads rather than simulations. Anything outside the state is then shared.

@@ -565,6 +565,14 @@ static bool IsPostConstraint(std::string_view name) {
   return name == "cacc" || name == "cfrc_int" || name == "cfrc_ext";
 }
 
+// zero the fields of IsPostConstraint, as mj_resetData does
+static void ClearPostConstraint(const mjModel* m, mjData* d) {
+  mju_zero(d->cacc, 6 * m->nbody);
+  mju_zero(d->cfrc_int, 6 * m->nbody);
+  mju_zero(d->cfrc_ext, 6 * m->nbody);
+  d->flg_rnepost = 0;
+}
+
 
 // batch of simulations of one model
 struct mjBatch_ {
@@ -823,6 +831,9 @@ struct mjBatch_ {
         break;
       }
       case Op::Forward:
+        // below mjSTAGE_ACC they are not computed: d holds those of an earlier call, or simulation
+        if (rne_out && stage != mjSTAGE_ACC) ClearPostConstraint(m, d);
+        [[fallthrough]];
       case Op::Reset:
         Forward(m, d, stage);
         if (rne_out && stage == mjSTAGE_ACC) mj_rnePostConstraint(m, d);
@@ -837,11 +848,12 @@ struct mjBatch_ {
               mj_setState(m, d, control + row * ncontrol, control_spec);
             }
             mj_step(m, d);
-            if (rne_out || rne_record) mj_rnePostConstraint(m, d);
+            if (rne_record) mj_rnePostConstraint(m, d);
           }
           for (const Record& r : records) CopyRecord(r, m, d, j, k, stopped);
           stopped = stopped || WarningCount(d) > warnings;
         }
+        if (rne_out && !rne_record) mj_rnePostConstraint(m, d);  // of the last substep run
         break;
       }
       case Op::Apply:

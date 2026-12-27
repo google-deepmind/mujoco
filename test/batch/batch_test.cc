@@ -1815,6 +1815,96 @@ TEST_F(BatchTest, PostConstraintRecords) {
   }
 }
 
+// a forward below mjSTAGE_ACC does not compute them: they are zero, not those
+// of an earlier step or of another simulation on the same thread, and a step
+// that continues from the forward is not affected
+TEST_F(BatchTest, PostConstraintPartialForward) {
+  MjModelPtr model = LoadModelFromString(kContactXml);
+  const mjModel* m = model.get();
+  int size = 6 * m->nbody;
+  const char* names[3] = {"cacc", "cfrc_int", "cfrc_ext"};
+  const std::vector<mjtNum> zero(size, 0);
+  for (int persistent : {0, 1}) {
+    for (int stage : {mjSTAGE_NONE, mjSTAGE_POS, mjSTAGE_VEL}) {
+      SCOPED_TRACE(testing::Message()
+                   << "persistent " << persistent << " stage " << stage);
+      BatchPtr batch(MakeBatch(m, 2, 1, persistent));  // one thread
+      mjBatch* b = batch.b;
+      const mjtNum* got[3];
+      for (int f = 0; f < 3; ++f) {
+        got[f] =
+            static_cast<mjtNum*>(mjb_output(b, names[f], nullptr, nullptr));
+      }
+      auto row = [&](int f, int i) {
+        return std::vector<mjtNum>(got[f] + i * size, got[f] + (i + 1) * size);
+      };
+      ASSERT_EQ(mjb_step(b, nullptr, 0, 20, mjSTAGE_NONE), 0);
+      std::vector<mjtNum> other[3];
+      for (int f = 0; f < 3; ++f) {
+        ASSERT_NE(row(f, 0), zero) << names[f];
+        other[f] = row(f, 1);
+      }
+
+      int id = 0;
+      batch.Row(0)[2] += 1;  // off the plane
+      ASSERT_EQ(mjb_forward(b, &id, 1, stage), 0);
+      for (int f = 0; f < 3; ++f) {
+        EXPECT_EQ(row(f, 0), zero) << names[f];
+        EXPECT_EQ(row(f, 1), other[f]) << names[f];
+      }
+
+      MjDataPtr d = MakeData(model);
+      mj_setState(m, d.get(), batch.Row(0), mjSTATE_INTEGRATION);
+      mj_step(m, d.get());
+      mj_rnePostConstraint(m, d.get());
+      ASSERT_EQ(mjb_step(b, &id, 1, 1, mjSTAGE_NONE), 0);
+      EXPECT_EQ(std::vector<mjtNum>(batch.Row(0), batch.Row(0) + mjb_nstate(b)),
+                GetState(m, d.get()));
+      const mjtNum* want[3] = {d->cacc, d->cfrc_int, d->cfrc_ext};
+      for (int f = 0; f < 3; ++f) {
+        EXPECT_EQ(row(f, 0), std::vector<mjtNum>(want[f], want[f] + size))
+            << names[f];
+      }
+    }
+  }
+}
+
+// as outputs of a rollout they are those of the last substep, or of the substep
+// that raised a warning and stopped the simulation
+TEST_F(BatchTest, PostConstraintRolloutOutputs) {
+  MjModelPtr model = LoadModelFromString(kContactXml);
+  const mjModel* m = model.get();
+  constexpr int nstep = 20;
+  int size = 6 * m->nbody;
+  mock_warning_handler.ExpectWarnings("QVEL");
+  for (bool record : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "record " << record);
+    BatchPtr batch(MakeBatch(m, 2, 1, 0));
+    mjBatch* b = batch.b;
+    auto* got =
+        static_cast<mjtNum*>(mjb_output(b, "cfrc_ext", nullptr, nullptr));
+    MjDataPtr data[2] = {MakeData(model), MakeData(model)};
+    mjtNum nan = std::numeric_limits<mjtNum>::quiet_NaN();
+    batch.Row(1)[Offset(m, mjSTATE_QVEL)] = nan;
+    data[1]->qvel[0] = nan;
+    std::vector<mjtNum> cacc(2 * nstep * size);
+    mjBatchRecord rec = {"cacc", 0, cacc.data()};
+    ASSERT_EQ(mjb_rollout(b, nullptr, 0, nstep, nullptr, 0,
+                          record ? &rec : nullptr, record),
+              0);
+    for (int i = 0; i < 2; ++i) {
+      mjData* d = data[i].get();
+      for (int k = 0; k < (i ? 1 : nstep); ++k) mj_step(m, d);
+      mj_rnePostConstraint(m, d);
+      EXPECT_EQ(std::vector<mjtNum>(got + i * size, got + (i + 1) * size),
+                std::vector<mjtNum>(d->cfrc_ext, d->cfrc_ext + size))
+          << "sim " << i;
+    }
+    EXPECT_NE(std::vector<mjtNum>(got, got + size),
+              std::vector<mjtNum>(size, 0));
+  }
+}
+
 // reset at a lower stage, followed by randomization and forward, as in
 // reinforcement learning, gives what a reset at mjSTAGE_ACC does, with one
 // forward pass fewer
