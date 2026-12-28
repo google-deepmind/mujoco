@@ -213,6 +213,83 @@ static inline int hfieldBottomEdgeCliff(const mjCCDObj* obj, const HFieldPrism* 
 }
 
 
+// return 1 if global point pt lies inside the prism's 3 vertical side walls,
+// allowing ext_tol across exterior perimeter walls and int_tol across internal cut walls
+static inline int hfieldPointInVerticalPrism(const mjtNum pt[3], const mjCCDObj* prism,
+                                             int facemask, mjtNum ext_tol, mjtNum int_tol) {
+  mjtNum lp[3];
+  mjc_globalToLocal(lp, prism->mat, pt, prism->pos);
+  static const int next[3] = {1, 2, 0};
+  for (int k = 0; k < 3; k++) {
+    const mjtNum* pa = prism->data.hfield.prism + 3*k;
+    const mjtNum* pb = prism->data.hfield.prism + 3*next[k];
+    mjtNum mx = pb[1] - pa[1];
+    mjtNum my = pa[0] - pb[0];
+    mjtNum mlen = mju_sqrt(mx*mx + my*my);
+    if (mlen < mjMINVAL) {
+      continue;
+    }
+    mjtNum tol = (facemask & (1 << (k + 2))) ? ext_tol : int_tol;
+    if ((lp[0] - pa[0])*mx + (lp[1] - pa[1])*my > tol * mlen) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+
+// return 1 if witness pt on other (inflated along -dir by shape_margin) lies in vertical prism
+static inline int hfieldWitnessInVerticalPrism(const mjtNum pt[3], const mjtNum dir[3],
+                                               mjtNum shape_margin, const mjCCDObj* prism,
+                                               int facemask, mjtNum ext_tol) {
+  mjtNum raw[3];
+  if (shape_margin > 0) {
+    mju_addScl3(raw, pt, dir, shape_margin);
+  } else {
+    mju_copy3(raw, pt);
+  }
+  return hfieldPointInVerticalPrism(raw, prism, facemask, ext_tol, DIST_TOL);
+}
+
+
+// return 1 if every internal vertical cut wall crossed by support pt (inflated along -n by
+// shape_margin) also lies outside top face 0's corresponding oblique edge half-space, so
+// mjc_multicontact polygon/edge clipping will clip it back inside the prism
+static inline int hfieldTopClipSafe(const mjtNum pt[3], const mjtNum gv[9], const mjtNum n[3],
+                                    mjtNum shape_margin, const mjCCDObj* prism, int facemask) {
+  mjtNum raw[3], lp[3];
+  if (shape_margin > 0) {
+    mju_addScl3(raw, pt, n, shape_margin);
+  } else {
+    mju_copy3(raw, pt);
+  }
+  mjc_globalToLocal(lp, prism->mat, raw, prism->pos);
+  static const int next[3] = {1, 2, 0};
+  for (int k = 0; k < 3; k++) {
+    if (facemask & (1 << (k + 2))) {
+      continue;
+    }
+    const mjtNum* pa = prism->data.hfield.prism + 3*k;
+    const mjtNum* pb = prism->data.hfield.prism + 3*next[k];
+    mjtNum mx = pb[1] - pa[1];
+    mjtNum my = pa[0] - pb[0];
+    mjtNum mlen = mju_sqrt(mx*mx + my*my);
+    if (mlen < mjMINVAL || (lp[0] - pa[0])*mx + (lp[1] - pa[1])*my <= DIST_TOL * mlen) {
+      continue;
+    }
+    mjtNum edge[3], m_out[3], rel[3];
+    mju_sub3(edge, gv + 3*next[k], gv + 3*k);
+    mju_cross(m_out, edge, n);
+    mjtNum flen = mju_norm3(m_out);
+    mju_sub3(rel, pt, gv + 3*k);
+    if (flen >= mjMINVAL && mju_dot3(rel, m_out) <= DIST_TOL * flen) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+
 // return 1 if point pt lies within tol of face f's 2D boundary prism (in global frame)
 static inline int hfieldPointInFacePrism(const mjtNum pt[3], const mjtNum gv[12], int nvert,
                                          const mjtNum n[3], mjtNum tol) {
@@ -318,6 +395,21 @@ static int hfieldStraddleProbe(mjCCDObj* other, const mjtNum gv[12], int nvert,
   }
   *dist_out = dist;
   mju_addScl3(x_other_out, fc, n, margin_prism + dist);
+
+  // when p_interp is laterally offset from x_other_out (orthogonal to t), verify other covers fc
+  mjtNum lat[3];
+  mju_sub3(lat, x_other_out, p_interp);
+  if (mju_normalize3(lat) > DIST_TOL) {
+    mjtNum x_lat[3], lat_diff[3];
+    other->support(x_lat, other, lat);
+    if (margin_other > 0) {
+      mji_addToScl3(x_lat, lat, margin_other);
+    }
+    mju_sub3(lat_diff, x_lat, x_other_out);
+    if (mju_dot3(lat_diff, lat) < -DIST_TOL) {
+      return 0;
+    }
+  }
   return 1;
 }
 
@@ -336,7 +428,9 @@ static int hfieldProjectExterior(mjCCDObj* prism, const HFieldPrism* hf, int mar
 
   mjtNum margin_prism = (prism->geom >= 0) ? prism->margin / 2 : 0;
   mjtNum margin_other = (other->geom >= 0) ? other->margin / 2 : 0;
+  mjtNum shape_margin_other = (other->geom >= 0 || other->flex >= 0) ? other->margin / 2 : 0;
   mjtNum margin_tol = margin_prism + margin_other + DIST_TOL;
+  mjtNum ext_tol = margin_prism + shape_margin_other + DIST_TOL;
   mjtNum max_fallback_depth = DEPTH_RATIO_MAX * depth + margin_tol;
 
   // candidate exterior faces, restricted to the top/bottom face if the simplex lies on it
@@ -350,7 +444,7 @@ static int hfieldProjectExterior(mjCCDObj* prism, const HFieldPrism* hf, int mar
   mjtNum c_other[3];
   other->center(c_other, other);
 
-  int best_face = -1, best_other_vi = -1;
+  int best_face = -1, best_other_vi = -1, best_allow_multi = 0;
   mjtNum best_score = 0, best_other_vert[3] = {0, 0, 0};
 
   for (int f = 0; f < 5; f++) {
@@ -368,7 +462,8 @@ static int hfieldProjectExterior(mjCCDObj* prism, const HFieldPrism* hf, int mar
       continue;
     }
 
-    // deepest support of other along -n: accept directly if inside face f and behind EPA cut plane
+    // deepest support of other along -n: accept directly if inside face f, inside the vertical
+    // prism (for sloped top face 0), and behind the EPA cut plane
     mjtNum x_other[3], x_supp[3];
     int supp_vi;
     mjtNum score = hfieldDeepestSupport(x_supp, &supp_vi, other, n, gv,
@@ -378,7 +473,12 @@ static int hfieldProjectExterior(mjCCDObj* prism, const HFieldPrism* hf, int mar
     }
     mju_copy3(x_other, x_supp);
 
-    int use_supp = hfieldPointInFacePrism(x_other, gv, nvert, n, DIST_TOL);
+    // orthogonal projection onto a steep top face can accept points across internal vertical cut
+    // walls, so also bound uninflated top-face witnesses to the prism's 3 vertical side walls
+    int in_face = hfieldPointInFacePrism(x_other, gv, nvert, n, DIST_TOL);
+    int in_vert = (f != 0) || hfieldWitnessInVerticalPrism(x_other, n, shape_margin_other, prism,
+                                                           hf->facemask, ext_tol);
+    int use_supp = in_face && in_vert;
     if (use_supp) {
       mjtNum wdiff[3];
       mju_sub3(wdiff, x_other, x_prism_orig);
@@ -391,7 +491,9 @@ static int hfieldProjectExterior(mjCCDObj* prism, const HFieldPrism* hf, int mar
     if (use_supp) {
       dist = score;
     } else if (!supp_only && -score <= max_fallback_depth &&
-               hfieldPointInFacePrism(x_other_orig, gv, nvert, n, DIST_TOL)) {
+               hfieldPointInFacePrism(x_other_orig, gv, nvert, n, DIST_TOL) &&
+               (f != 0 || hfieldWitnessInVerticalPrism(x_other_orig, n_epa, shape_margin_other,
+                                                       prism, hf->facemask, ext_tol))) {
       // fallback 1: EPA witness x_other_orig lies inside face f on the -n side of other
       mjtNum rel_c[3];
       mju_sub3(rel_c, x_other_orig, c_other);
@@ -408,7 +510,9 @@ static int hfieldProjectExterior(mjCCDObj* prism, const HFieldPrism* hf, int mar
     } else if (!supp_only && -score <= max_fallback_depth &&
                hfieldStraddleProbe(other, gv, nvert, n, x_supp, c_other, margin_other,
                                    margin_prism, margin_tol, max_fallback_depth,
-                                   x_other, &dist)) {
+                                   x_other, &dist) &&
+               (f != 0 || hfieldWitnessInVerticalPrism(x_other, n, shape_margin_other, prism,
+                                                       hf->facemask, ext_tol))) {
       // fallback 2: wide object straddling face f whose support(-n) is a distant corner
       score = dist;
     } else {
@@ -417,7 +521,11 @@ static int hfieldProjectExterior(mjCCDObj* prism, const HFieldPrism* hf, int mar
 
     if (best_face < 0 || score > best_score) {
       best_face = f;
-      best_other_vi = supp_vi;
+      // disable multicontact if x_supp crosses an internal vertical wall without leaving face 0's
+      // oblique edge half-space, which polygon/edge clipping cannot clip away
+      best_allow_multi = (f != 0) || in_vert ||
+                         hfieldTopClipSafe(x_supp, gv, n, shape_margin_other, prism, hf->facemask);
+      best_other_vi = best_allow_multi ? supp_vi : -1;
       mju_copy3(best_other_vert, x_supp);
       best_score = score;
       *dist_out = dist;
@@ -453,13 +561,16 @@ static int hfieldProjectExterior(mjCCDObj* prism, const HFieldPrism* hf, int mar
         above_bottom = 0;
       }
     }
-    if (allow && above_bottom && hfieldPointInFacePrism(c_other, gv, 3, n, DIST_TOL)) {
+    if (allow && above_bottom && hfieldPointInFacePrism(c_other, gv, 3, n, DIST_TOL) &&
+        hfieldPointInVerticalPrism(c_other, prism, hf->facemask, ext_tol, DIST_TOL)) {
       int vi;
       mjtNum dist = hfieldDeepestSupport(x_other_out, &vi, other, n, gv,
                                          margin_other, margin_prism);
       if (dist < 0) {
         best_face = 0;
-        best_other_vi = vi;
+        best_allow_multi = hfieldWitnessInVerticalPrism(x_other_out, n, shape_margin_other, prism,
+                                                        hf->facemask, ext_tol);
+        best_other_vi = best_allow_multi ? vi : -1;
         mju_copy3(best_other_vert, x_other_out);
         *dist_out = dist;
         mju_addScl3(x_prism_out, x_other_out, n, -dist);
@@ -486,7 +597,7 @@ static int hfieldProjectExterior(mjCCDObj* prism, const HFieldPrism* hf, int mar
     other->nsupp = 1;
     other->suppind[0] = best_other_vi;
     mju_copy3(other->suppvert, best_other_vert);
-  } else if (other->geom_type == mjGEOM_CAPSULE) {
+  } else if (best_allow_multi && other->geom_type == mjGEOM_CAPSULE) {
     other->nsupp = 1;
     other->suppind[0] = -1;
     mju_copy3(other->suppvert, x_other_out);
