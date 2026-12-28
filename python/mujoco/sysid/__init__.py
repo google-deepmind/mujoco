@@ -21,6 +21,8 @@ try:
   from mujoco.sysid._src import parameter as parameter
   from mujoco.sysid._src import signal_modifier as signal_modifier
   from mujoco.sysid._src.confidence import calculate_robust_intervals as calculate_robust_intervals
+  from mujoco.sysid._src.confidence import paired_error_test as paired_error_test
+  from mujoco.sysid._src.confidence import PairedErrorTest as PairedErrorTest
   from mujoco.sysid._src.confidence import RobustIntervals as RobustIntervals
   from mujoco.sysid._src.io import save_results as save_results
   from mujoco.sysid._src.model_modifier import apply_body_inertia as apply_body_inertia

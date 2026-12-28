@@ -195,6 +195,10 @@ System Identification
 
      **Migration:** Pass ``target="both"`` explicitly to preserve the previous behavior.
 
+- Added ``mujoco.sysid.paired_error_test`` and ``mujoco.sysid.PairedErrorTest`` for paired model comparison on
+  held-out tracking errors, using whole-sequence paired Student-t clustering for at least ``min_clusters``
+  trajectories and fixed-b Bartlett Diebold-Mariano fallback (Kiefer and Vogelsang, 2005) with correlation
+  diagnostics for fewer trajectories.
 - Added ``mujoco.sysid.calculate_robust_intervals`` and ``mujoco.sysid.RobustIntervals`` for correlation-aware
   cluster-jackknife (CR3) confidence intervals on autocorrelated tracking residuals, with proportional sub-window
   fallback for fewer than ``min_clusters`` sequences and reliability diagnostics (``warnings`` and ``is_reliable``).
