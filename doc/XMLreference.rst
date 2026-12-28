@@ -2919,6 +2919,8 @@ defined. Its body name is automatically defined as "world".
    - Trees which are connected by tendons which have non-zero stiffness and damping are not allowed to sleep
      (overridable).
    - Trees which are connected by tendons which connect more than two trees are not allowed to sleep (not overridable).
+   - Trees which are connected to a :ref:`mocap<body-mocap>` body by a tendon which has a limit, friction loss, or
+     non-zero stiffness or damping are not allowed to sleep (overridable).
    - Constraint-free :ref:`flexes<ElemFlex>` are not allowed to sleep (not overridable).
    - All other trees are allowed to sleep (overridable).
 

@@ -69,6 +69,18 @@ static int wrapBodyTreeId(const mjModel* m, int wrap_index) {
 }
 
 
+// return 1 if tendon i has a wrap object on a mocap body
+static int tendonTouchesMocap(const mjModel* m, int i) {
+  for (int j = m->tendon_adr[i]; j < m->tendon_adr[i] + m->tendon_num[i]; j++) {
+    int bodyid = mj_wrapBodyId(m, j);
+    if (bodyid != -1 && m->body_mocapid[bodyid] >= 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
 // tolerance for frame comparison, must match compiler's kFrameEps
 static const mjtNum kSameFrameEps = 1e-6;
 
@@ -723,6 +735,44 @@ static void setFixed(mjModel* m, mjData* d) {
           }
           return;
         }
+      }
+    }
+  }
+
+  // trees connected to a mocap body by a tendon that can produce force do not auto-sleep: mocap
+  // bodies are always awake, but such a tendon spans only one tree, so a sleeping tree would never
+  // be woken by it, and its length would not be updated while the tree sleeps
+  for (int i=0; i < m->ntendon; i++) {
+    if (m->tendon_treenum[i] == 0 || !tendonTouchesMocap(m, i)) {
+      continue;
+    }
+    int stiff_or_damped = mj_tendonHasStiffness(m, i) || mj_tendonHasDamping(m, i);
+    int constrained = m->tendon_limited[i] || m->tendon_frictionloss[i] > 0;
+    if (!stiff_or_damped && !constrained) {
+      continue;
+    }
+
+    mju_zeroInt(tree_marker, m->ntree);
+    for (int j = m->tendon_adr[i]; j < m->tendon_adr[i] + m->tendon_num[i]; j++) {
+      int treeid = wrapBodyTreeId(m, j);
+      if (treeid == -1 || tree_marker[treeid]) {
+        continue;
+      }
+      tree_marker[treeid] = 1;
+      int policy = m->tree_sleep_policy[treeid];
+
+      // mark tree as never sleeping
+      if (policy == mjSLEEP_AUTO) {
+        m->tree_sleep_policy[treeid] = mjSLEEP_AUTO_NEVER;
+      }
+
+      // if the user marked it as sleepable and the tendon applies passive forces, throw an error,
+      // as for a tendon with stiffness or damping spanning two trees
+      else if (stiff_or_damped && (policy == mjSLEEP_ALLOWED || policy == mjSLEEP_INIT)) {
+        mj_freeStack(d);
+        mjERROR("tree %d connected to tendon %d with non-zero stiffness or damping attached to a "
+                "mocap body, sleeping not allowed", treeid, i);
+        return;
       }
     }
   }

@@ -2492,6 +2492,102 @@ TEST_F(SleepTest, CapstanThreeTreeSleepPolicy) {
   EXPECT_THAT(error, testing::HasSubstr("spans more than 2 trees"));
 }
 
+// A tendon from a mocap body to a single tree spans one tree, like a tendon anchored to the world,
+// but mocap bodies are always awake. If the tendon can produce force, the tree must not auto-sleep,
+// since a sleeping tree would never be woken by the tendon (#4211).
+static constexpr char kMocapTendonXml[] = R"(
+<mujoco>
+  <option timestep="0.002"><flag sleep="enable"/></option>
+  <worldbody>
+    <geom type="plane" size="5 5 0.1" friction="0.1 0.005 0.001"/>
+    <body name="anchor" %s pos="0.3 0 0.055">
+      <site name="s1"/>
+    </body>
+    <body name="sleeper" pos="0 0 0.055" %s>
+      <freejoint/>
+      <inertial pos="0 0 0" mass="1" diaginertia="0.005 0.005 0.005"/>
+      <geom type="box" size="0.055 0.055 0.055" friction="0.1 0.005 0.001"/>
+      <site name="s2"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <spatial name="cable" %s>
+      <site site="s1"/>
+      <site site="s2"/>
+    </spatial>
+  </tendon>
+</mujoco>)";
+
+TEST_F(SleepTest, MocapTendonSleepPolicy) {
+  char xml[2048], error[1024];
+  struct Case {
+    const char* anchor;
+    const char* tendon;
+    int policy;
+  };
+  const Case cases[] = {
+    // tendons on a mocap body that can produce force: never sleep
+    {R"(mocap="true")", R"(limited="true" range="0 0.4")", mjSLEEP_AUTO_NEVER},
+    {R"(mocap="true")", R"(stiffness="200" springlength="0.3")", mjSLEEP_AUTO_NEVER},
+    {R"(mocap="true")", R"(damping="2")", mjSLEEP_AUTO_NEVER},
+    {R"(mocap="true")", R"(frictionloss="1")", mjSLEEP_AUTO_NEVER},
+    // a tendon on a mocap body that produces no force, and tendons anchored to a static body:
+    // allowed
+    {R"(mocap="true")", "", mjSLEEP_AUTO_ALLOWED},
+    {"", R"(limited="true" range="0 0.4")", mjSLEEP_AUTO_ALLOWED},
+    {"", R"(stiffness="200" springlength="0.3")", mjSLEEP_AUTO_ALLOWED},
+  };
+  for (const Case& c : cases) {
+    std::snprintf(xml, sizeof(xml), kMocapTendonXml, c.anchor, "", c.tendon);
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    ASSERT_EQ(m->tendon_treenum[0], 1);
+    EXPECT_EQ(m->tree_sleep_policy[0], c.policy) << c.anchor << " " << c.tendon;
+  }
+
+  // an explicit sleep="allowed" is an error with stiffness, and is kept with a limit only
+  std::snprintf(xml, sizeof(xml), kMocapTendonXml, R"(mocap="true")", R"(sleep="allowed")",
+                R"(stiffness="200" springlength="0.3")");
+  EXPECT_EQ(LoadModelFromString(xml, error, sizeof(error)).get(), nullptr);
+  EXPECT_THAT(error, HasSubstr("mocap body, sleeping not allowed"));
+
+  std::snprintf(xml, sizeof(xml), kMocapTendonXml, R"(mocap="true")", R"(sleep="allowed")",
+                R"(limited="true" range="0 0.4")");
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  EXPECT_EQ(m->tree_sleep_policy[0], mjSLEEP_ALLOWED);
+}
+
+// Pulling the mocap anchor drags the box, as it does with sleep disabled (#4211).
+TEST_F(SleepTest, MocapTendonPullsTree) {
+  char xml[2048], error[1024];
+  for (const char* tendon : {R"(limited="true" range="0 0.4")",
+                             R"(stiffness="200" springlength="0.3")",
+                             R"(limited="true" range="0 0.4" stiffness="200" damping="2")"}) {
+    std::snprintf(xml, sizeof(xml), kMocapTendonXml, R"(mocap="true")", "", tendon);
+    MjModelPtr m_on = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m_on.get(), NotNull()) << error;
+    MjModelPtr m_off = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m_off.get(), NotNull()) << error;
+    m_off->opt.enableflags &= ~mjENBL_SLEEP;
+    MjDataPtr d_on = MakeData(m_on);
+    MjDataPtr d_off = MakeData(m_off);
+
+    // rest long enough to fall asleep, then pull the anchor to x = 1.9
+    for (int s = 1; s <= 800; s++) {
+      if (s >= 400) {
+        d_on->mocap_pos[0] = d_off->mocap_pos[0] = 0.3 + 0.004 * (s - 400);
+      }
+      mj_step(m_on.get(), d_on.get());
+      mj_step(m_off.get(), d_off.get());
+    }
+    int box = mj_name2id(m_on.get(), mjOBJ_BODY, "sleeper");
+    EXPECT_GT(d_off->xpos[3*box], 1.0) << tendon;
+    EXPECT_NEAR(d_on->xpos[3*box], d_off->xpos[3*box], 1e-6) << tendon;
+    EXPECT_EQ(d_on->tree_awake[0], 1) << tendon;
+  }
+}
+
 // trackcom and targetbodycom cameras and lights on or targeting static bodies
 // (including worldbody) update and report accurate sleep states when their
 // dynamic or mocap descendants move.

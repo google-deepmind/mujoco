@@ -20,6 +20,9 @@ Engine
   instead of two (previously, resetting the counter to 0 skipped extrapolation for two sweeps), speeding up benchmarked
   PGS scenes by ~1.8-2.5% in double precision; existing PGS trajectories can change slightly. Also documented PGS
   Nesterov acceleration and cited `Mazhar et al. (2015) <https://doi.org/10.1145/2735627>`__ (APGD) as related work.
+- Trees connected to a :ref:`mocap<body-mocap>` body by a tendon with a limit, friction loss, stiffness or damping
+  are no longer allowed to sleep automatically. Previously such a tree could fall asleep and was then never woken by
+  the tendon, however far the mocap body moved (:issue:`4211`).
 
 Compiler
 ^^^^^^^^
