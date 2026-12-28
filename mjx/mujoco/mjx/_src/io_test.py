@@ -548,6 +548,49 @@ class ModelIOTest(parameterized.TestCase):
             (out_b.ne, out_b.nf, out_b.nl, out_b.nefc), (1, 2, 1, 4)
         )
 
+  @parameterized.named_parameters(
+      ('actuator_delay', 'delay="0.01" nsample="5"', '', 'Actuator delay'),
+      ('sensor_delay', '', 'delay="0.01" nsample="5"', 'Sensor delay'),
+      ('sensor_interval', '', 'interval="0.01"', 'Sensor delay and interval'),
+  )
+  def test_delay_not_implemented(self, actuator_attrs, sensor_attrs, regex):
+    m = mujoco.MjModel.from_xml_string(f"""
+      <mujoco>
+        <worldbody>
+          <body>
+            <joint name="j"/>
+            <geom size=".05"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor joint="j" {actuator_attrs}/>
+        </actuator>
+        <sensor>
+          <jointpos joint="j" {sensor_attrs}/>
+        </sensor>
+      </mujoco>""")
+    with self.assertRaisesRegex(NotImplementedError, regex):
+      mjx.put_model(m)
+
+  def test_history_without_delay(self):
+    """History buffers with no delay do not change the simulation."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body>
+            <joint name="j"/>
+            <geom size=".05"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor joint="j" nsample="5"/>
+        </actuator>
+        <sensor>
+          <jointpos joint="j" nsample="5"/>
+        </sensor>
+      </mujoco>""")
+    mjx.put_model(m)
+
   def test_margin_gap_mesh_not_implemented(self):
     with self.assertRaises(NotImplementedError):
       mjx.put_model(

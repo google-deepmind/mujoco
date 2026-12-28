@@ -276,6 +276,9 @@ Bug fixes
   when sleep is enabled (and updated their sleep state tracking, also in MuJoCo Warp).
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
+- MJX-JAX ``put_model`` now raises ``NotImplementedError`` for actuators with a :ref:`delay<actuator-general-delay>`,
+  and for sensors with a :ref:`delay<sensor-delay>` or :ref:`interval<sensor-interval>`. Previously these were silently
+  ignored, so controls acted and sensors updated immediately.
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------
