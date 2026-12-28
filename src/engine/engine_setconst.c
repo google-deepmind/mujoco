@@ -511,10 +511,10 @@ static void setFixed(mjModel* m, mjData* d) {
     m->body_subtreemass[m->body_parentid[i]] += m->body_subtreemass[i];
   }
 
-  // compute ngravcomp: number of bodies with gravity compensation
+  // compute ngravcomp: number of bodies with nonzero gravcomp
   int ngravcomp = 0;
   for (int i=0; i < m->nbody; i++) {
-    ngravcomp += (m->body_gravcomp[i] > 0);
+    ngravcomp += (m->body_gravcomp[i] != 0);
   }
   m->ngravcomp = ngravcomp;
   m->flg_gravcomp = (ngravcomp > 0);

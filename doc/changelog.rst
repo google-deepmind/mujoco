@@ -20,6 +20,7 @@ Engine
   instead of two (previously, resetting the counter to 0 skipped extrapolation for two sweeps), speeding up benchmarked
   PGS scenes by ~1.8-2.5% in double precision; existing PGS trajectories can change slightly. Also documented PGS
   Nesterov acceleration and cited `Mazhar et al. (2015) <https://doi.org/10.1145/2735627>`__ (APGD) as related work.
+- Fixed negative :ref:`gravcomp<body-gravcomp>` being ignored unless another body in the model had positive ``gravcomp``.
 
 Compiler
 ^^^^^^^^
