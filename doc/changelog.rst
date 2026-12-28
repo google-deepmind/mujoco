@@ -227,6 +227,25 @@ General
   ``bin/mujoco_plugin``) with relative ``INSTALL_RPATH`` entries, and ``package_uri`` is now included in pre-built
   release archives, Python wheels, and Bazel builds.
 
+Models
+^^^^^^
+
+.. youtube:: b0QiW1EuLsI
+   :align: right
+   :width: 40%
+
+- Added six closed-loop mechanism examples in
+  `model/mechanisms <https://github.com/google-deepmind/mujoco/tree/main/model/mechanisms>`__ (``stewart.xml``,
+  ``delta.xml``, ``scissor_lift.xml``, ``hoberman_sphere.xml``, ``strandbeest.xml``, and ``buggy.xml``) built from
+  primitive geoms and site-based ``<connect>`` equalities. Inspired by Skild AI's
+  `Loops of Steel <https://skild.ai/blogs/loops-of-steel>`__ blog post.
+
+.. container:: custom-clear
+
+   .. raw:: html
+
+      <div style="clear: both;"></div>
+
 Bug fixes
 ^^^^^^^^^
 - Fixed :math:`\dot{J}v` scaling for :ref:`connect<equality-connect>` and :ref:`weld<equality-weld>` constraints under
