@@ -4301,5 +4301,196 @@ TEST_F(ContinuousCollisionTest, SweptAABBCullsPerpendicularFlexFlex) {
   mj_freeStack(d.get());
   d->parena = a0;
 }
+
+// Runs eager descending-gi mjc_candidates as an oracle (bypassing bvhHasHit)
+// and verifies lazy mjc_candidatesTopo parity, leaf-miss extraction skipping,
+// and stack restoration on both single-threaded and threadpool mjData.
+void VerifyStaticBroadphaseLeafPrecheck(const mjModel* m, mjData* d, mjData* dt,
+                                        int g_inside, int g_near,
+                                        bool test_clear_fg_bits) {
+  int nfd = m->nflex;
+  std::vector<int> flist(nfd), fxadr(nfd);
+  int nfv = 0;
+  for (int k = 0; k < nfd; ++k) {
+    flist[k] = k;
+    fxadr[k] = nfv;
+    nfv += m->flex_vertnum[k];
+  }
+  std::vector<int> fidx(nfv), pt2flex(nfv);
+  std::vector<mjtNum> x(3 * nfv), radii(nfv);
+  for (int k = 0; k < nfd; ++k) {
+    int va = m->flex_vertadr[k];
+    for (int lv = 0; lv < m->flex_vertnum[k]; ++lv) {
+      int pt = fxadr[k] + lv;
+      fidx[pt] = pt;
+      pt2flex[pt] = k;
+      radii[pt] = m->flex_radius[k];
+      for (int c = 0; c < 3; ++c) {
+        x[3 * pt + c] = d->flexvert_xpos[3 * (va + lv) + c];
+      }
+    }
+  }
+
+  constexpr int gvcap = 64, gecap = 64;
+  std::vector<mjtNum> egv(3 * gvcap, 0), ege(6 * gecap, 0);
+  std::vector<int> egvg, egeg;
+  int engv = 0, enge = 0;
+  // Descending gi bypasses indexExternalGeomFeats so the reference skips
+  // bvhHasHit.
+  for (int gi = m->ngeom - 1; gi >= 0; --gi) {
+    int nv = GeomVerts(m, d, gi, egv.data() + 3 * engv);
+    int ne = GeomEdges(m, d, gi, ege.data() + 6 * enge);
+    for (int i = 0; i < nv; ++i) egvg.push_back(gi);
+    for (int i = 0; i < ne; ++i) egeg.push_back(gi);
+    engv += nv;
+    enge += ne;
+  }
+  size_t a0 = d->parena;
+  mjcFlexPair* eptr = nullptr;
+  int enc = mjc_candidates(m, d, x.data(), egv.data(), ege.data(), egvg.data(),
+                           egeg.data(), engv, enge, radii.data(), (mjtNum)0.02,
+                           (mjtNum)0.02, x.data(), x.data(), (mjtNum)0.01, nfv,
+                           nfv, fidx.data(), nullptr, flist.data(),
+                           fxadr.data(), nfd, pt2flex.data(), &eptr);
+  ASSERT_GT(enc, 0);
+  auto ekeys = SortedCandKeys(eptr, enc, egv.data(), ege.data());
+  d->parena = a0;
+
+  std::vector<bool> fg_modes = test_clear_fg_bits
+                                   ? std::vector<bool>{false, true}
+                                   : std::vector<bool>{false};
+  for (bool clear_fg_bits : fg_modes) {
+    for (mjData* cur : {d, dt}) {
+      size_t p0 = cur->pstack;
+      size_t ca0 = cur->parena;
+      mj_markStack(cur);
+      mjcCandTopo topo;
+      mjc_candTopoInit(m, cur, &topo, nfv, fidx.data(), nullptr, flist.data(),
+                       fxadr.data(), nfd);
+      if (clear_fg_bits) {
+        topo.fg_bits = nullptr;
+        topo.fg_words = 0;
+      }
+      std::vector<mjtNum> lgv(3 * gvcap, 0), lge(6 * gecap, 0);
+      std::vector<int> lgvg(gvcap, -1), lgeg(gecap, -1);
+      mjc_candTopoBindGeomBuf(&topo, lgv.data(), lge.data(), lgvg.data(),
+                              lgeg.data(), gvcap, gecap);
+      mjcFlexPair* lptr = nullptr;
+      int lnc = mjc_candidatesTopo(
+          m, cur, x.data(), lgv.data(), lge.data(), lgvg.data(), lgeg.data(), 0,
+          0, radii.data(), (mjtNum)0.02, (mjtNum)0.02, x.data(), x.data(),
+          (mjtNum)0.01, nfv, nfv, fidx.data(), nullptr, flist.data(),
+          fxadr.data(), nfd, pt2flex.data(), &topo, &lptr);
+      EXPECT_EQ(lnc, enc);
+      EXPECT_EQ(SortedCandKeys(lptr, lnc, lgv.data(), lge.data()), ekeys);
+      for (int k = 0; k < nfd; ++k) {
+        EXPECT_EQ(topo.geom_live[k], 1);
+      }
+      int s_inside = -1, s_near = -1;
+      for (int s = 0; s < topo.nsg; ++s) {
+        if (topo.sg_id[s] == g_inside) s_inside = s;
+        if (g_near >= 0 && topo.sg_id[s] == g_near) s_near = s;
+      }
+      ASSERT_GE(s_inside, 0);
+      EXPECT_EQ(topo.sg_extracted[s_inside], 0);
+      if (g_near >= 0) {
+        ASSERT_GE(s_near, 0);
+        EXPECT_EQ(topo.sg_extracted[s_near], 1);
+      }
+      mj_freeStack(cur);
+      EXPECT_EQ(cur->pstack, p0);
+      cur->parena = ca0;
+    }
+  }
+}
+
+// Static-geom step-2 leaf-level BVH pre-check: a static mesh inside an
+// L-shaped 1D rod's root AABB that misses every rod leaf is not lazily
+// extracted, while a leaf-hitting box still matches eager mjc_candidates on
+// 1 and 4 threads (exercising nfd == 1 buildFgList direct copy).
+TEST_F(ContinuousCollisionTest, CandidatesStaticBroadphaseLeafPrecheckMiss) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="tet" vertex="0 0 0  0.02 0 0  0 0.02 0  0 0 0.02"/>
+    </asset>
+    <worldbody>
+      <geom name="inside_root" type="mesh" mesh="tet" pos="0.15 0.35 0"/>
+      <geom name="near_box" type="box" size="0.01 0.01 0.01"
+            pos="0.25 0.015 0"/>
+      <geom name="far_box" type="box" size="0.01 0.01 0.01" pos="10 10 10"/>
+      <flexcomp name="lrod" type="direct" dim="1" radius="0.004" mass="0.05"
+                point="0 0 0  0.125 0 0  0.25 0 0  0.375 0 0  0.5 0 0
+                       0.5 0.125 0  0.5 0.25 0  0.5 0.375 0  0.5 0.5 0"
+                element="0 1  1 2  2 3  3 4  4 5  5 6  6 7  7 8">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(kXml);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  MjDataPtr dt = MakeData(m);
+  mj_forward(m.get(), d.get());
+  mj_forward(m.get(), dt.get());
+  mju_threadpool(dt.get(), 4);
+
+  int g_inside = mj_name2id(m.get(), mjOBJ_GEOM, "inside_root");
+  int g_near = mj_name2id(m.get(), mjOBJ_GEOM, "near_box");
+  int bvhadr = m->flex_bvhadr[0];
+  ASSERT_GE(bvhadr, 0);
+  const mjtNum* root = d->bvh_aabb_dyn + 6 * (bvhadr - m->nbvhstatic);
+  for (int c = 0; c < 3; ++c) {
+    EXPECT_LE(std::fabs(d->geom_xpos[3 * g_inside + c] - root[c]),
+              root[3 + c] + 0.02);
+  }
+
+  VerifyStaticBroadphaseLeafPrecheck(m.get(), d.get(), dt.get(), g_inside,
+                                     g_near, /*test_clear_fg_bits=*/false);
+}
+
+// Multi-flex (1D L-rod + 2D sheet) exercises both fg_bits != NULL and the
+// fg_bits == NULL (nfd_live >= 2) buildFgList fallback on 1 and 4 threads, plus
+// single-leaf BVH (nodeid[0] >= 0) handling in bvhHasHit.
+TEST_F(ContinuousCollisionTest,
+       CandidatesStaticBroadphaseMultiFlexAndFallback) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="tet" vertex="0 0 0  0.02 0 0  0 0.02 0  0 0 0.02"/>
+    </asset>
+    <worldbody>
+      <geom name="inside_root" type="mesh" mesh="tet" pos="0.15 0.35 0"/>
+      <geom name="near_rod" type="box" size="0.01 0.01 0.01"
+            pos="0.25 0.015 0"/>
+      <geom name="near_tri" type="box" size="0.01 0.01 0.01"
+            pos="0 -0.25 -0.014"/>
+      <flexcomp name="lrod" type="direct" dim="1" radius="0.004" mass="0.05"
+                point="0 0 0  0.125 0 0  0.25 0 0  0.375 0 0  0.5 0 0
+                       0.5 0.125 0  0.5 0.25 0  0.5 0.375 0  0.5 0.5 0"
+                element="0 1  1 2  2 3  3 4  4 5  5 6  6 7  7 8">
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="tri" type="direct" dim="2" radius="0.002" mass="0.05"
+                point="-0.03 -0.28 0  0.03 -0.28 0  0 -0.22 0"
+                element="0 1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(kXml);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  MjDataPtr dt = MakeData(m);
+  mj_forward(m.get(), d.get());
+  mj_forward(m.get(), dt.get());
+  mju_threadpool(dt.get(), 4);
+  ASSERT_EQ(m->flex_elemnum[1], 1);  // single-leaf BVH
+
+  int g_inside = mj_name2id(m.get(), mjOBJ_GEOM, "inside_root");
+  VerifyStaticBroadphaseLeafPrecheck(m.get(), d.get(), dt.get(), g_inside,
+                                     /*g_near=*/-1,
+                                     /*test_clear_fg_bits=*/true);
+}
 }  // namespace
 }  // namespace mujoco

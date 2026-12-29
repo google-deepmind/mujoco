@@ -1666,6 +1666,47 @@ static int bvhBox(const mjModel* m, const mjData* d, int f, const mjtNum* c, con
 }
 
 
+// return 1 if any leaf AABB of flex f's element BVH overlaps [c +/- h], 0 otherwise;
+// stack must hold flex_bvhnum ints
+static int bvhHasHit(const mjModel* m, const mjData* d, int f, const mjtNum* c, const mjtNum* h,
+                     int* stack) {
+  int bvhadr = m->flex_bvhadr[f];
+  if (bvhadr < 0) {
+    return 0;
+  }
+  const mjtNum* aabb = d->bvh_aabb_dyn + 6 * (bvhadr - m->nbvhstatic);
+  mjtNum cx = c[0], cy = c[1], cz = c[2];
+  mjtNum hx = h[0], hy = h[1], hz = h[2];
+  if (!aabbHit(aabb, cx, cy, cz, hx, hy, hz)) {
+    return 0;
+  }
+  const int* nodeid = m->bvh_nodeid + bvhadr;
+  if (nodeid[0] >= 0) {
+    return 1;
+  }
+  const int* child = m->bvh_child + 2 * (size_t)bvhadr;
+  int ns = 0;
+  stack[ns++] = 0;
+  while (ns) {
+    int node = stack[--ns];
+    int c0 = child[2*(size_t)node], c1 = child[2*(size_t)node+1];
+    if (c0 >= 0 && aabbHit(aabb + 6 * (size_t)c0, cx, cy, cz, hx, hy, hz)) {
+      if (nodeid[c0] >= 0) {
+        return 1;
+      }
+      stack[ns++] = c0;
+    }
+    if (c1 >= 0 && aabbHit(aabb + 6 * (size_t)c1, cx, cy, cz, hx, hy, hz)) {
+      if (nodeid[c1] >= 0) {
+        return 1;
+      }
+      stack[ns++] = c1;
+    }
+  }
+  return 0;
+}
+
+
 // contype/conaffinity filter, the rule of the native pipeline (filterBitmask in
 // engine_collision_driver.c): a pair is filtered unless one side's type meets the other's affinity
 static int maskFiltered(int contype1, int conaffinity1, int contype2, int conaffinity2) {
@@ -2603,16 +2644,17 @@ static inline int sgHasFeatForFlex(int dim_k, unsigned char gtype, int gvnum, in
 }
 
 
-// whether eligible flex k's padded root AABB and masks overlap static geom si
+// whether eligible flex k's padded element BVH and masks overlap static geom si
 static inline int sgHitsFlexBox(const mjModel* m, const mjData* d, const mjcCandTopo* topo,
-                                int fk, int k, int si) {
+                                int fk, int k, int si, int* stk) {
   if (maskFiltered(topo->sg_ct[si], topo->sg_ca[si],
                    m->flex_contype[fk], m->flex_conaffinity[fk])) {
     return 0;
   }
-  const mjtNum* ra = d->bvh_aabb_dyn + 6 * (m->flex_bvhadr[fk] - m->nbvhstatic);
-  return aabbOverlap(ra, topo->sg_aabb + 6 * (size_t)si,
-                     topo->fboxG[k] + topo->fgeps[k] + topo->sg_eps[si]);
+  const mjtNum* ga = topo->sg_aabb + 6 * (size_t)si;
+  mjtNum pad = topo->fboxG[k] + topo->fgeps[k] + topo->sg_eps[si];
+  mjtNum qh[3] = {ga[3] + pad, ga[4] + pad, ga[5] + pad};
+  return bvhHasHit(m, d, fk, ga, qh, stk);
 }
 
 
@@ -2637,14 +2679,20 @@ static inline int recordStaticGeomHit(const mjModel* m, const mjData* d, mjcCand
 
 // build CSR per-flex list of overlapping static-geom indices on the caller's stack frame,
 // preserving strictly ascending si (hence geom-id) order per flex; decodes fg_bits when recorded
-// during step 2, otherwise repeats the exact sgHitsFlexBox predicate
+// during step 2, copies sg_live directly when only one flex is live, otherwise repeats the exact
+// sgHitsFlexBox predicate
 static void buildFgList(const mjModel* m, mjData* d, mjcCandTopo* topo, const int* flist,
                         int nfd, int nsg_live, const uint64_t* fg_bits, size_t fg_words,
-                        candCtx* cx) {
+                        int* stk, candCtx* cx) {
   int* fg_adr = mjSTACKALLOC(d, (size_t)(nfd + 1), int);
   uint64_t total_fg = 0;
+  int nfd_live = 0, only_k = -1;
   fg_adr[0] = 0;
   for (int k=0; k < nfd; k++) {
+    if (topo->geom_live[k]) {
+      nfd_live++;
+      only_k = k;
+    }
     uint64_t next_fg = total_fg + (uint64_t)topo->fg_cnt[k];
     if (next_fg > (uint64_t)(INT_MAX / 2) || next_fg > (uint64_t)(SIZE_MAX / sizeof(int))) {
       mju_error("mjc_candidatesTopo: flex-geom overlap list overflow");
@@ -2670,7 +2718,20 @@ static void buildFgList(const mjModel* m, mjData* d, mjcCandTopo* topo, const in
         }
       }
     }
-  } else {
+  } else if (nfd_live == 1) {
+    if (nsg_live != fg_adr[only_k+1] - fg_adr[only_k]) {
+      mju_error("mjc_candidatesTopo: flex-geom overlap count mismatch");
+    }
+    if (nsg_live > 0) {
+      mju_copyInt(fg_sg + fg_adr[only_k], topo->sg_live, nsg_live);
+    }
+    topo->fg_cnt[only_k] = fg_adr[only_k+1];
+  } else if (nfd_live >= 2) {
+    int own_stk = (stk == NULL);
+    if (own_stk) {
+      mj_markStack(d);
+      stk = mjSTACKALLOC(d, (size_t)topo->maxbvh, int);
+    }
     for (int i=0; i < nsg_live; i++) {
       int si = topo->sg_live[i];
       unsigned char gtype = topo->sg_type[si];
@@ -2679,13 +2740,16 @@ static void buildFgList(const mjModel* m, mjData* d, mjcCandTopo* topo, const in
         if (!topo->geom_live[k]) continue;
         int fk = flist[k];
         if (sgHasFeatForFlex(m->flex_dim[fk], gtype, gvn, gen) &&
-            sgHitsFlexBox(m, d, topo, fk, k, si)) {
+            sgHitsFlexBox(m, d, topo, fk, k, si, stk)) {
           if (topo->fg_cnt[k] >= fg_adr[k + 1]) {
             mju_error("mjc_candidatesTopo: flex-geom overlap count mismatch");
           }
           fg_sg[topo->fg_cnt[k]++] = si;
         }
       }
+    }
+    if (own_stk) {
+      mj_freeStack(d);
     }
   }
   for (int k=0; k < nfd; k++) {
@@ -3371,7 +3435,7 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
 
   // 2) flex-pair root-AABB cull and per-flex geom-feature overlap check (main thread, before
   // lazy dim-3 surface build and inner stack mark; topo->fg_bits lives on the caller's frame and
-  // transient fbox_e is popped below before step 3 and serial candGEOMVERT)
+  // transient fbox_e/bvh_hit_stk are popped below before step 3 and serial candGEOMVERT)
   int any_bvh = 0, need_stamp = 0, nsg_live = 0;
   uint64_t* fg_bits = NULL;
   size_t fg_words = 0;
@@ -3409,9 +3473,11 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
     }
     if (nfd_e > 0) {
       int nsg = topo->nsg;
+      int step2_marked = 0;
       candFlexBox* fbox_e = NULL;
       if (topo->fg_bits && nfd_e >= 2) {
         mj_markStack(d);
+        step2_marked = 1;
         fbox_e = mjSTACKALLOC(d, (size_t)nfd_e, candFlexBox);
         fg_bits = topo->fg_bits;
         fg_words = topo->fg_words;
@@ -3433,6 +3499,14 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
           fb->ca = m->flex_conaffinity[fk];
           fb->dim = m->flex_dim[fk];
         }
+      }
+      int* bvh_hit_stk = NULL;
+      if (nsg > 0) {
+        if (!step2_marked) {
+          mj_markStack(d);
+          step2_marked = 1;
+        }
+        bvh_hit_stk = mjSTACKALLOC(d, (size_t)topo->maxbvh, int);
       }
       for (int si=0; si < nsg; si++) {
         unsigned char gtype = topo->sg_type[si];
@@ -3462,6 +3536,9 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
             }
             if (maskFiltered(gct, gca, fb->ct, fb->ca)) continue;
             int k = fb->k;
+            mjtNum pad = topo->fboxG[k] + topo->fgeps[k] + geps_s;
+            mjtNum qh[3] = {ga[3] + pad, ga[4] + pad, ga[5] + pad};
+            if (!bvhHasHit(m, d, flist[k], ga, qh, bvh_hit_stk)) continue;
             int hit = recordStaticGeomHit(m, d, topo, si, gtype, k, fb->dim,
                                           &s_used, &any_bvh, &need_stamp);
             if (hit < 0) break;
@@ -3471,7 +3548,7 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
           for (int k=0; k < nfd; k++) {
             if (topo->fgeps[k] < 0) continue;
             int fk = flist[k];
-            if (!sgHitsFlexBox(m, d, topo, fk, k, si)) continue;
+            if (!sgHitsFlexBox(m, d, topo, fk, k, si, bvh_hit_stk)) continue;
             if (recordStaticGeomHit(m, d, topo, si, gtype, k, m->flex_dim[fk],
                                     &s_used, &any_bvh, &need_stamp) < 0) {
               break;
@@ -3480,7 +3557,7 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
         }
         if (s_used) topo->sg_live[nsg_live++] = si;
       }
-      if (fbox_e) {
+      if (step2_marked) {
         mj_freeStack(d);
       }
     }
@@ -3685,7 +3762,7 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
         for (int e=0; e < topo->maxen; e++) stampG[e] = -1;
       }
       if (topo->has_sg_index && nsg_live > 0) {
-        buildFgList(m, d, topo, flist, nfd, nsg_live, fg_bits, fg_words, &cx);
+        buildFgList(m, d, topo, flist, nfd, nsg_live, fg_bits, fg_words, stk, &cx);
       }
       w.stk = stk;
       w.outel = outel;
@@ -3705,7 +3782,7 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
     }
   } else {
     if (any_bvh && topo->has_sg_index && nsg_live > 0) {
-      buildFgList(m, d, topo, flist, nfd, nsg_live, fg_bits, fg_words, &cx);
+      buildFgList(m, d, topo, flist, nfd, nsg_live, fg_bits, fg_words, NULL, &cx);
     }
     int gchunk = nsg / (4*nthread) > 1 ? (nsg + 4*nthread - 1) / (4*nthread) : 1;
     int ng = (cx.npg > 0 && nsg > 0) ? candSegment(NULL, 0, candGEOMVERT, 0, 0, nsg, gchunk) : 0;
