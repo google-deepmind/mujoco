@@ -260,6 +260,36 @@ vel.set_to_velocity(kv=10.0)
 > [modeling.rst](../../modeling.rst) (`.. _CActuators:`, `.. _CActShortcuts:`)
 > and [XMLreference.rst](../../XMLreference.rst) (`.. _actuator:`).
 
+### Gravity Compensation
+
+`body/gravcomp` selects which bodies are compensated and by what fraction of
+body weight. Alone, it acts as a passive force (buoyancy) in `qfrc_passive`
+that ignores actuator force limits and stays active when actuators are disabled.
+
+For active, onboard gravity compensation supplied by a motor on a hinge or slide
+joint, keep `gravcomp="1"` on the compensated link bodies and set
+`gravcomp="true"` (`servo.gravcomp = True` in `MjSpec`) on the joint's
+actuator. Prefer this over `joint/actuatorgravcomp` on directly actuated joints:
+
+- `actuator/gravcomp` divides the joint's `qfrc_gravcomp` by `gear[0]`, clamps
+  it with the actuator's `forcerange`, and reports it in `actuator_force` and
+  `actuatorfrc`. On `dcmotor`, it also enters terminal voltage (`Vmax` in
+  setpoint mode, current dynamics, and thermal heating).
+- Disabling actuation (`mjDSBL_ACTUATION`) or the actuator's group
+  (`actuatorgroupdisable`) drops the compensation instead of leaking it into
+  `qfrc_passive`, so the joint falls under gravity.
+- `joint/actuatorgravcomp` adds `qfrc_gravcomp` after the actuator loop, so it
+  bypasses `forcerange` (only `joint/actuatorfrcrange` clamps it),
+  `actuatorfrc`, `dcmotor` physics, and group disabling. It is not deprecated:
+  reserve it for cross-joint transmissions paired with `joint/actuatorfrcrange`
+  and `jointactuatorfrc` (such as Cartesian `site`/`refsite` control or coupled
+  fixed tendons). Compiling a hinge or slide joint with
+  `actuatorgravcomp="true"` and an eligible direct joint actuator emits a
+  warning.
+- At most one actuator per joint may set `gravcomp="true"`, with nonzero
+  `gear[0]`, and it cannot be combined with `joint/actuatorgravcomp` or a
+  passive `dcmotor` (`input="none"` or non-positive `motorconst`).
+
 ## 6. Default Classes (Inheritance & Styling)
 
 Default classes (`MjsDefault`) provide cascaded styling and properties (see

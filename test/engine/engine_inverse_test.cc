@@ -693,5 +693,188 @@ TEST_F(InverseTest, CapstanInverseActuatorForceAndDisable) {
   EXPECT_NEAR(d->ten_tref[0], 60, MjTol(1e-12, 1e-4));
 }
 
+TEST_F(InverseTest, ActuatorEfficiencyForwardInverseAndCost) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" tolerance="1e-12"/>
+    <worldbody>
+      <body>
+        <joint name="j0" type="slide" axis="1 0 0" damping="0.5"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 1 0">
+        <joint name="j1" type="slide" axis="1 0 0" frictionloss="0.5"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="0 2 0">
+        <joint name="j2" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1.5"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="t">
+        <joint joint="j1" coef="1"/>
+        <joint joint="j2" coef="-0.5"/>
+      </fixed>
+    </tendon>
+    <actuator>
+      <position name="p0" joint="j0" kp="20" kv="5" efficiency="0.6 0.333"/>
+      <motor name="m1" joint="j1" gear="-2" efficiency="0.7 0.57"/>
+      <motor name="mt" tendon="t" efficiency="0.8"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  const int nv = m->nv;
+  const int nstate = mj_stateSize(m, mjSTATE_INTEGRATION);
+  std::vector<mjtNum> state(nstate), qvel_next(nv), qacc_fd(nv);
+
+  // Continuous-time forward/inverse match for both sticking and sliding.
+  for (bool sliding : {false, true}) {
+    for (int solver : {mjSOL_PGS, mjSOL_CG, mjSOL_NEWTON}) {
+      m->opt.solver = solver;
+      m->opt.iterations = solver == mjSOL_PGS ? 500 : 100;
+      m->opt.tolerance = solver == mjSOL_PGS ? 0 : static_cast<mjtNum>(1e-12);
+      for (int integrator :
+           {mjINT_EULER, mjINT_IMPLICIT, mjINT_IMPLICITFAST, mjINT_DISCRETE}) {
+        m->opt.integrator = integrator;
+        m->opt.enableflags &= ~mjENBL_INVDISCRETE;
+        mj_resetData(m, d);
+        d->ctrl[0] = 0.5;
+        d->ctrl[1] = -3;
+        d->ctrl[2] = 4;
+        if (sliding) {
+          d->qvel[0] = -2;  // backdriving
+          d->qvel[1] = 2;   // forward driving
+          d->qvel[2] = -1;
+        } else {
+          d->qfrc_applied[0] = static_cast<mjtNum>(-10.5);
+          d->qfrc_applied[1] = static_cast<mjtNum>(-10.2);
+          d->qfrc_applied[2] = 2;
+        }
+        mj_forward(m, d);
+        mj_compareFwdInv(m, d);
+        const mjtNum tol = MjTol(1e-7, 5e-2);
+        EXPECT_LT(d->solver_fwdinv[0], tol)
+            << "sliding=" << sliding << " solver=" << solver
+            << " int=" << integrator;
+        EXPECT_LT(d->solver_fwdinv[1], tol)
+            << "sliding=" << sliding << " solver=" << solver
+            << " int=" << integrator;
+      }
+    }
+  }
+
+  // Discrete-time inverse dynamics (mjENBL_INVDISCRETE) with qacc_fd.
+  m->opt.solver = mjSOL_NEWTON;
+  m->opt.iterations = 100;
+  m->opt.enableflags |= mjENBL_INVDISCRETE;
+  for (int integrator :
+       {mjINT_EULER, mjINT_IMPLICIT, mjINT_IMPLICITFAST, mjINT_DISCRETE}) {
+    m->opt.integrator = integrator;
+    for (bool sliding : {false, true}) {
+      mj_resetData(m, d);
+      d->ctrl[0] = 0.5;
+      d->ctrl[1] = -3;
+      d->ctrl[2] = 4;
+      d->qvel[0] = sliding ? -2 : 0;
+      d->qvel[1] = sliding ? 2 : 0;
+      d->qvel[2] = sliding ? -1 : 0;
+      if (!sliding) {
+        d->qfrc_applied[0] = static_cast<mjtNum>(-10.5);
+        d->qfrc_applied[1] = static_cast<mjtNum>(-10.2);
+        d->qfrc_applied[2] = 2;
+      }
+      mj_getState(m, d, state.data(), mjSTATE_INTEGRATION);
+      mj_step(m, d);
+      mju_copy(qvel_next.data(), d->qvel, nv);
+
+      mj_setState(m, d, state.data(), mjSTATE_INTEGRATION);
+      mju_sub(qacc_fd.data(), qvel_next.data(), d->qvel, nv);
+      mju_scl(qacc_fd.data(), qacc_fd.data(), 1 / m->opt.timestep, nv);
+
+      mj_forward(m, d);
+      mju_copy(d->qacc, qacc_fd.data(), nv);
+      mj_compareFwdInv(m, d);
+      const mjtNum tol = MjTol(1e-7, 5e-2);
+      EXPECT_LT(d->solver_fwdinv[0], tol)
+          << "invdiscrete int=" << integrator << " sliding=" << sliding;
+      EXPECT_LT(d->solver_fwdinv[1], tol)
+          << "invdiscrete int=" << integrator << " sliding=" << sliding;
+    }
+  }
+
+  // Fresh mjData without mj_fwdActuation uses only base frictionloss; calling
+  // mj_fwdActuation first matches forward constraint forces.
+  m->opt.integrator = mjINT_EULER;
+  m->opt.enableflags &= ~mjENBL_INVDISCRETE;
+  mj_resetData(m, d);
+  d->ctrl[0] = 0.5;
+  d->ctrl[1] = -3;
+  d->ctrl[2] = 4;
+  d->qvel[0] = -2;
+  d->qvel[1] = 2;
+  d->qvel[2] = -1;
+  mj_forward(m, d);
+  ASSERT_EQ(d->nf, 3);
+  const std::vector<mjtNum> qacc_ref(d->qacc, d->qacc + nv);
+  const std::vector<mjtNum> qfrc_ref(d->qfrc_constraint,
+                                     d->qfrc_constraint + nv);
+
+  // A nonzero fill exposes any inverse inputs left uninitialized by reset.
+  mj_resetDataDebug(m, d, 0x3f);
+  d->ctrl[0] = 0.5;
+  d->ctrl[1] = -3;
+  d->ctrl[2] = 4;
+  d->qvel[0] = -2;
+  d->qvel[1] = 2;
+  d->qvel[2] = -1;
+  mju_copy(d->qacc, qacc_ref.data(), nv);
+  mj_inverse(m, d);
+  EXPECT_EQ(d->efc_frictionloss[0], 0);
+  EXPECT_MJTNUM_EQ(d->efc_frictionloss[1], 0.5);
+  EXPECT_EQ(d->efc_frictionloss[2], 0);
+  EXPECT_EQ(d->efc_force[0], 0);
+  EXPECT_NEAR(d->efc_force[1], -0.5, MjTol(1e-12, 1e-5));
+  EXPECT_EQ(d->efc_force[2], 0);
+
+  mj_fwdActuation(m, d);
+  mj_inverse(m, d);
+  for (int i = 0; i < nv; ++i) {
+    EXPECT_NEAR(d->qfrc_constraint[i], qfrc_ref[i], MjTol(1e-8, 1e-3));
+  }
+
+  // mj_constraintUpdate cost: s_asym(0) == 0 and d(cost)/d(jar) == -efc_force
+  // across quadratic and both linear (saturated) branches.
+  std::vector<mjtNum> jar(d->nefc, 0);
+  mjtNum cost0 = 0;
+  mj_constraintUpdate(m, d, jar.data(), &cost0);
+  EXPECT_NEAR(cost0, 0, MjTol(1e-12, 1e-5));
+  for (int r = 0; r < d->nf; ++r) {
+    EXPECT_NEAR(d->efc_force[r], 0, MjTol(1e-12, 1e-5));
+  }
+
+  const mjtNum eps = MjTol(1e-6, 1e-3);
+  for (mjtNum r0 : {static_cast<mjtNum>(-50), static_cast<mjtNum>(-0.2),
+                    static_cast<mjtNum>(0.2), static_cast<mjtNum>(50)}) {
+    mju_zero(jar.data(), jar.size());
+    jar[0] = r0;
+    mjtNum c = 0, cp = 0, cm = 0;
+    mj_constraintUpdate(m, d, jar.data(), &c);
+    const mjtNum f0 = d->efc_force[0];
+    jar[0] = r0 + eps;
+    mj_constraintUpdate(m, d, jar.data(), &cp);
+    jar[0] = r0 - eps;
+    mj_constraintUpdate(m, d, jar.data(), &cm);
+    EXPECT_NEAR((cp - cm) / (2 * eps), -f0, MjTol(1e-5, 0.2)) << "r0=" << r0;
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

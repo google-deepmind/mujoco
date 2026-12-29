@@ -510,3 +510,28 @@ body[data-theme="dark"] .schema-small details.sd-dropdown {
 .admonition .sd-container-fluid .sd-col p {
   margin-bottom: 0 !important;
 }
+
+/* Standalone release page popout link on inlined changelog headings */
+a.changelog-standalone-link {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 0.35em;
+  vertical-align: -0.05em;
+  color: var(--color-foreground-muted);
+  opacity: 0.7;
+  text-decoration: none;
+  border-bottom: none;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+a.changelog-standalone-link svg {
+  width: 0.8em;
+  height: 0.8em;
+}
+
+a.changelog-standalone-link:hover,
+a.changelog-standalone-link:focus-visible {
+  opacity: 1;
+  color: var(--color-brand-primary);
+  text-decoration: none;
+}

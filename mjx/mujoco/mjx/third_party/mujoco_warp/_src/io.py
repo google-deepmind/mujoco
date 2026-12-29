@@ -44,6 +44,8 @@ _KINEMATICS_LANES_GROUP = 32
 # the lookup scans sys.path, so do it once
 # TODO(team): remove once mujoco >= 4.1.1 is required.
 _MUJOCO_4_1_1 = util_pkg.check_version("mujoco>=4.1.1")
+# TODO(team): remove once mujoco >= 4.2.1 is required.
+_MUJOCO_4_2_1 = util_pkg.check_version("mujoco>=4.2.1")
 
 
 def _create_array(data: Any, spec, sizes: dict[str, int], batch_size: int = 1) -> wp.array | None:
@@ -1166,6 +1168,11 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   # TODO(team): remove once mujoco >= 4.2.1 is required.
   if not m.flg_adhesion and mjm.nflex > 0 and np.any((mjm.flex_dim == 0) & (np.asarray(m.flex_adhesion) != 0)):
     m.flg_adhesion = True
+  # TODO(team): remove once mujoco >= 4.2.1 is required.
+  if m.actuator_efficiency is None:
+    m.actuator_efficiency = np.ones((mjm.nactuator, 2), dtype=np.float32)
+  if m.flg_efficiency is None:
+    m.flg_efficiency = False
   # TODO(team): remove once mujoco >= 4.1.1 is required.
   if m.tendon_capadr is None:
     m.ncap = 0
@@ -1184,6 +1191,9 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   # TODO(team): remove once mujoco >= 4.2.1 is required.
   if m.flex_viscosity is None:
     m.flex_viscosity = np.zeros(mjm.nflex, dtype=np.float32)
+  # TODO(team): remove once mujoco >= 4.2.1 is required.
+  if m.actuator_gravcomp is None:
+    m.actuator_gravcomp = np.zeros(mjm.nactuator, dtype=bool)
 
   m.opt = opt
   m.callback = types.Callback()
@@ -4033,9 +4043,22 @@ def _efc_rownnz(mjm: mujoco.MjModel) -> list[tuple[int, int]]:
           rows.append((neig, mjm.nv))
 
   # friction constraints
-  rows.append(((mjm.dof_frictionloss > 0).sum(), 1))
+  dof_fric = mjm.dof_frictionloss > 0
+  ten_fric = mjm.tendon_frictionloss > 0
+  # TODO(team): remove once mujoco >= 4.2.1 is required.
+  if _MUJOCO_4_2_1 and mjm.flg_efficiency:
+    dof_fric = dof_fric.copy()
+    ten_fric = ten_fric.copy()
+    for a in np.flatnonzero(np.any(mjm.actuator_efficiency < 1.0, axis=1)):
+      trn = int(mjm.actuator_trntype[a])
+      tid = int(mjm.actuator_trnid[a, 0])
+      if trn in (int(mujoco.mjtTrn.mjTRN_JOINT), int(mujoco.mjtTrn.mjTRN_JOINTINPARENT)):
+        dof_fric[mjm.jnt_dofadr[tid]] = True
+      elif trn == int(mujoco.mjtTrn.mjTRN_TENDON):
+        ten_fric[tid] = True
+  rows.append((int(dof_fric.sum()), 1))
   for i in range(mjm.ntendon):
-    if mjm.tendon_frictionloss[i] > 0:
+    if ten_fric[i]:
       rows.append((1, mjm.ten_J_rownnz[i]))
   if _capstan_sizes(mjm)["ncap"]:
     for i in range(mjm.ntendon):
@@ -5490,7 +5513,7 @@ def reset_data(m: types.Model, d: types.Data, reset: Optional[wp.array] = None):
         plastic_out[worldid, padr + 1] = lengthspring[1]
 
   @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
-  def reset_capstan(
+  def reset_inverse_inputs(
     # Model:
     nactuator: int,
     ntendon: int,
@@ -5511,6 +5534,9 @@ def reset_data(m: types.Model, d: types.Data, reset: Optional[wp.array] = None):
 
     for i in range(nactuator):
       actuator_force_out[worldid, i] = 0.0
+    if ncapblock == 0:
+      return
+
     for i in range(ntendon):
       ten_tref_out[worldid, i] = 0.0
     for i in range(ncapblock):
@@ -5667,9 +5693,9 @@ def reset_data(m: types.Model, d: types.Data, reset: Optional[wp.array] = None):
   if d.island_groups.ngroup.shape[0] == d.nworld:
     wp.launch(reset_ngroup, dim=d.nworld, inputs=[reset_input], outputs=[d.island_groups.ngroup])
 
-  if m.ncap > 0:
+  if m.ncap > 0 or m.flg_efficiency:
     wp.launch(
-      reset_capstan,
+      reset_inverse_inputs,
       dim=d.nworld,
       inputs=[m.nactuator, m.ntendon, m.ncapblock, reset_input],
       outputs=[d.actuator_force, d.ten_tref, d.capblock_efcadr, d.capblock_num],

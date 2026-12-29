@@ -25,6 +25,7 @@
 #include <mujoco/mjtype.h>
 #include "engine/engine_collision_gjk.h"
 #include "engine/engine_collision_nonconvex.h"
+#include "engine/engine_core_util.h"
 #include "engine/engine_inline.h"
 #include "engine/engine_macro.h"
 #include "engine/engine_memory.h"
@@ -194,8 +195,8 @@ void mjc_center(mjtNum res[3], const mjCCDObj *obj) {
     return;
   }
 
-  // return geom or site position
-  if (g >= 0 || s >= 0) {
+  // return geom, site, or box-section flex rod position
+  if (g >= 0 || s >= 0 || obj->geom_type == mjGEOM_BOX) {
     mju_copy3(res, obj->pos);
     return;
   }
@@ -720,6 +721,15 @@ static void mjc_flexSupport(mjtNum* restrict res, mjCCDObj* obj, const mjtNum* r
 }
 
 
+// box-section 1D flex element support function; includes margin/2 like mjc_flexSupport
+static void mjc_flexBoxSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
+  mjc_boxSupport(res, obj, dir);
+  if (obj->margin > 0) {
+    mji_addToScl3(res, dir, obj->margin/2);
+  }
+}
+
+
 // libccd support function
 void mjccd_support(const void* _obj, const ccd_vec3_t* _dir, ccd_vec3_t* vec) {
   mjCCDObj *obj = (mjCCDObj *)_obj;
@@ -727,7 +737,7 @@ void mjccd_support(const void* _obj, const ccd_vec3_t* _dir, ccd_vec3_t* vec) {
   const mjtNum* dir = _dir->v;
 
   int f = obj->flex;
-  if (f >= 0) {
+  if (f >= 0 && obj->geom_type == mjGEOM_FLEX) {
     int dim = obj->data.flex.dim[f];
 
     // flex element
@@ -1064,7 +1074,8 @@ void mjc_initCCDObjSite(mjCCDObj* obj, const mjModel* m, const mjData* d, int s,
 
 
 // set flex data for CCD object
-static void mjc_setCCDObjFlex(mjCCDObj* obj, int flex, int elem, int vert) {
+static void mjc_setCCDObjFlex(mjCCDObj* obj, const mjModel* m, const mjData* d,
+                              int flex, int elem, int vert) {
   obj->flex = flex;
   obj->elem = elem;
   obj->vert = vert;
@@ -1074,6 +1085,10 @@ static void mjc_setCCDObjFlex(mjCCDObj* obj, int flex, int elem, int vert) {
       int dim = obj->data.flex.dim[flex];
       obj->data.flex.aabb += 6 * (obj->data.flex.elemadr[flex] + elem);
       obj->data.flex.elem += obj->data.flex.elemdataadr[flex] + elem * (dim + 1);
+      if (d && dim == 1 && mj_rodBoxElem(m, d, flex, elem, obj->pos, obj->mat, obj->size)) {
+        obj->geom_type = mjGEOM_BOX;
+        obj->support = mjc_flexBoxSupport;
+      }
     }
   }
 }
@@ -1781,6 +1796,11 @@ void mjc_fixNormal(const mjModel* m, const mjData* d, mjPreContact* con, int g1,
           break;
         }
 
+        // skip if normal tilts > 30 deg off radial plane (cap/rim) or opposes radial vector
+        if (mju_abs(nrm[2]) > 0.5f || pos1[0]*nrm[0] + pos1[1]*nrm[1] <= 0) {
+          break;
+        }
+
         // compute radial distance and distances to flat and round wall
         mjtNum r = mju_norm(pos1, 2);
         mjtNum dst1 = mju_abs(size[1]-mju_abs(pos1[2]));
@@ -1896,8 +1916,8 @@ int mjc_SubConvexElem(const mjModel* m, mjData* d, mjPreContact* con, int g1, in
     mjc_initHFieldPrism(&obj1, sub_g1);
   }
   mjc_initCCDObj(&obj2, m, d, -1, margin);
-  mjc_setCCDObjFlex(&obj1, f1, e1, v1);
-  mjc_setCCDObjFlex(&obj2, f2, e2, -1);
+  mjc_setCCDObjFlex(&obj1, m, d, f1, e1, v1);
+  mjc_setCCDObjFlex(&obj2, m, d, f2, e2, -1);
 
   // 2D flex curved-geom normal fixing runs after dedupFlexPreContacts on the raw CCD witness normal
   return mjc_penetration(m, d, &obj1, &obj2, con, 1, margin);

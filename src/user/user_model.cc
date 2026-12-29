@@ -955,9 +955,13 @@ static void DeleteInstances(std::vector<T*>& instances, const T* primary) {
 
 // remove the element from the model
 void mjCModel::operator-=(mjsElement* el) {
+  if (el->elemtype == mjOBJ_MODEL) { throw mjCError(nullptr, "model spec cannot be deleted"); }
   if (el->elemtype != mjOBJ_DEFAULT) {
     if (static_cast<mjCBase*>(el)->model != this) {
       throw mjCError(nullptr, "element is not in this model");
+    }
+    if (el == bodies_[0]->spec.element) {
+      throw mjCError(nullptr, "the world body cannot be deleted");
     }
   } else {
     if (static_cast<mjCDef*>(el)->model != this) {
@@ -4128,6 +4132,8 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->actuator_damping[i]     = (mjtNum)pac->damping[0];
     mjuu_copyvec(m->actuator_dampingpoly + mjNPOLY * i, pac->damping + 1, mjNPOLY);
     m->actuator_armature[i] = (mjtNum)pac->armature;
+    m->actuator_gravcomp[i] = pac->gravcomp;
+    mjuu_copyvec(m->actuator_efficiency + 2 * i, pac->efficiency, 2);
     mjuu_copyvec(m->actuator_dynprm + mjNDYN * i, pac->dynprm, mjNDYN);
     mjuu_copyvec(m->actuator_gainprm + mjNGAIN * i, pac->gainprm, mjNGAIN);
     mjuu_copyvec(m->actuator_biasprm + mjNBIAS * i, pac->biasprm, mjNBIAS);
@@ -5943,6 +5949,9 @@ void mjCModel::CheckNameChange(mjtObj             type,
   } else {
     return;
   }
+  if (type == mjOBJ_BODY && oldname == "world" && newname != "world") {
+    throw mjCError(nullptr, "the world body cannot be renamed");
+  }
   if (!newname.empty() && newname != oldname && names_[slot].count(newname)) {
     string msg = "repeated name '" + newname + "' in " + mju_type2Str(type);
     throw mjCError(nullptr, "%s", msg.c_str());
@@ -6881,6 +6890,39 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   for (auto equality : equalities_) equality->Compile();
   for (auto actuator : actuators_) actuator->Compile();
 
+  // verify at most one actuator per joint enables gravcomp and none conflicts with actuatorgravcomp
+  if (!actuators_.empty() && !joints_.empty()) {
+    std::vector<const mjCActuator*> gravcomp_act(joints_.size(), nullptr);
+    for (const mjCActuator* actuator : actuators_) {
+      if (!actuator->gravcomp) { continue; }
+      int             jid  = actuator->trnid[0];
+      const mjCJoint* pjnt = joints_[jid];
+      if (pjnt->actgravcomp) {
+        char msg[400];
+        mju::sprintf_arr(msg,
+                         "gravcomp on actuator '%s' (id = %d) cannot be combined with "
+                         "actuatorgravcomp on joint '%s' (id = %d)",
+                         actuator->name.c_str(),
+                         actuator->id,
+                         pjnt->name.c_str(),
+                         jid);
+        throw mjCError(actuator, "%s", msg);
+      }
+      if (gravcomp_act[jid]) {
+        char msg[400];
+        mju::sprintf_arr(msg,
+                         "multiple actuators enable gravcomp on joint '%s' (id = %d): "
+                         "'%s' and '%s'",
+                         pjnt->name.c_str(),
+                         jid,
+                         gravcomp_act[jid]->name.c_str(),
+                         actuator->name.c_str());
+        throw mjCError(actuator, "%s", msg);
+      }
+      gravcomp_act[jid] = actuator;
+    }
+  }
+
   // verify every frictional tendon has a pre-solve tension source (stiffness or tendon actuator)
   for (auto tendon : tendons_) {
     bool has_capstan = false;
@@ -7053,6 +7095,46 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
           "damping of actuators on it have no effect: give the cable stiffness, or model the "
           "damping on a joint",
           tendons_[i]);
+    }
+  }
+
+  // 1-DOF joint with actuatorgravcomp and an eligible direct joint actuator: prefer actuator attr
+  if (m->nactuator > 0) {
+    bool has_actgravcomp = false;
+    for (int i = 0; i < m->njnt; i++) {
+      if (m->jnt_actgravcomp[i] &&
+          (m->jnt_type[i] == mjJNT_HINGE || m->jnt_type[i] == mjJNT_SLIDE)) {
+        has_actgravcomp = true;
+        break;
+      }
+    }
+    if (has_actgravcomp) {
+      std::vector<bool> has_direct(m->njnt, false);
+      for (int k = 0; k < m->nactuator; k++) {
+        int trntype = m->actuator_trntype[k];
+        if (trntype != mjTRN_JOINT && trntype != mjTRN_JOINTINPARENT) { continue; }
+        int jid = m->actuator_trnid[2 * k];
+        if (has_direct[jid] || !m->jnt_actgravcomp[jid]) { continue; }
+        if (m->jnt_type[jid] != mjJNT_HINGE && m->jnt_type[jid] != mjJNT_SLIDE) { continue; }
+        if (m->actuator_gear[6 * m->actuator_outadr[k]] == 0) { continue; }
+        if (m->actuator_gaintype[k] == mjGAIN_DCMOTOR && m->actuator_plugin[k] < 0) {
+          if (m->actuator_ctrlspec[k] == mjINPUT_NONE ||
+              m->actuator_ctrlnum[k] == 0 ||
+              !(m->actuator_gainprm[mjNGAIN * k + 1] > 0)) {
+            continue;
+          }
+        }
+        has_direct[jid] = true;
+      }
+      for (int i = 0; i < m->njnt; i++) {
+        if (has_direct[i]) {
+          AddWarning(
+              "joint sets actuatorgravcomp=\"true\" and has a direct joint actuator: prefer "
+              "setting gravcomp=\"true\" on the actuator instead, since actuatorgravcomp bypasses "
+              "actuator forcerange and actuatorfrc",
+              joints_[i]);
+        }
+      }
     }
   }
 
@@ -8373,6 +8455,7 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
     copy(pa->spec.damping, pa->damping, m->actuator_damping + i);
     copy(pa->spec.damping + 1, pa->damping + 1, m->actuator_dampingpoly + mjNPOLY * i, mjNPOLY);
     copy(&pa->spec.armature, &pa->armature, m->actuator_armature + i);
+    copy(pa->spec.efficiency, pa->efficiency, m->actuator_efficiency + 2 * i, 2);
     copy(&pa->spec.cranklength, &pa->cranklength, m->actuator_cranklength + i);
     copyvector(pa->spec_userdata_,
                pa->userdata_,

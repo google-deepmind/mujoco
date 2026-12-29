@@ -84,6 +84,62 @@ class PassiveTest(absltest.TestCase):
     dx = jax.jit(mjx.passive)(mx, mjx.put_data(m, d))
     np.testing.assert_allclose(dx.qfrc_passive, 0)
 
+  def test_actuator_gravcomp(self):
+    xml = """
+    <mujoco>
+      <option gravity="0 0 -10">
+        <flag contact="disable"/>
+      </option>
+      <worldbody>
+        <body gravcomp="1">
+          <joint name="j0" axis="0 1 0"/>
+          <geom size=".05" pos="0.5 0 0" mass="1"/>
+        </body>
+        <body pos="0 1 0" gravcomp="1">
+          <joint name="j1" axis="0 1 0"/>
+          <geom size=".05" pos="0.5 0 0" mass="2"/>
+        </body>
+        <body pos="0 2 0" gravcomp="1">
+          <joint name="j2" axis="0 1 0" damping="0.5"/>
+          <geom size=".05" pos="0.4 0 0" mass="1.5"/>
+        </body>
+        <body pos="0 3 0" gravcomp="1">
+          <joint name="j3" type="slide" axis="0 0 1"/>
+          <geom size=".05" mass="1.2"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <motor joint="j0"/>
+        <motor joint="j1" gear="2" group="1" gravcomp="true"/>
+        <motor joint="j2"/>
+        <motor jointinparent="j2" gear="-2" group="1" gravcomp="true"/>
+        <motor joint="j3" gear="0.5" gravcomp="true"/>
+      </actuator>
+    </mujoco>
+    """
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    d.qpos[:] = [0.1, 0.2, -0.3, 0.0]
+    d.qvel[:] = [0.0, 0.0, 0.4, 0.0]
+
+    for disableflags, disableactuator in (
+        (0, 0),
+        (int(mujoco.mjtDisableBit.mjDSBL_ACTUATION), 0),
+        (0, 1 << 1),
+        (int(mujoco.mjtDisableBit.mjDSBL_GRAVITY), 0),
+    ):
+      m.opt.disableflags = (
+          int(mujoco.mjtDisableBit.mjDSBL_CONTACT) | disableflags
+      )
+      m.opt.disableactuator = disableactuator
+      mujoco.mj_forward(m, d)
+      mx = mjx.put_model(m)
+      dx = jax.jit(mjx.passive)(mx, mjx.put_data(m, d))
+      _assert_attr_eq(d, dx, 'qfrc_gravcomp')
+      _assert_attr_eq(d, dx, 'qfrc_passive')
+      self.assertEqual(float(dx.qfrc_passive[1]), 0.0)
+      self.assertEqual(float(dx.qfrc_passive[3]), 0.0)
+
   _CABLE_XML = """
     <mujoco>
       <option gravity="0 0 0" integrator="implicitfast"/>
@@ -446,6 +502,85 @@ class PassiveTest(absltest.TestCase):
       np.testing.assert_allclose(
           g_deriv(*args_fin)[3], [-1.0], atol=1e-6, rtol=1e-6
       )
+
+  def test_deriv_actuator_efficiency_vel(self):
+    """Tests unshifted deriv_smooth_vel and efficiency damping parity vs C."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option timestep="0.002" gravity="0 0 0" integrator="implicitfast"/>
+        <worldbody>
+          <body>
+            <joint name="j0" type="slide" axis="1 0 0" damping="1.5"/>
+            <geom size="0.1" mass="2"/>
+          </body>
+          <body>
+            <joint name="j1" type="slide" axis="1 0 0"/>
+            <geom size="0.1" mass="1"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <position joint="j0" kp="20" kv="6" group="0" efficiency="0.6 0.333"/>
+          <general joint="j1" dyntype="filter" dynprm="0.1" gaintype="affine"
+                   gainprm="0 0 -3" gear="2" group="1" efficiency="0.7 0.4"/>
+        </actuator>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.ctrl[:] = [1.0, 2.0]
+    d.act[:] = [0.5]
+    d.qvel[:] = [-2.0, 1.0]
+    mujoco.mj_forward(m, d)
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+
+    # Unshifted deriv_smooth_vel matches C qDeriv with FRICTIONLOSS disabled
+    # (mjd_smooth_vel is not exposed in Python bindings).
+    d_unshifted = mujoco.MjData(m)
+    mujoco.mj_copyData(d_unshifted, m, d)
+    orig_flags = m.opt.disableflags
+    m.opt.disableflags = orig_flags | mujoco.mjtDisableBit.mjDSBL_FRICTIONLOSS
+    mujoco.mj_step(m, d_unshifted)
+    m.opt.disableflags = orig_flags
+    qderiv_c = np.zeros((m.nv, m.nv))
+    mujoco.mju_sparse2dense(
+        qderiv_c, d_unshifted.qDeriv, m.D_rownnz, m.D_rowadr, m.D_colind
+    )
+    qderiv_smooth = jax.jit(derivative.deriv_smooth_vel)(mx, dx)
+    np.testing.assert_allclose(qderiv_smooth, np.diag([-7.5, -6.0]), atol=1e-5)
+    np.testing.assert_allclose(qderiv_smooth, qderiv_c, atol=1e-5, rtol=1e-5)
+
+    # Implicit step adds -mu_dif * d(qfrc_actuator)/d(qvel) to d.qDeriv.
+    mujoco.mj_step(m, d)
+    qderiv_imp = np.zeros((m.nv, m.nv))
+    mujoco.mju_sparse2dense(
+        qderiv_imp, d.qDeriv, m.D_rownnz, m.D_rowadr, m.D_colind
+    )
+    eff_deriv = jax.jit(derivative.deriv_actuator_efficiency_vel)(mx, dx)
+    np.testing.assert_allclose(
+        qderiv_smooth + eff_deriv, qderiv_imp, atol=1e-5, rtol=1e-5
+    )
+
+    # disableactuator skips only disabled groups; all disabled returns None.
+    mx_g1 = mx.tree_replace({'opt._impl.disableactuator': 1 << 1})
+    eff_g1 = derivative.deriv_actuator_efficiency_vel(mx_g1, dx)
+    np.testing.assert_allclose(eff_g1[0, 0], eff_deriv[0, 0], atol=1e-6)
+    self.assertEqual(float(eff_g1[1, 1]), 0.0)
+    mx_all = mx.tree_replace({'opt._impl.disableactuator': 0b11})
+    self.assertIsNone(derivative.deriv_actuator_efficiency_vel(mx_all, dx))
+
+    # Gated off by ACTUATION, FRICTIONLOSS, CONSTRAINT, and flg_efficiency.
+    for flag in (
+        mjx.DisableBit.ACTUATION,
+        mjx.DisableBit.FRICTIONLOSS,
+        mjx.DisableBit.CONSTRAINT,
+    ):
+      mx_d = mx.tree_replace({'opt.disableflags': mx.opt.disableflags | flag})
+      self.assertIsNone(derivative.deriv_actuator_efficiency_vel(mx_d, dx))
+    self.assertIsNone(
+        derivative.deriv_actuator_efficiency_vel(
+            mx.replace(flg_efficiency=False), dx
+        )
+    )
 
 
 if __name__ == '__main__':

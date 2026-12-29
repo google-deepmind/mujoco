@@ -1340,8 +1340,9 @@ static int mj_instantiateFriction(const mjModel* m, mjData* d, int count_only, i
 
   // find frictional DOFs
   for (int i=0; i < nv; i++) {
-    // no friction loss: skip
-    if (!m->dof_frictionloss[i]) {
+    // no friction loss and no load-dependent actuator efficiency: skip
+    if (!m->dof_frictionloss[i] &&
+        !(m->flg_efficiency && mj_actuatorHasEfficiency(m, mjOBJ_JOINT, m->dof_jntid[i]))) {
       continue;
     }
 
@@ -1372,7 +1373,8 @@ static int mj_instantiateFriction(const mjModel* m, mjData* d, int count_only, i
 
   // find frictional tendons
   for (int i=0; i < m->ntendon; i++) {
-    if (m->tendon_frictionloss[i] > 0) {
+    if (m->tendon_frictionloss[i] > 0 ||
+        (m->flg_efficiency && mj_actuatorHasEfficiency(m, mjOBJ_TENDON, i))) {
       // sleeping tendon: skip
       if (sleep_filter && mj_tendonSleepState(m, d, i) == mjS_ASLEEP) {
         continue;
@@ -6160,18 +6162,199 @@ void mj_constraintUpdateCapstan(int ne, int nf, int nefc,
 }
 
 
+// accumulate one actuator's load-dependent friction increment and midpoint shift
+static void addActuatorEfficiency(const mjModel* m, const mjData* d, int a, int sleep_filter,
+                                  mjtNum* floss_add, mjtNum* shift) {
+  const mjtNum* eta = m->actuator_efficiency + 2*a;
+  if (eta[0] >= 1 && eta[1] >= 1) {
+    return;
+  }
+  if (mjACTUATORDISABLED(a)) {
+    return;
+  }
+  if (sleep_filter && mj_actuatorSleepState(m, d, a) == mjS_ASLEEP) {
+    return;
+  }
+  int oadr = m->actuator_outadr[a];
+  mjtNum tau_m = d->actuator_force[oadr] * m->actuator_gear[6*oadr];
+  if (tau_m == 0) {
+    return;
+  }
+  mjtNum mu_avg, mu_dif;
+  mj_actuatorEfficiencyMu(eta, &mu_avg, &mu_dif);
+  if (floss_add) *floss_add += mu_avg * mju_abs(tau_m);
+  if (shift) *shift += mu_dif * tau_m;
+}
+
+
+// sum actuator-efficiency friction bound increment and midpoint shift for one friction row
+void mj_efficiencyRow(const mjModel* m, const mjData* d, int efc_type, int efc_id,
+                      mjtNum* floss_add, mjtNum* shift) {
+  if (floss_add) *floss_add = 0;
+  if (shift) *shift = 0;
+  if (!m->flg_efficiency || mjDISABLED(mjDSBL_ACTUATION) || mjDISABLED(mjDSBL_FRICTIONLOSS)) {
+    return;
+  }
+
+  int is_joint, id, actuatorid;
+  if (efc_type == mjCNSTR_FRICTION_DOF) {
+    is_joint = 1;
+    id = m->dof_jntid[efc_id];
+    actuatorid = m->jnt_actuatorid[id];
+  } else if (efc_type == mjCNSTR_FRICTION_TENDON) {
+    is_joint = 0;
+    id = efc_id;
+    actuatorid = m->tendon_actuatorid[id];
+  } else {
+    return;
+  }
+  if (actuatorid == -1) {
+    return;
+  }
+
+  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
+  if (actuatorid >= 0) {
+    addActuatorEfficiency(m, d, actuatorid, sleep_filter, floss_add, shift);
+    return;
+  }
+
+  // actuatorid < -1: scan all actuators targeting this joint or tendon
+  for (int k=0; k < m->nactuator; k++) {
+    if (m->actuator_trnid[2*k] != id) {
+      continue;
+    }
+    int trn = m->actuator_trntype[k];
+    if (is_joint ? (trn != mjTRN_JOINT && trn != mjTRN_JOINTINPARENT) : (trn != mjTRN_TENDON)) {
+      continue;
+    }
+    addActuatorEfficiency(m, d, k, sleep_filter, floss_add, shift);
+  }
+}
+
+
+// overwrite scalar friction-row efc_frictionloss with base + load-dependent loss; optionally fill
+// shift[0..d->nf-1] and return 1 if any shift is nonzero
+int mj_efficiencyRefresh(const mjModel* m, mjData* d, mjtNum* shift) {
+  int ne = d->ne, nf = d->nf;
+  if (!m->flg_efficiency || nf <= 0 || mjDISABLED(mjDSBL_FRICTIONLOSS)) {
+    if (shift && nf > 0) {
+      mju_zero(shift, nf);
+    }
+    return 0;
+  }
+
+  int has_shift = 0;
+  for (int k=0; k < nf; k++) {
+    int r = ne + k;
+    int tp = d->efc_type[r];
+    int id = d->efc_id[r];
+    mjtNum base;
+    if (tp == mjCNSTR_FRICTION_DOF) {
+      base = m->dof_frictionloss[id];
+    } else if (tp == mjCNSTR_FRICTION_TENDON) {
+      base = m->tendon_frictionloss[id];
+    } else {
+      if (shift) shift[k] = 0;
+      continue;
+    }
+
+    mjtNum floss_add = 0, s = 0;
+    mj_efficiencyRow(m, d, tp, id, &floss_add, shift ? &s : NULL);
+    d->efc_frictionloss[r] = base + floss_add;
+    if (shift) {
+      shift[k] = s;
+      if (s != 0) {
+        has_shift = 1;
+      }
+    }
+  }
+  return has_shift;
+}
+
+
+// add scale * J_f' * shift to res (length nv) for scalar friction rows
+void mj_efficiencyAddJacT(const mjModel* m, const mjData* d, mjtNum* res,
+                          const mjtNum* shift, mjtNum scale) {
+  int ne = d->ne, nf = d->nf;
+  for (int k=0; k < nf; k++) {
+    mjtNum s = shift[k];
+    if (!s) {
+      continue;
+    }
+    s *= scale;
+    int r = ne + k;
+    int id = d->efc_id[r];
+    if (d->efc_type[r] == mjCNSTR_FRICTION_DOF) {
+      res[id] += s;
+    } else if (d->efc_type[r] == mjCNSTR_FRICTION_TENDON) {
+      int end = m->ten_J_rowadr[id] + m->ten_J_rownnz[id];
+      for (int j=m->ten_J_rowadr[id]; j < end; j++) {
+        res[m->ten_J_colind[j]] += s * d->ten_J[j];
+      }
+    }
+  }
+}
+
+
 // compute efc_state, efc_force, qfrc_constraint
 // optional: cost(qacc) = s_hat(jar) where jar = Jac*qacc-aref
 void mj_constraintUpdate(const mjModel* m, mjData* d, const mjtNum* jar, mjtNum cost[1]) {
+  int ne = d->ne, nf = d->nf, nefc = d->nefc;
+  int has_eff = m->flg_efficiency && nf > 0 &&
+                !mjDISABLED(mjDSBL_FRICTIONLOSS) && !mjDISABLED(mjDSBL_ACTUATION);
+  int has_shift = 0;
+  const mjtNum* jar_use = jar;
+  mjtNum* shift = NULL;
+
+  // translate asymmetric actuator-efficiency friction rows into the symmetric box
+  if (has_eff) {
+    mj_markStack(d);
+    shift = mjSTACKALLOC(d, nf, mjtNum);
+    for (int k=0; k < nf; k++) {
+      int r = ne + k;
+      mj_efficiencyRow(m, d, d->efc_type[r], d->efc_id[r], NULL, shift + k);
+      if (shift[k] != 0) {
+        has_shift = 1;
+      }
+    }
+    if (has_shift) {
+      mjtNum* jar_s = mjSTACKALLOC(d, nefc, mjtNum);
+      mju_copy(jar_s, jar, nefc);
+      for (int k=0; k < nf; k++) {
+        jar_s[ne+k] -= d->efc_R[ne+k] * shift[k];
+      }
+      jar_use = jar_s;
+    }
+  }
+
   if (m->ncap) {
-    mj_constraintUpdateCapstan(d->ne, d->nf, d->nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
-                               jar, d->efc_type, d->efc_id, d->contact, m->cap_tendonid,
+    mj_constraintUpdateCapstan(ne, nf, nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
+                               jar_use, d->efc_type, d->efc_id, d->contact, m->cap_tendonid,
                                d->cap_beta, d->cap_weight, d->ten_tref, d->efc_state,
                                d->efc_force, cost);
   } else {
-    mj_constraintUpdate_impl(d->ne, d->nf, d->nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
-                             jar, d->efc_type, d->efc_id, d->contact, d->efc_state,
+    mj_constraintUpdate_impl(ne, nf, nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
+                             jar_use, d->efc_type, d->efc_id, d->contact, d->efc_state,
                              d->efc_force, cost);
   }
+
+  // map translated-box friction force and cost back to unshifted coordinates (s_asym(0) = 0)
+  if (has_shift) {
+    for (int k=0; k < nf; k++) {
+      mjtNum s = shift[k];
+      if (!s) {
+        continue;
+      }
+      int r = ne + k;
+      d->efc_force[r] -= s;
+      if (cost) {
+        *cost += s * (jar[r] - d->efc_R[r] * s / 2);
+      }
+    }
+  }
+  if (has_eff) {
+    mj_freeStack(d);
+  }
+
   mj_mulJacTVec(m, d, d->qfrc_constraint, d->efc_force);
 }

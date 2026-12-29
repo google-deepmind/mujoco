@@ -1549,6 +1549,7 @@ def dcmotor_voltage(
   length: float,
   velocity: float,
   x_I: float,
+  tau_gc: float,
   gainprm: types.vec10,
   dsbl_clampctrl: int,
 ) -> float:
@@ -1569,6 +1570,8 @@ def dcmotor_voltage(
     ki = gainprm[5]
     kd = gainprm[6]
     torque = kp * (u4[0] - length) + kd * (u4[1] - velocity) + ki * x_I + u4[2]
+    if tau_gc != 0.0:
+      torque += tau_gc
 
     R = gainprm[0]
     K = gainprm[1]
@@ -1580,7 +1583,9 @@ def dcmotor_voltage(
 
     return voltage + u4[3]
   else:
-    return u_first
+    if tau_gc != 0.0:
+      voltage = (gainprm[0] / gainprm[1]) * tau_gc
+    return voltage + u_first
 
 
 @wp.func
@@ -2008,3 +2013,59 @@ def tendon_armature_total(
     actuator_trntype, actuator_trnid, actuator_armature, actuator_gear, worldid, ObjType.TENDON, tenid, tendon_actuatorid[tenid]
   )
   return tendon_armature[worldid % tendon_armature.shape[0], tenid] + armature
+
+
+@wp.func
+def joint_has_actuator_gravcomp(
+  # Model:
+  jnt_actuatorid: wp.array[int],
+  actuator_trntype: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  actuator_gravcomp: wp.array[bool],
+  # In:
+  jntid: int,
+) -> bool:
+  """Returns True if an actuator attached to jntid applies its gravity compensation."""
+  actuatorid = jnt_actuatorid[jntid]
+  if actuatorid == -1:
+    return False
+  if actuatorid >= 0:
+    return actuator_gravcomp[actuatorid]
+  for k in range(actuator_trntype.shape[0]):
+    if actuator_gravcomp[k]:
+      if _actuator_target(actuator_trntype, actuator_trnid, ObjType.JOINT, jntid, k):
+        return True
+  return False
+
+
+@wp.func
+def actuator_gravcomp_force(
+  # Model:
+  opt_gravity: wp.array[wp.vec3],
+  jnt_dofadr: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  actuator_gravcomp: wp.array[bool],
+  actuator_gear: wp.array2d[wp.spatial_vector],
+  flg_gravcomp: wp.array[int],
+  # Data in:
+  qfrc_gravcomp_in: wp.array2d[float],
+  # In:
+  worldid: int,
+  actid: int,
+) -> float:
+  """Returns gravity compensation force in actuator space, or 0 if inactive.
+
+  Callers must gate on DisableBit.GRAVITY being clear.
+  """
+  if flg_gravcomp[0] == 0:
+    return 0.0
+  if not actuator_gravcomp[actid]:
+    return 0.0
+  gravity = opt_gravity[worldid % opt_gravity.shape[0]]
+  if wp.length(gravity) == 0.0:
+    return 0.0
+  gear0 = actuator_gear[worldid % actuator_gear.shape[0], actid][0]
+  if gear0 == 0.0:
+    return 0.0
+  dofadr = jnt_dofadr[actuator_trnid[actid][0]]
+  return qfrc_gravcomp_in[worldid, dofadr] / gear0

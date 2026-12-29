@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstring>
 #include <random>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1403,6 +1404,324 @@ TEST_F(DerivativeTest, DenseSparseRneEquivalent) {
   }
 }
 
+// verify RNE velocity derivative across joint types, welds, and edge cases
+TEST_F(DerivativeTest, RneVelEdgeCases) {
+  auto make_serial = [](int n) {
+    std::ostringstream os;
+    os << "<mujoco><option gravity=\"0.3 -0.5 -9.81\">"
+          "<flag contact=\"disable\"/></option><worldbody>";
+    for (int i = 0; i < n; i++) {
+      int ax = i % 3;
+      os << "<body pos=\"0 0 0.2\" euler=\"" << (13 * i % 37 - 18) << " "
+         << (7 * i % 29 - 14) << " " << (11 * i % 31 - 15) << "\">"
+         << "<joint axis=\"" << (ax == 0) << " " << (ax == 1) << " "
+         << (ax == 2) << "\"/>"
+         << "<geom type=\"capsule\" fromto=\"0 0 0 0 0 0.2\" size=\"0.03\""
+         << " mass=\"1\"/>";
+    }
+    for (int i = 0; i < n; i++) os << "</body>";
+    os << "</worldbody></mujoco>";
+    return os.str();
+  };
+
+  auto emit_tree = [](auto& self, std::ostringstream& os, int& rem,
+                      int id) -> void {
+    int ax = id % 3;
+    os << "<body pos=\"" << (0.1 * ((id % 3) - 1)) << " 0.05 0.15\""
+       << " euler=\"" << (17 * id % 41 - 20) << " " << (9 * id % 23 - 11)
+       << " 5\"><joint axis=\"" << (ax == 0) << " " << (ax == 1) << " "
+       << (ax == 2) << "\"/>"
+       << "<geom type=\"box\" size=\"0.03 0.04 0.08\" mass=\"0.8\"/>";
+    int children = std::min(2, rem);
+    rem -= children;
+    for (int c = 0; c < children; c++) {
+      int share = rem / (children - c);
+      rem -= share;
+      self(self, os, share, 2 * id + c + 1);
+    }
+    os << "</body>";
+  };
+  std::ostringstream tree_os;
+  tree_os << "<mujoco><option><flag contact=\"disable\"/></option><worldbody>";
+  int rem = 14;
+  emit_tree(emit_tree, tree_os, rem, 1);
+  tree_os << "</worldbody></mujoco>";
+
+  struct Case {
+    const char* name;
+    std::string xml;
+    bool disable_gravity;
+  };
+  const std::vector<Case> cases = {
+      {"empty",
+       R"(
+       <mujoco>
+         <worldbody/>
+       </mujoco>
+       )",
+       false},
+      {"single_ball",
+       R"(
+       <mujoco>
+         <option gravity="1 -2 -9.81"/>
+         <worldbody>
+           <body pos="0.2 -0.3 0.5" euler="25 -40 70">
+             <joint type="ball" pos=".02 -.01 .03"/>
+             <geom type="box" size=".1 .2 .3" mass="2.5"
+                   pos=".07 -.04 .09" euler="15 35 -20"/>
+           </body>
+         </worldbody>
+       </mujoco>
+       )",
+       false},
+      {"multi_joint_weld",
+       R"(
+       <mujoco>
+         <option gravity="0.4 -0.7 -9.81"/>
+         <worldbody>
+           <body pos="0.1 0.2 0.3" euler="10 -20 30">
+             <joint type="slide" axis="1 1 0"/>
+             <joint axis="0 1 1" pos=".05 0 -.02"/>
+             <joint axis="1 0 -1"/>
+             <joint type="ball" pos="-.03 .04 .01"/>
+             <geom type="box" size=".1 .15 .2" mass="1.7"
+                   pos=".03 -.02 .04" euler="12 -18 25"/>
+             <body pos=".1 .05 -.1" euler="30 10 -15">
+               <geom size=".05" mass="0.9"/>
+             </body>
+             <body pos="-.1 0 .2">
+               <inertial pos="0 0 0" mass="0" diaginertia="0 0 0"/>
+             </body>
+             <body pos="0 .12 .08" euler="-25 15 40">
+               <joint axis="0.3 -0.7 0.6"/>
+               <joint type="slide"/>
+               <geom type="capsule" fromto="0 0 0 .1 .2 .1"
+                     size=".02" mass="0.6"/>
+             </body>
+           </body>
+         </worldbody>
+       </mujoco>
+       )",
+       false},
+      {"free_articulated_mixed",
+       R"(
+       <mujoco>
+         <option gravity="-0.5 0.8 -9.81"/>
+         <worldbody>
+           <body pos="0 0 1" euler="15 -25 35">
+             <freejoint/>
+             <geom type="box" size=".2 .15 .3" mass="5"
+                   pos=".02 -.03 .05"/>
+             <body pos=".2 0 .2" euler="10 20 -30">
+               <joint type="ball"/>
+               <geom type="capsule" fromto="0 0 0 .3 .1 -.1"
+                     size=".03" mass="1.2"/>
+               <body pos=".3 .1 -.1">
+                 <joint axis="0 1 0"/>
+                 <geom type="capsule" fromto="0 0 0 .2 0 -.2"
+                       size=".025" mass="0.8"/>
+               </body>
+             </body>
+             <body pos="-.2 0 .2">
+               <joint type="slide" axis="-1 0.2 0"/>
+               <joint/>
+               <geom type="box" size=".1 .05 .05" mass="0.9"
+                     pos="-.1 0 0"/>
+             </body>
+           </body>
+         </worldbody>
+       </mujoco>
+       )",
+       false},
+      {"multi_tree_static_mocap",
+       R"(
+       <mujoco>
+         <worldbody>
+           <body mocap="true" pos="2 0 0">
+             <geom size=".05" mass="1"/>
+           </body>
+           <body pos="-1 0 1" euler="20 10 -15">
+             <geom type="box" size=".1 .1 .1" mass="2"/>
+             <body pos="0 0 -.2">
+               <joint axis="1 0 0"/>
+               <geom type="capsule" fromto="0 0 0 0 .3 0"
+                     size=".02" mass="1"/>
+             </body>
+           </body>
+           <body pos="0 2 0.5">
+             <freejoint/>
+             <geom type="box" size=".1 .2 .05" mass="1.5"/>
+           </body>
+         </worldbody>
+       </mujoco>
+       )",
+       false},
+      {"no_gravity_free",
+       R"(
+       <mujoco>
+         <worldbody>
+           <body euler="40 -10 20">
+             <freejoint/>
+             <geom type="box" size=".1 .2 .3" mass="2"
+                   pos=".05 .02 -.03"/>
+             <body pos=".1 0 0">
+               <joint type="ball"/>
+               <geom size=".05" mass="1" pos=".08 0 0"/>
+             </body>
+           </body>
+         </worldbody>
+       </mujoco>
+       )",
+       true},
+      {"serial_20", make_serial(20), false},
+      {"branched_15", tree_os.str(), false},
+  };
+
+  std::mt19937 rng(123);
+  std::uniform_real_distribution<double> dist(-1.5, 1.5);
+  for (const Case& c : cases) {
+    char error[1024] = "";
+    MjModelPtr model = LoadModelFromString(c.xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << c.name << ": " << error;
+    mjModel* m = model.get();
+    m->opt.disableflags |= mjDSBL_SPRING | mjDSBL_DAMPER | mjDSBL_ACTUATION;
+    if (c.disable_gravity) m->opt.disableflags |= mjDSBL_GRAVITY;
+    MjDataPtr data = MakeData(model);
+    mjData* d = data.get();
+
+    if (m->nv > 0) {
+      vector<mjtNum> dq(m->nv);
+      for (int i = 0; i < m->nv; i++) {
+        dq[i] = static_cast<mjtNum>(0.5 * dist(rng));
+        d->qvel[i] = static_cast<mjtNum>(2.0 * dist(rng));
+      }
+      mj_integratePos(m, d->qpos, dq.data(), 1);
+    }
+    mj_forward(m, d);
+
+    mjd_smooth_vel(m, d, /*flg_bias=*/1);
+    vector<mjtNum> sparse = AsVector(d->qDeriv, m->nD);
+
+    if (m->nD == 0) continue;
+
+    mju_zero(d->qDeriv, m->nD);
+    mjd_rne_vel_dense(m, d);
+    vector<mjtNum> dense = AsVector(d->qDeriv, m->nD);
+
+    mjtNum scale = MjEps(1e-12, 1e-4);
+    mjtNum max_diff = 0;
+    for (int i = 0; i < m->nD; i++) {
+      scale = mjMAX(scale, mjMAX(mju_abs(sparse[i]), mju_abs(dense[i])));
+      max_diff = mjMAX(max_diff, mju_abs(sparse[i] - dense[i]));
+    }
+    EXPECT_LT(max_diff / scale, MjTol(1e-13, 6e-5)) << c.name;
+  }
+}
+
+// verify RNE velocity derivative matches unslept result and skips sleeping rows
+TEST_F(DerivativeTest, RneVelSleep) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option sleep_tolerance="1e-2">
+      <flag sleep="enable" contact="disable" spring="disable"
+            damper="disable" actuation="disable"/>
+    </option>
+    <worldbody>
+      <body pos="0 0 1">
+        <body sleep="init">
+          <joint axis="0 1 0"/>
+          <geom type="box" size=".1 .1 .1" mass="1"/>
+          <body pos="0 0 -.2">
+            <joint axis="1 0 0"/>
+            <geom type="box" size=".1 .1 .1" mass="1"/>
+          </body>
+        </body>
+        <body pos="1 0 0">
+          <joint type="ball"/>
+          <geom type="box" size=".1 .1 .2" mass="2" pos=".05 0 0"/>
+          <body pos="0 0 -.3">
+            <joint axis="0 1 0"/>
+            <geom type="box" size=".1 .1 .1" mass="1"/>
+          </body>
+        </body>
+      </body>
+      <body pos="-1 0 1" sleep="init">
+        <freejoint/>
+        <geom type="box" size=".1 .1 .1" mass="1"/>
+      </body>
+      <body pos="2 0 1">
+        <freejoint/>
+        <geom type="box" size=".1 .15 .2" mass="1.5" pos=".02 0 0"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+
+  d->qvel[2] = 1.5;
+  d->qvel[3] = -0.8;
+  d->qvel[4] = 2.1;
+  d->qvel[5] = -1.2;
+  d->qvel[12] = 0.5;
+  d->qvel[13] = -0.3;
+  d->qvel[14] = 0.7;
+  d->qvel[15] = 1.1;
+  d->qvel[16] = -0.9;
+  d->qvel[17] = 0.4;
+  mj_forward(m, d);
+  ASSERT_EQ(d->nv_awake, 10);
+
+  const mjtNum kSentinel = 777;
+  std::fill(d->qDeriv, d->qDeriv + m->nD, kSentinel);
+  mjd_smooth_vel(m, d, /*flg_bias=*/1);
+  vector<mjtNum> q_sleep = AsVector(d->qDeriv, m->nD);
+
+  m->opt.enableflags &= ~mjENBL_SLEEP;
+  mj_forward(m, d);
+  mjd_smooth_vel(m, d, /*flg_bias=*/1);
+  for (int a = 0; a < m->nv; a++) {
+    bool awake = (a >= 2 && a < 6) || (a >= 12);
+    for (int k = 0; k < m->D_rownnz[a]; k++) {
+      int adr = m->D_rowadr[a] + k;
+      if (awake) {
+        EXPECT_EQ(q_sleep[adr], d->qDeriv[adr])
+            << "dof " << a << "," << m->D_colind[adr];
+      } else {
+        EXPECT_EQ(q_sleep[adr], kSentinel) << "sleeping dof " << a;
+      }
+    }
+  }
+
+  // also check early return when all dofs are asleep
+  static constexpr char all_sleep_xml[] = R"(
+  <mujoco>
+    <option>
+      <flag sleep="enable" contact="disable" spring="disable"
+            damper="disable" actuation="disable"/>
+    </option>
+    <worldbody>
+      <body sleep="init">
+        <joint axis="0 1 0"/>
+        <geom type="box" size=".1 .1 .1" mass="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr sm = LoadModelFromString(all_sleep_xml, error, sizeof(error));
+  ASSERT_THAT(sm.get(), NotNull()) << error;
+  MjDataPtr sd = MakeData(sm);
+  mj_forward(sm.get(), sd.get());
+  ASSERT_EQ(sd->nv_awake, 0);
+  sd->qDeriv[0] = kSentinel;
+  mjd_smooth_vel(sm.get(), sd.get(), /*flg_bias=*/1);
+  EXPECT_EQ(sd->qDeriv[0], kSentinel);
+}
+
 // compare FD inverse derivatives to analytic derivatives of linear system
 TEST_F(DerivativeTest, LinearSystemInverse) {
   const std::string xml_path = GetTestDataFilePath(kLinearPath);
@@ -2018,6 +2337,7 @@ TEST_F(DerivativeTest, JointActfrcrangeSaturation) {
   </mujoco>
   )";
 
+  mock_warning_handler.ExpectWarnings("actuatorgravcomp");
   char error[1024];
   MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
   ASSERT_THAT(model.get(), NotNull()) << error;
@@ -2855,6 +3175,211 @@ TEST_F(DerivativeTest, DCMotorVoltageAndCurrentRateSaturation) {
   // 0)
   for (int t = 0; t < d->nefmA; t++) {
     EXPECT_MJTNUM_EQ(d->efm_ak[t], 0);
+  }
+}
+
+// verify actuator/gravcomp enters DC motor Vmax/force saturation and position
+// actuator forcerange saturation in analytic derivatives
+TEST_F(DerivativeTest, DCMotorGravcompSaturation) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" gravity="0 0 -10"/>
+    <worldbody>
+      <body gravcomp="1">
+        <joint name="stateless_vmax" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="1 0 0" gravcomp="1">
+        <joint name="stateful_vmax" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="2 0 0" gravcomp="1">
+        <joint name="stateless_fsat" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="3 0 0" gravcomp="1">
+        <joint name="volt_fsat" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="4 0 0" gravcomp="1">
+        <joint name="unsat" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="5 0 0" gravcomp="1">
+        <joint name="pos_fsat" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <!-- each body has qfrc_gravcomp = 20, gear = 2 -> tau_gc = 10, V = 5 -->
+      <dcmotor joint="stateless_vmax" gear="2" motorconst="2" resistance="1"
+               input="pos vel" controller="20 0 6 0 0 3" gravcomp="true"/>
+      <dcmotor joint="stateful_vmax" gear="2" motorconst="2" resistance="1"
+               inductance="0 0.005" input="pos vel" controller="20 0 6 0 0 3"
+               gravcomp="true"/>
+      <dcmotor joint="stateless_fsat" gear="2" motorconst="2" resistance="1"
+               saturation="4" input="pos vel" controller="20 0 6"
+               gravcomp="true"/>
+      <dcmotor joint="volt_fsat" gear="2" motorconst="2" resistance="1"
+               saturation="4" gravcomp="true"/>
+      <dcmotor joint="unsat" gear="2" motorconst="2" resistance="1"
+               input="pos vel" controller="20 0 6 0 0 10" gravcomp="true"/>
+      <position joint="pos_fsat" gear="2" kp="20" kv="6" forcerange="-4 4"
+                gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // at ctrl = 0, qpos = 0, qvel = 0, gravcomp alone saturates actuators 0..3, 5
+  mj_forward(m.get(), d.get());
+
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_vel(m.get(), d.get(), /*flg_bias=*/1);
+  vector<mjtNum> analytic = AsVector(d->qDeriv, m->nD);
+
+  // force-saturated actuators (2, 3, 5) have zero velocity derivative;
+  // Vmax-saturated stateless (0) retains only back-EMF -gear^2 * K^2 / R = -16;
+  // unsaturated (4) has -gear^2 * kd = -24
+  EXPECT_MJTNUM_EQ(analytic[0], -16);
+  EXPECT_MJTNUM_EQ(analytic[2], 0);
+  EXPECT_MJTNUM_EQ(analytic[3], 0);
+  EXPECT_MJTNUM_EQ(analytic[4], -24);
+  EXPECT_MJTNUM_EQ(analytic[5], 0);
+
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_velFD(m.get(), d.get(), MjTol(1e-6, 1e-3));
+  EXPECT_THAT(AsVector(d->qDeriv, m->nD),
+              Pointwise(MjNear(1e-6, 1e-2), analytic));
+
+  // only the unsaturated actuator (4) retains a nonzero length derivative
+  bool saw_unsat = false;
+  for (int t = 0; t < d->nefmA; t++) {
+    if (d->efm_aid[t] == 4) {
+      saw_unsat = true;
+      EXPECT_MJTNUM_EQ(d->efm_ak[t], m->opt.timestep * 20);
+    } else {
+      EXPECT_MJTNUM_EQ(d->efm_ak[t], 0) << "actuator " << d->efm_aid[t];
+    }
+  }
+  EXPECT_TRUE(saw_unsat);
+}
+
+// verify DC motor velocity and length derivatives with magnetic saturation
+TEST_F(DerivativeTest, DCMotorIronSatDerivatives) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <body>
+        <joint name="stateless_mech" type="slide"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body>
+        <joint name="stateful_mech" type="slide"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body>
+        <joint name="vmax" type="slide"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body>
+        <joint name="below_clamp" type="slide"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body>
+        <joint name="above_clamp" type="slide"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body>
+        <joint name="raw_volt" type="slide"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <dcmotor joint="stateless_mech" motorconst="1.5" resistance="1.2"
+               ironsat="2.0" input="pos vel" controller="10 0 4"
+               cogging="0.6 3 0" lugre="100 1.5 5 6 0.5"/>
+      <dcmotor joint="stateful_mech" motorconst="1.5" resistance="1.2"
+               inductance="0 0.004" ironsat="2.0" input="pos vel"
+               controller="10 0 4" cogging="0.6 3 0" lugre="100 1.5 5 6 0.5"/>
+      <dcmotor joint="vmax" motorconst="2" resistance="1" ironsat="2.5"
+               input="pos vel" controller="20 0 6 0 0 2"/>
+      <dcmotor joint="below_clamp" motorconst="1" resistance="1" ironsat="2.0"
+               saturation="1.5 0" input="pos vel" controller="10 0 4"/>
+      <dcmotor joint="above_clamp" motorconst="1" resistance="1" ironsat="2.0"
+               saturation="1.5 0" input="pos vel" controller="10 0 4"
+               cogging="0.6 3 0" lugre="100 1.5 5 6 0.5"/>
+      <dcmotor joint="raw_volt" motorconst="1.5" resistance="1.2"
+               ironsat="2.0"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // Choose qpos = 0.9 on cogging joints so cos(3*0.9) < 0 (stabilizing).
+  // Keep LuGre bristle z = 0 so the ignored da/dv * z term vanishes
+  // identically.
+  d->qpos[0] = 0.9;
+  d->qpos[1] = 0.9;
+  d->qpos[4] = 0.9;
+  d->qvel[2] = 0.3;
+  d->qvel[5] = 0.4;
+
+  // stateless_mech: linear torque = 10 * 0.2 = 2.0 (strong saturation).
+  d->ctrl[m->actuator_ctrladr[0]] = 1.1;
+  // stateful_mech: nonzero current state and position error.
+  d->ctrl[m->actuator_ctrladr[1]] = 1.2;
+  d->act[m->actuator_actadr[1] + 1] = 0.8;
+  // vmax: saturates Vmax = 2, so back-EMF -K^2/R * sech^2 remains, dV/dl = 0.
+  d->ctrl[m->actuator_ctrladr[2]] = 2.0;
+  // below_clamp: linear torque 1.7 > 1.5, but 2*tanh(1.7/2) = 1.382 < 1.5.
+  d->ctrl[m->actuator_ctrladr[3]] = 0.17;
+  // above_clamp: 2*tanh(4/2) = 1.928 > 1.5, so only cogging and LuGre remain.
+  d->ctrl[m->actuator_ctrladr[4]] = 1.3;
+  // raw_volt: stateless voltage input with back-EMF.
+  d->ctrl[m->actuator_ctrladr[5]] = 2.0;
+
+  mj_forward(m.get(), d.get());
+  ASSERT_LT(d->actuator_force[3], 1.5);
+
+  // Compare velocity derivatives against centered FD.
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_vel(m.get(), d.get(), /*flg_bias=*/1);
+  vector<mjtNum> analytic = AsVector(d->qDeriv, m->nD);
+  EXPECT_LT(analytic[3], -1.0);  // below_clamp is NOT treated as force-clamped
+  EXPECT_NEAR(analytic[4], -1.5, MjTol(1e-12, 1e-5));  // only LuGre -sigma1
+
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_velFD(m.get(), d.get(), MjTol(1e-6, 1e-3));
+  EXPECT_THAT(AsVector(d->qDeriv, m->nD),
+              Pointwise(MjNear(1e-5, 2e-2), analytic));
+
+  // Compare length derivatives (from efm_ak = -h * d(force)/d(length)) vs FD.
+  ASSERT_EQ(d->nefmA, 6);
+  mjtNum eps = MjTol(1e-6, 1e-3);
+  for (int t = 0; t < d->nefmA; t++) {
+    int i = d->efm_aid[t];
+    mjtNum len_analytic = -d->efm_ak[t] / m->opt.timestep;
+
+    MjDataPtr dp = MakeData(m), dm = MakeData(m);
+    mj_copyData(dp.get(), m.get(), d.get());
+    mj_copyData(dm.get(), m.get(), d.get());
+    dp->qpos[i] += eps;
+    dm->qpos[i] -= eps;
+    mj_forward(m.get(), dp.get());
+    mj_forward(m.get(), dm.get());
+    mjtNum len_fd = (dp->actuator_force[i] - dm->actuator_force[i]) / (2 * eps);
+
+    EXPECT_NEAR(len_analytic, len_fd, MjTol(1e-5, 2e-2)) << "actuator=" << i;
   }
 }
 
@@ -6473,6 +6998,96 @@ TEST_F(DerivativeTest, AddJTBJSparseMatchesDense) {
     mjtNum expected =
         (static_cast<mjtNum>(2.5) * -3) * static_cast<mjtNum>(2.5);
     EXPECT_EQ(d_sparse->qDeriv[diag_adr], expected);
+  }
+}
+
+TEST_F(DerivativeTest, ActuatorEfficiencySmoothVelAndTransitionFD) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" tolerance="1e-12"/>
+    <worldbody>
+      <body>
+        <joint name="j" type="slide" axis="1 0 0" damping="1.5"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <position joint="j" kp="20" kv="6" efficiency="0.6 0.333"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+
+  // mjd_smooth_vel matches FD of the unshifted qfrc_smooth (even after an
+  // implicitfast step, which adds -mu_dif damping to d->qDeriv internally).
+  m->opt.integrator = mjINT_IMPLICITFAST;
+  d->ctrl[0] = 1.0;
+  d->qvel[0] = -2.0;
+  mj_step(m, d);
+  mj_forward(m, d);
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_vel(m, d, /*flg_bias=*/1);
+  vector<mjtNum> analytic = AsVector(d->qDeriv, m->nD);
+  EXPECT_NEAR(analytic[0], -7.5, MjTol(1e-12, 1e-5));
+
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_velFD(m, d, MjEps(1e-6, 1e-3));
+  EXPECT_THAT(AsVector(d->qDeriv, m->nD),
+              Pointwise(MjNear(1e-5, 2e-2), analytic));
+
+  // mjd_transitionFD (which uses mj_stepSkip) matches direct mj_step FD in both
+  // forward-driving and backdriving regimes.
+  const mjtNum eps = MjEps(1e-6, 1e-3);
+  const int nx = 2 * m->nv + m->na;
+  ASSERT_EQ(nx, 2);
+  for (int integ : {mjINT_EULER, mjINT_IMPLICITFAST}) {
+    m->opt.integrator = integ;
+    for (mjtNum v0 : {static_cast<mjtNum>(2.0), static_cast<mjtNum>(-2.0)}) {
+      mj_resetData(m, d);
+      d->qpos[0] = static_cast<mjtNum>(0.1);
+      d->qvel[0] = v0;
+      d->ctrl[0] = 1.5;  // tau_m = 20*1.4 - 6*v0 > 0 for both v0 = +-2
+
+      vector<mjtNum> A(nx * nx), B(nx);
+      mjd_transitionFD(m, d, eps, /*flg_centered=*/1, A.data(), B.data(),
+                       nullptr, nullptr);
+
+      auto step_state = [&](mjtNum dq, mjtNum dv, mjtNum du) {
+        MjDataPtr dt = MakeData(model);
+        dt->qpos[0] = d->qpos[0] + dq;
+        dt->qvel[0] = d->qvel[0] + dv;
+        dt->ctrl[0] = d->ctrl[0] + du;
+        mj_step(m, dt.get());
+        return vector<mjtNum>{dt->qpos[0], dt->qvel[0]};
+      };
+      auto qp = step_state(eps, 0, 0), qm = step_state(-eps, 0, 0);
+      auto vp = step_state(0, eps, 0), vm = step_state(0, -eps, 0);
+      auto up = step_state(0, 0, eps), um = step_state(0, 0, -eps);
+      const mjtNum tol = MjTol(1e-5, 2e-2);
+      for (int r = 0; r < 2; ++r) {
+        EXPECT_NEAR(A[2 * r + 0], (qp[r] - qm[r]) / (2 * eps), tol)
+            << "integ=" << integ << " v0=" << v0 << " r=" << r;
+        EXPECT_NEAR(A[2 * r + 1], (vp[r] - vm[r]) / (2 * eps), tol)
+            << "integ=" << integ << " v0=" << v0 << " r=" << r;
+        EXPECT_NEAR(B[r], (up[r] - um[r]) / (2 * eps), tol)
+            << "integ=" << integ << " v0=" << v0 << " r=" << r;
+      }
+      // Verify B reflects forward vs backdrive slope under Euler (which
+      // integrates passive joint damping implicitly).
+      if (integ == mjINT_EULER) {
+        const mjtNum eta = v0 > 0 ? static_cast<mjtNum>(0.6)
+                                  : static_cast<mjtNum>(1.0 / 0.333);
+        const mjtNum m_eff = 2 + m->opt.timestep * static_cast<mjtNum>(1.5);
+        const mjtNum expected_dv_du = m->opt.timestep * eta * 20 / m_eff;
+        EXPECT_NEAR(B[1], expected_dv_du, MjTol(1e-6, 1e-2)) << "v0=" << v0;
+      }
+    }
   }
 }
 

@@ -191,6 +191,18 @@ void mj_constraintUpdateCapstan(int ne, int nf, int nefc,
 // optional: cost(qacc) = s_hat(jar) where jar = Jac*qacc-aref
 MJAPI void mj_constraintUpdate(const mjModel* m, mjData* d, const mjtNum* jar, mjtNum cost[1]);
 
+// sum actuator-efficiency friction bound increment and midpoint shift for one friction row
+void mj_efficiencyRow(const mjModel* m, const mjData* d, int efc_type, int efc_id,
+                      mjtNum* floss_add, mjtNum* shift);
+
+// overwrite scalar friction-row efc_frictionloss with base + load-dependent loss; optionally fill
+// shift[0..d->nf-1] and return 1 if any shift is nonzero
+int mj_efficiencyRefresh(const mjModel* m, mjData* d, mjtNum* shift);
+
+// add scale * J_f' * shift to res (length nv) for scalar friction rows
+void mj_efficiencyAddJacT(const mjModel* m, const mjData* d, mjtNum* res,
+                          const mjtNum* shift, mjtNum scale);
+
 
 #ifdef __cplusplus
 }

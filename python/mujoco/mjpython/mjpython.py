@@ -50,29 +50,37 @@ def main(argv):
 
   # Conda doesn't create a separate shared library for Python.
   # We instead use the Python binary itself, which can be dlopened just as well.
-  libpython_path = get_executable_path()
+  # Resolve symlinks (e.g. in virtualenvs) so @executable_path-relative paths
+  # resolve against the real interpreter installation.
+  libpython_path = os.path.realpath(get_executable_path())
   os.environ['MJPYTHON_LIBPYTHON'] = libpython_path
 
-  # In some installations (e.g. CommandLineTools), the Python interpreter loads
-  # dylibs from @executable_path-relative paths. This will not resolve
-  # correctly since @executable_path will be the directory containing the
-  # mjpython binary when we execve. We therefore preemptively resolve all
-  # @executable_path-relative paths now and add them to
-  # DYLD_FALLBACK_LIBRARY_PATH.
+  # In some installations (e.g. CommandLineTools or python-build-standalone),
+  # the Python interpreter loads dylibs from @executable_path-relative paths
+  # or LC_RPATH entries. These will not resolve correctly since
+  # @executable_path will be the directory containing the mjpython binary when
+  # we execve. We therefore preemptively resolve all @executable_path-relative
+  # paths now and add them to DYLD_FALLBACK_LIBRARY_PATH.
   libpython_dir = os.path.dirname(libpython_path)
   dyld_fallback_paths = []
-  pattern = re.compile(r'@executable_path/(.+) \(offset \d+\)\Z')
+  pattern = re.compile(
+      r'^\s*(name|path)\s+@executable_path(?:/(.*))? \(offset \d+\)\s*\Z'
+  )
   otool_out = subprocess.run(
       ['otool', '-l', libpython_path],
       capture_output=True,
       check=True,
   ).stdout.decode()
   for line in otool_out.split('\n'):
-    m = pattern.search(line)
+    m = pattern.match(line)
     if m is not None:
-      new_path = os.path.dirname(os.path.join(libpython_dir, m.group(1)))
+      rel_path = (m.group(2) or '').lstrip('/')
+      resolved = os.path.join(libpython_dir, rel_path)
+      if m.group(1) == 'name':
+        resolved = os.path.dirname(resolved)
+      new_path = os.path.normpath(resolved)
       if new_path not in dyld_fallback_paths:
-        dyld_fallback_paths.insert(0, new_path)
+        dyld_fallback_paths.append(new_path)
 
   # According to `man dyld`, the default value for DYLD_FALLBACK_LIBRARY_PATH
   # changed in late 2023. In newer binaries, if DYLD_FALLBACK_LIBRARY_PATH is

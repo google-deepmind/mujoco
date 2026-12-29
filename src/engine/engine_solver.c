@@ -563,6 +563,9 @@ static inline int dualStateImpl(const mjModel* m, const mjData* d,
         result = mjCNSTRSTATE_SATISFIED;
         nactive--;
       }
+    } else if (floss[i] == 0) {
+      result = mjCNSTRSTATE_SATISFIED;
+      nactive--;
     } else {
       mjtNum fi = force[i];
       if (fi <= -floss[i]) {
@@ -1719,7 +1722,13 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
     if (iter == 0) {
       for (int c=0; c < nefc; c++) {
         int i = efclist ? efclist[c] : c;
-        improvement += force[i]*force[i]*d->efc_R[i]/2;
+        mjtNum fi = force[i];
+        if (m->flg_efficiency && c >= ne && c < ne+nf) {
+          mjtNum s;
+          mj_efficiencyRow(m, d, d->efc_type[i], d->efc_id[i], NULL, &s);
+          fi -= s;
+        }
+        improvement += fi*fi*d->efc_R[i]/2;
       }
     }
 
@@ -6382,6 +6391,18 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
     prox_shift = mjSTACKALLOC(d, 2*ctx.nefc, mjtNum);
     prox_new = prox_shift + ctx.nefc;
     mju_zero(prox_shift, ctx.nefc);
+
+    // ctx.efc_aref already includes +R*shift from actuator efficiency; seed prox_shift with it
+    // so the proximal fixed point cancels that offset and enforces J*qacc = aref_0
+    if (m->flg_efficiency && ctx.nf > 0) {
+      for (int i=ctx.ne; i < ctx.ne + ctx.nf; i++) {
+        mjtNum s;
+        mj_efficiencyRow(m, d, ctx.efc_type[i], ctx.efc_id[i], NULL, &s);
+        if (s) {
+          prox_shift[i] = ctx.efc_R[i] * s;
+        }
+      }
+    }
   }
 
   PrimalAllocate(m, d, &ctx, flg_Newton);

@@ -212,5 +212,31 @@ TEST_F(SdfPluginTest, ConcurrentCollisionThreadSafe) {
   }
 }
 
+TEST_F(SdfPluginTest, GeomWithPluginMeshRequiresPlugin) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.sdf.nut">
+        <instance name="nut">
+          <config key="radius" value="0.26"/>
+        </instance>
+      </plugin>
+    </extension>
+    <asset>
+      <mesh name="nut">
+        <plugin instance="nut"/>
+      </mesh>
+    </asset>
+    <worldbody>
+      <geom type="sdf" mesh="nut"/>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error, HasSubstr("must also specify the plugin"));
+}
+
 }  // namespace
 }  // namespace mujoco

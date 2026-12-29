@@ -831,6 +831,10 @@ mjtNum mj_nextActivation(const mjModel* m, const mjData* d,
 
     // LuGre bristle:  dz/dt = a*z + v  where a = -sigma0*|v|/g(v)
     else if (offset == slots.bristle) {
+      // bristle ZOH ignores act_dot, so skip explicitly when disabled
+      if (mj_actuatorDisabled(m, actuator_id)) {
+        return act;
+      }
       const mjtNum* biasprm = m->actuator_biasprm + mjNBIAS*actuator_id;
       mjtNum F_C = biasprm[3];    // Coulomb friction
       mjtNum F_S = biasprm[4];    // static friction

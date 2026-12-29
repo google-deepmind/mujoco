@@ -3435,7 +3435,9 @@ int mj_effLowerCap(const mjModel* m, mjData* d, int island, int flg_addM,
   mjEffConK ck;
   int use_conK = effConKReady(d, /*is_island=*/island >= 0, &ck);
   *flg_conK_out = use_conK;
-  int nr1 = 0, nR = 0, n1 = 0, tlow = 0;
+  uint64_t max_tri = (uint64_t)nv * ((uint64_t)nv + 1) / 2;
+  int nr1 = 0, nR = 0, n1 = 0;
+  uint64_t tlow = 0;
   mjEffRank1Iter it = {0};
   mjEffRank1 e;
   while (mj_effRank1Next(m, d, &it, &e, /*flg_contact=*/!use_conK)) {
@@ -3448,7 +3450,11 @@ int mj_effLowerCap(const mjModel* m, mjData* d, int island, int flg_addM,
     }
     nr1++;
     nR += e.nnz;
-    tlow += e.nnz * (e.nnz + 1) / 2;
+    uint64_t nnz = (uint64_t)e.nnz;
+    tlow += nnz * (nnz - 1) / 2;  // strictly lower-triangular; diagonals counted in nv
+  }
+  if (tlow > max_tri) {
+    tlow = max_tri;
   }
   *nr1_out = nr1;
   *nR_out = nr1 ? nR : n1;
@@ -3481,15 +3487,31 @@ int mj_effLowerCap(const mjModel* m, mjData* d, int island, int flg_addM,
       conK_cap = ck.nnz;
     }
   }
-  if (!nr1 || !nR) {
-    return kcap + conK_cap + nv + m_offdiag;
+  uint64_t loose = (uint64_t)kcap + (uint64_t)conK_cap + tlow + (uint64_t)nv + (uint64_t)m_offdiag;
+  if (loose > max_tri) {
+    loose = max_tri;
+  }
+  int loose_int = loose > (uint64_t)INT_MAX ? INT_MAX : (int)loose;
+  if (!nr1 || nR <= 0) {
+    return loose_int;
+  }
+
+  // skip exact deduplication when the rank-1 off-diagonal slack costs no more stack than the
+  // deduplication scratch itself (e.g. 2-dof rod torsion hinges); like the nr1 == 0 path above,
+  // this intentionally leaves K/M/conK overlap undeduplicated
+  uint64_t count_u = 3*(uint64_t)nv + ((uint64_t)nr1 + 1) + 2*(uint64_t)nR;
+  if (tlow <= (count_u * sizeof(int)) / (sizeof(mjtNum) + sizeof(int))) {
+    return loose_int;
   }
 
   // exact deduplicated lower-triangle count via sparse marker array when stack permits
-  size_t count_ints = 3*(size_t)nv + (size_t)(nr1 + 1) + 2*(size_t)nR;
-  if (mj_stackBytesAvailable(d) < mj_stackFrameBytes() + effIntBytes(count_ints)) {
-    return kcap + conK_cap + tlow + nv + m_offdiag;
+  size_t avail = mj_stackBytesAvailable(d);
+  size_t frame = mj_stackFrameBytes();
+  if (avail <= frame || count_u > (uint64_t)((avail - frame) / sizeof(int)) ||
+      effIntBytes((size_t)count_u) > avail - frame) {
+    return loose_int;
   }
+  size_t count_ints = (size_t)count_u;
 
   mj_markStack(d);
   int* cint      = effInts(d, count_ints);
@@ -5040,7 +5062,7 @@ static int dofDampPossible(const mjModel* m, int i) {
   }
   return m->dof_damping[i] > 0 ||
          !mju_isZero(m->dof_dampingpoly + mjNPOLY*i, mjNPOLY) ||
-         m->jnt_actuatorid[m->dof_jntid[i]] != -1;
+         mj_actuatorHasDamping(m, mjOBJ_JOINT, m->dof_jntid[i]);
 }
 
 
@@ -5569,6 +5591,16 @@ void mj_effActuation(const mjModel* m, mjData* d, int flg_factor) {
       }
       mjtNum gv = mju_max(0, -mjd_actuatorVelDeriv(m, d, i));
       mjtNum gp = mju_max(0, -mjd_actuatorLenDeriv(m, d, i));
+      if (m->flg_efficiency && !mjDISABLED(mjDSBL_FRICTIONLOSS) && !mjDISABLED(mjDSBL_CONSTRAINT)) {
+        const mjtNum* eta = m->actuator_efficiency + 2*i;
+        if (eta[0] < 1 || eta[1] < 1) {
+          mjtNum mu_dif;
+          mj_actuatorEfficiencyMu(eta, NULL, &mu_dif);
+          mjtNum scale = 1 - mu_dif;
+          gv *= scale;
+          gp *= scale;
+        }
+      }
       if (!gv && !gp) {
         continue;
       }

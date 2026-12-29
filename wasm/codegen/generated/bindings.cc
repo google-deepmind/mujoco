@@ -2939,7 +2939,7 @@ std::string mjs_setToCylinder_wrapper(MjsActuator& actuator, double timeconst, d
   return std::string(mjs_setToCylinder(actuator.get(), timeconst, bias, area, diameter));
 }
 
-std::string mjs_setToDCMotor_wrapper(MjsActuator& actuator, const val& motorconst, double resistance, const val& nominal, const val& saturation, const val& inductance, const val& cogging, const val& controller, const val& thermal, const val& lugre, int ctrlspec) {
+std::string mjs_setToDCMotor_wrapper(MjsActuator& actuator, const val& motorconst, double resistance, const val& nominal, const val& saturation, const val& inductance, const val& cogging, const val& controller, const val& thermal, const val& lugre, int ctrlspec, double ironsat) {
   UNPACK_NULLABLE_VALUE(double, motorconst);
   UNPACK_NULLABLE_VALUE(double, nominal);
   UNPACK_NULLABLE_VALUE(double, saturation);
@@ -2948,7 +2948,7 @@ std::string mjs_setToDCMotor_wrapper(MjsActuator& actuator, const val& motorcons
   UNPACK_NULLABLE_VALUE(double, controller);
   UNPACK_NULLABLE_VALUE(double, thermal);
   UNPACK_NULLABLE_VALUE(double, lugre);
-  return std::string(mjs_setToDCMotor(actuator.get(), motorconst_.data(), resistance, nominal_.data(), saturation_.data(), inductance_.data(), cogging_.data(), controller_.data(), thermal_.data(), lugre_.data(), ctrlspec));
+  return std::string(mjs_setToDCMotor(actuator.get(), motorconst_.data(), resistance, nominal_.data(), saturation_.data(), inductance_.data(), cogging_.data(), controller_.data(), thermal_.data(), lugre_.data(), ctrlspec, ironsat));
 }
 
 std::string mjs_setToDamper_wrapper(MjsActuator& actuator, double kv) {
@@ -5016,11 +5016,13 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("actuator_delay", &MjModel::actuator_delay)
     .property("actuator_dynprm", &MjModel::actuator_dynprm)
     .property("actuator_dyntype", &MjModel::actuator_dyntype)
+    .property("actuator_efficiency", &MjModel::actuator_efficiency)
     .property("actuator_forcelimited", &MjModel::actuator_forcelimited)
     .property("actuator_forcerange", &MjModel::actuator_forcerange)
     .property("actuator_gainprm", &MjModel::actuator_gainprm)
     .property("actuator_gaintype", &MjModel::actuator_gaintype)
     .property("actuator_gear", &MjModel::actuator_gear)
+    .property("actuator_gravcomp", &MjModel::actuator_gravcomp)
     .property("actuator_group", &MjModel::actuator_group)
     .property("actuator_history", &MjModel::actuator_history)
     .property("actuator_historyadr", &MjModel::actuator_historyadr)
@@ -5191,6 +5193,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("flexelem_weight0", &MjModel::flexelem_weight0)
     .property("flexvert_weight0", &MjModel::flexvert_weight0)
     .property("flg_adhesion", &MjModel::flg_adhesion, &MjModel::set_flg_adhesion)
+    .property("flg_efficiency", &MjModel::flg_efficiency, &MjModel::set_flg_efficiency)
     .property("flg_gravcomp", &MjModel::flg_gravcomp, &MjModel::set_flg_gravcomp)
     .property("flg_surfacevel", &MjModel::flg_surfacevel, &MjModel::set_flg_surfacevel)
     .property("geom_aabb", &MjModel::geom_aabb)
@@ -5819,6 +5822,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("delay", &MjsActuator::delay, &MjsActuator::set_delay)
     .property("dynprm", &MjsActuator::dynprm)
     .property("dyntype", &MjsActuator::dyntype, &MjsActuator::set_dyntype)
+    .property("efficiency", &MjsActuator::efficiency)
     .property("element", &MjsActuator::element, reference())
     .property("ffrange", &MjsActuator::ffrange)
     .property("forcelimited", &MjsActuator::forcelimited, &MjsActuator::set_forcelimited)
@@ -5826,6 +5830,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("gainprm", &MjsActuator::gainprm)
     .property("gaintype", &MjsActuator::gaintype, &MjsActuator::set_gaintype)
     .property("gear", &MjsActuator::gear)
+    .property("gravcomp", &MjsActuator::gravcomp, &MjsActuator::set_gravcomp)
     .property("group", &MjsActuator::group, &MjsActuator::set_group)
     .property("info", &MjsActuator::info, &MjsActuator::set_info, reference())
     .property("inheritrange", &MjsActuator::inheritrange, &MjsActuator::set_inheritrange)

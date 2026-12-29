@@ -189,8 +189,9 @@ levels of description (high or low). All combinations are possible as shown in t
 All runtime computations are performed with :ref:`mjModel` which is too complex to create manually. This is why we have
 two levels of modeling. The high level exists for user convenience: its sole purpose is to be compiled into a low level
 model on which computations can be performed. The resulting :ref:`mjModel` can be loaded and saved into a binary file
-(MJB), however those are version-specific and cannot be decompiled, thus models should always be maintained as XML
-files or packaged into MJZ archives.
+(MJB), however those are version-specific, cannot be decompiled, and are intended for trusted, locally compiled
+models rather than untrusted exchange; thus models should always be maintained as XML files or packaged into MJZ
+archives.
 
 The :ref:`mjSpec` C struct is in one-to-one correspondence with the MJCF file format. The XML loader interprets the MJCF
 or URDF file, creates the corresponding :ref:`mjSpec` and compiles it to :ref:`mjModel`. The user can create

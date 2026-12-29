@@ -468,6 +468,7 @@ void mj_saveModel(const mjModel* m, const char* filename, void* buffer, mjtSize 
   bufwrite(&m->flg_gravcomp, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
   bufwrite(&m->flg_surfacevel, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
   bufwrite(&m->flg_adhesion, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
+  bufwrite(&m->flg_efficiency, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
   {
     MJMODEL_POINTERS_PREAMBLE(m)
     #define X(type, name, nr, nc)  \
@@ -587,7 +588,7 @@ mjModel* mj_loadModelBuffer(const void* buffer, mjtSize buffer_sz) {
 
   // read options and buffer
   if (ptrbuf + sizeof(mjOption) + sizeof(mjVisual) + sizeof(mjStatistic) +
-      sizeof(mjtBool) * 3 > buffer_sz) {
+      sizeof(mjtBool) * 4 > buffer_sz) {
     mju_warning("Truncated model file - ran out of data while reading structs");
     mj_deleteModel(m);
     return NULL;
@@ -598,6 +599,7 @@ mjModel* mj_loadModelBuffer(const void* buffer, mjtSize buffer_sz) {
   bufread(&m->flg_gravcomp, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
   bufread(&m->flg_surfacevel, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
   bufread(&m->flg_adhesion, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
+  bufread(&m->flg_efficiency, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
   {
     MJMODEL_POINTERS_PREAMBLE(m)
     #define X(type, name, nr, nc)                                           \
@@ -648,7 +650,7 @@ mjtSize mj_sizeModel(const mjModel* m) {
     + sizeof(mjOption)
     + sizeof(mjVisual)
     + sizeof(mjStatistic)
-    + sizeof(mjtBool)*3);
+    + sizeof(mjtBool)*4);
 
   MJMODEL_POINTERS_PREAMBLE(m)
 #define X(type, name, nr, nc)         \
@@ -1435,9 +1437,11 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
   mju_zero(d->qfrc_applied, m->nv);
   mju_zero(d->xfrc_applied, 6*m->nbody);
   mju_zero(d->qacc, m->nv);  // input to inverse dynamics
+  if (m->ncap || m->flg_efficiency) {
+    mju_zero(d->actuator_force, m->nout);  // inverse dynamics input for capstans and efficiency
+  }
   if (m->ncap) {
-    mju_zero(d->actuator_force, m->nout);  // input to inverse dynamics for capstan tendons
-    mju_zero(d->ten_tref, m->ntendon);     // read by visualization after mj_fwdPosition
+    mju_zero(d->ten_tref, m->ntendon);  // read by visualization after mj_fwdPosition
   }
   mju_zero(d->qacc_warmstart, m->nv);
   mju_zero(d->act_dot, m->na);
@@ -2183,6 +2187,60 @@ static const char* validateTreeLayout(const mjModel* m) {
     return "Invalid model: tree_bodynum does not match the bodies.";
   }
 
+  // dof_parentid matches the body tree in DFS preorder; lower D rows hold the ancestor chain
+  for (int i=0; i < m->nv; i++) {
+    int p = m->dof_parentid[i];
+    int bodyid = m->dof_bodyid[i];
+    if (m->body_treeid[bodyid] != m->dof_treeid[i]) {
+      return "Invalid model: bad body_weldid.";
+    }
+    int expected_parent = i - 1;
+    if (i == m->body_dofadr[bodyid]) {
+      int b = m->body_parentid[bodyid];
+      while (b > 0 && m->body_dofnum[b] == 0) {
+        b = m->body_parentid[b];
+      }
+      expected_parent = b > 0 ? m->body_dofadr[b] + m->body_dofnum[b] - 1 : -1;
+    }
+    if (p != expected_parent) {
+      return "Invalid model: bad dof_parentid.";
+    }
+
+    // in DFS preorder each dof's parent lies on the active ancestor chain ending at i-1
+    int cur = i - 1;
+    while (cur >= 0 && cur != p) {
+      cur = m->dof_parentid[cur];
+    }
+    if (cur != p) {
+      return "Invalid model: dofs are not in DFS order.";
+    }
+
+    int adr = m->D_rowadr[i];
+    for (int j=i, k=m->D_diag[i]; k >= 0; j = m->dof_parentid[j], k--) {
+      if (m->D_colind[adr+k] != j) {
+        return "Invalid model: D_colind out of bounds.";
+      }
+    }
+  }
+
+  // upper D rows equal the contiguous DFS subtree [i, last] (D_colind is strictly increasing)
+  for (int i=0; i < m->nv; i++) {
+    int diag = m->D_diag[i];
+    int nnz = m->D_rownnz[i];
+    int tail = nnz - diag - 1;
+    if (tail >= m->nv - i) {
+      return "Invalid model: D_rownnz out of bounds.";
+    }
+    int last = i + tail;
+    if ((last > i && (m->D_diag[last] <= diag || m->D_colind[m->D_rowadr[last]+diag] != i)) ||
+        (last + 1 < m->nv && m->dof_parentid[last+1] >= i)) {
+      return "Invalid model: D_rownnz out of bounds.";
+    }
+    if (m->D_colind[m->D_rowadr[i]+nnz-1] != last) {
+      return "Invalid model: D_colind out of bounds.";
+    }
+  }
+
   return NULL;
 }
 
@@ -2566,6 +2624,7 @@ static const char* validateTendons(const mjModel* m) {
 // validate the controls and activations read and written by the actuators, and the actuator ids
 // of joints and tendons; assumes that transmissions and address ranges were already validated
 static const char* validateActuators(const mjModel* m) {
+  int ngravcomp_act = 0;
   for (int i=0; i < m->nactuator; i++) {
     const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*i;
     const mjtNum* gainprm = m->actuator_gainprm + mjNGAIN*i;
@@ -2631,6 +2690,31 @@ static const char* validateActuators(const mjModel* m) {
         mj_dcmotorSlots(dynprm, gainprm).num_slots != actnum) {
       return "Invalid model: actuator_actnum does not match the states of a DC motor.";
     }
+    if (gaintype == mjGAIN_DCMOTOR && m->actuator_plugin[i] < 0 &&
+        (!isfinite(gainprm[8]) || gainprm[8] < 0)) {
+      return "Invalid model: DC motor ironsat (gainprm[8]) must be finite and non-negative.";
+    }
+
+    // actuator efficiency: finite in (0, 1] with finite reciprocal (guard 1/eta_b overflow)
+    mjtNum eta_f = m->actuator_efficiency[2*i];
+    mjtNum eta_b = m->actuator_efficiency[2*i+1];
+    if (!isfinite(eta_f) || !isfinite(eta_b) ||
+        eta_f < mjMINVAL || eta_f > 1 || eta_b < mjMINVAL || eta_b > 1) {
+      return "Invalid model: actuator_efficiency must be finite and in (0, 1].";
+    }
+    if (eta_f < 1 || eta_b < 1) {
+      if (trntype == mjTRN_JOINT || trntype == mjTRN_JOINTINPARENT) {
+        int jntid = m->actuator_trnid[2*i];
+        if (m->jnt_type[jntid] != mjJNT_HINGE && m->jnt_type[jntid] != mjJNT_SLIDE) {
+          return "Invalid model: actuator_efficiency < 1 requires a hinge or slide joint.";
+        }
+        if (m->jnt_actfrclimited[jntid]) {
+          return "Invalid model: actuator_efficiency < 1 conflicts with jnt_actfrclimited.";
+        }
+      } else if (trntype != mjTRN_TENDON) {
+        return "Invalid model: actuator_efficiency < 1 requires joint or tendon transmission.";
+      }
+    }
 
     // SO3 servo: 3 outputs; without dynamics the target is read from 4 or 3 controls,
     // with dynamics it is an exponential map in 3 activations
@@ -2654,9 +2738,60 @@ static const char* validateActuators(const mjModel* m) {
         return "Invalid model: actuator_ctrlnum does not match actuator_ctrlspec.";
       }
     }
+
+    // actuator-level gravity compensation: 1-DOF joint, nonzero gear, active DC motor with K > 0
+    if (m->actuator_gravcomp[i]) {
+      if (trntype != mjTRN_JOINT && trntype != mjTRN_JOINTINPARENT) {
+        return "Invalid model: actuator_gravcomp requires a joint transmission.";
+      }
+      int jntid = m->actuator_trnid[2*i];
+      if (m->jnt_type[jntid] != mjJNT_HINGE && m->jnt_type[jntid] != mjJNT_SLIDE) {
+        return "Invalid model: actuator_gravcomp requires a hinge or slide joint.";
+      }
+      if (m->actuator_gear[6*m->actuator_outadr[i]] == 0) {
+        return "Invalid model: actuator_gravcomp requires nonzero gear[0].";
+      }
+      if (m->jnt_actgravcomp[jntid]) {
+        return "Invalid model: actuator_gravcomp conflicts with jnt_actgravcomp.";
+      }
+      if (gaintype == mjGAIN_DCMOTOR && m->actuator_plugin[i] < 0) {
+        if (ctrlspec == mjINPUT_NONE || ctrlnum < 1) {
+          return "Invalid model: actuator_gravcomp cannot be used with a passive DC motor.";
+        }
+        if (!(gainprm[1] > 0)) {
+          return "Invalid model: actuator_gravcomp requires a positive DC motor constant.";
+        }
+      }
+      ngravcomp_act++;
+    }
   }
 
-  // actuator adding damping and armature to a joint or tendon: its id, -1: none, -2: several
+  // at most one actuator per joint may enable actuator_gravcomp
+  if (ngravcomp_act > 1 && m->njnt > 0) {
+    size_t nbytes = (size_t)m->njnt * sizeof(mjtByte);
+    mjtByte* seen = (mjtByte*)mju_malloc(nbytes);
+    if (!seen) {
+      return "Invalid model: could not allocate memory to validate actuator_gravcomp.";
+    }
+    memset(seen, 0, nbytes);
+    const char* err = NULL;
+    for (int i=0; i < m->nactuator; i++) {
+      if (m->actuator_gravcomp[i]) {
+        int jntid = m->actuator_trnid[2*i];
+        if (seen[jntid]) {
+          err = "Invalid model: multiple actuators set actuator_gravcomp on the same joint.";
+          break;
+        }
+        seen[jntid] = 1;
+      }
+    }
+    mju_free(seen);
+    if (err) {
+      return err;
+    }
+  }
+
+  // actuator with damping, armature, gravcomp or efficiency loss: -1: none, -2: several
   for (int i=0; i < m->njnt; i++) {
     if (m->jnt_actuatorid[i] < -2 || m->jnt_actuatorid[i] >= m->nactuator) {
       return "Invalid model: jnt_actuatorid out of bounds.";

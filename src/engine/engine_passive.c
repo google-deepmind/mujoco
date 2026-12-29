@@ -1689,7 +1689,8 @@ void mj_passive(const mjModel* m, mjData* d) {
       int dof = sleep_filter ? d->dof_awake_ind[v] : v;
 
       // add gravity compensation force unless added via actuators
-      if (!m->jnt_actgravcomp[m->dof_jntid[dof]]) {
+      int jntid = m->dof_jntid[dof];
+      if (!m->jnt_actgravcomp[jntid] && !mj_jointHasActuatorGravcomp(m, jntid)) {
         d->qfrc_passive[dof] += d->qfrc_gravcomp[dof];
       }
     }

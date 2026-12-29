@@ -276,6 +276,104 @@ class ConstraintTest(parameterized.TestCase):
     _, nf, _, _ = constraint.counts(constraint.make_efc_type(m))
     self.assertEqual(nf, 0)
 
+  def test_actuator_efficiency_constraint(self):
+    """Tests efficiency row instantiation, refresh idempotency, and flags."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 0"><flag contact="disable"/></option>
+        <worldbody>
+          <body pos="-1 0 0">
+            <joint name="j0" type="slide" axis="1 0 0"/>
+            <geom size="0.05" mass="1"/>
+            <site name="s0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <body pos="1 0 0">
+            <joint name="j1" type="hinge" axis="0 0 1" frictionloss="0.5"/>
+            <geom size="0.05" mass="1"/>
+            <site name="s1"/>
+          </body>
+          <body pos="2 0 0">
+            <joint name="j2" type="slide" axis="1 0 0"/>
+            <geom size="0.05" mass="1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="t0" stiffness="10" springlength="2.0">
+            <site site="s0"/>
+            <site site="peg" capstan="0.3"/>
+            <site site="s1"/>
+          </spatial>
+          <fixed name="t1">
+            <joint joint="j2" coef="1"/>
+          </fixed>
+        </tendon>
+        <actuator>
+          <motor joint="j0" group="0" efficiency="0.8 0.5"/>
+          <motor joint="j0" group="1" efficiency="0.6 0.5"/>
+          <motor joint="j1" group="2" efficiency="0.7 0.5"/>
+          <motor joint="j2" efficiency="1 1"/>
+          <motor tendon="t0" gear="2" group="3" efficiency="0.7 0.5"/>
+        </actuator>
+      </mujoco>
+    """)
+    # Groups outside [0, 30] are never disabled by disableactuator.
+    m.actuator_group[2] = -1
+    m.actuator_group[4] = 31
+    mx = mjx.put_model(m)
+    for model in (m, mx):
+      dof_fl, ten_fl = constraint.has_frictionloss(model)
+      np.testing.assert_array_equal(dof_fl, [True, True, False])
+      np.testing.assert_array_equal(ten_fl, [True, False])
+      np.testing.assert_array_equal(
+          constraint.make_efc_type(model),
+          [
+              mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF,
+              mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF,
+              mujoco.mjtConstraint.mjCNSTR_FRICTION_TENDON,
+              mujoco.mjtConstraint.mjCNSTR_FRICTION_CAPSTAN,
+          ],
+      )
+
+    d = mujoco.MjData(m)
+    d.ctrl[:] = [10.0, -4.0, 2.0, 5.0, 5.0]
+    mujoco.mj_forward(m, d)
+    dx = mjx.make_constraint(mx, mjx.put_data(m, d))
+    # make_constraint writes base frictionloss before refresh.
+    np.testing.assert_allclose(dx._impl.efc_frictionloss, [0.0, 0.5, 0.0, 0.0])
+
+    # Refresh matches C and is idempotent; capstan row stays 0.
+    dx1, shift1 = constraint.efficiency_refresh(mx, dx)
+    dx2, shift2 = constraint.efficiency_refresh(mx, dx1)
+    _assert_eq(dx1._impl.efc_frictionloss, d.efc_frictionloss, 'floss')
+    _assert_eq(dx2._impl.efc_frictionloss, d.efc_frictionloss, 'floss_idem')
+    self.assertEqual(float(dx1._impl.efc_frictionloss[3]), 0.0)
+    # j0: (6 - 4) + (2.8 + 1.2) -> shift -2.8; j1: -0.35*2; t0: -0.35*10.
+    _assert_eq(shift1, [-2.8, -0.7, -3.5], 'shift')
+    _assert_eq(shift2, shift1, 'shift_idem')
+
+    # disableactuator skips group 1 only (not -1 or 31), even with stale force.
+    mx_grp = mx.tree_replace(
+        {'opt._impl.disableactuator': (1 << 1) | (1 << 31)}
+    )
+    dx_grp, shift_grp = constraint.efficiency_refresh(mx_grp, dx1)
+    _assert_eq(dx_grp._impl.efc_frictionloss, [6.0, 1.8, 6.5, 0.0], 'floss_grp')
+    _assert_eq(shift_grp, [-4.0, -0.7, -3.5], 'shift_grp')
+
+    # DISABLE_ACTUATION resets stale efc_frictionloss to base and clears shift.
+    mx_noact = mx.tree_replace(
+        {'opt.disableflags': mx.opt.disableflags | mjx.DisableBit.ACTUATION}
+    )
+    dx_noact, shift_noact = constraint.efficiency_refresh(mx_noact, dx1)
+    self.assertIsNone(shift_noact)
+    _assert_eq(
+        dx_noact._impl.efc_frictionloss, [0.0, 0.5, 0.0, 0.0], 'floss_noact'
+    )
+
+    # DISABLE_FRICTIONLOSS removes efficiency-instantiated rows.
+    m.opt.disableflags |= mjx.DisableBit.FRICTIONLOSS
+    self.assertEqual(constraint.counts(constraint.make_efc_type(m))[1], 0)
+
 
 if __name__ == '__main__':
   absltest.main()

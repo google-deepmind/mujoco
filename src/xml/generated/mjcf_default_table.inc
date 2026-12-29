@@ -221,6 +221,8 @@ static const mjXDefaultEntry kDefaults_mjsActuator[] = {
   {"gear", (int)offsetof(mjsActuator, gear), 0, 6, 6, 0, {1.0, 0.0, 0.0, 0.0, 0.0, 0.0}},
   {"damping", (int)offsetof(mjsActuator, damping), 0, mjNPOLY+1, 0, 0, {0}},
   {"armature", (int)offsetof(mjsActuator, armature), 0, 1, 0, 0, {0}},
+  {"gravcomp", (int)offsetof(mjsActuator, gravcomp), 3, 1, 0, 0, {0}},
+  {"efficiency", (int)offsetof(mjsActuator, efficiency), 0, 2, 2, 0, {1.0, 1.0}},
   {"cranklength", (int)offsetof(mjsActuator, cranklength), 0, 1, 0, 0, {0}},
   {"actdim", (int)offsetof(mjsActuator, actdim), 2, 1, 1, 0, {-1.0}},
   {"velrange", (int)offsetof(mjsActuator, velrange), 0, 2, 0, 0, {0}},

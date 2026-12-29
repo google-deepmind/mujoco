@@ -2388,6 +2388,110 @@ mjtNum mj_actuatorArmature(const mjModel* m, mjtObj type, int id) {
 }
 
 
+// return 1 if an actuator attached to joint id applies its gravity compensation
+int mj_jointHasActuatorGravcomp(const mjModel* m, int id) {
+  int actuatorid = m->jnt_actuatorid[id];
+  if (actuatorid == -1) {
+    return 0;
+  }
+  if (actuatorid >= 0) {
+    return m->actuator_gravcomp[actuatorid] != 0;
+  }
+
+  // actuatorid < -1: scan all actuators attached to this joint
+  for (int k=0; k < m->nactuator; k++) {
+    if (m->actuator_gravcomp[k] && m->actuator_trnid[2*k] == id &&
+        (m->actuator_trntype[k] == mjTRN_JOINT ||
+         m->actuator_trntype[k] == mjTRN_JOINTINPARENT)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
+// return gravity compensation force in actuator space for actuator i, 0 if inactive
+mjtNum mj_actuatorGravcomp(const mjModel* m, const mjData* d, int i) {
+  if (!m->actuator_gravcomp[i] || !m->flg_gravcomp ||
+      mjDISABLED(mjDSBL_GRAVITY) || mju_norm3(m->opt.gravity) == 0) {
+    return 0;
+  }
+  int dofadr = m->jnt_dofadr[m->actuator_trnid[2*i]];
+  mjtNum gear = m->actuator_gear[6*m->actuator_outadr[i]];
+  return gear != 0 ? d->qfrc_gravcomp[dofadr] / gear : 0;
+}
+
+
+// return 1 if actuator k targets joint or tendon (type, id)
+static int actuatorTargets(const mjModel* m, int k, mjtObj type, int id) {
+  if (m->actuator_trnid[2*k] != id) {
+    return 0;
+  }
+  if (type == mjOBJ_JOINT) {
+    return m->actuator_trntype[k] == mjTRN_JOINT ||
+           m->actuator_trntype[k] == mjTRN_JOINTINPARENT;
+  }
+  return m->actuator_trntype[k] == mjTRN_TENDON;
+}
+
+
+// return 1 if actuator k has nonzero linear or polynomial damping
+static int hasActuatorDamping(const mjModel* m, int k) {
+  return m->actuator_damping[k] != 0 ||
+         !mju_isZero(m->actuator_dampingpoly + mjNPOLY*k, mjNPOLY);
+}
+
+
+// return 1 if any actuator attached to joint or tendon has nonzero damping
+int mj_actuatorHasDamping(const mjModel* m, mjtObj type, int id) {
+  int actuatorid = type == mjOBJ_JOINT ? m->jnt_actuatorid[id] : m->tendon_actuatorid[id];
+  if (actuatorid == -1) {
+    return 0;
+  }
+  if (actuatorid >= 0) {
+    return hasActuatorDamping(m, actuatorid);
+  }
+  for (int k=0; k < m->nactuator; k++) {
+    if (actuatorTargets(m, k, type, id) && hasActuatorDamping(m, k)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
+// return 1 if any actuator attached to joint or tendon has efficiency < 1
+int mj_actuatorHasEfficiency(const mjModel* m, mjtObj type, int id) {
+  if (!m->flg_efficiency) {
+    return 0;
+  }
+  int actuatorid = type == mjOBJ_JOINT ? m->jnt_actuatorid[id] : m->tendon_actuatorid[id];
+  if (actuatorid == -1) {
+    return 0;
+  }
+  if (actuatorid >= 0) {
+    return m->actuator_efficiency[2*actuatorid] < 1 ||
+           m->actuator_efficiency[2*actuatorid+1] < 1;
+  }
+  for (int k=0; k < m->nactuator; k++) {
+    if (actuatorTargets(m, k, type, id) &&
+        (m->actuator_efficiency[2*k] < 1 || m->actuator_efficiency[2*k+1] < 1)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
+// compute symmetric and asymmetric loss coefficients from (eta_f, eta_b) in (0, 1]
+void mj_actuatorEfficiencyMu(const mjtNum eta[2], mjtNum* mu_avg, mjtNum* mu_dif) {
+  mjtNum mu_f = 1 - eta[0];
+  mjtNum mu_b = 1 / eta[1] - 1;
+  if (mu_avg) *mu_avg = (mu_f + mu_b) / 2;
+  if (mu_dif) *mu_dif = (mu_f - mu_b) / 2;
+}
+
+
 // return DC motor winding resistance at the current temperature
 mjtNum mj_dcmotorResistance(const mjModel* m, const mjData* d, int id) {
   const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*id;
@@ -2491,11 +2595,11 @@ int mj_tendonHasStiffness(const mjModel* m, int i) {
 }
 
 
-// tendon i has a damper: nonzero damping, damping polynomial, or an attached actuator
+// tendon i has a damper: nonzero damping, damping polynomial, or a damped attached actuator
 int mj_tendonHasDamping(const mjModel* m, int i) {
   return m->tendon_damping[i] != 0 ||
          !mju_isZero(m->tendon_dampingpoly + mjNPOLY*i, mjNPOLY) ||
-         m->tendon_actuatorid[i] != -1;
+         mj_actuatorHasDamping(m, mjOBJ_TENDON, i);
 }
 
 

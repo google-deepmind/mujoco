@@ -33,7 +33,9 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import GainType
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import JointType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
+from mujoco.mjx.third_party.mujoco_warp._src.types import ObjType
 from mujoco.mjx.third_party.mujoco_warp._src.types import State
+from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec5
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec10
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import cache_kernel
@@ -933,6 +935,99 @@ def _append_body_weight_zero(
 
 
 @wp.func
+def _actuator_targets(
+  # Model:
+  actuator_trntype: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  # In:
+  objtype: int,
+  objid: int,
+  actid: int,
+) -> bool:
+  if actuator_trnid[actid][0] != objid:
+    return False
+  trntype = actuator_trntype[actid]
+  if objtype == int(ObjType.JOINT.value):
+    return trntype == int(TrnType.JOINT.value) or trntype == int(TrnType.JOINTINPARENT.value)
+  return trntype == int(TrnType.TENDON.value)
+
+
+@wp.func
+def _has_actuator_damping(
+  # Model:
+  actuator_damping: wp.array2d[float],
+  actuator_dampingpoly: wp.array2d[wp.vec2],
+  # In:
+  worldid: int,
+  actid: int,
+) -> bool:
+  if actuator_damping[worldid % actuator_damping.shape[0], actid] != 0.0:
+    return True
+  dpoly = actuator_dampingpoly[worldid % actuator_dampingpoly.shape[0], actid]
+  return dpoly[0] != 0.0 or dpoly[1] != 0.0
+
+
+@wp.func
+def actuator_has_damping(
+  # Model:
+  actuator_trntype: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  actuator_damping: wp.array2d[float],
+  actuator_dampingpoly: wp.array2d[wp.vec2],
+  # In:
+  worldid: int,
+  objtype: int,
+  objid: int,
+  actuatorid: int,
+) -> bool:
+  """Return whether any actuator attached to joint or tendon has nonzero damping."""
+  if actuatorid == -1:
+    return False
+  if actuatorid >= 0:
+    return _has_actuator_damping(actuator_damping, actuator_dampingpoly, worldid, actuatorid)
+  for k in range(actuator_trntype.shape[0]):
+    if _actuator_targets(actuator_trntype, actuator_trnid, objtype, objid, k):
+      if _has_actuator_damping(actuator_damping, actuator_dampingpoly, worldid, k):
+        return True
+  return False
+
+
+@wp.func
+def actuator_has_efficiency(
+  # Model:
+  actuator_trntype: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  actuator_efficiency: wp.array2d[wp.vec2],
+  # In:
+  worldid: int,
+  objtype: int,
+  objid: int,
+  actuatorid: int,
+) -> bool:
+  """Return whether any actuator attached to joint or tendon has efficiency < 1."""
+  if actuatorid == -1:
+    return False
+  eff_id = worldid % actuator_efficiency.shape[0]
+  if actuatorid >= 0:
+    eta = actuator_efficiency[eff_id, actuatorid]
+    return eta[0] < 1.0 or eta[1] < 1.0
+  for k in range(actuator_trntype.shape[0]):
+    if _actuator_targets(actuator_trntype, actuator_trnid, objtype, objid, k):
+      eta = actuator_efficiency[eff_id, k]
+      if eta[0] < 1.0 or eta[1] < 1.0:
+        return True
+  return False
+
+
+@wp.func
+def actuator_efficiency_mu(eta: wp.vec2) -> wp.vec2:
+  """Return (mu_avg, mu_dif) loss coefficients from (eta_f, eta_b) in (0, 1]."""
+  mu_f = 1.0 - eta[0]
+  mu_b = math.safe_div(1.0, eta[1]) - 1.0
+  return wp.vec2(0.5 * (mu_f + mu_b), 0.5 * (mu_f - mu_b))
+
+
+@wp.func
 def eff_tendon_possible(
   # Model:
   opt_disableflags: int,
@@ -941,6 +1036,10 @@ def eff_tendon_possible(
   tendon_stiffnesspoly: wp.array2d[wp.vec2],
   tendon_damping: wp.array2d[float],
   tendon_dampingpoly: wp.array2d[wp.vec2],
+  actuator_trntype: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  actuator_damping: wp.array2d[float],
+  actuator_dampingpoly: wp.array2d[wp.vec2],
   # In:
   worldid: int,
   tenid: int,
@@ -952,10 +1051,21 @@ def eff_tendon_possible(
     if spoly[0] != 0.0 or spoly[1] != 0.0:
       return True
   if not (opt_disableflags & DisableBit.DAMPER):
-    if tendon_damping[worldid % tendon_damping.shape[0], tenid] != 0.0 or tendon_actuatorid[tenid] != -1:
+    if tendon_damping[worldid % tendon_damping.shape[0], tenid] != 0.0:
       return True
     dpoly = tendon_dampingpoly[worldid % tendon_dampingpoly.shape[0], tenid]
     if dpoly[0] != 0.0 or dpoly[1] != 0.0:
+      return True
+    if actuator_has_damping(
+      actuator_trntype,
+      actuator_trnid,
+      actuator_damping,
+      actuator_dampingpoly,
+      worldid,
+      int(ObjType.TENDON.value),
+      tenid,
+      tendon_actuatorid[tenid],
+    ):
       return True
   return False
 

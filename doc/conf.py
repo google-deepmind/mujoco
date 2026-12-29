@@ -58,7 +58,10 @@ extensions = [
     'sphinx_toolbox.github',
     'sphinx_toolbox.sidebar_links',
     'mujoco_include',
+    'mujoco_changelog',
 ]
+
+changelog_recent_releases = 6
 
 napoleon_custom_sections = [('warp only fields', 'attributes')]
 

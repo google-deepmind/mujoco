@@ -1506,7 +1506,7 @@ class Model:
     jnt_qposadr: start addr in 'qpos' for joint's data       (njnt,)
     jnt_dofadr: start addr in 'qvel' for joint's data        (njnt,)
     jnt_bodyid: id of joint's body                           (njnt,)
-    jnt_actuatorid: actuator contributing damping/armature   (njnt,)
+    jnt_actuatorid: damping/armature/gravcomp/efficiency     (njnt,)
     jnt_plasticadr: start addr in plastic state (-1: none)   (njnt,)
     jnt_limited: does joint have limits                      (njnt,)
     jnt_actfrclimited: does joint have actuator force limits (njnt,)
@@ -1736,7 +1736,7 @@ class Model:
     tendon_capadr: start addr of frictional bends (-1: none) (ntendon,)
     tendon_capnum: number of frictional bends                (ntendon,)
     tendon_slipadr: start addr in ten_Jslip (-1: none)       (ntendon,)
-    tendon_actuatorid: actuator adding damping/armature      (ntendon,)
+    tendon_actuatorid: actuator w/ damping/armature/efficiency (ntendon,)
     tendon_plasticadr: start addr in plastic state (-1: none) (ntendon,)
     tendon_treenum: number of trees along tendon's path      (ntendon,)
     tendon_treeid: first two tree ids along tendon's path    (ntendon, 2)
@@ -1790,6 +1790,8 @@ class Model:
     actuator_damping: linear damping coefficient             (*, nactuator)
     actuator_dampingpoly: high-order damping coefficients    (*, nactuator, 2)
     actuator_armature: armature added to target              (*, nactuator)
+    actuator_gravcomp: apply joint gravcomp via actuator     (nactuator,)
+    actuator_efficiency: forward and backdrive efficiency    (*, nactuator, 2)
     actuator_group: group for visibility and disabling       (nactuator,)
     actuator_forcelimited: is force limited                  (nactuator,)
     actuator_forcerange: range of forces                     (*, nactuator, 2)
@@ -1881,6 +1883,7 @@ class Model:
     Minv_block_adr: offset of the dof's tree block in the packed inverse inertia (nv,)
     Minv_block_dofmax: number of dofs of the largest tree
     flg_adhesion: flag indicating if model has passive adhesion
+    flg_efficiency: whether any actuator has efficiency < 1
     flg_gravcomp: whether any body has non-zero gravcomp
     has_fluid: True if wind, density, or viscosity are non-zero at put_model time
     flg_surfacevel: whether model has non-zero surfacevel
@@ -2519,6 +2522,8 @@ class Model:
   actuator_damping: array("*", "nactuator", float)
   actuator_dampingpoly: array("*", "nactuator", wp.vec2)
   actuator_armature: array("*", "nactuator", float)
+  actuator_gravcomp: array("nactuator", bool)
+  actuator_efficiency: array("*", "nactuator", wp.vec2)
   actuator_group: array("nactuator", int)
   actuator_forcelimited: array("nactuator", bool)
   actuator_forcerange: array("*", "nactuator", wp.vec2)
@@ -2606,6 +2611,7 @@ class Model:
   Minv_block_adr: array("nv", int)
   Minv_block_dofmax: int
   flg_adhesion: bool
+  flg_efficiency: bool
   flg_gravcomp: array(1, int)
   has_fluid: bool
   flg_surfacevel: bool

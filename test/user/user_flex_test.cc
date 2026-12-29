@@ -7225,5 +7225,34 @@ TEST_F(UserFlexTest, Dim0FluidViscosityRejectsInvalid) {
   }
 }
 
+TEST_F(UserFlexTest, NoCollidableElements) {
+  // the same tet twice has no boundary face (even if activelayers > nelem + 1);
+  // zero active layers leaves no collidable elements
+  const std::pair<const char*, const char*> kCases[] = {
+      {R"(element="0 1 2 3 0 1 2 3"/>)", "no path to a boundary face"},
+      {R"(element="0 1 2 3 0 1 2 3"><contact activelayers="4"/></flexcomp>)",
+       "no path to a boundary face"},
+      {R"(element="0 1 2 3"><contact activelayers="0"/></flexcomp>)",
+       "no collidable elements"},
+  };
+  for (const auto& [flex, expected_error] : kCases) {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <worldbody>
+        <body name="b">
+          <flexcomp name="f" type="direct" dim="3" mass="1" radius=".01"
+                    point="0 0 0  1 0 0  0 1 0  0 0 1" )") +
+                      flex + R"(
+        </body>
+      </worldbody>
+    </mujoco>
+    )";
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    EXPECT_THAT(m.get(), IsNull()) << flex;
+    EXPECT_THAT(error, HasSubstr(expected_error)) << flex;
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

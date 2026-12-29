@@ -131,16 +131,18 @@ MJAPI int mju_factorLU6(mjtNum A[36], int pivot[6]);
 // solve A*x = b given 6x6 LU factorization from mju_factorLU6
 MJAPI void mju_solveLU6(mjtNum x[6], const mjtNum LU[36], const mjtNum b[6], const int pivot[6]);
 
-// sparse reverse-order LU factorization, assume tree topology (only dofs in index, if given)
-//  LU = L + U; original = (U+I) * L; scratch is size n
+// sparse reverse-order LU factorization, assume DFS-preorder tree sparsity (index dofs only)
+//  LU = L + U; original = (U+I) * L; index must be a sorted ascending union of complete trees
+//  scratch is size n when index is NULL, or > max(index) otherwise (only scratch[index] touched)
 //  clamp pivots with magnitude below mjMINVAL, return first clamped dof index or -1 if none
-int mju_factorLUSparse(mjtNum* LU, int n, int* scratch,
-                       const int* rownnz, const int* rowadr, const int* colind, const int* index);
+MJAPI int mju_factorLUSparse(mjtNum* LU, int n, int* scratch,
+                             const int* rownnz, const int* rowadr, const int* colind,
+                             const int* index);
 
 // solve mat*res=vec given LU factorization of mat (only dofs in index, if given)
-void mju_solveLUSparse(mjtNum* res, const mjtNum* LU, const mjtNum* vec, int n,
-                       const int* rownnz, const int* rowadr, const int* diag, const int* colind,
-                       const int* index);
+MJAPI void mju_solveLUSparse(mjtNum* res, const mjtNum* LU, const mjtNum* vec, int n,
+                             const int* rownnz, const int* rowadr, const int* diag,
+                             const int* colind, const int* index);
 
 // solve QCQP in 2 dimensions:
 //  min  0.5*x'*A*x + x'*b  s.t.  sum (xi/di)^2 <= r^2

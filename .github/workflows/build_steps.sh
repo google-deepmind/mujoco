@@ -469,8 +469,9 @@ build_python_bindings() {
           -f "${TMPDIR}/mujoco_install/bin/Release/mujoco_usd.dll" ]]; then
         sdists+=(mujoco_usd-*.tar.gz)
     fi
+    # Clear MUJOCO_PLUGIN_PATH so setup.py auto-detects bin/mujoco_plugin.
     MUJOCO_PATH="${TMPDIR}/mujoco_install" \
-    MUJOCO_PLUGIN_PATH="${TMPDIR}/mujoco_install/bin/mujoco_plugin" \
+    MUJOCO_PLUGIN_PATH="" \
     MUJOCO_CMAKE_ARGS="--no-warn-unused-cli -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF -DFETCHCONTENT_BASE_DIR=${py_deps_dir}/_deps ${CCACHE_ARGS} ${CMAKE_ARGS} ${ext_deps_args[*]}" \
     pip wheel -v --no-deps --no-build-isolation "${sdists[@]}"
     _populate_ext_deps_cache "${py_deps_dir}"
@@ -825,8 +826,9 @@ _build_python_wheel() {
     mkdir -p "${py_deps_dir}/_deps"
     local ext_deps_args=()
     _setup_ext_deps_args
+    # Clear MUJOCO_PLUGIN_PATH so setup.py auto-detects ${prefix}/bin/mujoco_plugin.
     MUJOCO_PATH="${prefix}" \
-    MUJOCO_PLUGIN_PATH="${prefix}/bin/mujoco_plugin" \
+    MUJOCO_PLUGIN_PATH="" \
     MUJOCO_CMAKE_ARGS="--no-warn-unused-cli -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF -DFETCHCONTENT_BASE_DIR=${py_deps_dir}/_deps ${CCACHE_ARGS} ${CMAKE_ARGS} ${ext_deps_args[*]}" \
     pip wheel -v --no-deps -w python/dist "${sdists[@]}"
     _populate_ext_deps_cache "${py_deps_dir}"

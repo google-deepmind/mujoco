@@ -520,6 +520,13 @@ This is useful for example when the MJB is not available as a file on disk.)"));
         m.get()->flg_adhesion = val;
       });
 
+  mjModel.def_property(
+      "flg_efficiency",
+      [](const MjModelWrapper& m) { return m.get()->flg_efficiency; },
+      [](MjModelWrapper& m, bool val) {
+        m.get()->flg_efficiency = val;
+      });
+
 #define X(var)                   \
   mjModel.def_property_readonly( \
       #var, [](const MjModelWrapper& m) { return m.get()->var; });

@@ -4873,6 +4873,11 @@ void mjCGeom::Compile(void) {
     for (int i = 0; i < 5; i++) { fluid[i + 1] = fluid_coefs[i]; }
   }
 
+  // the mesh of an SDF plugin has no octree, the geom needs the plugin to compute distances
+  if (type == mjGEOM_SDF && !plugin.active && mesh->spec.plugin.active) {
+    throw mjCError(this, "sdf geom with a plugin mesh must also specify the plugin");
+  }
+
   // plugin
   if (plugin.active) {
     ResolveElementPlugin(this,
@@ -6018,6 +6023,12 @@ std::string mjCTexture::ResolvedFilePath() const {
 }
 
 
+// convert color channel to byte, clamping to [0, 1]; NaN is converted to 0
+static std::byte ColorToByte(double c) {
+  return static_cast<std::byte>(c > 0 ? 255 * std::min(c, 1.0) : 0);
+}
+
+
 // insert random dots
 static void randomdot(
     std::byte* rgb, const double* markrgb, int width, int height, double probability) {
@@ -6027,12 +6038,10 @@ static void randomdot(
   std::uniform_real_distribution<double> dist(0, 1);
 
   // sample
-  for (int r = 0; r < height; r++) {
-    for (int c = 0; c < width; c++) {
+  for (mjtSize r = 0; r < height; r++) {
+    for (mjtSize c = 0; c < width; c++) {
       if (dist(rng) < probability) {
-        for (int j = 0; j < 3; j++) {
-          rgb[3 * (r * width + c) + j] = (std::byte)(255 * markrgb[j]);
-        }
+        for (int j = 0; j < 3; j++) { rgb[3 * (r * width + c) + j] = ColorToByte(markrgb[j]); }
       }
     }
   }
@@ -6056,9 +6065,7 @@ double Sigmoid(double pos) {
 
 // blend two RGB colors in double precision using weight alpha in [0, 1] (0 -> rgb2, 1 -> rgb1)
 void BlendRgb(std::byte* rgb, const double* rgb1, const double* rgb2, double alpha) {
-  for (int j = 0; j < 3; j++) {
-    rgb[j] = (std::byte)(255 * (alpha * rgb1[j] + (1 - alpha) * rgb2[j]));
-  }
+  for (int j = 0; j < 3; j++) { rgb[j] = ColorToByte(alpha * rgb1[j] + (1 - alpha) * rgb2[j]); }
 }
 
 // sRGB transfer functions (IEC 61966-2-1)
@@ -6935,7 +6942,7 @@ static void FillUndefinedCubeFaces(std::vector<std::byte>& data,
       for (mjtSize k = 0; k < width; k++) {
         for (mjtSize s = 0; s < width; s++) {
           for (mjtSize j = 0; j < 3; j++) {
-            data[i * 3 * width * width + 3 * (k * width + s) + j] = (std::byte)(255 * rgb1[j]);
+            data[i * 3 * width * width + 3 * (k * width + s) + j] = ColorToByte(rgb1[j]);
           }
         }
       }
@@ -6977,9 +6984,9 @@ void mjCTexture::EvalScalar2D(int w, int h, std::vector<float>& out) const {
 void mjCTexture::Builtin2D(void) {
   std::byte RGB1[3], RGB2[3], RGBm[3];
   for (int j = 0; j < 3; j++) {
-    RGB1[j] = (std::byte)(255 * rgb1[j]);
-    RGB2[j] = (std::byte)(255 * rgb2[j]);
-    RGBm[j] = (std::byte)(255 * markrgb[j]);
+    RGB1[j] = ColorToByte(rgb1[j]);
+    RGB2[j] = ColorToByte(rgb2[j]);
+    RGBm[j] = ColorToByte(markrgb[j]);
   }
 
   // allocate float32 scalar field only when needed (hfield, color ramp, or contour marks)
@@ -7045,17 +7052,14 @@ void mjCTexture::Builtin2D(void) {
 
 // make builtin: Cube
 void mjCTexture::BuiltinCube(void) {
-  int w = width;
-  if (w > std::numeric_limits<int>::max() / w) {
-    throw mjCError(this, "Cube texture width is too large.");
-  }
+  int     w  = width;
   mjtSize ww = (mjtSize)w * (mjtSize)w;
 
   std::byte RGB1[3], RGB2[3], RGBm[3];
   for (int j = 0; j < 3; j++) {
-    RGB1[j] = (std::byte)(255 * rgb1[j]);
-    RGB2[j] = (std::byte)(255 * rgb2[j]);
-    RGBm[j] = (std::byte)(255 * markrgb[j]);
+    RGB1[j] = ColorToByte(rgb1[j]);
+    RGB2[j] = ColorToByte(rgb2[j]);
+    RGBm[j] = ColorToByte(markrgb[j]);
   }
 
   // allocate float32 scalar field only when needed (color ramp or contour marks)
@@ -7609,9 +7613,11 @@ void mjCTexture::LoadCubeSingle(std::string filename, const mjVFS* vfs) {
                    id);
   }
 
+  const mjtSize face_bytes = 3 * static_cast<mjtSize>(width) * width;
+
   // copy: repeated
   if (gridsize[0] == 1 && gridsize[1] == 1) {
-    memcpy(data_.data(), image.data(), 3 * width * width);
+    memcpy(data_.data(), image.data(), face_bytes);
   }
 
   // copy: grid
@@ -7641,12 +7647,14 @@ void mjCTexture::LoadCubeSingle(std::string filename, const mjVFS* vfs) {
       // load if specified
       if (i >= 0) {
         // extract sub-image
-        int rstart = width * (k / gridsize[1]);
-        int cstart = width * (k % gridsize[1]);
-        for (int j = 0; j < width; j++) {
-          memcpy(data_.data() + i * 3 * width * width + j * 3 * width,
-                 image.data() + (j + rstart) * 3 * w + 3 * cstart,
-                 3 * width);
+        const mjtSize rstart     = static_cast<mjtSize>(width) * (k / gridsize[1]);
+        const mjtSize cstart     = static_cast<mjtSize>(width) * (k % gridsize[1]);
+        const mjtSize row_bytes  = 3 * static_cast<mjtSize>(width);
+        const mjtSize img_stride = 3 * static_cast<mjtSize>(w);
+        for (mjtSize j = 0; j < width; j++) {
+          memcpy(data_.data() + static_cast<mjtSize>(i) * face_bytes + j * row_bytes,
+                 image.data() + (j + rstart) * img_stride + 3 * cstart,
+                 row_bytes);
         }
 
         // mark as defined
@@ -7730,7 +7738,8 @@ void mjCTexture::LoadCubeSeparate(const mjVFS* vfs) {
       }
 
       // copy data
-      memcpy(data_.data() + i * 3 * width * width, image.data(), 3 * width * width);
+      const mjtSize face_bytes = 3 * static_cast<mjtSize>(width) * width;
+      memcpy(data_.data() + static_cast<mjtSize>(i) * face_bytes, image.data(), face_bytes);
       image.clear();
 
       // mark as defined
@@ -7997,8 +8006,8 @@ void mjCTexture::Compile(const mjVFS* vfs) {
 
     // adjust height of cube texture
     if (type != mjTEXTURE_2D) {
-      if (width >= std::numeric_limits<int>::max() / 6) {
-        throw mjCError(this, "Invalid width of builtin texture");
+      if (width > std::numeric_limits<int>::max() / width) {
+        throw mjCError(this, "Cube texture width is too large.");
       }
       height = 6 * width;
     } else {
@@ -8550,8 +8559,11 @@ void mjCEquality::ResolveReferences(const mjCModel* m) {
     px2    = nullptr;
   }
 
-  // set missing body = world
+  // set missing body = world; site-based constraints require both sites
   if (object_type == mjOBJ_BODY && obj2id == -1) { obj2id = 0; }
+  if (object_type == mjOBJ_SITE && obj2id == -1) {
+    throw mjCError(this, "second site is required in equality constraint %d", nullptr, id);
+  }
 
   // make sure the two objects are different
   if (obj1id == obj2id) {
@@ -10483,6 +10495,13 @@ void mjCActuator::Compile(void) {
                      name.c_str(),
                      id);
     }
+    if (!std::isfinite(gainprm[8]) || gainprm[8] < 0) {
+      throw mjCError(this,
+                     "dcmotor ironsat (gainprm[8]) must be non-negative in actuator '%s' "
+                     "(id = %d)",
+                     name.c_str(),
+                     id);
+    }
   }
 
   // pid dynamics are pid-only
@@ -10547,6 +10566,42 @@ void mjCActuator::Compile(void) {
                    name.c_str(),
                    id);
   }
+
+  // check efficiency bounds and supported transmissions
+  for (int i = 0; i < 2; i++) {
+    if (!std::isfinite(efficiency[i]) || efficiency[i] < mjMINVAL || efficiency[i] > 1) {
+      throw mjCError(this,
+                     "efficiency must be finite and in (0, 1] (at least mjMINVAL) in "
+                     "actuator '%s' (id = %d)",
+                     name.c_str(),
+                     id);
+    }
+  }
+  if (efficiency[0] < 1 || efficiency[1] < 1) {
+    if (trntype == mjTRN_JOINT || trntype == mjTRN_JOINTINPARENT) {
+      const mjCJoint* pjnt = static_cast<const mjCJoint*>(ptarget);
+      if (pjnt->spec.type != mjJNT_HINGE && pjnt->spec.type != mjJNT_SLIDE) {
+        throw mjCError(this,
+                       "efficiency < 1 requires a hinge or slide joint in actuator '%s' "
+                       "(id = %d)",
+                       name.c_str(),
+                       id);
+      }
+      if (pjnt->is_actfrclimited()) {
+        throw mjCError(this,
+                       "efficiency < 1 in actuator '%s' (id = %d) conflicts with joint "
+                       "actuatorfrcrange; use actuator forcerange instead",
+                       name.c_str(),
+                       id);
+      }
+    } else if (trntype != mjTRN_TENDON) {
+      throw mjCError(this,
+                     "efficiency < 1 requires joint or tendon transmission in actuator '%s' "
+                     "(id = %d)",
+                     name.c_str(),
+                     id);
+    }
+  }
   if (armature != 0 && trntype == mjTRN_TENDON) {
     const mjCTendon* pten = static_cast<const mjCTendon*>(ptarget);
     for (const mjCWrap* wrap : pten->path) {
@@ -10560,6 +10615,46 @@ void mjCActuator::Compile(void) {
                          name.c_str(),
                          id);
         throw mjCError(this, "%s", msg);
+      }
+    }
+  }
+
+  // check gravcomp only valid for 1-DOF joint transmission with nonzero gear
+  if (gravcomp) {
+    if (trntype != mjTRN_JOINT && trntype != mjTRN_JOINTINPARENT) {
+      throw mjCError(this,
+                     "gravcomp requires joint or jointinparent transmission in actuator '%s' "
+                     "(id = %d)",
+                     name.c_str(),
+                     id);
+    }
+    const mjCJoint* pjnt = static_cast<const mjCJoint*>(ptarget);
+    if (pjnt->spec.type != mjJNT_HINGE && pjnt->spec.type != mjJNT_SLIDE) {
+      throw mjCError(this,
+                     "gravcomp requires a hinge or slide joint in actuator '%s' (id = %d)",
+                     name.c_str(),
+                     id);
+    }
+    if ((mjtNum)gear[0] == 0) {
+      throw mjCError(this,
+                     "gravcomp requires nonzero gear[0] in actuator '%s' (id = %d)",
+                     name.c_str(),
+                     id);
+    }
+    if (gaintype == mjGAIN_DCMOTOR && !plugin.active) {
+      if (ctrlspec_ == mjINPUT_NONE || ctrlnum_ == 0) {
+        throw mjCError(this,
+                       "gravcomp cannot be used with passive dcmotor (input='none') in "
+                       "actuator '%s' (id = %d)",
+                       name.c_str(),
+                       id);
+      }
+      if (!((mjtNum)gainprm[1] > 0)) {
+        throw mjCError(this,
+                       "gravcomp requires a positive motor constant for dcmotor actuator '%s' "
+                       "(id = %d)",
+                       name.c_str(),
+                       id);
       }
     }
   }
