@@ -421,6 +421,8 @@ def _island_dsu_metric_couplings(enable_sleep: bool = False):
     actuator_gaintype: wp.array[int],
     actuator_biastype: wp.array[int],
     actuator_trnid: wp.array[wp.vec2i],
+    actuator_damping: wp.array2d[float],
+    actuator_dampingpoly: wp.array2d[wp.vec2],
     # Data in:
     nefc_in: wp.array[int],
     tree_awake_in: wp.array2d[int],
@@ -446,6 +448,10 @@ def _island_dsu_metric_couplings(enable_sleep: bool = False):
         tendon_stiffnesspoly,
         tendon_damping,
         tendon_dampingpoly,
+        actuator_trntype,
+        actuator_trnid,
+        actuator_damping,
+        actuator_dampingpoly,
         worldid,
         idx,
       ):
@@ -925,6 +931,8 @@ def direct_dsu(m: types.Model, d: types.Data, island_parent: wp.array2d[int], sk
           m.actuator_gaintype,
           m.actuator_biastype,
           m.actuator_trnid,
+          m.actuator_damping,
+          m.actuator_dampingpoly,
           d.nefc,
           d.tree_awake,
           world_can_sleep,

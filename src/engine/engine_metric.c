@@ -5062,7 +5062,7 @@ static int dofDampPossible(const mjModel* m, int i) {
   }
   return m->dof_damping[i] > 0 ||
          !mju_isZero(m->dof_dampingpoly + mjNPOLY*i, mjNPOLY) ||
-         m->jnt_actuatorid[m->dof_jntid[i]] != -1;
+         mj_actuatorHasDamping(m, mjOBJ_JOINT, m->dof_jntid[i]);
 }
 
 
@@ -5591,6 +5591,16 @@ void mj_effActuation(const mjModel* m, mjData* d, int flg_factor) {
       }
       mjtNum gv = mju_max(0, -mjd_actuatorVelDeriv(m, d, i));
       mjtNum gp = mju_max(0, -mjd_actuatorLenDeriv(m, d, i));
+      if (m->flg_efficiency && !mjDISABLED(mjDSBL_FRICTIONLOSS) && !mjDISABLED(mjDSBL_CONSTRAINT)) {
+        const mjtNum* eta = m->actuator_efficiency + 2*i;
+        if (eta[0] < 1 || eta[1] < 1) {
+          mjtNum mu_dif;
+          mj_actuatorEfficiencyMu(eta, NULL, &mu_dif);
+          mjtNum scale = 1 - mu_dif;
+          gv *= scale;
+          gp *= scale;
+        }
+      }
       if (!gv && !gp) {
         continue;
       }

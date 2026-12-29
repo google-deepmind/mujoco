@@ -772,8 +772,13 @@ Force clamping at joint input with :ref:`joint/actuatorfrcrange<body-joint-actua
   instead: a :ref:`pid<actuator-pid>` or :ref:`dcmotor<actuator-dcmotor>` with the required subset of ``pos``, ``vel``
   and ``ff`` :ref:`inputs<actuator-pid-input>`, its output bounded by :ref:`forcerange<actuator-general-forcerange>`.
   This keeps the limit on the actuator that produces the force, and the :ref:`actuatorfrc<sensor-actuatorfrc>` sensor
-  reports the force actually applied. To include active gravity compensation inside that same :at:`forcerange` budget,
-  set :ref:`actuator/gravcomp<actuator-general-gravcomp>` to "true" (see :ref:`Gravity compensation <CGravcomp>`).
+  reports the force actually applied.
+
+  A direct joint actuator with :ref:`efficiency<actuator-general-efficiency>` below 1 cannot use a joint-level limit.
+  The limit clamps the sum, but friction depends on each motor's torque, even when the torques cancel. Use
+  :at:`forcerange` instead, in actuator units. For example, with ``gear="2"``, use ``forcerange="-12.5 12.5"`` to
+  limit the torque before losses to ±25 N·m. To include gravity compensation in both the force limit and friction, set
+  :ref:`actuator/gravcomp<actuator-general-gravcomp>` to "true" (see :ref:`Gravity compensation <CGravcomp>`).
 
   Joint clamping remains useful when the transmission combines actuator forces across joints, yet each joint is
   driven by a single torque-limited motor:
@@ -845,8 +850,9 @@ force at each joint after all transmissions (see :ref:`Actuation <geActuation>`)
 All three modes turn off when :ref:`gravity<option-flag-gravity>` is disabled or zero. Both active modes exclude the
 force from ``mjData.qfrc_passive``, so ``mjData.qfrc_inverse`` includes it. Only
 :ref:`actuator/gravcomp<actuator-general-gravcomp>` feeds :ref:`dcmotor<actuator-dcmotor>` voltage, current dynamics,
-and thermal heating. On ball and free joints, :ref:`joint/actuatorgravcomp<body-joint-actuatorgravcomp>` is neither
-clamped nor sensed by :el:`jointactuatorfrc`.
+and winding heat. It is also the only mode in which the holding force contributes to load-dependent friction from
+:ref:`efficiency<actuator-general-efficiency>`. On ball and free joints,
+:ref:`joint/actuatorgravcomp<body-joint-actuatorgravcomp>` is neither clamped nor sensed by :el:`jointactuatorfrc`.
 
 **Floating bases.** Each compensated link contributes to all joints between it and the world, including the free
 joint of a floating base. Setting :at:`gravcomp` on a limb actuator routes only its own joint's share through the

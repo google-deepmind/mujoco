@@ -565,6 +565,10 @@ def implicit(m: Model, d: Data) -> Data:
     raise ValueError('implicit requires JAX backend implementation.')
 
   qderiv = derivative.deriv_smooth_vel(m, d)
+  if m.flg_efficiency:
+    eff_deriv = derivative.deriv_actuator_efficiency_vel(m, d)
+    if eff_deriv is not None:
+      qderiv = eff_deriv if qderiv is None else qderiv + eff_deriv
 
   qacc = d.qacc
   if qderiv is not None:
@@ -594,6 +598,8 @@ def _forward(m: Model, d: Data, skip_sensor: bool = False) -> Data:
 
   if d._impl.efc_J.size == 0:  # pyrefly: ignore[missing-attribute]
     d = constraint.capstan_refresh_tref(m, d)
+    if m.flg_efficiency:
+      d, _ = constraint.efficiency_refresh(m, d)
     d = d.replace(qacc=d.qacc_smooth)
   else:
     d = named_scope(solver.solve)(m, d)

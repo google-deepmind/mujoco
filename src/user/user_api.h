@@ -317,7 +317,8 @@ MJAPI const char* mjs_setToDCMotor(mjsActuator* actuator,
                                    double       controller[6],
                                    double       thermal[6],
                                    double       lugre[5],
-                                   int          ctrlspec);
+                                   int          ctrlspec,
+                                   double       ironsat);
 
 
 //---------------------------------- Add assets ----------------------------------------------------

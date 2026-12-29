@@ -2659,6 +2659,9 @@ TEST_F(ValidateReferencesTest, TendonsAndActuators) {
   model->actuator_actnum[0] = 0;
   model->actuator_gaintype[0] = mjGAIN_DCMOTOR;
   EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+  EXPECT_INVALID(actuator_gainprm[8], -0.1, "ironsat");
+  EXPECT_INVALID(actuator_gainprm[8], std::numeric_limits<mjtNum>::quiet_NaN(),
+                 "ironsat");
   model->actuator_ctrladr[0] = 0;
   model->actuator_ctrlnum[0] = 5;
   model->nu = 6;
@@ -3783,6 +3786,90 @@ TEST_F(EngineIoTest, FlexDim0ViscositySaveLoadAndValidate) {
   loaded->flex_viscosity[1] = 0.2;
   EXPECT_THAT(mj_validateReferences(loaded.get()), HasSubstr("flex_viscosity"));
   loaded->flex_viscosity[1] = 0.0;
+
+  EXPECT_THAT(mj_validateReferences(loaded.get()), IsNull());
+}
+
+TEST_F(EngineIoTest, ActuatorEfficiencySaveLoadAndValidate) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="slider"/>
+      <body>
+        <joint name="jh"/>
+        <geom size="0.1"/>
+        <site name="crank" pos="0.2 0 0"/>
+      </body>
+      <body pos="1 0 0">
+        <joint name="jb" type="ball"/>
+        <geom size="0.1"/>
+      </body>
+      <body pos="2 0 0">
+        <joint name="jf" type="free"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor name="mh" joint="jh" efficiency="0.7 0.57"/>
+      <motor name="mb" joint="jb"/>
+      <motor name="mf" joint="jf"/>
+      <motor name="ms" site="crank"/>
+      <motor name="msc" cranksite="crank" slidersite="slider" cranklength="0.5"/>
+    </actuator>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(kXml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_THAT(mj_validateReferences(model.get()), IsNull());
+  EXPECT_EQ(model->flg_efficiency, 1);
+
+  // Binary MJB save/load round-trip preserves flg_efficiency and values.
+  std::vector<char> mjb(mj_sizeModel(model.get()));
+  mj_saveModel(model.get(), nullptr, mjb.data(), mjb.size());
+  MjModelPtr loaded(mj_loadModelBuffer(mjb.data(), mjb.size()));
+  ASSERT_THAT(loaded.get(), NotNull());
+  EXPECT_THAT(mj_validateReferences(loaded.get()), IsNull());
+  EXPECT_EQ(loaded->flg_efficiency, 1);
+  EXPECT_MJTNUM_EQ(loaded->actuator_efficiency[0], 0.7);
+  EXPECT_MJTNUM_EQ(loaded->actuator_efficiency[1], 0.57);
+  EXPECT_MJTNUM_EQ(loaded->actuator_efficiency[2], 1.0);
+  EXPECT_MJTNUM_EQ(loaded->actuator_efficiency[3], 1.0);
+
+  // Out-of-range and non-finite values are rejected in both entries.
+  const mjtNum bad_vals[] = {
+      static_cast<mjtNum>(0),
+      static_cast<mjtNum>(-0.1),
+      static_cast<mjtNum>(1.1),
+      static_cast<mjtNum>(1e-20),
+      std::numeric_limits<mjtNum>::quiet_NaN(),
+      std::numeric_limits<mjtNum>::infinity(),
+      -std::numeric_limits<mjtNum>::infinity(),
+  };
+  for (int idx : {0, 1}) {
+    const mjtNum orig = loaded->actuator_efficiency[idx];
+    for (mjtNum bad : bad_vals) {
+      loaded->actuator_efficiency[idx] = bad;
+      EXPECT_THAT(mj_validateReferences(loaded.get()),
+                  HasSubstr("actuator_efficiency"))
+          << "idx=" << idx << " bad=" << bad;
+    }
+    loaded->actuator_efficiency[idx] = orig;
+  }
+
+  loaded->jnt_actfrclimited[0] = 1;
+  EXPECT_THAT(mj_validateReferences(loaded.get()),
+              HasSubstr("jnt_actfrclimited"));
+  loaded->jnt_actfrclimited[0] = 0;
+
+  // Unsupported transmissions and joint types are rejected when < 1.
+  for (int a = 1; a < 5; ++a) {
+    loaded->actuator_efficiency[2 * a] = static_cast<mjtNum>(0.8);
+    EXPECT_THAT(mj_validateReferences(loaded.get()),
+                HasSubstr("actuator_efficiency"))
+        << "actuator=" << a;
+    loaded->actuator_efficiency[2 * a] = 1;
+  }
 
   EXPECT_THAT(mj_validateReferences(loaded.get()), IsNull());
 }

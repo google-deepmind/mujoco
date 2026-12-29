@@ -164,9 +164,10 @@ while mj_inverse maps from acceleration to force. Mathematically these functions
 numerically this may not always be the case because the forward dynamics rely on a constraint optimization algorithm
 which is usually terminated early. The difference between the results of forward and inverse dynamics can be computed
 with the function :ref:`mj_compareFwdInv`, which can be thought of as another solver accuracy check (as well as a
-general sanity check). With actuator-driven tendons that have :ref:`capstan friction<CCapstan>`, :ref:`mj_inverse`
-reads ``mjData.actuator_force`` as given rather than computing actuation, so call :ref:`mj_fwdActuation` (or
-:ref:`mj_forward`) first.
+general sanity check). With actuator-driven tendons that have :ref:`capstan friction<CCapstan>`, or actuators with
+:ref:`efficiency<actuator-general-efficiency>` below 1, :ref:`mj_inverse` reads ``mjData.actuator_force`` as given
+rather than computing actuation, so call :ref:`mj_fwdActuation` (or :ref:`mj_forward`) first (with zero
+``mjData.actuator_force``, actuator efficiency sees only static friction loss).
 
 The skip version of :ref:`mj_forward` and :ref:`mj_inverse` are useful for example when qpos was unchanged but qvel was
 changed (usually in the context of finite differencing). Then there is no point repeating the computations that only

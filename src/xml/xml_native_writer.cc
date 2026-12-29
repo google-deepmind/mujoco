@@ -226,7 +226,9 @@ bool SameActuator(const mjsActuator& a, const mjsActuator& b) {
         break;
     }
   }
-  return a.ctrlspec == b.ctrlspec;
+  return a.ctrlspec == b.ctrlspec &&
+         a.efficiency[0] == b.efficiency[0] &&
+         a.efficiency[1] == b.efficiency[1];
 }
 
 // the input attribute of a signature: so3 chart keyword, the none keyword, or input tokens
@@ -1625,6 +1627,10 @@ const mjXActuatorEntry* mjXWriter::ShortcutEntry(const mjsActuator* actuator,
   // reload: the class default, the tag's mechanical attributes, then the shortcut
   mjsActuator copy = defact;
   CopyRows(&copy, actuator, entry->rows, entry->n, writingdefaults);
+  if (type != mjACTUATOR_ORIENTATION && type != mjACTUATOR_ADHESION) {
+    copy.efficiency[0] = actuator->efficiency[0];
+    copy.efficiency[1] = actuator->efficiency[1];
+  }
 
   // a written saturation replaces the class torque limit, as in the reader
   if (type == mjACTUATOR_DCMOTOR && !std::equal(s->saturation, s->saturation + 3, d->saturation)) {
@@ -1688,6 +1694,14 @@ XMLElement* mjXWriter::OneActuator(XMLElement* section, const mjCActuator* pactu
 
   // defaults and regular: the mechanical attributes of the tag
   WriteAttrTable(elem, actuator, &defact, entry->rows, entry->n);
+  if (type != mjACTUATOR_ORIENTATION && type != mjACTUATOR_ADHESION) {
+    if (actuator->efficiency[0] != actuator->efficiency[1] ||
+        defact.efficiency[0] != defact.efficiency[1]) {
+      WriteAttr(elem, "efficiency", 2, actuator->efficiency, defact.efficiency);
+    } else {
+      WriteAttr(elem, "efficiency", 1, actuator->efficiency, defact.efficiency);
+    }
+  }
   WriteAttr(elem, "cranklength", 1, &actuator->cranklength, &defact.cranklength);
 
   // a range which is inherited stays so in what the spec gives; compilation resolves it
@@ -1763,6 +1777,7 @@ XMLElement* mjXWriter::OneActuator(XMLElement* section, const mjCActuator* pactu
       WriteAttr(elem, "motorconst", 2, s.motorconst, d.motorconst, true);
       WriteAttr(elem, "resistance", 1, &s.resistance, &d.resistance);
       WriteAttr(elem, "saturation", 3, s.saturation, d.saturation, true);
+      WriteAttr(elem, "ironsat", 1, &s.ironsat, &d.ironsat);
       WriteAttr(elem, "inductance", 2, s.inductance, d.inductance, true);
       WriteAttr(elem, "cogging", 3, s.cogging, d.cogging, true);
       WriteAttr(elem, "controller", 6, s.controller, d.controller, true);

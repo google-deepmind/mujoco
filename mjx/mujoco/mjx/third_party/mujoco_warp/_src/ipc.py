@@ -6044,6 +6044,16 @@ def ipc(
     ctx.efm_con = fric_efm_con
   else:
     ctx.efm_con = None
+  # Shift asymmetric actuator-efficiency rows once outside wp.capture_while so inner solves and
+  # merit evaluations share the translated box with no allocations inside the loop.
+  eff_state = solver.efficiency_begin(
+    m,
+    d,
+    ctx=ctx,
+    efm_con=ctx.efm_con,
+    recompute_qacc_smooth=not smooth.skip_qacc_smooth(m, d),
+    visc_state=ctx.visc_state,
+  )
   solver.update_qfrc_smooth_eff(m, d, ctx)
 
   # Outer loop
@@ -6087,7 +6097,8 @@ def ipc(
         ctx=ctx,
         skip=ws.ws_done,
         qfrc_smooth_eff_ready=True,
-        qacc_smooth_valid=ws.fric_world_skip if skip_fric_smooth else None,
+        qacc_smooth_valid=ws.fric_world_skip if (skip_fric_smooth and eff_state is None) else None,
+        eff_state=eff_state,
       )
       forward.launch_discrete_free_gyro(m, d, d.qacc, d.qacc, False, skip=ws.ws_done)
       _efc_row_force(m, d, ws)
@@ -6286,6 +6297,9 @@ def ipc(
     for _ in range(outer_cap):
       _ipc_outer_iteration()
 
+  if eff_state is not None and eff_state.save_qacc_smooth is not None:
+    wp.copy(d.qacc_smooth, eff_state.save_qacc_smooth)
+
   # Prepare committed accelerations and velocities
   wp.launch(
     _ipc_prepare_commit_kernel(warn_overflow),
@@ -6310,7 +6324,9 @@ def ipc(
   )
 
   # Evaluate native constraint forces at committed qacc and add pairs' normal and friction forces
-  solver.update_constraint(m, d, ctx)
+  solver.update_constraint(m, d, ctx, eff_shifted=eff_state is not None)
+  if eff_state is not None:
+    solver.efficiency_end(m, d, eff_state, restore_qacc_smooth=False)
   wp.launch(
     _ipc_add_qfrc_rows_kernel,
     dim=(d.nworld, m.nv),

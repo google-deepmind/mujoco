@@ -1113,6 +1113,11 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
   int            nrow = entry ? entry->n : kGeneralAttrsN;
   ReadAttrTable(elem, actuator, actuator->element, rows, nrow);
 
+  // read efficiency, either one or two values; if one, copy to second value
+  if (ReadAttr(elem, "efficiency", 2, actuator->efficiency, text, false, false) == 1) {
+    actuator->efficiency[1] = actuator->efficiency[0];
+  }
+
   // transmission target and type
   static constexpr struct {
     const char* attr;
@@ -1252,6 +1257,7 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
           actuator->forcelimited  = mjLIMITED_AUTO;
           actuator->forcerange[0] = actuator->forcerange[1] = 0;
         }
+        ReadAttr(elem, "ironsat", 1, &s.ironsat, text);
         // L and timeconst are alternatives: an authored L alone replaces the inherited timeconst
         if (ReadAttr(elem, "inductance", 2, s.inductance, text, false, false) == 1) {
           s.inductance[1] = 0;

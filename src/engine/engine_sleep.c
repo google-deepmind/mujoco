@@ -584,8 +584,10 @@ int mj_wakeTendon(const mjModel* m, mjData* d) {
         treenum == 2) {
       has_capstan = tendonHasActiveCapstan(m, d, i);
     }
+    int has_eff = m->flg_efficiency && mj_actuatorHasEfficiency(m, mjOBJ_TENDON, i);
     int has_friction = !mjDISABLED(mjDSBL_CONSTRAINT) && !mjDISABLED(mjDSBL_FRICTIONLOSS) &&
-                       (treenum == 2) && (m->tendon_frictionloss[i] > 0 || has_capstan);
+                       (treenum == 2) &&
+                       (m->tendon_frictionloss[i] > 0 || has_capstan || has_eff);
     int is_constraint = has_limit || has_friction;
     int is_metric = mj_isMetric(m) && mj_effTendonPossible(m, i);
     if (!is_constraint && !is_metric) {

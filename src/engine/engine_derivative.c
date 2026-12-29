@@ -4625,8 +4625,8 @@ static int tendonActFrcClamped(const mjModel* m, const mjData* d, int tendon_id)
 #define DCMOTOR_SAT_DIMAX 4  // dimax clamped
 
 
-// compute DC motor saturation bitmask (DCMOTOR_SAT_*)
-static int dcmotorSaturation(const mjModel* m, const mjData* d, int i) {
+// compute DC motor saturation bitmask (DCMOTOR_SAT_*) and optional magnetic-saturation slope
+static int dcmotorSaturation(const mjModel* m, const mjData* d, int i, mjtNum* sech2) {
   int flags = 0;
   int v_clamped = 0;
   mjtNum V = dcmotorVoltage(m, d, i, &v_clamped);
@@ -4649,6 +4649,18 @@ static int dcmotorSaturation(const mjModel* m, const mjData* d, int i) {
     int oadr = m->actuator_outadr[i];
     mjtNum R = mj_dcmotorResistance(m, d, i);
     f_elec = (K / R) * (V - K * d->actuator_velocity[oadr]);
+  }
+
+  // apply magnetic saturation before checking force limits
+  mjtNum scale = 1;
+  if (m->actuator_gaintype[i] == mjGAIN_DCMOTOR && gainprm[8] > 0) {
+    mjtNum tau_sat = gainprm[8];
+    mjtNum t = mju_tanh(f_elec / tau_sat);
+    f_elec = tau_sat * t;
+    scale = 1 - t * t;
+  }
+  if (sech2) {
+    *sech2 = scale;
   }
 
   if (m->actuator_forcelimited[i]) {
@@ -4675,7 +4687,7 @@ static int dcmotorSaturation(const mjModel* m, const mjData* d, int i) {
 
 // return 1 if DC motor i's electrical force is clamped by forcerange or tendon actfrcrange
 static int dcmotorElecClamped(const mjModel* m, const mjData* d, int i) {
-  return (dcmotorSaturation(m, d, i) & DCMOTOR_SAT_FORCE) != 0;
+  return (dcmotorSaturation(m, d, i, NULL) & DCMOTOR_SAT_FORCE) != 0;
 }
 
 
@@ -4815,7 +4827,8 @@ mjtNum mjd_actuatorLenDeriv(const mjModel* m, const mjData* d, int i) {
 
   // DC motor controller position loop
   else if (m->actuator_gaintype[i] == mjGAIN_DCMOTOR) {
-    int sat = dcmotorSaturation(m, d, i);
+    mjtNum sech2 = 1;
+    int sat = dcmotorSaturation(m, d, i, &sech2);
     if ((sat & DCMOTOR_SAT_FORCE) == 0) {
       const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*i;
       const mjtNum* gainprm = m->actuator_gainprm + mjNGAIN*i;
@@ -4838,13 +4851,13 @@ mjtNum mjd_actuatorLenDeriv(const mjModel* m, const mjData* d, int i) {
           mjtNum R = mj_dcmotorResistance(m, d, i);
           mjtNum K = gainprm[1];
           mjtNum s = 1 - mju_exp(-m->opt.timestep / te);
-          bias_len += K * dVdl * s / R;
+          bias_len += (K * dVdl * s / R) * sech2;
         }
       } else if (dVdl != 0) {
         // stateless: K/R * dVdl = -kp * R0 / R
         mjtNum R = mj_dcmotorResistance(m, d, i);
         mjtNum K = gainprm[1];
-        bias_len += K * dVdl / R;
+        bias_len += (K * dVdl / R) * sech2;
       }
     }
   }
@@ -4863,9 +4876,10 @@ mjtNum mjd_actuatorVelDeriv(const mjModel* m, const mjData* d, int i) {
   int oadr = m->actuator_outadr[i];
   mjtNum bias_vel = 0, gain_vel = 0;
   int sat_dc = 0;
+  mjtNum sech2 = 1;
   if (m->actuator_biastype[i] == mjBIAS_DCMOTOR ||
       m->actuator_gaintype[i] == mjGAIN_DCMOTOR) {
-    sat_dc = dcmotorSaturation(m, d, i);
+    sat_dc = dcmotorSaturation(m, d, i, &sech2);
   }
 
   // affine bias
@@ -4886,7 +4900,7 @@ mjtNum mjd_actuatorVelDeriv(const mjModel* m, const mjData* d, int i) {
     if (dynprm[0] <= 0 && (sat_dc & DCMOTOR_SAT_FORCE) == 0) {
       mjtNum R = mj_dcmotorResistance(m, d, i);
       mjtNum K = gainprm[1];
-      bias_vel -= K * K / R;
+      bias_vel -= (K * K / R) * sech2;
     }
   }
 
@@ -4931,13 +4945,13 @@ mjtNum mjd_actuatorVelDeriv(const mjModel* m, const mjData* d, int i) {
           mjtNum R = mj_dcmotorResistance(m, d, i);
           mjtNum K = gainprm[1];
           mjtNum s = 1 - mju_exp(-m->opt.timestep / te);
-          bias_vel += K * (dVdw - K) * s / R;
+          bias_vel += (K * (dVdw - K) * s / R) * sech2;
         }
       } else if (dVdw != 0) {
         // stateless: controller terms only (back-EMF handled in bias block)
         mjtNum R = mj_dcmotorResistance(m, d, i);
         mjtNum K = gainprm[1];
-        bias_vel += K * dVdw / R;
+        bias_vel += (K * dVdw / R) * sech2;
       }
     }
 
@@ -5064,6 +5078,40 @@ void mjd_actuator_vel(const mjModel* m, mjData* d) {
         addJTBJSparse(m, d->qDeriv, d->actuator_moment, &bias_vel, 1, oadr+k,
                       d->moment_rownnz, d->moment_rowadr, d->moment_colind);
       }
+    }
+  }
+}
+
+
+// add asymmetric actuator-efficiency midpoint damping (-mu_dif * d qfrc_actuator / d qvel)
+// to d->qDeriv for implicit integration (kept out of mjd_smooth_vel)
+void mjd_actuatorEfficiency_vel(const mjModel* m, mjData* d) {
+  if (!m->flg_efficiency || mjDISABLED(mjDSBL_ACTUATION) ||
+      mjDISABLED(mjDSBL_FRICTIONLOSS) || mjDISABLED(mjDSBL_CONSTRAINT)) {
+    return;
+  }
+
+  int nactuator = m->nactuator;
+  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
+  for (int i=0; i < nactuator; i++) {
+    const mjtNum* eta = m->actuator_efficiency + 2*i;
+    if (eta[0] >= 1 && eta[1] >= 1) {
+      continue;
+    }
+    mjtNum mu_dif;
+    mj_actuatorEfficiencyMu(eta, NULL, &mu_dif);
+    if (mu_dif == 0) {
+      continue;
+    }
+    if (mjd_actuatorDerivSkip(m, d, i, sleep_filter) || !actuatorIsSingleChain(m, d, i)) {
+      continue;
+    }
+
+    mjtNum bias_vel = -mu_dif * mjd_actuatorVelDeriv(m, d, i);
+    if (bias_vel != 0) {
+      int oadr = m->actuator_outadr[i];
+      addJTBJSparse(m, d->qDeriv, d->actuator_moment, &bias_vel, 1, oadr,
+                    d->moment_rownnz, d->moment_rowadr, d->moment_colind);
     }
   }
 }

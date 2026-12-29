@@ -183,7 +183,7 @@ def discrete_acc(m: Model, d: Data, qacc: wp.array2d[float]):
   elif m.opt.integrator == IntegratorType.IMPLICITFAST:
     qDeriv = wp.empty((d.nworld, m.nC), dtype=float)
     free_block = wp.empty((d.nworld, m.body_freeadr.size), dtype=mat66)
-    derivative.deriv_smooth_vel(m, d, qDeriv, free_block)
+    derivative.deriv_implicit_vel(m, d, qDeriv, free_block)
     mul_m(m, d, qfrc, d.qacc, M=qDeriv)
 
     # standalone free bodies: overwrite block rows with the unsymmetric local product,
@@ -249,8 +249,11 @@ def inv_constraint(m: Model, d: Data):
       outputs=[d.qfrc_constraint],
     )
 
+  eff_state = constraint.efficiency_shift(m, d, shift_qfrc=False)
   ctx = solver.create_inverse_context(m, d)
   solver.init_context(m, d, ctx, grad=False)
+  if eff_state is not None:
+    constraint.efficiency_restore(m, d, eff_state)
 
 
 def inverse(m: Model, d: Data):

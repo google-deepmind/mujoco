@@ -178,6 +178,37 @@ def check_discrete(m: Model):
       raise ValueError("Discrete integrator: sleep with flex not yet supported")
 
 
+@wp.func
+def _dcmotor_atanh(u: float) -> float:
+  # polynomial avoids cancellation of log((1 + u) / (1 - u)) near zero
+  if wp.abs(u) < 0.2:
+    u2 = u * u
+    return u * (1.0 + u2 * (1.0 / 3.0 + u2 * (0.2 + u2 * (1.0 / 7.0 + u2 / 9.0))))
+  return 0.5 * wp.log((1.0 + u) / (1.0 - u))
+
+
+@wp.func
+def _clamp_dcmotor_current(
+  # In:
+  current: float,
+  forcerange: wp.vec2,
+  K: float,
+  tau_sat: float,
+) -> float:
+  if tau_sat <= 0.0:
+    return wp.clamp(current, forcerange[0] / K, forcerange[1] / K)
+
+  # invert tau = tau_sat * tanh(K * i / tau_sat); bounds outside (-tau_sat, tau_sat) are
+  # unreachable by any finite current and are skipped (also guards degenerate ranges)
+  u0 = forcerange[0] / tau_sat
+  u1 = forcerange[1] / tau_sat
+  if u0 > -1.0 and u0 < 1.0:
+    current = wp.max(current, (tau_sat / K) * _dcmotor_atanh(u0))
+  if u1 > -1.0 and u1 < 1.0:
+    current = wp.min(current, (tau_sat / K) * _dcmotor_atanh(u1))
+  return current
+
+
 @cache_kernel
 def _next_position(enable_sleep: bool = False):
   @wp.kernel(module="unique", enable_backward=False)
@@ -402,20 +433,22 @@ def _next_activation(disable_actuator: bool = False):
           te = wp.max(MJ_MINVAL, dynprm[0])
           act = act + act_dot * te * (1.0 - wp.exp(-opt_timestep[opt_timestep_id] / te))
         elif offset == slots[3]:  # bristle
-          F_C = biasprm[3]
-          F_S = biasprm[4]
-          v_S = biasprm[5]
-          sigma0 = dynprm[5]
-          velocity = actuator_velocity_in[worldid, uid]
-          g = util_misc.lugre_stribeck(velocity, F_C, F_S, v_S)
+          # bristle ZOH ignores act_dot, so skip explicitly when disabled
+          if act_dot_mask != 0.0:
+            F_C = biasprm[3]
+            F_S = biasprm[4]
+            v_S = biasprm[5]
+            sigma0 = dynprm[5]
+            velocity = actuator_velocity_in[worldid, uid]
+            g = util_misc.lugre_stribeck(velocity, F_C, F_S, v_S)
 
-          a = -sigma0 * wp.abs(velocity) / wp.max(MJ_MINVAL, g)
-          h = opt_timestep[opt_timestep_id]
-          exp_ah = wp.exp(a * h)
-          int_h = h
-          if wp.abs(a) > MJ_MINVAL:
-            int_h = (exp_ah - 1.0) / a
-          act = exp_ah * act + int_h * velocity
+            a = -sigma0 * wp.abs(velocity) / wp.max(MJ_MINVAL, g)
+            h = opt_timestep[opt_timestep_id]
+            exp_ah = wp.exp(a * h)
+            int_h = h
+            if wp.abs(a) > MJ_MINVAL:
+              int_h = (exp_ah - 1.0) / a
+            act = exp_ah * act + int_h * velocity
         elif offset == slots[1]:  # integral
           act = act + act_dot * opt_timestep[opt_timestep_id]
           Imax = dynprm[8]
@@ -3831,7 +3864,7 @@ def implicit_qlu(m: Model, d: Data, qLU: Optional[wp.array2d[float]] = None, fre
   enable_sleep = bool(m.opt.enableflags & EnableBit.SLEEP)
   # Smooth velocity derivatives into M-structure
   qH_M = wp.empty((d.nworld, m.nC), dtype=float)
-  derivative.deriv_smooth_vel(m, d, qH_M, free_block)
+  derivative.deriv_implicit_vel(m, d, qH_M, free_block)
 
   # Map qH_M (M-structure) to qLU (D-structure) via mapM2D.
   wp.launch(
@@ -3869,7 +3902,7 @@ def implicit(m: Model, d: Data):
     qLDiagInv = wp.empty((d.nworld, m.nv), dtype=float)
     # free-body blocks keep their damping derivatives; their rows of qDeriv are reset to M below
     free_block = wp.empty((d.nworld, m.body_freeadr.size), dtype=mat66)
-    derivative.deriv_smooth_vel(m, d, qDeriv, free_block)
+    derivative.deriv_implicit_vel(m, d, qDeriv, free_block)
     wp.launch(
       _implicit_free_body_reset_m(enable_sleep),
       dim=(d.nworld, m.body_freeadr.size),
@@ -4306,16 +4339,23 @@ def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False, g
           alpha = gainprm[2]
           T0 = gainprm[3]
           T = act_in[worldid, adr]
-          R_eff = R * (1.0 + alpha * (T + Ta - T0))
+          R_eff = wp.max(MJ_MINVAL, R * (1.0 + alpha * (T + Ta - T0)))
 
-          current = (V - K * actuator_velocity_in[worldid, uid]) / R_eff
           if slots[4] >= 0:
             current = act_in[worldid, act_last]
+          else:
+            current = (V - K * actuator_velocity_in[worldid, uid]) / R_eff
+          if actuator_forcelimited[uid] and K > 0.0:
+            tau_sat = gainprm[8] if gaintype == GainType.DCMOTOR else 0.0
+            forcerange = actuator_forcerange[worldid % actuator_forcerange.shape[0], uid]
+            current = _clamp_dcmotor_current(current, forcerange, K, tau_sat)
 
           act_dot = (R_eff * current * current - T / RT) / C
           act_dot_out[worldid, adr] = act_dot
           adr += 1
           R = R_eff
+        else:
+          R = wp.max(MJ_MINVAL, R)
 
         # bristle
         if slots[3] >= 0:
@@ -4544,6 +4584,11 @@ def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False, g
     # add actuator-level gravity compensation (DC motors inject it into voltage above)
     if tau_gc != 0.0 and gaintype != GainType.DCMOTOR:
       force += tau_gc
+
+    # DC motor magnetic saturation (before force clamping and mechanical forces)
+    if gaintype == GainType.DCMOTOR and gainprm[8] > 0.0:
+      tau_sat = gainprm[8]
+      force = tau_sat * wp.tanh(force / tau_sat)
 
     if not (ntendon > 0 and trntype == TrnType.TENDON):
       if actuator_forcelimited[uid]:
@@ -4968,8 +5013,11 @@ def fwd_acceleration(
     else:
       derivative.eff_solve(m, d, d.qacc_smooth, visc_state=visc_state)
   elif factorize:
-    # the CG solver (solve_m for Mgrad) and noslip (M^-1 J') read the factor
-    store_factor = (m.opt.solver == SolverType.CG) or (m.opt.noslip_iterations > 0)
+    # the CG solver (solve_m for Mgrad), noslip (M^-1 J'), and actuator efficiency read the factor
+    eff_active = bool(
+      m.flg_efficiency and not (m.opt.disableflags & (DisableBit.FRICTIONLOSS | DisableBit.ACTUATION | DisableBit.CONSTRAINT))
+    )
+    store_factor = (m.opt.solver == SolverType.CG) or (m.opt.noslip_iterations > 0) or eff_active
     smooth.factor_solve_i(m, d, d.M, d.qLD, d.qLDiagInv, d.qacc_smooth, d.qfrc_smooth, store_factor=store_factor)
   else:
     smooth.solve_m(m, d, d.qacc_smooth, d.qfrc_smooth)
@@ -5026,6 +5074,8 @@ def _forward(m: Model, d: Data, skip_sensor: bool = False) -> Optional[passive.F
   else:
     wp.copy(d.qacc, d.qacc_smooth)
     d.solver_niter.zero_()
+    if m.flg_efficiency:
+      constraint.efficiency_refresh(m, d)
   if m.opt.run_rne_postconstraint:
     smooth.rne_postconstraint(m, d)
   if not skip_sensor:
@@ -5098,6 +5148,8 @@ def step2(m: Model, d: Data):
   else:
     wp.copy(d.qacc, d.qacc_smooth)
     d.solver_niter.zero_()
+    if m.flg_efficiency:
+      constraint.efficiency_refresh(m, d)
   if m.opt.run_rne_postconstraint:
     smooth.rne_postconstraint(m, d)
   sensor.sensor_acc(m, d, skip_rne_postconstraint=m.opt.run_rne_postconstraint)

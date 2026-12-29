@@ -4471,7 +4471,7 @@ TEST_F(AsWrittenTest, SavesDCMotorZeroOverrides) {
   <mujoco>
     <default>
       <dcmotor motorconst="0.5" resistance="2" saturation="1.5"
-               inductance="0.002"/>
+               ironsat="2.5" inductance="0.002"/>
     </default>
     <worldbody>
       <body>
@@ -4480,7 +4480,7 @@ TEST_F(AsWrittenTest, SavesDCMotorZeroOverrides) {
       </body>
     </worldbody>
     <actuator>
-      <dcmotor joint="j" saturation="0" inductance="0"/>
+      <dcmotor joint="j" saturation="0" ironsat="0" inductance="0"/>
     </actuator>
   </mujoco>
   )";
@@ -4490,9 +4490,11 @@ TEST_F(AsWrittenTest, SavesDCMotorZeroOverrides) {
   ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
   EXPECT_EQ(model->actuator_forcelimited[0], 0);
   EXPECT_EQ(model->actuator_actnum[0], 0);
+  EXPECT_EQ(model->actuator_gainprm[8], 0);
 
   std::string saved = SaveAndReadXml(spec);
-  EXPECT_THAT(saved, HasSubstr(R"(<dcmotor joint="j" saturation="0")"));
+  EXPECT_THAT(saved,
+              HasSubstr(R"(<dcmotor joint="j" saturation="0" ironsat="0")"));
 
   std::array<char, 1024> error;
   mjSpec* reloaded =
@@ -4500,6 +4502,64 @@ TEST_F(AsWrittenTest, SavesDCMotorZeroOverrides) {
   ASSERT_THAT(reloaded, NotNull()) << error.data() << "\n" << saved;
   mjModel* remodel = mj_compile(reloaded, nullptr);
   ASSERT_THAT(remodel, NotNull()) << mjs_getError(reloaded);
+  std::string field;
+  EXPECT_EQ(CompareModel(model, remodel, field), 0) << field << "\n" << saved;
+
+  mj_deleteModel(remodel);
+  mj_deleteSpec(reloaded);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(AsWrittenTest, SavesActuatorEfficiency) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="asym">
+        <motor efficiency="0.7 0.5"/>
+      </default>
+    </default>
+    <worldbody>
+      <body>
+        <joint name="j"/>
+        <geom size="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor name="def" joint="j"/>
+      <motor name="sym" joint="j" efficiency="0.8"/>
+      <motor name="half" joint="j" efficiency="0.8 1"/>
+      <motor name="inh" class="asym" joint="j"/>
+      <motor name="ov_sym" class="asym" joint="j" efficiency="0.8"/>
+      <motor name="ov_first" class="asym" joint="j" efficiency="0.7"/>
+      <motor name="ov_one" class="asym" joint="j" efficiency="1"/>
+    </actuator>
+  </mujoco>
+  )";
+  mjSpec* spec = ParseAsWritten(xml);
+  ASSERT_THAT(spec, NotNull());
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+
+  std::string saved = SaveAndReadXml(spec);
+  EXPECT_THAT(saved, HasSubstr(R"(<motor name="def" joint="j"/>)"));
+  EXPECT_THAT(saved,
+              HasSubstr(R"(<motor name="sym" joint="j" efficiency="0.8"/>)"));
+  EXPECT_THAT(
+      saved, HasSubstr(R"(<motor name="half" joint="j" efficiency="0.8 1"/>)"));
+  EXPECT_THAT(saved,
+              HasSubstr(R"(<motor name="inh" class="asym" joint="j"/>)"));
+  EXPECT_THAT(saved, HasSubstr(R"(name="ov_sym")"));
+  EXPECT_THAT(saved, HasSubstr(R"(name="ov_first")"));
+  EXPECT_THAT(saved, HasSubstr(R"(name="ov_one")"));
+
+  std::array<char, 1024> error;
+  mjSpec* reloaded =
+      mj_parseXMLString(saved.c_str(), nullptr, error.data(), error.size());
+  ASSERT_THAT(reloaded, NotNull()) << error.data() << "\n" << saved;
+  mjModel* remodel = mj_compile(reloaded, nullptr);
+  ASSERT_THAT(remodel, NotNull()) << mjs_getError(reloaded);
+  EXPECT_EQ(remodel->flg_efficiency, 1);
   std::string field;
   EXPECT_EQ(CompareModel(model, remodel, field), 0) << field << "\n" << saved;
 

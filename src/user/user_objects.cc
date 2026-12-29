@@ -10495,6 +10495,13 @@ void mjCActuator::Compile(void) {
                      name.c_str(),
                      id);
     }
+    if (!std::isfinite(gainprm[8]) || gainprm[8] < 0) {
+      throw mjCError(this,
+                     "dcmotor ironsat (gainprm[8]) must be non-negative in actuator '%s' "
+                     "(id = %d)",
+                     name.c_str(),
+                     id);
+    }
   }
 
   // pid dynamics are pid-only
@@ -10558,6 +10565,42 @@ void mjCActuator::Compile(void) {
                    "armature requires joint or tendon transmission in actuator '%s' (id = %d)",
                    name.c_str(),
                    id);
+  }
+
+  // check efficiency bounds and supported transmissions
+  for (int i = 0; i < 2; i++) {
+    if (!std::isfinite(efficiency[i]) || efficiency[i] < mjMINVAL || efficiency[i] > 1) {
+      throw mjCError(this,
+                     "efficiency must be finite and in (0, 1] (at least mjMINVAL) in "
+                     "actuator '%s' (id = %d)",
+                     name.c_str(),
+                     id);
+    }
+  }
+  if (efficiency[0] < 1 || efficiency[1] < 1) {
+    if (trntype == mjTRN_JOINT || trntype == mjTRN_JOINTINPARENT) {
+      const mjCJoint* pjnt = static_cast<const mjCJoint*>(ptarget);
+      if (pjnt->spec.type != mjJNT_HINGE && pjnt->spec.type != mjJNT_SLIDE) {
+        throw mjCError(this,
+                       "efficiency < 1 requires a hinge or slide joint in actuator '%s' "
+                       "(id = %d)",
+                       name.c_str(),
+                       id);
+      }
+      if (pjnt->is_actfrclimited()) {
+        throw mjCError(this,
+                       "efficiency < 1 in actuator '%s' (id = %d) conflicts with joint "
+                       "actuatorfrcrange; use actuator forcerange instead",
+                       name.c_str(),
+                       id);
+      }
+    } else if (trntype != mjTRN_TENDON) {
+      throw mjCError(this,
+                     "efficiency < 1 requires joint or tendon transmission in actuator '%s' "
+                     "(id = %d)",
+                     name.c_str(),
+                     id);
+    }
   }
   if (armature != 0 && trntype == mjTRN_TENDON) {
     const mjCTendon* pten = static_cast<const mjCTendon*>(ptarget);

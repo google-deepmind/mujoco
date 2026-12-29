@@ -3740,5 +3740,101 @@ TEST_F(SleepTest, WakeIslandCountdownStepSplitAndErrors) {
               HasSubstr("invalid actuator id 0"));
 }
 
+TEST_F(SleepTest, ActuatorEfficiencyJointAndTwoTreeTendon) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body name="solo" sleep="init">
+        <joint name="js" type="slide" axis="1 0 0"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body name="t0" pos="0 1 0" sleep="init">
+        <joint name="j0" type="slide" axis="1 0 0"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body name="t1" pos="0 2 0" sleep="init">
+        <joint name="j1" type="slide" axis="1 0 0"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body name="a0" pos="0 3 0" sleep="allowed">
+        <joint name="ja0" type="slide" axis="1 0 0"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body name="a1" pos="0 4 0" sleep="allowed">
+        <joint name="ja1" type="slide" axis="1 0 0"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="ten_init" frictionloss="0">
+        <joint joint="j0" coef="1"/>
+        <joint joint="j1" coef="-1"/>
+      </fixed>
+      <fixed name="ten_mixed" frictionloss="0">
+        <joint joint="ja0" coef="1"/>
+        <joint joint="ja1" coef="-1"/>
+      </fixed>
+    </tendon>
+    <actuator>
+      <motor name="ms" joint="js" efficiency="0.7 0.5"/>
+      <motor name="mt" tendon="ten_init" efficiency="0.7 0.5"/>
+      <motor name="ma" tendon="ten_mixed" efficiency="0.7 0.5"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  char error[1024] = "";
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  EXPECT_EQ(m->flg_efficiency, 1);
+  MjDataPtr d = MakeData(m);
+
+  int ts = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "solo")];
+  int bt0 = mj_name2id(m.get(), mjOBJ_BODY, "t0");
+  int tt0 = m->body_treeid[bt0];
+  int tt1 = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "t1")];
+  int ta0 = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "a0")];
+  int ta1 = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "a1")];
+
+  // solo, t0, and t1 start asleep; only awake ten_mixed gets a friction row.
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->tree_awake[ts], 0);
+  EXPECT_EQ(d->tree_awake[tt0], 0);
+  EXPECT_EQ(d->tree_awake[tt1], 0);
+  EXPECT_EQ(d->tree_awake[ta0], 1);
+  EXPECT_EQ(d->tree_awake[ta1], 1);
+  EXPECT_EQ(d->nf, 1);
+
+  // Put a1 asleep independently while a0 stays awake: mj_wakeTendon wakes a1
+  // across the zero-base-frictionloss efficiency tendon.
+  d->tree_asleep[ta1] = ta1;
+  mj_updateSleep(m.get(), d.get());
+  ASSERT_EQ(d->tree_awake[ta1], 0);
+  mj_fwdKinematics(m.get(), d.get());
+  EXPECT_EQ(d->tree_awake[ta1], 1);
+  EXPECT_EQ(d->tree_awake[ts], 0);
+  EXPECT_EQ(d->tree_awake[tt0], 0);
+  EXPECT_EQ(d->tree_awake[tt1], 0);
+
+  // t0 and t1 share a sleeping island via ten_init; waking t0 wakes both.
+  EXPECT_EQ(mj_wake(m.get(), d.get(), mjOBJ_BODY, bt0), 2);
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->tree_awake[ts], 0);
+  EXPECT_EQ(d->tree_awake[tt0], 1);
+  EXPECT_EQ(d->tree_awake[tt1], 1);
+  EXPECT_EQ(d->nf, 2);
+
+  // Waking the sleeping joint actuator instantiates its row and applies loss.
+  d->ctrl[0] = 10;
+  EXPECT_EQ(mj_wake(m.get(), d.get(), mjOBJ_ACTUATOR, 0), 1);
+  mj_step(m.get(), d.get());
+  EXPECT_EQ(d->tree_awake[ts], 1);
+  EXPECT_EQ(d->nf, 3);
+  EXPECT_NEAR(d->qacc[m->tree_dofadr[ts]], 7.0, MjTol(1e-6, 1e-3));
+}
+
 }  // namespace
 }  // namespace mujoco

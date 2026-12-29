@@ -2632,6 +2632,9 @@ void mj_ipc(const mjModel* m, mjData* d) {
   mjtNum ipc_tm = mjcb_time ? mj_callTime() : 0;
   int con_num = d->timer[mjTIMER_CONSTRAINT].number;
   mjtNum h = m->opt.timestep;
+  if (m->flg_efficiency) {
+    mj_efficiencyRefresh(m, d, NULL);
+  }
   // every IPC-owned flex (dim-1 circular, dim-2, and interpolated dim-2/3) takes part; their
   // vertices are concatenated in flex order and fxadr[k] is the offset of flex flist[k]. A model
   // with no such flex takes the same path with an empty flex block: the appended articulated trees

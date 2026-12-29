@@ -558,6 +558,7 @@
                 <attribute name="damping" type="array" array_type="float" array_size="3"/>
                 <attribute name="armature" type="float"/>
                 <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+                <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
                 <attribute name="cranklength" type="float"/>
                 <attribute name="actdim" type="int" default="-1"/>
                 <attribute name="input" type="string"/>
@@ -588,6 +589,7 @@
                 <attribute name="damping" type="array" array_type="float" array_size="3"/>
                 <attribute name="armature" type="float"/>
                 <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+                <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
                 <attribute name="cranklength" type="float"/>
               </attributes>
             </element>
@@ -607,6 +609,7 @@
                 <attribute name="damping" type="array" array_type="float" array_size="3"/>
                 <attribute name="armature" type="float"/>
                 <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+                <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
                 <attribute name="cranklength" type="float"/>
                 <attribute name="kp" type="float"/>
                 <attribute name="kv" type="float"/>
@@ -629,6 +632,7 @@
                 <attribute name="damping" type="array" array_type="float" array_size="3"/>
                 <attribute name="armature" type="float"/>
                 <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+                <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
                 <attribute name="cranklength" type="float"/>
                 <attribute name="kv" type="float"/>
               </attributes>
@@ -651,6 +655,7 @@
                 <attribute name="damping" type="array" array_type="float" array_size="3"/>
                 <attribute name="armature" type="float"/>
                 <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+                <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
                 <attribute name="cranklength" type="float"/>
                 <attribute name="kp" type="float"/>
                 <attribute name="kv" type="float"/>
@@ -687,6 +692,7 @@
                 <attribute name="damping" type="array" array_type="float" array_size="3"/>
                 <attribute name="armature" type="float"/>
                 <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+                <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
                 <attribute name="cranklength" type="float"/>
                 <attribute name="kv" type="float"/>
               </attributes>
@@ -706,6 +712,7 @@
                 <attribute name="damping" type="array" array_type="float" array_size="3"/>
                 <attribute name="armature" type="float"/>
                 <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+                <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
                 <attribute name="cranklength" type="float"/>
                 <attribute name="timeconst" type="float"/>
                 <attribute name="area" type="float"/>
@@ -728,6 +735,7 @@
                 <attribute name="damping" type="array" array_type="float" array_size="3"/>
                 <attribute name="armature" type="float"/>
                 <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+                <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
                 <attribute name="cranklength" type="float"/>
                 <attribute name="timeconst" type="array" array_type="float" array_size="2"/>
                 <attribute name="range" type="array" array_type="float" array_size="2"/>
@@ -1052,6 +1060,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="actdim" type="int" default="-1"/>
             <attribute name="input" type="string"/>
@@ -1082,6 +1091,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
           </attributes>
         </element>
@@ -1101,6 +1111,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="kp" type="float"/>
             <attribute name="kv" type="float"/>
@@ -1123,6 +1134,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="kv" type="float"/>
           </attributes>
@@ -1145,6 +1157,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="kp" type="float"/>
             <attribute name="kv" type="float"/>
@@ -1181,6 +1194,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="kv" type="float"/>
           </attributes>
@@ -1200,6 +1214,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="timeconst" type="float"/>
             <attribute name="area" type="float"/>
@@ -1222,6 +1237,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="timeconst" type="array" array_type="float" array_size="2"/>
             <attribute name="range" type="array" array_type="float" array_size="2"/>
@@ -2253,6 +2269,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="joint" type="reference" reference_namespace="joint"/>
             <attribute name="jointinparent" type="reference" reference_namespace="joint"/>
@@ -2294,6 +2311,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="joint" type="reference" reference_namespace="joint"/>
             <attribute name="jointinparent" type="reference" reference_namespace="joint"/>
@@ -2323,6 +2341,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="joint" type="reference" reference_namespace="joint"/>
             <attribute name="jointinparent" type="reference" reference_namespace="joint"/>
@@ -2355,6 +2374,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="joint" type="reference" reference_namespace="joint"/>
             <attribute name="jointinparent" type="reference" reference_namespace="joint"/>
@@ -2387,6 +2407,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="joint" type="reference" reference_namespace="joint"/>
             <attribute name="jointinparent" type="reference" reference_namespace="joint"/>
@@ -2438,6 +2459,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="joint" type="reference" reference_namespace="joint"/>
             <attribute name="jointinparent" type="reference" reference_namespace="joint"/>
@@ -2467,6 +2489,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="joint" type="reference" reference_namespace="joint"/>
             <attribute name="jointinparent" type="reference" reference_namespace="joint"/>
@@ -2499,6 +2522,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="joint" type="reference" reference_namespace="joint"/>
             <attribute name="jointinparent" type="reference" reference_namespace="joint"/>
@@ -2555,6 +2579,7 @@
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
             <attribute name="armature" type="float"/>
             <attribute name="gravcomp" type="keyword" valid_values="false true"/>
+            <attribute name="efficiency" type="array" array_type="float" array_size="2" default="1 1"/>
             <attribute name="cranklength" type="float"/>
             <attribute name="joint" type="reference" reference_namespace="joint"/>
             <attribute name="jointinparent" type="reference" reference_namespace="joint"/>

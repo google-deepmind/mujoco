@@ -433,7 +433,7 @@ TEST_F(MujocoTest, SetToDCMotorNullable) {
 
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, resistance, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, nullptr, 0);
+                       nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->gainprm[0], 2.0);
   EXPECT_EQ(actuator->gainprm[1], 0.05);
@@ -455,7 +455,7 @@ TEST_F(MujocoTest, SetToDCMotorDeriveKe) {
 
   const char* err =
       mjs_setToDCMotor(actuator, nullptr, resistance, nominal, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, 0);
+                       nullptr, nullptr, nullptr, nullptr, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->gainprm[0], 2.0);
   EXPECT_NEAR(actuator->gainprm[1], 0.12, 1e-5);
@@ -474,7 +474,7 @@ TEST_F(MujocoTest, SetToDCMotorFull) {
 
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, resistance, nullptr, saturation,
-                       nullptr, nullptr, controller, nullptr, nullptr, 0);
+                       nullptr, nullptr, controller, nullptr, nullptr, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->gainprm[0], 2.0);   // resistance
   EXPECT_EQ(actuator->gainprm[1], 0.05);  // K
@@ -499,7 +499,7 @@ TEST_F(MujocoTest, SetToDCMotorLuGre) {
 
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, resistance, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, lugre, 0);
+                       nullptr, nullptr, nullptr, nullptr, lugre, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->dynprm[5], 100.0);  // stiffness
   EXPECT_EQ(actuator->dynprm[6], 1.0);    // damping
@@ -518,26 +518,26 @@ TEST_F(MujocoTest, SetToDCMotorPassiveZeroMotorconst) {
   double motorconst[2] = {0, 0};
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, 2.0, nullptr, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE);
+                       nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->gainprm[1], 0);
 
   // a driven motor needs a positive motor constant
   err = mjs_setToDCMotor(actuator, motorconst, 2.0, nullptr, nullptr, nullptr,
-                         nullptr, nullptr, nullptr, nullptr, 0);
+                         nullptr, nullptr, nullptr, nullptr, 0, 0);
   EXPECT_THAT(err, HasSubstr("motor constant K must be positive"));
 
   // negative motor constants are rejected
   double negative[2] = {0.05, -0.05};
   err = mjs_setToDCMotor(actuator, negative, 2.0, nullptr, nullptr, nullptr,
-                         nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE);
+                         nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE, 0);
   EXPECT_THAT(err, HasSubstr("motor constants must be non-negative"));
 
   // a current limit on a passive motor with zero motor constant is rejected
   double saturation[3] = {0, 2.0, 0};
   err =
       mjs_setToDCMotor(actuator, motorconst, 2.0, nullptr, saturation, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE);
+                       nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE, 0);
   EXPECT_THAT(err,
               HasSubstr("current limit requires a positive motor constant"));
 
@@ -553,12 +553,46 @@ TEST_F(MujocoTest, SetToDCMotorThermalTimeconst) {
   double thermal[6] = {2.0, 5.0, 4.0, 0, 0, 25.0};
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, 2.0, nullptr, nullptr, nullptr,
-                       nullptr, nullptr, thermal, nullptr, 0);
+                       nullptr, nullptr, thermal, nullptr, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->dynprm[2], 2.0);   // resistance
   EXPECT_EQ(actuator->dynprm[3], 2.0);   // capacitance
   EXPECT_EQ(actuator->dynprm[4], 25.0);  // ambient
   EXPECT_EQ(actuator->actdim, 1);
+
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, SetToDCMotorIronSat) {
+  mjSpec* spec = mj_makeSpec();
+  mjsActuator* actuator = mjs_addActuator(spec, 0);
+
+  double motorconst[2] = {0.105, 0.105};
+  double sat_current[3] = {0, 20.4, 0};
+  const double tau_sat = 2.44;
+  const char* err =
+      mjs_setToDCMotor(actuator, motorconst, 1.0, nullptr, sat_current, nullptr,
+                       nullptr, nullptr, nullptr, nullptr, 0, tau_sat);
+  EXPECT_STREQ(err, "");
+  EXPECT_EQ(actuator->gainprm[8], tau_sat);
+  EXPECT_EQ(actuator->gainprm[9], 0);
+  EXPECT_EQ(actuator->actdim, 0);
+  const double expected_tau = tau_sat * std::tanh(0.105 * 20.4 / tau_sat);
+  EXPECT_NEAR(actuator->forcerange[0], -expected_tau, 1e-12);
+  EXPECT_NEAR(actuator->forcerange[1], expected_tau, 1e-12);
+
+  // Explicit torque limit takes precedence over current limit.
+  double sat_both[3] = {1.5, 20.4, 0};
+  err = mjs_setToDCMotor(actuator, motorconst, 1.0, nullptr, sat_both, nullptr,
+                         nullptr, nullptr, nullptr, nullptr, 0, tau_sat);
+  EXPECT_STREQ(err, "");
+  EXPECT_EQ(actuator->forcerange[0], -1.5);
+  EXPECT_EQ(actuator->forcerange[1], 1.5);
+
+  // Negative ironsat is rejected.
+  err = mjs_setToDCMotor(actuator, motorconst, 1.0, nullptr, nullptr, nullptr,
+                         nullptr, nullptr, nullptr, nullptr, 0, -0.5);
+  EXPECT_THAT(err, HasSubstr("ironsat"));
 
   mj_deleteSpec(spec);
 }

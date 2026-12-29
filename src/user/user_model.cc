@@ -4129,6 +4129,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     mjuu_copyvec(m->actuator_dampingpoly + mjNPOLY * i, pac->damping + 1, mjNPOLY);
     m->actuator_armature[i] = (mjtNum)pac->armature;
     m->actuator_gravcomp[i] = pac->gravcomp;
+    mjuu_copyvec(m->actuator_efficiency + 2 * i, pac->efficiency, 2);
     mjuu_copyvec(m->actuator_dynprm + mjNDYN * i, pac->dynprm, mjNDYN);
     mjuu_copyvec(m->actuator_gainprm + mjNGAIN * i, pac->gainprm, mjNGAIN);
     mjuu_copyvec(m->actuator_biasprm + mjNBIAS * i, pac->biasprm, mjNBIAS);
@@ -8447,6 +8448,7 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
     copy(pa->spec.damping, pa->damping, m->actuator_damping + i);
     copy(pa->spec.damping + 1, pa->damping + 1, m->actuator_dampingpoly + mjNPOLY * i, mjNPOLY);
     copy(&pa->spec.armature, &pa->armature, m->actuator_armature + i);
+    copy(pa->spec.efficiency, pa->efficiency, m->actuator_efficiency + 2 * i, 2);
     copy(&pa->spec.cranklength, &pa->cranklength, m->actuator_cranklength + i);
     copyvector(pa->spec_userdata_,
                pa->userdata_,

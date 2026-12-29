@@ -2229,9 +2229,39 @@ class SpecsTest(absltest.TestCase):
     actuator.set_to_dcmotor(motorconst=[0.05, 0.05], resistance=2.0)
     self.assertEqual(actuator.gainprm[0], 2.0)
     self.assertEqual(actuator.gainprm[1], 0.05)
+    self.assertEqual(actuator.gainprm[8], 0.0)
     self.assertEqual(actuator.dyntype, mujoco.mjtDyn.mjDYN_DCMOTOR)
     self.assertEqual(actuator.gaintype, mujoco.mjtGain.mjGAIN_DCMOTOR)
     self.assertEqual(actuator.biastype, mujoco.mjtBias.mjBIAS_DCMOTOR)
+
+    actuator.set_to_dcmotor(
+        motorconst=[0.5, 0.5],
+        resistance=2.0,
+        saturation=[0.0, 4.0, 0.0],
+        ironsat=2.0,
+    )
+    self.assertEqual(actuator.gainprm[8], 2.0)
+    self.assertAlmostEqual(actuator.forcerange[1], 2.0 * math.tanh(1.0))
+    with self.assertRaises(ValueError):
+      actuator.set_to_dcmotor(
+          motorconst=[0.5, 0.5], resistance=2.0, ironsat=-1.0
+      )
+
+    eff_spec = mujoco.MjSpec()
+    eff_body = eff_spec.worldbody.add_body()
+    eff_body.add_joint(name='j', type=mujoco.mjtJoint.mjJNT_HINGE)
+    eff_body.add_geom(size=[0.1, 0, 0])
+    eff_act = eff_spec.add_actuator(
+        target='j', trntype=mujoco.mjtTrn.mjTRN_JOINT
+    )
+    np.testing.assert_array_equal(eff_act.efficiency, [1.0, 1.0])
+    eff_model = eff_spec.compile()
+    self.assertEqual(eff_model.flg_efficiency, 0)
+    np.testing.assert_array_equal(eff_model.actuator_efficiency, [[1.0, 1.0]])
+    eff_act.efficiency = [0.7, 0.5]
+    eff_model = eff_spec.compile()
+    self.assertEqual(eff_model.flg_efficiency, 1)
+    np.testing.assert_allclose(eff_model.actuator_efficiency, [[0.7, 0.5]])
 
     actuator = spec.add_actuator()
     actuator.set_to_muscle(tausmooth=0.1)

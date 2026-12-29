@@ -4671,6 +4671,12 @@ struct MjModel {
   void set_flg_adhesion(mjtBool value) {
     ptr_->flg_adhesion = value;
   }
+  mjtBool flg_efficiency() const {
+    return ptr_->flg_efficiency;
+  }
+  void set_flg_efficiency(mjtBool value) {
+    ptr_->flg_efficiency = value;
+  }
   emscripten::val buffer() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nbuffer, static_cast<uint8_t*>(ptr_->buffer)));
   }
@@ -5916,6 +5922,9 @@ struct MjModel {
   emscripten::val actuator_gravcomp() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nactuator, reinterpret_cast<uint8_t*>(ptr_->actuator_gravcomp)));
   }
+  emscripten::val actuator_efficiency() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nactuator * 2, ptr_->actuator_efficiency));
+  }
   emscripten::val actuator_group() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nactuator, ptr_->actuator_group));
   }
@@ -6504,6 +6513,9 @@ struct MjsActuator {
   }
   void set_gravcomp(mjtBool value) {
     ptr_->gravcomp = value;
+  }
+  emscripten::val efficiency() const {
+    return emscripten::val(emscripten::typed_memory_view(2, ptr_->efficiency));
   }
   mjtLimited ctrllimited() const {
     return ptr_->ctrllimited;

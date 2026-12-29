@@ -180,8 +180,11 @@ void mj_invConstraint(const mjModel* m, mjData* d) {
   TM_START;
   int nefc = d->nefc;
 
-  // refresh capstan reference tension from start-of-step smooth tendon forces
+  // refresh capstan reference tension and actuator-efficiency friction bounds
   mj_capstanRefreshTref(m, d);
+  if (m->flg_efficiency) {
+    mj_efficiencyRefresh(m, d, NULL);
+  }
 
   // no constraints: clear, return
   if (!nefc) {

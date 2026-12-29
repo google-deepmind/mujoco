@@ -162,6 +162,10 @@ mjtNum mjd_actuatorLenDeriv(const mjModel* m, const mjData* d, int i);
 // d(force)/d(velocity) of actuator i: all gain and bias types
 mjtNum mjd_actuatorVelDeriv(const mjModel* m, const mjData* d, int i);
 
+// add asymmetric actuator-efficiency midpoint damping (-mu_dif * d qfrc_actuator / d qvel)
+// to d->qDeriv for implicit integration (kept out of mjd_smooth_vel)
+void mjd_actuatorEfficiency_vel(const mjModel* m, mjData* d);
+
 // does this standard flex contribute implicit stiffness under the given term flags?
 mjtBool mjd_flexStiff_active(const mjModel* m, int f, int flg_bend, int flg_stretch);
 mjtBool mjd_flexStiff_activeGen(const mjModel* m, int f, int flg_bend, int flg_stretch,

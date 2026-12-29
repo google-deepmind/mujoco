@@ -7,6 +7,15 @@ Upcoming Version (not yet released)
 
 Actuation
 ^^^^^^^^^
+- Added load-dependent transmission friction to MuJoCo, MJX and MuJoCo Warp. Set
+  :ref:`efficiency<actuator-general-efficiency>` on an actuator driving a hinge, slide or tendon. A single value sets
+  the efficiency in both directions; two values specify forward and backdrive efficiency separately.
+  Thanks to :github:user:`andyabateagility` and :github:user:`qiayuanl` for helping design this model
+  (:issue:`3528`).
+- Added :ref:`ironsat<actuator-dcmotor-ironsat>` to :ref:`dcmotor<actuator-dcmotor>` in MuJoCo and MuJoCo Warp.
+  Magnetic saturation reduces torque per ampere at high current without reducing the current used to compute
+  winding heat. See the `DC motor technical note <_static/dcmotor.pdf>`__ for both models and how to set their
+  parameters from a datasheet.
 - Added :ref:`actuator/gravcomp<actuator-general-gravcomp>` for active :ref:`gravity compensation<CGravcomp>` on
   hinge and slide joints in MuJoCo, MJX and MuJoCo Warp. Unlike passive buoyancy, the holding force counts toward
   actuator :ref:`force limits<actuator-general-forcerange>`, appears in :ref:`actuatorfrc<sensor-actuatorfrc>` and
@@ -15,6 +24,14 @@ Actuation
   - For direct joint drives, prefer the new attribute over :ref:`joint/actuatorgravcomp<body-joint-actuatorgravcomp>`.
     The latter remains supported for cross-joint transmissions, but the compiler now warns if the joint has an
     eligible direct actuator.
+
+.. admonition:: Breaking API changes
+   :class: attention
+
+   - Added a final ``double ironsat`` argument to :ref:`mjs_setToDCMotor`.
+
+     **Migration:** In C and C++, pass the saturation torque or ``0`` to disable magnetic saturation. In Python,
+     ``MjsActuator.set_to_dcmotor`` defaults to ``ironsat=0.0``, so existing calls need no change.
 
 Engine
 ^^^^^^
@@ -283,6 +300,16 @@ Bug fixes
   per constraint :ref:`island<option-flag-island>` and exclude unconstrained and sleeping DOFs from the Gauss term.
   Previously, one global cost picked a single starting point for the whole model, so a settled or sleeping island could
   flip an independent awake island's initialization; existing multi-island trajectories can change slightly.
+- Fixed :ref:`dcmotor<actuator-dcmotor>` :ref:`thermal<actuator-dcmotor-thermal>` dissipation using unclamped current
+  when the actuator is force-limited in MuJoCo and MuJoCo Warp. Previously, :math:`i^2 R(T)` ignored ``forcerange``; it
+  now clamps the current used for Joule heating to the range implied by ``forcerange`` (via
+  :math:`\operatorname{atanh}` when :ref:`ironsat<actuator-dcmotor-ironsat>` is active), so existing force-limited
+  thermal models can heat more slowly.
+- Fixed :ref:`dcmotor<actuator-dcmotor>` current and thermal dynamics in MuJoCo and MuJoCo Warp to floor winding
+  resistance at ``mjMINVAL`` after any temperature adjustment. Previously, only the force computation applied this floor.
+- Fixed disabled :ref:`dcmotor<actuator-dcmotor>` actuators advancing their :ref:`LuGre<actuator-dcmotor-lugre>` bristle
+  state in MuJoCo and MuJoCo Warp. Previously, the bristle update read ``mjData.actuator_velocity`` directly and ignored
+  that the actuator was disabled.
 - Fixed precision loss in capsule--capsule and sphere--capsule collisions under large common translations in MuJoCo
   (especially ``mjUSESINGLE``) and MuJoCo Warp. Previously, closest points and segment endpoints were constructed in
   world coordinates, which could round away small gaps or overlaps and flip contact detection; closest points are now

@@ -13,7 +13,7 @@
 # limitations under the License.
 # ==============================================================================
 
-from typing import Optional
+from typing import Optional, Tuple
 
 import warp as wp
 
@@ -178,10 +178,11 @@ def _dcmotor_saturation(
   # In:
   worldid: int,
   actid: int,
+  gaintype: int,
   R: float,
   tau_gc: float,
-) -> int:
-  """DC motor saturation flags: 1 electrical force clamped, 2 Vmax saturated, 4 dimax clamped."""
+) -> Tuple[int, float]:
+  """DC motor saturation flags (1 force, 2 Vmax, 4 dimax) and magnetic-saturation slope."""
   h = opt_timestep[worldid % opt_timestep.shape[0]]
   dynprm = actuator_dynprm[worldid % actuator_dynprm.shape[0], actid]
   gainprm = actuator_gainprm[worldid % actuator_gainprm.shape[0], actid]
@@ -261,6 +262,14 @@ def _dcmotor_saturation(
   else:
     f_elec = K / R * (V - K * velocity)
 
+  # apply magnetic saturation before checking force limits
+  sech2 = float(1.0)
+  if gaintype == GainType.DCMOTOR and gainprm[8] > 0.0:
+    tau_sat = gainprm[8]
+    t = wp.tanh(f_elec / tau_sat)
+    f_elec = tau_sat * t
+    sech2 = 1.0 - t * t
+
   if actuator_forcelimited[actid]:
     forcerange = actuator_forcerange[worldid % actuator_forcerange.shape[0], actid]
     if f_elec <= forcerange[0] or f_elec >= forcerange[1]:
@@ -287,7 +296,7 @@ def _dcmotor_saturation(
   ):
     flags = flags | 1
 
-  return flags
+  return flags, sech2
 
 
 @wp.func
@@ -415,7 +424,7 @@ def _rne_dof_terms(
 
 
 @cache_kernel
-def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
+def _qderiv_actuator_passive_vel(disable_actuator: bool = False, flg_efficiency: bool = False):
   @wp.kernel(module="unique", module_options={"enable_backward": False})
   def kernel(
     # Model:
@@ -445,6 +454,7 @@ def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
     actuator_actrange: wp.array2d[wp.vec2],
     actuator_actearly: wp.array[bool],
     actuator_gravcomp: wp.array[bool],
+    actuator_efficiency: wp.array2d[wp.vec2],
     actuator_group: wp.array[int],
     actuator_forcelimited: wp.array[bool],
     actuator_forcerange: wp.array2d[wp.vec2],
@@ -483,6 +493,7 @@ def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
     biastype = actuator_biastype[actid]
     R_dcmotor = float(0.0)
     sat_dcmotor = int(0)
+    sech2_dcmotor = float(1.0)
     if gaintype == GainType.DCMOTOR or biastype == BiasType.DCMOTOR:
       dynprm_dc = actuator_dynprm[actuator_dynprm_id, actid]
       gainprm_dc = actuator_gainprm[actuator_gainprm_id, actid]
@@ -500,7 +511,7 @@ def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
           worldid,
           actid,
         )
-      sat_dcmotor = _dcmotor_saturation(
+      sat_dcmotor, sech2_dcmotor = _dcmotor_saturation(
         opt_timestep,
         opt_disableflags,
         opt_disableactuator,
@@ -533,6 +544,7 @@ def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
         actuator_force_in,
         worldid,
         actid,
+        gaintype,
         R_dcmotor,
         tau_gc_dc,
       )
@@ -567,10 +579,10 @@ def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
           # includes both back-EMF (-K) and controller (dVdw) through act_dot
           if actuator_actearly[actid] and (sat_dcmotor & 4) == 0:
             s = 1.0 - wp.exp(-opt_timestep[opt_timestep_id] / te)
-            bias += K * (dVdw - K) * s / R_dcmotor
+            bias += (K * (dVdw - K) * s / R_dcmotor) * sech2_dcmotor
         elif dVdw != 0.0:
           # stateless: controller terms only (back-EMF handled in bias block)
-          bias += K * dVdw / R_dcmotor
+          bias += (K * dVdw / R_dcmotor) * sech2_dcmotor
 
       # LuGre: force includes -sigma1*z_dot, z_dot = a*z + v
       # d(sigma1*z_dot)/dv = sigma1*(da/dv*z + 1), ignoring higher-order da/dv*z
@@ -585,7 +597,7 @@ def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
     elif biastype == BiasType.DCMOTOR:
       if actuator_dynprm[actuator_dynprm_id, actid][0] <= 0.0 and (sat_dcmotor & 1) == 0:
         K = actuator_gainprm[actuator_gainprm_id, actid][1]
-        bias -= K * K / R_dcmotor
+        bias -= (K * K / R_dcmotor) * sech2_dcmotor
 
     if bias == 0.0 and gain == 0.0:
       vel_out[worldid, actid] = 0.0
@@ -673,6 +685,12 @@ def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
           opt_disableflags & DisableBit.CLAMPCTRL,
         )
         vel += gain * u_val
+
+    if wp.static(flg_efficiency):
+      if vel != 0.0:
+        eta = actuator_efficiency[worldid % actuator_efficiency.shape[0], actid]
+        if eta[0] < 1.0 or eta[1] < 1.0:
+          vel *= 1.0 - support.actuator_efficiency_mu(eta)[1]
 
     vel_out[worldid, actid] = vel
 
@@ -1952,18 +1970,13 @@ def _free_body_block(enable_sleep: bool = False):
   return kernel
 
 
-@event_scope
-def deriv_smooth_vel(m: Model, d: Data, out: wp.array2d[float], free_block: Optional[wp.array2d[mat66]] = None):
-  """Analytical derivative of smooth forces w.r.t. velocities.
-
-  Args:
-    m: The model containing kinematic and dynamic information (device).
-    d: The data object containing the current state and output arrays (device).
-    out: M - dt * qDeriv (derivatives of smooth forces w.r.t velocities).
-    free_block: Optional (nworld, nfree) output: each standalone free body's 6x6 block of out
-      before the fluid derivatives, i.e. M - dt * (joint, actuator and tendon damping derivatives).
-      implicit_free_body completes it with the gyroscopic and unsymmetrized fluid derivatives.
-  """
+def _deriv_smooth_vel(
+  m: Model,
+  d: Data,
+  out: wp.array2d[float],
+  free_block: Optional[wp.array2d[mat66]] = None,
+  include_efficiency: bool = False,
+):
   enable_sleep = bool(m.opt.enableflags & EnableBit.SLEEP)
   det_atomics = bool(m.opt.deterministic & DeterminismType.ATOMICS)
 
@@ -1980,8 +1993,11 @@ def deriv_smooth_vel(m: Model, d: Data, out: wp.array2d[float], free_block: Opti
       else:
         ctrl = d.ctrl
       vel = wp.empty((d.nworld, m.nactuator), dtype=float)
+      use_eff = bool(
+        include_efficiency and m.flg_efficiency and not (m.opt.disableflags & (DisableBit.FRICTIONLOSS | DisableBit.CONSTRAINT))
+      )
       wp.launch(
-        _qderiv_actuator_passive_vel(bool(m.opt.disableactuator)),
+        _qderiv_actuator_passive_vel(bool(m.opt.disableactuator), use_eff),
         dim=(d.nworld, m.nactuator),
         inputs=[
           m.opt.timestep,
@@ -2010,6 +2026,7 @@ def deriv_smooth_vel(m: Model, d: Data, out: wp.array2d[float], free_block: Opti
           m.actuator_actrange,
           m.actuator_actearly,
           m.actuator_gravcomp,
+          m.actuator_efficiency,
           m.actuator_group,
           m.actuator_forcelimited,
           m.actuator_forcerange,
@@ -2207,6 +2224,37 @@ def deriv_smooth_vel(m: Model, d: Data, out: wp.array2d[float], free_block: Opti
       ],
       outputs=[out],
     )
+
+
+@event_scope
+def deriv_smooth_vel(
+  m: Model,
+  d: Data,
+  out: wp.array2d[float],
+  free_block: Optional[wp.array2d[mat66]] = None,
+):
+  """Analytical derivative of smooth forces w.r.t. velocities.
+
+  Args:
+    m: The model containing kinematic and dynamic information (device).
+    d: The data object containing the current state and output arrays (device).
+    out: M - dt * qDeriv (derivatives of smooth forces w.r.t velocities).
+    free_block: Optional (nworld, nfree) output: each standalone free body's 6x6 block of out
+      before the fluid derivatives, i.e. M - dt * (joint, actuator and tendon damping derivatives).
+      implicit_free_body completes it with the gyroscopic and unsymmetrized fluid derivatives.
+  """
+  _deriv_smooth_vel(m, d, out, free_block, False)
+
+
+@event_scope
+def deriv_implicit_vel(
+  m: Model,
+  d: Data,
+  out: wp.array2d[float],
+  free_block: Optional[wp.array2d[mat66]] = None,
+):
+  """Analytical velocity derivative for implicit integration, including efficiency shift damping."""
+  _deriv_smooth_vel(m, d, out, free_block, True)
 
 
 @wp.kernel
@@ -2783,7 +2831,7 @@ def _eff_tendon_shift(
 
 
 @cache_kernel
-def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, deterministic: bool = False):
+def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, flg_efficiency: bool = False, deterministic: bool = False):
   module_options = {"enable_backward": False}
   if deterministic:
     module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
@@ -2818,6 +2866,7 @@ def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, determinist
     actuator_actrange: wp.array2d[wp.vec2],
     actuator_actearly: wp.array[bool],
     actuator_gravcomp: wp.array[bool],
+    actuator_efficiency: wp.array2d[wp.vec2],
     actuator_group: wp.array[int],
     actuator_forcelimited: wp.array[bool],
     actuator_forcerange: wp.array2d[wp.vec2],
@@ -2869,6 +2918,7 @@ def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, determinist
     biastype = actuator_biastype[actid]
     R_dc = float(0.0)
     sat_dc = int(0)
+    sech2_dc = float(1.0)
     if gaintype == GainType.DCMOTOR or biastype == BiasType.DCMOTOR:
       R_dc = util_misc.dcmotor_resistance(act_in, worldid, actuator_actadr[actid], dynprm, gainprm)
       tau_gc_dc = float(0.0)
@@ -2884,7 +2934,7 @@ def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, determinist
           worldid,
           actid,
         )
-      sat_dc = _dcmotor_saturation(
+      sat_dc, sech2_dc = _dcmotor_saturation(
         opt_timestep,
         opt_disableflags,
         opt_disableactuator,
@@ -2917,6 +2967,7 @@ def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, determinist
         actuator_force_in,
         worldid,
         actid,
+        gaintype,
         R_dc,
         tau_gc_dc,
       )
@@ -2939,7 +2990,7 @@ def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, determinist
         bias_len += A * Np * wp.cos(Np * actuator_length_in[worldid, actid] + biasprm[2])
       if dynprm[0] <= 0.0 and (sat_dc & 1) == 0:
         K = gainprm[1]
-        bias_vel -= math.safe_div(K * K, R_dc)
+        bias_vel -= math.safe_div(K * K, R_dc) * sech2_dc
 
     if gaintype == GainType.AFFINE:
       gain_len = gainprm[1]
@@ -2979,13 +3030,13 @@ def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, determinist
           # stateful current with actearly, zero under dimax
           if actuator_actearly[actid] and (sat_dc & 4) == 0:
             s = 1.0 - wp.exp(-h / te)
-            bias_len += math.safe_div(K * dVdl * s, R_dc)
-            bias_vel += math.safe_div(K * (dVdw - K) * s, R_dc)
+            bias_len += math.safe_div(K * dVdl * s, R_dc) * sech2_dc
+            bias_vel += math.safe_div(K * (dVdw - K) * s, R_dc) * sech2_dc
         else:
           if dVdl != 0.0:
-            bias_len += math.safe_div(K * dVdl, R_dc)
+            bias_len += math.safe_div(K * dVdl, R_dc) * sech2_dc
           if dVdw != 0.0:
-            bias_vel += math.safe_div(K * dVdw, R_dc)
+            bias_vel += math.safe_div(K * dVdw, R_dc) * sech2_dc
 
       sigma1 = dynprm[6]
       if sigma1 > 0.0:
@@ -3076,6 +3127,13 @@ def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, determinist
     ):
       efm_as_out[worldid, actid] = 0.0
       return
+
+    if wp.static(flg_efficiency):
+      eta = actuator_efficiency[worldid % actuator_efficiency.shape[0], actid]
+      if eta[0] < 1.0 or eta[1] < 1.0:
+        scale = 1.0 - support.actuator_efficiency_mu(eta)[1]
+        gp *= scale
+        gv *= scale
 
     as_val = h * h * gp + h * gv
     ak_val = h * gp
@@ -6004,8 +6062,9 @@ def eff_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState]
 
   d.efm_ca.zero_()
   det_atomics = bool(m.opt.deterministic & DeterminismType.ATOMICS)
+  use_eff = bool(m.flg_efficiency and not (m.opt.disableflags & (DisableBit.FRICTIONLOSS | DisableBit.CONSTRAINT)))
   wp.launch(
-    _eff_actuator_actuation(m.nv if det_atomics else 0, bool(m.opt.disableactuator), det_atomics),
+    _eff_actuator_actuation(m.nv if det_atomics else 0, bool(m.opt.disableactuator), use_eff, det_atomics),
     dim=(d.nworld, m.nactuator),
     inputs=[
       m.opt.timestep,
@@ -6034,6 +6093,7 @@ def eff_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState]
       m.actuator_actrange,
       m.actuator_actearly,
       m.actuator_gravcomp,
+      m.actuator_efficiency,
       m.actuator_group,
       m.actuator_forcelimited,
       m.actuator_forcerange,

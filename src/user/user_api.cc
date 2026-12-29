@@ -1835,7 +1835,8 @@ const char* mjs_setToDCMotor(mjsActuator* actuator,
                              double       controller[6],
                              double       thermal[6],
                              double       lugre[5],
-                             int          ctrlspec) {
+                             int          ctrlspec,
+                             double       ironsat) {
   double R      = resistance;                      // electrical resistance
   double Kt     = motorconst ? motorconst[0] : 0;  // torque constant
   double Ke     = motorconst ? motorconst[1] : 0;  // back-EMF constant
@@ -1844,6 +1845,7 @@ const char* mjs_setToDCMotor(mjsActuator* actuator,
   double omega0 = nominal ? nominal[2] : 0;        // no-load speed
 
   if (Kt < 0 || Ke < 0) return "DC motor: motor constants must be non-negative";
+  if (!std::isfinite(ironsat) || ironsat < 0) return "DC motor: ironsat must be non-negative";
 
   // derive Ke from nominal: omega0 = vn*Ke / (Ke^2 + R*B)
   if (vn > 0 && Ke <= 0 && omega0 > 0) {
@@ -1906,6 +1908,7 @@ const char* mjs_setToDCMotor(mjsActuator* actuator,
     if (tau_max == 0 && saturation[1] > 0) {
       if (K <= 0) return "DC motor: current limit requires a positive motor constant";
       tau_max = K * saturation[1];  // tau_max = K * i_max
+      if (ironsat > 0) { tau_max = ironsat * std::tanh(tau_max / ironsat); }
     }
     actuator->forcerange[0] = -tau_max;
     actuator->forcerange[1] = tau_max;
@@ -1983,8 +1986,8 @@ const char* mjs_setToDCMotor(mjsActuator* actuator,
     actdim++;
   }
 
-  // set input mode and activation dimension
-  actuator->gainprm[8] = 0;  // reserved (was input_mode)
+  // set magnetic saturation, input mode, and activation dimension
+  actuator->gainprm[8] = ironsat;  // magnetic saturation torque (0: disabled; gainprm[9] reserved)
   actuator->ctrlspec   = ctrlspec;
   actuator->actdim     = actdim;
 

@@ -1011,6 +1011,9 @@ def set_const(
                                       enabling actuator_gravcomp), since
                                       jnt_actuatorid and tendon_actuatorid are set
                                       by put_model.
+  actuator_efficiency                 Before put_model, set at least one efficiency
+                                      below 1 on each actuator to randomize. Both
+                                      values can then vary up to and including 1.
   eq_data                             Connect anchors, marked weld poses.
   geom_size, hfield_size              Bounds of primitive and height field geoms.
   cam_pos, cam_quat                   Camera pose in body frame.

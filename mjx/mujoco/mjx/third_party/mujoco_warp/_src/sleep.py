@@ -1023,7 +1023,7 @@ def _wake_collision_kernel(
 
 
 @cache_kernel
-def _wake_tendon_kernel(has_capstan: bool = False):
+def _wake_tendon_kernel(has_capstan: bool = False, flg_efficiency: bool = False):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
@@ -1053,6 +1053,11 @@ def _wake_tendon_kernel(has_capstan: bool = False):
     tendon_frictionloss: wp.array2d[float],
     wrap_type: wp.array[int],
     wrap_objid: wp.array[int],
+    actuator_trntype: wp.array[int],
+    actuator_trnid: wp.array[wp.vec2i],
+    actuator_damping: wp.array2d[float],
+    actuator_dampingpoly: wp.array2d[wp.vec2],
+    actuator_efficiency: wp.array2d[wp.vec2],
     # Data in:
     ten_Jslip_in: wp.array2d[float],
     ten_length_in: wp.array2d[float],
@@ -1118,10 +1123,22 @@ def _wake_tendon_kernel(has_capstan: bool = False):
               if support.capstan_bend_active(ten_Jslip_in, cap_beta_in, worldid, capadr, slipadr, nnz, b):
                 has_capstan_active = True
                 break
+      has_eff = bool(False)
+      if wp.static(flg_efficiency):
+        if tendon_treenum[tenid] == 2:
+          has_eff = support.actuator_has_efficiency(
+            actuator_trntype,
+            actuator_trnid,
+            actuator_efficiency,
+            worldid,
+            int(ObjType.TENDON.value),
+            tenid,
+            tendon_actuatorid[tenid],
+          )
       has_friction = (
         not (opt_disableflags & DisableBit.CONSTRAINT)
         and not (opt_disableflags & DisableBit.FRICTIONLOSS)
-        and (tendon_frictionloss[worldid % tendon_frictionloss.shape[0], tenid] > 0.0 or has_capstan_active)
+        and (tendon_frictionloss[worldid % tendon_frictionloss.shape[0], tenid] > 0.0 or has_capstan_active or has_eff)
       )
       is_metric = opt_integrator == IntegratorType.DISCRETE and support.eff_tendon_possible(
         opt_disableflags,
@@ -1130,6 +1147,10 @@ def _wake_tendon_kernel(has_capstan: bool = False):
         tendon_stiffnesspoly,
         tendon_damping,
         tendon_dampingpoly,
+        actuator_trntype,
+        actuator_trnid,
+        actuator_damping,
+        actuator_dampingpoly,
         worldid,
         tenid,
       )
@@ -1614,7 +1635,7 @@ def wake_tendon(m: types.Model, d: types.Data, woke: Optional[wp.array] = None):
   if woke is None:
     woke = wp.empty(1, dtype=int)
   wp.launch(
-    _wake_tendon_kernel(bool(m.ncap)),
+    _wake_tendon_kernel(bool(m.ncap), bool(m.flg_efficiency)),
     dim=(d.nworld, m.ntendon),
     inputs=[
       m.ntree,
@@ -1643,6 +1664,11 @@ def wake_tendon(m: types.Model, d: types.Data, woke: Optional[wp.array] = None):
       m.tendon_frictionloss,
       m.wrap_type,
       m.wrap_objid,
+      m.actuator_trntype,
+      m.actuator_trnid,
+      m.actuator_damping,
+      m.actuator_dampingpoly,
+      m.actuator_efficiency,
       d.ten_Jslip,
       d.ten_length,
       d.cap_beta,

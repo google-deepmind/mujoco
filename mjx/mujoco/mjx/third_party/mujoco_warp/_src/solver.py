@@ -12480,12 +12480,15 @@ def _init_jaref(m: types.Model, d: types.Data, ctx: SolverContext | InverseConte
   _mul_jac_vec(m, d, d.qacc, ctx.Jaref, done, subtract_aref=True)
 
 
-def update_constraint(m: types.Model, d: types.Data, ctx: SolverContext):
+def update_constraint(m: types.Model, d: types.Data, ctx: SolverContext, eff_shifted: bool = False):
   """Evaluates constraint state, forces, and qfrc_constraint at current d.qacc."""
+  eff_state = None if eff_shifted else constraint.efficiency_shift(m, d, shift_qfrc=False)
   ctx.done.zero_()
   d.qfrc_constraint.zero_()
   _init_jaref(m, d, ctx, done=ctx.done)
   _update_constraint(m, d, ctx)
+  if eff_state is not None:
+    constraint.efficiency_restore(m, d, eff_state)
 
 
 def _get_qfrc_smooth_eff(
@@ -13119,11 +13122,33 @@ def _prox_outer_pass(
     )
 
 
+@wp.kernel
+def _prox_seed_efficiency(
+  # Data in:
+  nefc_in: wp.array[int],
+  efc_D_in: wp.array2d[float],
+  njmax_in: int,
+  # In:
+  eff_shift: wp.array2d[float],
+  # Out:
+  prox_shift_out: wp.array2d[float],
+):
+  worldid, efcid = wp.tid()
+  if efcid >= wp.min(nefc_in[worldid], njmax_in):
+    return
+  s = eff_shift[worldid, efcid]
+  if s != 0.0:
+    D = efc_D_in[worldid, efcid]
+    if D > 0.0:
+      prox_shift_out[worldid, efcid] = math.safe_div(s, D)
+
+
 def _solve_proximal(
   m: types.Model,
   d: types.Data,
   ctx: SolverContext,
   nsolving: wp.array[int],
+  eff_shift: Optional[wp.array2d[float]] = None,
 ):
   """Proximal primal NoSlip outer loop inside _solve (matches C mj_solPrimal)."""
   pctx = _ProximalContext(
@@ -13141,6 +13166,15 @@ def _solve_proximal(
     need_shift=wp.zeros((d.nworld,), dtype=bool),
     outer_nsolving=wp.full(shape=(1,), value=d.nworld, dtype=int),
   )
+  # d.efc.aref already includes +R*shift from actuator efficiency; seed pctx.shift with it
+  # so the proximal fixed point cancels that offset and enforces J*qacc = aref_0
+  if eff_shift is not None:
+    wp.launch(
+      _prox_seed_efficiency,
+      dim=(d.nworld, d.njmax),
+      inputs=[d.nefc, d.efc.D, d.njmax, eff_shift],
+      outputs=[pctx.shift],
+    )
   is_newton = m.opt.solver == types.SolverType.NEWTON
 
   wp.launch_tiled(
@@ -13189,6 +13223,45 @@ def _solve_proximal(
       _prox_outer_pass(m, d, ctx, pctx, nsolving)
 
 
+def efficiency_begin(
+  m: types.Model,
+  d: types.Data,
+  *,
+  ctx: Optional[SolverContext] = None,
+  efm_con: Optional[tuple] = None,
+  recompute_qacc_smooth: bool = True,
+  shift_aref: bool = True,
+  shift_force: bool = False,
+  visc_state: Optional[passive.FlexViscState] = None,
+) -> Optional[constraint.EfficiencyState]:
+  """Refreshes actuator-efficiency bounds, shifts inputs, and recomputes qacc_smooth if needed."""
+  state = constraint.efficiency_shift(m, d, shift_qfrc=True, shift_aref=shift_aref, shift_force=shift_force)
+  if state is None:
+    return None
+  if recompute_qacc_smooth:
+    state.save_qacc_smooth = wp.clone(d.qacc_smooth)
+    if m.opt.integrator == types.IntegratorType.DISCRETE:
+      if use_eff_solve_newton(m, d, has_efm_con=efm_con is not None):
+        eff_solve_newton(m, d, d.qacc_smooth, efm_con=efm_con, ctx=ctx, visc_state=visc_state)
+      else:
+        derivative.eff_solve(m, d, d.qacc_smooth, efm_con=efm_con, visc_state=visc_state)
+    else:
+      smooth.solve_m(m, d, d.qacc_smooth, d.qfrc_smooth)
+  return state
+
+
+def efficiency_end(
+  m: types.Model,
+  d: types.Data,
+  state: constraint.EfficiencyState,
+  *,
+  restore_aref: bool = True,
+  restore_qacc_smooth: bool = True,
+):
+  """Restores unshifted fields and maps friction forces back to physical space."""
+  constraint.efficiency_restore(m, d, state, restore_aref=restore_aref, restore_qacc_smooth=restore_qacc_smooth)
+
+
 @event_scope
 def solve(
   m: types.Model,
@@ -13199,6 +13272,7 @@ def solve(
   efm_con: Optional[tuple] = None,
   qacc_smooth_valid: wp.array | None = None,
   visc_state: Optional[passive.FlexViscState] = None,
+  eff_state: Optional[constraint.EfficiencyState] = None,
 ):
   constraint.capstan_tref_refresh(m, d)
   if m.nv == 0:
@@ -13210,7 +13284,14 @@ def solve(
   if d.njmax > 0 and island.rows_in_island_order(d):
     if skip is not None or efm_con is not None or not island.island_rows(m):
       raise ValueError("Rows in island order need the options make_constraint wrote them with, and no skip or efm_con.")
+    own_eff = eff_state is None
+    if own_eff:
+      eff_state = efficiency_begin(
+        m, d, ctx=ctx, recompute_qacc_smooth=not smooth.skip_qacc_smooth(m, d), visc_state=visc_state
+      )
     _island_solver().solve(m, d)
+    if own_eff and eff_state is not None:
+      efficiency_end(m, d, eff_state)
     return
 
   if d.njmax == 0:
@@ -13219,6 +13300,19 @@ def solve(
     support.mul_m(m, d, d.efc.Ma, d.qacc)
     d.solver_niter.fill_(0)
   else:
+    own_eff = eff_state is None
+    if own_eff:
+      eff_state = efficiency_begin(
+        m,
+        d,
+        ctx=ctx,
+        efm_con=efm_con,
+        recompute_qacc_smooth=qacc_smooth_valid is None and not smooth.skip_qacc_smooth(m, d),
+        visc_state=visc_state,
+      )
+      if eff_state is not None:
+        qfrc_smooth_eff_ready = False
+    eff_shift = eff_state.shift if eff_state is not None else None
     _solve(
       m,
       d,
@@ -13228,9 +13322,17 @@ def solve(
       efm_con=efm_con,
       qacc_smooth_valid=qacc_smooth_valid,
       visc_state=visc_state,
+      eff_shift=eff_shift,
     )
+    aref_restored = False
     if m.opt.noslip_iterations > 0 and not (m.opt.enableflags & types.EnableBit.PRIMALNOSLIP):
-      noslip(m, d)
+      if eff_state is not None and eff_state.save_aref is not None:
+        # exclude the R*shift aref offset because dual noslip sets R = 0
+        wp.copy(d.efc.aref, eff_state.save_aref)
+        aref_restored = True
+      _noslip(m, d, eff_shift=eff_shift)
+    if own_eff and eff_state is not None:
+      efficiency_end(m, d, eff_state, restore_aref=not aref_restored)
 
   if _hold_sleeping(m) and m.ntree > 1 and not (m.opt.disableflags & types.DisableBit.ISLAND):
     island.compute_island_mapping(m, d)
@@ -13245,6 +13347,7 @@ def _solve(
   efm_con: Optional[tuple] = None,
   qacc_smooth_valid: wp.array | None = None,
   visc_state: Optional[passive.FlexViscState] = None,
+  eff_shift: Optional[wp.array2d[float]] = None,
 ):
   """Finds forces that satisfy constraints."""
   if qacc_smooth_valid is not None and skip is None:
@@ -13351,7 +13454,7 @@ def _solve(
     ctx.search_unchanged.zero_()
 
   if proximal:
-    _solve_proximal(m, d, ctx, nsolving)
+    _solve_proximal(m, d, ctx, nsolving, eff_shift=eff_shift)
   else:
     # CG search = -Mgrad
     if m.opt.solver == types.SolverType.CG:
@@ -14199,7 +14302,7 @@ def _noslip_qacc_init(sleep: bool):
 
 
 @cache_kernel
-def _noslip_solve(is_sparse: bool, sleep: bool):
+def _noslip_solve(is_sparse: bool, sleep: bool, has_eff: bool = False):
   IS_SPARSE = is_sparse
   SLEEP = sleep
 
@@ -14227,6 +14330,7 @@ def _noslip_solve(is_sparse: bool, sleep: bool):
     noslip_Y_in: wp.array3d[float],
     noslip_A_in: wp.array2d[types.vec5],
     inertia_scale_in: wp.array[float],
+    eff_shift: wp.array2d[float],
     # Data out:
     solver_niter_out: wp.array[int],
     qacc_out: wp.array2d[float],
@@ -14257,6 +14361,8 @@ def _noslip_solve(is_sparse: bool, sleep: bool):
           efc_D = efc_D_in[worldid, efcid]
           if efc_D > 0.0:
             force = efc_force[efcid]
+            if wp.static(has_eff):
+              force -= eff_shift[worldid, efcid]
             improvement += 0.5 * force * force / efc_D
 
       # perform one sweep: dry friction
@@ -14455,7 +14561,9 @@ def _noslip_state(
     state = int(types.ConstraintState.QUADRATIC)
   elif efc_type == int(types.ConstraintType.FRICTION_DOF) or efc_type == int(types.ConstraintType.FRICTION_TENDON):
     frictionloss = efc_frictionloss_in[worldid, efcid]
-    if force <= -frictionloss:
+    if frictionloss == 0.0:
+      state = int(types.ConstraintState.SATISFIED)
+    elif force <= -frictionloss:
       state = int(types.ConstraintState.LINEARPOS)
     elif force >= frictionloss:
       state = int(types.ConstraintState.LINEARNEG)
@@ -14509,6 +14617,18 @@ def noslip(m: types.Model, d: types.Data):
 
   if d.njmax == 0 or m.nv == 0:
     return
+
+  eff_state = efficiency_begin(m, d, shift_aref=False, shift_force=True)
+  _noslip(m, d, eff_shift=eff_state.shift if eff_state is not None else None)
+  if eff_state is not None:
+    efficiency_end(m, d, eff_state, restore_aref=False)
+
+
+def _noslip(m: types.Model, d: types.Data, eff_shift: Optional[wp.array2d[float]] = None):
+  if m.opt.integrator == types.IntegratorType.DISCRETE:
+    raise NotImplementedError("noslip solver not implemented for the discrete integrator.")
+  if m.ncap:
+    raise NotImplementedError("dual noslip is not supported with capstan friction, use primalnoslip.")
 
   noslip_Y = wp.empty((d.nworld, d.njmax, m.nv), dtype=float)
   noslip_A = wp.empty((d.nworld, d.njmax), dtype=types.vec5)
@@ -14565,7 +14685,7 @@ def noslip(m: types.Model, d: types.Data):
     outputs=[d.qacc],
   )
   wp.launch(
-    _noslip_solve(m.is_sparse, sleep),
+    _noslip_solve(m.is_sparse, sleep, eff_shift is not None),
     dim=d.nworld,
     inputs=[
       m.nv,
@@ -14587,6 +14707,7 @@ def noslip(m: types.Model, d: types.Data):
       noslip_Y,
       noslip_A,
       inertia_scale,
+      eff_shift,
     ],
     outputs=[d.solver_niter, d.qacc, d.efc.force],
     block_dim=m.block_dim.noslip_solve,

@@ -289,6 +289,110 @@ class ForwardTest(parameterized.TestCase):
     tu.assert_attr_eq(dx_step, d, 'qpos')
     tu.assert_attr_eq(dx_step, d, 'qvel')
 
+  def test_forward_actuator_efficiency(self):
+    """Tests mjx.forward and mjx.step with asymmetric efficiency and ironsat."""
+    if not _FORCE_TEST:
+      if not mjxw.WARP_INSTALLED:
+        self.skipTest('Warp not installed.')
+      if not io.has_cuda_gpu_device():
+        self.skipTest('No CUDA GPU device available.')
+
+    xml = """
+      <mujoco>
+        <option iterations="100" tolerance="1e-10">
+          <flag gravity="disable" contact="disable" warmstart="disable"/>
+        </option>
+        <worldbody>
+          <body pos="0 0 0">
+            <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+            <joint name="j0"/>
+          </body>
+          <body pos="1 0 0">
+            <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+            <joint name="j1"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor joint="j0" efficiency="0.7 0.5"/>
+          <dcmotor joint="j1" motorconst="0.5" resistance="1" ironsat="2.0"
+                   efficiency="0.8 0.6"/>
+        </actuator>
+      </mujoco>
+    """
+    m = mujoco.MjModel.from_xml_string(xml)
+    mx = mjx.put_model(m, impl='warp')
+    self.assertTrue(mx.flg_efficiency)
+    self.assertFalse(hasattr(mx._impl, 'flg_efficiency'))
+    self.assertFalse(hasattr(mx._impl, 'actuator_efficiency'))
+    np.testing.assert_allclose(
+        mx.actuator_efficiency, [[0.7, 0.5], [0.8, 0.6]], rtol=1e-6, atol=1e-6
+    )
+
+    qvel_np = np.array([[-2.0, 1.5], [2.0, -1.5]], dtype=np.float32)
+    ctrl_np = np.array([[4.0, 6.0], [-4.0, 6.0]], dtype=np.float32)
+    eff_np = np.array(
+        [[[0.7, 0.5], [0.8, 0.6]], [[0.6, 0.35], [1.0, 1.0]]], dtype=np.float32
+    )
+    template = mjx.make_data(m, impl='warp', naconmax=4, njmax=8)
+    dx_batch = jax.vmap(lambda qv, u: template.replace(qvel=qv, ctrl=u))(
+        jp.array(qvel_np), jp.array(ctrl_np)
+    )
+
+    # Unbatched model forward check.
+    dx_unbatched = jax.jit(jax.vmap(mjx.forward, in_axes=(None, 0)))(
+        mx, dx_batch
+    )
+    # Vmapped actuator_efficiency for both mjx.forward and mjx.step.
+    eff_batch = jp.array(eff_np)
+    dx_fwd = jax.jit(
+        jax.vmap(
+            lambda eff, d: mjx.forward(mx.replace(actuator_efficiency=eff), d)
+        )
+    )(eff_batch, dx_batch)
+    dx_step = jax.jit(
+        jax.vmap(
+            lambda eff, d: mjx.step(mx.replace(actuator_efficiency=eff), d)
+        )
+    )(eff_batch, dx_batch)
+
+    self.assertLess(abs(float(dx_fwd.actuator_force[0, 1])), 2.0)
+    np.testing.assert_allclose(
+        dx_unbatched.qacc[0], dx_fwd.qacc[0], rtol=1e-5, atol=1e-5
+    )
+    self.assertFalse(np.allclose(dx_unbatched.qacc[1], dx_fwd.qacc[1]))
+    self.assertFalse(np.allclose(dx_fwd.qacc[0], dx_fwd.qacc[1]))
+
+    for i in range(2):
+      m_i = mujoco.MjModel.from_xml_string(xml)
+      m_i.actuator_efficiency[:] = eff_np[i]
+      d = mujoco.MjData(m_i)
+      d.qvel[:] = qvel_np[i]
+      d.ctrl[:] = ctrl_np[i]
+      mujoco.mj_forward(m_i, d)
+      for field in (
+          'actuator_force',
+          'qfrc_smooth',
+          'qacc_smooth',
+          'qfrc_constraint',
+          'qacc',
+      ):
+        np.testing.assert_allclose(
+            getattr(dx_fwd, field)[i],
+            getattr(d, field),
+            rtol=1e-4,
+            atol=1e-4,
+            err_msg=f'forward {field}[{i}]',
+        )
+      mujoco.mj_step(m_i, d)
+      for field in ('qpos', 'qvel', 'qacc'):
+        np.testing.assert_allclose(
+            getattr(dx_step, field)[i],
+            getattr(d, field),
+            rtol=1e-4,
+            atol=1e-4,
+            err_msg=f'step {field}[{i}]',
+        )
+
 
 class StepTest(parameterized.TestCase):
 

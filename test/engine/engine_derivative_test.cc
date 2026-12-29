@@ -3269,6 +3269,120 @@ TEST_F(DerivativeTest, DCMotorGravcompSaturation) {
   EXPECT_TRUE(saw_unsat);
 }
 
+// verify DC motor velocity and length derivatives with magnetic saturation
+TEST_F(DerivativeTest, DCMotorIronSatDerivatives) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <body>
+        <joint name="stateless_mech" type="slide"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body>
+        <joint name="stateful_mech" type="slide"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body>
+        <joint name="vmax" type="slide"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body>
+        <joint name="below_clamp" type="slide"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body>
+        <joint name="above_clamp" type="slide"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body>
+        <joint name="raw_volt" type="slide"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <dcmotor joint="stateless_mech" motorconst="1.5" resistance="1.2"
+               ironsat="2.0" input="pos vel" controller="10 0 4"
+               cogging="0.6 3 0" lugre="100 1.5 5 6 0.5"/>
+      <dcmotor joint="stateful_mech" motorconst="1.5" resistance="1.2"
+               inductance="0 0.004" ironsat="2.0" input="pos vel"
+               controller="10 0 4" cogging="0.6 3 0" lugre="100 1.5 5 6 0.5"/>
+      <dcmotor joint="vmax" motorconst="2" resistance="1" ironsat="2.5"
+               input="pos vel" controller="20 0 6 0 0 2"/>
+      <dcmotor joint="below_clamp" motorconst="1" resistance="1" ironsat="2.0"
+               saturation="1.5 0" input="pos vel" controller="10 0 4"/>
+      <dcmotor joint="above_clamp" motorconst="1" resistance="1" ironsat="2.0"
+               saturation="1.5 0" input="pos vel" controller="10 0 4"
+               cogging="0.6 3 0" lugre="100 1.5 5 6 0.5"/>
+      <dcmotor joint="raw_volt" motorconst="1.5" resistance="1.2"
+               ironsat="2.0"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // Choose qpos = 0.9 on cogging joints so cos(3*0.9) < 0 (stabilizing).
+  // Keep LuGre bristle z = 0 so the ignored da/dv * z term vanishes
+  // identically.
+  d->qpos[0] = 0.9;
+  d->qpos[1] = 0.9;
+  d->qpos[4] = 0.9;
+  d->qvel[2] = 0.3;
+  d->qvel[5] = 0.4;
+
+  // stateless_mech: linear torque = 10 * 0.2 = 2.0 (strong saturation).
+  d->ctrl[m->actuator_ctrladr[0]] = 1.1;
+  // stateful_mech: nonzero current state and position error.
+  d->ctrl[m->actuator_ctrladr[1]] = 1.2;
+  d->act[m->actuator_actadr[1] + 1] = 0.8;
+  // vmax: saturates Vmax = 2, so back-EMF -K^2/R * sech^2 remains, dV/dl = 0.
+  d->ctrl[m->actuator_ctrladr[2]] = 2.0;
+  // below_clamp: linear torque 1.7 > 1.5, but 2*tanh(1.7/2) = 1.382 < 1.5.
+  d->ctrl[m->actuator_ctrladr[3]] = 0.17;
+  // above_clamp: 2*tanh(4/2) = 1.928 > 1.5, so only cogging and LuGre remain.
+  d->ctrl[m->actuator_ctrladr[4]] = 1.3;
+  // raw_volt: stateless voltage input with back-EMF.
+  d->ctrl[m->actuator_ctrladr[5]] = 2.0;
+
+  mj_forward(m.get(), d.get());
+  ASSERT_LT(d->actuator_force[3], 1.5);
+
+  // Compare velocity derivatives against centered FD.
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_vel(m.get(), d.get(), /*flg_bias=*/1);
+  vector<mjtNum> analytic = AsVector(d->qDeriv, m->nD);
+  EXPECT_LT(analytic[3], -1.0);  // below_clamp is NOT treated as force-clamped
+  EXPECT_NEAR(analytic[4], -1.5, MjTol(1e-12, 1e-5));  // only LuGre -sigma1
+
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_velFD(m.get(), d.get(), MjTol(1e-6, 1e-3));
+  EXPECT_THAT(AsVector(d->qDeriv, m->nD),
+              Pointwise(MjNear(1e-5, 2e-2), analytic));
+
+  // Compare length derivatives (from efm_ak = -h * d(force)/d(length)) vs FD.
+  ASSERT_EQ(d->nefmA, 6);
+  mjtNum eps = MjTol(1e-6, 1e-3);
+  for (int t = 0; t < d->nefmA; t++) {
+    int i = d->efm_aid[t];
+    mjtNum len_analytic = -d->efm_ak[t] / m->opt.timestep;
+
+    MjDataPtr dp = MakeData(m), dm = MakeData(m);
+    mj_copyData(dp.get(), m.get(), d.get());
+    mj_copyData(dm.get(), m.get(), d.get());
+    dp->qpos[i] += eps;
+    dm->qpos[i] -= eps;
+    mj_forward(m.get(), dp.get());
+    mj_forward(m.get(), dm.get());
+    mjtNum len_fd = (dp->actuator_force[i] - dm->actuator_force[i]) / (2 * eps);
+
+    EXPECT_NEAR(len_analytic, len_fd, MjTol(1e-5, 2e-2)) << "actuator=" << i;
+  }
+}
+
 // Utility: Rotate flex grid
 void RotateFlexGrid(mjModel* model, mjData* data, const char* flex_name,
                     double angle) {
@@ -6884,6 +6998,96 @@ TEST_F(DerivativeTest, AddJTBJSparseMatchesDense) {
     mjtNum expected =
         (static_cast<mjtNum>(2.5) * -3) * static_cast<mjtNum>(2.5);
     EXPECT_EQ(d_sparse->qDeriv[diag_adr], expected);
+  }
+}
+
+TEST_F(DerivativeTest, ActuatorEfficiencySmoothVelAndTransitionFD) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" tolerance="1e-12"/>
+    <worldbody>
+      <body>
+        <joint name="j" type="slide" axis="1 0 0" damping="1.5"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <position joint="j" kp="20" kv="6" efficiency="0.6 0.333"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+
+  // mjd_smooth_vel matches FD of the unshifted qfrc_smooth (even after an
+  // implicitfast step, which adds -mu_dif damping to d->qDeriv internally).
+  m->opt.integrator = mjINT_IMPLICITFAST;
+  d->ctrl[0] = 1.0;
+  d->qvel[0] = -2.0;
+  mj_step(m, d);
+  mj_forward(m, d);
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_vel(m, d, /*flg_bias=*/1);
+  vector<mjtNum> analytic = AsVector(d->qDeriv, m->nD);
+  EXPECT_NEAR(analytic[0], -7.5, MjTol(1e-12, 1e-5));
+
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_velFD(m, d, MjEps(1e-6, 1e-3));
+  EXPECT_THAT(AsVector(d->qDeriv, m->nD),
+              Pointwise(MjNear(1e-5, 2e-2), analytic));
+
+  // mjd_transitionFD (which uses mj_stepSkip) matches direct mj_step FD in both
+  // forward-driving and backdriving regimes.
+  const mjtNum eps = MjEps(1e-6, 1e-3);
+  const int nx = 2 * m->nv + m->na;
+  ASSERT_EQ(nx, 2);
+  for (int integ : {mjINT_EULER, mjINT_IMPLICITFAST}) {
+    m->opt.integrator = integ;
+    for (mjtNum v0 : {static_cast<mjtNum>(2.0), static_cast<mjtNum>(-2.0)}) {
+      mj_resetData(m, d);
+      d->qpos[0] = static_cast<mjtNum>(0.1);
+      d->qvel[0] = v0;
+      d->ctrl[0] = 1.5;  // tau_m = 20*1.4 - 6*v0 > 0 for both v0 = +-2
+
+      vector<mjtNum> A(nx * nx), B(nx);
+      mjd_transitionFD(m, d, eps, /*flg_centered=*/1, A.data(), B.data(),
+                       nullptr, nullptr);
+
+      auto step_state = [&](mjtNum dq, mjtNum dv, mjtNum du) {
+        MjDataPtr dt = MakeData(model);
+        dt->qpos[0] = d->qpos[0] + dq;
+        dt->qvel[0] = d->qvel[0] + dv;
+        dt->ctrl[0] = d->ctrl[0] + du;
+        mj_step(m, dt.get());
+        return vector<mjtNum>{dt->qpos[0], dt->qvel[0]};
+      };
+      auto qp = step_state(eps, 0, 0), qm = step_state(-eps, 0, 0);
+      auto vp = step_state(0, eps, 0), vm = step_state(0, -eps, 0);
+      auto up = step_state(0, 0, eps), um = step_state(0, 0, -eps);
+      const mjtNum tol = MjTol(1e-5, 2e-2);
+      for (int r = 0; r < 2; ++r) {
+        EXPECT_NEAR(A[2 * r + 0], (qp[r] - qm[r]) / (2 * eps), tol)
+            << "integ=" << integ << " v0=" << v0 << " r=" << r;
+        EXPECT_NEAR(A[2 * r + 1], (vp[r] - vm[r]) / (2 * eps), tol)
+            << "integ=" << integ << " v0=" << v0 << " r=" << r;
+        EXPECT_NEAR(B[r], (up[r] - um[r]) / (2 * eps), tol)
+            << "integ=" << integ << " v0=" << v0 << " r=" << r;
+      }
+      // Verify B reflects forward vs backdrive slope under Euler (which
+      // integrates passive joint damping implicitly).
+      if (integ == mjINT_EULER) {
+        const mjtNum eta = v0 > 0 ? static_cast<mjtNum>(0.6)
+                                  : static_cast<mjtNum>(1.0 / 0.333);
+        const mjtNum m_eff = 2 + m->opt.timestep * static_cast<mjtNum>(1.5);
+        const mjtNum expected_dv_du = m->opt.timestep * eta * 20 / m_eff;
+        EXPECT_NEAR(B[1], expected_dv_du, MjTol(1e-6, 1e-2)) << "v0=" << v0;
+      }
+    }
   }
 }
 

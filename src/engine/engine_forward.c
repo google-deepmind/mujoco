@@ -235,6 +235,37 @@ static mjtNum dcmotorVoltage(const mjtNum* u, int spec, mjtNum length, mjtNum ve
 }
 
 
+// precision-matched inverse hyperbolic tangent for |u| < 1
+static mjtNum dcmotorAtanh(mjtNum u) {
+#ifdef mjUSESINGLE
+  return atanhf(u);
+#else
+  return atanh(u);
+#endif
+}
+
+
+// clamp DC motor current to the preimage of forcerange (K > 0)
+static mjtNum clampDCMotorCurrent(mjtNum current, const mjtNum range[2],
+                                  mjtNum K, mjtNum tau_sat) {
+  if (tau_sat <= 0) {
+    return mju_clip(current, range[0] / K, range[1] / K);
+  }
+
+  // invert tau = tau_sat * tanh(K * i / tau_sat); bounds outside (-tau_sat, tau_sat) are
+  // unreachable by any finite current and are skipped (also guards degenerate ranges)
+  mjtNum u0 = range[0] / tau_sat;
+  mjtNum u1 = range[1] / tau_sat;
+  if (u0 > -1 && u0 < 1) {
+    current = mju_max(current, (tau_sat / K) * dcmotorAtanh(u0));
+  }
+  if (u1 > -1 && u1 < 1) {
+    current = mju_min(current, (tau_sat / K) * dcmotorAtanh(u1));
+  }
+  return current;
+}
+
+
 // clamp vector to range
 static void clampVec(mjtNum* vec, const mjtNum* range, const mjtBool* limited, int n,
                       const int* index) {
@@ -492,12 +523,18 @@ static void actDynamics(const mjModel* m, mjData* d, mjtNum* ctrl, int sleep_fil
         mjtNum alpha = gainprm[2];  // temperature coefficient
         mjtNum T0 = gainprm[3];     // reference temperature
         mjtNum T = d->act[adr];     // temperature rise above ambient
-        R *= 1 + alpha * (T + Ta - T0);  // reused by current state below
+        R = mju_max(mjMINVAL, R * (1 + alpha * (T + Ta - T0)));  // reused by current state below
 
         // get current: from act_last if stateful, from (V - K*omega)/R if stateless
         mjtNum current = (te > 0) ? d->act[act_last] : (V - K * velocity) / R;
+        if (m->actuator_forcelimited[i] && K > 0) {
+          mjtNum tau_sat = (m->actuator_gaintype[i] == mjGAIN_DCMOTOR) ? gainprm[8] : 0;
+          current = clampDCMotorCurrent(current, m->actuator_forcerange + 2*i, K, tau_sat);
+        }
         d->act_dot[adr] = (R*current*current - T / RT) / C;
         adr++;
+      } else {
+        R = mju_max(mjMINVAL, R);
       }
 
       // LuGre bristle state: dz/dt = v - sigma0 * |v| / g(v) * z
@@ -968,6 +1005,12 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
     if (has_gravcomp && m->actuator_gravcomp[i] && gaintype != mjGAIN_DCMOTOR) {
       force[oadr] += mj_actuatorGravcomp(m, d, i);
     }
+
+    // DC motor magnetic saturation (before force clamping and mechanical forces)
+    if (gaintype == mjGAIN_DCMOTOR && gainprm[8] > 0) {
+      mjtNum tau_sat = gainprm[8];
+      force[oadr] = tau_sat * mju_tanh(force[oadr] / tau_sat);
+    }
   }
 
   // handle actuator plugins
@@ -1025,6 +1068,48 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
 }
 
 
+// solve for d->qacc_smooth from d->qfrc_smooth (in the effective metric when active)
+static void solveSmoothAcc(const mjModel* m, mjData* d, int sleep_filter,
+                           const int* index, int nv) {
+  if (d->efm_active) {
+    mj_markStack(d);
+    mjtNum* qfrc_eff = mjSTACKALLOC(d, m->nv, mjtNum);
+    if (!sleep_filter) {
+      mju_add(qfrc_eff, d->qfrc_smooth, d->efm_c, nv);
+      if (d->efm_ca) {
+        mju_addTo(qfrc_eff, d->efm_ca, nv);
+      }
+      mj_effSolve(m, d, d->qacc_smooth, qfrc_eff);
+    } else {
+      // awake dofs only: sleep islands follow the metric couplings, so the metric has no
+      // terms across the awake/asleep boundary and zeroed asleep entries remain exactly
+      // zero under the solve; scatter back only the awake results, asleep stay frozen
+      mju_zero(qfrc_eff, m->nv);
+      mju_addInd(qfrc_eff, d->qfrc_smooth, d->efm_c, index, nv);
+      if (d->efm_ca) {
+        mju_addToInd(qfrc_eff, d->efm_ca, index, nv);
+      }
+      mjtNum* qacc_eff = mjSTACKALLOC(d, m->nv, mjtNum);
+      mj_effSolve(m, d, qacc_eff, qfrc_eff);
+      mju_copyInd(d->qacc_smooth, qacc_eff, index, nv);
+    }
+    mj_freeStack(d);
+    return;
+  }
+
+  // copy for in-place solve: qacc_smooth = qfrc_smooth
+  if (!sleep_filter) {
+    mju_copy(d->qacc_smooth, d->qfrc_smooth, nv);
+  } else {
+    mju_copyInd(d->qacc_smooth, d->qfrc_smooth, index, nv);
+  }
+
+  // qacc_smooth = M \ qfrc_smooth
+  mj_solveLD(d->qacc_smooth, d->qLD, d->qLDiagInv, nv, 1,
+             m->M_rownnz, m->M_rowadr, m->M_colind, index);
+}
+
+
 // add up all non-constraint forces, compute qacc_smooth (0: all, 1: skip, 2: unconstrained)
 static void fwdAcceleration(const mjModel* m, mjData* d, int skip_smooth) {
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv;
@@ -1070,41 +1155,9 @@ static void fwdAcceleration(const mjModel* m, mjData* d, int skip_smooth) {
       mj_effSolveUnconstrained(m, d, d->qacc_smooth);
       return;
     }
-    mj_markStack(d);
-    mjtNum* qfrc_eff = mjSTACKALLOC(d, m->nv, mjtNum);
-    if (!sleep_filter) {
-      mju_add(qfrc_eff, d->qfrc_smooth, d->efm_c, nv);
-      if (d->efm_ca) {
-        mju_addTo(qfrc_eff, d->efm_ca, nv);
-      }
-      mj_effSolve(m, d, d->qacc_smooth, qfrc_eff);
-    } else {
-      // awake dofs only: sleep islands follow the metric couplings, so the metric has no
-      // terms across the awake/asleep boundary and zeroed asleep entries remain exactly
-      // zero under the solve; scatter back only the awake results, asleep stay frozen
-      mju_zero(qfrc_eff, m->nv);
-      mju_addInd(qfrc_eff, d->qfrc_smooth, d->efm_c, index, nv);
-      if (d->efm_ca) {
-        mju_addToInd(qfrc_eff, d->efm_ca, index, nv);
-      }
-      mjtNum* qacc_eff = mjSTACKALLOC(d, m->nv, mjtNum);
-      mj_effSolve(m, d, qacc_eff, qfrc_eff);
-      mju_copyInd(d->qacc_smooth, qacc_eff, index, nv);
-    }
-    mj_freeStack(d);
-    return;
   }
 
-  // copy for in-place solve: qacc_smooth = qfrc_smooth
-  if (!sleep_filter) {
-    mju_copy(d->qacc_smooth, d->qfrc_smooth, nv);
-  } else {
-    mju_copyInd(d->qacc_smooth, d->qfrc_smooth, index, nv);
-  }
-
-  // qacc_smooth = M \ qfrc_smooth
-  mj_solveLD(d->qacc_smooth, d->qLD, d->qLDiagInv, nv, 1,
-             m->M_rownnz, m->M_rowadr, m->M_colind, index);
+  solveSmoothAcc(m, d, sleep_filter, index, nv);
 }
 
 
@@ -1476,6 +1529,50 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
   int islands_supported = flg_island && nisland > 0 && !mj_isIPC(m) &&
                           !mj_effCGMonolithic(m, d, solver);
 
+  // refresh load-dependent actuator-efficiency friction bounds and apply translated-box shift
+  int ne = d->ne, nf = d->nf;
+  int has_eff = m->flg_efficiency && nf > 0 && !mjDISABLED(mjDSBL_FRICTIONLOSS);
+  int has_shift = 0;
+  mjtNum *eff_shift = NULL, *qfrc_shift = NULL;
+  mjtNum *save_qfrc_smooth = NULL, *save_qacc_smooth = NULL, *save_aref = NULL;
+  if (has_eff) {
+    mj_markStack(d);
+    eff_shift = mjSTACKALLOC(d, nf, mjtNum);
+    has_shift = mj_efficiencyRefresh(m, d, eff_shift);
+
+    // gather refreshed efc_frictionloss before primal warmstart unless the buffers alias
+    if (islands_supported && solver != mjSOL_PGS && d->iefc_frictionloss != d->efc_frictionloss) {
+      mju_gather(d->iefc_frictionloss, d->efc_frictionloss, d->map_iefc2efc, nefc);
+    }
+
+    if (has_shift) {
+      qfrc_shift = mjSTACKALLOC(d, nv, mjtNum);
+      save_qfrc_smooth = mjSTACKALLOC(d, nv, mjtNum);
+      save_aref = mjSTACKALLOC(d, nf, mjtNum);
+      mju_copy(save_qfrc_smooth, d->qfrc_smooth, nv);
+      mju_copy(save_aref, d->efc_aref + ne, nf);
+
+      // shift smooth force by -J'*shift and aref by +R*shift (keeps zero-force point at r = 0)
+      mju_zero(qfrc_shift, nv);
+      mj_efficiencyAddJacT(m, d, qfrc_shift, eff_shift, 1);
+      mju_subFrom(d->qfrc_smooth, qfrc_shift, nv);
+      for (int k=0; k < nf; k++) {
+        d->efc_aref[ne+k] += d->efc_R[ne+k] * eff_shift[k];
+      }
+
+      // recompute shifted qacc_smooth when consumed (skip_smooth only reads unconstrained DOFs,
+      // which carry no friction rows and therefore zero shift)
+      if (!skip_smooth) {
+        int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < nv;
+        int nv_solve = sleep_filter ? d->nv_awake : nv;
+        const int* index = sleep_filter ? d->dof_awake_ind : NULL;
+        save_qacc_smooth = mjSTACKALLOC(d, nv, mjtNum);
+        mju_copy(save_qacc_smooth, d->qacc_smooth, nv);
+        solveSmoothAcc(m, d, sleep_filter, index, nv_solve);
+      }
+    }
+  }
+
   // when qacc_smooth was skipped (constrained discrete Newton/CG), zero efc_b and start
   // constrained DOFs from qacc_warmstart; under mode 2, copy solved qacc_smooth onto awake
   // unconstrained tail DOFs (sleeping DOFs stay at zero)
@@ -1564,6 +1661,12 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
     // run dual noslip solver per island if enabled (with mjENBL_PRIMALNOSLIP, Newton/CG handle
     // noslip inside mj_solPrimal)
     if (m->opt.noslip_iterations > 0 && (solver == mjSOL_PGS || !mjENABLED(mjENBL_PRIMALNOSLIP))) {
+      // exclude the R*shift aref offset because noslip sets R = 0
+      if (has_shift) {
+        for (int k=0; k < nf; k++) {
+          d->efc_b[ne+k] += d->efc_R[ne+k] * eff_shift[k];
+        }
+      }
       for (int island=0; island < nisland; island++) {
         mj_solNoSlip_island(m, d, island, m->opt.noslip_iterations);
       }
@@ -1589,8 +1692,32 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
     // run dual noslip solver if enabled (with mjENBL_PRIMALNOSLIP, Newton/CG handle noslip inside
     // mj_solPrimal)
     if (m->opt.noslip_iterations > 0 && (solver == mjSOL_PGS || !mjENABLED(mjENBL_PRIMALNOSLIP))) {
+      // exclude the R*shift aref offset because noslip sets R = 0
+      if (has_shift) {
+        for (int k=0; k < nf; k++) {
+          d->efc_b[ne+k] += d->efc_R[ne+k] * eff_shift[k];
+        }
+      }
       mj_solNoSlip(m, d, m->opt.noslip_iterations);
     }
+  }
+
+  // restore unshifted smooth/reference fields and map efc_force back to physical friction force
+  if (has_shift) {
+    mju_copy(d->qfrc_smooth, save_qfrc_smooth, nv);
+    mju_copy(d->efc_aref + ne, save_aref, nf);
+    if (!skip_smooth) {
+      mju_copy(d->qacc_smooth, save_qacc_smooth, nv);
+      mj_mulJacVec(m, d, d->efc_b, d->qacc_smooth);
+      mju_subFrom(d->efc_b, d->efc_aref, nefc);
+    }
+    mju_subFrom(d->efc_force + ne, eff_shift, nf);
+    if (!mj_isDual(m)) {
+      mju_subFrom(d->qfrc_constraint, qfrc_shift, nv);
+    }
+  }
+  if (has_eff) {
+    mj_freeStack(d);
   }
 
   // dual solvers: map efc_force to joint space (always monolithic)
@@ -2343,7 +2470,7 @@ int mj_hasEulerDamping(const mjModel* m, const int* index, int nv) {
     int i = index ? index[v] : v;
     if (m->dof_damping[i] > 0 ||
         !mju_isZero(m->dof_dampingpoly + mjNPOLY*i, mjNPOLY) ||
-        m->jnt_actuatorid[m->dof_jntid[i]] != -1) {
+        mj_actuatorHasDamping(m, mjOBJ_JOINT, m->dof_jntid[i])) {
       return 1;
     }
   }
@@ -2685,6 +2812,11 @@ void mj_implicitMatrix(const mjModel* m, mjData* d, mjtNum* mat, int flg_full) {
   // compute analytical derivative qDeriv (skip rne derivative when symmetric)
   mjd_smooth_vel(m, d, flg_full);
 
+  // include asymmetric actuator-efficiency midpoint damping for implicit stability
+  if (m->flg_efficiency) {
+    mjd_actuatorEfficiency_vel(m, d);
+  }
+
   // full sparsity: gather M (lower to full) and subtract dt*qDeriv
   if (flg_full) {
     mju_gatherMasked(mat, d->M, m->mapM2D, m->nD);
@@ -2856,6 +2988,9 @@ void mj_fwdConstraintStage(const mjModel* m, mjData* d, int skip_smooth) {
     if (m->ncap) {
       // mj_ipc refreshes ten_tref in mj_fwdConstraint if it solves; clear stale values otherwise
       mju_zero(d->ten_tref, m->ntendon);
+    }
+    if (m->flg_efficiency) {
+      mj_efficiencyRefresh(m, d, NULL);
     }
     d->timer[mjTIMER_CONSTRAINT].number++;
   } else {
