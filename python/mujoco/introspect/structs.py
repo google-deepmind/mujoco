@@ -1839,7 +1839,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='int'),
                  ),
-                 doc='actuator contributing damping / armature',
+                 doc='actuator for damping/armature/gravcomp',
                  array_extent=('njnt',),
              ),
              StructFieldDecl(
@@ -4792,6 +4792,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                      inner_type=ValueType(name='mjtNum'),
                  ),
                  doc='armature added to target (joint, tendon)',
+                 array_extent=('nactuator',),
+             ),
+             StructFieldDecl(
+                 name='actuator_gravcomp',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtBool'),
+                 ),
+                 doc='apply joint gravcomp via this actuator',
                  array_extent=('nactuator',),
              ),
              StructFieldDecl(
@@ -10393,6 +10401,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  name='armature',
                  type=ValueType(name='double'),
                  doc='armature inertia',
+             ),
+             StructFieldDecl(
+                 name='gravcomp',
+                 type=ValueType(name='mjtBool'),
+                 doc='apply joint gravcomp via this actuator',
              ),
              StructFieldDecl(
                  name='ctrllimited',

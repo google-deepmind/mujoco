@@ -809,6 +809,10 @@ Exceptions to the general rule that **integer** types are **not safe to change**
    * - ``tex_data``
      - Safe
      - Must call :ref:`mjr_uploadTexture` to update the values in GPU memory.
+   * - ``actuator_gravcomp``
+     - Safe with :ref:`mj_setConst`.
+     - Enabling it requires :ref:`mj_setConst` to update ``jnt_actuatorid`` so the joint stops receiving passive
+       compensation. Keep the :ref:`actuator/gravcomp<actuator-general-gravcomp>` requirements satisfied.
 
 When considering exceptions to the rule that real-valued parameters are safe to change, we need to note the function
 :ref:`mj_setConst`, which constitutes the last step of the compilation process. This function propagates changes from

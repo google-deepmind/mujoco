@@ -5,6 +5,17 @@ Changelog
 Upcoming Version (not yet released)
 -----------------------------------
 
+Actuation
+^^^^^^^^^
+- Added :ref:`actuator/gravcomp<actuator-general-gravcomp>` for active :ref:`gravity compensation<CGravcomp>` on
+  hinge and slide joints in MuJoCo, MJX and MuJoCo Warp. Unlike passive buoyancy, the holding force counts toward
+  actuator :ref:`force limits<actuator-general-forcerange>`, appears in :ref:`actuatorfrc<sensor-actuatorfrc>` and
+  contributes to :ref:`dcmotor<actuator-dcmotor>` voltage, current and winding heat.
+
+  - For direct joint drives, prefer the new attribute over :ref:`joint/actuatorgravcomp<body-joint-actuatorgravcomp>`.
+    The latter remains supported for cross-joint transmissions, but the compiler now warns if the joint has an
+    eligible direct actuator.
+
 Engine
 ^^^^^^
 - Added support for 0D particle flexes (``dim="0"`` on :ref:`flexcomp<body-flexcomp>` and :ref:`flex<deformable-flex>`),

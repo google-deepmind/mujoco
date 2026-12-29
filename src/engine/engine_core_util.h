@@ -248,6 +248,12 @@ MJAPI mjtNum mj_actuatorDamping(const mjModel* m, mjtObj type, int id, mjtNum po
 // return actuator armature contribution to joint or tendon
 MJAPI mjtNum mj_actuatorArmature(const mjModel* m, mjtObj type, int id);
 
+// return 1 if an actuator attached to joint id applies its gravity compensation
+int mj_jointHasActuatorGravcomp(const mjModel* m, int id);
+
+// return gravity compensation force in actuator space for actuator i, 0 if inactive
+mjtNum mj_actuatorGravcomp(const mjModel* m, const mjData* d, int i);
+
 // return DC motor winding resistance at the current temperature
 mjtNum mj_dcmotorResistance(const mjModel* m, const mjData* d, int id);
 

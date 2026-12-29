@@ -232,6 +232,63 @@ class ForwardTest(parameterized.TestCase):
           dx.qacc, d.qacc, err_msg='qacc', rtol=1e-5, atol=1.0
       )
 
+  def test_forward_actuator_gravcomp(self):
+    if not _FORCE_TEST:
+      if not mjxw.WARP_INSTALLED:
+        self.skipTest('Warp not installed.')
+      if not io.has_cuda_gpu_device():
+        self.skipTest('No CUDA GPU device available.')
+
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 -10">
+          <flag contact="disable"/>
+        </option>
+        <worldbody>
+          <body gravcomp="1">
+            <joint name="j0" axis="0 1 0"/>
+            <geom pos="0.5 0 0" size=".05" mass="1"/>
+          </body>
+          <body pos="0 1 0" gravcomp="1">
+            <joint name="j1" axis="0 1 0"/>
+            <geom pos="0.5 0 0" size=".05" mass="2"/>
+          </body>
+          <body pos="0 2 0" gravcomp="1">
+            <joint name="j2" type="slide" axis="0 0 1"/>
+            <geom size=".05" mass="1"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor joint="j0"/>
+          <motor joint="j1" gear="-2" forcerange="-3 3" gravcomp="true"/>
+          <dcmotor joint="j2" gear="2" motorconst="2" resistance="4"
+                   input="pos vel" controller="1 0 0 0 0 6" gravcomp="true"/>
+        </actuator>
+      </mujoco>
+    """)
+    mx = mjx.put_model(m, impl='warp')
+    d = mujoco.MjData(m)
+    d.qpos[:] = [0.1, -0.2, 0.0]
+    mujoco.mj_forward(m, d)
+
+    dx = mjx.make_data(m, impl='warp', naconmax=16, njmax=16).replace(
+        qpos=jp.array(d.qpos, dtype=jp.float32)
+    )
+    dx = jax.jit(mjx.forward)(mx, dx)
+    for attr in (
+        'qfrc_gravcomp',
+        'qfrc_passive',
+        'actuator_force',
+        'qfrc_actuator',
+        'qacc',
+    ):
+      tu.assert_attr_eq(dx, d, attr)
+
+    dx_step = jax.jit(mjx.step)(mx, dx)
+    mujoco.mj_step(m, d)
+    tu.assert_attr_eq(dx_step, d, 'qpos')
+    tu.assert_attr_eq(dx_step, d, 'qvel')
+
 
 class StepTest(parameterized.TestCase):
 

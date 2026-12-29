@@ -2620,6 +2620,7 @@ static const char* validateTendons(const mjModel* m) {
 // validate the controls and activations read and written by the actuators, and the actuator ids
 // of joints and tendons; assumes that transmissions and address ranges were already validated
 static const char* validateActuators(const mjModel* m) {
+  int ngravcomp_act = 0;
   for (int i=0; i < m->nactuator; i++) {
     const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*i;
     const mjtNum* gainprm = m->actuator_gainprm + mjNGAIN*i;
@@ -2708,9 +2709,60 @@ static const char* validateActuators(const mjModel* m) {
         return "Invalid model: actuator_ctrlnum does not match actuator_ctrlspec.";
       }
     }
+
+    // actuator-level gravity compensation: 1-DOF joint, nonzero gear, active DC motor with K > 0
+    if (m->actuator_gravcomp[i]) {
+      if (trntype != mjTRN_JOINT && trntype != mjTRN_JOINTINPARENT) {
+        return "Invalid model: actuator_gravcomp requires a joint transmission.";
+      }
+      int jntid = m->actuator_trnid[2*i];
+      if (m->jnt_type[jntid] != mjJNT_HINGE && m->jnt_type[jntid] != mjJNT_SLIDE) {
+        return "Invalid model: actuator_gravcomp requires a hinge or slide joint.";
+      }
+      if (m->actuator_gear[6*m->actuator_outadr[i]] == 0) {
+        return "Invalid model: actuator_gravcomp requires nonzero gear[0].";
+      }
+      if (m->jnt_actgravcomp[jntid]) {
+        return "Invalid model: actuator_gravcomp conflicts with jnt_actgravcomp.";
+      }
+      if (gaintype == mjGAIN_DCMOTOR && m->actuator_plugin[i] < 0) {
+        if (ctrlspec == mjINPUT_NONE || ctrlnum < 1) {
+          return "Invalid model: actuator_gravcomp cannot be used with a passive DC motor.";
+        }
+        if (!(gainprm[1] > 0)) {
+          return "Invalid model: actuator_gravcomp requires a positive DC motor constant.";
+        }
+      }
+      ngravcomp_act++;
+    }
   }
 
-  // actuator adding damping and armature to a joint or tendon: its id, -1: none, -2: several
+  // at most one actuator per joint may enable actuator_gravcomp
+  if (ngravcomp_act > 1 && m->njnt > 0) {
+    size_t nbytes = (size_t)m->njnt * sizeof(mjtByte);
+    mjtByte* seen = (mjtByte*)mju_malloc(nbytes);
+    if (!seen) {
+      return "Invalid model: could not allocate memory to validate actuator_gravcomp.";
+    }
+    memset(seen, 0, nbytes);
+    const char* err = NULL;
+    for (int i=0; i < m->nactuator; i++) {
+      if (m->actuator_gravcomp[i]) {
+        int jntid = m->actuator_trnid[2*i];
+        if (seen[jntid]) {
+          err = "Invalid model: multiple actuators set actuator_gravcomp on the same joint.";
+          break;
+        }
+        seen[jntid] = 1;
+      }
+    }
+    mju_free(seen);
+    if (err) {
+      return err;
+    }
+  }
+
+  // actuator adding damping, armature or gravcomp to a joint or tendon: id, -1: none, -2: several
   for (int i=0; i < m->njnt; i++) {
     if (m->jnt_actuatorid[i] < -2 || m->jnt_actuatorid[i] >= m->nactuator) {
       return "Invalid model: jnt_actuatorid out of bounds.";

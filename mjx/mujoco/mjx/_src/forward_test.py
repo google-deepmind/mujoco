@@ -162,6 +162,132 @@ class ForwardTest(parameterized.TestCase):
     dx = jax.jit(mjx.step)(mx, dx)
     _assert_attr_eq(d, dx, 'act')
 
+  def test_actuator_gravcomp(self):
+    xml = """
+    <mujoco>
+      <option gravity="0 0 -10">
+        <flag contact="disable"/>
+      </option>
+      <worldbody>
+        <body gravcomp="1">
+          <joint name="j0" axis="0 1 0"/>
+          <geom pos="0.5 0 0" size=".05" mass="1"/>
+        </body>
+        <body pos="0 1 0" gravcomp="1">
+          <joint name="j1" axis="0 1 0"/>
+          <geom pos="0.5 0 0" size=".05" mass="2"/>
+        </body>
+        <body pos="0 2 0" gravcomp="1">
+          <joint name="j2" axis="0 1 0"/>
+          <geom pos="0.5 0 0" size=".05" mass="2"/>
+        </body>
+        <body pos="0 3 0" gravcomp="1">
+          <joint name="j3" type="slide" axis="0 0 1" actuatorfrcrange="-6 6"/>
+          <geom size=".05" mass="1"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <motor name="a0" joint="j0"/>
+        <motor name="a1" joint="j1" gear="2" group="1" gravcomp="true"/>
+        <position name="a2" jointinparent="j2" gear="-2.5" kp="4" kv="0.5"
+                  forcerange="-2 2" group="1" gravcomp="true"/>
+        <motor name="a3" joint="j3" gear="2" forcerange="-4 4" gravcomp="true"/>
+        <motor name="a3_aux" joint="j3"/>
+      </actuator>
+      <sensor>
+        <actuatorfrc actuator="a1"/>
+        <actuatorfrc actuator="a2"/>
+        <jointactuatorfrc joint="j3"/>
+      </sensor>
+    </mujoco>
+    """
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    d.qpos[:] = [0.1, 0.2, 0.0, 0.0]
+    d.qvel[:] = [0.0, 0.0, 0.1, 0.0]
+    d.ctrl[:] = [0.5, 0.0, 0.0, 0.0, 0.0]
+    mujoco.mj_forward(m, d)
+
+    mx = mjx.put_model(m)
+    dx = jax.jit(mjx.forward)(mx, mjx.put_data(m, d))
+    for attr in (
+        'qfrc_gravcomp',
+        'qfrc_passive',
+        'actuator_force',
+        'qfrc_actuator',
+        'sensordata',
+        'qacc',
+    ):
+      _assert_attr_eq(d, dx, attr)
+    self.assertEqual(float(dx.actuator_force[2]), 2.0)
+    self.assertEqual(float(dx.actuator_force[3]), 4.0)
+    self.assertEqual(float(dx.qfrc_actuator[3]), 6.0)
+
+    # Inverse dynamics agrees with forward actuation.
+    mujoco.mj_inverse(m, d)
+    dx_inv = jax.jit(mjx.inverse)(mx, dx)
+    _assert_attr_eq(d, dx_inv, 'qfrc_inverse')
+    _assert_eq(dx_inv.qfrc_inverse, dx.qfrc_actuator, 'fwd_inv')
+
+    # Zero gear at runtime drops compensation and keeps its gradient finite.
+    def force_at_gear(gear):
+      mx_g = mx.replace(actuator_gear=mx.actuator_gear.at[1, 0].set(gear))
+      return mjx.fwd_actuation(mx_g, dx).actuator_force[1]
+
+    force, grad = jax.value_and_grad(force_at_gear)(0.0)
+    self.assertEqual(float(force), 0.0)
+    self.assertTrue(jp.isfinite(grad))
+
+    # DISABLE_ACTUATION drops gravcomp and clears stale actuator_force.
+    mx_noact = mx.tree_replace(
+        {'opt.disableflags': mjx.DisableBit.CONTACT | mjx.DisableBit.ACTUATION}
+    )
+    dx_noact = jax.jit(mjx.forward)(mx_noact, dx)
+    np.testing.assert_array_equal(dx_noact.actuator_force, 0.0)
+    np.testing.assert_array_equal(dx_noact.qfrc_actuator, 0.0)
+    self.assertEqual(float(dx_noact.qfrc_passive[1]), 0.0)
+
+    # disableactuator skips gravcomp on disabled group (at zero ctrl/vel on a2).
+    d_grp = mujoco.MjData(m)
+    d_grp.qpos[:] = [0.1, 0.2, 0.0, 0.0]
+    m.opt.disableactuator = 1 << 1
+    mujoco.mj_forward(m, d_grp)
+    mx_grp = mjx.put_model(m)
+    dx_grp = jax.jit(mjx.forward)(mx_grp, mjx.put_data(m, d_grp))
+    _assert_attr_eq(d_grp, dx_grp, 'qfrc_passive')
+    _assert_attr_eq(d_grp, dx_grp, 'actuator_force')
+    _assert_attr_eq(d_grp, dx_grp, 'qfrc_actuator')
+    m.opt.disableactuator = 0
+
+    # DISABLE_GRAVITY, zero gravity, and flg_gravcomp=False ignore stale data.
+    dx_stale = dx.replace(qfrc_gravcomp=jp.full((m.nv,), 99.0))
+    m.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_GRAVITY)
+    d_nog = mujoco.MjData(m)
+    d_nog.qpos[:] = d.qpos
+    d_nog.qvel[:] = d.qvel
+    d_nog.ctrl[:] = d.ctrl
+    mujoco.mj_forward(m, d_nog)
+    d_nog.qfrc_gravcomp[:] = 99.0
+    mujoco.mj_fwdActuation(m, d_nog)
+    for mx_off in (
+        mx.tree_replace({
+            'opt.disableflags': mjx.DisableBit.CONTACT | mjx.DisableBit.GRAVITY
+        }),
+        mx.tree_replace({'opt.gravity': jp.zeros(3)}),
+        mx.replace(flg_gravcomp=False),
+    ):
+      dx_off = jax.jit(mjx.fwd_actuation)(mx_off, dx_stale)
+      _assert_attr_eq(d_nog, dx_off, 'actuator_force')
+      _assert_attr_eq(d_nog, dx_off, 'qfrc_actuator')
+
+    # Gradient w.r.t. gravity stays finite at zero gravity.
+    def loss(g):
+      mx_g = mx.tree_replace({'opt.gravity': g})
+      return jp.sum(mjx.fwd_actuation(mx_g, dx).actuator_force)
+
+    grad_g = jax.grad(loss)(jp.zeros(3))
+    self.assertTrue(bool(jp.all(jp.isfinite(grad_g))))
+
   def test_step(self):
     m = test_util.load_test_file('constraints.xml')
     d = mujoco.MjData(m)

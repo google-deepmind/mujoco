@@ -89,6 +89,7 @@ def _forward_shim(
     actuator_gainprm: wp.array2d[mjwp_types.vec10],
     actuator_gaintype: wp.array[int],
     actuator_gear: wp.array2d[wp.spatial_vector],
+    actuator_gravcomp: wp.array[bool],
     actuator_group: wp.array[int],
     actuator_history: wp.array2d[wp.vec2i],
     actuator_historyadr: wp.array2d[int],
@@ -930,6 +931,7 @@ def _forward_shim(
   _m.actuator_gainprm = actuator_gainprm
   _m.actuator_gaintype = actuator_gaintype
   _m.actuator_gear = actuator_gear
+  _m.actuator_gravcomp = actuator_gravcomp
   _m.actuator_group = actuator_group
   _m.actuator_history = actuator_history
   _m.actuator_historyadr = actuator_historyadr
@@ -2728,6 +2730,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.actuator_gainprm,
       m.actuator_gaintype,
       m.actuator_gear,
+      m.actuator_gravcomp,
       m.actuator_group,
       m._impl.actuator_history,
       m._impl.actuator_historyadr,
@@ -3788,6 +3791,7 @@ def _step_shim(
     actuator_gainprm: wp.array2d[mjwp_types.vec10],
     actuator_gaintype: wp.array[int],
     actuator_gear: wp.array2d[wp.spatial_vector],
+    actuator_gravcomp: wp.array[bool],
     actuator_group: wp.array[int],
     actuator_history: wp.array2d[wp.vec2i],
     actuator_historyadr: wp.array2d[int],
@@ -4674,6 +4678,7 @@ def _step_shim(
   _m.actuator_gainprm = actuator_gainprm
   _m.actuator_gaintype = actuator_gaintype
   _m.actuator_gear = actuator_gear
+  _m.actuator_gravcomp = actuator_gravcomp
   _m.actuator_group = actuator_group
   _m.actuator_history = actuator_history
   _m.actuator_historyadr = actuator_historyadr
@@ -6553,6 +6558,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.actuator_gainprm,
       m.actuator_gaintype,
       m.actuator_gear,
+      m.actuator_gravcomp,
       m.actuator_group,
       m._impl.actuator_history,
       m._impl.actuator_historyadr,

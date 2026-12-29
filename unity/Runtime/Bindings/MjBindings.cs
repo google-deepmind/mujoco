@@ -1650,6 +1650,7 @@ public unsafe struct mjModel_ {
   public double* actuator_damping;
   public double* actuator_dampingpoly;
   public double* actuator_armature;
+  public byte* actuator_gravcomp;
   public int* actuator_group;
   public double* actuator_user;
   public int* actuator_plugin;

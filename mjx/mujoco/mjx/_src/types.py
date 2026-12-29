@@ -932,6 +932,7 @@ class Model(PyTreeNode):
   actuator_gainprm: jax.Array
   actuator_biasprm: jax.Array
   actuator_actearly: np.ndarray
+  actuator_gravcomp: np.ndarray
   actuator_ctrlrange: jax.Array
   actuator_forcerange: jax.Array
   actuator_actrange: jax.Array

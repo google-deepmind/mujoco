@@ -4540,6 +4540,8 @@ static mjtNum dcmotorVoltage(const mjModel* m, const mjData* d, int i, int* v_cl
     *v_clamped = 0;
   }
   int spec = m->actuator_ctrlspec[i];
+  mjtNum tau_gc = (m->actuator_gaintype[i] == mjGAIN_DCMOTOR && m->actuator_plugin[i] < 0)
+                  ? mj_actuatorGravcomp(m, d, i) : 0;
   mjtNum voltage = 0;
   if (m->actuator_ctrlnum[i] > 0 && (spec & (mjINPUT_POS | mjINPUT_VEL | mjINPUT_FF))) {
     const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*i;
@@ -4550,6 +4552,7 @@ static mjtNum dcmotorVoltage(const mjModel* m, const mjData* d, int i, int* v_cl
     mjtNum torque = gainprm[4]*(u4[0] - d->actuator_length[oadr]) +
                     gainprm[6]*(u4[1] - d->actuator_velocity[oadr]) +
                     gainprm[5]*x_I + u4[2];
+    if (tau_gc != 0) torque += tau_gc;
     voltage = gainprm[0]/gainprm[1] * torque + gainprm[1]*d->actuator_velocity[oadr];
     mjtNum Vmax = gainprm[7];
     if (Vmax > 0 && mju_abs(voltage) >= Vmax) {
@@ -4558,6 +4561,9 @@ static mjtNum dcmotorVoltage(const mjModel* m, const mjData* d, int i, int* v_cl
       }
       voltage = mju_clip(voltage, -Vmax, Vmax);
     }
+  } else if (m->actuator_ctrlnum[i] > 0 && tau_gc != 0) {
+    const mjtNum* gainprm = m->actuator_gainprm + mjNGAIN*i;
+    voltage = gainprm[0]/gainprm[1] * tau_gc;
   }
   return voltage + u4[3];
 }

@@ -2388,6 +2388,40 @@ mjtNum mj_actuatorArmature(const mjModel* m, mjtObj type, int id) {
 }
 
 
+// return 1 if an actuator attached to joint id applies its gravity compensation
+int mj_jointHasActuatorGravcomp(const mjModel* m, int id) {
+  int actuatorid = m->jnt_actuatorid[id];
+  if (actuatorid == -1) {
+    return 0;
+  }
+  if (actuatorid >= 0) {
+    return m->actuator_gravcomp[actuatorid] != 0;
+  }
+
+  // actuatorid < -1: scan all actuators attached to this joint
+  for (int k=0; k < m->nactuator; k++) {
+    if (m->actuator_gravcomp[k] && m->actuator_trnid[2*k] == id &&
+        (m->actuator_trntype[k] == mjTRN_JOINT ||
+         m->actuator_trntype[k] == mjTRN_JOINTINPARENT)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
+// return gravity compensation force in actuator space for actuator i, 0 if inactive
+mjtNum mj_actuatorGravcomp(const mjModel* m, const mjData* d, int i) {
+  if (!m->actuator_gravcomp[i] || !m->flg_gravcomp ||
+      mjDISABLED(mjDSBL_GRAVITY) || mju_norm3(m->opt.gravity) == 0) {
+    return 0;
+  }
+  int dofadr = m->jnt_dofadr[m->actuator_trnid[2*i]];
+  mjtNum gear = m->actuator_gear[6*m->actuator_outadr[i]];
+  return gear != 0 ? d->qfrc_gravcomp[dofadr] / gear : 0;
+}
+
+
 // return DC motor winding resistance at the current temperature
 mjtNum mj_dcmotorResistance(const mjModel* m, const mjData* d, int id) {
   const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*id;

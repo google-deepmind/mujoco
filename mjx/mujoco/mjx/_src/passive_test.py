@@ -84,6 +84,62 @@ class PassiveTest(absltest.TestCase):
     dx = jax.jit(mjx.passive)(mx, mjx.put_data(m, d))
     np.testing.assert_allclose(dx.qfrc_passive, 0)
 
+  def test_actuator_gravcomp(self):
+    xml = """
+    <mujoco>
+      <option gravity="0 0 -10">
+        <flag contact="disable"/>
+      </option>
+      <worldbody>
+        <body gravcomp="1">
+          <joint name="j0" axis="0 1 0"/>
+          <geom size=".05" pos="0.5 0 0" mass="1"/>
+        </body>
+        <body pos="0 1 0" gravcomp="1">
+          <joint name="j1" axis="0 1 0"/>
+          <geom size=".05" pos="0.5 0 0" mass="2"/>
+        </body>
+        <body pos="0 2 0" gravcomp="1">
+          <joint name="j2" axis="0 1 0" damping="0.5"/>
+          <geom size=".05" pos="0.4 0 0" mass="1.5"/>
+        </body>
+        <body pos="0 3 0" gravcomp="1">
+          <joint name="j3" type="slide" axis="0 0 1"/>
+          <geom size=".05" mass="1.2"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <motor joint="j0"/>
+        <motor joint="j1" gear="2" group="1" gravcomp="true"/>
+        <motor joint="j2"/>
+        <motor jointinparent="j2" gear="-2" group="1" gravcomp="true"/>
+        <motor joint="j3" gear="0.5" gravcomp="true"/>
+      </actuator>
+    </mujoco>
+    """
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    d.qpos[:] = [0.1, 0.2, -0.3, 0.0]
+    d.qvel[:] = [0.0, 0.0, 0.4, 0.0]
+
+    for disableflags, disableactuator in (
+        (0, 0),
+        (int(mujoco.mjtDisableBit.mjDSBL_ACTUATION), 0),
+        (0, 1 << 1),
+        (int(mujoco.mjtDisableBit.mjDSBL_GRAVITY), 0),
+    ):
+      m.opt.disableflags = (
+          int(mujoco.mjtDisableBit.mjDSBL_CONTACT) | disableflags
+      )
+      m.opt.disableactuator = disableactuator
+      mujoco.mj_forward(m, d)
+      mx = mjx.put_model(m)
+      dx = jax.jit(mjx.passive)(mx, mjx.put_data(m, d))
+      _assert_attr_eq(d, dx, 'qfrc_gravcomp')
+      _assert_attr_eq(d, dx, 'qfrc_passive')
+      self.assertEqual(float(dx.qfrc_passive[1]), 0.0)
+      self.assertEqual(float(dx.qfrc_passive[3]), 0.0)
+
   _CABLE_XML = """
     <mujoco>
       <option gravity="0 0 0" integrator="implicitfast"/>

@@ -2684,6 +2684,53 @@ TEST_F(ValidateReferencesTest, TendonsAndActuators) {
   EXPECT_INVALID(site_type[0], mjNGEOMTYPES, "site_type");
 }
 
+// actuator_gravcomp invariants checked at model load/validation time.
+TEST_F(ValidateReferencesTest, ActuatorGravcomp) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="h"/>
+        <geom size=".1"/>
+        <site name="s"/>
+      </body>
+      <body>
+        <joint name="b" type="ball"/>
+        <geom size=".1"/>
+      </body>
+      <body>
+        <joint name="h2"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="h" gravcomp="true"/>
+      <motor joint="h"/>
+      <motor joint="b"/>
+      <motor site="s"/>
+      <dcmotor joint="h2" motorconst="1" resistance="1" gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  EXPECT_INVALID(actuator_gravcomp[1], 1, "multiple actuators");
+  EXPECT_INVALID(actuator_gravcomp[2], 1, "hinge or slide");
+  EXPECT_INVALID(actuator_gravcomp[3], 1, "joint transmission");
+  EXPECT_INVALID(actuator_gear[0], 0, "nonzero gear[0]");
+  EXPECT_INVALID(jnt_actgravcomp[0], 1, "jnt_actgravcomp");
+  EXPECT_INVALID(actuator_gainprm[4 * mjNGAIN + 1], 0,
+                 "positive DC motor constant");
+  EXPECT_INVALID(actuator_ctrlspec[4], mjINPUT_NONE, "passive DC motor");
+
+  model->actuator_ctrlspec[4] = 0;
+  model->actuator_ctrlnum[4] = 0;
+  EXPECT_THAT(mj_validateReferences(model.get()),
+              HasSubstr("passive DC motor"));
+}
+
 // An SO3 servo reads 3 or 4 controls, or 3 activations if it has dynamics.
 TEST_F(ValidateReferencesTest, SO3Actuator) {
   constexpr char xml[] = R"(

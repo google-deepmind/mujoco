@@ -1747,8 +1747,12 @@ def _qfrc_passive_kernel(has_fluid: bool, flg_adhesion: bool, gravity_enabled: b
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
+    jnt_actuatorid: wp.array[int],
     jnt_actgravcomp: wp.array[int],
     dof_jntid: wp.array[int],
+    actuator_trntype: wp.array[int],
+    actuator_trnid: wp.array[wp.vec2i],
+    actuator_gravcomp: wp.array[bool],
     flg_gravcomp: wp.array[int],
     # Data in:
     qfrc_spring_in: wp.array2d[float],
@@ -1766,8 +1770,12 @@ def _qfrc_passive_kernel(has_fluid: bool, flg_adhesion: bool, gravity_enabled: b
     # add gravcomp unless added by actuators
     if wp.static(gravity_enabled):
       if flg_gravcomp[0] != 0:
-        if not jnt_actgravcomp[dof_jntid[dofid]]:
-          qfrc_passive += qfrc_gravcomp_in[worldid, dofid]
+        jntid = dof_jntid[dofid]
+        if not jnt_actgravcomp[jntid]:
+          if not util_misc.joint_has_actuator_gravcomp(
+            jnt_actuatorid, actuator_trntype, actuator_trnid, actuator_gravcomp, jntid
+          ):
+            qfrc_passive += qfrc_gravcomp_in[worldid, dofid]
 
     # add fluid force
     if wp.static(has_fluid):
@@ -7918,8 +7926,12 @@ def passive(m: Model, d: Data, visc_state: Optional[FlexViscState] = None):
     _qfrc_passive_kernel(m.has_fluid, m.flg_adhesion, gravity_enabled),
     dim=(d.nworld, m.nv),
     inputs=[
+      m.jnt_actuatorid,
       m.jnt_actgravcomp,
       m.dof_jntid,
+      m.actuator_trntype,
+      m.actuator_trnid,
+      m.actuator_gravcomp,
       m.flg_gravcomp,
       d.qfrc_spring,
       d.qfrc_damper,

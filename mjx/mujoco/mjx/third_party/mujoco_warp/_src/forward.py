@@ -4130,15 +4130,17 @@ def scalar_act_dot(dyntype: int, dynprm: vec10, control: float, activation: floa
 
 
 @cache_kernel
-def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False):
+def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False, gravity_enabled: bool = True):
   @wp.kernel(module="unique", module_options={"enable_backward": False})
   def kernel(
     # Model:
     na: int,
     ntendon: int,
     opt_timestep: wp.array[float],
+    opt_gravity: wp.array[wp.vec3],
     opt_disableactuator: int,
     jnt_type: wp.array[int],
+    jnt_dofadr: wp.array[int],
     actuator_trntype: wp.array[int],
     actuator_dyntype: wp.array[int],
     actuator_gaintype: wp.array[int],
@@ -4155,6 +4157,7 @@ def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False):
     actuator_actlimited: wp.array[bool],
     actuator_actrange: wp.array2d[wp.vec2],
     actuator_actearly: wp.array[bool],
+    actuator_gravcomp: wp.array[bool],
     actuator_group: wp.array[int],
     actuator_forcelimited: wp.array[bool],
     actuator_forcerange: wp.array2d[wp.vec2],
@@ -4163,11 +4166,13 @@ def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False):
     actuator_gear: wp.array2d[wp.spatial_vector],
     actuator_acc0: wp.array2d[float],
     actuator_lengthrange: wp.array2d[wp.vec2],
+    flg_gravcomp: wp.array[int],
     # Data in:
     act_in: wp.array2d[float],
     ctrl_in: wp.array2d[float],
     actuator_length_in: wp.array2d[float],
     actuator_velocity_in: wp.array2d[float],
+    qfrc_gravcomp_in: wp.array2d[float],
     # In:
     dsbl_clampctrl: int,
     # Data out:
@@ -4203,6 +4208,20 @@ def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False):
       biasprm,
       gear,
     )
+
+    tau_gc = float(0.0)
+    if wp.static(gravity_enabled):
+      tau_gc = util_misc.actuator_gravcomp_force(
+        opt_gravity,
+        jnt_dofadr,
+        actuator_trnid,
+        actuator_gravcomp,
+        actuator_gear,
+        flg_gravcomp,
+        qfrc_gravcomp_in,
+        worldid,
+        uid,
+      )
 
     act_first = actuator_actadr[uid]
     if na and act_first >= 0:
@@ -4258,6 +4277,7 @@ def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False):
         # voltage
         V = 0.0
         if ctrlnum > 0:
+          tau_gc_dc = tau_gc if gaintype == GainType.DCMOTOR else 0.0
           V = util_misc.dcmotor_voltage(
             actuator_ctrllimited,
             actuator_ctrlrange,
@@ -4269,6 +4289,7 @@ def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False):
             actuator_length_in[worldid, uid],
             actuator_velocity_in[worldid, uid],
             x_I,
+            tau_gc_dc,
             gainprm,
             dsbl_clampctrl,
           )
@@ -4457,7 +4478,7 @@ def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False):
       if te <= 0.0:
         if ctrlnum == 0:
           ctrl_act = 0.0
-        elif (actuator_ctrlspec[uid] & (CtrlInput.POS | CtrlInput.VEL | CtrlInput.FF)) != 0:
+        elif (actuator_ctrlspec[uid] & (CtrlInput.POS | CtrlInput.VEL | CtrlInput.FF)) != 0 or tau_gc != 0.0:
           x_I = 0.0
           if na and act_first >= 0:
             slots = util_misc.dcmotor_slots(dynprm, gainprm)
@@ -4474,6 +4495,7 @@ def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False):
             length,
             velocity,
             x_I,
+            tau_gc,
             gainprm,
             dsbl_clampctrl,
           )
@@ -4518,6 +4540,10 @@ def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False):
         ctrl_act -= period * wp.round(err / period)
 
       force = gain * ctrl_act + bias
+
+    # add actuator-level gravity compensation (DC motors inject it into voltage above)
+    if tau_gc != 0.0 and gaintype != GainType.DCMOTOR:
+      force += tau_gc
 
     if not (ntendon > 0 and trntype == TrnType.TENDON):
       if actuator_forcelimited[uid]:
@@ -4740,15 +4766,18 @@ def fwd_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState]
       d.act_dot.zero_()
       m.callback.act_dyn(m, d)
 
+    gravity_enabled = not (m.opt.disableflags & DisableBit.GRAVITY)
     wp.launch(
-      _actuator_force(bool(m.opt.disableactuator), has_act_dyn),
+      _actuator_force(bool(m.opt.disableactuator), has_act_dyn, gravity_enabled),
       dim=(d.nworld, m.nactuator),
       inputs=[
         m.na,
         m.ntendon,
         m.opt.timestep,
+        m.opt.gravity,
         m.opt.disableactuator,
         m.jnt_type,
+        m.jnt_dofadr,
         m.actuator_trntype,
         m.actuator_dyntype,
         m.actuator_gaintype,
@@ -4765,6 +4794,7 @@ def fwd_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState]
         m.actuator_actlimited,
         m.actuator_actrange,
         m.actuator_actearly,
+        m.actuator_gravcomp,
         m.actuator_group,
         m.actuator_forcelimited,
         m.actuator_forcerange,
@@ -4773,10 +4803,12 @@ def fwd_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState]
         m.actuator_gear,
         m.actuator_acc0,
         m.actuator_lengthrange,
+        m.flg_gravcomp,
         d.act,
         ctrl,
         d.actuator_length,
         d.actuator_velocity,
+        d.qfrc_gravcomp,
         m.opt.disableflags & DisableBit.CLAMPCTRL,
       ],
       outputs=[d.act_dot, d.actuator_force],

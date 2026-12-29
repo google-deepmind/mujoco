@@ -231,6 +231,39 @@ class ModelIOTest(parameterized.TestCase):
         m.light_active.astype(np.asarray(mx.light_active).dtype),
     )
 
+  @parameterized.parameters('jax', 'warp', 'cpp')
+  def test_put_model_actuator_gravcomp(self, impl):
+    """Tests that actuator_gravcomp is copied to the public Model field."""
+    if impl == 'warp' and not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp not installed.')
+
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body gravcomp="1">
+            <joint name="j0" axis="0 1 0"/>
+            <geom size=".05" pos="0.5 0 0"/>
+          </body>
+          <body pos="0 1 0" gravcomp="1">
+            <joint name="j1" axis="0 1 0"/>
+            <geom size=".05" pos="0.5 0 0"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor joint="j0"/>
+          <motor joint="j1" gravcomp="true"/>
+        </actuator>
+      </mujoco>
+    """)
+    mx = mjx.put_model(m, impl=impl)
+
+    self.assertIn('actuator_gravcomp', [f.name for f in mx.fields()])
+    self.assertNotIn('actuator_gravcomp', [f.name for f in mx._impl.fields()])
+    np.testing.assert_array_equal(
+        np.asarray(mx.actuator_gravcomp),
+        m.actuator_gravcomp.astype(np.asarray(mx.actuator_gravcomp).dtype),
+    )
+
   def test_fluid_params(self):
     """Test that has_fluid_params is set when fluid params are present."""
     m = mjx.put_model(

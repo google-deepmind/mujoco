@@ -483,7 +483,7 @@ static void setFluid(mjModel* m) {
 }
 
 
-// record damping/armature actuator index on a joint or tendon, using -2 when multiple attach
+// record damping/armature/gravcomp actuator index on a joint or tendon, -2 when multiple attach
 static void recordActuatorId(int* dst, int actid) {
   *dst = (*dst == -1) ? actid : -2;
 }
@@ -554,10 +554,11 @@ static void setFixed(mjModel* m, mjData* d) {
   mju_fillInt(m->jnt_actuatorid, -1, m->njnt);
   mju_fillInt(m->tendon_actuatorid, -1, m->ntendon);
   for (int i=0; i < m->nactuator; i++) {
-    // skip actuator with no damping and no armature
+    // skip actuator with no damping, armature, or gravcomp
     if (m->actuator_damping[i] == 0 &&
         mju_isZero(m->actuator_dampingpoly+mjNPOLY*i, mjNPOLY) &&
-        m->actuator_armature[i] == 0) {
+        m->actuator_armature[i] == 0 &&
+        !m->actuator_gravcomp[i]) {
       continue;
     }
 

@@ -753,6 +753,7 @@
     X   ( mjtNum,  actuator_damping,      nactuator,     1                    ) \
     X   ( mjtNum,  actuator_dampingpoly,  nactuator,     mjNPOLY              ) \
     X   ( mjtNum,  actuator_armature,     nactuator,     1                    ) \
+    X   ( mjtBool, actuator_gravcomp,     nactuator,     1                    ) \
     X   ( int,     actuator_group,        nactuator,     1                    ) \
     X   ( mjtNum,  actuator_user,         nactuator,     MJ_M(nuser_actuator) ) \
     X   ( int,     actuator_plugin,       nactuator,     1                    ) \
@@ -1083,6 +1084,7 @@
     X( actuator_damping,     mjSC_IN,    0,          0,          0          ) \
     X( actuator_dampingpoly, mjSC_IN,    0,          0,          0          ) \
     X( actuator_armature,    mjSC_IN,    0,          mjSC_IN,    0          ) \
+    X( actuator_gravcomp,    mjSC_IN,    0,          0,          0          ) \
     X( actuator_gear,        0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( actuator_acc0,        0,          0,          mjSC_OUT,   0          ) \
     X( actuator_length0,     0,          mjSC_OUT,   0,          0          ) \

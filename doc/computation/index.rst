@@ -429,7 +429,9 @@ MuJoCo can compute three types of passive forces:
   :ref:`damping<body-joint-damping>`, :ref:`springdamper<body-joint-springdamper>`.
   |br| **Tendons:** :ref:`stiffness<tendon-spatial-stiffness>`,
   :ref:`springlength<tendon-spatial-springlength>`, :ref:`damping<tendon-spatial-damping>`.
-- Gravity compensation forces. See the body :ref:`gravcomp<body-gravcomp>` attribute for details.
+- Gravity compensation forces. See the body :ref:`gravcomp<body-gravcomp>` attribute for details; setting
+  :ref:`actuator/gravcomp<actuator-general-gravcomp>` routes a 1-DOF joint's active gravity compensation through its
+  actuator instead of ``mjData.qfrc_passive`` (passive buoyancy).
 - Fluid forces exerted by the surrounding medium. See the :doc:`Fluid forces <fluid>` chapter for details.
 
 .. _gePolynomial:

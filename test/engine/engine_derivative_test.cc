@@ -2337,6 +2337,7 @@ TEST_F(DerivativeTest, JointActfrcrangeSaturation) {
   </mujoco>
   )";
 
+  mock_warning_handler.ExpectWarnings("actuatorgravcomp");
   char error[1024];
   MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
   ASSERT_THAT(model.get(), NotNull()) << error;
@@ -3175,6 +3176,97 @@ TEST_F(DerivativeTest, DCMotorVoltageAndCurrentRateSaturation) {
   for (int t = 0; t < d->nefmA; t++) {
     EXPECT_MJTNUM_EQ(d->efm_ak[t], 0);
   }
+}
+
+// verify actuator/gravcomp enters DC motor Vmax/force saturation and position
+// actuator forcerange saturation in analytic derivatives
+TEST_F(DerivativeTest, DCMotorGravcompSaturation) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" gravity="0 0 -10"/>
+    <worldbody>
+      <body gravcomp="1">
+        <joint name="stateless_vmax" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="1 0 0" gravcomp="1">
+        <joint name="stateful_vmax" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="2 0 0" gravcomp="1">
+        <joint name="stateless_fsat" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="3 0 0" gravcomp="1">
+        <joint name="volt_fsat" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="4 0 0" gravcomp="1">
+        <joint name="unsat" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="5 0 0" gravcomp="1">
+        <joint name="pos_fsat" type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <!-- each body has qfrc_gravcomp = 20, gear = 2 -> tau_gc = 10, V = 5 -->
+      <dcmotor joint="stateless_vmax" gear="2" motorconst="2" resistance="1"
+               input="pos vel" controller="20 0 6 0 0 3" gravcomp="true"/>
+      <dcmotor joint="stateful_vmax" gear="2" motorconst="2" resistance="1"
+               inductance="0 0.005" input="pos vel" controller="20 0 6 0 0 3"
+               gravcomp="true"/>
+      <dcmotor joint="stateless_fsat" gear="2" motorconst="2" resistance="1"
+               saturation="4" input="pos vel" controller="20 0 6"
+               gravcomp="true"/>
+      <dcmotor joint="volt_fsat" gear="2" motorconst="2" resistance="1"
+               saturation="4" gravcomp="true"/>
+      <dcmotor joint="unsat" gear="2" motorconst="2" resistance="1"
+               input="pos vel" controller="20 0 6 0 0 10" gravcomp="true"/>
+      <position joint="pos_fsat" gear="2" kp="20" kv="6" forcerange="-4 4"
+                gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // at ctrl = 0, qpos = 0, qvel = 0, gravcomp alone saturates actuators 0..3, 5
+  mj_forward(m.get(), d.get());
+
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_vel(m.get(), d.get(), /*flg_bias=*/1);
+  vector<mjtNum> analytic = AsVector(d->qDeriv, m->nD);
+
+  // force-saturated actuators (2, 3, 5) have zero velocity derivative;
+  // Vmax-saturated stateless (0) retains only back-EMF -gear^2 * K^2 / R = -16;
+  // unsaturated (4) has -gear^2 * kd = -24
+  EXPECT_MJTNUM_EQ(analytic[0], -16);
+  EXPECT_MJTNUM_EQ(analytic[2], 0);
+  EXPECT_MJTNUM_EQ(analytic[3], 0);
+  EXPECT_MJTNUM_EQ(analytic[4], -24);
+  EXPECT_MJTNUM_EQ(analytic[5], 0);
+
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_velFD(m.get(), d.get(), MjTol(1e-6, 1e-3));
+  EXPECT_THAT(AsVector(d->qDeriv, m->nD),
+              Pointwise(MjNear(1e-6, 1e-2), analytic));
+
+  // only the unsaturated actuator (4) retains a nonzero length derivative
+  bool saw_unsat = false;
+  for (int t = 0; t < d->nefmA; t++) {
+    if (d->efm_aid[t] == 4) {
+      saw_unsat = true;
+      EXPECT_MJTNUM_EQ(d->efm_ak[t], m->opt.timestep * 20);
+    } else {
+      EXPECT_MJTNUM_EQ(d->efm_ak[t], 0) << "actuator " << d->efm_aid[t];
+    }
+  }
+  EXPECT_TRUE(saw_unsat);
 }
 
 // Utility: Rotate flex grid

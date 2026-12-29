@@ -607,6 +607,7 @@ inline constexpr mjXAttr kGeneralAttrs[] = {
   {"gear", mjXAttr::kDouble, 6, false, false, false, false, (int)offsetof(mjsActuator, gear)},
   {"damping", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsActuator, damping)},
   {"armature", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsActuator, armature)},
+  {"gravcomp", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsActuator, gravcomp)},
   {"actdim", mjXAttr::kInt, 1, true, false, false, true, (int)offsetof(mjsActuator, actdim)},
   {"velrange", mjXAttr::kDouble, 2, true, false, false, false, (int)offsetof(mjsActuator, velrange)},
   {"ffrange", mjXAttr::kDouble, 2, true, false, false, false, (int)offsetof(mjsActuator, ffrange)},
@@ -637,6 +638,7 @@ inline constexpr mjXAttr kMotorAttrs[] = {
   {"gear", mjXAttr::kDouble, 6, false, false, false, false, (int)offsetof(mjsActuator, gear)},
   {"damping", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsActuator, damping)},
   {"armature", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsActuator, armature)},
+  {"gravcomp", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsActuator, gravcomp)},
 };
 inline constexpr int kMotorAttrsN = sizeof(kMotorAttrs) / sizeof(kMotorAttrs[0]);
 
@@ -656,6 +658,7 @@ inline constexpr mjXAttr kPositionAttrs[] = {
   {"gear", mjXAttr::kDouble, 6, false, false, false, false, (int)offsetof(mjsActuator, gear)},
   {"damping", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsActuator, damping)},
   {"armature", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsActuator, armature)},
+  {"gravcomp", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsActuator, gravcomp)},
 };
 inline constexpr int kPositionAttrsN = sizeof(kPositionAttrs) / sizeof(kPositionAttrs[0]);
 
@@ -675,6 +678,7 @@ inline constexpr mjXAttr kVelocityAttrs[] = {
   {"gear", mjXAttr::kDouble, 6, false, false, false, false, (int)offsetof(mjsActuator, gear)},
   {"damping", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsActuator, damping)},
   {"armature", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsActuator, armature)},
+  {"gravcomp", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsActuator, gravcomp)},
 };
 inline constexpr int kVelocityAttrsN = sizeof(kVelocityAttrs) / sizeof(kVelocityAttrs[0]);
 
@@ -696,6 +700,7 @@ inline constexpr mjXAttr kIntvelocityAttrs[] = {
   {"gear", mjXAttr::kDouble, 6, false, false, false, false, (int)offsetof(mjsActuator, gear)},
   {"damping", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsActuator, damping)},
   {"armature", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsActuator, armature)},
+  {"gravcomp", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsActuator, gravcomp)},
 };
 inline constexpr int kIntvelocityAttrsN = sizeof(kIntvelocityAttrs) / sizeof(kIntvelocityAttrs[0]);
 
@@ -731,6 +736,7 @@ inline constexpr mjXAttr kPidAttrs[] = {
   {"gear", mjXAttr::kDouble, 6, false, false, false, false, (int)offsetof(mjsActuator, gear)},
   {"damping", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsActuator, damping)},
   {"armature", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsActuator, armature)},
+  {"gravcomp", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsActuator, gravcomp)},
 };
 inline constexpr int kPidAttrsN = sizeof(kPidAttrs) / sizeof(kPidAttrs[0]);
 
@@ -749,6 +755,7 @@ inline constexpr mjXAttr kDamperAttrs[] = {
   {"gear", mjXAttr::kDouble, 6, false, false, false, false, (int)offsetof(mjsActuator, gear)},
   {"damping", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsActuator, damping)},
   {"armature", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsActuator, armature)},
+  {"gravcomp", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsActuator, gravcomp)},
 };
 inline constexpr int kDamperAttrsN = sizeof(kDamperAttrs) / sizeof(kDamperAttrs[0]);
 
@@ -768,6 +775,7 @@ inline constexpr mjXAttr kCylinderAttrs[] = {
   {"gear", mjXAttr::kDouble, 6, false, false, false, false, (int)offsetof(mjsActuator, gear)},
   {"damping", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsActuator, damping)},
   {"armature", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsActuator, armature)},
+  {"gravcomp", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsActuator, gravcomp)},
 };
 inline constexpr int kCylinderAttrsN = sizeof(kCylinderAttrs) / sizeof(kCylinderAttrs[0]);
 
@@ -787,6 +795,7 @@ inline constexpr mjXAttr kMuscleAttrs[] = {
   {"gear", mjXAttr::kDouble, 6, false, false, false, false, (int)offsetof(mjsActuator, gear)},
   {"damping", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsActuator, damping)},
   {"armature", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsActuator, armature)},
+  {"gravcomp", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsActuator, gravcomp)},
 };
 inline constexpr int kMuscleAttrsN = sizeof(kMuscleAttrs) / sizeof(kMuscleAttrs[0]);
 
@@ -818,6 +827,7 @@ inline constexpr mjXAttr kDcmotorAttrs[] = {
   {"gear", mjXAttr::kDouble, 6, false, false, false, false, (int)offsetof(mjsActuator, gear)},
   {"damping", mjXAttr::kDouble, mjNPOLY+1, false, false, false, false, (int)offsetof(mjsActuator, damping)},
   {"armature", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsActuator, armature)},
+  {"gravcomp", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsActuator, gravcomp)},
 };
 inline constexpr int kDcmotorAttrsN = sizeof(kDcmotorAttrs) / sizeof(kDcmotorAttrs[0]);
 

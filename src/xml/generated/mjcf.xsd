@@ -1721,6 +1721,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1777,6 +1778,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1802,6 +1804,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1830,6 +1833,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1858,6 +1862,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1908,6 +1913,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1938,6 +1944,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1963,6 +1970,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1991,6 +1999,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -2034,6 +2043,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -2805,6 +2815,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -2876,6 +2887,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -2911,6 +2923,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -2949,6 +2962,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -2987,6 +3001,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -3052,6 +3067,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -3092,6 +3108,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -3127,6 +3144,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -3165,6 +3183,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -3220,6 +3239,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -3279,6 +3299,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>

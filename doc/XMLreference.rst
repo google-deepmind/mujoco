@@ -2908,6 +2908,11 @@ defined. Its body name is automatically defined as "world".
   equal to the body's weight and compensates for gravity exactly. Values greater than ``1`` will create a net upwards
   force or buoyancy effect.
 
+  By default this force acts as passive buoyancy and stays on when actuators are disabled or saturated. For active,
+  onboard gravity compensation supplied by a motor, also set :ref:`actuator/gravcomp<actuator-general-gravcomp>` to
+  "true" on the joint's actuator (avoid :ref:`joint/actuatorgravcomp<body-joint-actuatorgravcomp>` on directly actuated
+  joints). See :ref:`Gravity compensation <CGravcomp>` for the three modes and their ``mjData`` fields.
+
 .. _body-sleep:
 
 :at:`sleep`: :at-val:`[auto, never, allowed, init], "auto"`
@@ -3179,12 +3184,16 @@ rotations as unit quaternions.
 .. _body-joint-actuatorgravcomp:
 
 :at:`actuatorgravcomp`: :at-val:`[false, true], "false"`
-   If this flag is enabled, gravity compensation applied to this joint is added to actuator forces
-   (``mjData.qfrc_actuator``) rather than passive forces (``mjData.qfrc_passive``). Notionally, this means that gravity
-   compensation is the result of a control system rather than natural buoyancy. In practice, enabling this flag is
-   useful when joint-level actuator force clamping is used. In this case, the total actuation force applied on a joint,
-   including gravity compensation, is guaranteed to not exceed the specified limits. See :ref:`CForceRange` and
-   :ref:`actuatorfrcrange<body-joint-actuatorfrcrange>` for more details on this type of force limit.
+   Models active gravity compensation added directly at the joint, after all actuator forces are combined, rather than
+   passive buoyancy. Pair it with :ref:`actuatorfrcrange<body-joint-actuatorfrcrange>` and
+   :ref:`jointactuatorfrc<sensor-jointactuatorfrc>` when actuators act across joints, such as a Cartesian
+   :ref:`site<actuator-general-refsite>` controller (see `refsite.xml
+   <https://github.com/google-deepmind/mujoco/tree/main/test/engine/testdata/actuation/refsite.xml>`__) or a coupled
+   :ref:`fixed tendon<tendon-fixed>` driving individual torque-limited joint motors. For a hinge or slide joint with
+   its own actuator, prefer :ref:`actuator/gravcomp<actuator-general-gravcomp>` instead; see
+   :ref:`Gravity compensation <CGravcomp>` for the differences and ``mjData`` fields. Compiling a hinge or slide joint
+   with ``actuatorgravcomp="true"`` and an eligible direct joint actuator emits a warning, and enabling both attributes
+   on the same joint is a compile error.
 
 .. _body-joint-margin:
 
@@ -6658,6 +6667,39 @@ specify them independently.
    See also the note in :ref:`damping<actuator-general-damping>` regarding multiple actuators acting on the same
    transmission target.
 
+.. _actuator-general-gravcomp:
+
+:at:`gravcomp`: :at-val:`[false, true], "false"`
+   Models active gravity compensation supplied by this actuator, rather than the passive buoyancy of
+   :ref:`body/gravcomp<body-gravcomp>` alone. Keep :at:`gravcomp` on the compensated link bodies and set this attribute
+   to "true" on the joint's actuator; it acts as if an onboard controller added the holding torque (or force, for slide
+   joints) to the actuator's output. See :ref:`Gravity compensation <CGravcomp>` for a comparison with
+   :ref:`joint/actuatorgravcomp<body-joint-actuatorgravcomp>` and the ``mjData`` fields involved.
+
+   On a floating base, :ref:`body/gravcomp<body-gravcomp>` also offsets the weight of the compensated links at the
+   free joint. Enabling :at:`gravcomp` on the limb actuators does not remove this effect.
+
+   - **Force and limits:** MuJoCo divides the joint's holding force by the first :ref:`gear<actuator-general-gear>`
+     entry to get the actuator-space compensation :math:`\tau_{\text{gc}}`, and adds it to the actuator's output before
+     :ref:`forcerange<actuator-general-forcerange>` clamping (after the plugin runs for
+     :ref:`plugin<actuator-plugin>` actuators). The same additive rule applies to :el:`damper` and :el:`muscle`, so
+     avoid it there unless that bias is intended.
+   - **DC motors:** For :ref:`dcmotor<actuator-dcmotor>`, :math:`\tau_{\text{gc}}` enters the terminal voltage using
+     nameplate resistance :math:`R` and motor constant :math:`K` (thermal resistance growth is not compensated), so
+     current dynamics, :math:`i^2 R` heating, and :ref:`saturation<actuator-dcmotor-saturation>` limits all include it.
+     Controller modes (``pos``, ``vel``, ``ff``) add :math:`\tau_{\text{gc}}` to commanded torque before the
+     :at-val:`Vmax` clamp in :ref:`controller<actuator-dcmotor-controller>`. Pure ``input="voltage"`` adds
+     :math:`(R/K)\,\tau_{\text{gc}}` after :ref:`ctrlrange<actuator-general-ctrlrange>` clamping, without back-EMF
+     compensation or :at-val:`Vmax` clamping.
+   - **Disabling:** Disabling :ref:`actuation<option-flag-actuation>` or the actuator's group
+     (:ref:`actuatorgroupdisable<option-actuatorgroupdisable>`) turns off the compensation instead of falling back to
+     buoyancy, so the joint falls under gravity.
+   - **Requirements:** Requires a :ref:`joint<actuator-general-joint>` or
+     :ref:`jointinparent<actuator-general-jointinparent>` transmission on a hinge or slide joint with a nonzero first
+     :at:`gear` entry, at most one actuator enabling it per joint, and no :at:`actuatorgravcomp` on the same joint.
+     Passive :el:`dcmotor` actuators (``input="none"``) and :el:`dcmotor` actuators without a positive
+     :ref:`motorconst<actuator-dcmotor-motorconst>` are rejected.
+
 .. _actuator-general-cranklength:
 
 :at:`cranklength`: :at-val:`real, "0"`
@@ -6958,11 +7000,14 @@ This element does not have custom attributes. It only has common attributes, whi
 
 .. _actuator-motor-armature:
 
+.. _actuator-motor-gravcomp:
+
 
 .. |actuator/motor attrib list| replace::
    :at:`name`, :at:`class`, :at:`group`, :at:`delay`, :at:`ctrllimited`, :at:`forcelimited`, :at:`ctrlrange`,
    :at:`forcerange`, :at:`lengthrange`, :at:`gear`, :at:`cranklength`, :at:`joint`, :at:`jointinparent`, :at:`tendon`,
-   :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`, :at:`damping`, :at:`armature`
+   :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`, :at:`damping`, :at:`armature`,
+   :at:`gravcomp`
 
 |actuator/motor attrib list|
    Same as in actuator/ :ref:`general <actuator-general>`.
@@ -7035,10 +7080,13 @@ This element has one custom attribute in addition to the common attributes:
 
 .. _actuator-position-armature:
 
+.. _actuator-position-gravcomp:
+
 .. |actuator/position attrib list| replace::
    :at:`name`, :at:`class`, :at:`group`, :at:`delay`, :at:`ctrllimited`, :at:`forcelimited`, :at:`ctrlrange`,
    :at:`forcerange`, :at:`lengthrange`, :at:`gear`, :at:`cranklength`, :at:`joint`, :at:`jointinparent`, :at:`tendon`,
-   :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`, :at:`damping`, :at:`armature`
+   :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`, :at:`damping`, :at:`armature`,
+   :at:`gravcomp`
 
 |actuator/position attrib list|
    Same as in actuator/ :ref:`general <actuator-general>`.
@@ -7146,6 +7194,8 @@ This element has custom attributes in addition to the common attributes:
 .. _actuator-pid-damping:
 
 .. _actuator-pid-armature:
+
+.. _actuator-pid-gravcomp:
 
 .. _actuator-pid-cranklength:
 
@@ -7396,10 +7446,13 @@ This element has one custom attribute in addition to the common attributes:
 
 .. _actuator-velocity-armature:
 
+.. _actuator-velocity-gravcomp:
+
 .. |actuator/velocity attrib list| replace::
    :at:`name`, :at:`class`, :at:`group`, :at:`delay`, :at:`ctrllimited`, :at:`forcelimited`, :at:`ctrlrange`,
    :at:`forcerange`, :at:`lengthrange`, :at:`gear`, :at:`cranklength`, :at:`joint`, :at:`jointinparent`, :at:`tendon`,
-   :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`, :at:`damping`, :at:`armature`
+   :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`, :at:`damping`, :at:`armature`,
+   :at:`gravcomp`
 
 |actuator/velocity attrib list|
    Same as in actuator/ :ref:`general <actuator-general>`.
@@ -7485,11 +7538,13 @@ This element has one custom attribute in addition to the common attributes:
 
 .. _actuator-intvelocity-armature:
 
+.. _actuator-intvelocity-gravcomp:
+
 .. |actuator/intvelocity attrib list| replace::
    :at:`name`, :at:`class`, :at:`group`, :at:`delay`, :at:`ctrllimited`, :at:`forcelimited`, :at:`actlimited`,
    :at:`ctrlrange`, :at:`forcerange`, :at:`actrange`, :at:`lengthrange`, :at:`gear`, :at:`cranklength`, :at:`joint`,
    :at:`jointinparent`, :at:`tendon`, :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`,
-   :at:`damping`, :at:`armature`
+   :at:`damping`, :at:`armature`, :at:`gravcomp`
 
 |actuator/intvelocity attrib list|
    Same as in actuator/ :ref:`general <actuator-general>`.
@@ -7584,10 +7639,13 @@ This element has one custom attribute in addition to the common attributes:
 
 .. _actuator-damper-armature:
 
+.. _actuator-damper-gravcomp:
+
 .. |actuator/damper attrib list| replace::
    :at:`name`, :at:`class`, :at:`group`, :at:`delay`, :at:`ctrllimited`, :at:`forcelimited`, :at:`ctrlrange`,
    :at:`forcerange`, :at:`lengthrange`, :at:`gear`, :at:`cranklength`, :at:`joint`, :at:`jointinparent`, :at:`tendon`,
-   :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`, :at:`damping`, :at:`armature`
+   :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`, :at:`damping`, :at:`armature`,
+   :at:`gravcomp`
 
 |actuator/damper attrib list|
    Same as in actuator/ :ref:`general <actuator-general>`.
@@ -7665,10 +7723,13 @@ This element has four custom attributes in addition to the common attributes:
 
 .. _actuator-cylinder-armature:
 
+.. _actuator-cylinder-gravcomp:
+
 .. |actuator/cylinder attrib list| replace::
    :at:`name`, :at:`class`, :at:`group`, :at:`delay`, :at:`ctrllimited`, :at:`forcelimited`, :at:`ctrlrange`,
    :at:`forcerange`, :at:`lengthrange`, :at:`gear`, :at:`cranklength`, :at:`joint`, :at:`jointinparent`, :at:`tendon`,
-   :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`, :at:`damping`, :at:`armature`
+   :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`, :at:`damping`, :at:`armature`,
+   :at:`gravcomp`
 
 |actuator/cylinder attrib list|
    Same as in actuator/ :ref:`general <actuator-general>`.
@@ -7755,11 +7816,13 @@ This element has nine custom attributes in addition to the common attributes:
 
 .. _actuator-muscle-armature:
 
+.. _actuator-muscle-gravcomp:
+
 
 .. |actuator/muscle attrib list| replace::
    :at:`name`, :at:`class`, :at:`group`, :at:`delay`, :at:`ctrllimited`, :at:`forcelimited`, :at:`ctrlrange`,
    :at:`forcerange`, :at:`lengthrange`, :at:`gear`, :at:`cranklength`, :at:`joint`, :at:`jointinparent`, :at:`tendon`,
-   :at:`cranksite`, :at:`slidersite`, :at:`user`, :at:`damping`, :at:`armature`
+   :at:`cranksite`, :at:`slidersite`, :at:`user`, :at:`damping`, :at:`armature`, :at:`gravcomp`
 
 |actuator/muscle attrib list|
    Same as in actuator/ :ref:`general <actuator-general>`.
@@ -7953,6 +8016,8 @@ This element has the following custom attributes in addition to the common attri
 
 .. _actuator-dcmotor-armature:
 
+.. _actuator-dcmotor-gravcomp:
+
 .. _actuator-dcmotor-cranklength:
 
 .. _actuator-dcmotor-joint:
@@ -7973,8 +8038,8 @@ This element has the following custom attributes in addition to the common attri
 
 .. |actuator/dcmotor attrib list| replace::
    :at:`name`, :at:`class`, :at:`group`, :at:`nsample`, :at:`interp`, :at:`delay`, :at:`ctrllimited`, :at:`ctrlrange`,
-   :at:`lengthrange`, :at:`gear`, :at:`damping`, :at:`armature`, :at:`cranklength`, :at:`joint`, :at:`jointinparent`,
-   :at:`tendon`, :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`
+   :at:`lengthrange`, :at:`gear`, :at:`damping`, :at:`armature`, :at:`gravcomp`, :at:`cranklength`, :at:`joint`,
+   :at:`jointinparent`, :at:`tendon`, :at:`cranksite`, :at:`slidersite`, :at:`site`, :at:`refsite`, :at:`user`
 
 |actuator/dcmotor attrib list|
    Same as in actuator/ :ref:`general <actuator-general>`.
@@ -8170,11 +8235,13 @@ Associate this actuator with an :ref:`engine plugin<exPlugin>`. Either :at:`plug
 
 .. _actuator-plugin-armature:
 
+.. _actuator-plugin-gravcomp:
+
 .. |actuator/plugin attrib list| replace::
    :at:`name`, :at:`class`, :at:`group`, :at:`delay`, :at:`actlimited`, :at:`ctrllimited`, :at:`forcelimited`,
    :at:`ctrlrange`, :at:`forcerange`, :at:`lengthrange`, :at:`gear`, :at:`cranklength`, :at:`joint`,
    :at:`jointinparent`, :at:`site`, :at:`tendon`, :at:`cranksite`, :at:`slidersite`, :at:`user`, :at:`actdim`,
-   :at:`dynprm`, :at:`actearly`, :at:`damping`, :at:`armature`
+   :at:`dynprm`, :at:`actearly`, :at:`damping`, :at:`armature`, :at:`gravcomp`
 
 |actuator/plugin attrib list|
    Same as in actuator/ :ref:`general <actuator-general>`.
@@ -8777,7 +8844,9 @@ This element creates an actuator velocity sensor. This sensor can be attached to
 
 This element creates an actuator force sensor. The quantity being sensed is the scalar actuator force, not the
 generalized force contributed by the actuator (the latter is the product of the scalar force and the vector of moment
-arms determined by the transmission). This sensor can be attached to any actuator. Its output is scalar.
+arms determined by the transmission). This sensor can be attached to any actuator. Its output is scalar. When the
+actuator sets :ref:`gravcomp<actuator-general-gravcomp>` to "true", the sensed force includes the gravity compensation
+contribution after :ref:`forcerange<actuator-general-forcerange>` clamping.
 
 .. _sensor-actuatorfrc-name:
 
@@ -8810,10 +8879,11 @@ arms determined by the transmission). This sensor can be attached to any actuato
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 This element creates an actuator force sensor, measured at a joint. The quantity being sensed is the generalized force
-contributed by all actuators to a single scalar joint (hinge or slider). If the joint's
-:ref:`actuatorgravcomp<body-joint-actuatorgravcomp>` attribute is "true", this sensor will also measure contributions by
-gravity compensation forces (which are added directly to the joint and would *not* register in the
-:ref:`actuatorfrc<sensor-actuatorfrc>`) sensor. This type of sensor is important when multiple actuators act on a single
+contributed by all actuators to a single scalar joint (hinge or slider). It includes gravity compensation forces
+routed through an attached actuator via :ref:`actuator/gravcomp<actuator-general-gravcomp>` (which also register in
+:ref:`actuatorfrc<sensor-actuatorfrc>`), as well as those added directly to the joint when the joint's
+:ref:`actuatorgravcomp<body-joint-actuatorgravcomp>` attribute is "true" (which do *not* register in
+:ref:`actuatorfrc<sensor-actuatorfrc>`). This type of sensor is important when multiple actuators act on a single
 joint or when a single actuator acts on multiple joints. See :ref:`CForceRange` for details.
 
 
@@ -11572,6 +11642,8 @@ if omitted.
 
 .. _default-general-armature:
 
+.. _default-general-gravcomp:
+
 .. _default-general-cranklength:
 
 .. _default-general-user:
@@ -11632,6 +11704,8 @@ if omitted.
 
 .. _default-motor-armature:
 
+.. _default-motor-gravcomp:
+
 .. _default-motor-cranklength:
 
 .. _default-motor-user:
@@ -11673,6 +11747,8 @@ tendon, slidersite, cranksite.
 .. _default-position-damping:
 
 .. _default-position-armature:
+
+.. _default-position-gravcomp:
 
 .. _default-position-cranklength:
 
@@ -11717,6 +11793,8 @@ refsite, tendon, slidersite, cranksite.
 
 .. _default-velocity-armature:
 
+.. _default-velocity-gravcomp:
+
 .. _default-velocity-cranklength:
 
 .. _default-velocity-user:
@@ -11759,6 +11837,8 @@ refsite, tendon, slidersite, cranksite.
 .. _default-intvelocity-damping:
 
 .. _default-intvelocity-armature:
+
+.. _default-intvelocity-gravcomp:
 
 .. _default-intvelocity-cranklength:
 
@@ -11808,6 +11888,8 @@ site, refsite, tendon, slidersite, cranksite.
 .. _default-pid-damping:
 
 .. _default-pid-armature:
+
+.. _default-pid-gravcomp:
 
 .. _default-pid-cranklength:
 
@@ -11888,6 +11970,8 @@ All :ref:`orientation <actuator-orientation>` attributes are available here exce
 
 .. _default-damper-armature:
 
+.. _default-damper-gravcomp:
+
 .. _default-damper-cranklength:
 
 .. _default-damper-user:
@@ -11924,6 +12008,8 @@ refsite, tendon, slidersite, cranksite.
 .. _default-cylinder-damping:
 
 .. _default-cylinder-armature:
+
+.. _default-cylinder-gravcomp:
 
 .. _default-cylinder-cranklength:
 
@@ -11967,6 +12053,8 @@ refsite, tendon, slidersite, cranksite.
 .. _default-muscle-damping:
 
 .. _default-muscle-armature:
+
+.. _default-muscle-gravcomp:
 
 .. _default-muscle-cranklength:
 
@@ -12042,6 +12130,8 @@ All :ref:`adhesion <actuator-adhesion>` attributes are available here except: na
 .. _default-dcmotor-damping:
 
 .. _default-dcmotor-armature:
+
+.. _default-dcmotor-gravcomp:
 
 .. _default-dcmotor-cranklength:
 

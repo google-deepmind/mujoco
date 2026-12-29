@@ -1523,6 +1523,7 @@ TEST_F(ActuatorTest, ActuatorGravcomp) {
     </sensor>
   </mujoco>
   )";
+  mock_warning_handler.ExpectWarnings("actuatorgravcomp");
   MjModelPtr model = LoadModelFromString(xml);
   MjDataPtr data = MakeData(model);
 
@@ -1604,6 +1605,282 @@ TEST_F(ActuatorTest, ActuatorGravcompNoActuators) {
   mj_forward(model.get(), data.get());
   EXPECT_EQ(data->qfrc_actuator[0], 0);
   EXPECT_EQ(data->qfrc_passive[0], 0);
+}
+
+// Per-actuator gravcomp with positive/negative gear, clamping, sensors,
+// multi-actuator jnt_actuatorid == -2, and group/global disable.
+TEST_F(ActuatorTest, ActuatorGravcompAttr) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body gravcomp="1">
+        <joint name="j_pos" type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+      </body>
+      <body pos="1 0 0" gravcomp="1">
+        <joint name="j_neg" axis="0 1 0"/>
+        <geom pos="0.5 0 0" size=".05" mass="2"/>
+      </body>
+      <body pos="2 0 0" gravcomp="1">
+        <joint name="j_multi" type="slide" axis="0 0 1"
+          actuatorfrcrange="-8 8"/>
+        <geom size=".05" mass="1"/>
+      </body>
+      <body pos="3 0 0" gravcomp="1">
+        <joint name="j_passive" type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor name="a_pos" joint="j_pos" gear="2.5" forcerange="-5 5"
+        group="1" gravcomp="true"/>
+      <motor name="a_neg" jointinparent="j_neg" gear="-2" forcerange="-6 6"
+        group="2" gravcomp="true"/>
+      <motor name="a_aux" joint="j_multi" damping="0.5"/>
+      <motor name="a_multi" joint="j_multi" gear="2" forcerange="-10 10"
+        gravcomp="true"/>
+      <motor name="a_passive" joint="j_passive" gear="4"/>
+    </actuator>
+    <sensor>
+      <actuatorfrc actuator="a_pos"/>
+      <jointactuatorfrc joint="j_pos"/>
+      <actuatorfrc actuator="a_neg"/>
+      <jointactuatorfrc joint="j_neg"/>
+    </sensor>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+
+  // j_pos has single actuator, j_multi has two (damping + gravcomp -> -2),
+  // j_passive has none (-1)
+  EXPECT_EQ(model->jnt_actuatorid[0], 0);
+  EXPECT_EQ(model->jnt_actuatorid[1], 1);
+  EXPECT_EQ(model->jnt_actuatorid[2], -2);
+  EXPECT_EQ(model->jnt_actuatorid[3], -1);
+
+  // unclamped: j_pos qfrc_gravcomp = +10, gear = 2.5 -> tau_gc = +4
+  // j_neg: mass 2 at x = 0.5, g = -10, axis +y -> qfrc_gravcomp = -10,
+  // gear = -2 -> tau_gc = +5
+  // j_multi: qfrc_gravcomp = +10, gear = 2 -> tau_gc = +5, clamped at joint
+  // actuatorfrcrange to +8; j_passive remains passive (+10)
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[0], 0);
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 4);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 10);
+  EXPECT_MJTNUM_EQ(data->sensordata[0], 4);
+  EXPECT_MJTNUM_EQ(data->sensordata[1], 10);
+  EXPECT_NEAR(data->qacc[0], 0, MjTol(1e-12, 1e-6));
+
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[1], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_gravcomp[1], -10);
+  EXPECT_MJTNUM_EQ(data->actuator_force[1], 5);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[1], -10);
+  EXPECT_MJTNUM_EQ(data->sensordata[2], 5);
+  EXPECT_MJTNUM_EQ(data->sensordata[3], -10);
+  EXPECT_NEAR(data->qacc[1], 0, MjTol(1e-12, 1e-6));
+
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[2], 0);
+  EXPECT_MJTNUM_EQ(data->actuator_force[3], 5);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[2], 8);
+
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[3], 10);
+  EXPECT_MJTNUM_EQ(data->actuator_force[4], 0);
+
+  // forcerange clamps ctrl + tau_gc in actuator space (4 + 3 -> 5, 5 + 3 -> 6)
+  data->ctrl[0] = 3;
+  data->ctrl[1] = 3;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 5);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 12.5);
+  EXPECT_MJTNUM_EQ(data->sensordata[0], 5);
+  EXPECT_MJTNUM_EQ(data->sensordata[1], 12.5);
+  EXPECT_MJTNUM_EQ(data->actuator_force[1], 6);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[1], -12);
+  EXPECT_MJTNUM_EQ(data->sensordata[2], 6);
+  EXPECT_MJTNUM_EQ(data->sensordata[3], -12);
+
+  // disabling group 1 drops a_pos gravcomp without leaking into qfrc_passive
+  data->ctrl[0] = 0;
+  data->ctrl[1] = 0;
+  model->opt.disableactuator = 1 << 1;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[0], 0);
+  EXPECT_MJTNUM_EQ(data->qacc[0], -10);
+  EXPECT_MJTNUM_EQ(data->actuator_force[1], 5);
+
+  // disabling actuation globally drops all actuator gravcomp, not passive
+  model->opt.disableactuator = 0;
+  model->opt.disableflags |= mjDSBL_ACTUATION;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[0], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[2], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[2], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[3], 10);
+
+  // disabling gravity zeroes gravcomp even if mj_fwdActuation is called alone
+  model->opt.disableflags = mjDSBL_GRAVITY;
+  mj_fwdActuation(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 0);
+
+  // enabling actuator_gravcomp at runtime followed by mj_setConst updates
+  // jnt_actuatorid and moves j_passive out of qfrc_passive
+  model->opt.disableflags = 0;
+  model->actuator_gravcomp[4] = 1;
+  mj_setConst(model.get(), data.get());
+  mj_resetData(model.get(), data.get());
+  EXPECT_EQ(model->jnt_actuatorid[3], 4);
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[3], 0);
+  EXPECT_MJTNUM_EQ(data->actuator_force[4], 2.5);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[3], 10);
+
+  // Zeroing the gear at runtime drops compensation, not the motor command.
+  model->actuator_gear[0] = 0;
+  data->ctrl[0] = 3;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 3);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 0);
+  EXPECT_MJTNUM_EQ(data->qacc[0], -10);
+}
+
+// Per-actuator gravcomp on dcmotor: setpoint mode (Vmax, thermal i^2 R,
+// stateful current, group disable) and pure input="voltage" mode.
+TEST_F(ActuatorTest, ActuatorGravcompDCMotor) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body gravcomp="1">
+        <joint name="j_therm" type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+      </body>
+      <body pos="1 0 0" gravcomp="1">
+        <joint name="j_vmax" type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+      </body>
+      <body pos="2 0 0" gravcomp="1">
+        <joint name="j_ind" type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+      </body>
+      <body pos="3 0 0" gravcomp="1">
+        <joint name="j_volt" type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <!-- tau_gc = 10 / 2 = 5, K = 2, R = 4 -> i = 2.5, V = 10 -->
+      <dcmotor name="a_therm" joint="j_therm" gear="2" motorconst="2"
+        resistance="4" thermal="10 5" input="pos vel" controller="1 0 0"
+        gravcomp="true"/>
+      <!-- tau_gc = 10 / 2 = 5 -> V_raw = 10, clamped by Vmax = 6 -> F = 3 -->
+      <dcmotor name="a_vmax" joint="j_vmax" gear="2" motorconst="2"
+        resistance="4" input="pos vel" controller="1 0 0 0 0 6"
+        gravcomp="true"/>
+      <!-- stateful current: te = 0.01, V = 10, i_dot = (10/4) / 0.01 = 250 -->
+      <dcmotor name="a_ind" joint="j_ind" gear="2" motorconst="2"
+        resistance="4" inductance="0 0.01" input="pos" controller="1"
+        group="1" gravcomp="true"/>
+      <!-- pure voltage: tau_gc = 10 / 2 = 5 -> V_gc = 10, saturation = 6 -->
+      <dcmotor name="a_volt" joint="j_volt" gear="2" motorconst="2"
+        resistance="4" ctrlrange="-1 1" saturation="6" gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+
+  mj_forward(model.get(), data.get());
+
+  // thermal: R * i^2 / C = 4 * 2.5^2 / 5 = 5 K/s, exact gravity balance
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[0], 0);
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 5);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 10);
+  EXPECT_MJTNUM_EQ(data->act_dot[model->actuator_actadr[0]], 5);
+
+  // Vmax clamp: V = 6 -> F = (K/R)*V = 3, qfrc_actuator = 6
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[1], 0);
+  EXPECT_MJTNUM_EQ(data->actuator_force[1], 3);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[1], 6);
+
+  // stateful current: i_dot = 250, actearly gives i_next = 2.5*(1 - exp(-0.2))
+  int ind_adr = model->actuator_actadr[2];
+  mjtNum expected_i =
+      static_cast<mjtNum>(2.5) *
+      (1 - mju_exp(-model->opt.timestep / static_cast<mjtNum>(0.01)));
+  EXPECT_MJTNUM_EQ(data->act_dot[ind_adr], 250);
+  EXPECT_NEAR(data->actuator_force[2], 2 * expected_i, MjTol(1e-13, 1e-5));
+
+  // pure voltage at rest with ctrl = 0: V = 10 -> F = 5, qfrc_actuator = 10
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[3], 0);
+  EXPECT_MJTNUM_EQ(data->actuator_force[3], 5);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[3], 10);
+
+  // pure voltage: ctrl clamped to 1 before adding V_gc = 10 -> V = 11 -> F =
+  // 5.5; with qvel = 0.5 (actuator_velocity = 1), back-EMF is NOT compensated:
+  // F = (2/4) * (11 - 2*1) = 4.5
+  data->ctrl[model->actuator_ctrladr[3]] = 5;
+  data->qvel[3] = 0.5;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[3], 4.5);
+
+  // pure voltage: negative velocity pushes electrical force past saturation 6
+  data->qvel[3] = -2;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[3], 6);
+
+  // disabling group 1 drops stateful dcmotor force and freezes its current
+  model->opt.disableactuator = 1 << 1;
+  mj_step(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[2], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[2], 0);
+  EXPECT_MJTNUM_EQ(data->act[ind_adr], 0);
+}
+
+// Forward and inverse dynamics agree when actuator/gravcomp is enabled.
+TEST_F(ActuatorTest, ActuatorGravcompFwdInv) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body gravcomp="1">
+        <joint name="j0" axis="0 1 0" range="-0.1 0.1" damping="0.5"/>
+        <geom pos="0.5 0 0" size=".05" mass="1.5"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <position joint="j0" gear="2" kp="10" kv="1" forcerange="-20 20"
+        gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+
+  for (int integrator : {mjINT_EULER, mjINT_IMPLICITFAST, mjINT_DISCRETE}) {
+    SCOPED_TRACE(integrator);
+    model->opt.integrator = integrator;
+    mj_resetData(model.get(), data.get());
+    // violate joint limit so nefc > 0 and mj_compareFwdInv runs
+    data->qpos[0] = static_cast<mjtNum>(0.15);
+    data->qvel[0] = static_cast<mjtNum>(0.2);
+    data->ctrl[0] = static_cast<mjtNum>(0.1);
+    mj_forward(model.get(), data.get());
+    ASSERT_GT(data->nefc, 0);
+    EXPECT_NE(data->qfrc_gravcomp[0], 0);
+    mj_compareFwdInv(model.get(), data.get());
+    EXPECT_NEAR(data->solver_fwdinv[0], 0, MjTol(1e-10, 1e-3));
+    EXPECT_NEAR(data->solver_fwdinv[1], 0, MjTol(1e-10, 1e-3));
+  }
 }
 
 // Check that dampratio works as expected

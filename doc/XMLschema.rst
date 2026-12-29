@@ -2250,6 +2250,9 @@
                :ref:`armature<actuator-general-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-general-gravcomp>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-general-cranklength>`
 
             .. grid-item::
@@ -2364,6 +2367,9 @@
                :ref:`armature<actuator-motor-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-motor-gravcomp>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-motor-cranklength>`
 
             .. grid-item::
@@ -2440,6 +2446,9 @@
 
             .. grid-item::
                :ref:`armature<actuator-position-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-position-gravcomp>`
 
             .. grid-item::
                :ref:`cranklength<actuator-position-cranklength>`
@@ -2529,6 +2538,9 @@
                :ref:`armature<actuator-velocity-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-velocity-gravcomp>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-velocity-cranklength>`
 
             .. grid-item::
@@ -2614,6 +2626,9 @@
 
             .. grid-item::
                :ref:`armature<actuator-intvelocity-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-intvelocity-gravcomp>`
 
             .. grid-item::
                :ref:`cranklength<actuator-intvelocity-cranklength>`
@@ -2769,6 +2784,9 @@
                :ref:`armature<actuator-pid-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-pid-gravcomp>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-pid-cranklength>`
 
             .. grid-item::
@@ -2862,6 +2880,9 @@
                :ref:`armature<actuator-damper-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-damper-gravcomp>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-damper-cranklength>`
 
             .. grid-item::
@@ -2938,6 +2959,9 @@
 
             .. grid-item::
                :ref:`armature<actuator-cylinder-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-cylinder-gravcomp>`
 
             .. grid-item::
                :ref:`cranklength<actuator-cylinder-cranklength>`
@@ -3025,6 +3049,9 @@
 
             .. grid-item::
                :ref:`armature<actuator-muscle-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-muscle-gravcomp>`
 
             .. grid-item::
                :ref:`cranklength<actuator-muscle-cranklength>`
@@ -3162,6 +3189,9 @@
                :ref:`armature<actuator-dcmotor-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-dcmotor-gravcomp>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-dcmotor-cranklength>`
 
             .. grid-item::
@@ -3277,6 +3307,9 @@
 
             .. grid-item::
                :ref:`armature<actuator-plugin-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-plugin-gravcomp>`
 
             .. grid-item::
                :ref:`cranklength<actuator-plugin-cranklength>`
@@ -6201,6 +6234,9 @@
                :ref:`armature<default-general-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-general-gravcomp>`
+
+            .. grid-item::
                :ref:`cranklength<default-general-cranklength>`
 
             .. grid-item::
@@ -6282,6 +6318,9 @@
                :ref:`armature<default-motor-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-motor-gravcomp>`
+
+            .. grid-item::
                :ref:`cranklength<default-motor-cranklength>`
 
 
@@ -6328,6 +6367,9 @@
 
             .. grid-item::
                :ref:`armature<default-position-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-position-gravcomp>`
 
             .. grid-item::
                :ref:`cranklength<default-position-cranklength>`
@@ -6387,6 +6429,9 @@
                :ref:`armature<default-velocity-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-velocity-gravcomp>`
+
+            .. grid-item::
                :ref:`cranklength<default-velocity-cranklength>`
 
             .. grid-item::
@@ -6442,6 +6487,9 @@
 
             .. grid-item::
                :ref:`armature<default-intvelocity-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-intvelocity-gravcomp>`
 
             .. grid-item::
                :ref:`cranklength<default-intvelocity-cranklength>`
@@ -6552,6 +6600,9 @@
                :ref:`armature<default-pid-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-pid-gravcomp>`
+
+            .. grid-item::
                :ref:`cranklength<default-pid-cranklength>`
 
             .. grid-item::
@@ -6615,6 +6666,9 @@
                :ref:`armature<default-damper-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-damper-gravcomp>`
+
+            .. grid-item::
                :ref:`cranklength<default-damper-cranklength>`
 
             .. grid-item::
@@ -6661,6 +6715,9 @@
 
             .. grid-item::
                :ref:`armature<default-cylinder-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-cylinder-gravcomp>`
 
             .. grid-item::
                :ref:`cranklength<default-cylinder-cranklength>`
@@ -6718,6 +6775,9 @@
 
             .. grid-item::
                :ref:`armature<default-muscle-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-muscle-gravcomp>`
 
             .. grid-item::
                :ref:`cranklength<default-muscle-cranklength>`
@@ -6817,6 +6877,9 @@
 
             .. grid-item::
                :ref:`armature<default-dcmotor-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-dcmotor-gravcomp>`
 
             .. grid-item::
                :ref:`cranklength<default-dcmotor-cranklength>`

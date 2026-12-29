@@ -197,9 +197,9 @@ static void unpackServoInputs(const mjtNum* u, int spec, mjtNum out[4]) {
 }
 
 
-// helper for DC motor: computes control voltage from PID state
+// helper for DC motor: computes control voltage from PID state and optional gravcomp torque
 static mjtNum dcmotorVoltage(const mjtNum* u, int spec, mjtNum length, mjtNum velocity,
-                             mjtNum x_I, const mjtNum* gainprm) {
+                             mjtNum x_I, mjtNum tau_gc, const mjtNum* gainprm) {
   mjtNum voltage = 0;
 
   // unpack present inputs in canonical order [pos, vel, ff, voltage]; absent input: 0
@@ -212,6 +212,7 @@ static mjtNum dcmotorVoltage(const mjtNum* u, int spec, mjtNum length, mjtNum ve
     mjtNum ki = gainprm[5];  // integral gain
     mjtNum kd = gainprm[6];  // derivative gain
     mjtNum torque = kp*(u4[0] - length) + kd*(u4[1] - velocity) + ki*x_I + u4[2];
+    if (tau_gc != 0) torque += tau_gc;
 
     // torque mode is current control: V = R/K * torque + K * velocity, the second
     // term compensating back-EMF; the compiler requires K > 0 on this path
@@ -222,6 +223,11 @@ static mjtNum dcmotorVoltage(const mjtNum* u, int spec, mjtNum length, mjtNum ve
     // driver supply limit
     mjtNum Vmax = gainprm[7];
     if (Vmax > 0) voltage = mju_clip(voltage, -Vmax, Vmax);
+  }
+
+  // pure voltage input: add nameplate-resistance gravcomp feedforward (K > 0 enforced at compile)
+  else if (tau_gc != 0) {
+    voltage = gainprm[0]/gainprm[1] * tau_gc;
   }
 
   // raw terminal voltage input: downstream of the controller, unclamped
@@ -473,8 +479,10 @@ static void actDynamics(const mjModel* m, mjData* d, mjtNum* ctrl, int sleep_fil
       }
 
       // compute physical voltage to feed into current and temperature equations
+      mjtNum tau_gc = (m->actuator_gaintype[i] == mjGAIN_DCMOTOR && m->actuator_plugin[i] < 0)
+                      ? mj_actuatorGravcomp(m, d, i) : 0;
       mjtNum V = dcmotorVoltage(ctrl + uadr, m->actuator_ctrlspec[i],
-                                d->actuator_length[oadr], velocity, x_I, gainprm);
+                                d->actuator_length[oadr], velocity, x_I, tau_gc, gainprm);
 
       // temperature: dT/dt = (R*i^2 - T/RT) / C, where T = delta above ambient
       mjtNum RT = dynprm[2];  // thermal resistance
@@ -667,6 +675,10 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
   // any tendon transmission targets with force limits
   int tendon_frclimited = 0;
 
+  // whether gravity compensation is active for this call
+  int has_gravcomp = m->flg_gravcomp && !mjDISABLED(mjDSBL_GRAVITY) &&
+                     mju_norm3(m->opt.gravity) != 0;
+
   // local copy of ctrl
   mj_markStack(d);
   mjtNum* ctrl = mjSTACKALLOC(d, nu, mjtNum);
@@ -833,12 +845,14 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
       gain = (dynprm[0] > 0) ? K : K / R;
 
       // controller: compute voltage, override ctrl[uadr] for force computation
-      // (pure raw-voltage motor reads ctrl directly; empty block reads as 0 below)
-      if (m->actuator_ctrlspec[i] != mjINPUT_VOLTAGE && m->actuator_ctrlnum[i] > 0) {
+      // (pure raw-voltage motor without gravcomp reads ctrl directly; empty block reads as 0 below)
+      mjtNum tau_gc = has_gravcomp ? mj_actuatorGravcomp(m, d, i) : 0;
+      if ((m->actuator_ctrlspec[i] != mjINPUT_VOLTAGE || tau_gc != 0) &&
+          m->actuator_ctrlnum[i] > 0) {
         mjtNum x_I = (slots.integral >= 0) ? d->act[m->actuator_actadr[i]+slots.integral] : 0;
         ctrl[uadr] = dcmotorVoltage(ctrl + uadr, m->actuator_ctrlspec[i],
                                     d->actuator_length[oadr],
-                                    d->actuator_velocity[oadr], x_I, gainprm);
+                                    d->actuator_velocity[oadr], x_I, tau_gc, gainprm);
       }
       break;
     }
@@ -949,6 +963,11 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
 
     // add bias
     force[oadr] += bias;
+
+    // add actuator-level gravity compensation (DC motors inject it into voltage above)
+    if (has_gravcomp && m->actuator_gravcomp[i] && gaintype != mjGAIN_DCMOTOR) {
+      force[oadr] += mj_actuatorGravcomp(m, d, i);
+    }
   }
 
   // handle actuator plugins
@@ -965,6 +984,20 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
           mjERROR("`compute` is a null function pointer for plugin at slot %d", slot);
         }
         plugin->compute(m, d, i, mjPLUGIN_ACTUATOR);
+      }
+    }
+
+    // add actuator-level gravity compensation to plugin actuators before force clamping
+    if (has_gravcomp) {
+      for (int i=0; i < nactuator; i++) {
+        if (m->actuator_plugin[i] < 0 || !m->actuator_gravcomp[i]) {
+          continue;
+        }
+        if (mj_actuatorDisabled(m, i) ||
+            (sleep_filter && mj_actuatorSleepState(m, d, i) == mjS_ASLEEP)) {
+          continue;
+        }
+        force[m->actuator_outadr[i]] += mj_actuatorGravcomp(m, d, i);
       }
     }
   }

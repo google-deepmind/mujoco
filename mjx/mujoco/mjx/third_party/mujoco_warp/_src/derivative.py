@@ -179,6 +179,7 @@ def _dcmotor_saturation(
   worldid: int,
   actid: int,
   R: float,
+  tau_gc: float,
 ) -> int:
   """DC motor saturation flags: 1 electrical force clamped, 2 Vmax saturated, 4 dimax clamped."""
   h = opt_timestep[worldid % opt_timestep.shape[0]]
@@ -229,6 +230,8 @@ def _dcmotor_saturation(
       )
       length = actuator_length_in[worldid, actid]
       torque = gainprm[4] * (u4[0] - length) + gainprm[6] * (u4[1] - velocity) + gainprm[5] * x_I + u4[2]
+      if tau_gc != 0.0:
+        torque += tau_gc
       V = gainprm[0] / K * torque + K * velocity
       Vmax = gainprm[7]
       if Vmax > 0.0 and wp.abs(V) >= Vmax:
@@ -236,7 +239,9 @@ def _dcmotor_saturation(
         V = wp.clamp(V, -Vmax, Vmax)
       V += u4[3]
     else:
-      V = u_first
+      if tau_gc != 0.0:
+        V = gainprm[0] / K * tau_gc
+      V += u_first
 
   # pre-mechanical electrical force, current-rate saturation
   f_elec = float(0.0)
@@ -415,6 +420,7 @@ def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
   def kernel(
     # Model:
     opt_timestep: wp.array[float],
+    opt_gravity: wp.array[wp.vec3],
     opt_disableflags: int,
     opt_disableactuator: int,
     jnt_dofadr: wp.array[int],
@@ -438,19 +444,23 @@ def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
     actuator_actlimited: wp.array[bool],
     actuator_actrange: wp.array2d[wp.vec2],
     actuator_actearly: wp.array[bool],
+    actuator_gravcomp: wp.array[bool],
     actuator_group: wp.array[int],
     actuator_forcelimited: wp.array[bool],
     actuator_forcerange: wp.array2d[wp.vec2],
     actuator_ctrllimited: wp.array[bool],
     actuator_ctrlrange: wp.array2d[wp.vec2],
+    actuator_gear: wp.array2d[wp.spatial_vector],
     actuator_acc0: wp.array2d[float],
     actuator_lengthrange: wp.array2d[wp.vec2],
+    flg_gravcomp: wp.array[int],
     # Data in:
     act_in: wp.array2d[float],
     ctrl_in: wp.array2d[float],
     act_dot_in: wp.array2d[float],
     actuator_length_in: wp.array2d[float],
     actuator_velocity_in: wp.array2d[float],
+    qfrc_gravcomp_in: wp.array2d[float],
     actuator_force_in: wp.array2d[float],
     qfrc_actuator_in: wp.array2d[float],
     # Out:
@@ -477,6 +487,19 @@ def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
       dynprm_dc = actuator_dynprm[actuator_dynprm_id, actid]
       gainprm_dc = actuator_gainprm[actuator_gainprm_id, actid]
       R_dcmotor = util_misc.dcmotor_resistance(act_in, worldid, actuator_actadr[actid], dynprm_dc, gainprm_dc)
+      tau_gc_dc = float(0.0)
+      if gaintype == GainType.DCMOTOR and (opt_disableflags & DisableBit.GRAVITY) == 0:
+        tau_gc_dc = util_misc.actuator_gravcomp_force(
+          opt_gravity,
+          jnt_dofadr,
+          actuator_trnid,
+          actuator_gravcomp,
+          actuator_gear,
+          flg_gravcomp,
+          qfrc_gravcomp_in,
+          worldid,
+          actid,
+        )
       sat_dcmotor = _dcmotor_saturation(
         opt_timestep,
         opt_disableflags,
@@ -511,6 +534,7 @@ def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
         worldid,
         actid,
         R_dcmotor,
+        tau_gc_dc,
       )
 
     if gaintype == GainType.AFFINE:
@@ -1961,6 +1985,7 @@ def deriv_smooth_vel(m: Model, d: Data, out: wp.array2d[float], free_block: Opti
         dim=(d.nworld, m.nactuator),
         inputs=[
           m.opt.timestep,
+          m.opt.gravity,
           m.opt.disableflags,
           m.opt.disableactuator,
           m.jnt_dofadr,
@@ -1984,18 +2009,22 @@ def deriv_smooth_vel(m: Model, d: Data, out: wp.array2d[float], free_block: Opti
           m.actuator_actlimited,
           m.actuator_actrange,
           m.actuator_actearly,
+          m.actuator_gravcomp,
           m.actuator_group,
           m.actuator_forcelimited,
           m.actuator_forcerange,
           m.actuator_ctrllimited,
           m.actuator_ctrlrange,
+          m.actuator_gear,
           m.actuator_acc0,
           m.actuator_lengthrange,
+          m.flg_gravcomp,
           d.act,
           ctrl,
           d.act_dot,
           d.actuator_length,
           d.actuator_velocity,
+          d.qfrc_gravcomp,
           d.actuator_force,
           d.qfrc_actuator,
         ],
@@ -2764,6 +2793,7 @@ def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, determinist
   def kernel(
     # Model:
     opt_timestep: wp.array[float],
+    opt_gravity: wp.array[wp.vec3],
     opt_disableflags: int,
     opt_disableactuator: int,
     jnt_dofadr: wp.array[int],
@@ -2787,13 +2817,16 @@ def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, determinist
     actuator_actlimited: wp.array[bool],
     actuator_actrange: wp.array2d[wp.vec2],
     actuator_actearly: wp.array[bool],
+    actuator_gravcomp: wp.array[bool],
     actuator_group: wp.array[int],
     actuator_forcelimited: wp.array[bool],
     actuator_forcerange: wp.array2d[wp.vec2],
     actuator_ctrllimited: wp.array[bool],
     actuator_ctrlrange: wp.array2d[wp.vec2],
+    actuator_gear: wp.array2d[wp.spatial_vector],
     actuator_acc0: wp.array2d[float],
     actuator_lengthrange: wp.array2d[wp.vec2],
+    flg_gravcomp: wp.array[int],
     # Data in:
     act_in: wp.array2d[float],
     ctrl_in: wp.array2d[float],
@@ -2804,6 +2837,7 @@ def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, determinist
     moment_colind_in: wp.array2d[int],
     actuator_moment_in: wp.array2d[float],
     actuator_velocity_in: wp.array2d[float],
+    qfrc_gravcomp_in: wp.array2d[float],
     actuator_force_in: wp.array2d[float],
     qfrc_actuator_in: wp.array2d[float],
     # Data out:
@@ -2837,6 +2871,19 @@ def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, determinist
     sat_dc = int(0)
     if gaintype == GainType.DCMOTOR or biastype == BiasType.DCMOTOR:
       R_dc = util_misc.dcmotor_resistance(act_in, worldid, actuator_actadr[actid], dynprm, gainprm)
+      tau_gc_dc = float(0.0)
+      if gaintype == GainType.DCMOTOR and (opt_disableflags & DisableBit.GRAVITY) == 0:
+        tau_gc_dc = util_misc.actuator_gravcomp_force(
+          opt_gravity,
+          jnt_dofadr,
+          actuator_trnid,
+          actuator_gravcomp,
+          actuator_gear,
+          flg_gravcomp,
+          qfrc_gravcomp_in,
+          worldid,
+          actid,
+        )
       sat_dc = _dcmotor_saturation(
         opt_timestep,
         opt_disableflags,
@@ -2871,6 +2918,7 @@ def _eff_actuator_actuation(nv: int, disable_actuator: bool = False, determinist
         worldid,
         actid,
         R_dc,
+        tau_gc_dc,
       )
 
     if biastype == BiasType.AFFINE:
@@ -5961,6 +6009,7 @@ def eff_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState]
     dim=(d.nworld, m.nactuator),
     inputs=[
       m.opt.timestep,
+      m.opt.gravity,
       m.opt.disableflags,
       m.opt.disableactuator,
       m.jnt_dofadr,
@@ -5984,13 +6033,16 @@ def eff_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState]
       m.actuator_actlimited,
       m.actuator_actrange,
       m.actuator_actearly,
+      m.actuator_gravcomp,
       m.actuator_group,
       m.actuator_forcelimited,
       m.actuator_forcerange,
       m.actuator_ctrllimited,
       m.actuator_ctrlrange,
+      m.actuator_gear,
       m.actuator_acc0,
       m.actuator_lengthrange,
+      m.flg_gravcomp,
       d.act,
       ctrl,
       d.act_dot,
@@ -6000,6 +6052,7 @@ def eff_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState]
       d.moment_colind,
       d.actuator_moment,
       d.actuator_velocity,
+      d.qfrc_gravcomp,
       d.actuator_force,
       d.qfrc_actuator,
     ],

@@ -3558,6 +3558,66 @@ TEST_F(XMLWriterTest, WritesActuatorDelayHistory) {
   EXPECT_THAT(saved_xml, HasSubstr("interp=\"cubic\""));
 }
 
+TEST_F(XMLWriterTest, WritesActuatorGravcomp) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="gc">
+        <position gravcomp="true"/>
+      </default>
+    </default>
+    <worldbody>
+      <body>
+        <joint name="j0" type="slide"/>
+        <geom size="0.1"/>
+      </body>
+      <body>
+        <joint name="j1" type="slide"/>
+        <geom size="0.1"/>
+      </body>
+      <body>
+        <joint name="j2" type="slide"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <position class="gc" joint="j0"/>
+      <position class="gc" joint="j1" gravcomp="false"/>
+      <motor joint="j2" gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  std::string saved_xml = SaveAndReadXml(model.get());
+  EXPECT_THAT(saved_xml, HasSubstr("gravcomp=\"true\""));
+  EXPECT_THAT(saved_xml, HasSubstr("gravcomp=\"false\""));
+
+  MjModelPtr reloaded = LoadModelFromString(saved_xml);
+  ASSERT_THAT(reloaded.get(), NotNull());
+  EXPECT_TRUE(reloaded->actuator_gravcomp[0]);
+  EXPECT_FALSE(reloaded->actuator_gravcomp[1]);
+  EXPECT_TRUE(reloaded->actuator_gravcomp[2]);
+
+  // default false is omitted when not overriding a class default
+  static constexpr char xml_default[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="j0" type="slide"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="j0"/>
+    </actuator>
+  </mujoco>
+  )";
+  MjModelPtr model_default = LoadModelFromString(xml_default);
+  ASSERT_THAT(model_default.get(), NotNull());
+  EXPECT_THAT(SaveAndReadXml(model_default.get()), Not(HasSubstr("gravcomp")));
+}
+
 TEST_F(XMLWriterTest, BodySimpleRoundtrip) {
   static constexpr char xml[] = R"(
   <mujoco>

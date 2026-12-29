@@ -1184,6 +1184,9 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   # TODO(team): remove once mujoco >= 4.2.1 is required.
   if m.flex_viscosity is None:
     m.flex_viscosity = np.zeros(mjm.nflex, dtype=np.float32)
+  # TODO(team): remove once mujoco >= 4.2.1 is required.
+  if m.actuator_gravcomp is None:
+    m.actuator_gravcomp = np.zeros(mjm.nactuator, dtype=bool)
 
   m.opt = opt
   m.callback = types.Callback()

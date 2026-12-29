@@ -5430,6 +5430,85 @@ TEST_F(ActuatorParseTest, DampingArmatureDefaultsPropagate) {
   EXPECT_EQ(model->actuator_armature[0], 0.5);
 }
 
+TEST_F(ActuatorParseTest, GravcompDefaultInheritance) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="gc">
+        <position gravcomp="true"/>
+      </default>
+    </default>
+    <worldbody>
+      <body>
+        <joint name="j0"/>
+        <geom size=".1"/>
+      </body>
+      <body>
+        <joint name="j1"/>
+        <geom size=".1"/>
+      </body>
+      <body>
+        <joint name="j2"/>
+        <geom size=".1"/>
+      </body>
+      <body>
+        <joint name="j3"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="j0"/>
+      <position class="gc" joint="j1"/>
+      <position class="gc" joint="j2" gravcomp="false"/>
+      <damper class="gc" joint="j3" ctrlrange="0 1" gravcomp="false"/>
+    </actuator>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_FALSE(model->actuator_gravcomp[0]);
+  EXPECT_TRUE(model->actuator_gravcomp[1]);
+  EXPECT_FALSE(model->actuator_gravcomp[2]);
+  EXPECT_FALSE(model->actuator_gravcomp[3]);
+
+  // adhesion and orientation do not accept gravcomp in the schema
+  static constexpr char adhesion_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="b">
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <adhesion body="b" ctrlrange="0 1" gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+  EXPECT_THAT(
+      LoadModelFromString(adhesion_xml, error.data(), error.size()).get(),
+      IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("gravcomp"));
+
+  static constexpr char orientation_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="b" type="ball"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <orientation joint="b" gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+  EXPECT_THAT(
+      LoadModelFromString(orientation_xml, error.data(), error.size()).get(),
+      IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("gravcomp"));
+}
+
 TEST_F(ActuatorParseTest, DeclaredInputs) {
   static constexpr char xml[] = R"(
   <mujoco>

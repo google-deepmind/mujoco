@@ -10576,6 +10576,46 @@ void mjCActuator::Compile(void) {
     }
   }
 
+  // check gravcomp only valid for 1-DOF joint transmission with nonzero gear
+  if (gravcomp) {
+    if (trntype != mjTRN_JOINT && trntype != mjTRN_JOINTINPARENT) {
+      throw mjCError(this,
+                     "gravcomp requires joint or jointinparent transmission in actuator '%s' "
+                     "(id = %d)",
+                     name.c_str(),
+                     id);
+    }
+    const mjCJoint* pjnt = static_cast<const mjCJoint*>(ptarget);
+    if (pjnt->spec.type != mjJNT_HINGE && pjnt->spec.type != mjJNT_SLIDE) {
+      throw mjCError(this,
+                     "gravcomp requires a hinge or slide joint in actuator '%s' (id = %d)",
+                     name.c_str(),
+                     id);
+    }
+    if ((mjtNum)gear[0] == 0) {
+      throw mjCError(this,
+                     "gravcomp requires nonzero gear[0] in actuator '%s' (id = %d)",
+                     name.c_str(),
+                     id);
+    }
+    if (gaintype == mjGAIN_DCMOTOR && !plugin.active) {
+      if (ctrlspec_ == mjINPUT_NONE || ctrlnum_ == 0) {
+        throw mjCError(this,
+                       "gravcomp cannot be used with passive dcmotor (input='none') in "
+                       "actuator '%s' (id = %d)",
+                       name.c_str(),
+                       id);
+      }
+      if (!((mjtNum)gainprm[1] > 0)) {
+        throw mjCError(this,
+                       "gravcomp requires a positive motor constant for dcmotor actuator '%s' "
+                       "(id = %d)",
+                       name.c_str(),
+                       id);
+      }
+    }
+  }
+
   // handle inheritrange
   if (((gaintype == mjGAIN_FIXED && gainprm[0] == -biasprm[1]) || gaintype == mjGAIN_PID) &&
       biastype == mjBIAS_AFFINE &&
