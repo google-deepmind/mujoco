@@ -3324,12 +3324,16 @@ def _flex_narrowphase(
       slot = pairid
       if wp.static(grid_stride):
         slot = pairid % nthread_in
+      box1 = bool(False)
+      box2 = bool(False)
+      if wp.static(has_flex_rod_box):
+        if dim1 == 1:
+          box1 = rod_box[worldid, elem1_global]
+        if dim2 == 1:
+          box2 = rod_box[worldid, elem2_global]
+
       offset1 = slot * 8
-      for idx in range(dim1 + 1):
-        workspace_verts_out[offset1 + idx] = flexvert_xpos_in[worldid, vert_adr1 + v1_indices[idx]]
       offset2 = slot * 8 + 4
-      for idx in range(dim2 + 1):
-        workspace_verts_out[offset2 + idx] = flexvert_xpos_in[worldid, vert_adr2 + v2_indices[idx]]
 
       geom1 = Geom()
       geom1.pos = wp.vec3(0.0)
@@ -3341,6 +3345,23 @@ def _flex_narrowphase(
       geom1.vertnum = dim1 + 1
       geom1.graphadr = -1
       geom1.index = -1
+      gtype1 = int(GeomType.MESH)
+      ccd_r1 = radius1
+      center1 = wp.vec3(0.0)
+      if wp.static(has_flex_rod_box) and box1:
+        geom1.pos = rod_box_pos[worldid, elem1_global]
+        geom1.rot = rod_box_mat[worldid, elem1_global]
+        geom1.size = rod_box_size[worldid, elem1_global]
+        geom1.margin = mix_margin
+        gtype1 = int(GeomType.BOX)
+        ccd_r1 = 0.0
+        center1 = geom1.pos
+      else:
+        for idx in range(dim1 + 1):
+          ccd_vp = flexvert_xpos_in[worldid, vert_adr1 + v1_indices[idx]]
+          workspace_verts_out[offset1 + idx] = ccd_vp
+          center1 += ccd_vp
+        center1 = center1 / float(dim1 + 1)
 
       geom2 = Geom()
       geom2.pos = wp.vec3(0.0)
@@ -3352,28 +3373,35 @@ def _flex_narrowphase(
       geom2.vertnum = dim2 + 1
       geom2.graphadr = -1
       geom2.index = -1
-
-      center1 = wp.vec3(0.0)
-      for idx in range(dim1 + 1):
-        center1 += workspace_verts_out[offset1 + idx]
-      center1 = center1 / float(dim1 + 1)
-
+      gtype2 = int(GeomType.MESH)
+      ccd_r2 = radius2
       center2 = wp.vec3(0.0)
-      for idx in range(dim2 + 1):
-        center2 += workspace_verts_out[offset2 + idx]
-      center2 = center2 / float(dim2 + 1)
+      if wp.static(has_flex_rod_box) and box2:
+        geom2.pos = rod_box_pos[worldid, elem2_global]
+        geom2.rot = rod_box_mat[worldid, elem2_global]
+        geom2.size = rod_box_size[worldid, elem2_global]
+        geom2.margin = mix_margin
+        gtype2 = int(GeomType.BOX)
+        ccd_r2 = 0.0
+        center2 = geom2.pos
+      else:
+        for idx in range(dim2 + 1):
+          ccd_vp = flexvert_xpos_in[worldid, vert_adr2 + v2_indices[idx]]
+          workspace_verts_out[offset2 + idx] = ccd_vp
+          center2 += ccd_vp
+        center2 = center2 / float(dim2 + 1)
 
       tol = opt_ccd_tolerance[worldid % opt_ccd_tolerance.shape[0]]
 
       dist, ncontact, w1, w2, _ = ccd(
         tol,
-        radius1 + radius2 + mix_margin,
+        ccd_r1 + ccd_r2 + mix_margin,
         gjk_iterations,
         epa_iterations,
         geom1,
         geom2,
-        int(GeomType.MESH),
-        int(GeomType.MESH),
+        gtype1,
+        gtype2,
         center1,
         center2,
         epa_vert_out[slot],
@@ -3711,6 +3739,12 @@ def _flex_narrowphase_elem_detect(
             bpos = rod_box_pos[worldid, elemid]
             bmat = rod_box_mat[worldid, elemid]
             bsize = rod_box_size[worldid, elemid]
+            centroid = bpos
+            r_elem = wp.length(bsize)
+            geom2.pos = bpos
+            geom2.rot = bmat
+            geom2.size = bsize
+            geom2_type = int(GeomType.BOX)
             pad = wp.max(pad, wp.sqrt(bsize[0] * bsize[0] + bsize[1] * bsize[1]))
 
         elem_min = wp.min(t1, t2) - wp.vec3(pad, pad, pad)
@@ -4390,7 +4424,6 @@ def _classify_flex_feature(
   worldid: int,
   flex_id: int,
   elem_id: int,
-  analytic: bool,
   sign: float,
   dist: float,
   pos: wp.vec3,
@@ -4401,7 +4434,7 @@ def _classify_flex_feature(
   dim = flex_dim[flex_id]
   # check per-element rod_box (set by _flex_rod_box in flex_collision) so capsules keep flex_radius
   is_boxrod = False
-  if analytic and dim == 1 and flex_rod_is_box[flex_id]:
+  if dim == 1 and flex_rod_is_box[flex_id]:
     is_boxrod = rod_box[worldid, flex_elemadr[flex_id] + elem_id]
   r = 0.0 if is_boxrod else flex_radius[flex_id]
   q = pos + nrm * (sign * (r + 0.5 * dist))
@@ -4517,7 +4550,6 @@ def _classify_candidate(
       worldid,
       fl0,
       elem_pair[1],
-      analytic,
       1.0,
       dist,
       pos,
@@ -4554,7 +4586,6 @@ def _classify_candidate(
     worldid,
     fl0,
     elem_pair[0],
-    analytic,
     -1.0,
     dist,
     pos,
@@ -4575,7 +4606,6 @@ def _classify_candidate(
     worldid,
     fl1,
     elem_pair[1],
-    analytic,
     1.0,
     dist,
     pos,

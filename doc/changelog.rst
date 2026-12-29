@@ -278,6 +278,10 @@ Bug fixes
   units (:issue:`3472`, reported by :github:user:`andrewkaufman`).
 - Fixed :ref:`mj_camlight` freezing ``trackcom`` and ``targetbodycom`` cameras and lights on or targeting static bodies
   when sleep is enabled (and updated their sleep state tracking, also in MuJoCo Warp).
+- Fixed CCD collision for 1D flex rods with ``section="box"`` in MuJoCo and MuJoCo Warp to use the oriented box from
+  :ref:`sectionsize<flexcomp-elasticity-sectionsize>` instead of a capsule of the minor half-size. Previously,
+  cylinders, ellipsoids, meshes, and (in C) height fields could pass through the wide face of a flat rod; existing
+  trajectories with box-section rods can change.
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
 

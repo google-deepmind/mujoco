@@ -4007,8 +4007,8 @@ static void dedupFlexPreContacts(const mjModel* m, mjData* d, mjContactArg* arg)
                  (type == mjGEOM_SPHERE || type == mjGEOM_CAPSULE || type == mjGEOM_BOX);
     }
     mjtNum rod_size0[2] = {0, 0}, rod_size1[2] = {0, 0};
-    int has_boxrod0 = analytic && m->flex_dim[fl0] == 1 && mj_rodBoxSize(m, fl0, rod_size0);
-    int has_boxrod1 = is_elem_elem && analytic && m->flex_dim[fl1] == 1 &&
+    int has_boxrod0 = m->flex_dim[fl0] == 1 && mj_rodBoxSize(m, fl0, rod_size0);
+    int has_boxrod1 = is_elem_elem && m->flex_dim[fl1] == 1 &&
                       mj_rodBoxSize(m, fl1, rod_size1);
     // GJK/EPA witnesses on curved surfaces converge tangentially as sqrt(ccd_tolerance)
     mjtNum eps = analytic ? kAnalyticFlexDedupEps
