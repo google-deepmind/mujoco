@@ -33,6 +33,60 @@ from mujoco.mjx._src.types import OptionJAX
 # pylint: enable=g-importing-member
 
 
+def _poly_arg(poly: jax.Array, x: jax.Array, odd: bool) -> jax.Array:
+  """Argument of the higher-order terms, zero where they all vanish.
+
+  Zeroing x where poly is all zero keeps the linear-only result exact and its
+  value and gradient finite for infinite x.
+
+  Args:
+    poly: higher-order coefficients, shape (..., mjNPOLY)
+    x: displacement or velocity
+    odd: if True, return |x|
+
+  Returns:
+    x, or |x| if odd, where any coefficient is nonzero, else 0
+  """
+  x = jp.where(jp.any(poly != 0, axis=-1), x, 0.0)
+  return jp.abs(x) if odd else x
+
+
+def poly_force(
+    linear: jax.Array, poly: jax.Array, x: jax.Array, odd: bool
+) -> jax.Array:
+  """Polynomial force coefficient, force = -x * poly_force(...).
+
+  Args:
+    linear: linear coefficient
+    poly: higher-order coefficients, shape (..., mjNPOLY)
+    x: displacement or velocity
+    odd: if True, use |x| in the higher-order terms so the force is odd in x
+
+  Returns:
+    linear + poly[0] * x + poly[1] * x^2 + ... (x -> |x| if odd)
+  """
+  x = _poly_arg(poly, x, odd)
+  res = linear
+  xpow = jp.ones_like(x)
+  for i in range(poly.shape[-1]):
+    xpow = xpow * x
+    res = res + poly[..., i] * xpow
+  return res
+
+
+def poly_force_deriv(
+    linear: jax.Array, poly: jax.Array, x: jax.Array, odd: bool
+) -> jax.Array:
+  """Derivative of x * poly_force(linear, poly, x, odd) with respect to x."""
+  x = _poly_arg(poly, x, odd)
+  res = linear
+  xpow = jp.ones_like(x)
+  for i in range(poly.shape[-1]):
+    xpow = xpow * x
+    res = res + (i + 2) * poly[..., i] * xpow
+  return res
+
+
 def cable_tension(
     x: jax.Array, s: jax.Array, dmp: jax.Array
 ) -> Tuple[jax.Array, jax.Array]:
@@ -90,21 +144,23 @@ def cable(m: Model, d: Data) -> Tuple[jax.Array, jax.Array, np.ndarray]:
   x = d.ten_length - m.tendon_lengthspring[:, 1]
   s = jp.zeros(m.ntendon)
   if not m.opt.disableflags & DisableBit.SPRING:
-    s = m.tendon_stiffness * x
-  b = jp.zeros(m.ntendon)
+    s = x * poly_force(m.tendon_stiffness, m.tendon_stiffnesspoly, x, False)
+  ddmp = jp.zeros(m.ntendon)
   dmp = jp.zeros(m.ntendon)
   if not m.opt.disableflags & DisableBit.DAMPER:
     b = m.tendon_damping
+    bpoly = m.tendon_dampingpoly
     # guard 0 * inf = NaN when damping is zero (finite value and jax.grad)
     v = jp.where(
-        (b != 0.0) | jp.isfinite(d._impl.ten_velocity),
+        (b != 0.0) | bpoly.any(axis=-1) | jp.isfinite(d._impl.ten_velocity),
         d._impl.ten_velocity,
         0.0,
     )
-    dmp = b * v
+    dmp = v * poly_force(b, bpoly, v, True)
+    ddmp = poly_force_deriv(b, bpoly, v, True)
 
   t, dtdd = cable_tension(x, s, dmp)
-  dtdv = jp.where(dtdd > 0.0, dtdd * b, 0.0)
+  dtdv = jp.where(dtdd > 0.0, dtdd * ddmp, 0.0)
   return -t, dtdv, m._impl.tendon_iscable
 
 
@@ -115,9 +171,16 @@ def tendon_force(m: Model, d: Data) -> jax.Array:
 
   # tendon-level springs
   if not m.opt.disableflags & DisableBit.SPRING:
-    below, above = m.tendon_lengthspring.T - d.ten_length
-    frc_spring = jp.where(below > 0, m.tendon_stiffness * below, 0)
-    frc_spring = jp.where(above < 0, m.tendon_stiffness * above, frc_spring)
+    lower, upper = m.tendon_lengthspring.T
+    length = d.ten_length
+    x = jp.where(
+        length > upper,
+        length - upper,
+        jp.where(length < lower, length - lower, 0.0),
+    )
+    frc_spring = -x * poly_force(
+        m.tendon_stiffness, m.tendon_stiffnesspoly, x, False
+    )
   else:
     frc_spring = jp.zeros(m.ntendon)
 
@@ -128,7 +191,9 @@ def tendon_force(m: Model, d: Data) -> jax.Array:
         if m._impl.tendon_iscable.any()
         else d._impl.ten_velocity
     )
-    frc_damper = -m.tendon_damping * ten_vel
+    frc_damper = -ten_vel * poly_force(
+        m.tendon_damping, m.tendon_dampingpoly, ten_vel, True
+    )
   else:
     frc_damper = jp.zeros(m.ntendon)
 
@@ -148,7 +213,12 @@ def _spring_damper(m: Model, d: Data) -> jax.Array:
     raise ValueError('_spring_damper requires JAX backend implementation.')
   assert isinstance(d._impl, DataJAX) and isinstance(m._impl, ModelJAX)
 
-  def fn(jnt_typs, stiffness, qpos_spring, qpos):
+  def fn(jnt_typs, stiffness, stiffnesspoly, qpos_spring, qpos):
+    def vec_spring(dif, i):
+      # stiffness coefficient depends on the displacement magnitude
+      k = poly_force(stiffness[i], stiffnesspoly[i], math.norm(dif), False)
+      return -k * dif
+
     qpos_i = 0
     qfrcs = []
     for i in range(len(jnt_typs)):
@@ -157,15 +227,16 @@ def _spring_damper(m: Model, d: Data) -> jax.Array:
       qs = qpos_spring[qpos_i : qpos_i + jnt_typ.qpos_width()]
       qfrc = jp.zeros(jnt_typ.dof_width())
       if jnt_typ == JointType.FREE:
-        qfrc = qfrc.at[:3].set(-stiffness[i] * (q[:3] - qs[:3]))
-        qfrc = qfrc.at[3:6].set(-stiffness[i] * math.quat_sub(q[3:7], qs[3:7]))
+        qfrc = qfrc.at[:3].set(vec_spring(q[:3] - qs[:3], i))
+        qfrc = qfrc.at[3:6].set(vec_spring(math.quat_sub(q[3:7], qs[3:7]), i))
       elif jnt_typ == JointType.BALL:
-        qfrc = -stiffness[i] * math.quat_sub(q, qs)
+        qfrc = vec_spring(math.quat_sub(q, qs), i)
       elif jnt_typ in (
           JointType.SLIDE,
           JointType.HINGE,
       ):
-        qfrc = -stiffness[i] * (q - qs)
+        x = q - qs
+        qfrc = -x * poly_force(stiffness[i], stiffnesspoly[i], x, False)
       else:
         raise RuntimeError(f'unrecognized joint type: {jnt_typ}')
       qfrcs.append(qfrc)
@@ -178,17 +249,18 @@ def _spring_damper(m: Model, d: Data) -> jax.Array:
     qfrc = scan.flat(
         m,
         fn,
-        'jjqq',
+        'jjjqq',
         'v',
         m.jnt_type,
         m.jnt_stiffness,
+        m.jnt_stiffnesspoly,
         m.qpos_spring,
         d.qpos,
     )
 
   # dof-level dampers
   if not m.opt.disableflags & DisableBit.DAMPER:
-    qfrc -= m.dof_damping * d.qvel
+    qfrc -= d.qvel * poly_force(m.dof_damping, m.dof_dampingpoly, d.qvel, True)
 
   qfrc += d._impl.ten_J.T @ tendon_force(m, d)
 
