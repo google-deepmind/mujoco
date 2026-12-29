@@ -730,10 +730,10 @@ static int hfieldBoundsToSubgrid(const mjModel* m, int hid, const mjtNum aamm[6]
     return 0;
   }
 
-  // AAMM box-box test
-  if ((aamm[0] > size[0]) || (aamm[3] < -size[0]) ||
-      (aamm[1] > size[1]) || (aamm[4] < -size[1]) ||
-      (aamm[2] > size[2]) || (aamm[5] < -size[3])) {
+  // AAMM box-box test, negated so that NaN bounds count as disjoint
+  if (!(aamm[0] <= size[0] && aamm[3] >= -size[0] &&
+        aamm[1] <= size[1] && aamm[4] >= -size[1] &&
+        aamm[2] <= size[2] && aamm[5] >= -size[3])) {
     return 0;
   }
 
