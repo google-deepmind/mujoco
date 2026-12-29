@@ -226,6 +226,10 @@ General
   and ``usd_decoder_plugin`` when ``MUJOCO_WITH_USD`` is enabled) to ``MUJOCO_INSTALL_PLUGIN_DIR`` (defaulting to
   ``bin/mujoco_plugin``) with relative ``INSTALL_RPATH`` entries, and ``package_uri`` is now included in pre-built
   release archives, Python wheels, and Bazel builds.
+- Removed ``sample/`` and ``simulate/`` source directories from pre-built binary release archives (standalone
+  ``sample/`` and ``simulate/`` now build out-of-tree from the repository against an extracted archive via
+  ``find_package(mujoco)``), exposed precompiled macOS sample binaries via top-level ``bin/`` symlinks in
+  ``MuJoCo.dmg``, and documented archive layouts and CMake usage (:issue:`1902`).
 
 Models
 ^^^^^^

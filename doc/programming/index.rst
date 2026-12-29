@@ -73,35 +73,42 @@ you can also run :ref:`MuJoCo Studio <StudioApp>` or the precompiled code sample
 
 The directory structure of the Windows and Linux archives is shown below. Users can re-organize it if needed, as well as
 install the dynamic libraries in other directories and set the path accordingly. The only file created automatically is
-MUJOCO_LOG.TXT in the executable directory; it contains error and warning messages, and can be deleted at any time.
+``MUJOCO_LOG.TXT`` in the executable directory; it contains error and warning messages, and can be deleted at any time.
 
 .. code-block:: Text
 
-     bin     - dynamic libraries, executables, MUJOCO_LOG.TXT
-     doc     - README.txt and REFERENCE.txt
-     include - header files needed to develop with MuJoCo
-     model   - model collection
-     sample  - code samples and CMakeLists.txt needed to build them
+     bin/     - executables (mujoco_studio, simulate, and precompiled samples),
+                runtime assets (bin/assets/), bundled plugins (bin/mujoco_plugin/),
+                and Windows shared libraries (.dll)
+     include/ - public C/C++ header files (mujoco/*.h)
+     lib/     - Linux shared libraries (.so), Windows import libraries (.lib),
+                CMake package config (lib/cmake/mujoco/), and Linux pkg-config
+                metadata (lib/pkgconfig/mujoco.pc)
+     model/   - model collection
 
-After verifying that the simulator works, you may also want to re-compile the code samples to ensure that you have a
-working development environment. We provide a cross-platform `CMake
-<https://github.com/google-deepmind/mujoco/blob/main/sample/CMakeLists.txt>`__ setup that can be used to build sample
-applications independently of the MuJoCo library itself.
+After verifying that the simulator works, you may also want to compile the code samples yourself to verify your
+development environment. Source code for `sample/ <https://github.com/google-deepmind/mujoco/tree/main/sample>`__ and
+`simulate/ <https://github.com/google-deepmind/mujoco/tree/main/simulate>`__ is available in the GitHub repository and
+can be built standalone out-of-tree against an extracted release archive or local installation using CMake (see
+:ref:`inUseCMake`).
 
 On macOS, you can drag ``MuJoCoStudio.app`` and ``MuJoCo.app`` from the ``.dmg`` into ``/Applications`` to install them
 like any other `application bundle <https://developer.apple.com/go/?id=bundle-structure>`__ (their executables inside
-``Contents/MacOS/`` can also be run from a terminal). Alongside the app bundles, the DMG includes the
-``mujoco.framework`` subdirectory containing the MuJoCo dynamic library and all of
-its public headers. If you are using Xcode, you can import it as a framework dependency on your project. (This also
-works for Swift projects without any modification). If you are building manually, you can use ``-F`` and
-``-framework mujoco`` to specify the header search path and the library search path respectively.
+``Contents/MacOS/`` can also be run from a terminal). The DMG also includes a top-level ``bin/`` directory with relative
+symlinks to the precompiled samples inside ``MuJoCo.app/Contents/MacOS/`` (``basic``, ``compile``, ``dependencies``,
+``testspeed``, and ``render``); keep ``bin/`` next to ``MuJoCo.app`` if you copy it out of the DMG, or invoke the
+binaries under ``MuJoCo.app/Contents/MacOS/`` directly. In addition, the DMG contains a ``model/`` directory and
+``mujoco.framework`` with the MuJoCo dynamic library and all of its public headers. If you are using Xcode, you can
+import ``mujoco.framework`` as a framework dependency in your project (this also works for Swift projects without any
+modification). If you are building manually, you can use ``-F`` and ``-framework mujoco`` to specify the header search
+path and the library search path respectively.
 
 .. _inBuild:
 
 Building from source
 ~~~~~~~~~~~~~~~~~~~~
 
-To build MuJoCo from source, you will need CMake and a working C++17 compiler installed. The steps are:
+To build MuJoCo from source, you will need CMake and a working C++20 compiler installed. The steps are:
 
 #. Clone the ``mujoco`` repository: ``git clone https://github.com/google-deepmind/mujoco.git``
 #. Create a new build directory and ``cd`` into it.
@@ -169,6 +176,61 @@ files:
 - For offline OpenUSD builds (``-DMUJOCO_WITH_USD=ON``), pass ``--include-usd`` to ``cmake/populate_dep_cache.py`` and
   pre-build OpenUSD via ``cmake/third_party_deps/openusd`` with ``-DMUJOCO_CMAKE_DEP_CACHE=/path/to/cache``.
 
+.. _inUseCMake:
+
+Using MuJoCo from CMake
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Pre-built Linux and Windows release archives and local ``cmake --install`` directories include a relocatable CMake
+package configuration (``lib/cmake/mujoco/``) exporting the ``mujoco::mujoco`` target:
+
+.. code-block:: cmake
+
+   cmake_minimum_required(VERSION 3.16)
+   project(my_app LANGUAGES CXX)
+
+   find_package(mujoco REQUIRED)
+
+   add_executable(my_app main.cc)
+   target_link_libraries(my_app PRIVATE mujoco::mujoco)
+
+Point CMake at the extracted archive or install prefix via ``mujoco_ROOT`` (or ``CMAKE_PREFIX_PATH``):
+
+.. code-block:: shell
+
+   cmake -B build -Dmujoco_ROOT=/path/to/mujoco
+   cmake --build build
+
+You can build standalone `sample/ <https://github.com/google-deepmind/mujoco/tree/main/sample>`__ or
+`simulate/ <https://github.com/google-deepmind/mujoco/tree/main/simulate>`__ from the repository the same way:
+
+.. code-block:: shell
+
+   cmake -S sample -B build_sample -Dmujoco_ROOT=/path/to/mujoco
+   cmake --build build_sample
+
+Note that ``mujocoConfig.cmake`` exports ``mujoco::mujoco`` only (not ``mujoco::filament``). On Linux, archives and
+install trees also ship ``lib/pkgconfig/mujoco.pc`` for ``pkg-config`` consumers
+(``PKG_CONFIG_PATH=/path/to/mujoco/lib/pkgconfig pkg-config --cflags --libs mujoco``).
+
+To build MuJoCo directly from source inside your CMake project instead, use ``FetchContent``:
+
+.. code-block:: cmake
+
+   include(FetchContent)
+   set(MUJOCO_BUILD_EXAMPLES OFF)
+   set(MUJOCO_BUILD_SIMULATE OFF)
+   set(MUJOCO_BUILD_TESTS OFF)
+   FetchContent_Declare(
+     mujoco
+     GIT_REPOSITORY https://github.com/google-deepmind/mujoco.git
+     GIT_TAG        <version_or_commit>
+   )
+   FetchContent_MakeAvailable(mujoco)
+
+   add_executable(my_app main.cc)
+   target_link_libraries(my_app PRIVATE mujoco::mujoco)
+
 .. _inBuildBazel:
 
 Building with Bazel
@@ -204,6 +266,8 @@ The main targets are:
   with the Python bindings.
 - ``@mujoco//plugin/<name>:register``, where ``<name>`` is ``actuator``, ``sdf`` or ``sensor``: the
   bundled plugins, which register themselves when linked in.
+- ``@mujoco//plugin/package_uri``: the bundled ``package://`` resource provider plugin (also registers itself when
+  linked in).
 - ``@mujoco//python/mujoco``: the Python bindings, see :ref:`PyBuildBazel`.
 
 To build your own :ref:`plugin<exPlugin>` as a shared library, like the bundled ones, use the ``mujoco_plugin`` macro.
