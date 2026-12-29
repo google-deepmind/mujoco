@@ -536,6 +536,16 @@ exports_files(
 )
 
 py_test(
+    name = "mjpython_test",
+    srcs = ["mjpython/mjpython_test.py"],
+    data = ["mjpython/mjpython.py"],
+    main = "mjpython/mjpython_test.py",
+    deps = [
+        "//python/mujoco/pypi:absltest",
+    ],
+)
+
+py_test(
     name = "minimize_test",
     srcs = ["minimize_test.py"],
     deps = [
