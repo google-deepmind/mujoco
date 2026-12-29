@@ -2560,6 +2560,12 @@ TEST_F(UtilMiscTest, Type2StrAndStr2TypeRoundTrip) {
   EXPECT_EQ(mju_str2Type("frame"), mjOBJ_FRAME);
 }
 
+TEST_F(UtilMiscTest, RoundNonFinite) {
+  EXPECT_EQ(mju_round(NAN), 0);
+  EXPECT_EQ(mju_round(INFINITY), INT_MAX);
+  EXPECT_EQ(mju_round(-INFINITY), INT_MIN);
+}
+
 TEST_F(UtilMiscTest, IsCompactConvexGeom) {
   EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_PLANE));
   EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_HFIELD));
