@@ -1781,6 +1781,11 @@ void mjc_fixNormal(const mjModel* m, const mjData* d, mjPreContact* con, int g1,
           break;
         }
 
+        // skip if normal tilts > 30 deg off radial plane (cap/rim) or opposes radial vector
+        if (mju_abs(nrm[2]) > 0.5f || pos1[0]*nrm[0] + pos1[1]*nrm[1] <= 0) {
+          break;
+        }
+
         // compute radial distance and distances to flat and round wall
         mjtNum r = mju_norm(pos1, 2);
         mjtNum dst1 = mju_abs(size[1]-mju_abs(pos1[2]));

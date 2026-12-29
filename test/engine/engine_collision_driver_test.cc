@@ -1465,6 +1465,116 @@ TEST_F(MjCollisionTest, Flex3DSphereRadiusMarginMatchEllipsoid) {
             50);
 }
 
+TEST_F(MjCollisionTest, Flex3DLargeScaleDistances) {
+  auto run = [](const std::string& xml) -> std::pair<MjModelPtr, MjDataPtr> {
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    EXPECT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = m ? MakeData(m) : MjDataPtr();
+    if (d) {
+      mj_fwdPosition(m.get(), d.get());
+    }
+    return {std::move(m), std::move(d)};
+  };
+  auto make_xml = [](const std::string& geom_pos, const std::string& geom,
+                     const std::string& radius, const std::string& points) {
+    const std::string pos_attr =
+        geom_pos.empty() ? "" : " pos=\"" + geom_pos + "\"";
+    return std::string(R"(
+<mujoco>
+  <worldbody>
+    <body)") +
+           pos_attr + R"(>
+      <freejoint/>
+      )" + geom +
+           R"(
+    </body>
+    <flexcomp name="tet" type="direct" dim="3" radius=")" +
+           radius + R"(" point=")" + points + R"(" element="0 1 2 3">
+      <pin id="0 1 2 3"/>
+      <contact selfcollide="none"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>
+)";
+  };
+
+  // Sphere vs tetrahedron with core distance 2.5e5 > sqrt(mjMAXVAL).
+  const std::string sph_pts = "0 0 0  1e5 0 0  0 1e5 0  0 0 1e5";
+  {
+    auto [m, d] = run(
+        make_xml("0 0 -2.5e5", R"(<geom size="2e5" mass="1"/>)", "0", sph_pts));
+    ASSERT_THAT(d.get(), NotNull());
+    EXPECT_EQ(d->ncon, 0);
+  }
+  {
+    // Inside the vertex AABB so broadphase invokes capsuleTetrahedron, while
+    // Euclidean distance 1.2e5 * sqrt(3) > 2e5.
+    auto [m, d] = run(make_xml("-1.2e5 -1.2e5 -1.2e5",
+                               R"(<geom size="2e5" mass="1"/>)", "0", sph_pts));
+    ASSERT_THAT(d.get(), NotNull());
+    EXPECT_EQ(d->ncon, 0);
+  }
+  {
+    auto [m, d] = run(
+        make_xml("0 0 -2.5e5", R"(<geom size="3e5" mass="1"/>)", "0", sph_pts));
+    ASSERT_THAT(d.get(), NotNull());
+    ASSERT_EQ(d->ncon, 1);
+    EXPECT_LT(d->contact[0].dist, 0);
+    EXPECT_MJTNUM_EQ(d->contact[0].dist, -5e4);
+    EXPECT_MJTNUM_EQ(d->contact[0].frame[0], 0);
+    EXPECT_MJTNUM_EQ(d->contact[0].frame[1], 0);
+    EXPECT_MJTNUM_EQ(d->contact[0].frame[2], 1);
+    EXPECT_MJTNUM_EQ(mju_norm3(d->contact[0].frame), 1);
+  }
+
+  // Box vs tetrahedron (vertex KKT path) with core distance 2e5 * sqrt(2).
+  {
+    const std::string kkt_pts =
+        "0 1.2e6 1.2e6  1e6 2.2e6 1.2e6  0 1.2e6 2.2e6  0 2.2e6 2.2e6";
+    auto [m, d] =
+        run(make_xml("", R"(<geom type="box" size="1e6 1e6 1e6" mass="1"/>)",
+                     "5e5", kkt_pts));
+    ASSERT_THAT(d.get(), NotNull());
+    ASSERT_EQ(d->ncon, 1);
+    const mjtNum s2 = mju_sqrt(static_cast<mjtNum>(2));
+    EXPECT_LT(d->contact[0].dist, 0);
+    EXPECT_MJTNUM_EQ(d->contact[0].dist, static_cast<mjtNum>(2e5) * s2 - 5e5);
+    EXPECT_MJTNUM_EQ(d->contact[0].frame[0], 0);
+    EXPECT_NEAR(d->contact[0].frame[1], 1 / s2, MjTol(1e-15, 6e-7));
+    EXPECT_NEAR(d->contact[0].frame[2], 1 / s2, MjTol(1e-15, 6e-7));
+    EXPECT_MJTNUM_EQ(mju_norm3(d->contact[0].frame), 1);
+  }
+
+  // Asymmetric skewed box-edge vs tet-edge pair at L = 1e6 (enters segTriangle
+  // fallback): closest points are (1e6, 1e6, 0.2e6) and (1.24e6, 1.12e6,
+  // 0.2e6), with core distance 1.2e5 * sqrt(5) and normal (2, 1, 0) / sqrt(5).
+  const std::string edge_pts =
+      "0.8e6 2e6 0.2e6  1.8e6 0 0.2e6  2.2e6 1.8e6 0.8e6  2e6 2.2e6 -0.4e6";
+  {
+    auto [m, d] =
+        run(make_xml("", R"(<geom type="box" size="1e6 1e6 1e6" mass="1"/>)",
+                     "2e5", edge_pts));
+    ASSERT_THAT(d.get(), NotNull());
+    EXPECT_EQ(d->ncon, 0);
+  }
+  {
+    auto [m, d] =
+        run(make_xml("", R"(<geom type="box" size="1e6 1e6 1e6" mass="1"/>)",
+                     "5e5", edge_pts));
+    ASSERT_THAT(d.get(), NotNull());
+    ASSERT_EQ(d->ncon, 1);
+    const mjtNum s5 = mju_sqrt(static_cast<mjtNum>(5));
+    EXPECT_LT(d->contact[0].dist, 0);
+    EXPECT_MJTNUM_EQ(d->contact[0].dist, static_cast<mjtNum>(1.2e5) * s5 - 5e5);
+    EXPECT_NEAR(d->contact[0].frame[0], 2 / s5, MjTol(2e-15, 6e-7));
+    EXPECT_NEAR(d->contact[0].frame[1], 1 / s5, MjTol(1e-15, 3e-7));
+    EXPECT_NEAR(d->contact[0].frame[2], 0, MjTol(9e-15, 5e-6));
+    EXPECT_NEAR(d->contact[0].pos[2], 2e5, MjTol(3e-9, 2));
+    EXPECT_NEAR(mju_norm3(d->contact[0].frame), 1, MjTol(2e-15, 1e-6));
+  }
+}
+
 TEST_F(MjCollisionTest, Flex3DSphereFlatElementMatchesConvex) {
   // nearly flat tetrahedron, which is too thin for the analytic path: sphere
   // matches GJK/EPA with an ellipsoid of equal radii (the analytic path would

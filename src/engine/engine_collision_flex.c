@@ -1223,7 +1223,7 @@ static int tetFaces(mjtNum nrm[4][3], mjtNum off[4], const mjtNum* v[4]) {
 // cross product of AB and the edge, 0 otherwise
 static mjtNum segTriangle(mjtNum p[3], mjtNum q[3], int* feature, const mjtNum a[3],
                           const mjtNum b[3], const mjtNum* t[3]) {
-  mjtNum best = mjMAXVAL, ab[3], x[3], y[3], dif[3], w[4];
+  mjtNum best = -1, ab[3], x[3], y[3], dif[3], w[4];
   mju_sub3(ab, b, a);
   *feature = 0;
 
@@ -1237,7 +1237,7 @@ static mjtNum segTriangle(mjtNum p[3], mjtNum q[3], int* feature, const mjtNum a
     }
     mju_sub3(dif, y, end[i]);
     mjtNum dist2 = mju_dot3(dif, dif);
-    if (dist2 < best) {
+    if (i == 0 || dist2 < best) {
       best = dist2;
       mju_copy3(p, end[i]);
       mju_copy3(q, y);
@@ -1385,7 +1385,7 @@ static int capsuleTetrahedron(mjPreContact* con, mjtNum margin, const mjtNum pa[
   // the segment on their inner side, since the closest point on the tetrahedron lies on a face
   // with p on its outer side (at least one, as the segment is outside)
   if (t0 > t1) {
-    mjtNum dist2 = mjMAXVAL, q[3] = {0, 0, 0};
+    mjtNum dist2 = -1, q[3] = {0, 0, 0};
     int face = 0, feature = 0;
     for (int i=0; i < 4; i++) {
       if (sa[i] <= 0 && sb[i] <= 0) {
@@ -1395,13 +1395,16 @@ static int capsuleTetrahedron(mjPreContact* con, mjtNum margin, const mjtNum pa[
       mjtNum pi[3], qi[3];
       int fi;
       mjtNum di2 = segTriangle(pi, qi, &fi, a, b, t);
-      if (di2 < dist2) {
+      if (dist2 < 0 || di2 < dist2) {
         dist2 = di2;
         face = i;
         feature = fi;
         mju_copy3(p, pi);
         mju_copy3(q, qi);
       }
+    }
+    if (dist2 < 0) {
+      return 0;
     }
     dist = mju_sqrt(dist2);
 
@@ -1604,7 +1607,7 @@ static mjNOINLINE int boxTetrahedron(mjPreContact* con, mjtNum margin, const mjt
   // 2. separated KKT vertex certificate: if closest tet vertex v[bi] to box has
   //    (v[bi] - proj_box(v[bi])) supporting the whole tet, it is the exact global closest pair
   int vert_bi = -1;
-  mjtNum vert_bd2 = mjMAXVAL;
+  mjtNum vert_bd2 = -1;
   mjtNum vert_bp[3] = {0, 0, 0};
   mjtNum vd2[4];
   int any_inside = 0;
@@ -1622,7 +1625,7 @@ static mjNOINLINE int boxTetrahedron(mjPreContact* con, mjtNum margin, const mjt
     if (dist2 <= touch*touch) {
       any_inside = 1;
     }
-    if (dist2 < vert_bd2) {
+    if (vert_bi < 0 || dist2 < vert_bd2) {
       vert_bd2 = dist2;
       vert_bi = i;
       vert_bp[0] = p[0]; vert_bp[1] = p[1]; vert_bp[2] = p[2];

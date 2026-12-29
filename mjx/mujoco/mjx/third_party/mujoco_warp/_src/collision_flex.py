@@ -1669,6 +1669,25 @@ def _collide_mesh_convex(
 
 
 @wp.func
+def _cylinder_wall_normal(
+  # In:
+  grot: wp.mat33,
+  gsize: wp.vec3,
+  pos1: wp.vec3,
+  normal: wp.vec3,
+) -> wp.vec3:
+  """Outward radial normal when local pos1 sits on the cylinder round wall, else normal."""
+  # keep the collider normal near the flat wall, unless 4x closer to the round wall
+  if wp.abs(pos1[2]) <= 0.95 * gsize[1]:
+    r = wp.sqrt(pos1[0] * pos1[0] + pos1[1] * pos1[1])
+    dst1 = wp.abs(gsize[1] - wp.abs(pos1[2]))
+    dst2 = wp.abs(gsize[0] - r)
+    if r >= MJ_MINVAL and dst1 >= 4.0 * dst2:
+      return grot @ wp.normalize(wp.vec3(pos1[0], pos1[1], 0.0))
+  return normal
+
+
+@wp.func
 def _fix_cylinder_normal(
   # In:
   gpos: wp.vec3,
@@ -1678,16 +1697,13 @@ def _fix_cylinder_normal(
   normal: wp.vec3,
 ) -> wp.vec3:
   """Analytic cylinder normal for cylinder : 2D flex contacts (MuJoCo C mjc_fixNormal)."""
-  pos1 = wp.transpose(grot) @ (pos - gpos)
-  # keep the collider normal near the flat wall, unless 4x closer to the round wall
-  if wp.abs(pos1[2]) > 0.95 * gsize[1]:
+  grot_t = wp.transpose(grot)
+  pos1 = grot_t @ (pos - gpos)
+  # skip if normal tilts > 30 deg off radial plane (cap/rim) or opposes radial vector
+  nrm = grot_t @ normal
+  if wp.abs(nrm[2]) > 0.5 or pos1[0] * nrm[0] + pos1[1] * nrm[1] <= 0.0:
     return normal
-  r = wp.sqrt(pos1[0] * pos1[0] + pos1[1] * pos1[1])
-  dst1 = wp.abs(gsize[1] - wp.abs(pos1[2]))
-  dst2 = wp.abs(gsize[0] - r)
-  if r < MJ_MINVAL or dst1 < 4.0 * dst2:
-    return normal
-  return grot @ wp.normalize(wp.vec3(pos1[0], pos1[1], 0.0))
+  return _cylinder_wall_normal(grot, gsize, pos1, normal)
 
 
 @wp.func
@@ -4251,11 +4267,21 @@ def _flex_narrowphase_elem_detect(
             geom2.margin = 0.0
           if ncontact > 0 and cand_dist < margin:
             diff = (w1 - w2) if dist < 0.0 else (w2 - w1)
+            contact_pos = 0.5 * (w1 + w2)
             normal = wp.normalize(diff)
             if wp.length_sq(diff) < 1e-12:
               normal = wp.normalize(centroid - geom_pos)
+              if wp.static(has_2d_flex):
+                # avoid an axial centroid placeholder on flush 2D-flex cylinder wall contacts
+                if (
+                  f_dim == 2
+                  and gtype == int(GeomType.CYLINDER)
+                  and wp.abs(dist) < 0.05 * geom_size_val[0]
+                  and wp.abs(dist) < 0.05 * geom_size_val[1]
+                ):
+                  pos1 = wp.transpose(geom_rot) @ (contact_pos - geom_pos)
+                  normal = _cylinder_wall_normal(geom_rot, geom_size_val, pos1, normal)
 
-            contact_pos = 0.5 * (w1 + w2)
             # curved-geom normal fixing runs in _write_filtered_contacts after dedup
             if f_dim == 2 and not swept:
               contact_pos -= 0.5 * elem_radius * normal
