@@ -63,20 +63,19 @@ static void ray_map(const mjtNum pos[3], const mjtNum mat[9],
 }
 
 
-// construct orthonormal basis vectors of plane perpendicular to vec (vec2 = dot(vec, vec))
-static void ray_basis(mjtNum b0[3], mjtNum b1[3], const mjtNum vec[3], mjtNum vec2) {
-  b0[0] = b0[1] = b0[2] = 1;
-  if (mju_abs(vec[0]) >= mju_abs(vec[1]) && mju_abs(vec[0]) >= mju_abs(vec[2])) {
-    b0[0] = 0;
-  } else if (mju_abs(vec[1]) >= mju_abs(vec[2])) {
-    b0[1] = 0;
-  } else {
-    b0[2] = 0;
+// inline 3D dot product
+static inline mjtNum ray_dot3(const mjtNum a[3], const mjtNum b[3]) {
+  return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+}
+
+
+// determinant threshold matching |det_2d| >= mjMINVAL and |denom| >= mjMINVAL;
+// returns NaN if lvec2 is non-finite so ray_triangleMT rejects the ray without extra branches
+static inline mjtNum ray_detEps(mjtNum lvec2) {
+  if (!(lvec2 < INFINITY)) {
+    return (mjtNum)NAN;
   }
-  mju_addScl3(b1, b0, vec, -mju_dot3(vec, b0)/vec2);
-  mju_normalize3(b1);
-  mju_cross(b0, b1, vec);
-  mju_normalize3(b0);
+  return lvec2 > 1 ? mjMINVAL*mju_sqrt(lvec2) : mjMINVAL;
 }
 
 
@@ -176,83 +175,68 @@ static mjtNum ray_quad(mjtNum a, mjtNum b, mjtNum c, mjtNum x[2]) {
 }
 
 
-// intersect ray with triangle (internal inline core used by mju_rayTriangle and callers in TU)
-static inline mjtNum ray_triangle(mjtNum v[][3], const mjtNum lpnt[3], const mjtNum lvec[3],
-                                  const mjtNum b0[3], const mjtNum b1[3], mjtNum normal[3]) {
-  // clear normal if given
-  if (normal) mju_zero3(normal);
+// intersect ray (lpnt, lvec) with triangle (v0, v1, v2) via branchless Moller-Trumbore;
+// returns distance >= 0 on hit, or -1 on miss
+static inline mjtNum ray_triangleMT(const mjtNum v0[3], const mjtNum v1[3], const mjtNum v2[3],
+                                    const mjtNum lpnt[3], const mjtNum lvec[3],
+                                    mjtNum det_eps) {
+  mjtNum e1[3] = {v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]};
+  mjtNum e2[3] = {v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]};
+  mjtNum tvec[3] = {lpnt[0] - v0[0], lpnt[1] - v0[1], lpnt[2] - v0[2]};
 
-  // dif = v[i] - lpnt
-  mjtNum dif[3][3];
-  for (int i=0; i < 3; i++) {
-    for (int j=0; j < 3; j++) {
-      dif[i][j] = v[i][j] - lpnt[j];
-    }
-  }
+  mjtNum pvec[3], qvec[3];
+  mji_cross(pvec, lvec, e2);
+  mji_cross(qvec, tvec, e1);
 
-  // project difference vectors in normal plane
-  mjtNum planar[3][2];
-  for (int i=0; i < 3; i++) {
-    planar[i][0] = mju_dot3(b0, dif[i]);
-    planar[i][1] = mju_dot3(b1, dif[i]);
-  }
+  mjtNum det = ray_dot3(e1, pvec);
+  mjtNum adet = mju_abs(det);
+  mjtNum sign = det < 0 ? (mjtNum)-1 : (mjtNum)1;
 
-  // reject if on the same side of any coordinate axis
-  if ((planar[0][0] > 0 && planar[1][0] > 0 && planar[2][0] > 0) ||
-      (planar[0][0] < 0 && planar[1][0] < 0 && planar[2][0] < 0) ||
-      (planar[0][1] > 0 && planar[1][1] > 0 && planar[2][1] > 0) ||
-      (planar[0][1] < 0 && planar[1][1] < 0 && planar[2][1] < 0)) {
+  mjtNum u = ray_dot3(tvec, pvec) * sign;
+  mjtNum v = ray_dot3(lvec, qvec) * sign;
+  mjtNum t_num = ray_dot3(e2, qvec) * sign;
+
+  // combine all miss predicates with bitwise '&' so misses take one predictable branch
+  int hit = (adet >= det_eps) & (adet < INFINITY) &
+            (u >= 0) & (v >= 0) & (u + v <= adet) & (t_num >= 0);
+  if (!hit) {
     return -1;
   }
 
-  // determine if origin is inside planar projection of triangle
-  // A = (p0-p2, p1-p2), b = -p2, solve A*t = b
-  mjtNum A[4] = {planar[0][0]-planar[2][0], planar[1][0]-planar[2][0],
-                 planar[0][1]-planar[2][1], planar[1][1]-planar[2][1]};
-  mjtNum b[2] = {-planar[2][0], -planar[2][1]};
-  mjtNum det = A[0]*A[3] - A[1]*A[2];
-  if (mju_abs(det) < mjMINVAL) {
-    return -1;
-  }
-  mjtNum t0 = ( A[3]*b[0] - A[1]*b[1]) / det;
-  mjtNum t1 = (-A[2]*b[0] + A[0]*b[1]) / det;
+  mjtNum x = t_num / adet;
+  return x == 0 ? 0 : x;
+}
 
-  // check if outside
-  if (t0 < 0 || t1 < 0|| t0+t1 > 1) {
-    return -1;
-  }
 
-  // intersect ray with plane of triangle
-  mju_sub3(dif[0], v[0], v[2]);       // v0-v2
-  mju_sub3(dif[1], v[1], v[2]);       // v1-v2
-  mju_sub3(dif[2], lpnt, v[2]);       // lp-v2
-  mjtNum nrm[3];
-  mju_cross(nrm, dif[0], dif[1]);     // normal to triangle plane
-  mjtNum denom = mju_dot3(lvec, nrm);
-  if (mju_abs(denom) < mjMINVAL) {
-    return -1;
-  }
-
-  // compute distance
-  mjtNum x = -mju_dot3(dif[2], nrm) / denom;
-  if (x < 0) {
-    return -1;
-  }
-
-  // compute normal if given
-  if (normal) {
-    mju_normalize3(nrm);
-    mju_copy3(normal, nrm);
-  }
-
-  return x;
+// compute unnormalized triangle normal matching (v0 - v2) x (v1 - v2)
+static inline void ray_triangleNormal(mjtNum nrm[3], const mjtNum v0[3], const mjtNum v1[3],
+                                      const mjtNum v2[3]) {
+  mjtNum e0[3] = {v0[0] - v2[0], v0[1] - v2[1], v0[2] - v2[2]};
+  mjtNum e1[3] = {v1[0] - v2[0], v1[1] - v2[1], v1[2] - v2[2]};
+  mji_cross(nrm, e0, e1);
 }
 
 
 // intersect ray with triangle
 mjtNum mju_rayTriangle(mjtNum v[][3], const mjtNum lpnt[3], const mjtNum lvec[3],
                        const mjtNum b0[3], const mjtNum b1[3], mjtNum normal[3]) {
-  return ray_triangle(v, lpnt, lvec, b0, b1, normal);
+  (void)b0;
+  (void)b1;
+
+  // clear normal if given
+  if (normal) {
+    normal[0] = 0;
+    normal[1] = 0;
+    normal[2] = 0;
+  }
+
+  mjtNum det_eps = ray_detEps(ray_dot3(lvec, lvec));
+  mjtNum x = ray_triangleMT(v[0], v[1], v[2], lpnt, lvec, det_eps);
+  if (x >= 0 && normal) {
+    ray_triangleNormal(normal, v[0], v[1], v[2]);
+    mju_normalize3(normal);
+  }
+  return x;
 }
 
 
@@ -623,16 +607,16 @@ typedef struct {
   mjtNum inv_d[2];
   const mjtNum* lpnt;
   const mjtNum* lvec;
-  const mjtNum* b0;
-  const mjtNum* b1;
+  mjtNum det_eps;
   mjtNum pad;
 } mjRayHfield;
 
 
-// intersect ray with both triangles of hfield cell (r, c), updating x and normal_local
-static inline void ray_hfieldCell(const mjRayHfield* hf, int r, int c,
-                                  mjtNum zmin, mjtNum zmax,
-                                  mjtNum* x, mjtNum* normal_local) {
+// intersect ray with both triangles of hfield cell (r, c), updating x and normal_local;
+// returns 1 if a closer surface triangle hit was found
+static inline int ray_hfieldCell(const mjRayHfield* hf, int r, int c,
+                                 mjtNum zmin, mjtNum zmax,
+                                 mjtNum* x, mjtNum* normal_local) {
   int ncol = hf->ncol;
   const float* data = hf->data;
   const mjtNum* size = hf->size;
@@ -649,9 +633,10 @@ static inline void ray_hfieldCell(const mjRayHfield* hf, int r, int c,
   if (f11 < fmin) fmin = f11;
   if (f11 > fmax) fmax = f11;
   if (zmin > (mjtNum)fmax*size[2] || zmax < (mjtNum)fmin*size[2]) {
-    return;
+    return 0;
   }
 
+  int hit = 0;
   mjtNum x0 = hf->d[0]*c - size[0];
   mjtNum x1 = hf->d[0]*(c+1) - size[0];
   mjtNum y0 = hf->d[1]*r - size[1];
@@ -660,32 +645,31 @@ static inline void ray_hfieldCell(const mjRayHfield* hf, int r, int c,
   mjtNum z01 = f01*size[2];
   mjtNum z10 = f10*size[2];
   mjtNum z11 = f11*size[2];
-  mjtNum normal_tri[3];
-  mjtNum* p_norm = normal_local ? normal_tri : NULL;
 
   // first triangle: swap v1 and v2 for consistent CCW winding (normals point up)
-  mjtNum va[3][3] = {
-    {x0, y0, z00},
-    {x1, y0, z01},
-    {x1, y1, z11}
-  };
-  mjtNum sol = ray_triangle(va, hf->lpnt, hf->lvec, hf->b0, hf->b1, p_norm);
+  mjtNum v00[3] = {x0, y0, z00};
+  mjtNum v01[3] = {x1, y0, z01};
+  mjtNum v11[3] = {x1, y1, z11};
+  mjtNum v10[3] = {x0, y1, z10};
+  mjtNum sol = ray_triangleMT(v00, v01, v11, hf->lpnt, hf->lvec, hf->det_eps);
   if (sol >= 0 && (*x < 0 || sol < *x)) {
     *x = sol;
-    if (normal_local) mju_copy3(normal_local, normal_tri);
+    hit = 1;
+    if (normal_local) {
+      ray_triangleNormal(normal_local, v00, v01, v11);
+    }
   }
 
   // second triangle
-  mjtNum vb[3][3] = {
-    {x0, y0, z00},
-    {x1, y1, z11},
-    {x0, y1, z10}
-  };
-  sol = ray_triangle(vb, hf->lpnt, hf->lvec, hf->b0, hf->b1, p_norm);
+  sol = ray_triangleMT(v00, v11, v10, hf->lpnt, hf->lvec, hf->det_eps);
   if (sol >= 0 && (*x < 0 || sol < *x)) {
     *x = sol;
-    if (normal_local) mju_copy3(normal_local, normal_tri);
+    hit = 1;
+    if (normal_local) {
+      ray_triangleNormal(normal_local, v00, v11, v10);
+    }
   }
+  return hit;
 }
 
 
@@ -701,11 +685,12 @@ static inline int ray_clampFloor(mjtNum u, int lo, int hi) {
 }
 
 
-// walk heightfield cells along major axis (0 = column/x, 1 = row/y) with early exit
-static inline void ray_hfieldSweep(const mjRayHfield* hf, int major,
-                                   const int lo[2], const int hi[2],
-                                   mjtNum t_start, mjtNum t_bound,
-                                   mjtNum* x, mjtNum* normal_local) {
+// walk heightfield cells along major axis (0 = column/x, 1 = row/y) with early exit;
+// returns 1 if a closer surface triangle hit was found
+static int ray_hfieldSweep(const mjRayHfield* hf, int major,
+                           const int lo[2], const int hi[2],
+                           mjtNum t_start, mjtNum t_bound,
+                           mjtNum* x, mjtNum* normal_local) {
   int minor = 1 - major;
   mjtNum dmaj = hf->d[major];
   mjtNum smaj = hf->size[major];
@@ -715,7 +700,7 @@ static inline void ray_hfieldSweep(const mjRayHfield* hf, int major,
   int step = hf->lvec[major] > 0 ? 1 : -1;
   int i_start = step > 0 ? lo[major] : hi[major];
   int i_end = step > 0 ? hi[major] : lo[major];
-  int cell[2];
+  int hit = 0;
 
   for (int k=i_start; ; k += step) {
     mjtNum p_lo = step > 0 ? dmaj*k - smaj - pad : dmaj*(k+1) - smaj + pad;
@@ -741,10 +726,12 @@ static inline void ray_hfieldSweep(const mjRayHfield* hf, int major,
       mjtNum zb = hf->lpnt[2] + t_hi*hf->lvec[2];
       mjtNum zmin = mjMIN(za, zb) - pad;
       mjtNum zmax = mjMAX(za, zb) + pad;
-      cell[major] = k;
       for (int j=j_lo; j <= j_hi; j++) {
-        cell[minor] = j;
-        ray_hfieldCell(hf, cell[1], cell[0], zmin, zmax, x, normal_local);
+        int r = major ? k : j;
+        int c = major ? j : k;
+        if (ray_hfieldCell(hf, r, c, zmin, zmax, x, normal_local)) {
+          hit = 1;
+        }
       }
     }
 
@@ -752,6 +739,7 @@ static inline void ray_hfieldSweep(const mjRayHfield* hf, int major,
       break;
     }
   }
+  return hit;
 }
 
 
@@ -929,10 +917,9 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
   if (x_side >= 0 && x_side < t_bound) t_bound = x_side;
 
   // walk heightfield cells intersected by [t_start, t_bound]
+  int tri_hit = 0;
   if (t_start <= t_bound) {
-    // construct basis vectors of normal plane
-    mjtNum b0[3], b1[3];
-    ray_basis(b0, b1, lvec, mju_dot3(lvec, lvec));
+    mjtNum det_eps = ray_detEps(ray_dot3(lvec, lvec));
 
     mjtNum px0 = lpnt[0] + t_start*lvec[0];
     mjtNum px1 = lpnt[0] + t_bound*lvec[0];
@@ -943,7 +930,7 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
     int rmin = ray_clampFloor((mjMIN(py0, py1) - pad + size[1])*inv_dy, 0, nr-1);
     int rmax = ray_clampFloor((mjMAX(py0, py1) + pad + size[1])*inv_dy, 0, nr-1);
 
-    mjRayHfield hf = {data, ncol, size, {dx, dy}, {inv_dx, inv_dy}, lpnt, lvec, b0, b1, pad};
+    mjRayHfield hf = {data, ncol, size, {dx, dy}, {inv_dx, inv_dy}, lpnt, lvec, det_eps, pad};
     int lo[2] = {cmin, rmin};
     int hi[2] = {cmax, rmax};
     mjtNum* p_norm = normal ? normal_local : NULL;
@@ -953,9 +940,9 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
 
     // walk along major horizontal axis when span exceeds 2x2; otherwise check all cells directly
     if (multi_cell && adx >= ady && isfinite(1 / lvec[0])) {
-      ray_hfieldSweep(&hf, 0, lo, hi, t_start, t_bound, &x, p_norm);
+      tri_hit = ray_hfieldSweep(&hf, 0, lo, hi, t_start, t_bound, &x, p_norm);
     } else if (multi_cell && lvec[1] != 0 && isfinite(1 / lvec[1])) {
-      ray_hfieldSweep(&hf, 1, lo, hi, t_start, t_bound, &x, p_norm);
+      tri_hit = ray_hfieldSweep(&hf, 1, lo, hi, t_start, t_bound, &x, p_norm);
     } else {
       mjtNum za = lpnt[2] + t_start*lvec[2];
       mjtNum zb = lpnt[2] + t_bound*lvec[2];
@@ -963,7 +950,9 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
       mjtNum zmax = mjMAX(za, zb) + pad;
       for (int r=rmin; r <= rmax; r++) {
         for (int c=cmin; c <= cmax; c++) {
-          ray_hfieldCell(&hf, r, c, zmin, zmax, &x, p_norm);
+          if (ray_hfieldCell(&hf, r, c, zmin, zmax, &x, p_norm)) {
+            tri_hit = 1;
+          }
         }
       }
     }
@@ -975,6 +964,7 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
                             NULL, normal ? normal_base : NULL);
     if (x_base >= 0 && (x < 0 || x_base <= x)) {
       x = x_base;
+      tri_hit = 0;
       if (normal) mju_mulMatTVec3(normal_local, xmat, normal_base);
     }
   }
@@ -982,6 +972,7 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
   // accept closest side-wall hit if closer than base box and surface triangles
   if (x_side >= 0 && (x < 0 || x_side < x)) {
     x = x_side;
+    tri_hit = 0;
     if (normal) {
       mju_zero3(normal_local);
       if (side_id == 0) normal_local[0] = -1;
@@ -991,8 +982,11 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
     }
   }
 
-  // rotate normal to global frame
+  // normalize winning surface triangle normal and rotate to global frame
   if (normal && x >= 0) {
+    if (tri_hit) {
+      mju_normalize3(normal_local);
+    }
     mju_mulMatVec3(normal, xmat, normal_local);
   }
 
@@ -1002,19 +996,19 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
 
 // ray vs local axis-aligned bounding box with precomputed inverse direction and entry distance;
 // src_near/src_far may be offset by +/-pad around src to conservatively widen boxes in position
-// space; returns 1 if ray intersects box within [0, tmax] and writes entry distance to tmin_out
+// space; hsign[d] is +1 when invdir[d] < 0 and -1 otherwise, selecting near/far faces branchlessly;
+// returns 1 if ray intersects box within [0, tmax] and writes entry distance to tmin_out
 static inline int raySlabDist(const mjtNum aabb[6], const mjtNum src_near[3],
                               const mjtNum src_far[3], const mjtNum invdir[3],
-                              const int neg[3], mjtNum tmax, mjtNum* tmin_out) {
+                              const mjtNum hsign[3], mjtNum tmax, mjtNum* tmin_out) {
   mjtNum tmin = 0;
 
-  // test each slab; neg[d] selects the near/far face without a compare-swap and avoids NaN
-  // propagation from 0 * INF when a ray grazes a box face parallel to a coordinate axis
+  // test each slab; hsign[d] flips half-extent sign so near/far faces are chosen without branches
+  // or compare-swaps and without 0 * INF NaN propagation when grazing an axis-aligned box face
   for (int d=0; d < 3; d++) {
-    mjtNum bmin = aabb[d] - aabb[3+d];
-    mjtNum bmax = aabb[d] + aabb[3+d];
-    mjtNum tlo = ((neg[d] ? bmax : bmin) - src_near[d]) * invdir[d];
-    mjtNum thi = ((neg[d] ? bmin : bmax) - src_far[d]) * invdir[d];
+    mjtNum h = aabb[3+d] * hsign[d];
+    mjtNum tlo = ((aabb[d] + h) - src_near[d]) * invdir[d];
+    mjtNum thi = ((aabb[d] - h) - src_far[d]) * invdir[d];
     tmin = tlo > tmin ? tlo : tmin;
     tmax = thi < tmax ? thi : tmax;
   }
@@ -1060,32 +1054,34 @@ static mjtNum ray_meshTree(const mjModel* m, const mjData* d, int meshid, const 
   mjtNum lpnt[3], lvec[3];
   ray_map(pos, mat, pnt, vec, lpnt, lvec);
   mjtNum invdir[3] = {1 / lvec[0], 1 / lvec[1], 1 / lvec[2]};
-  int neg[3] = {invdir[0] < 0, invdir[1] < 0, invdir[2] < 0};
+  mjtNum hsign[3] = {
+    invdir[0] < 0 ? (mjtNum)1 : (mjtNum)-1,
+    invdir[1] < 0 ? (mjtNum)1 : (mjtNum)-1,
+    invdir[2] < 0 ? (mjtNum)1 : (mjtNum)-1
+  };
   mjtNum src_near[3], src_far[3];
   for (int k=0; k < 3; k++) {
     mjtNum pad = aabb_eps*(mju_abs(bvh[k]) + bvh[3+k]) + src_eps*mju_abs(lpnt[k]);
     pad += (mjtNum)FLT_MIN;
-    src_near[k] = neg[k] ? lpnt[k] - pad : lpnt[k] + pad;
-    src_far[k]  = neg[k] ? lpnt[k] + pad : lpnt[k] - pad;
+    mjtNum signed_pad = pad * hsign[k];
+    src_near[k] = lpnt[k] - signed_pad;
+    src_far[k]  = lpnt[k] + signed_pad;
   }
 
-  // test root bounding box before constructing normal-plane basis
+  // test root bounding box before initializing traversal stack
   mjtNum max_t = INFINITY;
   mjtNum node_tmin = 0;
-  if (!raySlabDist(bvh, src_near, src_far, invdir, neg, max_t, &node_tmin)) {
+  if (!raySlabDist(bvh, src_near, src_far, invdir, hsign, max_t, &node_tmin)) {
     return -1;
   }
 
-  // reject zero, underflowing, overflowing/infinite, or NaN ray inputs before basis setup
-  mjtNum lvec2 = mju_dot3(lvec, lvec);
+  // reject zero, underflowing, overflowing/infinite, or NaN ray inputs
+  mjtNum lvec2 = ray_dot3(lvec, lvec);
   if (!(lvec2 >= mjMINVAL*mjMINVAL && lvec2 < INFINITY) ||
       !isfinite(lpnt[0]) || !isfinite(lpnt[1]) || !isfinite(lpnt[2])) {
     return -1;
   }
-
-  // construct basis vectors of normal plane
-  mjtNum b0[3], b1[3];
-  ray_basis(b0, b1, lvec, lvec2);
+  mjtNum det_eps = ray_detEps(lvec2);
 
   // init traversal stack (deferred nodes paired with entry distance for lazy pruning)
   int stack_node[mjMAXTREEDEPTH];
@@ -1095,9 +1091,11 @@ static mjtNum ray_meshTree(const mjModel* m, const mjData* d, int meshid, const 
 
   // init solution
   mjtNum x = -1;
-  mjtNum normal_local[3];
+  int best_face = -1;
   const int faceadr = m->mesh_faceadr[meshid];
   const int vertadr = m->mesh_vertadr[meshid];
+  const float* mesh_vert = m->mesh_vert + 3*vertadr;
+  const int* mesh_face = m->mesh_face;
 
   while (1) {
     if (node_tmin <= max_t) {
@@ -1105,28 +1103,22 @@ static mjtNum ray_meshTree(const mjModel* m, const mjData* d, int meshid, const 
       if (faceid[node] != -1) {
         int face = faceid[node] + faceadr;
 
-        // get float vertices
-        const float* vf[3];
-        vf[0] = m->mesh_vert + 3*(m->mesh_face[3*face+0] + vertadr);
-        vf[1] = m->mesh_vert + 3*(m->mesh_face[3*face+1] + vertadr);
-        vf[2] = m->mesh_vert + 3*(m->mesh_face[3*face+2] + vertadr);
-
-        // convert to mjtNum
-        mjtNum v[3][3];
-        for (int i=0; i < 3; i++) {
-          for (int j=0; j < 3; j++) {
-            v[i][j] = (mjtNum)vf[i][j];
-          }
-        }
+        // get float vertices and widen to mjtNum
+        const float* vf0 = mesh_vert + 3*mesh_face[3*face+0];
+        const float* vf1 = mesh_vert + 3*mesh_face[3*face+1];
+        const float* vf2 = mesh_vert + 3*mesh_face[3*face+2];
+        mjtNum v0[3] = {(mjtNum)vf0[0], (mjtNum)vf0[1], (mjtNum)vf0[2]};
+        mjtNum v1[3] = {(mjtNum)vf1[0], (mjtNum)vf1[1], (mjtNum)vf1[2]};
+        mjtNum v2[3] = {(mjtNum)vf2[0], (mjtNum)vf2[1], (mjtNum)vf2[2]};
 
         // solve
-        mjtNum sol = mju_rayTriangle(v, lpnt, lvec, b0, b1, normal ? normal_local : NULL);
+        mjtNum sol = ray_triangleMT(v0, v1, v2, lpnt, lvec, det_eps);
 
         // update closest hit and tighten slab prune bound
         if (sol >= 0 && (x < 0 || sol < x)) {
           x = sol;
+          best_face = face;
           max_t = x*slab_pad + mjMINVAL;
-          if (normal) mju_copy3(normal, normal_local);
           if (mark_active) d->bvh_active[node+bvhadr] = true;
         }
       } else {
@@ -1139,8 +1131,8 @@ static mjtNum ray_meshTree(const mjModel* m, const mjData* d, int meshid, const 
         int c0 = child[2*node+0];
         int c1 = child[2*node+1];
         mjtNum t0 = 0, t1 = 0;
-        int h0 = c0 != -1 && raySlabDist(bvh+6*c0, src_near, src_far, invdir, neg, max_t, &t0);
-        int h1 = c1 != -1 && raySlabDist(bvh+6*c1, src_near, src_far, invdir, neg, max_t, &t1);
+        int h0 = c0 != -1 && raySlabDist(bvh+6*c0, src_near, src_far, invdir, hsign, max_t, &t0);
+        int h1 = c1 != -1 && raySlabDist(bvh+6*c1, src_near, src_far, invdir, hsign, max_t, &t1);
         if (h0 && h1) {
           if (nstack >= mjMAXTREEDEPTH) {
             mjERROR("BVH stack depth exceeded in mesh %d.", meshid);
@@ -1180,9 +1172,18 @@ static mjtNum ray_meshTree(const mjModel* m, const mjData* d, int meshid, const 
     node_tmin = stack_tmin[nstack];
   }
 
-  // rotate normal to global frame
-  if (normal && x >= 0) {
-    mju_mulMatVec3(normal, mat, normal);
+  // compute winning triangle normal once, normalize, and rotate to global frame
+  if (normal && best_face >= 0) {
+    const float* vf0 = mesh_vert + 3*mesh_face[3*best_face+0];
+    const float* vf1 = mesh_vert + 3*mesh_face[3*best_face+1];
+    const float* vf2 = mesh_vert + 3*mesh_face[3*best_face+2];
+    mjtNum v0[3] = {(mjtNum)vf0[0], (mjtNum)vf0[1], (mjtNum)vf0[2]};
+    mjtNum v1[3] = {(mjtNum)vf1[0], (mjtNum)vf1[1], (mjtNum)vf1[2]};
+    mjtNum v2[3] = {(mjtNum)vf2[0], (mjtNum)vf2[1], (mjtNum)vf2[2]};
+    mjtNum nrm[3];
+    ray_triangleNormal(nrm, v0, v1, v2);
+    mju_normalize3(nrm);
+    mju_mulMatVec3(normal, mat, nrm);
   }
 
   return x;
@@ -1342,17 +1343,17 @@ mjtNum mj_rayFlex(const mjModel* m, const mjData* d, int flex_layer,
 
   // compute bounding box
   mjtNum box[3][2] = {{0, 0}, {0, 0}, {0, 0}};
+  int nvert = m->flex_vertnum[flexid];
   mjtNum* vert = d->flexvert_xpos + 3*m->flex_vertadr[flexid];
-  for (int i=0; i < m->flex_vertnum[flexid]; i++) {
+  if (nvert > 0) {
     for (int j=0; j < 3; j++) {
-      // update minimum along side j
-      if (box[j][0] > vert[3*i+j] || i == 0) {
-        box[j][0] = vert[3*i+j];
-      }
-
-      // update maximum along side j
-      if (box[j][1] < vert[3*i+j] || i == 0) {
-        box[j][1] = vert[3*i+j];
+      box[j][0] = box[j][1] = vert[j];
+    }
+    for (int i=1; i < nvert; i++) {
+      for (int j=0; j < 3; j++) {
+        mjtNum v = vert[3*i+j];
+        box[j][0] = mjMIN(box[j][0], v);
+        box[j][1] = mjMAX(box[j][1], v);
       }
     }
   }
@@ -1375,10 +1376,6 @@ mjtNum mj_rayFlex(const mjModel* m, const mjData* d, int flex_layer,
   if (ray_box(pos, mat, size, pnt, vec, NULL, NULL) < 0) {
     return -1;
   }
-
-  // construct basis vectors of normal plane
-  mjtNum b0[3], b1[3];
-  ray_basis(b0, b1, vec, mju_dot3(vec, vec));
 
   // init solution
   mjtNum x = -1;
@@ -1450,7 +1447,9 @@ mjtNum mj_rayFlex(const mjModel* m, const mjData* d, int flex_layer,
   }
 
   // check faces if rendered
+  int face_hit = 0;
   if (dim > 1 && (flg_face || flg_skin)) {
+    mjtNum det_eps = ray_detEps(ray_dot3(vec, vec));
     for (int e=0; e < m->flex_elemnum[flexid]; e++) {
       // skip if 3D element is not visible
       int elayer = m->flex_elemlayer[m->flex_elemadr[flexid]+e];
@@ -1469,18 +1468,20 @@ mjtNum mj_rayFlex(const mjModel* m, const mjData* d, int flex_layer,
 
       // process triangles of this element
       for (int i = 0; i < (dim == 2 ? 1 : 4); i++) {
-        // copy vertices into triangle representation
-        mjtNum v[3][3];
-        for (int j=0; j < 3; j++)
-          mju_copy3(v[j], vptr[i][j]);
+        const mjtNum* tv0 = vptr[i][0];
+        const mjtNum* tv1 = vptr[i][1];
+        const mjtNum* tv2 = vptr[i][2];
 
         // intersect ray with triangle
-        mjtNum sol = mju_rayTriangle(v, pnt, vec, b0, b1, normal ? normal_local : NULL);
+        mjtNum sol = ray_triangleMT(tv0, tv1, tv2, pnt, vec, det_eps);
 
         // update
         if (sol >= 0 && (x < 0 || sol < x)) {
           x = sol;
-          if (normal) mju_copy3(normal, normal_local);
+          face_hit = 1;
+          if (normal) {
+            ray_triangleNormal(normal, tv0, tv1, tv2);
+          }
 
           // construct intersection point
           mjtNum intersect[3];
@@ -1488,9 +1489,9 @@ mjtNum mj_rayFlex(const mjModel* m, const mjData* d, int flex_layer,
 
           // find nearest vertex
           mjtNum dist[3] = {
-            mju_dist3(v[0], intersect),
-            mju_dist3(v[1], intersect),
-            mju_dist3(v[2], intersect)
+            mju_dist3(tv0, intersect),
+            mju_dist3(tv1, intersect),
+            mju_dist3(tv2, intersect)
           };
           if (vertid) {
             if (dist[0] <= dist[1] && dist[0] <= dist[2]) {
@@ -1506,6 +1507,10 @@ mjtNum mj_rayFlex(const mjModel* m, const mjData* d, int flex_layer,
     }
   }
 
+  if (normal && face_hit) {
+    mju_normalize3(normal);
+  }
+
   return x;
 }
 
@@ -1518,16 +1523,15 @@ mjtNum mju_raySkin(int nface, int nvert, const int* face, const float* vert,
 
   // compute bounding box
   mjtNum box[3][2] = {{0, 0}, {0, 0}, {0, 0}};
-  for (int i=0; i < nvert; i++) {
+  if (nvert > 0) {
     for (int j=0; j < 3; j++) {
-      // update minimum along side j
-      if (box[j][0] > vert[3*i+j] || i == 0) {
-        box[j][0] = vert[3*i+j];
-      }
-
-      // update maximum along side j
-      if (box[j][1] < vert[3*i+j] || i == 0) {
-        box[j][1] = vert[3*i+j];
+      box[j][0] = box[j][1] = (mjtNum)vert[j];
+    }
+    for (int i=1; i < nvert; i++) {
+      for (int j=0; j < 3; j++) {
+        mjtNum v = (mjtNum)vert[3*i+j];
+        box[j][0] = mjMIN(box[j][0], v);
+        box[j][1] = mjMAX(box[j][1], v);
       }
     }
   }
@@ -1544,9 +1548,28 @@ mjtNum mju_raySkin(int nface, int nvert, const int* face, const float* vert,
     return -1;
   }
 
-  // construct basis vectors of normal plane
-  mjtNum b0[3], b1[3];
-  ray_basis(b0, b1, vec, mju_dot3(vec, vec));
+  // determinant threshold for triangle tests
+  mjtNum det_eps = ray_detEps(ray_dot3(vec, vec));
+
+  // exact orthogonal 2-component plane normal b0 (b0 . vec == 0) for fast per-face side cull
+  int a0, a1;
+  mjtNum ax = mju_abs(vec[0]), ay = mju_abs(vec[1]), az = mju_abs(vec[2]);
+  if (ax <= ay && ax <= az) {
+    a0 = 1;
+    a1 = 2;
+  } else if (ay <= az) {
+    a0 = 0;
+    a1 = 2;
+  } else {
+    a0 = 0;
+    a1 = 1;
+  }
+  mjtNum b0_a = vec[a1];
+  mjtNum b0_b = -vec[a0];
+  mjtNum p0_off = pnt[a0]*b0_a + pnt[a1]*b0_b;
+  mjtNum cull_eps = mjRAY_BOUNDEPS * (mju_abs(b0_a) + mju_abs(b0_b)) *
+                    (mju_abs(pos[a0]) + mju_abs(pos[a1]) + size[a0] + size[a1] +
+                     mju_abs(pnt[a0]) + mju_abs(pnt[a1]));
 
   // init solution
   mjtNum x = -1;
@@ -1554,21 +1577,28 @@ mjtNum mju_raySkin(int nface, int nvert, const int* face, const float* vert,
   // process all faces
   for (int i=0; i < nface; i++) {
     // get float vertices
-    const float* vf[3];
-    vf[0] = vert + 3*(face[3*i]);
-    vf[1] = vert + 3*(face[3*i+1]);
-    vf[2] = vert + 3*(face[3*i+2]);
+    const float* vf0 = vert + 3*face[3*i+0];
+    const float* vf1 = vert + 3*face[3*i+1];
+    const float* vf2 = vert + 3*face[3*i+2];
 
-    // convert to mjtNum
-    mjtNum v[3][3];
-    for (int j=0; j < 3; j++) {
-      for (int k=0; k < 3; k++) {
-        v[j][k] = (mjtNum)vf[j][k];
-      }
+    // reject if all three vertices lie strictly on one side of the orthogonal plane
+    mjtNum s0 = (mjtNum)vf0[a0]*b0_a + (mjtNum)vf0[a1]*b0_b - p0_off;
+    mjtNum s1 = (mjtNum)vf1[a0]*b0_a + (mjtNum)vf1[a1]*b0_b - p0_off;
+    mjtNum s2 = (mjtNum)vf2[a0]*b0_a + (mjtNum)vf2[a1]*b0_b - p0_off;
+    mjtNum smin = mjMIN(s0, mjMIN(s1, s2));
+    mjtNum smax = mjMAX(s0, mjMAX(s1, s2));
+    if ((smin > cull_eps) | (smax < -cull_eps)) {
+      continue;
     }
 
+    mjtNum v[3][3] = {
+      {(mjtNum)vf0[0], (mjtNum)vf0[1], (mjtNum)vf0[2]},
+      {(mjtNum)vf1[0], (mjtNum)vf1[1], (mjtNum)vf1[2]},
+      {(mjtNum)vf2[0], (mjtNum)vf2[1], (mjtNum)vf2[2]}
+    };
+
     // solve
-    mjtNum sol = mju_rayTriangle(v, pnt, vec, b0, b1, NULL);
+    mjtNum sol = ray_triangleMT(v[0], v[1], v[2], pnt, vec, det_eps);
 
     // update
     if (sol >= 0 && (x < 0 || sol < x)) {
