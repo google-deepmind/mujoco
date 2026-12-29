@@ -485,6 +485,77 @@ TEST_F(SleepTest, SleepingUnaffectedByWaking) {
   }
 }
 
+// Waking a sleeping island with a large warmstart cost saving must not flip
+// warmstart selection on an independent awake island.
+TEST_F(SleepTest, WarmstartUnaffectedByWaking) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1"/>
+      <body pos="-0.5 0 0.095" sleep="init">
+        <freejoint/>
+        <geom type="box" size="0.1 0.1 0.1" mass="100"/>
+      </body>
+      <body pos="0.5 0 0.045">
+        <freejoint/>
+        <geom type="box" size="0.06 0.08 0.05" mass="0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+
+  for (mjtIntegrator integrator :
+       {mjINT_EULER, mjINT_IMPLICITFAST, mjINT_IMPLICIT, mjINT_DISCRETE}) {
+    for (mjtSolver solver : {mjSOL_NEWTON, mjSOL_CG, mjSOL_PGS}) {
+      SCOPED_TRACE(testing::Message()
+                   << "integrator=" << integrator << " solver=" << solver);
+      m->opt.integrator = integrator;
+      m->opt.solver = solver;
+      m->opt.iterations = 100;
+
+      // compute reference warmstart with both boxes awake
+      m->opt.enableflags &= ~mjENBL_SLEEP;
+      MjDataPtr d_nosleep = MakeData(m);
+      mj_forward(m.get(), d_nosleep.get());
+      vector<mjtNum> opt = AsVector(d_nosleep->qacc, m->nv);
+      vector<mjtNum> sm = AsVector(d_nosleep->qacc_smooth, m->nv);
+
+      // give the sleeping heavy box its optimal warmstart and the awake light
+      // box a mildly worse warmstart that loses alone but wins globally
+      m->opt.iterations = 0;
+      m->opt.enableflags |= mjENBL_SLEEP;
+      MjDataPtr d_sleep = MakeData(m);
+      mju_copy(d_sleep->qacc_warmstart, opt.data(), 6);
+      mju_copy(d_sleep->qacc_warmstart + 6, sm.data() + 6, 6);
+      d_sleep->qacc_warmstart[8] =
+          (solver == mjSOL_PGS) ? opt[8] - 1 : sm[8] - 5;
+
+      mj_forward(m.get(), d_sleep.get());
+      ASSERT_EQ(d_sleep->nisland, 1);
+      ASSERT_EQ(d_sleep->nidof, 6);
+      ASSERT_EQ(d_sleep->nv_awake, 6);
+
+      mj_copyData(d_nosleep.get(), m.get(), d_sleep.get());
+      m->opt.enableflags &= ~mjENBL_SLEEP;
+      mj_forward(m.get(), d_nosleep.get());
+      ASSERT_EQ(d_nosleep->nisland, 2);
+      ASSERT_EQ(d_nosleep->nidof, 12);
+
+      EXPECT_NE(d_nosleep->qacc[2], d_nosleep->qacc_smooth[2]);
+      EXPECT_EQ(d_sleep->qacc[8], d_sleep->qacc_smooth[8]);
+      EXPECT_EQ(AsVector(d_sleep->qacc + 6, 6),
+                AsVector(d_nosleep->qacc + 6, 6));
+    }
+  }
+}
+
 static const char* const kEqualityModel = "engine/testdata/sleep/equality.xml";
 
 // Activate equality between sleeping and awake trees, useful under ASAN/MSAN.

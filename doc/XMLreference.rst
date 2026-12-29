@@ -5267,10 +5267,12 @@ and cross-section given by :ref:`section<flex-elasticity-section>` (see :ref:`Ro
   bending stiffnesses :math:`k_{1,2} = E I_{1,2} / (\ell_0 + \ell_1)` are anisotropic, all interior vertices carry
   directional reference curvature in the material frame, and bending damping uses the geometric mean
   :math:`\sqrt{k_1 k_2}` on the weak axis so that the damping ratio :math:`\zeta_i \propto \sqrt{k_i}` is equalized
-  across both principal axes. Rendering and collisions with planes, spheres, capsules, boxes, and 1D, 2D, or 3D flexes
-  use an oriented box of half-sizes :ref:`sectionsize<flex-elasticity-sectionsize>` in the DER material frame.
-  Against other geom types (meshes, cylinders, ellipsoids, height fields) and degenerate flat tetrahedra, the elements
-  collide as capsules whose radius is the minor half-size, which the compiler assigns to :at:`radius`; an explicit
+  across both principal axes. Rendering and collisions use an oriented box of half-sizes
+  :ref:`sectionsize<flex-elasticity-sectionsize>` in the DER material frame (including against cylinders, ellipsoids,
+  meshes, height fields, and degenerate flat tetrahedra; if an element's material frame is degenerate, it falls back
+  to a capsule of :at:`radius`). Unlike planes and boxes, which can emit multiple contacts, CCD collisions return at
+  most one contact per element (or one per height field prism), so a wide flat rod on a mesh, cylinder cap, or coarse
+  height field may rock about its twist DOF. The compiler assigns the minor half-size to :at:`radius`; an explicit
   :at:`radius` that differs from it is a compile error.
 - **State:** In ``mjData.plastic`` at ``flex_plasticadr[f]``, an open rod with per-edge twist joints (every box-section
   rod has them) stores ``6 n + (n - 1)`` numbers: the time-parallel reference frames ``(t_old, u_old)`` of its

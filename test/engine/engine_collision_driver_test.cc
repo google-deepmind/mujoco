@@ -1465,6 +1465,116 @@ TEST_F(MjCollisionTest, Flex3DSphereRadiusMarginMatchEllipsoid) {
             50);
 }
 
+TEST_F(MjCollisionTest, Flex3DLargeScaleDistances) {
+  auto run = [](const std::string& xml) -> std::pair<MjModelPtr, MjDataPtr> {
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    EXPECT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = m ? MakeData(m) : MjDataPtr();
+    if (d) {
+      mj_fwdPosition(m.get(), d.get());
+    }
+    return {std::move(m), std::move(d)};
+  };
+  auto make_xml = [](const std::string& geom_pos, const std::string& geom,
+                     const std::string& radius, const std::string& points) {
+    const std::string pos_attr =
+        geom_pos.empty() ? "" : " pos=\"" + geom_pos + "\"";
+    return std::string(R"(
+<mujoco>
+  <worldbody>
+    <body)") +
+           pos_attr + R"(>
+      <freejoint/>
+      )" + geom +
+           R"(
+    </body>
+    <flexcomp name="tet" type="direct" dim="3" radius=")" +
+           radius + R"(" point=")" + points + R"(" element="0 1 2 3">
+      <pin id="0 1 2 3"/>
+      <contact selfcollide="none"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>
+)";
+  };
+
+  // Sphere vs tetrahedron with core distance 2.5e5 > sqrt(mjMAXVAL).
+  const std::string sph_pts = "0 0 0  1e5 0 0  0 1e5 0  0 0 1e5";
+  {
+    auto [m, d] = run(
+        make_xml("0 0 -2.5e5", R"(<geom size="2e5" mass="1"/>)", "0", sph_pts));
+    ASSERT_THAT(d.get(), NotNull());
+    EXPECT_EQ(d->ncon, 0);
+  }
+  {
+    // Inside the vertex AABB so broadphase invokes capsuleTetrahedron, while
+    // Euclidean distance 1.2e5 * sqrt(3) > 2e5.
+    auto [m, d] = run(make_xml("-1.2e5 -1.2e5 -1.2e5",
+                               R"(<geom size="2e5" mass="1"/>)", "0", sph_pts));
+    ASSERT_THAT(d.get(), NotNull());
+    EXPECT_EQ(d->ncon, 0);
+  }
+  {
+    auto [m, d] = run(
+        make_xml("0 0 -2.5e5", R"(<geom size="3e5" mass="1"/>)", "0", sph_pts));
+    ASSERT_THAT(d.get(), NotNull());
+    ASSERT_EQ(d->ncon, 1);
+    EXPECT_LT(d->contact[0].dist, 0);
+    EXPECT_MJTNUM_EQ(d->contact[0].dist, -5e4);
+    EXPECT_MJTNUM_EQ(d->contact[0].frame[0], 0);
+    EXPECT_MJTNUM_EQ(d->contact[0].frame[1], 0);
+    EXPECT_MJTNUM_EQ(d->contact[0].frame[2], 1);
+    EXPECT_MJTNUM_EQ(mju_norm3(d->contact[0].frame), 1);
+  }
+
+  // Box vs tetrahedron (vertex KKT path) with core distance 2e5 * sqrt(2).
+  {
+    const std::string kkt_pts =
+        "0 1.2e6 1.2e6  1e6 2.2e6 1.2e6  0 1.2e6 2.2e6  0 2.2e6 2.2e6";
+    auto [m, d] =
+        run(make_xml("", R"(<geom type="box" size="1e6 1e6 1e6" mass="1"/>)",
+                     "5e5", kkt_pts));
+    ASSERT_THAT(d.get(), NotNull());
+    ASSERT_EQ(d->ncon, 1);
+    const mjtNum s2 = mju_sqrt(static_cast<mjtNum>(2));
+    EXPECT_LT(d->contact[0].dist, 0);
+    EXPECT_MJTNUM_EQ(d->contact[0].dist, static_cast<mjtNum>(2e5) * s2 - 5e5);
+    EXPECT_MJTNUM_EQ(d->contact[0].frame[0], 0);
+    EXPECT_NEAR(d->contact[0].frame[1], 1 / s2, MjTol(1e-15, 6e-7));
+    EXPECT_NEAR(d->contact[0].frame[2], 1 / s2, MjTol(1e-15, 6e-7));
+    EXPECT_MJTNUM_EQ(mju_norm3(d->contact[0].frame), 1);
+  }
+
+  // Asymmetric skewed box-edge vs tet-edge pair at L = 1e6 (enters segTriangle
+  // fallback): closest points are (1e6, 1e6, 0.2e6) and (1.24e6, 1.12e6,
+  // 0.2e6), with core distance 1.2e5 * sqrt(5) and normal (2, 1, 0) / sqrt(5).
+  const std::string edge_pts =
+      "0.8e6 2e6 0.2e6  1.8e6 0 0.2e6  2.2e6 1.8e6 0.8e6  2e6 2.2e6 -0.4e6";
+  {
+    auto [m, d] =
+        run(make_xml("", R"(<geom type="box" size="1e6 1e6 1e6" mass="1"/>)",
+                     "2e5", edge_pts));
+    ASSERT_THAT(d.get(), NotNull());
+    EXPECT_EQ(d->ncon, 0);
+  }
+  {
+    auto [m, d] =
+        run(make_xml("", R"(<geom type="box" size="1e6 1e6 1e6" mass="1"/>)",
+                     "5e5", edge_pts));
+    ASSERT_THAT(d.get(), NotNull());
+    ASSERT_EQ(d->ncon, 1);
+    const mjtNum s5 = mju_sqrt(static_cast<mjtNum>(5));
+    EXPECT_LT(d->contact[0].dist, 0);
+    EXPECT_MJTNUM_EQ(d->contact[0].dist, static_cast<mjtNum>(1.2e5) * s5 - 5e5);
+    EXPECT_NEAR(d->contact[0].frame[0], 2 / s5, MjTol(2e-15, 6e-7));
+    EXPECT_NEAR(d->contact[0].frame[1], 1 / s5, MjTol(1e-15, 3e-7));
+    EXPECT_NEAR(d->contact[0].frame[2], 0, MjTol(9e-15, 5e-6));
+    EXPECT_NEAR(d->contact[0].pos[2], 2e5, MjTol(3e-9, 2));
+    EXPECT_NEAR(mju_norm3(d->contact[0].frame), 1, MjTol(2e-15, 1e-6));
+  }
+}
+
 TEST_F(MjCollisionTest, Flex3DSphereFlatElementMatchesConvex) {
   // nearly flat tetrahedron, which is too thin for the analytic path: sphere
   // matches GJK/EPA with an ellipsoid of equal radii (the analytic path would
@@ -4776,6 +4886,218 @@ TEST_F(MjCollisionTest, Flex1D3DRodTetrahedronMatchesGeomAndSwap) {
   EXPECT_NEAR(cf_ba.dist, -0.003, MjTol(1e-5, 1e-4));
   EXPECT_GT(cf_ab.frame[2], 0.99);
   EXPECT_LT(cf_ba.frame[2], -0.99);
+}
+
+TEST_F(MjCollisionTest, Flex1DBoxRodCCDUsesOrientedBox) {
+  static constexpr char kRod[] = R"(
+      <flexcomp name="rod" type="grid" count="3 1 1" spacing="0.1 0.1 0.1"
+                radius="0.003" dim="1" mass="100">
+        <contact selfcollide="none"/>
+        <elasticity young="1e7" shear="4e6" section="box"
+                    sectionsize="0.02 0.003"/>
+      </flexcomp>)";
+  char error[1024];
+
+  // 1. Cylinder, ellipsoid, and mesh hit the wide face (y = 0.015, outside the
+  // minor-radius 0.003 capsule) in both native CCD and libccd, with and
+  // without positive margin, and stop under mj_step.
+  const struct {
+    const char* name;
+    const char* geom;
+    bool is_mesh;
+  } geoms[] = {
+      {"cylinder",
+       R"(<geom type="cylinder" size="0.004 0.02" euler="0 90 0" mass="0.1"/>)",
+       false},
+      {"ellipsoid",
+       R"(<geom type="ellipsoid" size="0.02 0.004 0.004" mass="0.1"/>)", false},
+      {"mesh", R"(<geom type="mesh" mesh="bar" mass="0.1"/>)", true},
+  };
+  for (const auto& g : geoms) {
+    SCOPED_TRACE(g.name);
+    std::string xml = std::string(R"(
+    <mujoco>
+      <option timestep="0.001" gravity="0 0 0"/>
+      <asset>
+        <mesh name="bar"
+              vertex="-0.02 -0.004 -0.004  0.02 -0.004 -0.004
+                      -0.02  0.004 -0.004  0.02  0.004 -0.004
+                      -0.02 -0.004  0.004  0.02 -0.004  0.004
+                      -0.02  0.004  0.004  0.02  0.004  0.004"/>
+      </asset>
+      <worldbody>
+        <body name="obj" pos="-0.05 0.015 0.006">
+          <freejoint/>
+          )") + g.geom +
+                      R"(
+        </body>)" + kRod +
+                      R"(
+      </worldbody>
+    </mujoco>)";
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    for (bool libccd : {false, true}) {
+      SCOPED_TRACE(libccd ? "libccd" : "nativeccd");
+      if (libccd) {
+        m->opt.disableflags |= mjDSBL_NATIVECCD;
+      } else {
+        m->opt.disableflags &= ~mjDSBL_NATIVECCD;
+      }
+      m->geom_margin[0] = 0;
+      mj_resetData(m.get(), d.get());
+      bool exact_m0 = true;
+#ifdef mjUSESINGLE
+      // In single precision, libccd MPR stalls on the exact x = -0.05 symmetry
+      // plane (identical on a rigid box geom); offset cylinder/ellipsoid in x
+      // and check only detection and sign for the zero-margin mesh case.
+      if (libccd) {
+        if (!g.is_mesh) {
+          d->qpos[0] = static_cast<mjtNum>(-0.04);
+        } else {
+          exact_m0 = false;
+        }
+      }
+#endif
+      mj_fwdPosition(m.get(), d.get());
+      ASSERT_EQ(d->ncon, 1);
+      EXPECT_LT(d->contact[0].dist, 0);
+      if (exact_m0) {
+        EXPECT_NEAR(d->contact[0].dist, -0.001, MjTol(2e-6, 2e-6));
+        EXPECT_LT(d->contact[0].frame[2], -0.99);
+      }
+
+      // Separated by 0.002 within margin 0.005: margin/2 must be applied once.
+      m->geom_margin[0] = static_cast<mjtNum>(0.005);
+      d->qpos[2] = static_cast<mjtNum>(0.009);
+      mj_fwdPosition(m.get(), d.get());
+      ASSERT_EQ(d->ncon, 1);
+      EXPECT_GT(d->contact[0].dist, 0);
+      EXPECT_NEAR(d->contact[0].dist, 0.002, MjTol(1e-6, 2e-6));
+      EXPECT_LT(d->contact[0].frame[2], -0.99);
+    }
+
+    // Dynamic drop onto the wide face must not tunnel through (free-fall ends
+    // at z = -0.01; 1-point CCD on the flat mesh bar dips to ~0.0037, matching
+    // rigid 1-point mesh-mesh).
+    m->opt.disableflags &= ~mjDSBL_NATIVECCD;
+    m->geom_margin[0] = 0;
+    mj_resetData(m.get(), d.get());
+    d->qpos[2] = static_cast<mjtNum>(0.01);
+    d->qvel[2] = static_cast<mjtNum>(-0.2);
+    int total_con = 0;
+    for (int s = 0; s < 100; ++s) {
+      mj_step(m.get(), d.get());
+      total_con += d->ncon;
+    }
+    EXPECT_GT(total_con, 0);
+    EXPECT_GT(d->qpos[2], g.is_mesh ? 0.002 : 0.005);
+  }
+
+  // 2. Twisting the rod by pi/2 rotates the wide axis from y to z; an
+  // ellipsoid centered on the untwisted seam at x = 0 deduplicates to 1.
+  {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <worldbody>
+        <body name="ell" pos="0 0.015 0.006">
+          <freejoint/>
+          <geom type="ellipsoid" size="0.004 0.004 0.004" mass="0.1"/>
+        </body>)") + kRod +
+                      R"(
+      </worldbody>
+    </mujoco>)";
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    mj_fwdPosition(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 1);
+    EXPECT_NEAR(d->contact[0].dist, -0.001, MjTol(1e-6, 1e-6));
+
+    int ntwist = 0;
+    for (int j = 0; j < m->njnt; ++j) {
+      if (m->jnt_type[j] == mjJNT_HINGE) {
+        d->qpos[m->jnt_qposadr[j]] = static_cast<mjtNum>(mjPI / 2);
+        ntwist++;
+      }
+    }
+    ASSERT_EQ(ntwist, 2);
+    d->qpos[0] = static_cast<mjtNum>(-0.05);
+    d->qpos[1] = static_cast<mjtNum>(0.015);
+    d->qpos[2] = static_cast<mjtNum>(0.006);
+    mj_fwdPosition(m.get(), d.get());
+    EXPECT_EQ(d->ncon, 0);
+
+    d->qpos[1] = 0;
+    d->qpos[2] = static_cast<mjtNum>(0.023);
+    mj_fwdPosition(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 1);
+    EXPECT_NEAR(d->contact[0].dist, -0.001, MjTol(5e-10, 2e-8));
+    EXPECT_LT(d->contact[0].frame[2], -0.99);
+  }
+
+  // 3. Heightfield touching only the wide edge (y in [0.015, 0.035], disjoint
+  // from centerline +- 0.003): subgrid query and CCD must both detect it.
+  {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <asset>
+        <hfield name="hf" nrow="2" ncol="2" size="0.2 0.01 0.01 0.02"
+                elevation="0 0 0 0"/>
+      </asset>
+      <worldbody>
+        <geom name="hf" type="hfield" hfield="hf" pos="0 0.025 -0.002"/>)") +
+                      kRod + R"(
+      </worldbody>
+    </mujoco>)";
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    mj_fwdPosition(m.get(), d.get());
+    int rmin, rmax, cmin, cmax;
+    mjtNum zmin;
+    EXPECT_EQ(mjc_hfieldSubgridElem(m.get(), d.get(), 0, 0, 0, 0, &rmin, &rmax,
+                                    &cmin, &cmax, &zmin),
+              1);
+    ASSERT_GE(d->ncon, 1);
+    mjtNum dmin = d->contact[0].dist;
+    for (int i = 0; i < d->ncon; ++i) {
+      dmin = mju_min(dmin, d->contact[i].dist);
+      EXPECT_GT(d->contact[i].frame[2], 0.99);
+    }
+    EXPECT_MJTNUM_EQ(dmin, -0.001);
+  }
+
+  // 4. Degenerate flat tetrahedron over the wide edge (y in [0.012, 0.030]) in
+  // both 1D:3D and 3D:1D flex orderings.
+  {
+    const std::string flat_tet = R"(
+      <flexcomp name="ft" type="direct" dim="3" radius="0.003" mass="1"
+                point="-0.08 0.012 0.005  -0.02 0.012 0.005
+                       -0.05 0.030 0.005  -0.05 0.018 0.005"
+                element="0 1 2 3">
+        <pin id="0 1 2 3"/>
+        <contact selfcollide="none"/>
+      </flexcomp>)";
+    for (bool rod_first : {true, false}) {
+      SCOPED_TRACE(rod_first ? "1D:3D" : "3D:1D");
+      std::string xml = "<mujoco><worldbody>" +
+                        (rod_first ? std::string(kRod) + flat_tet
+                                   : flat_tet + std::string(kRod)) +
+                        "</worldbody></mujoco>";
+      MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+      ASSERT_THAT(m.get(), NotNull()) << error;
+      MjDataPtr d = MakeData(m);
+      mj_fwdPosition(m.get(), d.get());
+      ASSERT_EQ(d->ncon, 1);
+      EXPECT_MJTNUM_EQ(d->contact[0].dist, -0.001);
+      if (rod_first) {
+        EXPECT_GT(d->contact[0].frame[2], 0.99);
+      } else {
+        EXPECT_LT(d->contact[0].frame[2], -0.99);
+      }
+    }
+  }
 }
 
 TEST_F(MjCollisionTest, HFieldSubgridAndPrismHelpers) {

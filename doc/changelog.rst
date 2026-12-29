@@ -195,6 +195,10 @@ System Identification
 
      **Migration:** Pass ``target="both"`` explicitly to preserve the previous behavior.
 
+- Added ``mujoco.sysid.paired_error_test`` and ``mujoco.sysid.PairedErrorTest`` for paired model comparison on
+  held-out tracking errors, using whole-sequence paired Student-t clustering for at least ``min_clusters``
+  trajectories and fixed-b Bartlett Diebold-Mariano fallback (Kiefer and Vogelsang, 2005) with correlation
+  diagnostics for fewer trajectories.
 - Added ``mujoco.sysid.calculate_robust_intervals`` and ``mujoco.sysid.RobustIntervals`` for correlation-aware
   cluster-jackknife (CR3) confidence intervals on autocorrelated tracking residuals, with proportional sub-window
   fallback for fewer than ``min_clusters`` sequences and reliability diagnostics (``warnings`` and ``is_reliable``).
@@ -222,6 +226,29 @@ General
   and ``usd_decoder_plugin`` when ``MUJOCO_WITH_USD`` is enabled) to ``MUJOCO_INSTALL_PLUGIN_DIR`` (defaulting to
   ``bin/mujoco_plugin``) with relative ``INSTALL_RPATH`` entries, and ``package_uri`` is now included in pre-built
   release archives, Python wheels, and Bazel builds.
+- Removed ``sample/`` and ``simulate/`` source directories from pre-built binary release archives (standalone
+  ``sample/`` and ``simulate/`` now build out-of-tree from the repository against an extracted archive via
+  ``find_package(mujoco)``), exposed precompiled macOS sample binaries via top-level ``bin/`` symlinks in
+  ``MuJoCo.dmg``, and documented archive layouts and CMake usage (:issue:`1902`).
+
+Models
+^^^^^^
+
+.. youtube:: b0QiW1EuLsI
+   :align: right
+   :width: 40%
+
+- Added six closed-loop mechanism examples in
+  `model/mechanisms <https://github.com/google-deepmind/mujoco/tree/main/model/mechanisms>`__ (``stewart.xml``,
+  ``delta.xml``, ``scissor_lift.xml``, ``hoberman_sphere.xml``, ``strandbeest.xml``, and ``buggy.xml``) built from
+  primitive geoms and site-based ``<connect>`` equalities. Inspired by Skild AI's
+  `Loops of Steel <https://skild.ai/blogs/loops-of-steel>`__ blog post.
+
+.. container:: custom-clear
+
+   .. raw:: html
+
+      <div style="clear: both;"></div>
 
 Bug fixes
 ^^^^^^^^^
@@ -234,6 +261,10 @@ Bug fixes
   that separate while sliding fast enough for the solution to be non-zero. Previously, such contacts could remain stuck at
   the tip of the cone for any number of iterations. Existing PGS trajectories with elliptic cones can change
   (:issue:`4247`, reported by :github:user:`Shakhtar-Sankur`).
+- Fixed solver :ref:`warmstart<option-flag-warmstart>` selection in C (primal and PGS) to compare costs independently
+  per constraint :ref:`island<option-flag-island>` and exclude unconstrained and sleeping DOFs from the Gauss term.
+  Previously, one global cost picked a single starting point for the whole model, so a settled or sleeping island could
+  flip an independent awake island's initialization; existing multi-island trajectories can change slightly.
 - Fixed precision loss in capsule--capsule and sphere--capsule collisions under large common translations in MuJoCo
   (especially ``mjUSESINGLE``) and MuJoCo Warp. Previously, closest points and segment endpoints were constructed in
   world coordinates, which could round away small gaps or overlaps and flip contact detection; closest points are now
@@ -255,6 +286,10 @@ Bug fixes
   units (:issue:`3472`, reported by :github:user:`andrewkaufman`).
 - Fixed :ref:`mj_camlight` freezing ``trackcom`` and ``targetbodycom`` cameras and lights on or targeting static bodies
   when sleep is enabled (and updated their sleep state tracking, also in MuJoCo Warp).
+- Fixed CCD collision for 1D flex rods with ``section="box"`` in MuJoCo and MuJoCo Warp to use the oriented box from
+  :ref:`sectionsize<flexcomp-elasticity-sectionsize>` instead of a capsule of the minor half-size. Previously,
+  cylinders, ellipsoids, meshes, and (in C) height fields could pass through the wide face of a flat rod; existing
+  trajectories with box-section rods can change.
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
 

@@ -1,0 +1,141 @@
+<!-- Copyright 2026 DeepMind Technologies Limited
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<mujoco model="stewart">
+  <option timestep="0.001" integrator="discrete"/>
+  <statistic center="0 0 0.3" extent="1.08"/>
+  <visual>
+    <global elevation="-20" azimuth="112"/>
+    <headlight ambient=".25 .25 .25" specular=".2 .2 .2"/>
+    <rgba haze=".31 .305 .34 1"/>
+  </visual>
+  <asset>
+    <texture name="ibl" builtin="gradient" rgb1=".25 .3 .45" rgb2=".55 .5 .45" width="32" height="32"/>
+    <texture type="skybox" builtin="gradient" rgb1=".12 .16 .28" rgb2=".5 .45 .4" width="32" height="512"/>
+    <texture name="floor" type="2d" builtin="checker" rgb1=".1 .2 .3" rgb2=".2 .3 .4" width="512" height="512"/>
+    <material name="floor" texture="floor" texrepeat="2 2" texuniform="true" reflectance=".08"/>
+    <material name="dark_steel" rgba=".20 .25 .31 1" specular=".6" shininess=".45" metallic=".45" roughness=".38"/>
+    <material name="steel" rgba=".36 .44 .52 1" specular=".65" shininess=".55" metallic=".45" roughness=".34"/>
+    <material name="aluminum" rgba=".76 .80 .84 1" specular=".82" shininess=".72" metallic=".65" roughness=".24"/>
+    <material name="chrome" rgba=".88 .90 .93 1" specular=".92" shininess=".88" metallic=".85" roughness=".14"/>
+    <material name="brass" rgba=".92 .68 .24 1" specular=".78" shininess=".65" metallic=".68" roughness=".24"/>
+    <material name="teal" rgba=".16 .58 .66 1" specular=".42" shininess=".4" metallic=".18" roughness=".4"/>
+    <material name="coral" rgba=".86 .38 .22 1" specular=".42" shininess=".4" metallic=".15" roughness=".4"/>
+  </asset>
+  <default>
+    <geom contype="0" conaffinity="0"/>
+    <site group="3"/>
+    <equality solref="0.002 1" solimp="0.999 0.9999 0.0005"/>
+    <default class="ujoint">
+      <joint range="-65 65" damping="0.05" armature="0.0005"/>
+    </default>
+    <default class="slide">
+      <joint type="slide" range="-0.1 0.1" damping="10" armature="0.05" solreflimit="0.002 1"/>
+    </default>
+    <position kp="6000" kv="260" ctrlrange="-0.09 0.09"/>
+  </default>
+  <worldbody>
+    <light pos="1.26 -1.8 2.68" dir="-0.393 0.561 -0.729" cutoff="42" softness="1" range="16.2" diffuse=".9 .85 .75" intensity="1134000"/>
+    <light pos="-1.26 1.44 2.14" dir="0.48 -0.548 -0.685" cutoff="55" softness="1" range="16.2" diffuse=".5 .65 .8" intensity="445500" castshadow="false"/>
+    <light type="image" texture="ibl" intensity="7000"/>
+    <camera name="hero" pos="0.5703 -1.4115 0.8541" xyaxes="0.927184 0.374607 0 -0.128123 0.317116 0.939693"/>
+    <geom name="floor" type="plane" size="0 0 0.01" material="floor"/>
+
+    <!-- Fixed lower ring (12-segment polygonal ring with 6 feet) -->
+    <replicate count="12" euler="0 0 30">
+      <geom type="box" pos="0.37 0 0.032" size="0.048 0.1111 0.018" material="dark_steel"/>
+    </replicate>
+    <replicate count="6" euler="0 0 60">
+      <geom type="cylinder" pos="0.39 0 0.008" size="0.032 0.008" material="steel"/>
+    </replicate>
+    <geom type="cylinder" pos="0 0 0.026" size="0.075 0.012" material="steel"/>
+    <replicate count="3" euler="0 0 120">
+      <geom type="capsule" fromto="0 0 0.026 0.34 0 0.026" size="0.012" material="steel"/>
+    </replicate>
+
+    <!-- Six U-P-S telescoping legs (3 copies of a mirrored pair; rod stays inside sleeve over [-0.1, 0.1]) -->
+    <replicate count="3" sep="_" euler="0 0 120">
+      <geom type="cylinder" pos="0.3477 -0.0932 0.062" size="0.022 0.014" material="steel"/>
+      <body name="sleeve_a" pos="0.347733297464 -0.093174856237 0.08" xyaxes="0.394935736936 -0.918708748021 0 0.851905754521 0.366218377354 0.374353690382">
+        <joint name="u_a_x" class="ujoint" axis="1 0 0"/>
+        <joint name="u_a_y" class="ujoint" axis="0 1 0"/>
+        <geom size="0.019" material="brass" mass="0.05"/>
+        <geom type="cylinder" fromto="-0.026 0 0 0.026 0 0" size="0.006" material="chrome" mass="0.01"/>
+        <geom type="cylinder" fromto="0 0 0.016 0 0 0.038" size="0.012" material="dark_steel" mass="0.03"/>
+        <geom type="cylinder" fromto="0 0 0.035 0 0 0.052" size="0.026" material="dark_steel" mass="0.05"/>
+        <geom type="cylinder" fromto="0 0 0.035 0 0 0.335" size="0.022" material="teal" mass="0.35"/>
+        <geom type="cylinder" fromto="0 0 0.322 0 0 0.345" size="0.026" material="dark_steel" mass="0.05"/>
+        <body name="piston_a" pos="0 0 0.517639652873">
+          <joint name="leg_a" class="slide"/>
+          <geom type="cylinder" fromto="0 0 -0.36 0 0 -0.02" size="0.013" material="chrome" mass="0.22"/>
+          <geom type="cylinder" fromto="0 0 -0.032 0 0 -0.018" size="0.016" material="dark_steel" mass="0.02"/>
+          <geom size="0.019" material="brass" mass="0.05"/>
+          <site name="piston_a_tip"/>
+        </body>
+      </body>
+      <geom type="cylinder" pos="0.3477 0.0932 0.062" size="0.022 0.014" material="steel"/>
+      <body name="sleeve_b" pos="0.347733297464 0.093174856237 0.08" xyaxes="-0.394935736936 -0.918708748021 0 0.851905754521 -0.366218377354 0.374353690382">
+        <joint name="u_b_x" class="ujoint" axis="1 0 0"/>
+        <joint name="u_b_y" class="ujoint" axis="0 1 0"/>
+        <geom size="0.019" material="brass" mass="0.05"/>
+        <geom type="cylinder" fromto="-0.026 0 0 0.026 0 0" size="0.006" material="chrome" mass="0.01"/>
+        <geom type="cylinder" fromto="0 0 0.016 0 0 0.038" size="0.012" material="dark_steel" mass="0.03"/>
+        <geom type="cylinder" fromto="0 0 0.035 0 0 0.052" size="0.026" material="dark_steel" mass="0.05"/>
+        <geom type="cylinder" fromto="0 0 0.035 0 0 0.335" size="0.022" material="teal" mass="0.35"/>
+        <geom type="cylinder" fromto="0 0 0.322 0 0 0.345" size="0.026" material="dark_steel" mass="0.05"/>
+        <body name="piston_b" pos="0 0 0.517639652873">
+          <joint name="leg_b" class="slide"/>
+          <geom type="cylinder" fromto="0 0 -0.36 0 0 -0.02" size="0.013" material="chrome" mass="0.22"/>
+          <geom type="cylinder" fromto="0 0 -0.032 0 0 -0.018" size="0.016" material="dark_steel" mass="0.02"/>
+          <geom size="0.019" material="brass" mass="0.05"/>
+          <site name="piston_b_tip"/>
+        </body>
+      </body>
+    </replicate>
+
+    <!-- Moving upper platform -->
+    <body name="platform" pos="0 0 0.56">
+      <freejoint name="platform"/>
+      <geom type="cylinder" pos="0 0 0.042" size="0.275 0.016" material="aluminum" mass="2.2"/>
+      <geom type="cylinder" pos="0 0 0.06" size="0.21 0.003" material="dark_steel" mass="0.15"/>
+      <geom type="cylinder" pos="0 0 0.064" size="0.06 0.003" material="aluminum" mass="0.05"/>
+      <geom type="box" pos="0.14 0 0.064" size="0.045 0.012 0.003" material="coral" mass="0.01"/>
+      <replicate count="3" sep="_" euler="0 0 120">
+        <geom type="cylinder" pos="0.1697 -0.1697 0.018" size="0.021 0.012" material="dark_steel" mass="0.04"/>
+        <site name="plat_a" pos="0.169705627485 -0.169705627485 0"/>
+        <geom type="cylinder" pos="0.1697 0.1697 0.018" size="0.021 0.012" material="dark_steel" mass="0.04"/>
+        <site name="plat_b" pos="0.169705627485 0.169705627485 0"/>
+      </replicate>
+    </body>
+  </worldbody>
+
+  <equality>
+    <connect name="ball_0" site1="piston_a_tip_0" site2="plat_a_0"/>
+    <connect name="ball_1" site1="piston_b_tip_0" site2="plat_b_0"/>
+    <connect name="ball_2" site1="piston_a_tip_1" site2="plat_a_1"/>
+    <connect name="ball_3" site1="piston_b_tip_1" site2="plat_b_1"/>
+    <connect name="ball_4" site1="piston_a_tip_2" site2="plat_a_2"/>
+    <connect name="ball_5" site1="piston_b_tip_2" site2="plat_b_2"/>
+  </equality>
+
+  <actuator>
+    <position name="leg_0" joint="leg_a_0"/>
+    <position name="leg_1" joint="leg_b_0"/>
+    <position name="leg_2" joint="leg_a_1"/>
+    <position name="leg_3" joint="leg_b_1"/>
+    <position name="leg_4" joint="leg_a_2"/>
+    <position name="leg_5" joint="leg_b_2"/>
+  </actuator>
+</mujoco>
