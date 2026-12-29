@@ -563,6 +563,7 @@
                 <attribute name="velrange" type="array" array_type="float" array_size="2"/>
                 <attribute name="ffrange" type="array" array_type="float" array_size="2"/>
                 <attribute name="inheritrange" type="float"/>
+                <attribute name="rescalerange" type="array" array_type="float" array_size="2"/>
                 <attribute name="dyntype" type="keyword" valid_values="none integrator filter filterexact muscle dcmotor pid user" default="none"/>
                 <attribute name="gaintype" type="keyword" valid_values="fixed affine muscle dcmotor so3 pid user" default="fixed"/>
                 <attribute name="biastype" type="keyword" valid_values="none affine muscle dcmotor so3 user" default="none"/>
@@ -600,6 +601,7 @@
                 <attribute name="ctrllimited" type="keyword" valid_values="false true auto" default="auto"/>
                 <attribute name="forcelimited" type="keyword" valid_values="false true auto" default="auto"/>
                 <attribute name="inheritrange" type="float"/>
+                <attribute name="rescalerange" type="array" array_type="float" array_size="2"/>
                 <attribute name="forcerange" type="array" array_type="float" array_size="2"/>
                 <attribute name="gear" type="array" array_type="float" array_size="6" default="1 0 0 0 0 0"/>
                 <attribute name="damping" type="array" array_type="float" array_size="3"/>
@@ -1049,6 +1051,7 @@
             <attribute name="velrange" type="array" array_type="float" array_size="2"/>
             <attribute name="ffrange" type="array" array_type="float" array_size="2"/>
             <attribute name="inheritrange" type="float"/>
+            <attribute name="rescalerange" type="array" array_type="float" array_size="2"/>
             <attribute name="dyntype" type="keyword" valid_values="none integrator filter filterexact muscle dcmotor pid user" default="none"/>
             <attribute name="gaintype" type="keyword" valid_values="fixed affine muscle dcmotor so3 pid user" default="fixed"/>
             <attribute name="biastype" type="keyword" valid_values="none affine muscle dcmotor so3 user" default="none"/>
@@ -1086,6 +1089,7 @@
             <attribute name="ctrllimited" type="keyword" valid_values="false true auto" default="auto"/>
             <attribute name="forcelimited" type="keyword" valid_values="false true auto" default="auto"/>
             <attribute name="inheritrange" type="float"/>
+            <attribute name="rescalerange" type="array" array_type="float" array_size="2"/>
             <attribute name="forcerange" type="array" array_type="float" array_size="2"/>
             <attribute name="gear" type="array" array_type="float" array_size="6" default="1 0 0 0 0 0"/>
             <attribute name="damping" type="array" array_type="float" array_size="3"/>
@@ -2250,6 +2254,7 @@
             <attribute name="velrange" type="array" array_type="float" array_size="2"/>
             <attribute name="ffrange" type="array" array_type="float" array_size="2"/>
             <attribute name="inheritrange" type="float"/>
+            <attribute name="rescalerange" type="array" array_type="float" array_size="2"/>
             <attribute name="dyntype" type="keyword" valid_values="none integrator filter filterexact muscle dcmotor pid user" default="none"/>
             <attribute name="gaintype" type="keyword" valid_values="fixed affine muscle dcmotor so3 pid user" default="fixed"/>
             <attribute name="biastype" type="keyword" valid_values="none affine muscle dcmotor so3 user" default="none"/>
@@ -2299,6 +2304,7 @@
             <attribute name="ctrllimited" type="keyword" valid_values="false true auto" default="auto"/>
             <attribute name="forcelimited" type="keyword" valid_values="false true auto" default="auto"/>
             <attribute name="inheritrange" type="float"/>
+            <attribute name="rescalerange" type="array" array_type="float" array_size="2"/>
             <attribute name="forcerange" type="array" array_type="float" array_size="2"/>
             <attribute name="lengthrange" type="array" array_type="float" array_size="2"/>
             <attribute name="gear" type="array" array_type="float" array_size="6" default="1 0 0 0 0 0"/>

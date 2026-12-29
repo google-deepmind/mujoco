@@ -718,6 +718,8 @@
      - :math:`F`
    * - :ref:`actuator/general/inheritrange<actuator-general-inheritrange>`
      - :math:`1`
+   * - :ref:`actuator/general/rescalerange<actuator-general-rescalerange>`
+     - :math:`1`
    * - :ref:`actuator/general/dynprm<actuator-general-dynprm>`
      - *varies*
    * - :ref:`actuator/general/gainprm<actuator-general-gainprm>`
@@ -749,6 +751,8 @@
    * - :ref:`actuator/position/user<actuator-position-user>`
      - *other*
    * - :ref:`actuator/position/inheritrange<actuator-position-inheritrange>`
+     - :math:`1`
+   * - :ref:`actuator/position/rescalerange<actuator-position-rescalerange>`
      - :math:`1`
    * - :ref:`actuator/position/forcerange<actuator-position-forcerange>`
      - :math:`F`

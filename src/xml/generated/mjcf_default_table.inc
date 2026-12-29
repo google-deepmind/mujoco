@@ -226,6 +226,7 @@ static const mjXDefaultEntry kDefaults_mjsActuator[] = {
   {"velrange", (int)offsetof(mjsActuator, velrange), 0, 2, 0, 0, {0}},
   {"ffrange", (int)offsetof(mjsActuator, ffrange), 0, 2, 0, 0, {0}},
   {"inheritrange", (int)offsetof(mjsActuator, inheritrange), 0, 1, 0, 0, {0}},
+  {"rescalerange", (int)offsetof(mjsActuator, rescalerange), 0, 2, 0, 0, {0}},
   {"dyntype", (int)offsetof(mjsActuator, dyntype), 2, 1, 1, 0, {(double)mjDYN_NONE}},
   {"gaintype", (int)offsetof(mjsActuator, gaintype), 2, 1, 1, 0, {(double)mjGAIN_FIXED}},
   {"biastype", (int)offsetof(mjsActuator, biastype), 2, 1, 1, 0, {(double)mjBIAS_NONE}},

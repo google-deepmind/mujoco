@@ -546,6 +546,7 @@
     X   ( double,        cranklength,   1         ) \
     XVEC( double,        lengthrange,   2         ) \
     X   ( double,        inheritrange,  1         ) \
+    XVEC( double,        rescalerange,  2         ) \
     XVEC( double,        damping,       mjNPOLY+1 ) \
     X   ( double,        armature,      1         ) \
     X   ( mjtLimited,    ctrllimited,   1         ) \

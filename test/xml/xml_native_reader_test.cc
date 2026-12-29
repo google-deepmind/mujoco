@@ -3447,6 +3447,111 @@ TEST_F(ActuatorParseTest, PositionTimeconst) {
   EXPECT_THAT(model->actuator_dyntype[0], Eq(mjDYN_FILTEREXACT));
 }
 
+TEST_F(ActuatorParseTest, RescaleInheritedPositionRange) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <position kp="4" kv="2" inheritrange="0.5" rescalerange="-1 3"/>
+    </default>
+    <worldbody>
+      <body>
+        <geom size="1"/>
+        <joint name="j" type="slide" range="-3 1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <position joint="j"/>
+      <position joint="j" gear="-2"/>
+    </actuator>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  MjDataPtr data = MakeData(model);
+  for (int i = 0; i < 2; i++) {
+    EXPECT_EQ(model->actuator_ctrlrange[2 * i], -1);
+    EXPECT_EQ(model->actuator_ctrlrange[2 * i + 1], 3);
+    EXPECT_EQ(model->actuator_biasprm[mjNBIAS * i + 1], -4);
+    EXPECT_EQ(model->actuator_biasprm[mjNBIAS * i + 2], -2);
+  }
+  for (int i = 0; i < 3; i++) {
+    data->qpos[0] = i - 2;
+    data->ctrl[0] = data->ctrl[1] = 2 * i - 1;
+    mj_forward(model.get(), data.get());
+    EXPECT_EQ(data->actuator_force[0], 0);
+    EXPECT_EQ(data->actuator_force[1], 0);
+  }
+
+  std::string saved = SaveAndReadXml(model.get());
+  MjModelPtr reloaded =
+      LoadModelFromString(saved.c_str(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << saved << error.data();
+  for (int i = 0; i < 2; i++) {
+    EXPECT_EQ(reloaded->actuator_gainprm[mjNGAIN * i],
+              model->actuator_gainprm[mjNGAIN * i]);
+    EXPECT_EQ(reloaded->actuator_biasprm[mjNBIAS * i],
+              model->actuator_biasprm[mjNBIAS * i]);
+  }
+}
+
+TEST_F(ActuatorParseTest, RescaleRangeCanonicalRoundTrip) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <compiler savecanonical="true" savecompiled="false"/>
+    <worldbody><body><geom size="1"/><joint name="j" range="-30 60"/></body></worldbody>
+    <actuator><position joint="j" inheritrange="1" rescalerange="0 1"/></actuator>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  std::string saved = SaveAndReadXml(model.get());
+  EXPECT_THAT(saved, HasSubstr("rescalerange"));
+  MjModelPtr reloaded = LoadModelFromString(saved);
+  ASSERT_THAT(reloaded.get(), NotNull()) << saved;
+  EXPECT_NEAR(reloaded->actuator_gainprm[0], mjPI / 2, 1e-6);
+  EXPECT_NEAR(reloaded->actuator_biasprm[0], -mjPI / 6, 1e-6);
+}
+
+TEST_F(ActuatorParseTest, CompiledRescaleRangeDoesNotReapplyDefaults) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <compiler savecompiled="true"/>
+    <default><position kp="5" inheritrange="1" rescalerange="0 1"/></default>
+    <worldbody><body><geom size="1"/><joint name="j" type="slide" range="-3 1"/></body></worldbody>
+    <actuator><position joint="j"/></actuator>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  const std::string saved = SaveAndReadXml(model.get());
+  EXPECT_THAT(saved, Not(HasSubstr("rescalerange")));
+  MjModelPtr reloaded = LoadModelFromString(saved);
+  ASSERT_THAT(reloaded.get(), NotNull()) << saved;
+  EXPECT_EQ(reloaded->actuator_gainprm[0], 20);
+  EXPECT_EQ(reloaded->actuator_biasprm[0], -15);
+}
+
+TEST_F(ActuatorParseTest, InvalidPositionRescaleRange) {
+  for (const char* attrs :
+       {R"(rescalerange="0 1")", R"(inheritrange="1" rescalerange="0 0")",
+        R"(inheritrange="1" rescalerange="1 0")",
+        R"(inheritrange="1" rescalerange="0 1" gear="0")",
+        R"(inheritrange="1" rescalerange="0 1" dampratio="1")",
+        R"(inheritrange="1" rescalerange="0 1" ctrlrange="-1 1")"}) {
+    std::string xml = std::string(R"(
+      <mujoco>
+        <worldbody><body><geom size="1"/><joint name="j" range="-1 1"/></body></worldbody>
+        <actuator><position joint="j" )") +
+                      attrs + "/></actuator></mujoco>";
+    std::array<char, 1024> error;
+    MjModelPtr model =
+        LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(model.get(), IsNull()) << attrs;
+    EXPECT_THAT(error.data(), HasSubstr("rescalerange")) << attrs;
+  }
+}
+
 TEST_F(ActuatorParseTest, PositionTimeconstInheritrange) {
   static constexpr char xml[] = R"(
   <mujoco>

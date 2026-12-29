@@ -2292,6 +2292,9 @@
                :ref:`inheritrange<actuator-general-inheritrange>`
 
             .. grid-item::
+               :ref:`rescalerange<actuator-general-rescalerange>`
+
+            .. grid-item::
                :ref:`dyntype<actuator-general-dyntype>`
 
             .. grid-item::
@@ -2425,6 +2428,9 @@
 
             .. grid-item::
                :ref:`inheritrange<actuator-position-inheritrange>`
+
+            .. grid-item::
+               :ref:`rescalerange<actuator-position-rescalerange>`
 
             .. grid-item::
                :ref:`forcerange<actuator-position-forcerange>`
@@ -6219,6 +6225,9 @@
                :ref:`inheritrange<default-general-inheritrange>`
 
             .. grid-item::
+               :ref:`rescalerange<default-general-rescalerange>`
+
+            .. grid-item::
                :ref:`dyntype<default-general-dyntype>`
 
             .. grid-item::
@@ -6316,6 +6325,9 @@
 
             .. grid-item::
                :ref:`inheritrange<default-position-inheritrange>`
+
+            .. grid-item::
+               :ref:`rescalerange<default-position-rescalerange>`
 
             .. grid-item::
                :ref:`forcerange<default-position-forcerange>`

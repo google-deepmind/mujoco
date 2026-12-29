@@ -1743,6 +1743,7 @@
         <xs:documentation>compiled values have the range in its place</xs:documentation>
       </xs:annotation>
     </xs:attribute>
+    <xs:attribute name="rescalerange" type="double2"/>
     <xs:attribute name="dyntype" type="kw_dyn" default="none"/>
     <xs:attribute name="gaintype" type="kw_gain" default="fixed">
       <xs:annotation>
@@ -1794,6 +1795,7 @@
     <xs:attribute name="ctrllimited" type="kw_FalseTrueAuto" default="auto"/>
     <xs:attribute name="forcelimited" type="kw_FalseTrueAuto" default="auto"/>
     <xs:attribute name="inheritrange" type="xs:double"/>
+    <xs:attribute name="rescalerange" type="double2"/>
     <xs:attribute name="forcerange" type="double2"/>
     <xs:attribute name="gear" type="double1to6" default="1 0 0 0 0 0"/>
     <xs:attribute name="damping" type="double1to3">
@@ -2839,6 +2841,7 @@
         <xs:documentation>compiled values have the range in its place</xs:documentation>
       </xs:annotation>
     </xs:attribute>
+    <xs:attribute name="rescalerange" type="double2"/>
     <xs:attribute name="dyntype" type="kw_dyn" default="none"/>
     <xs:attribute name="gaintype" type="kw_gain" default="fixed">
       <xs:annotation>
@@ -2902,6 +2905,7 @@
     <xs:attribute name="ctrllimited" type="kw_FalseTrueAuto" default="auto"/>
     <xs:attribute name="forcelimited" type="kw_FalseTrueAuto" default="auto"/>
     <xs:attribute name="inheritrange" type="xs:double"/>
+    <xs:attribute name="rescalerange" type="double2"/>
     <xs:attribute name="forcerange" type="double2"/>
     <xs:attribute name="lengthrange" type="double2"/>
     <xs:attribute name="gear" type="double1to6" default="1 0 0 0 0 0"/>
