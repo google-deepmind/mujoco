@@ -640,6 +640,139 @@ TEST_F(SolverTest, WarmstartZeroIterationsIslands) {
   EXPECT_GT(data->solver_niter[island2], 0);
 }
 
+// warmstart compares costs independently per island and excludes unconstrained
+// dofs from the Gauss term
+TEST_F(SolverTest, WarmstartSelectedPerIsland) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1"/>
+      <body pos="-0.5 0 0.095">
+        <freejoint/>
+        <geom type="box" size="0.1 0.1 0.1" mass="100"/>
+      </body>
+      <body pos="0.5 0 0.045">
+        <freejoint/>
+        <geom type="box" size="0.06 0.08 0.05" mass="0.1"/>
+      </body>
+      <body pos="0 0 2">
+        <freejoint/>
+        <geom size="0.05" mass="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  int nv = model->nv;
+  ASSERT_EQ(nv, 18);
+
+  for (mjtIntegrator integrator : {mjINT_EULER, mjINT_DISCRETE}) {
+    for (mjtSolver solver : {mjSOL_NEWTON, mjSOL_CG, mjSOL_PGS}) {
+      for (mjtJacobian jacobian : {mjJAC_DENSE, mjJAC_SPARSE}) {
+        SCOPED_TRACE(testing::Message()
+                     << "integrator=" << integrator << " solver=" << solver
+                     << " jacobian=" << jacobian);
+        model->opt.integrator = integrator;
+        model->opt.solver = solver;
+        model->opt.jacobian = jacobian;
+        model->opt.iterations = 100;
+        model->opt.disableflags &= ~mjDSBL_ISLAND;
+        mj_resetData(model.get(), data.get());
+        mj_forward(model.get(), data.get());
+        ASSERT_EQ(data->nisland, 2);
+        ASSERT_EQ(data->nidof, 12);
+
+        std::vector<mjtNum> opt = AsVector(data->qacc, nv);
+        std::vector<mjtNum> sm = AsVector(data->qacc_smooth, nv);
+        std::vector<mjtNum> opt0(opt.begin(), opt.begin() + 6);
+        std::vector<mjtNum> sm1(sm.begin() + 6, sm.begin() + 12);
+        std::vector<mjtNum> sm_free(sm.begin() + 12, sm.end());
+
+        model->opt.iterations = 0;
+        auto set_warmstart = [&](mjtNum box1_az) {
+          mju_copy(data->qacc_warmstart, opt.data(), 6);
+          mju_copy(data->qacc_warmstart + 6, sm.data() + 6, 12);
+          data->qacc_warmstart[8] = box1_az;
+        };
+
+        // Mildly bad island 1: monolithic keeps both, per-island keeps only 0.
+        mjtNum mild_az = (solver == mjSOL_PGS) ? opt[8] - 1 : sm[8] - 5;
+        set_warmstart(mild_az);
+        model->opt.disableflags |= mjDSBL_ISLAND;
+        mj_forward(model.get(), data.get());
+        ASSERT_NE(data->qacc[2], sm[2]);
+        ASSERT_NE(data->qacc[8], sm[8]);
+        std::vector<mjtNum> kept0 =
+            (solver == mjSOL_PGS) ? AsVector(data->qacc, 6) : opt0;
+
+        auto check_split = [&](const std::vector<int>* expected_state) {
+          model->opt.disableflags &= ~mjDSBL_ISLAND;
+          mj_forward(model.get(), data.get());
+          ASSERT_EQ(data->nisland, 2);
+          ASSERT_EQ(data->nidof, 12);
+          int isl0 = data->dof_island[0];
+          int isl1 = data->dof_island[6];
+          ASSERT_GE(isl0, 0);
+          ASSERT_GE(isl1, 0);
+          ASSERT_NE(isl0, isl1);
+          EXPECT_EQ(data->dof_island[12], -1);
+          EXPECT_EQ(AsVector(data->qacc, 6), kept0);
+          EXPECT_EQ(AsVector(data->qacc + 6, 6), sm1);
+          EXPECT_EQ(AsVector(data->qacc + 12, 6), sm_free);
+          if (solver == mjSOL_PGS) {
+            bool any_nonzero0 = false;
+            for (int e = 0; e < data->nefc; ++e) {
+              if (data->efc_island[e] == isl0) {
+                any_nonzero0 = any_nonzero0 || (data->efc_force[e] != 0);
+              } else if (data->efc_island[e] == isl1) {
+                EXPECT_EQ(data->efc_force[e], 0) << "efc " << e;
+              }
+            }
+            EXPECT_TRUE(any_nonzero0);
+          } else if (expected_state) {
+            EXPECT_EQ(AsVector(data->efc_state, data->nefc), *expected_state);
+          }
+        };
+        check_split(nullptr);
+
+        // Hugely bad island 1: monolithic drops both, per-island keeps 0.
+        set_warmstart(sm[8] - 10000);
+        model->opt.disableflags |= mjDSBL_ISLAND;
+        mj_forward(model.get(), data.get());
+        ASSERT_EQ(data->qacc[2], sm[2]);
+        ASSERT_EQ(data->qacc[8], sm[8]);
+        std::vector<int> smooth_state = AsVector(data->efc_state, data->nefc);
+        check_split(&smooth_state);
+
+        // Single island with unconstrained dofs (nidof < nv): a huge warmstart
+        // on the free body must not reject island 0's primal warmstart.
+        if (solver != mjSOL_PGS) {
+          data->qpos[9] = 2;
+          mju_copy(data->qacc_warmstart, opt.data(), 6);
+          mju_copy(data->qacc_warmstart + 6, sm.data() + 6, 12);
+          data->qacc_warmstart[14] = sm[14] + 100000;
+
+          model->opt.disableflags |= mjDSBL_ISLAND;
+          mj_forward(model.get(), data.get());
+          ASSERT_EQ(data->qacc[2], sm[2]);
+
+          model->opt.disableflags &= ~mjDSBL_ISLAND;
+          mj_forward(model.get(), data.get());
+          ASSERT_EQ(data->nisland, 1);
+          ASSERT_EQ(data->nidof, 6);
+          EXPECT_EQ(AsVector(data->qacc, 6), opt0);
+          EXPECT_EQ(AsVector(data->qacc + 6, 12),
+                    AsVector(data->qacc_smooth + 6, 12));
+        }
+      }
+    }
+  }
+}
+
 // tolerance == 0 disables early termination, including the Newton decrement
 TEST_F(SolverTest, ZeroToleranceDisablesTermination) {
   const std::string xml_path = GetTestDataFilePath(kHumanoidPath);

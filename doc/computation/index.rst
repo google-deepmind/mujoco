@@ -1639,9 +1639,12 @@ representations of the constraint Jacobian and related matrices.
 **Warmstart**
    Before solving, the solver warmstarts the constraint forces from the previous time step. It evaluates the cost of
    the warmstarted forces and compares it against the cost of zero forces (i.e., the unconstrained solution
-   ``qacc_smooth``). The lower-cost initialization is used. This dual warmstart strategy is robust: it quickly
-   bootstraps the solver when constraints persist across time steps, but avoids carrying over stale forces from
-   constraints that have disappeared.
+   ``qacc_smooth``). The lower-cost initialization is used. When the solver runs over
+   :ref:`constraint islands<soIsland>`, it makes this comparison separately for each island (for both primal and
+   ``PGS`` solvers) and excludes unconstrained and sleeping DOFs from the primal Gauss term; monolithic solves (such
+   as when :ref:`islands<option-flag-island>` are disabled or under :ref:`IPC<option-flag-ipc>`) keep a single
+   model-wide comparison. This dual warmstart strategy is robust: it quickly bootstraps the solver when constraints
+   persist across time steps, but avoids carrying over stale forces from constraints that have disappeared.
 
    Under the :ref:`discrete<geIntegration>` integrator with the ``Newton`` or ``CG`` solver, :ref:`mj_forward` and
    :ref:`mj_step` skip computing ``qacc_smooth`` and ``efc_b`` (zeroing constrained DOFs of ``qacc_smooth`` and
