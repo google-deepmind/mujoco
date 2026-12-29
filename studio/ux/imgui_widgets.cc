@@ -19,50 +19,18 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <sstream>
+#include <span>
 #include <string>
 #include <type_traits>
-#include <unordered_map>
 #include <vector>
 
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <implot.h>
 #include <mujoco/mujoco.h>
+#include "studio/ux/theme.h"
 
 namespace mujoco::studio {
-
-void AppendIniSection(std::string& ini, const std::string& section, const KeyValues& key_values) {
-  if (section.front() != '[' || section.back() != ']') {
-    mju_error("Section must be enclosed in square brackets.");
-  }
-  ini += "\n" + std::string(section) + "\n";
-  for (auto& [key, value] : key_values) {
-    ini += key + "=" + value + "\n";
-  }
-}
-
-KeyValues ReadIniSection(const std::string& contents, const std::string& section) {
-  if (section.front() != '[' || section.back() != ']') {
-    mju_error("Section must be enclosed in square brackets.");
-  }
-  bool in_section = false;
-
-  KeyValues key_values;
-  std::istringstream f(contents);
-  std::string line;
-  while (std::getline(f, line)) {
-    if (line[0] == '[') {
-      in_section = (line == section);
-    } else if (in_section) {
-      std::string::size_type pos = line.find('=');
-      if (pos != std::string::npos) {
-        key_values[line.substr(0, pos)] = line.substr(pos + 1);
-      }
-    }
-  }
-  return key_values;
-}
 
 ImGui_DataPtrTable::ImGui_DataPtrTable(float w1, float w2) {
   ImGui::BeginTable("##PropertiesTable", 2, ImGuiTableFlags_RowBg);
@@ -323,6 +291,297 @@ bool ImGui_ResetButton(const char* id, const char* icon, const char* tooltip) {
   ImGui::PopID();
   ImGui::SetItemTooltip("%s", tooltip);
   return clicked;
+}
+
+void ImGui_TextDisabled(const char* text, bool wrapped) {
+  ScopedStyle style;
+  style.Color(ImGuiCol_Text, ImGuiCol_TextDisabled);
+  if (wrapped) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+  } else {
+    ImGui::TextUnformatted(text);
+  }
+}
+
+void ImGui_SetItemTooltip(const char* text, bool immediate) {
+  const ImGuiHoveredFlags flags =
+      ImGuiHoveredFlags_AllowWhenDisabled |
+      (immediate ? ImGuiHoveredFlags_None : ImGuiHoveredFlags_ForTooltip);
+  if (ImGui::IsItemHovered(flags)) {
+    ImGui::SetTooltip("%s", text);
+  }
+}
+
+bool ImGui_ShortcutButton(const char* id, const char* label, const char* shortcut, const char* icon,
+                          float pad_x) {
+  if (ImGui::GetCurrentWindow()->SkipItems) {
+    return false;
+  }
+  const float btn_h = ImGui::GetFrameHeight();
+  ImGui::PushID(id);
+  const bool clicked = ImGui::Button("##", ImVec2(-1.0f, btn_h));
+  ImGui::PopID();
+  const ImVec2 rmin = ImGui::GetItemRectMin();
+  const ImVec2 rmax = ImGui::GetItemRectMax();
+  const float cy = (rmin.y + rmax.y) * 0.5f;
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+
+  const std::string left_text =
+      icon[0] != '\0' ? std::string(icon) + "  " + label : std::string(label);
+  const ImVec2 left_sz = ImGui::CalcTextSize(left_text.c_str());
+
+  dl->PushClipRect(rmin, rmax, true);
+  dl->AddText(ImVec2(rmin.x + pad_x, cy - left_sz.y * 0.5f), ImGui::GetColorU32(ImGuiCol_Text),
+              left_text.c_str());
+  if (shortcut[0] != '\0') {
+    const ImVec2 key_sz = ImGui::CalcTextSize(shortcut);
+    constexpr float kPillPadX = 4.0f;
+    const float pill_w = key_sz.x + kPillPadX * 2.0f;
+    const float pill_h = std::min(std::max(1.0f, btn_h - 4.0f), key_sz.y + 2.0f);
+    const float pill_x = rmax.x - pad_x - pill_w;
+    if (pill_x > rmin.x + pad_x + left_sz.x + 6.0f) {
+      const float pill_y = cy - pill_h * 0.5f;
+      dl->AddRectFilled(ImVec2(pill_x - 1.0f, pill_y - 1.0f),
+                        ImVec2(pill_x + pill_w + 1.0f, pill_y + pill_h + 1.0f),
+                        ImGui::GetColorU32(ImGuiCol_Border), 2.5f);
+      dl->AddRectFilled(ImVec2(pill_x, pill_y), ImVec2(pill_x + pill_w, pill_y + pill_h),
+                        ImGui::GetColorU32(ImGuiCol_WindowBg), 2.0f);
+      dl->AddText(ImVec2(pill_x + kPillPadX, cy - key_sz.y * 0.5f),
+                  ImGui::GetColorU32(ImGuiCol_TextDisabled), shortcut);
+    }
+  }
+  dl->PopClipRect();
+  return clicked;
+}
+
+namespace {
+
+// Returns black or white, whichever reads better on `bg`.
+ImVec4 ContrastTextColor(const ImVec4& bg) {
+  // Switching at 0.36 instead of the WCAG midpoint of 0.179 keeps white text on
+  // saturated mid-tone accent colors.
+  return RelativeLuminance(bg) > 0.36f ? ImVec4(0.0f, 0.0f, 0.0f, 1.0f)
+                                       : ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
+// Keeps ImGui's ID and group stacks balanced if a segment draw callback throws.
+struct ScopedRadioGroup {
+  explicit ScopedRadioGroup(const char* id) {
+    ImGui::PushID(id);
+    ImGui::BeginGroup();
+  }
+  ~ScopedRadioGroup() {
+    ImGui::EndGroup();
+    ImGui::PopID();
+  }
+};
+
+// Shared body of the text and icon radios. Every segment is `size.x` wide, or
+// as wide as its padded label when `size.x` is 0.
+bool SegmentedRadio(const char* id, std::span<const RadioSegment> segments, int* selected,
+                    ImVec2 size, const RadioSegmentDrawFn& draw) {
+  if (selected == nullptr) {
+    mju_error("Segmented radio '%s': selected pointer must not be null.", id);
+  }
+  if (!draw) {
+    mju_error("Segmented radio '%s': draw callback must not be empty.", id);
+  }
+  const int count = static_cast<int>(segments.size());
+  // Segments are painted from the selection as it was before any click this frame.
+  const int previous = *selected;
+  if (previous < 0 || previous >= count) {
+    mju_error("Segmented radio '%s': selected index %d is not one of its %d segments.", id,
+              previous, count);
+  }
+  if (ImGui::GetCurrentWindow()->SkipItems) {
+    return false;
+  }
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const ImVec4& button = style.Colors[ImGuiCol_Button];
+  const ImVec4& active = style.Colors[ImGuiCol_ButtonActive];
+  const ImU32 border = ImGui::GetColorU32(ImGuiCol_Border);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+
+  ScopedRadioGroup group(id);
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  float x = origin.x;
+  for (int i = 0; i < count; ++i) {
+    const RadioSegment& segment = segments[i];
+    const float width =
+        size.x > 0.0f ? size.x
+                      : ImGui::CalcTextSize(segment.label.c_str()).x + 4.0f * style.FramePadding.x;
+    const ImRect rect(x, origin.y, x + width, origin.y + size.y);
+
+    // Click target and tooltip.
+    ImGui::SetCursorScreenPos(rect.Min);
+    ImGui::PushID(i);
+    ImGui::BeginDisabled(!segment.enabled);
+    if (ImGui::InvisibleButton("##segment", rect.GetSize())) {
+      *selected = i;
+    }
+    const bool hovered = ImGui::IsItemHovered();  // Never true while disabled.
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    const std::string& tooltip = !segment.enabled && !segment.disabled_tooltip.empty()
+                                     ? segment.disabled_tooltip
+                                     : segment.tooltip;
+    if (!tooltip.empty()) {
+      // A disabled segment explains itself without the hover delay.
+      ImGui_SetItemTooltip(tooltip.c_str(), /*immediate=*/!segment.enabled);
+    }
+
+    // Fill, then the content on top of it.
+    ImVec4 bg = button;
+    ImVec4 fg = style.Colors[segment.enabled ? ImGuiCol_Text : ImGuiCol_TextDisabled];
+    if (i == previous) {
+      // A disabled selection fades toward the button color. Lowering its alpha
+      // instead would show through icons that erase parts of themselves with `bg`.
+      bg = segment.enabled ? active : ImLerp(button, active, style.DisabledAlpha);
+      fg = ContrastTextColor(bg);
+    } else if (hovered) {
+      bg = style.Colors[ImGuiCol_ButtonHovered];
+    }
+    const ImU32 bg_col = ImGui::GetColorU32(bg);
+    const ImDrawFlags corners = (i == 0 ? ImDrawFlags_RoundCornersLeft : 0) |
+                                (i == count - 1 ? ImDrawFlags_RoundCornersRight : 0);
+    dl->AddRectFilled(rect.Min, rect.Max, bg_col, style.FrameRounding,
+                      corners != 0 ? corners : ImDrawFlags_RoundCornersNone);
+    if (i > 0) {
+      // One-pixel seam between this segment and the previous one.
+      dl->AddRectFilled(ImVec2(rect.Min.x, rect.Min.y + 1.0f),
+                        ImVec2(rect.Min.x + 1.0f, rect.Max.y - 1.0f), border);
+    }
+    draw(i, rect, ImGui::GetColorU32(fg), bg_col);
+    x += width;
+  }
+  dl->AddRect(origin, ImVec2(x, origin.y + size.y), border, style.FrameRounding);
+  return *selected != previous;
+}
+
+}  // namespace
+
+bool ImGui_SegmentedRadio(const char* id, std::span<const RadioSegment> segments, int* selected) {
+  const auto draw_label = [&segments](int index, const ImRect& rect, ImU32 fg, ImU32 /*bg*/) {
+    const char* label = segments[index].label.c_str();
+    const ImVec2 text = ImGui::CalcTextSize(label);
+    ImGui::GetWindowDrawList()->AddText(ImVec2((rect.Min.x + rect.Max.x - text.x) * 0.5f,
+                                               (rect.Min.y + rect.Max.y - text.y) * 0.5f),
+                                        fg, label);
+  };
+  return SegmentedRadio(id, segments, selected, ImVec2(0.0f, ImGui::GetFrameHeight()), draw_label);
+}
+
+bool ImGui_SegmentedIconRadio(const char* id, std::span<const RadioSegment> segments, int* selected,
+                              ImVec2 size, const RadioSegmentDrawFn& draw_icon) {
+  if (!(size.x > 0.0f && size.y > 0.0f)) {
+    mju_error("Segmented icon radio '%s': size (%g, %g) must be positive.", id, size.x, size.y);
+  }
+  return SegmentedRadio(id, segments, selected, size, draw_icon);
+}
+
+bool ImGui_TitleBarIconButton(const char* id, const char* icon, bool active, const char* tooltip) {
+  ImGuiContext& g = *GImGui;
+  ImGuiWindow* window = ImGui::GetCurrentWindow();
+  if (window->SkipItems) {
+    return false;
+  }
+  const ImGuiStyle& style = g.Style;
+  const float btn_sz = g.FontSize;
+
+  // A docked window shares its title bar with the other tabs.
+  ImRect bar_rect;
+  ImGuiWindow* hit_window = window;
+  bool has_close = window->HasCloseButton;
+  bool has_menu = !(window->Flags & ImGuiWindowFlags_NoCollapse);
+  float border_x = 0.0f;
+  float min_x = 0.0f;
+  if (window->DockIsActive) {
+    ImGuiDockNode* node = window->DockNode;
+    if (node == nullptr || node->HostWindow == nullptr || node->IsHiddenTabBar() ||
+        node->IsNoTabBar() || node->VisibleWindow != window) {
+      return false;
+    }
+    hit_window = node->HostWindow;
+    border_x = style.WindowBorderSize;
+    const float bar_h = ImGui::GetFrameHeight();
+    bar_rect = ImRect(node->Pos, ImVec2(node->Pos.x + node->Size.x, node->Pos.y + bar_h));
+    min_x = bar_rect.Min.x + border_x + style.FramePadding.x;
+    if (node->TabBar != nullptr && !node->TabBar->Tabs.empty()) {
+      const ImGuiTabItem& last = node->TabBar->Tabs.back();
+      min_x = std::max(
+          min_x, node->TabBar->BarRect.Min.x + last.Offset + last.Width + style.ItemInnerSpacing.x);
+    }
+    has_close = node->HasCloseButton;
+    has_menu = node->HasWindowMenuButton;
+  } else {
+    if ((window->Flags & ImGuiWindowFlags_NoTitleBar) != 0) {
+      return false;
+    }
+    bar_rect = window->TitleBarRect();
+    border_x = window->WindowBorderSize;
+    // Match ImGui::RenderWindowTitleBarContents so the button hides before hitting
+    // a left-aligned collapse button or the visible window title.
+    float pad_l = style.FramePadding.x;
+    if (has_menu && style.WindowMenuButtonPosition == ImGuiDir_Left) {
+      pad_l += btn_sz + style.ItemInnerSpacing.x;
+    }
+    const float marker_w =
+        (window->Flags & ImGuiWindowFlags_UnsavedDocument) ? btn_sz * 0.80f : 0.0f;
+    const float title_w =
+        ImGui::CalcTextSize(window->Name, nullptr, /*hide_text_after_double_hash=*/true).x +
+        marker_w;
+    if (title_w > 0.0f) {
+      if (pad_l > style.FramePadding.x) {
+        pad_l += style.ItemInnerSpacing.x;
+      }
+      pad_l += title_w + style.ItemInnerSpacing.x;
+    }
+    min_x = bar_rect.Min.x + border_x + pad_l;
+  }
+
+  // Leave room for the window's border and its own controls on the right.
+  float right = bar_rect.Max.x - border_x - style.FramePadding.x;
+  if (has_close) {
+    right -= btn_sz + style.ItemInnerSpacing.x;
+  }
+  if (has_menu && style.WindowMenuButtonPosition == ImGuiDir_Right) {
+    right -= btn_sz + style.ItemInnerSpacing.x;
+  }
+  const float top = bar_rect.Min.y + style.FramePadding.y;
+  const ImRect bb(right - btn_sz, top, right, top + btn_sz);
+  if (bb.Min.x <= min_x) {
+    return false;
+  }
+
+  const ImGuiID item_id = window->GetID(id);
+  // Target the dock HostWindow for hit-testing and drawing when docked, since
+  // a docked window's outer clip rect starts below the tab bar.
+  g.CurrentWindow = hit_window;
+  ImGui::PushClipRect(bar_rect.Min, bar_rect.Max, false);
+  ImGui::ItemAdd(bb, item_id, nullptr, ImGuiItemFlags_NoNav);
+  bool hovered = false;
+  bool held = false;
+  const bool pressed = ImGui::ButtonBehavior(bb, item_id, &hovered, &held);
+  ImDrawList* dl = hit_window->DrawList;
+  if (active || held) {
+    dl->AddRectFilled(bb.Min, bb.Max, ImGui::GetColorU32(ImGuiCol_ButtonActive));
+  } else if (hovered) {
+    dl->AddRectFilled(bb.Min, bb.Max, ImGui::GetColorU32(ImGuiCol_ButtonHovered));
+  }
+  const ImVec2 glyph_sz = ImGui::CalcTextSize(icon);
+  dl->AddText(
+      ImVec2(bb.Min.x + (btn_sz - glyph_sz.x) * 0.5f, bb.Min.y + (btn_sz - glyph_sz.y) * 0.5f),
+      ImGui::GetColorU32(ImGuiCol_Text), icon);
+  // Pop before showing the tooltip: ImGui::End() inside the tooltip restores
+  // g.CurrentWindow from CurrentWindowStack back to `window`.
+  ImGui::PopClipRect();
+  if (tooltip[0] != '\0') {
+    ImGui_SetItemTooltip(tooltip);
+  }
+  g.CurrentWindow = window;
+  return pressed;
 }
 
 bool ImGui_BeginHSplit(const char* id, float* height, bool* open) {

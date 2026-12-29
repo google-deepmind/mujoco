@@ -31,7 +31,7 @@ from mujoco.studio import viewer_protocol
 from mujoco.studio.dear_imgui import dear_imgui as imgui
 
 _LAYOUT_APPS: dict[str, Callable[[], list[plugin.ViewerPlugin]]] = {
-    'studio': lambda: [studio_app.App()],
+    'studio': lambda: [studio_app.App(studio_app.Config(ini_path=''))],
     **{
         key: lambda k=key: [layout_app.ShowcaseApp(layout=k)]
         for key in layout_app.LAYOUT_KEYS
@@ -80,16 +80,6 @@ class LayoutShowcaseTest(parameterized.TestCase):
     imgui_io.BackendFlags |= int(imgui.BackendFlags.RendererHasTextures)
     self.assertTrue(imgui_io.ConfigErrorRecoveryEnableAssert)
     self.assertTrue(imgui_io.ConfigErrorRecoveryEnableDebugLog)
-
-    # Avoid reading/writing ~/.mujoco.ini during tests while keeping real
-    # ux.setup_theme, ux.configure_docking_layout, and ux.get_dock_nodes live.
-    self.enter_context(
-        mock.patch.object(ux, 'load_theme', return_value=ux.GuiTheme.LIGHT)
-    )
-    self.enter_context(
-        mock.patch.object(ux, 'load_settings', return_value=ux.GuiTheme.LIGHT)
-    )
-    self.enter_context(mock.patch.object(ux, 'save_settings'))
 
   def _make_viewer(
       self,
@@ -214,6 +204,7 @@ class LayoutShowcaseTest(parameterized.TestCase):
             'Tall Panel': studio_app.HostedGuiConfig(dock='left'),
             'HiddenPanel': studio_app.HostedGuiConfig(open=True),
         },
+        ini_path='',
     )
     app = studio_app.App(config)
     viewer = self._make_viewer(
@@ -268,7 +259,12 @@ class LayoutShowcaseTest(parameterized.TestCase):
     suite = layout_plugins.CooperatingHostPlugin()
     child_a = layout_plugins.CooperatingChildA()
     child_b = layout_plugins.CooperatingChildB()
-    viewer = self._make_viewer([studio_app.App(), suite, child_a, child_b])
+    viewer = self._make_viewer([
+        studio_app.App(studio_app.Config(ini_path='')),
+        suite,
+        child_a,
+        child_b,
+    ])
     viewer.step_imgui_frame()
     imgui.SetWindowFocus('Cooperating Suite')
     viewer.step_imgui_frame()
@@ -294,7 +290,10 @@ class LayoutShowcaseTest(parameterized.TestCase):
     with self.assertRaisesRegex(
         RuntimeError, 'App.*ShowcaseApp|ShowcaseApp.*App'
     ):
-      self._make_viewer([studio_app.App(), layout_app.ShowcaseApp()])
+      self._make_viewer([
+          studio_app.App(studio_app.Config(ini_path='')),
+          layout_app.ShowcaseApp(),
+      ])
 
   def test_sections_layout_isolates_duplicate_widget_labels(self):
     class DuplicateLabelPlugin(plugin.ViewerPlugin):

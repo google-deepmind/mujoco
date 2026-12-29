@@ -57,7 +57,7 @@ typedef int64_t mjtSize;          // used for buffer sizes
 typedef enum mjtDisableBit {      // disable default feature bitflags
   mjDSBL_CONSTRAINT   = 1<<0,     // entire constraint solver
   mjDSBL_EQUALITY     = 1<<1,     // equality constraints
-  mjDSBL_FRICTIONLOSS = 1<<2,     // joint and tendon frictionloss constraints
+  mjDSBL_FRICTIONLOSS = 1<<2,     // joint and tendon frictionloss and capstan constraints
   mjDSBL_LIMIT        = 1<<3,     // joint and tendon limit constraints
   mjDSBL_CONTACT      = 1<<4,     // contact constraints
   mjDSBL_SPRING       = 1<<5,     // passive spring forces
@@ -87,7 +87,7 @@ typedef enum mjtEnableBit {       // enable optional feature bitflags
   mjENBL_INVDISCRETE  = 1<<3,     // discrete-time inverse dynamics
   mjENBL_SLEEP        = 1<<4,     // sleeping
   mjENBL_DIAGEXACT    = 1<<5,     // exact diagonal of constraint inertia
-  mjENBL_IPC          = 1<<6,     // IPC flex contact mode of the discrete integrator
+  mjENBL_IPC          = 1<<6,     // deprecated: override flex_ipc=0 (use per-flex ipc="true")
   mjENBL_SPECULATIVE  = 1<<7,     // speculative contacts
   mjENBL_PRIMALNOSLIP = 1<<8,     // primal NoSlip solver for Newton and CG
 
@@ -231,6 +231,13 @@ typedef enum mjtTendon {          // type of tendon
   mjTENDON_FIXED      = 0,        // linear combination of joint coordinates
   mjTENDON_SPATIAL                // path through sites, around geoms
 } mjtTendon;
+
+
+typedef enum mjtTendonRef {       // tension reference rule for frictional tendons
+  mjTENREF_MEAN       = 0,        // free-length-weighted mean of segment tensions
+  mjTENREF_FIRST,                 // first segment tension
+  mjTENREF_LAST                   // last segment tension
+} mjtTendonRef;
 
 
 typedef enum mjtWrap {            // type of tendon wrap object
@@ -570,16 +577,17 @@ typedef enum mjtConstraint {        // type of constraint
   mjCNSTR_LIMIT_TENDON,             // tendon limit
   mjCNSTR_CONTACT_FRICTIONLESS,     // frictionless contact
   mjCNSTR_CONTACT_PYRAMIDAL,        // frictional contact, pyramidal friction cone
-  mjCNSTR_CONTACT_ELLIPTIC          // frictional contact, elliptic friction cone
+  mjCNSTR_CONTACT_ELLIPTIC,         // frictional contact, elliptic friction cone
+  mjCNSTR_FRICTION_CAPSTAN          // tendon capstan friction
 } mjtConstraint;
 
 
 typedef enum mjtConstraintState {   // constraint state
-  mjCNSTRSTATE_SATISFIED = 0,       // constraint satisfied, zero cost (limit, contact)
+  mjCNSTRSTATE_SATISFIED = 0,       // constraint satisfied, zero cost (limit, contact, capstan)
   mjCNSTRSTATE_QUADRATIC,           // quadratic cost (equality, friction, limit, contact)
   mjCNSTRSTATE_LINEARNEG,           // linear cost, negative side (friction)
   mjCNSTRSTATE_LINEARPOS,           // linear cost, positive side (friction)
-  mjCNSTRSTATE_CONE                 // squared distance to cone cost (elliptic contact)
+  mjCNSTRSTATE_CONE                 // squared distance to cone cost (elliptic contact, capstan)
 } mjtConstraintState;
 
 

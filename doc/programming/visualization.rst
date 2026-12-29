@@ -143,6 +143,9 @@ The data structure :ref:`mjvOption` controls what is shown, independently of how
   elements are shown, respectively.
 - ``offset`` adds a 3D translation to rendered positions, allowing several simulations of one model to be drawn side
   by side in a single scene.
+- ``sdf_axis``, ``sdf_position``, and ``sdf_opacity`` select the local normal axis (``0`` = X, ``1`` = Y, ``2`` = Z),
+  normalized slice position in ``[0, 1]``, and opacity in ``[0, 1]`` for SDF cross-section visualization when
+  ``flags[mjVIS_SDF]`` is enabled.
 
 The function :ref:`mjv_defaultOption` sets all fields to their defaults, in which groups 0, 1 and 2 are visible and
 flags take the defaults listed in :ref:`mjVISSTRING`.

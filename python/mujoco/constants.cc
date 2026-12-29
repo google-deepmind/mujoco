@@ -61,6 +61,7 @@ PYBIND11_MODULE(_constants, pymodule, pybind11::mod_gil_not_used()) {
   X(mjMAXCONPAIR);
   X(mjMAXTREEDEPTH);
   X(mjMAXFLEXNODES);
+  X(mjMAXCAPBEND);
   X(mjMINAWAKE);
   X(mjNEQDATA);
   X(mjNDYN);

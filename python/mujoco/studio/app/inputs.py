@@ -25,6 +25,7 @@ import copy
 from typing import Any
 
 import mujoco
+from mujoco import mjrf
 from mujoco.studio import sim
 from mujoco.studio import ux
 import numpy as np
@@ -119,8 +120,6 @@ def handle_vis_options_keyboard_events(
     vis_options.flags[mujoco.mjtVisFlag.mjVIS_PERTOBJ] ^= 1
   elif pressed(imgui.Key.C):
     vis_options.flags[mujoco.mjtVisFlag.mjVIS_CONTACTPOINT] ^= 1
-  elif pressed(imgui.Key.N):
-    vis_options.flags[mujoco.mjtVisFlag.mjVIS_ISLAND] ^= 1
   elif pressed(imgui.Key.F):
     vis_options.flags[mujoco.mjtVisFlag.mjVIS_CONTACTFORCE] ^= 1
   elif pressed(imgui.Key.P):
@@ -171,6 +170,44 @@ def handle_vis_options_keyboard_events(
   else:
     return False
 
+  return True
+
+
+def handle_draw_mode_keyboard_events(
+    viewer: Any,
+    is_freecam_wasd: bool,
+) -> bool:
+  """Handles draw mode (islands) and wireframe keyboard shortcuts.
+
+  Args:
+    viewer: The viewer instance whose `draw_mode`, `render_opts`, and
+      `vis_options` are updated.
+    is_freecam_wasd: If True, W is reserved for camera movement and will not
+      cycle wireframe mode.
+
+  Returns:
+    True if a key was handled, False otherwise.
+  """
+  if imgui.GetIO().WantCaptureKeyboard:
+    return False
+
+  pressed = imgui.IsKeyChordPressed
+  if pressed(imgui.Key.N):
+    viewer.draw_mode = (
+        mjrf.DrawMode.DRAW_MODE_DEFAULT
+        if viewer.draw_mode == mjrf.DrawMode.DRAW_MODE_ISLANDS
+        else mjrf.DrawMode.DRAW_MODE_ISLANDS
+    )
+  elif not is_freecam_wasd and pressed(imgui.Key.W):
+    viewer.draw_mode = ux.cycle_wireframe_mode(
+        viewer.render_opts, viewer.draw_mode
+    )
+  else:
+    return False
+
+  viewer.vis_options.flags[mujoco.mjtVisFlag.mjVIS_ISLAND] = (
+      1 if viewer.draw_mode == mjrf.DrawMode.DRAW_MODE_ISLANDS else 0
+  )
   return True
 
 
@@ -272,13 +309,16 @@ def handle_camera_select_keyboard_events(
     model: mujoco.MjModel,
     camera: mujoco.MjvCamera,
     ux_state: ux.UxState,
+    align_fn: Callable[[], None] | None = None,
 ) -> bool:
-  """Handles keyboard shortcuts for camera selection.
+  """Handles keyboard shortcuts for camera selection and alignment.
 
   Args:
     model: The MuJoCo model.
     camera: The MuJoCo camera object.
     ux_state: The UX state object.
+    align_fn: Optional callback invoked on Ctrl+A (Cmd+A on macOS) to align the
+      camera.
 
   Returns:
     True if a key was handled, False otherwise.
@@ -288,7 +328,13 @@ def handle_camera_select_keyboard_events(
 
   pressed = imgui.IsKeyChordPressed
 
-  if pressed(imgui.Key.Escape):
+  # Respect shortcut ownership so a focused widget (e.g. Console Ctrl+A) wins.
+  if align_fn is not None and ux.is_chord_just_pressed(
+      int(imgui.Key.A) | int(imgui.Key.Ctrl)
+  ):
+    align_fn()
+    return True
+  elif pressed(imgui.Key.Escape):
     ux_state.camera_index = ux.set_camera(model, camera, ux.TUMBLE_CAMERA_IDX)
     return True
   elif pressed(imgui.Key.LeftBracket):

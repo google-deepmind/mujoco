@@ -468,6 +468,7 @@ void mj_saveModel(const mjModel* m, const char* filename, void* buffer, mjtSize 
   bufwrite(&m->flg_gravcomp, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
   bufwrite(&m->flg_surfacevel, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
   bufwrite(&m->flg_adhesion, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
+  bufwrite(&m->flg_efficiency, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
   {
     MJMODEL_POINTERS_PREAMBLE(m)
     #define X(type, name, nr, nc)  \
@@ -587,7 +588,7 @@ mjModel* mj_loadModelBuffer(const void* buffer, mjtSize buffer_sz) {
 
   // read options and buffer
   if (ptrbuf + sizeof(mjOption) + sizeof(mjVisual) + sizeof(mjStatistic) +
-      sizeof(mjtBool) * 3 > buffer_sz) {
+      sizeof(mjtBool) * 4 > buffer_sz) {
     mju_warning("Truncated model file - ran out of data while reading structs");
     mj_deleteModel(m);
     return NULL;
@@ -598,6 +599,7 @@ mjModel* mj_loadModelBuffer(const void* buffer, mjtSize buffer_sz) {
   bufread(&m->flg_gravcomp, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
   bufread(&m->flg_surfacevel, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
   bufread(&m->flg_adhesion, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
+  bufread(&m->flg_efficiency, sizeof(mjtBool), buffer_sz, buffer, &ptrbuf);
   {
     MJMODEL_POINTERS_PREAMBLE(m)
     #define X(type, name, nr, nc)                                           \
@@ -648,7 +650,7 @@ mjtSize mj_sizeModel(const mjModel* m) {
     + sizeof(mjOption)
     + sizeof(mjVisual)
     + sizeof(mjStatistic)
-    + sizeof(mjtBool)*3);
+    + sizeof(mjtBool)*4);
 
   MJMODEL_POINTERS_PREAMBLE(m)
 #define X(type, name, nr, nc)         \
@@ -1391,6 +1393,7 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
   d->nefmK = 0;
   d->nefmcon = 0;
   d->nefmconK = 0;
+  d->nefmvisc = 0;
   d->nefmT = 0;
   d->nefmA = 0;
   d->nefmdof = 0;
@@ -1434,6 +1437,12 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
   mju_zero(d->qfrc_applied, m->nv);
   mju_zero(d->xfrc_applied, 6*m->nbody);
   mju_zero(d->qacc, m->nv);  // input to inverse dynamics
+  if (m->ncap || m->flg_efficiency) {
+    mju_zero(d->actuator_force, m->nout);  // inverse dynamics input for capstans and efficiency
+  }
+  if (m->ncap) {
+    mju_zero(d->ten_tref, m->ntendon);  // read by visualization after mj_fwdPosition
+  }
   mju_zero(d->qacc_warmstart, m->nv);
   mju_zero(d->act_dot, m->na);
   mju_zero(d->userdata, m->nuserdata);
@@ -1576,6 +1585,7 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
       mj_kinematics(m, d);
       mj_comPos(m, d);
       mj_camlight(m, d);
+      mj_flex(m, d);
       mj_tendon(m, d);
     }
 
@@ -1760,7 +1770,7 @@ void mj_resetDataKeyframe(const mjModel* m, mjData* d, int key) {
     d->time = m->key_time[key];
 
     // sleep='init' trees with displaced key_qpos or nonzero key_qvel are left for
-    // mj_kinematics and mj_wake to wake on the next forward pass
+    // mj_kinematics and mj_wakePerturbed to wake on the next forward pass
     mju_copy(d->qpos, m->key_qpos+key*m->nq, m->nq);
     mju_copy(d->qvel, m->key_qvel+key*m->nv, m->nv);
     mju_copy(d->act,  m->key_act+ key*m->na, m->na);
@@ -2177,6 +2187,60 @@ static const char* validateTreeLayout(const mjModel* m) {
     return "Invalid model: tree_bodynum does not match the bodies.";
   }
 
+  // dof_parentid matches the body tree in DFS preorder; lower D rows hold the ancestor chain
+  for (int i=0; i < m->nv; i++) {
+    int p = m->dof_parentid[i];
+    int bodyid = m->dof_bodyid[i];
+    if (m->body_treeid[bodyid] != m->dof_treeid[i]) {
+      return "Invalid model: bad body_weldid.";
+    }
+    int expected_parent = i - 1;
+    if (i == m->body_dofadr[bodyid]) {
+      int b = m->body_parentid[bodyid];
+      while (b > 0 && m->body_dofnum[b] == 0) {
+        b = m->body_parentid[b];
+      }
+      expected_parent = b > 0 ? m->body_dofadr[b] + m->body_dofnum[b] - 1 : -1;
+    }
+    if (p != expected_parent) {
+      return "Invalid model: bad dof_parentid.";
+    }
+
+    // in DFS preorder each dof's parent lies on the active ancestor chain ending at i-1
+    int cur = i - 1;
+    while (cur >= 0 && cur != p) {
+      cur = m->dof_parentid[cur];
+    }
+    if (cur != p) {
+      return "Invalid model: dofs are not in DFS order.";
+    }
+
+    int adr = m->D_rowadr[i];
+    for (int j=i, k=m->D_diag[i]; k >= 0; j = m->dof_parentid[j], k--) {
+      if (m->D_colind[adr+k] != j) {
+        return "Invalid model: D_colind out of bounds.";
+      }
+    }
+  }
+
+  // upper D rows equal the contiguous DFS subtree [i, last] (D_colind is strictly increasing)
+  for (int i=0; i < m->nv; i++) {
+    int diag = m->D_diag[i];
+    int nnz = m->D_rownnz[i];
+    int tail = nnz - diag - 1;
+    if (tail >= m->nv - i) {
+      return "Invalid model: D_rownnz out of bounds.";
+    }
+    int last = i + tail;
+    if ((last > i && (m->D_diag[last] <= diag || m->D_colind[m->D_rowadr[last]+diag] != i)) ||
+        (last + 1 < m->nv && m->dof_parentid[last+1] >= i)) {
+      return "Invalid model: D_rownnz out of bounds.";
+    }
+    if (m->D_colind[m->D_rowadr[i]+nnz-1] != last) {
+      return "Invalid model: D_colind out of bounds.";
+    }
+  }
+
   return NULL;
 }
 
@@ -2394,15 +2458,20 @@ static const char* validatePlugins(const mjModel* m) {
 
 // validate the paths of the tendons
 static const char* validateTendons(const mjModel* m) {
+  mjtSize cap_total = 0;
   for (int i=0; i < m->ntendon; i++) {
     int type = m->tendon_type[i];
     int num = m->tendon_num[i];
     const int* wraptype = m->wrap_type + m->tendon_adr[i];
     const mjtNum* wrapprm = m->wrap_prm + m->tendon_adr[i];
+    const mjtNum* wrapcap = m->wrap_capstan + m->tendon_adr[i];
     const int* wrapobjid = m->wrap_objid + m->tendon_adr[i];
 
     if (type != mjTENDON_FIXED && type != mjTENDON_SPATIAL) {
       return "Invalid model: tendon_type out of bounds.";
+    }
+    if (m->tendon_tensionref[i] < mjTENREF_MEAN || m->tendon_tensionref[i] > mjTENREF_LAST) {
+      return "Invalid model: tendon_tensionref out of bounds.";
     }
 
     // the path is read without checking its length
@@ -2410,7 +2479,23 @@ static const char* validateTendons(const mjModel* m) {
       return "Invalid model: tendon_num is too small.";
     }
 
+    int capnum = 0, has_pulley = 0;
     for (int j=0; j < num; j++) {
+      if (mju_isBad(wrapcap[j]) || wrapcap[j] < 0) {
+        return "Invalid model: wrap_capstan out of bounds.";
+      }
+      if (wrapcap[j] > 0) {
+        if (type != mjTENDON_SPATIAL ||
+            (wraptype[j] != mjWRAP_SITE && wraptype[j] != mjWRAP_SPHERE &&
+             wraptype[j] != mjWRAP_CYLINDER) ||
+            j == 0 || j == num-1) {
+          return "Invalid model: wrap_capstan set on unsupported wrap object.";
+        }
+        capnum++;
+      }
+      if (type == mjTENDON_SPATIAL && wraptype[j] == mjWRAP_PULLEY) {
+        has_pulley = 1;
+      }
       // fixed tendon: every object is used as a joint
       if (type == mjTENDON_FIXED) {
         if (wraptype[j] != mjWRAP_JOINT) {
@@ -2485,6 +2570,41 @@ static const char* validateTendons(const mjModel* m) {
       }
     }
 
+    // capstan bend layout (positive wrap_capstan count may be smaller than tendon_capnum after
+    // zeroing bends at run time, but must not exceed the compiled allocation)
+    int ten_capnum = m->tendon_capnum[i];
+    if (ten_capnum < 0 || ten_capnum > mjMAXCAPBEND) {
+      return "Invalid model: tendon_capnum out of bounds.";
+    }
+    cap_total += ten_capnum;
+    if (ten_capnum > 0 && type != mjTENDON_SPATIAL) {
+      return "Invalid model: capstan friction is only supported on spatial tendons.";
+    }
+    if (ten_capnum > 0 && has_pulley) {
+      return "Invalid model: pulley is not supported with capstan friction.";
+    }
+    if (capnum > ten_capnum) {
+      return "Invalid model: positive wrap_capstan count exceeds tendon_capnum.";
+    }
+    if (ten_capnum > 0) {
+      int capadr = m->tendon_capadr[i];
+      if (capadr < 0 || (mjtSize)capadr + ten_capnum > m->ncap) {
+        return "Invalid model: tendon_capadr out of bounds.";
+      }
+      for (int b=0; b < ten_capnum; b++) {
+        if (m->cap_tendonid[capadr + b] != i) {
+          return "Invalid model: cap_tendonid does not match tendon.";
+        }
+      }
+      int slipadr = m->tendon_slipadr[i];
+      int nnz = m->ten_J_rownnz[i];
+      if (slipadr < 0 || (mjtSize)slipadr + (mjtSize)ten_capnum * nnz > m->nJtenslip) {
+        return "Invalid model: tendon_slipadr out of bounds.";
+      }
+    } else if (m->tendon_capadr[i] != -1 || m->tendon_slipadr[i] != -1) {
+      return "Invalid model: non-frictional tendon has capstan address.";
+    }
+
     // trees of the tendon, used to wake them up
     int treenum = m->tendon_treenum[i];
     if (treenum < 0 || (treenum >= 1 && m->tendon_treeid[2*i] < 0) ||
@@ -2493,13 +2613,18 @@ static const char* validateTendons(const mjModel* m) {
     }
   }
 
+  if (cap_total != m->ncap) {
+    return "Invalid model: sum of tendon_capnum does not equal ncap.";
+  }
+
   return NULL;
 }
 
 
-// validate the controls and activations read and written by the actuators;
-// assumes that their transmissions and address ranges were already validated
+// validate the controls and activations read and written by the actuators, and the actuator ids
+// of joints and tendons; assumes that transmissions and address ranges were already validated
 static const char* validateActuators(const mjModel* m) {
+  int ngravcomp_act = 0;
   for (int i=0; i < m->nactuator; i++) {
     const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*i;
     const mjtNum* gainprm = m->actuator_gainprm + mjNGAIN*i;
@@ -2565,6 +2690,31 @@ static const char* validateActuators(const mjModel* m) {
         mj_dcmotorSlots(dynprm, gainprm).num_slots != actnum) {
       return "Invalid model: actuator_actnum does not match the states of a DC motor.";
     }
+    if (gaintype == mjGAIN_DCMOTOR && m->actuator_plugin[i] < 0 &&
+        (!isfinite(gainprm[8]) || gainprm[8] < 0)) {
+      return "Invalid model: DC motor ironsat (gainprm[8]) must be finite and non-negative.";
+    }
+
+    // actuator efficiency: finite in (0, 1] with finite reciprocal (guard 1/eta_b overflow)
+    mjtNum eta_f = m->actuator_efficiency[2*i];
+    mjtNum eta_b = m->actuator_efficiency[2*i+1];
+    if (!isfinite(eta_f) || !isfinite(eta_b) ||
+        eta_f < mjMINVAL || eta_f > 1 || eta_b < mjMINVAL || eta_b > 1) {
+      return "Invalid model: actuator_efficiency must be finite and in (0, 1].";
+    }
+    if (eta_f < 1 || eta_b < 1) {
+      if (trntype == mjTRN_JOINT || trntype == mjTRN_JOINTINPARENT) {
+        int jntid = m->actuator_trnid[2*i];
+        if (m->jnt_type[jntid] != mjJNT_HINGE && m->jnt_type[jntid] != mjJNT_SLIDE) {
+          return "Invalid model: actuator_efficiency < 1 requires a hinge or slide joint.";
+        }
+        if (m->jnt_actfrclimited[jntid]) {
+          return "Invalid model: actuator_efficiency < 1 conflicts with jnt_actfrclimited.";
+        }
+      } else if (trntype != mjTRN_TENDON) {
+        return "Invalid model: actuator_efficiency < 1 requires joint or tendon transmission.";
+      }
+    }
 
     // SO3 servo: 3 outputs; without dynamics the target is read from 4 or 3 controls,
     // with dynamics it is an exponential map in 3 activations
@@ -2587,6 +2737,69 @@ static const char* validateActuators(const mjModel* m) {
       if (ctrlnum < ninput || (is_dcmotor && ctrlnum > 4)) {
         return "Invalid model: actuator_ctrlnum does not match actuator_ctrlspec.";
       }
+    }
+
+    // actuator-level gravity compensation: 1-DOF joint, nonzero gear, active DC motor with K > 0
+    if (m->actuator_gravcomp[i]) {
+      if (trntype != mjTRN_JOINT && trntype != mjTRN_JOINTINPARENT) {
+        return "Invalid model: actuator_gravcomp requires a joint transmission.";
+      }
+      int jntid = m->actuator_trnid[2*i];
+      if (m->jnt_type[jntid] != mjJNT_HINGE && m->jnt_type[jntid] != mjJNT_SLIDE) {
+        return "Invalid model: actuator_gravcomp requires a hinge or slide joint.";
+      }
+      if (m->actuator_gear[6*m->actuator_outadr[i]] == 0) {
+        return "Invalid model: actuator_gravcomp requires nonzero gear[0].";
+      }
+      if (m->jnt_actgravcomp[jntid]) {
+        return "Invalid model: actuator_gravcomp conflicts with jnt_actgravcomp.";
+      }
+      if (gaintype == mjGAIN_DCMOTOR && m->actuator_plugin[i] < 0) {
+        if (ctrlspec == mjINPUT_NONE || ctrlnum < 1) {
+          return "Invalid model: actuator_gravcomp cannot be used with a passive DC motor.";
+        }
+        if (!(gainprm[1] > 0)) {
+          return "Invalid model: actuator_gravcomp requires a positive DC motor constant.";
+        }
+      }
+      ngravcomp_act++;
+    }
+  }
+
+  // at most one actuator per joint may enable actuator_gravcomp
+  if (ngravcomp_act > 1 && m->njnt > 0) {
+    size_t nbytes = (size_t)m->njnt * sizeof(mjtByte);
+    mjtByte* seen = (mjtByte*)mju_malloc(nbytes);
+    if (!seen) {
+      return "Invalid model: could not allocate memory to validate actuator_gravcomp.";
+    }
+    memset(seen, 0, nbytes);
+    const char* err = NULL;
+    for (int i=0; i < m->nactuator; i++) {
+      if (m->actuator_gravcomp[i]) {
+        int jntid = m->actuator_trnid[2*i];
+        if (seen[jntid]) {
+          err = "Invalid model: multiple actuators set actuator_gravcomp on the same joint.";
+          break;
+        }
+        seen[jntid] = 1;
+      }
+    }
+    mju_free(seen);
+    if (err) {
+      return err;
+    }
+  }
+
+  // actuator with damping, armature, gravcomp or efficiency loss: -1: none, -2: several
+  for (int i=0; i < m->njnt; i++) {
+    if (m->jnt_actuatorid[i] < -2 || m->jnt_actuatorid[i] >= m->nactuator) {
+      return "Invalid model: jnt_actuatorid out of bounds.";
+    }
+  }
+  for (int i=0; i < m->ntendon; i++) {
+    if (m->tendon_actuatorid[i] < -2 || m->tendon_actuatorid[i] >= m->nactuator) {
+      return "Invalid model: tendon_actuatorid out of bounds.";
     }
   }
 
@@ -2807,11 +3020,20 @@ static const char* validateFlexes(const mjModel* m) {
     int elemnum = m->flex_elemnum[f];
 
     // the dimension defines the number of vertices and edges per element
-    if (dim < 1 || dim > 3) {
+    if (dim < 0 || dim > 3) {
       return "Invalid model: flex_dim out of bounds.";
     }
     if (m->flex_interp[f] < -1 || m->flex_interp[f] > 2) {
       return "Invalid model: flex_interp out of bounds.";
+    }
+    if (dim == 0 && (edgenum != 0 || m->flex_shellnum[f] != 0 || m->flex_interp[f] != 0)) {
+      return "Invalid model: dim=0 flex cannot have edges, shells, or interpolation.";
+    }
+    if (!isfinite(m->flex_viscosity[f]) || m->flex_viscosity[f] < 0) {
+      return "Invalid model: flex_viscosity must be finite and non-negative.";
+    }
+    if (m->flex_viscosity[f] > 0 && (dim != 0 || m->flex_rigid[f])) {
+      return "Invalid model: flex_viscosity requires non-rigid dim=0 flex.";
     }
 
     // vertices of the elements, and their texture coordinates
@@ -2844,14 +3066,16 @@ static const char* validateFlexes(const mjModel* m) {
     }
 
     // edges of the elements
-    int nelemedge = (dim == 1) ? 1 : (dim == 2) ? 3 : 6;
+    int nelemedge = (dim == 0) ? 0 : (dim == 1) ? 1 : (dim == 2) ? 3 : 6;
     mjtSize elemedgeadr = m->flex_elemedgeadr[f];
-    if (!validRange(elemedgeadr, (mjtSize)elemnum*nelemedge, m->nflexelemedge)) {
-      return "Invalid model: flex_elemedgeadr out of bounds.";
-    }
-    for (mjtSize j=elemedgeadr; j < elemedgeadr + (mjtSize)elemnum*nelemedge; j++) {
-      if (m->flex_elemedge[j] >= edgenum) {
-        return "Invalid model: flex_elemedge out of bounds.";
+    if (nelemedge > 0) {
+      if (!validRange(elemedgeadr, (mjtSize)elemnum*nelemedge, m->nflexelemedge)) {
+        return "Invalid model: flex_elemedgeadr out of bounds.";
+      }
+      for (mjtSize j=elemedgeadr; j < elemedgeadr + (mjtSize)elemnum*nelemedge; j++) {
+        if (m->flex_elemedge[j] >= edgenum) {
+          return "Invalid model: flex_elemedge out of bounds.";
+        }
       }
     }
 
@@ -2961,6 +3185,7 @@ const char* mj_validateReferences(const mjModel* m) {
   X(tendon_adr,         ntendon,        nwrap         , m->tendon_num          ) \
   X(tendon_matid,       ntendon,        nmat          , 0                      ) \
   X(tendon_treeid,      ntendon*2,      ntree         , 0                      ) \
+  X(cap_tendonid,       ncap,           ntendon       , 0                      ) \
   X(numeric_adr,        nnumeric,       nnumericdata  , m->numeric_size        ) \
   X(text_adr,           ntext,          ntextdata     , m->text_size           ) \
   X(tuple_adr,          ntuple,         ntupledata    , m->tuple_size          ) \
@@ -3044,12 +3269,12 @@ const char* mj_validateReferences(const mjModel* m) {
   X(flex_elemedge,     nflexelemedge)
   X(flex_shell,        nflexshelldata)
   X(flex_elemdataadr,  nflex)
-  X(flex_elemedgeadr,  nflex)
   X(flex_nodebodyid,   nflexnode)
   X(skin_bonebodyid,   nskinbone)
   X(skin_bonevertid,   nskinbonevert)
   X(pair_geom1,        npair)
   X(pair_geom2,        npair)
+  X(cap_tendonid,      ncap)
   X(plugin_attradr,    nplugin)
   X(name_bodyadr,      nbody)
   X(name_jntadr,       njnt)
@@ -3390,24 +3615,19 @@ const char* mj_validateReferences(const mjModel* m) {
       return "Invalid model: geom_type out of bounds.";
     }
 
-    // height field and mesh geoms always have data, an SDF geom can have a plugin instead
+    // height field, mesh, and SDF geoms always have data
     if (m->geom_type[i] == mjGEOM_HFIELD) {
       if (m->geom_dataid[i] >= m->nhfield || m->geom_dataid[i] < 0) {
         return "Invalid model: geom_dataid out of bounds.";
       }
-    } else if (m->geom_type[i] == mjGEOM_MESH) {
+    } else if (m->geom_type[i] == mjGEOM_MESH || m->geom_type[i] == mjGEOM_SDF) {
       if (m->geom_dataid[i] >= m->nmesh || m->geom_dataid[i] < 0) {
         return "Invalid model: geom_dataid out of bounds.";
       }
       if (m->mesh_vertnum[m->geom_dataid[i]] <= 0) {
-        return "Invalid model: mesh geom references empty mesh.";
-      }
-    } else if (m->geom_type[i] == mjGEOM_SDF) {
-      if (m->geom_dataid[i] >= m->nmesh || m->geom_dataid[i] < -1) {
-        return "Invalid model: geom_dataid out of bounds.";
-      }
-      if (m->geom_dataid[i] >= 0 && m->mesh_vertnum[m->geom_dataid[i]] <= 0) {
-        return "Invalid model: SDF geom references empty mesh.";
+        return m->geom_type[i] == mjGEOM_MESH
+               ? "Invalid model: mesh geom references empty mesh."
+               : "Invalid model: SDF geom references empty mesh.";
       }
     }
   }
@@ -3442,17 +3662,32 @@ const char* mj_validateReferences(const mjModel* m) {
       if (m->tex_pathadr[i] < 0) {
         return "Invalid model: by-reference texture has no path.";
       }
+      if (m->tex_datanum[i] != 0) {
+        return "Invalid model: by-reference texture has nonzero tex_datanum.";
+      }
       continue;
     }
 
-    // number of bytes, computed without overflow
     if (m->tex_nchannel[i] < 0 || m->tex_height[i] < 0 || m->tex_width[i] < 0) {
       return "Invalid model: negative texture size.";
     }
+
+    // raw embedded file bytes: width and height are 0, byte count is tex_datanum
+    if (m->tex_width[i] == 0 && m->tex_height[i] == 0) {
+      if (m->tex_datanum[i] < 0 || !validRange(m->tex_adr[i], m->tex_datanum[i], m->ntexdata)) {
+        return "Invalid model: tex_adr out of bounds.";
+      }
+      continue;
+    }
+
+    // decoded pixel buffer: number of bytes computed without overflow
     mjtSize npixel = boundedProduct(m->tex_height[i], m->tex_width[i], m->ntexdata);
     mjtSize nbytes = boundedProduct(npixel, m->tex_nchannel[i], m->ntexdata);
     if (!validRange(m->tex_adr[i], nbytes, m->ntexdata)) {
       return "Invalid model: tex_adr out of bounds.";
+    }
+    if (m->tex_datanum[i] != nbytes) {
+      return "Invalid model: tex_datanum does not match texture dimensions.";
     }
   }
 
@@ -3577,6 +3812,9 @@ const char* mj_validateReferences(const mjModel* m) {
     case mjEQ_FLEXSTRAIN:
       if (obj1id >= m->nflex || obj1id < 0) {
         return "Invalid model: eq_obj1id out of bounds.";
+      }
+      if (m->flex_dim[obj1id] == 0) {
+        return "Invalid model: flex equality is not supported on dim=0 flexes.";
       }
       if (m->eq_type[i] == mjEQ_FLEXSTRAIN && m->flex_interp[obj1id] < 0) {
         return "Invalid model: mjEQ_FLEXSTRAIN is not supported on shell flexes.";
@@ -3822,6 +4060,9 @@ const char* mj_validateReferences(const mjModel* m) {
     }
   }
 
+  if (m->opt.ccd_iterations < 0) {
+    return "Invalid model: opt.ccd_iterations out of bounds.";
+  }
   if (m->opt.fricmix < mjFRICMIX_MAX || m->opt.fricmix > mjFRICMIX_MIN) {
     return "Invalid model: opt.fricmix out of bounds.";
   }

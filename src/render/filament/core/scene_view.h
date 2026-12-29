@@ -15,8 +15,10 @@
 #ifndef MUJOCO_SRC_RENDER_FILAMENT_CORE_SCENE_VIEW_H_
 #define MUJOCO_SRC_RENDER_FILAMENT_CORE_SCENE_VIEW_H_
 
+#include <cstdint>
 #include <memory>
 #include <span>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <filament/Camera.h>
@@ -24,9 +26,7 @@
 #include <filament/Engine.h>
 #include <filament/Scene.h>
 #include <filament/View.h>
-#include <math/vec4.h>
 #include <mujoco/mjrfilament.h>
-#include <mujoco/mujoco.h>
 #include "render/filament/core/light.h"
 #include "render/filament/core/material_manager.h"
 #include "render/filament/core/object_manager.h"
@@ -70,30 +70,6 @@ class SceneView : public mjrfScene {
   // Returns the filament Engine managing the scene.
   filament::Engine* GetEngine() const { return object_mgr_->GetEngine(); }
 
-  // Returns the underlying filament View that is used for normal rendering.
-  // Callers can update rendering settings (e.g. post processing) directly.
-  filament::View* GetDefaultRenderView();
-
-  // Helpers for managing the color grading options for the default render view.
-  mjrfColorGradingOpts GetColorGradingOptions() const;
-  void SetColorGradingOptions(const mjrfColorGradingOpts& opts);
-
-  // Reads filament-specific settings from the mjModel and configures the
-  // scene view accordingly.
-  void Configure(const mjModel* model);
-
-  // Sets the number of multi-sample anti-aliasing samples; <= 1 disables MSAA.
-  void SetMsaa(int samples);
-
-  // Sets the horizon haze ratio and RGBA color for the scene.
-  void SetHaze(float ratio, const float rgba[4]);
-  float GetHazeRatio() const;
-  filament::math::float4 GetHazeColor() const;
-  float GetFocusDistance() const { return focus_distance_; }
-  void SetFocusDistance(float focus_distance) {
-    focus_distance_ = focus_distance;
-  }
-
   static SceneView* downcast(mjrfScene* scene) {
     return static_cast<SceneView*>(scene);
   }
@@ -102,16 +78,16 @@ class SceneView : public mjrfScene {
   }
 
  private:
+  void ApplyRenderOpts(const mjrfRenderRequest& request);
+
   void Apply(const mjrfAmbientOcclusionOpts& opts);
   void Apply(const mjrfAntialiasingOpts& opts);
   void Apply(const mjrfBloomOpts& opts);
-  void Apply(const mjrfColorGradingOpts& opts);
   void Apply(const mjrfDepthOfFieldOpts& opts);
   void Apply(const mjrfDitheringOpts& opts);
   void Apply(const mjrfFogOpts& opts);
   void Apply(const mjrfHazeOpts& opts);
   void Apply(const mjrfHeadlightOpts& opts);
-  void Apply(const mjrfMaterialOpts& opts);
   void Apply(const mjrfShadowOpts& opts);
   void Apply(const mjrfVignetteOpts& opts);
 
@@ -119,20 +95,19 @@ class SceneView : public mjrfScene {
   MaterialManager* material_mgr_ = nullptr;
   filament::Scene* scene_ = nullptr;
   filament::Camera* camera_ = nullptr;
-  filament::ColorGrading* color_grading_ = nullptr;
-  mjrfColorGradingOpts color_grading_options_;
+  mjrfRenderOpts main_render_opts_;
   filament::View* main_view_;
   filament::View* depth_segment_view_;
 
+  // One color grading object per view.
+  std::unordered_map<uint64_t, filament::ColorGrading*> color_gradings_;
+
   // Scene objects.
   std::unordered_set<Light*> lights_;
-  // The headlight belongs to the render request, not to the scene, so it is
-  // owned here and re-aimed at each request's camera.
   std::unique_ptr<Light> headlight_;
   std::unordered_set<Renderable*> renderables_;
   filament::Skybox* skybox_ = nullptr;
   std::unique_ptr<Renderable> haze_;
-  float focus_distance_ = 0.0f;
 
   // Custom view and camera for reflective surfaces.
   filament::View* reflect_view_ = nullptr;

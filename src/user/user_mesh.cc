@@ -479,12 +479,20 @@ void mjCMesh::LoadSDF() {
   mjtNum aabb[6] = {0};
   pplugin->sdf_aabb(aabb, attributes.data());
   mjtNum total = aabb[3] + aabb[4] + aabb[5];
+  if (!std::isfinite(aabb[0] + aabb[1] + aabb[2]) ||
+      aabb[3] < 0 ||
+      aabb[4] < 0 ||
+      aabb[5] < 0 ||
+      !std::isfinite(total) ||
+      total <= mjMINVAL) {
+    throw mjCError(this, "invalid SDF bounding box for mesh '%s', (id = %d)", name.c_str(), id);
+  }
 
   const double n = 300;
   int          nx, ny, nz;
-  nx = floor(n / total * aabb[3]) + 1;
-  ny = floor(n / total * aabb[4]) + 1;
-  nz = floor(n / total * aabb[5]) + 1;
+  nx = std::max(2, static_cast<int>(floor(n / total * aabb[3])) + 1);
+  ny = std::max(2, static_cast<int>(floor(n / total * aabb[4])) + 1);
+  nz = std::max(2, static_cast<int>(floor(n / total * aabb[5])) + 1);
 
   MC::MC_FLOAT* field = new MC::MC_FLOAT[nx * ny * nz];
 
@@ -763,6 +771,14 @@ void mjCMesh::ProcessVertices(const std::vector<float>& vert, bool remove_repeat
     if (vertex_map.find(key) == vertex_map.end()) {
       vertex_map.insert({key, index});
       ++index;
+    }
+  }
+
+  // check that face vertices exist: they are looked up below and by the flexcomp before the
+  // flex is compiled
+  for (int i = 0; i < face_.size(); ++i) {
+    if (face_[i] < 0 || face_[i] >= nvert / 3) {
+      throw mjCError(this, "in face %d, vertex index %d does not exist", nullptr, i / 3, face_[i]);
     }
   }
 

@@ -233,10 +233,11 @@ tuning throughput:
 -   **Supported geometries, solvers & differences from CPU MuJoCo**:
     [mjx.rst](../../mjx.rst) (`.. _MjxFeatureParity:`, `.. _MjxSharpBits:`) and
     [mjwarp/index.rst](../../mjwarp/index.rst) (`.. _mjwDiff:`,
-    `.. _mjwPairwise:`, `.. _mjwBoxBox:`). Notably, `PGS` is CPU-only, dual `noslip`
-    is unsupported in MJX-JAX and under `discrete` in MJWarp (use
-    `<flag primalnoslip="enable"/>` in Warp with `noslip_iterations > 0`), and MJX-JAX
-    solves constraints monolithically without constraint islands.
+    `.. _mjwPairwise:`, `.. _mjwBoxBox:`). Notably, `PGS` is CPU-only, dual
+    `noslip` is unsupported in MJX-JAX, and under `discrete` or with capstan
+    friction in MJWarp (use `<flag primalnoslip="enable"/>` in Warp with
+    `noslip_iterations > 0`), and MJX-JAX solves constraints monolithically
+    without constraint islands.
 -   **Performance tuning, CUDA graphs & domain randomization**:
     [mjx.rst](../../mjx.rst) (`.. _MjxPerformance:`, `.. _MjxPerformanceJAX:`,
     `.. _MjxPerformanceWarp:`), [mjwarp/index.rst](../../mjwarp/index.rst)

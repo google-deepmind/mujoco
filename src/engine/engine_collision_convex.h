@@ -99,6 +99,35 @@ struct _mjCCDObj {
 };
 typedef struct _mjCCDObj mjCCDObj;
 
+// transform a vector from global to local frame (pos may be NULL for directions)
+static inline void mjc_globalToLocal(mjtNum res[3], const mjtNum mat[9], const mjtNum dir[3],
+                                     const mjtNum pos[3]) {
+  mjtNum vec[3] = {dir[0], dir[1], dir[2]};
+  if (pos) {
+    vec[0] -= pos[0];
+    vec[1] -= pos[1];
+    vec[2] -= pos[2];
+  }
+  res[0] = mat[0]*vec[0] + mat[3]*vec[1] + mat[6]*vec[2];
+  res[1] = mat[1]*vec[0] + mat[4]*vec[1] + mat[7]*vec[2];
+  res[2] = mat[2]*vec[0] + mat[5]*vec[1] + mat[8]*vec[2];
+}
+
+
+// transform a vector from local to global frame (pos may be NULL for directions)
+static inline void mjc_localToGlobal(mjtNum res[3], const mjtNum mat[9], const mjtNum dir[3],
+                                     const mjtNum pos[3]) {
+  res[0] = mat[0]*dir[0] + mat[1]*dir[1] + mat[2]*dir[2];
+  res[1] = mat[3]*dir[0] + mat[4]*dir[1] + mat[5]*dir[2];
+  res[2] = mat[6]*dir[0] + mat[7]*dir[1] + mat[8]*dir[2];
+  if (pos) {
+    res[0] += pos[0];
+    res[1] += pos[1];
+    res[2] += pos[2];
+  }
+}
+
+
 // initialize a CCD object
 MJAPI void mjc_initCCDObj(mjCCDObj* obj, const mjModel* m, const mjData* d, int g, mjtNum margin);
 

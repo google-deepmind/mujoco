@@ -528,6 +528,7 @@ Here is a minimal example for rendering an mjModel with the filament renderer:
          target="out",
          camera=mujoco.mjv_camera2GLCamera(model, data, vcam),
      )
+     mjrf.model_render_opts(view.render_opts, model)
 
      # render the scene; blocks until the render has completed writing to the render target
      r.render([view])
@@ -664,7 +665,9 @@ You can also create an instance directly and call ``close()`` when done:
 
 The ``MjVfs`` object supports dictionary-like operations to manage buffers:
 
-- ``vfs["name"] = data``: Adds a buffer to the VFS. ``data`` must be of type ``bytes``.
+- ``vfs["name"] = data``: Adds a buffer to the VFS. ``data`` must be a C-contiguous buffer (such as ``bytes``,
+  ``bytearray``, ``memoryview``, or a NumPy array). Exact ``bytes`` objects are kept by reference without copying; other
+  buffers are copied.
 - ``del vfs["name"]``: Deletes a file from the VFS.
 - ``"name" in vfs``: Checks if a file exists in the VFS.
 
@@ -920,28 +923,57 @@ Building from source
     If that's not the case, then we recommend installing the prebuilt binaries
     from PyPI.
 
-1. Make sure you have CMake and a C++17 compiler installed.
+.. tip::
+    On Linux and macOS, you can build and install both the C++ engine and the
+    core Python bindings into an active virtual environment in one command from
+    the repository root (requires ``cmake``, ``ninja``, and a C++20 compiler;
+    Linux also requires ``patchelf``, plus the OpenGL/X11/Wayland dev packages
+    from ``prepare_linux`` unless ``CMAKE_ARGS="-DMUJOCO_BUILD_SIMULATE=OFF"``
+    is passed):
+
+    .. code-block:: shell
+
+       bash .github/workflows/build_steps.sh build_engine
+
+    See `.github/workflows/README.md
+    <https://github.com/google-deepmind/mujoco/blob/main/.github/workflows/README.md>`__
+    for additional developer workflows (including Studio, OpenUSD, and running
+    ``pytest``).
+
+To build the Python bindings step by step:
+
+1. Make sure you have CMake, a C++20 compiler, and (on Linux) ``patchelf`` installed.
 
 2. Clone the entire ``mujoco`` repository from GitHub.
 
    .. code-block:: shell
 
-     git clone https://github.com/google-deepmind/mujoco.git
+      git clone https://github.com/google-deepmind/mujoco.git
 
 3. Install MuJoCo. Either download the
    `latest binary release <https://github.com/google-deepmind/mujoco/releases>`__
-   from GitHub (On macOS, the download corresponds to a DMG file which you can
-   mount by double-clicking or running ``hdiutil attach <dmg_file>``),
-   or *build* and *install* it from source as per the instructions in
-   :ref:`inBuild`.
+   from GitHub (on macOS, the download is a DMG file which you can mount by
+   double-clicking or running ``hdiutil attach <dmg_file>``), or build and
+   **install** it from source as described in :ref:`inBuild`:
 
-4. ``cd`` into the python directory of the cloned MuJoCo codebase:
+   .. code-block:: shell
+
+      cmake -S mujoco -B mujoco/build -DCMAKE_BUILD_TYPE=Release
+      cmake --build mujoco/build --config Release --parallel
+      cmake --install mujoco/build --config Release --prefix /PATH/TO/MUJOCO
+
+   .. note::
+      The Python build requires an installed prefix (with ``include/mujoco/mujoco.h``,
+      the shared library, and compiled plugins under ``bin/mujoco_plugin/``) rather
+      than an uninstalled CMake ``build/`` directory.
+
+4. ``cd`` into the ``python`` directory of the cloned MuJoCo codebase:
 
    .. code-block:: shell
 
       cd mujoco/python
 
-5. Create a virtual environment:
+5. Create and activate a virtual environment:
 
    .. code-block:: shell
 
@@ -970,27 +1002,28 @@ Building from source
       (``usd/dist/mujoco_usd-x.y.z.tar.gz``), or ``(cd mujoco_full && bash make_sdist.sh)``
       (``mujoco_full/dist/mujoco-x.y.z.tar.gz``).
 
-7. Use the generated source distribution to build and install the bindings.
-   You'll need to specify the path to the MuJoCo library you downloaded
-   or built and installed earlier in the ``MUJOCO_PATH`` environment
-   variable, and the path to the MuJoCo plugin directory in the
-   ``MUJOCO_PLUGIN_PATH`` environment variable. You can point the
-   ``MUJOCO_PLUGIN_PATH`` environment variable to the ``plugin``
-   folder of the MuJoCo codebase you cloned.
+7. Use the generated source distribution to build and install the bindings,
+   setting ``MUJOCO_PATH`` to the MuJoCo installation or extracted release
+   archive from step 3. The build script automatically locates the compiled
+   plugins under ``MUJOCO_PATH`` (checking ``bin/mujoco_plugin``,
+   ``lib/mujoco_plugin``, and on macOS
+   ``MuJoCo.app/Contents/MacOS/mujoco_plugin``). If your compiled plugins are
+   in a different directory, set ``MUJOCO_PLUGIN_PATH`` explicitly to that
+   directory (not the ``plugin/`` source directory in the cloned repository).
 
    .. note::
-      For macOS, the files need to be extracted from the DMG.
-      Once you mounted it as in step 2, the ``mujoco.framework`` directory can be found in ``/Volumes/MuJoCo``,
-      and the plugins directory can be found in ``/Volumes/MuJoCo/MuJoCo.app/Contents/MacOS/mujoco_plugin``.
-      Those two directories can be copied out somewhere convenient, or you can use
-      ``MUJOCO_PATH=/Volumes/MuJoCo MUJOCO_PLUGIN_PATH=/Volumes/MuJoCo/MuJoCo.app/Contents/MacOS/mujoco_plugin``.
+      On macOS, once you mount the DMG from step 3, you can point
+      ``MUJOCO_PATH`` directly at ``/Volumes/MuJoCo`` (which contains both
+      ``mujoco.framework`` and ``MuJoCo.app/Contents/MacOS/mujoco_plugin``),
+      or copy both ``mujoco.framework`` and ``MuJoCo.app`` out to another
+      directory. If you only copy out ``mujoco.framework`` (or copy
+      ``mujoco_plugin`` to a different location), also set
+      ``MUJOCO_PLUGIN_PATH`` to the compiled plugin directory.
 
    .. code-block:: shell
 
       cd dist
-      MUJOCO_PATH=/PATH/TO/MUJOCO \
-      MUJOCO_PLUGIN_PATH=/PATH/TO/MUJOCO/PLUGIN \
-      pip install mujoco_core-x.y.z.tar.gz
+      MUJOCO_PATH=/PATH/TO/MUJOCO pip install mujoco_core-x.y.z.tar.gz
 
 The Python bindings should now be installed! To check that they've been
 successfully installed, ``cd`` outside of the ``mujoco`` directory and run
@@ -1028,7 +1061,7 @@ To run the bindings' tests from the root of the cloned repository, use ``bazel t
 
 The Bazel build supports the Python versions listed in ``MODULE.bazel``, and installs the bindings' PyPI dependencies
 from ``pypi.org``. It covers the core bindings and offscreen rendering (``mujoco.Renderer`` and the GL contexts, see
-:ref:`PyRender`); the interactive viewer, MJX, and the USD exporter are not yet supported.
+:ref:`PyRender`); the interactive viewer, MuJoCo Studio, ``sysid``, MJX, and the USD exporter are not yet supported.
 
 
 .. _PyModule:

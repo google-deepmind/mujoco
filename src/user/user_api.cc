@@ -343,10 +343,25 @@ static void CopyError(char* error, int error_sz, const std::string& msg) {
 }
 
 
-// decode texture id into pixels, exactly the bytes compilation would store in tex_data for it
+// inferred content type of texture id (authored content_type, else from resolved path extension)
+static std::string TextureContentType(const mjModel* m, int id) {
+  const char* path = m->tex_pathadr[id] >= 0 ? m->paths + m->tex_pathadr[id] : "";
+  const char* type = m->tex_contenttypeadr[id] >= 0 ? m->paths + m->tex_contenttypeadr[id] : "";
+  return mjCBase::GetAssetContentType(path, type);
+}
+
+
+// whether texture id holds verbatim raw file bytes in tex_data
+static bool IsRawTexture(const mjModel* m, int id) {
+  return m->tex_adr[id] >= 0 && m->tex_width[id] == 0 && m->tex_height[id] == 0;
+}
+
+
+// decode texture id into pixels (or raw bytes with width=height=0 for KTX)
 int mj_loadTexture(const mjModel* m,
                    int            id,
                    mjtByte**      data,
+                   mjtSize*       nbytes,
                    int*           width,
                    int*           height,
                    int*           colorspace,
@@ -357,46 +372,63 @@ int mj_loadTexture(const mjModel* m,
     return 1;
   }
 
-  // embedded: a copy of the slice
-  if (m->tex_adr[id] >= 0) {
-    mjtSize nbytes =
-        static_cast<mjtSize>(m->tex_nchannel[id]) * m->tex_width[id] * m->tex_height[id];
-    *data = static_cast<mjtByte*>(mju_malloc(nbytes));
-    memcpy(*data, m->tex_data + m->tex_adr[id], nbytes);
+  // embedded decoded pixels: a copy of the slice
+  if (m->tex_adr[id] >= 0 && !IsRawTexture(m, id)) {
+    mjtSize sz = m->tex_datanum[id];
+    *data      = static_cast<mjtByte*>(mju_malloc(sz));
+    memcpy(*data, m->tex_data + m->tex_adr[id], sz);
+    if (nbytes) { *nbytes = sz; }
     if (width) { *width = m->tex_width[id]; }
     if (height) { *height = m->tex_height[id]; }
     if (colorspace) { *colorspace = m->tex_colorspace[id]; }
     return 0;
   }
 
-  // by reference: the path and content type are in the model, the file is read with no VFS
-  if (m->tex_pathadr[id] < 0) {
-    CopyError(error, error_sz, "texture " + std::to_string(id) + " has no path");
-    return 1;
-  }
-  const char* path = m->paths + m->tex_pathadr[id];
-  const char* type = m->tex_contenttypeadr[id] >= 0 ? m->paths + m->tex_contenttypeadr[id] : "";
-  std::string content_type = mjCBase::GetAssetContentType(path, type);
-  std::array<char, 1024> err;
-  mjResource*            resource = mju_openResource("", path, nullptr, err.data(), err.size());
-  if (!resource) {
-    CopyError(error, error_sz, err.data());
-    return 1;
-  }
-
-  // decode as the compiler does, with the authored type, channels and colorspace as inputs
+  // decode raw embedded bytes or a by-reference file
+  std::string            content_type = TextureContentType(m, id);
   std::vector<std::byte> image;
   unsigned int           w, h;
   bool                   is_srgb;
   int                    nch = m->tex_nchannel[id];
-  try {
-    mjCTexture::Decode(nullptr, resource, content_type, nch, image, w, h, is_srgb);
-  } catch (mjCError& e) {
+  if (IsRawTexture(m, id)) {
+    const char* name = m->tex_pathadr[id] >= 0 ? m->paths + m->tex_pathadr[id] : "";
+    try {
+      mjCTexture::DecodeBytes(nullptr,
+                              name,
+                              m->tex_data + m->tex_adr[id],
+                              m->tex_datanum[id],
+                              content_type,
+                              nch,
+                              image,
+                              w,
+                              h,
+                              is_srgb);
+    } catch (mjCError& e) {
+      CopyError(error, error_sz, e.message);
+      return 1;
+    }
+  } else {
+    // by reference: the path and content type are in the model, the file is read with no VFS
+    if (m->tex_pathadr[id] < 0) {
+      CopyError(error, error_sz, "texture " + std::to_string(id) + " has no path");
+      return 1;
+    }
+    const char*            path = m->paths + m->tex_pathadr[id];
+    std::array<char, 1024> err;
+    mjResource*            resource = mju_openResource("", path, nullptr, err.data(), err.size());
+    if (!resource) {
+      CopyError(error, error_sz, err.data());
+      return 1;
+    }
+    try {
+      mjCTexture::Decode(nullptr, resource, content_type, nch, image, w, h, is_srgb);
+    } catch (mjCError& e) {
+      mju_closeResource(resource);
+      CopyError(error, error_sz, e.message);
+      return 1;
+    }
     mju_closeResource(resource);
-    CopyError(error, error_sz, e.message);
-    return 1;
   }
-  mju_closeResource(resource);
 
   // cube or skybox from a single file: a square 3-channel image, repeated on the six faces
   if (m->tex_type[id] != mjTEXTURE_2D) {
@@ -412,6 +444,7 @@ int mj_loadTexture(const mjModel* m,
 
   *data = static_cast<mjtByte*>(mju_malloc(image.size()));
   memcpy(*data, image.data(), image.size());
+  if (nbytes) { *nbytes = static_cast<mjtSize>(image.size()); }
   if (width) { *width = w; }
   if (height) { *height = h; }
   if (colorspace) {
@@ -427,11 +460,11 @@ int mj_loadTexture(const mjModel* m,
 // copy of m with every by-reference asset loaded into it; NULL with error on a file that does not
 // resolve
 mjModel* mj_embedAssets(const mjModel* m, char* error, int error_sz) {
-  // the pixels of a by-reference texture, as mj_loadTexture returns them
+  // the bytes of a by-reference texture, as mj_loadTexture returns them
   struct Pixels {
-    mjtByte* data  = nullptr;
+    mjtByte* data   = nullptr;
+    mjtSize  nbytes = 0;
     int      width = 0, height = 0, colorspace = 0;
-    mjtSize  nbytes(int nchannel) const { return static_cast<mjtSize>(nchannel) * width * height; }
   };
   std::vector<Pixels> pixels(m->ntex);
   auto                free_pixels = [&pixels]() {
@@ -444,12 +477,20 @@ mjModel* mj_embedAssets(const mjModel* m, char* error, int error_sz) {
     if (m->tex_adr[i] != -1) { continue; }
     Pixels&                p = pixels[i];
     std::array<char, 1024> err;
-    if (mj_loadTexture(m, i, &p.data, &p.width, &p.height, &p.colorspace, err.data(), err.size())) {
+    if (mj_loadTexture(m,
+                       i,
+                       &p.data,
+                       &p.nbytes,
+                       &p.width,
+                       &p.height,
+                       &p.colorspace,
+                       err.data(),
+                       err.size())) {
       free_pixels();
       CopyError(error, error_sz, "texture " + std::to_string(i) + ": " + err.data());
       return nullptr;
     }
-    ntexdata += p.nbytes(m->tex_nchannel[i]);
+    ntexdata += p.nbytes;
   }
 
   // a new model, with ntexdata and nbuffer for the embedded textures
@@ -490,14 +531,16 @@ mjModel* mj_embedAssets(const mjModel* m, char* error, int error_sz) {
     const Pixels& p = pixels[i];
     mjtSize       nbytes;
     if (m->tex_adr[i] >= 0) {
-      nbytes = static_cast<mjtSize>(m->tex_nchannel[i]) * m->tex_width[i] * m->tex_height[i];
+      nbytes = m->tex_datanum[i];
       memcpy(dest->tex_data + adr, m->tex_data + m->tex_adr[i], nbytes);
     } else {
-      nbytes = p.nbytes(m->tex_nchannel[i]);
+      nbytes = p.nbytes;
       memcpy(dest->tex_data + adr, p.data, nbytes);
-      dest->tex_width[i]      = p.width;
-      dest->tex_height[i]     = p.height;
-      dest->tex_colorspace[i] = p.colorspace;
+      dest->tex_datanum[i] = nbytes;
+      dest->tex_width[i]   = p.width;
+      dest->tex_height[i]  = p.height;
+      dest->tex_colorspace[i] =
+          (p.width == 0 && p.height == 0) ? m->tex_colorspace[i] : p.colorspace;
     }
     dest->tex_adr[i]  = adr;
     adr              += nbytes;
@@ -979,8 +1022,14 @@ mjsLight* mjs_addLight(mjsBody* bodyspec, const mjsDefault* defspec) {
 
 // add flex to model
 mjsFlex* mjs_addFlex(mjSpec* s) {
+  return mjs_addFlexDefault(s, nullptr);
+}
+
+
+// add flex to model with default class
+mjsFlex* mjs_addFlexDefault(mjSpec* s, const mjsDefault* defspec) {
   mjCModel* modelC = static_cast<mjCModel*>(s->element);
-  mjCFlex*  flex   = modelC->AddFlex();
+  mjCFlex*  flex   = modelC->AddFlex(UnwrapDefault(defspec));
   return &flex->spec;
 }
 
@@ -1037,6 +1086,54 @@ mjsFlex* mjs_makeFlex(mjsBody*     body,
                       const double origin[3],
                       const char*  file,
                       const mjVFS* vfs) {
+  return mjs_makeFlexDefault(body,
+                             name,
+                             type,
+                             dim,
+                             dof,
+                             count,
+                             cellcount,
+                             spacing,
+                             scale,
+                             radius,
+                             mass,
+                             inertiabox,
+                             equality,
+                             rigid,
+                             flatskin,
+                             elastic2d,
+                             pos,
+                             quat,
+                             origin,
+                             file,
+                             vfs,
+                             nullptr);
+}
+
+
+// add flexcomp with default class: create flex with auto-generated bodies/joints
+mjsFlex* mjs_makeFlexDefault(mjsBody*          body,
+                             const char*       name,
+                             const char*       type,
+                             int               dim,
+                             const char*       dof,
+                             const int         count[3],
+                             const int         cellcount[3],
+                             const double      spacing[3],
+                             const double      scale[3],
+                             double            radius,
+                             double            mass,
+                             double            inertiabox,
+                             int               equality,
+                             int               rigid,
+                             int               flatskin,
+                             int               elastic2d,
+                             const double      pos[3],
+                             const double      quat[4],
+                             const double      origin[3],
+                             const char*       file,
+                             const mjVFS*      vfs,
+                             const mjsDefault* defspec) {
   if (!body || !name) {
     mju_error("mjs_makeFlex: body and name must not be null");
     return nullptr;
@@ -1044,8 +1141,11 @@ mjsFlex* mjs_makeFlex(mjsBody*     body,
 
   mjCModel* model = static_cast<mjCBody*>(body->element)->model;
 
-  // create temporary flexcomp with defaults
-  mjCFlexcomp fcomp;
+  // create temporary flexcomp, inheriting defspec, parent body's default class, or main
+  mjCFlexcomp       fcomp;
+  const mjsDefault* def = defspec ? defspec : mjs_getDefault(body->element);
+  if (!def) { def = mjs_getSpecDefault(&model->spec); }
+  if (def) { fcomp.CopyDefault(static_cast<const mjCDef*>(def->element)); }
   fcomp.name    = name;
   fcomp.type    = FlexcompTypeFromStr(type);
   fcomp.doftype = FlexcompDofFromStr(dof);
@@ -1060,18 +1160,24 @@ mjsFlex* mjs_makeFlex(mjsBody*     body,
     mjuu_copyvec(fcomp.origin, origin, 3);
   }
 
-  // physics
-  fcomp.has_dim               = (dim > 0);
-  fcomp.def.spec.flex->dim    = dim;
-  fcomp.def.spec.flex->radius = radius;
+  // physics (negative radius/flatskin/elastic2d inherit from the default class)
+  fcomp.has_dim            = (dim >= 0);
+  fcomp.def.spec.flex->dim = dim;
+  if (radius >= 0) { fcomp.def.spec.flex->radius = radius; }
   if (mass > 0) fcomp.mass = mass;
-  if (inertiabox > 0) fcomp.inertiabox = inertiabox;
+  if (inertiabox > 0) {
+    fcomp.inertiabox     = inertiabox;
+    fcomp.has_inertiabox = true;
+  }
   fcomp.equality = equality;
   fcomp.rigid    = rigid;
 
-  fcomp.def.spec.flex->flatskin  = flatskin;
-  fcomp.def.spec.flex->elastic2d = elastic2d;
-  fcomp.gen_texcoord             = true;
+  if (flatskin >= 0) {
+    fcomp.def.spec.flex->flatskin = (flatskin != 0);
+    fcomp.has_flatskin            = true;
+  }
+  if (elastic2d >= 0) { fcomp.def.spec.flex->elastic2d = elastic2d; }
+  fcomp.gen_texcoord = true;
 
   // pose
   if (pos) { mjuu_copyvec(fcomp.pos, pos, 3); }
@@ -1729,7 +1835,8 @@ const char* mjs_setToDCMotor(mjsActuator* actuator,
                              double       controller[6],
                              double       thermal[6],
                              double       lugre[5],
-                             int          ctrlspec) {
+                             int          ctrlspec,
+                             double       ironsat) {
   double R      = resistance;                      // electrical resistance
   double Kt     = motorconst ? motorconst[0] : 0;  // torque constant
   double Ke     = motorconst ? motorconst[1] : 0;  // back-EMF constant
@@ -1738,6 +1845,7 @@ const char* mjs_setToDCMotor(mjsActuator* actuator,
   double omega0 = nominal ? nominal[2] : 0;        // no-load speed
 
   if (Kt < 0 || Ke < 0) return "DC motor: motor constants must be non-negative";
+  if (!std::isfinite(ironsat) || ironsat < 0) return "DC motor: ironsat must be non-negative";
 
   // derive Ke from nominal: omega0 = vn*Ke / (Ke^2 + R*B)
   if (vn > 0 && Ke <= 0 && omega0 > 0) {
@@ -1800,6 +1908,7 @@ const char* mjs_setToDCMotor(mjsActuator* actuator,
     if (tau_max == 0 && saturation[1] > 0) {
       if (K <= 0) return "DC motor: current limit requires a positive motor constant";
       tau_max = K * saturation[1];  // tau_max = K * i_max
+      if (ironsat > 0) { tau_max = ironsat * std::tanh(tau_max / ironsat); }
     }
     actuator->forcerange[0] = -tau_max;
     actuator->forcerange[1] = tau_max;
@@ -1877,8 +1986,8 @@ const char* mjs_setToDCMotor(mjsActuator* actuator,
     actdim++;
   }
 
-  // set input mode and activation dimension
-  actuator->gainprm[8] = 0;  // reserved (was input_mode)
+  // set magnetic saturation, input mode, and activation dimension
+  actuator->gainprm[8] = ironsat;  // magnetic saturation torque (0: disabled; gainprm[9] reserved)
   actuator->ctrlspec   = ctrlspec;
   actuator->actdim     = actdim;
 

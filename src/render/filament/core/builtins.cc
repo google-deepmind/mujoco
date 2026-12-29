@@ -93,6 +93,7 @@ class BuiltinBuilder {
     mjrf_defaultMeshConfig(&config);
     config.max_vertices = builder->positions_.size();
     config.max_indices = builder->indices_.size();
+    config.max_wireframe_indices = builder->wireframe_indices_.size();
     config.index_type = mjINDEX_TYPE_U16;
     config.primitive_type = builder->primitive_type_;
     config.num_attributes = builder->texcoords_.empty() ? 2 : 3;
@@ -115,6 +116,10 @@ class BuiltinBuilder {
     }
     data.num_indices = builder->indices_.size();
     data.indices = builder->indices_.data();
+    if (!builder->wireframe_indices_.empty()) {
+      data.num_wireframe_indices = builder->wireframe_indices_.size();
+      data.wireframe_indices = builder->wireframe_indices_.data();
+    }
     data.bounds_min[0] = builder->bounds_min_.x;
     data.bounds_min[1] = builder->bounds_min_.y;
     data.bounds_min[2] = builder->bounds_min_.z;
@@ -132,6 +137,35 @@ class BuiltinBuilder {
   }
 
  protected:
+  void AppendEdge(uint16_t a, uint16_t b) {
+    wireframe_indices_.push_back(a);
+    wireframe_indices_.push_back(b);
+  }
+
+  // Emits unique wireframe edges for an (nx + 1) x (ny + 1) vertex lattice
+  // indexed as `base + x * (ny + 1) + y`. `border_y` includes edges lying on
+  // `y = 0` and `y = ny`; `border_x` includes edges lying on `x = 0` and `nx`.
+  void AppendGridEdges(int base, int nx, int ny, bool border_y = true,
+                       bool border_x = true) {
+    const int stride = ny + 1;
+    const int y_lo = border_y ? 0 : 1;
+    const int y_hi = border_y ? ny : ny - 1;
+    for (int x = 0; x < nx; ++x) {
+      for (int y = y_lo; y <= y_hi; ++y) {
+        const int idx = base + x * stride + y;
+        AppendEdge(idx, idx + stride);
+      }
+    }
+    const int x_lo = border_x ? 0 : 1;
+    const int x_hi = border_x ? nx : nx - 1;
+    for (int x = x_lo; x <= x_hi; ++x) {
+      for (int y = 0; y < ny; ++y) {
+        const int idx = base + x * stride + y;
+        AppendEdge(idx, idx + 1);
+      }
+    }
+  }
+
   void SetBounds(const float3& min, const float3& max) {
     bounds_min_ = min;
     bounds_max_ = max;
@@ -142,6 +176,7 @@ class BuiltinBuilder {
   std::vector<float4> orientations_;
   std::vector<float2> texcoords_;
   std::vector<uint16_t> indices_;
+  std::vector<uint16_t> wireframe_indices_;
   float3 bounds_min_ = {0, 0, 0};
   float3 bounds_max_ = {0, 0, 0};
 };
@@ -197,6 +232,9 @@ class PlaneBuilder : public BuiltinBuilder {
         AppendQuadIndices(indices_, i0, i3, i2, i1);
       }
     }
+    wireframe_indices_.reserve(
+        4 * num_quads_per_axis * (num_quads_per_axis + 1));
+    AppendGridEdges(0, num_quads_per_axis, num_quads_per_axis);
 
     SetBounds({-1, -1, -0.001}, {1, 1, 0.001});
   }
@@ -234,6 +272,7 @@ class HazeBuilder : public BuiltinBuilder {
 
     const int num_indices = 2 * num_slices * kNumIndicesPerQuad;
     indices_.reserve(num_indices);
+    wireframe_indices_.reserve(10 * num_slices);
     for (int k = 0; k < 2; ++k) {
       const int lower_base = k * num_slices;
       const int upper_base = (k + 1) * num_slices;
@@ -241,6 +280,11 @@ class HazeBuilder : public BuiltinBuilder {
         const int next = (j + 1) % num_slices;
         AppendQuadIndices(indices_, lower_base + j, lower_base + next,
                           upper_base + next, upper_base + j);
+        AppendEdge(lower_base + j, lower_base + next);
+        AppendEdge(lower_base + j, upper_base + j);
+        if (k == 1) {
+          AppendEdge(upper_base + j, upper_base + next);
+        }
       }
     }
   }
@@ -350,6 +394,8 @@ class BoxBuilder : public BuiltinBuilder {
     GenerateVerticesForSide(
         {0, 0, -1}, [](float2 pt) { return float3{pt.x, pt.y, -1.0f}; });
 
+    wireframe_indices_.reserve(
+        24 * num_quads_per_axis_ * num_quads_per_axis_);
     for (int i = 0; i < kNumSides; ++i) {
       for (int x = 0; x < num_quads_per_axis_; ++x) {
         for (int y = 0; y < num_quads_per_axis_; ++y) {
@@ -366,6 +412,11 @@ class BoxBuilder : public BuiltinBuilder {
           }
         }
       }
+      // Faces are ordered ±Y (0, 1), ±X (2, 3), ±Z (4, 5): emit shared X/Z
+      // borders on ±Y, remaining Y borders on ±X, and interior lines only on ±Z.
+      AppendGridEdges(i * vertices_per_side, num_quads_per_axis_,
+                      num_quads_per_axis_, /*border_y=*/i < 4,
+                      /*border_x=*/i < 2);
     }
 
     SetBounds({-1, -1, -1}, {1, 1, 1});
@@ -424,6 +475,7 @@ class TubeBuilder : public BuiltinBuilder {
 
     const int num_indices = kNumIndicesPerQuad * num_slices * num_stacks;
     indices_.reserve(num_indices);
+    wireframe_indices_.reserve(2 * (2 * num_stacks + 1) * num_slices);
 
     const int num_vertices_in_spine = num_stacks + 1;
     for (int i = 0; i < num_slices; ++i) {
@@ -435,6 +487,11 @@ class TubeBuilder : public BuiltinBuilder {
         const int i2 = next_base_idx + 1;
         const int i3 = next_base_idx + 0;
         AppendQuadIndices(indices_, i0, i3, i2, i1);
+        AppendEdge(i0, i1);
+        AppendEdge(i0, i3);
+        if (j + 1 == num_stacks) {
+          AppendEdge(i1, i2);
+        }
       }
     }
 
@@ -500,8 +557,13 @@ class ConeBuilder : public BuiltinBuilder {
         (num_slices * kNumIndicesPerTriangle) +
         ((num_stacks - 1) * num_slices * kNumIndicesPerQuad);
     indices_.reserve(num_indices);
-    for (int j = 0; j < num_slices * 3; ++j) {
-      indices_.push_back(j);
+    wireframe_indices_.reserve(4 * num_stacks * num_slices);
+    for (int j = 0; j < num_slices; ++j) {
+      indices_.push_back(3 * j);
+      indices_.push_back(3 * j + 1);
+      indices_.push_back(3 * j + 2);
+      AppendEdge(3 * j, 3 * j + 1);
+      AppendEdge(3 * j + 2, 3 * j);
     }
 
     int quad_idx = num_slices * 3;
@@ -513,6 +575,8 @@ class ConeBuilder : public BuiltinBuilder {
         const int i3 = quad_idx + 3;
         quad_idx += 4;
         AppendQuadIndices(indices_, i0, i1, i2, i3);
+        AppendEdge(i0, i1);
+        AppendEdge(i0, i3);
       }
     }
 
@@ -565,11 +629,14 @@ class DiskBuilder : public BuiltinBuilder {
         num_slices * kNumIndicesPerTriangle +
         (num_rings - 1) * num_slices * kNumIndicesPerQuad;
     indices_.reserve(num_indices);
+    wireframe_indices_.reserve(4 * num_rings * num_slices);
     for (int i = 0; i < num_slices; ++i) {
       const int next = (i + 1) % num_slices;
       indices_.push_back(0);
       indices_.push_back(1 + i);
       indices_.push_back(1 + next);
+      AppendEdge(0, 1 + i);
+      AppendEdge(1 + i, 1 + next);
     }
     for (int r = 1; r < num_rings; ++r) {
       const int inner_base = 1 + (r - 1) * num_slices;
@@ -578,6 +645,8 @@ class DiskBuilder : public BuiltinBuilder {
         const int next = (i + 1) % num_slices;
         AppendQuadIndices(indices_, inner_base + i, outer_base + i,
                           outer_base + next, inner_base + next);
+        AppendEdge(inner_base + i, outer_base + i);
+        AppendEdge(outer_base + i, outer_base + next);
       }
     }
 
@@ -652,6 +721,7 @@ class SphereBuilder : public BuiltinBuilder {
     const int num_indices = (2 * num_tris_polar_cap * kNumIndicesPerTriangle) +
                             (num_quads_body * kNumIndicesPerQuad);
     indices_.reserve(num_indices);
+    wireframe_indices_.reserve(2 * (2 * num_stacks + 1) * num_slices);
 
     // North polar cap — each triangle uses its own pole vertex.
     const uint16_t first_ring_start = 0;
@@ -659,6 +729,8 @@ class SphereBuilder : public BuiltinBuilder {
       indices_.push_back(north_pole_start + lon);
       indices_.push_back(first_ring_start + lon);
       indices_.push_back(first_ring_start + lon + 1);
+      AppendEdge(north_pole_start + lon, first_ring_start + lon);
+      AppendEdge(first_ring_start + lon, first_ring_start + lon + 1);
     }
 
     // Latitudinal quad strips — no index wrapping needed thanks to seam column.
@@ -671,6 +743,8 @@ class SphereBuilder : public BuiltinBuilder {
         const int i2 = south_start + lon + 1;
         const int i3 = north_start + lon + 1;
         AppendQuadIndices(indices_, i0, i1, i2, i3);
+        AppendEdge(i0, i1);
+        AppendEdge(i1, i2);
       }
     }
 
@@ -680,6 +754,7 @@ class SphereBuilder : public BuiltinBuilder {
       indices_.push_back(south_pole_start + lon);
       indices_.push_back(last_ring_start + lon + 1);
       indices_.push_back(last_ring_start + lon);
+      AppendEdge(south_pole_start + lon, last_ring_start + lon);
     }
 
     SetBounds({-1, -1, -1}, {1, 1, 1});
@@ -751,6 +826,7 @@ class DomeBuilder : public BuiltinBuilder {
     const int num_indices = (num_tris_polar_cap * kNumIndicesPerTriangle) +
                             (num_quads_body * kNumIndicesPerQuad);
     indices_.reserve(num_indices);
+    wireframe_indices_.reserve(4 * num_stacks * num_slices);
 
     // Polar cap — each triangle uses its own pole vertex.
     const uint16_t first_ring_start = 0;
@@ -758,6 +834,8 @@ class DomeBuilder : public BuiltinBuilder {
       indices_.push_back(pole_start + lon);
       indices_.push_back(first_ring_start + lon);
       indices_.push_back(first_ring_start + lon + 1);
+      AppendEdge(pole_start + lon, first_ring_start + lon);
+      AppendEdge(first_ring_start + lon, first_ring_start + lon + 1);
     }
 
     // Latitudinal quad strips.
@@ -770,6 +848,8 @@ class DomeBuilder : public BuiltinBuilder {
         const int i2 = south_start + lon + 1;
         const int i3 = north_start + lon + 1;
         AppendQuadIndices(indices_, i0, i1, i2, i3);
+        AppendEdge(i0, i1);
+        AppendEdge(i1, i2);
       }
     }
 

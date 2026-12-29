@@ -131,10 +131,14 @@ class _BlockKeys:
   inverse: wp.array2d[int]
 
 
+# Written inline, Warp emits this literal as an int32 and Clang warns on every CPU compile.
+_SIGN_BIT = wp.constant(wp.uint32(0x80000000))
+
+
 @wp.func
 def float_key(bits: wp.uint32) -> wp.uint32:
   """Total ordering of float bits, including signed zero and NaNs."""
-  return wp.where((bits & wp.uint32(0x80000000)) != wp.uint32(0), ~bits, bits ^ wp.uint32(0x80000000))
+  return wp.where((bits & _SIGN_BIT) != wp.uint32(0), ~bits, bits ^ _SIGN_BIT)
 
 
 @wp.func
@@ -548,6 +552,11 @@ def _contact_unsorted(
       unsorted_out[0] = nacon_in[0]
 
 
+@wp.func
+def _is_contact(row_type: int) -> bool:
+  return row_type >= int(types.ConstraintType.CONTACT_FRICTIONLESS) and row_type <= int(types.ConstraintType.CONTACT_ELLIPTIC)
+
+
 @wp.kernel
 def _contact_row_rank(
   # Model:
@@ -591,7 +600,7 @@ def _contact_row_rank(
   for i in range(wp.min(nrow, contact_efc_address_in.shape[1])):
     row = contact_efc_address_in[conid, i]
     if row >= 0 and row < count:
-      if efc_type_in[worldid, row] >= int(types.ConstraintType.CONTACT_FRICTIONLESS) and efc_id_in[worldid, row] == conid:
+      if _is_contact(efc_type_in[worldid, row]) and efc_id_in[worldid, row] == conid:
         rows += 1
   if rows == 0:
     return
@@ -604,7 +613,7 @@ def _contact_row_rank(
   previous = int(-1)
   before = int(0)
   for row in range(count):
-    if efc_type_in[worldid, row] >= int(types.ConstraintType.CONTACT_FRICTIONLESS):
+    if _is_contact(efc_type_in[worldid, row]):
       other = efc_id_in[worldid, row]
       if other != previous:
         previous = other
@@ -656,7 +665,7 @@ def _constraint_primary(
     return
   row_type = efc_type_in[worldid, row]
   id = efc_id_in[worldid, row]
-  if row_type < int(types.ConstraintType.CONTACT_FRICTIONLESS):
+  if not _is_contact(row_type):
     efc_Jqvel_out[worldid, row] = 0.0
   subtype = int(0)
   component = int(0)
@@ -675,7 +684,7 @@ def _constraint_primary(
     # Jacobian tie-break (-1 < +1) would put the upper row first and split the two-row block.
     if row > 0 and efc_type_in[worldid, row - 1] == row_type and efc_id_in[worldid, row - 1] == id:
       component = 1
-  elif row_type >= int(types.ConstraintType.CONTACT_FRICTIONLESS):
+  elif _is_contact(row_type):
     # A row that its contact addresses is ordered by the rank of that contact and by its component,
     # not by the contact index. Components that the contact does not use cannot claim a row.
     if id >= 0 and id < wp.min(nacon_in[0], rank_in.shape[0]):
@@ -688,8 +697,13 @@ def _constraint_primary(
             id = rank_in[id]
             component = i
             break
+  # Keep capstan blocks in the friction section [ne, ne + nf), contiguous and in bend order by id.
+  sort_type = row_type
+  if row_type == int(types.ConstraintType.FRICTION_CAPSTAN):
+    sort_type = int(types.ConstraintType.FRICTION_TENDON)
+    subtype = 1
   # Force reconstruction requires all connects before welds, regardless of XML equality IDs.
-  keys_out[worldid, row] = wp.vec4i(row_type, subtype, id, component)
+  keys_out[worldid, row] = wp.vec4i(sort_type, subtype, id, component)
 
 
 @wp.func
@@ -842,6 +856,25 @@ def _remap_friction(
   row = dof_frictionadr_in[worldid, dofid]
   if row >= 0 and row < count_in[worldid]:
     dof_frictionadr_out[worldid, dofid] = inverse_in[worldid, row]
+
+
+@wp.kernel
+def _remap_capstan(
+  # Data in:
+  nf_in: wp.array[int],
+  capblock_efcadr_in: wp.array2d[int],
+  # In:
+  count_in: wp.array[int],
+  inverse_in: wp.array2d[int],
+  # Data out:
+  capblock_efcadr_out: wp.array2d[int],
+):
+  worldid, blockid = wp.tid()
+  if nf_in[worldid] == 0:
+    return
+  row = capblock_efcadr_in[worldid, blockid]
+  if row >= 0 and row < count_in[worldid]:
+    capblock_efcadr_out[worldid, blockid] = inverse_in[worldid, row]
 
 
 @wp.kernel
@@ -1207,6 +1240,12 @@ def constraints(m: types.Model, d: types.Data, nnz: wp.array | None = None):
     dim=d.dof_frictionadr.shape,
     inputs=[d.nf, d.dof_frictionadr, count, inverse],
     outputs=[d.dof_frictionadr],
+  )
+  wp.launch(
+    _remap_capstan,
+    dim=d.capblock_efcadr.shape,
+    inputs=[d.nf, d.capblock_efcadr, count, inverse],
+    outputs=[d.capblock_efcadr],
   )
 
   # Every row field moves through one packed copy: one launch out and one launch back, instead of a

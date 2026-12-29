@@ -17,7 +17,8 @@ Quick Start
 
 - **In the browser (zero install)**: Open `live.mujoco.org <https://live.mujoco.org>`__ and drag-and-drop any ``.xml``,
   ``.mjb``, or ``.mjz`` model onto the canvas, or share a model URL via ``?model=github:<org>/<repo>/<branch>/<path>``
-  (see :ref:`MuJoCo Live <StudioLive>`).
+  (see :ref:`MuJoCo Live <StudioLive>`). Use ``.xml`` or ``.mjz`` when sharing models; ``.mjb`` files are
+  version-specific and intended for trusted, locally compiled models.
 - **Standalone desktop app**: Download the `latest release <https://github.com/google-deepmind/mujoco/releases>`__ and
   open ``MuJoCoStudio.app`` on macOS, ``bin\mujoco_studio.exe`` on Windows, or ``bin/mujoco_studio`` on Linux (see
   :ref:`Standalone Application <StudioApp>`).

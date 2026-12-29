@@ -53,10 +53,11 @@ MJAPI mjModel* mj_compile(mjSpec* s, const mjVFS* vfs);
 // Recompile spec to model, preserving the state, return 0 on success.
 MJAPI int mj_recompile(mjSpec* s, const mjVFS* vfs, mjModel* m, mjData* d);
 
-// Decode texture id into pixels; return 0 on success.
+// Decode texture id into pixels (or raw bytes with width=height=0 for KTX); return 0 on success.
 MJAPI int mj_loadTexture(const mjModel* m,
                          int            id,
                          mjtByte**      data,
+                         mjtSize*       nbytes,
                          int*           width,
                          int*           height,
                          int*           colorspace,
@@ -150,6 +151,9 @@ MJAPI mjsSensor* mjs_addSensor(mjSpec* s);
 // Add flex.
 MJAPI mjsFlex* mjs_addFlex(mjSpec* s);
 
+// Add flex with default class.
+MJAPI mjsFlex* mjs_addFlexDefault(mjSpec* s, const mjsDefault* def);
+
 // Add flexcomp: create flex with auto-generated bodies/joints, return flex spec.
 MJAPI mjsFlex* mjs_makeFlex(mjsBody*     body,
                             const char*  name,
@@ -172,6 +176,30 @@ MJAPI mjsFlex* mjs_makeFlex(mjsBody*     body,
                             const double origin[3],
                             const char*  file,
                             const mjVFS* vfs);
+
+// Add flexcomp with default class: create flex with auto-generated bodies/joints, return flex spec.
+MJAPI mjsFlex* mjs_makeFlexDefault(mjsBody*          body,
+                                   const char*       name,
+                                   const char*       type,
+                                   int               dim,
+                                   const char*       dof,
+                                   const int         count[3],
+                                   const int         cellcount[3],
+                                   const double      spacing[3],
+                                   const double      scale[3],
+                                   double            radius,
+                                   double            mass,
+                                   double            inertiabox,
+                                   int               equality,
+                                   int               rigid,
+                                   int               flatskin,
+                                   int               elastic2d,
+                                   const double      pos[3],
+                                   const double      quat[4],
+                                   const double      origin[3],
+                                   const char*       file,
+                                   const mjVFS*      vfs,
+                                   const mjsDefault* def);
 
 // Add contact pair.
 MJAPI mjsPair* mjs_addPair(mjSpec* s, const mjsDefault* def);
@@ -289,7 +317,8 @@ MJAPI const char* mjs_setToDCMotor(mjsActuator* actuator,
                                    double       controller[6],
                                    double       thermal[6],
                                    double       lugre[5],
-                                   int          ctrlspec);
+                                   int          ctrlspec,
+                                   double       ironsat);
 
 
 //---------------------------------- Add assets ----------------------------------------------------

@@ -59,6 +59,9 @@ class RemoteUi {
 
     // Called when the server pushes Studio's theme over /ui.
     virtual void OnTheme(std::string_view theme) {}
+
+    // Called when the server requests a screenshot over /ui.
+    virtual void OnScreenshotRequest(uint32_t request_id, bool include_ui) {}
   };
 
   explicit RemoteUi(Callbacks& callbacks) : callbacks_(callbacks) {}
@@ -116,6 +119,38 @@ class RemoteUi {
   // Sends a browser-initiated theme name ("light", "dark" or "classic") over
   // /ui if a session is open.
   void SendTheme(std::string_view theme);
+
+  // Fixed size of the MJSC binary header prefixed to screenshot uploads.
+  static constexpr size_t kScreenshotHeaderBytes = 28u;
+
+  // Maximum payload bytes for SendScreenshot (64 MiB WebSocket cap minus the
+  // 28-byte MJSC header).
+  static constexpr size_t kMaxScreenshotPayloadBytes =
+      (64u * 1024u * 1024u) - kScreenshotHeaderBytes;
+
+  struct Screenshot {
+    uint32_t request_id = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool include_ui = false;
+    bool compressed = false;
+    double sim_time = 0.0;
+    netui::BytesView payload;
+  };
+
+  // Sends a captured RGB screenshot over /ui framed with the 28-byte MJSC
+  // header (see web_server.py). Returns true if queued on the open socket.
+  bool SendScreenshot(const Screenshot& screenshot);
+
+  // Writes the 28-byte MJSC header into the leading kScreenshotHeaderBytes of
+  // `frame` (ignoring `header.payload`) and sends `frame` without copying the
+  // payload. Returns false if `frame` is smaller than kScreenshotHeaderBytes or
+  // exceeds the payload limit.
+  bool SendScreenshotFrame(const Screenshot& header, netui::Bytes& frame);
+
+  // Sends a 0x0 MJSC failure reply carrying a short UTF-8 `reason`.
+  bool SendScreenshotError(uint32_t request_id, bool include_ui,
+                           std::string_view reason);
 
   // Uploads any CPU-buffered textures without GPU handles yet once the GPU
   // context becomes ready.

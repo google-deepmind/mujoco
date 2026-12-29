@@ -29,7 +29,6 @@ class ModelScene:
   ):
     self._resources = mjrf.ModelResources(ctx, model)
     self._scene = scene or ctx.create_scene(mjrf.SceneParams())
-    self._scene.configure_from_model(model)
     self._lights = mjrf.ModelLights(self._scene, self._resources)
     self._renderables = mjrf.ModelRenderables(self._scene, self._resources)
 

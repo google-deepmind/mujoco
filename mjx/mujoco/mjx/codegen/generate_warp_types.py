@@ -330,7 +330,35 @@ _FLATTEN_UNFLATTEN = """
 """
 
 _NESTED_DATACLASS_MANUAL_METHODS = {
-    'TileSet': """
+    'LaneSet': (
+        """
+  def __eq__(self, other) -> bool:
+    if self.__class__ is not other.__class__:
+      return NotImplemented
+    return (
+        self.group == other.group
+        and np.array_equal(np.asarray(self.lane), np.asarray(other.lane))
+        and np.array_equal(
+            np.asarray(self.ancestorid), np.asarray(other.ancestorid)
+        )
+    )
+
+  def __hash__(self) -> int:
+    lane = np.asarray(self.lane)
+    ancestorid = np.asarray(self.ancestorid)
+    return hash((
+        self.group,
+        lane.dtype.str,
+        lane.shape,
+        lane.tobytes(),
+        ancestorid.dtype.str,
+        ancestorid.shape,
+        ancestorid.tobytes(),
+    ))
+"""
+    ),
+    'TileSet': (
+        """
   def __eq__(self, other) -> bool:
     if self.__class__ is not other.__class__:
       return NotImplemented
@@ -341,7 +369,8 @@ _NESTED_DATACLASS_MANUAL_METHODS = {
   def __hash__(self) -> int:
     adr = np.asarray(self.adr)
     return hash((self.size, adr.dtype.str, adr.shape, adr.tobytes()))
-""",
+"""
+    ),
 }
 
 
@@ -561,6 +590,7 @@ def main(argv):
 
   write_header(target_fpath)
   # TODO(btaba): consider automated grabbing of nested dataclasses from mjwarp.
+  write_nested_dataclass(target_fpath, mjwarp._src.types.LaneSet)
   write_nested_dataclass(target_fpath, mjwarp._src.types.TileSet)
   write_nested_dataclass(target_fpath, mjwarp._src.types.BlockDim)
 

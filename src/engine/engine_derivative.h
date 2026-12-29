@@ -35,6 +35,7 @@ MJAPI void mjd_quatIntegrate(const mjtNum vel[3], mjtNum scale,
 
 // analytical derivative of smooth forces w.r.t velocities:
 //   d->qDeriv = d (qfrc_actuator + qfrc_passive - [qfrc_bias]) / d qvel
+//   requires valid d->crb (computed by mj_crb) when flg_bias is nonzero
 MJAPI void mjd_smooth_vel(const mjModel* m, mjData* d, int flg_bias);
 
 // add (d qfrc_actuator / d qvel) to qDeriv
@@ -161,17 +162,22 @@ mjtNum mjd_actuatorLenDeriv(const mjModel* m, const mjData* d, int i);
 // d(force)/d(velocity) of actuator i: all gain and bias types
 mjtNum mjd_actuatorVelDeriv(const mjModel* m, const mjData* d, int i);
 
+// add asymmetric actuator-efficiency midpoint damping (-mu_dif * d qfrc_actuator / d qvel)
+// to d->qDeriv for implicit integration (kept out of mjd_smooth_vel)
+void mjd_actuatorEfficiency_vel(const mjModel* m, mjData* d);
+
 // does this standard flex contribute implicit stiffness under the given term flags?
 mjtBool mjd_flexStiff_active(const mjModel* m, int f, int flg_bend, int flg_stretch);
 mjtBool mjd_flexStiff_activeGen(const mjModel* m, int f, int flg_bend, int flg_stretch,
                                 int flg_general);
 
 // single-pass mjd_flexStiff_assembleGen: fills rownnz and rowadr (nv), allocates colind and val
-// (nnz) from the arena once the pattern is known, and fills them; returns nnz
+// (nnz) from the arena once the pattern is known, and fills them; skips non-awake flexes when
+// sleep_filter is set; returns nnz
 int mjd_flexStiff_assembleGenArena(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
                                    int** colind, mjtNum** val, mjtNum s1, mjtNum s2,
                                    int flg_bend, int flg_stretch, const mjtNum* Krot,
-                                   int flg_general);
+                                   int flg_general, int sleep_filter);
 
 // upper bound on the stack bytes of the pattern passes of the general assembly (no values)
 size_t mjd_flexStiff_assembleGenStack(const mjModel* m, int flg_bend, int flg_stretch,
@@ -180,10 +186,15 @@ size_t mjd_flexStiff_assembleGenStack(const mjModel* m, int flg_bend, int flg_st
 // is this interpolated flex processed by mjd_flexInterp_mul?
 mjtBool mjd_flexInterp_processed(const mjModel* m, int f);
 
-// compute res += (s1 + s2*damping) * J'*K*J * vec for interpolated flexes in [first, last)
+// precompute unscaled K_rot for processed interpolated flexes, optionally skipping non-awake ones
+void mjd_flexInterp_cacheKrotSleep(const mjModel* m, mjData* d, mjtNum* K_rot_out,
+                                   int sleep_filter);
+
+// compute res += (s1 + s2*damping) * J'*K*J * vec for interpolated flexes in [first, last),
+// skipping non-awake flexes when sleep_filter is set (using flex_awake if non-NULL)
 void mjd_flexInterp_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
                              mjtNum s1, mjtNum s2, const mjtNum* K_rot_cache,
-                             int first, int last);
+                             int first, int last, int sleep_filter, const mjtByte* flex_awake);
 
 // compute res += scale * K_bend * vec for standard (non-interp) 2D flex bending
 //   scale = s1 + s2 * max(0, flex_damping[f])  per flex

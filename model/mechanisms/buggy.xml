@@ -1,0 +1,558 @@
+<!-- Copyright 2026 DeepMind Technologies Limited
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<mujoco model="buggy">
+  <option timestep="0.001" integrator="discrete"/>
+  <statistic center="0 0 0.36" extent="2.2"/>
+  <visual>
+    <global elevation="-18" azimuth="142"/>
+    <map shadowclip="6" haze="0.7"/>
+    <headlight ambient=".25 .25 .25" specular=".2 .2 .2"/>
+    <rgba haze=".31 .305 .34 1"/>
+  </visual>
+  <asset>
+    <texture name="ibl" builtin="gradient" rgb1=".25 .3 .45" rgb2=".55 .5 .45" width="32" height="32"/>
+    <texture type="skybox" builtin="gradient" rgb1=".12 .16 .28" rgb2=".5 .45 .4" width="32" height="512"/>
+    <texture name="floor" type="2d" builtin="checker" rgb1=".1 .2 .3" rgb2=".2 .3 .4" width="512" height="512"/>
+    <material name="floor" texture="floor" texrepeat="1 1" texuniform="true" reflectance=".08"/>
+    <material name="dark_steel" rgba=".20 .25 .31 1" specular=".6" shininess=".45" metallic=".45" roughness=".38"/>
+    <material name="steel" rgba=".36 .44 .52 1" specular=".65" shininess=".55" metallic=".45" roughness=".34"/>
+    <material name="aluminum" rgba=".76 .80 .84 1" specular=".82" shininess=".72" metallic=".65" roughness=".24"/>
+    <material name="chrome" rgba=".88 .90 .93 1" specular=".92" shininess=".88" metallic=".85" roughness=".14"/>
+    <material name="brass" rgba=".92 .68 .24 1" specular=".78" shininess=".65" metallic=".68" roughness=".24"/>
+    <material name="teal" rgba=".16 .58 .66 1" specular=".42" shininess=".4" metallic=".18" roughness=".4"/>
+    <material name="coral" rgba=".86 .38 .22 1" specular=".42" shininess=".4" metallic=".15" roughness=".4"/>
+    <material name="rubber" rgba=".13 .14 .16 1" specular=".08" shininess=".12" roughness=".88"/>
+    <material name="lamp" rgba="1.0 .93 .72 1" emission="1.8" roughness=".15"/>
+    <material name="taillight" rgba=".85 .08 .05 1" emission=".3" roughness=".3"/>
+    <material name="bump" rgba=".54 .50 .44 1" specular=".20" shininess=".24" roughness=".68"/>
+  </asset>
+  <default>
+    <geom contype="0" conaffinity="0"/>
+    <site group="3"/>
+    <equality solref="0.002 1" solimp="0.999 0.9999 0.0005"/>
+    <default class="tube">
+      <geom type="capsule" size="0.015" material="dark_steel" mass="0.35"/>
+    </default>
+    <default class="cage">
+      <geom type="capsule" size="0.013" material="dark_steel" mass="0.22"/>
+    </default>
+    <default class="arm">
+      <geom type="capsule" size="0.013" material="teal" mass="0.45"/>
+    </default>
+    <default class="coil">
+      <geom type="capsule" size="0.0055" material="coral" mass="0.008"/>
+    </default>
+    <default class="spoke">
+      <geom type="capsule" size="0.013" material="aluminum" mass="0.08"/>
+    </default>
+    <default class="bj">
+      <geom size="0.017" material="brass" mass="0.06"/>
+    </default>
+    <default class="bump">
+      <geom type="capsule" contype="1" material="bump"/>
+    </default>
+    <default class="tie_jnt">
+      <joint range="-50 50" damping="0.02" armature="0.0005"/>
+    </default>
+    <default class="low_jnt">
+      <joint axis="1 0 0" range="-28 28" damping="0.5" armature="0.002"/>
+    </default>
+    <default class="up_jnt">
+      <joint axis="1 0 0" range="-32 32" damping="0.3" armature="0.002"/>
+    </default>
+    <default class="lbj">
+      <joint type="ball" damping="0.2" armature="0.002"/>
+    </default>
+    <default class="shock_piv">
+      <joint axis="1 0 0" range="-35 35" damping="0.05" armature="0.0005"/>
+    </default>
+    <default class="shock">
+      <joint type="slide" range="-0.08 0.08" armature="0.05" solreflimit="0.002 1"/>
+      <default class="shock_front">
+        <joint stiffness="11000" damping="900" springref="0.0485"/>
+      </default>
+      <default class="shock_rear">
+        <joint stiffness="12000" damping="950" springref="0.0515"/>
+      </default>
+    </default>
+  </default>
+  <worldbody>
+    <light type="image" texture="ibl" intensity="10000"/>
+    <camera name="hero" pos="2.50 -2.08 1.18" xyaxes="0.640 0.768 0 -0.228 0.190 0.955"/>
+    <geom name="floor" type="plane" size="0 0 0.01" contype="1" material="floor"/>
+    <!-- Submerged-capsule suspension proving-ground track -->
+    <!-- Symmetric speed bumps -->
+    <geom class="bump" fromto="4.6 -2.1 -0.365 4.6 2.1 -0.365" size="0.42"/>
+    <geom class="bump" fromto="7.4 -2.1 -0.35 7.4 2.1 -0.35" size="0.42"/>
+    <geom class="bump" fromto="10.4 -2.1 -0.365 10.4 2.1 -0.365" size="0.45"/>
+    <geom class="bump" fromto="13.6 -2.1 -0.365 13.6 2.1 -0.365" size="0.45"/>
+    <!-- Staggered alternating washboard -->
+    <replicate count="4" offset="3.1 0 0">
+      <geom class="bump" fromto="17.2 0.26 -0.32 17.2 2.2 -0.32" size="0.4"/>
+      <geom class="bump" fromto="18.75 -2.2 -0.32 18.75 -0.26 -0.32" size="0.4"/>
+    </replicate>
+    <!-- Diagonal rollers -->
+    <geom class="bump" fromto="31.2647 -2.02034 -0.36 32.7353 2.02034 -0.36" size="0.44"/>
+    <geom class="bump" fromto="35.7353 -2.02034 -0.36 34.2647 2.02034 -0.36" size="0.44"/>
+    <geom class="bump" fromto="37.2647 -2.02034 -0.36 38.7353 2.02034 -0.36" size="0.44"/>
+    <geom class="bump" fromto="41.7353 -2.02034 -0.36 40.2647 2.02034 -0.36" size="0.44"/>
+    <!-- Broad rhythmic whoops -->
+    <replicate count="4" offset="3.3 0 0">
+      <geom class="bump" fromto="45.5 -2.2 -0.68 45.5 2.2 -0.68" size="0.8"/>
+    </replicate>
+
+    <!-- Free-floating tubular buggy chassis (+x forward) -->
+    <body name="chassis" pos="0 0 0.30">
+      <freejoint name="root"/>
+      <light type="directional" mode="trackcom" pos="-7.5 -5 5.2" dir="0.72 0.48 -0.50" diffuse=".95 .90 .82" specular=".28 .26 .24" intensity="92000" bulbradius="0.06"/>
+      <light mode="trackcom" pos="2.6 -3.4 4.4" dir="-0.38 0.54 -0.75" cutoff="55" softness="1" range="26" diffuse=".40 .42 .46" intensity="2600000" castshadow="false"/>
+      <light type="directional" mode="trackcom" pos="5 5 6" dir="-0.50 -0.46 -0.73" diffuse=".25 .35 .50" specular=".08 .10 .12" intensity="38000" castshadow="false"/>
+      <camera name="track" mode="trackcom" pos="-3.4 -1.9 1.45" xyaxes="0.488 -0.873 0 0.256 0.143 0.956"/>
+      <camera name="chase" mode="trackcom" pos="-4.0 0 1.35" xyaxes="0 -1 0 0.242 0 0.970"/>
+
+      <!-- Floor pan, nose skid, bulkhead, battery, mid-rear engine, seat, lights -->
+      <geom type="box" pos="0 0 -0.13" size="1.06 0.195 0.008" material="steel" mass="4.5"/>
+      <geom type="box" pos="0.01 0 -0.13" size="0.46 0.33 0.008" material="steel" mass="4.0"/>
+      <geom type="box" pos="0.88 0 -0.055" size="0.13 0.14 0.065" material="steel" mass="26.0"/>
+      <geom type="box" pos="0.88 0 0.018" size="0.11 0.12 0.007" material="aluminum" mass="1.0"/>
+      <geom type="box" pos="0.48 0 0.04" size="0.01 0.28 0.17" material="steel" mass="1.2"/>
+      <!-- Mid-rear powertrain block and twin exhausts -->
+      <geom type="box" pos="-0.74 0 -0.02" size="0.24 0.15 0.10" material="steel" mass="40.0"/>
+      <geom type="box" pos="-0.74 0 0.095" size="0.20 0.12 0.018" material="aluminum" mass="1.5"/>
+      <geom type="cylinder" pos="-0.74 0.12 0.02" euler="0 90 0" size="0.036 0.16" material="dark_steel" mass="0.8"/>
+      <geom type="cylinder" pos="-0.74 -0.12 0.02" euler="0 90 0" size="0.036 0.16" material="dark_steel" mass="0.8"/>
+      <geom type="capsule" fromto="-0.88 -0.10 0.04 -1.04 -0.11 0.02" size="0.016" material="chrome" mass="0.25"/>
+      <geom type="capsule" fromto="-1.04 -0.11 0.02 -1.16 -0.12 0.01" size="0.016" material="chrome" mass="0.15"/>
+      <geom type="capsule" fromto="-0.88 0.10 0.04 -1.04 0.11 0.02" size="0.016" material="chrome" mass="0.25"/>
+      <geom type="capsule" fromto="-1.04 0.11 0.02 -1.16 0.12 0.01" size="0.016" material="chrome" mass="0.15"/>
+      <!-- Bucket seat and driver ballast -->
+      <geom type="box" pos="-0.08 0 -0.085" size="0.22 0.19 0.03" material="rubber" mass="6.0"/>
+      <geom type="box" pos="-0.28 0 0.12" euler="0 -22 0" size="0.03 0.18 0.21" material="rubber" mass="6.0"/>
+      <geom type="box" pos="-0.08 0.19 -0.02" size="0.20 0.018 0.075" material="rubber" mass="0.6"/>
+      <geom type="box" pos="-0.08 -0.19 -0.02" size="0.20 0.018 0.075" material="rubber" mass="0.6"/>
+      <!-- Steering column housing and wheel -->
+      <geom type="cylinder" fromto="0.78 -0.18 -0.10 0.78 0.18 -0.10" size="0.022" material="dark_steel" mass="1.5"/>
+      <geom type="cylinder" fromto="0.78 0 -0.10 0.25 0 0.277" size="0.014" material="steel" mass="0.5"/>
+      <geom type="cylinder" pos="0.25 0 0.277" euler="0 -54.5 0" size="0.036 0.014" material="aluminum" mass="0.2"/>
+      <frame pos="0.25 0 0.277" euler="0 -54.575 0">
+        <replicate count="12" euler="0 0 -30">
+          <geom type="capsule" fromto="0 0.125 0 0.0625 0.108253175 0" size="0.011" material="rubber" mass="0.025"/>
+        </replicate>
+        <geom type="capsule" fromto="0 0 0 0 0.12 0" size="0.009" material="aluminum" mass="0.03"/>
+        <geom type="capsule" fromto="0 0 0 0 -0.12 0" size="0.009" material="aluminum" mass="0.03"/>
+        <geom type="capsule" fromto="0 0 0 -0.12 0 0" size="0.009" material="aluminum" mass="0.03"/>
+      </frame>
+      <!-- Headlights mounted on front crossbar and flush rear taillight bar -->
+      <geom type="cylinder" pos="1.09 -0.14 0.122" euler="0 90 0" size="0.038 0.024" material="dark_steel" mass="0.15"/>
+      <geom type="cylinder" pos="1.115 -0.14 0.122" euler="0 90 0" size="0.031 0.004" material="lamp" mass="0.02"/>
+      <geom type="capsule" fromto="1.06 -0.14 0.08 1.09 -0.14 0.095" size="0.007" material="dark_steel" mass="0.02"/>
+      <geom type="cylinder" pos="1.09 0.14 0.122" euler="0 90 0" size="0.038 0.024" material="dark_steel" mass="0.15"/>
+      <geom type="cylinder" pos="1.115 0.14 0.122" euler="0 90 0" size="0.031 0.004" material="lamp" mass="0.02"/>
+      <geom type="capsule" fromto="1.06 0.14 0.08 1.09 0.14 0.095" size="0.007" material="dark_steel" mass="0.02"/>
+      <geom type="box" pos="-1.078 0 0.08" size="0.010 0.16 0.016" material="taillight" mass="0.1"/>
+      <!-- Nose panel (tucked inside tapered hood rails) -->
+      <geom type="box" pos="0.69 0 0.21" euler="0 2.7 0" size="0.20 0.185 0.006" material="aluminum" mass="0.5"/>
+
+      <geom class="tube" fromto="-1.08 0.2 -0.13 1.08 0.2 -0.13"/>
+      <geom class="tube" fromto="-1.08 -0.2 -0.13 1.08 -0.2 -0.13"/>
+      <geom class="tube" fromto="0.68 0.2 -0.13 0.48 0.34 -0.13"/>
+      <geom class="tube" fromto="0.68 -0.2 -0.13 0.48 -0.34 -0.13"/>
+      <geom class="tube" fromto="0.48 0.34 -0.13 -0.46 0.34 -0.13"/>
+      <geom class="tube" fromto="0.48 -0.34 -0.13 -0.46 -0.34 -0.13"/>
+      <geom class="tube" fromto="-0.46 0.34 -0.13 -0.68 0.2 -0.13"/>
+      <geom class="tube" fromto="-0.46 -0.34 -0.13 -0.68 -0.2 -0.13"/>
+      <geom class="tube" fromto="-1.08 0.2 -0.13 -1.08 -0.2 -0.13"/>
+      <geom class="tube" fromto="-0.74 0.2 -0.13 -0.74 -0.2 -0.13"/>
+      <geom class="tube" fromto="-0.46 0.34 -0.13 -0.46 -0.34 -0.13"/>
+      <geom class="tube" fromto="0 0.34 -0.13 0 -0.34 -0.13"/>
+      <geom class="tube" fromto="0.48 0.34 -0.13 0.48 -0.34 -0.13"/>
+      <geom class="tube" fromto="0.74 0.2 -0.13 0.74 -0.2 -0.13"/>
+      <geom class="tube" fromto="1.08 0.2 -0.13 1.08 -0.2 -0.13"/>
+      <geom class="tube" fromto="1.06 0.24 0.08 0.72 0.24 0.08"/>
+      <geom class="tube" fromto="1.06 -0.24 0.08 0.72 -0.24 0.08"/>
+      <geom class="tube" fromto="1.08 0.2 -0.13 1.06 0.24 0.08"/>
+      <geom class="tube" fromto="1.08 -0.2 -0.13 1.06 -0.24 0.08"/>
+      <geom class="tube" fromto="0.74 0.2 -0.13 0.72 0.24 0.08"/>
+      <geom class="tube" fromto="0.74 -0.2 -0.13 0.72 -0.24 0.08"/>
+      <geom class="tube" fromto="1.06 0.24 0.08 1.06 -0.24 0.08"/>
+      <geom class="tube" fromto="0.72 0.24 0.08 0.72 -0.24 0.08"/>
+      <geom class="tube" fromto="1.04 0.24 0.08 0.9 0.2 0.2"/>
+      <geom class="tube" fromto="1.04 -0.24 0.08 0.9 -0.2 0.2"/>
+      <geom class="tube" fromto="0.74 0.24 0.08 0.9 0.2 0.2"/>
+      <geom class="tube" fromto="0.74 -0.24 0.08 0.9 -0.2 0.2"/>
+      <geom class="tube" fromto="0.9 0.2 0.2 0.9 -0.2 0.2"/>
+      <geom class="cage" fromto="1.06 0.24 0.08 1.2 0.2 -0.02"/>
+      <geom class="cage" fromto="1.06 -0.24 0.08 1.2 -0.2 -0.02"/>
+      <geom class="cage" fromto="1.08 0.2 -0.13 1.2 0.2 -0.02"/>
+      <geom class="cage" fromto="1.08 -0.2 -0.13 1.2 -0.2 -0.02"/>
+      <geom class="cage" fromto="1.2 0.2 -0.02 1.2 -0.2 -0.02"/>
+      <geom class="cage" fromto="0.9 0.2 0.2 0.48 0.28 0.22"/>
+      <geom class="cage" fromto="0.9 -0.2 0.2 0.48 -0.28 0.22"/>
+      <geom class="cage" fromto="0.48 0.28 0.22 0.48 -0.28 0.22"/>
+      <geom class="tube" fromto="-1.06 0.24 0.08 -0.72 0.24 0.08"/>
+      <geom class="tube" fromto="-1.06 -0.24 0.08 -0.72 -0.24 0.08"/>
+      <geom class="tube" fromto="-1.08 0.2 -0.13 -1.06 0.24 0.08"/>
+      <geom class="tube" fromto="-1.08 -0.2 -0.13 -1.06 -0.24 0.08"/>
+      <geom class="tube" fromto="-0.74 0.2 -0.13 -0.72 0.24 0.08"/>
+      <geom class="tube" fromto="-0.74 -0.2 -0.13 -0.72 -0.24 0.08"/>
+      <geom class="tube" fromto="-1.06 0.24 0.08 -1.06 -0.24 0.08"/>
+      <geom class="tube" fromto="-0.72 0.24 0.08 -0.72 -0.24 0.08"/>
+      <geom class="tube" fromto="-1.04 0.24 0.08 -0.9 0.2 0.2"/>
+      <geom class="tube" fromto="-1.04 -0.24 0.08 -0.9 -0.2 0.2"/>
+      <geom class="tube" fromto="-0.74 0.24 0.08 -0.9 0.2 0.2"/>
+      <geom class="tube" fromto="-0.74 -0.24 0.08 -0.9 -0.2 0.2"/>
+      <geom class="tube" fromto="-0.9 0.2 0.2 -0.9 -0.2 0.2"/>
+      <geom class="cage" fromto="-1.08 0.2 -0.13 -1.18 0.19 0.02"/>
+      <geom class="cage" fromto="-1.08 -0.2 -0.13 -1.18 -0.19 0.02"/>
+      <geom class="cage" fromto="-1.06 0.24 0.08 -1.18 0.19 0.02"/>
+      <geom class="cage" fromto="-1.06 -0.24 0.08 -1.18 -0.19 0.02"/>
+      <geom class="cage" fromto="-1.18 0.19 0.02 -1.18 -0.19 0.02"/>
+      <geom class="tube" fromto="0.72 0.24 0.08 0.48 0.34 0.14"/>
+      <geom class="tube" fromto="0.72 -0.24 0.08 0.48 -0.34 0.14"/>
+      <geom class="tube" fromto="0.48 0.34 0.14 -0.46 0.34 0.16"/>
+      <geom class="tube" fromto="0.48 -0.34 0.14 -0.46 -0.34 0.16"/>
+      <geom class="tube" fromto="-0.46 0.34 0.16 -0.72 0.24 0.08"/>
+      <geom class="tube" fromto="-0.46 -0.34 0.16 -0.72 -0.24 0.08"/>
+      <geom class="cage" fromto="0.48 0.34 -0.13 0.48 0.34 0.14"/>
+      <geom class="cage" fromto="0.48 -0.34 -0.13 0.48 -0.34 0.14"/>
+      <geom class="cage" fromto="0.48 0.34 0.14 0.48 0.28 0.22"/>
+      <geom class="cage" fromto="0.48 -0.34 0.14 0.48 -0.28 0.22"/>
+      <geom class="cage" fromto="-0.46 0.34 -0.13 -0.46 0.34 0.16"/>
+      <geom class="cage" fromto="-0.46 -0.34 -0.13 -0.46 -0.34 0.16"/>
+      <geom class="cage" fromto="0.48 0.34 -0.13 -0.46 0.34 0.16"/>
+      <geom class="cage" fromto="0.48 -0.34 -0.13 -0.46 -0.34 0.16"/>
+      <geom class="cage" fromto="0.48 0.28 0.22 0.2 0.24 0.62"/>
+      <geom class="cage" fromto="0.48 -0.28 0.22 0.2 -0.24 0.62"/>
+      <geom class="cage" fromto="0.2 0.24 0.62 -0.36 0.26 0.64"/>
+      <geom class="cage" fromto="0.2 -0.24 0.62 -0.36 -0.26 0.64"/>
+      <geom class="cage" fromto="-0.36 0.26 0.64 -0.46 0.34 0.16"/>
+      <geom class="cage" fromto="-0.36 -0.26 0.64 -0.46 -0.34 0.16"/>
+      <geom class="cage" fromto="0.2 0.24 0.62 0.2 -0.24 0.62"/>
+      <geom class="cage" fromto="-0.36 0.26 0.64 -0.36 -0.26 0.64"/>
+      <geom class="cage" fromto="-0.46 0.34 0.16 -0.46 -0.34 0.16"/>
+      <geom class="cage" fromto="-0.41 0.3 0.4 -0.41 -0.3 0.4"/>
+      <geom class="cage" fromto="-0.36 0.26 0.64 -0.9 0.2 0.2"/>
+      <geom class="cage" fromto="-0.36 -0.26 0.64 -0.9 -0.2 0.2"/>
+      <geom class="cage" fromto="-0.41 0.3 0.4 -0.72 0.24 0.08"/>
+      <geom class="cage" fromto="-0.41 -0.3 0.4 -0.72 -0.24 0.08"/>
+      <geom class="cage" fromto="0.20 -0.24 0.62 -0.36 0.26 0.64"/>
+
+      <!-- Front sliding steering rack and tie rods (axis -y so +ctrl turns left) -->
+      <body name="rack" pos="0.78 0 -0.10">
+        <joint name="steer" type="slide" axis="0 -1 0" range="-0.055 0.055" damping="40" armature="0.2"/>
+        <geom type="cylinder" fromto="0 -0.24 0 0 0.24 0" size="0.013" material="chrome" mass="1.2"/>
+        <body name="tie_rod_fl" pos="0 0.24 0" xyaxes="1 0 0 0 0 -1">
+          <joint name="tr_fl_x" class="tie_jnt" axis="1 0 0"/>
+          <joint name="tr_fl_y" class="tie_jnt" axis="0 1 0"/>
+          <geom class="bj"/>
+          <geom type="cylinder" fromto="0 0 0.012 0 0 0.238" size="0.009" material="chrome" mass="0.25"/>
+          <geom class="bj" pos="0 0 0.25"/>
+          <site name="otr_rod_fl" pos="0 0 0.25"/>
+        </body>
+        <body name="tie_rod_fr" pos="0 -0.24 0" xyaxes="1 0 0 0 0 1">
+          <joint name="tr_fr_x" class="tie_jnt" axis="1 0 0"/>
+          <joint name="tr_fr_y" class="tie_jnt" axis="0 1 0"/>
+          <geom class="bj"/>
+          <geom type="cylinder" fromto="0 0 0.012 0 0 0.238" size="0.009" material="chrome" mass="0.25"/>
+          <geom class="bj" pos="0 0 0.25"/>
+          <site name="otr_rod_fr" pos="0 0 0.25"/>
+        </body>
+      </body>
+
+      <!-- Rear fixed-chassis toe links (lock rear steer angle) -->
+      <geom type="cylinder" fromto="-1.02 -0.24 -0.10 -1.02 0.24 -0.10" size="0.016" material="dark_steel" mass="0.6"/>
+      <body name="toe_link_rl" pos="-1.02 0.24 -0.10" xyaxes="1 0 0 0 0 -1">
+        <joint name="tr_rl_x" class="tie_jnt" axis="1 0 0"/>
+        <joint name="tr_rl_y" class="tie_jnt" axis="0 1 0"/>
+        <geom class="bj"/>
+        <geom type="cylinder" fromto="0 0 0.012 0 0 0.238" size="0.009" material="chrome" mass="0.25"/>
+        <geom class="bj" pos="0 0 0.25"/>
+        <site name="otr_rod_rl" pos="0 0 0.25"/>
+      </body>
+      <body name="toe_link_rr" pos="-1.02 -0.24 -0.10" xyaxes="1 0 0 0 0 1">
+        <joint name="tr_rr_x" class="tie_jnt" axis="1 0 0"/>
+        <joint name="tr_rr_y" class="tie_jnt" axis="0 1 0"/>
+        <geom class="bj"/>
+        <geom type="cylinder" fromto="0 0 0.012 0 0 0.238" size="0.009" material="chrome" mass="0.25"/>
+        <geom class="bj" pos="0 0 0.25"/>
+        <site name="otr_rod_rr" pos="0 0 0.25"/>
+      </body>
+
+      <!-- Front-left corner: wishbones, upright, wheel, coilover -->
+      <body name="lower_arm_fl" pos="0.9 0.2 -0.13">
+        <joint name="low_fl" class="low_jnt"/>
+        <geom class="arm" fromto="0.16 0 0 0 0.34 0"/>
+        <geom class="arm" fromto="-0.16 0 0 0 0.34 0"/>
+        <geom type="capsule" fromto="-0.05 0.24 0.005 0.05 0.24 0.005" size="0.01" material="teal" mass="0.15"/>
+        <geom type="cylinder" fromto="0.135 0 0 0.185 0 0" size="0.019" material="brass" mass="0.06"/>
+        <geom type="cylinder" fromto="-0.185 0 0 -0.135 0 0" size="0.019" material="brass" mass="0.06"/>
+        <geom class="bj" pos="0 0.34 0"/>
+        <site name="lsm_arm_fl" pos="0 0.24 0.01"/>
+        <body name="upright_fl" pos="0 0.34 0">
+          <joint name="lbj_fl" class="lbj"/>
+          <geom type="capsule" fromto="0 0 0 0 -0.04 0.22" size="0.02" material="aluminum" mass="1.2"/>
+          <geom type="cylinder" fromto="0 -0.02 0.11 0 0.08 0.11" size="0.028" material="aluminum" mass="0.8"/>
+          <geom type="capsule" fromto="0 0 0.03 -0.12 -0.05 0.03" size="0.013" material="aluminum" mass="0.25"/>
+          <geom type="box" pos="-0.11 0.05 0.11" size="0.032 0.024 0.055" material="coral" mass="0.4"/>
+          <site name="ubj_up_fl" pos="0 -0.04 0.22"/>
+          <site name="otr_up_fl" pos="-0.12 -0.05 0.03"/>
+          <body name="wheel_fl" pos="0 0.12 0.11">
+            <joint name="wheel_fl" axis="0 1 0" damping="0.15" armature="0.01"/>
+            <geom type="cylinder" euler="90 0 0" size="0.28 0.075" conaffinity="1" material="rubber" mass="6.5"/>
+            <geom type="cylinder" euler="90 0 0" size="0.184 0.076" material="aluminum" mass="0.4"/>
+            <geom type="cylinder" euler="90 0 0" size="0.168 0.0775" material="dark_steel" mass="0.6"/>
+            <geom type="cylinder" pos="0 0.076 0" euler="90 0 0" size="0.048 0.008" material="aluminum" mass="0.3"/>
+            <geom type="cylinder" pos="0 0.084 0" euler="90 0 0" size="0.022 0.008" material="brass" mass="0.05"/>
+            <geom type="cylinder" pos="0 -0.07 0" euler="90 0 0" size="0.145 0.008" material="chrome" mass="0.8"/>
+            <replicate count="5" euler="0 -72 0">
+              <geom class="spoke" fromto="0 0.078 0 0.165 0.078 0"/>
+            </replicate>
+          </body>
+        </body>
+      </body>
+      <body name="upper_arm_fl" pos="0.9 0.24 0.08">
+        <joint name="up_fl" class="up_jnt"/>
+        <geom class="arm" fromto="0.13 0 0 0 0.26 0.01"/>
+        <geom class="arm" fromto="-0.13 0 0 0 0.26 0.01"/>
+        <geom type="cylinder" fromto="0.105 0 0 0.155 0 0" size="0.018" material="brass" mass="0.05"/>
+        <geom type="cylinder" fromto="-0.155 0 0 -0.105 0 0" size="0.018" material="brass" mass="0.05"/>
+        <geom class="bj" pos="0 0.26 0.01"/>
+        <site name="ubj_arm_fl" pos="0 0.26 0.01"/>
+      </body>
+      <body name="damper_body_fl" pos="0.9 0.2 0.20" xyaxes="1 0 0 0 -0.8 -0.6">
+        <joint name="shock_piv_fl" class="shock_piv"/>
+        <geom class="bj"/>
+        <geom type="cylinder" fromto="0 0 0.02 0 0 0.245" size="0.018" material="dark_steel" mass="0.45"/>
+        <geom type="cylinder" fromto="0 0 0.036 0 0 0.048" size="0.037" material="aluminum" mass="0.06"/>
+        <geom type="cylinder" fromto="0 0 0.232 0 0 0.246" size="0.037" material="aluminum" mass="0.06"/>
+        <replicate count="48" offset="0 0 0.003666666667" euler="0 0 45">
+          <geom class="coil" fromto="0.031 0 0.052 0.021920310217 0.021920310217 0.055666666667"/>
+        </replicate>
+        <body name="damper_rod_fl" pos="0 0 0.40">
+          <joint name="shock_fl" class="shock_front"/>
+          <geom type="cylinder" fromto="0 0 -0.28 0 0 -0.015" size="0.011" material="chrome" mass="0.25"/>
+          <geom type="cylinder" fromto="0 0 -0.055 0 0 -0.042" size="0.022" material="dark_steel" mass="0.03"/>
+          <geom class="bj"/>
+          <site name="lsm_rod_fl"/>
+        </body>
+      </body>
+
+      <!-- Front-right corner: wishbones, upright, wheel, coilover -->
+      <body name="lower_arm_fr" pos="0.9 -0.2 -0.13">
+        <joint name="low_fr" class="low_jnt"/>
+        <geom class="arm" fromto="0.16 0 0 0 -0.34 0"/>
+        <geom class="arm" fromto="-0.16 0 0 0 -0.34 0"/>
+        <geom type="capsule" fromto="-0.05 -0.24 0.005 0.05 -0.24 0.005" size="0.01" material="teal" mass="0.15"/>
+        <geom type="cylinder" fromto="0.135 0 0 0.185 0 0" size="0.019" material="brass" mass="0.06"/>
+        <geom type="cylinder" fromto="-0.185 0 0 -0.135 0 0" size="0.019" material="brass" mass="0.06"/>
+        <geom class="bj" pos="0 -0.34 0"/>
+        <site name="lsm_arm_fr" pos="0 -0.24 0.01"/>
+        <body name="upright_fr" pos="0 -0.34 0">
+          <joint name="lbj_fr" class="lbj"/>
+          <geom type="capsule" fromto="0 0 0 0 0.04 0.22" size="0.02" material="aluminum" mass="1.2"/>
+          <geom type="cylinder" fromto="0 0.02 0.11 0 -0.08 0.11" size="0.028" material="aluminum" mass="0.8"/>
+          <geom type="capsule" fromto="0 0 0.03 -0.12 0.05 0.03" size="0.013" material="aluminum" mass="0.25"/>
+          <geom type="box" pos="-0.11 -0.05 0.11" size="0.032 0.024 0.055" material="coral" mass="0.4"/>
+          <site name="ubj_up_fr" pos="0 0.04 0.22"/>
+          <site name="otr_up_fr" pos="-0.12 0.05 0.03"/>
+          <body name="wheel_fr" pos="0 -0.12 0.11">
+            <joint name="wheel_fr" axis="0 1 0" damping="0.15" armature="0.01"/>
+            <geom type="cylinder" euler="90 0 0" size="0.28 0.075" conaffinity="1" material="rubber" mass="6.5"/>
+            <geom type="cylinder" euler="90 0 0" size="0.184 0.076" material="aluminum" mass="0.4"/>
+            <geom type="cylinder" euler="90 0 0" size="0.168 0.0775" material="dark_steel" mass="0.6"/>
+            <geom type="cylinder" pos="0 -0.076 0" euler="90 0 0" size="0.048 0.008" material="aluminum" mass="0.3"/>
+            <geom type="cylinder" pos="0 -0.084 0" euler="90 0 0" size="0.022 0.008" material="brass" mass="0.05"/>
+            <geom type="cylinder" pos="0 0.07 0" euler="90 0 0" size="0.145 0.008" material="chrome" mass="0.8"/>
+            <replicate count="5" euler="0 -72 0">
+              <geom class="spoke" fromto="0 -0.078 0 0.165 -0.078 0"/>
+            </replicate>
+          </body>
+        </body>
+      </body>
+      <body name="upper_arm_fr" pos="0.9 -0.24 0.08">
+        <joint name="up_fr" class="up_jnt"/>
+        <geom class="arm" fromto="0.13 0 0 0 -0.26 0.01"/>
+        <geom class="arm" fromto="-0.13 0 0 0 -0.26 0.01"/>
+        <geom type="cylinder" fromto="0.105 0 0 0.155 0 0" size="0.018" material="brass" mass="0.05"/>
+        <geom type="cylinder" fromto="-0.155 0 0 -0.105 0 0" size="0.018" material="brass" mass="0.05"/>
+        <geom class="bj" pos="0 -0.26 0.01"/>
+        <site name="ubj_arm_fr" pos="0 -0.26 0.01"/>
+      </body>
+      <body name="damper_body_fr" pos="0.9 -0.2 0.20" xyaxes="1 0 0 0 -0.8 0.6">
+        <joint name="shock_piv_fr" class="shock_piv"/>
+        <geom class="bj"/>
+        <geom type="cylinder" fromto="0 0 0.02 0 0 0.245" size="0.018" material="dark_steel" mass="0.45"/>
+        <geom type="cylinder" fromto="0 0 0.036 0 0 0.048" size="0.037" material="aluminum" mass="0.06"/>
+        <geom type="cylinder" fromto="0 0 0.232 0 0 0.246" size="0.037" material="aluminum" mass="0.06"/>
+        <replicate count="48" offset="0 0 0.003666666667" euler="0 0 45">
+          <geom class="coil" fromto="0.031 0 0.052 0.021920310217 0.021920310217 0.055666666667"/>
+        </replicate>
+        <body name="damper_rod_fr" pos="0 0 0.40">
+          <joint name="shock_fr" class="shock_front"/>
+          <geom type="cylinder" fromto="0 0 -0.28 0 0 -0.015" size="0.011" material="chrome" mass="0.25"/>
+          <geom type="cylinder" fromto="0 0 -0.055 0 0 -0.042" size="0.022" material="dark_steel" mass="0.03"/>
+          <geom class="bj"/>
+          <site name="lsm_rod_fr"/>
+        </body>
+      </body>
+
+      <!-- Rear-left corner: wishbones, upright, wheel, coilover -->
+      <body name="lower_arm_rl" pos="-0.9 0.2 -0.13">
+        <joint name="low_rl" class="low_jnt"/>
+        <geom class="arm" fromto="0.16 0 0 0 0.34 0"/>
+        <geom class="arm" fromto="-0.16 0 0 0 0.34 0"/>
+        <geom type="capsule" fromto="-0.05 0.24 0.005 0.05 0.24 0.005" size="0.01" material="teal" mass="0.15"/>
+        <geom type="cylinder" fromto="0.135 0 0 0.185 0 0" size="0.019" material="brass" mass="0.06"/>
+        <geom type="cylinder" fromto="-0.185 0 0 -0.135 0 0" size="0.019" material="brass" mass="0.06"/>
+        <geom class="bj" pos="0 0.34 0"/>
+        <site name="lsm_arm_rl" pos="0 0.24 0.01"/>
+        <body name="upright_rl" pos="0 0.34 0">
+          <joint name="lbj_rl" class="lbj"/>
+          <geom type="capsule" fromto="0 0 0 0 -0.04 0.22" size="0.02" material="aluminum" mass="1.2"/>
+          <geom type="cylinder" fromto="0 -0.02 0.11 0 0.08 0.11" size="0.028" material="aluminum" mass="0.8"/>
+          <geom type="capsule" fromto="0 0 0.03 -0.12 -0.05 0.03" size="0.013" material="aluminum" mass="0.25"/>
+          <geom type="box" pos="-0.11 0.05 0.11" size="0.032 0.024 0.055" material="coral" mass="0.4"/>
+          <site name="ubj_up_rl" pos="0 -0.04 0.22"/>
+          <site name="otr_up_rl" pos="-0.12 -0.05 0.03"/>
+          <body name="wheel_rl" pos="0 0.14 0.11">
+            <joint name="wheel_rl" axis="0 1 0" damping="0.35" armature="0.01"/>
+            <geom type="cylinder" euler="90 0 0" size="0.28 0.095" conaffinity="1" material="rubber" mass="7.5"/>
+            <geom type="cylinder" euler="90 0 0" size="0.184 0.096" material="aluminum" mass="0.4"/>
+            <geom type="cylinder" euler="90 0 0" size="0.168 0.0975" material="dark_steel" mass="0.6"/>
+            <geom type="cylinder" pos="0 0.096 0" euler="90 0 0" size="0.048 0.008" material="aluminum" mass="0.3"/>
+            <geom type="cylinder" pos="0 0.104 0" euler="90 0 0" size="0.022 0.008" material="brass" mass="0.05"/>
+            <geom type="cylinder" pos="0 -0.09 0" euler="90 0 0" size="0.145 0.008" material="chrome" mass="0.8"/>
+            <replicate count="5" euler="0 -72 0">
+              <geom class="spoke" fromto="0 0.098 0 0.165 0.098 0"/>
+            </replicate>
+          </body>
+        </body>
+      </body>
+      <body name="upper_arm_rl" pos="-0.9 0.24 0.08">
+        <joint name="up_rl" class="up_jnt"/>
+        <geom class="arm" fromto="0.13 0 0 0 0.26 0.01"/>
+        <geom class="arm" fromto="-0.13 0 0 0 0.26 0.01"/>
+        <geom type="cylinder" fromto="0.105 0 0 0.155 0 0" size="0.018" material="brass" mass="0.05"/>
+        <geom type="cylinder" fromto="-0.155 0 0 -0.105 0 0" size="0.018" material="brass" mass="0.05"/>
+        <geom class="bj" pos="0 0.26 0.01"/>
+        <site name="ubj_arm_rl" pos="0 0.26 0.01"/>
+      </body>
+      <body name="damper_body_rl" pos="-0.9 0.2 0.20" xyaxes="1 0 0 0 -0.8 -0.6">
+        <joint name="shock_piv_rl" class="shock_piv"/>
+        <geom class="bj"/>
+        <geom type="cylinder" fromto="0 0 0.02 0 0 0.245" size="0.018" material="dark_steel" mass="0.45"/>
+        <geom type="cylinder" fromto="0 0 0.036 0 0 0.048" size="0.037" material="aluminum" mass="0.06"/>
+        <geom type="cylinder" fromto="0 0 0.232 0 0 0.246" size="0.037" material="aluminum" mass="0.06"/>
+        <replicate count="48" offset="0 0 0.003666666667" euler="0 0 45">
+          <geom class="coil" fromto="0.031 0 0.052 0.021920310217 0.021920310217 0.055666666667"/>
+        </replicate>
+        <body name="damper_rod_rl" pos="0 0 0.40">
+          <joint name="shock_rl" class="shock_rear"/>
+          <geom type="cylinder" fromto="0 0 -0.28 0 0 -0.015" size="0.011" material="chrome" mass="0.25"/>
+          <geom type="cylinder" fromto="0 0 -0.055 0 0 -0.042" size="0.022" material="dark_steel" mass="0.03"/>
+          <geom class="bj"/>
+          <site name="lsm_rod_rl"/>
+        </body>
+      </body>
+
+      <!-- Rear-right corner: wishbones, upright, wheel, coilover -->
+      <body name="lower_arm_rr" pos="-0.9 -0.2 -0.13">
+        <joint name="low_rr" class="low_jnt"/>
+        <geom class="arm" fromto="0.16 0 0 0 -0.34 0"/>
+        <geom class="arm" fromto="-0.16 0 0 0 -0.34 0"/>
+        <geom type="capsule" fromto="-0.05 -0.24 0.005 0.05 -0.24 0.005" size="0.01" material="teal" mass="0.15"/>
+        <geom type="cylinder" fromto="0.135 0 0 0.185 0 0" size="0.019" material="brass" mass="0.06"/>
+        <geom type="cylinder" fromto="-0.185 0 0 -0.135 0 0" size="0.019" material="brass" mass="0.06"/>
+        <geom class="bj" pos="0 -0.34 0"/>
+        <site name="lsm_arm_rr" pos="0 -0.24 0.01"/>
+        <body name="upright_rr" pos="0 -0.34 0">
+          <joint name="lbj_rr" class="lbj"/>
+          <geom type="capsule" fromto="0 0 0 0 0.04 0.22" size="0.02" material="aluminum" mass="1.2"/>
+          <geom type="cylinder" fromto="0 0.02 0.11 0 -0.08 0.11" size="0.028" material="aluminum" mass="0.8"/>
+          <geom type="capsule" fromto="0 0 0.03 -0.12 0.05 0.03" size="0.013" material="aluminum" mass="0.25"/>
+          <geom type="box" pos="-0.11 -0.05 0.11" size="0.032 0.024 0.055" material="coral" mass="0.4"/>
+          <site name="ubj_up_rr" pos="0 0.04 0.22"/>
+          <site name="otr_up_rr" pos="-0.12 0.05 0.03"/>
+          <body name="wheel_rr" pos="0 -0.14 0.11">
+            <joint name="wheel_rr" axis="0 1 0" damping="0.35" armature="0.01"/>
+            <geom type="cylinder" euler="90 0 0" size="0.28 0.095" conaffinity="1" material="rubber" mass="7.5"/>
+            <geom type="cylinder" euler="90 0 0" size="0.184 0.096" material="aluminum" mass="0.4"/>
+            <geom type="cylinder" euler="90 0 0" size="0.168 0.0975" material="dark_steel" mass="0.6"/>
+            <geom type="cylinder" pos="0 -0.096 0" euler="90 0 0" size="0.048 0.008" material="aluminum" mass="0.3"/>
+            <geom type="cylinder" pos="0 -0.104 0" euler="90 0 0" size="0.022 0.008" material="brass" mass="0.05"/>
+            <geom type="cylinder" pos="0 0.09 0" euler="90 0 0" size="0.145 0.008" material="chrome" mass="0.8"/>
+            <replicate count="5" euler="0 -72 0">
+              <geom class="spoke" fromto="0 -0.098 0 0.165 -0.098 0"/>
+            </replicate>
+          </body>
+        </body>
+      </body>
+      <body name="upper_arm_rr" pos="-0.9 -0.24 0.08">
+        <joint name="up_rr" class="up_jnt"/>
+        <geom class="arm" fromto="0.13 0 0 0 -0.26 0.01"/>
+        <geom class="arm" fromto="-0.13 0 0 0 -0.26 0.01"/>
+        <geom type="cylinder" fromto="0.105 0 0 0.155 0 0" size="0.018" material="brass" mass="0.05"/>
+        <geom type="cylinder" fromto="-0.155 0 0 -0.105 0 0" size="0.018" material="brass" mass="0.05"/>
+        <geom class="bj" pos="0 -0.26 0.01"/>
+        <site name="ubj_arm_rr" pos="0 -0.26 0.01"/>
+      </body>
+      <body name="damper_body_rr" pos="-0.9 -0.2 0.20" xyaxes="1 0 0 0 -0.8 0.6">
+        <joint name="shock_piv_rr" class="shock_piv"/>
+        <geom class="bj"/>
+        <geom type="cylinder" fromto="0 0 0.02 0 0 0.245" size="0.018" material="dark_steel" mass="0.45"/>
+        <geom type="cylinder" fromto="0 0 0.036 0 0 0.048" size="0.037" material="aluminum" mass="0.06"/>
+        <geom type="cylinder" fromto="0 0 0.232 0 0 0.246" size="0.037" material="aluminum" mass="0.06"/>
+        <replicate count="48" offset="0 0 0.003666666667" euler="0 0 45">
+          <geom class="coil" fromto="0.031 0 0.052 0.021920310217 0.021920310217 0.055666666667"/>
+        </replicate>
+        <body name="damper_rod_rr" pos="0 0 0.40">
+          <joint name="shock_rr" class="shock_rear"/>
+          <geom type="cylinder" fromto="0 0 -0.28 0 0 -0.015" size="0.011" material="chrome" mass="0.25"/>
+          <geom type="cylinder" fromto="0 0 -0.055 0 0 -0.042" size="0.022" material="dark_steel" mass="0.03"/>
+          <geom class="bj"/>
+          <site name="lsm_rod_rr"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <equality>
+    <connect name="ubj_fl" site1="ubj_arm_fl" site2="ubj_up_fl"/>
+    <connect name="otr_fl" site1="otr_rod_fl" site2="otr_up_fl"/>
+    <connect name="lsm_fl" site1="lsm_rod_fl" site2="lsm_arm_fl"/>
+    <connect name="ubj_fr" site1="ubj_arm_fr" site2="ubj_up_fr"/>
+    <connect name="otr_fr" site1="otr_rod_fr" site2="otr_up_fr"/>
+    <connect name="lsm_fr" site1="lsm_rod_fr" site2="lsm_arm_fr"/>
+    <connect name="ubj_rl" site1="ubj_arm_rl" site2="ubj_up_rl"/>
+    <connect name="otr_rl" site1="otr_rod_rl" site2="otr_up_rl"/>
+    <connect name="lsm_rl" site1="lsm_rod_rl" site2="lsm_arm_rl"/>
+    <connect name="ubj_rr" site1="ubj_arm_rr" site2="ubj_up_rr"/>
+    <connect name="otr_rr" site1="otr_rod_rr" site2="otr_up_rr"/>
+    <connect name="lsm_rr" site1="lsm_rod_rr" site2="lsm_arm_rr"/>
+  </equality>
+
+  <tendon>
+    <fixed name="drive">
+      <joint joint="wheel_rl" coef="0.5"/>
+      <joint joint="wheel_rr" coef="0.5"/>
+    </fixed>
+  </tendon>
+
+  <actuator>
+    <velocity name="drive" tendon="drive" kv="65" ctrlrange="-30 30" forcerange="-260 260"/>
+    <position name="steer" joint="steer" kp="18000" kv="800" ctrlrange="-0.052 0.052"/>
+  </actuator>
+</mujoco>

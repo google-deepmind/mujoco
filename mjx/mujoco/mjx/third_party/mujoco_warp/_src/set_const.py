@@ -716,31 +716,46 @@ def _set_length_range(
   tendon_limited: wp.array[int],
   tendon_range: wp.array2d[wp.vec2],
   ntendon: int,
+  index: int,
   actuator_lengthrange_out: wp.array2d[wp.vec2],
 ):
-  worldid, actid = wp.tid()
+  worldid, tid = wp.tid()
+  # with index >= 0 the launch has a single actuator thread
+  actid = wp.where(index >= 0, index, tid)
+
   trntype = actuator_trntype[actid]
-  id0 = actuator_trnid[actid][0]
-  gear0 = actuator_gear[worldid % actuator_gear.shape[0], actid][0]
-
-  lr = wp.vec2(0.0, 0.0)
-
+  rng = wp.vec2(0.0, 0.0)
   if trntype == TrnType.JOINT or trntype == TrnType.JOINTINPARENT:
-    if jnt_limited[id0]:
-      rng = jnt_range[worldid % jnt_range.shape[0], id0]
-      if gear0 > 0.0:
-        lr = wp.vec2(rng[0] * gear0, rng[1] * gear0)
-      else:
-        lr = wp.vec2(rng[1] * gear0, rng[0] * gear0)
+    id0 = actuator_trnid[actid][0]
+    if not jnt_limited[id0]:
+      return
+    rng = jnt_range[worldid % jnt_range.shape[0], id0]
   elif trntype == TrnType.TENDON:
-    if ntendon > 0 and tendon_limited[id0]:
-      rng = tendon_range[worldid % tendon_range.shape[0], id0]
-      if gear0 > 0.0:
-        lr = wp.vec2(rng[0] * gear0, rng[1] * gear0)
-      else:
-        lr = wp.vec2(rng[1] * gear0, rng[0] * gear0)
+    id0 = actuator_trnid[actid][0]
+    if ntendon == 0 or not tendon_limited[id0]:
+      return
+    rng = tendon_range[worldid % tendon_range.shape[0], id0]
+  else:
+    # no limit to copy: keep the existing range (for example, the compiled range of a muscle)
+    return
+
+  gear0 = actuator_gear[worldid % actuator_gear.shape[0], actid][0]
+  if gear0 > 0.0:
+    lr = wp.vec2(rng[0] * gear0, rng[1] * gear0)
+  else:
+    lr = wp.vec2(rng[1] * gear0, rng[0] * gear0)
 
   actuator_lengthrange_out[worldid, actid] = lr
+
+
+@wp.kernel
+def _flg_gravcomp(
+  body_gravcomp: wp.array2d[float],
+  flg_gravcomp_out: wp.array[int],
+):
+  worldid, bodyid = wp.tid()
+  if body_gravcomp[worldid % body_gravcomp.shape[0], bodyid + 1] != 0.0:
+    flg_gravcomp_out[0] = 1
 
 
 # kernel_analyzer: on
@@ -765,6 +780,13 @@ def _set_fixed(m: types.Model):
     dim=(nworld_subtreemass, m.nbody),
     inputs=[m.body_subtreenum, m.body_mass],
     outputs=[m.body_subtreemass],
+  )
+  m.flg_gravcomp.zero_()
+  wp.launch(
+    _flg_gravcomp,
+    dim=(m.body_gravcomp.shape[0], m.nbody - 1),
+    inputs=[m.body_gravcomp],
+    outputs=[m.flg_gravcomp],
   )
 
   wp.launch(
@@ -982,11 +1004,16 @@ def set_const(
   body_mass, body_inertia,            Mass and inertia are usually scaled together
   body_ipos, body_iquat               since inertia is sum(m * r^2).
   body_pos, body_quat                 Unsafe for static bodies (invalidates BVH).
+  body_gravcomp                       Recomputes flg_gravcomp.
   dof_armature, tendon_armature
   actuator_armature, actuator_gear    Actuator armature is added to joint and tendon
-                                      armature. Not if changing from/to zero, since
+                                      armature. Not if changing from/to zero (or
+                                      enabling actuator_gravcomp), since
                                       jnt_actuatorid and tendon_actuatorid are set
                                       by put_model.
+  actuator_efficiency                 Before put_model, set at least one efficiency
+                                      below 1 on each actuator to randomize. Both
+                                      values can then vary up to and including 1.
   eq_data                             Connect anchors, marked weld poses.
   geom_size, hfield_size              Bounds of primitive and height field geoms.
   cam_pos, cam_quat                   Camera pose in body frame.
@@ -997,10 +1024,11 @@ def set_const(
 
   For selective updates, pass SetConstGroup flags to groups:
 
-  ====================  =================================================
+  ====================  ======================================================================
   Modified Field        Groups
-  ====================  =================================================
+  ====================  ======================================================================
   body_mass             SetConstGroup.ALL
+  body_gravcomp         SetConstGroup.FIXED
   geom_size             SetConstGroup.FIXED | SetConstGroup.KIN0 (or ALL if tendon wraps geom)
   cam_pos, cam_quat     SetConstGroup.KIN0
   light_pos, light_dir  SetConstGroup.KIN0
@@ -1009,11 +1037,12 @@ def set_const(
   body_inertia          SetConstGroup.INERT0
   dof_armature          SetConstGroup.INERT0
   qpos0                 SetConstGroup.KIN0 | SetConstGroup.INERT0
-  ====================  =================================================
+  ====================  ======================================================================
 
   Computes:
     - Fixed quantities (SetConstGroup.FIXED):
       - body_subtreemass: mass of body and all descendants
+      - flg_gravcomp: whether any body has non-zero gravcomp
       - geom_aabb, geom_rbound, geom_size (hfield): geom bounds
       - geom_fluid: ellipsoid fluid added mass and inertia
     - Kinematic qpos0 quantities (SetConstGroup.KIN0):
@@ -1034,6 +1063,7 @@ def set_const(
     - flexedge_length0, flexedge_invweight0, flexvert_weight0, flexelem_weight0: unbatched in mjwarp
     - tendon_lengthspring (from qpos_spring): SPRING group unsupported in mjwarp
     - geom_fluid activation flags (has_fluid, body_fluid_*): precomputed at put_model time
+    - jnt_actuatorid, tendon_actuatorid: set by put_model (not updated for actuator_gravcomp)
 
   Args:
     m: The model containing kinematic and dynamic information (device).
@@ -1106,8 +1136,9 @@ def set_length_range(m: types.Model, d: types.Data, index: int = -1):
   """Compute feasible actuator length ranges from joint/tendon limits.
 
   For joint and tendon transmissions with limits, copies the range directly
-  from jnt_range or tendon_range scaled by gear. Actuators without limits
-  keep (0, 0). This covers the common robotics use case; simulation-based
+  from jnt_range or tendon_range scaled by gear. Other actuators keep their
+  current actuator_lengthrange (for example, the range the compiler computed
+  for a muscle). This covers the common robotics use case; simulation-based
   computation for general transmissions is not yet implemented.
 
   Args:
@@ -1115,9 +1146,13 @@ def set_length_range(m: types.Model, d: types.Data, index: int = -1):
     d: The data object (unused, kept for API compatibility with MuJoCo C).
     index: Actuator index to compute for, or -1 for all actuators.
   """
+  if index < -1 or index >= m.nactuator:
+    raise ValueError(f"index {index} out of range for nactuator {m.nactuator}.")
+
+  # launch over the batch of actuator_lengthrange, which can be smaller than nworld
   wp.launch(
     _set_length_range,
-    dim=(d.nworld, m.nactuator),
+    dim=(m.actuator_lengthrange.shape[0], 1 if index >= 0 else m.nactuator),
     inputs=[
       m.actuator_trntype,
       m.actuator_trnid,
@@ -1127,6 +1162,7 @@ def set_length_range(m: types.Model, d: types.Data, index: int = -1):
       m.tendon_limited,
       m.tendon_range,
       m.ntendon,
+      index,
     ],
     outputs=[m.actuator_lengthrange],
   )

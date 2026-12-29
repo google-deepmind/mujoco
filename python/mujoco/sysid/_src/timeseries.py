@@ -532,7 +532,7 @@ class TimeSeries:
       ts: The source TimeSeries.
       enabled_sensors: Names of signals to keep.
     """
-    if not ts.signal_mapping:
+    if ts.signal_mapping is None:
       return ts
 
     original_indices_to_keep = []

@@ -537,6 +537,7 @@ identical folded state under both solvers (plus a `trilinear` 6x6 shell on a
     every mesh size unless dense self-contacts stall it at `opt.iterations`.
     Prefer `Newton` on moderate self-colliding cloth (`11x11`-`21x21`) when
     force accuracy matters, and switch to `CG` on larger high-fill-in meshes
-    (`poncho.xml`/`poncho_edgeequality.xml` with `iterations="200"`, or
+    (`poncho.xml`/`poncho_edgeequality.xml` with `iterations="200"`,
+    `bag.xml`/`bag_hoop.xml` with `tolerance="1e-5"` and `iterations="500"`, or
     `41x41`+, where `Newton` factors 1.0M-3.0M nonzeros per step) when
     `solver_niter` stays below `opt.iterations` and contact fidelity suffices.

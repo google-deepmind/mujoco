@@ -23,6 +23,11 @@ import warp as wp
 _STACK = None
 
 
+@wp.func_native(snippet="WP_TILE_SYNC();")
+def tile_sync():
+  """Barrier for the threads of a block."""
+
+
 def is_array_spec(typ) -> bool:
   """Check if a type annotation is an array spec (wp.array instance or bracket annotation)."""
   return isinstance(typ, wp.array) or type(typ).__name__ == "_ArrayAnnotation"

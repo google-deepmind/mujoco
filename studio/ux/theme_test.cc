@@ -17,6 +17,7 @@
 #include <optional>
 
 #include "testing/base/public/gunit.h"
+#include <imgui.h>
 
 namespace mujoco::studio {
 namespace {
@@ -37,6 +38,37 @@ TEST(ThemeTest, ParseThemeRejectsUnknownKeys) {
   EXPECT_EQ(ParseTheme(""), std::nullopt);
   EXPECT_EQ(ParseTheme("Dark"), std::nullopt);
   EXPECT_EQ(ParseTheme("unknown"), std::nullopt);
+}
+
+TEST(ThemeTest, HasLightBackgroundAndButtonColorsAdaptToTheme) {
+  EXPECT_FLOAT_EQ(RelativeLuminance(ImVec4(0.0f, 0.0f, 0.0f, 1.0f)), 0.0f);
+  EXPECT_FLOAT_EQ(RelativeLuminance(ImVec4(1.0f, 1.0f, 1.0f, 1.0f)), 1.0f);
+  EXPECT_NEAR(RelativeLuminance(ImVec4(0.5f, 0.5f, 0.5f, 1.0f)), 0.214f, 0.001f);
+
+  ImGui::SetCurrentContext(nullptr);
+  EXPECT_FALSE(HasLightBackground());
+
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(ctx);
+
+  SetupTheme(GuiTheme::kDark);
+  EXPECT_FALSE(HasLightBackground());
+  const ButtonColors dark_pos = PositiveButtonColors();
+  const ButtonColors dark_dest = DestructiveButtonColors();
+  EXPECT_GT(dark_pos.text.y, dark_pos.text.x);
+  EXPECT_GT(dark_dest.text.x, dark_dest.text.y);
+
+  SetupTheme(GuiTheme::kLight);
+  EXPECT_TRUE(HasLightBackground());
+  const ButtonColors light_pos = PositiveButtonColors();
+  const ButtonColors light_dest = DestructiveButtonColors();
+  EXPECT_LT(light_pos.text.y, dark_pos.text.y);
+  EXPECT_LT(light_dest.text.x, dark_dest.text.x);
+
+  SetupTheme(GuiTheme::kClassic);
+  EXPECT_FALSE(HasLightBackground());
+
+  ImGui::DestroyContext(ctx);
 }
 
 }  // namespace

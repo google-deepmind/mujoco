@@ -1053,5 +1053,46 @@ TEST_F(SdfTest, FlexSdf2DAnd3DContactsAndScale) {
   EXPECT_NEAR(min_dist, static_cast<mjtNum>(-0.01), static_cast<mjtNum>(2e-3));
 }
 
+TEST_F(SdfTest, FlexDim0SDFCollision) {
+  // 8x8 = 64 particles (> mjMAXCONPAIR=50) resting on top of a [-0.5, 0.5]^3
+  // SDF cube.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="cube"
+            vertex="-0.5 -0.5 -0.5  0.5 -0.5 -0.5
+                    -0.5  0.5 -0.5  0.5  0.5 -0.5
+                    -0.5 -0.5  0.5  0.5 -0.5  0.5
+                    -0.5  0.5  0.5  0.5  0.5  0.5"/>
+    </asset>
+    <worldbody>
+      <geom name="sdf" type="sdf" mesh="cube"/>
+      <flexcomp name="pts" type="grid" dim="0" count="8 8 1"
+                spacing="0.05 0.05 0.05" radius="0.02" pos="0 0 0.515">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_fwdPosition(model.get(), data.get());
+
+  // All 64 particles should collide (not capped at mjMAXCONPAIR=50).
+  ASSERT_EQ(data->ncon, 64);
+  for (int i = 0; i < data->ncon; ++i) {
+    const mjContact& c = data->contact[i];
+    EXPECT_EQ(c.geom[0], 0);
+    EXPECT_EQ(c.flex[1], 0);
+    EXPECT_NEAR(c.dist, -0.005, MjTol(1e-3, 2e-3));
+    EXPECT_NEAR(c.frame[0], 0.0, MjTol(1e-3, 2e-3));
+    EXPECT_NEAR(c.frame[1], 0.0, MjTol(1e-3, 2e-3));
+    EXPECT_NEAR(c.frame[2], 1.0, MjTol(1e-3, 2e-3));
+    EXPECT_NEAR(c.pos[2], 0.4975, MjTol(1e-3, 2e-3));
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

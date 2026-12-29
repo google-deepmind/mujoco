@@ -22,12 +22,14 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
+#include <system_error>
 #include <utility>
 
 #ifdef __linux__
@@ -45,6 +47,8 @@
 #include "studio/hal/graphics_mode.h"
 #include "studio/hal/window.h"
 #include "studio/render/model_scene.h"
+#include "studio/ux/plugin.h"
+#include "studio/ux/theme.h"
 
 namespace mujoco::studio {
 
@@ -79,6 +83,11 @@ struct AppTestPeer {
     app.tmp_.file_dialog = App::UiTempState::FileDialog_Load;
   }
   static const std::string& file_dialog_filename(const App& app) { return app.tmp_.filename; }
+  static GuiTheme theme(const App& app) { return app.ui_.theme; }
+  static float font_scale(const App& app) { return app.ui_.font_scale; }
+  static int nthread(const App& app) { return app.ui_.nthread; }
+  static bool update_threadpool(const App& app) { return app.tmp_.update_threadpool; }
+  static void ResetSettings(App& app) { app.ResetSettings(); }
 };
 
 namespace {
@@ -730,6 +739,199 @@ TEST(AppTest, FileDialogHandlesPathsLongerThan1000Bytes) {
 
   EXPECT_EQ(AppTestPeer::file_dialog_filename(app), long_selected_path);
 #endif  // __linux__
+}
+
+TEST(AppTest, DefaultIniPathFallbackAndPreservesCrossAppPluginEntries) {
+  setenv("SDL_VIDEODRIVER", "dummy", 1);
+
+  const std::string team_ini = std::string(::testing::TempDir()) + "/app_test_team_default.ini";
+  const std::string user_ini = std::string(::testing::TempDir()) + "/app_test_user.ini";
+  std::error_code ec;
+  std::filesystem::remove(team_ini, ec);
+  std::filesystem::remove(user_ini, ec);
+
+  const std::string team_contents =
+      "[Studio][UX]\n"
+      "theme=1\n"
+      "nthread=3\n"
+      "\n"
+      "[Studio][Plugins]\n"
+      "PyHostedPanel=0\n";
+  {
+    std::ofstream out(team_ini);
+    out << team_contents;
+  }
+
+  // Fresh C++ App with missing user_ini loads theme/nthread from team_ini, and
+  // ~App() writes user_ini while preserving team_ini's Python plugin entry
+  // without modifying team_ini.
+  {
+    App::Config config;
+    config.width = 640;
+    config.height = 480;
+    config.ini_path = user_ini;
+    config.default_ini_path = team_ini;
+    config.gfx_mode = GraphicsMode::FilamentOpenGlSoftware;
+    App app(config);
+    EXPECT_EQ(AppTestPeer::theme(app), GuiTheme::kDark);
+    EXPECT_EQ(AppTestPeer::nthread(app), 3);
+  }
+
+  {
+    std::ifstream in_team(team_ini);
+    const std::string after_team((std::istreambuf_iterator<char>(in_team)),
+                                 std::istreambuf_iterator<char>());
+    EXPECT_EQ(after_team, team_contents);
+  }
+  {
+    std::ifstream in_user(user_ini);
+    const std::string saved_user((std::istreambuf_iterator<char>(in_user)),
+                                 std::istreambuf_iterator<char>());
+    EXPECT_NE(saved_user.find("PyHostedPanel=0"), std::string::npos);
+    EXPECT_NE(saved_user.find("theme=1"), std::string::npos);
+    EXPECT_NE(saved_user.find("nthread=3"), std::string::npos);
+    EXPECT_NE(saved_user.find("window_width=640"), std::string::npos);
+    EXPECT_NE(saved_user.find("window_height=480"), std::string::npos);
+  }
+}
+
+TEST(AppTest, LoadSettingsPreservesInitialThemeWhenIniOmitsTheme) {
+  setenv("SDL_VIDEODRIVER", "dummy", 1);
+
+  const std::string ini_path = std::string(::testing::TempDir()) + "/app_test_no_theme.ini";
+  {
+    std::ofstream out(ini_path);
+    out << "[Studio][UX]\nnthread=2\n";
+  }
+
+  App::Config config;
+  config.width = 640;
+  config.height = 480;
+  config.ini_path = "";
+  config.default_ini_path = ini_path;
+  config.initial_theme = GuiTheme::kLight;
+  config.gfx_mode = GraphicsMode::FilamentOpenGlSoftware;
+  App app(config);
+
+  EXPECT_EQ(AppTestPeer::theme(app), GuiTheme::kLight);
+  EXPECT_EQ(AppTestPeer::nthread(app), 2);
+}
+
+TEST(AppTest, LoadSettingsClampsOutOfRangeFontScaleAndNthread) {
+  setenv("SDL_VIDEODRIVER", "dummy", 1);
+
+  const std::string low_ini = std::string(::testing::TempDir()) + "/app_test_low_clamp.ini";
+  {
+    std::ofstream out(low_ini);
+    out << "[Studio][UX]\nfont_scale=0\nnthread=-4\n";
+  }
+  {
+    App::Config config;
+    config.width = 640;
+    config.height = 480;
+    config.ini_path = "";
+    config.default_ini_path = low_ini;
+    config.gfx_mode = GraphicsMode::FilamentOpenGlSoftware;
+    App app(config);
+    EXPECT_FLOAT_EQ(AppTestPeer::font_scale(app), 0.5f);
+    EXPECT_EQ(AppTestPeer::nthread(app), 0);
+  }
+
+  const std::string high_ini = std::string(::testing::TempDir()) + "/app_test_high_clamp.ini";
+  {
+    std::ofstream out(high_ini);
+    out << "[Studio][UX]\nfont_scale=10\n";
+  }
+  {
+    App::Config config;
+    config.width = 640;
+    config.height = 480;
+    config.ini_path = "";
+    config.default_ini_path = high_ini;
+    config.gfx_mode = GraphicsMode::FilamentOpenGlSoftware;
+    App app(config);
+    EXPECT_FLOAT_EQ(AppTestPeer::font_scale(app), 3.0f);
+  }
+}
+
+TEST(AppTest, ResetSettingsRestoresInitialPluginActiveAndMarksThreadpoolDirty) {
+  setenv("SDL_VIDEODRIVER", "dummy", 1);
+
+  // Leave update null so BuildGui() in other tests ignores these test plugins.
+  constexpr const char* kOpenName = "AppTestDefaultOpenPlugin";
+  constexpr const char* kClosedName = "AppTestDefaultClosedPlugin";
+  RegisterPlugin(GuiPlugin{.active = true, .name = kOpenName});
+  RegisterPlugin(GuiPlugin{.active = false, .name = kClosedName});
+  auto find_plugin = [](const char* name) -> GuiPlugin* {
+    GuiPlugin* found = nullptr;
+    ForEachPlugin<GuiPlugin>([&](GuiPlugin* plugin) {
+      if (std::strcmp(plugin->name, name) == 0) found = plugin;
+    });
+    return found;
+  };
+  GuiPlugin* open_plugin = find_plugin(kOpenName);
+  GuiPlugin* closed_plugin = find_plugin(kClosedName);
+  ASSERT_NE(open_plugin, nullptr);
+  ASSERT_NE(closed_plugin, nullptr);
+  open_plugin->active = true;
+  closed_plugin->active = false;
+
+  const std::string user_ini = std::string(::testing::TempDir()) + "/app_test_reset_user.ini";
+  {
+    std::ofstream out(user_ini);
+    out << "[Studio][UX]\ntheme=0\nnthread=4\n"
+        << "[Studio][Plugins]\n"
+        << kOpenName << "=0\n"
+        << kClosedName << "=1\n";
+  }
+
+  App::Config config;
+  config.width = 640;
+  config.height = 480;
+  config.ini_path = user_ini;
+  config.gfx_mode = GraphicsMode::FilamentOpenGlSoftware;
+  App app(config);
+
+  EXPECT_FALSE(open_plugin->active);
+  EXPECT_TRUE(closed_plugin->active);
+  EXPECT_EQ(AppTestPeer::theme(app), GuiTheme::kLight);
+  EXPECT_EQ(AppTestPeer::nthread(app), 4);
+
+  {
+    auto lock = AppTestPeer::LockPhysics(app);
+    AppTestPeer::ResetSettings(app);
+    EXPECT_TRUE(AppTestPeer::update_threadpool(app));
+    EXPECT_EQ(AppTestPeer::nthread(app), 0);
+    EXPECT_EQ(AppTestPeer::theme(app), GuiTheme::kDark);
+  }
+  EXPECT_TRUE(open_plugin->active);
+  EXPECT_FALSE(closed_plugin->active);
+  EXPECT_FALSE(std::filesystem::exists(user_ini));
+}
+
+TEST(AppTest, ResetSettingsPreservesConfiguredInitialTheme) {
+  setenv("SDL_VIDEODRIVER", "dummy", 1);
+
+  const std::string user_ini = std::string(::testing::TempDir()) + "/app_test_reset_theme.ini";
+  {
+    std::ofstream out(user_ini);
+    out << "[Studio][UX]\ntheme=2\n";
+  }
+
+  App::Config config;
+  config.width = 640;
+  config.height = 480;
+  config.ini_path = user_ini;
+  config.initial_theme = GuiTheme::kLight;
+  config.gfx_mode = GraphicsMode::FilamentOpenGlSoftware;
+  App app(config);
+  EXPECT_EQ(AppTestPeer::theme(app), GuiTheme::kClassic);
+
+  {
+    auto lock = AppTestPeer::LockPhysics(app);
+    AppTestPeer::ResetSettings(app);
+    EXPECT_EQ(AppTestPeer::theme(app), GuiTheme::kLight);
+  }
 }
 
 }  // namespace

@@ -245,7 +245,7 @@ def build_tarball_url(repo_url: str, version: str) -> str:
   if base_url.endswith(".git"):
     base_url = base_url[:-4]
 
-  if "gitlab.com/" in base_url:
+  if urllib.parse.urlparse(base_url).hostname == "gitlab.com":
     repo_name = base_url.rsplit("/", 1)[-1]
     return f"{base_url}/-/archive/{version}/{repo_name}-{version}.tar.gz"
   return f"{base_url}/archive/{version}.tar.gz"

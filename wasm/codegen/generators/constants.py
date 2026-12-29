@@ -354,6 +354,8 @@ MJDATA_SIZES: tuple[str, ...] = (
     "efm_conK",
     "efm_dofid",
     "efm_L",
+    "efm_visc_ind",
+    "efm_visc_val",
     "iLDiagInv",
     "iM_rowadr",
     "iM_rownnz",

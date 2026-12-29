@@ -67,6 +67,7 @@ MJ_ASSERT_SIZE(mjtCone, 4);
 MJ_ASSERT_SIZE(mjtJacobian, 4);
 MJ_ASSERT_SIZE(mjtSolver, 4);
 MJ_ASSERT_SIZE(mjtEq, 4);
+MJ_ASSERT_SIZE(mjtTendonRef, 4);
 MJ_ASSERT_SIZE(mjtWrap, 4);
 MJ_ASSERT_SIZE(mjtTrn, 4);
 MJ_ASSERT_SIZE(mjtDyn, 4);

@@ -1428,7 +1428,7 @@ mjtNum mj_rayFlex(const mjModel* m, const mjData* d, int flex_layer,
   }
 
   // check vertices if rendered (and edges not checked)
-  else if (flg_vert && !(dim > 1 && flg_skin)) {
+  else if ((flg_vert || (dim == 0 && flg_skin)) && !(dim > 1 && flg_skin)) {
     for (int v=0; v < m->flex_vertnum[flexid]; v++) {
       // get vertex
       mjtNum* vpos = d->flexvert_xpos + 3*(m->flex_vertadr[flexid] + v);

@@ -469,243 +469,215 @@ void mjd_rne_vel_dense(const mjModel* m, mjData* d) {
 
 
 //------------------------- sparse derivatives of component functions ------------------------------
-// internal sparse format: dense body/dof x sparse dof x 6   (inner size is 6)
 
-// copy sparse B-row from parent, shared ancestors only
-static void copyFromParent(const mjModel* m, mjtNum* mat, int n) {
-  // return if this is world or parent is world
-  if (n == 0 || m->body_weldid[m->body_parentid[n]] == 0) {
-    return;
-  }
+// compute 2 * body Coriolis matrix B = [A, 0; -q_x, 0] stored as [A (3x3 row-major), q (3)],
+// where q = 2*(I*v)_lin and A = w_x*J - J*w_x - (J*w)_x + 2*((u.h)*I_3 - u*h');
+// reference: Singh, Russell & Wensing, IEEE RA-L 2022 (arXiv:2105.05102), Eq. (28)
+static void bodyCoriolis2(mjtNum* restrict B, const mjtNum I[10], const mjtNum v[6]) {
+  mjtNum w0 = v[0], w1 = v[1], w2 = v[2];
+  mjtNum u0 = v[3], u1 = v[4], u2 = v[5];
+  mjtNum i0 = I[0], i1 = I[1], i2 = I[2], i3 = I[3], i4 = I[4], i5 = I[5];
+  mjtNum h0 = I[6], h1 = I[7], h2 = I[8], mass = I[9];
 
-  // count dofs in ancestors
-  int ndof = 0;
-  int np = m->body_weldid[m->body_parentid[n]];
-  while (np > 0) {
-    // add self dofs
-    ndof += m->body_dofnum[np];
+  // angular momentum J*w
+  mjtNum Jw0 = i0*w0 + i3*w1 + i4*w2;
+  mjtNum Jw1 = i3*w0 + i1*w1 + i5*w2;
+  mjtNum Jw2 = i4*w0 + i5*w1 + i2*w2;
 
-    // advance to parent
-    np = m->body_weldid[m->body_parentid[np]];
-  }
+  // W = w_x * J
+  mjtNum W00 = -w2*i3 + w1*i4;
+  mjtNum W01 = -w2*i1 + w1*i5;
+  mjtNum W02 = -w2*i5 + w1*i2;
+  mjtNum W10 =  w2*i0 - w0*i4;
+  mjtNum W11 =  w2*i3 - w0*i5;
+  mjtNum W12 =  w2*i4 - w0*i2;
+  mjtNum W20 = -w1*i0 + w0*i3;
+  mjtNum W21 = -w1*i3 + w0*i1;
+  mjtNum W22 = -w1*i4 + w0*i5;
 
-  // copy: guaranteed to be at beginning of sparse array, due to sorting
-  mju_copy(mat + 6*m->B_rowadr[n], mat + 6*m->B_rowadr[m->body_parentid[n]], 6*ndof);
+  mjtNum uh0 = u0*h0, uh1 = u1*h1, uh2 = u2*h2;
+
+  // A = (W + W') - (J*w)_x + 2*((u.h)*I_3 - u*h')
+  B[0] = 2*(W00 + uh1 + uh2);
+  B[1] = W01 + W10 + Jw2 - 2*u0*h1;
+  B[2] = W02 + W20 - Jw1 - 2*u0*h2;
+  B[3] = W01 + W10 - Jw2 - 2*u1*h0;
+  B[4] = 2*(W11 + uh0 + uh2);
+  B[5] = W12 + W21 + Jw0 - 2*u1*h2;
+  B[6] = W02 + W20 + Jw1 - 2*u2*h0;
+  B[7] = W12 + W21 - Jw0 - 2*u2*h1;
+  B[8] = 2*(W22 + uh0 + uh1);
+
+  // q = 2*(mass*u + w x h)
+  B[9]  = 2*(mass*u0 + w1*h2 - w2*h1);
+  B[10] = 2*(mass*u1 + w2*h0 - w0*h2);
+  B[11] = 2*(mass*u2 + w0*h1 - w1*h0);
 }
 
 
-// add sparse B-row to parent, all overlapping nonzeros
-static void addToParent(const mjModel* m, mjtNum* mat, int n) {
-  // return if this is world or parent is world
-  if (n == 0 || m->body_weldid[m->body_parentid[n]] == 0) {
-    return;
-  }
-
-  // find matching nonzeros
-  int np = m->body_parentid[n];
-  int i = 0, ip = 0;
-  while (i < m->B_rownnz[n] && ip < m->B_rownnz[np]) {
-    // columns match
-    if (m->B_colind[m->B_rowadr[n] + i] == m->B_colind[m->B_rowadr[np] + ip]) {
-      mju_addTo(mat + 6*(m->B_rowadr[np] + ip), mat + 6*(m->B_rowadr[n] + i), 6);
-
-      // advance both
-      i++;
-      ip++;
-    }
-
-    // mismatch columns: advance parent
-    else if (m->B_colind[m->B_rowadr[n] + i] > m->B_colind[m->B_rowadr[np] + ip]) {
-      ip++;
-    }
-
-    // child nonzeros must be subset of parent; SHOULD NOT OCCUR
-    else {
-      mjERROR("child nonzeroes must be subset of parent");
-    }
-  }
+// compute res = B*s + I*vdot using 12-scalar B = [A, 0; -q_x, 0] and 10-scalar I
+static inline void rneCoriolisMulAdd(mjtNum* restrict res, const mjtNum B[12], const mjtNum I[10],
+                                     const mjtNum s[6], const mjtNum vdot[6]) {
+  mjtNum Iv[6];
+  mju_mulInertVec(Iv, I, vdot);
+  mjtNum w0 = s[0], w1 = s[1], w2 = s[2];
+  res[0] = Iv[0] + B[0]*w0 + B[1]*w1 + B[2]*w2;
+  res[1] = Iv[1] + B[3]*w0 + B[4]*w1 + B[5]*w2;
+  res[2] = Iv[2] + B[6]*w0 + B[7]*w1 + B[8]*w2;
+  res[3] = Iv[3] + w1*B[11] - w2*B[10];
+  res[4] = Iv[4] + w2*B[9]  - w0*B[11];
+  res[5] = Iv[5] + w0*B[10] - w1*B[9];
 }
 
 
-// derivative of cvel, cdof_dot w.r.t qvel
-static void mjd_comVel_vel(const mjModel* m, const mjData* d, mjtNum* Dcvel, mjtNum* Dcdofdot) {
-  int nv = m->nv, nM = m->nM;
-  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nbody_awake < m->nbody;
-  int nbody = sleep_filter ? d->nbody_awake : m->nbody;
-  int* Badr = m->B_rowadr, * Dadr = m->D_rowadr;
-  mjtNum mat[36], matT[36];   // 6x6 matrices
-
-  // forward pass over bodies: accumulate Dcvel, set Dcdofdot
-  for (int b=1; b < nbody; b++) {
-    int i = sleep_filter ? d->body_awake_ind[b] : b;
-
-    // Dcvel = Dcvel_parent
-    copyFromParent(m, Dcvel, i);
-
-    // process all dofs of this body
-    int doflast = m->body_dofadr[i] + m->body_dofnum[i];
-    for (int j = m->body_dofadr[i]; j < doflast; j++) {
-      // number of dof ancestors of dof j
-      int Jadr = (j < nv - 1 ? m->dof_Madr[j+1] : nM) - (m->dof_Madr[j] + 1);
-
-      // Dcvel += D(cdof * qvel),  Dcdofdot = D(cvel x cdof)
-      switch ((mjtJoint) m->jnt_type[m->dof_jntid[j]]) {
-      case mjJNT_FREE:
-        // Dcdofdot = 0 (already cleared)
-
-        // Dcvel += cdof * D(qvel)
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr + 0), d->cdof + 6*(j + 0), 6);
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr + 1), d->cdof + 6*(j + 1), 6);
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr + 2), d->cdof + 6*(j + 2), 6);
-
-        // continue with rotations
-        j += 3;
-        Jadr += 3;
-        mjFALLTHROUGH;
-
-      case mjJNT_BALL:
-        // Dcdofdot = Dcvel * D crossMotion(cvel, cdof)
-        for (int dj=0; dj < 3; dj++) {
-          mjd_crossMotion_vel(mat, d->cdof + 6 * (j + dj));
-          mju_transpose(matT, mat, 6, 6);
-          mju_mulMatMat(Dcdofdot + 6*Dadr[j+dj], Dcvel + 6*Badr[i], matT, Jadr + dj, 6, 6);
-        }
-
-        // Dcvel += cdof * (D qvel)
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr + 0), d->cdof + 6*(j + 0), 6);
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr + 1), d->cdof + 6*(j + 1), 6);
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr + 2), d->cdof + 6*(j + 2), 6);
-
-        // adjust for 3-dof joint
-        j += 2;
-        break;
-
-      case mjJNT_HINGE:
-      case mjJNT_SLIDE:
-        // Dcdofdot = D crossMotion(cvel, cdof) * Dcvel
-        mjd_crossMotion_vel(mat, d->cdof + 6 * j);
-        mju_transpose(matT, mat, 6, 6);
-        mju_mulMatMat(Dcdofdot + 6*Dadr[j], Dcvel + 6*Badr[i], matT, Jadr, 6, 6);
-
-        // Dcvel += cdof * (D qvel)
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr), d->cdof + 6*j, 6);
-        break;
-
-      default:
-        mjERROR("unknown joint type");
-      }
-    }
-  }
+// compute angular (only nonzero) part of B'*s for 12-scalar B = [A, 0; -q_x, 0]
+static inline void coriolisTranspose3(mjtNum* restrict res, const mjtNum B[12],
+                                      const mjtNum s[6]) {
+  mjtNum s0 = s[0], s1 = s[1], s2 = s[2], s3 = s[3], s4 = s[4], s5 = s[5];
+  res[0] = B[0]*s0 + B[3]*s1 + B[6]*s2 + B[10]*s5 - B[11]*s4;
+  res[1] = B[1]*s0 + B[4]*s1 + B[7]*s2 + B[11]*s3 - B[9]*s5;
+  res[2] = B[2]*s0 + B[5]*s1 + B[8]*s2 + B[9]*s4  - B[10]*s3;
 }
 
 
-// subtract d qfrc_bias / d qvel from qDeriv
+// subtract d qfrc_bias / d qvel from qDeriv using IDSVA (arXiv:2105.05102, Alg. 1):
+//   dtau_a / dqvel_b = (2*BC_a'*s_a) . s_b + (I_a*s_a) . (psidot_b + sdot_b)   b < body_dofadr[bi]
+//   dtau_a / dqvel_b = s_a . (2*BC_b*s_b + I_b*(psidot_b + sdot_b))            b >= body_dofadr[bi]
+//   reuses d->crb for I_i^C and d->cdof_dot for psidot; requires valid d->crb
 static void mjd_rne_vel(const mjModel* m, mjData* d) {
-  int nM = m->nM;
-  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nbody_awake < m->nbody;
+  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv;
   int nbody = sleep_filter ? d->nbody_awake : m->nbody;
-  int nparent = sleep_filter ? d->nparent_awake : m->nbody;
-  int mnv = m->nv;
-  int nv = sleep_filter ? d->nv_awake : mnv;
+  int nv = sleep_filter ? d->nv_awake : m->nv;
+  if (!nv) {
+    return;
+  }
 
-  const int* Badr = m->B_rowadr;
-  const int* Dadr = m->D_rowadr;
-  const int* Bnnz = m->B_rownnz;
+  const int* body_parentid = m->body_parentid;
+  const int* body_dofadr   = m->body_dofadr;
+  const int* body_treeid   = m->body_treeid;
+  const int* dof_bodyid    = m->dof_bodyid;
+  const int* dof_jntid     = m->dof_jntid;
+  const int* jnt_type      = m->jnt_type;
+  const int* D_rownnz      = m->D_rownnz;
+  const int* D_rowadr      = m->D_rowadr;
+  const int* D_diag        = m->D_diag;
+  const int* D_colind      = m->D_colind;
+  const int* body_awake    = d->body_awake_ind;
+  const int* dof_awake     = d->dof_awake_ind;
 
-  mjtNum mat[36], mat1[36], mat2[36], dmul[36], tmp[6];
+  const mjtNum* cinert   = d->cinert;
+  const mjtNum* crb      = d->crb;
+  const mjtNum* cvel     = d->cvel;
+  const mjtNum* cdof     = d->cdof;
+  const mjtNum* cdof_dot = d->cdof_dot;
+  const mjtNum* qvel     = d->qvel;
+  mjtNum* qDeriv         = d->qDeriv;
 
   mj_markStack(d);
-  mjtNum* Dcdofdot = mjSTACKALLOC(d, 6*m->nD, mjtNum);
-  mjtNum* Dcvel = mjSTACKALLOC(d, 6*m->nB, mjtNum);
-  mjtNum* Dcacc = mjSTACKALLOC(d, 6*m->nB, mjtNum);
-  mjtNum* Dcfrcbody = mjSTACKALLOC(d, 6*m->nB, mjtNum);
-  mjtNum* row = mjSTACKALLOC(d, m->nv, mjtNum);
+  mjtNum* BC    = mjSTACKALLOC(d, 12*m->nbody, mjtNum);  // composite 2*B_i^C
+  mjtNum* spdot = mjSTACKALLOC(d, 6*m->nv, mjtNum);      // psidot_j + sdot_j
+  mjtNum* t2    = mjSTACKALLOC(d, 6*m->nv, mjtNum);      // 2*BC_j*s_j + crb_j*spdot_j
 
-  // clear
-  if (!sleep_filter) {
-    mju_zero(Dcdofdot,  6*m->nD);
-    mju_zero(Dcvel,     6*m->nB);
-    mju_zero(Dcacc,     6*m->nB);
-    mju_zero(Dcfrcbody, 6*m->nB);
-  } else {
-    for (int i = 0; i < nv; i++) {
-      int dof = d->dof_awake_ind[i];
-      mju_zero(Dcdofdot + 6*m->D_rowadr[dof], 6*m->D_rownnz[dof]);
-    }
-
-    for (int i = 0; i < nbody; i++) {
-      int body = d->body_awake_ind[i];
-      int adr = 6*m->B_rowadr[body];
-      int nnz = 6*m->B_rownnz[body];
-      mju_zero(Dcvel     + adr, nnz);
-      mju_zero(Dcacc     + adr, nnz);
-      mju_zero(Dcfrcbody + adr, nnz);
-    }
-  }
-
-  // compute Dcvel and Dcdofdot
-  mjd_comVel_vel(m, d, Dcvel, Dcdofdot);
-
-  // forward pass over bodies: accumulate Dcacc, set Dcfrcbody
+  // compute body Coriolis factors 2*B_i for dynamic awake bodies
   for (int b=1; b < nbody; b++) {
-    int i = sleep_filter ? d->body_awake_ind[b] : b;
+    int i = sleep_filter ? body_awake[b] : b;
+    if (body_treeid[i] < 0) {
+      continue;
+    }
+    bodyCoriolis2(BC + 12*i, cinert + 10*i, cvel + 6*i);
+  }
 
-    // Dcacc = Dcacc_parent
-    copyFromParent(m, Dcacc, i);
+  // backward pass: accumulate composite 2*B_i^C into same-tree dynamic parents
+  for (int b=nbody-1; b > 0; b--) {
+    int i = sleep_filter ? body_awake[b] : b;
+    int tid = body_treeid[i];
+    int p = body_parentid[i];
+    if (tid < 0 || body_treeid[p] != tid) {
+      continue;
+    }
+    mju_addTo(BC + 12*p, BC + 12*i, 12);
+  }
 
-    // process all dofs of this body
-    int doflast = m->body_dofadr[i] + m->body_dofnum[i];
-    for (int j=m->body_dofadr[i]; j < doflast; j++) {
-      // number of dof ancestors of dof j
-      int Jadr = (j < mnv - 1 ? m->dof_Madr[j+1] : nM) - (m->dof_Madr[j] + 1);
+  // per-dof terms: spdot = psidot + sdot, t2 = 2*BC*s + crb*spdot
+  for (int v=0; v < nv; v++) {
+    int j = sleep_filter ? dof_awake[v] : v;
+    int bi = dof_bodyid[j];
+    const mjtNum* B = BC + 12*bi;
+    const mjtNum* I = crb + 10*bi;
 
-      // Dcacc += cdofdot * (D qvel)
-      mju_addTo(Dcacc + 6*(Badr[i] + Jadr), d->cdof_dot + 6*j, 6);
+    switch ((mjtJoint) jnt_type[dof_jntid[j]]) {
+    case mjJNT_FREE:
+      // world-frame translation: s_ang = 0, psidot = sdot = 0, so spdot = t2 = 0
+      mju_zero(spdot + 6*j, 18);
+      mju_zero(t2 + 6*j, 18);
+      j += 3;
+      v += 3;
+      mjFALLTHROUGH;
 
-      // Dcacc += (D cdofdot) * qvel
-      // Dcacc[row i] and Dcdofdot[row j] have identical sparsity
-      mju_addToScl(Dcacc + 6*Badr[i], Dcdofdot + 6*Dadr[j], d->qvel[j], 6*Bnnz[i]);
+    case mjJNT_BALL: {
+      // joint spatial velocity v_J = sum_{k=0..2} s_{j+k} * qvel_{j+k}
+      mjtNum vj[6];
+      mju_mulDofVec(vj, cdof + 6*j, qvel + j, 3);
+      for (int k=0; k < 3; k++) {
+        int jk = j + k;
+        mjtNum vx[6];
+        mju_crossMotion(vx, vj, cdof + 6*jk);
+        mju_addScl(spdot + 6*jk, vx, cdof_dot + 6*jk, 2, 6);
+        rneCoriolisMulAdd(t2 + 6*jk, B, I, cdof + 6*jk, spdot + 6*jk);
+      }
+      v += 2;
+      break;
     }
 
-    //---------- Dcfrcbody = D(cinert * cacc + cvel x (cinert * cvel))
+    case mjJNT_SLIDE:
+      mju_scl(spdot + 6*j, cdof_dot + 6*j, 2, 6);
+      mju_mulInertVec(t2 + 6*j, I, spdot + 6*j);
+      break;
 
-    // Dcfrcbody = (D mul / D cacc) * Dcacc
-    mjd_mulInertVec_vel(dmul, d->cinert + 10*i);
-    mju_transpose(mat1, dmul, 6, 6);
-    mju_mulMatMat(Dcfrcbody + 6*Badr[i], Dcacc + 6*Badr[i], mat1, Bnnz[i], 6, 6);
+    case mjJNT_HINGE:
+      mju_scl(spdot + 6*j, cdof_dot + 6*j, 2, 6);
+      rneCoriolisMulAdd(t2 + 6*j, B, I, cdof + 6*j, spdot + 6*j);
+      break;
 
-    // mat = (D cross / D cvel) + (D cross / D mul) * (D mul / D cvel)
-    mju_mulInertVec(tmp, d->cinert + 10*i, d->cvel + i*6);
-    mjd_crossForce_vel(mat, tmp);
-    mjd_crossForce_frc(mat1, d->cvel + i*6);
-    mju_mulMatMat(mat2, mat1, dmul, 6, 6, 6);
-    mju_addTo(mat, mat2, 36);
-
-    // Dcfrcbody += mat * Dcvel  (use worldbody as temp)
-    mju_transpose(mat1, mat, 6, 6);
-    mju_mulMatMat(Dcfrcbody, Dcvel + 6*Badr[i], mat1, Bnnz[i], 6, 6);
-    mju_addTo(Dcfrcbody + 6*Badr[i], Dcfrcbody, 6*Bnnz[i]);
+    default:
+      mjERROR("unknown joint type");
+    }
   }
 
-  // clear worldbody Dcfrcbody
-  mju_zero(Dcfrcbody, 6*Bnnz[0]);
-
-  // backward pass over bodies: accumulate Dcfrcbody
-  for (int b=nparent-1; b > 0; b--) {
-    int i = sleep_filter ? d->parent_awake_ind[b] : b;
-    addToParent(m, Dcfrcbody, i);
-  }
-
-  // process all dofs, update qDeriv
+  // row-sequential projection into D sparsity
   for (int v=0; v < nv; v++) {
-    int j = sleep_filter ? d->dof_awake_ind[v] : v;
+    int a = sleep_filter ? dof_awake[v] : v;
+    int bi = dof_bodyid[a];
+    const mjtNum* sa = cdof + 6*a;
 
-    // get body index
-    int i = m->dof_bodyid[j];
+    int start = D_rowadr[a];
+    int split = start + D_diag[body_dofadr[bi]];
+    int end = start + D_rownnz[a];
 
-    // qDeriv -= D(cdof * cfrc_body)
-    mju_mulMatVec(row, Dcfrcbody + 6*Badr[i], d->cdof + 6*j, Bnnz[i], 6);
-    mju_subFrom(d->qDeriv + Dadr[j], row, Bnnz[i]);
+    // strict ancestor bodies (b < body_dofadr[bi]); skip t1/t4 on root bodies
+    if (start < split) {
+      mjtNum t1[6], t4[3];
+      mju_mulInertVec(t1, crb + 10*bi, sa);
+      coriolisTranspose3(t4, BC + 12*bi, sa);
+      mjtNum t10 = t1[0], t11 = t1[1], t12 = t1[2], t13 = t1[3], t14 = t1[4], t15 = t1[5];
+      mjtNum t40 = t4[0], t41 = t4[1], t42 = t4[2];
+      for (int adr=start; adr < split; adr++) {
+        int b = D_colind[adr];
+        const mjtNum* sb = cdof + 6*b;
+        const mjtNum* sp = spdot + 6*b;
+        qDeriv[adr] -= t40*sb[0] + t41*sb[1] + t42*sb[2] +
+                       t10*sp[0] + t11*sp[1] + t12*sp[2] +
+                       t13*sp[3] + t14*sp[4] + t15*sp[5];
+      }
+    }
+
+    // same body and strict descendant bodies (b >= body_dofadr[bi]; shared BC and symmetric crb)
+    mjtNum sa0 = sa[0], sa1 = sa[1], sa2 = sa[2], sa3 = sa[3], sa4 = sa[4], sa5 = sa[5];
+    for (int adr=split; adr < end; adr++) {
+      const mjtNum* tb = t2 + 6*D_colind[adr];
+      qDeriv[adr] -= sa0*tb[0] + sa1*tb[1] + sa2*tb[2] +
+                     sa3*tb[3] + sa4*tb[4] + sa5*tb[5];
+    }
   }
 
   mj_freeStack(d);
@@ -1124,11 +1096,140 @@ static void addJTBJ(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* J,
 }
 
 
+// accumulate one row of J'*B*J into dst when D_colind[colik] exactly matches colind[0..nnz-1]
+static inline void addJTBJRowExact(mjtNum* restrict dst, const mjtNum* restrict J,
+                                   const mjtNum* B, const int* bj, const int* row_end,
+                                   int n, int nnz, int k) {
+  for (int i=0, t0=0; i < n; t0 = row_end[i++]) {
+    if (t0 == row_end[i]) {
+      continue;
+    }
+    mjtNum jik = J[i*nnz+k];
+    if (!jik) {
+      continue;
+    }
+    for (int t=t0; t < row_end[i]; t++) {
+      int j = bj[t];
+      mjtNum scl = jik * B[i*n+j];
+      if (scl) {
+        mji_addToScl(dst, J + j*nnz, scl, nnz);
+      }
+    }
+  }
+}
+
+
+// add J'*B*J to res (in qDeriv's sparsity layout) when all n rows (n <= 6) share colind[0..nnz-1]
+static void addJTBJSparseShared(const mjModel* m, mjtNum* restrict res, const mjtNum* restrict J,
+                                const mjtNum* B, int n, int nnz, const int* colind, int* pos) {
+  if (n <= 0 || nnz <= 0) {
+    return;
+  }
+  if (n > 6) {
+    mjERROR("n must be at most 6, got %d", n);
+    return;
+  }
+
+  // collect nonzero B entries per row, preserving exact row-major (i, j) order
+  int bj[36], row_end[6], nb = 0;
+  for (int i=0; i < n; i++) {
+    for (int j=0; j < n; j++) {
+      if (B[i*n+j]) {
+        bj[nb++] = j;
+      }
+    }
+    row_end[i] = nb;
+  }
+  if (!nb) {
+    return;
+  }
+
+  for (int k=0; k < nnz; k++) {
+    int colik = colind[k];
+    int dadr = m->D_rowadr[colik];
+    int dnnz = m->D_rownnz[colik];
+    const int* dc = m->D_colind + dadr;
+    mjtNum* dres = res + dadr;
+
+    // exact sparsity match: accumulate directly without sparse index merging
+    if (dnnz == nnz && mju_compare(dc, colind, nnz)) {
+      addJTBJRowExact(dres, J, B, bj, row_end, n, nnz, k);
+      continue;
+    }
+
+    // general case: compute column match once per row k instead of once per nonzero (i, j)
+    int nmatch = 0, adrs = 0, adrd = 0;
+    while (adrs < nnz && adrd < dnnz) {
+      int inds = colind[adrs];
+      int indd = dc[adrd];
+      if (inds == indd) {
+        pos[adrs++] = adrd++;
+        nmatch++;
+      } else if (inds < indd) {
+        pos[adrs++] = -1;
+      } else {
+        adrd++;
+      }
+    }
+    while (adrs < nnz) {
+      pos[adrs++] = -1;
+    }
+    if (!nmatch) {
+      continue;
+    }
+
+    for (int i=0, t0=0; i < n; t0 = row_end[i++]) {
+      if (t0 == row_end[i]) {
+        continue;
+      }
+      mjtNum jik = J[i*nnz+k];
+      if (!jik) {
+        continue;
+      }
+      for (int t=t0; t < row_end[i]; t++) {
+        int j = bj[t];
+        mjtNum scl = jik * B[i*n+j];
+        if (!scl) {
+          continue;
+        }
+        const mjtNum* Jj = J + j*nnz;
+        if (nmatch == nnz) {
+          for (int p=0; p < nnz; p++) {
+            dres[pos[p]] += scl * Jj[p];
+          }
+        } else {
+          for (int p=0; p < nnz; p++) {
+            if (pos[p] >= 0) {
+              dres[pos[p]] += scl * Jj[p];
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+
 // add J'*B*J to res (in qDeriv's sparsity layout), sparse version
 static void addJTBJSparse(
   const mjModel* m, mjtNum* res, const mjtNum* J,
   const mjtNum* B, int n, int offset,
   const int* J_rownnz, const int* J_rowadr, const int* J_colind) {
+
+  // single-DOF rank-1 fast path (e.g. joint actuators)
+  if (n == 1 && J_rownnz[offset] == 1) {
+    if (!B[0]) {
+      return;
+    }
+    int adr = J_rowadr[offset];
+    int c = J_colind[adr];
+    mjtNum j0 = J[adr];
+    mjtNum scl = j0 * B[0];
+    if (scl) {
+      res[m->D_rowadr[c]+m->D_diag[c]] += scl * j0;
+    }
+    return;
+  }
 
   // compute res(k,p) += sum_{i,j} ( J(i,k)*B(i,j)*J(j,p) )
   for (int i = 0; i < n; i++) {
@@ -1489,8 +1590,22 @@ static inline void flexCellNodeIndices(int* gindices, int order, int cy, int cz,
 static void mjd_flexInterp_kernel(const mjModel* m, mjData* d,
                                   mjtNum* res, const mjtNum* vec, mjtNum s1, mjtNum s2,
                                   const mjtNum* K_rot_cache, mjtNum* K_rot_out,
-                                  int first, int last) {
+                                  int first, int last, int sleep_filter,
+                                  const mjtByte* flex_awake) {
   int nv = m->nv;
+
+  // advance past leading skipped flexes and return before stack setup if none remain
+  if (sleep_filter) {
+    while (first < last &&
+           (!mjd_flexInterp_processed(m, first) ||
+            (flex_awake ? !flex_awake[first]
+                        : mj_sleepState(m, d, mjOBJ_FLEX, first) != mjS_AWAKE))) {
+      first++;
+    }
+    if (first == last) {
+      return;
+    }
+  }
 
   // compute upper bounds across all interpolated flexes
   int max_nodenum, max_npe;
@@ -1521,7 +1636,9 @@ static void mjd_flexInterp_kernel(const mjModel* m, mjData* d,
   // loop over flexes
   for (int f=first; f < last; f++) {
     // only process stiff, non-rigid flex_interp without strain constraints
-    if (!mjd_flexInterp_processed(m, f)) {
+    if (!mjd_flexInterp_processed(m, f) ||
+        (sleep_filter && f > first &&
+         (flex_awake ? !flex_awake[f] : mj_sleepState(m, d, mjOBJ_FLEX, f) != mjS_AWAKE))) {
       continue;
     }
 
@@ -1719,11 +1836,13 @@ static void mjd_flexInterp_kernel(const mjModel* m, mjData* d,
 }
 
 
-// compute res += (s1 + s2*damping) * J'*K*J * vec for interpolated flexes in [first, last)
+// compute res += (s1 + s2*damping) * J'*K*J * vec for interpolated flexes in [first, last),
+// skipping non-awake flexes when sleep_filter is set (using flex_awake if non-NULL)
 void mjd_flexInterp_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
                              mjtNum s1, mjtNum s2, const mjtNum* K_rot_cache,
-                             int first, int last) {
-  mjd_flexInterp_kernel(m, d, res, vec, s1, s2, K_rot_cache, NULL, first, last);
+                             int first, int last, int sleep_filter, const mjtByte* flex_awake) {
+  mjd_flexInterp_kernel(m, d, res, vec, s1, s2, K_rot_cache, NULL, first, last,
+                        sleep_filter, flex_awake);
 }
 
 
@@ -1731,14 +1850,23 @@ void mjd_flexInterp_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjt
 //   K_rot_cache: if non-NULL, use pre-cached K_rot (same layout as m->flex_stiffness)
 void mjd_flexInterp_mul(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
                         mjtNum s1, mjtNum s2, const mjtNum* K_rot_cache) {
-  mjd_flexInterp_kernel(m, d, res, vec, s1, s2, K_rot_cache, NULL, 0, m->nflex);
+  mjd_flexInterp_kernel(m, d, res, vec, s1, s2, K_rot_cache, NULL, 0, m->nflex,
+                        /*sleep_filter=*/0, NULL);
 }
 
 
 // precompute unscaled K_rot for all elements into cache (same layout as m->flex_stiffness)
 void mjd_flexInterp_cacheKrot(const mjModel* m, mjData* d, mjtNum* K_rot_out) {
   // use s1=1, s2=0 so scale=1 and K_rot_out gets unscaled values
-  mjd_flexInterp_kernel(m, d, NULL, NULL, 1, 0, NULL, K_rot_out, 0, m->nflex);
+  mjd_flexInterp_kernel(m, d, NULL, NULL, 1, 0, NULL, K_rot_out, 0, m->nflex,
+                        /*sleep_filter=*/0, NULL);
+}
+
+
+// precompute unscaled K_rot for processed interpolated flexes, optionally skipping non-awake ones
+void mjd_flexInterp_cacheKrotSleep(const mjModel* m, mjData* d, mjtNum* K_rot_out,
+                                   int sleep_filter) {
+  mjd_flexInterp_kernel(m, d, NULL, NULL, 1, 0, NULL, K_rot_out, 0, m->nflex, sleep_filter, NULL);
 }
 
 
@@ -2553,6 +2681,46 @@ static void flexScatterInterpElemSimple(const mjData* d, mjtNum* restrict val,
 }
 
 
+// mark active standard/cage and (when interp_proc != NULL) interpolated flexes, skipping non-awake
+// flexes when sleep_filter is set; return 1 if any flex is active, 0 otherwise
+static int flexStiffMarkActive(const mjModel* m, const mjData* d, mjtByte* active,
+                               mjtByte* interp_proc, int* any_std, int* any_cage,
+                               int flg_bend, int flg_stretch, int flg_general, int sleep_filter) {
+  int std_any = 0, cage_any = 0, interp_any = 0;
+  for (int f=0; f < m->nflex; f++) {
+    mjtByte act = mjd_flexStiff_activeGen(m, f, flg_bend, flg_stretch, flg_general);
+    mjtByte inp = interp_proc ? mjd_flexInterp_processed(m, f) : 0;
+    if ((act || inp) && sleep_filter && mj_sleepState(m, d, mjOBJ_FLEX, f) != mjS_AWAKE) {
+      act = inp = 0;
+    }
+    active[f] = act;
+    std_any |= act && (m->flex_interp[f] == 0);
+    cage_any |= act && (m->flex_interp[f] < 0);
+    if (interp_proc) {
+      interp_proc[f] = inp;
+      interp_any |= inp;
+    }
+  }
+  *any_std = std_any;
+  *any_cage = cage_any;
+  return std_any || cage_any || interp_any;
+}
+
+
+// zero CSR row metadata and clear optional arena outputs for an empty flex stiffness assembly
+static void flexStiffZeroEmpty(int nv, int* rownnz, int* rowadr, const int* colind,
+                               int** colind_out, mjtNum** val_out) {
+  mju_zeroInt(rownnz, nv);
+  if (rowadr) {
+    mju_zeroInt(rowadr, nv);
+  }
+  if (!colind && colind_out) {
+    *colind_out = NULL;
+    *val_out = NULL;
+  }
+}
+
+
 // assemble the standard-flex implicit stiffness K = (s1 + s2*damping) * (K_bend + K_stretch)
 // into dof-level CSR (same terms mjd_flexBend_mul / mjd_flexStretch_mul apply matrix-free; the
 // matrix is constant during a solve, so assembling once and applying as a sparse matvec avoids
@@ -2568,21 +2736,21 @@ static void flexScatterInterpElemSimple(const mjData* d, mjtNum* restrict val,
 static int flexStiffAssembleSimple(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
                                    int* colind, mjtNum* val, mjtNum s1, mjtNum s2,
                                    int flg_bend, int flg_stretch, const mjtNum* Krot,
-                                   int** colind_out, mjtNum** val_out) {
+                                   int** colind_out, mjtNum** val_out, int sleep_filter) {
   int nv = m->nv;
   mj_markStack(d);
 
   // cache active flex flags once (avoids repeated O(nflexvert) mj_flexSimple scans)
   mjtByte* active = mjSTACKALLOC(d, m->nflex > 0 ? m->nflex : 1, mjtByte);
   mjtByte* interp_proc = Krot ? mjSTACKALLOC(d, m->nflex > 0 ? m->nflex : 1, mjtByte) : NULL;
-  int any_std = 0, any_cage = 0;
-  for (int f = 0; f < m->nflex; f++) {
-    active[f] = mjd_flexStiff_active(m, f, flg_bend, flg_stretch);
-    any_std |= active[f] && (m->flex_interp[f] == 0);
-    any_cage |= active[f] && (m->flex_interp[f] < 0);
-    if (interp_proc) {
-      interp_proc[f] = mjd_flexInterp_processed(m, f);
-    }
+  int any_std, any_cage;
+
+  // no active flexes: return empty CSR without scanning bodies
+  if (!flexStiffMarkActive(m, d, active, interp_proc, &any_std, &any_cage,
+                           flg_bend, flg_stretch, /*flg_general=*/0, sleep_filter)) {
+    flexStiffZeroEmpty(nv, rownnz, rowadr, colind, colind_out, val_out);
+    mj_freeStack(d);
+    return 0;
   }
 
   // collect participating bodies: bodies with 3 dofs get one slot each
@@ -3257,7 +3425,7 @@ int mjd_flexStiff_assemble(const mjModel* m, mjData* d, int* rownnz, int* rowadr
                            int* colind, mjtNum* val, mjtNum s1, mjtNum s2,
                            int flg_bend, int flg_stretch, const mjtNum* Krot) {
   return flexStiffAssembleSimple(m, d, rownnz, rowadr, colind, val, s1, s2,
-                                 flg_bend, flg_stretch, Krot, NULL, NULL);
+                                 flg_bend, flg_stretch, Krot, NULL, NULL, /*sleep_filter=*/0);
 }
 
 
@@ -3765,21 +3933,21 @@ static int flexChainLength(const mjModel* m, int b) {
 static int flexStiffAssembleGeneral(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
                                     int* colind, mjtNum* val, mjtNum s1, mjtNum s2,
                                     int flg_bend, int flg_stretch, const mjtNum* Krot,
-                                    int** colind_out, mjtNum** val_out) {
+                                    int** colind_out, mjtNum** val_out, int sleep_filter) {
   int nv = m->nv;
   mj_markStack(d);
 
   // cache active flex flags once
   mjtByte* active = mjSTACKALLOC(d, m->nflex > 0 ? m->nflex : 1, mjtByte);
   mjtByte* interp_proc = Krot ? mjSTACKALLOC(d, m->nflex > 0 ? m->nflex : 1, mjtByte) : NULL;
-  int any_std = 0, any_cage = 0;
-  for (int f=0; f < m->nflex; f++) {
-    active[f] = mjd_flexStiff_activeGen(m, f, flg_bend, flg_stretch, 1);
-    any_std |= active[f] && (m->flex_interp[f] == 0);
-    any_cage |= active[f] && (m->flex_interp[f] < 0);
-    if (interp_proc) {
-      interp_proc[f] = mjd_flexInterp_processed(m, f);
-    }
+  int any_std, any_cage;
+
+  // no active flexes: return empty CSR without scanning bodies
+  if (!flexStiffMarkActive(m, d, active, interp_proc, &any_std, &any_cage,
+                           flg_bend, flg_stretch, /*flg_general=*/1, sleep_filter)) {
+    flexStiffZeroEmpty(nv, rownnz, rowadr, colind, colind_out, val_out);
+    mj_freeStack(d);
+    return 0;
   }
 
   // collect participating welded bodies with at least 1 dof
@@ -4224,24 +4392,25 @@ int mjd_flexStiff_assembleGen(const mjModel* m, mjData* d, int* rownnz, int* row
                               int flg_general) {
   if (!flg_general) {
     return flexStiffAssembleSimple(m, d, rownnz, rowadr, colind, val, s1, s2,
-                                   flg_bend, flg_stretch, Krot, NULL, NULL);
+                                   flg_bend, flg_stretch, Krot, NULL, NULL, /*sleep_filter=*/0);
   }
   return flexStiffAssembleGeneral(m, d, rownnz, rowadr, colind, val, s1, s2,
-                                  flg_bend, flg_stretch, Krot, NULL, NULL);
+                                  flg_bend, flg_stretch, Krot, NULL, NULL, /*sleep_filter=*/0);
 }
 
 
-// single-pass flex implicit stiffness assembly allocating CSR arrays from the arena
+// single-pass flex implicit stiffness assembly allocating CSR arrays from the arena; skips
+// non-awake flexes when sleep_filter is set; returns nnz
 int mjd_flexStiff_assembleGenArena(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
                                    int** colind, mjtNum** val, mjtNum s1, mjtNum s2,
                                    int flg_bend, int flg_stretch, const mjtNum* Krot,
-                                   int flg_general) {
+                                   int flg_general, int sleep_filter) {
   if (!flg_general) {
     return flexStiffAssembleSimple(m, d, rownnz, rowadr, NULL, NULL, s1, s2,
-                                   flg_bend, flg_stretch, Krot, colind, val);
+                                   flg_bend, flg_stretch, Krot, colind, val, sleep_filter);
   }
   return flexStiffAssembleGeneral(m, d, rownnz, rowadr, NULL, NULL, s1, s2,
-                                  flg_bend, flg_stretch, Krot, colind, val);
+                                  flg_bend, flg_stretch, Krot, colind, val, sleep_filter);
 }
 #undef FLEXINTERP_WALK
 
@@ -4371,6 +4540,8 @@ static mjtNum dcmotorVoltage(const mjModel* m, const mjData* d, int i, int* v_cl
     *v_clamped = 0;
   }
   int spec = m->actuator_ctrlspec[i];
+  mjtNum tau_gc = (m->actuator_gaintype[i] == mjGAIN_DCMOTOR && m->actuator_plugin[i] < 0)
+                  ? mj_actuatorGravcomp(m, d, i) : 0;
   mjtNum voltage = 0;
   if (m->actuator_ctrlnum[i] > 0 && (spec & (mjINPUT_POS | mjINPUT_VEL | mjINPUT_FF))) {
     const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*i;
@@ -4381,6 +4552,7 @@ static mjtNum dcmotorVoltage(const mjModel* m, const mjData* d, int i, int* v_cl
     mjtNum torque = gainprm[4]*(u4[0] - d->actuator_length[oadr]) +
                     gainprm[6]*(u4[1] - d->actuator_velocity[oadr]) +
                     gainprm[5]*x_I + u4[2];
+    if (tau_gc != 0) torque += tau_gc;
     voltage = gainprm[0]/gainprm[1] * torque + gainprm[1]*d->actuator_velocity[oadr];
     mjtNum Vmax = gainprm[7];
     if (Vmax > 0 && mju_abs(voltage) >= Vmax) {
@@ -4389,6 +4561,9 @@ static mjtNum dcmotorVoltage(const mjModel* m, const mjData* d, int i, int* v_cl
       }
       voltage = mju_clip(voltage, -Vmax, Vmax);
     }
+  } else if (m->actuator_ctrlnum[i] > 0 && tau_gc != 0) {
+    const mjtNum* gainprm = m->actuator_gainprm + mjNGAIN*i;
+    voltage = gainprm[0]/gainprm[1] * tau_gc;
   }
   return voltage + u4[3];
 }
@@ -4450,8 +4625,8 @@ static int tendonActFrcClamped(const mjModel* m, const mjData* d, int tendon_id)
 #define DCMOTOR_SAT_DIMAX 4  // dimax clamped
 
 
-// compute DC motor saturation bitmask (DCMOTOR_SAT_*)
-static int dcmotorSaturation(const mjModel* m, const mjData* d, int i) {
+// compute DC motor saturation bitmask (DCMOTOR_SAT_*) and optional magnetic-saturation slope
+static int dcmotorSaturation(const mjModel* m, const mjData* d, int i, mjtNum* sech2) {
   int flags = 0;
   int v_clamped = 0;
   mjtNum V = dcmotorVoltage(m, d, i, &v_clamped);
@@ -4474,6 +4649,18 @@ static int dcmotorSaturation(const mjModel* m, const mjData* d, int i) {
     int oadr = m->actuator_outadr[i];
     mjtNum R = mj_dcmotorResistance(m, d, i);
     f_elec = (K / R) * (V - K * d->actuator_velocity[oadr]);
+  }
+
+  // apply magnetic saturation before checking force limits
+  mjtNum scale = 1;
+  if (m->actuator_gaintype[i] == mjGAIN_DCMOTOR && gainprm[8] > 0) {
+    mjtNum tau_sat = gainprm[8];
+    mjtNum t = mju_tanh(f_elec / tau_sat);
+    f_elec = tau_sat * t;
+    scale = 1 - t * t;
+  }
+  if (sech2) {
+    *sech2 = scale;
   }
 
   if (m->actuator_forcelimited[i]) {
@@ -4500,7 +4687,7 @@ static int dcmotorSaturation(const mjModel* m, const mjData* d, int i) {
 
 // return 1 if DC motor i's electrical force is clamped by forcerange or tendon actfrcrange
 static int dcmotorElecClamped(const mjModel* m, const mjData* d, int i) {
-  return (dcmotorSaturation(m, d, i) & DCMOTOR_SAT_FORCE) != 0;
+  return (dcmotorSaturation(m, d, i, NULL) & DCMOTOR_SAT_FORCE) != 0;
 }
 
 
@@ -4640,7 +4827,8 @@ mjtNum mjd_actuatorLenDeriv(const mjModel* m, const mjData* d, int i) {
 
   // DC motor controller position loop
   else if (m->actuator_gaintype[i] == mjGAIN_DCMOTOR) {
-    int sat = dcmotorSaturation(m, d, i);
+    mjtNum sech2 = 1;
+    int sat = dcmotorSaturation(m, d, i, &sech2);
     if ((sat & DCMOTOR_SAT_FORCE) == 0) {
       const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*i;
       const mjtNum* gainprm = m->actuator_gainprm + mjNGAIN*i;
@@ -4663,13 +4851,13 @@ mjtNum mjd_actuatorLenDeriv(const mjModel* m, const mjData* d, int i) {
           mjtNum R = mj_dcmotorResistance(m, d, i);
           mjtNum K = gainprm[1];
           mjtNum s = 1 - mju_exp(-m->opt.timestep / te);
-          bias_len += K * dVdl * s / R;
+          bias_len += (K * dVdl * s / R) * sech2;
         }
       } else if (dVdl != 0) {
         // stateless: K/R * dVdl = -kp * R0 / R
         mjtNum R = mj_dcmotorResistance(m, d, i);
         mjtNum K = gainprm[1];
-        bias_len += K * dVdl / R;
+        bias_len += (K * dVdl / R) * sech2;
       }
     }
   }
@@ -4688,9 +4876,10 @@ mjtNum mjd_actuatorVelDeriv(const mjModel* m, const mjData* d, int i) {
   int oadr = m->actuator_outadr[i];
   mjtNum bias_vel = 0, gain_vel = 0;
   int sat_dc = 0;
+  mjtNum sech2 = 1;
   if (m->actuator_biastype[i] == mjBIAS_DCMOTOR ||
       m->actuator_gaintype[i] == mjGAIN_DCMOTOR) {
-    sat_dc = dcmotorSaturation(m, d, i);
+    sat_dc = dcmotorSaturation(m, d, i, &sech2);
   }
 
   // affine bias
@@ -4711,7 +4900,7 @@ mjtNum mjd_actuatorVelDeriv(const mjModel* m, const mjData* d, int i) {
     if (dynprm[0] <= 0 && (sat_dc & DCMOTOR_SAT_FORCE) == 0) {
       mjtNum R = mj_dcmotorResistance(m, d, i);
       mjtNum K = gainprm[1];
-      bias_vel -= K * K / R;
+      bias_vel -= (K * K / R) * sech2;
     }
   }
 
@@ -4756,13 +4945,13 @@ mjtNum mjd_actuatorVelDeriv(const mjModel* m, const mjData* d, int i) {
           mjtNum R = mj_dcmotorResistance(m, d, i);
           mjtNum K = gainprm[1];
           mjtNum s = 1 - mju_exp(-m->opt.timestep / te);
-          bias_vel += K * (dVdw - K) * s / R;
+          bias_vel += (K * (dVdw - K) * s / R) * sech2;
         }
       } else if (dVdw != 0) {
         // stateless: controller terms only (back-EMF handled in bias block)
         mjtNum R = mj_dcmotorResistance(m, d, i);
         mjtNum K = gainprm[1];
-        bias_vel += K * dVdw / R;
+        bias_vel += (K * dVdw / R) * sech2;
       }
     }
 
@@ -4889,6 +5078,40 @@ void mjd_actuator_vel(const mjModel* m, mjData* d) {
         addJTBJSparse(m, d->qDeriv, d->actuator_moment, &bias_vel, 1, oadr+k,
                       d->moment_rownnz, d->moment_rowadr, d->moment_colind);
       }
+    }
+  }
+}
+
+
+// add asymmetric actuator-efficiency midpoint damping (-mu_dif * d qfrc_actuator / d qvel)
+// to d->qDeriv for implicit integration (kept out of mjd_smooth_vel)
+void mjd_actuatorEfficiency_vel(const mjModel* m, mjData* d) {
+  if (!m->flg_efficiency || mjDISABLED(mjDSBL_ACTUATION) ||
+      mjDISABLED(mjDSBL_FRICTIONLOSS) || mjDISABLED(mjDSBL_CONSTRAINT)) {
+    return;
+  }
+
+  int nactuator = m->nactuator;
+  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
+  for (int i=0; i < nactuator; i++) {
+    const mjtNum* eta = m->actuator_efficiency + 2*i;
+    if (eta[0] >= 1 && eta[1] >= 1) {
+      continue;
+    }
+    mjtNum mu_dif;
+    mj_actuatorEfficiencyMu(eta, NULL, &mu_dif);
+    if (mu_dif == 0) {
+      continue;
+    }
+    if (mjd_actuatorDerivSkip(m, d, i, sleep_filter) || !actuatorIsSingleChain(m, d, i)) {
+      continue;
+    }
+
+    mjtNum bias_vel = -mu_dif * mjd_actuatorVelDeriv(m, d, i);
+    if (bias_vel != 0) {
+      int oadr = m->actuator_outadr[i];
+      addJTBJSparse(m, d->qDeriv, d->actuator_moment, &bias_vel, 1, oadr,
+                    d->moment_rownnz, d->moment_rowadr, d->moment_colind);
     }
   }
 }
@@ -5266,31 +5489,26 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
 
   int nv = m->nv;
   int nnz = nv;
-  int rownnz[6], rowadr[6];
-  mjtNum* J = mjSTACKALLOC(d, 6*nv, mjtNum);
-  mjtNum* tmp = mjSTACKALLOC(d, 3*nv, mjtNum);
-  int* colind = mjSTACKALLOC(d, 6*nv, int);
+  int is_sparse = mj_isSparse(m);
+  int* colind = NULL;
+  int* pos = NULL;
+  if (is_sparse) {
+    // get sparse body Jacobian structure (shared by all 6 rows)
+    colind = mjSTACKALLOC(d, nv, int);
+    nnz = mj_bodyChain(m, bodyid, colind);
+    if (!nnz) {
+      mj_freeStack(d);
+      return;
+    }
+    pos = mjSTACKALLOC(d, nnz, int);
+  }
+  mjtNum* J = mjSTACKALLOC(d, 6*nnz, mjtNum);
+  mjtNum* tmp = mjSTACKALLOC(d, 3*nnz, mjtNum);
 
   mjtNum lvel[6], wind[6], lwind[6];
   mjtNum geom_interaction_coef, magnus_lift_coef, kutta_lift_coef;
   mjtNum semiaxes[3], virtual_mass[3], virtual_inertia[3];
   mjtNum blunt_drag_coef, slender_drag_coef, ang_drag_coef;
-
-  if (mj_isSparse(m)) {
-    // get sparse body Jacobian structure
-    nnz = mj_bodyChain(m, bodyid, colind);
-
-    // prepare rownnz, rowadr, colind for all 6 rows
-    rownnz[0] = nnz;
-    rowadr[0] = 0;
-    for (int i=1; i < 6; i++) {
-      rownnz[i] = nnz;
-      rowadr[i] = rowadr[i-1] + nnz;
-      for (int k=0; k < nnz; k++) {
-        colind[i*nnz+k] = colind[k];
-      }
-    }
-  }
 
   for (int j=0; j < m->body_geomnum[bodyid]; j++) {
     const int geomid = m->body_geomadr[bodyid] + j;
@@ -5321,7 +5539,7 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
     mju_subFrom3(lvel+3, lwind+3);
 
     // get geom global Jacobian: rotation then translation
-    if (mj_isSparse(m)) {
+    if (is_sparse) {
       mj_jacSparse(m, d, J+3*nnz, J, d->geom_xpos+3*geomid, m->geom_bodyid[geomid], nnz, colind,
                    /*flg_skipcommon=*/0);
     } else {
@@ -5372,8 +5590,8 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
       mju_symmetrize(B, B, 6);
     }
 
-    if (mj_isSparse(m)) {
-      addJTBJSparse(m, res, J, B, 6, 0, rownnz, rowadr, colind);
+    if (is_sparse) {
+      addJTBJSparseShared(m, res, J, B, 6, nnz, colind, pos);
     } else {
       addJTBJ(m, d, res, J, B, 6);
     }
@@ -5590,8 +5808,9 @@ void mjd_passive_vel(const mjModel* m, mjData* d) {
     d->qDeriv[adr] -= mjd_xPolyForce(damping, poly, v, mjNPOLY, 1);
   }
 
-  // flex_edgedamping is intentionally omitted: qDeriv uses tree-only D sparsity, which drops
-  // off-diagonal blocks between flexcomp vertex trees and would break translational invariance
+  // flex_edgedamping and flex_viscosity are intentionally omitted: qDeriv uses tree-only D
+  // sparsity, which drops off-diagonal blocks between flexcomp vertex trees and would break
+  // translational invariance (and angular momentum conservation for central SPH viscosity)
 
   // tendon damping
   int ntendon = m->ntendon;
@@ -5637,6 +5856,7 @@ void mjd_passive_vel(const mjModel* m, mjData* d) {
 
 // analytical derivative of smooth forces w.r.t velocities:
 //   d->qDeriv = d (qfrc_actuator + qfrc_passive - [qfrc_bias]) / d qvel
+//   requires valid d->crb (computed by mj_crb) when flg_bias is nonzero
 void mjd_smooth_vel(const mjModel* m, mjData* d, int flg_bias) {
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv;
 

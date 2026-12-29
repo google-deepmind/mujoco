@@ -318,7 +318,8 @@ mjSpec* SpecFromXML(std::string_view xml,
 }
 }  // namespace
 
-mjSpec* ParseXML(const char* filename, const mjVFS* vfs, char* error, int nerror) {
+static mjSpec* ParseXMLImpl(
+    const char* filename, const mjVFS* vfs, char* error, int nerror, const char* fallback) {
   // check arguments
   if (!filename) {
     if (error) { std::snprintf(error, nerror, "ParseXML: filename argument required\n"); }
@@ -328,7 +329,19 @@ mjSpec* ParseXML(const char* filename, const mjVFS* vfs, char* error, int nerror
   // get data source
   const char*            xml = nullptr;
   std::array<char, 1024> rerror;
-  mjResource* resource = mju_openResource("", filename, vfs, rerror.data(), rerror.size());
+  bool                   disk_file_missing = false;
+  mjResource* resource = fallback
+                             ? mujoco::user::OpenResource("",
+                                                          filename,
+                                                          vfs,
+                                                          rerror.data(),
+                                                          rerror.size(),
+                                                          &disk_file_missing)
+                             : mju_openResource("", filename, vfs, rerror.data(), rerror.size());
+  if (!resource && disk_file_missing) {
+    resource = mju_openResource("", fallback, vfs, nullptr, 0);
+    if (resource) { filename = fallback; }
+  }
   if (resource == nullptr) {
     if (error && nerror > 0) { std::snprintf(error, nerror, "ParseXML: %s", rerror.data()); }
     return nullptr;
@@ -354,6 +367,17 @@ mjSpec* ParseXML(const char* filename, const mjVFS* vfs, char* error, int nerror
 
   mju_closeResource(resource);
   return spec;
+}
+
+mjSpec* ParseXML(const char* filename, const mjVFS* vfs, char* error, int nerror) {
+  return ParseXMLImpl(filename, vfs, error, nerror, nullptr);
+}
+
+mjSpec* mjXReader::ParseModelXMLWithFallback(const char* filename,
+                                             const char* fallback,
+                                             char*       error,
+                                             int         nerror) {
+  return ParseXMLImpl(filename, nullptr, error, nerror, fallback);
 }
 
 mjSpec* ParseSpecFromString(std::string_view xml, const mjVFS* vfs, char* error, int nerror) {

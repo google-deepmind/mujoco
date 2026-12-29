@@ -317,6 +317,17 @@ Tendon wrapping object types. These values are used in ``m->wrap_type``.
 .. mujoco-include:: mjtWrap
 
 
+.. _mjtTendonRef:
+
+mjtTendonRef
+~~~~~~~~~~~~
+
+Reference tension location for :ref:`capstan friction<CCapstan>` on spatial tendons. These values are used in
+``m->tendon_tensionref``.
+
+.. mujoco-include:: mjtTendonRef
+
+
 .. _mjtTrn:
 
 mjtTrn
@@ -914,6 +925,16 @@ mjrDitheringType
 Types of dithering algorithms available to use.
 
 .. mujoco-include:: mjrDitheringType
+
+
+.. _mjrWireframeMode:
+
+mjrWireframeMode
+~~~~~~~~~~~~~~~~
+
+Wireframe rendering modes.
+
+.. mujoco-include:: mjrWireframeMode
 
 
 .. _tyUIEnums:
@@ -1907,6 +1928,16 @@ mjrfVignetteOpts
 Rendering options for vignette effects which darkens the edges of an image similar to a camera lens.
 
 .. mujoco-include:: mjrfVignetteOpts
+
+
+.. _mjrfWireframeOpts:
+
+mjrfWireframeOpts
+~~~~~~~~~~~~~~~~~
+
+Rendering options for wireframe rendering.
+
+.. mujoco-include:: mjrfWireframeOpts
 
 
 .. _mjrfRenderOpts:

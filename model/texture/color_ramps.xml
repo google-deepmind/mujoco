@@ -1,0 +1,48 @@
+<mujoco model="Color ramps">
+  <statistic center="0 0 0" extent="2.75"/>
+  <visual>
+    <global elevation="-90" offwidth="1280" offheight="720"/>
+    <headlight diffuse="0.82 0.82 0.82" ambient="0.34 0.34 0.34" specular="0 0 0"/>
+  </visual>
+
+  <!-- Four 1D gradient strips using width="512" height="1" and texrepeat="0.5 1"
+       (rotated 180 deg around Z so t increases left-to-right via MuJoCo's
+       builtin sigmoid mapping). Top pair compares legacy sRGB interpolation
+       against Oklab on identical red->green endpoints; bottom pair shows
+       non-uniform stops and repeated-stop hard bands. -->
+  <asset>
+    <texture type="skybox" builtin="flat" width="32" height="192"
+             colorspace="sRGB" rgb1="0.10 0.11 0.13" rgb2="0.10 0.11 0.13"/>
+
+    <texture name="srgb_rg" type="2d" builtin="gradient" width="512" height="1"
+             colorspace="sRGB" rgb1="0.88 0.16 0.14" rgb2="0.10 0.72 0.24"/>
+    <texture name="oklab_rg" type="2d" builtin="gradient" width="512" height="1"
+             colorspace="sRGB" colors="0.88 0.16 0.14  0.10 0.72 0.24"/>
+
+    <texture name="hypsometric" type="2d" builtin="gradient" width="512" height="1"
+             colorspace="sRGB"
+             colors="0.10 0.34 0.70  0.22 0.62 0.72  0.28 0.66 0.34
+                     0.72 0.58 0.40  0.94 0.94 0.94"
+             stops="0 0.18 0.42 0.74 1"/>
+    <texture name="stepped" type="2d" builtin="gradient" width="512" height="1"
+             colorspace="sRGB"
+             colors="0.18 0.44 0.78  0.18 0.44 0.78  0.20 0.64 0.42  0.20 0.64 0.42
+                     0.88 0.60 0.20  0.88 0.60 0.20  0.76 0.26 0.22  0.76 0.26 0.22"
+             stops="0 0.25 0.25 0.5 0.5 0.75 0.75 1"/>
+
+    <material name="srgb_rg" texture="srgb_rg" texrepeat="0.5 1" specular="0" shininess="0"/>
+    <material name="oklab_rg" texture="oklab_rg" texrepeat="0.5 1" specular="0" shininess="0"/>
+    <material name="hypsometric" texture="hypsometric" texrepeat="0.5 1" specular="0" shininess="0"/>
+    <material name="stepped" texture="stepped" texrepeat="0.5 1" specular="0" shininess="0"/>
+  </asset>
+
+  <worldbody>
+    <light type="directional" pos="0 0 6" diffuse="0.42 0.42 0.42" specular="0 0 0" castshadow="false"/>
+    <camera name="top" pos="0 0 4.6" fovy="38"/>
+
+    <geom name="srgb_rg" type="box" size="2.2 0.20 0.01" pos="0 0.76 0" euler="0 0 180" material="srgb_rg"/>
+    <geom name="oklab_rg" type="box" size="2.2 0.20 0.01" pos="0 0.28 0" euler="0 0 180" material="oklab_rg"/>
+    <geom name="hypsometric" type="box" size="2.2 0.20 0.01" pos="0 -0.28 0" euler="0 0 180" material="hypsometric"/>
+    <geom name="stepped" type="box" size="2.2 0.20 0.01" pos="0 -0.76 0" euler="0 0 180" material="stepped"/>
+  </worldbody>
+</mujoco>

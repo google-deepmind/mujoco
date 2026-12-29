@@ -15,9 +15,7 @@
 
 <mujoco model="Paperclip unwrapping">
   <compiler autolimits="true"/>
-  <option timestep="0.0005" integrator="discrete" solver="Newton" tolerance="1e-7" gravity="0 0 -9.81">
-    <flag ipc="enable"/>
-  </option>
+  <option timestep="0.0005" integrator="discrete" solver="Newton" tolerance="1e-7" gravity="0 0 -9.81"/>
 
   <visual>
     <global elevation="-52" azimuth="90"/>
@@ -41,6 +39,9 @@
   </asset>
 
   <default>
+    <flex>
+      <contact ipc="true"/>
+    </flex>
     <default class="vise">
       <geom material="vise_mat" contype="0" conaffinity="0"/>
     </default>

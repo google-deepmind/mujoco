@@ -1,0 +1,75 @@
+<mujoco model="Procedural texture modifiers">
+  <statistic center="0 0 0.20" extent="10.5"/>
+  <visual>
+    <global azimuth="74" elevation="-34" offwidth="1280" offheight="720"/>
+    <quality offsamples="4" shadowsize="4096"/>
+    <headlight diffuse="0.30 0.30 0.32" ambient="0.36 0.38 0.42" specular="0.03 0.03 0.03"/>
+    <rgba haze="0.80 0.83 0.88 1"/>
+  </visual>
+
+  <!-- Shared modifiers (warp, clip, power, levels, softness, invert) evaluated in fixed order on perlin (top two rows) and combined with dunes, pyramid, ramp, and checker (bottom row). -->
+  <asset>
+    <texture type="skybox" builtin="gradient" width="64" height="384" colorspace="sRGB"
+             rgb1="0.70 0.78 0.88" rgb2="0.86 0.88 0.91"/>
+    <material name="floor" rgba="0.56 0.59 0.63 1" specular="0" shininess="0"/>
+
+    <texture name="base" type="2d" colorspace="sRGB" builtin="perlin" width="512" height="512" frequency="2 2" seed="4" params="4 0.5" colors="0.30 0.48 0.28  0.50 0.62 0.34  0.78 0.68 0.46  0.66 0.58 0.54  0.90 0.91 0.93  0.98 0.98 0.99" stops="0 0.24 0.50 0.74 0.90 1"/>
+    <texture name="warp" type="2d" colorspace="sRGB" builtin="perlin" width="512" height="512" frequency="2 2" seed="4" params="4 0.5" warp="0.45" colors="0.30 0.48 0.28  0.50 0.62 0.34  0.78 0.68 0.46  0.66 0.58 0.54  0.90 0.91 0.93  0.98 0.98 0.99" stops="0 0.24 0.50 0.74 0.90 1"/>
+    <texture name="clip" type="2d" colorspace="sRGB" builtin="perlin" width="512" height="512" frequency="2 2" seed="4" params="4 0.5" clip="0.30 0.70" colors="0.30 0.48 0.28  0.50 0.62 0.34  0.78 0.68 0.46  0.66 0.58 0.54  0.90 0.91 0.93  0.98 0.98 0.99" stops="0 0.24 0.50 0.74 0.90 1"/>
+    <texture name="power" type="2d" colorspace="sRGB" builtin="perlin" width="512" height="512" frequency="2 2" seed="4" params="4 0.5" power="2.4" colors="0.30 0.48 0.28  0.50 0.62 0.34  0.78 0.68 0.46  0.66 0.58 0.54  0.90 0.91 0.93  0.98 0.98 0.99" stops="0 0.24 0.50 0.74 0.90 1"/>
+    <texture name="levels_hard" type="2d" colorspace="sRGB" builtin="perlin" width="512" height="512" frequency="2 2" seed="4" params="4 0.5" levels="6" colors="0.30 0.48 0.28  0.50 0.62 0.34  0.78 0.68 0.46  0.66 0.58 0.54  0.90 0.91 0.93  0.98 0.98 0.99" stops="0 0.24 0.50 0.74 0.90 1"/>
+    <texture name="levels_soft" type="2d" colorspace="sRGB" builtin="perlin" width="512" height="512" frequency="2 2" seed="4" params="4 0.5" levels="6" softness="0.45" colors="0.30 0.48 0.28  0.50 0.62 0.34  0.78 0.68 0.46  0.66 0.58 0.54  0.90 0.91 0.93  0.98 0.98 0.99" stops="0 0.24 0.50 0.74 0.90 1"/>
+    <texture name="invert" type="2d" colorspace="sRGB" builtin="perlin" width="512" height="512" frequency="2 2" seed="4" params="4 0.5" invert="true" colors="0.30 0.48 0.28  0.50 0.62 0.34  0.78 0.68 0.46  0.66 0.58 0.54  0.90 0.91 0.93  0.98 0.98 0.99" stops="0 0.24 0.50 0.74 0.90 1"/>
+    <texture name="combined" type="2d" colorspace="sRGB" builtin="perlin" width="512" height="512" frequency="2 2" seed="4" params="4 0.5" warp="0.35" clip="0.2 0.85" levels="6" softness="0.25" colors="0.52 0.28 0.20  0.74 0.40 0.25  0.88 0.62 0.38  0.72 0.38 0.26  0.90 0.68 0.44  0.96 0.84 0.64" stops="0 0.22 0.42 0.60 0.80 1"/>
+    <texture name="dunes_warp" type="2d" colorspace="sRGB" builtin="dunes" width="512" height="512" frequency="4 4" seed="13" warp="0.45" params="0.62 0.72" colors="0.72 0.54 0.34  0.86 0.69 0.47  0.93 0.80 0.58  0.96 0.87 0.70"/>
+    <texture name="pyr_stairs" type="2d" colorspace="sRGB" builtin="pyramid" width="512" height="512" clip="0 0.75" levels="8" invert="true" colors="0.28 0.42 0.64  0.52 0.68 0.82  0.86 0.88 0.78  0.94 0.72 0.52"/>
+    <texture name="ramp_stairs" type="2d" colorspace="sRGB" builtin="ramp" width="512" height="512" clip="0 0.8" levels="6" softness="0.2" params="0.5" colors="0.28 0.42 0.64  0.52 0.68 0.82  0.86 0.88 0.78  0.94 0.72 0.52"/>
+    <texture name="checker_warp" type="2d" colorspace="sRGB" builtin="checker" width="512" height="512" frequency="2 2" warp="0.4" seed="7" rgb1="0.25 0.32 0.44" rgb2="0.88 0.84 0.76"/>
+
+    <material name="base" texture="base" specular="0.06" shininess="0.14"/>
+    <material name="warp" texture="warp" specular="0.06" shininess="0.14"/>
+    <material name="clip" texture="clip" specular="0.06" shininess="0.14"/>
+    <material name="power" texture="power" specular="0.06" shininess="0.14"/>
+    <material name="levels_hard" texture="levels_hard" specular="0.06" shininess="0.14"/>
+    <material name="levels_soft" texture="levels_soft" specular="0.06" shininess="0.14"/>
+    <material name="invert" texture="invert" specular="0.06" shininess="0.14"/>
+    <material name="combined" texture="combined" specular="0.06" shininess="0.14"/>
+    <material name="dunes_warp" texture="dunes_warp" specular="0.06" shininess="0.14"/>
+    <material name="pyr_stairs" texture="pyr_stairs" specular="0.06" shininess="0.14"/>
+    <material name="ramp_stairs" texture="ramp_stairs" specular="0.06" shininess="0.14"/>
+    <material name="checker_warp" texture="checker_warp" specular="0.06" shininess="0.14"/>
+
+    <hfield name="base" texture="base" nrow="160" ncol="160" size="1.5 1.5 0.87 0.16"/>
+    <hfield name="warp" texture="warp" nrow="160" ncol="160" size="1.5 1.5 0.87 0.16"/>
+    <hfield name="clip" texture="clip" nrow="160" ncol="160" size="1.5 1.5 0.87 0.16"/>
+    <hfield name="power" texture="power" nrow="160" ncol="160" size="1.5 1.5 0.87 0.16"/>
+    <hfield name="levels_hard" texture="levels_hard" nrow="192" ncol="192" size="1.5 1.5 0.87 0.16"/>
+    <hfield name="levels_soft" texture="levels_soft" nrow="192" ncol="192" size="1.5 1.5 0.87 0.16"/>
+    <hfield name="invert" texture="invert" nrow="160" ncol="160" size="1.5 1.5 0.87 0.16"/>
+    <hfield name="combined" texture="combined" nrow="192" ncol="192" size="1.5 1.5 0.87 0.16"/>
+    <hfield name="dunes_warp" texture="dunes_warp" nrow="192" ncol="192" size="1.5 1.5 0.42 0.16"/>
+    <hfield name="pyr_stairs" texture="pyr_stairs" nrow="160" ncol="160" size="1.5 1.5 0.72 0.16"/>
+    <hfield name="ramp_stairs" texture="ramp_stairs" nrow="160" ncol="160" size="1.5 1.5 0.66 0.16"/>
+    <hfield name="checker_warp" texture="checker_warp" nrow="128" ncol="128" size="1.5 1.5 0.15 0.16"/>
+  </asset>
+
+  <worldbody>
+    <light type="directional" pos="-10 2 9" dir="0.72 -0.14 -0.68" diffuse="1.65 1.56 1.42" specular="0.08 0.08 0.08"/>
+    <light type="directional" pos="9 -4 7" dir="-0.70 0.30 -0.64" diffuse="0.62 0.70 0.80" specular="0 0 0" castshadow="false"/>
+    <light type="directional" pos="0 9 6" dir="0 -0.78 -0.62" diffuse="0.40 0.44 0.48" specular="0 0 0" castshadow="false"/>
+
+    <geom name="floor" type="plane" size="0 0 0.1" material="floor"/>
+    <geom name="base" type="hfield" hfield="base" pos="-5.32 3.55 0.16" material="base"/>
+    <geom name="warp" type="hfield" hfield="warp" pos="-1.77 3.55 0.16" material="warp"/>
+    <geom name="clip" type="hfield" hfield="clip" pos="1.77 3.55 0.16" material="clip"/>
+    <geom name="power" type="hfield" hfield="power" pos="5.32 3.55 0.16" material="power"/>
+    <geom name="levels_hard" type="hfield" hfield="levels_hard" pos="-5.32 0.00 0.16" material="levels_hard"/>
+    <geom name="levels_soft" type="hfield" hfield="levels_soft" pos="-1.77 0.00 0.16" material="levels_soft"/>
+    <geom name="invert" type="hfield" hfield="invert" pos="1.77 0.00 0.16" material="invert"/>
+    <geom name="combined" type="hfield" hfield="combined" pos="5.32 0.00 0.16" material="combined"/>
+    <geom name="dunes_warp" type="hfield" hfield="dunes_warp" pos="-5.32 -3.55 0.16" material="dunes_warp"/>
+    <geom name="pyr_stairs" type="hfield" hfield="pyr_stairs" pos="-1.77 -3.55 0.16" material="pyr_stairs"/>
+    <geom name="ramp_stairs" type="hfield" hfield="ramp_stairs" pos="1.77 -3.55 0.16" material="ramp_stairs"/>
+    <geom name="checker_warp" type="hfield" hfield="checker_warp" pos="5.32 -3.55 0.16" material="checker_warp"/>
+  </worldbody>
+</mujoco>

@@ -68,70 +68,46 @@ class AssetRegistry {
 // HTTP/HTTPS resource fetching via the JS fetch API (uses ASYNCIFY to yield).
 // ---------------------------------------------------------------------------
 
-// Fetches a URL using the JS fetch API. Returns a malloc'd buffer and its size.
-// Also extracts the filename from the Content-Disposition header if present.
+// Fetches a URL via studio/browser_helpers.js (bundled with --pre-js). Returns
+// a malloc'd buffer and its size, plus any Content-Disposition filename.
 // The caller is responsible for freeing out_data and out_filename.
+// clang-format off
 EM_ASYNC_JS(int, FetchUrl,
-            (const char* url, char** out_data, std::int32_t* out_size, char** out_filename), {
-              const urlStr = UTF8ToString(url);
-              const dlEl = document.getElementById("loadingDownload");
-              const dlFileEl = document.getElementById("loadingDownloadFile");
-              if (dlEl) {
-                dlEl.style.display = "block";
-              }
-              try {
-                const response = await fetch(urlStr);
-                if (!response.ok) {
-                  console.error("Fetch failed: " + response.status + " " + urlStr);
-                  return 0;
-                }
-                const buffer = await response.arrayBuffer();
-                const bytes = new Uint8Array(buffer);
-                const ptr = _malloc(bytes.length);
-                HEAPU8.set(bytes, ptr);
-                setValue(out_data, ptr, "*");
-                setValue(out_size, bytes.length, "i32");
-
-                // Extract filename from Content-Disposition header if present.
-                const cd = response.headers.get("content-disposition") || "";
-                let filename = "";
-                const cdParts = cd.split(";");
-                for (let i = 0; i < cdParts.length; ++i) {
-                  const part = cdParts[i].trim();
-                  if (part.toLowerCase().startsWith("filename=")) {
-                    let fn = part.substring(9).trim();
-                    if (fn.startsWith("\"") && fn.endsWith("\"")) {
-                      fn = fn.substring(1, fn.length - 1);
-                    }
-                    filename = fn;
-                    break;
-                  }
-                }
-                if (out_filename && filename) {
-                  const fnLen = lengthBytesUTF8(filename) + 1;
-                  const fnPtr = _malloc(fnLen);
-                  stringToUTF8(filename, fnPtr, fnLen);
-                  setValue(out_filename, fnPtr, "*");
-                } else if (out_filename) {
-                  setValue(out_filename, 0, "*");
-                }
-
-                if (dlFileEl) {
-                  dlFileEl.textContent = (filename || urlStr.split("/").pop() || urlStr) + "\u2026";
-                }
-                return 1;
-              } catch (e) {
-                console.error("Fetch error:", e);
-                return 0;
-              } finally {
-                if (dlEl) {
-                  dlEl.style.display = "none";
-                }
-                if (dlFileEl) {
-                  dlFileEl.textContent = "";
-                }
-              }
-            });
+            (const char* url, char** out_data, std::int32_t* out_size,
+             char** out_filename), {
+  const result = await Module.studioBrowser.fetchUrlResource(UTF8ToString(url));
+  if (!result) {
+    return 0;
+  }
+  let ptr = 0;
+  let fnPtr = 0;
+  try {
+    const bytes = result.bytes;
+    ptr = _malloc(bytes.length);
+    HEAPU8.set(bytes, ptr);
+    if (out_filename && result.filename) {
+      const fnLen = lengthBytesUTF8(result.filename) + 1;
+      fnPtr = _malloc(fnLen);
+      stringToUTF8(result.filename, fnPtr, fnLen);
+    }
+    setValue(out_data, ptr, "*");
+    setValue(out_size, bytes.length, "i32");
+    if (out_filename) {
+      setValue(out_filename, fnPtr, "*");
+    }
+    return 1;
+  } catch (e) {
+    if (fnPtr) {
+      _free(fnPtr);
+    }
+    if (ptr) {
+      _free(ptr);
+    }
+    console.error("Fetch error:", e);
+    return 0;
+  }
+});
+// clang-format on
 
 // Cache entry for data fetched via HTTP/HTTPS.
 struct FetchEntry {

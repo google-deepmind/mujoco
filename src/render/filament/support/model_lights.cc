@@ -110,9 +110,6 @@ ModelLights::ModelLights(mjrfScene* scene, ModelResources* model_resources)
   mjv_defaultOption(&vopts_);
   const mjModel* model = model_resources->GetModel();
   shadowsize_ = model->vis.quality.shadowsize;
-  fallback_head_light_intensity_ =
-      ReadElement(model, "filament.fallback.head_light_intensity",
-                  fallback_head_light_intensity_);
   fallback_scene_light_intensity_ =
       ReadElement(model, "filament.fallback.scene_light_intensity",
                   fallback_scene_light_intensity_);
@@ -220,10 +217,6 @@ void ModelLights::Prepare() {
     if (fallback_ibl_) {
       mjrf_addSceneLight(scene_, fallback_ibl_.get());
     }
-
-    // The headlight is a render request option, not a scene light; publish its
-    // intensity for the renderer to pass along.
-    headlight_intensity_ = fallback_head_light_intensity_;
 
     // Distribute the fallback scene light intensity among the lights.
     if (!lights_.empty()) {

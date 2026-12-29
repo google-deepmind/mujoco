@@ -70,6 +70,12 @@ class mjXReader : public mjXBase {
   void Sensor(tinyxml2::XMLElement* section);                        // sensor section
   void Keyframe(tinyxml2::XMLElement* section);                      // keyframe section
 
+  // Load a default disk XML model, preserving the original path if it opens.
+  static mjSpec* ParseModelXMLWithFallback(const char* filename,
+                                           const char* fallback,
+                                           char*       error,
+                                           int         nerror);
+
   // table-driven attribute reading: the mechanical attributes of an element,
   // driven by its generated mjXAttr rows (see mjcf_read_table.inc). The
   // static core handles everything except element names; the member wrapper
@@ -98,7 +104,11 @@ class mjXReader : public mjXBase {
   void OneEquality(tinyxml2::XMLElement* elem, mjsEquality* pequality);
   void OneTendon(tinyxml2::XMLElement* elem, mjsTendon* ptendon);
   void OneActuator(tinyxml2::XMLElement* elem, mjsActuator* pactuator, const mjsDefault* def);
-  void OneFlexcomp(tinyxml2::XMLElement* elem, mjsBody* pbody, mjsFrame* pframe, const mjVFS* vfs);
+  void OneFlexcomp(tinyxml2::XMLElement* elem,
+                   mjsBody*              pbody,
+                   mjsFrame*             pframe,
+                   const mjsDefault*     def,
+                   const mjVFS*          vfs);
   void OnePlugin(tinyxml2::XMLElement* elem, mjsPlugin* plugin);
 
   static const mjXSchema& Schema();  // shared schema used for validation

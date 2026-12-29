@@ -15,7 +15,9 @@
 #include "web_client_remote_ui.h"
 
 #include <algorithm>
+#include <bit>
 #include <cfloat>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +27,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -62,6 +65,56 @@ namespace {
 constexpr std::string_view kMsgUiAckPrefix = "ui_ack=";
 // Text message prefix on /ui for theme sync both ways ("light", "dark", ...).
 constexpr std::string_view kMsgThemePrefix = "theme=";
+// Text message prefix on /ui requesting a screenshot: "screenshot=<id>:<0|1>".
+constexpr std::string_view kMsgScreenshotPrefix = "screenshot=";
+// Binary frame prefix and header on /ui for uploaded screenshots:
+// [4B magic "MJSC"][u32 request_id][u32 width][u32 height][u32 flags]
+// [f64 rendered_sim_time_seconds][payload].
+// A 0x0 uncompressed frame signals failure; its payload is an optional short
+// UTF-8 reason string.
+// The little-endian double is copied directly after the 20-byte struct so the
+// 28-byte wire layout does not depend on C++ struct padding.
+// As a little-endian uint32, "MJSC" (0x43534A4D) exceeds
+// netui::kMaxMessageBytes (16 MiB), so it cannot collide with a
+// netui::MessageHeader::size prefix.
+struct ScreenshotHeader {
+  char magic[4] = {'M', 'J', 'S', 'C'};
+  uint32_t request_id = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t flags = 0;
+};
+static_assert(std::endian::native == std::endian::little);
+static_assert(sizeof(ScreenshotHeader) == 20);
+static_assert(sizeof(double) == 8);
+constexpr size_t kScreenshotHeaderBytes =
+    sizeof(ScreenshotHeader) + sizeof(double);
+static_assert(kScreenshotHeaderBytes == RemoteUi::kScreenshotHeaderBytes);
+static_assert(std::bit_cast<uint32_t>(ScreenshotHeader{}.magic) >
+              netui::kMaxMessageBytes);
+constexpr uint32_t kScreenshotFlagIncludeUi = 1u << 0;
+constexpr uint32_t kScreenshotFlagCompressed = 1u << 1;
+static_assert(RemoteUi::kMaxScreenshotPayloadBytes ==
+              (64u * 1024u * 1024u) - kScreenshotHeaderBytes);
+
+bool ParseScreenshotRequest(std::string_view body, uint32_t* request_id,
+                            bool* include_ui) {
+  if (!body.ends_with(":0") && !body.ends_with(":1")) {
+    return false;
+  }
+
+  // Everything before the two-character suffix must be a positive decimal id.
+  uint32_t id = 0;
+  const char* begin = body.data();
+  const char* end = begin + body.size() - 2;
+  const auto [ptr, ec] = std::from_chars(begin, end, id);
+  if (ec != std::errc{} || ptr != end || id == 0) {
+    return false;
+  }
+  *request_id = id;
+  *include_ui = body.back() == '1';
+  return true;
+}
 
 // Converts `value` to the integer type T, clamped to T's range. Casting an
 // out-of-range float is undefined (and can trap in WebAssembly).
@@ -202,6 +255,15 @@ void RemoteUi::ReceiveAndProcessCommands(int frame) {
         text.remove_prefix(kMsgThemePrefix.size());
         if (!text.empty()) {
           callbacks_.OnTheme(text);
+        }
+      } else if (text.starts_with(kMsgScreenshotPrefix)) {
+        text.remove_prefix(kMsgScreenshotPrefix.size());
+        uint32_t request_id = 0;
+        bool include_ui = false;
+        if (ParseScreenshotRequest(text, &request_id, &include_ui)) {
+          callbacks_.OnScreenshotRequest(request_id, include_ui);
+        } else {
+          LOG(Warning, "Ignoring malformed screenshot request");
         }
       }
     } else {
@@ -744,6 +806,48 @@ void RemoteUi::SendTheme(std::string_view theme) {
     socket_->SendText(
         (std::string(kMsgThemePrefix) + std::string(theme)).c_str());
   }
+}
+
+bool RemoteUi::SendScreenshotFrame(const Screenshot& header,
+                                   netui::Bytes& frame) {
+  if (!socket_ || !handshake_sent_ || ConnectionState() != ReadyState::kOpen ||
+      !std::isfinite(header.sim_time) ||
+      frame.size() < kScreenshotHeaderBytes ||
+      frame.size() - kScreenshotHeaderBytes > kMaxScreenshotPayloadBytes) {
+    return false;
+  }
+  ScreenshotHeader wire;
+  wire.request_id = header.request_id;
+  wire.width = header.width;
+  wire.height = header.height;
+  wire.flags = (header.include_ui ? kScreenshotFlagIncludeUi : 0u) |
+               (header.compressed ? kScreenshotFlagCompressed : 0u);
+  const double sim_time = header.sim_time;
+  std::memcpy(frame.data(), &wire, sizeof(wire));
+  std::memcpy(frame.data() + sizeof(wire), &sim_time, sizeof(sim_time));
+  return socket_->SendBinary(frame);
+}
+
+bool RemoteUi::SendScreenshot(const Screenshot& screenshot) {
+  if (screenshot.payload.size() > kMaxScreenshotPayloadBytes) {
+    return false;
+  }
+  netui::Bytes frame(kScreenshotHeaderBytes + screenshot.payload.size());
+  if (!screenshot.payload.empty()) {
+    std::memcpy(frame.data() + kScreenshotHeaderBytes,
+                screenshot.payload.data(), screenshot.payload.size());
+  }
+  return SendScreenshotFrame(screenshot, frame);
+}
+
+bool RemoteUi::SendScreenshotError(uint32_t request_id, bool include_ui,
+                                   std::string_view reason) {
+  return SendScreenshot({
+      .request_id = request_id,
+      .include_ui = include_ui,
+      .payload = netui::BytesView(
+          reinterpret_cast<const std::byte*>(reason.data()), reason.size()),
+  });
 }
 
 void RemoteUi::Shutdown() {

@@ -114,6 +114,13 @@ typedef enum mjrDitheringType_ {
   mjDITHERING_TYPE_TEMPORAL,      // temporal dithering
 } mjrDitheringType;
 
+// Wireframe rendering modes.
+typedef enum mjrWireframeMode_ {
+  mjWIREFRAME_MODE_DISABLED = 0,  // normal rendering without wireframe
+  mjWIREFRAME_MODE_OVERLAY,       // overlay wireframe edges on shaded geometry
+  mjWIREFRAME_MODE_EXCLUSIVE,     // render wireframe edges only
+} mjrWireframeMode;
+
 // Rendering options for controlling shadows.
 typedef struct mjrfShadowOpts_ {
   int type;                       // shadow algorithm type [mjrShadowType]; defaults to hard
@@ -282,6 +289,14 @@ typedef struct mjrfAmbientOcclusionOpts_ {
 // Initializes the mjrfAmbientOcclusionOpts to default values.
 MJRFAPI void mjrf_defaultAmbientOcclusionOpts(mjrfAmbientOcclusionOpts* opts);
 
+// Rendering options for wireframe rendering.
+typedef struct mjrfWireframeOpts_ {
+  int mode;                       // wireframe rendering mode [mjrWireframeMode]; defaults to disabled
+} mjrfWireframeOpts;
+
+// Initializes the mjrfWireframeOpts to default values.
+MJRFAPI void mjrf_defaultWireframeOpts(mjrfWireframeOpts* opts);
+
 // Rendering options associated with a single rendering operation.
 typedef struct mjrfRenderOpts_ {
   mjrfAmbientOcclusionOpts ambient_occlusion;
@@ -298,6 +313,7 @@ typedef struct mjrfRenderOpts_ {
   mjrfShadowOpts shadow;
   mjrfSkyboxOpts skybox;
   mjrfVignetteOpts vignette;
+  mjrfWireframeOpts wireframe;
   mjtBool post_processing;        // all post-processing effects; enabled by default
 } mjrfRenderOpts;
 
@@ -314,18 +330,7 @@ typedef struct mjrfRenderRequest_ {
   mjrRect viewport;               // viewport (rect area) into which to render
   mjrfRenderTarget* target;       // target used for rendering (or nullptr for window rendering)
   int draw_mode;                  // method to use for drawing objects [mjrDrawMode]
-  mjtBool post_processing;        // enable post processing, enabled by default
-  mjtBool reflections;            // enable reflections, enabled by default
-  mjtBool shadows;                // enable shadows, enabled by default
-  mjtBool skybox;                 // enable skybox rendering, enabled by default
-  mjtBool haze;                   // enable horizon haze, enabled by default
-
-  // The headlight is a directional light aligned with this request's camera. It
-  // is a property of the request rather than of the scene, so that a scene
-  // rendered from several cameras is not lit by any one of them.
-  mjtBool headlight;              // enable the headlight, disabled by default
-  float headlight_color[3];       // headlight color, RGB
-  float headlight_intensity;      // headlight intensity, in lux
+  mjrfRenderOpts render_opts;     // additional rendering options [mjrfRenderOpts]
 } mjrfRenderRequest;
 
 // Initializes the mjrfRenderRequest to default values.
@@ -429,6 +434,7 @@ enum { mjMAX_VERTEX_ATTRIBUTES = 16 };
 typedef struct mjrfMeshConfig_ {
   mjtSize max_vertices;           // maximum number of vertices
   mjtSize max_indices;            // maximum number of indices
+  mjtSize max_wireframe_indices;  // wireframe line index count (even); 0 to auto-generate
   int num_attributes;             // number of defined attributes
   mjrVertexAttribute attributes[mjMAX_VERTEX_ATTRIBUTES];  // per-vertex attribute information
   mjtBool interleaved;            // true if vertex attributes are interleaved
@@ -451,6 +457,8 @@ typedef struct mjrfMeshData_ {
   const void* vertices[mjMAX_VERTEX_ATTRIBUTES];  // per-vertex attribute data arrays
   mjtSize num_indices;            // number of indices
   const void* indices;            // indices data array
+  mjtSize num_wireframe_indices;  // wireframe line indices (match config initially; 0 to keep)
+  const void* wireframe_indices;  // wireframe line indices (required if num_wireframe_indices > 0)
   mjtBool compute_bounds;         // if true, compute bounds from vertex positions
   float bounds_min[3];            // min bounds; assume unset if bounds_min == bounds_max
   float bounds_max[3];            // max bounds; assume unset if bounds_min == bounds_max
@@ -492,12 +500,6 @@ MJRFAPI void mjrf_removeSceneRenderable(mjrfScene* scene, mjrfRenderable* render
 
 // Sets the skybox (cube texture) for the scene.
 MJRFAPI void mjrf_setSceneSkybox(mjrfScene* scene, const mjrfTexture* texture);
-
-// Configures the scene based on the parameters in an mjModel.
-MJRFAPI void mjrf_configureSceneFromModel(mjrfScene* scene, const mjModel* model);
-
-// Sets the number of multi-sample anti-aliasing samples; values <= 1 disable MSAA.
-MJRFAPI void mjrf_setSceneMsaa(mjrfScene* scene, int samples);
 
 // Parameters for creating a light (mjrfLight).
 typedef struct mjrfLightParams_ {
@@ -585,6 +587,10 @@ typedef struct mjrfMaterial_ {
   float reflection_normal[3];      // mirror normal, gates reflection to front face (internal)
   float reflection_view_proj[16];  // main camera view-proj for reflection UV mapping (internal)
   float haze_ratio;                // horizon haze ratio [0, 1]; disabled if < 0 (internal)
+  float polygon_offset[2];         // polygon offset (scale, constant); disabled if 0 (internal)
+  int depth_write;                 // depth write override: <0 default, 0 off, >0 on (internal)
+  int depth_culling;               // depth culling override: <0 default, 0 off, >0 on (internal)
+  int color_write;                 // color write override: <0 default, 0 off, >0 on (internal)
 } mjrfMaterial;
 
 // Initializes the mjrfMaterial to default values.

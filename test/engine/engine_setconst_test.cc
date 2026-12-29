@@ -292,6 +292,36 @@ TEST_F(SetConstTest, AccessMatchesTable) {
     ASSERT_THAT(m.get(), NotNull()) << error;
     check_model(m.get(), "inline_shell");
   }
+  {
+    static constexpr char kCapstanXml[] = R"(
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint type="slide" axis="0 0 1"/>
+          <geom size=".05"/>
+          <site name="s0" pos="-.5 0 0"/>
+        </body>
+        <site name="peg" pos="0 0 .5"/>
+        <body>
+          <joint type="slide" axis="0 0 1"/>
+          <geom size=".05"/>
+          <site name="s1" pos=".5 0 0"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial stiffness="100">
+          <site site="s0"/>
+          <site site="peg" capstan="0.5"/>
+          <site site="s1"/>
+        </spatial>
+      </tendon>
+    </mujoco>
+    )";
+    char error[1024];
+    MjModelPtr cap = LoadModelFromString(kCapstanXml, error, sizeof(error));
+    ASSERT_THAT(cap.get(), NotNull()) << error;
+    check_model(cap.get(), "inline_capstan");
+  }
 
   for (const auto& [name, mark] : declared) {
     EXPECT_EQ(observed[name], mark) << name;

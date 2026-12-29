@@ -2046,5 +2046,140 @@ TEST_F(MjvSceneTest, SelectSkipsUnbonedCloserSkin) {
 
   FreeSceneObjects();
 }
+
+TEST_F(MjvSceneTest, CapstanVisualAfterFwdPosition) {
+  MjModelPtr m = LoadModelFromString(R"(<mujoco><option integrator="discrete"/>
+  <worldbody><flexcomp name="f" type="grid" dim="2" count="2 2 1"
+  spacing=".1 .1 1" radius=".01" mass=".05" pos="0 0 2"/><site name="a"
+  pos="-1 0 0"/><site name="b" pos="0 0 1"/><body pos="1 0 0"><joint
+  type="slide"/><geom size=".1"/><site name="c"/></body></worldbody><tendon>
+  <spatial stiffness="10" springlength="0 1"><site site="a"/><site site="b"
+  capstan=".5"/><site site="c"/></spatial></tendon></mujoco>)");
+  MjDataPtr d = MakeData(m);
+  InitSceneObjects(m.get());
+  auto vis = [&] {
+    mjv_updateScene(m.get(), d.get(), &opt_, &pert_, &cam_, mjCAT_ALL, &scn_);
+  };
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+  mj_flex(m.get(), d.get());
+  mj_tendon(m.get(), d.get());
+  vis();
+  mj_resetData(m.get(), d.get());
+  mj_fwdPosition(m.get(), d.get());
+  vis();
+  mj_forward(m.get(), d.get());
+  ASSERT_GT(d->ten_tref[0], 0);
+  mj_fwdPosition(m.get(), d.get());
+  vis();
+  m->opt.enableflags |= mjENBL_IPC;
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->ten_tref[0], 0);
+  vis();
+  FreeSceneObjects();
+}
+
+TEST_F(MjvSceneTest, CapstanTendonTensionColor) {
+  constexpr char kXml[] = R"(<mujoco><worldbody><site name="a" pos="-1 0 0"/>
+  <site name="b" pos="0 0 1"/><body pos="1 0 0"><joint type="slide"
+  axis="1 0 0"/><geom size=".1"/><site name="c"/></body></worldbody><tendon>
+  <spatial stiffness="100" springlength="0 2"><site site="a"/><site site="b"
+  capstan=".5"/><site site="c"/></spatial></tendon></mujoco>)";
+  char err[256];
+  MjModelPtr m = LoadModelFromString(kXml, err, sizeof(err));
+  ASSERT_THAT(m.get(), NotNull()) << err;
+  MjDataPtr d = MakeData(m);
+  d->qvel[0] = 1;
+  mj_forward(m.get(), d.get());
+  InitSceneObjects(m.get());
+  mjv_defaultOption(&opt_);
+  mjv_updateScene(m.get(), d.get(), &opt_, &pert_, &cam_, mjCAT_ALL, &scn_);
+  auto check = [](const float* g, const float* tgt) {
+    float a = (g[0] - 0.5f) / (tgt[0] - 0.5f);
+    EXPECT_TRUE(a > 0.1f && a <= 1.0f) << a;
+    for (int k = 0; k < 3; ++k)
+      EXPECT_NEAR(g[k], (1 - a) * 0.5f + a * tgt[k], 1e-5f);
+  };
+  const float *lo = nullptr, *hi = nullptr;
+  for (int i = 0; i < scn_.ngeom; ++i)
+    if (scn_.geoms[i].objtype == mjOBJ_TENDON)
+      (lo ? hi : lo) = scn_.geoms[i].rgba;
+  ASSERT_TRUE(lo && hi);
+  check(lo, m->vis.rgba.actuatornegative);
+  check(hi, m->vis.rgba.actuatorpositive);
+  m->tendon_rgba[0] = 0.2f;
+  mjv_updateScene(m.get(), d.get(), &opt_, &pert_, &cam_, mjCAT_ALL, &scn_);
+  int ntendon_geom = 0;
+  for (int i = 0; i < scn_.ngeom; ++i) {
+    if (scn_.geoms[i].objtype == mjOBJ_TENDON) {
+      ++ntendon_geom;
+      for (int k = 0; k < 3; ++k) {
+        EXPECT_FLOAT_EQ(scn_.geoms[i].rgba[k], m->tendon_rgba[k]);
+      }
+    }
+  }
+  EXPECT_EQ(ntendon_geom, 2);
+  FreeSceneObjects();
+}
+
+TEST_F(MjvSceneTest, FlexDim0VisualizationAndRay) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="pts" type="grid" dim="0" count="2 2 2"
+                spacing="0.05 0.05 0.05" radius="0.015" pos="0 0 0.5"
+                rgba="0.1 0.6 0.9 1"/>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_fwdPosition(model.get(), data.get());
+
+  InitSceneObjects(model.get());
+  mjv_defaultOption(&opt_);
+  EXPECT_EQ(scn_.nflex, 1);
+  EXPECT_EQ(scn_.flexvertnum[0], 8);
+  EXPECT_EQ(scn_.flexedgenum[0], 0);
+  EXPECT_EQ(scn_.flexfacenum[0], 0);
+  EXPECT_EQ(scn_.flexedge, nullptr);
+
+  mjv_updateScene(model.get(), data.get(), &opt_, &pert_, &cam_, mjCAT_ALL,
+                  &scn_);
+  EXPECT_EQ(scn_.status, 0);
+  EXPECT_EQ(scn_.flexfaceused[0], 0);
+
+  // Verify mjGEOM_FLEX scene geom has radius and rgba set.
+  const mjvGeom* flex_geom = nullptr;
+  for (int i = 0; i < scn_.ngeom; ++i) {
+    if (scn_.geoms[i].type == mjGEOM_FLEX && scn_.geoms[i].objid == 0) {
+      flex_geom = &scn_.geoms[i];
+      break;
+    }
+  }
+  ASSERT_THAT(flex_geom, NotNull());
+  EXPECT_FLOAT_EQ(flex_geom->size[0], 0.015f);
+  EXPECT_FLOAT_EQ(flex_geom->rgba[0], 0.1f);
+  EXPECT_FLOAT_EQ(flex_geom->rgba[1], 0.6f);
+  EXPECT_FLOAT_EQ(flex_geom->rgba[2], 0.9f);
+  EXPECT_FLOAT_EQ(flex_geom->rgba[3], 1.0f);
+
+  // Verify raycast hits vertex 0 sphere with mjVIS_FLEXSKIN enabled.
+  mjtNum pnt[3] = {data->flexvert_xpos[0], data->flexvert_xpos[1],
+                   data->flexvert_xpos[2] + static_cast<mjtNum>(0.2)};
+  mjtNum vec[3] = {0, 0, -1};
+  int vertid = -1;
+  mjtNum normal[3];
+  mjtNum dist = mj_rayFlex(model.get(), data.get(), 0, /*flg_vert=*/0,
+                           /*flg_edge=*/0, /*flg_face=*/0, /*flg_skin=*/1,
+                           /*flexid=*/0, pnt, vec, &vertid, normal);
+  EXPECT_GT(dist, 0);
+  EXPECT_GE(vertid, 0);
+  EXPECT_NEAR(normal[2], 1.0, MjTol(1e-5, 1e-4));
+
+  FreeSceneObjects();
+}
 }  // namespace
 }  // namespace mujoco

@@ -483,7 +483,7 @@ static void setFluid(mjModel* m) {
 }
 
 
-// record damping/armature actuator index on a joint or tendon, using -2 when multiple attach
+// record damping/armature/gravcomp/efficiency actuator on a joint or tendon, -2 for multiple
 static void recordActuatorId(int* dst, int actid) {
   *dst = (*dst == -1) ? actid : -2;
 }
@@ -530,7 +530,7 @@ static void setFixed(mjModel* m, mjData* d) {
   }
   m->flg_surfacevel = flg_surfacevel;
 
-  // compute flg_adhesion: whether any geom or pair has nonzero adhesion
+  // compute flg_adhesion: whether any geom, pair, or 0D flex has nonzero adhesion
   mjtBool flg_adhesion = 0;
   for (int i=0; i < m->ngeom; i++) {
     if (m->geom_adhesion[i]) {
@@ -543,16 +543,28 @@ static void setFixed(mjModel* m, mjData* d) {
       flg_adhesion = 1;
     }
   }
+  for (int i=0; i < m->nflex && !flg_adhesion; i++) {
+    if (m->flex_dim[i] == 0 && m->flex_adhesion[i]) {
+      flg_adhesion = 1;
+    }
+  }
   m->flg_adhesion = flg_adhesion;
 
-  // set jnt_actuatorid and tendon_actuatorid
+  // compute flg_efficiency and set jnt_actuatorid and tendon_actuatorid
+  mjtBool flg_efficiency = 0;
   mju_fillInt(m->jnt_actuatorid, -1, m->njnt);
   mju_fillInt(m->tendon_actuatorid, -1, m->ntendon);
   for (int i=0; i < m->nactuator; i++) {
-    // skip actuator with no damping and no armature
+    int has_eff = m->actuator_efficiency[2*i] < 1 || m->actuator_efficiency[2*i+1] < 1;
+    if (has_eff) {
+      flg_efficiency = 1;
+    }
+
+    // skip actuator with no damping, armature, gravcomp, or efficiency loss
     if (m->actuator_damping[i] == 0 &&
         mju_isZero(m->actuator_dampingpoly+mjNPOLY*i, mjNPOLY) &&
-        m->actuator_armature[i] == 0) {
+        m->actuator_armature[i] == 0 &&
+        !m->actuator_gravcomp[i] && !has_eff) {
       continue;
     }
 
@@ -567,6 +579,7 @@ static void setFixed(mjModel* m, mjData* d) {
       recordActuatorId(m->tendon_actuatorid + m->actuator_trnid[2*i], i);
     }
   }
+  m->flg_efficiency = flg_efficiency;
 
   // ----- tree related (dof_treeid already computed)
 
@@ -784,7 +797,8 @@ static void makeTendonSparse(mjModel* m) {
   mju_zeroInt(rownnz, ntendon);
   mju_zeroInt(rowadr, ntendon);
 
-  // compute rownnz, rowadr, and colind for each tendon
+  // compute rownnz, rowadr, colind, and capstan slip offsets for each tendon
+  int slipadr = 0;
   for (int i = 0; i < ntendon; i++) {
     rowadr[i] = (i > 0 ? rowadr[i-1] + rownnz[i-1] : 0);
     int adr = m->tendon_adr[i];
@@ -858,6 +872,14 @@ static void makeTendonSparse(mjModel* m) {
           colind[rowadr[i] + k] = tmp;
         }
       }
+    }
+
+    // set capstan slip Jacobian offset
+    if (m->tendon_capnum[i] > 0) {
+      m->tendon_slipadr[i] = slipadr;
+      slipadr += m->tendon_capnum[i] * nnz;
+    } else {
+      m->tendon_slipadr[i] = -1;
     }
   }
 }
@@ -1069,7 +1091,11 @@ static void setFlexContactWeights(mjModel* m, mjData* d) {
     mjtNum* vw = m->flexvert_weight0 + vadr;
     mjtNum* ew = m->flexelem_weight0 + eadr;
 
-    if (dim == 1) {
+    if (dim == 0) {
+      // 0D: uniform particle quadrature
+      mju_fill(vw, 1/(mjtNum)nvert, nvert);
+      mju_fill(ew, 1/(mjtNum)nelem, nelem);
+    } else if (dim == 1) {
       // 1D: arc-length quadrature
       mjtNum total = 0;
       for (int e=0; e < nelem; e++) {

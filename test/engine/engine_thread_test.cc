@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -220,25 +221,19 @@ TEST_F(ThreadTest, DispatchTaskCountsAndStealing) {
   mju_threadpool(d, 4);
   ASSERT_EQ(mju_numThread(d), 5);
 
-  // Test 0, 1, < W, == W, > W, and >> W tasks via both mju_dispatch and
-  // mju_dispatchPool, including skewed task loads to exercise work-stealing.
+  // Test 0, 1, < W, == W, > W, and >> W tasks via mju_dispatch, including
+  // skewed task loads to exercise work-stealing.
   for (int ntask : {0, 1, 2, 4, 5, 6, 7, 19, 64, 512}) {
-    for (bool direct_pool : {false, true}) {
-      DispatchVerifyArgs args(ntask > 0 ? ntask : 1);
-      args.heavy_task = ntask > 4 ? 0 : -1;
-      if (direct_pool) {
-        mju_dispatchPool(m.get(), d, VerifyTaskCallback, &args, ntask);
-      } else {
-        mju_dispatch(m.get(), d, VerifyTaskCallback, &args, ntask);
-      }
-      if (ntask == 0) {
-        EXPECT_EQ(args.counts[0].load(), 0);
-      }
-      for (int i = 0; i < ntask; ++i) {
-        EXPECT_EQ(args.counts[i].load(), 1) << "ntask=" << ntask << " i=" << i;
-        EXPECT_GE(args.owner_thread[i], 0);
-        EXPECT_LT(args.owner_thread[i], 5);
-      }
+    DispatchVerifyArgs args(ntask > 0 ? ntask : 1);
+    args.heavy_task = ntask > 4 ? 0 : -1;
+    mju_dispatch(m.get(), d, VerifyTaskCallback, &args, ntask);
+    if (ntask == 0) {
+      EXPECT_EQ(args.counts[0].load(), 0);
+    }
+    for (int i = 0; i < ntask; ++i) {
+      EXPECT_EQ(args.counts[i].load(), 1) << "ntask=" << ntask << " i=" << i;
+      EXPECT_GE(args.owner_thread[i], 0);
+      EXPECT_LT(args.owner_thread[i], 5);
     }
   }
 
@@ -528,6 +523,104 @@ TEST_F(ThreadTest, DominantIslandSkewAndBalancedDispatch) {
                               /*boxes_per_small=*/6),
              /*expect_rem_ge_128=*/true, /*expect_balanced=*/true,
              /*expect_parallel=*/true);
+}
+
+TEST_F(ThreadTest, DispatchUsesAtMostNTaskThreads) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody/>
+  </mujoco>
+  )";
+
+  char error[1024] = "";
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mju_threadpool(d.get(), 6);
+  ASSERT_EQ(mju_numThread(d.get()), 7);
+
+  for (int ntask : {1, 2, 3, 4, 5, 6}) {
+    DispatchVerifyArgs args(ntask);
+    mju_dispatch(m.get(), d.get(), VerifyTaskCallback, &args, ntask);
+    for (int i = 0; i < ntask; ++i) {
+      EXPECT_EQ(args.counts[i].load(), 1);
+      EXPECT_GE(args.owner_thread[i], 0);
+      EXPECT_LT(args.owner_thread[i], ntask)
+          << "excess worker ran for ntask=" << ntask;
+    }
+  }
+}
+
+TEST_F(ThreadTest, DispatchIdleAndWakeTransitions) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody/>
+  </mujoco>
+  )";
+
+  char error[1024] = "";
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mju_threadpool(d.get(), 4);
+
+  // alternate burst and idle-park transitions across varying task counts
+  const int counts[] = {2, 16, 1, 3, 0, 5, 2, 32, 4, 2, 8};
+  for (int iter = 0; iter < 4; ++iter) {
+    for (int ntask : counts) {
+      DispatchVerifyArgs args(ntask > 0 ? ntask : 1);
+      mju_dispatch(m.get(), d.get(), VerifyTaskCallback, &args, ntask);
+      for (int i = 0; i < ntask; ++i) {
+        EXPECT_EQ(args.counts[i].load(), 1)
+            << "iter=" << iter << " ntask=" << ntask;
+        EXPECT_LT(args.owner_thread[i], ntask < 5 ? ntask : 5);
+      }
+    }
+    // pause long enough for workers to park before next burst
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+}
+
+TEST_F(ThreadTest, IslandNewtonSingleAndMultiThreadedMatch) {
+  auto model_path = GetModelPath("humanoid/22_humanoids.xml");
+  std::array<char, 1024> error;
+  MjModelPtr model(
+      mj_loadXML(model_path.c_str(), nullptr, error.data(), error.size()));
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  model->opt.solver = mjSOL_NEWTON;
+  model->opt.disableflags &= ~mjDSBL_ISLAND;
+
+  MjDataPtr data = MakeData(model);
+  MjDataPtr data_threaded = MakeData(model);
+
+  for (int i = 0; i < 100; ++i) {
+    mj_step(model.get(), data.get());
+  }
+
+  int spec = mjSTATE_INTEGRATION;
+  int size = mj_stateSize(model.get(), spec);
+  std::vector<mjtNum> initial_state(size);
+  mj_getState(model.get(), data.get(), initial_state.data(), spec);
+  mj_setState(model.get(), data_threaded.get(), initial_state.data(), spec);
+
+  mju_threadpool(data_threaded.get(), 10);
+
+  for (int i = 0; i < 10; ++i) {
+    mj_step(model.get(), data.get());
+    mj_step(model.get(), data_threaded.get());
+    ASSERT_GT(data->nisland, 1);
+    ASSERT_GT(data_threaded->nisland, 1);
+  }
+
+  {
+#define X(type, name, nr, nc)                               \
+  EXPECT_EQ(std::memcmp(data->name, data_threaded->name,    \
+                        sizeof(type) * (model->nr) * (nc)), \
+            0)                                              \
+      << "mjData::" #name " differs";
+    MJDATA_POINTERS
+#undef X
+  }
 }
 }  // namespace
 }  // namespace mujoco

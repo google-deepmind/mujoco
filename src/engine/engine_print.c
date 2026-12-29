@@ -641,6 +641,7 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
   fprintf(fp, "FLAG\n");
   printInt(fp, "  flg_gravcomp", m->flg_gravcomp);
   printInt(fp, "  flg_surfacevel", m->flg_surfacevel);
+  printInt(fp, "  flg_efficiency", m->flg_efficiency);
   fprintf(fp, "\n");
 
   // options

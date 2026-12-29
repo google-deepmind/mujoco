@@ -145,6 +145,10 @@ MJAPI void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum
 // holds the sparse flex factor, and sleep is off
 int mj_effCGMonolithic(const mjModel* m, const mjData* d, int solver);
 
+// return 1 if solver options and flex topology allow skipping qacc_smooth (shared by
+// mj_effSkipQaccSmooth and mj_ipc's deferred post-friction solve)
+int mj_effCanSkipQaccSmooth(const mjModel* m, const mjData* d);
+
 // return smooth-solve skip mode for constrained discrete primal solvers (Newton and CG):
 //   0: compute full qacc_smooth and efc_b (normal warmstart)
 //   1: skip all awake DOFs (every awake DOF in a constrained island, or monolithic solve)

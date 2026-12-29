@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -37,6 +38,9 @@ namespace mujoco {
 namespace {
 
 using ::testing::HasSubstr;
+using ::testing::IsNull;
+using ::testing::NotNull;
+using ::testing::Return;
 using RendererTest = MujocoTest;
 
 static constexpr uint8_t kRed[3] = {255, 0, 0};
@@ -137,9 +141,9 @@ void SetupView(Renderer::View* view, Renderer::SceneHandle scene,
                Renderer::RenderTargetHandle target, int width, int height) {
   view->scene = scene;
   view->render_target = target;
-  view->post_processing = false;
-  view->shadows = false;
-  view->reflections = false;
+  view->render_opts.post_processing = false;
+  view->render_opts.shadow.type = mjSHADOW_TYPE_NONE;
+  view->render_opts.reflection.enable = false;
   view->camera.orthographic = true;
   view->camera.pos[0] = 0.0f;
   view->camera.pos[1] = 0.0f;
@@ -619,9 +623,9 @@ TEST_F(RendererTest, WaitForFrameFlushesSubmittedFrame) {
   req.scene = scene;
   req.target = nullptr;
   req.viewport = {0, 0, 16, 16};
-  req.post_processing = false;
-  req.shadows = false;
-  req.reflections = false;
+  req.render_opts.post_processing = false;
+  req.render_opts.shadow.type = mjSHADOW_TYPE_NONE;
+  req.render_opts.reflection.enable = false;
   req.camera.orthographic = true;
   req.camera.pos[2] = 1.0f;
   req.camera.forward[2] = -1.0f;
@@ -725,9 +729,9 @@ static void RenderEmptyFrameAndWait(mjrfContext* ctx, mjrfScene* scene) {
   req.scene = scene;
   req.target = nullptr;
   req.viewport = {0, 0, 16, 16};
-  req.post_processing = false;
-  req.shadows = false;
-  req.reflections = false;
+  req.render_opts.post_processing = false;
+  req.render_opts.shadow.type = mjSHADOW_TYPE_NONE;
+  req.render_opts.reflection.enable = false;
   req.camera.orthographic = true;
   req.camera.pos[2] = 1.0f;
   req.camera.forward[2] = -1.0f;
@@ -856,6 +860,322 @@ TEST_F(RendererTest, MeshReuploadBeforeFlushReleasesBothUploads) {
   RenderEmptyFrameAndWait(ctx, renderer.GetScene("scene"));
   EXPECT_EQ(release_count_1, 1);
   EXPECT_EQ(release_count_2, 1);
+}
+
+TEST_F(RendererTest, MeshWireframeValidationAndRender) {
+  Renderer renderer(MakeOffscreenConfig());
+  mjrfContext* ctx = renderer.GetContext();
+
+  mjrfMeshConfig cfg;
+  mjrf_defaultMeshConfig(&cfg);
+  cfg.max_vertices = 3;
+  cfg.max_indices = 3;
+  cfg.index_type = mjINDEX_TYPE_U16;
+  cfg.primitive_type = mjMESH_PRIMITIVE_TYPE_TRIANGLES;
+  cfg.num_attributes = 3;
+  cfg.attributes[0] = {mjVERTEX_ATTRIBUTE_USAGE_POSITION,
+                       mjVERTEX_ATTRIBUTE_TYPE_FLOAT3};
+  cfg.attributes[1] = {mjVERTEX_ATTRIBUTE_USAGE_UV,
+                       mjVERTEX_ATTRIBUTE_TYPE_FLOAT2};
+  cfg.attributes[2] = {mjVERTEX_ATTRIBUTE_USAGE_COLOR,
+                       mjVERTEX_ATTRIBUTE_TYPE_UBYTE4};
+
+  // Negative, odd, overflowing, and line-primitive max_wireframe_indices are
+  // rejected.
+  const struct {
+    mjtSize value;
+    const char* warning;
+  } kBadMaxCases[] = {
+      {-1, "Invalid max_wireframe_indices"},
+      {static_cast<mjtSize>(std::numeric_limits<int>::max()) + 1,
+       "exceeds INT_MAX"},
+      {3, "must be even"},
+  };
+  for (const auto& [bad_max, warning] : kBadMaxCases) {
+    cfg.max_wireframe_indices = bad_max;
+    EXPECT_CALL(mock_warning_handler, Warn(HasSubstr(warning)))
+        .WillOnce(Return());
+    EXPECT_THAT(CreateMesh(ctx, cfg), IsNull());
+  }
+  cfg.max_wireframe_indices = 2;
+  cfg.primitive_type = mjMESH_PRIMITIVE_TYPE_LINES;
+  EXPECT_CALL(mock_warning_handler, Warn(HasSubstr("triangle primitive type")))
+      .WillOnce(Return());
+  EXPECT_THAT(CreateMesh(ctx, cfg), IsNull());
+  cfg.primitive_type = mjMESH_PRIMITIVE_TYPE_TRIANGLES;
+
+  static const float kPos[] = {2, 2, 0, 14, 2, 0, 2, 14, 0};
+  static const float kUv[] = {0, 0, 1, 0, 0, 1};
+  static const uint8_t kCol[] = {
+      255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+  };
+  static const uint16_t kIdx[] = {0, 1, 2};
+  static const uint16_t kWire[] = {0, 1, 1, 2};
+  static const uint32_t kIdx32[] = {0, 1, 2};
+  static const uint32_t kWire32[] = {0, 1, 1, 2};
+
+  int released = 0;
+  mjrfMeshData data;
+  mjrf_defaultMeshData(&data);
+  data.num_vertices = 3;
+  data.vertices[0] = kPos;
+  data.vertices[1] = kUv;
+  data.vertices[2] = kCol;
+  data.num_indices = 3;
+  data.indices = kIdx;
+  data.bounds_min[0] = 2.0f;
+  data.bounds_min[1] = 2.0f;
+  data.bounds_min[2] = -0.01f;
+  data.bounds_max[0] = 14.0f;
+  data.bounds_max[1] = 14.0f;
+  data.bounds_max[2] = 0.01f;
+  data.user_data = &released;
+  data.release = +[](void* u) { (*static_cast<int*>(u))++; };
+
+  // max_wireframe_indices == 0 rejects non-zero uploads and invokes release.
+  cfg.max_wireframe_indices = 0;
+  UniquePtr<mjrfMesh> zero_cap = CreateMesh(ctx, cfg);
+  ASSERT_THAT(zero_cap, NotNull());
+  data.num_wireframe_indices = 4;
+  data.wireframe_indices = kWire;
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Wireframe index count does not match config")))
+      .WillOnce(Return());
+  mjrf_uploadMesh(zero_cap.get(), &data);
+  EXPECT_EQ(released, 1);
+
+  // Initial upload on custom-wireframe mesh must supply wireframe indices, and
+  // non-matching counts or null data are rejected.
+  cfg.max_wireframe_indices = 4;
+  UniquePtr<mjrfMesh> cap4 = CreateMesh(ctx, cfg);
+  ASSERT_THAT(cap4, NotNull());
+  for (mjtSize bad_count : {mjtSize{0}, mjtSize{6}, mjtSize{-2}, mjtSize{2}}) {
+    data.num_wireframe_indices = bad_count;
+    data.wireframe_indices = bad_count == 0 ? nullptr : kWire;
+    EXPECT_CALL(mock_warning_handler,
+                Warn(HasSubstr("Wireframe index count does not match config")))
+        .WillOnce(Return());
+    mjrf_uploadMesh(cap4.get(), &data);
+  }
+  EXPECT_EQ(released, 5);
+
+  data.num_wireframe_indices = 4;
+  data.wireframe_indices = nullptr;
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Invalid (null) wireframe index data")))
+      .WillOnce(Return());
+  mjrf_uploadMesh(cap4.get(), &data);
+  EXPECT_EQ(released, 6);
+
+  // Rendering in wireframe mode before wireframe buffer initialization is safe
+  // (does not reinterpret triangle indices as lines).
+  UniquePtr<mjrfTexture> white_tex = MakeTexture(ctx, kWhite);
+  UniquePtr<mjrfRenderable> renderable =
+      MakeRenderable(ctx, cap4.get(), white_tex.get());
+  mjrfScene* scene = renderer.GetScene("wf");
+  mjrf_addSceneRenderable(scene, renderable.get());
+
+  mjrfRenderTargetConfig tcfg;
+  mjrf_defaultRenderTargetConfig(&tcfg);
+  tcfg.width = 16;
+  tcfg.height = 16;
+  tcfg.color_format = mjPIXEL_FORMAT_RGB8;
+  tcfg.depth_format = mjPIXEL_FORMAT_DEPTH32F;
+  Renderer::RenderTargetHandle target =
+      renderer.CreateRenderTarget("wf_target", tcfg);
+
+  auto has_nonzero = [&]() {
+    for (std::byte b : renderer.GetPixels(target)) {
+      if (b != std::byte{0}) return true;
+    }
+    return false;
+  };
+  Renderer::View views[1];
+  SetupView(&views[0], renderer.GetSceneHandle("wf"), target, 16, 16);
+  views[0].camera.frustum_far = 2.0f;
+  views[0].draw_mode = mjDRAW_MODE_WIREFRAME;
+  renderer.Render(views);
+  EXPECT_FALSE(has_nonzero());
+  renderer.Render(views);
+  EXPECT_FALSE(has_nonzero());
+
+  // Valid U16 upload populates the wireframe buffer and renders on the next
+  // wireframe frame without toggling draw_mode; subsequent vertex-only update
+  // (0) leaves it intact.
+  data.num_wireframe_indices = 4;
+  data.wireframe_indices = kWire;
+  mjrf_uploadMesh(cap4.get(), &data);
+  renderer.Render(views);
+  EXPECT_TRUE(has_nonzero());
+  EXPECT_EQ(released, 7);
+
+  data.num_indices = 0;
+  data.indices = nullptr;
+  data.num_wireframe_indices = 0;
+  data.wireframe_indices = nullptr;
+  mjrf_uploadMesh(cap4.get(), &data);
+  renderer.Render(views);
+  EXPECT_EQ(released, 8);
+
+  // Sub-range render on a custom wireframe mesh warns and renders safely.
+  mjrf_setRenderableMesh(renderable.get(), cap4.get(), 0, 2);
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Wireframe sub-range rendering is unsupported")))
+      .WillOnce(Return());
+  renderer.Render(views);
+
+  // Valid U32 custom wireframe upload and render.
+  cfg.index_type = mjINDEX_TYPE_U32;
+  UniquePtr<mjrfMesh> cap4_u32 = CreateMesh(ctx, cfg);
+  ASSERT_THAT(cap4_u32, NotNull());
+  data.num_indices = 3;
+  data.indices = kIdx32;
+  data.num_wireframe_indices = 4;
+  data.wireframe_indices = kWire32;
+  mjrf_uploadMesh(cap4_u32.get(), &data);
+  mjrf_setRenderableMesh(renderable.get(), cap4_u32.get(), 0, 0);
+  renderer.Render(views);
+  EXPECT_EQ(released, 9);
+
+  views[0].draw_mode = mjDRAW_MODE_DEFAULT;
+  renderer.Render(views);
+  mjrf_removeSceneRenderable(scene, renderable.get());
+}
+
+TEST_F(RendererTest, WireframeOverlayDefaultAndLifecycle) {
+  mjrfRenderRequest default_req;
+  mjrf_defaultRenderRequest(&default_req);
+  EXPECT_EQ(default_req.render_opts.wireframe.mode, mjWIREFRAME_MODE_DISABLED);
+
+  Renderer::View default_view;
+  EXPECT_EQ(default_view.render_opts.wireframe.mode, mjWIREFRAME_MODE_DISABLED);
+
+  Renderer renderer(MakeOffscreenConfig());
+  mjrfContext* ctx = renderer.GetContext();
+  mjrfScene* scene = renderer.GetScene("scene");
+  Renderer::SceneHandle scene_handle = renderer.GetSceneHandle("scene");
+
+  mjrfRenderTargetConfig target_cfg;
+  mjrf_defaultRenderTargetConfig(&target_cfg);
+  target_cfg.width = 16;
+  target_cfg.height = 16;
+  target_cfg.color_format = mjPIXEL_FORMAT_RGB8;
+  Renderer::RenderTargetHandle target =
+      renderer.CreateRenderTarget("out", target_cfg);
+
+  mjrfRenderableParams params;
+  mjrf_defaultRenderableParams(&params);
+  mjrfMaterial mat;
+  mjrf_defaultMaterial(&mat);
+
+  auto capsule = CreateRenderable(ctx, params);
+  mjrf_setRenderableGeomMesh(capsule.get(), mjGEOM_CAPSULE, 4, 6, 1);
+  mjrf_setRenderableMaterial(capsule.get(), &mat);
+  mjrf_addSceneRenderable(scene, capsule.get());
+
+  auto plane = CreateRenderable(ctx, params);
+  mjrf_setRenderableGeomMesh(plane.get(), mjGEOM_PLANE, 1, 6, 2);
+  mjrf_setRenderableMaterial(plane.get(), &mat);
+  const float inf_size[3] = {0.0f, 0.0f, 0.1f};
+  mjrf_setRenderableSize(plane.get(), inf_size);
+  mjrf_addSceneRenderable(scene, plane.get());
+
+  auto line = CreateRenderable(ctx, params);
+  mjrf_setRenderableGeomMesh(line.get(), mjGEOM_LINE, 1, 1, 1);
+  mjrf_setRenderableMaterial(line.get(), &mat);
+  mjrf_addSceneRenderable(scene, line.get());
+
+  // MakeQuadMesh has no bounding box, so Filament requires shadows disabled.
+  mjrfRenderableParams quad_params = params;
+  quad_params.cast_shadow = false;
+  quad_params.receive_shadow = false;
+  UniquePtr<mjrfMesh> mesh1 = MakeQuadMesh(ctx, /*small=*/true);
+  UniquePtr<mjrfMesh> mesh2 = MakeQuadMesh(ctx, /*small=*/false);
+  static const float line_verts[] = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+  static const uint16_t line_indices[] = {0, 1};
+  mjrfMeshConfig line_cfg;
+  mjrf_defaultMeshConfig(&line_cfg);
+  line_cfg.num_attributes = 1;
+  line_cfg.attributes[0].usage = mjVERTEX_ATTRIBUTE_USAGE_POSITION;
+  line_cfg.attributes[0].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT3;
+  line_cfg.max_vertices = 2;
+  line_cfg.max_indices = 2;
+  line_cfg.index_type = mjINDEX_TYPE_U16;
+  line_cfg.primitive_type = mjMESH_PRIMITIVE_TYPE_LINES;
+  UniquePtr<mjrfMesh> line_mesh = CreateMesh(ctx, line_cfg);
+  mjrfMeshData line_data;
+  mjrf_defaultMeshData(&line_data);
+  line_data.num_vertices = 2;
+  line_data.vertices[0] = line_verts;
+  line_data.num_indices = 2;
+  line_data.indices = line_indices;
+  mjrf_uploadMesh(line_mesh.get(), &line_data);
+  auto custom = CreateRenderable(ctx, quad_params);
+  mjrf_setRenderableMesh(custom.get(), mesh1.get(), 0, 0);
+  mjrf_setRenderableMaterial(custom.get(), &mat);
+  mjrf_addSceneRenderable(scene, custom.get());
+
+  Renderer::View view;
+  SetupView(&view, scene_handle, target, 16, 16);
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_OVERLAY;
+  renderer.Render({&view, 1});
+
+  // Replace mesh, switch plane to finite, toggle transparency, and re-render.
+  mjrf_setRenderableMesh(custom.get(), mesh2.get(), 0, 0);
+  const float finite_size[3] = {1.0f, 1.0f, 0.1f};
+  mjrf_setRenderableSize(plane.get(), finite_size);
+  mat.color[3] = 0.5f;
+  mjrf_setRenderableMaterial(capsule.get(), &mat);
+  mjrf_setRenderableMaterial(plane.get(), &mat);
+  mjrf_setRenderableMaterial(custom.get(), &mat);
+  renderer.Render({&view, 1});
+
+  // Replace mesh on translucent renderable and toggle back opaque ->
+  // translucent to verify wireframe_depth_entity updates, deactivates, and
+  // reactivates.
+  mjrf_setRenderableMesh(custom.get(), mesh1.get(), 0, 0);
+  renderer.Render({&view, 1});
+  mat.color[3] = 1.0f;
+  mjrf_setRenderableMaterial(capsule.get(), &mat);
+  renderer.Render({&view, 1});
+  mat.color[3] = 0.5f;
+  mjrf_setRenderableMaterial(capsule.get(), &mat);
+  renderer.Render({&view, 1});
+
+  // Toggle across draw modes, batch overlay-on and overlay-off views together,
+  // swap a triangle mesh to a line mesh, and turn overlay off before destroy.
+  view.draw_mode = mjDRAW_MODE_WIREFRAME;
+  renderer.Render({&view, 1});
+  view.draw_mode = mjDRAW_MODE_DEFAULT;
+  Renderer::View view_on = view;
+  view_on.rel_viewport[2] = 0.5f;
+  Renderer::View view_off;
+  SetupView(&view_off, scene_handle, target, 16, 16);
+  view_off.rel_viewport[0] = 0.5f;
+  view_off.rel_viewport[2] = 0.5f;
+  const Renderer::View batch[] = {view_on, view_off};
+  renderer.Render(batch);
+  mjrf_setRenderableMesh(custom.get(), line_mesh.get(), 0, 0);
+  renderer.Render({&view, 1});
+  // Exercise mjWIREFRAME_MODE_EXCLUSIVE, disable overlay so unused overlay
+  // material instances are reclaimed, then re-enable overlay and disable again.
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_EXCLUSIVE;
+  renderer.Render({&view, 1});
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_DISABLED;
+  renderer.Render({&view, 1});
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_OVERLAY;
+  renderer.Render({&view, 1});
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_DISABLED;
+  renderer.Render({&view, 1});
+
+  EXPECT_EQ(renderer.GetPixels(target).size(), 16u * 16u * 3u);
+  custom.reset();
+  line.reset();
+  plane.reset();
+  capsule.reset();
+  line_mesh.reset();
+  mesh1.reset();
+  mesh2.reset();
 }
 
 }  // namespace

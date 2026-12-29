@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 import mujoco
 from mujoco.sysid._src import parameter
@@ -199,25 +199,6 @@ def build_per_column_delays(
   return delays
 
 
-def _apply_resample_and_delay_columnwise(
-    ts: timeseries.TimeSeries,
-    times: np.ndarray,
-    delays: list[float],
-) -> np.ndarray:
-  """Reference implementation: resample each column independently."""
-  resampled_ts = []
-  for i, d in enumerate(delays):
-    ts_sliced = timeseries.TimeSeries(
-        ts.times, ts.data[:, i : i + 1], ts.signal_mapping
-    )
-    ts_sliced_resampled = ts_sliced.resample(times + d)
-    resampled_ts.append(ts_sliced_resampled)
-  return np.concatenate([t.data for t in resampled_ts], axis=1)
-
-
-_VERIFY_RESAMPLE_GROUPING = False
-
-
 def apply_resample_and_delay(
     ts: timeseries.TimeSeries,
     times: np.ndarray,
@@ -250,10 +231,6 @@ def apply_resample_and_delay(
     resampled = group_ts.resample(times + d)
     data_out[:, cols] = resampled.data
 
-  if _VERIFY_RESAMPLE_GROUPING:
-    reference = _apply_resample_and_delay_columnwise(ts, times, delays)
-    np.testing.assert_array_equal(data_out, reference)
-
   return timeseries.TimeSeries(times, data_out, ts.signal_mapping)
 
 
@@ -284,6 +261,37 @@ def prepare_sensor_weights(
     return weights
 
 
+def resolve_sensor_weights(
+    mapping: timeseries.SignalMappingType | None,
+    sensor_weights: Mapping[str, float] | np.ndarray | None,
+    n_cols: int,
+    valid_names: Collection[str] | None = None,
+) -> Mapping[str, float] | np.ndarray | None:
+  """Build per-column weights for *mapping*.
+
+  Unlisted mapping names default to 1. Keys absent from *mapping* are ignored if
+  present in *valid_names* (when provided); unknown keys raise ``ValueError``.
+  Arrays, or any weights when *mapping* is ``None``, are returned unchanged:
+  arrays must already be in *mapping*'s (measured) column order, so prefer
+  name-keyed weights.
+  """
+  if not isinstance(sensor_weights, Mapping) or mapping is None:
+    return sensor_weights
+  if not sensor_weights:
+    return None
+  if valid_names is not None:
+    unknown = [
+        k for k in sensor_weights if k not in mapping and k not in valid_names
+    ]
+    if unknown:
+      raise ValueError(f"Unknown sensor weight key(s): {unknown}")
+  weights = np.ones(n_cols)
+  for name, (_, indices) in mapping.items():
+    if name in sensor_weights:
+      weights[indices] = sensor_weights[name]
+  return weights
+
+
 def weighted_diff(
     predicted_data: np.ndarray,
     measured_data: np.ndarray,
@@ -298,8 +306,8 @@ def weighted_diff(
   Args:
     predicted_data: The predicted data, of shape (n_timesteps, n_sensors).
     measured_data: The measured data, of shape (n_timesteps, n_sensors).
-    model: Optional mujoco model. This argument is required if sensor_weights
-      is not None.
+    model: Optional mujoco model. This argument is required if sensor_weights is
+      not None.
     sensor_weights: An optional dict mapping sensor name to weight. Unspecified
       sensors are assumed to have a weight of 1.
 

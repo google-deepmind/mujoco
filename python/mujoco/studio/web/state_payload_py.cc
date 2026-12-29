@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "structs.h"
 #include "studio/batch_view_py.h"
@@ -46,7 +47,8 @@ static py::bytes SerializeStatePayload(
     const mujoco::python::MjvPerturbWrapper& perturb,
     const mujoco::python::MjvOptionWrapper& vis_options,
     const mujoco::python::MjModelWrapper& model,
-    const std::vector<uint8_t>& render_flags, const py::iterable& extra_geoms,
+    const mjrfRenderOpts& render_opts, mjrDrawMode draw_mode,
+    const py::iterable& extra_geoms,
     const mujoco::studio::ViewerInputState& viewer_input,
     const std::vector<std::pair<uint32_t, py::bytes>>& extra_blocks) {
   std::vector<mjvGeom> geoms;
@@ -79,8 +81,9 @@ static py::bytes SerializeStatePayload(
     buffer = mujoco::studio::SerializeStatePayload(
         model_crc32, physics_spec, physics.data(), physics.size(),
         *camera.get(), *perturb.get(), *vis_options.get(), model.get()->opt,
-        model.get()->vis, model.get()->stat, render_flags, geoms.data(),
-        geoms.size(), viewer_input, blocks);
+        model.get()->vis, model.get()->stat, render_opts,
+        static_cast<int32_t>(draw_mode), geoms.data(), geoms.size(),
+        viewer_input, blocks);
   }
   return py::bytes(reinterpret_cast<const char*>(buffer.data()), buffer.size());
 }
@@ -243,8 +246,8 @@ void InitStatePayload(py::module_& m) {
   m.def("serialize_state_payload", &SerializeStatePayload,
         py::arg("model_crc32"), py::arg("physics_spec"),
         py::arg("physics_state"), py::arg("camera"), py::arg("perturb"),
-        py::arg("vis_options"), py::arg("model"), py::arg("render_flags"),
-        py::arg("extra_geoms"), py::arg("viewer_input"),
+        py::arg("vis_options"), py::arg("model"), py::arg("render_opts"),
+        py::arg("draw_mode"), py::arg("extra_geoms"), py::arg("viewer_input"),
         py::arg("extra_blocks") =
             std::vector<std::pair<uint32_t, py::bytes>>());
   m.def("max_state_payload_size", &MaxStatePayloadSize);

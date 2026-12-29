@@ -22,14 +22,11 @@
 #include <mujoco/mujoco.h>
 #include "studio/hal/graphics_mode.h"
 #include "studio/io/resources.h"
-#include "studio/ux/gui.h"
 #include "studio/app.h"
 
 namespace mujoco::studio {
 
 int LaunchStudio(int argc, char** argv, LauncherConfig config) {
-  const std::string ini_path = GetDefaultIniPath();
-
   mujoco::studio::RegisterProviders();
 
   if (config.gfx_mode.empty()) {
@@ -59,7 +56,8 @@ int LaunchStudio(int argc, char** argv, LauncherConfig config) {
   mujoco::studio::App app({
       .width = config.window_width,
       .height = config.window_height,
-      .ini_path = ini_path,
+      .ini_path = config.ini_path,
+      .default_ini_path = config.default_ini_path,
       .gfx_mode = gfx_mode,
       .title = config.title,
   });

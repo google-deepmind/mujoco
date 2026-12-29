@@ -25,8 +25,12 @@
 #include "user/user_util.h"
 #include "user/user_vfs.h"
 
-mjResource* mju_openResource(
-    const char* dir, const char* name, const mjVFS* vfs, char* error, size_t nerror) {
+mjResource* mujoco::user::OpenResource(const char*  dir,
+                                       const char*  name,
+                                       const mjVFS* vfs,
+                                       char*        error,
+                                       size_t       nerror,
+                                       bool*        disk_file_missing) {
   if (error && nerror > 0) { error[0] = '\0'; }
 
   // TODO: Update API to use non-const pointer. Unfortunately, while this is
@@ -49,14 +53,19 @@ mjResource* mju_openResource(
     non_const_vfs = local_vfs;
   }
 
-  mjResource* resource =
-      mujoco::user::VFS::Upcast(non_const_vfs)->Open(dir ? dir : "", name, error, nerror);
+  mjResource* resource = mujoco::user::VFS::Upcast(non_const_vfs)
+                             ->Open(dir ? dir : "", name, error, nerror, disk_file_missing);
 
   if (error && nerror > 0 && !resource && error[0] == '\0') {
     std::snprintf(error, nerror, "Error opening file '%s'", name);
   }
 
   return resource;
+}
+
+mjResource* mju_openResource(
+    const char* dir, const char* name, const mjVFS* vfs, char* error, size_t nerror) {
+  return mujoco::user::OpenResource(dir, name, vfs, error, nerror, nullptr);
 }
 
 void mju_closeResource(mjResource* resource) {

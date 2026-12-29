@@ -196,7 +196,11 @@ cc_test(
     ],
 )
 
-_NM = "$(NM)"
+# Toolchains built with rules_cc's rule-based API have no nm tool, so $(NM)
+# can be empty (e.g. apple_support >= 2.9.0; bazelbuild/apple_support#707).
+# Fall back to the host's nm then, which is what toolchains configured with
+# tool_paths point $(NM) at anyway.
+_NM = "nm_tool='$(NM)'; \"$${nm_tool:-nm}\""
 
 # Checks that the shared MuJoCo library exports exactly MuJoCo's API.
 genrule(

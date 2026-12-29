@@ -774,6 +774,12 @@ Force clamping at joint input with :ref:`joint/actuatorfrcrange<body-joint-actua
   This keeps the limit on the actuator that produces the force, and the :ref:`actuatorfrc<sensor-actuatorfrc>` sensor
   reports the force actually applied.
 
+  A direct joint actuator with :ref:`efficiency<actuator-general-efficiency>` below 1 cannot use a joint-level limit.
+  The limit clamps the sum, but friction depends on each motor's torque, even when the torques cancel. Use
+  :at:`forcerange` instead, in actuator units. For example, with ``gear="2"``, use ``forcerange="-12.5 12.5"`` to
+  limit the torque before losses to ±25 N·m. To include gravity compensation in both the force limit and friction, set
+  :ref:`actuator/gravcomp<actuator-general-gravcomp>` to "true" (see :ref:`Gravity compensation <CGravcomp>`).
+
   Joint clamping remains useful when the transmission combines actuator forces across joints, yet each joint is
   driven by a single torque-limited motor:
 
@@ -786,8 +792,10 @@ Force clamping at joint input with :ref:`joint/actuatorfrcrange<body-joint-actua
     clamped at the joints.
 
   Note that in this case, where forces/torques are combined by the transmission, one should use the
-  :ref:`jointactuatorfrc<sensor-jointactuatorfrc>` sensor to report the total actuator force acting on a joint.
-  The standard :ref:`actuatorfrc<sensor-actuatorfrc>` sensor will continue to report the pre-clamped actuator force.
+  :ref:`jointactuatorfrc<sensor-jointactuatorfrc>` sensor to report the total actuator force acting on a joint, and
+  :ref:`joint/actuatorgravcomp<body-joint-actuatorgravcomp>` to include active gravity compensation within the
+  joint-level limit. The standard :ref:`actuatorfrc<sensor-actuatorfrc>` sensor will continue to report the pre-clamped
+  actuator force.
 
 Force clamping at tendon input with :ref:`tendon/actuatorfrcrange<tendon-spatial-actuatorfrcrange>`:
   This tendon attribute clamps input forces from all actuators acting on the tendon. The same considerations as for
@@ -795,6 +803,63 @@ Force clamping at tendon input with :ref:`tendon/actuatorfrcrange<tendon-spatial
 
 The clamping options above are non-exclusive and can be combined as required. A saturated :at:`forcerange` or tendon
 :at:`actuatorfrcrange` contributes no implicit damping, since the clamped force does not depend on velocity.
+
+.. _CGravcomp:
+
+Gravity compensation
+^^^^^^^^^^^^^^^^^^^^
+
+Setting :ref:`body/gravcomp<body-gravcomp>` on one or more bodies selects which links are compensated and by what
+fraction of their weight. MuJoCo computes the resulting joint-space holding force in ``mjData.qfrc_gravcomp``, and the
+three modes below choose where that force is added.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Mode
+     - Models
+     - Clamped by
+     - Sensed by
+     - When actuation is off
+     - ``mjData`` field
+   * - :ref:`body/gravcomp<body-gravcomp>` alone
+     - Passive buoyancy
+     - Nothing
+     - Neither
+     - Stays active
+     - ``qfrc_passive``
+   * - With :ref:`actuator/gravcomp<actuator-general-gravcomp>`
+     - Motor's onboard controller
+     - :ref:`forcerange<actuator-general-forcerange>`, then :ref:`actuatorfrcrange<body-joint-actuatorfrcrange>`
+     - :ref:`actuatorfrc<sensor-actuatorfrc>`, :ref:`jointactuatorfrc<sensor-jointactuatorfrc>`
+     - Drops (flag or group)
+     - ``actuator_force``, ``qfrc_actuator``
+   * - With :ref:`joint/actuatorgravcomp<body-joint-actuatorgravcomp>`
+     - Joint-level controller (cross-joint drives)
+     - :at:`actuatorfrcrange` (hinge/slide)
+     - :el:`jointactuatorfrc` (hinge/slide)
+     - Drops (flag only)
+     - ``qfrc_actuator``
+
+In the last column, ``mjData.actuator_force`` is one actuator's own scalar output before
+:ref:`gear<actuator-general-gear>` scaling and summing across actuators, while ``mjData.qfrc_actuator`` is the combined
+force at each joint after all transmissions (see :ref:`Actuation <geActuation>`). "Flag" refers to the
+:ref:`actuation<option-flag-actuation>` disable flag, and "group" refers to
+:ref:`actuatorgroupdisable<option-actuatorgroupdisable>`.
+
+All three modes turn off when :ref:`gravity<option-flag-gravity>` is disabled or zero. Both active modes exclude the
+force from ``mjData.qfrc_passive``, so ``mjData.qfrc_inverse`` includes it. Only
+:ref:`actuator/gravcomp<actuator-general-gravcomp>` feeds :ref:`dcmotor<actuator-dcmotor>` voltage, current dynamics,
+and winding heat. It is also the only mode in which the holding force contributes to load-dependent friction from
+:ref:`efficiency<actuator-general-efficiency>`. On ball and free joints,
+:ref:`joint/actuatorgravcomp<body-joint-actuatorgravcomp>` is neither clamped nor sensed by :el:`jointactuatorfrc`.
+
+**Floating bases.** Each compensated link contributes to all joints between it and the world, including the free
+joint of a floating base. Setting :at:`gravcomp` on a limb actuator routes only its own joint's share through the
+actuator. The base still receives passive compensation by default. For example, setting :at:`gravcomp` to 1 on
+both arms of a standing humanoid reduces the weight on the floor by the weight of the arms. To model an onboard
+controller without changing that load, leave :ref:`body/gravcomp<body-gravcomp>` at zero and add the holding torques
+for the actuated joints to the control inputs yourself.
 
 .. _CLengthRange:
 
@@ -1142,7 +1207,10 @@ obstacle: if the straight segment between the sites before and after it does not
 straight; otherwise it follows the surface of the geom along the shortest path. We allow spheres and infinite cylinders
 as wrapping objects. A sphere must have a site before and after it in the tendon path. Cylinders can also follow each
 other with no sites between them, forming a :ref:`wrapping chain<CWrapChain>`. In both cases the geometry pipeline
-computes the curved paths, lengths and moments analytically, with no iterative computations.
+computes the curved paths, lengths and moments analytically, with no iterative computations. For iterative cable
+routing over arbitrary moving analytic or mesh surfaces, see the third-party `MuJoCable
+<https://github.com/MuJoCable/mujoco-cable-dynamics>`__ plugin (`Zhang et al., 2026
+<https://arxiv.org/abs/2609.09612>`__).
 
 A :ref:`side site<spatial-geom-sidesite>` selects the side of the geom on which the tendon passes, which prevents the
 path from snapping from one side to the other as the configuration changes. We also allow side sites to be placed inside
@@ -1385,6 +1453,202 @@ The following limitations apply:
 - Like other geoms in a tendon path, a spool cannot be combined with tendon
   :ref:`armature<tendon-spatial-armature>`.
 
+.. _CCapstan:
+
+Capstan friction
+^^^^^^^^^^^^^^^^
+
+.. youtube:: bOz-b5bSbcM
+   :align: right
+   :width: 40%
+
+A rope wound around a post holds a heavy load with a small pull, because the friction at the post grows with the
+tension of the rope. *Capstan friction* models this for a :ref:`spatial tendon<tendon-spatial>` at an interior
+:ref:`site<spatial-site>` or at a wrapped :ref:`geom<spatial-geom>`. At such a
+*frictional bend*, the tensions :math:`T_{\text{before}}` and :math:`T_{\text{after}}` of the tendon on its two sides
+can differ, within the bound of the `Euler–Eytelwein law <https://en.wikipedia.org/wiki/Capstan_equation>`__,
+also known as the capstan equation:
+
+.. math::
+
+   e^{-\mu\theta} \le \frac{T_{\text{after}}}{T_{\text{before}}} \le e^{\mu\theta},
+
+where :math:`\mu` is the friction coefficient and :math:`\theta` is the angle through which the tendon turns at the
+bend. Within the bound the bend holds; at the bound the tendon slides through it. Unlike
+:ref:`frictionloss<tendon-spatial-frictionloss>`, which is independent of the tension, capstan friction is proportional
+to it.
+
+MuJoCo's segment-wise capstan friction was inspired by `MuJoCable
+<https://github.com/MuJoCable/mujoco-cable-dynamics>`__ (`Zhang et al., 2026
+<https://arxiv.org/abs/2609.09612>`__) [1]_, which propagates tension directionally in a stateful plugin. Unlike
+MuJoCable, MuJoCo enforces the capstan bounds through a stateless coupled constraint block so it integrates with the
+constraint solver (including stiction) and GPU backends.
+
+The :at:`capstan` attribute of an interior :ref:`site<spatial-site-capstan>` or of a wrapping
+:ref:`geom<spatial-geom-capstan>` (sphere, cylinder, or wrapping-chain idler) sets :math:`\mu` and makes that element a
+frictional bend:
+
+.. code-block:: xml
+
+   <tendon>
+     <spatial name="cable" springlength="0 0.5" stiffness="1e4" damping="10" tensionref="mean">
+       <site site="origin"/>
+       <geom geom="cylinder" sidesite="cyl_side" capstan="0.4"/>
+       <site site="mid" capstan="0.5"/>
+       <site site="insertion"/>
+     </spatial>
+   </tendon>
+
+The video shows the capstan `example models <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__. In
+the `capstan_wrap <https://github.com/google-deepmind/mujoco/blob/main/model/tendon/capstan_wrap.xml>`__ example model,
+a 1 kg counterweight holds a 3 kg load over a fixed post as long as the tendon wraps the post by more than
+:math:`\ln(3)/\mu`. The figure below shows a frictional site (a) and a wrapped cylinder (b), which turns with the
+tendon if it is on a hinge. Panel (c) shows a tendon with two frictional bends and the tensions :math:`T_0, T_1, T_2`
+on either side of them.
+
+.. _CCapstanFigure:
+
+.. image:: images/modeling/tendon_capstan_light.svg
+   :width: 100%
+   :align: center
+   :class: only-light
+
+.. image:: images/modeling/tendon_capstan_dark.svg
+   :width: 100%
+   :align: center
+   :class: only-dark
+
+The angle :math:`\theta` is the total turn of the tendon direction at the bend, computed from the current
+configuration:
+
+- **Site:** the angle between the directions of the tendon into and out of the site, :math:`\theta \in [0, \pi]`.
+- **Sphere:** the angle of the wrapped arc, :math:`\theta = s / r`, where :math:`s` is the length of the arc and
+  :math:`r` is the radius of the sphere.
+- **Cylinder and wrapping-chain idler:** :math:`\theta = \Delta\phi \cos\gamma`, where :math:`\Delta\phi` is the angle
+  of the arc around the axis of the cylinder and :math:`\gamma` is the pitch angle of the helix.
+- **Inside wrap** (side site inside a sphere or cylinder): the angle between the directions of the tendon into and out
+  of the geom, as for a site.
+- **No contact:** while the tendon does not wrap the geom, or lifts off an idler of a wrapping chain,
+  :math:`\theta = 0` and the bend has no friction.
+
+The tension is constant between frictional bends and changes only at them, so a tendon with :math:`n` frictional bends
+has :math:`n+1` tensions, as in panel (c). The scalar force of the tendon sets a reference tension, and friction
+determines the tensions around it. The :ref:`tensionref<tendon-spatial-tensionref>` attribute selects the reference:
+
+- ``mean`` (default): the average tension over the length of the tendon, with each frictional wrapped arc counted half
+  on either side and turns wound on a :ref:`spool<CSpool>` not counted. It is unchanged when the path is reversed.
+- ``first``: the tension at the start of the path.
+- ``last``: the tension at the end of the path.
+
+With ``first``, for example, the force of the tendon acts at the start of the path, and the friction at each bend
+changes the tension that reaches the end. Choose ``first`` or ``last`` when the spring or actuator of the tendon stands
+for one at that end of the path, such as a motor pulling a cable.
+
+A tendon with capstan friction that has the default :ref:`rgba<tendon-spatial-rgba>` and no material is drawn orange
+where its tension is above the reference tension and blue where it is below.
+
+Capstan friction adds no state. The tension it acts on comes from the spring, damper, and actuators of the tendon, so a
+tendon without these has no capstan friction. Forces from :ref:`frictionloss<tendon-spatial-frictionloss>`, length
+limits, equality constraints, and armature do not contribute to this tension.
+
+Friction acts on the motion of the tendon relative to the surface of the bend. A wrapped geom on a hinge turns with the
+tendon as long as the torque needed to turn it stays within the capstan bound; beyond it the tendon slides over the
+geom. Without :at:`capstan` the tendon applies no friction torque to the geom, so a geom that should turn with the
+tendon, or drive it, needs a positive :at:`capstan`.
+
+The coefficient ``m->wrap_capstan`` can be changed at run time on any element that accepts :at:`capstan`, including
+setting it to 0 to remove the friction at that bend. The number of frictional bends of each tendon,
+``m->tendon_capnum``, is fixed at compile time (see limitations below). The
+:ref:`frictionloss<option-flag-frictionloss>` disable flag also disables capstan friction.
+
+Like contact friction and :ref:`frictionloss<tendon-spatial-frictionloss>`, capstan friction is a soft constraint, with
+impedance given by :ref:`solreffriction<tendon-spatial-solreffriction>` and
+:ref:`solimpfriction<tendon-spatial-solimpfriction>`. Under MuJoCo's :ref:`soft constraint model<Constraint>`, a holding
+bend *creeps* at a speed proportional to the friction force it holds, as described below. :ref:`NoSlip<soNoSlip>`
+removes such creep, but its default dual mode does not apply to capstan friction: set
+:ref:`noslip_iterations<option-noslip_iterations>` together with the :ref:`primalnoslip<option-flag-primalnoslip>` flag
+(Newton and CG solvers, in C and MuJoCo Warp). A single bend needs a few passes, while a tendon with several bends and a
+large total :math:`\sum\mu\theta` can need tens of passes.
+
+The bends of a tendon are coupled: while one bend slides, the other bends of the tendon slip as well, even within their
+bounds. Setting :at:`tensionref` to the end of the path next to the sliding bends avoids this when they all lie on one
+side of the holding bends; :ref:`primalnoslip<option-flag-primalnoslip>` does not remove it.
+
+Unless the primal :ref:`NoSlip<soNoSlip>` is active, a holding bend creeps at the speed
+:math:`v = \tau_{\text{creep}}\,a`, where :math:`a` is the acceleration at which the bend would slip without friction
+(the friction force it holds times the inverse inertia of the slip motion), and
+
+.. math::
+
+   \tau_{\text{creep}} = \frac{1 - d_0}{d_0}\,\frac{d_1 \tau}{2}
+
+is the creep time constant, with time constant :math:`\tau` from :ref:`solreffriction<tendon-spatial-solreffriction>`
+and impedance values :math:`d_0, d_1` from :ref:`solimpfriction<tendon-spatial-solimpfriction>`. On serial chains, the
+solver's diagonal estimate of the inverse inertia, computed in ``qpos0``, can differ from the true value and changes the
+creep by the same ratio. A bend holds friction forces up to :math:`(e^{\mu\theta} - 1)\,T`, where :math:`T` is the
+smaller of its two tensions, so :math:`a` can exceed gravity many times over when a small tension holds a heavy load
+across a large :math:`\sum\mu\theta`. Moving :at:`solimpfriction` toward 1 and shortening :math:`\tau` reduce the creep,
+as the table shows. Unless :ref:`refsafe<option-flag-refsafe>` is disabled, integrators other than ``discrete`` clamp
+:math:`\tau` to at least :math:`2h`, where :math:`h` is the timestep. The ``discrete`` integrator bounds
+:math:`\tau_{\text{creep}}` from below at about :math:`10^{-4} h`.
+
+.. list-table::
+   :header-rows: 1
+
+   * - :at:`solreffriction`
+     - :at:`solimpfriction`
+     - Creep time constant :math:`\tau_{\text{creep}}`
+   * - ``0.02 1`` (default)
+     - ``0.9 0.95`` (default)
+     - 1.1 ms
+   * - ``0.02 1``
+     - ``0.999 0.999``
+     - 10 µs
+   * - ``0.004 1``
+     - ``0.999 0.999``
+     - 2 µs
+   * - ``0.004 1``
+     - ``0.9999 0.9999``
+     - 0.2 µs
+
+Tight impedance can make the tension at a sliding bend oscillate from step to step, because the friction bounds use the
+tension at the start of the step and the damping and stiffness of the tendon, amplified by friction, act explicitly.
+Oscillation is avoided if
+
+.. math::
+
+   h\,A\,e^{\sum\mu\theta}\,(b + h\,k) \le 1,
+
+where :math:`b` and :math:`k` are the damping and stiffness of the tendon, the sum is over all frictional bends of the
+tendon, and :math:`A` is the inverse inertia of the tendon length (:math:`1/m` for one moving body of mass :math:`m`,
+or :math:`1/m_0 + 1/m_1` when both ends move). Beyond this bound, oscillation is most likely with ``Euler`` (less so
+with ``implicitfast`` or ``discrete``), with :at:`tensionref` far from the moving load, and under ``mean`` with
+unequal lengths between the bends. ``mean`` with similar lengths between the bends is the most robust, and taut cables
+(``springlength="0 L"``) and undamped springs are rarely affected. If oscillation appears, reduce :math:`h` or
+:math:`b`, or loosen the friction impedance.
+
+The following limitations apply:
+
+- :at:`capstan` cannot be set on path endpoints, fixed tendons, or :ref:`spool<spatial-geom-turns>` drums; idlers of a
+  wrapping chain after a spool can have it.
+- A tendon can have at most 8 frictional bends, counting sites and geoms together.
+- A tendon with capstan friction cannot contain a :ref:`pulley<spatial-pulley>`.
+- The tendon needs nonzero :ref:`stiffness<tendon-spatial-stiffness>` or a tendon actuator to provide the tension
+  that sets the bounds; a tendon held taut only by a length :ref:`limit<tendon-spatial-limited>` is rejected at compile
+  time.
+- Setting ``m->tendon_stiffness`` to 0 at run time removes the spring from that tension, and on a cable
+  (``springlength="0 L"``) the damper as well.
+- At run time only the first ``m->tendon_capnum`` bends with positive ``m->wrap_capstan`` in path order have friction,
+  so making a bend compiled with ``capstan="0"`` frictional can take friction away from a bend further along the path;
+  compile such a bend with a small positive :at:`capstan` instead, and set it to 0 after loading to start frictionless.
+- The default dual :ref:`NoSlip<soNoSlip>` does not apply to capstan friction, and MuJoCo Warp rejects it on models with
+  capstan friction; use :ref:`primalnoslip<option-flag-primalnoslip>` instead.
+- To prevent overflow, :math:`\mu\theta` is clamped at 36 in double precision and at 16 in single precision, MuJoCo
+  Warp, and single-precision MJX-JAX, which caps the tension ratio across a bend.
+
+.. [1] Yi Zhang, Qi Shao, Yicong Lin, Muyuan Ma, Tao Sun, and Yue Xie, "MuJoCable: Reduced-Order Surface-Routed Cable
+       Transmission for Tendon-Driven Robots," `arXiv:2609.09612 <https://arxiv.org/abs/2609.09612>`__, 2026.
+
 .. _CSensor:
 
 Sensors
@@ -1623,8 +1887,9 @@ specifies everything needed at runtime, but is difficult to design at modeling t
 further introduced the element :ref:`flexcomp<body-flexcomp>` which automates the creation of the low-level flex.
 
 A flex is a collection of MuJoCo bodies that are connected with massless stretchable elements. These elements can be
-capsules (1D flex), triangles (2D flex), or tetrahedra (3D flex). In all cases we allow a radius, which makes the
-elements smooth and also volumetric in 1D and 2D. The primitive elements are illustrated below:
+spheres (0D particle flex), capsules (1D flex), triangles (2D flex), or tetrahedra (3D flex). In all cases we allow a
+radius, which makes the elements smooth and also volumetric in 0D, 1D and 2D. The primitive elements are illustrated
+below:
 
 .. image:: images/modeling/flexelem.png
    :width: 600px
@@ -1654,6 +1919,37 @@ coupling of deformation modes (e.g. shear and volumetric) is averaged in a singl
 instead to specify shear and volumetric stiffnesses separately using the `Poisson's ratio
 <https://en.wikipedia.org/wiki/Poisson%27s_ratio>`__ of the material. For more details, see the `Saint Venant-Kirchhoff
 <https://en.wikipedia.org/wiki/Hyperelastic_material#Saint_Venant%E2%80%93Kirchhoff_model>`__ hyperelastic model.
+
+.. _CParticles:
+
+**Particles**.
+
+A 0D flex (``dim="0"`` on :ref:`flexcomp<body-flexcomp>` or :ref:`flex<deformable-flex>`) models an edgeless cloud of
+spherical particles with positive :ref:`radius<body-flexcomp-radius>` (as in `pour.xml
+<https://github.com/google-deepmind/mujoco/blob/main/model/flex/pour.xml>`__). Each unpinned particle is compiled as a
+body with 3 translational slide joints (no rotational DOFs), and the total :ref:`mass<body-flexcomp-mass>` is split
+evenly across particles. Because free particles do not rotate, torsional and rolling friction components
+(``condim="4"`` / ``condim="6"``) have no rotational DOFs to couple into on particle-particle contacts; use
+``condim="3"`` for sliding friction, or :ref:`replicate<replicate>` with free bodies when individual grain spin and
+rolling resistance are important.
+
+Unlike higher-dimensional flexes, 0D particles have no mesh adjacency, so self-collision honors both
+:ref:`margin<flex-contact-margin>` and :ref:`gap<flex-contact-gap>` (matching cross-flex and geom contacts). Setting
+:ref:`adhesion<flex-contact-adhesion>` (in :math:`\text{N/m}^2`) adds a per-particle contact adhesive force of
+:math:`\text{adhesion} \cdot \pi r^2` (in N) through MuJoCo's translated friction cone (Mohr--Coulomb cohesion, matching
+:ref:`geom/adhesion<body-geom-adhesion>` priority and summation rules, as in `sand_castle.xml
+<https://github.com/google-deepmind/mujoco/blob/main/model/flex/sand_castle.xml>`__); in-gap adhesive pairs remain
+active as normal-only (``condim="1"``) tensile bridges. Because bulk cohesive stress scales with :math:`\rho g H`
+independently of grain radius :math:`r`, values around :math:`\rho g H` hold a cohesive mound of height :math:`H`.
+``selfcollide="auto"`` uses an :math:`O(N)` uniform spatial hash for both self- and cross-flex 0D
+collisions. Setting ``rigid="true"`` binds all particles to a single parent body as a rigid sphere-cloud collider.
+Because 0D flexes have no edges or continua, interpolated :ref:`dof<body-flexcomp-dof>`,
+:ref:`elasticity<flex-elasticity>`, :ref:`edge<flex-edge>` stiffness/damping/equality, ``yield``, ``pingrid`` /
+``pingridrange``, ``<equality><flex>``, and non-identity ``element`` indices (``elem[i] != i``) are rejected at compile
+time. For 0D flexes created via :el:`flexcomp`, :ref:`inertiabox<body-flexcomp-inertiabox>` defaults to ``radius``
+unless explicitly specified, so MuJoCo's ambient medium fluid model (:ref:`option/density<option-density>`,
+:ref:`option/viscosity<option-viscosity>`, :ref:`option/wind<option-wind>`) applies drag using the particle diameter
+``2 * radius`` (matching Stokes drag :math:`-6\pi r \mu v`).
 
 .. _CRod:
 
@@ -1946,7 +2242,10 @@ saves the decoding time and the memory of the pixels, which in texture-heavy sce
 the :ref:`passthrough<compiler-passthrough>` attribute of :ref:`compiler<compiler>`, overridden per texture by
 :ref:`embed<asset-texture-embed>` (``mjsCompiler.passthrough`` and ``mjsTexture.embed`` in the :ref:`mjSpec`).
 
-A texture ``i`` of :ref:`mjModel` is by reference when ``tex_adr[i] == -1``. Then:
+A texture ``i`` of :ref:`mjModel` is in one of three modes: *decoded* (``tex_adr[i] >= 0`` with positive
+``tex_width[i]`` and ``tex_height[i]``, and ``tex_datanum[i] == tex_nchannel[i] * tex_width[i] * tex_height[i]``),
+*raw* (``tex_adr[i] >= 0``, ``tex_width[i] == 0``, ``tex_height[i] == 0``, with ``tex_datanum[i]`` verbatim file bytes
+in ``tex_data``), or *by reference* (``tex_adr[i] == -1``, ``tex_datanum[i] == 0``). When by reference:
 
 - ``tex_width[i]`` and ``tex_height[i]`` are 0, since the size is not known without reading the file. ``tex_type``,
   ``tex_colorspace`` and ``tex_nchannel`` are as authored, except that a KTX has 1 channel, as when embedded; in
@@ -1960,9 +2259,10 @@ A texture ``i`` of :ref:`mjModel` is by reference when ``tex_adr[i] == -1``. The
   ``tex_contenttypeadr[i] == -1`` to infer it from the extension.
 - The bytes of the file are read with :ref:`mju_openResource` and :ref:`mju_readResource` on that path, with no
   virtual file system. The compiler does not check that the file exists or that it can decode it; a path which does not
-  resolve is an error for whoever reads it. :ref:`mj_loadTexture` decodes a texture into pixels, for both kinds of
-  texture: for a by-reference texture it reads and decodes the file, resolving a colorspace of "auto", and returns
-  exactly the bytes compilation would have stored; for an embedded texture it returns a copy. The built-in renderer
+  resolve is an error for whoever reads it. :ref:`mj_loadTexture` handles all three texture modes, writing the byte
+  count to ``nbytes``: for a by-reference texture it reads and decodes the file (or returns raw bytes with
+  ``width = height = 0`` for KTX), resolving a colorspace of "auto"; for a raw embedded texture it decodes the stored
+  bytes without opening a file; for a decoded embedded texture it returns a copy. The built-in renderer
   loads by-reference textures through it, in :ref:`mjr_makeContext` and :ref:`mjr_uploadTexture`, so a file which does
   not resolve or decode is a warning and an untextured material rather than an error. The Filament renderer loads them
   through :ref:`mj_loadTexture` too, uploading the data as it would that of an embedded texture (a KTX file is its
@@ -2426,12 +2726,14 @@ Deformables
    ``Euler`` integrates it explicitly and needs sub-millisecond timesteps; with ``discrete``, ``1–4 ms`` is typical.
    ``Newton`` (the default) uses direct Cholesky factorization for both the unconstrained smooth solve
    (``qacc_smooth``) and the constraint solve, making it the best choice under ``discrete`` for stiff rods, shells,
-   cloth, articulated or interpolated flexes, and :ref:`ipc <option-flag-ipc>` contact -- typically with
+   moderate cloth, articulated or interpolated flexes, and most :ref:`ipc <option-flag-ipc>` contact -- typically with
    :at:`tolerance` ``1e-6``. Prefer ``CG`` (which uses iterative matrix-free / block-SGS preconditioned CG for both
-   the smooth and constraint solves, typically with :at:`tolerance` ``1e-5``--``1e-6``) in two cases: multi-cell
-   ``equality="strain"`` grids (whose dense per-cell constraint blocks cause heavy Cholesky fill-in) and large but
-   relatively soft 3D tetrahedral meshes (where ``CG`` converges in a few cheap iterative sweeps without paying for 3D
-   Cholesky fill-in). ``PGS`` and :at:`noslip_iterations` are not supported with flex; see
+   the smooth and constraint solves, typically with :at:`tolerance` ``1e-5``--``1e-6``) in three cases: multi-cell
+   ``equality="strain"`` grids (whose dense per-cell constraint blocks cause heavy Cholesky fill-in), large but
+   relatively soft 3D tetrahedral meshes, and large, high-fill-in 2D cloth (including :ref:`ipc <option-flag-ipc>`
+   cloth, raising :at:`iterations` as needed -- e.g. ``200``--``500`` -- when ``solver_niter`` stays below the cap),
+   where ``CG`` avoids Cholesky fill-in without needing tight force-gradient convergence. ``PGS`` and
+   :at:`noslip_iterations` are not supported with flex; see
    :ref:`Integrators <geIntegrators>` for current limitations.
 
 **Stiffness and damping** (:ref:`elasticity <flex-elasticity>`, :ref:`edge <flexcomp-edge-equality>`):
@@ -2445,11 +2747,12 @@ Deformables
 
 **Contact** (:ref:`selfcollide <flex-contact-selfcollide>`: ``"auto"``):
    Set ``selfcollide="none"`` unless the flex folds onto itself. Standard constraint-solver contacts handle unilateral
-   contact and exact friction cones (use ``<option cone="elliptic" impratio="10"/>`` for grasping/stiction). The
-   experimental :ref:`ipc <option-flag-ipc>` flag gives intersection-free contact with lagged Coulomb sliding friction
-   (regularized below ``1e-3`` m/s) for supported flexes, using ``Newton`` or ``CG``, and supports cohesive
-   :ref:`adhesion <flex-contact-adhesion>` (with optional one-sided :ref:`adhesionside <flex-contact-adhesionside>` on
-   2D shells) against static geoms and other flexes.
+   contact and exact friction cones (use ``<option cone="elliptic" impratio="10"/>`` for grasping/stiction). Per-flex
+   :ref:`contact/ipc="true" <flex-contact-ipc>` gives intersection-free contact with lagged Coulomb sliding
+   friction (regularized below ``1e-3`` m/s) for supported flexes under ``discrete`` + ``Newton`` or ``CG``, allowing
+   IPC and standard constraint-solved flexes to coexist in the same model, and supports
+   cohesive :ref:`adhesion <flex-contact-adhesion>` (with optional one-sided :ref:`adhesionside <flex-contact-adhesionside>`
+   on 2D shells) against static geoms and other flexes.
 
 .. _CTuningSysid:
 

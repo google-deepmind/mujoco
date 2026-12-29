@@ -35,8 +35,8 @@
 
 //-------------------------- Constants -------------------------------------------------------------
 
- #define mjVERSION 4002000
-#define mjVERSIONSTRING "4.2.0"
+ #define mjVERSION 4002001
+#define mjVERSIONSTRING "4.2.1"
 
 // names of disable flags
 const char* mjDISABLESTRING[mjNDISABLE] = {
@@ -500,7 +500,7 @@ static mjtNum ccdDistance(const mjModel* m, mjData* d, mjCCDObj* obj1,
   config.nmeshdegmax = 0;
   config.max_contacts = 1;        // want contacts
   config.dist_cutoff = distmax;   // want distances
-  config.buffer = mj_stackAllocByte(d, mjc_ccdSize(0, 0, config.max_iterations), sizeof(mjtNum));
+  config.buffer = mj_stackAllocByte(d, mjc_ccdSize(0, 0, config.max_iterations), mjCCD_ALIGN);
 
   mjtNum dist = mjc_ccd(&config, &status, obj1, obj2);
   mj_freeStack(d);
@@ -831,6 +831,10 @@ mjtNum mj_nextActivation(const mjModel* m, const mjData* d,
 
     // LuGre bristle:  dz/dt = a*z + v  where a = -sigma0*|v|/g(v)
     else if (offset == slots.bristle) {
+      // bristle ZOH ignores act_dot, so skip explicitly when disabled
+      if (mj_actuatorDisabled(m, actuator_id)) {
+        return act;
+      }
       const mjtNum* biasprm = m->actuator_biasprm + mjNBIAS*actuator_id;
       mjtNum F_C = biasprm[3];    // Coulomb friction
       mjtNum F_S = biasprm[4];    // static friction

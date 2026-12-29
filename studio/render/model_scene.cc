@@ -24,6 +24,7 @@
 #include "render/filament/support/model_lights.h"
 #include "render/filament/support/model_renderables.h"
 #include "render/filament/support/model_resources.h"
+#include "studio/render/sdf_section.h"
 #include "studio/ux/interaction.h"
 
 namespace mujoco::studio {
@@ -31,12 +32,11 @@ namespace mujoco::studio {
 ModelScene::ModelScene(mjrfContext* ctx, mjrfScene* scene, mjModel* model,
                        DrawTextAtFn draw_text_at_fn)
     : scene_(scene), draw_text_at_fn_(std::move(draw_text_at_fn)) {
-  offsamples_ = model->vis.quality.offsamples;
-
   model_resources_ = std::make_unique<ModelResources>(model, ctx);
   model_lights_ = std::make_unique<ModelLights>(scene, model_resources_.get());
   model_renderables_ = std::make_unique<ModelRenderables>(scene, model_resources_.get());
   model_decorations_ = std::make_unique<ModelDecorations>(ctx, scene, model);
+  sdf_section_ = std::make_unique<SdfSection>(ctx, scene, model);
 
   float clear_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
   const int id = mj_name2id(model, mjOBJ_NUMERIC, "filament.clear_color");
@@ -47,17 +47,11 @@ ModelScene::ModelScene(mjrfContext* ctx, mjrfScene* scene, mjModel* model,
     }
   }
   mjrf_setClearColor(ctx, &clear_color[0]);
-  mjrf_configureSceneFromModel(scene, model);
 }
 
 void ModelScene::Sync(const mjModel* model, mjData* data, mjrRect viewport,
                       const mjvOption* vis_options, const mjvPerturb* perturb, mjvCamera* camera,
                       std::span<const mjvGeom> extra_geoms) {
-  if (model->vis.quality.offsamples != offsamples_) {
-    offsamples_ = model->vis.quality.offsamples;
-    mjrf_setSceneMsaa(scene_, offsamples_);
-  }
-
   if (vis_options) {
     model_lights_->SetOptions(*vis_options);
     model_renderables_->SetOptions(*vis_options);
@@ -76,6 +70,7 @@ void ModelScene::Sync(const mjModel* model, mjData* data, mjrRect viewport,
 
   model_decorations_->Update(data, vis_options, perturb, camera, viewport,
                              /*draw_text_at_fn=*/nullptr, extra_geoms);
+  sdf_section_->Update(data, vis_options);
   if (draw_text_at_fn_ && camera && viewport.height > 0) {
     const float aspect = static_cast<float>(viewport.width) / static_cast<float>(viewport.height);
     model_decorations_->ProjectLabels(ViewCamera(model, data, camera, aspect), viewport,

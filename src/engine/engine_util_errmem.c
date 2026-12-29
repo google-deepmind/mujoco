@@ -14,6 +14,7 @@
 
 #include "engine/engine_util_errmem.h"
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -82,7 +83,9 @@ int mju_stat(const char* filename, struct stat* file_stat) {
   }
   struct _stat* wfile_stat = (struct _stat*)file_stat;
   int result = _wstat(wfilename, wfile_stat);
+  int stat_errno = errno;
   free(wfilename);
+  errno = stat_errno;
   return result;
 #else
   return stat(filename, file_stat);

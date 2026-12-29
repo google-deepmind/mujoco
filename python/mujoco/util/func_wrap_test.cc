@@ -19,7 +19,7 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
-#include <Eigen/Eigen>
+#include <Eigen/Core>
 #include "func_traits.h"
 
 namespace {
@@ -59,7 +59,6 @@ template <typename T, int N> struct wrapped<const T(*)[N]> {
 namespace {
 using ::mujoco::util::func_arg_t;
 using ::mujoco::util::UnwrapArgs;
-using ::mujoco::util::ReturnArrayArg0;
 
 double add(BoxedDouble x, float y, BoxedInt z) {
   return x.value + y + z.value;
@@ -91,12 +90,5 @@ TEST(FuncWrapTest, UnwrapArgs) {
     UnwrapArgs(add_array4)(out, {1, 3, 5, 7}, {2, 6, 9, 11});
     EXPECT_THAT(out, ::testing::ElementsAre(3, 9, 14, 18));
   }
-}
-
-TEST(FuncWrapTest, ReturnArrayArg0) {
-  auto out = UnwrapArgs(ReturnArrayArg0(add_array4))({1, 3, 5, 7},
-                                                     {2, 6, 9, 11});
-  static_assert(std::is_same_v<decltype(out), Eigen::Vector4d>);
-  EXPECT_THAT(out, ::testing::ElementsAre(3, 9, 14, 18));
 }
 }  // namespace

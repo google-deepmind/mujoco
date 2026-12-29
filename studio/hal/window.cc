@@ -378,6 +378,9 @@ void Window::Present(std::span<const std::byte> pixels) {
   // In headless mode, we assume the caller has renderered the scene to an RGB
   // buffer of size width_ * height_ * 3.
   if (IsHeadless(config_.gfx_mode)) {
+    if (width_ <= 0 || height_ <= 0) {
+      return;
+    }
     if (pixels.size() != width_ * height_ * 3) {
       mju_error("Offscreen mode expects RGB buffer of size %d", width_ * height_ * 3);
     }

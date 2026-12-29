@@ -90,6 +90,11 @@ static constexpr int kTrackingCameraIdx = -1;
 // request if the request was invalid (e.g. request was out of range).
 int SetCamera(const mjModel* m, mjvCamera* camera, int request_idx);
 
+// Recenters `camera` on `m`'s home camera (`vis.global.cameraid`) when valid,
+// or on the default free camera otherwise (switching to `kTumbleCameraIdx` if
+// `camera_idx` was a fixed or tracking camera). Returns the new camera index.
+int AlignCamera(const mjModel* m, mjvCamera* camera, int camera_idx);
+
 // Camera motions are either relative to a target or the camera itself.
 //
 // We use the following camera nomenclature:

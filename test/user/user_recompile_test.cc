@@ -176,6 +176,7 @@ std::string ModelDifferences(const mjModel* m1, const mjModel* m2, double tol,
   scalar("flg_gravcomp", m1->flg_gravcomp, m2->flg_gravcomp);
   scalar("flg_surfacevel", m1->flg_surfacevel, m2->flg_surfacevel);
   scalar("flg_adhesion", m1->flg_adhesion, m2->flg_adhesion);
+  scalar("flg_efficiency", m1->flg_efficiency, m2->flg_efficiency);
   auto statistic = [&](const std::string& name, const mjStatistic& s1,
                        const mjStatistic& s2) {
 #define X(field, n)                                                          \
@@ -608,10 +609,12 @@ bool SameTexture(const mjModel* m1, int id1, const mjModel* m2, int id2) {
       m1->tex_colorspace[id1] != m2->tex_colorspace[id2] ||
       m1->tex_width[id1] != m2->tex_width[id2] ||
       m1->tex_height[id1] != m2->tex_height[id2] ||
-      m1->tex_nchannel[id1] != m2->tex_nchannel[id2]) {
+      m1->tex_nchannel[id1] != m2->tex_nchannel[id2] ||
+      m1->tex_datanum[id1] != m2->tex_datanum[id2]) {
     return false;
   }
-  int size = m1->tex_width[id1] * m1->tex_height[id1] * m1->tex_nchannel[id1];
+  mjtSize size = m1->tex_datanum[id1];
+  if (size == 0) return true;
   const mjtByte* data1 = m1->tex_data + m1->tex_adr[id1];
   const mjtByte* data2 = m2->tex_data + m2->tex_adr[id2];
   return std::equal(data1, data1 + size, data2);

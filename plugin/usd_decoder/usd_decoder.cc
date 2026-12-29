@@ -1994,17 +1994,6 @@ void ParseMjcPhysicsMaterialAPI(
     newton_rolling.Get(&val);
     geom->friction[2] = val;
   }
-
-  // Contact adhesion: newton:contactAdhesion -> geom->adhesion
-  auto newton_adhesion =
-      material_prim.GetAttribute(NewtonTokens->newtonContactAdhesion);
-  if (newton_adhesion && newton_adhesion.HasAuthoredValue()) {
-    float val;
-    newton_adhesion.Get(&val);
-    if (val >= 0.0f) {
-      geom->adhesion = val;
-    }
-  }
 }
 
 void ParseDisplayColorAndOpacity(const pxr::UsdPrim& prim, mjsGeom* geom) {

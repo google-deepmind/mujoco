@@ -21,6 +21,7 @@ import pathlib
 import pickle
 
 from absl import logging
+from mujoco.sysid._src import model_modifier
 from mujoco.sysid._src import parameter
 from mujoco.sysid._src.optimize import calculate_intervals
 from mujoco.sysid._src.trajectory import ModelSequences
@@ -76,6 +77,10 @@ def save_results(
 
   # Dump identified models to disk.
   for model_sequences in models_sequences:
-    model_sequences.spec.to_file(
+    spec = model_modifier.apply_param_modifiers_spec(
+        opt_params, model_sequences.spec
+    )
+    spec.compile()  # The XML holds the values of the last compilation.
+    spec.to_file(
         (experiment_results_folder / f"{model_sequences.name}.xml").as_posix()
     )

@@ -1,0 +1,407 @@
+<!-- Copyright 2026 DeepMind Technologies Limited
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<mujoco model="strandbeest">
+  <option timestep="0.001" integrator="discrete"/>
+  <statistic center="0 0 0.6" extent="2.15"/>
+  <visual>
+    <global elevation="-15" azimuth="118"/>
+    <map shadowclip="4" haze="0.7"/>
+    <headlight ambient=".25 .25 .25" specular=".2 .2 .2"/>
+    <rgba haze=".31 .305 .34 1"/>
+  </visual>
+  <asset>
+    <texture name="ibl" builtin="gradient" rgb1=".25 .3 .45" rgb2=".55 .5 .45" width="32" height="32"/>
+    <texture type="skybox" builtin="gradient" rgb1=".12 .16 .28" rgb2=".5 .45 .4" width="32" height="512"/>
+    <texture name="floor" type="2d" builtin="checker" rgb1=".1 .2 .3" rgb2=".2 .3 .4" width="512" height="512"/>
+    <material name="floor" texture="floor" texuniform="true" reflectance=".08"/>
+    <texture name="dunes" type="2d" colorspace="sRGB" builtin="dunes" width="512" height="1024" frequency="5 16" seed="7" params="0 0.72" warp="0.22" clip="0.40 1" power="0.85" colors="0.64 0.52 0.36  0.80 0.67 0.48  0.90 0.79 0.60  0.96 0.88 0.73"/>
+    <material name="dunes" texture="dunes" specular=".06" shininess=".12" roughness=".9"/>
+    <hfield name="dunes" texture="dunes" nrow="256" ncol="256" size="8 28 0.16 0.05"/>
+    <material name="dark_steel" rgba=".20 .25 .31 1" specular=".6" shininess=".45" metallic=".45" roughness=".38"/>
+    <material name="steel" rgba=".36 .44 .52 1" specular=".65" shininess=".55" metallic=".45" roughness=".34"/>
+    <material name="brass" rgba=".92 .68 .24 1" specular=".78" shininess=".65" metallic=".68" roughness=".24"/>
+    <material name="ivory" rgba=".89 .84 .72 1" specular=".3" shininess=".3" roughness=".55"/>
+    <material name="ochre" rgba=".82 .68 .44 1" specular=".32" shininess=".32" roughness=".52"/>
+    <material name="coral" rgba=".86 .38 .22 1" specular=".42" shininess=".4" metallic=".15" roughness=".4"/>
+    <material name="rubber" rgba=".13 .14 .16 1" specular=".08" shininess=".12" roughness=".88"/>
+  </asset>
+  <default>
+    <geom contype="0" conaffinity="0"/>
+    <joint axis="0 1 0" damping="0.02" armature="0.0005"/>
+    <site group="3"/>
+    <equality solref="0.002 1" solimp="0.999 0.9999 0.0005"/>
+    <default class="frame">
+      <geom type="capsule" size="0.014" material="dark_steel" density="900"/>
+    </default>
+    <default class="tri">
+      <geom type="capsule" size="0.011" material="ivory" density="450"/>
+    </default>
+    <default class="link">
+      <geom type="capsule" size="0.009" material="ochre" density="480"/>
+    </default>
+    <default class="rod">
+      <geom type="capsule" size="0.008" material="coral" density="480"/>
+    </default>
+    <default class="pin">
+      <geom type="cylinder" size="0.0085" material="brass" mass="0.01"/>
+    </default>
+    <default class="foot">
+      <geom size="0.022" conaffinity="1" friction="1.2 0.01 0.001" material="rubber" mass="0.04"/>
+    </default>
+  </default>
+  <worldbody>
+    <light type="image" texture="ibl" intensity="10000"/>
+    <camera name="hero" pos="1.4738 -2.7718 1.4412" xyaxes="0.882948 0.469472 0 -0.121508 0.228524 0.965926"/>
+    <geom name="floor" type="plane" size="0 0 0.01" contype="1" material="floor"/>
+    <geom name="dunes" type="hfield" hfield="dunes" pos="9.8 0 0.002" contype="1" material="dunes"/>
+
+    <!-- Chassis (Jansen holy numbers scaled by 0.01: a=0.38, l=0.078, m=0.15) -->
+    <body name="chassis" pos="0 0 0.940569">
+      <freejoint name="root"/>
+      <light type="directional" mode="trackcom" pos="-9.5 -3.5 4.2" dir="0.85 0.34 -0.40" diffuse="1.0 .89 .72" specular=".30 .28 .24" intensity="82000" bulbradius="0.06"/>
+      <light mode="trackcom" pos="2.2 -3.4 4.2" dir="-0.36 0.56 -0.74" cutoff="52" softness="1" range="24" diffuse=".40 .42 .46" intensity="2900000" castshadow="false"/>
+      <light type="directional" mode="trackcom" pos="5 4 6" dir="-0.50 -0.42 -0.76" diffuse=".25 .35 .50" specular=".08 .10 .12" intensity="40000" castshadow="false"/>
+      <camera name="track" mode="trackcom" pos="1.4738 -2.7718 0.5006" xyaxes="0.882948 0.469472 0 -0.121508 0.228524 0.965926"/>
+      <geom class="frame" fromto="0.38 -0.62 -0.078 0.38 0.62 -0.078"/>
+      <geom class="frame" fromto="-0.38 -0.62 -0.078 -0.38 0.62 -0.078"/>
+      <geom class="frame" fromto="0 -0.62 0.38 0 0.62 0.38"/>
+      <geom class="frame" fromto="0.14 -0.62 0.33 0.14 0.62 0.33"/>
+      <geom class="frame" fromto="-0.14 -0.62 0.33 -0.14 0.62 0.33"/>
+      <geom type="cylinder" fromto="0 -0.08 0 0 0.08 0" size="0.055" material="steel" mass="1.2"/>
+      <geom type="box" pos="0 0 0.13" size="0.058 0.12 0.09" material="dark_steel" mass="0.8"/>
+      <geom class="frame" fromto="0 0 0.20 0 0 0.38"/>
+      <geom class="frame" fromto="-0.38 -0.12 -0.078 0.38 0.12 -0.078"/>
+      <geom class="frame" fromto="-0.38 0.12 -0.078 0.38 -0.12 -0.078"/>
+      <replicate count="2" offset="0 0.73 0">
+        <replicate count="2" offset="0 0.49 0">
+          <geom class="frame" fromto="-0.38 -0.61 -0.078 -0.14 -0.61 0.33"/>
+          <geom class="frame" fromto="0.38 -0.61 -0.078 0.14 -0.61 0.33"/>
+          <geom class="frame" fromto="-0.14 -0.61 0.33 0 -0.61 0.38"/>
+          <geom class="frame" fromto="0.14 -0.61 0.33 0 -0.61 0.38"/>
+          <geom class="frame" fromto="-0.38 -0.61 -0.078 0 -0.61 0"/>
+          <geom class="frame" fromto="0.38 -0.61 -0.078 0 -0.61 0"/>
+          <geom class="frame" fromto="0 -0.61 0 0 -0.61 0.38"/>
+          <geom type="cylinder" fromto="0 -0.628 0 0 -0.592 0" size="0.026" material="brass" mass="0.05"/>
+        </replicate>
+      </replicate>
+
+      <!-- Central crankshaft with 6 eccentric throws (0, 120, 240 deg, mirrored) -->
+      <body name="crankshaft">
+        <joint name="crank" damping="0.2" armature="0.05"/>
+        <geom type="cylinder" fromto="0 -0.145 0 0 0.145 0" size="0.016" material="steel" mass="0.3"/>
+        <geom type="cylinder" fromto="0 -0.63 0 0 -0.575 0" size="0.016" material="steel" mass="0.06"/>
+        <geom type="cylinder" fromto="0 0.575 0 0 0.63 0" size="0.016" material="steel" mass="0.06"/>
+        <geom type="cylinder" fromto="0 -0.465 0 0 -0.415 0" size="0.015" material="steel" mass="0.05"/>
+        <geom type="cylinder" fromto="0 -0.305 0 0 -0.255 0" size="0.015" material="steel" mass="0.05"/>
+        <geom type="cylinder" fromto="0 0.255 0 0 0.305 0" size="0.015" material="steel" mass="0.05"/>
+        <geom type="cylinder" fromto="0 0.415 0 0 0.465 0" size="0.015" material="steel" mass="0.05"/>
+        <replicate count="3" sep="_" offset="0 0.16 0" euler="0 -120 0">
+          <geom type="capsule" fromto="0 -0.575 0 0.15 -0.575 0" size="0.012" material="steel" mass="0.06"/>
+          <geom type="capsule" fromto="0 -0.465 0 0.15 -0.465 0" size="0.012" material="steel" mass="0.06"/>
+          <geom type="cylinder" fromto="0.15 -0.575 0 0.15 -0.465 0" size="0.011" material="brass" mass="0.06"/>
+          <site name="cp_l_f" pos="0.15 -0.542 0"/>
+          <site name="cp_l_b" pos="0.15 -0.498 0"/>
+        </replicate>
+        <replicate count="3" sep="_" offset="0 -0.16 0" euler="0 -120 0">
+          <geom type="capsule" fromto="0 0.465 0 0.15 0.465 0" size="0.012" material="steel" mass="0.06"/>
+          <geom type="capsule" fromto="0 0.575 0 0.15 0.575 0" size="0.012" material="steel" mass="0.06"/>
+          <geom type="cylinder" fromto="0.15 0.465 0 0.15 0.575 0" size="0.011" material="brass" mass="0.06"/>
+          <site name="cp_r_f" pos="0.15 0.498 0"/>
+          <site name="cp_r_b" pos="0.15 0.542 0"/>
+        </replicate>
+      </body>
+      <!-- Three crank phases, each mirrored across left/right banks by y-translation -->
+      <replicate count="2" sep="_" offset="0 1.04 0">
+        <body name="ut_0_f" pos="0.38 -0.542 -0.078">
+          <joint/>
+          <geom class="tri" fromto="0 0 0 0.1693 0 0.3789"/>
+          <geom class="tri" fromto="0 0 0 0.376 0 -0.1395"/>
+          <geom class="tri" fromto="0.1693 0 0.3789 0.376 0 -0.1395"/>
+          <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+          <body name="rj_0_f" pos="0.169339349853 0 0.37887885213">
+            <joint/>
+            <geom class="rod" fromto="0 -0.014 0 -0.3993 -0.014 -0.3009"/>
+            <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+            <site name="rj_0_f_a" pos="-0.399339349853 0 -0.30087885213"/>
+          </body>
+          <body name="bf_0_f" pos="0.375970711785 0 -0.139452586494">
+            <joint/>
+            <geom class="link" fromto="0 0.012 0 0.2116 0.012 -0.3323"/>
+            <geom class="pin" fromto="0 -0.016 0 0 0.016 0"/>
+            <site name="bf_0_f_f" pos="0.21163055119 0 -0.332337945175"/>
+          </body>
+        </body>
+        <body name="bc_0_f" pos="0.38 -0.542 -0.078">
+          <joint/>
+          <geom class="link" fromto="0 0.012 0 0.2732 0.012 -0.2826"/>
+          <body name="rk_0_f" pos="0.273150689233 0 -0.282555659953">
+            <joint/>
+            <geom class="rod" fromto="0 -0.014 0 -0.5032 -0.014 0.3606"/>
+            <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+            <site name="rk_0_f_a" pos="-0.503150689233 0 0.360555659953"/>
+          </body>
+          <body name="lt_0_f" pos="0.273150689233 0 -0.282555659953">
+            <joint/>
+            <geom class="tri" fromto="0 0 0 0.3145 0 -0.1892"/>
+            <geom class="tri" fromto="0 0 0 -0.3159 0 -0.3746"/>
+            <geom class="tri" fromto="0.3145 0 -0.1892 -0.3159 0 -0.3746"/>
+            <geom class="pin" fromto="0.3145 -0.016 -0.1892 0.3145 0.016 -0.1892"/>
+            <geom class="foot" pos="-0.3159 0 -0.3746"/>
+            <site name="lt_0_f_f" pos="0.314450573742 0 -0.189234871716"/>
+          </body>
+        </body>
+        <body name="ut_0_b" pos="-0.38 -0.498 -0.078">
+          <joint/>
+          <geom class="tri" fromto="0 0 0 0.1399 0 0.3907"/>
+          <geom class="tri" fromto="0 0 0 -0.3679 0 0.1594"/>
+          <geom class="tri" fromto="0.1399 0 0.3907 -0.3679 0 0.1594"/>
+          <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+          <body name="rj_0_b" pos="0.139864649029 0 0.390720974548">
+            <joint/>
+            <geom class="rod" fromto="0 0.014 0 0.3901 0.014 -0.3127"/>
+            <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+            <site name="rj_0_b_a" pos="0.390135350971 0 -0.312720974548"/>
+          </body>
+          <body name="bf_0_b" pos="-0.367943653809 0 0.159431702059">
+            <joint/>
+            <geom class="link" fromto="0 -0.012 0 0.1556 -0.012 -0.362"/>
+            <geom class="pin" fromto="0 -0.016 0 0 0.016 0"/>
+            <site name="bf_0_b_f" pos="0.155628504195 0 -0.361961004366"/>
+          </body>
+        </body>
+        <body name="bc_0_b" pos="-0.38 -0.498 -0.078">
+          <joint/>
+          <geom class="link" fromto="0 -0.012 0 0.1105 -0.012 -0.3772"/>
+          <body name="rk_0_b" pos="0.110478929684 0 -0.377151701701">
+            <joint/>
+            <geom class="rod" fromto="0 0.014 0 0.4195 0.014 0.4552"/>
+            <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+            <site name="rk_0_b_a" pos="0.419521070316 0 0.455151701701"/>
+          </body>
+          <body name="lt_0_b" pos="0.110478929684 0 -0.377151701701">
+            <joint/>
+            <geom class="tri" fromto="0 0 0 -0.3228 0 0.1746"/>
+            <geom class="tri" fromto="0 0 0 -0.1621 0 -0.4624"/>
+            <geom class="tri" fromto="-0.3228 0 0.1746 -0.1621 0 -0.4624"/>
+            <geom class="pin" fromto="-0.3228 -0.016 0.1746 -0.3228 0.016 0.1746"/>
+            <geom class="foot" pos="-0.1621 0 -0.4624"/>
+            <site name="lt_0_b_f" pos="-0.322794079298 0 0.174622399393"/>
+          </body>
+        </body>
+      </replicate>
+      <replicate count="2" sep="_" offset="0 0.72 0">
+        <body name="ut_1_f" pos="0.38 -0.382 -0.078">
+          <joint/>
+          <geom class="tri" fromto="0 0 0 0.0001 0 0.415"/>
+          <geom class="tri" fromto="0 0 0 0.4002 0 0.026"/>
+          <geom class="tri" fromto="0.0001 0 0.415 0.4002 0 0.026"/>
+          <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+          <body name="rj_1_f" pos="0.000094685529 0 0.414999989198">
+            <joint/>
+            <geom class="rod" fromto="0 -0.014 0 -0.4551 -0.014 -0.2071"/>
+            <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+            <site name="rj_1_f_a" pos="-0.455094685529 0 -0.207096178631"/>
+          </body>
+          <body name="bf_1_f" pos="0.400155732298 0 0.026007497166">
+            <joint/>
+            <geom class="link" fromto="0 0.012 0 -0.2188 0.012 -0.3277"/>
+            <geom class="pin" fromto="0 -0.016 0 0 0.016 0"/>
+            <site name="bf_1_f_f" pos="-0.218750682806 0 -0.327695191866"/>
+          </body>
+        </body>
+        <body name="bc_1_f" pos="0.38 -0.382 -0.078">
+          <joint/>
+          <geom class="link" fromto="0 0.012 0 -0.1827 0.012 -0.348"/>
+          <body name="rk_1_f" pos="-0.182665044379 0 -0.34796908133">
+            <joint/>
+            <geom class="rod" fromto="0 -0.014 0 -0.2723 -0.014 0.5559"/>
+            <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+            <site name="rk_1_f_a" pos="-0.272334955621 0 0.555872891898"/>
+          </body>
+          <body name="lt_1_f" pos="-0.182665044379 0 -0.34796908133">
+            <joint/>
+            <geom class="tri" fromto="0 0 0 0.3641 0 0.0463"/>
+            <geom class="tri" fromto="0 0 0 -0.0158 0 -0.4897"/>
+            <geom class="tri" fromto="0.3641 0 0.0463 -0.0158 0 -0.4897"/>
+            <geom class="pin" fromto="0.3641 -0.016 0.0463 0.3641 0.016 0.0463"/>
+            <geom class="foot" pos="-0.0158 0 -0.4897"/>
+            <site name="lt_1_f_f" pos="0.364070093871 0 0.046281386631"/>
+          </body>
+        </body>
+        <body name="ut_1_b" pos="-0.38 -0.338 -0.078">
+          <joint/>
+          <geom class="tri" fromto="0 0 0 -0.164 0 0.3812"/>
+          <geom class="tri" fromto="0 0 0 -0.3779 0 -0.1342"/>
+          <geom class="tri" fromto="-0.164 0 0.3812 -0.3779 0 -0.1342"/>
+          <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+          <body name="rj_1_b" pos="-0.164000452307 0 0.381220214106">
+            <joint/>
+            <geom class="rod" fromto="0 0.014 0 0.469 0.014 -0.1733"/>
+            <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+            <site name="rj_1_b_a" pos="0.469000452307 0 -0.173316403538"/>
+          </body>
+          <body name="bf_1_b" pos="-0.37789253517 0 -0.134157489029">
+            <joint/>
+            <geom class="link" fromto="0 -0.012 0 0.139 -0.012 -0.3687"/>
+            <geom class="pin" fromto="0 -0.016 0 0 0.016 0"/>
+            <site name="bf_1_b_f" pos="0.138972331914 0 -0.368676946611"/>
+          </body>
+        </body>
+        <body name="bc_1_b" pos="-0.38 -0.338 -0.078">
+          <joint/>
+          <geom class="link" fromto="0 -0.012 0 0.1063 -0.012 -0.3783"/>
+          <body name="rk_1_b" pos="0.106320817262 0 -0.37834492704">
+            <joint/>
+            <geom class="rod" fromto="0 0.014 0 0.1987 0.014 0.5862"/>
+            <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+            <site name="rk_1_b_a" pos="0.198679182738 0 0.586248737608"/>
+          </body>
+          <body name="lt_1_b" pos="0.106320817262 0 -0.37834492704">
+            <joint/>
+            <geom class="tri" fromto="0 0 0 -0.3452 0 -0.1245"/>
+            <geom class="tri" fromto="0 0 0 0.237 0 -0.4289"/>
+            <geom class="tri" fromto="-0.3452 0 -0.1245 0.237 0 -0.4289"/>
+            <geom class="pin" fromto="-0.3452 -0.016 -0.1245 -0.3452 0.016 -0.1245"/>
+            <geom class="foot" pos="0.237 0 -0.4289"/>
+            <site name="lt_1_b_f" pos="-0.345241020518 0 -0.1244895086"/>
+          </body>
+        </body>
+      </replicate>
+      <replicate count="2" sep="_" offset="0 0.40 0">
+        <body name="ut_2_f" pos="0.38 -0.222 -0.078">
+          <joint/>
+          <geom class="tri" fromto="0 0 0 -0.1872 0 0.3704"/>
+          <geom class="tri" fromto="0 0 0 0.3453 0 0.2038"/>
+          <geom class="tri" fromto="-0.1872 0 0.3704 0.3453 0 0.2038"/>
+          <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+          <body name="rj_2_f" pos="-0.187241815574 0 0.370358613374">
+            <joint/>
+            <geom class="rod" fromto="0 -0.014 0 -0.2678 -0.014 -0.4223"/>
+            <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+            <site name="rj_2_f_a" pos="-0.267758184426 0 -0.422262423942"/>
+          </body>
+          <body name="bf_2_f" pos="0.345330445437 0 0.203832979309">
+            <joint/>
+            <geom class="link" fromto="0 0.012 0 0.0285 0.012 -0.393"/>
+            <geom class="pin" fromto="0 -0.016 0 0 0.016 0"/>
+            <site name="bf_2_f_f" pos="0.028479179509 0 -0.392969383457"/>
+          </body>
+        </body>
+        <body name="bc_2_f" pos="0.38 -0.222 -0.078">
+          <joint/>
+          <geom class="link" fromto="0 0.012 0 0.0651 0.012 -0.3876"/>
+          <body name="rk_2_f" pos="0.065083588203 0 -0.387573382144">
+            <joint/>
+            <geom class="rod" fromto="0 -0.014 0 -0.5201 -0.014 0.3357"/>
+            <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+            <site name="rk_2_f_a" pos="-0.520083588203 0 0.335669571577"/>
+          </body>
+          <body name="lt_2_f" pos="0.065083588203 0 -0.387573382144">
+            <joint/>
+            <geom class="tri" fromto="0 0 0 0.3087 0 0.1984"/>
+            <geom class="tri" fromto="0 0 0 0.1964 0 -0.4489"/>
+            <geom class="tri" fromto="0.3087 0 0.1984 0.1964 0 -0.4489"/>
+            <geom class="pin" fromto="0.3087 -0.016 0.1984 0.3087 0.016 0.1984"/>
+            <geom class="foot" pos="0.1964 0 -0.4489"/>
+            <site name="lt_2_f_f" pos="0.308726036744 0 0.198436977996"/>
+          </body>
+        </body>
+        <body name="ut_2_b" pos="-0.38 -0.178 -0.078">
+          <joint/>
+          <geom class="tri" fromto="0 0 0 0.098 0 0.4033"/>
+          <geom class="tri" fromto="0 0 0 -0.3827 0 0.1199"/>
+          <geom class="tri" fromto="0.098 0 0.4033 -0.3827 0 0.1199"/>
+          <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+          <body name="rj_2_b" pos="0.098040571283 0 0.403253079818">
+            <joint/>
+            <geom class="rod" fromto="0 0.014 0 0.207 0.014 -0.4552"/>
+            <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+            <site name="rj_2_b_a" pos="0.206959428717 0 -0.455156890385"/>
+          </body>
+          <body name="bf_2_b" pos="-0.382657575029 0 0.119892369535">
+            <joint/>
+            <geom class="link" fromto="0 -0.012 0 -0.2389 -0.012 -0.3133"/>
+            <geom class="pin" fromto="0 -0.016 0 0 0.016 0"/>
+            <site name="bf_2_b_f" pos="-0.238940123233 0 -0.313278817524"/>
+          </body>
+        </body>
+        <body name="bc_2_b" pos="-0.38 -0.178 -0.078">
+          <joint/>
+          <geom class="link" fromto="0 -0.012 0 -0.2671 -0.012 -0.2883"/>
+          <body name="rk_2_b" pos="-0.267082833155 0 -0.288298040634">
+            <joint/>
+            <geom class="rod" fromto="0 0.014 0 0.5721 0.014 0.2364"/>
+            <geom class="pin" fromto="0 -0.018 0 0 0.018 0"/>
+            <site name="rk_2_b_a" pos="0.572082833155 0 0.236394230067"/>
+          </body>
+          <body name="lt_2_b" pos="-0.267082833155 0 -0.288298040634">
+            <joint/>
+            <geom class="tri" fromto="0 0 0 -0.3545 0 0.0949"/>
+            <geom class="tri" fromto="0 0 0 -0.0503 0 -0.4874"/>
+            <geom class="tri" fromto="-0.3545 0 0.0949 -0.0503 0 -0.4874"/>
+            <geom class="pin" fromto="-0.3545 -0.016 0.0949 -0.3545 0.016 0.0949"/>
+            <geom class="foot" pos="-0.0503 0 -0.4874"/>
+            <site name="lt_2_b_f" pos="-0.354514865107 0 0.094911592645"/>
+          </body>
+        </body>
+      </replicate>
+    </body>
+  </worldbody>
+
+  <equality>
+    <connect site1="rj_0_f_a_0" site2="cp_l_f_0"/>
+    <connect site1="rk_0_f_a_0" site2="cp_l_f_0"/>
+    <connect site1="bf_0_f_f_0" site2="lt_0_f_f_0"/>
+    <connect site1="rj_0_b_a_0" site2="cp_l_b_0"/>
+    <connect site1="rk_0_b_a_0" site2="cp_l_b_0"/>
+    <connect site1="bf_0_b_f_0" site2="lt_0_b_f_0"/>
+    <connect site1="rj_0_f_a_1" site2="cp_r_f_0"/>
+    <connect site1="rk_0_f_a_1" site2="cp_r_f_0"/>
+    <connect site1="bf_0_f_f_1" site2="lt_0_f_f_1"/>
+    <connect site1="rj_0_b_a_1" site2="cp_r_b_0"/>
+    <connect site1="rk_0_b_a_1" site2="cp_r_b_0"/>
+    <connect site1="bf_0_b_f_1" site2="lt_0_b_f_1"/>
+    <connect site1="rj_1_f_a_0" site2="cp_l_f_1"/>
+    <connect site1="rk_1_f_a_0" site2="cp_l_f_1"/>
+    <connect site1="bf_1_f_f_0" site2="lt_1_f_f_0"/>
+    <connect site1="rj_1_b_a_0" site2="cp_l_b_1"/>
+    <connect site1="rk_1_b_a_0" site2="cp_l_b_1"/>
+    <connect site1="bf_1_b_f_0" site2="lt_1_b_f_0"/>
+    <connect site1="rj_1_f_a_1" site2="cp_r_f_1"/>
+    <connect site1="rk_1_f_a_1" site2="cp_r_f_1"/>
+    <connect site1="bf_1_f_f_1" site2="lt_1_f_f_1"/>
+    <connect site1="rj_1_b_a_1" site2="cp_r_b_1"/>
+    <connect site1="rk_1_b_a_1" site2="cp_r_b_1"/>
+    <connect site1="bf_1_b_f_1" site2="lt_1_b_f_1"/>
+    <connect site1="rj_2_f_a_0" site2="cp_l_f_2"/>
+    <connect site1="rk_2_f_a_0" site2="cp_l_f_2"/>
+    <connect site1="bf_2_f_f_0" site2="lt_2_f_f_0"/>
+    <connect site1="rj_2_b_a_0" site2="cp_l_b_2"/>
+    <connect site1="rk_2_b_a_0" site2="cp_l_b_2"/>
+    <connect site1="bf_2_b_f_0" site2="lt_2_b_f_0"/>
+    <connect site1="rj_2_f_a_1" site2="cp_r_f_2"/>
+    <connect site1="rk_2_f_a_1" site2="cp_r_f_2"/>
+    <connect site1="bf_2_f_f_1" site2="lt_2_f_f_1"/>
+    <connect site1="rj_2_b_a_1" site2="cp_r_b_2"/>
+    <connect site1="rk_2_b_a_1" site2="cp_r_b_2"/>
+    <connect site1="bf_2_b_f_1" site2="lt_2_b_f_1"/>
+  </equality>
+
+  <actuator>
+    <!-- Affine velocity drive: target = 2.0 + ctrl rad/s (walks forward at ctrl=0). -->
+    <general name="crank" joint="crank" biastype="affine" gainprm="35" biasprm="70 0 -35" ctrlrange="-4 4" forcerange="-45 45"/>
+  </actuator>
+</mujoco>

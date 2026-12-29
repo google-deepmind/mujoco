@@ -435,17 +435,22 @@ void mjXReader::OneFlex(XMLElement* elem, mjsFlex* flex) {
 
   // mechanical attributes
   ReadAttrTable(elem, flex, flex->element, kFlexAttrs, kFlexAttrsN);
+  mjCFlex* flexC = static_cast<mjCFlex*>(flex->element);
+  if (elem->Attribute("flatskin")) { flexC->has_flatskin = true; }
 
-  // cellcount is seeded before reading
-  flex->cellcount[0] = 1;
-  flex->cellcount[1] = 1;
-  flex->cellcount[2] = 1;
-  ReadAttr(elem, "cellcount", 3, flex->cellcount, text);
+  // cellcount and dof are topology-only (nodefault)
+  if (!readingdefaults) {
+    // cellcount is seeded before reading
+    flex->cellcount[0] = 1;
+    flex->cellcount[1] = 1;
+    flex->cellcount[2] = 1;
+    ReadAttr(elem, "cellcount", 3, flex->cellcount, text);
 
-  // dof lowers to interpolation order
-  flex->order = 0;
-  if (MapValue(elem, "dof", &n, fdof_map, mjNFCOMPDOFS)) {
-    flex->order = (n == mjFCOMPDOF_QUADRATIC) ? 2 : (n == mjFCOMPDOF_TRILINEAR ? 1 : 0);
+    // dof lowers to interpolation order
+    flex->order = 0;
+    if (MapValue(elem, "dof", &n, fdof_map, mjNFCOMPDOFS)) {
+      flex->order = (n == mjFCOMPDOF_QUADRATIC) ? 2 : (n == mjFCOMPDOF_TRILINEAR ? 1 : 0);
+    }
   }
 
   // sub-elements project into the flex
@@ -460,10 +465,19 @@ void mjXReader::OneFlex(XMLElement* elem, mjsFlex* flex) {
     ReadAttrTable(elasticity, flex, flex->element, kElasticityAttrs, kElasticityAttrsN);
 
     // a single yield strain is also the bending yield strain of non-interpolated 1D and 2D flexes
-    if (ReadAttr(elasticity, "yield", 2, flex->stressyield, text, false, false) == 1) {
-      bool has_bend        = (flex->dim == 1 || flex->dim == 2) && flex->nodebody->empty();
-      flex->stressyield[1] = has_bend ? flex->stressyield[0] : 0;
+    int nyield = ReadAttr(elasticity, "yield", 2, flex->stressyield, text, false, false);
+    if (nyield == 1) {
+      flexC->yield_single  = true;
+      flex->stressyield[1] = flex->stressyield[0];
+    } else if (nyield == 2) {
+      flexC->yield_single = false;
     }
+  }
+  if (!readingdefaults &&
+      flexC->yield_single &&
+      !flex->elastic2d &&
+      (!flex->nodebody->empty() || (flex->dim != 1 && flex->dim != 2))) {
+    flex->stressyield[1] = 0;
   }
 
   // write error info
@@ -585,11 +599,38 @@ void mjXReader::OneSkin(XMLElement* elem, mjsSkin* skin, const mjVFS* vfs) {
 
 // texture element parser
 void mjXReader::OneTexture(XMLElement* elem, mjsTexture* texture, const mjVFS* vfs) {
-  string text;
-  int    inherited_gridsize[2] = {texture->gridsize[0], texture->gridsize[1]};
+  string     text;
+  int        inherited_gridsize[2] = {texture->gridsize[0], texture->gridsize[1]};
+  size_t     inherited_ncolors     = texture->colors->size();
+  mjtBuiltin inherited_builtin     = texture->builtin;
 
   // mechanical attributes
   ReadAttrTable(elem, texture, texture->element, kTextureAttrs, kTextureAttrsN);
+
+  // clear inherited colors/stops/params on explicit empty attributes; reset stale inherited stops
+  // when colors changes length from a non-empty inherited default, and reset stale inherited params
+  // when builtin changes from a non-none inherited default
+  auto clear_if_empty = [&](const char* attr, mjDoubleVec* dst) {
+    const char* s = elem->Attribute(attr);
+    if (s && string_view(s).find_first_not_of(" \t\r\n") == string_view::npos) {
+      mjs_setDouble(dst, nullptr, 0);
+    }
+  };
+  clear_if_empty("colors", texture->colors);
+  clear_if_empty("stops", texture->stops);
+  clear_if_empty("params", texture->params);
+  if (!elem->Attribute("stops") &&
+      elem->Attribute("colors") &&
+      inherited_ncolors > 0 &&
+      texture->colors->size() != inherited_ncolors) {
+    mjs_setDouble(texture->stops, nullptr, 0);
+  }
+  if (!elem->Attribute("params") &&
+      elem->Attribute("builtin") &&
+      inherited_builtin != mjBUILTIN_NONE &&
+      texture->builtin != inherited_builtin) {
+    mjs_setDouble(texture->params, nullptr, 0);
+  }
 
   // file, resolved against the texture directory
   auto file = ReadAttrFile(elem, "file", vfs, TextureDir());
@@ -919,6 +960,15 @@ void mjXReader::OneEquality(XMLElement* elem, mjsEquality* equality) {
           if (maybe_body2.has_value()) { name2 = maybe_body2.value(); }
           equality->objtype = mjOBJ_BODY;
         } else {
+          // the schema only checks that attributes are present, an empty anchor passes it
+          if (!maybe_site1.has_value() ||
+              maybe_site1->empty() ||
+              !maybe_site2.has_value() ||
+              maybe_site2->empty()) {
+            throw mjXError(elem,
+                           "either body1 and a non-empty anchor, or non-empty site1 and site2 "
+                           "required");
+          }
           name1             = maybe_site1.value();
           name2             = maybe_site2.value();
           equality->objtype = mjOBJ_SITE;
@@ -941,6 +991,12 @@ void mjXReader::OneEquality(XMLElement* elem, mjsEquality* equality) {
           equality->objtype = mjOBJ_BODY;
           if (!has_anchor) { mjuu_zerovec(equality->data, 3); }
         } else {
+          if (!maybe_site1.has_value() ||
+              maybe_site1->empty() ||
+              !maybe_site2.has_value() ||
+              maybe_site2->empty()) {
+            throw mjXError(elem, "either body1, or non-empty site1 and site2 required");
+          }
           name1             = maybe_site1.value();
           name2             = maybe_site2.value();
           equality->objtype = mjOBJ_SITE;
@@ -1056,6 +1112,11 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
   const mjXAttr* rows = entry ? entry->rows : kGeneralAttrs;
   int            nrow = entry ? entry->n : kGeneralAttrsN;
   ReadAttrTable(elem, actuator, actuator->element, rows, nrow);
+
+  // read efficiency, either one or two values; if one, copy to second value
+  if (ReadAttr(elem, "efficiency", 2, actuator->efficiency, text, false, false) == 1) {
+    actuator->efficiency[1] = actuator->efficiency[0];
+  }
 
   // transmission target and type
   static constexpr struct {
@@ -1196,6 +1257,7 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
           actuator->forcelimited  = mjLIMITED_AUTO;
           actuator->forcerange[0] = actuator->forcerange[1] = 0;
         }
+        ReadAttr(elem, "ironsat", 1, &s.ironsat, text);
         // L and timeconst are alternatives: an authored L alone replaces the inherited timeconst
         if (ReadAttr(elem, "inductance", 2, s.inductance, text, false, false) == 1) {
           s.inductance[1] = 0;
@@ -1225,15 +1287,17 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
 
 
 // make flexcomp
-void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, const mjVFS* vfs) {
+void mjXReader::OneFlexcomp(
+    XMLElement* elem, mjsBody* body, mjsFrame* frame, const mjsDefault* def, const mjVFS* vfs) {
   string text, material;
   int    n;
 
   // create out-of-DOM element
   auto         fcomp_ptr = std::make_unique<mjCFlexcomp>();
   mjCFlexcomp& fcomp     = *fcomp_ptr;
-  mjsFlex&     dflex     = *fcomp.def.spec.flex;
-  fcomp.frame            = frame;
+  if (def) { fcomp.CopyDefault(static_cast<const mjCDef*>(def->element)); }
+  mjsFlex& dflex = *fcomp.def.spec.flex;
+  fcomp.frame    = frame;
 
   // common properties
   ReadAttrTxt(elem, "name", fcomp.name, true);
@@ -1243,7 +1307,7 @@ void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, co
   ReadAttr(elem, "spacing", 3, fcomp.spacing, text);
   ReadAttr(elem, "scale", 3, fcomp.scale, text);
   ReadAttr(elem, "mass", 1, &fcomp.mass, text);
-  ReadAttr(elem, "inertiabox", 1, &fcomp.inertiabox, text);
+  if (ReadAttr(elem, "inertiabox", 1, &fcomp.inertiabox, text)) { fcomp.has_inertiabox = true; }
   auto maybe_file = ReadAttrFile(elem, "file", vfs, MeshDir());
   if (maybe_file.has_value()) {
     fcomp.file = std::move(maybe_file.value().Str());
@@ -1306,10 +1370,13 @@ void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, co
     ReadAttr(elasticity, "shear", 1, &dflex.shear, text);
     ReadAttr(elasticity, "damping", 1, &dflex.damping, text);
     ReadAttr(elasticity, "thickness", 1, &dflex.thickness, text);
-    if (ReadAttr(elasticity, "yield", 2, dflex.stressyield, text, false, false) == 1) {
+    int nyield = ReadAttr(elasticity, "yield", 2, dflex.stressyield, text, false, false);
+    if (nyield == 1) {
       dflex.stressyield[1] =
           dflex.stressyield[0];  // reset in Make() if not a 1D/2D non-interp flex
       fcomp.yield_single = true;
+    } else if (nyield == 2) {
+      fcomp.yield_single = false;
     }
     MapValue(elasticity, "elastic2d", &dflex.elastic2d, elastic2d_map, 4);
     MapValue(elasticity, "section", &dflex.section, flexsection_map, flexsection_sz);
@@ -1332,6 +1399,8 @@ void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, co
     ReadAttrInt(cont, "activelayers", &dflex.activelayers);
     ReadAttr(cont, "adhesion", 1, &dflex.adhesion, text);
     MapValue(cont, "adhesionside", &dflex.adhesionside, adhesionside_map, adhesionside_sz);
+    int ipc_val;
+    if (MapValue(cont, "ipc", &ipc_val, bool_map, 2)) { dflex.ipc = (ipc_val == 1); }
   }
 
   // pin
@@ -1441,6 +1510,10 @@ void mjXReader::Default(XMLElement* section, const mjsDefault* def, const mjVFS*
     // read light
     else if (name == "light")
       OneLight(elem, def->light);
+
+    // read flex
+    else if (name == "flex")
+      OneFlex(elem, def->flex);
 
     // read pair
     else if (name == "pair")
@@ -1827,7 +1900,7 @@ void mjXReader::Asset(XMLElement* section, const mjVFS* vfs) {
       NameFromFile(elem, hfield->element, hfield->file);
 
       // allocate buffer for dynamic hfield, copy user data if given
-      if (!file.has_value() && hfield->nrow > 0 && hfield->ncol > 0) {
+      if (!file.has_value() && hfield->texture->empty() && hfield->nrow > 0 && hfield->ncol > 0) {
         int nrow = hfield->nrow;
         int ncol = hfield->ncol;
         if ((int64_t)nrow * (int64_t)ncol > INT_MAX) {
@@ -1871,10 +1944,27 @@ void mjXReader::Asset(XMLElement* section, const mjVFS* vfs) {
 
       // parse the child
       std::array<char, 1024> error;
-      FilePath filename = ReadAttrFilePath(elem, "file", vfs, modelfiledir_);
+      FilePath               include_dir;
+      auto file     = ReadAttrFile(elem, "file", vfs, FilePath(), /*required=*/true, &include_dir);
+      auto filename = modelfiledir_ + file.value();
 
+      // In a same-directory include the fallback path already contains the
+      // main model directory. The historical double-prefixed path still wins
+      // when it resolves; only a missing disk file can trigger this fallback.
+      bool    same_dir_xml = !vfs &&
+                             content_type.empty() &&
+                             filename.Ext() == ".xml" &&
+                             !modelfiledir_.empty() &&
+                             !modelfiledir_.IsAbs() &&
+                             include_dir.Str() == modelfiledir_.Str() &&
+                             filename.Str() != file->Str();
       mjSpec* child =
-          mj_parse(filename.c_str(), content_type.c_str(), vfs, error.data(), error.size());
+          same_dir_xml
+              ? ParseModelXMLWithFallback(filename.c_str(),
+                                          file->c_str(),
+                                          error.data(),
+                                          error.size())
+              : mj_parse(filename.c_str(), content_type.c_str(), vfs, error.data(), error.size());
       if (!child) {
         throw mjXError(elem, "could not parse model file with error: %s", error.data());
       }
@@ -2048,7 +2138,7 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
     // flexcomp sub-element
     else if (name == "flexcomp") {
       // parse flexcomp
-      OneFlexcomp(elem, body, frame, vfs);
+      OneFlexcomp(elem, body, frame, def, vfs);
     }
 
     // frame sub-element
@@ -2348,8 +2438,11 @@ void mjXReader::Deformable(XMLElement* section, const mjVFS* vfs) {
 
     // flex sub-element
     if (name == "flex") {
-      // create flex and parse
-      mjsFlex* flex = mjs_addFlex(spec);
+      // get class if specified (null falls back to default0)
+      const mjsDefault* def = GetClass(elem);
+
+      // create flex with default class and parse
+      mjsFlex* flex = mjs_addFlexDefault(spec, def);
       OneFlex(elem, flex);
     }
 
@@ -2394,6 +2487,7 @@ void mjXReader::Tendon(XMLElement* section) {
       if (type == "site") {
         ReadAttrTxt(sub, "site", text, true);
         wrap = mjs_wrapSite(tendon, text.c_str());
+        ReadAttr(sub, "capstan", 1, &wrap->capstan, text);
       }
 
       else if (type == "geom") {
@@ -2401,6 +2495,7 @@ void mjXReader::Tendon(XMLElement* section) {
         if (!ReadAttrTxt(sub, "sidesite", text1)) { text1.clear(); }
         wrap = mjs_wrapGeom(tendon, text.c_str(), text1.c_str());
         ReadAttr(sub, "turns", 1, &wrap->turns, text);
+        ReadAttr(sub, "capstan", 1, &wrap->capstan, text);
       }
 
       else if (type == "pulley") {

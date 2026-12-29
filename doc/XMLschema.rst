@@ -489,6 +489,9 @@
                :ref:`file<asset-hfield-file>`
 
             .. grid-item::
+               :ref:`texture<asset-hfield-texture>`
+
+            .. grid-item::
                :ref:`nrow<asset-hfield-nrow>`
 
             .. grid-item::
@@ -612,6 +615,12 @@
                :ref:`rgb2<asset-texture-rgb2>`
 
             .. grid-item::
+               :ref:`colors<asset-texture-colors>`
+
+            .. grid-item::
+               :ref:`stops<asset-texture-stops>`
+
+            .. grid-item::
                :ref:`mark<asset-texture-mark>`
 
             .. grid-item::
@@ -619,6 +628,33 @@
 
             .. grid-item::
                :ref:`random<asset-texture-random>`
+
+            .. grid-item::
+               :ref:`frequency<asset-texture-frequency>`
+
+            .. grid-item::
+               :ref:`seed<asset-texture-seed>`
+
+            .. grid-item::
+               :ref:`warp<asset-texture-warp>`
+
+            .. grid-item::
+               :ref:`clip<asset-texture-clip>`
+
+            .. grid-item::
+               :ref:`power<asset-texture-power>`
+
+            .. grid-item::
+               :ref:`levels<asset-texture-levels>`
+
+            .. grid-item::
+               :ref:`softness<asset-texture-softness>`
+
+            .. grid-item::
+               :ref:`invert<asset-texture-invert>`
+
+            .. grid-item::
+               :ref:`params<asset-texture-params>`
 
             .. grid-item::
                :ref:`width<asset-texture-width>`
@@ -1269,6 +1305,9 @@
                :ref:`name<body-flexcomp-name>`
 
             .. grid-item::
+               :ref:`class<body-flexcomp-class>`
+
+            .. grid-item::
                :ref:`type<body-flexcomp-type>`
 
             .. grid-item::
@@ -1451,6 +1490,9 @@
                .. grid-item::
                   :ref:`adhesionside<flexcomp-contact-adhesionside>`
 
+               .. grid-item::
+                  :ref:`ipc<flexcomp-contact-ipc>`
+
 
          .. dropdown:: :ref:`pin<flexcomp-pin>` |*|
 
@@ -1504,6 +1546,9 @@
 
             .. grid-item::
                :ref:`name<deformable-flex-name>`
+
+            .. grid-item::
+               :ref:`class<deformable-flex-class>`
 
             .. grid-item::
                :ref:`group<deformable-flex-group>`
@@ -1597,6 +1642,9 @@
 
                .. grid-item::
                   :ref:`adhesionside<flex-contact-adhesionside>`
+
+               .. grid-item::
+                  :ref:`ipc<flex-contact-ipc>`
 
 
          .. dropdown:: :ref:`edge<flex-edge>` :octicon:`dot`
@@ -1995,6 +2043,9 @@
                :ref:`frictionloss<tendon-spatial-frictionloss>`
 
             .. grid-item::
+               :ref:`tensionref<tendon-spatial-tensionref>`
+
+            .. grid-item::
                :ref:`springlength<tendon-spatial-springlength>`
 
             .. grid-item::
@@ -2033,6 +2084,9 @@
                .. grid-item::
                   :ref:`site<spatial-site-site>`
 
+               .. grid-item::
+                  :ref:`capstan<spatial-site-capstan>`
+
 
          .. dropdown:: :ref:`geom<spatial-geom>` |*|
 
@@ -2047,6 +2101,9 @@
 
                .. grid-item::
                   :ref:`turns<spatial-geom-turns>`
+
+               .. grid-item::
+                  :ref:`capstan<spatial-geom-capstan>`
 
 
          .. dropdown:: :ref:`pulley<spatial-pulley>` |*|
@@ -2193,6 +2250,12 @@
                :ref:`armature<actuator-general-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-general-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-general-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-general-cranklength>`
 
             .. grid-item::
@@ -2307,6 +2370,12 @@
                :ref:`armature<actuator-motor-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-motor-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-motor-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-motor-cranklength>`
 
             .. grid-item::
@@ -2383,6 +2452,12 @@
 
             .. grid-item::
                :ref:`armature<actuator-position-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-position-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-position-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<actuator-position-cranklength>`
@@ -2472,6 +2547,12 @@
                :ref:`armature<actuator-velocity-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-velocity-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-velocity-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-velocity-cranklength>`
 
             .. grid-item::
@@ -2557,6 +2638,12 @@
 
             .. grid-item::
                :ref:`armature<actuator-intvelocity-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-intvelocity-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-intvelocity-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<actuator-intvelocity-cranklength>`
@@ -2712,6 +2799,12 @@
                :ref:`armature<actuator-pid-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-pid-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-pid-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-pid-cranklength>`
 
             .. grid-item::
@@ -2805,6 +2898,12 @@
                :ref:`armature<actuator-damper-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-damper-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-damper-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-damper-cranklength>`
 
             .. grid-item::
@@ -2881,6 +2980,12 @@
 
             .. grid-item::
                :ref:`armature<actuator-cylinder-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-cylinder-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-cylinder-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<actuator-cylinder-cranklength>`
@@ -2968,6 +3073,12 @@
 
             .. grid-item::
                :ref:`armature<actuator-muscle-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-muscle-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-muscle-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<actuator-muscle-cranklength>`
@@ -3105,6 +3216,12 @@
                :ref:`armature<actuator-dcmotor-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-dcmotor-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-dcmotor-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-dcmotor-cranklength>`
 
             .. grid-item::
@@ -3139,6 +3256,9 @@
 
             .. grid-item::
                :ref:`saturation<actuator-dcmotor-saturation>`
+
+            .. grid-item::
+               :ref:`ironsat<actuator-dcmotor-ironsat>`
 
             .. grid-item::
                :ref:`inductance<actuator-dcmotor-inductance>`
@@ -3220,6 +3340,12 @@
 
             .. grid-item::
                :ref:`armature<actuator-plugin-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-plugin-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-plugin-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<actuator-plugin-cranklength>`
@@ -5406,6 +5532,12 @@
                :ref:`rgb2<default-texture-rgb2>`
 
             .. grid-item::
+               :ref:`colors<default-texture-colors>`
+
+            .. grid-item::
+               :ref:`stops<default-texture-stops>`
+
+            .. grid-item::
                :ref:`mark<default-texture-mark>`
 
             .. grid-item::
@@ -5413,6 +5545,33 @@
 
             .. grid-item::
                :ref:`random<default-texture-random>`
+
+            .. grid-item::
+               :ref:`frequency<default-texture-frequency>`
+
+            .. grid-item::
+               :ref:`seed<default-texture-seed>`
+
+            .. grid-item::
+               :ref:`warp<default-texture-warp>`
+
+            .. grid-item::
+               :ref:`clip<default-texture-clip>`
+
+            .. grid-item::
+               :ref:`power<default-texture-power>`
+
+            .. grid-item::
+               :ref:`levels<default-texture-levels>`
+
+            .. grid-item::
+               :ref:`softness<default-texture-softness>`
+
+            .. grid-item::
+               :ref:`invert<default-texture-invert>`
+
+            .. grid-item::
+               :ref:`params<default-texture-params>`
 
             .. grid-item::
                :ref:`width<default-texture-width>`
@@ -5832,6 +5991,123 @@
                :ref:`mode<default-light-mode>`
 
 
+      .. dropdown:: :ref:`flex<default-flex>` :octicon:`dot`
+
+         .. grid:: 2 3 4 4
+            :gutter: 0
+
+            .. grid-item::
+               :ref:`group<default-flex-group>`
+
+            .. grid-item::
+               :ref:`radius<default-flex-radius>`
+
+            .. grid-item::
+               :ref:`material<default-flex-material>`
+
+            .. grid-item::
+               :ref:`rgba<default-flex-rgba>`
+
+            .. grid-item::
+               :ref:`flatskin<default-flex-flatskin>`
+
+
+         .. dropdown:: :ref:`contact<flex-contact>` :octicon:`dot`
+
+            .. grid:: 2 3 4 4
+               :gutter: 0
+
+               .. grid-item::
+                  :ref:`contype<flex-contact-contype>`
+
+               .. grid-item::
+                  :ref:`conaffinity<flex-contact-conaffinity>`
+
+               .. grid-item::
+                  :ref:`condim<flex-contact-condim>`
+
+               .. grid-item::
+                  :ref:`priority<flex-contact-priority>`
+
+               .. grid-item::
+                  :ref:`friction<flex-contact-friction>`
+
+               .. grid-item::
+                  :ref:`solmix<flex-contact-solmix>`
+
+               .. grid-item::
+                  :ref:`solref<flex-contact-solref>`
+
+               .. grid-item::
+                  :ref:`solimp<flex-contact-solimp>`
+
+               .. grid-item::
+                  :ref:`margin<flex-contact-margin>`
+
+               .. grid-item::
+                  :ref:`gap<flex-contact-gap>`
+
+               .. grid-item::
+                  :ref:`selfcollide<flex-contact-selfcollide>`
+
+               .. grid-item::
+                  :ref:`activelayers<flex-contact-activelayers>`
+
+               .. grid-item::
+                  :ref:`adhesion<flex-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flex-contact-adhesionside>`
+
+               .. grid-item::
+                  :ref:`ipc<flex-contact-ipc>`
+
+
+         .. dropdown:: :ref:`edge<flex-edge>` :octicon:`dot`
+
+            .. grid:: 2 3 4 4
+               :gutter: 0
+
+               .. grid-item::
+                  :ref:`stiffness<flex-edge-stiffness>`
+
+               .. grid-item::
+                  :ref:`damping<flex-edge-damping>`
+
+
+         .. dropdown:: :ref:`elasticity<flex-elasticity>` :octicon:`dot`
+
+            .. grid:: 2 3 4 4
+               :gutter: 0
+
+               .. grid-item::
+                  :ref:`young<flex-elasticity-young>`
+
+               .. grid-item::
+                  :ref:`poisson<flex-elasticity-poisson>`
+
+               .. grid-item::
+                  :ref:`shear<flex-elasticity-shear>`
+
+               .. grid-item::
+                  :ref:`damping<flex-elasticity-damping>`
+
+               .. grid-item::
+                  :ref:`thickness<flex-elasticity-thickness>`
+
+               .. grid-item::
+                  :ref:`yield<flex-elasticity-yield>`
+
+               .. grid-item::
+                  :ref:`elastic2d<flex-elasticity-elastic2d>`
+
+               .. grid-item::
+                  :ref:`section<flex-elasticity-section>`
+
+               .. grid-item::
+                  :ref:`sectionsize<flex-elasticity-sectionsize>`
+
+
       .. dropdown:: :ref:`pair<default-pair>` :octicon:`dot`
 
          .. grid:: 2 3 4 4
@@ -5913,6 +6189,9 @@
                :ref:`frictionloss<default-tendon-frictionloss>`
 
             .. grid-item::
+               :ref:`tensionref<default-tendon-tensionref>`
+
+            .. grid-item::
                :ref:`springlength<default-tendon-springlength>`
 
             .. grid-item::
@@ -5989,6 +6268,12 @@
 
             .. grid-item::
                :ref:`armature<default-general-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-general-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-general-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<default-general-cranklength>`
@@ -6072,6 +6357,12 @@
                :ref:`armature<default-motor-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-motor-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-motor-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<default-motor-cranklength>`
 
 
@@ -6118,6 +6409,12 @@
 
             .. grid-item::
                :ref:`armature<default-position-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-position-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-position-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<default-position-cranklength>`
@@ -6177,6 +6474,12 @@
                :ref:`armature<default-velocity-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-velocity-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-velocity-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<default-velocity-cranklength>`
 
             .. grid-item::
@@ -6232,6 +6535,12 @@
 
             .. grid-item::
                :ref:`armature<default-intvelocity-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-intvelocity-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-intvelocity-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<default-intvelocity-cranklength>`
@@ -6342,6 +6651,12 @@
                :ref:`armature<default-pid-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-pid-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-pid-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<default-pid-cranklength>`
 
             .. grid-item::
@@ -6405,6 +6720,12 @@
                :ref:`armature<default-damper-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-damper-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-damper-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<default-damper-cranklength>`
 
             .. grid-item::
@@ -6451,6 +6772,12 @@
 
             .. grid-item::
                :ref:`armature<default-cylinder-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-cylinder-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-cylinder-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<default-cylinder-cranklength>`
@@ -6508,6 +6835,12 @@
 
             .. grid-item::
                :ref:`armature<default-muscle-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-muscle-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-muscle-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<default-muscle-cranklength>`
@@ -6609,6 +6942,12 @@
                :ref:`armature<default-dcmotor-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-dcmotor-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-dcmotor-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<default-dcmotor-cranklength>`
 
             .. grid-item::
@@ -6622,6 +6961,9 @@
 
             .. grid-item::
                :ref:`saturation<default-dcmotor-saturation>`
+
+            .. grid-item::
+               :ref:`ironsat<default-dcmotor-ironsat>`
 
             .. grid-item::
                :ref:`inductance<default-dcmotor-inductance>`

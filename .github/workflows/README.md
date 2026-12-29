@@ -57,7 +57,6 @@ bash .github/workflows/build_steps.sh build_mujoco_studio      # mujoco_studio b
 bash .github/workflows/build_steps.sh build_mujoco             # remaining targets + C++ test binaries
 bash .github/workflows/build_steps.sh test_mujoco              # parallel engine ctest suite
 bash .github/workflows/build_steps.sh install_mujoco           # -> ${TMPDIR}/mujoco_install
-bash .github/workflows/build_steps.sh copy_plugins_posix       # or copy_plugins_window on Windows
 bash .github/workflows/build_steps.sh install_studio_platform  # Studio SDK/assets when MUJOCO_BUILD_STUDIO=ON
 bash .github/workflows/build_steps.sh configure_samples        # standalone sample/ build check
 bash .github/workflows/build_steps.sh build_samples
@@ -104,7 +103,8 @@ In GitHub Actions:
   wheel (`build_python_bindings`), and smoke-import them in
   `test_python_bindings`.
 - **WebViewer browser client (`build.yml` `wasm` job)**: Runs
-  `build_studio_wasm` alongside the JavaScript WASM bindings check.
+  `build_studio_wasm` and `test_studio_web_page` alongside the JavaScript WASM
+  bindings check.
 - **MuJoCo Live (`live.yml`)**: Compiles the standalone desktop (`build_wasm/`)
   and iOS (`build_wasm_ios/`) WebAssembly apps via `build_mujoco_live` and
   deploys them to GitHub Pages.

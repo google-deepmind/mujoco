@@ -778,8 +778,8 @@ struct mjBatch_ {
     }
 
     if (!models.empty()) scalars[i].Apply(own);
-    if (!persistent && (m->opt.enableflags & (mjENBL_SLEEP | mjENBL_IPC))) {
-      mju_error("expanded opt.enableflags enables sleep or IPC, which require a persistent batch");
+    if (!persistent && ((m->opt.enableflags & mjENBL_SLEEP) || mj_isIPC(m))) {
+      mju_error("expanded model enables sleep or IPC, which require a persistent batch");
     }
     bool continues = op == Op::Step && Continues(t, i, m, d);
     if (op == Op::Reset) {
@@ -865,8 +865,8 @@ struct mjBatch_ {
     mjtNum* loaded_row = loaded[t].data();
     mj_getState(m, d, loaded_row, mjSTATE_INTEGRATION);
     const mjtNum* row = State(i);
-    // with a tree asleep only ctrl may differ: applied forces wake trees in mj_wake, which runs
-    // in the position stage
+    // with a tree asleep only ctrl may differ: applied forces wake trees in mj_wakePerturbed, which
+    // runs in the position stage
     bool asleep = (m->opt.enableflags & mjENBL_SLEEP) && d->ntree_awake < m->ntree;
     int  end    = asleep ? input_adr + m->nu : input_end;
     if (std::memcmp(loaded_row, row, sizeof(mjtNum) * input_adr) ||
@@ -1099,7 +1099,7 @@ mjBatch* mjb_makeBatch(
   int  nthread    = config->nthread;
   bool persistent = config->persistent != 0;
   if (nsim < 1) return fail("nsim must be positive");
-  if (!persistent && (m->opt.enableflags & (mjENBL_SLEEP | mjENBL_IPC))) {
+  if (!persistent && ((m->opt.enableflags & mjENBL_SLEEP) || mj_isIPC(m))) {
     return fail(
         "sleep and IPC require a persistent batch: their bookkeeping is not part of the "
         "state");
@@ -1396,7 +1396,7 @@ void mjb_setModels(mjBatch* b, const mjModel* const* models) {
     if (!SameDataLayout(m, b->model)) {
       mju_error("mjb_setModels: model %d does not give mjData the batch model's layout", i);
     }
-    if (!b->persistent && (m->opt.enableflags & (mjENBL_SLEEP | mjENBL_IPC))) {
+    if (!b->persistent && ((m->opt.enableflags & mjENBL_SLEEP) || mj_isIPC(m))) {
       mju_error("mjb_setModels: model %d enables sleep or IPC, which require a persistent batch",
                 i);
     }

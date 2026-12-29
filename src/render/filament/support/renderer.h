@@ -84,7 +84,10 @@ class Renderer {
   // Represents a single view to render. Views can be rendered in parallel to
   // different viewports in different render targets.
   struct View {
-    View() { std::memset(&camera, 0, sizeof(mjrCamera)); }
+    View() {
+      std::memset(&camera, 0, sizeof(mjrCamera));
+      mjrf_defaultRenderOpts(&render_opts);
+    }
 
     // The scene to render.
     SceneHandle scene = kInvalidScene;
@@ -102,17 +105,8 @@ class Renderer {
     // The draw mode to use for rendering the scene.
     mjrDrawMode draw_mode = mjDRAW_MODE_DEFAULT;
 
-    // Whether to enable various rendering effects.
-    bool post_processing = true;
-    bool reflections = true;
-    bool shadows = true;
-    bool skybox = true;
-    bool haze = true;
-    struct Headlight {
-      float color[3] = {0.0f, 0.0f, 0.0f};
-      float intensity = 0.0f;
-    };
-    std::optional<Headlight> headlight;
+    // Rendering options.
+    mjrfRenderOpts render_opts;
   };
 
   // Renders the given views.

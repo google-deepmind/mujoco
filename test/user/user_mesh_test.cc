@@ -32,6 +32,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_replace.h"
 #include <mujoco/mjmodel.h>
+#include <mujoco/mjplugin.h>
 #include <mujoco/mjtype.h>
 #include <mujoco/mujoco.h>
 #include "src/engine/engine_core_util.h"
@@ -3490,6 +3491,119 @@ TEST_F(MjCMeshTest, NeedHullBuildsGraphForUnreferencedMesh) {
   mj_deleteModel(m_off);
   mj_deleteSpec(s_on);
   mj_deleteSpec(s_off);
+}
+
+TEST_F(MjCMeshTest, LoadSdfThinAndDegenerateAabb) {
+  auto register_sdf = [](const char* name,
+                         void (*aabb_fn)(mjtNum[6], const mjtNum*)) {
+    mjpPlugin plugin;
+    mjp_defaultPlugin(&plugin);
+    plugin.name = name;
+    plugin.capabilityflags |= mjPLUGIN_SDF;
+    plugin.nstate = +[](const mjModel*, int) { return 0; };
+    plugin.init = +[](const mjModel*, mjData*, int) { return 0; };
+    plugin.compute = +[](const mjModel*, mjData*, int, int) {};
+    plugin.sdf_distance =
+        +[](const mjtNum[3], const mjData*, int) -> mjtNum { return 1; };
+    plugin.sdf_gradient =
+        +[](mjtNum g[3], const mjtNum[3], const mjData*, int) {
+          g[0] = 0;
+          g[1] = 0;
+          g[2] = 1;
+        };
+    plugin.sdf_staticdistance =
+        +[](const mjtNum p[3], const mjtNum*) -> mjtNum {
+      return std::max(std::max(mju_abs(p[0]) - static_cast<mjtNum>(0.5),
+                               mju_abs(p[1]) - static_cast<mjtNum>(0.5)),
+                      p[2] - static_cast<mjtNum>(0.0005));
+    };
+    plugin.sdf_aabb = aabb_fn;
+    mjp_registerPlugin(&plugin);
+  };
+
+  register_sdf(
+      "mujoco.test.thin_sdf", +[](mjtNum aabb[6], const mjtNum*) {
+        aabb[0] = 0;
+        aabb[1] = 0;
+        aabb[2] = 0;
+        aabb[3] = 1;
+        aabb[4] = 1;
+        aabb[5] = static_cast<mjtNum>(0.001);
+      });
+  register_sdf(
+      "mujoco.test.zero_sdf", +[](mjtNum aabb[6], const mjtNum*) {
+        for (int i = 0; i < 6; ++i) {
+          aabb[i] = 0;
+        }
+      });
+  register_sdf(
+      "mujoco.test.nan_center_sdf", +[](mjtNum aabb[6], const mjtNum*) {
+        aabb[0] = std::numeric_limits<mjtNum>::quiet_NaN();
+        aabb[1] = 0;
+        aabb[2] = 0;
+        aabb[3] = 1;
+        aabb[4] = 1;
+        aabb[5] = 1;
+      });
+
+  static constexpr char kThinXml[] = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.test.thin_sdf">
+        <instance name="thin"/>
+      </plugin>
+    </extension>
+    <asset>
+      <mesh name="thin">
+        <plugin instance="thin"/>
+      </mesh>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(kThinXml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_GE(model->nmeshvert, 4);
+  for (int i = 0; i < 3 * model->nmeshvert; ++i) {
+    EXPECT_TRUE(std::isfinite(model->mesh_vert[i])) << "i = " << i;
+  }
+
+  static constexpr char kZeroXml[] = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.test.zero_sdf">
+        <instance name="zero"/>
+      </plugin>
+    </extension>
+    <asset>
+      <mesh name="zero">
+        <plugin instance="zero"/>
+      </mesh>
+    </asset>
+  </mujoco>
+  )";
+  MjModelPtr bad = LoadModelFromString(kZeroXml, error.data(), error.size());
+  EXPECT_THAT(bad.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("invalid SDF bounding box"));
+
+  static constexpr char kNanCenterXml[] = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.test.nan_center_sdf">
+        <instance name="nan_center"/>
+      </plugin>
+    </extension>
+    <asset>
+      <mesh name="nan_center">
+        <plugin instance="nan_center"/>
+      </mesh>
+    </asset>
+  </mujoco>
+  )";
+  MjModelPtr bad_center =
+      LoadModelFromString(kNanCenterXml, error.data(), error.size());
+  EXPECT_THAT(bad_center.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("invalid SDF bounding box"));
 }
 
 }  // namespace

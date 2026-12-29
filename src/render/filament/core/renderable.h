@@ -43,6 +43,7 @@ enum LayerMask : std::uint8_t {
   kLayerMask_Decor = 0x01 << 2,
   kLayerMask_Outline = 0x01 << 3,
   kLayerMask_Haze = 0x01 << 4,
+  kLayerMask_WireframeOverlay = 0x01 << 5,
   kLayerMask_All = 0xff,
   kLayerMask_None = 0x00,
 };
@@ -50,12 +51,34 @@ enum LayerMask : std::uint8_t {
 // Fraction of the camera's far plane at which infinite planes meet the skybox.
 inline constexpr float kHorizonFarRatio = 0.70f;
 
+// Returns true if the draw mode renders shaded geometry (not wireframe, depth,
+// or segmentation).
+inline bool IsShadedDrawMode(mjrDrawMode draw_mode) {
+  return draw_mode == mjDRAW_MODE_DEFAULT ||
+         draw_mode == mjDRAW_MODE_DEFAULT_NO_TEXTURES ||
+         draw_mode == mjDRAW_MODE_ISLANDS;
+}
+
+// Returns true if the request renders wireframe edges exclusively.
+inline bool IsExclusiveWireframe(const mjrfRenderRequest& request) {
+  const auto draw_mode = static_cast<mjrDrawMode>(request.draw_mode);
+  return draw_mode == mjDRAW_MODE_WIREFRAME ||
+         (IsShadedDrawMode(draw_mode) &&
+          request.render_opts.wireframe.mode == mjWIREFRAME_MODE_EXCLUSIVE);
+}
+
 // Returns true if the request's draw mode and settings allow a skybox.
 inline bool ShowsSkybox(const mjrfRenderRequest& request) {
-  return request.skybox &&
-         (request.draw_mode == mjDRAW_MODE_DEFAULT ||
-          request.draw_mode == mjDRAW_MODE_DEFAULT_NO_TEXTURES ||
-          request.draw_mode == mjDRAW_MODE_ISLANDS);
+  return request.render_opts.skybox.enable &&
+         IsShadedDrawMode(static_cast<mjrDrawMode>(request.draw_mode)) &&
+         !IsExclusiveWireframe(request);
+}
+
+// Returns true if the request's draw mode and settings allow a wireframe
+// overlay on top of shaded geometry.
+inline bool ShowsWireframeOverlay(const mjrfRenderRequest& request) {
+  return request.render_opts.wireframe.mode == mjWIREFRAME_MODE_OVERLAY &&
+         IsShadedDrawMode(static_cast<mjrDrawMode>(request.draw_mode));
 }
 
 // A Renderable is effectively two things: a mesh and a material.
@@ -156,6 +179,16 @@ class Renderable : public mjrfRenderable {
   }
 
  private:
+  enum class WireframeMode : std::uint8_t {
+    kDisabled,   // draw using the default index buffer
+    kOverlay,    // default index buffer plus wireframe overlay entities
+    kExclusive,  // draw using the wireframe index buffer (or default for lines)
+    // Exclusive wireframe requested while a triangle part lacks a wireframe
+    // index buffer; draws nothing until Mesh::Upload creates one. Only set on
+    // curr_state_.
+    kPending,
+  };
+
   // For each render request in a batch, we may need to render the object
   // differently. However, we cannot change the material instance during the
   // actual frame rendering (i.e. between beginFrame/endFrame). Instead, we can
@@ -164,9 +197,14 @@ class Renderable : public mjrfRenderable {
   // request.
   struct DrawState {
     MaterialManager::MaterialKey material_key = 0;
+    MaterialManager::MaterialKey wireframe_material_key = 0;
+    MaterialManager::MaterialKey wireframe_depth_material_key = 0;
     bool cast_shadow = true;
     bool receive_shadow = true;
-    bool wireframe = false;
+    WireframeMode wireframe = WireframeMode::kDisabled;
+    bool wireframe_depth = false;
+    std::uint8_t wireframe_priority = 3;
+    std::uint8_t wireframe_depth_priority = 5;
     std::uint8_t hidden_parts = 0;  // bitmask of parts to hide
   };
 
@@ -175,6 +213,8 @@ class Renderable : public mjrfRenderable {
   // renderable out of multiple Entities.
   struct Part {
     utils::Entity entity;
+    utils::Entity wireframe_entity;
+    utils::Entity wireframe_depth_entity;
     const Mesh* mesh = nullptr;
     int elem_offset = 0;
     int elem_count = 0;
@@ -202,9 +242,19 @@ class Renderable : public mjrfRenderable {
   void UpdateTransform();
   void ApplyCastShadows(bool cast_shadow);
   void ApplyReceiveShadows(bool receive_shadow);
-  void SetWireframe(bool wireframe);
+  void SetWireframe(WireframeMode mode, bool depth_pass, std::uint8_t priority,
+                    std::uint8_t depth_priority);
+  void SetWireframeMaterialInstance(MaterialManager::MaterialKey key);
+  void SetWireframeDepthMaterialInstance(MaterialManager::MaterialKey key);
+  void EnsureWireframeEntities();
+  void EnsureWireframeDepthEntities();
+  void DestroyAuxiliaryEntity(utils::Entity& entity);
+  void DestroyWireframeEntities(Part& part);
 
   std::uint8_t GetPartLayerMask(int index) const;
+  std::uint8_t GetWireframePartLayerMask(int index) const;
+  std::uint8_t GetWireframeDepthPartLayerMask(int index) const;
+  void UpdatePartLayerMasks();
 
   filament::Engine* GetEngine();
 

@@ -27,6 +27,7 @@
 #define mjMAXCONPAIR    50        // maximum number of contacts per geom pair
 #define mjMAXTREEDEPTH  50        // maximum bounding volume hierarchy depth
 #define mjMAXFLEXNODES  27        // maximum number of flex nodes
+#define mjMAXCAPBEND    8         // maximum number of frictional bends per tendon
 #define mjMINAWAKE      10        // minimum number of timesteps before sleeping
 
 
@@ -310,6 +311,8 @@ typedef struct mjModel_ {
   mjtSize ntendon;                // number of tendons
   mjtSize nJten;                  // number of non-zeros in sparse ten_J matrix
   mjtSize nwrap;                  // number of wrap objects in all tendon paths
+  mjtSize ncap;                   // number of frictional bends in all tendon paths
+  mjtSize nJtenslip;              // number of non-zeros in sparse ten_Jslip matrix
   mjtSize nsensor;                // number of sensors
   mjtSize nnumeric;               // number of numeric custom fields
   mjtSize nnumericdata;           // number of mjtNums in all numeric fields
@@ -355,7 +358,8 @@ typedef struct mjModel_ {
 
   mjtBool flg_gravcomp;           // whether any body has nonzero gravcomp
   mjtBool flg_surfacevel;         // whether any geom has nonzero surfacevel
-  mjtBool flg_adhesion;           // whether any geom or pair has nonzero adhesion
+  mjtBool flg_adhesion;           // whether any geom, pair, or 0D flex has nonzero adhesion
+  mjtBool flg_efficiency;         // whether any actuator has efficiency < 1
 
   // ------------------------------- options and statistics
 
@@ -420,7 +424,7 @@ typedef struct mjModel_ {
   int*      jnt_qposadr;          // start addr in 'qpos' for joint's data    (njnt x 1)
   int*      jnt_dofadr;           // start addr in 'qvel' for joint's data    (njnt x 1)
   int*      jnt_bodyid;           // id of joint's body                       (njnt x 1)
-  int*      jnt_actuatorid;       // actuator contributing damping / armature (njnt x 1)
+  int*      jnt_actuatorid;       // damping/armature/gravcomp/efficiency     (njnt x 1)
   int*      jnt_group;            // group for visibility                     (njnt x 1)
   int*      jnt_plasticadr;       // start addr in plastic state (-1: none)   (njnt x 1)
   mjtBool*  jnt_limited;          // does joint have limits                   (njnt x 1)
@@ -561,9 +565,10 @@ typedef struct mjModel_ {
   int*      flex_activelayers;    // number of active element layers, 3D only (nflex x 1)
   mjtNum*   flex_adhesion;        // peak adhesive stress (N/m^2)             (nflex x 1)
   int*      flex_adhesionside;    // adhesive side: 0:both, 1:+n, 2:-n        (nflex x 1)
+  mjtBool*  flex_ipc;             // enable IPC for this flex (0:no, 1:yes)   (nflex x 1)
 
   // flexes: other properties
-  int*      flex_dim;             // 1: lines, 2: triangles, 3: tetrahedra    (nflex x 1)
+  int*      flex_dim;             // 0: points, 1: lines, 2: tris, 3: tets    (nflex x 1)
   int*      flex_matid;           // material id for rendering                (nflexelem x 1)
   int*      flex_group;           // group for visibility                     (nflex x 1)
   int*      flex_interp;          // interp (0: vertex, >0: vol, <0: shell)   (nflex x 1)
@@ -615,6 +620,7 @@ typedef struct mjModel_ {
   mjtNum*   flex_bending;         // bending stiffness                        (nflexbending x 1)
   int*      efmC_perm;            // sparse factor order: vertex dof or -1    (nefmCvert x 1)
   mjtNum*   flex_damping;         // Rayleigh's damping coefficient           (nflex x 1)
+  mjtNum*   flex_viscosity;       // SPH dynamic viscosity (dim=0 only)       (nflex x 1)
   mjtNum*   flex_yield;           // yield strain (stretch, bend); 0: elastic (nflex x 2)
   mjtNum*   flex_edgestiffness;   // edge stiffness                           (nflex x 1)
   mjtNum*   flex_edgedamping;     // edge damping                             (nflex x 1)
@@ -709,8 +715,9 @@ typedef struct mjModel_ {
   int*      tex_height;           // number of rows in texture image          (ntex x 1)
   int*      tex_width;            // number of columns in texture image       (ntex x 1)
   int*      tex_nchannel;         // number of channels in texture image      (ntex x 1)
-  mjtSize*  tex_adr;              // start address in tex_data                (ntex x 1)
-  mjtByte*  tex_data;             // pixel values                             (ntexdata x 1)
+  mjtSize*  tex_adr;              // start address in tex_data; -1: by-ref    (ntex x 1)
+  mjtSize*  tex_datanum;          // number of bytes in tex_data; 0: by-ref   (ntex x 1)
+  mjtByte*  tex_data;             // pixel values or raw file bytes           (ntexdata x 1)
   int*      tex_pathadr;          // address of texture asset path; -1: none  (ntex x 1)
   int*      tex_contenttypeadr;   // content type address in paths; -1: none  (ntex x 1)
 
@@ -754,10 +761,14 @@ typedef struct mjModel_ {
 
   // tendons
   int*      tendon_type;          // type of tendon (mjtTendon)               (ntendon x 1)
+  int*      tendon_tensionref;    // tension reference rule (mjtTendonRef)    (ntendon x 1)
   int*      tendon_adr;           // address of first object in tendon's path (ntendon x 1)
   int*      tendon_num;           // number of objects in tendon's path       (ntendon x 1)
+  int*      tendon_capadr;        // start addr of frictional bends (-1:none) (ntendon x 1)
+  int*      tendon_capnum;        // number of frictional bends               (ntendon x 1)
+  int*      tendon_slipadr;       // start addr in ten_Jslip (-1: none)       (ntendon x 1)
   int*      tendon_matid;         // material id for rendering                (ntendon x 1)
-  int*      tendon_actuatorid;    // actuator contributing damping / armature (ntendon x 1)
+  int*      tendon_actuatorid;    // actuator w/ damping/armature/efficiency  (ntendon x 1)
   int*      tendon_group;         // group for visibility                     (ntendon x 1)
   int*      tendon_plasticadr;    // start addr in plastic state (-1: none)   (ntendon x 1)
   int*      tendon_treenum;       // number of trees along tendon's path      (ntendon x 1)
@@ -792,6 +803,8 @@ typedef struct mjModel_ {
   int*      wrap_type;            // wrap object type (mjtWrap)               (nwrap x 1)
   int*      wrap_objid;           // object id: geom, site, joint             (nwrap x 1)
   mjtNum*   wrap_prm;             // divisor, coef, site id, winding          (nwrap x 1)
+  mjtNum*   wrap_capstan;         // capstan friction coefficient             (nwrap x 1)
+  int*      cap_tendonid;         // tendon id of frictional bend             (ncap x 1)
 
   // actuators
   int*      actuator_trntype;     // transmission type (mjtTrn)               (nactuator x 1)
@@ -819,6 +832,8 @@ typedef struct mjModel_ {
   mjtNum*   actuator_damping;     // linear damping coefficient               (nactuator x 1)
   mjtNum*   actuator_dampingpoly; // high-order damping coefficients          (nactuator x mjNPOLY)
   mjtNum*   actuator_armature;    // armature added to target (joint, tendon) (nactuator x 1)
+  mjtBool*  actuator_gravcomp;    // apply joint gravcomp via this actuator   (nactuator x 1)
+  mjtNum*   actuator_efficiency;  // forward and backdrive efficiency         (nactuator x 2)
   int*      actuator_group;       // group for visibility                     (nactuator x 1)
   mjtNum*   actuator_user;        // user data                                (nactuator x nuser_actuator)
   int*      actuator_plugin;      // plugin instance id; -1: not a plugin     (nactuator x 1)

@@ -25,8 +25,14 @@ extern "C" {
 
 //------------------------- passive forces ---------------------------------------------------------
 
+// ratio of 3D cubic-spline SPH support radius h to dim="0" flex particle radius (h = 4 * radius)
+#define mjSPH_SUPPORT_RATIO 4
+
 // all passive forces
 MJAPI void mj_passive(const mjModel* m, mjData* d);
+
+// build packed 0D SPH viscosity rank-1 metric rows (d->efm_visc_ind / efm_visc_val) on the arena
+void mj_effBuildFlexVisc(const mjModel* m, mjData* d);
 
 
 #ifdef __cplusplus

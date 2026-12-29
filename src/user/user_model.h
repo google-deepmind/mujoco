@@ -16,6 +16,7 @@
 #define MUJOCO_SRC_USER_USER_MODEL_H_
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -120,6 +121,8 @@ class mjCModel_ : public mjsElement {
   mjtSize nhfielddata;     // number of data points in all hfields
   mjtSize ntexdata;        // number of texture bytes
   mjtSize nwrap;           // number of wrap objects in all tendon paths
+  mjtSize ncap;            // number of frictional bends in all tendon paths
+  mjtSize nJtenslip;       // number of non-zeros in sparse ten_Jslip matrix
   mjtSize nsensordata;     // number of mjtNums in sensor data vector
   mjtSize nhistory;        // number of mjtNums in history buffer
   mjtSize nplastic;        // number of mjtNums in plastic state vector
@@ -217,7 +220,7 @@ class mjCModel : public mjCModel_, private mjSpec {
   int  DedupAssets();                    // merge duplicate assets, return number merged
 
   // API for adding model elements
-  mjCFlex*     AddFlex();
+  mjCFlex*     AddFlex(mjCDef* def = nullptr);
   mjCMesh*     AddMesh(mjCDef* def = nullptr);
   mjCSkin*     AddSkin();
   mjCHField*   AddHField();
@@ -424,14 +427,14 @@ class mjCModel : public mjCModel_, private mjSpec {
   bool StructureChanged() const { return compiled && spec.element->signature == 0; }
 
   // increment and decrement reference count
-  void AddRef() { ++refcount; }
-  int  GetRef() const { return refcount; }
+  void AddRef() { refcount.fetch_add(1, std::memory_order_relaxed); }
+  int  GetRef() const { return refcount.load(std::memory_order_acquire); }
   void Release() {
-    if (--refcount == 0) { delete this; }
+    if (refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) { delete this; }
   }
 
  private:
-  int refcount = 1;
+  std::atomic<int> refcount{1};
 
   // settings for each defaults class
   std::vector<mjCDef*> defaults_;

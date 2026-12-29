@@ -129,7 +129,6 @@ these components fit together for offscreen rendering:
    mjrfSceneParams scene_params;
    mjrf_defaultSceneParams(&scene_params);
    auto scene = mujoco::CreateScene(ctx.get(), scene_params);
-   mjrf_configureSceneFromModel(scene.get(), m);
 
    // create retained model components and decoration helper
    auto model_resources   = std::make_unique<ModelResources>(m, ctx.get());
@@ -156,12 +155,11 @@ these components fit together for offscreen rendering:
    // submit render and pixel-readback requests and wait for completion
    mjrfRenderRequest request;
    mjrf_defaultRenderRequest(&request);
-   request.scene               = scene.get();
-   request.camera              = mjv_camera2GLCamera(m, d, &cam);
-   request.viewport            = viewport;
-   request.target              = render_target.get();
-   request.headlight    = m->vis.headlight.active;
-   request.headlight_intensity = model_lights->GetHeadlightIntensity();
+   mjrf_modelRenderOpts(&request.render_opts, m);
+   request.scene    = scene.get();
+   request.camera   = mjv_camera2GLCamera(m, d, &cam);
+   request.viewport = viewport;
+   request.target   = render_target.get();
 
    mjrfReadRequest read_request;
    mjrf_defaultReadRequest(&read_request);
@@ -192,8 +190,7 @@ objects are configured and drawn.
    :ref:`mjrfContext` is the entry point to the Filament renderer. Unlike the classic :ref:`mjrContext`, it manages its
    own graphics context (OpenGL or Vulkan, selected via :ref:`mjrGraphicsApi` in :ref:`mjrfContextConfig`, with optional
    window handle or headless software rendering) and is independent of any single :ref:`mjModel`. A :ref:`mjrfScene` is
-   a container of lights, renderables, and an optional skybox texture; scene-level rendering options and custom
-   ``filament.*`` flags from a model are applied via :ref:`mjrf_configureSceneFromModel`.
+   a container of lights, renderables, and an optional skybox texture.
 
 **Meshes and textures** (:ref:`mjrfMesh`, :ref:`mjrfTexture`)
    GPU geometry and image assets are created once and retained across frames. :ref:`mjrfMesh` stores vertex attributes
@@ -226,17 +223,18 @@ objects are configured and drawn.
 **Lights** (:ref:`mjrfLight`)
    :ref:`mjrfLight` represents directional, spot, point, or image-based (IBL environment cubemap) light sources added to
    a scene via :ref:`mjrf_addSceneLight`. Their poses, intensities (in candela), colors, and shadow map resolutions
-   can be updated dynamically. Note that the camera-aligned **headlight** is specified on :ref:`mjrfRenderRequest`
-   (with intensity in lux) rather than as a scene light, so rendering the same scene from multiple cameras does not
-   cross-illuminate views.
+   can be updated dynamically. Note that the camera-aligned **headlight** is specified via :ref:`mjrfRenderOpts` on
+   :ref:`mjrfRenderRequest` (with intensity in lux) rather than as a scene light, so rendering the same scene from
+   multiple cameras does not cross-illuminate views.
 
 **Render targets, requests, and frame handles** (:ref:`mjrfRenderTarget`, :ref:`mjrfRenderRequest`, :ref:`mjrfReadRequest`)
    Rendering is submitted in batches via :ref:`mjrf_render`. Each :ref:`mjrfRenderRequest` pairs an :ref:`mjrfScene`
    with a camera (``mjrCamera``), viewport, optional offscreen :ref:`mjrfRenderTarget` (or ``NULL`` for the native
    window), draw mode (:ref:`mjrDrawMode`: default, no-textures, wireframe, depth, solver islands, or segmentation by
-   ID/color), and per-view flags (shadows, reflections, post-processing, headlight). Because camera and draw mode belong
-   to the request rather than the scene, a single retained :ref:`mjrfScene` can be rendered from multiple cameras or in
-   multiple draw modes in one call. Offscreen pixel readbacks are requested alongside render requests via
+   ID/color), and per-request rendering options (:ref:`mjrfRenderOpts`, which can be populated from a model's settings
+   and custom ``filament.*`` flags via :ref:`mjrf_modelRenderOpts`). Because camera, draw mode, and rendering options
+   belong to the request rather than the scene, a single retained :ref:`mjrfScene` can be rendered from multiple cameras
+   or with different options in one call. Offscreen pixel readbacks are requested alongside render requests via
    :ref:`mjrfReadRequest`. :ref:`mjrf_render` dispatches work to a dedicated render thread and returns an
    ``mjrfFrameHandle``, which the caller synchronizes on with :ref:`mjrf_waitForFrame`. Despite using an internal render
    thread, the ``mjrf`` API is not thread-safe and all calls must be made from a single thread.
@@ -385,9 +383,9 @@ stabilizes, important flags will be promoted to first-class MJCF attributes.
 
 Most flags correspond directly to Filament's `rendering options
 <https://github.com/google/filament/blob/main/filament/include/filament/Options.h>`__ and are read by
-:ref:`mjrf_configureSceneFromModel`. Boolean flags are numerics taking values 0 or 1. Enum flags (e.g.
-``filament.ao.quality``) take string values that correspond to the underlying enum's name identifier. Flags not
-specified in the model use the defaults listed below. All flag names begin with ``filament.``
+:ref:`mjrf_modelRenderOpts`. Boolean flags are numerics taking values 0 or 1. Enum flags (e.g. ``filament.ao.quality``)
+take string values that correspond to the underlying enum's name identifier. Flags not specified in the model use the
+defaults listed below. All flag names begin with ``filament.``
 
 .. collapse:: Shadows
 
