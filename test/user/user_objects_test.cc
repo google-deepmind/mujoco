@@ -3556,6 +3556,36 @@ TEST_F(MjCTextureTest, ProceduralBuiltinsErrors) {
   expect_mod_err(0.0, 0.0, 1.0, 1.0, 0, nan, "softness");
 }
 
+TEST_F(MjCTextureTest, BuiltinColorsAreClamped) {
+  mjSpec* spec = mj_makeSpec();
+  mjsTexture* texture = mjs_addTexture(spec, nullptr);
+  mjs_setName(texture->element, "texture");
+  texture->type = mjTEXTURE_2D;
+  texture->builtin = mjBUILTIN_FLAT;
+  texture->width = texture->height = 1;
+  texture->rgb1[0] = -1;
+  texture->rgb1[1] = 3;
+  texture->rgb1[2] = std::numeric_limits<double>::quiet_NaN();
+  MjModelPtr m(mj_compile(spec, nullptr));
+  ASSERT_THAT(m.get(), NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(m->tex_data[0], 0);
+  EXPECT_EQ(m->tex_data[1], 255);
+  EXPECT_EQ(m->tex_data[2], 0);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MjCTextureTest, BuiltinCubeTooLarge) {
+  mjSpec* spec = mj_makeSpec();
+  mjsTexture* texture = mjs_addTexture(spec, nullptr);
+  mjs_setName(texture->element, "texture");
+  texture->type = mjTEXTURE_CUBE;
+  texture->builtin = mjBUILTIN_FLAT;
+  texture->width = 50000;  // width^2 overflows int
+  EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+  EXPECT_THAT(mjs_getError(spec), HasSubstr("width is too large"));
+  mj_deleteSpec(spec);
+}
+
 TEST_F(MjCTextureTest, BuiltinMustHaveThreeChannels) {
   for (int nchannel : {1, 4}) {
     mjSpec* spec = mj_makeSpec();
@@ -7932,6 +7962,22 @@ TEST_F(MujocoTest, CapstanXmlAndSpecRoundTrip) {
 
   mj_deleteSpec(copy);
   mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, SiteEqualityRequiresSecondSite) {
+  for (mjtEq type : {mjEQ_CONNECT, mjEQ_WELD}) {
+    mjSpec* spec = mj_makeSpec();
+    mjsBody* body = mjs_addBody(mjs_findBody(spec, "world"), nullptr);
+    mjsSite* site = mjs_addSite(body, nullptr);
+    mjs_setName(site->element, "s1");
+    mjsEquality* eq = mjs_addEquality(spec, nullptr);
+    eq->type = type;
+    eq->objtype = mjOBJ_SITE;
+    mjs_setString(eq->name1, "s1");
+    EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+    EXPECT_THAT(mjs_getError(spec), HasSubstr("second site is required"));
+    mj_deleteSpec(spec);
+  }
 }
 
 }  // namespace

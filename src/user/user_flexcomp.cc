@@ -6890,6 +6890,12 @@ void mjCFlex::CreateBVH() {
     nbvh++;
   }
 
+  if (!nbvh) {
+    throw mjCError(this,
+                   "flex has no collidable elements: activelayers must be positive, and a 3D flex "
+                   "must have a face which belongs to only one element");
+  }
+
   // create hierarchy
   tree.RemoveInactiveVolumes(nbvh);
   tree.CreateBVH(model, this);
@@ -7032,6 +7038,14 @@ void mjCFlex::CreateShell() {
           elemlayer[e2] = elemlayer[e1] + 1;  // better value found for e2: update
           change        = true;
         }
+      }
+    }
+
+    for (int e = 0; e < nelem; e++) {
+      if (elemlayer[e] > nelem) {
+        throw mjCError(this,
+                       "3D flex element has no path to a boundary face; every 3D component must "
+                       "have a face which belongs to only one element");
       }
     }
   }

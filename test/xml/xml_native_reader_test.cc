@@ -6488,5 +6488,69 @@ TEST_F(XMLReaderTest, EmptyPluginInstanceName) {
   }
 }
 
+TEST_F(XMLReaderTest, ConnectEmptyAnchor) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="a">
+        <freejoint/>
+        <geom size="1"/>
+      </body>
+    </worldbody>
+    <equality>
+      <connect body1="a" anchor=""/>
+    </equality>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(model.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("non-empty anchor"));
+}
+
+TEST_F(XMLReaderTest, ConnectAndWeldEmptySite) {
+  const char* kCases[] = {
+      R"(<connect site1="s1" site2=""/>)",
+      R"(<connect site1="" site2="s1"/>)",
+      R"(<weld site1="s1" site2=""/>)",
+      R"(<weld site1="" site2="s1"/>)",
+  };
+  for (const char* eq : kCases) {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <worldbody>
+        <body>
+          <freejoint/>
+          <geom size="1"/>
+          <site name="s1"/>
+        </body>
+      </worldbody>
+      <equality>
+        )") + eq + R"(
+      </equality>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr model =
+        LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(model.get(), IsNull()) << eq;
+    EXPECT_THAT(error.data(), HasSubstr("non-empty site1 and site2")) << eq;
+  }
+}
+
+TEST_F(XMLReaderTest, ModelAssetMissingFile) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="child"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(model.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("required attribute missing: 'file'"));
+}
+
 }  // namespace
 }  // namespace mujoco
