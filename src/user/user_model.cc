@@ -955,9 +955,13 @@ static void DeleteInstances(std::vector<T*>& instances, const T* primary) {
 
 // remove the element from the model
 void mjCModel::operator-=(mjsElement* el) {
+  if (el->elemtype == mjOBJ_MODEL) { throw mjCError(nullptr, "model spec cannot be deleted"); }
   if (el->elemtype != mjOBJ_DEFAULT) {
     if (static_cast<mjCBase*>(el)->model != this) {
       throw mjCError(nullptr, "element is not in this model");
+    }
+    if (el == bodies_[0]->spec.element) {
+      throw mjCError(nullptr, "the world body cannot be deleted");
     }
   } else {
     if (static_cast<mjCDef*>(el)->model != this) {
@@ -5944,6 +5948,9 @@ void mjCModel::CheckNameChange(mjtObj             type,
     slot = type;
   } else {
     return;
+  }
+  if (type == mjOBJ_BODY && oldname == "world" && newname != "world") {
+    throw mjCError(nullptr, "the world body cannot be renamed");
   }
   if (!newname.empty() && newname != oldname && names_[slot].count(newname)) {
     string msg = "repeated name '" + newname + "' in " + mju_type2Str(type);

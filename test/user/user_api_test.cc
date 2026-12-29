@@ -1439,6 +1439,45 @@ TEST_F(MujocoTest, SetNameDetectsRepeatedNamesFromXML) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(MujocoTest, DeleteWorldBodyAndSpecRejected) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  ASSERT_THAT(world, NotNull());
+
+  EXPECT_EQ(mjs_delete(spec, world->element), -1);
+  EXPECT_STREQ(mjs_getError(spec), "Error: the world body cannot be deleted");
+
+  EXPECT_EQ(mjs_delete(spec, spec->element), -1);
+  EXPECT_STREQ(mjs_getError(spec), "Error: model spec cannot be deleted");
+
+  EXPECT_EQ(mjs_findBody(spec, "world"), world);
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, RenameWorldBodyRejected) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  ASSERT_THAT(world, NotNull());
+
+  EXPECT_EQ(mjs_setName(world->element, "other"), -1);
+  EXPECT_STREQ(mjs_getError(spec), "Error: the world body cannot be renamed");
+  EXPECT_STREQ(mjs_getString(mjs_getName(world->element)), "world");
+
+  EXPECT_EQ(mjs_setName(world->element, ""), -1);
+  EXPECT_STREQ(mjs_getString(mjs_getName(world->element)), "world");
+
+  EXPECT_EQ(mjs_setName(world->element, "world"), 0);
+
+  mjsBody* child = mjs_addBody(world, nullptr);
+  EXPECT_EQ(mjs_setName(child->element, "world"), -1);
+  EXPECT_STREQ(mjs_getError(spec), "Error: repeated name 'world' in body");
+
+  mj_deleteSpec(spec);
+}
+
 TEST_F(MujocoTest, SignatureTracksCompilation) {
   mjSpec* spec = mj_makeSpec();
   mjsBody* body = mjs_addBody(mjs_findBody(spec, "world"), 0);
