@@ -247,12 +247,14 @@ MJAPI mjtNum mjc_GeomDist(const mjModel* m, const mjData* d, int gi, const mjtNu
                           const mjtNum* gmat, const mjtNum* x, mjtNum* n, mjtNum distmax);
 
 // world-space corner features of geom gi at pose gpos/gmat (out sized by the caller): box corners,
-// mesh vertices, a sphere's center, a capsule's axis endpoints; return count
+// mesh vertices, a sphere's center, a capsule's axis endpoints, points on the surface of a cylinder
+// (32) or ellipsoid (114); return count
 MJAPI int mjc_GeomVerts(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* gmat,
                         mjtNum* out);
 
 // world-space edge features of geom gi at pose gpos/gmat (out sized by the caller): box edges,
-// mesh hull edges, a capsule's axis; return count
+// mesh hull edges, a capsule's axis, lines between the points on a cylinder (48) or ellipsoid
+// (240); return count
 MJAPI int mjc_GeomEdges(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* gmat,
                         mjtNum* out);
 
