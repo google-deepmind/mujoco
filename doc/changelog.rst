@@ -28,6 +28,9 @@ Engine
     ``mjd_rne_vel`` is ~3.7--20x faster on x86-64 (~2.9--14x on ARM64), speeding up full ``implicit`` steps by
     ~1.8--2.9x on tested CPU scenes (~1.3--1.7x on humanoid GPU scenes at large batch size); changed floating-point
     summation order shifts ``implicit`` outputs slightly (~1e-11 on the ``Implicit`` golden).
+  - Optimized tree-sparse LU factorization (``mju_factorLUSparse``) with direct symmetric-ancestor walks, a 2-pivot
+    SIMD dense-chain update, and DFS-contiguous upper-slice updates (bit-exact; ~2.4--11x faster on x86-64,
+    ~2.2--8.9x on ARM64, speeding up standalone :ref:`mj_implicit` by ~1.1--1.5x on x86-64).
 
 Compiler
 ^^^^^^^^

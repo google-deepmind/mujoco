@@ -2719,7 +2719,8 @@ void mj_implicitSkip(const mjModel* m, mjData* d, int skipfactor) {
     // standard factorization (implicit / implicitfast)
     int clamped;
     if (m->opt.integrator == mjINT_IMPLICIT) {
-      int* scratch = mjSTACKALLOC(d, nv, int);
+      // scratch is indexed by dof id, so size it to m->nv rather than nv
+      int* scratch = mjSTACKALLOC(d, m->nv, int);
       clamped = mju_factorLUSparse(d->qLU, nv, scratch,
                                    m->D_rownnz, m->D_rowadr, m->D_colind, dof_awake_ind);
     } else {

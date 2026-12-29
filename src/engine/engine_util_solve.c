@@ -2549,95 +2549,177 @@ void mju_solveLU6(mjtNum x[6], const mjtNum LU[36], const mjtNum b[6], const int
 
 //------------------------------ sparse LU factorization -------------------------------------------
 
-// sparse reverse-order LU factorization, no fill-in (assuming tree topology)
-//   result: LU = L + U; original = (U+I) * L; scratch size is n
+// report sparse LU structural error out of line to keep mjLogMessage off the hot stack frame
+static mjNOINLINE void factorLUError(const char* func, int line, const char* msg) {
+  mjLogMessage err = {.level = mjLOG_ERROR,
+                      .func = func,
+                      .file = __FILE__,
+                      .line = line};
+  snprintf(err.subject, sizeof(err.subject), "%s", msg);
+  mju_message(&err);
+}
+
+
+// res[0..n-1] = (res + vec0*scl0) + vec1*scl1 for disjoint rows (bit-exact sequential order)
+static inline void factorLUAddToScl2(mjtNum* restrict res, const mjtNum* restrict vec0,
+                                     const mjtNum* restrict vec1,
+                                     mjtNum scl0, mjtNum scl1, int n) {
+  int q = 0;
+  if (n >= 4) {
+    mjtNum4 s0 = v4_splat(scl0);
+    mjtNum4 s1 = v4_splat(scl1);
+    for (; q <= n - 4; q += 4) {
+      mjtNum4 rv = v4_add(v4_load(res + q), v4_mul(v4_load(vec0 + q), s0));
+      v4_store(res + q, v4_add(rv, v4_mul(v4_load(vec1 + q), s1)));
+    }
+  }
+  for (; q < n; q++) {
+    res[q] = (res[q] + vec0[q] * scl0) + vec1[q] * scl1;
+  }
+}
+
+
+// fuse elimination of two consecutive dense-chain pivots i and j1 = coli[diag_i-1] (diag_i >= 1);
+// return 1 if row j1's pivot was clamped, 0 otherwise
+static mjNOINLINE int factorLUUpdateDenseChain2(mjtNum* LU, int* restrict remaining,
+                                                const int* restrict rowadr,
+                                                const int* restrict coli, const mjtNum* LUi0,
+                                                int diag_i, mjtNum piv0) {
+  int diag1 = diag_i - 1;
+  int j1 = coli[diag1];
+  mjtNum* LUj1 = LU + rowadr[j1];
+  remaining[j1] = diag1;
+
+  // eliminate row i into row j1 first so j1's pivot is finalized
+  mjtNum top = LUj1[diag_i] / piv0;
+  LUj1[diag_i] = top;
+  mji_addToScl(LUj1, LUi0, -top, diag_i);
+
+  // near-singular pivot of row j1: clamp, preserving the sign
+  int j1_clamped = 0;
+  mjtNum piv1 = LUj1[diag1];
+  if (mju_abs(piv1) < mjMINVAL) {
+    piv1 = piv1 < 0 ? -mjMINVAL : mjMINVAL;
+    LUj1[diag1] = piv1;
+    j1_clamped = 1;
+  }
+
+  // eliminate rows i then j1 into each shared ancestor in a single pass
+  mjtNum ui_diag1 = LUi0[diag1];
+  for (int t=0; t < diag1; t++) {
+    int j = coli[t];
+    remaining[j] = diag1;
+    mjtNum* LUj = LU + rowadr[j];
+    mjtNum LUji0 = LUj[diag_i] / piv0;
+    LUj[diag_i] = LUji0;
+    mjtNum f0 = -LUji0;
+    mjtNum LUji1 = (LUj[diag1] + ui_diag1 * f0) / piv1;
+    LUj[diag1] = LUji1;
+    factorLUAddToScl2(LUj, LUi0, LUj1, f0, -LUji1, diag1);
+  }
+  return j1_clamped;
+}
+
+
+// eliminate pivot row i into all diag_i ancestors assuming DFS-preorder tree sparsity
+static mjNOINLINE void factorLUUpdateBranched(mjtNum* LU, int* restrict remaining,
+                                              const int* restrict rowadr,
+                                              const int* restrict coli, const mjtNum* LUi,
+                                              int diag_i, mjtNum piv) {
+  for (int t=0; t < diag_i; t++) {
+    int j = coli[t];
+    int rem_j = remaining[j] - 1;
+    remaining[j] = rem_j;
+
+    // (j,i) = (j,i) / (i,i)
+    mjtNum* LUj = LU + rowadr[j];
+    mjtNum LUji = LUj[rem_j] / piv;
+    LUj[rem_j] = LUji;
+    mjtNum neg = -LUji;
+
+    // prefix 0..t always matches row i; extends to diag_i when rem_j == diag_i
+    int prefix = rem_j == diag_i ? diag_i : t + 1;
+    mji_addToScl(LUj, LUi, neg, prefix);
+
+    // DFS-contiguous strict upper entries j < k < i lie at offset t + (k - j)
+    if (prefix < diag_i) {
+      mjtNum* LUj_sub = LUj + t;
+      for (int s=t+1; s < diag_i; s++) {
+        LUj_sub[coli[s]-j] += LUi[s] * neg;
+      }
+    }
+  }
+}
+
+
+// sparse reverse-order LU factorization, no fill-in (assuming DFS-preorder tree sparsity)
+//   result: LU = L + U; original = (U+I) * L
+//   index (if given): sorted ascending union of complete trees
+//   scratch: size n when index is NULL, or > max(index) otherwise (only scratch[index] touched)
 //   clamp pivots with magnitude below mjMINVAL, return first clamped dof index or -1 if none
 int mju_factorLUSparse(mjtNum* LU, int n, int* scratch,
                        const int* rownnz, const int* rowadr, const int* colind,
                        const int* index) {
+  if (n <= 0) {
+    return -1;
+  }
+
   int* remaining = scratch;
   int clamped = -1;
 
-  // set remaining = rownnz
+  // set remaining = rownnz for active rows
   if (index) {
-    for (int i=0; i < n; i++) {
-      remaining[i] = rownnz[index[i]];
+    for (int r=0; r < n; r++) {
+      int i = index[r];
+      remaining[i] = rownnz[i];
     }
   } else {
     mju_copyInt(remaining, rownnz, n);
   }
 
-  // diagonal elements (i,i)
-  for (int r=n-1; r >= 0; r--) {
+  // diagonal elements (i,i) in reverse order
+  for (int r=n-1; r >= 0; ) {
     int i = index ? index[r] : r;
+    int adr_i = rowadr[i];
+    int diag_i = remaining[i] - 1;
+    remaining[i] = diag_i;
 
-    // get address of last remaining element of row i, adjust remaining counter
-    int ii = rowadr[i] + remaining[r] - 1;
-    remaining[r]--;
+    mjtNum* LUi = LU + adr_i;
+    const int* coli = colind + adr_i;
 
-    // make sure ii is on diagonal
-    if (colind[ii] != i) {
-      mjERROR("missing diagonal element");
+    // make sure diag_i is on diagonal
+    if (diag_i < 0 || coli[diag_i] != i) {
+      factorLUError(__func__, __LINE__, "missing diagonal element");
+      return clamped;
     }
 
     // near-singular pivot: clamp, preserving the sign
-    if (mju_abs(LU[ii]) < mjMINVAL) {
-      LU[ii] = LU[ii] < 0 ? -mjMINVAL : mjMINVAL;
+    mjtNum piv = LUi[diag_i];
+    if (mju_abs(piv) < mjMINVAL) {
+      piv = piv < 0 ? -mjMINVAL : mjMINVAL;
+      LUi[diag_i] = piv;
       if (clamped < 0) {
         clamped = i;
       }
     }
 
-    // rows j above i
-    for (int c=r-1; c >= 0; c--) {
-      int j = index ? index[c] : c;
-
-      // get address of last remaining element of row j
-      int ji = rowadr[j] + remaining[c] - 1;
-
-      // process row j if (j,i) is non-zero
-      if (colind[ji] == i) {
-        // adjust remaining counter
-        remaining[c]--;
-
-        // (j,i) = (j,i) / (i,i)
-        LU[ji] = LU[ji] / LU[ii];
-        mjtNum LUji = LU[ji];
-
-        // (j,k) = (j,k) - (i,k) * (j,i) for k<i; handle incompatible sparsity
-        int icnt = rowadr[i], jcnt = rowadr[j];
-        while (jcnt < rowadr[j]+remaining[c]) {
-          // both non-zero
-          if (colind[icnt] == colind[jcnt]) {
-            // update LU, advance counters
-            LU[jcnt++] -= LU[icnt++] * LUji;
-          }
-
-          // only (j,k) non-zero
-          else if (colind[icnt] > colind[jcnt]) {
-            // advance j counter
-            jcnt++;
-          }
-
-          // only (i,k) non-zero
-          else {
-            mjERROR("requires fill-in");
-          }
-        }
-
-        // make sure both rows fully processed
-        if (icnt != rowadr[i]+remaining[r] || jcnt != rowadr[j]+remaining[c]) {
-          mjERROR("row processing incomplete");
-        }
-      }
+    // root row has no strict ancestors above it
+    if (!diag_i) {
+      r--;
+      continue;
     }
-  }
 
-  // make sure remaining points to diagonal
-  for (int r=0; r < n; r++) {
-    int i = index ? index[r] : r;
-    if (remaining[r] < 0 || colind[rowadr[i]+remaining[r]] != i) {
-      mjERROR("unexpected sparse matrix structure");
+    // if root ancestor coli[0] has only diag_i+1 entries left, all ancestors have rem_j == diag_i
+    if (remaining[coli[0]] == diag_i + 1 && r > 0 &&
+        (index ? index[r-1] : r - 1) == coli[diag_i-1]) {
+      if (factorLUUpdateDenseChain2(LU, remaining, rowadr, coli, LUi, diag_i, piv) &&
+          clamped < 0) {
+        clamped = coli[diag_i-1];
+      }
+      r -= 2;
+    } else {
+      factorLUUpdateBranched(LU, remaining, rowadr, coli, LUi, diag_i, piv);
+      r--;
     }
   }
 

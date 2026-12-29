@@ -19,13 +19,17 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <random>
+#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -4070,6 +4074,514 @@ TEST_F(DenseCholSolveTest, SizesInPlaceAndUpperPoisoned) {
         EXPECT_EQ(x[i], 0) << "block-diagonal n=" << n << " i=" << i;
       }
     }
+  }
+}
+
+// --------------------------- mju_factorLUSparse ------------------------------
+
+using SparseLUTest = MujocoTest;
+
+// verbatim pre-optimization mju_factorLUSparse for bit-exact parity checks
+int RefFactorLUSparse(mjtNum* LU, int n, int* scratch, const int* rownnz,
+                      const int* rowadr, const int* colind, const int* index) {
+  int* remaining = scratch;
+  int clamped = -1;
+
+  if (index) {
+    for (int i = 0; i < n; i++) {
+      remaining[i] = rownnz[index[i]];
+    }
+  } else if (n > 0) {
+    std::copy_n(rownnz, n, remaining);
+  }
+
+  for (int r = n - 1; r >= 0; r--) {
+    int i = index ? index[r] : r;
+    int ii = rowadr[i] + remaining[r] - 1;
+    remaining[r]--;
+    EXPECT_EQ(colind[ii], i) << "missing diagonal element";
+
+    if (mju_abs(LU[ii]) < mjMINVAL) {
+      LU[ii] = LU[ii] < 0 ? -mjMINVAL : mjMINVAL;
+      if (clamped < 0) {
+        clamped = i;
+      }
+    }
+
+    for (int c = r - 1; c >= 0; c--) {
+      int j = index ? index[c] : c;
+      int ji = rowadr[j] + remaining[c] - 1;
+      if (colind[ji] == i) {
+        remaining[c]--;
+        LU[ji] = LU[ji] / LU[ii];
+        mjtNum LUji = LU[ji];
+
+        int icnt = rowadr[i], jcnt = rowadr[j];
+        while (jcnt < rowadr[j] + remaining[c]) {
+          if (colind[icnt] == colind[jcnt]) {
+            LU[jcnt++] -= LU[icnt++] * LUji;
+          } else if (colind[icnt] > colind[jcnt]) {
+            jcnt++;
+          } else {
+            ADD_FAILURE() << "requires fill-in";
+            return clamped;
+          }
+        }
+        EXPECT_EQ(icnt, rowadr[i] + remaining[r]);
+        EXPECT_EQ(jcnt, rowadr[j] + remaining[c]);
+      }
+    }
+  }
+
+  for (int r = 0; r < n; r++) {
+    int i = index ? index[r] : r;
+    EXPECT_GE(remaining[r], 0);
+    EXPECT_EQ(colind[rowadr[i] + remaining[r]], i);
+  }
+  return clamped;
+}
+
+struct TreeDSparse {
+  int nv = 0;
+  int nD = 0;
+  vector<int> rownnz;
+  vector<int> rowadr;
+  vector<int> diag;
+  vector<int> colind;
+};
+
+// build D-like symmetric tree CSR from parent array (parent[i] < i)
+TreeDSparse BuildDSparseFromParents(const vector<int>& parent) {
+  TreeDSparse d;
+  d.nv = static_cast<int>(parent.size());
+  d.rownnz.assign(d.nv, 0);
+  d.rowadr.resize(d.nv);
+  d.diag.resize(d.nv);
+  for (int i = d.nv - 1; i >= 0; i--) {
+    d.rownnz[i]++;
+    for (int j = parent[i]; j >= 0; j = parent[j]) {
+      d.rownnz[i]++;
+      d.rownnz[j]++;
+    }
+  }
+  int adr = 0;
+  for (int i = 0; i < d.nv; i++) {
+    d.rowadr[i] = adr;
+    adr += d.rownnz[i];
+  }
+  d.nD = adr;
+  d.colind.resize(d.nD);
+  vector<int> rem = d.rownnz;
+  for (int i = d.nv - 1; i >= 0; i--) {
+    d.colind[d.rowadr[i] + --rem[i]] = i;
+    for (int j = parent[i]; j >= 0; j = parent[j]) {
+      d.colind[d.rowadr[i] + --rem[i]] = j;
+      d.colind[d.rowadr[j] + --rem[j]] = i;
+    }
+  }
+  for (int i = 0; i < d.nv; i++) {
+    int k = 0;
+    while (d.colind[d.rowadr[i] + k] < i) k++;
+    d.diag[i] = k;
+  }
+  return d;
+}
+
+TreeDSparse CopyModelDSparse(const mjModel* m) {
+  TreeDSparse d;
+  d.nv = m->nv;
+  d.nD = m->nD;
+  d.rownnz.assign(m->D_rownnz, m->D_rownnz + m->nv);
+  d.rowadr.assign(m->D_rowadr, m->D_rowadr + m->nv);
+  d.diag.assign(m->D_diag, m->D_diag + m->nv);
+  d.colind.assign(m->D_colind, m->D_colind + m->nD);
+  return d;
+}
+
+// build diagonally dominant asymmetric matrix with D sparsity
+vector<mjtNum> MakeAsymmetricDMatrix(const TreeDSparse& sp, uint64_t seed) {
+  std::mt19937_64 rng(seed);
+  std::normal_distribution<double> dist(0.0, 1.0);
+  vector<mjtNum> A(sp.nD);
+  for (int i = 0; i < sp.nv; i++) {
+    mjtNum row_sum = 0;
+    for (int k = 0; k < sp.rownnz[i]; k++) {
+      if (k == sp.diag[i]) continue;
+      mjtNum v = static_cast<mjtNum>(dist(rng));
+      A[sp.rowadr[i] + k] = v;
+      row_sum += mju_abs(v);
+    }
+    // alternate pivot sign occasionally to exercise signed diagonals
+    mjtNum sign = (i % 7 == 3) ? -1 : 1;
+    A[sp.rowadr[i] + sp.diag[i]] =
+        sign * (row_sum + static_cast<mjtNum>(2.0 + std::abs(dist(rng))));
+  }
+  return A;
+}
+
+void CheckBitExactLU(const TreeDSparse& sp, const vector<mjtNum>& A,
+                     const vector<int>* index, uint64_t rhs_seed,
+                     bool check_dense_solve, const string& label) {
+  const int n = index ? static_cast<int>(index->size()) : sp.nv;
+  const int* idx_ptr = index ? index->data() : nullptr;
+
+  vector<mjtNum> LU_got = A;
+  vector<mjtNum> LU_ref = A;
+  // leave scratch_got uninitialized so MSan catches reads of sleeping slots
+  std::unique_ptr<int[]> scratch_got(sp.nv > 0 ? new int[sp.nv] : nullptr);
+  vector<int> scratch_ref(sp.nv, 0x5a5a5a5a);
+
+  int clamped_got =
+      mju_factorLUSparse(LU_got.data(), n, scratch_got.get(), sp.rownnz.data(),
+                         sp.rowadr.data(), sp.colind.data(), idx_ptr);
+  int clamped_ref =
+      RefFactorLUSparse(LU_ref.data(), n, scratch_ref.data(), sp.rownnz.data(),
+                        sp.rowadr.data(), sp.colind.data(), idx_ptr);
+  EXPECT_EQ(clamped_got, clamped_ref) << label;
+
+  for (int k = 0; k < sp.nD; k++) {
+    EXPECT_EQ(std::memcmp(&LU_got[k], &LU_ref[k], sizeof(mjtNum)), 0)
+        << label << " k=" << k << " got=" << LU_got[k] << " ref=" << LU_ref[k];
+  }
+
+  if (check_dense_solve && clamped_ref < 0 && sp.nv > 0 && !index) {
+    std::mt19937_64 rng(rhs_seed);
+    std::normal_distribution<double> dist(0.0, 1.0);
+    vector<mjtNum> b(sp.nv), x(sp.nv), Ax(sp.nv);
+    for (int i = 0; i < sp.nv; i++) b[i] = static_cast<mjtNum>(dist(rng));
+
+    mju_solveLUSparse(x.data(), LU_got.data(), b.data(), sp.nv,
+                      sp.rownnz.data(), sp.rowadr.data(), sp.diag.data(),
+                      sp.colind.data(), nullptr);
+
+    vector<mjtNum> dense(sp.nv * sp.nv, 0);
+    mju_sparse2dense(dense.data(), A.data(), sp.nv, sp.nv, sp.rownnz.data(),
+                     sp.rowadr.data(), sp.colind.data());
+    mju_mulMatVec(Ax.data(), dense.data(), x.data(), sp.nv, sp.nv);
+
+    EXPECT_THAT(Ax, Pointwise(MjNear(1e-12, 1e-4), b)) << label << " residual";
+
+    vector<mjtNum> dense_lu = dense;
+    vector<mjtNum> x_dense(sp.nv);
+    vector<int> pivot(sp.nv);
+    ASSERT_EQ(mju_factorLU(dense_lu.data(), sp.nv, pivot.data()), 1) << label;
+    mju_solveLU(x_dense.data(), dense_lu.data(), b.data(), pivot.data(), sp.nv);
+    EXPECT_THAT(x, Pointwise(MjNear(1e-12, 1e-4), x_dense))
+        << label << " vs dense LU";
+  }
+}
+
+string MakeSerialChainXml(int n) {
+  std::ostringstream out;
+  out << "<mujoco>\n  <worldbody>\n";
+  for (int i = 0; i < n; i++) {
+    out << "    <body pos=\"0.1 0 0\">\n"
+        << "      <joint type=\"hinge\"/>\n"
+        << "      <geom size=\"0.05\" contype=\"0\" conaffinity=\"0\"/>\n";
+  }
+  for (int i = 0; i < n; i++) out << "    </body>\n";
+  out << "  </worldbody>\n</mujoco>\n";
+  return out.str();
+}
+
+void AppendKaryTreeXml(std::ostringstream& out, int& remaining, int bf) {
+  if (remaining <= 0) return;
+  remaining--;
+  out << "    <body pos=\"0.1 0.05 0\">\n"
+      << "      <joint type=\"hinge\"/>\n"
+      << "      <geom size=\"0.05\" contype=\"0\" conaffinity=\"0\"/>\n";
+  for (int c = 0; c < bf && remaining > 0; c++) {
+    int sub = (remaining + (bf - c) - 1) / (bf - c);
+    remaining -= sub;
+    int sub_copy = sub;
+    AppendKaryTreeXml(out, sub_copy, bf);
+  }
+  out << "    </body>\n";
+}
+
+string MakeKaryTreeXml(int n, int bf) {
+  std::ostringstream out;
+  out << "<mujoco>\n  <worldbody>\n";
+  int rem = n;
+  AppendKaryTreeXml(out, rem, bf);
+  out << "  </worldbody>\n</mujoco>\n";
+  return out.str();
+}
+
+TEST_F(SparseLUTest, EmptyAndMissingDiagonal) {
+  EXPECT_EQ(mju_factorLUSparse(nullptr, 0, nullptr, nullptr, nullptr, nullptr,
+                               nullptr),
+            -1);
+
+  mjtNum LU[1] = {1};
+  int scratch[1] = {0};
+  int rownnz[1] = {1};
+  int rowadr[1] = {0};
+  int colind[1] = {1};
+  string err = MjuErrorMessageFrom(mju_factorLUSparse)(LU, 1, scratch, rownnz,
+                                                       rowadr, colind, nullptr);
+  EXPECT_EQ(err, "missing diagonal element");
+
+  rownnz[0] = 0;
+  string empty_err = MjuErrorMessageFrom(mju_factorLUSparse)(
+      LU, 1, scratch, rownnz, rowadr, colind, nullptr);
+  EXPECT_EQ(empty_err, "missing diagonal element");
+}
+
+TEST_F(SparseLUTest, SerialChains) {
+  for (int n : {1, 2, 3, 4, 5, 9, 10, 50}) {
+    MjModelPtr m = LoadModelFromString(MakeSerialChainXml(n));
+    ASSERT_NE(m, nullptr);
+    ASSERT_EQ(m->nv, n);
+    TreeDSparse sp = CopyModelDSparse(m.get());
+    vector<mjtNum> A = MakeAsymmetricDMatrix(sp, 100 + n);
+    CheckBitExactLU(sp, A, nullptr, 200 + n, /*check_dense_solve=*/true,
+                    "serial" + std::to_string(n));
+  }
+}
+
+TEST_F(SparseLUTest, BranchedTrees) {
+  for (auto [bf, n] : vector<std::pair<int, int>>{
+           {2, 7}, {2, 15}, {2, 63}, {3, 13}, {3, 40}}) {
+    MjModelPtr m = LoadModelFromString(MakeKaryTreeXml(n, bf));
+    ASSERT_NE(m, nullptr);
+    ASSERT_EQ(m->nv, n);
+    TreeDSparse sp = CopyModelDSparse(m.get());
+    vector<mjtNum> A = MakeAsymmetricDMatrix(sp, 300 + bf * 100 + n);
+    CheckBitExactLU(sp, A, nullptr, 400 + bf * 100 + n,
+                    /*check_dense_solve=*/true,
+                    "bf" + std::to_string(bf) + "_" + std::to_string(n));
+  }
+}
+
+TEST_F(SparseLUTest, InterleavedChains) {
+  // interleaved two-chain forest: remaining[coli[0]] == diag_i + 1 with
+  // prev != coli[diag_i - 1], routed through factorLUUpdateBranched
+  int n = 16;
+  vector<int> parent(n, -1);
+  for (int i = 2; i < n; i++) parent[i] = i - 2;
+  TreeDSparse sp = BuildDSparseFromParents(parent);
+  vector<mjtNum> A = MakeAsymmetricDMatrix(sp, 701);
+  CheckBitExactLU(sp, A, nullptr, 702, /*check_dense_solve=*/true,
+                  "interleaved_chains");
+}
+
+TEST_F(SparseLUTest, HumanoidAndComplexJoints) {
+  {
+    MjModelPtr m(LoadModelFromPath("humanoid/humanoid.xml"));
+    ASSERT_NE(m, nullptr);
+    TreeDSparse sp = CopyModelDSparse(m.get());
+    vector<mjtNum> A = MakeAsymmetricDMatrix(sp, 801);
+    CheckBitExactLU(sp, A, nullptr, 802, /*check_dense_solve=*/true,
+                    "humanoid");
+  }
+
+  static constexpr char kComplexXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0" armature="0.1"/>
+        <joint type="slide" axis="0 1 0" armature="0.1"/>
+        <joint type="hinge" axis="0 0 1" armature="0.1"/>
+        <joint type="ball" armature="0.1"/>
+        <geom size="0.1"/>
+        <body pos="0.2 0 0">
+          <geom size="0.05"/>
+          <body pos="0.2 0 0">
+            <joint type="hinge" axis="1 0 0"/>
+            <geom size="0.05"/>
+          </body>
+        </body>
+      </body>
+      <body pos="1 0 0">
+        <freejoint/>
+        <geom size="0.1"/>
+        <body pos="0.2 0 0">
+          <geom size="0.05"/>
+          <body pos="0.2 0 0">
+            <joint type="ball"/>
+            <geom size="0.05"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr m = LoadModelFromString(kComplexXml);
+  ASSERT_NE(m, nullptr);
+  TreeDSparse sp = CopyModelDSparse(m.get());
+  vector<mjtNum> A = MakeAsymmetricDMatrix(sp, 803);
+  CheckBitExactLU(sp, A, nullptr, 804, /*check_dense_solve=*/true,
+                  "complex_joints");
+}
+
+TEST_F(SparseLUTest, DisjointTrees) {
+  std::ostringstream out;
+  out << "<mujoco>\n  <worldbody>\n";
+  for (int t = 0; t < 12; t++) {
+    out << "    <body pos=\"" << t << " 0 1\">\n";
+    if (t % 4 == 0) {
+      out << "      <joint type=\"slide\"/>\n";
+    } else if (t % 4 == 1) {
+      out << "      <joint type=\"ball\"/>\n";
+    } else if (t % 4 == 2) {
+      out << "      <freejoint/>\n";
+    } else {
+      out << "      <joint type=\"hinge\"/>\n"
+          << "      <body pos=\"0.1 0 0\">\n"
+          << "        <joint type=\"hinge\"/>\n"
+          << "        <geom size=\"0.05\"/>\n"
+          << "      </body>\n";
+    }
+    out << "      <geom size=\"0.05\"/>\n    </body>\n";
+  }
+  out << "  </worldbody>\n</mujoco>\n";
+  MjModelPtr m = LoadModelFromString(out.str());
+  ASSERT_NE(m, nullptr);
+  TreeDSparse sp = CopyModelDSparse(m.get());
+  vector<mjtNum> A = MakeAsymmetricDMatrix(sp, 901);
+  CheckBitExactLU(sp, A, nullptr, 902, /*check_dense_solve=*/true, "disjoint");
+}
+
+TEST_F(SparseLUTest, SleepSubsetUntouchedAndMSanSafe) {
+  static constexpr char kSleepXml[] = R"(
+  <mujoco>
+    <option integrator="implicit">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body pos="0 0 1" sleep="init">
+        <freejoint/>
+        <geom size="0.1"/>
+      </body>
+      <body pos="1 0 1">
+        <joint type="hinge"/>
+        <geom size="0.1"/>
+        <body pos="0.2 0 0">
+          <joint type="hinge"/>
+          <geom size="0.05"/>
+        </body>
+        <body pos="-0.2 0 0">
+          <joint type="hinge"/>
+          <geom size="0.05"/>
+        </body>
+      </body>
+      <body pos="2 0 1" sleep="init">
+        <joint type="slide"/>
+        <geom size="0.1"/>
+      </body>
+      <body pos="3 0 1">
+        <freejoint/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr m = LoadModelFromString(kSleepXml);
+  ASSERT_NE(m, nullptr);
+  MjDataPtr d = MakeData(m);
+  mj_step(m.get(), d.get());
+  ASSERT_GT(d->nv_awake, 0);
+  ASSERT_LT(d->nv_awake, m->nv);
+
+  TreeDSparse sp = CopyModelDSparse(m.get());
+  const mjtNum nan = std::numeric_limits<mjtNum>::quiet_NaN();
+
+  auto check_subset = [&](const vector<int>& subset, const string& label) {
+    vector<bool> awake(sp.nv, false);
+    for (int i : subset) awake[i] = true;
+    vector<mjtNum> A = MakeAsymmetricDMatrix(sp, 1000 + subset.size());
+    for (int i = 0; i < sp.nv; i++) {
+      if (!awake[i]) {
+        for (int k = 0; k < sp.rownnz[i]; k++) {
+          A[sp.rowadr[i] + k] = nan;
+        }
+      }
+    }
+    CheckBitExactLU(sp, A, &subset, 1100, /*check_dense_solve=*/false, label);
+  };
+
+  vector<int> model_awake(d->dof_awake_ind, d->dof_awake_ind + d->nv_awake);
+  check_subset(model_awake, "model_awake");
+  check_subset({}, "none_awake");
+
+  // also test single-tree subsets (only first and only last tree awake)
+  vector<int> first_tree, last_tree;
+  for (int i = 0; i < m->nv; i++) {
+    if (m->dof_treeid[i] == 0) first_tree.push_back(i);
+    if (m->dof_treeid[i] == m->ntree - 1) last_tree.push_back(i);
+  }
+  check_subset(first_tree, "first_tree");
+  check_subset(last_tree, "last_tree");
+}
+
+TEST_F(SparseLUTest, NearSingularZeroAndSignedZeroPivots) {
+  const mjtNum eps = mjMINVAL;
+  const vector<mjtNum> pivot_vals = {
+      static_cast<mjtNum>(0.0),        static_cast<mjtNum>(-0.0),
+      static_cast<mjtNum>(0.25) * eps, static_cast<mjtNum>(-0.25) * eps,
+      static_cast<mjtNum>(0.99) * eps, static_cast<mjtNum>(-0.99) * eps,
+      static_cast<mjtNum>(2.0) * eps,  static_cast<mjtNum>(-2.0) * eps,
+  };
+
+  // serial chain of length 6: covers chain2 (1,0), (3,2), (5,4)
+  vector<int> parent = {-1, 0, 1, 2, 3, 4};
+  TreeDSparse sp = BuildDSparseFromParents(parent);
+  for (int row = 0; row < sp.nv; row++) {
+    for (int p = 0; p < static_cast<int>(pivot_vals.size()); p++) {
+      vector<mjtNum> A(sp.nD, 0);
+      for (int i = 0; i < sp.nv; i++) {
+        A[sp.rowadr[i] + sp.diag[i]] = (i == row) ? pivot_vals[p] : 3;
+        for (int k = 0; k < sp.rownnz[i]; k++) {
+          if (k != sp.diag[i] && i != row &&
+              sp.colind[sp.rowadr[i] + k] != row) {
+            A[sp.rowadr[i] + k] = static_cast<mjtNum>(0.1 * ((i + k) % 3 - 1));
+          }
+        }
+      }
+      CheckBitExactLU(
+          sp, A, nullptr, 1200, /*check_dense_solve=*/false,
+          "clamp_row" + std::to_string(row) + "_p" + std::to_string(p));
+    }
+  }
+
+  // both pivots clamped inside a single chain2 pair (5 and 4) -> returns 5
+  {
+    vector<mjtNum> A(sp.nD, 0);
+    for (int i = 0; i < sp.nv; i++) A[sp.rowadr[i] + sp.diag[i]] = 3;
+    A[sp.rowadr[5] + sp.diag[5]] = -static_cast<mjtNum>(0.1) * eps;
+    A[sp.rowadr[4] + sp.diag[4]] = static_cast<mjtNum>(0.1) * eps;
+    A[sp.rowadr[2] + sp.diag[2]] = 0;
+    CheckBitExactLU(sp, A, nullptr, 1201, /*check_dense_solve=*/false,
+                    "clamp_both_chain2");
+  }
+
+  // induced cancellation on j1 = 4 after eliminating i = 5:
+  // A[4,4] - A[5,4] * (A[4,5] / A[5,5]) = 4 - 2 * (2 / 1) = 0
+  {
+    vector<mjtNum> A(sp.nD, 0);
+    for (int i = 0; i < sp.nv; i++) A[sp.rowadr[i] + sp.diag[i]] = 4;
+    A[sp.rowadr[5] + 5] = 1;
+    A[sp.rowadr[5] + 4] = 2;
+    A[sp.rowadr[4] + 5] = 2;
+    CheckBitExactLU(sp, A, nullptr, 1202, /*check_dense_solve=*/false,
+                    "induced_cancel");
+  }
+
+  // signed zeros in off-diagonals on a branched tree (N = 15)
+  {
+    MjModelPtr m = LoadModelFromString(MakeKaryTreeXml(15, 2));
+    ASSERT_NE(m, nullptr);
+    TreeDSparse bsp = CopyModelDSparse(m.get());
+    vector<mjtNum> A = MakeAsymmetricDMatrix(bsp, 1203);
+    for (int k = 0; k < bsp.nD; k += 5) {
+      A[k] = static_cast<mjtNum>(-0.0);
+    }
+    for (int i = 0; i < bsp.nv; i++) {
+      if (i % 4 == 0) A[bsp.rowadr[i] + bsp.diag[i]] = 20;
+    }
+    CheckBitExactLU(bsp, A, nullptr, 1204, /*check_dense_solve=*/false,
+                    "signed_zeros");
   }
 }
 
