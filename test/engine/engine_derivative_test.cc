@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstring>
 #include <random>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1401,6 +1402,324 @@ TEST_F(DerivativeTest, DenseSparseRneEquivalent) {
     mj_deleteData(data);
     mj_deleteModel(model);
   }
+}
+
+// verify RNE velocity derivative across joint types, welds, and edge cases
+TEST_F(DerivativeTest, RneVelEdgeCases) {
+  auto make_serial = [](int n) {
+    std::ostringstream os;
+    os << "<mujoco><option gravity=\"0.3 -0.5 -9.81\">"
+          "<flag contact=\"disable\"/></option><worldbody>";
+    for (int i = 0; i < n; i++) {
+      int ax = i % 3;
+      os << "<body pos=\"0 0 0.2\" euler=\"" << (13 * i % 37 - 18) << " "
+         << (7 * i % 29 - 14) << " " << (11 * i % 31 - 15) << "\">"
+         << "<joint axis=\"" << (ax == 0) << " " << (ax == 1) << " "
+         << (ax == 2) << "\"/>"
+         << "<geom type=\"capsule\" fromto=\"0 0 0 0 0 0.2\" size=\"0.03\""
+         << " mass=\"1\"/>";
+    }
+    for (int i = 0; i < n; i++) os << "</body>";
+    os << "</worldbody></mujoco>";
+    return os.str();
+  };
+
+  auto emit_tree = [](auto& self, std::ostringstream& os, int& rem,
+                      int id) -> void {
+    int ax = id % 3;
+    os << "<body pos=\"" << (0.1 * ((id % 3) - 1)) << " 0.05 0.15\""
+       << " euler=\"" << (17 * id % 41 - 20) << " " << (9 * id % 23 - 11)
+       << " 5\"><joint axis=\"" << (ax == 0) << " " << (ax == 1) << " "
+       << (ax == 2) << "\"/>"
+       << "<geom type=\"box\" size=\"0.03 0.04 0.08\" mass=\"0.8\"/>";
+    int children = std::min(2, rem);
+    rem -= children;
+    for (int c = 0; c < children; c++) {
+      int share = rem / (children - c);
+      rem -= share;
+      self(self, os, share, 2 * id + c + 1);
+    }
+    os << "</body>";
+  };
+  std::ostringstream tree_os;
+  tree_os << "<mujoco><option><flag contact=\"disable\"/></option><worldbody>";
+  int rem = 14;
+  emit_tree(emit_tree, tree_os, rem, 1);
+  tree_os << "</worldbody></mujoco>";
+
+  struct Case {
+    const char* name;
+    std::string xml;
+    bool disable_gravity;
+  };
+  const std::vector<Case> cases = {
+      {"empty",
+       R"(
+       <mujoco>
+         <worldbody/>
+       </mujoco>
+       )",
+       false},
+      {"single_ball",
+       R"(
+       <mujoco>
+         <option gravity="1 -2 -9.81"/>
+         <worldbody>
+           <body pos="0.2 -0.3 0.5" euler="25 -40 70">
+             <joint type="ball" pos=".02 -.01 .03"/>
+             <geom type="box" size=".1 .2 .3" mass="2.5"
+                   pos=".07 -.04 .09" euler="15 35 -20"/>
+           </body>
+         </worldbody>
+       </mujoco>
+       )",
+       false},
+      {"multi_joint_weld",
+       R"(
+       <mujoco>
+         <option gravity="0.4 -0.7 -9.81"/>
+         <worldbody>
+           <body pos="0.1 0.2 0.3" euler="10 -20 30">
+             <joint type="slide" axis="1 1 0"/>
+             <joint axis="0 1 1" pos=".05 0 -.02"/>
+             <joint axis="1 0 -1"/>
+             <joint type="ball" pos="-.03 .04 .01"/>
+             <geom type="box" size=".1 .15 .2" mass="1.7"
+                   pos=".03 -.02 .04" euler="12 -18 25"/>
+             <body pos=".1 .05 -.1" euler="30 10 -15">
+               <geom size=".05" mass="0.9"/>
+             </body>
+             <body pos="-.1 0 .2">
+               <inertial pos="0 0 0" mass="0" diaginertia="0 0 0"/>
+             </body>
+             <body pos="0 .12 .08" euler="-25 15 40">
+               <joint axis="0.3 -0.7 0.6"/>
+               <joint type="slide"/>
+               <geom type="capsule" fromto="0 0 0 .1 .2 .1"
+                     size=".02" mass="0.6"/>
+             </body>
+           </body>
+         </worldbody>
+       </mujoco>
+       )",
+       false},
+      {"free_articulated_mixed",
+       R"(
+       <mujoco>
+         <option gravity="-0.5 0.8 -9.81"/>
+         <worldbody>
+           <body pos="0 0 1" euler="15 -25 35">
+             <freejoint/>
+             <geom type="box" size=".2 .15 .3" mass="5"
+                   pos=".02 -.03 .05"/>
+             <body pos=".2 0 .2" euler="10 20 -30">
+               <joint type="ball"/>
+               <geom type="capsule" fromto="0 0 0 .3 .1 -.1"
+                     size=".03" mass="1.2"/>
+               <body pos=".3 .1 -.1">
+                 <joint axis="0 1 0"/>
+                 <geom type="capsule" fromto="0 0 0 .2 0 -.2"
+                       size=".025" mass="0.8"/>
+               </body>
+             </body>
+             <body pos="-.2 0 .2">
+               <joint type="slide" axis="-1 0.2 0"/>
+               <joint/>
+               <geom type="box" size=".1 .05 .05" mass="0.9"
+                     pos="-.1 0 0"/>
+             </body>
+           </body>
+         </worldbody>
+       </mujoco>
+       )",
+       false},
+      {"multi_tree_static_mocap",
+       R"(
+       <mujoco>
+         <worldbody>
+           <body mocap="true" pos="2 0 0">
+             <geom size=".05" mass="1"/>
+           </body>
+           <body pos="-1 0 1" euler="20 10 -15">
+             <geom type="box" size=".1 .1 .1" mass="2"/>
+             <body pos="0 0 -.2">
+               <joint axis="1 0 0"/>
+               <geom type="capsule" fromto="0 0 0 0 .3 0"
+                     size=".02" mass="1"/>
+             </body>
+           </body>
+           <body pos="0 2 0.5">
+             <freejoint/>
+             <geom type="box" size=".1 .2 .05" mass="1.5"/>
+           </body>
+         </worldbody>
+       </mujoco>
+       )",
+       false},
+      {"no_gravity_free",
+       R"(
+       <mujoco>
+         <worldbody>
+           <body euler="40 -10 20">
+             <freejoint/>
+             <geom type="box" size=".1 .2 .3" mass="2"
+                   pos=".05 .02 -.03"/>
+             <body pos=".1 0 0">
+               <joint type="ball"/>
+               <geom size=".05" mass="1" pos=".08 0 0"/>
+             </body>
+           </body>
+         </worldbody>
+       </mujoco>
+       )",
+       true},
+      {"serial_20", make_serial(20), false},
+      {"branched_15", tree_os.str(), false},
+  };
+
+  std::mt19937 rng(123);
+  std::uniform_real_distribution<double> dist(-1.5, 1.5);
+  for (const Case& c : cases) {
+    char error[1024] = "";
+    MjModelPtr model = LoadModelFromString(c.xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << c.name << ": " << error;
+    mjModel* m = model.get();
+    m->opt.disableflags |= mjDSBL_SPRING | mjDSBL_DAMPER | mjDSBL_ACTUATION;
+    if (c.disable_gravity) m->opt.disableflags |= mjDSBL_GRAVITY;
+    MjDataPtr data = MakeData(model);
+    mjData* d = data.get();
+
+    if (m->nv > 0) {
+      vector<mjtNum> dq(m->nv);
+      for (int i = 0; i < m->nv; i++) {
+        dq[i] = static_cast<mjtNum>(0.5 * dist(rng));
+        d->qvel[i] = static_cast<mjtNum>(2.0 * dist(rng));
+      }
+      mj_integratePos(m, d->qpos, dq.data(), 1);
+    }
+    mj_forward(m, d);
+
+    mjd_smooth_vel(m, d, /*flg_bias=*/1);
+    vector<mjtNum> sparse = AsVector(d->qDeriv, m->nD);
+
+    if (m->nD == 0) continue;
+
+    mju_zero(d->qDeriv, m->nD);
+    mjd_rne_vel_dense(m, d);
+    vector<mjtNum> dense = AsVector(d->qDeriv, m->nD);
+
+    mjtNum scale = MjEps(1e-12, 1e-4);
+    mjtNum max_diff = 0;
+    for (int i = 0; i < m->nD; i++) {
+      scale = mjMAX(scale, mjMAX(mju_abs(sparse[i]), mju_abs(dense[i])));
+      max_diff = mjMAX(max_diff, mju_abs(sparse[i] - dense[i]));
+    }
+    EXPECT_LT(max_diff / scale, MjTol(1e-13, 6e-5)) << c.name;
+  }
+}
+
+// verify RNE velocity derivative matches unslept result and skips sleeping rows
+TEST_F(DerivativeTest, RneVelSleep) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option sleep_tolerance="1e-2">
+      <flag sleep="enable" contact="disable" spring="disable"
+            damper="disable" actuation="disable"/>
+    </option>
+    <worldbody>
+      <body pos="0 0 1">
+        <body sleep="init">
+          <joint axis="0 1 0"/>
+          <geom type="box" size=".1 .1 .1" mass="1"/>
+          <body pos="0 0 -.2">
+            <joint axis="1 0 0"/>
+            <geom type="box" size=".1 .1 .1" mass="1"/>
+          </body>
+        </body>
+        <body pos="1 0 0">
+          <joint type="ball"/>
+          <geom type="box" size=".1 .1 .2" mass="2" pos=".05 0 0"/>
+          <body pos="0 0 -.3">
+            <joint axis="0 1 0"/>
+            <geom type="box" size=".1 .1 .1" mass="1"/>
+          </body>
+        </body>
+      </body>
+      <body pos="-1 0 1" sleep="init">
+        <freejoint/>
+        <geom type="box" size=".1 .1 .1" mass="1"/>
+      </body>
+      <body pos="2 0 1">
+        <freejoint/>
+        <geom type="box" size=".1 .15 .2" mass="1.5" pos=".02 0 0"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+
+  d->qvel[2] = 1.5;
+  d->qvel[3] = -0.8;
+  d->qvel[4] = 2.1;
+  d->qvel[5] = -1.2;
+  d->qvel[12] = 0.5;
+  d->qvel[13] = -0.3;
+  d->qvel[14] = 0.7;
+  d->qvel[15] = 1.1;
+  d->qvel[16] = -0.9;
+  d->qvel[17] = 0.4;
+  mj_forward(m, d);
+  ASSERT_EQ(d->nv_awake, 10);
+
+  const mjtNum kSentinel = 777;
+  std::fill(d->qDeriv, d->qDeriv + m->nD, kSentinel);
+  mjd_smooth_vel(m, d, /*flg_bias=*/1);
+  vector<mjtNum> q_sleep = AsVector(d->qDeriv, m->nD);
+
+  m->opt.enableflags &= ~mjENBL_SLEEP;
+  mj_forward(m, d);
+  mjd_smooth_vel(m, d, /*flg_bias=*/1);
+  for (int a = 0; a < m->nv; a++) {
+    bool awake = (a >= 2 && a < 6) || (a >= 12);
+    for (int k = 0; k < m->D_rownnz[a]; k++) {
+      int adr = m->D_rowadr[a] + k;
+      if (awake) {
+        EXPECT_EQ(q_sleep[adr], d->qDeriv[adr])
+            << "dof " << a << "," << m->D_colind[adr];
+      } else {
+        EXPECT_EQ(q_sleep[adr], kSentinel) << "sleeping dof " << a;
+      }
+    }
+  }
+
+  // also check early return when all dofs are asleep
+  static constexpr char all_sleep_xml[] = R"(
+  <mujoco>
+    <option>
+      <flag sleep="enable" contact="disable" spring="disable"
+            damper="disable" actuation="disable"/>
+    </option>
+    <worldbody>
+      <body sleep="init">
+        <joint axis="0 1 0"/>
+        <geom type="box" size=".1 .1 .1" mass="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr sm = LoadModelFromString(all_sleep_xml, error, sizeof(error));
+  ASSERT_THAT(sm.get(), NotNull()) << error;
+  MjDataPtr sd = MakeData(sm);
+  mj_forward(sm.get(), sd.get());
+  ASSERT_EQ(sd->nv_awake, 0);
+  sd->qDeriv[0] = kSentinel;
+  mjd_smooth_vel(sm.get(), sd.get(), /*flg_bias=*/1);
+  EXPECT_EQ(sd->qDeriv[0], kSentinel);
 }
 
 // compare FD inverse derivatives to analytic derivatives of linear system

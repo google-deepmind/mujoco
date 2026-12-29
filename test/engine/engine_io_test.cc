@@ -2133,6 +2133,281 @@ TEST_F(ValidateReferencesTest, TreeBodiesAreContiguous) {
   EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
 }
 
+// Dof parents match the body tree in DFS preorder, and D matches that tree.
+TEST_F(ValidateReferencesTest, TreeDofAndDSparseLayout) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint/>
+        <geom size="1"/>
+        <body>
+          <joint/>
+          <geom size="1"/>
+        </body>
+        <body>
+          <joint/>
+          <geom size="1"/>
+        </body>
+      </body>
+      <body>
+        <joint/>
+        <geom size="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // dof_parentid < -1
+  EXPECT_INVALID(dof_parentid[0], -2, "dof_parentid out of bounds");
+
+  // body owning a dof whose weld maps it outside the dof's tree
+  {
+    int saved_weld = model->body_weldid[3];
+    int saved_tree = model->body_treeid[3];
+    int saved_num = model->tree_bodynum[0];
+    model->body_weldid[3] = 0;
+    model->body_treeid[3] = -1;
+    model->tree_bodynum[0] = 2;
+    EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("body_weldid"));
+    model->body_weldid[3] = saved_weld;
+    model->body_treeid[3] = saved_tree;
+    model->tree_bodynum[0] = saved_num;
+    EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+  }
+
+  // lower D column mismatch (row 2 references sibling 1 instead of ancestor 0)
+  {
+    int d_adr2 = model->D_rowadr[2];
+    int b_adr3 = model->B_rowadr[3];
+    model->D_colind[d_adr2] = 1;
+    model->B_colind[b_adr3] = 1;
+    EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("D_colind"));
+    model->D_colind[d_adr2] = 0;
+    model->B_colind[b_adr3] = 0;
+    EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+  }
+
+  // upper D row includes a sibling or disjoint-tree column beyond its subtree
+  {
+    int d_col[] = {0, 1, 2, 0, 1, 2, 0, 2, 3};
+    int d_adr[] = {0, 3, 6, 8};
+    int d_nnz[] = {3, 3, 2, 1};
+    int b_col[] = {0, 1, 2, 3, 0, 1, 2, 0, 1, 2, 0, 2, 3};
+    int b_adr[] = {0, 4, 7, 10, 12};
+    int b_nnz[] = {4, 3, 3, 2, 1};
+    int map_m2d[std::size(d_col)] = {};
+    int* old_dc = model->D_colind;
+    int* old_da = model->D_rowadr;
+    int* old_dn = model->D_rownnz;
+    int* old_bc = model->B_colind;
+    int* old_ba = model->B_rowadr;
+    int* old_bn = model->B_rownnz;
+    int* old_map_m2d = model->mapM2D;
+    mjtSize old_nD = model->nD;
+    mjtSize old_nB = model->nB;
+    model->D_colind = d_col;
+    model->D_rowadr = d_adr;
+    model->D_rownnz = d_nnz;
+    model->B_colind = b_col;
+    model->B_rowadr = b_adr;
+    model->B_rownnz = b_nnz;
+    model->mapM2D = map_m2d;
+    model->nD = std::size(d_col);
+    model->nB = std::size(b_col);
+    EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("D_rownnz"));
+
+    // cross-tree entry in row 0
+    int d_col2[] = {0, 1, 2, 3, 0, 1, 0, 2, 3};
+    int d_adr2[] = {0, 4, 6, 8};
+    int d_nnz2[] = {4, 2, 2, 1};
+    int b_col2[] = {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 0, 2, 3};
+    int b_adr2[] = {0, 4, 8, 10, 12};
+    int b_nnz2[] = {4, 4, 2, 2, 1};
+    model->D_colind = d_col2;
+    model->D_rowadr = d_adr2;
+    model->D_rownnz = d_nnz2;
+    model->B_colind = b_col2;
+    model->B_rowadr = b_adr2;
+    model->B_rownnz = b_nnz2;
+    EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("D_rownnz"));
+
+    model->D_colind = old_dc;
+    model->D_rowadr = old_da;
+    model->D_rownnz = old_dn;
+    model->B_colind = old_bc;
+    model->B_rowadr = old_ba;
+    model->B_rownnz = old_bn;
+    model->mapM2D = old_map_m2d;
+    model->nD = old_nD;
+    model->nB = old_nB;
+    EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+  }
+
+  // dof_parentid inconsistent with body_parentid and truncated upper D row
+  {
+    constexpr char flat_xml[] = R"(
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint/>
+          <geom size="1"/>
+        </body>
+        <body>
+          <joint/>
+          <geom size="1"/>
+        </body>
+        <body>
+          <joint/>
+          <geom size="1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+    )";
+    MjModelPtr fm = LoadModelFromString(flat_xml, error.data(), error.size());
+    ASSERT_THAT(fm.get(), NotNull()) << error.data();
+    int d_col[] = {0, 0, 1, 0, 2};
+    int d_adr[] = {0, 1, 3};
+    int d_nnz[] = {1, 2, 2};
+    int d_diag[] = {0, 1, 1};
+    int b_col[] = {0, 1, 2, 0, 0, 1, 0, 2};
+    int b_adr[] = {0, 3, 4, 6};
+    int b_nnz[] = {3, 1, 2, 2};
+    int m_col[] = {0, 0, 1, 0, 2};
+    int m_adr[] = {0, 1, 3};
+    int m_nnz[] = {1, 2, 2};
+    int map_m2m[std::size(d_col)] = {};
+    int map_d2m[std::size(d_col)] = {};
+    int map_m2d[std::size(d_col)] = {};
+    fm->dof_parentid[1] = 0;
+    fm->dof_parentid[2] = 0;
+    fm->dof_treeid[1] = 0;
+    fm->dof_treeid[2] = 0;
+    fm->ntree = 1;
+    fm->tree_dofnum[0] = 3;
+    fm->tree_bodynum[0] = 3;
+    fm->body_treeid[2] = 0;
+    fm->body_treeid[3] = 0;
+    fm->dof_Madr[1] = 1;
+    fm->dof_Madr[2] = 3;
+    fm->dof_simplenum[0] = 0;
+    fm->dof_simplenum[1] = 0;
+    fm->dof_simplenum[2] = 0;
+    int* old_dc = fm->D_colind;
+    int* old_da = fm->D_rowadr;
+    int* old_dn = fm->D_rownnz;
+    int* old_dd = fm->D_diag;
+    int* old_bc = fm->B_colind;
+    int* old_ba = fm->B_rowadr;
+    int* old_bn = fm->B_rownnz;
+    int* old_mc = fm->M_colind;
+    int* old_ma = fm->M_rowadr;
+    int* old_mn = fm->M_rownnz;
+    int* old_map_m2m = fm->mapM2M;
+    int* old_map_d2m = fm->mapD2M;
+    int* old_map_m2d = fm->mapM2D;
+    mjtSize old_nM = fm->nM, old_nC = fm->nC, old_nD = fm->nD, old_nB = fm->nB;
+    fm->nM = fm->nC = fm->nD = std::size(d_col);
+    fm->nB = std::size(b_col);
+    fm->D_colind = d_col;
+    fm->D_rowadr = d_adr;
+    fm->D_rownnz = d_nnz;
+    fm->D_diag = d_diag;
+    fm->B_colind = b_col;
+    fm->B_rowadr = b_adr;
+    fm->B_rownnz = b_nnz;
+    fm->M_colind = m_col;
+    fm->M_rowadr = m_adr;
+    fm->M_rownnz = m_nnz;
+    fm->mapM2M = map_m2m;
+    fm->mapD2M = map_d2m;
+    fm->mapM2D = map_m2d;
+    EXPECT_THAT(mj_validateReferences(fm.get()), HasSubstr("bad dof_parentid"));
+    fm->D_colind = old_dc;
+    fm->D_rowadr = old_da;
+    fm->D_rownnz = old_dn;
+    fm->D_diag = old_dd;
+    fm->B_colind = old_bc;
+    fm->B_rowadr = old_ba;
+    fm->B_rownnz = old_bn;
+    fm->M_colind = old_mc;
+    fm->M_rowadr = old_ma;
+    fm->M_rownnz = old_mn;
+    fm->mapM2M = old_map_m2m;
+    fm->mapD2M = old_map_d2m;
+    fm->mapM2D = old_map_m2d;
+    fm->nM = old_nM;
+    fm->nC = old_nC;
+    fm->nD = old_nD;
+    fm->nB = old_nB;
+  }
+
+  // BFS-ordered tree (parents [-1, 0, 0, 1]) is topological but not DFS
+  {
+    constexpr char chain_xml[] = R"(
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint/>
+          <geom size="1"/>
+          <body>
+            <joint/>
+            <geom size="1"/>
+            <body>
+              <joint/>
+              <geom size="1"/>
+              <body>
+                <joint/>
+                <geom size="1"/>
+              </body>
+            </body>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>
+    )";
+    MjModelPtr bm = LoadModelFromString(chain_xml, error.data(), error.size());
+    ASSERT_THAT(bm.get(), NotNull()) << error.data();
+    bm->body_parentid[3] = 1;
+    bm->body_parentid[4] = 2;
+    bm->dof_parentid[2] = 0;
+    bm->dof_parentid[3] = 1;
+    int m_nnz[] = {1, 2, 2, 3};
+    int m_adr[] = {0, 1, 3, 5};
+    int m_col[] = {0, 0, 1, 0, 2, 0, 1, 3};
+    bm->nM = 8;
+    bm->nC = 8;
+    std::fill_n(bm->mapM2M, 8, 0);
+    std::fill_n(bm->mapD2M, 8, 0);
+    std::fill_n(bm->mapM2D, bm->nD, -1);
+    std::copy(m_adr, m_adr + 4, bm->dof_Madr);
+    std::copy(m_nnz, m_nnz + 4, bm->M_rownnz);
+    std::copy(m_adr, m_adr + 4, bm->M_rowadr);
+    std::copy(m_col, m_col + 8, bm->M_colind);
+    int d_nnz[] = {4, 3, 2, 3};
+    int d_adr[] = {0, 4, 7, 9};
+    int d_col[] = {0, 1, 2, 3, 0, 1, 3, 0, 2, 0, 1, 3};
+    std::copy(d_nnz, d_nnz + 4, bm->D_rownnz);
+    std::copy(d_adr, d_adr + 4, bm->D_rowadr);
+    std::copy(d_col, d_col + 12, bm->D_colind);
+    int b_nnz[] = {4, 4, 3, 2, 3};
+    int b_adr[] = {0, 4, 8, 11, 13};
+    int b_col[] = {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 3, 0, 2, 0, 1, 3};
+    std::copy(b_nnz, b_nnz + 5, bm->B_rownnz);
+    std::copy(b_adr, b_adr + 5, bm->B_rowadr);
+    std::copy(b_col, b_col + 16, bm->B_colind);
+    bm->D_diag[0] = 0;
+    bm->D_diag[1] = 1;
+    bm->D_diag[2] = 1;
+    bm->D_diag[3] = 2;
+    EXPECT_THAT(mj_validateReferences(bm.get()), HasSubstr("DFS"));
+  }
+}
+
 // The id of the object of a sensor is used according to the type of the
 // sensor, which must agree with the type of the object.
 TEST_F(ValidateReferencesTest, SensorObjects) {

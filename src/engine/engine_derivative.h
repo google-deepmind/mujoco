@@ -35,6 +35,7 @@ MJAPI void mjd_quatIntegrate(const mjtNum vel[3], mjtNum scale,
 
 // analytical derivative of smooth forces w.r.t velocities:
 //   d->qDeriv = d (qfrc_actuator + qfrc_passive - [qfrc_bias]) / d qvel
+//   requires valid d->crb (computed by mj_crb) when flg_bias is nonzero
 MJAPI void mjd_smooth_vel(const mjModel* m, mjData* d, int flg_bias);
 
 // add (d qfrc_actuator / d qvel) to qDeriv

@@ -391,6 +391,24 @@ def _is_single_chain_nz(
   return True
 
 
+@wp.func
+def _rne_dof_terms(
+  # In:
+  inert: vec10,
+  bc_a: wp.mat33,
+  bc_q: wp.vec3,
+  s: wp.spatial_vector,
+  spdot: wp.spatial_vector,
+) -> tuple[wp.spatial_vector, wp.spatial_vector, wp.vec3]:
+  """Returns per-DOF IDSVA factors (I^C s, I^C spdot + 2 B^C s, (2 B^C)^T s)."""
+  s_ang = wp.spatial_top(s)
+  s_lin = wp.spatial_bottom(s)
+  t1 = math.inert_vec(inert, s)
+  t2 = math.inert_vec(inert, spdot) + wp.spatial_vector(bc_a @ s_ang, wp.cross(s_ang, bc_q))
+  t3 = wp.transpose(bc_a) @ s_ang + wp.cross(bc_q, s_lin)
+  return t1, t2, t3
+
+
 @cache_kernel
 def _qderiv_actuator_passive_vel(disable_actuator: bool = False):
   @wp.kernel(module="unique", module_options={"enable_backward": False})
@@ -901,242 +919,191 @@ def _qderiv_tendon_damping(nM: int, enable_sleep: bool = False, deterministic: b
 
 
 @cache_kernel
-def deriv_rne_cvel_cdof_dot(enable_sleep: bool = False):
-  @wp.kernel(module="unique", enable_backward=False)
+def _deriv_rne_coriolis(enable_sleep: bool = False):
+  @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
   def kernel(
     # Model:
-    body_parentid: wp.array[int],
     body_jntnum: wp.array[int],
-    body_jntadr: wp.array[int],
-    body_dofadr: wp.array[int],
     body_treeid: wp.array[int],
-    jnt_type: wp.array[int],
-    dof_treeid: wp.array[int],
+    body_subtreenum: wp.array[int],
     # Data in:
-    cdof_in: wp.array2d[wp.spatial_vector],
-    tree_awake_in: wp.array2d[int],
-    # In:
-    body_tree_: wp.array[int],
-    # Out:
-    Dcvel_out: wp.array3d[wp.spatial_vector],
-    Dcdof_dot_out: wp.array3d[wp.spatial_vector],
-  ):
-    """Forward pass: compute d(cvel)/d(qvel_k) and d(cdof_dot)/d(qvel_k).
-
-    Mirrors the accumulation order of comvel for each joint type.
-
-    Dcdof_dot for rotation DOFs of free joints (dofid+0..2) is zero because the
-    forward pass sets cdof_dot[dofid+0..2] = 0.  The Dcdof_dot array is
-    zero-initialized so no explicit write is needed.
-    """
-    worldid, nodeid, dofid = wp.tid()
-    bodyid = body_tree_[nodeid]
-    if wp.static(enable_sleep):
-      treeid = body_treeid[bodyid]
-      if treeid < 0 or tree_awake_in[worldid, treeid] == 0 or treeid != dof_treeid[dofid]:
-        return
-    dofadr = body_dofadr[bodyid]
-    jntid = body_jntadr[bodyid]
-    jntnum = body_jntnum[bodyid]
-    pid = body_parentid[bodyid]
-
-    cdof = cdof_in[worldid]
-
-    # Initialize from parent
-    cvel_k = Dcvel_out[worldid, pid, dofid]
-
-    if jntnum == 0:
-      Dcvel_out[worldid, bodyid, dofid] = cvel_k
-      return
-
-    dof_i = dofadr
-
-    for j in range(jntid, jntid + jntnum):
-      jnttype = jnt_type[j]
-
-      if jnttype == 0:  # FREE
-        # rotation DOFs (dof_i+0..2) contribute to cvel
-        if dofid >= dof_i and dofid < dof_i + 3:
-          cvel_k += cdof[dofid]
-
-        # cdof_dot for rotation DOFs is zero (set in forward kinematics),
-        # so Dcdof_dot for rotation DOFs is zero (from wp.zeros init)
-
-        # derivative of cdof_dot for translation DOFs 3,4,5
-        Dcdof_dot_out[worldid, dof_i + 3, dofid] = math.motion_cross(cvel_k, cdof[dof_i + 3])
-        Dcdof_dot_out[worldid, dof_i + 4, dofid] = math.motion_cross(cvel_k, cdof[dof_i + 4])
-        Dcdof_dot_out[worldid, dof_i + 5, dofid] = math.motion_cross(cvel_k, cdof[dof_i + 5])
-
-        # translation DOFs (dof_i+3..5) contribute to cvel
-        if dofid >= dof_i + 3 and dofid < dof_i + 6:
-          cvel_k += cdof[dofid]
-
-        dof_i += 6
-
-      elif jnttype == 1:  # BALL
-        Dcdof_dot_out[worldid, dof_i + 0, dofid] = math.motion_cross(cvel_k, cdof[dof_i + 0])
-        Dcdof_dot_out[worldid, dof_i + 1, dofid] = math.motion_cross(cvel_k, cdof[dof_i + 1])
-        Dcdof_dot_out[worldid, dof_i + 2, dofid] = math.motion_cross(cvel_k, cdof[dof_i + 2])
-
-        if dofid >= dof_i and dofid < dof_i + 3:
-          cvel_k += cdof[dofid]
-
-        dof_i += 3
-      else:  # HINGE or SLIDE
-        Dcdof_dot_out[worldid, dof_i, dofid] = math.motion_cross(cvel_k, cdof[dof_i])
-
-        if dofid == dof_i:
-          cvel_k += cdof[dof_i]
-
-        dof_i += 1
-
-    Dcvel_out[worldid, bodyid, dofid] = cvel_k
-
-  return kernel
-
-
-@cache_kernel
-def deriv_rne_cacc_cfrcbody_forward(enable_sleep: bool = False):
-  @wp.kernel(module="unique", enable_backward=False)
-  def kernel(
-    # Model:
-    body_parentid: wp.array[int],
-    body_dofnum: wp.array[int],
-    body_dofadr: wp.array[int],
-    body_treeid: wp.array[int],
-    dof_treeid: wp.array[int],
-    # Data in:
-    qvel_in: wp.array2d[float],
     cinert_in: wp.array2d[vec10],
     tree_awake_in: wp.array2d[int],
     cvel_in: wp.array2d[wp.spatial_vector],
-    cdof_dot_in: wp.array2d[wp.spatial_vector],
-    # In:
-    body_tree_: wp.array[int],
-    Dcvel_in: wp.array3d[wp.spatial_vector],
-    Dcdof_dot_in: wp.array3d[wp.spatial_vector],
     # Out:
-    Dcacc_out: wp.array3d[wp.spatial_vector],
-    Dcfrcbody_out: wp.array3d[wp.spatial_vector],
+    BC_A_out: wp.array2d[wp.mat33],
+    BC_q_out: wp.array2d[wp.vec3],
   ):
-    """Forward pass: compute d(cacc)/d(qvel_k) and d(cfrc_body)/d(qvel_k)."""
-    worldid, nodeid, dofid = wp.tid()
-    bodyid = body_tree_[nodeid]
+    """Computes composite spatial Coriolis factor 2*B^C = [[A, 0], [-q_x, 0]] per jointed body."""
+    worldid, bodyid = wp.tid()
+    if body_jntnum[bodyid] == 0:
+      return
     if wp.static(enable_sleep):
       treeid = body_treeid[bodyid]
-      if treeid < 0 or tree_awake_in[worldid, treeid] == 0 or treeid != dof_treeid[dofid]:
+      if treeid < 0 or tree_awake_in[worldid, treeid] == 0:
         return
-    dofadr = body_dofadr[bodyid]
-    dofnum = body_dofnum[bodyid]
-    pid = body_parentid[bodyid]
 
-    qvel = qvel_in[worldid]
+    bc_a = wp.mat33(0.0)
+    bc_p = wp.vec3(0.0)
+    # Every descendant of a dynamic body is dynamic and lies in the same tree.
+    for j in range(bodyid, bodyid + body_subtreenum[bodyid]):
+      ci = cinert_in[worldid, j]
+      v = cvel_in[worldid, j]
+      w = wp.spatial_top(v)
+      u = wp.spatial_bottom(v)
+      # fmt: off
+      J = wp.mat33(
+        ci[0], ci[3], ci[4],
+        ci[3], ci[1], ci[5],
+        ci[4], ci[5], ci[2],
+      )
+      # fmt: on
+      h = wp.vec3(ci[6], ci[7], ci[8])
+      W = wp.skew(w) @ J
+      uh0 = u[0] * h[0]
+      uh1 = u[1] * h[1]
+      uh2 = u[2] * h[2]
+      # fmt: off
+      U = wp.mat33(
+        uh1 + uh2, -u[0] * h[1], -u[0] * h[2],
+        -u[1] * h[0], uh0 + uh2, -u[1] * h[2],
+        -u[2] * h[0], -u[2] * h[1], uh0 + uh1,
+      )
+      # fmt: on
+      bc_a += W + wp.transpose(W) - wp.skew(J @ w) + 2.0 * U
+      bc_p += ci[9] * u + wp.cross(w, h)
 
-    dcacc = Dcacc_out[worldid, pid, dofid]
-
-    for j in range(dofadr, dofadr + dofnum):
-      # Term 1: d(cdof_dot * qvel)/d(qvel_k) when j == dofid
-      if j == dofid:
-        dcacc += cdof_dot_in[worldid, j]
-
-      # Term 2: cdof_dot depends on cvel which depends on qvel_k
-      dcdofdot = Dcdof_dot_in[worldid, j, dofid]
-      dcacc += dcdofdot * qvel[j]
-
-    Dcacc_out[worldid, bodyid, dofid] = dcacc
-
-    # d(cfrc_body)/d(qvel_k)
-    cinert = cinert_in[worldid, bodyid]
-    cvel = cvel_in[worldid, bodyid]
-    dcvel = Dcvel_in[worldid, bodyid, dofid]
-
-    # term1 = cinert * d(cacc)/d(qvel_k)
-    term1 = math.inert_vec(cinert, dcacc)
-
-    # term2 = d(cvel x* (cinert * cvel))/d(qvel_k)
-    cinert_cvel = math.inert_vec(cinert, cvel)
-    cinert_dcvel = math.inert_vec(cinert, dcvel)
-    term2 = math.motion_cross_force(dcvel, cinert_cvel) + math.motion_cross_force(cvel, cinert_dcvel)
-
-    Dcfrcbody_out[worldid, bodyid, dofid] = term1 + term2
+    BC_A_out[worldid, bodyid] = bc_a
+    BC_q_out[worldid, bodyid] = 2.0 * bc_p
 
   return kernel
 
 
 @cache_kernel
-def deriv_rne_cfrcbody_backward(enable_sleep: bool = False, deterministic: bool = False):
-  module_options = {"enable_backward": False}
-  if deterministic:
-    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
-
-  @wp.kernel(module="unique", module_options=module_options)
+def _deriv_rne_dof(enable_sleep: bool = False):
+  @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
   def kernel(
     # Model:
-    body_parentid: wp.array[int],
-    body_treeid: wp.array[int],
+    jnt_type: wp.array[int],
+    jnt_dofadr: wp.array[int],
+    jnt_bodyid: wp.array[int],
     dof_treeid: wp.array[int],
     # Data in:
+    qvel_in: wp.array2d[float],
+    cdof_in: wp.array2d[wp.spatial_vector],
+    crb_in: wp.array2d[vec10],
     tree_awake_in: wp.array2d[int],
+    cdof_dot_in: wp.array2d[wp.spatial_vector],
     # In:
-    body_tree_: wp.array[int],
-    Dcfrcbody_in: wp.array3d[wp.spatial_vector],
+    BC_A_in: wp.array2d[wp.mat33],
+    BC_q_in: wp.array2d[wp.vec3],
     # Out:
-    Dcfrcbody_out: wp.array3d[wp.spatial_vector],
+    spdot_out: wp.array2d[wp.spatial_vector],
+    t1_out: wp.array2d[wp.spatial_vector],
+    t2_out: wp.array2d[wp.spatial_vector],
+    t3_out: wp.array2d[wp.vec3],
   ):
-    """Backward pass: accumulate d(cfrc_body) from children to parents."""
-    worldid, nodeid, dofid = wp.tid()
-    bodyid = body_tree_[nodeid]
+    """Computes per-DOF spdot = psidot + sdot and cached composite-body products."""
+    worldid, jntid = wp.tid()
+    dofadr = jnt_dofadr[jntid]
     if wp.static(enable_sleep):
-      treeid = body_treeid[bodyid]
-      if treeid < 0 or tree_awake_in[worldid, treeid] == 0 or treeid != dof_treeid[dofid]:
+      treeid = dof_treeid[dofadr]
+      if treeid < 0 or tree_awake_in[worldid, treeid] == 0:
         return
-    pid = body_parentid[bodyid]
 
-    # body_tree never contains bodyid=0 (worldbody), so pid >= 0 is always valid.
-    # Siblings at the same level may share a parent; atomic_add handles this.
-    val = Dcfrcbody_in[worldid, bodyid, dofid]
-    wp.atomic_add(Dcfrcbody_out[worldid, pid], dofid, val)
+    bodyid = jnt_bodyid[jntid]
+    inert = crb_in[worldid, bodyid]
+    bc_a = BC_A_in[worldid, bodyid]
+    bc_q = BC_q_in[worldid, bodyid]
+    jnttype = jnt_type[jntid]
+
+    if jnttype == int(JointType.FREE.value) or jnttype == int(JointType.BALL.value):
+      base = dofadr
+      if jnttype == int(JointType.FREE.value):
+        zero6 = wp.spatial_vector()
+        zero3 = wp.vec3()
+        # Free-joint translation DOFs have fixed world-frame axes and no ancestor joints.
+        for k in range(3):
+          j = dofadr + k
+          spdot_out[worldid, j] = zero6
+          t1_out[worldid, j] = zero6
+          t2_out[worldid, j] = zero6
+          t3_out[worldid, j] = zero3
+        base = dofadr + 3
+
+      s0 = cdof_in[worldid, base + 0]
+      s1 = cdof_in[worldid, base + 1]
+      s2 = cdof_in[worldid, base + 2]
+      v_j = s0 * qvel_in[worldid, base + 0] + s1 * qvel_in[worldid, base + 1] + s2 * qvel_in[worldid, base + 2]
+
+      sp0 = 2.0 * cdof_dot_in[worldid, base + 0] + math.motion_cross(v_j, s0)
+      t1, t2, t3 = _rne_dof_terms(inert, bc_a, bc_q, s0, sp0)
+      spdot_out[worldid, base + 0] = sp0
+      t1_out[worldid, base + 0] = t1
+      t2_out[worldid, base + 0] = t2
+      t3_out[worldid, base + 0] = t3
+
+      sp1 = 2.0 * cdof_dot_in[worldid, base + 1] + math.motion_cross(v_j, s1)
+      t1, t2, t3 = _rne_dof_terms(inert, bc_a, bc_q, s1, sp1)
+      spdot_out[worldid, base + 1] = sp1
+      t1_out[worldid, base + 1] = t1
+      t2_out[worldid, base + 1] = t2
+      t3_out[worldid, base + 1] = t3
+
+      sp2 = 2.0 * cdof_dot_in[worldid, base + 2] + math.motion_cross(v_j, s2)
+      t1, t2, t3 = _rne_dof_terms(inert, bc_a, bc_q, s2, sp2)
+      spdot_out[worldid, base + 2] = sp2
+      t1_out[worldid, base + 2] = t1
+      t2_out[worldid, base + 2] = t2
+      t3_out[worldid, base + 2] = t3
+    else:
+      s = cdof_in[worldid, dofadr]
+      sp = 2.0 * cdof_dot_in[worldid, dofadr]
+      t1, t2, t3 = _rne_dof_terms(inert, bc_a, bc_q, s, sp)
+      spdot_out[worldid, dofadr] = sp
+      t1_out[worldid, dofadr] = t1
+      t2_out[worldid, dofadr] = t2
+      t3_out[worldid, dofadr] = t3
 
   return kernel
 
 
 @cache_kernel
-def deriv_rne_body2jnt_sparse(enable_sleep: bool = False, deterministic: bool = False):
-  module_options = {"enable_backward": False}
-  if deterministic:
-    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
-
-  @wp.kernel(module="unique", module_options=module_options)
+def _deriv_rne_project(enable_sleep: bool = False):
+  @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
   def kernel(
     # Model:
-    dof_bodyid: wp.array[int],
+    opt_timestep: wp.array[float],
     dof_treeid: wp.array[int],
+    qD_fullm_i: wp.array[int],
+    qD_fullm_j: wp.array[int],
     # Data in:
     cdof_in: wp.array2d[wp.spatial_vector],
     tree_awake_in: wp.array2d[int],
     # In:
-    timestep: wp.array[float],
-    Di: wp.array[int],
-    Dj: wp.array[int],
-    Dcfrcbody_in: wp.array3d[wp.spatial_vector],
+    spdot_in: wp.array2d[wp.spatial_vector],
+    t1_in: wp.array2d[wp.spatial_vector],
+    t2_in: wp.array2d[wp.spatial_vector],
+    t3_in: wp.array2d[wp.vec3],
     # Out:
     qDeriv_out: wp.array2d[float],
   ):
-    """Project body-space RNE derivatives into joint-space qDeriv (sparse)."""
+    """Projects IDSVA per-DOF factors into sparse D-structure qDeriv."""
     worldid, elemid = wp.tid()
-    i = Di[elemid]
+    i = qD_fullm_i[elemid]
     if wp.static(enable_sleep):
       treeid = dof_treeid[i]
       if treeid >= 0 and tree_awake_in[worldid, treeid] == 0:
         return
-    dt = timestep[worldid % timestep.shape[0]]
-    j = Dj[elemid]
-
-    body_i = dof_bodyid[i]
-    dcfrc = Dcfrcbody_in[worldid, body_i, j]
-    term = wp.dot(cdof_in[worldid, i], dcfrc)
-
-    wp.atomic_add(qDeriv_out[worldid], elemid, dt * term)
+    j = qD_fullm_j[elemid]
+    term = float(0.0)
+    if j < i:
+      term = wp.dot(wp.spatial_top(cdof_in[worldid, j]), t3_in[worldid, i]) + wp.dot(t1_in[worldid, i], spdot_in[worldid, j])
+    else:
+      term = wp.dot(cdof_in[worldid, i], t2_in[worldid, j])
+    dt = opt_timestep[worldid % opt_timestep.shape[0]]
+    # qD_fullm entries are unique CSR indices of D, so each thread owns its output slot.
+    qDeriv_out[worldid, elemid] += dt * term
 
   return kernel
 
@@ -1144,82 +1111,42 @@ def deriv_rne_body2jnt_sparse(enable_sleep: bool = False, deterministic: bool = 
 def deriv_rne_vel(m: Model, d: Data, out: wp.array2d[float]):
   """Compute RNE velocity derivatives and add to the output.
 
-  Implements the analytical derivative of inverse-dynamics Coriolis/centrifugal
-  forces with respect to joint velocities.
+  Implements IDSVA (Singh, Russell, & Wensing, 2022) for the analytical derivative
+  of inverse-dynamics Coriolis/centrifugal forces with respect to joint velocities,
+  scaled by timestep.
 
   Args:
     m: The model (device).
-    d: The data (device).
+    d: The data (device). Requires up-to-date ``cinert``, ``crb``, ``cdof``, ``cvel``,
+      and ``cdof_dot``.
     out: D-structure output array (nworld, nD) to accumulate RNE terms into.
   """
+  if m.nv == 0:
+    return
   enable_sleep = bool(m.opt.enableflags & EnableBit.SLEEP)
-  # TODO(team): consider caching these allocations
-  Dcvel = wp.zeros((d.nworld, m.nbody, m.nv), dtype=wp.spatial_vector)
-  Dcdof_dot = wp.zeros((d.nworld, m.nv, m.nv), dtype=wp.spatial_vector)
-  Dcacc = wp.zeros((d.nworld, m.nbody, m.nv), dtype=wp.spatial_vector)
-  Dcfrcbody = wp.zeros((d.nworld, m.nbody, m.nv), dtype=wp.spatial_vector)
+  BC_A = wp.empty((d.nworld, m.nbody), dtype=wp.mat33)
+  BC_q = wp.empty((d.nworld, m.nbody), dtype=wp.vec3)
+  spdot = wp.empty((d.nworld, m.nv), dtype=wp.spatial_vector)
+  t1 = wp.empty((d.nworld, m.nv), dtype=wp.spatial_vector)
+  t2 = wp.empty((d.nworld, m.nv), dtype=wp.spatial_vector)
+  t3 = wp.empty((d.nworld, m.nv), dtype=wp.vec3)
 
-  # Forward pass 1: compute Dcvel and Dcdof_dot
-  for body_tree in m.body_tree:
-    wp.launch(
-      deriv_rne_cvel_cdof_dot(enable_sleep),
-      dim=(d.nworld, body_tree.size, m.nv),
-      inputs=[
-        m.body_parentid,
-        m.body_jntnum,
-        m.body_jntadr,
-        m.body_dofadr,
-        m.body_treeid,
-        m.jnt_type,
-        m.dof_treeid,
-        d.cdof,
-        d.tree_awake,
-        body_tree,
-      ],
-      outputs=[Dcvel, Dcdof_dot],
-    )
-
-  # Forward pass 2: compute Dcacc and Dcfrcbody
-  for body_tree in m.body_tree:
-    wp.launch(
-      deriv_rne_cacc_cfrcbody_forward(enable_sleep),
-      dim=(d.nworld, body_tree.size, m.nv),
-      inputs=[
-        m.body_parentid,
-        m.body_dofnum,
-        m.body_dofadr,
-        m.body_treeid,
-        m.dof_treeid,
-        d.qvel,
-        d.cinert,
-        d.tree_awake,
-        d.cvel,
-        d.cdof_dot,
-        body_tree,
-        Dcvel,
-        Dcdof_dot,
-      ],
-      outputs=[Dcacc, Dcfrcbody],
-    )
-
-  # Backward pass: accumulate Dcfrcbody from children to parents
-  det_atomics = bool(m.opt.deterministic & DeterminismType.ATOMICS)
-  Dcfrcbody_in = wp.empty_like(Dcfrcbody) if det_atomics else Dcfrcbody
-  for body_tree in reversed(m.body_tree):
-    if det_atomics:
-      wp.copy(Dcfrcbody_in, Dcfrcbody)
-    wp.launch(
-      deriv_rne_cfrcbody_backward(enable_sleep, det_atomics),
-      dim=(d.nworld, body_tree.size, m.nv),
-      inputs=[m.body_parentid, m.body_treeid, m.dof_treeid, d.tree_awake, body_tree, Dcfrcbody_in],
-      outputs=[Dcfrcbody],
-    )
-
-  # Project body-space derivatives into joint-space qDeriv (always sparse D-structure)
   wp.launch(
-    deriv_rne_body2jnt_sparse(enable_sleep, det_atomics),
+    _deriv_rne_coriolis(enable_sleep),
+    dim=(d.nworld, m.nbody),
+    inputs=[m.body_jntnum, m.body_treeid, m.body_subtreenum, d.cinert, d.tree_awake, d.cvel],
+    outputs=[BC_A, BC_q],
+  )
+  wp.launch(
+    _deriv_rne_dof(enable_sleep),
+    dim=(d.nworld, m.njnt),
+    inputs=[m.jnt_type, m.jnt_dofadr, m.jnt_bodyid, m.dof_treeid, d.qvel, d.cdof, d.crb, d.tree_awake, d.cdof_dot, BC_A, BC_q],
+    outputs=[spdot, t1, t2, t3],
+  )
+  wp.launch(
+    _deriv_rne_project(enable_sleep),
     dim=(d.nworld, m.qD_fullm_i.size),
-    inputs=[m.dof_bodyid, m.dof_treeid, d.cdof, d.tree_awake, m.opt.timestep, m.qD_fullm_i, m.qD_fullm_j, Dcfrcbody],
+    inputs=[m.opt.timestep, m.dof_treeid, m.qD_fullm_i, m.qD_fullm_j, d.cdof, d.tree_awake, spdot, t1, t2, t3],
     outputs=[out],
   )
 

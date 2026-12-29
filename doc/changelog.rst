@@ -20,6 +20,14 @@ Engine
   instead of two (previously, resetting the counter to 0 skipped extrapolation for two sweeps), speeding up benchmarked
   PGS scenes by ~1.8-2.5% in double precision; existing PGS trajectories can change slightly. Also documented PGS
   Nesterov acceleration and cited `Mazhar et al. (2015) <https://doi.org/10.1145/2735627>`__ (APGD) as related work.
+- Sped up the ``implicit`` :ref:`integrator<option-integrator>` (:ref:`mj_implicit`):
+
+  - Replaced the RNE velocity derivative (``mjd_rne_vel``) with the :math:`O(N)`-scratch IDSVA algorithm
+    (`Singh, Russell, and Wensing, 2022 <https://arxiv.org/abs/2105.05102>`__), reusing ``mjData.crb`` and
+    ``mjData.cdof_dot`` (with MuJoCo Warp parity, removing float atomics so the Warp path is deterministic).
+    ``mjd_rne_vel`` is ~3.7--20x faster on x86-64 (~2.9--14x on ARM64), speeding up full ``implicit`` steps by
+    ~1.8--2.9x on tested CPU scenes (~1.3--1.7x on humanoid GPU scenes at large batch size); changed floating-point
+    summation order shifts ``implicit`` outputs slightly (~1e-11 on the ``Implicit`` golden).
 
 Compiler
 ^^^^^^^^

@@ -2183,6 +2183,60 @@ static const char* validateTreeLayout(const mjModel* m) {
     return "Invalid model: tree_bodynum does not match the bodies.";
   }
 
+  // dof_parentid matches the body tree in DFS preorder; lower D rows hold the ancestor chain
+  for (int i=0; i < m->nv; i++) {
+    int p = m->dof_parentid[i];
+    int bodyid = m->dof_bodyid[i];
+    if (m->body_treeid[bodyid] != m->dof_treeid[i]) {
+      return "Invalid model: bad body_weldid.";
+    }
+    int expected_parent = i - 1;
+    if (i == m->body_dofadr[bodyid]) {
+      int b = m->body_parentid[bodyid];
+      while (b > 0 && m->body_dofnum[b] == 0) {
+        b = m->body_parentid[b];
+      }
+      expected_parent = b > 0 ? m->body_dofadr[b] + m->body_dofnum[b] - 1 : -1;
+    }
+    if (p != expected_parent) {
+      return "Invalid model: bad dof_parentid.";
+    }
+
+    // in DFS preorder each dof's parent lies on the active ancestor chain ending at i-1
+    int cur = i - 1;
+    while (cur >= 0 && cur != p) {
+      cur = m->dof_parentid[cur];
+    }
+    if (cur != p) {
+      return "Invalid model: dofs are not in DFS order.";
+    }
+
+    int adr = m->D_rowadr[i];
+    for (int j=i, k=m->D_diag[i]; k >= 0; j = m->dof_parentid[j], k--) {
+      if (m->D_colind[adr+k] != j) {
+        return "Invalid model: D_colind out of bounds.";
+      }
+    }
+  }
+
+  // upper D rows equal the contiguous DFS subtree [i, last] (D_colind is strictly increasing)
+  for (int i=0; i < m->nv; i++) {
+    int diag = m->D_diag[i];
+    int nnz = m->D_rownnz[i];
+    int tail = nnz - diag - 1;
+    if (tail >= m->nv - i) {
+      return "Invalid model: D_rownnz out of bounds.";
+    }
+    int last = i + tail;
+    if ((last > i && (m->D_diag[last] <= diag || m->D_colind[m->D_rowadr[last]+diag] != i)) ||
+        (last + 1 < m->nv && m->dof_parentid[last+1] >= i)) {
+      return "Invalid model: D_rownnz out of bounds.";
+    }
+    if (m->D_colind[m->D_rowadr[i]+nnz-1] != last) {
+      return "Invalid model: D_colind out of bounds.";
+    }
+  }
+
   return NULL;
 }
 
