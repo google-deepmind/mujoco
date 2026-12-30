@@ -65,6 +65,7 @@ static inline void mj_markStack(mjData* d) {
   __asm__ volatile("" ::: "memory");
 }
 
+
 MJAPI void mj__freeStack(mjData*) __attribute__((noinline));
 __attribute__((always_inline))
 static inline void mj_freeStack(mjData* d) {

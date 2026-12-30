@@ -56,6 +56,12 @@ class RemoteUi {
 
     // True once the GPU context can accept texture uploads.
     virtual bool GpuReady() = 0;
+
+    // Called when the server pushes Studio's theme over /ui.
+    virtual void OnTheme(std::string_view theme) {}
+
+    // Called when the server requests a screenshot over /ui.
+    virtual void OnScreenshotRequest(uint32_t request_id, bool include_ui) {}
   };
 
   explicit RemoteUi(Callbacks& callbacks) : callbacks_(callbacks) {}
@@ -80,15 +86,22 @@ class RemoteUi {
   // The mouse cursor requested by the latest remote draw frame.
   ImGuiMouseCursor MouseCursor() const { return mouse_cursor_; }
 
-  // The part of the canvas the remote UI may use, in logical pixels: the
-  // whole window minus the browser-local role bar along the bottom. Sent to
-  // the remote client as its screen size (so Studio lays out its dock space
-  // and status bar inside it) and used to clamp remote clip rects. Set each
-  // frame before ReceiveAndProcessCommands() and CaptureAndSendInput().
+  // The full logical viewport reported to the headless ImGui context (and used
+  // to clip remote popups/tooltips). When SetStatusBarBounds() is unset, also
+  // clips regular remote windows. Set each frame before
+  // ReceiveAndProcessCommands() and CaptureAndSendInput().
   void SetScreenArea(float width, float height) {
     screen_area_[0] = width;
     screen_area_[1] = height;
   }
+
+  // Configures the browser's bottom role bar height and the rectangle
+  // (x, y, width, height in logical pixels) where the remote "StatusBar"
+  // window is placed (see studio/ux/status_bar.h). Regular remote windows are
+  // clipped above `bar_height`; "StatusBar" is clipped to `status_bar_window`
+  // (or dropped when `status_bar_window.z <= 0`). Re-clips cached draw data
+  // immediately if the bounds changed.
+  void SetStatusBarBounds(float bar_height, const ImVec4& status_bar_window);
 
   // Sends the Hello handshake when the socket is newly open, then processes
   // all commands (draw frames, textures, clipboard) received since the last
@@ -98,6 +111,46 @@ class RemoteUi {
   // Captures ImGui input and sends it to the remote client. Call before
   // ImGui::EndFrame() or ImGui::Render().
   void CaptureAndSendInput();
+
+  // Forwards text from a browser "paste" event to the remote UI over /ui (or
+  // applies it to the local ImGui context when a local overlay captures keys).
+  void SendBrowserPaste(std::string_view text);
+
+  // Sends a browser-initiated theme name ("light", "dark" or "classic") over
+  // /ui if a session is open.
+  void SendTheme(std::string_view theme);
+
+  // Fixed size of the MJSC binary header prefixed to screenshot uploads.
+  static constexpr size_t kScreenshotHeaderBytes = 28u;
+
+  // Maximum payload bytes for SendScreenshot (64 MiB WebSocket cap minus the
+  // 28-byte MJSC header).
+  static constexpr size_t kMaxScreenshotPayloadBytes =
+      (64u * 1024u * 1024u) - kScreenshotHeaderBytes;
+
+  struct Screenshot {
+    uint32_t request_id = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool include_ui = false;
+    bool compressed = false;
+    double sim_time = 0.0;
+    netui::BytesView payload;
+  };
+
+  // Sends a captured RGB screenshot over /ui framed with the 28-byte MJSC
+  // header (see web_server.py). Returns true if queued on the open socket.
+  bool SendScreenshot(const Screenshot& screenshot);
+
+  // Writes the 28-byte MJSC header into the leading kScreenshotHeaderBytes of
+  // `frame` (ignoring `header.payload`) and sends `frame` without copying the
+  // payload. Returns false if `frame` is smaller than kScreenshotHeaderBytes or
+  // exceeds the payload limit.
+  bool SendScreenshotFrame(const Screenshot& header, netui::Bytes& frame);
+
+  // Sends a 0x0 MJSC failure reply carrying a short UTF-8 `reason`.
+  bool SendScreenshotError(uint32_t request_id, bool include_ui,
+                           std::string_view reason);
 
   // Uploads any CPU-buffered textures without GPU handles yet once the GPU
   // context becomes ready.
@@ -109,6 +162,16 @@ class RemoteUi {
   ImDrawData* RemoteDrawData() {
     return remote_draw_data_.Valid ? &remote_draw_data_ : nullptr;
   }
+
+  // Returns whether RemoteDrawData()->CmdLists[index] is a remote popup or
+  // tooltip overlay (drawn above the local bar clusters).
+  bool IsOverlayList(int index) const;
+
+  // Returns true if `pos` (in logical pixels) falls inside the remote UI screen
+  // area and hits any interactive remote ImGui window (respecting passthrough
+  // holes) or open popup from the latest decoded DrawFrame. Used for zero-RTT
+  // touch hit-testing before applying local camera drags or pinches.
+  bool HitTest(ImVec2 pos) const;
 
   // Returns the bytes received since the last call and resets the counter.
   uint64_t ConsumeByteCount() {
@@ -136,6 +199,8 @@ class RemoteUi {
   Callbacks& callbacks_;
 
   float screen_area_[2] = {0.0f, 0.0f};
+  float bar_height_ = 0.0f;
+  ImVec4 status_bar_window_{0.0f, 0.0f, 0.0f, 0.0f};
 
   // --- Connection-scoped state, reset on every (re)connect. ----------------
 

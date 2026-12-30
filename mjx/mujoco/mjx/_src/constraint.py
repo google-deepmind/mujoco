@@ -21,6 +21,7 @@ from jax import numpy as jp
 import mujoco
 from mujoco.mjx._src import collision_driver
 from mujoco.mjx._src import math
+from mujoco.mjx._src import passive
 from mujoco.mjx._src import support
 # pylint: disable=g-importing-member
 from mujoco.mjx._src.dataclasses import PyTreeNode
@@ -36,6 +37,7 @@ from mujoco.mjx._src.types import Model
 from mujoco.mjx._src.types import ModelJAX
 from mujoco.mjx._src.types import ObjType
 from mujoco.mjx._src.types import OptionJAX
+from mujoco.mjx._src.types import TrnType
 # pylint: enable=g-importing-member
 import numpy as np
 
@@ -363,6 +365,236 @@ def _efc_friction(m: Model, d: Data) -> Optional[_Efc]:
   return rows(*args)
 
 
+def _efc_friction_capstan(m: Model, d: Data) -> Optional[_Efc]:
+  """Calculates constraint rows for tendon capstan friction."""
+  if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
+    raise ValueError(
+        '_efc_friction_capstan requires JAX backend implementation.'
+    )
+
+  if (m.opt.disableflags & DisableBit.FRICTIONLOSS) or not m._impl.ncap:
+    return None
+
+  @jax.vmap
+  def rows(j_slip, beta, solref, solimp):
+    j = jp.where(beta > 0, j_slip, jp.zeros_like(j_slip))
+    invweight = jp.maximum(mujoco.mjMINVAL, jp.sum(j * j * m.dof_invweight0))
+    z = jp.zeros((), dtype=beta.dtype)
+    return _row(j, z, z, invweight, solref, solimp, z, z)
+
+  tid = m._impl.cap_tendonid
+  return rows(
+      d._impl.ten_Jslip,
+      d._impl.cap_beta,
+      m.tendon_solref_fri[tid],
+      m.tendon_solimp_fri[tid],
+  )
+
+
+def capstan_efc_adr(m: Model, d: Data) -> int:
+  """Returns the starting efc row index of capstan friction rows."""
+  if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
+    raise ValueError('capstan_efc_adr requires JAX backend implementation.')
+  return int(
+      d._impl.ne
+      + m._impl.dof_hasfrictionloss.sum()
+      + m._impl.tendon_hasfrictionloss.sum()
+  )
+
+
+def capstan_tref(m: Model, d: Data) -> jax.Array:
+  """Returns per-bend reference tension Tref (single read accessor)."""
+  if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
+    raise ValueError('capstan_tref requires JAX backend implementation.')
+  return d._impl.ten_tref[m._impl.cap_tendonid]
+
+
+def capstan_refresh_tref(m: Model, d: Data) -> Data:
+  """Refreshes start-of-step per-tendon reference tension ten_tref."""
+  if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
+    raise ValueError(
+        'capstan_refresh_tref requires JAX backend implementation.'
+    )
+  if not m._impl.ncap:
+    return d
+
+  ten_f = jp.zeros(m.ntendon, dtype=d.ten_length.dtype)
+  if m.nu and not (m.opt.disableflags & DisableBit.ACTUATION):
+    (act_ten,) = np.nonzero(m.actuator_trntype == TrnType.TENDON)
+    if act_ten.size:
+      act_ids = act_ten[
+          m._impl.tendon_capnum[m.actuator_trnid[act_ten, 0]] > 0
+      ]
+      if act_ids.size:
+        ten_ids = m.actuator_trnid[act_ids, 0]
+        ten_f = ten_f.at[ten_ids].add(
+            d.actuator_force[act_ids] * m.actuator_gear[act_ids, 0]
+        )
+
+  val = -(ten_f + passive.tendon_force(m, d))
+  ok = (m._impl.tendon_capnum > 0) & (val > 0.0) & jp.isfinite(val)
+  tref = jp.where(ok, jp.where(ok, val, 0.0), 0.0)
+  return d.tree_replace({'_impl.ten_tref': tref})  # pyrefly: ignore[bad-return]
+
+
+def has_frictionloss(
+    m: Union[Model, mujoco.MjModel],
+) -> Tuple[np.ndarray, np.ndarray]:
+  """Returns boolean masks of DOFs and tendons with frictionloss rows."""
+  if isinstance(m, Model) and isinstance(m._impl, ModelJAX):
+    return m._impl.dof_hasfrictionloss, m._impl.tendon_hasfrictionloss
+
+  dof_fl = np.asarray(m.dof_frictionloss) > 0
+  ten_fl = np.asarray(m.tendon_frictionloss) > 0
+  if not m.flg_efficiency:
+    return dof_fl, ten_fl
+
+  has_eff = np.any(np.asarray(m.actuator_efficiency) < 1, axis=1)
+  if not has_eff.any():
+    return dof_fl, ten_fl
+
+  trntype = m.actuator_trntype
+  trnid = m.actuator_trnid[:, 0]
+  is_jnt = has_eff & (
+      (trntype == TrnType.JOINT) | (trntype == TrnType.JOINTINPARENT)
+  )
+  if is_jnt.any():
+    jnt_ids = trnid[is_jnt]
+    is_1dof = (m.jnt_type[jnt_ids] == JointType.HINGE) | (
+        m.jnt_type[jnt_ids] == JointType.SLIDE
+    )
+    dof_fl[m.jnt_dofadr[jnt_ids[is_1dof]]] = True
+
+  is_ten = has_eff & (trntype == TrnType.TENDON)
+  if is_ten.any():
+    ten_fl[trnid[is_ten]] = True
+
+  return dof_fl, ten_fl
+
+
+def _efficiency_actuators(m: Model) -> Tuple[np.ndarray, np.ndarray]:
+  """Returns (act_ids, row_offsets) into scalar friction rows."""
+  assert isinstance(m._impl, ModelJAX)
+  if not m.nu or (m.opt.disableflags & DisableBit.ACTUATION):
+    empty = np.empty(0, dtype=np.int32)
+    return empty, empty
+
+  enabled = ~support.actuator_disabled(m)
+  trntype = m.actuator_trntype
+  trnid = m.actuator_trnid[:, 0]
+  act_parts, row_parts = [], []
+
+  dof_fl = m._impl.dof_hasfrictionloss
+  nf_dof = int(dof_fl.sum())
+  if nf_dof:
+    (jnt_act,) = np.nonzero(
+        enabled
+        & ((trntype == TrnType.JOINT) | (trntype == TrnType.JOINTINPARENT))
+    )
+    if jnt_act.size:
+      jnt_ids = trnid[jnt_act]
+      is_1dof = (m.jnt_type[jnt_ids] == JointType.HINGE) | (
+          m.jnt_type[jnt_ids] == JointType.SLIDE
+      )
+      jnt_act = jnt_act[is_1dof]
+      dof_ids = m.jnt_dofadr[trnid[jnt_act]]
+      keep = dof_fl[dof_ids]
+      if keep.any():
+        dof_rank = np.cumsum(dof_fl) - 1
+        act_parts.append(jnt_act[keep])
+        row_parts.append(dof_rank[dof_ids[keep]])
+
+  ten_fl = m._impl.tendon_hasfrictionloss
+  if ten_fl.any():
+    (ten_act,) = np.nonzero(enabled & (trntype == TrnType.TENDON))
+    if ten_act.size:
+      ten_ids = trnid[ten_act]
+      keep = ten_fl[ten_ids]
+      if keep.any():
+        ten_rank = np.cumsum(ten_fl) - 1
+        act_parts.append(ten_act[keep])
+        row_parts.append(nf_dof + ten_rank[ten_ids[keep]])
+
+  if not act_parts:
+    empty = np.empty(0, dtype=np.int32)
+    return empty, empty
+  return np.concatenate(act_parts), np.concatenate(row_parts)
+
+
+def _efficiency_terms(
+    m: Model, d: Data
+) -> Tuple[Optional[jax.Array], Optional[jax.Array]]:
+  """Returns (floss_add, shift) for scalar friction rows, or (None, None)."""
+  assert isinstance(m._impl, ModelJAX) and isinstance(d._impl, DataJAX)
+  if (
+      not m.flg_efficiency
+      or d._impl.nf <= 0
+      or d._impl.efc_frictionloss.size == 0
+      or (m.opt.disableflags & DisableBit.FRICTIONLOSS)
+  ):
+    return None, None
+
+  act_ids, row_ids = _efficiency_actuators(m)
+  if not act_ids.size:
+    return None, None
+
+  nf_scalar = int(
+      m._impl.dof_hasfrictionloss.sum() + m._impl.tendon_hasfrictionloss.sum()
+  )
+  eta = m.actuator_efficiency[act_ids]
+  has_eff = (eta[:, 0] < 1.0) | (eta[:, 1] < 1.0)
+  mu_avg, mu_dif = support.actuator_efficiency_mu(eta)
+  tau_m = d.actuator_force[act_ids] * m.actuator_gear[act_ids, 0]
+  dtype = d._impl.efc_frictionloss.dtype
+  floss_i = jp.where(has_eff, mu_avg * jp.abs(tau_m), 0.0)
+  shift_i = jp.where(has_eff, mu_dif * tau_m, 0.0)
+  floss_add = jp.zeros(nf_scalar, dtype=dtype).at[row_ids].add(floss_i)
+  shift = jp.zeros(nf_scalar, dtype=dtype).at[row_ids].add(shift_i)
+  # ignore zero-padded dropped or uninitialized rows (efc_D == 0)
+  ne = d._impl.ne
+  valid = d._impl.efc_D[ne : ne + nf_scalar] > 0.0
+  return jp.where(valid, floss_add, 0.0), jp.where(valid, shift, 0.0)
+
+
+def efficiency_shift(m: Model, d: Data) -> Optional[jax.Array]:
+  """Returns midpoint shift for scalar friction rows, or None if inactive."""
+  if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
+    raise ValueError('efficiency_shift requires JAX backend implementation.')
+  _, shift = _efficiency_terms(m, d)
+  return shift
+
+
+def efficiency_refresh(m: Model, d: Data) -> Tuple[Data, Optional[jax.Array]]:
+  """Overwrites scalar efc_frictionloss with base + loss; returns (d, shift)."""
+  if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
+    raise ValueError('efficiency_refresh requires JAX backend implementation.')
+  if (
+      not m.flg_efficiency
+      or d._impl.nf <= 0
+      or d._impl.efc_frictionloss.size == 0
+      or (m.opt.disableflags & DisableBit.FRICTIONLOSS)
+  ):
+    return d, None
+
+  dof_id = np.nonzero(m._impl.dof_hasfrictionloss)[0]
+  tendon_id = np.nonzero(m._impl.tendon_hasfrictionloss)[0]
+  nf_scalar = dof_id.size + tendon_id.size
+  if not nf_scalar:
+    return d, None
+
+  base = jp.concatenate(
+      (m.dof_frictionloss[dof_id], m.tendon_frictionloss[tendon_id])
+  )
+  floss_add, shift = _efficiency_terms(m, d)
+  floss = base if floss_add is None else base + floss_add
+  ne = d._impl.ne
+  # keep zero-padded dropped or uninitialized rows (efc_D == 0) at zero bound
+  valid = d._impl.efc_D[ne : ne + nf_scalar] > 0.0
+  floss = jp.where(valid, floss, 0.0)
+  efc_fl = d._impl.efc_frictionloss.at[ne : ne + nf_scalar].set(floss)
+  return d.tree_replace({'_impl.efc_frictionloss': efc_fl}), shift  # pyrefly: ignore[bad-return]
+
+
 def _efc_limit_ball(m: Model, d: Data) -> Optional[_Efc]:
   """Calculates constraint rows for ball joint limits."""
 
@@ -606,6 +838,7 @@ def counts(efc_type: np.ndarray) -> Tuple[int, int, int, int]:
   ne = (efc_type == ConstraintType.EQUALITY).sum()
   nf = (efc_type == ConstraintType.FRICTION_DOF).sum()
   nf += (efc_type == ConstraintType.FRICTION_TENDON).sum()
+  nf += (efc_type == ConstraintType.FRICTION_CAPSTAN).sum()
   nl = (efc_type == ConstraintType.LIMIT_JOINT).sum()
   nl += (efc_type == ConstraintType.LIMIT_TENDON).sum()
   nc_f = (efc_type == ConstraintType.CONTACT_FRICTIONLESS).sum()
@@ -613,7 +846,7 @@ def counts(efc_type: np.ndarray) -> Tuple[int, int, int, int]:
   nc_e = (efc_type == ConstraintType.CONTACT_ELLIPTIC).sum()
   nc = nc_f + nc_p + nc_e
 
-  return ne, nf, nl, nc
+  return ne, nf, nl, nc  # pyrefly: ignore[bad-return]
 
 
 def make_efc_type(
@@ -634,18 +867,15 @@ def make_efc_type(
     efc_types += [ConstraintType.EQUALITY] * num_rows
 
   if not m.opt.disableflags & DisableBit.FRICTIONLOSS:
-    nf_dof = (
-        m._impl.dof_hasfrictionloss.sum()
+    dof_fl, ten_fl = has_frictionloss(m)
+    efc_types += [ConstraintType.FRICTION_DOF] * int(dof_fl.sum())
+    efc_types += [ConstraintType.FRICTION_TENDON] * int(ten_fl.sum())
+    nf_cap = (
+        m._impl.ncap
         if isinstance(m, Model) and isinstance(m._impl, ModelJAX)
-        else (m.dof_frictionloss > 0).sum()
+        else int(m.ncap)
     )
-    efc_types += [ConstraintType.FRICTION_DOF] * nf_dof
-    nf_tendon = (
-        m._impl.tendon_hasfrictionloss.sum()
-        if isinstance(m, Model) and isinstance(m._impl, ModelJAX)
-        else (m.tendon_frictionloss > 0).sum()
-    )
-    efc_types += [ConstraintType.FRICTION_TENDON] * nf_tendon
+    efc_types += [ConstraintType.FRICTION_CAPSTAN] * nf_cap
 
   if not m.opt.disableflags & DisableBit.LIMIT:
     efc_types += [ConstraintType.LIMIT_JOINT] * m.jnt_limited.sum()
@@ -670,6 +900,10 @@ def make_efc_address(
     m: Union[Model, mujoco.MjModel], dim: np.ndarray, efc_type: np.ndarray
 ) -> np.ndarray:
   """Returns efc_address that maps contacts to constraint row address."""
+  _, _, _, nc = counts(efc_type)
+  if nc == 0:
+    return np.full(dim.size, -1, dtype=int)
+
   offsets = np.array([0], dtype=int)
   for condim in (1, 3, 4, 6):
     n = (dim == condim).sum()
@@ -684,7 +918,6 @@ def make_efc_address(
     else:
       raise ValueError(f'Unknown cone: {m.opt.cone}')
 
-  _, _, _, nc = counts(efc_type)
   address = efc_type.size - nc + np.cumsum(offsets)[:-1]
 
   return address
@@ -702,6 +935,7 @@ def make_constraint(m: Model, d: Data) -> Data:
         _efc_equality_joint(m, d),
         _efc_equality_tendon(m, d),
         _efc_friction(m, d),
+        _efc_friction_capstan(m, d),
         _efc_limit_ball(m, d),
         _efc_limit_slide_hinge(m, d),
         _efc_limit_tendon(m, d),

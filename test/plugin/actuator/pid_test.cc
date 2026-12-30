@@ -310,6 +310,54 @@ TEST_F(PidTest, SlewMaxRateUsesFirstCtrl) {
   EXPECT_EQ(d->actuator_force[0], 4.0);
 }
 
+TEST_F(PidTest, Gravcomp) {
+  constexpr absl::string_view kModelXml = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.pid">
+        <instance name="pid1">
+          <config key="kp" value="4.0"/>
+        </instance>
+      </plugin>
+    </extension>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body gravcomp="1">
+        <joint name="j1" type="slide" axis="0 0 1"/>
+        <geom size="0.01" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <plugin joint="j1" plugin="mujoco.pid" instance="pid1" gear="2"
+        forcerange="-6 6" group="1" gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(kModelXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // tau_gc = 10 / 2 = 5 added after plugin compute, excluded from qfrc_passive
+  mj_forward(m.get(), d.get());
+  EXPECT_MJTNUM_EQ(d->qfrc_passive[0], 0);
+  EXPECT_MJTNUM_EQ(d->actuator_force[0], 5);
+  EXPECT_MJTNUM_EQ(d->qfrc_actuator[0], 10);
+
+  // clamped by forcerange: kp * 1 + 5 = 9 -> 6
+  d->ctrl[0] = 1.0;
+  mj_forward(m.get(), d.get());
+  EXPECT_MJTNUM_EQ(d->actuator_force[0], 6);
+
+  // disabling group drops gravcomp (at ctrl = 0, plugin outputs 0)
+  d->ctrl[0] = 0.0;
+  m->opt.disableactuator = 1 << 1;
+  mj_forward(m.get(), d.get());
+  EXPECT_MJTNUM_EQ(d->actuator_force[0], 0);
+  EXPECT_MJTNUM_EQ(d->qfrc_passive[0], 0);
+}
+
 TEST_F(PidTest, ITerm) {
   constexpr absl::string_view kModelXml = R"(
   <mujoco>

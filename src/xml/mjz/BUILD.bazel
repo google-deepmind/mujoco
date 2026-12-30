@@ -1,5 +1,5 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//:build_defs.bzl", "MJ_ROOT")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts", "mujoco_cxx_warning_opts")
 
 licenses(["notice"])
 
@@ -9,9 +9,11 @@ cc_library(
     conlyopts = ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
-    cxxopts = [
+    ] + mj_avx_copts(),
+    cxxopts = mujoco_cxx_warning_opts + [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
     ],
@@ -37,9 +39,11 @@ cc_library(
     conlyopts = ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
-    cxxopts = [
+    ] + mj_avx_copts(),
+    cxxopts = mujoco_cxx_warning_opts + [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
     ],
@@ -65,9 +69,11 @@ cc_library(
     conlyopts = ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
-    cxxopts = [
+    ] + mj_avx_copts(),
+    cxxopts = mujoco_cxx_warning_opts + [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
     ],

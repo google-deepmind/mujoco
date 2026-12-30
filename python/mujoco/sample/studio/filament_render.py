@@ -72,6 +72,7 @@ def main(argv: Sequence[str]) -> None:
         target="out",
         camera=mujoco.mjv_camera2GLCamera(model, data, vcam),
     )
+    mjrf.model_render_opts(view.render_opts, model)
     r.render([view])
 
     # present the output image to the window

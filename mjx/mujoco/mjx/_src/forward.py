@@ -42,6 +42,7 @@ from mujoco.mjx._src.types import IntegratorType
 from mujoco.mjx._src.types import JointType
 from mujoco.mjx._src.types import Model
 from mujoco.mjx._src.types import ModelJAX
+from mujoco.mjx._src.types import OptionJAX
 from mujoco.mjx._src.types import TrnType
 # pylint: enable=g-importing-member
 import mujoco.mjx.warp as mjxw
@@ -162,6 +163,7 @@ def fwd_actuation(m: Model, d: Data) -> Data:
     return d.replace(
         act_dot=jp.zeros((m.na,)),
         qfrc_actuator=jp.zeros((m.nv,)),
+        actuator_force=jp.zeros((m.nu,)),
     )
 
   ctrl = d.ctrl
@@ -247,6 +249,32 @@ def fwd_actuation(m: Model, d: Data) -> Data:
       jp.array(m.actuator_acc0),
       group_by='u',
   )
+
+  # actuator-level gravity compensation (before forcerange clamping)
+  if (
+      m.flg_gravcomp
+      and not (m.opt.disableflags & DisableBit.GRAVITY)
+      and np.any(m.actuator_gravcomp)
+  ):
+    gc_mask = m.actuator_gravcomp.astype(bool)
+    if isinstance(m.opt._impl, OptionJAX) and m.opt._impl.disableactuator:
+      group = m.actuator_group
+      in_range = (group >= 0) & (group <= 30)
+      disabled = in_range & (
+          (m.opt._impl.disableactuator & (1 << np.clip(group, 0, 30))) != 0
+      )
+      gc_mask = gc_mask & ~disabled
+    (gc_ids,) = np.nonzero(gc_mask)
+    if gc_ids.size:
+      gc_dofs = m.jnt_dofadr[m.actuator_trnid[gc_ids, 0]]
+      gear = m.actuator_gear[gc_ids, 0]
+      active = jp.any(m.opt.gravity != 0) & (gear != 0)
+      tau_gc = jp.where(
+          active,
+          d.qfrc_gravcomp[gc_dofs] / jp.where(active, gear, 1.0),
+          0.0,
+      )
+      force = force.at[gc_ids].add(tau_gc)
 
   # tendon total force clamping
   if np.any(m.tendon_actfrclimited):
@@ -502,7 +530,7 @@ def rungekutta4(m: Model, d: Data) -> Data:
     kact = d0.act + dact_dot * m.opt.timestep
     kqvel = d0.qvel + dqacc * m.opt.timestep
     d = d.replace(qpos=kqpos, qvel=kqvel, act=kact, time=t)
-    d = forward(m, d)
+    d = _forward(m, d, skip_sensor=True)
 
     # RKMK: map the stage angular velocities to rotation vector rates
     if has_rot_jnt:
@@ -537,6 +565,10 @@ def implicit(m: Model, d: Data) -> Data:
     raise ValueError('implicit requires JAX backend implementation.')
 
   qderiv = derivative.deriv_smooth_vel(m, d)
+  if m.flg_efficiency:
+    eff_deriv = derivative.deriv_actuator_efficiency_vel(m, d)
+    if eff_deriv is not None:
+      qderiv = eff_deriv if qderiv is None else qderiv + eff_deriv
 
   qacc = d.qacc
   if qderiv is not None:
@@ -550,31 +582,42 @@ def implicit(m: Model, d: Data) -> Data:
   return _advance(m, d, d.act_dot, qacc)
 
 
+def _forward(m: Model, d: Data, skip_sensor: bool = False) -> Data:
+  """Internal JAX forward dynamics with optional sensor skipping."""
+  if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
+    raise ValueError('forward requires JAX backend implementation.')
+
+  d = fwd_position(m, d)
+  if not skip_sensor:
+    d = sensor.sensor_pos(m, d)
+  d = fwd_velocity(m, d)
+  if not skip_sensor:
+    d = sensor.sensor_vel(m, d)
+  d = fwd_actuation(m, d)
+  d = fwd_acceleration(m, d)
+
+  if d._impl.efc_J.size == 0:  # pyrefly: ignore[missing-attribute]
+    d = constraint.capstan_refresh_tref(m, d)
+    if m.flg_efficiency:
+      d, _ = constraint.efficiency_refresh(m, d)
+    d = d.replace(qacc=d.qacc_smooth)
+  else:
+    d = named_scope(solver.solve)(m, d)
+  if not skip_sensor:
+    d = sensor.sensor_acc(m, d)
+
+  return d
+
+
 @named_scope
 def forward(m: Model, d: Data) -> Data:
   """Forward dynamics."""
   if m.impl == Impl.WARP and d.impl == Impl.WARP and mjxw.WARP_INSTALLED:
     from mujoco.mjx.warp import forward as mjxw_forward  # pylint: disable=g-import-not-at-top  # pyrefly: ignore[missing-module-attribute]
-    return mjxw_forward.forward(m, d)
 
-  if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
-    raise ValueError('forward requires JAX backend implementation.')
+    return support.sync_warp_xmat(mjxw_forward.forward(m, d))
 
-  d = fwd_position(m, d)
-  d = sensor.sensor_pos(m, d)
-  d = fwd_velocity(m, d)
-  d = sensor.sensor_vel(m, d)
-  d = fwd_actuation(m, d)
-  d = fwd_acceleration(m, d)
-
-  if d._impl.efc_J.size == 0:  # pyrefly: ignore[missing-attribute]
-    d = d.replace(qacc=d.qacc_smooth)
-    return d
-
-  d = named_scope(solver.solve)(m, d)
-  d = sensor.sensor_acc(m, d)
-
-  return d
+  return _forward(m, d)
 
 
 @named_scope
@@ -582,7 +625,8 @@ def step(m: Model, d: Data) -> Data:
   """Advance simulation."""
   if m.impl == Impl.WARP and d.impl == Impl.WARP and mjxw.WARP_INSTALLED:
     from mujoco.mjx.warp import forward as mjxw_forward  # pylint: disable=g-import-not-at-top  # pyrefly: ignore[missing-module-attribute]
-    return mjxw_forward.step(m, d)
+
+    return support.sync_warp_xmat(mjxw_forward.step(m, d))
 
   d = forward(m, d)
 

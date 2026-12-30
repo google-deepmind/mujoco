@@ -23,18 +23,8 @@
 namespace mujoco {
 
 namespace {
+
 thread_local int precision = 6;
-}
-
-int _mjPRIVATE__get_xml_precision() {
-  return precision;
-}
-
-void _mjPRIVATE__set_xml_precision(const int new_precision) {
-  precision = new_precision;
-}
-
-namespace {
 
 // the shortest text which reads back as value. A number which has such a text with up to
 // digits10 significant digits is printed as that text when it is printed with digits10 of them,
@@ -58,6 +48,14 @@ std::string Shortest(T value, T (*read)(const char*, char**)) {
 }
 
 }  // namespace
+
+int _mjPRIVATE__get_xml_precision() {
+  return precision;
+}
+
+void _mjPRIVATE__set_xml_precision(const int new_precision) {
+  precision = new_precision;
+}
 
 std::string ShortestNumber(double value) {
   return Shortest<double>(value, std::strtod);

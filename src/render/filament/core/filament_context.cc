@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include <backend/Platform.h>
 #include <filament/Engine.h>
 #include <filament/IndexBuffer.h>
 #include <filament/IndirectLight.h>
@@ -39,6 +40,7 @@
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "render/filament/core/filament_platform_factory.h"
+#include "render/filament/core/filament_resource_provider.h"
 #include "render/filament/core/material_manager.h"
 #include "render/filament/core/object_manager.h"
 #include "render/filament/core/render_target.h"
@@ -46,11 +48,11 @@
 
 namespace mujoco {
 
-FilamentContext::FilamentContext(const mjrfContextConfig* config)
-    : config_(*config) {
-  FilamentPlatformSetup setup = CreateFilamentPlatform(config_);
-  backend_ = setup.backend;
-  platform_ = std::move(setup.platform);
+std::unique_ptr<FilamentContext> FilamentContext::Create(
+    const mjrfContextConfig& config) {
+  RegisterFilamentResourceProvider();
+
+  FilamentPlatformSetup setup = CreateFilamentPlatform(config);
 
   filament::Engine::Config engine_config;
   engine_config.commandBufferSizeMB *= 8;
@@ -61,13 +63,35 @@ FilamentContext::FilamentContext(const mjrfContextConfig* config)
 
   filament::Engine::Builder engine_builder;
   engine_builder.config(&engine_config);
-  engine_builder.backend(backend_);
-  engine_builder.platform(platform_.get());
+  engine_builder.backend(setup.backend);
+  engine_builder.platform(setup.platform.get());
   engine_builder.feature("backend.disable_parallel_shader_compile",
                          setup.disable_parallel_shader_compile);
-  engine_ = engine_builder.build();
+  filament::Engine* engine = engine_builder.build();
+  if (!engine) {
+    return nullptr;
+  }
 
-  renderer_ = engine_->createRenderer();
+  filament::Renderer* renderer = engine->createRenderer();
+  if (!renderer) {
+    filament::Engine::destroy(engine);
+    return nullptr;
+  }
+
+  return std::unique_ptr<FilamentContext>(
+      new FilamentContext(config, setup.backend, std::move(setup.platform),
+                          engine, renderer));
+}
+
+FilamentContext::FilamentContext(
+    const mjrfContextConfig& config, filament::Engine::Backend backend,
+    std::unique_ptr<filament::backend::Platform> platform,
+    filament::Engine* engine, filament::Renderer* renderer)
+    : config_(config),
+      backend_(backend),
+      engine_(engine),
+      renderer_(renderer),
+      platform_(std::move(platform)) {
 #ifdef __EMSCRIPTEN__
   window_swap_chain_ = engine_->createSwapChain(nullptr);
 #else
@@ -266,6 +290,17 @@ void FilamentContext::ValidateSwapChains(
       offscreen_swap_chain_ =
           engine_->createSwapChain(offscreen_width_, offscreen_height_);
     }
+  }
+}
+
+const char* FilamentContext::GetBackendName() const {
+  switch (backend_) {
+    case filament::Engine::Backend::OPENGL:
+      return "opengl";
+    case filament::Engine::Backend::VULKAN:
+      return "vulkan";
+    default:
+      return "unknown";
   }
 }
 

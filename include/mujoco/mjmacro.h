@@ -15,6 +15,10 @@
 #ifndef MUJOCO_MJMACRO_H_
 #define MUJOCO_MJMACRO_H_
 
+#ifdef __MINGW32__
+  #include <stdio.h>  // for __MINGW_PRINTF_FORMAT
+#endif
+
 // max and min (use only for primitive types)
 #define mjMAX(a, b) (((a) > (b)) ? (a) : (b))
 #define mjMIN(a, b) (((a) < (b)) ? (a) : (b))
@@ -30,7 +34,9 @@
 
 // annotation for functions that accept printf-like variadic arguments
 #ifndef mjPRINTFLIKE
-  #if defined(__GNUC__)
+  #if defined(__GNUC__) && defined(__MINGW_PRINTF_FORMAT)
+    #define mjPRINTFLIKE(n, m) __attribute__((format(__MINGW_PRINTF_FORMAT, n, m)))
+  #elif defined(__GNUC__)
     #define mjPRINTFLIKE(n, m) __attribute__((format(printf, n, m)))
   #else
     #define mjPRINTFLIKE(n, m)

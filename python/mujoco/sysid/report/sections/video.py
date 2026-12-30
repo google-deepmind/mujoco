@@ -95,9 +95,8 @@ def generate_video_from_trajectories(
 
     # initial
     if render_initial:
-      initial_spec = model_spec.copy()
       initial_spec = model_modifier.apply_param_modifiers_spec(
-          initial_params, initial_spec
+          initial_params, model_spec
       )
       spec_apply(initial_spec, ["rgba"], [[1, 0, 0, 0.5]])
       initial_model = initial_spec.compile()
@@ -107,9 +106,8 @@ def generate_video_from_trajectories(
 
     # nominal
     if render_nominal:
-      nominal_spec = model_spec.copy()
       nominal_spec = model_modifier.apply_param_modifiers_spec(
-          nominal_params, nominal_spec
+          nominal_params, model_spec
       )
       spec_apply(nominal_spec, ["rgba"], [[0, 1, 0, 0.4]])
       nominal_model = nominal_spec.compile()
@@ -119,9 +117,8 @@ def generate_video_from_trajectories(
 
     # pred
     if render_opt:
-      pred_spec = model_spec.copy()
       pred_spec = model_modifier.apply_param_modifiers_spec(
-          opt_params, pred_spec
+          opt_params, model_spec
       )
       spec_apply(pred_spec, ["rgba"], [[0, 0, 1, 1.0]])
       pred_model = pred_spec.compile()

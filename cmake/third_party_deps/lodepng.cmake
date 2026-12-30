@@ -13,7 +13,7 @@
 # limitations under the License.
 
 set(MUJOCO_DEP_VERSION_lodepng
-    22561883dd63fd1850f18e1f6adac321e4f609b0
+    7b2893e35891c0c85bee5595caafaf3c2044b409
     CACHE STRING "Version of `lodepng` to be fetched."
 )
 mark_as_advanced(MUJOCO_DEP_VERSION_lodepng)

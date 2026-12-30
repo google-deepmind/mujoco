@@ -1,7 +1,5 @@
 <mujoco model="flex_ipc">
-  <option timestep="0.005" integrator="discrete">
-    <flag ipc="enable"/>
-  </option>
+  <option timestep="0.005" integrator="discrete"/>
 
   <asset>
     <texture type="skybox" builtin="gradient" rgb1=".3 .5 .7" rgb2="0 0 0" width="32" height="32"/>
@@ -23,11 +21,13 @@
     <flexcomp name="cloth1" type="grid" dim="2" count="3 3 1" spacing=".025 .025 .025"
               pos="0 0 .033" radius=".001" mass=".1" rgba="1 .8 .1 1">
       <pin id="4"/>
+      <contact ipc="true"/>
       <elasticity young="1e5" poisson="0.2" damping="0.001" thickness="0.002" elastic2d="both"/>
     </flexcomp>
 
     <flexcomp name="cloth2" type="grid" dim="2" count="3 3 1" spacing=".022 .022 .022"
               pos="0 0 .037" euler="0 0 45" radius=".0015" mass=".08" rgba=".2 .7 .9 1">
+      <contact ipc="true"/>
       <edge equality="true"/>
     </flexcomp>
   </worldbody>

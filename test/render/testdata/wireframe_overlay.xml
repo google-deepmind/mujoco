@@ -1,0 +1,59 @@
+<mujoco model="wireframe_overlay">
+  <!-- Exercises mjRND_WIREFRAME_OVERLAY on Filament: infinite reflective floor
+       (overlay skipped on plane and omitted from planar reflections), coarse
+       heightfield (collision diagonals on top, quad skirts), opaque
+       primitives (deduplicated quad wireframes), and a translucent sphere. -->
+  <visual>
+    <quality shadowsize="1024"/>
+    <headlight ambient="0.3 0.3 0.3" diffuse="0.4 0.4 0.4" specular="0.1 0.1 0.1"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+  </visual>
+
+  <asset>
+    <texture name="sky" type="skybox" builtin="gradient" rgb1="0.35 0.55 0.75"
+             rgb2="0.08 0.12 0.18" width="256" height="256"/>
+    <texture name="floor_tex" type="2d" builtin="checker" rgb1="0.22 0.30 0.38"
+             rgb2="0.14 0.20 0.26" mark="edge" markrgb="0.7 0.75 0.8" width="256" height="256"/>
+    <material name="floor_mat" texture="floor_tex" texuniform="true" texrepeat="2 2"
+              reflectance="0.25"/>
+    <material name="terrain_mat" rgba="0.62 0.70 0.50 1" specular="0.15"
+              shininess="0.2"/>
+    <hfield name="terrain" nrow="16" ncol="16" size="1.2 1.2 0.55 0.08" elevation="
+      0.088 0.150 0.212 0.259 0.282 0.274 0.237 0.179 0.114 0.056 0.017 0.004 0.020 0.058 0.112 0.169
+      0.102 0.164 0.229 0.283 0.312 0.308 0.272 0.212 0.143 0.083 0.042 0.026 0.037 0.069 0.114 0.163
+      0.129 0.190 0.260 0.323 0.364 0.368 0.334 0.272 0.201 0.138 0.094 0.073 0.074 0.092 0.121 0.152
+      0.168 0.230 0.308 0.389 0.447 0.464 0.434 0.369 0.294 0.228 0.181 0.151 0.135 0.130 0.132 0.140
+      0.214 0.279 0.371 0.473 0.555 0.589 0.565 0.501 0.427 0.362 0.312 0.269 0.227 0.188 0.155 0.130
+      0.256 0.324 0.428 0.552 0.657 0.710 0.700 0.650 0.593 0.544 0.498 0.439 0.360 0.273 0.192 0.128
+      0.284 0.348 0.456 0.590 0.710 0.782 0.798 0.785 0.771 0.763 0.734 0.658 0.533 0.385 0.246 0.139
+      0.288 0.342 0.439 0.565 0.687 0.773 0.825 0.868 0.924 0.978 0.981 0.893 0.719 0.506 0.309 0.160
+      0.270 0.307 0.382 0.485 0.592 0.685 0.771 0.874 1.000 1.000 1.000 1.000 0.860 0.600 0.361 0.184
+      0.236 0.257 0.306 0.379 0.463 0.551 0.655 0.797 0.974 1.000 1.000 1.000 0.897 0.626 0.379 0.200
+      0.196 0.208 0.238 0.286 0.345 0.416 0.515 0.657 0.836 0.998 1.000 0.996 0.805 0.568 0.354 0.203
+      0.158 0.172 0.195 0.228 0.266 0.315 0.388 0.496 0.633 0.757 0.809 0.758 0.618 0.447 0.297 0.196
+      0.127 0.151 0.179 0.207 0.233 0.260 0.297 0.355 0.429 0.496 0.522 0.487 0.405 0.308 0.231 0.185
+      0.104 0.142 0.181 0.212 0.233 0.242 0.247 0.255 0.270 0.284 0.283 0.261 0.224 0.192 0.176 0.178
+      0.089 0.140 0.189 0.226 0.245 0.243 0.225 0.199 0.172 0.148 0.127 0.112 0.106 0.115 0.140 0.175
+      0.082 0.139 0.194 0.234 0.253 0.245 0.216 0.171 0.123 0.080 0.049 0.037 0.046 0.076 0.122 0.173
+    "/>
+  </asset>
+
+  <worldbody>
+    <light name="key" type="directional" pos="2 -2 4" dir="-0.4 0.4 -0.8"
+           diffuse="0.85 0.85 0.82" specular="0.3 0.3 0.3"/>
+    <camera name="default" pos="0.25 -4.3 1.35"
+            xyaxes="0.99892 0.04646 0.0 -0.01051 0.22604 0.97406" fovy="44"/>
+
+    <geom name="floor" type="plane" size="0 0 0.05" material="floor_mat"/>
+    <geom name="hfield" type="hfield" hfield="terrain" pos="-0.85 0.35 0.08"
+          material="terrain_mat"/>
+    <geom name="box" type="box" pos="0.95 0.35 0.35" euler="0 0 28" size="0.35 0.35 0.35"
+          rgba="0.85 0.42 0.28 1"/>
+    <geom name="sphere" type="sphere" pos="0.55 -0.65 0.35" size="0.35"
+          rgba="0.30 0.65 0.88 1"/>
+    <geom name="capsule" type="capsule" pos="1.45 -0.55 0.48" euler="22 -18 15"
+          size="0.18 0.30" rgba="0.88 0.76 0.30 1"/>
+    <geom name="glass_sphere" type="sphere" pos="-0.15 -1.15 0.42" size="0.36"
+          rgba="0.35 0.85 0.75 0.42"/>
+  </worldbody>
+</mujoco>

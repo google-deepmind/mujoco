@@ -107,10 +107,13 @@ echo "$OUTPUT_JSON" | grep -F '"nv":' || die "Missing nv in JSON"
 echo "$OUTPUT_JSON" | grep -F '"pos_kinematics":' || die "Missing pos_kinematics in JSON"
 echo "$OUTPUT_JSON" | grep -F '"col_narrowphase":' || die "Missing col_narrowphase in JSON"
 
-PYTHON_BIN="$(command -v python3 || command -v python)" || die "Python interpreter not found"
 OUTPUT_JSON_RK4=$("$TARGET_BINARY" --nstep=2 --integrator=rk4 --format=json "$MODEL") || die "testspeed --integrator=rk4 --format=json failed"
 
-OUTPUT_JSON="$OUTPUT_JSON" OUTPUT_JSON_RK4="$OUTPUT_JSON_RK4" "$PYTHON_BIN" - <<'PY' || die "JSON timer consistency check failed"
+if [ -n "${TESTSPEED_JSON_CHECK_BIN:-}" ]; then
+  OUTPUT_JSON="$OUTPUT_JSON" OUTPUT_JSON_RK4="$OUTPUT_JSON_RK4" "$TESTSPEED_JSON_CHECK_BIN" || die "JSON timer consistency check failed"
+else
+  PYTHON_BIN="$(command -v python3 || command -v python)" || die "Python interpreter not found"
+  OUTPUT_JSON="$OUTPUT_JSON" OUTPUT_JSON_RK4="$OUTPUT_JSON_RK4" "$PYTHON_BIN" - <<'PY' || die "JSON timer consistency check failed"
 import json
 import math
 import os
@@ -147,6 +150,7 @@ for label, env_key, expect_advance in [
       label, t["other"], t["step"] - comp, diff, tol
   )
 PY
+fi
 
 # Verify --ctrl trajectory replay, default nstep, last-row clamping, and validation
 WORK_DIR="${TEST_TMPDIR:-$(mktemp -d)}"

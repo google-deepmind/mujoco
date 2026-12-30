@@ -810,6 +810,303 @@ class SupportTest(parameterized.TestCase):
           atol=1e-5,
       )
 
+  def test_wrap_chain_degenerate_grad(self):
+    """Tests finite gradients of _sweep and _chain_tangent at zero inputs."""
+    # _sweep with a point coinciding with the center (arctan2(0, 0))
+    c = jp.array([0.3, -0.2])
+    other = jp.array([1.1, 0.5])
+    for a, b in ((c, other), (other, c), (c, c)):
+      val = support._sweep(c, a, b)
+      self.assertEqual(float(val), 0.0)
+      for g in jax.grad(support._sweep, argnums=(0, 1, 2))(c, a, b):
+        self.assertTrue(np.all(np.isfinite(g)))
+
+    # _chain_tangent with concentric circles (dif == [0, 0]): pinched opposite
+    # sides, same side with unequal radii, and same side with equal radii
+    def _tan_loss(ci, ri, cj, rj, oi, oj):
+      ti, tj, u = support._chain_tangent(ci, ri, oi, cj, rj, oj)
+      return jp.sum(ti) + jp.sum(tj) + jp.sum(u)
+
+    for ri, rj, oi, oj in (
+        (0.2, 0.3, 1.0, -1.0),
+        (0.2, 0.3, 1.0, 1.0),
+        (0.2, 0.2, 1.0, 1.0),
+    ):
+      grads = jax.grad(_tan_loss, argnums=(0, 1, 2, 3))(
+          c,
+          jp.array(ri),
+          c,
+          jp.array(rj),
+          jp.array(oi),
+          jp.array(oj),
+      )
+      for g in grads:
+        self.assertTrue(np.all(np.isfinite(g)))
+
+    # end-to-end wrap_chain with concentric pinched circles and endpoint at
+    # a circle center
+    def _chain_len(end, center, radius, side):
+      return support.wrap_chain(end, center, radius, side)[0]
+
+    end = jp.array([0.0, 0.0, 1.0, 0.0])
+    center = jp.array([[0.0, 0.0], [0.0, 0.0]])
+    radius = jp.array([0.2, 0.3])
+    side = jp.array([[0.0, 1.0], [0.0, -1.0]])
+    for g in jax.grad(_chain_len, argnums=(0, 1, 2, 3))(
+        end, center, radius, side
+    ):
+      self.assertTrue(np.all(np.isfinite(g)))
+
+  def test_wrap_spool_degenerate_grad(self):
+    """Tests finite gradients of spool wrap helpers at degenerate inputs."""
+    # _winding_angle with a zero vector (arctan2(0, 0))
+    z = jp.zeros(2)
+    v = jp.array([0.04, 0.0])
+    for p, q in ((z, v), (v, z), (z, z)):
+      self.assertEqual(float(support._winding_angle(p, q)), 0.0)
+      for g in jax.grad(support._winding_angle, argnums=(0, 1))(p, q):
+        self.assertTrue(np.all(np.isfinite(g)))
+
+    # wrap_spool_circle with fairlead or anchor on axis, and rad == 0
+    def _wsc_loss(d, wind, rad):
+      wlen, pnt = support.wrap_spool_circle(d, wind, rad)
+      return wlen + jp.sum(pnt)
+
+    for d, rad in (
+        (jp.array([0.04, 0.0, 0.0, 0.0]), jp.array(0.04)),
+        (jp.array([0.0, 0.0, 0.2, 0.0]), jp.array(0.04)),
+        (jp.array([0.04, 0.0, 0.0, 0.0]), jp.array(0.0)),
+        (jp.array([0.0, 0.0, 0.2, 0.0]), jp.array(0.0)),
+    ):
+      for g in jax.grad(_wsc_loss, argnums=(0, 1, 2))(d, jp.array(6.0), rad):
+        self.assertTrue(np.all(np.isfinite(g)))
+
+    # wrap_spool with fairlead on cylinder axis, positive and zero radius
+    def _ws_loss(x0, x1, xpos, xmat, size, wind):
+      wlen, p0, p1 = support.wrap_spool(x0, x1, xpos, xmat, size, wind)
+      return wlen + jp.sum(p0) + jp.sum(p1)
+
+    xpos = jp.array([0.1, -0.2, 0.3])
+    xmat = jp.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    x0 = xpos + xmat @ jp.array([0.04, 0.0, 0.0])
+    x1 = xpos + xmat @ jp.array([0.0, 0.0, 0.5])
+    for size in (jp.array(0.04), jp.array(0.0)):
+      for g in jax.grad(_ws_loss, argnums=(0, 1, 2, 3, 4, 5))(
+          x0, x1, xpos, xmat, size, jp.array(6.0)
+      ):
+        self.assertTrue(np.all(np.isfinite(g)))
+
+  def test_wrap_circle_grad_at_zero_and_pi(self):
+    """Tests finite forward/reverse AD of _length_circle at theta=0 and pi."""
+    rad = jp.array(0.2)
+    # Direct _length_circle across quadrants, 0, pi, and zero vectors
+    for ind_val in (0, 1):
+      ind = jp.array(ind_val)
+      for dth in (0.0, 0.5, np.pi / 2, np.pi, 3 * np.pi / 2, 5.5):
+        p0 = jp.array([0.2, 0.0])
+        sgn = -1.0 if ind_val == 0 else 1.0
+        ang = sgn * dth
+        p1 = jp.array([0.2 * np.cos(ang), 0.2 * np.sin(ang)])
+        val = support._length_circle(p0, p1, ind, rad)
+        np.testing.assert_allclose(float(val), 0.2 * dth, atol=1e-5)
+        g_rev = jax.grad(support._length_circle, argnums=(0, 1, 3))(
+            p0, p1, ind, rad
+        )
+        g_fwd = jax.jacfwd(support._length_circle, argnums=(0, 1, 3))(
+            p0, p1, ind, rad
+        )
+        for gr, gf in zip(g_rev, g_fwd):
+          self.assertTrue(np.all(np.isfinite(gr)), (ind_val, dth, gr))
+          self.assertTrue(np.all(np.isfinite(gf)), (ind_val, dth, gf))
+          np.testing.assert_allclose(gr, gf, atol=1e-5, rtol=1e-5)
+      # reflex flip guard (-1e-6) avoids a 2*pi jump on float32 rounding noise
+      sgn = -1.0 if ind_val == 0 else 1.0
+      for dth, exp_ang in (
+          (-5e-7, 5e-7),
+          (-2e-6, 2 * np.pi - 2e-6),
+      ):
+        p0 = jp.array([0.2, 0.0])
+        ang = sgn * dth
+        p1 = jp.array([0.2 * np.cos(ang), 0.2 * np.sin(ang)])
+        val = support._length_circle(p0, p1, ind, rad)
+        np.testing.assert_allclose(float(val), 0.2 * exp_ang, atol=1e-6)
+        for gr in jax.grad(support._length_circle, argnums=(0, 1, 3))(
+            p0, p1, ind, rad
+        ):
+          self.assertTrue(np.all(np.isfinite(gr)), (ind_val, dth, gr))
+        for gf in jax.jacfwd(support._length_circle, argnums=(0, 1, 3))(
+            p0, p1, ind, rad
+        ):
+          self.assertTrue(np.all(np.isfinite(gf)), (ind_val, dth, gf))
+      z = jp.zeros(2)
+      for gr in jax.grad(support._length_circle, argnums=(0, 1, 3))(
+          z, jp.array([0.2, 0.0]), ind, rad
+      ):
+        self.assertTrue(np.all(np.isfinite(gr)))
+
+    # wrap_circle at exact theta=0 and theta=pi, with and without sidesite
+    def _wc_len(d, sd, use_side, r):
+      return support.wrap_circle(d, sd, use_side, r)[0]
+
+    sd = jp.array([0.0, 0.5])
+    cases = (
+        jp.array([-1.0, 0.2, 1.0, 0.2]),    # tangent touchdown (theta=0)
+        jp.array([-0.2, -1.0, 0.2, -1.0]),  # 180-deg wrap (theta=pi)
+    )
+    for d_vec in cases:
+      for use_side in (jp.bool_(False), jp.bool_(True)):
+        g_rev = jax.grad(_wc_len, argnums=(0, 1, 3))(d_vec, sd, use_side, rad)
+        g_fwd = jax.jacfwd(_wc_len, argnums=(0, 1, 3))(d_vec, sd, use_side, rad)
+        for gr, gf in zip(g_rev, g_fwd):
+          self.assertTrue(np.all(np.isfinite(gr)), (d_vec, use_side, gr))
+          self.assertTrue(np.all(np.isfinite(gf)), (d_vec, use_side, gf))
+
+    # End-to-end tendon length grad on cylinder and sphere at theta=0 and pi
+    for gtype in ('cylinder', 'sphere'):
+      size = '0.2 0.1' if gtype == 'cylinder' else '0.2'
+      rot = 'euler="90 0 0"' if gtype == 'cylinder' else ''
+      for side_attr in ('', 'sidesite="ss"'):
+        for pos0, pos1 in (
+            ('-1 0 0.2', '1 0 0.2'),    # theta=0 touchdown
+            ('-0.2 0 -1', '0.2 0 -1'),  # theta=pi 180-deg wrap
+        ):
+          m = mujoco.MjModel.from_xml_string(f"""
+            <mujoco>
+              <worldbody>
+                <geom name="g" type="{gtype}" size="{size}" {rot}/>
+                <site name="ss" pos="0 0 0.5"/>
+                <body pos="{pos0}">
+                  <joint type="slide" axis="0 0 1"/>
+                  <geom size="0.02" contype="0" conaffinity="0"/>
+                  <site name="s0"/>
+                </body>
+                <body pos="{pos1}">
+                  <joint type="slide" axis="0 0 1"/>
+                  <geom size="0.02" contype="0" conaffinity="0"/>
+                  <site name="s1"/>
+                </body>
+              </worldbody>
+              <tendon>
+                <spatial>
+                  <site site="s0"/>
+                  <geom geom="g" {side_attr}/>
+                  <site site="s1"/>
+                </spatial>
+              </tendon>
+            </mujoco>
+          """)
+          mx = mjx.put_model(m)
+          dx0 = mjx.make_data(mx)
+          tlen = lambda q, m_=mx, d_=dx0: mjx.fwd_position(
+              m_, d_.replace(qpos=q)
+          ).ten_length[0]
+          gr = jax.jit(jax.grad(tlen))(jp.zeros(2))
+          gf = jax.jit(jax.jacfwd(tlen))(jp.zeros(2))
+          self.assertTrue(np.all(np.isfinite(gr)), (gtype, side_attr, pos0, gr))
+          self.assertTrue(np.all(np.isfinite(gf)), (gtype, side_attr, pos0, gf))
+
+  def test_wrap_inside_grad_degenerate(self):
+    """Tests finite forward/reverse AD of wrap_inside at 0/180 deg and enter."""
+    def _wi_loss(end, r):
+      status, pnt = support.wrap_inside(end, r, 5, 1e-6, 1.0 - 1e-5)
+      return jp.sum(pnt) + 0.0 * jp.sum(status)
+
+    rad = jp.array(0.05)
+    cases = (
+        ('86deg', jp.array([-0.2, 0.0, 0.02, -0.2])),
+        ('0deg_straight', jp.array([-0.2, 0.0, 0.2, 0.0])),
+        ('enter', jp.array([-0.04, 0.0, 0.02, -0.2])),
+        ('180deg_hairpin', jp.array([-0.2, 0.0, -0.2, 0.0])),
+        ('zero_end', jp.array([0.0, 0.0, 0.0, 0.0])),
+    )
+    for name, end in cases:
+      for r_val in (rad, jp.array(0.0)):
+        if name != '86deg' and float(r_val) == 0.0 and name != 'zero_end':
+          continue
+        g_rev = jax.grad(_wi_loss, argnums=(0, 1))(end, r_val)
+        g_fwd = jax.jacfwd(_wi_loss, argnums=(0, 1))(end, r_val)
+        for gr, gf in zip(g_rev, g_fwd):
+          self.assertTrue(np.all(np.isfinite(gr)), (name, float(r_val), gr))
+          self.assertTrue(np.all(np.isfinite(gf)), (name, float(r_val), gf))
+
+    # Active 86deg control matches forward and reverse derivatives
+    gr86 = jax.grad(_wi_loss)(cases[0][1], rad)
+    gf86 = jax.jacfwd(_wi_loss)(cases[0][1], rad)
+    np.testing.assert_allclose(gr86, gf86, atol=1e-4, rtol=1e-4)
+
+    # Active asymmetric input: validate Newton branch against central FD
+    asym = jp.array([-0.2, 0.0, 0.02, -0.4])
+    gr_a = np.asarray(jax.grad(_wi_loss)(asym, rad))
+    gf_a = np.asarray(jax.jacfwd(_wi_loss)(asym, rad))
+    np.testing.assert_allclose(gr_a, gf_a, atol=1e-4, rtol=1e-4)
+    eps_fd = 1e-4
+    fd_a = np.zeros(4)
+    for i in range(4):
+      e = np.zeros(4, dtype=np.float32)
+      e[i] = eps_fd
+      fd_a[i] = (
+          float(_wi_loss(asym + e, rad)) - float(_wi_loss(asym - e, rad))
+      ) / (2.0 * eps_fd)
+    np.testing.assert_allclose(gr_a, fd_a, atol=5e-3, rtol=5e-3)
+    # Confirm Newton solution differs from fallback midpoint average
+    _, pnt_a = support.wrap_inside(asym, rad, 5, 1e-6, 1.0 - 1e-5)
+    mid = 0.5 * jp.array([asym[0] + asym[2], asym[1] + asym[3]])
+    pnt_avg = 0.05 * mid / jp.linalg.norm(mid)
+    self.assertGreater(float(jp.linalg.norm(pnt_a[:2] - pnt_avg)), 1e-3)
+
+    # End-to-end sphere & cylinder wrap_inside tendon length gradients
+    for gtype in ('sphere', 'cylinder'):
+      gattr = (
+          'type="sphere" size="0.05"'
+          if gtype == 'sphere'
+          else 'type="cylinder" size="0.05 0.05" zaxis="0 1 0"'
+      )
+      m = mujoco.MjModel.from_xml_string(f"""
+        <mujoco>
+          <worldbody>
+            <body pos="0 0 0">
+              <joint type="slide" axis="1 0 0"/>
+              <geom size="0.01" mass="1"/>
+              <site name="s0"/>
+            </body>
+            <geom name="g" {gattr}/>
+            <site name="ss" pos="0 0 0.01"/>
+            <body pos="0 0 0">
+              <joint type="slide" axis="1 0 0"/>
+              <joint type="slide" axis="0 0 1"/>
+              <geom size="0.01" mass="2"/>
+              <site name="s1"/>
+            </body>
+          </worldbody>
+          <tendon>
+            <spatial>
+              <site site="s0"/>
+              <geom geom="g" sidesite="ss"/>
+              <site site="s1"/>
+            </spatial>
+          </tendon>
+        </mujoco>
+      """)
+      mx = mjx.put_model(m)
+      dx0 = mjx.make_data(mx)
+      tlen = lambda q, m_=mx, d_=dx0: mjx.fwd_position(
+          m_, d_.replace(qpos=q)
+      ).ten_length[0]
+      grad_fn = jax.jit(jax.grad(tlen))
+      jac_fn = jax.jit(jax.jacfwd(tlen))
+      for tag, q in (
+          ('86deg', jp.array([-0.2, 0.02, -0.2])),
+          ('0deg', jp.array([-0.2, 0.2, 0.0])),
+          ('enter', jp.array([-0.04, 0.02, -0.2])),
+          ('180deg', jp.array([-0.2, -0.2, 0.0])),
+          ('on_axis', jp.array([0.0, 0.02, -0.2])),
+          ('origin', jp.array([0.0, 0.0, 0.0])),
+      ):
+        gr = grad_fn(q)
+        gf = jac_fn(q)
+        self.assertTrue(np.all(np.isfinite(gr)), (gtype, tag, gr))
+        self.assertTrue(np.all(np.isfinite(gf)), (gtype, tag, gf))
+
 
 if __name__ == '__main__':
   absltest.main()

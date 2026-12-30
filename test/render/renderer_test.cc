@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -37,6 +38,9 @@ namespace mujoco {
 namespace {
 
 using ::testing::HasSubstr;
+using ::testing::IsNull;
+using ::testing::NotNull;
+using ::testing::Return;
 using RendererTest = MujocoTest;
 
 static constexpr uint8_t kRed[3] = {255, 0, 0};
@@ -137,9 +141,9 @@ void SetupView(Renderer::View* view, Renderer::SceneHandle scene,
                Renderer::RenderTargetHandle target, int width, int height) {
   view->scene = scene;
   view->render_target = target;
-  view->post_processing = false;
-  view->shadows = false;
-  view->reflections = false;
+  view->render_opts.post_processing = false;
+  view->render_opts.shadow.type = mjSHADOW_TYPE_NONE;
+  view->render_opts.reflection.enable = false;
   view->camera.orthographic = true;
   view->camera.pos[0] = 0.0f;
   view->camera.pos[1] = 0.0f;
@@ -591,403 +595,6 @@ TEST_F(RendererTest, TextureDestroyedBeforeUploadReleasesData) {
   EXPECT_EQ(released, 1);
 }
 
-static UniquePtr<mjrfTexture> MakeSkyboxTexture(mjrfContext* ctx,
-                                                const uint8_t color[3]) {
-  mjrfTextureConfig config;
-  mjrf_defaultTextureConfig(&config);
-  config.width = 1;
-  config.height = 1;
-  config.format = mjPIXEL_FORMAT_RGB8;
-  config.color_space = mjCOLORSPACE_LINEAR;
-  config.sampler_type = mjTEXTURE_SKYBOX;
-  UniquePtr<mjrfTexture> texture = CreateTexture(ctx, config);
-
-  mjrfTextureData data;
-  mjrf_defaultTextureData(&data);
-  data.bytes = color;
-  data.num_bytes = 3;
-  mjrf_uploadTexture(texture.get(), &data);
-  return texture;
-}
-
-TEST_F(RendererTest, HorizonHazeAndSkyboxFlags) {
-  Renderer renderer(MakeOffscreenConfig());
-  mjrfContext* ctx = renderer.GetContext();
-
-  constexpr int kSize = 64;
-  mjrfRenderTargetConfig color_cfg;
-  mjrf_defaultRenderTargetConfig(&color_cfg);
-  color_cfg.width = kSize;
-  color_cfg.height = kSize;
-  color_cfg.color_format = mjPIXEL_FORMAT_RGB8;
-  color_cfg.depth_format = mjPIXEL_FORMAT_DEPTH32F;
-  Renderer::RenderTargetHandle color_target =
-      renderer.CreateRenderTarget("color", color_cfg);
-  ASSERT_NE(color_target, Renderer::kInvalidRenderTarget);
-
-  mjrfRenderTargetConfig float_cfg;
-  mjrf_defaultRenderTargetConfig(&float_cfg);
-  float_cfg.width = kSize;
-  float_cfg.height = kSize;
-  float_cfg.color_format = mjPIXEL_FORMAT_R32F;
-  float_cfg.depth_format = mjPIXEL_FORMAT_DEPTH32F;
-  Renderer::RenderTargetHandle float_target =
-      renderer.CreateRenderTarget("float", float_cfg);
-  ASSERT_NE(float_target, Renderer::kInvalidRenderTarget);
-
-  mjrfScene* scene = renderer.GetScene("scene");
-  Renderer::SceneHandle scene_handle = renderer.GetSceneHandle("scene");
-
-  // Blue skybox and pure red haze configured from mjModel.
-  std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)> spec(mj_makeSpec(),
-                                                         mj_deleteSpec);
-  spec->visual.map.haze = 0.5f;
-  spec->visual.rgba.haze[0] = 1.0f;
-  spec->visual.rgba.haze[1] = 0.0f;
-  spec->visual.rgba.haze[2] = 0.0f;
-  spec->visual.rgba.haze[3] = 1.0f;
-  std::unique_ptr<mjModel, decltype(&mj_deleteModel)> model(
-      mj_compile(spec.get(), nullptr), mj_deleteModel);
-  ASSERT_NE(model, nullptr) << mjs_getError(spec.get());
-  mjrf_configureSceneFromModel(scene, model.get());
-
-  UniquePtr<mjrfTexture> skybox = MakeSkyboxTexture(ctx, kBlue);
-  mjrf_setSceneSkybox(scene, skybox.get());
-
-  // Infinite green plane at z = 0 (size x=0, y=0).
-  mjrfRenderableParams plane_params;
-  mjrf_defaultRenderableParams(&plane_params);
-  plane_params.cast_shadow = false;
-  plane_params.receive_shadow = false;
-  UniquePtr<mjrfRenderable> plane = CreateRenderable(ctx, plane_params);
-  mjrf_setRenderableGeomMesh(plane.get(), mjGEOM_PLANE, 1, 28, 4);
-  const float kInfiniteSize[3] = {0.0f, 0.0f, 1.0f};
-  const float kOrigin[3] = {0.0f, 0.0f, 0.0f};
-  const float kIdentityRot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-  mjrf_setRenderableSize(plane.get(), kInfiniteSize);
-  mjrf_setRenderablePose(plane.get(), kOrigin, kIdentityRot);
-
-  UniquePtr<mjrfTexture> green_tex = MakeTexture(ctx, kGreen);
-  mjrfMaterial plane_mat;
-  mjrf_defaultMaterial(&plane_mat);
-  plane_mat.color[0] = 0.0f;
-  plane_mat.color[1] = 1.0f;
-  plane_mat.color[2] = 0.0f;
-  plane_mat.color[3] = 1.0f;
-  plane_mat.emissive = 1.0f;
-  plane_mat.emissive_texture = green_tex.get();
-  plane_mat.metallic = 0.0f;
-  plane_mat.segmentation_id = 42;
-  mjrf_setRenderableMaterial(plane.get(), &plane_mat);
-  mjrf_addSceneRenderable(scene, plane.get());
-
-  // Perspective camera far from origin in XY (verifies infinite-plane
-  // re-centering) at elevation z = 20 looking horizontally along +Y.
-  Renderer::View views[1];
-  Renderer::View& view = views[0];
-  view.scene = scene_handle;
-  view.render_target = color_target;
-  view.post_processing = false;
-  view.shadows = false;
-  view.reflections = false;
-  view.camera.orthographic = false;
-  view.camera.pos[0] = 100.0f;
-  view.camera.pos[1] = -200.0f;
-  view.camera.pos[2] = 20.0f;
-  view.camera.forward[0] = 0.0f;
-  view.camera.forward[1] = 1.0f;
-  view.camera.forward[2] = 0.0f;
-  view.camera.up[0] = 0.0f;
-  view.camera.up[1] = 0.0f;
-  view.camera.up[2] = 1.0f;
-  view.camera.frustum_center = 0.0f;
-  view.camera.frustum_width = 0.1f;
-  view.camera.frustum_bottom = -0.1f;
-  view.camera.frustum_top = 0.1f;
-  view.camera.frustum_near = 0.1f;
-  view.camera.frustum_far = 100.0f;
-
-  auto pixel_at = [&](int x, int y) {
-    std::span<const std::byte> pixels = renderer.GetPixels(color_target);
-    int idx = (y * kSize + x) * 3;
-    return std::make_tuple(static_cast<uint8_t>(pixels[idx + 0]),
-                           static_cast<uint8_t>(pixels[idx + 1]),
-                           static_cast<uint8_t>(pixels[idx + 2]));
-  };
-
-  // 1. With skybox=true and haze=true:
-  //    - y=5: pure blue skybox above the haze cone
-  //    - y=36: upper haze stack blending red haze over blue skybox
-  //    - y=41: near the plane disk rim (r=70), dominated by red haze
-  //    - y=45: lower haze stack blending red haze over green ground plane
-  //    - y=60: foreground green plane inside the inner haze ring
-  view.skybox = true;
-  view.haze = true;
-  renderer.Render(views);
-  {
-    auto [r_sky, g_sky, b_sky] = pixel_at(32, 5);
-    EXPECT_EQ(r_sky, 0);
-    EXPECT_EQ(g_sky, 0);
-    EXPECT_GT(b_sky, 150);
-
-    auto [r_upper, g_upper, b_upper] = pixel_at(32, 36);
-    EXPECT_GT(r_upper, 40);
-    EXPECT_EQ(g_upper, 0);
-    EXPECT_GT(b_upper, 40);
-
-    auto [r_rim, g_rim, b_rim] = pixel_at(32, 41);
-    EXPECT_GT(r_rim, 140);
-    EXPECT_LT(g_rim, 40);
-    EXPECT_LT(b_rim, 40);
-
-    auto [r_lower, g_lower, b_lower] = pixel_at(32, 45);
-    EXPECT_GT(r_lower, 40);
-    EXPECT_GT(g_lower, 40);
-    EXPECT_EQ(b_lower, 0);
-
-    auto [r_fg, g_fg, b_fg] = pixel_at(32, 60);
-    EXPECT_EQ(r_fg, 0);
-    EXPECT_EQ(g_fg, 255);
-    EXPECT_EQ(b_fg, 0);
-  }
-
-  // 2. With skybox=true and haze=false: sharp transition at the plane disk rim,
-  //    with zero red haze in either skybox or plane regions.
-  view.haze = false;
-  renderer.Render(views);
-  {
-    auto [r_upper, g_upper, b_upper] = pixel_at(32, 36);
-    EXPECT_EQ(r_upper, 0);
-    EXPECT_EQ(g_upper, 0);
-    EXPECT_GT(b_upper, 150);
-
-    auto [r_beyond_disk, g_beyond_disk, b_beyond_disk] = pixel_at(32, 39);
-    EXPECT_EQ(r_beyond_disk, 0);
-    EXPECT_EQ(g_beyond_disk, 0);
-    EXPECT_GT(b_beyond_disk, 150);
-
-    auto [r_lower, g_lower, b_lower] = pixel_at(32, 45);
-    EXPECT_EQ(r_lower, 0);
-    EXPECT_EQ(g_lower, 255);
-    EXPECT_EQ(b_lower, 0);
-  }
-
-  // 3. With skybox=false (even if haze=true): skybox and haze are both hidden.
-  view.skybox = false;
-  view.haze = true;
-  renderer.Render(views);
-  {
-    auto [r_sky, g_sky, b_sky] = pixel_at(32, 5);
-    EXPECT_EQ(r_sky, 0);
-    EXPECT_EQ(g_sky, 0);
-    EXPECT_EQ(b_sky, 0);
-
-    auto [r_rim, g_rim, b_rim] = pixel_at(32, 41);
-    EXPECT_EQ(r_rim, 0);
-    EXPECT_EQ(b_rim, 0);
-  }
-
-  // 4. Depth, segmentation, and wireframe passes suppress skybox and haze.
-  view.skybox = true;
-  view.haze = true;
-  view.draw_mode = mjDRAW_MODE_WIREFRAME;
-  renderer.Render(views);
-  {
-    auto [r_sky, g_sky, b_sky] = pixel_at(32, 5);
-    EXPECT_EQ(r_sky, 0);
-    EXPECT_EQ(g_sky, 0);
-    EXPECT_EQ(b_sky, 0);
-
-    auto [r_rim, g_rim, b_rim] = pixel_at(32, 41);
-    EXPECT_EQ(r_rim, 0);
-    EXPECT_EQ(b_rim, 0);
-  }
-
-  view.render_target = float_target;
-  for (mjrDrawMode mode : {mjDRAW_MODE_DEPTH, mjDRAW_MODE_SEGMENTATION_BY_ID}) {
-    view.draw_mode = mode;
-    view.haze = false;
-    renderer.Render(views);
-    std::span<const std::byte> no_haze_bytes = renderer.GetPixels(float_target);
-    std::vector<std::byte> expected(no_haze_bytes.begin(), no_haze_bytes.end());
-
-    view.haze = true;
-    renderer.Render(views);
-    std::span<const std::byte> with_haze_bytes =
-        renderer.GetPixels(float_target);
-    EXPECT_EQ(
-        std::vector<std::byte>(with_haze_bytes.begin(), with_haze_bytes.end()),
-        expected);
-  }
-  view.draw_mode = mjDRAW_MODE_DEFAULT;
-  view.render_target = color_target;
-
-  // 5. Opaque foreground geometry in front of the haze cone occludes haze.
-  static constexpr uint8_t kCyan[3] = {0, 255, 255};
-  UniquePtr<mjrfTexture> cyan_tex = MakeTexture(ctx, kCyan);
-  UniquePtr<mjrfRenderable> blocker = CreateRenderable(ctx, plane_params);
-  mjrf_setRenderableGeomMesh(blocker.get(), mjGEOM_BOX, 1, 28, 4);
-  const float kBoxSize[3] = {5.0f, 1.0f, 5.0f};
-  const float kBoxPos[3] = {100.0f, -180.0f, 14.3f};
-  mjrf_setRenderableSize(blocker.get(), kBoxSize);
-  mjrf_setRenderablePose(blocker.get(), kBoxPos, kIdentityRot);
-  mjrfMaterial box_mat = plane_mat;
-  box_mat.color[0] = 0.0f;
-  box_mat.color[1] = 1.0f;
-  box_mat.color[2] = 1.0f;
-  box_mat.emissive_texture = cyan_tex.get();
-  mjrf_setRenderableMaterial(blocker.get(), &box_mat);
-  mjrf_addSceneRenderable(scene, blocker.get());
-
-  view.skybox = true;
-  view.haze = true;
-  renderer.Render(views);
-  {
-    auto [r_box, g_box, b_box] = pixel_at(32, 41);
-    EXPECT_EQ(r_box, 0);
-    EXPECT_EQ(g_box, 255);
-    EXPECT_EQ(b_box, 255);
-  }
-  mjrf_removeSceneRenderable(scene, blocker.get());
-
-  // 6. Camera below the infinite plane (elevation < 0) does not render haze.
-  view.camera.pos[2] = -5.0f;
-  renderer.Render(views);
-  std::span<const std::byte> below_pixels = renderer.GetPixels(color_target);
-  for (size_t i = 0; i < below_pixels.size(); i += 3) {
-    EXPECT_EQ(static_cast<uint8_t>(below_pixels[i]), 0);
-  }
-}
-
-TEST_F(RendererTest, DepthProjectionUsesFiniteFar) {
-  constexpr int kSize = 33;
-  constexpr float kNear = 0.1f;
-  constexpr float kFar = 10.0f;
-
-  Renderer renderer(MakeOffscreenConfig());
-  mjrfContext* ctx = renderer.GetContext();
-
-  mjrfRenderTargetConfig depth_cfg;
-  mjrf_defaultRenderTargetConfig(&depth_cfg);
-  depth_cfg.width = kSize;
-  depth_cfg.height = kSize;
-  depth_cfg.color_format = mjPIXEL_FORMAT_R32F;
-  depth_cfg.depth_format = mjPIXEL_FORMAT_DEPTH32F;
-  Renderer::RenderTargetHandle depth_target =
-      renderer.CreateRenderTarget("depth", depth_cfg);
-  ASSERT_NE(depth_target, Renderer::kInvalidRenderTarget);
-
-  mjrfScene* scene = renderer.GetScene("scene");
-  Renderer::SceneHandle scene_handle = renderer.GetSceneHandle("scene");
-
-  mjrfRenderableParams params;
-  mjrf_defaultRenderableParams(&params);
-  params.cast_shadow = false;
-  params.receive_shadow = false;
-
-  UniquePtr<mjrfTexture> white_tex = MakeTexture(ctx, kWhite);
-  mjrfMaterial mat;
-  mjrf_defaultMaterial(&mat);
-  mat.emissive = 1.0f;
-  mat.emissive_texture = white_tex.get();
-
-  const float kIdentityRot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-
-  // Center box whose top face sits at world z = 1.5 (planar depth 1.5 from
-  // z=3).
-  UniquePtr<mjrfRenderable> near_box = CreateRenderable(ctx, params);
-  mjrf_setRenderableGeomMesh(near_box.get(), mjGEOM_BOX, 1, 28, 4);
-  const float kNearSize[3] = {0.2f, 0.2f, 0.5f};
-  const float kNearPos[3] = {0.0f, 0.0f, 1.0f};
-  mjrf_setRenderableSize(near_box.get(), kNearSize);
-  mjrf_setRenderablePose(near_box.get(), kNearPos, kIdentityRot);
-  mjrf_setRenderableMaterial(near_box.get(), &mat);
-  mjrf_addSceneRenderable(scene, near_box.get());
-
-  // Off-axis box spanning camera depth [7.0, 20.0] at x in [6.0, 26.0]: its
-  // front face is inside frustum_far (not CPU-culled), while its -X side face
-  // crosses frustum_far = 10.0 and must be hardware-clipped past z_far.
-  UniquePtr<mjrfRenderable> straddling_box = CreateRenderable(ctx, params);
-  mjrf_setRenderableGeomMesh(straddling_box.get(), mjGEOM_BOX, 1, 28, 4);
-  const float kStraddleSize[3] = {10.0f, 20.0f, 6.5f};
-  const float kStraddlePos[3] = {16.0f, 0.0f, -10.5f};
-  mjrf_setRenderableSize(straddling_box.get(), kStraddleSize);
-  mjrf_setRenderablePose(straddling_box.get(), kStraddlePos, kIdentityRot);
-  mjrf_setRenderableMaterial(straddling_box.get(), &mat);
-  mjrf_addSceneRenderable(scene, straddling_box.get());
-
-  // Backdrop box wholly beyond frustum_far (top face at planar depth 11.5).
-  UniquePtr<mjrfRenderable> beyond_far = CreateRenderable(ctx, params);
-  mjrf_setRenderableGeomMesh(beyond_far.get(), mjGEOM_BOX, 1, 28, 4);
-  const float kBeyondSize[3] = {20.0f, 20.0f, 0.5f};
-  const float kBeyondPos[3] = {0.0f, 0.0f, -9.0f};
-  mjrf_setRenderableSize(beyond_far.get(), kBeyondSize);
-  mjrf_setRenderablePose(beyond_far.get(), kBeyondPos, kIdentityRot);
-  mjrf_setRenderableMaterial(beyond_far.get(), &mat);
-  mjrf_addSceneRenderable(scene, beyond_far.get());
-
-  auto depth_at = [&](int x, int y) {
-    std::span<const std::byte> bytes = renderer.GetPixels(depth_target);
-    float value = 0.0f;
-    std::memcpy(&value, bytes.data() + (y * kSize + x) * sizeof(float),
-                sizeof(float));
-    return value;
-  };
-
-  Renderer::View views[1];
-  Renderer::View& view = views[0];
-  view.scene = scene_handle;
-  view.render_target = depth_target;
-  view.draw_mode = mjDRAW_MODE_DEPTH;
-  view.post_processing = false;
-  view.shadows = false;
-  view.reflections = false;
-  view.camera.pos[0] = 0.0f;
-  view.camera.pos[1] = 0.0f;
-  view.camera.pos[2] = 3.0f;
-  view.camera.forward[0] = 0.0f;
-  view.camera.forward[1] = 0.0f;
-  view.camera.forward[2] = -1.0f;
-  view.camera.up[0] = 0.0f;
-  view.camera.up[1] = 1.0f;
-  view.camera.up[2] = 0.0f;
-  view.camera.frustum_center = 0.0f;
-  view.camera.frustum_near = kNear;
-  view.camera.frustum_far = kFar;
-
-  // Perspective camera (90-degree FOV): reversed-Z finite-frustum mapping
-  // d = near * (far - z) / (z * (far - near)).
-  view.camera.orthographic = false;
-  view.camera.frustum_width = 0.1f;
-  view.camera.frustum_bottom = -0.1f;
-  view.camera.frustum_top = 0.1f;
-  renderer.Render(views);
-
-  constexpr float kBoxDepth = 1.5f;
-  constexpr float kExpectedPerspCenter =
-      kNear * (kFar - kBoxDepth) / (kBoxDepth * (kFar - kNear));
-  constexpr float kStraddleFrontDepth = 7.0f;
-  constexpr float kExpectedStraddleFront =
-      kNear * (kFar - kStraddleFrontDepth) /
-      (kStraddleFrontDepth * (kFar - kNear));
-  EXPECT_NEAR(depth_at(kSize / 2, kSize / 2), kExpectedPerspCenter, 1e-4f);
-  EXPECT_NEAR(depth_at(31, kSize / 2), kExpectedStraddleFront, 1e-4f);
-  EXPECT_NEAR(depth_at(24, kSize / 2), 0.0f, 1e-6f);
-  EXPECT_NEAR(depth_at(0, 0), 0.0f, 1e-6f);
-
-  // Orthographic camera: linear reversed-Z mapping d = (far - z) / (far -
-  // near).
-  view.camera.orthographic = true;
-  view.camera.frustum_width = 1.0f;
-  view.camera.frustum_bottom = -1.0f;
-  view.camera.frustum_top = 1.0f;
-  renderer.Render(views);
-
-  constexpr float kExpectedOrthoCenter = (kFar - kBoxDepth) / (kFar - kNear);
-  EXPECT_NEAR(depth_at(kSize / 2, kSize / 2), kExpectedOrthoCenter, 1e-4f);
-  EXPECT_NEAR(depth_at(0, 0), 0.0f, 1e-6f);
-}
-
 TEST_F(RendererTest, WaitForFrameFlushesSubmittedFrame) {
   Renderer renderer(MakeOffscreenConfig());
   mjrfContext* ctx = renderer.GetContext();
@@ -1016,9 +623,9 @@ TEST_F(RendererTest, WaitForFrameFlushesSubmittedFrame) {
   req.scene = scene;
   req.target = nullptr;
   req.viewport = {0, 0, 16, 16};
-  req.post_processing = false;
-  req.shadows = false;
-  req.reflections = false;
+  req.render_opts.post_processing = false;
+  req.render_opts.shadow.type = mjSHADOW_TYPE_NONE;
+  req.render_opts.reflection.enable = false;
   req.camera.orthographic = true;
   req.camera.pos[2] = 1.0f;
   req.camera.forward[2] = -1.0f;
@@ -1122,9 +729,9 @@ static void RenderEmptyFrameAndWait(mjrfContext* ctx, mjrfScene* scene) {
   req.scene = scene;
   req.target = nullptr;
   req.viewport = {0, 0, 16, 16};
-  req.post_processing = false;
-  req.shadows = false;
-  req.reflections = false;
+  req.render_opts.post_processing = false;
+  req.render_opts.shadow.type = mjSHADOW_TYPE_NONE;
+  req.render_opts.reflection.enable = false;
   req.camera.orthographic = true;
   req.camera.pos[2] = 1.0f;
   req.camera.forward[2] = -1.0f;
@@ -1255,171 +862,320 @@ TEST_F(RendererTest, MeshReuploadBeforeFlushReleasesBothUploads) {
   EXPECT_EQ(release_count_2, 1);
 }
 
-TEST_F(RendererTest, DiscAndAnnulusDoubleSided) {
-  // Verify mjv_initGeom for mjGEOM_DISC.
-  mjvGeom vgeom;
-  mjv_initGeom(&vgeom, mjGEOM_DISC, nullptr, nullptr, nullptr, nullptr);
-  EXPECT_FLOAT_EQ(vgeom.size[0], 0.1f);
-  EXPECT_FLOAT_EQ(vgeom.size[1], 0.0f);
-  EXPECT_FLOAT_EQ(vgeom.size[2], 0.0f);
-
-  const mjtNum kAnnulusInput[3] = {0.2, 0.12, 0.99};
-  mjv_initGeom(&vgeom, mjGEOM_DISC, kAnnulusInput, nullptr, nullptr, nullptr);
-  EXPECT_FLOAT_EQ(vgeom.size[0], 0.2f);
-  EXPECT_FLOAT_EQ(vgeom.size[1], 0.12f);
-  EXPECT_FLOAT_EQ(vgeom.size[2], 0.0f);
-
+TEST_F(RendererTest, MeshWireframeValidationAndRender) {
   Renderer renderer(MakeOffscreenConfig());
   mjrfContext* ctx = renderer.GetContext();
 
-  constexpr int kSize = 64;
-  mjrfRenderTargetConfig color_cfg;
-  mjrf_defaultRenderTargetConfig(&color_cfg);
-  color_cfg.width = kSize;
-  color_cfg.height = kSize;
-  color_cfg.color_format = mjPIXEL_FORMAT_RGB8;
-  color_cfg.depth_format = mjPIXEL_FORMAT_DEPTH32F;
-  Renderer::RenderTargetHandle color_target =
-      renderer.CreateRenderTarget("color", color_cfg);
-  ASSERT_NE(color_target, Renderer::kInvalidRenderTarget);
+  mjrfMeshConfig cfg;
+  mjrf_defaultMeshConfig(&cfg);
+  cfg.max_vertices = 3;
+  cfg.max_indices = 3;
+  cfg.index_type = mjINDEX_TYPE_U16;
+  cfg.primitive_type = mjMESH_PRIMITIVE_TYPE_TRIANGLES;
+  cfg.num_attributes = 3;
+  cfg.attributes[0] = {mjVERTEX_ATTRIBUTE_USAGE_POSITION,
+                       mjVERTEX_ATTRIBUTE_TYPE_FLOAT3};
+  cfg.attributes[1] = {mjVERTEX_ATTRIBUTE_USAGE_UV,
+                       mjVERTEX_ATTRIBUTE_TYPE_FLOAT2};
+  cfg.attributes[2] = {mjVERTEX_ATTRIBUTE_USAGE_COLOR,
+                       mjVERTEX_ATTRIBUTE_TYPE_UBYTE4};
 
+  // Negative, odd, overflowing, and line-primitive max_wireframe_indices are
+  // rejected.
+  const struct {
+    mjtSize value;
+    const char* warning;
+  } kBadMaxCases[] = {
+      {-1, "Invalid max_wireframe_indices"},
+      {static_cast<mjtSize>(std::numeric_limits<int>::max()) + 1,
+       "exceeds INT_MAX"},
+      {3, "must be even"},
+  };
+  for (const auto& [bad_max, warning] : kBadMaxCases) {
+    cfg.max_wireframe_indices = bad_max;
+    EXPECT_CALL(mock_warning_handler, Warn(HasSubstr(warning)))
+        .WillOnce(Return());
+    EXPECT_THAT(CreateMesh(ctx, cfg), IsNull());
+  }
+  cfg.max_wireframe_indices = 2;
+  cfg.primitive_type = mjMESH_PRIMITIVE_TYPE_LINES;
+  EXPECT_CALL(mock_warning_handler, Warn(HasSubstr("triangle primitive type")))
+      .WillOnce(Return());
+  EXPECT_THAT(CreateMesh(ctx, cfg), IsNull());
+  cfg.primitive_type = mjMESH_PRIMITIVE_TYPE_TRIANGLES;
+
+  static const float kPos[] = {2, 2, 0, 14, 2, 0, 2, 14, 0};
+  static const float kUv[] = {0, 0, 1, 0, 0, 1};
+  static const uint8_t kCol[] = {
+      255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+  };
+  static const uint16_t kIdx[] = {0, 1, 2};
+  static const uint16_t kWire[] = {0, 1, 1, 2};
+  static const uint32_t kIdx32[] = {0, 1, 2};
+  static const uint32_t kWire32[] = {0, 1, 1, 2};
+
+  int released = 0;
+  mjrfMeshData data;
+  mjrf_defaultMeshData(&data);
+  data.num_vertices = 3;
+  data.vertices[0] = kPos;
+  data.vertices[1] = kUv;
+  data.vertices[2] = kCol;
+  data.num_indices = 3;
+  data.indices = kIdx;
+  data.bounds_min[0] = 2.0f;
+  data.bounds_min[1] = 2.0f;
+  data.bounds_min[2] = -0.01f;
+  data.bounds_max[0] = 14.0f;
+  data.bounds_max[1] = 14.0f;
+  data.bounds_max[2] = 0.01f;
+  data.user_data = &released;
+  data.release = +[](void* u) { (*static_cast<int*>(u))++; };
+
+  // max_wireframe_indices == 0 rejects non-zero uploads and invokes release.
+  cfg.max_wireframe_indices = 0;
+  UniquePtr<mjrfMesh> zero_cap = CreateMesh(ctx, cfg);
+  ASSERT_THAT(zero_cap, NotNull());
+  data.num_wireframe_indices = 4;
+  data.wireframe_indices = kWire;
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Wireframe index count does not match config")))
+      .WillOnce(Return());
+  mjrf_uploadMesh(zero_cap.get(), &data);
+  EXPECT_EQ(released, 1);
+
+  // Initial upload on custom-wireframe mesh must supply wireframe indices, and
+  // non-matching counts or null data are rejected.
+  cfg.max_wireframe_indices = 4;
+  UniquePtr<mjrfMesh> cap4 = CreateMesh(ctx, cfg);
+  ASSERT_THAT(cap4, NotNull());
+  for (mjtSize bad_count : {mjtSize{0}, mjtSize{6}, mjtSize{-2}, mjtSize{2}}) {
+    data.num_wireframe_indices = bad_count;
+    data.wireframe_indices = bad_count == 0 ? nullptr : kWire;
+    EXPECT_CALL(mock_warning_handler,
+                Warn(HasSubstr("Wireframe index count does not match config")))
+        .WillOnce(Return());
+    mjrf_uploadMesh(cap4.get(), &data);
+  }
+  EXPECT_EQ(released, 5);
+
+  data.num_wireframe_indices = 4;
+  data.wireframe_indices = nullptr;
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Invalid (null) wireframe index data")))
+      .WillOnce(Return());
+  mjrf_uploadMesh(cap4.get(), &data);
+  EXPECT_EQ(released, 6);
+
+  // Rendering in wireframe mode before wireframe buffer initialization is safe
+  // (does not reinterpret triangle indices as lines).
+  UniquePtr<mjrfTexture> white_tex = MakeTexture(ctx, kWhite);
+  UniquePtr<mjrfRenderable> renderable =
+      MakeRenderable(ctx, cap4.get(), white_tex.get());
+  mjrfScene* scene = renderer.GetScene("wf");
+  mjrf_addSceneRenderable(scene, renderable.get());
+
+  mjrfRenderTargetConfig tcfg;
+  mjrf_defaultRenderTargetConfig(&tcfg);
+  tcfg.width = 16;
+  tcfg.height = 16;
+  tcfg.color_format = mjPIXEL_FORMAT_RGB8;
+  tcfg.depth_format = mjPIXEL_FORMAT_DEPTH32F;
+  Renderer::RenderTargetHandle target =
+      renderer.CreateRenderTarget("wf_target", tcfg);
+
+  auto has_nonzero = [&]() {
+    for (std::byte b : renderer.GetPixels(target)) {
+      if (b != std::byte{0}) return true;
+    }
+    return false;
+  };
+  Renderer::View views[1];
+  SetupView(&views[0], renderer.GetSceneHandle("wf"), target, 16, 16);
+  views[0].camera.frustum_far = 2.0f;
+  views[0].draw_mode = mjDRAW_MODE_WIREFRAME;
+  renderer.Render(views);
+  EXPECT_FALSE(has_nonzero());
+  renderer.Render(views);
+  EXPECT_FALSE(has_nonzero());
+
+  // Valid U16 upload populates the wireframe buffer and renders on the next
+  // wireframe frame without toggling draw_mode; subsequent vertex-only update
+  // (0) leaves it intact.
+  data.num_wireframe_indices = 4;
+  data.wireframe_indices = kWire;
+  mjrf_uploadMesh(cap4.get(), &data);
+  renderer.Render(views);
+  EXPECT_TRUE(has_nonzero());
+  EXPECT_EQ(released, 7);
+
+  data.num_indices = 0;
+  data.indices = nullptr;
+  data.num_wireframe_indices = 0;
+  data.wireframe_indices = nullptr;
+  mjrf_uploadMesh(cap4.get(), &data);
+  renderer.Render(views);
+  EXPECT_EQ(released, 8);
+
+  // Sub-range render on a custom wireframe mesh warns and renders safely.
+  mjrf_setRenderableMesh(renderable.get(), cap4.get(), 0, 2);
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Wireframe sub-range rendering is unsupported")))
+      .WillOnce(Return());
+  renderer.Render(views);
+
+  // Valid U32 custom wireframe upload and render.
+  cfg.index_type = mjINDEX_TYPE_U32;
+  UniquePtr<mjrfMesh> cap4_u32 = CreateMesh(ctx, cfg);
+  ASSERT_THAT(cap4_u32, NotNull());
+  data.num_indices = 3;
+  data.indices = kIdx32;
+  data.num_wireframe_indices = 4;
+  data.wireframe_indices = kWire32;
+  mjrf_uploadMesh(cap4_u32.get(), &data);
+  mjrf_setRenderableMesh(renderable.get(), cap4_u32.get(), 0, 0);
+  renderer.Render(views);
+  EXPECT_EQ(released, 9);
+
+  views[0].draw_mode = mjDRAW_MODE_DEFAULT;
+  renderer.Render(views);
+  mjrf_removeSceneRenderable(scene, renderable.get());
+}
+
+TEST_F(RendererTest, WireframeOverlayDefaultAndLifecycle) {
+  mjrfRenderRequest default_req;
+  mjrf_defaultRenderRequest(&default_req);
+  EXPECT_EQ(default_req.render_opts.wireframe.mode, mjWIREFRAME_MODE_DISABLED);
+
+  Renderer::View default_view;
+  EXPECT_EQ(default_view.render_opts.wireframe.mode, mjWIREFRAME_MODE_DISABLED);
+
+  Renderer renderer(MakeOffscreenConfig());
+  mjrfContext* ctx = renderer.GetContext();
   mjrfScene* scene = renderer.GetScene("scene");
   Renderer::SceneHandle scene_handle = renderer.GetSceneHandle("scene");
 
-  // Directional light shining along the camera view direction so we verify
-  // surface normals and shading on both +z and -z sides.
-  mjrfLightParams light_params;
-  mjrf_defaultLightParams(&light_params);
-  light_params.type = mjLIGHT_DIRECTIONAL;
-  light_params.color[0] = 1.0f;
-  light_params.color[1] = 1.0f;
-  light_params.color[2] = 1.0f;
-  light_params.intensity = 100000.0f;
-  light_params.cast_shadow = false;
-  UniquePtr<mjrfLight> light(mjrf_createLight(ctx, &light_params),
-                             mjrf_destroyLight);
-  mjrf_addSceneLight(scene, light.get());
+  mjrfRenderTargetConfig target_cfg;
+  mjrf_defaultRenderTargetConfig(&target_cfg);
+  target_cfg.width = 16;
+  target_cfg.height = 16;
+  target_cfg.color_format = mjPIXEL_FORMAT_RGB8;
+  Renderer::RenderTargetHandle target =
+      renderer.CreateRenderTarget("out", target_cfg);
 
   mjrfRenderableParams params;
   mjrf_defaultRenderableParams(&params);
-  params.cast_shadow = false;
-  params.receive_shadow = false;
-  UniquePtr<mjrfRenderable> disc = CreateRenderable(ctx, params);
-  UniquePtr<mjrfMesh> solid_mesh = CreateDiscMesh(ctx, 0.0f, 32, 4);
-  UniquePtr<mjrfMesh> annulus_mesh = CreateDiscMesh(ctx, 0.6f, 32, 4);
-  mjrf_setRenderableMesh(disc.get(), solid_mesh.get(), 0, 0);
-
-  const float kOrigin[3] = {0.0f, 0.0f, 0.0f};
-  const float kIdentityRot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-  mjrf_setRenderablePose(disc.get(), kOrigin, kIdentityRot);
-
   mjrfMaterial mat;
   mjrf_defaultMaterial(&mat);
-  mat.color[0] = 1.0f;
-  mat.color[1] = 0.0f;
-  mat.color[2] = 0.0f;
+
+  auto capsule = CreateRenderable(ctx, params);
+  mjrf_setRenderableGeomMesh(capsule.get(), mjGEOM_CAPSULE, 4, 6, 1);
+  mjrf_setRenderableMaterial(capsule.get(), &mat);
+  mjrf_addSceneRenderable(scene, capsule.get());
+
+  auto plane = CreateRenderable(ctx, params);
+  mjrf_setRenderableGeomMesh(plane.get(), mjGEOM_PLANE, 1, 6, 2);
+  mjrf_setRenderableMaterial(plane.get(), &mat);
+  const float inf_size[3] = {0.0f, 0.0f, 0.1f};
+  mjrf_setRenderableSize(plane.get(), inf_size);
+  mjrf_addSceneRenderable(scene, plane.get());
+
+  auto line = CreateRenderable(ctx, params);
+  mjrf_setRenderableGeomMesh(line.get(), mjGEOM_LINE, 1, 1, 1);
+  mjrf_setRenderableMaterial(line.get(), &mat);
+  mjrf_addSceneRenderable(scene, line.get());
+
+  // MakeQuadMesh has no bounding box, so Filament requires shadows disabled.
+  mjrfRenderableParams quad_params = params;
+  quad_params.cast_shadow = false;
+  quad_params.receive_shadow = false;
+  UniquePtr<mjrfMesh> mesh1 = MakeQuadMesh(ctx, /*small=*/true);
+  UniquePtr<mjrfMesh> mesh2 = MakeQuadMesh(ctx, /*small=*/false);
+  static const float line_verts[] = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+  static const uint16_t line_indices[] = {0, 1};
+  mjrfMeshConfig line_cfg;
+  mjrf_defaultMeshConfig(&line_cfg);
+  line_cfg.num_attributes = 1;
+  line_cfg.attributes[0].usage = mjVERTEX_ATTRIBUTE_USAGE_POSITION;
+  line_cfg.attributes[0].type = mjVERTEX_ATTRIBUTE_TYPE_FLOAT3;
+  line_cfg.max_vertices = 2;
+  line_cfg.max_indices = 2;
+  line_cfg.index_type = mjINDEX_TYPE_U16;
+  line_cfg.primitive_type = mjMESH_PRIMITIVE_TYPE_LINES;
+  UniquePtr<mjrfMesh> line_mesh = CreateMesh(ctx, line_cfg);
+  mjrfMeshData line_data;
+  mjrf_defaultMeshData(&line_data);
+  line_data.num_vertices = 2;
+  line_data.vertices[0] = line_verts;
+  line_data.num_indices = 2;
+  line_data.indices = line_indices;
+  mjrf_uploadMesh(line_mesh.get(), &line_data);
+  auto custom = CreateRenderable(ctx, quad_params);
+  mjrf_setRenderableMesh(custom.get(), mesh1.get(), 0, 0);
+  mjrf_setRenderableMaterial(custom.get(), &mat);
+  mjrf_addSceneRenderable(scene, custom.get());
+
+  Renderer::View view;
+  SetupView(&view, scene_handle, target, 16, 16);
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_OVERLAY;
+  renderer.Render({&view, 1});
+
+  // Replace mesh, switch plane to finite, toggle transparency, and re-render.
+  mjrf_setRenderableMesh(custom.get(), mesh2.get(), 0, 0);
+  const float finite_size[3] = {1.0f, 1.0f, 0.1f};
+  mjrf_setRenderableSize(plane.get(), finite_size);
+  mat.color[3] = 0.5f;
+  mjrf_setRenderableMaterial(capsule.get(), &mat);
+  mjrf_setRenderableMaterial(plane.get(), &mat);
+  mjrf_setRenderableMaterial(custom.get(), &mat);
+  renderer.Render({&view, 1});
+
+  // Replace mesh on translucent renderable and toggle back opaque ->
+  // translucent to verify wireframe_depth_entity updates, deactivates, and
+  // reactivates.
+  mjrf_setRenderableMesh(custom.get(), mesh1.get(), 0, 0);
+  renderer.Render({&view, 1});
   mat.color[3] = 1.0f;
-  mat.metallic = 0.0f;
-  mat.roughness = 1.0f;
-  mjrf_setRenderableMaterial(disc.get(), &mat);
-  mjrf_addSceneRenderable(scene, disc.get());
+  mjrf_setRenderableMaterial(capsule.get(), &mat);
+  renderer.Render({&view, 1});
+  mat.color[3] = 0.5f;
+  mjrf_setRenderableMaterial(capsule.get(), &mat);
+  renderer.Render({&view, 1});
 
-  // Orthographic view covering [-0.3, 0.3] x [-0.3, 0.3].
-  Renderer::View views[1];
-  Renderer::View& view = views[0];
-  view.scene = scene_handle;
-  view.render_target = color_target;
-  view.post_processing = false;
-  view.shadows = false;
-  view.reflections = false;
-  view.camera.orthographic = true;
-  view.camera.up[0] = 0.0f;
-  view.camera.up[1] = 1.0f;
-  view.camera.up[2] = 0.0f;
-  view.camera.frustum_center = 0.0f;
-  view.camera.frustum_width = 0.3f;
-  view.camera.frustum_bottom = -0.3f;
-  view.camera.frustum_top = 0.3f;
-  view.camera.frustum_near = 0.1f;
-  view.camera.frustum_far = 5.0f;
+  // Toggle across draw modes, batch overlay-on and overlay-off views together,
+  // swap a triangle mesh to a line mesh, and turn overlay off before destroy.
+  view.draw_mode = mjDRAW_MODE_WIREFRAME;
+  renderer.Render({&view, 1});
+  view.draw_mode = mjDRAW_MODE_DEFAULT;
+  Renderer::View view_on = view;
+  view_on.rel_viewport[2] = 0.5f;
+  Renderer::View view_off;
+  SetupView(&view_off, scene_handle, target, 16, 16);
+  view_off.rel_viewport[0] = 0.5f;
+  view_off.rel_viewport[2] = 0.5f;
+  const Renderer::View batch[] = {view_on, view_off};
+  renderer.Render(batch);
+  mjrf_setRenderableMesh(custom.get(), line_mesh.get(), 0, 0);
+  renderer.Render({&view, 1});
+  // Exercise mjWIREFRAME_MODE_EXCLUSIVE, disable overlay so unused overlay
+  // material instances are reclaimed, then re-enable overlay and disable again.
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_EXCLUSIVE;
+  renderer.Render({&view, 1});
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_DISABLED;
+  renderer.Render({&view, 1});
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_OVERLAY;
+  renderer.Render({&view, 1});
+  view.render_opts.wireframe.mode = mjWIREFRAME_MODE_DISABLED;
+  renderer.Render({&view, 1});
 
-  auto pixel_at = [&](int x, int y) {
-    std::span<const std::byte> pixels = renderer.GetPixels(color_target);
-    int idx = (y * kSize + x) * 3;
-    return std::make_tuple(static_cast<uint8_t>(pixels[idx + 0]),
-                           static_cast<uint8_t>(pixels[idx + 1]),
-                           static_cast<uint8_t>(pixels[idx + 2]));
-  };
-
-  auto render_from_side = [&](float cam_z) {
-    const float dir_z = cam_z > 0.0f ? -1.0f : 1.0f;
-    view.camera.pos[0] = 0.0f;
-    view.camera.pos[1] = 0.0f;
-    view.camera.pos[2] = cam_z;
-    view.camera.forward[0] = 0.0f;
-    view.camera.forward[1] = 0.0f;
-    view.camera.forward[2] = dir_z;
-    const float light_pos[3] = {0.0f, 0.0f, cam_z};
-    const float light_dir[3] = {0.0f, 0.0f, dir_z};
-    mjrf_setLightPose(light.get(), light_pos, light_dir);
-    renderer.Render(views);
-  };
-
-  // 1. Solid disc (r_out = 0.2, r_in = 0) viewed and lit from +z and -z.
-  const float kDiscSize[3] = {0.2f, 0.2f, 1.0f};
-  mjrf_setRenderableSize(disc.get(), kDiscSize);
-  for (float cam_z : {1.0f, -1.0f}) {
-    render_from_side(cam_z);
-    // Center (32, 32) -> r = 0 is lit red.
-    auto [rc, gc, bc] = pixel_at(32, 32);
-    EXPECT_GT(rc, 100);
-    EXPECT_LT(gc, 20);
-    EXPECT_LT(bc, 20);
-
-    // Ring sample (32 + 17, 32) -> |x| ~= 0.159m < 0.2m is lit red.
-    auto [rr, gr, br] = pixel_at(32 + 17, 32);
-    EXPECT_GT(rr, 100);
-    EXPECT_LT(gr, 20);
-    EXPECT_LT(br, 20);
-
-    // Outside outer radius (32 + 27, 32) -> |x| ~= 0.253m > 0.2m is black.
-    auto [ro, go, bo] = pixel_at(32 + 27, 32);
-    EXPECT_EQ(ro, 0);
-    EXPECT_EQ(go, 0);
-    EXPECT_EQ(bo, 0);
-  }
-
-  // 2. Annulus (r_out = 0.2, r_in = 0.6 * 0.2 = 0.12) viewed from +z and -z.
-  mjrf_setRenderableMesh(disc.get(), annulus_mesh.get(), 0, 0);
-  for (float cam_z : {1.0f, -1.0f}) {
-    render_from_side(cam_z);
-    // Center hole (32, 32) and inner hole (32 + 6, 32) -> |x| ~= 0.056m <
-    // 0.12m.
-    auto [rc, gc, bc] = pixel_at(32, 32);
-    EXPECT_EQ(rc, 0);
-    EXPECT_EQ(gc, 0);
-    EXPECT_EQ(bc, 0);
-
-    auto [ri, gi, bi] = pixel_at(32 + 6, 32);
-    EXPECT_EQ(ri, 0);
-    EXPECT_EQ(gi, 0);
-    EXPECT_EQ(bi, 0);
-
-    // Annulus band (32 + 17, 32) -> |x| ~= 0.159m in [0.12, 0.20] is lit red.
-    auto [rr, gr, br] = pixel_at(32 + 17, 32);
-    EXPECT_GT(rr, 100);
-    EXPECT_LT(gr, 20);
-    EXPECT_LT(br, 20);
-
-    // Outside outer radius (32 + 27, 32) -> |x| ~= 0.253m > 0.20m is black.
-    auto [ro, go, bo] = pixel_at(32 + 27, 32);
-    EXPECT_EQ(ro, 0);
-    EXPECT_EQ(go, 0);
-    EXPECT_EQ(bo, 0);
-  }
-
-  mjrf_removeSceneRenderable(scene, disc.get());
-  mjrf_removeSceneLight(scene, light.get());
+  EXPECT_EQ(renderer.GetPixels(target).size(), 16u * 16u * 3u);
+  custom.reset();
+  line.reset();
+  plane.reset();
+  capsule.reset();
+  line_mesh.reset();
+  mesh1.reset();
+  mesh2.reset();
 }
 
 }  // namespace

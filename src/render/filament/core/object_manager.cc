@@ -61,6 +61,11 @@ ObjectManager::ObjectManager(filament::Engine* engine) : engine_(engine) {
   builtins_ = std::make_unique<Builtins>(engine_);
 
   materials_[kPbr] = LoadMaterial(engine, "pbr.filamat");
+  materials_[kPbrCube] = LoadMaterial(engine, "pbr_cube.filamat");
+  materials_[kPbrCubeTransparent] =
+      LoadMaterial(engine, "pbr_cube_transparent.filamat");
+  materials_[kPbrCubeReflect] =
+      LoadMaterial(engine, "pbr_cube_reflect.filamat");
   materials_[kPbrPacked] = LoadMaterial(engine, "pbr_packed.filamat");
   materials_[kPbrTransparent] = LoadMaterial(engine, "pbr_transparent.filamat");
   materials_[kPbrPackedTransparent] =

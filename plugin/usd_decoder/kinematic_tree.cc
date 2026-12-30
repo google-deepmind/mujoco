@@ -30,6 +30,7 @@
 #include <pxr/usd/usd/common.h>
 #include <pxr/usd/usd/primFlags.h>
 #include <pxr/usd/usd/primRange.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/gprim.h>
 #include <pxr/usd/usdGeom/xformCache.h>
 #include <pxr/usd/usdPhysics/articulationRootAPI.h>
@@ -164,6 +165,10 @@ ExtractedPrims ExtractPrims(pxr::UsdStageRefPtr stage) {
       } else {
         current_node->visual_gprims.push_back(prim_path);
       }
+    }
+
+    if (prim.IsA<pxr::UsdGeomCamera>()) {
+      current_node->cameras.push_back(prim_path);
     }
 
     if (prim.IsA<pxr::UsdPhysicsJoint>()) {

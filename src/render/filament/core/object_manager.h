@@ -38,6 +38,9 @@ class ObjectManager {
   enum MaterialType {
     kPbr,
     kPbrTransparent,
+    kPbrCube,
+    kPbrCubeTransparent,
+    kPbrCubeReflect,
     kPbrPacked,
     kPbrPackedTransparent,
     kPbrReflect,

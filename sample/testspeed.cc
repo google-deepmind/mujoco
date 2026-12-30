@@ -400,7 +400,8 @@ int main(int argc, char** argv) {
       "  --format=F             text      output format (text, json)\n"
       "  --help (or no arguments)         print this help message\n"
       "\n"
-      "Note: If the model has a keyframe named \"test\", it will be loaded prior to simulation\n";
+      "Note: If the model has a keyframe named \"test\", it will be loaded prior to simulation.\n"
+      "      Set MUJOCO_PLUGIN_DIR to load plugin libraries before loading the model.\n";
 
   // default values
   int nstep = 10000, nthread = 0, nenginethread = 0;
@@ -522,6 +523,11 @@ int main(int argc, char** argv) {
   // clamp nthread to [1, maxthread], nenginethread to [0, maxthread]
   nthread       = mjMAX(1, mjMIN(maxthread, nthread));
   nenginethread = mjMAX(0, mjMIN(maxthread, nenginethread));
+
+  // load plugins if MUJOCO_PLUGIN_DIR is set
+  if (const char* plugin_dir = std::getenv("MUJOCO_PLUGIN_DIR"); plugin_dir && plugin_dir[0]) {
+    mj_loadAllPluginLibraries(plugin_dir, nullptr);
+  }
 
   // get filename, determine file type
   std::string filename(model);

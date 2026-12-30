@@ -10,8 +10,11 @@
        discrete integrator treats the contact rows implicitly, so the
        authored contact stiffness is honored at an 8 ms timestep and the
        settled arch stays quiet (implicitfast needs 2 ms for the same drift).
-       noslip_iterations=2 removes the slow frictional creep. -->
-  <option timestep="8e-3" integrator="discrete" cone="elliptic" impratio="10" noslip_iterations="2"/>
+       noslip_iterations=2 with proximal noslip removes the slow frictional
+       creep without building the dual AR matrix. -->
+  <option timestep="8e-3" integrator="discrete" cone="elliptic" impratio="10" noslip_iterations="2">
+    <flag primalnoslip="enable"/>
+  </option>
 
   <!-- Equilateral pointed arch: two 2m-radius arcs, each centered at the
        opposite springing. Each flank is one static springer and 4 replicated

@@ -1026,5 +1026,24 @@ TEST_F(MujocoTest, LoadAllPluginLibrariesUtf8Path) {
   std::filesystem::remove_all(utf8_dir);
 }
 
+TEST_F(MujocoTest, RegisterDecoderDuplicateExtensionLongjmpDoesNotLeak) {
+  constexpr const char* kExt =
+      ".longjmp_test_extension_exceeding_sso_threshold_1234567890";
+
+  mjpDecoder decoder1;
+  mjp_defaultDecoder(&decoder1);
+  decoder1.extension = kExt;
+  decoder1.can_decode = +[](const mjResource*) { return 0; };
+  decoder1.decode =
+      +[](mjResource*, const mjVFS*, char*, int) -> mjSpec* { return nullptr; };
+  mjp_registerDecoder(&decoder1);
+
+  mjpDecoder decoder2 = decoder1;
+  decoder2.can_decode = +[](const mjResource*) { return 1; };
+
+  EXPECT_THAT(MjuErrorMessageFrom(mjp_registerDecoder)(&decoder2),
+              testing::HasSubstr("is already registered"));
+}
+
 }  // namespace
 }  // namespace mujoco

@@ -27,6 +27,10 @@ extern "C" {
 // collision function pointers and max contact pairs
 MJAPI extern mjfCollision mjCOLLISIONFUNC[mjNGEOMTYPES][mjNGEOMTYPES];
 
+// invoke a collision callback from mjCOLLISIONFUNC (bypasses CFI/KCFI for foreign pointers)
+int mj_callCollision(mjfCollision fn, const mjModel* m, mjData* d, mjPreContact* con,
+                     int g1, int g2, mjtNum margin);
+
 // return the maximum number of contacts that can be generated between two geoms
 // has_margin is ignored
 MJAPI int mj_maxContact(const mjModel* m, int g1, int g2, int has_margin);
@@ -39,9 +43,6 @@ MJAPI int mj_collideOBB(const mjtNum aabb1[6], const mjtNum aabb2[6],
                         const mjtNum xpos1[3], const mjtNum xmat1[9],
                         const mjtNum xpos2[3], const mjtNum xmat2[9], mjtNum margin,
                         mjtNum product[36], mjtNum offset[12], mjtBool* initialize);
-
-// is element active (for collisions)
-MJAPI int mj_isElemActive(const mjModel* m, int f, int e);
 
 #ifdef __cplusplus
 }

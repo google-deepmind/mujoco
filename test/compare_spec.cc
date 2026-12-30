@@ -340,8 +340,12 @@ class Comparer {
       // a wrapped geom is authored as a sphere, compilation finds the cylinders
       mjsWrap a1 = *w1;
       mjsWrap a2 = *w2;
-      if (a1.type == mjWRAP_CYLINDER) a1.type = mjWRAP_SPHERE;
-      if (a2.type == mjWRAP_CYLINDER) a2.type = mjWRAP_SPHERE;
+      if (a1.type == mjWRAP_CYLINDER || a1.type == mjWRAP_SPOOL) {
+        a1.type = mjWRAP_SPHERE;
+      }
+      if (a2.type == mjWRAP_CYLINDER || a2.type == mjWRAP_SPOOL) {
+        a2.type = mjWRAP_SPHERE;
+      }
       Fields(a1, a2);
       if (a1.type != a2.type) continue;
       std::string target1 = Name(mjs_getWrapTarget(w1));

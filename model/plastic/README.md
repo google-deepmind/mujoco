@@ -1,19 +1,21 @@
 # Elasto-plasticity
 
-Six models demonstrating permanent plastic deformation across joint and tendon springs (`springyield`) and 2D shell and
-3D continuum flexes (`yield`). Except for [`clay.xml`](clay.xml), each scene places an elastic reference (`yield = 0`)
-next to an elasto-plastic counterpart under the same load. Plastic state lives in `mjData.plastic`, so resetting the
-simulation restores the undeformed reference geometry.
+Eight models demonstrating permanent plastic deformation across joint and tendon springs (`springyield`), 1D discrete
+elastic rods, 2D shells, and 3D continuum flexes (`yield`). Except for [`clay.xml`](clay.xml), each scene places an
+elastic reference (`yield = 0`) next to an elasto-plastic counterpart under the same load. Plastic state lives in
+`mjData.plastic`, so resetting the simulation restores the undeformed reference geometry.
 
 <p float="left">
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/wire.xml" title="Open wire.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/wire_v2.webp" width="32%"></a>
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/paper.xml" title="Open paper.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/paper_v2.webp" width="32%"></a>
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/foil.xml" title="Open foil.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/foil.webp" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/wire.xml" title="Open wire.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/wire_v2.webp" width="24%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/paperclip.xml" title="Open paperclip.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/paperclip.webp" width="24%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/cable_knot.xml" title="Open cable_knot.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/cable_knot.webp" width="24%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/paper.xml" title="Open paper.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/paper_v2.webp" width="24%"></a>
 </p>
 <p float="left">
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/clay.xml" title="Open clay.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/clay.webp" width="32%"></a>
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/roller.xml" title="Open roller.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/roller_v2.webp" width="32%"></a>
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/torsion.xml" title="Open torsion.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/torsion_v2.webp" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/foil.xml" title="Open foil.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/foil.webp" width="24%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/clay.xml" title="Open clay.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/clay.webp" width="24%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/roller.xml" title="Open roller.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/roller_v2.webp" width="24%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/plastic/torsion.xml" title="Open torsion.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/plastic/torsion_v2.webp" width="24%"></a>
 </p>
 
 Click an animation to open the model in the browser viewer at [live.mujoco.org](https://live.mujoco.org).
@@ -26,6 +28,8 @@ Click an animation to open the model in the browser viewer at [live.mujoco.org](
 | [`clay.xml`](clay.xml) | 3D tetrahedral grid (23 × 23 × 5) | `yield="0.0030"` | 6349 | 69696 | 3 ms |
 | [`roller.xml`](roller.xml) | 3D trilinear cells (4 × 6 × 2 vs. 6 × 10 × 2) | `yield="0.003"` | 794 | 720 | 3 ms |
 | [`torsion.xml`](torsion.xml) | 3D trilinear cells (2 × 2 × 8) | `yield="0.025"` | 438 | 192 | 3 ms |
+| [`paperclip.xml`](paperclip.xml) | 1D DER rod (curved rest, IPC) | `yield="0.0018"` | 490 | 1134 | 0.5 ms |
+| [`cable_knot.xml`](cable_knot.xml) | 1D DER rod (straight rest, IPC) | `yield="0.100"` | 774 | 1610 | 2 ms |
 
 ## Models
 
@@ -49,6 +53,15 @@ Click an animation to open the model in the browser viewer at [live.mujoco.org](
 * **Torsion twist and release ([`torsion.xml`](torsion.xml)):** Eccentric escapement wrenches twist two `2 × 2 × 8`
   trilinear bars past 180° before slipping off their drive pins, leaving an ~82° permanent twist in the plastic bar
   while the elastic bar untwists to zero.
+* **Paperclip unwrapping ([`paperclip.xml`](paperclip.xml)):** Two curved-rest 1D DER steel paperclips (`0.96 mm`
+  wire, `E = 200 GPa`) are clamped in vises while brass IPC flex pins slide diagonally from inside each clip along
+  linear guide rails. Under full IPC contact, both clips cleanly slip off the pins at their rounded noses: the elastic
+  spring-steel clip snaps back closed, while the mild-steel clip yields around its main U-bend and stays permanently
+  unwrapped.
+* **Cable knot to permanent kink ([`cable_knot.xml`](cable_knot.xml)):** Two `6 mm` cables (`start` keyframe) begin in
+  slipped overhand knots on a workbench under gravity and full IPC self-contact. Hinged brass fingers cinch both knots
+  tight before climbing cam ramps to release the bights, after which spatial pull-cords untie the knots: the elastic
+  cable relaxes into a smooth curve, while the plastic PVC cable retains a permanent kink.
 
 ## Modeling notes
 

@@ -14,6 +14,9 @@
 
 #include "test/fixture.h"
 
+#ifdef _WIN32
+  #include <io.h>
+#endif
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -282,7 +285,7 @@ std::string SaveAndReadXmlImpl(const mjModel* model, const mjSpec* spec) {
   int fd = mkstemp(filepath);
   EXPECT_NE(fd, -1) << std::strerror(errno);
 #elif defined(_WIN32)
-  EXPECT_NE(_mktemp_s(filepath), EINVAL);
+  EXPECT_NE(_mktemp_s(filepath, sizeof(filepath)), EINVAL);
 #endif
 
   if (spec) {

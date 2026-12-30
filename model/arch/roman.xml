@@ -4,15 +4,18 @@
   </visual>
 
   <!-- Delicate frictional structure, held up by the elliptic cone, contact
-       damping (solref dampratio 2) and one noslip pass, NOT by high impratio
-       (>~15 suffices; higher only slows the solver, which drops the frame rate
-       when a launched object lands and its cold-start solve is dear). A low
-       impratio keeps real-time headroom, so an impact costs one hitchy frame
-       rather than a sustained slowdown. The discrete integrator treats the
-       contact rows implicitly, so the authored contact stiffness is honored
-       at 6 ms; the keystone still creeps down ~1 cm per 5 minutes, half the
-       implicitfast rate at 1 ms. -->
-  <option timestep="6e-3" integrator="discrete" cone="elliptic" impratio="20" noslip_iterations="1"/>
+       damping (solref dampratio 2) and one proximal noslip pass, NOT by high
+       impratio (>~15 suffices; higher only slows the solver, which drops the
+       frame rate when a launched object lands and its cold-start solve is
+       dear). A low impratio keeps real-time headroom, so an impact costs one
+       hitchy frame rather than a sustained slowdown. The discrete integrator
+       treats the contact rows implicitly, so the authored contact stiffness
+       is honored at 6 ms, and proximal noslip holds the arch with minimal
+       creep (~2.5 mm settling over 60 s) without building the dual AR
+       matrix. -->
+  <option timestep="6e-3" integrator="discrete" cone="elliptic" impratio="20" noslip_iterations="1">
+    <flag primalnoslip="enable"/>
+  </option>
 
   <!-- 27 voussoirs spanning 180 degrees: two static springers, 6 replicated
        pairs per flank, and a protruding keystone. Wedge faces are shrunk so
