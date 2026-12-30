@@ -2258,6 +2258,9 @@ mjsFrame* mjs_bodyToFrame(mjsBody** body) {
   mjCBody* bodyC = static_cast<mjCBody*>((*body)->element);
   if (!bodyC->model) { return nullptr; }
   try {
+    // store keyframes before ToFrame moves children or detaches bodyC, so joint
+    // order stays intact and an invalid keyframe fails without leaking bodyC
+    if (bodyC->GetParent()) { bodyC->model->StoreKeyframes(bodyC->model); }
     mjCFrame* frameC  = bodyC->ToFrame();
     *bodyC->model    -= (*body)->element;
     *body             = nullptr;

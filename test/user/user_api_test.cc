@@ -4564,6 +4564,63 @@ TEST_F(MujocoTest, BodyToFrameWorld) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(MujocoTest, BodyToFrameInvalidKeyframe) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsBody* child = mjs_addBody(world, nullptr);
+  mjs_setName(child->element, "child");
+  mjsKey* key = mjs_addKey(spec);
+  double qvel = 1.0;
+  mjs_setDouble(key->qvel, &qvel, 1);
+
+  EXPECT_THAT(mjs_bodyToFrame(&child), IsNull());
+  EXPECT_THAT(child, NotNull());
+  EXPECT_EQ(mjs_findBody(spec, "child"), child);
+  EXPECT_THAT(mjs_firstElement(spec, mjOBJ_FRAME), IsNull());
+  EXPECT_THAT(mjs_getError(spec), HasSubstr("invalid qvel size"));
+
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, BodyToFramePreservesSiblingKeyframeOrder) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsBody* parent = mjs_addBody(world, nullptr);
+
+  mjsBody* sib = mjs_addBody(parent, nullptr);
+  mjsJoint* js = mjs_addJoint(sib, nullptr);
+  js->type = mjJNT_HINGE;
+  mjs_setName(js->element, "js");
+  mjsGeom* gs = mjs_addGeom(sib, nullptr);
+  gs->size[0] = 0.1;
+
+  mjsBody* child = mjs_addBody(parent, nullptr);
+  mjsJoint* jc = mjs_addJoint(child, nullptr);
+  jc->type = mjJNT_HINGE;
+  mjs_setName(jc->element, "jc");
+  mjsGeom* gc = mjs_addGeom(child, nullptr);
+  gc->size[0] = 0.1;
+
+  mjsKey* key = mjs_addKey(spec);
+  double qpos[2] = {1.0, 2.0};
+  mjs_setDouble(key->qpos, qpos, 2);
+
+  ASSERT_THAT(mjs_bodyToFrame(&child), NotNull()) << mjs_getError(spec);
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+
+  int js_id = mj_name2id(model, mjOBJ_JOINT, "js");
+  int jc_id = mj_name2id(model, mjOBJ_JOINT, "jc");
+  ASSERT_GE(js_id, 0);
+  ASSERT_GE(jc_id, 0);
+  EXPECT_LT(model->jnt_qposadr[jc_id], model->jnt_qposadr[js_id]);
+  EXPECT_MJTNUM_EQ(model->key_qpos[model->jnt_qposadr[js_id]], 1.0);
+  EXPECT_MJTNUM_EQ(model->key_qpos[model->jnt_qposadr[jc_id]], 2.0);
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
 TEST_F(MujocoTest, BodyToFrameWithInertial) {
   static constexpr char xml_child[] = R"(
     <mujoco>
