@@ -329,6 +329,15 @@ class SupportTest(parameterized.TestCase):
     np.testing.assert_array_almost_equal(
         dx8.bind(mx, s.joints).qacc, [3.0, -2.1, 0.6, 0.0, 0.4], decimal=6
     )
+    # generalized forces are addressed by dof, like qvel and qacc
+    dx8a = dx.bind(mx, s.joints[::2]).set('qfrc_applied', [4.0, -3.1, 0.7, 0.5])
+    np.testing.assert_array_almost_equal(
+        dx8a.qfrc_applied, [4.0, -3.1, 0.7, 0.0, 0.5], decimal=6
+    )
+    dx8b = dx.bind(mx, s.joints[0]).set('qfrc_applied', [1.0, 2.0, 3.0])
+    np.testing.assert_array_equal(dx8b.qfrc_applied, [1, 2, 3, 0, 0])
+    dx8c = dx.bind(mx, s.joints[2]).set('qfrc_applied', 6.0)
+    np.testing.assert_array_equal(dx8c.qfrc_applied, [0, 0, 0, 0, 6])
 
     dx9 = dx.bind(mx, s.bodies[1]).set('xfrc_applied', [1, 2, 3, 4, 5, 6])
     np.testing.assert_array_equal(
