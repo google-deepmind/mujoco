@@ -952,10 +952,9 @@ essential to keep it in mind at all times. All MuJoCo utility functions that ope
 difference between row-major and column-major formats.
 
 When possible, MuJoCo exploits sparsity. This can make all the difference between O(N) and O(N^3) scaling. The inertia
-matrix ``mjData.qM`` and its LTDL factorization ``mjData.qLD`` are always represented as sparse. ``qM`` uses a custom
-indexing format designed for matrices that correspond to tree topology, while ``qLD`` uses the standard CSR format.
-``qM`` will be migrated to CSR in an upcoming change. The functions :ref:`mj_factorM`, :ref:`mj_solveM`,
-:ref:`mj_solveM2` and :ref:`mj_mulM` are used for sparse factorization, substitution and matrix-vector multiplication.
+matrix ``mjData.M`` and its LTDL factorization ``mjData.qLD`` are always represented as sparse CSR matrices. The functions
+:ref:`mj_factorM`, :ref:`mj_solveM`, :ref:`mj_solveM2` and :ref:`mj_mulM` are used for sparse factorization, substitution
+and matrix-vector multiplication.
 The user can also convert these matrices to dense format with the function :ref:`mj_fullM` although MuJoCo never does
 that internally.
 
