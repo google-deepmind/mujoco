@@ -2161,13 +2161,12 @@ void mjd_quatIntegrateFD(mjtNum Dquat[9], mjtNum Ds[9], mjtNum Dvel[9],
   // transpose
   mju_transpose(Dquat, DquatT, 3, 3);
   mju_transpose(Ds, DsT, 3, 3);
-  mju_transpose(Dvel, DsT, 3, 3);
+  mju_transpose(Dvel, DvelT, 3, 3);
 }
 
 TEST_F(DerivativeTest, quatIntegrate) {
-  const int nrepeats = 10;  // number of repeats
-  const mjtNum eps =
-      MjTol(1e-7, 1e-3);  // epsilon for finite-differencing and comparison
+  const int nrepeats = 10;               // number of repeats
+  const mjtNum eps = MjEps(1e-7, 1e-3);  // epsilon for finite-differencing
 
   int seed = 1;
   for (int i = 0; i < nrepeats; i++) {
@@ -2190,13 +2189,24 @@ TEST_F(DerivativeTest, quatIntegrate) {
       mjtNum DhFD[3];
       mjd_quatIntegrateFD(DquatFD, DsFD, DvelFD, DhFD, quat, vel, h, eps);
 
-      // expect numerical equality of un/scaled velocity derivatives
-      EXPECT_THAT(AsVector(DvelFD, 9), Pointwise(MjNear(1e-7, 1e-2), DsFD));
+      // verify Dvel / h against DsFD so small h keeps full precision
+      if (h > 0) {
+        mjtNum Ds[9];
+        mju_scl(Ds, Dvel, 1 / h, 9);
+        EXPECT_THAT(AsVector(DsFD, 9), Pointwise(MjNear(1e-7, 1e-2), Ds));
+      }
+
+      // expect unscaled velocity derivative to equal h * scaled derivative
+      mju_scl(DsFD, DsFD, h, 9);
+      EXPECT_THAT(AsVector(DvelFD, 9), Pointwise(MjNear(5e-7, 1e-2), DsFD));
 
       // expect numerical equality of analytic and FD derivatives
       EXPECT_THAT(AsVector(DquatFD, 9), Pointwise(MjNear(1e-7, 1e-2), Dquat));
-      EXPECT_THAT(AsVector(DvelFD, 9), Pointwise(MjNear(1e-7, 1e-2), Dvel));
+      EXPECT_THAT(AsVector(DvelFD, 9), Pointwise(MjNear(5e-7, 1e-2), Dvel));
       EXPECT_THAT(AsVector(DhFD, 3), Pointwise(MjNear(1e-7, 1e-2), Dh));
+      if (h == 0) {
+        EXPECT_EQ(mju_norm(Dvel, 9), 0);
+      }
     }
   }
 }

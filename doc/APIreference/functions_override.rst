@@ -1481,7 +1481,7 @@ to the inputs. Below, :math:`\bar q` denotes the pre-modified quaternion:
       D_h &= \partial q / \partial h
    \end{aligned}
 
-Note that derivatives depend only on :math:`h` and :math:`v` (in fact, on :math:`s = h v`).
+Note that the derivatives are independent of :math:`\bar q` and depend only on :math:`h` and :math:`v`.
 All outputs are optional.
 
 *Nullable:* ``Dquat``, ``Dvel``, ``Dscale``
