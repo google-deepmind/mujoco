@@ -585,10 +585,11 @@ MJAPI int mjs_adoptInertial(mjsBody* body, const mjVFS* vfs);
 // Transform body into a frame.
 MJAPI mjsFrame* mjs_bodyToFrame(mjsBody** body);
 
-// Set user payload.
+// Set user payload. Does nothing on NULL, model, or default elements.
 MJAPI void mjs_setUserValue(mjsElement* element, const char* key, const void* data);
 
-// Set user payload with a cleanup callback.
+// Set user payload with a cleanup callback. Does nothing on NULL, model, or
+// default elements; cleanup is not called.
 MJAPI void mjs_setUserValueWithCleanup(mjsElement* element,
                                        const char* key,
                                        const void* data,

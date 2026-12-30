@@ -289,6 +289,51 @@ TEST_F(MujocoTest, DeleteParentInvalidatesBodyRemovedBeforeTeardown) {
   mj_deleteSpec(child);
 }
 
+TEST_F(MujocoTest, ModelAndDefaultElementsHandledSafelyInElementApis) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsFrame* frame = mjs_addFrame(world, nullptr);
+  mjsDefault* def = mjs_addDefault(spec, "sub", nullptr);
+  mjsElement* model_el = spec->element;
+  mjsElement* def_el = def->element;
+  int payload = 42;
+
+  for (mjsElement* el : {model_el, def_el}) {
+    EXPECT_EQ(mjs_getSpec(el), spec);
+    EXPECT_EQ(mjs_getOriginSpec(el), nullptr);
+    EXPECT_EQ(mjs_getCompiler(el), nullptr);
+    EXPECT_EQ(mjs_getDefault(el), nullptr);
+    EXPECT_EQ(mjs_getParent(el), nullptr);
+    EXPECT_EQ(mjs_getFrame(el), nullptr);
+    EXPECT_EQ(mjs_setFrame(el, frame), -1);
+    EXPECT_EQ(mjs_getId(el), -1);
+    mjs_setDefault(el, def);
+    mjs_setUserValue(el, "k", &payload);
+    EXPECT_EQ(mjs_getUserValue(el, "k"), nullptr);
+    mjs_deleteUserValue(el, "k");
+    EXPECT_EQ(mjs_nextElement(spec, el), nullptr);
+    EXPECT_EQ(mjs_nextChild(world, el, /*recurse=*/0), nullptr);
+    EXPECT_EQ(mjs_attach(el, frame->element, "p_", ""), nullptr);
+  }
+
+  EXPECT_EQ(mjs_attach(world->element, def_el, "p_", ""), nullptr);
+  EXPECT_EQ(mjs_getName(model_el), nullptr);
+  EXPECT_EQ(mjs_setName(model_el, "renamed"), -1);
+  EXPECT_STREQ(mjs_getString(spec->modelname), "MuJoCo Model");
+
+  // Defaults keep supporting mjs_getName / mjs_setName.
+  ASSERT_THAT(mjs_getName(def_el), NotNull());
+  EXPECT_EQ(*mjs_getName(def_el), "sub");
+  EXPECT_EQ(mjs_setName(def_el, "sub2"), 0);
+  EXPECT_EQ(*mjs_getName(def_el), "sub2");
+
+  // Refcount helpers dispatch mjOBJ_MODEL to mjCModel::AddRef / Release.
+  _mjPRIVATE_addRefElement(model_el);
+  mj_deleteSpec(spec);
+  EXPECT_STREQ(mjs_getString(spec->modelname), "MuJoCo Model");
+  _mjPRIVATE_releaseElement(model_el);
+}
+
 TEST_F(MujocoTest, OriginSpecInvariantToAttachment) {
   mjSpec* child_spec = mj_makeSpec();
   mjsBody* child_world = mjs_findBody(child_spec, "world");

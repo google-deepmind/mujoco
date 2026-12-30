@@ -6955,6 +6955,8 @@ Transform body into a frame.
 
 Set user payload, overriding the existing value for the specified key if present.
 
+Does nothing on NULL, model, or default elements.
+
 .. _mjs_setUserValueWithCleanup:
 
 `mjs_setUserValueWithCleanup <#mjs_setUserValueWithCleanup>`__
@@ -6965,6 +6967,8 @@ Set user payload, overriding the existing value for the specified key if present
 Set user payload, overriding the existing value for the specified key if
 present. This version differs from mjs_setUserValue in that it takes a
 cleanup function that will be called when the user payload is deleted.
+
+Does nothing on NULL, model, or default elements; cleanup is not called.
 
 .. _mjs_getUserValue:
 

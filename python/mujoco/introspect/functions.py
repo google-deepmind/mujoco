@@ -12927,7 +12927,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Set user payload, overriding the existing value for the specified key if present.',  # pylint: disable=line-too-long
+         doc='Set user payload, overriding the existing value for the specified key if present. Does nothing on NULL, model, or default elements.',  # pylint: disable=line-too-long
      )),
     ('mjs_getUserValue',
      FunctionDecl(
