@@ -437,6 +437,15 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="kw_embed">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="false"/>
+      <xs:enumeration value="true"/>
+      <xs:enumeration value="auto"/>
+      <xs:enumeration value="raw"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:simpleType name="kw_passthrough">
     <xs:restriction base="xs:string">
       <xs:enumeration value="none"/>
@@ -1405,7 +1414,7 @@
     <xs:attribute name="hflip" type="kw_bool"/>
     <xs:attribute name="vflip" type="kw_bool"/>
     <xs:attribute name="nchannel" type="xs:int" default="3"/>
-    <xs:attribute name="embed" type="kw_FalseTrueAuto" default="auto"/>
+    <xs:attribute name="embed" type="kw_embed" default="auto"/>
   </xs:complexType>
 
   <xs:complexType name="default_material">
@@ -2179,7 +2188,7 @@
     <xs:attribute name="hflip" type="kw_bool"/>
     <xs:attribute name="vflip" type="kw_bool"/>
     <xs:attribute name="nchannel" type="xs:int" default="3"/>
-    <xs:attribute name="embed" type="kw_FalseTrueAuto" default="auto"/>
+    <xs:attribute name="embed" type="kw_embed" default="auto"/>
   </xs:complexType>
 
   <xs:complexType name="material">

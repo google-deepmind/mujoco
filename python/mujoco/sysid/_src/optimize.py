@@ -111,20 +111,44 @@ def _scipy_least_squares(
     if "diff_step" in kwargs:
       eps = kwargs.pop("diff_step")
 
+    # least_squares evaluates the residual at x right before it asks for the
+    # Jacobian there, so cache the latest evaluation and reuse it instead of
+    # rolling out again for every Jacobian.
+    cached_x: np.ndarray | None = None
+    cached_r: np.ndarray | None = None
+
+    def _caching_residual_fn(x):
+      nonlocal cached_x, cached_r
+      r = residual_fn(x)
+      cached_x = x.copy()
+      cached_r = r.copy()
+      return r
+
     def _jac_fn(x):
+      if (
+          cached_r is not None
+          and cached_x is not None
+          and np.array_equal(x, cached_x)
+      ):
+        r = cached_r
+      else:
+        r = residual_fn(x)
       return mujoco_minimize.jacobian_fd(
           residual=residual_fn,
           x=x.reshape((-1, 1)),
-          r=residual_fn(x).reshape((-1, 1)),
+          r=r.reshape((-1, 1)),
           eps=eps,
           n_res=0,
           bounds=[bounds[0].reshape((-1, 1)), bounds[1].reshape((-1, 1))],
       )[0]
 
     options["jac"] = _jac_fn
+    lsq_residual_fn = _caching_residual_fn
+  else:
+    lsq_residual_fn = residual_fn
 
   return scipy_optimize.least_squares(
-      residual_fn,
+      lsq_residual_fn,
       x0,
       bounds=bounds,
       **(options | kwargs),

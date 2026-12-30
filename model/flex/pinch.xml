@@ -16,76 +16,136 @@
 <mujoco model="Pinch">
   <include file="scene.xml"/>
 
-  <!-- Two-finger pinch-and-lift of a 2D cloth with elliptic friction cones.
-       Lower `lift`, close `grasp`, then raise `lift`. -->
+  <!-- Side-by-side comparison of standard constraint (efc, blue) vs. IPC (green, ipc="true",
+       trilinear rubber pads) flex contact on a two-finger pinch-and-lift of a 2D cloth.
+       IPC uses friction="1.0" vs. 0.8 on efc because the friction models differ (lagged viscous
+       IPC vs. elliptic cones). Lower `lift`, close `grasp`, then raise `lift`. -->
   <option timestep="0.002" cone="elliptic" impratio="10" integrator="discrete" solver="Newton"/>
 
-  <size memory="20M"/>
+  <size memory="30M"/>
 
-  <statistic center="0 0 .20" extent=".65"/>
+  <statistic center="0 0 .20" extent=".75"/>
+
+  <asset>
+    <material name="dark_metal" rgba=".18 .20 .24 1" specular=".6" reflectance=".15"/>
+    <material name="steel" rgba=".62 .66 .72 1" specular=".8" shininess=".7" reflectance=".25"/>
+    <material name="rail_metal" rgba=".48 .52 .58 1" specular=".7" shininess=".6" reflectance=".2"/>
+    <material name="rubber" rgba=".16 .17 .19 1" specular=".15" shininess=".1"/>
+    <material name="head_efc" rgba=".18 .42 .72 1" specular=".6" reflectance=".15"/>
+    <material name="head_ipc" rgba=".16 .52 .36 1" specular=".6" reflectance=".15"/>
+  </asset>
 
   <default>
     <default class="finger">
-      <joint type="slide" range="0 0.098" damping="2"/>
+      <joint type="slide" range="0 0.103" damping="2"/>
       <geom type="capsule" fromto="0 -0.055 0 0 0.055 0" size="0.010" mass="0.08"
-            rgba=".18 .20 .23 1" condim="3" friction="0.8"/>
+            material="rubber" friction="0.8"/>
     </default>
     <default class="jaw">
-      <geom type="box" mass="0" rgba=".62 .66 .72 1" contype="0" conaffinity="0"/>
+      <geom type="box" mass="0" material="steel" contype="0" conaffinity="0"/>
     </default>
   </default>
 
   <worldbody>
-    <!-- Small central ridge so the cloth naturally forms a graspable crest -->
-    <geom name="ridge" type="capsule" fromto="0 -0.08 0.014 0 0.08 0.014" size="0.014"
-          rgba=".32 .35 .40 1" condim="1"/>
+    <!-- Central ridges so both cloths drape into a clean, graspable fold -->
+    <geom name="ridge_efc" type="box" size="0.005 0.08 0.024" pos="0 -0.28 0.024"
+          material="dark_metal" condim="1"/>
+    <geom name="ridge_ipc" type="box" size="0.005 0.08 0.024" pos="0 0.28 0.024"
+          material="dark_metal" condim="1"/>
 
-    <body name="gripper" pos="0 0 0.20">
-      <joint name="lift" type="slide" axis="0 0 1" range="-0.03 0.40" damping="20"/>
-      <!-- Wrist mount and parallel-jaw actuator housing -->
-      <geom name="wrist" type="cylinder" size="0.020 0.035" pos="0 0 0.045" mass="0"
-            rgba=".30 .34 .40 1" contype="0" conaffinity="0"/>
-      <geom name="head" type="box" size="0.125 0.030 0.020" pos="0 0 0" mass="0.2"
-            rgba=".22 .25 .30 1" contype="0" conaffinity="0"/>
-      <geom name="rail" type="box" size="0.118 0.012 0.007" pos="0 0 -0.026" mass="0"
-            rgba=".52 .56 .62 1" contype="0" conaffinity="0"/>
-      <body name="left" pos="-0.11 0 -0.144" childclass="finger">
-        <joint name="left_slide" axis="1 0 0"/>
+    <body name="gripper" pos="0 0 0.22">
+      <joint name="lift" type="slide" axis="0 0 1" range="-0.05 0.40" damping="20"/>
+      <!-- Shared gantry beam linking the efc (y = -0.28) and IPC (y = +0.28) grippers -->
+      <geom name="wrist" type="cylinder" size="0.020 0.035" pos="0 0 0.065" mass="0"
+            material="rail_metal" contype="0" conaffinity="0"/>
+      <geom name="gantry" type="box" size="0.022 0.32 0.016" pos="0 0 0.036" mass="0.4"
+            material="dark_metal" contype="0" conaffinity="0"/>
+
+      <!-- Standard constraint (efc) gripper at y = -0.28 (rigid capsule pads) -->
+      <geom name="head_efc" type="box" size="0.125 0.030 0.020" pos="0 -0.28 0" mass="0.2"
+            material="head_efc" contype="0" conaffinity="0"/>
+      <geom name="rail_efc" type="box" size="0.118 0.012 0.007" pos="0 -0.28 -0.026" mass="0"
+            material="rail_metal" contype="0" conaffinity="0"/>
+      <body name="left_efc" pos="-0.11 -0.28 -0.144" childclass="finger">
+        <joint name="left_slide_efc" axis="1 0 0"/>
         <geom class="jaw" size="0.011 0.020 0.010" pos="-0.008 0 0.114"/>
         <geom class="jaw" size="0.007 0.018 0.054" pos="-0.008 0 0.062"/>
         <geom class="jaw" size="0.005 0.048 0.006" pos="-0.006 0 0.009"/>
-        <geom name="pad_left"/>
+        <geom name="pad_left_efc"/>
       </body>
-      <body name="right" pos="0.11 0 -0.144" childclass="finger">
-        <joint name="right_slide" axis="-1 0 0"/>
+      <body name="right_efc" pos="0.11 -0.28 -0.144" childclass="finger">
+        <joint name="right_slide_efc" axis="-1 0 0"/>
         <geom class="jaw" size="0.011 0.020 0.010" pos="0.008 0 0.114"/>
         <geom class="jaw" size="0.007 0.018 0.054" pos="0.008 0 0.062"/>
         <geom class="jaw" size="0.005 0.048 0.006" pos="0.006 0 0.009"/>
-        <geom name="pad_right"/>
+        <geom name="pad_right_efc"/>
+      </body>
+
+      <!-- IPC gripper at y = +0.28 (compliant trilinear rubber pads for flex-flex IPC) -->
+      <geom name="head_ipc" type="box" size="0.125 0.030 0.020" pos="0 0.28 0" mass="0.2"
+            material="head_ipc" contype="0" conaffinity="0"/>
+      <geom name="rail_ipc" type="box" size="0.118 0.012 0.007" pos="0 0.28 -0.026" mass="0"
+            material="rail_metal" contype="0" conaffinity="0"/>
+      <body name="left_ipc" pos="-0.11 0.28 -0.144">
+        <joint class="finger" name="left_slide_ipc" axis="1 0 0"/>
+        <geom class="jaw" size="0.011 0.020 0.010" pos="-0.008 0 0.114"/>
+        <geom class="jaw" size="0.007 0.018 0.054" pos="-0.008 0 0.062" mass="0.04"/>
+        <geom class="jaw" size="0.005 0.048 0.006" pos="-0.006 0 0.009"/>
+        <flexcomp name="pad_left_ipc" type="grid" dim="3" dof="trilinear"
+                  count="2 5 2" spacing="0.020 0.0275 0.020"
+                  radius="0.002" mass="0.04" material="rubber">
+          <contact ipc="true" selfcollide="none" friction="1.0"/>
+          <elasticity young="2e5" poisson="0.3" damping="0.005"/>
+          <pin gridrange="0 0 0 0 1 1"/>
+        </flexcomp>
+      </body>
+      <body name="right_ipc" pos="0.11 0.28 -0.144">
+        <joint class="finger" name="right_slide_ipc" axis="-1 0 0"/>
+        <geom class="jaw" size="0.011 0.020 0.010" pos="0.008 0 0.114"/>
+        <geom class="jaw" size="0.007 0.018 0.054" pos="0.008 0 0.062" mass="0.04"/>
+        <geom class="jaw" size="0.005 0.048 0.006" pos="0.006 0 0.009"/>
+        <flexcomp name="pad_right_ipc" type="grid" dim="3" dof="trilinear"
+                  count="2 5 2" spacing="0.020 0.0275 0.020"
+                  radius="0.002" mass="0.04" material="rubber">
+          <contact ipc="true" selfcollide="none" friction="1.0"/>
+          <elasticity young="2e5" poisson="0.3" damping="0.005"/>
+          <pin gridrange="1 0 0 1 1 1"/>
+        </flexcomp>
       </body>
     </body>
 
-    <flexcomp name="cloth" type="grid" dim="2" count="9 9 1" spacing="0.04 0.04 0.04"
-              pos="0 0 0.036" radius="0.006" mass="0.12" rgba=".22 .52 .86 1">
-      <contact selfcollide="auto" condim="3" friction="0.8"/>
+    <!-- Standard constraint (efc) cloth (default ipc="false") -->
+    <flexcomp name="cloth_efc" type="grid" dim="2" count="9 9 1" spacing="0.04 0.04 0.04"
+              pos="0 -0.28 0.056" radius="0.006" mass="0.12" rgba=".22 .52 .86 1">
+      <contact friction="0.8"/>
+      <elasticity young="3e3" poisson="0.2" thickness="1.5e-3" elastic2d="both" damping="0.01"/>
+    </flexcomp>
+
+    <!-- IPC cloth (per-flex ipc="true") -->
+    <flexcomp name="cloth_ipc" type="grid" dim="2" count="9 9 1" spacing="0.04 0.04 0.04"
+              pos="0 0.28 0.056" radius="0.006" mass="0.12" rgba=".20 .64 .44 1">
+      <contact ipc="true" friction="1.0"/>
       <elasticity young="3e3" poisson="0.2" thickness="1.5e-3" elastic2d="both" damping="0.01"/>
     </flexcomp>
   </worldbody>
 
   <equality>
-    <joint joint1="right_slide" joint2="left_slide"/>
+    <joint joint1="right_slide_efc" joint2="left_slide_efc"/>
+    <joint joint1="right_slide_ipc" joint2="left_slide_ipc"/>
   </equality>
 
   <tendon>
     <fixed name="grasp">
-      <joint joint="left_slide" coef="0.5"/>
-      <joint joint="right_slide" coef="0.5"/>
+      <joint joint="left_slide_efc" coef="0.25"/>
+      <joint joint="right_slide_efc" coef="0.25"/>
+      <joint joint="left_slide_ipc" coef="0.25"/>
+      <joint joint="right_slide_ipc" coef="0.25"/>
     </fixed>
   </tendon>
 
   <actuator>
-    <position name="lift" joint="lift" kp="600" dampratio="1" ctrlrange="-0.05 0.40"/>
+    <position name="lift" joint="lift" kp="1200" dampratio="1" ctrlrange="-0.05 0.40"/>
     <position name="grasp" tendon="grasp" kp="400" dampratio="1" ctrlrange="0 0.30"
-              forcerange="-8 8"/>
+              forcerange="-24 24"/>
   </actuator>
 </mujoco>

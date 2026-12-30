@@ -21,6 +21,7 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -1632,6 +1633,135 @@ TEST_F(MjcConvexTest, FlexCylinderCapNormal) {
   EXPECT_NEAR(c.frame[2], 1.0, MjTol(1e-12, 1e-6));
 }
 
+TEST_F(MjcConvexTest, FlexCylinderCapRimNormal) {
+  // Helper that asserts the contact midpoint lies inside the cylinder position
+  // region where mjc_fixNormal considers snapping to the round wall
+  // (|pos1[2]| <= 0.95*hl and dst_flat >= 4*dst_round).
+  auto check_in_region = [](const char* xml, int cyl_geom, mjtNum pos1[3],
+                            mjContact* out) {
+    char error[1024];
+    MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(model, NotNull()) << error;
+    MjDataPtr data = MakeData(model);
+    mj_forward(model.get(), data.get());
+    ASSERT_EQ(data->ncon, 1);
+    *out = data->contact[0];
+    mjtNum dif[3];
+    mju_sub3(dif, out->pos, data->geom_xpos + 3 * cyl_geom);
+    mju_mulMatTVec3(pos1, data->geom_xmat + 9 * cyl_geom, dif);
+    const mjtNum* size = model->geom_size + 3 * cyl_geom;
+    mjtNum r = mju_norm(pos1, 2);
+    mjtNum dst_flat = mju_abs(size[1] - mju_abs(pos1[2]));
+    mjtNum dst_round = mju_abs(size[0] - r);
+    EXPECT_LT(mju_abs(pos1[2]), static_cast<mjtNum>(0.95) * size[1]);
+    EXPECT_GE(dst_flat, 4 * dst_round);
+  };
+
+  // Bottom cap-rim contact deeper than 0.1*hl on a flat 2D flex triangle keeps
+  // the vertical -Z normal (with and without margin).
+  static constexpr char kRimTemplate[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="cylinder" size="0.06 0.04" pos="0 0 0.04"
+        euler="0 0.01 0" margin="%.2g"/>
+      <flexcomp name="t" type="direct" dim="2" radius="0.005" mass="1"
+        point="-0.2 -0.2 0  0.2 -0.2 0  0 0.2 0" element="0 1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  for (double margin : {0.0, 0.01}) {
+    SCOPED_TRACE(margin);
+    char xml[512];
+    std::snprintf(xml, sizeof(xml), kRimTemplate, margin);
+    mjtNum pos1[3];
+    mjContact c;
+    ASSERT_NO_FATAL_FAILURE(check_in_region(xml, 0, pos1, &c));
+    EXPECT_LT(c.dist, static_cast<mjtNum>(-0.004));
+    EXPECT_NEAR(c.frame[0], 0.0, MjTol(1e-6, 1e-6));
+    EXPECT_NEAR(c.frame[1], 0.0, MjTol(2e-6, 2e-6));
+    EXPECT_NEAR(c.frame[2], -1.0, MjTol(1e-12, 1e-6));
+  }
+
+  // Asymmetric tilted top-cap rim contact (~10 deg tilt, so dst_flat/dst_round
+  // is ~cot(10 deg) > 4) keeps the +Z normal.
+  static constexpr char tilted_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="cylinder" size="0.09 0.025" euler="6 -8 0"/>
+      <flexcomp name="t" type="direct" dim="2" radius="0.004" mass="1"
+        point="-0.25 -0.25 0.039  0.25 -0.25 0.039  0 0.25 0.039"
+        element="0 1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  {
+    mjtNum pos1[3];
+    mjContact c;
+    ASSERT_NO_FATAL_FAILURE(check_in_region(tilted_xml, 0, pos1, &c));
+    EXPECT_LT(c.dist, static_cast<mjtNum>(-0.004));
+    EXPECT_NEAR(c.frame[0], 0.0, MjTol(4e-6, 4e-6));
+    EXPECT_NEAR(c.frame[1], 0.0, MjTol(2e-6, 2e-6));
+    EXPECT_NEAR(c.frame[2], 1.0, MjTol(1e-12, 1e-6));
+  }
+
+  // Deep side contact (-dist > 2*R) whose midpoint crosses the cylinder axis
+  // keeps the -X normal instead of flipping 180 deg to +X.
+  static constexpr char deep_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="cylinder" size="0.02 0.5"/>
+      <flexcomp name="t" type="direct" dim="2" radius="0.03" mass="1"
+        point="-0.005 -0.2 -0.2  -0.005 0.2 -0.2  -0.005 0 0.2"
+        element="0 1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  {
+    mjtNum pos1[3];
+    mjContact c;
+    ASSERT_NO_FATAL_FAILURE(check_in_region(deep_xml, 0, pos1, &c));
+    EXPECT_GT(pos1[0], 0.0);
+    EXPECT_NEAR(c.dist, -0.045, MjTol(3e-7, 3e-7));
+    EXPECT_NEAR(c.frame[0], -1.0, MjTol(1e-12, 1e-6));
+    EXPECT_NEAR(c.frame[1], 0.0, MjTol(2e-6, 2e-6));
+    EXPECT_NEAR(c.frame[2], 0.0, MjTol(2e-7, 1e-6));
+  }
+
+  // Control: under libccd, a cylinder as g2 hit on its round wall by g1's flat
+  // cap still receives the reversed analytic radial normal.
+  static constexpr char g2_side_xml[] = R"(
+  <mujoco>
+    <option>
+      <flag nativeccd="disable" multiccd="disable"/>
+    </option>
+    <worldbody>
+      <geom type="cylinder" size="0.05 0.05" pos="0.086 0.065 0.01"
+        zaxis="-0.8 -0.6 0"/>
+      <body>
+        <freejoint/>
+        <geom type="cylinder" size="0.06 0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  {
+    mjtNum pos1[3];
+    mjContact c;
+    ASSERT_NO_FATAL_FAILURE(check_in_region(g2_side_xml, 1, pos1, &c));
+    EXPECT_EQ(c.geom[1], 1);
+    mjtNum r = mju_norm(pos1, 2);
+    EXPECT_NEAR(c.frame[0], -pos1[0] / r, MjTol(1e-12, 1e-6));
+    EXPECT_NEAR(c.frame[1], -pos1[1] / r, MjTol(1e-12, 1e-6));
+    EXPECT_NEAR(c.frame[2], 0.0, MjTol(1e-12, 1e-6));
+  }
+}
+
 TEST_F(MjcConvexTest, FlexCylinderSideNormal) {
   // Round-wall contact at least 4x closer to the side wall gets the analytic XY
   // radial normal.
@@ -1751,6 +1881,247 @@ TEST_F(MjcConvexTest, FlexEllipsoidInsideScaleInvariance) {
       EXPECT_NEAR(c.frame[1], ref_n[1], MjTol(1e-12, 2e-2));
       EXPECT_NEAR(c.frame[2], ref_n[2], MjTol(1e-12, 2e-2));
     }
+  }
+}
+
+TEST_F(MjcConvexTest, BoxBoxConvexMulticcdDisabledLargeMesh) {
+  // Unrelated 200-gon prism makes m->npolygonmax much larger than box scratch.
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag multiccd="disable"/>
+    </option>
+    <asset>
+      <mesh name="disk" builtin="cone" params="200 1" scale="0.5 0.5 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="b1" type="box" size="1 1 1" pos="0 0 0"/>
+      <body pos="0 0 1.8" euler="0 0 45">
+        <freejoint/>
+        <geom name="b2" type="box" size="1 1 1"/>
+      </body>
+      <geom name="unused" type="mesh" mesh="disk" pos="100 0 0"
+            contype="0" conaffinity="0"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  ASSERT_GE(model->npolygonmax, 200);
+  MjDataPtr data = MakeData(model);
+
+  // Direct mjc_Convex path (stack-allocated per-call buffer).
+  mj_kinematics(model.get(), data.get());
+  mjPreContact precon[mjMAXCONPAIR];
+  int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "b1");
+  int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "b2");
+  int ncon = mjc_Convex(model.get(), data.get(), precon, g1, g2, 0);
+  EXPECT_EQ(ncon, 8);
+  for (int i = 0; i < ncon; ++i) {
+    EXPECT_NEAR(precon[i].dist, -0.2, MjTol(1e-7, 1e-5));
+  }
+
+  // Batched mj_collision path with scoped box-box collider override.
+  struct ScopedCollisionFunc {
+    mjfCollision prev;
+    explicit ScopedCollisionFunc(mjfCollision fn)
+        : prev(mjCOLLISIONFUNC[mjGEOM_BOX][mjGEOM_BOX]) {
+      mjCOLLISIONFUNC[mjGEOM_BOX][mjGEOM_BOX] = fn;
+    }
+    ~ScopedCollisionFunc() { mjCOLLISIONFUNC[mjGEOM_BOX][mjGEOM_BOX] = prev; }
+  };
+  {
+    ScopedCollisionFunc guard(mjc_Convex);
+    mj_collision(model.get(), data.get());
+  }
+  ASSERT_EQ(data->ncon, 8);
+  for (int i = 0; i < data->ncon; ++i) {
+    EXPECT_NEAR(data->contact[i].dist, -0.2, MjTol(1e-7, 1e-5));
+  }
+}
+
+TEST_F(MjcConvexTest, HausdorffLargeRadius) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="small" size="1"/>
+      <geom name="small_offset" pos="100 0 0" size="1"/>
+      <geom name="huge" size="2e10"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+
+  mjCCDObj obj_small, obj_offset, obj_huge;
+  mjc_initCCDObj(&obj_small, model.get(), data.get(),
+                 mj_name2id(model.get(), mjOBJ_GEOM, "small"), 0);
+  mjc_initCCDObj(&obj_offset, model.get(), data.get(),
+                 mj_name2id(model.get(), mjOBJ_GEOM, "small_offset"), 0);
+  mjc_initCCDObj(&obj_huge, model.get(), data.get(),
+                 mj_name2id(model.get(), mjOBJ_GEOM, "huge"), 0);
+
+  // Radius exceeds mjMAXVAL (1e10): k == 0 must initialize best_val/best_x.
+  mjtNum dist = mjc_hausdorff(&obj_small, &obj_huge, 10, 0.5, 1e-6);
+  EXPECT_LT(dist, static_cast<mjtNum>(-mjMAXVAL));
+  EXPECT_NEAR(dist, static_cast<mjtNum>(1.0 - 2e10), MjTol(1.0, 1e4));
+
+  // Offset sphere triggers gradient stepping with tight tolerance.
+  mjtNum dist_off = mjc_hausdorff(&obj_offset, &obj_huge, 10, 0.5, 1e-12);
+  EXPECT_LT(dist_off, static_cast<mjtNum>(-mjMAXVAL));
+  EXPECT_NEAR(dist_off, static_cast<mjtNum>(101.0 - 2e10), MjTol(1.0, 1e4));
+}
+
+TEST_F(MjcConvexTest, PlaneEllipsoidStaleDataId) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="cube" vertex="
+        -1 -1 -1  1 -1 -1  1 1 -1  -1 1 -1
+        -1 -1  1  1 -1  1  1 1  1  -1 1  1"/>
+    </asset>
+    <worldbody>
+      <geom type="plane" size="5 5 0.1"/>
+      <body pos="0 0 0.3">
+        <freejoint/>
+        <geom name="ell" type="ellipsoid" size="0.2 0.3 0.4"/>
+      </body>
+      <geom type="mesh" mesh="cube" pos="10 0 0" contype="0" conaffinity="0"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  int ell = mj_name2id(model.get(), mjOBJ_GEOM, "ell");
+  model->geom_dataid[ell] = 0;
+
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_NEAR(data->contact[0].dist, -0.1, MjTol(1e-7, 1e-5));
+}
+
+// Area of a convex coplanar quadrilateral given vertices in arbitrary order.
+mjtNum ConvexQuadArea(const mjtNum* p0, const mjtNum* p1, const mjtNum* p2,
+                      const mjtNum* p3) {
+  auto pair_cross = [](const mjtNum* a, const mjtNum* b, const mjtNum* c,
+                       const mjtNum* d) {
+    mjtNum u[3], v[3], cr[3];
+    mju_sub3(u, a, b);
+    mju_sub3(v, c, d);
+    mju_cross(cr, u, v);
+    return mju_norm3(cr);
+  };
+  mjtNum m = pair_cross(p0, p1, p2, p3);
+  m = mju_max(m, pair_cross(p0, p2, p1, p3));
+  m = mju_max(m, pair_cross(p0, p3, p1, p2));
+  return static_cast<mjtNum>(0.5) * m;
+}
+
+TEST_F(MjcConvexTest, PlaneConvexTiltedPolygonPruning) {
+  // 16-gon prism tilted 1 deg: z = 0.205 puts 7 vertices below the plane
+  // (pruned to 4); z = 0.214 puts 3 below the plane (n <= 4 early exit).
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="prism" builtin="cone" params="16 1" scale="1 1 0.2"/>
+    </asset>
+    <worldbody>
+      <geom type="plane" size="5 5 0.1"/>
+      <body pos="0 0 0.205" euler="1 0 0">
+        <freejoint/>
+        <geom type="mesh" mesh="prism"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+
+  struct Case {
+    mjtNum z;
+    int expected_ncon;
+  };
+  for (const Case& c : {Case{static_cast<mjtNum>(0.205), 4},
+                        Case{static_cast<mjtNum>(0.214), 3}}) {
+    SCOPED_TRACE(c.expected_ncon);
+    data->qpos[2] = c.z;
+    mj_forward(model.get(), data.get());
+
+    ASSERT_EQ(data->ncon, c.expected_ncon);
+    for (int i = 0; i < data->ncon; ++i) {
+      EXPECT_LE(data->contact[i].dist, 0);
+      EXPECT_NEAR(data->contact[i].frame[2], 1.0, MjTol(1e-12, 1e-6));
+      for (int j = i + 1; j < data->ncon; ++j) {
+        EXPECT_GT(mju_dist3(data->contact[i].pos, data->contact[j].pos), 0.1);
+      }
+    }
+  }
+}
+
+TEST_F(MjcConvexTest, PlaneConvexRoundedSquareMaxArea) {
+  // 40-vertex rounded unit square mesh across vertex shifts on a flat plane;
+  // anchored hull4f retains area > 0.88.
+  static constexpr std::string_view kPrefix = R"(
+  <mujoco>
+    <asset>
+      <mesh name="rsq" vertex=")";
+  static constexpr std::string_view kSuffix = R"("/>
+    </asset>
+    <worldbody>
+      <geom type="plane" size="5 5 0.1"/>
+      <body pos="0 0 0.09">
+        <freejoint/>
+        <geom type="mesh" mesh="rsq"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  const double r = 0.05;
+  struct Corner {
+    double cx, cy, a0, a1;
+  };
+  const Corner corners[4] = {
+      {1 - r, 1 - r, 0, mjPI / 2},
+      {r, 1 - r, mjPI / 2, mjPI},
+      {r, r, mjPI, 3 * mjPI / 2},
+      {1 - r, r, 3 * mjPI / 2, 2 * mjPI},
+  };
+  std::vector<double> vx, vy;
+  for (const auto& c : corners) {
+    for (int k = 0; k < 10; ++k) {
+      double th = c.a0 + (c.a1 - c.a0) * k / 9.0;
+      vx.push_back(c.cx + r * std::cos(th) - 0.5);
+      vy.push_back(c.cy + r * std::sin(th) - 0.5);
+    }
+  }
+  for (int shift : {0, 3, 7, 15, 29}) {
+    SCOPED_TRACE(shift);
+    std::string vstr;
+    for (int i = 0; i < 40; ++i) {
+      int k = (i + shift) % 40;
+      vstr += std::to_string(vx[k]) + " " + std::to_string(vy[k]) + " -0.1 ";
+      vstr += std::to_string(vx[k]) + " " + std::to_string(vy[k]) + " 0.1 ";
+    }
+    std::string xml;
+    xml.reserve(kPrefix.size() + vstr.size() + kSuffix.size());
+    xml.append(kPrefix).append(vstr).append(kSuffix);
+    MjModelPtr model = LoadModelFromString(xml.c_str());
+    ASSERT_THAT(model, NotNull());
+    MjDataPtr data = MakeData(model);
+    mj_forward(model.get(), data.get());
+    ASSERT_EQ(data->ncon, 4);
+    mjtNum area = ConvexQuadArea(data->contact[0].pos, data->contact[1].pos,
+                                 data->contact[2].pos, data->contact[3].pos);
+    EXPECT_GT(area, static_cast<mjtNum>(0.88));
   }
 }
 

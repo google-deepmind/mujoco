@@ -1081,28 +1081,59 @@ void mj_fwdAcceleration(const mjModel* m, mjData* d) {
 }
 
 
-// update efc_state, efc_force, and cost for warmstart evaluation
-static void warmstartConstraintUpdate(const mjModel* m, mjData* d, const mjtNum* jar,
+// update efc_state, efc_force, and cost for warmstart evaluation (island < 0: global efc arrays)
+static void warmstartConstraintUpdate(const mjModel* m, mjData* d, int island, const mjtNum* jar,
                                       mjtNum cost[1]) {
-  if (m->ncap) {
-    mj_constraintUpdateCapstan(d->ne, d->nf, d->nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
-                               jar, d->efc_type, d->efc_id, d->contact, m->cap_tendonid,
-                               d->cap_beta, d->cap_weight, d->ten_tref, d->efc_state,
-                               d->efc_force, cost);
+  int ne, nf, nefc;
+  const mjtNum *D, *R, *floss;
+  const int *type, *id;
+  int* state;
+  mjtNum* force;
+  if (island < 0) {
+    ne    = d->ne;
+    nf    = d->nf;
+    nefc  = d->nefc;
+    D     = d->efc_D;
+    R     = d->efc_R;
+    floss = d->efc_frictionloss;
+    type  = d->efc_type;
+    id    = d->efc_id;
+    state = d->efc_state;
+    force = d->efc_force;
   } else {
-    mj_constraintUpdate_impl(d->ne, d->nf, d->nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
-                             jar, d->efc_type, d->efc_id, d->contact, d->efc_state,
-                             d->efc_force, cost);
+    int adr = d->island_iefcadr[island];
+    ne    = d->island_ne[island];
+    nf    = d->island_nf[island];
+    nefc  = d->island_nefc[island];
+    D     = d->iefc_D + adr;
+    R     = d->iefc_R + adr;
+    floss = d->iefc_frictionloss + adr;
+    type  = d->iefc_type + adr;
+    id    = d->iefc_id + adr;
+    state = d->iefc_state + adr;
+    force = d->iefc_force + adr;
+  }
+  if (m->ncap) {
+    mj_constraintUpdateCapstan(ne, nf, nefc, D, R, floss, jar, type, id, d->contact,
+                               m->cap_tendonid, d->cap_beta, d->cap_weight, d->ten_tref,
+                               state, force, cost);
+  } else {
+    mj_constraintUpdate_impl(ne, nf, nefc, D, R, floss, jar, type, id, d->contact,
+                             state, force, cost);
   }
 }
 
 
-// warmstart/init solver
-static void warmstart(const mjModel* m, mjData* d) {
-  int nv = m->nv, nefc = d->nefc;
+// warmstart/init solver; flg_island selects per-island cost comparison when islands are active
+static void warmstart(const mjModel* m, mjData* d, int flg_island) {
+  int nv = m->nv, nefc = d->nefc, nisland = d->nisland;
 
   // warmstart with best of (qacc_warmstart, qacc_smooth)
   if (!mjDISABLED(mjDSBL_WARMSTART)) {
+    // use per-island path when nisland > 1 or unconstrained/sleeping dofs exist, so a single
+    // awake island matches its multi-island cost and excludes unconstrained/sleeping dofs
+    int per_island = flg_island && (nisland > 1 || d->nidof < nv);
+
     mj_markStack(d);
     mjtNum* jar = mjSTACKALLOC(d, nefc, mjtNum);
 
@@ -1113,14 +1144,14 @@ static void warmstart(const mjModel* m, mjData* d) {
     mj_mulJacVec(m, d, jar, d->qacc_warmstart);
     mju_subFrom(jar, d->efc_aref, nefc);
 
-    // update constraints and cost(qacc_warmstart); qfrc_constraint is set by solver/dualFinish
-    mjtNum cost_warmstart;
-    warmstartConstraintUpdate(m, d, jar, &cost_warmstart);
+    // update constraints and (for non-PGS) cost(qacc_warmstart);
+    // qfrc_constraint is set by solver/dualFinish
 
     // PGS
     if (m->opt.solver == mjSOL_PGS) {
+      warmstartConstraintUpdate(m, d, /*island=*/-1, jar, NULL);
+
       // cost(force_warmstart)
-      mjtNum PGS_warmstart = mju_dot(d->efc_force, d->efc_b, nefc);
       mjtNum* ARf = mjSTACKALLOC(d, nefc, mjtNum);
       if (mj_isSparse(m))
         mju_mulMatVecSparse(ARf, d->efc_AR, d->efc_force, nefc,
@@ -1129,11 +1160,31 @@ static void warmstart(const mjModel* m, mjData* d) {
       else {
         mju_mulMatVec(ARf, d->efc_AR, d->efc_force, nefc, nefc);
       }
-      PGS_warmstart += mju_dot(d->efc_force, ARf, nefc)/2;
 
       // use zero if better
-      if (PGS_warmstart > 0) {
-        mju_zero(d->efc_force, nefc);
+      if (per_island) {
+        for (int isl=0; isl < nisland; isl++) {
+          int inefc = d->island_nefc[isl];
+          if (!inefc) {
+            continue;
+          }
+          const int* efclist = d->map_iefc2efc + d->island_iefcadr[isl];
+          mjtNum fb = 0, fARf = 0;
+          for (int k=0; k < inefc; k++) {
+            int e = efclist[k];
+            fb += d->efc_force[e] * d->efc_b[e];
+            fARf += d->efc_force[e] * ARf[e];
+          }
+          if (fb + fARf/2 > 0) {
+            mju_zeroInd(d->efc_force, efclist, inefc);
+          }
+        }
+      } else {
+        mjtNum PGS_warmstart = mju_dot(d->efc_force, d->efc_b, nefc);
+        PGS_warmstart += mju_dot(d->efc_force, ARf, nefc)/2;
+        if (PGS_warmstart > 0) {
+          mju_zero(d->efc_force, nefc);
+        }
       }
     }
 
@@ -1143,19 +1194,67 @@ static void warmstart(const mjModel* m, mjData* d) {
       mjtNum* da = mjSTACKALLOC(d, nv, mjtNum);
       mjtNum* Mda = mjSTACKALLOC(d, nv, mjtNum);
       mju_sub(da, d->qacc_warmstart, d->qacc_smooth, nv);
+      if (per_island && d->efm_active && d->nidof < nv) {
+        // keep unconstrained and sleeping dofs out of awake-island metric products
+        mju_zeroInd(da, d->map_idof2dof + d->nidof, nv - d->nidof);
+      }
       mj_mulM(m, d, Mda, da);
       if (d->efm_active) {
         mj_effMulAdd(m, d, Mda, da, /*flg_contact=*/1);
       }
-      cost_warmstart += mju_dot(da, Mda, nv)/2;
 
-      // cost(qacc_smooth)
-      mjtNum cost_smooth;
-      warmstartConstraintUpdate(m, d, d->efc_b, &cost_smooth);
+      if (per_island) {
+        // allocate after mj_effMulAdd so ijar does not stack on matrix-free metric scratch
+        mjtNum* ijar = nisland > 1 ? mjSTACKALLOC(d, nefc, mjtNum) : NULL;
+        for (int isl=0; isl < nisland; isl++) {
+          int inefc = d->island_nefc[isl];
+          int inv = d->island_nv[isl];
+          const int* idof = d->map_idof2dof + d->island_idofadr[isl];
+          int use_smooth = 1;
+          if (inefc > 0) {
+            mjtNum cost_warmstart, cost_smooth;
+            if (nisland > 1) {
+              const int* iefc = d->map_iefc2efc + d->island_iefcadr[isl];
+              mju_gather(ijar, jar, iefc, inefc);
+              warmstartConstraintUpdate(m, d, isl, ijar, &cost_warmstart);
+              mju_gather(ijar, d->efc_b, iefc, inefc);
+              warmstartConstraintUpdate(m, d, isl, ijar, &cost_smooth);
+            } else {
+              warmstartConstraintUpdate(m, d, /*island=*/-1, jar, &cost_warmstart);
+              warmstartConstraintUpdate(m, d, /*island=*/-1, d->efc_b, &cost_smooth);
+            }
+            mjtNum gauss = 0;
+            for (int k=0; k < inv; k++) {
+              int dof = idof[k];
+              gauss += da[dof] * Mda[dof];
+            }
+            cost_warmstart += gauss/2;
+            use_smooth = (cost_warmstart > cost_smooth);
+          }
 
-      // use qacc_smooth if better
-      if (cost_warmstart > cost_smooth) {
-        mju_copy(d->qacc, d->qacc_smooth, nv);
+          // use qacc_smooth if better (or for unconstrained metric islands)
+          if (use_smooth) {
+            mju_copyInd(d->qacc, d->qacc_smooth, idof, inv);
+          }
+        }
+
+        // keep efc_state populated; fwdConstraint only gathers it back under skip_smooth
+        if (nisland > 1 && d->efc_state != d->iefc_state) {
+          mju_gatherInt(d->efc_state, d->iefc_state, d->map_efc2iefc, nefc);
+        }
+      } else {
+        mjtNum cost_warmstart;
+        warmstartConstraintUpdate(m, d, /*island=*/-1, jar, &cost_warmstart);
+        cost_warmstart += mju_dot(da, Mda, nv)/2;
+
+        // cost(qacc_smooth)
+        mjtNum cost_smooth;
+        warmstartConstraintUpdate(m, d, /*island=*/-1, d->efc_b, &cost_smooth);
+
+        // use qacc_smooth if better
+        if (cost_warmstart > cost_smooth) {
+          mju_copy(d->qacc, d->qacc_smooth, nv);
+        }
       }
     }
 
@@ -1339,6 +1438,11 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
     return;
   }
 
+  // check if islands are supported: IPC solves its subproblem monolithically, and so does CG
+  // when the step holds the sparse flex factor (mj_effCGMonolithic)
+  int islands_supported = flg_island && nisland > 0 && !mj_isIPC(m) &&
+                          !mj_effCGMonolithic(m, d, solver);
+
   // when qacc_smooth was skipped (constrained discrete Newton/CG), zero efc_b and start
   // constrained DOFs from qacc_warmstart; under mode 2, copy solved qacc_smooth onto awake
   // unconstrained tail DOFs (sleeping DOFs stay at zero)
@@ -1365,14 +1469,9 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
     mju_subFrom(d->efc_b, d->efc_aref, nefc);
 
     // warmstart solver
-    warmstart(m, d);
+    warmstart(m, d, islands_supported);
   }
   mju_zeroInt(d->solver_niter, mjNISLAND);
-
-  // check if islands are supported: IPC solves its subproblem monolithically, and so does CG
-  // when the step holds the sparse flex factor (mj_effCGMonolithic)
-  int islands_supported = flg_island && nisland > 0 && !mj_isIPC(m) &&
-                          !mj_effCGMonolithic(m, d, solver);
 
   // run solver over constraint islands
   if (islands_supported) {

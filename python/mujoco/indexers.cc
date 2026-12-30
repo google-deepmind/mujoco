@@ -13,7 +13,10 @@
 // limitations under the License.
 
 #include <algorithm>
+#include <cstddef>
+#include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -37,16 +40,16 @@ namespace {
 //     each name in the `names` array.
 //   names: Character arrays consisting of the concatenation of all names.
 template <typename IntPtr, typename CharPtr>
-NameToID MakeNameToID(int count, IntPtr name_offsets, CharPtr names)
-{
-  NameToID name_to_id;
+NameToID MakeNameToID(int count, IntPtr name_offsets, CharPtr names) {
+  std::vector<NameToID::value_type> entries;
+  entries.reserve(count);
   for (int index = 0; index < count; ++index) {
     const char* name = &names[name_offsets[index]];
     if (name[0] != '\0') {
-      name_to_id.insert({name, index});
+      entries.emplace_back(name, index);
     }
   }
-  return name_to_id;
+  return NameToID(std::move(entries));
 }
 
 // Parses raw mjModel to create a mapping from array indices to names.
@@ -88,12 +91,12 @@ IDToName MakeIDToName(int count, IntPtr name_offsets, CharPtr names) {
 //   m: Used for dereferencing MjSize.
 //   owner: The base object whose lifetime is tied to the returned array.
 template <auto MjSize, typename T>
-py::array_t<T> MakeArray(T* base_ptr, int index, std::vector<int>&& shape,
+py::array_t<T> MakeArray(T* base_ptr, int index, std::vector<py::ssize_t>&& shape,
                          const raw::MjModel& m, py::handle owner) {
   // number of elements in one row of a ragged field, whose address counts rows
   mjtSize rowsize = 1;
-  for (int s : shape) {
-    rowsize *= s;
+  for (py::ssize_t s : shape) {
+    rowsize *= static_cast<mjtSize>(s);
   }
   mjtSize offset;
   if (MjSize == &raw::MjModel::nq) {
@@ -120,11 +123,24 @@ py::array_t<T> MakeArray(T* base_ptr, int index, std::vector<int>&& shape,
     shape.insert(shape.begin(), m.hfield_ncol[index]);
     shape.insert(shape.begin(), m.hfield_nrow[index]);
   } else if (MjSize == &raw::MjModel::ntexdata) {
-    // a by-reference texture (tex_adr == -1) has no pixels: an empty view
+    // a by-reference texture (tex_adr == -1) has no pixels: an empty view;
+    // a raw embedded texture (width == height == 0) is a 1D view of its bytes
     offset = m.tex_adr[index] < 0 ? 0 : m.tex_adr[index];
-    shape.insert(shape.begin(), m.tex_nchannel[index]);
-    shape.insert(shape.begin(), m.tex_width[index]);
-    shape.insert(shape.begin(), m.tex_height[index]);
+    if (m.tex_adr[index] >= 0 && m.tex_width[index] == 0 &&
+        m.tex_height[index] == 0) {
+      if constexpr (sizeof(mjtSize) > sizeof(py::ssize_t)) {
+        if (m.tex_datanum[index] >
+            std::numeric_limits<py::ssize_t>::max()) {
+          throw py::value_error("raw texture exceeds maximum NumPy array size");
+        }
+      }
+      shape.insert(shape.begin(),
+                   static_cast<py::ssize_t>(m.tex_datanum[index]));
+    } else {
+      shape.insert(shape.begin(), m.tex_nchannel[index]);
+      shape.insert(shape.begin(), m.tex_width[index]);
+      shape.insert(shape.begin(), m.tex_height[index]);
+    }
   } else if (MjSize == &raw::MjModel::nsensordata) {
     offset = m.sensor_adr[index];
     shape.insert(shape.begin(), m.sensor_dim[index]);
@@ -161,11 +177,11 @@ py::array_t<T> MakeArray(T* base_ptr, int index, std::vector<int>&& shape,
     if (shape.empty()) {
       shape.push_back(1);
     }
-    int size = 1;
-    for (int s : shape) {
-      size *= s;
+    mjtSize size = 1;
+    for (py::ssize_t s : shape) {
+      size *= static_cast<mjtSize>(s);
     }
-    offset = index * size;
+    offset = static_cast<mjtSize>(index) * size;
   }
   return py::array_t<T>(std::move(shape), base_ptr + offset, owner);
 }
@@ -305,11 +321,11 @@ MJDATA_VIEW_GROUPS
 
 #define MAKE_SHAPE(dim)                                              \
   MUJOCO_DIAG_IGNORE_UNUSED_LAMBDA_CAPTURE                           \
-    [n = (dim)]() -> std::vector<int> {                              \
+    [n = (dim)]() -> std::vector<py::ssize_t> {                      \
     if constexpr (std::string_view(#dim) == std::string_view("1")) { \
       return {};                                                     \
     } else {                                                         \
-      return {(int)n};                                               \
+      return {static_cast<py::ssize_t>(n)};                          \
     }                                                                \
   }()                                                                \
   MUJOCO_DIAG_UNIGNORE_UNUSED_LAMBDA_CAPTURE
@@ -463,21 +479,13 @@ MJDATA_TENDON
 // Returns an error message when a non-existent name is requested from an
 // indexer, which includes all valid names.
 std::string KeyErrorMessage(const NameToID& map, std::string_view name) {
-  // Make a sorted list of valid names
-  std::vector<std::string_view> valid_names;
-  valid_names.reserve(map.size());
-  for (const auto& [key, value] : map) {
-    valid_names.push_back(key);
-  }
-  std::sort(valid_names.begin(), valid_names.end());
-
-  // Construct the error message
+  // Construct the error message (entries in NameToID are already sorted).
   std::ostringstream message;
   message << "Invalid name '" << name << "'. Valid names: [";
-  int i = 0;
-  for (const auto& key : valid_names) {
-    message << "'" << key << "'";
-    if (i < map.size() - 1) message << ", ";
+  std::size_t i = 0;
+  for (const auto& entry : map) {
+    message << "'" << entry.first << "'";
+    if (i + 1 < map.size()) message << ", ";
     i++;
   }
   message << "]";

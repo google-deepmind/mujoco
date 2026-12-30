@@ -162,13 +162,14 @@ MJAPI int mj_copyBack(mjSpec* s, const mjModel* m);
 // Nullable: vfs
 MJAPI int mj_recompile(mjSpec* s, const mjVFS* vfs, mjModel* m, mjData* d);
 
-// Decode texture id to raw bytes, exactly what compilation would store in tex_data, with
-// tex_nchannel channels; embedded textures are copied from the model. The buffer is allocated with
-// mju_malloc and freed by the caller; colorspace receives the resolved colorspace (mjtColorSpace).
-// Return 0 on success.
-// Nullable: width, height, colorspace, error
-MJAPI int mj_loadTexture(const mjModel* m, int id, mjtByte** data, int* width, int* height,
-                         int* colorspace, char* error, int error_sz);
+// Decode texture id to pixels (or raw bytes with width=height=0 for KTX), writing the allocated
+// buffer size to nbytes; already-decoded embedded textures are copied from the model, while raw
+// embedded and by-reference textures are decoded. The buffer is allocated with mju_malloc and freed
+// by the caller; colorspace receives the resolved colorspace (mjtColorSpace). Return 0 on success.
+// Nullable: nbytes, width, height, colorspace, error
+MJAPI int mj_loadTexture(const mjModel* m, int id, mjtByte** data, mjtSize* nbytes,
+                         int* width, int* height, int* colorspace,
+                         char* error, int error_sz);
 
 // Copy of m with every by-reference asset loaded into it, as compilation would have stored it.
 // Return NULL with error on a file that does not resolve. A hermetic MJB file of a model with
@@ -911,8 +912,8 @@ MJAPI void mjr_freeContext(mjrContext* con);
 // Resize offscreen buffers.
 MJAPI void mjr_resizeOffscreen(int width, int height, mjrContext* con);
 
-// Upload texture to GPU, overwriting previous upload if any. A by-reference texture (tex_adr == -1)
-// is decoded with mj_loadTexture.
+// Upload texture to GPU, overwriting previous upload if any. By-reference (tex_adr == -1) and raw
+// embedded (tex_width == tex_height == 0) textures are decoded with mj_loadTexture.
 MJAPI void mjr_uploadTexture(const mjModel* m, const mjrContext* con, int texid);
 
 // Upload mesh to GPU, overwriting previous upload if any.

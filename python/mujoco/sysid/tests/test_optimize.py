@@ -345,3 +345,22 @@ def test_optimize_rejects_nonfinite_initial_residual(
         verbose=False,
         check_conditioning=check_conditioning,
     )
+
+
+def test_parallel_fd_jacobian_reuses_latest_residual():
+  """scipy_parallel_fd does not roll out again at the Jacobian point."""
+  params, residual, _, expected, _ = _linear_problem(3)
+  single_calls = []
+
+  def counting_residual(x, current_params):
+    if np.ndim(x) == 1:
+      single_calls.append(np.array(x))
+    return residual(x, current_params)
+
+  fitted, result = optimize.optimize(
+      params, counting_residual, optimizer="scipy_parallel_fd", verbose=False
+  )
+
+  np.testing.assert_allclose(fitted.as_vector(), expected, atol=1e-6)
+  assert result.njev >= 1
+  assert len(single_calls) == result.nfev

@@ -15,14 +15,15 @@
 #ifndef MUJOCO_PYTHON_INDEXERS_H_
 #define MUJOCO_PYTHON_INDEXERS_H_
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
 #include <mujoco/mjxmacro.h>
 #include "indexer_xmacro.h"
 #include "raw.h"
@@ -30,7 +31,46 @@
 #include <pybind11/pybind11.h>
 
 namespace mujoco::python {
-using NameToID = absl::flat_hash_map<std::string, int>;
+class NameToID {
+ public:
+  using value_type = std::pair<std::string, int>;
+  using const_iterator = std::vector<value_type>::const_iterator;
+
+  NameToID() = default;
+  explicit NameToID(std::vector<value_type> entries)
+      : entries_(std::move(entries)) {
+    // Preserve first-entry semantics if duplicate names ever appear.
+    std::stable_sort(entries_.begin(), entries_.end(),
+                     [](const value_type& a, const value_type& b) {
+                       return a.first < b.first;
+                     });
+    entries_.erase(std::unique(entries_.begin(), entries_.end(),
+                               [](const value_type& a, const value_type& b) {
+                                 return a.first == b.first;
+                               }),
+                   entries_.end());
+  }
+
+  const_iterator find(std::string_view key) const {
+    auto it = std::lower_bound(
+        entries_.begin(), entries_.end(), key,
+        [](const value_type& entry, std::string_view k) {
+          return std::string_view(entry.first) < k;
+        });
+    if (it != entries_.end() && std::string_view(it->first) == key) {
+      return it;
+    }
+    return entries_.end();
+  }
+
+  const_iterator begin() const { return entries_.begin(); }
+  const_iterator end() const { return entries_.end(); }
+  std::size_t size() const { return entries_.size(); }
+  bool empty() const { return entries_.empty(); }
+
+ private:
+  std::vector<value_type> entries_;
+};
 using IDToName = std::vector<std::string>;
 
 // Write-once owning PyObject* cache with wait-free reads and lock-free CAS

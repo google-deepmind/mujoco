@@ -440,6 +440,7 @@ cc_test(
 
 cc_test(
     name = "engine_ipc_test",
+    timeout = "long",
     srcs = ["engine_ipc_test.cc"],
     conlyopts = ["-std=c11"],
     copts = [
@@ -449,6 +450,7 @@ cc_test(
         "-fno-math-errno",
     ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
+    shard_count = 4,
     deps = [
         "//:mujoco",
         "//src/engine:engine_collision_continuous",

@@ -109,6 +109,7 @@ def _collision_shim(
     flex_rodedge_jnt: wp.array[int],
     flex_rodedge_vert: wp.array[wp.vec2i],
     flex_selfcollide: wp.array[int],
+    flex_shellnum: wp.array[int],
     flex_solimp: wp.array[mjwp_types.vec5],
     flex_solref: wp.array[wp.vec2],
     flex_vert_rodelem: wp.array[int],
@@ -150,7 +151,8 @@ def _collision_shim(
     has_flex_ipc: bool,
     has_flex_rod_box: bool,
     has_flex_selfcollide: bool,
-    has_non_ipc_2d_flex: bool,
+    has_non_ipc_flex: bool,
+    has_non_ipc_global_flex: bool,
     has_plane_geom: bool,
     has_reducible_flex: bool,
     has_reducible_flex_pair: bool,
@@ -354,6 +356,7 @@ def _collision_shim(
   _m.flex_rodedge_jnt = flex_rodedge_jnt
   _m.flex_rodedge_vert = flex_rodedge_vert
   _m.flex_selfcollide = flex_selfcollide
+  _m.flex_shellnum = flex_shellnum
   _m.flex_solimp = flex_solimp
   _m.flex_solref = flex_solref
   _m.flex_vert_rodelem = flex_vert_rodelem
@@ -395,7 +398,8 @@ def _collision_shim(
   _m.has_flex_ipc = has_flex_ipc
   _m.has_flex_rod_box = has_flex_rod_box
   _m.has_flex_selfcollide = has_flex_selfcollide
-  _m.has_non_ipc_2d_flex = has_non_ipc_2d_flex
+  _m.has_non_ipc_flex = has_non_ipc_flex
+  _m.has_non_ipc_global_flex = has_non_ipc_global_flex
   _m.has_plane_geom = has_plane_geom
   _m.has_reducible_flex = has_reducible_flex
   _m.has_reducible_flex_pair = has_reducible_flex_pair
@@ -765,6 +769,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_rodedge_jnt,
       m._impl.flex_rodedge_vert,
       m._impl.flex_selfcollide,
+      m._impl.flex_shellnum,
       m._impl.flex_solimp,
       m._impl.flex_solref,
       m._impl.flex_vert_rodelem,
@@ -806,7 +811,8 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_flex_ipc,
       m._impl.has_flex_rod_box,
       m._impl.has_flex_selfcollide,
-      m._impl.has_non_ipc_2d_flex,
+      m._impl.has_non_ipc_flex,
+      m._impl.has_non_ipc_global_flex,
       m._impl.has_plane_geom,
       m._impl.has_reducible_flex,
       m._impl.has_reducible_flex_pair,

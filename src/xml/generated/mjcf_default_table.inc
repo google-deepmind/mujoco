@@ -529,7 +529,7 @@ static const mjXDefaultEntry kDefaults_mjsTexture[] = {
   {"hflip", (int)offsetof(mjsTexture, hflip), 3, 1, 0, 0, {0}},
   {"vflip", (int)offsetof(mjsTexture, vflip), 3, 1, 0, 0, {0}},
   {"nchannel", (int)offsetof(mjsTexture, nchannel), 2, 1, 1, 0, {3.0}},
-  {"embed", (int)offsetof(mjsTexture, embed), 2, 1, 1, 0, {(double)2}},
+  {"embed", (int)offsetof(mjsTexture, embed), 2, 1, 1, 0, {(double)mjEMBED_AUTO}},
 };
 
 static const mjXDefaultTable kDefaultTables[] = {

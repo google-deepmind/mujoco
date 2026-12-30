@@ -392,8 +392,8 @@ def test_sysid_rollout_broadcasts_inputs(
 
     assert actual_traj.model is model
     np.testing.assert_array_equal(actual_traj.initial_state, initial_state)
-    np.testing.assert_array_equal(actual_traj.control.times, control.times[:-1])
-    np.testing.assert_array_equal(actual_traj.control.data, control.data[:-1])
+    np.testing.assert_array_equal(actual_traj.control.times, control.times)
+    np.testing.assert_array_equal(actual_traj.control.data, control.data)
     assert actual_traj.state is not None and expected.state is not None
     np.testing.assert_array_equal(actual_traj.state.data, expected.state.data)
     np.testing.assert_array_equal(
@@ -442,7 +442,7 @@ def test_rollout_applies_reordered_named_controls(named, precomputed_mappings):
   else:
     control = timeseries.TimeSeries(times, recorded)
   expected_state, expected_sensor = rollout.rollout(
-      model, mujoco.MjData(model), initial, canonical[:-1]
+      model, mujoco.MjData(model), initial, canonical
   )
 
   kwargs = {}
@@ -473,7 +473,7 @@ def test_rollout_applies_reordered_named_controls(named, precomputed_mappings):
 
   np.testing.assert_array_equal(actual.sensordata.data, expected_sensor[0])
   np.testing.assert_array_equal(actual.state.data, expected_state[0])
-  np.testing.assert_array_equal(actual.control.data, canonical[:-1])
+  np.testing.assert_array_equal(actual.control.data, canonical)
   np.testing.assert_array_equal(actual.control.get_indices("mx_ctrl")[1], [0])
   np.testing.assert_array_equal(actual.control.get_indices("my_ctrl")[1], [1])
   np.testing.assert_array_equal(control.data, recorded)
@@ -501,10 +501,10 @@ def test_each_batch_uses_its_own_control_mapping():
       actual, [[1.0, 2.0], [3.0, 4.0]], strict=True
   ):
     np.testing.assert_array_equal(
-        trajectory.sensordata.data, np.tile(expected, (len(times) - 1, 1))
+        trajectory.sensordata.data, np.tile(expected, (len(times), 1))
     )
     np.testing.assert_array_equal(
-        trajectory.control.data, np.tile(expected, (len(times) - 1, 1))
+        trajectory.control.data, np.tile(expected, (len(times), 1))
     )
 
 
@@ -524,7 +524,7 @@ def test_rollout_without_actuators():
 
   actual = sysid_rollout(model, mujoco.MjData(model), control, initial)[0]
 
-  assert actual.control.data.shape == (len(times) - 1, 0)
+  assert actual.control.data.shape == (len(times), 0)
   np.testing.assert_allclose(actual.sensordata.data, 0.2)
 
 
@@ -540,7 +540,7 @@ def test_canonical_controls_for_unnamed_actuators_keep_their_order():
 
   actual = sysid_rollout(model, mujoco.MjData(model), control, initial)[0]
 
-  np.testing.assert_array_equal(actual.sensordata.data, control.data[:-1])
+  np.testing.assert_array_equal(actual.sensordata.data, control.data)
 
 
 def test_reordered_controls_for_unnamed_actuators_raises():
@@ -603,3 +603,36 @@ def test_invalid_control_mapping_is_not_silently_ignored(invalid, message):
 
   with pytest.raises(ValueError, match=message):
     sysid_rollout(model, mujoco.MjData(model), control, initial)
+
+
+@pytest.mark.parametrize("start_time", [0.0, 0.12])
+def test_sysid_rollout_stamps_sensors_when_they_are_evaluated(start_time):
+  """Sensor sample k is computed at the start of step k and stamped t_k."""
+  model = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option timestep="0.01" gravity="0 0 0"/>
+        <worldbody>
+          <body>
+            <joint name="slide" type="slide" axis="1 0 0"/>
+            <geom size="0.1" mass="1"/>
+          </body>
+        </worldbody>
+        <sensor><jointpos name="position" joint="slide"/></sensor>
+      </mujoco>
+      """)
+  # Unit velocity and no forces, so position(t) = t.
+  initial_state = create_initial_state(
+      model, np.array([start_time]), np.array([1.0])
+  )
+  initial_state[0] = start_time
+  times = start_time + np.arange(4) * model.opt.timestep
+  control = timeseries.TimeSeries(times, np.zeros((len(times), 0)))
+
+  traj = sysid_rollout(model, mujoco.MjData(model), control, initial_state)[0]
+
+  assert traj.state is not None
+  expected_times = np.concatenate(([initial_state[0]], traj.state.times[:-1]))
+  np.testing.assert_array_equal(traj.sensordata.times, expected_times)
+  np.testing.assert_allclose(
+      traj.sensordata.data[:, 0], traj.sensordata.times, atol=1e-12
+  )

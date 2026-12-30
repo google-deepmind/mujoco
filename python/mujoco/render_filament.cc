@@ -28,7 +28,6 @@
 #include <vector>
 
 #include <Eigen/Core>
-#include <Eigen/Eigen>
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "render/filament/support/model_decorations.h"
@@ -37,7 +36,6 @@
 #include "render/filament/support/model_renderables.h"
 #include "structs.h"
 #include <pybind11/eigen.h>
-#include <pybind11/eigen/matrix.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -104,6 +102,7 @@ void Init(mjrfReflectionOpts& obj)       { mjrf_defaultReflectionOpts(&obj); }
 void Init(mjrfShadowOpts& obj)           { mjrf_defaultShadowOpts(&obj); }
 void Init(mjrfSkyboxOpts& obj)           { mjrf_defaultSkyboxOpts(&obj); }
 void Init(mjrfVignetteOpts& obj)         { mjrf_defaultVignetteOpts(&obj); }
+void Init(mjrfWireframeOpts& obj)        { mjrf_defaultWireframeOpts(&obj); }
 void Init(mjrRect& obj)                  { std::memset(&obj, 0, sizeof(obj)); }
 void Init(mjrCamera& obj)                { std::memset(&obj, 0, sizeof(obj)); }
 void Init(mjrVertexAttribute& obj)       { std::memset(&obj, 0, sizeof(obj)); }

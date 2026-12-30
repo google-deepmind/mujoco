@@ -326,10 +326,6 @@ if(MUJOCO_PYTHON_BUILD_STUDIO AND NOT TARGET mujoco::platform)
 endif()
 
 # ==================== DEPENDENCY VERSIONS =====================================
-set(MUJOCO_DEP_VERSION_abseil
-    2065f4ded0558c6f89fee67c8e5228feb4eb960e # LTS 20260817.0
-    CACHE STRING "Version of `abseil` to be fetched."
-)
 set(MUJOCO_DEP_VERSION_Eigen3
     48f0b66cb2c41a392f88be7485205f71b97b1a16
     CACHE STRING "Version of `Eigen3` to be fetched."
@@ -338,60 +334,28 @@ set(MUJOCO_DEP_VERSION_pybind11
     97bf890db679505a14dfe547a5e77bb2bd05dc90 # v3.1.0
     CACHE STRING "Version of `pybind11` to be fetched."
 )
-mark_as_advanced(MUJOCO_DEP_VERSION_abseil)
 mark_as_advanced(MUJOCO_DEP_VERSION_Eigen3)
 mark_as_advanced(MUJOCO_DEP_VERSION_pybind11)
 
-# ==================== ABSEIL ==================================================
-set(MUJOCO_PYTHON_ABSL_TARGETS absl::core_headers absl::flat_hash_map absl::span)
-findorfetch(
-  USE_SYSTEM_PACKAGE
-  OFF
-  PACKAGE_NAME
-  absl
-  LIBRARY_NAME
-  abseil-cpp
-  GIT_REPO
-  https://github.com/abseil/abseil-cpp
-  GIT_TAG
-  ${MUJOCO_DEP_VERSION_abseil}
-  TARGETS
-  ${MUJOCO_PYTHON_ABSL_TARGETS}
-  EXCLUDE_FROM_ALL
-)
-foreach(absl_target IN ITEMS ${MUJOCO_PYTHON_ABSL_TARGETS})
-  get_target_property(absl_target_aliased ${absl_target} ALIASED_TARGET)
-  if(absl_target_aliased)
-    set(absl_target ${absl_target_aliased})
-  endif()
-  get_target_property(absl_target_type ${absl_target} TYPE)
-  if(NOT
-     ${absl_target_type}
-     STREQUAL
-     "INTERFACE_LIBRARY"
-  )
-    target_compile_options(${absl_target} PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
-    target_link_options(${absl_target} PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
-  endif()
-endforeach()
-
 # ==================== EIGEN ===================================================
-add_compile_definitions(EIGEN_MPL2_ONLY)
-findorfetch(
-  USE_SYSTEM_PACKAGE
-  OFF
-  PACKAGE_NAME
-  Eigen3
-  LIBRARY_NAME
-  eigen
-  GIT_REPO
-  https://gitlab.com/libeigen/eigen
-  GIT_TAG
-  ${MUJOCO_DEP_VERSION_Eigen3}
-  TARGETS
-  Eigen3::Eigen
-  EXCLUDE_FROM_ALL
-)
+if(MUJOCO_PYTHON_BUILD_CORE OR MUJOCO_PYTHON_BUILD_STUDIO)
+  add_compile_definitions(EIGEN_MPL2_ONLY)
+  findorfetch(
+    USE_SYSTEM_PACKAGE
+    OFF
+    PACKAGE_NAME
+    Eigen3
+    LIBRARY_NAME
+    eigen
+    GIT_REPO
+    https://gitlab.com/libeigen/eigen
+    GIT_TAG
+    ${MUJOCO_DEP_VERSION_Eigen3}
+    TARGETS
+    Eigen3::Eigen
+    EXCLUDE_FROM_ALL
+  )
+endif()
 
 # ==================== PYBIND11 ================================================
 option(MUJOCO_PYTHON_USE_SYSTEM_PYBIND11 "Use installed pybind11 version." OFF)
@@ -412,35 +376,35 @@ findorfetch(
 )
 
 # ==================== MUJOCO PYTHON BINDINGS ==================================
-add_subdirectory(util)
+if(MUJOCO_PYTHON_BUILD_CORE OR MUJOCO_PYTHON_BUILD_STUDIO)
+  add_subdirectory(util)
 
-add_library(mujoco_private_api_header INTERFACE)
-target_sources(mujoco_private_api_header INTERFACE private.h)
-set_target_properties(mujoco_private_api_header PROPERTIES PUBLIC_HEADER private.h)
-target_link_libraries(mujoco_private_api_header INTERFACE mujoco)
+  add_library(mujoco_private_api_header INTERFACE)
+  target_sources(mujoco_private_api_header INTERFACE private.h)
+  set_target_properties(mujoco_private_api_header PROPERTIES PUBLIC_HEADER private.h)
+  target_link_libraries(mujoco_private_api_header INTERFACE mujoco)
 
-add_library(raw INTERFACE)
-target_sources(raw INTERFACE raw.h)
-set_target_properties(raw PROPERTIES PUBLIC_HEADER raw.h)
-target_link_libraries(raw INTERFACE mujoco)
+  add_library(raw INTERFACE)
+  target_sources(raw INTERFACE raw.h)
+  set_target_properties(raw PROPERTIES PUBLIC_HEADER raw.h)
+  target_link_libraries(raw INTERFACE mujoco)
 
-add_library(structs_header INTERFACE)
-target_sources(
-  structs_header
-  INTERFACE indexer_xmacro.h
-            indexers.h
-            structs.h
-)
-set_target_properties(structs_header PROPERTIES PUBLIC_HEADER structs.h)
-target_include_directories(structs_header INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(
-  structs_header
-  INTERFACE absl::flat_hash_map
-            absl::span
-            crossplatform
-            mujoco
-            raw
-)
+  add_library(structs_header INTERFACE)
+  target_sources(
+    structs_header
+    INTERFACE indexer_xmacro.h
+              indexers.h
+              structs.h
+  )
+  set_target_properties(structs_header PROPERTIES PUBLIC_HEADER structs.h)
+  target_include_directories(structs_header INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(
+    structs_header
+    INTERFACE crossplatform
+              mujoco
+              raw
+  )
+endif()
 
 include(CheckAvxSupport)
 get_avx_compile_options(AVX_COMPILE_OPTIONS)
@@ -501,6 +465,17 @@ macro(mujoco_fixup_filament_rpath name)
 endmacro()
 
 if(MUJOCO_PYTHON_BUILD_CORE)
+  add_library(errors_header INTERFACE)
+  target_sources(errors_header INTERFACE errors.h)
+  set_target_properties(errors_header PROPERTIES PUBLIC_HEADER errors.h)
+  target_link_libraries(
+    errors_header
+    INTERFACE crossplatform
+              func_wrap
+              mujoco
+              mujoco_private_api_header
+  )
+
   add_library(structs_wrappers STATIC
     structs_wrappers.cc
     serialization.h
@@ -509,14 +484,12 @@ if(MUJOCO_PYTHON_BUILD_CORE)
   target_include_directories(structs_wrappers PRIVATE ${Python3_INCLUDE_DIRS})
   target_link_libraries(
     structs_wrappers
-    PRIVATE absl::flat_hash_map
-            absl::span
-            crossplatform
+    PRIVATE crossplatform
+            errors_header
             mujoco
             raw
             structs_header
             pybind11::headers
-            Eigen3::Eigen
   )
 
   set(SIMULATE_BUILD_EXECUTABLE OFF)
@@ -551,7 +524,7 @@ if(MUJOCO_PYTHON_BUILD_CORE)
       enum_traits INTERFACE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}
     )
   endif()
-  target_link_libraries(enum_traits INTERFACE mujoco absl::core_headers)
+  target_link_libraries(enum_traits INTERFACE mujoco)
 
   if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/function_traits.h)
     add_library(function_traits INTERFACE)
@@ -569,18 +542,7 @@ if(MUJOCO_PYTHON_BUILD_CORE)
       function_traits INTERFACE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}
     )
   endif()
-  target_link_libraries(function_traits INTERFACE mujoco absl::core_headers)
-
-  add_library(errors_header INTERFACE)
-  target_sources(errors_header INTERFACE errors.h)
-  set_target_properties(errors_header PROPERTIES PUBLIC_HEADER errors.h)
-  target_link_libraries(
-    errors_header
-    INTERFACE crossplatform
-              func_wrap
-              mujoco
-              mujoco_private_api_header
-  )
+  target_link_libraries(function_traits INTERFACE mujoco)
 
   add_library(functions_header INTERFACE)
   target_sources(functions_header INTERFACE functions.h)
@@ -649,19 +611,13 @@ if(MUJOCO_PYTHON_BUILD_CORE)
 
   mujoco_pybind11_module(_rollout rollout.cc threadpool.cc)
 
-  target_link_libraries(_batch PRIVATE functions_header mujoco raw)
-  target_link_libraries(_rollout PRIVATE functions_header mujoco raw)
+  target_link_libraries(_batch PRIVATE errors_header mujoco raw structs_header)
+  target_link_libraries(_rollout PRIVATE errors_header mujoco raw structs_header)
 
-  mujoco_pybind11_module(
-    _structs
-    indexers.cc
-    serialization.h
-    structs.cc
-  )
+  mujoco_pybind11_module(_structs serialization.h structs.cc)
   target_link_libraries(
     _structs
-    PRIVATE absl::flat_hash_map
-            crossplatform
+    PRIVATE crossplatform
             mujoco
             mujoco_private_api_header
             raw

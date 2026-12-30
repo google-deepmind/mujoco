@@ -296,7 +296,7 @@
                 <attribute name="hflip" type="keyword" valid_values="false true"/>
                 <attribute name="vflip" type="keyword" valid_values="false true"/>
                 <attribute name="nchannel" type="int" default="3"/>
-                <attribute name="embed" type="keyword" valid_values="false true auto" default="auto"/>
+                <attribute name="embed" type="keyword" valid_values="false true auto raw" default="auto"/>
               </attributes>
             </element>
             <element name="material">
@@ -782,7 +782,7 @@
             <attribute name="hflip" type="keyword" valid_values="false true"/>
             <attribute name="vflip" type="keyword" valid_values="false true"/>
             <attribute name="nchannel" type="int" default="3"/>
-            <attribute name="embed" type="keyword" valid_values="false true auto" default="auto"/>
+            <attribute name="embed" type="keyword" valid_values="false true auto raw" default="auto"/>
           </attributes>
         </element>
         <element name="material">
@@ -1371,7 +1371,7 @@
             <attribute name="hflip" type="keyword" valid_values="false true"/>
             <attribute name="vflip" type="keyword" valid_values="false true"/>
             <attribute name="nchannel" type="int" default="3"/>
-            <attribute name="embed" type="keyword" valid_values="false true auto" default="auto"/>
+            <attribute name="embed" type="keyword" valid_values="false true auto raw" default="auto"/>
           </attributes>
         </element>
         <element name="material" repeated="true">

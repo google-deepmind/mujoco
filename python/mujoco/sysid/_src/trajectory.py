@@ -35,10 +35,12 @@ class SystemTrajectory:
   Attributes:
     model: MuJoCo model used to simulate the trajectory.
     control: A TimeSeries instance containing control signals.
-    sensordata: A TimeSeries instance containing sensor data.
+    sensordata: A TimeSeries instance containing sensor data. For rolled-out
+      trajectories, timestamps are pre-step (start of each step), one timestep
+      earlier than ``state.times`` (post-step).
     initial_state: Initial state of the simulation. Shape (n_state,).
-    state: Simulation states over time. Shape (n_steps, n_state). Optional for
-      real robot trajectories.
+    state: Simulation states over time (post-step for rolled-out trajectories).
+      Shape (n_steps, n_state). Optional for real robot trajectories.
   """
 
   model: mujoco.MjModel
@@ -312,6 +314,7 @@ class SystemTrajectory:
         height=height,
     )
 
+
 def _map_states(from_array, to_array, from_names, to_mapping, map_offset):
   i = 0
   for name in from_names:
@@ -565,7 +568,7 @@ def timeseries2array(
     model: mujoco.MjModel | None = None,
     ctrl_mapping: timeseries.SignalMappingType | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-  """Convert control TimeSeries to stacked arrays, dropping the last step.
+  """Convert control TimeSeries to stacked arrays.
 
   Args:
     control_signal: Control TimeSeries or sequence of TimeSeries.
@@ -576,7 +579,7 @@ def timeseries2array(
       ``model`` when needed.
 
   Returns:
-    ``(control_array, control_times)`` with the last time step removed.
+    ``(control_array, control_times)`` for all control steps.
   """
   if isinstance(control_signal, timeseries.TimeSeries):
     control = _control_data_in_model_order(control_signal, model, ctrl_mapping)
@@ -596,18 +599,7 @@ def timeseries2array(
         axis=0,
     )
     control_times = np.stack([ts.times for ts in control_signal], axis=0)
-  # The measured data has N sensor measurements and N controls,
-  # where the first sensor measurement corresponds to the initial
-  # condition. Thus we don't have ground truth for the N+1'th state
-  # produced by the N'th control and so there is no point in
-  # simulating it.
-  if control.ndim == 3:
-    control_applied_times = control_times[:, :-1]
-    control_applied = control[:, :-1, :]
-  else:
-    control_applied_times = control_times[:-1]
-    control_applied = control[:-1, :]
-  return control_applied, control_applied_times
+  return control, control_times
 
 
 def sequence2array(
@@ -673,11 +665,15 @@ def arrays2traj(
               signal_mapping=ctrl_mapping,
           ),
           # NOTE(kevin): When using mjSTATE_FULLPHYSICS, the first element of
-          # the state corresponds to the simulation time. The reason we do not
-          # use control_times[i] is because sensordata times are shifted by
-          # one time step.
+          # the state corresponds to the simulation time.
+          # mj_step evaluates sensors before integrating, so sensordata[k]
+          # belongs to the start of step k (initial_state for k=0, then
+          # state[k-1] for k>0). Using the exact pre-step simulation times
+          # avoids 1-ULP drift from subtracting opt.timestep.
           sensordata=timeseries.TimeSeries(
-              state[i][:, 0], sensordata[i], signal_mapping
+              np.concatenate(([initial_states[i, 0]], state[i][:-1, 0])),
+              sensordata[i],
+              signal_mapping,
           ),
           initial_state=initial_states[i],
           state=timeseries.TimeSeries(

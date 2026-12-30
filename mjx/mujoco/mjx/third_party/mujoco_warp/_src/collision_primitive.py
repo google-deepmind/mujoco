@@ -53,23 +53,43 @@ wp.set_module_options({"enable_backward": False})
 
 
 @wp.func
-def _area4(
+def _face_vert(
   # In:
   vert: wp.array[wp.vec3],
   vertadr: int,
   polyvert: wp.array[int],
   face_vertadr: int,
+  idx: int,
+) -> wp.vec3:
+  """Returns the mesh vertex at polygon slot `idx`."""
+  return vert[vertadr + polyvert[face_vertadr + idx]]
+
+
+@wp.func
+def _next_plane_vert(
+  # In:
+  vert: wp.array[wp.vec3],
+  vertadr: int,
+  polyvert: wp.array[int],
+  face_vertadr: int,
+  nhull: int,
   a: int,
-  b: int,
-  c: int,
-  d: int,
-) -> float:
-  """Returns the area of a quadrilateral on a mesh polygon."""
-  va = vert[vertadr + polyvert[face_vertadr + a]]
-  vb = vert[vertadr + polyvert[face_vertadr + b]]
-  vc = vert[vertadr + polyvert[face_vertadr + c]]
-  vd = vert[vertadr + polyvert[face_vertadr + d]]
-  return 0.5 * wp.length(wp.cross(va - vc, vb - vd))
+  start: int,
+  local_normal: wp.vec3,
+  limit: float,
+) -> int:
+  """Returns the next step >= start whose vertex lies within `limit`, or `nhull`."""
+  for s in range(start, nhull):
+    if wp.dot(local_normal, _face_vert(vert, vertadr, polyvert, face_vertadr, (a + s) % nhull)) <= limit:
+      return s
+  return nhull
+
+
+@wp.func
+def _tri_cross2(ac: wp.vec3, va: wp.vec3, vp: wp.vec3) -> float:
+  """Squared magnitude of twice the triangle area (ac x (vp - va))."""
+  cr = wp.cross(ac, vp - va)
+  return wp.dot(cr, cr)
 
 
 @wp.func
@@ -81,40 +101,84 @@ def _hull4(
   face_vertadr: int,
   nhull: int,
   a: int,
+  local_normal: wp.vec3,
+  limit: float,
 ) -> Tuple[int, wp.vec4i]:
-  """Prunes a convex polygon to at most four vertices, keeping anchor `a` (MuJoCo's hull4f)."""
-  b = (a + 1) % nhull
-  c = (a + 2) % nhull
-  d = (a + 3) % nhull
-  res = wp.vec4i(a, b, c, d)
+  """Prunes valid vertices of a convex polygon to a max-area quad anchored at `a`."""
   if nhull <= 4:
-    return nhull, res
+    if nhull <= 0:
+      return 0, wp.vec4i(a, a, a, a)
+    return nhull, wp.vec4i(a, (a + 1) % nhull, (a + 2) % nhull, (a + 3) % nhull)
 
-  m = _area4(vert, vertadr, polyvert, face_vertadr, a, b, c, d)
-  while True:
-    d_next = (d + 1) % nhull
-    m_next = _area4(vert, vertadr, polyvert, face_vertadr, a, b, c, d_next)
-    if m_next <= m:
-      break
-    d = d_next
-    m = m_next
-    res = wp.vec4i(a, b, c, d)
-    while True:
-      c_next = (c + 1) % nhull
-      m_next = _area4(vert, vertadr, polyvert, face_vertadr, a, b, c_next, d)
-      if m_next <= m:
+  sb = int(nhull)
+  sb_next = int(nhull)
+  sd = int(nhull)
+  sd_next = int(nhull)
+  n = int(1)
+  for s in range(1, nhull):
+    if wp.dot(local_normal, _face_vert(vert, vertadr, polyvert, face_vertadr, (a + s) % nhull)) <= limit:
+      if n == 1:
+        sb = s
+      elif n == 2:
+        sb_next = s
+      elif n == 3:
+        sd = s
+      else:
+        sd_next = s
+        n = 5
         break
-      c = c_next
-      m = m_next
-      res = wp.vec4i(a, b, c, d)
-    while True:
-      b_next = (b + 1) % nhull
-      m_next = _area4(vert, vertadr, polyvert, face_vertadr, a, b_next, c, d)
-      if m_next <= m:
+      n += 1
+  res = wp.vec4i(a, (a + sb) % nhull, (a + sb_next) % nhull, (a + sd) % nhull)
+  if n <= 4:
+    return n, res
+
+  # exact O(nhull) two-pointer sweep over valid vertices anchored at a
+  va = _face_vert(vert, vertadr, polyvert, face_vertadr, a)
+  sc = int(sb_next)
+  vb = _face_vert(vert, vertadr, polyvert, face_vertadr, (a + sb) % nhull)
+  vd = _face_vert(vert, vertadr, polyvert, face_vertadr, (a + sd) % nhull)
+  best = float(-1.0)
+  while sc < nhull:
+    if sd <= sc:
+      sd = sd_next
+      if sd >= nhull:
         break
-      b = b_next
-      m = m_next
-      res = wp.vec4i(a, b, c, d)
+      vd = _face_vert(vert, vertadr, polyvert, face_vertadr, (a + sd) % nhull)
+      sd_next = _next_plane_vert(vert, vertadr, polyvert, face_vertadr, nhull, a, sd + 1, local_normal, limit)
+    c = (a + sc) % nhull
+    ac = _face_vert(vert, vertadr, polyvert, face_vertadr, c) - va
+    if wp.dot(ac, ac) == 0.0:
+      sc = _next_plane_vert(vert, vertadr, polyvert, face_vertadr, nhull, a, sc + 1, local_normal, limit)
+      continue
+
+    bb = _tri_cross2(ac, va, vb)
+    while sb_next < sc:
+      vb_next = _face_vert(vert, vertadr, polyvert, face_vertadr, (a + sb_next) % nhull)
+      bn = _tri_cross2(ac, va, vb_next)
+      if bn < bb:
+        break
+      sb = sb_next
+      vb = vb_next
+      bb = bn
+      sb_next = _next_plane_vert(vert, vertadr, polyvert, face_vertadr, nhull, a, sb + 1, local_normal, limit)
+
+    dd = _tri_cross2(ac, va, vd)
+    while sd_next < nhull:
+      vd_next = _face_vert(vert, vertadr, polyvert, face_vertadr, (a + sd_next) % nhull)
+      dn = _tri_cross2(ac, va, vd_next)
+      if dn < dd:
+        break
+      sd = sd_next
+      vd = vd_next
+      dd = dn
+      sd_next = _next_plane_vert(vert, vertadr, polyvert, face_vertadr, nhull, a, sd + 1, local_normal, limit)
+
+    cr = wp.cross(ac, vd - vb)
+    area2 = wp.dot(cr, cr)
+    if area2 > best:
+      best = area2
+      res = wp.vec4i(a, (a + sb) % nhull, c, (a + sd) % nhull)
+    sc = _next_plane_vert(vert, vertadr, polyvert, face_vertadr, nhull, a, sc + 1, local_normal, limit)
   return 4, res
 
 
@@ -183,7 +247,8 @@ def plane_convex(plane_normal: wp.vec3, plane_pos: wp.vec3, convex: Geom, margin
       a = i
       break
 
-  n, indices = _hull4(convex.vert, convex.vertadr, convex.mesh_polyvert, face_vertadr, face_vertnum, a)
+  limit = wp.min(0.0, margin - wp.dot(plane_normal, convex.pos - plane_pos))
+  n, indices = _hull4(convex.vert, convex.vertadr, convex.mesh_polyvert, face_vertadr, face_vertnum, a, local_normal, limit)
 
   ncon = int(1)
   for i in range(1, n):

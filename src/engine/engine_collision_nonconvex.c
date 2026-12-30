@@ -20,6 +20,7 @@
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
 #include "engine/engine_collision_convex.h"
+#include "engine/engine_core_util.h"
 #include "engine/engine_inline.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_misc.h"
@@ -835,7 +836,10 @@ int mjc_hfieldSubgridElem(const mjModel* m, const mjData* d, int g, int f, int e
   int dim = m->flex_dim[f];
   const int* edata = m->flex_elem + m->flex_elemdataadr[f] + e*(dim + 1);
   const mjtNum* vert = d->flexvert_xpos + 3*m->flex_vertadr[f];
-  mjtNum radius = m->flex_radius[f] + margin;
+  mjtNum box[2];
+  mjtNum radius = (dim == 1 && mj_rodBoxSize(m, f, box)
+                       ? mju_max(m->flex_radius[f], mju_norm(box, 2))
+                       : m->flex_radius[f]) + margin;
 
   // compute AABB of element vertices in hfield frame
   mjtNum evert[3], aamm[6] = {mjMAXVAL, mjMAXVAL, mjMAXVAL, -mjMAXVAL, -mjMAXVAL, -mjMAXVAL};

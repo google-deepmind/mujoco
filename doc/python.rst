@@ -923,7 +923,7 @@ Building from source
     If that's not the case, then we recommend installing the prebuilt binaries
     from PyPI.
 
-1. Make sure you have CMake and a C++17 compiler installed.
+1. Make sure you have CMake, a C++17 compiler, and (on Linux) ``patchelf`` installed.
 
 2. Clone the entire ``mujoco`` repository from GitHub.
 

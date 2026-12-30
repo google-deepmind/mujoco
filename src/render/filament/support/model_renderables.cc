@@ -70,8 +70,9 @@ static void Connect(mjrfRenderable* renderable, const float3 p0,
   const float len = length(vec);
   const float3 pos = (p0 + p1) * 0.5f;
   const float3 size = {width, width, 0.5f * len};
-  const quatf rot =
-      quatf::fromDirectedRotation(normalize(vec), float3{0, 0, 1});
+  const quatf rot = length(vec) > 1e-6 ? quatf::fromDirectedRotation(
+                                             normalize(vec), float3{0, 0, 1})
+                                       : quatf(1);
   const mat3f mat = mat3f(rot);
   mjrf_setRenderablePose(renderable, pos.v, mat.asArray());
   mjrf_setRenderableSize(renderable, size.v);

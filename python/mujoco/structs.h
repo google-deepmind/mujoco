@@ -24,12 +24,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -39,7 +41,10 @@
 #include <utility>
 #include <vector>
 
-#include "absl/types/span.h"
+#ifdef MEMORY_SANITIZER
+#include <sanitizer/msan_interface.h>
+#endif
+
 #include <mujoco/mjxmacro.h>
 #include <mujoco/mujoco.h>
 #include "indexers.h"
@@ -1350,6 +1355,25 @@ static InitPyArray(Shape&& shape, T* buf, pybind11::handle owner) {
   return MjStructList<T>(buf, shape[0], owner);
 }
 
+namespace _impl {
+template <typename Elem>
+struct ConstShapeSpan {
+  const Elem* ptr = nullptr;
+  std::size_t len = 0;
+  bool empty() const { return len == 0; }
+  std::size_t size() const { return len; }
+  const Elem* data() const { return ptr; }
+  const Elem* begin() const { return ptr; }
+  const Elem* end() const { return ptr + len; }
+  Elem operator[](std::size_t i) const {
+    if (i >= len) {
+      throw pybind11::index_error();
+    }
+    return ptr[i];
+  }
+};
+}  // namespace _impl
+
 // For arrays of non-arithmetic type, we create tuple of tuples of MjWrapper<T>.
 template <typename T, typename Shape>
 std::enable_if_t<!std::is_arithmetic_v<T> && !is_mj_struct_list_v<T>,
@@ -1370,10 +1394,11 @@ static InitPyArray(Shape&& shape, T* buf, pybind11::handle owner) {
       out.append(MjWrapper<T>(&buf[i], owner));
     }
   } else {
-    auto block_shape = absl::MakeConstSpan(shape).subspan(1);
+    using Elem = std::remove_cv_t<std::remove_reference_t<decltype(shape[0])>>;
+    _impl::ConstShapeSpan<Elem> block_shape{shape.data() + 1, shape.size() - 1};
     auto block_size = std::accumulate(
         block_shape.begin(), block_shape.end(),
-        1, std::multiplies<decltype(n)>());
+        static_cast<Elem>(1), std::multiplies<Elem>());
     for (int i = 0; i < n; ++i) {
       out.append(InitPyArray(block_shape, &buf[i * block_size], owner));
     }

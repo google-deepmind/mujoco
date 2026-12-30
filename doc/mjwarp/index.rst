@@ -430,7 +430,8 @@ MJWarp falls back to solving each world as a single Newton or CG problem when an
 requires Newton (:func:`mjw.put_model <mujoco_warp.put_model>` raises ``ValueError`` otherwise); when a sleeping Newton
 model takes the fallback path, sleeping DoFs are held at rest:
 
-- :ref:`mjDSBL_ISLAND <mjtDisablebit>` is set, ``njmax == 0``, ``ntree == 0``, or ``nv > 256``.
+- :ref:`mjDSBL_ISLAND <mjtDisablebit>` is set, ``njmax == 0``, ``ntree == 0``, ``nv > 256``, or any kinematic tree has
+  more than 48 DoFs.
 - Sleeping is disabled and either ``nv <= 48`` (the single-tile Hessian limit) or ``ntree <= 1``.
 - The model uses a non-Newton solver, a dense constraint Jacobian (``jacobian="auto"`` selects sparse for ``nv > 32``),
   flexes (``nflex > 0``), :ref:`capstan friction <CCapstan>` (``ncap > 0``), ``integrator="discrete"``, actuators with
@@ -453,7 +454,9 @@ execution. When simulation demands exceed these pre-allocated limits, an overflo
 (The ``nvmax`` argument and :attr:`OverflowType.NVMAX <mujoco_warp.OverflowType.NVMAX>` flag are deprecated and unused;
 sleeping models use the :ref:`island solver <mjwIsland>` directly.)
 MJWarp also detects numerical acceleration instability (:attr:`OverflowType.BADQACC <mujoco_warp.OverflowType.BADQACC>`,
-when ``qacc`` is ``NaN``, ``Inf``, or exceeds ``mjMAXVAL``).
+when ``qacc`` is ``NaN``, ``Inf``, or exceeds ``mjMAXVAL``). Heightfield narrowphase sets
+:attr:`OverflowType.HFIELD <mujoco_warp.OverflowType.HFIELD>` when a pair exceeds its per-pair prism-hit or contact
+limit or when total queued prism hits across all worlds exceed the shared hit pool ``max(8 * naconmax, 65536)``.
 
 Unlike MuJoCo (CPU), MJWarp does not automatically reset unstable worlds: worlds continue integrating and will
 propagate ``NaN``/``Inf`` unless explicitly reset.
@@ -1385,8 +1388,9 @@ exceptions:
 - :ref:`mjENBL_OVERRIDE <mjtEnablebit>` is not available.
 - :ref:`mjENBL_FWDINV <mjtEnablebit>` is not available.
 - :ref:`mjENBL_IPC <mjtEnablebit>` and per-flex :ref:`flex_ipc <flex-contact-ipc>` (``<contact ipc="true"/>``) are
-  supported for non-interpolated 2D flexes (without flex adhesion or :ref:`capstan friction <CCapstan>`), including
-  mixed scenes with IPC and non-IPC 2D flexes.
+  supported for non-interpolated 2D flexes and volumetric trilinear 2D and 3D flexes (excluding trilinear shell cages
+  with ``elastic2d != "none"``, flex adhesion, and :ref:`capstan friction <CCapstan>`), including mixed scenes with
+  IPC and non-IPC flexes.
 
 Additional MJWarp-only options are available:
 

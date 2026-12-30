@@ -53,7 +53,7 @@ namespace py = pybind11;
 namespace {
 
 struct UxState {
-  // Read/edited by step_control_gui
+  // Read/edited by playbar_gui
   int speed_index = 0;
 
   // Read/edited by state_gui
@@ -74,6 +74,8 @@ struct UxState {
   int key_idx = -1;
   int nthread = 0;
   bool update_threadpool = false;
+
+  // Read/edited by playbar_gui and timeline_scrubber_gui.
   mujoco::studio::SimulationTimelineState timeline;
 };
 
@@ -465,16 +467,17 @@ void InitUx(py::module_& m) {
 
   m.def(
       "configure_docking_layout",
-      [](bool show_toolbar, float status_bar_height) {
+      [](bool show_playbar, float status_bar_height) {
         py::gil_scoped_release no_gil;
-        ImVec4 r = mujoco::studio::ConfigureDockingLayout(show_toolbar,
+        ImVec4 r = mujoco::studio::ConfigureDockingLayout(show_playbar,
                                                           status_bar_height);
         return std::make_tuple(r.x, r.y, r.z, r.w);
       },
-      py::arg("show_toolbar") = true, py::arg("status_bar_height") = 0.0f,
+      py::arg("show_playbar") = false, py::arg("status_bar_height") = 0.0f,
       "Configure the docking layout with Options (left) and Inspector (right) "
       "panes, reserving status_bar_height pixels at the bottom (0 when "
-      "hidden). Returns (x, y, w, h) of the central workspace area.");
+      "hidden) and placing the PlayBar window above it when show_playbar is "
+      "true. Returns (x, y, w, h) of the central workspace area.");
 
   m.def(
       "get_dock_nodes",
@@ -503,14 +506,39 @@ void InitUx(py::module_& m) {
       "non-zero Dear ImGui dock IDs.");
 
   m.def(
-      "step_control_gui",
-      [](mujoco::studio::StepControl* step_control, UxState& ux_state) {
-        py::gil_scoped_release no_gil;
-        mujoco::studio::StepControlGui(step_control, ux_state.speed_index);
+      "cycle_wireframe_mode",
+      [](mjrfRenderOpts& render_opts, mjrDrawMode draw_mode) -> mjrDrawMode {
+        mujoco::studio::CycleWireframeMode(render_opts.wireframe.mode,
+                                           draw_mode);
+        return draw_mode;
       },
-      py::arg("step_control"), py::arg("ux_state"),
-      "Render the simulation stepping control GUI. Modifies "
-      "ux_state.speed_index.");
+      py::arg("render_opts"), py::arg("draw_mode"),
+      "Cycle wireframe rendering (disabled, exclusive, overlay), modifying "
+      "render_opts. Returns the new draw mode.");
+
+  m.def(
+      "viewport_overlay_gui",
+      [](const mujoco::python::MjModelWrapper& model,
+         mujoco::python::MjvCameraWrapper& camera, UxState& ux_state,
+         mujoco::python::MjvOptionWrapper& vis_options,
+         mjrfRenderOpts& render_opts, mjrDrawMode draw_mode,
+         const std::array<float, 4>& workspace_rect) -> mjrDrawMode {
+        py::gil_scoped_release no_gil;
+        mujoco::studio::ViewportOverlayGui(
+            model.get(), *camera.get(), ux_state.camera_index,
+            vis_options.get(), &render_opts, &draw_mode,
+            ImVec4(workspace_rect[0], workspace_rect[1], workspace_rect[2],
+                   workspace_rect[3]));
+        return draw_mode;
+      },
+      py::arg("model"), py::arg("camera"), py::arg("ux_state"),
+      py::arg("vis_options"), py::arg("render_opts"), py::arg("draw_mode"),
+      py::arg("workspace_rect"),
+      "Render the viewport overlay (camera/align split pill and quick toggles "
+      "for common visualization flags, modifying vis_options and render_opts) "
+      "in the top-left corner of workspace_rect (x, y, w, h) as returned by "
+      "configure_docking_layout. Modifies ux_state.camera_index and returns "
+      "the new draw mode.");
 
   m.def(
       "reset_history",
@@ -560,10 +588,8 @@ void InitUx(py::module_& m) {
 
   m.def(
       "simulation_gui",
-      [](py::object model_obj, py::object data_obj,
-         mujoco::studio::StepControl* step_control, UxState& ux_state,
-         py::function reset, py::function reload, py::function align,
-         py::function save_keyframe) {
+      [](py::object model_obj, py::object data_obj, UxState& ux_state,
+         py::function reset, py::function save_keyframe) {
         mjModel* model =
             py::cast<mujoco::python::MjModelWrapper&>(model_obj).get();
         mjData* data = py::cast<mujoco::python::MjDataWrapper&>(data_obj).get();
@@ -571,24 +597,46 @@ void InitUx(py::module_& m) {
         mujoco::studio::SimulationGuiContext ctx;
         ctx.model = model;
         ctx.data = data;
-        ctx.step_control = step_control;
-        ctx.timeline = &ux_state.timeline;
-        ctx.speed_index = &ux_state.speed_index;
         ctx.key_idx = &ux_state.key_idx;
         ctx.nthread = &ux_state.nthread;
         ctx.update_threadpool = &ux_state.update_threadpool;
         ctx.reset = [&reset]() { reset(); };
-        ctx.reload = [&reload]() { reload(); };
-        ctx.align = [&align]() { align(); };
         ctx.save_keyframe = [&save_keyframe]() { save_keyframe(); };
         mujoco::studio::SimulationGui(ctx);
       },
+      py::arg("model"), py::arg("data"), py::arg("ux_state"), py::arg("reset"),
+      py::arg("save_keyframe"),
+      "Render the Simulation panel: keyframes and thread count (reset, reload "
+      "and the transport controls are in playbar_gui). `reset` is called when "
+      "a keyframe is picked, `save_keyframe` for its button.");
+
+  m.def(
+      "playbar_height",
+      [](float viewport_width, float dpi_scale) {
+        return mujoco::studio::PlaybarHeight(viewport_width, dpi_scale);
+      },
+      py::arg("viewport_width"), py::arg("dpi_scale") = 1.0f,
+      "Height (in pixels) of the PlayBar window for the given viewport width "
+      "and DPI scale.");
+
+  m.def(
+      "playbar_gui",
+      [](py::object model_obj, py::object data_obj,
+         mujoco::studio::StepControl& step_control, UxState& ux_state,
+         py::function reset, py::function reload) {
+        mjModel* model =
+            py::cast<mujoco::python::MjModelWrapper&>(model_obj).get();
+        mjData* data = py::cast<mujoco::python::MjDataWrapper&>(data_obj).get();
+        // The GIL is held throughout: the callbacks call back into Python.
+        mujoco::studio::PlaybarGui(
+            model, data, step_control, ux_state.timeline, ux_state.speed_index,
+            [&reset]() { reset(); }, [&reload]() { reload(); });
+      },
       py::arg("model"), py::arg("data"), py::arg("step_control"),
       py::arg("ux_state"), py::arg("reset"), py::arg("reload"),
-      py::arg("align"), py::arg("save_keyframe"),
-      "Render the full Simulation panel: reset/reload/align, run/pause, speed, "
-      "the history scrubber, keyframes and thread count. The four callbacks "
-      "are invoked for the corresponding buttons.");
+      "Render the playbar: reset and reload, transport buttons, the speed "
+      "selector and the timeline scrubber. Modifies ux_state.history_index and "
+      "ux_state.speed_index; calls `reset` and `reload` for their buttons.");
 
   m.def(
       "timeline_scrubber_gui",
@@ -685,6 +733,30 @@ void InitUx(py::module_& m) {
       },
       py::arg("model"), py::arg("camera"), py::arg("request_idx"),
       "Set the camera index and update the camera object.");
+
+  m.def(
+      "align_camera",
+      [](const mujoco::python::MjModelWrapper& model,
+         mujoco::python::MjvCameraWrapper& camera, int camera_idx) {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::AlignCamera(model.get(), camera.get(),
+                                           camera_idx);
+      },
+      py::arg("model"), py::arg("camera"), py::arg("camera_idx"),
+      "Recenter the camera on the model's home camera if valid, else the "
+      "default free camera (switching fixed or tracking cameras to tumble). "
+      "Returns the new camera index.");
+
+  m.def(
+      "is_chord_just_pressed",
+      [](int chord) {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::ImGui_IsChordJustPressed(
+            static_cast<ImGuiKeyChord>(chord));
+      },
+      py::arg("chord"),
+      "Returns true if the key chord was just pressed this frame and is not "
+      "owned by an active widget or focused shortcut.");
 
   m.def(
       "set_speed_index",

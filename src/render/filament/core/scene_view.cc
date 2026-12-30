@@ -491,10 +491,12 @@ void SceneView::Render(filament::Renderer* renderer,
     haze_->SetSize(float3{horizon, horizon, haze_elevation});
   }
 
+  const bool show_wireframe_overlay = ShowsWireframeOverlay(request);
   main_view_->setVisibleLayers(
-      kLayerMask_Skybox | kLayerMask_Haze,
+      kLayerMask_Skybox | kLayerMask_Haze | kLayerMask_WireframeOverlay,
       (show_skybox ? kLayerMask_Skybox : 0) |
-          (show_haze ? kLayerMask_Haze : 0));
+          (show_haze ? kLayerMask_Haze : 0) |
+          (show_wireframe_overlay ? kLayerMask_WireframeOverlay : 0));
   reflect_view_->setVisibleLayers(
       0xff, kLayerMask_Object | (show_skybox ? kLayerMask_Skybox : 0));
 

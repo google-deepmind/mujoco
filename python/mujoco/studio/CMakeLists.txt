@@ -18,7 +18,6 @@ if(NOT TARGET mujoco::platform)
 endif()
 
 set(STUDIO_COMMON_LIBS
-  Eigen3::Eigen
   mujoco
   mujoco::platform
   raw

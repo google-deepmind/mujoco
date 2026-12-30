@@ -12,6 +12,7 @@ filegroup(
         "//model/flex",
         "//model/hammock",
         "//model/humanoid",
+        "//model/mechanisms",
         "//model/mug",
         "//model/plastic",
         "//model/plugin",

@@ -199,25 +199,6 @@ def build_per_column_delays(
   return delays
 
 
-def _apply_resample_and_delay_columnwise(
-    ts: timeseries.TimeSeries,
-    times: np.ndarray,
-    delays: list[float],
-) -> np.ndarray:
-  """Reference implementation: resample each column independently."""
-  resampled_ts = []
-  for i, d in enumerate(delays):
-    ts_sliced = timeseries.TimeSeries(
-        ts.times, ts.data[:, i : i + 1], ts.signal_mapping
-    )
-    ts_sliced_resampled = ts_sliced.resample(times + d)
-    resampled_ts.append(ts_sliced_resampled)
-  return np.concatenate([t.data for t in resampled_ts], axis=1)
-
-
-_VERIFY_RESAMPLE_GROUPING = False
-
-
 def apply_resample_and_delay(
     ts: timeseries.TimeSeries,
     times: np.ndarray,
@@ -249,10 +230,6 @@ def apply_resample_and_delay(
     group_ts = timeseries.TimeSeries(ts.times, group_data, ts.signal_mapping)
     resampled = group_ts.resample(times + d)
     data_out[:, cols] = resampled.data
-
-  if _VERIFY_RESAMPLE_GROUPING:
-    reference = _apply_resample_and_delay_columnwise(ts, times, delays)
-    np.testing.assert_array_equal(data_out, reference)
 
   return timeseries.TimeSeries(times, data_out, ts.signal_mapping)
 

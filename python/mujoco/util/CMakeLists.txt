@@ -51,8 +51,6 @@ target_include_directories(func_wrap INTERFACE ${mujoco_SOURCE_DIR}/mujoco)
 target_link_libraries(
   func_wrap
   INTERFACE crossplatform
-            Eigen3::Eigen
-            array_traits
             func_traits
 )
 
@@ -81,6 +79,7 @@ if(BUILD_TESTING)
   add_executable(func_wrap_test func_wrap_test.cc)
   target_link_libraries(
     func_wrap_test
+    Eigen3::Eigen
     func_wrap
     gmock
     gtest_main

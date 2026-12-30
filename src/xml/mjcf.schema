@@ -413,6 +413,13 @@ enum conflict : mjtConflict {
   error     = mjCONFLICT_ERROR
 }
 
+enum embed : mjtEmbed {
+  false     = mjEMBED_FALSE
+  true      = mjEMBED_TRUE
+  auto      = mjEMBED_AUTO
+  raw       = mjEMBED_RAW
+}
+
 enum passthrough : mjtPassthrough {
   none      = mjPASSTHROUGH_NONE
   textures  = mjPASSTHROUGH_TEXTURES
@@ -1035,7 +1042,7 @@ element texture : mjsTexture {
   hflip              : bool
   vflip              : bool
   nchannel           : int = 3
-  embed              : enum<FalseTrueAuto> = auto
+  embed              : enum<embed> = auto
 }
 
 element material : mjsMaterial {

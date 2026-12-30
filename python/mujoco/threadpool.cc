@@ -20,11 +20,9 @@
 #include <thread>
 #include <utility>
 
-#include "absl/base/attributes.h"
-
 namespace mujoco::python {
 
-ABSL_CONST_INIT thread_local int ThreadPool::worker_id_ = -1;
+thread_local int ThreadPool::worker_id_ = -1;
 
 // ThreadPool constructor
 ThreadPool::ThreadPool(int num_threads) : ctr_(0) {

@@ -53,10 +53,11 @@ MJAPI mjModel* mj_compile(mjSpec* s, const mjVFS* vfs);
 // Recompile spec to model, preserving the state, return 0 on success.
 MJAPI int mj_recompile(mjSpec* s, const mjVFS* vfs, mjModel* m, mjData* d);
 
-// Decode texture id into pixels; return 0 on success.
+// Decode texture id into pixels (or raw bytes with width=height=0 for KTX); return 0 on success.
 MJAPI int mj_loadTexture(const mjModel* m,
                          int            id,
                          mjtByte**      data,
+                         mjtSize*       nbytes,
                          int*           width,
                          int*           height,
                          int*           colorspace,

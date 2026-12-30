@@ -146,8 +146,9 @@ typedef enum mjtPassthrough {      // which assets the compiler leaves by refere
 
 typedef enum mjtEmbed {            // whether an asset's payload is in the model
   mjEMBED_FALSE = 0,               // by reference
-  mjEMBED_TRUE,                    // embedded
+  mjEMBED_TRUE,                    // embedded, decoded
   mjEMBED_AUTO,                    // respect the global compiler flag
+  mjEMBED_RAW,                     // embedded as raw file bytes
 } mjtEmbed;
 
 

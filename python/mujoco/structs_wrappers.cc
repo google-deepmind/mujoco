@@ -31,7 +31,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
 #include <mujoco/mjxmacro.h>
 #include <mujoco/mujoco.h>
 #include "errors.h"
@@ -139,10 +138,10 @@ static void MjModelCapsuleDestructor(PyObject* pyobj) {
       static_cast<raw::MjModel*>(PyCapsule_GetPointer(pyobj, nullptr)));
 }
 
-static absl::flat_hash_map<raw::MjModel*, MjModelWrapper*>&
+static std::unordered_map<raw::MjModel*, MjModelWrapper*>&
 MjModelRawPointerMap() {
   static auto* hash_map =
-      new absl::flat_hash_map<raw::MjModel*, MjModelWrapper*>();
+      new std::unordered_map<raw::MjModel*, MjModelWrapper*>();
   return *hash_map;
 }
 
@@ -666,9 +665,9 @@ static void MjDataCapsuleDestructor(PyObject* pyobj) {
       static_cast<raw::MjData*>(PyCapsule_GetPointer(pyobj, nullptr)));
 }
 
-absl::flat_hash_map<raw::MjData*, MjDataWrapper*>& MjDataRawPointerMap() {
+std::unordered_map<raw::MjData*, MjDataWrapper*>& MjDataRawPointerMap() {
   static auto* hash_map =
-      new absl::flat_hash_map<raw::MjData*, MjDataWrapper*>();
+      new std::unordered_map<raw::MjData*, MjDataWrapper*>();
   return *hash_map;
 }
 

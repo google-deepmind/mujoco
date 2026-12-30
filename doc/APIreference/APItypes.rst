@@ -927,6 +927,16 @@ Types of dithering algorithms available to use.
 .. mujoco-include:: mjrDitheringType
 
 
+.. _mjrWireframeMode:
+
+mjrWireframeMode
+~~~~~~~~~~~~~~~~
+
+Wireframe rendering modes.
+
+.. mujoco-include:: mjrWireframeMode
+
+
 .. _tyUIEnums:
 
 User Interface
@@ -1918,6 +1928,16 @@ mjrfVignetteOpts
 Rendering options for vignette effects which darkens the edges of an image similar to a camera lens.
 
 .. mujoco-include:: mjrfVignetteOpts
+
+
+.. _mjrfWireframeOpts:
+
+mjrfWireframeOpts
+~~~~~~~~~~~~~~~~~
+
+Rendering options for wireframe rendering.
+
+.. mujoco-include:: mjrfWireframeOpts
 
 
 .. _mjrfRenderOpts:

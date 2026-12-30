@@ -1629,6 +1629,9 @@ MIN_NV = types.H_ONE_TILE_MAX
 # models of more DOFs keep the world solver: an island of hundreds of DOFs is solved by one block,
 # far slower than the world solver's factorization over many blocks
 MAX_NV = 256
+# models with a tree wider than one tile keep the world solver: that tree always takes the
+# single-block blocked Cholesky path in the island megakernel
+MAX_TREE_NV = types.H_ONE_TILE_MAX
 
 
 @wp.func
@@ -2336,10 +2339,10 @@ def island_layout(
 def island_rows(m: types.Model) -> bool:
   """Whether rows are built in island order for the island solver (unless mjDSBL_ISLAND).
 
-  Sleep solves the awake islands of models of up to MAX_NV DOFs; otherwise the world solver holds
-  the sleeping DOFs.
+  Sleep solves the awake islands of models of up to MAX_NV DOFs with trees of up to MAX_TREE_NV
+  DOFs; otherwise the world solver holds the sleeping DOFs.
   """
-  if m.opt.disableflags & types.DisableBit.ISLAND or m.ntree == 0 or m.nv > MAX_NV:
+  if m.opt.disableflags & types.DisableBit.ISLAND or m.ntree == 0 or m.nv > MAX_NV or m.Minv_block_dofmax > MAX_TREE_NV:
     return False
   sleep = bool(m.opt.enableflags & types.EnableBit.SLEEP)
   if not sleep and (m.nv <= MIN_NV or m.ntree <= 1):

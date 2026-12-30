@@ -560,21 +560,23 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 [`references/mjwarp.md`](references/mjwarp.md), setup in
 [`mujoco-accelerated`](../accelerated/SKILL.md)):
 
--   **Use for batched rollouts:** At `nworld=64` on H100, all 41 unmodified
+-   **Use for batched rollouts:** At `nworld=64` on H100, all 44 unmodified
     runnable flex scenes (of 54 across `model/flex/` and `model/plastic/`)
-    finish 1000 steps with `0` NaNs and beat 1 CPU core (`2.1x`-`68.1x` vs. AMD
+    finish 1000 steps with `0` NaNs and beat 1 CPU core (`1.8x`-`68.1x` vs. AMD
     EPYC 7B13); at `nworld=1` it is usually slower (`gripper_2d.xml`: `4.9x`
     slower at `1`, `9.5x` faster at `64` -- use CPU `mujoco.batch.Batch` /
     `mujoco.rollout` for small batches).
 -   **Integrator & solver regimes:** **`Euler`** runs `<= 1.60` ms/step at `1`
     world across all 15 runnable scenes (`12` `Newton`, plus `3` `CG` on
     `basket`/`plate`/`sphere_full`, `18.1x`-`21.1x` at `64`). **`Newton` +
-    `discrete`** (`13` runnable scenes, `opt.run_qacc_smooth = False` by
+    `discrete`** (`16` runnable scenes, `opt.run_qacc_smooth = False` by
     default) runs 1D rods in `1.02`-`1.33` ms at `1` world via exact sparse
     `effChol` (`6.3x`-`12.8x` at `64`), reaches `18.2x`-`41.1x` at `64` on
-    `gripper.xml` (`2.23` ms), `pinch.xml` (`1.39` ms), `plastic/paper.xml`
-    (`5.56` ms, `1.43x` faster than CPU at `1`), and `plastic/foil.xml`
-    (`1.24` ms, `1.04x` faster than CPU at `1`), and runs `hollow_vs_solid.xml`
+    `gripper.xml` (`2.23` ms), `pinch.xml` (`3.99` ms, `29.0x` at `64`),
+    `plastic/paper.xml` (`5.56` ms, `1.43x` faster than CPU at `1`), and
+    `plastic/foil.xml` (`1.24` ms, `1.04x` faster than CPU at `1`), runs the
+    1:1 trilinear IPC connectors (`osfp.xml`, `rj45.xml`, `usbc.xml`) in
+    `1.34`-`1.50` ms (`1.8x`-`1.9x` at `64`), and runs `hollow_vs_solid.xml`
     in `2.37` ms (`17.7x` at `64`) and `strain.xml` in `1.11` ms (`13.0x` at
     `64`). **`CG` + `discrete`** (`12` unmodified runnable scenes: `bag`,
     `bag_hoop`, `bunny_multicell`, `bunny_shell`, `drape`, `floppy`, `poncho`,
@@ -586,22 +588,23 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
     `68.1x`). Unlike CPU, other `discrete` flexes keep parallel Jacobi PCG in
     `eff_solve` when `run_qacc_smooth` runs: serial per-world sweeps are much
     slower on GPU (`references/mjwarp.md`).
--   **2D `IPC` (`<contact ipc="true"/>` and `mjENBL_IPC`):** Both per-flex
-    `flex_ipc` (`<contact ipc="true"/>`) and deprecated `<flag ipc="enable"/>`
-    (`EnableBit.IPC`) run natively on non-interpolated `dim="2"` flexes on GPU
-    (including mixed IPC and native-EFC 2D flex scenes), and
-    `opt.run_qacc_smooth = False` still computes pre-friction `qacc_smooth` for
-    step-start broadphase while deferring only the post-friction smooth solve
-    inside `ipc` (excluding `CG` with 1D bending rods). Unmodified `bag.xml` and
-    `bag_hoop.xml` (default `CG` + `discrete`, 1000 steps) beat 1 CPU core even
-    at `nworld=1` (`9.44` vs. `13.96` ms, `1.48x`; `10.17` vs. `12.38` ms,
-    `1.22x`), reach `30.5x` (`0.458` ms/w) and `27.6x` (`0.448` ms/w) at
-    `nworld=64`, and pass the `nworld=1` default `make_data` overflow check (`0`
-    overflows, `0` NaNs).
--   **Size buffers (`make_data` / `put_data`):** Defaults overflow on 20/41
+-   **2D and 3D trilinear `IPC` (`<contact ipc="true"/>` and `mjENBL_IPC`):**
+    Both per-flex `flex_ipc` (`<contact ipc="true"/>`) and deprecated
+    `<flag ipc="enable"/>` (`EnableBit.IPC`) run natively on non-interpolated
+    and volumetric trilinear `dim="2"` flexes and volumetric trilinear `dim="3"`
+    flexes on GPU (including mixed IPC and native-EFC flex scenes, and pinned
+    trilinear pads on slide joints), and `opt.run_qacc_smooth = False` still
+    computes pre-friction `qacc_smooth` for step-start broadphase while
+    deferring only the post-friction smooth solve inside `ipc` (excluding `CG`
+    with 1D bending rods). Unmodified `bag.xml` and `bag_hoop.xml` (default
+    `CG` + `discrete`, 1000 steps) beat 1 CPU core even at `nworld=1` (`9.44`
+    vs. `13.96` ms, `1.48x`; `10.17` vs. `12.38` ms, `1.22x`), reach `30.5x`
+    (`0.458` ms/w) and `27.6x` (`0.448` ms/w) at `nworld=64`, and pass the
+    `nworld=1` default `make_data` overflow check (`0` overflows, `0` NaNs).
+-   **Size buffers (`make_data` / `put_data`):** Defaults overflow on 20/44
     unmodified runnable scenes (`nefc`, narrowphase, `njmax_nnz`, broadphase);
     `nconmax >= 16384`, `njmax >= 16384`, `njmax_nnz >= 1048576` cleared
-    buffer-capacity overflows on all 41 (`model/plastic/paper.xml` still sets
+    buffer-capacity overflows on all 44 (`model/plastic/paper.xml` still sets
     `epa_horizon` at `nworld=64` with `0` NaNs; check `--measure_alloc` /
     `d.overflow`).
 -   **0D particle flexes (`dim="0"`):** Supported on `MJWarp` (analytic
@@ -611,13 +614,14 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
     flex-`SDF`/`HField` remain unsupported). `model/flex/pour.xml` (`CG` +
     `implicitfast`) runs in `2.63` ms at `nworld=1` (`1.7x` slower than CPU)
     and `0.071` ms/w (`22.5x`) at `nworld=64`.
--   **Not supported:** IPC on 1D/3D or interpolated 2D flexes, IPC flex
-    adhesion (`flex_adhesion` is supported only for `dim="0"` contact cohesion;
-    `flex_adhesionside` is CPU-only), and IPC with capstan friction;
-    `dof="quadratic"`, `rigid` flexes (except `dim="2"` under
-    `integrator="discrete"` or IPC), volumetric interpolated self-collision
-    (shell cages are supported), flex-`SDF`/`HField`, `sleep` with
-    `discrete`/`<edge equality="true"/>`, and contact sensor `linvel`/`angvel`.
+-   **Not supported:** IPC on 1D flexes, shell cages (`elastic2d != "none"` +
+    `dof="trilinear"`), or quadratic flexes; IPC flex adhesion (`flex_adhesion`
+    is supported only for `dim="0"` contact cohesion; `flex_adhesionside` is
+    CPU-only); and IPC with capstan friction; `dof="quadratic"`, `rigid` flexes
+    (except `dim="2"` under `integrator="discrete"`), non-IPC volumetric
+    interpolated self-collision (shell cages and IPC trilinear self-collision
+    are supported), flex-`SDF`/`HField`, `sleep` with `discrete`/`<edge
+    equality="true"/>`, and contact sensor `linvel`/`angvel`.
 
 ## 8. Quick Troubleshooting Matrix
 

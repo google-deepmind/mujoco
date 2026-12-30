@@ -164,30 +164,6 @@ class SignalTransform:
       return []
     return list(ts.signal_mapping.keys())
 
-  def _apply_gains_biases_reference(
-      self,
-      ts: timeseries.TimeSeries,
-      target_label: str,
-      params: parameter.ParameterDict,
-  ) -> timeseries.TimeSeries:
-    """Reference implementation: one full copy per gain/bias application."""
-    sensor_names = self._get_sensor_names(ts)
-    for pattern, param_name, target in self._gains:
-      if target != target_label and target != "both":
-        continue
-      for name in sensor_names:
-        if fnmatch(name, pattern):
-          ts = signal_modifier.apply_gain(ts, name, params[param_name])
-    for pattern, param_name, target in self._biases:
-      if target != target_label and target != "both":
-        continue
-      for name in sensor_names:
-        if fnmatch(name, pattern):
-          ts = signal_modifier.apply_bias(ts, name, params[param_name])
-    return ts
-
-  _VERIFY_GAINS_BIASES = False
-
   def _apply_gains_biases(
       self,
       ts: timeseries.TimeSeries,
@@ -218,13 +194,7 @@ class SignalTransform:
           data = data.astype(np.result_type(data, value), copy=False)
           data[..., indices] += value
 
-    result = timeseries.TimeSeries(ts.times, data, ts.signal_mapping)
-
-    if self._VERIFY_GAINS_BIASES:
-      ref = self._apply_gains_biases_reference(ts, target_label, params)
-      np.testing.assert_array_equal(result.data, ref.data)
-
-    return result
+    return timeseries.TimeSeries(ts.times, data, ts.signal_mapping)
 
   def apply(
       self,

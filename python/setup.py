@@ -203,6 +203,7 @@ class BuildCMakeExtension(build_ext.build_ext):
         'plugin',
     )
     os.makedirs(dst, exist_ok=True)
+    copied = []
     for directory, _, filenames in os.walk(self._mujoco_plugins_path):
       for pattern in get_plugin_lib_patterns():
         for filename in fnmatch.filter(filenames, pattern):
@@ -212,8 +213,78 @@ class BuildCMakeExtension(build_ext.build_ext):
               'usd_decoder_plugin.dll',
           ):
             continue
-          shutil.copyfile(
-              os.path.join(directory, filename), os.path.join(dst, filename)
+          dst_path = os.path.join(dst, filename)
+          shutil.copyfile(os.path.join(directory, filename), dst_path)
+          copied.append(dst_path)
+
+    if self._is_apple and copied:
+      mujoco_dylibs = (
+          set(
+              fnmatch.filter(
+                  os.listdir(self._mujoco_library_path), 'libmujoco.*.dylib'
+              )
+          )
+          if os.path.isdir(self._mujoco_library_path)
+          else set()
+      )
+      for dylib_path in copied:
+        if not dylib_path.endswith('.dylib') or os.path.islink(dylib_path):
+          continue
+        deps_out = subprocess.check_output(
+            ['otool', '-L', dylib_path], text=True
+        )
+        for dep in dict.fromkeys(
+            line.strip().split(' (', 1)[0]
+            for line in deps_out.splitlines()[2:]
+            if line.startswith('\t')
+        ):
+          dep_name = os.path.basename(dep)
+          if dep_name in mujoco_dylibs and dep != f'@rpath/{dep_name}':
+            subprocess.check_call([
+                'install_name_tool',
+                '-change',
+                dep,
+                f'@rpath/{dep_name}',
+                dylib_path,
+            ])
+        otool_out = subprocess.check_output(
+            ['otool', '-l', dylib_path], text=True
+        )
+        existing_rpaths = list(
+            dict.fromkeys(
+                re.findall(
+                    r'cmd LC_RPATH\s+cmdsize \d+\s+path ([^\n]+?) \(offset \d+\)',
+                    otool_out,
+                )
+            )
+        )
+        for rpath in existing_rpaths:
+          if rpath != '@loader_path/..':
+            subprocess.check_call(
+                ['install_name_tool', '-delete_rpath', rpath, dylib_path]
+            )
+        if '@loader_path/..' not in existing_rpaths:
+          subprocess.check_call(
+              ['install_name_tool', '-add_rpath', '@loader_path/..', dylib_path]
+          )
+        subprocess.check_call(
+            ['codesign', '--force', '--sign', '-', dylib_path]
+        )
+    elif platform.system() == 'Linux':
+      so_files = [
+          p for p in copied if p.endswith('.so') and not os.path.islink(p)
+      ]
+      if so_files:
+        patchelf = shutil.which('patchelf')
+        if not patchelf:
+          raise RuntimeError(
+              'patchelf not found on PATH; install patchelf so bundled plugin'
+              ' RPATHs are rewritten to $ORIGIN/.. instead of retaining'
+              ' build-tree RPATHs.'
+          )
+        for so_path in so_files:
+          subprocess.check_call(
+              [patchelf, '--set-rpath', '$ORIGIN/..', so_path]
           )
 
   def _copy_mujoco_headers(self):

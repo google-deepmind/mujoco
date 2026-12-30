@@ -57,7 +57,6 @@ bash .github/workflows/build_steps.sh build_mujoco_studio      # mujoco_studio b
 bash .github/workflows/build_steps.sh build_mujoco             # remaining targets + C++ test binaries
 bash .github/workflows/build_steps.sh test_mujoco              # parallel engine ctest suite
 bash .github/workflows/build_steps.sh install_mujoco           # -> ${TMPDIR}/mujoco_install
-bash .github/workflows/build_steps.sh copy_plugins_posix       # or copy_plugins_window on Windows
 bash .github/workflows/build_steps.sh install_studio_platform  # Studio SDK/assets when MUJOCO_BUILD_STUDIO=ON
 bash .github/workflows/build_steps.sh configure_samples        # standalone sample/ build check
 bash .github/workflows/build_steps.sh build_samples

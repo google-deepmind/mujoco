@@ -533,15 +533,23 @@ def main(argv: Sequence[str]) -> None:
     }
     if run_cpu:
       rec.update(_bench_cpu(mjm, _STEPS.value))
-    # Only remap when every flex is dim=2: MJWarp's ipc.ipc only handles dim=2
-    # flexes, so remapping 1D-only or mixed-dim models would silently skip
-    # non-2D flexes.
+    # Only remap when every flex is IPC-eligible in MJWarp (dim=2 direct or
+    # trilinear, or dim=3 trilinear with shell & BVH), so 1D-only or mixed
+    # models are not silently skipped.
+    ipc_eligible = (
+        (mjm.flex_dim == 2) & ((mjm.flex_interp == 0) | (mjm.flex_interp == 1))
+    ) | (
+        (mjm.flex_dim == 3)
+        & (mjm.flex_interp == 1)
+        & (mjm.flex_shellnum > 0)
+        & (mjm.flex_bvhadr >= 0)
+    )
     if (
         _REMAP_FLEX_IPC.value
         and mjm.nflex > 0
         and hasattr(mjm, 'flex_ipc')
         and np.all(mjm.flex_ipc != 0)
-        and np.all(mjm.flex_dim == 2)
+        and np.all(ipc_eligible)
     ):
       mjm.flex_ipc[:] = 0
       mjm.opt.enableflags |= int(mujoco.mjtEnableBit.mjENBL_IPC)

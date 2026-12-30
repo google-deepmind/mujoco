@@ -287,6 +287,7 @@
   X( int,     tex_, width,          ntex,     1 ) \
   X( int,     tex_, nchannel,       ntex,     1 ) \
   X( mjtSize, tex_, adr,            ntex,     1 ) \
+  X( mjtSize, tex_, datanum,        ntex,     1 ) \
   X( mjtByte, tex_, data,           ntexdata, 1 ) \
   X( int,     tex_, pathadr,        ntex,     1 ) \
   X( int,     tex_, contenttypeadr, ntex,     1 )

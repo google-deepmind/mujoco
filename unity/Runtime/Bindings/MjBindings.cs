@@ -658,6 +658,7 @@ public enum mjtEmbed : int{
   mjEMBED_FALSE = 0,
   mjEMBED_TRUE = 1,
   mjEMBED_AUTO = 2,
+  mjEMBED_RAW = 3,
 }
 public enum mjtInertiaFromGeom : int{
   mjINERTIAFROMGEOM_FALSE = 0,
@@ -812,7 +813,8 @@ public enum mjtRndFlag : int{
   mjRND_IDCOLOR = 9,
   mjRND_CULL_FACE = 10,
   mjRND_POST_PROCESSING = 11,
-  mjNRNDFLAG = 12,
+  mjRND_WIREFRAME_OVERLAY = 12,
+  mjNRNDFLAG = 13,
 }
 public enum mjtStereo : int{
   mjSTEREO_NONE = 0,
@@ -1546,6 +1548,7 @@ public unsafe struct mjModel_ {
   public int* tex_width;
   public int* tex_nchannel;
   public UInt64* tex_adr;
+  public UInt64* tex_datanum;
   public byte* tex_data;
   public int* tex_pathadr;
   public int* tex_contenttypeadr;
@@ -6345,7 +6348,7 @@ public unsafe struct mjvScene_ {
   public fixed float rotate[4];
   public float scale;
   public int stereo;
-  public fixed byte flags[12];
+  public fixed byte flags[13];
   public int framewidth;
   public fixed float framergb[3];
   public int status;
@@ -6913,7 +6916,7 @@ public static unsafe extern mjModel_* mj_loadXML([MarshalAs(UnmanagedType.LPStr)
 public static unsafe extern UInt64 mj_encode(void* s, mjModel_* m, [MarshalAs(UnmanagedType.LPStr)]string filename, [MarshalAs(UnmanagedType.LPStr)]string content_type, void* vfs, StringBuilder error, int error_sz);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
-public static unsafe extern int mj_loadTexture(mjModel_* m, int id, byte** data, int* width, int* height, int* colorspace, StringBuilder error, int error_sz);
+public static unsafe extern int mj_loadTexture(mjModel_* m, int id, byte** data, UInt64* nbytes, int* width, int* height, int* colorspace, StringBuilder error, int error_sz);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern mjModel_* mj_embedAssets(mjModel_* m, StringBuilder error, int error_sz);

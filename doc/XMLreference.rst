@@ -2139,13 +2139,17 @@ to specify the format explicitly. Only ``image/png`` and ``image/ktx`` are suppo
 
 .. _asset-texture-embed:
 
-:at:`embed`: :at-val:`[false, true, auto], "auto"`
-   Whether the pixels of this texture are in :ref:`mjModel` or the texture is left :ref:`by reference<CAssetReference>`.
-   "auto" follows the :ref:`passthrough<compiler-passthrough>` policy of the compiler. "true" keeps the pixels in the
-   model whatever the policy says, for example for a texture which is written into at runtime. "false" asks for the
-   texture to be by reference whatever the policy says, and is a compile error for a texture which cannot be: one which
-   is procedural, given as a buffer or as six separate files, flipped, a composite grid, or whose file is served from
-   memory by a :ref:`virtual file system<Virtualfilesystem>`.
+:at:`embed`: :at-val:`[false, true, auto, raw], "auto"`
+   How the payload of this texture is stored in :ref:`mjModel` (:ref:`mjtEmbed`). "auto" follows the
+   :ref:`passthrough<compiler-passthrough>` policy of the compiler; when embedding, PNG files are decoded to pixels and
+   KTX files are stored as verbatim raw bytes. "true" decodes the texture to pixels in the model whatever the policy
+   says; for KTX, which has no CPU pixel decoder, "true" is deprecated and embeds verbatim raw bytes with a compile
+   warning (it will become an error in a future release). "raw" embeds the verbatim file bytes in ``tex_data`` with
+   ``tex_width`` and ``tex_height`` set to 0 and the byte count in ``tex_datanum`` (eligible for any single untransformed
+   file, including files served from memory by a :ref:`virtual file system<Virtualfilesystem>`). "false" leaves the
+   texture :ref:`by reference<CAssetReference>` whatever the policy says, and is a compile error for a texture which
+   cannot be: one which is procedural, given as a buffer or as six separate files, flipped, a composite grid, or whose
+   file is served from memory by a :ref:`virtual file system<Virtualfilesystem>`.
 
 .. _asset-texture-builtin:
 
@@ -5263,10 +5267,12 @@ and cross-section given by :ref:`section<flex-elasticity-section>` (see :ref:`Ro
   bending stiffnesses :math:`k_{1,2} = E I_{1,2} / (\ell_0 + \ell_1)` are anisotropic, all interior vertices carry
   directional reference curvature in the material frame, and bending damping uses the geometric mean
   :math:`\sqrt{k_1 k_2}` on the weak axis so that the damping ratio :math:`\zeta_i \propto \sqrt{k_i}` is equalized
-  across both principal axes. Rendering and collisions with planes, spheres, capsules, boxes, and 1D, 2D, or 3D flexes
-  use an oriented box of half-sizes :ref:`sectionsize<flex-elasticity-sectionsize>` in the DER material frame.
-  Against other geom types (meshes, cylinders, ellipsoids, height fields) and degenerate flat tetrahedra, the elements
-  collide as capsules whose radius is the minor half-size, which the compiler assigns to :at:`radius`; an explicit
+  across both principal axes. Rendering and collisions use an oriented box of half-sizes
+  :ref:`sectionsize<flex-elasticity-sectionsize>` in the DER material frame (including against cylinders, ellipsoids,
+  meshes, height fields, and degenerate flat tetrahedra; if an element's material frame is degenerate, it falls back
+  to a capsule of :at:`radius`). Unlike planes and boxes, which can emit multiple contacts, CCD collisions return at
+  most one contact per element (or one per height field prism), so a wide flat rod on a mesh, cylinder cap, or coarse
+  height field may rock about its twist DOF. The compiler assigns the minor half-size to :at:`radius`; an explicit
   :at:`radius` that differs from it is a compile error.
 - **State:** In ``mjData.plastic`` at ``flex_plasticadr[f]``, an open rod with per-edge twist joints (every box-section
   rod has them) stores ``6 n + (n - 1)`` numbers: the time-parallel reference frames ``(t_old, u_old)`` of its
