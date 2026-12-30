@@ -46,6 +46,11 @@ class Msh:
       nnormal = np.fromfile(f, dtype=np.int32, count=1)[0]
       ntexcoord = np.fromfile(f, dtype=np.int32, count=1)[0]
       nface = np.fromfile(f, dtype=np.int32, count=1)[0]
+      if nnormal not in (0, nvertex) or ntexcoord not in (0, nvertex):
+        raise ValueError(
+            "Normal and texcoord counts must be zero or match the vertex count"
+            f" ({nvertex}), got {nnormal} normals and {ntexcoord} texcoords."
+        )
       vertex_positions = np.fromfile(f, dtype=np.float32, count=3 * nvertex)
       vertex_normals = np.fromfile(f, dtype=np.float32, count=3 * nnormal)
       vertex_texcoords = np.fromfile(f, dtype=np.float32, count=2 * ntexcoord)

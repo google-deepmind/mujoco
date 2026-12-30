@@ -56,6 +56,19 @@ _XML = """
 
 class MshTest(parameterized.TestCase):
 
+  @parameterized.parameters((3, 0), (0, 3), (5, 0), (0, 5))
+  def test_rejects_mismatched_vertex_attributes(self, nnormal, ntexcoord):
+    header = np.array([4, nnormal, ntexcoord, 1], dtype=np.int32)
+    attributes = np.zeros(12 + 3 * nnormal + 2 * ntexcoord, dtype=np.float32)
+    face = np.array([0, 1, 3], dtype=np.int32)
+    with tempfile.TemporaryDirectory() as tmpdir:
+      msh_path = epath.Path(tmpdir) / "mismatch.msh"
+      msh_path.write_bytes(
+          header.tobytes() + attributes.tobytes() + face.tobytes()
+      )
+      with self.assertRaisesRegex(ValueError, "vertex count"):
+        msh2obj.msh_to_obj(msh_path)
+
   @parameterized.named_parameters(
       ("vertices_only", False, False, "f 1 3 2"),
       ("with_normals", True, False, "f 1//1 3//3 2//2"),
