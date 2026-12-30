@@ -32,11 +32,9 @@
 #include "engine/engine_util_misc.h"
 #include "engine/engine_util_sparse.h"
 #include "engine/engine_util_spatial.h"
+#include "engine/engine_version.h"
 
 //-------------------------- Constants -------------------------------------------------------------
-
- #define mjVERSION 4002001
-#define mjVERSIONSTRING "4.2.1"
 
 // names of disable flags
 const char* mjDISABLESTRING[mjNDISABLE] = {

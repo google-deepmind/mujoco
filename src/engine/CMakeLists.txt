@@ -104,6 +104,7 @@ set(MUJOCO_ENGINE_SRCS
     engine_util_sparse.h
     engine_util_spatial.c
     engine_util_spatial.h
+    engine_version.h
     engine_vis_camera.c
     engine_vis_camera.h
     engine_vis_init.c
