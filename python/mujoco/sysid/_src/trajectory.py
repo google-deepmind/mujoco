@@ -545,14 +545,16 @@ def _control_data_in_model_order(
     source = np.asarray(source)
     if (
         signal_type != timeseries.SignalType.MjCtrl
-        or source.shape != (1,)
+        or source.shape != target.shape
         or not np.issubdtype(source.dtype, np.integer)
     ):
-      raise ValueError(f"Control {name} must map to one integer MjCtrl column")
+      raise ValueError(
+          f"Control {name} must map to {target.size} integer MjCtrl column(s)"
+      )
     order[target] = source
   if np.array_equal(order, expected):
     return ts.data
-  if len(ctrl_mapping) != model.nu:
+  if len(ctrl_mapping) != model.nactuator:
     raise ValueError(
         "Cannot reorder controls when actuators do not have unique names"
     )

@@ -479,6 +479,73 @@ def test_rollout_applies_reordered_named_controls(named, precomputed_mappings):
   np.testing.assert_array_equal(control.data, recorded)
 
 
+_MULTI_INPUT_XML = """
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint name="ball" type="ball"/>
+        <geom size="0.1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <body pos="0 1 0">
+        <joint name="slide" type="slide"/>
+        <geom size="0.1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <orientation name="ori" joint="ball" kp="1"/>
+      <motor name="motor" joint="slide"/>
+    </actuator>
+  </mujoco>
+"""
+
+
+@pytest.mark.parametrize("names", [None, ["ori", "motor"], ["motor", "ori"]])
+def test_rollout_applies_named_multi_input_controls(names):
+  """All columns of a multi-input actuator reach its controls, in order."""
+  model = mujoco.MjModel.from_xml_string(_MULTI_INPUT_XML)
+  initial = create_initial_state(model, model.qpos0)
+  times = np.arange(4) * model.opt.timestep
+  canonical = np.tile([0.1, 0.2, 0.3, 4.0], (len(times), 1))
+  recorded = canonical
+  if names == ["motor", "ori"]:
+    recorded = canonical[:, [3, 0, 1, 2]]
+  control = timeseries.TimeSeries.from_control_names(
+      times, recorded, model, names=names
+  )
+  expected_state, _ = rollout.rollout(
+      model, mujoco.MjData(model), initial, canonical
+  )
+
+  actual = sysid_rollout(model, mujoco.MjData(model), control, initial)[0]
+
+  np.testing.assert_array_equal(actual.control.data, canonical)
+  np.testing.assert_array_equal(actual.state.data, expected_state[0])
+  np.testing.assert_array_equal(
+      actual.control.get_indices("ori_ctrl")[1], [0, 1, 2]
+  )
+  np.testing.assert_array_equal(
+      actual.control.get_indices("motor_ctrl")[1], [3]
+  )
+
+
+def test_multi_input_control_mapping_with_wrong_width_raises():
+  """A mapping must provide one column per control of the actuator."""
+  model = mujoco.MjModel.from_xml_string(_MULTI_INPUT_XML)
+  initial = create_initial_state(model, model.qpos0)
+  times = np.arange(4) * model.opt.timestep
+  mapping = {
+      "ori_ctrl": (timeseries.SignalType.MjCtrl, np.array([0])),
+      "motor_ctrl": (timeseries.SignalType.MjCtrl, np.array([3])),
+  }
+  control = timeseries.TimeSeries(
+      times, np.ones((len(times), model.nu)), mapping
+  )
+
+  with pytest.raises(ValueError, match="ori_ctrl must map to 3 integer"):
+    sysid_rollout(model, mujoco.MjData(model), control, initial)
+
+
 def test_each_batch_uses_its_own_control_mapping():
   """Batched rollouts resolve each trajectory's controls independently."""
   model = mujoco.MjModel.from_xml_string(_TWO_MOTOR_XML)

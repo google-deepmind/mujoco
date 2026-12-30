@@ -315,6 +315,57 @@ def test_from_model_controls_explicit_names():
     )
 
 
+_MULTI_INPUT_XML = """
+<mujoco>
+  <worldbody>
+    <body>
+      <joint name="ball" type="ball"/>
+      <geom size="0.1" mass="1"/>
+      <body pos="0 0 1">
+        <joint name="hinge"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <orientation name="ori" joint="ball" kp="1"/>
+    <general name="filter" joint="hinge" dyntype="filter" dynprm="1"/>
+    <motor name="motor" joint="hinge"/>
+  </actuator>
+</mujoco>
+"""
+
+
+def test_multi_input_actuator_mappings():
+  """Actuators with several controls map to all of their control columns."""
+  model = mujoco.MjModel.from_xml_string(_MULTI_INPUT_XML)
+  assert model.nu > model.nactuator
+
+  _, _, act_map, ctrl_map = TimeSeries.compute_all_state_mappings(model)
+
+  assert list(ctrl_map) == ["ori_ctrl", "filter_ctrl", "motor_ctrl"]
+  np.testing.assert_array_equal(ctrl_map["ori_ctrl"][1], [0, 1, 2])
+  np.testing.assert_array_equal(ctrl_map["filter_ctrl"][1], [3])
+  np.testing.assert_array_equal(ctrl_map["motor_ctrl"][1], [4])
+  assert list(act_map) == ["filter_act"]
+  np.testing.assert_array_equal(
+      act_map["filter_act"][1], [model.nq + model.nv]
+  )
+
+
+def test_from_control_names_multi_input_actuator():
+  """Named multi-input actuators take as many data columns as controls."""
+  model = mujoco.MjModel.from_xml_string(_MULTI_INPUT_XML)
+  times = np.arange(3.0)
+
+  ts = TimeSeries.from_control_names(
+      times, np.zeros((3, 4)), model, names=["motor", "ori"]
+  )
+
+  np.testing.assert_array_equal(ts.get_indices("motor_ctrl")[1], [0])
+  np.testing.assert_array_equal(ts.get_indices("ori_ctrl")[1], [1, 2, 3])
+
+
 def test_from_model_auto_resolution_sensors():
   """Without explicit names, all model sensors are auto-discovered with correct dimensions."""
   xml = """
