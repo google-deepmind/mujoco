@@ -232,6 +232,20 @@ struct SetConstEntry {
   int spring;
 };
 
+struct IndexerFieldEntry {
+  const char* attr;
+  const char* field;
+};
+
+PYBIND11_NOINLINE void AddIndexerFields(py::dict& out, const char* kind_name,
+                                        const IndexerFieldEntry* entries,
+                                        std::size_t n) {
+  py::str kind(kind_name);
+  for (std::size_t i = 0; i < n; ++i) {
+    out[py::make_tuple(kind, entries[i].attr)] = py::str(entries[i].field);
+  }
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_structs, m, pybind11::mod_gil_not_used()) {
@@ -570,6 +584,28 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #undef X
     };
     return MakeStrTuple(kFields, std::size(kFields));
+  });
+
+  // (kind, attr) -> mjModel field name for every indexer view property
+  mjModel.def_property_readonly_static("_indexer_fields", [](py::object) {
+    py::dict fields;
+#define X(type, prefix, var, dim0, dim1) {#var, #prefix #var},
+#define XGROUP(MjModelGroupedViews, group, nfield, FIELD_XMACROS)    \
+  {                                                                  \
+    static constexpr IndexerFieldEntry kEntries[] = {FIELD_XMACROS}; \
+    AddIndexerFields(fields, #group, kEntries, std::size(kEntries)); \
+  }
+    MJMODEL_VIEW_GROUPS
+#undef XGROUP
+#define XGROUP(group, altname, FIELD_XMACROS)                          \
+  {                                                                    \
+    static constexpr IndexerFieldEntry kEntries[] = {FIELD_XMACROS};   \
+    AddIndexerFields(fields, #altname, kEntries, std::size(kEntries)); \
+  }
+    MJMODEL_VIEW_GROUPS_ALTNAMES
+#undef XGROUP
+#undef X
+    return fields;
   });
 
   static constexpr SetConstEntry kSetConstArrays[] = {
@@ -1108,6 +1144,28 @@ This is useful for example when the MJB is not available as a file on disk.)"));
 #undef X
     };
     return MakeStrTuple(kFields, std::size(kFields));
+  });
+
+  // (kind, attr) -> mjData field name for every indexer view property
+  mjData.def_property_readonly_static("_indexer_fields", [](py::object) {
+    py::dict fields;
+#define X(type, prefix, var, dim0, dim1) {#var, #prefix #var},
+#define XGROUP(MjDataGroupedViews, group, nfield, FIELD_XMACROS)     \
+  {                                                                  \
+    static constexpr IndexerFieldEntry kEntries[] = {FIELD_XMACROS}; \
+    AddIndexerFields(fields, #group, kEntries, std::size(kEntries)); \
+  }
+    MJDATA_VIEW_GROUPS
+#undef XGROUP
+#define XGROUP(group, altname, FIELD_XMACROS)                          \
+  {                                                                    \
+    static constexpr IndexerFieldEntry kEntries[] = {FIELD_XMACROS};   \
+    AddIndexerFields(fields, #altname, kEntries, std::size(kEntries)); \
+  }
+    MJDATA_VIEW_GROUPS_ALTNAMES
+#undef XGROUP
+#undef X
+    return fields;
   });
   mjData.def(py::pickle(&PickleGetState<MjDataWrapper>,
                         &PickleSetState<MjDataWrapper>));
