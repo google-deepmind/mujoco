@@ -2668,6 +2668,7 @@ int mjs_setName(mjsElement* element, const char* name) {
     return -1;
   }
   if (element->elemtype == mjOBJ_DEFAULT) {
+    if (!name || !name[0]) { return -1; }
     mjCDef* def = static_cast<mjCDef*>(element);
     def->name   = std::string(name);
     return 0;
