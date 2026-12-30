@@ -85,6 +85,14 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepParticle(benchmark::State& state) {
 }
 BENCHMARK(BM_StepParticle);
 
+void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepBodyDistance(benchmark::State& state) {
+  MujocoErrorTestGuard guard;
+  static mjModel* model =
+      LoadModelFromPath("../test/engine/testdata/sensor/fromto_body_body.xml");
+  run_step_benchmark(model, state);
+}
+BENCHMARK(BM_StepBodyDistance);
+
 void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepFlag(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static mjModel* model =

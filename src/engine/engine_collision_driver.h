@@ -27,6 +27,9 @@ extern "C" {
 // collision function pointers and max contact pairs
 MJAPI extern mjfCollision mjCOLLISIONFUNC[mjNGEOMTYPES][mjNGEOMTYPES];
 
+// return 1 if mjCOLLISIONFUNC has not been modified from defaults
+int mjc_isDefaultCollisionFunc(void);
+
 // return the maximum number of contacts that can be generated between two geoms
 // has_margin is ignored
 MJAPI int mj_maxContact(const mjModel* m, int g1, int g2, int has_margin);

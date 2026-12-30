@@ -74,7 +74,7 @@ static const mjfCollision mjDEFAULTCOLLISIONFUNC[mjNGEOMTYPES][mjNGEOMTYPES]
 #undef MJ_ROW
 
 // return 1 if mjCOLLISIONFUNC has not been modified from defaults
-static inline int isDefaultCollisionFunc(void) {
+int mjc_isDefaultCollisionFunc(void) {
   return memcmp(mjCOLLISIONFUNC, mjDEFAULTCOLLISIONFUNC, sizeof(mjCOLLISIONFUNC)) == 0;
 }
 
@@ -4749,7 +4749,7 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
   int has_sdf = 0;
   int has_spec_plane = 0;
   int speculative = speculativeEnabled(m);
-  int user_collider = !isDefaultCollisionFunc();
+  int user_collider = !mjc_isDefaultCollisionFunc();
   for (int i = 0; i < npair; i++) {
     pairbuffer[i] = buffer[i];
     pairbuffer[i].conpos = maxcon;
