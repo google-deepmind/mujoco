@@ -32,7 +32,9 @@ from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import FlexPai
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import eval_pair_gap
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_advance
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_discover_candidates
+from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_discover_or_reuse_cand0
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_flex_active
+from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_init_cand0_meta_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_init_geom_features_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_update_geom_features
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import pair_vert_range
@@ -230,6 +232,14 @@ class IpcWorkspace:
   ls_iter: wp.array  # (1,) int
   ws_entry: wp.array2d  # (nworld, nv) float
   init_ncand: wp.array  # (nworld,) int
+  frmin: wp.array  # (nflex,) float
+  flex_has_geom: wp.array  # (nflex,) int
+  cand0_valid: wp.array  # (nworld,) int
+  cand0_bad: wp.array  # (nworld,) int
+  reuse_cand0: wp.array  # (nworld,) int
+  discover_skip: wp.array  # (nworld,) int
+  need_discover: wp.array  # (1,) int
+  any_reuse: wp.array  # (1,) int
   dl: wp.array2d  # (nworld, nfv) float
   fsweep: wp.array2d  # (nworld, nflex) float
   bvh_lower: wp.array2d  # (nworld, max(nbvhdynamic, 1)) vec3
@@ -1673,6 +1683,32 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
     inputs=[d.nworld],
     outputs=[ws.fric_worldid, ws.fric_nworld],
   )
+  wp.launch(
+    ipc_init_cand0_meta_kernel,
+    dim=m.nflex,
+    inputs=[
+      m.ngeom,
+      m.opt.enableflags,
+      m.body_weldid,
+      m.geom_type,
+      m.geom_contype,
+      m.geom_conaffinity,
+      m.geom_bodyid,
+      m.geom_dataid,
+      m.flex_contype,
+      m.flex_conaffinity,
+      m.flex_ipc,
+      m.flex_dim,
+      m.flex_interp,
+      m.flex_vertadr,
+      m.flex_vertnum,
+      m.flex_shellnum,
+      m.flex_bvhadr,
+      m.ipc_vert_is_surf,
+      ws.rad,
+    ],
+    outputs=[ws.frmin, ws.flex_has_geom],
+  )
 
 
 def _get_ipc_workspace(m: Model, d: Data) -> IpcWorkspace:
@@ -1865,6 +1901,14 @@ def _get_ipc_workspace(m: Model, d: Data) -> IpcWorkspace:
     ls_iter=cond(),
     ws_entry=vec_nv(),
     init_ncand=int_nworld(),
+    frmin=wp.zeros(nflex, dtype=float, device=d.qacc.device),
+    flex_has_geom=wp.zeros(nflex, dtype=int, device=d.qacc.device),
+    cand0_valid=int_nworld(),
+    cand0_bad=int_nworld(),
+    reuse_cand0=int_nworld(),
+    discover_skip=int_nworld(),
+    need_discover=cond(),
+    any_reuse=cond(),
     dl=dl,
     fsweep=wp.empty((d.nworld, nflex), dtype=float, device=d.qacc.device),
     bvh_lower=wp.zeros((d.nworld, nbvh_dyn), dtype=wp.vec3, device=d.qacc.device),
@@ -2084,6 +2128,7 @@ def _ipc_seed_active_set_kernel(warn_overflow: int):
   def kernel(
     # Data in:
     flexvert_conage_in: wp.array2d[int],
+    overflow_in: wp.array[int],
     # In:
     ncand: wp.array[int],
     cand_type: wp.array2d[int],
@@ -2094,6 +2139,8 @@ def _ipc_seed_active_set_kernel(warn_overflow: int):
     overflow_out: wp.array[int],
     # Out:
     init_ncand_out: wp.array[int],
+    cand0_valid_out: wp.array[int],
+    cand0_bad_out: wp.array[int],
     nret_out: wp.array[int],
     ret_type_out: wp.array2d[int],
     ret_idx_out: wp.array2d[wp.vec4i],
@@ -2111,6 +2158,16 @@ def _ipc_seed_active_set_kernel(warn_overflow: int):
     n_seed = wp.min(n, max_aset)
     if c == 0:
       init_ncand_out[worldid] = 1 if n > 0 else 0
+      cand0_bad_out[worldid] = 0
+      cand0_valid_out[worldid] = (
+        1
+        if (
+          n_raw <= cand_type.shape[1]
+          and n_raw <= max_aset
+          and (overflow_in[worldid] & wp.static(int(OverflowType.BROADPHASE.value))) == 0
+        )
+        else 0
+      )
       nret_out[worldid] = n_seed
       if n > max_aset:
         if wp.static(bool(warn_overflow & OverflowType.NARROWPHASE)):
@@ -2145,6 +2202,7 @@ def _ipc_seed_active_set(m: Model, d: Data, ws: IpcWorkspace):
     dim=(d.nworld, ws.max_aset),
     inputs=[
       d.flexvert_conage,
+      d.overflow,
       ws.ncand,
       ws.cand_type,
       ws.cand_idx,
@@ -2154,6 +2212,8 @@ def _ipc_seed_active_set(m: Model, d: Data, ws: IpcWorkspace):
     outputs=[
       d.overflow,
       ws.init_ncand,
+      ws.cand0_valid,
+      ws.cand0_bad,
       ws.nret,
       ws.ret_type,
       ws.ret_idx,
@@ -3438,6 +3498,7 @@ def _ipc_init_step_kernel(
   outer_cond_out: wp.array[int],
   outer_iter_out: wp.array[int],
   init_ncand_out: wp.array[int],
+  cand0_valid_out: wp.array[int],
   naset_out: wp.array[int],
 ):
   worldid, dofid = wp.tid()
@@ -3458,6 +3519,7 @@ def _ipc_init_step_kernel(
     newton_converged_out[worldid] = 0
     last_ls_alpha_out[worldid] = 1.0
     init_ncand_out[worldid] = 0
+    cand0_valid_out[worldid] = 0
     naset_out[worldid] = 0
     if worldid == 0:
       outer_cond_out[0] = 1
@@ -5723,6 +5785,7 @@ def ipc(
       ws.outer_cond,
       ws.outer_iter,
       ws.init_ncand,
+      ws.cand0_valid,
       ws.naset,
     ],
   )
@@ -5834,6 +5897,7 @@ def ipc(
   # Step-start candidate query at xold over xold -> xtil and seed active set
   ipc_discover_candidates(m, d, ws, ws.xold, ws.xold, ws.xtil, 3.0 * IPC_GHAT, IPC_GHAT, IPC_GHAT)
   _ipc_seed_active_set(m, d, ws)
+  ws.fsweep.zero_()
 
   # When a world has zero initial candidates, initialize flex DOFs to wtil (free flight)
   wp.launch(
@@ -6235,8 +6299,8 @@ def ipc(
     # Update persistent pair multipliers across active set and sink into flexvert_lambda
     _flex_lam_update(m, d, ws, max_aset)
 
-    # Post-solve candidate re-query over xfree -> x
-    ipc_discover_candidates(m, d, ws, ws.xfree, ws.xfree, ws.x, 3.0 * IPC_GHAT, 3.0 * IPC_GHAT, IPC_GHAT)
+    # Post-solve candidate re-query over xfree -> x (reuse Call 1 candidates on outer == 0 when safe)
+    ipc_discover_or_reuse_cand0(m, d, ws, 3.0 * IPC_GHAT, 3.0 * IPC_GHAT, IPC_GHAT)
 
     # Evaluate CCD time of impact and reduce alpha_min per world (mjc_advance)
     ipc_advance(m, d, ws)

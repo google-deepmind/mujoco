@@ -9025,5 +9025,283 @@ TEST_F(IpcTest, MultiOuterIterWithSpinningFreeBodyStaysConsistent) {
   }
 }
 
+// Reusing Call 1's candidate set and gaps on outer == 0 must stay bit-identical
+// to an independent non-reused Call 2 reference (and between serial and
+// threaded execution) on settled/slow-contact 2D flexes, and must still run
+// Call 2 to catch fast impacts exceeding 0.79*m0.
+TEST_F(IpcTest, Outer0BroadphaseReuseSettledAndFastImpact) {
+  static constexpr char kXml[] = R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <geom name="floor" type="plane" size="1 1 0.1"/>
+        <flexcomp name="bottom" type="grid" count="3 3 1"
+                  spacing="0.04 0.04 0.01" pos="0 0 0.004" radius="0.002"
+                  mass="0.02">
+          <elasticity young="1e5" poisson="0.2" damping="0.01"/>
+          <contact ipc="true"/>
+        </flexcomp>
+        <flexcomp name="top" type="grid" count="3 3 1"
+                  spacing="0.04 0.04 0.01" pos="0 0 0.010" radius="0.002"
+                  mass="0.02">
+          <elasticity young="1e5" poisson="0.2" damping="0.01"/>
+          <contact ipc="true"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  // Reference model sets flex_adhesion > 0 with gap = mjMINVAL so adh != NULL
+  // forces cand0_valid == 0 (Call 2 runs every step) while ipc_adhValidRange
+  // returns 0 (zero adhesion force or reach).
+  MjModelPtr m_ref(mj_copyModel(nullptr, m.get()));
+  m_ref->flex_adhesion[0] = 1;
+  m_ref->flex_gap[0] = mjMINVAL;
+
+  MjDataPtr ds(mj_makeData(m.get()));
+  MjDataPtr dt(mj_makeData(m.get()));
+  MjDataPtr dr(mj_makeData(m_ref.get()));
+  mju_threadpool(dt.get(), 2);
+
+  // Settle under gravity (exercises outer == 0 Call-1 reuse on slow steps).
+  int reused_s = 0, reused_t = 0, reused_r = 0;
+  _mjPRIVATE_ipcResetCand0ReuseCount();
+  for (int s = 0; s < 40; s++) {
+    mj_step(m.get(), ds.get());
+    reused_s += _mjPRIVATE_ipcResetCand0ReuseCount();
+    mj_step(m.get(), dt.get());
+    reused_t += _mjPRIVATE_ipcResetCand0ReuseCount();
+    mj_step(m_ref.get(), dr.get());
+    reused_r += _mjPRIVATE_ipcResetCand0ReuseCount();
+    ASSERT_EQ(ds->pstack, 0);
+    ASSERT_EQ(dt->pstack, 0);
+  }
+  EXPECT_GT(reused_s, 0);
+  EXPECT_EQ(reused_t, reused_s);
+  EXPECT_EQ(reused_r, 0);
+  for (int i = 0; i < m->nq; i++) {
+    EXPECT_EQ(ds->qpos[i], dr->qpos[i])
+        << "settled reuse vs ref qpos[" << i << "]";
+    EXPECT_EQ(ds->qpos[i], dt->qpos[i])
+        << "settled serial vs thr qpos[" << i << "]";
+  }
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_EQ(ds->qvel[i], dr->qvel[i])
+        << "settled reuse vs ref qvel[" << i << "]";
+    EXPECT_EQ(ds->qvel[i], dt->qvel[i])
+        << "settled serial vs thr qvel[" << i << "]";
+  }
+
+  // Lift top sheet clear of m0 = 3*r = 0.006 m and slam downward fast so
+  // dx > 0.79*m0 forces a fresh Call 2 query and prevents tunneling through
+  // the bottom sheet and floor.
+  int f_top = mj_name2id(m.get(), mjOBJ_FLEX, "top");
+  int f_bot = mj_name2id(m.get(), mjOBJ_FLEX, "bottom");
+  int va_top = m->flex_vertadr[f_top], nv_top = m->flex_vertnum[f_top];
+  int va_bot = m->flex_vertadr[f_bot], nv_bot = m->flex_vertnum[f_bot];
+  for (int lv = 0; lv < nv_top; lv++) {
+    int b = m->flex_vertbodyid[va_top + lv];
+    int qa = m->jnt_qposadr[m->body_jntadr[b]];
+    int da = m->body_dofadr[b];
+    ds->qpos[qa + 2] += 0.02;
+    ds->qvel[da + 2] = -6.0;
+    dt->qpos[qa + 2] += 0.02;
+    dt->qvel[da + 2] = -6.0;
+    dr->qpos[qa + 2] += 0.02;
+    dr->qvel[da + 2] = -6.0;
+  }
+  _mjPRIVATE_ipcResetCand0ReuseCount();
+  for (int s = 0; s < 20; s++) {
+    mj_step(m.get(), ds.get());
+    int reused_impact = _mjPRIVATE_ipcResetCand0ReuseCount();
+    if (s == 0) {
+      EXPECT_EQ(reused_impact, 0) << "fast impact must run Call 2";
+    }
+    mj_step(m.get(), dt.get());
+    _mjPRIVATE_ipcResetCand0ReuseCount();
+    mj_step(m_ref.get(), dr.get());
+    EXPECT_EQ(_mjPRIVATE_ipcResetCand0ReuseCount(), 0);
+    ASSERT_EQ(ds->pstack, 0);
+    mjtNum top_zmin = 1e30, bot_zmax = -1e30;
+    for (int lv = 0; lv < nv_top; lv++) {
+      top_zmin = std::min(top_zmin, ds->flexvert_xpos[3 * (va_top + lv) + 2]);
+    }
+    for (int lv = 0; lv < nv_bot; lv++) {
+      bot_zmax = std::max(bot_zmax, ds->flexvert_xpos[3 * (va_bot + lv) + 2]);
+    }
+    EXPECT_GT(top_zmin, bot_zmax - static_cast<mjtNum>(1e-4))
+        << "top tunneled past bottom at step " << s;
+    EXPECT_GT(top_zmin, 0) << "top tunneled through floor at step " << s;
+  }
+  for (int i = 0; i < m->nq; i++) {
+    EXPECT_EQ(ds->qpos[i], dr->qpos[i])
+        << "impact reuse vs ref qpos[" << i << "]";
+    EXPECT_EQ(ds->qpos[i], dt->qpos[i])
+        << "impact serial vs thr qpos[" << i << "]";
+  }
+}
+
+// Verify outer == 0 reuse respects 1D cable standoff margins (both fast drop
+// onto a static obstacle and slow rest) and matches non-reused Call 2.
+TEST_F(IpcTest, Outer0BroadphaseReuse1dCableStandoff) {
+  static constexpr char kXml[] = R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <geom name="bar" type="box" size="0.15 0.01 0.01"/>
+        <flexcomp name="cable" type="grid" dim="1" count="7 1 1"
+                  spacing="0.03 0.01 0.01" pos="0 0 0.025" radius="0.003"
+                  mass="0.02">
+          <elasticity young="1e6" poisson="0.3" damping="0.01"/>
+          <contact ipc="true" selfcollide="none"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  MjModelPtr m_ref(mj_copyModel(nullptr, m.get()));
+  m_ref->flex_adhesion[0] = 1;
+  m_ref->flex_gap[0] = mjMINVAL;
+
+  MjDataPtr d(mj_makeData(m.get()));
+  MjDataPtr dr(mj_makeData(m_ref.get()));
+
+  // Give a downward velocity exceeding 0.98*pb so Call 2 runs during impact,
+  // then let it settle so outer == 0 reuses Call 1 at rest.
+  for (int i = 0; i < m->nv; i += 3) {
+    d->qvel[i + 2] = -3.0;
+    dr->qvel[i + 2] = -3.0;
+  }
+  int nv = m->flex_vertnum[0];
+  int reused_1d = 0;
+  _mjPRIVATE_ipcResetCand0ReuseCount();
+  for (int s = 0; s < 50; s++) {
+    mj_step(m.get(), d.get());
+    int r = _mjPRIVATE_ipcResetCand0ReuseCount();
+    if (s == 0) {
+      EXPECT_EQ(r, 0) << "fast 1D drop must run Call 2";
+    }
+    reused_1d += r;
+    mj_step(m_ref.get(), dr.get());
+    EXPECT_EQ(_mjPRIVATE_ipcResetCand0ReuseCount(), 0);
+    ASSERT_EQ(d->pstack, 0);
+    ASSERT_EQ(d->warning[mjWARN_BADQACC].number, 0);
+    for (int lv = 0; lv < nv; lv++) {
+      EXPECT_GT(d->flexvert_xpos[3 * lv + 2], static_cast<mjtNum>(0.011))
+          << "cable vertex penetrated bar at step " << s << " lv=" << lv;
+    }
+  }
+  EXPECT_GT(reused_1d, 0);
+  for (int i = 0; i < m->nq; i++) {
+    EXPECT_EQ(d->qpos[i], dr->qpos[i]) << "1d reuse vs ref qpos[" << i << "]";
+  }
+}
+
+// Verify zero-radius IPC flexes (m0 = 0 in Call 1) never skip Call 2 when
+// moving by less than 0.79*ghat into a static geom that Call 1 missed.
+TEST_F(IpcTest, Outer0BroadphaseReuseZeroRadiusNoTunnel) {
+  static constexpr char kXml[] = R"(
+    <mujoco>
+      <option integrator="discrete" gravity="0 0 0"/>
+      <worldbody>
+        <geom name="floor" type="plane" size="1 1 0.1"/>
+        <body name="puller" pos="0 0 -0.001">
+          <joint type="slide" axis="0 0 1"/>
+          <geom type="sphere" size="0.001" mass="10" contype="0"
+                conaffinity="0"/>
+        </body>
+        <flexcomp name="patch" type="grid" count="2 2 1"
+                  spacing="0.04 0.04 0.01" pos="0 0 0.0005" radius="0"
+                  mass="0.01">
+          <elasticity young="1e5" poisson="0.2" damping="0.01"/>
+          <contact ipc="true" selfcollide="none"/>
+        </flexcomp>
+      </worldbody>
+      <equality>
+        <connect body1="puller" body2="patch_0" anchor="0 0 0"
+                 solref="0.002 1"/>
+      </equality>
+    </mujoco>
+  )";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  MjModelPtr m_ref(mj_copyModel(nullptr, m.get()));
+  m_ref->flex_adhesion[0] = 1;
+  m_ref->flex_gap[0] = mjMINVAL;
+
+  MjDataPtr d(mj_makeData(m.get()));
+  MjDataPtr dr(mj_makeData(m_ref.get()));
+  // Initial upward velocity pushes free-flight xtil away from floor (so Call 1
+  // with m0 = 0 finds zero floor pairs), while the equality pulls vertex 0
+  // downward by ~0.0015 m (< 0.79 * IPC_GHAT) into the floor on outer == 0.
+  for (int i = 1; i < m->nv; i += 3) {
+    d->qvel[i + 2] = 0.5;
+    dr->qvel[i + 2] = 0.5;
+  }
+  _mjPRIVATE_ipcResetCand0ReuseCount();
+  for (int s = 0; s < 5; s++) {
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(_mjPRIVATE_ipcResetCand0ReuseCount(), 0);
+    mj_step(m_ref.get(), dr.get());
+    EXPECT_EQ(_mjPRIVATE_ipcResetCand0ReuseCount(), 0);
+    ASSERT_EQ(d->pstack, 0);
+    for (int lv = 0; lv < m->flex_vertnum[0]; lv++) {
+      EXPECT_GE(d->flexvert_xpos[3 * lv + 2], static_cast<mjtNum>(-1e-6))
+          << "zero-radius vertex tunneled through floor at step " << s
+          << " lv=" << lv;
+    }
+  }
+  for (int i = 0; i < m->nq; i++) {
+    EXPECT_EQ(d->qpos[i], dr->qpos[i]) << "zero-radius qpos[" << i << "]";
+  }
+}
+
+// Verify outer == 0 reuse stays safe under adhesion (where reuse must be
+// disabled because adh_reach updates from post-solve lambda).
+TEST_F(IpcTest, Outer0BroadphaseReuseDisabledWithAdhesion) {
+  static constexpr char kXml[] = R"(
+    <mujoco>
+      <option integrator="discrete" gravity="0 0 -9.81"/>
+      <worldbody>
+        <geom name="floor" type="plane" size="1 1 0.1"/>
+        <flexcomp name="patch" type="grid" count="3 3 1"
+                  spacing="0.04 0.04 0.01" pos="0 0 0.0025" radius="0.001"
+                  mass="0.001">
+          <elasticity young="1e5" poisson="0.2" damping="0.01"/>
+          <contact ipc="true" selfcollide="none" adhesion="5e4" gap="0.004"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d(mj_makeData(m.get()));
+  // Drop from outside m0 = 2*radius = 0.002 m so contact builds lambda and
+  // expands adh_reach, then reverse gravity upward.
+  _mjPRIVATE_ipcResetCand0ReuseCount();
+  for (int s = 0; s < 15; s++) {
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(_mjPRIVATE_ipcResetCand0ReuseCount(), 0);
+    ASSERT_EQ(d->pstack, 0);
+  }
+  m->opt.gravity[2] = 2.0;
+  for (int s = 0; s < 25; s++) {
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(_mjPRIVATE_ipcResetCand0ReuseCount(), 0);
+    ASSERT_EQ(d->pstack, 0);
+    for (int i = 0; i < m->nq; i++) {
+      EXPECT_TRUE(std::isfinite(d->qpos[i])) << "step=" << s;
+    }
+  }
+  // Adhesion should keep the patch stuck to the floor against upward gravity.
+  mjtNum zmax = -1e30;
+  for (int lv = 0; lv < m->flex_vertnum[0]; lv++) {
+    zmax = std::max(zmax, d->flexvert_xpos[3 * lv + 2]);
+  }
+  EXPECT_LT(zmax, static_cast<mjtNum>(0.002));
+}
+
 }  // namespace
 }  // namespace mujoco

@@ -219,6 +219,14 @@ MJAPI int mjc_candidates(const mjModel* m, mjData* d, const mjtNum* x, const mjt
                          const int* fidx, const int* pjnv, const int* flist, const int* fxadr,
                          int nfd, const int* pt2flex, mjcFlexPair** cand);
 
+// Conservative-advancement gap-closure threshold and motion multipliers shared between mjc_advance
+// and ipc_canReuseCand0; keep these in sync whenever mjc_advance's floor or motion bounds change
+// so outer == 0 candidate reuse never skips a pair that could close in mjc_advance.
+#define mjcADVANCE_GAP_FRAC      ((mjtNum)0.8)   // skip CCD when l <= 0.8 * g0 (20% gap floor)
+#define mjcADVANCE_SDF_LIPSCHITZ ((mjtNum)2.0)   // octree SDF exterior |grad phi| <= sqrt(3) < 2
+#define mjcADVANCE_SELF_BOUND    ((mjtNum)2.32)  // upper bound on mean-removed 3D self motion (4/sqrt(3))
+#define mjcCAND0_MARGIN_FRAC     ((mjtNum)0.79)  // strict outer == 0 reuse margin (< mjcADVANCE_GAP_FRAC)
+
 // Conservative advancement: the largest alpha in [0, 1] such that moving every point from x by
 // alpha*dxw (per point, 3 per point; a point that does not move has zeros) keeps every candidate's
 // gap above a fraction of its value at x (no pair's gap is closed by more than 80%), so the

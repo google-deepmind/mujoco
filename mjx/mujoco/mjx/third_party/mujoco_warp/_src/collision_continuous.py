@@ -3074,6 +3074,279 @@ def _ipc_bvh_edge_edge_kernel(warn_overflow: int, has_interp: bool):
   return kernel
 
 
+# Conservative-advancement gap-closure threshold and motion multipliers shared between
+# _ipc_eval_toi_kernel and _ipc_cand0_decide_kernel (matches engine_collision_continuous.h).
+_IPC_ADVANCE_GAP_FRAC = 0.8
+_IPC_ADVANCE_SELF_BOUND = 2.32
+_IPC_CAND0_MARGIN_FRAC = 0.79
+
+
+def _can_capture_if(m: Model, cond: wp.array) -> bool:
+  """Whether wp.capture_if should emit a CUDA conditional graph node (skipping eager host syncs)."""
+  return (
+    bool(m.opt.graph_conditional)
+    and cond.device.is_cuda
+    and cond.device.captures.get(cond.device.stream) is not None
+  )
+
+
+@wp.kernel
+def ipc_init_cand0_meta_kernel(
+  # Model:
+  ngeom: int,
+  opt_enableflags: int,
+  body_weldid: wp.array[int],
+  geom_type: wp.array[int],
+  geom_contype: wp.array[int],
+  geom_conaffinity: wp.array[int],
+  geom_bodyid: wp.array[int],
+  geom_dataid: wp.array2d[int],
+  flex_contype: wp.array[int],
+  flex_conaffinity: wp.array[int],
+  flex_ipc: wp.array[bool],
+  flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_vertadr: wp.array[int],
+  flex_vertnum: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_bvhadr: wp.array[int],
+  ipc_vert_is_surf: wp.array[bool],
+  # In:
+  rad: wp.array[float],
+  # Out:
+  frmin_out: wp.array[float],
+  flex_has_geom_out: wp.array[int],
+):
+  """Precomputes per-flex minimum vertex radius and static-geom eligibility for outer == 0 reuse."""
+  f = wp.tid()
+  if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f):
+    frmin_out[f] = 0.0
+    flex_has_geom_out[f] = 0
+    return
+
+  va = flex_vertadr[f]
+  vn = flex_vertnum[f]
+  rlo = float(1e30)
+  any_surf = bool(False)
+  for k in range(vn):
+    v = va + k
+    if not ipc_vert_is_surf[v]:
+      continue
+    rv = rad[v]
+    if not wp.isfinite(rv) or rv < 0.0:
+      rlo = -1.0
+      any_surf = True
+      break
+    if not any_surf or rv < rlo:
+      rlo = rv
+    any_surf = True
+  frmin_out[f] = rlo if any_surf else 0.0
+
+  fc = flex_contype[f]
+  fa = flex_conaffinity[f]
+  has_g = int(0)
+  nwg = geom_dataid.shape[0]
+  for gi in range(ngeom):
+    if _mask_filtered(fc, fa, geom_contype[gi], geom_conaffinity[gi]):
+      continue
+    b = geom_bodyid[gi]
+    if b >= 0 and body_weldid[b] != 0:
+      continue
+    for w in range(nwg):
+      if _geom_supported(geom_type, geom_dataid, w, gi):
+        has_g = 1
+        break
+    if has_g != 0:
+      break
+  flex_has_geom_out[f] = has_g
+
+
+@wp.kernel
+def _ipc_cand0_disp_kernel(
+  # Model:
+  opt_enableflags: int,
+  flex_ipc: wp.array[bool],
+  flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_shellnum: wp.array[int],
+  flex_bvhadr: wp.array[int],
+  flex_vertflexid: wp.array[int],
+  ipc_vert_is_surf: wp.array[bool],
+  # In:
+  outer_iter: wp.array[int],
+  world_done: wp.array[int],
+  cand0_valid: wp.array[int],
+  xfree: wp.array2d[wp.vec3],
+  x: wp.array2d[wp.vec3],
+  # Out:
+  fsweep_out: wp.array2d[float],
+  cand0_bad_out: wp.array[int],
+  need_discover_out: wp.array[int],
+  any_reuse_out: wp.array[int],
+):
+  """Accumulates per-flex max displacement ||x - xfree|| on outer == 0 for candidate reuse check."""
+  worldid, v = wp.tid()
+  if worldid == 0 and v == 0:
+    need_discover_out[0] = 0
+    any_reuse_out[0] = 0
+  if outer_iter[0] != 0 or world_done[worldid] != 0 or cand0_valid[worldid] == 0:
+    return
+  if not ipc_vert_is_surf[v]:
+    return
+  f = flex_vertflexid[v]
+  if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, f):
+    return
+  dx = x[worldid, v] - xfree[worldid, v]
+  if not _vec3_isfinite(dx):
+    cand0_bad_out[worldid] = 1
+    return
+  dl_v = wp.length(dx)
+  if dl_v > 0.0:
+    wp.atomic_max(fsweep_out, worldid, f, dl_v)  # kernel_analyzer: ignore[atomic]
+
+
+@wp.kernel
+def _ipc_cand0_decide_kernel(
+  # Model:
+  nflex: int,
+  opt_enableflags: int,
+  flex_contype: wp.array[int],
+  flex_conaffinity: wp.array[int],
+  flex_selfcollide: wp.array[int],
+  flex_ipc: wp.array[bool],
+  flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_cellnum: wp.array[wp.vec3i],
+  flex_shellnum: wp.array[int],
+  flex_bvhadr: wp.array[int],
+  # In:
+  has_flex_flex: bool,
+  max_cand: int,
+  ghat: float,
+  outer_iter: wp.array[int],
+  world_done: wp.array[int],
+  cand0_valid: wp.array[int],
+  cand0_bad: wp.array[int],
+  naset: wp.array[int],
+  frmin: wp.array[float],
+  flex_has_geom: wp.array[int],
+  fsweep: wp.array2d[float],
+  # Out:
+  reuse_cand0_out: wp.array[int],
+  discover_skip_out: wp.array[int],
+  need_discover_out: wp.array[int],
+  any_reuse_out: wp.array[int],
+):
+  """Decides per world whether outer == 0 can reuse Call 1 candidates (ipc_canReuseCand0)."""
+  worldid = wp.tid()
+  if world_done[worldid] != 0:
+    reuse_cand0_out[worldid] = 0
+    discover_skip_out[worldid] = 1
+    return
+
+  can_reuse = (
+    int(1)
+    if (
+      outer_iter[0] == 0
+      and cand0_valid[worldid] != 0
+      and cand0_bad[worldid] == 0
+      and naset[worldid] <= max_cand
+    )
+    else int(0)
+  )
+
+  # Flex vs static-geom margin check
+  if can_reuse != 0:
+    for k in range(nflex):
+      if flex_has_geom[k] == 0:
+        continue
+      dk = fsweep[worldid, k]
+      if dk <= 0.0:
+        continue
+      rk = frmin[k]
+      if not wp.isfinite(rk) or rk < 0.0:
+        can_reuse = 0
+        break
+      pb = wp.min(rk, ghat)
+      if dk > _IPC_CAND0_MARGIN_FRAC * (rk + pb):
+        can_reuse = 0
+        break
+
+  # Flex-flex and self-collision margin check
+  if can_reuse != 0 and has_flex_flex:
+    for k in range(nflex):
+      if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, k):
+        continue
+      rk = frmin[k]
+      if not wp.isfinite(rk) or rk < 0.0:
+        can_reuse = 0
+        break
+      dk = fsweep[worldid, k]
+      fck = flex_contype[k]
+      fak = flex_conaffinity[k]
+      for kj in range(k + 1):
+        if not ipc_flex_active(opt_enableflags, flex_ipc, flex_dim, flex_interp, flex_shellnum, flex_bvhadr, kj):
+          continue
+        if k == kj:
+          if flex_selfcollide[k] == 0 or (fck & fak) == 0 or _self_interp_skip(flex_interp, flex_cellnum, k):
+            continue
+          dpair = _IPC_ADVANCE_SELF_BOUND * dk
+        else:
+          if _mask_filtered(fck, fak, flex_contype[kj], flex_conaffinity[kj]):
+            continue
+          dpair = dk + fsweep[worldid, kj]
+        if dpair <= 0.0:
+          continue
+        rkj = frmin[kj]
+        if not wp.isfinite(rkj) or rkj < 0.0:
+          can_reuse = 0
+          break
+        pb = wp.min(wp.min(rk, rkj), ghat)
+        if dpair > _IPC_CAND0_MARGIN_FRAC * (rk + rkj + pb):
+          can_reuse = 0
+          break
+      if can_reuse == 0:
+        break
+
+  reuse_cand0_out[worldid] = can_reuse
+  discover_skip_out[worldid] = can_reuse
+  if can_reuse != 0:
+    any_reuse_out[0] = 1
+  else:
+    need_discover_out[0] = 1
+
+
+@wp.kernel
+def _ipc_copy_aset_to_cand_kernel(
+  # In:
+  reuse_cand0: wp.array[int],
+  naset: wp.array[int],
+  aset_type: wp.array2d[int],
+  aset_idx: wp.array2d[wp.vec4i],
+  aset_geom: wp.array2d[int],
+  aset_ld0: wp.array2d[float],
+  # Out:
+  ncand_out: wp.array[int],
+  cand_type_out: wp.array2d[int],
+  cand_idx_out: wp.array2d[wp.vec4i],
+  cand_geom_out: wp.array2d[int],
+  cand_ld0_out: wp.array2d[float],
+):
+  """Copies seeded aset and its pre-evaluated xfree gaps into cand for reusing worlds."""
+  worldid, c = wp.tid()
+  if reuse_cand0[worldid] == 0:
+    return
+  n = wp.min(wp.min(naset[worldid], aset_type.shape[1]), cand_type_out.shape[1])
+  if c == 0:
+    ncand_out[worldid] = n
+  if c >= n:
+    return
+  cand_type_out[worldid, c] = aset_type[worldid, c]
+  cand_idx_out[worldid, c] = aset_idx[worldid, c]
+  cand_geom_out[worldid, c] = aset_geom[worldid, c]
+  cand_ld0_out[worldid, c] = aset_ld0[worldid, c]
+
+
 def ipc_discover_candidates(
   m: Model,
   d: Data,
@@ -3085,6 +3358,7 @@ def ipc_discover_candidates(
   thresh_geom: float,
   ghat: float = 0.003,
   use_bvh: bool = True,
+  skip: wp.array | None = None,
 ):
   """Launches GPU candidate discovery across all 5 pair families (mjc_candidates)."""
   ws.fsweep.zero_()
@@ -3092,6 +3366,7 @@ def ipc_discover_candidates(
   if bool(m.opt.disableflags & (DisableBit.CONTACT | DisableBit.CONSTRAINT)):
     return
 
+  skip_arr = ws.world_done if skip is None else skip
   nipctri = m.ipc_tri.shape[0]
   nipcedge = m.ipc_edge.shape[0]
   has_interp = m.has_ipc_interp_flex if bool(m.opt.enableflags & EnableBit.IPC) else m.has_flex_ipc_interp
@@ -3119,7 +3394,7 @@ def ipc_discover_candidates(
           m.ipc_tri,
           m.ipc_tet_adr,
           m.ipc_tet_tri,
-          ws.world_done,
+          skip_arr,
           x,
           dfrom,
           dto,
@@ -3148,7 +3423,7 @@ def ipc_discover_candidates(
       m.ipc_vert_is_surf,
       dfrom,
       dto,
-      ws.world_done,
+      skip_arr,
     ],
     outputs=[ws.dl, ws.fsweep],
   )
@@ -3192,7 +3467,7 @@ def ipc_discover_candidates(
       ws.rad,
       ws.geom_aabb_min,
       ws.geom_aabb_max,
-      ws.world_done,
+      skip_arr,
       x,
       dfrom,
       dto,
@@ -3224,7 +3499,7 @@ def ipc_discover_candidates(
       ws.ngv,
       ws.geom_corners,
       ws.corner_geom,
-      ws.world_done,
+      skip_arr,
       x,
       dfrom,
       dto,
@@ -3258,7 +3533,7 @@ def ipc_discover_candidates(
       ws.nge,
       ws.geom_edges,
       ws.edge_geom,
-      ws.world_done,
+      skip_arr,
       x,
       dfrom,
       dto,
@@ -3304,7 +3579,7 @@ def ipc_discover_candidates(
         m.ipc_vert_cell_lo,
         m.ipc_vert_cell_hi,
         ws.rad,
-        ws.world_done,
+        skip_arr,
         x,
         dfrom,
         dto,
@@ -3347,7 +3622,7 @@ def ipc_discover_candidates(
         m.ipc_vert_cell_lo,
         m.ipc_vert_cell_hi,
         ws.rad,
-        ws.world_done,
+        skip_arr,
         x,
         dfrom,
         dto,
@@ -3382,7 +3657,7 @@ def ipc_discover_candidates(
         m.ipc_vert_cell_lo,
         m.ipc_vert_cell_hi,
         ws.rad,
-        ws.world_done,
+        skip_arr,
         x,
         dfrom,
         dto,
@@ -3413,7 +3688,7 @@ def ipc_discover_candidates(
         m.ipc_vert_cell_lo,
         m.ipc_vert_cell_hi,
         ws.rad,
-        ws.world_done,
+        skip_arr,
         x,
         dfrom,
         dto,
@@ -3423,6 +3698,111 @@ def ipc_discover_candidates(
       ],
       outputs=[d.overflow, ws.ncand, ws.cand_type, ws.cand_idx, ws.cand_geom, ws.cand_ld0],
     )
+
+
+def ipc_discover_or_reuse_cand0(
+  m: Model,
+  d: Data,
+  ws: "IpcWorkspace",
+  thresh: float,
+  thresh_geom: float,
+  ghat: float = 0.003,
+  use_bvh: bool = True,
+):
+  """Reuses Call 1 candidates on outer == 0 when displacement margins hold, else runs discovery."""
+  if bool(m.opt.disableflags & (DisableBit.CONTACT | DisableBit.CONSTRAINT)):
+    ws.fsweep.zero_()
+    ws.ncand.zero_()
+    return
+
+  has_flex_flex = m.has_flex_selfcollide or m.nflex > 1
+  wp.launch(
+    _ipc_cand0_disp_kernel,
+    dim=(d.nworld, m.nflexvert),
+    inputs=[
+      m.opt.enableflags,
+      m.flex_ipc,
+      m.flex_dim,
+      m.flex_interp,
+      m.flex_shellnum,
+      m.flex_bvhadr,
+      m.flex_vertflexid,
+      m.ipc_vert_is_surf,
+      ws.outer_iter,
+      ws.world_done,
+      ws.cand0_valid,
+      ws.xfree,
+      ws.x,
+    ],
+    outputs=[ws.fsweep, ws.cand0_bad, ws.need_discover, ws.any_reuse],
+  )
+  wp.launch(
+    _ipc_cand0_decide_kernel,
+    dim=d.nworld,
+    inputs=[
+      m.nflex,
+      m.opt.enableflags,
+      m.flex_contype,
+      m.flex_conaffinity,
+      m.flex_selfcollide,
+      m.flex_ipc,
+      m.flex_dim,
+      m.flex_interp,
+      m.flex_cellnum,
+      m.flex_shellnum,
+      m.flex_bvhadr,
+      has_flex_flex,
+      ws.max_cand,
+      ghat,
+      ws.outer_iter,
+      ws.world_done,
+      ws.cand0_valid,
+      ws.cand0_bad,
+      ws.naset,
+      ws.frmin,
+      ws.flex_has_geom,
+      ws.fsweep,
+    ],
+    outputs=[
+      ws.reuse_cand0,
+      ws.discover_skip,
+      ws.need_discover,
+      ws.any_reuse,
+    ],
+  )
+
+  def _run_discover():
+    ipc_discover_candidates(
+      m, d, ws, ws.xfree, ws.xfree, ws.x, thresh, thresh_geom, ghat, use_bvh=use_bvh, skip=ws.discover_skip
+    )
+
+  def _run_copy():
+    wp.launch(
+      _ipc_copy_aset_to_cand_kernel,
+      dim=(d.nworld, ws.max_aset),
+      inputs=[
+        ws.reuse_cand0,
+        ws.naset,
+        ws.aset_type,
+        ws.aset_idx,
+        ws.aset_geom,
+        ws.aset_ld0,
+      ],
+      outputs=[
+        ws.ncand,
+        ws.cand_type,
+        ws.cand_idx,
+        ws.cand_geom,
+        ws.cand_ld0,
+      ],
+    )
+
+  if _can_capture_if(m, ws.need_discover):
+    wp.capture_if(ws.need_discover, on_true=_run_discover)
+    wp.capture_if(ws.any_reuse, on_true=_run_copy)
+  else:
+    _run_discover()
+    _run_copy()
 
 
 @wp.kernel
@@ -3526,7 +3906,8 @@ def _ipc_eval_toi_kernel(
     if nv > 2:
       l_disp = wp.max(l_disp, wp.length(dp2))
 
-  if l_disp < 1e-12 or g0 <= 0.0 or l_disp <= 0.8 * g0:
+  # Keep _IPC_ADVANCE_GAP_FRAC and _IPC_ADVANCE_SELF_BOUND in sync with _ipc_cand0_decide_kernel.
+  if l_disp < 1e-12 or g0 <= 0.0 or l_disp <= _IPC_ADVANCE_GAP_FRAC * g0:
     cand_toi_out[worldid, c] = -1.0
     return
 
@@ -3554,7 +3935,7 @@ def _ipc_eval_toi_kernel(
     or gt == int(GeomType.BOX)
   )
 
-  gtarget = 0.2 * g0
+  gtarget = (1.0 - _IPC_ADVANCE_GAP_FRAC) * g0
   tol = 1e-9 * g0
   inv_l_disp = 1.0 / l_disp
   t = float(0.0)

@@ -36,6 +36,7 @@
 #include "engine/engine_core_constraint.h"
 #include "engine/engine_core_smooth.h"
 #include "engine/engine_core_util.h"
+#include "engine/engine_crossplatform.h"
 #include "engine/engine_derivative.h"
 #include "engine/engine_forward.h"
 #include "engine/engine_memory.h"
@@ -2627,6 +2628,112 @@ static mjtNum ipc_tickCol(mjData* d, mjtNum t0, int sub) {
 }
 
 
+// thread-local count of outer == 0 broadphase reuses on this thread (for testing only)
+static mjTHREADLOCAL int ipc_cand0_reuse_count = 0;
+
+
+// return and reset the calling thread's outer == 0 candidate reuse counter (for testing only)
+int _mjPRIVATE_ipcResetCand0ReuseCount(void) {
+  int count = ipc_cand0_reuse_count;
+  ipc_cand0_reuse_count = 0;
+  return count;
+}
+
+
+// check whether outer == 0 can reuse Call 1's candidate set (currently in aset) without
+// re-running mjc_candidatesTopo: Call 1 captured every pair with gap < m0 = bo + pb at xold, so
+// any omitted pair has g0 >= m0 and cannot trigger mjc_advance's l > mjcADVANCE_GAP_FRAC*g0 or 1D
+// standoff tests when per-flex displacements stay strictly below those margins
+static int ipc_canReuseCand0(const mjModel* m, mjData* d, const mjcCandTopo* ctopo,
+                             const int* flist, const int* fxadr, int nfd, const mjtNum* rad,
+                             const mjtNum* dxp, mjtNum ghat) {
+  if (nfd <= 0) {
+    return 0;
+  }
+  size_t need = mj_stackFrameBytes() +
+                2 * mj_stackBytes((size_t)nfd * sizeof(mjtNum), _Alignof(mjtNum));
+  if (mj_stackBytesAvailable(d) < need) {
+    return 0;
+  }
+
+  int skip = 1;
+  mj_markStack(d);
+  mjtNum* frmin = mjSTACKALLOC(d, nfd, mjtNum);
+  mjtNum* fdisp_max = mjSTACKALLOC(d, nfd, mjtNum);
+
+  // per-flex minimum radius (0 if any vertex has zero radius) and maximum displacement
+  for (int k=0; k < nfd && skip; k++) {
+    int off_k = fxadr[k], nv_k = m->flex_vertnum[flist[k]];
+    mjtNum d2max = 0;
+    mjtNum rlo = nv_k > 0 ? rad[off_k] : 0;
+    for (int lv=0; lv < nv_k; lv++) {
+      int v = off_k + lv;
+      mjtNum rv = rad[v];
+      if (!isfinite(rv) || rv < 0) {
+        skip = 0;
+        break;
+      }
+      if (rv < rlo) rlo = rv;
+      mjtNum d0 = dxp[3 * v + 0], d1 = dxp[3 * v + 1], d2 = dxp[3 * v + 2];
+      mjtNum s2 = d0 * d0 + d1 * d1 + d2 * d2;
+      if (!isfinite(s2)) {
+        skip = 0;
+        break;
+      }
+      if (s2 > d2max) d2max = s2;
+    }
+    frmin[k] = rlo;
+    fdisp_max[k] = d2max > 0 ? mju_sqrt(d2max) : 0;
+  }
+
+  // flex vs static-geom margin check (zero-radius flexes yield pb = 0 -> lim = 0)
+  if (skip && ctopo->nsg > 0) {
+    mjtNum sdf_mul = ctopo->has_sdf ? mjcADVANCE_SDF_LIPSCHITZ : (mjtNum)1.0;
+    for (int k=0; k < nfd; k++) {
+      if (!ctopo->fdyn[k]) continue;
+      mjtNum dk = sdf_mul * fdisp_max[k];
+      if (dk <= 0) continue;
+      mjtNum pb = frmin[k] < ghat ? frmin[k] : ghat;
+      mjtNum lim = mjcCAND0_MARGIN_FRAC * (frmin[k] + pb);
+      if (m->flex_dim[flist[k]] == 1) {
+        mjtNum lim1d = (mjtNum)0.98 * pb;
+        if (lim1d < lim) lim = lim1d;
+      }
+      if (dk > lim) {
+        skip = 0;
+        break;
+      }
+    }
+  }
+
+  // flex-flex and self-collision margin check
+  if (skip) {
+    for (int k=0; k < nfd && skip; k++) {
+      for (int kj=0; kj <= k; kj++) {
+        if (!ctopo->fok[k * nfd + kj]) continue;
+        // mjc_advance's mean-removed self bound can reach (4/sqrt(3))*D ~= 2.3094*D in 3D
+        mjtNum dpair = (k == kj) ? mjcADVANCE_SELF_BOUND * fdisp_max[k]
+                                 : fdisp_max[k] + fdisp_max[kj];
+        if (dpair <= 0) continue;
+        mjtNum rp = frmin[k] < frmin[kj] ? frmin[k] : frmin[kj];
+        mjtNum pb = rp < ghat ? rp : ghat;
+        mjtNum lim = mjcCAND0_MARGIN_FRAC * (frmin[k] + frmin[kj] + pb);
+        if (m->flex_dim[flist[k]] == 1 || m->flex_dim[flist[kj]] == 1) {
+          mjtNum lim1d = (mjtNum)0.98 * pb;
+          if (lim1d < lim) lim = lim1d;
+        }
+        if (dpair > lim) {
+          skip = 0;
+          break;
+        }
+      }
+    }
+  }
+  mj_freeStack(d);
+  return skip;
+}
+
+
 // step forward with barrier-free augmented-Lagrangian IPC contact
 void mj_ipc(const mjModel* m, mjData* d) {
   mjtNum ipc_tm = mjcb_time ? mj_callTime() : 0;
@@ -3246,6 +3353,17 @@ void mj_ipc(const mjModel* m, mjData* d) {
   mjtNum* gv = mjSTACKALLOC(d, (size_t)3 * (size_t)gvcap, mjtNum);
   mjtNum* ge = mjSTACKALLOC(d, (size_t)6 * (size_t)gecap, mjtNum);
   mjc_candTopoBindGeomBuf(&ctopo, gv, ge, NULL, NULL, gvcap, gecap);
+  int has_plugin_sdf = 0;
+  if (ctopo.has_sdf) {
+    for (int si=0; si < ctopo.nsg; si++) {
+      int gi = ctopo.sg_id[si];
+      if (m->geom_type[gi] == mjGEOM_SDF && m->geom_plugin[gi] >= 0) {
+        has_plugin_sdf = 1;
+        break;
+      }
+    }
+  }
+  int warn_cf0 = d->warning[mjWARN_CONTACTFULL].number;
   size_t cand_off = d->parena;
   mjcFlexPair* cand;
   int ncand = mjc_candidatesTopo(m, d, x, gv, ge, NULL, NULL, 0, 0, rad, thresh, threshGeom, xold,
@@ -3341,6 +3459,11 @@ void mj_ipc(const mjModel* m, mjData* d) {
     a0->gi = cand[c].g;
     a0->cnt = ipc_conAge(a0, d->flexvert_conage, pt2vg);
   }
+  // Call 1 seeded aset with every pair whose gap at xold is below m0 = bo + pb; when none were
+  // dropped and neither adhesion nor plugin SDFs are active, outer == 0 can reuse aset directly
+  // whenever x - xold stays strictly below mjc_advance's 0.8*m0 (and 1D standoff) margin
+  int cand0_valid = (!adh && !has_plugin_sdf &&
+                     d->warning[mjWARN_CONTACTFULL].number == warn_cf0);
   // reclaim the dead initial candidate list immediately: slide aset down to an aligned home
   // offset at cand_off so outer == 0 does not hold both cand and aset on the arena
   size_t aset_align = _Alignof(ipcCon);
@@ -3994,29 +4117,53 @@ void mj_ipc(const mjModel* m, mjData* d) {
       ipc_adhUpdateReach(m, adh, d->flexvert_lambda, adh_reach);
     }
     size_t loop_cand_off = d->parena;
-    ncand = mjc_candidatesTopo(m, d, xfree, gv, ge, NULL, NULL, 0, 0, rad, thresh, threshGeom,
-                               xfree, x, ghat, nfv, npt, fidx, pjnv, flist, fxadr, nfd, pt2flex,
-                               &ctopo, &cand);
+    size_t ccd_total = d->narena - d->pstack - loop_cand_off;
+    size_t ccd_fixed = 2 * mj_stackFrameBytes() +
+                       mj_stackBytes((size_t)(npt > 0 ? npt : 1) * sizeof(mjtNum),
+                                     _Alignof(mjtNum)) +
+                       2 * mj_stackBytes(sizeof(mjtNum), _Alignof(mjtNum)) +
+                       2 * mj_stackBytes(sizeof(int), _Alignof(int));
+    size_t ccd_per = sizeof(mjcFlexPair) + 2 * sizeof(mjtNum) + 2 * sizeof(int);
+    size_t max_ccd = ccd_total > ccd_fixed ? (ccd_total - ccd_fixed) / ccd_per : 0;
+    int reused_cand0 = 0;
+    if (outer == 0 && cand0_valid && (naset == 0 || (size_t)naset <= max_ccd) &&
+        ipc_canReuseCand0(m, d, &ctopo, flist, fxadr, nfd, rad, dxp, ghat)) {
+      if (naset == 0) {
+        cand = NULL;
+        ncand = 0;
+        reused_cand0 = 1;
+      } else {
+        mjcFlexPair* cp = (mjcFlexPair*)mj_arenaAllocByte(
+            d, (size_t)naset * sizeof(mjcFlexPair), _Alignof(mjcFlexPair));
+        if (cp) {
+          for (int c=0; c < naset; c++) {
+            cp[c].type = aset[c].type;
+            for (int q=0; q < 4; q++) cp[c].idx[q] = aset[c].idx[q];
+            cp[c].g = aset[c].gi;
+          }
+          cand = cp;
+          ncand = naset;
+          reused_cand0 = 1;
+        }
+      }
+    }
+    if (reused_cand0) {
+      ipc_cand0_reuse_count++;
+    } else {
+      ncand = mjc_candidatesTopo(m, d, xfree, gv, ge, NULL, NULL, 0, 0, rad, thresh, threshGeom,
+                                 xfree, x, ghat, nfv, npt, fidx, pjnv, flist, fxadr, nfd, pt2flex,
+                                 &ctopo, &cand);
+    }
     ipc_tm = ipc_tickCol(d, ipc_tm, mjTIMER_COL_BROAD);
     // per-query scratch: the gap at xfree, the closing flag from mjc_advance and the admission
     // mask handed to the merge; cap gracefully if candidates would exhaust the remaining stack
-    {
-      size_t ccd_total = d->narena - d->pstack - loop_cand_off;
-      size_t ccd_fixed = 2 * mj_stackFrameBytes() +
-                         mj_stackBytes((size_t)(npt > 0 ? npt : 1) * sizeof(mjtNum),
-                                       _Alignof(mjtNum)) +
-                         2 * mj_stackBytes(sizeof(mjtNum), _Alignof(mjtNum)) +
-                         2 * mj_stackBytes(sizeof(int), _Alignof(int));
-      size_t ccd_per = sizeof(mjcFlexPair) + 2 * sizeof(mjtNum) + 2 * sizeof(int);
-      size_t max_ccd = ccd_total > ccd_fixed ? (ccd_total - ccd_fixed) / ccd_per : 0;
-      if (ncand > 0 && (size_t)ncand > max_ccd) {
-        mj_warning(d, mjWARN_CONTACTFULL, ncand);
-        ncand = (int)max_ccd;
-        d->parena = ncand > 0 ? (size_t)((char*)(cand + ncand) - (char*)d->arena) : loop_cand_off;
+    if (ncand > 0 && (size_t)ncand > max_ccd) {
+      mj_warning(d, mjWARN_CONTACTFULL, ncand);
+      ncand = (int)max_ccd;
+      d->parena = ncand > 0 ? (size_t)((char*)(cand + ncand) - (char*)d->arena) : loop_cand_off;
 #ifdef mjUSEASAN
-        ASAN_POISON_MEMORY_REGION((char*)d->arena + d->parena, d->narena - d->pstack - d->parena);
+      ASAN_POISON_MEMORY_REGION((char*)d->arena + d->parena, d->narena - d->pstack - d->parena);
 #endif
-      }
     }
     mjtNum ac = 1.0;
     int new_1d_viol = 0;
@@ -4032,7 +4179,9 @@ void mj_ipc(const mjModel* m, mjData* d) {
       mjtNum* toi = mjSTACKALLOC(d, ncand, mjtNum);
       int* appr = mjSTACKALLOC(d, ncand, int);
       int* actc = mjSTACKALLOC(d, ncand, int);
-      {
+      if (reused_cand0) {
+        for (int c=0; c < ncand; c++) cgap[c] = aset[c].ld0;
+      } else {
         ipcGapArg ga = {NULL, cand, cgap, ncand, 0, xfree, gv, ge, rad};
         ipc_gapLoop(m, d, &ga);
       }
