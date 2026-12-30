@@ -184,7 +184,7 @@ mathematical notation.
    * - :math:`M(q)`
      - :math:`\nv \times \nv`
      - inertia in joint space
-     - ``mjData.qM``
+     - ``mjData.M``
    * - :math:`J(q)`
      - :math:`\nc \times \nv`
      - constraint
