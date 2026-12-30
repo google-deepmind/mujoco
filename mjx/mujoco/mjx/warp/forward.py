@@ -14,6 +14,7 @@
 # ==============================================================================
 
 """DO NOT EDIT. This file is auto-generated."""
+
 import dataclasses
 import functools
 import jax
@@ -351,13 +352,19 @@ def _forward_shim(
     has_flex_2d_bending: bool,
     has_flex_edge_stiff_damp: bool,
     has_flex_elasticity: bool,
+    has_flex_elem_geom_3d: bool,
+    has_flex_elem_geom_3d_ipc: bool,
     has_flex_elem_geom_contact: bool,
+    has_flex_elem_geom_contact_ipc: bool,
     has_flex_flex_collide: bool,
     has_flex_flex_contact: bool,
+    has_flex_flex_contact_ipc: bool,
     has_flex_geom_contact: bool,
+    has_flex_geom_contact_ipc: bool,
     has_flex_ipc: bool,
     has_flex_rod_box: bool,
-    has_flex_selfcollide: bool,
+    has_flex_selfcollide_ipc: bool,
+    has_flex_selfcollide_native: bool,
     has_flex_snh: bool,
     has_flex_stiff: bool,
     has_flex_viscosity: bool,
@@ -476,7 +483,6 @@ def _forward_shim(
     nflexrodhinge: int,
     nflexvert: int,
     ngeom: int,
-    nhfield: int,
     nhistory: int,
     njnt: int,
     nlight: int,
@@ -1195,13 +1201,19 @@ def _forward_shim(
   _m.has_flex_2d_bending = has_flex_2d_bending
   _m.has_flex_edge_stiff_damp = has_flex_edge_stiff_damp
   _m.has_flex_elasticity = has_flex_elasticity
+  _m.has_flex_elem_geom_3d = has_flex_elem_geom_3d
+  _m.has_flex_elem_geom_3d_ipc = has_flex_elem_geom_3d_ipc
   _m.has_flex_elem_geom_contact = has_flex_elem_geom_contact
+  _m.has_flex_elem_geom_contact_ipc = has_flex_elem_geom_contact_ipc
   _m.has_flex_flex_collide = has_flex_flex_collide
   _m.has_flex_flex_contact = has_flex_flex_contact
+  _m.has_flex_flex_contact_ipc = has_flex_flex_contact_ipc
   _m.has_flex_geom_contact = has_flex_geom_contact
+  _m.has_flex_geom_contact_ipc = has_flex_geom_contact_ipc
   _m.has_flex_ipc = has_flex_ipc
   _m.has_flex_rod_box = has_flex_rod_box
-  _m.has_flex_selfcollide = has_flex_selfcollide
+  _m.has_flex_selfcollide_ipc = has_flex_selfcollide_ipc
+  _m.has_flex_selfcollide_native = has_flex_selfcollide_native
   _m.has_flex_snh = has_flex_snh
   _m.has_flex_stiff = has_flex_stiff
   _m.has_flex_viscosity = has_flex_viscosity
@@ -1320,7 +1332,6 @@ def _forward_shim(
   _m.nflexrodhinge = nflexrodhinge
   _m.nflexvert = nflexvert
   _m.ngeom = ngeom
-  _m.nhfield = nhfield
   _m.nhistory = nhistory
   _m.njnt = njnt
   _m.nlight = nlight
@@ -2997,13 +3008,19 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_flex_2d_bending,
       m._impl.has_flex_edge_stiff_damp,
       m._impl.has_flex_elasticity,
+      m._impl.has_flex_elem_geom_3d,
+      m._impl.has_flex_elem_geom_3d_ipc,
       m._impl.has_flex_elem_geom_contact,
+      m._impl.has_flex_elem_geom_contact_ipc,
       m._impl.has_flex_flex_collide,
       m._impl.has_flex_flex_contact,
+      m._impl.has_flex_flex_contact_ipc,
       m._impl.has_flex_geom_contact,
+      m._impl.has_flex_geom_contact_ipc,
       m._impl.has_flex_ipc,
       m._impl.has_flex_rod_box,
-      m._impl.has_flex_selfcollide,
+      m._impl.has_flex_selfcollide_ipc,
+      m._impl.has_flex_selfcollide_native,
       m._impl.has_flex_snh,
       m._impl.has_flex_stiff,
       m._impl.has_flex_viscosity,
@@ -3122,7 +3139,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.nflexrodhinge,
       m._impl.nflexvert,
       m.ngeom,
-      m.nhfield,
       m.nhistory,
       m.njnt,
       m.nlight,
@@ -3750,7 +3766,6 @@ def forward_vmap(unused_axis_size, is_batched, m: types.Model, d: types.Data):
   return d, is_batched[1]
 
 
-
 @ffi.format_args_for_warp
 def _step_shim(
     # Model
@@ -4065,14 +4080,21 @@ def _step_shim(
     has_flex_2d_bending: bool,
     has_flex_edge_stiff_damp: bool,
     has_flex_elasticity: bool,
+    has_flex_elem_geom_3d: bool,
+    has_flex_elem_geom_3d_ipc: bool,
     has_flex_elem_geom_contact: bool,
+    has_flex_elem_geom_contact_ipc: bool,
     has_flex_flex_collide: bool,
     has_flex_flex_contact: bool,
+    has_flex_flex_contact_ipc: bool,
     has_flex_geom_contact: bool,
+    has_flex_geom_contact_ipc: bool,
     has_flex_ipc: bool,
     has_flex_ipc_interp: bool,
     has_flex_rod_box: bool,
     has_flex_selfcollide: bool,
+    has_flex_selfcollide_ipc: bool,
+    has_flex_selfcollide_native: bool,
     has_flex_snh: bool,
     has_flex_stiff: bool,
     has_flex_viscosity: bool,
@@ -4214,7 +4236,6 @@ def _step_shim(
     nflexrodhinge: int,
     nflexvert: int,
     ngeom: int,
-    nhfield: int,
     nhistory: int,
     njnt: int,
     nlight: int,
@@ -4954,14 +4975,21 @@ def _step_shim(
   _m.has_flex_2d_bending = has_flex_2d_bending
   _m.has_flex_edge_stiff_damp = has_flex_edge_stiff_damp
   _m.has_flex_elasticity = has_flex_elasticity
+  _m.has_flex_elem_geom_3d = has_flex_elem_geom_3d
+  _m.has_flex_elem_geom_3d_ipc = has_flex_elem_geom_3d_ipc
   _m.has_flex_elem_geom_contact = has_flex_elem_geom_contact
+  _m.has_flex_elem_geom_contact_ipc = has_flex_elem_geom_contact_ipc
   _m.has_flex_flex_collide = has_flex_flex_collide
   _m.has_flex_flex_contact = has_flex_flex_contact
+  _m.has_flex_flex_contact_ipc = has_flex_flex_contact_ipc
   _m.has_flex_geom_contact = has_flex_geom_contact
+  _m.has_flex_geom_contact_ipc = has_flex_geom_contact_ipc
   _m.has_flex_ipc = has_flex_ipc
   _m.has_flex_ipc_interp = has_flex_ipc_interp
   _m.has_flex_rod_box = has_flex_rod_box
   _m.has_flex_selfcollide = has_flex_selfcollide
+  _m.has_flex_selfcollide_ipc = has_flex_selfcollide_ipc
+  _m.has_flex_selfcollide_native = has_flex_selfcollide_native
   _m.has_flex_snh = has_flex_snh
   _m.has_flex_stiff = has_flex_stiff
   _m.has_flex_viscosity = has_flex_viscosity
@@ -5103,7 +5131,6 @@ def _step_shim(
   _m.nflexrodhinge = nflexrodhinge
   _m.nflexvert = nflexvert
   _m.ngeom = ngeom
-  _m.nhfield = nhfield
   _m.nhistory = nhistory
   _m.njnt = njnt
   _m.nlight = nlight
@@ -6837,14 +6864,21 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_flex_2d_bending,
       m._impl.has_flex_edge_stiff_damp,
       m._impl.has_flex_elasticity,
+      m._impl.has_flex_elem_geom_3d,
+      m._impl.has_flex_elem_geom_3d_ipc,
       m._impl.has_flex_elem_geom_contact,
+      m._impl.has_flex_elem_geom_contact_ipc,
       m._impl.has_flex_flex_collide,
       m._impl.has_flex_flex_contact,
+      m._impl.has_flex_flex_contact_ipc,
       m._impl.has_flex_geom_contact,
+      m._impl.has_flex_geom_contact_ipc,
       m._impl.has_flex_ipc,
       m._impl.has_flex_ipc_interp,
       m._impl.has_flex_rod_box,
       m._impl.has_flex_selfcollide,
+      m._impl.has_flex_selfcollide_ipc,
+      m._impl.has_flex_selfcollide_native,
       m._impl.has_flex_snh,
       m._impl.has_flex_stiff,
       m._impl.has_flex_viscosity,
@@ -6986,7 +7020,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.nflexrodhinge,
       m._impl.nflexvert,
       m.ngeom,
-      m.nhfield,
       m.nhistory,
       m.njnt,
       m.nlight,

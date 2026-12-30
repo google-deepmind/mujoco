@@ -1427,16 +1427,20 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.has_ellipsoid_geom = (mjm.geom_type == mujoco.mjtGeom.mjGEOM_ELLIPSOID).any()
   m.has_cylinder_geom = bool((mjm.geom_type == mujoco.mjtGeom.mjGEOM_CYLINDER).any())
   m.has_plane_geom = bool(mjm.ngeom > 0 and (mjm.geom_type == mujoco.mjtGeom.mjGEOM_PLANE).any())
-  m.has_flex_selfcollide = bool(
-    mjm.nflex > 0 and np.any((mjm.flex_selfcollide != 0) & ((mjm.flex_contype & mjm.flex_conaffinity) != 0))
+  ipc_per_flex = flex_ipc_mask & ipc_supported_mask
+  ipc_global = ipc_supported_mask
+  flex_self_compat = (
+    (mjm.flex_selfcollide != 0) & ((mjm.flex_contype & mjm.flex_conaffinity) != 0) if mjm.nflex > 0 else np.zeros(0, dtype=bool)
   )
+  m.has_flex_selfcollide = bool(mjm.nflex > 0 and np.any(flex_self_compat))
+  m.has_flex_selfcollide_native = bool(mjm.nflex > 0 and np.any(flex_self_compat & ~ipc_per_flex))
+  m.has_flex_selfcollide_ipc = bool(mjm.nflex > 0 and np.any(flex_self_compat & ~ipc_global))
   m.has_flex_flex_collide = sum(1 for f in range(mjm.nflex) if mjm.flex_bvhadr[f] >= 0) >= 2
-  # Precompute flex contact compatibility to skip heavy JIT kernels when no pair can collide.
+  # Precompute native (non-IPC) flex contact compatibility to skip heavy JIT kernels when no pair can collide.
   if mjm.nflex > 0 and mjm.ngeom > 0:
     flex_geom_compat = (
       (mjm.geom_contype[:, None] & mjm.flex_conaffinity[None, :]) | (mjm.geom_conaffinity[:, None] & mjm.flex_contype[None, :])
     ) != 0
-    m.has_flex_geom_contact = bool(np.any(flex_geom_compat))
     is_plane = mjm.geom_type == mujoco.mjtGeom.mjGEOM_PLANE
     # Keep in sync with _flex_narrowphase_elem_detect and MJ_FLEX_COLLISION_TABLE (non-plane).
     is_elem_geom = np.isin(
@@ -1450,21 +1454,42 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
         mujoco.mjtGeom.mjGEOM_MESH,
       ),
     )
-    m.has_flex_elem_geom_contact = bool(np.any(flex_geom_compat[is_elem_geom]))
+    # Keep in sync with collision_continuous.ipc_owns_flex_geom and _geom_supported.
+    is_static_geom = (mjm.geom_bodyid < 0) | (mjm.body_weldid[np.maximum(mjm.geom_bodyid, 0)] == 0)
+    is_ipc_geom = is_static_geom & (
+      is_plane | (is_elem_geom & ((mjm.geom_type != mujoco.mjtGeom.mjGEOM_MESH) | (mjm.geom_dataid >= 0)))
+    )
+    native_fg = flex_geom_compat & ~(is_ipc_geom[:, None] & ipc_per_flex[None, :])
+    native_fg_ipc = flex_geom_compat & ~(is_ipc_geom[:, None] & ipc_global[None, :])
+    is_3d_flex = mjm.flex_dim == 3
+    m.has_flex_geom_contact = bool(np.any(native_fg))
+    m.has_flex_geom_contact_ipc = bool(np.any(native_fg_ipc))
+    m.has_flex_elem_geom_contact = bool(np.any(native_fg[is_elem_geom]))
+    m.has_flex_elem_geom_contact_ipc = bool(np.any(native_fg_ipc[is_elem_geom]))
+    m.has_flex_elem_geom_3d = bool(np.any(native_fg[np.ix_(is_elem_geom, is_3d_flex)]))
+    m.has_flex_elem_geom_3d_ipc = bool(np.any(native_fg_ipc[np.ix_(is_elem_geom, is_3d_flex)]))
     m.flex_plane_id = np.nonzero(is_plane)[0].astype(np.int32)
     m.flex_geom_id = np.nonzero(is_elem_geom)[0].astype(np.int32)
   else:
     m.has_flex_geom_contact = False
+    m.has_flex_geom_contact_ipc = False
     m.has_flex_elem_geom_contact = False
+    m.has_flex_elem_geom_contact_ipc = False
+    m.has_flex_elem_geom_3d = False
+    m.has_flex_elem_geom_3d_ipc = False
     m.flex_plane_id = np.zeros(0, dtype=np.int32)
     m.flex_geom_id = np.zeros(0, dtype=np.int32)
   if mjm.nflex > 1:
     flex_flex_compat = (
       (mjm.flex_contype[:, None] & mjm.flex_conaffinity[None, :]) | (mjm.flex_conaffinity[:, None] & mjm.flex_contype[None, :])
     ) != 0
-    m.has_flex_flex_contact = bool(np.any(np.triu(flex_flex_compat, k=1)))
+    native_ff = flex_flex_compat & ~(ipc_per_flex[:, None] & ipc_per_flex[None, :])
+    native_ff_ipc = flex_flex_compat & ~(ipc_global[:, None] & ipc_global[None, :])
+    m.has_flex_flex_contact = bool(np.any(np.triu(native_ff, k=1)))
+    m.has_flex_flex_contact_ipc = bool(np.any(np.triu(native_ff_ipc, k=1)))
   else:
     m.has_flex_flex_contact = False
+    m.has_flex_flex_contact_ipc = False
   m.has_flex_elasticity = any(
     mjm.flex_interp[f] == 0 and mjm.flex_stiffnessadr[f] >= 0 and mjm.flex_elemnum[f] > 0 for f in range(mjm.nflex)
   )

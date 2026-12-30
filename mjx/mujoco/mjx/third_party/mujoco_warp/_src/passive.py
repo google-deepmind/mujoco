@@ -30,6 +30,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import ContactType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Data
 from mujoco.mjx.third_party.mujoco_warp._src.types import DeterminismType
 from mujoco.mjx.third_party.mujoco_warp._src.types import DisableBit
+from mujoco.mjx.third_party.mujoco_warp._src.types import EnableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import IntegratorType
 from mujoco.mjx.third_party.mujoco_warp._src.types import JointType
@@ -7835,7 +7836,11 @@ def passive(m: Model, d: Data, visc_state: Optional[FlexViscState] = None):
   d.qfrc_adhesion.zero_()
   if m.flg_adhesion and (not (m.opt.disableflags & DisableBit.CONTACT)) and m.nv > 0:
     # Match constraint.py so injected flex-flex and self-collision adhesive contacts are handled.
-    if m.has_flex_geom_contact or m.has_flex_selfcollide or m.has_flex_flex_contact:
+    if m.opt.enableflags & EnableBit.IPC:
+      has_flex = m.has_flex_geom_contact_ipc or m.has_flex_selfcollide_ipc or m.has_flex_flex_contact_ipc
+    else:
+      has_flex = m.has_flex_geom_contact or m.has_flex_selfcollide_native or m.has_flex_flex_contact
+    if has_flex:
       wp.launch(
         _qfrc_adhesion_flex(bool(m.has_1d_flex), m.nflexnode > 0, m.nv if det_atomics else 0, det_atomics),
         dim=d.naconmax,

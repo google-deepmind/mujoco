@@ -14,6 +14,7 @@
 # ==============================================================================
 
 """DO NOT EDIT. This file is auto-generated."""
+
 import dataclasses
 import functools
 import jax
@@ -22,7 +23,6 @@ from mujoco.mjx.warp import ffi
 import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
-
 
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
@@ -144,13 +144,19 @@ def _collision_shim(
     has_3d_flex: bool,
     has_cylinder_geom: bool,
     has_ellipsoid_geom: bool,
+    has_flex_elem_geom_3d: bool,
+    has_flex_elem_geom_3d_ipc: bool,
     has_flex_elem_geom_contact: bool,
+    has_flex_elem_geom_contact_ipc: bool,
     has_flex_flex_collide: bool,
     has_flex_flex_contact: bool,
+    has_flex_flex_contact_ipc: bool,
     has_flex_geom_contact: bool,
+    has_flex_geom_contact_ipc: bool,
     has_flex_ipc: bool,
     has_flex_rod_box: bool,
-    has_flex_selfcollide: bool,
+    has_flex_selfcollide_ipc: bool,
+    has_flex_selfcollide_native: bool,
     has_non_ipc_flex: bool,
     has_non_ipc_global_flex: bool,
     has_plane_geom: bool,
@@ -198,7 +204,6 @@ def _collision_shim(
     nflexelem: int,
     nflexvert: int,
     ngeom: int,
-    nhfield: int,
     nmesh: int,
     nmeshdegmax: int,
     nmeshface: int,
@@ -391,13 +396,19 @@ def _collision_shim(
   _m.has_3d_flex = has_3d_flex
   _m.has_cylinder_geom = has_cylinder_geom
   _m.has_ellipsoid_geom = has_ellipsoid_geom
+  _m.has_flex_elem_geom_3d = has_flex_elem_geom_3d
+  _m.has_flex_elem_geom_3d_ipc = has_flex_elem_geom_3d_ipc
   _m.has_flex_elem_geom_contact = has_flex_elem_geom_contact
+  _m.has_flex_elem_geom_contact_ipc = has_flex_elem_geom_contact_ipc
   _m.has_flex_flex_collide = has_flex_flex_collide
   _m.has_flex_flex_contact = has_flex_flex_contact
+  _m.has_flex_flex_contact_ipc = has_flex_flex_contact_ipc
   _m.has_flex_geom_contact = has_flex_geom_contact
+  _m.has_flex_geom_contact_ipc = has_flex_geom_contact_ipc
   _m.has_flex_ipc = has_flex_ipc
   _m.has_flex_rod_box = has_flex_rod_box
-  _m.has_flex_selfcollide = has_flex_selfcollide
+  _m.has_flex_selfcollide_ipc = has_flex_selfcollide_ipc
+  _m.has_flex_selfcollide_native = has_flex_selfcollide_native
   _m.has_non_ipc_flex = has_non_ipc_flex
   _m.has_non_ipc_global_flex = has_non_ipc_global_flex
   _m.has_plane_geom = has_plane_geom
@@ -445,7 +456,6 @@ def _collision_shim(
   _m.nflexelem = nflexelem
   _m.nflexvert = nflexvert
   _m.ngeom = ngeom
-  _m.nhfield = nhfield
   _m.nmesh = nmesh
   _m.nmeshdegmax = nmeshdegmax
   _m.nmeshface = nmeshface
@@ -804,13 +814,19 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_3d_flex,
       m._impl.has_cylinder_geom,
       m._impl.has_ellipsoid_geom,
+      m._impl.has_flex_elem_geom_3d,
+      m._impl.has_flex_elem_geom_3d_ipc,
       m._impl.has_flex_elem_geom_contact,
+      m._impl.has_flex_elem_geom_contact_ipc,
       m._impl.has_flex_flex_collide,
       m._impl.has_flex_flex_contact,
+      m._impl.has_flex_flex_contact_ipc,
       m._impl.has_flex_geom_contact,
+      m._impl.has_flex_geom_contact_ipc,
       m._impl.has_flex_ipc,
       m._impl.has_flex_rod_box,
-      m._impl.has_flex_selfcollide,
+      m._impl.has_flex_selfcollide_ipc,
+      m._impl.has_flex_selfcollide_native,
       m._impl.has_non_ipc_flex,
       m._impl.has_non_ipc_global_flex,
       m._impl.has_plane_geom,
@@ -858,7 +874,6 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.nflexelem,
       m._impl.nflexvert,
       m.ngeom,
-      m.nhfield,
       m.nmesh,
       m._impl.nmeshdegmax,
       m.nmeshface,

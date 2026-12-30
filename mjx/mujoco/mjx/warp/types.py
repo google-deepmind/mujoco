@@ -13,8 +13,10 @@
 # limitations under the License.
 # ==============================================================================
 """MJX Warp types.
+
 DO NOT EDIT. This file is auto-generated.
 """
+
 import dataclasses
 import typing
 from typing import Tuple
@@ -23,6 +25,7 @@ from jax import tree_util
 from jax.interpreters import batching
 from mujoco.mjx._src import dataclasses as mjx_dataclasses
 import numpy as np
+
 if typing.TYPE_CHECKING:
   GraphMode = int
 
@@ -494,14 +497,21 @@ class ModelWarp(PyTreeNode):
   has_flex_2d_bending: bool
   has_flex_edge_stiff_damp: bool
   has_flex_elasticity: bool
+  has_flex_elem_geom_3d: bool
+  has_flex_elem_geom_3d_ipc: bool
   has_flex_elem_geom_contact: bool
+  has_flex_elem_geom_contact_ipc: bool
   has_flex_flex_collide: bool
   has_flex_flex_contact: bool
+  has_flex_flex_contact_ipc: bool
   has_flex_geom_contact: bool
+  has_flex_geom_contact_ipc: bool
   has_flex_ipc: bool
   has_flex_ipc_interp: bool
   has_flex_rod_box: bool
   has_flex_selfcollide: bool
+  has_flex_selfcollide_ipc: bool
+  has_flex_selfcollide_native: bool
   has_flex_snh: bool
   has_flex_stiff: bool
   has_flex_viscosity: bool
@@ -951,6 +961,7 @@ DATA_NON_VMAP = {
     'njmax_pad',
     'nworld',
 }
+
 
 def _to_elt(cont, _, d, axis):
   return DataWarp(**{
@@ -1578,14 +1589,21 @@ _NDIM = {
         'has_flex_2d_bending': 0,
         'has_flex_edge_stiff_damp': 0,
         'has_flex_elasticity': 0,
+        'has_flex_elem_geom_3d': 0,
+        'has_flex_elem_geom_3d_ipc': 0,
         'has_flex_elem_geom_contact': 0,
+        'has_flex_elem_geom_contact_ipc': 0,
         'has_flex_flex_collide': 0,
         'has_flex_flex_contact': 0,
+        'has_flex_flex_contact_ipc': 0,
         'has_flex_geom_contact': 0,
+        'has_flex_geom_contact_ipc': 0,
         'has_flex_ipc': 0,
         'has_flex_ipc_interp': 0,
         'has_flex_rod_box': 0,
         'has_flex_selfcollide': 0,
+        'has_flex_selfcollide_ipc': 0,
+        'has_flex_selfcollide_native': 0,
         'has_flex_snh': 0,
         'has_flex_stiff': 0,
         'has_flex_viscosity': 0,
@@ -2627,14 +2645,21 @@ _BATCH_DIM = {
         'has_flex_2d_bending': False,
         'has_flex_edge_stiff_damp': False,
         'has_flex_elasticity': False,
+        'has_flex_elem_geom_3d': False,
+        'has_flex_elem_geom_3d_ipc': False,
         'has_flex_elem_geom_contact': False,
+        'has_flex_elem_geom_contact_ipc': False,
         'has_flex_flex_collide': False,
         'has_flex_flex_contact': False,
+        'has_flex_flex_contact_ipc': False,
         'has_flex_geom_contact': False,
+        'has_flex_geom_contact_ipc': False,
         'has_flex_ipc': False,
         'has_flex_ipc_interp': False,
         'has_flex_rod_box': False,
         'has_flex_selfcollide': False,
+        'has_flex_selfcollide_ipc': False,
+        'has_flex_selfcollide_native': False,
         'has_flex_snh': False,
         'has_flex_stiff': False,
         'has_flex_viscosity': False,

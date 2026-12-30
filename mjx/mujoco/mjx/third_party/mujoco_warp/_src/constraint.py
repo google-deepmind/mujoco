@@ -7257,7 +7257,10 @@ def _make_rows(
       )
 
     # contact
-    has_flex = m.has_flex_geom_contact or m.has_flex_selfcollide or m.has_flex_flex_contact
+    if m.opt.enableflags & types.EnableBit.IPC:
+      has_flex = m.has_flex_geom_contact_ipc or m.has_flex_selfcollide_ipc or m.has_flex_flex_contact_ipc
+    else:
+      has_flex = m.has_flex_geom_contact or m.has_flex_selfcollide_native or m.has_flex_flex_contact
     if contacts is not False and not (m.opt.disableflags & types.DisableBit.CONTACT) and (m.ngeom > 0 or has_flex):
       nmaxdim = int(m.nmaxpyramid) if m.opt.cone == types.ConeType.PYRAMIDAL else int(m.nmaxcondim)
 
