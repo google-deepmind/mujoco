@@ -15,7 +15,6 @@
 #include "test/compare_model.h"
 
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -63,6 +62,29 @@ auto Compare(T val1, T val2) {
              : error;
 }
 
+bool ShouldCompare(std::string_view name) {
+  return !name.starts_with("bvh_") && !name.starts_with("flex_vert") &&
+         !name.starts_with("mesh_poly") && name != "flex_centered" &&
+         name != "flex_size" && name != "flexedge_length0" &&
+         name != "flexedge_invweight0" && !name.starts_with("flex_node");
+}
+
+template <typename T>
+void CompareArray(const T* a1, const T* a2, mjtSize nr, mjtSize nc,
+                  const char* name, mjtNum& maxdif, std::string& field) {
+  if (!ShouldCompare(name)) return;
+  for (mjtSize r = 0; r < nr; r++) {
+    for (mjtSize c = 0; c < nc; c++) {
+      mjtNum dif = Compare(a1[r * nc + c], a2[r * nc + c]);
+      if (dif > maxdif) {
+        maxdif = dif;
+        field = name;
+        field += " row: " + std::to_string(r) + " col: " + std::to_string(c);
+      }
+    }
+  }
+}
+
 }  // namespace
 
 mjtNum CompareModel(const mjModel* m1, const mjModel* m2, std::string& field) {
@@ -88,24 +110,8 @@ mjtNum CompareModel(const mjModel* m1, const mjModel* m2, std::string& field) {
   // those are sensitive to numerical differences when meshes are perfectly
   // symmetric.  Also skip flex fields derived from node local positions and
   // cell geometry that are not fully serialized to XML.
-#define X(type, name, nr, nc)                                             \
-  if (strncmp(#name, "bvh_", 4) && strncmp(#name, "flex_vert", 9) &&      \
-      strncmp(#name, "mesh_poly", 9) && strcmp(#name, "flex_centered") && \
-      strcmp(#name, "flex_size") && strcmp(#name, "flexedge_length0") &&  \
-      strcmp(#name, "flexedge_invweight0") &&                             \
-      strncmp(#name, "flex_node", 9)) {                                   \
-    for (int r = 0; r < m1->nr; r++) {                                    \
-      for (int c = 0; c < nc; c++) {                                      \
-        dif = Compare(m1->name[r * nc + c], m2->name[r * nc + c]);        \
-        if (dif > maxdif) {                                               \
-          maxdif = dif;                                                   \
-          field = #name;                                                  \
-          field += " row: " + std::to_string(r);                          \
-          field += " col: " + std::to_string(c);                          \
-        }                                                                 \
-      }                                                                   \
-    }                                                                     \
-  }  // NOLINT
+#define X(type, name, nr, nc) \
+  CompareArray(m1->name, m2->name, m1->nr, nc, #name, maxdif, field);
   MJMODEL_POINTERS
 #undef X
 
