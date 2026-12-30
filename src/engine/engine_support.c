@@ -546,7 +546,7 @@ mjtNum mj_geomDistance(const mjModel* m, mjData* d, int geom1, int geom2, mjtNum
   }
 
   // call collision function with distmax as margin
-  int num = func(m, d, con, g1, g2, distmax);
+  int num = mj_callCollision(func, m, d, con, g1, g2, distmax);
 
   // find smallest distance
   int smallest = -1;
