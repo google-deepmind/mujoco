@@ -337,6 +337,8 @@ Bug fixes
   trajectories with box-section rods can change.
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
+- Fixed ``mjx.Data.bind(...).set`` writing ``qfrc_applied`` and other joint-space forces to the wrong DOFs. Previously, it
+  used the joint id as the DOF address and wrote one value per joint, which is wrong for models with free or ball joints.
 
 .. mujoco-recent-releases::
 

@@ -537,13 +537,15 @@ class BindData(object):
       iter(value)
     except TypeError:
       value = [value]  # pyrefly: ignore[bad-assignment]
-    if name in ('qpos', 'qvel', 'qacc', 'mocap_pos', 'mocap_quat'):
+    if name in ('qpos', 'qvel', 'qacc', 'mocap_pos', 'mocap_quat') or (
+        name.startswith('qfrc_')
+    ):
       adr = num = 0
       if name == 'qpos':
         adr = self.model.jnt_qposadr[self.id]
         typ = self.model.jnt_type[self.id]
         num = sum((typ == jt) * jt.qpos_width() for jt in JointType)
-      elif name == 'qvel' or name == 'qacc':
+      elif name == 'qvel' or name == 'qacc' or name.startswith('qfrc_'):
         adr = self.model.jnt_dofadr[self.id]
         typ = self.model.jnt_type[self.id]
         num = sum((typ == jt) * jt.dof_width() for jt in JointType)
