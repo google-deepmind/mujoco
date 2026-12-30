@@ -5521,8 +5521,9 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
       &kutta_lift_coef, &magnus_lift_coef,
       virtual_mass, virtual_inertia);
 
-    // scales all forces, read from MJCF as boolean (0.0 or 1.0)
-    if (geom_interaction_coef == 0) {
+    // scales all forces, read from MJCF as boolean (0.0 or 1.0);
+    // under flg_dragonly, also skip negative values so B stays negative semidefinite
+    if (geom_interaction_coef == 0 || (flg_dragonly && geom_interaction_coef < 0)) {
       continue;
     }
 
@@ -5588,6 +5589,11 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
     if (!flg_dragonly &&
         m->opt.integrator == mjINT_IMPLICITFAST && !mj_isFreeBody(m, m->body_rootid[bodyid])) {
       mju_symmetrize(B, B, 6);
+    }
+
+    // scale by geom_interaction_coef (1.0 by default)
+    if (geom_interaction_coef != 1) {
+      mju_scl(B, B, geom_interaction_coef, 36);
     }
 
     if (is_sparse) {

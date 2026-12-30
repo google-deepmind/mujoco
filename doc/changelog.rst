@@ -337,6 +337,9 @@ Bug fixes
   trajectories with box-section rods can change.
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
+- Fixed ellipsoid fluid velocity derivatives to scale by ``mjModel.geom_fluid[12*i]`` (also in MuJoCo Warp).
+  Previously, non-unit interaction coefficients set programmatically (MJCF writes only ``0`` or ``1``) scaled
+  ellipsoid fluid forces without scaling their derivatives.
 
 .. mujoco-recent-releases::
 

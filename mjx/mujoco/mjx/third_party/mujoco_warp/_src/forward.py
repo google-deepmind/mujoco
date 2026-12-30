@@ -3461,9 +3461,10 @@ def _implicit_free_body(
           # 3x3 block projection of J^T @ B @ J
           offset = geom_pos - subtree_root
           J_T_B_J = _project_spatial_B(cdof_in, worldid, dof_adr, geom_rotT, offset, B00, B01, B10, B11)
+          dt_coef = timestep * coef
           for r in range(6):
             for c in range(6):
-              A[r, c] -= timestep * J_T_B_J[r, c]
+              A[r, c] -= dt_coef * J_T_B_J[r, c]
 
       elif body_mass[worldid % body_mass.shape[0], b] >= MJ_MINVAL:
         b_ipos = xipos_in[worldid, b]

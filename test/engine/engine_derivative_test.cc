@@ -384,6 +384,139 @@ TEST_F(DerivativeTest, FreeMhatRejectsArticulatedSubtree) {
   }
 }
 
+// ellipsoid fluid derivatives scale with geom_interaction_coef
+TEST_F(DerivativeTest, EllipsoidFluidInteractionCoef) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.01" density="2.5" viscosity="0.05" wind="1 -0.5 0.3"/>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom size=".05" mass=".5"/>
+        <geom type="ellipsoid" size=".08 .16 .3" pos=".03 -.02 .04"
+              euler="15 -25 35" fluidshape="ellipsoid"/>
+        <geom type="ellipsoid" size=".12 .07 .22" pos="-.04 .05 -.02"
+              euler="-20 10 -30" fluidshape="ellipsoid"/>
+      </body>
+      <body pos="1 0 0">
+        <joint axis="0 1 0"/>
+        <geom size=".05" mass=".5"/>
+        <geom type="ellipsoid" size=".09 .18 .25" pos="0 .04 -.12"
+              euler="25 15 -10" fluidshape="ellipsoid"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  ASSERT_EQ(model->nv, 7);
+  ASSERT_EQ(model->ngeom, 5);
+  const int nD = model->nD;
+  const int nC = model->nC;
+  const mjtNum qvel[7] = {static_cast<mjtNum>(0.8),  static_cast<mjtNum>(-0.4),
+                          static_cast<mjtNum>(0.6),  static_cast<mjtNum>(1.5),
+                          static_cast<mjtNum>(-1.1), static_cast<mjtNum>(0.7),
+                          static_cast<mjtNum>(-1.3)};
+  const mjtNum scale = static_cast<mjtNum>(2.3);
+  const int fluid_geoms[3] = {1, 2, 4};
+
+  auto set_coefs = [&](mjtNum c0, mjtNum c1, mjtNum c2) {
+    model->geom_fluid[mjNFLUID * fluid_geoms[0]] = c0;
+    model->geom_fluid[mjNFLUID * fluid_geoms[1]] = c1;
+    model->geom_fluid[mjNFLUID * fluid_geoms[2]] = c2;
+  };
+
+  auto eval_passive = [&](mjData* data, std::vector<mjtNum>* out) {
+    mj_resetData(model.get(), data);
+    mju_copy(data->qvel, qvel, model->nv);
+    mj_forward(model.get(), data);
+    mju_zero(data->qDeriv, nD);
+    mjd_passive_vel(model.get(), data);
+    out->assign(data->qDeriv, data->qDeriv + nD);
+  };
+
+  auto max_diff = [](const mjtNum* a, const mjtNum* b, int n) {
+    mjtNum err = 0;
+    for (int i = 0; i < n; i++) {
+      mjtNum diff = mju_abs(a[i] - b[i]);
+      if (std::isnan(diff)) return diff;
+      err = mju_max(err, diff);
+    }
+    return err;
+  };
+
+  MjDataPtr data = MakeData(model);
+  std::vector<mjtNum> qderiv_unit(nD), qderiv_scaled(nD), qderiv_expected(nD);
+  std::vector<mjtNum> qderiv_zero_mid(nD);
+
+  for (mjtJacobian sparsity : {mjJAC_DENSE, mjJAC_SPARSE}) {
+    model->opt.jacobian = sparsity;
+    for (mjtIntegrator integrator : {mjINT_IMPLICITFAST, mjINT_IMPLICIT}) {
+      model->opt.integrator = integrator;
+      set_coefs(1, 1, 1);
+      eval_passive(data.get(), &qderiv_unit);
+      ASSERT_GT(mju_norm(qderiv_unit.data(), nD), 0.1);
+
+      set_coefs(scale, scale, scale);
+      eval_passive(data.get(), &qderiv_scaled);
+      mju_scl(qderiv_expected.data(), qderiv_unit.data(), scale, nD);
+      EXPECT_NEAR(max_diff(qderiv_scaled.data(), qderiv_expected.data(), nD), 0,
+                  MjTol(5e-15, 2e-6));
+    }
+
+    // mixed non-unit coefficients and a zeroed second geom match FD
+    set_coefs(1, 0, 1);
+    eval_passive(data.get(), &qderiv_zero_mid);
+    EXPECT_GT(max_diff(qderiv_unit.data(), qderiv_zero_mid.data(), nD), 0.05);
+
+    for (mjtNum c1 : {static_cast<mjtNum>(0), static_cast<mjtNum>(0.4)}) {
+      set_coefs(scale, c1, static_cast<mjtNum>(0.7));
+      eval_passive(data.get(), &qderiv_scaled);
+      mju_zero(data->qDeriv, nD);
+      mjd_passive_velFD(model.get(), data.get(), MjEps(1e-6, 1e-4));
+      EXPECT_NEAR(max_diff(qderiv_scaled.data(), data->qDeriv, nD), 0,
+                  MjTol(3e-5, 1e-2));
+    }
+  }
+
+  // discrete integrator (flg_dragonly = 1 via engine_metric) scales linearly
+  model->opt.jacobian = mjJAC_SPARSE;
+  model->opt.integrator = mjINT_DISCRETE;
+  MjDataPtr data_disc = MakeData(model);
+
+  auto eval_efm = [&](std::vector<mjtNum>* out) {
+    mj_resetData(model.get(), data_disc.get());
+    mju_copy(data_disc->qvel, qvel, model->nv);
+    mj_forward(model.get(), data_disc.get());
+    ASSERT_THAT(data_disc->efm_fluid, NotNull());
+    out->assign(data_disc->efm_fluid, data_disc->efm_fluid + nC);
+  };
+
+  std::vector<mjtNum> efm_unit, efm_zero_mid, efm_scaled, efm_expected(nC);
+  set_coefs(1, 1, 1);
+  eval_efm(&efm_unit);
+  ASSERT_EQ(efm_unit.size(), nC);
+  ASSERT_GT(mju_norm(efm_unit.data(), nC), 1e-4);
+
+  set_coefs(1, 0, 1);
+  eval_efm(&efm_zero_mid);
+  ASSERT_EQ(efm_zero_mid.size(), nC);
+  EXPECT_GT(max_diff(efm_unit.data(), efm_zero_mid.data(), nC), 1e-5);
+
+  set_coefs(scale, 0, scale);
+  eval_efm(&efm_scaled);
+  ASSERT_EQ(efm_scaled.size(), nC);
+  mju_scl(efm_expected.data(), efm_zero_mid.data(), scale, nC);
+  EXPECT_NEAR(max_diff(efm_scaled.data(), efm_expected.data(), nC), 0,
+              MjTol(1e-16, 1e-8));
+
+  // negative sibling coefficient is skipped under flg_dragonly to preserve NSD
+  set_coefs(1, -2, 1);
+  eval_efm(&efm_scaled);
+  EXPECT_EQ(efm_scaled, efm_zero_mid);
+}
+
 // disabled actuators do not contribute to d_qfrc_actuator/d_qvel
 TEST_F(DerivativeTest, DisabledActuators) {
   // model with only a position actuator

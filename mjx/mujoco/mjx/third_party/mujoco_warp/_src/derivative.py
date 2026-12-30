@@ -1531,7 +1531,7 @@ def _deriv_ellipsoid_fluid(
     Bj_lin = B10 @ la_j + B11 @ ll_j
 
     # J_i^T @ (B @ J_j) = la_i . Bj_ang + ll_i . Bj_lin
-    qderiv_contrib += wp.dot(la_i, Bj_ang) + wp.dot(ll_i, Bj_lin)
+    qderiv_contrib += coef * (wp.dot(la_i, Bj_ang) + wp.dot(ll_i, Bj_lin))
 
   return qderiv_contrib
 
