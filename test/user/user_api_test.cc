@@ -216,6 +216,79 @@ TEST_F(MujocoTest, AttachAndChildDeletion) {
   mj_deleteSpec(parent_spec);
 }
 
+TEST_F(MujocoTest, DeleteParentBeforeChildInvalidatesAttachedFrame) {
+  mjSpec* child = mj_makeSpec();
+  mjsBody* child_world = mjs_findBody(child, "world");
+  mjsFrame* frame = mjs_addFrame(child_world, nullptr);
+  mjsGeom* geom = mjs_addGeom(child_world, nullptr);
+
+  mjSpec* parent = mj_makeSpec();
+  mjsBody* parent_world = mjs_findBody(parent, "world");
+  mjsFrame* parent_frame = mjs_addFrame(parent_world, nullptr);
+  ASSERT_THAT(mjs_attach(parent_frame->element, frame->element, "p_", ""),
+              NotNull())
+      << mjs_getError(parent);
+
+  // Deleting parent leaves frame alive in child's list with a null model
+  // handle.
+  mj_deleteSpec(parent);
+
+  mjsElement* found = mjs_firstElement(child, mjOBJ_FRAME);
+  ASSERT_EQ(found, frame->element);
+  EXPECT_EQ(mjs_getSpec(found), nullptr);
+  EXPECT_EQ(mjs_getOriginSpec(found), nullptr);
+  EXPECT_EQ(mjs_getCompiler(found), nullptr);
+  EXPECT_EQ(mjs_getDefault(found), nullptr);
+  EXPECT_EQ(mjs_setName(found, "renamed"), -1);
+  EXPECT_EQ(mjs_setFrame(geom->element, frame), -1);
+  EXPECT_EQ(mjs_delete(child, found), -1);
+
+  mjSpec* other = mj_makeSpec();
+  mjsBody* other_world = mjs_findBody(other, "world");
+  EXPECT_EQ(mjs_attach(other_world->element, found, "", ""), nullptr);
+  EXPECT_STREQ(mjs_getError(other),
+               "Error: Child element is not attached to a live spec.");
+
+  mjSpec* copy = mj_copySpec(child);
+  EXPECT_THAT(copy, NotNull());
+  mj_deleteSpec(copy);
+  mj_deleteSpec(other);
+  mj_deleteSpec(child);
+}
+
+TEST_F(MujocoTest, DeleteParentInvalidatesBodyRemovedBeforeTeardown) {
+  mjSpec* child = mj_makeSpec();
+  mjsBody* outer = mjs_addBody(mjs_findBody(child, "world"), nullptr);
+  mjsBody* body = mjs_addBody(outer, nullptr);
+
+  mjSpec* parent = mj_makeSpec();
+  mjsFrame* parent_frame = mjs_addFrame(mjs_findBody(parent, "world"), nullptr);
+  mjsElement* attached =
+      mjs_attach(parent_frame->element, body->element, "p_", "");
+  ASSERT_THAT(attached, NotNull()) << mjs_getError(parent);
+
+  // Remove body from parent before deleting parent; child still holds a ref.
+  ASSERT_EQ(mjs_delete(parent, attached), 0) << mjs_getError(parent);
+  mj_deleteSpec(parent);
+
+  EXPECT_EQ(mjs_getSpec(body->element), nullptr);
+  EXPECT_EQ(mjs_addGeom(body, nullptr), nullptr);
+  EXPECT_EQ(mjs_adoptInertial(body, nullptr), -1);
+  mjsBody* body_ptr = body;
+  EXPECT_EQ(mjs_bodyToFrame(&body_ptr), nullptr);
+  EXPECT_EQ(body_ptr, body);
+
+  // Attaching the unattached outer body by reference still rejects the moved
+  // (now orphaned) descendant.
+  mjSpec* other = mj_makeSpec();
+  mjsFrame* other_frame = mjs_addFrame(mjs_findBody(other, "world"), nullptr);
+  EXPECT_EQ(mjs_attach(other_frame->element, outer->element, "o_", ""),
+            nullptr);
+
+  mj_deleteSpec(other);
+  mj_deleteSpec(child);
+}
+
 TEST_F(MujocoTest, OriginSpecInvariantToAttachment) {
   mjSpec* child_spec = mj_makeSpec();
   mjsBody* child_world = mjs_findBody(child_spec, "world");

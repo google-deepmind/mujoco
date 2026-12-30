@@ -1907,7 +1907,7 @@ MJAPI int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, in
 
 //---------------------------------- Find and get utilities ----------------------------------------
 
-// Get spec from element.
+// Get spec from element; return NULL if unattached or its spec has been deleted.
 MJAPI mjSpec* mjs_getSpec(const mjsElement* element);
 
 // Get spec that originally defined an element.

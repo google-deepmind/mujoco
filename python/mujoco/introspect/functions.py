@@ -11942,7 +11942,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Get spec from element.',
+         doc='Get spec from element; return NULL if unattached or its spec has been deleted.',  # pylint: disable=line-too-long
      )),
     ('mjs_getOriginSpec',
      FunctionDecl(

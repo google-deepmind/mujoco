@@ -6468,7 +6468,7 @@ Find and get utilities
 
 .. mujoco-include:: mjs_getSpec
 
-Get spec from element.
+Get spec from element; return NULL if unattached or its spec has been deleted.
 
 .. _mjs_getOriginSpec:
 

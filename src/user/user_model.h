@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -434,7 +435,9 @@ class mjCModel : public mjCModel_, private mjSpec {
   }
 
  private:
-  std::atomic<int> refcount{1};
+  friend class mjCModelRef;
+  std::shared_ptr<mjCModel*> self_{std::make_shared<mjCModel*>(this)};
+  std::atomic<int>           refcount{1};
 
   // settings for each defaults class
   std::vector<mjCDef*> defaults_;
@@ -640,4 +643,11 @@ class mjCModel : public mjCModel_, private mjSpec {
   std::vector<std::string> inplacekeys_;       // stored names of the keyframes which stay in place
   std::unordered_map<const mjsCompiler*, mjSpec*> compiler2spec_;  // map from compiler to spec
 };
+
+inline mjCModelRef::mjCModelRef(mjCModel* model) : slot_(model ? model->self_ : nullptr) {}
+
+inline mjCModelRef& mjCModelRef::operator=(mjCModel* model) {
+  slot_ = model ? model->self_ : nullptr;
+  return *this;
+}
 #endif  // MUJOCO_SRC_USER_USER_MODEL_H_

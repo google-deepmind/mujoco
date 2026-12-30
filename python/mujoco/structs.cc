@@ -681,8 +681,12 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   mjModel.def(                                                       \
       "bind_scalar",                                                 \
       [](MjModelWrapper& m, spectype& spec) {                        \
-        if (mjs_getSpec(spec.element)->element->signature !=         \
-            m.get()->signature) {                                    \
+        const mjSpec* owner = mjs_getSpec(spec.element);             \
+        if (!owner) {                                                \
+          throw py::value_error(                                     \
+              "Element is not attached to a spec.");                 \
+        }                                                            \
+        if (owner->element->signature != m.get()->signature) {       \
           throw py::value_error(                                     \
               "The mjSpec does not match mjModel. Please recompile " \
               "the mjSpec.");                                        \
@@ -1172,8 +1176,12 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   mjData.def(                                                       \
       "bind_scalar",                                                \
       [](MjDataWrapper& d, spectype& spec) {                        \
-        if (mjs_getSpec(spec.element)->element->signature !=        \
-            d.get()->signature) {                                   \
+        const mjSpec* owner = mjs_getSpec(spec.element);            \
+        if (!owner) {                                               \
+          throw py::value_error(                                    \
+              "Element is not attached to a spec.");                \
+        }                                                           \
+        if (owner->element->signature != d.get()->signature) {      \
           throw py::value_error(                                    \
               "The mjSpec does not match mjData. Please recompile " \
               "the mjSpec.");                                       \

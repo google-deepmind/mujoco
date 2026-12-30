@@ -268,7 +268,7 @@ void mjCModel::CopyList(std::vector<T*>&       dest,
     element->model = this;
     if (copying_ && compiled && resolves(element, this)) { return; }
     if (copying_) { baseline_ = false; }
-    element->NameSpace(source_model);
+    if (source_model) { element->NameSpace(source_model); }
     element->CopyFromSpec();
     element->ResolveReferences(this);
   };
@@ -477,7 +477,7 @@ void mjCModel::CopyPlugin(const std::vector<mjCPlugin*>& source, const std::vect
     if (plugin->name.empty() && plugin->model == this) { continue; }
     mjCPlugin* candidate = new mjCPlugin(*plugin);
     candidate->model     = this;
-    candidate->NameSpace(plugin->model);
+    if (plugin->model) { candidate->NameSpace(plugin->model); }
     bool referenced = instances.find(candidate->name) != instances.end();
     auto same_name  = [candidate](const mjCPlugin* dest) { return dest->name == candidate->name; };
     bool instance_exists =
@@ -1341,6 +1341,9 @@ mjCModel::~mjCModel() {
   // do not rebuild lists if we are in the process of deleting the model
   compiled = false;
 
+  // invalidate all weak handles referencing this model
+  *self_ = nullptr;
+
   // delete kinematic tree and all objects allocated in it
   bodies_[0]->Release();
 
@@ -1810,7 +1813,7 @@ mjCDef* mjCModel::AddDefault(string name, mjCDef* parent) {
   }
 
   // create new object
-  mjCDef* def = new mjCDef(parent ? parent->model : this);
+  mjCDef* def = new mjCDef(parent ? parent->model.get() : this);
   defaults_.push_back(def);
   def->id = thisid;
 

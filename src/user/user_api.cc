@@ -617,7 +617,7 @@ static mjsElement* AttachElement(Parent*      parent,
     mutable_child->prefix = oldprefix;
     mutable_child->suffix = oldsuffix;
   }
-  if (!result) {
+  if (!result && mutable_child->model) {
     mutable_child->model->prefix.clear();
     mutable_child->model->suffix.clear();
   }
@@ -690,12 +690,19 @@ mjsElement* mjs_attach(mjsElement*       parent,
     mju_error("child element is null");
     return nullptr;
   }
-  mjCModel*     model      = static_cast<mjCModel*>(mjs_getSpec(parent)->element);
+  mjSpec* parent_spec = mjs_getSpec(parent);
+  if (!parent_spec) { return nullptr; }
+  mjCModel*     model      = static_cast<mjCModel*>(parent_spec->element);
   const mjSpec* child_spec = nullptr;
   if (child->elemtype == mjOBJ_MODEL) {
     child_spec = &(static_cast<const mjCModel*>(child)->spec);
   } else {
-    child_spec = &(static_cast<const mjCBase*>(child)->model->spec);
+    const mjCModel* child_model = static_cast<const mjCBase*>(child)->model;
+    if (!child_model) {
+      model->SetError(mjCError(0, "Child element is not attached to a live spec."));
+      return nullptr;
+    }
+    child_spec = &child_model->spec;
   }
 
   // the elements of a spec attached by reference are now in the spec it was attached to
@@ -972,28 +979,35 @@ int mjs_delete(mjSpec* s, mjsElement* element) {
 
 // add child body to body, return child spec
 mjsBody* mjs_addBody(mjsBody* bodyspec, const mjsDefault* defspec) {
-  mjCBody* body = static_cast<mjCBody*>(bodyspec->element)->AddBody(UnwrapDefault(defspec));
+  mjCBody* parent = static_cast<mjCBody*>(bodyspec->element);
+  if (!parent->model) { return nullptr; }
+  mjCBody* body = parent->AddBody(UnwrapDefault(defspec));
   return &body->spec;
 }
 
 
 // add site to body, return site spec
 mjsSite* mjs_addSite(mjsBody* bodyspec, const mjsDefault* defspec) {
-  mjCSite* site = static_cast<mjCBody*>(bodyspec->element)->AddSite(UnwrapDefault(defspec));
+  mjCBody* parent = static_cast<mjCBody*>(bodyspec->element);
+  if (!parent->model) { return nullptr; }
+  mjCSite* site = parent->AddSite(UnwrapDefault(defspec));
   return &site->spec;
 }
 
 
 // add joint to body
 mjsJoint* mjs_addJoint(mjsBody* bodyspec, const mjsDefault* defspec) {
-  mjCJoint* joint = static_cast<mjCBody*>(bodyspec->element)->AddJoint(UnwrapDefault(defspec));
+  mjCBody* parent = static_cast<mjCBody*>(bodyspec->element);
+  if (!parent->model) { return nullptr; }
+  mjCJoint* joint = parent->AddJoint(UnwrapDefault(defspec));
   return &joint->spec;
 }
 
 
 // add free joint to body
 mjsJoint* mjs_addFreeJoint(mjsBody* bodyspec) {
-  mjCBody*  body  = static_cast<mjCBody*>(bodyspec->element);
+  mjCBody* body = static_cast<mjCBody*>(bodyspec->element);
+  if (!body->model) { return nullptr; }
   mjCJoint* joint = body->AddFreeJoint();
   return &joint->spec;
 }
@@ -1001,21 +1015,27 @@ mjsJoint* mjs_addFreeJoint(mjsBody* bodyspec) {
 
 // add geom to body
 mjsGeom* mjs_addGeom(mjsBody* bodyspec, const mjsDefault* defspec) {
-  mjCGeom* geom = static_cast<mjCBody*>(bodyspec->element)->AddGeom(UnwrapDefault(defspec));
+  mjCBody* parent = static_cast<mjCBody*>(bodyspec->element);
+  if (!parent->model) { return nullptr; }
+  mjCGeom* geom = parent->AddGeom(UnwrapDefault(defspec));
   return &geom->spec;
 }
 
 
 // add camera to body
 mjsCamera* mjs_addCamera(mjsBody* bodyspec, const mjsDefault* defspec) {
-  mjCCamera* camera = static_cast<mjCBody*>(bodyspec->element)->AddCamera(UnwrapDefault(defspec));
+  mjCBody* parent = static_cast<mjCBody*>(bodyspec->element);
+  if (!parent->model) { return nullptr; }
+  mjCCamera* camera = parent->AddCamera(UnwrapDefault(defspec));
   return &camera->spec;
 }
 
 
 // add light to body
 mjsLight* mjs_addLight(mjsBody* bodyspec, const mjsDefault* defspec) {
-  mjCLight* light = static_cast<mjCBody*>(bodyspec->element)->AddLight(UnwrapDefault(defspec));
+  mjCBody* parent = static_cast<mjCBody*>(bodyspec->element);
+  if (!parent->model) { return nullptr; }
+  mjCLight* light = parent->AddLight(UnwrapDefault(defspec));
   return &light->spec;
 }
 
@@ -1140,6 +1160,7 @@ mjsFlex* mjs_makeFlexDefault(mjsBody*          body,
   }
 
   mjCModel* model = static_cast<mjCBody*>(body->element)->model;
+  if (!model) { return nullptr; }
 
   // create temporary flexcomp, inheriting defspec, parent body's default class, or main
   mjCFlexcomp       fcomp;
@@ -1211,7 +1232,8 @@ mjsFlex* mjs_makeFlexDefault(mjsBody*          body,
 mjsFrame* mjs_addFrame(mjsBody* bodyspec, mjsFrame* parentframe) {
   mjCFrame* parentframeC = 0;
   if (parentframe) { parentframeC = static_cast<mjCFrame*>(parentframe->element); }
-  mjCBody*  body   = static_cast<mjCBody*>(bodyspec->element);
+  mjCBody* body = static_cast<mjCBody*>(bodyspec->element);
+  if (!body->model) { return nullptr; }
   mjCFrame* frameC = body->AddFrame(parentframeC);
   frameC->SetParent(body);
   return &frameC->spec;
@@ -1258,7 +1280,8 @@ mjsMaterial* mjs_addMaterial(mjSpec* s, const mjsDefault* defspec) {
 int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, int nparams) {
   mjCMesh*  meshC = static_cast<mjCMesh*>(mesh->element);
   mjCModel* m     = meshC->model;
-  auto      fail  = [m](const char* msg) {
+  if (!m) { return -1; }
+  auto fail = [m](const char* msg) {
     m->SetError(mjCError(0, "%s", msg));
     return -1;
   };
@@ -1464,6 +1487,7 @@ mjsTendon* mjs_addTendon(mjSpec* s, const mjsDefault* defspec) {
 // wrap site using tendon
 mjsWrap* mjs_wrapSite(mjsTendon* tendonspec, const char* name) {
   mjCTendon* tendon = static_cast<mjCTendon*>(tendonspec->element);
+  if (!tendon->model) { return nullptr; }
   tendon->WrapSite(name);
   return &tendon->path.back()->spec;
 }
@@ -1472,6 +1496,7 @@ mjsWrap* mjs_wrapSite(mjsTendon* tendonspec, const char* name) {
 // wrap geom using tendon
 mjsWrap* mjs_wrapGeom(mjsTendon* tendonspec, const char* name, const char* sidesite) {
   mjCTendon* tendon = static_cast<mjCTendon*>(tendonspec->element);
+  if (!tendon->model) { return nullptr; }
   tendon->WrapGeom(name, sidesite);
   return &tendon->path.back()->spec;
 }
@@ -1480,6 +1505,7 @@ mjsWrap* mjs_wrapGeom(mjsTendon* tendonspec, const char* name, const char* sides
 // wrap joint using tendon
 mjsWrap* mjs_wrapJoint(mjsTendon* tendonspec, const char* name, double coef) {
   mjCTendon* tendon = static_cast<mjCTendon*>(tendonspec->element);
+  if (!tendon->model) { return nullptr; }
   tendon->WrapJoint(name, coef);
   return &tendon->path.back()->spec;
 }
@@ -1488,6 +1514,7 @@ mjsWrap* mjs_wrapJoint(mjsTendon* tendonspec, const char* name, double coef) {
 // wrap pulley using tendon
 mjsWrap* mjs_wrapPulley(mjsTendon* tendonspec, double divisor) {
   mjCTendon* tendon = static_cast<mjCTendon*>(tendonspec->element);
+  if (!tendon->model) { return nullptr; }
   tendon->WrapPulley(divisor);
   return &tendon->path.back()->spec;
 }
@@ -2003,14 +2030,17 @@ const char* mjs_setToDCMotor(mjsActuator* actuator,
 
 // get spec from element
 mjSpec* mjs_getSpec(const mjsElement* element) {
-  return &(static_cast<const mjCBase*>(element)->model->spec);
+  if (!element) { return nullptr; }
+  mjCModel* model = static_cast<const mjCBase*>(element)->model;
+  return model ? &model->spec : nullptr;
 }
 
 
 // get spec that originally defined an element
 // contrary to mjs_getSpec, this does not change after attachment
 mjSpec* mjs_getOriginSpec(const mjsElement* element) {
-  const mjCModel*    model    = static_cast<const mjCBase*>(element)->model;
+  const mjCModel* model = static_cast<const mjCBase*>(element)->model;
+  if (!model) { return nullptr; }
   const mjsCompiler* compiler = static_cast<const mjCBase*>(element)->compiler;
   return model->FindSpec(compiler);
 }
@@ -2018,7 +2048,8 @@ mjSpec* mjs_getOriginSpec(const mjsElement* element) {
 
 // get compiler options that apply to an element
 mjsCompiler* mjs_getCompiler(const mjsElement* element) {
-  return static_cast<const mjCBase*>(element)->compiler;
+  const mjCBase* base = static_cast<const mjCBase*>(element);
+  return base->model ? base->compiler : nullptr;
 }
 
 
@@ -2031,7 +2062,8 @@ mjSpec* mjs_findSpec(const mjSpec* s, const char* name) {
 
 // get default
 mjsDefault* mjs_getDefault(const mjsElement* element) {
-  const mjCModel*    model     = static_cast<const mjCBase*>(element)->model;
+  const mjCModel* model = static_cast<const mjCBase*>(element)->model;
+  if (!model) { return nullptr; }
   const std::string& classname = static_cast<const mjCBase*>(element)->classname;
   auto               it        = model->def_map.find(classname);
   return (it != model->def_map.end()) ? &it->second->spec : nullptr;
@@ -2136,6 +2168,7 @@ int mjs_setFrame(mjsElement* dest, mjsFrame* frame) {
   if (!frame || !dest) { return -1; }
   mjCFrame* frameC = static_cast<mjCFrame*>(frame->element);
   mjCBase*  baseC  = static_cast<mjCBase*>(dest);
+  if (!baseC->model || !frameC->model) { return -1; }
   try {
     baseC->SetFrame(frameC);
     return 0;
@@ -2183,6 +2216,7 @@ int mjs_dedupAssets(mjSpec* s) {
 int mjs_adoptInertial(mjsBody* bodyspec, const mjVFS* vfs) {
   mjCBody*  body  = static_cast<mjCBody*>(bodyspec->element);
   mjCModel* model = body->model;
+  if (!model) { return -1; }
   try {
     if (!body->GetParent()) { throw mjCError(body, "the world body has no inertial"); }
     int inertiafromgeom = mjs_getCompiler(bodyspec->element)->inertiafromgeom;
@@ -2208,13 +2242,14 @@ int mjs_adoptInertial(mjsBody* bodyspec, const mjVFS* vfs) {
 // transform body into a frame
 mjsFrame* mjs_bodyToFrame(mjsBody** body) {
   mjCBody* bodyC = static_cast<mjCBody*>((*body)->element);
+  if (!bodyC->model) { return nullptr; }
   try {
     mjCFrame* frameC  = bodyC->ToFrame();
     *bodyC->model    -= (*body)->element;
     *body             = nullptr;
     return &frameC->spec;
   } catch (mjCError& e) {
-    bodyC->model->SetError(e);
+    if (bodyC->model) { bodyC->model->SetError(e); }
     return nullptr;
   }
 }
@@ -2352,7 +2387,7 @@ mjsElement* mjs_firstChild(const mjsBody* body, mjtObj type, int recurse) {
   try {
     return bodyC->NextChild(NULL, type, recurse);
   } catch (mjCError& e) {
-    bodyC->model->SetError(e);
+    if (bodyC->model) { bodyC->model->SetError(e); }
     return nullptr;
   }
 }
@@ -2364,7 +2399,7 @@ mjsElement* mjs_nextChild(const mjsBody* body, const mjsElement* child, int recu
   try {
     return bodyC->NextChild(child, child->elemtype, recurse);
   } catch (mjCError& e) {
-    bodyC->model->SetError(e);
+    if (bodyC->model) { bodyC->model->SetError(e); }
     return nullptr;
   }
 }
@@ -2407,6 +2442,7 @@ mjsElement* mjs_getWrapTarget(const mjsWrap* wrap) {
       return nullptr;
   }
   const mjSpec* spec = mjs_getSpec(wrap->element);
+  if (!spec) { return nullptr; }
   return mjs_findElement(spec, type, cwrap->name.c_str());
 }
 
@@ -2421,7 +2457,8 @@ mjsSite* mjs_getWrapSideSite(const mjsWrap* wrap) {
   }
 
   const mjSpec* spec = mjs_getSpec(wrap->element);
-  mjsElement*   site = mjs_findElement(spec, mjOBJ_SITE, cwrap->sidesite.c_str());
+  if (!spec) { return nullptr; }
+  mjsElement* site = mjs_findElement(spec, mjOBJ_SITE, cwrap->sidesite.c_str());
   if (site == nullptr) {
     mju_warning("Could not find side site %s for wrap %s in spec",
                 cwrap->sidesite.c_str(),
@@ -2614,6 +2651,7 @@ int mjs_setName(mjsElement* element, const char* name) {
     return 0;
   }
   mjCBase* baseC = static_cast<mjCBase*>(element);
+  if (!baseC->model) { return -1; }
   try {
     baseC->model->CheckNameChange(element->elemtype, baseC->name, name);
   } catch (mjCError& e) {
@@ -2928,9 +2966,9 @@ void _mjPRIVATE_addRefElement(mjsElement* element) {
     static_cast<mjCDef*>(element)->AddRef();
     return;
   }
-  // embedded sub-elements inside mjCDef are by-value members with model == nullptr
+  // embedded sub-elements inside mjCDef are by-value members that were never bound to a model
   mjCBase* base = static_cast<mjCBase*>(element);
-  if (base->model) { base->AddRef(); }
+  if (base->model.managed()) { base->AddRef(); }
 }
 
 
@@ -2941,7 +2979,7 @@ void _mjPRIVATE_releaseElement(mjsElement* element) {
     static_cast<mjCDef*>(element)->Release();
     return;
   }
-  // embedded sub-elements inside mjCDef are by-value members with model == nullptr
+  // embedded sub-elements inside mjCDef are by-value members that were never bound to a model
   mjCBase* base = static_cast<mjCBase*>(element);
-  if (base->model) { base->Release(); }
+  if (base->model.managed()) { base->Release(); }
 }
