@@ -1806,7 +1806,8 @@ mjCDef* mjCModel::FindDefault(const string& name) const {
 
 // add default class to array
 mjCDef* mjCModel::AddDefault(string name, mjCDef* parent) {
-  // check for repeated name
+  // reject empty or repeated name
+  if (name.empty()) { return nullptr; }
   int thisid = (int)defaults_.size();
   for (int i = 0; i < thisid; i++) {
     if (defaults_[i]->name == name) { return 0; }

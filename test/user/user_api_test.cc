@@ -8827,6 +8827,29 @@ TEST_F(MujocoTest, DetachDefault) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(MujocoTest, AddDefaultRejectsEmptyName) {
+  mjSpec* spec = mj_makeSpec();
+  mjsDefault* main = mjs_getSpecDefault(spec);
+  EXPECT_THAT(mjs_addDefault(spec, "", nullptr), IsNull());
+  EXPECT_THAT(mjs_addDefault(spec, "", main), IsNull());
+  EXPECT_THAT(mjs_findDefault(spec, ""), IsNull());
+
+  mjsDefault* valid = mjs_addDefault(spec, "valid", main);
+  ASSERT_THAT(valid, NotNull());
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  std::string xml = SaveAndReadXml(spec);
+  EXPECT_THAT(xml, HasSubstr("class=\"valid\""));
+  std::array<char, 256> error = {};
+  mjSpec* parsed = mj_parseXMLString(xml.c_str(), nullptr, error.data(),
+                                     static_cast<int>(error.size()));
+  EXPECT_THAT(parsed, NotNull()) << error.data();
+
+  mj_deleteSpec(parsed);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
 TEST_F(MujocoTest, DeleteForeignDefault) {
   mjSpec* owner = mj_makeSpec();
   mjSpec* other = mj_makeSpec();
