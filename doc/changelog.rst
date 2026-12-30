@@ -250,6 +250,7 @@ System Identification
 
   - ``apply_param_modifiers_spec`` no longer mutates the caller's ``MjSpec`` in place, and ``save_results`` now writes
     the identified parameters instead of the initial spec (:commit:`750d68e80`).
+  - Parameters created with ``body_inertia_param`` can now be applied to a model after saving and loading them.
   - ``SignalTransform`` now aligns signals and ``sensor_weights`` by sensor name instead of index
     (:commit:`7ee58d96a`, :commit:`ebce2c735`).
   - ``calculate_intervals`` now handles ill-conditioned, rank-deficient, zero-residual, and low-DOF problems without

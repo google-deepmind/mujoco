@@ -155,6 +155,42 @@ def test_restored_parameters_can_apply_modifiers(
   assert model.body("box").mass[0] == pytest.approx(7.0)
 
 
+@pytest.mark.parametrize("serialization", ["yaml", "pickle"])
+@pytest.mark.parametrize("scale_rot_inertia", [False, True])
+@pytest.mark.parametrize("inertia_type", list(parameter.InertiaType))
+def test_restored_inertia_parameters_can_be_applied(
+    tmp_path, box_spec, serialization, scale_rot_inertia, inertia_type
+):
+  """Restored inertia parameters give the same model as the originals."""
+  param = model_modifier.body_inertia_param(
+      box_spec,
+      box_spec.compile(),
+      "box",
+      inertia_type=inertia_type,
+      scale_rot_inertia=scale_rot_inertia,
+  )
+  params = parameter.ParameterDict({param.name: param})
+  params.randomize(rng=np.random.default_rng(0))
+
+  if serialization == "yaml":
+    path = tmp_path / "params.yaml"
+    params.save_to_disk(path)
+    restored = parameter.ParameterDict.load_from_disk(path)
+  else:
+    restored = pickle.loads(pickle.dumps(params))
+  restored[param.name].modifier = (
+      lambda spec, p: model_modifier.apply_body_inertia(spec, "box", p)
+  )
+
+  expected = model_modifier.apply_param_modifiers(params, box_spec).body("box")
+  actual = model_modifier.apply_param_modifiers(restored, box_spec).body("box")
+  assert restored[param.name].inertia_type is inertia_type
+  np.testing.assert_array_equal(actual.mass, expected.mass)
+  np.testing.assert_array_equal(actual.ipos, expected.ipos)
+  np.testing.assert_array_equal(actual.inertia, expected.inertia)
+  np.testing.assert_array_equal(actual.iquat, expected.iquat)
+
+
 def test_randomize_stays_in_bounds():
   """Randomized parameter values always stay within their declared bounds."""
   param1 = parameter.Parameter("a", 5.0, 2.0, 8.0)
