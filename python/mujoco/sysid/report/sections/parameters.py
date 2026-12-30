@@ -200,8 +200,8 @@ class ParametersTable(ReportSection):
             idx_str = ",".join(str(x) for x in multi_idx)
             element_name = f"{param_name}[{idx_str}]"
             val_frozen = param.value[multi_idx]
-            lb = p_min[multi_idx]
-            ub = p_max[multi_idx]
+            lb = p_min[i]
+            ub = p_max[i]
 
           if param.frozen:
             table_data.append(
