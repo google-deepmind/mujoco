@@ -519,6 +519,20 @@ def jacobian_fd(
   xh = x + np.diag(eps_vec.flatten())
   if bounds is not None:
     np.clip(xh, bounds[0], bounds[1], out=xh)
+  # A small requested perturbation can round back to the original point.
+  # Step to the next representable value in the chosen direction.
+  diag = np.diag_indices(n)
+  unchanged = xh[diag] == x.ravel()
+  if np.any(unchanged):
+    direction = np.where(eps_vec.ravel()[unchanged] > 0, np.inf, -np.inf)
+    if bounds is not None:
+      direction = np.where(
+          direction > 0, bounds[1].ravel()[unchanged],
+          bounds[0].ravel()[unchanged]
+      )
+    xh[diag[0][unchanged], diag[1][unchanged]] = np.nextafter(
+        x.ravel()[unchanged], direction
+    )
   # Use the actual step after rounding and clipping the evaluation points.
   eps_vec = xh.diagonal()[:, None] - x
   rh = residual(xh)
