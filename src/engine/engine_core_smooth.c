@@ -797,7 +797,6 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
 
   // compute flex element aabb and update flex bvh_aabb_dyn per flex (keeps elem AABBs warm in L2)
   mjtNum4 half = v4_splat(0.5);
-  int update_bvh = !mjDISABLED(mjDSBL_MIDPHASE);
   for (int f=0; f < m->nflex; f++) {
     if (skip && skip[f]) {
       continue;
@@ -832,7 +831,8 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
       flexElemAABB(aabb, vert, edata, elemnum, 4, lastvert, half, vpad);
     }
 
-    if (update_bvh && m->flex_bvhadr[f] >= 0) {
+    // IPC and SDF collisions use the dynamic BVH even when midphase filtering is disabled.
+    if (m->flex_bvhadr[f] >= 0) {
       updateDynamicBVH(m, d, m->flex_bvhadr[f], m->flex_bvhnum[f],
                        d->flexelem_aabb+6*m->flex_elemadr[f]);
     }
