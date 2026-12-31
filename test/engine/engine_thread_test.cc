@@ -33,6 +33,7 @@
 namespace mujoco {
 namespace {
 
+using ::testing::HasSubstr;
 using ::testing::NotNull;
 using ThreadTest = MujocoTest;
 
@@ -338,6 +339,69 @@ TEST_F(ThreadTest, DispatchPoolPreservesPreexistingThreadlock) {
 
   d->threadlock = 0;
   mj_freeStack(d);
+  mj_deleteData(d);
+}
+
+struct ErrorTaskArgs {
+  bool fail_on_worker;            // tasks on workers, or on the calling thread, fail
+  std::atomic<int> running{0};    // tasks currently running
+  std::atomic<int> completed{0};  // tasks that returned
+};
+
+void ErrorTaskCallback(const mjModel* m, mjData* d, void* arg, int thread_id,
+                       int task_id) {
+  auto* a = static_cast<ErrorTaskArgs*>(arg);
+  a->running.fetch_add(1, std::memory_order_acq_rel);
+  if ((thread_id != 0) == a->fail_on_worker) {
+    a->running.fetch_sub(1, std::memory_order_acq_rel);
+    mju_error("task %d failed on thread %d", task_id, thread_id);
+  }
+  // keep the other tasks busy so that they outlast the failing one
+  std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  a->completed.fetch_add(1, std::memory_order_acq_rel);
+  a->running.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+ErrorTaskArgs* error_task_args = nullptr;
+
+void DispatchErrorTasks(const mjModel* m, mjData* d) {
+  mju_dispatchPool(m, d, ErrorTaskCallback, error_task_args, 64);
+}
+
+TEST_F(ThreadTest, DispatchRaisesTaskErrorsOnCallingThread) {
+  static constexpr char kXml[] = "<mujoco><worldbody/></mujoco>";
+  char error[1024] = "";
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  mjData* d = mj_makeData(m.get());
+  mju_threadpool(d, 3);
+
+  // an error on a worker or on the calling thread reaches the calling thread's handler,
+  // after every thread has stopped and mjData is unlocked
+  for (bool fail_on_worker : {true, false}) {
+    ErrorTaskArgs args;
+    args.fail_on_worker = fail_on_worker;
+    error_task_args = &args;
+    std::string message = MjuErrorMessageFrom(DispatchErrorTasks)(m.get(), d);
+    error_task_args = nullptr;
+
+    EXPECT_THAT(message, HasSubstr("failed on thread"));
+    EXPECT_EQ(message.find("failed on thread 0") == std::string::npos, fail_on_worker)
+        << message;
+    EXPECT_EQ(args.running.load(), 0) << "fail_on_worker " << fail_on_worker;
+    EXPECT_LT(args.completed.load(), 64) << "fail_on_worker " << fail_on_worker;
+    EXPECT_EQ(d->threadlock, 0);
+    EXPECT_EQ(d->pstack, 0);
+  }
+
+  // the pool still runs every task of the next dispatch
+  DispatchVerifyArgs args(64);
+  args.heavy_task = -1;
+  mju_dispatchPool(m.get(), d, VerifyTaskCallback, &args, 64);
+  for (int i = 0; i < 64; ++i) {
+    EXPECT_EQ(args.counts[i].load(), 1) << "i=" << i;
+  }
+
   mj_deleteData(d);
 }
 
