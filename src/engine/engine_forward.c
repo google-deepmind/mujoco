@@ -621,7 +621,7 @@ static void clampTendonActForce(const mjModel* m, mjData* d, mjtNum* force) {
 static void clampActForce(const mjModel* m, mjtNum* force) {
   int nactuator = m->nactuator;
   for (int i=0; i < nactuator; i++) {
-    if (!m->actuator_forcelimited[i]) {
+    if (!m->actuator_forcelimited[i] || mj_actuatorDisabled(m, i)) {
       continue;
     }
     const mjtNum* range = m->actuator_forcerange + 2*i;
@@ -1042,6 +1042,16 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
           continue;
         }
         force[m->actuator_outadr[i]] += mj_actuatorGravcomp(m, d, i);
+      }
+    }
+  }
+
+  // Plugins may share one instance between enabled and disabled actuators.
+  // Clear disabled outputs before applying limits to their combined forces.
+  if (m->opt.disableactuator) {
+    for (int i=0; i < nactuator; i++) {
+      if (mj_actuatorDisabled(m, i)) {
+        mju_zero(force + m->actuator_outadr[i], m->actuator_outnum[i]);
       }
     }
   }
