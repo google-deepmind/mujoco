@@ -816,25 +816,30 @@ int mj_sleep(const mjModel* m, mjData* d) {
 
   // sweep over islands, put to sleep if all trees are under tolerance
   for (int i=0; i < nisland; i++) {
-    // check if all trees in the island can sleep
-    int can_sleep = 1;
+    // get the countdown of the island: the minimum over its trees
+    int countdown = -1;
     int start = d->island_itreeadr[i];
     int end = start + d->island_ntree[i];
     for (int j=start; j < end; j++) {
       int tree_asleep = d->tree_asleep[d->map_itree2tree[j]];
-      if (tree_asleep < -1) {
-        can_sleep = 0;
-        break;
-      }
+      countdown = mjMIN(countdown, tree_asleep);
 
       // sleeping tree in an island; SHOULD NOT OCCUR
-      else if (tree_asleep >= 0) {
+      if (tree_asleep >= 0) {
         mjERROR("found sleeping tree %d in island %d", d->map_itree2tree[j], i);
       }
     }
 
+    // island cannot sleep: share the countdown, so a tree that leaves the island (for example when
+    // an equality is deactivated) does not sleep before the released forces can move it
+    if (countdown < -1) {
+      for (int j=start; j < end; j++) {
+        d->tree_asleep[d->map_itree2tree[j]] = countdown;
+      }
+    }
+
     // put island to sleep
-    if (can_sleep) {
+    else {
       const int* tree = d->map_itree2tree + start;
       int n = d->island_ntree[i];
       mj_sleepTrees(m, d, tree, n);

@@ -581,6 +581,66 @@ TEST_F(SleepTest, Equality) {
   mj_deleteModel(m);
 }
 
+// A tree held at rest by an island that cannot sleep must not fall asleep on
+// the step it is released.
+TEST_F(SleepTest, ReleasedFromAwakeIslandFalls) {
+  // the holder never sleeps, or can sleep but keeps spinning
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" sleep_tolerance="1e-3">
+      <flag sleep="enable" contact="disable"/>
+    </option>
+    <worldbody>
+      <body name="held" pos="0 0 1" sleep="allowed">
+        <freejoint/>
+        <geom size=".1" mass="1"/>
+      </body>
+      <body name="holder" pos="0 0 1" sleep="%s">
+        <joint name="spin" axis="0 0 1"/>
+        <geom size=".1" mass="1"/>
+      </body>
+    </worldbody>
+    <equality>
+      <connect body1="held" body2="holder" anchor="0 0 0"/>
+    </equality>
+  </mujoco>
+  )";
+  struct {
+    const char* policy;
+    mjtNum spin;
+  } cases[] = {{"never", 0}, {"allowed", 1}};
+
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.policy);
+    char xml[2048];
+    snprintf(xml, sizeof(xml), kXml, c.policy);
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    int held = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "held")];
+    int dof = m->body_dofadr[mj_name2id(m.get(), mjOBJ_BODY, "held")];
+    int spin = m->jnt_dofadr[mj_name2id(m.get(), mjOBJ_JOINT, "spin")];
+    d->qvel[spin] = c.spin;
+
+    // held tree settles, the island stays awake
+    for (int i = 0; i < 1000; i++) {
+      mj_step(m.get(), d.get());
+    }
+    ASSERT_EQ(d->ntree_awake, 2);
+    ASSERT_LT(mju_abs(d->qvel[dof + 2]), m->opt.sleep_tolerance);
+
+    // release: held tree falls freely
+    d->eq_active[0] = 0;
+    for (int i = 0; i < 100; i++) {
+      mj_step(m.get(), d.get());
+    }
+    EXPECT_LT(d->tree_asleep[held], 0);
+    EXPECT_NEAR(d->qvel[dof + 2], m->opt.gravity[2] * 100 * m->opt.timestep,
+                2 * m->opt.sleep_tolerance);
+  }
+}
+
 // Test that the free-body implicit (gyroscopic) solve doesn't break the sleep
 // qvel=0 invariant. A standalone free body with high viscosity should
 // eventually go to sleep, and after sleeping, qvel/qacc must be exactly zero.

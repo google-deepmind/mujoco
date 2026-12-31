@@ -1405,6 +1405,9 @@ negative value means a tree is awake, non-negative means asleep. Maximally awake
 <option-sleep_tolerance>`, this integer is incremented, up to -1, which means "ready to sleep". If all trees in an
 island are ready to sleep, they are put to sleep during state advancement and their associated values in ``tree_asleep``
 are set to a (non-negative) index cycle: the "sleeping island". If any tree in the island is woken, all are woken.
+While any tree in an island is not ready to sleep, all trees in the island take the value of the least ready one, so
+that a tree which leaves the island, for example because an equality constraint was deactivated, can start moving before
+it falls asleep.
 
 .. _siSleepPolicy:
 

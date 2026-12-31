@@ -326,6 +326,10 @@ Bug fixes
   world coordinates, which could round away small gaps or overlaps and flip contact detection; closest points are now
   solved in centered local coordinates (`mujoco_warp#2169 <https://github.com/google-deepmind/mujoco_warp/pull/2169>`__,
   thanks to :github:user:`M-Colley`).
+- Fixed :ref:`sleeping<Sleeping>` trees freezing in place when released from an island that could not sleep, for example
+  by deactivating a :ref:`weld<equality-weld>` to a body with :ref:`sleep<body-sleep>` ``"never"``. Previously, the
+  sleep countdown of a stationary tree ran out while the rest of its island was awake, so it fell asleep on the timestep
+  it was released, before gravity or actuators could move it (:issue:`4266`, reported by :github:user:`enderdzz`).
 - Fixed an ``ImportError`` when importing ``mujoco.rendering.filament.renderer`` on Python 3.11. Previously, the module
   imported ``collections.abc.Buffer``, which only exists in Python 3.12 and later (:issue:`3726`, reported by
   :github:user:`wpumacay`). Based on a fix by :github:user:`guptaishaan`.
