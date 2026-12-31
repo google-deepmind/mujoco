@@ -1891,9 +1891,35 @@ void mju_cholSolveSparse(mjtNum* restrict res, const mjtNum* restrict mat,
         mjtNum x2 = (res[i-2] = (res[i-2] - row0[nob]*x0 - row1[nob]*x1) / row2[nob]);
 
         if (x0 || x1 || x2) {
-          for (int j=0; j < nob; j++) {
-            int c = ci[j];
-            res[c] = res[c] - row0[j]*x0 - row1[j]*x1 - row2[j]*x2;
+          int j = 0;
+          if (nob >= 3) {
+            mjtNum4 vx0 = v4_splat(x0), vx1 = v4_splat(x1), vx2 = v4_splat(x2);
+            while (j < nob) {
+              int c = ci[j];
+              if (j + 4 <= nob && ci[j+3] == c + 3) {
+                mjtNum4 r = v4_load(res + c);
+                r = v4_sub(r, v4_mul(v4_load(row0 + j), vx0));
+                r = v4_sub(r, v4_mul(v4_load(row1 + j), vx1));
+                r = v4_sub(r, v4_mul(v4_load(row2 + j), vx2));
+                v4_store(res + c, r);
+                j += 4;
+              } else if (j + 3 <= nob && ci[j+2] == c + 2) {
+                mjtNum4 r = v4_load3(res + c);
+                r = v4_sub(r, v4_mul(v4_load3(row0 + j), vx0));
+                r = v4_sub(r, v4_mul(v4_load3(row1 + j), vx1));
+                r = v4_sub(r, v4_mul(v4_load3(row2 + j), vx2));
+                v4_store3(res + c, r);
+                j += 3;
+              } else {
+                res[c] = res[c] - row0[j]*x0 - row1[j]*x1 - row2[j]*x2;
+                j++;
+              }
+            }
+          } else {
+            for (; j < nob; j++) {
+              int c = ci[j];
+              res[c] = res[c] - row0[j]*x0 - row1[j]*x1 - row2[j]*x2;
+            }
           }
         }
         i -= 3;
@@ -1906,9 +1932,33 @@ void mju_cholSolveSparse(mjtNum* restrict res, const mjtNum* restrict mat,
       mjtNum x1 = (res[i-1] = (res[i-1] - row0[nob]*x0) / row1[nob]);
 
       if (x0 || x1) {
-        for (int j=0; j < nob; j++) {
-          int c = ci[j];
-          res[c] = res[c] - row0[j]*x0 - row1[j]*x1;
+        int j = 0;
+        if (nob >= 3) {
+          mjtNum4 vx0 = v4_splat(x0), vx1 = v4_splat(x1);
+          while (j < nob) {
+            int c = ci[j];
+            if (j + 4 <= nob && ci[j+3] == c + 3) {
+              mjtNum4 r = v4_load(res + c);
+              r = v4_sub(r, v4_mul(v4_load(row0 + j), vx0));
+              r = v4_sub(r, v4_mul(v4_load(row1 + j), vx1));
+              v4_store(res + c, r);
+              j += 4;
+            } else if (j + 3 <= nob && ci[j+2] == c + 2) {
+              mjtNum4 r = v4_load3(res + c);
+              r = v4_sub(r, v4_mul(v4_load3(row0 + j), vx0));
+              r = v4_sub(r, v4_mul(v4_load3(row1 + j), vx1));
+              v4_store3(res + c, r);
+              j += 3;
+            } else {
+              res[c] = res[c] - row0[j]*x0 - row1[j]*x1;
+              j++;
+            }
+          }
+        } else {
+          for (; j < nob; j++) {
+            int c = ci[j];
+            res[c] = res[c] - row0[j]*x0 - row1[j]*x1;
+          }
         }
       }
       i -= 2;
@@ -1942,7 +1992,29 @@ void mju_cholSolveSparse(mjtNum* restrict res, const mjtNum* restrict mat,
       if (i + 2 < n && rownnz[i+2] == nnz+2 && colind[rowadr[i+2]+nnz-1] == i) {
         const mjtNum* restrict row2 = mat + rowadr[i+2];
         mjtNum s0 = 0, s1 = 0, s2 = 0;
-        for (int j=0; j < nob; j++) {
+        int j = 0;
+        if (nob >= 4) {
+          int c0 = ci[0];
+          mjtNum4 y0 = ci[3] == c0 + 3
+              ? v4_load(res + c0)
+              : v4_set(res[c0], res[ci[1]], res[ci[2]], res[ci[3]]);
+          mjtNum4 sum0 = v4_mul(v4_load(row0), y0);
+          mjtNum4 sum1 = v4_mul(v4_load(row1), y0);
+          mjtNum4 sum2 = v4_mul(v4_load(row2), y0);
+          for (j = 4; j + 4 <= nob; j += 4) {
+            int c = ci[j];
+            mjtNum4 y = ci[j+3] == c + 3
+                ? v4_load(res + c)
+                : v4_set(res[c], res[ci[j+1]], res[ci[j+2]], res[ci[j+3]]);
+            sum0 = v4_add(sum0, v4_mul(v4_load(row0 + j), y));
+            sum1 = v4_add(sum1, v4_mul(v4_load(row1 + j), y));
+            sum2 = v4_add(sum2, v4_mul(v4_load(row2 + j), y));
+          }
+          s0 = v4_sum(sum0);
+          s1 = v4_sum(sum1);
+          s2 = v4_sum(sum2);
+        }
+        for (; j < nob; j++) {
           mjtNum y = res[ci[j]];
           s0 += row0[j] * y;
           s1 += row1[j] * y;
@@ -1957,7 +2029,26 @@ void mju_cholSolveSparse(mjtNum* restrict res, const mjtNum* restrict mat,
 
       // 2-row supernode (i, i+1)
       mjtNum s0 = 0, s1 = 0;
-      for (int j=0; j < nob; j++) {
+      int j = 0;
+      if (nob >= 4) {
+        int c0 = ci[0];
+        mjtNum4 y0 = ci[3] == c0 + 3
+            ? v4_load(res + c0)
+            : v4_set(res[c0], res[ci[1]], res[ci[2]], res[ci[3]]);
+        mjtNum4 sum0 = v4_mul(v4_load(row0), y0);
+        mjtNum4 sum1 = v4_mul(v4_load(row1), y0);
+        for (j = 4; j + 4 <= nob; j += 4) {
+          int c = ci[j];
+          mjtNum4 y = ci[j+3] == c + 3
+              ? v4_load(res + c)
+              : v4_set(res[c], res[ci[j+1]], res[ci[j+2]], res[ci[j+3]]);
+          sum0 = v4_add(sum0, v4_mul(v4_load(row0 + j), y));
+          sum1 = v4_add(sum1, v4_mul(v4_load(row1 + j), y));
+        }
+        s0 = v4_sum(sum0);
+        s1 = v4_sum(sum1);
+      }
+      for (; j < nob; j++) {
         mjtNum y = res[ci[j]];
         s0 += row0[j] * y;
         s1 += row1[j] * y;
