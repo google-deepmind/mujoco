@@ -281,6 +281,8 @@ def least_squares(
 
   if r.dtype != np.float64:
     raise ValueError('residual function must return float64 arrays.')
+  if not np.all(np.isfinite(r)):
+    raise ValueError('initial residual must be finite.')
 
   # Minimize.
   for i in range(max_iter):
