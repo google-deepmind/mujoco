@@ -88,14 +88,15 @@ public class MjGeomTransformTests {
     Assert.That(angle, Is.EqualTo(0).Within(3));
   }
 
-  [TestCase("0 0 0 0 0 1", 0, 0, 0, 1)]
-  [TestCase("0 0 0 0 1 0", 0.707f, 0, 0, 0.707f)]
-  [TestCase("0 0 0 1 0 0", 0, 0, -0.707f, 0.707f)]
-  [TestCase("1 0 0 0 0 0", 0, 0, 0.707f, 0.707f)]
-  [TestCase("0 1 0 0 0 0", -0.707f, 0, 0, 0.707f)]
-  [TestCase("0 0 1 0 0 0", 1, 0, 0, 0)]
-  [TestCase("1 0 0 0 0 1", 0, 0, 0.382f, 0.924f)]
-  [TestCase("1 0 0 0 1 0", 0.5f, 0, 0.5f, 0.707f)]
+  // The compiler points the z axis from the second point towards the first.
+  [TestCase("0 0 0 0 0 1", 1, 0, 0, 0)]
+  [TestCase("0 0 0 0 1 0", -0.707f, 0, 0, 0.707f)]
+  [TestCase("0 0 0 1 0 0", 0, 0, 0.707f, 0.707f)]
+  [TestCase("1 0 0 0 0 0", 0, 0, -0.707f, 0.707f)]
+  [TestCase("0 1 0 0 0 0", 0.707f, 0, 0, 0.707f)]
+  [TestCase("0 0 1 0 0 0", 0, 0, 0, 1)]
+  [TestCase("1 0 0 0 0 1", 0, 0, -0.924f, 0.382f)]
+  [TestCase("1 0 0 0 1 0", -0.5f, 0, -0.5f, 0.707f)]
   public void OrientationSpecifiedUsingFromToParameterIsTheDirectionOfFromToVector(
       string input, float ex, float ey, float ez, float ew) {
     var geomElement = (XmlElement)_doc.AppendChild(_doc.CreateElement("geom"));
@@ -106,12 +107,12 @@ public class MjGeomTransformTests {
     Assert.That(angle, Is.EqualTo(0).Within(3));
   }
 
-  [TestCase("0 0 0 0 0 1", 0)]
-  [TestCase("0 0 0 0 0.01 1", 0.573f)]
-  [TestCase("0 0 0 0 -0.01 1", 0.573f)]
-  [TestCase("0 0 0 0 0 -1", 180)]
-  [TestCase("0 0 0 0 0.01 -1", 179.427f)]
-  [TestCase("0 0 0 0 -0.01 -1", 179.427f)]
+  [TestCase("0 0 0 0 0 1", 180)]
+  [TestCase("0 0 0 0 0.01 1", 179.4271f)]
+  [TestCase("0 0 0 0 -0.01 1", 179.4271f)]
+  [TestCase("0 0 0 0 0 -1", 0)]
+  [TestCase("0 0 0 0 0.01 -1", 0.5729f)]
+  [TestCase("0 0 0 0 -0.01 -1", 0.5729f)]
   public void TestingFromToRotationsAroundThePoles(string input, float expectedAngle) {
     var geomElement = (XmlElement)_doc.AppendChild(_doc.CreateElement("geom"));
     geomElement.SetAttribute("type", "box");

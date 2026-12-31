@@ -355,15 +355,39 @@ namespace Mujoco {
       var mjcf = new XmlDocument().CreateElement("element");
       mjcf.SetAttribute("fromto", $"0 0 0 1 1 0");
       MjEngineTool.ParseTransformMjcf(mjcf, _rootObject.transform);
-      var expectedRotation = new Quaternion(0.5f, 0, -0.5f, 0.7071068f);
+      var expectedRotation = new Quaternion(-0.5f, 0, 0.5f, 0.7071068f);
       Assert.That(_rootObject.transform.rotation.x, Is.EqualTo(expectedRotation.x).Within(1e-5f));
       Assert.That(_rootObject.transform.rotation.y, Is.EqualTo(expectedRotation.y).Within(1e-5f));
       Assert.That(_rootObject.transform.rotation.z, Is.EqualTo(expectedRotation.z).Within(1e-5f));
       Assert.That(_rootObject.transform.rotation.w, Is.EqualTo(expectedRotation.w).Within(1e-5f));
       // Assert.That(
       //     _rootObject.transform.rotation,
-      //     Is.EqualTo(new Quaternion(0.5f, 0, -0.5f, 0.7071068f))
+      //     Is.EqualTo(new Quaternion(-0.5f, 0, 0.5f, 0.7071068f))
       //     .Using(_quaternionComparer));
+    }
+
+    // The imported frame must equal the frame that the compiler builds from the same attribute.
+    [TestCase("fromto", "0 0 0 0 0 1")]
+    [TestCase("fromto", "0 0 1 0 0 0")]
+    [TestCase("fromto", "0 0 0 1 1 0")]
+    [TestCase("fromto", "1 2 3 -4 5 -6")]
+    [TestCase("zaxis", "0 0 1")]
+    [TestCase("zaxis", "0 0 -1")]
+    [TestCase("zaxis", "1 -2 3")]
+    public unsafe void ParsedRotationMatchesTheCompiledFrame(string attribute, string value) {
+      var mjcf = new XmlDocument().CreateElement("geom");
+      mjcf.SetAttribute(attribute, value);
+      MjEngineTool.ParseTransformMjcf(mjcf, _rootObject.transform);
+      var model = MjEngineTool.LoadModelFromString(
+          "<mujoco><worldbody><geom type=\"box\" size=\"1 1 1\" " +
+          $"{attribute}=\"{value}\"/></worldbody></mujoco>");
+      try {
+        var compiledRotation = MjEngineTool.UnityQuaternion(model->geom_quat);
+        Assert.That(Quaternion.Angle(_rootObject.transform.rotation, compiledRotation),
+                    Is.EqualTo(0).Within(1e-2f));
+      } finally {
+        MujocoLib.mj_deleteModel(model);
+      }
     }
 
     [Test]
