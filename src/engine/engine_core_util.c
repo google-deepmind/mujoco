@@ -1795,6 +1795,108 @@ static int objectFrame(const mjModel* m, const mjData* d, int objtype, int objid
 }
 
 
+// return 1 if the pose of a camera is adjusted by mj_camlight, 0 if it is fixed to its body
+static int isTrackingCamera(const mjModel* m, int camid) {
+  switch ((mjtCamLight) m->cam_mode[camid]) {
+  case mjCAMLIGHT_FIXED:
+    return 0;
+  case mjCAMLIGHT_TRACK:
+  case mjCAMLIGHT_TRACKCOM:
+    return 1;
+  case mjCAMLIGHT_TARGETBODY:
+  case mjCAMLIGHT_TARGETBODYCOM:
+    return m->cam_targetbodyid[camid] >= 0;
+  }
+  return 0;
+}
+
+
+// compute global linear velocity of the center of mass of the subtree starting at given body
+static void subtreeComVelocity(const mjModel* m, const mjData* d, mjtNum res[3], int bodyid) {
+  mjtNum vel[6];
+
+  // massless subtree: subtree_com is the body's own center of mass
+  if (m->body_subtreemass[bodyid] < mjMINVAL) {
+    mj_objectVelocity(m, d, mjOBJ_BODY, bodyid, vel, 0);
+    mju_copy3(res, vel+3);
+    return;
+  }
+
+  // sum linear momentum; bodies are in depth-first order: the subtree is contiguous after bodyid
+  mju_zero3(res);
+  for (int i=bodyid; i < m->nbody; i++) {
+    if (i > bodyid && m->body_parentid[i] < bodyid) {
+      break;
+    }
+    mj_objectVelocity(m, d, mjOBJ_BODY, i, vel, 0);
+    mju_addToScl3(res, vel+3, m->body_mass[i]);
+  }
+  mju_scl3(res, res, 1/m->body_subtreemass[bodyid]);
+}
+
+
+// compute global 6D velocity of a camera whose pose is adjusted by mj_camlight
+static void trackingCameraVelocity(const mjModel* m, const mjData* d, int camid, mjtNum res[6]) {
+  int bodyid = m->cam_bodyid[camid];
+  int targetid = m->cam_targetbodyid[camid];
+  mjtCamLight mode = (mjtCamLight) m->cam_mode[camid];
+
+  // track: fixed global orientation, constant offset from body
+  if (mode == mjCAMLIGHT_TRACK) {
+    mj_objectVelocity(m, d, mjOBJ_XBODY, bodyid, res, 0);
+    mju_zero3(res);
+    return;
+  }
+
+  // trackcom: fixed global orientation, constant offset from subtree com
+  if (mode == mjCAMLIGHT_TRACKCOM) {
+    mju_zero3(res);
+    subtreeComVelocity(m, d, res+3, bodyid);
+    return;
+  }
+
+  // targetbody, targetbodycom: camera position is fixed in the body frame
+  mju_transformSpatial(res, d->cvel+6*bodyid, 0, d->cam_xpos+3*camid,
+                       d->subtree_com+3*m->body_rootid[bodyid], NULL);
+
+  // get position and linear velocity of target
+  const mjtNum* target;
+  mjtNum target_vel[3];
+  if (mode == mjCAMLIGHT_TARGETBODY) {
+    mjtNum vel[6];
+    target = d->xpos+3*targetid;
+    mj_objectVelocity(m, d, mjOBJ_XBODY, targetid, vel, 0);
+    mju_copy3(target_vel, vel+3);
+  } else {
+    target = d->subtree_com+3*targetid;
+    subtreeComVelocity(m, d, target_vel, targetid);
+  }
+
+  // camera z-axis points from target to camera
+  mjtNum zaxis[3], dvel[3];
+  mju_sub3(zaxis, d->cam_xpos+3*camid, target);
+  mju_sub3(dvel, res+3, target_vel);
+  mjtNum dist = mju_normalize3(zaxis);
+
+  // camera at target: orientation is undefined
+  mju_zero3(res);
+  if (dist < mjMINVAL) {
+    return;
+  }
+
+  // rotation of z-axis: z x dz/dt, the component of dvel along z cancels
+  mji_cross(res, zaxis, dvel);
+  mju_scl3(res, res, 1/dist);
+
+  // rotation about z-axis: x-axis stays horizontal, so it turns with the heading of the z-axis
+  mjtNum horizontal = zaxis[0]*zaxis[0] + zaxis[1]*zaxis[1];
+  if (horizontal > mjMINVAL*mjMINVAL) {
+    mjtNum heading_vel = (zaxis[0]*dvel[1] - zaxis[1]*dvel[0]) / (dist*horizontal);
+    mju_addToScl3(res, zaxis, heading_vel*zaxis[2]);
+  }
+}
+
+
 // compute object 6D velocity in object-centered frame, world/local orientation
 void mj_objectVelocity(const mjModel* m, const mjData* d,
                        int objtype, int objid, mjtNum res[6], int flg_local) {
@@ -1802,6 +1904,18 @@ void mj_objectVelocity(const mjModel* m, const mjData* d,
   int bodyid = objectFrame(m, d, objtype, objid, flg_local, &pos, &rot);
   if (bodyid < 0) {
     mjERROR("invalid object type %d", objtype);
+  }
+
+  // tracking or targeting camera: not rigidly attached to its body
+  if (objtype == mjOBJ_CAMERA && isTrackingCamera(m, objid)) {
+    trackingCameraVelocity(m, d, objid, res);
+    if (rot) {
+      mjtNum vel[6];
+      mju_copy(vel, res, 6);
+      mji_mulMatTVec3(res, rot, vel);
+      mji_mulMatTVec3(res+3, rot, vel+3);
+    }
+    return;
   }
 
   // dof-less body (static or mocap): quick return
