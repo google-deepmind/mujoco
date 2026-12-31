@@ -194,7 +194,7 @@ class Parameter:
     return self.__str__()
 
   def __getstate__(self):
-    return {
+    state = {
         "name": self.name,
         "nominal": (
             self.nominal.tolist()
@@ -218,6 +218,13 @@ class Parameter:
         ),
         "frozen": self.frozen,
     }
+    # Set by body_inertia_param and needed to apply the parameter to a body.
+    # Stored as plain types to keep the YAML output safe to load.
+    if getattr(self, "inertia_type", None) is not None:
+      state["inertia_type"] = self.inertia_type.name
+    if hasattr(self, "scale_rot_inertia"):
+      state["scale_rot_inertia"] = bool(self.scale_rot_inertia)
+    return state
 
   def __setstate__(self, state):
     self.name = state["name"]
@@ -227,6 +234,10 @@ class Parameter:
     self.value = np.array(state["value"])
     self.frozen = state["frozen"]
     self.modifier = None
+    if "inertia_type" in state:
+      self.inertia_type = InertiaType[state["inertia_type"]]
+    if "scale_rot_inertia" in state:
+      self.scale_rot_inertia = state["scale_rot_inertia"]
 
   # Override default deepycopy so lambda references get copied
   def __deepcopy__(self, memo):
