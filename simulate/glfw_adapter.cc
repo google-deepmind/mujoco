@@ -83,7 +83,7 @@ GlfwAdapter::GlfwAdapter() {
   Glfw().glfwSetKeyCallback(
       window_,
       +[](GLFWwindow* window, int key, int scancode, int act, int mods) {
-        GlfwAdapterFromWindow(window).OnKey(key, scancode, act);
+        GlfwAdapterFromWindow(window).OnKeyEvent(key, scancode, act, mods);
       });
   Glfw().glfwSetMouseButtonCallback(
       window_,

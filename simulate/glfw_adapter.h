@@ -59,6 +59,11 @@ class GlfwAdapter : public PlatformUIAdapter {
   int       TranslateKeyCode(int key) const override;
   mjtButton TranslateMouseButton(int button) const override;
 
+ protected:
+  virtual void OnKeyEvent(int key, int scancode, int act, int /*mods*/) {
+    OnKey(key, scancode, act);
+  }
+
  private:
   GLFWvidmode vidmode_;
   GLFWwindow* window_;

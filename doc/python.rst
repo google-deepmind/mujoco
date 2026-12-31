@@ -223,7 +223,7 @@ illustrative example that does **not** necessarily keep the physics ticking at t
 
 Optionally, ``viewer.launch_passive`` accepts the following keyword arguments.
 
-- ``key_callback``: A callable which gets called each time a keyboard event occurs in the viewer window. This allows
+- ``key_callback``: A callable which gets called when a key is pressed in the viewer window. This allows
   user scripts to react to various key presses, e.g., pause or resume the run loop when the spacebar is pressed.
 
   .. code-block:: python
@@ -244,6 +244,11 @@ Optionally, ``viewer.launch_passive`` accepts the following keyword arguments.
           mujoco.mj_step(m, d)
         viewer.sync()
         ...
+
+- ``key_event_callback``: An alternative to ``key_callback`` for applications that need releases, repeats or modifier
+  keys. It receives the four GLFW arguments ``(key, scancode, action, mods)`` after the viewer processes the event.
+  For example, test ``action == glfw.RELEASE and mods & glfw.MOD_SHIFT`` to detect a release while Shift is held.
+  Specify at most one of the two callbacks. Neither callback disables the viewer's built-in shortcuts.
 
 - ``show_left_ui`` and ``show_right_ui``: Boolean arguments indicating whether UI panels should be visible
   or hidden when the viewer is launched. Note that regardless of the values specified, the user can still toggle the

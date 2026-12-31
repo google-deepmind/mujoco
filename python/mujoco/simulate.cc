@@ -59,11 +59,11 @@ class UIAdapterWithPyCallback : public Adapter {
   ~UIAdapterWithPyCallback() override { Py_XDECREF(key_callback_); }
 
  protected:
-  void OnKey(int key, int scancode, int act) override {
-    Adapter::OnKey(key, scancode, act);
-    if (this->IsKeyDownEvent(act) && key_callback_) {
+  void OnKeyEvent(int key, int scancode, int act, int mods) override {
+    Adapter::OnKeyEvent(key, scancode, act, mods);
+    if (key_callback_) {
       py::gil_scoped_acquire gil;
-      (py::handle(key_callback_))(this->last_key_);
+      (py::handle(key_callback_))(key, scancode, act, mods);
     }
   }
 

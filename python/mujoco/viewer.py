@@ -59,6 +59,7 @@ SIM_REFRESH_FRACTION = 0.7
 CallbackType = Callable[[mujoco.MjModel, mujoco.MjData], None]
 LoaderType = Callable[[], Tuple[mujoco.MjModel, mujoco.MjData]]
 KeyCallbackType = Callable[[int], None]
+KeyEventCallbackType = Callable[[int, int, int, int], None]
 
 # Loader function that also returns a file path for the GUI to display.
 _LoaderWithPathType = Callable[[], Tuple[mujoco.MjModel, mujoco.MjData, str]]
@@ -273,7 +274,7 @@ class _MjPythonBase(metaclass=abc.ABCMeta):
       model: mujoco.MjModel,
       data: mujoco.MjData,
       handle_return: Optional['queue.Queue[Handle]'],
-      key_callback: Optional[KeyCallbackType],
+      key_callback: Optional[KeyEventCallbackType],
   ):
     pass
 
@@ -458,7 +459,7 @@ def _launch_internal(
     run_physics_thread: bool,
     loader: Optional[_InternalLoaderType] = None,
     handle_return: Optional['queue.Queue[Handle]'] = None,
-    key_callback: Optional[KeyCallbackType] = None,
+    key_callback: Optional[KeyEventCallbackType] = None,
     show_left_ui: bool = True,
     show_right_ui: bool = True,
 ) -> None:
@@ -558,11 +559,35 @@ def launch_from_path(path: str) -> None:
   _launch_internal(run_physics_thread=True, loader=_file_loader(path))
 
 
+def _key_event_callback(
+    key_callback: Optional[KeyCallbackType],
+    key_event_callback: Optional[KeyEventCallbackType],
+) -> Optional[KeyEventCallbackType]:
+  if key_callback is None:
+    if key_event_callback is not None and not callable(key_event_callback):
+      raise ValueError('`key_event_callback` must be callable')
+    return key_event_callback
+  if key_event_callback is not None:
+    raise ValueError(
+        'Specify only one of `key_callback` and `key_event_callback`'
+    )
+  if not callable(key_callback):
+    raise ValueError(f'`key_callback` is not callable: got {key_callback!r}')
+
+  def on_key(key, scancode, action, mods):
+    del scancode, mods
+    if action == glfw.PRESS:
+      key_callback(key)
+
+  return on_key
+
+
 def launch_passive(
     model: mujoco.MjModel,
     data: mujoco.MjData,
     *,
     key_callback: Optional[KeyCallbackType] = None,
+    key_event_callback: Optional[KeyEventCallbackType] = None,
     show_left_ui: bool = True,
     show_right_ui: bool = True,
 ) -> Handle:
@@ -571,8 +596,7 @@ def launch_passive(
     raise ValueError(f'`model` is not a mujoco.MjModel: got {model!r}')
   if not isinstance(data, mujoco.MjData):
     raise ValueError(f'`data` is not a mujoco.MjData: got {data!r}')
-  if key_callback is not None and not callable(key_callback):
-    raise ValueError(f'`key_callback` is not callable: got {key_callback!r}')
+  on_key = _key_event_callback(key_callback, key_event_callback)
 
   mujoco.mj_forward(model, data)
   handle_return = queue.Queue(1)
@@ -584,7 +608,7 @@ def launch_passive(
         kwargs=dict(
             run_physics_thread=False,
             handle_return=handle_return,
-            key_callback=key_callback,
+            key_callback=on_key,
             show_left_ui=show_left_ui,
             show_right_ui=show_right_ui,
         ),
@@ -601,7 +625,7 @@ def launch_passive(
         model,
         data,
         handle_return,
-        key_callback,
+        on_key,
         show_left_ui,
         show_right_ui,
     )

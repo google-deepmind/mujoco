@@ -15,6 +15,7 @@
 """Extremely minimal test of mujoco.viewer that just tries to import it."""
 
 from absl.testing import absltest
+import glfw
 from mujoco import viewer
 
 
@@ -22,6 +23,28 @@ class ViewerTest(absltest.TestCase):
 
   def test_launch_function_exists(self):
     self.assertIsNotNone(viewer.launch)
+
+  def test_key_callback_only_receives_presses(self):
+    keys = []
+    callback = viewer._key_event_callback(keys.append, None)
+    for action in (glfw.PRESS, glfw.REPEAT, glfw.RELEASE):
+      callback(glfw.KEY_A, 38, action, glfw.MOD_SHIFT)
+    self.assertEqual(keys, [glfw.KEY_A])
+
+  def test_key_event_callback(self):
+    events = []
+    callback = viewer._key_event_callback(
+        None, lambda *args: events.append(args)
+    )
+    args = (glfw.KEY_A, 38, glfw.RELEASE, glfw.MOD_CONTROL | glfw.MOD_ALT)
+    callback(*args)
+    self.assertEqual(events, [args])
+
+  def test_invalid_key_callbacks(self):
+    with self.assertRaisesRegex(ValueError, 'only one'):
+      viewer._key_event_callback(print, print)
+    with self.assertRaisesRegex(ValueError, 'callable'):
+      viewer._key_event_callback(None, 42)
 
 
 if __name__ == '__main__':
