@@ -11129,6 +11129,7 @@ static mjtStage sensorNeedstage(mjtSensor type) {
     case mjSENS_FRAMEANGVEL:
     case mjSENS_SUBTREELINVEL:
     case mjSENS_SUBTREEANGMOM:
+    case mjSENS_E_KINETIC:
     case mjSENS_TACTILE:
       return mjSTAGE_VEL;
 
@@ -11152,7 +11153,6 @@ static mjtStage sensorNeedstage(mjtSensor type) {
     case mjSENS_GEOMNORMAL:
     case mjSENS_GEOMFROMTO:
     case mjSENS_E_POTENTIAL:
-    case mjSENS_E_KINETIC:
     case mjSENS_CLOCK:
     case mjSENS_PLUGIN:
     case mjSENS_USER:

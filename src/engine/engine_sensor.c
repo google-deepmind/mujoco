@@ -1054,13 +1054,6 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
     sensordata[0] = d->energy[0];
     break;
 
-  case mjSENS_E_KINETIC:                              // kinetic energy
-    if (!d->flg_energyvel) {
-      mj_energyVel(m, d);
-    }
-    sensordata[0] = d->energy[1];
-    break;
-
   case mjSENS_CLOCK:                                  // simulation time
     sensordata[0] = d->time;
     break;
@@ -1168,6 +1161,13 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
 
   case mjSENS_SUBTREEANGMOM:                          // subtree angular momentum
     mju_copy3(sensordata, d->subtree_angmom+3*objid);
+    break;
+
+  case mjSENS_E_KINETIC:                              // kinetic energy
+    if (!d->flg_energyvel) {
+      mj_energyVel(m, d);
+    }
+    sensordata[0] = d->energy[1];
     break;
 
   case mjSENS_CONTACT:                                // contact
