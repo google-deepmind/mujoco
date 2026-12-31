@@ -42,11 +42,6 @@ extern "C" {
 #include "engine/engine_global_table.h"
 #include "engine/engine_util_errmem.h"
 
-// set default plugin definition
-void mjp_defaultPlugin(mjpPlugin* plugin) {
-  std::memset(plugin, 0, sizeof(*plugin));
-}
-
 namespace {
 using mujoco::GlobalTable;
 
@@ -98,13 +93,13 @@ bool IsValidURISchemeFormat(const char* prefix) {
   }
 
   // first character must be a letter
-  if (!std::isalpha(prefix[0])) {
+  if (!std::isalpha(static_cast<unsigned char>(prefix[0]))) {
     return false;
   }
 
   for (int i = 1; i < len; i++) {
     // each following character must be a letter, digit, '+', '.', or '-'
-    if (!std::isalnum(prefix[i]) &&
+    if (!std::isalnum(static_cast<unsigned char>(prefix[i])) &&
         (prefix[i] != '+') &&
         (prefix[i] != '.') &&
         (prefix[i] != '-')) {
@@ -128,11 +123,16 @@ const char* PluginAttrSeek(const mjModel* m, int plugin_id, int attrib_id) {
 
 template <typename Fn>
 void ForEachPipeSeparated(std::string_view str, Fn&& fn) {
+  // use a stack buffer so no non-trivial destructor is live if fn triggers mju_error (longjmp)
+  char buf[kMaxNameLength + 2];
   while (!str.empty()) {
     std::size_t pos = str.find('|');
     std::string_view item = (pos == std::string_view::npos) ? str : str.substr(0, pos);
     if (!item.empty()) {
-      fn(std::string(item).c_str());
+      std::size_t len = item.size() < sizeof(buf) - 1 ? item.size() : sizeof(buf) - 1;
+      std::memcpy(buf, item.data(), len);
+      buf[len] = '\0';
+      fn(buf);
     }
     if (pos == std::string_view::npos) {
       break;
@@ -160,15 +160,80 @@ bool ProviderEqual(const mjpResourceProvider& p1, const mjpResourceProvider& p2)
           p1.data == p2.data);
 }
 
-bool ProviderCopy(mjpResourceProvider& dst, const mjpResourceProvider& src, char (&err)[512]) {
-  std::unique_ptr<char[]> prefix = CopyName(src.prefix);
-  if (!prefix) {
-    if (strklen(src.prefix) == -1) {
-      std::snprintf(err, sizeof(err),
-                    "provider->prefix length exceeds the maximum limit of %d", kMaxNameLength);
+std::unique_ptr<char[]> CopyStringField(const char* src, const char* field_expr,
+                                        const char* alloc_desc, char (&err)[512]) {
+  std::unique_ptr<char[]> copy = CopyName(src);
+  if (!copy) {
+    if (strklen(src) == -1) {
+      std::snprintf(err, sizeof(err), "%s length exceeds the maximum limit of %d", field_expr,
+                    kMaxNameLength);
     } else {
-      std::snprintf(err, sizeof(err), "failed to allocate memory for resource provider prefix");
+      std::snprintf(err, sizeof(err), "failed to allocate memory for %s", alloc_desc);
     }
+  }
+  return copy;
+}
+
+bool NullableBoundedEqual(const char* s1, const char* s2) {
+  if (!s1 || !s2) {
+    return s1 == s2;
+  }
+  return !std::strncmp(s1, s2, kMaxNameLength);
+}
+
+bool NullableCaseInsensitiveEqual(const char* s1, const char* s2) {
+  if (!s1 || !s2) {
+    return s1 == s2;
+  }
+  return mujoco::CaseInsensitiveEqual(s1, s2);
+}
+
+// When registering decoders/encoders with both content_type and extension, two separate entries
+// are inserted (one with each field populated), so each stored entry carries only one key.
+template <typename T>
+std::string_view CodecKey(const T& codec) {
+  if (codec.content_type) {
+    if (int len = strklen(codec.content_type); len != -1) {
+      return std::string_view(codec.content_type, len);
+    }
+  }
+  return std::string_view(codec.extension, strklen(codec.extension));
+}
+
+template <typename T>
+bool CodecMetaEqual(const T& c1, const T& c2) {
+  return NullableCaseInsensitiveEqual(c1.content_type, c2.content_type) &&
+         NullableCaseInsensitiveEqual(c1.extension, c2.extension);
+}
+
+template <typename T>
+bool CodecCopy(T& dst, const T& src, const char* kind, char (&err)[512]) {
+  dst = src;
+  dst.content_type = nullptr;
+  dst.extension = nullptr;
+  auto copy_field = [&](const char* value, const char* field, const char*& out) {
+    if (!value) {
+      return true;
+    }
+    char expr[64];
+    char desc[64];
+    std::snprintf(expr, sizeof(expr), "%s->%s", kind, field);
+    std::snprintf(desc, sizeof(desc), "%s %s", kind, field);
+    std::unique_ptr<char[]> copy = CopyStringField(value, expr, desc, err);
+    if (!copy) {
+      return false;
+    }
+    out = copy.release();
+    return true;
+  };
+  return copy_field(src.content_type, "content_type", dst.content_type) &&
+         copy_field(src.extension, "extension", dst.extension);
+}
+
+bool ProviderCopy(mjpResourceProvider& dst, const mjpResourceProvider& src, char (&err)[512]) {
+  std::unique_ptr<char[]> prefix =
+      CopyStringField(src.prefix, "provider->prefix", "resource provider prefix", err);
+  if (!prefix) {
     return false;
   }
 
@@ -191,14 +256,7 @@ std::string_view GlobalTable<mjpPlugin>::ObjectKey(const mjpPlugin& plugin) {
 // check if two plugins are identical
 template <>
 bool GlobalTable<mjpPlugin>::ObjectEqual(const mjpPlugin& plugin1, const mjpPlugin& plugin2) {
-  if (plugin1.name && !plugin2.name) {
-    return false;
-  }
-  if (plugin2.name && !plugin1.name) {
-    return false;
-  }
-  if (plugin1.name && plugin2.name &&
-      std::strncmp(plugin1.name, plugin2.name, kMaxNameLength)) {
+  if (!NullableBoundedEqual(plugin1.name, plugin2.name)) {
     return false;
   }
 
@@ -206,15 +264,7 @@ bool GlobalTable<mjpPlugin>::ObjectEqual(const mjpPlugin& plugin1, const mjpPlug
     return false;
   }
   for (int i = 0; i < plugin1.nattribute; ++i) {
-    if (plugin1.attributes[i] && !plugin2.attributes[i]) {
-      return false;
-    }
-    if (!plugin1.attributes[i] && plugin2.attributes[i]) {
-      return false;
-    }
-    if (plugin1.attributes[i] && plugin2.attributes[i] &&
-        std::strncmp(plugin1.attributes[i], plugin2.attributes[i],
-                     kMaxNameLength)) {
+    if (!NullableBoundedEqual(plugin1.attributes[i], plugin2.attributes[i])) {
       return false;
     }
   }
@@ -231,14 +281,8 @@ bool GlobalTable<mjpPlugin>::ObjectEqual(const mjpPlugin& plugin1, const mjpPlug
 template <>
 bool GlobalTable<mjpPlugin>::CopyObject(mjpPlugin& dst, const mjpPlugin& src, ErrorMessage& err) {
   // check and copy the plugin name
-  std::unique_ptr<char[]> name = CopyName(src.name);
+  std::unique_ptr<char[]> name = CopyStringField(src.name, "plugin->name", "plugin name", err);
   if (!name) {
-    if (strklen(src.name) == -1) {
-      std::snprintf(err, sizeof(err),
-                    "plugin->name length exceeds the maximum limit of %d", kMaxNameLength);
-    } else {
-      std::snprintf(err, sizeof(err), "failed to allocate memory for plugin name");
-    }
     return false;
   }
 
@@ -256,7 +300,7 @@ bool GlobalTable<mjpPlugin>::CopyObject(mjpPlugin& dst, const mjpPlugin& src, Er
         if (strklen(src.attributes[i]) == -1) {
           std::snprintf(
               err, sizeof(err),
-              "length of plugin attribute %d exceeds the maximum limit of %d", i, kMaxAttributes);
+              "length of plugin attribute %d exceeds the maximum limit of %d", i, kMaxNameLength);
         } else {
           std::snprintf(err, sizeof(err), "failed to allocate memory for plugin attribute %d", i);
         }
@@ -338,78 +382,18 @@ const char* GlobalTable<mjpDecoder>::HumanReadableTypeName() {
 
 template <>
 std::string_view GlobalTable<mjpDecoder>::ObjectKey(const mjpDecoder& decoder) {
-  // When registering decoders, if the user provides both a content type and an extension we add two
-  // entries to the table. One with content_type set and extension unset, and one with the opposite.
-  // This means that within a vector, we will only ever have either content_type or extension.
-  if (decoder.content_type) {
-    if (int len = strklen(decoder.content_type); len != -1) {
-      return std::string_view(decoder.content_type, len);
-    }
-  }
-  return std::string_view(decoder.extension, strklen(decoder.extension));
+  return CodecKey(decoder);
 }
 
-// return true if two resource providers are identical
+// return true if two decoders are identical
 template <>
 bool GlobalTable<mjpDecoder>::ObjectEqual(const mjpDecoder& d1, const mjpDecoder& d2) {
-  // check content_type
-  bool content_type_match = false;
-  if (d1.content_type && d2.content_type) {
-    content_type_match = CaseInsensitiveEqual(d1.content_type, d2.content_type);
-  } else {
-    content_type_match = (d1.content_type == d2.content_type);
-  }
-
-  // check extension
-  bool extension_match = false;
-  if (d1.extension && d2.extension) {
-    extension_match = CaseInsensitiveEqual(d1.extension, d2.extension);
-  } else {
-    extension_match = (d1.extension == d2.extension);
-  }
-
-  return content_type_match && extension_match && d1.decode == d2.decode &&
-         d1.can_decode == d2.can_decode;
+  return CodecMetaEqual(d1, d2) && d1.decode == d2.decode && d1.can_decode == d2.can_decode;
 }
 
 template <>
 bool GlobalTable<mjpDecoder>::CopyObject(mjpDecoder& dst, const mjpDecoder& src, ErrorMessage& err) {
-  // Just a list of pointers so copy directly.
-  dst = src;
-  dst.content_type = nullptr;
-  dst.extension = nullptr;
-
-  if (src.content_type) {
-    std::unique_ptr<char[]> content_type = CopyName(src.content_type);
-    if (!content_type) {
-      if (strklen(src.content_type) == -1) {
-        std::snprintf(err, sizeof(err),
-                      "decoder->content_type length exceeds the maximum limit of %d", kMaxNameLength);
-      } else {
-        std::snprintf(err, sizeof(err), "failed to allocate memory for decoder content_type");
-      }
-      return false;
-    }
-
-    dst.content_type = content_type.release();
-  }
-
-  if (src.extension) {
-    std::unique_ptr<char[]> extension = CopyName(src.extension);
-    if (!extension) {
-      if (strklen(src.extension) == -1) {
-        std::snprintf(err, sizeof(err),
-                      "decoder->extension length exceeds the maximum limit of %d", kMaxNameLength);
-      } else {
-        std::snprintf(err, sizeof(err), "failed to allocate memory for decoder extension");
-      }
-      return false;
-    }
-
-    dst.extension = extension.release();
-  }
-
-  return true;
+  return CodecCopy(dst, src, "decoder", err);
 }
 
 template <>
@@ -419,79 +403,75 @@ const char* GlobalTable<mjpEncoder>::HumanReadableTypeName() {
 
 template <>
 std::string_view GlobalTable<mjpEncoder>::ObjectKey(const mjpEncoder& encoder) {
-  if (encoder.content_type) {
-    if (int len = strklen(encoder.content_type); len != -1) {
-      return std::string_view(encoder.content_type, len);
-    }
-  }
-  return std::string_view(encoder.extension, strklen(encoder.extension));
+  return CodecKey(encoder);
 }
 
 template <>
 bool GlobalTable<mjpEncoder>::ObjectEqual(const mjpEncoder& e1,
                                           const mjpEncoder& e2) {
-  bool content_type_match = false;
-  if (e1.content_type && e2.content_type) {
-    content_type_match = CaseInsensitiveEqual(e1.content_type, e2.content_type);
-  } else {
-    content_type_match = (e1.content_type == e2.content_type);
-  }
-
-  bool extension_match = false;
-  if (e1.extension && e2.extension) {
-    extension_match = CaseInsensitiveEqual(e1.extension, e2.extension);
-  } else {
-    extension_match = (e1.extension == e2.extension);
-  }
-
-  return content_type_match && extension_match
-         && e1.encode == e2.encode
-         && e1.close_resource == e2.close_resource;
+  return CodecMetaEqual(e1, e2) && e1.encode == e2.encode && e1.close_resource == e2.close_resource;
 }
 
 template <>
 bool GlobalTable<mjpEncoder>::CopyObject(mjpEncoder& dst, const mjpEncoder& src, ErrorMessage& err) {
-  dst = src;
-  dst.content_type = nullptr;
-  dst.extension = nullptr;
-
-  if (src.content_type) {
-    std::unique_ptr<char[]> content_type = CopyName(src.content_type);
-    if (!content_type) {
-      if (strklen(src.content_type) == -1) {
-        std::snprintf(
-            err, sizeof(err),
-            "encoder->content_type length exceeds the maximum limit of %d",
-            kMaxNameLength);
-      } else {
-        std::snprintf(err, sizeof(err), "failed to allocate memory for encoder content_type");
-      }
-      return false;
-    }
-
-    dst.content_type = content_type.release();
-  }
-
-  if (src.extension) {
-    std::unique_ptr<char[]> extension = CopyName(src.extension);
-    if (!extension) {
-      if (strklen(src.extension) == -1) {
-        std::snprintf(
-            err, sizeof(err),
-            "encoder->extension length exceeds the maximum limit of %d",
-            kMaxNameLength);
-      } else {
-        std::snprintf(err, sizeof(err), "failed to allocate memory for encoder extension");
-      }
-      return false;
-    }
-
-    dst.extension = extension.release();
-  }
-
-  return true;
+  return CodecCopy(dst, src, "encoder", err);
 }
 
+namespace {
+template <typename T>
+void RegisterCodec(const T& codec) {
+  T copy = codec;
+
+  // Register with content_type
+  if (codec.content_type) {
+    copy.extension = nullptr;
+    GlobalTable<T>::GetSingleton().AppendIfUnique(copy);
+  }
+
+  // Register with extensions
+  if (codec.extension) {
+    copy.content_type = nullptr;
+    ForEachPipeSeparated(codec.extension, [&](const char* ext) {
+      copy.extension = ext;
+      GlobalTable<T>::GetSingleton().AppendIfUnique(copy);
+    });
+  }
+}
+
+template <typename T, typename Pred>
+const T* FindCodec(const char* filename, const char* content_type, const char* fn_name,
+                   Pred accept) {
+  auto extension = getext(filename ? filename : "");
+  bool has_content_type = content_type && strklen(content_type) > 0;
+  if (!has_content_type && extension.empty()) {
+    mju_warning("Must provide extension or content_type to %s.", fn_name);
+    return nullptr;
+  }
+
+  if (has_content_type) {
+    auto* entry = GlobalTable<T>::GetSingleton().GetByKey(content_type, nullptr);
+    if (entry && accept(entry)) {
+      return entry;
+    }
+  }
+
+  if (!extension.empty()) {
+    auto* entry = GlobalTable<T>::GetSingleton().GetByKey(extension.c_str(), nullptr);
+    if (entry && accept(entry)) {
+      return entry;
+    }
+  }
+
+  return nullptr;
+}
+}  // namespace
+
+
+
+// set default plugin definition
+void mjp_defaultPlugin(mjpPlugin* plugin) {
+  std::memset(plugin, 0, sizeof(*plugin));
+}
 
 
 // globally register a plugin (thread-safe), return new slot id
@@ -623,22 +603,7 @@ void mjp_registerDecoder(const mjpDecoder* decoder) {
     return;
   }
 
-  mjpDecoder decoder_copy = *decoder;
-
-  // Register with content_type
-  if (decoder->content_type) {
-    decoder_copy.extension = nullptr;
-    GlobalTable<mjpDecoder>::GetSingleton().AppendIfUnique(decoder_copy);
-  }
-
-  // Register with extensions
-  if (decoder->extension) {
-    decoder_copy.content_type = nullptr;
-    ForEachPipeSeparated(decoder->extension, [&](const char* ext) {
-      decoder_copy.extension = ext;
-      GlobalTable<mjpDecoder>::GetSingleton().AppendIfUnique(decoder_copy);
-    });
-  }
+  RegisterCodec(*decoder);
 }
 
 // set default resource decoder definition
@@ -648,28 +613,9 @@ void mjp_defaultDecoder(mjpDecoder* decoder) {
 
 // find a decoder that can process a given resource and content_type
 const mjpDecoder* mjp_findDecoder(const mjResource* resource, const char* content_type) {
-  auto extension = getext(resource->name ? resource->name : "");
-  bool has_content_type = content_type && strklen(content_type) > 0;
-  if (!has_content_type && extension.empty()) {
-    mju_warning("Must provide extension or content_type to mjp_findDecoder.");
-    return nullptr;
-  }
-
-  if (has_content_type) {
-    auto* decoder = GlobalTable<mjpDecoder>::GetSingleton().GetByKey(content_type, nullptr);
-    if (decoder && decoder->can_decode(resource)) {
-      return decoder;
-    }
-  }
-
-  if (!extension.empty()) {
-    auto* decoder = GlobalTable<mjpDecoder>::GetSingleton().GetByKey(extension.c_str(), nullptr);
-    if (decoder && decoder->can_decode(resource)) {
-      return decoder;
-    }
-  }
-
-  return nullptr;
+  return FindCodec<mjpDecoder>(
+      resource->name, content_type, "mjp_findDecoder",
+      [resource](const mjpDecoder* decoder) { return decoder->can_decode(resource); });
 }
 
 void mjp_registerEncoder(const mjpEncoder* encoder) {
@@ -688,20 +634,7 @@ void mjp_registerEncoder(const mjpEncoder* encoder) {
     return;
   }
 
-  mjpEncoder encoder_copy = *encoder;
-
-  if (encoder->content_type) {
-    encoder_copy.extension = nullptr;
-    GlobalTable<mjpEncoder>::GetSingleton().AppendIfUnique(encoder_copy);
-  }
-
-  if (encoder->extension) {
-    encoder_copy.content_type = nullptr;
-    ForEachPipeSeparated(encoder->extension, [&](const char* ext) {
-      encoder_copy.extension = ext;
-      GlobalTable<mjpEncoder>::GetSingleton().AppendIfUnique(encoder_copy);
-    });
-  }
+  RegisterCodec(*encoder);
 }
 
 void mjp_defaultEncoder(mjpEncoder* encoder) {
@@ -710,30 +643,8 @@ void mjp_defaultEncoder(mjpEncoder* encoder) {
 
 const mjpEncoder* mjp_findEncoder(const char* filename,
                                   const char* content_type) {
-  auto extension = getext(filename ? filename : "");
-  bool has_content_type = content_type && strklen(content_type) > 0;
-  if (!has_content_type && extension.empty()) {
-    mju_warning("Must provide extension or content_type to mjp_findEncoder.");
-    return nullptr;
-  }
-
-  if (has_content_type) {
-    auto* encoder =
-        GlobalTable<mjpEncoder>::GetSingleton().GetByKey(content_type, nullptr);
-    if (encoder) {
-      return encoder;
-    }
-  }
-
-  if (!extension.empty()) {
-    auto* encoder = GlobalTable<mjpEncoder>::GetSingleton().GetByKey(
-        extension.c_str(), nullptr);
-    if (encoder) {
-      return encoder;
-    }
-  }
-
-  return nullptr;
+  return FindCodec<mjpEncoder>(filename, content_type, "mjp_findEncoder",
+                               [](const mjpEncoder*) { return true; });
 }
 
 // registers an archive resource provider

@@ -191,10 +191,12 @@ void AddRewrite(RewriteMap& rewrites, const RewriteKey& key, const fs::path& pat
 
 // collect all referenced asset files from the spec
 //
-// returns a map from unique archive entry names to AssetEntry structs
-// and populates xml_rewrites with XML path attributes that need to be updated.
-std::unordered_map<std::string, AssetEntry> CollectAssets(const mjSpec* spec,
-                                                          RewriteMap&   xml_rewrites) {
+// populates archive_entries from unique archive entry names to AssetEntry structs and
+// xml_rewrites with XML path attributes that need to be updated; logs a warning and returns false
+// if an element has no compiler.
+bool CollectAssets(const mjSpec*                                spec,
+                   RewriteMap&                                  xml_rewrites,
+                   std::unordered_map<std::string, AssetEntry>& archive_entries) {
   const mjString* root_meshdir    = spec->compiler.meshdir;
   const mjString* root_texturedir = spec->compiler.texturedir;
 
@@ -205,89 +207,87 @@ std::unordered_map<std::string, AssetEntry> CollectAssets(const mjSpec* spec,
 
   // maps (root dir, full disk path) to the archived file's path relative to the root dir
   std::map<std::pair<fs::path, fs::path>, fs::path> archived_paths;
-  // all asset entries, keyed by the final archive path
-  std::unordered_map<std::string, AssetEntry> archive_entries;
 
-  auto process =
-      [&](mjsElement* elem, const mjString* raw_file, bool use_meshdir, std::string_view tag_name) {
-        // skip empty files
-        if (!raw_file || raw_file->empty()) return;
+  auto process = [&](mjsElement*      elem,
+                     const mjString*  raw_file,
+                     bool             use_meshdir,
+                     std::string_view tag_name) -> bool {
+    // skip empty files
+    if (!raw_file || raw_file->empty()) return true;
 
-        const mjString* elem_name   = mjs_getName(elem);
-        const mjSpec*   owning_spec = mjs_getOriginSpec(elem);
+    const mjString* elem_name   = mjs_getName(elem);
+    const mjSpec*   owning_spec = mjs_getOriginSpec(elem);
 
-        mjsCompiler* comp = mjs_getCompiler(elem);
-        if (!comp) {
-          mju_error(
-              "MJZ encoder: no compiler for element '%s', this should never "
-              "happen.",
-              elem_name->c_str());
-        }
+    mjsCompiler* comp = mjs_getCompiler(elem);
+    if (!comp) {
+      mju_warning("MJZ encoder: no compiler for element '%s', this should never happen.",
+                  elem_name->c_str());
+      return false;
+    }
 
-        const std::string file_str     = spec->strippath ? mjuu_strippath(*raw_file) : *raw_file;
-        auto              add_rewrites = [&](const fs::path& target) {
-          AddRewrite(xml_rewrites, RewriteKey{tag_name, *raw_file, *elem_name}, target);
-          if (file_str != *raw_file) {
-            AddRewrite(xml_rewrites, RewriteKey{tag_name, file_str, *elem_name}, target);
-          }
-        };
+    const std::string file_str     = spec->strippath ? mjuu_strippath(*raw_file) : *raw_file;
+    auto              add_rewrites = [&](const fs::path& target) {
+      AddRewrite(xml_rewrites, RewriteKey{tag_name, *raw_file, *elem_name}, target);
+      if (file_str != *raw_file) {
+        AddRewrite(xml_rewrites, RewriteKey{tag_name, file_str, *elem_name}, target);
+      }
+    };
 
-        const fs::path owning_spec_dir{owning_spec->modelfiledir ? *owning_spec->modelfiledir : ""};
-        const fs::path raw_path{file_str};
-        const fs::path prefix_dir{use_meshdir ? *comp->meshdir : *comp->texturedir};
-        const fs::path& root_dir = use_meshdir ? mesh_dir : texture_dir;
+    const fs::path  owning_spec_dir{owning_spec->modelfiledir ? *owning_spec->modelfiledir : ""};
+    const fs::path  raw_path{file_str};
+    const fs::path  prefix_dir{use_meshdir ? *comp->meshdir : *comp->texturedir};
+    const fs::path& root_dir = use_meshdir ? mesh_dir : texture_dir;
 
-        const char* ch     = std::strchr(file_str.c_str(), ':');
-        const bool  is_uri = ch != nullptr;
+    const char* ch     = std::strchr(file_str.c_str(), ':');
+    const bool  is_uri = ch != nullptr;
 
-        // full path of the asset relative to its spec, or absolute/URI if the raw path is not
-        // relative.
-        fs::path full_spec_path = raw_path;
-        // If the raw path is relative AND it does not have a valid resource provider URI, then we
-        // need to prefix it with the specs meshdir/texturedir.
-        if (!is_uri && raw_path.is_relative()) { full_spec_path = prefix_dir / raw_path; }
+    // full path of the asset relative to its spec, or absolute/URI if the raw path is not
+    // relative.
+    fs::path full_spec_path = raw_path;
+    // If the raw path is relative AND it does not have a valid resource provider URI, then we
+    // need to prefix it with the specs meshdir/texturedir.
+    if (!is_uri && raw_path.is_relative()) { full_spec_path = prefix_dir / raw_path; }
 
-        // full path of the asset regardless of spec, URI and absolute paths remain unchanged but
-        // relative paths are prefixed with modelfiledir
-        fs::path full_path = full_spec_path;
-        if (!is_uri && full_spec_path.is_relative()) {
-          full_path = owning_spec_dir / full_spec_path;
-        }
+    // full path of the asset regardless of spec, URI and absolute paths remain unchanged but
+    // relative paths are prefixed with modelfiledir
+    fs::path full_path = full_spec_path;
+    if (!is_uri && full_spec_path.is_relative()) { full_path = owning_spec_dir / full_spec_path; }
 
-        const fs::path localized = LocalizePath(raw_path);
+    const fs::path localized = LocalizePath(raw_path);
 
-        // If this file was already archived, we may still need to add a rewrite if raw_file was
-        // sanitized or collision-renamed for the first occurrence, or is spelled differently here.
-        if (auto it = archived_paths.find({root_dir, full_path}); it != archived_paths.end()) {
-          add_rewrites(it->second);
-          return;
-        }
+    // If this file was already archived, we may still need to add a rewrite if raw_file was
+    // sanitized or collision-renamed for the first occurrence, or is spelled differently here.
+    if (auto it = archived_paths.find({root_dir, full_path}); it != archived_paths.end()) {
+      add_rewrites(it->second);
+      return true;
+    }
 
-        // Collision renaming: if this archive path is already in use, try again with an incremented
-        // suffix.
-        fs::path file      = localized;
-        fs::path parent    = file.parent_path();
-        fs::path stem      = file.stem();
-        fs::path extension = file.extension();
-        for (int i = 0; archive_entries.contains((root_dir / file).generic_string()); ++i) {
-          std::string new_name = stem.string() + "_" + std::to_string(i) + extension.string();
-          file                 = parent / new_name;
-        }
+    // Collision renaming: if this archive path is already in use, try again with an incremented
+    // suffix.
+    fs::path file      = localized;
+    fs::path parent    = file.parent_path();
+    fs::path stem      = file.stem();
+    fs::path extension = file.extension();
+    for (int i = 0; archive_entries.contains((root_dir / file).generic_string()); ++i) {
+      std::string new_name = stem.string() + "_" + std::to_string(i) + extension.string();
+      file                 = parent / new_name;
+    }
 
-        add_rewrites(file);
+    add_rewrites(file);
 
-        // path relative to the root XML in the archive, named with '/' separators on every platform
-        const fs::path archive_path           = root_dir / file;
-        archived_paths[{root_dir, full_path}] = file;
-        archive_entries[archive_path.generic_string()] =
-            AssetEntry{archive_path, owning_spec_dir, full_spec_path};
-      };
+    // path relative to the root XML in the archive, named with '/' separators on every platform
+    const fs::path archive_path           = root_dir / file;
+    archived_paths[{root_dir, full_path}] = file;
+    archive_entries[archive_path.generic_string()] =
+        AssetEntry{archive_path, owning_spec_dir, full_spec_path};
+    return true;
+  };
 
   // Meshes, heightfields, and skins use meshdir.
   {
     const mjsMesh* mesh = mjs_asMesh(mjs_firstElement(spec, mjOBJ_MESH));
     while (mesh != nullptr) {
-      process(mesh->element, mesh->file, /*use_meshdir=*/true, "mesh");
+      if (!process(mesh->element, mesh->file, /*use_meshdir=*/true, "mesh")) { return false; }
       mesh = mjs_asMesh(mjs_nextElement(spec, mesh->element));
     }
   }
@@ -295,7 +295,7 @@ std::unordered_map<std::string, AssetEntry> CollectAssets(const mjSpec* spec,
   {
     const mjsHField* hf = mjs_asHField(mjs_firstElement(spec, mjOBJ_HFIELD));
     while (hf != nullptr) {
-      process(hf->element, hf->file, /*use_meshdir=*/true, "hfield");
+      if (!process(hf->element, hf->file, /*use_meshdir=*/true, "hfield")) { return false; }
       hf = mjs_asHField(mjs_nextElement(spec, hf->element));
     }
   }
@@ -303,7 +303,7 @@ std::unordered_map<std::string, AssetEntry> CollectAssets(const mjSpec* spec,
   {
     const mjsSkin* skin = mjs_asSkin(mjs_firstElement(spec, mjOBJ_SKIN));
     while (skin != nullptr) {
-      process(skin->element, skin->file, /*use_meshdir=*/true, "skin");
+      if (!process(skin->element, skin->file, /*use_meshdir=*/true, "skin")) { return false; }
       skin = mjs_asSkin(mjs_nextElement(spec, skin->element));
     }
   }
@@ -312,10 +312,10 @@ std::unordered_map<std::string, AssetEntry> CollectAssets(const mjSpec* spec,
   {
     const mjsTexture* tex = mjs_asTexture(mjs_firstElement(spec, mjOBJ_TEXTURE));
     while (tex != nullptr) {
-      process(tex->element, tex->file, /*use_meshdir=*/false, "texture");
+      if (!process(tex->element, tex->file, /*use_meshdir=*/false, "texture")) { return false; }
       if (tex->cubefiles) {
         for (const mjString& file : *tex->cubefiles) {
-          process(tex->element, &file, /*use_meshdir=*/false, "texture");
+          if (!process(tex->element, &file, /*use_meshdir=*/false, "texture")) { return false; }
         }
       }
       tex = mjs_asTexture(mjs_nextElement(spec, tex->element));
@@ -325,7 +325,7 @@ std::unordered_map<std::string, AssetEntry> CollectAssets(const mjSpec* spec,
   AddRewrite(xml_rewrites, {"compiler", *root_meshdir, ""}, mesh_dir);
   AddRewrite(xml_rewrites, {"compiler", *root_texturedir, ""}, texture_dir);
 
-  return archive_entries;
+  return true;
 }
 
 
@@ -337,7 +337,8 @@ mjtSize MjzEncode(const mjSpec*  spec,
 
   // Collect assets and compute archive paths + XML rewrite list.
   RewriteMap                                  xml_rewrites;
-  std::unordered_map<std::string, AssetEntry> assets = CollectAssets(spec, xml_rewrites);
+  std::unordered_map<std::string, AssetEntry> assets;
+  if (!CollectAssets(spec, xml_rewrites, assets)) { return -1; }
 
   // Serialize spec to XML.
   char              error[1024] = {0};

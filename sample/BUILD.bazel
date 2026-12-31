@@ -20,6 +20,7 @@ mujoco_ui_binary(
         "@mujoco",
         "@mujoco//:graphics_native",  # buildcleaner: keep
         "@mujoco//plugin/actuator:register",
+        "@mujoco//plugin/package_uri",
         "@mujoco//plugin/sdf:register",
         "@mujoco//plugin/sensor:register",
     ],
@@ -36,6 +37,7 @@ cc_binary(
     deps = [
         "@mujoco",
         "@mujoco//plugin/actuator:register",
+        "@mujoco//plugin/package_uri",
         "@mujoco//plugin/sdf:register",
         "@mujoco//plugin/sensor:register",
     ],
@@ -56,9 +58,13 @@ cc_binary(
     srcs = ["testspeed.cc"],
     conlyopts = ["-std=c11"],
     cxxopts = ["-std=c++20"],
+    visibility = [
+        "@mujoco//test:__subpackages__",
+    ],
     deps = [
         "@mujoco",
         "@mujoco//plugin/actuator:register",
+        "@mujoco//plugin/package_uri",
         "@mujoco//plugin/sdf:register",
         "@mujoco//plugin/sensor:register",
     ],

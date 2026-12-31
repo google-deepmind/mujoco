@@ -16,13 +16,13 @@
 
 #include <string>
 
-#include "pxr/external/boost/python.hpp"
 #include <mujoco/experimental/usd/mjcPhysics/sceneAPI.h>
 #include <pxr/base/tf/pyAnnotatedBoolResult.h>
 #include <pxr/base/tf/pyContainerConversions.h>
 #include <pxr/base/tf/pyResultConversions.h>
 #include <pxr/base/tf/pyUtils.h>
 #include <pxr/base/tf/wrapTypeHelpers.h>
+#include <pxr/external/boost/python.hpp>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/usd/pyConversions.h>
 #include <pxr/usd/usd/schemaBase.h>
@@ -202,6 +202,13 @@ static UsdAttribute _CreateSDFInitPointsAttr(MjcPhysicsSceneAPI& self,
       UsdPythonToSdfType(defaultVal, SdfValueTypeNames->Int), writeSparsely);
 }
 
+static UsdAttribute _CreateSleepToleranceAttr(MjcPhysicsSceneAPI& self,
+                                              object defaultVal,
+                                              bool writeSparsely) {
+  return self.CreateSleepToleranceAttr(
+      UsdPythonToSdfType(defaultVal, SdfValueTypeNames->Double), writeSparsely);
+}
+
 static UsdAttribute _CreateActuatorGroupDisableAttr(MjcPhysicsSceneAPI& self,
                                                     object defaultVal,
                                                     bool writeSparsely) {
@@ -375,6 +382,13 @@ static UsdAttribute _CreateIslandFlagAttr(MjcPhysicsSceneAPI& self,
                                           object defaultVal,
                                           bool writeSparsely) {
   return self.CreateIslandFlagAttr(
+      UsdPythonToSdfType(defaultVal, SdfValueTypeNames->Bool), writeSparsely);
+}
+
+static UsdAttribute _CreateSleepFlagAttr(MjcPhysicsSceneAPI& self,
+                                         object defaultVal,
+                                         bool writeSparsely) {
+  return self.CreateSleepFlagAttr(
       UsdPythonToSdfType(defaultVal, SdfValueTypeNames->Bool), writeSparsely);
 }
 
@@ -621,6 +635,10 @@ void wrapMjcPhysicsSceneAPI() {
       .def("CreateSDFInitPointsAttr", &_CreateSDFInitPointsAttr,
            (arg("defaultValue") = object(), arg("writeSparsely") = false))
 
+      .def("GetSleepToleranceAttr", &This::GetSleepToleranceAttr)
+      .def("CreateSleepToleranceAttr", &_CreateSleepToleranceAttr,
+           (arg("defaultValue") = object(), arg("writeSparsely") = false))
+
       .def("GetActuatorGroupDisableAttr", &This::GetActuatorGroupDisableAttr)
       .def("CreateActuatorGroupDisableAttr", &_CreateActuatorGroupDisableAttr,
            (arg("defaultValue") = object(), arg("writeSparsely") = false))
@@ -719,6 +737,10 @@ void wrapMjcPhysicsSceneAPI() {
 
       .def("GetIslandFlagAttr", &This::GetIslandFlagAttr)
       .def("CreateIslandFlagAttr", &_CreateIslandFlagAttr,
+           (arg("defaultValue") = object(), arg("writeSparsely") = false))
+
+      .def("GetSleepFlagAttr", &This::GetSleepFlagAttr)
+      .def("CreateSleepFlagAttr", &_CreateSleepFlagAttr,
            (arg("defaultValue") = object(), arg("writeSparsely") = false))
 
       .def("GetAutoLimitsAttr", &This::GetAutoLimitsAttr)

@@ -2,7 +2,7 @@
 #   Tests for mujoco/src/engine
 
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//:build_defs.bzl", "MJ_ROOT")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts")
 
 licenses(["notice"])
 
@@ -13,7 +13,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:mujoco",
@@ -37,7 +39,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = ["//test/xml/testdata:test_mjcf"],
     shard_count = 2,
@@ -62,7 +66,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:mujoco",
@@ -78,7 +84,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/xml/testdata:test_mjcf",
@@ -103,7 +111,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//model:all_models",
@@ -130,7 +140,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:mujoco",
@@ -146,13 +158,17 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//src/xml:xml_native_reader",
+        "//src/xml:xml_util",
         "//test:fixture",
         "@abseil-cpp//absl/strings:str_format",
         "@googletest//:gtest_main",
+        "@tinyxml2",
     ],
 )
 
@@ -163,7 +179,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/xml/testdata:test_mjcf",

@@ -219,7 +219,7 @@ typedef struct mjuiThemeColor_ {  // UI visualization theme color
 //---------------------------------- mjuiItem ------------------------------------------------------
 
 struct mjuiItemSingle_ {          // check and button-related
-  int modifier;                   // 0: none, 1: control, 2: shift; 4: alt
+  int modifier;                   // 0: none, 1: control, 2: shift, 4: alt
   int shortcut;                   // shortcut key; 0: undefined
 };
 
@@ -247,7 +247,7 @@ typedef struct mjuiItem_ {        // UI item
   int type;                       // type (mjtItem)
   char name[mjMAXUINAME];         // name
   int state;                      // 0: disable, 1: enable, 2+: use predicate
-  void *pdata;                    // data pointer (type-specific)
+  void* pdata;                    // data pointer (type-specific)
   int sectionid;                  // id of section containing item
   int itemid;                     // id of item within section
   int userid;                     // user-supplied id (for event handling)
@@ -272,7 +272,7 @@ typedef struct mjuiSection_ {     // UI section
   // properties
   char name[mjMAXUINAME];         // name
   int state;                      // section state (mjtSection)
-  int modifier;                   // 0: none, 1: control, 2: shift; 4: alt
+  int modifier;                   // 0: none, 1: control, 2: shift, 4: alt
   int shortcut;                   // shortcut key; 0: undefined
   int checkbox;                   // 0: none, 1: unchecked, 2: checked
   int nitem;                      // number of items in use

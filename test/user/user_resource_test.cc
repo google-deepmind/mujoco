@@ -17,11 +17,15 @@
 #include "src/user/user_resource.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
+#include <filesystem>  // NOLINT
+#include <fstream>
+#include <ios>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -31,7 +35,6 @@
 #include <mujoco/mjplugin.h>
 #include <mujoco/mujoco.h>
 #include "src/engine/engine_plugin.h"
-#include "src/engine/engine_util_misc.h"
 #include "test/fixture.h"
 
 namespace mujoco {
@@ -409,32 +412,83 @@ TEST_F(ResourceTest, GetResourceDirNullName) {
 }
 
 TEST_F(ResourceTest, OSFilesystemTimestamps) {
-  time_t t;
+  namespace fs = std::filesystem;
+  const fs::path temp_path =
+      fs::path(testing::TempDir()) / "mujoco_os_timestamp_test.txt";
+  auto write_file = [&](const std::string& content) {
+    std::ofstream out(temp_path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out.write(content.data(), content.size());
+    out.close();
+    ASSERT_TRUE(out.good());
+  };
 
-  // some random file
-  const char* const file = "engine/testdata/collision_box/boxbox_deep.xml";
-  const std::string xml_path = GetTestDataFilePath(file);
+  write_file("alpha");
+  const auto whole_sec =
+      std::chrono::floor<std::chrono::seconds>(fs::last_write_time(temp_path));
+  // Leading-zero sub-second component (008000000 ns) tests base-10 parsing.
+  const auto t_base = whole_sec + std::chrono::milliseconds(8);
+  fs::last_write_time(temp_path, t_base);
+  const auto t_base_actual = fs::last_write_time(temp_path);
 
-  mjResource* resource =
-      mju_openResource("", xml_path.c_str(), nullptr, nullptr, 0);
-  mju_decodeBase64((uint8_t*)&t, resource->timestamp);
+  mjResource* r1 =
+      mju_openResource("", temp_path.string().c_str(), nullptr, nullptr, 0);
+  ASSERT_THAT(r1, NotNull());
+  EXPECT_NE(r1->timestamp[0], '\0');
 
   // equal timestamps
-  EXPECT_EQ(mju_isModifiedResource(resource, resource->timestamp), 0);
+  EXPECT_EQ(mju_isModifiedResource(r1, r1->timestamp), 0);
 
-  std::array<char, 512> test_timestamp;
+  // null, empty, and malformed timestamps count as modified
+  EXPECT_GT(mju_isModifiedResource(r1, nullptr), 0);
+  EXPECT_GT(mju_isModifiedResource(r1, ""), 0);
+  EXPECT_GT(mju_isModifiedResource(r1, "not-a-timestamp"), 0);
+  EXPECT_GT(mju_isModifiedResource(r1, "0.5:5"), 0);
+  EXPECT_GT(mju_isModifiedResource(r1, "0.-00000000:5"), 0);
+  EXPECT_GT(mju_isModifiedResource(r1, "0.000000000:-1"), 0);
+  EXPECT_GT(mju_isModifiedResource(r1, "0.000000000:-0"), 0);
+  EXPECT_GT(mju_isModifiedResource(r1, " 0.000000000:5"), 0);
+  EXPECT_GT(
+      mju_isModifiedResource(r1, (std::string(r1->timestamp) + "x").c_str()),
+      0);
 
-  // older resource timestamp
-  t++;
-  mju_encodeBase64(test_timestamp.data(), (uint8_t*)&t, sizeof(time_t));
-  EXPECT_EQ(mju_isModifiedResource(resource, test_timestamp.data()), -1);
+  // whole-second advance: older vs younger
+  fs::last_write_time(temp_path, t_base + std::chrono::seconds(2));
+  mjResource* r_later =
+      mju_openResource("", temp_path.string().c_str(), nullptr, nullptr, 0);
+  ASSERT_THAT(r_later, NotNull());
+  EXPECT_GT(mju_isModifiedResource(r_later, r1->timestamp), 0);
+  EXPECT_LT(mju_isModifiedResource(r1, r_later->timestamp), 0);
 
-  // newer resource timestamp
-  t -= 2;
-  mju_encodeBase64(test_timestamp.data(), (uint8_t*)&t, sizeof(time_t));
-  EXPECT_EQ(mju_isModifiedResource(resource, test_timestamp.data()), 1);
+  // sub-second advance within the exact same second (when filesystem supports
+  // it)
+  const auto t_sub = whole_sec + std::chrono::milliseconds(600);
+  fs::last_write_time(temp_path, t_sub);
+  if (fs::last_write_time(temp_path) != t_base_actual) {
+    mjResource* r_sub =
+        mju_openResource("", temp_path.string().c_str(), nullptr, nullptr, 0);
+    ASSERT_THAT(r_sub, NotNull());
+#if defined(__linux__) || defined(__APPLE__)
+    EXPECT_GT(mju_isModifiedResource(r_sub, r1->timestamp), 0);
+    EXPECT_LT(mju_isModifiedResource(r1, r_sub->timestamp), 0);
+#endif
+    mju_closeResource(r_sub);
+  }
 
-  mju_closeResource(resource);
+  // identical timestamp with different file size counts as modified
+  write_file("alpha-longer");
+  fs::last_write_time(temp_path, t_base_actual);
+  mjResource* r_bigger =
+      mju_openResource("", temp_path.string().c_str(), nullptr, nullptr, 0);
+  ASSERT_THAT(r_bigger, NotNull());
+  EXPECT_NE(mju_isModifiedResource(r_bigger, r1->timestamp), 0);
+  EXPECT_NE(mju_isModifiedResource(r1, r_bigger->timestamp), 0);
+
+  mju_closeResource(r_bigger);
+  mju_closeResource(r_later);
+  mju_closeResource(r1);
+  std::error_code ec;
+  fs::remove(temp_path, ec);
 }
 
 // ===================== Write Resource Tests =====================

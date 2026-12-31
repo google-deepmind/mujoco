@@ -14,8 +14,13 @@
 
 #include "studio/ux/theme.h"
 
+#include <cmath>
+#include <optional>
+#include <string_view>
+
 #include <imgui.h>
 #include <imgui_internal.h>  // ImTrunc
+#include <mujoco/mujoco.h>
 
 namespace mujoco::studio {
 
@@ -252,4 +257,82 @@ const char* ThemeName(GuiTheme theme) {
   return "Dark";
 }
 
+const char* ThemeKey(GuiTheme theme) {
+  switch (theme) {
+    case GuiTheme::kLight:
+      return "light";
+    case GuiTheme::kDark:
+      return "dark";
+    case GuiTheme::kClassic:
+      return "classic";
+  }
+  return "dark";
+}
+
+std::optional<GuiTheme> ParseTheme(std::string_view key) {
+  if (key == "light") return GuiTheme::kLight;
+  if (key == "dark") return GuiTheme::kDark;
+  if (key == "classic") return GuiTheme::kClassic;
+  return std::nullopt;
+}
+
+float RelativeLuminance(const ImVec4& color) {
+  const auto linear = [](float c) {
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+  };
+  return 0.2126f * linear(color.x) + 0.7152f * linear(color.y) + 0.0722f * linear(color.z);
+}
+
+bool HasLightBackground() {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return false;
+  }
+  // 0.214 is the linear luminance of 50% sRGB gray (0.5).
+  return RelativeLuminance(ImGui::GetStyle().Colors[ImGuiCol_WindowBg]) > 0.214f;
+}
+
+ImVec4 LogLevelColor(mjtLogLevel level) {
+  const bool is_dark = !HasLightBackground();
+  switch (level) {
+    case mjLOG_DEBUG:
+      return ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+    case mjLOG_WARNING:
+      return is_dark ? ImVec4(1.0f, 0.8f, 0.2f, 1.0f) : ImVec4(0.7f, 0.45f, 0.0f, 1.0f);
+    case mjLOG_ERROR:
+      return is_dark ? ImVec4(1.0f, 0.4f, 0.4f, 1.0f) : ImVec4(0.8f, 0.1f, 0.1f, 1.0f);
+    case mjLOG_INFO:
+    default:
+      return ImGui::GetStyleColorVec4(ImGuiCol_Text);
+  }
+}
+
+ButtonColors PositiveButtonColors() {
+  if (HasLightBackground()) {
+    return {
+        .text = ImVec4(0.08f, 0.44f, 0.18f, 1.0f),
+        .hover = ImVec4(0.80f, 0.93f, 0.83f, 1.0f),
+        .active = ImVec4(0.69f, 0.87f, 0.73f, 1.0f),
+    };
+  }
+  return {
+      .text = ImVec4(0.40f, 0.86f, 0.52f, 1.0f),
+      .hover = ImVec4(0.15f, 0.36f, 0.21f, 1.0f),
+      .active = ImVec4(0.18f, 0.44f, 0.25f, 1.0f),
+  };
+}
+
+ButtonColors DestructiveButtonColors() {
+  if (HasLightBackground()) {
+    return {
+        .text = ImVec4(0.70f, 0.16f, 0.16f, 1.0f),
+        .hover = ImVec4(0.94f, 0.80f, 0.80f, 1.0f),
+        .active = ImVec4(0.88f, 0.68f, 0.68f, 1.0f),
+    };
+  }
+  return {
+      .text = ImVec4(0.94f, 0.45f, 0.42f, 1.0f),
+      .hover = ImVec4(0.48f, 0.17f, 0.17f, 1.0f),
+      .active = ImVec4(0.60f, 0.20f, 0.20f, 1.0f),
+  };
+}
 }  // namespace mujoco::studio

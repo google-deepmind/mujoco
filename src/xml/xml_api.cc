@@ -17,7 +17,6 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
-#include <functional>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -26,6 +25,7 @@
 #include <mujoco/mjspec.h>
 #include "engine/engine_io.h"
 #include "engine/engine_util_errmem.h"
+#include "user/user_api.h"
 #include "user/user_resource.h"
 #include "xml/xml.h"
 #include "xml/xml_global.h"
@@ -39,9 +39,8 @@
 //  error can be NULL; otherwise assumed to have size error_sz
 mjModel* mj_loadXML(const char* filename, const mjVFS* vfs, char* error, int error_sz) {
   // parse new model
-  std::unique_ptr<mjSpec, std::function<void(mjSpec*)> > spec(
-      ParseXML(filename, vfs, error, error_sz),
-      [](mjSpec* s) { mj_deleteSpec(s); });
+  std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)> spec(ParseXML(filename, vfs, error, error_sz),
+                                                         &mj_deleteSpec);
   if (!spec) { return nullptr; }
 
   // compile new model
@@ -107,23 +106,22 @@ int mj_printSchema(const char* filename, char* buffer, int buffer_sz, int flg_ht
   std::stringstream str;
   reader.PrintSchema(str, flg_html != 0, flg_pad != 0);
 
+  const std::string schema = str.str();
+
   // filename given: write to file
   if (filename) {
     FILE* file = mju_fopen(filename, "w");
     if (file) {
-      fputs(str.str().c_str(), file);
+      fputs(schema.c_str(), file);
       fclose(file);
     }
   }
 
   // buffer given: write to buffer
-  if (buffer && buffer_sz) {
-    strncpy(buffer, str.str().c_str(), buffer_sz);
-    buffer[buffer_sz - 1] = 0;
-  }
+  mjCopyError(buffer, schema.c_str(), buffer_sz);
 
   // return string length
-  return str.str().size();
+  return schema.size();
 }
 
 

@@ -16,28 +16,13 @@
 
 #include <cstdio>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <string>
 
 #include <mujoco/mjxmacro.h>
 #include <mujoco/mujoco.h>
-#include "engine/engine_vis_visualize.h"
+#include "engine/engine_vis_camera.h"
 
 namespace mujoco::studio {
-
-void SaveText(const std::string& contents, const std::string& filename) {
-  std::ofstream file(filename);
-  file.write(contents.data(), contents.size());
-  file.close();
-}
-
-std::string LoadText(const std::string& filename) {
-  std::ifstream file(filename);
-  std::string contents((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-  file.close();
-  return contents;
-}
 
 const void* GetValue(const mjModel* model, const mjData* data, const char* field, int index) {
 #define X(TYPE, NAME, NR, NC)                                        \

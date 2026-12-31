@@ -14,9 +14,11 @@
 
 #include "studio/io/resources.h"
 
+#include <cstddef>
 #include <filesystem>  // NOLINT(build/c++17)
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -24,6 +26,8 @@
 
 #if defined(_WIN32) || defined(__CYGWIN__)
   #include <windows.h>
+  #undef min
+  #undef max
 #else
   #include <dlfcn.h>
 #endif
@@ -35,43 +39,74 @@ namespace mujoco::studio {
 namespace {
 
 std::string Resolve(std::string_view path) {
-  std::string_view subpath = path.substr(path.find(':') + 1);
+  std::string_view raw_subpath = path;
+  const size_t colon = path.find(':');
+  if (colon != std::string_view::npos) {
+    raw_subpath.remove_prefix(colon + 1);
+  }
+  if (raw_subpath.empty() || raw_subpath.find('\\') != std::string_view::npos) {
+    return "";
+  }
+  std::filesystem::path subpath(raw_subpath);
+  if (subpath.empty() || subpath.is_absolute() || subpath.has_root_name() ||
+      subpath.has_root_directory()) {
+    return "";
+  }
+  for (const std::filesystem::path& part : subpath) {
+    if (part.empty() || part == "." || part == "..") {
+      return "";
+    }
+  }
   std::filesystem::path module_dir = GetModuleDir((void*)&Resolve);
   if (module_dir.empty()) {
-    return std::string("assets/") + std::string(subpath);
+    return (std::filesystem::path("assets") / subpath).string();
   }
+  std::error_code ec;
   std::filesystem::path resources_dir = module_dir.parent_path() / "Resources";
-  if (std::filesystem::exists(resources_dir / "assets")) {
-    return (resources_dir / "assets" / subpath).string();
-  }
-  if (std::filesystem::exists(module_dir / "assets")) {
-    return (module_dir / "assets" / subpath).string();
-  }
-  // For a module at the Python package root such as mujoco/_render_filament,
-  // assets are staged in the studio package directory.
-  std::filesystem::path studio_assets = module_dir / "studio" / "assets";
-  if (std::filesystem::exists(studio_assets)) {
-    return (studio_assets / subpath).string();
+  std::filesystem::path bundle_path = resources_dir / "assets" / subpath;
+  if (std::filesystem::is_regular_file(bundle_path, ec)) {
+    return bundle_path.string();
   }
   return (module_dir / "assets" / subpath).string();
 }
 
 class FileResource {
  public:
-  explicit FileResource(const std::string& path) : file_(path, std::ios::binary | std::ios::ate) {
-    if (!file_.is_open()) {
+  explicit FileResource(const std::string& path) {
+    std::error_code ec;
+    if (path.empty() || !std::filesystem::is_regular_file(path, ec)) {
       mju_warning("Cannot open file %s", path.c_str());
       return;
     }
-
-    size_ = file_.tellg();
+    file_.open(path, std::ios::binary | std::ios::ate);
+    if (!file_.is_open() || !file_) {
+      mju_warning("Cannot open file %s", path.c_str());
+      return;
+    }
+    constexpr std::streamoff kMaxSize = std::numeric_limits<int>::max();
+    const std::streamoff pos = file_.tellg();
+    if (pos <= 0 || pos > kMaxSize) {
+      file_.close();
+      return;
+    }
+    size_ = static_cast<int>(pos);
     file_.seekg(0, std::ios::beg);
   }
 
   int Read(const void** buffer) {
-    buffer_.resize(size_);
-    if (!file_.read(reinterpret_cast<char*>(buffer_.data()), size_)) {
-      return 0;
+    if (size_ <= 0) {
+      return -1;
+    }
+    if (!is_read_) {
+      buffer_.resize(size_);
+      const bool ok = static_cast<bool>(file_.read(buffer_.data(), size_));
+      file_.close();
+      if (!ok) {
+        buffer_.clear();
+        size_ = 0;
+        return -1;
+      }
+      is_read_ = true;
     }
     *buffer = buffer_.data();
     return size_;
@@ -86,6 +121,7 @@ class FileResource {
   std::ifstream file_;
   std::vector<char> buffer_;
   int size_ = 0;
+  bool is_read_ = false;
 };
 
 }  // namespace
@@ -135,8 +171,11 @@ void RegisterProviders() {
 
   resource_provider.open = [](mjResource* resource) {
     const std::string resolved_path = Resolve(resource->name);
+    if (resolved_path.empty()) {
+      return 0;
+    }
     FileResource* f = new FileResource(resolved_path);
-    if (f->Size() == 0) {
+    if (f->Size() <= 0) {
       delete f;
       return 0;
     }
@@ -153,8 +192,6 @@ void RegisterProviders() {
   };
 
   resource_provider.prefix = "font";
-  mjp_registerProvider(&resource_provider);
-  resource_provider.prefix = "filament";
   mjp_registerProvider(&resource_provider);
 }
 

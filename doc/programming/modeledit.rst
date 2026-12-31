@@ -90,7 +90,10 @@ The output format is selected automatically based on the file extension (case-in
   included XMLs) into a self-contained Zip archive via the built-in ``mjz_encoder``.
 - **MJB Binary** (``.mjb``): Serializes the compiled :ref:`mjModel` in MuJoCo binary format via :ref:`mj_saveModel`.
   MJB files are standalone, do not refer to external files, and load faster than XML, but are version-specific and
-  cannot be decompiled back to XML. Requires a compiled ``model``; does **not** serialize anything from ``spec``.
+  cannot be decompiled back to XML. Treat MJB as a format for trusted, locally compiled models rather than untrusted
+  exchange: :ref:`mj_loadModel` validates structural indices and sizes on load, but allocates from header sizes before
+  reading the buffer and loads floating-point values directly without a security boundary. Requires a compiled
+  ``model``; does **not** serialize anything from ``spec``.
 - **TXT** (``.txt``): Writes a human-readable text dump via :ref:`mj_printModel`. Useful for diffing and debugging.
   Requires a compiled ``model``; does **not** serialize anything from ``spec``.
 

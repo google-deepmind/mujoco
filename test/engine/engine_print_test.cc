@@ -172,5 +172,26 @@ TEST_F(EnginePrintTest,
   EXPECT_THAT(content, HasSubstr("key_plastic0"));
 }
 
+TEST_F(EnginePrintTest, RejectsLongDoubleFloatFormat) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint/>
+        <geom size="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+
+  mock_warning_handler.ExpectWarnings("Format string specifier must be one of");
+  mock_warning_handler.ExpectWarnings("Received invalid float_format");
+
+  mj_printFormattedModel(model.get(), NullFile(), "%Lf");
+}
+
 }  // namespace
 }  // namespace mujoco

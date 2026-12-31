@@ -15,6 +15,7 @@
 // Tests for engine/engine_collision_box.c.
 
 #include <cmath>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -864,6 +865,176 @@ TEST_F(MjCollisionBoxTest, CapsuleBoxLargeMarginDistance) {
   mjtNum dist_edge =
       mj_geomDistance(model.get(), data.get(), 0, 1, distmax, fromto);
   EXPECT_NEAR(dist_edge, expected_edge, MjTol(1e-12, 1e-5));
+}
+
+static constexpr char kCapsuleBox[] = R"(
+<mujoco>
+  <worldbody>
+    <geom name="box" type="box" size="0.4 0.3 0.2"/>
+    <body>
+      <freejoint/>
+      <geom type="capsule" size="0.1 0.5"/>
+    </body>
+  </worldbody>
+</mujoco>
+)";
+
+TEST_F(MjCollisionBoxTest, CapsuleSkewersBox) {
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kCapsuleBox, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  // capsule along z with both ends outside the box: shallowest exit is
+  // through a y face, so the distance is -0.3 - 0.1 and the normal is +-y
+  for (mjtNum z : {0.0, 0.001, -0.05}) {
+    data->qpos[2] = z;
+    mj_forward(model.get(), data.get());
+    EXPECT_NEAR(mj_geomDistance(model.get(), data.get(), 0, 1, 1, nullptr),
+                -0.4, MjTol(1e-12, 1e-5));
+    ASSERT_GT(data->ncon, 0);
+    for (int i = 0; i < data->ncon; i++) {
+      EXPECT_NEAR(mju_abs(data->contact[i].frame[1]), 1, MjTol(1e-12, 1e-5));
+    }
+  }
+}
+
+TEST_F(MjCollisionBoxTest, CapsuleSkewersBoxDiagonally) {
+  // capsule along the yz diagonal of a thin box: shallowest exit is across an
+  // edge, by half the diagonal of the 0.2 x 0.2 cross-section, with normal
+  // (0, +-1, +-1)/sqrt(2)
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="box" size="1 0.1 0.1"/>
+      <body>
+        <freejoint/>
+        <geom type="capsule" size="0.05 1" euler="45 0 0"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  EXPECT_NEAR(mj_geomDistance(model.get(), data.get(), 0, 1, 1, nullptr),
+              -0.1 * std::sqrt(2.0) - 0.05, MjTol(1e-12, 1e-5));
+  ASSERT_GT(data->ncon, 0);
+  const mjtNum* normal = data->contact[0].frame;
+  EXPECT_NEAR(normal[0], 0, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(mju_abs(normal[1]), 1 / std::sqrt(2.0), MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(mju_abs(normal[2]), 1 / std::sqrt(2.0), MjTol(1e-12, 1e-5));
+}
+
+TEST_F(MjCollisionBoxTest, CapsuleCenterlineInBoxMatchesConvex) {
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kCapsuleBox, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  // random poses with the capsule center inside the box; loose tolerance since
+  // the convex collider approximates the capsule's curved surface
+  std::mt19937 rng(0);
+  std::uniform_real_distribution<double> uniform(-1.0, 1.0);
+  const mjtNum* box_size =
+      model->geom_size + 3 * mj_name2id(model.get(), mjOBJ_GEOM, "box");
+  mjPreContact ref[mjMAXCONPAIR];
+  for (int it = 0; it < 500; it++) {
+    for (int i = 0; i < 3; i++) {
+      data->qpos[i] = 0.95 * box_size[i] * uniform(rng);
+    }
+    for (int i = 3; i < 7; i++) data->qpos[i] = uniform(rng);
+    mju_normalize4(data->qpos + 3);
+    mj_kinematics(model.get(), data.get());
+
+    int nref = mjc_Convex(model.get(), data.get(), ref, 1, 0, 0);
+    ASSERT_GT(nref, 0);
+    mjtNum dist = ref[0].dist;
+    for (int i = 1; i < nref; i++) dist = mju_min(dist, ref[i].dist);
+    EXPECT_NEAR(mj_geomDistance(model.get(), data.get(), 0, 1, 1, nullptr),
+                dist, 5e-3)
+        << "iteration " << it;
+  }
+}
+
+TEST_F(MjCollisionBoxTest, CapsuleBoxParallelEdge) {
+  // capsule parallel to box z-edge with both endpoints outside x and y extents
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="box" type="box" size="0.1 0.1 1.0"/>
+      <body pos="0.15 0.15 0.2">
+        <freejoint/>
+        <geom name="capsule" type="capsule" size="0.1 0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  mjtNum expected_dist = 0.05 * std::sqrt(2.0) - 0.1;
+  mjPreContact precon[mjMAXCONPAIR];
+  int num = mjc_CapsuleBox(model.get(), data.get(), precon, 1, 0, 0);
+  EXPECT_EQ(num, 2);
+  for (int i = 0; i < num; i++) {
+    EXPECT_NEAR(precon[i].dist, expected_dist, MjTol(1e-12, 1e-5));
+  }
+  EXPECT_EQ(data->ncon, 2);
+  EXPECT_NEAR(mj_geomDistance(model.get(), data.get(), 0, 1, 1.0, nullptr),
+              expected_dist, MjTol(1e-12, 1e-5));
+
+  // near-parallel tilt where det < mjMINVAL still skips the z-edge
+  mjtNum q_tilt[4];
+  mjtNum xaxis[3] = {1, 0, 0};
+  mju_axisAngle2Quat(q_tilt, xaxis, 1e-8);
+  mju_quat2Mat(data->geom_xmat + 9, q_tilt);
+  int num_tilt = mjc_CapsuleBox(model.get(), data.get(), precon, 1, 0, 0);
+  EXPECT_EQ(num_tilt, 2);
+  for (int i = 0; i < num_tilt; i++) {
+    EXPECT_NEAR(precon[i].dist, expected_dist, MjTol(1e-8, 1e-5));
+  }
+
+#ifndef mjUSESINGLE
+  // near-zero effective margin where thresh^2 < mjMINVAL in float64:
+  // face distance 4e-16 < mjMINVAL prevents the edge loop from replacing
+  // bestdist even when an edge lies at dist == 0
+  constexpr char xml_hyst[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="box" type="box" size="0.1 0.1 0.1"/>
+      <geom name="capsule" type="capsule" size="0.01 0.05"/>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr model_h = LoadModelFromString(xml_hyst, error, sizeof(error));
+  ASSERT_THAT(model_h.get(), NotNull()) << error;
+  MjDataPtr data_h = MakeData(model_h);
+  mj_kinematics(model_h.get(), data_h.get());
+
+  // capsule passes through box edge (0.1, 0, 0.1) with lower endpoint above
+  // the +z face at z = 0.1 + 2e-8 (face dist^2 = 4e-16 < mjMINVAL)
+  mjtNum q[4];
+  mjtNum yaxis[3] = {0, 1, 0};
+  mju_axisAngle2Quat(q, yaxis, mjPI / 2 + 4e-7);
+  mju_quat2Mat(data_h->geom_xmat + 9, q);
+  mjtNum ax[3] = {data_h->geom_xmat[11], data_h->geom_xmat[14],
+                  data_h->geom_xmat[17]};
+  data_h->geom_xpos[3] = 0.1;
+  data_h->geom_xpos[4] = 0.0;
+  data_h->geom_xpos[5] = 0.1;
+  mjtNum end_z = data_h->geom_xpos[5] - 0.05 * ax[2];
+  ASSERT_GT(end_z, 0.1);
+  ASSERT_LT((end_z - 0.1) * (end_z - 0.1), 1e-15);
+
+  int num_h = mjc_CapsuleBox(model_h.get(), data_h.get(), precon, 1, 0, -0.01);
+  EXPECT_GT(num_h, 0);
+#endif
 }
 
 }  // namespace

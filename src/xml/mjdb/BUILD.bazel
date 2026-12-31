@@ -1,0 +1,32 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts", "mujoco_cxx_warning_opts")
+
+licenses(["notice"])
+
+cc_library(
+    name = "mjdb_provider",
+    srcs = ["mjdb_provider.cc"],
+    conlyopts = ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+        "-fvisibility=hidden",
+    ] + mj_avx_copts(),
+    cxxopts = mujoco_cxx_warning_opts + [
+        "-fvisibility-inlines-hidden",
+        "-std=c++20",
+    ],
+    linkstatic = True,
+    local_defines = [
+        "MUJOCO_DLL_EXPORTS",
+        "_GNU_SOURCE",
+    ],
+    visibility = ["//:visibility"],
+    deps = [
+        "//:libmujoco_hdrs",
+        "//src/engine",  # buildcleaner: keep
+        "//src/user:user_util",
+    ],
+    alwayslink = 1,
+)

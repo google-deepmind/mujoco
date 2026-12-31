@@ -29,6 +29,8 @@
 #include <vector>
 
 #include <imgui.h>
+#include <imgui_internal.h>
+#include "studio/ux/clipboard.h"
 #include "logging.h"
 #include "ui_codec.h"
 
@@ -203,7 +205,7 @@ bool HeadlessUiSession::StartSession(netui::BytesView handshake,
 
   std::lock_guard<std::mutex> lock(mutex_);
   ResetLocked();
-  active_ = true;
+  session_active_ = true;
   ++session_id_;
   resend_textures_ = true;
   LOG(Info, "UI session %llu started",
@@ -213,9 +215,9 @@ bool HeadlessUiSession::StartSession(netui::BytesView handshake,
 
 void HeadlessUiSession::EndSession() {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!active_) return;
+  if (!session_active_) return;
   ResetLocked();
-  active_ = false;
+  session_active_ = false;
   LOG(Info, "UI session %llu ended",
       static_cast<unsigned long long>(session_id_));
 }
@@ -227,6 +229,7 @@ void HeadlessUiSession::ResetLocked() {
   pending_textures_.clear();
   pending_clipboards_.clear();
   pending_inputs_.clear();
+  pending_pastes_.clear();
   has_pending_frame_ = false;
   pending_frame_.Clear();
   has_reference_frame_ = false;
@@ -235,22 +238,35 @@ void HeadlessUiSession::ResetLocked() {
 
 bool HeadlessUiSession::IsActive() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return active_;
+  return session_active_;
 }
 
 bool HeadlessUiSession::HasInput() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return active_ && has_input_;
+  return session_active_ && has_input_;
 }
 
 bool HeadlessUiSession::PushInput(netui::BytesView message) {
+  std::string pasted_text;
+  bool open_url = false;
+  if (netui::DecodeClipboard(message, &pasted_text, &open_url)) {
+    if (open_url) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!session_active_) return false;
+    if (pending_pastes_.size() >= kMaxPendingClipboards) {
+      pending_pastes_.erase(pending_pastes_.begin());
+    }
+    pending_pastes_.push_back(std::move(pasted_text));
+    return true;
+  }
+
   netui::Input input;
   if (!netui::DecodeInput(message, &input)) {
     return false;
   }
 
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!active_) return false;
+  if (!session_active_) return false;
   // The browser asks for a full frame after connecting, and whenever it gets a
   // compressed frame it cannot decompress.
   if ((input.header.flags & netui::Input::kRequestKeyframe) != 0) {
@@ -272,7 +288,7 @@ std::vector<netui::Bytes> HeadlessUiSession::TakeMessages() {
   // If multiple frames were captured since the last TakeMessages() call, only
   // the newest frame is encoded here against `reference_frame_` (the last frame
   // returned here) unless a full frame was requested.
-  if (!active_ || !has_pending_frame_) return messages;
+  if (!session_active_ || !has_pending_frame_) return messages;
   const bool send_full = full_frame_wanted_ || !has_reference_frame_;
   netui::Bytes frame_message =
       netui::EncodeDrawFrame(pending_frame_, next_frame_index_,
@@ -307,23 +323,46 @@ uint64_t HeadlessUiSession::LastFrameIndex() const {
 
 void HeadlessUiSession::ApplyInput() {
   std::vector<netui::Input> inputs;
+  std::string next_paste;
+  bool has_paste = false;
   bool release = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     inputs.swap(pending_inputs_);
     release = release_input_;
     release_input_ = false;
+    // A text field only registers the synthetic paste shortcut if V is still
+    // down when the frame runs, so each paste presses the keys on one frame and
+    // releases them on the next (see ReleasePasteKeys()). Starting the next
+    // paste only after that release lets back-to-back pastes register
+    // separately.
+    if (!release && !paste_keys_active_ && !pending_pastes_.empty()) {
+      next_paste = std::move(pending_pastes_.front());
+      pending_pastes_.erase(pending_pastes_.begin());
+      has_paste = true;
+    }
     // Record which session this frame is laid out for once its browser has sent
-    // input (its screen size). CaptureFrame() and QueueClipboard() drop work if
-    // the session changes or ends before ImGui::Render() finishes. Session IDs
-    // start at 1, so 0 stands for no session.
-    frame_session_id_ = (active_ && has_input_) ? session_id_ : 0;
+    // input (its screen size). CaptureFrame() and clipboard/open-URL callbacks
+    // drop work if the session changes or ends before ImGui::Render() finishes.
+    // Session IDs start at 1, so 0 stands for no session.
+    frame_session_id_ = (session_active_ && has_input_) ? session_id_ : 0;
   }
-  if (release) ReleaseInput();
+  if (release) {
+    ReleaseInput();
+  } else if (paste_keys_active_) {
+    ReleasePasteKeys();
+  }
   // Every input is applied in order (Dear ImGui queues the events), so a click
   // shorter than a frame is not lost.
   for (const netui::Input& input : inputs) {
     ApplyOneInput(input);
+  }
+  if (has_paste) {
+    // Synthesize the paste chord after updating the clipboard cache; see
+    // netui::Clipboard in ui_codec.h for the full browser -> server paste flow.
+    ui_clipboard_text_ = std::move(next_paste);
+    PressPasteShortcut(ImGui::GetIO());
+    paste_keys_active_ = true;
   }
 }
 
@@ -332,6 +371,12 @@ void HeadlessUiSession::ApplyOneInput(const netui::Input& input) {
   if (input.screen_size[0] > 0 && input.screen_size[1] > 0) {
     io.DisplaySize = ImVec2(input.screen_size[0], input.screen_size[1]);
   }
+  status_bar_window_ = {
+      static_cast<float>(input.status_bar_window[0]),
+      static_cast<float>(input.status_bar_window[1]),
+      static_cast<float>(input.status_bar_window[2]),
+      static_cast<float>(input.status_bar_window[3]),
+  };
   if (std::isfinite(input.framebuffer_scale) &&
       input.framebuffer_scale > 0.0f) {
     const float scale =
@@ -346,13 +391,52 @@ void HeadlessUiSession::ApplyOneInput(const netui::Input& input) {
     }
     io.ConfigMacOSXBehaviors = macos;
   }
+  const bool touch_screen =
+      (input.header.flags & netui::Input::kTouchScreen) != 0;
+  if (touch_screen) {
+    // Match Window's touch double-tap thresholds (hal/window.cc) for direct
+    // touch input so finger drift between taps still registers a double-tap;
+    // leave Dear ImGui's desktop defaults untouched for mouse/trackpad input.
+    io.MouseDoubleClickTime = 0.50f;
+    io.MouseDoubleClickMaxDist = 32.0f;
+    io.MouseSingleClickDelay = 0.60f;
+  } else {
+    io.MouseDoubleClickTime = 0.30f;
+    io.MouseDoubleClickMaxDist = 6.0f;
+    io.MouseSingleClickDelay = 0.50f;
+  }
+  io.AddMouseSourceEvent(touch_screen ? ImGuiMouseSource_TouchScreen
+                                      : ImGuiMouseSource_Mouse);
   io.AddMousePosEvent(input.mouse_pos[0], input.mouse_pos[1]);
   AddInputEvents(io, has_previous_input_ ? &previous_input_ : nullptr, input);
   previous_input_ = input;
   has_previous_input_ = true;
 }
 
+void HeadlessUiSession::ReleasePasteKeys() {
+  if (!paste_keys_active_) return;
+  HeldPasteKeys held;
+  if (has_previous_input_) {
+    const netui::Input& input = previous_input_;
+    held.v = input.IsImGuiKeyDown(ImGuiKey_V);
+    held.ctrl = input.IsImGuiKeyDown(ImGuiKey_ReservedForModCtrl);
+    held.shift = input.IsImGuiKeyDown(ImGuiKey_ReservedForModShift);
+    held.alt = input.IsImGuiKeyDown(ImGuiKey_ReservedForModAlt);
+    held.super = input.IsImGuiKeyDown(ImGuiKey_ReservedForModSuper);
+  }
+  ReleasePasteShortcut(ImGui::GetIO(), held);
+  paste_keys_active_ = false;
+}
+
 void HeadlessUiSession::ReleaseInput() {
+  ui_clipboard_text_.clear();
+  if (paste_keys_active_) {
+    // Lift the synthetic paste keys outright. Restoring them to what the old
+    // browser held, as ReleasePasteKeys() does, would press those keys again
+    // just before they are released below.
+    ReleasePasteShortcut(ImGui::GetIO(), HeldPasteKeys());
+    paste_keys_active_ = false;
+  }
   if (!has_previous_input_) return;
   // Diffing the previous input state against a default-constructed Input (with
   // the running mouse-wheel totals preserved so no scroll delta is emitted)
@@ -362,8 +446,14 @@ void HeadlessUiSession::ReleaseInput() {
   released.mouse_wheel[1] = previous_input_.mouse_wheel[1];
   ImGuiIO& io = ImGui::GetIO();
   AddInputEvents(io, &previous_input_, released);
-  // Mark the mouse cursor as outside the viewport so hovered widgets clear.
+  // Mark the mouse cursor as outside the viewport so hovered widgets clear,
+  // and restore Dear ImGui's default mouse source and double-click thresholds.
+  io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
   io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+  io.MouseDoubleClickTime = 0.30f;
+  io.MouseDoubleClickMaxDist = 6.0f;
+  io.MouseSingleClickDelay = 0.50f;
+  status_bar_window_ = {0.0f, 0.0f, 0.0f, 0.0f};
   has_previous_input_ = false;
 }
 
@@ -374,7 +464,7 @@ void HeadlessUiSession::CaptureFrame(ImGuiMouseCursor mouse_cursor) {
     // A frame laid out before the session's browser sent input, or for the
     // previous browser (control changed hands during the frame), is not sent.
     // The session's first frame then re-sends everything.
-    if (!active_ || session_id_ != frame_session_id_) return;
+    if (!session_active_ || session_id_ != frame_session_id_) return;
     resend_all = resend_textures_;
     resend_textures_ = false;
   }
@@ -382,10 +472,11 @@ void HeadlessUiSession::CaptureFrame(ImGuiMouseCursor mouse_cursor) {
   // Textures first: the draw frame refers to them by the IDs assigned here.
   std::vector<netui::Bytes> textures = CollectTextureChanges(resend_all);
   netui::SerializedFrame frame;
-  netui::SerializeDrawData(ImGui::GetDrawData(), mouse_cursor, &frame);
+  netui::SerializeDrawData(ImGui::GetDrawData(), mouse_cursor, &frame,
+                           /*status_bar_window_name=*/"StatusBar");
 
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!active_ || session_id_ != frame_session_id_) {
+  if (!session_active_ || session_id_ != frame_session_id_) {
     // The session changed meanwhile; the new one's first frame re-sends all.
     return;
   }
@@ -413,16 +504,69 @@ void HeadlessUiSession::CaptureFrame(ImGuiMouseCursor mouse_cursor) {
   has_pending_frame_ = true;
 }
 
-void HeadlessUiSession::QueueClipboard(std::string_view text) {
-  const bool open_url = text.starts_with(kOpenUrlPrefix);
-  if (open_url) text.remove_prefix(kOpenUrlPrefix.size());
-  netui::Bytes message = netui::EncodeClipboard(text, open_url);
+void HeadlessUiSession::InstallPlatformCallbacks(ImGuiPlatformIO& platform_io) {
+  platform_io.Platform_ClipboardUserData = this;
+  platform_io.Platform_SetClipboardTextFn = [](ImGuiContext* ctx,
+                                               const char* text) {
+    if (!ctx || !text) return;
+    auto* session = static_cast<HeadlessUiSession*>(
+        ctx->PlatformIO.Platform_ClipboardUserData);
+    if (session) session->QueueClipboard(text);
+  };
+  platform_io.Platform_GetClipboardTextFn =
+      [](ImGuiContext* ctx) -> const char* {
+    if (!ctx) return nullptr;
+    const auto* session = static_cast<const HeadlessUiSession*>(
+        ctx->PlatformIO.Platform_ClipboardUserData);
+    return session ? session->GetClipboardText() : nullptr;
+  };
+  platform_io.Platform_OpenInShellUserData = this;
+  platform_io.Platform_OpenInShellFn = [](ImGuiContext* ctx,
+                                          const char* path) -> bool {
+    if (!ctx || !path) return false;
+    auto* session = static_cast<HeadlessUiSession*>(
+        ctx->PlatformIO.Platform_OpenInShellUserData);
+    return session ? session->QueueOpenUrl(path) : false;
+  };
+}
+
+bool HeadlessUiSession::EnqueueClipboardMessage(netui::Bytes message) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!active_ || session_id_ != frame_session_id_) return;
+  if (!session_active_ || session_id_ != frame_session_id_) return false;
   if (pending_clipboards_.size() >= kMaxPendingClipboards) {
     pending_clipboards_.erase(pending_clipboards_.begin());
   }
   pending_clipboards_.push_back(std::move(message));
+  return true;
+}
+
+void HeadlessUiSession::QueueClipboard(std::string_view text) {
+  if (text.starts_with(kOpenUrlPrefix)) {
+    QueueOpenUrl(text.substr(kOpenUrlPrefix.size()));
+    return;
+  }
+  if (!EnqueueClipboardMessage(netui::EncodeClipboard(text))) {
+    return;
+  }
+  // Only reached for the session this frame was laid out for, so text copied
+  // during the previous browser's frame is never left for the next to paste.
+  ui_clipboard_text_.assign(text.data(), text.size());
+}
+
+bool HeadlessUiSession::QueueOpenUrl(std::string_view url) {
+  if (!netui::IsOpenableUrl(url)) {
+    // Dear ImGui's TextLinkOpenURL ignores the bool return value, so log here
+    // instead of dropping a bad link silently.
+    LOG(Warning,
+        "QueueOpenUrl: ignoring URL without http:// or https:// scheme");
+    return false;
+  }
+  return EnqueueClipboardMessage(
+      netui::EncodeClipboard(url, /*open_url=*/true));
+}
+
+const char* HeadlessUiSession::GetClipboardText() const {
+  return ui_clipboard_text_.c_str();
 }
 
 std::vector<netui::Bytes> HeadlessUiSession::CollectTextureChanges(

@@ -17,11 +17,16 @@
 #include "absl/flags/flag.h"
 #include "absl/flags/parse.h"
 #include "studio/launcher.h"
+#include "studio/ux/ini_settings.h"
 
 ABSL_FLAG(int, window_width, 1400, "Window width");
 ABSL_FLAG(int, window_height, 720, "Window height");
 ABSL_FLAG(std::string, model_file, "", "MuJoCo model file.");
 ABSL_FLAG(std::string, gfx, "", "Graphics API");
+ABSL_FLAG(std::string, ini_path, std::string(mujoco::studio::kDefaultIniPath),
+          "Path to user INI settings file (empty string disables persistence).");
+ABSL_FLAG(std::string, default_ini_path, "",
+          "Optional read-only fallback INI file loaded when ini_path is absent.");
 
 int main(int argc, char** argv) {
   absl::ParseCommandLine(argc, argv);
@@ -37,5 +42,7 @@ int main(int argc, char** argv) {
                                           .window_height = absl::GetFlag(FLAGS_window_height),
                                           .model_file = model_file,
                                           .gfx_mode = absl::GetFlag(FLAGS_gfx),
+                                          .ini_path = absl::GetFlag(FLAGS_ini_path),
+                                          .default_ini_path = absl::GetFlag(FLAGS_default_ini_path),
                                       });
 }

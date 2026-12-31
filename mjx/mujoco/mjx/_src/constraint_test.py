@@ -224,6 +224,207 @@ class ConstraintTest(parameterized.TestCase):
     _assert_eq(d.efc_pos, dx._impl.efc_pos[order][: d.nefc], 'efc_pos')
     _assert_eq(d.efc_margin, dx._impl.efc_margin[order][: d.nefc], 'efc_margin')
 
+  def test_capstan_constraint(self):
+    """Tests capstan constraint rows, Tref refresh, and disable flags vs C."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 -10"/>
+        <worldbody>
+          <body pos="-1 0 0">
+            <joint type="slide" axis="-1 0 0" frictionloss="0.3"/>
+            <geom size="0.05" mass="1"/>
+            <site name="s0" pos="0 0 0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <body pos="1 0 0">
+            <joint type="slide" axis="1 0 0"/>
+            <geom size="0.05" mass="1"/>
+            <site name="s1" pos="0 0 0"/>
+          </body>
+          <site name="w0" pos="3 0 0"/>
+          <site name="wpeg" pos="4 0 1"/>
+          <body pos="5 0 0">
+            <joint type="slide" axis="0 0 -1"/>
+            <geom size="0.05" mass="1"/>
+            <site name="ws1" pos="0 0 0"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="elastic" stiffness="200" damping="5"
+                   springlength="2.0" frictionloss="0.1">
+            <site site="s0"/>
+            <site site="peg" capstan="0.5"/>
+            <site site="s1"/>
+          </spatial>
+          <spatial name="cable" stiffness="300" damping="2"
+                   springlength="0 3.0">
+            <site site="s0"/>
+            <site site="peg" capstan="0.4"/>
+            <site site="s1"/>
+          </spatial>
+          <spatial name="zeroslip" stiffness="100" springlength="2.0"
+                   tensionref="last">
+            <site site="w0"/>
+            <site site="wpeg" capstan="0.5"/>
+            <site site="ws1"/>
+          </spatial>
+        </tendon>
+        <actuator>
+          <motor name="act" tendon="elastic" gear="1"/>
+        </actuator>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.qpos[1] = 0.4
+    d.qvel[:] = [0.2, -0.3, 0.1]
+    d.ctrl[0] = -15.0
+    mujoco.mj_forward(m, d)
+
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+    dx = mjx.fwd_position(mx, dx)
+    dx = mjx.fwd_velocity(mx, dx)
+    dx = mjx.fwd_actuation(mx, dx)
+    dx = constraint.capstan_refresh_tref(mx, dx)
+
+    # Active rows in MJX match C rows (zeroslip row has J=0 so is masked out).
+    # Both C and MJX order FRICTION_DOF, FRICTION_TENDON, FRICTION_CAPSTAN.
+    c_j = d.efc_J.reshape((-1, m.nv))
+    self.assertEqual(d.nf, 4)  # 1 dof + 1 tendon + 2 active capstan
+    self.assertEqual(dx._impl.nf, 5)  # +1 static zero-slip capstan row
+    # Verify exact row-by-row match by matching (type, id)
+    c_map = {
+        (int(d.efc_type[r]), int(d.efc_id[r])): r for r in range(d.nefc)
+    }
+    cap_adr = constraint.capstan_efc_adr(mx, dx)
+    for b in range(m.ncap):
+      r_mjx = cap_adr + b
+      key = (int(mujoco.mjtConstraint.mjCNSTR_FRICTION_CAPSTAN), b)
+      if key in c_map:
+        r_c = c_map[key]
+        _assert_eq(c_j[r_c], dx._impl.efc_J[r_mjx], f'efc_J cap {b}')
+        _assert_eq(d.efc_D[r_c], dx._impl.efc_D[r_mjx], f'efc_D cap {b}')
+        _assert_eq(
+            d.efc_aref[r_c], dx._impl.efc_aref[r_mjx], f'efc_aref cap {b}'
+        )
+        _assert_eq(
+            d.efc_frictionloss[r_c],
+            dx._impl.efc_frictionloss[r_mjx],
+            f'efc_frictionloss cap {b}',
+        )
+        self.assertEqual(float(dx._impl.efc_frictionloss[r_mjx]), 0.0)
+      else:
+        np.testing.assert_array_equal(dx._impl.efc_J[r_mjx], 0.0)
+    _assert_eq(d.ten_tref, dx._impl.ten_tref, 'ten_tref')
+    _assert_eq(
+        d.ten_tref[m.cap_tendonid],
+        constraint.capstan_tref(mx, dx),
+        'capstan_tref',
+    )
+
+    # Disabling FRICTIONLOSS removes all friction rows (including capstan)
+    m.opt.disableflags |= mjx.DisableBit.FRICTIONLOSS
+    _, nf, _, _ = constraint.counts(constraint.make_efc_type(m))
+    self.assertEqual(nf, 0)
+
+  def test_actuator_efficiency_constraint(self):
+    """Tests efficiency row instantiation, refresh idempotency, and flags."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 0"><flag contact="disable"/></option>
+        <worldbody>
+          <body pos="-1 0 0">
+            <joint name="j0" type="slide" axis="1 0 0"/>
+            <geom size="0.05" mass="1"/>
+            <site name="s0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <body pos="1 0 0">
+            <joint name="j1" type="hinge" axis="0 0 1" frictionloss="0.5"/>
+            <geom size="0.05" mass="1"/>
+            <site name="s1"/>
+          </body>
+          <body pos="2 0 0">
+            <joint name="j2" type="slide" axis="1 0 0"/>
+            <geom size="0.05" mass="1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="t0" stiffness="10" springlength="2.0">
+            <site site="s0"/>
+            <site site="peg" capstan="0.3"/>
+            <site site="s1"/>
+          </spatial>
+          <fixed name="t1">
+            <joint joint="j2" coef="1"/>
+          </fixed>
+        </tendon>
+        <actuator>
+          <motor joint="j0" group="0" efficiency="0.8 0.5"/>
+          <motor joint="j0" group="1" efficiency="0.6 0.5"/>
+          <motor joint="j1" group="2" efficiency="0.7 0.5"/>
+          <motor joint="j2" efficiency="1 1"/>
+          <motor tendon="t0" gear="2" group="3" efficiency="0.7 0.5"/>
+        </actuator>
+      </mujoco>
+    """)
+    # Groups outside [0, 30] are never disabled by disableactuator.
+    m.actuator_group[2] = -1
+    m.actuator_group[4] = 31
+    mx = mjx.put_model(m)
+    for model in (m, mx):
+      dof_fl, ten_fl = constraint.has_frictionloss(model)
+      np.testing.assert_array_equal(dof_fl, [True, True, False])
+      np.testing.assert_array_equal(ten_fl, [True, False])
+      np.testing.assert_array_equal(
+          constraint.make_efc_type(model),
+          [
+              mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF,
+              mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF,
+              mujoco.mjtConstraint.mjCNSTR_FRICTION_TENDON,
+              mujoco.mjtConstraint.mjCNSTR_FRICTION_CAPSTAN,
+          ],
+      )
+
+    d = mujoco.MjData(m)
+    d.ctrl[:] = [10.0, -4.0, 2.0, 5.0, 5.0]
+    mujoco.mj_forward(m, d)
+    dx = mjx.make_constraint(mx, mjx.put_data(m, d))
+    # make_constraint writes base frictionloss before refresh.
+    np.testing.assert_allclose(dx._impl.efc_frictionloss, [0.0, 0.5, 0.0, 0.0])
+
+    # Refresh matches C and is idempotent; capstan row stays 0.
+    dx1, shift1 = constraint.efficiency_refresh(mx, dx)
+    dx2, shift2 = constraint.efficiency_refresh(mx, dx1)
+    _assert_eq(dx1._impl.efc_frictionloss, d.efc_frictionloss, 'floss')
+    _assert_eq(dx2._impl.efc_frictionloss, d.efc_frictionloss, 'floss_idem')
+    self.assertEqual(float(dx1._impl.efc_frictionloss[3]), 0.0)
+    # j0: (6 - 4) + (2.8 + 1.2) -> shift -2.8; j1: -0.35*2; t0: -0.35*10.
+    _assert_eq(shift1, [-2.8, -0.7, -3.5], 'shift')
+    _assert_eq(shift2, shift1, 'shift_idem')
+
+    # disableactuator skips group 1 only (not -1 or 31), even with stale force.
+    mx_grp = mx.tree_replace(
+        {'opt._impl.disableactuator': (1 << 1) | (1 << 31)}
+    )
+    dx_grp, shift_grp = constraint.efficiency_refresh(mx_grp, dx1)
+    _assert_eq(dx_grp._impl.efc_frictionloss, [6.0, 1.8, 6.5, 0.0], 'floss_grp')
+    _assert_eq(shift_grp, [-4.0, -0.7, -3.5], 'shift_grp')
+
+    # DISABLE_ACTUATION resets stale efc_frictionloss to base and clears shift.
+    mx_noact = mx.tree_replace(
+        {'opt.disableflags': mx.opt.disableflags | mjx.DisableBit.ACTUATION}
+    )
+    dx_noact, shift_noact = constraint.efficiency_refresh(mx_noact, dx1)
+    self.assertIsNone(shift_noact)
+    _assert_eq(
+        dx_noact._impl.efc_frictionloss, [0.0, 0.5, 0.0, 0.0], 'floss_noact'
+    )
+
+    # DISABLE_FRICTIONLOSS removes efficiency-instantiated rows.
+    m.opt.disableflags |= mjx.DisableBit.FRICTIONLOSS
+    self.assertEqual(constraint.counts(constraint.make_efc_type(m))[1], 0)
+
 
 if __name__ == '__main__':
   absltest.main()

@@ -1,0 +1,76 @@
+<!-- Copyright 2026 DeepMind Technologies Limited
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<mujoco model="Particle sand castles">
+  <include file="scene.xml"/>
+
+  <!-- Particle-flex (dim="0") counterpart to model/adhesion/sand_castle.xml:
+       three identical 6x6x6 cubes of spherical grains (216 grains/pile, 1,944 DOFs)
+       dropped onto 28-degree ramps, differing only in Mohr-Coulomb contact adhesion
+       (stress in N/m^2, scaled by pi * r^2 per grain). Dry sand avalanches off the
+       ramp, damp sand slumps cohesively, and wet sand stands intact. -->
+  <option solver="CG" timestep="4e-3" iterations="50" tolerance="1e-6"/>
+
+  <size memory="32M"/>
+
+  <statistic center="0.02 0 0.14" extent="1.15"/>
+
+  <visual>
+    <global elevation="-18" azimuth="90"/>
+  </visual>
+
+  <asset>
+    <material name="ramp" rgba="0.36 0.45 0.30 1" roughness="0.75"/>
+    <material name="dry" rgba="0.87 0.78 0.55 1" roughness="0.8"/>
+    <material name="damp" rgba="0.72 0.58 0.38 1" roughness="0.7"/>
+    <material name="wet" rgba="0.50 0.38 0.25 1" roughness="0.55"/>
+  </asset>
+
+  <worldbody>
+    <body name="ramp_dry" pos="-0.42 0 0.02" euler="0 28 0">
+      <geom name="ramp_dry" type="box" size="0.105 0.115 0.06" material="ramp"
+            friction="0.6 0.005 0.005"/>
+    </body>
+    <body name="ramp_damp" pos="0 0 0.02" euler="0 28 0">
+      <geom name="ramp_damp" type="box" size="0.105 0.115 0.06" material="ramp"
+            friction="0.6 0.005 0.005"/>
+    </body>
+    <body name="ramp_wet" pos="0.42 0 0.02" euler="0 28 0">
+      <geom name="ramp_wet" type="box" size="0.105 0.115 0.06" material="ramp"
+            friction="0.6 0.005 0.005"/>
+    </body>
+
+    <site name="adhesion = 0 Pa" size="1e-5" pos="-0.42 0 0.33"/>
+    <flexcomp name="dry" type="grid" dim="0" count="6 6 6" spacing="0.02 0.02 0.02"
+              radius="0.01" mass="0.905" pos="-0.42 0 0.22" material="dry">
+      <contact condim="3" friction="0.25 0.005 0.005" solref="0.01 1"
+               selfcollide="auto" gap="0.001" adhesion="0"/>
+    </flexcomp>
+
+    <site name="adhesion = 80 Pa" size="1e-5" pos="0 0 0.33"/>
+    <flexcomp name="damp" type="grid" dim="0" count="6 6 6" spacing="0.02 0.02 0.02"
+              radius="0.01" mass="0.905" pos="0 0 0.22" material="damp">
+      <contact condim="3" friction="0.25 0.005 0.005" solref="0.01 1"
+               selfcollide="auto" gap="0.001" adhesion="80"/>
+    </flexcomp>
+
+    <site name="adhesion = 300 Pa" size="1e-5" pos="0.42 0 0.33"/>
+    <flexcomp name="wet" type="grid" dim="0" count="6 6 6" spacing="0.02 0.02 0.02"
+              radius="0.01" mass="0.905" pos="0.42 0 0.22" material="wet">
+      <contact condim="3" friction="0.25 0.005 0.005" solref="0.01 1"
+               selfcollide="auto" gap="0.001" adhesion="300"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>
