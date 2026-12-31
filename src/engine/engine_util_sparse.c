@@ -281,6 +281,47 @@ void mju_zeroSparse(mjtNum* res, const int* rownnz, const int* rowadr, const int
 }
 
 
+// specialize common row lengths, keeping the summation order of mju_dotSparse
+static mjALWAYS_INLINE mjtNum dotSparseRow(const mjtNum* row, const mjtNum* vec,
+                                           int nnz, const int* ind) {
+  if (nnz == 6) {
+    mjtNum r0 = row[0] * vec[ind[0]];
+    mjtNum r1 = row[1] * vec[ind[1]];
+    mjtNum r2 = row[2] * vec[ind[2]];
+    mjtNum r3 = row[3] * vec[ind[3]];
+    mjtNum r4 = row[4] * vec[ind[4]];
+    mjtNum r5 = row[5] * vec[ind[5]];
+    return (((r0 + r2) + (r1 + r3)) + r4) + r5;
+  }
+  if (nnz == 8) {
+    mjtNum4 sum = v4_mul(v4_load(row),
+                         v4_set(vec[ind[0]], vec[ind[1]], vec[ind[2]], vec[ind[3]]));
+    sum = v4_add(sum, v4_mul(v4_load(row + 4),
+                             v4_set(vec[ind[4]], vec[ind[5]], vec[ind[6]], vec[ind[7]])));
+    return v4_sum(sum);
+  }
+  if (nnz == 7) {
+    mjtNum4 sum = v4_mul(v4_load(row),
+                         v4_set(vec[ind[0]], vec[ind[1]], vec[ind[2]], vec[ind[3]]));
+    mjtNum res = v4_sum(sum);
+    res += row[4] * vec[ind[4]];
+    res += row[5] * vec[ind[5]];
+    return res + row[6] * vec[ind[6]];
+  }
+  if (nnz == 3) {
+    return (row[0]*vec[ind[0]] + row[1]*vec[ind[1]]) + row[2]*vec[ind[2]];
+  }
+  if (nnz == 4) {
+    mjtNum r0 = row[0] * vec[ind[0]];
+    mjtNum r1 = row[1] * vec[ind[1]];
+    mjtNum r2 = row[2] * vec[ind[2]];
+    mjtNum r3 = row[3] * vec[ind[3]];
+    return (r0 + r2) + (r1 + r3);
+  }
+  return mju_dotSparse(row, vec, nnz, ind);
+}
+
+
 // multiply sparse matrix and dense vector:  res = mat * vec.
 void mju_mulMatVecSparse(mjtNum* res, const mjtNum* mat, const mjtNum* vec,
                          int nr, const int* rownnz, const int* rowadr,
@@ -288,7 +329,8 @@ void mju_mulMatVecSparse(mjtNum* res, const mjtNum* mat, const mjtNum* vec,
   if (!rowsuper) {
     // regular sparse dot-product
     for (int r=0; r < nr; r++) {
-      res[r] = mju_dotSparse(mat+rowadr[r], vec, rownnz[r], colind+rowadr[r]);
+      int adr = rowadr[r];
+      res[r] = dotSparseRow(mat+adr, vec, rownnz[r], colind+adr);
     }
 
     return;
@@ -325,7 +367,7 @@ void mju_mulMatVecSparse(mjtNum* res, const mjtNum* mat, const mjtNum* vec,
 
     // single row
     int adr = rowadr[r];
-    res[r] = mju_dotSparse(mat+adr, vec, rownnz[r], colind+adr);
+    res[r] = dotSparseRow(mat+adr, vec, rownnz[r], colind+adr);
     r++;
   }
 }
