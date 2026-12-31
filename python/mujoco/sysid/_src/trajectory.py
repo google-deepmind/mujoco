@@ -98,17 +98,17 @@ class SystemTrajectory:
     if self.state is not None:
       save_dict["state_times"] = self.state.times
       save_dict["state_data"] = self.state.data
-      if self.state.signal_mapping:
+      if self.state.signal_mapping is not None:
         save_dict["state_signal_mapping"] = np.asarray(
             timeseries.encode_signal_mapping(self.state.signal_mapping)
         )
 
-    if self.control.signal_mapping:
+    if self.control.signal_mapping is not None:
       save_dict["control_signal_mapping"] = np.asarray(
           timeseries.encode_signal_mapping(self.control.signal_mapping)
       )
 
-    if self.sensordata.signal_mapping:
+    if self.sensordata.signal_mapping is not None:
       save_dict["sensordata_signal_mapping"] = np.asarray(
           timeseries.encode_signal_mapping(self.sensordata.signal_mapping)
       )

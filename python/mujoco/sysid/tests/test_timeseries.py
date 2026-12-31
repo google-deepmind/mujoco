@@ -140,6 +140,18 @@ def test_save_to_csv(tmp_path, nsteps, ncolumns, scalar):
   np.testing.assert_array_equal(loaded[:, 1:], columns)
 
 
+@pytest.mark.parametrize("mapping", [None, {}])
+def test_save_and_load_empty_signal_mapping(mapping, tmp_path):
+  ts = TimeSeries(np.arange(3), np.empty((3, 0)), signal_mapping=mapping)
+  path = tmp_path / "empty.npz"
+  ts.save_to_disk(path)
+  loaded = TimeSeries.load_from_disk(path)
+  assert loaded.signal_mapping == mapping
+  if mapping is not None:
+    with pytest.raises(ValueError, match="missing"):
+      TimeSeries.slice_by_name(loaded, ["missing"])
+
+
 def test_save_and_load_with_signal_mapping(tmp_path):
   """Save/load also preserves the signal_mapping (sensor name -> column index map)."""
   times = np.array([0.0, 1.0, 2.0, 3.0, 4.0])
