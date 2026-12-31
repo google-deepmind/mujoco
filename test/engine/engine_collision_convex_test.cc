@@ -1459,6 +1459,158 @@ TEST_F(MjcConvexTest, HFieldLargeMarginCliffNoPlateauProjection) {
   EXPECT_LT(data->contact[0].frame[2], 0.6);
 }
 
+TEST_F(MjcConvexTest, HFieldSteepStepNoDeepLateralContact) {
+  static constexpr struct {
+    const char* xml;
+    mjtNum expected_min_dist;
+  } kShallowCases[] = {
+      {R"(
+      <mujoco>
+        <option gravity="0 0 0" timestep="0.002"/>
+        <asset>
+          <hfield name="h" nrow="2" ncol="3" size="0.01 0.005 0.08170526325702666 0.05"
+                  elevation="0.0 1.0 0.9672054046914733  0.0 1.0 0.9672054046914733"/>
+        </asset>
+        <worldbody>
+          <geom type="hfield" hfield="h" solref="0.004 1"/>
+          <body pos="-0.03178721362964487 -0.05639624196666729 0.10875525933560659"
+                quat="0.9974496160442857 -0.002908575389932469 0.06032518054219775 -0.03803519731587859">
+            <freejoint/>
+            <geom type="box" size="0.0913 0.0656 0.023" mass="1" solref="0.004 1"/>
+          </body>
+        </worldbody>
+      </mujoco>)",
+       -5.42e-5},
+      {R"(
+      <mujoco>
+        <option gravity="0 0 0" timestep="0.002"/>
+        <asset>
+          <hfield name="h" nrow="3" ncol="2" size="0.005 0.01 0.07770526260137557 0.05667949169874192"
+                  elevation="0.0 0.034482763084188794  1.0 1.0  0.9655172512981973 0.9655172512981973"/>
+        </asset>
+        <worldbody>
+          <geom type="hfield" hfield="h" solref="0.004 1"/>
+          <body pos="0.00801783032067549 0.0021761581295583476 0.13823997542468486"
+                quat="0.3977589210463837 -0.5961415712732975 0.30731081993172404 0.6260695869316044">
+            <freejoint/>
+            <geom type="box" size="0.05942 0.0235 0.015" mass="1" solref="0.004 1"/>
+          </body>
+        </worldbody>
+      </mujoco>)",
+       -7.53e-5},
+  };
+
+  // Issue #4230: a box resting on top of a steep heightfield step must not
+  // receive a deep lateral contact from projecting across the steep prism's
+  // internal vertical cut wall onto the neighboring plateau.
+  for (const auto& tc : kShallowCases) {
+    for (int disable_flags : {0, static_cast<int>(mjDSBL_MULTICCD)}) {
+      MjModelPtr model = LoadModelFromString(tc.xml);
+      ASSERT_THAT(model, NotNull());
+      model->opt.disableflags = disable_flags;
+      MjDataPtr data = MakeData(model);
+      mj_forward(model.get(), data.get());
+      ASSERT_GT(data->ncon, 0);
+      mjtNum min_dist = 0;
+      for (int i = 0; i < data->ncon; i++) {
+        min_dist = mju_min(min_dist, data->contact[i].dist);
+        EXPECT_GT(data->contact[i].frame[2], 0.95);
+      }
+      EXPECT_NEAR(min_dist, tc.expected_min_dist, MjTol(1e-6, 1e-6));
+    }
+  }
+
+  // Deeper step penetration (fallback straddle-probe and multicontact clipping
+  // regimes, plus nonzero margin): must still produce no -X cliff contacts.
+  static constexpr const char* kFallbackCases[] = {
+      // 9 mm step penetration where plateau overhang <= DEPTH_RATIO_MAX * depth
+      R"(
+      <mujoco>
+        <option gravity="0 0 0" timestep="0.002"/>
+        <asset>
+          <hfield name="h" nrow="2" ncol="3" size="0.01 0.005 0.08170526325702666 0.05"
+                  elevation="0.0 1.0 0.9672054046914733  0.0 1.0 0.9672054046914733"/>
+        </asset>
+        <worldbody>
+          <geom type="hfield" hfield="h" solref="0.004 1"/>
+          <body pos="-0.03178721362964487 -0.05639624196666729 0.09975525933560659"
+                quat="0.9974496160442857 -0.002908575389932469 0.06032518054219775 -0.03803519731587859">
+            <freejoint/>
+            <geom type="box" size="0.0615 0.0656 0.023" mass="1" solref="0.004 1"/>
+          </body>
+        </worldbody>
+      </mujoco>)",
+      // 1 mm step penetration with ccd_tolerance=1e-4 (fallback 1 + multiccd)
+      R"(
+      <mujoco>
+        <option gravity="0 0 0" timestep="0.002" ccd_tolerance="1e-4"/>
+        <asset>
+          <hfield name="h" nrow="2" ncol="3" size="0.01 0.005 0.08170526325702666 0.05"
+                  elevation="0.0 1.0 0.9672054046914733  0.0 1.0 0.9672054046914733"/>
+        </asset>
+        <worldbody>
+          <geom type="hfield" hfield="h" solref="0.004 1"/>
+          <body pos="-0.03178721362964487 -0.05639624196666729 0.10775525933560659"
+                quat="0.9974496160442857 -0.002908575389932469 0.06032518054219775 -0.03803519731587859">
+            <freejoint/>
+            <geom type="box" size="0.0371 0.0656 0.023" mass="1" solref="0.004 1"/>
+          </body>
+        </worldbody>
+      </mujoco>)",
+      // Large shape margin exceeding cell width
+      R"(
+      <mujoco>
+        <option gravity="0 0 0" timestep="0.002"/>
+        <asset>
+          <hfield name="h" nrow="2" ncol="3" size="0.01 0.005 0.08170526325702666 0.05"
+                  elevation="0.0 1.0 0.9672054046914733  0.0 1.0 0.9672054046914733"/>
+        </asset>
+        <worldbody>
+          <geom type="hfield" hfield="h" margin="0.1"/>
+          <body pos="-0.03178721362964487 -0.05639624196666729 0.10875525933560659"
+                quat="0.9974496160442857 -0.002908575389932469 0.06032518054219775 -0.03803519731587859">
+            <freejoint/>
+            <geom type="box" size="0.0913 0.0656 0.023" mass="1" margin="0.1"/>
+          </body>
+        </worldbody>
+      </mujoco>)",
+      // Sphere buried under plateau grazing internal vertical cliff cut wall
+      R"(
+      <mujoco>
+        <option gravity="0 0 0"/>
+        <asset>
+          <hfield name="h" nrow="2" ncol="3" size="0.02 0.02 0.08170526325702666 0.05"
+                  elevation="0.0 1.0 1.0  0.0 1.0 1.0"/>
+        </asset>
+        <worldbody>
+          <geom type="hfield" hfield="h"/>
+          <body pos="0.0195 0.0 0.045">
+            <freejoint/>
+            <geom type="sphere" size="0.020"/>
+          </body>
+        </worldbody>
+      </mujoco>)",
+  };
+
+  for (const char* xml : kFallbackCases) {
+    for (int disable_flags : {0, static_cast<int>(mjDSBL_MULTICCD)}) {
+      MjModelPtr model = LoadModelFromString(xml);
+      ASSERT_THAT(model, NotNull());
+      model->opt.disableflags = disable_flags;
+      MjDataPtr data = MakeData(model);
+      mj_forward(model.get(), data.get());
+      ASSERT_GT(data->ncon, 0);
+      for (int i = 0; i < data->ncon; i++) {
+        // No contact may push strongly in -X from the steep cliff face
+        // (except at sub-millimetre depth <= 1e-4).
+        if (data->contact[i].frame[0] < -0.5) {
+          EXPECT_GT(data->contact[i].dist, -1e-4);
+        }
+      }
+    }
+  }
+}
+
 TEST_F(MjcConvexTest, HFieldIdentityMatchesGeneral) {
   // mjc_center identity fast path vs general matrix multiply, plus rotated mat.
   mjCCDObj obj = {};
