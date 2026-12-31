@@ -362,6 +362,8 @@ PYBIND11_MODULE(_simulate, pymodule, pybind11::mod_gil_not_used()) {
       .def("lock", GetIfNotNull(&mujoco::Simulate::mtx),
            py::call_guard<py::gil_scoped_release>(),
            py::return_value_policy::reference_internal)
+      .def("set_window_title", CallIfNotNull(&mujoco::Simulate::SetWindowTitle),
+           py::call_guard<py::gil_scoped_release>())
       .def("set_figures", &SimulateWrapper::SetFigures,
            py::arg("viewports_figures"))
       .def("clear_figures", &SimulateWrapper::ClearFigures)
