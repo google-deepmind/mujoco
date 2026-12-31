@@ -250,7 +250,22 @@ mjModel* LoadModel(const char* file, mj::Simulate& sim) {
     mnew = mj_loadModel(filename, nullptr);
     if (!mnew) { mju::strcpy_arr(loadError, "could not load binary model"); }
   } else if (extension == ".xml") {
+#ifdef mjBUILDSIMULATEXR
+    // add mocap welds for the XR controllers before compiling
+    mjSpec* spec = mj_parseXML(filename, nullptr, loadError, kErrorLength);
+    if (spec) {
+      SimulateXr::add_mocap_welds(spec);
+      mnew = mj_compile(spec, nullptr);
+      mju::strcpy_arr(loadError, mnew ? "" : mjs_getError(spec));
+      for (int i = 0; mnew && i < mjs_numWarnings(spec); ++i) {
+        mju::strcat_arr(loadError, mjs_getWarning(spec, i));
+        mju::strcat_arr(loadError, "\n");
+      }
+      mj_deleteSpec(spec);
+    }
+#else
     mnew = mj_loadXML(filename, nullptr, loadError, kErrorLength);
+#endif  // mjBUILDSIMULATEXR
   } else {
     mjVFS vfs;
     mj_defaultVFS(&vfs);
@@ -258,6 +273,9 @@ mjModel* LoadModel(const char* file, mj::Simulate& sim) {
     if (!spec) {
       if (!loadError[0]) { mju::strcpy_arr(loadError, "could not parse model"); }
     } else {
+#ifdef mjBUILDSIMULATEXR
+      SimulateXr::add_mocap_welds(spec);
+#endif  // mjBUILDSIMULATEXR
       mnew = mj_compile(spec, &vfs);
       if (!mnew) { mju::strcpy_arr(loadError, mjs_getError(spec)); }
       mj_deleteSpec(spec);
@@ -439,6 +457,9 @@ void PhysicsLoop(mj::Simulate& sim) {
                     std::chrono::duration<double>(elapsedCPU).count() / elapsedSim;
                 measured = true;
               }
+
+              // xr controller effects
+              //sim.simxr_controller_effects();
 
               // inject noise
               sim.InjectNoise(sim.key);

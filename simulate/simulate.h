@@ -31,6 +31,10 @@
 #include <mujoco/mujoco.h>
 #include "platform_ui_adapter.h"
 
+#ifdef mjBUILDSIMULATEXR
+  #include "simulate_xr/simulate_xr.h"
+#endif // mjBUILDSIMULATEXR
+
 namespace mujoco {
 
 // The viewer itself doesn't require a reentrant mutex, however we use it in
@@ -305,6 +309,11 @@ class Simulate {
   int sensor_image_height   = 0;
   int sensor_image_last_seq = -1;  // Last seq read from sensordata
 
+#ifdef mjBUILDSIMULATEXR
+  SimulateXr simXr;
+#endif // mjBUILDSIMULATEXR
+  void simxr_controller_effects();
+
   // additional user-defined visualization
   mjvScene* user_scn = nullptr;
   mjtByte   user_scn_flags_prev_[mjNRNDFLAG];
@@ -333,7 +342,7 @@ class Simulate {
   // Constant arrays needed for the option section of UI and the UI interface
   // clang-format off
   // TODO setting the size here is not ideal
-  const mjuiDef def_option[13] = {
+  const mjuiDef def_option[14] = {
     {mjITEM_SECTION,  "Option",        mjPRESERVE, nullptr,  "AO"},
     {mjITEM_CHECKINT, "Help",          2, &this->help,       " #290"},
     {mjITEM_CHECKINT, "Info",          2, &this->info,       " #291"},
@@ -347,6 +356,9 @@ class Simulate {
 #endif
     {mjITEM_CHECKINT, "Vertical Sync", 1, &this->vsync,      ""},
     {mjITEM_CHECKINT, "Busy Wait",     1, &this->busywait,   ""},
+  #ifdef mjBUILDSIMULATEXR
+    {mjITEM_CHECKINT, "XR Mocap Weld", 1, &this->simXr.mocap_weld, ""},
+  #endif
     {mjITEM_SELECT,   "Spacing",       1, &this->spacing,    "Tight\nWide"},
     {mjITEM_SELECT,   "Color",         1, &this->color,      "Default\nOrange\nWhite\nBlack"},
     {mjITEM_SELECT,   "Font",          1, &this->font,       "50 %\n100 %\n150 %\n200 %\n250 %\n300 %"},
