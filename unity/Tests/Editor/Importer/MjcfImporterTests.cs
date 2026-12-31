@@ -354,6 +354,41 @@ public class MjcfImporterTests {
   }
 
   [Test]
+  public void ParsingBallJointSensors() {
+    var mjcfString = @"<mujoco>
+      <worldbody>
+        <body>
+          <geom size='1'/>
+          <joint name='ball' type='ball'/>
+        </body>
+      </worldbody>
+      <sensor>
+        <ballquat name='rotation' joint='ball'/>
+        <ballangvel name='velocity' joint='ball'/>
+      </sensor>
+    </mujoco>";
+    _sceneRoot = _importer.ImportString(
+        name: string.Empty, mjcfString: mjcfString);
+    var joint = _sceneRoot.GetComponentInChildren<MjBallJoint>();
+    var rotation = _sceneRoot.GetComponentInChildren<MjBallQuaternionSensor>();
+    var velocity = _sceneRoot.GetComponentInChildren<MjBallAngularVelocitySensor>();
+    Assert.That(joint, Is.Not.Null);
+    Assert.That(rotation, Is.Not.Null);
+    Assert.That(velocity, Is.Not.Null);
+    Assert.That(rotation.Joint, Is.SameAs(joint));
+    Assert.That(velocity.Joint, Is.SameAs(joint));
+
+    var doc = new XmlDocument();
+    joint.GenerateMjcf("exported_ball", doc);
+    var quat = rotation.GenerateMjcf("exported_rotation", doc);
+    var angular = velocity.GenerateMjcf("exported_velocity", doc);
+    Assert.That(quat.Name, Is.EqualTo("ballquat"));
+    Assert.That(angular.Name, Is.EqualTo("ballangvel"));
+    Assert.That(quat.GetAttribute("joint"), Is.EqualTo("exported_ball"));
+    Assert.That(angular.GetAttribute("joint"), Is.EqualTo("exported_ball"));
+  }
+
+  [Test]
   public void ParsedSensorsAddedToDedicatedGameObjectAggregate() {
     var mjcfString = @"<mujoco>
       <worldbody>
