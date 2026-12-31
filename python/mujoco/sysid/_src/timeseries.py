@@ -771,11 +771,13 @@ class TimeSeries:
     """
     if time_to_remove_s < 0:
       raise ValueError("time_to_remove_s must be non-negative")
-    if time_to_remove_s > self.times[-1]:
+    # The requested interval is relative to the first sample.
+    elapsed = self.times - self.times[0]
+    idx = np.searchsorted(elapsed, time_to_remove_s)
+    if idx == len(self.times):
       raise ValueError(
           "time_to_remove_s is greater than the duration of the time series"
       )
-    idx = np.searchsorted(self.times, time_to_remove_s)
     times_shifted = self.times[idx:] - self.times[idx]
     return TimeSeries(
         times=times_shifted,

@@ -690,3 +690,18 @@ def test_resample_preserves_requested_step(start, end, step, n_intervals):
       actual.times[-1] - start, end - start, rtol=1e-12, atol=1e-12 * step
   )
   assert actual.times[-2] < end
+
+
+@pytest.mark.parametrize("start", [-10.0, 0.0, 10.0])
+def test_remove_from_beginning_uses_elapsed_seconds(start):
+  series = TimeSeries(start + np.array([0.0, 1.0, 1.5, 3.0]), np.arange(4))
+
+  for elapsed, first in [(0.0, 0), (1.0, 1), (1.25, 2), (3.0, 3)]:
+    result = series.remove_from_beginning(elapsed)
+    np.testing.assert_array_equal(result.data, series.data[first:])
+    np.testing.assert_array_equal(
+        result.times, series.times[first:] - series.times[first]
+    )
+
+  with pytest.raises(ValueError, match="duration"):
+    series.remove_from_beginning(3.5)
