@@ -307,6 +307,10 @@ Bug fixes
   both backends divided :math:`\dot{J}v` by the full implicit row factor :math:`f = 1 + hB + h^2 KI`, which suppressed
   it on stiff rows and increased loop-closure drift; they now apply the chord-consistent midpoint factor
   :math:`(1 + 1/f)/2`. Existing ``discrete`` models with these constraints can change trajectories.
+- Fixed the :ref:`PGS solver<soPGS>` with :ref:`elliptic<option-cone>` friction cones returning zero force for contacts
+  that separate while sliding fast enough for the solution to be non-zero. Previously, such contacts could remain stuck at
+  the tip of the cone for any number of iterations. Existing PGS trajectories with elliptic cones can change
+  (:issue:`4247`, reported by :github:user:`Shakhtar-Sankur`).
 - Fixed solver :ref:`warmstart<option-flag-warmstart>` selection in C (primal and PGS) to compare costs independently
   per constraint :ref:`island<option-flag-island>` and exclude unconstrained and sleeping DOFs from the Gauss term.
   Previously, one global cost picked a single starting point for the whole model, so a settled or sleeping island could
