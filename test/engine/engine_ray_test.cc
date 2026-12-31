@@ -2067,5 +2067,213 @@ TEST_F(RayTest, RayMeshFloatNarrowingPruning) {
   }
 }
 
+TEST_F(RayTest, RayTriangleMollerTrumboreEdgeCases) {
+  const mjtNum dummy_b0[3] = {0, 1, 0};
+  const mjtNum dummy_b1[3] = {0, 0, 1};
+
+  // Front- and back-facing hits (opposite det signs) with and without normal.
+  mjtNum v_front[3][3] = {{2, -1, -1}, {2, 1, -1}, {2, 0, 1}};
+  mjtNum v_back[3][3] = {{2, -1, -1}, {2, 0, 1}, {2, 1, -1}};
+  const mjtNum p0[3] = {0, 0, 0};
+  const mjtNum d_pos[3] = {1, 0, 0};
+  mjtNum nrm[3] = {9, 9, 9};
+
+  mjtNum t_front = mju_rayTriangle(v_front, p0, d_pos, dummy_b0, dummy_b1, nrm);
+  EXPECT_NEAR(t_front, 2.0, MjTol(1e-15, 1e-6));
+  EXPECT_THAT(nrm, ElementsAre(MjNear(1, 1e-15, 1e-6), MjNear(0, 1e-15, 1e-6),
+                               MjNear(0, 1e-15, 1e-6)));
+  EXPECT_NEAR(mju_rayTriangle(v_front, p0, d_pos, dummy_b0, dummy_b1, nullptr),
+              2.0, MjTol(1e-15, 1e-6));
+
+  mjtNum t_back = mju_rayTriangle(v_back, p0, d_pos, dummy_b0, dummy_b1, nrm);
+  EXPECT_NEAR(t_back, 2.0, MjTol(1e-15, 1e-6));
+  EXPECT_THAT(nrm, ElementsAre(MjNear(-1, 1e-15, 1e-6), MjNear(0, 1e-15, 1e-6),
+                               MjNear(0, 1e-15, 1e-6)));
+
+  // Origin right on triangle plane (t == 0, never -0.0).
+  const mjtNum p_on[3] = {2, 0, 0};
+  mjtNum t_zero =
+      mju_rayTriangle(v_front, p_on, d_pos, dummy_b0, dummy_b1, nrm);
+  EXPECT_EQ(t_zero, 0);
+  EXPECT_FALSE(std::signbit(t_zero));
+
+  // Edge and vertex hits vs just-outside misses on all three barycentric
+  // bounds.
+  const mjtNum p_edge_u[3] = {0, 0, -1};
+  const mjtNum p_edge_v[3] = {0, -0.5, 0};
+  const mjtNum p_edge_uv[3] = {0, 0.5, 0};
+  const mjtNum p_vert[3] = {0, -1, -1};
+  EXPECT_NEAR(
+      mju_rayTriangle(v_front, p_edge_u, d_pos, dummy_b0, dummy_b1, nullptr),
+      2.0, MjTol(1e-15, 1e-6));
+  EXPECT_NEAR(
+      mju_rayTriangle(v_front, p_edge_v, d_pos, dummy_b0, dummy_b1, nullptr),
+      2.0, MjTol(1e-15, 1e-6));
+  EXPECT_NEAR(
+      mju_rayTriangle(v_front, p_edge_uv, d_pos, dummy_b0, dummy_b1, nullptr),
+      2.0, MjTol(1e-15, 1e-6));
+  EXPECT_NEAR(
+      mju_rayTriangle(v_front, p_vert, d_pos, dummy_b0, dummy_b1, nullptr), 2.0,
+      MjTol(1e-15, 1e-6));
+
+  const mjtNum p_out_u[3] = {0, 0, -1.01};
+  const mjtNum p_out_v[3] = {0, -0.51, 0};
+  const mjtNum p_out_uv[3] = {0, 0.51, 0};
+  nrm[0] = 3;
+  EXPECT_EQ(mju_rayTriangle(v_front, p_out_u, d_pos, dummy_b0, dummy_b1, nrm),
+            -1);
+  EXPECT_THAT(nrm, ElementsAre(0, 0, 0));
+  EXPECT_EQ(
+      mju_rayTriangle(v_front, p_out_v, d_pos, dummy_b0, dummy_b1, nullptr),
+      -1);
+  EXPECT_EQ(
+      mju_rayTriangle(v_front, p_out_uv, d_pos, dummy_b0, dummy_b1, nullptr),
+      -1);
+
+  // Behind origin, parallel ray, degenerate triangle.
+  const mjtNum d_neg[3] = {-1, 0, 0};
+  const mjtNum d_par[3] = {0, 1, 0};
+  mjtNum v_deg[3][3] = {{2, 0, 0}, {2, 1, 0}, {2, 2, 0}};
+  EXPECT_EQ(mju_rayTriangle(v_front, p0, d_neg, dummy_b0, dummy_b1, nrm), -1);
+  EXPECT_THAT(nrm, ElementsAre(0, 0, 0));
+  EXPECT_EQ(mju_rayTriangle(v_front, p0, d_par, dummy_b0, dummy_b1, nrm), -1);
+  EXPECT_EQ(mju_rayTriangle(v_deg, p0, d_pos, dummy_b0, dummy_b1, nrm), -1);
+
+  // Large direction vector (exercises scaled det_eps = mjMINVAL * ||lvec||).
+  const mjtNum d_big[3] = {mjtNum{1e11}, 0, 0};
+  mjtNum t_big = mju_rayTriangle(v_front, p0, d_big, dummy_b0, dummy_b1, nrm);
+  EXPECT_NEAR(t_big, mjtNum{2e-11}, MjTol(1e-25, 1e-17));
+  EXPECT_THAT(nrm, ElementsAre(MjNear(1, 1e-15, 1e-6), MjNear(0, 1e-15, 1e-6),
+                               MjNear(0, 1e-15, 1e-6)));
+
+  // Zero, NaN, and Inf directions/origins must cleanly return -1 and zero
+  // normal.
+  const mjtNum d_zero[3] = {0, 0, 0};
+  const mjtNum d_nan[3] = {NAN, 1, 0};
+  const mjtNum d_inf[3] = {INFINITY, 0, 0};
+  const mjtNum p_nan[3] = {0, NAN, 0};
+  nrm[1] = 5;
+  EXPECT_EQ(mju_rayTriangle(v_front, p0, d_zero, dummy_b0, dummy_b1, nrm), -1);
+  EXPECT_THAT(nrm, ElementsAre(0, 0, 0));
+  EXPECT_EQ(mju_rayTriangle(v_front, p0, d_nan, dummy_b0, dummy_b1, nrm), -1);
+  EXPECT_EQ(mju_rayTriangle(v_front, p0, d_inf, dummy_b0, dummy_b1, nrm), -1);
+  EXPECT_EQ(mju_rayTriangle(v_front, p_nan, d_pos, dummy_b0, dummy_b1, nrm),
+            -1);
+}
+
+TEST_F(RayTest, RaySkinOrthogonalCullAndParity) {
+  // Regular octahedron (6 vertices, 8 faces) translated off-origin.
+  const float verts[18] = {
+      2.0f, 0.5f,  0.0f, 0.0f, 0.5f, 0.0f, 1.0f, 1.5f, 0.0f,
+      1.0f, -0.5f, 0.0f, 1.0f, 0.5f, 1.0f, 1.0f, 0.5f, -1.0f,
+  };
+  const int faces[24] = {
+      0, 2, 4, 2, 1, 4, 1, 3, 4, 3, 0, 4, 2, 0, 5, 1, 2, 5, 3, 1, 5, 0, 3, 5,
+  };
+
+  auto ref_skin = [&](const mjtNum pnt[3], const mjtNum vec[3], int* out_vid) {
+    const mjtNum b0[3] = {0, 0, 0}, b1[3] = {0, 0, 0};
+    mjtNum best = -1;
+    *out_vid = -1;
+    for (int i = 0; i < 8; ++i) {
+      mjtNum v[3][3];
+      for (int k = 0; k < 3; ++k) {
+        const float* vf = verts + 3 * faces[3 * i + k];
+        v[k][0] = vf[0];
+        v[k][1] = vf[1];
+        v[k][2] = vf[2];
+      }
+      mjtNum sol = mju_rayTriangle(v, pnt, vec, b0, b1, nullptr);
+      if (sol >= 0 && (best < 0 || sol < best)) {
+        best = sol;
+        mjtNum hitp[3];
+        mju_addScl3(hitp, pnt, vec, sol);
+        mjtNum d0 = mju_dist3(hitp, v[0]);
+        *out_vid = faces[3 * i];
+        for (int k = 1; k < 3; ++k) {
+          mjtNum dk = mju_dist3(hitp, v[k]);
+          if (dk < d0) {
+            d0 = dk;
+            *out_vid = faces[3 * i + k];
+          }
+        }
+      }
+    }
+    return best;
+  };
+
+  // Exercise all 3 smallest-component axis selections for the orthogonal plane
+  // cull, including diagonal far-origin rays (sensitive to non-zero b0 . vec),
+  // interior hits, edge/vertex grazes, and misses.
+  const mjtNum pnts[][3] = {
+      {-2.0, 0.7, 0.2},    // dominant x (|z| smallest)
+      {1.2, -3.0, 0.3},    // dominant y (|z| smallest)
+      {1.1, 0.4, -3.0},    // dominant z (|x| smallest)
+      {0.5, -4.5, -4.5},   // diagonal, |x| smallest (a0=1, a1=2)
+      {-4.0, 0.0, -4.5},   // diagonal, |y| smallest (a0=0, a1=2)
+      {-4.0, -4.0, -0.5},  // diagonal, |z| smallest (a0=0, a1=1)
+      {-2.0, 0.5, 0.0},    // direct vertex hit along +x
+      {1.0, 0.5, 3.0},     // direct vertex hit along -z
+      {-2.0, 5.0, 5.0},    // complete miss
+  };
+  const mjtNum vecs[][3] = {
+      {1.0, -0.05, -0.04}, {-0.06, 1.0, -0.05}, {-0.03, 0.04, 1.0},
+      {0.1, 1.0, 0.9},     {1.0, 0.1, 0.9},     {1.0, 0.9, 0.1},
+      {1.0, 0.0, 0.0},     {0.0, 0.0, -1.0},    {1.0, 0.0, 0.0},
+  };
+  for (int i = 0; i < 9; ++i) {
+    int vid = 99, ref_vid = 99;
+    mjtNum got = mju_raySkin(8, 6, faces, verts, pnts[i], vecs[i], &vid);
+    mjtNum ref = ref_skin(pnts[i], vecs[i], &ref_vid);
+    EXPECT_MJTNUM_EQ(got, ref) << "ray index " << i;
+    EXPECT_EQ(vid, ref_vid) << "ray index " << i;
+  }
+
+  // Empty skin edge case.
+  int empty_vid = 7;
+  EXPECT_EQ(mju_raySkin(0, 0, faces, verts, pnts[0], vecs[0], &empty_vid), -1);
+  EXPECT_EQ(empty_vid, -1);
+}
+
+TEST_F(RayTest, RayMeshBranchlessSlabAllOctants) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="octa"
+        vertex="1 0 0  -1 0 0  0 1 0  0 -1 0  0 0 1  0 0 -1"/>
+    </asset>
+    <worldbody>
+      <geom name="octa_geom" type="mesh" mesh="octa" pos="0.3 -0.2 0.4" euler="15 -25 35"/>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  ASSERT_THAT(d.get(), NotNull());
+  mj_forward(m.get(), d.get());
+
+  // Shoot inward from all 8 octants plus axis-aligned +/-0.0 directions.
+  const mjtNum dirs[11][3] = {
+      {1, 1, 1},    {-1, 1, 1},  {1, -1, 1},   {-1, -1, 1},
+      {1, 1, -1},   {-1, 1, -1}, {1, -1, -1},  {-1, -1, -1},
+      {1, 0, -0.0}, {0, -1, 0},  {-0.0, 0, 1},
+  };
+  for (int i = 0; i < 11; ++i) {
+    mjtNum pnt[3] = {
+        d->geom_xpos[0] - mjtNum{3} * dirs[i][0],
+        d->geom_xpos[1] - mjtNum{3} * dirs[i][1],
+        d->geom_xpos[2] - mjtNum{3} * dirs[i][2],
+    };
+    mjtNum nrm[3] = {0, 0, 0};
+    mjtNum got = mj_rayMesh(m.get(), d.get(), 0, pnt, dirs[i], nrm);
+    mjtNum ref = _rayMesh(m.get(), d.get(), 0, pnt, dirs[i]);
+    EXPECT_GT(got, 0) << "octant " << i;
+    EXPECT_MJTNUM_EQ(got, ref) << "octant " << i;
+    EXPECT_NEAR(mju_norm3(nrm), 1.0, MjTol(1e-14, 1e-6)) << "octant " << i;
+  }
+}
+
 }  // namespace
 }  // namespace mujoco
