@@ -18,12 +18,7 @@ import abc
 import collections
 from typing import Any, Dict, Optional, Sequence, Tuple
 
-import mujoco
-import mujoco.usd.shapes as shapes_module
-import mujoco.usd.utils as utils_module
 import numpy as np
-
-
 # TODO: b/288149332 - Remove once USD Python Binding works well with pytype.
 from pxr import Gf
 from pxr import Sdf
@@ -32,6 +27,10 @@ from pxr import Usd
 from pxr import UsdGeom
 from pxr import UsdShade
 from pxr import Vt
+
+import mujoco
+import mujoco.usd.shapes as shapes_module
+import mujoco.usd.utils as utils_module
 
 
 class USDObject(abc.ABC):
@@ -534,12 +533,14 @@ class USDTendon(USDObject):
   ):
     """Updates the position and orientation of an object in the scene."""
     super().update(pos, mat, visible, frame, scale)
+    # NumPy scalars can select a half-precision Gf vector conversion.
+    offset = float(scale[2] + scale[0] / 2)  # pyrefly: ignore[unsupported-operation]
     for name in self.tendon_parts:
       if "left" in name:
-        translate = [0, 0, -scale[2] - (scale[0] / 2)]  # pyrefly: ignore[unsupported-operation]
+        translate = [0, 0, -offset]
         self.usd_refs[name]["translate_op"].Set(Gf.Vec3f(translate), frame)
       elif "right" in name:
-        translate = [0, 0, scale[2] + (scale[0] / 2)]  # pyrefly: ignore[unsupported-operation]
+        translate = [0, 0, offset]
         self.usd_refs[name]["translate_op"].Set(Gf.Vec3f(translate), frame)
 
   def update_scale(self, scale: np.ndarray, frame: int):
