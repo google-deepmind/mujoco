@@ -139,8 +139,9 @@ class mjXUtil {
       tinyxml2::XMLElement*         elem,
       const char*                   attr,
       const mjVFS*                  vfs,
-      const mujoco::user::FilePath& dir      = mujoco::user::FilePath(),
-      bool                          required = false);
+      const mujoco::user::FilePath& dir         = mujoco::user::FilePath(),
+      bool                          required    = false,
+      mujoco::user::FilePath*       include_dir = nullptr);
 
   // if attribute is present, return numerical value of attribute
   template <typename T>

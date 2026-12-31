@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -106,8 +107,12 @@ struct ResourceFileData {
   bool                 is_read = false;
 };
 
-int OpenFile(const char* filename, mjResource* resource) {
+int OpenFile(const char* filename, mjResource* resource, bool* disk_file_missing = nullptr) {
   struct stat file_stat;
+  if (disk_file_missing) {
+    // Windows filename conversion can fail without setting errno.
+    errno = 0;
+  }
   if (mju_stat(filename, &file_stat) == 0) {
     ResourceFileData* data = new ResourceFileData();
     resource->data         = data;
@@ -117,6 +122,7 @@ int OpenFile(const char* filename, mjResource* resource) {
     FormatFileTimestamp(resource->timestamp, sizeof(resource->timestamp), data->timestamp);
     return 1;
   }
+  if (disk_file_missing) { *disk_file_missing = errno == ENOENT; }
   return 0;
 }
 
@@ -198,7 +204,9 @@ VFS::~VFS() {
   mounts_.clear();
 }
 
-mjResource* VFS::Open(const char* dir, const char* name, char* error, size_t nerror) {
+mjResource* VFS::Open(
+    const char* dir, const char* name, char* error, size_t nerror, bool* disk_file_missing) {
+  if (disk_file_missing) { *disk_file_missing = false; }
   {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     ++in_flight_open_;
@@ -236,7 +244,9 @@ mjResource* VFS::Open(const char* dir, const char* name, char* error, size_t ner
   // requested resource's data pointer. This allows the provider to access its
   // own per-mount data without any intrusive changes to the provider interface.
   res->data        = mount.res->data;
-  const int result = provider->open ? provider->open(res.get()) : 0;
+  const int result = disk_file_missing && mount.res == &default_mount_
+                         ? OpenFile(res->name, res.get(), disk_file_missing)
+                         : (provider->open ? provider->open(res.get()) : 0);
   // If the data pointer was not modified, then that means the resource did not
   // set its own data pointer. So, we need to set it back to nullptr.
   if (res->data == mount.res->data) { res->data = nullptr; }

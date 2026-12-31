@@ -73,7 +73,12 @@ class VFS {
   // Opens a mjResource for the given path, or nullptr on error. If successful,
   // will invoke the 'open' callback for the mjpResourceProvider associated with
   // the path/dir.
-  mjResource* Open(const char* dir, const char* name, char* error = nullptr, size_t nerror = 0);
+  // Optional output: the default disk mount's stat failed with ENOENT.
+  mjResource* Open(const char* dir,
+                   const char* name,
+                   char*       error             = nullptr,
+                   size_t      nerror            = 0,
+                   bool*       disk_file_missing = nullptr);
 
   // Sets `buffer` to the contents of the resource and returns the number of
   // bytes of the content. This is done by invoking the 'read' callback for the

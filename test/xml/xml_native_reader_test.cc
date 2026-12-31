@@ -18,9 +18,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -92,6 +95,95 @@ TEST_F(XMLReaderTest, SchemaLocationHeaderAccepted) {
   MjModelPtr bad = LoadModelFromString(xml, error.data(), error.size());
   ASSERT_THAT(bad.get(), IsNull());
   EXPECT_THAT(error.data(), HasSubstr("unrecognized attribute: 'xsi:type'"));
+}
+
+TEST_F(XMLReaderTest, ModelAssetInSameDirectoryInclude) {
+  namespace fs = std::filesystem;
+  const fs::path parent = fs::absolute(testing::TempDir());
+  fs::path root;
+  // Claim a directory atomically so independent test processes can run with
+  // the same temporary parent without removing one another's files.
+  for (int i = 0;; ++i) {
+    root = parent / ("model_asset_include_test_" + std::to_string(i));
+    std::error_code ec;
+    if (fs::create_directory(root, ec)) {
+      break;
+    }
+    ASSERT_FALSE(ec) << ec.message();
+  }
+  struct ScopedDirectory {
+    fs::path previous;
+    fs::path root;
+    ~ScopedDirectory() {
+      std::error_code ec;
+      fs::current_path(previous, ec);
+      fs::remove_all(root, ec);
+    }
+  } directory{fs::current_path(), root};
+  fs::current_path(root);
+
+  auto write = [](const fs::path& path, const char* xml) {
+    fs::create_directories(path.parent_path());
+    std::ofstream file(path);
+    file << xml;
+    EXPECT_TRUE(file.good());
+  };
+  write("case2/scene.xml", R"(<mujoco><include file="robot.xml"/></mujoco>)");
+  write("case2/robot.xml", R"(
+    <mujoco>
+      <asset><model name="child" file="sub/child.xml"/></asset>
+      <worldbody><attach model="child" body="body" prefix="from_child_"/></worldbody>
+    </mujoco>)");
+  constexpr char direct[] = R"(
+    <mujoco><worldbody><body name="body"><geom name="direct" size="0.1"/>
+    </body></worldbody></mujoco>)";
+  constexpr char legacy[] = R"(
+    <mujoco><worldbody><body name="body"><geom name="legacy" size="0.1"/>
+    </body></worldbody></mujoco>)";
+  const char* direct_path = "case2/sub/child.xml";
+  const char* legacy_path = "case2/case2/sub/child.xml";
+  write(direct_path, direct);
+
+  auto expect_geom = [](const char* filename, const char* geom) {
+    std::array<char, 1024> error;
+    MjModelPtr model(mj_loadXML(filename, nullptr, error.data(), error.size()));
+    ASSERT_THAT(model.get(), NotNull()) << error.data();
+    EXPECT_GE(mj_name2id(model.get(), mjOBJ_GEOM, geom), 0);
+  };
+  // The relative path with a directory used to prepend case2 twice.
+  expect_geom("case2/scene.xml", "from_child_direct");
+  expect_geom("case2/robot.xml", "from_child_direct");
+  const auto absolute_path = (root / "case2/scene.xml").generic_u8string();
+  const std::string absolute_utf8(
+      reinterpret_cast<const char*>(absolute_path.data()),
+      absolute_path.size());
+  expect_geom(absolute_utf8.c_str(), "from_child_direct");
+  fs::current_path(root / "case2");
+  expect_geom("scene.xml", "from_child_direct");
+  fs::current_path(root);
+
+  // If the historical resource is present, keep it, even when a different
+  // child with the deduplicated name also exists.
+  write(legacy_path, legacy);
+  expect_geom("case2/scene.xml", "from_child_legacy");
+  fs::remove(direct_path);
+  expect_geom("case2/scene.xml", "from_child_legacy");
+  write(direct_path, direct);
+
+  // A malformed selected resource is an error, not a reason to try another.
+  write(legacy_path, "<invalid/>");
+  std::array<char, 1024> error;
+  MjModelPtr bad(
+      mj_loadXML("case2/scene.xml", nullptr, error.data(), error.size()));
+  EXPECT_THAT(bad.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("Unrecognized XML model type"));
+
+  fs::remove(legacy_path);
+  fs::remove(direct_path);
+  MjModelPtr missing(
+      mj_loadXML("case2/scene.xml", nullptr, error.data(), error.size()));
+  EXPECT_THAT(missing.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr(legacy_path));
 }
 
 TEST_F(XMLReaderTest, AuthoredFromXml) {

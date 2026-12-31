@@ -64,6 +64,18 @@ MJAPI mjSpec* mju_decodeResource(
 
 #ifdef __cplusplus
 }
+
+namespace mujoco::user {
+
+// As mju_openResource, with an optional default-disk ENOENT result.
+mjResource* OpenResource(const char*  dir,
+                         const char*  name,
+                         const mjVFS* vfs,
+                         char*        error,
+                         size_t       nerror,
+                         bool*        disk_file_missing);
+
+}  // namespace mujoco::user
 #endif
 
 #endif  // MUJOCO_SRC_USER_USER_RESOURCE_H_

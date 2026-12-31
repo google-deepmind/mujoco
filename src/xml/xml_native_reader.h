@@ -70,6 +70,12 @@ class mjXReader : public mjXBase {
   void Sensor(tinyxml2::XMLElement* section);                        // sensor section
   void Keyframe(tinyxml2::XMLElement* section);                      // keyframe section
 
+  // Load a default disk XML model, preserving the original path if it opens.
+  static mjSpec* ParseModelXMLWithFallback(const char* filename,
+                                           const char* fallback,
+                                           char*       error,
+                                           int         nerror);
+
   // table-driven attribute reading: the mechanical attributes of an element,
   // driven by its generated mjXAttr rows (see mjcf_read_table.inc). The
   // static core handles everything except element names; the member wrapper

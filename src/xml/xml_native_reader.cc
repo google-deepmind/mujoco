@@ -1944,11 +1944,27 @@ void mjXReader::Asset(XMLElement* section, const mjVFS* vfs) {
 
       // parse the child
       std::array<char, 1024> error;
-      auto                   file = ReadAttrFile(elem, "file", vfs, FilePath(), /*required=*/true);
-      auto                   filename = modelfiledir_ + file.value();
+      FilePath               include_dir;
+      auto file     = ReadAttrFile(elem, "file", vfs, FilePath(), /*required=*/true, &include_dir);
+      auto filename = modelfiledir_ + file.value();
 
+      // In a same-directory include the fallback path already contains the
+      // main model directory. The historical double-prefixed path still wins
+      // when it resolves; only a missing disk file can trigger this fallback.
+      bool    same_dir_xml = !vfs &&
+                             content_type.empty() &&
+                             filename.Ext() == ".xml" &&
+                             !modelfiledir_.empty() &&
+                             !modelfiledir_.IsAbs() &&
+                             include_dir.Str() == modelfiledir_.Str() &&
+                             filename.Str() != file->Str();
       mjSpec* child =
-          mj_parse(filename.c_str(), content_type.c_str(), vfs, error.data(), error.size());
+          same_dir_xml
+              ? ParseModelXMLWithFallback(filename.c_str(),
+                                          file->c_str(),
+                                          error.data(),
+                                          error.size())
+              : mj_parse(filename.c_str(), content_type.c_str(), vfs, error.data(), error.size());
       if (!child) {
         throw mjXError(elem, "could not parse model file with error: %s", error.data());
       }
