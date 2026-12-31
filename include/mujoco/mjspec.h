@@ -299,6 +299,7 @@ typedef struct mjSpec_ {           // model specification
   mjString* modelfiledir;          // path to model file
 
   // other
+  mjtBool merge_keyframes;         // merge same-named keys when attaching another spec
   mjtBool hasImplicitPluginElem;   // already encountered an implicit plugin sensor/actuator
 
   // authored tracking bitmasks for mjModel structs

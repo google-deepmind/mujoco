@@ -766,6 +766,18 @@ It is possible to combine multiple specs by using attachments. The following opt
     returns the reference to a frame, which is the attached worldbody transformed into a frame. The frame must
     belong to the child spec. Prefix and suffix can also be specified as keyword arguments.
 
+By default, child keyframes are added separately. Set ``parent.merge_keyframes = True`` before attaching another
+spec to combine keyframes with the same nonempty name. Matching uses the original child name, before applying
+the prefix and suffix. Both keyframes must have the same time. Each contributes the state of its own elements,
+with the usual defaults for missing values. Unmatched and unnamed keyframes follow the usual attachment rules.
+
+.. code-block:: python
+
+   parent.merge_keyframes = True
+   parent.attach(child, frame='mount', prefix='arm_')
+   # If both specs define "home", the combined pose is in one keyframe.
+   home = parent.compile().key('home')
+
 The default behavior of attaching is to not copy, so all the child references (except for the worldbody) are still valid
 in the parent and therefore modifying the child will modify the parent. This is not true for the attach
 :ref:`attach<body-attach>` and :ref:`replicate<replicate>` meta-elements in MJCF, which create deep copies while
