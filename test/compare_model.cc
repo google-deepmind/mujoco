@@ -64,9 +64,7 @@ auto Compare(T val1, T val2) {
 
 bool ShouldCompare(std::string_view name) {
   return !name.starts_with("bvh_") && !name.starts_with("flex_vert") &&
-         !name.starts_with("mesh_poly") && name != "flex_centered" &&
-         name != "flex_size" && name != "flexedge_length0" &&
-         name != "flexedge_invweight0" && !name.starts_with("flex_node");
+         !name.starts_with("mesh_poly");
 }
 
 template <typename T>
@@ -108,8 +106,7 @@ mjtNum CompareModel(const mjModel* m1, const mjModel* m2, std::string& field) {
 
   // compare arrays, apart from bvh-related ones (which includes flex_vert0), as
   // those are sensitive to numerical differences when meshes are perfectly
-  // symmetric.  Also skip flex fields derived from node local positions and
-  // cell geometry that are not fully serialized to XML.
+  // symmetric.
 #define X(type, name, nr, nc) \
   CompareArray(m1->name, m2->name, m1->nr, nc, #name, maxdif, field);
   MJMODEL_POINTERS
