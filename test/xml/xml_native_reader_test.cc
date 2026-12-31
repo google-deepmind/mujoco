@@ -21,12 +21,14 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <mujoco/mjmodel.h>
+#include <mujoco/mjplugin.h>
 #include <mujoco/mjspec.h>
 #include <mujoco/mujoco.h>
 #include "src/cc/array_safety.h"
@@ -2508,6 +2510,241 @@ TEST_F(XMLReaderTest, InvalidAttach) {
   EXPECT_THAT(model.get(), IsNull()) << er.data();
   EXPECT_THAT(er.data(), HasSubstr("repeated name '_actuator' in actuator"));
   EXPECT_THAT(er.data(), HasSubstr("Element 'attach'"));
+  mj_deleteVFS(vfs.get());
+}
+
+TEST_F(XMLReaderTest, RecursiveModelAsset) {
+  // model file that names itself
+  static constexpr char self_xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="self" file="self.xml"/>
+    </asset>
+  </mujoco>
+  )";
+
+  // model file that names itself through a '..' path
+  static constexpr char dotdot_xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="self" file="../sub/dotdot.xml"/>
+    </asset>
+  </mujoco>
+  )";
+
+  // two model files that name each other
+  static constexpr char a_xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="b" file="b.xml"/>
+    </asset>
+  </mujoco>
+  )";
+
+  static constexpr char b_xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="a" file="a.xml"/>
+    </asset>
+  </mujoco>
+  )";
+
+  auto vfs = std::make_unique<mjVFS>();
+  mj_defaultVFS(vfs.get());
+  mj_addBufferVFS(vfs.get(), "self.xml", self_xml, sizeof(self_xml));
+  mj_addBufferVFS(vfs.get(), "sub/dotdot.xml", dotdot_xml, sizeof(dotdot_xml));
+  mj_addBufferVFS(vfs.get(), "a.xml", a_xml, sizeof(a_xml));
+  mj_addBufferVFS(vfs.get(), "b.xml", b_xml, sizeof(b_xml));
+
+  // two model files that name each other with paths from their parent folder:
+  // the VFS finds 'models/models/hand.xml' as 'hand.xml', so every level of
+  // the cycle has a new name
+  static constexpr char arm_xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="hand" file="models/hand.xml"/>
+    </asset>
+  </mujoco>
+  )";
+
+  static constexpr char hand_xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="arm" file="models/arm.xml"/>
+    </asset>
+  </mujoco>
+  )";
+
+  mj_addBufferVFS(vfs.get(), "models/arm.xml", arm_xml, sizeof(arm_xml));
+  mj_addBufferVFS(vfs.get(), "models/hand.xml", hand_xml, sizeof(hand_xml));
+
+  // a decoder whose model is read with mj_parseXMLString and names itself
+  mjpDecoder text;
+  mjp_defaultDecoder(&text);
+  text.content_type = "model/testmjcf";
+  text.extension = ".testmjcf";
+  text.can_decode = +[](const mjResource* resource) -> int {
+    return std::string_view(resource->name).ends_with(".testmjcf");
+  };
+  text.decode = +[](mjResource* resource, const mjVFS* vfs, char* error,
+                    int error_sz) -> mjSpec* {
+    const void* buffer = nullptr;
+    int nbuffer = mju_readResource(resource, &buffer);
+    string xml(static_cast<const char*>(buffer), nbuffer > 0 ? nbuffer : 0);
+    return mj_parseXMLString(xml.c_str(), vfs, error, error_sz);
+  };
+  mjp_registerDecoder(&text);
+  static constexpr char decoded_xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="self" file="self.testmjcf"/>
+    </asset>
+  </mujoco>
+  )";
+  mj_addBufferVFS(vfs.get(), "self.testmjcf", decoded_xml, sizeof(decoded_xml));
+
+  // a model file with a model asset before the one that names itself
+  static constexpr char sibling_xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="leaf" file="leaf.xml"/>
+      <model name="self" file="sibling.xml"/>
+    </asset>
+  </mujoco>
+  )";
+  mj_addBufferVFS(vfs.get(), "sibling.xml", sibling_xml, sizeof(sibling_xml));
+  mj_addBufferVFS(vfs.get(), "leaf.xml", "<mujoco/>", sizeof("<mujoco/>"));
+
+  // a decoder that reads such a model and then its own, which names itself
+  static constexpr char twice_xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="self" file="self.testtwice"/>
+    </asset>
+  </mujoco>
+  )";
+  mjpDecoder twice;
+  mjp_defaultDecoder(&twice);
+  twice.content_type = "model/testtwice";
+  twice.extension = ".testtwice";
+  twice.can_decode = +[](const mjResource* resource) -> int {
+    return std::string_view(resource->name).ends_with(".testtwice");
+  };
+  twice.decode =
+      +[](mjResource*, const mjVFS* vfs, char* error, int error_sz) -> mjSpec* {
+    mj_deleteSpec(mj_parseXMLString(sibling_xml, vfs, error, error_sz));
+    return mj_parseXMLString(twice_xml, vfs, error, error_sz);
+  };
+  mjp_registerDecoder(&twice);
+  mj_addBufferVFS(vfs.get(), "self.testtwice", "x", 1);
+
+  std::array<char, 1024> error;
+  for (auto [file, named] : {std::pair{"self.xml", "self.xml"},
+                             {"sub/dotdot.xml", "sub/dotdot.xml"},
+                             {"a.xml", "b.xml"},
+                             {"models/arm.xml", "models/models/hand.xml"},
+                             {"self.testmjcf", "self.testmjcf"},
+                             {"sibling.xml", "sibling.xml"},
+                             {"self.testtwice", "self.testtwice"}}) {
+    SCOPED_TRACE(file);
+    mjSpec* spec =
+        mj_parse(file, nullptr, vfs.get(), error.data(), error.size());
+    EXPECT_THAT(spec, IsNull());
+    EXPECT_THAT(
+        error.data(),
+        HasSubstr(string("recursive or too deeply nested model file '") +
+                  named + "'"));
+    mj_deleteSpec(spec);
+  }
+  mj_deleteVFS(vfs.get());
+}
+
+// parses n model files, each naming the next one
+bool ParseModelChain(int n) {
+  auto vfs = std::make_unique<mjVFS>();
+  mj_defaultVFS(vfs.get());
+  for (int i = 0; i < n; ++i) {
+    string xml = "<mujoco>";
+    if (i + 1 < n) {
+      xml += "<asset><model name=\"next\" file=\"chain" +
+             std::to_string(i + 1) + ".xml\"/></asset>";
+    }
+    xml += "</mujoco>";
+    string name = "chain" + std::to_string(i) + ".xml";
+    mj_addBufferVFS(vfs.get(), name.c_str(), xml.c_str(), xml.size());
+  }
+  std::array<char, 1024> error;
+  mjSpec* spec =
+      mj_parseXML("chain0.xml", vfs.get(), error.data(), error.size());
+  bool parsed = spec != nullptr;
+  mj_deleteSpec(spec);
+  mj_deleteVFS(vfs.get());
+  return parsed;
+}
+
+TEST_F(XMLReaderTest, DeepModelAsset) {
+  // a file can be nested in 32 others, and a failure does not carry over to
+  // the next parse
+  EXPECT_FALSE(ParseModelChain(34));
+  EXPECT_TRUE(ParseModelChain(33));
+}
+
+TEST_F(XMLReaderTest, RepeatedModelAsset) {
+  static constexpr char hand_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="hand">
+        <geom size="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  static constexpr char arm_xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="hand" file="hand.xml"/>
+    </asset>
+    <worldbody>
+      <body name="arm">
+        <geom size="1"/>
+        <attach model="hand" body="hand" prefix="hand_"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  // the same model file named more than once, also inside another model file,
+  // is not recursive
+  static constexpr char robot_xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="left" file="arm.xml"/>
+      <model name="right" file="arm.xml"/>
+      <model name="hand" file="hand.xml"/>
+    </asset>
+    <worldbody>
+      <attach model="left" body="arm" prefix="left_"/>
+      <attach model="right" body="arm" prefix="right_"/>
+      <attach model="hand" body="hand" prefix="spare_"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  auto vfs = std::make_unique<mjVFS>();
+  mj_defaultVFS(vfs.get());
+  mj_addBufferVFS(vfs.get(), "hand.xml", hand_xml, sizeof(hand_xml));
+  mj_addBufferVFS(vfs.get(), "arm.xml", arm_xml, sizeof(arm_xml));
+  mj_addBufferVFS(vfs.get(), "robot.xml", robot_xml, sizeof(robot_xml));
+
+  std::array<char, 1024> error;
+  mjModel* model =
+      mj_loadXML("robot.xml", vfs.get(), error.data(), error.size());
+  ASSERT_THAT(model, NotNull()) << error.data();
+  EXPECT_GE(mj_name2id(model, mjOBJ_BODY, "left_hand_hand"), 0);
+  EXPECT_GE(mj_name2id(model, mjOBJ_BODY, "right_hand_hand"), 0);
+  EXPECT_GE(mj_name2id(model, mjOBJ_BODY, "spare_hand"), 0);
+  mj_deleteModel(model);
   mj_deleteVFS(vfs.get());
 }
 
