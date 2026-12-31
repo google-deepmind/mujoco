@@ -346,6 +346,11 @@ Bug fixes
   :ref:`sectionsize<flexcomp-elasticity-sectionsize>` instead of a capsule of the minor half-size. Previously,
   cylinders, ellipsoids, meshes, and (in C) height fields could pass through the wide face of a flat rod; existing
   trajectories with box-section rods can change.
+- Fixed ``dim >= 2`` flexes with :ref:`IPC<flex-contact-ipc>` contact passing through static cylinders and ellipsoids
+  that fit between the flex vertices. Only the vertices were tested against these geoms; flex edges and faces now
+  collide with them as well, as they do with capsules, boxes and meshes. Existing trajectories of IPC flexes that touch
+  static cylinders or ellipsoids can change. Static SDFs are still tested at the vertices only (:issue:`4245`, reported
+  by :github:user:`enderdzz`).
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
 - Fixed ellipsoid fluid velocity derivatives to scale by ``mjModel.geom_fluid[12*i]`` (also in MuJoCo Warp).

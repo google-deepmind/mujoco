@@ -819,10 +819,12 @@ from its default.
    Contacts between two supported IPC flexes, and between a supported IPC flex and a static plane, sphere, capsule, box
    or mesh (plus static cylinders, ellipsoids and SDFs for ``dim >= 2``), are resolved by the mode and the collision
    pipeline does not generate them; contacts with moving bodies and with the other geom types keep their constraint
-   rows. Static cylinders, ellipsoids and SDFs (both mesh octree SDFs and analytic plugin SDFs) are tested at flex
-   vertices only without geom edge or corner features against flex faces, so thin rims or sharp ridges narrower than the
-   flex mesh spacing can poke between vertices (refine the flex mesh or use a ``rigid="true"`` flex for sharp-edged
-   concave housings). Broad-phase pruning for plugin SDFs assumes :math:`\|\nabla \phi\| \le 2` (consistent with the
+   rows. Flex vertices are tested against the exact surface of static cylinders and ellipsoids, and flex edges and faces
+   against a wireframe inscribed in it (a cylinder's rims are 16-sided), so an edge or face can sink into the geom by up
+   to 2% of the radius of a cylinder and 4% of the semi-axes of an ellipsoid. Static SDFs (both mesh octree SDFs and
+   analytic plugin SDFs) are tested at flex vertices only without geom edge or corner features against flex faces, so
+   thin rims or sharp ridges narrower than the flex mesh spacing can poke between vertices (refine the flex mesh or use
+   a ``rigid="true"`` flex for sharp-edged concave housings). Broad-phase pruning for plugin SDFs assumes :math:`\|\nabla \phi\| \le 2` (consistent with the
    :ref:`SDF plugin<exSDF>` gradient guideline). Pairs with combined ``condim >= 3`` carry
    isotropic lagged Coulomb sliding friction using the pair's first ``friction`` coefficient (regularized below
    ``1e-3`` m/s and evaluated from the normal load and slip velocity at the start of the step); on circular 1D DER

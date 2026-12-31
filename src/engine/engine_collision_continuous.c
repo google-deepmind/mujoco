@@ -293,10 +293,91 @@ static mjtNum featRadius(const mjModel* m, int gi) {
 }
 
 
+// a cylinder or ellipsoid has no corners or straight edges, so its features are those of a wireframe
+// inscribed in it: rings of WIRE_NSEG points around the local z axis, joined by lines along the
+// surface. A cylinder has a ring on each rim. An ellipsoid has its poles and, between them, a ring
+// at each multiple of the same angle, 2*pi/WIRE_NSEG. Every point lies on the surface, so no
+// feature reaches out of the geom, and the flats between them lie inside it by at most 2% of the
+// cylinder's radius and 4% of the ellipsoid's semi-axes.
+#define WIRE_NSEG 16
+
+// cosine of k*2*pi/WIRE_NSEG; the sine is the cosine a quarter turn earlier
+static const mjtNum wireCos[WIRE_NSEG] = {
+     1,  0.92387953251128675613,  0.70710678118654752440,  0.38268343236508977173,
+     0, -0.38268343236508977173, -0.70710678118654752440, -0.92387953251128675613,
+    -1, -0.92387953251128675613, -0.70710678118654752440, -0.38268343236508977173,
+     0,  0.38268343236508977173,  0.70710678118654752440,  0.92387953251128675613
+};
+static inline mjtNum wireSin(int k) {
+  return wireCos[(k + 3*WIRE_NSEG/4) % WIRE_NSEG];
+}
+
+
+// number of rings in the wireframe of a geom type, 0 if it has none
+static inline int wireRings(int type) {
+  return type == mjGEOM_CYLINDER ? 2 : (type == mjGEOM_ELLIPSOID ? WIRE_NSEG/2 - 1 : 0);
+}
+
+
+// world-space point k of a ring in the wireframe of geom gi, rings ordered along local z; for an
+// ellipsoid the rings before the first and after the last are its poles
+static void wirePoint(mjtNum* out, const mjModel* m, int gi, const mjtNum* gpos,
+                      const mjtNum* gmat, int ring, int k) {
+  const mjtNum* size = m->geom_size + 3 * gi;
+  mjtNum loc[3];
+  if (m->geom_type[gi] == mjGEOM_CYLINDER) {
+    loc[0] = size[0] * wireCos[k];
+    loc[1] = size[0] * wireSin(k);
+    loc[2] = ring ? size[1] : -size[1];
+  } else {
+    loc[0] = size[0] * wireSin(ring + 1) * wireCos[k];
+    loc[1] = size[1] * wireSin(ring + 1) * wireSin(k);
+    loc[2] = -size[2] * wireCos[ring + 1];
+  }
+  mju_mulMatVec3(out, gmat, loc);
+  mju_addTo3(out, gpos);
+}
+
+
+// scale at which the regular WIRE_NSEG-gon inscribed in the unit circle, with a corner on each
+// half-axis, passes through (x, y): below 1 inside the polygon, 1 on it, above 1 outside
+static mjtNum wireGauge(mjtNum x, mjtNum y) {
+  mjtNum scale = 0;
+  x = mju_abs(x);
+  y = mju_abs(y);
+  for (int k=0; k < WIRE_NSEG/4; k++) {
+    mjtNum side = x * (wireSin(k+1) - wireSin(k)) + y * (wireCos[k] - wireCos[k+1]);
+    scale = mju_max(scale, side / wireSin(1));
+  }
+  return scale;
+}
+
+
+// whether world point x lies inside the wireframe of geom gi or on it, up to a relative rounding
+// margin (0 if the geom has none). The rings of an ellipsoid are polygons, and the profile they are
+// stacked along is the same polygon.
+static int insideWire(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* gmat,
+                      const mjtNum* x) {
+  int type = m->geom_type[gi];
+  if (!wireRings(type)) return 0;
+  const mjtNum* size = m->geom_size + 3 * gi;
+  const mjtNum one = 1 + (mjtNum)1e-5;
+  mjtNum dx[3], p[3];
+  mju_sub3(dx, x, gpos);
+  mju_mulMatTVec3(p, gmat, dx);
+  if (type == mjGEOM_CYLINDER) {
+    mjtNum r = mju_max(size[0], mjMINVAL);
+    return mju_abs(p[2]) <= size[1] * one && wireGauge(p[0] / r, p[1] / r) <= one;
+  }
+  for (int k=0; k < 3; k++) p[k] /= mju_max(size[k], mjMINVAL);
+  return wireGauge(wireGauge(p[0], p[1]), p[2]) <= one;
+}
+
+
 // world-space VERTICES of a static geom (the features that can poke through a flex triangle
 // between its vertices): box -> 8 corners; mesh -> all its vertices; sphere -> its center;
-// capsule -> its two axis endpoints (both carrying the geom's radius, see featRadius); the plane
-// none. Returns the count.
+// capsule -> its two axis endpoints (both carrying the geom's radius, see featRadius); cylinder
+// and ellipsoid -> the points of their wireframe; the plane and sdf none. Returns the count.
 int mjc_GeomVerts(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* gmat, mjtNum* out) {
   int type = m->geom_type[gi];
   if (type == mjGEOM_SPHERE) {
@@ -335,6 +416,18 @@ int mjc_GeomVerts(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* gm
     }
     return nv;
   }
+  if (wireRings(type)) {
+    int nring = wireRings(type), n = 0;
+    for (int ring=0; ring < nring; ring++)
+      for (int k=0; k < WIRE_NSEG; k++) {
+        wirePoint(out + 3 * n++, m, gi, gpos, gmat, ring, k);
+      }
+    if (type == mjGEOM_ELLIPSOID) {
+      wirePoint(out + 3 * n++, m, gi, gpos, gmat, -1, 0);
+      wirePoint(out + 3 * n++, m, gi, gpos, gmat, nring, 0);
+    }
+    return n;
+  }
   return 0;
 }
 
@@ -342,7 +435,8 @@ int mjc_GeomVerts(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* gm
 // world-space EDGES of a static geom (a geom edge can slice through a flex triangle between flex
 // vertices): box -> 12 edges; mesh -> its convex-polygon edges (deduped: each shared edge emitted
 // once, by the polygon traversing it low->high index); capsule -> its axis (carrying the geom's
-// radius, see featRadius). Each edge = two endpoints. Returns count.
+// radius, see featRadius); cylinder and ellipsoid -> the lines of their wireframe. Each edge = two
+// endpoints. Returns count.
 int mjc_GeomEdges(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* gmat, mjtNum* out) {
   int type = m->geom_type[gi];
   if (type == mjGEOM_CAPSULE) {
@@ -391,6 +485,25 @@ int mjc_GeomEdges(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* gm
         n++;
       }
     }
+    return n;
+  }
+  if (wireRings(type)) {
+    int nring = wireRings(type), n = 0;
+
+    // around each ring
+    for (int ring=0; ring < nring; ring++)
+      for (int k=0; k < WIRE_NSEG; k++) {
+        wirePoint(out + 6 * n, m, gi, gpos, gmat, ring, k);
+        wirePoint(out + 6 * n++ + 3, m, gi, gpos, gmat, ring, (k + 1) % WIRE_NSEG);
+      }
+
+    // from ring to ring, and to the poles of an ellipsoid
+    int pole = type == mjGEOM_ELLIPSOID;
+    for (int ring=-pole; ring < nring - 1 + pole; ring++)
+      for (int k=0; k < WIRE_NSEG; k++) {
+        wirePoint(out + 6 * n, m, gi, gpos, gmat, ring, k);
+        wirePoint(out + 6 * n++ + 3, m, gi, gpos, gmat, ring + 1, k);
+      }
     return n;
   }
   return 0;
@@ -1583,6 +1696,15 @@ static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mj
   // pushes the flex back out.
   if (g >= bo + thresh) return;
 
+  // a wireframe reads the distance to its lines, not the side they are seen from: a flex edge or
+  // triangle that starts inside it (a coarse sleeve whose chords cut the surface) would be pushed
+  // further in, so such a pair is left to the flex vertices. The closest point is that of cw.
+  if (con.type != mjcFLEX_VERT_GEOM && wireRings(m->geom_type[con.g])) {
+    mjtNum cp[3] = {0, 0, 0};
+    for (int q=0; q < nidx; q++) mju_addToScl3(cp, x + 3 * idv[q], -cw[q]);
+    if (insideWire(m, con.g, d->geom_xpos + 3 * con.g, d->geom_xmat + 9 * con.g, cp)) return;
+  }
+
   // closing-bound prune against static geom: gap shrinks by at most the largest displacement of
   // any flex vertex in the pair (the geom feature is static)
   mjtNum bound2 = 0;
@@ -1734,8 +1856,9 @@ static inline int ipcFlexSupported(const mjModel* m, int f) {
 
 
 // whether static geom type is handled by IPC for a flex of dimension dim: dim-1 segments only
-// have edge-interior pairs for planes, spheres, capsules, boxes and meshes (cylinders, ellipsoids
-// and SDFs lack geom edge/corner features and stay native for dim 1)
+// have edge-interior pairs for planes, spheres, capsules, boxes and meshes (SDFs lack geom
+// edge/corner features, those of cylinders and ellipsoids are approximate, and all three stay
+// native for dim 1)
 static inline int ipcGeomSupported(int dim, int type) {
   if (!mjc_GeomSupported(type)) return 0;
   if (dim == 1 && (type == mjGEOM_CYLINDER || type == mjGEOM_ELLIPSOID || type == mjGEOM_SDF)) {
@@ -1925,7 +2048,7 @@ static void buildDim3Surf(const mjModel* m, mjData* d, int fk, const char* is_su
 // whether geom type emits corner/edge features in mjc_GeomVerts / mjc_GeomEdges
 static inline int isFeatureGeom(int type) {
   return type == mjGEOM_SPHERE || type == mjGEOM_CAPSULE ||
-         type == mjGEOM_BOX || type == mjGEOM_MESH;
+         type == mjGEOM_BOX || type == mjGEOM_MESH || wireRings(type);
 }
 
 
@@ -1960,6 +2083,10 @@ static int geomVertCap(const mjModel* m, int gi) {
     case mjGEOM_CAPSULE: return 2;
     case mjGEOM_BOX:     return 8;
     case mjGEOM_MESH:    return m->mesh_vertnum[m->geom_dataid[gi]];
+    case mjGEOM_CYLINDER:
+      return WIRE_NSEG * wireRings(mjGEOM_CYLINDER);
+    case mjGEOM_ELLIPSOID:
+      return WIRE_NSEG * wireRings(mjGEOM_ELLIPSOID) + 2;
     default:             return 0;
   }
 }
@@ -1977,6 +2104,10 @@ static uint64_t geomEdgeCap(const mjModel* m, int gi) {
       for (int p=0; p < pn; p++) cap += (uint64_t)m->mesh_polyvertnum[pa + p];
       return cap;
     }
+    case mjGEOM_CYLINDER:
+      return WIRE_NSEG * (2 * wireRings(mjGEOM_CYLINDER) - 1);
+    case mjGEOM_ELLIPSOID:
+      return WIRE_NSEG * (2 * wireRings(mjGEOM_ELLIPSOID) + 1);
     default: return 0;
   }
 }
@@ -2643,6 +2774,7 @@ typedef struct {
 
 // whether an extracted static geom has at least one corner or edge feature usable by flex dim_k
 static inline int sgHasFeatForFlex(int dim_k, unsigned char gtype, int gvnum, int genum) {
+  if (!ipcGeomSupported(dim_k, gtype)) return 0;
   return (gvnum > 0 && (dim_k != 1 || gtype == mjGEOM_SPHERE)) || genum > 0;
 }
 
@@ -3021,6 +3153,7 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
     for (int c=base + u->lo; c < base + u->hi && !sink->full; c++) {
       if (!indexed) {
         gi = cx->gegeom[c];
+        if (!ipcGeomSupported(dim_k, m->geom_type[gi])) continue;
         if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
         bx = paddedGeomBox(m, gi, boxG_pad);
       }
@@ -3592,6 +3725,7 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
           }
           for (int c=0; c < nge && !gl; c++) {
             int gi = gegeom[c];
+            if (!ipcGeomSupported(dim_k, m->geom_type[gi])) continue;
             if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
             const mjtNum* p0 = &ge[6 * c];
             const mjtNum* p1 = &ge[6*c+3];

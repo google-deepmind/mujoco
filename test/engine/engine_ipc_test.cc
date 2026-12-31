@@ -1634,6 +1634,95 @@ TEST_F(IpcTest, NativeRowsKeptForUnsupportedGeoms) {
   }
 }
 
+// a cloth coarser than a static curved geom rests on it with its edges and
+// triangles, as on a capsule or box of the same size: no vertex comes near
+TEST_F(IpcTest, CoarseClothRestsOnCurvedGeom) {
+  static constexpr char kModel[] = R"(
+    <mujoco><option timestep="0.004" integrator="discrete"/>
+      <worldbody>
+        <geom name="bar" %s/>
+        <flexcomp name="sheet" type="grid" dim="2" count="6 6 1" spacing=".1 .1 1" radius=".003"
+                  mass=".3" pos="0 0 .23">
+          <contact ipc="true" selfcollide="none"/>
+          <edge equality="true"/>
+        </flexcomp>
+      </worldbody></mujoco>)";
+  const char* geoms[] = {
+      // across the sheet, between two rows of vertices
+      "type=\"capsule\" size=\".02 .4\" pos=\"0 0 .2\" euler=\"90 0 0\"",
+      "type=\"cylinder\" size=\".02 .4\" pos=\"0 0 .2\" euler=\"90 0 0\"",
+      "type=\"cylinder\" size=\".02 .4\" pos=\"0 0 .2\" euler=\"90 11.25 0\"",
+      "type=\"ellipsoid\" size=\".02 .02 .4\" pos=\"0 0 .2\" euler=\"90 0 0\"",
+      "type=\"ellipsoid\" size=\".4 .02 .02\" pos=\"0 0 .2\" euler=\"0 0 90\"",
+  };
+  for (const char* geom : geoms) {
+    char xml[1024];
+    snprintf(xml, sizeof(xml), kModel, geom);
+    mjModel* m = Load(xml);
+    mjData* d = mj_makeData(m);
+    int bar = mj_name2id(m, mjOBJ_GEOM, "bar");
+
+    // the two columns of vertices on either side of the bar's highest line,
+    // and their mean height
+    mjtNum zmid = 1;
+    for (int s = 0; s < 75; s++) {
+      mj_step(m, d);
+      EXPECT_EQ(d->ncon, 0) << geom;
+      mjtNum z = 0;
+      for (int v = 0; v < m->nflexvert; v++) {
+        const mjtNum* x = d->flexvert_xpos + 3 * v;
+        if (v / 6 == 2 || v / 6 == 3) z += x[2] / 12;
+        EXPECT_GT(mjc_GeomDist(m, d, bar, d->geom_xpos + 3 * bar,
+                               d->geom_xmat + 9 * bar, x, nullptr, mjMAXVAL),
+                  0) << geom << " vertex " << v << " at step " << s;
+      }
+      zmid = mju_min(zmid, z);
+    }
+    EXPECT_GT(zmid, 0.2) << geom << ": the sheet passed through";
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  }
+}
+
+// a rope keeps its native contacts with a static cylinder when a cloth in the
+// same model gives that cylinder features
+TEST_F(IpcTest, RopeStaysNativeOnCurvedGeomBesideCloth) {
+  static constexpr char kModel[] = R"(
+    <mujoco><option timestep="0.002" integrator="discrete"/>
+      <worldbody>
+        <geom name="bar" type="cylinder" size=".02 .4" pos="0 0 .1" euler="90 0 0"/>
+        <flexcomp name="rope" type="direct" dim="1" radius=".005" mass=".02"
+                  point="-.06 .3 .14  .06 .3 .14" element="0 1">
+          <contact ipc="true"/>
+          <edge equality="true" solref=".004 1"/>
+        </flexcomp>%s
+      </worldbody></mujoco>)";
+  static constexpr char kCloth[] = R"(
+        <flexcomp name="sheet" type="grid" dim="2" count="4 4 1" spacing=".1 .1 1" radius=".003"
+                  mass=".1" pos="0 -.2 .14">
+          <contact ipc="true" selfcollide="none" contype="2" conaffinity="1"/>
+          <edge equality="true"/>
+        </flexcomp>)";
+  mjtNum z[2];
+  for (int cloth = 0; cloth < 2; cloth++) {
+    char xml[2048];
+    snprintf(xml, sizeof(xml), kModel, cloth ? kCloth : "");
+    mjModel* m = Load(xml);
+    mjData* d = mj_makeData(m);
+    int native = 0;
+    for (int s = 0; s < 120; s++) {
+      mj_step(m, d);
+      native += d->ncon;
+    }
+    EXPECT_GT(native, 0);
+    z[cloth] = 0.5 * (d->flexvert_xpos[2] + d->flexvert_xpos[5]);
+    EXPECT_GT(z[cloth], 0.115);
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  }
+  EXPECT_NEAR(z[0], z[1], MjTol(1e-4, 1e-3));
+}
+
 // mj_effMulAdd's measured stack use stays within mj_effMulAddScratch on both
 // matrix-free fallback paths: a bending-only 2D flex and a 3D trilinear
 // interpolated flex, each parented to a hinged body so neither assembles into

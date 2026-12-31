@@ -595,6 +595,134 @@ TEST_F(ContinuousCollisionTest, SmoothGeomFeatures) {
   mj_deleteModel(m);
 }
 
+// a cylinder and an ellipsoid get the features of a wireframe inscribed in
+// them: every point lies on the surface and no line leaves the geom, and the
+// flats between the lines are no deeper than documented
+TEST_F(ContinuousCollisionTest, CurvedGeomFeatures) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="cyl" type="cylinder" size="0.1 0.3" pos="1 2 3"
+            euler="20 40 60"/>
+      <geom name="ell" type="ellipsoid" size="0.1 0.2 0.3" pos="-1 0 2"
+            euler="70 10 -30"/>
+    </worldbody>
+  </mujoco>)";
+  mjModel* m = Load(xml);
+  mjData* d = mj_makeData(m);
+  mj_forward(m, d);
+
+  // scale at which the geom's surface passes through world point x
+  auto surface_scale = [&](int gi, const mjtNum* x) {
+    const mjtNum* size = m->geom_size + 3 * gi;
+    mjtNum dx[3], p[3];
+    mju_sub3(dx, x, d->geom_xpos + 3 * gi);
+    mju_mulMatTVec3(p, d->geom_xmat + 9 * gi, dx);
+    if (m->geom_type[gi] == mjGEOM_CYLINDER) {
+      return mju_max(mju_sqrt(p[0] * p[0] + p[1] * p[1]) / size[0],
+                     mju_abs(p[2]) / size[1]);
+    }
+    for (int k = 0; k < 3; k++) p[k] /= size[k];
+    return mju_norm3(p);
+  };
+
+  struct {
+    const char* name;
+    int nvert, nedge;
+    mjtNum depth;
+  } cases[] = {{"cyl", 32, 48, 0.02}, {"ell", 114, 240, 0.04}};
+  for (const auto& c : cases) {
+    int gi = mj_name2id(m, mjOBJ_GEOM, c.name);
+    std::vector<mjtNum> gv(3 * c.nvert), ge(6 * c.nedge);
+    ASSERT_EQ(GeomVerts(m, d, gi, gv.data()), c.nvert);
+    ASSERT_EQ(GeomEdges(m, d, gi, ge.data()), c.nedge);
+    const mjtNum tol = MjTol(1e-12, 1e-5);
+    for (int v = 0; v < c.nvert; v++) {
+      EXPECT_NEAR(surface_scale(gi, &gv[3 * v]), 1, tol) << c.name << v;
+    }
+
+    // every edge joins two different corners, and every corner has an edge
+    std::vector<int> degree(c.nvert, 0);
+    for (int e = 0; e < c.nedge; e++) {
+      int end[2] = {-1, -1};
+      for (int q = 0; q < 2; q++) {
+        for (int v = 0; v < c.nvert; v++) {
+          if (mju_dist3(&gv[3 * v], &ge[6 * e + 3 * q]) < tol) end[q] = v;
+        }
+        ASSERT_GE(end[q], 0) << c.name << " edge " << e;
+        degree[end[q]]++;
+      }
+      EXPECT_NE(end[0], end[1]) << c.name << " edge " << e;
+      mjtNum mid[3];
+      mju_add3(mid, &ge[6 * e], &ge[6 * e + 3]);
+      mju_scl3(mid, mid, 0.5);
+      EXPECT_LE(surface_scale(gi, mid), 1 + tol) << c.name << " edge " << e;
+      EXPECT_GE(surface_scale(gi, mid), 1 - c.depth) << c.name << " " << e;
+    }
+    for (int v = 0; v < c.nvert; v++) EXPECT_GE(degree[v], 3) << c.name << v;
+  }
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// corner and edge pairs of a curved geom push a cloth out of it, also a cloth
+// that starts across its surface: the features it has already passed would
+// push it further in, so they get no pair
+TEST_F(ContinuousCollisionTest, CandidatesSkipCrossedCurvedGeomFeatures) {
+  constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="bar" %s pos="0 0 %g" euler="90 0 0"/>
+      <flexcomp name="cloth" type="grid" dim="2" count="2 2 1"
+                spacing="0.2 0.2 1" radius="0.005" mass="0.05">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  for (const char* type : {"type=\"cylinder\" size=\"0.05 0.5\"",
+                           "type=\"cylinder\" size=\"0.05 0.05\"",
+                           "type=\"ellipsoid\" size=\"0.05 0.05 0.5\""}) {
+    // the cloth lies in the plane z=0, and the highest line of the bar 2 mm
+    // below it or 10 mm above it
+    for (mjtNum top : {-0.002, 0.01}) {
+      char xml[1024];
+      snprintf(xml, sizeof(xml), kXml, type, top - 0.05);
+      MjModelPtr m = LoadModelFromString(xml);
+      ASSERT_THAT(m.get(), NotNull());
+      MjDataPtr d = MakeData(m);
+      mj_forward(m.get(), d.get());
+      int nfv = m->flex_vertnum[0], flist[1] = {0}, fxadr[1] = {0};
+      std::vector<mjtNum> x(d->flexvert_xpos, d->flexvert_xpos + 3 * nfv);
+      std::vector<mjtNum> radii(nfv, m->flex_radius[0]);
+      std::vector<int> fidx(nfv), pt2flex(nfv, 0);
+      for (int v = 0; v < nfv; v++) fidx[v] = v;
+      std::vector<mjtNum> gv(3 * 114), ge(6 * 240);
+      int ngv = GeomVerts(m.get(), d.get(), 0, gv.data());
+      int nge = GeomEdges(m.get(), d.get(), 0, ge.data());
+      std::vector<int> gvgeom(ngv, 0), gegeom(nge, 0);
+      mj_markStack(d.get());
+      mjcFlexPair* cand = nullptr;
+      int n = mjc_candidates(m.get(), d.get(), x.data(), gv.data(), ge.data(),
+                             gvgeom.data(), gegeom.data(), ngv, nge,
+                             radii.data(), 0.02, 0.02, x.data(), x.data(),
+                             0.01, nfv, nfv, fidx.data(), nullptr, flist,
+                             fxadr, 1, pt2flex.data(), &cand);
+      EXPECT_GT(n, 0) << type << " at " << top;
+      for (int c = 0; c < n; c++) {
+        mjtNum normal[3], cw[4];
+        int idv[4], nidx;
+        mjc_pairGap(&cand[c], m.get(), d.get(), x.data(), gv.data(), ge.data(),
+                    radii.data(), normal, idv, cw, &nidx, 1e30);
+        for (int q = 0; q < nidx; q++) {
+          EXPECT_GE(cw[q] * normal[2], -MjTol(1e-9, 1e-5))
+              << type << " at " << top << ": pair " << c << " pushes down";
+        }
+      }
+      mj_freeStack(d.get());
+    }
+  }
+}
+
 // the closing-bound prune stays conservative under deformation: the closest
 // points of a pair can move to another region of the features during the step,
 // so the bound must cover every pair of vertices, not the closest points'
@@ -2319,7 +2447,7 @@ TEST_F(ContinuousCollisionTest, CandidatesTopoLazyGeom1DSkipsNonSphereVerts) {
     fidx[v] = v;
   }
 
-  std::vector<mjtNum> gv_ref(3 * 32), ge_ref(6 * 32);
+  std::vector<mjtNum> gv_ref(3 * 64), ge_ref(6 * 64);
   std::vector<int> gvg_ref, geg_ref;
   int ngv_ref = 0, nge_ref = 0;
   for (int gi = 0; gi < m->ngeom; gi++) {
