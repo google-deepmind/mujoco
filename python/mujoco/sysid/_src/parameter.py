@@ -321,6 +321,12 @@ class ParameterDict:
       vector: Flat array whose length equals the total size of non-frozen
         parameters.
     """
+    vector = np.atleast_1d(vector)
+    if vector.size != self.size:
+      raise ValueError(
+          f"Input vector length {vector.size} does not match the total size "
+          f"of non-frozen parameters {self.size}."
+      )
     start = 0
     for param in self.parameters.values():
       if not param.frozen:

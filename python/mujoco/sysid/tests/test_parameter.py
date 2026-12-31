@@ -108,6 +108,15 @@ def test_parameter_dict():
   assert len(sample) == 3
 
 
+def test_parameter_dict_rejects_extra_vector_values():
+  params = parameter.ParameterDict()
+  params.add(parameter.Parameter("gain", 1.0, 0.0, 2.0))
+
+  with pytest.raises(ValueError, match="total size of non-frozen parameters"):
+    params.update_from_vector(np.array([1.5, 99.0]))
+  np.testing.assert_array_equal(params["gain"].value, [1.0])
+
+
 def test_save_and_load_round_trip(tmp_path):
   """Saving to YAML and loading back recovers modified values, nominals, and bounds."""
   param1 = parameter.Parameter("p1", 1.0, 0.0, 2.0)
