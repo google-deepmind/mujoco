@@ -18,6 +18,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <random>
 #include <string>
 #include <string_view>
@@ -990,6 +991,69 @@ TEST_F(MjcConvexTest, HFieldGeomDistance) {
   EXPECT_NEAR(dist, 0.02, MjTol(1e-6, 1e-5));
   EXPECT_NEAR(fromto[2], 0.10, MjTol(1e-6, 1e-5));
   EXPECT_NEAR(fromto[5], 0.12, MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldNanGeom) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="3" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <body mocap="true">
+        <geom name="terrain" type="hfield" hfield="hf"/>
+      </body>
+      <body pos="0.1 0.1 0.09">
+        <freejoint/>
+        <geom name="box" type="box" size="0.1 0.1 0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  ASSERT_GT(data->ncon, 0);
+
+  // A NaN used to become the index of a cell far outside of the height field:
+  // in the position and orientation of the box, then of the height field.
+  for (mjtNum* entry :
+       {data->qpos, data->qpos + 3, data->mocap_pos, data->mocap_quat}) {
+    mj_resetData(model.get(), data.get());
+    *entry = std::numeric_limits<mjtNum>::quiet_NaN();
+    mj_forward(model.get(), data.get());
+    EXPECT_EQ(data->ncon, 0);
+    EXPECT_EQ(mj_geomDistance(model.get(), data.get(), 0, 1, 1.0, nullptr), 1);
+  }
+}
+
+TEST_F(MjcConvexTest, HFieldNanFlex) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="3" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <flexcomp name="flex" type="direct" dim="2" radius="0.01" mass="1"
+                point="0.1 0.1 0.005  0.2 0.1 0.005  0.1 0.2 0.005"
+                element="0 1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  ASSERT_GT(data->ncon, 0);
+
+  // The last vertex: mju_min and mju_max drop a NaN if a number comes after it.
+  data->qpos[6] = std::numeric_limits<mjtNum>::quiet_NaN();
+  mj_forward(model.get(), data.get());
+  EXPECT_EQ(data->ncon, 0);
 }
 
 TEST_F(MjcConvexTest, HFieldLibCCDFallback) {
