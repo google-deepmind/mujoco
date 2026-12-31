@@ -1551,6 +1551,77 @@ TEST_F(UserFlexTest, FlexNoConstraintsWarning) {
               HasSubstr("no equality constraints or passive forces"));
 }
 
+TEST_F(UserFlexTest, FlexNoPassiveForcesWarningMatchesForces) {
+  struct TestCase {
+    std::string flex;
+    std::string elasticity;
+    bool has_force;
+  };
+  const std::string grid2 = R"(type="grid" dim="2" count="3 3 1")";
+  const std::string grid3 = R"(type="grid" dim="3" count="3 3 3")";
+  const std::string box2 = R"(type="box" dim="2" count="3 3 3")";
+  const std::string rod = R"(type="direct" dim="1" element="0 1 1 2 2 3"
+                             point="0 0 0  .1 0 0  .1 .1 0  .1 .1 .1")";
+  const std::string young = R"(young="1e4" poisson="0.3" thickness="0.01")";
+  const std::vector<TestCase> cases = {
+      {grid3, young, true},
+      {grid3 + R"( dof="trilinear")", young, true},
+      {box2 + R"( dof="trilinear")", young, true},
+      {grid3 + R"( dof="trilinear")", young + R"( elastic2d="stretch")", true},
+      {grid2, young + R"( elastic2d="stretch")", true},
+      {grid2 + R"( dof="trilinear")", young + R"( elastic2d="stretch")", true},
+      {grid2, young + R"( elastic2d="bend")", true},
+
+      // no elasticity
+      {grid3, "", false},
+
+      // stiffness is allocated but zero, since elastic2d is "none"
+      {grid2, young, false},
+
+      // stiffness is not used by 1D flexes
+      {rod + R"( dof="trilinear")", young, false},
+  };
+
+  for (const TestCase& c : cases) {
+    std::string xml = R"(
+    <mujoco>
+      <option gravity="0 0 0"/>
+      <worldbody>
+        <flexcomp name="test" spacing=".1 .1 .1" radius=".01" )" +
+                      c.flex + R"(>
+          <contact contype="0" conaffinity="0" selfcollide="none"/>
+          <elasticity )" +
+                      c.elasticity + R"(/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+    )";
+    SCOPED_TRACE(c.flex + " " + c.elasticity);
+    std::array<char, 1024> error = {};
+    MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+    // deform the flex
+    MjDataPtr d = MakeData(m);
+    for (int i = 0; i < m->nq; i++) {
+      d->qpos[i] += 0.01 * ((i * i) % 7);
+    }
+    mj_forward(m.get(), d.get());
+    bool has_force = false;
+    for (int i = 0; i < m->nv; i++) {
+      has_force |= d->qfrc_passive[i] != 0;
+    }
+    EXPECT_EQ(has_force, c.has_force);
+
+    // expect a warning only if there are no forces
+    if (c.has_force) {
+      EXPECT_THAT(error.data(), Not(HasSubstr("passive forces")));
+    } else {
+      EXPECT_THAT(error.data(), HasSubstr("passive forces"));
+    }
+  }
+}
+
 TEST_F(UserFlexTest, EmptyCellNodePinning) {
   // A 2x2x2 grid with a box mesh that fills all cells.
   // No nodes should be pinned.

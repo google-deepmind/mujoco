@@ -3693,12 +3693,18 @@ void mjCModel::CopyObjects(mjModel* m) {
       }
     }
 
+    // stretch stiffness: unused in 1D, allocated but zero in 2D if elastic2d disables stretching
+    bool has_stretch =
+        pfl->dim > 1 &&
+        std::any_of(pfl->stiffness.begin(), pfl->stiffness.end(), [](double k) { return k != 0; });
+
     if (pfl->dim > 0 &&
         !pfl->rigid &&
         m->flex_edgeequality[i] == 0 &&
         !pfl->edgestiffness &&
         !pfl->edgedamping &&
         !pfl->damping &&
+        !has_stretch &&
         pfl->bending.empty()) {
       AddWarning("flex '" +
                      pfl->name +
