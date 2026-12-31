@@ -1036,6 +1036,34 @@ class MuJoCoBindingsTest(parameterized.TestCase):
     self.assertLen(expected_geom, expected_ncon)
     np.testing.assert_array_equal(self.data.contact.geom, expected_geom)
 
+  def test_struct_list_iteration(self):
+    mujoco.mj_forward(self.model, self.data)
+    contact = self.data.contact
+    self.assertLen(contact, 4)
+    for struct_list in (
+        contact,
+        contact[1:3],
+        contact[::-1],
+        contact[:0],
+        self.data.warning,
+        self.data.timer,
+        self.data.solver,
+    ):
+      expected = [struct_list[i] for i in range(len(struct_list))]
+      actual = list(struct_list)
+      self.assertLen(actual, len(expected))
+      for item, expected_item in zip(actual, expected):
+        self.assertIs(item, expected_item)
+      with self.assertRaises(IndexError):
+        struct_list[len(struct_list)]  # pylint: disable=pointless-statement
+
+    # The length is checked at each step, so the loop ends with the contacts.
+    visited = 0
+    for _ in contact:
+      visited += 1
+      mujoco.mj_resetData(self.model, self.data)
+    self.assertEqual(visited, 1)
+
   def test_realloc_con_efc(self):
     self.assertEmpty(self.data.contact)
 
