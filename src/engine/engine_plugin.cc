@@ -613,6 +613,15 @@ void mjp_defaultDecoder(mjpDecoder* decoder) {
 
 // find a decoder that can process a given resource and content_type
 const mjpDecoder* mjp_findDecoder(const mjResource* resource, const char* content_type) {
+  bool has_content_type = content_type && strklen(content_type) > 0;
+  if (has_content_type) {
+    auto* decoder = GlobalTable<mjpDecoder>::GetSingleton().GetByKey(content_type, nullptr);
+    // an explicit content type takes precedence over filename-based probing
+    if (decoder) {
+      return decoder;
+    }
+  }
+
   return FindCodec<mjpDecoder>(
       resource->name, content_type, "mjp_findDecoder",
       [resource](const mjpDecoder* decoder) { return decoder->can_decode(resource); });
