@@ -24,6 +24,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -34,6 +35,7 @@
 #include "src/engine/engine_core_util.h"
 #include "src/engine/engine_support.h"
 #include "src/engine/engine_util_misc.h"
+#include "src/engine/engine_util_sparse.h"
 #include "test/fixture.h"
 
 namespace mujoco {
@@ -2558,6 +2560,222 @@ TEST_F(CoreConstraintTest, SparseYSimpleBodyMatchesDense) {
     }
   }
   EXPECT_THAT(Y[1], Pointwise(MjNear(1e-12, 1e-6), Y[0]));
+}
+
+// reference for the sparse dual projection, computed as one row at a time with sparse merges:
+// Y = J*M^{-1/2} (pattern: the union of M's row patterns over the columns of J), then
+// AR = Y*Y' + diag(R) with separate symbolic and numeric phases and a scan for the diagonal
+static void ReferenceProjection(const mjModel* m, mjData* d,
+                                std::vector<int>& Y_rownnz, std::vector<int>& Y_rowadr,
+                                std::vector<int>& Y_colind, std::vector<mjtNum>& Y,
+                                std::vector<int>& AR_rownnz, std::vector<int>& AR_rowadr,
+                                std::vector<int>& AR_colind, std::vector<mjtNum>& AR) {
+  int nv = m->nv, nefc = d->nefc;
+
+  // Y pattern and values from J
+  Y_rownnz.assign(nefc, 0);
+  Y_rowadr.assign(nefc, 0);
+  Y_colind.clear();
+  Y.clear();
+  for (int r = 0; r < nefc; r++) {
+    std::vector<int> cols;
+    for (int i = 0; i < d->efc_J_rownnz[r]; i++) {
+      int j = d->efc_J_colind[d->efc_J_rowadr[r] + i];
+      for (int k = 0; k < m->M_rownnz[j]; k++) {
+        cols.push_back(m->M_colind[m->M_rowadr[j] + k]);
+      }
+    }
+    std::sort(cols.begin(), cols.end());
+    cols.erase(std::unique(cols.begin(), cols.end()), cols.end());
+    Y_rowadr[r] = Y_colind.size();
+    Y_rownnz[r] = cols.size();
+    for (int c : cols) {
+      mjtNum val = 0;
+      for (int i = 0; i < d->efc_J_rownnz[r]; i++) {
+        if (d->efc_J_colind[d->efc_J_rowadr[r] + i] == c) {
+          val = d->efc_J[d->efc_J_rowadr[r] + i];
+        }
+      }
+      Y_colind.push_back(c);
+      Y.push_back(val);
+    }
+  }
+
+  // Y <- Y * M^{-1/2}, one row at a time
+  std::vector<mjtNum> sqrtInvD(nv);
+  for (int i = 0; i < nv; i++) {
+    sqrtInvD[i] = 1 / mju_sqrt(d->qLD[m->M_rowadr[i] + m->M_rownnz[i] - 1]);
+  }
+  for (int r = 0; r < nefc; r++) {
+    int adr = Y_rowadr[r], nnz = Y_rownnz[r];
+    for (int i = adr + nnz - 1; i >= adr; i--) {
+      mjtNum val = Y[i];
+      if (val == 0) {
+        continue;
+      }
+      int j = Y_colind[i];
+      mju_addToSclSparseInc(Y.data() + adr, d->qLD + m->M_rowadr[j], nnz,
+                            Y_colind.data() + adr, m->M_rownnz[j] - 1,
+                            m->M_colind + m->M_rowadr[j], -val);
+    }
+    for (int i = adr; i < adr + nnz; i++) {
+      Y[i] *= sqrtInvD[Y_colind[i]];
+    }
+  }
+
+  // AR symbolic phase: Y transposed (pattern), count, fill with diagonal positions
+  int nY = Y.size();
+  const int* Y_rowsuper = d->efc_J_rowsuper;
+  std::vector<int> YT_rownnz(nv), YT_rowadr(nv), YT_colind(nY), YT_rowsuper(nv);
+  mju_transposeSparse(nullptr, nullptr, nefc, nv, YT_rownnz.data(), YT_rowadr.data(),
+                      YT_colind.data(), YT_rowsuper.data(), Y_rownnz.data(), Y_rowadr.data(),
+                      Y_colind.data(), Y_rowsuper);
+  AR_rownnz.assign(nefc, 0);
+  AR_rowadr.assign(nefc, 0);
+  std::vector<int> diagind(nefc);
+  int nA = mju_sqrMatTDSparseSymbolic(
+      AR_rownnz.data(), AR_rowadr.data(), nullptr, diagind.data(), nv, nefc,
+      YT_rownnz.data(), YT_rowadr.data(), YT_colind.data(), YT_rowsuper.data(),
+      Y_rownnz.data(), Y_rowadr.data(), Y_colind.data(), Y_rowsuper, d);
+  AR_colind.assign(nA, 0);
+  AR.assign(nA, 0);
+  mju_sqrMatTDSparseSymbolic(
+      AR_rownnz.data(), AR_rowadr.data(), AR_colind.data(), diagind.data(), nv, nefc,
+      YT_rownnz.data(), YT_rowadr.data(), YT_colind.data(), YT_rowsuper.data(),
+      Y_rownnz.data(), Y_rowadr.data(), Y_colind.data(), Y_rowsuper, d);
+
+  // AR numeric phase: Y transposed (values), diagonal positions by scan, square, add R
+  std::vector<mjtNum> YT(nY);
+  mju_transposeSparse(YT.data(), Y.data(), nefc, nv, YT_rownnz.data(), YT_rowadr.data(),
+                      YT_colind.data(), nullptr, Y_rownnz.data(), Y_rowadr.data(),
+                      Y_colind.data(), Y_rowsuper);
+  for (int i = 0; i < nefc; i++) {
+    int adr = AR_rowadr[i];
+    int end = adr + AR_rownnz[i];
+    while (adr < end && AR_colind[adr] < i) {
+      adr++;
+    }
+    diagind[i] = adr;
+  }
+  mju_sqrMatTDSparseNumeric(
+      AR.data(), nefc, AR_rownnz.data(), AR_rowadr.data(), AR_colind.data(), diagind.data(),
+      YT.data(), YT_rownnz.data(), YT_rowadr.data(), YT_colind.data(), Y.data(),
+      Y_rownnz.data(), Y_rowadr.data(), Y_colind.data(), Y_rowsuper, nullptr, d);
+  for (int i = 0; i < nefc; i++) {
+    AR[diagind[i]] += d->efc_R[i];
+  }
+}
+
+// bitwise equality of an array in mjData with a reference vector
+template <typename T>
+static bool SameBits(const T* data, const std::vector<T>& ref) {
+  return ref.empty() || !std::memcmp(data, ref.data(), ref.size() * sizeof(T));
+}
+
+// the sparse dual projection (efc_Y, efc_AR, their patterns) used by NoSlip and PGS is
+// bitwise equal to the row-by-row reference, along a trajectory with contacts of every condim
+// under both cones, friction loss, joint limits, an equality and sleeping bodies
+TEST_F(CoreConstraintTest, SparseProjectionMatchesReference) {
+  static constexpr char xml_template[] = R"(
+  <mujoco>
+    <option cone="%s" solver="%s" jacobian="sparse" noslip_iterations="3">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="2 2 .1"/>
+      <body pos="0 0 .5">
+        <joint name="j0" axis="0 0 1"/>
+        <geom type="capsule" fromto="0 0 0 .2 0 0" size=".03"/>
+        <body pos=".2 0 0">
+          <joint name="j1" axis="0 1 0" range="-.5 .5" frictionloss=".1"/>
+          <geom type="capsule" fromto="0 0 0 .2 0 0" size=".03"/>
+          <body pos=".2 0 0">
+            <joint name="j2" axis="0 1 0" range="-.2 1.2"/>
+            <geom type="capsule" fromto="0 0 0 0 0 -.35" size=".03" condim="6"
+                  friction="1 .01 .001"/>
+          </body>
+        </body>
+      </body>
+      <body pos=".4 0 .1">
+        <freejoint/>
+        <geom type="box" size=".1 .1 .1" condim="4" friction="1 .01 .001"/>
+      </body>
+      <body pos="1 1 .05">
+        <freejoint/>
+        <geom size=".05" condim="1" priority="1"/>
+      </body>
+      <body pos="1 1 .151">
+        <freejoint/>
+        <geom type="box" size=".05 .05 .05"/>
+      </body>
+      <body pos="-1 -1 .05">
+        <freejoint/>
+        <geom type="box" size=".05 .05 .05"/>
+      </body>
+    </worldbody>
+    <equality>
+      <joint joint1="j0"/>
+    </equality>
+  </mujoco>
+  )";
+  char error[1024];
+  char xml[4096];
+  for (const char* cone : {"elliptic", "pyramidal"}) {
+    for (const char* solver : {"Newton", "PGS"}) {
+      std::snprintf(xml, sizeof(xml), xml_template, cone, solver);
+      MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+      ASSERT_THAT(model.get(), NotNull()) << error;
+      MjDataPtr data = MakeData(model);
+      mjModel* m = model.get();
+      mjData* d = data.get();
+
+      int checked = 0, nsleep = 0;
+      std::set<int> has_type;
+      for (int step = 0; step < 400; step++) {
+        mj_step(m, d);
+        if (step % 20) {
+          continue;
+        }
+
+        // projection from the current state
+        mj_forward(m, d);
+        if (!d->nefc) {
+          continue;
+        }
+        std::vector<int> Y_rownnz, Y_rowadr, Y_colind, AR_rownnz, AR_rowadr, AR_colind;
+        std::vector<mjtNum> Y, AR;
+        ReferenceProjection(m, d, Y_rownnz, Y_rowadr, Y_colind, Y,
+                            AR_rownnz, AR_rowadr, AR_colind, AR);
+        ASSERT_EQ(d->nY, (int)Y.size());
+        ASSERT_EQ(d->nA, (int)AR.size());
+        EXPECT_TRUE(SameBits(d->efc_Y_rownnz, Y_rownnz)) << cone << solver << step;
+        EXPECT_TRUE(SameBits(d->efc_Y_rowadr, Y_rowadr)) << cone << solver << step;
+        EXPECT_TRUE(SameBits(d->efc_Y_colind, Y_colind)) << cone << solver << step;
+        EXPECT_TRUE(SameBits(d->efc_Y, Y)) << cone << solver << step;
+        EXPECT_TRUE(SameBits(d->efc_AR_rownnz, AR_rownnz)) << cone << solver << step;
+        EXPECT_TRUE(SameBits(d->efc_AR_rowadr, AR_rowadr)) << cone << solver << step;
+        EXPECT_TRUE(SameBits(d->efc_AR_colind, AR_colind)) << cone << solver << step;
+        EXPECT_TRUE(SameBits(d->efc_AR, AR)) << cone << solver << step;
+        for (int i = 0; i < d->nefc; i++) {
+          has_type.insert(d->efc_type[i]);
+        }
+        nsleep += (d->ntree_awake < m->ntree);
+        checked++;
+      }
+
+      // the trajectory covered what it is meant to
+      EXPECT_GT(checked, 10);
+      EXPECT_GT(nsleep, 0);
+      EXPECT_TRUE(has_type.count(mjCNSTR_EQUALITY));
+      EXPECT_TRUE(has_type.count(mjCNSTR_FRICTION_DOF));
+      EXPECT_TRUE(has_type.count(mjCNSTR_LIMIT_JOINT));
+      EXPECT_TRUE(has_type.count(std::strcmp(cone, "elliptic") ? mjCNSTR_CONTACT_PYRAMIDAL
+                                                               : mjCNSTR_CONTACT_ELLIPTIC));
+      if (!std::strcmp(cone, "elliptic")) {
+        EXPECT_TRUE(has_type.count(mjCNSTR_CONTACT_FRICTIONLESS));
+      }
+    }
+  }
 }
 
 // an arena overflow after the constraint rows are instantiated drops all rows:

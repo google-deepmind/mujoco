@@ -15,6 +15,7 @@
 #ifndef MUJOCO_SRC_ENGINE_ENGINE_UTIL_SPARSE_H_
 #define MUJOCO_SRC_ENGINE_ENGINE_UTIL_SPARSE_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include <mujoco/mjdata.h>
@@ -166,6 +167,9 @@ MJAPI void mju_sqrMatTDSparseNumeric(
     const mjtNum* mat, const int* rownnz, const int* rowadr, const int* colind,
     const mjtNum* matT, const int* rownnzT, const int* rowadrT, const int* colindT,
     const int* rowsuperT, const mjtNum* diag, mjData* d);
+
+// stack bytes mju_sqrMatTDSparseNumeric takes at most, for nc result rows
+MJAPI size_t mju_sqrMatTDSparseNumericStackBytes(int nc);
 
 // precompute res_rowadr for mju_sqrMatTDSparse using uncompressed memory
 MJAPI void mju_sqrMatTDUncompressedInit(int* res_rowadr, int nc);
