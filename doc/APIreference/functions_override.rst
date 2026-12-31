@@ -215,9 +215,8 @@ These are sub-components of the simulation pipeline, called internally from the 
 .. _mj_makeM:
 
 Compute the composite rigid body inertia with :ref:`mj_crb`, add terms due
-to :ref:`tendon armature<tendon-spatial-armature>`. The joint-space inertia matrix is stored in both ``mjData.qM`` and
-``mjData.M``. These arrays represent the same quantity using different layouts (parent-based and compressed sparse row,
-respectively).
+to :ref:`tendon armature<tendon-spatial-armature>`. The joint-space inertia matrix is stored in ``mjData.M``
+in compressed sparse row (CSR) format.
 
 .. _mj_factorM:
 
