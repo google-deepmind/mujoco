@@ -116,6 +116,131 @@ public class MjSensorPlayTests {
       Quaternion.Angle(_bodyQuatSensor.SensorReading, _body.transform.rotation.normalized),
       Is.EqualTo(0).Within(1e-3));
   }
+
+  private unsafe void InitializePlaySensorState(MjSlideJoint slideJoint, MjBallJoint ballJoint) {
+    _scene.Data->qpos[slideJoint.QposAddress] = 0.2;
+    _scene.Data->qvel[slideJoint.DofAddress] = 0.5;
+    _scene.Data->qvel[ballJoint.DofAddress + 0] = 1.5;
+    _scene.Data->qvel[ballJoint.DofAddress + 1] = -2.0;
+    _scene.Data->qvel[ballJoint.DofAddress + 2] = 0.8;
+  }
+
+  private unsafe float GetModelTimestep() {
+    return (float)_scene.Model->opt.timestep;
+  }
+
+  private unsafe void AssertRuntimeTendonAndUserReadings(
+      MjFixedTendon tendon,
+      MjTendonScalarSensor tendonPos,
+      MjTendonScalarSensor tendonVel,
+      MjTendonScalarSensor tendonLimPos,
+      MjTendonScalarSensor tendonLimVel,
+      MjTendonScalarSensor tendonLimFrc,
+      MjUserSensor userSensor) {
+    Assert.That(
+        tendonPos.SensorReading,
+        Is.EqualTo(_scene.Data->ten_length[tendon.MujocoId]).Within(1e-6));
+    Assert.That(
+        tendonVel.SensorReading,
+        Is.EqualTo(_scene.Data->ten_velocity[tendon.MujocoId]).Within(1e-6));
+    Assert.That(tendonLimPos.SensorReading, Is.LessThan(0.0));
+    Assert.That(tendonLimVel.SensorReading, Is.LessThan(0.0));
+    Assert.That(tendonLimFrc.SensorReading, Is.GreaterThan(0.0));
+
+    var uAdr = _scene.Model->sensor_adr[userSensor.MujocoId];
+    _scene.Data->sensordata[uAdr + 0] = 3.25;
+    _scene.Data->sensordata[uAdr + 1] = -7.5;
+    _scene.SyncUnityToMjState();
+    Assert.That(userSensor.SensorReading, Is.EqualTo(new double[] { 3.25, -7.5 }));
+  }
+
+  [UnityTest]
+  public IEnumerator CheckTendonBallAndUserSensors() {
+    var ballBody = new GameObject("ball_body").AddComponent<MjBody>();
+    var ballInertial = new GameObject("ball_inertial").AddComponent<MjInertial>();
+    ballInertial.transform.parent = ballBody.transform;
+    var ballJoint = new GameObject("ball_joint").AddComponent<MjBallJoint>();
+    ballJoint.transform.parent = ballBody.transform;
+
+    var slideBody = new GameObject("slide_body").AddComponent<MjBody>();
+    var slideInertial = new GameObject("slide_inertial").AddComponent<MjInertial>();
+    slideInertial.transform.parent = slideBody.transform;
+    var slideJoint = new GameObject("slide_joint").AddComponent<MjSlideJoint>();
+    slideJoint.transform.parent = slideBody.transform;
+
+    var tendon = new GameObject("fixed_tendon").AddComponent<MjFixedTendon>();
+    tendon.JointList.Add(new FixedTendonEntry { Joint = slideJoint, Coefficient = 2.0f });
+    tendon.Solver.Limited = true;
+    tendon.RangeLower = -0.1f;
+    tendon.RangeUpper = 0.1f;
+
+    var tendonPos = new GameObject("tp").AddComponent<MjTendonScalarSensor>();
+    tendonPos.SensorType = MjTendonScalarSensor.AvailableSensors.TendonPos;
+    tendonPos.Tendon = tendon;
+    var tendonVel = new GameObject("tv").AddComponent<MjTendonScalarSensor>();
+    tendonVel.SensorType = MjTendonScalarSensor.AvailableSensors.TendonVel;
+    tendonVel.Tendon = tendon;
+    var tendonLimPos = new GameObject("tlp").AddComponent<MjTendonScalarSensor>();
+    tendonLimPos.SensorType = MjTendonScalarSensor.AvailableSensors.TendonLimitPos;
+    tendonLimPos.Tendon = tendon;
+    var tendonLimVel = new GameObject("tlv").AddComponent<MjTendonScalarSensor>();
+    tendonLimVel.SensorType = MjTendonScalarSensor.AvailableSensors.TendonLimitVel;
+    tendonLimVel.Tendon = tendon;
+    var tendonLimFrc = new GameObject("tlf").AddComponent<MjTendonScalarSensor>();
+    tendonLimFrc.SensorType = MjTendonScalarSensor.AvailableSensors.TendonLimitFrc;
+    tendonLimFrc.Tendon = tendon;
+
+    var ballQuat = new GameObject("bqs").AddComponent<MjBallQuaternionSensor>();
+    ballQuat.Joint = ballJoint;
+    var ballAngVel = new GameObject("bavs").AddComponent<MjBallAngularVelocitySensor>();
+    ballAngVel.Joint = ballJoint;
+
+    var userSensor = new GameObject("us").AddComponent<MjUserSensor>();
+    userSensor.Dimension = 2;
+
+    try {
+      _scene.DestroyScene();
+      _scene.CreateScene();
+      InitializePlaySensorState(slideJoint, ballJoint);
+
+      yield return new WaitForFixedUpdate();
+      // Check tendon and user sensors on step 1 while moving into the active upper limit.
+      AssertRuntimeTendonAndUserReadings(
+          tendon, tendonPos, tendonVel, tendonLimPos, tendonLimVel, tendonLimFrc, userSensor);
+
+      var qPrev = ballQuat.SensorReading;
+      yield return new WaitForFixedUpdate();
+      var qCurr = ballQuat.SensorReading;
+
+      // Verify ballquat matches body rotation in Unity.
+      Assert.That(
+          Quaternion.Angle(qCurr, ballBody.transform.rotation.normalized),
+          Is.EqualTo(0).Within(1e-2));
+
+      // Verify ballangvel matches the forward kinematic rotation step in Unity.
+      var omega = ballAngVel.SensorReading;
+      var dt = GetModelTimestep();
+      var qPredicted =
+          qPrev * Quaternion.AngleAxis(omega.magnitude * dt * Mathf.Rad2Deg, omega.normalized);
+      Assert.That(Quaternion.Angle(qPredicted, qCurr), Is.LessThan(0.05f));
+    } finally {
+      GameObject.DestroyImmediate(userSensor.gameObject);
+      GameObject.DestroyImmediate(ballAngVel.gameObject);
+      GameObject.DestroyImmediate(ballQuat.gameObject);
+      GameObject.DestroyImmediate(tendonLimFrc.gameObject);
+      GameObject.DestroyImmediate(tendonLimVel.gameObject);
+      GameObject.DestroyImmediate(tendonLimPos.gameObject);
+      GameObject.DestroyImmediate(tendonVel.gameObject);
+      GameObject.DestroyImmediate(tendonPos.gameObject);
+      GameObject.DestroyImmediate(tendon.gameObject);
+      GameObject.DestroyImmediate(slideJoint.gameObject);
+      GameObject.DestroyImmediate(slideInertial.gameObject);
+      GameObject.DestroyImmediate(slideBody.gameObject);
+      GameObject.DestroyImmediate(ballJoint.gameObject);
+      GameObject.DestroyImmediate(ballInertial.gameObject);
+      GameObject.DestroyImmediate(ballBody.gameObject);
+    }
+  }
 }
 }
 
