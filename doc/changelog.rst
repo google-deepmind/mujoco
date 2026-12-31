@@ -302,6 +302,12 @@ Models
 
 Bug fixes
 ^^^^^^^^^
+- Fixed the inertial frame of bodies whose inertial position is undefined: compilation set it to the pose of the body in
+  its parent, which put the center of mass at about twice the body offset and rotated the inertia by the body
+  orientation; it is now centered at the body origin. This affected geomless bodies given mass by
+  :ref:`boundmass<compiler-boundmass>`, like the dummy bodies of URDF models, bodies in an :ref:`mjSpec` with a mass but
+  no ``ipos``, and the ``xipos`` and ``ximat`` of massless geomless bodies, read for example by
+  :ref:`frame sensors<sensor-framepos>` with ``objtype="body"``.
 - Fixed :math:`\dot{J}v` scaling for :ref:`connect<equality-connect>` and :ref:`weld<equality-weld>` constraints under
   the ``discrete`` :ref:`integrator<option-integrator>` in :ref:`mj_referenceConstraint` and MuJoCo Warp. Previously,
   both backends divided :math:`\dot{J}v` by the full implicit row factor :math:`f = 1 + hB + h^2 KI`, which suppressed
