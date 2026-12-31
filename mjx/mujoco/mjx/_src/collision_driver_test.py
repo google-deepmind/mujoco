@@ -26,6 +26,7 @@ import jax.numpy as jp
 import mujoco
 from mujoco import mjx
 from mujoco.mjx._src import collision_driver
+from mujoco.mjx._src import collision_sdf
 from mujoco.mjx._src import test_util
 # pylint: disable=g-importing-member
 from mujoco.mjx._src.types import Contact
@@ -535,6 +536,18 @@ class CapsuleCollisionTest(parameterized.TestCase):
 
 class CylinderTest(absltest.TestCase):
   """Tests the cylinder contact functions."""
+
+  def test_cylinder_sdf_interior_hessian(self):
+    # The side is uniquely closest, so locally the SDF is sqrt(x^2 + y^2) - 1.
+    pos = jp.array([0.5, 0.0, 0.125])
+    size = jp.array([1.0, 1.0, 0.0])
+    normal = jax.grad(collision_sdf._cylinder)
+    hessian = jax.jacrev(normal)(pos, size)
+    np.testing.assert_allclose(hessian, np.diag([0.0, 2.0, 0.0]))
+
+    _, pullback = jax.vjp(normal, pos, size)
+    zero = jp.zeros_like(pos)
+    np.testing.assert_allclose(pullback(zero)[0], zero)
 
   _CYLINDER_PLANE = """
     <mujoco>

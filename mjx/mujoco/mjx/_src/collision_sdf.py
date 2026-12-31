@@ -104,7 +104,10 @@ def _cylinder_grad(x: jax.Array, size: jax.Array) -> jax.Array:
   a = jp.array([c - size[0], e - size[1]])
   b = jp.array([jp.maximum(a[0], 0), jp.maximum(a[1], 0)])
   j = jp.argmax(a)
-  bnorm = jp.sqrt(b[0] * b[0] + b[1] * b[1])
+  # Inside the cylinder, the unused exterior normal would backpropagate
+  # through sqrt(0) even for a zero cotangent.
+  b2 = b[0] * b[0] + b[1] * b[1]
+  bnorm = jp.where(b2 == 0, 0.0, jp.sqrt(jp.where(b2 == 0, 1.0, b2)))
   bnorm += jp.allclose(bnorm, 0) * 1e-12
   grada = jp.array([
       x[0] / (c + jp.allclose(c, 0) * 1e-12),
