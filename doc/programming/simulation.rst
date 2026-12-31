@@ -96,7 +96,7 @@ function :ref:`mj_step` in a loop such as
      mj_step(m, d);
 
 This by itself will simulate the passive dynamics, because we have not provided any control signals or applied forces.
-The default way to control the system is to implement a control callback, for example
+For a simple controller, we can implement a control callback, for example
 
 .. code-block:: C
 
@@ -122,7 +122,11 @@ global control callback pointer :ref:`mjcb_control`:
 Now if we call :ref:`mj_step`, our control callback will be executed whenever the control
 signal is needed by the simulation pipeline, and as a result we will end up simulating the controlled dynamics.
 
-Instead of relying on a control callback, we could set the control vector ``mjData.ctrl`` directly. Alternatively we
+The callback pointer is shared by all models in the process. Do not swap callbacks between concurrent simulations.
+For model-specific actuator dynamics, consider :ref:`engine plugins<exPlugin>`, which let each model select its own
+plugin instances.
+
+Instead of relying on a control callback, each simulation can set its own control vector ``mjData.ctrl`` directly. We
 could set applied forces as explained in :ref:`state and control <siStateControl>`. If we could compute these control-
 related quantities before ``mj_step`` is called, then the simulation loop for the controlled dynamics (without using a
 control callback) would become
