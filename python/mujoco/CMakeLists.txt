@@ -406,8 +406,14 @@ if(MUJOCO_PYTHON_BUILD_CORE OR MUJOCO_PYTHON_BUILD_STUDIO)
   )
 endif()
 
-include(CheckAvxSupport)
-get_avx_compile_options(AVX_COMPILE_OPTIONS)
+option(MUJOCO_ENABLE_AVX "Build binaries that require AVX instructions, if possible." ON)
+
+if(MUJOCO_ENABLE_AVX)
+  include(CheckAvxSupport)
+  get_avx_compile_options(AVX_COMPILE_OPTIONS)
+else()
+  set(AVX_COMPILE_OPTIONS)
+endif()
 
 macro(mujoco_pybind11_module name)
   pybind11_add_module(${name} ${ARGN})
