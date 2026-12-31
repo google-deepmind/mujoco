@@ -195,7 +195,7 @@ class USDObject(abc.ABC):
 
     if visible and frame - self.last_visible_frame > 1:
       # non consecutive visible frames
-      self.update_visibility(False, max(0, self.last_visible_frame))
+      self.update_visibility(False, max(0, self.last_visible_frame + 1))
       self.update_visibility(True, frame)
 
     if visible:
