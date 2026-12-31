@@ -2041,6 +2041,62 @@ TEST_F(FuseStaticTest, FuseStaticSleepPolicy) {
   }
 }
 
+// a body with geoms is not fused into a parent referenced by a contact exclude,
+// otherwise the exclude would suppress contacts with the child's geoms too
+TEST_F(FuseStaticTest, FuseStaticExcludedParent) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <compiler fusestatic="%s"/>
+    <worldbody>
+      <body name="wrist">
+        <joint name="wrist" type="slide" axis="1 0 0"/>
+        <geom name="wrist" type="sphere" size="0.02" mass="1"/>
+        <body name="hand" pos="0.1 0 0">
+          <geom name="palm" type="sphere" size="0.02" mass="0.2"/>
+        </body>
+        <body name="mount">
+          <site name="mount"/>
+        </body>
+      </body>
+      <body name="probe" pos="0.139 0 0">
+        <joint name="probe" type="slide" axis="1 0 0"/>
+        <geom name="ball" type="sphere" size="0.02" mass="0.1"/>
+      </body>
+    </worldbody>
+    <contact>
+      <exclude body1="wrist" body2="probe"/>
+    </contact>
+  </mujoco>
+  )";
+  std::string fuse_xml = absl::StrFormat(xml, "true");
+  std::string no_fuse_xml = absl::StrFormat(xml, "false");
+  MjModelPtr fuse = LoadModelFromString(fuse_xml);
+  ASSERT_THAT(fuse.get(), NotNull());
+  // world, wrist, hand, probe: hand is kept, geom-less mount is fused
+  EXPECT_EQ(fuse->nbody, 4);
+
+  MjDataPtr d_fuse = MakeData(fuse);
+  mj_forward(fuse.get(), d_fuse.get());
+  int palm = mj_name2id(fuse.get(), mjOBJ_GEOM, "palm");
+  int ball = mj_name2id(fuse.get(), mjOBJ_GEOM, "ball");
+  int hits = 0;
+  for (int i = 0; i < d_fuse->ncon; i++) {
+    const mjContact& c = d_fuse->contact[i];
+    if ((c.geom[0] == palm && c.geom[1] == ball) ||
+        (c.geom[0] == ball && c.geom[1] == palm)) {
+      hits++;
+    }
+  }
+  EXPECT_EQ(hits, 1);
+
+  MjModelPtr no_fuse = LoadModelFromString(no_fuse_xml);
+  ASSERT_THAT(no_fuse.get(), NotNull());
+  MjDataPtr d_no_fuse = MakeData(no_fuse);
+  mj_forward(no_fuse.get(), d_no_fuse.get());
+  EXPECT_GT(d_fuse->qacc[1], 0);
+  EXPECT_NEAR(d_fuse->qacc[1], d_no_fuse->qacc[1], MjTol(1e-12, 1e-5));
+}
+
 // ------------- test discardvisual --------------------------------------------
 
 using DiscardVisualTest = MujocoTest;
