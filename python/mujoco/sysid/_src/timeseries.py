@@ -142,7 +142,7 @@ def _resolve_one(
     base = _strip_suffix(name, "_ctrl")
     aid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR.value, base)
     if aid >= 0:
-      return (base + "_ctrl", SignalType.MjCtrl, 1)
+      return (base + "_ctrl", SignalType.MjCtrl, model.actuator_ctrlnum[aid])
 
   # 3. State (qpos/qvel)
   for sig_type in (SignalType.MjStateQPos, SignalType.MjStateQVel):
@@ -228,9 +228,13 @@ class TimeSeries:
   def compute_all_control_mapping(model: mujoco.MjModel) -> SignalMappingType:
     """Computes mapping for all controls (actuators) in the model."""
     ctrl_map: SignalMappingType = {}
-    for act_id in range(model.nu):
+    for act_id in range(model.nactuator):
       act_name = model.actuator(act_id).name
-      ctrl_indices = np.arange(act_id, act_id + 1)
+      # An actuator can have several controls, so its id is not its address.
+      ctrl_adr = model.actuator_ctrladr[act_id]
+      ctrl_indices = np.arange(
+          ctrl_adr, ctrl_adr + model.actuator_ctrlnum[act_id]
+      )
       ctrl_map[f"{act_name}_ctrl"] = (SignalType.MjCtrl, ctrl_indices)
     return ctrl_map
 
@@ -287,7 +291,7 @@ class TimeSeries:
       qvel_map[f"{jnt_name}_qvel"] = (SignalType.MjStateQVel, qvel_indices)
 
     # Actuators
-    for act_id in range(model.nu):
+    for act_id in range(model.nactuator):
       act_name = model.actuator(act_id).name
       start_index = model.actuator_actadr[act_id]
       num_vals = model.actuator_actnum[act_id]
@@ -450,8 +454,9 @@ class TimeSeries:
 
     Warning:
       When names=None, data columns MUST match actuator order in the model
-      (i.e., data[:, i] corresponds to actuator i). Pass explicit names
-      if your data is in a different order.
+      (i.e., data[:, i] corresponds to data.ctrl[i] during simulation). Pass
+      explicit names if your data is in a different order. Actuators with
+      several controls take that many consecutive columns.
     """
     if data.ndim != 2:
       raise ValueError(

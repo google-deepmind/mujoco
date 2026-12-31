@@ -267,6 +267,8 @@ System Identification
     returning negative covariance or ``NaN`` intervals (:commit:`28185875f`).
   - ``optimize`` now honors ``verbose``, stops falsely warning on infinite bounds, raises ``ValueError`` on non-finite
     initial residuals, and returns ``fun`` plus a 1-D ``grad`` for ``optimizer="mujoco"`` (:commit:`501197cf2`).
+  - Rollouts and named control signals now support actuators with several controls, such as
+    :ref:`orientation<actuator-orientation>`, instead of raising ``IndexError`` (:issue:`4274`).
 
 General
 ^^^^^^^
