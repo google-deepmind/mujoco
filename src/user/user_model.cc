@@ -530,12 +530,14 @@ mjCModel& mjCModel::operator+=(const mjCModel& other) {
     CopyList(texts_, other.texts_, other);
     CopyList(skins_, other.skins_, other);
   } else {
-    // on self-attach, only copy skins whose spec explicitly lists bones (not file-only skins)
-    std::vector<mjCSkin*> explicit_skins;
+    // on self-attach, only copy skins with known bone references
+    std::vector<mjCSkin*> referenced_skins;
     for (mjCSkin* skin : other.skins_) {
-      if (skin->spec.bodyname && !skin->spec.bodyname->empty()) { explicit_skins.push_back(skin); }
+      if (!skin->spec_bodyname_.empty() || !skin->file_bone_names_.empty()) {
+        referenced_skins.push_back(skin);
+      }
     }
-    CopyList(skins_, explicit_skins, other);
+    CopyList(skins_, referenced_skins, other);
   }
 
   CopyList(flexes_, other.flexes_, other);
