@@ -8891,6 +8891,14 @@ TEST_F(MujocoTest, AddDefaultRejectsEmptyName) {
   EXPECT_THAT(mjs_addDefault(spec, "", main), IsNull());
   EXPECT_THAT(mjs_findDefault(spec, ""), IsNull());
 
+  mjsDefault* sub = mjs_addDefault(spec, "sub", main);
+  ASSERT_THAT(sub, NotNull());
+  EXPECT_EQ(mjs_setName(sub->element, ""), -1);
+  EXPECT_THAT(mjs_findDefault(spec, "sub"), NotNull());
+  EXPECT_THAT(mjs_findDefault(spec, ""), IsNull());
+  EXPECT_EQ(mjs_setName(sub->element, "renamed"), 0);
+  EXPECT_THAT(mjs_findDefault(spec, "renamed"), NotNull());
+
   mjsDefault* valid = mjs_addDefault(spec, "valid", main);
   ASSERT_THAT(valid, NotNull());
   mjModel* model = mj_compile(spec, nullptr);
