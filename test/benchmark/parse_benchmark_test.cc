@@ -33,7 +33,6 @@ namespace {
 using ::testing::Eq;
 using ::testing::NotNull;
 
-
 static void run_parse_benchmark(const std::string xml_path,
                                 benchmark::State& state) {
   MujocoErrorTestGuard guard;  // Fail test if there are any mujoco errors
@@ -73,23 +72,23 @@ static void run_parse_benchmark(const std::string xml_path,
 // separately in CPU profiles (and don't get replaced with raw calls to
 // run_parse_benchmark).
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_ParseFlagPlugin(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_ParseFlagPlugin(benchmark::State& state) {
   run_parse_benchmark(GetModelPath("flex/flag.xml"), state);
 }
 BENCHMARK(BM_ParseFlagPlugin);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_ParseFlag(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_ParseFlag(benchmark::State& state) {
   run_parse_benchmark(GetModelPath("../test/benchmark/testdata/flag.xml"),
                       state);
 }
 BENCHMARK(BM_ParseFlag);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_ParseHumanoid(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_ParseHumanoid(benchmark::State& state) {
   run_parse_benchmark(GetModelPath("humanoid/humanoid.xml"), state);
 }
 BENCHMARK(BM_ParseHumanoid);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_ParseHumanoid100(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_ParseHumanoid100(benchmark::State& state) {
   run_parse_benchmark(GetModelPath("humanoid/humanoid100.xml"), state);
 }
 BENCHMARK(BM_ParseHumanoid100);
@@ -131,9 +130,9 @@ BENCHMARK(BM_CompileManyTextures);
 
 }  // namespace
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_ParseCacheHits(benchmark::State& state) {
-  run_parse_benchmark(
-      GetModelPath("../test/benchmark/testdata/cache_hits.xml"), state);
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_ParseCacheHits(benchmark::State& state) {
+  run_parse_benchmark(GetModelPath("../test/benchmark/testdata/cache_hits.xml"),
+                      state);
 }
 BENCHMARK(BM_ParseCacheHits);
 
