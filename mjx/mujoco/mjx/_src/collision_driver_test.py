@@ -532,6 +532,31 @@ class CapsuleCollisionTest(parameterized.TestCase):
         dx._impl.contact.frame[0][0, :3], np.array([0.0, 0.0, -1.0])
     )
 
+  def test_capsule_convex_edge_beside_face(self):
+    """Tests edge contact when the capsule is beside a face, past its edge."""
+    # the capsule is next to the +x face with its axis 5mm above the top face,
+    # so the segment clips to nothing on the +x face and the only contact is
+    # with the top edge, whose axis is within a few degrees of the +x normal
+    xml = """
+      <mujoco>
+        <worldbody>
+          <geom size="0.1 0.1 0.1" type="box"/>
+          <body pos="0.145 0 0.105">
+            <freejoint/>
+            <geom fromto="0 -0.08 0 0 0.08 0" size="0.05" type="capsule"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    """
+    d, dx = _collide(xml)
+
+    self.assertEqual(d.ncon, 2)
+    c = dx._impl.contact
+    self.assertEqual((c.dist < 0).sum(), 1)
+    i = np.argmin(c.dist)
+    np.testing.assert_allclose(c.dist[i], d.contact.dist[0], atol=1e-4)
+    np.testing.assert_allclose(c.frame[i, 0], d.contact.frame[0, :3], atol=1e-4)
+
 
 class CylinderTest(absltest.TestCase):
   """Tests the cylinder contact functions."""
