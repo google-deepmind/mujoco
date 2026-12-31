@@ -1469,6 +1469,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='whether any geom, pair, or 0D flex has nonzero adhesion',
              ),
              StructFieldDecl(
+                 name='flg_efficiency',
+                 type=ValueType(name='mjtBool'),
+                 doc='whether any actuator has efficiency < 1',
+             ),
+             StructFieldDecl(
                  name='opt',
                  type=ValueType(name='mjOption'),
                  doc='physics options',
@@ -1839,7 +1844,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='int'),
                  ),
-                 doc='actuator contributing damping / armature',
+                 doc='damping/armature/gravcomp/efficiency',
                  array_extent=('njnt',),
              ),
              StructFieldDecl(
@@ -3283,6 +3288,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  array_extent=('nflex',),
              ),
              StructFieldDecl(
+                 name='flex_restdensity',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='SPH rest density (dim=0; CG or Newton+islands)',
+                 array_extent=('nflex',),
+             ),
+             StructFieldDecl(
                  name='flex_yield',
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
@@ -4319,7 +4332,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='int'),
                  ),
-                 doc='actuator contributing damping / armature',
+                 doc='actuator w/ damping/armature/efficiency',
                  array_extent=('ntendon',),
              ),
              StructFieldDecl(
@@ -4793,6 +4806,22 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  ),
                  doc='armature added to target (joint, tendon)',
                  array_extent=('nactuator',),
+             ),
+             StructFieldDecl(
+                 name='actuator_gravcomp',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtBool'),
+                 ),
+                 doc='apply joint gravcomp via this actuator',
+                 array_extent=('nactuator',),
+             ),
+             StructFieldDecl(
+                 name='actuator_efficiency',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='forward and backdrive efficiency',
+                 array_extent=('nactuator', 2),
              ),
              StructFieldDecl(
                  name='actuator_group',
@@ -9121,6 +9150,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='SPH dynamic viscosity (dim=0 only)',
              ),
              StructFieldDecl(
+                 name='restdensity',
+                 type=ValueType(name='double'),
+                 doc='SPH rest density (dim=0; 0: off; CG or Newton+islands)',
+             ),
+             StructFieldDecl(
                  name='thickness',
                  type=ValueType(name='double'),
                  doc='thickness (2D only)',
@@ -10393,6 +10427,19 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  name='armature',
                  type=ValueType(name='double'),
                  doc='armature inertia',
+             ),
+             StructFieldDecl(
+                 name='gravcomp',
+                 type=ValueType(name='mjtBool'),
+                 doc='apply joint gravcomp via this actuator',
+             ),
+             StructFieldDecl(
+                 name='efficiency',
+                 type=ArrayType(
+                     inner_type=ValueType(name='double'),
+                     extents=(2,),
+                 ),
+                 doc='forward and backdrive efficiency',
              ),
              StructFieldDecl(
                  name='ctrllimited',

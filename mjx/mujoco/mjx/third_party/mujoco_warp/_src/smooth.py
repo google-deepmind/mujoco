@@ -4795,11 +4795,13 @@ def solve_LD(
 
 def skip_qacc_smooth(m: Model, d: Data, *, allow_ipc: bool = False) -> bool:
   """Whether qacc_smooth and its factorization are skipped (opt.run_qacc_smooth)."""
+  use_pressure = m.has_flex_pressure and not (m.opt.disableflags & DisableBit.CONSTRAINT)
+  use_cg = m.opt.solver == SolverType.CG or use_pressure
   return (
     (not m.opt.run_qacc_smooth)
     and (
-      m.opt.solver == SolverType.NEWTON
-      or (m.opt.solver == SolverType.CG and m.opt.integrator == IntegratorType.DISCRETE and m.nflexrodhinge == 0)
+      (not use_cg)
+      or (use_cg and m.opt.integrator == IntegratorType.DISCRETE and m.nflexrodhinge == 0)
     )
     and (not (m.opt.disableflags & DisableBit.WARMSTART))
     and (allow_ipc or not ((m.opt.enableflags & EnableBit.IPC) or m.has_flex_ipc))

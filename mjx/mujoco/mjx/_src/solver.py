@@ -49,6 +49,15 @@ _CAP_BETA_MAX_F32 = 16.0
 _CAP_BETA_MAX_F64 = 36.0
 
 
+def _efficiency_r_and_shift(
+    efc_d: jax.Array, shift: jax.Array
+) -> Tuple[jax.Array, jax.Array]:
+  """Returns (R, shift) masked to zero on zero-padded (efc_D == 0) rows."""
+  valid = efc_d > 0.0
+  eff_r = jp.where(valid, 1.0 / jp.where(valid, efc_d, 1.0), 0.0)
+  return eff_r, jp.where(valid, shift, 0.0)
+
+
 def _has_capstan(m: Model, d: Data) -> bool:
   """Returns whether the current solve has active capstan friction blocks."""
   return bool(
@@ -1570,7 +1579,12 @@ class Context(PyTreeNode):
 
   @classmethod
   def create(
-      cls, m: Model, d: Data, grad: bool = True, use_while_gate: bool = False
+      cls,
+      m: Model,
+      d: Data,
+      grad: bool = True,
+      use_while_gate: bool = False,
+      shift_efficiency: bool = True,
   ) -> 'Context':
     if not isinstance(d._impl, DataJAX) or not isinstance(
         m.opt._impl, OptionJAX
@@ -1580,6 +1594,20 @@ class Context(PyTreeNode):
       )
 
     jaref = d._impl.efc_J @ d.qacc - d._impl.efc_aref
+    jar_orig = jaref
+    eff_shift = (
+        constraint.efficiency_shift(m, d)
+        if shift_efficiency and m.flg_efficiency
+        else None
+    )
+    eff_r = None
+    if eff_shift is not None:
+      ne = d._impl.ne
+      fri_end = ne + eff_shift.shape[0]
+      eff_r, eff_shift = _efficiency_r_and_shift(
+          d._impl.efc_D[ne:fri_end], eff_shift
+      )
+      jaref = jaref.at[ne:fri_end].add(-eff_r * eff_shift)
     # TODO(robotics-team): determine nv at which sparse mul is faster
     ma = support.mul_m(m, d, d.qacc)
     nv_0 = jp.zeros(m.nv)
@@ -1632,6 +1660,21 @@ class Context(PyTreeNode):
         cap_ok=cap_ok,
     )
     ctx = _update_constraint(m, d, ctx, use_while_gate)
+    # map translated-box friction force and cost back so s_asym(0) = 0
+    if eff_shift is not None and eff_r is not None:
+      ne = d._impl.ne
+      fri_end = ne + eff_shift.shape[0]
+      efc_force = ctx.efc_force.at[ne:fri_end].add(-eff_shift)
+      qfrc_constraint = d._impl.efc_J.T @ efc_force
+      cost = ctx.cost + jp.sum(
+          eff_shift * (jar_orig[ne:fri_end] - 0.5 * eff_r * eff_shift)
+      )
+      ctx = ctx.replace(
+          Jaref=jar_orig,
+          efc_force=efc_force,
+          qfrc_constraint=qfrc_constraint,
+          cost=cost,
+      )
     if grad:
       ctx = _update_gradient(m, d, ctx, use_while_gate)
       ctx = ctx.replace(search=-ctx.Mgrad)  # start with preconditioned gradient
@@ -1703,6 +1746,13 @@ class _LSPoint(PyTreeNode):
       f = d._impl.efc_frictionloss
       if has_cap:
         f = f.at[cap_adr:cap_end].set(0.0)
+      if m.flg_efficiency:
+        # pre-instantiated zero-bound rows are inactive, not equality rows
+        fri_end = cap_adr if has_cap else d._impl.ne + d._impl.nf
+        fri_pos = f[d._impl.ne : fri_end] > 0
+        active = active.at[d._impl.ne : fri_end].set(fri_pos)
+        if shifted:
+          active0 = active0.at[d._impl.ne : fri_end].set(fri_pos)
       r = 1.0 / (d._impl.efc_D + (d._impl.efc_D == 0.0) * mujoco.mjMINVAL)
       rf, z = r * f, jp.zeros_like(f)
       linear_neg = (x <= -rf)[:, None]
@@ -1915,6 +1965,10 @@ def _update_constraint(
     f = d._impl.efc_frictionloss
     if has_cap:
       f = f.at[cap_adr:cap_end].set(0.0)
+    if m.flg_efficiency:
+      # pre-instantiated zero-bound rows are inactive, not equality rows
+      fri_end = cap_adr if has_cap else d._impl.ne + d._impl.nf
+      active = active.at[d._impl.ne : fri_end].set(f[d._impl.ne : fri_end] > 0)
     r = 1.0 / (d._impl.efc_D + (d._impl.efc_D == 0.0) * mujoco.mjMINVAL)
     linear_neg = (ctx.Jaref <= -r * f) * (f > 0)
     linear_pos = (ctx.Jaref >= r * f) * (f > 0)
@@ -2379,6 +2433,25 @@ def solve(m: Model, d: Data) -> Data:
     raise ValueError('solve requires JAX backend implementation.')
 
   d = constraint.capstan_refresh_tref(m, d)
+  d, eff_shift = constraint.efficiency_refresh(m, d)
+  save_d = d
+  qfrc_shift = None
+  if eff_shift is not None:
+    assert isinstance(d._impl, DataJAX)
+    ne = d._impl.ne
+    fri_end = ne + eff_shift.shape[0]
+    eff_r, eff_shift = _efficiency_r_and_shift(
+        d._impl.efc_D[ne:fri_end], eff_shift
+    )
+    qfrc_shift = d._impl.efc_J[ne:fri_end].T @ eff_shift
+    qfrc_smooth = d.qfrc_smooth - qfrc_shift
+    qacc_smooth = smooth.solve_m(m, d, qfrc_smooth)
+    efc_aref = d._impl.efc_aref.at[ne:fri_end].add(eff_r * eff_shift)
+    d = d.tree_replace({  # pyrefly: ignore[bad-assignment]
+        'qfrc_smooth': qfrc_smooth,
+        'qacc_smooth': qacc_smooth,
+        '_impl.efc_aref': efc_aref,
+    })
 
   def cond(ctx: Context) -> jax.Array:
     improvement = _rescale(m, d, ctx.prev_cost - ctx.cost)
@@ -2414,24 +2487,42 @@ def solve(m: Model, d: Data) -> Data:
   qacc = d.qacc_smooth
   if not m.opt.disableflags & DisableBit.WARMSTART:
     warm = Context.create(
-        m, d.replace(qacc=d.qacc_warmstart), grad=False, use_while_gate=use_wg
+        m,
+        d.replace(qacc=d.qacc_warmstart),
+        grad=False,
+        use_while_gate=use_wg,
+        shift_efficiency=False,
     )
     smth = Context.create(
-        m, d.replace(qacc=d.qacc_smooth), grad=False, use_while_gate=use_wg
+        m,
+        d.replace(qacc=d.qacc_smooth),
+        grad=False,
+        use_while_gate=use_wg,
+        shift_efficiency=False,
     )
     qacc = jp.where(warm.cost < smth.cost, d.qacc_warmstart, d.qacc_smooth)
   d = d.replace(qacc=qacc)
 
-  ctx = Context.create(m, d, use_while_gate=use_wg)
+  ctx = Context.create(m, d, use_while_gate=use_wg, shift_efficiency=False)
   if m.opt.iterations == 1:
     ctx = body(ctx)
   else:
     ctx = jax.lax.while_loop(cond, body, ctx)
 
+  efc_force = ctx.efc_force
+  qfrc_constraint = ctx.qfrc_constraint
+  if eff_shift is not None and qfrc_shift is not None:
+    assert isinstance(save_d._impl, DataJAX)
+    ne = save_d._impl.ne
+    fri_end = ne + eff_shift.shape[0]
+    efc_force = efc_force.at[ne:fri_end].add(-eff_shift)
+    qfrc_constraint = qfrc_constraint - qfrc_shift
+    d = save_d
+
   d = d.tree_replace({  # pyrefly: ignore[bad-assignment]
-      'qfrc_constraint': ctx.qfrc_constraint,
+      'qfrc_constraint': qfrc_constraint,
       'qacc': ctx.qacc,
-      '_impl.efc_force': ctx.efc_force,
+      '_impl.efc_force': efc_force,
   })
 
   return d

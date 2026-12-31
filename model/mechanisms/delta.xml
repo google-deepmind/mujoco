@@ -1,0 +1,119 @@
+<!-- Copyright 2026 DeepMind Technologies Limited
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<mujoco model="delta">
+  <option timestep="0.001" integrator="discrete"/>
+  <statistic center="0 0 0.5" extent="1.58"/>
+  <visual>
+    <global elevation="-20" azimuth="172"/>
+    <headlight ambient=".25 .25 .25" specular=".2 .2 .2"/>
+    <rgba haze=".31 .305 .34 1"/>
+  </visual>
+  <asset>
+    <texture name="ibl" builtin="gradient" rgb1=".25 .3 .45" rgb2=".55 .5 .45" width="32" height="32"/>
+    <texture type="skybox" builtin="gradient" rgb1=".12 .16 .28" rgb2=".5 .45 .4" width="32" height="512"/>
+    <texture name="floor" type="2d" builtin="checker" rgb1=".1 .2 .3" rgb2=".2 .3 .4" width="512" height="512"/>
+    <material name="floor" texture="floor" texrepeat="2 2" texuniform="true" reflectance=".08"/>
+    <material name="dark_steel" rgba=".20 .25 .31 1" specular=".6" shininess=".45" metallic=".45" roughness=".38"/>
+    <material name="steel" rgba=".36 .44 .52 1" specular=".65" shininess=".55" metallic=".45" roughness=".34"/>
+    <material name="aluminum" rgba=".76 .80 .84 1" specular=".82" shininess=".72" metallic=".65" roughness=".24"/>
+    <material name="chrome" rgba=".88 .90 .93 1" specular=".92" shininess=".88" metallic=".85" roughness=".14"/>
+    <material name="brass" rgba=".92 .68 .24 1" specular=".78" shininess=".65" metallic=".68" roughness=".24"/>
+    <material name="teal" rgba=".16 .58 .66 1" specular=".42" shininess=".4" metallic=".18" roughness=".4"/>
+    <material name="coral" rgba=".86 .38 .22 1" specular=".42" shininess=".4" metallic=".15" roughness=".4"/>
+  </asset>
+  <default>
+    <geom contype="0" conaffinity="0"/>
+    <site group="3"/>
+    <equality solref="0.002 1" solimp="0.999 0.9999 0.0005"/>
+    <default class="shoulder">
+      <joint axis="0 1 0" range="-35 55" damping="0.3" armature="0.005"/>
+    </default>
+    <default class="rod_jnt">
+      <joint range="-80 80" damping="0.005" armature="0.0001"/>
+    </default>
+    <position kp="140" kv="10" ctrlrange="-0.55 0.9"/>
+  </default>
+  <worldbody>
+    <light pos="1.75 -2.5 3.83" dir="-0.393 0.561 -0.729" cutoff="42" softness="1" range="22.5" diffuse=".9 .85 .75" intensity="2187500"/>
+    <light pos="-1.75 2 3.08" dir="0.48 -0.548 -0.685" cutoff="55" softness="1" range="22.5" diffuse=".5 .65 .8" intensity="859375" castshadow="false"/>
+    <light type="image" texture="ibl" intensity="7000"/>
+    <camera name="hero" pos="2.2147 -0.3113 1.314" xyaxes="0.139173 0.990268 0 -0.338692 0.0476 0.939693"/>
+    <geom name="floor" type="plane" size="0 0 0.01" material="floor"/>
+
+    <!-- Fixed upper frame and three angled gantry legs (at 60, 180, 300 deg) -->
+    <geom type="cylinder" pos="0 0 1.01" size="0.24 0.022" material="dark_steel"/>
+    <geom type="cylinder" pos="0 0 1.036" size="0.14 0.006" material="aluminum"/>
+    <frame euler="0 0 60">
+      <replicate count="3" euler="0 0 120">
+        <geom type="box" pos="0.22 0 1.01" size="0.06 0.032 0.022" material="dark_steel"/>
+        <geom type="capsule" fromto="0.26 0 1.0 0.58 0 0.02" size="0.018" material="steel"/>
+        <geom type="cylinder" pos="0.58 0 0.012" size="0.052 0.012" material="dark_steel"/>
+        <geom type="capsule" fromto="0.58 0 0.018 -0.29 0.5022947 0.018" size="0.01" material="dark_steel"/>
+      </replicate>
+    </frame>
+
+    <!-- Three symmetric 120-deg arms with twin parallel forearm rods -->
+    <replicate count="3" sep="_" euler="0 0 120">
+      <geom type="box" pos="0.18 0 0.985" size="0.04 0.055 0.02" material="dark_steel"/>
+      <geom type="cylinder" fromto="0.18 -0.095 0.96 0.18 -0.026 0.96" size="0.038" material="dark_steel"/>
+      <geom type="cylinder" fromto="0.18 0.026 0.96 0.18 0.052 0.96" size="0.024" material="steel"/>
+      <body name="bicep" pos="0.18 0 0.96">
+        <joint name="shoulder" class="shoulder"/>
+        <geom type="cylinder" fromto="0 -0.034 0 0 0.034 0" size="0.016" material="brass" mass="0.04"/>
+        <geom type="box" pos="0.13 0 0" size="0.13 0.018 0.016" material="teal" mass="0.28"/>
+        <geom type="cylinder" fromto="0.26 -0.05 0 0.26 0.05 0" size="0.011" material="aluminum" mass="0.05"/>
+        <replicate count="2" sep="_" offset="0 0.09 0">
+          <body name="rod" pos="0.26 -0.045 0" xyaxes="-0.8 0 0.6 0 1 0">
+            <joint name="rod_x" class="rod_jnt" axis="1 0 0"/>
+            <joint name="rod_y" class="rod_jnt" axis="0 1 0"/>
+            <geom size="0.014" material="brass" mass="0.015"/>
+            <geom type="cylinder" fromto="0 0 0.012 0 0 0.588" size="0.0085" material="aluminum" mass="0.06"/>
+            <geom pos="0 0 0.6" size="0.014" material="brass" mass="0.015"/>
+            <site name="rod_tip" pos="0 0 0.6"/>
+          </body>
+        </replicate>
+      </body>
+    </replicate>
+
+    <!-- Moving end-effector platform (orientation locked by the three parallelograms) -->
+    <body name="effector" pos="0 0 0.48">
+      <freejoint name="effector"/>
+      <geom type="cylinder" size="0.088 0.013" material="aluminum" mass="0.32"/>
+      <geom type="cylinder" pos="0 0 0.015" size="0.052 0.004" material="coral" mass="0.04"/>
+      <geom type="cylinder" fromto="0 0 -0.013 0 0 -0.075" size="0.016" material="dark_steel" mass="0.06"/>
+      <geom type="capsule" fromto="0 0 -0.075 0 0 -0.12" size="0.007" material="chrome" mass="0.02"/>
+      <replicate count="3" sep="_" euler="0 0 120">
+        <geom type="cylinder" fromto="0.08 -0.05 0 0.08 0.05 0" size="0.01" material="dark_steel" mass="0.02"/>
+        <replicate count="2" sep="_" offset="0 0.09 0">
+          <site name="eff" pos="0.08 -0.045 0"/>
+        </replicate>
+      </replicate>
+    </body>
+  </worldbody>
+
+  <equality>
+    <connect name="close_0_0" site1="rod_tip_0_0" site2="eff_0_0"/>
+    <connect name="close_0_1" site1="rod_tip_1_0" site2="eff_1_0"/>
+    <connect name="close_1_0" site1="rod_tip_0_1" site2="eff_0_1"/>
+    <connect name="close_1_1" site1="rod_tip_1_1" site2="eff_1_1"/>
+    <connect name="close_2_0" site1="rod_tip_0_2" site2="eff_0_2"/>
+    <connect name="close_2_1" site1="rod_tip_1_2" site2="eff_1_2"/>
+  </equality>
+
+  <actuator>
+    <position name="shoulder" joint="shoulder"/>
+  </actuator>
+</mujoco>

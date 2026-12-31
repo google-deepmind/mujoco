@@ -1,0 +1,10 @@
+# Description:
+#   Closed-loop mechanism models.
+
+licenses(["notice"])
+
+filegroup(
+    name = "mechanisms",
+    srcs = glob(["**/*.xml"]),
+    visibility = ["//:visibility"],
+)

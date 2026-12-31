@@ -20,6 +20,7 @@ import jax
 from jax import numpy as jp
 import mujoco
 from mujoco import mjx
+from mujoco.mjx._src import inverse
 from mujoco.mjx._src import solver
 from mujoco.mjx._src import test_util
 from mujoco.mjx._src.types import ConeType
@@ -1362,6 +1363,203 @@ class SolverTest(parameterized.TestCase):
         lambda q, v: jp.sum(mjx.forward(mx, d0.replace(qpos=q, qvel=v)).qacc),
         argnums=(0, 1)))(jp.zeros(2), jp.array([1.0, 1e-37]))
     self.assertTrue(np.all(np.isfinite(gq)) and np.all(np.isfinite(gv)))
+
+  def test_actuator_efficiency_context_cost(self):
+    """Tests Context.create matches mj_constraintUpdate across all branches."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 0"><flag contact="disable"/></option>
+        <worldbody>
+          <body><joint name="j0" type="slide" axis="1 0 0"/>
+                <geom size="0.1" mass="1"/></body>
+          <body><joint name="j1" type="slide" axis="1 0 0"/>
+                <geom size="0.1" mass="1"/></body>
+          <body><joint name="j2" type="slide" axis="1 0 0"/>
+                <geom size="0.1" mass="1"/></body>
+          <body><joint name="j3" type="slide" axis="1 0 0"/>
+                <geom size="0.1" mass="1"/></body>
+        </worldbody>
+        <actuator>
+          <motor joint="j0" efficiency="0.7 0.5"/>
+          <motor joint="j1" efficiency="0.7 1.0"/>
+          <motor joint="j2" efficiency="1.0 0.5"/>
+          <motor joint="j3" efficiency="0.6 0.4"/>
+        </actuator>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.ctrl[:] = [10.0, 10.0, 10.0, 0.0]
+    mujoco.mj_forward(m, d)
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+
+    def cnstr_cost(qacc):
+      ctx = solver.Context.create(mx, dx.replace(qacc=qacc), grad=False)
+      return ctx.cost - ctx.gauss, (ctx.efc_force, ctx.qfrc_constraint)
+
+    vg_fn = jax.jit(jax.value_and_grad(cnstr_cost, has_aux=True))
+    # qvel == 0 => efc_aref == 0 and J == I, so jar == qacc.
+    for r0 in (0.0, -50.0, -0.2, 0.2, 50.0):
+      jar = np.full(m.nv, r0)
+      c_cost = np.zeros(1)
+      mujoco.mj_constraintUpdate(m, d, jar, c_cost)
+      (cost, (efc_f, qfrc_c)), grad = vg_fn(jp.array(jar))
+      np.testing.assert_allclose(cost, c_cost[0], atol=1e-4, rtol=1e-4)
+      np.testing.assert_allclose(efc_f, d.efc_force, atol=1e-4, rtol=1e-4)
+      np.testing.assert_allclose(qfrc_c, d.qfrc_constraint, atol=1e-4)
+      if r0 == 0.0:
+        np.testing.assert_allclose(cost, 0.0, atol=1e-5)
+        np.testing.assert_allclose(efc_f, 0.0, atol=1e-5)
+      else:
+        np.testing.assert_allclose(grad, -d.qfrc_constraint, atol=1e-4)
+
+  @parameterized.product(
+      solver_=(mujoco.mjtSolver.mjSOL_NEWTON, mujoco.mjtSolver.mjSOL_CG),
+      cone=(mujoco.mjtCone.mjCONE_PYRAMIDAL, mujoco.mjtCone.mjCONE_ELLIPTIC),
+  )
+  def test_actuator_efficiency_with_contact(self, solver_, cone):
+    """Tests efficiency (active and zero-bound) with pyramidal/elliptic cone."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 -10" iterations="200" tolerance="1e-10"/>
+        <worldbody>
+          <geom type="plane" size="5 5 0.1" condim="3"/>
+          <body pos="0 0 0.09">
+            <joint name="jx" type="slide" axis="1 0 0"/>
+            <joint name="jz" type="slide" axis="0 0 1"/>
+            <geom type="sphere" size="0.1" mass="1" friction="0.5" condim="3"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor joint="jx" efficiency="0.7 0.4"/>
+          <motor joint="jz" efficiency="0.6 0.5"/>
+        </actuator>
+      </mujoco>
+    """)
+    m.opt.solver = solver_
+    m.opt.cone = cone
+    d = mujoco.MjData(m)
+    d.qvel[:] = [-1.0, 0.0]
+    d.ctrl[:] = [10.0, 0.0]
+    mujoco.mj_forward(m, d)
+    dx = jax.jit(mjx.solve)(mjx.put_model(m), mjx.put_data(m, d))
+    _assert_attr_eq(d, dx, 'qacc', tol=1e-3)
+    _assert_attr_eq(d, dx, 'qfrc_constraint', tol=1e-3)
+    self.assertEqual(float(dx._impl.efc_force[1]), 0.0)
+
+  def test_actuator_efficiency_dropped_tendon_row(self):
+    """Tests zero-padded (efc_D == 0) dropped tendon rows with ncap == 0."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 0" iterations="100" tolerance="1e-10">
+          <flag contact="disable"/>
+        </option>
+        <worldbody>
+          <site name="s0" pos="0 0 0"/>
+          <site name="s1" pos="1 0 0"/>
+          <body pos="0.5 -0.4 0">
+            <joint name="j0" type="slide" axis="1 0 0"/>
+            <geom size="0.05" mass="1"/>
+            <site name="p1"/>
+          </body>
+          <body pos="2 0 0">
+            <joint name="j1" type="slide" axis="1 0 0"/>
+            <geom size="0.05" mass="1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="t_drop" frictionloss="0.3">
+            <site site="s0"/><site site="p1"/><site site="s1"/>
+          </spatial>
+          <spatial name="t_drop_onesided">
+            <site site="s0"/><site site="p1"/><site site="s1"/>
+          </spatial>
+          <fixed name="t_act">
+            <joint joint="j1" coef="1.5"/>
+          </fixed>
+        </tendon>
+        <actuator>
+          <motor tendon="t_drop" efficiency="0.7 0.4"/>
+          <motor tendon="t_drop_onesided" efficiency="0.7 1.0"/>
+          <motor tendon="t_act" efficiency="0.6 0.4"/>
+        </actuator>
+      </mujoco>
+    """)
+    self.assertEqual(m.ncap, 0)
+    d = mujoco.MjData(m)
+    d.qvel[:] = [0.5, -2.0]
+    d.ctrl[:] = [10.0, 10.0, 8.0]
+    mujoco.mj_forward(m, d)
+    # At qpos[0] == 0, both spatial tendons have ten_J == 0 and C drops them.
+    self.assertEqual(d.nf, 1)
+
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+    self.assertEqual(dx._impl.nf, 3)
+    np.testing.assert_array_equal(dx._impl.efc_D[:2], [0.0, 0.0])
+    self.assertGreater(float(dx._impl.efc_D[2]), 0.0)
+
+    jar = np.zeros(d.nefc)
+    c_cost = np.zeros(1)
+    mujoco.mj_mulJacVec(m, d, jar, d.qacc)
+    mujoco.mj_constraintUpdate(m, d, jar - d.efc_aref, c_cost)
+
+    def cnstr_cost(qacc, eta, efc_d):
+      ctx = solver.Context.create(
+          mx.replace(actuator_efficiency=eta),
+          dx.tree_replace({'qacc': qacc, '_impl.efc_D': efc_d}),
+          grad=False,
+      )
+      return ctx.cost - ctx.gauss, (ctx.efc_force, ctx.qfrc_constraint)
+
+    (cost, (efc_f, qfrc_c)), grads = jax.jit(
+        jax.value_and_grad(cnstr_cost, argnums=(0, 1, 2), has_aux=True)
+    )(dx.qacc, mx.actuator_efficiency, dx._impl.efc_D)
+    self.assertTrue(np.isfinite(float(cost)))
+    np.testing.assert_allclose(cost, c_cost[0], atol=1e-4, rtol=1e-4)
+    np.testing.assert_array_equal(efc_f[:2], [0.0, 0.0])
+    np.testing.assert_allclose(efc_f[2], d.efc_force[0], atol=1e-4, rtol=1e-4)
+    np.testing.assert_allclose(qfrc_c, d.qfrc_constraint, atol=1e-4, rtol=1e-4)
+    for g in grads:
+      self.assertTrue(np.all(np.isfinite(g)), g)
+
+    # Stale efc_frictionloss on dropped rows is reset to 0 by solve and
+    # inv_constraint, while the active row at slot 2 matches C.
+    dx_stale = dx.tree_replace({
+        '_impl.efc_frictionloss': dx._impl.efc_frictionloss.at[:2].set(99.0)
+    })
+    for out in (
+        jax.jit(mjx.solve)(mx, dx_stale),
+        jax.jit(inverse.inv_constraint)(mx, dx_stale),
+    ):
+      np.testing.assert_array_equal(out._impl.efc_frictionloss[:2], [0.0, 0.0])
+      np.testing.assert_allclose(
+          out._impl.efc_frictionloss[2], d.efc_frictionloss[0], atol=1e-4
+      )
+      np.testing.assert_array_equal(out._impl.efc_force[:2], [0.0, 0.0])
+      np.testing.assert_allclose(
+          out._impl.efc_force[2], d.efc_force[0], atol=1e-4, rtol=1e-4
+      )
+      np.testing.assert_array_equal(out._impl.efc_aref[:2], [0.0, 0.0])
+      np.testing.assert_allclose(
+          out.qfrc_constraint, d.qfrc_constraint, atol=1e-4, rtol=1e-4
+      )
+      np.testing.assert_allclose(out.qacc, d.qacc, atol=1e-4, rtol=1e-4)
+
+    # Uninitialized make_data (all efc_D == 0) stays finite and zero-force.
+    d_make = mjx.make_data(mx).replace(actuator_force=jp.array([10., 10., 8.]))
+    ctx_m = solver.Context.create(mx, d_make, grad=False)
+    self.assertEqual(float(ctx_m.cost), 0.0)
+    np.testing.assert_array_equal(ctx_m.efc_force, [0.0, 0.0, 0.0])
+    d_inv_m = inverse.inv_constraint(mx, d_make)
+    np.testing.assert_array_equal(d_inv_m._impl.efc_frictionloss, [0., 0., 0.])
+    np.testing.assert_array_equal(d_inv_m._impl.efc_force, [0.0, 0.0, 0.0])
+
+    # After make_constraint (via forward), efc_D > 0 and dropped rows stay 0.
+    dx_fwd = jax.jit(mjx.forward)(mx, dx)
+    self.assertTrue(np.all(np.asarray(dx_fwd._impl.efc_D) > 0.0))
+    np.testing.assert_allclose(dx_fwd._impl.efc_force[:2], 0.0, atol=1e-5)
+    np.testing.assert_allclose(dx_fwd.qacc, d.qacc, atol=1e-4, rtol=1e-4)
 
 
 if __name__ == '__main__':

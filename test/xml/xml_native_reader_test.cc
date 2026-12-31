@@ -4387,6 +4387,71 @@ TEST_F(ActuatorParseTest, DCMotorSaturation) {
   EXPECT_MJTNUM_EQ(model->actuator_forcerange[1], 1.5);
 }
 
+TEST_F(ActuatorParseTest, DCMotorIronSat) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <dcmotor motorconst="0.5" resistance="2" ironsat="2.0"/>
+    </default>
+    <worldbody>
+      <body>
+        <geom size="1"/>
+        <joint name="jnt"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <dcmotor name="inherited" joint="jnt" saturation="0 4"/>
+      <dcmotor name="torque_prec" joint="jnt" saturation="1.2 4"/>
+      <dcmotor name="disabled" joint="jnt" ironsat="0" saturation="0 4"/>
+    </actuator>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+
+  EXPECT_MJTNUM_EQ(model->actuator_gainprm[8], 2.0);
+  EXPECT_MJTNUM_EQ(model->actuator_forcerange[1], 2.0 * std::tanh(1.0));
+  EXPECT_MJTNUM_EQ(model->actuator_forcerange[3], 1.2);
+  EXPECT_MJTNUM_EQ(model->actuator_gainprm[2 * mjNGAIN + 8], 0.0);
+  EXPECT_MJTNUM_EQ(model->actuator_forcerange[5], 2.0);
+
+  static constexpr char bad_shortcut[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <geom size="1"/>
+        <joint name="jnt"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <dcmotor joint="jnt" motorconst="0.5" resistance="2" ironsat="-1"/>
+    </actuator>
+  </mujoco>
+  )";
+  EXPECT_THAT(LoadModelFromString(bad_shortcut, error.data(), error.size()),
+              IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("ironsat"));
+
+  static constexpr char bad_general[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <geom size="1"/>
+        <joint name="jnt"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <general joint="jnt" gaintype="dcmotor" biastype="dcmotor"
+               gainprm="2 0.5 0 0 0 0 0 0 -1"/>
+    </actuator>
+  </mujoco>
+  )";
+  EXPECT_THAT(LoadModelFromString(bad_general, error.data(), error.size()),
+              IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("ironsat"));
+}
+
 TEST_F(ActuatorParseTest, DCMotorInheritedDefaults) {
   static constexpr char xml[] = R"(
   <mujoco>
@@ -4425,7 +4490,7 @@ TEST_F(ActuatorParseTest, DCMotorInheritedDefaults) {
   // check Vmax in gainprm[7]
   EXPECT_MJTNUM_EQ(model->actuator_gainprm[7], 12.0);
 
-  // check setpoint input block (gainprm[8] is retired)
+  // check setpoint input block (gainprm[8] is ironsat, default 0)
   EXPECT_MJTNUM_EQ(model->actuator_gainprm[8], 0.0);
   EXPECT_EQ(model->actuator_ctrlnum[0], 2);
 
@@ -5428,6 +5493,85 @@ TEST_F(ActuatorParseTest, DampingArmatureDefaultsPropagate) {
   ASSERT_THAT(model.get(), NotNull()) << error.data();
   EXPECT_EQ(model->actuator_damping[0], 3);
   EXPECT_EQ(model->actuator_armature[0], 0.5);
+}
+
+TEST_F(ActuatorParseTest, GravcompDefaultInheritance) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="gc">
+        <position gravcomp="true"/>
+      </default>
+    </default>
+    <worldbody>
+      <body>
+        <joint name="j0"/>
+        <geom size=".1"/>
+      </body>
+      <body>
+        <joint name="j1"/>
+        <geom size=".1"/>
+      </body>
+      <body>
+        <joint name="j2"/>
+        <geom size=".1"/>
+      </body>
+      <body>
+        <joint name="j3"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="j0"/>
+      <position class="gc" joint="j1"/>
+      <position class="gc" joint="j2" gravcomp="false"/>
+      <damper class="gc" joint="j3" ctrlrange="0 1" gravcomp="false"/>
+    </actuator>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_FALSE(model->actuator_gravcomp[0]);
+  EXPECT_TRUE(model->actuator_gravcomp[1]);
+  EXPECT_FALSE(model->actuator_gravcomp[2]);
+  EXPECT_FALSE(model->actuator_gravcomp[3]);
+
+  // adhesion and orientation do not accept gravcomp in the schema
+  static constexpr char adhesion_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="b">
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <adhesion body="b" ctrlrange="0 1" gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+  EXPECT_THAT(
+      LoadModelFromString(adhesion_xml, error.data(), error.size()).get(),
+      IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("gravcomp"));
+
+  static constexpr char orientation_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="b" type="ball"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <orientation joint="b" gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+  EXPECT_THAT(
+      LoadModelFromString(orientation_xml, error.data(), error.size()).get(),
+      IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("gravcomp"));
 }
 
 TEST_F(ActuatorParseTest, DeclaredInputs) {
@@ -6485,6 +6629,167 @@ TEST_F(XMLReaderTest, EmptyPluginInstanceName) {
   EXPECT_THAT(error.data(), HasSubstr("plugin instance must have a name"));
   if (spec) {
     mj_deleteSpec(spec);
+  }
+}
+
+TEST_F(XMLReaderTest, ConnectEmptyAnchor) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="a">
+        <freejoint/>
+        <geom size="1"/>
+      </body>
+    </worldbody>
+    <equality>
+      <connect body1="a" anchor=""/>
+    </equality>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(model.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("non-empty anchor"));
+}
+
+TEST_F(XMLReaderTest, ConnectAndWeldEmptySite) {
+  const char* kCases[] = {
+      R"(<connect site1="s1" site2=""/>)",
+      R"(<connect site1="" site2="s1"/>)",
+      R"(<weld site1="s1" site2=""/>)",
+      R"(<weld site1="" site2="s1"/>)",
+  };
+  for (const char* eq : kCases) {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <worldbody>
+        <body>
+          <freejoint/>
+          <geom size="1"/>
+          <site name="s1"/>
+        </body>
+      </worldbody>
+      <equality>
+        )") + eq + R"(
+      </equality>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr model =
+        LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(model.get(), IsNull()) << eq;
+    EXPECT_THAT(error.data(), HasSubstr("non-empty site1 and site2")) << eq;
+  }
+}
+
+TEST_F(XMLReaderTest, ModelAssetMissingFile) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <model name="child"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(model.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("required attribute missing: 'file'"));
+}
+
+TEST_F(XMLReaderTest, ActuatorEfficiency) {
+  static constexpr char kValidXml[] = R"(
+  <mujoco>
+    <default>
+      <default class="asym">
+        <motor efficiency="0.7 0.5"/>
+      </default>
+    </default>
+    <worldbody>
+      <body>
+        <joint name="j"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="j"/>
+      <motor joint="j" efficiency="0.8"/>
+      <motor joint="j" efficiency="0.7 0.57"/>
+      <motor joint="j" efficiency="0.8 1"/>
+      <motor class="asym" joint="j"/>
+      <motor class="asym" joint="j" efficiency="0.9"/>
+    </actuator>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(kValidXml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  EXPECT_EQ(m->flg_efficiency, 1);
+  const double expected[6][2] = {
+      {1.0, 1.0}, {0.8, 0.8}, {0.7, 0.57}, {0.8, 1.0}, {0.7, 0.5}, {0.9, 0.9},
+  };
+  for (int i = 0; i < 6; ++i) {
+    EXPECT_MJTNUM_EQ(m->actuator_efficiency[2 * i], expected[i][0]) << i;
+    EXPECT_MJTNUM_EQ(m->actuator_efficiency[2 * i + 1], expected[i][1]) << i;
+  }
+
+  // Invalid efficiency values.
+  for (const char* val : {"0", "-0.1", "1.1", "0.8 0", "0.8 1.1", "1e-20"}) {
+    std::string xml = std::string(R"(
+      <mujoco>
+        <worldbody>
+          <body>
+            <joint name="j"/>
+            <geom size="0.1"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor joint="j" efficiency=")") +
+                      val + R"("/>
+        </actuator>
+      </mujoco>)";
+    MjModelPtr bad =
+        LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(bad.get(), IsNull()) << val;
+    EXPECT_THAT(error.data(), HasSubstr("efficiency")) << val;
+  }
+
+  // Unsupported joint types and transmissions.
+  const char* bad_actuators[] = {
+      R"(<position joint="jh" efficiency="0.8"/>)",
+      R"(<motor jointinparent="jh" efficiency="1 0.8"/>)",
+      R"(<motor joint="jb" efficiency="0.8"/>)",
+      R"(<motor joint="jf" efficiency="0.8"/>)",
+      R"(<motor site="crank" efficiency="0.8"/>)",
+      R"(<motor cranksite="crank" slidersite="slider" cranklength="0.5" efficiency="0.8"/>)",
+      R"(<general body="b0" efficiency="0.8"/>)",
+  };
+  for (const char* act : bad_actuators) {
+    std::string xml = std::string(R"(
+      <mujoco>
+        <worldbody>
+          <site name="slider"/>
+          <body name="b0">
+            <joint name="jh" actuatorfrcrange="-25 25"/>
+            <geom size="0.1"/>
+            <site name="crank" pos="0.2 0 0"/>
+          </body>
+          <body pos="1 0 0">
+            <joint name="jb" type="ball"/>
+            <geom size="0.1"/>
+          </body>
+          <body pos="2 0 0">
+            <joint name="jf" type="free"/>
+            <geom size="0.1"/>
+          </body>
+        </worldbody>
+        <actuator>
+          )") + act + R"(
+        </actuator>
+      </mujoco>)";
+    MjModelPtr bad =
+        LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(bad.get(), IsNull()) << act;
+    EXPECT_THAT(error.data(), HasSubstr("efficiency")) << act;
   }
 }
 

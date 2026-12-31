@@ -3158,5 +3158,109 @@ TEST_F(MetricTest, SparseNewtonPermutedMetricParity) {
   }
 }
 
+// Verify mj_effLowerCap skips exact marker-array deduplication when rank-1
+// off-diagonal slack fits within the deduplication scratch budget (e.g. 2-dof
+// rod torsion hinges), still runs exact deduplication for heavy overlapping
+// rank-1 rows, and falls back to the clamped loose bound when stack is tight.
+TEST_F(MetricTest, EffLowerCapLooseBoundAndExactFallback) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <flexcomp name="rod" type="grid" dim="1" count="8 1 1"
+        spacing="0.05 0.05 0.05" mass="0.1" pos="0 0 0.5">
+        <elasticity young="1e5" poisson="0.3" damping="0.01"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  const int nv = m->nv;
+  const int max_tri = nv * (nv + 1) / 2;
+  constexpr int kWidth = 12;
+  ASSERT_GE(nv, kWidth);
+
+  // 1. Rod torsion hinges (e.nnz == 2, 1 off-diagonal each) take the loose
+  //    fast path without allocating any stack scratch.
+  for (int flg_addM : {0, 1}) {
+    d->maxuse_stack = 0;
+    int nr1 = 0, nR = 0, use_conK = 0;
+    int cap = mj_effLowerCap(m.get(), d.get(), /*island=*/-1, flg_addM, &nr1,
+                             &nR, &use_conK);
+    ASSERT_GT(nr1, 0);
+    EXPECT_EQ(d->maxuse_stack, 0);
+    EXPECT_LE(cap, max_tri);
+
+    std::vector<int> rnnz(nv), radr(nv), col(cap);
+    std::vector<mjtNum> val(cap);
+    int nnz =
+        mj_effLower(m.get(), d.get(), /*island=*/-1, flg_addM, nr1, nR,
+                    use_conK, rnnz.data(), radr.data(), col.data(), val.data());
+    EXPECT_GT(nnz, 0);
+    EXPECT_LE(nnz, cap);
+  }
+
+  // 2. Many repeated wide rank-1 contact rows (use_conK == 0) exceed the
+  //    loose-slack threshold and trigger exact deduplication.
+  constexpr int kRows = 16;
+  std::vector<int> con_ind;
+  std::vector<mjtNum> con_val;
+  for (int r = 0; r < kRows; r++) {
+    con_ind.push_back(kWidth);
+    con_ind.push_back(r);
+    con_val.push_back(10.0);
+    con_val.push_back(0.0);
+    for (int c = 0; c < kWidth; c++) {
+      con_ind.push_back(c);
+      con_val.push_back(0.25);
+    }
+  }
+  d->efm_con_ind = con_ind.data();
+  d->efm_con_val = con_val.data();
+  d->nefmcon = static_cast<int>(con_ind.size());
+  d->efm_conK = nullptr;
+  d->nefmconK = 0;
+
+  d->maxuse_stack = 0;
+  int nr1_ex = 0, nR_ex = 0, use_ex = 0;
+  int cap_ex = mj_effLowerCap(m.get(), d.get(), /*island=*/-1, /*flg_addM=*/0,
+                              &nr1_ex, &nR_ex, &use_ex);
+  ASSERT_EQ(use_ex, 0);
+  EXPECT_GT(d->maxuse_stack, 0);  // exact marker-array path ran
+
+  std::vector<int> rnnz(nv), radr(nv), col(cap_ex);
+  std::vector<mjtNum> val(cap_ex);
+  int nnz_ex = mj_effLower(m.get(), d.get(), /*island=*/-1, /*flg_addM=*/0,
+                           nr1_ex, nR_ex, use_ex, rnnz.data(), radr.data(),
+                           col.data(), val.data());
+  EXPECT_GE(cap_ex, nnz_ex);
+
+  // 3. When remaining stack cannot fit the dedup scratch, mj_effLowerCap falls
+  //    back cleanly to the clamped loose bound (<= max_tri, > cap_ex).
+  mj_markStack(d.get());
+  mjtSize avail = d->narena - d->pstack - d->parena;
+  if (avail > 512) {
+    (void)mj_stackAllocByte(d.get(), avail - 256, 8);
+  }
+  int nr1_fb = 0, nR_fb = 0, use_fb = 0;
+  int cap_fb = mj_effLowerCap(m.get(), d.get(), /*island=*/-1, /*flg_addM=*/0,
+                              &nr1_fb, &nR_fb, &use_fb);
+  mj_freeStack(d.get());
+  EXPECT_EQ(nr1_fb, nr1_ex);
+  EXPECT_EQ(nR_fb, nR_ex);
+  EXPECT_GT(cap_fb, cap_ex);
+  EXPECT_LE(cap_fb, max_tri);
+
+  d->efm_con_ind = nullptr;
+  d->efm_con_val = nullptr;
+  d->nefmcon = 0;
+}
+
 }  // namespace
 }  // namespace mujoco

@@ -33,7 +33,9 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import GainType
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import JointType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
+from mujoco.mjx.third_party.mujoco_warp._src.types import ObjType
 from mujoco.mjx.third_party.mujoco_warp._src.types import State
+from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec5
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec10
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import cache_kernel
@@ -69,6 +71,95 @@ def next_act(
     act = wp.clamp(act, actuator_actrange[0], actuator_actrange[1])
 
   return act
+
+
+@wp.func
+def flex_gather_vert(
+  # Model:
+  body_rootid: wp.array[int],
+  body_weldid: wp.array[int],
+  body_dofnum: wp.array[int],
+  body_dofadr: wp.array[int],
+  body_simple: wp.array[int],
+  dof_parentid: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  # Data in:
+  subtree_com_in: wp.array2d[wp.vec3],
+  cdof_in: wp.array2d[wp.spatial_vector],
+  flexvert_xpos_in: wp.array2d[wp.vec3],
+  # In:
+  vec_in: wp.array2d[float],
+  worldid: int,
+  gvert: int,
+) -> wp.vec3:
+  res = wp.vec3(0.0, 0.0, 0.0)
+  bodyid = flex_vertbodyid[gvert]
+  if bodyid < 0:
+    return res
+  body = body_weldid[bodyid]
+  dofnum = body_dofnum[body]
+  if dofnum == 0:
+    return res
+  da = body_dofadr[body]
+  if body_simple[body] == 2:
+    for j in range(dofnum):
+      axis = wp.spatial_bottom(cdof_in[worldid, da + j])
+      res += axis * vec_in[worldid, da + j]
+    return res
+  offset = flexvert_xpos_in[worldid, gvert] - subtree_com_in[worldid, body_rootid[body]]
+  i = da + dofnum - 1
+  while i >= 0:
+    cdof = cdof_in[worldid, i]
+    column = wp.spatial_bottom(cdof) + wp.cross(wp.spatial_top(cdof), offset)
+    res += column * vec_in[worldid, i]
+    i = dof_parentid[i]
+  return res
+
+
+@wp.func
+def flex_scatter_vert(
+  # Model:
+  body_rootid: wp.array[int],
+  body_weldid: wp.array[int],
+  body_dofnum: wp.array[int],
+  body_dofadr: wp.array[int],
+  body_simple: wp.array[int],
+  dof_parentid: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  # Data in:
+  subtree_com_in: wp.array2d[wp.vec3],
+  cdof_in: wp.array2d[wp.spatial_vector],
+  flexvert_xpos_in: wp.array2d[wp.vec3],
+  # In:
+  worldid: int,
+  gvert: int,
+  f_world: wp.vec3,
+  scale: float,
+  # Out:
+  res_out: wp.array2d[float],
+):
+  if f_world[0] == 0.0 and f_world[1] == 0.0 and f_world[2] == 0.0:
+    return
+  bodyid = flex_vertbodyid[gvert]
+  if bodyid < 0:
+    return
+  body = body_weldid[bodyid]
+  dofnum = body_dofnum[body]
+  if dofnum == 0:
+    return
+  da = body_dofadr[body]
+  if body_simple[body] == 2:
+    for j in range(dofnum):
+      axis = wp.spatial_bottom(cdof_in[worldid, da + j])
+      wp.atomic_add(res_out, worldid, da + j, scale * wp.dot(axis, f_world))
+    return
+  offset = flexvert_xpos_in[worldid, gvert] - subtree_com_in[worldid, body_rootid[body]]
+  i = da + dofnum - 1
+  while i >= 0:
+    cdof = cdof_in[worldid, i]
+    column = wp.spatial_bottom(cdof) + wp.cross(wp.spatial_top(cdof), offset)
+    wp.atomic_add(res_out, worldid, i, scale * wp.dot(column, f_world))
+    i = dof_parentid[i]
 
 
 @wp.func
@@ -933,6 +1024,99 @@ def _append_body_weight_zero(
 
 
 @wp.func
+def _actuator_targets(
+  # Model:
+  actuator_trntype: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  # In:
+  objtype: int,
+  objid: int,
+  actid: int,
+) -> bool:
+  if actuator_trnid[actid][0] != objid:
+    return False
+  trntype = actuator_trntype[actid]
+  if objtype == int(ObjType.JOINT.value):
+    return trntype == int(TrnType.JOINT.value) or trntype == int(TrnType.JOINTINPARENT.value)
+  return trntype == int(TrnType.TENDON.value)
+
+
+@wp.func
+def _has_actuator_damping(
+  # Model:
+  actuator_damping: wp.array2d[float],
+  actuator_dampingpoly: wp.array2d[wp.vec2],
+  # In:
+  worldid: int,
+  actid: int,
+) -> bool:
+  if actuator_damping[worldid % actuator_damping.shape[0], actid] != 0.0:
+    return True
+  dpoly = actuator_dampingpoly[worldid % actuator_dampingpoly.shape[0], actid]
+  return dpoly[0] != 0.0 or dpoly[1] != 0.0
+
+
+@wp.func
+def actuator_has_damping(
+  # Model:
+  actuator_trntype: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  actuator_damping: wp.array2d[float],
+  actuator_dampingpoly: wp.array2d[wp.vec2],
+  # In:
+  worldid: int,
+  objtype: int,
+  objid: int,
+  actuatorid: int,
+) -> bool:
+  """Return whether any actuator attached to joint or tendon has nonzero damping."""
+  if actuatorid == -1:
+    return False
+  if actuatorid >= 0:
+    return _has_actuator_damping(actuator_damping, actuator_dampingpoly, worldid, actuatorid)
+  for k in range(actuator_trntype.shape[0]):
+    if _actuator_targets(actuator_trntype, actuator_trnid, objtype, objid, k):
+      if _has_actuator_damping(actuator_damping, actuator_dampingpoly, worldid, k):
+        return True
+  return False
+
+
+@wp.func
+def actuator_has_efficiency(
+  # Model:
+  actuator_trntype: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  actuator_efficiency: wp.array2d[wp.vec2],
+  # In:
+  worldid: int,
+  objtype: int,
+  objid: int,
+  actuatorid: int,
+) -> bool:
+  """Return whether any actuator attached to joint or tendon has efficiency < 1."""
+  if actuatorid == -1:
+    return False
+  eff_id = worldid % actuator_efficiency.shape[0]
+  if actuatorid >= 0:
+    eta = actuator_efficiency[eff_id, actuatorid]
+    return eta[0] < 1.0 or eta[1] < 1.0
+  for k in range(actuator_trntype.shape[0]):
+    if _actuator_targets(actuator_trntype, actuator_trnid, objtype, objid, k):
+      eta = actuator_efficiency[eff_id, k]
+      if eta[0] < 1.0 or eta[1] < 1.0:
+        return True
+  return False
+
+
+@wp.func
+def actuator_efficiency_mu(eta: wp.vec2) -> wp.vec2:
+  """Return (mu_avg, mu_dif) loss coefficients from (eta_f, eta_b) in (0, 1]."""
+  mu_f = 1.0 - eta[0]
+  mu_b = math.safe_div(1.0, eta[1]) - 1.0
+  return wp.vec2(0.5 * (mu_f + mu_b), 0.5 * (mu_f - mu_b))
+
+
+@wp.func
 def eff_tendon_possible(
   # Model:
   opt_disableflags: int,
@@ -941,6 +1125,10 @@ def eff_tendon_possible(
   tendon_stiffnesspoly: wp.array2d[wp.vec2],
   tendon_damping: wp.array2d[float],
   tendon_dampingpoly: wp.array2d[wp.vec2],
+  actuator_trntype: wp.array[int],
+  actuator_trnid: wp.array[wp.vec2i],
+  actuator_damping: wp.array2d[float],
+  actuator_dampingpoly: wp.array2d[wp.vec2],
   # In:
   worldid: int,
   tenid: int,
@@ -952,10 +1140,21 @@ def eff_tendon_possible(
     if spoly[0] != 0.0 or spoly[1] != 0.0:
       return True
   if not (opt_disableflags & DisableBit.DAMPER):
-    if tendon_damping[worldid % tendon_damping.shape[0], tenid] != 0.0 or tendon_actuatorid[tenid] != -1:
+    if tendon_damping[worldid % tendon_damping.shape[0], tenid] != 0.0:
       return True
     dpoly = tendon_dampingpoly[worldid % tendon_dampingpoly.shape[0], tenid]
     if dpoly[0] != 0.0 or dpoly[1] != 0.0:
+      return True
+    if actuator_has_damping(
+      actuator_trntype,
+      actuator_trnid,
+      actuator_damping,
+      actuator_dampingpoly,
+      worldid,
+      int(ObjType.TENDON.value),
+      tenid,
+      tendon_actuatorid[tenid],
+    ):
       return True
   return False
 

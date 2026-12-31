@@ -24,8 +24,8 @@
 struct mjXShortcut {
   double kp, kv, dampratio, timeconst[2], tausmooth, range[2], force, scale, lmin, lmax, vmax,
       fpmax, fvmax, bias[3], area, diameter, gain, ki, imax, slewmax, motorconst[2], resistance,
-      nominal[3], saturation[3], inductance[2], cogging[3], controller[6], thermal[6], lugre[5],
-      inheritrange;
+      nominal[3], saturation[3], ironsat, inductance[2], cogging[3], controller[6], thermal[6],
+      lugre[5], inheritrange;
   int  ctrlspec;
   bool has_kv, has_dampratio, has_timeconst;  // kv/dampratio and timeconst are given or not
 };

@@ -1694,3 +1694,21 @@ def muscle_dynamics(
 
   # filter output
   return dctrl / jp.maximum(mujoco.mjMINVAL, tau)
+
+
+def actuator_disabled(m: Model) -> np.ndarray:
+  """Returns a boolean mask of actuators disabled by opt.disableactuator."""
+  disableactuator = m.opt._impl.disableactuator
+  if not disableactuator or not m.actuator_group.size:
+    return np.zeros(m.actuator_group.shape, dtype=bool)
+  group = m.actuator_group
+  in_range = (group >= 0) & (group <= 30)
+  bits = np.left_shift(np.int64(1), np.where(in_range, group, 0))
+  return in_range & ((int(disableactuator) & bits) != 0)
+
+
+def actuator_efficiency_mu(eta: jax.Array) -> Tuple[jax.Array, jax.Array]:
+  """Returns symmetric and asymmetric loss coefficients from (eta_f, eta_b)."""
+  mu_f = 1.0 - eta[..., 0]
+  mu_b = 1.0 / eta[..., 1] - 1.0
+  return 0.5 * (mu_f + mu_b), 0.5 * (mu_f - mu_b)

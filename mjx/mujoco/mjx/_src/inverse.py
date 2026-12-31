@@ -52,6 +52,10 @@ def discrete_acc(m: Model, d: Data) -> Data:
 
     # compute analytical derivative qDeriv; skip rne derivative
     qderiv = derivative.deriv_smooth_vel(m, d)
+    if m.flg_efficiency:
+      eff_deriv = derivative.deriv_actuator_efficiency_vel(m, d)
+      if eff_deriv is not None:
+        qderiv = eff_deriv if qderiv is None else qderiv + eff_deriv
     if qderiv is not None:
       # M = M - dt*qDeriv
       qm -= m.opt.timestep * qderiv
@@ -71,6 +75,7 @@ def inv_constraint(m: Model, d: Data) -> Data:
   """Inverse constraint solver."""
 
   d = constraint.capstan_refresh_tref(m, d)
+  d, _ = constraint.efficiency_refresh(m, d)
 
   # no constraints
   if d._impl.efc_J.size == 0:  # pyrefly: ignore[missing-attribute]

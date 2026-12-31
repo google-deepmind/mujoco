@@ -64,13 +64,13 @@ static void BM_factorI(benchmark::State& state, bool coil) {
   state.SetItemsProcessed(state.iterations());
 }
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_factorI_COIL_CSR(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorI_COIL_CSR(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_factorI(state, /*coil=*/true);
 }
 BENCHMARK(BM_factorI_COIL_CSR);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_factorI_H100_CSR(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorI_H100_CSR(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_factorI(state, /*coil=*/false);
 }

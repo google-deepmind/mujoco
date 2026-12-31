@@ -960,6 +960,15 @@ void mjXReader::OneEquality(XMLElement* elem, mjsEquality* equality) {
           if (maybe_body2.has_value()) { name2 = maybe_body2.value(); }
           equality->objtype = mjOBJ_BODY;
         } else {
+          // the schema only checks that attributes are present, an empty anchor passes it
+          if (!maybe_site1.has_value() ||
+              maybe_site1->empty() ||
+              !maybe_site2.has_value() ||
+              maybe_site2->empty()) {
+            throw mjXError(elem,
+                           "either body1 and a non-empty anchor, or non-empty site1 and site2 "
+                           "required");
+          }
           name1             = maybe_site1.value();
           name2             = maybe_site2.value();
           equality->objtype = mjOBJ_SITE;
@@ -982,6 +991,12 @@ void mjXReader::OneEquality(XMLElement* elem, mjsEquality* equality) {
           equality->objtype = mjOBJ_BODY;
           if (!has_anchor) { mjuu_zerovec(equality->data, 3); }
         } else {
+          if (!maybe_site1.has_value() ||
+              maybe_site1->empty() ||
+              !maybe_site2.has_value() ||
+              maybe_site2->empty()) {
+            throw mjXError(elem, "either body1, or non-empty site1 and site2 required");
+          }
           name1             = maybe_site1.value();
           name2             = maybe_site2.value();
           equality->objtype = mjOBJ_SITE;
@@ -1097,6 +1112,11 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
   const mjXAttr* rows = entry ? entry->rows : kGeneralAttrs;
   int            nrow = entry ? entry->n : kGeneralAttrsN;
   ReadAttrTable(elem, actuator, actuator->element, rows, nrow);
+
+  // read efficiency, either one or two values; if one, copy to second value
+  if (ReadAttr(elem, "efficiency", 2, actuator->efficiency, text, false, false) == 1) {
+    actuator->efficiency[1] = actuator->efficiency[0];
+  }
 
   // transmission target and type
   static constexpr struct {
@@ -1237,6 +1257,7 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
           actuator->forcelimited  = mjLIMITED_AUTO;
           actuator->forcerange[0] = actuator->forcerange[1] = 0;
         }
+        ReadAttr(elem, "ironsat", 1, &s.ironsat, text);
         // L and timeconst are alternatives: an authored L alone replaces the inherited timeconst
         if (ReadAttr(elem, "inductance", 2, s.inductance, text, false, false) == 1) {
           s.inductance[1] = 0;
@@ -1923,7 +1944,8 @@ void mjXReader::Asset(XMLElement* section, const mjVFS* vfs) {
 
       // parse the child
       std::array<char, 1024> error;
-      auto                   filename = modelfiledir_ + ReadAttrFile(elem, "file", vfs).value();
+      auto                   file = ReadAttrFile(elem, "file", vfs, FilePath(), /*required=*/true);
+      auto                   filename = modelfiledir_ + file.value();
 
       mjSpec* child =
           mj_parse(filename.c_str(), content_type.c_str(), vfs, error.data(), error.size());

@@ -708,6 +708,7 @@ class Model(PyTreeNode):
   ngravcomp: int
   flg_gravcomp: bool
   flg_surfacevel: bool
+  flg_efficiency: bool
   nuserdata: int
   nsensordata: int
   npluginstate: int
@@ -932,6 +933,7 @@ class Model(PyTreeNode):
   actuator_gainprm: jax.Array
   actuator_biasprm: jax.Array
   actuator_actearly: np.ndarray
+  actuator_gravcomp: np.ndarray
   actuator_ctrlrange: jax.Array
   actuator_forcerange: jax.Array
   actuator_actrange: jax.Array
@@ -939,6 +941,7 @@ class Model(PyTreeNode):
   actuator_cranklength: jax.Array
   actuator_acc0: jax.Array
   actuator_lengthrange: jax.Array
+  actuator_efficiency: jax.Array
   sensor_type: np.ndarray
   sensor_datatype: np.ndarray
   sensor_needstage: np.ndarray

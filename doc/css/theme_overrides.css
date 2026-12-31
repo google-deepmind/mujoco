@@ -510,3 +510,78 @@ body[data-theme="dark"] .schema-small details.sd-dropdown {
 .admonition .sd-container-fluid .sd-col p {
   margin-bottom: 0 !important;
 }
+
+/* Standalone release page popout link on inlined changelog headings */
+a.changelog-standalone-link {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 0.35em;
+  vertical-align: -0.05em;
+  color: var(--color-foreground-muted);
+  opacity: 0.7;
+  text-decoration: none;
+  border-bottom: none;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+a.changelog-standalone-link svg {
+  width: 0.8em;
+  height: 0.8em;
+}
+
+a.changelog-standalone-link:hover,
+a.changelog-standalone-link:focus-visible {
+  opacity: 1;
+  color: var(--color-brand-primary);
+  text-decoration: none;
+}
+
+/* Click-to-load YouTube facade (doc/ext/mujoco_youtube.py) */
+.mujoco-yt-facade {
+  position: relative;
+  display: inline-block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  line-height: 0;
+  background: #000;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.mujoco-yt-facade:focus-visible {
+  outline: 2px solid var(--color-brand-primary);
+  outline-offset: 2px;
+}
+
+.mujoco-yt-facade img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0.9;
+  transition: opacity 0.15s ease;
+}
+
+.mujoco-yt-facade:hover img {
+  opacity: 1;
+}
+
+.mujoco-yt-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 56px;
+  height: 40px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.mujoco-yt-play-bg {
+  fill: rgba(33, 33, 33, 0.85);
+  transition: fill 0.15s ease;
+}
+
+.mujoco-yt-facade:hover .mujoco-yt-play-bg {
+  fill: #f00;
+}

@@ -2771,7 +2771,7 @@ def _segment_triangle(a: wp.vec3, b: wp.vec3, t1: wp.vec3, t2: wp.vec3, t3: wp.v
       interior, 2 + i for the interior of edge i (from vertex i to vertex i + 1, from 0) with the
       closest points along the cross product of the segment and the edge, 0 otherwise.
   """
-  best = float(MJ_MAXVAL)
+  best = float(-1.0)
   p = a
   q = a
   feature = int(0)
@@ -2783,7 +2783,7 @@ def _segment_triangle(a: wp.vec3, b: wp.vec3, t1: wp.vec3, t2: wp.vec3, t3: wp.v
     w = tri_weights(end, t1, t2, t3)
     y = w[0] * t1 + w[1] * t2 + w[2] * t3
     dist2 = wp.length_sq(y - end)
-    if dist2 < best:
+    if i == 0 or dist2 < best:
       best = dist2
       p = end
       q = y
@@ -2977,7 +2977,7 @@ def capsule_tetrahedron(
   # segment on their inner side, since the closest point on the tetrahedron lies on a face with p on
   # its outer side (at least one, as the segment is outside)
   if t0 > t1:
-    dist2 = float(MJ_MAXVAL)
+    dist2 = float(-1.0)
     q = a
     face = int(0)
     feature = int(0)
@@ -2985,12 +2985,14 @@ def capsule_tetrahedron(
       if sa[i] <= 0.0 and sb[i] <= 0.0:
         continue
       di2, pi, qi, fi = _segment_triangle(a, b, tet[(i + 1) % 4], tet[(i + 2) % 4], tet[(i + 3) % 4])
-      if di2 < dist2:
+      if dist2 < 0.0 or di2 < dist2:
         dist2 = di2
         p = pi
         q = qi
         face = i
         feature = fi
+    if dist2 < 0.0:
+      return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
     dist = wp.sqrt(dist2)
 
     if feature == 1:
@@ -3138,7 +3140,7 @@ def box_tetrahedron(
 
   # 2. separated KKT vertex certificate
   vert_bi = int(-1)
-  vert_bd2 = float(MJ_MAXVAL)
+  vert_bd2 = float(-1.0)
   vert_bp = wp.vec3(0.0)
   vd2 = wp.vec4(0.0)
   any_inside = bool(False)
@@ -3153,7 +3155,7 @@ def box_tetrahedron(
     vd2[i] = dist2
     if dist2 <= touch * touch:
       any_inside = True
-    if dist2 < vert_bd2:
+    if vert_bi < 0 or dist2 < vert_bd2:
       vert_bd2 = dist2
       vert_bi = i
       vert_bp = p

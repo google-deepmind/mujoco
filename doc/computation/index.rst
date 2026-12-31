@@ -429,7 +429,9 @@ MuJoCo can compute three types of passive forces:
   :ref:`damping<body-joint-damping>`, :ref:`springdamper<body-joint-springdamper>`.
   |br| **Tendons:** :ref:`stiffness<tendon-spatial-stiffness>`,
   :ref:`springlength<tendon-spatial-springlength>`, :ref:`damping<tendon-spatial-damping>`.
-- Gravity compensation forces. See the body :ref:`gravcomp<body-gravcomp>` attribute for details.
+- Gravity compensation forces. See the body :ref:`gravcomp<body-gravcomp>` attribute for details; setting
+  :ref:`actuator/gravcomp<actuator-general-gravcomp>` routes a 1-DOF joint's active gravity compensation through its
+  actuator instead of ``mjData.qfrc_passive`` (passive buoyancy).
 - Fluid forces exerted by the surrounding medium. See the :doc:`Fluid forces <fluid>` chapter for details.
 
 .. _gePolynomial:
@@ -956,12 +958,11 @@ dimensionality of the constraint residual in each case.
 Friction loss
 ~~~~~~~~~~~~~
 
-Friction loss is also known as dry friction, or static friction, or load-independent friction (in contrast with Coulomb
-friction which scales with normal force). Similar to damping or viscosity, it has the effect of opposing motion. However
-it acts preemptively before the onset of motion, and so it cannot be modeled as a velocity-dependent force. Instead it
-is modeled as a constraint, namely an upper limit on the absolute value of the force that friction can generate. This
-limit is specified via the attribute frictionloss of the corresponding model element, and can be applied to joints and
-tendons.
+Dry friction opposes motion and can also prevent it. At rest the friction force can take any value in an interval,
+so a function of velocity alone cannot describe it. MuJoCo instead constrains the force. A
+:ref:`joint<body-joint-frictionloss>` or :ref:`tendon<tendon-spatial-frictionloss>` with :at:`frictionloss`
+:math:`\tau_c` admits friction forces :math:`f \in [-\tau_c, \tau_c]`. This bound is independent of load, unlike
+contact friction, which scales with normal force.
 
 Friction loss is different from all other constraint types in that there is no position residual that can be associated
 with it; so we formally set the corresponding components of :math:`r(q)` to zero. Indeed we will see later that our
@@ -988,6 +989,10 @@ with a 1 at the joint address. For tendons this is known as the moment arm vecto
    :ref:`capstan friction<CCapstan>`. To construct a more detailed model of this phenomenon, create several small
    floating spheres and connect them with tendons in series. Then the contacts between the spheres and the surrounding
    surfaces will have load-dependent (i.e., Coulomb) friction, but this is less efficient to simulate.
+
+Actuator :ref:`efficiency<actuator-general-efficiency>` widens the friction interval in proportion to actuator
+force. The two ends can move by different amounts. MuJoCo reuses the joint or tendon's friction loss constraint,
+or creates one if :at:`frictionloss` is zero. See :ref:`Actuator efficiency<soEfficiency>`.
 
 .. _coLimit:
 
@@ -1639,9 +1644,12 @@ representations of the constraint Jacobian and related matrices.
 **Warmstart**
    Before solving, the solver warmstarts the constraint forces from the previous time step. It evaluates the cost of
    the warmstarted forces and compares it against the cost of zero forces (i.e., the unconstrained solution
-   ``qacc_smooth``). The lower-cost initialization is used. This dual warmstart strategy is robust: it quickly
-   bootstraps the solver when constraints persist across time steps, but avoids carrying over stale forces from
-   constraints that have disappeared.
+   ``qacc_smooth``). The lower-cost initialization is used. When the solver runs over
+   :ref:`constraint islands<soIsland>`, it makes this comparison separately for each island (for both primal and
+   ``PGS`` solvers) and excludes unconstrained and sleeping DOFs from the primal Gauss term; monolithic solves (such
+   as when :ref:`islands<option-flag-island>` are disabled or under :ref:`IPC<option-flag-ipc>`) keep a single
+   model-wide comparison. This dual warmstart strategy is robust: it quickly bootstraps the solver when constraints
+   persist across time steps, but avoids carrying over stale forces from constraints that have disappeared.
 
    Under the :ref:`discrete<geIntegration>` integrator with the ``Newton`` or ``CG`` solver, :ref:`mj_forward` and
    :ref:`mj_step` skip computing ``qacc_smooth`` and ``efc_b`` (zeroing constrained DOFs of ``qacc_smooth`` and
@@ -1702,128 +1710,176 @@ While islanding is not free (see implementation in `engine_island.c
 Parameters
 ~~~~~~~~~~
 
-Here we explain how the quantities :math:`R, \ar` are computed from model parameters. For the chosen
-parameterization to make sense, we first need to understand how these quantities affect the dynamics. We focus on the
-unconstrained minimizer of :eq:`eq:dual`, namely
+The reference acceleration :math:`\ar` specifies how a constraint should correct a violation. The diagonal regularizer
+:math:`R` determines how closely the acceleration follows that reference. Here we derive both quantities from the
+model parameters. For practical guidance, see :ref:`Solver parameters<CSolver>` in the Modeling chapter.
+
+Impedance
+^^^^^^^^^
+
+Consider first a single constraint row. In the absence of a constraint force its acceleration is :math:`\au`. We would
+like to move it a fraction :math:`d` of the way towards :math:`\ar`. We call this fraction the *impedance*. A value
+near 0 gives a weak constraint, while a value near 1 gives a nearly hard constraint, provided the required force is
+admissible.
+
+To see how to choose :math:`R`, first ignore the force bounds in the :ref:`dual problem<soDual>`. The minimizer is
 
 .. math::
-   f^+ = (A+R)^{-1} (\ar - \au)
+   f^+ = (A+R)^{-1}(\ar - \au).
 
-If it happens that :math:`f^+ \in \Omega`, then :math:`f^+ = f` is the actual constraint force generated by our model.
-We focus on this case because it is common, in the sense that the subset of the constraints in :math:`\Omega` that are
-active at any given time is usually small, and furthermore it is the only case that we can actually analyze.
-Substituting :math:`f^+` in the constraint dynamics :eq:`eq:identity` and rearranging terms yields
+If :math:`f^+ \in \Omega`, this is also the solution of the constrained problem. Substituting it into
+:eq:`eq:identity` gives
 
 .. math::
-   \ac = A(A+R)^{-1} \ar + R (A+R)^{-1} \au
+   \ac = \au + A(A+R)^{-1}(\ar - \au).
 
-Thus the constrained acceleration interpolates between the unconstrained and the reference acceleration. In particular,
-in the limit :math:`R \to 0` we have a hard constraint and :math:`\ac = \ar`, while in the limit :math:`R \to \infty` we
-have have an infinitely soft constraint (i.e., no constraint) and :math:`\ac = \au`. It is then natural to introduce a
-model parameter which directly controls the interpolation. We call this parameter *impedance* and denote it :math:`d`.
-It is a vector with dimensionality :math:`\nc` satisfying :math:`0<d<1` element-wise. Once it is specified, we compute
-the diagonal elements of the regularizer as
+For a single row, the fraction multiplying :math:`\ar - \au` is :math:`A/(A+R)`. Equating it to :math:`d` and solving
+for :math:`R` motivates the following choice for a system of constraints:
 
 .. math::
    :label: eq:impedance_R
 
-   R_{ii} = \frac{1-d_i}{d_i} \hat{A}_{ii}
+   R_{ii} = \frac{1-d_i}{d_i} \hat{A}_{ii}, \qquad 0 < d_i < 1.
 
-Note that we are not using the diagonal of the actual :math:`A` matrix, but an approximation to it. This is because we
-do not want to have to compute :math:`A` in the sparse solver or in the inverse dynamics. The approximation (which is
-limited to the diagonal) is constructed using the "end-effector" inertias of all bodies, joints and tendons when the
-model is in the initial configuration ``mjModel.qpos0``. These quantities are computed by the compiler. If our
-approximation happened to be exact, and :math:`A` itself happened to be diagonal, then the acceleration of each scalar
-constraint would satisfy
+Here :math:`\hat{A}_{ii}` estimates the inverse inertia along row :math:`i`. If :math:`A` is diagonal and the estimate
+is exact, we recover the desired interpolation for each row:
 
 .. math::
-   \aci = d_i \ari + (1-d_i) \aui
+   \aci = (1-d_i)\aui + d_i \ari.
 
-and so we would achieve the desired interpolation effect. This of course does not hold exactly in general, but the goal
-here is to construct a sensible and intuitive parameterization of the constraint model and get the scaling right.
-
-Note that :math:`A` is the Delassus operator of the *solve metric*: :math:`J M^{-1} J^T` for the continuous-time
-integrators, and :math:`J \widehat{M}^{-1} J^T` under the ``discrete`` integrator :eq:`eq_discrete_update`. The
-impedance is a statement about the realized constraint acceleration, so the regularizer must be computed against the
-metric which produces that acceleration. Under ``discrete`` the approximate diagonal is therefore corrected per row
-by the ratio of effective to bare diagonal inertias, and the :ref:`diagexact<option-flag-diagexact>` flag computes
-the exact diagonal against the effective metric's factor. Both are computed against the metric's *backbone* --- the
-diagonal classes and fluid blocks --- so tendon and flex couplings leave a residual mismatch between specified and
-realized impedance, in either direction; models dominated by such terms should expect impedances to be approximate.
+In general, rows interact through the off-diagonal entries of :math:`A`. Even for an isolated row, the force needed
+for this acceleration may lie outside its bounds. For example, a friction loss constraint cannot stop a joint if doing
+so would require more torque than friction can supply.
 
 .. _soExactDiag:
 
 Diagonal approximation
-  The approximation has three sources of error: (i) it is frozen at ``qpos0`` rather than evaluated at the current
-  configuration; (ii) it averages the directional inverse inertia into a scalar, assuming isotropy; and (iii) it treats
-  the contributions of different bodies as independent, ignoring kinematic coupling through shared DOFs. These errors
-  are usually modest, but can become significant for models with highly anisotropic inertias or long kinematic chains
-  that operate far from ``qpos0``. In severe cases — particularly when the averaged inertia becomes near-zero despite
-  finite directional inertia — the regularizer :math:`R` becomes near-zero, making constraints infinitely hard and
-  causing divergence. The :ref:`diagexact<option-flag-diagexact>` flag replaces the approximation with the exact
-  diagonal :math:`A_{ii} = \|Y_i\|^2`, where :math:`Y = J M^{-1/2}` is the whitened Jacobian, computed at the current
-  configuration. This eliminates all three sources of error at a modest runtime cost: computing :math:`Y` requires a
-  back-substitution with the Cholesky factor of the mass matrix for each active constraint row; if :ref:`dual
-  solvers<soAlgorithms>` are used (PGS or NoSlip), the cost is negligible since :math:`Y` is computed anyway.
+^^^^^^^^^^^^^^^^^^^^^^
 
-Next we explain how the reference acceleration is computed. As already mentioned, we use a spring-damper model
-parameterized by *damping* and *stiffness* coefficients element-wise:
+To compute :math:`R` without forming :math:`A = J M^{-1} J^T`, MuJoCo estimates the diagonal of :math:`A` using
+inverse inertias that the compiler computes for bodies, joints and tendons at ``mjModel.qpos0``. The estimate can be
+inaccurate when a mechanism moves far from this configuration, when averaging over directions hides large differences
+in inertia, or when two bodies share degrees of freedom and their contributions are not independent. Underestimating
+:math:`A_{ii}` makes the constraint harder than intended and can impair convergence.
+
+The :ref:`diagexact<option-flag-diagexact>` flag instead evaluates :math:`A_{ii} = \|Y_i\|^2` at the current
+configuration, where :math:`Y = J M^{-1/2}` is the whitened Jacobian. This requires one back-substitution per row
+with the Cholesky factor of :math:`M`. :ref:`PGS<soPGS>` and the dual :ref:`NoSlip<soNoSlip>` pass already compute
+:math:`Y`, so the extra cost is small. An exact diagonal does not remove coupling between rows.
+
+The ``discrete`` integrator uses the effective inertia :math:`\widehat{M}` of :eq:`eq_discrete_update` in place of
+:math:`M`. MuJoCo rescales the default estimate using the change in diagonal inertia along each row. With
+:at:`diagexact` it computes :math:`Y` using the factor of the effective metric's backbone, which includes diagonal
+terms and fluid blocks. Neither method accounts for all off-diagonal couplings from tendons, actuators and flexes,
+so the realized impedance can still differ from the specified value.
+
+Reference acceleration
+^^^^^^^^^^^^^^^^^^^^^^
+
+A virtual spring and damper set the reference acceleration for each row. The spring acts on the position residual
+:math:`r_i` and the damper acts on the velocity :math:`(Jv)_i` along the constraint:
 
 .. math::
    :label: eq:aref
 
-   \ari = -b_i (J v)_i - k_i r_i
+   \ari = -b_i (Jv)_i - k_i r_i.
 
-Recall that :math:`r` is the position residual, while :math:`J v` is the joint velocity projected in constraint space;
-the indexing notation refers to one component of the projected velocity vector. For friction loss and friction
-dimensions of elliptic cones, :math:`r \equiv 0` and therefore :math:`k=0`, so the reference acceleration reduces to
-pure damping: :math:`\ari = -b_i (J v)_i`. More detail is given in the :ref:`Friction<CSolverFriction>` section of the
-Modeling chapter. For the tangential and torsional rows of contacts with nonzero
-:ref:`surface velocity<body-geom-surfacevel>` (stored per contact in ``mjContact.surfacevel``), the projected velocity
-:math:`(J v)_i` is biased by the relative velocity of the surface material, so that the reference acceleration drives
-the contact toward moving *with* the surface; this is how conveyor belts and turntables are implemented, and it is also
-the quantity reported in the contact rows of ``mjData.efc_vel``.
+For friction loss and the friction dimensions of elliptic cones there is no position residual. MuJoCo sets
+:math:`k_i = 0`, so the reference damps velocity without pulling the joint or contact back to an earlier position.
+See :ref:`Friction<CSolverFriction>`. For a moving surface such as a conveyor belt, the tangential and torsional rows
+use velocity relative to the surface material. ``mjContact.surfacevel`` supplies the offset and ``mjData.efc_vel``
+reports the resulting relative velocity.
+
+The :at:`solimp` attribute sets the impedance :math:`d`, which can vary with the residual. Together with :at:`solref`
+it determines the damping :math:`b` and stiffness :math:`k` (see :ref:`parameter scaling<soRefScaling>`). Combining
+:eq:`eq:impedance_R` and :eq:`eq:aref` for the isolated row above gives the spring-damper dynamics in
+:eq:`eq:constraint`. For constant parameters and :math:`k>0`, setting velocity and acceleration to zero gives
+the equilibrium residual, provided the force remains admissible:
+
+.. math::
+   r = \frac{1-d}{d k}\,\au.
+
+For a body resting on a horizontal plane under gravity alone, the magnitude of :math:`\au` is :math:`g`. Doubling the
+mass doubles the supporting force but leaves the penetration unchanged. Under a fixed force instead, doubling the
+mass halves the acceleration and hence the penetration. Damping affects the transient, not this equilibrium.
+
+The ``discrete`` :ref:`integrator<geIntegrators>` evaluates the spring and damper at the end of the step and adjusts
+both :math:`R` and :math:`\ar` accordingly. Newton and CG use these quantities in the :ref:`reduced primal problem
+<soReduced>`, PGS in the :ref:`dual problem<soDual>`.
+
+.. _soTranslatedBounds:
+
+Translated force bounds
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Adhesion lets a contact pull as well as push. Actuator efficiency lets friction resist motion more strongly in one
+direction than the other. In both cases MuJoCo can use the usual solver by translating the set of admissible forces:
+a cone for contact, an interval for friction loss.
+
+Suppose the physical force :math:`f` must lie in :math:`\Omega-s`, where :math:`s` is fixed during the solve. Use
+:math:`\lambda = f+s` as the solver variable, so :math:`\lambda \in \Omega`. Substituting :math:`f = \lambda-s` into
+the objective of :eq:`eq:dual` and dropping terms independent of :math:`\lambda` gives
+
+.. math::
+   \frac{1}{2}\lambda^T(A+R)\lambda + \lambda^T\big[(\au-As) - (\ar+Rs)\big].
+
+The quadratic term is unchanged. Applying the generalized force :math:`-J^T s` changes the unconstrained acceleration
+to :math:`\au-As`. Adding :math:`Rs` to the reference acceleration supplies the rest of the linear term. The two
+shifts together translate the bounds without changing the force law inside them. This change of variables is exact
+even when the solution lies on a bound.
 
 .. _soAdhesion:
 
 Adhesion
-  Contacts of geoms with nonzero :ref:`adhesion<body-geom-adhesion>` force :math:`\delta` can pull: the feasible force
-  set is the friction cone *translated down the contact normal* by :math:`\delta`. This is implemented with an exact
-  factorization which leaves the cone machinery untouched. A constant attractive force :math:`\delta` along the contact
-  normal is accumulated into the passive force ``mjData.qfrc_adhesion``, and the reference acceleration of the contact's
-  normal row is biased:
+^^^^^^^^
 
-  .. math::
-     \ar \rightarrow \ar + R \, \delta
+For a contact with :ref:`adhesion<body-geom-adhesion>` force :math:`\delta`, the shift :math:`s` points along the
+contact normal and has magnitude :math:`\delta`. The solver still uses a cone with its tip at the origin, but the
+physical normal force is :math:`f_N = \lambda_N - \delta`. The contact can therefore sustain tension up to
+:math:`\delta`. A purely compressive load gives the same resting penetration as before, while the friction budget
+now depends on :math:`f_N + \delta`.
 
-  (for pyramidal cones the bias is distributed equally over the :math:`2(\mathrm{dim}-1)` edges). To see that this
-  factorization is exactly cone translation, combine :math:`f = (A+R)^{-1}(\ar - \au)` with :eq:`eq:identity` to obtain
-  the force relation :math:`R f = \ar - \ac`, and consider the net interface force :math:`f - \delta`: the passive
-  attraction cancels :math:`A \delta` in :eq:`eq:identity` while the bias cancels :math:`R \delta` in the force
-  relation, so the pair :math:`(f - \delta, \ac)` satisfies exactly the unbiased equations, with the cone membership of
-  :math:`f` becoming membership of the translated cone for :math:`f - \delta`. Consequently the compression branch of
-  the net contact force is independent of adhesion — resting penetration is unaffected — while a tensile branch of depth
-  :math:`\delta` is added. Adhesive contacts remain active when separated within the :ref:`gap<body-geom-gap>` band and
-  the biased reference acceleration continues to pull the geoms together across this distance.
+MuJoCo accumulates the attraction in ``mjData.qfrc_adhesion`` and adds the reference shift to the normal row. For a
+pyramidal cone with :math:`n>1` contact dimensions, the normal shift is distributed equally over the :math:`2(n-1)`
+edges. Rigid contacts can attract across the :ref:`gap<body-geom-gap>` even before the surfaces touch. In contrast,
+:ref:`IPC flex adhesion<flex-contact-adhesion>` uses a :math:`C^1` piecewise-quadratic cohesive potential that acts
+only after contact, as the surfaces separate beyond the rest standoff.
 
-  In contrast to this cone-translation model for rigid contacts (which attracts across :at:`gap` even before contact),
-  :ref:`IPC flex adhesion<flex-contact-adhesion>` (under ``<contact ipc="true"/>``) adds a :math:`C^1` piecewise-quadratic
-  cohesive potential on the detachment zone beyond the rest standoff, gated by contact latching so approaching surfaces
-  exert no force at a distance until physical contact occurs.
+.. _soEfficiency:
 
-To summarize, the constraint behavior is determined by three per-constraint quantities: impedance :math:`0<d<1`, damping
-:math:`b > 0`, and stiffness :math:`k \geq 0`. These are computed from the :at:`solimp` and :at:`solref` attributes as
-described in the :ref:`solver parameters <soRefScaling>` section of the Modeling chapter, which also offers additional
-automation (e.g., achieving critical damping, or varying :math:`d` with distance to model a soft contact layer). The
-quantities :math:`R, \ar` are then computed from :eq:`eq:impedance_R` and :eq:`eq:aref`, and the selected optimization
-algorithm is applied to solve problem :eq:`eq:dual`.
+Actuator efficiency
+^^^^^^^^^^^^^^^^^^^
 
-The closed-loop constraint dynamics resulting from the combination of :math:`R` and :math:`\ar` are analyzed in
-detail in the :ref:`Solver parameters <CSolver>` section of the Modeling chapter. In brief, each scalar constraint
-behaves approximately as a damped second-order system whose time constant and damping ratio are set by the :at:`solref`
-attribute, and whose strength is controlled by the impedance :math:`d` set via :at:`solimp`. When critically damped
-(:math:`\text{dampratio} = 1`), the steady-state penetration under a constant external load is independent of the
-effective mass in constraint space -- a consequence of the impedance-scaled parameterization.
+Let :math:`\tau_m = N f_{\text{act}} > 0` be the torque at a hinge before transmission losses, where :math:`N` is the
+first element of :ref:`gear<actuator-general-gear>` and :math:`f_{\text{act}}` is ``mjData.actuator_force``. Write
+:math:`\eta_f,\eta_b` for the forward and backdrive :ref:`efficiencies<actuator-general-efficiency>`. When the motor
+drives the load, friction subtracts :math:`(1-\eta_f)\tau_m` from the torque delivered. When the load drives the motor,
+friction adds :math:`(1/\eta_b-1)\tau_m` to the torque resisting the load. Including the joint's own
+:ref:`friction loss<coFriction>` :math:`\tau_c`, the admissible friction force is
+
+.. math::
+   f \in [-\tau_c - \mu_f \tau_m,\; \tau_c + \mu_b \tau_m], \qquad
+   \mu_f = 1 - \eta_f, \qquad \mu_b = 1/\eta_b - 1.
+
+Negative motor torque reflects the interval about zero. For either sign its half-width :math:`w` and midpoint
+:math:`-s` are given by
+
+.. math::
+   w = \tau_c + \tfrac{1}{2}(\mu_f + \mu_b) |\tau_m|, \qquad s = \tfrac{1}{2}(\mu_f - \mu_b) \tau_m.
+
+MuJoCo stores :math:`w` in ``mjData.efc_frictionloss`` after actuation. If several actuators drive the same joint or
+tendon, MuJoCo sums their contributions to :math:`w` and :math:`s`, counting :math:`\tau_c` only once. This requires
+no activation state or changes to :ref:`mjModel`.
+
+The solver constrains :math:`\lambda` to :math:`[-w,w]`. With :math:`D=R^{-1}` and the original acceleration
+residual :math:`e=\ac-\ar`, the physical friction force is
+
+.. math::
+   f = \operatorname{clip}(-D(e-Rs), -w, w) - s = \operatorname{clip}(-De, -w-s, w-s).
+
+Thus zero residual still gives zero force. Both the dual :ref:`NoSlip<soNoSlip>` pass and
+:ref:`primalnoslip<option-flag-primalnoslip>` target the original reference acceleration, without the shift.
+Disabling :ref:`frictionloss<option-flag-frictionloss>` suppresses both the extra width and the shift.
 
 .. _soCones:
 

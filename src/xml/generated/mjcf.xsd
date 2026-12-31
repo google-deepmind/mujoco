@@ -1721,6 +1721,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1777,6 +1783,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1802,6 +1814,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1830,6 +1848,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1858,6 +1882,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1908,6 +1938,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1938,6 +1974,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1963,6 +2005,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -1991,6 +2039,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -2034,6 +2088,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -2043,6 +2103,7 @@
     <xs:attribute name="resistance" type="xs:double"/>
     <xs:attribute name="nominal" type="double1to3"/>
     <xs:attribute name="saturation" type="double1to3"/>
+    <xs:attribute name="ironsat" type="xs:double"/>
     <xs:attribute name="inductance" type="double1to2"/>
     <xs:attribute name="cogging" type="double1to3"/>
     <xs:attribute name="controller" type="double1to6"/>
@@ -2805,6 +2866,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -2876,6 +2943,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -2911,6 +2984,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -2949,6 +3028,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -2987,6 +3072,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -3052,6 +3143,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -3092,6 +3189,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -3127,6 +3230,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -3165,6 +3274,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -3220,6 +3335,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>
@@ -3236,6 +3357,7 @@
     <xs:attribute name="resistance" type="xs:double"/>
     <xs:attribute name="nominal" type="double1to3"/>
     <xs:attribute name="saturation" type="double1to3"/>
+    <xs:attribute name="ironsat" type="xs:double"/>
     <xs:attribute name="inductance" type="double1to2"/>
     <xs:attribute name="cogging" type="double1to3"/>
     <xs:attribute name="controller" type="double1to6"/>
@@ -3279,6 +3401,12 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="armature" type="xs:double"/>
+    <xs:attribute name="gravcomp" type="kw_bool"/>
+    <xs:attribute name="efficiency" type="double1to2" default="1 1">
+      <xs:annotation>
+        <xs:documentation>one value: copied to both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="cranklength" type="xs:double">
       <xs:annotation>
         <xs:documentation>slidercrank-only, validated</xs:documentation>

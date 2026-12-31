@@ -223,6 +223,130 @@ class InverseTest(parameterized.TestCase):
       )
       _assert_eq(dx_inv._impl.ten_tref, d_dis.ten_tref, 'inv tref')
 
+  @parameterized.product(
+      integrator=(
+          mujoco.mjtIntegrator.mjINT_EULER,
+          mujoco.mjtIntegrator.mjINT_IMPLICITFAST,
+      ),
+      invdiscrete=(False, True),
+      sliding=(False, True),
+  )
+  def test_inverse_actuator_efficiency(self, integrator, invdiscrete, sliding):
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option timestep="0.002" gravity="0 0 0" iterations="100"
+                tolerance="1e-10">
+          <flag contact="disable"/>
+        </option>
+        <worldbody>
+          <body>
+            <joint name="j0" type="slide" axis="1 0 0" damping="0.5"/>
+            <geom size="0.1" mass="1.5"/>
+            <body>
+              <joint name="j1" type="slide" axis="1 0 0" frictionloss="0.5"/>
+              <geom size="0.1" mass="1.0"/>
+            </body>
+          </body>
+          <body>
+            <joint name="j2" type="hinge" axis="0 0 1"/>
+            <geom size="0.1" mass="1.0" pos="0.5 0 0"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <fixed name="t">
+            <joint joint="j0" coef="1.0"/>
+            <joint joint="j1" coef="-0.5"/>
+          </fixed>
+        </tendon>
+        <actuator>
+          <position joint="j0" kp="20" kv="4" efficiency="0.6 0.333"/>
+          <motor joint="j2" gear="-2" efficiency="0.7 0.5"/>
+          <velocity tendon="t" kv="2" efficiency="0.8 0.4"/>
+        </actuator>
+      </mujoco>
+    """)
+    m.opt.integrator = integrator
+    if invdiscrete:
+      m.opt.enableflags |= mujoco.mjtEnableBit.mjENBL_INVDISCRETE
+
+    d = mujoco.MjData(m)
+    d.ctrl[:] = [0.5, -3.0, 2.0]
+    if sliding:
+      d.qvel[:] = [-2.0, 1.0, 2.0]
+    else:
+      d.qfrc_applied[:] = [-14.0, 1.5, -6.5]
+
+    mx = mjx.put_model(m)
+    dx0 = mjx.put_data(m, d)
+    dx = mjx.forward(mx, dx0)
+    if invdiscrete:
+      dx_next = mjx.step(mx, dx0)
+      dx = dx.replace(qacc=(dx_next.qvel - dx0.qvel) / mx.opt.timestep)
+    dxinv = mjx.inverse(mx, dx)
+
+    fwdinv0 = jp.linalg.norm(
+        dxinv.qfrc_constraint - dx.qfrc_constraint, ord=np.inf
+    )
+    fwdinv1 = jp.linalg.norm(
+        dxinv.qfrc_inverse - (dx.qfrc_applied + dx.qfrc_actuator), ord=np.inf
+    )
+    self.assertLess(float(fwdinv0), 5e-3)
+    self.assertLess(float(fwdinv1), 5e-3)
+    _assert_eq(dxinv.qacc, dx.qacc, 'qacc')
+
+    mujoco.mj_forward(m, d)
+    d.qacc[:] = np.asarray(dx.qacc)
+    mujoco.mj_inverse(m, d)
+    _assert_eq(dxinv.qfrc_inverse, d.qfrc_inverse, 'qfrc_inverse', tol=5e-4)
+    _assert_eq(dxinv._impl.efc_force, d.efc_force, 'efc_force', tol=5e-4)
+    _assert_eq(dxinv._impl.efc_frictionloss, d.efc_frictionloss, 'floss')
+
+  def test_inverse_actuator_efficiency_fresh_and_disabled(self):
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 0"><flag contact="disable"/></option>
+        <worldbody>
+          <body><joint name="j0" type="slide" axis="1 0 0"/>
+                <geom size="0.1" mass="1"/></body>
+          <body><joint name="j1" type="slide" axis="1 0 0" frictionloss="0.5"/>
+                <geom size="0.1" mass="1"/></body>
+        </worldbody>
+        <actuator>
+          <motor joint="j0" group="0" efficiency="0.7 0.5"/>
+          <motor joint="j1" group="1" efficiency="0.6 0.4"/>
+        </actuator>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.qvel[:] = [-2.0, 2.0]
+    d.ctrl[:] = [10.0, 5.0]
+    mx = mjx.put_model(m)
+    dx_fwd = mjx.forward(mx, mjx.put_data(m, d))
+
+    # Fresh Data without actuator_force uses only base frictionloss.
+    dx_fresh = mjx.put_data(m, d).replace(qacc=dx_fwd.qacc)
+    dx_inv0 = mjx.inverse(mx, dx_fresh)
+    _assert_eq(dx_inv0._impl.efc_frictionloss, [0.0, 0.5], 'fresh_floss')
+    _assert_eq(dx_inv0._impl.efc_force, [0.0, -0.5], 'fresh_force')
+
+    # Calling fwd_actuation first recovers forward constraint forces.
+    dx_act = mjx.fwd_actuation(
+        mx, mjx.fwd_velocity(mx, mjx.fwd_position(mx, dx_fresh))
+    )
+    dx_inv1 = mjx.inverse(mx, dx_act)
+    _assert_eq(dx_inv1.qfrc_constraint, dx_fwd.qfrc_constraint, 'qfrc_c')
+
+    # DISABLE_ACTUATION and disableactuator ignore stale actuator_force.
+    mx_noact = mx.tree_replace(
+        {'opt.disableflags': mx.opt.disableflags | mjx.DisableBit.ACTUATION}
+    )
+    dx_noact = mjx.inverse(mx_noact, dx_act)
+    _assert_eq(dx_noact._impl.efc_force, [0.0, -0.5], 'noact_force')
+
+    mx_grp = mx.tree_replace({'opt._impl.disableactuator': 1 << 1})
+    dx_grp = mjx.inverse(mx_grp, dx_act)
+    _assert_eq(dx_grp._impl.efc_force[1], -0.5, 'grp_force')
+
 
 if __name__ == '__main__':
   absltest.main()

@@ -1523,6 +1523,7 @@ TEST_F(ActuatorTest, ActuatorGravcomp) {
     </sensor>
   </mujoco>
   )";
+  mock_warning_handler.ExpectWarnings("actuatorgravcomp");
   MjModelPtr model = LoadModelFromString(xml);
   MjDataPtr data = MakeData(model);
 
@@ -1604,6 +1605,282 @@ TEST_F(ActuatorTest, ActuatorGravcompNoActuators) {
   mj_forward(model.get(), data.get());
   EXPECT_EQ(data->qfrc_actuator[0], 0);
   EXPECT_EQ(data->qfrc_passive[0], 0);
+}
+
+// Per-actuator gravcomp with positive/negative gear, clamping, sensors,
+// multi-actuator jnt_actuatorid == -2, and group/global disable.
+TEST_F(ActuatorTest, ActuatorGravcompAttr) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body gravcomp="1">
+        <joint name="j_pos" type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+      </body>
+      <body pos="1 0 0" gravcomp="1">
+        <joint name="j_neg" axis="0 1 0"/>
+        <geom pos="0.5 0 0" size=".05" mass="2"/>
+      </body>
+      <body pos="2 0 0" gravcomp="1">
+        <joint name="j_multi" type="slide" axis="0 0 1"
+          actuatorfrcrange="-8 8"/>
+        <geom size=".05" mass="1"/>
+      </body>
+      <body pos="3 0 0" gravcomp="1">
+        <joint name="j_passive" type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor name="a_pos" joint="j_pos" gear="2.5" forcerange="-5 5"
+        group="1" gravcomp="true"/>
+      <motor name="a_neg" jointinparent="j_neg" gear="-2" forcerange="-6 6"
+        group="2" gravcomp="true"/>
+      <motor name="a_aux" joint="j_multi" damping="0.5"/>
+      <motor name="a_multi" joint="j_multi" gear="2" forcerange="-10 10"
+        gravcomp="true"/>
+      <motor name="a_passive" joint="j_passive" gear="4"/>
+    </actuator>
+    <sensor>
+      <actuatorfrc actuator="a_pos"/>
+      <jointactuatorfrc joint="j_pos"/>
+      <actuatorfrc actuator="a_neg"/>
+      <jointactuatorfrc joint="j_neg"/>
+    </sensor>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+
+  // j_pos has single actuator, j_multi has two (damping + gravcomp -> -2),
+  // j_passive has none (-1)
+  EXPECT_EQ(model->jnt_actuatorid[0], 0);
+  EXPECT_EQ(model->jnt_actuatorid[1], 1);
+  EXPECT_EQ(model->jnt_actuatorid[2], -2);
+  EXPECT_EQ(model->jnt_actuatorid[3], -1);
+
+  // unclamped: j_pos qfrc_gravcomp = +10, gear = 2.5 -> tau_gc = +4
+  // j_neg: mass 2 at x = 0.5, g = -10, axis +y -> qfrc_gravcomp = -10,
+  // gear = -2 -> tau_gc = +5
+  // j_multi: qfrc_gravcomp = +10, gear = 2 -> tau_gc = +5, clamped at joint
+  // actuatorfrcrange to +8; j_passive remains passive (+10)
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[0], 0);
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 4);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 10);
+  EXPECT_MJTNUM_EQ(data->sensordata[0], 4);
+  EXPECT_MJTNUM_EQ(data->sensordata[1], 10);
+  EXPECT_NEAR(data->qacc[0], 0, MjTol(1e-12, 1e-6));
+
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[1], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_gravcomp[1], -10);
+  EXPECT_MJTNUM_EQ(data->actuator_force[1], 5);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[1], -10);
+  EXPECT_MJTNUM_EQ(data->sensordata[2], 5);
+  EXPECT_MJTNUM_EQ(data->sensordata[3], -10);
+  EXPECT_NEAR(data->qacc[1], 0, MjTol(1e-12, 1e-6));
+
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[2], 0);
+  EXPECT_MJTNUM_EQ(data->actuator_force[3], 5);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[2], 8);
+
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[3], 10);
+  EXPECT_MJTNUM_EQ(data->actuator_force[4], 0);
+
+  // forcerange clamps ctrl + tau_gc in actuator space (4 + 3 -> 5, 5 + 3 -> 6)
+  data->ctrl[0] = 3;
+  data->ctrl[1] = 3;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 5);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 12.5);
+  EXPECT_MJTNUM_EQ(data->sensordata[0], 5);
+  EXPECT_MJTNUM_EQ(data->sensordata[1], 12.5);
+  EXPECT_MJTNUM_EQ(data->actuator_force[1], 6);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[1], -12);
+  EXPECT_MJTNUM_EQ(data->sensordata[2], 6);
+  EXPECT_MJTNUM_EQ(data->sensordata[3], -12);
+
+  // disabling group 1 drops a_pos gravcomp without leaking into qfrc_passive
+  data->ctrl[0] = 0;
+  data->ctrl[1] = 0;
+  model->opt.disableactuator = 1 << 1;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[0], 0);
+  EXPECT_MJTNUM_EQ(data->qacc[0], -10);
+  EXPECT_MJTNUM_EQ(data->actuator_force[1], 5);
+
+  // disabling actuation globally drops all actuator gravcomp, not passive
+  model->opt.disableactuator = 0;
+  model->opt.disableflags |= mjDSBL_ACTUATION;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[0], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[2], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[2], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[3], 10);
+
+  // disabling gravity zeroes gravcomp even if mj_fwdActuation is called alone
+  model->opt.disableflags = mjDSBL_GRAVITY;
+  mj_fwdActuation(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 0);
+
+  // enabling actuator_gravcomp at runtime followed by mj_setConst updates
+  // jnt_actuatorid and moves j_passive out of qfrc_passive
+  model->opt.disableflags = 0;
+  model->actuator_gravcomp[4] = 1;
+  mj_setConst(model.get(), data.get());
+  mj_resetData(model.get(), data.get());
+  EXPECT_EQ(model->jnt_actuatorid[3], 4);
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[3], 0);
+  EXPECT_MJTNUM_EQ(data->actuator_force[4], 2.5);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[3], 10);
+
+  // Zeroing the gear at runtime drops compensation, not the motor command.
+  model->actuator_gear[0] = 0;
+  data->ctrl[0] = 3;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 3);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 0);
+  EXPECT_MJTNUM_EQ(data->qacc[0], -10);
+}
+
+// Per-actuator gravcomp on dcmotor: setpoint mode (Vmax, thermal i^2 R,
+// stateful current, group disable) and pure input="voltage" mode.
+TEST_F(ActuatorTest, ActuatorGravcompDCMotor) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body gravcomp="1">
+        <joint name="j_therm" type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+      </body>
+      <body pos="1 0 0" gravcomp="1">
+        <joint name="j_vmax" type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+      </body>
+      <body pos="2 0 0" gravcomp="1">
+        <joint name="j_ind" type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+      </body>
+      <body pos="3 0 0" gravcomp="1">
+        <joint name="j_volt" type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <!-- tau_gc = 10 / 2 = 5, K = 2, R = 4 -> i = 2.5, V = 10 -->
+      <dcmotor name="a_therm" joint="j_therm" gear="2" motorconst="2"
+        resistance="4" thermal="10 5" input="pos vel" controller="1 0 0"
+        gravcomp="true"/>
+      <!-- tau_gc = 10 / 2 = 5 -> V_raw = 10, clamped by Vmax = 6 -> F = 3 -->
+      <dcmotor name="a_vmax" joint="j_vmax" gear="2" motorconst="2"
+        resistance="4" input="pos vel" controller="1 0 0 0 0 6"
+        gravcomp="true"/>
+      <!-- stateful current: te = 0.01, V = 10, i_dot = (10/4) / 0.01 = 250 -->
+      <dcmotor name="a_ind" joint="j_ind" gear="2" motorconst="2"
+        resistance="4" inductance="0 0.01" input="pos" controller="1"
+        group="1" gravcomp="true"/>
+      <!-- pure voltage: tau_gc = 10 / 2 = 5 -> V_gc = 10, saturation = 6 -->
+      <dcmotor name="a_volt" joint="j_volt" gear="2" motorconst="2"
+        resistance="4" ctrlrange="-1 1" saturation="6" gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+
+  mj_forward(model.get(), data.get());
+
+  // thermal: R * i^2 / C = 4 * 2.5^2 / 5 = 5 K/s, exact gravity balance
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[0], 0);
+  EXPECT_MJTNUM_EQ(data->actuator_force[0], 5);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[0], 10);
+  EXPECT_MJTNUM_EQ(data->act_dot[model->actuator_actadr[0]], 5);
+
+  // Vmax clamp: V = 6 -> F = (K/R)*V = 3, qfrc_actuator = 6
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[1], 0);
+  EXPECT_MJTNUM_EQ(data->actuator_force[1], 3);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[1], 6);
+
+  // stateful current: i_dot = 250, actearly gives i_next = 2.5*(1 - exp(-0.2))
+  int ind_adr = model->actuator_actadr[2];
+  mjtNum expected_i =
+      static_cast<mjtNum>(2.5) *
+      (1 - mju_exp(-model->opt.timestep / static_cast<mjtNum>(0.01)));
+  EXPECT_MJTNUM_EQ(data->act_dot[ind_adr], 250);
+  EXPECT_NEAR(data->actuator_force[2], 2 * expected_i, MjTol(1e-13, 1e-5));
+
+  // pure voltage at rest with ctrl = 0: V = 10 -> F = 5, qfrc_actuator = 10
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[3], 0);
+  EXPECT_MJTNUM_EQ(data->actuator_force[3], 5);
+  EXPECT_MJTNUM_EQ(data->qfrc_actuator[3], 10);
+
+  // pure voltage: ctrl clamped to 1 before adding V_gc = 10 -> V = 11 -> F =
+  // 5.5; with qvel = 0.5 (actuator_velocity = 1), back-EMF is NOT compensated:
+  // F = (2/4) * (11 - 2*1) = 4.5
+  data->ctrl[model->actuator_ctrladr[3]] = 5;
+  data->qvel[3] = 0.5;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[3], 4.5);
+
+  // pure voltage: negative velocity pushes electrical force past saturation 6
+  data->qvel[3] = -2;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[3], 6);
+
+  // disabling group 1 drops stateful dcmotor force and freezes its current
+  model->opt.disableactuator = 1 << 1;
+  mj_step(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->actuator_force[2], 0);
+  EXPECT_MJTNUM_EQ(data->qfrc_passive[2], 0);
+  EXPECT_MJTNUM_EQ(data->act[ind_adr], 0);
+}
+
+// Forward and inverse dynamics agree when actuator/gravcomp is enabled.
+TEST_F(ActuatorTest, ActuatorGravcompFwdInv) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body gravcomp="1">
+        <joint name="j0" axis="0 1 0" range="-0.1 0.1" damping="0.5"/>
+        <geom pos="0.5 0 0" size=".05" mass="1.5"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <position joint="j0" gear="2" kp="10" kv="1" forcerange="-20 20"
+        gravcomp="true"/>
+    </actuator>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+
+  for (int integrator : {mjINT_EULER, mjINT_IMPLICITFAST, mjINT_DISCRETE}) {
+    SCOPED_TRACE(integrator);
+    model->opt.integrator = integrator;
+    mj_resetData(model.get(), data.get());
+    // violate joint limit so nefc > 0 and mj_compareFwdInv runs
+    data->qpos[0] = static_cast<mjtNum>(0.15);
+    data->qvel[0] = static_cast<mjtNum>(0.2);
+    data->ctrl[0] = static_cast<mjtNum>(0.1);
+    mj_forward(model.get(), data.get());
+    ASSERT_GT(data->nefc, 0);
+    EXPECT_NE(data->qfrc_gravcomp[0], 0);
+    mj_compareFwdInv(model.get(), data.get());
+    EXPECT_NEAR(data->solver_fwdinv[0], 0, MjTol(1e-10, 1e-3));
+    EXPECT_NEAR(data->solver_fwdinv[1], 0, MjTol(1e-10, 1e-3));
+  }
 }
 
 // Check that dampratio works as expected
@@ -2849,6 +3126,300 @@ TEST_F(DCMotorTest, LuGreBristleSpring) {
   mj_forward(model.get(), data.get());
 
   EXPECT_NEAR(data->actuator_force[0], -sigma0 * X, MjTol(1e-12, 1e-5));
+}
+
+TEST_F(DCMotorTest, ThermalCurrentClamp) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="joint"/>
+        <geom size="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <dcmotor name="stateless" joint="joint" motorconst="0.5" resistance="2"
+               saturation="0 3" thermal="10 5 0 0 25 25"/>
+      <dcmotor name="stateful" joint="joint" motorconst="0.5" resistance="2"
+               inductance="0.01" saturation="0 3" thermal="10 5 0 0 25 25"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  const double R = 2.0, C = 5.0, RT = 10.0;
+  const int adr0 = model->actuator_actadr[0];
+  const int adr1 = model->actuator_actadr[1];
+  ASSERT_EQ(model->actuator_actnum[0], 1);
+  ASSERT_EQ(model->actuator_actnum[1], 2);
+
+  // Use an asymmetric forcerange [-0.5, 1.5] -> current bounds [-1, 3].
+  model->actuator_forcerange[0] = -0.5;
+  model->actuator_forcerange[2] = -0.5;
+
+  // Positive saturation: stateless V/R = 10 and stateful act = 10 clamp to 3.
+  data->ctrl[0] = 20.0;
+  data->ctrl[1] = 20.0;
+  data->act[adr0] = 5.0;
+  data->act[adr1] = 5.0;
+  data->act[adr1 + 1] = 10.0;
+  mj_forward(model.get(), data.get());
+  const double expected_pos = (R * 3.0 * 3.0 - 5.0 / RT) / C;
+  EXPECT_NEAR(data->act_dot[adr0], expected_pos, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(data->act_dot[adr1], expected_pos, MjTol(1e-12, 1e-5));
+
+  // Negative saturation: clamps to -1, not -3.
+  data->ctrl[0] = -20.0;
+  data->act[adr1 + 1] = -8.0;
+  mj_forward(model.get(), data.get());
+  const double expected_neg = (R * 1.0 * 1.0 - 5.0 / RT) / C;
+  EXPECT_NEAR(data->act_dot[adr0], expected_neg, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(data->act_dot[adr1], expected_neg, MjTol(1e-12, 1e-5));
+
+  // Unclamped interior current: V/R = 2 and stateful act = 2.
+  data->ctrl[0] = 4.0;
+  data->act[adr1 + 1] = 2.0;
+  mj_forward(model.get(), data.get());
+  const double expected_mid = (R * 2.0 * 2.0 - 5.0 / RT) / C;
+  EXPECT_NEAR(data->act_dot[adr0], expected_mid, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(data->act_dot[adr1], expected_mid, MjTol(1e-12, 1e-5));
+
+  // Zero motor constant skips the force-to-current clamp without dividing by 0.
+  model->actuator_gainprm[1] = 0;
+  data->ctrl[0] = 20.0;
+  mj_forward(model.get(), data.get());
+  EXPECT_NEAR(data->act_dot[adr0], (R * 10.0 * 10.0 - 5.0 / RT) / C,
+              MjTol(1e-12, 1e-5));
+}
+
+TEST_F(DCMotorTest, ThermalResistanceFloor) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="joint"/>
+        <geom size="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <dcmotor name="stateless" joint="joint" motorconst="0.5" resistance="2"
+               thermal="10 5 0 0.004 25 25"/>
+      <dcmotor name="clamped" joint="joint" motorconst="0.5" resistance="2"
+               saturation="0 2" thermal="10 5 0 0.004 25 25"/>
+      <dcmotor name="stateful" joint="joint" motorconst="0.5" resistance="2"
+               inductance="0.01" saturation="0 2" thermal="10 5 0 0.004 25 25"/>
+      <general joint="joint" dyntype="dcmotor" gaintype="dcmotor"
+               actearly="true" dynprm="0.5" gainprm="0 1"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  const int adr0 = model->actuator_actadr[0];
+  const int adr1 = model->actuator_actadr[1];
+  const int adr2 = model->actuator_actadr[2];
+  const mjtNum RT = 10, C = 5, te = static_cast<mjtNum>(0.005);
+
+  // Without a thermal state, the low-level actuator has R = 0 and te = 0.5.
+  data->ctrl[3] = mjMINVAL;
+  mj_forward(model.get(), data.get());
+  EXPECT_MJTNUM_EQ(data->act_dot[model->actuator_actadr[3]], 2);
+
+  // 1 + 0.004 * (-250) == 0, and 1 + 0.004 * (-300) < 0.
+  for (mjtNum dT : {static_cast<mjtNum>(-250), static_cast<mjtNum>(-300)}) {
+    data->act[adr0] = dT;
+    data->act[adr1] = dT;
+    data->act[adr2] = dT;
+    data->act[adr2 + 1] = 1;
+    data->ctrl[0] = 0;
+    data->ctrl[1] = 1;
+    data->ctrl[2] = 100 * mjMINVAL;
+    mj_forward(model.get(), data.get());
+
+    EXPECT_TRUE(std::isfinite(data->act_dot[adr0]));
+    EXPECT_NEAR(data->act_dot[adr0], -dT / (RT * C), MjTol(1e-12, 1e-5));
+
+    // With R floored to mjMINVAL, clamped Joule heating stays non-negative.
+    EXPECT_NEAR(data->act_dot[adr1], (mjMINVAL * 4 - dT / RT) / C,
+                MjTol(1e-12, 1e-5));
+
+    // Stateful current equation also sees the floored positive resistance.
+    mjtNum expected_idot = (data->ctrl[2] / mjMINVAL - 1) / te;
+    EXPECT_TRUE(std::isfinite(data->act_dot[adr2 + 1]));
+    EXPECT_GT(data->act_dot[adr2 + 1], 0);
+    EXPECT_NEAR(data->act_dot[adr2 + 1], expected_idot, MjTol(1e-8, 1e-1));
+  }
+}
+
+TEST_F(DCMotorTest, DisabledActuatorFreezesAllStates) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="joint"/>
+        <geom size="1" mass="1e4"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <dcmotor joint="joint" group="1" input="pos vel"
+               motorconst="0.5" resistance="2" inductance="0.01"
+               controller="2 1 0.5 10 5" thermal="10 5 0 0.004 25 25"
+               lugre="100 1 0.5 0.7 10"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  // Slot order: slew, integral, temperature, bristle, current.
+  ASSERT_EQ(model->actuator_actnum[0], 5);
+  const int adr = model->actuator_actadr[0];
+  const std::array<mjtNum, 5> init = {
+      static_cast<mjtNum>(0.2), static_cast<mjtNum>(0.5),
+      static_cast<mjtNum>(1.0), static_cast<mjtNum>(0.001),
+      static_cast<mjtNum>(0.3)};
+  for (int k = 0; k < 5; k++) {
+    data->act[adr + k] = init[k];
+  }
+  data->qvel[0] = 1.5;
+  data->ctrl[0] = 5.0;
+
+  model->opt.disableactuator = 1 << 1;
+  mj_step(model.get(), data.get());
+  for (int k = 0; k < 5; k++) {
+    EXPECT_MJTNUM_EQ(data->act[adr + k], init[k]) << "slot=" << k;
+  }
+
+  // Re-enabling advances every slot, including the LuGre bristle (slot 3).
+  model->opt.disableactuator = 0;
+  mj_step(model.get(), data.get());
+  for (int k = 0; k < 5; k++) {
+    EXPECT_NE(data->act[adr + k], init[k]) << "slot=" << k;
+  }
+}
+
+TEST_F(DCMotorTest, IronSaturation) {
+  // TQ ILM-E50x14-like parameters: K = 0.105, i = 20.4 A, tau_sat = 2.44 N*m
+  // gives ~1.72 N*m (~20% below linear K*i = 2.142 N*m).
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.001"/>
+    <worldbody>
+      <body>
+        <joint name="joint"/>
+        <geom size="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <dcmotor name="stateless" joint="joint" motorconst="0.105" resistance="1"
+               ironsat="2.44" thermal="10 2 0 0 25 25"/>
+      <dcmotor name="stateful" joint="joint" motorconst="0.105" resistance="1"
+               inductance="0.002" ironsat="2.44" cogging="0.3 4 0.2"/>
+      <dcmotor name="ilim" joint="joint" motorconst="0.105" resistance="1"
+               ironsat="2.44" saturation="0 20.4" thermal="10 2 0 0 25 25"/>
+      <dcmotor name="tlim" joint="joint" motorconst="0.105" resistance="1"
+               ironsat="2.44" saturation="1.5 20.4" thermal="10 2 0 0 25 25"/>
+      <dcmotor name="tlim_high" joint="joint" motorconst="0.105" resistance="1"
+               ironsat="2.44" saturation="3.0 0" thermal="10 2 0 0 25 25"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  const double K = 0.105, R = 1.0, tau_sat = 2.44, C = 2.0;
+  const double i_peak = 20.4;
+  const double tau_peak = tau_sat * std::tanh(K * i_peak / tau_sat);
+  EXPECT_NEAR(tau_peak, 1.72, 0.01);
+  EXPECT_NEAR(tau_peak / (K * i_peak), 0.80, 0.01);
+
+  // Zero new activation states for ironsat.
+  EXPECT_EQ(model->actuator_actnum[0], 1);
+  EXPECT_EQ(model->actuator_actnum[1], 1);
+
+  // saturation:current compiles through tanh; saturation:torque takes
+  // precedence.
+  EXPECT_NEAR(model->actuator_forcerange[2 * 2 + 1], tau_peak,
+              MjTol(1e-12, 1e-5));
+  EXPECT_MJTNUM_EQ(model->actuator_forcerange[2 * 3 + 1], 1.5);
+
+  // Stateless with back-EMF and odd symmetry; stateful with actearly + cogging.
+  data->qpos[0] = 0.25;
+  data->qvel[0] = 2.0;
+  data->ctrl[0] = i_peak * R + K * 2.0;
+  data->ctrl[1] = 25.0;
+  data->act[model->actuator_actadr[1]] = 10.0;
+  data->ctrl[2] = 50.0 + K * 2.0;  // unclamped i = 50, clamped to 20.4
+  data->ctrl[3] = 50.0 + K * 2.0;  // clamped to atanh(1.5 / 2.44) * 2.44 / K
+  data->ctrl[4] = 50.0 + K * 2.0;  // tau_max = 3.0 >= tau_sat: no clamp
+  mj_forward(model.get(), data.get());
+
+  EXPECT_NEAR(data->actuator_force[0], tau_peak, MjTol(1e-12, 1e-5));
+  // Thermal heating uses true current i_peak (not naive tau_peak / K).
+  const double i_naive = tau_peak / K;
+  EXPECT_NEAR(data->act_dot[model->actuator_actadr[0]], R * i_peak * i_peak / C,
+              MjTol(1e-10, 1e-3));
+  EXPECT_GT(data->act_dot[model->actuator_actadr[0]],
+            1.5 * R * i_naive * i_naive / C);
+
+  // Stateful: tanh runs on K * next_i before cogging is added.
+  const double te = 0.002, h = model->opt.timestep;
+  const double i_dot = (25.0 / R - K / R * 2.0 - 10.0) / te;
+  const double next_i = 10.0 + i_dot * te * (1 - std::exp(-h / te));
+  const double cog = 0.3 * std::sin(4.0 * 0.25 + 0.2);
+  EXPECT_NEAR(data->actuator_force[1],
+              tau_sat * std::tanh(K * next_i / tau_sat) + cog,
+              MjTol(1e-12, 1e-5));
+
+  // atanh thermal current clamp for ilim and tlim; unclamped for tlim_high.
+  EXPECT_NEAR(data->actuator_force[2], tau_peak, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(data->act_dot[model->actuator_actadr[2]], R * i_peak * i_peak / C,
+              MjTol(1e-10, 1e-3));
+  const double i_tlim = (tau_sat / K) * std::atanh(1.5 / tau_sat);
+  EXPECT_NEAR(data->actuator_force[3], 1.5, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(data->act_dot[model->actuator_actadr[3]], R * i_tlim * i_tlim / C,
+              MjTol(1e-10, 1e-3));
+  EXPECT_NEAR(data->act_dot[model->actuator_actadr[4]], R * 50.0 * 50.0 / C,
+              MjTol(1e-10, 1e-3));
+
+  // Negative drive is odd-symmetric, and tau_max == tau_sat leaves current
+  // unclamped.
+  data->ctrl[0] = -i_peak * R + K * 2.0;
+  data->ctrl[2] = -50.0 + K * 2.0;
+  model->actuator_forcerange[2 * 4 + 0] = -tau_sat;
+  model->actuator_forcerange[2 * 4 + 1] = tau_sat;
+  mj_forward(model.get(), data.get());
+  EXPECT_NEAR(data->actuator_force[0], -tau_peak, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(data->act_dot[model->actuator_actadr[2]], R * i_peak * i_peak / C,
+              MjTol(1e-10, 1e-3));
+  EXPECT_NEAR(data->act_dot[model->actuator_actadr[4]], R * 50.0 * 50.0 / C,
+              MjTol(1e-10, 1e-3));
+
+  // Degenerate unreachable forceranges produce finite (non-NaN) heating.
+  model->actuator_forcerange[2 * 4 + 0] = tau_sat;
+  model->actuator_forcerange[2 * 4 + 1] = 2 * tau_sat;
+  data->ctrl[4] = 5.0 + K * 2.0;
+  mj_forward(model.get(), data.get());
+  EXPECT_TRUE(std::isfinite(data->act_dot[model->actuator_actadr[4]]));
+  EXPECT_NEAR(data->act_dot[model->actuator_actadr[4]], R * 25.0 / C,
+              MjTol(1e-10, 1e-3));
+
+  model->actuator_forcerange[2 * 4 + 0] = -2 * tau_sat;
+  model->actuator_forcerange[2 * 4 + 1] = -tau_sat;
+  mj_forward(model.get(), data.get());
+  EXPECT_TRUE(std::isfinite(data->act_dot[model->actuator_actadr[4]]));
+  EXPECT_NEAR(data->act_dot[model->actuator_actadr[4]], R * 25.0 / C,
+              MjTol(1e-10, 1e-3));
 }
 
 // ----------------------- filterexact actuators -------------------------------
@@ -9555,6 +10126,825 @@ TEST_F(ForwardTest, CapstanRefreshTrefSleep) {
   d->ten_velocity[0] = 1;
   mj_fwdConstraint(m.get(), d.get());
   EXPECT_EQ(d->ten_tref[0], 0);
+}
+
+using ActuatorEfficiencyTest = MujocoTest;
+
+TEST_F(ActuatorEfficiencyTest, GravityCompensationThroughSaturatedMotor) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body gravcomp="1">
+        <joint name="lift" type="slide"/>
+        <geom size=".05" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <dcmotor joint="lift" gear="2" motorconst="1" resistance="1" input="ff"
+               gravcomp="true" ironsat="5" efficiency="0.75 0.5"/>
+    </actuator>
+  </mujoco>
+  )";
+  MjModelPtr m = LoadModelFromString(xml);
+  ASSERT_THAT(m, NotNull());
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // Gravity alone requests 5 N at the motor. The friction bound uses the
+  // delivered joint force, with forward and backdrive losses of 25% and 100%.
+  const mjtNum force = 5 * mju_tanh(1);
+  EXPECT_MJTNUM_EQ(d->qfrc_passive[0], 0);
+  EXPECT_MJTNUM_EQ(d->actuator_force[0], force);
+  ASSERT_EQ(d->nf, 1);
+  EXPECT_MJTNUM_EQ(d->efc_frictionloss[0], 0.625 * 2 * force);
+}
+
+TEST_F(ActuatorEfficiencyTest, ForceLimitBeforeTransmissionLoss) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="j" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <position joint="j" kp="250" forcerange="-25 25" efficiency="0.8"/>
+    </actuator>
+  </mujoco>
+  )";
+  MjModelPtr m = LoadModelFromString(xml);
+  ASSERT_THAT(m, NotNull());
+  MjDataPtr d = MakeData(m);
+  d->ctrl[0] = 1;
+  d->qvel[0] = 5;
+  mj_forward(m.get(), d.get());
+
+  // The motor requests 250 N, delivers 25 N and loses 5 N to friction.
+  EXPECT_MJTNUM_EQ(d->actuator_force[0], 25);
+  EXPECT_NEAR(d->qfrc_constraint[0], -5, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(d->qacc[0], 20, MjTol(1e-12, 1e-5));
+}
+
+TEST_F(ActuatorEfficiencyTest, ForwardAndBackdrive) {
+  static constexpr char kDefaultXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="j" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="j"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr m_def = LoadModelFromString(kDefaultXml, error, sizeof(error));
+  ASSERT_THAT(m_def.get(), NotNull()) << error;
+  EXPECT_EQ(m_def->flg_efficiency, 0);
+  EXPECT_EQ(m_def->jnt_actuatorid[0], -1);
+  MjDataPtr d_def = MakeData(m_def);
+  mj_forward(m_def.get(), d_def.get());
+  EXPECT_EQ(d_def->nf, 0);
+
+  struct Case {
+    const char* attr;
+    double eta_f;
+    double eta_b;
+  };
+  const Case cases[] = {
+      {"0.8", 0.8, 0.8},
+      {"0.7 0.57", 0.7, 0.57},
+      {"0.8 0.8333333333333334", 0.8, 1.0 / 1.2},
+      {"0.6 0.333", 0.6, 0.333},
+  };
+  const mjtNum mass = 2;
+  const mjtNum tol = MjTol(1e-8, 1e-4);
+
+  for (const Case& c : cases) {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <option gravity="0 0 0" tolerance="1e-12"/>
+      <worldbody>
+        <body>
+          <joint name="j" type="slide" axis="1 0 0"/>
+          <geom size="0.1" mass="2"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <motor name="m" joint="j" efficiency=")") +
+                      c.attr + R"("/>
+      </actuator>
+      <sensor>
+        <actuatorfrc actuator="m"/>
+      </sensor>
+    </mujoco>)";
+    MjModelPtr model = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    EXPECT_EQ(model->flg_efficiency, 1);
+    MjDataPtr data = MakeData(model);
+    mjModel* m = model.get();
+    mjData* d = data.get();
+
+    for (mjtNum tau_m : {static_cast<mjtNum>(10), static_cast<mjtNum>(-10)}) {
+      for (mjtNum v : {static_cast<mjtNum>(5), static_cast<mjtNum>(-5)}) {
+        mj_resetData(m, d);
+        d->ctrl[0] = tau_m;
+        d->qvel[0] = v;
+        mj_fwdPosition(m, d);
+        mj_fwdVelocity(m, d);
+        ASSERT_EQ(d->nf, 1);
+        const mjtNum aref0 = d->efc_aref[0];
+
+        mj_forward(m, d);
+        const bool forward_drive = (tau_m * v) > 0;
+        const mjtNum tau_out = forward_drive
+                                   ? static_cast<mjtNum>(c.eta_f) * tau_m
+                                   : tau_m / static_cast<mjtNum>(c.eta_b);
+        const mjtNum f_expected = tau_out - tau_m;
+
+        // Unshifted actuation, smooth, reference, and constraint quantities.
+        EXPECT_NEAR(d->actuator_force[0], tau_m, tol) << c.attr;
+        EXPECT_NEAR(d->sensordata[0], tau_m, tol) << c.attr;
+        EXPECT_NEAR(d->qfrc_actuator[0], tau_m, tol) << c.attr;
+        EXPECT_NEAR(d->qfrc_smooth[0], tau_m, tol) << c.attr;
+        EXPECT_NEAR(d->qacc_smooth[0], tau_m / mass, tol) << c.attr;
+        EXPECT_NEAR(d->efc_aref[0], aref0, tol) << c.attr;
+        EXPECT_NEAR(d->efc_b[0], d->qacc_smooth[0] - aref0, tol) << c.attr;
+        EXPECT_NEAR(d->efc_force[0], f_expected, tol)
+            << c.attr << " tau=" << tau_m << " v=" << v;
+        EXPECT_NEAR(d->qfrc_constraint[0], f_expected, tol) << c.attr;
+        EXPECT_NEAR(mass * d->qacc[0], tau_out, tol) << c.attr;
+        EXPECT_NEAR(mass * d->qacc[0],
+                    d->qfrc_smooth[0] + d->qfrc_constraint[0], tol)
+            << c.attr;
+      }
+    }
+  }
+}
+
+TEST_F(ActuatorEfficiencyTest, StictionDeadbandAndZeroBound) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" tolerance="1e-12"
+            noslip_iterations="20" noslip_tolerance="1e-12"/>
+    <worldbody>
+      <body>
+        <joint name="j" type="slide" axis="1 0 0"
+               solimpfriction="0.9 0.9 0.001"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="j" efficiency="0.7 0.5"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  const mjtNum tol = MjTol(1e-8, 1e-4);
+
+  // tau_m = 10, eta_f = 0.7, eta_b = 0.5 => deadband [7 - base, 20 + base].
+  for (mjtNum base : {static_cast<mjtNum>(0), static_cast<mjtNum>(1.5)}) {
+    m->dof_frictionloss[0] = base;
+    const mjtNum lo = 7 - base;
+    const mjtNum hi = 20 + base;
+    for (mjtNum resist :
+         {lo + 1, static_cast<mjtNum>(10), static_cast<mjtNum>(15), hi - 1}) {
+      mj_resetData(m, d);
+      d->ctrl[0] = 10;
+      d->qfrc_applied[0] = -resist;
+      mj_forward(m, d);
+      EXPECT_NEAR(d->qacc[0], 0, tol) << "base=" << base << " r=" << resist;
+      EXPECT_NEAR(d->efc_force[0], resist - 10, tol);
+    }
+    // Breakaway below lower bound (accelerates forward) and above upper bound.
+    mj_resetData(m, d);
+    d->ctrl[0] = 10;
+    d->qfrc_applied[0] = -(lo - 2);
+    mj_forward(m, d);
+    EXPECT_NEAR(d->qacc[0], 2, tol) << "base=" << base;
+
+    mj_resetData(m, d);
+    d->ctrl[0] = 10;
+    d->qfrc_applied[0] = -(hi + 3);
+    mj_forward(m, d);
+    EXPECT_NEAR(d->qacc[0], -3, tol) << "base=" << base;
+  }
+
+  // Zero-bound row (base == 0, tau_m == 0) is marked SATISFIED under PGS.
+  m->dof_frictionloss[0] = 0;
+  m->opt.solver = mjSOL_PGS;
+  m->opt.noslip_iterations = 0;
+  mj_resetData(m, d);
+  d->ctrl[0] = 0;
+  d->qfrc_applied[0] = 4;
+  mj_forward(m, d);
+  ASSERT_EQ(d->nf, 1);
+  EXPECT_EQ(d->efc_frictionloss[0], 0);
+  EXPECT_EQ(d->efc_force[0], 0);
+  EXPECT_NEAR(d->qacc[0], 4, tol);
+  EXPECT_EQ(d->efc_state[0], mjCNSTRSTATE_SATISFIED);
+  EXPECT_EQ(d->solver[0].nactive, 0);
+}
+
+TEST_F(ActuatorEfficiencyTest, SoftZonePassivityAndNoSlip) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" tolerance="1e-12" noslip_tolerance="1e-18"/>
+    <worldbody>
+      <body>
+        <joint name="j0" type="slide" axis="1 0 0"
+               solimpfriction="0.9 0.9 0.001"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 1 0">
+        <joint name="j1" type="slide" axis="1 0 0"
+               solimpfriction="0.9 0.9 0.001"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="j0" efficiency="0.7 0.57"/>
+      <motor joint="j1" efficiency="0.7 0.57"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  const mjtNum tau_m = 10;
+  const mjtNum tol = MjTol(1e-7, 5e-4);
+
+  // Without noslip: soft-zone creep follows net physical load (never uphill).
+  const mjtNum loads[] = {
+      static_cast<mjtNum>(-10.5),   // -1.05 * tau_m (between -tau_m and mid)
+      static_cast<mjtNum>(-10.0),   // exact balance
+      static_cast<mjtNum>(-12.27),  // near shifted-box midpoint
+  };
+  for (int solver : {mjSOL_PGS, mjSOL_CG, mjSOL_NEWTON}) {
+    m->opt.solver = solver;
+    m->opt.noslip_iterations = 0;
+    for (mjtNum load : loads) {
+      mj_resetData(m, d);
+      d->ctrl[0] = tau_m;
+      d->qfrc_applied[0] = load;
+      mj_forward(m, d);
+      const mjtNum expected = (tau_m + load) / (1 + d->efc_D[0]);
+      EXPECT_NEAR(d->qacc[0], expected, tol)
+          << "solver=" << solver << " load=" << load;
+      if (load < -tau_m) {
+        EXPECT_LT(d->qacc[0], 0);
+      }
+    }
+  }
+
+  // With dual noslip and primal noslip, with and without islands: zero creep.
+  m->opt.noslip_iterations = 25;
+  for (bool disable_island : {false, true}) {
+    if (disable_island) {
+      m->opt.disableflags |= mjDSBL_ISLAND;
+    } else {
+      m->opt.disableflags &= ~mjDSBL_ISLAND;
+    }
+    for (bool primal_noslip : {false, true}) {
+      if (primal_noslip) {
+        m->opt.enableflags |= mjENBL_PRIMALNOSLIP;
+      } else {
+        m->opt.enableflags &= ~mjENBL_PRIMALNOSLIP;
+      }
+      for (int solver : {mjSOL_PGS, mjSOL_CG, mjSOL_NEWTON}) {
+        if (primal_noslip && solver == mjSOL_PGS) continue;
+        m->opt.solver = solver;
+        for (mjtNum load : loads) {
+          mj_resetData(m, d);
+          d->ctrl[0] = tau_m;
+          d->qfrc_applied[0] = load;
+          d->ctrl[1] = -tau_m;
+          d->qfrc_applied[1] = -load;
+          mj_forward(m, d);
+          if (!disable_island) {
+            ASSERT_EQ(d->nisland, 2);
+          }
+          EXPECT_NEAR(d->qacc[0], 0, tol)
+              << "island=" << !disable_island << " primal=" << primal_noslip
+              << " solver=" << solver << " load=" << load;
+          EXPECT_NEAR(d->qacc[1], 0, tol)
+              << "island=" << !disable_island << " primal=" << primal_noslip
+              << " solver=" << solver << " load=" << load;
+          EXPECT_NEAR(d->efc_force[0], -(tau_m + load), tol);
+          EXPECT_NEAR(d->efc_force[1], tau_m + load, tol);
+          EXPECT_NEAR(d->qfrc_constraint[0], d->efc_force[0], tol);
+          EXPECT_NEAR(d->qfrc_constraint[1], d->efc_force[1], tol);
+          EXPECT_EQ(d->efc_aref[0], 0);
+          EXPECT_EQ(d->efc_aref[1], 0);
+        }
+      }
+    }
+  }
+}
+
+TEST_F(ActuatorEfficiencyTest, SolversJacobiansAndIslands) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" tolerance="1e-12" iterations="200"/>
+    <worldbody>
+      <body>
+        <joint name="j0" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 1 0">
+        <joint name="j1" type="slide" axis="1 0 0" frictionloss="0.5"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="0 2 0">
+        <joint name="j2" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1.5"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="j0" efficiency="0.7 0.57"/>
+      <motor joint="j1" efficiency="0.6 0.333"/>
+      <motor joint="j2"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+
+  auto run = [&]() {
+    mj_resetData(m, d);
+    d->ctrl[0] = 10;
+    d->qfrc_applied[0] = static_cast<mjtNum>(-10.5);  // sticking
+    d->ctrl[1] = -8;
+    d->qvel[1] = 3;  // backdriving
+    d->ctrl[2] = 6;  // unconstrained
+    mj_forward(m, d);
+  };
+
+  // Monolithic dense Newton reference.
+  m->opt.solver = mjSOL_NEWTON;
+  m->opt.jacobian = mjJAC_DENSE;
+  m->opt.disableflags |= mjDSBL_ISLAND;
+  run();
+  const std::vector<mjtNum> ref_qacc(d->qacc, d->qacc + 3);
+  const std::vector<mjtNum> ref_qfrc_c(d->qfrc_constraint,
+                                       d->qfrc_constraint + 3);
+  const std::vector<mjtNum> ref_qfrc_s(d->qfrc_smooth, d->qfrc_smooth + 3);
+  const std::vector<mjtNum> ref_qacc_s(d->qacc_smooth, d->qacc_smooth + 3);
+  const std::vector<mjtNum> ref_force(d->efc_force, d->efc_force + 2);
+  const std::vector<mjtNum> ref_aref(d->efc_aref, d->efc_aref + 2);
+  const std::vector<mjtNum> ref_b(d->efc_b, d->efc_b + 2);
+  const mjtNum tol = MjTol(1e-7, 5e-4);
+
+  for (int solver : {mjSOL_PGS, mjSOL_CG, mjSOL_NEWTON}) {
+    for (int jac : {mjJAC_DENSE, mjJAC_SPARSE}) {
+      for (bool disable_island : {false, true}) {
+        m->opt.solver = solver;
+        m->opt.jacobian = jac;
+        if (disable_island) {
+          m->opt.disableflags |= mjDSBL_ISLAND;
+        } else {
+          m->opt.disableflags &= ~mjDSBL_ISLAND;
+        }
+        run();
+        if (!disable_island) {
+          ASSERT_GE(d->nisland, 2);
+          if (solver != mjSOL_PGS) {
+            EXPECT_NE(d->iefc_frictionloss, d->efc_frictionloss);
+          }
+        }
+        for (int i = 0; i < 3; ++i) {
+          EXPECT_NEAR(d->qacc[i], ref_qacc[i], tol)
+              << solver << " " << jac << " " << disable_island << " i=" << i;
+          EXPECT_NEAR(d->qfrc_constraint[i], ref_qfrc_c[i], tol);
+          EXPECT_NEAR(d->qfrc_smooth[i], ref_qfrc_s[i], tol);
+          EXPECT_NEAR(d->qacc_smooth[i], ref_qacc_s[i], tol);
+        }
+        for (int r = 0; r < 2; ++r) {
+          EXPECT_NEAR(d->efc_force[r], ref_force[r], tol);
+          EXPECT_NEAR(d->efc_aref[r], ref_aref[r], tol);
+          EXPECT_NEAR(d->efc_b[r], ref_b[r], tol);
+        }
+      }
+    }
+  }
+
+  // With the refreshed friction bound, sticking beats the smooth start on j0.
+  // Zero iterations expose the per-island warmstart choice.
+  m->opt.disableflags &= ~mjDSBL_ISLAND;
+  m->opt.solver = mjSOL_NEWTON;
+  m->opt.iterations = 0;
+  run();
+  ASSERT_GE(d->nisland, 2);
+  EXPECT_MJTNUM_EQ(d->qacc[0], 0);
+}
+
+TEST_F(ActuatorEfficiencyTest, ForwardSkipIdempotencyAndStepSplit) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" tolerance="1e-12"/>
+    <worldbody>
+      <body>
+        <joint name="j0" type="slide" axis="1 0 0" frictionloss="0.5"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 1 0">
+        <joint name="j1" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="j0" group="0" efficiency="0.7 0.57"/>
+      <motor joint="j1" group="1" efficiency="0.6 0.333"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(model), d_ref = MakeData(model);
+  mjModel* m = model.get();
+  const mjtNum tol = MjTol(1e-10, 1e-4);
+
+  d->qvel[0] = -2;
+  d->qvel[1] = 0;
+  d->qfrc_applied[1] = static_cast<mjtNum>(-5.5);
+  mj_forward(m, d.get());
+
+  struct Step {
+    mjtNum c0, c1;
+    int disable_act;
+    bool dsbl_actuation;
+  };
+  const Step steps[] = {
+      {10, 5, 0, false}, {10, 5, 0, false},      {-7, 5, 0, false},
+      {0, 0, 0, false},  {12, 8, 1 << 1, false}, {12, 8, 0, true},
+      {10, 5, 0, false},
+  };
+  for (const Step& s : steps) {
+    m->opt.disableactuator = s.disable_act;
+    if (s.dsbl_actuation) {
+      m->opt.disableflags |= mjDSBL_ACTUATION;
+    } else {
+      m->opt.disableflags &= ~mjDSBL_ACTUATION;
+    }
+    d->ctrl[0] = s.c0;
+    d->ctrl[1] = s.c1;
+    mj_forwardSkip(m, d.get(), mjSTAGE_VEL, /*skipsensor=*/0);
+
+    mj_resetData(m, d_ref.get());
+    d_ref->qvel[0] = -2;
+    d_ref->qvel[1] = 0;
+    d_ref->qfrc_applied[1] = static_cast<mjtNum>(-5.5);
+    d_ref->ctrl[0] = s.c0;
+    d_ref->ctrl[1] = s.c1;
+    mj_forward(m, d_ref.get());
+
+    for (int i = 0; i < 2; ++i) {
+      EXPECT_NEAR(d->efc_frictionloss[i], d_ref->efc_frictionloss[i], tol);
+      EXPECT_NEAR(d->efc_aref[i], d_ref->efc_aref[i], tol);
+      EXPECT_NEAR(d->efc_b[i], d_ref->efc_b[i], tol);
+      EXPECT_NEAR(d->efc_force[i], d_ref->efc_force[i], tol);
+      EXPECT_NEAR(d->qfrc_smooth[i], d_ref->qfrc_smooth[i], tol);
+      EXPECT_NEAR(d->qacc_smooth[i], d_ref->qacc_smooth[i], tol);
+      EXPECT_NEAR(d->qfrc_constraint[i], d_ref->qfrc_constraint[i], tol);
+      EXPECT_NEAR(d->qacc[i], d_ref->qacc[i], tol);
+    }
+  }
+
+  // mj_step1 / mj_step2 matches mj_step.
+  mj_resetData(m, d.get());
+  mj_resetData(m, d_ref.get());
+  d->qvel[0] = d_ref->qvel[0] = -2;
+  d_ref->ctrl[0] = 10;
+  d_ref->ctrl[1] = 5;
+  mj_step(m, d_ref.get());
+
+  mj_step1(m, d.get());
+  d->ctrl[0] = 10;
+  d->ctrl[1] = 5;
+  mj_step2(m, d.get());
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_NEAR(d->qpos[i], d_ref->qpos[i], tol);
+    EXPECT_NEAR(d->qvel[i], d_ref->qvel[i], tol);
+    EXPECT_NEAR(d->qacc[i], d_ref->qacc[i], tol);
+  }
+}
+
+TEST_F(ActuatorEfficiencyTest, ImplicitStabilityLowBackdrive) {
+  // M = 1, dt = 0.01, kv = 500, eta = (0.6, 0.333): dt*(mu_b - 1)*kv = 5 > 2*M,
+  // so unstabilized implicitfast gives |rho| ~ 1.50 while including (1 -
+  // mu_dif) in the implicit damping gives |rho| ~ 0.50 < 1.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0" tolerance="1e-12">
+      <flag refsafe="disable"/>
+    </option>
+    <worldbody>
+      <body>
+        <joint name="j" type="slide" axis="1 0 0"
+               solreffriction="-10000000 -5000"
+               solimpfriction="0.99 0.99 0.001"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <velocity joint="j" kv="500" efficiency="0.6 0.333"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+
+  const mjtNum dt = m->opt.timestep;
+  const mjtNum kv = 500;
+  const mjtNum mu_f = static_cast<mjtNum>(1.0 - 0.6);
+  const mjtNum mu_b = static_cast<mjtNum>(1.0 / 0.333 - 1.0);
+  const mjtNum mu_dif = (mu_f - mu_b) / 2;
+  const mjtNum rho_expected =
+      1 - dt * (1 + mu_b) * kv / (1 + dt * (1 - mu_dif) * kv);
+  ASSERT_LT(std::abs(rho_expected), 1);
+
+  for (int integ : {mjINT_IMPLICITFAST, mjINT_IMPLICIT, mjINT_DISCRETE}) {
+    m->opt.integrator = integ;
+    mj_resetData(m, d);
+    d->qvel[0] = 1;
+    mj_step(m, d);
+    if (integ == mjINT_DISCRETE) {
+      // Discrete mode bounds friction aref to the implicit step, so the row
+      // sticks smoothly near zero instead of overshooting.
+      EXPECT_LT(std::abs(d->qvel[0]), std::abs(rho_expected));
+    } else {
+      EXPECT_NEAR(d->qvel[0], rho_expected, MjTol(1e-6, 1e-3)) << integ;
+    }
+    for (int s = 1; s < 50; ++s) {
+      mj_step(m, d);
+    }
+    EXPECT_LT(std::abs(d->qvel[0]), static_cast<mjtNum>(1e-6)) << integ;
+  }
+
+  // Verify exact (1 - mu_dif) effective-metric scaling for sliding backdrive
+  // under mjINT_DISCRETE by adding a load that keeps the joint sliding.
+  m->opt.integrator = mjINT_DISCRETE;
+  mj_resetData(m, d);
+  d->qvel[0] = 1;
+  d->qfrc_applied[0] = 1600;
+  mj_forward(m, d);
+  const mjtNum qacc_expected =
+      (1600 - (1 + mu_b) * kv) / (1 + dt * (1 - mu_dif) * kv);
+  EXPECT_NEAR(d->qacc[0], qacc_expected, MjTol(1e-6, 1e-3));
+}
+
+TEST_F(ActuatorEfficiencyTest, DiscreteIntegratorAndSkipSmooth) {
+  // Coupled stiff tendon triggers skip_smooth under mjINT_DISCRETE when
+  // warmstart is enabled; j2 is an unconstrained DOF (exercises mode 2).
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.005" gravity="0 0 0"
+            tolerance="1e-12"/>
+    <worldbody>
+      <body>
+        <joint name="j0" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 1 0">
+        <joint name="j1" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="0 2 0">
+        <joint name="j2" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1.5"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="t" stiffness="100" damping="2">
+        <joint joint="j0" coef="1"/>
+        <joint joint="j1" coef="-1"/>
+      </fixed>
+    </tendon>
+    <actuator>
+      <position joint="j0" kp="20" kv="4" efficiency="0.7 0.5"/>
+      <motor joint="j1" efficiency="0.6 0.4"/>
+      <motor joint="j2"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr d_ws = MakeData(model), d_ref = MakeData(model);
+  mjModel* m = model.get();
+  const mjtNum tol = MjTol(1e-7, 1e-3);
+
+  for (int solver : {mjSOL_NEWTON, mjSOL_CG}) {
+    m->opt.solver = solver;
+    m->opt.iterations = 200;
+    for (bool sliding : {false, true}) {
+      auto init = [&](mjData* d) {
+        mj_resetData(m, d);
+        d->ctrl[0] = 0.5;
+        d->ctrl[1] = 6;
+        d->ctrl[2] = 3;
+        if (sliding) {
+          d->qvel[0] = -2;
+          d->qvel[1] = 2;
+        } else {
+          d->qfrc_applied[0] = static_cast<mjtNum>(-10.5);
+          d->qfrc_applied[1] = static_cast<mjtNum>(-6.5);
+        }
+      };
+      m->opt.disableflags &= ~mjDSBL_WARMSTART;
+      init(d_ws.get());
+      mj_step(m, d_ws.get());
+
+      m->opt.disableflags |= mjDSBL_WARMSTART;
+      init(d_ref.get());
+      mj_step(m, d_ref.get());
+
+      for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(d_ws->qacc[i], d_ref->qacc[i], tol)
+            << solver << " " << sliding << " i=" << i;
+        EXPECT_NEAR(d_ws->qfrc_smooth[i], d_ref->qfrc_smooth[i], tol);
+        EXPECT_NEAR(d_ws->qfrc_constraint[i], d_ref->qfrc_constraint[i], tol);
+      }
+      for (int r = 0; r < d_ref->nf; ++r) {
+        EXPECT_NEAR(d_ws->efc_force[r], d_ref->efc_force[r], tol);
+        EXPECT_NEAR(d_ws->efc_aref[r], d_ref->efc_aref[r], tol);
+      }
+    }
+  }
+}
+
+TEST_F(ActuatorEfficiencyTest, GearTransmissionsActuatorTypesAndFlags) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" tolerance="1e-12"/>
+    <worldbody>
+      <body>
+        <joint name="jg1" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 1 0">
+        <joint name="jg4" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 2 0">
+        <joint name="jgm4" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 3 0">
+        <joint name="jg0" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 4 0">
+        <joint name="jiph"/>
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+      </body>
+      <body pos="0 5 0">
+        <joint name="jips" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 6 0">
+        <joint name="jmulti" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 7 0">
+        <joint name="jt0" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 8 0">
+        <joint name="jt1" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="2"/>
+      </body>
+      <body pos="0 9 0">
+        <joint name="jpos" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 10 0">
+        <joint name="jpid" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body pos="0 11 0">
+        <joint name="jdc" type="slide" axis="1 0 0"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="ten">
+        <joint joint="jt0" coef="1.5"/>
+        <joint joint="jt1" coef="-0.5"/>
+      </fixed>
+    </tendon>
+    <actuator>
+      <motor joint="jg1" efficiency="0.7 0.5"/>
+      <motor joint="jg4" gear="4" efficiency="0.7 0.5"/>
+      <motor joint="jgm4" gear="-4" efficiency="0.7 0.5"/>
+      <motor joint="jg0" gear="0" efficiency="0.7 0.5"/>
+      <motor jointinparent="jiph" efficiency="0.7 0.5"/>
+      <motor jointinparent="jips" efficiency="0.7 0.5"/>
+      <motor joint="jmulti" efficiency="0.8 0.5"/>
+      <motor joint="jmulti" efficiency="0.6 0.5"/>
+      <motor tendon="ten" gear="2" efficiency="0.7 0.5"/>
+      <position joint="jpos" kp="10" efficiency="0.7 0.5"/>
+      <pid joint="jpid" kp="10" kv="0" efficiency="0.7 0.5"/>
+      <dcmotor joint="jdc" motorconst="1" resistance="1" input="voltage"
+               efficiency="0.7 0.5"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  EXPECT_EQ(model->jnt_actuatorid[6], -2);
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  const mjtNum tol = MjTol(1e-7, 1e-4);
+
+  // Gear invariance for the same N * actuator_force = 8, plus gear = 0.
+  d->ctrl[0] = 8;
+  d->ctrl[1] = 2;
+  d->ctrl[2] = -2;
+  d->ctrl[3] = 8;
+  d->qvel[0] = d->qvel[1] = d->qvel[2] = d->qvel[3] = -3;  // backdriving
+
+  // jointinparent hinge and slide (forward driving).
+  d->ctrl[4] = 10;
+  d->ctrl[5] = 10;
+  d->qvel[4] = d->qvel[5] = 3;
+
+  // Multiple actuators on one joint with opposing torques:
+  // a6: tau = +10, mu_f = 0.2, mu_b = 1.0 => floss = 6, shift = -4
+  // a7: tau = -4,  mu_f = 0.4, mu_b = 1.0 => floss = 2.8, shift = +1.2
+  // sum: floss = 8.8, shift = -2.8 => f_- = 6.0, f_+ = 11.6.
+  d->ctrl[6] = 10;
+  d->ctrl[7] = -4;
+  d->qvel[6] = 3;  // r_0 > 0 => f_total = -f_- = -6.0
+
+  // Tendon transmission: tau_m = 2 * 5 = 10, ten_vel = 1.5*2 - 0.5*(-2) = 4 > 0
+  // => f_total = -(1 - 0.7) * 10 = -3.0.
+  d->ctrl[8] = 5;
+  d->qvel[7] = 2;
+  d->qvel[8] = -2;
+
+  // position, pid, dcmotor (all forward driving with tau_m = 10).
+  d->ctrl[m->actuator_ctrladr[9]] = 1;
+  d->qvel[9] = 3;
+  d->ctrl[m->actuator_ctrladr[10]] = 1;
+  d->qvel[10] = 3;
+  d->ctrl[m->actuator_ctrladr[11]] = 13;  // V - K*omega = 13 - 3 = 10
+  d->qvel[11] = 3;
+
+  mj_forward(m, d);
+
+  EXPECT_NEAR(d->qacc[0], 16, tol);
+  EXPECT_NEAR(d->qacc[1], 16, tol);
+  EXPECT_NEAR(d->qacc[2], 16, tol);
+  EXPECT_NEAR(d->qacc[3], 0, tol);
+  EXPECT_NEAR(d->efc_frictionloss[3], 0, tol);
+  EXPECT_NEAR(d->qacc[4], 7, tol);
+  EXPECT_NEAR(d->qacc[5], 7, tol);
+  EXPECT_NEAR(d->efc_frictionloss[6], 8.8, tol);
+  EXPECT_NEAR(d->qfrc_constraint[6], -6.0, tol);
+  EXPECT_NEAR(d->qacc[6], 0, tol);  // (10 - 4) - 6 = 0
+
+  // Tendon row is last (after 10 DOF friction rows).
+  const int r_ten = d->nf - 1;
+  EXPECT_EQ(d->efc_type[r_ten], mjCNSTR_FRICTION_TENDON);
+  EXPECT_NEAR(d->efc_force[r_ten], -3.0, tol);
+  EXPECT_NEAR(d->qfrc_constraint[7], static_cast<mjtNum>(1.5) * -3.0, tol);
+  EXPECT_NEAR(d->qfrc_constraint[8], static_cast<mjtNum>(-0.5) * -3.0, tol);
+
+  EXPECT_NEAR(d->qacc[9], 7, tol);
+  EXPECT_NEAR(d->qacc[10], 7, tol);
+  EXPECT_NEAR(d->qacc[11], 7, tol);
+
+  // mjDSBL_FRICTIONLOSS disables both floss_add and shift.
+  m->opt.disableflags |= mjDSBL_FRICTIONLOSS;
+  mj_forward(m, d);
+  EXPECT_EQ(d->nf, 0);
+  EXPECT_NEAR(d->qacc[0], 8, tol);
+  EXPECT_NEAR(d->qacc[9], 10, tol);
+  EXPECT_NEAR(d->qfrc_constraint[0], 0, tol);
 }
 
 }  // namespace

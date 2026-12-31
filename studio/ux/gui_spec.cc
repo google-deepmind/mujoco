@@ -51,6 +51,9 @@ namespace mujoco::studio {
 static int GetElementIndexInSpec(mjsElement* element) {
   int n = 0;
   mjSpec* spec = mjs_getSpec(element);
+  if (!spec) {
+    return -1;
+  }
   mjsElement* iter = mjs_firstElement(spec, element->elemtype);
   while (iter) {
     if (iter == element) {

@@ -95,7 +95,7 @@ std::string BuildAllHitXml(std::string_view geom_type, int ngeom) {
   return xml;
 }
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_RaySceneSensors(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_RaySceneSensors(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   char error[1024] = "";
   MjModelPtr m = LoadModelFromString(kRaySceneXml, error, sizeof(error));
@@ -112,7 +112,7 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_RaySceneSensors(benchmark::State& state) {
 }
 BENCHMARK(BM_RaySceneSensors);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_RayScene16Rays(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_RayScene16Rays(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   char error[1024] = "";
   MjModelPtr m = LoadModelFromString(kRaySceneXml, error, sizeof(error));
@@ -184,22 +184,22 @@ void RunAllHitBenchmark(benchmark::State& state, std::string_view geom_type) {
   state.SetItemsProcessed(state.iterations());
 }
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_RayAllHitSphere(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_RayAllHitSphere(benchmark::State& state) {
   RunAllHitBenchmark(state, "sphere");
 }
 BENCHMARK(BM_RayAllHitSphere)->Arg(1)->Arg(2)->Arg(4);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_RayAllHitCylinder(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_RayAllHitCylinder(benchmark::State& state) {
   RunAllHitBenchmark(state, "cylinder");
 }
 BENCHMARK(BM_RayAllHitCylinder)->Arg(1)->Arg(2)->Arg(4);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_RayAllHitBox(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_RayAllHitBox(benchmark::State& state) {
   RunAllHitBenchmark(state, "box");
 }
 BENCHMARK(BM_RayAllHitBox)->Arg(1)->Arg(2)->Arg(4);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_RayAllHitMesh(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_RayAllHitMesh(benchmark::State& state) {
   RunAllHitBenchmark(state, "mesh");
 }
 BENCHMARK(BM_RayAllHitMesh)->Arg(1)->Arg(2)->Arg(4);

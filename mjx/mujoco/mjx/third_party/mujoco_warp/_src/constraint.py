@@ -13,6 +13,7 @@
 # limitations under the License.
 # ==============================================================================
 
+import dataclasses
 import functools
 from typing import Optional, Tuple
 
@@ -140,6 +141,32 @@ def _flex_awake(
     if body_treeid[b] >= 0 and body_awake_in[worldid, b] == SleepState.AWAKE:
       return True
   return False
+
+
+@wp.func
+def _add_actuator_efficiency(
+  # Model:
+  opt_disableactuator: int,
+  actuator_efficiency: wp.array2d[wp.vec2],
+  actuator_group: wp.array[int],
+  actuator_gear: wp.array2d[wp.spatial_vector],
+  # Data in:
+  actuator_force_in: wp.array2d[float],
+  # In:
+  worldid: int,
+  actid: int,
+  disable_actuator: bool,
+) -> wp.vec2:
+  eta = actuator_efficiency[worldid % actuator_efficiency.shape[0], actid]
+  if eta[0] >= 1.0 and eta[1] >= 1.0:
+    return wp.vec2(0.0, 0.0)
+  if disable_actuator and util_misc.actuator_disabled(opt_disableactuator, actuator_group[actid]):
+    return wp.vec2(0.0, 0.0)
+  tau_m = actuator_force_in[worldid, actid] * actuator_gear[worldid % actuator_gear.shape[0], actid][0]
+  if tau_m == 0.0:
+    return wp.vec2(0.0, 0.0)
+  mu = support.actuator_efficiency_mu(eta)
+  return wp.vec2(mu[0] * wp.abs(tau_m), mu[1] * tau_m)
 
 
 @wp.kernel
@@ -2269,7 +2296,7 @@ def _equality_flexstrain(is_sparse: bool, newton: bool, is_discrete: bool = Fals
 
 
 @cache_kernel
-def _friction_dof(is_sparse: bool, is_discrete: bool = False, enable_sleep: bool = False):
+def _friction_dof(is_sparse: bool, is_discrete: bool = False, enable_sleep: bool = False, flg_efficiency: bool = False):
   # sparse Newton adds these rows to the Hessian diagonal directly, so they get no JTDAJ block
 
   @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
@@ -2278,12 +2305,17 @@ def _friction_dof(is_sparse: bool, is_discrete: bool = False, enable_sleep: bool
     nv: int,
     opt_timestep: wp.array[float],
     opt_disableflags: int,
+    jnt_actuatorid: wp.array[int],
     dof_bodyid: wp.array[int],
+    dof_jntid: wp.array[int],
     dof_treeid: wp.array[int],
     dof_solref: wp.array2d[wp.vec2],
     dof_solimp: wp.array2d[vec5],
     dof_frictionloss: wp.array2d[float],
     dof_invweight0: wp.array2d[float],
+    actuator_trntype: wp.array[int],
+    actuator_trnid: wp.array[wp.vec2i],
+    actuator_efficiency: wp.array2d[wp.vec2],
     # Data in:
     qvel_in: wp.array2d[float],
     body_awake_in: wp.array2d[int],
@@ -2318,7 +2350,20 @@ def _friction_dof(is_sparse: bool, is_discrete: bool = False, enable_sleep: bool
     dof_frictionloss_id = worldid % dof_frictionloss.shape[0]
 
     # as island discovery tests it (a NaN makes no row)
-    if not (dof_frictionloss[dof_frictionloss_id, dofid] > 0.0):
+    has_fric = dof_frictionloss[dof_frictionloss_id, dofid] > 0.0
+    if wp.static(flg_efficiency):
+      if not has_fric:
+        jntid = dof_jntid[dofid]
+        has_fric = support.actuator_has_efficiency(
+          actuator_trntype,
+          actuator_trnid,
+          actuator_efficiency,
+          worldid,
+          int(ObjType.JOINT.value),
+          jntid,
+          jnt_actuatorid[jntid],
+        )
+    if not has_fric:
       dof_frictionadr_out[worldid, dofid] = -1
       return
 
@@ -2422,7 +2467,9 @@ def _friction_dof(is_sparse: bool, is_discrete: bool = False, enable_sleep: bool
 
 
 @cache_kernel
-def _friction_tendon(is_sparse: bool, newton: bool, is_discrete: bool = False, enable_sleep: bool = False):
+def _friction_tendon(
+  is_sparse: bool, newton: bool, is_discrete: bool = False, enable_sleep: bool = False, flg_efficiency: bool = False
+):
   @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
   def kernel(
     # Model:
@@ -2430,6 +2477,7 @@ def _friction_tendon(is_sparse: bool, newton: bool, is_discrete: bool = False, e
     opt_timestep: wp.array[float],
     opt_disableflags: int,
     dof_treeid: wp.array[int],
+    tendon_actuatorid: wp.array[int],
     ten_J_rownnz: wp.array[int],
     ten_J_rowadr: wp.array[int],
     ten_J_colind: wp.array[int],
@@ -2437,6 +2485,9 @@ def _friction_tendon(is_sparse: bool, newton: bool, is_discrete: bool = False, e
     tendon_solimp_fri: wp.array2d[vec5],
     tendon_frictionloss: wp.array2d[float],
     tendon_invweight0: wp.array2d[float],
+    actuator_trntype: wp.array[int],
+    actuator_trnid: wp.array[wp.vec2i],
+    actuator_efficiency: wp.array2d[wp.vec2],
     # Data in:
     qvel_in: wp.array2d[float],
     ten_J_in: wp.array2d[float],
@@ -2474,7 +2525,19 @@ def _friction_tendon(is_sparse: bool, newton: bool, is_discrete: bool = False, e
     tendon_frictionloss_id = worldid % tendon_frictionloss.shape[0]
 
     frictionloss = tendon_frictionloss[tendon_frictionloss_id, tenid]
-    if not (frictionloss > 0.0):
+    has_fric = frictionloss > 0.0
+    if wp.static(flg_efficiency):
+      if not has_fric:
+        has_fric = support.actuator_has_efficiency(
+          actuator_trntype,
+          actuator_trnid,
+          actuator_efficiency,
+          worldid,
+          int(ObjType.TENDON.value),
+          tenid,
+          tendon_actuatorid[tenid],
+        )
+    if not has_fric:
       return
 
     rows_tree0 = int(-1)
@@ -6898,18 +6961,23 @@ def _make_rows(
 
     if contacts is not True and not (m.opt.disableflags & types.DisableBit.FRICTIONLOSS):
       wp.launch(
-        _friction_dof(m.is_sparse, is_discrete, enable_sleep),
+        _friction_dof(m.is_sparse, is_discrete, enable_sleep, bool(m.flg_efficiency)),
         dim=(d.nworld, m.nv),
         inputs=[
           m.nv,
           m.opt.timestep,
           m.opt.disableflags,
+          m.jnt_actuatorid,
           m.dof_bodyid,
+          m.dof_jntid,
           m.dof_treeid,
           m.dof_solref,
           m.dof_solimp,
           m.dof_frictionloss,
           m.dof_invweight0,
+          m.actuator_trntype,
+          m.actuator_trnid,
+          m.actuator_efficiency,
           d.qvel,
           d.body_awake,
           tree_island,
@@ -6940,13 +7008,14 @@ def _make_rows(
       )
 
       wp.launch(
-        _friction_tendon(m.is_sparse, newton, is_discrete, enable_sleep),
+        _friction_tendon(m.is_sparse, newton, is_discrete, enable_sleep, bool(m.flg_efficiency)),
         dim=(d.nworld, m.ntendon),
         inputs=[
           m.nv,
           m.opt.timestep,
           m.opt.disableflags,
           m.dof_treeid,
+          m.tendon_actuatorid,
           m.ten_J_rownnz,
           m.ten_J_rowadr,
           m.ten_J_colind,
@@ -6954,6 +7023,9 @@ def _make_rows(
           m.tendon_solimp_fri,
           m.tendon_frictionloss,
           m.tendon_invweight0,
+          m.actuator_trntype,
+          m.actuator_trnid,
+          m.actuator_efficiency,
           d.qvel,
           d.ten_J,
           d.tree_awake,
@@ -7185,7 +7257,10 @@ def _make_rows(
       )
 
     # contact
-    has_flex = m.has_flex_geom_contact or m.has_flex_selfcollide or m.has_flex_flex_contact
+    if m.opt.enableflags & types.EnableBit.IPC:
+      has_flex = m.has_flex_geom_contact_ipc or m.has_flex_selfcollide_ipc or m.has_flex_flex_contact_ipc
+    else:
+      has_flex = m.has_flex_geom_contact or m.has_flex_selfcollide_native or m.has_flex_flex_contact
     if contacts is not False and not (m.opt.disableflags & types.DisableBit.CONTACT) and (m.ngeom > 0 or has_flex):
       nmaxdim = int(m.nmaxpyramid) if m.opt.cone == types.ConeType.PYRAMIDAL else int(m.nmaxcondim)
 
@@ -7742,7 +7817,7 @@ def _island_discover_contacts(cone_type: types.ConeType, flg_adhesion: bool, flg
 
 
 @cache_kernel
-def _island_discover_sources(ntree: int, chunk: int, enable_sleep: bool):
+def _island_discover_sources(ntree: int, chunk: int, enable_sleep: bool, flg_efficiency: bool = False):
   """Islands from a world's active non-contact constraints, a block per world, without their rows.
 
   As mj_island reads the constraints: each active source's trees are merged and its rows counted
@@ -7760,21 +7835,27 @@ def _island_discover_sources(ntree: int, chunk: int, enable_sleep: bool):
     jnt_qposadr: wp.array[int],
     jnt_dofadr: wp.array[int],
     jnt_bodyid: wp.array[int],
+    jnt_actuatorid: wp.array[int],
     jnt_range: wp.array2d[wp.vec2],
     jnt_margin: wp.array2d[float],
     dof_bodyid: wp.array[int],
+    dof_jntid: wp.array[int],
     dof_treeid: wp.array[int],
     dof_frictionloss: wp.array2d[float],
     site_bodyid: wp.array[int],
     eq_obj1id: wp.array[int],
     eq_obj2id: wp.array[int],
     eq_objtype: wp.array[int],
+    tendon_actuatorid: wp.array[int],
     ten_J_rownnz: wp.array[int],
     ten_J_rowadr: wp.array[int],
     ten_J_colind: wp.array[int],
     tendon_range: wp.array2d[wp.vec2],
     tendon_margin: wp.array2d[float],
     tendon_frictionloss: wp.array2d[float],
+    actuator_trntype: wp.array[int],
+    actuator_trnid: wp.array[wp.vec2i],
+    actuator_efficiency: wp.array2d[wp.vec2],
     jnt_limited_slide_hinge_adr: wp.array[int],
     jnt_limited_ball_adr: wp.array[int],
     eq_connect_adr: wp.array[int],
@@ -7890,12 +7971,35 @@ def _island_discover_sources(ntree: int, chunk: int, enable_sleep: bool):
           )
       elif active and kind == 4:
         active = dof_frictionloss[worldid % dof_frictionloss.shape[0], i] > 0.0
+        if wp.static(flg_efficiency):
+          if not active:
+            jntid = dof_jntid[i]
+            active = support.actuator_has_efficiency(
+              actuator_trntype,
+              actuator_trnid,
+              actuator_efficiency,
+              worldid,
+              int(ObjType.JOINT.value),
+              jntid,
+              jnt_actuatorid[jntid],
+            )
         if wp.static(enable_sleep):
           active = active and body_awake_in[worldid, dof_bodyid[i]] != SleepState.ASLEEP
         tree0 = dof_treeid[i]
         rowclass = ROW_OTHER
       elif active and kind == 5:
         active = tendon_frictionloss[worldid % tendon_frictionloss.shape[0], i] > 0.0
+        if wp.static(flg_efficiency):
+          if not active:
+            active = support.actuator_has_efficiency(
+              actuator_trntype,
+              actuator_trnid,
+              actuator_efficiency,
+              worldid,
+              int(ObjType.TENDON.value),
+              i,
+              tendon_actuatorid[i],
+            )
         if wp.static(enable_sleep):
           active = active and _tendon_awake(dof_treeid, ten_J_colind, tree_awake_in, worldid, ten_J_rowadr[i], ten_J_rownnz[i])
         if active:
@@ -8040,28 +8144,34 @@ def _launch_island_discover(m: types.Model, d: types.Data, island_parent: wp.arr
       )
   if sum(int(x) for x in sources):
     wp.launch_tiled(
-      _island_discover_sources(m.ntree, island.SCAN_CHUNK, bool(m.opt.enableflags & EnableBit.SLEEP)),
+      _island_discover_sources(m.ntree, island.SCAN_CHUNK, bool(m.opt.enableflags & EnableBit.SLEEP), bool(m.flg_efficiency)),
       dim=d.nworld,
       inputs=[
         m.body_treeid,
         m.jnt_qposadr,
         m.jnt_dofadr,
         m.jnt_bodyid,
+        m.jnt_actuatorid,
         m.jnt_range,
         m.jnt_margin,
         m.dof_bodyid,
+        m.dof_jntid,
         m.dof_treeid,
         m.dof_frictionloss,
         m.site_bodyid,
         m.eq_obj1id,
         m.eq_obj2id,
         m.eq_objtype,
+        m.tendon_actuatorid,
         m.ten_J_rownnz,
         m.ten_J_rowadr,
         m.ten_J_colind,
         m.tendon_range,
         m.tendon_margin,
         m.tendon_frictionloss,
+        m.actuator_trntype,
+        m.actuator_trnid,
+        m.actuator_efficiency,
         m.jnt_limited_slide_hinge_adr,
         m.jnt_limited_ball_adr,
         m.eq_connect_adr,
@@ -8187,6 +8297,337 @@ def capstan_tref_refresh(m: types.Model, d: types.Data):
       bool(m.opt.disableflags & types.DisableBit.DAMPER),
     ],
     outputs=[d.ten_tref],
+  )
+
+
+@dataclasses.dataclass
+class EfficiencyState:
+  """Saved buffers and shifts for translated-box actuator efficiency."""
+
+  shift: wp.array2d[float]
+  qfrc_shift: wp.array2d[float]
+  save_aref: Optional[wp.array2d[float]] = None
+  save_qfrc_smooth: Optional[wp.array2d[float]] = None
+  save_qacc_smooth: Optional[wp.array2d[float]] = None
+
+
+@cache_kernel
+def _efficiency_refresh_kernel(
+  enable_sleep: bool,
+  disable_actuator: bool,
+  dsbl_actuation: bool,
+  compute_shift: bool,
+  shift_aref: bool,
+  shift_force: bool,
+  max_records: int = 0,
+  deterministic: bool = False,
+):
+  module_options = {"enable_backward": False}
+  if deterministic:
+    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
+    module_options["deterministic_max_records"] = max_records
+
+  @wp.kernel(module="unique", module_options=module_options)
+  def kernel(
+    # Model:
+    nactuator: int,
+    opt_disableactuator: int,
+    jnt_actuatorid: wp.array[int],
+    dof_bodyid: wp.array[int],
+    dof_jntid: wp.array[int],
+    dof_frictionloss: wp.array2d[float],
+    tendon_actuatorid: wp.array[int],
+    tendon_treenum: wp.array[int],
+    tendon_treeid: wp.array[wp.vec2i],
+    ten_J_rownnz: wp.array[int],
+    ten_J_rowadr: wp.array[int],
+    ten_J_colind: wp.array[int],
+    tendon_frictionloss: wp.array2d[float],
+    actuator_trntype: wp.array[int],
+    actuator_trnid: wp.array[wp.vec2i],
+    actuator_efficiency: wp.array2d[wp.vec2],
+    actuator_group: wp.array[int],
+    actuator_gear: wp.array2d[wp.spatial_vector],
+    # Data in:
+    nefc_in: wp.array[int],
+    ten_J_in: wp.array2d[float],
+    tree_awake_in: wp.array2d[int],
+    body_awake_in: wp.array2d[int],
+    actuator_force_in: wp.array2d[float],
+    efc_type_in: wp.array2d[int],
+    efc_id_in: wp.array2d[int],
+    efc_D_in: wp.array2d[float],
+    efc_aref_in: wp.array2d[float],
+    efc_force_in: wp.array2d[float],
+    njmax_in: int,
+    # Data out:
+    efc_aref_out: wp.array2d[float],
+    efc_frictionloss_out: wp.array2d[float],
+    efc_force_out: wp.array2d[float],
+    # Out:
+    shift_out: wp.array2d[float],
+    qfrc_shift_out: wp.array2d[float],
+  ):
+    worldid, efcid = wp.tid()
+    if efcid >= wp.min(nefc_in[worldid], njmax_in):
+      return
+
+    tp = efc_type_in[worldid, efcid]
+    is_dof = tp == int(ConstraintType.FRICTION_DOF.value)
+    is_ten = tp == int(ConstraintType.FRICTION_TENDON.value)
+    if not is_dof and not is_ten:
+      return
+
+    rowid = efc_id_in[worldid, efcid]
+    if is_dof:
+      base = dof_frictionloss[worldid % dof_frictionloss.shape[0], rowid]
+      objid = dof_jntid[rowid]
+      actuatorid = jnt_actuatorid[objid]
+    else:
+      base = tendon_frictionloss[worldid % tendon_frictionloss.shape[0], rowid]
+      objid = rowid
+      actuatorid = tendon_actuatorid[objid]
+
+    acc = wp.vec2(0.0, 0.0)
+    if wp.static(not dsbl_actuation):
+      asleep = bool(False)
+      if wp.static(enable_sleep):
+        if is_dof:
+          asleep = body_awake_in[worldid, dof_bodyid[rowid]] == int(SleepState.ASLEEP.value)
+        else:
+          treenum = tendon_treenum[rowid]
+          if treenum == 1:
+            asleep = tree_awake_in[worldid, tendon_treeid[rowid][0]] == 0
+          elif treenum == 2:
+            tid = tendon_treeid[rowid]
+            asleep = tree_awake_in[worldid, tid[0]] == 0 and tree_awake_in[worldid, tid[1]] == 0
+      if not asleep and actuatorid != -1:
+        if actuatorid >= 0:
+          acc = _add_actuator_efficiency(
+            opt_disableactuator,
+            actuator_efficiency,
+            actuator_group,
+            actuator_gear,
+            actuator_force_in,
+            worldid,
+            actuatorid,
+            wp.static(disable_actuator),
+          )
+        else:
+          for k in range(nactuator):
+            if actuator_trnid[k][0] != objid:
+              continue
+            trn = actuator_trntype[k]
+            if is_dof:
+              if trn != int(TrnType.JOINT.value) and trn != int(TrnType.JOINTINPARENT.value):
+                continue
+            elif trn != int(TrnType.TENDON.value):
+              continue
+            acc += _add_actuator_efficiency(
+              opt_disableactuator,
+              actuator_efficiency,
+              actuator_group,
+              actuator_gear,
+              actuator_force_in,
+              worldid,
+              k,
+              wp.static(disable_actuator),
+            )
+
+    efc_frictionloss_out[worldid, efcid] = base + acc[0]
+
+    if wp.static(compute_shift):
+      s = acc[1]
+      if s != 0.0:
+        shift_out[worldid, efcid] = s
+        if wp.static(shift_aref):
+          D = efc_D_in[worldid, efcid]
+          if D > 0.0:
+            efc_aref_out[worldid, efcid] = efc_aref_in[worldid, efcid] + math.safe_div(s, D)
+        if wp.static(shift_force):
+          efc_force_out[worldid, efcid] = efc_force_in[worldid, efcid] + s
+        if is_dof:
+          wp.atomic_add(qfrc_shift_out, worldid, rowid, s)
+        else:
+          rowadr = ten_J_rowadr[rowid]
+          end = rowadr + ten_J_rownnz[rowid]
+          for j in range(rowadr, end):
+            wp.atomic_add(qfrc_shift_out, worldid, ten_J_colind[j], s * ten_J_in[worldid, j])
+
+  return kernel
+
+
+@wp.kernel
+def _efficiency_sub_dof(
+  # In:
+  vec: wp.array2d[float],
+  delta: wp.array2d[float],
+  # Out:
+  vec_out: wp.array2d[float],
+):
+  worldid, dofid = wp.tid()
+  dval = delta[worldid, dofid]
+  if dval != 0.0:
+    vec_out[worldid, dofid] = vec[worldid, dofid] - dval
+
+
+@wp.kernel
+def _efficiency_sub_efc(
+  # Data in:
+  nefc_in: wp.array[int],
+  efc_force_in: wp.array2d[float],
+  njmax_in: int,
+  # In:
+  shift: wp.array2d[float],
+  # Data out:
+  efc_force_out: wp.array2d[float],
+):
+  worldid, efcid = wp.tid()
+  if efcid >= wp.min(nefc_in[worldid], njmax_in):
+    return
+  s = shift[worldid, efcid]
+  if s != 0.0:
+    efc_force_out[worldid, efcid] = efc_force_in[worldid, efcid] - s
+
+
+def _launch_efficiency_refresh(
+  m: types.Model,
+  d: types.Data,
+  shift: Optional[wp.array2d[float]],
+  qfrc_shift: Optional[wp.array2d[float]],
+  shift_aref: bool,
+  shift_force: bool,
+):
+  compute_shift = shift is not None
+  det_atomics = bool(m.opt.deterministic & types.DeterminismType.ATOMICS)
+  max_records = max(1, m.max_ten_J_rownnz) if det_atomics else 0
+  wp.launch(
+    _efficiency_refresh_kernel(
+      bool(m.opt.enableflags & EnableBit.SLEEP),
+      bool(m.opt.disableactuator),
+      bool(m.opt.disableflags & DisableBit.ACTUATION),
+      compute_shift,
+      shift_aref,
+      shift_force,
+      max_records,
+      det_atomics,
+    ),
+    dim=(d.nworld, d.njmax),
+    inputs=[
+      m.nactuator,
+      m.opt.disableactuator,
+      m.jnt_actuatorid,
+      m.dof_bodyid,
+      m.dof_jntid,
+      m.dof_frictionloss,
+      m.tendon_actuatorid,
+      m.tendon_treenum,
+      m.tendon_treeid,
+      m.ten_J_rownnz,
+      m.ten_J_rowadr,
+      m.ten_J_colind,
+      m.tendon_frictionloss,
+      m.actuator_trntype,
+      m.actuator_trnid,
+      m.actuator_efficiency,
+      m.actuator_group,
+      m.actuator_gear,
+      d.nefc,
+      d.ten_J,
+      d.tree_awake,
+      d.body_awake,
+      d.actuator_force,
+      d.efc.type,
+      d.efc.id,
+      d.efc.D,
+      d.efc.aref,
+      d.efc.force,
+      d.njmax,
+    ],
+    outputs=[
+      d.efc.aref if shift_aref else None,
+      d.efc.frictionloss,
+      d.efc.force if shift_force else None,
+      shift,
+      qfrc_shift,
+    ],
+  )
+
+
+@event_scope
+def efficiency_refresh(m: types.Model, d: types.Data):
+  """Overwrites scalar friction-row efc.frictionloss with base + load-dependent loss."""
+  if not m.flg_efficiency or d.njmax == 0 or (m.opt.disableflags & DisableBit.FRICTIONLOSS):
+    return
+  _launch_efficiency_refresh(m, d, None, None, False, False)
+
+
+@event_scope
+def efficiency_shift(
+  m: types.Model,
+  d: types.Data,
+  *,
+  shift_qfrc: bool = True,
+  shift_aref: bool = True,
+  shift_force: bool = False,
+) -> Optional[EfficiencyState]:
+  """Refreshes actuator-efficiency friction bounds and applies the translated-box shift."""
+  if not m.flg_efficiency or d.njmax == 0 or (m.opt.disableflags & DisableBit.FRICTIONLOSS):
+    return None
+  if m.opt.disableflags & (DisableBit.ACTUATION | DisableBit.CONSTRAINT):
+    if not (m.opt.disableflags & DisableBit.CONSTRAINT):
+      _launch_efficiency_refresh(m, d, None, None, False, False)
+    return None
+
+  shift = wp.zeros((d.nworld, d.njmax), dtype=float, device=d.qacc.device)
+  qfrc_shift = wp.zeros((d.nworld, m.nv), dtype=float, device=d.qacc.device)
+  save_aref = wp.clone(d.efc.aref) if shift_aref else None
+  _launch_efficiency_refresh(m, d, shift, qfrc_shift, shift_aref, shift_force)
+
+  save_qfrc_smooth = None
+  if shift_qfrc:
+    save_qfrc_smooth = wp.clone(d.qfrc_smooth)
+    wp.launch(
+      _efficiency_sub_dof,
+      dim=(d.nworld, m.nv),
+      inputs=[d.qfrc_smooth, qfrc_shift],
+      outputs=[d.qfrc_smooth],
+    )
+  return EfficiencyState(
+    shift=shift,
+    qfrc_shift=qfrc_shift,
+    save_aref=save_aref,
+    save_qfrc_smooth=save_qfrc_smooth,
+  )
+
+
+@event_scope
+def efficiency_restore(
+  m: types.Model,
+  d: types.Data,
+  state: EfficiencyState,
+  *,
+  restore_aref: bool = True,
+  restore_qacc_smooth: bool = True,
+):
+  """Restores unshifted smooth/reference fields and maps friction forces back to physical space."""
+  if state.save_qfrc_smooth is not None:
+    wp.copy(d.qfrc_smooth, state.save_qfrc_smooth)
+  if restore_aref and state.save_aref is not None:
+    wp.copy(d.efc.aref, state.save_aref)
+  if restore_qacc_smooth and state.save_qacc_smooth is not None:
+    wp.copy(d.qacc_smooth, state.save_qacc_smooth)
+  wp.launch(
+    _efficiency_sub_efc,
+    dim=(d.nworld, d.njmax),
+    inputs=[d.nefc, d.efc.force, d.njmax, state.shift],
+    outputs=[d.efc.force],
+  )
+  wp.launch(
+    _efficiency_sub_dof,
+    dim=(d.nworld, m.nv),
+    inputs=[d.qfrc_constraint, state.qfrc_shift],
+    outputs=[d.qfrc_constraint],
   )
 
 

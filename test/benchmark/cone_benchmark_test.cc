@@ -45,12 +45,12 @@ static void run_cone_benchmark(benchmark::State& state, const char* key) {
   state.SetItemsProcessed(state.iterations());
 }
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_ConeClump(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_ConeClump(benchmark::State& state) {
   run_cone_benchmark(state, "clump");
 }
 BENCHMARK(BM_ConeClump);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_ConeScatter(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_ConeScatter(benchmark::State& state) {
   run_cone_benchmark(state, "scatter");
 }
 BENCHMARK(BM_ConeScatter);

@@ -2,19 +2,17 @@
 name: mujoco-spec-editing
 description: >-
   MuJoCo procedural model authoring, editing, and tuning with MjSpec
-  (`mujoco.MjSpec` in Python and `mjSpec` in C++):
-  bodies, geoms, joints, sites, cameras, sub-model attachment with prefix
-  namespaces, actuators (position servos, motors, velocity drives, trntype),
-  baseline option/default overrides (implicitfast, elliptic cones, solref,
-  solimp, armature, damping), collision bitmasks (contype, conaffinity),
-  friction (condim), default classes (MjsDefault), procedural meshes, deletion,
-  spec recompilation (spec.recompile). Use only for authoring or tuning MuJoCo
-  MJCF/MjSpec
-  models, adding bodies/geoms/actuators, and attaching sub-models.
-  Don't use for designing custom non-MuJoCo XML/scene-graph APIs when MuJoCo
-  `MjSpec` is not used, deformable flex/cloth/cable modeling
-  (mujoco-deformables), stepping simulations (mujoco-python), or rendering
-  (mujoco-rendering).
+  (`mujoco.MjSpec` in Python and `mjSpec` in C++): bodies, geoms, joints,
+  sites, cameras, sub-model attachment with prefix namespaces, actuators
+  (position servos, motors, velocity drives, trntype), baseline option/default
+  overrides (implicitfast, elliptic cones, solref, solimp, armature, damping),
+  collision bitmasks (contype, conaffinity), friction (condim), default classes
+  (MjsDefault), procedural meshes, native mesh octree SDFs (`type="sdf"` for
+  threads, screws, bolts, and concave meshes), deletion, and spec.recompile.
+  Use for authoring or tuning MuJoCo MJCF/MjSpec models and concave SDF
+  collision. Don't use for non-MuJoCo scene APIs, deformable flex/cloth/cable
+  or compliant snap-fit connector/latch modeling (mujoco-deformables), stepping
+  loops (mujoco-python), or rendering (mujoco-rendering).
 metadata:
   publisher: google
 ---
@@ -45,7 +43,7 @@ metadata:
 >
 > -   [mujoco-deformables](../deformables/SKILL.md) — Deformable `<flexcomp>`,
 >     `<flex>`, and `<skin>` modeling (1D rods, 2D cloth/shells, 3D FEM soft
->     bodies, and attachments).
+>     bodies, compliant snap-fit connectors/latches with IPC, and attachments).
 > -   [mujoco-python](../python/SKILL.md) — Simulation lifecycle, stepping, and
 >     diagnostics.
 > -   [mujoco-rendering](../rendering/SKILL.md) — Offscreen image rendering and
@@ -260,6 +258,36 @@ vel.set_to_velocity(kv=10.0)
 > [modeling.rst](../../modeling.rst) (`.. _CActuators:`, `.. _CActShortcuts:`)
 > and [XMLreference.rst](../../XMLreference.rst) (`.. _actuator:`).
 
+### Gravity Compensation
+
+`body/gravcomp` selects which bodies are compensated and by what fraction of
+body weight. Alone, it acts as a passive force (buoyancy) in `qfrc_passive`
+that ignores actuator force limits and stays active when actuators are disabled.
+
+For active, onboard gravity compensation supplied by a motor on a hinge or slide
+joint, keep `gravcomp="1"` on the compensated link bodies and set
+`gravcomp="true"` (`servo.gravcomp = True` in `MjSpec`) on the joint's
+actuator. Prefer this over `joint/actuatorgravcomp` on directly actuated joints:
+
+- `actuator/gravcomp` divides the joint's `qfrc_gravcomp` by `gear[0]`, clamps
+  it with the actuator's `forcerange`, and reports it in `actuator_force` and
+  `actuatorfrc`. On `dcmotor`, it also enters terminal voltage (`Vmax` in
+  setpoint mode, current dynamics, and thermal heating).
+- Disabling actuation (`mjDSBL_ACTUATION`) or the actuator's group
+  (`actuatorgroupdisable`) drops the compensation instead of leaking it into
+  `qfrc_passive`, so the joint falls under gravity.
+- `joint/actuatorgravcomp` adds `qfrc_gravcomp` after the actuator loop, so it
+  bypasses `forcerange` (only `joint/actuatorfrcrange` clamps it),
+  `actuatorfrc`, `dcmotor` physics, and group disabling. It is not deprecated:
+  reserve it for cross-joint transmissions paired with `joint/actuatorfrcrange`
+  and `jointactuatorfrc` (such as Cartesian `site`/`refsite` control or coupled
+  fixed tendons). Compiling a hinge or slide joint with
+  `actuatorgravcomp="true"` and an eligible direct joint actuator emits a
+  warning.
+- At most one actuator per joint may set `gravcomp="true"`, with nonzero
+  `gear[0]`, and it cannot be combined with `joint/actuatorgravcomp` or a
+  passive `dcmotor` (`input="none"` or non-positive `motorconst`).
+
 ## 6. Default Classes (Inheritance & Styling)
 
 Default classes (`MjsDefault`) provide cascaded styling and properties (see
@@ -363,11 +391,41 @@ mesh = spec.add_mesh(name='tetra', uservert=vertices.flatten(), userface=faces.f
 body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname='tetra')
 ```
 
-Concave collision meshes are replaced by their convex hulls (unless using SDF
-plugins); prefer primitives (`sphere`, `capsule`, `box`, `cylinder`) for both
-speed and cleaner normals, or pre-decompose non-convex assets offline with
-`CoACD` or `mjfit` (see [computation/index.rst](../../computation/index.rst),
-`.. _coChecking:` and `.. _coDecomposition:`).
+Concave `type="mesh"` collision geoms are replaced by their convex hulls. Choose
+the collision representation based on geometry and speed/accuracy trade-offs:
+
+-   **Rigid piecewise-convex shapes (default):** Prefer primitives (`sphere`,
+    `capsule`, `box`, `cylinder`) or offline convex decomposition (`CoACD` or
+    `mjfit`; see [computation/index.rst](../../computation/index.rst),
+    `.. _coChecking:` and `.. _coDecomposition:`) for trays, brackets, hollow
+    frames, and coarse sockets — this is typically the fastest per-step and
+    smallest in model memory.
+-   **Fine helical threads & smooth interlocking concavities (native mesh
+    octree SDFs):** Use `<geom type="sdf" mesh="..."/>` (no SDF plugin
+    required; MuJoCo precomputes a mesh octree SDF at compile time) where
+    convex/capsule slicing explodes in piece count or loses continuous contact
+    normals (e.g., nuts, bolts, fine metric screws, and threaded caps). Works
+    in **both CPU MuJoCo and MJWarp** (Flex–SDF collision is not yet in
+    MJWarp), at higher per-step collision cost and octree memory than coarse
+    convex hulls. Tune local surface polish with
+    `<option sdf_iterations="..."/>` over `0..3` (`0` skips polishing; the
+    default `10` is capped internally at `3`; `sdf_initpoints` is deprecated
+    and ignored by the unified SDF narrowphase, and SDF plugins under
+    `model/plugin/sdf/` are only needed for analytic implicit surfaces).
+-   **Compliant snap-fit connectors & tight plug/socket insertions:** When
+    tunneling-free sub-mm clearances and latch retention matter (and you want to
+    avoid convex-decomposing concave cages or hand-rigging fixed-tendon cams),
+    use `dim="2"` IPC flexes (`rigid="true"` static concave cages + 1-DOF
+    `rigid="true"` slide-joint latches or `dof="trilinear"` cantilevered beams +
+    stiff `dof="trilinear" cellcount="1 1 1"` free 6-DOF plugs with
+    `<contact ipc="true"/>`, supported in CPU MuJoCo and MJWarp). Expect ~25–35%
+    marginal cost in scenes already running `integrator="discrete"` + IPC;
+    hand-rigged rigid convex decomposition remains faster in pure-rigid scenes
+    for smooth velocity-controlled insertions, whereas IPC prevents
+    stop-tunneling, shock/wiggle latch pop-outs (critical for RL policy
+    training), and in-bore side-load jamming without manual convex-decomp or
+    tendon rigging. See [mujoco-deformables](../deformables/SKILL.md) and
+    `model/flex/{osfp,usbc,rj45}.xml`.
 
 ### Procedural Sensors
 

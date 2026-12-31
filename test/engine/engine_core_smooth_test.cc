@@ -5315,6 +5315,63 @@ TEST_F(CoreSmoothTest, RefsiteBringsToPose) {
   mj_deleteModel(model);
 }
 
+// moments of a diverged state must fit in the space reserved by nJmom
+TEST_F(CoreSmoothTest, SiteMomentNanStaysInBounds) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="base">
+        <freejoint/>
+        <geom size=".1"/>
+        <site name="base"/>
+        <body pos=".2 0 0">
+          <joint axis="0 0 1"/>
+          <geom size=".05"/>
+          <site name="arm" pos=".1 0 0"/>
+        </body>
+      </body>
+      <body pos="1 0 0">
+        <freejoint/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <general site="arm" refsite="base" gear="1 0 0 0 0 0"/>
+      <general site="arm" refsite="base" gear="0 0 0 0 0 1"/>
+      <general site="arm" gear="0 1 0 0 0 0"/>
+      <general cranksite="arm" slidersite="base" cranklength="1"/>
+      <orientation site="arm" refsite="base" kp="1" dampratio="1"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  ASSERT_EQ(model->nJmom, 1 + 1 + 7 + 7 + 3 * model->nv);
+
+  for (int i = 0; i < model->nq; i++) data->qpos[i] = NAN;
+  mj_kinematics(model.get(), data.get());
+  mj_comPos(model.get(), data.get());
+  mj_transmission(model.get(), data.get());
+
+  // slidersite="base" shares base's 6 dofs (kept because flg_skipcommon=0);
+  // site/refsite and SO3 rows skip base and the unrelated free body (dof 6
+  // only)
+  EXPECT_THAT(
+      std::vector<int>(data->moment_rownnz, data->moment_rownnz + model->nout),
+      ElementsAre(1, 1, 7, 7, 1, 1, 1));
+  for (int r = 4; r < 7; r++) {
+    EXPECT_EQ(data->moment_colind[data->moment_rowadr[r]], 6);
+  }
+  int last = model->nout - 1;
+  EXPECT_LE(data->moment_rowadr[last] + data->moment_rownnz[last],
+            model->nJmom);
+
+  // NaN is still reported at the dofs which do move the site
+  EXPECT_TRUE(std::isnan(data->actuator_moment[0]));
+}
+
 // Test Cartesian position control w.r.t moving refsite
 TEST_F(CoreSmoothTest, RefsiteConservesMomentum) {
   constexpr char kRefsitePath[] = "engine/testdata/actuation/refsite_free.xml";

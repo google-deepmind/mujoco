@@ -575,6 +575,7 @@ typedef struct mjsFlex_ {          // flex specification
   double shear;                    // shear modulus (1D torsion, 2D in-plane); 0: isotropic
   double damping;                  // Rayleigh's damping
   double viscosity;                // SPH dynamic viscosity (dim=0 only)
+  double restdensity;              // SPH rest density (dim=0; 0: off; CG or Newton+islands)
   double thickness;                // thickness (2D only)
   double stressyield[2];           // yield strain thresholds (stretch, bend); 0: elastic
   int elastic2d;                   // 2D passive forces; 0: none, 1: bending, 2: stretching, 3: both
@@ -845,6 +846,8 @@ typedef struct mjsActuator_ {      // actuator specification
   double inheritrange;             // automatic range setting for position and intvelocity
   double damping[mjNPOLY+1];       // damping coefficients
   double armature;                 // armature inertia
+  mjtBool gravcomp;                // apply joint gravcomp via this actuator
+  double efficiency[2];            // forward and backdrive efficiency
 
   // input/output clamping
   mjtLimited ctrllimited;          // are control limits defined
