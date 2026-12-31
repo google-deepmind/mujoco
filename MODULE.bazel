@@ -46,6 +46,25 @@ bazel_dep(name = "rules_shell", version = "0.6.1", dev_dependency = True)
 bazel_dep(name = "tinyobjloader", version = "2.0.0-rc1.bcr.2")
 bazel_dep(name = "tinyxml2", version = "11.0.0")
 
+# cgltf is not in the Bazel Central Registry.
+git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+
+git_repository(
+    name = "cgltf",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "cgltf",
+    hdrs = ["cgltf.h"],
+    includes = ["."],
+    visibility = ["//visibility:public"],
+)
+""",
+    commit = "360db1a95480fe102ae9c69b27c5d101167ff5ba",  # v1.15
+    remote = "https://github.com/jkuhlmann/cgltf.git",
+)
+
 # Python toolchain and PyPI dependencies for the Python bindings in
 # //python/mujoco. Runtime and build-time PyPI packages are referenced through
 # the aliases in //python/mujoco/pypi.

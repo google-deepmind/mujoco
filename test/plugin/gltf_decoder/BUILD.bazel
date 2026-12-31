@@ -1,0 +1,29 @@
+# Description:
+#   Tests for mujoco/plugin/gltf_decoder
+
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts")
+
+licenses(["notice"])
+
+cc_test(
+    name = "gltf_decoder_test",
+    srcs = ["gltf_decoder_test.cc"],
+    conlyopts = ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT,
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
+    cxxopts = ["-std=c++20"],
+    deps = [
+        "//:libmujoco_hdrs",
+        "//plugin/gltf_decoder",
+        "//test:fixture",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:str_format",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
