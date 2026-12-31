@@ -535,6 +535,13 @@ class BufferProvider : public mjpResourceProvider {
     if (impl == nullptr) { return -1; }
 
     BufferProvider* provider = new BufferProvider(std::forward<Args>(args)...);
+    if (!provider->loaded_) {
+      const auto status = impl->ContainsBuffer(provider->path_.c_str())
+                              ? mujoco::user::VFS::kRepeatedName
+                              : mujoco::user::VFS::kFailedToRead;
+      delete provider;
+      return static_cast<int>(status);
+    }
     provider->mount = [](mjResource* res) { return static_cast<int>(mujoco::user::VFS::kSuccess); };
     provider->unmount = [](mjResource* res) {
       delete (BufferProvider*)res->provider;
@@ -593,7 +600,7 @@ class BufferProvider : public mjpResourceProvider {
 
     mujoco::user::FilePath file_path(dir ? dir : "", filename);
     path_     = file_path.StripPath().Lower();
-    contents_ = mujoco::user::FileToMemory(file_path.c_str());
+    contents_ = mujoco::user::FileToMemory(file_path.c_str(), &loaded_);
   }
 
   BufferProvider(const char* name, const void* src, size_t n) {
@@ -608,7 +615,8 @@ class BufferProvider : public mjpResourceProvider {
   mujoco::user::FilePath    path_;
   std::vector<std::uint8_t> contents_;
   mutable std::once_flag    hash_once_;
-  mutable std::uint64_t     hash_ = 0;
+  mutable std::uint64_t     hash_   = 0;
+  bool                      loaded_ = true;
 };
 
 }  // namespace
