@@ -263,6 +263,7 @@ System Identification
     the identified parameters instead of the initial spec (:commit:`750d68e80`).
   - ``SignalTransform`` now aligns signals and ``sensor_weights`` by sensor name instead of index
     (:commit:`7ee58d96a`, :commit:`ebce2c735`).
+  - The parameters table of the report no longer raises ``IndexError`` for parameters with more than one dimension.
   - ``calculate_intervals`` now handles ill-conditioned, rank-deficient, zero-residual, and low-DOF problems without
     returning negative covariance or ``NaN`` intervals (:commit:`28185875f`).
   - ``optimize`` now honors ``verbose``, stops falsely warning on infinite bounds, raises ``ValueError`` on non-finite

@@ -18,8 +18,10 @@ import mujoco
 from mujoco.sysid._src import parameter
 from mujoco.sysid._src import timeseries
 from mujoco.sysid.report.sections import parameter_distribution
+from mujoco.sysid.report.sections import parameters
 from mujoco.sysid.report.sections import signals
 import numpy as np
+import pytest
 
 
 def test_signal_report_multidimensional_sensor():
@@ -37,6 +39,31 @@ def test_signal_report_multidimensional_sensor():
   )
   context = report.get_context()
   assert "plot_div" in context
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_parameters_table_matrix_parameter(frozen):
+  """Each element of a matrix parameter is shown with its own bounds."""
+  nominal = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+  param = parameter.Parameter(
+      "matrix", nominal, nominal - 0.5, nominal + 0.25, frozen=frozen
+  )
+  params = parameter.ParameterDict({"matrix": param})
+
+  table = parameters.ParametersTable("Parameters", params, params.copy())
+  rows = table.get_context()["table_data"]
+
+  suffix = "*" if frozen else ""
+  assert [row["name"] for row in rows] == [
+      f"matrix[{i},{j}]{suffix}" for i in range(2) for j in range(3)
+  ]
+  np.testing.assert_array_equal([row["pred"] for row in rows], nominal.ravel())
+  np.testing.assert_array_equal(
+      [row["lower_bound"] for row in rows], nominal.ravel() - 0.5
+  )
+  np.testing.assert_array_equal(
+      [row["upper_bound"] for row in rows], nominal.ravel() + 0.25
+  )
 
 
 def test_parameter_distribution_none_confidence():
