@@ -636,7 +636,8 @@ def arrays2traj(
     state: State array, shape ``(nbatch, nsteps, nstate)``.
     sensordata: Sensor data array, shape ``(nbatch, nsteps, nsensordata)``.
     signal_mapping: Signal mapping for sensor data.
-    state_mapping: Signal mapping for state data.
+    state_mapping: State signal mapping with indices relative to the first
+      qpos column.
     ctrl_mapping: Signal mapping for control data.
   """
   nbatch = state.shape[0]
@@ -655,6 +656,12 @@ def arrays2traj(
     models_list = list(models)
     if len(models_list) == 1:
       models_list *= nbatch
+
+  # State mappings start at qpos, but mjSTATE_FULLPHYSICS prepends time.
+  state_mapping = {
+      name: (kind, indices + 1)
+      for name, (kind, indices) in state_mapping.items()
+  }
 
   return [
       SystemTrajectory(
@@ -704,7 +711,8 @@ def sysid_rollout(
     initial_states: Initial states of the simulation. Shape (n_state,) or
       (n_batch, n_state).
     rollout_signal_mapping: Optional signal mapping for sensordata.
-    rollout_state_mapping: Optional signal mapping for state.
+    rollout_state_mapping: Optional mapping into the concatenated qpos, qvel,
+      and act arrays, excluding time.
     ctrl_mapping: Optional signal mapping for controls.
 
   Returns:

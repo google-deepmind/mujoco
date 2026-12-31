@@ -473,6 +473,10 @@ def test_rollout_applies_reordered_named_controls(named, precomputed_mappings):
 
   np.testing.assert_array_equal(actual.sensordata.data, expected_sensor[0])
   np.testing.assert_array_equal(actual.state.data, expected_state[0])
+  named_state = timeseries.TimeSeries.slice_by_name(
+      actual.state, ["x_qpos", "y_qpos", "x_qvel", "y_qvel"]
+  )
+  np.testing.assert_array_equal(named_state.data, expected_state[0, :, 1:])
   np.testing.assert_array_equal(actual.control.data, canonical)
   np.testing.assert_array_equal(actual.control.get_indices("mx_ctrl")[1], [0])
   np.testing.assert_array_equal(actual.control.get_indices("my_ctrl")[1], [1])
