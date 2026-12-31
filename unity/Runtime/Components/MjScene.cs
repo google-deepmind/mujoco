@@ -135,8 +135,14 @@ public class MjScene : MonoBehaviour {
     // I briefly explored that approach, but decided against it. It increases the amount of code
     // on the side of the individual components. This solution allows to restrict the code in the
     // components to a bare minimum, at the expense of one extra method here.
+    // Unity 6000.5 turns GetInstanceID into a compile error. EntityId is its replacement and
+    // provides the same unique per-object sort key.
     var hierarchyRoots = FindObjectsByType<MjComponent>(FindObjectsSortMode.None)
+#if UNITY_6000_5_OR_NEWER
+        .OrderBy(component => EntityId.ToULong(component.GetEntityId()))
+#else
         .OrderBy(component => component.GetInstanceID())
+#endif
         .Where(component => MjHierarchyTool.FindParentComponent(component) == null)
         .Select(component => component.transform)
         .Distinct();

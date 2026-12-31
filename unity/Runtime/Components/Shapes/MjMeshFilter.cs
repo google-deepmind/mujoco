@@ -57,7 +57,11 @@ public class MjMeshFilter : MonoBehaviour {
 
     var mesh = new Mesh();
     // Name this mesh to easily track resources in Unity analysis tools.
+#if UNITY_6000_5_OR_NEWER
+    mesh.name = $"Mujoco mesh for {gameObject.name}, id:{EntityId.ToULong(mesh.GetEntityId())}";
+#else
     mesh.name = $"Mujoco mesh for {gameObject.name}, id:{mesh.GetInstanceID()}";
+#endif
     _meshFilter.sharedMesh = mesh;
     mesh.vertices = meshData.Item1;
     mesh.triangles = meshData.Item2;
