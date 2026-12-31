@@ -440,6 +440,10 @@ defaults listed below. All flag names begin with ``filament.``
         - bool
         - 0 (false)
         - Enable screen-space cone tracing.
+      * - ``ao.bilateral_threshold``
+        - real
+        - [filament default]
+        - Depth difference treated as an edge by the blur filter.
 
 .. collapse:: Bloom
 
