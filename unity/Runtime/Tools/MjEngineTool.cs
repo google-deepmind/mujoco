@@ -39,9 +39,38 @@ public static class MjEngineTool {
     return FormattableString.Invariant(interpolated);
   }
 
+  private static bool _nativeLibraryVersionChecked = false;
+
+  // Throws an exception if the loaded MuJoCo library is not the release that MjBindings.cs was
+  // generated from. The bindings access mjModel, mjData and mjVFS through fixed struct layouts,
+  // which change between releases, so a mismatched library corrupts memory or crashes Unity.
+  public static void CheckNativeLibraryVersion() {
+    if (_nativeLibraryVersionChecked) {
+      return;
+    }
+    CheckNativeLibraryVersion(MujocoLib.mj_version());
+    _nativeLibraryVersionChecked = true;
+  }
+
+  // Throws an exception if `libraryVersion`, as returned by mj_version, differs from the version of
+  // the bindings.
+  public static void CheckNativeLibraryVersion(int libraryVersion) {
+    if (libraryVersion != MujocoLib.mjVERSION_HEADER) {
+      throw new InvalidOperationException(
+          $"The MuJoCo library is version {FormatVersion(libraryVersion)}, but the MuJoCo Unity " +
+          $"plugin was generated from version {FormatVersion(MujocoLib.mjVERSION_HEADER)}. Use " +
+          "the MuJoCo library that matches the plugin version and restart Unity.");
+    }
+  }
+
+  private static string FormatVersion(int version) {
+    return $"{version / 1000000}.{version / 1000 % 1000}.{version % 1000}";
+  }
+
   // Loads a model from the specified file.
   // `filename` should contain an absolute path to the file.
   public static unsafe MujocoLib.mjModel_* LoadModelFromFile(string fileName) {
+    CheckNativeLibraryVersion();
     var errorBuf = new StringBuilder(1024);
     MujocoLib.mjModel_* model = MujocoLib.mj_loadXML(fileName, null, errorBuf, 1024);
     if (model == null || errorBuf.Length > 0) {
