@@ -12,10 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-if(UNIX AND NOT APPLE)
-  if(CMAKE_CXX_FLAGS MATCHES "-stdlib=libc\\+\\+" OR NOT CMAKE_CXX_FLAGS MATCHES "_GLIBCXX_USE_CXX11_ABI=0")
-    return()
-  endif()
+if(UNIX AND NOT APPLE AND NOT MUJOCO_USD_TEST_ABI_MATCHES)
+  return()
 endif()
 find_package(Python3 3.11...<3.14 COMPONENTS Interpreter Development QUIET)
 mujoco_test(

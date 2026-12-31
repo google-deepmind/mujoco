@@ -45,7 +45,7 @@ if(MUJOCO_ENABLE_RPATH AND NOT WIN32)
   unset(_usd_plugin_rpath)
 endif()
 if(UNIX AND NOT APPLE)
-  add_compile_definitions(_GLIBCXX_USE_CXX11_ABI=0 ARCH_HAS_GNU_STL_EXTENSIONS)
+  add_compile_definitions(_GLIBCXX_USE_CXX11_ABI=${MUJOCO_USD_ABI} ARCH_HAS_GNU_STL_EXTENSIONS)
   string(REPLACE "-stdlib=libc++" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
   foreach(
     _flag
