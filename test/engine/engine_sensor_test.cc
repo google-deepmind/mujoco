@@ -3410,5 +3410,46 @@ TEST_F(SensorTest, BadSiteDistanceSensor) {
   mj_deleteSpec(spec);
 }
 
+// acceleration sensors evaluated after a skipsensor call use the new acceleration
+TEST_F(SensorTest, SkipSensorInvalidatesRnePost) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom type="sphere" size="0.1" mass="1"/>
+        <site name="imu"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <accelerometer site="imu"/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m, NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // forward: change the applied force, then evaluate the sensor explicitly
+  d->qfrc_applied[0] = -3;
+  mj_forward(m.get(), d.get());
+  EXPECT_NEAR(d->sensordata[0], -3, MjTol(1e-10, 1e-5));
+  d->qfrc_applied[0] = 4;
+  mj_forwardSkip(m.get(), d.get(), mjSTAGE_NONE, /*skipsensor=*/1);
+  mj_sensorAcc(m.get(), d.get());
+  EXPECT_NEAR(d->sensordata[0], 4, MjTol(1e-10, 1e-5));
+
+  // inverse: change the prescribed acceleration, then evaluate explicitly
+  d->qacc[0] = -3;
+  mj_inverse(m.get(), d.get());
+  EXPECT_NEAR(d->sensordata[0], -3, MjTol(1e-10, 1e-5));
+  d->qacc[0] = 4;
+  mj_inverseSkip(m.get(), d.get(), mjSTAGE_NONE, /*skipsensor=*/1);
+  mj_sensorAcc(m.get(), d.get());
+  EXPECT_NEAR(d->sensordata[0], 4, MjTol(1e-10, 1e-5));
+}
+
 }  // namespace
 }  // namespace mujoco
