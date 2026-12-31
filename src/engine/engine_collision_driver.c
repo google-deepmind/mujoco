@@ -896,6 +896,45 @@ static void pushElemElem(mjData* d, mjcPairArena* arena, int f1, int e1,
 }
 
 
+// cell ranges share a node if they overlap or are adjacent along each axis
+static inline int cellRangeShared(const int lo1[3], const int hi1[3],
+                                  const int lo2[3], const int hi2[3]) {
+  return lo2[0] - hi1[0] <= 1 && lo1[0] - hi2[0] <= 1 &&
+         lo2[1] - hi1[1] <= 1 && lo1[1] - hi2[1] <= 1 &&
+         lo2[2] - hi1[2] <= 1 && lo1[2] - hi2[2] <= 1;
+}
+
+
+// compute the range of grid cells containing each vertex of flex f
+static void computeVertCellRanges(const mjModel* m, int f,
+                                  int* restrict vert_lo, int* restrict vert_hi) {
+  int nvert = m->flex_vertnum[f];
+  for (int v=0; v < nvert; v++) {
+    mjc_vertCellRange(m, f, v, vert_lo + 3*v, vert_hi + 3*v);
+  }
+}
+
+
+// return 1 if a grid node influences both elements
+static inline int elemSharedCellRange(int dim, const int* edata,
+                                      const int* vert_lo, const int* vert_hi, int e1, int e2) {
+  const int* ed1 = edata + e1*(dim + 1);
+  const int* ed2 = edata + e2*(dim + 1);
+  for (int i1=0; i1 <= dim; i1++) {
+    int v1 = 3*ed1[i1];
+    const int* lo1 = vert_lo + v1;
+    const int* hi1 = vert_hi + v1;
+    for (int i2=0; i2 <= dim; i2++) {
+      int v2 = 3*ed2[i2];
+      if (cellRangeShared(lo1, hi1, vert_lo + v2, vert_hi + v2)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+
 // push an elem-elem self-collision pair of flex f onto the arena, unless it is excluded
 static void pushSelfElemElem(const mjModel* m, mjData* d, mjcPairArena* arena,
                              int f, int e1, int e2, int group) {
@@ -1317,14 +1356,35 @@ void mj_collision(const mjModel* m, mjData* d) {
         // element-element: direct
         else {
           int flex_elemnum = m->flex_elemnum[f];
+          int self_interp = m->flex_interp[f] > 0 && m->flex_vertnum[f] > 0;
+          int self_dim = m->flex_dim[f];
+          const int* self_edata = m->flex_elem + m->flex_elemdataadr[f];
+          int* vert_lo = NULL;
+          int* vert_hi = NULL;
+          if (self_interp) {
+            int nvert = m->flex_vertnum[f];
+            mj_markStack(d);
+            vert_lo = mjSTACKALLOC(d, 3*nvert, int);
+            vert_hi = mjSTACKALLOC(d, 3*nvert, int);
+            computeVertCellRanges(m, f, vert_lo, vert_hi);
+          }
           for (int e1=0; e1 < flex_elemnum; e1++) {
             if (mj_isElemActive(m, f, e1)) {
               for (int e2=e1+1; e2 < flex_elemnum; e2++) {
                 if (mj_isElemActive(m, f, e2)) {
-                  pushSelfElemElem(m, d, &arena, f, e1, e2, group);
+                  if (vert_lo) {
+                    if (!elemSharedCellRange(self_dim, self_edata, vert_lo, vert_hi, e1, e2)) {
+                      pushElemElem(d, &arena, f, e1, f, e2, group);
+                    }
+                  } else {
+                    pushSelfElemElem(m, d, &arena, f, e1, e2, group);
+                  }
                 }
               }
             }
+          }
+          if (self_interp) {
+            mj_freeStack(d);
           }
         }
       }
@@ -1843,15 +1903,30 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
   mjOBBFrame frame;
   int frame_init = 0;
 
+  // reuse vertex cell ranges across leaf pairs in the same flex
+  int self_interp = !isbody1 && !isbody2 && bf1 == bf2 &&
+                    m->flex_interp[f1] > 0 && m->flex_vertnum[f1] > 0;
+  int self_dim = self_interp ? m->flex_dim[f1] : 0;
+  const int* self_edata = self_interp ? (m->flex_elem + m->flex_elemdataadr[f1]) : NULL;
+  int* vert_lo = NULL;
+  int* vert_hi = NULL;
+
   // allocate local stack if caller did not provide a reusable buffer
   int local_stack = (stack == NULL);
-  if (local_stack) {
+  if (local_stack || self_interp) {
     mj_markStack(d);
-
-    // TODO(b/273737633): Store bvh max depths to make this bound tighter.
-    max_stack = (isbody1 ? m->body_bvhnum[bf1] : m->flex_bvhnum[f1]) +
-                (isbody2 ? m->body_bvhnum[bf2] : m->flex_bvhnum[f2]);
-    stack = mjSTACKALLOC(d, max_stack, mjCollisionTree);
+    if (local_stack) {
+      // TODO(b/273737633): Store bvh max depths to make this bound tighter.
+      max_stack = (isbody1 ? m->body_bvhnum[bf1] : m->flex_bvhnum[f1]) +
+                  (isbody2 ? m->body_bvhnum[bf2] : m->flex_bvhnum[f2]);
+      stack = mjSTACKALLOC(d, max_stack, mjCollisionTree);
+    }
+    if (self_interp) {
+      int nvert = m->flex_vertnum[f1];
+      vert_lo = mjSTACKALLOC(d, 3*nvert, int);
+      vert_hi = mjSTACKALLOC(d, 3*nvert, int);
+      computeVertCellRanges(m, f1, vert_lo, vert_hi);
+    }
   }
 
   int nstack = 1;
@@ -2042,7 +2117,13 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
           if (bf1 != bf2) {
             pushElemElem(d, arena, f1, nodeid1, f2, nodeid2, group);
           } else if (nodeid1 != nodeid2) {
-            pushSelfElemElem(m, d, arena, f1, nodeid1, nodeid2, group);
+            if (vert_lo) {
+              if (!elemSharedCellRange(self_dim, self_edata, vert_lo, vert_hi, nodeid1, nodeid2)) {
+                pushElemElem(d, arena, f1, nodeid1, f2, nodeid2, group);
+              }
+            } else {
+              pushSelfElemElem(m, d, arena, f1, nodeid1, nodeid2, group);
+            }
           }
           if (mark_active && d->parena > parena_old) {
             d->bvh_active[node1+bvhadr1] = true;
@@ -2129,7 +2210,7 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
     sortTreePairs(d, arena, start_pair, n);
   }
 
-  if (local_stack) {
+  if (local_stack || self_interp) {
     mj_freeStack(d);
   }
 }
@@ -4923,11 +5004,27 @@ static void mj_collideFlexSAPPairs(const mjModel* m, mjData* d, mjcPairArena* ar
   mjPacked32* sappair = mjSTACKALLOC(d, maxsappair, mjPacked32);
   int nsappair = runSAP(d, aamm, NULL, nactive, axis, 1, sappair, maxsappair);
 
-  // push SAP pairs
-  for (int i=0; i < nsappair; i++) {
-    int e1 = elid[sappair[i].hi];
-    int e2 = elid[sappair[i].lo];
-    pushSelfElemElem(m, d, arena, f, e1, e2, group);
+  // skip SAP pairs that share a grid node
+  if (nsappair > 0 && m->flex_interp[f] > 0 && m->flex_vertnum[f] > 0) {
+    int nvert = m->flex_vertnum[f];
+    int dim = m->flex_dim[f];
+    const int* edata = m->flex_elem + m->flex_elemdataadr[f];
+    int* vert_lo = mjSTACKALLOC(d, 3*nvert, int);
+    int* vert_hi = mjSTACKALLOC(d, 3*nvert, int);
+    computeVertCellRanges(m, f, vert_lo, vert_hi);
+    for (int i=0; i < nsappair; i++) {
+      int e1 = elid[sappair[i].hi];
+      int e2 = elid[sappair[i].lo];
+      if (!elemSharedCellRange(dim, edata, vert_lo, vert_hi, e1, e2)) {
+        pushElemElem(d, arena, f, e1, f, e2, group);
+      }
+    }
+  } else {
+    for (int i=0; i < nsappair; i++) {
+      int e1 = elid[sappair[i].hi];
+      int e2 = elid[sappair[i].lo];
+      pushSelfElemElem(m, d, arena, f, e1, e2, group);
+    }
   }
 
   mj_freeStack(d);
