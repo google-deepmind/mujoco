@@ -40,7 +40,8 @@ static inline void CpuPause() {}
 // context for thread pool stored on mjData
 class ThreadPoolContext {
  public:
-  explicit ThreadPoolContext(int nthread) : slots_(nthread + 1), threads_(nthread) {
+  explicit ThreadPoolContext(int nthread)
+      : slots_(nthread + 1), stacks_(nthread + 1), threads_(nthread) {
     for (int i = 0; i < nthread; i++) {
       threads_[i] = std::thread(&ThreadPoolContext::Worker, this, i + 1);
     }
@@ -62,7 +63,7 @@ class ThreadPoolContext {
 
   // dispatch tasks to min(ntask, nworker) threads including the main thread
   void Dispatch(const mjModel* model, mjData* data, mjTaskFunc func, void* arg,
-                int ntask) {
+                int ntask, bool thread_stacks) {
     if (ntask <= 0) {
       return;
     }
@@ -74,6 +75,12 @@ class ThreadPoolContext {
     model_ = model;
     data_ = data;
     arg_ = arg;
+    thread_stacks_ = thread_stacks;
+    if (thread_stacks) {
+      for (mjThreadStack& stack : stacks_) {
+        stack = {data, 0, 0, 0, 0, 0};
+      }
+    }
 
     // partition [0, ntask) into contiguous slices for active participants only
     int base = ntask / nactive;
@@ -157,6 +164,10 @@ class ThreadPoolContext {
 
   // claim own home slice first, then steal around the active participant ring
   void RunTasks(int threadId, int nactive) {
+    mjThreadStack* prev_stack = nullptr;
+    if (thread_stacks_) {
+      prev_stack = mj_bindThreadStack(&stacks_[threadId]);
+    }
     for (int d = 0; d < nactive; d++) {
       WorkerSlot& slot = slots_[(threadId + d) % nactive];
       int end = slot.end.load(std::memory_order_relaxed);
@@ -167,6 +178,9 @@ class ThreadPoolContext {
         }
         func_(model_, data_, arg_, threadId, taskId);
       }
+    }
+    if (thread_stacks_) {
+      mj_bindThreadStack(prev_stack);
     }
   }
 
@@ -222,12 +236,16 @@ class ThreadPoolContext {
   mjData* data_ = nullptr;
   mjTaskFunc func_ = nullptr;
   void* arg_ = nullptr;
+  bool thread_stacks_ = false;
 
   // calling-thread batch generation counter
   uint64_t gen_ = 0;
 
   // per-worker task slices and parking state
   std::vector<WorkerSlot> slots_;
+
+  // per-thread stacks, reused by the tasks each thread runs
+  std::vector<mjThreadStack> stacks_;
 
   // packed (gen << kPartBits) | nactive; nactive == 0 is closed/idle, kStopEpoch halts workers
   alignas(64) std::atomic<uint64_t> epoch_{0};
@@ -260,14 +278,15 @@ void mju_dispatchPool(const mjModel* m, mjData* d, mjTaskFunc func, void* arg,
                       int ntask) {
   ThreadPoolContext& ctx = *reinterpret_cast<ThreadPoolContext*>(d->threadpool);
 
-  // lock mjData and mark stack frame, memory will be freed after thread completion
+  // lock mjData and mark stack frame, memory will be freed after thread completion;
+  // each thread allocates in chunks of this frame that its later tasks reuse
   bool acquired_lock = !d->threadlock;
   if (acquired_lock) {
     mj_markStack(d);
     d->threadlock = true;
   }
 
-  ctx.Dispatch(m, d, func, arg, ntask);
+  ctx.Dispatch(m, d, func, arg, ntask, acquired_lock);
 
   if (acquired_lock) {
     // update max usage statistics

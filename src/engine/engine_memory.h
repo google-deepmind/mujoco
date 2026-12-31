@@ -15,6 +15,8 @@
 #ifndef MUJOCO_SRC_ENGINE_ENGINE_MEMORY_H_
 #define MUJOCO_SRC_ENGINE_ENGINE_MEMORY_H_
 
+#include <stdint.h>
+
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
@@ -27,6 +29,20 @@ extern "C" {
 #else
 #include <stddef.h>
 #endif
+
+// stack of one thread in a pooled dispatch, carved from the mjData stack in chunks
+typedef struct {
+  mjData* d;             // mjData whose stack the chunks come from
+  uintptr_t first;       // first chunk, 0 if none
+  uintptr_t chunk;       // current chunk, 0 if none
+  uintptr_t top;         // current top in the current chunk (stack grows down)
+  uintptr_t stack_base;  // current stack frame for mark and free stack
+  size_t reserved;       // total bytes of the chunks
+} mjThreadStack;
+
+// make ts the calling thread's stack for allocations on ts->d while d->threadlock is set;
+// pass NULL to unbind, returns the previously bound stack
+mjThreadStack* mj_bindThreadStack(mjThreadStack* ts);
 
 // mjData arena allocate
 MJAPI void* mj_arenaAllocByte(mjData* d, size_t bytes, size_t alignment);
