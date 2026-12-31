@@ -150,25 +150,25 @@ static mjtNum oct_distGradFrom(const mjModel* m, mjtNum grad[3], const mjtNum p[
   if (grad) {
     if (dist > max_dist) {
       mju_zero3(grad);
-    } else if (boxDist <= 0) {
+    } else {
+      // trilinear gradient at the point, projected into the octree if outside
       mjtNum dx00 = cf[1] - cf[0], dx10 = cf[3] - cf[2];
       mjtNum dx01 = cf[5] - cf[4], dx11 = cf[7] - cf[6];
       grad[0] = ((dx00*v1 + dx10*u1)*v2 + (dx01*v1 + dx11*u1)*u2) * inv_cell[0];
       grad[1] = ((c10 - c00)*v2 + (c11 - c01)*u2) * inv_cell[1];
       grad[2] = (c1 - c0) * inv_cell[2];
-    } else {
-      // finite difference in the exterior (reuse dist as center evaluation)
-#ifdef mjUSESINGLE
-      mjtNum eps = 1e-4f;
-#else
-      mjtNum eps = 1e-8;
-#endif
-      mjtNum px[3] = {p[0]+eps, p[1], p[2]};
-      mjtNum py[3] = {p[0], p[1]+eps, p[2]};
-      mjtNum pz[3] = {p[0], p[1], p[2]+eps};
-      grad[0] = (oct_distGradFrom(m, NULL, px, meshid, mjMAXVAL, 0) - dist) / eps;
-      grad[1] = (oct_distGradFrom(m, NULL, py, meshid, mjMAXVAL, 0) - dist) / eps;
-      grad[2] = (oct_distGradFrom(m, NULL, pz, meshid, mjMAXVAL, 0) - dist) / eps;
+
+      // outside, clamped coordinates contribute only the box-distance gradient;
+      // the remaining coordinates retain the interpolated boundary derivatives
+      if (boxDist > 0) {
+        for (int j = 0; j < 3; ++j) {
+          mjtNum offset = p[j] - oct_aabb[j];
+          mjtNum excess = mju_abs(offset) - oct_aabb[3+j];
+          if (excess >= 0) {
+            grad[j] = (offset > 0 ? excess : -excess) / boxDist;
+          }
+        }
+      }
     }
   }
   return dist;
