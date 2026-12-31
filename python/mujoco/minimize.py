@@ -251,6 +251,10 @@ def least_squares(
     n_reduc = 0  # Reset n_reduc.
     return mu, n_reduc
 
+  # Validate the initial point before clipping can hide infinities.
+  if not np.all(np.isfinite(x)):
+    raise ValueError('x0 must be finite.')
+
   # Make local copy of bounds to avoid reshaping user input.
   bounds = None if bounds is None else list(bounds)
   if bounds is not None:
@@ -267,10 +271,6 @@ def least_squares(
     if not np.all(bounds[0] < bounds[1]):
       raise ValueError('bounds[0] must be smaller than bounds[1].')
     np.clip(x, bounds[0], bounds[1], out=x)
-
-  # Check for NaNs.
-  if not np.all(np.isfinite(x)):
-    raise ValueError('x0 must be finite.')
 
   # Get initial residual.
   t_start = time.time()
