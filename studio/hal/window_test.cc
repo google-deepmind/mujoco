@@ -16,6 +16,9 @@
 
 #include <stdlib.h>
 
+#include <cstddef>
+#include <vector>
+
 #include "testing/base/public/gunit.h"
 #include <SDL_events.h>
 #include <SDL_mouse.h>
@@ -33,6 +36,7 @@ struct WindowTestPeer {
     window.direct_touch_check_ = check;
   }
   static Uint32 WindowId(const Window& window) { return SDL_GetWindowID(window.sdl_window_); }
+  static void ClearWindowHandle(Window& window) { window.sdl_window_ = nullptr; }
 };
 
 namespace {
@@ -92,6 +96,23 @@ void BuildTestButtonPanel(bool* clicked) {
   ImGui::Begin("Panel", nullptr, ImGuiWindowFlags_NoTitleBar);
   *clicked = ImGui::Button("Action", ImVec2(120.0f, 40.0f));
   ImGui::End();
+}
+
+TEST(WindowPresentDeathTest, ReportsMissingOffscreenWindowSurface) {
+  ASSERT_EXIT(
+      {
+        ASSERT_EQ(SDL_setenv("SDL_VIDEODRIVER", "dummy", 1), 0);
+        Window::Config cfg;
+        cfg.gfx_mode = GraphicsMode::FilamentOpenGlHeadless;
+        cfg.load_fonts = false;
+        Window window("present_test", kWinW, kWinH, cfg);
+        std::vector<std::byte> pixels(window.GetWidth() * window.GetHeight() * 3);
+        // Force the SDL failure in the child process without relying on its video backend.
+        WindowTestPeer::ClearWindowHandle(window);
+        window.Present(pixels);
+      },
+      ::testing::ExitedWithCode(EXIT_FAILURE),
+      "Could not get SDL window surface for offscreen presentation: .+");
 }
 
 TEST(WindowTouchTest, TrickledFingerPressStrippedWhenSecondFingerLandsNextFrame) {

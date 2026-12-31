@@ -386,6 +386,11 @@ void Window::Present(std::span<const std::byte> pixels) {
     }
 
     SDL_Surface* surface = SDL_GetWindowSurface(sdl_window_);
+    if (!surface) {
+      mju_error("Could not get SDL window surface for offscreen presentation: %s",
+                SDL_GetError());
+      return;
+    }
     const unsigned char* src = reinterpret_cast<const unsigned char*>(pixels.data());
     unsigned char* dst = static_cast<unsigned char*>(surface->pixels);
 
