@@ -1778,6 +1778,58 @@ TEST_F(XMLReaderTest, ParseReplicatePartialReference) {
   EXPECT_THAT(m->nsensor, 2);
 }
 
+TEST_F(XMLReaderTest, ReplicateKeepsGlobalElements) {
+  // elements which do not refer to the replicated tree are not replicated
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <custom>
+      <numeric name="number" data="1"/>
+      <tuple name="world">
+        <element objtype="body" objname="world"/>
+        <element objtype="numeric" objname="number"/>
+      </tuple>
+      <tuple name="replicated">
+        <element objtype="body" objname="world"/>
+        <element objtype="body" objname="replicated"/>
+      </tuple>
+    </custom>
+
+    <worldbody>
+      <flexcomp name="flex" type="grid" count="3 3 1" spacing=".1 .1 .1" radius=".01" dim="2"
+                rigid="true"/>
+      <replicate count="3" offset="1 0 0">
+        <body name="replicated">
+          <freejoint/>
+          <geom size=".1"/>
+        </body>
+      </replicate>
+    </worldbody>
+
+    <sensor>
+      <clock name="clock"/>
+      <e_potential name="energy"/>
+      <user name="user" dim="1"/>
+      <contact name="contact"/>
+      <framepos name="replicated" objtype="body" objname="replicated"/>
+    </sensor>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  EXPECT_EQ(m->nflex, 1);
+  EXPECT_EQ(m->nsensor, 4 + 3);
+  EXPECT_EQ(m->ntuple, 1 + 3);
+  for (const char* name :
+       {"clock", "energy", "user", "contact", "replicated0", "replicated2"}) {
+    EXPECT_NE(mj_name2id(m.get(), mjOBJ_SENSOR, name), -1) << name;
+  }
+  for (const char* name : {"world", "replicated0", "replicated2"}) {
+    EXPECT_NE(mj_name2id(m.get(), mjOBJ_TUPLE, name), -1) << name;
+  }
+}
+
 TEST_F(XMLReaderTest, ReplicateCannotHaveJoints) {
   static constexpr char joint_xml[] = R"(
   <mujoco>
