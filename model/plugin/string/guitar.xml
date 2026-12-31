@@ -1,0 +1,177 @@
+<!-- Six-string guitar: six mujoco.string instances in standard tuning (light acoustic set).
+
+     Linear density follows from tuning and tension (Mersenne's law), axial and bending stiffness
+     from a steel core. In simulate: "<string> fret" sliders fret each string (0 = open), and the
+     "strum" slider sweeps the pick across all six (set "tilt" to 1.2 for upstrokes, "lift" to
+     move the pick over the strings). Strings start plucked; the viewer runs at 1% of real time. -->
+<mujoco model="mujoco.string: guitar">
+  <extension>
+    <plugin plugin="mujoco.string">
+      <instance name="E2">
+        <config key="nut" value="E2_nut"/>
+        <config key="saddle" value="E2_saddle"/>
+        <config key="mu" value="0.010064"/>
+        <config key="tension" value="114.8"/>
+        <config key="ea" value="29287.7"/>
+        <config key="ei" value="0.000341295"/>
+        <config key="t60" value="6.0 1.2"/>
+        <config key="pluck" value="0.2 0.0035 30"/>
+        <config key="fretactuator" value="E2 fret"/>
+        <config key="pick" value="pick"/>
+        <config key="radius" value="0.0006731"/>
+        <config key="rgba" value="0.80 0.58 0.32 1"/>
+      </instance>
+      <instance name="A2">
+        <config key="nut" value="A2_nut"/>
+        <config key="saddle" value="A2_saddle"/>
+        <config key="mu" value="0.00658848"/>
+        <config key="tension" value="133.9"/>
+        <config key="ea" value="25943.4"/>
+        <config key="ei" value="0.000267803"/>
+        <config key="t60" value="5.5 1.1"/>
+        <config key="pluck" value="0.2 0.0032 30"/>
+        <config key="fretactuator" value="A2 fret"/>
+        <config key="pick" value="pick"/>
+        <config key="radius" value="0.0005334"/>
+        <config key="rgba" value="0.80 0.58 0.32 1"/>
+      </instance>
+      <instance name="D3">
+        <config key="nut" value="D3_nut"/>
+        <config key="saddle" value="D3_saddle"/>
+        <config key="mu" value="0.00370883"/>
+        <config key="tension" value="134.3"/>
+        <config key="ea" value="22801.8"/>
+        <config key="ei" value="0.000206871"/>
+        <config key="t60" value="5.0 1.0"/>
+        <config key="pluck" value="0.2 0.0029 30"/>
+        <config key="fretactuator" value="D3 fret"/>
+        <config key="pick" value="pick"/>
+        <config key="radius" value="0.0004064"/>
+        <config key="rgba" value="0.80 0.58 0.32 1"/>
+      </instance>
+      <instance name="G3">
+        <config key="nut" value="G3_nut"/>
+        <config key="saddle" value="G3_saddle"/>
+        <config key="mu" value="0.00176523"/>
+        <config key="tension" value="113.9"/>
+        <config key="ea" value="17126.7"/>
+        <config key="ei" value="0.00011671"/>
+        <config key="t60" value="4.5 0.9"/>
+        <config key="pluck" value="0.2 0.0026 30"/>
+        <config key="fretactuator" value="G3 fret"/>
+        <config key="pick" value="pick"/>
+        <config key="radius" value="0.0003048"/>
+        <config key="rgba" value="0.80 0.58 0.32 1"/>
+      </instance>
+      <instance name="B3">
+        <config key="nut" value="B3_nut"/>
+        <config key="saddle" value="B3_saddle"/>
+        <config key="mu" value="0.00100272"/>
+        <config key="tension" value="102.7"/>
+        <config key="ea" value="25943.4"/>
+        <config key="ei" value="0.000267803"/>
+        <config key="t60" value="4.0 0.8"/>
+        <config key="pluck" value="0.2 0.0023 30"/>
+        <config key="fretactuator" value="B3 fret"/>
+        <config key="pick" value="pick"/>
+        <config key="radius" value="0.0002032"/>
+        <config key="rgba" value="0.88 0.88 0.92 1"/>
+      </instance>
+      <instance name="E4">
+        <config key="nut" value="E4_nut"/>
+        <config key="saddle" value="E4_saddle"/>
+        <config key="mu" value="0.00056767"/>
+        <config key="tension" value="103.6"/>
+        <config key="ea" value="14593.2"/>
+        <config key="ei" value="8.47344e-05"/>
+        <config key="t60" value="3.5 0.7"/>
+        <config key="pluck" value="0.2 0.002 30"/>
+        <config key="fretactuator" value="E4 fret"/>
+        <config key="pick" value="pick"/>
+        <config key="radius" value="0.0001524"/>
+        <config key="rgba" value="0.88 0.88 0.92 1"/>
+      </instance>
+    </plugin>
+  </extension>
+
+  <option timestep="1e-4" gravity="0 0 0"/>
+
+  <visual>
+    <global realtime="0.01" azimuth="-110" elevation="-35"/>
+    <headlight diffuse=".5 .5 .5"/>
+  </visual>
+  <statistic center="0.40 0 0" extent="0.5"/>
+
+  <default>
+    <geom contype="0" conaffinity="0"/>
+  </default>
+
+  <worldbody>
+    <light pos="0.5 -0.3 0.7" dir="0 0.3 -0.7"/>
+    <geom name="fretboard" type="box" size="0.24 0.028 0.003" pos="0.235 0 -0.003" rgba="0.22 0.12 0.07 1"/>
+    <geom name="top" type="cylinder" size="0.17 0.002" pos="0.62 0 -0.008" rgba="0.74 0.57 0.36 1"/>
+    <geom name="soundhole" type="cylinder" size="0.044 0.0005" pos="0.50 0 -0.0055" rgba="0.02 0.02 0.02 1"/>
+    <geom name="saddle" type="box" size="0.0015 0.036 0.006" pos="0.648 0 -0.0015" rgba="0.93 0.91 0.84 1"/>
+    <geom name="nut" type="box" size="0.003 0.029 0.0025" pos="0 0 0.002" rgba="0.93 0.91 0.84 1"/>
+    <geom name="fret1" type="box" size="0.0006 0.0285 0.0006" pos="0.0363694 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret2" type="box" size="0.0006 0.0285 0.0006" pos="0.0706976 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret3" type="box" size="0.0006 0.0285 0.0006" pos="0.103099 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret4" type="box" size="0.0006 0.0285 0.0006" pos="0.133682 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret5" type="box" size="0.0006 0.0285 0.0006" pos="0.162549 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret6" type="box" size="0.0006 0.0285 0.0006" pos="0.189795 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret7" type="box" size="0.0006 0.0285 0.0006" pos="0.215512 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret8" type="box" size="0.0006 0.0285 0.0006" pos="0.239786 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret9" type="box" size="0.0006 0.0285 0.0006" pos="0.262697 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret10" type="box" size="0.0006 0.0285 0.0006" pos="0.284322 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret11" type="box" size="0.0006 0.0285 0.0006" pos="0.304734 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret12" type="box" size="0.0006 0.0285 0.0006" pos="0.324 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret13" type="box" size="0.0006 0.0285 0.0006" pos="0.342185 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret14" type="box" size="0.0006 0.0285 0.0006" pos="0.359349 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret15" type="box" size="0.0006 0.0285 0.0006" pos="0.37555 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret16" type="box" size="0.0006 0.0285 0.0006" pos="0.390841 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret17" type="box" size="0.0006 0.0285 0.0006" pos="0.405274 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret18" type="box" size="0.0006 0.0285 0.0006" pos="0.418897 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <geom name="fret19" type="box" size="0.0006 0.0285 0.0006" pos="0.431756 0 0.0006" rgba="0.8 0.8 0.78 1"/>
+    <site name="E2_nut" pos="0 -0.018 0.0045" size="0.0005"/>
+    <site name="E2_saddle" pos="0.648 -0.02625 0.0045" size="0.0005"/>
+    <site name="A2_nut" pos="0 -0.0108 0.0045" size="0.0005"/>
+    <site name="A2_saddle" pos="0.648 -0.01575 0.0045" size="0.0005"/>
+    <site name="D3_nut" pos="0 -0.0036 0.0045" size="0.0005"/>
+    <site name="D3_saddle" pos="0.648 -0.00525 0.0045" size="0.0005"/>
+    <site name="G3_nut" pos="0 0.0036 0.0045" size="0.0005"/>
+    <site name="G3_saddle" pos="0.648 0.00525 0.0045" size="0.0005"/>
+    <site name="B3_nut" pos="0 0.0108 0.0045" size="0.0005"/>
+    <site name="B3_saddle" pos="0.648 0.01575 0.0045" size="0.0005"/>
+    <site name="E4_nut" pos="0 0.018 0.0045" size="0.0005"/>
+    <site name="E4_saddle" pos="0.648 0.02625 0.0045" size="0.0005"/>
+    <!-- pick: strum (y), lift (z) and tilt (about x, at its tip); tilt 0 leans into a downstroke -->
+    <body name="pick" pos="0.518 0 0.0045">
+      <joint name="strum" type="slide" axis="0 1 0" range="-0.04 0.04" damping="20"/>
+      <joint name="lift" type="slide" axis="0 0 1" range="-0.002 0.015" damping="14"/>
+      <joint name="tilt" type="hinge" axis="1 0 0" pos="0 0 -0.0008" range="-0.3 1.5" damping="0.006" armature="1e-5"/>
+      <geom name="pick" type="capsule" size="0.0004" fromto="0 0 -0.0008 0 0.00677571 0.00910403" mass="0.008" rgba="0.8 0.3 0.1 1"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <position name="strum" joint="strum" kp="20000" ctrlrange="-0.035 0.035"/>
+    <position name="lift" joint="lift" kp="5000" ctrlrange="-0.002 0.015"/>
+    <position name="tilt" joint="tilt" kp="1" ctrlrange="-0.3 1.5"/>
+    <!-- no force: each plugin instance reads its control as the fret number -->
+    <general name="E2 fret" site="E2_saddle" gainprm="0" biasprm="0 0 0" ctrlrange="0 12"/>
+    <general name="A2 fret" site="A2_saddle" gainprm="0" biasprm="0 0 0" ctrlrange="0 12"/>
+    <general name="D3 fret" site="D3_saddle" gainprm="0" biasprm="0 0 0" ctrlrange="0 12"/>
+    <general name="G3 fret" site="G3_saddle" gainprm="0" biasprm="0 0 0" ctrlrange="0 12"/>
+    <general name="B3 fret" site="B3_saddle" gainprm="0" biasprm="0 0 0" ctrlrange="0 12"/>
+    <general name="E4 fret" site="E4_saddle" gainprm="0" biasprm="0 0 0" ctrlrange="0 12"/>
+  </actuator>
+
+  <sensor>
+    <plugin name="E2" instance="E2"/>
+    <plugin name="A2" instance="A2"/>
+    <plugin name="D3" instance="D3"/>
+    <plugin name="G3" instance="G3"/>
+    <plugin name="B3" instance="B3"/>
+    <plugin name="E4" instance="E4"/>
+  </sensor>
+</mujoco>
