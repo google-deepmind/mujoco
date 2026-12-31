@@ -3470,9 +3470,17 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
     // simplex not on boundary (objects are penetrating)
     if (!ret) {
       Face* face = epa(status, &pt, obj1, obj2);
+      // GJK support adds only positive margins. Heightfield prisms require projection first.
+      if (face && (obj1->margin < 0 || obj2->margin < 0) &&
+          obj1->geom_type != mjGEOM_HFIELD && obj2->geom_type != mjGEOM_HFIELD) {
+        mjtNum deflate1 = hasShapeMargin(obj1) && obj1->margin < 0 ? obj1->margin/2 : 0;
+        mjtNum deflate2 = hasShapeMargin(obj2) && obj2->margin < 0 ? obj2->margin/2 : 0;
+        inflate(status->nx, status->x1, status->x2, status->dist,
+                deflate1, deflate2, status->normal);
+      }
 
       // get multiple contacts if requested
-      if (status->max_contacts > 1 && face) {
+      if (status->max_contacts > 1 && face && status->dist[0] < 0) {
         status->nx = mjc_multicontact(obj1, obj2, status->x1, status->x2, status->dist,
                                       status->normal, status->max_contacts, config->nmeshdegmax,
                                       config->npolygonmax, config->buffer);
