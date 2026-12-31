@@ -88,7 +88,25 @@ bool MoveCameraWithMouse(const mjModel* m, mjvCamera* cam, bool fly_camera,
   const bool right = input.right_button & kButtonPressed;
   const bool middle = input.middle_button & kButtonPressed;
   const bool dragging = (dx != 0 || dy != 0) && (left || right || middle);
-  if (dragging && !input.ctrl) {
+  if (dragging && input.cad_navigation && middle && !left && !right && !fly_camera) {
+    if (input.ctrl) {
+      if (!input.body_selected && cam->type == mjCAMERA_FREE) {
+        // Move along camera right/up, scaled to the visible span at the target.
+        const mjrCamera view = ViewCamera(m, nullptr, cam, input.aspect_ratio);
+        mjtNum height = view.frustum_top - view.frustum_bottom;
+        if (!cam->orthographic) height *= cam->distance / view.frustum_near;
+        mjv_moveCamera(m, mjMOUSE_MOVE_V_REL, -dx * input.aspect_ratio * height, dy * height, cam);
+        moved = true;
+      }
+    } else if (input.shift) {
+      mjv_moveCamera(m, mjMOUSE_ZOOM, 0, dy, cam);
+      moved = true;
+    } else {
+      mjv_moveCamera(m, mjMOUSE_ROTATE_H, dx, 0, cam);
+      mjv_moveCamera(m, mjMOUSE_ROTATE_V, 0, dy, cam);
+      moved = true;
+    }
+  } else if (dragging && !input.ctrl) {
     if (left) {
       // Turn (pan/tilt) the fly camera, or orbit around the lookat point.
       mjv_moveCamera(m, fly_camera ? mjMOUSE_TURN_H : mjMOUSE_ROTATE_H, dx, 0, cam);
@@ -113,7 +131,8 @@ bool MoveCameraWithMouse(const mjModel* m, mjvCamera* cam, bool fly_camera,
   // The wheel zooms towards/away from the lookat point, which the fly camera
   // does not have.
   if (input.mouse_wheel != 0 && !fly_camera) {
-    mjv_moveCamera(m, mjMOUSE_ZOOM, 0, -input.mouse_wheel / kWheelStepsPerZoom, cam);
+    const float wheel = input.reverse_scroll ? -input.mouse_wheel : input.mouse_wheel;
+    mjv_moveCamera(m, mjMOUSE_ZOOM, 0, -wheel / kWheelStepsPerZoom, cam);
     moved = true;
   }
 

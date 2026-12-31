@@ -157,6 +157,8 @@ class App {
   // UI state that is persisted across application runs
   struct UiState {
     GuiTheme theme = GuiTheme::kDark;
+    bool cad_navigation = false;
+    bool reverse_scroll = false;
     float font_scale = 1.0f;
     int window_width = 0;
     int window_height = 0;

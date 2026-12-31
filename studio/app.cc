@@ -938,7 +938,11 @@ void App::HandleMouseEvents() {
 
   // Camera drags and wheel (Ctrl drags are left to the perturbation above;
   // multi-touch gestures are handled before mouse capture above).
-  MoveCameraWithMouse(model(), &camera_, tmp_.camera_idx == kFreeCameraIdx, ReadImGuiCameraInput());
+  CameraInput input = ReadImGuiCameraInput();
+  input.cad_navigation = ui_.cad_navigation;
+  input.reverse_scroll = ui_.reverse_scroll;
+  input.body_selected = perturb_.select > 0;
+  MoveCameraWithMouse(model(), &camera_, tmp_.camera_idx == kFreeCameraIdx, input);
 
   const bool is_touch = io.MouseSource == ImGuiMouseSource_TouchScreen;
   const float pick_tol =
@@ -1182,6 +1186,8 @@ void App::HandleKeyboardEvents() {
 
 void App::ApplyLoadedSettings() {
   ui_.theme = ini_settings_.GetTheme(ui_.theme);
+  ui_.cad_navigation = ini_settings_.Get("UX", "cad_navigation", ui_.cad_navigation) != 0;
+  ui_.reverse_scroll = ini_settings_.Get("UX", "reverse_scroll", ui_.reverse_scroll) != 0;
   ui_.font_scale = std::clamp(
       static_cast<float>(ini_settings_.Get("UX", "font_scale", ui_.font_scale)), 0.5f, 3.0f);
   ui_.window_width = static_cast<int>(ini_settings_.Get("UX", "window_width", ui_.window_width));
@@ -1202,6 +1208,8 @@ void App::SaveSettings() {
   ui_.window_width = window_->GetWidth();
   ui_.window_height = window_->GetHeight();
   ini_settings_.SetTheme(ui_.theme);
+  ini_settings_.Set("UX", "cad_navigation", ui_.cad_navigation);
+  ini_settings_.Set("UX", "reverse_scroll", ui_.reverse_scroll);
   ini_settings_.Set("UX", "font_scale", ui_.font_scale);
   ini_settings_.Set("UX", "window_width", ui_.window_width);
   ini_settings_.Set("UX", "window_height", ui_.window_height);
@@ -1920,9 +1928,15 @@ void App::HelpGui() {
   ImGui::Text("[");
   ImGui::Text("]");
   ImGui::Text("%s+A", mod);
-  ImGui::Text("L-Drag");
-  ImGui::Text("[Sh+]R-Drag");
-  ImGui::Text("Scroll");
+  if (ui_.cad_navigation) {
+    ImGui::Text("M-Drag");
+    ImGui::Text("%s+M-Drag", mod);
+    ImGui::Text("Sh+M-Drag / Scroll");
+  } else {
+    ImGui::Text("L-Drag");
+    ImGui::Text("[Sh+]R-Drag");
+    ImGui::Text("Scroll");
+  }
   ImGui::Text("R-Dblclick");
   ImGui::Text("%s+R-Dblclick", mod);
   ImGui::SeparatorText("");
@@ -2114,6 +2128,9 @@ void App::MainMenuGui() {
     }
 
     if (ImGui::BeginMenu("View")) {
+      ImGui::MenuItem("CAD navigation", nullptr, &ui_.cad_navigation);
+      ImGui::MenuItem("Reverse scroll zoom", nullptr, &ui_.reverse_scroll);
+      ImGui::Separator();
       if (ImGui::MenuItem("Save Config")) {
         SaveSettings();
       }

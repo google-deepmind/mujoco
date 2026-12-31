@@ -67,6 +67,11 @@ struct CameraInput {
   // !ImGuiIO::WantCaptureKeyboard, as set by ReadImGuiCameraInput).
   bool mouse_focus = false;
   bool keyboard_focus = false;
+
+  // For CAD navigation, reserve Ctrl + middle for perturbation when selected.
+  bool cad_navigation = false;
+  bool reverse_scroll = false;
+  bool body_selected = false;
 };
 
 // Returns this frame's input in the current ImGui context, where the view has
@@ -87,7 +92,9 @@ CameraInput ReadImGuiCameraInput();
 //     fly camera along its forward axis;
 //   - two-finger twist (`twist_angle`, from direct touchscreens) rotates
 //     azimuth weighted by `-sin(elevation)` (turntable spin).
-// Ctrl drags are left to perturbation and move nothing.
+// With CAD navigation, middle drag orbits, Shift + middle zooms and Ctrl +
+// middle pans in the screen plane unless a body is selected. Other Ctrl
+// drags remain available for perturbation.
 bool MoveCameraWithMouse(const mjModel* m, mjvCamera* cam, bool fly_camera,
                          const CameraInput& input);
 
