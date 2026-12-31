@@ -370,6 +370,45 @@ public class MjcfImporterTests {
     Assert.That(sensor.transform.parent.gameObject.name, Is.EqualTo("sensors"));
   }
 
+  [TestCase("tendonpos", MjTendonScalarSensor.AvailableSensors.TendonPos)]
+  [TestCase("tendonvel", MjTendonScalarSensor.AvailableSensors.TendonVel)]
+  [TestCase("tendonlimitpos", MjTendonScalarSensor.AvailableSensors.TendonLimitPos)]
+  [TestCase("tendonlimitvel", MjTendonScalarSensor.AvailableSensors.TendonLimitVel)]
+  [TestCase("tendonlimitfrc", MjTendonScalarSensor.AvailableSensors.TendonLimitFrc)]
+  public void ParsingTendonSensor(
+      string tag, MjTendonScalarSensor.AvailableSensors expectedType) {
+    var mjcfString = $@"<mujoco>
+      <worldbody>
+        <body>
+          <geom size='1'/>
+          <joint name='joint'/>
+        </body>
+      </worldbody>
+      <tendon>
+        <fixed name='tendon' limited='true' range='-1 1'>
+          <joint joint='joint' coef='1'/>
+        </fixed>
+      </tendon>
+      <sensor>
+        <{tag} name='sensor' tendon='tendon'/>
+      </sensor>
+    </mujoco>";
+    _sceneRoot = _importer.ImportString(
+        name: string.Empty, mjcfString: mjcfString);
+    var sensor = _sceneRoot.GetComponentInChildren<MjTendonScalarSensor>();
+    var tendon = _sceneRoot.GetComponentInChildren<MjFixedTendon>();
+    Assert.That(sensor, Is.Not.Null);
+    Assert.That(tendon, Is.Not.Null);
+    Assert.That(sensor.SensorType, Is.EqualTo(expectedType));
+    Assert.That(sensor.Tendon, Is.SameAs(tendon));
+    var doc = new XmlDocument();
+    _sceneRoot.GetComponentInChildren<MjHingeJoint>().GenerateMjcf("exported_joint", doc);
+    tendon.GenerateMjcf("exported_tendon", doc);
+    var exported = sensor.GenerateMjcf("exported_sensor", doc);
+    Assert.That(exported.Name, Is.EqualTo(tag));
+    Assert.That(exported.GetAttribute("tendon"), Is.EqualTo("exported_tendon"));
+  }
+
   [Test]
   public void NodeHandlerCalledForMatchingelements() {
     var mjcfString = @"<mujoco>
