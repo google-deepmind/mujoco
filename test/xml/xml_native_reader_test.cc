@@ -1093,6 +1093,74 @@ TEST_F(XMLReaderTest, IncludeAssetsTest) {
   mj_deleteVFS(&vfs);
 }
 
+TEST_F(XMLReaderTest, IncludeAssetsRelativeModelDirTest) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <include file="assets/assets.xml"/>
+    <worldbody>
+      <geom type="plane" material="material" size="4 4 4"/>
+      <geom type="mesh" mesh="cube"/>
+    </worldbody>
+  </mujoco>
+  )";
+  static constexpr char assets[] = R"(
+  <mujoco>
+    <asset>
+      <texture file="tiny.png" type="2d"/>
+      <material name="material" texture="tiny"/>
+      <include file="subassets/assets.xml"/>
+    </asset>
+  </mujoco>
+  )";
+  static constexpr char subassets[] = R"(
+  <mujoco>
+    <texture file="subtiny.png" type="2d"/>
+    <mesh name="cube" file="cube.obj"/>
+    <material name="submaterial" texture="subtiny"/>
+  </mujoco>
+  )";
+
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  mj_addBufferVFS(&vfs, "xmls/assets/tiny.png", kTinyPng, sizeof(kTinyPng));
+  mj_addBufferVFS(&vfs, "xmls/assets/subassets/subtiny.png", kTinyPng,
+                  sizeof(kTinyPng));
+  mj_addBufferVFS(&vfs, "xmls/assets/subassets/cube.obj", kTinyObj,
+                  sizeof(kTinyObj));
+  mj_addBufferVFS(&vfs, "xmls/assets/assets.xml", assets, sizeof(assets));
+  mj_addBufferVFS(&vfs, "xmls/assets/subassets/assets.xml", subassets,
+                  sizeof(subassets));
+  mj_addBufferVFS(&vfs, "xmls/scene.xml", xml, sizeof(xml));
+
+  // Loading via a relative path with a non-empty modelfiledir must not
+  // double-prefix modelfiledir onto assets resolved from <include>.
+  std::array<char, 1024> error;
+  mjModel* model = mj_loadXML("xmls/scene.xml", &vfs, error.data(),
+                              error.size());
+  ASSERT_THAT(model, NotNull()) << error.data();
+  mj_deleteModel(model);
+
+  // Also test when <compiler meshdir="..."/> sets a different subdirectory
+  // from the included file's directory.
+  static constexpr char xml_meshdir[] = R"(
+  <mujoco>
+    <compiler meshdir="meshes"/>
+    <include file="assets/assets.xml"/>
+    <worldbody>
+      <geom type="mesh" mesh="cube"/>
+    </worldbody>
+  </mujoco>
+  )";
+  mj_addBufferVFS(&vfs, "xmls/scene_meshdir.xml", xml_meshdir,
+                  sizeof(xml_meshdir));
+  mjModel* model2 = mj_loadXML("xmls/scene_meshdir.xml", &vfs, error.data(),
+                               error.size());
+  ASSERT_THAT(model2, NotNull()) << error.data();
+  mj_deleteModel(model2);
+
+  mj_deleteVFS(&vfs);
+}
+
 TEST_F(XMLReaderTest, FallbackIncludeAssetsTest) {
   static constexpr char xml[] = R"(
   <mujoco>

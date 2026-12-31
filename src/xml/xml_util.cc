@@ -86,11 +86,52 @@ optional<T> ParseInfOrNan(const string& s) {
   return std::nullopt;
 }
 
+// Express a relative target path relative to a relative base directory, so that
+// base + result reduces back to target. Returns target unchanged if base has
+// unmatched ".." components that cannot be inverted without the working dir.
+FilePath RelativeToDir(const FilePath& base, const FilePath& target) {
+  auto split = [](const string& s) {
+    vector<std::string_view> parts;
+    std::size_t              pos = 0;
+    while (pos < s.size()) {
+      std::size_t next = s.find('/', pos);
+      if (next == string::npos) { next = s.size(); }
+      std::string_view part(s.data() + pos, next - pos);
+      if (!part.empty() && part != ".") { parts.push_back(part); }
+      pos = next + 1;
+    }
+    return parts;
+  };
+
+  vector<std::string_view> base_parts   = split(base.Str());
+  vector<std::string_view> target_parts = split(target.Str());
+
+  std::size_t common = 0;
+  while (common < base_parts.size() && common < target_parts.size() &&
+         base_parts[common] == target_parts[common]) {
+    common++;
+  }
+
+  for (std::size_t i = common; i < base_parts.size(); i++) {
+    if (base_parts[i] == "..") { return target; }
+  }
+
+  string result;
+  auto   append = [&](std::string_view part) {
+    if (!result.empty()) { result += '/'; }
+    result.append(part.data(), part.size());
+  };
+  for (std::size_t i = common; i < base_parts.size(); i++) { append(".."); }
+  for (std::size_t i = common; i < target_parts.size(); i++) { append(target_parts[i]); }
+  return FilePath(result);
+}
+
 FilePath ResolveFilePath(XMLElement*     e,
                          const FilePath& filename,
                          const FilePath& dir,
                          const mjVFS*    vfs) {
-  string path = "";
+  string path            = "";
+  bool   has_include_dir = false;
   if (filename.IsAbs()) { return filename; }
 
   // TODO(kylebayes): We first look in the base model directory for files to
@@ -106,11 +147,18 @@ FilePath ResolveFilePath(XMLElement*     e,
   for (; parent; parent = parent->Parent()->ToElement()) {
     if (!std::strcmp(parent->Value(), "include")) {
       auto file_attr = mjXUtil::ReadAttrStr(parent, "dir", false);
-      if (file_attr.has_value()) { path = file_attr.value(); }
+      if (file_attr.has_value()) {
+        path            = file_attr.value();
+        has_include_dir = true;
+      }
       break;
     }
   }
-  return FilePath(path) + filename;
+  FilePath resolved = FilePath(path) + filename;
+  if (has_include_dir && !resolved.IsAbs() && !dir.empty() && !dir.IsAbs()) {
+    return RelativeToDir(dir, resolved);
+  }
+  return resolved;
 }
 
 // Thrown inside mju_getXMLDependencies so C++ stack objects are destroyed
