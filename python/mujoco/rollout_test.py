@@ -987,7 +987,7 @@ class MuJoCoRolloutTest(parameterized.TestCase):
       np.testing.assert_array_equal(want, got)
 
   @parameterized.parameters(False, True)
-  def test_unspecified_userdata_is_reset(self, provide_control):
+  def test_unspecified_inputs_reset_between_rollouts(self, provide_control):
     model = mujoco.MjModel.from_xml_string(
         TEST_XML.replace('<worldbody>', '<size nuserdata="2"/><worldbody>')
     )
@@ -995,8 +995,22 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     data.userdata[:] = [1, 2]
     nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
     control = zeros(model.nu) if provide_control else None
-    rollout.rollout(model, data, zeros(nstate), control)
-    np.testing.assert_array_equal(data.userdata, zeros(model.nuserdata))
+    inputs = []
+
+    def accumulate_inputs(_, d):
+      inputs.append([*d.userdata, d.qfrc_applied[0], d.xfrc_applied[1, 0]])
+      d.userdata[:] += 1
+      d.qfrc_applied[0] += 1
+      d.xfrc_applied[1, 0] += 1
+
+    previous = mujoco.get_mjcb_control()
+    mujoco.set_mjcb_control(accumulate_inputs)
+    try:
+      rollout.rollout(model, data, zeros(2, nstate), control, nstep=2)
+    finally:
+      mujoco.set_mjcb_control(previous)
+
+    np.testing.assert_array_equal(inputs, [[0] * 4, [1] * 4] * 2)
 
   def test_no_control_resets_quaternion_ctrl_to_identity(self):
     xml = """
