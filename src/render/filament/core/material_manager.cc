@@ -97,6 +97,12 @@ MaterialManager::MaterialType MaterialManager::GetMaterialType(
   if (material.haze_ratio >= 0) {
     return ObjectManager::kHaze;
   } else if (material.decor) {
+    if (mesh && mesh->GetPrimitiveType() ==
+                    filament::RenderableManager::PrimitiveType::POINTS &&
+        mesh->HasVertexAttribute(mjVERTEX_ATTRIBUTE_USAGE_COLOR) &&
+        mesh->HasVertexAttribute(mjVERTEX_ATTRIBUTE_USAGE_UV)) {
+      return ObjectManager::kPointCloud;
+    }
     if (material.color_texture) {
       return ObjectManager::kUnlitUi;
     } else if (material.color[3] < 1.0f) {

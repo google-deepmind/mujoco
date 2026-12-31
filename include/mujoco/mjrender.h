@@ -106,6 +106,7 @@ typedef enum mjrIndexType_ {  // data type of index buffer data
 typedef enum mjrMeshPrimitiveType_ {    // type of mesh primitive
   mjMESH_PRIMITIVE_TYPE_TRIANGLES = 0,  // triangles
   mjMESH_PRIMITIVE_TYPE_LINES,          // lines
+  mjMESH_PRIMITIVE_TYPE_POINTS,         // points
 } mjrMeshPrimitiveType;
 
 

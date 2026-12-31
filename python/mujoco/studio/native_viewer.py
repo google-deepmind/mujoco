@@ -96,6 +96,8 @@ class NativeViewer(viewer_protocol.Viewer):
         mjrf.ContextConfig(graphics_api=mjrf.GraphicsApi.GRAPHICS_API_OPENGL)
     )
     self._renderer = renderer.Renderer(mjrf_ctx)
+    self._cloud: mjrf.Renderable | None = None
+    self._cloud_mesh: mjrf.Mesh | None = None
     self._model_scene: _viewer.BatchedModelScene | None = None
     self._imgui_bridge = _viewer.ImguiBridge(
         mjrf_ctx, self._renderer.scene('ux')
@@ -301,6 +303,7 @@ class NativeViewer(viewer_protocol.Viewer):
       # Destroy the C++ viewer *before* closing the endpoint so that the
       # FilamentRenderer destructor runs on the daemon/viewer thread, even if
       # an ExitEvent handler raised.
+      self._clear_point_cloud()
       del self._model_scene
       del self._imgui_bridge
       del self._renderer
@@ -310,6 +313,32 @@ class NativeViewer(viewer_protocol.Viewer):
   def get_drop_file(self) -> str:
     """Returns the path of the file dropped into the window, or empty string."""
     return self._window.GetDropFile()
+
+  def _clear_point_cloud(self) -> None:
+    if self._cloud is not None:
+      self._renderer.scene('scn').remove_renderable(self._cloud)
+      self._cloud = None
+      self._cloud_mesh = None
+
+  @messages.handler
+  def _on_point_cloud(self, snapshot: messages.PointCloudSnapshot) -> None:
+    if not snapshot.vertices:
+      self._clear_point_cloud()
+      return
+    ctx = self._renderer.context
+    mesh = _viewer.create_point_cloud(ctx, snapshot.vertices)
+    if self._cloud is None:
+      cloud = ctx.create_renderable(
+          mjrf.RenderableParams(cast_shadow=False, receive_shadow=False)
+      )
+      cloud.set_mesh(mesh, 0, 0)
+      cloud.set_material(mjrf.Material(decor=True))
+      self._renderer.scene('scn').add_renderable(cloud)
+      self._cloud = cloud
+    else:
+      self._cloud.set_mesh(mesh, 0, 0)
+    # The renderable borrows the mesh until it is replaced or removed.
+    self._cloud_mesh = mesh
 
   def upload_image(
       self, tex_id: int, img: str | bytes, width: int, height: int, bpp: int

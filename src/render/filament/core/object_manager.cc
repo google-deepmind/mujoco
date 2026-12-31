@@ -90,6 +90,7 @@ ObjectManager::ObjectManager(filament::Engine* engine) : engine_(engine) {
       LoadMaterial(engine, "phong_cube_reflect.filamat");
   materials_[kUnlitSegmentation] =
       LoadMaterial(engine, "unlit_segmentation.filamat");
+  materials_[kPointCloud] = LoadMaterial(engine, "point_cloud.filamat");
   materials_[kDecor] = LoadMaterial(engine, "decor.filamat");
   materials_[kDecorFade] = LoadMaterial(engine, "decor_fade.filamat");
   materials_[kUnlitDepth] = LoadMaterial(engine, "unlit_depth.filamat");

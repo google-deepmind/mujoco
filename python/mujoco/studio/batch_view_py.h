@@ -41,7 +41,7 @@ struct PyBatchView {
   PyBatchView& operator=(const PyBatchView&) = delete;
 
   pybind11::array_t<float> offsets;
-  pybind11::array_t<double> states;
+  pybind11::array_t<mjtNum> states;
   pybind11::array_t<int> status;
   std::vector<pybind11::array> field_arrays;
   std::vector<std::string> field_names;
@@ -101,7 +101,7 @@ inline std::unique_ptr<PyBatchView> ReadBatchView(pybind11::handle obj,
   // Coerce offsets and states to contiguous arrays and check their dimensions.
   out->offsets = py::array_t<float, py::array::c_style | py::array::forcecast>(
       obj.attr("offsets"));
-  out->states = py::array_t<double, py::array::c_style | py::array::forcecast>(
+  out->states = py::array_t<mjtNum, py::array::c_style | py::array::forcecast>(
       obj.attr("states"));
   const int state_size = mj_stateSize(model, batch.state_sig);
   const size_t min_offsets = static_cast<size_t>(batch.nsim) * 3;

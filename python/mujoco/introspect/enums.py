@@ -1189,6 +1189,7 @@ ENUMS: Mapping[str, EnumDecl] = dict([
          values=dict([
              ('mjMESH_PRIMITIVE_TYPE_TRIANGLES', 0),
              ('mjMESH_PRIMITIVE_TYPE_LINES', 1),
+             ('mjMESH_PRIMITIVE_TYPE_POINTS', 2),
          ]),
      )),
     ('mjtButton',
