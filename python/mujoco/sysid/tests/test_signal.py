@@ -276,6 +276,21 @@ def test_prepare_sensor_weights_multidimensional():
   np.testing.assert_allclose(weights, flat)
 
 
+@pytest.mark.parametrize("amplitude", [1e-4, 100.0])
+def test_normalize_residual_half_precision_measurements(amplitude):
+  """Float16 measurements should neither overflow nor vanish when squared."""
+  measured = np.zeros((8, 2), dtype=np.float16)
+  measured[:, 0] = amplitude
+
+  residual = measured.astype(np.float64)
+  residual[:, 1] = 2.0
+
+  result = signal_modifier.normalize_residual(residual, measured)
+
+  np.testing.assert_allclose(result[:, 0], 0.5, rtol=1e-6)
+  np.testing.assert_array_equal(result[:, 1], 2.0)
+
+
 def test_normalize_residual():
   """Normalization makes residuals comparable across sensors with different scales."""
   residual = np.array([[2.0, 4.0], [6.0, 8.0]])
