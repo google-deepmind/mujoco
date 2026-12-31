@@ -69,7 +69,8 @@ TEST_F(SensorPluginTest, InvalidAttributeErrorDoesNotLeak) {
 }
 
 TEST_F(SensorPluginTest, TouchGridNsensordataInvalidSize) {
-  for (const char* bad_size : {"", "6", "-2 2", "50000 50000"}) {
+  for (const char* bad_size : {"", "6", "-2 2", "50000 50000",
+                               "2147483648 1", "1 2147483648"}) {
     std::string xml = std::string(R"(
     <mujoco>
       <extension>
