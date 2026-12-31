@@ -113,6 +113,37 @@ def _is_uint64_array_annotation(annotation: Any) -> bool:
   )
 
 
+_INT32_MIN = np.iinfo(np.int32).min
+_INT32_MAX = np.iinfo(np.int32).max
+
+
+def _wrap_wide_int(arg: Any) -> Any:
+  """Wraps a Python int that does not fit in int32 in a NumPy 64-bit scalar.
+
+  ``wp.jax_callable`` stashes scalar arguments for its callback, but it also
+  forwards them to ``jax.ffi.ffi_call`` as operands. With
+  ``jax_enable_x64=False`` JAX types a Python int as int32 and raises
+  ``OverflowError`` for wider values, such as sensor type bitmasks. A NumPy
+  64-bit scalar is canonicalized to a 32-bit operand instead, which the
+  callback never reads, while the stashed value keeps all of its bits.
+
+  Args:
+    arg: a flattened argument leaf.
+
+  Returns:
+    The leaf, with an out-of-range Python int wrapped in np.int64 or np.uint64.
+  """
+  if (
+      not isinstance(arg, int)
+      or isinstance(arg, bool)
+      or _INT32_MIN <= arg <= _INT32_MAX
+  ):
+    return arg
+  if arg <= np.iinfo(np.int64).max:
+    return np.int64(arg)
+  return np.uint64(arg)
+
+
 def jax_callable_variadic_tuple(
     func: Callable,  # pylint: disable=g-bare-generic
     num_outputs: int = 1,
@@ -224,7 +255,7 @@ def jax_callable_variadic_tuple(
         _JAX_CALLABLE_VARIADIC_TUPLE_REGISTRY[callable_cache_key] = my_callable
 
     # Invocation may re-enter JAX or Warp and needs no registry serialization.
-    return my_callable(*flat_args, **kwargs)
+    return my_callable(*map(_wrap_wide_int, flat_args), **kwargs)
 
   return callable_wrapper
 
