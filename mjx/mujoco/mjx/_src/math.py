@@ -230,9 +230,10 @@ def axis_angle_to_quat(axis: jax.Array, angle: jax.Array) -> jax.Array:
 
 def quat_integrate(q: jax.Array, v: jax.Array, dt: jax.Array) -> jax.Array:
   """Integrates a quaternion given angular velocity and dt."""
-  v, norm_ = normalize_with_norm(v)
-  angle = dt * norm_
-  q_res = axis_angle_to_quat(v, angle)
+  angle = 0.5 * dt * norm(v)
+  q_res = jp.concatenate(
+      (jp.cos(angle)[None], 0.5 * dt * jp.sinc(angle / jp.pi) * v)
+  )
   q_res = quat_mul(q, q_res)
   return normalize(q_res)
 

@@ -47,6 +47,25 @@ def _get_rand_unit(seed: int):
   return jp.array([x, y, z]).squeeze()
 
 
+class QuatIntegrateTest(parameterized.TestCase):
+
+  @parameterized.parameters(([1.0, 0.0, 0.0, 0.0],), ([0.5, 0.5, 0.5, 0.5],))
+  def test_velocity_gradient_at_rest(self, quat):
+    q = jp.array(quat)
+    v = jp.zeros(3)
+    integrate = lambda v: math.quat_integrate(q, v, 0.01)
+    expected = jp.stack(
+        [
+            math.quat_mul(q, jp.array([0.0, 0.005, 0.0, 0.0])),
+            math.quat_mul(q, jp.array([0.0, 0.0, 0.005, 0.0])),
+            math.quat_mul(q, jp.array([0.0, 0.0, 0.0, 0.005])),
+        ],
+        axis=1,
+    )
+    np.testing.assert_allclose(jax.jacfwd(integrate)(v), expected, atol=1e-8)
+    np.testing.assert_allclose(jax.jacrev(integrate)(v), expected, atol=1e-8)
+
+
 class OrthoganalsTest(parameterized.TestCase):
   """Tests the orthogonals function."""
 
