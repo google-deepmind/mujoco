@@ -392,6 +392,31 @@ class TestPatternMatching:
     assert "joint1_vel" not in resolved
     assert resolved["joint1_pos"] == pytest.approx(0.01)
 
+  def test_sensor_patterns_are_case_sensitive(self):
+    """Sensor names are identifiers, even on case-insensitive filesystems."""
+    times = np.arange(4, dtype=float)
+    mapping = {
+        "imu_x": (timeseries.SignalType.CustomObs, np.array([0])),
+        "IMU_x": (timeseries.SignalType.CustomObs, np.array([1])),
+    }
+    ts = timeseries.TimeSeries(times, np.column_stack([times, times]), mapping)
+    delay = Parameter("delay", 1, 1, 1)
+    gain = Parameter("gain", 2, 1, 3)
+    bias = Parameter("bias", 1, 0, 2)
+    transform = SignalTransform()
+    transform.delay("imu_*", delay)
+    transform.gain("imu_*", gain)
+    transform.bias("imu_*", bias)
+    _, pred, _ = transform.apply(
+        _make_pdict(delay, gain, bias),
+        ts,
+        ts,
+        mujoco.MjModel.from_xml_string("<mujoco/>"),
+        return_pred_all=True,
+    )
+    np.testing.assert_array_equal(pred.data[:, 0], [1, 3, 5])
+    np.testing.assert_array_equal(pred.data[:, 1], [1, 2, 3])
+
   def test_last_match_wins(self):
     """When patterns overlap, the last one registered takes priority."""
     transform = SignalTransform()
