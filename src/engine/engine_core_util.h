@@ -187,6 +187,12 @@ MJAPI void mj_flexGather(const mjModel* m, mjData* d, int f, mjtNum* res, const 
 MJAPI void mj_flexScatter(const mjModel* m, mjData* d, int f, mjtNum* res,
                           const mjtNum* vec, mjtNum scale);
 
+// island-local variants for non-interpolated flexes (island < 0 uses global DOF indexing)
+void mj_flexGatherIsland(const mjModel* m, const mjData* d, int f, int island,
+                         mjtNum* res, const mjtNum* vec);
+void mj_flexScatterIsland(const mjModel* m, const mjData* d, int f, int island,
+                          mjtNum* res, const mjtNum* vec, mjtNum scale);
+
 // gather/scatter world vectors directly on the flex_node bodies of an interpolated flex
 void mj_flexNodeGather(const mjModel* m, const mjData* d, int f, mjtNum* res, const mjtNum* vec);
 void mj_flexNodeScatter(const mjModel* m, const mjData* d, int f, mjtNum* res,
@@ -311,6 +317,12 @@ int mj_effFlexStiffPossible(const mjModel* m, int f);
 
 // does flex f contribute 0D SPH viscosity to the metric
 int mj_effFlexViscPossible(const mjModel* m, int f);
+
+// does flex f have 0D SPH pressure enabled
+int mj_flexHasPressure(const mjModel* m, int f);
+
+// does any flex have 0D SPH pressure enabled
+int mj_hasFlexPressure(const mjModel* m);
 
 // does flex f need the implicit metric treatment: elastic stiffness or 0D SPH viscosity
 MJAPI int mj_effFlexPossible(const mjModel* m, int f);

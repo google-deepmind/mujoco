@@ -24,6 +24,7 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
+
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -265,6 +266,7 @@ def _forward_shim(
     flex_plasticmode: wp.array[int],
     flex_priority: wp.array[int],
     flex_radius: wp.array[float],
+    flex_restdensity: wp.array[float],
     flex_rigid: wp.array[bool],
     flex_rod_box_size: wp.array[wp.vec2],
     flex_rod_edgeadr: wp.array[int],
@@ -362,6 +364,7 @@ def _forward_shim(
     has_flex_geom_contact: bool,
     has_flex_geom_contact_ipc: bool,
     has_flex_ipc: bool,
+    has_flex_pressure: bool,
     has_flex_rod_box: bool,
     has_flex_selfcollide_ipc: bool,
     has_flex_selfcollide_native: bool,
@@ -1114,6 +1117,7 @@ def _forward_shim(
   _m.flex_plasticmode = flex_plasticmode
   _m.flex_priority = flex_priority
   _m.flex_radius = flex_radius
+  _m.flex_restdensity = flex_restdensity
   _m.flex_rigid = flex_rigid
   _m.flex_rod_box_size = flex_rod_box_size
   _m.flex_rod_edgeadr = flex_rod_edgeadr
@@ -1211,6 +1215,7 @@ def _forward_shim(
   _m.has_flex_geom_contact = has_flex_geom_contact
   _m.has_flex_geom_contact_ipc = has_flex_geom_contact_ipc
   _m.has_flex_ipc = has_flex_ipc
+  _m.has_flex_pressure = has_flex_pressure
   _m.has_flex_rod_box = has_flex_rod_box
   _m.has_flex_selfcollide_ipc = has_flex_selfcollide_ipc
   _m.has_flex_selfcollide_native = has_flex_selfcollide_native
@@ -2921,6 +2926,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_plasticmode,
       m._impl.flex_priority,
       m._impl.flex_radius,
+      m._impl.flex_restdensity,
       m._impl.flex_rigid,
       m._impl.flex_rod_box_size,
       m._impl.flex_rod_edgeadr,
@@ -3018,6 +3024,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_flex_geom_contact,
       m._impl.has_flex_geom_contact_ipc,
       m._impl.has_flex_ipc,
+      m._impl.has_flex_pressure,
       m._impl.has_flex_rod_box,
       m._impl.has_flex_selfcollide_ipc,
       m._impl.has_flex_selfcollide_native,
@@ -3990,6 +3997,7 @@ def _step_shim(
     flex_plasticmode: wp.array[int],
     flex_priority: wp.array[int],
     flex_radius: wp.array[float],
+    flex_restdensity: wp.array[float],
     flex_rigid: wp.array[bool],
     flex_rod_box_size: wp.array[wp.vec2],
     flex_rod_edgeadr: wp.array[int],
@@ -4091,6 +4099,7 @@ def _step_shim(
     has_flex_geom_contact_ipc: bool,
     has_flex_ipc: bool,
     has_flex_ipc_interp: bool,
+    has_flex_pressure: bool,
     has_flex_rod_box: bool,
     has_flex_selfcollide: bool,
     has_flex_selfcollide_ipc: bool,
@@ -4885,6 +4894,7 @@ def _step_shim(
   _m.flex_plasticmode = flex_plasticmode
   _m.flex_priority = flex_priority
   _m.flex_radius = flex_radius
+  _m.flex_restdensity = flex_restdensity
   _m.flex_rigid = flex_rigid
   _m.flex_rod_box_size = flex_rod_box_size
   _m.flex_rod_edgeadr = flex_rod_edgeadr
@@ -4986,6 +4996,7 @@ def _step_shim(
   _m.has_flex_geom_contact_ipc = has_flex_geom_contact_ipc
   _m.has_flex_ipc = has_flex_ipc
   _m.has_flex_ipc_interp = has_flex_ipc_interp
+  _m.has_flex_pressure = has_flex_pressure
   _m.has_flex_rod_box = has_flex_rod_box
   _m.has_flex_selfcollide = has_flex_selfcollide
   _m.has_flex_selfcollide_ipc = has_flex_selfcollide_ipc
@@ -6774,6 +6785,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_plasticmode,
       m._impl.flex_priority,
       m._impl.flex_radius,
+      m._impl.flex_restdensity,
       m._impl.flex_rigid,
       m._impl.flex_rod_box_size,
       m._impl.flex_rod_edgeadr,
@@ -6875,6 +6887,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_flex_geom_contact_ipc,
       m._impl.has_flex_ipc,
       m._impl.has_flex_ipc_interp,
+      m._impl.has_flex_pressure,
       m._impl.has_flex_rod_box,
       m._impl.has_flex_selfcollide,
       m._impl.has_flex_selfcollide_ipc,

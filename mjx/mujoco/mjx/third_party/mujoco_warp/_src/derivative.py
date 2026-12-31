@@ -21,6 +21,7 @@ from mujoco.mjx.third_party.mujoco_warp._src import history
 from mujoco.mjx.third_party.mujoco_warp._src import math
 from mujoco.mjx.third_party.mujoco_warp._src import passive
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
+from mujoco.mjx.third_party.mujoco_warp._src import sph
 from mujoco.mjx.third_party.mujoco_warp._src import support
 from mujoco.mjx.third_party.mujoco_warp._src import util_misc
 from mujoco.mjx.third_party.mujoco_warp._src.block_cholesky import _tile_sync
@@ -6049,7 +6050,7 @@ def eff_shift(m: Model, d: Data):
 
 
 @event_scope
-def eff_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState] = None):
+def eff_actuation(m: Model, d: Data, sph_state: Optional[sph.SphState] = None):
   """Evaluates actuation-stage metric terms and factors the backbone qH."""
   if m.opt.integrator != IntegratorType.DISCRETE:
     return
@@ -6190,10 +6191,10 @@ def eff_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState]
     )
 
   if m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER):
-    passive.flex_visc_add_qH_diag(m, d, d.qH, det_atomics=det_atomics, visc_state=visc_state)
+    sph.flex_visc_add_qH_diag(m, d, d.qH, det_atomics=det_atomics, sph_state=sph_state)
 
   if smooth.skip_qacc_smooth(m, d):
-    if m.opt.solver == SolverType.NEWTON:
+    if m.opt.solver == SolverType.NEWTON and not m.has_flex_pressure:
       return
     # CG uses folded tw_diag instead of efm_L_val, so skip the sparse Cholesky factor.
     # Also skip qHLD when tw_diag covers every DOF without rod twist and solver._update_mgrad_cg
@@ -6203,7 +6204,8 @@ def eff_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState]
       (m.opt.disableflags & DisableBit.SPRING) and (m.opt.disableflags & DisableBit.DAMPER)
     )
     if (
-      m.nefmdof > 0
+      not m.has_flex_pressure
+      and m.nefmdof > 0
       and 3 * m.nefmdof == m.nv
       and not has_rod_twist
       and (m.nefmK > 0 or bool(m.opt.enableflags & EnableBit.SLEEP))
@@ -6314,7 +6316,7 @@ def eff_mul_m(
   skip: Optional[wp.array] = None,
   efm_con: Optional[tuple] = None,
   flex_scratch: Optional[tuple] = None,
-  visc_state: Optional[passive.FlexViscState] = None,
+  sph_state: Optional[sph.SphState] = None,
 ):
   """Multiplies vector by effective metric M_hat = M + h*D + h^2*K.
 
@@ -6447,7 +6449,7 @@ def eff_mul_m(
       scratch=flex_scratch,
     )
   if m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER):
-    passive.flex_visc_mul_add(m, d, res, vec, skip=skip, det_atomics=det_atomics, visc_state=visc_state)
+    sph.flex_visc_mul_add(m, d, res, vec, skip=skip, det_atomics=det_atomics, sph_state=sph_state)
   if (
     not m.efm_general_csr
     and not m.flex_interp_assemblable
@@ -7560,7 +7562,7 @@ def eff_solve(
   efm_con: Optional[tuple] = None,
   skip: Optional[wp.array] = None,
   tol_floor: float = 1e-5,
-  visc_state: Optional[passive.FlexViscState] = None,
+  sph_state: Optional[sph.SphState] = None,
 ):
   """Solves the effective metric system M_hat * qacc = qfrc_eff."""
   has_spring_or_damper = not ((m.opt.disableflags & DisableBit.SPRING) and (m.opt.disableflags & DisableBit.DAMPER))
@@ -7697,8 +7699,8 @@ def eff_solve(
   efm_iter.zero_()
   # allocated here since _pcg_iteration may run inside wp.capture_while
   flex_scratch = eff_mul_m_scratch(m, d)
-  if has_flex_visc and visc_state is None:
-    visc_state = passive.flex_visc_build_state(m, d)
+  if has_flex_visc and sph_state is None:
+    sph_state = sph.sph_build_state(m, d)
   chol_scratch = wp.empty((d.nworld, 3 * m.nefmdof), dtype=float) if m.efm_chol_active else None
 
   eff_prec(m, d, efm_z, rhs, x_scratch=solve_ld_scratch, skip=skip, chol_scratch=chol_scratch)
@@ -7730,7 +7732,7 @@ def eff_solve(
   max_it = m.opt.iterations
 
   def _pcg_iteration():
-    eff_mul_m(m, d, efm_Ap, efm_p, skip=efm_done, efm_con=efm_con, flex_scratch=flex_scratch, visc_state=visc_state)
+    eff_mul_m(m, d, efm_Ap, efm_p, skip=efm_done, efm_con=efm_con, flex_scratch=flex_scratch, sph_state=sph_state)
     wp.launch_tiled(
       _pcg_pAp_step_and_check_tiled,
       dim=d.nworld,

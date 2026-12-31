@@ -2736,6 +2736,9 @@ static int ipc_canReuseCand0(const mjModel* m, mjData* d, const mjcCandTopo* cto
 
 // step forward with barrier-free augmented-Lagrangian IPC contact
 void mj_ipc(const mjModel* m, mjData* d) {
+  if (mj_hasFlexPressure(m) && !mjDISABLED(mjDSBL_CONSTRAINT)) {
+    mjERROR("fluid restdensity is not supported with IPC");
+  }
   mjtNum ipc_tm = mjcb_time ? mj_callTime() : 0;
   int con_num = d->timer[mjTIMER_CONSTRAINT].number;
   mjtNum h = m->opt.timestep;

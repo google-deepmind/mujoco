@@ -2725,6 +2725,12 @@ struct MjsFlex {
   void set_viscosity(double value) {
     ptr_->viscosity = value;
   }
+  double restdensity() const {
+    return ptr_->restdensity;
+  }
+  void set_restdensity(double value) {
+    ptr_->restdensity = value;
+  }
   double thickness() const {
     return ptr_->thickness;
   }
@@ -5351,6 +5357,9 @@ struct MjModel {
   }
   emscripten::val flex_viscosity() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_viscosity));
+  }
+  emscripten::val flex_restdensity() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_restdensity));
   }
   emscripten::val flex_yield() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex * 2, ptr_->flex_yield));

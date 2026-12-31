@@ -907,7 +907,7 @@ int mjd_freeGyroJoints(const mjModel* m, mjData* d, int* jnts) {
 
   // matrix-free flex attachments can couple a free body without any CSR or constraint row
   for (int f=0; f < m->nflex && nrem; f++) {
-    if (!mj_effFlexPossible(m, f)) {
+    if (!mj_effFlexPossible(m, f) && !mj_flexHasPressure(m, f)) {
       continue;
     }
     const int* bodies = m->flex_interp[f] ? m->flex_nodebodyid : m->flex_vertbodyid;

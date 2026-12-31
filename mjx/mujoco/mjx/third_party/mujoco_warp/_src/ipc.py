@@ -24,10 +24,10 @@ import warp as wp
 from mujoco.mjx.third_party.mujoco_warp._src import derivative
 from mujoco.mjx.third_party.mujoco_warp._src import forward
 from mujoco.mjx.third_party.mujoco_warp._src import math
-from mujoco.mjx.third_party.mujoco_warp._src import passive
 from mujoco.mjx.third_party.mujoco_warp._src import sensor
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
 from mujoco.mjx.third_party.mujoco_warp._src import solver
+from mujoco.mjx.third_party.mujoco_warp._src import sph
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import FlexPairType
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import eval_pair_gap
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_advance
@@ -5629,7 +5629,7 @@ def _eval_merit_energy(
       ws.merit_qacc0,
       efm_con=ws.solver_ctx.efm_con,
       flex_scratch=ws.solver_ctx.flex_scratch,
-      visc_state=ws.solver_ctx.visc_state,
+      sph_state=ws.solver_ctx.sph_state,
     )
   else:
     qacc_eval = ws.wtil
@@ -5654,7 +5654,7 @@ def _eval_merit_energy(
       ws.da,
       efm_con=ws.solver_ctx.efm_con,
       flex_scratch=ws.solver_ctx.flex_scratch,
-      visc_state=ws.solver_ctx.visc_state,
+      sph_state=ws.solver_ctx.sph_state,
     )
     if gauss_mode == "diff":
       wp.launch_tiled(
@@ -5735,11 +5735,13 @@ def ipc(
   m: Model,
   d: Data,
   ws: Optional[IpcWorkspace] = None,
-  visc_state: Optional[passive.FlexViscState] = None,
+  sph_state: Optional[sph.SphState] = None,
 ):
   """Executes the barrier-free augmented-Lagrangian IPC contact step across all worlds (mj_ipc)."""
   if m.ncap > 0:
     raise NotImplementedError("IPC is not supported with capstan friction.")
+  if m.has_flex_pressure and not (m.opt.disableflags & DisableBit.CONSTRAINT):
+    raise NotImplementedError("IPC is not supported with fluid restdensity.")
   if bool(m.opt.enableflags & EnableBit.IPC) and m.ipc_flex_error != 0:
     exc = NotImplementedError if m.ipc_flex_error >= 3 else ValueError
     raise exc(IPC_FLEX_ERRORS[m.ipc_flex_error])
@@ -5756,10 +5758,10 @@ def ipc(
   ipc_update_geom_features(m, d, ws)
 
   ctx = ws.solver_ctx
-  if visc_state is not None:
-    ctx.visc_state = visc_state
+  if sph_state is not None:
+    ctx.sph_state = sph_state
   elif m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER):
-    ctx.visc_state = passive.flex_visc_refresh_state(m, d, ctx.visc_state)
+    ctx.sph_state = sph.sph_refresh_state(m, d, ctx.sph_state)
 
   # Initialize step
   wp.launch(
@@ -6070,7 +6072,7 @@ def ipc(
         solver.eff_solve_newton(m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, ctx=ctx)
       else:
         derivative.eff_solve(
-          m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, tol_floor=1e-6, visc_state=ctx.visc_state
+          m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, tol_floor=1e-6, sph_state=ctx.sph_state
         )
       wp.launch(
         _ipc_update_wtil_friction_kernel,
@@ -6116,7 +6118,7 @@ def ipc(
     ctx=ctx,
     efm_con=ctx.efm_con,
     recompute_qacc_smooth=not smooth.skip_qacc_smooth(m, d),
-    visc_state=ctx.visc_state,
+    sph_state=ctx.sph_state,
   )
   solver.update_qfrc_smooth_eff(m, d, ctx)
 

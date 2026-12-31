@@ -30,6 +30,7 @@ from mujoco.mjx.third_party.mujoco_warp._src import sleep
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
 from mujoco.mjx.third_party.mujoco_warp._src import solver
 from mujoco.mjx.third_party.mujoco_warp._src import sort
+from mujoco.mjx.third_party.mujoco_warp._src import sph
 from mujoco.mjx.third_party.mujoco_warp._src import support
 from mujoco.mjx.third_party.mujoco_warp._src import util_misc
 from mujoco.mjx.third_party.mujoco_warp._src.support import mat33_to_quat_polar
@@ -3799,7 +3800,9 @@ def launch_discrete_free_gyro(
   has_skip = skip is not None
   skip_arr = skip if has_skip else d.nefc
   wp.launch_tiled(
-    _discrete_free_gyro_kernel(has_fluid, m.has_flex_stiff or m.has_flex_viscosity, is_inverse, m.is_sparse, has_skip),
+    _discrete_free_gyro_kernel(
+      has_fluid, m.has_flex_stiff or m.has_flex_viscosity or m.has_flex_pressure, is_inverse, m.is_sparse, has_skip
+    ),
     dim=(d.nworld, m.body_freeadr.size),
     block_dim=m.block_dim.discrete_free_gyro,
     inputs=[
@@ -4115,7 +4118,7 @@ def fwd_velocity(
   d: Data,
   cfrc_int_in: Optional[wp.array] = None,
   skip_com_vel: bool = False,
-  visc_state: Optional[passive.FlexViscState] = None,
+  sph_state: Optional[sph.SphState] = None,
 ):
   """Velocity-dependent computations.
 
@@ -4141,7 +4144,7 @@ def fwd_velocity(
 
   if not skip_com_vel:
     smooth.com_vel(m, d)
-  passive.passive(m, d, visc_state=visc_state)
+  passive.passive(m, d, sph_state=sph_state)
   smooth.rne(m, d, cfrc_int_in=cfrc_int_in)
   smooth.tendon_bias(m, d, d.qfrc_bias)
   if m.opt.integrator == IntegratorType.DISCRETE:
@@ -4792,7 +4795,7 @@ def _qfrc_actuator_gravcomp_limits(gravity_enabled: bool):
 
 
 @event_scope
-def fwd_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState] = None):
+def fwd_actuation(m: Model, d: Data, sph_state: Optional[sph.SphState] = None):
   """Actuation-dependent computations."""
   if not m.nactuator or (m.opt.disableflags & DisableBit.ACTUATION):
     d.act_dot.zero_()
@@ -4936,7 +4939,7 @@ def fwd_actuation(m: Model, d: Data, visc_state: Optional[passive.FlexViscState]
     )
 
   if m.opt.integrator == IntegratorType.DISCRETE:
-    derivative.eff_actuation(m, d, visc_state=visc_state)
+    derivative.eff_actuation(m, d, sph_state=sph_state)
     constraint.regularize_constraint(m, d)
 
 
@@ -4980,7 +4983,7 @@ def fwd_acceleration(
   m: Model,
   d: Data,
   factorize: bool = False,
-  visc_state: Optional[passive.FlexViscState] = None,
+  sph_state: Optional[sph.SphState] = None,
 ):
   """Add up all non-constraint forces, compute qacc_smooth.
 
@@ -5010,15 +5013,17 @@ def fwd_acceleration(
     return
   if m.opt.integrator == IntegratorType.DISCRETE:
     if solver.use_eff_solve_newton(m, d):
-      solver.eff_solve_newton(m, d, d.qacc_smooth, visc_state=visc_state)
+      solver.eff_solve_newton(m, d, d.qacc_smooth, sph_state=sph_state)
     else:
-      derivative.eff_solve(m, d, d.qacc_smooth, visc_state=visc_state)
+      derivative.eff_solve(m, d, d.qacc_smooth, sph_state=sph_state)
   elif factorize:
-    # the CG solver (solve_m for Mgrad), noslip (M^-1 J'), and actuator efficiency read the factor
+    # the CG solver (solve_m for Mgrad, including SPH pressure), noslip (M^-1 J'), and actuator
+    # efficiency read the factor
     eff_active = bool(
       m.flg_efficiency and not (m.opt.disableflags & (DisableBit.FRICTIONLOSS | DisableBit.ACTUATION | DisableBit.CONSTRAINT))
     )
-    store_factor = (m.opt.solver == SolverType.CG) or (m.opt.noslip_iterations > 0) or eff_active
+    use_pressure = m.has_flex_pressure and not (m.opt.disableflags & DisableBit.CONSTRAINT)
+    store_factor = (m.opt.solver == SolverType.CG) or use_pressure or (m.opt.noslip_iterations > 0) or eff_active
     smooth.factor_solve_i(m, d, d.M, d.qLD, d.qLDiagInv, d.qacc_smooth, d.qfrc_smooth, store_factor=store_factor)
   else:
     smooth.solve_m(m, d, d.qacc_smooth, d.qfrc_smooth)
@@ -5042,12 +5047,15 @@ def _fwd_pos_energy_and_sensors(m: Model, d: Data, factorize: bool, skip_sensor:
   return energy, e_kinetic_in_pos
 
 
-def _forward(m: Model, d: Data, skip_sensor: bool = False) -> Optional[passive.FlexViscState]:
+def _forward(m: Model, d: Data, skip_sensor: bool = False) -> Optional[sph.SphState]:
   check_discrete(m)
   energy, e_kinetic_in_pos = _fwd_pos_energy_and_sensors(m, d, factorize=False, skip_sensor=skip_sensor)
-  visc_state = (
-    passive.flex_visc_build_state(m, d)
-    if m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER)
+  sph_state = (
+    sph.sph_build_state(m, d)
+    if (
+      (m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER))
+      or (m.has_flex_pressure and not (m.opt.disableflags & DisableBit.CONSTRAINT))
+    )
     else None
   )
 
@@ -5055,7 +5063,7 @@ def _forward(m: Model, d: Data, skip_sensor: bool = False) -> Optional[passive.F
     m,
     d,
     skip_com_vel=needs_eq_com_vel(m) and not bool(m.opt.enableflags & EnableBit.SLEEP),
-    visc_state=visc_state,
+    sph_state=sph_state,
   )
   if not skip_sensor:
     sensor.sensor_vel(m, d)
@@ -5065,11 +5073,11 @@ def _forward(m: Model, d: Data, skip_sensor: bool = False) -> Optional[passive.F
   if not (m.opt.disableflags & DisableBit.ACTUATION):
     if m.callback.control:
       m.callback.control(m, d)
-  fwd_actuation(m, d, visc_state=visc_state)
-  fwd_acceleration(m, d, factorize=True, visc_state=visc_state)
+  fwd_actuation(m, d, sph_state=sph_state)
+  fwd_acceleration(m, d, factorize=True, sph_state=sph_state)
 
   if not ipc.ipc_skip_constraint(m):
-    solver.solve(m, d, visc_state=visc_state)
+    solver.solve(m, d, sph_state=sph_state)
     if m.opt.integrator == IntegratorType.DISCRETE:
       launch_discrete_free_gyro(m, d, d.qacc, d.qacc, False)
   else:
@@ -5081,7 +5089,7 @@ def _forward(m: Model, d: Data, skip_sensor: bool = False) -> Optional[passive.F
     smooth.rne_postconstraint(m, d)
   if not skip_sensor:
     sensor.sensor_acc(m, d, skip_rne_postconstraint=m.opt.run_rne_postconstraint)
-  return visc_state
+  return sph_state
 
 
 @event_scope
@@ -5091,10 +5099,10 @@ def forward(m: Model, d: Data):
 
 
 @event_scope
-def discrete(m: Model, d: Data, visc_state: Optional[passive.FlexViscState] = None):
+def discrete(m: Model, d: Data, sph_state: Optional[sph.SphState] = None):
   """Advance simulation using discrete integrator."""
   if ipc.is_ipc(m):
-    ipc.ipc(m, d, visc_state=visc_state)
+    ipc.ipc(m, d, sph_state=sph_state)
   else:
     advance(m, d, d.qacc)
 
@@ -5102,7 +5110,7 @@ def discrete(m: Model, d: Data, visc_state: Optional[passive.FlexViscState] = No
 @event_scope
 def step(m: Model, d: Data):
   """Advance simulation."""
-  visc_state = _forward(m, d)
+  sph_state = _forward(m, d)
 
   if m.opt.integrator == IntegratorType.EULER:
     euler(m, d)
@@ -5111,7 +5119,7 @@ def step(m: Model, d: Data):
   elif m.opt.integrator in (IntegratorType.IMPLICITFAST, IntegratorType.IMPLICIT):
     implicit(m, d)
   elif m.opt.integrator == IntegratorType.DISCRETE:
-    discrete(m, d, visc_state=visc_state)
+    discrete(m, d, sph_state=sph_state)
   else:
     raise NotImplementedError(f"integrator {m.opt.integrator} not implemented.")
 
@@ -5135,15 +5143,18 @@ def step1(m: Model, d: Data):
 @event_scope
 def step2(m: Model, d: Data):
   """Advance simulation in two phases: after input is set by user."""
-  visc_state = (
-    passive.flex_visc_build_state(m, d)
-    if m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER)
+  sph_state = (
+    sph.sph_build_state(m, d)
+    if (
+      (m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER))
+      or (m.has_flex_pressure and not (m.opt.disableflags & DisableBit.CONSTRAINT))
+    )
     else None
   )
-  fwd_actuation(m, d, visc_state=visc_state)
-  fwd_acceleration(m, d, visc_state=visc_state)
+  fwd_actuation(m, d, sph_state=sph_state)
+  fwd_acceleration(m, d, sph_state=sph_state)
   if not ipc.ipc_skip_constraint(m):
-    solver.solve(m, d, visc_state=visc_state)
+    solver.solve(m, d, sph_state=sph_state)
     if m.opt.integrator == IntegratorType.DISCRETE:
       launch_discrete_free_gyro(m, d, d.qacc, d.qacc, False)
   else:
@@ -5159,7 +5170,7 @@ def step2(m: Model, d: Data):
   if m.opt.integrator in (IntegratorType.IMPLICITFAST, IntegratorType.IMPLICIT):
     implicit(m, d)
   elif m.opt.integrator == IntegratorType.DISCRETE:
-    discrete(m, d, visc_state=visc_state)
+    discrete(m, d, sph_state=sph_state)
   else:
     # note: RK4 defaults to Euler
     euler(m, d)

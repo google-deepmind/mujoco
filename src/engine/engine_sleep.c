@@ -327,7 +327,7 @@ static int wakeNonMetricFlex(const mjModel* m, mjData* d, int flg_wake) {
     return 0;
   }
   for (int f = 0; f < m->nflex; f++) {
-    if (m->flex_edgeequality[f] || !mj_effFlexPossible(m, f)) {
+    if (m->flex_edgeequality[f] || (!mj_effFlexPossible(m, f) && !mj_flexHasPressure(m, f))) {
       continue;
     }
     const int* bodyid;
@@ -417,7 +417,7 @@ static int wakeMetricFlex(const mjModel* m, mjData* d, int flg_eq) {
     pass = 0;
     any_asleep = 0;
     for (int f=0; f < m->nflex; f++) {
-      if (mj_effFlexPossible(m, f)) {
+      if (mj_effFlexPossible(m, f) || mj_flexHasPressure(m, f)) {
         pass += wakeFlexTrees(m, d, f, "flex metric", /*use_asleep=*/1, &any_asleep);
       }
     }

@@ -25,8 +25,8 @@ from mujoco.mjx.third_party.mujoco_warp._src import constraint
 from mujoco.mjx.third_party.mujoco_warp._src import derivative
 from mujoco.mjx.third_party.mujoco_warp._src import island
 from mujoco.mjx.third_party.mujoco_warp._src import math
-from mujoco.mjx.third_party.mujoco_warp._src import passive
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
+from mujoco.mjx.third_party.mujoco_warp._src import sph
 from mujoco.mjx.third_party.mujoco_warp._src import support
 from mujoco.mjx.third_party.mujoco_warp._src import types
 from mujoco.mjx.third_party.mujoco_warp._src.block_cholesky import clz64
@@ -93,6 +93,16 @@ def _has_capstan(m: types.Model) -> bool:
   return m.ncapblock > 0 and not (m.opt.disableflags & (types.DisableBit.CONSTRAINT | types.DisableBit.FRICTIONLOSS))
 
 
+def _use_pressure(m: types.Model) -> bool:
+  """Whether matrix-free 0D SPH unilateral pressure constraints are active."""
+  return m.has_flex_pressure and not (m.opt.disableflags & types.DisableBit.CONSTRAINT)
+
+
+def _use_cg(m: types.Model) -> bool:
+  """Whether the primal solver runs CG (explicitly requested or required for SPH pressure)."""
+  return m.opt.solver == types.SolverType.CG or _use_pressure(m)
+
+
 def create_inverse_context(m: types.Model, d: types.Data) -> InverseContext:
   """Create an InverseContext with allocated workspace arrays.
 
@@ -121,6 +131,7 @@ def create_solver_context(
   m: types.Model,
   d: types.Data,
   inplace_cholesky: bool = False,
+  sph_state: Optional[sph.SphState] = None,
 ) -> SolverContext:
   """Create a SolverContext with allocated workspace arrays.
 
@@ -138,10 +149,11 @@ def create_solver_context(
   nv_pad = m.nv_pad
   njmax = d.njmax
 
-  alloc_h = m.opt.solver == types.SolverType.NEWTON
+  use_pressure = _use_pressure(m)
+  alloc_h = m.opt.solver == types.SolverType.NEWTON and not use_pressure
   alloc_hfactor = alloc_h and nv > types.H_ONE_TILE_MAX
   alloc_sparse_tiles = alloc_h and nv > _SPARSE_BLOCK_CHOLESKY_DIM and not m.M_tile_full
-  alloc_mgrad = m.opt.solver == types.SolverType.CG
+  alloc_mgrad = m.opt.solver == types.SolverType.CG or use_pressure
   elliptic_incremental = _incremental_elliptic(m)
   alloc_incremental = alloc_h and (m.opt.cone != types.ConeType.ELLIPTIC or elliptic_incremental) and not _has_capstan(m)
   alloc_cone_rows = alloc_h and m.opt.cone == types.ConeType.ELLIPTIC and not m.is_sparse
@@ -240,7 +252,16 @@ def create_solver_context(
       if (m.opt.integrator == types.IntegratorType.DISCRETE and m.nflex > 0 and m.nflexvert > 0)
       else None
     ),
-    visc_state=passive.flex_visc_alloc_state(m, d) if m.opt.integrator == types.IntegratorType.DISCRETE else None,
+    sph_state=(
+      sph_state
+      if sph_state is not None
+      else (
+        sph.sph_alloc_state(m, d)
+        if (m.opt.integrator == types.IntegratorType.DISCRETE or use_pressure)
+        else None
+      )
+    ),
+    pressure=sph.alloc_pressure_context(m, d) if use_pressure else None,
     cap_H=wp.empty((nworld, m.ncapblock, 8, 8), dtype=float) if alloc_cap_h else None,
     cap_sigma=wp.zeros((nworld, ncap), dtype=int) if alloc_cap_ls else None,
     cap_tab_n=wp.zeros((nworld, ncap), dtype=int) if alloc_cap_ls else None,
@@ -1207,6 +1228,53 @@ class IslandProblems:
   state_changed: wp.array[bool]
 
 
+@wp.struct
+class PressureLinesearch:
+  """Matrix-free SPH unilateral pressure row data for the iterative linesearch."""
+
+  nflexvert: int
+  D: wp.array2d[float]
+  Jaref: wp.array2d[float]
+  Jp: wp.array2d[float]
+
+
+@wp.func
+def _pressure_eval_pt_alpha_zero(
+  # In:
+  Di: float,
+  Jarefi: float,
+  Jpi: float,
+) -> wp.vec3:
+  """Cost, first derivative, and curvature of one SPH pressure row at alpha = 0."""
+  if Di <= 0.0 or Jarefi >= 0.0:
+    return wp.vec3(0.0)
+  DJ = Di * Jarefi
+  DJp = Di * Jpi
+  return wp.vec3(0.5 * DJ * Jarefi, DJ * Jpi, DJp * Jpi)
+
+
+@wp.func
+def _pressure_eval_pt_shifted(
+  # In:
+  Di: float,
+  Jarefi: float,
+  Jpi: float,
+  alpha: float,
+) -> wp.vec3:
+  """Shifted cost(alpha) - cost(0), first derivative, and curvature of one SPH pressure row."""
+  if Di <= 0.0:
+    return wp.vec3(0.0)
+  step = alpha * Jpi
+  xa = Jarefi + step
+  if Jarefi >= 0.0 and xa >= 0.0:
+    return wp.vec3(0.0)
+  if xa < 0.0:
+    dc = 0.5 * Di * step * (Jarefi + xa) if Jarefi < 0.0 else 0.5 * Di * xa * xa
+    DJp = Di * Jpi
+    return wp.vec3(dc, DJp * xa, DJp * Jpi)
+  return wp.vec3(-0.5 * Di * Jarefi * Jarefi, 0.0, 0.0)
+
+
 @wp.func
 def _sparse_row_dot(
   # Data in:
@@ -1491,6 +1559,7 @@ def linesearch_iterative_kernel_func(
   update_efc: bool,
   newton: bool,
   island: bool = False,
+  has_pressure: bool = False,
 ):
   """Factory for iterative linesearch kernel.
 
@@ -1519,6 +1588,7 @@ def linesearch_iterative_kernel_func(
   UPDATE_EFC = update_efc
   NEWTON = newton
   ISLAND = island
+  HAS_PRESSURE = has_pressure
 
   # Select specialized helper functions based on cone type
   if IS_ELLIPTIC:
@@ -1570,6 +1640,7 @@ def linesearch_iterative_kernel_func(
     ctx_quad_in: wp.array2d[wp.vec3],
     ctx_done_in: wp.array[bool],
     problems: IslandProblems,
+    pressure: PressureLinesearch,
     # Data out:
     qacc_out: wp.array2d[float],
     efc_force_out: wp.array2d[float],
@@ -1583,6 +1654,7 @@ def linesearch_iterative_kernel_func(
     ctx_improvement_out: wp.array[float],
     ctx_alpha_out: wp.array[float],
     ctx_ls_exhausted_out: wp.array[bool],
+    pressure_Jaref_out: wp.array2d[float],
   ):
     if ctx_done_in[worldid]:
       return
@@ -1702,6 +1774,9 @@ def linesearch_iterative_kernel_func(
     # p0 (Newton: lo_in and the row cost at alpha = 0) via reduction over non-equality constraints
     local_p0 = wp.vec3(0.0)
     local_lo_in = wp.vec4(0.0)
+    if wp.static(HAS_PRESSURE):
+      for v in range(tid, pressure.nflexvert, wp.block_dim()):
+        local_p0 += _pressure_eval_pt_alpha_zero(pressure.D[dw, v], pressure.Jaref[dw, v], pressure.Jp[dw, v])
     for efcid in range(ne + tid, nefc, wp.block_dim()):
       rne = ne
       rnf = nf
@@ -1898,6 +1973,11 @@ def linesearch_iterative_kernel_func(
               ctx_jv_in[rw, efcid],
             )
 
+        if wp.static(HAS_PRESSURE):
+          for v in range(tid, pressure.nflexvert, wp.block_dim()):
+            p_pt = _pressure_eval_pt_shifted(pressure.D[dw, v], pressure.Jaref[dw, v], pressure.Jp[dw, v], lo_alpha_in)
+            local_lo_in += wp.vec4(p_pt[0], p_pt[1], p_pt[2], 0.0)
+
         lo_in_tile = wp.tile(wp.vec3(local_lo_in[0], local_lo_in[1], local_lo_in[2]), preserve_type=True)
         lo_in_sum = wp.tile_reduce(wp.add, lo_in_tile)
         lo_in = _eval_pt(ctx_quad_gauss, lo_alpha_in) + lo_in_sum[0]
@@ -1988,6 +2068,16 @@ def linesearch_iterative_kernel_func(
           local_lo += r_lo
           local_hi += r_hi
           local_mid += r_mid
+
+        if wp.static(HAS_PRESSURE):
+          for v in range(tid, pressure.nflexvert, wp.block_dim()):
+            Di = pressure.D[dw, v]
+            if Di > 0.0:
+              Jarefi = pressure.Jaref[dw, v]
+              Jpi = pressure.Jp[dw, v]
+              local_lo += _pressure_eval_pt_shifted(Di, Jarefi, Jpi, lo_next_alpha)
+              local_hi += _pressure_eval_pt_shifted(Di, Jarefi, Jpi, hi_next_alpha)
+              local_mid += _pressure_eval_pt_shifted(Di, Jarefi, Jpi, mid_alpha)
 
         # reduce with packed mat33 (3 vec3s into columns: col0=lo, col1=hi, col2=mid)
         # this is faster than 3 vec3 reductions because it avoids synchronization barriers
@@ -2101,6 +2191,10 @@ def linesearch_iterative_kernel_func(
         efc_force_out[rw, efcid] = force
         efc_state_out[rw, efcid] = state
 
+    if wp.static(HAS_PRESSURE):
+      for v in range(tid, pressure.nflexvert, wp.block_dim()):
+        pressure_Jaref_out[dw, v] += alpha * pressure.Jp[dw, v]
+
     if tid == 0:
       ctx_improvement_out[worldid] = improvement
       ctx_alpha_out[worldid] = alpha
@@ -2137,9 +2231,20 @@ def _linesearch_iterative_kernel(
   is_discrete: bool,
   update_efc: bool,
   newton: bool,
+  has_pressure: bool = False,
 ):
   linesearch_iterative_kernel_fn = linesearch_iterative_kernel_func(
-    ls_iterations, cone_type, fuse_jv, is_sparse, incremental, warn_overflow, is_discrete, update_efc, newton
+    ls_iterations,
+    cone_type,
+    fuse_jv,
+    is_sparse,
+    incremental,
+    warn_overflow,
+    is_discrete,
+    update_efc,
+    newton,
+    False,
+    has_pressure,
   )
 
   # fast math only approximates div/sqrt here; keep transcendentals out of this kernel
@@ -2181,6 +2286,7 @@ def _linesearch_iterative_kernel(
     ctx_quad_in: wp.array2d[wp.vec3],
     ctx_done_in: wp.array[bool],
     problems: IslandProblems,
+    pressure: PressureLinesearch,
     # Data out:
     qacc_out: wp.array2d[float],
     efc_force_out: wp.array2d[float],
@@ -2194,6 +2300,7 @@ def _linesearch_iterative_kernel(
     ctx_improvement_out: wp.array[float],
     ctx_alpha_out: wp.array[float],
     ctx_ls_exhausted_out: wp.array[bool],
+    pressure_Jaref_out: wp.array2d[float],
   ):
     worldid, tid = wp.tid()
     linesearch_iterative_kernel_fn(
@@ -2232,6 +2339,7 @@ def _linesearch_iterative_kernel(
       ctx_quad_in,
       ctx_done_in,
       problems,
+      pressure,
       qacc_out,
       efc_force_out,
       efc_state_out,
@@ -2243,9 +2351,21 @@ def _linesearch_iterative_kernel(
       ctx_improvement_out,
       ctx_alpha_out,
       ctx_ls_exhausted_out,
+      pressure_Jaref_out,
     )
 
   return kernel
+
+
+def _make_pressure_linesearch(m: types.Model, ctx: SolverContext) -> PressureLinesearch:
+  """Populates a read-only PressureLinesearch struct from SolverContext."""
+  pressure_ls = PressureLinesearch()
+  if ctx.pressure is not None:
+    pressure_ls.nflexvert = m.nflexvert
+    pressure_ls.D = ctx.pressure.D
+    pressure_ls.Jaref = ctx.pressure.Jaref
+    pressure_ls.Jp = ctx.pressure.Jp
+  return pressure_ls
 
 
 def _linesearch_iterative(
@@ -2266,7 +2386,9 @@ def _linesearch_iterative(
   """
   is_discrete = m.opt.integrator == types.IntegratorType.DISCRETE
   # zeroing sleeping dofs breaks H @ search = -grad
-  newton = m.opt.solver == types.SolverType.NEWTON and not (is_discrete and (m.opt.enableflags & types.EnableBit.SLEEP))
+  newton = (not _use_cg(m)) and not (is_discrete and (m.opt.enableflags & types.EnableBit.SLEEP))
+  has_pressure = ctx.pressure is not None
+  pressure_ls = _make_pressure_linesearch(m, ctx)
   tol = m.opt.tolerance if tolerance is None else tolerance
   wp.launch_tiled(
     _linesearch_iterative_kernel(
@@ -2279,6 +2401,7 @@ def _linesearch_iterative(
       is_discrete,
       _linesearch_update_efc(m, d),
       newton,
+      has_pressure,
     ),
     dim=d.nworld,
     inputs=[
@@ -2315,6 +2438,7 @@ def _linesearch_iterative(
       ctx.quad,
       ctx.done,
       IslandProblems(),
+      pressure_ls,
     ],
     outputs=[
       d.qacc,
@@ -2328,6 +2452,7 @@ def _linesearch_iterative(
       ctx.improvement,
       ctx.alpha,
       ctx.ls_exhausted,
+      ctx.pressure.Jaref if has_pressure else ctx.Jaref,
     ],
     block_dim=m.block_dim.linesearch_iterative,
   )
@@ -2693,9 +2818,10 @@ def _capstan_ls_fallback_kernel(
 
 
 @cache_kernel
-def _capstan_ls_p0_kernel(cone_type: types.ConeType, is_discrete: bool):
+def _capstan_ls_p0_kernel(cone_type: types.ConeType, is_discrete: bool, has_pressure: bool = False):
   IS_ELLIPTIC = cone_type == types.ConeType.ELLIPTIC
   IS_DISCRETE = is_discrete
+  HAS_PRESSURE = has_pressure
 
   if IS_ELLIPTIC:
     _compute_efc_eval_pt_alpha_zero = _compute_efc_eval_pt_alpha_zero_elliptic
@@ -2734,6 +2860,7 @@ def _capstan_ls_p0_kernel(cone_type: types.ConeType, is_discrete: bool):
     ctx_jv_in: wp.array2d[float],
     ctx_done_in: wp.array[bool],
     cap_ls_pts_in: wp.array3d[wp.vec3],
+    pressure: PressureLinesearch,
     # Out:
     ctx_quad_out: wp.array2d[wp.vec3],
     ctx_improvement_out: wp.array[float],
@@ -2871,6 +2998,10 @@ def _capstan_ls_p0_kernel(cone_type: types.ConeType, is_discrete: bool):
     for capid in range(tid, ncapblock, wp.block_dim()):
       local_p0 += cap_ls_pts_in[worldid, 0, capid]
 
+    if wp.static(HAS_PRESSURE):
+      for v in range(tid, pressure.nflexvert, wp.block_dim()):
+        local_p0 += _pressure_eval_pt_alpha_zero(pressure.D[worldid, v], pressure.Jaref[worldid, v], pressure.Jp[worldid, v])
+
     rows = wp.tile_reduce(wp.add, wp.tile(local_p0, preserve_type=True))[0]
 
     if tid == 0:
@@ -2893,10 +3024,13 @@ def _capstan_ls_p0_kernel(cone_type: types.ConeType, is_discrete: bool):
 
 
 @cache_kernel
-def _capstan_ls_init_bracket_kernel(ls_iterations: int, cone_type: types.ConeType, is_discrete: bool):
+def _capstan_ls_init_bracket_kernel(
+  ls_iterations: int, cone_type: types.ConeType, is_discrete: bool, has_pressure: bool = False
+):
   LS_ITERATIONS = ls_iterations
   IS_ELLIPTIC = cone_type == types.ConeType.ELLIPTIC
   IS_DISCRETE = is_discrete
+  HAS_PRESSURE = has_pressure
 
   if IS_ELLIPTIC:
     _compute_efc_eval_pt = _compute_efc_eval_pt_elliptic
@@ -2931,6 +3065,7 @@ def _capstan_ls_init_bracket_kernel(ls_iterations: int, cone_type: types.ConeTyp
     cap_ls_quad_gauss_in: wp.array[wp.vec3],
     cap_ls_gtol_in: wp.array[float],
     cap_ls_p0_delta_in: wp.array[wp.vec3],
+    pressure: PressureLinesearch,
     # Out:
     ctx_alpha_out: wp.array[float],
     ctx_improvement_out: wp.array[float],
@@ -3018,6 +3153,12 @@ def _capstan_ls_init_bracket_kernel(ls_iterations: int, cone_type: types.ConeTyp
     for capid in range(tid, ncapblock, wp.block_dim()):
       local_lo_in += _capstan_tab_value(worldid, capid, 0, lo_alpha_in, cap_tab_n_in, cap_tab_a_in, cap_tab_q_in, cap_ls_pts_in)
 
+    if wp.static(HAS_PRESSURE):
+      for v in range(tid, pressure.nflexvert, wp.block_dim()):
+        local_lo_in += _pressure_eval_pt_shifted(
+          pressure.D[worldid, v], pressure.Jaref[worldid, v], pressure.Jp[worldid, v], lo_alpha_in
+        )
+
     lo_in_sum = wp.tile_reduce(wp.add, wp.tile(local_lo_in, preserve_type=True))[0]
 
     if tid == 0:
@@ -3046,11 +3187,14 @@ def _capstan_ls_init_bracket_kernel(ls_iterations: int, cone_type: types.ConeTyp
 
 
 @cache_kernel
-def _capstan_ls_zoom_kernel(ls_iterations: int, cone_type: types.ConeType, is_discrete: bool, fused: bool):
+def _capstan_ls_zoom_kernel(
+  ls_iterations: int, cone_type: types.ConeType, is_discrete: bool, fused: bool, has_pressure: bool = False
+):
   LS_ITERATIONS = ls_iterations
   IS_ELLIPTIC = cone_type == types.ConeType.ELLIPTIC
   IS_DISCRETE = is_discrete
   FUSED = fused
+  HAS_PRESSURE = has_pressure
   MAX_STEPS = ls_iterations if fused else 1
 
   if IS_ELLIPTIC:
@@ -3086,6 +3230,7 @@ def _capstan_ls_zoom_kernel(ls_iterations: int, cone_type: types.ConeType, is_di
     cap_tab_q_in: wp.array3d[wp.vec3],
     cap_ls_quad_gauss_in: wp.array[wp.vec3],
     cap_ls_gtol_in: wp.array[float],
+    pressure: PressureLinesearch,
     # Out:
     ctx_alpha_out: wp.array[float],
     ctx_improvement_out: wp.array[float],
@@ -3218,6 +3363,16 @@ def _capstan_ls_zoom_kernel(ls_iterations: int, cone_type: types.ConeType, is_di
           )
           local_mid += _capstan_tab_value(worldid, capid, 2, mid_alpha, cap_tab_n_in, cap_tab_a_in, cap_tab_q_in, cap_ls_pts_in)
 
+      if wp.static(HAS_PRESSURE):
+        for v in range(tid, pressure.nflexvert, wp.block_dim()):
+          Di = pressure.D[worldid, v]
+          if Di > 0.0:
+            Jarefi = pressure.Jaref[worldid, v]
+            Jpi = pressure.Jp[worldid, v]
+            local_lo += _pressure_eval_pt_shifted(Di, Jarefi, Jpi, lo_next_alpha)
+            local_hi += _pressure_eval_pt_shifted(Di, Jarefi, Jpi, hi_next_alpha)
+            local_mid += _pressure_eval_pt_shifted(Di, Jarefi, Jpi, mid_alpha)
+
       local_combined = _ls_pack_3alphas(local_lo, local_hi, local_mid)
       result = wp.tile_reduce(wp.add, wp.tile(local_combined, preserve_type=True))[0]
 
@@ -3276,8 +3431,9 @@ def _capstan_ls_zoom_kernel(ls_iterations: int, cone_type: types.ConeType, is_di
 
 
 @cache_kernel
-def _capstan_ls_finalize_kernel(warn_overflow: int, ls_iterations: int):
+def _capstan_ls_finalize_kernel(warn_overflow: int, ls_iterations: int, has_pressure: bool = False):
   LS_ITERATIONS = ls_iterations
+  HAS_PRESSURE = has_pressure
 
   @wp.kernel(module="unique", enable_backward=False, grid_stride=True)
   def kernel(
@@ -3293,12 +3449,14 @@ def _capstan_ls_finalize_kernel(warn_overflow: int, ls_iterations: int):
     ctx_alpha_in: wp.array[float],
     ctx_done_in: wp.array[bool],
     cap_ls_converged_in: wp.array[bool],
+    pressure: PressureLinesearch,
     # Data out:
     qacc_out: wp.array2d[float],
     efc_Ma_out: wp.array2d[float],
     overflow_out: wp.array[int],
     # Out:
     ctx_Jaref_out: wp.array2d[float],
+    pressure_Jaref_out: wp.array2d[float],
   ):
     worldid, tid = wp.tid()
     if ctx_done_in[worldid]:
@@ -3311,6 +3469,9 @@ def _capstan_ls_finalize_kernel(warn_overflow: int, ls_iterations: int):
       efc_Ma_out[worldid, dofid] += alpha * ctx_mv_in[worldid, dofid]
     for efcid in range(tid, nefc, wp.block_dim()):
       ctx_Jaref_out[worldid, efcid] += alpha * ctx_jv_in[worldid, efcid]
+    if wp.static(HAS_PRESSURE):
+      for v in range(tid, pressure.nflexvert, wp.block_dim()):
+        pressure_Jaref_out[worldid, v] += alpha * pressure.Jp[worldid, v]
 
     if tid == 0:
       if not cap_ls_converged_in[worldid]:
@@ -3329,6 +3490,8 @@ def _linesearch_capstan(m: types.Model, d: types.Data, ctx: SolverContext, toler
   """Linesearch with capstan block evaluation decoupled into a flat (nworld, ncapblock) batch."""
   is_discrete = m.opt.integrator == types.IntegratorType.DISCRETE
   ls_block_dim = m.block_dim.linesearch_iterative
+  has_pressure = ctx.pressure is not None
+  pressure_ls = _make_pressure_linesearch(m, ctx)
 
   # exact piecewise-quadratic table of each capstan block along the search line
   wp.launch(
@@ -3353,7 +3516,7 @@ def _linesearch_capstan(m: types.Model, d: types.Data, ctx: SolverContext, toler
 
   # reduce p0 and check zero-step convergence
   wp.launch_tiled(
-    _capstan_ls_p0_kernel(m.opt.cone, is_discrete),
+    _capstan_ls_p0_kernel(m.opt.cone, is_discrete, has_pressure),
     dim=d.nworld,
     inputs=[
       m.nv,
@@ -3383,6 +3546,7 @@ def _linesearch_capstan(m: types.Model, d: types.Data, ctx: SolverContext, toler
       ctx.jv,
       ctx.done,
       ctx.cap_ls_pts,
+      pressure_ls,
     ],
     outputs=[
       ctx.quad,
@@ -3427,7 +3591,7 @@ def _linesearch_capstan(m: types.Model, d: types.Data, ctx: SolverContext, toler
   # evaluate lo_in at alpha = -p0[1]/p0[2] and init bracket
   _launch_fallback(1)
   wp.launch_tiled(
-    _capstan_ls_init_bracket_kernel(m.opt.ls_iterations, m.opt.cone, is_discrete),
+    _capstan_ls_init_bracket_kernel(m.opt.ls_iterations, m.opt.cone, is_discrete, has_pressure),
     dim=d.nworld,
     inputs=[
       m.opt.impratio_invsqrt,
@@ -3453,6 +3617,7 @@ def _linesearch_capstan(m: types.Model, d: types.Data, ctx: SolverContext, toler
       ctx.cap_ls_quad_gauss,
       ctx.cap_ls_gtol,
       ctx.cap_ls_p0_delta,
+      pressure_ls,
     ],
     outputs=[
       ctx.alpha,
@@ -3469,7 +3634,7 @@ def _linesearch_capstan(m: types.Model, d: types.Data, ctx: SolverContext, toler
 
   def _launch_zoom(fused: bool):
     wp.launch_tiled(
-      _capstan_ls_zoom_kernel(m.opt.ls_iterations, m.opt.cone, is_discrete, fused),
+      _capstan_ls_zoom_kernel(m.opt.ls_iterations, m.opt.cone, is_discrete, fused, has_pressure),
       dim=d.nworld,
       inputs=[
         m.opt.impratio_invsqrt,
@@ -3495,6 +3660,7 @@ def _linesearch_capstan(m: types.Model, d: types.Data, ctx: SolverContext, toler
         ctx.cap_tab_q,
         ctx.cap_ls_quad_gauss,
         ctx.cap_ls_gtol,
+        pressure_ls,
       ],
       outputs=[
         ctx.alpha,
@@ -3529,7 +3695,7 @@ def _linesearch_capstan(m: types.Model, d: types.Data, ctx: SolverContext, toler
 
   # update qacc, Ma, Jaref, and overflow flags
   wp.launch_tiled(
-    _capstan_ls_finalize_kernel(int(m.opt.warn_overflow), m.opt.ls_iterations),
+    _capstan_ls_finalize_kernel(int(m.opt.warn_overflow), m.opt.ls_iterations, has_pressure),
     dim=d.nworld,
     inputs=[
       m.nv,
@@ -3541,12 +3707,14 @@ def _linesearch_capstan(m: types.Model, d: types.Data, ctx: SolverContext, toler
       ctx.alpha,
       ctx.done,
       ctx.cap_ls_converged,
+      pressure_ls,
     ],
     outputs=[
       d.qacc,
       d.efc.Ma,
       d.overflow,
       ctx.Jaref,
+      ctx.pressure.Jaref if has_pressure else ctx.Jaref,
     ],
     block_dim=ls_block_dim,
   )
@@ -3572,19 +3740,21 @@ def _linesearch(m: types.Model, d: types.Data, ctx: SolverContext, tolerance: wp
   skip = ctx.search_unchanged if _use_incremental(m, ctx) else ctx.done
 
   # Fuse small dense models, or sparse models with enough CUDA worlds.
-  has_capstan = _has_capstan(m)
+  has_capstan = _has_capstan(m) and d.njmax > 0
   fuse_jv = (
     m.nv <= 50 and not has_capstan and (not m.is_sparse or (d.qacc.device.is_cuda and d.nworld >= 4 * d.qacc.device.sm_count))
   )
 
   # jv = J @ search (when not fused into iterative kernel), independent of mv below
-  jv_stream = None if fuse_jv else side_stream(d.qacc.device)
-  if not fuse_jv:
+  jv_stream = None if (fuse_jv or d.njmax == 0) else side_stream(d.qacc.device)
+  if d.njmax > 0 and not fuse_jv:
     with wp.ScopedStream(jv_stream):
       _mul_jac_vec(m, d, ctx.search, ctx.jv, skip)
 
   # mv = M @ search (common to both parallel and iterative)
   _mul_m(m, d, ctx, ctx.mv, ctx.search, skip)
+  if ctx.pressure is not None:
+    sph.sph_mul_j(m, d, ctx.sph_state, ctx.pressure, ctx.search, ctx.pressure.Jp, skip)
   if jv_stream is not None:
     wp.wait_stream(jv_stream)
 
@@ -3800,7 +3970,7 @@ def _solve_skip_empty_efc_valid(
 
 def _cg_diag_prec(m: types.Model, d: types.Data, ctx: SolverContext) -> Optional[wp.array]:
   """Returns the diagonal preconditioner array when CG preconditioning is purely diagonal."""
-  if m.opt.solver != types.SolverType.CG or (m.opt.enableflags & types.EnableBit.SLEEP):
+  if m.opt.solver != types.SolverType.CG or _use_pressure(m) or (m.opt.enableflags & types.EnableBit.SLEEP):
     return None
   if m.opt.integrator != types.IntegratorType.DISCRETE:
     return d.qLDiagInv if d.qLD.shape[1] == 0 else None
@@ -5164,6 +5334,8 @@ def _update_constraint(
 
 def _update_efc_force(m: types.Model, d: types.Data, ctx: SolverContext | InverseContext, track_changes: bool = False):
   """Update constraint forces and states, recording state changes if track_changes."""
+  if d.njmax == 0:
+    return
   if island.rows_in_island_order(d):
     # the island solver's own iterations track its rows' changes
     _island_solver().update_efc_force(m, d, ctx.Jaref, ctx.done)
@@ -5308,36 +5480,49 @@ def _update_qfrc_constraint(
     # Newton only: no CG gradient
     _island_solver().update_qfrc_constraint(m, d, ctx.done)
     return
-  # qfrc_constraint = efc_J.T @ efc_force. Fast-path worlds with no state flips
-  # skip the rebuild; the public value is recovered after the solve.
+  has_pressure = isinstance(ctx, SolverContext) and ctx.pressure is not None
+  # qfrc_constraint = efc_J.T @ efc_force (+ J_p.T @ f_p for SPH pressure). Fast-path worlds with no
+  # state flips skip the rebuild; the public value is recovered after the solve.
   changed = ctx.state_changed_count if stable_fast else d.nefc
-  if m.is_sparse:
-    # Newton builds JTDAJ blocks for its Hessian; they cover every row but DOF friction and capstan
-    blocks = m.opt.solver == types.SolverType.NEWTON and not _has_capstan(m)
+  if d.njmax == 0:
     wp.launch(
-      _init_qfrc_constraint_sparse(blocks),
+      _zero_qfrc_constraint_active,
       dim=(d.nworld, m.nv),
-      inputs=[d.nf, d.efc.force, d.dof_frictionadr, changed, ctx.done],
+      inputs=[ctx.done],
       outputs=[d.qfrc_constraint],
     )
-    if blocks:
-      _update_qfrc_constraint_blocks(m, d, ctx, changed)
-    else:
-      _update_qfrc_constraint_rows(m, d, ctx, changed)
-    if write_grad:
+  elif m.is_sparse:
+    if has_pressure:
       wp.launch(
-        _update_gradient_grad_cg,
+        _zero_qfrc_constraint_active,
         dim=(d.nworld, m.nv),
-        inputs=[d.qfrc_smooth, d.qfrc_constraint, d.efc.Ma, ctx.done],
-        outputs=[ctx.grad],
+        inputs=[ctx.done],
+        outputs=[d.qfrc_constraint],
       )
+      _update_qfrc_constraint_rows(m, d, ctx, changed)
+    else:
+      # Newton builds JTDAJ blocks for its Hessian; they cover every row but DOF friction and capstan
+      blocks = (not _use_cg(m)) and not _has_capstan(m)
+      wp.launch(
+        _init_qfrc_constraint_sparse(blocks),
+        dim=(d.nworld, m.nv),
+        inputs=[d.nf, d.efc.force, d.dof_frictionadr, changed, ctx.done],
+        outputs=[d.qfrc_constraint],
+      )
+      if blocks:
+        _update_qfrc_constraint_blocks(m, d, ctx, changed)
+      else:
+        _update_qfrc_constraint_rows(m, d, ctx, changed)
   else:
     wp.launch(
-      _update_constraint_init_qfrc_constraint_dense(stable_fast, write_grad),
+      _update_constraint_init_qfrc_constraint_dense(stable_fast, write_grad and not has_pressure),
       dim=(d.nworld, m.nv),
       inputs=[d.nefc, d.qfrc_smooth, d.efc.J, d.efc.force, d.efc.Ma, d.njmax, changed, ctx.done],
-      outputs=[d.qfrc_constraint, ctx.grad if write_grad else None],
+      outputs=[d.qfrc_constraint, ctx.grad if (write_grad and not has_pressure) else None],
     )
+
+  if has_pressure:
+    _pressure_add_qfrc_constraint(m, d, ctx.sph_state, ctx.pressure, ctx.done)
 
   # inverse dynamics keeps the rows' forces on sleeping DOFs unless discrete (as mj_invConstraint)
   if _hold_sleeping(m) and (isinstance(ctx, SolverContext) or m.opt.integrator == types.IntegratorType.DISCRETE):
@@ -5346,6 +5531,14 @@ def _update_qfrc_constraint(
       dim=(d.nworld, m.nv),
       inputs=[m.dof_treeid, d.tree_awake],
       outputs=[d.qfrc_constraint],
+    )
+
+  if write_grad and (d.njmax == 0 or m.is_sparse or has_pressure):
+    wp.launch(
+      _update_gradient_grad_cg,
+      dim=(d.nworld, m.nv),
+      inputs=[d.qfrc_smooth, d.qfrc_constraint, d.efc.Ma, ctx.done],
+      outputs=[ctx.grad],
     )
 
 
@@ -8269,7 +8462,7 @@ def _add_discrete_metric_h(
   h: wp.array3d[float],
   done: wp.array[bool],
   efm_con: Optional[tuple] = None,
-  visc_state: Optional[passive.FlexViscState] = None,
+  sph_state: Optional[sph.SphState] = None,
 ):
   """Accumulates discrete effective-metric terms into the upper triangle of h."""
   det_atomics = bool(m.opt.deterministic & types.DeterminismType.ATOMICS)
@@ -8352,14 +8545,14 @@ def _add_discrete_metric_h(
       outputs=[h],
     )
   if m.has_flex_viscosity and not (m.opt.disableflags & types.DisableBit.DAMPER):
-    passive.flex_visc_add_metric_h(m, d, h, done, permuted=permuted, visc_state=visc_state)
+    sph.flex_visc_add_metric_h(m, d, h, done, permuted=permuted, sph_state=sph_state)
 
 
 def use_eff_solve_newton(m: types.Model, d: types.Data, has_efm_con: bool = False) -> bool:
   """Whether direct Cholesky can solve the unconstrained effective-metric system."""
   has_flex_visc = m.has_flex_viscosity and not (m.opt.disableflags & types.DisableBit.DAMPER)
   return (
-    m.opt.solver == types.SolverType.NEWTON
+    not _use_cg(m)
     and (
       has_efm_con
       or has_flex_visc
@@ -8385,7 +8578,7 @@ def eff_solve_newton(
   efm_con: Optional[tuple] = None,
   skip: Optional[wp.array] = None,
   ctx: Optional[SolverContext] = None,
-  visc_state: Optional[passive.FlexViscState] = None,
+  sph_state: Optional[sph.SphState] = None,
 ):
   """Solves (M + S) qacc = qfrc_eff via direct Cholesky factorization.
 
@@ -8471,8 +8664,8 @@ def eff_solve_newton(
       inputs=[m.dof_treeid, m.M_colind, m.M_hinit_i, m.h_perm, d.qH, d.tree_awake, done],
       outputs=[h],
     )
-  visc = visc_state if visc_state is not None else (ctx.visc_state if ctx is not None else None)
-  _add_discrete_metric_h(m, d, h, done, efm_con=efm_con, visc_state=visc)
+  sph_st = sph_state if sph_state is not None else (ctx.sph_state if ctx is not None else None)
+  _add_discrete_metric_h(m, d, h, done, efm_con=efm_con, sph_state=sph_st)
 
   # the one-tile and blocked solvers read a zero-padded right-hand side
   if m.nv <= _SPARSE_BLOCK_CHOLESKY_DIM or m.M_tile_full:
@@ -9252,8 +9445,9 @@ def _update_gradient_capstan_hessian(
 
 
 def _update_gradient(m: types.Model, d: types.Data, ctx: SolverContext, grad: bool = True):
+  use_cg = _use_cg(m)
   # grad = Ma - qfrc_smooth - qfrc_constraint (CG iterations set it in _update_qfrc_constraint)
-  if m.opt.solver == types.SolverType.CG:
+  if use_cg:
     if grad:
       wp.launch_tiled(
         _update_gradient_grad_tiled,
@@ -9277,7 +9471,7 @@ def _update_gradient(m: types.Model, d: types.Data, ctx: SolverContext, grad: bo
       outputs=[ctx.grad, ctx.grad_dot],
     )
 
-  if m.opt.solver == types.SolverType.CG:
+  if use_cg:
     _update_mgrad_cg(m, d, ctx)
   elif m.opt.solver == types.SolverType.NEWTON:
     solve_hessian(m, d, ctx)
@@ -9428,7 +9622,7 @@ def solve_hessian(m: types.Model, d: types.Data, ctx: SolverContext):
     )
 
   if is_discrete:
-    _add_discrete_metric_h(m, d, ctx.h, ctx.done, ctx.efm_con, visc_state=ctx.visc_state)
+    _add_discrete_metric_h(m, d, ctx.h, ctx.done, ctx.efm_con, sph_state=ctx.sph_state)
 
   if _has_capstan(m) and ctx.cap_H is not None and ctx.cap_H.shape[1] > 0:
     n_tri_max = max(1, m.max_ten_J_rownnz * (m.max_ten_J_rownnz + 1) // 2)
@@ -9855,7 +10049,8 @@ def _incremental_elliptic(m: types.Model) -> bool:
   factored.
   """
   return (
-    m.opt.solver == types.SolverType.NEWTON
+    not _use_cg(m)
+    and m.opt.solver == types.SolverType.NEWTON
     and m.opt.cone == types.ConeType.ELLIPTIC
     and m.is_sparse
     and m.nv <= types.H_ONE_TILE_MAX
@@ -9868,7 +10063,8 @@ def _incremental_elliptic(m: types.Model) -> bool:
 def _use_incremental(m: types.Model, ctx: SolverContext) -> bool:
   """Whether constraint state changes are tracked for incremental H updates."""
   return (
-    m.opt.solver == types.SolverType.NEWTON
+    not _use_cg(m)
+    and m.opt.solver == types.SolverType.NEWTON
     and (m.opt.cone != types.ConeType.ELLIPTIC or ctx.cone_ids is not None)
     and not _has_capstan(m)
   )
@@ -9888,7 +10084,7 @@ def _zero_change_counters_fn(
 
 def _linesearch_update_efc(m: types.Model, d: types.Data) -> bool:
   """Whether the CG linesearch sets pyramidal efc force and state with Jaref."""
-  if m.opt.solver != types.SolverType.CG or m.opt.cone != types.ConeType.PYRAMIDAL or _has_capstan(m):
+  if not _use_cg(m) or d.njmax == 0 or m.opt.cone != types.ConeType.PYRAMIDAL or _has_capstan(m):
     return False
   # with fewer worlds than SMs, long rows run faster over (nworld, njmax) in _update_efc_force
   device = d.qacc.device
@@ -9981,7 +10177,8 @@ def _megakernel_round(m: types.Model, d: types.Data, ctx: SolverContext, nsolvin
 def _megakernel_supported(m: types.Model) -> bool:
   """Whether the Newton iterations run as one launch with a loop per world."""
   return (
-    m.opt.solver == types.SolverType.NEWTON
+    not _use_cg(m)
+    and m.opt.solver == types.SolverType.NEWTON
     and (
       m.nv <= types.H_ONE_TILE_MAX
       or (m.opt.cone != types.ConeType.ELLIPTIC and (m.nv <= _SPARSE_BLOCK_CHOLESKY_DIM or m.M_tile_full))
@@ -10182,6 +10379,7 @@ def _solve_megakernel(
         ctx_quad_out,
         ctx_done_out,
         IslandProblems(),
+        PressureLinesearch(),
         qacc_out,
         efc_force_out,
         efc_state_out,
@@ -10193,6 +10391,7 @@ def _solve_megakernel(
         ctx_improvement_out,
         ctx_alpha_out,
         ctx_ls_exhausted_out,
+        ctx_Jaref_out,
       )
       tile_sync()
 
@@ -12019,7 +12218,7 @@ def _solver_iteration(
   else:
     if not _linesearch_update_efc(m, d):
       _update_efc_force(m, d, ctx)
-    cg = m.opt.solver == types.SolverType.CG
+    cg = _use_cg(m)
     diag_prec = _cg_diag_prec(m, d, ctx)
     _update_qfrc_constraint(m, d, ctx, write_grad=cg and diag_prec is None)
     if diag_prec is None:
@@ -12028,7 +12227,7 @@ def _solver_iteration(
   # Hager-Zhang conjugate direction update
   record_iter_overflow = not bool((m.opt.enableflags & types.EnableBit.IPC) or m.has_flex_ipc)
   tol = m.opt.tolerance if tolerance is None else tolerance
-  if m.opt.solver == types.SolverType.CG:
+  if _use_cg(m):
     wp.launch_tiled(
       _solve_search_update_cg_tiled(int(m.opt.warn_overflow), proximal, record_iter_overflow, diag_prec is not None),
       dim=d.nworld,
@@ -12210,11 +12409,17 @@ def _warmstart_capstan_cost(
 
 
 @cache_kernel
-def _warmstart_cost(has_capstan: bool):
+def _warmstart_cost(
+  has_efc: bool = True,
+  has_capstan: bool = False,
+  has_pressure: bool = False,
+  has_skip: bool = False,
+):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
     nv: int,
+    nflexvert: int,
     opt_impratio_invsqrt: wp.array[float],
     ncapblock: int,
     # Data in:
@@ -12234,112 +12439,69 @@ def _warmstart_cost(has_capstan: bool):
     da_in: wp.array2d[float],
     Mda_in: wp.array2d[float],
     cap_ls_pts_in: wp.array3d[wp.vec3],
+    pressure_D_in: wp.array2d[float],
+    pressure_Jaref_ws_in: wp.array2d[float],
+    pressure_Jaref_sm_in: wp.array2d[float],
+    skip_in: wp.array[int],
     # Out:
     use_smooth_out: wp.array[bool],
   ):
-    """Selects qacc_smooth when it costs less than the warmstart, one block per world."""
+    """Selects qacc_smooth when its primal cost is <= qacc_warmstart, one block per world."""
     worldid, tid = wp.tid()
     nthread = wp.block_dim()
     if tid == 0:
       use_smooth_out[worldid] = False
-    nefc = wp.min(nefc_in[worldid], efc_type_in.shape[1])
-    if nefc == 0:
-      return
-    impratio_invsqrt = opt_impratio_invsqrt[worldid % opt_impratio_invsqrt.shape[0]]
-    ne = ne_in[worldid]
-    nf = nf_in[worldid]
+    if wp.static(has_skip):
+      if skip_in[worldid] != 0:
+        return
+    nefc = wp.min(nefc_in[worldid], efc_type_in.shape[1]) if wp.static(has_efc) else 0
+    if wp.static(not has_pressure):
+      if nefc == 0:
+        return
     # cost difference warmstart - smooth, rows and dofs split over the block
     diff = float(0.0)
-    for efcid in range(tid, nefc, nthread):
-      diff += _constraint_row_cost_diff(
-        contact_friction_in,
-        contact_dim_in,
-        contact_efc_address_in,
-        efc_type_in,
-        efc_id_in,
-        efc_D_in,
-        efc_frictionloss_in,
-        impratio_invsqrt,
-        ne,
-        nf,
-        efcid,
-        worldid,
-        jar_warmstart_in,
-        jar_smooth_in,
-      )
-    if wp.static(has_capstan):
-      for capid in range(tid, ncapblock, nthread):
-        diff += cap_ls_pts_in[worldid, 0, capid][0]
+    if wp.static(has_efc):
+      if nefc > 0:
+        impratio_invsqrt = opt_impratio_invsqrt[worldid % opt_impratio_invsqrt.shape[0]]
+        ne = ne_in[worldid]
+        nf = nf_in[worldid]
+        for efcid in range(tid, nefc, nthread):
+          diff += _constraint_row_cost_diff(
+            contact_friction_in,
+            contact_dim_in,
+            contact_efc_address_in,
+            efc_type_in,
+            efc_id_in,
+            efc_D_in,
+            efc_frictionloss_in,
+            impratio_invsqrt,
+            ne,
+            nf,
+            efcid,
+            worldid,
+            jar_warmstart_in,
+            jar_smooth_in,
+          )
+      if wp.static(has_capstan):
+        for capid in range(tid, ncapblock, nthread):
+          diff += cap_ls_pts_in[worldid, 0, capid][0]
     for dofid in range(tid, nv, nthread):
       diff += 0.5 * da_in[worldid, dofid] * Mda_in[worldid, dofid]
+    if wp.static(has_pressure):
+      for gvert in range(tid, nflexvert, nthread):
+        Di = pressure_D_in[worldid, gvert]
+        if Di <= 0.0:
+          continue
+        x_ws = pressure_Jaref_ws_in[worldid, gvert]
+        x_sm = pressure_Jaref_sm_in[worldid, gvert]
+        c_ws = 0.5 * Di * x_ws * x_ws if x_ws < 0.0 else 0.0
+        c_sm = 0.5 * Di * x_sm * x_sm if x_sm < 0.0 else 0.0
+        diff += c_ws - c_sm
     total = wp.tile_sum(wp.tile(diff))[0]
     if tid == 0:
       use_smooth_out[worldid] = total > 0.0
 
   return kernel
-
-
-@wp.kernel(module="unique", enable_backward=False)
-def _warmstart_cost_skip(
-  # Model:
-  nv: int,
-  opt_impratio_invsqrt: wp.array[float],
-  # Data in:
-  ne_in: wp.array[int],
-  nf_in: wp.array[int],
-  nefc_in: wp.array[int],
-  contact_friction_in: wp.array[types.vec5],
-  contact_dim_in: wp.array[int],
-  contact_efc_address_in: wp.array2d[int],
-  efc_type_in: wp.array2d[int],
-  efc_id_in: wp.array2d[int],
-  efc_D_in: wp.array2d[float],
-  efc_frictionloss_in: wp.array2d[float],
-  # In:
-  jar_warmstart_in: wp.array2d[float],
-  jar_smooth_in: wp.array2d[float],
-  da_in: wp.array2d[float],
-  Mda_in: wp.array2d[float],
-  skip_in: wp.array[int],
-  # Out:
-  use_smooth_out: wp.array[bool],
-):
-  """Selects qacc_smooth when it costs less than the warmstart, skipping done IPC worlds."""
-  worldid, tid = wp.tid()
-  nthread = wp.block_dim()
-  if tid == 0:
-    use_smooth_out[worldid] = False
-  if skip_in[worldid] != 0:
-    return
-  nefc = wp.min(nefc_in[worldid], efc_type_in.shape[1])
-  if nefc == 0:
-    return
-  impratio_invsqrt = opt_impratio_invsqrt[worldid % opt_impratio_invsqrt.shape[0]]
-  ne = ne_in[worldid]
-  nf = nf_in[worldid]
-  diff = float(0.0)
-  for efcid in range(tid, nefc, nthread):
-    diff += _constraint_row_cost_diff(
-      contact_friction_in,
-      contact_dim_in,
-      contact_efc_address_in,
-      efc_type_in,
-      efc_id_in,
-      efc_D_in,
-      efc_frictionloss_in,
-      impratio_invsqrt,
-      ne,
-      nf,
-      efcid,
-      worldid,
-      jar_warmstart_in,
-      jar_smooth_in,
-    )
-  for dofid in range(tid, nv, nthread):
-    diff += 0.5 * da_in[worldid, dofid] * Mda_in[worldid, dofid]
-  total = wp.tile_sum(wp.tile(diff))[0]
-  if tid == 0:
-    use_smooth_out[worldid] = total > 0.0
 
 
 @wp.kernel
@@ -12375,90 +12537,79 @@ def _warmstart_best(m: types.Model, d: types.Data, ctx: SolverContext, skip: wp.
   Jaref and jv for the two constraint residuals, search and mv for the metric Gauss term, and
   search_unchanged for the per-world choice.
   """
+  has_pressure = ctx.pressure is not None
+  has_efc = d.njmax > 0
   # jar at qacc_smooth (into ctx.jv) and at qacc_warmstart (into ctx.Jaref, d.qacc = warmstart)
-  if skip is not None:
-    ctx.done.zero_()
-    _init_jaref(m, dataclasses.replace(d, qacc=d.qacc_smooth), dataclasses.replace(ctx, Jaref=ctx.jv), done=ctx.done)
-    _init_jaref(m, d, ctx, done=ctx.done)
-  else:
-    _init_jaref(m, dataclasses.replace(d, qacc=d.qacc_smooth), dataclasses.replace(ctx, Jaref=ctx.jv))
-    _init_jaref(m, d, ctx)
+  if has_efc:
+    if skip is not None:
+      ctx.done.zero_()
+      _init_jaref(m, dataclasses.replace(d, qacc=d.qacc_smooth), dataclasses.replace(ctx, Jaref=ctx.jv), done=ctx.done)
+      _init_jaref(m, d, ctx, done=ctx.done)
+    else:
+      _init_jaref(m, dataclasses.replace(d, qacc=d.qacc_smooth), dataclasses.replace(ctx, Jaref=ctx.jv))
+      _init_jaref(m, d, ctx)
   wp.launch(_warmstart_diff, dim=(d.nworld, m.nv), inputs=[d.qacc, d.qacc_smooth], outputs=[ctx.search])
-  derivative.eff_mul_m(
-    m, d, ctx.mv, ctx.search, efm_con=ctx.efm_con, flex_scratch=ctx.flex_scratch, visc_state=ctx.visc_state
-  )
-  if skip is not None:
-    wp.launch_tiled(
-      _warmstart_cost_skip,
-      dim=d.nworld,
-      block_dim=m.block_dim.warmstart_cost,
-      inputs=[
-        m.nv,
-        m.opt.impratio_invsqrt,
-        d.ne,
-        d.nf,
-        d.nefc,
-        d.contact.friction,
-        d.contact.dim,
-        d.contact.efc_address,
-        d.efc.type,
-        d.efc.id,
-        d.efc.D,
-        d.efc.frictionloss,
-        ctx.Jaref,
-        ctx.jv,
-        ctx.search,
-        ctx.mv,
-        skip,
-      ],
-      outputs=[ctx.search_unchanged],
+  if m.opt.integrator == types.IntegratorType.DISCRETE:
+    derivative.eff_mul_m(
+      m, d, ctx.mv, ctx.search, efm_con=ctx.efm_con, flex_scratch=ctx.flex_scratch, sph_state=ctx.sph_state
     )
   else:
-    has_capstan = _has_capstan(m)
-    if has_capstan:
-      wp.launch(
-        _warmstart_capstan_cost,
-        dim=(d.nworld, m.ncapblock),
-        inputs=[
-          m.capblock_tendonid,
-          d.nefc,
-          d.ten_tref,
-          d.efc.D,
-          d.capblock_efcadr,
-          d.capblock_num,
-          d.capblock_beta,
-          d.capblock_weight,
-          ctx.Jaref,
-          ctx.jv,
-        ],
-        outputs=[ctx.cap_ls_pts],
-      )
-    wp.launch_tiled(
-      _warmstart_cost(has_capstan),
-      dim=d.nworld,
-      block_dim=m.block_dim.warmstart_cost,
+    ctx.done.zero_()
+    _mul_m(m, d, ctx, ctx.mv, ctx.search, ctx.done)
+  if has_pressure:
+    ctx.done.zero_()
+    sph.sph_mul_j(m, d, ctx.sph_state, ctx.pressure, d.qacc, ctx.pressure.Jaref, ctx.done, sub_aref=True)
+    sph.sph_mul_j(m, d, ctx.sph_state, ctx.pressure, d.qacc_smooth, ctx.pressure.Jp, ctx.done, sub_aref=True)
+  has_capstan = has_efc and _has_capstan(m) and (skip is None or has_pressure)
+  if has_capstan:
+    wp.launch(
+      _warmstart_capstan_cost,
+      dim=(d.nworld, m.ncapblock),
       inputs=[
-        m.nv,
-        m.opt.impratio_invsqrt,
-        m.ncapblock if has_capstan else 0,
-        d.ne,
-        d.nf,
+        m.capblock_tendonid,
         d.nefc,
-        d.contact.friction,
-        d.contact.dim,
-        d.contact.efc_address,
-        d.efc.type,
-        d.efc.id,
+        d.ten_tref,
         d.efc.D,
-        d.efc.frictionloss,
+        d.capblock_efcadr,
+        d.capblock_num,
+        d.capblock_beta,
+        d.capblock_weight,
         ctx.Jaref,
         ctx.jv,
-        ctx.search,
-        ctx.mv,
-        ctx.cap_ls_pts if has_capstan else None,
       ],
-      outputs=[ctx.search_unchanged],
+      outputs=[ctx.cap_ls_pts],
     )
+  wp.launch_tiled(
+    _warmstart_cost(has_efc, has_capstan, has_pressure, skip is not None),
+    dim=d.nworld,
+    block_dim=m.block_dim.warmstart_cost,
+    inputs=[
+      m.nv,
+      m.nflexvert,
+      m.opt.impratio_invsqrt,
+      m.ncapblock if has_capstan else 0,
+      d.ne,
+      d.nf,
+      d.nefc,
+      d.contact.friction,
+      d.contact.dim,
+      d.contact.efc_address,
+      d.efc.type,
+      d.efc.id,
+      d.efc.D,
+      d.efc.frictionloss,
+      ctx.Jaref,
+      ctx.jv,
+      ctx.search,
+      ctx.mv,
+      ctx.cap_ls_pts if has_capstan else None,
+      ctx.pressure.D if has_pressure else None,
+      ctx.pressure.Jaref if has_pressure else None,
+      ctx.pressure.Jp if has_pressure else None,
+      skip,
+    ],
+    outputs=[ctx.search_unchanged],
+  )
   wp.launch(_warmstart_select, dim=(d.nworld, m.nv), inputs=[d.qacc_smooth, ctx.search_unchanged], outputs=[d.qacc])
 
 
@@ -12523,7 +12674,7 @@ def init_context(
 ):
   if m.opt.integrator == types.IntegratorType.DISCRETE:
     if isinstance(ctx, types.SolverContext):
-      if ctx.tw_diag is not None and m.opt.solver == types.SolverType.CG:
+      if ctx.tw_diag is not None and _use_cg(m):
         derivative.eff_prec_fold(
           m,
           d,
@@ -12555,7 +12706,10 @@ def init_context(
     )
 
   # jaref = d.efc_J @ d.qacc - d.efc_aref
-  _init_jaref(m, d, ctx, done=ctx.done if skip is not None else None)
+  if d.njmax > 0:
+    _init_jaref(m, d, ctx, done=ctx.done if skip is not None else None)
+  if isinstance(ctx, SolverContext) and ctx.pressure is not None:
+    sph.sph_mul_j(m, d, ctx.sph_state, ctx.pressure, d.qacc, ctx.pressure.Jaref, ctx.done, sub_aref=True)
 
   # Ma = M @ qacc
   _mul_m(m, d, ctx, d.efc.Ma, d.qacc, ctx.done)
@@ -12972,7 +13126,7 @@ def _prox_outer_pass(
   pctx: _ProximalContext,
   nsolving: wp.array[int],
 ):
-  is_newton = m.opt.solver == types.SolverType.NEWTON
+  is_newton = not _use_cg(m)
   det_atomics = bool(m.opt.deterministic & types.DeterminismType.ATOMICS)
   mask_sleep = _hold_sleeping(m)
   incremental = _use_incremental(m, ctx)
@@ -13006,12 +13160,13 @@ def _prox_outer_pass(
     ],
   )
 
-  wp.launch(
-    _prox_revert_and_commit,
-    dim=(d.nworld, d.njmax),
-    inputs=[d.ne, d.nefc, d.njmax, pctx.skip_mask, pctx.need_commit, pctx.new_shift],
-    outputs=[ctx.Jaref, pctx.shift],
-  )
+  if d.njmax > 0:
+    wp.launch(
+      _prox_revert_and_commit,
+      dim=(d.nworld, d.njmax),
+      inputs=[d.ne, d.nefc, d.njmax, pctx.skip_mask, pctx.need_commit, pctx.new_shift],
+      outputs=[ctx.Jaref, pctx.shift],
+    )
 
   # Restore consistent constraint forces and gradient for reverted worlds.
   reverted_ctx = dataclasses.replace(ctx, done=pctx.skip_mask)
@@ -13175,7 +13330,7 @@ def _solve_proximal(
       inputs=[d.nefc, d.efc.D, d.njmax, eff_shift],
       outputs=[pctx.shift],
     )
-  is_newton = m.opt.solver == types.SolverType.NEWTON
+  is_newton = not _use_cg(m)
 
   wp.launch_tiled(
     _prox_init_tiled(is_newton),
@@ -13232,7 +13387,7 @@ def efficiency_begin(
   recompute_qacc_smooth: bool = True,
   shift_aref: bool = True,
   shift_force: bool = False,
-  visc_state: Optional[passive.FlexViscState] = None,
+  sph_state: Optional[sph.SphState] = None,
 ) -> Optional[constraint.EfficiencyState]:
   """Refreshes actuator-efficiency bounds, shifts inputs, and recomputes qacc_smooth if needed."""
   state = constraint.efficiency_shift(m, d, shift_qfrc=True, shift_aref=shift_aref, shift_force=shift_force)
@@ -13242,9 +13397,9 @@ def efficiency_begin(
     state.save_qacc_smooth = wp.clone(d.qacc_smooth)
     if m.opt.integrator == types.IntegratorType.DISCRETE:
       if use_eff_solve_newton(m, d, has_efm_con=efm_con is not None):
-        eff_solve_newton(m, d, d.qacc_smooth, efm_con=efm_con, ctx=ctx, visc_state=visc_state)
+        eff_solve_newton(m, d, d.qacc_smooth, efm_con=efm_con, ctx=ctx, sph_state=sph_state)
       else:
-        derivative.eff_solve(m, d, d.qacc_smooth, efm_con=efm_con, visc_state=visc_state)
+        derivative.eff_solve(m, d, d.qacc_smooth, efm_con=efm_con, sph_state=sph_state)
     else:
       smooth.solve_m(m, d, d.qacc_smooth, d.qfrc_smooth)
   return state
@@ -13271,7 +13426,7 @@ def solve(
   qfrc_smooth_eff_ready: bool = False,
   efm_con: Optional[tuple] = None,
   qacc_smooth_valid: wp.array | None = None,
-  visc_state: Optional[passive.FlexViscState] = None,
+  sph_state: Optional[sph.SphState] = None,
   eff_state: Optional[constraint.EfficiencyState] = None,
 ):
   constraint.capstan_tref_refresh(m, d)
@@ -13287,14 +13442,17 @@ def solve(
     own_eff = eff_state is None
     if own_eff:
       eff_state = efficiency_begin(
-        m, d, ctx=ctx, recompute_qacc_smooth=not smooth.skip_qacc_smooth(m, d), visc_state=visc_state
+        m, d, ctx=ctx, recompute_qacc_smooth=not smooth.skip_qacc_smooth(m, d), sph_state=sph_state
       )
     _island_solver().solve(m, d)
     if own_eff and eff_state is not None:
       efficiency_end(m, d, eff_state)
     return
 
-  if d.njmax == 0:
+  use_pressure = _use_pressure(m)
+  if use_pressure and m.opt.noslip_iterations > 0 and not (m.opt.enableflags & types.EnableBit.PRIMALNOSLIP):
+    raise NotImplementedError("fluid restdensity is not supported with dual noslip (enable primalnoslip)")
+  if d.njmax == 0 and not use_pressure:
     wp.copy(d.qacc, d.qacc_smooth)
     d.qfrc_constraint.zero_()
     support.mul_m(m, d, d.efc.Ma, d.qacc)
@@ -13308,7 +13466,7 @@ def solve(
         ctx=ctx,
         efm_con=efm_con,
         recompute_qacc_smooth=qacc_smooth_valid is None and not smooth.skip_qacc_smooth(m, d),
-        visc_state=visc_state,
+        sph_state=sph_state,
       )
       if eff_state is not None:
         qfrc_smooth_eff_ready = False
@@ -13321,7 +13479,7 @@ def solve(
       qfrc_smooth_eff_ready=qfrc_smooth_eff_ready,
       efm_con=efm_con,
       qacc_smooth_valid=qacc_smooth_valid,
-      visc_state=visc_state,
+      sph_state=sph_state,
       eff_shift=eff_shift,
     )
     aref_restored = False
@@ -13346,7 +13504,7 @@ def _solve(
   qfrc_smooth_eff_ready: bool = False,
   efm_con: Optional[tuple] = None,
   qacc_smooth_valid: wp.array | None = None,
-  visc_state: Optional[passive.FlexViscState] = None,
+  sph_state: Optional[sph.SphState] = None,
   eff_shift: Optional[wp.array2d[float]] = None,
 ):
   """Finds forces that satisfy constraints."""
@@ -13359,8 +13517,10 @@ def _solve(
     return
 
   if ctx is None:
-    ctx = create_solver_context(m, d, inplace_cholesky=True)
+    ctx = create_solver_context(m, d, inplace_cholesky=True, sph_state=sph_state)
   is_discrete = m.opt.integrator == types.IntegratorType.DISCRETE
+  use_pressure = _use_pressure(m)
+  use_cg = _use_cg(m)
   if is_discrete:
     d = dataclasses.replace(d, qfrc_smooth=_get_qfrc_smooth_eff(m, d, ctx, ready=qfrc_smooth_eff_ready))
 
@@ -13369,17 +13529,31 @@ def _solve(
       ctx.efm_con = efm_con
     if m.nflex and m.nflexvert and ctx.flex_scratch is None:
       ctx.flex_scratch = derivative.eff_mul_m_scratch(m, d)
-    if visc_state is not None:
-      ctx.visc_state = visc_state
-    elif not qfrc_smooth_eff_ready and m.has_flex_viscosity and not (m.opt.disableflags & types.DisableBit.DAMPER):
-      if ctx.visc_state is None:
-        ctx.visc_state = passive.flex_visc_build_state(m, d)
+    if sph_state is not None:
+      ctx.sph_state = sph_state
+    elif (not qfrc_smooth_eff_ready and m.has_flex_viscosity and not (m.opt.disableflags & types.DisableBit.DAMPER)) or (
+      use_pressure
+    ):
+      if ctx.sph_state is None:
+        ctx.sph_state = sph.sph_build_state(m, d)
       else:
-        passive.flex_visc_refresh_state(m, d, ctx.visc_state)
+        sph.sph_refresh_state(m, d, ctx.sph_state)
+  elif use_pressure:
+    if sph_state is not None:
+      ctx.sph_state = sph_state
+    elif ctx.sph_state is None:
+      ctx.sph_state = sph.sph_build_state(m, d)
+    else:
+      sph.sph_refresh_state(m, d, ctx.sph_state)
+
+  if use_pressure:
+    if ctx.pressure is None:
+      ctx.pressure = sph.alloc_pressure_context(m, d)
+    sph.sph_prepare(m, d, ctx.sph_state, ctx.pressure, skip=skip)
 
   warmstart = not (m.opt.disableflags & types.DisableBit.WARMSTART)
   run_qacc_smooth = qacc_smooth_valid is None and (not smooth.skip_qacc_smooth(m, d))
-  zero_efc_J_pad = m.opt.solver == types.SolverType.NEWTON and not m.is_sparse and d.njmax > 0 and m.nv > 0
+  zero_efc_J_pad = (not use_cg) and m.opt.solver == types.SolverType.NEWTON and not m.is_sparse and d.njmax > 0 and m.nv > 0
   tile_size = min(d.njmax, types.TILE_SIZE_JTDAJ_DENSE) if zero_efc_J_pad else types.TILE_SIZE_JTDAJ_DENSE
   if skip is not None:
     if qacc_smooth_valid is not None:
@@ -13403,6 +13577,13 @@ def _solve(
       inputs=[d.nefc, d.qacc_warmstart, d.qacc_smooth, d.njmax],
       outputs=[d.qacc, d.qfrc_constraint, d.efc.J],
     )
+  if use_pressure and warmstart and run_qacc_smooth:
+    wp.launch(
+      _pressure_init_qacc_warmstart(skip is not None),
+      dim=(d.nworld, m.nv),
+      inputs=[d.qacc_warmstart, ctx.pressure.active_world, skip if skip is not None else d.nefc],
+      outputs=[d.qacc],
+    )
   if _hold_sleeping(m):
     wp.launch(
       derivative.zero_sleeping_dofs,
@@ -13411,7 +13592,7 @@ def _solve(
       outputs=[d.qacc],
     )
   # TODO(team): extend _warmstart_best to non-discrete integrators
-  if warmstart and run_qacc_smooth and is_discrete:
+  if warmstart and run_qacc_smooth and (is_discrete or use_pressure):
     _warmstart_best(m, d, ctx, skip)
 
   # context
@@ -13430,19 +13611,35 @@ def _solve(
       outputs=[nsolving],
     )
   if run_qacc_smooth:
-    wp.launch(
-      _solve_skip_empty_efc,
-      dim=d.nworld,
-      inputs=[d.nefc],
-      outputs=[ctx.done, nsolving],
-    )
+    if use_pressure:
+      wp.launch(
+        _solve_skip_empty_efc_pressure,
+        dim=d.nworld,
+        inputs=[d.nefc, ctx.pressure.active_world],
+        outputs=[ctx.done, nsolving],
+      )
+    else:
+      wp.launch(
+        _solve_skip_empty_efc,
+        dim=d.nworld,
+        inputs=[d.nefc],
+        outputs=[ctx.done, nsolving],
+      )
   elif qacc_smooth_valid is not None:
-    wp.launch(
-      _solve_skip_empty_efc_valid,
-      dim=d.nworld,
-      inputs=[d.nefc, qacc_smooth_valid],
-      outputs=[ctx.done, nsolving],
-    )
+    if use_pressure:
+      wp.launch(
+        _solve_skip_empty_efc_valid_pressure,
+        dim=d.nworld,
+        inputs=[d.nefc, qacc_smooth_valid, ctx.pressure.active_world],
+        outputs=[ctx.done, nsolving],
+      )
+    else:
+      wp.launch(
+        _solve_skip_empty_efc_valid,
+        dim=d.nworld,
+        inputs=[d.nefc, qacc_smooth_valid],
+        outputs=[ctx.done, nsolving],
+      )
   proximal = bool((m.opt.enableflags & types.EnableBit.PRIMALNOSLIP) and m.opt.noslip_iterations > 0)
   diag_prec = None if proximal else _cg_diag_prec(m, d, ctx)
   if diag_prec is None:
@@ -13457,7 +13654,7 @@ def _solve(
     _solve_proximal(m, d, ctx, nsolving, eff_shift=eff_shift)
   else:
     # CG search = -Mgrad
-    if m.opt.solver == types.SolverType.CG:
+    if use_cg:
       wp.launch_tiled(
         _solve_init_search_cg_tiled(False, diag_prec is not None),
         dim=d.nworld,
@@ -13567,7 +13764,7 @@ def _mul_m(m: types.Model, d: types.Data, ctx: SolverContext | InverseContext, r
   """M @ vec, in the effective metric for the discrete integrator."""
   if m.opt.integrator == types.IntegratorType.DISCRETE:
     derivative.eff_mul_m(
-      m, d, res, vec, skip=skip, efm_con=ctx.efm_con, flex_scratch=ctx.flex_scratch, visc_state=ctx.visc_state
+      m, d, res, vec, skip=skip, efm_con=ctx.efm_con, flex_scratch=ctx.flex_scratch, sph_state=ctx.sph_state
     )
     return
   support.mul_m(m, d, res, vec, skip=skip)
@@ -14750,3 +14947,132 @@ def _noslip(m: types.Model, d: types.Data, eff_shift: Optional[wp.array2d[float]
 
   # efc.Ma = M @ qacc is the right-hand side for the integrators
   support.mul_m(m, d, d.efc.Ma, d.qacc)
+
+
+# ---------------------------------------------------------------------------
+# Matrix-free unilateral SPH pressure helpers for dim=0 flexes
+# ---------------------------------------------------------------------------
+
+
+@wp.kernel
+def _zero_qfrc_constraint_active(
+  # In:
+  ctx_done_in: wp.array[bool],
+  # Data out:
+  qfrc_constraint_out: wp.array2d[float],
+):
+  worldid, dofid = wp.tid()
+  if not ctx_done_in[worldid]:
+    qfrc_constraint_out[worldid, dofid] = 0.0
+
+
+@wp.kernel
+def _solve_skip_empty_efc_pressure(
+  # Data in:
+  nefc_in: wp.array[int],
+  # In:
+  pressure_active_in: wp.array[bool],
+  # Out:
+  ctx_done_out: wp.array[bool],
+  nsolving_out: wp.array[int],
+):
+  worldid = wp.tid()
+  if not ctx_done_out[worldid] and nefc_in[worldid] == 0 and not pressure_active_in[worldid]:
+    ctx_done_out[worldid] = True
+    wp.atomic_sub(nsolving_out, 0, 1)  # kernel_analyzer: ignore[atomic]
+
+
+@wp.kernel
+def _solve_skip_empty_efc_valid_pressure(
+  # Data in:
+  nefc_in: wp.array[int],
+  # In:
+  qacc_smooth_valid_in: wp.array[bool],
+  pressure_active_in: wp.array[bool],
+  # Out:
+  ctx_done_out: wp.array[bool],
+  nsolving_out: wp.array[int],
+):
+  worldid = wp.tid()
+  if not ctx_done_out[worldid] and qacc_smooth_valid_in[worldid] and nefc_in[worldid] == 0 and not pressure_active_in[worldid]:
+    ctx_done_out[worldid] = True
+    wp.atomic_sub(nsolving_out, 0, 1)  # kernel_analyzer: ignore[atomic]
+
+
+@cache_kernel
+def _pressure_init_qacc_warmstart(has_skip: bool):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Data in:
+    qacc_warmstart_in: wp.array2d[float],
+    # In:
+    pressure_active_in: wp.array[bool],
+    skip_in: wp.array[int],
+    # Data out:
+    qacc_out: wp.array2d[float],
+  ):
+    worldid, dofid = wp.tid()
+    if wp.static(has_skip):
+      if skip_in[worldid] != 0:
+        return
+    if pressure_active_in[worldid]:
+      qacc_out[worldid, dofid] = qacc_warmstart_in[worldid, dofid]
+
+  return kernel
+
+
+@wp.kernel
+def _pressure_eval_force_kernel(
+  # In:
+  D_in: wp.array2d[float],
+  Jaref_in: wp.array2d[float],
+  done_in: wp.array[bool],
+  # Out:
+  force_out: wp.array2d[float],
+):
+  worldid, gvert = wp.tid()
+  if done_in[worldid]:
+    return
+  Di = D_in[worldid, gvert]
+  x = Jaref_in[worldid, gvert]
+  force_out[worldid, gvert] = -Di * x if (Di > 0.0 and x < 0.0) else 0.0
+
+
+def _pressure_add_qfrc_constraint(
+  m: types.Model,
+  d: types.Data,
+  sph_state: Optional[sph.SphState],
+  pressure: sph.PressureContext,
+  done: wp.array[bool],
+):
+  """Evaluates unilateral SPH pressure forces and accumulates +J_p^T @ f_p into d.qfrc_constraint."""
+  if sph_state is None or m.nflexvert < 2:
+    return
+  wp.launch(
+    _pressure_eval_force_kernel,
+    dim=(d.nworld, m.nflexvert),
+    inputs=[pressure.D, pressure.Jaref, done],
+    outputs=[pressure.force],
+  )
+  sph.sph_mul_jt_add(m, d, sph_state, pressure, pressure.force, d.qfrc_constraint, done)
+
+
+def inv_constraint_pressure(m: types.Model, d: types.Data, sph_state: Optional[sph.SphState] = None):
+  """Accumulates SPH pressure constraint forces (+J_p^T @ f_p(d.qacc)) for inverse dynamics."""
+  if not _use_pressure(m) or m.nflexvert < 2 or m.nv == 0:
+    return
+  if sph_state is None:
+    sph_state = sph.sph_build_state(m, d)
+  if sph_state is None:
+    return
+  pressure = sph.alloc_pressure_context(m, d)
+  sph.sph_prepare(m, d, sph_state, pressure)
+  sph.sph_mul_j(m, d, sph_state, pressure, d.qacc, pressure.Jaref, pressure.done_prep, sub_aref=True)
+  _pressure_add_qfrc_constraint(m, d, sph_state, pressure, pressure.done_prep)
+  if _hold_sleeping(m) and m.opt.integrator == types.IntegratorType.DISCRETE:
+    wp.launch(
+      derivative.zero_sleeping_dofs,
+      dim=(d.nworld, m.nv),
+      inputs=[m.dof_treeid, d.tree_awake],
+      outputs=[d.qfrc_constraint],
+    )

@@ -3617,8 +3617,9 @@ void mjCModel::CopyObjects(mjModel* m) {
                    pfl->bending.data(),
                    pfl->bending.size());
     }
-    m->flex_damping[i]   = (mjtNum)pfl->damping;
-    m->flex_viscosity[i] = (mjtNum)pfl->viscosity;
+    m->flex_damping[i]     = (mjtNum)pfl->damping;
+    m->flex_viscosity[i]   = (mjtNum)pfl->viscosity;
+    m->flex_restdensity[i] = (mjtNum)pfl->restdensity;
     mjuu_copyvec(m->flex_yield + 2 * i, pfl->stressyield, 2);
     int flex_pnum           = pfl->PlasticNum();
     m->flex_plasticadr[i]   = flex_pnum > 0 ? flex_padr : -1;
@@ -7400,6 +7401,33 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
       throw mjCError(flexes_[f],
                      "flex '%s': ipc=\"true\" is only supported for dim=\"2\", interpolated "
                      "dim=\"3\", and positive-radius circular dim=\"1\" flexes",
+                     flexes_[f]->name.c_str());
+    }
+  }
+
+  // reject unsupported solver options when dim=0 fluid incompressibility is enabled
+  for (int f = 0; f < m->nflex; f++) {
+    if (m->flex_restdensity[f] <= 0) continue;
+    if (m->opt.solver == mjSOL_PGS) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': fluid restdensity is not supported with PGS solver "
+                     "(use CG or Newton)",
+                     flexes_[f]->name.c_str());
+    }
+    if (m->opt.noslip_iterations > 0 && !(enableflags & mjENBL_PRIMALNOSLIP)) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': fluid restdensity is not supported with dual noslip "
+                     "(enable primalnoslip flag or set noslip_iterations=0)",
+                     flexes_[f]->name.c_str());
+    }
+    if (mj_isIPC(m)) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': fluid restdensity is not supported with IPC",
+                     flexes_[f]->name.c_str());
+    }
+    if (m->opt.solver == mjSOL_NEWTON && (disableflags & mjDSBL_ISLAND)) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': fluid restdensity with islands disabled requires CG solver",
                      flexes_[f]->name.c_str());
     }
   }

@@ -94,6 +94,7 @@ cc_library(
         ":engine_name",
         ":engine_passive",  # buildcleaner: keep
         ":engine_setconst",  # buildcleaner: keep
+        ":engine_sph",  # buildcleaner: keep
         ":engine_step",  # buildcleaner: keep
         ":engine_support",
         ":engine_util_blas",  # buildcleaner: keep
@@ -258,6 +259,7 @@ cc_library(
         ":engine_sensor",
         ":engine_sleep",
         ":engine_solver",
+        ":engine_sph",
         ":engine_support",
         ":engine_thread",
         ":engine_util_blas",
@@ -301,6 +303,7 @@ cc_library(
         ":engine_memory",
         ":engine_metric",
         ":engine_sensor",
+        ":engine_solver",
         ":engine_support",
         ":engine_util_blas",
         ":engine_util_errmem",
@@ -418,6 +421,7 @@ cc_library(
         ":engine_memory",
         ":engine_metric",
         ":engine_simd",
+        ":engine_sph",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
@@ -492,9 +496,9 @@ cc_library(
         ":engine_crossplatform",
         ":engine_derivative",
         ":engine_memory",
-        ":engine_passive",
         ":engine_simd",
         ":engine_sleep",
+        ":engine_sph",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
@@ -536,12 +540,47 @@ cc_library(
         ":engine_memory",
         ":engine_plugin",
         ":engine_sleep",
+        ":engine_sph",
         ":engine_support",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
         ":engine_util_spatial",
         "//:libmujoco_hdrs",
+    ],
+)
+
+cc_library(
+    name = "engine_sph",
+    srcs = ["engine_sph.c"],
+    hdrs = ["engine_sph.h"],
+    conlyopts = _C_CONLYOPTS + ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+        "-fvisibility=hidden",
+    ] + mj_avx_copts(),
+    cxxopts = [
+        "-fvisibility-inlines-hidden",
+        "-std=c++20",
+    ],
+    linkstatic = True,
+    local_defines = [
+        "MUJOCO_DLL_EXPORTS",
+        "_GNU_SOURCE",
+    ],
+    deps = [
+        ":engine_core_util",
+        ":engine_inline",
+        ":engine_memory",
+        ":engine_sleep",
+        ":engine_util_blas",
+        ":engine_util_errmem",
+        ":engine_util_misc",
+        "//:mjdata_hdrs",
+        "//:mjmodel_hdrs",
+        "//:mjtype_hdrs",
     ],
 )
 

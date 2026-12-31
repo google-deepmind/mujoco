@@ -3874,5 +3874,58 @@ TEST_F(EngineIoTest, ActuatorEfficiencySaveLoadAndValidate) {
   EXPECT_THAT(mj_validateReferences(loaded.get()), IsNull());
 }
 
+TEST_F(EngineIoTest, FlexDim0RestDensitySaveLoadAndValidate) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="fluid" type="grid" dim="0" count="2 2 2"
+                spacing="0.02 0.02 0.02" radius="0.01"/>
+      <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
+                spacing="0.02 0.02 0.02" pos="0.2 0 0" radius="0.005"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(kXml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjsFlex* flex = mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "fluid"));
+  ASSERT_THAT(flex, NotNull());
+  flex->restdensity = 1000.0;
+  MjModelPtr model(mj_compile(spec, nullptr));
+  mj_deleteSpec(spec);
+  ASSERT_THAT(model.get(), NotNull());
+  EXPECT_MJTNUM_EQ(model->flex_restdensity[0], 1000.0);
+  EXPECT_MJTNUM_EQ(model->flex_restdensity[1], 0.0);
+
+  // MJB save/load roundtrip.
+  std::vector<unsigned char> buf(mj_sizeModel(model.get()));
+  mj_saveModel(model.get(), nullptr, buf.data(), buf.size());
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  mj_addBufferVFS(&vfs, "fluid.mjb", buf.data(), buf.size());
+  MjModelPtr loaded(mj_loadModel("fluid.mjb", &vfs));
+  mj_deleteVFS(&vfs);
+  ASSERT_THAT(loaded.get(), NotNull());
+  EXPECT_MJTNUM_EQ(loaded->flex_restdensity[0], 1000.0);
+  EXPECT_MJTNUM_EQ(loaded->flex_restdensity[1], 0.0);
+
+  for (mjtNum bad :
+       {static_cast<mjtNum>(-1.0), std::numeric_limits<mjtNum>::quiet_NaN(),
+        std::numeric_limits<mjtNum>::infinity()}) {
+    loaded->flex_restdensity[0] = bad;
+    EXPECT_THAT(mj_validateReferences(loaded.get()),
+                HasSubstr("flex_restdensity"));
+  }
+  loaded->flex_restdensity[0] = 1000.0;
+  loaded->flex_rigid[0] = 1;
+  EXPECT_THAT(mj_validateReferences(loaded.get()),
+              HasSubstr("flex_restdensity"));
+  loaded->flex_rigid[0] = 0;
+  loaded->flex_restdensity[1] = 500.0;
+  EXPECT_THAT(mj_validateReferences(loaded.get()),
+              HasSubstr("flex_restdensity"));
+  loaded->flex_restdensity[1] = 0.0;
+  EXPECT_THAT(mj_validateReferences(loaded.get()), IsNull());
+}
 }  // namespace
 }  // namespace mujoco

@@ -1191,6 +1191,8 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   # TODO(team): remove once mujoco >= 4.2.1 is required.
   if m.flex_viscosity is None:
     m.flex_viscosity = np.zeros(mjm.nflex, dtype=np.float32)
+  if m.flex_restdensity is None:
+    m.flex_restdensity = np.zeros(mjm.nflex, dtype=np.float32)
   # TODO(team): remove once mujoco >= 4.2.1 is required.
   if m.actuator_gravcomp is None:
     m.actuator_gravcomp = np.zeros(mjm.nactuator, dtype=bool)
@@ -1535,6 +1537,20 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
       & (4.0 * mjm.flex_radius > types.MJ_MINVAL)
     )
   )
+  m.has_flex_pressure = bool(
+    mjm.nflex > 0
+    and mjm.nflexvert >= 2
+    and np.any(
+      (mjm.flex_dim == 0)
+      & (mjm.flex_rigid == 0)
+      & (mjm.flex_vertnum >= 2)
+      & np.isfinite(m.flex_restdensity)
+      & (m.flex_restdensity > 0)
+      & (4.0 * mjm.flex_radius > types.MJ_MINVAL)
+    )
+  )
+  if m.has_flex_pressure and is_ipc:
+    raise NotImplementedError("IPC is not supported with fluid restdensity.")
   if m.has_flex_viscosity:
     dof_verts: list[list[int]] = [[] for _ in range(mjm.nv)]
     for fi in range(mjm.nflex):
@@ -2896,7 +2912,7 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   flex_eff_possible = np.array(
     [
       _eff_flex_stiff_possible(mjm, fi)
-      or (not mjm.flex_rigid[fi] and mjm.flex_dim[fi] == 0 and m.flex_viscosity[fi] > 0)
+      or (not mjm.flex_rigid[fi] and mjm.flex_dim[fi] == 0 and (m.flex_viscosity[fi] > 0 or m.flex_restdensity[fi] > 0))
       for fi in range(nflex)
     ],
     dtype=bool,

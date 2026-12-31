@@ -29,9 +29,9 @@
 #include "engine/engine_crossplatform.h"
 #include "engine/engine_derivative.h"
 #include "engine/engine_memory.h"
-#include "engine/engine_passive.h"
 #include "engine/engine_simd.h"
 #include "engine/engine_sleep.h"
+#include "engine/engine_sph.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
@@ -6475,7 +6475,7 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
 
   // per-island flex/triple lists for mj_effMulAddIsland and mj_effPrecIsland; skip on
   // monolithic CG steps, which never index per-island lists
-  if (d->nisland > 0 && d->nefc > 0 && m->nflex > 0 &&
+  if (d->nisland > 0 && (d->nefc > 0 || mj_hasFlexPressure(m)) && m->nflex > 0 &&
       !mj_isIPC(m) && !effCholReserved(d) &&
       !mj_effCGMonolithic(m, d, m->opt.solver)) {
     effIslandBuild(m, d);

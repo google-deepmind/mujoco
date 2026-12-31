@@ -3288,6 +3288,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  array_extent=('nflex',),
              ),
              StructFieldDecl(
+                 name='flex_restdensity',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='SPH rest density (dim=0; CG or Newton+islands)',
+                 array_extent=('nflex',),
+             ),
+             StructFieldDecl(
                  name='flex_yield',
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
@@ -9140,6 +9148,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  name='viscosity',
                  type=ValueType(name='double'),
                  doc='SPH dynamic viscosity (dim=0 only)',
+             ),
+             StructFieldDecl(
+                 name='restdensity',
+                 type=ValueType(name='double'),
+                 doc='SPH rest density (dim=0; 0: off; CG or Newton+islands)',
              ),
              StructFieldDecl(
                  name='thickness',

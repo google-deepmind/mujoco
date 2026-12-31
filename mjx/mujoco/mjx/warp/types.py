@@ -427,6 +427,7 @@ class ModelWarp(PyTreeNode):
   flex_plasticmode: np.ndarray
   flex_priority: np.ndarray
   flex_radius: np.ndarray
+  flex_restdensity: np.ndarray
   flex_rigid: np.ndarray
   flex_rod_box_size: np.ndarray
   flex_rod_edgeadr: np.ndarray
@@ -508,6 +509,7 @@ class ModelWarp(PyTreeNode):
   has_flex_geom_contact_ipc: bool
   has_flex_ipc: bool
   has_flex_ipc_interp: bool
+  has_flex_pressure: bool
   has_flex_rod_box: bool
   has_flex_selfcollide: bool
   has_flex_selfcollide_ipc: bool
@@ -1492,6 +1494,7 @@ _NDIM = {
         'flex_plasticmode': 1,
         'flex_priority': 1,
         'flex_radius': 1,
+        'flex_restdensity': 1,
         'flex_rigid': 1,
         'flex_rod_box_size': 2,
         'flex_rod_edgeadr': 1,
@@ -1600,6 +1603,7 @@ _NDIM = {
         'has_flex_geom_contact_ipc': 0,
         'has_flex_ipc': 0,
         'has_flex_ipc_interp': 0,
+        'has_flex_pressure': 0,
         'has_flex_rod_box': 0,
         'has_flex_selfcollide': 0,
         'has_flex_selfcollide_ipc': 0,
@@ -2548,6 +2552,7 @@ _BATCH_DIM = {
         'flex_plasticmode': False,
         'flex_priority': False,
         'flex_radius': False,
+        'flex_restdensity': False,
         'flex_rigid': False,
         'flex_rod_box_size': False,
         'flex_rod_edgeadr': False,
@@ -2656,6 +2661,7 @@ _BATCH_DIM = {
         'has_flex_geom_contact_ipc': False,
         'has_flex_ipc': False,
         'has_flex_ipc_interp': False,
+        'has_flex_pressure': False,
         'has_flex_rod_box': False,
         'has_flex_selfcollide': False,
         'has_flex_selfcollide_ipc': False,
