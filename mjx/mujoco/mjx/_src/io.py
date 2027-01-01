@@ -368,6 +368,12 @@ def _put_model_jax(
     raise NotImplementedError('Flex not implemented for JAX backend.')
   if m.nplastic:
     raise NotImplementedError('Plasticity not implemented for JAX backend.')
+  if np.any(m.actuator_delay > 0):
+    raise NotImplementedError('Actuator delay not implemented for JAX backend.')
+  if np.any(m.sensor_delay > 0) or np.any(m.sensor_interval[:, 0] > 0):
+    raise NotImplementedError(
+        'Sensor delay and interval not implemented for JAX backend.'
+    )
   if m.ncap:
     is_supported = (
         (m.wrap_type == mujoco.mjtWrap.mjWRAP_SITE)

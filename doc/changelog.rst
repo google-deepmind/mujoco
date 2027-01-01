@@ -348,6 +348,9 @@ Bug fixes
   trajectories with box-section rods can change.
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
+- MJX-JAX ``put_model`` now raises ``NotImplementedError`` for actuators with a :ref:`delay<actuator-general-delay>`,
+  and for sensors with a :ref:`delay<sensor-delay>` or :ref:`interval<sensor-interval>`. Previously these were silently
+  ignored, so controls acted and sensors updated immediately.
 - Fixed ellipsoid fluid velocity derivatives to scale by ``mjModel.geom_fluid[12*i]`` (also in MuJoCo Warp).
   Previously, non-unit interaction coefficients set programmatically (MJCF writes only ``0`` or ``1``) scaled
   ellipsoid fluid forces without scaling their derivatives.

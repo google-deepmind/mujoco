@@ -520,6 +520,9 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
    * - :ref:`Sensors <mjtSensor>`
      - All except ``PLUGIN``
      - See notes below [2]_
+   * - :ref:`Delays <CDelay>`
+     - All
+     - Not supported (actuator and sensor delay, sensor interval)
    * - Flex
      - ``VERTCOLLIDE``, ``ELASTICITY``
      - Not supported.
