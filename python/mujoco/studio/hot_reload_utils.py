@@ -280,6 +280,9 @@ def same_default(a: Any, b: Any) -> bool:
   if isinstance(a, dict):
     return a.keys() == b.keys() and all(same_default(a[k], b[k]) for k in a)
   try:
+    # Arrays of different shapes either broadcast or fail to compare.
+    if getattr(a, 'shape', None) != getattr(b, 'shape', None):
+      return False
     eq = a == b
     return bool(eq.all()) if hasattr(eq, 'all') else bool(eq)
   except Exception:  # pylint: disable=broad-exception-caught
