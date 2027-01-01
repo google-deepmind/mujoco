@@ -543,7 +543,8 @@ class ParameterDict:
         if measured_params is None:
           color = get_color_for_error(rel_delta)
         else:
-          color = get_color_for_error(error)
+          # Relative error is undefined for a zero nominal: use the absolute one
+          color = get_color_for_error(error if true == 0 else rel_err)
 
       # Format all values with appropriate colors
       if np.isnan(true):

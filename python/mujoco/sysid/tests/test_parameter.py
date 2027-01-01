@@ -16,6 +16,7 @@
 
 import pickle
 
+import colorama
 import mujoco
 from mujoco import sysid
 from mujoco.sysid._src import model_modifier
@@ -369,3 +370,24 @@ def test_randomized_matrix_reaches_native_model_modifier(box_spec):
   assert param.value.shape == nominal.shape
   np.testing.assert_allclose(model.body("box").inertia, param.value[0])
   np.testing.assert_allclose(model.body("box").ipos, param.value[1])
+
+
+def test_compare_parameters_colors_by_relative_error():
+  """Rows are colored by the relative, not absolute, error to the nominal."""
+  params = parameter.ParameterDict({
+      "kp": parameter.Parameter("kp", 400.0, 0.0, 1000.0),
+      "armature": parameter.Parameter("armature", 0.01, 0.0, 1.0),
+      "bias": parameter.Parameter("bias", 0.0, -1.0, 1.0),
+  })
+  nominal = params.as_nominal_vector()
+  # Off by 0.25% and by 100%; a zero nominal has no relative error.
+  identified = np.array([401.0, 0.02, 0.005])
+  params.update_from_vector(identified)
+
+  table = params.compare_parameters(
+      nominal, identified, measured_params=nominal
+  )
+
+  assert f"{colorama.Fore.GREEN} 401.0000" in table
+  assert f"{colorama.Fore.RED} 0.0200" in table
+  assert f"{colorama.Fore.GREEN} 5.0000e-03" in table
