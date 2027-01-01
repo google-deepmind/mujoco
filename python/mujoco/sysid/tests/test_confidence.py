@@ -537,6 +537,21 @@ def test_paired_error_test_fixed_b_and_sequence_modes():
   assert res_seq.b_better and not res_seq.a_better
 
 
+def test_paired_error_test_shared_channel():
+  """An identical channel halves the mean difference without changing t."""
+  errors = np.arange(6.0, 11.0) * 1e-9
+  a = [np.array([[1.0, e]]) for e in errors]
+  b = [np.array([[1.0, 0.0]]) for _ in errors]
+  result = sysid.paired_error_test(a, b)
+
+  # Adding e**2 to 1.0 before subtracting the shared error rounds it away.
+  diff = errors**2 / 2
+  expected_stat = diff.mean() / (diff.std(ddof=1) / np.sqrt(diff.size))
+  np.testing.assert_allclose(result.mean_diff, diff.mean(), atol=0)
+  np.testing.assert_allclose(result.stat, expected_stat)
+  assert result.b_better
+
+
 def test_paired_error_test_strongly_correlated_warning():
   """Slow monotonic drift saturating the Bartlett window triggers a warning."""
   ramp = np.linspace(0.0, 1.0, 200)[:, None]

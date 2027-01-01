@@ -525,7 +525,9 @@ def _loss_diff(
     if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
       raise ValueError("errors_a and errors_b must contain only finite values.")
     if a.shape[0] > 0:
-      out.append(np.mean(a**2, axis=1) - np.mean(b**2, axis=1))
+      # Cancel shared errors before averaging so they cannot mask smaller
+      # differences in other channels.
+      out.append(np.mean((a - b) * (a + b), axis=1))
   return out
 
 
