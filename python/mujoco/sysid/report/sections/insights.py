@@ -14,6 +14,7 @@
 # ==============================================================================
 """Automated insights report section."""
 
+import math
 from typing import Any
 
 from mujoco.sysid._src import parameter
@@ -62,7 +63,12 @@ class AutomatedInsights(ReportSection):
       lb = lower_bounds[i]
       ub = upper_bounds[i]
 
-      rng = max(ub - lb, 1e-9)
+      if math.isfinite(lb) and math.isfinite(ub):
+        rng = max(ub - lb, 1e-9)
+      else:
+        # A one-sided bound has no range: scale by the magnitude of the finite
+        # bound, as Parameter.move_off_bound does.
+        rng = max(min(abs(lb), abs(ub)), 1.0)
 
       # Threshold: 0.1% of range or 1e-6 absolute
       threshold = rng * 1e-3
