@@ -354,6 +354,9 @@ Bug fixes
 - Fixed ellipsoid fluid velocity derivatives to scale by ``mjModel.geom_fluid[12*i]`` (also in MuJoCo Warp).
   Previously, non-unit interaction coefficients set programmatically (MJCF writes only ``0`` or ``1``) scaled
   ellipsoid fluid forces without scaling their derivatives.
+
+
+
 .. mujoco-recent-releases::
 Older Releases
 --------------
