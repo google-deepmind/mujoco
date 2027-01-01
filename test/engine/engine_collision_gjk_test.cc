@@ -2578,6 +2578,48 @@ TEST_F(MjGjkTest, CapsuleMeshMultiCCDEdge) {
   }
 }
 
+// multiple contacts must not lose the depth of the single contact when the
+// deepest point of a tilted capsule or cylinder is beyond the edge of a face
+TEST_F(MjGjkTest, TiltedEdgeDepthMultiCCD) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="cube"
+            vertex="-.5 -.5 -.5  .5 -.5 -.5  -.5 .5 -.5  .5 .5 -.5
+                    -.5 -.5  .5  .5 -.5  .5  -.5 .5  .5  .5 .5  .5"/>
+    </asset>
+    <worldbody>
+      <geom name="cube" type="mesh" mesh="cube"/>
+      <geom name="capsule" type="capsule" size="1 .4" pos="1.49 .51 .1"
+            euler="6 5 0"/>
+      <geom name="cylinder" type="cylinder" size=".5 .4" pos=".98 .52 .08"
+            euler="-3 -3 0"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  int cube = mj_name2id(model.get(), mjOBJ_GEOM, "cube");
+  for (const char* name : {"capsule", "cylinder"}) {
+    SCOPED_TRACE(name);
+    int geom = mj_name2id(model.get(), mjOBJ_GEOM, name);
+
+    mjCCDStatus status1, status2;
+    std::vector<mjtNum> dir1, pos1, dir2, pos2;
+    mjtNum dist1, dist2;
+    int ncons1 = Penetration(status1, dist1, dir1, pos1, model, data, cube,
+                             geom);
+    int ncons2 = Penetration(status2, dist2, dir2, pos2, model, data, cube,
+                             geom, 0, 4);
+    ASSERT_EQ(ncons1, 1);
+    ASSERT_GE(ncons2, 1);
+    EXPECT_LT(dist1, -0.03);
+    EXPECT_LE(dist2, 0.9 * dist1);
+  }
+}
+
 TEST_F(MjGjkTest, Polytope3CoplanarSupport) {
   static constexpr char xml[] = R"(
   <mujoco>
