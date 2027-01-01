@@ -178,7 +178,8 @@ def _sensor_contact(
       elif objtype == ObjType.UNKNOWN:  # geom2
         is_flip = (geomid0[cid] == np.repeat(sensorid2, num))[:, None]
       else:  # geom1, geom2
-        is_flip = np.repeat(sensorid1 > sensorid2, num)[:, None]
+        # contact geoms are ordered by type, then id: compare with the contact
+        is_flip = (geomid0[cid] == np.repeat(sensorid2, num))[:, None]
 
       flip = jp.where(
           is_flip,

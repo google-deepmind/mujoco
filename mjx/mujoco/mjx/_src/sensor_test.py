@@ -312,6 +312,41 @@ class SensorTest(parameterized.TestCase):
     dx = jax.jit(mjx.forward)(mx, dx)
     _assert_eq(dx.sensordata, d.sensordata, 'sensordata')
 
+  def test_sensor_contact_direction(self):
+    """Tests the direction when geom ids are not in contact geom order."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body pos="0 0 .09">
+            <freejoint/>
+            <geom name="sphere" type="sphere" size=".1"/>
+          </body>
+          <body>
+            <geom name="plane" type="plane" size="1 1 .1"/>
+          </body>
+        </worldbody>
+        <sensor>
+          <contact geom1="sphere" geom2="plane" data="force normal tangent"/>
+          <contact geom1="plane" geom2="sphere" data="force normal tangent"/>
+        </sensor>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.qvel[:3] = [0.5, 0.0, -1.0]
+    mx, dx = mjx.put_model(m), mjx.put_data(m, d)
+    mujoco.mj_forward(m, d)
+
+    # the sphere has the lower geom id, but is the second geom of the contact
+    sphere, plane = m.geom('sphere').id, m.geom('plane').id
+    self.assertLess(sphere, plane)
+    np.testing.assert_array_equal(d.contact.geom, [[plane, sphere]])
+    # the normal points from geom1 to geom2
+    _assert_eq(d.sensor(0).data[3:6], [0, 0, -1], 'sphere-plane normal')
+    _assert_eq(d.sensor(1).data[3:6], [0, 0, 1], 'plane-sphere normal')
+
+    dx = jax.jit(mjx.forward)(mx, dx)
+    _assert_eq(dx.sensordata, d.sensordata, 'sensordata')
+
 
 if __name__ == '__main__':
   absltest.main()
