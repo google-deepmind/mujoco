@@ -264,7 +264,7 @@ def ray(
     geom_filter &= (m.geom_bodyid != bodyid)
   if geomgroup:
     geomgroup = np.array(geomgroup, dtype=bool)  # pyrefly: ignore[bad-assignment]
-    geom_filter &= geomgroup[np.clip(m.geom_group, 0, mujoco.mjNGROUP)]  # pyrefly: ignore[bad-index]
+    geom_filter &= geomgroup[np.clip(m.geom_group, 0, mujoco.mjNGROUP - 1)]  # pyrefly: ignore[bad-index]
 
   # map ray to local geom frames
   geom_pnts = jax.vmap(lambda x, y: x.T @ (pnt - y))(d.geom_xmat, d.geom_xpos)

@@ -236,6 +236,30 @@ class RayTest(parameterized.TestCase):
     _assert_eq(geomid, -1, 'geom_id')
     _assert_eq(dist, -1, 'dist')
 
+  @parameterized.parameters((-1, 0), (5, 5), (6, 5), (100, 5))
+  def test_ray_geomgroup_out_of_range(self, group, clamped_group):
+    """Tests geoms in groups outside [0, mjNGROUP) use the nearest group."""
+    m = test_util.load_test_file('ray.xml')
+    m.geom_group = group
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    mx, dx = mjx.put_model(m), mjx.put_data(m, d)
+    ray_fn = jax.jit(mjx.ray, static_argnums=(4,))
+
+    pnt, vec = jp.array([2, 1, 3.0]), jp.array([0.1, 0.2, -1.0])
+    vec /= jp.linalg.norm(vec)
+    for enabled in (True, False):
+      geomgroup = np.full(mujoco.mjNGROUP, not enabled, dtype=np.uint8)
+      geomgroup[clamped_group] = enabled
+      dist, geomid = ray_fn(mx, dx, pnt, vec, tuple(geomgroup.tolist()))
+      mj_geomid = np.zeros(1, dtype=np.int32)
+      mj_dist = mujoco.mj_ray(
+          m, d, np.array(pnt), np.array(vec), geomgroup, 1, -1, mj_geomid
+      )
+      self.assertEqual(mj_geomid[0], 0 if enabled else -1)
+      _assert_eq(geomid, mj_geomid[0], 'geom_id')
+      _assert_eq(dist, mj_dist, 'dist')
+
   def test_ray_flg_static(self):
     """Tests ray flg_static filter."""
     m = test_util.load_test_file('ray.xml')
