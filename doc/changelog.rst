@@ -351,6 +351,8 @@ Bug fixes
 - Fixed ellipsoid fluid velocity derivatives to scale by ``mjModel.geom_fluid[12*i]`` (also in MuJoCo Warp).
   Previously, non-unit interaction coefficients set programmatically (MJCF writes only ``0`` or ``1``) scaled
   ellipsoid fluid forces without scaling their derivatives.
+- Fixed the :ref:`damper<actuator-damper>` actuator shortcut ignoring its documented default damping coefficient.
+  An omitted :at:`kv` now gives a coefficient of 1 instead of 0; specify :at:`kv="0"` to retain zero damping.
 
 .. mujoco-recent-releases::
 
