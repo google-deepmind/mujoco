@@ -42,6 +42,8 @@
   #define mjMINEPATOL2 (mjMINEPATOL * mjMINEPATOL)
   // relative squared tolerance for coincident clipped endpoints
   #define mjCLIPTOL2 1e-12f
+  // minimal depth of multiple contacts, relative to the single contact they replace
+  #define mjMINDEPTH 0.9f
   // safe norm range for unnormalized directions passed to discrete support maps;
   // avoids underflow/overflow in squared direction and dot products
   #define mjDIR_MIN 1e-8f
@@ -60,6 +62,7 @@
   #define mjMINEPATOL mjMINVAL
   #define mjMINEPATOL2 (mjMINEPATOL * mjMINEPATOL)
   #define mjCLIPTOL2 1e-24
+  #define mjMINDEPTH 0.9
   #define mjDIR_MIN mjMINVAL
   #define mjDIR_MAX 1e30
   #define mjWITNESSTOL 1e-12
@@ -3287,6 +3290,40 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
 }
 
 
+// replace the single contact in status with multiple contacts, preserving its depth
+static void multicontact(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1,
+                         mjCCDObj* obj2) {
+  // save single contact
+  mjtNum x1[3], x2[3], normal[3], dist = status->dist[0];
+  copy3(x1, status->x1);
+  copy3(x2, status->x2);
+  copy3(normal, status->normal);
+
+  status->nx = mjc_multicontact(obj1, obj2, status->x1, status->x2, status->dist,
+                                status->normal, status->max_contacts, config->nmeshdegmax,
+                                config->npolygonmax, config->buffer);
+
+  // face-face contacts are stable without the deepest point
+  if (status->nx > 2) {
+    return;
+  }
+
+  // dist is the smallest penetration over all directions: if all contacts are shallower, the
+  // deepest point was clipped away (e.g., tilted capsule at a mesh edge)
+  int deepest = status->nx == 2 && status->dist[1] < status->dist[0];
+  mjtNum min_dist = status->dist[deepest];
+  if (min_dist > mjMINDEPTH * dist && min_dist - dist > status->tolerance) {
+    // replace deepest contact with the single contact; if another remains, keep its normal
+    status->dist[deepest] = dist;
+    copy3(status->x1 + 3*deepest, x1);
+    copy3(status->x2 + 3*deepest, x2);
+    if (status->nx == 1) {
+      copy3(status->normal, normal);
+    }
+  }
+}
+
+
 // return byte size for EPA polytope buffers; if pt and buffer are non-NULL, populate slice pointers
 static size_t epaBufferLayout(Polytope* pt, uint8_t* buffer, int iterations) {
   // clip iterations to [0, mjEPA_MAXITER]
@@ -3414,9 +3451,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
         status->dist[0] = mjMAX_LIMIT;
       } else if (status->max_contacts > 1 && status->dist[0] < 0
                  && config->buffer && obj1->nsupp > 0) {
-        status->nx = mjc_multicontact(obj1, obj2, status->x1, status->x2, status->dist,
-                                      status->normal, status->max_contacts, config->nmeshdegmax,
-                                      config->npolygonmax, config->buffer);
+        multicontact(config, status, obj1, obj2);
         mjtNum min_dist = status->dist[0];
         for (int i = 1; i < status->nx; i++) {
           if (status->dist[i] < min_dist) {
@@ -3473,9 +3508,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
 
       // get multiple contacts if requested
       if (status->max_contacts > 1 && face) {
-        status->nx = mjc_multicontact(obj1, obj2, status->x1, status->x2, status->dist,
-                                      status->normal, status->max_contacts, config->nmeshdegmax,
-                                      config->npolygonmax, config->buffer);
+        multicontact(config, status, obj1, obj2);
       }
 
       // if EPA found no contact during a distance query, restore GJK distance and witness count
