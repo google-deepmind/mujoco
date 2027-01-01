@@ -17,6 +17,7 @@
 import mujoco
 from mujoco.sysid._src import parameter
 from mujoco.sysid._src import timeseries
+from mujoco.sysid.report.sections import insights
 from mujoco.sysid.report.sections import parameter_distribution
 from mujoco.sysid.report.sections import signals
 import numpy as np
@@ -55,3 +56,36 @@ def test_parameter_distribution_none_confidence():
   context = dist.get_context()
   assert "plot_div" in context
   assert "±" not in dist._build_figure().data[3].hovertemplate
+
+
+def test_insights_one_sided_bounds_away_from_bound():
+  """AutomatedInsights does not flag values away from a one-sided bound."""
+  pdict = parameter.ParameterDict({
+      "damping": parameter.Parameter("damping", 0.5, 0.0, np.inf),
+      "offset": parameter.Parameter("offset", -3.0, -np.inf, 0.0),
+      "bias": parameter.Parameter("bias", 1.0, -np.inf, np.inf),
+      "mass": parameter.Parameter("mass", 1.0, 0.5, 2.0),
+  })
+
+  section = insights.AutomatedInsights("Insights", pdict)
+  found = section.get_context()["insights"]
+  assert [i["type"] for i in found] == ["success"]
+  assert section.title == "Log - 0 warnings"
+
+
+def test_insights_one_sided_bounds_at_bound():
+  """AutomatedInsights still flags values at a one-sided bound."""
+  pdict = parameter.ParameterDict({
+      "damping": parameter.Parameter("damping", 0.0, 0.0, np.inf),
+      "gain": parameter.Parameter("gain", 10.0 + 1e-4, 10.0, np.inf),
+      "offset": parameter.Parameter("offset", 0.0, -np.inf, 0.0),
+      "bias": parameter.Parameter("bias", 1.0, -np.inf, np.inf),
+  })
+
+  section = insights.AutomatedInsights("Insights", pdict)
+  found = section.get_context()["insights"]
+  assert [i["title"] for i in found] == [
+      "Lower Bound Hit",
+      "Lower Bound Hit",
+      "Upper Bound Hit",
+  ]
