@@ -805,13 +805,14 @@ def sensor_acc(m: Model, d: Data) -> Data:
     elif sensor_type == SensorType.JOINTACTFRC:
       sensor = d.qfrc_actuator[m.jnt_dofadr[objid]]
     elif sensor_type == SensorType.TENDONACTFRC:
-      force_mask = [
+      force_mask = np.array([
           (m.actuator_trntype == TrnType.TENDON)
           & (m.actuator_trnid[:, 0] == tendon_id)
           for tendon_id in objid
-      ]
-      force_ids = np.concatenate([np.nonzero(mask)[0] for mask in force_mask])
-      force_mat = np.array(force_mask)[:, force_ids]
+      ])
+      # unique ids: several sensors can measure the same tendon
+      (force_ids,) = np.nonzero(force_mask.any(axis=0))
+      force_mat = force_mask[:, force_ids]
       sensor = force_mat @ d.actuator_force[force_ids]
     elif sensor_type in (SensorType.FRAMELINACC, SensorType.FRAMEANGACC):
       objtype = m.sensor_objtype[idx]
