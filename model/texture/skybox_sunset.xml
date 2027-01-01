@@ -1,0 +1,34 @@
+<mujoco model="Sunset skybox">
+  <statistic center="0 0 0.72" extent="2.75"/>
+  <visual>
+    <global elevation="5" offwidth="1280" offheight="720"/>
+    <quality shadowsize="2048"/>
+    <headlight diffuse="0.18 0.16 0.16" ambient="0.08 0.08 0.10" specular="0.05 0.05 0.05"/>
+  </visual>
+
+  <!-- 6-stop Oklab skybox with non-uniform stops concentrating the sunset glow
+       along the horizon (t = 0.5), reused as the image-based light. The two
+       directional lights keep the sphere shaded in the classic renderer, which
+       ignores image-based lights. -->
+  <asset>
+    <texture name="sky" type="skybox" builtin="gradient" width="512" height="3072"
+             colorspace="sRGB"
+             colors="0.05 0.08 0.26  0.18 0.22 0.50  0.60 0.26 0.42
+                     0.92 0.42 0.16  1.00 0.84 0.46  0.14 0.10 0.12"
+             stops="0 0.25 0.36 0.44 0.50 0.58"/>
+    <material name="water" rgba="0.14 0.14 0.16 1" reflectance="0.48"
+              specular="0.25" shininess="0.65"/>
+    <material name="orb" rgba="0.30 0.30 0.34 1" metallic="0.78" roughness="0.20"/>
+  </asset>
+
+  <worldbody>
+    <light type="image" texture="sky" intensity="22000"/>
+    <light name="sun_rim" type="directional" pos="0 8 1.6" dir="0 -1 -0.18"
+           diffuse="1.15 0.76 0.38" specular="0.65 0.45 0.26" castshadow="false"/>
+    <light name="front_fill" type="directional" pos="-2.0 -4.0 2.5" dir="0.4 0.8 -0.5"
+           diffuse="0.26 0.22 0.32" specular="0.05 0.05 0.05" castshadow="false"/>
+
+    <geom name="floor" type="plane" size="60 60 0.01" material="water"/>
+    <geom name="orb" type="sphere" size="0.42" pos="0 0 0.42" material="orb"/>
+  </worldbody>
+</mujoco>

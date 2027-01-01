@@ -8,9 +8,8 @@ MuJoCo has a native 3D visualization layer that is independent of any graphics l
 control, object picking via raycasting, mouse-driven force and pose perturbations, visualization options, and automatic
 generation of decorative and diagnostic geometry such as contact points and forces, equivalent inertia boxes, convex
 hulls, kinematic trees, constraint violations, spatial frames, and text labels. These elements provide insight into the
-physics simulation and help fine-tune models across both interactive viewers (`MuJoCo Studio
-<https://github.com/google-deepmind/mujoco/blob/main/src/experimental/studio>`__, :ref:`simulate.cc <saSimulate>`) and
-offscreen rendering pipelines (:ref:`render.cc <saRender>`, :ref:`record.cc <saRecord>`).
+physics simulation and help fine-tune models across both interactive viewers (:ref:`MuJoCo Studio <Studio>`,
+:ref:`simulate.cc <saSimulate>`) and offscreen rendering pipelines (:ref:`render.cc <saRender>`).
 
 All data structures and functions in the abstract visualization layer have the prefix ``mjv`` and are declared in
 ``mjvisualize.h``:
@@ -142,6 +141,11 @@ The data structure :ref:`mjvOption` controls what is shown, independently of how
   which spatial frames are drawn.
 - ``bvh_depth`` and ``flex_layer`` select which level of the bounding volume hierarchy and which layer of 3D flex
   elements are shown, respectively.
+- ``offset`` adds a 3D translation to rendered positions, allowing several simulations of one model to be drawn side
+  by side in a single scene.
+- ``sdf_axis``, ``sdf_position``, and ``sdf_opacity`` select the local normal axis (``0`` = X, ``1`` = Y, ``2`` = Z),
+  normalized slice position in ``[0, 1]``, and opacity in ``[0, 1]`` for SDF cross-section visualization when
+  ``flags[mjVIS_SDF]`` is enabled.
 
 The function :ref:`mjv_defaultOption` sets all fields to their defaults, in which groups 0, 1 and 2 are visible and
 flags take the defaults listed in :ref:`mjVISSTRING`.

@@ -2,7 +2,7 @@
 #   Tests for mujoco/src/engine
 
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//:build_defs.bzl", "MJ_ROOT")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts")
 
 licenses(["notice"])
 
@@ -13,7 +13,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = ["//test/user/testdata:test_mjcf"],
     deps = [
@@ -30,7 +32,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/render/testdata:test_mjcf",
@@ -52,13 +56,16 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = ["//test/user/testdata:test_mjcf"],
     deps = [
         "//:mujoco",
         "//plugin/obj_decoder",
         "//plugin/stl_decoder",
+        "//src/engine:engine_core_util",
         "//test:fixture",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",
@@ -73,7 +80,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = ["//test/user/testdata:test_mjcf"],
     deps = [
@@ -96,13 +105,14 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = ["//test/user/testdata:test_mjcf"],
     deps = [
         "//:mujoco",
         "//plugin/actuator:register",
-        "//plugin/elasticity:register",
         "//plugin/sdf:register",
         "//plugin/sensor:register",
         "//src/user:user_model",
@@ -122,12 +132,13 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:mujoco",
         "//plugin/actuator:register",
-        "//plugin/elasticity:register",
         "//plugin/sdf:register",
         "//plugin/sensor:register",
         "//src/xml:xml_api",
@@ -144,7 +155,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//model:all_models",
@@ -154,7 +167,6 @@ cc_test(
     deps = [
         "//:mujoco",
         "//plugin/actuator:register",
-        "//plugin/elasticity:register",
         "//plugin/sdf:register",
         "//plugin/sensor:register",
         "//src/xml:xml_api",
@@ -168,24 +180,6 @@ cc_test(
 )
 
 cc_test(
-    name = "user_composite_test",
-    srcs = ["user_composite_test.cc"],
-    conlyopts = ["-std=c11"],
-    copts = [
-        "-I" + MJ_ROOT,
-        "-I" + MJ_ROOT + "/src",
-    ],
-    cxxopts = ["-std=c++20"],
-    deps = [
-        "//:mujoco",
-        "//src/cc:array_safety",
-        "//test:fixture",
-        "@abseil-cpp//absl/strings:str_format",
-        "@googletest//:gtest_main",
-    ],
-)
-
-cc_test(
     name = "user_flex_test",
     timeout = "long",
     srcs = ["user_flex_test.cc"],
@@ -193,7 +187,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//model/flex",
@@ -201,6 +197,9 @@ cc_test(
     ],
     deps = [
         "//:mujoco",
+        "//src/engine:engine_core_util",
+        "//src/user:user_model",
+        "//src/xml:xml_numeric_format",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],
@@ -213,7 +212,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
@@ -232,15 +233,13 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
-    data = [
-        "//test/engine/testdata/collision_box:test_mjcf",
-    ],
     deps = [
         "//:libmujoco_hdrs",
         "//src/engine:engine_plugin",
-        "//src/engine:engine_util_misc",
         "//src/user:user_resource",
         "//test:fixture",
         "@abseil-cpp//absl/strings:str_format",
@@ -255,7 +254,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",  # buildcleaner: keep
@@ -272,7 +273,9 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/engine/testdata:actuation/activation.xml",
@@ -281,6 +284,7 @@ cc_test(
     ],
     deps = [
         "//:libmujoco_hdrs",
+        "//src/engine:engine_util_misc",
         "//src/user:user_resource",
         "//src/user:user_vfs",
         "//test:fixture",
@@ -296,7 +300,9 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-fexceptions",
-    ],
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//src/user:user_threadpool",

@@ -44,9 +44,9 @@ static const char kBoxMeshPath[] =
 static const char kBoxBoxPath[] =
     "../test/engine/testdata/collision_convex/perf/box.xml";
 static const char kEllipsoidPath[] =
-  "../test/engine/testdata/collision_convex/perf/ellipsoid.xml";
+    "../test/engine/testdata/collision_convex/perf/ellipsoid.xml";
 static const char kMixedPath[] =
-  "../test/engine/testdata/collision_convex/perf/mixed.xml";
+    "../test/engine/testdata/collision_convex/perf/mixed.xml";
 
 class TestHarness {
  public:
@@ -55,7 +55,7 @@ class TestHarness {
     MujocoErrorTestGuard guard;
     model_ = LoadModelFromPath(xml_path);
     data_ = mj_makeData(model_);
-    for (int i=0; i < kNumWarmupSteps; i++) {
+    for (int i = 0; i < kNumWarmupSteps; i++) {
       mj_step(model_, data_);
     }
 
@@ -67,9 +67,7 @@ class TestHarness {
     name_ = label;
   }
 
-  void Reset() {
-    mj_setState(model_, data_, initial_state_.data(), spec_);
-  }
+  void Reset() { mj_setState(model_, data_, initial_state_.data(), spec_); }
 
   void SetThreads(int nthread) {
     mju_threadpool(data_, nthread);
@@ -82,14 +80,14 @@ class TestHarness {
       Reset();
 
       // run a batch of steps
-      for (int i=0; i < kBatchSize; i++) {
+      for (int i = 0; i < kBatchSize; i++) {
         mj_step(model_, data_);
         ncon += data_->ncon;
       }
     }
 
-    std::string label = name_ + " " + std::to_string(nthread_ + 1) +
-                        " thread(s)";
+    std::string label =
+        name_ + " " + std::to_string(nthread_ + 1) + " thread(s)";
     state.SetLabel(label);
     state.SetItemsProcessed(ncon);  // report number of contacts per second
   }
@@ -108,12 +106,11 @@ class TestHarness {
   std::vector<mjtNum> initial_state_;
 };
 
-
 // Use ABSL_ATTRIBUTE_NO_TAIL_CALL to make sure the benchmark functions appear
 // separately in CPU profiles (and don't get replaced with raw calls to
 // run_parse_benchmark).
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_BoxMesh(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_BoxMesh(benchmark::State& state) {
   int nthread = state.range(0);
   static TestHarness harness(kBoxMeshPath, "boxmesh.xml");
   harness.SetThreads(nthread);
@@ -121,7 +118,7 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_BoxMesh(benchmark::State& state) {
 }
 BENCHMARK(BM_BoxMesh)->Arg(0)->Arg(kNumThreads);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_BoxBox(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_BoxBox(benchmark::State& state) {
   int nthread = state.range(0);
   static TestHarness harness(kBoxBoxPath, "box.xml (BoxBox)");
   harness.SetThreads(nthread);
@@ -129,7 +126,7 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_BoxBox(benchmark::State& state) {
 }
 BENCHMARK(BM_BoxBox)->Arg(0)->Arg(kNumThreads);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_BoxBoxConvex(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_BoxBoxConvex(benchmark::State& state) {
   int nthread = state.range(0);
   mjCOLLISIONFUNC[mjGEOM_BOX][mjGEOM_BOX] = mjc_Convex;
   static TestHarness harness(kBoxBoxPath, "box.xml (NativeCCD)");
@@ -139,7 +136,7 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_BoxBoxConvex(benchmark::State& state) {
 }
 BENCHMARK(BM_BoxBoxConvex)->Arg(0)->Arg(kNumThreads);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_Ellipsoid(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_Ellipsoid(benchmark::State& state) {
   int nthread = state.range(0);
   static TestHarness harness(kEllipsoidPath, "ellipsoid.xml");
   harness.SetThreads(nthread);
@@ -147,7 +144,7 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_Ellipsoid(benchmark::State& state) {
 }
 BENCHMARK(BM_Ellipsoid)->Arg(0)->Arg(kNumThreads);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_Mixed(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_Mixed(benchmark::State& state) {
   int nthread = state.range(0);
   static TestHarness harness(kMixedPath, "mixed.xml");
   harness.SetThreads(nthread);

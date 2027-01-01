@@ -81,11 +81,11 @@ _STATE_FIELDS = {
     'mocap_quat': mujoco.mjtState.mjSTATE_MOCAP_QUAT,
     'userdata': mujoco.mjtState.mjSTATE_USERDATA,
     'plugin_state': mujoco.mjtState.mjSTATE_PLUGIN,
+    'plastic': mujoco.mjtState.mjSTATE_PLASTIC,
 }
 
-# MjData named-view attributes computed from several fields, not slices of one:
-# never probed, since the template MjData is not forwarded (uninitialized)
-_COMPUTED_VIEWS = frozenset({('actuator', 'moment')})
+_MODEL_INDEXER_FIELDS = mujoco.MjModel._indexer_fields  # pylint: disable=protected-access
+_DATA_INDEXER_FIELDS = mujoco.MjData._indexer_fields  # pylint: disable=protected-access
 
 Ids = Optional[npt.ArrayLike]
 RecordItem = Union[str, int, mujoco.mjtState]
@@ -290,6 +290,31 @@ class Batch:
     self._expanded[name] = out
     return out
 
+  def expanded(self, name: str) -> Optional[np.ndarray]:
+    """Return a model field's read-only per-simulation values, or None.
+
+    Returns the per-simulation values of a field that expand() or set_const()
+    expanded, without expanding it if it is still shared.
+
+    Args:
+      name: the MjModel field, one of MODEL_FIELDS.
+
+    Returns:
+      The read-only (nsim, ...) array, or None if the field is not expanded.
+    """
+    if name not in MODEL_FIELDS:
+      raise _not_expandable(self.model, name)
+    raw = self._b.expanded(name)
+    if raw is None:
+      return None
+    if name.startswith('opt.'):
+      template = np.asarray(getattr(self.model.opt, name[4:]))
+      dtype = mujoco.MJTNUM_DTYPE if template.dtype.kind == 'f' else np.int32
+    else:
+      template = getattr(self.model, name)
+      dtype = template.dtype
+    return _per_simulation(raw.view(dtype), template)
+
   def step(
       self,
       ids: Ids = None,
@@ -395,6 +420,17 @@ class Batch:
     else:
       self._nkey = max(m.nkey for m in models)
     self._models = models
+
+  @property
+  def models(self) -> Union[None, mujoco.MjModel, Tuple[mujoco.MjModel, ...]]:
+    """The caller models set with set_models, or None for the batch's model.
+
+    An MjModel if one was set for every simulation, else a tuple with
+    simulation i's model at index i.
+    """
+    if self._models is None or isinstance(self._models, mujoco.MjModel):
+      return self._models
+    return tuple(self._models)
 
   def _model_of(self, sim: int) -> mujoco.MjModel:
     """The model simulation sim runs on, but for its per-simulation fields."""
@@ -591,14 +627,6 @@ class Batch:
       return dist, geomid
     return dist, geomid, normals
 
-  def _expanded_values(self, name: str) -> Optional[np.ndarray]:
-    """A model field's read-only per-simulation values, None if not expanded."""
-    raw = self._b.expanded(name)
-    if raw is None:
-      return None
-    template = getattr(self.model, name)
-    return _per_simulation(raw.view(template.dtype), template)
-
   def _component(self, component: Any) -> Tuple[int, int]:
     return self._b.state_component(int(component))
 
@@ -624,10 +652,6 @@ class _Named:
   are the same in every simulation and cannot be assigned. Equalities, pairs,
   materials, numerics and keyframes have only MjModel attributes.
   """
-
-  # (kind, attribute, model or data) -> the field that holds it; shared by all
-  # batches, since which field holds an attribute doesn't depend on the model
-  _fields: Dict[Tuple[str, str, bool], str] = {}
 
   _batch: 'Batch'
   _kind: str
@@ -662,29 +686,41 @@ class _Named:
   def _slice(self, attr: str, write: bool) -> np.ndarray:
     """The (nsim, ...) slice of attribute attr, writable if write."""
     batch = self._batch
-    computed = (self._kind, attr) in _COMPUTED_VIEWS
-    data_view = None if computed else self._data_view
     sources = (
-        (False, data_view, batch._data, DATA_FIELDS),  # pylint: disable=protected-access
-        (True, self._model_view, batch.model, MODEL_FIELDS),
+        (
+            False,
+            self._data_view,
+            batch._data,  # pylint: disable=protected-access
+            DATA_FIELDS,
+            _DATA_INDEXER_FIELDS,
+        ),
+        (
+            True,
+            self._model_view,
+            batch.model,
+            MODEL_FIELDS,
+            _MODEL_INDEXER_FIELDS,
+        ),
     )
-    unheld = computed  # an attribute of a view, but in no field of the batch
-    for is_model, view, obj, names in sources:
-      part = getattr(view, attr, None) if view is not None else None
-      if not isinstance(part, np.ndarray):
+    unheld = False  # an attribute of a view, but in no field of the batch
+    for is_model, view, obj, names, indexer_fields in sources:
+      if view is None:
         continue
+      field = indexer_fields.get((self._kind, attr))
+      if field is None:
+        # Inspect type(view) so computed getters (e.g. moment) are not invoked
+        # on the unforwarded template MjData.
+        if isinstance(getattr(type(view), attr, None), property):
+          unheld = True
+        continue
+      part = getattr(view, attr)
       if not part.size:  # MjData and MjModel views are empty here too
         out = np.empty((batch.nsim, *part.shape), part.dtype)
         out.flags.writeable = False
         return out
-      key = (self._kind, attr, is_model)
-      if key not in self._fields:
-        field = _containing(obj, names, part)
-        if field is None:
-          unheld = True
-          continue
-        self._fields[key] = field
-      field = self._fields[key]
+      if field not in names:
+        unheld = True
+        continue
       if not is_model:
         if write and field not in _STATE_FIELDS:
           raise _output_error(f'{self._kind} {attr}')
@@ -702,6 +738,8 @@ class _Named:
         )
         out.flags.writeable = False
         return out
+      elif field in batch._expanded:  # pylint: disable=protected-access
+        rows = batch.expand(field)
       elif _structural(field, part):
         if write:
           raise ValueError(
@@ -709,11 +747,11 @@ class _Named:
           )
         out = np.broadcast_to(part, (batch.nsim, *part.shape))
         return out
-      elif write or field in batch._expanded:  # pylint: disable=protected-access
+      elif write:
         rows = batch.expand(field)
       else:
         # unexpanded read: set_const's per-simulation values, or the model's
-        rows = batch._expanded_values(field)  # pylint: disable=protected-access
+        rows = batch.expanded(field)
         if rows is None:
           return np.broadcast_to(part, (batch.nsim, *part.shape))
       full = getattr(obj, field)
@@ -755,23 +793,11 @@ def _per_simulation(values: np.ndarray, template: np.ndarray) -> np.ndarray:
 
 def _structural(field: str, part: np.ndarray) -> bool:
   """Whether model field holds addresses, counts, ids or types: structure."""
-  return part.dtype.kind in 'iu' and field.endswith(
-      ('adr', 'num', 'id', 'type')
+  return (
+      part.dtype.kind in 'iu'
+      and field.endswith(('adr', 'num', 'id', 'type'))
+      and not field.endswith('contype')
   )
-
-
-def _containing(
-    obj: Any, names: FrozenSet[str], part: np.ndarray
-) -> Optional[str]:
-  """The field of obj among names whose memory holds the array part."""
-  for name in names:
-    full = getattr(obj, name, None)
-    if not isinstance(full, np.ndarray) or full.dtype != part.dtype:
-      continue
-    offset = part.ctypes.data - full.ctypes.data
-    if 0 <= offset and offset + part.nbytes <= full.nbytes and part.size:
-      return name
-  return None
 
 
 def _ids(ids: Ids, nsim: int) -> Optional[np.ndarray]:

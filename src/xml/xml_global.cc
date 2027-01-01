@@ -19,7 +19,9 @@
 #include <string>
 #include <type_traits>
 
-#include <mujoco/mujoco.h>
+#include <mujoco/mjmodel.h>
+#include <mujoco/mjspec.h>
+#include "user/user_api.h"
 #include "xml/xml.h"
 #include "xml/xml_util.h"
 
@@ -49,7 +51,14 @@ std::string GlobalModel::ToXML(const mjModel* m, char* error, int error_sz) {
   return WriteXML(m, spec_, error, error_sz);
 }
 
-GlobalModel& GetGlobalModel();
+// returns a single instance of the global model
+GlobalModel& GetGlobalModel() {
+  static GlobalModel global_model;
+
+  // global variables must be trivially destructible
+  static_assert(std::is_trivially_destructible_v<decltype(global_model)>);
+  return global_model;
+}
 
 void GlobalModel::Set(mjSpec* spec) {
   static std::once_flag atexit_once;
@@ -60,19 +69,9 @@ void GlobalModel::Set(mjSpec* spec) {
   spec_ = spec;
 }
 
-
-// returns a single instance of the global model
-GlobalModel& GetGlobalModel() {
-  static GlobalModel global_model;
-
-  // global variables must be trivially destructible
-  static_assert(std::is_trivially_destructible_v<decltype(global_model)>);
-  return global_model;
-}
-
 }  // namespace
 
-void SetGlobalXmlSpec(mjSpec* spec) {
+void _mjPRIVATE__set_xml_spec(mjSpec* spec) {
   GetGlobalModel().Set(spec);
 }
 

@@ -16,9 +16,11 @@
 #define MUJOCO_SRC_USER_USER_MODEL_H_
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -95,20 +97,21 @@ class mjCModel_ : public mjsElement {
   mjtSize nflexelemdata;   // number of element vertex ids in all flexes
   mjtSize nflexstiffness;  // number of stiffness parameters in all flexes
   mjtSize nflexbending;    // number of bending parameters in all flexes
-  mjtSize nefm0dof;        // number of dofs covered by the bending factor
-  mjtSize nefm0L;          // number of non-zeros in the bending factor
   mjtSize nefmCvert;       // number of sparse metric factor ordering slots
   mjtSize nflexelemedge;   // number of element edges in all flexes
   mjtSize nflexshelldata;  // number of shell fragment vertex ids in all flexes
+  mjtSize nflexcell;       // number of finite cells/quads in all interpolated flexes
+  mjtSize nflexcagevert;   // number of cage-bound vertices in all shell flexes
   mjtSize nflextexcoord;   // number of vertex texture coordinates in all flexes
   mjtSize nJfe;            // number of non-zeros in sparse flex edge constraint Jacobian
-  mjtSize nJfv;            // number of non-zeros in sparse flex vertex constraint Jacobian
   mjtSize nmeshvert;       // number of vertices in all meshes
   mjtSize nmeshnormal;     // number of normals in all meshes
   mjtSize nmeshtexcoord;   // number of texture coordinates in all meshes
   mjtSize nmeshface;       // number of triangular faces in all meshes
   mjtSize nmeshpoly;       // number of polygon faces in all meshes
   mjtSize nmeshgraph;      // number of ints in mesh auxiliary data
+  mjtSize nmeshhullvert;   // number of hull vertices in all meshes
+  mjtSize nmeshhullblk;    // number of 4-wide hull edge blocks in all meshes
   mjtSize nmeshpolyvert;   // number of vertices in all polygon faces
   mjtSize nmeshpolymap;    // number of polygons in vertex map
   mjtSize nskinvert;       // number of vertices in all skins
@@ -119,8 +122,11 @@ class mjCModel_ : public mjsElement {
   mjtSize nhfielddata;     // number of data points in all hfields
   mjtSize ntexdata;        // number of texture bytes
   mjtSize nwrap;           // number of wrap objects in all tendon paths
+  mjtSize ncap;            // number of frictional bends in all tendon paths
+  mjtSize nJtenslip;       // number of non-zeros in sparse ten_Jslip matrix
   mjtSize nsensordata;     // number of mjtNums in sensor data vector
   mjtSize nhistory;        // number of mjtNums in history buffer
+  mjtSize nplastic;        // number of mjtNums in plastic state vector
   mjtSize nnumericdata;    // number of mjtNums in all custom fields
   mjtSize ntextdata;       // number of chars in all text fields, including 0
   mjtSize ntupledata;      // number of objects in all tuple fields
@@ -140,10 +146,11 @@ class mjCModel_ : public mjsElement {
   double extent_auto;       // spatial extent, as computed by mj_setConst
   double center_auto[3];    // center of model, as computed by mj_setConst
 
-  // save qpos0, to recognize changed key_qpos in write
+  // save qpos0 and plastic0, to recognize changed key_qpos and key_plastic in write
   std::vector<mjtNum> qpos0;
   std::vector<mjtNum> body_pos0;
   std::vector<mjtNum> body_quat0;
+  std::vector<mjtNum> plastic0;
 
   // variable-size attributes
   std::string comment_;       // comment at top of XML
@@ -158,7 +165,7 @@ class mjCModel_ : public mjsElement {
 
 // mjCModel contains everything needed to generate the low-level model.
 // It can be constructed manually by calling 'Add' functions and setting
-// the public fields of the various objects.  Alternatively it can constructed
+// the public fields of the various objects.  Alternatively it can be constructed
 // by loading an XML file via mjCXML.  Once an mjCModel object is
 // constructed, 'Compile' can be called to generate the corresponding mjModel object
 // (which is the low-level model).  The mjCModel object can then be deleted.
@@ -172,7 +179,9 @@ class mjCModel : public mjCModel_, private mjSpec {
   friend class mjCFrame;
   friend class mjCJoint;
   friend class mjCEquality;
+  friend class mjCPair;
   friend class mjCMesh;
+  friend class mjCPair;
   friend class mjCSkin;
   friend class mjCSite;
   friend class mjCTendon;
@@ -212,7 +221,7 @@ class mjCModel : public mjCModel_, private mjSpec {
   int  DedupAssets();                    // merge duplicate assets, return number merged
 
   // API for adding model elements
-  mjCFlex*     AddFlex();
+  mjCFlex*     AddFlex(mjCDef* def = nullptr);
   mjCMesh*     AddMesh(mjCDef* def = nullptr);
   mjCSkin*     AddSkin();
   mjCHField*   AddHField();
@@ -235,9 +244,6 @@ class mjCModel : public mjCModel_, private mjSpec {
 
   // delete object from the corresponding list
   void operator-=(mjsElement* el);
-
-  // delete default and all descendants
-  void RemoveDefault(mjCDef* def);
 
   // API for access to model elements (outside tree)
   int         NumObjects(mjtObj type);         // number of objects in specified list
@@ -268,11 +274,13 @@ class mjCModel : public mjCModel_, private mjSpec {
   mjCBody* GetWorld();                                              // pointer to world body
   mjCDef*  FindDefault(const std::string& name) const;              // find defaults class name
   mjCDef*  AddDefault(std::string name, mjCDef* parent = nullptr);  // add defaults class to array
-  mjCBase* FindObject(mjtObj type, std::string name) const;  // find object given type and name
-  mjCBase* FindTree(mjCBody* body, mjtObj type, std::string name);  // find tree object given name
-  mjSpec*  FindSpec(std::string name) const;                        // find spec given name
-  mjSpec*  FindSpec(const mjsCompiler* compiler_) const;            // find spec given mjsCompiler
-  void     ActivatePlugin(const mjpPlugin* plugin, int slot);       // activate plugin
+  mjCBase* FindObject(mjtObj type, std::string name) const;         // find object by type and name
+  mjCBase* FindTree(mjCBody*         body,
+                    mjtObj           type,
+                    std::string_view name);                    // find tree object given name
+  mjSpec*  FindSpec(std::string name) const;                   // find spec given name
+  mjSpec*  FindSpec(const mjsCompiler* compiler_) const;       // find spec given mjsCompiler
+  void     ActivatePlugin(const mjpPlugin* plugin, int slot);  // activate plugin
 
   // find object given type and name by searching the list, without the name maps
   mjCBase* SearchObject(mjtObj type, std::string_view name) const;
@@ -286,7 +294,7 @@ class mjCModel : public mjCModel_, private mjSpec {
 
   const std::vector<std::pair<const mjpPlugin*, int>>& ActivePlugins() const {
     return active_plugins_;
-  };
+  }
 
   const std::vector<mjCFlex*>&   Flexes() const { return flexes_; }
   const std::vector<mjCMesh*>&   Meshes() const { return meshes_; }
@@ -321,7 +329,7 @@ class mjCModel : public mjCModel_, private mjSpec {
                      const std::string& plugin_instance_name,
                      mjCPlugin**        plugin_instance);
 
-  // clear objects allocated by Compile
+  // reset compiled sizes and state
   void Clear();
 
   // temporary state saved across mj_recompile
@@ -331,6 +339,9 @@ class mjCModel : public mjCModel_, private mjSpec {
 
     std::unordered_map<mjCJoint*, std::vector<mjtNum>>    qfrc_applied;
     std::unordered_map<mjCJoint*, std::vector<mjtNum>>    qacc_warmstart;
+    std::unordered_map<mjCJoint*, std::vector<mjtNum>>    jnt_plastic;
+    std::unordered_map<mjCTendon*, std::array<mjtNum, 2>> tendon_plastic;
+    std::unordered_map<mjCFlex*, std::vector<mjtNum>>     flex_plastic;
     std::unordered_map<mjCBody*, std::array<mjtNum, 6>>   xfrc_applied;
     std::unordered_map<mjCEquality*, mjtByte>             eq_active;
     std::unordered_map<mjCActuator*, std::vector<mjtNum>> actuator_history;
@@ -347,6 +358,7 @@ class mjCModel : public mjCModel_, private mjSpec {
                  const T*           ctrl,
                  const T*           mpos,
                  const T*           mquat,
+                 const T*           plastic,
                  bool               partial = false);
   void SaveState(const std::string& state_name,
                  const mjModel*     m,
@@ -364,7 +376,8 @@ class mjCModel : public mjCModel_, private mjSpec {
                     T*                 act,
                     T*                 ctrl,
                     T*                 mpos,
-                    T*                 mquat);
+                    T*                 mquat,
+                    T*                 plastic);
   void RestoreState(const std::string&      state_name,
                     const mjModel*          m,
                     mjData*                 d,
@@ -415,14 +428,16 @@ class mjCModel : public mjCModel_, private mjSpec {
   bool StructureChanged() const { return compiled && spec.element->signature == 0; }
 
   // increment and decrement reference count
-  void AddRef() { ++refcount; }
-  int  GetRef() const { return refcount; }
+  void AddRef() { refcount.fetch_add(1, std::memory_order_relaxed); }
+  int  GetRef() const { return refcount.load(std::memory_order_acquire); }
   void Release() {
-    if (--refcount == 0) { delete this; }
+    if (refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) { delete this; }
   }
 
  private:
-  int refcount = 1;
+  friend class mjCModelRef;
+  std::shared_ptr<mjCModel*> self_{std::make_shared<mjCModel*>(this)};
+  std::atomic<int>           refcount{1};
 
   // settings for each defaults class
   std::vector<mjCDef*> defaults_;
@@ -439,23 +454,25 @@ class mjCModel : public mjCModel_, private mjSpec {
   void     CompileTree(const mjVFS* vfs, bool textures, bool keyframes);  // assets, kinematic tree
   void     CompileMeshesAndTextures(const mjVFS* vfs, bool textures = true);
 
-  void SetNuser();                      // set nuser fields
-  void IndexAssets();                   // convert asset names into indices
-  void CheckEmptyNames();               // check empty names
-  void SetSizes();                      // compute sizes
-  void ComputeSparseSizes();            // compute nM, nD, nB, nC
-  void AutoSpringDamper(mjModel*);      // automatic stiffness and damping computation
-  void LengthRange(mjModel*, mjData*);  // compute actuator lengthrange
-  void CopyNames(mjModel*);             // copy names, compute name addresses
-  void CopyPaths(mjModel*);             // copy paths, compute path addresses
-  void CopyObjects(mjModel*);           // copy objects outside kinematic tree
-  void CopyTree(mjModel*);              // copy objects inside kinematic tree
-  void FinalizeSimple(mjModel* m);      // finalize simple bodies/dofs including tendon information
-  void CopyPlugins(mjModel*);           // copy plugin data
+  void SetNuser();                         // set nuser fields
+  void IndexAssets();                      // convert asset names into indices
+  void CheckEmptyNames();                  // check empty names
+  void SetSizes();                         // compute sizes
+  void ComputeSparseSizes();               // compute nM, nD, nB, nC
+  int  CountBodyJacobianNonzeros() const;  // count sparse body-Jacobian nonzeros
+  void AutoSpringDamper(mjModel*);         // automatic stiffness and damping computation
+  void LengthRange(mjModel*, mjData*);     // compute actuator lengthrange
+  void CopyNames(mjModel*);                // copy names, compute name addresses
+  void CopyPaths(mjModel*);                // copy paths, compute path addresses
+  void CopyObjects(mjModel*);              // copy objects outside kinematic tree
+  void CopyTree(mjModel*);                 // copy objects inside kinematic tree
+  void FinalizeSimple(mjModel* m);  // finalize simple bodies/dofs including tendon information
+  static mjtByte SimpleBodyLevel(
+      const mjCBody* pb);                 // classify candidate simple body by its joints
+  void CopyPlugins(mjModel*);             // copy plugin data
   int  CountTendonDofs(const mjModel* m,  // compute number of dofs for a given tendon
                        int            id);
   int  CountNJmom(const mjModel* m);  // compute number of non-zeros in actuator_moment matrix
-  int  CountNJten(const mjModel* m);  // compute number of non-zeros in ten_J matrix
 
   // return the plugin instances that elements or defaults reference by name or point to, including
   // the elements in the subtree of body, which can be outside the tree
@@ -506,11 +523,11 @@ class mjCModel : public mjCModel_, private mjSpec {
 
   // add object of any type
   template <class T>
-  T* AddObject(std::vector<T*>& list, std::string type);
+  T* AddObject(std::vector<T*>& list);
 
   // add object of any type, with defaults parameter
   template <class T>
-  T* AddObjectDefault(std::vector<T*>& list, std::string type, mjCDef* def);
+  T* AddObjectDefault(std::vector<T*>& list, mjCDef* def);
 
   // copy vector of elements of another model to this model
   template <class T>
@@ -531,6 +548,8 @@ class mjCModel : public mjCModel_, private mjSpec {
   // element resets; for a body, also to the bodies and joints of its subtree
   void CopyCompiled(mjCBase* dest, const mjCBase* source) {}
   void CopyCompiled(mjCBody* dest, const mjCBody* source);
+  void CopyCompiled(mjCFlex* dest, const mjCFlex* source);
+  void CopyCompiled(mjCTendon* dest, const mjCTendon* source);
   void CopyCompiled(mjCEquality* dest, const mjCEquality* source);
   void CopyCompiled(mjCActuator* dest, const mjCActuator* source);
   void CopyCompiled(mjCSensor* dest, const mjCSensor* source);
@@ -579,7 +598,7 @@ class mjCModel : public mjCModel_, private mjSpec {
 
   // scale the vectors of a keyframe from the units of the spec to the compiled model, or back
   template <class T>
-  void ScaleKeyframe(T* qpos, T* qvel, T* act, T* ctrl, T* mpos, bool inverse) const;
+  void ScaleKeyframe(T* qpos, T* qvel, T* act, T* ctrl, T* mpos, T* plastic, bool inverse) const;
 
   // compute qpos0
   void ComputeReference();
@@ -624,4 +643,11 @@ class mjCModel : public mjCModel_, private mjSpec {
   std::vector<std::string> inplacekeys_;       // stored names of the keyframes which stay in place
   std::unordered_map<const mjsCompiler*, mjSpec*> compiler2spec_;  // map from compiler to spec
 };
+
+inline mjCModelRef::mjCModelRef(mjCModel* model) : slot_(model ? model->self_ : nullptr) {}
+
+inline mjCModelRef& mjCModelRef::operator=(mjCModel* model) {
+  slot_ = model ? model->self_ : nullptr;
+  return *this;
+}
 #endif  // MUJOCO_SRC_USER_USER_MODEL_H_

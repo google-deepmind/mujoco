@@ -264,7 +264,7 @@ individual components and combinations of components. These are:
 Physics state
 """""""""""""
 The *physics state* (:ref:`mjSTATE_PHYSICS<mjtState>`) contains the main quantities which are time-integrated during
-stepping. These are ``mjData.{qpos, qvel, act, history}``:
+stepping. These are ``mjData.{qpos, qvel, act, history, plastic}``:
 
 Position: ``qpos``
   The configuration in generalized coordinates, denoted in the :ref:`Numerical Integration<geIntegration>` section as
@@ -285,6 +285,14 @@ History buffer: ``history``
   When actuators or sensors have a positive :at:`nsample` attribute (:ref:`actuators<actuator-general-nsample>`,
   :ref:`sensors<sensor-nsample>`), this buffer stores timestamped samples of previous
   control or sensor values. See :ref:`Delays<CDelay>` for details.
+
+Plastic state: ``plastic``
+  When joints or tendons have a positive :at:`springyield` attribute (:ref:`joints<body-joint-springyield>`,
+  :ref:`tendons<tendon-spatial-springyield>`) or flexes have a positive :at:`yield` attribute
+  (:ref:`flexes<flex-elasticity-yield>`), this buffer stores the mutable plastic spring reference configurations,
+  resting lengths, and element plastic strains, updated via return mapping at each step. For 1D elastic rods with
+  twist joints (:ref:`elasticity<flex-elasticity>`), it also stores the per-edge time-parallel reference frames and the
+  unwrapped reference twists of the interior vertices.
 
 .. _siFullPhysics:
 
@@ -359,7 +367,9 @@ Warmstart accelerations: ``qacc_warmstart``
   reducing the number of iterations required for convergence. When using a slowly-converging :ref:`constraint
   solver<Solver>` like PGS, these can speed up simulation by reducing the number of iterations required for convergence.
   Note however that the default Newton solver converges so quickly (usually 2-3 iterations), that warmstarts often have
-  a negligible effect on speed and can be :ref:`disabled<option-flag-warmstart>`.
+  a negligible effect on speed and can be :ref:`disabled<option-flag-warmstart>`. An exception is the
+  :ref:`discrete<geIntegration>` integrator with ``Newton`` or ``CG``, where disabling warmstart also turns off the
+  ``qacc_smooth`` skip (see :ref:`Warmstart<soWarmstart>`), adding 5%--24% overhead on constrained flex scenes.
 
   Because our optimization problem is :ref:`strictly convex<Solver>` with a single global minimum, different solver
   initialization have no perceptible effect on the solution, assuming that convergence was achieved. The effect becomes
@@ -530,6 +540,11 @@ defined state variables, the inputs to inverse dynamics are the following fields
 ::
 
      (mjData.qpos, mjData.qvel, mjData.qacc, mjData.mocap_pos, mjData.mocap_quat)
+
+Models with actuator-driven :ref:`capstan friction<CCapstan>` or actuator
+:ref:`efficiency<actuator-general-efficiency>` below 1 also read ``mjData.actuator_force`` as an input; call
+:ref:`mj_fwdActuation` (or :ref:`mj_forward`) first, otherwise zero ``mjData.actuator_force`` leaves only static
+friction loss for actuator efficiency.
 
 The main output is ``mjData.qfrc_inverse``. This is the force that must have acted on the system in order to achieve the
 observed acceleration ``mjData.qacc``. If forward dynamics were to be computed exactly, by running the iterative solver
@@ -784,7 +799,7 @@ Exceptions to the general rule that **integer** types are **not safe to change**
      - Unsafe
      - This is a possible to do safely if ``body_contype`` and ``body_conaffinity`` of the parent body are updated to be
        the bitwise OR over all child geoms.
-   * - ``geom_condim`` |br| ``geom_priority``
+   * - ``geom_condim`` |br| ``geom_priority`` |br| ``geom_castshadow``
      - Safe
      -
    * - ``cam_resolution``
@@ -799,6 +814,10 @@ Exceptions to the general rule that **integer** types are **not safe to change**
    * - ``tex_data``
      - Safe
      - Must call :ref:`mjr_uploadTexture` to update the values in GPU memory.
+   * - ``actuator_gravcomp``
+     - Safe with :ref:`mj_setConst`.
+     - Enabling it requires :ref:`mj_setConst` to update ``jnt_actuatorid`` so the joint stops receiving passive
+       compensation. Keep the :ref:`actuator/gravcomp<actuator-general-gravcomp>` requirements satisfied.
 
 When considering exceptions to the rule that real-valued parameters are safe to change, we need to note the function
 :ref:`mj_setConst`, which constitutes the last step of the compilation process. This function propagates changes from
@@ -808,6 +827,11 @@ derives once from the conventions of the specification: the damping of actuators
 :ref:`springdamper<body-joint-springdamper>`, the spring length of tendons which have none, and the model statistics.
 These keep the values computed for the model as compiled; to change them, recompile the spec or set the derived values
 directly.
+
+:ref:`mj_setConst` uses the passed :ref:`mjData` as workspace and wakes all :ref:`sleeping<siSleep>` trees, so call
+:ref:`mj_resetData` or restore the state before continuing the simulation. When sleeping is enabled, the poses of static
+bodies and the elements attached to them are computed only by :ref:`mj_makeData` and :ref:`mj_resetData`; call
+:ref:`mj_resetData` after modifying them.
 
 Exceptions to the general rule that **real-valued** types **are safe to change**:
 
@@ -855,16 +879,27 @@ Exceptions to the general rule that **real-valued** types **are safe to change**
      - If passing from a state where all geoms have zero surface velocity to a state where some geoms have
        non-zero surface velocity (or vice-versa), the ``flg_surfacevel`` flag in :ref:`mjModel` must be updated.
        This can be done directly or by calling :ref:`mj_setConst`.
-   * - ``{site,cam,light}_`` |br| ``{pos,quat}``
+   * - ``site_pos`` |br| ``site_quat``
+     - Safe with :ref:`mj_setConst`.
+     - Updates ``site_sameframe`` and tendon resting lengths; without :ref:`mj_setConst`, changes to sites compiled
+       with body- or inertia-aligned frames can be ignored.
+   * - ``cam_pos`` |br| ``cam_quat`` |br| ``light_pos`` |br| ``light_dir``
      - Mostly safe.
-     - For cameras and lights with tracking or targeting, :ref:`mj_setConst` is required.
+     - For cameras and lights with tracking, :ref:`mj_setConst` is required.
    * - ``tendon_stiffness`` |br| ``tendon_damping``
      - Mostly safe.
      - Affects whether kinematic trees are allowed to sleep. If changing from/to zero, :ref:`mj_setConst` is required.
    * - ``actuator_gainprm`` |br| ``actuator_biasprm``
      - Safe.
      - The damping of position-like actuators given a :ref:`dampratio<actuator-position-dampratio>` is computed by the
-       compiler and keeps its value.
+       compiler and keeps its value. For :ref:`dcmotor<actuator-dcmotor>`, changing
+       :ref:`ironsat<actuator-dcmotor-ironsat>` (``gainprm[8]``) does not recompute ``actuator_forcerange``.
+   * - ``actuator_efficiency``
+     - Mostly safe.
+     - Both values must be finite and lie between ``mjMINVAL`` and 1 inclusive. Values below 1 require a
+       :ref:`supported transmission<actuator-general-efficiency>` without a direct joint force clamp. When switching
+       to or from ``1 1``, call :ref:`mj_setConst` to update ``jnt_actuatorid``, ``tendon_actuatorid`` and
+       ``flg_efficiency``.
    * - ``eq_data``
      - Safe with :ref:`mj_setConst`.
      - For connect constraints between bodies, :ref:`mj_setConst` computes the anchor in the second body. For weld
@@ -1429,6 +1464,8 @@ criteria:
   a non-zero value, for example when perturbing the model interactively during simulation.
   Note that the check is performed by bytewise comparison to 0, so setting an associated element to
   the floating point value ``-0.0`` will wake the island but have no other side-effects.
+- :ref:`mj_wake` is called on an object associated with the island (or with ``mjOBJ_MODEL`` to wake all trees), which
+  sets the ``-0.0`` sentinel above when the tree is asleep and resets its sleep countdown when already awake.
 - It comes into contact with an awake tree. Waking due to contact leads to collision detection being run *twice*, but
   only on the timestep when it occurs. This is required in order to detect contacts inside the island and between the
   island and the world, which were skipped in the first run when it was deemed asleep.
@@ -1454,8 +1491,10 @@ Notes
   is marked as asleep, the computation required to wake it is no longer performed. Even if it were performed (i.e. if
   actuation forces were always computed for all actuators, regardless of their sleep state), this computation happens in
   acceleration/force stage, by which time it is already too late to wake a tree, since waking must happen in the
-  position stage. Therefore, if a tree with actuators is allowed to sleep, waking must be done manually by touching the
-  associated velocities or forces, as described above.
+  position stage. Therefore, if a tree with actuators is allowed to sleep, waking must be done manually by calling
+  :ref:`mj_wake` (or touching the associated velocities or forces, as described above). For example, the interactive
+  control sliders (and their reset and Clear All buttons) in :ref:`MuJoCo Studio<Studio>` and
+  :ref:`Simulate<saSimulate>` call :ref:`mj_wake` when controls are edited.
 
 **Sleeping sensors**
   For most sensors, we can skip the computation of their values when their associated objects are asleep, reporting the

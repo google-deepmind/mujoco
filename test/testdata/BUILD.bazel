@@ -1,4 +1,6 @@
-load("//:build_defs.bzl", "MJ_ROOT", "mj_models_filegroup")
+# Description:
+#   MuJoCo general-purpose model for tests.
+load("//:build_defs.bzl", "mj_models_filegroup")
 
 licenses(["notice"])
 
@@ -8,6 +10,7 @@ filegroup(
         "catenary.xml",
         "delay.xml",
         "flex.xml",
+        "flex_ipc.xml",
         "frustum.xml",
         "hammock.xml",
         "model.mjz",

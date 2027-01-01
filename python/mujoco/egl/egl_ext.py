@@ -27,6 +27,33 @@ except OSError:
 from OpenGL import EGL
 from OpenGL import error
 
+# Expose everything from upstream so that this can be used as a drop-in
+# replacement for OpenGL.EGL. Extension wrappers below use eglGetProcAddress
+# because PyOpenGL may not expose these entry points directly.
+# pylint: disable=wildcard-import,g-bad-import-order
+from OpenGL.EGL import *
+
+# PyOpenGL 4's EGL type stub (OpenGL/EGL/__init__.pyi) exposes these types and
+# sentinels only via __getattr__, so type checkers don't see them through the
+# wildcard import above. At runtime, OpenGL.EGL still defines them via
+# _define().
+EGLConfig = EGL.EGLConfig
+EGL_NO_CONTEXT = EGL.EGL_NO_CONTEXT
+EGL_NO_DISPLAY = EGL.EGL_NO_DISPLAY
+EGL_NO_SURFACE = EGL.EGL_NO_SURFACE
+
+
+def _get_ext_proc(name, proc_type):
+  """Returns a ctypes wrapper for an EGL extension entry point."""
+  address = EGL.eglGetProcAddress(name)
+  if address is None:
+    raise TypeError(f'{name} is not available.')
+  return proc_type(address)
+
+
+# From the EGL_NV_device_cuda extension.
+EGL_CUDA_DEVICE_NV = 0x323A
+
 # From the EGL_EXT_device_enumeration extension.
 PFNEGLQUERYDEVICESEXTPROC = ctypes.CFUNCTYPE(
     EGL.EGLBoolean,
@@ -35,8 +62,9 @@ PFNEGLQUERYDEVICESEXTPROC = ctypes.CFUNCTYPE(
     ctypes.POINTER(EGL.EGLint),
 )
 try:
-  _eglQueryDevicesEXT = PFNEGLQUERYDEVICESEXTPROC(  # pylint: disable=invalid-name
-      EGL.eglGetProcAddress('eglQueryDevicesEXT'))
+  _eglQueryDevicesEXT = _get_ext_proc(  # pylint: disable=invalid-name
+      'eglQueryDevicesEXT', PFNEGLQUERYDEVICESEXTPROC
+  )
 except TypeError as e:
   raise ImportError('eglQueryDevicesEXT is not available.') from e
 
@@ -46,10 +74,26 @@ EGL_PLATFORM_DEVICE_EXT = 0x313F
 PFNEGLGETPLATFORMDISPLAYEXTPROC = ctypes.CFUNCTYPE(
     EGL.EGLDisplay, EGL.EGLenum, ctypes.c_void_p, ctypes.POINTER(EGL.EGLint))
 try:
-  eglGetPlatformDisplayEXT = PFNEGLGETPLATFORMDISPLAYEXTPROC(  # pylint: disable=invalid-name
-      EGL.eglGetProcAddress('eglGetPlatformDisplayEXT'))
+  eglGetPlatformDisplayEXT = _get_ext_proc(  # pylint: disable=invalid-name
+      'eglGetPlatformDisplayEXT', PFNEGLGETPLATFORMDISPLAYEXTPROC
+  )
 except TypeError as e:
   raise ImportError('eglGetPlatformDisplayEXT is not available.') from e
+
+
+# From the EGL_EXT_device_query extension.
+PFNEGLQUERYDEVICEATTRIBEXTPROC = ctypes.CFUNCTYPE(
+    EGL.EGLBoolean,
+    EGL.EGLDeviceEXT,
+    EGL.EGLint,
+    ctypes.POINTER(ctypes.c_ssize_t),
+)
+try:
+  _eglQueryDeviceAttribEXT = _get_ext_proc(  # pylint: disable=invalid-name
+      'eglQueryDeviceAttribEXT', PFNEGLQUERYDEVICEATTRIBEXTPROC
+  )
+except TypeError:
+  _eglQueryDeviceAttribEXT = None  # pylint: disable=invalid-name
 
 
 # Wrap raw _eglQueryDevicesEXT function into something more Pythonic.
@@ -65,7 +109,15 @@ def eglQueryDevicesEXT(max_devices=10):  # pylint: disable=invalid-name
                         result=success)
 
 
-# Expose everything from upstream so that
-# we can use this as a drop-in replacement for OpenGL.EGL.
-# pylint: disable=wildcard-import,g-bad-import-order
-from OpenGL.EGL import *
+def eglQueryDeviceAttribEXT(device, attribute):  # pylint: disable=invalid-name
+  if _eglQueryDeviceAttribEXT is None:
+    raise ImportError('eglQueryDeviceAttribEXT is not available.')
+
+  value = ctypes.c_ssize_t()
+  success = _eglQueryDeviceAttribEXT(device, attribute, ctypes.byref(value))
+  if success == EGL.EGL_TRUE:
+    return value.value
+  else:
+    raise error.GLError(err=EGL.eglGetError(),
+                        baseOperation=eglQueryDeviceAttribEXT,
+                        result=success)

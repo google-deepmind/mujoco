@@ -150,6 +150,7 @@
     X   ( mjtAlignFree,  align,           1         ) \
     XVEC( double,        stiffness,       mjNPOLY+1 ) \
     X   ( double,        springref,       1         ) \
+    X   ( double,        springyield,     1         ) \
     XVEC( double,        springdamper,    2         ) \
     X   ( mjtLimited,    limited,         1         ) \
     XVEC( double,        range,           2         ) \
@@ -184,7 +185,6 @@
     X   ( int,            condim,          1      ) \
     X   ( int,            priority,        1      ) \
     XVEC( double,         friction,        3      ) \
-    X   ( double,         solmix,          1      ) \
     XVEC( mjtNum,         solref,          mjNREF ) \
     XVEC( mjtNum,         solimp,          mjNIMP ) \
     X   ( double,         margin,          1      ) \
@@ -199,6 +199,7 @@
     X   ( mjString*,      material,        1      ) \
     XVEC( float,          rgba,            4      ) \
     X   ( int,            group,           1      ) \
+    X   ( mjtBool,        castshadow,      1      ) \
     X   ( mjString*,      hfieldname,      1      ) \
     X   ( mjString*,      meshname,        1      ) \
     X   ( double,         fitscale,        1      ) \
@@ -227,26 +228,27 @@
 
 //-------------------------------- mjsCamera -------------------------------------------------------
 
-#define MJSCAMERA_FIELDS                        \
-    X   ( mjsElement*,    element,          1 ) \
-    XVEC( double,         pos,              3 ) \
-    XVEC( double,         quat,             4 ) \
-    X   ( mjsOrientation, alt,              1 ) \
-    X   ( mjtCamLight,    mode,             1 ) \
-    X   ( mjString*,      targetbody,       1 ) \
-    X   ( mjtProjection,  proj,             1 ) \
-    XVEC( int,            resolution,       2 ) \
-    X   ( int,            output,           1 ) \
-    X   ( double,         fovy,             1 ) \
-    X   ( double,         ipd,              1 ) \
-    XVEC( float,          intrinsic,        4 ) \
-    XVEC( float,          sensor_size,      2 ) \
-    XVEC( float,          focal_length,     2 ) \
-    XVEC( float,          focal_pixel,      2 ) \
-    XVEC( float,          principal_length, 2 ) \
-    XVEC( float,          principal_pixel,  2 ) \
-    X   ( mjDoubleVec*,   userdata,         1 ) \
-    X   ( mjString*,      info,             1 )
+#define MJSCAMERA_FIELDS                                    \
+    X   ( mjsElement*,    element,          1             ) \
+    XVEC( double,         pos,              3             ) \
+    XVEC( double,         quat,             4             ) \
+    X   ( mjsOrientation, alt,              1             ) \
+    X   ( mjtCamLight,    mode,             1             ) \
+    X   ( mjString*,      targetbody,       1             ) \
+    X   ( mjtProjection,  proj,             1             ) \
+    XVEC( int,            resolution,       2             ) \
+    X   ( int,            output,           1             ) \
+    X   ( double,         fovy,             1             ) \
+    X   ( double,         ipd,              1             ) \
+    XVEC( float,          intrinsic,        4             ) \
+    XVEC( float,          sensor_size,      2             ) \
+    XVEC( float,          focal_length,     2             ) \
+    XVEC( float,          focal_pixel,      2             ) \
+    XVEC( float,          principal_length, 2             ) \
+    XVEC( float,          principal_pixel,  2             ) \
+    XVEC( float,          distortion,       mjNDISTCOEF   ) \
+    X   ( mjDoubleVec*,   userdata,         1             ) \
+    X   ( mjString*,      info,             1             )
 
 
 //-------------------------------- mjsLight --------------------------------------------------------
@@ -277,33 +279,38 @@
 //-------------------------------- mjsFlex ---------------------------------------------------------
 
 #define MJSFLEX_FIELDS                           \
-    X   ( mjsElement*,   element,       1      ) \
+    X   ( mjsElement*,    element,       1      ) \
     X   ( int,            contype,       1      ) \
     X   ( int,            conaffinity,   1      ) \
     X   ( int,            condim,        1      ) \
     X   ( int,            priority,      1      ) \
     XVEC( double,         friction,      3      ) \
-    X   ( double,         solmix,        1      ) \
     XVEC( mjtNum,         solref,        mjNREF ) \
     XVEC( mjtNum,         solimp,        mjNIMP ) \
     X   ( double,         margin,        1      ) \
     X   ( double,         gap,           1      ) \
+    X   ( double,         adhesion,      1      ) \
+    X   ( int,            adhesionside,  1      ) \
+    X   ( mjtBool,        ipc,           1      ) \
     X   ( int,            dim,           1      ) \
     X   ( double,         radius,        1      ) \
     XVEC( double,         size,          3      ) \
     X   ( mjtBool,        flatskin,      1      ) \
     X   ( mjtFlexSelf,    selfcollide,   1      ) \
-    X   ( int,            passive,       1      ) \
     X   ( int,            activelayers,  1      ) \
     X   ( int,            group,         1      ) \
     X   ( double,         edgestiffness, 1      ) \
     X   ( double,         edgedamping,   1      ) \
     XVEC( float,          rgba,          4      ) \
-    X   ( mjString*,      material,      1      ) \
+    X   ( mjStringVec*,   material,      1      ) \
     X   ( double,         young,         1      ) \
     X   ( double,         poisson,       1      ) \
+    X   ( double,         shear,         1      ) \
     X   ( double,         damping,       1      ) \
+    X   ( double,         viscosity,     1      ) \
+    X   ( double,         restdensity,   1      ) \
     X   ( double,         thickness,     1      ) \
+    XVEC( double,         stressyield,   2      ) \
     X   ( int,            elastic2d,     1      ) \
     X   ( int,            elastic3d,     1      ) \
     X   ( mjtFlexSection, section,       1      ) \
@@ -332,6 +339,7 @@
     X   ( mjtMeshInertia,  inertia,          1 ) \
     X   ( mjtBool,         smoothnormal,     1 ) \
     X   ( mjtBool,         needsdf,          1 ) \
+    X   ( mjtBool,         needhull,         1 ) \
     X   ( int,             maxhullvert,      1 ) \
     X   ( mjFloatVec*,     uservert,         1 ) \
     X   ( mjFloatVec*,     usernormal,       1 ) \
@@ -353,6 +361,7 @@
     X   ( mjsElement*,  element,      1 ) \
     X   ( mjString*,    content_type, 1 ) \
     X   ( mjString*,    file,         1 ) \
+    X   ( mjString*,    texture,      1 ) \
     XVEC( double,       size,         4 ) \
     X   ( int,          nrow,         1 ) \
     X   ( int,          ncol,         1 ) \
@@ -390,8 +399,19 @@
     X   ( mjtMark,        mark,         1  ) \
     XVEC( double,         rgb1,         3  ) \
     XVEC( double,         rgb2,         3  ) \
+    X   ( mjDoubleVec*,   colors,       1  ) \
+    X   ( mjDoubleVec*,   stops,        1  ) \
     XVEC( double,         markrgb,      3  ) \
     X   ( double,         random,       1  ) \
+    XVEC( double,         frequency,    2  ) \
+    X   ( int,            seed,         1  ) \
+    X   ( double,         warp,         1  ) \
+    XVEC( double,         clip,         2  ) \
+    X   ( double,         power,        1  ) \
+    X   ( int,            levels,       1  ) \
+    X   ( double,         softness,     1  ) \
+    X   ( mjtBool,        invert,       1  ) \
+    X   ( mjDoubleVec*,   params,       1  ) \
     X   ( int,            height,       1  ) \
     X   ( int,            width,        1  ) \
     X   ( int,            nchannel,     1  ) \
@@ -471,8 +491,10 @@
     X   ( mjsElement*,   element,         1         ) \
     XVEC( double,        stiffness,       mjNPOLY+1 ) \
     XVEC( double,        springlength,    2         ) \
+    X   ( double,        springyield,     1         ) \
     XVEC( double,        damping,         mjNPOLY+1 ) \
     X   ( double,        frictionloss,    1         ) \
+    X   ( mjtTendonRef,  tensionref,      1         ) \
     XVEC( mjtNum,        solref_friction, mjNREF    ) \
     XVEC( mjtNum,        solimp_friction, mjNIMP    ) \
     X   ( double,        armature,        1         ) \
@@ -496,6 +518,8 @@
 #define MJSWRAP_FIELDS           \
     X( mjsElement*, element, 1 ) \
     X( mjtWrap,     type,    1 ) \
+    X( double,      turns,   1 ) \
+    X( double,      capstan, 1 ) \
     X( mjString*,   info,    1 )
 
 
@@ -525,6 +549,8 @@
     X   ( double,        inheritrange,  1         ) \
     XVEC( double,        damping,       mjNPOLY+1 ) \
     X   ( double,        armature,      1         ) \
+    X   ( mjtBool,       gravcomp,      1         ) \
+    XVEC( double,        efficiency,    2         ) \
     X   ( mjtLimited,    ctrllimited,   1         ) \
     XVEC( double,        ctrlrange,     2         ) \
     X   ( mjtLimited,    forcelimited,  1         ) \
@@ -602,6 +628,7 @@
     X( mjDoubleVec*, mpos,    1 ) \
     X( mjDoubleVec*, mquat,   1 ) \
     X( mjDoubleVec*, ctrl,    1 ) \
+    X( mjDoubleVec*, plastic, 1 ) \
     X( mjString*,    info,    1 )
 
 

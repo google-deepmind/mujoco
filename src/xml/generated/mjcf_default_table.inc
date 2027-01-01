@@ -83,6 +83,8 @@ static const mjXDefaultEntry kDefaults_mjOption[] = {
   {"ccd_iterations", (int)offsetof(mjOption, ccd_iterations), 2, 1, 1, 0, {35.0}},
   {"sdf_iterations", (int)offsetof(mjOption, sdf_iterations), 2, 1, 1, 0, {10.0}},
   {"sdf_initpoints", (int)offsetof(mjOption, sdf_initpoints), 2, 1, 1, 0, {40.0}},
+  {"fricmix", (int)offsetof(mjOption, fricmix), 2, 1, 1, 0, {(double)mjFRICMIX_MAX}},
+  {"solmix", (int)offsetof(mjOption, solmix), 2, 1, 1, 0, {(double)mjSOLMIX_AVERAGE}},
 };
 
 static const mjXDefaultEntry kDefaults_mjSpec[] = {
@@ -129,7 +131,7 @@ static const mjXDefaultEntry kDefaults_mjVisual_headlight[] = {
   {"ambient", (int)offsetof(mjVisual, headlight.ambient), 1, 3, 3, 0, {0.1, 0.1, 0.1}},
   {"diffuse", (int)offsetof(mjVisual, headlight.diffuse), 1, 3, 3, 0, {0.4, 0.4, 0.4}},
   {"specular", (int)offsetof(mjVisual, headlight.specular), 1, 3, 3, 0, {0.5, 0.5, 0.5}},
-  {"active", (int)offsetof(mjVisual, headlight.active), 2, 1, 1, 0, {1.0}},
+  {"active", (int)offsetof(mjVisual, headlight.active), 2, 1, 1, 0, {(double)2}},
 };
 
 static const mjXDefaultEntry kDefaults_mjVisual_map[] = {
@@ -219,6 +221,8 @@ static const mjXDefaultEntry kDefaults_mjsActuator[] = {
   {"gear", (int)offsetof(mjsActuator, gear), 0, 6, 6, 0, {1.0, 0.0, 0.0, 0.0, 0.0, 0.0}},
   {"damping", (int)offsetof(mjsActuator, damping), 0, mjNPOLY+1, 0, 0, {0}},
   {"armature", (int)offsetof(mjsActuator, armature), 0, 1, 0, 0, {0}},
+  {"gravcomp", (int)offsetof(mjsActuator, gravcomp), 3, 1, 0, 0, {0}},
+  {"efficiency", (int)offsetof(mjsActuator, efficiency), 0, 2, 2, 0, {1.0, 1.0}},
   {"cranklength", (int)offsetof(mjsActuator, cranklength), 0, 1, 0, 0, {0}},
   {"actdim", (int)offsetof(mjsActuator, actdim), 2, 1, 1, 0, {-1.0}},
   {"velrange", (int)offsetof(mjsActuator, velrange), 0, 2, 0, 0, {0}},
@@ -261,6 +265,7 @@ static const mjXDefaultEntry kDefaults_mjsCamera[] = {
   {"principal", (int)offsetof(mjsCamera, principal_length), 1, 2, 0, 0, {0}},
   {"principalpixel", (int)offsetof(mjsCamera, principal_pixel), 1, 2, 0, 0, {0}},
   {"sensorsize", (int)offsetof(mjsCamera, sensor_size), 1, 2, 0, 0, {0}},
+  {"distortion", (int)offsetof(mjsCamera, distortion), 1, mjNDISTCOEF, 0, 0, {0}},
 };
 
 static const mjXDefaultEntry kDefaults_mjsCompiler[] = {
@@ -293,8 +298,10 @@ static const mjXDefaultEntry kDefaults_mjsEquality[] = {
 static const mjXDefaultEntry kDefaults_mjsFlex[] = {
   {"young", (int)offsetof(mjsFlex, young), 0, 1, 0, 0, {0}},
   {"poisson", (int)offsetof(mjsFlex, poisson), 0, 1, 0, 0, {0}},
+  {"shear", (int)offsetof(mjsFlex, shear), 0, 1, 0, 0, {0}},
   {"damping", (int)offsetof(mjsFlex, damping), 0, 1, 0, 0, {0}},
   {"thickness", (int)offsetof(mjsFlex, thickness), 0, 1, 1, 0, {-1.0}},
+  {"yield", (int)offsetof(mjsFlex, stressyield), 0, 2, 0, 0, {0}},
   {"elastic2d", (int)offsetof(mjsFlex, elastic2d), 2, 1, 0, 0, {0}},
   {"section", (int)offsetof(mjsFlex, section), 2, 1, 0, 0, {0}},
   {"sectionsize", (int)offsetof(mjsFlex, sectionsize), 0, 2, 0, 0, {0}},
@@ -303,14 +310,15 @@ static const mjXDefaultEntry kDefaults_mjsFlex[] = {
   {"condim", (int)offsetof(mjsFlex, condim), 2, 1, 1, 0, {3.0}},
   {"priority", (int)offsetof(mjsFlex, priority), 2, 1, 0, 0, {0}},
   {"friction", (int)offsetof(mjsFlex, friction), 0, 3, 3, 0, {1.0, 0.005, 0.0001}},
-  {"solmix", (int)offsetof(mjsFlex, solmix), 0, 1, 1, 0, {1.0}},
   {"solref", (int)offsetof(mjsFlex, solref), 4, mjNREF, 2, 0, {0.02, 1.0}},
   {"solimp", (int)offsetof(mjsFlex, solimp), 4, mjNIMP, 5, 0, {0.9, 0.95, 0.001, 0.5, 2.0}},
   {"margin", (int)offsetof(mjsFlex, margin), 0, 1, 0, 0, {0}},
   {"gap", (int)offsetof(mjsFlex, gap), 0, 1, 0, 0, {0}},
   {"selfcollide", (int)offsetof(mjsFlex, selfcollide), 2, 1, 1, 0, {(double)mjFLEXSELF_AUTO}},
   {"activelayers", (int)offsetof(mjsFlex, activelayers), 2, 1, 1, 0, {1.0}},
-  {"passive", (int)offsetof(mjsFlex, passive), 2, 1, 0, 0, {0}},
+  {"adhesion", (int)offsetof(mjsFlex, adhesion), 0, 1, 0, 0, {0}},
+  {"adhesionside", (int)offsetof(mjsFlex, adhesionside), 2, 1, 0, 0, {0}},
+  {"ipc", (int)offsetof(mjsFlex, ipc), 3, 1, 0, 0, {0}},
   {"group", (int)offsetof(mjsFlex, group), 2, 1, 0, 0, {0}},
   {"dim", (int)offsetof(mjsFlex, dim), 2, 1, 1, 0, {2.0}},
   {"radius", (int)offsetof(mjsFlex, radius), 0, 1, 1, 0, {0.005}},
@@ -341,7 +349,6 @@ static const mjXDefaultEntry kDefaults_mjsGeom[] = {
   {"mass", (int)offsetof(mjsGeom, mass), 0, 1, 0, 1, {0}},
   {"density", (int)offsetof(mjsGeom, density), 0, 1, 1, 0, {1000.0}},
   {"shellinertia", (int)offsetof(mjsGeom, typeinertia), 2, 1, 0, 0, {0}},
-  {"solmix", (int)offsetof(mjsGeom, solmix), 0, 1, 1, 0, {1.0}},
   {"solref", (int)offsetof(mjsGeom, solref), 4, mjNREF, 2, 0, {0.02, 1.0}},
   {"solimp", (int)offsetof(mjsGeom, solimp), 4, mjNIMP, 5, 0, {0.9, 0.95, 0.001, 0.5, 2.0}},
   {"margin", (int)offsetof(mjsGeom, margin), 0, 1, 0, 0, {0}},
@@ -353,6 +360,7 @@ static const mjXDefaultEntry kDefaults_mjsGeom[] = {
   {"quat", (int)offsetof(mjsGeom, quat), 0, 4, 4, 0, {1.0, 0.0, 0.0, 0.0}},
   {"fitscale", (int)offsetof(mjsGeom, fitscale), 0, 1, 1, 0, {1.0}},
   {"rgba", (int)offsetof(mjsGeom, rgba), 1, 4, 4, 0, {0.5, 0.5, 0.5, 1.0}},
+  {"castshadow", (int)offsetof(mjsGeom, castshadow), 3, 1, 1, 0, {1}},
   {"fluidshape", (int)offsetof(mjsGeom, fluid_ellipsoid), 4, 1, 0, 0, {0}},
   {"fluidcoef", (int)offsetof(mjsGeom, fluid_coefs), 4, 5, 5, 0, {0.5, 0.25, 1.5, 1.0, 1.0}},
 };
@@ -382,6 +390,7 @@ static const mjXDefaultEntry kDefaults_mjsJoint[] = {
   {"margin", (int)offsetof(mjsJoint, margin), 0, 1, 0, 0, {0}},
   {"ref", (int)offsetof(mjsJoint, ref), 0, 1, 0, 0, {0}},
   {"springref", (int)offsetof(mjsJoint, springref), 0, 1, 0, 0, {0}},
+  {"springyield", (int)offsetof(mjsJoint, springyield), 0, 1, 0, 0, {0}},
   {"armature", (int)offsetof(mjsJoint, armature), 0, 1, 0, 0, {0}},
   {"damping", (int)offsetof(mjsJoint, damping), 0, mjNPOLY+1, 0, 0, {0}},
   {"frictionloss", (int)offsetof(mjsJoint, frictionloss), 0, 1, 0, 0, {0}},
@@ -488,7 +497,9 @@ static const mjXDefaultEntry kDefaults_mjsTendon[] = {
   {"solreffriction", (int)offsetof(mjsTendon, solref_friction), 4, mjNREF, 2, 0, {0.02, 1.0}},
   {"solimpfriction", (int)offsetof(mjsTendon, solimp_friction), 4, mjNIMP, 5, 0, {0.9, 0.95, 0.001, 0.5, 2.0}},
   {"frictionloss", (int)offsetof(mjsTendon, frictionloss), 0, 1, 0, 0, {0}},
+  {"tensionref", (int)offsetof(mjsTendon, tensionref), 2, 1, 1, 0, {(double)mjTENREF_MEAN}},
   {"springlength", (int)offsetof(mjsTendon, springlength), 0, 2, 2, 0, {-1.0, -1.0}},
+  {"springyield", (int)offsetof(mjsTendon, springyield), 0, 1, 0, 0, {0}},
   {"width", (int)offsetof(mjsTendon, width), 0, 1, 1, 0, {0.003}},
   {"margin", (int)offsetof(mjsTendon, margin), 0, 1, 0, 0, {0}},
   {"stiffness", (int)offsetof(mjsTendon, stiffness), 0, mjNPOLY+1, 0, 0, {0}},
@@ -507,12 +518,20 @@ static const mjXDefaultEntry kDefaults_mjsTexture[] = {
   {"mark", (int)offsetof(mjsTexture, mark), 2, 1, 0, 0, {0}},
   {"markrgb", (int)offsetof(mjsTexture, markrgb), 0, 3, 0, 0, {0}},
   {"random", (int)offsetof(mjsTexture, random), 0, 1, 1, 0, {0.01}},
+  {"frequency", (int)offsetof(mjsTexture, frequency), 0, 2, 2, 0, {1.0, 1.0}},
+  {"seed", (int)offsetof(mjsTexture, seed), 2, 1, 0, 0, {0}},
+  {"warp", (int)offsetof(mjsTexture, warp), 0, 1, 0, 0, {0}},
+  {"clip", (int)offsetof(mjsTexture, clip), 0, 2, 2, 0, {0.0, 1.0}},
+  {"power", (int)offsetof(mjsTexture, power), 0, 1, 1, 0, {1.0}},
+  {"levels", (int)offsetof(mjsTexture, levels), 2, 1, 0, 0, {0}},
+  {"softness", (int)offsetof(mjsTexture, softness), 0, 1, 0, 0, {0}},
+  {"invert", (int)offsetof(mjsTexture, invert), 3, 1, 0, 0, {0}},
   {"width", (int)offsetof(mjsTexture, width), 2, 1, 0, 0, {0}},
   {"height", (int)offsetof(mjsTexture, height), 2, 1, 0, 0, {0}},
   {"hflip", (int)offsetof(mjsTexture, hflip), 3, 1, 0, 0, {0}},
   {"vflip", (int)offsetof(mjsTexture, vflip), 3, 1, 0, 0, {0}},
   {"nchannel", (int)offsetof(mjsTexture, nchannel), 2, 1, 1, 0, {3.0}},
-  {"embed", (int)offsetof(mjsTexture, embed), 2, 1, 1, 0, {(double)2}},
+  {"embed", (int)offsetof(mjsTexture, embed), 2, 1, 1, 0, {(double)mjEMBED_AUTO}},
 };
 
 static const mjXDefaultTable kDefaultTables[] = {

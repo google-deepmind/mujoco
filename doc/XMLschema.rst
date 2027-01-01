@@ -104,6 +104,12 @@
          .. grid-item::
             :ref:`actuatorgroupdisable<option-actuatorgroupdisable>`
 
+         .. grid-item::
+            :ref:`fricmix<option-fricmix>`
+
+         .. grid-item::
+            :ref:`solmix<option-solmix>`
+
 
       .. dropdown:: :ref:`flag<option-flag>` :octicon:`dot`
 
@@ -190,6 +196,12 @@
 
             .. grid-item::
                :ref:`ipc<option-flag-ipc>`
+
+            .. grid-item::
+               :ref:`speculative<option-flag-speculative>`
+
+            .. grid-item::
+               :ref:`primalnoslip<option-flag-primalnoslip>`
 
 
    .. dropdown:: :ref:`compiler<compiler>` |*|
@@ -408,6 +420,9 @@
                :ref:`face<asset-mesh-face>`
 
             .. grid-item::
+               :ref:`facetexcoord<asset-mesh-facetexcoord>`
+
+            .. grid-item::
                :ref:`refpos<asset-mesh-refpos>`
 
             .. grid-item::
@@ -472,6 +487,9 @@
 
             .. grid-item::
                :ref:`file<asset-hfield-file>`
+
+            .. grid-item::
+               :ref:`texture<asset-hfield-texture>`
 
             .. grid-item::
                :ref:`nrow<asset-hfield-nrow>`
@@ -597,6 +615,12 @@
                :ref:`rgb2<asset-texture-rgb2>`
 
             .. grid-item::
+               :ref:`colors<asset-texture-colors>`
+
+            .. grid-item::
+               :ref:`stops<asset-texture-stops>`
+
+            .. grid-item::
                :ref:`mark<asset-texture-mark>`
 
             .. grid-item::
@@ -604,6 +628,33 @@
 
             .. grid-item::
                :ref:`random<asset-texture-random>`
+
+            .. grid-item::
+               :ref:`frequency<asset-texture-frequency>`
+
+            .. grid-item::
+               :ref:`seed<asset-texture-seed>`
+
+            .. grid-item::
+               :ref:`warp<asset-texture-warp>`
+
+            .. grid-item::
+               :ref:`clip<asset-texture-clip>`
+
+            .. grid-item::
+               :ref:`power<asset-texture-power>`
+
+            .. grid-item::
+               :ref:`levels<asset-texture-levels>`
+
+            .. grid-item::
+               :ref:`softness<asset-texture-softness>`
+
+            .. grid-item::
+               :ref:`invert<asset-texture-invert>`
+
+            .. grid-item::
+               :ref:`params<asset-texture-params>`
 
             .. grid-item::
                :ref:`width<asset-texture-width>`
@@ -840,6 +891,9 @@
                :ref:`springref<body-joint-springref>`
 
             .. grid-item::
+               :ref:`springyield<body-joint-springyield>`
+
+            .. grid-item::
                :ref:`armature<body-joint-armature>`
 
             .. grid-item::
@@ -967,6 +1021,9 @@
 
             .. grid-item::
                :ref:`rgba<body-geom-rgba>`
+
+            .. grid-item::
+               :ref:`castshadow<body-geom-castshadow>`
 
             .. grid-item::
                :ref:`fluidshape<body-geom-fluidshape>`
@@ -1140,6 +1197,9 @@
                :ref:`sensorsize<body-camera-sensorsize>`
 
             .. grid-item::
+               :ref:`distortion<body-camera-distortion>`
+
+            .. grid-item::
                :ref:`user<body-camera-user>`
 
 
@@ -1236,228 +1296,6 @@
                   :ref:`value<plugin-config-value>`
 
 
-      .. dropdown:: :ref:`composite<body-composite>` |*|
-
-         .. grid:: 2 3 4 4
-            :gutter: 0
-
-            .. grid-item::
-               :ref:`prefix<body-composite-prefix>`
-
-            .. grid-item::
-               :ref:`type<body-composite-type>`
-
-            .. grid-item::
-               :ref:`count<body-composite-count>`
-
-            .. grid-item::
-               :ref:`offset<body-composite-offset>`
-
-            .. grid-item::
-               :ref:`vertex<body-composite-vertex>`
-
-            .. grid-item::
-               :ref:`initial<body-composite-initial>`
-
-            .. grid-item::
-               :ref:`curve<body-composite-curve>`
-
-            .. grid-item::
-               :ref:`size<body-composite-size>`
-
-            .. grid-item::
-               :ref:`quat<body-composite-quat>`
-
-
-         .. dropdown:: :ref:`joint<composite-joint>` |*|
-
-            .. grid:: 2 3 4 4
-               :gutter: 0
-
-               .. grid-item::
-                  :ref:`kind<composite-joint-kind>`
-
-               .. grid-item::
-                  :ref:`group<composite-joint-group>`
-
-               .. grid-item::
-                  :ref:`stiffness<composite-joint-stiffness>`
-
-               .. grid-item::
-                  :ref:`damping<composite-joint-damping>`
-
-               .. grid-item::
-                  :ref:`armature<composite-joint-armature>`
-
-               .. grid-item::
-                  :ref:`solreffix<composite-joint-solreffix>`
-
-               .. grid-item::
-                  :ref:`solimpfix<composite-joint-solimpfix>`
-
-               .. grid-item::
-                  :ref:`type<composite-joint-type>`
-
-               .. grid-item::
-                  :ref:`axis<composite-joint-axis>`
-
-               .. grid-item::
-                  :ref:`limited<composite-joint-limited>`
-
-               .. grid-item::
-                  :ref:`range<composite-joint-range>`
-
-               .. grid-item::
-                  :ref:`margin<composite-joint-margin>`
-
-               .. grid-item::
-                  :ref:`solreflimit<composite-joint-solreflimit>`
-
-               .. grid-item::
-                  :ref:`solimplimit<composite-joint-solimplimit>`
-
-               .. grid-item::
-                  :ref:`frictionloss<composite-joint-frictionloss>`
-
-               .. grid-item::
-                  :ref:`solreffriction<composite-joint-solreffriction>`
-
-               .. grid-item::
-                  :ref:`solimpfriction<composite-joint-solimpfriction>`
-
-
-         .. dropdown:: :ref:`skin<composite-skin>` :octicon:`dot`
-
-            .. grid:: 2 3 4 4
-               :gutter: 0
-
-               .. grid-item::
-                  :ref:`texcoord<composite-skin-texcoord>`
-
-               .. grid-item::
-                  :ref:`material<composite-skin-material>`
-
-               .. grid-item::
-                  :ref:`group<composite-skin-group>`
-
-               .. grid-item::
-                  :ref:`rgba<composite-skin-rgba>`
-
-               .. grid-item::
-                  :ref:`inflate<composite-skin-inflate>`
-
-               .. grid-item::
-                  :ref:`subgrid<composite-skin-subgrid>`
-
-
-         .. dropdown:: :ref:`geom<composite-geom>` :octicon:`dot`
-
-            .. grid:: 2 3 4 4
-               :gutter: 0
-
-               .. grid-item::
-                  :ref:`type<composite-geom-type>`
-
-               .. grid-item::
-                  :ref:`contype<composite-geom-contype>`
-
-               .. grid-item::
-                  :ref:`conaffinity<composite-geom-conaffinity>`
-
-               .. grid-item::
-                  :ref:`condim<composite-geom-condim>`
-
-               .. grid-item::
-                  :ref:`group<composite-geom-group>`
-
-               .. grid-item::
-                  :ref:`priority<composite-geom-priority>`
-
-               .. grid-item::
-                  :ref:`size<composite-geom-size>`
-
-               .. grid-item::
-                  :ref:`material<composite-geom-material>`
-
-               .. grid-item::
-                  :ref:`rgba<composite-geom-rgba>`
-
-               .. grid-item::
-                  :ref:`friction<composite-geom-friction>`
-
-               .. grid-item::
-                  :ref:`mass<composite-geom-mass>`
-
-               .. grid-item::
-                  :ref:`density<composite-geom-density>`
-
-               .. grid-item::
-                  :ref:`solmix<composite-geom-solmix>`
-
-               .. grid-item::
-                  :ref:`solref<composite-geom-solref>`
-
-               .. grid-item::
-                  :ref:`solimp<composite-geom-solimp>`
-
-               .. grid-item::
-                  :ref:`margin<composite-geom-margin>`
-
-               .. grid-item::
-                  :ref:`gap<composite-geom-gap>`
-
-               .. grid-item::
-                  :ref:`surfacevel<composite-geom-surfacevel>`
-
-               .. grid-item::
-                  :ref:`adhesion<composite-geom-adhesion>`
-
-
-         .. dropdown:: :ref:`site<composite-site>` :octicon:`dot`
-
-            .. grid:: 2 3 4 4
-               :gutter: 0
-
-               .. grid-item::
-                  :ref:`group<composite-site-group>`
-
-               .. grid-item::
-                  :ref:`size<composite-site-size>`
-
-               .. grid-item::
-                  :ref:`material<composite-site-material>`
-
-               .. grid-item::
-                  :ref:`rgba<composite-site-rgba>`
-
-               .. grid-item::
-                  :ref:`mesh<composite-site-mesh>`
-
-
-         .. dropdown:: :ref:`plugin<composite-plugin>` |*|
-
-            .. grid:: 2 3 4 4
-               :gutter: 0
-
-               .. grid-item::
-                  :ref:`plugin<composite-plugin-plugin>`
-
-               .. grid-item::
-                  :ref:`instance<composite-plugin-instance>`
-
-
-            .. dropdown:: :ref:`config<plugin-config>` |*|
-
-               .. grid:: 2 3 4 4
-                  :gutter: 0
-
-                  .. grid-item::
-                     :ref:`key<plugin-config-key>`
-
-                  .. grid-item::
-                     :ref:`value<plugin-config-value>`
-
-
       .. dropdown:: :ref:`flexcomp<body-flexcomp>` |*|
 
          .. grid:: 2 3 4 4
@@ -1465,6 +1303,9 @@
 
             .. grid-item::
                :ref:`name<body-flexcomp-name>`
+
+            .. grid-item::
+               :ref:`class<body-flexcomp-class>`
 
             .. grid-item::
                :ref:`type<body-flexcomp-type>`
@@ -1581,10 +1422,16 @@
                   :ref:`poisson<flexcomp-elasticity-poisson>`
 
                .. grid-item::
+                  :ref:`shear<flexcomp-elasticity-shear>`
+
+               .. grid-item::
                   :ref:`damping<flexcomp-elasticity-damping>`
 
                .. grid-item::
                   :ref:`thickness<flexcomp-elasticity-thickness>`
+
+               .. grid-item::
+                  :ref:`yield<flexcomp-elasticity-yield>`
 
                .. grid-item::
                   :ref:`elastic2d<flexcomp-elasticity-elastic2d>`
@@ -1638,7 +1485,13 @@
                   :ref:`activelayers<flexcomp-contact-activelayers>`
 
                .. grid-item::
-                  :ref:`passive<flexcomp-contact-passive>`
+                  :ref:`adhesion<flexcomp-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flexcomp-contact-adhesionside>`
+
+               .. grid-item::
+                  :ref:`ipc<flexcomp-contact-ipc>`
 
 
          .. dropdown:: :ref:`pin<flexcomp-pin>` |*|
@@ -1693,6 +1546,9 @@
 
             .. grid-item::
                :ref:`name<deformable-flex-name>`
+
+            .. grid-item::
+               :ref:`class<deformable-flex-class>`
 
             .. grid-item::
                :ref:`group<deformable-flex-group>`
@@ -1782,7 +1638,13 @@
                   :ref:`activelayers<flex-contact-activelayers>`
 
                .. grid-item::
-                  :ref:`passive<flex-contact-passive>`
+                  :ref:`adhesion<flex-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flex-contact-adhesionside>`
+
+               .. grid-item::
+                  :ref:`ipc<flex-contact-ipc>`
 
 
          .. dropdown:: :ref:`edge<flex-edge>` :octicon:`dot`
@@ -1809,10 +1671,16 @@
                   :ref:`poisson<flex-elasticity-poisson>`
 
                .. grid-item::
+                  :ref:`shear<flex-elasticity-shear>`
+
+               .. grid-item::
                   :ref:`damping<flex-elasticity-damping>`
 
                .. grid-item::
                   :ref:`thickness<flex-elasticity-thickness>`
+
+               .. grid-item::
+                  :ref:`yield<flex-elasticity-yield>`
 
                .. grid-item::
                   :ref:`elastic2d<flex-elasticity-elastic2d>`
@@ -2103,30 +1971,6 @@
                :ref:`flex<equality-flex-flex>`
 
 
-      .. dropdown:: :ref:`flexvert<equality-flexvert>` |*|
-
-         .. grid:: 2 3 4 4
-            :gutter: 0
-
-            .. grid-item::
-               :ref:`name<equality-flexvert-name>`
-
-            .. grid-item::
-               :ref:`class<equality-flexvert-class>`
-
-            .. grid-item::
-               :ref:`active<equality-flexvert-active>`
-
-            .. grid-item::
-               :ref:`solref<equality-flexvert-solref>`
-
-            .. grid-item::
-               :ref:`solimp<equality-flexvert-solimp>`
-
-            .. grid-item::
-               :ref:`flex<equality-flexvert-flex>`
-
-
       .. dropdown:: :ref:`flexstrain<equality-flexstrain>` |*|
 
          .. grid:: 2 3 4 4
@@ -2199,7 +2043,13 @@
                :ref:`frictionloss<tendon-spatial-frictionloss>`
 
             .. grid-item::
+               :ref:`tensionref<tendon-spatial-tensionref>`
+
+            .. grid-item::
                :ref:`springlength<tendon-spatial-springlength>`
+
+            .. grid-item::
+               :ref:`springyield<tendon-spatial-springyield>`
 
             .. grid-item::
                :ref:`width<tendon-spatial-width>`
@@ -2234,6 +2084,9 @@
                .. grid-item::
                   :ref:`site<spatial-site-site>`
 
+               .. grid-item::
+                  :ref:`capstan<spatial-site-capstan>`
+
 
          .. dropdown:: :ref:`geom<spatial-geom>` |*|
 
@@ -2245,6 +2098,12 @@
 
                .. grid-item::
                   :ref:`sidesite<spatial-geom-sidesite>`
+
+               .. grid-item::
+                  :ref:`turns<spatial-geom-turns>`
+
+               .. grid-item::
+                  :ref:`capstan<spatial-geom-capstan>`
 
 
          .. dropdown:: :ref:`pulley<spatial-pulley>` |*|
@@ -2299,6 +2158,9 @@
 
             .. grid-item::
                :ref:`springlength<tendon-fixed-springlength>`
+
+            .. grid-item::
+               :ref:`springyield<tendon-fixed-springyield>`
 
             .. grid-item::
                :ref:`margin<tendon-fixed-margin>`
@@ -2386,6 +2248,12 @@
 
             .. grid-item::
                :ref:`armature<actuator-general-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-general-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-general-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<actuator-general-cranklength>`
@@ -2502,6 +2370,12 @@
                :ref:`armature<actuator-motor-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-motor-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-motor-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-motor-cranklength>`
 
             .. grid-item::
@@ -2578,6 +2452,12 @@
 
             .. grid-item::
                :ref:`armature<actuator-position-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-position-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-position-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<actuator-position-cranklength>`
@@ -2667,6 +2547,12 @@
                :ref:`armature<actuator-velocity-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-velocity-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-velocity-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-velocity-cranklength>`
 
             .. grid-item::
@@ -2752,6 +2638,12 @@
 
             .. grid-item::
                :ref:`armature<actuator-intvelocity-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-intvelocity-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-intvelocity-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<actuator-intvelocity-cranklength>`
@@ -2907,6 +2799,12 @@
                :ref:`armature<actuator-pid-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-pid-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-pid-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-pid-cranklength>`
 
             .. grid-item::
@@ -3000,6 +2898,12 @@
                :ref:`armature<actuator-damper-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-damper-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-damper-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-damper-cranklength>`
 
             .. grid-item::
@@ -3076,6 +2980,12 @@
 
             .. grid-item::
                :ref:`armature<actuator-cylinder-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-cylinder-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-cylinder-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<actuator-cylinder-cranklength>`
@@ -3163,6 +3073,12 @@
 
             .. grid-item::
                :ref:`armature<actuator-muscle-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-muscle-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-muscle-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<actuator-muscle-cranklength>`
@@ -3300,6 +3216,12 @@
                :ref:`armature<actuator-dcmotor-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<actuator-dcmotor-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-dcmotor-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<actuator-dcmotor-cranklength>`
 
             .. grid-item::
@@ -3334,6 +3256,9 @@
 
             .. grid-item::
                :ref:`saturation<actuator-dcmotor-saturation>`
+
+            .. grid-item::
+               :ref:`ironsat<actuator-dcmotor-ironsat>`
 
             .. grid-item::
                :ref:`inductance<actuator-dcmotor-inductance>`
@@ -3415,6 +3340,12 @@
 
             .. grid-item::
                :ref:`armature<actuator-plugin-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<actuator-plugin-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<actuator-plugin-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<actuator-plugin-cranklength>`
@@ -4880,6 +4811,12 @@
             .. grid-item::
                :ref:`body2<sensor-distance-body2>`
 
+            .. grid-item::
+               :ref:`site1<sensor-distance-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-distance-site2>`
+
 
       .. dropdown:: :ref:`normal<sensor-normal>` |*|
 
@@ -4922,6 +4859,12 @@
             .. grid-item::
                :ref:`body2<sensor-normal-body2>`
 
+            .. grid-item::
+               :ref:`site1<sensor-normal-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-normal-site2>`
+
 
       .. dropdown:: :ref:`fromto<sensor-fromto>` |*|
 
@@ -4963,6 +4906,12 @@
 
             .. grid-item::
                :ref:`body2<sensor-fromto-body2>`
+
+            .. grid-item::
+               :ref:`site1<sensor-fromto-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-fromto-site2>`
 
 
       .. dropdown:: :ref:`contact<sensor-contact>` |*|
@@ -5257,6 +5206,9 @@
 
             .. grid-item::
                :ref:`ctrl<keyframe-key-ctrl>`
+
+            .. grid-item::
+               :ref:`plastic<keyframe-key-plastic>`
 
 
    .. dropdown:: :ref:`visual<visual>` |*|
@@ -5580,6 +5532,12 @@
                :ref:`rgb2<default-texture-rgb2>`
 
             .. grid-item::
+               :ref:`colors<default-texture-colors>`
+
+            .. grid-item::
+               :ref:`stops<default-texture-stops>`
+
+            .. grid-item::
                :ref:`mark<default-texture-mark>`
 
             .. grid-item::
@@ -5587,6 +5545,33 @@
 
             .. grid-item::
                :ref:`random<default-texture-random>`
+
+            .. grid-item::
+               :ref:`frequency<default-texture-frequency>`
+
+            .. grid-item::
+               :ref:`seed<default-texture-seed>`
+
+            .. grid-item::
+               :ref:`warp<default-texture-warp>`
+
+            .. grid-item::
+               :ref:`clip<default-texture-clip>`
+
+            .. grid-item::
+               :ref:`power<default-texture-power>`
+
+            .. grid-item::
+               :ref:`levels<default-texture-levels>`
+
+            .. grid-item::
+               :ref:`softness<default-texture-softness>`
+
+            .. grid-item::
+               :ref:`invert<default-texture-invert>`
+
+            .. grid-item::
+               :ref:`params<default-texture-params>`
 
             .. grid-item::
                :ref:`width<default-texture-width>`
@@ -5715,6 +5700,9 @@
                :ref:`springref<default-joint-springref>`
 
             .. grid-item::
+               :ref:`springyield<default-joint-springyield>`
+
+            .. grid-item::
                :ref:`armature<default-joint-armature>`
 
             .. grid-item::
@@ -5821,6 +5809,9 @@
 
             .. grid-item::
                :ref:`rgba<default-geom-rgba>`
+
+            .. grid-item::
+               :ref:`castshadow<default-geom-castshadow>`
 
             .. grid-item::
                :ref:`fluidshape<default-geom-fluidshape>`
@@ -5937,6 +5928,9 @@
                :ref:`sensorsize<default-camera-sensorsize>`
 
             .. grid-item::
+               :ref:`distortion<default-camera-distortion>`
+
+            .. grid-item::
                :ref:`user<default-camera-user>`
 
 
@@ -5997,6 +5991,123 @@
                :ref:`mode<default-light-mode>`
 
 
+      .. dropdown:: :ref:`flex<default-flex>` :octicon:`dot`
+
+         .. grid:: 2 3 4 4
+            :gutter: 0
+
+            .. grid-item::
+               :ref:`group<default-flex-group>`
+
+            .. grid-item::
+               :ref:`radius<default-flex-radius>`
+
+            .. grid-item::
+               :ref:`material<default-flex-material>`
+
+            .. grid-item::
+               :ref:`rgba<default-flex-rgba>`
+
+            .. grid-item::
+               :ref:`flatskin<default-flex-flatskin>`
+
+
+         .. dropdown:: :ref:`contact<flex-contact>` :octicon:`dot`
+
+            .. grid:: 2 3 4 4
+               :gutter: 0
+
+               .. grid-item::
+                  :ref:`contype<flex-contact-contype>`
+
+               .. grid-item::
+                  :ref:`conaffinity<flex-contact-conaffinity>`
+
+               .. grid-item::
+                  :ref:`condim<flex-contact-condim>`
+
+               .. grid-item::
+                  :ref:`priority<flex-contact-priority>`
+
+               .. grid-item::
+                  :ref:`friction<flex-contact-friction>`
+
+               .. grid-item::
+                  :ref:`solmix<flex-contact-solmix>`
+
+               .. grid-item::
+                  :ref:`solref<flex-contact-solref>`
+
+               .. grid-item::
+                  :ref:`solimp<flex-contact-solimp>`
+
+               .. grid-item::
+                  :ref:`margin<flex-contact-margin>`
+
+               .. grid-item::
+                  :ref:`gap<flex-contact-gap>`
+
+               .. grid-item::
+                  :ref:`selfcollide<flex-contact-selfcollide>`
+
+               .. grid-item::
+                  :ref:`activelayers<flex-contact-activelayers>`
+
+               .. grid-item::
+                  :ref:`adhesion<flex-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flex-contact-adhesionside>`
+
+               .. grid-item::
+                  :ref:`ipc<flex-contact-ipc>`
+
+
+         .. dropdown:: :ref:`edge<flex-edge>` :octicon:`dot`
+
+            .. grid:: 2 3 4 4
+               :gutter: 0
+
+               .. grid-item::
+                  :ref:`stiffness<flex-edge-stiffness>`
+
+               .. grid-item::
+                  :ref:`damping<flex-edge-damping>`
+
+
+         .. dropdown:: :ref:`elasticity<flex-elasticity>` :octicon:`dot`
+
+            .. grid:: 2 3 4 4
+               :gutter: 0
+
+               .. grid-item::
+                  :ref:`young<flex-elasticity-young>`
+
+               .. grid-item::
+                  :ref:`poisson<flex-elasticity-poisson>`
+
+               .. grid-item::
+                  :ref:`shear<flex-elasticity-shear>`
+
+               .. grid-item::
+                  :ref:`damping<flex-elasticity-damping>`
+
+               .. grid-item::
+                  :ref:`thickness<flex-elasticity-thickness>`
+
+               .. grid-item::
+                  :ref:`yield<flex-elasticity-yield>`
+
+               .. grid-item::
+                  :ref:`elastic2d<flex-elasticity-elastic2d>`
+
+               .. grid-item::
+                  :ref:`section<flex-elasticity-section>`
+
+               .. grid-item::
+                  :ref:`sectionsize<flex-elasticity-sectionsize>`
+
+
       .. dropdown:: :ref:`pair<default-pair>` :octicon:`dot`
 
          .. grid:: 2 3 4 4
@@ -6054,7 +6165,13 @@
                :ref:`limited<default-tendon-limited>`
 
             .. grid-item::
+               :ref:`actuatorfrclimited<default-tendon-actuatorfrclimited>`
+
+            .. grid-item::
                :ref:`range<default-tendon-range>`
+
+            .. grid-item::
+               :ref:`actuatorfrcrange<default-tendon-actuatorfrcrange>`
 
             .. grid-item::
                :ref:`solreflimit<default-tendon-solreflimit>`
@@ -6072,7 +6189,13 @@
                :ref:`frictionloss<default-tendon-frictionloss>`
 
             .. grid-item::
+               :ref:`tensionref<default-tendon-tensionref>`
+
+            .. grid-item::
                :ref:`springlength<default-tendon-springlength>`
+
+            .. grid-item::
+               :ref:`springyield<default-tendon-springyield>`
 
             .. grid-item::
                :ref:`width<default-tendon-width>`
@@ -6088,6 +6211,9 @@
 
             .. grid-item::
                :ref:`damping<default-tendon-damping>`
+
+            .. grid-item::
+               :ref:`armature<default-tendon-armature>`
 
             .. grid-item::
                :ref:`rgba<default-tendon-rgba>`
@@ -6142,6 +6268,12 @@
 
             .. grid-item::
                :ref:`armature<default-general-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-general-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-general-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<default-general-cranklength>`
@@ -6225,6 +6357,12 @@
                :ref:`armature<default-motor-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-motor-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-motor-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<default-motor-cranklength>`
 
 
@@ -6271,6 +6409,12 @@
 
             .. grid-item::
                :ref:`armature<default-position-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-position-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-position-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<default-position-cranklength>`
@@ -6330,6 +6474,12 @@
                :ref:`armature<default-velocity-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-velocity-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-velocity-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<default-velocity-cranklength>`
 
             .. grid-item::
@@ -6385,6 +6535,12 @@
 
             .. grid-item::
                :ref:`armature<default-intvelocity-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-intvelocity-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-intvelocity-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<default-intvelocity-cranklength>`
@@ -6495,6 +6651,12 @@
                :ref:`armature<default-pid-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-pid-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-pid-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<default-pid-cranklength>`
 
             .. grid-item::
@@ -6558,6 +6720,12 @@
                :ref:`armature<default-damper-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-damper-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-damper-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<default-damper-cranklength>`
 
             .. grid-item::
@@ -6604,6 +6772,12 @@
 
             .. grid-item::
                :ref:`armature<default-cylinder-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-cylinder-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-cylinder-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<default-cylinder-cranklength>`
@@ -6661,6 +6835,12 @@
 
             .. grid-item::
                :ref:`armature<default-muscle-armature>`
+
+            .. grid-item::
+               :ref:`gravcomp<default-muscle-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-muscle-efficiency>`
 
             .. grid-item::
                :ref:`cranklength<default-muscle-cranklength>`
@@ -6762,6 +6942,12 @@
                :ref:`armature<default-dcmotor-armature>`
 
             .. grid-item::
+               :ref:`gravcomp<default-dcmotor-gravcomp>`
+
+            .. grid-item::
+               :ref:`efficiency<default-dcmotor-efficiency>`
+
+            .. grid-item::
                :ref:`cranklength<default-dcmotor-cranklength>`
 
             .. grid-item::
@@ -6775,6 +6961,9 @@
 
             .. grid-item::
                :ref:`saturation<default-dcmotor-saturation>`
+
+            .. grid-item::
+               :ref:`ironsat<default-dcmotor-ironsat>`
 
             .. grid-item::
                :ref:`inductance<default-dcmotor-inductance>`

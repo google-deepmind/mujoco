@@ -9,9 +9,8 @@ rendering:
 - :ref:`Filament rendering <FilamentRendering>` (``mjrf``): A modern, physically-based rendering (PBR) engine supporting
   OpenGL, Vulkan, Metal, and WebGL. It uses a **retained-mode**, asynchronous architecture in which meshes, textures,
   lights, and :ref:`renderables <mjrfRenderable>` are created once from :ref:`mjModel` and updated in place from
-  :ref:`mjData` each frame. Filament powers `MuJoCo Studio
-  <https://github.com/google-deepmind/mujoco/blob/main/src/experimental/studio>`__ and is the recommended renderer for
-  new applications.
+  :ref:`mjData` each frame. Filament powers :ref:`MuJoCo Studio <Studio>` and is the recommended renderer for new
+  applications.
 - :ref:`OpenGL rendering <ClassicRendering>` (``mjr``): The classic fixed-function OpenGL 1.5 renderer, now in
   maintenance mode. It uses an **immediate-mode** scene architecture in which :ref:`mjv_updateScene` populates an
   :ref:`mjvScene` with all geometric objects and lights on every frame, and :ref:`mjr_render` draws it. It powers the
@@ -61,9 +60,8 @@ Filament rendering
 
 MuJoCo provides a renderer based on `Filament <https://github.com/google/filament>`__, Google's real-time physically
 based rendering engine. Filament has a small and fast runtime, runs on Linux, Windows, macOS, Android, iOS and the Web,
-and supports the OpenGL, Vulkan, Metal and WebGL graphics backends. The Filament renderer powers `MuJoCo Studio
-<https://github.com/google-deepmind/mujoco/blob/main/src/experimental/studio>`__ and `live.mujoco.org
-<https://live.mujoco.org>`__.
+and supports the OpenGL, Vulkan, Metal and WebGL graphics backends. The Filament renderer powers :ref:`MuJoCo Studio
+<Studio>` and `live.mujoco.org <https://live.mujoco.org>`__.
 
 The Filament renderer is an optional, self-contained library named ``mujoco_filament``. It implements the ``mjrf``
 :ref:`types<tyFilamentRenderStructure>` and :ref:`functions<FilamentRenderingApi>` defined in `mjrfilament.h
@@ -83,6 +81,8 @@ and effects available in the Filament runtime and comes with a slight performanc
 
 You can find an example of using the Filament renderer in the :ref:`render.cc <saRender>` sample and, specifically, in
 the ``RenderFilament()`` function.
+
+.. _reFilamentFallbackLighting:
 
 .. admonition:: Light intensity switches the lighting model
    :class: tip
@@ -129,7 +129,6 @@ these components fit together for offscreen rendering:
    mjrfSceneParams scene_params;
    mjrf_defaultSceneParams(&scene_params);
    auto scene = mujoco::CreateScene(ctx.get(), scene_params);
-   mjrf_configureSceneFromModel(scene.get(), m);
 
    // create retained model components and decoration helper
    auto model_resources   = std::make_unique<ModelResources>(m, ctx.get());
@@ -156,12 +155,11 @@ these components fit together for offscreen rendering:
    // submit render and pixel-readback requests and wait for completion
    mjrfRenderRequest request;
    mjrf_defaultRenderRequest(&request);
-   request.scene               = scene.get();
-   request.camera              = mjv_camera2GLCamera(m, d, &cam);
-   request.viewport            = viewport;
-   request.target              = render_target.get();
-   request.headlight    = m->vis.headlight.active;
-   request.headlight_intensity = model_lights->GetHeadlightIntensity();
+   mjrf_modelRenderOpts(&request.render_opts, m);
+   request.scene    = scene.get();
+   request.camera   = mjv_camera2GLCamera(m, d, &cam);
+   request.viewport = viewport;
+   request.target   = render_target.get();
 
    mjrfReadRequest read_request;
    mjrf_defaultReadRequest(&read_request);
@@ -192,15 +190,15 @@ objects are configured and drawn.
    :ref:`mjrfContext` is the entry point to the Filament renderer. Unlike the classic :ref:`mjrContext`, it manages its
    own graphics context (OpenGL or Vulkan, selected via :ref:`mjrGraphicsApi` in :ref:`mjrfContextConfig`, with optional
    window handle or headless software rendering) and is independent of any single :ref:`mjModel`. A :ref:`mjrfScene` is
-   a container of lights, renderables, and an optional skybox texture; scene-level rendering options and custom
-   ``filament.*`` flags from a model are applied via :ref:`mjrf_configureSceneFromModel`.
+   a container of lights, renderables, and an optional skybox texture.
 
 **Meshes and textures** (:ref:`mjrfMesh`, :ref:`mjrfTexture`)
    GPU geometry and image assets are created once and retained across frames. :ref:`mjrfMesh` stores vertex attributes
    (positions, packed tangent-frame orientations, UVs) and indices uploaded via :ref:`mjrf_uploadMesh`, along with
    bounding boxes used for frustum culling. :ref:`mjrfTexture` stores 2D, cubemap, or KTX-compressed image data uploaded
    via :ref:`mjrf_uploadTexture`. Both upload functions accept an optional completion callback for freeing host memory
-   once the asynchronous GPU transfer finishes.
+   once the asynchronous GPU transfer finishes; calling :ref:`mjrf_flush` flushes pending operations to the rendering
+   backend and invokes any completed callbacks before the next :ref:`mjrf_render` call.
 
 **Renderables and materials** (:ref:`mjrfRenderable`, :ref:`mjrfMaterial`)
    An :ref:`mjrfRenderable` is a persistent drawable entity in a scene, combining surface geometry, material appearance,
@@ -216,25 +214,27 @@ objects are configured and drawn.
      material also carries texture bindings (color, normal, metallic, roughness, occlusion, packed
      ORM, emissive), UV scale/offset, selection highlighting (``selected``), and object/island IDs for segmentation and
      solver-island visualization.
-   - **Pose and size**: On each frame, :ref:`mjrf_setRenderablePose` updates the renderable's 3D position and
-     rotation matrix in place, and :ref:`mjrf_setRenderableSize` updates its scale (handling non-uniform primitive
-     scaling such as keeping capsule end-caps spherical). Renderables are added to or removed from a scene with
-     :ref:`mjrf_addSceneRenderable` and :ref:`mjrf_removeSceneRenderable`.
+   - **Pose, size, and shadows**: On each frame, :ref:`mjrf_setRenderablePose` updates the renderable's 3D position and
+     rotation matrix in place, :ref:`mjrf_setRenderableSize` updates its scale (handling non-uniform primitive scaling
+     such as keeping capsule end-caps spherical), and :ref:`mjrf_setRenderableCastShadow` toggles whether it casts
+     shadows. Renderables are added to or removed from a scene with :ref:`mjrf_addSceneRenderable` and
+     :ref:`mjrf_removeSceneRenderable`.
 
 **Lights** (:ref:`mjrfLight`)
    :ref:`mjrfLight` represents directional, spot, point, or image-based (IBL environment cubemap) light sources added to
    a scene via :ref:`mjrf_addSceneLight`. Their poses, intensities (in candela), colors, and shadow map resolutions
-   can be updated dynamically. Note that the camera-aligned **headlight** is specified on :ref:`mjrfRenderRequest`
-   (with intensity in lux) rather than as a scene light, so rendering the same scene from multiple cameras does not
-   cross-illuminate views.
+   can be updated dynamically. Note that the camera-aligned **headlight** is specified via :ref:`mjrfRenderOpts` on
+   :ref:`mjrfRenderRequest` (with intensity in lux) rather than as a scene light, so rendering the same scene from
+   multiple cameras does not cross-illuminate views.
 
 **Render targets, requests, and frame handles** (:ref:`mjrfRenderTarget`, :ref:`mjrfRenderRequest`, :ref:`mjrfReadRequest`)
    Rendering is submitted in batches via :ref:`mjrf_render`. Each :ref:`mjrfRenderRequest` pairs an :ref:`mjrfScene`
    with a camera (``mjrCamera``), viewport, optional offscreen :ref:`mjrfRenderTarget` (or ``NULL`` for the native
    window), draw mode (:ref:`mjrDrawMode`: default, no-textures, wireframe, depth, solver islands, or segmentation by
-   ID/color), and per-view flags (shadows, reflections, post-processing, headlight). Because camera and draw mode belong
-   to the request rather than the scene, a single retained :ref:`mjrfScene` can be rendered from multiple cameras or in
-   multiple draw modes in one call. Offscreen pixel readbacks are requested alongside render requests via
+   ID/color), and per-request rendering options (:ref:`mjrfRenderOpts`, which can be populated from a model's settings
+   and custom ``filament.*`` flags via :ref:`mjrf_modelRenderOpts`). Because camera, draw mode, and rendering options
+   belong to the request rather than the scene, a single retained :ref:`mjrfScene` can be rendered from multiple cameras
+   or with different options in one call. Offscreen pixel readbacks are requested alongside render requests via
    :ref:`mjrfReadRequest`. :ref:`mjrf_render` dispatches work to a dedicated render thread and returns an
    ``mjrfFrameHandle``, which the caller synchronizes on with :ref:`mjrf_waitForFrame`. Despite using an internal render
    thread, the ``mjrf`` API is not thread-safe and all calls must be made from a single thread.
@@ -253,8 +253,7 @@ RAII ``UniquePtr`` wrappers), which is also exposed in Python under ``mujoco.mjr
   :ref:`mjrfTexture` resources from an :ref:`mjModel`, and supports re-uploading modified assets dynamically.
 - ``ModelLights``: Populates and updates the scene's :ref:`mjrfLight` instances from :ref:`mjModel` and :ref:`mjData`,
   and automatically configures fallback environment and directional lighting when a model does not define photometric
-  light intensities. Since the headlight belongs to the render request, ``GetHeadlightIntensity()`` reports the
-  intensity that the application should pass in :ref:`mjrfRenderRequest`.
+  light intensities.
 - ``ModelRenderables``: Creates persistent :ref:`mjrfRenderable` entities for all model geoms, sites, skins, flexes, and
   spatial tendons. Calling ``Update(data)`` updates their poses, sizes, and dynamic material properties in place from
   :ref:`mjData` without constructing an :ref:`mjvScene`, while ``SetOptions(opt)`` applies group and category visibility
@@ -350,16 +349,20 @@ These defaults are set by the following :ref:`custom flags<reFlags>`:
      - Description
    * - ``fallback.environment_light_intensity``
      - real
-     - 5000
+     - 30000
      - Intensity of the fallback environment light.
    * - ``fallback.scene_light_intensity``
      - real
-     - 80000
+     - 120000
      - Total intensity distributed among the model's lights.
    * - ``fallback.head_light_intensity``
      - real
-     - 40000
+     - 150000
      - Intensity of the :ref:`headlight<visual-headlight>`, in lux.
+   * - ``fallback.environment_light_diffuse_scale``
+     - real
+     - 0.2
+     - Scale factor applied to the diffuse component of the fallback environment light.
 
 .. _reFlags:
 
@@ -380,9 +383,9 @@ stabilizes, important flags will be promoted to first-class MJCF attributes.
 
 Most flags correspond directly to Filament's `rendering options
 <https://github.com/google/filament/blob/main/filament/include/filament/Options.h>`__ and are read by
-:ref:`mjrf_configureSceneFromModel`. Boolean flags are numerics taking values 0 or 1. Enum flags (e.g.
-``filament.ao.quality``) take string values that correspond to the underlying enum's name identifier. Flags not
-specified in the model use the defaults listed below. All flag names begin with ``filament.``
+:ref:`mjrf_modelRenderOpts`. Boolean flags are numerics taking values 0 or 1. Enum flags (e.g. ``filament.ao.quality``)
+take string values that correspond to the underlying enum's name identifier. Flags not specified in the model use the
+defaults listed below. All flag names begin with ``filament.``
 
 .. collapse:: Shadows
 
@@ -437,10 +440,6 @@ specified in the model use the defaults listed below. All flag names begin with 
         - bool
         - 0 (false)
         - Enable screen-space cone tracing.
-      * - ``ao.bilateral_threshold``
-        - real
-        - 0.5
-        - Depth difference treated as an edge by the blur filter.
 
 .. collapse:: Bloom
 
@@ -460,18 +459,10 @@ specified in the model use the defaults listed below. All flag names begin with 
         - real
         - [filament default]
         - Strength of the bloom effect, between 0 and 1.
-      * - ``bloom.dirt_strength``
-        - real
-        - [filament default]
-        - Strength of the lens-dirt effect.
       * - ``bloom.quality``
         - string
         - "low"
         - Quality of the bloom passes; "low", "medium", "high", or "ultra".
-      * - ``bloom.resolution``
-        - int
-        - [filament default]
-        - Resolution of the bloom's minor axis, in pixels.
       * - ``bloom.levels``
         - int
         - [filament default]
@@ -562,14 +553,6 @@ specified in the model use the defaults listed below. All flag names begin with 
         - string
         - "srgb"
         - Output color space; "linear" or "srgb".
-      * - ``cg.luminance_scaling``
-        - bool
-        - 0
-        - Scale luminance to desaturate very bright highlights.
-      * - ``cg.gamut_mapping``
-        - bool
-        - 0
-        - Map out-of-gamut colors into the output gamut.
 
 .. collapse:: Exponential height fog
 
@@ -613,14 +596,6 @@ specified in the model use the defaults listed below. All flag names begin with 
         - real
         - [filament default]
         - Falloff of fog density with height.
-      * - ``fog.in_scattering_start``
-        - real
-        - [filament default]
-        - Distance at which light in-scattering starts.
-      * - ``fog.in_scattering_size``
-        - real
-        - [filament default]
-        - Size of the light in-scattering halo (>0 to activate).
 
 .. collapse:: Vignette
 
@@ -640,6 +615,21 @@ specified in the model use the defaults listed below. All flag names begin with 
         - real
         - [filament default]
         - How close to the corners the vignette is restricted, between 0 and 1.
+
+.. collapse:: Material
+
+   .. list-table::
+      :widths: 32 10 12 46
+      :header-rows: 1
+
+      * - Name (``filament.<name>``)
+        - Type
+        - Default
+        - Description
+      * - ``material.base_color_type``
+        - string
+        - "srgb"
+        - How to interpret the color of a material; "linear" or "srgb".
 
 .. collapse:: Background
 

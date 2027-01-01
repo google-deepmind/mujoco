@@ -30,8 +30,8 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
-#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -52,14 +52,14 @@
 #include <mujoco/mujoco.h>
 #include "cc/array_safety.h"
 #include "engine/engine_core_util.h"
-#include "engine/engine_forward.h"
 #include "engine/engine_io.h"
+#include "engine/engine_lengthrange.h"
 #include "engine/engine_name.h"
 #include "engine/engine_plugin.h"
 #include "engine/engine_setconst.h"
+#include "engine/engine_step.h"
 #include "engine/engine_support.h"
 #include "engine/engine_util_errmem.h"
-#include "engine/engine_util_solve.h"
 #include "engine/engine_util_misc.h"
 #include "user/user_api.h"
 #include "user/user_objects.h"
@@ -112,10 +112,13 @@ bool IsNullPose(const T pos[3], const T quat[4] = nullptr) {
 int GetBodyIdFromWrap(const mjCWrap* wrap) {
   if (!wrap || !wrap->obj) return -1;
   switch (wrap->Type()) {
+    case mjWRAP_JOINT:
+      return static_cast<mjCJoint*>(wrap->obj)->GetParent()->id;
     case mjWRAP_SITE:
       return static_cast<mjCSite*>(wrap->obj)->Body()->id;
     case mjWRAP_CYLINDER:
     case mjWRAP_SPHERE:
+    case mjWRAP_SPOOL:
       return static_cast<mjCGeom*>(wrap->obj)->GetParent()->id;
     default:
       return -1;
@@ -129,11 +132,7 @@ int GetBodyIdFromWrap(const mjCWrap* wrap) {
 // constructor
 mjCModel::mjCModel() {
   mjs_defaultSpec(&spec);
-  elemtype = mjOBJ_MODEL;
-  spec_comment_.clear();
-  spec_modelfiledir_.clear();
-  meshdir_.clear();
-  texturedir_.clear();
+  elemtype        = mjOBJ_MODEL;
   spec_modelname_ = "MuJoCo Model";
 
   //------------------------ auto-computed statistics
@@ -269,7 +268,7 @@ void mjCModel::CopyList(std::vector<T*>&       dest,
     element->model = this;
     if (copying_ && compiled && resolves(element, this)) { return; }
     if (copying_) { baseline_ = false; }
-    element->NameSpace(source_model);
+    if (source_model) { element->NameSpace(source_model); }
     element->CopyFromSpec();
     element->ResolveReferences(this);
   };
@@ -357,26 +356,49 @@ void mjCModel::ResetTreeLists() {
 
 // save associated state addresses in related elements
 void mjCModel::SaveDofOffsets(bool computesize) {
-  int qposadr  = 0;
-  int dofadr   = 0;
-  int actadr   = 0;
-  int ctrladr  = 0;
-  int outadr   = 0;
-  int mocapadr = 0;
+  int qposadr    = 0;
+  int dofadr     = 0;
+  int actadr     = 0;
+  int ctrladr    = 0;
+  int outadr     = 0;
+  int mocapadr   = 0;
+  int plasticadr = 0;
 
   for (auto joint : joints_) {
-    joint->qposadr_  = qposadr;
-    joint->dofadr_   = dofadr;
-    qposadr         += joint->nq();
-    dofadr          += joint->nv();
+    joint->qposadr_     = qposadr;
+    joint->dofadr_      = dofadr;
+    joint->plasticadr_  = joint->spec.springyield > 0 ? plasticadr : -1;
+    qposadr            += joint->nq();
+    dofadr             += joint->nv();
+    if (joint->spec.springyield > 0) { plasticadr += joint->nq(); }
+  }
+
+  for (auto tendon : tendons_) {
+    tendon->plasticadr_ = tendon->spec.springyield > 0 ? plasticadr : -1;
+    if (tendon->spec.springyield > 0) { plasticadr += 2; }
+  }
+
+  for (auto flex : flexes_) {
+    int pnum           = flex->PlasticNum();
+    flex->plasticnum_  = pnum;
+    flex->plasticadr_  = pnum > 0 ? plasticadr : -1;
+    plasticadr        += pnum;
   }
 
   for (auto actuator : actuators_) {
-    if (actuator->actdim > 0) {
+    // an actdim of 0 is explicit
+    if (actuator->actdim >= 0) {
       actuator->actdim_ = actuator->actdim;
-    } else if (actuator->spec.actdim > 0) {
+    } else if (actuator->spec.actdim >= 0) {
       actuator->actdim_ = actuator->spec.actdim;
+    } else if (actuator->spec.dyntype == mjDYN_DCMOTOR && !actuator->spec.plugin.active) {
+      actuator->actdim_ = (actuator->spec.dynprm[7] > 0) +
+                          (actuator->spec.gainprm[5] > 0) +
+                          (actuator->spec.dynprm[2] > 0) +
+                          (actuator->spec.dynprm[5] > 0) +
+                          (actuator->spec.dynprm[0] > 0);
     } else {
+      // TODO: handle SO3 integrator (3) and PID (nslot) actdim before compile
       actuator->actdim_ = (actuator->spec.dyntype != mjDYN_NONE);
     }
     actuator->actadr_  = actuator->actdim_ ? actadr : -1;
@@ -409,6 +431,7 @@ void mjCModel::SaveDofOffsets(bool computesize) {
     nactuator = (int)actuators_.size();
     nout      = outadr;
     nmocap    = mocapadr;
+    nplastic  = plasticadr;
   }
 }
 
@@ -454,7 +477,7 @@ void mjCModel::CopyPlugin(const std::vector<mjCPlugin*>& source, const std::vect
     if (plugin->name.empty() && plugin->model == this) { continue; }
     mjCPlugin* candidate = new mjCPlugin(*plugin);
     candidate->model     = this;
-    candidate->NameSpace(plugin->model);
+    if (plugin->model) { candidate->NameSpace(plugin->model); }
     bool referenced = instances.find(candidate->name) != instances.end();
     auto same_name  = [candidate](const mjCPlugin* dest) { return dest->name == candidate->name; };
     bool instance_exists =
@@ -500,13 +523,21 @@ mjCModel& mjCModel::operator+=(const mjCModel& other) {
     // do not copy assets for self-attach
     // TODO: asset should be copied only when referenced
     CopyList(meshes_, other.meshes_, other);
-    CopyList(skins_, other.skins_, other);
     CopyList(hfields_, other.hfields_, other);
     CopyList(textures_, other.textures_, other);
     CopyList(materials_, other.materials_, other);
     CopyList(numerics_, other.numerics_, other);
     CopyList(texts_, other.texts_, other);
+    CopyList(skins_, other.skins_, other);
+  } else {
+    // on self-attach, only copy skins whose spec explicitly lists bones (not file-only skins)
+    std::vector<mjCSkin*> explicit_skins;
+    for (mjCSkin* skin : other.skins_) {
+      if (skin->spec.bodyname && !skin->spec.bodyname->empty()) { explicit_skins.push_back(skin); }
+    }
+    CopyList(skins_, explicit_skins, other);
   }
+
   CopyList(flexes_, other.flexes_, other);
   CopyList(pairs_, other.pairs_, other);
   CopyList(excludes_, other.excludes_, other);
@@ -542,11 +573,9 @@ mjCModel& mjCModel::operator+=(const mjCModel& other) {
 
 template <class T>
 void mjCModel::RemoveFromList(std::vector<T*>& list, const mjCModel& other) {
-  int nlist   = (int)list.size();
-  int removed = 0;
+  int nlist = (int)list.size();
   for (int i = 0; i < nlist; i++) {
-    T* element   = list[i];
-    element->id -= removed;
+    T* element = list[i];
     try {
       // check if the element contains an error
       element->NameSpace(&other);
@@ -566,12 +595,12 @@ void mjCModel::RemoveFromList(std::vector<T*>& list, const mjCModel& other) {
       list.erase(list.begin() + i);
       nlist--;
       i--;
-      removed++;
+      for (int k = 0; k < nlist; k++) { list[k]->id = -1; }
+      if (!list.empty()) {
+        ids[list[0]->elemtype].clear();
+        ProcessList_(ids, list, list[0]->elemtype, /*checkrepeat=*/false);
+      }
     }
-  }
-  if (removed > 0 && !list.empty()) {
-    // if any elements were removed, update ids using processlist
-    ProcessList_(ids, list, list[0]->elemtype, /*checkrepeat=*/false);
   }
 }
 
@@ -752,13 +781,21 @@ mjCModel& mjCModel::RemoveSubtree(const T& subtree) {
   MakeTreeLists();
   ProcessLists(/*checkrepeat=*/false);
 
-  // check if we have to remove anything else
+  // check if we have to remove anything else; flexes before the elements that can reference them,
+  // tuples last, since they can reference any of them
+  RemoveFromList(skins_, oldmodel);
+  RemoveFromList(flexes_, oldmodel);
   RemoveFromList(pairs_, oldmodel);
   RemoveFromList(excludes_, oldmodel);
   RemoveFromList(tendons_, oldmodel);
   RemoveFromList(equalities_, oldmodel);
   RemoveFromList(actuators_, oldmodel);
   RemoveFromList(sensors_, oldmodel);
+  size_t ntuples;
+  do {
+    ntuples = tuples_.size();
+    RemoveFromList(tuples_, oldmodel);
+  } while (tuples_.size() != ntuples);
 
   // structure changed, the signature is no longer valid
   InvalidateSignature();
@@ -783,6 +820,18 @@ mjCModel& mjCModel::operator-=(const mjCFrame& frame) {
 
 // add default tree to this model
 mjCModel& mjCModel::operator+=(mjCDef& subtree) {
+  // when attaching with empty prefix and suffix, keep parent 'main' and attach child sub-classes
+  if (!defaults_.empty() && subtree.name == "main") {
+    for (mjCDef* def : subtree.child) {
+      def->parent  = nullptr;
+      *this       += *def;
+    }
+    subtree.child.clear();
+    delete &subtree;
+    return *this;
+  }
+
+  subtree.id = (int)defaults_.size();
   defaults_.push_back(&subtree);
   def_map[subtree.name] = &subtree;
   subtree.model         = this;
@@ -836,6 +885,7 @@ mjCModel& mjCModel::operator-=(const mjCDef& subtree) {
   std::sort(default_ids_to_remove.begin(), default_ids_to_remove.end(), std::greater<int>());
 
   for (int id : default_ids_to_remove) {
+    def_map.erase(defaults_[id]->name);
     defaults_[id]->id = -1;
     defaults_[id]->Release();
     defaults_.erase(defaults_.begin() + id);
@@ -849,7 +899,7 @@ mjCModel& mjCModel::operator-=(const mjCDef& subtree) {
 
 
 template <class T>
-void deletefromlist(std::vector<T*>* list, mjsElement* element) {
+static void deletefromlist(std::vector<T*>* list, mjsElement* element) {
   if (!list) { return; }
   for (int j = 0; j < list->size(); ++j) {
     list->at(j)->id = -1;
@@ -858,6 +908,36 @@ void deletefromlist(std::vector<T*>* list, mjsElement* element) {
       j--;
     }
   }
+}
+
+
+// count lower-triangle mass matrix nonzeros, optionally recording per-dof row offsets
+static int CountMassNonzeros(const int* dof_parentid, int nv, int* dof_Madr = nullptr) {
+  int count = 0;
+  for (int i = 0; i < nv; ++i) {
+    if (dof_Madr) { dof_Madr[i] = count; }
+    int j = i;
+    while (j >= 0) {
+      count++;
+      j = dof_parentid[j];
+    }
+  }
+  return count;
+}
+
+
+// count sparse body-Jacobian nonzeros given populated subtreedofs
+int mjCModel::CountBodyJacobianNonzeros() const {
+  int count = 0;
+  for (const mjCBody* body : bodies_) {
+    count                 += body->subtreedofs;
+    const mjCBody* parent  = body->parent;
+    while (parent && parent->id > 0) {
+      count  += parent->dofnum;
+      parent  = parent->parent;
+    }
+  }
+  return count;
 }
 
 
@@ -875,15 +955,22 @@ static void DeleteInstances(std::vector<T*>& instances, const T* primary) {
 
 // remove the element from the model
 void mjCModel::operator-=(mjsElement* el) {
+  if (el->elemtype == mjOBJ_MODEL) { throw mjCError(nullptr, "model spec cannot be deleted"); }
   if (el->elemtype != mjOBJ_DEFAULT) {
     if (static_cast<mjCBase*>(el)->model != this) {
       throw mjCError(nullptr, "element is not in this model");
+    }
+    if (el == bodies_[0]->spec.element) {
+      throw mjCError(nullptr, "the world body cannot be deleted");
     }
   } else {
     if (static_cast<mjCDef*>(el)->model != this) {
       throw mjCError(nullptr, "default is not in this model");
     }
   }
+
+  mjCModel oldmodel(*this);
+  oldmodel.ProcessLists(/*checkrepeat=*/false);
 
   // plugin instances referenced before the deletion, mjs_bodyToFrame removes the body from the tree
   mjCBody* body = el->elemtype == mjOBJ_BODY ? static_cast<mjCBody*>(el) : nullptr;
@@ -895,6 +982,17 @@ void mjCModel::operator-=(mjsElement* el) {
   if (el->elemtype == mjOBJ_FRAME) {
     mjCFrame* frame  = static_cast<mjCFrame*>(el);
     *this           -= *frame;
+  }
+
+  // an element with values in the keyframes of a compiled model: they are now pending, the next
+  // compilation reassembles them without it; bodies and frames do this when their subtree is
+  // removed. In an uncompiled model, authored keyframe vectors are raw arrays that are laid out
+  // directly at compile time, so only compiled models re-store keyframes upon element deletion.
+  if (IsCompiled() && (el->elemtype == mjOBJ_JOINT ||
+                       el->elemtype == mjOBJ_ACTUATOR ||
+                       el->elemtype == mjOBJ_TENDON ||
+                       el->elemtype == mjOBJ_FLEX)) {
+    StoreKeyframes(this);
   }
 
   ResetTreeLists();
@@ -909,7 +1007,6 @@ void mjCModel::operator-=(mjsElement* el) {
     case mjOBJ_DEFAULT:
       MakeTreeLists();  // rebuild lists that were reset at the beginning of the function
       throw mjCError(nullptr, "defaults cannot be deleted, use detach instead");
-      break;
 
     case mjOBJ_GEOM:
       deletefromlist(&(static_cast<mjCGeom*>(el)->body->geoms), el);
@@ -948,6 +1045,12 @@ void mjCModel::operator-=(mjsElement* el) {
 
   MakeTreeLists();
   ProcessLists(/*checkrepeat=*/false);
+
+  size_t ntuples;
+  do {
+    ntuples = tuples_.size();
+    RemoveFromList(tuples_, oldmodel);
+  } while (tuples_.size() != ntuples);
 
   // delete the plugin instances that only the removed elements referenced
   RemovePlugins(referenced);
@@ -1017,7 +1120,7 @@ void mjCModel::ComputeSparseSizes() {
   // no dofs, quick return
   if (nv == 0) {
     nM = nD = nB = nC = 0;
-    nJten             = 0;
+    nJten = nJtenslip = 0;
     return;
   }
 
@@ -1057,14 +1160,7 @@ void mjCModel::ComputeSparseSizes() {
   }
 
   // 2. compute nM
-  nM = 0;
-  for (int i = 0; i < nv; ++i) {
-    int j = i;
-    while (j != -1) {
-      nM++;
-      j = dof_parentid_pre[j];
-    }
-  }
+  nM = CountMassNonzeros(dof_parentid_pre.data(), nv);
 
   // 3. compute nD
   nD = 2 * nM - nv;
@@ -1077,15 +1173,7 @@ void mjCModel::ComputeSparseSizes() {
     }
   }
 
-  nB = 0;
-  for (int i = 0; i < nbody; ++i) {
-    nB              += bodies_[i]->subtreedofs;
-    mjCBody* parent  = bodies_[i]->parent;
-    while (parent && parent->id > 0) {
-      nB     += parent->dofnum;
-      parent  = parent->parent;
-    }
-  }
+  nB = CountBodyJacobianNonzeros();
 
   // make sure all dofs are in world "subtree", SHOULD NOT OCCUR
   if (bodies_[0]->subtreedofs != nv) { throw mjCError(0, "all DOFs should be in world subtree"); }
@@ -1119,42 +1207,25 @@ void mjCModel::ComputeSparseSizes() {
     if (bodies_[i]->parent) { body_simple_pre[bodies_[i]->parent->id] = 0; }
   }
 
-  // joint-based demotion for body_simple_pre
+  // joint-based demotion and level-2 promotion for body_simple_pre
   for (int i = 1; i < nbody; ++i) {
-    if (!body_simple_pre[i]) continue;
-
-    // demote if non-aligned, non-zero pos, or multiple rotational joints
-    mjCBody* pb       = bodies_[i];
-    int      rotfound = 0;
-    for (const auto* pj : pb->joints) {
-      bool axis_aligned = ((std::abs(pj->axis[0]) > mjEPS) +
-                           (std::abs(pj->axis[1]) > mjEPS) +
-                           (std::abs(pj->axis[2]) > mjEPS)) == 1;
-      if (rotfound ||
-          !IsNullPose(pj->pos) ||
-          ((pj->type == mjJNT_HINGE || pj->type == mjJNT_SLIDE) && !axis_aligned)) {
-        body_simple_pre[i] = 0;
-        break;
-      }
-      if (pj->type == mjJNT_BALL || pj->type == mjJNT_HINGE) { rotfound = 1; }
-    }
-    if (!body_simple_pre[i]) continue;
-
-    // promote simple bodies with only sliders to level 2
-    if (pb->dofnum > 0) {
-      body_simple_pre[i] = 2;
-      for (const auto* pj : pb->joints) {
-        if (pj->type != mjJNT_SLIDE) {
-          body_simple_pre[i] = 1;
-          break;
-        }
-      }
-    }
+    if (body_simple_pre[i]) { body_simple_pre[i] = SimpleBodyLevel(bodies_[i]); }
   }
 
-  // tendon-armature-based demotion
-  for (const auto* tendon : tendons_) {
-    if (tendon->armature > 0) {
+  // tendon-armature-based demotion, including the armature of actuators on the tendon
+  std::vector<bool> tendon_has_armature(tendons_.size(), false);
+  for (std::size_t t = 0; t < tendons_.size(); t++) {
+    const auto* tendon   = tendons_[t];
+    bool        armature = tendon->armature > 0;
+    for (const auto* actuator : actuators_) {
+      if (actuator->trntype == mjTRN_TENDON &&
+          actuator->trnid[0] == tendon->id &&
+          actuator->armature != 0) {
+        armature = true;
+      }
+    }
+    tendon_has_armature[t] = armature;
+    if (armature) {
       for (const auto* wrap : tendon->path) {
         int bodyId = GetBodyIdFromWrap(wrap);
         if (bodyId != -1) { body_simple_pre[bodyId] = 0; }
@@ -1190,29 +1261,76 @@ void mjCModel::ComputeSparseSizes() {
   }
   nC = nOD + nv;
 
-  nJten = 0;
+  nJten     = 0;
+  nJtenslip = 0;
   if (nv > 0) {
     std::vector<bool> dof_bitmap(nv, false);
-    for (const auto* tendon : tendons_) {
-      if (!tendon->path.empty() && tendon->path[0]->Type() == mjWRAP_JOINT) {
-        nJten += tendon->path.size();
-        continue;
-      }
-
+    for (std::size_t t = 0; t < tendons_.size(); t++) {
+      const auto* tendon = tendons_[t];
       std::fill(dof_bitmap.begin(), dof_bitmap.end(), false);
-      for (const auto* wrap : tendon->path) {
-        int bodyid = GetBodyIdFromWrap(wrap);
-        if (bodyid > 0) {
-          mjCBody* b = bodies_[bodyid];
-          while (b && b->id > 0) {
-            for (const auto* jnt : b->joints) {
-              for (int k = 0; k < jnt->nv(); k++) { dof_bitmap[jnt->dofadr_ + k] = true; }
+      int nnz = 0;
+      if (tendon->Type() == mjTENDON_FIXED) {
+        for (const auto* wrap : tendon->path) {
+          dof_bitmap[static_cast<const mjCJoint*>(wrap->obj)->dofadr_] = true;
+        }
+        nnz = tendon->path.size();
+      } else {
+        // find lowest common ancestor of all wrap object bodies
+        int lca = -1;
+        for (const auto* wrap : tendon->path) {
+          int bodyid = GetBodyIdFromWrap(wrap);
+          if (bodyid >= 0) {
+            if (lca < 0) {
+              lca = bodyid;
+            } else {
+              while (lca != bodyid) {
+                if (lca > bodyid) {
+                  lca = bodies_[lca]->GetParent()->id;
+                } else {
+                  bodyid = bodies_[bodyid]->GetParent()->id;
+                }
+              }
             }
-            b = b->GetParent();
           }
         }
+        if (lca < 0) { lca = 0; }
+
+        int capnum = 0;
+        for (const auto* wrap : tendon->path) {
+          if (wrap->capstan > 0) { capnum++; }
+          int bodyid = GetBodyIdFromWrap(wrap);
+          if (bodyid > lca) {
+            mjCBody* b = bodies_[bodyid];
+            while (b && b->id > lca) {
+              for (const auto* jnt : b->joints) {
+                for (int k = 0; k < jnt->nv(); k++) { dof_bitmap[jnt->dofadr_ + k] = true; }
+              }
+              b = b->GetParent();
+            }
+          }
+        }
+        for (int j = 0; j < nv; j++) { nnz += dof_bitmap[j]; }
+        nJtenslip += static_cast<mjtSize>(capnum) * nnz;
       }
-      for (int j = 0; j < nv; j++) { nJten += dof_bitmap[j]; }
+      nJten += nnz;
+
+      // warn if tendon armature spans multiple kinematic branches or trees (cross-branch inertia
+      // coupling is not represented in the sparse mass matrix)
+      if (tendon_has_armature[t] && nnz > 1) {
+        int max_dof = nv - 1;
+        while (max_dof >= 0 && !dof_bitmap[max_dof]) { max_dof--; }
+        int on_chain = 0;
+        for (int d = max_dof; d >= 0; d = dof_parentid_pre[d]) { on_chain += dof_bitmap[d]; }
+        if (on_chain < nnz) {
+          AddWarning("tendon '" +
+                         tendon->name +
+                         "' (id = " +
+                         std::to_string(tendon->id) +
+                         "): armature on a tendon spanning multiple kinematic branches or trees, "
+                         "inertial coupling between branches is not modeled",
+                     tendon);
+        }
+      }
     }
   }
 }
@@ -1222,6 +1340,9 @@ void mjCModel::ComputeSparseSizes() {
 mjCModel::~mjCModel() {
   // do not rebuild lists if we are in the process of deleting the model
   compiled = false;
+
+  // invalidate all weak handles referencing this model
+  *self_ = nullptr;
 
   // delete kinematic tree and all objects allocated in it
   bodies_[0]->Release();
@@ -1254,7 +1375,7 @@ mjCModel::~mjCModel() {
 }
 
 
-// clear objects allocated by Compile
+// reset compiled sizes and state
 void mjCModel::Clear() {
   // sizes set from list lengths
   nbody       = 0;
@@ -1280,6 +1401,9 @@ void mjCModel::Clear() {
   nsensor     = 0;
   nnumeric    = 0;
   ntext       = 0;
+  ntuple      = 0;
+  nkey        = 0;
+  nplugin     = 0;
 
   // sizes set by Compile
   nq             = 0;
@@ -1295,19 +1419,20 @@ void mjCModel::Clear() {
   nflexelemdata  = 0;
   nflexstiffness = 0;
   nflexbending   = 0;
-  nefm0dof       = 0;
-  nefm0L         = 0;
   nefmCvert      = 0;
   nflexelemedge  = 0;
   nflexshelldata = 0;
+  nflexcell      = 0;
+  nflexcagevert  = 0;
   nflextexcoord  = 0;
   nJfe           = 0;
-  nJfv           = 0;
   nmeshvert      = 0;
   nmeshnormal    = 0;
   nmeshtexcoord  = 0;
   nmeshface      = 0;
   nmeshgraph     = 0;
+  nmeshhullvert  = 0;
+  nmeshhullblk   = 0;
   nmeshpoly      = 0;
   nmeshpolyvert  = 0;
   nmeshpolymap   = 0;
@@ -1319,7 +1444,11 @@ void mjCModel::Clear() {
   nhfielddata    = 0;
   ntexdata       = 0;
   nwrap          = 0;
+  ncap           = 0;
+  nJtenslip      = 0;
   nsensordata    = 0;
+  nhistory       = 0;
+  nplastic       = 0;
   nnumericdata   = 0;
   ntextdata      = 0;
   ntupledata     = 0;
@@ -1332,6 +1461,9 @@ void mjCModel::Clear() {
   nM             = 0;
   nD             = 0;
   nB             = 0;
+  nC             = 0;
+  nJten          = 0;
+  ntree          = 0;
   nJmom          = 0;
   njmax          = -1;
   nconmax        = -1;
@@ -1343,6 +1475,9 @@ void mjCModel::Clear() {
   errInfo               = mjCError();
   ClearCompileWarnings();
   qpos0.clear();
+  body_pos0.clear();
+  body_quat0.clear();
+  plastic0.clear();
 }
 
 
@@ -1350,7 +1485,7 @@ void mjCModel::Clear() {
 
 // add object of any type
 template <class T>
-T* mjCModel::AddObject(vector<T*>& list, string type) {
+T* mjCModel::AddObject(vector<T*>& list) {
   T* obj  = new T(this);
   obj->id = (int)list.size();
   list.push_back(obj);
@@ -1361,7 +1496,7 @@ T* mjCModel::AddObject(vector<T*>& list, string type) {
 
 // add object of any type, with default parameter
 template <class T>
-T* mjCModel::AddObjectDefault(vector<T*>& list, string type, mjCDef* def) {
+T* mjCModel::AddObjectDefault(vector<T*>& list, mjCDef* def) {
   T* obj         = new T(this, def ? def : defaults_[0]);
   obj->id        = (int)list.size();
   obj->classname = def ? def->name : "main";
@@ -1372,98 +1507,98 @@ T* mjCModel::AddObjectDefault(vector<T*>& list, string type, mjCDef* def) {
 
 
 // add flex
-mjCFlex* mjCModel::AddFlex() {
-  return AddObject(flexes_, "flex");
+mjCFlex* mjCModel::AddFlex(mjCDef* def) {
+  return AddObjectDefault(flexes_, def);
 }
 
 
 // add mesh
 mjCMesh* mjCModel::AddMesh(mjCDef* def) {
-  return AddObjectDefault(meshes_, "mesh", def);
+  return AddObjectDefault(meshes_, def);
 }
 
 
 // add skin
 mjCSkin* mjCModel::AddSkin() {
-  return AddObject(skins_, "skin");
+  return AddObject(skins_);
 }
 
 
 // add hfield
 mjCHField* mjCModel::AddHField() {
-  return AddObject(hfields_, "hfield");
+  return AddObject(hfields_);
 }
 
 
 // add texture
 mjCTexture* mjCModel::AddTexture(mjCDef* def) {
-  return AddObjectDefault(textures_, "texture", def);
+  return AddObjectDefault(textures_, def);
 }
 
 
 // add material
 mjCMaterial* mjCModel::AddMaterial(mjCDef* def) {
-  return AddObjectDefault(materials_, "material", def);
+  return AddObjectDefault(materials_, def);
 }
 
 
 // add geom pair to include in collisions
 mjCPair* mjCModel::AddPair(mjCDef* def) {
-  return AddObjectDefault(pairs_, "pair", def);
+  return AddObjectDefault(pairs_, def);
 }
 
 
 // add body pair to exclude from collisions
 mjCBodyPair* mjCModel::AddExclude() {
-  return AddObject(excludes_, "exclude");
+  return AddObject(excludes_);
 }
 
 
 // add constraint
 mjCEquality* mjCModel::AddEquality(mjCDef* def) {
-  return AddObjectDefault(equalities_, "equality", def);
+  return AddObjectDefault(equalities_, def);
 }
 
 
 // add tendon
 mjCTendon* mjCModel::AddTendon(mjCDef* def) {
-  return AddObjectDefault(tendons_, "tendon", def);
+  return AddObjectDefault(tendons_, def);
 }
 
 
 // add actuator
 mjCActuator* mjCModel::AddActuator(mjCDef* def) {
-  return AddObjectDefault(actuators_, "actuator", def);
+  return AddObjectDefault(actuators_, def);
 }
 
 
 // add sensor
 mjCSensor* mjCModel::AddSensor() {
-  return AddObject(sensors_, "sensor");
+  return AddObject(sensors_);
 }
 
 
 // add custom
 mjCNumeric* mjCModel::AddNumeric() {
-  return AddObject(numerics_, "numeric");
+  return AddObject(numerics_);
 }
 
 
 // add text
 mjCText* mjCModel::AddText() {
-  return AddObject(texts_, "text");
+  return AddObject(texts_);
 }
 
 
 // add tuple
 mjCTuple* mjCModel::AddTuple() {
-  return AddObject(tuples_, "tuple");
+  return AddObject(tuples_);
 }
 
 
 // add keyframe
 mjCKey* mjCModel::AddKey() {
-  mjCKey* key = AddObject(keys_, "key");
+  mjCKey* key = AddObject(keys_);
 
   // pending keyframes which do not stay in place are kept last, which is where the compilation
   // that resolved them used to create them: place the new keyframe before them
@@ -1484,7 +1619,7 @@ mjCKey* mjCModel::AddKey() {
 
 // add keyframe which is pending, after all others
 mjCKey* mjCModel::AddPendingKey(const std::string& name, const mjKeyInfo& info) {
-  mjCKey* key     = AddObject(keys_, "key");
+  mjCKey* key     = AddObject(keys_);
   key->name       = name;
   key->spec.time  = info.time;
   key->ispending_ = true;
@@ -1495,7 +1630,7 @@ mjCKey* mjCModel::AddPendingKey(const std::string& name, const mjKeyInfo& info) 
 
 // add plugin instance
 mjCPlugin* mjCModel::AddPlugin() {
-  return AddObject(plugins_, "plugin");
+  return AddObject(plugins_);
 }
 
 
@@ -1671,14 +1806,15 @@ mjCDef* mjCModel::FindDefault(const string& name) const {
 
 // add default class to array
 mjCDef* mjCModel::AddDefault(string name, mjCDef* parent) {
-  // check for repeated name
+  // reject empty or repeated name
+  if (name.empty()) { return nullptr; }
   int thisid = (int)defaults_.size();
   for (int i = 0; i < thisid; i++) {
     if (defaults_[i]->name == name) { return 0; }
   }
 
   // create new object
-  mjCDef* def = new mjCDef(parent->model);
+  mjCDef* def = new mjCDef(parent ? parent->model.get() : this);
   defaults_.push_back(def);
   def->id = thisid;
 
@@ -1733,41 +1869,35 @@ mjCBase* mjCModel::FindObject(mjtObj type, string name) const {
 }
 
 
-// find body by name
-mjCBase* mjCModel::FindTree(mjCBody* body, mjtObj type, std::string name) {
+// find tree object of given type by name
+mjCBase* mjCModel::FindTree(mjCBody* body, mjtObj type, std::string_view name) {
+  auto find_in = [&name](const auto& list) -> mjCBase* {
+    for (auto* item : list) {
+      if (item->name == name) { return item; }
+    }
+    return nullptr;
+  };
   switch (type) {
     case mjOBJ_BODY:
       if (body->name == name) { return body; }
       break;
     case mjOBJ_SITE:
-      for (auto site : body->sites) {
-        if (site->name == name) { return site; }
-      }
+      if (mjCBase* found = find_in(body->sites)) { return found; }
       break;
     case mjOBJ_GEOM:
-      for (auto geom : body->geoms) {
-        if (geom->name == name) { return geom; }
-      }
+      if (mjCBase* found = find_in(body->geoms)) { return found; }
       break;
     case mjOBJ_JOINT:
-      for (auto joint : body->joints) {
-        if (joint->name == name) { return joint; }
-      }
+      if (mjCBase* found = find_in(body->joints)) { return found; }
       break;
     case mjOBJ_CAMERA:
-      for (auto camera : body->cameras) {
-        if (camera->name == name) { return camera; }
-      }
+      if (mjCBase* found = find_in(body->cameras)) { return found; }
       break;
     case mjOBJ_LIGHT:
-      for (auto light : body->lights) {
-        if (light->name == name) { return light; }
-      }
+      if (mjCBase* found = find_in(body->lights)) { return found; }
       break;
     case mjOBJ_FRAME:
-      for (auto frame : body->frames) {
-        if (frame->name == name) { return frame; }
-      }
+      if (mjCBase* found = find_in(body->frames)) { return found; }
       break;
     default:
       return nullptr;
@@ -1807,14 +1937,14 @@ mjSpec* mjCModel::FindSpec(const mjsCompiler* compiler_) const {
 
 //------------------------------- COMPILER PHASES --------------------------------------------------
 
-// make lists of objects in tree: bodies, geoms, joints, sites, cameras, lights
+// make lists of objects in tree: bodies, geoms, joints, sites, cameras, lights, frames
 void mjCModel::MakeTreeLists(mjCBody* body) {
   if (body == nullptr) { body = bodies_[0]; }
 
   // add this body if not world
   if (body != bodies_[0]) { bodies_.push_back(body); }
 
-  // add body's geoms, joints, sites, cameras, lights
+  // add body's geoms, joints, sites, cameras, lights, frames
   for (mjCGeom* geom : body->geoms) geoms_.push_back(geom);
   for (mjCJoint* joint : body->joints) joints_.push_back(joint);
   for (mjCSite* site : body->sites) sites_.push_back(site);
@@ -1823,64 +1953,40 @@ void mjCModel::MakeTreeLists(mjCBody* body) {
   for (mjCFrame* frame : body->frames) frames_.push_back(frame);
 
   // recursive call to all child bodies
-  for (mjCBody* body : body->bodies) MakeTreeLists(body);
+  for (mjCBody* child : body->bodies) MakeTreeLists(child);
 }
 
 
 // set nuser fields
 void mjCModel::SetNuser() {
-  if (nuser_body == -1) {
-    nuser_body = 0;
-    for (int i = 0; i < bodies_.size(); i++) {
-      nuser_body = mjMAX(nuser_body, bodies_[i]->spec_userdata_.size());
+  auto set_max = [](auto& nuser, const auto& list) {
+    if (nuser == -1) {
+      nuser = 0;
+      for (const auto* item : list) { nuser = mjMAX(nuser, item->spec_userdata_.size()); }
     }
-  }
-  if (nuser_jnt == -1) {
-    nuser_jnt = 0;
-    for (int i = 0; i < joints_.size(); i++) {
-      nuser_jnt = mjMAX(nuser_jnt, joints_[i]->spec_userdata_.size());
-    }
-  }
-  if (nuser_geom == -1) {
-    nuser_geom = 0;
-    for (int i = 0; i < geoms_.size(); i++) {
-      nuser_geom = mjMAX(nuser_geom, geoms_[i]->spec_userdata_.size());
-    }
-  }
-  if (nuser_site == -1) {
-    nuser_site = 0;
-    for (int i = 0; i < sites_.size(); i++) {
-      nuser_site = mjMAX(nuser_site, sites_[i]->spec_userdata_.size());
-    }
-  }
-  if (nuser_cam == -1) {
-    nuser_cam = 0;
-    for (int i = 0; i < cameras_.size(); i++) {
-      nuser_cam = mjMAX(nuser_cam, cameras_[i]->spec_userdata_.size());
-    }
-  }
-  if (nuser_tendon == -1) {
-    nuser_tendon = 0;
-    for (int i = 0; i < tendons_.size(); i++) {
-      nuser_tendon = mjMAX(nuser_tendon, tendons_[i]->spec_userdata_.size());
-    }
-  }
-  if (nuser_actuator == -1) {
-    nuser_actuator = 0;
-    for (int i = 0; i < actuators_.size(); i++) {
-      nuser_actuator = mjMAX(nuser_actuator, actuators_[i]->spec_userdata_.size());
-    }
-  }
-  if (nuser_sensor == -1) {
-    nuser_sensor = 0;
-    for (int i = 0; i < sensors_.size(); i++) {
-      nuser_sensor = mjMAX(nuser_sensor, sensors_[i]->spec_userdata_.size());
-    }
-  }
+  };
+  set_max(nuser_body, bodies_);
+  set_max(nuser_jnt, joints_);
+  set_max(nuser_geom, geoms_);
+  set_max(nuser_site, sites_);
+  set_max(nuser_cam, cameras_);
+  set_max(nuser_tendon, tendons_);
+  set_max(nuser_actuator, actuators_);
+  set_max(nuser_sensor, sensors_);
 }
 
 // index assets
 void mjCModel::IndexAssets() {
+  auto require = [this](mjCBase*           owner,
+                        int                idx,
+                        mjtObj             type,
+                        const std::string& name,
+                        const char*        msg) -> mjCBase* {
+    mjCBase* obj = FindObject(type, name);
+    if (!obj) { throw mjCError(owner, msg, name.c_str(), idx); }
+    return obj;
+  };
+
   // assets referenced in geoms
   for (int i = 0; i < geoms_.size(); i++) {
     mjCGeom* geom = geoms_[i];
@@ -1892,34 +1998,30 @@ void mjCModel::IndexAssets() {
 
     // find mesh by name
     if (!geom->get_meshname().empty()) {
-      mjCMesh* mesh = static_cast<mjCMesh*>(FindObject(mjOBJ_MESH, geom->get_meshname()));
-      if (mesh) {
-        geom->mesh = mesh;
-        if (geom->spec.type == mjGEOM_SDF) { mesh->SetNeedSDF(true); }
-      } else {
-        throw mjCError(geom, "mesh '%s' not found in geom %d", geom->get_meshname().c_str(), i);
-      }
+      mjCMesh* mesh = static_cast<mjCMesh*>(
+          require(geom, i, mjOBJ_MESH, geom->get_meshname(), "mesh '%s' not found in geom %d"));
+      geom->mesh = mesh;
+      if (geom->spec.type == mjGEOM_SDF) { mesh->SetNeedSDF(true); }
     }
 
     // find material by name, this has to happen after mesh assignment so that if
     // the geom does not specify a material but the mesh does it can fall back.
     if (!geom->get_material().empty()) {
-      mjCBase* material = FindObject(mjOBJ_MATERIAL, geom->get_material());
-      if (material) {
-        geom->matid = material->id;
-      } else {
-        throw mjCError(geom, "material '%s' not found in geom %d", geom->get_material().c_str(), i);
-      }
+      geom->matid = require(geom,
+                            i,
+                            mjOBJ_MATERIAL,
+                            geom->get_material(),
+                            "material '%s' not found in geom %d")
+                        ->id;
     }
 
     // find hfield by name
     if (!geom->get_hfieldname().empty()) {
-      mjCBase* hfield = FindObject(mjOBJ_HFIELD, geom->get_hfieldname());
-      if (hfield) {
-        geom->hfield = (mjCHField*)hfield;
-      } else {
-        throw mjCError(geom, "hfield '%s' not found in geom %d", geom->get_hfieldname().c_str(), i);
-      }
+      geom->hfield = static_cast<mjCHField*>(require(geom,
+                                                     i,
+                                                     mjOBJ_HFIELD,
+                                                     geom->get_hfieldname(),
+                                                     "hfield '%s' not found in geom %d"));
     }
   }
 
@@ -1930,12 +2032,9 @@ void mjCModel::IndexAssets() {
 
     // find material by name
     if (!skin->material_.empty()) {
-      mjCBase* material = FindObject(mjOBJ_MATERIAL, skin->material_);
-      if (material) {
-        skin->matid = material->id;
-      } else {
-        throw mjCError(skin, "material '%s' not found in skin %d", skin->material_.c_str(), i);
-      }
+      skin->matid =
+          require(skin, i, mjOBJ_MATERIAL, skin->material_, "material '%s' not found in skin %d")
+              ->id;
     }
   }
 
@@ -1947,22 +2046,18 @@ void mjCModel::IndexAssets() {
 
     // find mesh by name
     if (!site->get_meshname().empty()) {
-      mjCMesh* mesh = static_cast<mjCMesh*>(FindObject(mjOBJ_MESH, site->get_meshname()));
-      if (mesh) {
-        site->mesh = mesh;
-      } else {
-        throw mjCError(site, "mesh '%s' not found in site %d", site->get_meshname().c_str(), i);
-      }
+      site->mesh = static_cast<mjCMesh*>(
+          require(site, i, mjOBJ_MESH, site->get_meshname(), "mesh '%s' not found in site %d"));
     }
 
     // find material by name
     if (!site->get_material().empty()) {
-      mjCBase* material = FindObject(mjOBJ_MATERIAL, site->get_material());
-      if (material) {
-        site->matid = material->id;
-      } else {
-        throw mjCError(site, "material '%s' not found in site %d", site->get_material().c_str(), i);
-      }
+      site->matid = require(site,
+                            i,
+                            mjOBJ_MATERIAL,
+                            site->get_material(),
+                            "material '%s' not found in site %d")
+                        ->id;
     }
   }
 
@@ -1973,15 +2068,12 @@ void mjCModel::IndexAssets() {
 
     // find material by name
     if (!tendon->material_.empty()) {
-      mjCBase* material = FindObject(mjOBJ_MATERIAL, tendon->material_);
-      if (material) {
-        tendon->matid = material->id;
-      } else {
-        throw mjCError(tendon,
-                       "material '%s' not found in tendon %d",
-                       tendon->material_.c_str(),
-                       i);
-      }
+      tendon->matid = require(tendon,
+                              i,
+                              mjOBJ_MATERIAL,
+                              tendon->material_,
+                              "material '%s' not found in tendon %d")
+                          ->id;
     }
   }
 
@@ -1994,15 +2086,29 @@ void mjCModel::IndexAssets() {
     for (int j = 0; j < mjNTEXROLE; j++) {
       material->texid[j] = -1;
       if (!material->textures_[j].empty()) {
-        mjCBase* texture = FindObject(mjOBJ_TEXTURE, material->textures_[j]);
-        if (texture) {
-          material->texid[j] = texture->id;
-        } else {
-          throw mjCError(material,
-                         "texture '%s' not found in material %d",
-                         material->textures_[j].c_str(),
-                         i);
-        }
+        material->texid[j] = require(material,
+                                     i,
+                                     mjOBJ_TEXTURE,
+                                     material->textures_[j],
+                                     "texture '%s' not found in material %d")
+                                 ->id;
+      }
+    }
+  }
+
+  // textures referenced in hfields
+  for (int i = 0; i < hfields_.size(); i++) {
+    mjCHField* hfield = hfields_[i];
+    if (!hfield->spec_texture_.empty()) {
+      mjCTexture* tex = static_cast<mjCTexture*>(require(hfield,
+                                                         i,
+                                                         mjOBJ_TEXTURE,
+                                                         hfield->spec_texture_,
+                                                         "texture '%s' not found in hfield %d"));
+      if (hfield->spec.nrow == 0 &&
+          hfield->spec.ncol == 0 &&
+          !mjCTexture::IsHalfOpen2D(tex->spec.builtin)) {
+        tex->SetNeedScalar(true);
       }
     }
   }
@@ -2163,9 +2269,15 @@ void mjCModel::CheckEmptyNames(void) {
 }
 
 
+// history buffer layout is [user, cursor, times(n), values(n*dim)]
+static constexpr int HistorySize(int nsample, int dim) {
+  return 2 + nsample + nsample * dim;
+}
+
+
 // total length of the resolved paths of the assets in a list which have a file
 template <typename T>
-static size_t getpathslength(std::vector<T> list) {
+static size_t getpathslength(const std::vector<T>& list) {
   size_t result = 0;
   for (const auto& element : list) {
     if (!element->File().empty()) { result += element->ResolvedFilePath().length() + 1; }
@@ -2228,7 +2340,7 @@ void mjCModel::SetSizes() {
     }
   }
 
-  // nu, nactuator, nout, na; all actuator types are currently 1x1
+  // nu, nactuator, nout, na
   for (int i = 0; i < actuators_.size(); i++) {
     nactuator++;
     nu   += actuators_[i]->ctrlnum_;
@@ -2252,8 +2364,10 @@ void mjCModel::SetSizes() {
     nflexedge      += flexes_[i]->nedge;
     nflexelem      += flexes_[i]->nelem;
     nflexelemdata  += flexes_[i]->nelem * (flexes_[i]->dim + 1);
-    nflexelemedge  += flexes_[i]->nelem * mjCFlex::kNumEdges[flexes_[i]->dim - 1];
+    nflexelemedge  += flexes_[i]->nelem * mjCFlex::kNumEdges[flexes_[i]->dim];
     nflexshelldata += (int)flexes_[i]->shell.size();
+    nflexcell      += flexes_[i]->NumCells();
+    if (flexes_[i]->interpolated && flexes_[i]->elastic2d) { nflexcagevert += flexes_[i]->nvert; }
     nflextexcoord  += (flexes_[i]->HasTexcoord() ? flexes_[i]->get_texcoord().size() / 2 : 0);
     nflexstiffness += flexes_[i]->stiffness.size();
     nflexbending   += flexes_[i]->bending.size();
@@ -2278,124 +2392,19 @@ void mjCModel::SetSizes() {
       }
       for (mjCBody* b : bodies_in_jac) { nJfe += b->dofnum; }
     }
-
-    // compute nJfv
-    std::vector<std::vector<int>> adj(flexes_[i]->nvert);
-    for (const auto& edge : flexes_[i]->edge) {
-      adj[edge.first].push_back(edge.second);
-      adj[edge.second].push_back(edge.first);
-    }
-    for (int j = 0; j < flexes_[i]->nvert; j++) {
-      std::unordered_set<int> vert_bodies;
-      vert_bodies.insert(flexes_[i]->vertbodyid[j]);
-      for (int neighbor : adj[j]) { vert_bodies.insert(flexes_[i]->vertbodyid[neighbor]); }
-      std::unordered_set<mjCBody*> bodies_in_jac;
-      for (int body_id : vert_bodies) {
-        mjCBody* b = bodies_[body_id];
-        while (b) {
-          bodies_in_jac.insert(b);
-          b = b->parent;
-        }
-      }
-      for (mjCBody* b : bodies_in_jac) { nJfv += b->dofnum; }
-    }
-  }
-
-  // bending factor sizes: symbolic reverse-Cholesky count on the (M + K_bend) pattern.
-  // Each flap couples full 3x3 blocks: its vertex bodies can have different orientations.
-  // The count must match the symbolic factorization performed in mj_setConst (asserted there).
-  std::vector<int> body_slot(bodies_.size(), -1);
-  for (int i = 0; i < nflex; i++) {
-    if (flexes_[i]->interpolated || flexes_[i]->rigid || !flexes_[i]->IsSimple()) { continue; }
-    if (flexes_[i]->dim == 2 && !flexes_[i]->bending.empty()) {
-      const mjCFlex* fl = flexes_[i];
-      for (int v = 0; v < fl->nvert; v++) {
-        int wid = bodies_[fl->vertbodyid[v]]->weldid;
-        if (bodies_[wid]->dofnum == 3) { body_slot[wid] = 1; }
-      }
-    }
-  }
-  int nfree = 0;
-  for (int b = 0; b < (int)bodies_.size(); b++) {
-    if (body_slot[b] > 0) { body_slot[b] = nfree++; }
-  }
-  if (nfree) {
-    // vertex adjacency from 4-vertex flap stencils across all qualifying flexes
-    std::vector<std::set<int>> adj(nfree);
-    for (int i = 0; i < nflex; i++) {
-      if (flexes_[i]->interpolated || flexes_[i]->rigid || !flexes_[i]->IsSimple()) { continue; }
-      if (flexes_[i]->dim == 2 && !flexes_[i]->bending.empty()) {
-        const mjCFlex*   fl = flexes_[i];
-        std::vector<int> slot(fl->nvert, -1);
-        for (int v = 0; v < fl->nvert; v++) {
-          slot[v] = body_slot[bodies_[fl->vertbodyid[v]]->weldid];
-        }
-        for (const auto& flap : fl->flaps) {
-          if (flap.vertices[3] < 0) { continue; }
-          for (int a = 0; a < 4; a++) {
-            int sa = slot[flap.vertices[a]];
-            if (sa < 0) continue;
-            for (int b = 0; b < 4; b++) {
-              int sb = slot[flap.vertices[b]];
-              if (sb >= 0 && sb != sa) { adj[sa].insert(sb); }
-            }
-          }
-        }
-      }
-    }
-
-    // Expand each off-diagonal vertex block to all coordinate pairs. Diagonal blocks are
-    // diagonal (R_b^T * R_b = I); any off-coordinate factor fill is counted symbolically.
-    int                           n = 3 * nfree;
-    std::vector<std::vector<int>> upper(n);
-    for (int s = 0; s < nfree; s++) {
-      for (int t : adj[s]) {
-        if (t > s) {
-          for (int k = 0; k < 3; k++) {
-            for (int l = 0; l < 3; l++) { upper[3 * s + k].push_back(3 * t + l); }
-          }
-        }
-      }
-    }
-    for (auto& row : upper) { std::sort(row.begin(), row.end()); }
-
-    // flatten the pattern to CSR and count fill with the engine's symbolic factorization
-    // (d == NULL: no mjData exists yet, scratch is heap-allocated)
-    std::vector<int> u_rownnz(n), u_rowadr(n), u_colind;
-    int              u_nnz = 0;
-    for (int r = 0; r < n; r++) { u_nnz += (int)upper[r].size(); }
-    u_colind.reserve(u_nnz);
-    for (int r = 0; r < n; r++) {
-      u_rownnz[r] = (int)upper[r].size();
-      u_rowadr[r] = (int)u_colind.size();
-      u_colind.insert(u_colind.end(), upper[r].begin(), upper[r].end());
-    }
-    std::vector<int> L_rownnz(n), L_rowadr(n), LT_rownnz(n), LT_rowadr(n);
-    mjtSize          nnz = mju_cholFactorSymbolic(NULL,
-                                                  L_rownnz.data(),
-                                                  L_rowadr.data(),
-                                                  NULL,
-                                                  LT_rownnz.data(),
-                                                  LT_rowadr.data(),
-                                                  NULL,
-                                                  u_rownnz.data(),
-                                                  u_rowadr.data(),
-                                                  u_colind.data(),
-                                                  n,
-                                                  NULL);
-
-    nefm0dof = n;
-    nefm0L   = nnz;
   }
 
   // sparse metric factor ordering slots, filled by mj_setConst
-  // (mj_effCholSetConst): 1D rods and, when IPC is enabled, 2D flexes use the
-  // factor; the covered vertices are disjoint dof triples
+  // (mj_effCholSetConst): 1D rods and 2D/3D flexes use the ordering; the
+  // covered vertices are disjoint dof triples
   nefmCvert = 0;
   for (int i = 0; i < nflex; i++) {
-    if (flexes_[i]->interpolated || flexes_[i]->rigid) { continue; }
-    if ((flexes_[i]->dim == 1 && !flexes_[i]->bending.empty()) ||
-        ((option.enableflags & mjENBL_IPC) && flexes_[i]->dim == 2)) {
+    if (flexes_[i]->rigid) { continue; }
+    if (flexes_[i]->interpolated) {
+      if (flexes_[i]->elastic2d) { nefmCvert += flexes_[i]->nnode; }
+      continue;
+    }
+    if ((flexes_[i]->dim == 1 && !flexes_[i]->bending.empty()) || flexes_[i]->dim >= 2) {
       nefmCvert += flexes_[i]->nvert;
     }
   }
@@ -2408,6 +2417,8 @@ void mjCModel::SetSizes() {
     nmeshface     += meshes[i]->nface();
     nmeshtexcoord += (meshes[i]->HasTexcoord() ? meshes[i]->ntexcoord() : 0);
     nmeshgraph    += meshes[i]->szgraph();
+    nmeshhullvert += meshes[i]->nhullvert();
+    nmeshhullblk  += meshes[i]->nhullblk();
     nmeshpoly     += meshes[i]->npolygon();
     nmeshpolyvert += meshes[i]->npolygonvert();
     nmeshpolymap  += meshes[i]->npolygonmap();
@@ -2426,17 +2437,22 @@ void mjCModel::SetSizes() {
 
   // nhfielddata
   for (int i = 0; i < nhfield; i++) {
+    if (nhfielddata > std::numeric_limits<int>::max()) {
+      throw mjCError(hfields[i], "hfield_adr overflows int");
+    }
     nhfielddata += static_cast<mjtSize>(hfields[i]->nrow) * hfields[i]->ncol;
   }
 
   // ntexdata
-  for (int i = 0; i < ntex; i++) {
-    const mjCTexture* tex  = textures_[i];
-    ntexdata              += static_cast<mjtSize>(tex->nchannel) * tex->width * tex->height;
-  }
+  for (int i = 0; i < ntex; i++) { ntexdata += textures_[i]->DataNum(); }
 
-  // nwrap
-  for (int i = 0; i < ntendon; i++) { nwrap += static_cast<mjtSize>(tendons_[i]->path.size()); }
+  // nwrap and ncap
+  for (int i = 0; i < ntendon; i++) {
+    nwrap += static_cast<mjtSize>(tendons_[i]->path.size());
+    for (const auto* wrap : tendons_[i]->path) {
+      if (wrap->capstan > 0) { ncap++; }
+    }
+  }
 
   // nsensordata
   for (int i = 0; i < nsensor; i++) { nsensordata += sensors_[i]->dim; }
@@ -2445,15 +2461,25 @@ void mjCModel::SetSizes() {
   nhistory = 0;
   for (int i = 0; i < actuators_.size(); i++) {
     if (actuators_[i]->nsample > 0) {
-      nhistory += 2 + actuators_[i]->nsample + actuators_[i]->nsample * actuators_[i]->ctrlnum_;
+      nhistory += HistorySize(actuators_[i]->nsample, actuators_[i]->ctrlnum_);
     }
   }
   // sensor delay: layout is [user, cursor, times(n), values(n*dim)] = 2 + n + n*dim
   for (int i = 0; i < sensors_.size(); i++) {
     if (sensors_[i]->nsample > 0) {
-      nhistory += 2 + sensors_[i]->nsample + sensors_[i]->nsample * sensors_[i]->dim;
+      nhistory += HistorySize(sensors_[i]->nsample, sensors_[i]->dim);
     }
   }
+
+  // nplastic
+  nplastic = 0;
+  for (int i = 0; i < njnt; i++) {
+    if (joints_[i]->springyield > 0) { nplastic += joints_[i]->nq(); }
+  }
+  for (int i = 0; i < ntendon; i++) {
+    if (tendons_[i]->springyield > 0) { nplastic += 2; }
+  }
+  for (int i = 0; i < nflex; i++) { nplastic += flexes_[i]->PlasticNum(); }
 
   // nnumericdata
   for (int i = 0; i < nnumeric; i++) { nnumericdata += numerics_[i]->size; }
@@ -2557,8 +2583,10 @@ void mjCModel::AutoSpringDamper(mjModel* m) {
 }
 
 
+namespace {
+
 // arguments for lengthrange thread function
-struct _LRThreadArg {
+struct LRThreadArg {
   mjModel*       m;
   mjData*        data;
   int            start;
@@ -2567,7 +2595,6 @@ struct _LRThreadArg {
   char*          error;
   int            error_sz;
 };
-typedef struct _LRThreadArg LRThreadArg;
 
 
 // thread function for lengthrange computation
@@ -2584,6 +2611,8 @@ void* LRfunc(void* arg) {
 
   return nullptr;
 }
+
+}  // namespace
 
 
 // compute actuator lengthrange
@@ -2621,13 +2650,14 @@ void mjCModel::LengthRange(mjModel* m, mjData* data) {
     cnt++;
   }
 
-  const auto nthread = NumCompilerThreads(cnt);
+  const auto    nthread    = NumCompilerThreads(cnt);
+  constexpr int kLRMsgSize = 200;
 
   // single thread
   if (!compiler.usethread || cnt < 2 || nthread < 2) {
-    char err[200];
+    char err[kLRMsgSize];
     for (int i = 0; i < m->nactuator; i++) {
-      if (!mj_setLengthRange(m, data, i, &compiler.LRopt, err, 200)) {
+      if (!mj_setLengthRange(m, data, i, &compiler.LRopt, err, kLRMsgSize)) {
         throw mjCError(0, "%s", err);
       }
     }
@@ -2637,7 +2667,7 @@ void mjCModel::LengthRange(mjModel* m, mjData* data) {
   else {
     // allocate mjData for each thread
     // using vectors to allow arbitrary number of threads without stack overflow
-    std::vector<std::vector<char>> err(nthread, std::vector<char>(200));
+    std::vector<std::vector<char>> err(nthread, std::vector<char>(kLRMsgSize));
     std::vector<mjData*>           pdata(nthread);
     pdata[0] = data;
 
@@ -2650,7 +2680,7 @@ void mjCModel::LengthRange(mjModel* m, mjData* data) {
     // prepare thread function arguments
     std::vector<LRThreadArg> arg(nthread);
     for (int i = 0; i < nthread; i++) {
-      LRThreadArg temp = {m, pdata[i], i * num, num, &compiler.LRopt, err[i].data(), 200};
+      LRThreadArg temp = {m, pdata[i], i * num, num, &compiler.LRopt, err[i].data(), kLRMsgSize};
       arg[i]           = temp;
       err[i][0]        = 0;
     }
@@ -2700,7 +2730,7 @@ static int addtolist(const std::string& input,
 
 // process names from one list: concatenate, compute addresses
 template <class T>
-static int namelist(vector<T*>& list, int adr, int* name_adr, char* names, int* map) {
+static int namelist(const vector<T*>& list, int adr, int* name_adr, char* names, int* map) {
   // compute hash map addresses
   int map_size = mjLOAD_MULTIPLE * list.size();
   for (unsigned int i = 0; i < list.size(); i++) {
@@ -2733,76 +2763,38 @@ void mjCModel::CopyNames(mjModel* m) {
   memset(m->names_map, -1, sizeof(int) * m->nnames_map);
 
   // process all lists
-  adr      = namelist(bodies_, adr, m->name_bodyadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * bodies_.size();
-
-  adr      = namelist(joints_, adr, m->name_jntadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * joints_.size();
-
-  adr      = namelist(geoms_, adr, m->name_geomadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * geoms_.size();
-
-  adr      = namelist(sites_, adr, m->name_siteadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * sites_.size();
-
-  adr      = namelist(cameras_, adr, m->name_camadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * cameras_.size();
-
-  adr      = namelist(lights_, adr, m->name_lightadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * lights_.size();
-
-  adr      = namelist(flexes_, adr, m->name_flexadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * flexes_.size();
-
-  adr      = namelist(meshes, adr, m->name_meshadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * meshes.size();
-
-  adr      = namelist(skins_, adr, m->name_skinadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * skins_.size();
-
-  adr      = namelist(hfields, adr, m->name_hfieldadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * hfields.size();
-
-  adr      = namelist(textures_, adr, m->name_texadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * textures_.size();
-
-  adr      = namelist(materials_, adr, m->name_matadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * materials_.size();
+  auto copy = [&](auto& list, int* name_adr) {
+    adr      = namelist(list, adr, name_adr, m->names, map_adr);
+    map_adr += mjLOAD_MULTIPLE * list.size();
+  };
+  copy(bodies_, m->name_bodyadr);
+  copy(joints_, m->name_jntadr);
+  copy(geoms_, m->name_geomadr);
+  copy(sites_, m->name_siteadr);
+  copy(cameras_, m->name_camadr);
+  copy(lights_, m->name_lightadr);
+  copy(flexes_, m->name_flexadr);
+  copy(meshes, m->name_meshadr);
+  copy(skins_, m->name_skinadr);
+  copy(hfields, m->name_hfieldadr);
+  copy(textures_, m->name_texadr);
+  copy(materials_, m->name_matadr);
 
   // the model holds pairs and excludes in the order of their ids, not of the lists
-  std::vector<mjCPair*> pairs  = orderbyid(pairs_);
-  adr                          = namelist(pairs, adr, m->name_pairadr, m->names, map_adr);
-  map_adr                     += mjLOAD_MULTIPLE * pairs_.size();
-
+  std::vector<mjCPair*> pairs = orderbyid(pairs_);
+  copy(pairs, m->name_pairadr);
   std::vector<mjCBodyPair*> excludes = orderbyid(excludes_);
-  adr      = namelist(excludes, adr, m->name_excludeadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * excludes_.size();
+  copy(excludes, m->name_excludeadr);
 
-  adr      = namelist(equalities_, adr, m->name_eqadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * equalities_.size();
-
-  adr      = namelist(tendons_, adr, m->name_tendonadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * tendons_.size();
-
-  adr      = namelist(actuators_, adr, m->name_actuatoradr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * actuators_.size();
-
-  adr      = namelist(sensors_, adr, m->name_sensoradr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * sensors_.size();
-
-  adr      = namelist(numerics_, adr, m->name_numericadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * numerics_.size();
-
-  adr      = namelist(texts_, adr, m->name_textadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * texts_.size();
-
-  adr      = namelist(tuples_, adr, m->name_tupleadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * tuples_.size();
-
-  adr      = namelist(keys_, adr, m->name_keyadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * keys_.size();
-
-  adr = namelist(plugins_, adr, m->name_pluginadr, m->names, map_adr);
+  copy(equalities_, m->name_eqadr);
+  copy(tendons_, m->name_tendonadr);
+  copy(actuators_, m->name_actuatoradr);
+  copy(sensors_, m->name_sensoradr);
+  copy(numerics_, m->name_numericadr);
+  copy(texts_, m->name_textadr);
+  copy(tuples_, m->name_tupleadr);
+  copy(keys_, m->name_keyadr);
+  copy(plugins_, m->name_pluginadr);
 
   // check size, SHOULD NOT OCCUR
   if (adr != nnames) {
@@ -2812,7 +2804,7 @@ void mjCModel::CopyNames(mjModel* m) {
 
 // process paths from one list: concatenate resolved paths, compute addresses
 template <class T>
-static int pathlist(vector<T*>& list, int adr, int* path_adr, char* paths) {
+static int pathlist(const vector<T*>& list, int adr, int* path_adr, char* paths) {
   for (unsigned int i = 0; i < list.size(); ++i) {
     path_adr[i] = -1;
     if (!list[i] || list[i]->File().empty()) { continue; }
@@ -2845,12 +2837,33 @@ void mjCModel::CopyPaths(mjModel* m) {
 }
 
 
+// copy compiled BVH arrays into mjModel; meshes copy static AABBs and value node ids
+template <typename Tree>
+static void CopyBVH(mjModel* m, Tree&& tree, int bvh_adr, bool copy_aabb, bool use_nodeid_ptr) {
+  int nbvh = tree.Nbvh();
+  if (!nbvh) { return; }
+  if (copy_aabb) {
+    memcpy(m->bvh_aabb + 6 * bvh_adr, tree.Bvh().data(), 6 * nbvh * sizeof(mjtNum));
+  }
+  memcpy(m->bvh_child + 2 * bvh_adr, tree.Child().data(), 2 * nbvh * sizeof(int));
+  memcpy(m->bvh_depth + bvh_adr, tree.Level().data(), nbvh * sizeof(int));
+  for (int j = 0; j < nbvh; j++) {
+    if (use_nodeid_ptr) {
+      m->bvh_nodeid[j + bvh_adr] = tree.Nodeidptr(j) ? *(tree.Nodeidptr(j)) : -1;
+    } else {
+      m->bvh_nodeid[j + bvh_adr] = tree.Nodeid(j) > -1 ? tree.Nodeid(j) : -1;
+    }
+  }
+}
+
+
 // copy objects inside kinematic tree
 void mjCModel::CopyTree(mjModel* m) {
-  int jntadr  = 0;  // addresses in global arrays
-  int dofadr  = 0;
-  int qposadr = 0;
-  int bvh_adr = 0;
+  int jntadr     = 0;  // addresses in global arrays
+  int dofadr     = 0;
+  int qposadr    = 0;
+  int bvh_adr    = 0;
+  int plasticadr = 0;
 
   m->body_sameframe[0] = mjSAMEFRAME_BODY;
 
@@ -2882,15 +2895,7 @@ void mjCModel::CopyTree(mjModel* m) {
     // bounding volume hierarchy
     m->body_bvhadr[i] = pb->tree.Nbvh() ? bvh_adr : -1;
     m->body_bvhnum[i] = pb->tree.Nbvh();
-    if (pb->tree.Nbvh()) {
-      memcpy(m->bvh_child + 2 * bvh_adr,
-             pb->tree.Child().data(),
-             2 * pb->tree.Nbvh() * sizeof(int));
-      memcpy(m->bvh_depth + bvh_adr, pb->tree.Level().data(), pb->tree.Nbvh() * sizeof(int));
-      for (int i = 0; i < pb->tree.Nbvh(); i++) {
-        m->bvh_nodeid[i + bvh_adr] = pb->tree.Nodeidptr(i) ? *(pb->tree.Nodeidptr(i)) : -1;
-      }
-    }
+    CopyBVH(m, pb->tree, bvh_adr, /*copy_aabb=*/false, /*use_nodeid_ptr=*/true);
     bvh_adr += pb->tree.Nbvh();
 
     // count free joints
@@ -2930,15 +2935,17 @@ void mjCModel::CopyTree(mjModel* m) {
     if (m->body_parentid[i] > 0) { m->body_simple[m->body_parentid[i]] = 0; }
 
     // loop over joints for this body
-    int rotfound = 0;
     for (int j = 0; j < (int)pb->joints.size(); j++) {
       // get pointer and id
       mjCJoint* pj  = pb->joints[j];
       int       jid = pj->id;
 
       // set joint fields
-      m->jnt_type[jid]          = pj->type;
-      m->jnt_group[jid]         = pj->group;
+      m->jnt_type[jid]       = pj->type;
+      m->jnt_group[jid]      = pj->group;
+      m->jnt_plasticadr[jid] = pj->springyield > 0 ? plasticadr : -1;
+      pj->plasticadr_        = m->jnt_plasticadr[jid];
+      if (pj->springyield > 0) { plasticadr += pj->nq(); }
       m->jnt_limited[jid]       = (mjtBool)pj->is_limited();
       m->jnt_actfrclimited[jid] = (mjtBool)pj->is_actfrclimited();
       m->jnt_actgravcomp[jid]   = pj->actgravcomp;
@@ -2949,25 +2956,13 @@ void mjCModel::CopyTree(mjModel* m) {
       mjuu_copyvec(m->jnt_axis + 3 * jid, pj->axis, 3);
       m->jnt_stiffness[jid] = (mjtNum)pj->stiffness[0];
       mjuu_copyvec(m->jnt_stiffnesspoly + mjNPOLY * jid, pj->stiffness + 1, mjNPOLY);
+      m->jnt_springyield[jid] = (mjtNum)pj->springyield;
       mjuu_copyvec(m->jnt_range + 2 * jid, pj->range, 2);
       mjuu_copyvec(m->jnt_actfrcrange + 2 * jid, pj->actfrcrange, 2);
       mjuu_copyvec(m->jnt_solref + mjNREF * jid, pj->solref_limit, mjNREF);
       mjuu_copyvec(m->jnt_solimp + mjNIMP * jid, pj->solimp_limit, mjNIMP);
       m->jnt_margin[jid] = (mjtNum)pj->margin;
       mjuu_copyvec(m->jnt_user + nuser_jnt * jid, pj->get_userdata().data(), nuser_jnt);
-
-      // not simple if: rotation already found, or pos not zero, or mis-aligned axis
-      bool axis_aligned = ((std::abs(pj->axis[0]) > mjEPS) +
-                           (std::abs(pj->axis[1]) > mjEPS) +
-                           (std::abs(pj->axis[2]) > mjEPS)) == 1;
-      if (rotfound ||
-          !IsNullPose(m->jnt_pos + 3 * jid) ||
-          ((pj->type == mjJNT_HINGE || pj->type == mjJNT_SLIDE) && !axis_aligned)) {
-        m->body_simple[i] = 0;
-      }
-
-      // mark rotation
-      if (pj->type == mjJNT_BALL || pj->type == mjJNT_HINGE) { rotfound = 1; }
 
       // set qpos0 and qpos_spring, check type
       switch (pj->type) {
@@ -3020,16 +3015,8 @@ void mjCModel::CopyTree(mjModel* m) {
       qposadr += pj->nq();
     }
 
-    // simple body with sliders and no rotational dofs: promote to simple level 2
-    if (m->body_simple[i] && m->body_dofnum[i]) {
-      m->body_simple[i] = 2;
-      for (int j = 0; j < (int)pb->joints.size(); j++) {
-        if (pb->joints[j]->type != mjJNT_SLIDE) {
-          m->body_simple[i] = 1;
-          break;
-        }
-      }
-    }
+    // classify simple body by joints (demote if incompatible, promote sliders-only to level 2)
+    if (m->body_simple[i]) { m->body_simple[i] = SimpleBodyLevel(pb); }
 
     // loop over geoms for this body
     for (int j = 0; j < (int)pb->geoms.size(); j++) {
@@ -3050,15 +3037,15 @@ void mjCModel::CopyTree(mjModel* m) {
       } else {
         m->geom_dataid[gid] = -1;
       }
-      m->geom_matid[gid]    = pg->matid;
-      m->geom_group[gid]    = pg->group;
-      m->geom_priority[gid] = pg->priority;
+      m->geom_matid[gid]      = pg->matid;
+      m->geom_group[gid]      = pg->group;
+      m->geom_priority[gid]   = pg->priority;
+      m->geom_castshadow[gid] = (mjtBool)pg->castshadow;
       mjuu_copyvec(m->geom_size + 3 * gid, pg->size, 3);
       mjuu_copyvec(m->geom_aabb + 6 * gid, pg->aabb, 6);
       mjuu_copyvec(m->geom_pos + 3 * gid, pg->pos, 3);
       mjuu_copyvec(m->geom_quat + 4 * gid, pg->quat, 4);
       mjuu_copyvec(m->geom_friction + 3 * gid, pg->friction, 3);
-      m->geom_solmix[gid] = (mjtNum)pg->solmix;
       mjuu_copyvec(m->geom_solref + mjNREF * gid, pg->solref, mjNREF);
       mjuu_copyvec(m->geom_solimp + mjNIMP * gid, pg->solimp, mjNIMP);
       m->geom_margin[gid] = (mjtNum)pg->margin;
@@ -3111,6 +3098,7 @@ void mjCModel::CopyTree(mjModel* m) {
       m->cam_output[cid] = pc->output;
       mjuu_copyvec(m->cam_sensorsize + 2 * cid, pc->sensor_size, 2);
       mjuu_copyvec(m->cam_intrinsic + 4 * cid, pc->intrinsic, 4);
+      mjuu_copyvec(m->cam_distortion + mjNDISTCOEF * cid, pc->distortion, mjNDISTCOEF);
       mjuu_copyvec(m->cam_user + nuser_cam * cid, pc->get_userdata().data(), nuser_cam);
     }
 
@@ -3147,18 +3135,18 @@ void mjCModel::CopyTree(mjModel* m) {
   if (nv != dofadr) { throw mjCError(0, "unexpected number of DOFs"); }
 
   // count kinematic trees under world body, compute dof_treeid
-  int ntree = 0;
+  int tree_count = 0;
   for (int i = 0; i < nv; i++) {
-    if (m->dof_parentid[i] == -1) { ntree++; }
-    m->dof_treeid[i] = ntree - 1;
+    if (m->dof_parentid[i] == -1) { tree_count++; }
+    m->dof_treeid[i] = tree_count - 1;
   }
 
   // check number of trees constructed, SHOULD NOT OCCUR
-  if (ntree != m->ntree) {
+  if (tree_count != m->ntree) {
     throw mjCError(0,
                    "unexpected number of TREEs. Counted %d, expected %d",
                    nullptr,
-                   ntree,
+                   tree_count,
                    m->ntree);
   }
 
@@ -3191,18 +3179,7 @@ void mjCModel::CopyTree(mjModel* m) {
   }
 
   // recompute nM and dof_Madr given m.dof_parentid, validate
-  int nM_post = 0;
-  for (int i = 0; i < nv; i++) {
-    // set address of this dof
-    m->dof_Madr[i] = nM_post;
-
-    // count ancestor dofs including self
-    int j = i;
-    while (j >= 0) {
-      nM_post++;
-      j = m->dof_parentid[j];
-    }
-  }
+  int nM_post = CountMassNonzeros(m->dof_parentid, nv, m->dof_Madr);
   if (nM_post != nM) throw mjCError(0, "nM mismatch: pre %d, post %d", nullptr, nM, nM_post);
 
   // recompute nD, validate
@@ -3212,17 +3189,7 @@ void mjCModel::CopyTree(mjModel* m) {
   // bodies_[]->subtreedofs already computed in ComputeSparseSizes
 
   // recompute nB given {body->subtreedofs, body->dofnum, body->parent}, validate
-  int nB_post = 0;
-  for (int i = 0; i < nbody; i++) {
-    // add subtree dofs (including self)
-    nB_post += bodies_[i]->subtreedofs;
-    // add dofs in ancestor bodies
-    int j = bodies_[i]->parent ? bodies_[i]->parent->id : 0;
-    while (j > 0) {
-      nB_post += bodies_[j]->dofnum;
-      j        = bodies_[j]->parent ? bodies_[j]->parent->id : 0;
-    }
-  }
+  int nB_post = CountBodyJacobianNonzeros();
   if (nB_post != nB) throw mjCError(0, "nB mismatch: pre %d, post %d", nullptr, nB, nB_post);
 }
 
@@ -3243,12 +3210,9 @@ void mjCModel::CopyPlugins(mjModel* m) {
   // query and set plugin-related information
   {
     // set actuator_plugin to the plugin instance ID
-    std::vector<std::vector<int>> plugin_to_actuators(nplugin);
     for (int i = 0; i < nactuator; ++i) {
       if (actuators_[i]->plugin.active) {
-        int actuator_plugin   = static_cast<mjCPlugin*>(actuators_[i]->plugin.element)->id;
-        m->actuator_plugin[i] = actuator_plugin;
-        plugin_to_actuators[actuator_plugin].push_back(i);
+        m->actuator_plugin[i] = static_cast<mjCPlugin*>(actuators_[i]->plugin.element)->id;
       } else {
         m->actuator_plugin[i] = -1;
       }
@@ -3298,11 +3262,11 @@ void mjCModel::CopyPlugins(mjModel* m) {
           if (!plugin->nsensordata) {
             mju_error("`nsensordata` is null for plugin at slot %d", m->plugin[i]);
           }
-          int nsensordata = plugin->nsensordata(m, i, sensor_id);
+          int sensor_dim = plugin->nsensordata(m, i, sensor_id);
 
-          sensors_[sensor_id]->dim        = nsensordata;
+          sensors_[sensor_id]->dim        = sensor_dim;
           sensors_[sensor_id]->needstage  = static_cast<mjtStage>(plugin->needstage);
-          this->nsensordata              += nsensordata;
+          this->nsensordata              += sensor_dim;
         }
       }
     }
@@ -3319,20 +3283,21 @@ int mjCModel::CountTendonDofs(const mjModel* m, int id) {
   int adr = m->tendon_adr[id];
   int num = m->tendon_num[id];
 
-  if (m->wrap_type[adr] == mjWRAP_JOINT) { return num; }
+  if (m->tendon_type[id] == mjTENDON_FIXED) { return num; }
 
-  std::fill(dof_used.begin(), dof_used.end(), false);
+  // find lowest common ancestor of all wrap object bodies
+  int lca = -1;
   for (int j = 0; j < num; j++) {
-    int type   = m->wrap_type[adr + j];
-    int bodyid = -1;
-    if (type == mjWRAP_SITE) {
-      bodyid = m->site_bodyid[m->wrap_objid[adr + j]];
-    } else if (type == mjWRAP_SPHERE || type == mjWRAP_CYLINDER) {
-      bodyid = m->geom_bodyid[m->wrap_objid[adr + j]];
-    }
-    if (bodyid > 0) {
+    int bodyid = mj_wrapBodyId(m, adr + j);
+    if (bodyid >= 0) { lca = lca < 0 ? bodyid : mj_bodyLCA(m, lca, bodyid); }
+  }
+  if (lca < 0) { lca = 0; }
+
+  for (int j = 0; j < num; j++) {
+    int bodyid = mj_wrapBodyId(m, adr + j);
+    if (bodyid > lca) {
       int bid = bodyid;
-      while (bid > 0) {
+      while (bid > lca) {
         int bdofadr = m->body_dofadr[bid];
         int bdofnum = m->body_dofnum[bid];
         for (int k = 0; k < bdofnum; k++) { dof_used[bdofadr + k] = true; }
@@ -3380,9 +3345,8 @@ int mjCModel::CountNJmom(const mjModel* m) {
         }
         break;
       case mjTRN_SLIDERCRANK: {
-        int              id_slider = m->actuator_trnid[2 * i + 1];
-        std::vector<int> chain(m->nv);
-        count += mj_mergeChain(m, chain.data(), m->site_bodyid[id], m->site_bodyid[id_slider], 0);
+        int id_slider = m->actuator_trnid[2 * i + 1];
+        count += mj_mergeChain(m, nullptr, m->site_bodyid[id], m->site_bodyid[id_slider], 0);
       } break;
 
       case mjTRN_TENDON:
@@ -3392,9 +3356,7 @@ int mjCModel::CountNJmom(const mjModel* m) {
       case mjTRN_SITE: {
         int refid    = m->actuator_trnid[2 * i + 1];
         int ref_body = refid >= 0 ? m->site_bodyid[refid] : 0;
-
-        std::vector<int> chain(m->nv);
-        count += mj_mergeChain(m, chain.data(), m->site_bodyid[id], ref_body, /*flg_skipcommon=*/1);
+        count += mj_mergeChain(m, nullptr, m->site_bodyid[id], ref_body, /*flg_skipcommon=*/1);
       } break;
 
       case mjTRN_BODY:
@@ -3404,19 +3366,8 @@ int mjCModel::CountNJmom(const mjModel* m) {
       default:
         // SHOULD NOT OCCUR
         throw mjCError(0, "unknown transmission type");
-        break;
     }
   }
-  return count;
-}
-
-// compute non-zeros in ten_J matrix
-int mjCModel::CountNJten(const mjModel* m) {
-  int ntendon = m->ntendon;
-
-  int count = 0;
-  for (int i = 0; i < ntendon; i++) { count += CountTendonDofs(m, i); }
-
   return count;
 }
 
@@ -3427,7 +3378,7 @@ void mjCModel::CopyObjects(mjModel* m) {
   std::vector<mjCHField*> hfields = CompiledHFields();
   mjtSize adr, bone_adr, vert_adr, node_adr, normal_adr, face_adr, texcoord_adr, oct_adr;
   mjtSize stiffness_adr, bending_adr;
-  mjtSize edge_adr, elem_adr, elemdata_adr, elemedge_adr, shelldata_adr;
+  mjtSize edge_adr, elem_adr, elemdata_adr, elemedge_adr, shelldata_adr, cell_adr;
   mjtSize bonevert_adr, graph_adr, data_adr, bvh_adr;
   mjtSize poly_adr, polymap_adr, polyvert_adr;
 
@@ -3447,15 +3398,17 @@ void mjCModel::CopyObjects(mjModel* m) {
   }
 
   // meshes
-  oct_adr      = 0;
-  vert_adr     = 0;
-  normal_adr   = 0;
-  texcoord_adr = 0;
-  face_adr     = 0;
-  graph_adr    = 0;
-  poly_adr     = 0;
-  polyvert_adr = 0;
-  polymap_adr  = 0;
+  oct_adr          = 0;
+  vert_adr         = 0;
+  normal_adr       = 0;
+  texcoord_adr     = 0;
+  face_adr         = 0;
+  graph_adr        = 0;
+  int hullvert_adr = 0;
+  int hullblk_adr  = 0;
+  poly_adr         = 0;
+  polyvert_adr     = 0;
+  polymap_adr      = 0;
   for (int i = 0; i < nmesh; i++) {
     // get pointer
     mjCMesh* pme = meshes[i];
@@ -3472,6 +3425,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->mesh_faceadr[i]     = face_adr;
     m->mesh_facenum[i]     = pme->nface();
     m->mesh_graphadr[i]    = (pme->szgraph() ? graph_adr : -1);
+    m->mesh_hullvertadr[i] = (pme->nhullvert() ? hullvert_adr : -1);
     m->mesh_bvhnum[i]      = pme->tree().Nbvh();
     m->mesh_bvhadr[i]      = pme->tree().Nbvh() ? bvh_adr : -1;
     m->mesh_octnum[i]      = pme->octree().NumNodes();
@@ -3502,7 +3456,7 @@ void mjCModel::CopyObjects(mjModel* m) {
       const int*   graph         = m->mesh_graph + graph_adr;
       int          numgraphvert  = graph[0];
       const int*   vert_globalid = graph + 2 + numgraphvert;
-      const float* verts         = m->mesh_vert + 3 * vert_adr;
+      const float* verts         = m->mesh_vert + 3 * (mjtSize)vert_adr;
 
       // map the 27 features (8 vertices, 6 faces, 12 edges) of a unit cube to the farthest
       // vertex in the mesh
@@ -3527,6 +3481,48 @@ void mjCModel::CopyObjects(mjModel* m) {
           }
         }
       }
+
+      // build 4-wide SoA edge blocks for SIMD hill-climbing (skip small meshes)
+      if (pme->nhullvert()) {
+        const int* vert_edgeadr = graph + 2;
+        const int* edge_localid = graph + 2 + 2 * numgraphvert;
+        int*       hullblk      = m->mesh_hullblk + 2 * (mjtSize)hullvert_adr;
+        for (int local_id = 0; local_id < numgraphvert; local_id++) {
+          int b0  = hullblk_adr;
+          int e0  = vert_edgeadr[local_id];
+          int deg = 0;
+          while (edge_localid[e0 + deg] >= 0) deg++;
+          int   ug = vert_globalid[local_id];
+          float ux = verts[3 * ug + 0];
+          float uy = verts[3 * ug + 1];
+          float uz = verts[3 * ug + 2];
+
+          // pack neighbors into 4-wide SoA blocks [x4, y4, z4]
+          for (int off = 0; off < deg; off += 4) {
+            float* ev = m->mesh_hulledge_vert + 12 * (mjtSize)hullblk_adr;
+            int*   ei = m->mesh_hulledge_id + 4 * (mjtSize)hullblk_adr;
+            for (int k = 0; k < 4; k++) {
+              if (off + k < deg) {
+                int nb    = edge_localid[e0 + off + k];
+                int ng    = vert_globalid[nb];
+                ev[0 + k] = verts[3 * ng + 0];
+                ev[4 + k] = verts[3 * ng + 1];
+                ev[8 + k] = verts[3 * ng + 2];
+                ei[k]     = nb;
+              } else {
+                // pad tail lanes with owner vertex (dot <= current max, preserves exact argmax)
+                ev[0 + k] = ux;
+                ev[4 + k] = uy;
+                ev[8 + k] = uz;
+                ei[k]     = local_id;
+              }
+            }
+            hullblk_adr++;
+          }
+          hullblk[2 * local_id + 0] = b0;
+          hullblk[2 * local_id + 1] = hullblk_adr;
+        }
+      }
     }
 
     pme->CopyPolygonNormals(m->mesh_polynormal + 3 * poly_adr);
@@ -3540,18 +3536,7 @@ void mjCModel::CopyObjects(mjModel* m) {
                         polymap_adr);
 
     // copy bvh data
-    if (pme->tree().Nbvh()) {
-      memcpy(m->bvh_aabb + 6 * bvh_adr,
-             pme->tree().Bvh().data(),
-             6 * pme->tree().Nbvh() * sizeof(mjtNum));
-      memcpy(m->bvh_child + 2 * bvh_adr,
-             pme->tree().Child().data(),
-             2 * pme->tree().Nbvh() * sizeof(int));
-      memcpy(m->bvh_depth + bvh_adr, pme->tree().Level().data(), pme->tree().Nbvh() * sizeof(int));
-      for (int j = 0; j < pme->tree().Nbvh(); j++) {
-        m->bvh_nodeid[j + bvh_adr] = pme->tree().Nodeid(j) > -1 ? pme->tree().Nodeid(j) : -1;
-      }
-    }
+    CopyBVH(m, pme->tree(), bvh_adr, /*copy_aabb=*/true, /*use_nodeid_ptr=*/false);
 
     // copy octree data
     if (pme->octree().NumNodes()) {
@@ -3570,21 +3555,31 @@ void mjCModel::CopyObjects(mjModel* m) {
     texcoord_adr += (pme->HasTexcoord() ? pme->ntexcoord() : 0);
     face_adr     += pme->nface();
     graph_adr    += pme->szgraph();
+    hullvert_adr += pme->nhullvert();
     bvh_adr      += pme->tree().Nbvh();
     oct_adr      += pme->octree().NumNodes();
   }
 
   // flexes
-  vert_adr      = 0;
-  node_adr      = 0;
-  edge_adr      = 0;
-  elem_adr      = 0;
-  elemdata_adr  = 0;
-  elemedge_adr  = 0;
-  shelldata_adr = 0;
-  texcoord_adr  = 0;
-  stiffness_adr = 0;
-  bending_adr   = 0;
+  vert_adr         = 0;
+  node_adr         = 0;
+  edge_adr         = 0;
+  elem_adr         = 0;
+  elemdata_adr     = 0;
+  elemedge_adr     = 0;
+  shelldata_adr    = 0;
+  cell_adr         = 0;
+  int cagevert_adr = 0;
+  texcoord_adr     = 0;
+  stiffness_adr    = 0;
+  bending_adr      = 0;
+  int flex_padr    = 0;
+  for (int i = 0; i < njnt; i++) {
+    if (joints_[i]->springyield > 0) { flex_padr += joints_[i]->nq(); }
+  }
+  for (int i = 0; i < ntendon; i++) {
+    if (tendons_[i]->springyield > 0) { flex_padr += 2; }
+  }
   for (int i = 0; i < nflex; i++) {
     // get pointer
     mjCFlex* pfl = flexes_[i];
@@ -3593,10 +3588,9 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->flex_contype[i]     = pfl->contype;
     m->flex_conaffinity[i] = pfl->conaffinity;
     m->flex_condim[i]      = pfl->condim;
-    m->flex_matid[i]       = pfl->matid;
-    m->flex_group[i]       = pfl->group;
-    m->flex_priority[i]    = pfl->priority;
-    m->flex_solmix[i]      = (mjtNum)pfl->solmix;
+    memcpy(m->flex_matid + elem_adr, pfl->elemmatid_.data(), pfl->nelem * sizeof(int));
+    m->flex_group[i]    = pfl->group;
+    m->flex_priority[i] = pfl->priority;
     mjuu_copyvec(m->flex_solref + mjNREF * i, pfl->solref, mjNREF);
     mjuu_copyvec(m->flex_solimp + mjNIMP * i, pfl->solimp, mjNIMP);
     m->flex_radius[i] = (mjtNum)pfl->radius;
@@ -3623,7 +3617,16 @@ void mjCModel::CopyObjects(mjModel* m) {
                    pfl->bending.data(),
                    pfl->bending.size());
     }
-    m->flex_damping[i] = (mjtNum)pfl->damping;
+    m->flex_damping[i]     = (mjtNum)pfl->damping;
+    m->flex_viscosity[i]   = (mjtNum)pfl->viscosity;
+    m->flex_restdensity[i] = (mjtNum)pfl->restdensity;
+    mjuu_copyvec(m->flex_yield + 2 * i, pfl->stressyield, 2);
+    int flex_pnum           = pfl->PlasticNum();
+    m->flex_plasticadr[i]   = flex_pnum > 0 ? flex_padr : -1;
+    m->flex_plasticmode[i]  = flex_pnum > 0 ? pfl->PlasticMode() : 0;
+    pfl->plasticadr_        = m->flex_plasticadr[i];
+    pfl->plasticnum_        = flex_pnum;
+    flex_padr              += flex_pnum;
 
     // set fields: mesh-like
     m->flex_dim[i]          = pfl->dim;
@@ -3635,8 +3638,8 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->flex_edgenum[i]      = pfl->nedge;
     m->flex_elemadr[i]      = elem_adr;
     m->flex_elemdataadr[i]  = elemdata_adr;
-    m->flex_elemedgeadr[i]  = elemedge_adr;
-    m->flex_shellnum[i]     = (int)pfl->shell.size() / pfl->dim;
+    m->flex_elemedgeadr[i]  = (pfl->dim > 0 && pfl->nelem > 0) ? elemedge_adr : -1;
+    m->flex_shellnum[i]     = pfl->dim > 0 ? (int)pfl->shell.size() / pfl->dim : 0;
     m->flex_shelldataadr[i] = m->flex_shellnum[i] ? shelldata_adr : -1;
     if (pfl->texcoord_.empty()) {
       m->flex_texcoordadr[i] = -1;
@@ -3654,9 +3657,11 @@ void mjCModel::CopyObjects(mjModel* m) {
     }
     m->flex_elemnum[i] = pfl->nelem;
     memcpy(m->flex_elem + elemdata_adr, pfl->elem_.data(), pfl->elem_.size() * sizeof(int));
-    memcpy(m->flex_elemedge + elemedge_adr,
-           pfl->edgeidx_.data(),
-           pfl->edgeidx_.size() * sizeof(int));
+    if (!pfl->edgeidx_.empty()) {
+      memcpy(m->flex_elemedge + elemedge_adr,
+             pfl->edgeidx_.data(),
+             pfl->edgeidx_.size() * sizeof(int));
+    }
     memcpy(m->flex_elemlayer + elem_adr, pfl->elemlayer.data(), pfl->nelem * sizeof(int));
     if (m->flex_shellnum[i]) {
       memcpy(m->flex_shell + shelldata_adr, pfl->shell.data(), pfl->shell.size() * sizeof(int));
@@ -3668,7 +3673,9 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->flex_flatskin[i]      = pfl->flatskin;
     m->flex_selfcollide[i]   = pfl->selfcollide;
     m->flex_activelayers[i]  = pfl->activelayers;
-    m->flex_passive[i]       = pfl->passive;
+    m->flex_adhesion[i]      = (mjtNum)pfl->adhesion;
+    m->flex_adhesionside[i]  = pfl->adhesionside;
+    m->flex_ipc[i]           = pfl->ipc;
     m->flex_bvhnum[i]        = pfl->tree.Nbvh();
     m->flex_bvhadr[i]        = pfl->tree.Nbvh() ? bvh_adr : -1;
 
@@ -3680,10 +3687,6 @@ void mjCModel::CopyObjects(mjModel* m) {
           m->flex_edgeequality[i] = 1;
           break;
         }
-        if (equalities_[k]->type == mjEQ_FLEXVERT) {
-          m->flex_edgeequality[i] = 2;
-          break;
-        }
         if (equalities_[k]->type == mjEQ_FLEXSTRAIN) {
           m->flex_edgeequality[i] = 3;
           break;
@@ -3691,7 +3694,8 @@ void mjCModel::CopyObjects(mjModel* m) {
       }
     }
 
-    if (!pfl->rigid &&
+    if (pfl->dim > 0 &&
+        !pfl->rigid &&
         m->flex_edgeequality[i] == 0 &&
         !pfl->edgestiffness &&
         !pfl->edgedamping &&
@@ -3705,15 +3709,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     }
 
     // copy bvh data (flex aabb computed dynamically in mjData)
-    if (pfl->tree.Nbvh()) {
-      memcpy(m->bvh_child + 2 * bvh_adr,
-             pfl->tree.Child().data(),
-             2 * pfl->tree.Nbvh() * sizeof(int));
-      memcpy(m->bvh_depth + bvh_adr, pfl->tree.Level().data(), pfl->tree.Nbvh() * sizeof(int));
-      for (int i = 0; i < pfl->tree.Nbvh(); i++) {
-        m->bvh_nodeid[i + bvh_adr] = pfl->tree.Nodeidptr(i) ? *(pfl->tree.Nodeidptr(i)) : -1;
-      }
-    }
+    CopyBVH(m, pfl->tree, bvh_adr, /*copy_aabb=*/false, /*use_nodeid_ptr=*/true);
 
     // copy or set vert
     if (pfl->centered && !pfl->interpolated) {
@@ -3732,6 +3728,40 @@ void mjCModel::CopyObjects(mjModel* m) {
     // copy vert0 and vertcell
     mjuu_copyvec(m->flex_vert0 + 3 * vert_adr, pfl->vert0_.data(), 3 * pfl->nvert);
     memcpy(m->flex_vertcell + vert_adr, pfl->vertcell_.data(), pfl->nvert * sizeof(int));
+
+    // copy empty cell flags (volume) or quad diagonal split flags (shell)
+    int ncell          = pfl->NumCells();
+    m->flex_celladr[i] = ncell ? cell_adr : -1;
+    if (pfl->interpolated && pfl->elastic2d) {
+      bool has_cage_diag = (int)pfl->cage_diag_.size() == ncell;
+      for (int k = 0; k < ncell; k++) {
+        m->flex_cellempty[cell_adr + k] = 0;
+        m->flex_cagediag[cell_adr + k]  = has_cage_diag ? pfl->cage_diag_[k] : 0;
+      }
+    } else {
+      bool has_cell_empty = (int)pfl->cell_empty.size() == ncell;
+      for (int k = 0; k < ncell; k++) {
+        m->flex_cellempty[cell_adr + k] = has_cell_empty && pfl->cell_empty[k];
+        m->flex_cagediag[cell_adr + k]  = 0;
+      }
+    }
+    cell_adr += ncell;
+
+    // copy shell cage vertex binding (shell mode only)
+    if (pfl->interpolated && pfl->elastic2d) {
+      m->flex_cagevertadr[i] = pfl->nvert ? cagevert_adr : -1;
+      if (pfl->nvert) {
+        memcpy(m->flex_vertnode + 4 * cagevert_adr,
+               pfl->vertnode_.data(),
+               4 * pfl->nvert * sizeof(int));
+        mjuu_copyvec(m->flex_vertweight + 4 * cagevert_adr,
+                     pfl->vertweight_.data(),
+                     4 * pfl->nvert);
+      }
+      cagevert_adr += pfl->nvert;
+    } else {
+      m->flex_cagevertadr[i] = -1;
+    }
 
     // copy node0
     mjuu_copyvec(m->flex_node0 + 3 * node_adr, pfl->node0_.data(), 3 * pfl->nnode);
@@ -3757,14 +3787,6 @@ void mjCModel::CopyObjects(mjModel* m) {
     // set interpolation type: positive = volumetric, negative = shell mode
     m->flex_interp[i] = pfl->spec.elastic2d ? -pfl->spec.order : pfl->spec.order;
 
-    if (m->flex_passive[i] && (m->flex_rigid[i] || m->flex_dim[i] < 2)) {
-      AddWarning("flex '" +
-                     pfl->name +
-                     "' has passive contact, which is not supported for rigid "
-                     "or 1D flexes: attribute ignored",
-                 pfl);
-    }
-
     // set cell count for multi-cell finite cell method
     m->flex_cellnum[3 * i + 0] = pfl->spec.cellcount[0];
     m->flex_cellnum[3 * i + 1] = pfl->spec.cellcount[1];
@@ -3774,7 +3796,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     for (int k = 0; k < pfl->nedge; k++) {
       m->flex_edge[2 * (edge_adr + k)]     = pfl->edge[k].first;
       m->flex_edge[2 * (edge_adr + k) + 1] = pfl->edge[k].second;
-      if (pfl->dim == 2 && (pfl->elastic2d == 1 || pfl->elastic2d == 3)) {
+      if (pfl->dim == 2 && !pfl->flaps.empty()) {
         m->flex_edgeflap[2 * (edge_adr + k) + 0] = pfl->flaps[k].vertices[2];
         m->flex_edgeflap[2 * (edge_adr + k) + 1] = pfl->flaps[k].vertices[3];
       } else {
@@ -3802,7 +3824,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     edge_adr      += pfl->nedge;
     elem_adr      += pfl->nelem;
     elemdata_adr  += (pfl->dim + 1) * pfl->nelem;
-    elemedge_adr  += (pfl->kNumEdges[pfl->dim - 1]) * pfl->nelem;
+    elemedge_adr  += (pfl->kNumEdges[pfl->dim]) * pfl->nelem;
     shelldata_adr += (int)pfl->shell.size();
     texcoord_adr  += (int)pfl->texcoord_.size() / 2;
     bvh_adr       += pfl->tree.Nbvh();
@@ -3897,7 +3919,7 @@ void mjCModel::CopyObjects(mjModel* m) {
            static_cast<mjtSize>(phf->nrow) * phf->ncol * sizeof(float));
 
     // advance counter
-    data_adr += phf->nrow * phf->ncol;
+    data_adr += static_cast<mjtSize>(phf->nrow) * phf->ncol;
   }
 
   // textures
@@ -3913,6 +3935,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->tex_width[i]      = ptex->width;
     m->tex_nchannel[i]   = ptex->nchannel;
     m->tex_adr[i]        = data_adr;
+    m->tex_datanum[i]    = 0;
 
     // by reference: no payload, the resolved path is in paths at tex_pathadr
     if (ptex->ByReference()) {
@@ -3920,8 +3943,9 @@ void mjCModel::CopyObjects(mjModel* m) {
       continue;
     }
 
-    // copy rgb data
-    mjtSize nbytes = static_cast<mjtSize>(ptex->nchannel) * ptex->width * ptex->height;
+    // copy pixel or raw file bytes
+    mjtSize nbytes    = ptex->DataNum();
+    m->tex_datanum[i] = nbytes;
     memcpy(m->tex_data + data_adr, ptex->data_.data(), nbytes);
 
     // the model has the pixels now; the next compile loads them again
@@ -3987,16 +4011,27 @@ void mjCModel::CopyObjects(mjModel* m) {
   }
 
   // tendons and wraps
-  adr = 0;
+  adr             = 0;
+  int plastic_adr = 0;
+  for (int i = 0; i < njnt; i++) {
+    if (joints_[i]->springyield > 0) { plastic_adr += joints_[i]->nq(); }
+  }
+  int cap_adr = 0;
   for (int i = 0; i < ntendon; i++) {
     // get pointer
     mjCTendon* pte = tendons_[i];
 
     // set fields
-    m->tendon_adr[i]           = adr;
-    m->tendon_num[i]           = (int)pte->path.size();
-    m->tendon_matid[i]         = pte->matid;
-    m->tendon_group[i]         = pte->group;
+    m->tendon_type[i]       = pte->Type();
+    m->tendon_tensionref[i] = pte->tensionref;
+    m->tendon_adr[i]        = adr;
+    m->tendon_num[i]        = (int)pte->path.size();
+    m->tendon_slipadr[i]    = -1;
+    m->tendon_matid[i]      = pte->matid;
+    m->tendon_group[i]      = pte->group;
+    m->tendon_plasticadr[i] = pte->springyield > 0 ? plastic_adr : -1;
+    pte->plasticadr_        = m->tendon_plasticadr[i];
+    if (pte->springyield > 0) { plastic_adr += 2; }
     m->tendon_limited[i]       = (mjtBool)pte->is_limited();
     m->tendon_actfrclimited[i] = (mjtBool)pte->is_actfrclimited();
     m->tendon_width[i]         = (mjtNum)pte->width;
@@ -4017,18 +4052,31 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->tendon_frictionloss[i]         = (mjtNum)pte->frictionloss;
     m->tendon_lengthspring[2 * i]     = (mjtNum)pte->springlength[0];
     m->tendon_lengthspring[2 * i + 1] = (mjtNum)pte->springlength[1];
+    m->tendon_springyield[i]          = (mjtNum)pte->springyield;
     mjuu_copyvec(m->tendon_user + nuser_tendon * i, pte->get_userdata().data(), nuser_tendon);
     mjuu_copyvec(m->tendon_rgba + 4 * i, pte->rgba, 4);
 
-    // set wraps
+    // set wraps and capstan bend map
+    int cap_start = cap_adr;
     for (int j = 0; j < (int)pte->path.size(); j++) {
-      m->wrap_type[adr + j]  = pte->path[j]->Type();
-      m->wrap_objid[adr + j] = pte->path[j]->obj ? pte->path[j]->obj->id : -1;
-      m->wrap_prm[adr + j]   = (mjtNum)(pte->path[j]->prm * pte->path[j]->prmscale);
+      m->wrap_type[adr + j]    = pte->path[j]->Type();
+      m->wrap_objid[adr + j]   = pte->path[j]->obj ? pte->path[j]->obj->id : -1;
+      m->wrap_prm[adr + j]     = (mjtNum)(pte->path[j]->prm * pte->path[j]->prmscale);
+      m->wrap_capstan[adr + j] = (mjtNum)pte->path[j]->capstan;
+      if (pte->path[j]->capstan > 0) { m->cap_tendonid[cap_adr++] = i; }
       if (pte->path[j]->Type() == mjWRAP_SPHERE || pte->path[j]->Type() == mjWRAP_CYLINDER) {
         m->wrap_prm[adr + j] = (mjtNum)pte->path[j]->sideid;
       }
+
+      // spool: winding angle in qpos0 in the sense of the hinge, requested by the turns, which
+      // mj_setConst refines
+      if (pte->path[j]->Type() == mjWRAP_SPOOL) {
+        m->wrap_prm[adr + j] = (mjtNum)(2 * mjPI * pte->path[j]->spec.turns);
+      }
     }
+    int cap_num         = cap_adr - cap_start;
+    m->tendon_capadr[i] = cap_num > 0 ? cap_start : -1;
+    m->tendon_capnum[i] = cap_num;
 
     // advance address counter
     adr += (int)pte->path.size();
@@ -4073,11 +4121,10 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->actuator_history[2 * i]     = pac->nsample;
     m->actuator_history[2 * i + 1] = pac->interp;
     if (pac->nsample > 0) {
-      m->actuator_historyadr[i] = delay_adr;
-      pac->historyadr_          = delay_adr;
-      pac->historynum_          = 2 + pac->nsample + pac->nsample * pac->ctrlnum_;
-      delay_adr +=
-          2 + pac->nsample + pac->nsample * pac->ctrlnum_;  // [user, cursor, times, values]
+      m->actuator_historyadr[i]  = delay_adr;
+      pac->historyadr_           = delay_adr;
+      pac->historynum_           = HistorySize(pac->nsample, pac->ctrlnum_);
+      delay_adr                 += pac->historynum_;  // [user, cursor, times, values]
     } else {
       m->actuator_historyadr[i] = -1;
       pac->historyadr_          = -1;
@@ -4090,6 +4137,8 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->actuator_damping[i]     = (mjtNum)pac->damping[0];
     mjuu_copyvec(m->actuator_dampingpoly + mjNPOLY * i, pac->damping + 1, mjNPOLY);
     m->actuator_armature[i] = (mjtNum)pac->armature;
+    m->actuator_gravcomp[i] = pac->gravcomp;
+    mjuu_copyvec(m->actuator_efficiency + 2 * i, pac->efficiency, 2);
     mjuu_copyvec(m->actuator_dynprm + mjNDYN * i, pac->dynprm, mjNDYN);
     mjuu_copyvec(m->actuator_gainprm + mjNGAIN * i, pac->gainprm, mjNGAIN);
     mjuu_copyvec(m->actuator_biasprm + mjNBIAS * i, pac->biasprm, mjNBIAS);
@@ -4138,12 +4187,10 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->sensor_interval[2 * i]     = (mjtNum)psen->interval[0];
     m->sensor_interval[2 * i + 1] = (mjtNum)psen->interval[1];
     if (psen->nsample > 0) {
-      m->sensor_historyadr[i] = delay_adr;
-      int dim                 = psen->dim;
-      psen->historyadr_       = delay_adr;
-      psen->historynum_       = 2 + psen->nsample + psen->nsample * dim;
-      delay_adr +=
-          2 + psen->nsample + psen->nsample * dim;  // [user, cursor, times(n), values(n*dim)]
+      m->sensor_historyadr[i]  = delay_adr;
+      psen->historyadr_        = delay_adr;
+      psen->historynum_        = HistorySize(psen->nsample, psen->dim);
+      delay_adr               += psen->historynum_;  // [user, cursor, times(n), values(n*dim)]
     } else {
       m->sensor_historyadr[i] = -1;
       psen->historyadr_       = -1;
@@ -4233,6 +4280,20 @@ void mjCModel::CopyObjects(mjModel* m) {
     for (int j = 0; j < nmocap; j++) { mjuu_normvec(m->key_mquat + i * 4 * nmocap + 4 * j, 4); }
 
     mjuu_copyvec(m->key_ctrl + i * nu, keys_[i]->ctrl_.data(), nu);
+    if (nplastic) {
+      mjuu_copyvec(m->key_plastic + i * nplastic, keys_[i]->plastic_.data(), nplastic);
+      for (int j = 0; j < m->njnt; j++) {
+        if (m->jnt_type[j] == mjJNT_BALL && m->jnt_plasticadr[j] >= 0) {
+          mjtNum* q = m->key_plastic + i * nplastic + m->jnt_plasticadr[j];
+          if (mjuu_defined(q[0]) &&
+              mjuu_defined(q[1]) &&
+              mjuu_defined(q[2]) &&
+              mjuu_defined(q[3])) {
+            mjuu_normvec(q, 4);
+          }
+        }
+      }
+    }
   }
 
   // save qpos0 in user model (to recognize changed key_qpos in write)
@@ -4246,19 +4307,51 @@ void mjCModel::CopyObjects(mjModel* m) {
 // NOLINTEND(readability/fn_size)
 
 
+// classify a candidate simple body by its joints: 0 = not simple, 1 = simple, 2 = sliders only
+mjtByte mjCModel::SimpleBodyLevel(const mjCBody* pb) {
+  int rotfound  = 0;
+  int slidemask = 0;
+  for (const mjCJoint* pj : pb->joints) {
+    if (rotfound || !IsNullPose(pj->pos)) { return 0; }
+    if (pj->type == mjJNT_FREE) { return 1; }
+    if (pj->type == mjJNT_BALL) {
+      rotfound = 1;
+      continue;
+    }
+    int axismask = ((std::abs(pj->axis[0]) > mjEPS) << 0) |
+                   ((std::abs(pj->axis[1]) > mjEPS) << 1) |
+                   ((std::abs(pj->axis[2]) > mjEPS) << 2);
+    if (axismask != 1 && axismask != 2 && axismask != 4) { return 0; }
+    if (pj->type == mjJNT_SLIDE) {
+      if (slidemask & axismask) { return 0; }
+      slidemask |= axismask;
+    } else if (pj->type == mjJNT_HINGE) {
+      rotfound = 1;
+    }
+  }
+  return (slidemask && !rotfound) ? 2 : 1;
+}
+
+
 // finalize simple bodies/dofs including tendon information
 void mjCModel::FinalizeSimple(mjModel* m) {
-  // demote bodies affected by inertia-bearing tendon to non-simple
+  // demote bodies affected by inertia-bearing tendon to non-simple, the armature of actuators on
+  // the tendon included, as in ComputeSparseSizes
   for (int i = 0; i < ntendon; i++) {
-    if (m->tendon_armature[i] == 0) { continue; }
+    bool armature = m->tendon_armature[i] != 0;
+    for (int k = 0; k < nactuator; k++) {
+      if (m->actuator_trntype[k] == mjTRN_TENDON &&
+          m->actuator_trnid[2 * k] == i &&
+          m->actuator_armature[k] != 0) {
+        armature = true;
+      }
+    }
+    if (!armature) { continue; }
     int adr = m->tendon_adr[i];
     int num = m->tendon_num[i];
     for (int j = adr; j < adr + num; j++) {
-      int objid = m->wrap_objid[j];
-      if (m->wrap_type[j] == mjWRAP_SITE) { m->body_simple[m->site_bodyid[objid]] = 0; }
-      if (m->wrap_type[j] == mjWRAP_CYLINDER || m->wrap_type[j] == mjWRAP_SPHERE) {
-        m->body_simple[m->geom_bodyid[objid]] = 0;
-      }
+      int bodyid = mj_wrapBodyId(m, j);
+      if (bodyid >= 0) { m->body_simple[bodyid] = 0; }
     }
   }
 
@@ -4299,14 +4392,15 @@ void mjCModel::SaveState(const std::string& state_name,
                          const T*           ctrl,
                          const T*           mpos,
                          const T*           mquat,
+                         const T*           plastic,
                          bool               partial) {
   // a component which is not given is forgotten, unless the state is partial: then it stays
   // as it was saved before
-  if (partial && !qpos && !qvel && !act && !ctrl && !mpos && !mquat) { return; }
+  if (partial && !qpos && !qvel && !act && !ctrl && !mpos && !mquat && !plastic) { return; }
 
-  // save qpos and qvel
+  // save qpos, qvel, and joint plastic
   for (auto joint : joints_) {
-    if (joint->qposadr_ < -1 || joint->dofadr_ < -1) {
+    if (joint->qposadr_ < -1 || joint->dofadr_ < -1 || joint->plasticadr_ < -1) {
       throw mjCError(nullptr, "SaveState: joint %s has invalid address", joint->name.c_str());
     }
     if (qpos && joint->qposadr_ != -1) {
@@ -4318,6 +4412,32 @@ void mjCModel::SaveState(const std::string& state_name,
       mjuu_copyvec(joint->qvel(state_name), qvel + joint->dofadr_, joint->nv());
     } else if (qvel || !partial) {
       joint->qvel(state_name)[0] = mjNAN;
+    }
+    if (plastic && joint->plasticadr_ != -1) {
+      mjuu_copyvec(joint->plastic(state_name), plastic + joint->plasticadr_, joint->nq());
+    } else if (plastic || !partial) {
+      joint->plastic(state_name)[0] = mjNAN;
+    }
+  }
+
+  // save tendon plastic
+  for (auto tendon : tendons_) {
+    if (plastic && tendon->plasticadr_ != -1) {
+      mjuu_copyvec(tendon->plastic(state_name), plastic + tendon->plasticadr_, 2);
+    } else if (plastic || !partial) {
+      tendon->plastic(state_name)[0] = mjNAN;
+    }
+  }
+
+  // save flex plastic
+  for (auto flex : flexes_) {
+    if (plastic && flex->plasticadr_ != -1 && flex->plasticnum_ > 0) {
+      flex->plastic(state_name).assign(flex->plasticnum_, 0);
+      mjuu_copyvec(flex->plastic(state_name).data(),
+                   plastic + flex->plasticadr_,
+                   flex->plasticnum_);
+    } else if (plastic || !partial) {
+      flex->plastic(state_name).clear();
     }
   }
 
@@ -4361,14 +4481,15 @@ void mjCModel::SaveState(const std::string& state_name,
   // invalidate addresses of joints whose type changed
   for (auto joint : joints_) {
     if (joint->type != joint->spec.type) {
-      joint->qposadr_ = -1;
-      joint->dofadr_  = -1;
+      joint->qposadr_    = -1;
+      joint->dofadr_     = -1;
+      joint->plasticadr_ = -1;
     }
   }
 
   // save standard state components; they are restored as they are, so if a frame scale changed
   // between the compilations, the lengths in the state of what it holds are not rescaled
-  SaveState(state_name, d->qpos, d->qvel, d->act, d->ctrl, d->mocap_pos, d->mocap_quat);
+  SaveState(state_name, d->qpos, d->qvel, d->act, d->ctrl, d->mocap_pos, d->mocap_quat, d->plastic);
 
   // save time and userdata
   state->time = d->time;
@@ -4377,20 +4498,32 @@ void mjCModel::SaveState(const std::string& state_name,
     state->userdata.assign(d->userdata, d->userdata + nuserdata);
   }
 
-  // save qfrc_applied and qacc_warmstart
+  auto save_slice = [](auto& map, auto* key, const auto* src, int adr, int count) {
+    if (adr != -1 && count > 0 && src) { map[key].assign(src + adr, src + adr + count); }
+  };
+
+  // save qfrc_applied, qacc_warmstart, and jnt_plastic
   state->qfrc_applied.clear();
   state->qacc_warmstart.clear();
+  state->jnt_plastic.clear();
   for (auto joint : joints_) {
-    if (joint->dofadr_ != -1 && joint->nv() > 0) {
-      if (d->qfrc_applied) {
-        state->qfrc_applied[joint].assign(d->qfrc_applied + joint->dofadr_,
-                                          d->qfrc_applied + joint->dofadr_ + joint->nv());
-      }
-      if (d->qacc_warmstart) {
-        state->qacc_warmstart[joint].assign(d->qacc_warmstart + joint->dofadr_,
-                                            d->qacc_warmstart + joint->dofadr_ + joint->nv());
-      }
+    save_slice(state->qfrc_applied, joint, d->qfrc_applied, joint->dofadr_, joint->nv());
+    save_slice(state->qacc_warmstart, joint, d->qacc_warmstart, joint->dofadr_, joint->nv());
+    save_slice(state->jnt_plastic, joint, d->plastic, joint->plasticadr_, joint->nq());
+  }
+
+  // save tendon_plastic
+  state->tendon_plastic.clear();
+  for (auto tendon : tendons_) {
+    if (tendon->plasticadr_ != -1 && d->plastic) {
+      mjuu_copyvec(state->tendon_plastic[tendon].data(), d->plastic + tendon->plasticadr_, 2);
     }
+  }
+
+  // save flex_plastic
+  state->flex_plastic.clear();
+  for (auto flex : flexes_) {
+    save_slice(state->flex_plastic, flex, d->plastic, flex->plasticadr_, flex->plasticnum_);
   }
 
   // save xfrc_applied
@@ -4412,29 +4545,23 @@ void mjCModel::SaveState(const std::string& state_name,
   // save actuator history
   state->actuator_history.clear();
   for (auto actuator : actuators_) {
-    if (actuator->historyadr_ != -1 && actuator->historynum_ > 0 && d->history) {
-      state->actuator_history[actuator].assign(
-          d->history + actuator->historyadr_,
-          d->history + actuator->historyadr_ + actuator->historynum_);
-    }
+    save_slice(state->actuator_history,
+               actuator,
+               d->history,
+               actuator->historyadr_,
+               actuator->historynum_);
   }
 
   // save sensor history
   state->sensor_history.clear();
   for (auto sensor : sensors_) {
-    if (sensor->historyadr_ != -1 && sensor->historynum_ > 0 && d->history) {
-      state->sensor_history[sensor].assign(d->history + sensor->historyadr_,
-                                           d->history + sensor->historyadr_ + sensor->historynum_);
-    }
+    save_slice(state->sensor_history, sensor, d->history, sensor->historyadr_, sensor->historynum_);
   }
 
   // save plugin state
   state->plugin_state.clear();
   for (auto plugin : plugins_) {
-    if (plugin->stateadr_ != -1 && plugin->statenum_ > 0 && d->plugin_state) {
-      state->plugin_state[plugin].assign(d->plugin_state + plugin->stateadr_,
-                                         d->plugin_state + plugin->stateadr_ + plugin->statenum_);
-    }
+    save_slice(state->plugin_state, plugin, d->plugin_state, plugin->stateadr_, plugin->statenum_);
   }
 }
 
@@ -4463,8 +4590,9 @@ void mjCModel::RestoreState(const std::string& state_name,
                             T*                 act,
                             T*                 ctrl,
                             T*                 mpos,
-                            T*                 mquat) {
-  // restore qpos and qvel
+                            T*                 mquat,
+                            T*                 plastic) {
+  // restore qpos, qvel, and joint plastic
   for (auto joint : joints_) {
     if (qpos) {
       if (mjuu_defined(joint->qpos(state_name)[0])) {
@@ -4475,6 +4603,38 @@ void mjCModel::RestoreState(const std::string& state_name,
     }
     if (mjuu_defined(joint->qvel(state_name)[0]) && qvel) {
       mjuu_copyvec(qvel + joint->dofadr_, joint->qvel(state_name), joint->nv());
+    }
+    if (plastic && joint->plasticadr_ != -1) {
+      if (mjuu_defined(joint->plastic(state_name)[0])) {
+        mjuu_copyvec(plastic + joint->plasticadr_, joint->plastic(state_name), joint->nq());
+      } else {
+        for (int j = 0; j < joint->nq(); j++) { plastic[joint->plasticadr_ + j] = (T)mjNAN; }
+      }
+    }
+  }
+
+  // restore tendon plastic
+  for (auto tendon : tendons_) {
+    if (plastic && tendon->plasticadr_ != -1) {
+      if (mjuu_defined(tendon->plastic(state_name)[0])) {
+        mjuu_copyvec(plastic + tendon->plasticadr_, tendon->plastic(state_name), 2);
+      } else {
+        plastic[tendon->plasticadr_ + 0] = (T)mjNAN;
+        plastic[tendon->plasticadr_ + 1] = (T)mjNAN;
+      }
+    }
+  }
+
+  // restore flex plastic
+  for (auto flex : flexes_) {
+    if (plastic && flex->plasticadr_ != -1 && flex->plasticnum_ > 0) {
+      if (!flex->plastic(state_name).empty() && mjuu_defined(flex->plastic(state_name)[0])) {
+        int n = std::min((int)flex->plastic(state_name).size(), flex->plasticnum_);
+        mjuu_copyvec(plastic + flex->plasticadr_, flex->plastic(state_name).data(), n);
+        for (int j = n; j < flex->plasticnum_; j++) { plastic[flex->plasticadr_ + j] = (T)mjNAN; }
+      } else {
+        for (int j = 0; j < flex->plasticnum_; j++) { plastic[flex->plasticadr_ + j] = (T)mjNAN; }
+      }
     }
   }
 
@@ -4492,14 +4652,14 @@ void mjCModel::RestoreState(const std::string& state_name,
       mjuu_copyvec(act + actuator->actadr_, actuator->act(state_name).data(), n);
     }
 
-    // restore ctrl
+    // restore ctrl; inputs which were not saved keep the neutral value the caller gave them, e.g.
+    // the identity which mj_resetData gives a quaternion, also when the saved one has another size
     if (actuator->ctrladr_ != -1 && actuator->ctrlnum_ > 0 && ctrl) {
-      if (!actuator->ctrl(state_name).empty() && mjuu_defined(actuator->ctrl(state_name)[0])) {
-        int n = std::min((int)actuator->ctrl(state_name).size(), actuator->ctrlnum_);
-        mjuu_copyvec(ctrl + actuator->ctrladr_, actuator->ctrl(state_name).data(), n);
-        for (int j = n; j < actuator->ctrlnum_; j++) { ctrl[actuator->ctrladr_ + j] = 0; }
-      } else {
-        for (int j = 0; j < actuator->ctrlnum_; j++) { ctrl[actuator->ctrladr_ + j] = 0; }
+      const std::vector<mjtNum>& saved = actuator->ctrl(state_name);
+      bool quat = actuator->gaintype == mjGAIN_SO3 && actuator->ctrlspec_ == mjCHART_QUAT;
+      if (!saved.empty() && mjuu_defined(saved[0]) && (!quat || saved.size() == 4)) {
+        int n = std::min((int)saved.size(), actuator->ctrlnum_);
+        mjuu_copyvec(ctrl + actuator->ctrladr_, saved.data(), n);
       }
     }
   }
@@ -4541,7 +4701,8 @@ void mjCModel::RestoreState(const std::string&      state_name,
                d->act,
                d->ctrl,
                d->mocap_pos,
-               d->mocap_quat);
+               d->mocap_quat,
+               static_cast<mjtNum*>(nullptr));
 
   // restore time and userdata
   d->time = state->time;
@@ -4550,22 +4711,35 @@ void mjCModel::RestoreState(const std::string&      state_name,
     mjuu_copyvec(d->userdata, state->userdata.data(), n);
   }
 
-  // restore qfrc_applied and qacc_warmstart
-  for (auto joint : joints_) {
-    if (joint->dofadr_ != -1 && joint->nv() > 0) {
-      auto it_qfrc = state->qfrc_applied.find(joint);
-      if (it_qfrc != state->qfrc_applied.end() &&
-          (int)it_qfrc->second.size() == joint->nv() &&
-          d->qfrc_applied) {
-        mjuu_copyvec(d->qfrc_applied + joint->dofadr_, it_qfrc->second.data(), joint->nv());
-      }
-      auto it_warm = state->qacc_warmstart.find(joint);
-      if (it_warm != state->qacc_warmstart.end() &&
-          (int)it_warm->second.size() == joint->nv() &&
-          d->qacc_warmstart) {
-        mjuu_copyvec(d->qacc_warmstart + joint->dofadr_, it_warm->second.data(), joint->nv());
+  auto restore_slice = [](const auto& map, auto* key, auto* dst, int adr, int count) {
+    if (adr != -1 && count > 0 && dst) {
+      auto it = map.find(key);
+      if (it != map.end() && (int)it->second.size() == count) {
+        mjuu_copyvec(dst + adr, it->second.data(), count);
       }
     }
+  };
+
+  // restore qfrc_applied, qacc_warmstart, and jnt_plastic
+  for (auto joint : joints_) {
+    restore_slice(state->qfrc_applied, joint, d->qfrc_applied, joint->dofadr_, joint->nv());
+    restore_slice(state->qacc_warmstart, joint, d->qacc_warmstart, joint->dofadr_, joint->nv());
+    restore_slice(state->jnt_plastic, joint, d->plastic, joint->plasticadr_, joint->nq());
+  }
+
+  // restore tendon_plastic
+  for (auto tendon : tendons_) {
+    if (tendon->plasticadr_ != -1 && d->plastic) {
+      auto it = state->tendon_plastic.find(tendon);
+      if (it != state->tendon_plastic.end()) {
+        mjuu_copyvec(d->plastic + tendon->plasticadr_, it->second.data(), 2);
+      }
+    }
+  }
+
+  // restore flex_plastic
+  for (auto flex : flexes_) {
+    restore_slice(state->flex_plastic, flex, d->plastic, flex->plasticadr_, flex->plasticnum_);
   }
 
   // restore xfrc_applied
@@ -4588,32 +4762,29 @@ void mjCModel::RestoreState(const std::string&      state_name,
 
   // restore actuator history
   for (auto actuator : actuators_) {
-    if (actuator->historyadr_ != -1 && actuator->historynum_ > 0 && d->history) {
-      auto it = state->actuator_history.find(actuator);
-      if (it != state->actuator_history.end() && (int)it->second.size() == actuator->historynum_) {
-        mjuu_copyvec(d->history + actuator->historyadr_, it->second.data(), actuator->historynum_);
-      }
-    }
+    restore_slice(state->actuator_history,
+                  actuator,
+                  d->history,
+                  actuator->historyadr_,
+                  actuator->historynum_);
   }
 
   // restore sensor history
   for (auto sensor : sensors_) {
-    if (sensor->historyadr_ != -1 && sensor->historynum_ > 0 && d->history) {
-      auto it = state->sensor_history.find(sensor);
-      if (it != state->sensor_history.end() && (int)it->second.size() == sensor->historynum_) {
-        mjuu_copyvec(d->history + sensor->historyadr_, it->second.data(), sensor->historynum_);
-      }
-    }
+    restore_slice(state->sensor_history,
+                  sensor,
+                  d->history,
+                  sensor->historyadr_,
+                  sensor->historynum_);
   }
 
   // restore plugin state
   for (auto plugin : plugins_) {
-    if (plugin->stateadr_ != -1 && plugin->statenum_ > 0 && d->plugin_state) {
-      auto it = state->plugin_state.find(plugin);
-      if (it != state->plugin_state.end() && (int)it->second.size() == plugin->statenum_) {
-        mjuu_copyvec(d->plugin_state + plugin->stateadr_, it->second.data(), plugin->statenum_);
-      }
-    }
+    restore_slice(state->plugin_state,
+                  plugin,
+                  d->plugin_state,
+                  plugin->stateadr_,
+                  plugin->statenum_);
   }
 }
 
@@ -4625,6 +4796,7 @@ template void mjCModel::SaveState<mjtNum>(const std::string& name,
                                           const mjtNum*      ctrl,
                                           const mjtNum*      mpos,
                                           const mjtNum*      mquat,
+                                          const mjtNum*      plastic,
                                           bool               partial);
 
 template void mjCModel::RestoreState<mjtNum>(const std::string& name,
@@ -4636,7 +4808,8 @@ template void mjCModel::RestoreState<mjtNum>(const std::string& name,
                                              mjtNum*            act,
                                              mjtNum*            ctrl,
                                              mjtNum*            mpos,
-                                             mjtNum*            mquat);
+                                             mjtNum*            mquat,
+                                             mjtNum*            plastic);
 
 
 // check if a keyframe awaits the next compilation
@@ -4653,7 +4826,10 @@ void mjCModel::ForgetState(const std::string& state_name) {
   for (mjCJoint* joint : joints_) {
     joint->qpos_.erase(state_name);
     joint->qvel_.erase(state_name);
+    joint->plastic_.erase(state_name);
   }
+  for (mjCTendon* tendon : tendons_) { tendon->plastic_.erase(state_name); }
+  for (mjCFlex* flex : flexes_) { flex->plastic_.erase(state_name); }
   for (mjCActuator* actuator : actuators_) {
     actuator->act_.erase(state_name);
     actuator->ctrl_.erase(state_name);
@@ -4670,7 +4846,12 @@ void mjCModel::CopyState(const std::string& state_name, const std::string& copy_
   for (mjCJoint* joint : joints_) {
     mjuu_copyvec(joint->qpos(copy_name), joint->qpos(state_name), 7);
     mjuu_copyvec(joint->qvel(copy_name), joint->qvel(state_name), 6);
+    mjuu_copyvec(joint->plastic(copy_name), joint->plastic(state_name), 7);
   }
+  for (mjCTendon* tendon : tendons_) {
+    mjuu_copyvec(tendon->plastic(copy_name), tendon->plastic(state_name), 2);
+  }
+  for (mjCFlex* flex : flexes_) { flex->plastic(copy_name) = flex->plastic(state_name); }
   for (mjCActuator* actuator : actuators_) {
     actuator->act(copy_name)  = actuator->act(state_name);
     actuator->ctrl(copy_name) = actuator->ctrl(state_name);
@@ -4703,43 +4884,56 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
   // recompiling carries the state of the model over through them, so they are put back when they
   // are computed here
   struct CompiledLayout {
+    static void ForEachOffset(mjCModel* m, bool moved_only, const std::function<void(int&)>& fn) {
+      for (mjCJoint* joint : m->joints_) {
+        if (!moved_only || joint->model != m) {
+          fn(joint->qposadr_);
+          fn(joint->dofadr_);
+          fn(joint->plasticadr_);
+        }
+      }
+      for (mjCTendon* tendon : m->tendons_) {
+        if (!moved_only || tendon->model != m) { fn(tendon->plasticadr_); }
+      }
+      for (mjCFlex* flex : m->flexes_) {
+        if (!moved_only || flex->model != m) {
+          fn(flex->plasticadr_);
+          fn(flex->plasticnum_);
+        }
+      }
+      for (mjCActuator* actuator : m->actuators_) {
+        if (!moved_only || actuator->model != m) {
+          fn(actuator->actdim_);
+          fn(actuator->actadr_);
+          fn(actuator->ctrladr_);
+          fn(actuator->outadr_);
+        }
+      }
+      for (mjCBody* body : m->bodies_) {
+        if (!moved_only || body->model != m) {
+          fn(body->bodyadr_);
+          fn(body->mocapid);
+        }
+      }
+      for (mjCEquality* equality : m->equalities_) {
+        if (!moved_only || equality->model != m) { fn(equality->eqadr_); }
+      }
+    }
     mjCModel*              model;
     std::vector<int>       adr;
-    std::array<mjtSize, 7> size;
+    std::array<mjtSize, 8> size;
     std::vector<mjtNum>    qpos0, body_pos0, body_quat0;
     explicit CompiledLayout(mjCModel* m)
         : model(m),
-          size{m->nq, m->nv, m->na, m->nu, m->nactuator, m->nout, m->nmocap},
+          size{m->nq, m->nv, m->na, m->nu, m->nactuator, m->nout, m->nmocap, m->nplastic},
           qpos0(m->qpos0),
           body_pos0(m->body_pos0),
           body_quat0(m->body_quat0) {
-      for (mjCJoint* joint : m->joints_) {
-        adr.insert(adr.end(), {joint->qposadr_, joint->dofadr_});
-      }
-      for (mjCActuator* actuator : m->actuators_) {
-        adr.insert(adr.end(),
-                   {actuator->actdim_, actuator->actadr_, actuator->ctrladr_, actuator->outadr_});
-      }
-      for (mjCBody* body : m->bodies_) { adr.insert(adr.end(), {body->bodyadr_, body->mocapid}); }
-      for (mjCEquality* equality : m->equalities_) { adr.push_back(equality->eqadr_); }
+      ForEachOffset(m, /*moved_only=*/false, [this](int& slot) { adr.push_back(slot); });
     }
     ~CompiledLayout() {
       const int* p = adr.data();
-      for (mjCJoint* joint : model->joints_) {
-        joint->qposadr_ = *p++;
-        joint->dofadr_  = *p++;
-      }
-      for (mjCActuator* actuator : model->actuators_) {
-        actuator->actdim_  = *p++;
-        actuator->actadr_  = *p++;
-        actuator->ctrladr_ = *p++;
-        actuator->outadr_  = *p++;
-      }
-      for (mjCBody* body : model->bodies_) {
-        body->bodyadr_ = *p++;
-        body->mocapid  = *p++;
-      }
-      for (mjCEquality* equality : model->equalities_) { equality->eqadr_ = *p++; }
+      ForEachOffset(model, /*moved_only=*/false, [&p](int& slot) { slot = *p++; });
       model->nq         = size[0];
       model->nv         = size[1];
       model->na         = size[2];
@@ -4747,6 +4941,7 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
       model->nactuator  = size[4];
       model->nout       = size[5];
       model->nmocap     = size[6];
+      model->nplastic   = size[7];
       model->qpos0      = std::move(qpos0);
       model->body_pos0  = std::move(body_pos0);
       model->body_quat0 = std::move(body_quat0);
@@ -4778,29 +4973,7 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
     moved.saved.emplace_back(&adr, adr);
     if (laidout) { adr = -1; }
   };
-  for (mjCJoint* joint : joints_) {
-    if (joint->model != this) {
-      keep(joint->qposadr_);
-      keep(joint->dofadr_);
-    }
-  }
-  for (mjCActuator* actuator : actuators_) {
-    if (actuator->model != this) {
-      keep(actuator->actadr_);
-      keep(actuator->actdim_);
-      keep(actuator->ctrladr_);
-      keep(actuator->outadr_);
-    }
-  }
-  for (mjCBody* body : bodies_) {
-    if (body->model != this) {
-      keep(body->bodyadr_);
-      keep(body->mocapid);
-    }
-  }
-  for (mjCEquality* equality : equalities_) {
-    if (equality->model != this) { keep(equality->eqadr_); }
-  }
+  CompiledLayout::ForEachOffset(this, /*moved_only=*/true, keep);
 
   // the addresses which are computed for the lists serve this function only, in a compiled model
   std::optional<CompiledLayout> compiledlayout;
@@ -4813,8 +4986,9 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
     // state is saved for a recompilation
     for (mjCJoint* joint : joints_) {
       if (joint->type != joint->spec.type) {
-        joint->qposadr_ = -1;
-        joint->dofadr_  = -1;
+        joint->qposadr_    = -1;
+        joint->dofadr_     = -1;
+        joint->plasticadr_ = -1;
       }
     }
   }
@@ -4826,12 +5000,13 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
     // the vectors in the size of the model: one which is shorter gives the leading elements, as
     // when compiling; the positions it does not give are left undefined, and take the default
     // configuration when the keyframe is reassembled
-    std::vector<double> vqpos  = key->spec_qpos_;
-    std::vector<double> vqvel  = key->spec_qvel_;
-    std::vector<double> vact   = key->spec_act_;
-    std::vector<double> vctrl  = key->spec_ctrl_;
-    std::vector<double> vmpos  = key->spec_mpos_;
-    std::vector<double> vmquat = key->spec_mquat_;
+    std::vector<double> vqpos    = key->spec_qpos_;
+    std::vector<double> vqvel    = key->spec_qvel_;
+    std::vector<double> vact     = key->spec_act_;
+    std::vector<double> vctrl    = key->spec_ctrl_;
+    std::vector<double> vmpos    = key->spec_mpos_;
+    std::vector<double> vmquat   = key->spec_mquat_;
+    std::vector<double> vplastic = key->spec_plastic_;
     if (!laidout) {
       // a joint which is given in part takes the rest of its position as authored
       int nqpos = (int)vqpos.size();
@@ -4850,6 +5025,20 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
       if (vmquat.size() < 4 * nmocap) { vmquat.resize(4 * (vmquat.size() / 4)); }
       completevec(vmpos, 3 * nmocap, mjNAN);
       completevec(vmquat, 4 * nmocap, mjNAN);
+
+      // a plastic joint or tendon which is given in part takes its default plastic configuration
+      int nplas = (int)vplastic.size();
+      completevec(vplastic, nplastic, mjNAN);
+      auto clear_partial_plastic = [&](int adr, int count) {
+        if (adr >= 0 && adr < nplas && nplas < adr + count) { vplastic[adr] = mjNAN; }
+      };
+      for (const mjCJoint* joint : joints_) {
+        clear_partial_plastic(joint->plasticadr_, joint->nq());
+      }
+      for (const mjCTendon* tendon : tendons_) { clear_partial_plastic(tendon->plasticadr_, 2); }
+      for (const mjCFlex* flex : flexes_) {
+        clear_partial_plastic(flex->plasticadr_, flex->plasticnum_);
+      }
     }
 
     // a model to which another one is attached leaves a keyframe which does not fit it as it is:
@@ -4862,72 +5051,66 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
                fits(vact, na) &&
                fits(vctrl, nu) &&
                fits(vmpos, 3 * nmocap) &&
-               fits(vmquat, 4 * nmocap);
+               fits(vmquat, 4 * nmocap) &&
+               fits(vplastic, nplastic);
     if (!dest && !fit) { continue; }
 
-    if (!vqpos.empty() && vqpos.size() != nq) {
-      throw mjCError(nullptr,
-                     "Keyframe '%s' has invalid qpos size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_qpos_.size(),
-                     nq);
-    }
-    if (!vqvel.empty() && vqvel.size() != nv) {
-      throw mjCError(nullptr,
-                     "Keyframe %s has invalid qvel size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_qvel_.size(),
-                     nv);
-    }
-    if (!vact.empty() && vact.size() != na) {
-      throw mjCError(nullptr,
-                     "Keyframe %s has invalid act size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_act_.size(),
-                     na);
-    }
-    if (!vctrl.empty() && vctrl.size() != nu) {
-      throw mjCError(nullptr,
-                     "Keyframe %s has invalid ctrl size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_ctrl_.size(),
-                     nu);
-    }
-    if (!vmpos.empty() && vmpos.size() != 3 * nmocap) {
-      throw mjCError(nullptr,
-                     "Keyframe %s has invalid mpos size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_mpos_.size(),
-                     3 * nmocap);
-    }
-    if (!vmquat.empty() && vmquat.size() != 4 * nmocap) {
-      throw mjCError(nullptr,
-                     "Keyframe %s has invalid mquat size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_mquat_.size(),
-                     4 * nmocap);
-    }
+    auto check_size = [&](const std::vector<double>& vec,
+                          const std::vector<double>& raw,
+                          int                        expected,
+                          const char*                msg) {
+      if (!vec.empty() && vec.size() != expected) {
+        throw mjCError(nullptr, msg, key->name.c_str(), raw.size(), expected);
+      }
+    };
+    check_size(vqpos,
+               key->spec_qpos_,
+               nq,
+               "Keyframe '%s' has invalid qpos size, got %d, should be %d");
+    check_size(vqvel,
+               key->spec_qvel_,
+               nv,
+               "Keyframe %s has invalid qvel size, got %d, should be %d");
+    check_size(vact, key->spec_act_, na, "Keyframe %s has invalid act size, got %d, should be %d");
+    check_size(vctrl,
+               key->spec_ctrl_,
+               nu,
+               "Keyframe %s has invalid ctrl size, got %d, should be %d");
+    check_size(vmpos,
+               key->spec_mpos_,
+               3 * nmocap,
+               "Keyframe %s has invalid mpos size, got %d, should be %d");
+    check_size(vmquat,
+               key->spec_mquat_,
+               4 * nmocap,
+               "Keyframe %s has invalid mquat size, got %d, should be %d");
+    check_size(vplastic,
+               key->spec_plastic_,
+               nplastic,
+               "Keyframe %s has invalid plastic size, got %d, should be %d");
 
     // the vectors which the keyframe has
-    const double* qpos  = vqpos.empty() ? nullptr : vqpos.data();
-    const double* qvel  = vqvel.empty() ? nullptr : vqvel.data();
-    const double* act   = vact.empty() ? nullptr : vact.data();
-    const double* ctrl  = vctrl.empty() ? nullptr : vctrl.data();
-    const double* mpos  = vmpos.empty() ? nullptr : vmpos.data();
-    const double* mquat = vmquat.empty() ? nullptr : vmquat.data();
+    const double* qpos    = vqpos.empty() ? nullptr : vqpos.data();
+    const double* qvel    = vqvel.empty() ? nullptr : vqvel.data();
+    const double* act     = vact.empty() ? nullptr : vact.data();
+    const double* ctrl    = vctrl.empty() ? nullptr : vctrl.data();
+    const double* mpos    = vmpos.empty() ? nullptr : vmpos.data();
+    const double* mquat   = vmquat.empty() ? nullptr : vmquat.data();
+    const double* plastic = vplastic.empty() ? nullptr : vplastic.data();
 
     // store the vectors of the keyframe under a new name
     auto store = [&]() {
       mjKeyInfo stored;
-      stored.name  = PendingKeyName();
-      stored.time  = key->spec.time;
-      stored.qpos  = qpos != nullptr;
-      stored.qvel  = qvel != nullptr;
-      stored.act   = act != nullptr;
-      stored.ctrl  = ctrl != nullptr;
-      stored.mpos  = mpos != nullptr;
-      stored.mquat = mquat != nullptr;
-      SaveState(stored.name, qpos, qvel, act, ctrl, mpos, mquat);
+      stored.name    = PendingKeyName();
+      stored.time    = key->spec.time;
+      stored.qpos    = qpos != nullptr;
+      stored.qvel    = qvel != nullptr;
+      stored.act     = act != nullptr;
+      stored.ctrl    = ctrl != nullptr;
+      stored.mpos    = mpos != nullptr;
+      stored.mquat   = mquat != nullptr;
+      stored.plastic = plastic != nullptr;
+      SaveState(stored.name, qpos, qvel, act, ctrl, mpos, mquat, plastic);
       return stored;
     };
 
@@ -4935,14 +5118,15 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
     // given since then replace what was stored, the others stay as they were stored
     mjKeyInfo& info = key->pending_;
     if (key->ispending_) {
-      SaveState(info.name, qpos, qvel, act, ctrl, mpos, mquat, /*partial=*/true);
-      info.qpos  |= qpos != nullptr;
-      info.qvel  |= qvel != nullptr;
-      info.act   |= act != nullptr;
-      info.ctrl  |= ctrl != nullptr;
-      info.mpos  |= mpos != nullptr;
-      info.mquat |= mquat != nullptr;
-      info.time   = key->spec.time;
+      SaveState(info.name, qpos, qvel, act, ctrl, mpos, mquat, plastic, /*partial=*/true);
+      info.qpos    |= qpos != nullptr;
+      info.qvel    |= qvel != nullptr;
+      info.act     |= act != nullptr;
+      info.ctrl    |= ctrl != nullptr;
+      info.mpos    |= mpos != nullptr;
+      info.mquat   |= mquat != nullptr;
+      info.plastic |= plastic != nullptr;
+      info.time     = key->spec.time;
     }
 
     // the model is being attached: a copy of its keyframe is added to the destination, under the
@@ -4981,6 +5165,7 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
       key->spec_ctrl_.clear();
       key->spec_mpos_.clear();
       key->spec_mquat_.clear();
+      key->spec_plastic_.clear();
 
       // a deletion moves it to the end of the list, with the keyframes which are kept last
       if (stays && key->inplace_) {
@@ -4999,7 +5184,7 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
     if (key->inplace_) { inplacekeys_.push_back(key->pending_.name); }
   }
 
-  if (!compiled) { nq = nv = na = nu = nactuator = nout = nmocap = 0; }
+  if (!compiled) { nq = nv = na = nu = nactuator = nout = nmocap = nplastic = 0; }
 
   // the tree of this model changes: until it is compiled again, its keyframes are given their
   // vectors for the tree as it is then
@@ -5008,19 +5193,6 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
 
 
 //------------------------------- FUSE STATIC ------------------------------------------------------
-
-// change frame to parent body
-static void changeframe(double       childpos[3],
-                        double       childquat[4],
-                        const double bodypos[3],
-                        const double bodyquat[4]) {
-  double pos[3], quat[4];
-  mjuu_copyvec(pos, bodypos, 3);
-  mjuu_copyvec(quat, bodyquat, 4);
-  mjuu_frameaccum(pos, quat, childpos, childquat);
-  mjuu_copyvec(childpos, pos, 3);
-  mjuu_copyvec(childquat, quat, 4);
-}
 
 
 template <class T>
@@ -5171,7 +5343,7 @@ int mjCModel::FuseStatic(const mjVFS* vfs) {
 
     // the children of the body become children of its parent: update their compiled frames
     for (mjCBody* child : body->bodies) {
-      changeframe(child->pos, child->quat, body->pos, body->quat);
+      mjuu_frameaccumChild(body->pos, body->quat, child->pos, child->quat);
     }
 
     // replace the body with a frame; its child bodies take its place among those of the parent
@@ -5233,7 +5405,9 @@ int mjCModel::DiscardVisual(const mjVFS* vfs) {
   }
   for (const mjCTendon* tendon : tendons_) {
     for (const mjCWrap* wrap : tendon->path) {
-      if (wrap->Type() == mjWRAP_SPHERE || wrap->Type() == mjWRAP_CYLINDER) {
+      if (wrap->Type() == mjWRAP_SPHERE ||
+          wrap->Type() == mjWRAP_CYLINDER ||
+          wrap->Type() == mjWRAP_SPOOL) {
         keep(mjOBJ_GEOM, wrap->name);
       }
     }
@@ -5248,11 +5422,13 @@ int mjCModel::DiscardVisual(const mjVFS* vfs) {
   }
 
   // a mesh is kept if a geom which is kept or a site uses it, or if another element refers to
-  // it; a material or texture only if a sensor or tuple refers to it, see above
+  // it; a material only if a sensor or tuple refers to it; a texture if a sensor, tuple, or
+  // height field refers to it
   for (const mjCGeom* geom : geoms_) {
     if (keepgeom[geom->id]) { keep(mjOBJ_MESH, geom->get_meshname()); }
   }
   for (const mjCSite* site : sites_) { keep(mjOBJ_MESH, site->get_meshname()); }
+  for (const mjCHField* hfield : hfields_) { keep(mjOBJ_TEXTURE, hfield->spec_texture_); }
 
   // bodies which infer their inertia from geoms and lose a geom which is counted for it
   auto counted = [&](const mjCBody* body, const mjCGeom* geom) {
@@ -5477,6 +5653,10 @@ int mjCModel::DedupAssets() {
     texture(l->spec_texture_);
     texture(l->texture_);
   };
+  auto hfield = [&](mjCHField* h) {
+    texture(h->spec_texture_);
+    texture(h->texture_);
+  };
   auto geom = [&](mjCGeom* g) {
     mesh(g->spec_meshname_);
     mesh(g->meshname_);
@@ -5489,6 +5669,8 @@ int mjCModel::DedupAssets() {
   };
   for (mjCMaterial* mat : materials_) { material(mat); }
   for (mjCLight* l : lights_) { light(l); }
+  for (mjCHField* h : hfields_) { hfield(h); }
+  for (mjCHField* h : hfieldinstances_) { hfield(h); }
   for (mjCGeom* g : geoms_) { geom(g); }
   for (mjCSite* s : sites_) { site(s); }
   for (mjCDef* def : defaults_) {
@@ -5539,11 +5721,9 @@ int mjCModel::DedupAssets() {
 
 //------------------------------- COMPILER ---------------------------------------------------------
 
-// signature comparisons
-static int comparePair(mjCPair* el1, mjCPair* el2) {
-  return el1->GetSignature() < el2->GetSignature();
-}
-static int compareBodyPair(mjCBodyPair* el1, mjCBodyPair* el2) {
+// signature comparison
+template <class T>
+static int CompareSignature(T* el1, T* el2) {
   return el1->GetSignature() < el2->GetSignature();
 }
 
@@ -5631,8 +5811,8 @@ void mjCModel::CopyCompiled(const mjCModel& other) {
     modelname    = spec.modelname;
     comment      = spec.comment;
     modelfiledir = spec.modelfiledir;
-    sortid(pairs_, comparePair);
-    sortid(excludes_, compareBodyPair);
+    sortid(pairs_, CompareSignature<mjCPair>);
+    sortid(excludes_, CompareSignature<mjCBodyPair>);
   }
 }
 
@@ -5641,12 +5821,24 @@ void mjCModel::CopyCompiled(mjCBody* dest, const mjCBody* source) {
   dest->bodyadr_ = source->bodyadr_;
   dest->mocapid  = source->mocapid;
   for (int i = 0; i < dest->joints.size(); i++) {
-    dest->joints[i]->qposadr_ = source->joints[i]->qposadr_;
-    dest->joints[i]->dofadr_  = source->joints[i]->dofadr_;
+    dest->joints[i]->qposadr_    = source->joints[i]->qposadr_;
+    dest->joints[i]->dofadr_     = source->joints[i]->dofadr_;
+    dest->joints[i]->plasticadr_ = source->joints[i]->plasticadr_;
   }
   for (int i = 0; i < dest->bodies.size(); i++) {
     CopyCompiled(dest->bodies[i], source->bodies[i]);
   }
+}
+
+
+void mjCModel::CopyCompiled(mjCTendon* dest, const mjCTendon* source) {
+  dest->plasticadr_ = source->plasticadr_;
+}
+
+
+void mjCModel::CopyCompiled(mjCFlex* dest, const mjCFlex* source) {
+  dest->plasticadr_ = source->plasticadr_;
+  dest->plasticnum_ = source->plasticnum_;
 }
 
 
@@ -5732,7 +5924,7 @@ void mjCModel::CheckRepeat(mjtObj type) {
     list = (std::vector<mjCBase*>*)&frames_;
   }
 
-  // created vectors with all names
+  // collect all non-empty names
   vector<string> allnames;
   for (size_t i = 0; i < list->size(); i++) {
     if (!(*list)[i]->name.empty()) { allnames.push_back((*list)[i]->name); }
@@ -5761,6 +5953,9 @@ void mjCModel::CheckNameChange(mjtObj             type,
     slot = type;
   } else {
     return;
+  }
+  if (type == mjOBJ_BODY && oldname == "world" && newname != "world") {
+    throw mjCError(nullptr, "the world body cannot be renamed");
   }
   if (!newname.empty() && newname != oldname && names_[slot].count(newname)) {
     string msg = "repeated name '" + newname + "' in " + mju_type2Str(type);
@@ -5802,6 +5997,8 @@ mjModel* mjCModel::Compile(const mjVFS* vfs, mjModel** m) {
   // the options which restructure the model are operations on the spec, applied before it is
   // compiled; if one fails, compilation fails. The assets are compiled once: by the first
   // operation which compiles the kinematic tree, or else by the compilation
+  static constexpr char kVisualDiscardedNotice[] =
+      "\nThe visual elements of the spec were discarded before this error, and remain so.";
   int ndiscarded = 0, nfused = 0;
   reuse_assets_    = true;
   assets_compiled_ = false;
@@ -5813,22 +6010,14 @@ mjModel* mjCModel::Compile(const mjVFS* vfs, mjModel** m) {
     Clear();
     errInfo       = err;
     reuse_assets_ = false;
-    if (ndiscarded) {
-      mju::strcat_arr(errInfo.message,
-                      "\nThe visual elements of the spec were discarded before this error, and "
-                      "remain so.");
-    }
+    if (ndiscarded) { mju::strcat_arr(errInfo.message, kVisualDiscardedNotice); }
     return nullptr;
   }
   mjModel* model = Compile(vfs, m, /*treeonly=*/false, /*textures=*/true);
   reuse_assets_  = false;
 
   // an operation which was applied stays applied if compilation then fails
-  if (!model && ndiscarded) {
-    mju::strcat_arr(errInfo.message,
-                    "\nThe visual elements of the spec were discarded before this error, and "
-                    "remain so.");
-  }
+  if (!model && ndiscarded) { mju::strcat_arr(errInfo.message, kVisualDiscardedNotice); }
   if (!model && nfused) {
     mju::strcat_arr(errInfo.message,
                     "\nThe static bodies of the spec were fused before this error, and remain so.");
@@ -5872,6 +6061,27 @@ mjModel* mjCModel::Compile(const mjVFS* vfs, mjModel** m, bool treeonly, bool te
   ClearCompileWarnings();
   warningtext[0] = 0;
 
+  auto fail_compile = [&](const mjCError& err, bool append_warning) -> mjModel* {
+    // deallocate everything allocated in Compile
+    mj_deleteModel(model);
+    model = nullptr;
+    mj_deleteData(data);
+    data = nullptr;
+    Clear();
+
+    // save error info
+    errInfo = err;
+    if (append_warning && warningtext[0]) {
+      mju::strcat_arr(errInfo.message, "\n");
+      mju::strcat_arr(errInfo.message, warningtext);
+    }
+
+    // restore handler, return 0
+    _mjPRIVATE_setTlsLogHandler(prev_tls);
+    compiling_ = false;
+    return nullptr;
+  };
+
   try {
     if (attached_) {
       throw mjCError(0, "cannot compile child spec if attached by reference to a parent spec");
@@ -5879,7 +6089,7 @@ mjModel* mjCModel::Compile(const mjVFS* vfs, mjModel** m, bool treeonly, bool te
     if (setjmp(error_jmp_buf) != 0) {
       // TryCompile resulted in an mju_error which was converted to a longjmp.
       std::string error_msg = errortext;
-      // also include the last warning that was issued. this is useful for
+      // also include buffered warnings issued so far. this is useful for
       // warnings that came out of plugin implementations.
       if (warningtext[0]) {
         error_msg += '\n';
@@ -5895,24 +6105,9 @@ mjModel* mjCModel::Compile(const mjVFS* vfs, mjModel** m, bool treeonly, bool te
       TryCompile(*const_cast<mjModel**>(&model), *const_cast<mjData**>(&data), vfs);
     }
   } catch (mjCError err) {
-    // deallocate everything allocated in Compile
-    mj_deleteModel(model);
-    model = nullptr;
-    mj_deleteData(data);
-    data = nullptr;
-    Clear();
-
-    // save error info
-    errInfo = err;
-    if (warningtext[0]) {
-      mju::strcat_arr(errInfo.message, "\n");
-      mju::strcat_arr(errInfo.message, warningtext);
-    }
-
-    // restore handler, return 0
-    _mjPRIVATE_setTlsLogHandler(prev_tls);
-    compiling_ = false;
-    return nullptr;
+    return fail_compile(err, /*append_warning=*/true);
+  } catch (const std::bad_alloc&) {
+    return fail_compile(mjCError(0, "could not allocate memory"), /*append_warning=*/false);
   }
 
   // restore log handler
@@ -6047,26 +6242,19 @@ void mjCModel::CompileMeshesAndTextures(const mjVFS* vfs, bool textures) {
     pool.WaitCount(total_tasks);
   }
 
-  // concatenate all mesh warnings, copy into warningtext
+  // concatenate all mesh and texture warnings, copy into warningtext
   std::string concatenated_warnings;
-  bool        has_warning = false;
-  for (int i = 0; i < nmesh; i++) {
-    if (!mesh_warningtext[i].empty()) {
-      if (has_warning) { concatenated_warnings += '\n'; }
-      concatenated_warnings += mesh_warningtext[i];
-      has_warning            = true;
+  auto        append_warnings = [&](const std::vector<std::string>& warnings) {
+    for (const std::string& w : warnings) {
+      if (!w.empty()) {
+        if (!concatenated_warnings.empty()) { concatenated_warnings += '\n'; }
+        concatenated_warnings += w;
+      }
     }
-  }
+  };
+  append_warnings(mesh_warningtext);
+  append_warnings(texture_warningtext);
   mju::strcpy_arr(warningtext, concatenated_warnings.c_str());
-
-  // aggregate texture warnings
-  for (int i = 0; i < ntexture; ++i) {
-    if (!texture_warningtext[i].empty()) {
-      if (has_warning) mju::strcat_arr(warningtext, "\n");
-      mju::strcat_arr(warningtext, texture_warningtext[i].c_str());
-      has_warning = true;
-    }
-  }
 
   // if exceptions were caught, rethrow the first one
   if (mesh_exception) { std::rethrow_exception(mesh_exception); }
@@ -6150,6 +6338,9 @@ void mjCModel::ExpandKeyframe(mjCKey*       key,
       key->spec_mquat_[4 * i + 3] = (double)bquat[4 * j + 3];
     }
   }
+  if (!key->spec_plastic_.empty() && nplastic > key->spec_plastic_.size()) {
+    key->spec_plastic_.resize(nplastic, mjNAN);
+  }
 }
 
 // vector of a pending keyframe to reassemble, or null if there is none to reassemble; a vector
@@ -6175,17 +6366,40 @@ static void ScaleInWorld(const mjCBody* body, T* x, bool point, bool inverse) {
 // scale the vectors of a keyframe from the units of the spec to the compiled model, or back; free
 // joints and mocap bodies are posed in the world, and null vectors are left as they are
 template <class T>
-void mjCModel::ScaleKeyframe(T* qpos, T* qvel, T* act, T* ctrl, T* mpos, bool inverse) const {
-  auto scale = [inverse](T& x, double f) { x = (T)(inverse ? x / f : x * f); };
+void mjCModel::ScaleKeyframe(
+    T* qpos, T* qvel, T* act, T* ctrl, T* mpos, T* plastic, bool inverse) const {
+  auto scale = [inverse](T& x, double f) {
+    if (mjuu_defined(x)) { x = (T)(inverse ? x / f : x * f); }
+  };
   for (const mjCJoint* joint : joints_) {
     if (joint->qposadr_ < 0) { continue; }
     if (joint->spec.type == mjJNT_SLIDE) {
       const double f = joint->Gauge().Stretch(joint->spec.axis);
       if (qpos) { scale(qpos[joint->qposadr_], f); }
       if (qvel) { scale(qvel[joint->dofadr_], f); }
+      if (plastic && joint->plasticadr_ >= 0) { scale(plastic[joint->plasticadr_], f); }
     } else if (joint->spec.type == mjJNT_FREE) {
       if (qpos) { ScaleInWorld(joint->body, qpos + joint->qposadr_, true, inverse); }
       if (qvel) { ScaleInWorld(joint->body, qvel + joint->dofadr_, false, inverse); }
+    }
+  }
+  for (const mjCTendon* tendon : tendons_) {
+    if (plastic && tendon->plasticadr_ >= 0 && tendon->Linear()) {
+      const double f = tendon->PathGauge().Shape(1);
+      scale(plastic[tendon->plasticadr_ + 0], f);
+      scale(plastic[tendon->plasticadr_ + 1], f);
+    }
+  }
+  for (const mjCFlex* flex : flexes_) {
+    if (plastic && flex->plasticadr_ >= 0 && flex->plasticnum_ > 0) {
+      bool is_interp = flex->interpolated || !flex->spec_nodebody_.empty();
+      bool is_shell  = is_interp && (flex->elastic2d || flex->spec.elastic2d);
+      if (is_interp && !is_shell) { continue; }
+      const mjCGauge g           = flex->BodyGauge();
+      const double   f           = g.Shape(1);
+      const int      stretch_num = flex->PlasticStretchNum();
+      for (int j = 0; j < stretch_num; j++) { scale(plastic[flex->plasticadr_ + j], f * f); }
+      // 2D bending plastic state is a dimensionless dihedral angle (radians): no length scaling
     }
   }
   for (const mjCActuator* actuator : actuators_) {
@@ -6211,7 +6425,13 @@ void mjCModel::ResolveKeyframes(const mjModel* m) {
   // the default configuration, in the units of the spec
   std::vector<mjtNum> specqpos0(m->qpos0, m->qpos0 + m->nq);
   std::vector<mjtNum> specbodypos(m->body_pos, m->body_pos + 3 * m->nbody);
-  ScaleKeyframe<mjtNum>(specqpos0.data(), nullptr, nullptr, nullptr, nullptr, /*inverse=*/true);
+  ScaleKeyframe<mjtNum>(specqpos0.data(),
+                        nullptr,
+                        nullptr,
+                        nullptr,
+                        nullptr,
+                        nullptr,
+                        /*inverse=*/true);
   for (int i = 0; i < m->nbody; i++) {
     if (bodies_[i]->mocapid >= 0) {
       ScaleInWorld(bodies_[i], specbodypos.data() + 3 * i, true, true);
@@ -6231,7 +6451,8 @@ void mjCModel::ResolveKeyframes(const mjModel* m) {
                  pendingvec(info.act, key->spec_act_, na),
                  pendingvec(info.ctrl, key->spec_ctrl_, nu),
                  pendingvec(info.mpos, key->spec_mpos_, 3 * nmocap),
-                 pendingvec(info.mquat, key->spec_mquat_, 4 * nmocap));
+                 pendingvec(info.mquat, key->spec_mquat_, 4 * nmocap),
+                 pendingvec(info.plastic, key->spec_plastic_, nplastic));
     key->ispending_ = false;
     key->inplace_   = false;
     resolved.push_back(info.name);
@@ -6346,108 +6567,134 @@ static void EstimateFlexArena(const mjModel* m,
 
   for (int f = 0; f < m->nflex; f++) {
     if (m->flex_rigid[f]) { continue; }
-    if (m->flex_interp[f]) {
-      int  order      = m->flex_interp[f];
-      bool shell_mode = order < 0;
-      order           = order < 0 ? -order : order;
-      int cx          = m->flex_cellnum[3 * f + 0];
-      int cy          = m->flex_cellnum[3 * f + 1];
-      int cz          = m->flex_cellnum[3 * f + 2];
-      int npe = shell_mode ? (order + 1) * (order + 1) : (order + 1) * (order + 1) * (order + 1);
-      int nelem_fe      = shell_mode ? 2 * (cy * cz + cx * cz + cx * cy) : cx * cy * cz;
-      const int* bodyid = m->flex_nodebodyid + m->flex_nodeadr[f];
-      int        gindices[125];
-      int        slots[125];
+    if (m->flex_interp[f] > 0) {
+      int           order         = m->flex_interp[f];
+      int           cx            = m->flex_cellnum[3 * f + 0];
+      int           cy            = m->flex_cellnum[3 * f + 1];
+      int           cz            = m->flex_cellnum[3 * f + 2];
+      int           npe           = (order + 1) * (order + 1) * (order + 1);
+      int           nelem_fe      = cx * cy * cz;
+      const int*    bodyid        = m->flex_nodebodyid + m->flex_nodeadr[f];
+      constexpr int kMaxCellNodes = 125;  // oversized scratch; max npe is 27 for order <= 2
+      int           gindices[kMaxCellNodes];
+      int           slots[kMaxCellNodes];
       for (int fe = 0; fe < nelem_fe; fe++) {
-        if (shell_mode) {
-          mju_flexGatherFaceState(order,
-                                  cx,
-                                  cy,
-                                  cz,
-                                  fe,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  gindices,
-                                  nullptr);
-        } else {
-          int ci = fe / (cy * cz);
-          int cj = (fe / cz) % cy;
-          int ck = fe % cz;
-          mju_flexGatherCellState(order,
-                                  cy,
-                                  cz,
-                                  ci,
-                                  cj,
-                                  ck,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  gindices,
-                                  nullptr);
-        }
+        int ci = fe / (cy * cz);
+        int cj = (fe / cz) % cy;
+        int ck = fe % cz;
+        mju_flexGatherCellState(order,
+                                cy,
+                                cz,
+                                ci,
+                                cj,
+                                ck,
+                                nullptr,
+                                nullptr,
+                                nullptr,
+                                nullptr,
+                                nullptr,
+                                nullptr,
+                                gindices,
+                                nullptr);
         for (int i = 0; i < npe; i++) { slots[i] = body_slot[m->body_weldid[bodyid[gindices[i]]]]; }
         add_clique(slots, npe);
       }
       continue;
     }
 
-    int              vadr = m->flex_vertadr[f];
-    int              vnum = m->flex_vertnum[f];
-    std::vector<int> vslot(vnum, -1);
-    for (int v = 0; v < vnum; v++) {
-      vslot[v] = body_slot[m->body_weldid[m->flex_vertbodyid[vadr + v]]];
-    }
+    auto add_mesh_stencils = [&](const int* bodyids,
+                                 int        nvert,
+                                 const int* elems,
+                                 int        nelem,
+                                 int        dim,
+                                 const int* edges,
+                                 int        nedge,
+                                 bool       has_bend2d,
+                                 const int* elemedges,
+                                 const int* edgeflaps) {
+      std::vector<int> slot(nvert, -1);
+      for (int v = 0; v < nvert; v++) { slot[v] = body_slot[m->body_weldid[bodyids[v]]]; }
 
-    // elements (triangles, tetrahedra, capsules)
-    int dim  = m->flex_dim[f];
-    int eadr = m->flex_elemdataadr[f];
-    for (int e = 0; e < m->flex_elemnum[f]; e++) {
-      const int* elem = m->flex_elem + eadr + e * (dim + 1);
-      int        slots[4];
-      for (int k = 0; k <= dim; k++) { slots[k] = vslot[elem[k]]; }
-      add_clique(slots, dim + 1);
-    }
+      // elements (triangles, tetrahedra, capsules)
+      for (int e = 0; e < nelem; e++) {
+        const int* elem = elems + e * (dim + 1);
+        int        slots[4];
+        for (int k = 0; k <= dim; k++) { slots[k] = slot[elem[k]]; }
+        add_clique(slots, dim + 1);
+      }
 
-    // edges and 2D bending flaps
-    int  edgeadr    = m->flex_edgeadr[f];
-    int  edgenum    = m->flex_edgenum[f];
-    bool has_bend2d = (dim == 2 && m->flex_bendingadr[f] >= 0);
-    for (int e = 0; e < edgenum; e++) {
-      int v0       = m->flex_edge[2 * (edgeadr + e) + 0];
-      int v1       = m->flex_edge[2 * (edgeadr + e) + 1];
-      int slots[4] = {vslot[v0], vslot[v1], -1, -1};
+      // edges and 2D bending triangle patches (up to 6 vertices per triangle)
+      for (int e = 0; e < nedge; e++) {
+        int slots[2] = {slot[edges[2 * e + 0]], slot[edges[2 * e + 1]]};
+        add_clique(slots, 2);
+      }
       if (has_bend2d) {
-        int f0 = m->flex_edgeflap[2 * (edgeadr + e) + 0];
-        int f1 = m->flex_edgeflap[2 * (edgeadr + e) + 1];
-        if (f0 >= 0 && f1 >= 0) {
-          slots[2] = vslot[f0];
-          slots[3] = vslot[f1];
-          add_clique(slots, 4);
-          continue;
+        for (int t = 0; t < nelem; t++) {
+          int patch[6];
+          int np = mj_shellBendPatch(elems + 3 * t, elemedges + 3 * t, edgeflaps, patch);
+          int slots[6];
+          for (int k = 0; k < np; k++) { slots[k] = slot[patch[k]]; }
+          add_clique(slots, np);
         }
       }
-      add_clique(slots, 2);
+      return slot;
+    };
+
+    if (m->flex_interp[f] < 0) {
+      int              nadr = m->flex_nodeadr[f];
+      int              nnum = m->flex_nodenum[f];
+      int              nce  = mj_flexCageElemNum(m, f);
+      int              ncg  = mj_flexCageEdgeNum(m, f);
+      std::vector<int> cage_elem(3 * nce);
+      std::vector<int> cage_elemedge(3 * nce);
+      std::vector<int> cage_edge(2 * ncg);
+      std::vector<int> cage_edgeflap(2 * ncg);
+      std::vector<int> scratch(17 * nnum);
+      mj_flexCageTopo(m->flex_cellnum + 3 * f,
+                      m->flex_cagediag + m->flex_celladr[f],
+                      cage_elem.data(),
+                      cage_elemedge.data(),
+                      cage_edge.data(),
+                      cage_edgeflap.data(),
+                      scratch.data());
+      add_mesh_stencils(m->flex_nodebodyid + nadr,
+                        nnum,
+                        cage_elem.data(),
+                        nce,
+                        /*dim=*/2,
+                        cage_edge.data(),
+                        ncg,
+                        m->flex_bendingadr[f] >= 0,
+                        cage_elemedge.data(),
+                        cage_edgeflap.data());
+      continue;
     }
 
-    // 1D rod bending (adjacent edges) or mjEQ_FLEXVERT (vertex 1-ring star)
-    if ((dim == 1 && m->flex_bendingadr[f] >= 0) || m->flex_edgeequality[f] == 2) {
-      std::vector<std::vector<int>> star(vnum);
-      for (int v = 0; v < vnum; v++) { star[v].push_back(vslot[v]); }
-      for (int e = 0; e < edgenum; e++) {
-        int v0 = m->flex_edge[2 * (edgeadr + e) + 0];
-        int v1 = m->flex_edge[2 * (edgeadr + e) + 1];
-        star[v0].push_back(vslot[v1]);
-        star[v1].push_back(vslot[v0]);
-      }
-      for (int v = 0; v < vnum; v++) {
-        add_clique(star[v].data(), static_cast<int>(star[v].size()));
+    int              dim        = m->flex_dim[f];
+    int              eadr       = m->flex_elemdataadr[f];
+    int              edgeadr    = m->flex_edgeadr[f];
+    bool             has_bend2d = (dim == 2 && m->flex_bendingadr[f] >= 0);
+    std::vector<int> vslot =
+        add_mesh_stencils(m->flex_vertbodyid + m->flex_vertadr[f],
+                          m->flex_vertnum[f],
+                          m->flex_elem + eadr,
+                          m->flex_elemnum[f],
+                          dim,
+                          m->flex_edge + 2 * edgeadr,
+                          m->flex_edgenum[f],
+                          has_bend2d,
+                          has_bend2d ? m->flex_elemedge + m->flex_elemedgeadr[f] : nullptr,
+                          has_bend2d ? m->flex_edgeflap + 2 * edgeadr : nullptr);
+
+    // 1D rod bending (3-vertex single hinges and 4-vertex hinge pairs)
+    if (dim == 1 && m->flex_bendingadr[f] >= 0) {
+      const mjtNum* bend = m->flex_bending + m->flex_bendingadr[f];
+      for (int h = 0; h < static_cast<int>(bend[0]); h++) {
+        const mjtNum* hinge = bend + 1 + mjROD_HINGE_SIZE * h;
+        int           nr    = mj_rodHingeVert(hinge);
+        int           slots[4];
+        for (int k = 0; k < nr; k++) { slots[k] = vslot[static_cast<int>(hinge[k])]; }
+        add_clique(slots, nr);
       }
     }
   }
@@ -6509,8 +6756,12 @@ void mjCModel::CompileTree(const mjVFS* vfs, bool textures, bool keyframes) {
   if (!bodies_[0]->joints.empty()) { throw mjCError(0, "joint found in world body"); }
 
   // check for too many body+flex
-  if (bodies_.size() + flexes_.size() >= 65534) {
-    throw mjCError(0, "number of bodies plus flexes must be less than 65534");
+  constexpr size_t kMaxBodyPlusFlex = 65534;
+  if (bodies_.size() + flexes_.size() >= kMaxBodyPlusFlex) {
+    throw mjCError(0,
+                   "number of bodies plus flexes must be less than %d",
+                   nullptr,
+                   static_cast<int>(kMaxBodyPlusFlex));
   }
 
   // add missing keyframes
@@ -6528,7 +6779,10 @@ void mjCModel::CompileTree(const mjVFS* vfs, bool textures, bool keyframes) {
 
   // refresh the working copies of the assets, check that those which need a name have one
   if (compileassets) {
-    for (const auto& asset : meshes_) asset->CopyFromSpec();
+    for (const auto& asset : meshes_) {
+      asset->CopyFromSpec();
+      asset->SetNeedHull(false);
+    }
     for (const auto& asset : textures_) asset->CopyFromSpec();
   }
   for (const auto& asset : skins_) asset->CopyFromSpec();
@@ -6539,8 +6793,12 @@ void mjCModel::CompileTree(const mjVFS* vfs, bool textures, bool keyframes) {
 
   // map names to asset references, and give each use the instance of its asset at its scale
   for (mjCMesh* mesh : meshes_) { mesh->SetNeedSDF(false); }
+  for (mjCTexture* tex : textures_) { tex->SetNeedScalar(false); }
   IndexAssets();
   MakeInstances(/*reuse=*/!compileassets);
+  if (compileassets) {
+    for (mjCMesh* mesh : CompiledMeshes()) { mesh->SetNeedHull(false); }
+  }
   for (mjCHField* hfield : CompiledHFields()) { hfield->CopyFromSpec(); }
 
   // compile pairs for convex hull check
@@ -6636,6 +6894,75 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   for (auto tendon : tendons_) tendon->Compile();
   for (auto equality : equalities_) equality->Compile();
   for (auto actuator : actuators_) actuator->Compile();
+
+  // verify at most one actuator per joint enables gravcomp and none conflicts with actuatorgravcomp
+  if (!actuators_.empty() && !joints_.empty()) {
+    std::vector<const mjCActuator*> gravcomp_act(joints_.size(), nullptr);
+    for (const mjCActuator* actuator : actuators_) {
+      if (!actuator->gravcomp) { continue; }
+      int             jid  = actuator->trnid[0];
+      const mjCJoint* pjnt = joints_[jid];
+      if (pjnt->actgravcomp) {
+        char msg[400];
+        mju::sprintf_arr(msg,
+                         "gravcomp on actuator '%s' (id = %d) cannot be combined with "
+                         "actuatorgravcomp on joint '%s' (id = %d)",
+                         actuator->name.c_str(),
+                         actuator->id,
+                         pjnt->name.c_str(),
+                         jid);
+        throw mjCError(actuator, "%s", msg);
+      }
+      if (gravcomp_act[jid]) {
+        char msg[400];
+        mju::sprintf_arr(msg,
+                         "multiple actuators enable gravcomp on joint '%s' (id = %d): "
+                         "'%s' and '%s'",
+                         pjnt->name.c_str(),
+                         jid,
+                         gravcomp_act[jid]->name.c_str(),
+                         actuator->name.c_str());
+        throw mjCError(actuator, "%s", msg);
+      }
+      gravcomp_act[jid] = actuator;
+    }
+  }
+
+  // verify every frictional tendon has a pre-solve tension source (stiffness or tendon actuator)
+  for (auto tendon : tendons_) {
+    bool has_capstan = false;
+    for (const mjCWrap* wrap : tendon->path) {
+      if (wrap->capstan > 0) {
+        has_capstan = true;
+        break;
+      }
+    }
+    if (!has_capstan) { continue; }
+
+    bool has_stiffness = false;
+    for (int k = 0; k < mjNPOLY + 1; k++) {
+      if (tendon->stiffness[k] != 0) {
+        has_stiffness = true;
+        break;
+      }
+    }
+    bool has_actuator = false;
+    if (!has_stiffness) {
+      for (const mjCActuator* actuator : actuators_) {
+        if (actuator->trntype == mjTRN_TENDON && actuator->trnid[0] == tendon->id) {
+          has_actuator = true;
+          break;
+        }
+      }
+    }
+    if (!has_stiffness && !has_actuator) {
+      throw mjCError(tendon,
+                     "tendon '%s' (id = %d): capstan friction requires nonzero stiffness or a "
+                     "tendon-transmission actuator (limit-only tendons are not supported)",
+                     tendon->name.c_str(),
+                     tendon->id);
+    }
+  }
   for (auto sensor : sensors_) sensor->Compile();
   for (auto numeric : numerics_) numeric->Compile();
   for (auto text : texts_) text->Compile();
@@ -6647,8 +6974,8 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
 
   // the model holds pairs and excludes in increasing signature order: number them in that order,
   // while the lists keep the order in which they were authored
-  sortid(pairs_, comparePair);
-  sortid(excludes_, compareBodyPair);
+  sortid(pairs_, CompareSignature<mjCPair>);
+  sortid(excludes_, CompareSignature<mjCBodyPair>);
 
   // resolve asset references, compute sizes
   IndexAssets();
@@ -6677,91 +7004,11 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   }
 
   // create low-level model
-  mj_makeModel(&m,
-               nq,
-               nv,
-               nu,
-               nactuator,
-               nout,
-               na,
-               nbody,
-               nbvh,
-               nbvhstatic,
-               nbvhdynamic,
-               noct,
-               njnt,
-               ntree,
-               nM,
-               nB,
-               nC,
-               nD,
-               ngeom,
-               nsite,
-               ncam,
-               nlight,
-               nflex,
-               nflexnode,
-               nflexvert,
-               nflexedge,
-               nflexelem,
-               nflexelemdata,
-               nflexstiffness,
-               nflexbending,
-               nefm0dof,
-               nefm0L,
-               nefmCvert,
-               nflexelemedge,
-               nflexshelldata,
-               nflextexcoord,
-               nJfe,
-               nJfv,
-               nmesh,
-               nmeshvert,
-               nmeshnormal,
-               nmeshtexcoord,
-               nmeshface,
-               nmeshgraph,
-               nmeshpoly,
-               nmeshpolyvert,
-               nmeshpolymap,
-               nskin,
-               nskinvert,
-               nskintexvert,
-               nskinface,
-               nskinbone,
-               nskinbonevert,
-               nhfield,
-               nhfielddata,
-               ntex,
-               ntexdata,
-               nmat,
-               npair,
-               nexclude,
-               neq,
-               ntendon,
-               nJten,
-               nwrap,
-               nsensor,
-               nnumeric,
-               nnumericdata,
-               ntext,
-               ntextdata,
-               ntuple,
-               ntupledata,
-               nkey,
-               nmocap,
-               nplugin,
-               npluginattr,
-               nuser_body,
-               nuser_jnt,
-               nuser_geom,
-               nuser_site,
-               nuser_cam,
-               nuser_tendon,
-               nuser_actuator,
-               nuser_sensor,
-               nnames,
-               npaths);
+  mjModel sizes{};
+#define X(name) sizes.name = name;
+  MJMODEL_SIZES_LAYOUT
+#undef X
+  mj_makeModel(&m, &sizes);
   if (!m) { throw mjCError(0, "could not create mjModel"); }
 
   // copy everything into low-level model
@@ -6787,10 +7034,11 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
                   given(key->act_, key->spec_act_),
                   given(key->ctrl_, key->spec_ctrl_),
                   given(key->mpos_, key->spec_mpos_),
+                  given(key->plastic_, key->spec_plastic_),
                   /*inverse=*/false);
   }
 
-  // copy objects outsite kinematic tree (including keyframes)
+  // copy objects outside kinematic tree (including keyframes)
   CopyObjects(m);
 
   // finalize simple bodies/dofs including tendon information
@@ -6813,6 +7061,86 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
         "release: scale the masses and densities in the model, or call mj_setTotalmass "
         "and mj_setConst on the compiled model");
     mj_setTotalmass(m, compiler.settotalmass);
+  }
+
+  // KTX embed="true" (deprecated): warn here rather than in mjCTexture::Compile, which runs on
+  // the asset thread pool
+  for (const mjCTexture* tex : textures_) {
+    if (tex->IsRaw() &&
+        tex->embed == mjEMBED_TRUE &&
+        !tex->file_.empty() &&
+        mjCBase::GetAssetContentType(tex->file_, tex->content_type_) == "image/ktx") {
+      AddWarning(
+          "embed=\"true\" on KTX textures is deprecated and will become an error in a future "
+          "release: embedding as raw bytes; use embed=\"raw\" or embed=\"auto\"",
+          tex);
+    }
+  }
+
+  // cable with zero stiffness: the pull-only tension is zero, so damping has no effect
+  for (int i = 0; i < m->ntendon; i++) {
+    const mjtNum* lengthspring = m->tendon_lengthspring + 2 * i;
+    if (m->tendon_type[i] != mjTENDON_SPATIAL ||
+        lengthspring[0] != 0 ||
+        !(lengthspring[1] > 0) ||
+        m->tendon_stiffness[i] ||
+        !mju_isZero(m->tendon_stiffnesspoly + mjNPOLY * i, mjNPOLY)) {
+      continue;
+    }
+    bool damped = m->tendon_damping[i] || !mju_isZero(m->tendon_dampingpoly + mjNPOLY * i, mjNPOLY);
+    for (int k = 0; k < m->nactuator && !damped; k++) {
+      if (m->actuator_trntype[k] != mjTRN_TENDON || m->actuator_trnid[2 * k] != i) { continue; }
+      mjtNum gear = m->actuator_gear[6 * m->actuator_outadr[k]];
+      damped      = gear && (m->actuator_damping[k] ||
+                             !mju_isZero(m->actuator_dampingpoly + mjNPOLY * k, mjNPOLY));
+    }
+    if (damped) {
+      AddWarning(
+          "cable tendon (spatial, springlength '0 L') has zero stiffness, so its damping and the "
+          "damping of actuators on it have no effect: give the cable stiffness, or model the "
+          "damping on a joint",
+          tendons_[i]);
+    }
+  }
+
+  // 1-DOF joint with actuatorgravcomp and an eligible direct joint actuator: prefer actuator attr
+  if (m->nactuator > 0) {
+    bool has_actgravcomp = false;
+    for (int i = 0; i < m->njnt; i++) {
+      if (m->jnt_actgravcomp[i] &&
+          (m->jnt_type[i] == mjJNT_HINGE || m->jnt_type[i] == mjJNT_SLIDE)) {
+        has_actgravcomp = true;
+        break;
+      }
+    }
+    if (has_actgravcomp) {
+      std::vector<bool> has_direct(m->njnt, false);
+      for (int k = 0; k < m->nactuator; k++) {
+        int trntype = m->actuator_trntype[k];
+        if (trntype != mjTRN_JOINT && trntype != mjTRN_JOINTINPARENT) { continue; }
+        int jid = m->actuator_trnid[2 * k];
+        if (has_direct[jid] || !m->jnt_actgravcomp[jid]) { continue; }
+        if (m->jnt_type[jid] != mjJNT_HINGE && m->jnt_type[jid] != mjJNT_SLIDE) { continue; }
+        if (m->actuator_gear[6 * m->actuator_outadr[k]] == 0) { continue; }
+        if (m->actuator_gaintype[k] == mjGAIN_DCMOTOR && m->actuator_plugin[k] < 0) {
+          if (m->actuator_ctrlspec[k] == mjINPUT_NONE ||
+              m->actuator_ctrlnum[k] == 0 ||
+              !(m->actuator_gainprm[mjNGAIN * k + 1] > 0)) {
+            continue;
+          }
+        }
+        has_direct[jid] = true;
+      }
+      for (int i = 0; i < m->njnt; i++) {
+        if (has_direct[i]) {
+          AddWarning(
+              "joint sets actuatorgravcomp=\"true\" and has a direct joint actuator: prefer "
+              "setting gravcomp=\"true\" on the actuator instead, since actuatorgravcomp bypasses "
+              "actuator forcerange and actuatorfrc",
+              joints_[i]);
+        }
+      }
+    }
   }
 
   // set arena size into m->narena
@@ -6983,9 +7311,44 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   // normalize keyframe quaternions
   for (int i = 0; i < m->nkey; i++) { mj_normalizeQuat(m, m->key_qpos + i * m->nq); }
 
-  // set constant fields, after aligning 2D flexes, including those which compilation derives once
-  mj_alignFlex(m);
+  // set constant fields, including those which compilation derives once
   mj_setCompiledConst(m, d);
+
+  // initialize default plastic state and unset key_plastic vectors
+  mj_resetPlastic(m, d);
+  plastic0.assign(d->plastic, d->plastic + m->nplastic);
+  if (m->nplastic && m->nkey) {
+    std::vector<mjtNum> specplastic0(plastic0);
+    ScaleKeyframe<mjtNum>(nullptr,
+                          nullptr,
+                          nullptr,
+                          nullptr,
+                          nullptr,
+                          specplastic0.data(),
+                          /*inverse=*/true);
+    for (int i = 0; i < m->nkey; i++) {
+      if (keys_[i]->spec_plastic_.empty()) {
+        mju_copy(m->key_plastic + i * m->nplastic, d->plastic, m->nplastic);
+        for (int j = 0; j < m->nplastic; j++) { keys_[i]->plastic_[j] = (double)d->plastic[j]; }
+      } else {
+        for (int j = 0; j < m->nplastic; j++) {
+          if (!mjuu_defined(keys_[i]->plastic_[j])) {
+            keys_[i]->plastic_[j]               = (double)d->plastic[j];
+            m->key_plastic[i * m->nplastic + j] = d->plastic[j];
+          }
+          if (j < (int)keys_[i]->spec_plastic_.size() &&
+              !mjuu_defined(keys_[i]->spec_plastic_[j])) {
+            keys_[i]->spec_plastic_[j] = (double)specplastic0[j];
+          }
+        }
+        for (int j = 0; j < m->njnt; j++) {
+          if (m->jnt_type[j] == mjJNT_BALL && m->jnt_plasticadr[j] >= 0) {
+            mjuu_normvec(m->key_plastic + i * m->nplastic + m->jnt_plasticadr[j], 4);
+          }
+        }
+      }
+    }
+  }
 
   // automatic spring-damper adjustment
   AutoSpringDamper(m);
@@ -7012,6 +7375,101 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   if (validationerr) {  // SHOULD NOT OCCUR
     // m and d will be deleted by the catch statement in mjCModel::Compile()
     throw mjCError(0, "%s", validationerr);
+  }
+
+  // warn when the deprecated global ipc flag is enabled
+  if (enableflags & mjENBL_IPC) {
+    AddWarning(
+        "flag 'ipc' is deprecated and will be removed in a future release: "
+        "use per-flex <contact ipc=\"true\"/> or "
+        "<default><flex><contact ipc=\"true\"/></flex></default> instead");
+  }
+
+  // reject flex_ipc=1 (explicit or inherited from <default><flex>) on unsupported flex types
+  for (int f = 0; f < m->nflex; f++) {
+    if (!m->flex_ipc[f]) continue;
+    bool supported = false;
+    if (m->flex_interp[f]) {
+      supported = m->flex_nodebodyid &&
+                  (m->flex_dim[f] == 2 ||
+                   (m->flex_dim[f] == 3 && m->flex_shellnum[f] > 0 && m->flex_bvhadr[f] >= 0));
+    } else {
+      supported = m->flex_dim[f] == 2 ||
+                  (m->flex_dim[f] == 1 && m->flex_radius[f] > 0 && !mj_rodBoxSize(m, f, nullptr));
+    }
+    if (!supported) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': ipc=\"true\" is only supported for dim=\"2\", interpolated "
+                     "dim=\"3\", and positive-radius circular dim=\"1\" flexes",
+                     flexes_[f]->name.c_str());
+    }
+  }
+
+  // reject unsupported solver options when dim=0 fluid incompressibility is enabled
+  for (int f = 0; f < m->nflex; f++) {
+    if (m->flex_restdensity[f] <= 0) continue;
+    if (m->opt.solver == mjSOL_PGS) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': fluid restdensity is not supported with PGS solver "
+                     "(use CG or Newton)",
+                     flexes_[f]->name.c_str());
+    }
+    if (m->opt.noslip_iterations > 0 && !(enableflags & mjENBL_PRIMALNOSLIP)) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': fluid restdensity is not supported with dual noslip "
+                     "(enable primalnoslip flag or set noslip_iterations=0)",
+                     flexes_[f]->name.c_str());
+    }
+    if (mj_isIPC(m)) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': fluid restdensity is not supported with IPC",
+                     flexes_[f]->name.c_str());
+    }
+    if (m->opt.solver == mjSOL_NEWTON && (disableflags & mjDSBL_ISLAND)) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': fluid restdensity with islands disabled requires CG solver",
+                     flexes_[f]->name.c_str());
+    }
+  }
+
+  // warn when a self-colliding 1D circular flex under IPC has edge length < 2*radius:
+  // only adjacent edges are excluded from self-contact, so edges two apart start inside
+  // the 2*radius physical standoff
+  if (!(disableflags & mjDSBL_CONTACT)) {
+    for (int f = 0; f < m->nflex; f++) {
+      if (m->flex_dim[f] != 1 ||
+          !(m->flex_ipc[f] || (enableflags & mjENBL_IPC)) ||
+          m->flex_interp[f] ||
+          m->flex_rigid[f] ||
+          m->flex_radius[f] <= 0 ||
+          m->flex_edgenum[f] < 3 ||
+          m->flex_selfcollide[f] == mjFLEXSELF_NONE ||
+          !(m->flex_contype[f] & m->flex_conaffinity[f]) ||
+          mj_rodBoxSize(m, f, nullptr)) {
+        continue;
+      }
+      mjtNum thresh     = (1 - 1e-6) * 2 * m->flex_radius[f];
+      mjtNum minlen     = thresh;
+      bool   short_edge = false;
+      int    ea         = m->flex_edgeadr[f];
+      for (int e = 0; e < m->flex_edgenum[f]; e++) {
+        if (!m->flexedge_rigid[ea + e] && m->flexedge_length0[ea + e] < minlen) {
+          minlen     = m->flexedge_length0[ea + e];
+          short_edge = true;
+        }
+      }
+      if (short_edge) {
+        char msg[256];
+        snprintf(msg,
+                 sizeof(msg),
+                 "IPC mode: 1D flex '%s' has self-collision enabled with rest edge length %g "
+                 "< 2*radius (%g); non-adjacent edges start inside the physical standoff",
+                 flexes_[f]->name.c_str(),
+                 (double)minlen,
+                 (double)(2 * m->flex_radius[f]));
+        AddWarning(msg, flexes_[f]);
+      }
+    }
   }
 
   // delete partial mjData (no plugins), make a complete one
@@ -7089,7 +7547,10 @@ static void PrintIndent(std::stringstream& ss, int depth) {
 
 
 void mjCModel::PrintTree(std::stringstream& tree, const mjCBody* body, int depth) {
-  if (depth == 1024) { throw mjCError(body, "depth limit exceeded in signature computation"); }
+  constexpr int kMaxSignatureDepth = 1024;
+  if (depth == kMaxSignatureDepth) {
+    throw mjCError(body, "depth limit exceeded in signature computation");
+  }
   PrintIndent(tree, depth);
   tree << "<body>\n";
   for (const auto& joint : body->joints) {
@@ -7234,6 +7695,8 @@ bool mjCModel::CopyBack(const mjModel* m) {
       neq != m->neq ||
       ntendon != m->ntendon ||
       nwrap != m->nwrap ||
+      ncap != m->ncap ||
+      nJtenslip != m->nJtenslip ||
       nsensor != m->nsensor ||
       nnumeric != m->nnumeric ||
       nnumericdata != m->nnumericdata ||
@@ -7253,6 +7716,7 @@ bool mjCModel::CopyBack(const mjModel* m) {
       ntupledata != m->ntupledata ||
       nkey != m->nkey ||
       nmocap != m->nmocap ||
+      nplastic != m->nplastic ||
       nhfielddata != m->nhfielddata ||
       nuser_body != m->nuser_body ||
       nuser_jnt != m->nuser_jnt ||
@@ -7533,6 +7997,9 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
     }
     copy(pj->spec.stiffness + 1, pj->stiffness + 1, m->jnt_stiffnesspoly + mjNPOLY * i, mjNPOLY);
     copy(pj->spec.damping + 1, pj->damping + 1, m->dof_dampingpoly + mjNPOLY * dofadr, mjNPOLY);
+    if (copy(&pj->spec.springyield, &pj->springyield, m->jnt_springyield + i) && tospec && write) {
+      if (rotates) { pj->spec.springyield *= degrees; }
+    }
 
     // range: the limits of a rotation are in the unit of the spec if they limit
     copyrange(pj->spec.range,
@@ -7643,7 +8110,6 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
     copy(pg->spec.solref, pg->solref, m->geom_solref + mjNREF * i, mjNREF);
     copy(pg->spec.solimp, pg->solimp, m->geom_solimp + mjNIMP * i, mjNIMP);
     copy(pg->spec.rgba, pg->rgba, m->geom_rgba + 4 * i, 4);
-    copy(&pg->spec.solmix, &pg->solmix, m->geom_solmix + i);
     copy(&pg->spec.margin, &pg->margin, m->geom_margin + i);
     copy(&pg->spec.gap, &pg->gap, m->geom_gap + i);
     copy(&pg->spec.adhesion, &pg->adhesion, m->geom_adhesion + i);
@@ -7665,8 +8131,8 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
   }
 
   // heightfield: the model holds the elevation data scaled to [0, 1]. Data which the spec gives
-  // stays as it was given unless the model changed it, and data which was read from a file is
-  // then given in place of the file. A height field which is used at several scales is written
+  // stays as it was given unless the model changed it, and data which was read from a file or
+  // texture is then given in place of it. A height field which is used at several scales is written
   // once, from its instances, which must then agree
   const std::vector<mjCHField*> hfields = CompiledHFields();
   for (int i = 0; i < nhfield; i++) {
@@ -7699,15 +8165,19 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
     }
     if (write) {
       Back(ph->data.data(), model, n);
-      if (tospec && !ph->primary_) {
+      if (tospec) {
         ph->userdata_ = ph->data;
         ph->file_.clear();
         ph->content_type_.clear();
-        ph->spec_userdata_ = ph->data;
-        ph->spec_file_.clear();
-        ph->spec_content_type_.clear();
-        ph->spec.nrow = ph->nrow;
-        ph->spec.ncol = ph->ncol;
+        ph->texture_.clear();
+        if (!ph->primary_) {
+          ph->spec_userdata_ = ph->data;
+          ph->spec_file_.clear();
+          ph->spec_content_type_.clear();
+          ph->spec_texture_.clear();
+          ph->spec.nrow = ph->nrow;
+          ph->spec.ncol = ph->ncol;
+        }
       } else if (!ph->userdata_.empty()) {
         ph->userdata_ = ph->data;
       }
@@ -7775,6 +8245,7 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
     }
 
     copy(&pc->spec.ipd, &pc->ipd, m->cam_ipd + i);
+    copy(pc->spec.distortion, pc->distortion, m->cam_distortion + mjNDISTCOEF * i, mjNDISTCOEF);
     copyvector(pc->spec_userdata_, pc->userdata_, m->cam_user + nuser_cam * i, nuser_cam);
   }
 
@@ -7804,11 +8275,14 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
   for (int i = 0; i < nmat; i++) {
     mjCMaterial* pm = materials_[i];
 
+    copy(&pm->spec.texuniform, &pm->texuniform, m->mat_texuniform + i);
     copy(pm->spec.texrepeat, pm->texrepeat, m->mat_texrepeat + 2 * i, 2);
     copy(&pm->spec.emission, &pm->emission, m->mat_emission + i);
     copy(&pm->spec.specular, &pm->specular, m->mat_specular + i);
     copy(&pm->spec.shininess, &pm->shininess, m->mat_shininess + i);
     copy(&pm->spec.reflectance, &pm->reflectance, m->mat_reflectance + i);
+    copy(&pm->spec.metallic, &pm->metallic, m->mat_metallic + i);
+    copy(&pm->spec.roughness, &pm->roughness, m->mat_roughness + i);
     copy(pm->spec.rgba, pm->rgba, m->mat_rgba + 4 * i, 4);
   }
 
@@ -7918,8 +8392,19 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
     copy(pt->spec.damping + 1, pt->damping + 1, m->tendon_dampingpoly + mjNPOLY * i, mjNPOLY);
     copy(&pt->spec.armature, &pt->armature, m->tendon_armature + i);
     copy(&pt->spec.frictionloss, &pt->frictionloss, m->tendon_frictionloss + i);
+    if (m->tendon_tensionref[i] != pt->tensionref) {
+      if (write) {
+        pt->tensionref = static_cast<mjtTendonRef>(m->tendon_tensionref[i]);
+        if (tospec) { pt->spec.tensionref = pt->tensionref; }
+      }
+    }
     copy(pt->spec.springlength, pt->springlength, m->tendon_lengthspring + 2 * i, 2);
+    copy(&pt->spec.springyield, &pt->springyield, m->tendon_springyield + i);
     copyvector(pt->spec_userdata_, pt->userdata_, m->tendon_user + nuser_tendon * i, nuser_tendon);
+    for (int j = 0; j < (int)pt->path.size(); j++) {
+      mjCWrap* pw = pt->path[j];
+      copy(&pw->spec.capstan, &pw->capstan, m->wrap_capstan + (m->tendon_adr[i] + j));
+    }
   }
 
   // actuators
@@ -8002,6 +8487,7 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
     copy(pa->spec.damping, pa->damping, m->actuator_damping + i);
     copy(pa->spec.damping + 1, pa->damping + 1, m->actuator_dampingpoly + mjNPOLY * i, mjNPOLY);
     copy(&pa->spec.armature, &pa->armature, m->actuator_armature + i);
+    copy(pa->spec.efficiency, pa->efficiency, m->actuator_efficiency + 2 * i, 2);
     copy(&pa->spec.cranklength, &pa->cranklength, m->actuator_cranklength + i);
     copyvector(pa->spec_userdata_,
                pa->userdata_,
@@ -8042,12 +8528,15 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
     bool mpos = copyvector(pk->spec_mpos_, pk->mpos_, m->key_mpos + i * 3 * nmocap, 3 * nmocap);
     copyvector(pk->spec_mquat_, pk->mquat_, m->key_mquat + i * 4 * nmocap, 4 * nmocap);
     bool ctrl = copyvector(pk->spec_ctrl_, pk->ctrl_, m->key_ctrl + i * nu, nu);
+    bool plastic =
+        copyvector(pk->spec_plastic_, pk->plastic_, m->key_plastic + i * nplastic, nplastic);
     if (tospec && write) {
       ScaleKeyframe(qpos ? pk->spec_qpos_.data() : nullptr,
                     qvel ? pk->spec_qvel_.data() : nullptr,
                     act ? pk->spec_act_.data() : nullptr,
                     ctrl ? pk->spec_ctrl_.data() : nullptr,
                     mpos ? pk->spec_mpos_.data() : nullptr,
+                    plastic ? pk->spec_plastic_.data() : nullptr,
                     /*inverse=*/true);
     }
   }
@@ -8055,14 +8544,9 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
 
 
 void mjCModel::ActivatePlugin(const mjpPlugin* plugin, int slot) {
-  bool already_declared = false;
-  for (const auto& [existing_plugin, existing_slot] : active_plugins_) {
-    if (plugin == existing_plugin) {
-      already_declared = true;
-      break;
-    }
+  if (!IsPluginActive(plugin, active_plugins_)) {
+    active_plugins_.emplace_back(std::make_pair(plugin, slot));
   }
-  if (!already_declared) { active_plugins_.emplace_back(std::make_pair(plugin, slot)); }
 }
 
 
@@ -8116,8 +8600,14 @@ void mjCModel::ResolvePlugin(mjCBase*           obj,
                      plugin_instance_name.c_str());
     }
 
-    // write only if changed: worker threads read plugin_slot after this call without the lock
-    if ((*plugin_instance)->plugin_slot != plugin_slot) {
+    if (!plugin_name.empty() &&
+        !(*plugin_instance)->plugin_name.empty() &&
+        plugin_name != (*plugin_instance)->plugin_name) {
+      throw mjCError(obj, "'plugin' attribute does not match that of the instance");
+    }
+
+    // write only if unset: worker threads read plugin_slot after this call without the lock
+    if ((*plugin_instance)->plugin_slot == -1 && plugin_slot != -1) {
       (*plugin_instance)->plugin_slot = plugin_slot;
     }
 

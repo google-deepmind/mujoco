@@ -90,7 +90,10 @@ The output format is selected automatically based on the file extension (case-in
   included XMLs) into a self-contained Zip archive via the built-in ``mjz_encoder``.
 - **MJB Binary** (``.mjb``): Serializes the compiled :ref:`mjModel` in MuJoCo binary format via :ref:`mj_saveModel`.
   MJB files are standalone, do not refer to external files, and load faster than XML, but are version-specific and
-  cannot be decompiled back to XML. Requires a compiled ``model``; does **not** serialize anything from ``spec``.
+  cannot be decompiled back to XML. Treat MJB as a format for trusted, locally compiled models rather than untrusted
+  exchange: :ref:`mj_loadModel` validates structural indices and sizes on load, but allocates from header sizes before
+  reading the buffer and loads floating-point values directly without a security boundary. Requires a compiled
+  ``model``; does **not** serialize anything from ``spec``.
 - **TXT** (``.txt``): Writes a human-readable text dump via :ref:`mj_printModel`. Useful for diffing and debugging.
   Requires a compiled ``model``; does **not** serialize anything from ``spec``.
 
@@ -112,7 +115,7 @@ converted, and a difference in a setting which changes what compilation infers, 
 :ref:`inertiafromgeom<compiler-inertiafromgeom>`, is an error which says so; saved as compiled values, such a model may
 compile differently. What the parser does not keep in a spec is not saved: comments other than the one at the top of
 the file, the :ref:`include<include>` elements, and the elements which it expands into others, such as
-:ref:`replicate<replicate>`, :ref:`composite<body-composite>`, :ref:`attach<body-attach>` and the actuator shortcuts.
+:ref:`replicate<replicate>`, :ref:`flexcomp<body-flexcomp>`, :ref:`attach<body-attach>` and the actuator shortcuts.
 
 A spec which is saved as written needs a compilation in two cases. The inertials which compilation calculates,
 which :ref:`saveinertial<compiler-saveinertial>` saves, are those of the last compilation, which must follow any

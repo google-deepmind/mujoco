@@ -18,9 +18,11 @@
 // IWYU pragma: begin_keep
 #if !defined(__cplusplus)
   #include <stddef.h>
+  #include <stdint.h>
   #include <stdlib.h>
 #else
   #include <cstddef>
+  #include <cstdint>
   #include <cstdlib>
 #endif
 // IWYU pragma: end_keep
@@ -64,6 +66,18 @@
   #define mjUNLIKELY(x) (x)
 #endif
 
+// Force-inline and no-inline function specifiers.
+#if defined(_MSC_VER) && !defined(__clang__)
+  #define mjALWAYS_INLINE __forceinline
+  #define mjNOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+  #define mjALWAYS_INLINE inline __attribute__((always_inline))
+  #define mjNOINLINE __attribute__((noinline))
+#else
+  #define mjALWAYS_INLINE inline
+  #define mjNOINLINE
+#endif
+
 // Thread-local storage.
 #if !defined(mjTHREADLOCAL)
   #ifdef _MSC_VER
@@ -88,14 +102,33 @@
   #define mjUSEASAN
 #endif
 
-// Atomics helper for size_t.
+// Function attribute to disable CFI and KCFI checks.
+#if defined(__clang__) && defined(__has_attribute)
+  #if __has_attribute(no_sanitize)
+    #if !defined(__apple_build_version__) && __clang_major__ >= 16
+      #define mjNO_SANITIZE_CFI __attribute__((no_sanitize("cfi", "kcfi")))
+    #else
+      #define mjNO_SANITIZE_CFI __attribute__((no_sanitize("cfi")))
+    #endif
+  #else
+    #define mjNO_SANITIZE_CFI
+  #endif
+#else
+  #define mjNO_SANITIZE_CFI
+#endif
+
+// Atomics helpers for size_t.
 #if defined(_MSC_VER) && !defined(__clang__)
   #include <intrin.h>
   #define mj_atomic_add_size_t(ptr, val) \
       (size_t)_InterlockedExchangeAdd64((__int64 volatile*)(ptr), (__int64)(val))
+  #define mj_atomic_load_size_t(ptr) \
+      (size_t)_InterlockedCompareExchange64((__int64 volatile*)(ptr), 0, 0)
 #else
   #define mj_atomic_add_size_t(ptr, val) \
       __atomic_fetch_add(ptr, val, __ATOMIC_RELAXED)
+  #define mj_atomic_load_size_t(ptr) \
+      __atomic_load_n(ptr, __ATOMIC_RELAXED)
 #endif
 
 // Atomics helpers for mjtBool (1-byte _Bool) with acquire/release semantics.
@@ -111,6 +144,35 @@
   #define mj_atomic_store_bool(ptr, val) __atomic_store_n(ptr, val, __ATOMIC_RELEASE)
   #define mj_atomic_exchange_bool(ptr, val) __atomic_exchange_n(ptr, val, __ATOMIC_ACQ_REL)
 #endif
+
+// count trailing zeros in a nonzero 64-bit integer
+static inline int mju_ctz64(uint64_t x) {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_ctzll(x);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+  unsigned long b = 0;
+  _BitScanForward64(&b, x);
+  return (int)b;
+#else
+  int b = 0;
+  while (!((x >> b) & 1ULL)) b++;
+  return b;
+#endif
+}
+
+
+// count set bits in 64-bit integer
+static inline
+int mju_popcount64(uint64_t x) {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_popcountll(x);
+#else
+  x = x - ((x >> 1) & 0x5555555555555555ULL);
+  x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
+  x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
+  return (int)((x * 0x0101010101010101ULL) >> 56);
+#endif
+}
 
 #ifdef __cplusplus
 extern "C" {

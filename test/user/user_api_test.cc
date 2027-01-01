@@ -14,17 +14,24 @@
 
 // Tests for user/user_api.cc.
 
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>  // NOLINT
+#include <fstream>
 #include <functional>
+#include <ios>
 #include <map>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -209,6 +216,124 @@ TEST_F(MujocoTest, AttachAndChildDeletion) {
   mj_deleteSpec(parent_spec);
 }
 
+TEST_F(MujocoTest, DeleteParentBeforeChildInvalidatesAttachedFrame) {
+  mjSpec* child = mj_makeSpec();
+  mjsBody* child_world = mjs_findBody(child, "world");
+  mjsFrame* frame = mjs_addFrame(child_world, nullptr);
+  mjsGeom* geom = mjs_addGeom(child_world, nullptr);
+
+  mjSpec* parent = mj_makeSpec();
+  mjsBody* parent_world = mjs_findBody(parent, "world");
+  mjsFrame* parent_frame = mjs_addFrame(parent_world, nullptr);
+  ASSERT_THAT(mjs_attach(parent_frame->element, frame->element, "p_", ""),
+              NotNull())
+      << mjs_getError(parent);
+
+  // Deleting parent leaves frame alive in child's list with a null model
+  // handle.
+  mj_deleteSpec(parent);
+
+  mjsElement* found = mjs_firstElement(child, mjOBJ_FRAME);
+  ASSERT_EQ(found, frame->element);
+  EXPECT_EQ(mjs_getSpec(found), nullptr);
+  EXPECT_EQ(mjs_getOriginSpec(found), nullptr);
+  EXPECT_EQ(mjs_getCompiler(found), nullptr);
+  EXPECT_EQ(mjs_getDefault(found), nullptr);
+  EXPECT_EQ(mjs_setName(found, "renamed"), -1);
+  EXPECT_EQ(mjs_setFrame(geom->element, frame), -1);
+  EXPECT_EQ(mjs_delete(child, found), -1);
+
+  mjSpec* other = mj_makeSpec();
+  mjsBody* other_world = mjs_findBody(other, "world");
+  EXPECT_EQ(mjs_attach(other_world->element, found, "", ""), nullptr);
+  EXPECT_STREQ(mjs_getError(other),
+               "Error: Child element is not attached to a live spec.");
+
+  mjSpec* copy = mj_copySpec(child);
+  EXPECT_THAT(copy, NotNull());
+  mj_deleteSpec(copy);
+  mj_deleteSpec(other);
+  mj_deleteSpec(child);
+}
+
+TEST_F(MujocoTest, DeleteParentInvalidatesBodyRemovedBeforeTeardown) {
+  mjSpec* child = mj_makeSpec();
+  mjsBody* outer = mjs_addBody(mjs_findBody(child, "world"), nullptr);
+  mjsBody* body = mjs_addBody(outer, nullptr);
+
+  mjSpec* parent = mj_makeSpec();
+  mjsFrame* parent_frame = mjs_addFrame(mjs_findBody(parent, "world"), nullptr);
+  mjsElement* attached =
+      mjs_attach(parent_frame->element, body->element, "p_", "");
+  ASSERT_THAT(attached, NotNull()) << mjs_getError(parent);
+
+  // Remove body from parent before deleting parent; child still holds a ref.
+  ASSERT_EQ(mjs_delete(parent, attached), 0) << mjs_getError(parent);
+  mj_deleteSpec(parent);
+
+  EXPECT_EQ(mjs_getSpec(body->element), nullptr);
+  EXPECT_EQ(mjs_addGeom(body, nullptr), nullptr);
+  EXPECT_EQ(mjs_adoptInertial(body, nullptr), -1);
+  mjsBody* body_ptr = body;
+  EXPECT_EQ(mjs_bodyToFrame(&body_ptr), nullptr);
+  EXPECT_EQ(body_ptr, body);
+
+  // Attaching the unattached outer body by reference still rejects the moved
+  // (now orphaned) descendant.
+  mjSpec* other = mj_makeSpec();
+  mjsFrame* other_frame = mjs_addFrame(mjs_findBody(other, "world"), nullptr);
+  EXPECT_EQ(mjs_attach(other_frame->element, outer->element, "o_", ""),
+            nullptr);
+
+  mj_deleteSpec(other);
+  mj_deleteSpec(child);
+}
+
+TEST_F(MujocoTest, ModelAndDefaultElementsHandledSafelyInElementApis) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsFrame* frame = mjs_addFrame(world, nullptr);
+  mjsDefault* def = mjs_addDefault(spec, "sub", nullptr);
+  mjsElement* model_el = spec->element;
+  mjsElement* def_el = def->element;
+  int payload = 42;
+
+  for (mjsElement* el : {model_el, def_el}) {
+    EXPECT_EQ(mjs_getSpec(el), spec);
+    EXPECT_EQ(mjs_getOriginSpec(el), nullptr);
+    EXPECT_EQ(mjs_getCompiler(el), nullptr);
+    EXPECT_EQ(mjs_getDefault(el), nullptr);
+    EXPECT_EQ(mjs_getParent(el), nullptr);
+    EXPECT_EQ(mjs_getFrame(el), nullptr);
+    EXPECT_EQ(mjs_setFrame(el, frame), -1);
+    EXPECT_EQ(mjs_getId(el), -1);
+    mjs_setDefault(el, def);
+    mjs_setUserValue(el, "k", &payload);
+    EXPECT_EQ(mjs_getUserValue(el, "k"), nullptr);
+    mjs_deleteUserValue(el, "k");
+    EXPECT_EQ(mjs_nextElement(spec, el), nullptr);
+    EXPECT_EQ(mjs_nextChild(world, el, /*recurse=*/0), nullptr);
+    EXPECT_EQ(mjs_attach(el, frame->element, "p_", ""), nullptr);
+  }
+
+  EXPECT_EQ(mjs_attach(world->element, def_el, "p_", ""), nullptr);
+  EXPECT_EQ(mjs_getName(model_el), nullptr);
+  EXPECT_EQ(mjs_setName(model_el, "renamed"), -1);
+  EXPECT_STREQ(mjs_getString(spec->modelname), "MuJoCo Model");
+
+  // Defaults keep supporting mjs_getName / mjs_setName.
+  ASSERT_THAT(mjs_getName(def_el), NotNull());
+  EXPECT_EQ(*mjs_getName(def_el), "sub");
+  EXPECT_EQ(mjs_setName(def_el, "sub2"), 0);
+  EXPECT_EQ(*mjs_getName(def_el), "sub2");
+
+  // Refcount helpers dispatch mjOBJ_MODEL to mjCModel::AddRef / Release.
+  _mjPRIVATE_addRefElement(model_el);
+  mj_deleteSpec(spec);
+  EXPECT_STREQ(mjs_getString(spec->modelname), "MuJoCo Model");
+  _mjPRIVATE_releaseElement(model_el);
+}
+
 TEST_F(MujocoTest, OriginSpecInvariantToAttachment) {
   mjSpec* child_spec = mj_makeSpec();
   mjsBody* child_world = mjs_findBody(child_spec, "world");
@@ -339,13 +464,25 @@ TEST_F(MujocoTest, AttachedSpecDoesNotInheritURI) {
   mj_deleteSpec(child_spec);
 }
 
+static void RegisterPassivePlugin() {
+  mjpPlugin plugin;
+  mjp_defaultPlugin(&plugin);
+  plugin.name = "mujoco.test.passive";
+  plugin.capabilityflags |= mjPLUGIN_PASSIVE;
+  plugin.nstate = +[](const mjModel* m, int instance) { return 0; };
+  plugin.compute =
+      +[](const mjModel* m, mjData* d, int instance, int capability_bit) {};
+  mjp_registerPlugin(&plugin);
+}
+
 TEST_F(MujocoTest, ActivatePlugin) {
+  RegisterPassivePlugin();
   mjSpec* spec = mj_makeSpec();
-  mjs_activatePlugin(spec, "mujoco.elasticity.cable");
+  mjs_activatePlugin(spec, "mujoco.test.passive");
 
   // associate plugin to body
   mjsBody* body = mjs_addBody(mjs_findBody(spec, "world"), 0);
-  mjs_setString(body->plugin.plugin_name, "mujoco.elasticity.cable");
+  mjs_setString(body->plugin.plugin_name, "mujoco.test.passive");
   body->plugin.element = mjs_addPlugin(spec)->element;
   body->plugin.active = true;
   mjsGeom* geom = mjs_addGeom(body, 0);
@@ -414,7 +551,7 @@ TEST_F(MujocoTest, SetToDCMotorNullable) {
 
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, resistance, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, nullptr, 0);
+                       nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->gainprm[0], 2.0);
   EXPECT_EQ(actuator->gainprm[1], 0.05);
@@ -436,7 +573,7 @@ TEST_F(MujocoTest, SetToDCMotorDeriveKe) {
 
   const char* err =
       mjs_setToDCMotor(actuator, nullptr, resistance, nominal, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, 0);
+                       nullptr, nullptr, nullptr, nullptr, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->gainprm[0], 2.0);
   EXPECT_NEAR(actuator->gainprm[1], 0.12, 1e-5);
@@ -455,7 +592,7 @@ TEST_F(MujocoTest, SetToDCMotorFull) {
 
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, resistance, nullptr, saturation,
-                       nullptr, nullptr, controller, nullptr, nullptr, 0);
+                       nullptr, nullptr, controller, nullptr, nullptr, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->gainprm[0], 2.0);   // resistance
   EXPECT_EQ(actuator->gainprm[1], 0.05);  // K
@@ -480,13 +617,100 @@ TEST_F(MujocoTest, SetToDCMotorLuGre) {
 
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, resistance, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, lugre, 0);
+                       nullptr, nullptr, nullptr, nullptr, lugre, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->dynprm[5], 100.0);  // stiffness
   EXPECT_EQ(actuator->dynprm[6], 1.0);    // damping
   EXPECT_EQ(actuator->biasprm[3], 0.5);   // coulomb
   EXPECT_EQ(actuator->biasprm[4], 0.7);   // static
   EXPECT_EQ(actuator->biasprm[5], 10.0);  // stribeck
+
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, SetToDCMotorPassiveZeroMotorconst) {
+  mjSpec* spec = mj_makeSpec();
+  mjsActuator* actuator = mjs_addActuator(spec, 0);
+
+  // a passive motor can have no electrical branch
+  double motorconst[2] = {0, 0};
+  const char* err =
+      mjs_setToDCMotor(actuator, motorconst, 2.0, nullptr, nullptr, nullptr,
+                       nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE, 0);
+  EXPECT_STREQ(err, "");
+  EXPECT_EQ(actuator->gainprm[1], 0);
+
+  // a driven motor needs a positive motor constant
+  err = mjs_setToDCMotor(actuator, motorconst, 2.0, nullptr, nullptr, nullptr,
+                         nullptr, nullptr, nullptr, nullptr, 0, 0);
+  EXPECT_THAT(err, HasSubstr("motor constant K must be positive"));
+
+  // negative motor constants are rejected
+  double negative[2] = {0.05, -0.05};
+  err = mjs_setToDCMotor(actuator, negative, 2.0, nullptr, nullptr, nullptr,
+                         nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE, 0);
+  EXPECT_THAT(err, HasSubstr("motor constants must be non-negative"));
+
+  // a current limit on a passive motor with zero motor constant is rejected
+  double saturation[3] = {0, 2.0, 0};
+  err =
+      mjs_setToDCMotor(actuator, motorconst, 2.0, nullptr, saturation, nullptr,
+                       nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE, 0);
+  EXPECT_THAT(err,
+              HasSubstr("current limit requires a positive motor constant"));
+
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, SetToDCMotorThermalTimeconst) {
+  mjSpec* spec = mj_makeSpec();
+  mjsActuator* actuator = mjs_addActuator(spec, 0);
+
+  // with all three given, the capacitance is timeconst / resistance
+  double motorconst[2] = {0.05, 0.05};
+  double thermal[6] = {2.0, 5.0, 4.0, 0, 0, 25.0};
+  const char* err =
+      mjs_setToDCMotor(actuator, motorconst, 2.0, nullptr, nullptr, nullptr,
+                       nullptr, nullptr, thermal, nullptr, 0, 0);
+  EXPECT_STREQ(err, "");
+  EXPECT_EQ(actuator->dynprm[2], 2.0);   // resistance
+  EXPECT_EQ(actuator->dynprm[3], 2.0);   // capacitance
+  EXPECT_EQ(actuator->dynprm[4], 25.0);  // ambient
+  EXPECT_EQ(actuator->actdim, 1);
+
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, SetToDCMotorIronSat) {
+  mjSpec* spec = mj_makeSpec();
+  mjsActuator* actuator = mjs_addActuator(spec, 0);
+
+  double motorconst[2] = {0.105, 0.105};
+  double sat_current[3] = {0, 20.4, 0};
+  const double tau_sat = 2.44;
+  const char* err =
+      mjs_setToDCMotor(actuator, motorconst, 1.0, nullptr, sat_current, nullptr,
+                       nullptr, nullptr, nullptr, nullptr, 0, tau_sat);
+  EXPECT_STREQ(err, "");
+  EXPECT_EQ(actuator->gainprm[8], tau_sat);
+  EXPECT_EQ(actuator->gainprm[9], 0);
+  EXPECT_EQ(actuator->actdim, 0);
+  const double expected_tau = tau_sat * std::tanh(0.105 * 20.4 / tau_sat);
+  EXPECT_NEAR(actuator->forcerange[0], -expected_tau, 1e-12);
+  EXPECT_NEAR(actuator->forcerange[1], expected_tau, 1e-12);
+
+  // Explicit torque limit takes precedence over current limit.
+  double sat_both[3] = {1.5, 20.4, 0};
+  err = mjs_setToDCMotor(actuator, motorconst, 1.0, nullptr, sat_both, nullptr,
+                         nullptr, nullptr, nullptr, nullptr, 0, tau_sat);
+  EXPECT_STREQ(err, "");
+  EXPECT_EQ(actuator->forcerange[0], -1.5);
+  EXPECT_EQ(actuator->forcerange[1], 1.5);
+
+  // Negative ironsat is rejected.
+  err = mjs_setToDCMotor(actuator, motorconst, 1.0, nullptr, nullptr, nullptr,
+                         nullptr, nullptr, nullptr, nullptr, 0, -0.5);
+  EXPECT_THAT(err, HasSubstr("ironsat"));
 
   mj_deleteSpec(spec);
 }
@@ -930,16 +1154,17 @@ TEST_F(MujocoTest, DeleteActuatorBeforeCompileDeletesImplicitPlugin) {
 }
 
 TEST_F(MujocoTest, DeleteBodyDeletesPluginReferencedByPointer) {
+  RegisterPassivePlugin();
   mjSpec* spec = mj_makeSpec();
-  mjs_activatePlugin(spec, "mujoco.elasticity.cable");
+  mjs_activatePlugin(spec, "mujoco.test.passive");
 
   // a named instance that only a body references, through its element
   mjsBody* body = mjs_addBody(mjs_findBody(spec, "world"), 0);
   mjs_addGeom(body, 0)->size[0] = 0.1;
   mjsPlugin* plugin = mjs_addPlugin(spec);
-  mjs_setName(plugin->element, "cable");
-  mjs_setString(plugin->plugin_name, "mujoco.elasticity.cable");
-  mjs_setString(body->plugin.plugin_name, "mujoco.elasticity.cable");
+  mjs_setName(plugin->element, "passive");
+  mjs_setString(plugin->plugin_name, "mujoco.test.passive");
+  mjs_setString(body->plugin.plugin_name, "mujoco.test.passive");
   body->plugin.element = plugin->element;
   body->plugin.active = true;
 
@@ -1078,15 +1303,16 @@ TEST_F(MujocoTest, DeleteBodyKeepsUnreferencedPlugin) {
 }
 
 TEST_F(MujocoTest, BodyToFrameDeletesImplicitPlugin) {
+  RegisterPassivePlugin();
   static constexpr char xml[] = R"(
   <mujoco>
     <extension>
-      <plugin plugin="mujoco.elasticity.cable"/>
+      <plugin plugin="mujoco.test.passive"/>
     </extension>
     <worldbody>
       <body name="body">
         <geom size=".1"/>
-        <plugin plugin="mujoco.elasticity.cable"/>
+        <plugin plugin="mujoco.test.passive"/>
       </body>
     </worldbody>
   </mujoco>)";
@@ -1328,6 +1554,45 @@ TEST_F(MujocoTest, SetNameDetectsRepeatedNamesFromXML) {
   EXPECT_EQ(mjs_setName(body->element, "box2"), 0);
 
   mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, DeleteWorldBodyAndSpecRejected) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  ASSERT_THAT(world, NotNull());
+
+  EXPECT_EQ(mjs_delete(spec, world->element), -1);
+  EXPECT_STREQ(mjs_getError(spec), "Error: the world body cannot be deleted");
+
+  EXPECT_EQ(mjs_delete(spec, spec->element), -1);
+  EXPECT_STREQ(mjs_getError(spec), "Error: model spec cannot be deleted");
+
+  EXPECT_EQ(mjs_findBody(spec, "world"), world);
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, RenameWorldBodyRejected) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  ASSERT_THAT(world, NotNull());
+
+  EXPECT_EQ(mjs_setName(world->element, "other"), -1);
+  EXPECT_STREQ(mjs_getError(spec), "Error: the world body cannot be renamed");
+  EXPECT_STREQ(mjs_getString(mjs_getName(world->element)), "world");
+
+  EXPECT_EQ(mjs_setName(world->element, ""), -1);
+  EXPECT_STREQ(mjs_getString(mjs_getName(world->element)), "world");
+
+  EXPECT_EQ(mjs_setName(world->element, "world"), 0);
+
+  mjsBody* child = mjs_addBody(world, nullptr);
+  EXPECT_EQ(mjs_setName(child->element, "world"), -1);
+  EXPECT_STREQ(mjs_getError(spec), "Error: repeated name 'world' in body");
+
   mj_deleteSpec(spec);
 }
 
@@ -2123,6 +2388,238 @@ TEST_F(MujocoTest, DisableCache) {
 
   mj_setCacheCapacity(cache, capacity);
   mj_deleteVFS(vfs.get());
+}
+
+TEST_F(MujocoTest, DiskMeshSameSecondOverwriteInvalidatesCache) {
+  namespace fs = std::filesystem;
+  const fs::path obj_path =
+      fs::path(testing::TempDir()) / "mujoco_same_second_mesh.obj";
+  auto write_obj = [&](const std::string& content) {
+    std::ofstream out(obj_path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out.write(content.data(), content.size());
+    out.close();
+    ASSERT_TRUE(out.good());
+  };
+
+  static constexpr char kMeshV1[] =
+      "v -1 -1  1\nv  1 -1  1\nv -1  1  1\nv  1  1  1\n"
+      "v -1 -1 -1\nv  1 -1 -1\nv -1  1 -1\nv  1  1 -1\n";
+
+  // Different-length OBJ body to test size-based invalidation at identical
+  // mtime.
+  static constexpr char kMeshV3[] =
+      "# longer\n"
+      "v -9 -9  9\nv  9 -9  9\nv -9  9  9\nv  9  9  9\n"
+      "v -9 -9 -9\nv  9 -9 -9\nv -9  9 -9\nv  9  9 -9\n";
+
+  auto max_abs_vert = [](const mjModel* m) {
+    float max_val = 0.0f;
+    for (int i = 0; i < 3 * m->nmeshvert; ++i) {
+      max_val = std::max(max_val, std::abs(m->mesh_vert[i]));
+    }
+    return max_val;
+  };
+
+  const std::string xml = absl::StrFormat(R"(
+  <mujoco>
+    <asset>
+      <mesh name="cube" file="%s"/>
+    </asset>
+    <worldbody>
+      <geom type="mesh" mesh="cube"/>
+    </worldbody>
+  </mujoco>)",
+                                          obj_path.string());
+
+  mjCache* cache = mj_getCache();
+  mj_clearCache(cache);
+
+  write_obj(kMeshV1);
+  const auto whole_sec =
+      std::chrono::floor<std::chrono::seconds>(fs::last_write_time(obj_path));
+  const auto t1 = whole_sec + std::chrono::milliseconds(100);
+  fs::last_write_time(obj_path, t1);
+  const auto t1_actual = fs::last_write_time(obj_path);
+
+  std::array<char, 1024> error;
+  MjModelPtr m1 = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m1, NotNull()) << error.data();
+  EXPECT_FLOAT_EQ(max_abs_vert(m1.get()), 1.0f);
+  const std::size_t cached_size = mj_getCacheSize(cache);
+  EXPECT_GT(cached_size, 0);
+
+  // Unchanged reload hits cache cleanly without growing cache size.
+  MjModelPtr m1_hit = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m1_hit, NotNull()) << error.data();
+  EXPECT_FLOAT_EQ(max_abs_vert(m1_hit.get()), 1.0f);
+  EXPECT_EQ(mj_getCacheSize(cache), cached_size);
+
+  // Same-size overwrite within the same second (sub-second mtime change).
+  // Windows _wstat has only 1-second mtime granularity, so gate this check.
+  auto prev_mtime = t1_actual;
+#if defined(__linux__) || defined(__APPLE__)
+  static constexpr char kMeshV2[] =
+      "v -5 -5  5\nv  5 -5  5\nv -5  5  5\nv  5  5  5\n"
+      "v -5 -5 -5\nv  5 -5 -5\nv -5  5 -5\nv  5  5 -5\n";
+  static_assert(sizeof(kMeshV1) == sizeof(kMeshV2));
+  write_obj(kMeshV2);
+  const auto t2 = whole_sec + std::chrono::milliseconds(600);
+  fs::last_write_time(obj_path, t2);
+  const auto t2_actual = fs::last_write_time(obj_path);
+  if (t2_actual != t1_actual) {
+    MjModelPtr m2 = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(m2, NotNull()) << error.data();
+    EXPECT_FLOAT_EQ(max_abs_vert(m2.get()), 5.0f);
+    prev_mtime = t2_actual;
+  }
+#endif
+
+  // Different-size overwrite restoring the exact previous mtime.
+  write_obj(kMeshV3);
+  fs::last_write_time(obj_path, prev_mtime);
+  MjModelPtr m3 = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m3, NotNull()) << error.data();
+  EXPECT_FLOAT_EQ(max_abs_vert(m3.get()), 9.0f);
+
+  std::error_code ec;
+  fs::remove(obj_path, ec);
+  mj_clearCache(cache);
+}
+
+TEST_F(MujocoTest, UncacheableProviderDoesNotGrowCache) {
+  static constexpr char kObj[] =
+      "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n"
+      "f 1 2 3\nf 1 4 2\nf 1 3 4\nf 2 4 3\n";
+
+  struct State {
+    std::atomic<int> reads{0};
+    bool set_timestamp = false;
+  };
+
+  auto init_provider = [](mjpResourceProvider* p, State* state,
+                          mjfResourceModified mod) {
+    mjp_defaultProvider(p);
+    p->data = state;
+    p->open = [](mjResource* res) -> int {
+      auto* s = static_cast<State*>(res->provider->data);
+      if (s->set_timestamp) {
+        std::strcpy(res->timestamp, "v1");
+      }
+      return 1;
+    };
+    p->read = [](mjResource* res, const void** buf) -> int {
+      auto* s = static_cast<State*>(res->provider->data);
+      s->reads.fetch_add(1, std::memory_order_relaxed);
+      std::string_view name(res->name);
+      if (name.ends_with(".obj")) {
+        *buf = kObj;
+        return static_cast<int>(sizeof(kObj) - 1);
+      }
+      *buf = tex1;
+      return static_cast<int>(sizeof(tex1));
+    };
+    p->close = [](mjResource*) {};
+    p->modified = mod;
+  };
+
+  mjCache* cache = mj_getCache();
+  mj_clearCache(cache);
+
+  auto check_uncacheable = [&](const char* mount_dir, bool set_timestamp,
+                               mjfResourceModified mod) {
+    State state;
+    state.set_timestamp = set_timestamp;
+    mjpResourceProvider provider;
+    init_provider(&provider, &state, mod);
+
+    auto vfs = std::make_unique<mjVFS>();
+    mj_defaultVFS(vfs.get());
+    ASSERT_EQ(mj_mountVFS(vfs.get(), mount_dir, &provider), 0);
+
+    const std::string xml = absl::StrFormat(R"(
+    <mujoco>
+      <asset>
+        <mesh name="m" file="%s/tet.obj"/>
+        <texture name="t" content_type="image/png" file="%s/tex.png" type="2d"/>
+        <hfield name="h" content_type="image/png" file="%s/hf.png" size="1 1 1 0.1"/>
+        <material name="mat" texture="t"/>
+      </asset>
+      <worldbody>
+        <geom type="mesh" mesh="m" material="mat"/>
+        <geom type="hfield" hfield="h"/>
+      </worldbody>
+    </mujoco>)",
+                                            mount_dir, mount_dir, mount_dir);
+
+    std::array<char, 1024> error;
+    for (int i = 0; i < 2; ++i) {
+      MjModelPtr m =
+          LoadModelFromString(xml, error.data(), error.size(), vfs.get());
+      ASSERT_THAT(m, NotNull()) << error.data();
+      EXPECT_EQ(m->nmeshvert, 4);
+      EXPECT_EQ(m->ntexdata, 18);
+      EXPECT_EQ(m->nhfielddata, 6);
+      EXPECT_EQ(mj_getCacheSize(cache), 0);
+    }
+    EXPECT_EQ(state.reads.load(std::memory_order_relaxed), 6);
+    mj_deleteVFS(vfs.get());
+  };
+
+  // 1. modified == nullptr (no timestamp)
+  check_uncacheable("/nomod", false, nullptr);
+
+  // 2. modified == nullptr (with timestamp)
+  check_uncacheable("/nomod_ts", true, nullptr);
+
+  // 3. modified set, empty timestamp (must neither cache nor false-hit)
+  check_uncacheable("/empty_ts", false,
+                    [](const mjResource* res, const char* ts) {
+                      return std::strcmp(res->timestamp, ts) == 0 ? 0 : 1;
+                    });
+
+  // 4. modified always reports modified despite non-empty timestamp
+  check_uncacheable("/always_mod", true,
+                    [](const mjResource*, const char*) { return 1; });
+
+  // Control: a valid provider with matching non-empty timestamp populates cache
+  // and hits on reload (3 reads instead of 6).
+  State valid_state;
+  valid_state.set_timestamp = true;
+  mjpResourceProvider valid_provider;
+  init_provider(&valid_provider, &valid_state,
+                [](const mjResource* res, const char* ts) {
+                  return std::strcmp(res->timestamp, ts) == 0 ? 0 : 1;
+                });
+  auto vfs = std::make_unique<mjVFS>();
+  mj_defaultVFS(vfs.get());
+  ASSERT_EQ(mj_mountVFS(vfs.get(), "/valid_cache", &valid_provider), 0);
+  static constexpr char kValidXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="m" file="/valid_cache/tet.obj"/>
+      <texture name="t" content_type="image/png" file="/valid_cache/tex.png" type="2d"/>
+      <hfield name="h" content_type="image/png" file="/valid_cache/hf.png" size="1 1 1 0.1"/>
+      <material name="mat" texture="t"/>
+    </asset>
+    <worldbody>
+      <geom type="mesh" mesh="m" material="mat"/>
+      <geom type="hfield" hfield="h"/>
+    </worldbody>
+  </mujoco>)";
+  std::array<char, 1024> error;
+  MjModelPtr m1 =
+      LoadModelFromString(kValidXml, error.data(), error.size(), vfs.get());
+  ASSERT_THAT(m1, NotNull()) << error.data();
+  const std::size_t size_after_first = mj_getCacheSize(cache);
+  EXPECT_GT(size_after_first, 0);
+  MjModelPtr m2 =
+      LoadModelFromString(kValidXml, error.data(), error.size(), vfs.get());
+  ASSERT_THAT(m2, NotNull()) << error.data();
+  EXPECT_EQ(mj_getCacheSize(cache), size_after_first);
+  EXPECT_EQ(valid_state.reads.load(std::memory_order_relaxed), 3);
+  mj_deleteVFS(vfs.get());
+  mj_clearCache(cache);
 }
 
 // -------------------------------- test textures ------------------------------
@@ -3358,10 +3855,11 @@ TEST_F(MujocoTest, DeleteFrameInertial) {
 }
 
 TEST_F(MujocoTest, DeleteFramePlugin) {
+  RegisterPassivePlugin();
   static constexpr char xml[] = R"(
   <mujoco>
     <extension>
-      <plugin plugin="mujoco.elasticity.cable"/>
+      <plugin plugin="mujoco.test.passive"/>
       <plugin plugin="mujoco.sdf.torus">
         <instance name="torus"/>
       </plugin>
@@ -3380,7 +3878,7 @@ TEST_F(MujocoTest, DeleteFramePlugin) {
         </geom>
         <body>
           <geom size=".1"/>
-          <plugin plugin="mujoco.elasticity.cable"/>
+          <plugin plugin="mujoco.test.passive"/>
         </body>
       </frame>
     </worldbody>
@@ -3465,6 +3963,188 @@ TEST_F(MujocoTest, AttachToSite) {
   mj_deleteSpec(parent);
   mj_deleteSpec(child);
   mj_deleteModel(model);
+}
+
+// a failed attachment to a site leaves no frame behind, and one to an invalid
+// parent leaves the child spec as it was
+TEST_F(MujocoTest, AttachFailureLeavesSpecs) {
+  static constexpr char xml_parent[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="site"/>
+    </worldbody>
+  </mujoco>)";
+
+  // the keyframe does not fit the child, which fails the attachment
+  static constexpr char xml_child[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="sphere">
+        <joint type="slide"/>
+        <geom size=".1"/>
+      </body>
+      <frame name="frame"/>
+    </worldbody>
+    <custom>
+      <tuple name="tuple">
+        <element objtype="body" objname="sphere"/>
+      </tuple>
+    </custom>
+    <keyframe>
+      <key qpos="1 2 3"/>
+    </keyframe>
+  </mujoco>)";
+
+  std::array<char, 1000> er;
+  mjSpec* parent = mj_parseXMLString(xml_parent, 0, er.data(), er.size());
+  ASSERT_THAT(parent, NotNull()) << er.data();
+  mjSpec* child = mj_parseXMLString(xml_child, 0, er.data(), er.size());
+  ASSERT_THAT(child, NotNull()) << er.data();
+  mjsBody* world = mjs_findBody(parent, "world");
+  mjsElement* site = mjs_findElement(parent, mjOBJ_SITE, "site");
+  mjsBody* body = mjs_findBody(child, "sphere");
+  mjsFrame* frame = mjs_findFrame(child, "frame");
+
+  EXPECT_THAT(mjs_attach(site, body->element, "a-", ""), IsNull());
+  EXPECT_THAT(mjs_firstChild(world, mjOBJ_FRAME, 0), IsNull());
+  EXPECT_THAT(mjs_attach(site, frame->element, "b-", ""), IsNull());
+  EXPECT_THAT(mjs_firstChild(world, mjOBJ_FRAME, 0), IsNull());
+
+  // a geom is not a parent: the world of the child does not get a frame
+  mjsBody* childworld = mjs_findBody(child, "world");
+  mjsElement* geom = mjs_addGeom(world, nullptr)->element;
+  EXPECT_THAT(mjs_attach(geom, child->element, "c-", ""), IsNull());
+  EXPECT_THAT(mjs_getError(parent), HasSubstr("not a frame, body or site"));
+  EXPECT_EQ(mjs_firstChild(childworld, mjOBJ_FRAME, 0), frame->element);
+  EXPECT_THAT(mjs_nextChild(childworld, frame->element, 0), IsNull());
+
+  // the child has no namespace left: a deletion keeps what it does not affect
+  ASSERT_EQ(mjs_delete(child, mjs_firstElement(child, mjOBJ_KEY)), 0);
+  ASSERT_EQ(mjs_delete(child, frame->element), 0) << mjs_getError(child);
+  EXPECT_THAT(mjs_findElement(child, mjOBJ_TUPLE, "tuple"), NotNull());
+
+  mj_deleteSpec(child);
+  mj_deleteSpec(parent);
+}
+
+// equalities, flexes and tuples which reference the world body, and a tuple
+// which references itself, are attached
+TEST_F(MujocoTest, AttachWorldAndSelfReferences) {
+  static constexpr char xml_child[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="body">
+        <joint type="slide"/>
+        <geom size=".1"/>
+      </body>
+      <flexcomp name="cable" type="grid" count="3 1 1" spacing=".1 .1 .1"
+                dim="1" mass=".1" radius=".01">
+        <pin id="0"/>
+      </flexcomp>
+      <flexcomp name="box" type="grid" count="2 2 2" spacing=".1 .1 .1"
+                dim="3" dof="trilinear" mass=".1" radius=".01">
+        <pin id="0"/>
+      </flexcomp>
+    </worldbody>
+    <equality>
+      <connect body1="body" body2="world" anchor="0 0 0"/>
+      <weld body1="world" body2="body"/>
+    </equality>
+    <custom>
+      <tuple name="tuple">
+        <element objtype="body" objname="body"/>
+        <element objtype="body" objname="world"/>
+        <element objtype="tuple" objname="tuple"/>
+      </tuple>
+    </custom>
+  </mujoco>)";
+
+  std::array<char, 1000> er;
+  mjSpec* child = mj_parseXMLString(xml_child, 0, er.data(), er.size());
+  ASSERT_THAT(child, NotNull()) << er.data();
+  mjSpec* parent = mj_makeSpec();
+  mjsFrame* frame = mjs_addFrame(mjs_findBody(parent, "world"), nullptr);
+  ASSERT_THAT(mjs_attach(frame->element, child->element, "p-", ""), NotNull())
+      << mjs_getError(parent);
+
+  mjModel* model = mj_compile(parent, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(parent);
+  int body = mj_name2id(model, mjOBJ_BODY, "p-body");
+  ASSERT_EQ(model->nflex, 2);
+  EXPECT_EQ(model->flex_vertbodyid[0], 0);
+  EXPECT_GT(model->flex_vertbodyid[1], 0);
+  EXPECT_EQ(model->flex_nodebodyid[0], 0);
+  EXPECT_GT(model->flex_nodebodyid[1], 0);
+  ASSERT_EQ(model->neq, 2);
+  EXPECT_THAT(AsVector(model->eq_obj1id, 2), ElementsAre(body, 0));
+  EXPECT_THAT(AsVector(model->eq_obj2id, 2), ElementsAre(0, body));
+  ASSERT_EQ(model->ntuple, 1);
+  EXPECT_THAT(AsVector(model->tuple_objid, 3), ElementsAre(body, 0, 0));
+
+  mj_deleteModel(model);
+  mj_deleteSpec(parent);
+  mj_deleteSpec(child);
+}
+
+// deleting a body deletes the skins, flexes and tuples which reference it, and
+// a replicated body is referenced by replicated skins
+TEST_F(MujocoTest, DeleteAndReplicateSkinFlexTuple) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      %s
+      <body name="other">
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <skin name="skin" vertex="0 0 0 1 0 0 0 1 0" face="0 1 2">
+        <bone body="body" bindpos="0 0 0" bindquat="1 0 0 0" vertid="0 1 2"
+              vertweight="1 1 1"/>
+      </skin>
+      <flex name="flex" dim="1" body="body body" vertex="0 0 0 0 0 1"
+            element="0 1"/>
+    </deformable>
+    <custom>
+      <tuple name="tuple">
+        <element objtype="body" objname="body"/>
+      </tuple>
+    </custom>
+  </mujoco>)";
+  static constexpr char body[] = R"(
+      <body name="body">
+        <geom size=".1"/>
+      </body>)";
+  static constexpr char replicate[] = R"(
+      <replicate count="2" offset="1 0 0">
+        <body name="body">
+          <geom size=".1"/>
+        </body>
+      </replicate>)";
+
+  std::array<char, 1000> er;
+  std::string deleted = absl::StrFormat(xml, body);
+  mjSpec* spec = mj_parseXMLString(deleted.c_str(), 0, er.data(), er.size());
+  ASSERT_THAT(spec, NotNull()) << er.data();
+  ASSERT_EQ(mjs_delete(spec, mjs_findBody(spec, "body")->element), 0);
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->nskin, 0);
+  EXPECT_EQ(model->nflex, 0);
+  EXPECT_EQ(model->ntuple, 0);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+
+  std::string replicated = absl::StrFormat(xml, replicate);
+  spec = mj_parseXMLString(replicated.c_str(), 0, er.data(), er.size());
+  ASSERT_THAT(spec, NotNull()) << er.data();
+  model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->nskin, 2);
+  EXPECT_EQ(model->nflex, 2);
+  EXPECT_EQ(model->ntuple, 2);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
 }
 
 TEST_F(MujocoTest, AttachFrameToSite) {
@@ -3884,6 +4564,63 @@ TEST_F(MujocoTest, BodyToFrameWorld) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(MujocoTest, BodyToFrameInvalidKeyframe) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsBody* child = mjs_addBody(world, nullptr);
+  mjs_setName(child->element, "child");
+  mjsKey* key = mjs_addKey(spec);
+  double qvel = 1.0;
+  mjs_setDouble(key->qvel, &qvel, 1);
+
+  EXPECT_THAT(mjs_bodyToFrame(&child), IsNull());
+  EXPECT_THAT(child, NotNull());
+  EXPECT_EQ(mjs_findBody(spec, "child"), child);
+  EXPECT_THAT(mjs_firstElement(spec, mjOBJ_FRAME), IsNull());
+  EXPECT_THAT(mjs_getError(spec), HasSubstr("invalid qvel size"));
+
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, BodyToFramePreservesSiblingKeyframeOrder) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsBody* parent = mjs_addBody(world, nullptr);
+
+  mjsBody* sib = mjs_addBody(parent, nullptr);
+  mjsJoint* js = mjs_addJoint(sib, nullptr);
+  js->type = mjJNT_HINGE;
+  mjs_setName(js->element, "js");
+  mjsGeom* gs = mjs_addGeom(sib, nullptr);
+  gs->size[0] = 0.1;
+
+  mjsBody* child = mjs_addBody(parent, nullptr);
+  mjsJoint* jc = mjs_addJoint(child, nullptr);
+  jc->type = mjJNT_HINGE;
+  mjs_setName(jc->element, "jc");
+  mjsGeom* gc = mjs_addGeom(child, nullptr);
+  gc->size[0] = 0.1;
+
+  mjsKey* key = mjs_addKey(spec);
+  double qpos[2] = {1.0, 2.0};
+  mjs_setDouble(key->qpos, qpos, 2);
+
+  ASSERT_THAT(mjs_bodyToFrame(&child), NotNull()) << mjs_getError(spec);
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+
+  int js_id = mj_name2id(model, mjOBJ_JOINT, "js");
+  int jc_id = mj_name2id(model, mjOBJ_JOINT, "jc");
+  ASSERT_GE(js_id, 0);
+  ASSERT_GE(jc_id, 0);
+  EXPECT_LT(model->jnt_qposadr[jc_id], model->jnt_qposadr[js_id]);
+  EXPECT_MJTNUM_EQ(model->key_qpos[model->jnt_qposadr[js_id]], 1.0);
+  EXPECT_MJTNUM_EQ(model->key_qpos[model->jnt_qposadr[jc_id]], 2.0);
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
 TEST_F(MujocoTest, BodyToFrameWithInertial) {
   static constexpr char xml_child[] = R"(
     <mujoco>
@@ -3990,6 +4727,47 @@ void BodyToFrameMergeInertial(bool compile) {
 TEST_F(MujocoTest, BodyToFrameMergeInertial) {
   BodyToFrameMergeInertial(/*compile=*/false);
   BodyToFrameMergeInertial(/*compile=*/true);
+}
+
+// the geoms of a body with a massless inertial carry no mass: once converted,
+// they do not add to the inertia which the parent infers from its own geoms
+TEST_F(MujocoTest, BodyToFrameMasslessInertialKeepsParentInertia) {
+  for (const char* parentgeom : {R"(<geom size=".5" mass="10"/>)", ""}) {
+    std::string xml = absl::StrFormat(R"(
+    <mujoco>
+      <worldbody>
+        <body name="parent">
+          %s
+          <body name="child" pos="1 0 0">
+            <inertial pos="0 0 0" mass="0" diaginertia="0 0 0"/>
+            <geom size=".5" mass="7"/>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>)",
+                                      parentgeom);
+
+    std::array<char, 1000> er;
+    mjSpec* spec = mj_parseXMLString(xml.c_str(), 0, er.data(), er.size());
+    ASSERT_THAT(spec, NotNull()) << er.data();
+    mjModel* before = mj_compile(spec, 0);
+    ASSERT_THAT(before, NotNull()) << mjs_getError(spec);
+
+    mjsBody* child = mjs_findBody(spec, "child");
+    ASSERT_THAT(mjs_bodyToFrame(&child), NotNull()) << mjs_getError(spec);
+    mjModel* after = mj_compile(spec, 0);
+    ASSERT_THAT(after, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(after->body_mass[1], before->body_mass[1]) << parentgeom;
+    std::array<mjtNum, 6> inertia_before = BodyInertia(before, 1);
+    std::array<mjtNum, 6> inertia_after = BodyInertia(after, 1);
+    for (int i = 0; i < 6; i++) {
+      EXPECT_NEAR(inertia_after[i], inertia_before[i], MjTol(1e-12, 1e-5));
+    }
+
+    mj_deleteModel(after);
+    mj_deleteModel(before);
+    mj_deleteSpec(spec);
+  }
 }
 
 TEST_F(MujocoTest, BodyToFrameInertialPose) {
@@ -4573,7 +5351,6 @@ TEST_F(MujocoTest, AttachSpecToBody) {
 
 TEST_F(MujocoTest, PreserveState) {
   std::array<char, 1000> er;
-  std::string field = "";
 
   static constexpr char xml_full[] = R"(
   <mujoco>
@@ -4727,7 +5504,6 @@ TEST_F(MujocoTest, PreserveState) {
 
 TEST_F(MujocoTest, RecompileAttach) {
   std::array<char, 1000> er;
-  std::string field = "";
 
   static constexpr char xml[] = R"(
   <mujoco>
@@ -4774,6 +5550,101 @@ TEST_F(MujocoTest, RecompileAttach) {
   mj_deleteSpec(child1);
   mj_deleteSpec(child2);
   mj_deleteSpec(parent);
+}
+
+// a stateless dc motor has no activation in a keyframe which is reassembled
+// after a change to the tree, before and after a compilation
+TEST_F(MujocoTest, KeyframeActStatelessDcMotor) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="b1">
+        <joint name="j1"/>
+        <geom size=".1"/>
+      </body>
+      <body name="b2">
+        <joint name="j2"/>
+        <geom size=".1"/>
+      </body>
+      <body name="b3">
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <dcmotor joint="j1" motorconst="1" resistance="1"/>
+      <intvelocity joint="j2" kp="1" actrange="-1 1"/>
+    </actuator>
+    <keyframe>
+      <key act=".5"/>
+    </keyframe>
+  </mujoco>
+  )";
+
+  for (bool compile : {false, true}) {
+    std::array<char, 1000> er;
+    mjSpec* spec = mj_parseXMLString(xml, 0, er.data(), er.size());
+    ASSERT_THAT(spec, NotNull()) << er.data();
+    if (compile) {
+      mjModel* model = mj_compile(spec, nullptr);
+      ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+      EXPECT_EQ(model->na, 1);
+      mj_deleteModel(model);
+    }
+    EXPECT_EQ(mjs_delete(spec, mjs_findBody(spec, "b3")->element), 0);
+    mjModel* model = mj_compile(spec, nullptr);
+    ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(model->na, 1);
+    EXPECT_MJTNUM_EQ(model->key_act[0], .5) << compile;
+    mj_deleteModel(model);
+    mj_deleteSpec(spec);
+  }
+}
+
+// an actuator added before a recompilation takes the neutral control which
+// mj_resetData gives it, the identity for a quaternion, and the controls of
+// the other actuators are kept
+TEST_F(MujocoTest, RecompileNewQuatActuatorCtrl) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="slide" type="slide"/>
+        <geom size=".1"/>
+      </body>
+      <body>
+        <joint name="ball" type="ball"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor joint="slide"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  std::array<char, 1000> er;
+  mjSpec* spec = mj_parseXMLString(xml, 0, er.data(), er.size());
+  ASSERT_THAT(spec, NotNull()) << er.data();
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  mjData* data = mj_makeData(model);
+  ASSERT_THAT(data, NotNull());
+  data->ctrl[0] = .5;
+
+  mjsActuator* actuator = mjs_addActuator(spec, nullptr);
+  mjs_setString(actuator->target, "ball");
+  actuator->trntype = mjTRN_JOINT;
+  double kv[1] = {1};
+  ASSERT_STREQ(mjs_setToOrientation(actuator, 5, kv, nullptr, mjCHART_QUAT),
+               "");
+
+  ASSERT_EQ(mj_recompile(spec, nullptr, model, data), 0) << mjs_getError(spec);
+  ASSERT_EQ(model->nu, 5);
+  EXPECT_THAT(AsVector(data->ctrl, model->nu), ElementsAre(.5, 1, 0, 0, 0));
+
+  mj_deleteData(data);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
 }
 
 // the state is kept when a model is attached ahead of a joint of a spec which
@@ -7705,6 +8576,58 @@ TEST_F(MujocoTest, DifferentUnitsAllowed) {
   mj_deleteModel(copied_model);
 }
 
+// an attached model fits its geoms to meshes with its own fitaabb, as it does
+// when it is compiled on its own
+TEST_F(MujocoTest, AttachedModelFitsGeomsWithItsOwnSettings) {
+  static constexpr char child_xml[] = R"(
+  <mujoco>
+    <compiler fitaabb="true"/>
+    <asset>
+      <mesh name="tetrahedron" vertex="0 0 0  1 0 0  0 2 0  0 0 3"/>
+    </asset>
+    <worldbody>
+      <body name="child">
+        <geom type="box" mesh="tetrahedron"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  static constexpr char parent_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <frame name="frame"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  MjModelPtr expected =
+      LoadModelFromString(child_xml, error.data(), error.size());
+  ASSERT_THAT(expected.get(), NotNull()) << error.data();
+
+  mjSpec* child = mj_parseXMLString(child_xml, 0, error.data(), error.size());
+  ASSERT_THAT(child, NotNull()) << error.data();
+  mjSpec* spec = mj_parseXMLString(parent_xml, 0, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  ASSERT_THAT(mjs_attach(mjs_findFrame(spec, "frame")->element,
+                         mjs_findBody(child, "child")->element, "child_", ""),
+              NotNull())
+      << mjs_getError(spec);
+
+  mjModel* model = mj_compile(spec, 0);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  for (int i = 0; i < 3; i++) {
+    EXPECT_NEAR(model->geom_size[i], expected->geom_size[i],
+                MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(model->geom_pos[i], expected->geom_pos[i], MjTol(1e-12, 1e-5));
+  }
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+  mj_deleteSpec(child);
+}
+
 TEST_F(MujocoTest, DifferentOptionsInAttachedFrame) {
   static constexpr char xml_parent[] = R"(
   <mujoco>
@@ -7958,6 +8881,29 @@ TEST_F(MujocoTest, DetachDefault) {
   EXPECT_THAT(main, NotNull());
 
   mj_deleteVFS(vfs.get());
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, AddDefaultRejectsEmptyName) {
+  mjSpec* spec = mj_makeSpec();
+  mjsDefault* main = mjs_getSpecDefault(spec);
+  EXPECT_THAT(mjs_addDefault(spec, "", nullptr), IsNull());
+  EXPECT_THAT(mjs_addDefault(spec, "", main), IsNull());
+  EXPECT_THAT(mjs_findDefault(spec, ""), IsNull());
+
+  mjsDefault* valid = mjs_addDefault(spec, "valid", main);
+  ASSERT_THAT(valid, NotNull());
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  std::string xml = SaveAndReadXml(spec);
+  EXPECT_THAT(xml, HasSubstr("class=\"valid\""));
+  std::array<char, 256> error = {};
+  mjSpec* parsed = mj_parseXMLString(xml.c_str(), nullptr, error.data(),
+                                     static_cast<int>(error.size()));
+  EXPECT_THAT(parsed, NotNull()) << error.data();
+
+  mj_deleteSpec(parsed);
+  mj_deleteModel(model);
   mj_deleteSpec(spec);
 }
 
@@ -8382,6 +9328,73 @@ TEST_F(MujocoTest, CompilationWarningsClearedOnRecompile) {
 
   mj_deleteModel(m);
   mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, MjEncodeFileWriteErrors) {
+  mjSpec* spec = mj_makeSpec();
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull());
+
+  // neither native writer creates a missing parent directory
+  std::filesystem::path missing =
+      std::filesystem::path(testing::TempDir()) / "MjEncodeFileWriteErrors";
+  ASSERT_FALSE(std::filesystem::exists(missing));
+  mock_warning_handler.ExpectWarnings("Could not");
+  for (const char* name : {"test.mjb", "test.txt"}) {
+    std::string filename = (missing / name).string();
+    SCOPED_TRACE(filename);
+    char error[256] = {};
+    mjtSize written = 0;
+    EXPECT_NO_THROW(written =
+                        mj_encode(nullptr, model, filename.c_str(), nullptr,
+                                  nullptr, error, sizeof(error)));
+    EXPECT_EQ(written, -1);
+    EXPECT_THAT(error, HasSubstr("could not determine encoded file size"));
+    EXPECT_FALSE(std::filesystem::exists(filename));
+
+    // the diagnostic buffer is optional
+    EXPECT_NO_THROW(written = mj_encode(nullptr, model, filename.c_str(),
+                                        nullptr, nullptr, nullptr, 0));
+    EXPECT_EQ(written, -1);
+  }
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, MjEncodeErrorBufferBounds) {
+  const std::pair<const char*, const char*> cases[] = {
+      {"test.xml", "model is required for XML encoding when spec is null"},
+      {"test.mjb", "model is required for MJB encoding"},
+      {"test.txt", "model is required for TXT encoding"},
+      {"test.unregistered", "no encoder found"},
+  };
+  for (const auto& [filename, message] : cases) {
+    SCOPED_TRACE(filename);
+    for (int size : {-1, 0, 1, 2, 128}) {
+      SCOPED_TRACE(size);
+      std::array<char, 130> error;
+      error.fill('x');
+      EXPECT_EQ(mj_encode(nullptr, nullptr, filename, nullptr, nullptr,
+                          error.data() + 1, size),
+                -1);
+      EXPECT_EQ(error.front(), 'x');
+      EXPECT_EQ(error.back(), 'x');
+      if (size > 0) {
+        EXPECT_EQ(error[size + 1], 'x');
+        EXPECT_EQ(error[size], '\0');
+        EXPECT_EQ(std::string(error.data() + 1),
+                  std::string(message).substr(0, size - 1));
+      } else {
+        for (char value : error) {
+          EXPECT_EQ(value, 'x');
+        }
+      }
+    }
+    EXPECT_EQ(
+        mj_encode(nullptr, nullptr, filename, nullptr, nullptr, nullptr, 0),
+        -1);
+  }
 }
 
 TEST_F(MujocoTest, MjEncodeNativeFormats) {
@@ -9694,6 +10707,504 @@ TEST_F(MujocoTest, RecompilePluginInitFailure) {
   EXPECT_NE(mj_recompile(spec, nullptr, m, d), 0);
   fail_init_data = nullptr;
   EXPECT_THAT(mjs_getError(spec), HasSubstr("plugin init failed"));
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, KeyframePlasticExpandAttachScale) {
+  // 1. ExpandKeyframe: adding a plastic joint to a spec with an existing key
+  static constexpr char expand_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="b1">
+        <joint name="j1" type="slide" stiffness="10" springyield="0.1" springref="0.2"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <keyframe>
+      <key name="k0" plastic="0.5"/>
+    </keyframe>
+  </mujoco>
+  )";
+  std::array<char, 1000> er;
+  mjSpec* spec = mj_parseXMLString(expand_xml, 0, er.data(), er.size());
+  ASSERT_THAT(spec, NotNull()) << er.data();
+
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsBody* b2 = mjs_addBody(world, 0);
+  mjsJoint* j2 = mjs_addJoint(b2, 0);
+  j2->type = mjJNT_SLIDE;
+  j2->stiffness[0] = 10;
+  j2->springyield = 0.1;
+  j2->springref = 0.3;
+  mjsGeom* g2 = mjs_addGeom(b2, 0);
+  g2->size[0] = 0.1;
+
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+  ASSERT_EQ(m->nplastic, 2);
+  EXPECT_NEAR(m->key_plastic[0], 0.5, 1e-6);
+  EXPECT_NEAR(m->key_plastic[1], 0.3, 1e-6);
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+
+  // 2. StoreKeyframes (attach): attaching a child spec with a plastic keyframe
+  static constexpr char parent_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="p">
+        <joint name="pj" type="slide" stiffness="10" springyield="0.1" springref="0.1"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <keyframe>
+      <key name="k" plastic="0.4"/>
+    </keyframe>
+  </mujoco>
+  )";
+  static constexpr char child_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="c">
+        <joint name="cj" type="slide" stiffness="10" springyield="0.1" springref="0.2"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <keyframe>
+      <key name="k" plastic="0.7"/>
+    </keyframe>
+  </mujoco>
+  )";
+  mjSpec* parent = mj_parseXMLString(parent_xml, 0, er.data(), er.size());
+  ASSERT_THAT(parent, NotNull()) << er.data();
+  mjSpec* child = mj_parseXMLString(child_xml, 0, er.data(), er.size());
+  ASSERT_THAT(child, NotNull()) << er.data();
+  mjsBody* pworld = mjs_findBody(parent, "world");
+  ASSERT_THAT(mjs_attach(pworld->element, child->element, "c_", ""), NotNull());
+
+  m = mj_compile(parent, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(parent);
+  ASSERT_EQ(m->nplastic, 2);
+  ASSERT_EQ(m->nkey, 2);
+  // key 0 ("k"): parent plastic = 0.4, child default = 0.2
+  EXPECT_NEAR(m->key_plastic[0], 0.4, 1e-6);
+  EXPECT_NEAR(m->key_plastic[1], 0.2, 1e-6);
+  // key 1 ("c_k"): parent default = 0.1, child plastic = 0.7
+  EXPECT_NEAR(m->key_plastic[2], 0.1, 1e-6);
+  EXPECT_NEAR(m->key_plastic[3], 0.7, 1e-6);
+  mj_deleteModel(m);
+  mj_deleteSpec(child);
+  mj_deleteSpec(parent);
+
+  // 3. ScaleKeyframe: scaling a body with a slide joint and tendon plastic key
+  static constexpr char scale_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <frame scale="2">
+        <body name="b">
+          <joint name="j" type="slide" axis="1 0 0" stiffness="10" springyield="0.1"/>
+          <geom size="0.1"/>
+          <site name="s1" pos="0 0 0"/>
+        </body>
+        <site name="s0" pos="-1 0 0"/>
+      </frame>
+    </worldbody>
+    <tendon>
+      <spatial name="t" stiffness="10" springyield="0.1" springlength="1 1">
+        <site site="s0"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+    <keyframe>
+      <key name="k" plastic="0.5 1.2 1.4"/>
+    </keyframe>
+  </mujoco>
+  )";
+  spec = mj_parseXMLString(scale_xml, 0, er.data(), er.size());
+  ASSERT_THAT(spec, NotNull()) << er.data();
+  m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+  ASSERT_EQ(m->nplastic, 3);
+  EXPECT_NEAR(m->key_plastic[0], 1.0, 1e-6);
+  EXPECT_NEAR(m->key_plastic[1], 2.4, 1e-6);
+  EXPECT_NEAR(m->key_plastic[2], 2.8, 1e-6);
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, KeyframePlasticScaleFlexModes) {
+  // a shell with bending plasticity only, in a scaled frame, followed by a
+  // second plastic flex: the shell's keyframe entries are all bending entries,
+  // scaled as such, and the second flex is untouched; a reference shell which
+  // also has stretching plasticity gives the bending scale factor
+  auto compile = [](const char* yield, bool second, int nplastic) -> mjModel* {
+    std::string tet = second ? R"(
+      <flexcomp name="tet" type="direct" dim="3" mass="1"
+                point="0 0 0  1 0 0  0 1 0  0 0 1" element="0 1 2 3">
+        <elasticity young="1000" poisson="0.25" yield="0.05"/>
+      </flexcomp>)"
+                             : "";
+    std::string ones;
+    for (int i = 0; i < nplastic; i++) ones += " 1";
+    std::string xml = std::string(R"(
+    <mujoco>
+      <worldbody>
+        <frame scale="2" scaling="geometry">
+          <body name="b">
+            <flexcomp name="shell" type="grid" count="3 3 1" spacing=".1 .1 .1" dim="2">
+              <elasticity young="1000" thickness="0.01" elastic2d="both" yield=")") +
+                      yield + R"("/>
+            </flexcomp>
+          </body>
+        </frame>)" + tet +
+                      R"(
+      </worldbody>
+      <keyframe>
+        <key plastic=")" +
+                      ones + R"("/>
+      </keyframe>
+    </mujoco>
+    )";
+    std::array<char, 1024> er;
+    mjModel* m =
+        LoadModelFromString(xml.c_str(), er.data(), er.size()).release();
+    EXPECT_THAT(m, NotNull()) << er.data();
+    return m;
+  };
+
+  // reference: 3 * 8 stretching entries, then 16 bending entries
+  mjModel* ref = compile("0.01 0.01", false, 40);
+  ASSERT_THAT(ref, NotNull());
+  ASSERT_EQ(ref->nplastic, 40);
+  double fb = ref->key_plastic[24];
+  EXPECT_NEAR(ref->key_plastic[0], 4, 1e-6);  // f^2 for the metric offsets
+  EXPECT_NE(fb, ref->key_plastic[0]);
+  mj_deleteModel(ref);
+
+  for (bool second : {true, false}) {
+    mjModel* m = compile("0 0.01", second, second ? 16 + 6 : 16);
+    ASSERT_THAT(m, NotNull());
+    ASSERT_EQ(m->flex_plasticmode[0], 1);
+    ASSERT_EQ(m->nplastic, second ? 16 + 6 : 16);
+    for (int j = 0; j < 16; j++) {
+      EXPECT_EQ(m->key_plastic[j], fb) << j;
+    }
+    for (int j = 16; j < m->nplastic; j++) {
+      EXPECT_EQ(m->key_plastic[j], 1.0) << j;
+    }
+    mj_deleteModel(m);
+  }
+}
+
+TEST_F(MujocoTest, FindChildDoesNotReturnSelf) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="parent">
+        <body name="leaf">
+          <geom name="leaf" size="0.1"/>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> err;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, err.data(), err.size());
+  ASSERT_THAT(spec, NotNull()) << err.data();
+
+  mjsBody* parent = mjs_findBody(spec, "parent");
+  ASSERT_THAT(parent, NotNull());
+  mjsBody* leaf = mjs_findChild(parent, "leaf");
+  ASSERT_THAT(leaf, NotNull());
+
+  EXPECT_THAT(mjs_findChild(leaf, "leaf"), IsNull());
+  EXPECT_THAT(mjs_findChild(parent, "parent"), IsNull());
+
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, SetToMuscleNullArrayPointers) {
+  mjSpec* spec = mj_makeSpec();
+  ASSERT_THAT(spec, NotNull());
+  mjsActuator* act = mjs_addActuator(spec, nullptr);
+  ASSERT_THAT(act, NotNull());
+
+  mjs_setToMuscle(act, /*timeconst=*/nullptr, /*tausmooth=*/0,
+                  /*range=*/nullptr, /*force=*/-1, /*scale=*/-1, /*lmin=*/-1,
+                  /*lmax=*/-1, /*vmax=*/-1, /*fpmax=*/-1, /*fvmax=*/-1);
+  EXPECT_EQ(act->dyntype, mjDYN_MUSCLE);
+  EXPECT_EQ(act->gaintype, mjGAIN_MUSCLE);
+  EXPECT_EQ(act->biastype, mjBIAS_MUSCLE);
+  EXPECT_DOUBLE_EQ(act->dynprm[0], 0.01);
+  EXPECT_DOUBLE_EQ(act->dynprm[1], 0.04);
+  EXPECT_DOUBLE_EQ(act->gainprm[0], 0.75);
+  EXPECT_DOUBLE_EQ(act->gainprm[1], 1.05);
+
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, EncodeMjbContentType) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1000> err;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, err.data(), err.size());
+  ASSERT_THAT(spec, NotNull()) << err.data();
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+
+  const std::string out_path =
+      (std::filesystem::path(testing::TempDir()) / "encoded_mjb_no_ext")
+          .string();
+  mjtSize written = mj_encode(spec, m, out_path.c_str(), "model/vnd.mujoco.mjb",
+                              nullptr, err.data(), err.size());
+  EXPECT_GT(written, 0) << err.data();
+  EXPECT_EQ(written, mj_sizeModel(m));
+
+  std::filesystem::remove(out_path);
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+}
+
+// replicate does not duplicate file-backed skins with empty bone lists on
+// self-attach
+TEST_F(MujocoTest, ReplicateFileSkinDoesNotDuplicateSkin) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <skin file="triangle_bone.skn"/>
+    </asset>
+    <worldbody>
+      <body name="box">
+        <geom size=".1"/>
+      </body>
+      <replicate count="2" offset="1 0 0">
+        <body name="other">
+          <geom size=".1"/>
+        </body>
+      </replicate>
+    </worldbody>
+  </mujoco>)";
+
+  auto vfs = std::make_unique<mjVFS>();
+  mj_defaultVFS(vfs.get());
+  ASSERT_EQ(
+      mj_addFileVFS(vfs.get(), GetTestDataFilePath("user/testdata").c_str(),
+                    "triangle_bone.skn"),
+      0);
+
+  std::array<char, 1000> er;
+  mjSpec* spec = mj_parseXMLString(xml, 0, er.data(), er.size());
+  ASSERT_THAT(spec, NotNull()) << er.data();
+  mjModel* model = mj_compile(spec, vfs.get());
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->nskin, 1);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+  mj_deleteVFS(vfs.get());
+}
+
+// deleting a body referenced by a tuple refreshes ids so subsequent tuples are
+// preserved
+TEST_F(MujocoTest, DeleteBodyTupleChainPreservesUnrelatedTuples) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="target">
+        <geom size=".1"/>
+      </body>
+      <body name="other">
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <custom>
+      <tuple name="t0">
+        <element objtype="tuple" objname="t1"/>
+      </tuple>
+      <tuple name="t1">
+        <element objtype="body" objname="target"/>
+      </tuple>
+      <tuple name="t2">
+        <element objtype="body" objname="other"/>
+      </tuple>
+      <tuple name="t3">
+        <element objtype="tuple" objname="t3"/>
+      </tuple>
+    </custom>
+  </mujoco>)";
+
+  std::array<char, 1000> er;
+  mjSpec* spec = mj_parseXMLString(xml, 0, er.data(), er.size());
+  ASSERT_THAT(spec, NotNull()) << er.data();
+  mjsBody* target = mjs_findBody(spec, "target");
+  ASSERT_THAT(target, NotNull());
+  ASSERT_EQ(mjs_delete(spec, target->element), 0);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TUPLE, "t0"), IsNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TUPLE, "t1"), IsNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TUPLE, "t2"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TUPLE, "t3"), NotNull());
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->ntuple, 2);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+// attaching a spec with a tuple that references an earlier sibling tuple
+// succeeds
+TEST_F(MujocoTest, AttachTupleBackwardSiblingReference) {
+  static constexpr char xml_child[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="b">
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <custom>
+      <tuple name="t0">
+        <element objtype="body" objname="b"/>
+      </tuple>
+      <tuple name="t1">
+        <element objtype="tuple" objname="t0"/>
+      </tuple>
+    </custom>
+  </mujoco>)";
+
+  std::array<char, 1000> er;
+  mjSpec* child = mj_parseXMLString(xml_child, 0, er.data(), er.size());
+  ASSERT_THAT(child, NotNull()) << er.data();
+  mjSpec* parent = mj_makeSpec();
+  mjsFrame* frame = mjs_addFrame(mjs_findBody(parent, "world"), nullptr);
+  ASSERT_THAT(mjs_attach(frame->element, child->element, "sub_", ""), NotNull())
+      << mjs_getError(parent);
+  mjModel* model = mj_compile(parent, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(parent);
+  EXPECT_EQ(model->ntuple, 2);
+  mj_deleteModel(model);
+  mj_deleteSpec(parent);
+  mj_deleteSpec(child);
+}
+
+// mjs_addActuator with dyntype = mjDYN_DCMOTOR and actdim = -1 before compile
+// defaults to stateless in uncompiled keyframe dof offset saving
+TEST_F(MujocoTest, DCMotorActdimDefaultStatelessBeforeCompile) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsBody* b1 = mjs_addBody(world, nullptr);
+  mjsJoint* j1 = mjs_addJoint(b1, nullptr);
+  mjs_setName(j1->element, "j1");
+  mjsGeom* g1 = mjs_addGeom(b1, nullptr);
+  g1->size[0] = 0.1;
+
+  mjsBody* b2 = mjs_addBody(world, nullptr);
+  mjsJoint* j2 = mjs_addJoint(b2, nullptr);
+  mjs_setName(j2->element, "j2");
+  mjsGeom* g2 = mjs_addGeom(b2, nullptr);
+  g2->size[0] = 0.1;
+
+  mjsBody* b3 = mjs_addBody(world, nullptr);
+  mjsGeom* g3 = mjs_addGeom(b3, nullptr);
+  g3->size[0] = 0.1;
+
+  mjsActuator* act1 = mjs_addActuator(spec, nullptr);
+  act1->trntype = mjTRN_JOINT;
+  act1->dyntype = mjDYN_DCMOTOR;
+  act1->dynprm[0] = 0;
+  act1->actearly = 1;
+  act1->actdim = -1;
+  mjs_setString(act1->target, "j1");
+
+  mjsActuator* act2 = mjs_addActuator(spec, nullptr);
+  act2->trntype = mjTRN_JOINT;
+  act2->dyntype = mjDYN_INTEGRATOR;
+  mjs_setString(act2->target, "j2");
+
+  mjsKey* key = mjs_addKey(spec);
+  double act_val = 0.5;
+  mjs_setDouble(key->act, &act_val, 1);
+
+  EXPECT_EQ(mjs_delete(spec, b3->element), 0);
+
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->na, 1);
+  EXPECT_MJTNUM_EQ(model->key_act[0], 0.5);
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, RecompileQuatActuatorMismatchedSavedCtrlKeepsIdentity) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="slide" type="slide"/>
+        <geom size=".1"/>
+      </body>
+      <body>
+        <joint name="ball" type="ball"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor name="act" joint="slide"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  std::array<char, 1000> er;
+  mjSpec* spec = mj_parseXMLString(xml, 0, er.data(), er.size());
+  ASSERT_THAT(spec, NotNull()) << er.data();
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  mjData* data = mj_makeData(model);
+  ASSERT_THAT(data, NotNull());
+  data->ctrl[0] = .5;
+
+  mjsActuator* act =
+      mjs_asActuator(mjs_findElement(spec, mjOBJ_ACTUATOR, "act"));
+  ASSERT_THAT(act, NotNull());
+  mjs_setString(act->target, "ball");
+  act->trntype = mjTRN_JOINT;
+  double kv[1] = {1};
+  ASSERT_STREQ(mjs_setToOrientation(act, 5, kv, nullptr, mjCHART_QUAT), "");
+
+  ASSERT_EQ(mj_recompile(spec, nullptr, model, data), 0) << mjs_getError(spec);
+  ASSERT_EQ(model->nu, 4);
+  EXPECT_THAT(AsVector(data->ctrl, model->nu), ElementsAre(1, 0, 0, 0));
+
+  mj_deleteData(data);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, GetInStringVec) {
+  mjSpec* spec = mj_makeSpec();
+  mjsMaterial* mat = mjs_addMaterial(spec, nullptr);
+  mjs_setInStringVec(mat->textures, mjTEXROLE_RGB, "tex_rgb");
+  mjs_setInStringVec(mat->textures, mjTEXROLE_ORM, "tex_orm");
+
+  EXPECT_STREQ(mjs_getInStringVec(mat->textures, mjTEXROLE_RGB), "tex_rgb");
+  EXPECT_STREQ(mjs_getInStringVec(mat->textures, mjTEXROLE_ORM), "tex_orm");
+  EXPECT_STREQ(mjs_getInStringVec(mat->textures, mjTEXROLE_NORMAL), "");
+  EXPECT_EQ(mjs_getInStringVec(mat->textures, -1), nullptr);
+  EXPECT_EQ(mjs_getInStringVec(mat->textures, mjNTEXROLE), nullptr);
+
+  mjsSkin* skin = mjs_addSkin(spec);
+  EXPECT_EQ(mjs_getInStringVec(skin->bodyname, 0), nullptr);
+  mjs_appendString(skin->bodyname, "b0");
+  mjs_appendString(skin->bodyname, "b1");
+  EXPECT_STREQ(mjs_getInStringVec(skin->bodyname, 0), "b0");
+  EXPECT_STREQ(mjs_getInStringVec(skin->bodyname, 1), "b1");
+  EXPECT_EQ(mjs_getInStringVec(skin->bodyname, 2), nullptr);
+
   mj_deleteSpec(spec);
 }
 

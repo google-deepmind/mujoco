@@ -14,6 +14,7 @@
 
 #include "render/filament/core/light.h"
 
+#include <functional>
 #include <numbers>
 #include <utility>
 
@@ -45,6 +46,19 @@ static std::pair<float, float> GetSpotLightConeAngles(float angle,
   return {inner, outer};
 }
 
+bool Light::ValidateParams(const mjrfLightParams& params) {
+  switch (params.type) {
+    case mjLIGHT_SPOT:
+    case mjLIGHT_DIRECTIONAL:
+    case mjLIGHT_POINT:
+    case mjLIGHT_IMAGE:
+      return true;
+    default:
+      mju_warning("Unsupported light type: %d", params.type);
+      return false;
+  }
+}
+
 Light::Light(filament::Engine* engine, const mjrfLightParams& params)
     : engine_(engine), params_(params) {
   // Filament treats image-based lights (IBLs) as separate objects (i.e.
@@ -58,7 +72,12 @@ Light::Light(filament::Engine* engine, const mjrfLightParams& params)
       const Texture::SphericalHarmonics* spherical_harmonics =
           texture->GetSphericalHarmonics();
       if (spherical_harmonics != nullptr) {
-        builder.irradiance(3, *spherical_harmonics);
+        Texture::SphericalHarmonics scaled_harmonics;
+        for (int i = 0; i < 9; ++i) {
+          scaled_harmonics[i] =
+              (*spherical_harmonics)[i] * params.image_diffuse_scale;
+        }
+        builder.irradiance(3, scaled_harmonics);
       }
     }
     builder.intensity(params.intensity);
@@ -82,7 +101,7 @@ Light::Light(filament::Engine* engine, const mjrfLightParams& params)
       type = filament::LightManager::Type::POINT;
       break;
     default:
-      mju_error("Unsupported light type: %d", params.type);
+      mju_warning("Unsupported light type: %d", params.type);
       return;
   }
 
@@ -115,6 +134,10 @@ Light::Light(filament::Engine* engine, const mjrfLightParams& params)
 }
 
 Light::~Light() noexcept {
+  if (remove_from_scene_fn_) {
+    auto on_destroy = std::move(remove_from_scene_fn_);
+    on_destroy(this);
+  }
   if (ibl_) {
     engine_->destroy(ibl_);
   } else {
@@ -126,20 +149,35 @@ Light::~Light() noexcept {
   }
 }
 
-void Light::AddToScene(filament::Scene* scene) {
+void Light::AddToScene(filament::Scene* scene,
+                       std::function<void(Light*)> on_destroy) {
+  if (assigned_scene_) {
+    if (assigned_scene_ != scene) {
+      mju_error("Cannot add light to multiple scenes.");
+    }
+    // Entities are already added to the scene.
+    return;
+  }
   if (ibl_) {
     scene->setIndirectLight(ibl_);
   } else {
     scene->addEntity(entity_);
   }
+  assigned_scene_ = scene;
+  remove_from_scene_fn_ = std::move(on_destroy);
 }
 
 void Light::RemoveFromScene(filament::Scene* scene) {
+  if (assigned_scene_ != scene) {
+    mju_error("Attempting to remove light from wrong scene.");
+  }
   if (ibl_) {
     scene->setIndirectLight(nullptr);
   } else {
     scene->remove(entity_);
   }
+  assigned_scene_ = nullptr;
+  remove_from_scene_fn_ = nullptr;
 }
 
 void Light::SetTransform(filament::math::float3 position,

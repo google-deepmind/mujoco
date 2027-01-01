@@ -96,7 +96,7 @@ describe('MuJoCo WASM Bindings', () => {
 
   beforeAll(async () => {
     mujoco = await loadMujoco();
-  });
+  }, 60_000);
 
   function unlinkXMLFile(filename: string) {
     try {
@@ -362,8 +362,7 @@ describe('MuJoCo WASM Bindings', () => {
       mujoco.mj_mulJacVec(model!, data!, res, data!.qacc);
       mujoco.mju_subFrom(res, data!.efc_aref);
       const cost = mujoco.DoubleBuffer.FromArray([0]);
-      mujoco.mj_constraintUpdate(
-          model!, data!, res.GetView(), cost, /*flg_coneHessian=*/ 1);
+      mujoco.mj_constraintUpdate(model!, data!, res.GetView(), cost);
 
       expect(cost.GetView()[0]).toBeCloseTo(3357.584);
 
@@ -693,7 +692,8 @@ describe('MuJoCo WASM Bindings', () => {
       ['Shadow', '1', 'S'], ['Wireframe', '0', 'W'], ['Reflection', '1', 'R'],
       ['Additive', '0', 'L'], ['Skybox', '1', 'K'], ['Fog', '0', 'G'],
       ['Haze', '1', '/'], ['Depth', '0', ''], ['Segment', '0', ','],
-      ['Id Color', '0', ''], ['Cull Face', '1', '']
+      ['Id Color', '0', ''], ['Cull Face', '1', ''],
+      ['Post Processing', '1', ''], ['Wire Overlay', '0', ''],
     ]);
     expect(mujoco.mjFRAMESTRING.length).toEqual(mujoco.mjtFrame.mjNFRAME.value);
     expect(mujoco.mjVISSTRING.length)
@@ -1073,9 +1073,9 @@ describe('MuJoCo WASM Bindings', () => {
     const contact1 = new mujoco.MjContact();
     const contact2 = new mujoco.MjContact();
     try {
-      contact1.H[3] = 1;
-      expect(contact1.H).not.toEqual(contact2.H);
-      contact2.H[3] = 1;
+      contact1.frame[3] = 1;
+      expect(contact1.frame).not.toEqual(contact2.frame);
+      contact2.frame[3] = 1;
       expect(contact1).toEqual(contact2);
     } finally {
       contact1.delete();
@@ -1122,7 +1122,7 @@ describe('MuJoCo WASM Bindings', () => {
       mujoco.mj_stateSize(model!, invalidSig);
     })
         .toThrowError(
-            'MuJoCo Error: mj_stateSize: invalid state signature 16384 >= 2^mjNSTATE');
+            'MuJoCo Error: mj_stateSize: invalid state signature 32768 >= 2^mjNSTATE');
 
     const sig = mujoco.mjtState.mjSTATE_INTEGRATION.value;
     const size = mujoco.mj_stateSize(model!, sig);

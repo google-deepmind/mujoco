@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -39,17 +40,8 @@ class CompatContext {
 
   void Render(const mjrRect& viewport, const mjvScene* scene);
 
-  void ReadPixels(mjrRect viewport, unsigned char* rgb, float* depth);
-
-  // The headlight is a render request option; fill it in from the bridge.
-  void SetHeadlight(mjrfRenderRequest* req) const {
-    req->headlight = scene_bridge_->IsHeadlightEnabled();
-    const float* color = scene_bridge_->GetHeadlightColor();
-    req->headlight_color[0] = color[0];
-    req->headlight_color[1] = color[1];
-    req->headlight_color[2] = color[2];
-    req->headlight_intensity = scene_bridge_->GetHeadlightIntensity();
-  }
+  void ReadPixels(mjrRect viewport, unsigned char* rgb, float* depth,
+                  int depth_map);
 
   void SetFrameBuffer(int framebuffer) {
     framebuffer_ = (mjtFramebuffer)framebuffer;
@@ -71,6 +63,7 @@ class CompatContext {
 
  private:
   mjrDrawMode draw_mode_ = mjDRAW_MODE_DEFAULT;
+  mjrfRenderOpts render_opts_;
   UniquePtr<mjrfContext> context_{nullptr, nullptr};
   UniquePtr<mjrfScene> scene_{nullptr, nullptr};
   std::unique_ptr<SceneBridge> scene_bridge_;
@@ -81,6 +74,7 @@ class CompatContext {
 
 CompatContext::CompatContext(const mjrfContextConfig* config,
                              const mjModel* model) {
+  mjrf_modelRenderOpts(&render_opts_, model);
   context_ = CreateContext(*config);
   scene_ = CreateScene(context_.get(), {});
   scene_bridge_ =
@@ -104,20 +98,33 @@ void CompatContext::Render(const mjrRect& viewport, const mjvScene* scene) {
     draw_mode_ = mjDRAW_MODE_DEFAULT;
   }
 
+  render_opts_.skybox.enable = (draw_mode_ == mjDRAW_MODE_DEFAULT && scene->flags[mjRND_SKYBOX]);
+  render_opts_.haze.enable = (draw_mode_ == mjDRAW_MODE_DEFAULT && scene->flags[mjRND_HAZE]);
+  render_opts_.wireframe.mode =
+      (draw_mode_ == mjDRAW_MODE_DEFAULT && scene->flags[mjRND_WIREFRAME_OVERLAY])
+          ? mjWIREFRAME_MODE_OVERLAY
+          : mjWIREFRAME_MODE_DISABLED;
+
+  mjrf_defaultHeadlightOpts(&render_opts_.headlight);
+  const float* color = scene_bridge_->GetHeadlightColor();
+  const float intensity_multiplier = (color[0] + color[1] + color[2]) / 3.0f;
+  render_opts_.headlight.enable = intensity_multiplier > 0.0f;
+  render_opts_.headlight.intensity *= intensity_multiplier;
+
   if (framebuffer_ == mjFB_WINDOW) {
     mjrfRenderRequest req;
     mjrf_defaultRenderRequest(&req);
     req.scene = scene_.get();
     req.draw_mode = draw_mode_;
+    req.render_opts = render_opts_;
     req.camera = scene_bridge_->GetCamera();
     req.viewport = viewport;
-    SetHeadlight(&req);
     mjrf_render(context_.get(), &req, 1, nullptr, 0);
   }
 }
 
 void CompatContext::ReadPixels(mjrRect viewport, unsigned char* rgb,
-                               float* depth) {
+                               float* depth, int depth_map) {
   if (framebuffer_ == mjFB_WINDOW) {
     mju_error("ReadPixels is only supported for offscreen rendering.");
   }
@@ -139,10 +146,10 @@ void CompatContext::ReadPixels(mjrRect viewport, unsigned char* rgb,
     mjrf_defaultRenderRequest(&req);
     req.scene = scene_.get();
     req.draw_mode = draw_mode_;
+    req.render_opts = render_opts_;
     req.camera = scene_bridge_->GetCamera();
     req.viewport = viewport;
     req.target = color_target_.get();
-    SetHeadlight(&req);
 
     mjrfReadRequest read_req;
     mjrf_defaultReadRequest(&read_req);
@@ -168,6 +175,8 @@ void CompatContext::ReadPixels(mjrRect viewport, unsigned char* rgb,
     mjrf_defaultRenderRequest(&req);
     req.scene = scene_.get();
     req.draw_mode = mjDRAW_MODE_DEPTH;
+    req.render_opts.post_processing = false;
+    req.render_opts.skybox.enable = false;
     req.camera = scene_bridge_->GetCamera();
     req.viewport = viewport;
     req.target = depth_target_.get();
@@ -180,6 +189,13 @@ void CompatContext::ReadPixels(mjrRect viewport, unsigned char* rgb,
 
     const mjrfFrameHandle frame = mjrf_render(context_.get(), &req, 1, &read_req, 1);
     mjrf_waitForFrame(context_.get(), frame);
+    if (depth_map == mjDEPTH_ZERONEAR) {
+      const size_t npixel =
+          static_cast<size_t>(width) * static_cast<size_t>(height);
+      for (size_t i = 0; i < npixel; ++i) {
+        depth[i] = 1.0f - depth[i];
+      }
+    }
   }
 }
 
@@ -200,7 +216,9 @@ extern "C" {
 // mjr functions that are supported by the filament renderer.
 
 void mjr_defaultContext(mjrContext* con) {
-  memset(con, 0, sizeof(mjrContext));
+  if (con) {
+    memset(con, 0, sizeof(mjrContext));
+  }
 }
 
 void mjr_defaultRendererInfo(mjrRendererInfo* info) {
@@ -221,6 +239,7 @@ void mjr_makeFilamentContext(const mjModel* m, const mjrfContextConfig* cfg,
   if (g_context != nullptr) {
     mju_error("Context already exists!");
   }
+  mjr_defaultContext(con);
   g_context = new mujoco::CompatContext(cfg, m);
 }
 
@@ -257,8 +276,9 @@ void mjr_setBuffer(int framebuffer, mjrContext* con) {
   GetCheckedContext()->SetFrameBuffer(framebuffer);
 }
 void mjr_readPixels(unsigned char* rgb, float* depth, mjrRect viewport,
-                          const mjrContext* con) {
-  GetCheckedContext()->ReadPixels(viewport, rgb, depth);
+                    const mjrContext* con) {
+  const int depth_map = con ? con->readDepthMap : mjDEPTH_ZERONEAR;
+  GetCheckedContext()->ReadPixels(viewport, rgb, depth, depth_map);
 }
 
 // mjr functions that are NOT supported by the filament renderer.

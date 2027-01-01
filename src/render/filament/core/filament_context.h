@@ -33,7 +33,8 @@ namespace mujoco {
 // Manages the filament::Renderer and provides APIs for rendering scenes.
 class FilamentContext : public mjrfContext {
  public:
-  explicit FilamentContext(const mjrfContextConfig* config);
+  static std::unique_ptr<FilamentContext> Create(
+      const mjrfContextConfig& config);
   ~FilamentContext();
 
   FilamentContext(const FilamentContext&) = delete;
@@ -51,6 +52,9 @@ class FilamentContext : public mjrfContext {
   // Blocks until the given frame has completed rendering.
   void WaitForFrame(mjrfFrameHandle frame_handle);
 
+  // Flushes pending commands to the backend and pumps completed callbacks.
+  void Flush();
+
   // Sets the clear color for the renderer.
   void SetClearColor(const filament::math::float4& color);
 
@@ -59,7 +63,7 @@ class FilamentContext : public mjrfContext {
 
   filament::Engine* GetEngine() const { return engine_; }
 
-  filament::Engine::Backend GetBackend() const { return backend_; }
+  const char* GetBackendName() const;
 
   ObjectManager* GetObjectManager() const { return object_manager_.get(); }
 
@@ -75,6 +79,12 @@ class FilamentContext : public mjrfContext {
   }
 
  private:
+  FilamentContext(const mjrfContextConfig& config,
+                  filament::Engine::Backend backend,
+                  std::unique_ptr<filament::backend::Platform> platform,
+                  filament::Engine* engine,
+                  filament::Renderer* renderer);
+
   void ValidateSwapChains(std::span<const mjrfRenderRequest> render_requests);
 
   mjrfContextConfig config_;
@@ -91,6 +101,7 @@ class FilamentContext : public mjrfContext {
   int offscreen_width_ = 0;
   int offscreen_height_ = 0;
   std::uint64_t frame_counter_ = 0;
+  std::uint64_t completed_frame_ = 0;
 };
 
 }  // namespace mujoco

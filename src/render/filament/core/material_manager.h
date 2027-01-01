@@ -62,9 +62,9 @@ class MaterialManager {
 
   // Prepares a MaterialInstance based on the given parameters if one does not
   // already exist. Returns the key associated with the MaterialInstance.
-  MaterialKey PrepareMaterialInstance(const mjrfMaterial& material,
-                                      mjrDrawMode draw_mode, mjtGeom geom_type,
-                                      const Mesh* mesh);
+  MaterialKey PrepareMaterialInstance(
+      const mjrfMaterial& material, mjrDrawMode draw_mode, mjtGeom geom_type,
+      const Mesh* mesh, mjrColorSpace rgb_color_type = mjCOLORSPACE_LINEAR);
 
   // Returns the MaterialInstance associated with the given key.
   const filament::MaterialInstance* GetInstance(MaterialKey key);
@@ -78,7 +78,8 @@ class MaterialManager {
   // texture is not provided, a default texture from the ObjectManager will be
   // used instead.
   void UpdateMaterialInstance(filament::MaterialInstance* instance,
-                              const mjrfMaterial& material);
+                              const mjrfMaterial& material,
+                              mjrColorSpace rgb_color_type);
 
   ObjectManager* object_mgr_;
   std::unordered_map<MaterialKey, filament::MaterialInstance*> instances_;

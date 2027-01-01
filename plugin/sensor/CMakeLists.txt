@@ -24,12 +24,17 @@ set(MUJOCO_SENSOR_SRCS
 )
 
 add_library(sensor SHARED)
+set_target_properties(
+  sensor PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/mujoco_plugin"
+)
 target_sources(sensor PRIVATE ${MUJOCO_SENSOR_SRCS})
 target_include_directories(sensor PRIVATE ${MUJOCO_SENSOR_INCLUDE})
 target_link_libraries(sensor PRIVATE mujoco)
 target_compile_options(
   sensor
   PRIVATE ${AVX_COMPILE_OPTIONS}
+          ${MUJOCO_MATH_COMPILE_OPTIONS}
+          ${MUJOCO_OUTLINE_ATOMICS_OPTION}
           ${MUJOCO_MACOS_COMPILE_OPTIONS}
           ${EXTRA_COMPILE_OPTIONS}
           ${MUJOCO_CXX_FLAGS}

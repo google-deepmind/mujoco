@@ -26,25 +26,60 @@
 #include <math/mat3.h>
 #include <math/mat4.h>
 #include <math/vec3.h>
+#include <math/vec4.h>
 #include <utils/Entity.h>
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "render/filament/core/material_manager.h"
 #include "render/filament/core/mesh.h"
 #include "render/filament/core/reflection_manager.h"
-#include "render/filament/core/types.h"
 
 namespace mujoco {
 
-enum LayerMask : uint8_t {
+enum LayerMask : std::uint8_t {
   // Filament's Skybox occupies layer 0 by default; renderables use the rest.
   kLayerMask_Skybox = 0x01 << 0,
   kLayerMask_Object = 0x01 << 1,
   kLayerMask_Decor = 0x01 << 2,
   kLayerMask_Outline = 0x01 << 3,
+  kLayerMask_Haze = 0x01 << 4,
+  kLayerMask_WireframeOverlay = 0x01 << 5,
   kLayerMask_All = 0xff,
   kLayerMask_None = 0x00,
 };
+
+// Fraction of the camera's far plane at which infinite planes meet the skybox.
+inline constexpr float kHorizonFarRatio = 0.70f;
+
+// Returns true if the draw mode renders shaded geometry (not wireframe, depth,
+// or segmentation).
+inline bool IsShadedDrawMode(mjrDrawMode draw_mode) {
+  return draw_mode == mjDRAW_MODE_DEFAULT ||
+         draw_mode == mjDRAW_MODE_DEFAULT_NO_TEXTURES ||
+         draw_mode == mjDRAW_MODE_ISLANDS;
+}
+
+// Returns true if the request renders wireframe edges exclusively.
+inline bool IsExclusiveWireframe(const mjrfRenderRequest& request) {
+  const auto draw_mode = static_cast<mjrDrawMode>(request.draw_mode);
+  return draw_mode == mjDRAW_MODE_WIREFRAME ||
+         (IsShadedDrawMode(draw_mode) &&
+          request.render_opts.wireframe.mode == mjWIREFRAME_MODE_EXCLUSIVE);
+}
+
+// Returns true if the request's draw mode and settings allow a skybox.
+inline bool ShowsSkybox(const mjrfRenderRequest& request) {
+  return request.render_opts.skybox.enable &&
+         IsShadedDrawMode(static_cast<mjrDrawMode>(request.draw_mode)) &&
+         !IsExclusiveWireframe(request);
+}
+
+// Returns true if the request's draw mode and settings allow a wireframe
+// overlay on top of shaded geometry.
+inline bool ShowsWireframeOverlay(const mjrfRenderRequest& request) {
+  return request.render_opts.wireframe.mode == mjWIREFRAME_MODE_OVERLAY &&
+         IsShadedDrawMode(static_cast<mjrDrawMode>(request.draw_mode));
+}
 
 // A Renderable is effectively two things: a mesh and a material.
 //
@@ -77,8 +112,23 @@ class Renderable : public mjrfRenderable {
   // are not scaled and remain fixed in size.
   void SetSize(const filament::math::float3& size);
 
+  // Overrides the transform of a single part; reset by the next SetTransform or
+  // SetSize.
+  void SetPartTransform(int index, const filament::math::mat4f& transform);
+
   // Returns the current transform of this renderable.
   const filament::math::mat4f& GetTransform() const;
+
+  // Returns true if this renderable is an infinite plane (a square and a
+  // horizon disk, see SetPartTransform).
+  bool IsInfinitePlane() const { return infinite_plane_; }
+
+  // Returns the geom type of this renderable.
+  mjtGeom GetGeomType() const { return geom_type_; }
+
+  // Returns true if every part's bounds lie strictly on the negative side of the
+  // world-space plane (n, w), i.e. dot(n, x) + w < 0 for every point x.
+  bool IsBehindPlane(const filament::math::double4& plane);
 
   // Sets the layer mask for this renderable. Layer masks can be used to
   // show/hide groups of renderables in scenes. Returns the previous layer mask.
@@ -89,17 +139,19 @@ class Renderable : public mjrfRenderable {
   // blend order.
   std::uint16_t SetBlendOrder(std::uint16_t blend_order);
 
-  // Disables this renderable from casting shadows.
+  // Sets the coarse draw priority [0..7] for this renderable (defaults to 4).
+  // Returns the previous priority.
+  std::uint8_t SetPriority(std::uint8_t priority);
+
+  // Enables or disables whether this renderable casts shadows.
   void SetCastShadows(bool cast_shadow);
 
-  // Disables this renderable from receiving shadows.
+  // Enables or disables whether this renderable receives shadows.
   void SetReceiveShadows(bool receive_shadow);
 
-  // If true, forces this renderable to use wireframe rendering.
-  void SetWireframe(bool wireframe);
-
   // Adds this renderable to the filament Scene.
-  void AddToScene(filament::Scene* scene);
+  void AddToScene(filament::Scene* scene,
+                  std::function<void(Renderable*)> on_destroy);
 
   // Removes this renderable from the filament Scene.
   void RemoveFromScene(filament::Scene* scene);
@@ -127,6 +179,16 @@ class Renderable : public mjrfRenderable {
   }
 
  private:
+  enum class WireframeMode : std::uint8_t {
+    kDisabled,   // draw using the default index buffer
+    kOverlay,    // default index buffer plus wireframe overlay entities
+    kExclusive,  // draw using the wireframe index buffer (or default for lines)
+    // Exclusive wireframe requested while a triangle part lacks a wireframe
+    // index buffer; draws nothing until Mesh::Upload creates one. Only set on
+    // curr_state_.
+    kPending,
+  };
+
   // For each render request in a batch, we may need to render the object
   // differently. However, we cannot change the material instance during the
   // actual frame rendering (i.e. between beginFrame/endFrame). Instead, we can
@@ -135,9 +197,15 @@ class Renderable : public mjrfRenderable {
   // request.
   struct DrawState {
     MaterialManager::MaterialKey material_key = 0;
+    MaterialManager::MaterialKey wireframe_material_key = 0;
+    MaterialManager::MaterialKey wireframe_depth_material_key = 0;
     bool cast_shadow = true;
     bool receive_shadow = true;
-    bool wireframe = false;
+    WireframeMode wireframe = WireframeMode::kDisabled;
+    bool wireframe_depth = false;
+    std::uint8_t wireframe_priority = 3;
+    std::uint8_t wireframe_depth_priority = 5;
+    std::uint8_t hidden_parts = 0;  // bitmask of parts to hide
   };
 
   // In most cases, a Renderable will be composed of a single filament Entity.
@@ -145,6 +213,8 @@ class Renderable : public mjrfRenderable {
   // renderable out of multiple Entities.
   struct Part {
     utils::Entity entity;
+    utils::Entity wireframe_entity;
+    utils::Entity wireframe_depth_entity;
     const Mesh* mesh = nullptr;
     int elem_offset = 0;
     int elem_count = 0;
@@ -168,7 +238,23 @@ class Renderable : public mjrfRenderable {
   void ClearParts();
   void AppendMesh(const Mesh* mesh);
   void InitPartEntity(Part& part);
+  void SetHiddenParts(std::uint8_t hidden_parts);
   void UpdateTransform();
+  void ApplyCastShadows(bool cast_shadow);
+  void ApplyReceiveShadows(bool receive_shadow);
+  void SetWireframe(WireframeMode mode, bool depth_pass, std::uint8_t priority,
+                    std::uint8_t depth_priority);
+  void SetWireframeMaterialInstance(MaterialManager::MaterialKey key);
+  void SetWireframeDepthMaterialInstance(MaterialManager::MaterialKey key);
+  void EnsureWireframeEntities();
+  void EnsureWireframeDepthEntities();
+  void DestroyAuxiliaryEntity(utils::Entity& entity);
+  void DestroyWireframeEntities(Part& part);
+
+  std::uint8_t GetPartLayerMask(int index) const;
+  std::uint8_t GetWireframePartLayerMask(int index) const;
+  std::uint8_t GetWireframeDepthPartLayerMask(int index) const;
+  void UpdatePartLayerMasks();
 
   filament::Engine* GetEngine();
 
@@ -179,11 +265,13 @@ class Renderable : public mjrfRenderable {
   std::deque<DrawState> draw_queue_;
   DrawState curr_state_;
   filament::Scene* assigned_scene_ = nullptr;
+  std::function<void(Renderable*)> remove_from_scene_fn_;
   std::vector<Part> parts_;
   filament::math::mat4f transform_;
   GetTransformFn get_transform_fn_;
   Trs trs_;
-  uint8_t layer_mask_ = 0x00;
+  std::uint8_t layer_mask_ = 0x00;
+  std::uint8_t priority_ = 4;
   bool infinite_plane_ = false;
 };
 

@@ -66,6 +66,11 @@ def _sensor_contact(
 
   # maximum number of contacts
   ncon = d._impl.ncon  # pyrefly: ignore[missing-attribute]
+  if not ncon:
+    empty_adrs = np.concatenate(
+        [a + np.arange(dim) for a, dim in zip(adr, m.sensor_dim[idx])]
+    )
+    return [jp.zeros(empty_adrs.size, dtype=d.sensordata.dtype)], [empty_adrs]
 
   # active contacts
   dist = d._impl.contact.dist  # pyrefly: ignore[missing-attribute]
@@ -341,7 +346,7 @@ def sensor_pos(m: Model, d: Data) -> Data:
       intrinsic = m.cam_intrinsic[refid]
       fovy = m.cam_fovy[refid]
       res = m.cam_resolution[refid]
-      focal_flag = np.logical_and(sensorsize[:, 0] != 0, sensorsize[:, 1] != 0)
+      focal_flag = jp.logical_and(sensorsize[:, 0] != 0, sensorsize[:, 1] != 0)
 
       target_xpos = d.site_xpos[objid]
       xpos = d.cam_xpos[refid]
@@ -677,9 +682,14 @@ def sensor_acc(m: Model, d: Data) -> Data:
       force, condim_id = support.contact_force_dim(m, d, dim)
       contact_force.append(force)
       condim_ids.append(condim_id)
-    contact_force = jp.concatenate(contact_force)[
-        np.argsort(np.concatenate(condim_ids))
-    ]
+    if contact_force:
+      contact_force = jp.concatenate(contact_force)[
+          np.argsort(np.concatenate(condim_ids))
+      ]
+    else:
+      contact_force = jp.zeros(
+          (d._impl.ncon, 6), dtype=d.sensordata.dtype  # pyrefly: ignore[missing-attribute]
+      )
 
   sensors, adrs = [], []
 
@@ -691,6 +701,11 @@ def sensor_acc(m: Model, d: Data) -> Data:
     data_type = m.sensor_datatype[idx]
 
     if sensor_type == SensorType.TOUCH:
+      if not d._impl.ncon:  # pyrefly: ignore[missing-attribute]
+        sensor = jp.zeros(idx.sum(), dtype=d.sensordata.dtype)
+        sensors.append(sensor)
+        adrs.append(adr)
+        continue
       # get bodies of contact geoms
       conbody = jp.array(m.geom_bodyid)[d._impl.contact.geom]  # pyrefly: ignore[missing-attribute]
 
@@ -822,15 +837,16 @@ def sensor_acc(m: Model, d: Data) -> Data:
           cvel = d.cvel[bodyid]
           offset = pos - d.subtree_com[m.body_rootid[bodyid]]
 
-          sensor = _framelinacc(cvel, cacc, offset).reshape(-1)
+          sensor = _framelinacc(cvel, cacc, offset)
         elif sensor_type == SensorType.FRAMEANGACC:
-          sensor = cacc[:, :3].reshape(-1)
+          sensor = cacc[:, :3]
         else:
           raise ValueError(f'Unknown sensor type: {sensor_type}')
 
         adrt = adr[idxt, None] + np.arange(3)[None]
+        cutofft = cutoff[idxt]
 
-        sensors.append(sensor.reshape(-1))
+        sensors.append(_apply_cutoff(sensor, cutofft, data_type[0]).reshape(-1))
         adrs.append(adrt.reshape(-1))
       continue  # avoid adding to sensors/adrs list a second time
     else:

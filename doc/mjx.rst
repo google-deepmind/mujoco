@@ -337,16 +337,14 @@ by core contributors to both MuJoCo and Brax.  Brax
 depends on the ``mujoco-mjx`` package, and Brax's existing
 `generalized pipeline <https://github.com/google/brax/tree/main/brax/generalized>`__ is no longer maintained.
 
-.. _MjxNotebook:
+Reinforcement learning
+======================
 
-Tutorial notebook
-=================
-
-The following IPython notebook demonstrates the use of MJX along with reinforcement learning to train humanoid and
-quadruped robots to locomote: |colab|.
-
-.. |colab| image:: https://colab.research.google.com/assets/colab-badge.png
-           :target: https://colab.research.google.com/github/google-deepmind/mujoco/blob/main/mjx/tutorial.ipynb
+For JAX reinforcement learning environments built on MJX, see the
+`rss2025 <https://github.com/google-deepmind/mujoco_playground/tree/main/rss2025>`__ directory in
+`MuJoCo Playground <https://playground.mujoco.org>`__. For new PyTorch RL and sim-to-real workflows on MuJoCo and
+:ref:`MuJoCo Warp <MJW>`, see `MuJoCo Playground <https://playground.mujoco.org>`__ and
+`reaf-sim <https://reaf-sim.readthedocs.io>`__.
 
 .. _MjxUsage:
 
@@ -488,7 +486,7 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
    * - :ref:`Constraint <mjtConstraint>`
      - All
      - ``EQUALITY``, ``LIMIT_JOINT``, ``CONTACT_FRICTIONLESS``, ``CONTACT_PYRAMIDAL``, ``CONTACT_ELLIPTIC``,
-       ``FRICTION_DOF``, ``FRICTION_TENDON``
+       ``FRICTION_DOF``, ``FRICTION_TENDON``, ``FRICTION_CAPSTAN`` [4]_
    * - :ref:`Equality <mjtEq>`
      - All
      - ``CONNECT``, ``WELD``, ``JOINT``, ``TENDON``
@@ -501,6 +499,12 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
    * - :ref:`Condim <coContact>`
      - All
      - 1, 3, 4, 6 (1 is not supported with ``ELLIPTIC``)
+   * - :ref:`Friction mixing <option-fricmix>`
+     - All
+     - All
+   * - :ref:`Solver mixing <option-solmix>`
+     - All
+     - All
    * - :ref:`Solver <mjtSolver>`
      - All except ``PGS``, ``noslip``
      - ``CG``, ``NEWTON``
@@ -509,7 +513,7 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
      - :ref:`flInertia` only
    * - :ref:`Tendon Wrapping <mjtWrap>`
      - All
-     - ``JOINT``, ``SITE``, ``PULLEY``, ``SPHERE``, ``CYLINDER``
+     - ``JOINT``, ``SITE``, ``PULLEY``, ``SPHERE``, ``CYLINDER``, ``SPOOL``
    * - :ref:`Tendons <tendon>`
      - All
      - :ref:`Fixed <tendon-fixed>`, :ref:`Spatial <tendon-spatial>`
@@ -544,6 +548,15 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
        (``CONTACT``: matching ``none-none``, ``geom-geom``; reduction ``mindist``, ``maxforce``; data ``all``)
 .. [3] **Geom unsupported**: ``SDF``. Collisions between (``SPHERE``, ``BOX``, ``MESH``, ``HFIELD``) and ``CYLINDER``.
        Collisions between (``BOX``, ``MESH``, ``HFIELD``) and ``ELLIPSOID``.
+.. [4] **Capstan friction**: MJX-JAX supports :ref:`capstan friction <CCapstan>` at sites, wrapped spheres and
+       cylinders, and wrapping-chain idlers. Bend exponents are clamped at 16 in single precision and at 36 in double
+       precision, and ``rne_postconstraint`` does not include tendon forces. MJX-JAX raises on frictional tendons with
+       polynomial stiffness or damping or with actuator damping. MJX does not support
+       :ref:`primalnoslip <option-flag-primalnoslip>` with either implementation, so holding bends creep; use MuJoCo or
+       MuJoCo Warp directly to remove the creep. Reverse-mode ``jax.grad`` through ``mjx.step`` requires
+       ``opt.iterations == 1``, as elsewhere in MJX-JAX, and gives a one-sided derivative where a bend switches between
+       holding and sliding. ``put_model`` fixes which bends of each tendon are frictional: later changes to
+       ``wrap_capstan`` change their coefficients, but unlike in MuJoCo do not add or move frictional bends.
 
 .. _MjxPerformance:
 

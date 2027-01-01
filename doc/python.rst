@@ -12,6 +12,10 @@ low-level bindings that are meant to give as close to a direct access to the MuJ
 order to provide an API and semantics that developers would expect in a typical Python library, the bindings
 deliberately diverge from the raw MuJoCo API in a number of places, which are documented throughout this page.
 
+For reinforcement learning and sim-to-real robotics workflows in PyTorch, see
+`MuJoCo Playground <https://playground.mujoco.org>`__ and `reaf-sim <https://reaf-sim.readthedocs.io>`__, which build on
+``mujoco`` and :ref:`MuJoCo Warp <MJW>`.
+
 Google DeepMind’s `dm_control <https://github.com/google-deepmind/dm_control>`__ reinforcement learning library depends
 on the ``mujoco`` package and continues to be supported by Google DeepMind. For code that depends on dm_control versions
 prior to 1.0.0, consult the
@@ -42,6 +46,18 @@ The recommended way to install this package is via `PyPI <https://pypi.org/proje
 
 A copy of the MuJoCo library is provided as part of the package and does **not** need to be downloaded or installed
 separately.
+
+Starting in MuJoCo 4.0.0, the top-level ``mujoco`` distribution is a metapackage that installs the core bindings
+(``mujoco-core``), MuJoCo Studio and Filament rendering (``mujoco-studio``), and the classic OpenGL rendering
+dependencies (``glfw`` and ``pyopengl``). Depending on your environment, you can also install individual sub-packages:
+
+- ``pip install mujoco-core``: Minimal core simulation bindings depending only on ``numpy`` (ideal for headless servers
+  and RL training). Install ``mujoco-core[rendering]`` to include ``glfw`` and ``pyopengl`` for classic OpenGL rendering
+  and ``mujoco.viewer`` without MuJoCo Studio.
+- ``pip install mujoco-studio``: `MuJoCo Studio <https://pypi.org/project/mujoco-studio/>`__ interactive viewer and
+  Filament renderer bindings (automatically installs ``mujoco-core`` and ``mujoco-studio-wasm``).
+- ``pip install mujoco[usd]`` or ``pip install mujoco-usd``: OpenUSD importer, exporter, and physics schemas; see
+  :ref:`USD exporter<PyUSDexport>` and :doc:`OpenUSD/index`.
 
 .. _PyViewer:
 
@@ -216,7 +232,7 @@ Optionally, ``viewer.launch_passive`` accepts the following keyword arguments.
 
     def key_callback(keycode):
       if chr(keycode) == ' ':
-        nonlocal paused
+        global paused
         paused = not paused
 
     ...
@@ -226,7 +242,7 @@ Optionally, ``viewer.launch_passive`` accepts the following keyword arguments.
         ...
         if not paused:
           mujoco.mj_step(m, d)
-          viewer.sync()
+        viewer.sync()
         ...
 
 - ``show_left_ui`` and ``show_right_ui``: Boolean arguments indicating whether UI panels should be visible
@@ -512,6 +528,7 @@ Here is a minimal example for rendering an mjModel with the filament renderer:
          target="out",
          camera=mujoco.mjv_camera2GLCamera(model, data, vcam),
      )
+     mjrf.model_render_opts(view.render_opts, model)
 
      # render the scene; blocks until the render has completed writing to the render target
      r.render([view])
@@ -633,7 +650,7 @@ The Python bindings provide the ``mujoco.MjVfs`` as a wrapper around the :ref:`m
 
    with mujoco.MjVfs() as vfs:
        vfs["model.xml"] = b"<mujoco/>"
-       spec = mujoco.MjSpec.from_string("model.xml", vfs=vfs)
+       spec = mujoco.MjSpec.from_file("model.xml", vfs=vfs)
        spec.compile(vfs=vfs)
 
 You can also create an instance directly and call ``close()`` when done:
@@ -648,7 +665,9 @@ You can also create an instance directly and call ``close()`` when done:
 
 The ``MjVfs`` object supports dictionary-like operations to manage buffers:
 
-- ``vfs["name"] = data``: Adds a buffer to the VFS. ``data`` must be of type ``bytes``.
+- ``vfs["name"] = data``: Adds a buffer to the VFS. ``data`` must be a C-contiguous buffer (such as ``bytes``,
+  ``bytearray``, ``memoryview``, or a NumPy array). Exact ``bytes`` objects are kept by reference without copying; other
+  buffers are copied.
 - ``del vfs["name"]``: Deletes a file from the VFS.
 - ``"name" in vfs``: Checks if a file exists in the VFS.
 
@@ -852,7 +871,9 @@ modified, for example:
 
   texture = spec.add_texture(name='texture', height=1, width=3, nchannel=3)
   texture.data = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255])  # Assign red, green and blue pixels.
-  texture.data[1] = 255  # Change the first pixel to yellow.
+  pixels = bytearray(texture.data)  # texture.data is bytes, so edit a copy.
+  pixels[1] = 255  # Change the first pixel to yellow.
+  texture.data = bytes(pixels)
 
 .. _PyMJCF:
 
@@ -902,28 +923,57 @@ Building from source
     If that's not the case, then we recommend installing the prebuilt binaries
     from PyPI.
 
-1. Make sure you have CMake and a C++17 compiler installed.
+.. tip::
+    On Linux and macOS, you can build and install both the C++ engine and the
+    core Python bindings into an active virtual environment in one command from
+    the repository root (requires ``cmake``, ``ninja``, and a C++20 compiler;
+    Linux also requires ``patchelf``, plus the OpenGL/X11/Wayland dev packages
+    from ``prepare_linux`` unless ``CMAKE_ARGS="-DMUJOCO_BUILD_SIMULATE=OFF"``
+    is passed):
+
+    .. code-block:: shell
+
+       bash .github/workflows/build_steps.sh build_engine
+
+    See `.github/workflows/README.md
+    <https://github.com/google-deepmind/mujoco/blob/main/.github/workflows/README.md>`__
+    for additional developer workflows (including Studio, OpenUSD, and running
+    ``pytest``).
+
+To build the Python bindings step by step:
+
+1. Make sure you have CMake, a C++20 compiler, and (on Linux) ``patchelf`` installed.
 
 2. Clone the entire ``mujoco`` repository from GitHub.
 
    .. code-block:: shell
 
-     git clone https://github.com/google-deepmind/mujoco.git
+      git clone https://github.com/google-deepmind/mujoco.git
 
 3. Install MuJoCo. Either download the
    `latest binary release <https://github.com/google-deepmind/mujoco/releases>`__
-   from GitHub (On macOS, the download corresponds to a DMG file which you can
-   mount by double-clicking or running ``hdiutil attach <dmg_file>``),
-   or *build* and *install* it from source as per the instructions in
-   :ref:`inBuild`.
+   from GitHub (on macOS, the download is a DMG file which you can mount by
+   double-clicking or running ``hdiutil attach <dmg_file>``), or build and
+   **install** it from source as described in :ref:`inBuild`:
 
-4. ``cd`` into the python directory of the cloned MuJoCo codebase:
+   .. code-block:: shell
+
+      cmake -S mujoco -B mujoco/build -DCMAKE_BUILD_TYPE=Release
+      cmake --build mujoco/build --config Release --parallel
+      cmake --install mujoco/build --config Release --prefix /PATH/TO/MUJOCO
+
+   .. note::
+      The Python build requires an installed prefix (with ``include/mujoco/mujoco.h``,
+      the shared library, and compiled plugins under ``bin/mujoco_plugin/``) rather
+      than an uninstalled CMake ``build/`` directory.
+
+4. ``cd`` into the ``python`` directory of the cloned MuJoCo codebase:
 
    .. code-block:: shell
 
       cd mujoco/python
 
-5. Create a virtual environment:
+5. Create and activate a virtual environment:
 
    .. code-block:: shell
 
@@ -938,32 +988,42 @@ Building from source
       bash make_sdist.sh
 
    The ``make_sdist.sh`` script generates additional C++ header files that are
-   needed to build the bindings, and also pulls in required files from elsewhere
-   in the repository outside the ``python`` directory into the sdist. Upon
-   completion, the script will create a ``dist`` directory with a
-   ``mujoco-x.y.z.tar.gz`` file (where ``x.y.z`` is the version number).
-
-7. Use the generated source distribution to build and install the bindings.
-   You'll need to specify the path to the MuJoCo library you downloaded
-   or built and installed earlier in the ``MUJOCO_PATH`` environment
-   variable, and the path to the MuJoCo plugin directory in the
-   ``MUJOCO_PLUGIN_PATH`` environment variable. You can point the
-   ``MUJOCO_PLUGIN_PATH`` environment variable to the ``plugin``
-   folder of the MuJoCo codebase you cloned.
+   needed to build the core bindings, and also pulls in required files from
+   elsewhere in the repository outside the ``python`` directory into the sdist.
+   Upon completion, the script will create a ``dist`` directory with a
+   ``mujoco_core-x.y.z.tar.gz`` file (where ``x.y.z`` is the version number).
 
    .. note::
-      For macOS, the files need to be extracted from the DMG.
-      Once you mounted it as in step 2, the ``mujoco.framework`` directory can be found in ``/Volumes/MuJoCo``,
-      and the plugins directory can be found in ``/Volumes/MuJoCo/MuJoCo.app/Contents/MacOS/mujoco_plugin``.
-      Those two directories can be copied out somewhere convenient, or you can use
-      ``MUJOCO_PATH=/Volumes/MuJoCo MUJOCO_PLUGIN_PATH=/Volumes/MuJoCo/MuJoCo.app/Contents/MacOS/mujoco_plugin``.
+      To build source distributions for the optional sub-packages or top-level
+      metapackage as well, run ``(cd studio && bash make_sdist.sh)``
+      (``studio/dist/mujoco_studio-x.y.z.tar.gz``), ``(cd studio_wasm && bash make_sdist.sh)``
+      (``studio_wasm/dist/mujoco_studio_wasm-x.y.z.tar.gz``, after building the
+      Emscripten web client), ``(cd usd && bash make_sdist.sh)``
+      (``usd/dist/mujoco_usd-x.y.z.tar.gz``), or ``(cd mujoco_full && bash make_sdist.sh)``
+      (``mujoco_full/dist/mujoco-x.y.z.tar.gz``).
+
+7. Use the generated source distribution to build and install the bindings,
+   setting ``MUJOCO_PATH`` to the MuJoCo installation or extracted release
+   archive from step 3. The build script automatically locates the compiled
+   plugins under ``MUJOCO_PATH`` (checking ``bin/mujoco_plugin``,
+   ``lib/mujoco_plugin``, and on macOS
+   ``MuJoCo.app/Contents/MacOS/mujoco_plugin``). If your compiled plugins are
+   in a different directory, set ``MUJOCO_PLUGIN_PATH`` explicitly to that
+   directory (not the ``plugin/`` source directory in the cloned repository).
+
+   .. note::
+      On macOS, once you mount the DMG from step 3, you can point
+      ``MUJOCO_PATH`` directly at ``/Volumes/MuJoCo`` (which contains both
+      ``mujoco.framework`` and ``MuJoCo.app/Contents/MacOS/mujoco_plugin``),
+      or copy both ``mujoco.framework`` and ``MuJoCo.app`` out to another
+      directory. If you only copy out ``mujoco.framework`` (or copy
+      ``mujoco_plugin`` to a different location), also set
+      ``MUJOCO_PLUGIN_PATH`` to the compiled plugin directory.
 
    .. code-block:: shell
 
       cd dist
-      MUJOCO_PATH=/PATH/TO/MUJOCO \
-      MUJOCO_PLUGIN_PATH=/PATH/TO/MUJOCO/PLUGIN \
-      pip install mujoco-x.y.z.tar.gz
+      MUJOCO_PATH=/PATH/TO/MUJOCO pip install mujoco_core-x.y.z.tar.gz
 
 The Python bindings should now be installed! To check that they've been
 successfully installed, ``cd`` outside of the ``mujoco`` directory and run
@@ -1000,8 +1060,8 @@ same way shares the engine with the bindings.
 To run the bindings' tests from the root of the cloned repository, use ``bazel test //python/...``.
 
 The Bazel build supports the Python versions listed in ``MODULE.bazel``, and installs the bindings' PyPI dependencies
-from ``pypi.org``. It covers the core bindings; rendering (``mujoco.Renderer`` and the GL contexts), the interactive
-viewer, MJX, and the USD exporter are not yet supported.
+from ``pypi.org``. It covers the core bindings and offscreen rendering (``mujoco.Renderer`` and the GL contexts, see
+:ref:`PyRender`); the interactive viewer, MuJoCo Studio, ``sysid``, MJX, and the USD exporter are not yet supported.
 
 
 .. _PyModule:
@@ -1009,7 +1069,9 @@ viewer, MJX, and the USD exporter are not yet supported.
 Modules
 =======
 
-The ``mujoco`` package contains two sub-modules: ``mujoco.rollout`` and ``mujoco.minimize``
+The ``mujoco`` package includes several sub-modules: :ref:`mujoco.rollout <PyRollout>`, :ref:`mujoco.batch <PyBatch>`,
+:ref:`mujoco.minimize <PyMinimize>`, :ref:`mujoco.sysid <PySysid>`, :ref:`mujoco.studio <Studio>`, and
+:ref:`mujoco.usd <PyUSDexport>`.
 
 .. _PyRollout:
 
@@ -1132,10 +1194,11 @@ default, one per CPU), with the Global Interpreter Lock released. Results are bi
   or for any function; see :ref:`mjb_getModel` and :ref:`mjb_getData`.
 - ``set_models(models)`` runs each simulation on a model of the caller's, an ``MjModel`` per simulation or one for all,
   instead of the batch's model, in place of expanded fields; named views then read model attributes from each
-  simulation's model. See :ref:`mjb_setModels`.
+  simulation's model, and ``models`` returns the models set. See :ref:`mjb_setModels`.
 - ``expand(name)`` gives an ``MjModel`` field, or an ``MjOption`` field named ``opt.<name>``, per-simulation values,
-  applied before each call. ``set_const`` runs :ref:`mj_setConst` per simulation, and the fields it derives become
-  per-simulation as well. After writing a field that :ref:`mj_setConst` reads, one of
+  applied before each call; ``expanded(name)`` returns a field's read-only per-simulation values without expanding it,
+  or ``None`` if it is still shared. ``set_const`` runs :ref:`mj_setConst` per simulation, and the fields it derives
+  become per-simulation as well. After writing a field that :ref:`mj_setConst` reads, one of
   ``mujoco.MjModel._setconst_inputs`` or an ``MjOption`` field, call ``set_const`` so that the constants derived from it
   follow.
 - ``step(ids, nstep)``, ``forward(ids)``, ``reset(ids, keyframe)`` and ``set_const(ids)`` run on the simulations
@@ -1190,6 +1253,22 @@ Quadratic Programs with :ref:`mju_boxQP`. It is documented in the associated not
 .. |lscolab| image:: https://colab.research.google.com/assets/colab-badge.png
              :target: https://colab.research.google.com/github/google-deepmind/mujoco/blob/main/python/least_squares.ipynb
 
+.. _PySysid:
+
+sysid
+-----
+
+The `mujoco.sysid <https://github.com/google-deepmind/mujoco/tree/main/python/mujoco/sysid>`__ toolbox (installed via
+``pip install mujoco[sysid]``) fits model parameters to recorded hardware trajectories using box-constrained nonlinear
+least squares over batched parallel :ref:`rollout <PyRollout>` evaluations. It supports arbitrary :ref:`MjSpec <mjSpec>`
+parameters---with built-in helpers for body mass, center of mass, physically consistent 10-D pseudo-inertias, and
+actuator P/D gains---as well as sensor/actuator delays and biases, and generates interactive HTML diagnostic reports.
+See the `sysid README <https://github.com/google-deepmind/mujoco/blob/main/python/mujoco/sysid/README.md>`__ for API
+details and the associated notebook: |sysid_colab|
+
+.. |sysid_colab| image:: https://colab.research.google.com/assets/colab-badge.png
+                 :target: https://colab.research.google.com/github/google-deepmind/mujoco/blob/main/python/mujoco/sysid/sysid.ipynb
+
 .. _PyUSDexport:
 
 USD exporter
@@ -1206,18 +1285,23 @@ to make objects in the scene look more realistic.
 Installation
 ^^^^^^^^^^^^
 
-The recommended way to install the necessary requirements for the USD exporter is via
-`PyPI <https://pypi.org/project/mujoco/>`__:
+The recommended way to install OpenUSD support is via `PyPI <https://pypi.org/project/mujoco/>`__:
 
 .. code-block:: shell
 
    pip install mujoco[usd]
 
-This installs the optional dependencies ``usd-core`` and ``pillow`` required by the USD exporter.
+This installs ``usd-core`` and ``pillow`` (required by the pure-Python ``USDExporter`` below) and, on Python 3.11--3.13
+for Linux ``x86_64``, Windows ``x86_64``, and macOS ``arm64``, also installs
+`mujoco-usd <https://pypi.org/project/mujoco-usd/>`__, which provides the prebuilt C++ OpenUSD importer
+(``usd_decoder``), native exporter (``mujoco.usd.writer`` and ``mujoco.usd.layer_sink``), and physics schemas
+(``mujoco.usd.MjcPhysics``). Headless users using ``mujoco-core`` can also install ``pip install mujoco-usd`` (or
+``pip install mujoco-core[usd]``) directly; note that ``mujoco-usd`` pins the exact ``usd-core`` release it was compiled
+against (``usd-core==25.11``). See :doc:`OpenUSD/index` for details on native OpenUSD workflows.
 
 If you are building from source, please ensure to `build the Python bindings
 <https://mujoco.readthedocs.io/en/stable/python.html#building-from-source>`__. Then, using pip, install the required
-``usd-core`` and ``pillow`` packages.
+``usd-core`` and ``pillow`` packages (or see :doc:`OpenUSD/building` to build the C++ OpenUSD bindings from source).
 
 .. _PyUSDExporter:
 

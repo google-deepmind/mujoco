@@ -15,11 +15,18 @@
 #include "mjcf/mjcf_file_format.h"
 
 #include <array>
+#include <cstring>
 #include <memory>
 #include <stack>
 #include <string>
 #include <unordered_set>
 #include <vector>
+
+#ifdef _WIN32
+#define strcasecmp _stricmp
+#else
+#include <strings.h>
+#endif
 
 #include <mujoco/mujoco.h>
 #include "mjcf/mujoco_to_usd.h"
@@ -95,8 +102,6 @@ void AccumulateFiles(std::unordered_set<std::string> &files,
   std::vector<std::string> texture_files;
   std::vector<std::string> mesh_files;
   std::vector<std::string> hfield_files;
-
-  const std::string parent_dir = TfNormPath(TfGetPathName(resolved_path));
 
   auto accumulate_files = [&](const std::vector<std::string> &candidate_files,
                               const char *prefix_path) {

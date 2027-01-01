@@ -74,7 +74,13 @@ std::vector<std::string> GetWriteReadTestModels() {
 
 class WriteReadCompareTest : public XMLWriterTest,
                              public ::testing::WithParamInterface<std::string> {
- public:
+ protected:
+  void SetUp() override {
+    if (absl::StrContains(GetParam(), "ten_armature_offtree.xml")) {
+      mock_warning_handler.ExpectWarnings(
+          "inertial coupling between branches is not modeled");
+    }
+  }
 };
 TEST_P(WriteReadCompareTest, WriteReadCompare) {
   std::string xml = GetParam();

@@ -20,7 +20,10 @@ from etils import epath
 import gc
 import os
 import pickle
+import struct
 import sys
+import tempfile
+from unittest import mock
 import weakref
 
 from absl import flags
@@ -83,20 +86,21 @@ TEST_XML_SENSOR = r"""
 
 TEST_XML_PLUGIN = r"""
 <mujoco>
-  <option gravity="0 0 0"/>
   <extension>
-    <plugin plugin="mujoco.elasticity.cable"/>
+    <plugin plugin="mujoco.pid"/>
   </extension>
   <worldbody>
-    <composite type="cable" curve="s" count="41 1 1" size="1" offset="0 0 1" initial="none">
-      <plugin plugin="mujoco.elasticity.cable">
-        <config key="twist" value="1e6"/>
-        <config key="bend" value="1e9"/>
-      </plugin>
-      <joint kind="main" damping="2"/>
-      <geom type="capsule" size=".005" density="1"/>
-    </composite>
+    <body pos="0 0 1">
+      <joint name="j" type="slide" axis="0 0 1"/>
+      <geom size=".1"/>
+    </body>
   </worldbody>
+  <actuator>
+    <plugin plugin="mujoco.pid" joint="j" actdim="1">
+      <config key="kp" value="10"/>
+      <config key="slewmax" value="1"/>
+    </plugin>
+  </actuator>
 </mujoco>
 """
 
@@ -176,6 +180,46 @@ class MuJoCoBindingsTest(parameterized.TestCase):
       mujoco.MjModel.from_xml_string(
           '<mujoco/>', {'asset.xml': b'asset1', 'path/asset.xml': b'asset2'}
       )
+
+  def test_from_xml_and_binary_assets_buffer_protocol(self):
+    box_obj = (
+        b'v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\n'
+        b'v -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\n'
+        b'f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n'
+    )
+    xml = """
+    <mujoco>
+      <asset>
+        <mesh name="b" file="b.obj"/>
+      </asset>
+      <worldbody>
+        <geom type="mesh" mesh="b"/>
+      </worldbody>
+    </mujoco>
+    """
+    for buf in (
+        bytearray(box_obj),
+        memoryview(box_obj),
+        np.frombuffer(box_obj, dtype=np.uint8),
+    ):
+      m = mujoco.MjModel.from_xml_string(xml, assets={'b.obj': buf})
+      self.assertEqual(m.nmesh, 1)
+
+    mjb_size = mujoco.mj_sizeModel(self.model)
+    mjb = bytearray(mjb_size)
+    mujoco.mj_saveModel(self.model, None, np.frombuffer(mjb, dtype=np.uint8))
+    for buf in (
+        mjb,
+        memoryview(mjb),
+        memoryview(b'x' + mjb)[1:],
+        np.frombuffer(mjb, dtype=np.uint8),
+    ):
+      m = mujoco.MjModel.from_binary_path('m.mjb', assets={'m.mjb': buf})
+      self.assertEqual(m.nq, self.model.nq)
+
+    strided = np.zeros((4, 4), dtype=np.uint8)[:, ::2]
+    with self.assertRaises(ValueError):
+      mujoco.MjModel.from_xml_string(xml, assets={'b.obj': strided})
 
   def test_can_read_array(self):
     np.testing.assert_allclose(
@@ -339,6 +383,32 @@ class MuJoCoBindingsTest(parameterized.TestCase):
     self.model.geom('mybox').quat = [12, 9, 6, 3]
     np.testing.assert_array_equal(self.model.geom_quat[box_id], [12, 9, 6, 3])
 
+  def test_named_indexing_data_xquats(self):
+    body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, 'mybox')
+    geom_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, 'mybox')
+    site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, 'mysite')
+    self.data.qvel[:] = 0.5
+    mujoco.mj_step(self.model, self.data)
+
+    np.testing.assert_array_equal(
+        self.data.body('mybox').xiquat, self.data.xiquat[body_id]
+    )
+    np.testing.assert_array_equal(
+        self.data.geom('mybox').xquat, self.data.geom_xquat[geom_id]
+    )
+    np.testing.assert_array_equal(
+        self.data.site('mysite').xquat, self.data.site_xquat[site_id]
+    )
+
+    mat = np.zeros(9, dtype=self.data.xmat.dtype)
+    atol = 1e-6 if self.data.xmat.dtype == np.float32 else 1e-14
+    mujoco.mju_quat2Mat(mat, self.data.xiquat[body_id])
+    np.testing.assert_allclose(mat, self.data.ximat[body_id], atol=atol)
+    mujoco.mju_quat2Mat(mat, self.data.geom_xquat[geom_id])
+    np.testing.assert_allclose(mat, self.data.geom_xmat[geom_id], atol=atol)
+    mujoco.mju_quat2Mat(mat, self.data.site_xquat[site_id])
+    np.testing.assert_allclose(mat, self.data.site_xmat[site_id], atol=atol)
+
   def test_named_indexing_ragged_qpos(self):
     balljoint_id = mujoco.mj_name2id(
         self.model, mujoco.mjtObj.mjOBJ_JOINT, 'myball'
@@ -498,6 +568,75 @@ class MuJoCoBindingsTest(parameterized.TestCase):
     self.assertIn('xpos:', view_repr)
     self.assertEndsWith(view_repr, '>')
 
+  def test_named_indexing_plastic(self):
+    model = mujoco.MjModel.from_xml_string("""
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint name="slide" type="slide" stiffness="10" springref="0.2" springyield="0.1"/>
+          <geom size=".1"/>
+        </body>
+        <body>
+          <joint name="elastic" type="hinge"/>
+          <geom size=".1"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <fixed name="t_plastic" stiffness="20" springlength="0.1 0.3" springyield="0.05">
+          <joint joint="slide" coef="1"/>
+        </fixed>
+      </tendon>
+      <keyframe>
+        <key name="k0" plastic="0.25 0.15 0.35"/>
+      </keyframe>
+    </mujoco>
+    """)
+    data = mujoco.MjData(model)
+    self.assertEqual(model.jnt('slide').plasticadr[0], 0)
+    np.testing.assert_allclose(model.jnt('slide').springyield, [0.1])
+    self.assertEqual(model.jnt('elastic').plasticadr[0], -1)
+    self.assertEqual(data.jnt('elastic').plastic.shape, (0,))
+    np.testing.assert_allclose(data.jnt('slide').plastic, [0.2])
+    self.assertEqual(model.tendon('t_plastic').plasticadr[0], 1)
+    np.testing.assert_allclose(model.tendon('t_plastic').springyield, [0.05])
+    np.testing.assert_allclose(data.tendon('t_plastic').plastic, [0.1, 0.3])
+    np.testing.assert_allclose(model.key('k0').plastic, [0.25, 0.15, 0.35])
+
+  def test_named_indexing_capstan(self):
+    model = mujoco.MjModel.from_xml_string("""
+    <mujoco>
+      <worldbody>
+        <site name="a" pos="-1 0 0"/>
+        <site name="b" pos="0 0 1"/>
+        <body pos="1 0 0">
+          <joint type="slide"/>
+          <geom size=".1"/>
+          <site name="c"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="t_cap" stiffness="10" tensionref="last">
+          <site site="a"/>
+          <site site="b" capstan="0.5"/>
+          <site site="c"/>
+        </spatial>
+      </tendon>
+    </mujoco>
+    """)
+    data = mujoco.MjData(model)
+    view = model.tendon('t_cap')
+    attrs = sorted(
+        a
+        for a in dir(view)
+        if any(k in a for k in ('tensionref', 'capadr', 'capnum', 'slipadr'))
+    )
+    self.assertEqual(attrs, ['capadr', 'capnum', 'slipadr', 'tensionref'])
+    self.assertEqual(view.tensionref[0], int(mujoco.mjtTendonRef.mjTENREF_LAST))
+    self.assertEqual(view.capadr[0], 0)
+    self.assertEqual(view.capnum[0], 1)
+    self.assertEqual(view.slipadr[0], 0)
+    self.assertEqual(data.tendon('t_cap').tref.shape, (1,))
+
   def test_named_indexing_body_repr_in_data(self):
     view_repr = repr(self.data.body('mybox'))
     self.assertStartsWith(view_repr, '<_MjDataBodyViews')
@@ -527,6 +666,23 @@ class MuJoCoBindingsTest(parameterized.TestCase):
         },
         4,
     )
+
+  @parameterized.product(field=('bv', 'bvactive'), copied=(False, True))
+  def test_mjvisual_bounding_volume_colors(self, field, copied):
+    model = mujoco.MjModel.from_xml_string('''
+        <mujoco>
+          <visual><rgba bv=".1 .2 .3 .4" bvactive=".5 .6 .7 .8"/></visual>
+        </mujoco>
+    ''')
+    rgba = copy.copy(model.vis.rgba) if copied else model.vis.rgba
+    expected = [0.1, 0.2, 0.3, 0.4] if field == 'bv' else [0.5, 0.6, 0.7, 0.8]
+    color = getattr(rgba, field)
+    self.assertEqual(color.shape, (4,))
+    np.testing.assert_allclose(color, expected)
+    color[:] = [0.9, 0.8, 0.7, 0.6]
+    np.testing.assert_allclose(getattr(rgba, field), [0.9, 0.8, 0.7, 0.6])
+    if copied:
+      np.testing.assert_allclose(getattr(model.vis.rgba, field), expected)
 
   def test_mjvisual_repr(self):
     # Regression test for issue #2488.
@@ -862,12 +1018,16 @@ class MuJoCoBindingsTest(parameterized.TestCase):
     self.assertLen(expected_friction, expected_ncon)
     np.testing.assert_array_equal(self.data.contact.friction, expected_friction)
 
-    expected_H = []  # pylint: disable=invalid-name
+    expected_surfacevel = []
     for contact in self.data.contact:
-      expected_H.append(np.array(np.random.uniform(size=36), dtype=DTYPE))
-      contact.H = expected_H[-1]
-    self.assertLen(expected_H, expected_ncon)
-    np.testing.assert_array_equal(self.data.contact.H, expected_H)
+      expected_surfacevel.append(
+          np.array(np.random.uniform(size=3), dtype=DTYPE)
+      )
+      contact.surfacevel = expected_surfacevel[-1]
+    self.assertLen(expected_surfacevel, expected_ncon)
+    np.testing.assert_array_equal(
+        self.data.contact.surfacevel, expected_surfacevel
+    )
 
     expected_geom = []
     for i, contact in enumerate(self.data.contact):
@@ -1142,9 +1302,9 @@ class MuJoCoBindingsTest(parameterized.TestCase):
   def test_mj_struct_equality_array(self):
     contact1 = mujoco.MjContact()
     contact2 = mujoco.MjContact()
-    contact1.H[3] = 1
+    contact1.frame[3] = 1
     self.assertNotEqual(contact1, contact2)
-    contact2.H[3] = 1
+    contact2.frame[3] = 1
     self.assertEqual(contact1, contact2)
 
   @parameterized.named_parameters([
@@ -1384,6 +1544,9 @@ Euler integrator, semi-implicit in velocity.
     np.testing.assert_allclose(mujoco.mjMAXVAL, 1e10, rtol=1e-6)
     np.testing.assert_allclose(mujoco.mjMINVAL, 1e-15, rtol=1e-6)
 
+  def test_int_constants(self):
+    self.assertEqual(mujoco.mjMAXCAPBEND, 8)
+
   def test_string_constants(self):
     self.assertLen(mujoco.mjDISABLESTRING, mujoco.mjtDisableBit.mjNDISABLE)
     self.assertLen(mujoco.mjENABLESTRING, mujoco.mjtEnableBit.mjNENABLE)
@@ -1406,7 +1569,8 @@ Euler integrator, semi-implicit in velocity.
     self.assertEqual(mujoco.mjtEnableBit.mjENBL_OVERRIDE, 1 << 0)
     self.assertEqual(mujoco.mjtEnableBit.mjENBL_ENERGY, 1 << 1)
     self.assertEqual(mujoco.mjtEnableBit.mjENBL_FWDINV, 1 << 2)
-    self.assertEqual(mujoco.mjtEnableBit.mjNENABLE, 7)
+    self.assertEqual(mujoco.mjtEnableBit.mjENBL_PRIMALNOSLIP, 1 << 8)
+    self.assertEqual(mujoco.mjtEnableBit.mjNENABLE, 9)
     self.assertEqual(mujoco.mjtGeom.mjGEOM_PLANE, 0)
     self.assertEqual(mujoco.mjtGeom.mjGEOM_HFIELD, 1)
     self.assertEqual(mujoco.mjtGeom.mjGEOM_SPHERE, 2)
@@ -1414,6 +1578,7 @@ Euler integrator, semi-implicit in velocity.
     self.assertEqual(mujoco.mjtGeom.mjGEOM_ARROW1, 101)
     self.assertEqual(mujoco.mjtGeom.mjGEOM_ARROW2, 102)
     self.assertEqual(mujoco.mjtGeom.mjGEOM_TRIANGLE, 108)
+    self.assertEqual(mujoco.mjtGeom.mjGEOM_DISC, 109)
     self.assertEqual(mujoco.mjtGeom.mjGEOM_NONE, 1001)
 
   def test_enum_from_int(self):
@@ -1443,6 +1608,30 @@ Euler integrator, semi-implicit in velocity.
     self.assertNotEqual(
         mujoco.mjtFrame.mjFRAME_WORLD, mujoco.mjtFrame.mjFRAME_NONE
     )
+    self.assertNotEqual(mujoco.mjtFrame(0), mujoco.mjtGeom(0))
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD, np.int32(7))
+    self.assertEqual(np.int32(7), mujoco.mjtFrame.mjFRAME_WORLD)
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD, np.int64(7))
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_NONE, np.uint64(0))
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_NONE, np.uint64(1 << 63))
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_WORLD, np.int32(6))
+    self.assertIn(np.int32(7), {mujoco.mjtFrame.mjFRAME_WORLD})
+    self.assertIn(mujoco.mjtFrame.mjFRAME_WORLD, {np.int32(7)})
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_NONE, 0.0)
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_NONE, None)
+
+    class _Index:
+
+      def __index__(self):
+        return 7
+
+    class _BadIndex:
+
+      def __index__(self):
+        raise TypeError('boom')
+
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD, _Index())
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_WORLD, _BadIndex())
 
     self.assertEqual(-mujoco.mjtFrame.mjFRAME_WORLD, -7)
     self.assertIsInstance(-mujoco.mjtFrame.mjFRAME_WORLD, int)
@@ -1535,6 +1724,20 @@ Euler integrator, semi-implicit in velocity.
         mujoco.mjtDisableBit.mjDSBL_CLAMPCTRL >> 4,
         mujoco.mjtDisableBit.mjDSBL_CONTACT,
     )
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD << 64, 0)
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD >> 64, 0)
+    with self.assertRaises(ValueError):
+      _ = mujoco.mjtFrame.mjFRAME_WORLD << -1
+    with self.assertRaises(ValueError):
+      _ = mujoco.mjtFrame.mjFRAME_WORLD >> -1
+    self.assertEqual(
+        pickle.loads(pickle.dumps(mujoco.mjtFrame.mjFRAME_WORLD)),
+        mujoco.mjtFrame.mjFRAME_WORLD,
+    )
+    with self.assertRaises(ValueError):
+      mujoco.mjtFrame.__new__(mujoco.mjtFrame).__setstate__(999999)
+    with self.assertRaises(TypeError):
+      mujoco.mjtFrame.__new__(mujoco.mjtFrame).__setstate__(1 << 40)
 
   def test_can_raise_error(self):
     self.data.pstack = self.data.narena
@@ -1727,6 +1930,26 @@ Euler integrator, semi-implicit in velocity.
     self.assertEqual(camera.fixedcamid, 2**31 - 1)
     with self.assertRaises(TypeError):
       camera.fixedcamid = 0.5
+
+  def test_mjv_option_offset(self):
+    option = mujoco.MjvOption()
+    np.testing.assert_array_equal(option.offset, [0, 0, 0])
+    option.offset = [1, 2, 3]
+    np.testing.assert_array_equal(copy.copy(option).offset, [1, 2, 3])
+
+  def test_mjv_option_sdf(self):
+    option = mujoco.MjvOption()
+    self.assertEqual(option.flags[mujoco.mjtVisFlag.mjVIS_SDF], 0)
+    self.assertEqual(option.sdf_axis, 2)
+    self.assertAlmostEqual(option.sdf_position, 0.5)
+    self.assertAlmostEqual(option.sdf_opacity, 0.75)
+    option.sdf_axis = 0
+    option.sdf_position = 0.25
+    option.sdf_opacity = 0.6
+    copied = copy.copy(option)
+    self.assertEqual(copied.sdf_axis, 0)
+    self.assertAlmostEqual(copied.sdf_position, 0.25)
+    self.assertAlmostEqual(copied.sdf_opacity, 0.6)
 
   def test_mjv_scene(self):
     scene = mujoco.MjvScene(model=self.model, maxgeom=100)
@@ -1970,6 +2193,74 @@ Euler integrator, semi-implicit in velocity.
     rank = mujoco.mju_boxQP(res, r, index, h, g, lower, upper)
     self.assertGreater(rank, -1)
 
+  def test_keyword_arguments(self):
+    # a binding with all parameters
+    self.assertEqual(mujoco.mju_clip(max=1.0, x=2.0, min=0.0), 1.0)
+
+    # a binding with an omitted parameter: mju_boxQP infers n from res
+    n = 5
+
+    def args():
+      return dict(
+          upper=np.ones((n,), dtype=DTYPE),
+          lower=-np.ones((n,), dtype=DTYPE),
+          g=np.array([2, 0.5, -0.5, -2, 0], dtype=DTYPE),
+          H=np.eye(n, dtype=DTYPE),
+          index=np.zeros(n, np.int32),
+          R=np.zeros((n, n + 7), DTYPE),
+          res=np.zeros(n, DTYPE),
+      )
+
+    kwargs = args()
+    rank = mujoco.mju_boxQP(**kwargs)
+    pos = args()
+    expected_rank = mujoco.mju_boxQP(
+        pos['res'], pos['R'], pos['index'], pos['H'], pos['g'], pos['lower'],
+        pos['upper'],
+    )
+    self.assertEqual(rank, expected_rank)
+    np.testing.assert_array_equal(kwargs['res'], pos['res'])
+    np.testing.assert_array_equal(kwargs['res'], [-1, -0.5, 0.5, 1, 0])
+
+    # the omitted parameter is not an argument
+    with self.assertRaises(TypeError):
+      mujoco.mju_boxQP(n=n, **args())
+
+  def test_qp(self):
+    # min 0.5*|x|^2 - x0 - x1  s.t.  x0 + x1 <= 1,  x0 - x1 = 0.2
+    h = np.eye(2, dtype=DTYPE)
+    g = -np.ones((2,), dtype=DTYPE)
+    a = np.array([[1, 1], [1, -1]], dtype=DTYPE)
+    alower = np.array([-mujoco.mjMAXVAL, 0.2], dtype=DTYPE)
+    aupper = np.array([1, 0.2], dtype=DTYPE)
+    res = np.empty((2,), dtype=DTYPE)
+    dual = np.empty((4,), dtype=DTYPE)
+    active = np.zeros((4,), dtype=np.int32)
+    nactive = mujoco.mju_QP(
+        res, dual, active, None, h, g, None, None, a, alower, aupper, None, None
+    )
+    self.assertEqual(nactive, 2)
+    np.testing.assert_allclose(res, [0.6, 0.4], atol=1e-6)
+    np.testing.assert_allclose(dual, [0, 0, 0.5, -0.1], atol=1e-6)
+    np.testing.assert_array_equal(active, [0, 0, 1, -1])
+
+    # soft constraints yield
+    threshold = np.zeros((4,), dtype=DTYPE)
+    compliance = np.ones((4,), dtype=DTYPE)
+    nactive = mujoco.mju_QP(
+        res, None, active, None, h, g, None, None, a, alower, aupper,
+        threshold, compliance
+    )
+    self.assertEqual(nactive, 2)
+    np.testing.assert_array_equal(active, [0, 0, 2, -2])
+
+    # wrong size
+    with self.assertRaisesRegex(TypeError, 'size of alower should equal m'):
+      mujoco.mju_QP(
+          res, None, None, None, h, g, None, None, a, alower[:1], aupper, None,
+          None
+      )
+
   def test_mju_fill(self):
     res = np.empty(3, DTYPE)
     mujoco.mju_fill(res, 1.5)
@@ -2154,6 +2445,166 @@ Euler integrator, semi-implicit in velocity.
     )
     self._assert_attributes_equal(model2, self.model, attr_to_compare)
 
+  def test_pickle_invalid_state(self):
+    model_state = self.model.__getstate__()
+    data_state = self.data.__getstate__()
+    size_t_bytes = struct.calcsize('N')
+    wrong_ver = b'\x02' + model_state[1:]
+    bad_len = (
+        model_state[:1]
+        + (999999999).to_bytes(size_t_bytes, sys.byteorder)
+        + model_state[1 + size_t_bytes :]
+    )
+    bad_inner_len = (
+        model_state[: 1 + size_t_bytes]
+        + (1).to_bytes(size_t_bytes, sys.byteorder)
+        + model_state[1 + 2 * size_t_bytes :]
+    )
+    for label, bad in (
+        ('empty', b''),
+        ('short', model_state[:5]),
+        ('truncated', model_state[:-1]),
+        ('trailing', model_state + b'\x00'),
+        ('wrong_ver', wrong_ver),
+        ('bad_len', bad_len),
+        ('bad_inner_len', bad_inner_len),
+    ):
+      with self.subTest(kind='model', label=label):
+        with self.assertRaises(ValueError):
+          mujoco.MjModel.__new__(mujoco.MjModel).__setstate__(bad)
+    for label, bad in (
+        ('empty', b''),
+        ('short', data_state[:5]),
+        ('truncated', data_state[:-1]),
+        ('wrong_ver', b'\x02' + data_state[1:]),
+        ('trailing', data_state + b'\x00'),
+    ):
+      with self.subTest(kind='data', label=label):
+        with self.assertRaises(ValueError):
+          mujoco.MjData.__new__(mujoco.MjData).__setstate__(bad)
+    corrupt_mjb = (
+        model_state[: 1 + 2 * size_t_bytes]
+        + b'\xff' * (len(model_state) - 1 - 2 * size_t_bytes)
+    )
+    with self.assertRaises((ValueError, mujoco.FatalError)):
+      mujoco.MjModel.__new__(mujoco.MjModel).__setstate__(corrupt_mjb)
+
+    def data_field_offsets(state, count):
+      # Walk length headers only; under MSAN, serialized m->buffer and d->buffer
+      # payloads contain bytes marked uninitialized by resetData.
+      model_nbytes = int.from_bytes(
+          state[2 : 2 + size_t_bytes], sys.byteorder
+      )
+      pos = 2 + 2 * size_t_bytes + model_nbytes
+      fields = []
+      for _ in range(count):
+        nbytes = int.from_bytes(state[pos : pos + size_t_bytes], sys.byteorder)
+        pos += size_t_bytes
+        fields.append((pos, nbytes))
+        pos += nbytes
+      return fields
+
+    empty_model = mujoco.MjModel.from_xml_string('<mujoco/>')
+    empty_data = mujoco.MjData(empty_model)
+    empty_data.time = 1234.5
+    empty_state = empty_data.__getstate__()
+    num_bytes = np.dtype(DTYPE).itemsize
+    # VisitDataFields writes 16 fields before time and 1 (energy) after it.
+    time_off, time_len = data_field_offsets(empty_state, 17)[16]
+    self.assertEqual(time_len, num_bytes)
+    self.assertEqual(
+        empty_state[time_off : time_off + num_bytes],
+        np.array(1234.5, dtype=DTYPE).tobytes(),
+    )
+    int_bytes = struct.calcsize('=i')
+    int_prefix = int_bytes.to_bytes(size_t_bytes, sys.byteorder)
+    int_stride = size_t_bytes + int_bytes
+    # 9 length-prefixed int arena-count fields precede time: ncon, ne, nf, nJ,
+    # nY, nA, nefc, nisland, nidof.
+    for k in range(1, 10):
+      off = time_off - k * int_stride
+      self.assertEqual(empty_state[off - size_t_bytes : off], int_prefix)
+      self.assertEqual(empty_state[off : off + int_bytes], b'\x00' * int_bytes)
+    ncon_off = time_off - 9 * int_stride
+    nefc_off = time_off - 3 * int_stride
+    zero_len = b'\x00' * size_t_bytes
+    # Confirm nefc_off and the 17 solver arena headers are exact so the
+    # overflow_nefc case cannot pass via EOF or trailing bytes.
+    null_nefc = (
+        empty_state[:nefc_off]
+        + struct.pack('=i', 1)
+        + empty_state[nefc_off + int_bytes :]
+        + zero_len * 17
+    )
+    mujoco.MjData.__new__(mujoco.MjData).__setstate__(null_nefc)
+    kbip_nbytes = min(0x40000000 * 4 * num_bytes, (1 << (8 * size_t_bytes)) - 1)
+    kbip_len = kbip_nbytes.to_bytes(size_t_bytes, sys.byteorder)
+    for label, bad in (
+        (
+            'neg_ncon',
+            empty_state[:ncon_off]
+            + struct.pack('=i', -1)
+            + empty_state[ncon_off + int_bytes :],
+        ),
+        (
+            'null_contact',
+            empty_state[:ncon_off]
+            + struct.pack('=i', 1)
+            + empty_state[ncon_off + int_bytes :]
+            + zero_len,
+        ),
+        (
+            'overflow_nefc',
+            empty_state[:nefc_off]
+            + struct.pack('=i', 0x40000000)
+            + empty_state[nefc_off + int_bytes :]
+            + zero_len * 9
+            + kbip_len
+            + zero_len * 7,
+        ),
+    ):
+      with self.subTest(kind='data', label=label):
+        with self.assertRaises(ValueError):
+          mujoco.MjData.__new__(mujoco.MjData).__setstate__(bad)
+
+    plugin_model = mujoco.MjModel.from_xml_string(TEST_XML_PLUGIN)
+    plugin_data = mujoco.MjData(plugin_model)
+    mujoco.mj_forward(plugin_model, plugin_data)
+    plugin_state = plugin_data.__getstate__()
+    self.assertNotEqual(int(plugin_data.plugin_data[0]), 0)
+    all_fields = mujoco.MjData._all_fields
+    qpos_idx = all_fields.index('qpos')
+    plugin_idx = 18 + (all_fields.index('plugin') - qpos_idx)
+    plugin_data_idx = 18 + (all_fields.index('plugin_data') - qpos_idx)
+    plugin_fields = data_field_offsets(plugin_state, plugin_data_idx + 1)
+    p_off, p_len = plugin_fields[plugin_idx]
+    self.assertEqual(
+        plugin_state[p_off : p_off + p_len], plugin_data.plugin.tobytes()
+    )
+    pd_off, pd_len = plugin_fields[plugin_data_idx]
+    self.assertEqual(pd_len, plugin_data.plugin_data.nbytes)
+    self.assertEqual(plugin_state[pd_off : pd_off + pd_len], b'\x00' * pd_len)
+    restored_plugin = pickle.loads(pickle.dumps(plugin_data))
+    self.assertEqual(
+        restored_plugin.plugin.tolist(), plugin_data.plugin.tolist()
+    )
+    self.assertNotEqual(
+        int(restored_plugin.plugin_data[0]), int(plugin_data.plugin_data[0])
+    )
+    del restored_plugin
+
+    bad_data = mujoco.MjData(self.model)
+    mujoco.mj_forward(self.model, bad_data)
+    for field, value in (('nefc', -1), ('ncon', 0x7FFFFFFF)):
+      orig = getattr(bad_data, field)
+      try:
+        setattr(bad_data, field, value)
+        with self.subTest(kind='serialize_arena', field=field, value=value):
+          with self.assertRaises(ValueError):
+            bad_data.__getstate__()
+      finally:
+        setattr(bad_data, field, orig)
+
   def test_indexer_name_id(self):
     xml = r"""
 <mujoco>
@@ -2201,6 +2652,29 @@ Euler integrator, semi-implicit in velocity.
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
 
+  def test_package_uri_plugin(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      pkg = os.path.join(tmp, 'test_pkg')
+      os.makedirs(pkg)
+      with open(os.path.join(pkg, 'package.xml'), 'w') as f:
+        f.write('<package/>')
+      with open(os.path.join(pkg, 'tet.obj'), 'w') as f:
+        f.write(
+            'v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n'
+            'f 1 2 3\nf 1 4 2\nf 1 3 4\nf 2 4 3\n'
+        )
+      with mock.patch.dict(
+          os.environ,
+          {'ROS_PACKAGE_PATH': tmp, 'AMENT_PREFIX_PATH': ''},
+      ):
+        model = mujoco.MjModel.from_xml_string(
+            '<mujoco><asset>'
+            '<mesh name="t" file="package://test_pkg/tet.obj"/>'
+            '</asset><worldbody><geom type="mesh" mesh="t"/></worldbody>'
+            '</mujoco>'
+        )
+      self.assertEqual(model.nmeshvert, 4)
+
   def test_copy_mjdata_with_plugin(self):
     model = mujoco.MjModel.from_xml_string(TEST_XML_PLUGIN)
     data1 = mujoco.MjData(model)
@@ -2223,6 +2697,30 @@ Euler integrator, semi-implicit in velocity.
     np.testing.assert_array_equal(data1.qpos, data2.qpos)
     self.assertIsNot(data1.model, data2.model)
     self.assertNotEqual(data1.model._address, data2.model._address)
+
+  @parameterized.parameters(False, True)
+  def test_deepcopy_mjdata_preserves_shared_model(self, model_first):
+    data1 = mujoco.MjData(self.model)
+    data2 = mujoco.MjData(self.model)
+    data1.qpos[:] = 0.25
+    data2.qpos[:] = 0.5
+    original = [self.model, data1, data2]
+    if not model_first:
+      original.reverse()
+
+    copied = copy.deepcopy(original)
+    if not model_first:
+      copied.reverse()
+    model, copied_data1, copied_data2 = copied
+
+    self.assertIs(copied_data1.model, model)
+    self.assertIs(copied_data2.model, model)
+    self.assertIsNot(model, self.model)
+    np.testing.assert_array_equal(copied_data1.qpos, data1.qpos)
+    np.testing.assert_array_equal(copied_data2.qpos, data2.qpos)
+    copied_data1.qpos[:] = 0.75
+    np.testing.assert_array_equal(data1.qpos, 0.25)
+    np.testing.assert_array_equal(copied_data2.qpos, 0.5)
 
   def test_texture_size(self):
     model = mujoco.MjModel.from_xml_string(TEST_XML_TEXTURE)
@@ -2250,11 +2748,22 @@ Euler integrator, semi-implicit in velocity.
       <asset>
         <texture name="byref" type="2d" file="{png}"/>
         <texture name="eager" type="2d" file="{png}" embed="true"/>
+        <texture name="raw" type="2d" file="{png}" embed="raw"/>
       </asset>
     </mujoco>
     """
     model = mujoco.MjModel.from_xml_string(xml)
     self.assertEqual(model.tex('byref').adr[0], -1)
+    self.assertEqual(model.tex('byref').datanum[0], 0)
+    self.assertEqual(model.tex('raw').width[0], 0)
+    self.assertEqual(model.tex('raw').height[0], 0)
+    self.assertEqual(model.tex('raw').datanum[0], len(_TINY_PNG))
+    np.testing.assert_array_equal(
+        model.tex('raw').data, np.frombuffer(_TINY_PNG, dtype=np.uint8)
+    )
+    raw_pixels, raw_cs = mujoco.mj_loadTexture(model, model.tex('raw').id)
+    np.testing.assert_array_equal(raw_pixels, model.tex('eager').data)
+    self.assertEqual(raw_cs, mujoco.mjtColorSpace.mjCOLORSPACE_LINEAR)
     pixels, colorspace = mujoco.mj_loadTexture(model, model.tex('byref').id)
     self.assertEqual(pixels.shape, (2, 3, 3))
     np.testing.assert_array_equal(pixels, model.tex('eager').data)
@@ -2268,10 +2777,35 @@ Euler integrator, semi-implicit in velocity.
     # errors
     model = mujoco.MjModel.from_xml_string(xml)
     with self.assertRaisesRegex(ValueError, 'out of range'):
-      mujoco.mj_loadTexture(model, 2)
+      mujoco.mj_loadTexture(model, 3)
     os.remove(png)
     with self.assertRaisesRegex(ValueError, 'load_texture.png'):
       mujoco.mj_loadTexture(model, model.tex('byref').id)
+    # raw embedded texture stays decodable after deleting the source file
+    raw_pixels2, _ = mujoco.mj_loadTexture(model, model.tex('raw').id)
+    np.testing.assert_array_equal(raw_pixels2, expected)
+
+    # KTX returns a 1D uint8 byte view from both tex(...).data and mj_loadTexture
+    ktx_bytes = b'dummy-ktx-payload'
+    ktx = os.path.join(self.create_tempdir().full_path, 'dummy.ktx')
+    with open(ktx, 'wb') as f:
+      f.write(ktx_bytes)
+    ktx_xml = f"""
+    <mujoco>
+      <asset>
+        <texture name="ktx_raw" type="2d" file="{ktx}"/>
+        <texture name="ktx_ref" type="2d" file="{ktx}" embed="false"/>
+      </asset>
+    </mujoco>
+    """
+    ktx_model = mujoco.MjModel.from_xml_string(ktx_xml)
+    expected_ktx = np.frombuffer(ktx_bytes, dtype=np.uint8)
+    self.assertEqual(ktx_model.tex('ktx_raw').data.shape, (len(ktx_bytes),))
+    np.testing.assert_array_equal(ktx_model.tex('ktx_raw').data, expected_ktx)
+    for name in ('ktx_raw', 'ktx_ref'):
+      loaded_ktx, _ = mujoco.mj_loadTexture(ktx_model, ktx_model.tex(name).id)
+      self.assertEqual(loaded_ktx.shape, (len(ktx_bytes),))
+      np.testing.assert_array_equal(loaded_ktx, expected_ktx)
 
   def test_mj_embedAssets(self):  # pylint: disable=invalid-name
     png = os.path.join(self.create_tempdir().full_path, 'embed_assets.png')
@@ -2682,6 +3216,266 @@ Euler integrator, semi-implicit in velocity.
     point = np.array([0.5, 0.5, 0.5], dtype=DTYPE)
     result = mujoco.mj_insideSite(model, data, 0, point)
     self.assertEqual(result, 1)
+
+  def test_nested_error_interception(self):
+    def cb_raise(m, d):
+      del m, d
+      mujoco.mju_zero(np.ones(3, dtype=DTYPE))
+      raise ValueError('nested callback failure')
+
+    with temporary_callback(mujoco.set_mjcb_control, cb_raise):
+      with self.assertRaisesRegex(ValueError, 'nested callback failure'):
+        mujoco.mj_step(self.model, self.data)
+
+    # Subsequent calls continue to intercept errors cleanly.
+    mujoco.mj_step(self.model, self.data)
+
+  def test_mj_default_solrefimp(self):
+    solref = np.zeros(mujoco.mjNREF, dtype=DTYPE)
+    solimp = np.zeros(mujoco.mjNIMP, dtype=DTYPE)
+    mujoco.mj_defaultSolRefImp(solref, solimp)
+    np.testing.assert_allclose(solref, [0.02, 1.0], rtol=1e-6)
+    np.testing.assert_allclose(solimp, [0.9, 0.95, 0.001, 0.5, 2.0], rtol=1e-6)
+
+    solref2 = np.zeros(mujoco.mjNREF, dtype=DTYPE)
+    mujoco.mj_defaultSolRefImp(solref2, None)
+    np.testing.assert_allclose(solref2, [0.02, 1.0], rtol=1e-6)
+    mujoco.mj_defaultSolRefImp(None, None)
+
+    with self.assertRaises(TypeError):
+      mujoco.mj_defaultSolRefImp(0.0, 0.0)
+    with self.assertRaises(TypeError):
+      mujoco.mj_defaultSolRefImp(np.zeros(1, dtype=DTYPE), solimp)
+    with self.assertRaises(TypeError):
+      mujoco.mj_defaultSolRefImp(solref, np.zeros(3, dtype=DTYPE))
+
+  def test_mju_ray_skin(self):
+    face_2d = np.array([[0, 1, 2]], dtype=np.int32)
+    vert_2d = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32
+    )
+    pnt = np.array([0.2, 0.2, 2.0], dtype=DTYPE)
+    vec = np.array([0.0, 0.0, -1.0], dtype=DTYPE)
+    vertid = np.array([-1], dtype=np.int32)
+
+    dist = mujoco.mju_raySkin(1, 3, face_2d, vert_2d, pnt, vec, vertid)
+    self.assertAlmostEqual(dist, 2.0, places=5)
+    self.assertEqual(vertid[0], 0)
+
+    dist_flat = mujoco.mju_raySkin(
+        1, 3, face_2d.ravel(), vert_2d.ravel(), pnt, vec, None
+    )
+    self.assertAlmostEqual(dist_flat, 2.0, places=5)
+
+    with self.assertRaises(TypeError):
+      mujoco.mju_raySkin(1, 3, 0, 0.0, pnt, vec, None)
+    with self.assertRaises(TypeError):
+      mujoco.mju_raySkin(2, 3, face_2d, vert_2d, pnt, vec, None)
+    with self.assertRaises(TypeError):
+      mujoco.mju_raySkin(1, 4, face_2d, vert_2d, pnt, vec, None)
+    with self.assertRaises(ValueError):
+      mujoco.mju_raySkin(
+          1, 3, np.array([[0, 1, 3]], dtype=np.int32), vert_2d, pnt, vec, None
+      )
+    with self.assertRaises(ValueError):
+      mujoco.mju_raySkin(
+          -1, 3, np.zeros(0, dtype=np.int32), vert_2d, pnt, vec, None
+      )
+
+  def test_set_mju_user_malloc_and_free_reset(self):
+    import ctypes as local_ctypes  # pylint: disable=g-import-not-at-top
+
+    buffers = {}
+    counts = {'malloc': 0, 'free': 0}
+
+    @local_ctypes.CFUNCTYPE(local_ctypes.c_void_p, local_ctypes.c_size_t)
+    def custom_malloc(size):
+      counts['malloc'] += 1
+      buf = (local_ctypes.c_char * (size + 64))()
+      addr = (local_ctypes.addressof(buf) + 63) & ~63
+      buffers[addr] = buf
+      return addr
+
+    @local_ctypes.CFUNCTYPE(None, local_ctypes.c_void_p)
+    def custom_free(ptr):
+      counts['free'] += 1
+      if ptr:
+        buffers.pop(ptr, None)
+
+    try:
+      mujoco.set_mju_user_malloc(custom_malloc)
+      mujoco.set_mju_user_free(custom_free)
+      self.assertIs(mujoco.get_mju_user_malloc(), custom_malloc)
+      self.assertIs(mujoco.get_mju_user_free(), custom_free)
+
+      scn = mujoco.MjvScene(self.model, maxgeom=10)
+      self.assertGreater(counts['malloc'], 0)
+      del scn
+      gc.collect()
+      self.assertEqual(counts['free'], counts['malloc'])
+      self.assertEmpty(buffers)
+    finally:
+      mujoco.set_mju_user_malloc(None)
+      mujoco.set_mju_user_free(None)
+
+    self.assertIsNone(mujoco.get_mju_user_malloc())
+    self.assertIsNone(mujoco.get_mju_user_free())
+
+    malloc_before = counts['malloc']
+    free_before = counts['free']
+    scn2 = mujoco.MjvScene(self.model, maxgeom=10)
+    del scn2
+    gc.collect()
+    self.assertEqual(counts['malloc'], malloc_before)
+    self.assertEqual(counts['free'], free_before)
+
+  def test_tendon_j_colind_ragged_view(self):
+    model = mujoco.MjModel.from_xml_string("""
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint name="j0" type="slide" axis="1 0 0"/>
+          <joint name="j1" type="slide" axis="0 1 0"/>
+          <joint name="j2" type="slide" axis="0 0 1"/>
+          <joint name="j3" type="hinge" axis="0 0 1"/>
+          <geom size="0.1"/>
+        </body>
+        <site name="s0" pos="0 0 0"/>
+        <site name="s1" pos="1 0 0"/>
+      </worldbody>
+      <tendon>
+        <fixed name="t0">
+          <joint joint="j0" coef="1"/>
+        </fixed>
+        <fixed name="t1">
+          <joint joint="j1" coef="1"/>
+          <joint joint="j2" coef="2"/>
+        </fixed>
+        <spatial name="t_spatial">
+          <site site="s0"/>
+          <site site="s1"/>
+        </spatial>
+      </tendon>
+    </mujoco>
+    """)
+    self.assertEqual(model.nv, 4)
+    self.assertEqual(model.nJten, 3)
+    np.testing.assert_array_equal(model.tendon('t0').J_colind, [0])
+    np.testing.assert_array_equal(model.tendon('t1').J_colind, [1, 2])
+    self.assertEqual(model.tendon('t_spatial').J_colind.shape, (0,))
+
+  def test_indexer_bool_views_mutate_in_place(self):
+    model = mujoco.MjModel.from_xml_string("""
+    <mujoco>
+      <asset>
+        <material name="m0" texuniform="false"/>
+      </asset>
+      <worldbody>
+        <light name="l0" active="true" castshadow="true"/>
+        <body name="b0">
+          <joint name="j0" type="hinge" limited="false" range="-1 1"/>
+          <geom name="g0" size="0.1" castshadow="true"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <fixed name="t0" limited="false" range="-1 1">
+          <joint joint="j0" coef="1"/>
+        </fixed>
+      </tendon>
+      <equality>
+        <joint name="eq0" joint1="j0" active="true"/>
+      </equality>
+      <actuator>
+        <general name="a0" joint="j0" ctrllimited="false" ctrlrange="-1 1"
+                 forcelimited="false" forcerange="-1 1"
+                 actlimited="false" actrange="-1 1" dyntype="integrator"/>
+      </actuator>
+    </mujoco>
+    """)
+    self.assertEqual(model.joint('j0').limited.dtype, bool)
+    model.joint('j0').limited[:] = True
+    self.assertTrue(model.jnt_limited[0])
+
+    model.actuator('a0').ctrllimited[:] = True
+    model.actuator('a0').forcelimited[:] = True
+    model.actuator('a0').actlimited[:] = True
+    self.assertTrue(model.actuator_ctrllimited[0])
+    self.assertTrue(model.actuator_forcelimited[0])
+    self.assertTrue(model.actuator_actlimited[0])
+
+    model.geom('g0').castshadow[:] = False
+    self.assertFalse(model.geom_castshadow[0])
+
+    model.equality('eq0').active0[:] = False
+    self.assertFalse(model.eq_active0[0])
+
+    model.light('l0').active[:] = False
+    model.light('l0').castshadow[:] = False
+    self.assertFalse(model.light_active[0])
+    self.assertFalse(model.light_castshadow[0])
+
+    model.material('m0').texuniform[:] = True
+    self.assertTrue(model.mat_texuniform[0])
+
+    model.tendon('t0')._limited[:] = True
+    self.assertTrue(model.tendon_limited[0])
+
+  def test_bind_sequence_assignment(self):
+    spec = mujoco.MjSpec.from_string("""
+    <mujoco>
+      <worldbody>
+        <body name="b0" pos="1 2 3">
+          <joint name="j0" type="hinge" damping="0.1"/>
+          <geom size="0.1"/>
+        </body>
+        <body name="b1" pos="4 5 6">
+          <joint name="j1" type="hinge" damping="0.2"/>
+          <geom size="0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+    """)
+    joints = [spec.joint('j0'), spec.joint('j1')]
+    model = spec.compile()
+    data = mujoco.MjData(model)
+
+    bm = model.bind(joints)
+    bd = data.bind(joints)
+
+    # Length mismatch raises ValueError with zero partial writes.
+    with self.assertRaises(ValueError):
+      bm.damping = [0.5]
+    np.testing.assert_allclose(bm.damping, [0.1, 0.2])
+
+    with self.assertRaises(ValueError):
+      bm.damping = [0.5, 0.6, 0.7]
+    np.testing.assert_allclose(bm.damping, [0.1, 0.2])
+
+    with self.assertRaises(ValueError):
+      bm.damping = 0.5
+    np.testing.assert_allclose(bm.damping, [0.1, 0.2])
+
+    # Valid assignment updates elements.
+    bm.damping = [0.5, 1.5]
+    np.testing.assert_allclose(bm.damping, [0.5, 1.5])
+    # Re-assigning bound values works cleanly.
+    bm.damping = bm.damping
+    np.testing.assert_allclose(bm.damping, [0.5, 1.5])
+
+    # MjData bind length mismatch and assignment.
+    with self.assertRaises(ValueError):
+      bd.qpos = [1.0]
+    np.testing.assert_allclose(bd.qpos, [0.0, 0.0])
+
+    with self.assertRaises(ValueError):
+      bd.qpos = 1.0
+    np.testing.assert_allclose(bd.qpos, [0.0, 0.0])
+
+    bd.qpos = [1.0, 2.0]
+    np.testing.assert_allclose(bd.qpos, [1.0, 2.0])
+    bd.qpos = bd.qpos
+    np.testing.assert_allclose(bd.qpos, [1.0, 2.0])
+
 
 
 if __name__ == '__main__':

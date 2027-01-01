@@ -25,6 +25,7 @@ extern "C" {
 #endif
 
 #define mjMAXCURVE 64  // maximum number of points along a curve (catenary or geodesic)
+#define mjMAXSPOOL 512 // maximum number of points along the turns of a spool wrap
 
 // set (type, size, pos, mat) connector-type geom between given points
 //  assume that mjv_initGeom was already called to set all other properties
@@ -32,8 +33,8 @@ MJAPI void mjv_connector(mjvGeom* geom, int type, mjtNum width,
                          const mjtNum from[3], const mjtNum to[3]);
 
 // initialize given fields when not NULL, set the rest to their default values
-MJAPI void mjv_initGeom(mjvGeom* geom, int type, const mjtNum* size,
-                        const mjtNum* pos, const mjtNum* mat, const float* rgba);
+MJAPI void mjv_initGeom(mjvGeom* geom, int type, const mjtNum size[3],
+                        const mjtNum pos[3], const mjtNum mat[9], const float rgba[4]);
 
 // update entire scene
 MJAPI void mjv_updateScene(const mjModel* m, mjData* d, const mjvOption* opt,
@@ -46,11 +47,8 @@ MJAPI void mjv_addGeoms(const mjModel* m, mjData* d, const mjvOption* opt,
 // make list of lights only
 MJAPI void mjv_makeLights(const mjModel* m, const mjData* d, mjvScene* scn);
 
-// update camera only
-MJAPI void mjv_updateCamera(const mjModel* m, const mjData* d, mjvCamera* cam, mjvScene* scn);
-
 // update visible flexes only
-MJAPI void mjv_updateActiveFlex(const mjModel* m, mjData* d, mjvScene* scn, const mjvOption* opt);
+void mjv_updateActiveFlex(const mjModel* m, mjData* d, mjvScene* scn, const mjvOption* opt);
 
 // update skins only
 MJAPI void mjv_updateSkin(const mjModel* m, const mjData* d, mjvScene* scn);
@@ -59,18 +57,11 @@ MJAPI void mjv_updateSkin(const mjModel* m, const mjData* d, mjvScene* scn);
 MJAPI void mjv_updateActiveSkin(const mjModel* m, const mjData* d, mjvScene* scn,
                                 const mjvOption* opt);
 
-// computes the camera position, forward, up, and right vectors
-MJAPI void mjv_cameraFrame(mjtNum headpos[3], mjtNum forward[3], mjtNum up[3], mjtNum right[3],
-                           const mjData* d, const mjvCamera* cam);
-
-// computes the camera frustums, i.e. vertical, horizontal, and clip planes
-MJAPI void mjv_cameraFrustum(float zver[2], float zhor[2], float zclip[2],  const mjModel* m,
-                             const mjvCamera* cam);
-
 // determines if tendon should be rendered as a catenary curve and, if so, computes its length
 MJAPI int mjv_isCatenary(const mjModel* m, const mjData* d, int i, mjtNum* length);
 
-// computes points along a catenary curve
+// computes points along a catenary curve; returns 0 if catenary is NULL or ncatenary is too small
+// (needs at least 2 points, or 3 for a near-vertical hanging-bead approximation)
 MJAPI int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum gravity[3],
                        mjtNum length, mjtNum* catenary, int ncatenary);
 
@@ -78,8 +69,75 @@ MJAPI int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum grav
 MJAPI int mjv_geodesic(mjtNum* pts, int npts, const mjtNum xpos[3], const mjtNum xmat[9],
                        mjtNum radius, int type, const mjtNum wpnt[12]);
 
+// computes points along the turns of a spool wrap of tendon i, from the wrap point at address adr
+// of the path in mjData to the next; returns number of points, 0 if the wrap is not a spool wrap
+// or if pts is NULL or npts < 2
+MJAPI int mjv_spool(const mjModel* m, const mjData* d, int i, int adr, mjtNum* pts, int npts);
+
 // convert HSV to RGB
-MJAPI void hsv2rgb(float *RGB, float H, float S, float V);
+MJAPI void mjv_hsv2rgb(float *RGB, float H, float S, float V);
+
+// compute rbound for mjvGeom
+float mjv_rbound(const mjvGeom* geom);
+
+// tensions T[0..capnum] of capstan tendon i, one per stretch between frictional bends: the
+// reference tension plus the weighted friction forces; return 0 if no capstan row is active
+static inline int mjv_capstanTensions(const mjModel* m, const mjData* d, int i,
+                                      mjtNum T[mjMAXCAPBEND+1]) {
+  int capnum = m->tendon_capnum[i], capadr = m->tendon_capadr[i], active = 0;
+  if (!capnum || !d->nf) {
+    return 0;
+  }
+  mjtNum tref = d->ten_tref[i], cap_f[mjMAXCAPBEND] = {0};
+  if (!(tref > 0)) {
+    return 0;
+  }
+  for (int r=d->ne; r < d->ne + d->nf; r++) {
+    int c = d->efc_id[r] - capadr;
+    if (d->efc_type[r] == mjCNSTR_FRICTION_CAPSTAN && c >= 0 && c < capnum) {
+      cap_f[c] = d->efc_force[r];
+      active = 1;
+    }
+  }
+  if (!active) {
+    return 0;
+  }
+  const mjtNum* w = d->cap_weight + capadr;
+  for (int g=0; g <= capnum; g++) {
+    mjtNum tg = tref;
+    for (int b=0; b < capnum; b++) {
+      tg += (b < g ? 1 - w[b] : -w[b]) * cap_f[b];
+    }
+    T[g] = tg > (mjtNum)mjMINVAL ? tg : (mjtNum)mjMINVAL;
+  }
+  return 1;
+}
+
+// advance the cursor (w, p, grp) over the wrap objects of tendon i up to path segment j;
+// g0, g1 index the tensions at the two ends of the segment (they differ on a frictional arc)
+static inline void mjv_capstanWrapGroup(const mjModel* m, const mjData* d, int i, int j,
+                                        int* w_ptr, int* p_ptr, int* grp_ptr,
+                                        int* g0, int* g1) {
+  int adr = m->tendon_adr[i], wend = adr + m->tendon_num[i];
+  int pend = d->ten_wrapadr[i] + d->ten_wrapnum[i], capnum = m->tendon_capnum[i];
+  int w = *w_ptr, p = *p_ptr, grp = *grp_ptr, gprev = grp;
+  while (w < wend && p <= j) {
+    int type = m->wrap_type[w];
+    int isgeom = type != mjWRAP_PULLEY && type != mjWRAP_SITE;
+    int wrapped = isgeom && p < pend && d->wrap_obj[p] == m->wrap_objid[w];
+    int step = type != mjWRAP_SPOOL && w > adr && w < wend - 1 &&
+               m->wrap_capstan[w] > 0 && grp < capnum;
+    gprev = wrapped ? grp : grp + step;
+    grp += step;
+    p += wrapped ? 2 : (isgeom ? 0 : 1);
+    w++;
+  }
+  *w_ptr = w;
+  *p_ptr = p;
+  *grp_ptr = grp;
+  *g0 = (p == j + 2) ? gprev : grp;
+  *g1 = grp;
+}
 
 #ifdef __cplusplus
 }

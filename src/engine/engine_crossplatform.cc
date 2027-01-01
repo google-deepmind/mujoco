@@ -18,7 +18,6 @@
 #include <sys/sysctl.h>
 
 #include <cstdio>
-#include <cstring>
 
 namespace {
 __attribute__((weak, visibility("default")))
@@ -144,4 +143,4 @@ int mj__comparePcFuncName(void* pc1, void* pc2) {
 const char* mj__getPcDebugInfo(void* pc) {
   return DebugInfoCached(pc).c_str();
 }
-#endif  // ADDRESS_SANITIZER
+#endif  // mjUSEASAN

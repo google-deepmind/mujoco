@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <numbers>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -31,6 +30,7 @@
 #include "mjcf/utils.h"
 #include <pxr/base/arch/attributes.h>
 #include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/quatd.h>
 #include <pxr/base/gf/quatf.h>
 #include <pxr/base/gf/rotation.h>
 #include <pxr/base/gf/vec2f.h>
@@ -93,7 +93,8 @@ TF_DEFINE_PRIVATE_TOKENS(kTokens,
                          ((keyframe, "Keyframe"))
                          ((surface, "PreviewSurface"))
                          ((world, "World"))
-                         ((xformOpTransform, "xformOp:transform"))
+                         ((xformOpTranslate, "xformOp:translate"))
+                         ((xformOpOrient, "xformOp:orient"))
                          ((xformOpScale, "xformOp:scale"))
                          (st)
                          ((primvarsSt, "primvars:st"))
@@ -135,7 +136,6 @@ TF_DEFINE_PRIVATE_TOKENS(kTokens,
                          ((newtonGravityEnabled, "newton:gravityEnabled"))
                          ((newtonContactMargin, "newton:contactMargin"))
                          ((newtonContactGap, "newton:contactGap"))
-                         ((newtonContactAdhesion, "newton:contactAdhesion"))
                         );
 
 // Using to satisfy TF_REGISTRY_FUNCTION macro below and avoid operating in PXR_NS.
@@ -300,6 +300,26 @@ class ModelWriter {
     return pxr::TfToken(pxr::TfMakeValidIdentifier(name));
   }
 
+  std::string ElementName(mjsElement *element) const {
+    return mjs_getString(mjs_getName(element));
+  }
+
+  mjsTexture *GetMaterialTexture(const mjsMaterial *material,
+                                 mjtTextureRole role) const {
+    const char *tex_name = mjs_getInStringVec(material->textures, role);
+    if (!tex_name || tex_name[0] == '\0') {
+      return nullptr;
+    }
+    return mjs_asTexture(mjs_findElement(spec_, mjOBJ_TEXTURE, tex_name));
+  }
+
+  pxr::VtDoubleArray GetDoubleArray(const mjDoubleVec *vec) const {
+    int size = 0;
+    const double *data = mjs_getDouble(vec, &size);
+    return size > 0 ? pxr::VtDoubleArray(data, data + size)
+                    : pxr::VtDoubleArray();
+  }
+
   struct BodyPathComponents {
     pxr::SdfPath parent_path;
     pxr::TfToken body_name;
@@ -313,12 +333,29 @@ class ModelWriter {
     SetAttributeDefault(layer_, scale_attr_spec, scale);
   }
 
-  void WriteTransformXformOp(const pxr::SdfPrimSpecHandle prim_spec,
-                             const pxr::GfMatrix4d &transform) {
-    auto transform_op_spec =
-        CreateAttributeSpec(layer_, prim_spec, kTokens->xformOpTransform,
-                            pxr::SdfValueTypeNames->Matrix4d);
-    SetAttributeDefault(layer_, transform_op_spec, transform);
+  void WriteTranslateOrientXformOps(const pxr::SdfPrimSpecHandle prim_spec,
+                                    const pxr::GfVec3d &translate,
+                                    const pxr::GfQuatd &orient) {
+    auto translate_op_spec =
+        CreateAttributeSpec(layer_, prim_spec, kTokens->xformOpTranslate,
+                            pxr::SdfValueTypeNames->Double3);
+    SetAttributeDefault(layer_, translate_op_spec, translate);
+
+    auto orient_op_spec =
+        CreateAttributeSpec(layer_, prim_spec, kTokens->xformOpOrient,
+                            pxr::SdfValueTypeNames->Quatd);
+    SetAttributeDefault(layer_, orient_op_spec, orient.GetNormalized());
+
+    PrependToXformOpOrder(
+        prim_spec, pxr::VtArray<pxr::TfToken>{kTokens->xformOpTranslate,
+                                              kTokens->xformOpOrient});
+  }
+
+  void WriteTranslateOrientXformOps(const pxr::SdfPrimSpecHandle prim_spec,
+                                    const mjtNum *pos, const mjtNum *quat) {
+    WriteTranslateOrientXformOps(
+        prim_spec, pxr::GfVec3d(pos[0], pos[1], pos[2]),
+        pxr::GfQuatd(quat[0], quat[1], quat[2], quat[3]));
   }
 
   void WriteXformOpOrder(const pxr::SdfPrimSpecHandle prim_spec,
@@ -370,31 +407,33 @@ class ModelWriter {
                              const pxr::VtArray<pxr::TfToken> &order) {
     auto xform_op_order_path =
         prim_spec->GetPath().AppendProperty(pxr::UsdGeomTokens->xformOpOrder);
-    if (!prim_spec->HasField(pxr::UsdGeomTokens->xformOpOrder)) {
+    auto attr_spec = layer_->GetAttributeAtPath(xform_op_order_path);
+    if (!attr_spec || !attr_spec->HasDefaultValue()) {
       WriteXformOpOrder(prim_spec, order);
       return;
     }
 
     auto existing_order =
-        prim_spec->GetField(pxr::UsdGeomTokens->xformOpOrder).Get<pxr::VtArray<pxr::TfToken>>();
+        attr_spec->GetDefaultValue().Get<pxr::VtArray<pxr::TfToken>>();
 
     pxr::VtArray<pxr::TfToken> new_order(order.size() + existing_order.size());
     std::copy(order.begin(), order.end(), new_order.begin());
     std::copy(existing_order.begin(), existing_order.end(),
               new_order.begin() + order.size());
 
-    SetAttributeDefault(layer_, layer_->GetAttributeAtPath(xform_op_order_path), new_order);
+    SetAttributeDefault(layer_, attr_spec, new_order);
   }
 
   void WriteMesh(const mjsMesh *mesh, const pxr::SdfPath &parent_path) {
-    auto name = GetAvailablePrimName(*mjs_getName(mesh->element),
-                                     pxr::UsdGeomTokens->Mesh, parent_path);
+    const std::string mesh_name = ElementName(mesh->element);
+    auto name = GetAvailablePrimName(mesh_name, pxr::UsdGeomTokens->Mesh,
+                                     parent_path);
     auto subcomponent_spec =
         CreatePrimSpec(layer_, parent_path, name, pxr::UsdGeomTokens->Xform);
     auto mesh_spec =
         CreatePrimSpec(layer_, subcomponent_spec->GetPath(), kTokens->sourceMesh,
                        pxr::UsdGeomTokens->Mesh);
-    mesh_paths_[*mjs_getName(mesh->element)] = subcomponent_spec->GetPath();
+    mesh_paths_[mesh_name] = subcomponent_spec->GetPath();
 
     ApplyApiSchema(layer_, mesh_spec, MjcPhysicsTokens->MjcMeshCollisionAPI);
 
@@ -535,6 +574,8 @@ class ModelWriter {
              spec_->option.noslip_tolerance},
             {MjcPhysicsTokens->mjcOptionCcd_tolerance,
              spec_->option.ccd_tolerance},
+            {MjcPhysicsTokens->mjcOptionSleep_tolerance,
+             spec_->option.sleep_tolerance},
             {MjcPhysicsTokens->mjcOptionImpratio, spec_->option.impratio},
             {MjcPhysicsTokens->mjcOptionDensity, spec_->option.density},
             {MjcPhysicsTokens->mjcOptionViscosity, spec_->option.viscosity},
@@ -653,6 +694,16 @@ class ModelWriter {
                           pxr::SdfValueTypeNames->DoubleArray,
                           MjcPhysicsTokens->mjcOptionO_friction, o_friction);
 
+    pxr::VtArray<int> actuatorgroupdisable;
+    for (int i = 0; i < mjNGROUP; ++i) {
+      if (spec_->option.disableactuator & (1 << i)) {
+        actuatorgroupdisable.push_back(i);
+      }
+    }
+    WriteUniformAttribute(physics_scene_spec, pxr::SdfValueTypeNames->IntArray,
+                          MjcPhysicsTokens->mjcOptionActuatorgroupdisable,
+                          actuatorgroupdisable);
+
     auto integrator_attr = CreateAttributeSpec(
         layer_, physics_scene_spec, MjcPhysicsTokens->mjcOptionIntegrator,
         pxr::SdfValueTypeNames->Token, pxr::SdfVariabilityUniform);
@@ -679,7 +730,8 @@ class ModelWriter {
         {MjcPhysicsTokens->mjcFlagFwdinv, mjENBL_FWDINV},
         {MjcPhysicsTokens->mjcFlagEnergy, mjENBL_ENERGY},
         {MjcPhysicsTokens->mjcFlagOverride, mjENBL_OVERRIDE},
-        {MjcPhysicsTokens->mjcFlagInvdiscrete, mjENBL_INVDISCRETE}};
+        {MjcPhysicsTokens->mjcFlagInvdiscrete, mjENBL_INVDISCRETE},
+        {MjcPhysicsTokens->mjcFlagSleep, mjENBL_SLEEP}};
     for (const auto &[token, flag] : enable_flags) {
       create_flag_attr(token, flag, true);
     }
@@ -891,7 +943,7 @@ class ModelWriter {
                                   pxr::UsdGeomTokens->Scope);
     }
 
-    auto name = GetAvailablePrimName(*mjs_getName(geom->element),
+    auto name = GetAvailablePrimName(ElementName(geom->element),
                                      pxr::UsdShadeTokens->Material, scope_path);
     auto material_spec =
         CreatePrimSpec(layer_, scope_spec->GetPath(), name, pxr::UsdShadeTokens->Material);
@@ -915,11 +967,6 @@ class ModelWriter {
     WriteUniformAttribute(material_spec, pxr::SdfValueTypeNames->Float,
                           kTokens->newtonRollingFriction,
                           (float)geom->friction[2]);
-    if (geom->adhesion != 0.0f) {
-      WriteUniformAttribute(material_spec, pxr::SdfValueTypeNames->Float,
-                            kTokens->newtonContactAdhesion,
-                            (float)geom->adhesion);
-    }
 
     return material_spec;
   }
@@ -927,7 +974,7 @@ class ModelWriter {
   void WriteMaterial(mjsMaterial *material, const pxr::SdfPath &parent_path) {
     // Create a Material prim.
     auto name =
-        GetAvailablePrimName(*mjs_getName(material->element),
+        GetAvailablePrimName(ElementName(material->element),
                              pxr::UsdShadeTokens->Material, parent_path);
     auto material_spec =
         CreatePrimSpec(layer_, parent_path, name, pxr::UsdShadeTokens->Material);
@@ -971,7 +1018,6 @@ class ModelWriter {
     // Add an st (uv) Shader, a prim var reader for the UV coordinates.
     const pxr::SdfAttributeSpecHandle &uvmap_st_output_attr =
         AddUVTextureShader(material_spec, pxr::TfToken("uvmap"));
-    const mjStringVec &textures = *(material->textures);
 
     // Set the values of metallic, roughness and occlusion. These can come from
     // an ORM packed texture, as individual textures, or as a values defined in
@@ -983,114 +1029,102 @@ class ModelWriter {
         layer_, preview_surface_shader_spec, kTokens->inputsRoughness,
         pxr::SdfValueTypeNames->Float);
     // Find the occlusion, roughness, and metallic textures.
-    if (mjTEXROLE_ORM < textures.size()) {
-      std::string orm_texture_name = textures[mjTEXROLE_ORM];
-      mjsTexture *orm_texture = mjs_asTexture(
-          mjs_findElement(spec_, mjOBJ_TEXTURE, orm_texture_name.c_str()));
-      std::string occlusion_texture_name = textures[mjTEXROLE_OCCLUSION];
-      mjsTexture *occlusion_texture = mjs_asTexture(mjs_findElement(
-          spec_, mjOBJ_TEXTURE, occlusion_texture_name.c_str()));
-      std::string roughness_texture_name = textures[mjTEXROLE_ROUGHNESS];
-      mjsTexture *roughness_texture = mjs_asTexture(mjs_findElement(
-          spec_, mjOBJ_TEXTURE, roughness_texture_name.c_str()));
-      std::string metallic_texture_name = textures[mjTEXROLE_METALLIC];
-      mjsTexture *metallic_texture = mjs_asTexture(
-          mjs_findElement(spec_, mjOBJ_TEXTURE, metallic_texture_name.c_str()));
-      if (orm_texture) {
-        // Create the ORM shader and connect its output to the preview
-        // surface ORM attrs.
-        const std::vector<pxr::SdfAttributeSpecHandle> orm_output_attrs =
-            AddTextureShader(
-                material_spec, orm_texture->file->c_str(),
-                pxr::TfToken("orm_packed"), uvmap_st_output_attr,
-                {kTokens->outputsR, kTokens->outputsG, kTokens->outputsB});
-        if (orm_output_attrs.size() == 3) {
-          auto occlusion_attr = CreateAttributeSpec(
-              layer_, preview_surface_shader_spec, kTokens->inputsOcclusion,
-              pxr::SdfValueTypeNames->Float);
-          AddAttributeConnection(layer_, occlusion_attr, orm_output_attrs[0]);
-          AddAttributeConnection(layer_, roughness_attr, orm_output_attrs[1]);
-          AddAttributeConnection(layer_, metallic_attr, orm_output_attrs[2]);
+    mjsTexture *orm_texture = GetMaterialTexture(material, mjTEXROLE_ORM);
+    mjsTexture *occlusion_texture =
+        GetMaterialTexture(material, mjTEXROLE_OCCLUSION);
+    mjsTexture *roughness_texture =
+        GetMaterialTexture(material, mjTEXROLE_ROUGHNESS);
+    mjsTexture *metallic_texture =
+        GetMaterialTexture(material, mjTEXROLE_METALLIC);
+    if (orm_texture) {
+      // Create the ORM shader and connect its output to the preview
+      // surface ORM attrs.
+      const std::vector<pxr::SdfAttributeSpecHandle> orm_output_attrs =
+          AddTextureShader(
+              material_spec, mjs_getString(orm_texture->file),
+              pxr::TfToken("orm_packed"), uvmap_st_output_attr,
+              {kTokens->outputsR, kTokens->outputsG, kTokens->outputsB});
+      if (orm_output_attrs.size() == 3) {
+        auto occlusion_attr = CreateAttributeSpec(
+            layer_, preview_surface_shader_spec, kTokens->inputsOcclusion,
+            pxr::SdfValueTypeNames->Float);
+        AddAttributeConnection(layer_, occlusion_attr, orm_output_attrs[0]);
+        AddAttributeConnection(layer_, roughness_attr, orm_output_attrs[1]);
+        AddAttributeConnection(layer_, metallic_attr, orm_output_attrs[2]);
+      }
+    } else {
+      if (metallic_texture) {
+        const std::vector<pxr::SdfAttributeSpecHandle> metallic_output_attrs =
+            AddTextureShader(material_spec,
+                             mjs_getString(metallic_texture->file),
+                             pxr::TfToken("metallic"), uvmap_st_output_attr,
+                             {kTokens->outputsRgb});
+        if (metallic_output_attrs.size() == 1) {
+          AddAttributeConnection(layer_, metallic_attr,
+                                 metallic_output_attrs[0]);
         }
       } else {
-        if (metallic_texture) {
-          const std::vector<pxr::SdfAttributeSpecHandle> metallic_output_attrs =
-              AddTextureShader(material_spec, metallic_texture->file->c_str(),
-                               pxr::TfToken("metallic"), uvmap_st_output_attr,
-                               {kTokens->outputsRgb});
-          if (metallic_output_attrs.size() == 1) {
-            AddAttributeConnection(layer_, metallic_attr,
-                                   metallic_output_attrs[0]);
-          }
-        } else {
-          SetAttributeDefault(layer_, metallic_attr, material->metallic);
-        }
-        if (roughness_texture) {
-          const std::vector<pxr::SdfAttributeSpecHandle> roughness_output_attrs =
-              AddTextureShader(material_spec, roughness_texture->file->c_str(),
-                               pxr::TfToken("roughness"), uvmap_st_output_attr,
-                               {kTokens->outputsRgb});
-          if (roughness_output_attrs.size() == 1) {
-            AddAttributeConnection(layer_, roughness_attr,
-                                   roughness_output_attrs[0]);
-          }
-        } else {
-          SetAttributeDefault(layer_, roughness_attr, material->roughness);
-        }
-        if (occlusion_texture) {
-          auto occlusion_attr = CreateAttributeSpec(
-              layer_, preview_surface_shader_spec, kTokens->inputsOcclusion,
-              pxr::SdfValueTypeNames->Float);
-          const std::vector<pxr::SdfAttributeSpecHandle> occlusion_output_attrs =
-              AddTextureShader(material_spec, occlusion_texture->file->c_str(),
-                               pxr::TfToken("occlusion"), uvmap_st_output_attr,
-                               {kTokens->outputsRgb});
-          if (occlusion_output_attrs.size() == 1) {
-            AddAttributeConnection(layer_, occlusion_attr,
-                                   occlusion_output_attrs[0]);
-          }
-        }
+        SetAttributeDefault(layer_, metallic_attr, material->metallic);
       }
-    }
-    // Find the normal texture if specified.
-    if (mjTEXROLE_NORMAL < textures.size()) {
-      std::string normal_texture_name = textures[mjTEXROLE_NORMAL];
-      mjsTexture *normal_texture = mjs_asTexture(
-          mjs_findElement(spec_, mjOBJ_TEXTURE, normal_texture_name.c_str()));
-      if (normal_texture) {
-        auto normal_attr = CreateAttributeSpec(
-            layer_, preview_surface_shader_spec, kTokens->inputsNormal,
-            pxr::SdfValueTypeNames->Normal3f);
-        // Create the normal map shader and connect its output to the preview
-        // surface normal attr.
-        const std::vector<pxr::SdfAttributeSpecHandle> normal_map_output_attrs =
-            AddTextureShader(material_spec, normal_texture->file->c_str(),
-                             pxr::TfToken("normal"), uvmap_st_output_attr,
+      if (roughness_texture) {
+        const std::vector<pxr::SdfAttributeSpecHandle> roughness_output_attrs =
+            AddTextureShader(material_spec,
+                             mjs_getString(roughness_texture->file),
+                             pxr::TfToken("roughness"), uvmap_st_output_attr,
                              {kTokens->outputsRgb});
-        if (normal_map_output_attrs.size() == 1) {
-          AddAttributeConnection(layer_, normal_attr,
-                                 normal_map_output_attrs[0]);
+        if (roughness_output_attrs.size() == 1) {
+          AddAttributeConnection(layer_, roughness_attr,
+                                 roughness_output_attrs[0]);
+        }
+      } else {
+        SetAttributeDefault(layer_, roughness_attr, material->roughness);
+      }
+      if (occlusion_texture) {
+        auto occlusion_attr = CreateAttributeSpec(
+            layer_, preview_surface_shader_spec, kTokens->inputsOcclusion,
+            pxr::SdfValueTypeNames->Float);
+        const std::vector<pxr::SdfAttributeSpecHandle> occlusion_output_attrs =
+            AddTextureShader(material_spec,
+                             mjs_getString(occlusion_texture->file),
+                             pxr::TfToken("occlusion"), uvmap_st_output_attr,
+                             {kTokens->outputsRgb});
+        if (occlusion_output_attrs.size() == 1) {
+          AddAttributeConnection(layer_, occlusion_attr,
+                                 occlusion_output_attrs[0]);
         }
       }
     }
 
+    // Find the normal texture if specified.
+    if (mjsTexture *normal_texture =
+            GetMaterialTexture(material, mjTEXROLE_NORMAL)) {
+      auto normal_attr = CreateAttributeSpec(
+          layer_, preview_surface_shader_spec, kTokens->inputsNormal,
+          pxr::SdfValueTypeNames->Normal3f);
+      // Create the normal map shader and connect its output to the preview
+      // surface normal attr.
+      const std::vector<pxr::SdfAttributeSpecHandle> normal_map_output_attrs =
+          AddTextureShader(material_spec, mjs_getString(normal_texture->file),
+                           pxr::TfToken("normal"), uvmap_st_output_attr,
+                           {kTokens->outputsRgb});
+      if (normal_map_output_attrs.size() == 1) {
+        AddAttributeConnection(layer_, normal_attr, normal_map_output_attrs[0]);
+      }
+    }
+
     // Connect an emissive texture if specified.
-    if (mjTEXROLE_EMISSIVE < textures.size()) {
-      std::string emissive_texture_name = textures[mjTEXROLE_EMISSIVE];
-      mjsTexture *emissive_texture = mjs_asTexture(
-          mjs_findElement(spec_, mjOBJ_TEXTURE, emissive_texture_name.c_str()));
-      if (emissive_texture) {
-        auto emissive_attr = CreateAttributeSpec(
-            layer_, preview_surface_shader_spec, kTokens->inputsEmissiveColor,
-            pxr::SdfValueTypeNames->Color3f);
-        const std::vector<pxr::SdfAttributeSpecHandle> emissive_map_output_attrs =
-            AddTextureShader(material_spec, emissive_texture->file->c_str(),
-                             pxr::TfToken("emissive"), uvmap_st_output_attr,
-                             {kTokens->outputsRgb});
-        if (emissive_map_output_attrs.size() == 1) {
-          AddAttributeConnection(layer_, emissive_attr,
-                                 emissive_map_output_attrs[0]);
-        }
+    if (mjsTexture *emissive_texture =
+            GetMaterialTexture(material, mjTEXROLE_EMISSIVE)) {
+      auto emissive_attr = CreateAttributeSpec(
+          layer_, preview_surface_shader_spec, kTokens->inputsEmissiveColor,
+          pxr::SdfValueTypeNames->Color3f);
+      const std::vector<pxr::SdfAttributeSpecHandle> emissive_map_output_attrs =
+          AddTextureShader(material_spec, mjs_getString(emissive_texture->file),
+                           pxr::TfToken("emissive"), uvmap_st_output_attr,
+                           {kTokens->outputsRgb});
+      if (emissive_map_output_attrs.size() == 1) {
+        AddAttributeConnection(layer_, emissive_attr,
+                               emissive_map_output_attrs[0]);
       }
     }
 
@@ -1101,15 +1135,13 @@ class ModelWriter {
         pxr::SdfValueTypeNames->Color3f);
 
     // Find the main texture if specified.
-    std::string main_texture_name = textures[mjTEXROLE_RGB];
-    mjsTexture *main_texture = mjs_asTexture(
-        mjs_findElement(spec_, mjOBJ_TEXTURE, main_texture_name.c_str()));
-    if (main_texture) {
+    if (mjsTexture *main_texture =
+            GetMaterialTexture(material, mjTEXROLE_RGB)) {
       // Create the texture shader and connect it to the diffuse color
       // attribute.
       const std::vector<pxr::SdfAttributeSpecHandle>
           texture_diffuse_output_attrs =
-              AddTextureShader(material_spec, main_texture->file->c_str(),
+              AddTextureShader(material_spec, mjs_getString(main_texture->file),
                                pxr::TfToken("diffuse"), uvmap_st_output_attr,
                                {kTokens->outputsRgb});
       if (texture_diffuse_output_attrs.size() == 1) {
@@ -1169,50 +1201,33 @@ class ModelWriter {
       auto qpos_attr =
           CreateAttributeSpec(layer_, keyframe_spec, MjcPhysicsTokens->mjcQpos,
                               pxr::SdfValueTypeNames->DoubleArray);
-      set_attribute_data(
-          qpos_attr,
-          pxr::VtDoubleArray(keyframe->qpos->begin(), keyframe->qpos->end()),
-          keyframe);
+      set_attribute_data(qpos_attr, GetDoubleArray(keyframe->qpos), keyframe);
 
       auto qvel_attr =
           CreateAttributeSpec(layer_, keyframe_spec, MjcPhysicsTokens->mjcQvel,
                               pxr::SdfValueTypeNames->DoubleArray);
-      set_attribute_data(
-          qvel_attr,
-          pxr::VtDoubleArray(keyframe->qvel->begin(), keyframe->qvel->end()),
-          keyframe);
+      set_attribute_data(qvel_attr, GetDoubleArray(keyframe->qvel), keyframe);
 
       auto act_attr =
           CreateAttributeSpec(layer_, keyframe_spec, MjcPhysicsTokens->mjcAct,
                               pxr::SdfValueTypeNames->DoubleArray);
-      set_attribute_data(
-          act_attr,
-          pxr::VtDoubleArray(keyframe->act->begin(), keyframe->act->end()),
-          keyframe);
+      set_attribute_data(act_attr, GetDoubleArray(keyframe->act), keyframe);
 
       auto ctrl_attr =
           CreateAttributeSpec(layer_, keyframe_spec, MjcPhysicsTokens->mjcCtrl,
                               pxr::SdfValueTypeNames->DoubleArray);
-      set_attribute_data(
-          ctrl_attr,
-          pxr::VtDoubleArray(keyframe->ctrl->begin(), keyframe->ctrl->end()),
-          keyframe);
+      set_attribute_data(ctrl_attr, GetDoubleArray(keyframe->ctrl), keyframe);
 
       auto mpos_attr =
           CreateAttributeSpec(layer_, keyframe_spec, MjcPhysicsTokens->mjcMpos,
                               pxr::SdfValueTypeNames->DoubleArray);
-      set_attribute_data(
-          mpos_attr,
-          pxr::VtDoubleArray(keyframe->mpos->begin(), keyframe->mpos->end()),
-          keyframe);
+      set_attribute_data(mpos_attr, GetDoubleArray(keyframe->mpos), keyframe);
 
       auto mquat_attr_path =
           CreateAttributeSpec(layer_, keyframe_spec, MjcPhysicsTokens->mjcMquat,
                               pxr::SdfValueTypeNames->DoubleArray);
-      set_attribute_data(
-          mquat_attr_path,
-          pxr::VtDoubleArray(keyframe->mquat->begin(), keyframe->mquat->end()),
-          keyframe);
+      set_attribute_data(mquat_attr_path, GetDoubleArray(keyframe->mquat),
+                         keyframe);
     }
   }
 
@@ -1221,9 +1236,9 @@ class ModelWriter {
     mjsKey *keyframe = mjs_asKey(mjs_firstElement(spec_, mjOBJ_KEY));
     while (keyframe) {
       if (ShouldWrite(keyframe->element)) {
-        std::string keyframe_name = mjs_getName(keyframe->element)->empty()
-                                        ? kTokens->keyframe
-                                        : *mjs_getName(keyframe->element);
+        std::string raw_name = ElementName(keyframe->element);
+        std::string keyframe_name =
+            raw_name.empty() ? std::string(kTokens->keyframe) : raw_name;
         keyframes_map[keyframe_name].push_back(keyframe);
       }
       keyframe = mjs_asKey(mjs_nextElement(spec_, keyframe->element));
@@ -1238,7 +1253,8 @@ class ModelWriter {
   }
 
   void WriteActuator(mjsActuator *actuator, const pxr::SdfPath &parent_path) {
-    const pxr::TfToken valid_name = GetValidPrimName(*mjs_getName(actuator->element));
+    const pxr::TfToken valid_name =
+        GetValidPrimName(ElementName(actuator->element));
     const pxr::SdfPath actuator_path = parent_path.AppendChild(valid_name);
     pxr::SdfPrimSpecHandle actuator_spec;
     if (layer_->HasSpec(actuator_path)) {
@@ -1248,16 +1264,17 @@ class ModelWriter {
                      pxr::MjcPhysicsTokens->MjcActuator);
     }
 
+    const char *target_name = mjs_getString(actuator->target);
     pxr::SdfPath target_path;
     if (actuator->trntype == mjtTrn::mjTRN_BODY) {
-      int body_id = mj_name2id(model_, mjOBJ_BODY, actuator->target->c_str());
+      int body_id = mj_name2id(model_, mjOBJ_BODY, target_name);
       target_path = body_paths_[body_id];
     } else if (actuator->trntype == mjtTrn::mjTRN_SITE ||
                actuator->trntype == mjtTrn::mjTRN_SLIDERCRANK) {
-      int site_id = mj_name2id(model_, mjOBJ_SITE, actuator->target->c_str());
+      int site_id = mj_name2id(model_, mjOBJ_SITE, target_name);
       target_path = site_paths_[site_id];
     } else if (actuator->trntype == mjtTrn::mjTRN_JOINT) {
-      int joint_id = mj_name2id(model_, mjOBJ_JOINT, actuator->target->c_str());
+      int joint_id = mj_name2id(model_, mjOBJ_JOINT, target_name);
       target_path = joint_paths_[joint_id];
     } else {
       TF_WARN(UnsupportedActuatorTypeError,
@@ -1272,17 +1289,17 @@ class ModelWriter {
     WriteUniformAttribute(actuator_spec, pxr::SdfValueTypeNames->Int,
                           MjcPhysicsTokens->mjcGroup, actuator->group);
 
-    if (!actuator->refsite->empty()) {
-      int refsite_id =
-          mj_name2id(model_, mjOBJ_SITE, actuator->refsite->c_str());
+    const char *refsite_name = mjs_getString(actuator->refsite);
+    if (refsite_name[0] != '\0') {
+      int refsite_id = mj_name2id(model_, mjOBJ_SITE, refsite_name);
       pxr::SdfPath refsite_path = site_paths_[refsite_id];
       CreateRelationshipSpec(layer_, actuator_spec, MjcPhysicsTokens->mjcRefSite,
                              refsite_path, pxr::SdfVariabilityUniform);
     }
 
-    if (!actuator->slidersite->empty()) {
-      int slidersite_id =
-          mj_name2id(model_, mjOBJ_SITE, actuator->slidersite->c_str());
+    const char *slidersite_name = mjs_getString(actuator->slidersite);
+    if (slidersite_name[0] != '\0') {
+      int slidersite_id = mj_name2id(model_, mjOBJ_SITE, slidersite_name);
       pxr::SdfPath slidersite_path = site_paths_[slidersite_id];
       CreateRelationshipSpec(layer_, actuator_spec,
                              MjcPhysicsTokens->mjcSliderSite, slidersite_path,
@@ -1408,16 +1425,16 @@ class ModelWriter {
 
   pxr::SdfPrimSpecHandle WriteMeshGeom(const mjsGeom *geom,
                              const pxr::SdfPath &body_path) {
-    std::string mj_name = mjs_getName(geom->element)->empty()
-                              ? *geom->meshname
-                              : *mjs_getName(geom->element);
+    const std::string geom_name = ElementName(geom->element);
+    const std::string mesh_name = mjs_getString(geom->meshname);
+    std::string mj_name = geom_name.empty() ? mesh_name : geom_name;
     auto name =
         GetAvailablePrimName(mj_name, pxr::UsdGeomTokens->Mesh, body_path);
     auto subcomponent_spec =
         CreatePrimSpec(layer_, body_path, name, pxr::UsdGeomTokens->Xform);
 
     // Reference the mesh asset written in WriteMeshes.
-    AddPrimReference(layer_, subcomponent_spec, mesh_paths_[*geom->meshname]);
+    AddPrimReference(layer_, subcomponent_spec, mesh_paths_[mesh_name]);
 
     // We want to use instancing with meshes, and it requires creating a parent
     // scope to be referenced, with the Mesh prim as a child.
@@ -1432,7 +1449,7 @@ class ModelWriter {
 
   pxr::SdfPrimSpecHandle WriteSiteGeom(const mjsSite *site,
                              const pxr::SdfPath &body_path) {
-    auto name = GetAvailablePrimName(*mjs_getName(site->element),
+    auto name = GetAvailablePrimName(ElementName(site->element),
                                      pxr::UsdGeomTokens->Cube, body_path);
 
     int site_idx = mjs_getId(site->element);
@@ -1489,7 +1506,7 @@ class ModelWriter {
 
   pxr::SdfPrimSpecHandle WriteBoxGeom(const mjsGeom *geom,
                             const pxr::SdfPath &body_path) {
-    auto name = GetAvailablePrimName(*mjs_getName(geom->element),
+    auto name = GetAvailablePrimName(ElementName(geom->element),
                                      pxr::UsdGeomTokens->Cube, body_path);
 
     int geom_idx = mjs_getId(geom->element);
@@ -1517,7 +1534,7 @@ class ModelWriter {
 
   pxr::SdfPrimSpecHandle WriteCapsuleGeom(const mjsGeom *geom,
                                 const pxr::SdfPath &body_path) {
-    auto name = GetAvailablePrimName(*mjs_getName(geom->element),
+    auto name = GetAvailablePrimName(ElementName(geom->element),
                                      pxr::UsdGeomTokens->Capsule, body_path);
     int geom_idx = mjs_getId(geom->element);
     mjtNum *geom_size = &model_->geom_size[geom_idx * 3];
@@ -1545,7 +1562,7 @@ class ModelWriter {
 
   pxr::SdfPrimSpecHandle WriteCylinderGeom(const mjsGeom *geom,
                                  const pxr::SdfPath &body_path) {
-    auto name = GetAvailablePrimName(*mjs_getName(geom->element),
+    auto name = GetAvailablePrimName(ElementName(geom->element),
                                      pxr::UsdGeomTokens->Cylinder, body_path);
 
     int geom_idx = mjs_getId(geom->element);
@@ -1575,7 +1592,7 @@ class ModelWriter {
 
   pxr::SdfPrimSpecHandle WriteEllipsoidGeom(const mjsGeom *geom,
                                   const pxr::SdfPath &body_path) {
-    auto name = GetAvailablePrimName(*mjs_getName(geom->element),
+    auto name = GetAvailablePrimName(ElementName(geom->element),
                                      pxr::UsdGeomTokens->Sphere, body_path);
     int geom_idx = mjs_getId(geom->element);
     mjtNum *geom_size = &model_->geom_size[geom_idx * 3];
@@ -1597,7 +1614,7 @@ class ModelWriter {
 
   pxr::SdfPrimSpecHandle WriteSphereGeom(const mjsGeom *geom,
                                const pxr::SdfPath &body_path) {
-    auto name = GetAvailablePrimName(*mjs_getName(geom->element),
+    auto name = GetAvailablePrimName(ElementName(geom->element),
                                      pxr::UsdGeomTokens->Sphere, body_path);
     int geom_idx = mjs_getId(geom->element);
     mjtNum *geom_size = &model_->geom_size[geom_idx * 3];
@@ -1634,7 +1651,7 @@ class ModelWriter {
 
   pxr::SdfPrimSpecHandle WritePlaneGeom(const mjsGeom *geom,
                               const pxr::SdfPath &body_path) {
-    auto name = GetAvailablePrimName(*mjs_getName(geom->element),
+    auto name = GetAvailablePrimName(ElementName(geom->element),
                                      pxr::UsdGeomTokens->Plane, body_path);
     int geom_idx = mjs_getId(geom->element);
     mjtNum *geom_size = &model_->geom_size[geom_idx * 3];
@@ -1644,7 +1661,7 @@ class ModelWriter {
   void WriteSite(mjsSite *site, const mjsBody *body) {
     const int body_id = mjs_getId(body->element);
     const auto &body_path = body_paths_[body_id];
-    auto name = GetAvailablePrimName(*mjs_getName(site->element),
+    auto name = GetAvailablePrimName(ElementName(site->element),
                                      pxr::UsdGeomTokens->Xform, body_path);
 
     // Create a geom primitive and set its purpose to guide so it won't be
@@ -1660,12 +1677,8 @@ class ModelWriter {
     WriteColorAndOpacityAttributes(site_spec, site);
 
     int site_id = mjs_getId(site->element);
-    auto transform = MujocoPosQuatToTransform(&model_->site_pos[3 * site_id],
-                                              &model_->site_quat[4 * site_id]);
-    WriteTransformXformOp(site_spec, transform);
-
-    PrependToXformOpOrder(
-        site_spec, pxr::VtArray<pxr::TfToken>{kTokens->xformOpTransform});
+    WriteTranslateOrientXformOps(site_spec, &model_->site_pos[3 * site_id],
+                                 &model_->site_quat[4 * site_id]);
 
     site_paths_[site_id] = site_spec->GetPath();
   }
@@ -1713,6 +1726,38 @@ class ModelWriter {
       ApplyApiSchema(layer_, geom_spec, MjcPhysicsTokens->MjcImageableAPI);
     }
 
+    if (geom->typeinertia == mjtGeomInertia::mjINERTIA_SHELL) {
+      ApplyApiSchema(layer_, geom_spec, kTokens->NewtonMassAPI);
+      WriteUniformAttribute(geom_spec, pxr::SdfValueTypeNames->Token,
+                            kTokens->newtonMassModel,
+                            MjcPhysicsTokens->shell);
+    }
+
+    const double density = (geom->mass == 0) ? 0.0 : geom->density;
+    if (geom->mass >= mjMINVAL || density >= 0) {
+      ApplyApiSchema(layer_, geom_spec, pxr::UsdPhysicsTokens->PhysicsMassAPI);
+    }
+
+    if (geom->mass >= mjMINVAL) {
+      auto mass_attr_spec = CreateAttributeSpec(
+          layer_, geom_spec, pxr::UsdPhysicsTokens->physicsMass,
+          pxr::SdfValueTypeNames->Float, pxr::SdfVariabilityUniform);
+
+      // Make sure to cast to float here since mjtNum might be a double.
+      SetAttributeDefault(layer_, mass_attr_spec, (float)geom->mass);
+    }
+
+    // Even though density is not used for mass computation when mass exists
+    // we want to retain the information anyways.
+    if (density >= 0) {
+      auto density_attr_spec = CreateAttributeSpec(
+          layer_, geom_spec, pxr::UsdPhysicsTokens->physicsDensity,
+          pxr::SdfValueTypeNames->Float, pxr::SdfVariabilityUniform);
+
+      // Make sure to cast to float here since mjtNum might be a double.
+      SetAttributeDefault(layer_, density_attr_spec, (float)density);
+    }
+
     // Apply the physics schemas if we are writing physics and the
     // geom participates in collisions.
     if (model_->geom_contype[geom_id] != 0 ||
@@ -1721,24 +1766,11 @@ class ModelWriter {
                      pxr::UsdPhysicsTokens->PhysicsCollisionAPI);
       ApplyApiSchema(layer_, geom_spec, MjcPhysicsTokens->MjcCollisionAPI);
 
-      if (geom->typeinertia == mjtGeomInertia::mjINERTIA_SHELL) {
-        ApplyApiSchema(layer_, geom_spec, kTokens->NewtonMassAPI);
-        WriteUniformAttribute(geom_spec, pxr::SdfValueTypeNames->Token,
-                              kTokens->newtonMassModel,
-                              MjcPhysicsTokens->shell);
-      }
-
       WriteUniformAttribute(geom_spec, pxr::SdfValueTypeNames->Int,
                             MjcPhysicsTokens->mjcPriority, geom->priority);
 
       WriteUniformAttribute(geom_spec, pxr::SdfValueTypeNames->Int,
                             MjcPhysicsTokens->mjcCondim, geom->condim);
-
-      WriteUniformAttribute(geom_spec, pxr::SdfValueTypeNames->Double,
-                            MjcPhysicsTokens->mjcSolmix, geom->solmix);
-
-      WriteUniformAttribute(geom_spec, pxr::SdfValueTypeNames->Double,
-                            MjcPhysicsTokens->mjcSolmix, geom->solmix);
 
       WriteUniformAttribute(
           geom_spec, pxr::SdfValueTypeNames->DoubleArray,
@@ -1757,30 +1789,6 @@ class ModelWriter {
       WriteUniformAttribute(geom_spec, pxr::SdfValueTypeNames->Float,
                             kTokens->newtonContactGap,
                             static_cast<float>(geom->gap));
-
-      if (geom->mass >= mjMINVAL || geom->density >= mjMINVAL) {
-        ApplyApiSchema(layer_, geom_spec, pxr::UsdPhysicsTokens->PhysicsMassAPI);
-      }
-
-      if (geom->mass >= mjMINVAL) {
-        auto mass_attr_spec = CreateAttributeSpec(
-            layer_, geom_spec, pxr::UsdPhysicsTokens->physicsMass,
-            pxr::SdfValueTypeNames->Float, pxr::SdfVariabilityUniform);
-
-        // Make sure to cast to float here since mjtNum might be a double.
-        SetAttributeDefault(layer_, mass_attr_spec, (float)geom->mass);
-      }
-
-      // Even though density is not used for mass computation when mass exists
-      // we want to retain the information anyways.
-      if (geom->density >= mjMINVAL) {
-        auto density_attr_spec = CreateAttributeSpec(
-            layer_, geom_spec, pxr::UsdPhysicsTokens->physicsDensity,
-            pxr::SdfValueTypeNames->Float, pxr::SdfVariabilityUniform);
-
-        // Make sure to cast to float here since mjtNum might be a double.
-        SetAttributeDefault(layer_, density_attr_spec, (float)geom->density);
-      }
 
       mjsDefault *geom_default = mjs_getDefault(geom->element);
 
@@ -1820,7 +1828,7 @@ class ModelWriter {
 
     mjsDefault *spec_default = mjs_getDefault(geom->element);
     pxr::TfToken valid_class_name =
-        GetValidPrimName(*mjs_getName(spec_default->element));
+        GetValidPrimName(ElementName(spec_default->element));
     pxr::SdfPath geom_class_path = class_path_.AppendChild(valid_class_name);
     if (!layer_->HasSpec(geom_class_path)) {
       auto class_spec =
@@ -1833,11 +1841,12 @@ class ModelWriter {
     }
 
     // Bind material if it exists.
-    if (!geom->material->empty()) {
+    const char *geom_material = mjs_getString(geom->material);
+    if (geom_material[0] != '\0') {
       pxr::SdfPath material_path =
           body_paths_[kWorldIndex]
               .AppendChild(kTokens->materialsScope)
-              .AppendChild(GetValidPrimName(*geom->material));
+              .AppendChild(GetValidPrimName(geom_material));
       if (layer_->HasSpec(material_path)) {
         ApplyApiSchema(layer_, geom_spec,
                        pxr::UsdShadeTokens->MaterialBindingAPI);
@@ -1856,12 +1865,8 @@ class ModelWriter {
     // Inherit from class.
     AddPrimInherit(layer_, geom_spec, geom_class_path);
 
-    auto transform = MujocoPosQuatToTransform(&model_->geom_pos[3 * geom_id],
-                                              &model_->geom_quat[4 * geom_id]);
-    WriteTransformXformOp(geom_spec, transform);
-
-    PrependToXformOpOrder(
-        geom_spec, pxr::VtArray<pxr::TfToken>{kTokens->xformOpTransform});
+    WriteTranslateOrientXformOps(geom_spec, &model_->geom_pos[3 * geom_id],
+                                 &model_->geom_quat[4 * geom_id]);
   }
 
   void WriteSites(mjsBody *body) {
@@ -1929,7 +1934,7 @@ class ModelWriter {
           break;
         default:
           TF_WARN("Unsupported joint type '%d' for joint '%s'. Skipping.",
-                  (int)type, mjs_getName(joint->element)->c_str());
+                  (int)type, mjs_getString(mjs_getName(joint->element)));
           return;
       }
     }
@@ -1942,7 +1947,8 @@ class ModelWriter {
     int body0_id_usd = model_->body_parentid[body_id];
 
     const pxr::SdfPath &body1_path_usd = body_paths_[body1_id_usd];
-    auto joint_name = joint ? *mjs_getName(joint->element) : "FixedJoint";
+    std::string joint_name =
+        joint ? ElementName(joint->element) : "FixedJoint";
     pxr::TfToken joint_name_token =
         GetAvailablePrimName(joint_name, kTokens->joint, body1_path_usd);
     auto joint_spec = CreatePrimSpec(layer_, body1_path_usd,
@@ -2167,7 +2173,7 @@ class ModelWriter {
       // MuJoCo angular damping is per radian; Newton expects per degree.
       double damping = joint->damping[0];
       if (joint->type == mjJNT_HINGE) {
-        damping *= std::numbers::pi / 180.0;
+        damping *= mjPI / 180.0;
       }
       WriteUniformAttribute(joint_spec, pxr::SdfValueTypeNames->Float,
                             kTokens->newtonDamping,
@@ -2184,7 +2190,7 @@ class ModelWriter {
 
   void WriteCamera(mjsCamera *spec_cam, const mjsBody *body) {
     const auto &body_path = body_paths_[mjs_getId(body->element)];
-    auto name = GetAvailablePrimName(*mjs_getName(spec_cam->element),
+    auto name = GetAvailablePrimName(ElementName(spec_cam->element),
                                      pxr::UsdGeomTokens->Camera, body_path);
     // Create a root Xform for the world body with the model name if it exists
     // otherwise called 'World'.
@@ -2192,30 +2198,31 @@ class ModelWriter {
         CreatePrimSpec(layer_, body_path, name, pxr::UsdGeomTokens->Camera);
 
     int cam_id = mjs_getId(spec_cam->element);
-    auto transform = MujocoPosQuatToTransform(&model_->cam_pos[3 * cam_id],
-                                              &model_->cam_quat[4 * cam_id]);
-    WriteTransformXformOp(camera_spec, transform);
-    WriteXformOpOrder(camera_spec,
-                      pxr::VtArray<pxr::TfToken>{kTokens->xformOpTransform});
+    WriteTranslateOrientXformOps(camera_spec, &model_->cam_pos[3 * cam_id],
+                                 &model_->cam_quat[4 * cam_id]);
 
     // If the camera intrinsics are specified, then it is important that we
     // reproduce the code in mujoco/src/engine/engine_vis_visualize.c
     const float *cam_sensorsize = &model_->cam_sensorsize[cam_id * 2];
     bool use_intrinsic = cam_sensorsize[1] > 0.0f;
-    float znear = spec_->visual.map.znear * model_->stat.extent * 100;
-    float zfar = spec_->visual.map.zfar * model_->stat.extent * 100;
+    // Clipping planes are in stage units. USD expresses camera optics in
+    // tenths of a scene unit; preserve the existing focal length and aperture
+    // scale independently of the clipping range.
+    float znear = spec_->visual.map.znear * model_->stat.extent;
+    float zfar = spec_->visual.map.zfar * model_->stat.extent;
+    float focal_length = znear * 100;
     mjtNum fovy = model_->cam_fovy[cam_id];
     const float *cam_intrinsic = &model_->cam_intrinsic[cam_id * 4];
 
     const float aspect_ratio =
         use_intrinsic ? cam_sensorsize[0] / cam_sensorsize[1] : 4.0f / 3;
     float vertical_apperture =
-        2 * znear *
+        2 * focal_length *
         (use_intrinsic ? 1.0f / cam_intrinsic[1] *
                              (cam_sensorsize[1] / 2.f - cam_intrinsic[3])
-                       : mju_tan((fovy / 2) * (std::numbers::pi / 180.0)));
+                       : mju_tan((fovy / 2) * (mjPI / 180.0)));
     float horizontal_aperture =
-        use_intrinsic ? 2 * znear / cam_intrinsic[0] *
+        use_intrinsic ? 2 * focal_length / cam_intrinsic[0] *
                             (cam_sensorsize[0] / 2.f - cam_intrinsic[2])
                       : vertical_apperture * aspect_ratio;
 
@@ -2223,7 +2230,7 @@ class ModelWriter {
                           pxr::UsdGeomTokens->clippingRange,
                           pxr::GfVec2f(znear, zfar));
     WriteUniformAttribute(camera_spec, pxr::SdfValueTypeNames->Float,
-                          pxr::UsdGeomTokens->focalLength, znear);
+                          pxr::UsdGeomTokens->focalLength, focal_length);
     WriteUniformAttribute(camera_spec, pxr::SdfValueTypeNames->Float,
                           pxr::UsdGeomTokens->verticalAperture,
                           vertical_apperture);
@@ -2244,7 +2251,7 @@ class ModelWriter {
 
   void WriteLight(mjsLight *light, const mjsBody *body) {
     const auto &body_path = body_paths_[mjs_getId(body->element)];
-    auto name = GetAvailablePrimName(*mjs_getName(light->element),
+    auto name = GetAvailablePrimName(ElementName(light->element),
                                      kTokens->light, body_path);
     // Create a root Xform for the world body with the model name if it exists
     // otherwise called 'World'.
@@ -2252,11 +2259,17 @@ class ModelWriter {
         CreatePrimSpec(layer_, body_path, name, pxr::UsdLuxTokens->SphereLight);
 
     int light_id = mjs_getId(light->element);
-    auto transform = MujocoPosQuatToTransform(&model_->light_pos[3 * light_id],
-                                              &model_->light_dir[4 * light_id]);
-    WriteTransformXformOp(light_spec, transform);
-    WriteXformOpOrder(light_spec,
-                      pxr::VtArray<pxr::TfToken>{kTokens->xformOpTransform});
+    pxr::GfVec3d dir(model_->light_dir[3 * light_id],
+                     model_->light_dir[3 * light_id + 1],
+                     model_->light_dir[3 * light_id + 2]);
+    pxr::GfQuatd orient = pxr::GfQuatd::GetIdentity();
+    if (dir.GetLengthSq() > 1e-12) {
+      orient = pxr::GfRotation(pxr::GfVec3d(0, 0, -1), dir).GetQuat();
+    }
+    pxr::GfVec3d translation(model_->light_pos[3 * light_id],
+                             model_->light_pos[3 * light_id + 1],
+                             model_->light_pos[3 * light_id + 2]);
+    WriteTranslateOrientXformOps(light_spec, translation, orient);
   }
 
   void WriteLights(mjsBody *body) {
@@ -2275,7 +2288,8 @@ class ModelWriter {
     mjsBody *parent = mjs_getParent(body->element);
     int parent_id = mjs_getId(parent->element);
     pxr::SdfPath parent_path = body_paths_[parent_id];
-    pxr::TfToken body_name = GetValidPrimName(*mjs_getName(body->element));
+    const std::string raw_body_name = ElementName(body->element);
+    pxr::TfToken body_name = GetValidPrimName(raw_body_name);
 
     // Create Xform prim for body.
     auto body_spec = CreatePrimSpec(layer_, parent_path, body_name,
@@ -2345,30 +2359,20 @@ class ModelWriter {
     mjsDefault *spec_default = mjs_getDefault(body->element);
 
     pxr::TfToken body_class_name =
-        GetValidPrimName(*mjs_getName(spec_default->element));
+        GetValidPrimName(ElementName(spec_default->element));
     pxr::SdfPath body_class_path = class_path_.AppendChild(body_class_name);
     if (!layer_->HasSpec(body_class_path)) {
       CreateClassSpec(layer_, class_path_, body_class_name);
     }
 
-    // Create XformOp attribute for body transform.
-
-    auto xform_op_spec =
-        CreateAttributeSpec(layer_, body_spec, kTokens->xformOpTransform,
-                            pxr::SdfValueTypeNames->Matrix4d);
+    // Create XformOp attributes for body transform.
     // mjModel will have all frames already accounted for so no need to worry
     // about them here.
-    auto body_xform = MujocoPosQuatToTransform(&model_->body_pos[body_id * 3],
-                                               &model_->body_quat[body_id * 4]);
-    SetAttributeDefault(layer_, xform_op_spec, body_xform);
-
-    // Create XformOpOrder attribute for body transform order.
-    // For us this is simply the transform we authored above.
-    WriteXformOpOrder(body_spec,
-                      pxr::VtArray<pxr::TfToken>{kTokens->xformOpTransform});
+    WriteTranslateOrientXformOps(body_spec, &model_->body_pos[body_id * 3],
+                                 &model_->body_quat[body_id * 4]);
 
     pxr::VtDictionary customData;
-    customData[kTokens->body_name] = *mjs_getName(body->element);
+    customData[kTokens->body_name] = raw_body_name;
     body_spec->SetField(pxr::SdfFieldKeys->CustomData, customData);
 
     body_paths_[body_id] = body_spec->GetPath();
@@ -2400,7 +2404,8 @@ class ModelWriter {
   pxr::SdfPrimSpecHandle WriteWorldBody(const size_t body_index) {
     // Create a root Xform for the world body with the model name if it exists
     // otherwise called 'World'.
-    auto name = GetAvailablePrimName(*spec_->modelname, kTokens->world,
+    auto name = GetAvailablePrimName(mjs_getString(spec_->modelname),
+                                     kTokens->world,
                                      pxr::SdfPath::AbsoluteRootPath());
     auto world_group_spec =
         CreatePrimSpec(layer_, pxr::SdfPath::AbsoluteRootPath(), name,

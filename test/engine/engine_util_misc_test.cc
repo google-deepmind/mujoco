@@ -15,6 +15,7 @@
 // Tests for engine/engine_util_solve.c.
 
 #include "src/engine/engine_util_misc.h"
+#include "src/engine/engine_util_sparse.h"
 
 #include <array>
 #include <climits>
@@ -22,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -300,6 +302,632 @@ TEST_F(UtilMiscTest, WrapCircleOnset) {
   }
 }
 
+// wrap onset is robust to perturbing an endpoint by a few ulps
+TEST_F(UtilMiscTest, WrapCircleOnsetUlp) {
+  const mjtNum xpos[3] = {0, 0, 0};
+  const mjtNum xmat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum radius = 1.92;
+  const mjtNum end[4] = {16.0, 0, MjEps(-26.864008298238332, -14.2271366f),
+                         MjEps(5.1811203325342365, 3.65365791f)};
+  for (int k = -4; k <= 4; k++) {
+    for (int coord = 2; coord < 4; coord++) {
+      mjtNum x[4] = {end[0], end[1], end[2], end[3]};
+      const mjtNum toward = k > 0 ? mjMAXVAL : -mjMAXVAL;
+      for (int n = 0; n < std::abs(k); n++) {
+        x[coord] = std::nextafter(x[coord], toward);
+      }
+      const mjtNum x0[3] = {x[0], x[1], 0};
+      const mjtNum x1[3] = {x[2], x[3], 0};
+      mjtNum wpnt[6] = {0};
+      mjtNum wlen =
+          mju_wrap(wpnt, x0, x1, xpos, xmat, radius, mjWRAP_CYLINDER, nullptr);
+      EXPECT_LT(wlen, MjTol(1e-6, 1e-3)) << "k=" << k << " coord=" << coord;
+    }
+  }
+}
+
+// with a sidesite on the far side, a wrap close to 2*pi keeps its length
+TEST_F(UtilMiscTest, WrapCircleSidesiteFullWrap) {
+  const mjtNum xpos[3] = {0, 0, 0};
+  const mjtNum xmat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum side[3] = {-1, 0, 0};
+  for (mjtNum h : {1e-3, 0.0}) {
+    for (mjtNum g : {1e-2, 1e-7}) {
+      // endpoints just outside the unit circle on either side of (1, 0); the
+      // wrap goes clockwise around the far side
+      const mjtNum x0[3] = {1 + h, -g, 0};
+      const mjtNum x1[3] = {1 + h, g, 0};
+      // tangent angle acos(1/d) = atan(sqrt(d^2 - 1)), without the cancellation
+      mjtNum tangent = mju_atan2(mju_sqrt(2 * h + h * h + g * g), 1);
+      mjtNum expected = 2 * mjPI - 2 * mju_atan2(g, 1 + h) - 2 * tangent;
+      mjtNum wpnt[6] = {0};
+      mjtNum wlen =
+          mju_wrap(wpnt, x0, x1, xpos, xmat, 1, mjWRAP_CYLINDER, side);
+      EXPECT_NEAR(wlen, expected, MjTol(1e-9, 2e-5)) << "h=" << h << " g=" << g;
+    }
+  }
+}
+
+// sidesite at the arc midpoint selects that arc, including arcs longer than pi
+TEST_F(UtilMiscTest, WrapCircleSidesiteSelectsArc) {
+  const mjtNum xpos[3] = {0, 0, 0};
+  const mjtNum xmat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum r = 0.5;
+
+  // distance from origin to segment p-q
+  auto segdist = [](const mjtNum p[2], const mjtNum q[2]) {
+    mjtNum d[2] = {q[0] - p[0], q[1] - p[1]};
+    mjtNum a = -(d[0] * p[0] + d[1] * p[1]) / (d[0] * d[0] + d[1] * d[1]);
+    a = mju_clip(a, 0, 1);
+    return mju_sqrt(mju_pow(p[0] + a * d[0], 2) + mju_pow(p[1] + a * d[1], 2));
+  };
+
+  // strict crossing of segments p1-p2 and p3-p4
+  auto crossing = [](const mjtNum p1[2], const mjtNum p2[2], const mjtNum p3[2],
+                     const mjtNum p4[2]) {
+    auto orient = [](const mjtNum a[2], const mjtNum b[2], const mjtNum c[2]) {
+      return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    };
+    return orient(p1, p2, p3) * orient(p1, p2, p4) < 0 &&
+           orient(p3, p4, p1) * orient(p3, p4, p2) < 0;
+  };
+
+  // construct the wrap first (start angle a, wrap angle th, direction dir),
+  // then extend the tangent rays to get the endpoints; the expected tangent
+  // points and length are exact
+  int nmajor = 0, nminor = 0;
+  for (mjtNum a : {0.1, 1.3, 2.9, 4.4, 5.8}) {
+    for (mjtNum th : {0.4, 1.5, 2.8, 3.5, 4.5, 5.5}) {
+      for (int dir : {1, -1}) {
+        for (mjtNum len0 : {0.1, 0.6, 2.0}) {
+          for (mjtNum len1 : {0.15, 0.8, 1.7}) {
+            mjtNum b = a + dir * th;
+            mjtNum t0[2] = {r * mju_cos(a), r * mju_sin(a)};
+            mjtNum t1[2] = {r * mju_cos(b), r * mju_sin(b)};
+            mjtNum p0[2] = {t0[0] + len0 * dir * mju_sin(a),
+                            t0[1] - len0 * dir * mju_cos(a)};
+            mjtNum p1[2] = {t1[0] - len1 * dir * mju_sin(b),
+                            t1[1] + len1 * dir * mju_cos(b)};
+
+            // keep valid wraps whose straight segment cuts the circle
+            if (crossing(p0, t0, t1, p1) || segdist(p0, p1) >= r) {
+              continue;
+            }
+            (th > mjPI ? nmajor : nminor)++;
+
+            mjtNum m = a + dir * th / 2;
+            const mjtNum side[3] = {2 * r * mju_cos(m), 2 * r * mju_sin(m), 0};
+            const mjtNum x0[3] = {p0[0], p0[1], 0};
+            const mjtNum x1[3] = {p1[0], p1[1], 0};
+            for (int type : {mjWRAP_SPHERE, mjWRAP_CYLINDER}) {
+              mjtNum wpnt[6] = {0};
+              mjtNum wlen = mju_wrap(wpnt, x0, x1, xpos, xmat, r, type, side);
+              EXPECT_NEAR(wlen, r * th, MjTol(1e-10, 1e-4))
+                  << "a=" << a << " th=" << th;
+              EXPECT_NEAR(wpnt[0], t0[0], MjTol(1e-10, 1e-4));
+              EXPECT_NEAR(wpnt[1], t0[1], MjTol(1e-10, 1e-4));
+              EXPECT_NEAR(wpnt[3], t1[0], MjTol(1e-10, 1e-4));
+              EXPECT_NEAR(wpnt[4], t1[1], MjTol(1e-10, 1e-4));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // both regimes are exercised
+  EXPECT_GT(nmajor, 10);
+  EXPECT_GT(nminor, 10);
+}
+
+// signed angle swept from p to q around the origin
+static mjtNum SweptAngle(const mjtNum p[2], const mjtNum q[2]) {
+  return mju_atan2(p[0] * q[1] - p[1] * q[0], p[0] * q[0] + p[1] * q[1]);
+}
+
+// distance from the origin to the segment p-q
+static mjtNum SegmentDistance(const mjtNum p[2], const mjtNum q[2]) {
+  mjtNum d[2] = {q[0] - p[0], q[1] - p[1]};
+  mjtNum a = mju_clip(
+      -(d[0] * p[0] + d[1] * p[1]) / (d[0] * d[0] + d[1] * d[1]), 0, 1);
+  return mju_sqrt(mju_pow(p[0] + a * d[0], 2) + mju_pow(p[1] + a * d[1], 2));
+}
+
+// the wrap is the shortest path homotopic to the polyline p0 -> s -> p1, with s
+// the sidesite projected onto the circle; checked with winding numbers around
+// the center
+TEST_F(UtilMiscTest, WrapCircleSidesiteHomotopy) {
+  const mjtNum xpos[3] = {0, 0, 0};
+  const mjtNum xmat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum r = 0.5;
+
+  int nwrap = 0, nstraight = 0;
+  for (int k0 = 0; k0 < 12; k0++) {
+    for (int k1 = 0; k1 < 12; k1++) {
+      for (int ks = 0; ks < 12; ks++) {
+        for (mjtNum rho0 : {0.6, 1.5}) {
+          for (mjtNum rho1 : {0.8, 2.0}) {
+            mjtNum a0 = 2 * mjPI * k0 / 12 + 0.11,
+                   a1 = 2 * mjPI * k1 / 12 + 0.37;
+            mjtNum as = 2 * mjPI * ks / 12 + 0.23;
+            mjtNum p0[2] = {rho0 * mju_cos(a0), rho0 * mju_sin(a0)};
+            mjtNum p1[2] = {rho1 * mju_cos(a1), rho1 * mju_sin(a1)};
+            mjtNum s[2] = {r * mju_cos(as), r * mju_sin(as)};
+
+            // winding of the reference polyline and of the straight segment
+            mjtNum wref = SweptAngle(p0, s) + SweptAngle(s, p1);
+            mjtNum wline = SweptAngle(p0, p1);
+            bool clear = SegmentDistance(p0, p1) > r;
+
+            const mjtNum x0[3] = {p0[0], p0[1], 0};
+            const mjtNum x1[3] = {p1[0], p1[1], 0};
+            const mjtNum side[3] = {3 * s[0], 3 * s[1], 0};
+            mjtNum wpnt[6] = {0};
+            mjtNum wlen =
+                mju_wrap(wpnt, x0, x1, xpos, xmat, r, mjWRAP_CYLINDER, side);
+
+            if (wlen < 0) {
+              // no wrap: the segment clears the circle and is in the reference
+              // class
+              nstraight++;
+              EXPECT_TRUE(clear);
+              EXPECT_LT(mju_abs(wline - wref), mjPI);
+            } else {
+              // wrap: in the reference class, and the segment is not a shorter
+              // valid path
+              nwrap++;
+              mjtNum t0[2] = {wpnt[0], wpnt[1]}, t1[2] = {wpnt[3], wpnt[4]};
+              mjtNum orient = t0[0] * (t0[1] - p0[1]) - t0[1] * (t0[0] - p0[0]);
+              mjtNum warc = (orient > 0 ? 1 : -1) * wlen / r;
+              mjtNum wpath = SweptAngle(p0, t0) + warc + SweptAngle(t1, p1);
+              EXPECT_LT(mju_abs(wpath - wref), mjPI)
+                  << "a0=" << a0 << " a1=" << a1;
+              EXPECT_FALSE(clear && mju_abs(wline - wref) < mjPI);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // both outcomes are exercised
+  EXPECT_GT(nwrap, 100);
+  EXPECT_GT(nstraight, 100);
+}
+
+// a sidesite more than 90 degrees from the segment does not force a wrap around
+// the far side
+TEST_F(UtilMiscTest, WrapCircleSidesiteNoSpuriousWrap) {
+  const mjtNum xpos[3] = {0, 0, 0};
+  const mjtNum xmat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum x0[3] = {-4.17, -0.44, 0};
+  const mjtNum x1[3] = {-1.13, -1.53, 0};
+  const mjtNum side[3] = {-0.79 * 1.5, 0.61 * 1.5, 0};
+  mjtNum wpnt[6];
+  for (int type : {mjWRAP_SPHERE, mjWRAP_CYLINDER}) {
+    EXPECT_EQ(mju_wrap(wpnt, x0, x1, xpos, xmat, 1, type, side), -1);
+  }
+}
+
+// a segment passing exactly through the center wraps on the side of the
+// sidesite
+TEST_F(UtilMiscTest, WrapCircleSidesiteThroughCenter) {
+  const mjtNum xpos[3] = {0, 0, 0};
+  const mjtNum xmat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum x0[3] = {0, 2, 0};
+  const mjtNum x1[3] = {0, -1, 0};
+  for (mjtNum sx : {1.5, -1.5}) {
+    const mjtNum side[3] = {sx, 0, 0};
+    for (int type : {mjWRAP_SPHERE, mjWRAP_CYLINDER}) {
+      mjtNum wpnt[6];
+      mjtNum wlen = mju_wrap(wpnt, x0, x1, xpos, xmat, 0.5, type, side);
+      EXPECT_GT(wlen, 0);
+      EXPECT_GT(wpnt[0] * sx, 0);
+      EXPECT_GT(wpnt[3] * sx, 0);
+    }
+  }
+}
+
+// with the endpoints away from the far side of the sidesite, tendon length is
+// 1-Lipschitz in the endpoint position (no jumps)
+TEST_F(UtilMiscTest, WrapCircleSidesiteContinuity) {
+  const mjtNum xpos[3] = {0, 0, 0};
+  const mjtNum xmat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum r = 0.5;
+
+  // total length of the path, wrapped or straight
+  auto pathlen = [&](const mjtNum x0[3], const mjtNum x1[3],
+                     const mjtNum side[3]) {
+    mjtNum wpnt[6];
+    mjtNum wlen = mju_wrap(wpnt, x0, x1, xpos, xmat, r, mjWRAP_CYLINDER, side);
+    if (wlen < 0) {
+      return mju_dist3(x0, x1);
+    }
+    return mju_dist3(x0, wpnt) + wlen + mju_dist3(wpnt + 3, x1);
+  };
+
+  const int nstep = 400;
+  const mjtNum sector = 2 * mjPI / 3;
+  const mjtNum rho1 = 1.2;
+  for (mjtNum as : {0.0, 1.0, 2.5, 4.0}) {
+    const mjtNum side[3] = {2 * r * mju_cos(as), 2 * r * mju_sin(as), 0};
+    for (mjtNum da1 : {-1.8, -0.6, 0.4, 1.9}) {
+      for (mjtNum rho : {0.7, 1.4}) {
+        const mjtNum x1[3] = {rho1 * mju_cos(as + da1),
+                              rho1 * mju_sin(as + da1), 0};
+        mjtNum prev = 0, prevx[3] = {0};
+        for (int k = 0; k <= nstep; k++) {
+          mjtNum a0 = as - sector + 2 * sector * k / nstep;
+          const mjtNum x0[3] = {rho * mju_cos(a0), rho * mju_sin(a0), 0};
+          mjtNum len = pathlen(x0, x1, side);
+          if (k > 0) {
+            EXPECT_LE(mju_abs(len - prev),
+                      mju_dist3(x0, prevx) + MjTol(1e-10, 1e-4))
+                << "as=" << as << " da1=" << da1 << " k=" << k;
+          }
+          prev = len;
+          mju_copy3(prevx, x0);
+        }
+      }
+    }
+  }
+}
+
+// verify sidesite homotopy and orientation match atan2 across octant
+// boundaries, branch cuts, degenerates, and a pseudo-random sweep
+TEST_F(UtilMiscTest, WrapCircleOctantPredicates) {
+  auto wind = [](const mjtNum p[2], const mjtNum q[2]) {
+    return mju_atan2(p[0] * q[1] - p[1] * q[0], p[0] * q[0] + p[1] * q[1]);
+  };
+  const mjtNum xpos[3] = {0, 0, 0};
+  const mjtNum xmat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum r = 0.5;
+  int nwrap = 0, nclear = 0;
+
+  auto check_side = [&](const mjtNum x0[3], const mjtNum x1[3],
+                        const mjtNum side[3]) {
+    mjtNum wpnt[6];
+    mjtNum wlen = mju_wrap(wpnt, x0, x1, xpos, xmat, r, mjWRAP_CYLINDER, side);
+    mjtNum s2[2] = {side[0], side[1]};
+    mju_normalize(s2, 2);
+    mju_scl(s2, s2, r, 2);
+    mjtNum wside = wind(x0, s2) + wind(s2, x1);
+    mjtNum wseg = wind(x0, x1);
+    mjtNum dx = x1[0] - x0[0], dy = x1[1] - x0[1];
+    mjtNum dd = dx * dx + dy * dy;
+    mjtNum a = -(dx * x0[0] + dy * x0[1]) / dd;
+    a = a < 0 ? 0 : (a > 1 ? 1 : a);
+    mjtNum tx = a * dx + x0[0], ty = a * dy + x0[1];
+    bool clear = tx * tx + ty * ty > r * r;
+
+    if (clear && mju_abs(wside - wseg) < mjPI) {
+      EXPECT_EQ(wlen, -1);
+      nclear++;
+    } else {
+      EXPECT_GE(wlen, 0);
+      if (wlen >= 0) {
+        // tangent angle from x0 to wpnt[0..1] matches ccw = (wside > 0)
+        int expected_ccw = (wside > 0);
+        mjtNum tangent_cross = x0[0] * wpnt[1] - x0[1] * wpnt[0];
+        EXPECT_EQ(tangent_cross > 0, expected_ccw == 1);
+        nwrap++;
+      }
+    }
+  };
+
+  // octant boundaries and antipodal branch cuts (k*pi/4)
+  const mjtNum angles[] = {0,    mjPI / 4,      mjPI / 2,  3 * mjPI / 4,
+                           mjPI, -3 * mjPI / 4, -mjPI / 2, -mjPI / 4};
+  for (mjtNum a0 : angles) {
+    for (mjtNum a1 : angles) {
+      for (mjtNum as : angles) {
+        mjtNum x0[3] = {mju_cos(a0), mju_sin(a0), 0};
+        mjtNum x1[3] = {static_cast<mjtNum>(1.2) * mju_cos(a1),
+                        static_cast<mjtNum>(1.2) * mju_sin(a1), 0};
+        mjtNum sd[3] = {static_cast<mjtNum>(0.8) * mju_cos(as),
+                        static_cast<mjtNum>(0.8) * mju_sin(as), 0};
+        if (mju_dist3(x0, x1) > 1e-3) {
+          check_side(x0, x1, sd);
+        }
+      }
+    }
+  }
+
+  // near-origin endpoint, z-only sidesite, and inside-wrap boundary
+  const mjtNum xp[3] = {1, 0, 0}, xn[3] = {-1, 0, 0};
+  const mjtNum tiny[3] = {mjMINVAL / 2, 0, 0};
+  const mjtNum s_z[3] = {0, 0, 2};
+  const mjtNum s_in[3] = {0, -0.49, 0}, s_out[3] = {0, -0.51, 0};
+  const mjtNum xi0[3] = {2, 0, 0}, xi1[3] = {-0.7, 0.7, 0};
+  mjtNum wpnt[6];
+  EXPECT_EQ(mju_wrap(wpnt, tiny, xn, xpos, xmat, r, mjWRAP_CYLINDER, s_out),
+            -1);
+  EXPECT_EQ(mju_wrap(wpnt, xi0, xi1, xpos, xmat, r, mjWRAP_CYLINDER, s_in), 0);
+  EXPECT_GT(mju_wrap(wpnt, xi0, xi1, xpos, xmat, r, mjWRAP_CYLINDER, s_out), 0);
+  check_side(xp, xn, s_z);
+  check_side(xp, xn, s_out);
+
+  // exact axis-aligned clear branch cuts (y1 == 0 && x1 < 0): wrap and no-wrap
+  const mjtNum x_bc_wrap[3] = {0, -1.5, 0}, x_bc_clear[3] = {0, 1.5, 0};
+  check_side(xp, x_bc_wrap, xn);
+  check_side(xp, x_bc_clear, xn);
+
+  // pseudo-random sweep covering clear and wrapping configurations
+  uint64_t rng = 0x9e3779b97f4a7c15ULL;
+  auto next_u = [&]() -> mjtNum {
+    rng ^= rng << 13;
+    rng ^= rng >> 7;
+    rng ^= rng << 17;
+    return static_cast<mjtNum>((rng >> 11) * (1.0 / 9007199254740992.0));
+  };
+  for (int k = 0; k < 2000; k++) {
+    mjtNum a0 = (2 * next_u() - 1) * mjPI;
+    mjtNum a1 = (2 * next_u() - 1) * mjPI;
+    mjtNum as = (2 * next_u() - 1) * mjPI;
+    mjtNum r0 = static_cast<mjtNum>(0.55) + next_u() * static_cast<mjtNum>(2);
+    mjtNum r1 = static_cast<mjtNum>(0.55) + next_u() * static_cast<mjtNum>(2);
+    mjtNum rs = static_cast<mjtNum>(0.55) + next_u() * static_cast<mjtNum>(2);
+    mjtNum x0[3] = {r0 * mju_cos(a0), r0 * mju_sin(a0), 0};
+    mjtNum x1[3] = {r1 * mju_cos(a1), r1 * mju_sin(a1), 0};
+    mjtNum sd[3] = {rs * mju_cos(as), rs * mju_sin(as), 0};
+    if (mju_dist3(x0, x1) > 1e-3) {
+      check_side(x0, x1, sd);
+    }
+  }
+  EXPECT_GT(nwrap, 100);
+  EXPECT_GT(nclear, 100);
+}
+
+// planar chain wrap: outputs of mju_wrapChain
+struct ChainWrap {
+  mjtNum length;
+  std::vector<mjtNum> pnt, angle, dir;
+  std::vector<int> active;
+};
+
+static ChainWrap WrapChain(const mjtNum end[4],
+                           const std::vector<mjtNum>& center,
+                           const std::vector<mjtNum>& radius,
+                           const std::vector<mjtNum>& side) {
+  int m = radius.size();
+  int nn = 2 * m + 2;
+  ChainWrap w;
+  w.pnt.resize(4 * m);
+  w.angle.resize(m);
+  w.dir.resize(2 * m + 2);
+  w.active.resize(m);
+  std::vector<mjtNum> scratch(6 * nn * nn);
+  std::vector<int> iscratch(4 * nn * nn);
+  w.length = mju_wrapChain(w.pnt.data(), w.angle.data(), w.active.data(),
+                           w.dir.data(), end, m, center.data(), radius.data(),
+                           side.data(), scratch.data(), iscratch.data());
+  return w;
+}
+
+// a chain of one circle reproduces mju_wrap with a cylinder
+TEST_F(UtilMiscTest, WrapChainSingleMatchesWrap) {
+  const mjtNum xpos[3] = {0, 0, 0};
+  const mjtNum xmat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum r = 0.5;
+  int nwrap = 0, nstraight = 0;
+  for (int k0 = 0; k0 < 12; k0++) {
+    for (int k1 = 0; k1 < 12; k1++) {
+      for (int ks = 0; ks < 12; ks++) {
+        for (mjtNum rho0 : {0.6, 1.5}) {
+          for (mjtNum rho1 : {0.8, 2.0}) {
+            mjtNum a0 = 2 * mjPI * k0 / 12 + 0.11,
+                   a1 = 2 * mjPI * k1 / 12 + 0.37;
+            mjtNum as = 2 * mjPI * ks / 12 + 0.23;
+            const mjtNum x0[3] = {rho0 * mju_cos(a0), rho0 * mju_sin(a0), 0};
+            const mjtNum x1[3] = {rho1 * mju_cos(a1), rho1 * mju_sin(a1), 0};
+            const mjtNum side[3] = {3 * r * mju_cos(as), 3 * r * mju_sin(as),
+                                    0};
+            mjtNum wpnt[6];
+            mjtNum wlen =
+                mju_wrap(wpnt, x0, x1, xpos, xmat, r, mjWRAP_CYLINDER, side);
+
+            const mjtNum end[4] = {x0[0], x0[1], x1[0], x1[1]};
+            ChainWrap w = WrapChain(end, {0, 0}, {r}, {side[0], side[1]});
+            if (wlen < 0) {
+              nstraight++;
+              EXPECT_EQ(w.active[0], 0);
+              EXPECT_NEAR(w.length, mju_dist3(x0, x1), MjTol(1e-12, 1e-5));
+            } else {
+              nwrap++;
+              EXPECT_EQ(w.active[0], 1);
+              mjtNum len = mju_dist3(x0, wpnt) + wlen + mju_dist3(wpnt + 3, x1);
+              EXPECT_NEAR(w.length, len, MjTol(1e-12, 1e-5));
+              EXPECT_NEAR(r * mju_abs(w.angle[0]), wlen, MjTol(1e-12, 1e-5));
+              for (int i = 0; i < 2; i++) {
+                EXPECT_NEAR(w.pnt[i], wpnt[i], MjTol(1e-12, 1e-5));
+                EXPECT_NEAR(w.pnt[2 + i], wpnt[3 + i], MjTol(1e-12, 1e-5));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  EXPECT_GT(nwrap, 100);
+  EXPECT_GT(nstraight, 100);
+}
+
+// two circles of radius r at distance dist, endpoints below them: direct
+// tangent (both wrapped on top) and cross tangent (top, then bottom)
+TEST_F(UtilMiscTest, WrapChainTwoCircles) {
+  const mjtNum r = 0.5, dist = 3, a = 2, h = 1;
+  const std::vector<mjtNum> center = {0, 0, dist, 0};
+  const std::vector<mjtNum> radius = {r, r};
+
+  // tangent from p0 = (-a, -h) touches circle 0 at angle theta, then wraps
+  // clockwise
+  mjtNum d0 = mju_sqrt(a * a + h * h);
+  mjtNum tlen = mju_sqrt(d0 * d0 - r * r);
+  mjtNum theta = mju_atan2(-h, -a) - mju_acos(r / d0) + 2 * mjPI;
+
+  // direct tangent: horizontal bridge over both tops
+  {
+    const mjtNum end[4] = {-a, -h, dist + a, -h};
+    ChainWrap w = WrapChain(end, center, radius, {0, 1, dist, 1});
+    mjtNum alpha = theta - mjPI / 2;
+    EXPECT_NEAR(w.length, 2 * tlen + 2 * r * alpha + dist, MjTol(1e-12, 1e-5));
+    EXPECT_THAT(w.active, ElementsAre(1, 1));
+    EXPECT_NEAR(w.angle[0], -alpha, MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(w.angle[1], -alpha, MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(w.pnt[2], 0, MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(w.pnt[3], r, MjTol(1e-12, 1e-5));
+  }
+
+  // cross tangent: through the midpoint between the circles
+  {
+    const mjtNum end[4] = {-a, -h, dist + a, h};
+    ChainWrap w = WrapChain(end, center, radius, {0, 1, dist, -1});
+    mjtNum beta = mju_acos(r / (dist / 2));
+    mjtNum alpha = theta - beta;
+    mjtNum bridge = 2 * mju_sqrt(dist * dist / 4 - r * r);
+    EXPECT_NEAR(w.length, 2 * tlen + 2 * r * alpha + bridge,
+                MjTol(1e-12, 1e-5));
+    EXPECT_THAT(w.active, ElementsAre(1, 1));
+    EXPECT_NEAR(w.angle[0], -alpha, MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(w.angle[1], alpha, MjTol(1e-12, 1e-5));
+  }
+}
+
+// chains against the shortest homotopic path computed by a brute-force solver
+// (Dijkstra in the universal cover over the tangent visibility graph)
+TEST_F(UtilMiscTest, WrapChainOracle) {
+  struct Case {
+    std::vector<mjtNum> end, center, radius, side;
+    std::vector<int> active;
+    mjtNum length;
+  };
+  const std::vector<Case> cases = {
+      // alternating sides: the single-stack counterexample
+      {{0, 0, 6, 4},
+       {2, 1.5, 4, 1},
+       {0.3, 0.3},
+       {2, 1, 4, 1.5},
+       {1, 0},
+       7.21908492246325},
+      // ordered chains
+      {{-0.544, -0.138, 9.183, 0.596},
+       {2.682, 0.886, 6.314, 1.267},
+       {0.698, 0.954},
+       {1.706, -0.114, 7.24, 2.935},
+       {1, 1},
+       10.7688036556468},
+      {{-1.649, -1.362, 6.419, -1.445},
+       {2.283, -1.461, 4.35, 1.249},
+       {0.635, 0.373},
+       {1.42, -2.393, 3.845, 1.799},
+       {1, 0},
+       8.15104852976751},
+      {{-1.309, 0.711, 5.348, 1.764},
+       {1.299, 1.447, 3.643, 1.384},
+       {0.368, 0.898},
+       {1.889, 1.01, 2.939, -0.268},
+       {0, 1},
+       7.13723903827538},
+      {{-0.795, 1.023, 8.162, 1.768},
+       {1.412, 0.863, 4.438, -1.473, 6.03, 1.366},
+       {0.876, 0.493, 0.237},
+       {1.914, 2.542, 4.954, -2.313, 5.804, 1.783},
+       {1, 1, 1},
+       13.5448750260884},
+      {{-1.886, 0.181, 11.173, -0.733},
+       {3.057, -1.39, 5.534, -0.478, 9.515, -0.48},
+       {0.838, 0.957, 0.689},
+       {4.309, -0.276, 4.827, 1.3, 8.653, -1.554},
+       {0, 1, 1},
+       13.4696993670808},
+      {{-1.24, 1.354, 11.626, 0.927},
+       {2.712, 0.101, 4.45, 0.282, 7.248, -0.235, 10.685, -1.402},
+       {0.239, 0.525, 0.861, 0.245},
+       {2.835, -0.361, 3.707, -0.459, 8.359, 1.081, 10.49, -1.85},
+       {1, 1, 1, 0},
+       13.2925138080526},
+      {{-1.983, 1.839, 13.297, -0.003},
+       {3.061, 1.057, 6.012, -0.036, 9.234, -0.627, 11.334, -0.369},
+       {0.563, 0.981, 0.784, 0.523},
+       {3.885, 1.823, 4.963, 1.622, 8.805, -2.134, 11.88, -1.261},
+       {1, 1, 1, 1},
+       16.4852257852013},
+      {{-1.371, -1.954, 14.028, -0.997},
+       {2.584, 0.779, 5.739, -0.657, 8.858, 0.573, 12.273, 0.449},
+       {0.756, 0.491, 0.589, 0.435},
+       {2.472, -0.728, 6.024, -1.597, 8.505, -0.55, 12.671, -0.324},
+       {0, 0, 0, 0},
+       15.4287086303423},
+      // disordered chains, the funnel fails verification
+      {{2.288, -3.603, 4.894, 4.819},
+       {1.252, 0.367, 3.762, -1.538, -2.163, -2.411},
+       {1.089, 0.415, 1.082},
+       {2.384, -1.493, 4.59, -1.463, -3.689, -3.945},
+       {0, 1, 1},
+       23.0906889606785},
+      {{-1.347, 3.023, 0.043, 1.571},
+       {-0.278, -0.425, 2.552, 2.692, -0.797, -3.463},
+       {0.819, 1.011, 0.559},
+       {1.306, -0.012, 3.933, 4.168, 0.189, -3.988},
+       {0, 0, 0},
+       2.01007562046805},
+  };
+  for (int i = 0; i < cases.size(); i++) {
+    const Case& c = cases[i];
+    ChainWrap w = WrapChain(c.end.data(), c.center, c.radius, c.side);
+    EXPECT_THAT(w.active, ElementsAreArray(c.active)) << "case " << i;
+    EXPECT_NEAR(w.length, c.length, MjTol(1e-12, 1e-5)) << "case " << i;
+  }
+}
+
+// overlapping circles on opposite sides are pinched: the length is continuous
+// with a continuous slope as the circles move through touching
+TEST_F(UtilMiscTest, WrapChainPinch) {
+  const mjtNum r = 0.6, touch = 2 * r;
+  auto length = [&](mjtNum dist) {
+    const mjtNum end[4] = {-2, -1.5, dist + 2, 1.5};
+    return WrapChain(end, {0, 0, dist, 0}, {r, r}, {0, 1, dist, -1});
+  };
+
+  // pinched: both arcs end at the midpoint, the bridge direction is vertical
+  ChainWrap w = length(1);
+  EXPECT_THAT(w.active, ElementsAre(1, 1));
+  EXPECT_NEAR(w.pnt[2], 0.5, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(w.pnt[4], 0.5, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(w.pnt[3], 0, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(w.dir[2], 0, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(w.dir[3], -1, MjTol(1e-12, 1e-5));
+
+  // slopes just above and below touching
+  const mjtNum h = 1e-4;
+  mjtNum above = (length(touch + 2 * h).length - length(touch + h).length) / h;
+  mjtNum below = (length(touch - h).length - length(touch - 2 * h).length) / h;
+  EXPECT_NEAR(above, below, 0.05);
+  EXPECT_NEAR(length(touch + h).length, length(touch - h).length, 1e-3);
+}
+
+// degenerate chains: endpoints inside circles, contained or coincident circles
+TEST_F(UtilMiscTest, WrapChainDegenerate) {
+  const mjtNum end[4] = {-2, 0, 2, 0};
+
+  // endpoint inside a circle: that circle is lifted
+  ChainWrap w = WrapChain(end, {-2, 0.2, 0, 0}, {0.5, 0.5}, {-2, 1, 0, 1});
+  EXPECT_THAT(w.active, ElementsAre(0, 1));
+
+  // contained circle: lifted
+  w = WrapChain(end, {0, 0, 0.1, 0}, {1, 0.3}, {0, 2, 0.1, 2});
+  EXPECT_THAT(w.active, ElementsAre(1, 0));
+
+  // coincident circles, zero radius: finite
+  for (const ChainWrap& v :
+       {WrapChain(end, {0, 0, 0, 0}, {0.5, 0.5}, {0, 1, 0, -1}),
+        WrapChain(end, {0, 0, 1, 0}, {0, 0.5}, {0, 1, 1, -1})}) {
+    EXPECT_TRUE(std::isfinite(v.length));
+    for (mjtNum x : v.pnt) EXPECT_TRUE(std::isfinite(x));
+    for (mjtNum x : v.dir) EXPECT_TRUE(std::isfinite(x));
+  }
+}
+
 // compute time constant as in Millard et al. (2013)
 // https://doi.org/10.1115/1.4023390
 mjtNum muscleDynamicsMillard(mjtNum ctrl, mjtNum act, const mjtNum prm[2]) {
@@ -318,6 +946,147 @@ mjtNum muscleDynamicsMillard(mjtNum ctrl, mjtNum act, const mjtNum prm[2]) {
 
   // filter output
   return (ctrlclamp - act) / mjMAX(mjMINVAL, tau);
+}
+
+// planar chain starting on a circle of radius r0 (or at a point if r0 == 0)
+TEST_F(UtilMiscTest, WrapChainCircle) {
+  // zero circles: tangent from start circle to end point in orientation o0
+  mjtNum dir[2], start[2];
+  std::vector<mjtNum> scratch(24);
+  std::vector<int> iscratch(16);
+  const mjtNum end0[4] = {0, 0, 2, 0};
+  const mjtNum r0 = 1, tangent = mju_sqrt(mjtNum(3)),
+               liftoff = mju_acos(mjtNum(0.5));
+  for (int o0 : {-1, 1}) {
+    mjtNum len = mju_wrapChainCircle(nullptr, nullptr, nullptr, dir, start,
+                                     end0, end0, r0, o0, 0, nullptr, nullptr,
+                                     nullptr, scratch.data(), iscratch.data());
+    EXPECT_NEAR(len, tangent, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(start[0], r0 * mju_cos(liftoff), MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(start[1], -o0 * r0 * mju_sin(liftoff), MjTol(1e-14, 1e-6));
+  }
+
+  // one circle: matches a two-circle mju_wrapChain where the first circle has
+  // the same radius, orientation and side
+  const mjtNum c[2] = {3, 0.5};
+  const mjtNum r = 0.5;
+  const mjtNum end[4] = {0, 0, 5, -0.5};
+  for (int o0 : {-1, 1}) {
+    const mjtNum side1[2] = {3, 2};
+    mjtNum pnt[4], angle, dir1[4], start1[2];
+    int active;
+    std::vector<mjtNum> s1(6 * 16);
+    std::vector<int> is1(4 * 16);
+    mjtNum len =
+        mju_wrapChainCircle(pnt, &angle, &active, dir1, start1, end, end, r0,
+                            o0, 1, c, &r, side1, s1.data(), is1.data());
+    EXPECT_EQ(active, 1);
+
+    // compare with two-circle mju_wrapChain starting just inside the tangent
+    // segment leaving circle 0 in orientation o0
+    const mjtNum step = 0.01;
+    const mjtNum e2[4] = {start1[0] + step * dir1[0],
+                          start1[1] + step * dir1[1], end[2], end[3]};
+    const mjtNum side2[4] = {0, o0 * 2 * r0, side1[0], side1[1]};
+    ChainWrap w = WrapChain(e2, {0, 0, c[0], c[1]}, {r0, r},
+                            {side2[0], side2[1], side2[2], side2[3]});
+    EXPECT_NEAR(len, w.length + step, MjTol(1e-13, 1e-5));
+    EXPECT_NEAR(angle, w.angle[1], MjTol(1e-13, 1e-5));
+  }
+
+  // r0 == 0 with center0 != end[0..1]: starts at end[0..1], decides sides from
+  // center0
+  const mjtNum c3[2] = {3, 0}, e3[4] = {1, 1, 5, 1}, side3[2] = {3, 1};
+  const mjtNum c0[2] = {4, -2};
+  mjtNum pnt[4], angle, dir3[4];
+  int active;
+  std::vector<mjtNum> s3(6 * 16);
+  std::vector<int> is3(4 * 16);
+  mjtNum len =
+      mju_wrapChainCircle(pnt, &angle, &active, dir3, nullptr, e3, c0, 0, 0, 1,
+                          c3, &r, side3, s3.data(), is3.data());
+  // from e3 alone it lifts off, but from c0 the polyline goes CCW around c3
+  ChainWrap w_from_e3 =
+      WrapChain(e3, {c3[0], c3[1]}, {r}, {side3[0], side3[1]});
+  ChainWrap w_ccw = WrapChain(e3, {c3[0], c3[1]}, {r}, {3, -1});
+  EXPECT_EQ(w_from_e3.active[0], 0);
+  EXPECT_EQ(active, 1);
+  EXPECT_GT(angle, 0);
+  EXPECT_NEAR(len, w_ccw.length, MjTol(1e-14, 1e-6));
+}
+
+TEST_F(UtilMiscTest, WrapChainCircleCollinearTieBreak) {
+  const mjtNum eps = std::numeric_limits<mjtNum>::epsilon();
+  const mjtNum c[2] = {0.5, 0.0};
+  const mjtNum c0[2] = {0.0, 0.0};
+  const mjtNum r0 = 0.08, r = 0.08;
+  const mjtNum end[4] = {0.0, 0.0, 0.25, -0.08};
+  std::vector<mjtNum> scratch(6 * 16);
+  std::vector<int> iscratch(4 * 16);
+
+  auto call = [&](const mjtNum e[4], mjtNum rad0, int o0, mjtNum dy,
+                  int* active, mjtNum* angle, mjtNum* start_out = nullptr) {
+    mjtNum side[2] = {0.67, dy};
+    mjtNum pnt[4], dir[4];
+    return mju_wrapChainCircle(pnt, angle, active, dir, start_out, e, c0, rad0,
+                               o0, 1, c, &r, side, scratch.data(),
+                               iscratch.data());
+  };
+
+  // inside tol (128 * eps): antiparallel perturbations follow o0 for both
+  // wound (r0 > 0) and paid-out (r0 == 0) spools
+  const mjtNum small = mjtNum(0.17) * mjtNum(32) * eps;
+  for (mjtNum dy : {mjtNum(0), small, -small}) {
+    int act_pos = -1, act_neg = -1;
+    mjtNum ang_pos = 0, ang_neg = 0;
+    mjtNum s_pos[2], s_neg[2];
+    mjtNum len_pos = call(end, r0, 1, dy, &act_pos, &ang_pos, s_pos);
+    mjtNum len_neg = call(end, r0, -1, dy, &act_neg, &ang_neg, s_neg);
+    EXPECT_EQ(act_pos, 0) << "dy=" << dy;
+    EXPECT_EQ(act_neg, 1) << "dy=" << dy;
+    EXPECT_LT(ang_neg, 0) << "dy=" << dy;
+
+    // paid-out branch (r0 == 0, o0 preserved) matches side choice
+    const mjtNum e_pos[4] = {0.0, -r0, 0.25, -0.08};
+    const mjtNum e_neg[4] = {0.0, r0, 0.25, -0.08};
+    int po_pos = -1, po_neg = -1;
+    mjtNum po_ang_pos = 0, po_ang_neg = 0;
+    call(e_pos, 0, 1, dy, &po_pos, &po_ang_pos);
+    call(e_neg, 0, -1, dy, &po_neg, &po_ang_neg);
+    EXPECT_EQ(po_pos, 0) << "dy=" << dy;
+    EXPECT_EQ(po_neg, 1) << "dy=" << dy;
+    EXPECT_LT(po_ang_neg, 0) << "dy=" << dy;
+
+    // exact y-reflection (z -> -z) parity: flip eye_y, dy, and o0
+    const mjtNum end_ref[4] = {0.0, 0.0, 0.25, 0.08};
+    int r_act_neg = -1, r_act_pos = -1;
+    mjtNum r_ang_neg = 0, r_ang_pos = 0;
+    mjtNum rs_neg[2], rs_pos[2];
+    mjtNum rlen_neg =
+        call(end_ref, r0, -1, -dy, &r_act_neg, &r_ang_neg, rs_neg);
+    mjtNum rlen_pos = call(end_ref, r0, 1, -dy, &r_act_pos, &r_ang_pos, rs_pos);
+    EXPECT_EQ(r_act_neg, act_pos);
+    EXPECT_EQ(r_act_pos, act_neg);
+    EXPECT_NEAR(rlen_neg, len_pos, MjTol(1e-13, 1e-5));
+    EXPECT_NEAR(rlen_pos, len_neg, MjTol(1e-13, 1e-5));
+    EXPECT_NEAR(r_ang_pos, -ang_neg, MjTol(1e-13, 1e-5));
+    EXPECT_NEAR(rs_pos[1], -s_neg[1], MjTol(1e-13, 1e-5));
+  }
+
+  // outside tol (512 * eps): geometric offset wins over o0
+  const mjtNum big = mjtNum(0.17) * mjtNum(512) * eps;
+  int a_minus = -1, a_plus = -1;
+  mjtNum ang_m = 0, ang_p = 0;
+  call(end, r0, -1, -big, &a_minus, &ang_m);  // crosses below -> skip
+  call(end, r0, 1, big, &a_plus, &ang_p);     // crosses above -> wrap
+  EXPECT_EQ(a_minus, 0);
+  EXPECT_EQ(a_plus, 1);
+
+  // plain chain (mju_wrapChain, o0 == 0): no tie-break applied
+  ChainWrap wm = WrapChain(end, {c[0], c[1]}, {r}, {0.67, -small});
+  ChainWrap wp = WrapChain(end, {c[0], c[1]}, {r}, {0.67, small});
+  EXPECT_EQ(wm.active[0], 0);
+  EXPECT_EQ(wp.active[0], 1);
 }
 
 TEST_F(UtilMiscTest, SmoothMuscleDynamics) {
@@ -547,7 +1316,7 @@ TEST_F(UtilMiscTest, MjuIsZeroByte) {
 
 using InterpolationTest = MujocoTest;
 
-TEST_F(InterpolationTest, mju_interpolate3D) {
+TEST_F(InterpolationTest, mju_evalBasisArray) {
   // quadratic functions should be interpolated exactly if order = 2
   auto quadratic_function_1 = [](mjtNum x, mjtNum y, mjtNum z) {
     return x * x + y * y + z * z;
@@ -583,7 +1352,11 @@ TEST_F(InterpolationTest, mju_interpolate3D) {
     expected[0] = quadratic_function_1(sample[0], sample[1], sample[2]);
     expected[1] = quadratic_function_2(sample[0], sample[1], sample[2]);
     expected[2] = quadratic_function_3(sample[0], sample[1], sample[2]);
-    mju_interpolate3D(res, sample, coeff, order, NULL);
+    mjtNum basis[(order + 1) * (order + 1) * (order + 1)];
+    mju_evalBasisArray(basis, sample, order);
+    for (int j = 0; j < (order + 1) * (order + 1) * (order + 1); ++j) {
+      mju_addToScl3(res, coeff + 3 * j, basis[j]);
+    }
     EXPECT_NEAR(res[0], expected[0], MjTol(1e-10, 1e-5));
     EXPECT_NEAR(res[1], expected[1], MjTol(1e-10, 1e-5));
     EXPECT_NEAR(res[2], expected[2], MjTol(1e-10, 1e-5));
@@ -1741,165 +2514,6 @@ TEST_F(FaceStateTest, RotationConsistencyWith3D) {
 
 // ------------------------------ Shell TFI Interpolation ----------------------
 
-using ShellTFITest = MujocoTest;
-
-// helper: set up a regular nx*ny*nz grid with positions at grid indices
-static void MakeRegularGrid(mjtNum* nodexpos, int nx, int ny, int nz) {
-  for (int i = 0; i < nx; i++) {
-    for (int j = 0; j < ny; j++) {
-      for (int k = 0; k < nz; k++) {
-        int idx = i * ny * nz + j * nz + k;
-        nodexpos[3 * idx + 0] = (mjtNum)i;
-        nodexpos[3 * idx + 1] = (mjtNum)j;
-        nodexpos[3 * idx + 2] = (mjtNum)k;
-      }
-    }
-  }
-}
-
-TEST_F(ShellTFITest, IdentityGrid) {
-  // 3x3x3 grid: 1 interior node at (1,1,1)
-  constexpr int nx = 3, ny = 3, nz = 3;
-  mjtNum nodexpos[3 * nx * ny * nz];
-  MakeRegularGrid(nodexpos, nx, ny, nz);
-
-  // save expected interior position
-  mjtNum expected[3] = {1.0, 1.0, 1.0};
-
-  // run TFI
-  mju_shellTrackInterior(nodexpos, nx, ny, nz);
-
-  // interior node at (1,1,1) should match
-  int idx = 1 * ny * nz + 1 * nz + 1;
-  EXPECT_NEAR(nodexpos[3 * idx + 0], expected[0], MjTol(1e-12, 1e-5));
-  EXPECT_NEAR(nodexpos[3 * idx + 1], expected[1], MjTol(1e-12, 1e-5));
-  EXPECT_NEAR(nodexpos[3 * idx + 2], expected[2], MjTol(1e-12, 1e-5));
-}
-
-TEST_F(ShellTFITest, UniformScaling) {
-  // 3x3x3: scale all boundary nodes by 2x, interior should follow
-  constexpr int nx = 3, ny = 3, nz = 3;
-  mjtNum nodexpos[3 * nx * ny * nz];
-  MakeRegularGrid(nodexpos, nx, ny, nz);
-
-  // scale all nodes
-  for (int i = 0; i < 3 * nx * ny * nz; i++) {
-    nodexpos[i] *= 2.0;
-  }
-
-  // run TFI — interior should be reconstructed to 2*original
-  mju_shellTrackInterior(nodexpos, nx, ny, nz);
-
-  int idx = 1 * ny * nz + 1 * nz + 1;
-  EXPECT_NEAR(nodexpos[3 * idx + 0], 2.0, MjTol(1e-12, 1e-5));
-  EXPECT_NEAR(nodexpos[3 * idx + 1], 2.0, MjTol(1e-12, 1e-5));
-  EXPECT_NEAR(nodexpos[3 * idx + 2], 2.0, MjTol(1e-12, 1e-5));
-}
-
-TEST_F(ShellTFITest, AffineDeformation) {
-  // 4x4x4 grid with 8 interior nodes. Apply affine transform to boundary,
-  // then verify TFI reproduces the same affine transform on interior nodes.
-  constexpr int nx = 4, ny = 4, nz = 4;
-  mjtNum nodexpos[3 * nx * ny * nz];
-  MakeRegularGrid(nodexpos, nx, ny, nz);
-
-  // affine: F(x,y,z) = A*[x,y,z]^T + b
-  // A = [[2, 0.5, 0], [0.3, 1.5, 0], [0, 0, 1]], b = [10, 20, 30]
-  auto affine = [](mjtNum x, mjtNum y, mjtNum z, mjtNum out[3]) {
-    out[0] = 2.0 * x + 0.5 * y + 10.0;
-    out[1] = 0.3 * x + 1.5 * y + 20.0;
-    out[2] = z + 30.0;
-  };
-
-  // apply affine to all nodes
-  for (int i = 0; i < nx; i++) {
-    for (int j = 0; j < ny; j++) {
-      for (int k = 0; k < nz; k++) {
-        int idx = i * ny * nz + j * nz + k;
-        affine((mjtNum)i, (mjtNum)j, (mjtNum)k, nodexpos + 3 * idx);
-      }
-    }
-  }
-
-  // corrupt interior nodes to verify TFI actually reconstructs them
-  for (int i = 1; i < nx - 1; i++) {
-    for (int j = 1; j < ny - 1; j++) {
-      for (int k = 1; k < nz - 1; k++) {
-        int idx = i * ny * nz + j * nz + k;
-        nodexpos[3 * idx + 0] = -999;
-        nodexpos[3 * idx + 1] = -999;
-        nodexpos[3 * idx + 2] = -999;
-      }
-    }
-  }
-
-  // run TFI
-  mju_shellTrackInterior(nodexpos, nx, ny, nz);
-
-  // check all interior nodes match affine
-  for (int i = 1; i < nx - 1; i++) {
-    for (int j = 1; j < ny - 1; j++) {
-      for (int k = 1; k < nz - 1; k++) {
-        int idx = i * ny * nz + j * nz + k;
-        mjtNum expected[3];
-        affine((mjtNum)i, (mjtNum)j, (mjtNum)k, expected);
-        EXPECT_NEAR(nodexpos[3 * idx + 0], expected[0], MjTol(1e-12, 1e-4))
-            << "i=" << i << " j=" << j << " k=" << k;
-        EXPECT_NEAR(nodexpos[3 * idx + 1], expected[1], MjTol(1e-12, 1e-4))
-            << "i=" << i << " j=" << j << " k=" << k;
-        EXPECT_NEAR(nodexpos[3 * idx + 2], expected[2], MjTol(1e-12, 1e-4))
-            << "i=" << i << " j=" << j << " k=" << k;
-      }
-    }
-  }
-}
-
-TEST_F(ShellTFITest, BoundaryUnmodified) {
-  // verify that boundary nodes are not modified by TFI
-  constexpr int nx = 4, ny = 4, nz = 4;
-  mjtNum nodexpos[3 * nx * ny * nz];
-  MakeRegularGrid(nodexpos, nx, ny, nz);
-
-  // save boundary node values
-  mjtNum saved[3 * nx * ny * nz];
-  mju_copy(saved, nodexpos, 3 * nx * ny * nz);
-
-  mju_shellTrackInterior(nodexpos, nx, ny, nz);
-
-  // check all boundary nodes unchanged
-  for (int i = 0; i < nx; i++) {
-    for (int j = 0; j < ny; j++) {
-      for (int k = 0; k < nz; k++) {
-        bool is_boundary = (i == 0 || i == nx - 1 || j == 0 || j == ny - 1 ||
-                            k == 0 || k == nz - 1);
-        if (is_boundary) {
-          int idx = i * ny * nz + j * nz + k;
-          EXPECT_EQ(nodexpos[3 * idx + 0], saved[3 * idx + 0]);
-          EXPECT_EQ(nodexpos[3 * idx + 1], saved[3 * idx + 1]);
-          EXPECT_EQ(nodexpos[3 * idx + 2], saved[3 * idx + 2]);
-        }
-      }
-    }
-  }
-}
-
-TEST_F(ShellTFITest, NoInteriorSmallGrid) {
-  // 2x2x2 and 2x3x2: no interior nodes, TFI should be a no-op
-  constexpr int nx = 2, ny = 3, nz = 2;
-  mjtNum nodexpos[3 * nx * ny * nz];
-  MakeRegularGrid(nodexpos, nx, ny, nz);
-
-  mjtNum saved[3 * nx * ny * nz];
-  mju_copy(saved, nodexpos, 3 * nx * ny * nz);
-
-  mju_shellTrackInterior(nodexpos, nx, ny, nz);
-
-  // all nodes unchanged
-  for (int i = 0; i < 3 * nx * ny * nz; i++) {
-    EXPECT_EQ(nodexpos[i], saved[i]);
-  }
-}
-
 TEST_F(UtilMiscTest, Round) {
   // basic rounding
   EXPECT_EQ(mju_round(2.3), 2);
@@ -1921,6 +2535,51 @@ TEST_F(UtilMiscTest, Round) {
   // overflow clamps to INT_MAX/INT_MIN
   EXPECT_EQ(mju_round(1e18), INT_MAX);
   EXPECT_EQ(mju_round(-1e18), INT_MIN);
+}
+
+TEST_F(UtilMiscTest, EncodeDecodePyramidDim1) {
+  const mjtNum force[1] = {25.0};
+  const mjtNum mu[1] = {0.5};
+  mjtNum pyramid[2] = {-999.0, -999.0};
+  mjtNum decoded[1] = {0.0};
+
+  mju_encodePyramid(pyramid, force, mu, /*dim=*/1);
+  EXPECT_MJTNUM_EQ(pyramid[0], 25.0);
+
+  mju_decodePyramid(decoded, pyramid, mu, /*dim=*/1);
+  EXPECT_MJTNUM_EQ(decoded[0], 25.0);
+}
+
+TEST_F(UtilMiscTest, Type2StrAndStr2TypeRoundTrip) {
+  for (int i = 1; i < mjNOBJECT; ++i) {
+    const char* name = mju_type2Str(i);
+    ASSERT_THAT(name, NotNull()) << "Object type " << i << " has null string";
+    EXPECT_EQ(mju_str2Type(name), i) << "Round-trip failed for " << name;
+  }
+  EXPECT_STREQ(mju_type2Str(mjOBJ_FRAME), "frame");
+  EXPECT_EQ(mju_str2Type("frame"), mjOBJ_FRAME);
+}
+
+TEST_F(UtilMiscTest, RoundNonFinite) {
+  EXPECT_EQ(mju_round(NAN), 0);
+  EXPECT_EQ(mju_round(INFINITY), INT_MAX);
+  EXPECT_EQ(mju_round(-INFINITY), INT_MIN);
+}
+
+TEST_F(UtilMiscTest, IsCompactConvexGeom) {
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_PLANE));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_HFIELD));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_SPHERE));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_CAPSULE));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_ELLIPSOID));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_CYLINDER));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_BOX));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_MESH));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_SDF));
+  EXPECT_FALSE(mju_isCompactConvexGeom(-1));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjNGEOMTYPES));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_ARROW));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_NONE));
 }
 
 }  // namespace

@@ -20,7 +20,6 @@
 #include <cstring>
 #include <map>
 #include <string>
-#include <vector>
 
 #include <mujoco/mujoco.h>
 
@@ -71,23 +70,6 @@ class SdfDefault {
 
  private:
   std::map<std::string, mjtNum> default_;
-};
-
-// stores the history of gradient descent iterations
-class SdfVisualizer {
- public:
-  SdfVisualizer();
-
-  void Visualize(const mjModel* m, const mjData* d, const mjvOption* opt,
-                 mjvScene* scn, int instance);
-
-  void AddPoint(const mjtNum point[3]);
-  void Reset();
-  void Next();  // adds a new gradient descent trajectory to be visualized
-
- private:
-  std::vector<mjtNum> points_;  // query points
-  std::vector<int> npoints_;    // number of iterations from the starting point
 };
 
 }  // namespace mujoco::plugin::sdf

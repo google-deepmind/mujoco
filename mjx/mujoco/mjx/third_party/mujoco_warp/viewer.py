@@ -23,13 +23,11 @@ Example:
 
 import copy
 import enum
-import logging
 import sys
 import time
 from typing import Sequence
 
 import mujoco
-import mujoco.viewer
 import numpy as np
 import warp as wp
 from absl import app
@@ -49,18 +47,6 @@ class EngineOptions(enum.IntEnum):
 _ENGINE = flags.DEFINE_enum_class("engine", EngineOptions.WARP, EngineOptions, "Simulation engine")
 from mujoco.mjx.third_party.mujoco_warp._src import cli
 
-_VIEWER = flags.DEFINE_enum("viewer", "mujoco", ["mujoco", "viser"], "Viewer backend (mujoco native or mjviser web)")
-
-_VIEWER_GLOBAL_STATE = {"running": True, "step_once": False}
-
-
-def key_callback(key: int) -> None:
-  if key == 32:  # Space bar
-    _VIEWER_GLOBAL_STATE["running"] = not _VIEWER_GLOBAL_STATE["running"]
-    logging.info("RUNNING = %s", _VIEWER_GLOBAL_STATE["running"])
-  elif key == 46:  # period
-    _VIEWER_GLOBAL_STATE["step_once"] = True
-
 
 def _compile_step(m, d):
   print("Compiling physics step...", end="", flush=True)
@@ -75,29 +61,39 @@ def _compile_step(m, d):
 
 def _make_warp_step_fn(mjm, m, d, graph, ctrls=None):
   ctrlid = 0
-  opt = copy.copy(mjm.opt)
+  opt = copy.deepcopy(mjm.opt)
+  sig = int(mujoco.mjtState.mjSTATE_INTEGRATION) & ~int(mujoco.mjtState.mjSTATE_PLUGIN)
+  state_size = mujoco.mj_stateSize(mjm, sig)
+  cur_state = np.empty(state_size, dtype=np.float64)
+  last_state: np.ndarray | None = None
+  with wp.ScopedDevice(d.time.device):
+    state_wp = wp.empty((1, state_size), dtype=float)
+    active = wp.array([True] + [False] * (d.nworld - 1), dtype=bool) if d.nworld > 1 else None
 
   def step_fn(mjm, mjd):
-    nonlocal ctrlid, opt, m, graph
+    nonlocal ctrlid, opt, m, graph, last_state
     if ctrls is not None and ctrlid < len(ctrls):
       mjd.ctrl[:] = ctrls[ctrlid]
       ctrlid += 1
-    if mjm.opt != opt:
-      opt = copy.copy(mjm.opt)
-      m = mjw.put_model(mjm)
-      graph = _compile_step(m, d) if wp.get_device().is_cuda else None
-    wp.copy(d.ctrl, wp.array([mjd.ctrl.astype(np.float32)]))
-    wp.copy(d.act, wp.array([mjd.act.astype(np.float32)]))
-    wp.copy(d.xfrc_applied, wp.array([mjd.xfrc_applied], dtype=wp.spatial_vector))
-    wp.copy(d.qpos, wp.array([mjd.qpos.astype(np.float32)]))
-    wp.copy(d.qvel, wp.array([mjd.qvel.astype(np.float32)]))
-    wp.copy(d.time, wp.array([mjd.time], dtype=wp.float32))
-    if graph is None:
-      mjw.step(m, d)
-    else:
-      wp.capture_launch(graph)
-      wp.synchronize()
+    mujoco.mj_getState(mjm, mjd, cur_state, sig)
+    dirty = last_state is None or not np.array_equal(cur_state, last_state)
+    with wp.ScopedDevice(d.time.device):
+      if mjm.opt != opt:
+        opt = copy.deepcopy(mjm.opt)
+        m = mjw.put_model(mjm)
+        graph = _compile_step(m, d)
+      if dirty:
+        state_wp.assign(cur_state[None, :])
+        mjw.set_state(m, d, state_wp, sig, active=active)
+      if graph is None:
+        mjw.step(m, d)
+      else:
+        wp.capture_launch(graph)
+        wp.synchronize()
     mjw.get_data_into(mjd, mjm, d)
+    if last_state is None:
+      last_state = np.empty(state_size, dtype=np.float64)
+    mujoco.mj_getState(mjm, mjd, last_state, sig)
 
   return step_fn
 
@@ -118,31 +114,25 @@ def _make_c_step_fn(ctrls=None):
   return step_fn
 
 
-def _run_viser_viewer(mjm, mjd, step_fn):
-  from mjviser import Viewer as MjViserViewer
-
-  MjViserViewer(mjm, mjd, step_fn=step_fn).run()
-
-
-def _run_passive_viewer(mjm, mjd, step_fn):
-  with mujoco.viewer.launch_passive(mjm, mjd, key_callback=key_callback) as viewer:
-    while viewer.is_running():
-      start = time.time()
-      if _VIEWER_GLOBAL_STATE["running"] or _VIEWER_GLOBAL_STATE["step_once"]:
-        _VIEWER_GLOBAL_STATE["step_once"] = False
-        step_fn(mjm, mjd)
-      viewer.sync()
-      elapsed = time.time() - start
-      if elapsed < mjm.opt.timestep:
-        time.sleep(mjm.opt.timestep - elapsed)
-
-
 def _main(argv: Sequence[str]) -> None:
   """Runs viewer app."""
   if len(argv) < 2:
     raise app.UsageError("Missing required input: mjcf path.")
   elif len(argv) > 2:
     raise app.UsageError("Too many command-line arguments.")
+
+  try:
+    from mujoco.studio import app as studio_app
+    from mujoco.studio import launch_web
+    from mujoco.studio import messages
+    from mujoco.studio import plugin
+    from mujoco.studio import sim
+    from mujoco.studio import sim_history
+    from mujoco.studio import viewer_protocol
+  except ModuleNotFoundError as e:
+    raise ImportError(
+      'MuJoCo Studio viewer requires `mujoco-studio`. Install it with `pip install "mujoco-warp[viewer]"`.'
+    ) from e
 
   wp.config.log_level = wp.LOG_WARNING if flags.FLAGS["verbosity"].value < 1 else wp.LOG_INFO
   wp.init()
@@ -186,10 +176,39 @@ def _main(argv: Sequence[str]) -> None:
 
   mjd = mujoco.MjData(mjm)
   mjw.get_data_into(mjd, mjm, d)
-  if _VIEWER.value == "viser":
-    _run_viser_viewer(mjm, mjd, step_fn)
-  else:
-    _run_passive_viewer(mjm, mjd, step_fn)
+
+  class _StepPlugin(plugin.SimPlugin):
+    def __init__(self) -> None:
+      self.paused = False
+      self.speed = 100.0
+      self.single_step = False
+
+    @messages.handler
+    def _on_step_control(self, snapshot: messages.StepControlSnapshot) -> None:
+      self.paused = snapshot.pause_state != sim.PauseState.UNPAUSED
+      self.speed = snapshot.speed
+
+    @messages.handler
+    def _on_single_step(self, _: messages.SingleStepEvent) -> None:
+      self.single_step = True
+
+    @messages.handler
+    def _on_pause(self, event: messages.RequestPauseEvent) -> None:
+      self.paused = event.pause_state != sim.PauseState.UNPAUSED
+      self.handle.send_to_viewer(messages.StepControlSnapshot(pause_state=event.pause_state, speed=self.speed))
+
+    @messages.handler
+    def _on_step(self, event: messages.StepEvent) -> None:
+      tick = time.perf_counter()
+      if not self.paused or self.single_step:
+        self.single_step = False
+        step_fn(event.model, event.data)
+      # Pace stepping to the requested speed while yielding the GIL to viewer threads.
+      period = event.model.opt.timestep * 100.0 / max(0.1, self.speed)
+      time.sleep(max(0.001, period - (time.perf_counter() - tick)))
+
+  config = viewer_protocol.ViewerConfig(title="MuJoCo Warp", gfx="web", open_browser=True)
+  launch_web.run(config, model=mjm, data=mjd, plugins=[studio_app.App(), _StepPlugin(), sim_history.SimHistory()])
 
 
 def main():

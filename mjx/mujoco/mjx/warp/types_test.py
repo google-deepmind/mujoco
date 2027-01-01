@@ -90,6 +90,31 @@ class GeneratedTypesMetadataTest(absltest.TestCase):
     _check_fields('Data', dw, types.DataWarp)
 
 
+class LaneSetTest(parameterized.TestCase):
+
+  @parameterized.parameters(1, 3)
+  def test_structural_equality_and_hash(self, count):
+    lane_a = types.LaneSet(
+        np.arange(count * 4, dtype=np.int32).reshape(count, 4),
+        np.zeros((1, count), dtype=np.int32),
+        16,
+    )
+    lane_b = types.LaneSet(
+        np.arange(count * 4, dtype=np.int32).reshape(count, 4),
+        np.zeros((1, count), dtype=np.int32),
+        16,
+    )
+    lane_c = types.LaneSet(
+        np.arange(count * 4, dtype=np.int32).reshape(count, 4) + 1,
+        np.zeros((1, count), dtype=np.int32),
+        16,
+    )
+
+    self.assertEqual(lane_a, lane_b)
+    self.assertEqual(hash(lane_a), hash(lane_b))
+    self.assertNotEqual(lane_a, lane_c)
+
+
 class TileSetTest(parameterized.TestCase):
 
   @parameterized.parameters(1, 3)

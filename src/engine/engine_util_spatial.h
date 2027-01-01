@@ -53,11 +53,22 @@ MJAPI void mju_mat2Quat(mjtNum quat[4], const mjtNum mat[9]);
 // time-derivative of quaternion, given 3D rotational velocity
 MJAPI void mju_derivQuat(mjtNum res[4], const mjtNum quat[4], const mjtNum vel[3]);
 
+// time-derivative of expmap in quat = quat0 * exp(expmap), given 3D rotational velocity in the
+//  rotated frame; expmap is first reduced to angle in (-pi, pi]; res and vel can alias
+MJAPI void mju_derivExpmap(mjtNum res[3], const mjtNum expmap[3], const mjtNum vel[3]);
+
 // integrate quaternion given 3D angular velocity
 MJAPI void mju_quatIntegrate(mjtNum quat[4], const mjtNum vel[3], mjtNum scale);
 
 // compute quaternion performing rotation from z-axis to given vector
 MJAPI void mju_quatZ2Vec(mjtNum quat[4], const mjtNum vec[3]);
+
+// eigenvalue decomposition of symmetric 3x3 matrix
+MJAPI int mju_eig3(mjtNum eigval[3], mjtNum eigvec[9], mjtNum quat[4], const mjtNum mat[9]);
+
+// same as mju_eig3, stop when off-diagonal elements are below reltol times the largest element
+MJAPI int mju_eig3Tol(mjtNum eigval[3], mjtNum eigvec[9], mjtNum quat[4], const mjtNum mat[9],
+                      mjtNum reltol);
 
 // extract 3D rotation from an arbitrary 3x3 matrix by refining the input quaternion
 // returns the number of iterations required to converge
@@ -89,10 +100,10 @@ MJAPI void mju_euler2Quat(mjtNum quat[4], const mjtNum euler[3], const char* seq
 MJAPI void mju_cross(mjtNum res[3], const mjtNum a[3], const mjtNum b[3]);
 
 // cross-product for motion vector
-void mju_crossMotion(mjtNum res[6], const mjtNum vel[6], const mjtNum v[6]);
+MJAPI void mju_crossMotion(mjtNum res[6], const mjtNum vel[6], const mjtNum v[6]);
 
 // cross-product for force vectors
-void mju_crossForce(mjtNum res[6], const mjtNum vel[6], const mjtNum f[6]);
+MJAPI void mju_crossForce(mjtNum res[6], const mjtNum vel[6], const mjtNum f[6]);
 
 // express inertia in com-based frame
 void mju_inertCom(mjtNum* res, const mjtNum inert[3], const mjtNum mat[9],
@@ -114,7 +125,7 @@ MJAPI void mju_transformSpatial(mjtNum res[6], const mjtNum vec[6], int flg_forc
                                 const mjtNum rotnew2old[9]);
 
 // make 3D frame given X axis (and possibly Y axis)
-void mju_makeFrame(mjtNum frame[9]);
+MJAPI void mju_makeFrame(mjtNum frame[9]);
 
 #ifdef __cplusplus
 }

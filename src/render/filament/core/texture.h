@@ -15,13 +15,13 @@
 #ifndef MUJOCO_SRC_RENDER_FILAMENT_CORE_TEXTURE_H_
 #define MUJOCO_SRC_RENDER_FILAMENT_CORE_TEXTURE_H_
 
-#include <cstddef>
 #include <cstdint>
+
 #include <filament/Engine.h>
 #include <filament/Texture.h>
 #include <math/vec3.h>
 #include <mujoco/mjrfilament.h>
-#include "render/filament/core/types.h"
+#include "render/filament/private/types.h"
 
 // Functions for creating filament textures.
 namespace mujoco {
@@ -35,6 +35,9 @@ class Texture : public mjrfTexture {
     bool color_attachment;
     bool depth_attachment;
   };
+
+  // Validates the given texture config, emitting mju_warning on failure.
+  static bool ValidateConfig(const mjrfTextureConfig& config);
 
   // Creates a texture with the given data.
   Texture(filament::Engine* engine, const mjrfTextureConfig& config,
@@ -77,22 +80,12 @@ class Texture : public mjrfTexture {
   }
 
  private:
-  void ReleaseData();
-
-  // Hands the release function and user data to a pending upload, which calls
-  // ReleaseUploaded when Filament no longer needs the data.
-  void* TakeRelease();
-  static void ReleaseUploaded(void* buffer, size_t size, void* user);
-
   uint64_t id_ = 0;
   filament::Engine* engine_ = nullptr;
   filament::Texture* texture_ = nullptr;
   mjrfTextureConfig config_;
   SphericalHarmonics spherical_harmonics_;
   bool has_spherical_harmonics_ = false;
-
-  void* user_data_ = nullptr;
-  void (*release_callback_)(void* user_data) = nullptr;
 };
 }  // namespace mujoco
 

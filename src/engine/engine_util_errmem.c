@@ -14,11 +14,12 @@
 
 #include "engine/engine_util_errmem.h"
 
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdarg.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #if defined(_WIN32)
@@ -27,17 +28,66 @@
 #include <sched.h>
 #endif
 
-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
-#include <unistd.h>
-#endif
-
 #include <mujoco/mjexport.h>
+#include <mujoco/mjtype.h>
 #include "engine/engine_crossplatform.h"  // IWYU pragma: keep
 
-//------------------------- cross-platform aligned malloc/free -------------------------------------
-
 // forward declaration for active log handler dispatch
-static void mju_defaultLogHandler(const mjLogMessage* msg);
+static void defaultLogHandler(const mjLogMessage* msg);
+
+
+//------------------------- UTF-8 file operations --------------------------------------------------
+
+#ifdef _WIN32
+// convert UTF-8 string to newly allocated wide string; caller must free
+static wchar_t* utf8ToWide(const char* str) {
+  if (!str) {
+    return NULL;
+  }
+  int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, str, -1, NULL, 0);
+  if (wlen == 0) {
+    return NULL;
+  }
+  wchar_t* wstr = (wchar_t*)malloc(wlen * sizeof(wchar_t));
+  if (!wstr) {
+    return NULL;
+  }
+  MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, str, -1, wstr, wlen);
+  return wstr;
+}
+#endif
+
+
+// open file with UTF-8 filename support
+FILE* mju_fopen(const char* filename, const char* mode) {
+#ifdef _WIN32
+  wchar_t* wfilename = utf8ToWide(filename);
+  wchar_t* wmode = utf8ToWide(mode);
+  FILE* fp = (wfilename && wmode) ? _wfopen(wfilename, wmode) : NULL;
+  free(wfilename);
+  free(wmode);
+  return fp;
+#else
+  return fopen(filename, mode);
+#endif
+}
+
+
+// stat file with UTF-8 filename support
+int mju_stat(const char* filename, struct stat* file_stat) {
+#if defined(_WIN32) && !defined(__MINGW32__)
+  wchar_t* wfilename = utf8ToWide(filename);
+  if (!wfilename) {
+    return -1;
+  }
+  struct _stat* wfile_stat = (struct _stat*)file_stat;
+  int result = _wstat(wfilename, wfile_stat);
+  free(wfilename);
+  return result;
+#else
+  return stat(filename, file_stat);
+#endif
+}
 
 
 //------------------------------ malloc and free ---------------------------------------------------
@@ -47,7 +97,7 @@ MJAPI void* (*mju_user_malloc) (size_t) = 0;
 MJAPI void (*mju_user_free) (void*) = 0;
 
 // cross-platform aligned malloc
-static inline void* mju_alignedMalloc(size_t size, size_t align) {
+static inline void* alignedMalloc(size_t size, size_t align) {
 #ifdef _WIN32
   return _aligned_malloc(size, align);
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
@@ -55,8 +105,9 @@ static inline void* mju_alignedMalloc(size_t size, size_t align) {
 #endif
 }
 
+
 // cross-platform aligned free
-static inline void mju_alignedFree(void* ptr) {
+static inline void alignedFree(void* ptr) {
 #ifdef _WIN32
   _aligned_free(ptr);
 #else
@@ -64,18 +115,49 @@ static inline void mju_alignedFree(void* ptr) {
 #endif
 }
 
+
+// bypass CFI when calling mju_user_malloc
+mjNO_SANITIZE_CFI static void* callUserMalloc(size_t size) {
+  return mju_user_malloc(size);
+}
+
+
+// bypass CFI when calling mju_user_free
+mjNO_SANITIZE_CFI static void callUserFree(void* ptr) {
+  mju_user_free(ptr);
+}
+
+
+// bypass CFI when calling mju_user_error
+mjNO_SANITIZE_CFI static void callUserError(const char* msg) {
+  mju_user_error(msg);
+}
+
+
+// bypass CFI when calling mju_user_warning
+mjNO_SANITIZE_CFI static void callUserWarning(const char* msg) {
+  mju_user_warning(msg);
+}
+
+
+// bypass CFI when invoking a log handler
+mjNO_SANITIZE_CFI static void callLogHandler(mjfLogHandler handler, const mjLogMessage* msg) {
+  handler(msg);
+}
+
+
 // allocate memory; byte-align on 64; pad size to multiple of 64
 void* mju_malloc(size_t size) {
   void* ptr = 0;
 
   if (mju_user_malloc) {
-    ptr = mju_user_malloc(size);
+    ptr = callUserMalloc(size);
   } else {
     if (size > 0 && (size % 64)) {
       size += 64 - (size % 64);
     }
     if (size > 0) {
-      ptr = mju_alignedMalloc(size, 64);
+      ptr = alignedMalloc(size, 64);
     }
   }
 
@@ -85,13 +167,14 @@ void* mju_malloc(size_t size) {
   return ptr;
 }
 
+
 // free memory
 void mju_free(void* ptr) {
   if (!ptr) return;
   if (mju_user_free) {
-    mju_user_free(ptr);
+    callUserFree(ptr);
   } else {
-    mju_alignedFree(ptr);
+    alignedFree(ptr);
   }
 }
 
@@ -99,7 +182,7 @@ void mju_free(void* ptr) {
 //------------------------------ logging configuration and handlers --------------------------------
 
 // global log handler
-static mjfLogHandler global_log_handler = mju_defaultLogHandler;
+static mjfLogHandler global_log_handler = defaultLogHandler;
 
 // legacy error/warning handlers (deprecated)
 MJAPI void (*mju_user_error) (const char*) = 0;
@@ -115,11 +198,12 @@ static mjtBool env_init_done = 0;     // set after log_config init completes
 
 // parse MUJOCO_LOG_TOPICS env var to seed initial topic bitmask
 // example: MUJOCO_LOG_TOPICS="time_stp,sleep"
-static void mju_initLogTopicsFromEnv(void) {
+static void initLogTopicsFromEnv(void) {
   const char* env = getenv("MUJOCO_LOG_TOPICS");
   if (!env) return;
 
-  // mjTOPIC_X enum names with the mjTOPIC_ prefix stripped and lowercased; keep in sync with mjtLogTopic
+  // mjTOPIC_X enum names with the mjTOPIC_ prefix stripped and lowercased;
+  // keep in sync with mjtLogTopic
   static const char* topic_names[mjNTOPIC] = {"time_stp", "time_cmp", "sleep"};
   char buf[256];
   strncpy(buf, env, sizeof(buf) - 1);
@@ -148,12 +232,13 @@ static void mju_initLogTopicsFromEnv(void) {
   }
 }
 
+
 // private pointer getter encapsulates lazy init with zero copy overhead
-static const mjLogConfig* mju_getLogConfigPtr(void) {
+static const mjLogConfig* getLogConfigPtr(void) {
   if (!mj_atomic_load_bool(&env_init_done)) {
     // atomically claim right to initialize; only one thread gets old value 0
     if (!mj_atomic_exchange_bool(&env_init_claimed, 1)) {
-      mju_initLogTopicsFromEnv();
+      initLogTopicsFromEnv();
       mj_atomic_store_bool(&env_init_done, 1);
     } else {
       // another thread is initializing; spin until it completes
@@ -169,24 +254,28 @@ static const mjLogConfig* mju_getLogConfigPtr(void) {
   return &log_config;
 }
 
+
 // check whether an info topic is enabled
 mjtBool mju_isTopicEnabled(int topic) {
   if (!topic) return 1;
-  const mjLogConfig* cfg = mju_getLogConfigPtr();
+  const mjLogConfig* cfg = getLogConfigPtr();
   return ((cfg->topics & (1 << (topic - 1))) != 0);
 }
+
 
 // set the active log handler; return the previous handler
 mjfLogHandler mju_setLogHandler(mjfLogHandler handler) {
   mjfLogHandler prev = global_log_handler;
-  global_log_handler = handler ? handler : mju_defaultLogHandler;
+  global_log_handler = handler ? handler : defaultLogHandler;
   return prev;
 }
 
+
 // get default handler configuration
 mjLogConfig mju_getLogConfig(void) {
-  return *mju_getLogConfigPtr();
+  return *getLogConfigPtr();
 }
+
 
 // set default handler configuration
 void mju_setLogConfig(mjLogConfig config) {
@@ -195,15 +284,16 @@ void mju_setLogConfig(mjLogConfig config) {
   mj_atomic_store_bool(&env_init_done, 1);
 }
 
+
 // restore default processing
 void mju_clearHandlers(void) {
-  global_log_handler = mju_defaultLogHandler;
+  global_log_handler = defaultLogHandler;
   log_config = (mjLogConfig){.logto_console = true,
                              .logto_file = true,
                              .logfile = "MUJOCO_LOG.TXT",
                              .topics = 0};
   mj_atomic_store_bool(&env_init_claimed, 1);
-  mju_initLogTopicsFromEnv();
+  initLogTopicsFromEnv();
   mj_atomic_store_bool(&env_init_done, 1);
 
   mju_user_error = 0;
@@ -212,8 +302,9 @@ void mju_clearHandlers(void) {
   mju_user_free = 0;
 }
 
+
 // fill buffer with formatted local time string (thread-safe)
-static void mju_localTimeStr(char* buf, int buf_sz) {
+static void localTimeStr(char* buf, int buf_sz) {
   time_t rawtime;
   struct tm timeinfo;
   time(&rawtime);
@@ -231,15 +322,16 @@ static void mju_localTimeStr(char* buf, int buf_sz) {
   strftime(buf, buf_sz, "%c", &timeinfo);
 }
 
+
 // write formatted message to stream
-static void mju_fprint_message(FILE* stream, const char* timestr,
-                               const mjLogMessage* msg) {
+static void fprintMessage(FILE* stream, const char* timestr,
+                          const mjLogMessage* msg) {
   const char* type = msg->level == mjLOG_ERROR   ? "ERROR" :
                      msg->level == mjLOG_WARNING ? "WARNING" :
                      msg->level == mjLOG_INFO    ? "INFO" : "DEBUG";
   fprintf(stream, "%s", type);
   if (msg->func) fprintf(stream, " %s", msg->func);
-  if (msg->file && msg->line) fprintf(stream, " (%s:%d)", BaseName(msg->file), msg->line);
+  if (msg->file && msg->line) fprintf(stream, " (%s:%d)", mju_baseName(msg->file), msg->line);
   if (timestr[0]) fprintf(stream, " %s", timestr);
   fprintf(stream, ": %s\n", msg->subject);
   if (msg->body) fprintf(stream, "%s\n", msg->body);
@@ -248,8 +340,9 @@ static void mju_fprint_message(FILE* stream, const char* timestr,
   if (msg->level != mjLOG_DEBUG) fprintf(stream, "\n");
 }
 
+
 // format legacy adapter string: "func: subject" or just "subject"
-static const char* mju_legacy_text(const mjLogMessage* msg, char* buf, int bufsz) {
+static const char* legacyText(const mjLogMessage* msg, char* buf, int bufsz) {
   if (msg->func) {
     snprintf(buf, bufsz, "%s: %s", msg->func, msg->subject);
     return buf;
@@ -257,9 +350,10 @@ static const char* mju_legacy_text(const mjLogMessage* msg, char* buf, int bufsz
   return msg->subject;
 }
 
+
 // default log handler: topic filtering, console/file output, legacy compat, exit on error
-static void mju_defaultLogHandler(const mjLogMessage* msg) {
-  const mjLogConfig* cfg = mju_getLogConfigPtr();
+static void defaultLogHandler(const mjLogMessage* msg) {
+  const mjLogConfig* cfg = getLogConfigPtr();
 
   if ((msg->level == mjLOG_INFO || msg->level == mjLOG_DEBUG) && !mju_isTopicEnabled(msg->topic)) {
     return;
@@ -267,32 +361,32 @@ static void mju_defaultLogHandler(const mjLogMessage* msg) {
 
   if (msg->level == mjLOG_ERROR && mju_user_error) {
     char buf[2048];
-    mju_user_error(mju_legacy_text(msg, buf, sizeof(buf)));
+    callUserError(legacyText(msg, buf, sizeof(buf)));
     return;
   }
 
   if (msg->level == mjLOG_WARNING && mju_user_warning) {
     char buf[2048];
-    mju_user_warning(mju_legacy_text(msg, buf, sizeof(buf)));
+    callUserWarning(legacyText(msg, buf, sizeof(buf)));
     return;
   }
 
   char timestr[64] = "";
   if (msg->timestamp || (cfg->logto_file && cfg->logfile[0])) {
-    mju_localTimeStr(timestr, sizeof(timestr));
+    localTimeStr(timestr, sizeof(timestr));
   }
 
   if (cfg->logto_file && cfg->logfile[0]) {
-    FILE* fp = fopen(cfg->logfile, "a+t");
+    FILE* fp = mju_fopen(cfg->logfile, "a+t");
     if (fp) {
-      mju_fprint_message(fp, timestr, msg);
+      fprintMessage(fp, timestr, msg);
       fclose(fp);
     }
   }
 
   if (cfg->logto_console) {
     FILE* stream = (msg->level >= mjLOG_WARNING) ? stderr : stdout;
-    mju_fprint_message(stream, msg->timestamp ? timestr : "", msg);
+    fprintMessage(stream, msg->timestamp ? timestr : "", msg);
   }
 
   if (msg->level == mjLOG_ERROR) {
@@ -310,9 +404,10 @@ static mjTHREADLOCAL mjfLogHandler _mjPRIVATE_tls_log_handler = NULL;
 static mjTHREADLOCAL bool in_log = false;
 
 // dispatch to active handler (TLS > global)
-static inline mjfLogHandler mju_activeHandler(void) {
+static inline mjfLogHandler activeHandler(void) {
   return _mjPRIVATE_tls_log_handler ? _mjPRIVATE_tls_log_handler : global_log_handler;
 }
+
 
 // dispatch a structured log message to the active handler
 void mju_message(const mjLogMessage* msg) {
@@ -323,26 +418,30 @@ void mju_message(const mjLogMessage* msg) {
   // around the call because longjmp would leave it permanently true on this thread
   if (msg->level != mjLOG_ERROR) {
     in_log = true;
-    mju_activeHandler()(msg);
+    callLogHandler(activeHandler(), msg);
     in_log = false;
   } else {
-    mju_activeHandler()(msg);
+    callLogHandler(activeHandler(), msg);
   }
 }
 
-void mju_error_v(const char* msg, va_list args) {
+
+// log a formatted fatal error message from a va_list and exit
+static void mju_error_v(const char* msg, va_list args) {
   mjLogMessage m = {.level = mjLOG_ERROR};
   vsnprintf(m.subject, sizeof(m.subject), msg, args);
   mju_message(&m);
 }
 
-// write message to logfile and console, pause and exit
+
+// write message to logfile and console, and exit
 void mju_error(const char* msg, ...) {
   va_list args;
   va_start(args, msg);
   mju_error_v(msg, args);
   va_end(args);
 }
+
 
 // write message to logfile and console
 void mju_warning(const char* msg, ...) {
@@ -354,6 +453,7 @@ void mju_warning(const char* msg, ...) {
   mju_message(&m);
 }
 
+
 // log an info message
 void mju_info(int topic, const char* msg, ...) {
   mjLogMessage m = {.level = mjLOG_INFO, .topic = topic};
@@ -364,12 +464,13 @@ void mju_info(int topic, const char* msg, ...) {
   mju_message(&m);
 }
 
+
 // (deprecated) write datetime, type: message to MUJOCO_LOG.TXT
 void mju_writeLog(const char* type, const char* msg) {
   char timestr[64];
-  mju_localTimeStr(timestr, sizeof(timestr));
+  localTimeStr(timestr, sizeof(timestr));
 
-  FILE* fp = fopen("MUJOCO_LOG.TXT", "a+t");
+  FILE* fp = mju_fopen("MUJOCO_LOG.TXT", "a+t");
   if (fp) {
     fprintf(fp, "%s\n%s: %s\n\n", timestr, type, msg);
     fclose(fp);

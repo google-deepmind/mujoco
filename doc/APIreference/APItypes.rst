@@ -297,6 +297,16 @@ Equality constraint types. These values are used in ``m->eq_type``.
 .. mujoco-include:: mjtEq
 
 
+.. _mjtTendon:
+
+mjtTendon
+~~~~~~~~~
+
+Tendon types. These values are used in ``m->tendon_type``.
+
+.. mujoco-include:: mjtTendon
+
+
 .. _mjtWrap:
 
 mjtWrap
@@ -305,6 +315,17 @@ mjtWrap
 Tendon wrapping object types. These values are used in ``m->wrap_type``.
 
 .. mujoco-include:: mjtWrap
+
+
+.. _mjtTendonRef:
+
+mjtTendonRef
+~~~~~~~~~~~~
+
+Reference tension location for :ref:`capstan friction<CCapstan>` on spatial tendons. These values are used in
+``m->tendon_tensionref``.
+
+.. mujoco-include:: mjtTendonRef
 
 
 .. _mjtTrn:
@@ -480,6 +501,26 @@ mjtFlexSelf
 Types of flex self-collisions midphase.
 
 .. mujoco-include:: mjtFlexSelf
+
+
+.. _mjtFricMix:
+
+mjtFricMix
+~~~~~~~~~~
+
+Friction mixing rules for equal-priority contact pairs. Used in ``m->opt.fricmix``.
+
+.. mujoco-include:: mjtFricMix
+
+
+.. _mjtSolMix:
+
+mjtSolMix
+~~~~~~~~~
+
+Solver parameter mixing rules for equal-priority contact pairs. Used in ``m->opt.solmix``.
+
+.. mujoco-include:: mjtSolMix
 
 
 .. _mjtSDFType:
@@ -834,6 +875,66 @@ mjrDrawMode
 High-level control for how to draw objects in the scene for Filament rendering.
 
 .. mujoco-include:: mjrDrawMode
+
+
+.. _mjrQuality:
+
+mjrQuality
+~~~~~~~~~~
+
+Rendering quality level that affects performance and visual fidelity for different options.
+
+.. mujoco-include:: mjrQuality
+
+
+.. _mjrToneMapper:
+
+mjrToneMapper
+~~~~~~~~~~~~~
+
+Tone mapping operators available to use for color grading during post-processing.
+
+.. mujoco-include:: mjrToneMapper
+
+
+.. _mjrShadowType:
+
+mjrShadowType
+~~~~~~~~~~~~~
+
+Types of shadow algorithms available to use.
+
+.. mujoco-include:: mjrShadowType
+
+
+.. _mjrAmbientOcclusionType:
+
+mjrAmbientOcclusionType
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Types of ambient occlusion algorithms available to use.
+
+.. mujoco-include:: mjrAmbientOcclusionType
+
+
+.. _mjrDitheringType:
+
+mjrDitheringType
+~~~~~~~~~~~~~~~~
+
+Types of dithering algorithms available to use.
+
+.. mujoco-include:: mjrDitheringType
+
+
+.. _mjrWireframeMode:
+
+mjrWireframeMode
+~~~~~~~~~~~~~~~~
+
+Wireframe rendering modes.
+
+.. mujoco-include:: mjrWireframeMode
 
 
 .. _tyUIEnums:
@@ -1678,6 +1779,175 @@ mjrfFrameStats
 Information about a single frame of rendering.
 
 .. mujoco-include:: mjrfFrameStats
+
+
+.. _mjrfAmbientOcclusionOpts:
+
+mjrfAmbientOcclusionOpts
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Rendering options for ambient occlusion. Ambient occlusion is a rendering effect that simulates the blocking of ambient
+light in small spaces.
+
+.. mujoco-include:: mjrfAmbientOcclusionOpts
+
+
+.. _mjrfAntialiasingOpts:
+
+mjrfAntialiasingOpts
+~~~~~~~~~~~~~~~~~~~~
+
+Rendering options for antialiasing used to reduce or eliminate the jagged appearance of lines and edges in a rendered
+image.
+
+.. mujoco-include:: mjrfAntialiasingOpts
+
+
+.. _mjrfBloomOpts:
+
+mjrfBloomOpts
+~~~~~~~~~~~~~
+
+Rendering options for bloom effects. This effect simulates the scattering of intense lights by cameras or the human eye.
+
+.. mujoco-include:: mjrfBloomOpts
+
+
+.. _mjrfColorGradingOpts:
+
+mjrfColorGradingOpts
+~~~~~~~~~~~~~~~~~~~~
+
+Rendering options for color grading (e.g. tone mapping, color correction, etc.). Color grading allows you to adjust the
+final appearance of a rendered image by adjusting parameters such as exposure, contrast, saturation, and white
+balance. It also determines how the HDR (high dynamic range) colours processed by the GPU are converted to LDR (low
+dynamic range) colours that can be displayed on a monitor.
+
+.. mujoco-include:: mjrfColorGradingOpts
+
+
+.. _mjrfDepthOfFieldOpts:
+
+mjrfDepthOfFieldOpts
+~~~~~~~~~~~~~~~~~~~~
+
+Rendering options for depth of field effects for simulating camera focus.
+
+.. mujoco-include:: mjrfDepthOfFieldOpts
+
+
+.. _mjrfDitheringOpts:
+
+mjrfDitheringOpts
+~~~~~~~~~~~~~~~~~
+
+Rendering options for dithering effects. Helps improve smoothness of gradients by adding noise into the final rendered
+image.
+
+.. mujoco-include:: mjrfDitheringOpts
+
+
+.. _mjrfFogOpts:
+
+mjrfFogOpts
+~~~~~~~~~~~
+
+Rendering options for fog effects which can help with depth perception and reduces any "popping" of distance objects.
+
+.. mujoco-include:: mjrfFogOpts
+
+
+.. _mjrfHazeOpts:
+
+mjrfHazeOpts
+~~~~~~~~~~~~
+
+Rendering options for haze effects. The haze is a special effect that can be added infinite planes such that they blend
+nicely with the skybox.
+
+.. mujoco-include:: mjrfHazeOpts
+
+
+.. _mjrfHeadlightOpts:
+
+mjrfHeadlightOpts
+~~~~~~~~~~~~~~~~~
+
+Rendering options for the headlight. The headlight is a special "extra" light that can be used to inspect areas of the
+scene that are dimly lit.
+
+.. mujoco-include:: mjrfHeadlightOpts
+
+
+.. _mjrfMaterialOpts:
+
+mjrfMaterialOpts
+~~~~~~~~~~~~~~~~
+
+Rendering options for configuring how the shader materials interpret material properties such as color, specularity,
+etc.
+
+.. mujoco-include:: mjrfMaterialOpts
+
+
+.. _mjrfReflectionOpts:
+
+mjrfReflectionOpts
+~~~~~~~~~~~~~~~~~~
+
+Rendering options for reflections. Reflections can only be applied to planes with that have a reflective material.
+
+.. mujoco-include:: mjrfReflectionOpts
+
+
+.. _mjrfShadowOpts:
+
+mjrfShadowOpts
+~~~~~~~~~~~~~~
+
+Rendering options for shadows including whether to use hard or soft shadows.
+
+.. mujoco-include:: mjrfShadowOpts
+
+
+.. _mjrfSkyboxOpts:
+
+mjrfSkyboxOpts
+~~~~~~~~~~~~~~
+
+Rendering options for the skybox.
+
+.. mujoco-include:: mjrfSkyboxOpts
+
+
+.. _mjrfVignetteOpts:
+
+mjrfVignetteOpts
+~~~~~~~~~~~~~~~~
+
+Rendering options for vignette effects which darkens the edges of an image similar to a camera lens.
+
+.. mujoco-include:: mjrfVignetteOpts
+
+
+.. _mjrfWireframeOpts:
+
+mjrfWireframeOpts
+~~~~~~~~~~~~~~~~~
+
+Rendering options for wireframe rendering.
+
+.. mujoco-include:: mjrfWireframeOpts
+
+
+.. _mjrfRenderOpts:
+
+mjrfRenderOpts
+~~~~~~~~~~~~~~
+
+All rendering options combined into a single struct.
+
+.. mujoco-include:: mjrfRenderOpts
 
 
 .. _tyUIStructure:
@@ -2603,3 +2873,48 @@ the fields is as follows:
 
 ``face_globalid[3*numface]``
    For each face of the convex hull, this contains the indices of the three vertices in the full mesh
+
+.. _tyNotesEqData:
+
+Equality data
+^^^^^^^^^^^^^
+
+Each equality constraint has :ref:`mjNEQDATA<glNumericSizes>` real-valued parameters in ``mjModel.eq_data`` (and in
+``mjsEquality.data`` before compilation). Their meaning depends on the constraint type ``eq_type`` and, for connect and
+weld constraints, on whether they are defined between bodies or sites (``eq_objtype``). Entries not listed below are
+unused.
+
+``mjEQ_CONNECT``:
+  ``data[0-2]``: Anchor point in the frame of body1 (:ref:`anchor<equality-connect-anchor>`).
+
+  ``data[3-5]``: The same point in the frame of body2, computed by :ref:`mj_setConst`.
+
+  Connect constraints between sites use no data.
+
+``mjEQ_WELD``:
+  ``data[0-2]``: Weld point in the frame of body2 (:ref:`anchor<equality-weld-anchor>`).
+
+  ``data[3-5]``: Position of the weld point in the frame of body1 (position part of
+  :ref:`relpose<equality-weld-relpose>`).
+
+  ``data[6-9]``: Orientation of body2 relative to body1 (quaternion part of :ref:`relpose<equality-weld-relpose>`).
+
+  ``data[10]``: :ref:`torquescale<equality-weld-torquescale>`.
+
+  ``data[11]``: Nonzero if :ref:`mj_setConst` computes ``data[3-9]`` from the configuration ``qpos0``. The compiler sets
+  it for welds between bodies without a specified :at:`relpose`. To set the relative pose of such a weld directly,
+  zero ``data[11]`` first, otherwise :ref:`mj_setConst` overwrites it.
+
+  Weld constraints between sites use only ``data[10]``.
+
+``mjEQ_JOINT``, ``mjEQ_TENDON``:
+  ``data[0-4]``: Coefficients :math:`a_0 \ldots a_4` of the quartic polynomial coupling the two coordinates
+  (:ref:`polycoef<equality-joint-polycoef>`). The reference values :math:`y_0, x_0` are taken from ``qpos0`` for
+  joints and ``tendon_length0`` for tendons. If there is no second object, only :math:`a_0` is used.
+
+``mjEQ_FLEX``:
+  No data.
+
+``mjEQ_FLEXSTRAIN``:
+  ``data[0-2]``: Grid index of the constrained cell (:ref:`cell<equality-flexstrain-cell>`). For shell flexes,
+  ``data[0]`` is the index of the constrained face and ``data[1-2]`` are -1.

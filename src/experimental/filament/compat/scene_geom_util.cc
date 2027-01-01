@@ -14,8 +14,6 @@
 
 #include "experimental/filament/compat/scene_geom_util.h"
 
-#include <cmath>
-#include <cstdint>
 #include <cstring>
 #include <memory>
 
@@ -101,8 +99,20 @@ static void PrepareGeomMeshes(mjrfRenderable* renderable, const mjvGeom& geom,
       mjrf_setRenderableGeomMesh(renderable, geom_type, nstack, nslice, nquad);
       mjrf_setRenderableSize(renderable, geom.size);
       break;
+    case mjGEOM_DISC: {
+      // Discs are unit annuli with the inner radius baked into the mesh, so
+      // only scale the xy-plane by the outer radius.
+      const float r_out = geom.size[0];
+      const float inner = r_out > 0 ? geom.size[1] / r_out : 0.0f;
+      mjrf_setRenderableMesh(
+          renderable, scene_objs->GetDiscMesh(inner, nslice, nquad), 0, 0);
+      const float size[3] = {r_out, r_out, 1.0f};
+      mjrf_setRenderableSize(renderable, size);
+      break;
+    }
     case mjGEOM_FLEX:
-      mjrf_setRenderableMesh(renderable, scene_objs->GetFlexMesh(geom.objid), 0, 0);
+      mjrf_setRenderableMesh(
+          renderable, scene_objs->GetFlexMesh(geom.objid, geom.dataid), 0, 0);
       // Flexes are defined in global space.
       std::memset(position, 0, sizeof(position));
       std::memset(rotation, 0, sizeof(rotation));
@@ -174,7 +184,9 @@ static void UpdateGeomMaterial(mjrfRenderable* renderable, const mjvGeom& geom,
     material.roughness = model->mat_roughness[geom.matid];
   }
 
-  material.segmentation_id = geom.segid;
+  // Filament segmentation ids are 1-based (0 is the background), matching the
+  // classic renderer's mjRND_IDCOLOR, which colors each geom by segid + 1.
+  material.segmentation_id = geom.segid + 1;
 
   // Assume an emissive object is a selected object.
   if (geom.emission > 0 && geom.emission == model->vis.global.glow) {
@@ -210,26 +222,7 @@ static void UpdateGeomMaterial(mjrfRenderable* renderable, const mjvGeom& geom,
 
       const bool is_infinite_plane =
           geom.type == mjGEOM_PLANE && (geom.size[0] <= 0 || geom.size[1] <= 0);
-      if (is_infinite_plane) {
-        const float plane_scale = static_cast<float>(mjMAXPLANEGRID) / 2.0f;
-
-        const float dot_pos_axis_x = geom.pos[0] * geom.mat[0] +
-                                     geom.pos[1] * geom.mat[3] +
-                                     geom.pos[2] * geom.mat[6];
-        const float dot_pos_axis_y = geom.pos[0] * geom.mat[1] +
-                                     geom.pos[1] * geom.mat[4] +
-                                     geom.pos[2] * geom.mat[7];
-
-        material.uv_scale[0] *= plane_scale;
-        material.uv_scale[1] *= plane_scale;
-        // The vertex UVs in PlaneBuilder are u0 = 0.5*x + 0.5, v0 = -0.5*y + 0.5.
-        // To keep the world-space texture coordinate u = 0.5*worldX*texrepeat - 0.5
-        // independent of the snapped geomPos, uv_offset must compensate by 0.5*dot_pos.
-        material.uv_offset[0] =
-            (0.5f * dot_pos_axis_x - 0.5f * plane_scale) * tex_repeat[0] - 0.5f;
-        material.uv_offset[1] =
-            (-0.5f * dot_pos_axis_y - 0.5f * plane_scale) * tex_repeat[1] - 0.5f;
-      } else {
+      if (!is_infinite_plane) {
         if ((geom.type == mjGEOM_HFIELD || geom.type == mjGEOM_MESH ||
              geom.type == mjGEOM_SDF) &&
             geom.dataid >= 0 && !geom.texcoord) {
@@ -248,8 +241,10 @@ static void UpdateGeomMaterial(mjrfRenderable* renderable, const mjvGeom& geom,
           if (geom.size[0] > 0) {
             material.uv_scale[0] *= geom.size[0];
           }
-          if (geom.size[1] > 0) {
-            material.uv_scale[1] *= geom.size[1];
+          const float size1 =
+              geom.type == mjGEOM_DISC ? geom.size[0] : geom.size[1];
+          if (size1 > 0) {
+            material.uv_scale[1] *= size1;
           }
         }
       }
@@ -257,8 +252,10 @@ static void UpdateGeomMaterial(mjrfRenderable* renderable, const mjvGeom& geom,
       // For cube maps, if `tex_uniform` is true, then scale the texture so that
       // it covers a 1x1 area of world space rather than the area of the object.
       if (tex_uniform) {
+        const float size1 =
+            geom.type == mjGEOM_DISC ? geom.size[0] : geom.size[1];
         material.uv_scale[0] = 1.0f / (geom.size[0] ? geom.size[0] : 1.0f);
-        material.uv_scale[1] = 1.0f / (geom.size[1] ? geom.size[1] : 1.0f);
+        material.uv_scale[1] = 1.0f / (size1 ? size1 : 1.0f);
         material.uv_scale[2] = 1.0f / (geom.size[2] ? geom.size[2] : 1.0f);
       }
     }
@@ -278,6 +275,7 @@ UniquePtr<mjrfRenderable> CreateGeomRenderable(const mjvGeom& geom,
                                                SceneObjects* scene_objs) {
   mjrfRenderableParams params;
   mjrf_defaultRenderableParams(&params);
+  params.cast_shadow = geom.castshadow;
   auto renderable = CreateRenderable(ctx, params);
   PrepareGeomMeshes(renderable.get(), geom, model_objs, scene_objs);
   UpdateGeomMaterial(renderable.get(), geom, model_objs);

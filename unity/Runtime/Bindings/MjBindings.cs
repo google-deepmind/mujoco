@@ -35,6 +35,7 @@ public const bool MUJOCO_HELPER_DLL_IMPORT = true;
 public const bool MUJOCO_HELPER_DLL_EXPORT = true;
 public const bool MJAPI = true;
 public const bool MJLOCAL = true;
+public const bool MJRFAPI = true;
 public const bool THIRD_PARTY_MUJOCO_MJMACRO_H_ = true;
 public const bool THIRD_PARTY_MUJOCO_MJMODEL_H_ = true;
 public const double mjMINMU = 1e-05;
@@ -43,6 +44,7 @@ public const double mjMAXIMP = 0.9999;
 public const int mjMAXCONPAIR = 50;
 public const int mjMAXTREEDEPTH = 50;
 public const int mjMAXFLEXNODES = 27;
+public const int mjMAXCAPBEND = 8;
 public const int mjMINAWAKE = 10;
 public const int mjNEQDATA = 12;
 public const int mjNDYN = 10;
@@ -53,6 +55,7 @@ public const int mjNREF = 2;
 public const int mjNIMP = 5;
 public const int mjNPOLY = 2;
 public const int mjNSENS = 3;
+public const int mjNDISTCOEF = 8;
 public const int mjNSOLVER = 200;
 public const int mjNISLAND = 20;
 public const bool THIRD_PARTY_MUJOCO_INCLUDE_MJPLUGIN_H_ = true;
@@ -122,7 +125,7 @@ public const int mjSC_IN = 1;
 public const int mjSC_OUT = 2;
 public const int mjSC_INOUT = 3;
 public const bool THIRD_PARTY_MUJOCO_MUJOCO_H_ = true;
-public const int mjVERSION_HEADER = 3017001;
+public const int mjVERSION_HEADER = 4002001;
 
 
 // ------------------------------------Enums------------------------------------
@@ -157,7 +160,9 @@ public enum mjtEnableBit : int{
   mjENBL_SLEEP = 16,
   mjENBL_DIAGEXACT = 32,
   mjENBL_IPC = 64,
-  mjNENABLE = 7,
+  mjENBL_SPECULATIVE = 128,
+  mjENBL_PRIMALNOSLIP = 256,
+  mjNENABLE = 9,
 }
 public enum mjtJoint : int{
   mjJNT_FREE = 0,
@@ -185,11 +190,13 @@ public enum mjtGeom : int{
   mjGEOM_SKIN = 106,
   mjGEOM_LABEL = 107,
   mjGEOM_TRIANGLE = 108,
+  mjGEOM_DISC = 109,
   mjGEOM_NONE = 1001,
 }
 public enum mjtProjection : int{
   mjPROJ_PERSPECTIVE = 0,
   mjPROJ_ORTHOGRAPHIC = 1,
+  mjPROJ_FISHEYE = 2,
 }
 public enum mjtCamLight : int{
   mjCAMLIGHT_FIXED = 0,
@@ -258,6 +265,15 @@ public enum mjtEq : int{
   mjEQ_FLEXSTRAIN = 6,
   mjEQ_DISTANCE = 7,
 }
+public enum mjtTendon : int{
+  mjTENDON_FIXED = 0,
+  mjTENDON_SPATIAL = 1,
+}
+public enum mjtTendonRef : int{
+  mjTENREF_MEAN = 0,
+  mjTENREF_FIRST = 1,
+  mjTENREF_LAST = 2,
+}
 public enum mjtWrap : int{
   mjWRAP_NONE = 0,
   mjWRAP_JOINT = 1,
@@ -265,6 +281,7 @@ public enum mjtWrap : int{
   mjWRAP_SITE = 3,
   mjWRAP_SPHERE = 4,
   mjWRAP_CYLINDER = 5,
+  mjWRAP_SPOOL = 6,
 }
 public enum mjtTrn : int{
   mjTRN_JOINT = 0,
@@ -467,6 +484,15 @@ public enum mjtFlexSelf : int{
   mjFLEXSELF_SAP = 3,
   mjFLEXSELF_AUTO = 4,
 }
+public enum mjtFricMix : int{
+  mjFRICMIX_MAX = 0,
+  mjFRICMIX_GEOMETRIC = 1,
+  mjFRICMIX_MIN = 2,
+}
+public enum mjtSolMix : int{
+  mjSOLMIX_AVERAGE = 0,
+  mjSOLMIX_SERIES = 1,
+}
 public enum mjtSDFType : int{
   mjSDFTYPE_SINGLE = 0,
   mjSDFTYPE_INTERSECTION = 1,
@@ -488,11 +514,12 @@ public enum mjtState : int{
   mjSTATE_MOCAP_QUAT = 2048,
   mjSTATE_USERDATA = 4096,
   mjSTATE_PLUGIN = 8192,
-  mjNSTATE = 14,
-  mjSTATE_PHYSICS = 30,
-  mjSTATE_FULLPHYSICS = 8223,
+  mjSTATE_PLASTIC = 16384,
+  mjNSTATE = 15,
+  mjSTATE_PHYSICS = 16414,
+  mjSTATE_FULLPHYSICS = 24607,
   mjSTATE_USER = 8128,
-  mjSTATE_INTEGRATION = 16383,
+  mjSTATE_INTEGRATION = 32767,
 }
 public enum mjtConstraint : int{
   mjCNSTR_EQUALITY = 0,
@@ -503,6 +530,7 @@ public enum mjtConstraint : int{
   mjCNSTR_CONTACT_FRICTIONLESS = 5,
   mjCNSTR_CONTACT_PYRAMIDAL = 6,
   mjCNSTR_CONTACT_ELLIPTIC = 7,
+  mjCNSTR_FRICTION_CAPSTAN = 8,
 }
 public enum mjtConstraintState : int{
   mjCNSTRSTATE_SATISFIED = 0,
@@ -592,12 +620,25 @@ public enum mjtBuiltin : int{
   mjBUILTIN_GRADIENT = 1,
   mjBUILTIN_CHECKER = 2,
   mjBUILTIN_FLAT = 3,
+  mjBUILTIN_PERLIN = 4,
+  mjBUILTIN_WAVES = 5,
+  mjBUILTIN_PYRAMID = 6,
+  mjBUILTIN_RAMP = 7,
+  mjBUILTIN_DOME = 8,
+  mjBUILTIN_VORONOI = 9,
+  mjBUILTIN_VORONOI_EDGE = 10,
+  mjBUILTIN_VORONOI_CELL = 11,
+  mjBUILTIN_DUNES = 12,
+  mjBUILTIN_BRICK = 13,
+  mjBUILTIN_CRATERS = 14,
+  mjBUILTIN_UNIFORM = 15,
 }
 public enum mjtMark : int{
   mjMARK_NONE = 0,
   mjMARK_EDGE = 1,
   mjMARK_CROSS = 2,
   mjMARK_RANDOM = 3,
+  mjMARK_CONTOUR = 4,
 }
 public enum mjtLimited : int{
   mjLIMITED_FALSE = 0,
@@ -617,6 +658,7 @@ public enum mjtEmbed : int{
   mjEMBED_FALSE = 0,
   mjEMBED_TRUE = 1,
   mjEMBED_AUTO = 2,
+  mjEMBED_RAW = 3,
 }
 public enum mjtInertiaFromGeom : int{
   mjINERTIAFROMGEOM_FALSE = 0,
@@ -755,7 +797,7 @@ public enum mjtVisFlag : int{
   mjVIS_FLEXSKIN = 27,
   mjVIS_BODYBVH = 28,
   mjVIS_MESHBVH = 29,
-  mjVIS_SDFITER = 30,
+  mjVIS_SDF = 30,
   mjNVISFLAG = 31,
 }
 public enum mjtRndFlag : int{
@@ -770,7 +812,9 @@ public enum mjtRndFlag : int{
   mjRND_SEGMENT = 8,
   mjRND_IDCOLOR = 9,
   mjRND_CULL_FACE = 10,
-  mjNRNDFLAG = 11,
+  mjRND_POST_PROCESSING = 11,
+  mjRND_WIREFRAME_OVERLAY = 12,
+  mjNRNDFLAG = 13,
 }
 public enum mjtStereo : int{
   mjSTEREO_NONE = 0,
@@ -958,6 +1002,8 @@ public unsafe struct mjOption_ {
   public int disableactuator;
   public int sdf_initpoints;
   public int sdf_iterations;
+  public int fricmix;
+  public int solmix;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1111,20 +1157,21 @@ public unsafe struct mjModel_ {
   public UInt64 nflexelemdata;
   public UInt64 nflexstiffness;
   public UInt64 nflexbending;
-  public UInt64 nefm0dof;
-  public UInt64 nefm0L;
   public UInt64 nefmCvert;
   public UInt64 nflexelemedge;
   public UInt64 nflexshelldata;
+  public UInt64 nflexcell;
+  public UInt64 nflexcagevert;
   public UInt64 nflextexcoord;
   public UInt64 nJfe;
-  public UInt64 nJfv;
   public UInt64 nmesh;
   public UInt64 nmeshvert;
   public UInt64 nmeshnormal;
   public UInt64 nmeshtexcoord;
   public UInt64 nmeshface;
   public UInt64 nmeshgraph;
+  public UInt64 nmeshhullvert;
+  public UInt64 nmeshhullblk;
   public UInt64 nmeshpoly;
   public UInt64 nmeshpolyvert;
   public UInt64 nmeshpolymap;
@@ -1145,6 +1192,8 @@ public unsafe struct mjModel_ {
   public UInt64 ntendon;
   public UInt64 nJten;
   public UInt64 nwrap;
+  public UInt64 ncap;
+  public UInt64 nJtenslip;
   public UInt64 nsensor;
   public UInt64 nnumeric;
   public UInt64 nnumericdata;
@@ -1166,6 +1215,7 @@ public unsafe struct mjModel_ {
   public UInt64 nuser_sensor;
   public UInt64 nnames;
   public UInt64 npaths;
+  public UInt64 nplastic;
   public UInt64 nnames_map;
   public UInt64 nJmom;
   public UInt64 ngravcomp;
@@ -1183,6 +1233,7 @@ public unsafe struct mjModel_ {
   public byte flg_gravcomp;
   public byte flg_surfacevel;
   public byte flg_adhesion;
+  public byte flg_efficiency;
   public mjOption_ opt;
   public mjVisual_ vis;
   public mjStatistic_ stat;
@@ -1232,6 +1283,7 @@ public unsafe struct mjModel_ {
   public int* jnt_bodyid;
   public int* jnt_actuatorid;
   public int* jnt_group;
+  public int* jnt_plasticadr;
   public byte* jnt_limited;
   public byte* jnt_actfrclimited;
   public byte* jnt_actgravcomp;
@@ -1241,6 +1293,7 @@ public unsafe struct mjModel_ {
   public double* jnt_axis;
   public double* jnt_stiffness;
   public double* jnt_stiffnesspoly;
+  public double* jnt_springyield;
   public double* jnt_range;
   public double* jnt_actfrcrange;
   public double* jnt_margin;
@@ -1276,7 +1329,7 @@ public unsafe struct mjModel_ {
   public int* geom_priority;
   public int* geom_plugin;
   public byte* geom_sameframe;
-  public double* geom_solmix;
+  public byte* geom_castshadow;
   public double* geom_solref;
   public double* geom_solimp;
   public double* geom_size;
@@ -1318,6 +1371,7 @@ public unsafe struct mjModel_ {
   public int* cam_output;
   public float* cam_sensorsize;
   public float* cam_intrinsic;
+  public float* cam_distortion;
   public double* cam_user;
   public int* light_mode;
   public int* light_bodyid;
@@ -1345,7 +1399,6 @@ public unsafe struct mjModel_ {
   public int* flex_conaffinity;
   public int* flex_condim;
   public int* flex_priority;
-  public double* flex_solmix;
   public double* flex_solref;
   public double* flex_solimp;
   public double* flex_friction;
@@ -1353,12 +1406,16 @@ public unsafe struct mjModel_ {
   public double* flex_gap;
   public int* flex_selfcollide;
   public int* flex_activelayers;
-  public int* flex_passive;
+  public double* flex_adhesion;
+  public int* flex_adhesionside;
+  public byte* flex_ipc;
   public int* flex_dim;
   public int* flex_matid;
   public int* flex_group;
   public int* flex_interp;
   public int* flex_cellnum;
+  public int* flex_celladr;
+  public int* flex_cagevertadr;
   public int* flex_nodeadr;
   public int* flex_nodenum;
   public int* flex_vertadr;
@@ -1371,15 +1428,18 @@ public unsafe struct mjModel_ {
   public int* flex_stiffnessadr;
   public int* flex_elemedgeadr;
   public int* flex_bendingadr;
+  public int* flex_plasticadr;
+  public int* flex_plasticmode;
   public int* flex_shellnum;
   public int* flex_shelldataadr;
   public int* flex_texcoordadr;
   public int* flex_nodebodyid;
   public int* flex_vertbodyid;
   public int* flex_vertcell;
-  public int* flex_vertedgeadr;
-  public int* flex_vertedgenum;
-  public int* flex_vertedge;
+  public byte* flex_cellempty;
+  public byte* flex_cagediag;
+  public int* flex_vertnode;
+  public double* flex_vertweight;
   public int* flex_edge;
   public int* flex_edgeflap;
   public int* flex_elem;
@@ -1389,22 +1449,21 @@ public unsafe struct mjModel_ {
   public int* flex_shell;
   public double* flex_vert;
   public double* flex_vert0;
-  public double* flex_vertmetric;
   public double* flex_node;
   public double* flex_node0;
   public double* flexedge_length0;
   public double* flexedge_invweight0;
+  public double* flexvert_weight0;
+  public double* flexelem_weight0;
   public double* flex_radius;
   public double* flex_size;
   public double* flex_stiffness;
   public double* flex_bending;
-  public int* efm0_dofid;
-  public int* efm0_L_rownnz;
-  public int* efm0_L_rowadr;
-  public int* efm0_L_colind;
-  public double* efm0_L;
   public int* efmC_perm;
   public double* flex_damping;
+  public double* flex_viscosity;
+  public double* flex_restdensity;
+  public double* flex_yield;
   public double* flex_edgestiffness;
   public double* flex_edgedamping;
   public int* flex_edgeequality;
@@ -1417,9 +1476,6 @@ public unsafe struct mjModel_ {
   public int* flexedge_J_rownnz;
   public int* flexedge_J_rowadr;
   public int* flexedge_J_colind;
-  public int* flexvert_J_rownnz;
-  public int* flexvert_J_rowadr;
-  public int* flexvert_J_colind;
   public float* flex_rgba;
   public float* flex_texcoord;
   public int* mesh_vertadr;
@@ -1435,6 +1491,7 @@ public unsafe struct mjModel_ {
   public int* mesh_texcoordadr;
   public int* mesh_texcoordnum;
   public int* mesh_graphadr;
+  public int* mesh_hullvertadr;
   public int* mesh_extrema;
   public float* mesh_vert;
   public float* mesh_normal;
@@ -1443,6 +1500,9 @@ public unsafe struct mjModel_ {
   public int* mesh_facenormal;
   public int* mesh_facetexcoord;
   public int* mesh_graph;
+  public int* mesh_hullblk;
+  public float* mesh_hulledge_vert;
+  public int* mesh_hulledge_id;
   public double* mesh_scale;
   public double* mesh_pos;
   public double* mesh_quat;
@@ -1490,6 +1550,7 @@ public unsafe struct mjModel_ {
   public int* tex_width;
   public int* tex_nchannel;
   public UInt64* tex_adr;
+  public UInt64* tex_datanum;
   public byte* tex_data;
   public int* tex_pathadr;
   public int* tex_contenttypeadr;
@@ -1523,11 +1584,17 @@ public unsafe struct mjModel_ {
   public double* eq_solref;
   public double* eq_solimp;
   public double* eq_data;
+  public int* tendon_type;
+  public int* tendon_tensionref;
   public int* tendon_adr;
   public int* tendon_num;
+  public int* tendon_capadr;
+  public int* tendon_capnum;
+  public int* tendon_slipadr;
   public int* tendon_matid;
   public int* tendon_actuatorid;
   public int* tendon_group;
+  public int* tendon_plasticadr;
   public int* tendon_treenum;
   public int* tendon_treeid;
   public int* ten_J_rownnz;
@@ -1550,6 +1617,7 @@ public unsafe struct mjModel_ {
   public double* tendon_armature;
   public double* tendon_frictionloss;
   public double* tendon_lengthspring;
+  public double* tendon_springyield;
   public double* tendon_length0;
   public double* tendon_invweight0;
   public double* tendon_user;
@@ -1557,6 +1625,8 @@ public unsafe struct mjModel_ {
   public int* wrap_type;
   public int* wrap_objid;
   public double* wrap_prm;
+  public double* wrap_capstan;
+  public int* cap_tendonid;
   public int* actuator_trntype;
   public int* actuator_dyntype;
   public int* actuator_gaintype;
@@ -1582,6 +1652,8 @@ public unsafe struct mjModel_ {
   public double* actuator_damping;
   public double* actuator_dampingpoly;
   public double* actuator_armature;
+  public byte* actuator_gravcomp;
+  public double* actuator_efficiency;
   public int* actuator_group;
   public double* actuator_user;
   public int* actuator_plugin;
@@ -1634,6 +1706,7 @@ public unsafe struct mjModel_ {
   public double* key_mpos;
   public double* key_mquat;
   public double* key_ctrl;
+  public double* key_plastic;
   public int* name_bodyadr;
   public int* name_jntadr;
   public int* name_geomadr;
@@ -1695,8 +1768,8 @@ public unsafe struct mjContact_ {
   public fixed double solreffriction[2];
   public fixed double solimp[5];
   public double adhesion;
+  public fixed double surfacevel[3];
   public double mu;
-  public fixed double H[36];
   public int dim;
   public int geom1;
   public int geom2;
@@ -5779,6 +5852,8 @@ public unsafe struct mjData_ {
   public int efm_active;
   public int nefmK;
   public int nefmcon;
+  public int nefmconK;
+  public int nefmvisc;
   public int nefmT;
   public int nefmA;
   public int nefmdof;
@@ -5803,6 +5878,7 @@ public unsafe struct mjData_ {
   public double* qvel;
   public double* act;
   public double* history;
+  public double* plastic;
   public double* qacc_warmstart;
   public double* plugin_state;
   public double* ctrl;
@@ -5822,12 +5898,15 @@ public unsafe struct mjData_ {
   public double* xquat;
   public double* xmat;
   public double* xipos;
+  public double* xiquat;
   public double* ximat;
   public double* xanchor;
   public double* xaxis;
   public double* geom_xpos;
+  public double* geom_xquat;
   public double* geom_xmat;
   public double* site_xpos;
+  public double* site_xquat;
   public double* site_xmat;
   public double* cam_xpos;
   public double* cam_xmat;
@@ -5844,17 +5923,18 @@ public unsafe struct mjData_ {
   public double* flexedge_hessian;
   public double* flexedge_J;
   public double* flexedge_length;
-  public double* flexvert_J;
-  public double* flexvert_length;
   public double* bvh_aabb_dyn;
   public double* flexvert_lambda;
   public int* flexvert_conage;
   public int* ten_wrapadr;
   public int* ten_wrapnum;
   public double* ten_J;
+  public double* ten_Jslip;
   public double* ten_length;
   public int* wrap_obj;
   public double* wrap_xpos;
+  public double* cap_beta;
+  public double* cap_weight;
   public double* actuator_length;
   public int* moment_rownnz;
   public int* moment_rowadr;
@@ -5892,6 +5972,7 @@ public unsafe struct mjData_ {
   public double* qfrc_actuator;
   public double* qfrc_smooth;
   public double* qacc_smooth;
+  public double* ten_tref;
   public double* qfrc_constraint;
   public double* qfrc_inverse;
   public double* cacc;
@@ -5967,6 +6048,9 @@ public unsafe struct mjData_ {
   public int* efm_dofid;
   public int* efm_con_ind;
   public double* efm_con_val;
+  public double* efm_conK;
+  public int* efm_visc_ind;
+  public double* efm_visc_val;
   public double* efm_L;
   public double* efc_b;
   public double* iefc_aref;
@@ -6058,6 +6142,8 @@ public unsafe struct mjvGLCamera_ {
   public float frustum_near;
   public float frustum_far;
   public int orthographic;
+  public int projection;
+  public fixed float distortion[8];
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -6081,6 +6167,7 @@ public unsafe struct mjvGeom_ {
   public float shininess;
   public float reflectance;
   public fixed float texrepeat[2];
+  public byte castshadow;
   public fixed char label[100];
   public float camdist;
   public float modelrbound;
@@ -6122,6 +6209,10 @@ public unsafe struct mjvOption_ {
   public fixed byte flags[31];
   public int bvh_depth;
   public int flex_layer;
+  public fixed float offset[3];
+  public int sdf_axis;
+  public float sdf_position;
+  public float sdf_opacity;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -6261,7 +6352,7 @@ public unsafe struct mjvScene_ {
   public fixed float rotate[4];
   public float scale;
   public int stereo;
-  public fixed byte flags[11];
+  public fixed byte flags[13];
   public int framewidth;
   public fixed float framergb[3];
   public int status;
@@ -6829,7 +6920,7 @@ public static unsafe extern mjModel_* mj_loadXML([MarshalAs(UnmanagedType.LPStr)
 public static unsafe extern UInt64 mj_encode(void* s, mjModel_* m, [MarshalAs(UnmanagedType.LPStr)]string filename, [MarshalAs(UnmanagedType.LPStr)]string content_type, void* vfs, StringBuilder error, int error_sz);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
-public static unsafe extern int mj_loadTexture(mjModel_* m, int id, byte** data, int* width, int* height, int* colorspace, StringBuilder error, int error_sz);
+public static unsafe extern int mj_loadTexture(mjModel_* m, int id, byte** data, UInt64* nbytes, int* width, int* height, int* colorspace, StringBuilder error, int error_sz);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern mjModel_* mj_embedAssets(mjModel_* m, StringBuilder error, int error_sz);
@@ -7099,7 +7190,7 @@ public static unsafe extern void mj_projectConstraint(mjModel_* m, mjData_* d);
 public static unsafe extern void mj_referenceConstraint(mjModel_* m, mjData_* d);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
-public static unsafe extern void mj_constraintUpdate(mjModel_* m, mjData_* d, double* jar, double* cost, int flg_coneHessian);
+public static unsafe extern void mj_constraintUpdate(mjModel_* m, mjData_* d, double* jar, double* cost);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern int mj_stateSize(mjModel_* m, int sig);
@@ -7115,6 +7206,9 @@ public static unsafe extern void mj_setState(mjModel_* m, mjData_* d, double* st
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern void mj_copyState(mjModel_* m, mjData_* src, mjData_* dst, int sig);
+
+[DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
+public static unsafe extern int mj_wake(mjModel_* m, mjData_* d, int type, int id);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern double* mj_readCtrl(mjModel_* m, mjData_* d, int id, double time, double* result, int interp);
@@ -7742,6 +7836,9 @@ public static unsafe extern int mju_boxQP(double* res, double* R, int* index, do
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern void mju_boxQPmalloc(double** res, double** R, int** index, double** H, double** g, int n, double** lower, double** upper);
+
+[DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
+public static unsafe extern int mju_QP(double* res, double* dual, int* active, double* work, double* H, double* g, int n, double* lower, double* upper, double* A, double* alower, double* aupper, int m, double* threshold, double* compliance);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern double mju_muscleGain(double len, double vel, double* lengthrange, double acc0, double* prm);

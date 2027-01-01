@@ -44,8 +44,8 @@ MJAPI void mj_printFormattedData(const mjModel* m, const mjData* d, const char* 
 MJAPI void mj_printData(const mjModel* m, const mjData* d, const char* filename);
 
 // print sparse matrix structure
-MJAPI void mj_printSparsity(const char* str, int nr, int nc, const int* rowadr, const int* diag,
-                            const int* rownnz, const int* rowsuper, const int* colind, FILE* fp);
+void mj_printSparsity(const char* str, int nr, int nc, const int* rowadr, const int* diag,
+                      const int* rownnz, const int* rowsuper, const int* colind, FILE* fp);
 
 // print scene to text file
 MJAPI void mj_printScene(const mjvScene* s, const char* filename);

@@ -89,6 +89,22 @@ def test_zero_column_data():
   assert ts.data.shape == (3, 0)
 
 
+def test_repr_single_sample():
+  ts = TimeSeries(times=np.array([2.0]), data=np.array([7.0]))
+  summary = repr(ts)
+  assert "samples=1" in summary
+  assert "dt=n/a" in summary
+  assert "data_range=[7, 7]" in summary
+
+
+def test_repr_zero_columns():
+  ts = TimeSeries(times=np.array([0.0, 1.0]), data=np.empty((2, 0)))
+  summary = repr(ts)
+  assert "shape=(2, 0)" in summary
+  assert "dt=1 (uniform)" in summary
+  assert "data_range=n/a" in summary
+
+
 def test_save_and_load(scalar_ts, multi_ts, tmp_path):
   """Saving to .npz and loading back recovers identical times and data."""
   path = tmp_path / "test.npz"
@@ -102,6 +118,26 @@ def test_save_and_load(scalar_ts, multi_ts, tmp_path):
   loaded2 = TimeSeries.load_from_disk(path2)
   np.testing.assert_array_equal(loaded2.times, multi_ts.times)
   np.testing.assert_array_equal(loaded2.data, multi_ts.data)
+
+
+@pytest.mark.parametrize(
+    "nsteps, ncolumns, scalar",
+    [(3, 1, True), (1, 1, True), (3, 1, False), (3, 2, False), (3, 0, False)],
+)
+def test_save_to_csv(tmp_path, nsteps, ncolumns, scalar):
+  """CSV output contains timestamps followed by each signal column."""
+  times = np.arange(nsteps) * 0.5
+  columns = np.arange(nsteps * ncolumns).reshape(nsteps, ncolumns)
+  data = columns[:, 0] if scalar else columns
+  ts = TimeSeries(times=times, data=data)
+  path = tmp_path / "timeseries.csv"
+
+  ts.save_to_csv(path)
+
+  loaded = np.loadtxt(path, delimiter=",", ndmin=2)
+  assert loaded.shape == (nsteps, ncolumns + 1)
+  np.testing.assert_array_equal(loaded[:, 0], times)
+  np.testing.assert_array_equal(loaded[:, 1:], columns)
 
 
 def test_save_and_load_with_signal_mapping(tmp_path):
@@ -151,6 +187,15 @@ def test_interpolate_scalar(scalar_ts, method, expected):
   """Each interpolation method (linear, cubic, ZOH, etc.) gives the expected midpoint value."""
   result = scalar_ts.interpolate(2.5, method=method)
   assert result[0] == pytest.approx(expected, abs=1e-5)
+
+
+def test_quintic_interpolation():
+  times = np.arange(7, dtype=float)
+  ts = TimeSeries(times, times**5)
+  np.testing.assert_allclose(
+      ts.interpolate([-1, 1.5, 3.5, 7], method="quintic"),
+      [0, 1.5**5, 3.5**5, 6**5],
+  )
 
 
 def test_interpolate_array(scalar_ts, multi_ts):
@@ -256,6 +301,11 @@ def test_from_model_controls_explicit_names():
   assert ts.signal_mapping is not None
   assert "m1_ctrl" in ts.signal_mapping
 
+  with pytest.raises(ValueError, match="Duplicate signal name"):
+    TimeSeries.from_control_names(
+        times, np.zeros((10, 2)), model, names=["m1", "m1_ctrl"]
+    )
+
   with pytest.raises(ValueError, match="Could not resolve signal"):
     TimeSeries.from_control_names(times, data, model, names=["invalid"])
 
@@ -315,6 +365,14 @@ def test_from_model_state_resolution():
   assert ts.signal_mapping is not None
   assert "j1_qpos" in ts.signal_mapping
   assert "j2_qpos" in ts.signal_mapping
+
+
+def test_duplicate_custom_signal_names():
+  """Duplicated names must not silently discard a data column."""
+  with pytest.raises(ValueError, match="Duplicate signal name"):
+    TimeSeries.from_custom_map(
+        np.array([0.0, 1.0]), np.zeros((2, 2)), ["a", "a"]
+    )
 
 
 def test_from_custom():
@@ -451,3 +509,184 @@ def test_state_mapping_ball_plus_hinge():
   </mujoco>
   """
   _verify_state_mapping(mujoco.MjModel.from_xml_string(xml))
+
+
+def test_compound_body_with_six_dofs_is_not_a_free_joint():
+  """A 6-DOF body made of slide/hinge joints is not mapped as a free body."""
+  xml = """
+  <mujoco>
+    <worldbody>
+      <body name="compound">
+        <joint name="x" type="slide" axis="1 0 0"/>
+        <joint name="y" type="slide" axis="0 1 0"/>
+        <joint name="z" type="slide" axis="0 0 1"/>
+        <joint name="rx" axis="1 0 0"/>
+        <joint name="ry" axis="0 1 0"/>
+        <joint name="rz" axis="0 0 1"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  """
+  model = mujoco.MjModel.from_xml_string(xml)
+  _verify_state_mapping(model)
+  qpos, qvel, _, _ = TimeSeries.compute_all_state_mappings(model)
+  assert "compound_qpos" not in qpos
+  assert "compound_qvel" not in qvel
+  np.testing.assert_array_equal(qpos["rz_qpos"][1], [5])
+  with pytest.raises(ValueError, match="Could not resolve"):
+    TimeSeries.from_names(
+        np.array([0.0]), np.zeros((1, 7)), model, ["compound_qpos"]
+    )
+
+
+@pytest.mark.parametrize("dtype", [np.uint32, np.uint64, np.int64, np.float64])
+@pytest.mark.parametrize("resample", [False, True])
+def test_timestamp_order_accepts_strictly_increasing(dtype, resample):
+  """Strictly increasing timestamps are accepted for signed and unsigned dtypes."""
+  times = np.array([0, 1, 2], dtype=dtype)
+  if resample:
+    source_times = np.arange(4, dtype=float)
+    source = TimeSeries(source_times, source_times[:, None])
+    result = source.resample(new_times=times)
+  else:
+    result = TimeSeries(times, times.astype(float)[:, None])
+
+  np.testing.assert_array_equal(result.times, times)
+  np.testing.assert_allclose(result.data[:, 0], times)
+
+
+@pytest.mark.parametrize("dtype", [np.uint32, np.uint64, np.int64, np.float64])
+@pytest.mark.parametrize("resample", [False, True])
+@pytest.mark.parametrize("values", [[0, 0, 2], [2, 1, 3]])
+def test_timestamp_order_rejects_non_increasing(dtype, resample, values):
+  """Duplicate or descending timestamps are rejected for all numeric dtypes."""
+  times = np.array(values, dtype=dtype)
+  if resample:
+    source_times = np.arange(4, dtype=float)
+    source = TimeSeries(source_times, source_times[:, None])
+    with pytest.raises(ValueError, match="new_times must be strictly increasing"):
+      source.resample(new_times=times)
+  else:
+    with pytest.raises(ValueError, match="times must be strictly increasing"):
+      TimeSeries(times, times.astype(float)[:, None])
+
+
+@pytest.mark.parametrize("sample_shape", [(), (1,), (3,), (2, 3)])
+def test_single_sample_linear_interpolation(sample_shape):
+  """Linear interpolation of a single sample holds that sample."""
+  value = np.full(sample_shape, 2.5)
+  series = TimeSeries(np.array([0.5]), value[None])
+  query = np.array([[0.0, 0.5], [1.0, 0.5]])
+
+  actual = series.interpolate(query)
+  _, scalar = series.get(0.5)
+  resampled = series.resample(new_times=np.array([0.0, 0.5, 1.0]))
+
+  np.testing.assert_array_equal(
+      actual, np.full(query.shape + sample_shape, 2.5)
+  )
+  np.testing.assert_array_equal(scalar, value)
+  np.testing.assert_array_equal(
+      resampled.data, np.full((3,) + sample_shape, 2.5)
+  )
+  actual[...] = 9.0
+  np.testing.assert_array_equal(series.data, value[None])
+
+
+def test_single_sample_does_not_bypass_interpolation_method_validation():
+  """A single sample still goes through interpolation method validation."""
+  series = TimeSeries(np.array([0.5]), np.array([[2.5]]))
+
+  with pytest.raises(ValueError):
+    series.interpolate(0.5, method="cubic")
+  with pytest.raises(NotImplementedError):
+    series.interpolate(0.5, method="invalid")
+  np.testing.assert_array_equal(series.interpolate(0.5, method="zoh"), [[2.5]])
+
+
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("enabled", [["position"], ["x"], ["position", "x"]])
+def test_slice_shared_columns_once(batched, enabled):
+  """Signals sharing a column keep a shared index without duplicating data."""
+  data = (
+      np.arange(18).reshape(3, 2, 3) if batched else np.arange(9).reshape(3, 3)
+  )
+  mapping = {
+      "position": (SignalType.MjSensor, np.array([1, 0])),
+      "x": (SignalType.MjSensor, np.array([0])),
+      "unused": (SignalType.CustomObs, np.array([2])),
+  }
+  original = TimeSeries(np.arange(3.0), data, mapping)
+  columns = [1, 0] if "position" in enabled else [0]
+
+  sliced = TimeSeries.slice_by_name(original, enabled)
+
+  np.testing.assert_array_equal(sliced.data, data[..., columns])
+  assert list(sliced.signal_mapping) == enabled
+  if "position" in enabled:
+    np.testing.assert_array_equal(sliced.get_indices("position")[1], [0, 1])
+  if "x" in enabled:
+    np.testing.assert_array_equal(
+        sliced.get_indices("x")[1], [columns.index(0)]
+    )
+  np.testing.assert_array_equal(
+      TimeSeries.slice_by_name(sliced, enabled).data, sliced.data
+  )
+  np.testing.assert_array_equal(original.data, data)
+  np.testing.assert_array_equal(original.get_indices("position")[1], [1, 0])
+  np.testing.assert_array_equal(original.get_indices("x")[1], [0])
+
+
+def test_nonoverlapping_slice_preserves_mapping_order():
+  """Slicing non-overlapping signals preserves original mapping column order."""
+  data = np.arange(9).reshape(3, 3)
+  original = TimeSeries.create(
+      np.arange(3.0),
+      data,
+      {
+          "tail": (SignalType.MjSensor, [2]),
+          "pair": (SignalType.MjSensor, [0, 1]),
+      },
+  )
+
+  sliced = TimeSeries.slice_by_name(original, ["pair", "tail"])
+
+  np.testing.assert_array_equal(sliced.data, data[:, [2, 0, 1]])
+  np.testing.assert_array_equal(sliced.get_indices("tail")[1], [0])
+  np.testing.assert_array_equal(sliced.get_indices("pair")[1], [1, 2])
+
+
+@pytest.mark.parametrize(
+    "start,end,step,n_intervals",
+    [
+        (0.0, 0.35, 0.1, 4),
+        (3.0, 3.35, 0.1, 4),
+        (0.0, 0.3, 0.1, 3),
+        (0.3, 0.9, 0.1, 6),
+        (0.0, 0.1 + 0.2, 0.1, 3),
+        (2 * 0.002, 21 * 0.002, 0.002, 19),
+        (-0.3, 0.0, 0.1, 3),
+        (1.7e9, 1.7e9 + 0.001, 0.002, 1),
+        (1.7e9, 1.7e9 + 0.005, 0.002, 3),
+        (1.7e9, 1.7e9 + 0.006, 0.002, 3),
+    ],
+)
+def test_resample_preserves_requested_step(start, end, step, n_intervals):
+  """Resampling with target_dt preserves the requested step size."""
+  times = np.array([start, end])
+  series = TimeSeries(times, (2 * (times - start) + 3)[:, None])
+  expected_times = start + step * np.arange(n_intervals + 1)
+
+  actual = series.resample(target_dt=step)
+  expected = series.resample(new_times=expected_times)
+
+  np.testing.assert_allclose(actual.times, expected_times)
+  np.testing.assert_allclose(
+      np.diff(actual.times), step, atol=np.spacing(max(abs(start), abs(end)))
+  )
+  np.testing.assert_allclose(actual.data, expected.data)
+  assert actual.times[-1] >= end or np.isclose(
+      actual.times[-1] - start, end - start, rtol=1e-12, atol=1e-12 * step
+  )
+  assert actual.times[-2] < end

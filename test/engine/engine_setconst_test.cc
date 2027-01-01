@@ -178,9 +178,10 @@ std::map<std::string, Access> SetConstAccess(const mjModel* m, mjData* d) {
 // which adds a mark may need another model here
 std::vector<std::string> SetConstModels() {
   std::vector<std::string> models;
-  for (const char* xml : {"flex/bag.xml", "flex/mechanisms/cantilever.xml",
-                          "flex/mechanisms/dipper.xml", "flex/poncho.xml",
-                          "slider_crank/slider_crank.xml"}) {
+  for (const char* xml :
+       {"flex/bag.xml", "flex/mechanisms/cantilever.xml",
+        "flex/mechanisms/dipper.xml", "flex/poncho.xml",
+        "slider_crank/slider_crank.xml", "tendon/winch.xml"}) {
     models.push_back(GetModelPath(xml));
   }
   for (const char* xml :
@@ -229,10 +230,7 @@ TEST_F(SetConstTest, AccessMatchesTable) {
   std::map<std::string, Access> observed;
   mjModel poison;
   std::memset(&poison, 0xff, sizeof(mjModel));
-  for (const std::string& xml : SetConstModels()) {
-    char error[1024];
-    mjModel* m = mj_loadXML(xml.c_str(), nullptr, error, sizeof(error));
-    ASSERT_THAT(m, NotNull()) << xml << ": " << error;
+  auto check_model = [&](mjModel* m, const std::string& label) {
     mjData* d = mj_makeData(m);
     for (const auto& [name, access] : SetConstAccess(m, d)) {
       for (int g = 0; g < 4; g++) {
@@ -259,18 +257,70 @@ TEST_F(SetConstTest, AccessMatchesTable) {
       mj_setConst(copy, d);
   #define X(name)                                                            \
     EXPECT_NE(std::memcmp(&copy->name, &poison.name, sizeof(copy->name)), 0) \
-        << #name << " not written in " << xml;
+        << #name << " not written in " << label;
       MJSETCONST_SCALARS
   #undef X
       mjModel after = *copy;
       MaskScalars(&before);
       MaskScalars(&after);
       EXPECT_EQ(std::memcmp(&before, &after, sizeof(mjModel)), 0)
-          << "a scalar which is not listed changed in " << xml;
+          << "a scalar which is not listed changed in " << label;
       mj_deleteModel(copy);
     }
     mj_deleteData(d);
+  };
+  for (const std::string& xml : SetConstModels()) {
+    char error[1024];
+    mjModel* m = mj_loadXML(xml.c_str(), nullptr, error, sizeof(error));
+    ASSERT_THAT(m, NotNull()) << xml << ": " << error;
+    check_model(m, xml);
     mj_deleteModel(m);
+  }
+  {
+    static constexpr char kShellXml[] = R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <flexcomp name="shell" type="grid" count="2 2 2" spacing=".1 .1 .1"
+                  dim="3" radius=".01" mass="1" dof="trilinear">
+          <elasticity young="1e3" elastic2d="both" thickness=".01"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(kShellXml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    check_model(m.get(), "inline_shell");
+  }
+  {
+    static constexpr char kCapstanXml[] = R"(
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint type="slide" axis="0 0 1"/>
+          <geom size=".05"/>
+          <site name="s0" pos="-.5 0 0"/>
+        </body>
+        <site name="peg" pos="0 0 .5"/>
+        <body>
+          <joint type="slide" axis="0 0 1"/>
+          <geom size=".05"/>
+          <site name="s1" pos=".5 0 0"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial stiffness="100">
+          <site site="s0"/>
+          <site site="peg" capstan="0.5"/>
+          <site site="s1"/>
+        </spatial>
+      </tendon>
+    </mujoco>
+    )";
+    char error[1024];
+    MjModelPtr cap = LoadModelFromString(kCapstanXml, error, sizeof(error));
+    ASSERT_THAT(cap.get(), NotNull()) << error;
+    check_model(cap.get(), "inline_capstan");
   }
 
   for (const auto& [name, mark] : declared) {
@@ -993,6 +1043,8 @@ TEST_F(SetConstTest, DampRatioInertia) {
     </actuator>
   </mujoco>
   )";
+  mock_warning_handler.ExpectWarnings(
+      "inertial coupling between branches is not modeled");
   char error[1024];
   MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
   ASSERT_THAT(m.get(), NotNull()) << error;
@@ -1004,49 +1056,6 @@ TEST_F(SetConstTest, DampRatioInertia) {
   // orient: average invweight = (1/2 + 1/4 + 1/4) / 3 = 1/3, mass = 3
   // damping = 2 * sqrt(3 * 3) = 6
   EXPECT_NEAR(m->actuator_biasprm[1 * mjNBIAS + 2], -6, MjTol(1e-10, 1e-6));
-}
-
-// The constant bending factor of M + K_bend is consumed only by bending-only
-// flexes: with stretching present the per-step factor replaces it, so a
-// singular M + K_bend must not be an error.
-TEST_F(SetConstTest, RankDeficientBendingFactor) {
-  constexpr char xml[] = R"(
-  <mujoco>
-    <option solver="CG" integrator="discrete"/>
-    <worldbody>
-      <flexcomp name="cloth" type="grid" count="4 4 1" spacing="0.05 0.05 0.05"
-                radius=".005" dim="2" mass="0.5" dof="full">
-        <contact selfcollide="none" contype="0" conaffinity="0"/>
-        <elasticity young="1e3" poisson="0.2" elastic2d="ELASTIC2D"
-                    thickness="0.01"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-  for (const char* elastic2d : {"both", "bend"}) {
-    std::string model_xml(xml);
-    model_xml.replace(model_xml.find("ELASTIC2D"), 9, elastic2d);
-    char error[1024];
-    MjModelPtr m = LoadModelFromString(model_xml.c_str(), error, sizeof(error));
-    ASSERT_THAT(m.get(), NotNull()) << error;
-    ASSERT_GT(m->nefm0dof, 0);
-    MjDataPtr d(mj_makeData(m.get()));
-
-    // vanishing vertex masses make M + K_bend singular (rigid motions)
-    for (int b = 1; b < m->nbody; b++) {
-      m->body_mass[b] = 1e-20;
-      m->body_inertia[3 * b + 0] = 1e-20;
-      m->body_inertia[3 * b + 1] = 1e-20;
-      m->body_inertia[3 * b + 2] = 1e-20;
-    }
-
-    std::string err = MjuErrorMessageFrom(mj_setConst)(m.get(), d.get());
-    if (std::string(elastic2d) == "both") {
-      EXPECT_EQ(err, "");
-    } else {
-      EXPECT_THAT(err, HasSubstr("constant metric factor is rank-deficient"));
-    }
-  }
 }
 
 // The bounds of a geom follow its size, so that its contacts are found.
@@ -1076,6 +1085,87 @@ TEST_F(SetConstTest, GeomSizeBounds) {
   mj_resetData(m.get(), d.get());
   mj_forward(m.get(), d.get());
   EXPECT_EQ(d->ncon, 1);
+}
+
+TEST_F(SetConstTest, MakeFlexSparseSkippedFlexPreservesRowAdr) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="b0" pos="0 0 0">
+        <freejoint/>
+        <geom size="0.1"/>
+      </body>
+      <body name="b1" pos="1 0 0">
+        <freejoint/>
+        <geom size="0.1"/>
+      </body>
+      <body name="b2" pos="2 0 0">
+        <freejoint/>
+        <geom size="0.1"/>
+      </body>
+      <body name="b3" pos="3 0 0">
+        <freejoint/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="f0" dim="1" body="b0 b1" vertex="0 0 0  0 0 0" element="0 1">
+        <edge stiffness="10"/>
+      </flex>
+      <flex name="f_rigid" dim="1" body="b0 b0" vertex="0 0 0  .1 0 0"
+        element="0 1"/>
+      <flex name="f2" dim="1" body="b1 b2" vertex="0 0 0  0 0 0" element="0 1">
+        <edge stiffness="10"/>
+      </flex>
+      <flex name="f_skipjac" dim="1" body="b2 b3" vertex="0 0 0  0 0 0"
+        element="0 1"/>
+      <flex name="f4" dim="1" body="b2 b3" vertex="0 0 0  0 0 0" element="0 1">
+        <edge stiffness="10"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d(mj_makeData(m.get()));
+
+  mj_setConst(m.get(), d.get());
+
+  ASSERT_EQ(m->nflex, 5);
+  ASSERT_EQ(m->nflexedge, 5);
+  EXPECT_EQ(m->flex_rigid[1], 1);
+  EXPECT_EQ(m->flex_rigid[3], 0);
+
+  for (int i = 1; i < m->nflexedge; i++) {
+    EXPECT_EQ(m->flexedge_J_rowadr[i],
+              m->flexedge_J_rowadr[i - 1] + m->flexedge_J_rownnz[i - 1]);
+  }
+
+  // CSR row addresses must be monotonic across both rigid and skipjacobian
+  // flexes.
+  EXPECT_EQ(m->flexedge_J_rowadr[0], 0);
+  EXPECT_EQ(m->flexedge_J_rownnz[0], 12);
+  EXPECT_EQ(m->flexedge_J_rowadr[1], 12);
+  EXPECT_EQ(m->flexedge_J_rownnz[1], 0);
+  EXPECT_EQ(m->flexedge_J_rowadr[2], 12);
+  EXPECT_EQ(m->flexedge_J_rownnz[2], 12);
+  EXPECT_EQ(m->flexedge_J_rowadr[3], 24);
+  EXPECT_EQ(m->flexedge_J_rownnz[3], 0);
+  EXPECT_EQ(m->flexedge_J_rowadr[4], 24);
+  EXPECT_EQ(m->flexedge_J_rownnz[4], 12);
+
+  // Column indices of earlier flexes must not be overwritten.
+  EXPECT_EQ(m->flexedge_J_colind[0], 0);
+  EXPECT_EQ(m->flexedge_J_colind[12], 6);
+  EXPECT_EQ(m->flexedge_J_colind[24], 12);
+
+  // Stretching b0 leaves f0 applying force to b0 (DOF 0) without aliasing onto
+  // b3.
+  mj_resetData(m.get(), d.get());
+  d->qpos[0] = -0.5;
+  mj_forward(m.get(), d.get());
+  EXPECT_GT(d->qfrc_passive[0], 0);
 }
 
 // The bounds of a height field geom follow the size of the height field.
@@ -1275,7 +1365,8 @@ TEST_F(SetConstTest, SleepPolicyResolvedAnew) {
   EXPECT_EQ(m->tree_sleep_policy[1], mjSLEEP_AUTO_NEVER);
 }
 
-// Constants are computed for sleeping trees as for awake ones.
+// Constants are computed for sleeping trees as for awake ones, and the trees,
+// whose cached kinematics are overwritten, are woken.
 TEST_F(SetConstTest, SleepingTrees) {
   constexpr char xml[] = R"(
   <mujoco>
@@ -1306,6 +1397,8 @@ TEST_F(SetConstTest, SleepingTrees) {
   EXPECT_EQ(m->actuator_acc0[0], acc0);
   EXPECT_EQ(m->dof_invweight0[0], invweight0);
   EXPECT_EQ(m->opt.enableflags, mjENBL_SLEEP);
+  EXPECT_EQ(d->ntree_awake, m->ntree);
+  EXPECT_EQ(d->nv_awake, m->nv);
 }
 
 // The constants do not depend on the contacts of mjData: the moment of an
@@ -1449,6 +1542,216 @@ TEST_F(SetConstTest, WeldPose) {
   m->qpos0[qposadr] = 3;
   mj_setConst(m.get(), d.get());
   EXPECT_THAT(AsVector(computed + 3, 7), ElementsAre(2, 0, 0.5, 1, 0, 0, 0));
+}
+
+// Computing reference camera and light poses in mj_setConst preserves
+// cam_xpos, cam_xmat, light_xpos, and light_xdir in mjData, including for
+// static and sleeping cameras and lights with targeting or tracking.
+TEST_F(SetConstTest, CamLightPose0PreservesData) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <camera name="static_target" mode="targetbody" target="pedestal"
+              pos="0 -1 1"/>
+      <light name="static_spot" mode="targetbody" target="pedestal"
+             pos="0 -1 2" dir="0 0 -1"/>
+      <body name="pedestal" pos="1 0.5 0.4">
+        <geom size="0.1"/>
+      </body>
+      <body name="sleeper" sleep="init" pos="-0.5 0 0.5">
+        <joint type="hinge" axis="0 0 1"/>
+        <geom size="0.1"/>
+        <camera name="sleep_target" mode="targetbodycom" target="pedestal"
+                pos="0 0 0.3"/>
+        <light name="sleep_spot" mode="targetbodycom" target="pedestal"
+               pos="0 0 0.4" dir="0 0 -1"/>
+      </body>
+      <body name="mover" pos="0 0 1">
+        <joint name="j" type="hinge" axis="1 0 0" armature="0.05"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d(mj_makeData(m.get()));
+  mj_forward(m.get(), d.get());
+
+  // targeted orientations in mjData differ from fixed-mode reference poses
+  EXPECT_NE(AsVector(d->cam_xmat, 9), AsVector(m->cam_mat0, 9));
+  EXPECT_NE(AsVector(d->cam_xmat + 9, 9), AsVector(m->cam_mat0 + 9, 9));
+  EXPECT_NE(AsVector(d->light_xdir, 3), AsVector(m->light_dir0, 3));
+  EXPECT_NE(AsVector(d->light_xdir + 3, 3), AsVector(m->light_dir0 + 3, 3));
+
+  std::vector<mjtNum> cam_xpos = AsVector(d->cam_xpos, 3 * m->ncam);
+  std::vector<mjtNum> cam_xmat = AsVector(d->cam_xmat, 9 * m->ncam);
+  std::vector<mjtNum> light_xpos = AsVector(d->light_xpos, 3 * m->nlight);
+  std::vector<mjtNum> light_xdir = AsVector(d->light_xdir, 3 * m->nlight);
+
+  // unrelated model edit + mj_setConst + mj_forward preserves camera/light
+  // poses in mjData: static ones are skipped, the woken tree is unmoved
+  m->dof_armature[1] = 0.2;
+  mj_setConst(m.get(), d.get());
+  mj_forward(m.get(), d.get());
+  for (int i = 0; i < 3 * m->ncam; i++) {
+    EXPECT_MJTNUM_EQ(d->cam_xpos[i], cam_xpos[i]);
+  }
+  for (int i = 0; i < 9 * m->ncam; i++) {
+    EXPECT_MJTNUM_EQ(d->cam_xmat[i], cam_xmat[i]);
+  }
+  for (int i = 0; i < 3 * m->nlight; i++) {
+    EXPECT_MJTNUM_EQ(d->light_xpos[i], light_xpos[i]);
+    EXPECT_MJTNUM_EQ(d->light_xdir[i], light_xdir[i]);
+  }
+
+  // editing camera and light offsets updates reference constants in mjModel
+  // without mutating mjData until mj_resetData
+  m->cam_pos[0] = 0.25;
+  m->light_pos[0] = -0.3;
+  m->light_dir[0] = 3;
+  m->light_dir[2] = -4;
+  mj_setConst(m.get(), d.get());
+  EXPECT_MJTNUM_EQ(m->cam_pos0[0], 0.25);
+  EXPECT_MJTNUM_EQ(m->light_pos0[0], -0.3);
+  EXPECT_MJTNUM_EQ(m->light_dir0[0], 0.6);
+  EXPECT_MJTNUM_EQ(m->light_dir0[2], -0.8);
+  EXPECT_MJTNUM_EQ(d->cam_xpos[0], cam_xpos[0]);
+  EXPECT_MJTNUM_EQ(d->light_xpos[0], light_xpos[0]);
+
+  mj_resetData(m.get(), d.get());
+  EXPECT_MJTNUM_EQ(d->cam_xpos[0], 0.25);
+  EXPECT_MJTNUM_EQ(d->light_xpos[0], -0.3);
+}
+
+TEST_F(SetConstTest, FlexContactWeights) {
+  // 1D non-uniform chain (lengths 0.1 and 0.3), 2D non-uniform mesh (areas 0.01
+  // and 0.03), and 3D 3x3x3 grid (26 boundary vertices + 1 interior vertex,
+  // 32 boundary tets + 8 interior tets).
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="f1d" type="direct" dim="1" mass="1"
+                point="0 0 0  0.1 0 0  0.4 0 0"
+                element="0 1  1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="f2d" type="direct" dim="2" mass="1"
+                point="0 0 1  0.1 0 1  0.4 0 1  0 0.2 1"
+                element="0 1 3  1 2 3">
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="f3d" type="grid" dim="3" count="3 3 3"
+                spacing="0.1 0.1 0.1" mass="1" pos="0 0 2">
+        <contact selfcollide="none" activelayers="2"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // 1D: segment lengths 0.1 and 0.3 -> elem weights {0.25, 0.75},
+  // vertex weights {0.125, 0.5, 0.375}.
+  int v1 = m->flex_vertadr[0], e1 = m->flex_elemadr[0];
+  EXPECT_NEAR(m->flexelem_weight0[e1 + 0], 0.25, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexelem_weight0[e1 + 1], 0.75, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v1 + 0], 0.125, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v1 + 1], 0.5, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v1 + 2], 0.375, MjTol(1e-12, 1e-6));
+
+  // 2D: triangle areas 0.01 and 0.03 -> elem weights {0.25, 0.75},
+  // vertex weights {1/12, 1/3, 1/4, 1/3}.
+  int v2 = m->flex_vertadr[1], e2 = m->flex_elemadr[1];
+  EXPECT_NEAR(m->flexelem_weight0[e2 + 0], 0.25, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexelem_weight0[e2 + 1], 0.75, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v2 + 0], 1.0 / 12.0, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v2 + 1], 1.0 / 3.0, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v2 + 2], 0.25, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v2 + 3], 1.0 / 3.0, MjTol(1e-12, 1e-6));
+
+  // 3D: boundary vertices and elemlayer==0 tets each sum to 1; interior vertex
+  // and elemlayer>0 tets get positive volume fallback weights.
+  int v3 = m->flex_vertadr[2], nv3 = m->flex_vertnum[2];
+  int e3 = m->flex_elemadr[2], ne3 = m->flex_elemnum[2];
+  std::vector<bool> on_shell(nv3, false);
+  const int* shell = m->flex_shell + m->flex_shelldataadr[2];
+  for (int s = 0; s < m->flex_shellnum[2]; s++) {
+    on_shell[shell[3 * s + 0]] = true;
+    on_shell[shell[3 * s + 1]] = true;
+    on_shell[shell[3 * s + 2]] = true;
+  }
+  mjtNum sum_bvert = 0;
+  int n_interior_vert = 0;
+  for (int v = 0; v < nv3; v++) {
+    mjtNum w = m->flexvert_weight0[v3 + v];
+    EXPECT_GT(w, 0);
+    if (on_shell[v]) {
+      sum_bvert += w;
+    } else {
+      n_interior_vert++;
+    }
+  }
+  EXPECT_EQ(n_interior_vert, 1);
+  EXPECT_NEAR(sum_bvert, 1.0, MjTol(1e-12, 1e-5));
+
+  mjtNum sum_belem = 0;
+  int n_interior_elem = 0;
+  for (int e = 0; e < ne3; e++) {
+    mjtNum w = m->flexelem_weight0[e3 + e];
+    EXPECT_GT(w, 0);
+    if (m->flex_elemlayer[e3 + e] == 0) {
+      sum_belem += w;
+    } else {
+      n_interior_elem++;
+    }
+  }
+  EXPECT_GT(n_interior_elem, 0);
+  EXPECT_NEAR(sum_belem, 1.0, MjTol(1e-12, 1e-5));
+
+  // Moving vertex 2 of f1d from x=0.4 to x=0.2 via body_pos and rerunning
+  // mj_setConst must recompute equal segment weights {0.5, 0.5}.
+  int b_last = m->flex_vertbodyid[v1 + 2];
+  m->body_pos[3 * b_last + 0] = 0.2;
+  mj_setConst(m.get(), d.get());
+  EXPECT_NEAR(m->flexelem_weight0[e1 + 0], 0.5, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexelem_weight0[e1 + 1], 0.5, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v1 + 0], 0.25, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v1 + 1], 0.5, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v1 + 2], 0.25, MjTol(1e-12, 1e-6));
+
+  // 3D fan mesh where every shell triangle shares vertex 0 (exercises sorted
+  // shell-face binary search): 4 tets around central axis (0, 1) forming a
+  // square bipyramid. All 4 tets are identical so each gets elem weight 0.25.
+  static constexpr char fan_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="fan" type="direct" dim="3" mass="1"
+                point="0 0 0  0 0 1  1 0 0  0 1 0  -1 0 0  0 -1 0"
+                element="0 1 2 3  0 1 3 4  0 1 4 5  0 1 5 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr mf = LoadModelFromString(fan_xml, error, sizeof(error));
+  ASSERT_THAT(mf.get(), NotNull()) << error;
+  ASSERT_EQ(mf->flex_elemnum[0], 4);
+  for (int e = 0; e < 4; e++) {
+    EXPECT_NEAR(mf->flexelem_weight0[e], 0.25, MjTol(1e-12, 1e-6));
+  }
+  mjtNum sum_v = 0;
+  for (int v = 0; v < mf->flex_vertnum[0]; v++) {
+    EXPECT_GT(mf->flexvert_weight0[v], 0);
+    sum_v += mf->flexvert_weight0[v];
+  }
+  EXPECT_NEAR(sum_v, 1.0, MjTol(1e-12, 1e-6));
 }
 
 }  // namespace

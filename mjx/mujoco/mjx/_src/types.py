@@ -93,7 +93,7 @@ class EnableBit(enum.IntFlag):
   """
 
   INVDISCRETE = mujoco.mjtEnableBit.mjENBL_INVDISCRETE
-  # unsupported: OVERRIDE, ENERGY, FWDINV, ISLAND, DIAGEXACT
+  # unsupported: OVERRIDE, ENERGY, FWDINV, ISLAND, DIAGEXACT, SPECULATIVE, PRIMALNOSLIP
   SLEEP = mujoco.mjtEnableBit.mjENBL_SLEEP
   IPC = mujoco.mjtEnableBit.mjENBL_IPC
 
@@ -193,6 +193,32 @@ class ConeType(enum.IntEnum):
   ELLIPTIC = mujoco.mjtCone.mjCONE_ELLIPTIC  # pyrefly: ignore[bad-assignment]
 
 
+class FricMix(enum.IntEnum):
+  """Friction mixing mode for equal-priority contacts.
+
+  Attributes:
+    MAX: element-wise maximum
+    GEOMETRIC: element-wise geometric mean
+    MIN: element-wise minimum
+  """
+
+  MAX = mujoco.mjtFricMix.mjFRICMIX_MAX  # pyrefly: ignore[bad-assignment]
+  GEOMETRIC = mujoco.mjtFricMix.mjFRICMIX_GEOMETRIC  # pyrefly: ignore[bad-assignment]
+  MIN = mujoco.mjtFricMix.mjFRICMIX_MIN  # pyrefly: ignore[bad-assignment]
+
+
+class SolMix(enum.IntEnum):
+  """Solver parameter mixing rule for equal-priority contact pairs.
+
+  Attributes:
+    AVERAGE: legacy element-wise arithmetic average (min for direct solref)
+    SERIES: viscoelastic series compliance (soft dominates)
+  """
+
+  AVERAGE = mujoco.mjtSolMix.mjSOLMIX_AVERAGE  # pyrefly: ignore[bad-assignment]
+  SERIES = mujoco.mjtSolMix.mjSOLMIX_SERIES  # pyrefly: ignore[bad-assignment]
+
+
 class JacobianType(enum.IntEnum):
   """Type of constraint Jacobian.
 
@@ -237,6 +263,32 @@ class EqType(enum.IntEnum):
   # unsupported: DISTANCE
 
 
+class TendonType(enum.IntEnum):
+  """Type of tendon.
+
+  Attributes:
+    FIXED: linear combination of joint coordinates
+    SPATIAL: path through sites, around geoms
+  """
+
+  FIXED = mujoco.mjtTendon.mjTENDON_FIXED  # pyrefly: ignore[bad-assignment]
+  SPATIAL = mujoco.mjtTendon.mjTENDON_SPATIAL  # pyrefly: ignore[bad-assignment]
+
+
+class TendonRef(enum.IntEnum):
+  """Tension reference rule for frictional tendons.
+
+  Attributes:
+    MEAN: free-length-weighted mean of segment tensions
+    FIRST: first segment tension
+    LAST: last segment tension
+  """
+
+  MEAN = mujoco.mjtTendonRef.mjTENREF_MEAN  # pyrefly: ignore[bad-assignment]
+  FIRST = mujoco.mjtTendonRef.mjTENREF_FIRST  # pyrefly: ignore[bad-assignment]
+  LAST = mujoco.mjtTendonRef.mjTENREF_LAST  # pyrefly: ignore[bad-assignment]
+
+
 class WrapType(enum.IntEnum):
   """Type of tendon wrap object.
 
@@ -246,6 +298,7 @@ class WrapType(enum.IntEnum):
     SITE: pass through site
     SPHERE: wrap around sphere
     CYLINDER: wrap around (infinite) cylinder
+    SPOOL: wind around cylinder on a hinge, any number of turns
   """
 
   JOINT = mujoco.mjtWrap.mjWRAP_JOINT  # pyrefly: ignore[bad-assignment]
@@ -253,6 +306,7 @@ class WrapType(enum.IntEnum):
   SITE = mujoco.mjtWrap.mjWRAP_SITE  # pyrefly: ignore[bad-assignment]
   SPHERE = mujoco.mjtWrap.mjWRAP_SPHERE  # pyrefly: ignore[bad-assignment]
   CYLINDER = mujoco.mjtWrap.mjWRAP_CYLINDER  # pyrefly: ignore[bad-assignment]
+  SPOOL = mujoco.mjtWrap.mjWRAP_SPOOL  # pyrefly: ignore[bad-assignment]
 
 
 class TrnType(enum.IntEnum):
@@ -340,6 +394,7 @@ class ConstraintType(enum.IntEnum):
   CONTACT_FRICTIONLESS = mujoco.mjtConstraint.mjCNSTR_CONTACT_FRICTIONLESS  # pyrefly: ignore[bad-assignment]
   CONTACT_PYRAMIDAL = mujoco.mjtConstraint.mjCNSTR_CONTACT_PYRAMIDAL  # pyrefly: ignore[bad-assignment]
   CONTACT_ELLIPTIC = mujoco.mjtConstraint.mjCNSTR_CONTACT_ELLIPTIC  # pyrefly: ignore[bad-assignment]
+  FRICTION_CAPSTAN = mujoco.mjtConstraint.mjCNSTR_FRICTION_CAPSTAN  # pyrefly: ignore[bad-assignment]
 
 
 class CamLightType(enum.IntEnum):
@@ -504,11 +559,13 @@ class Option(PyTreeNode):
   wind: jax.Array
   jacobian: JacobianType
   cone: ConeType
+  fricmix: FricMix
   disableflags: DisableBit
   enableflags: int
   integrator: IntegratorType
   solver: SolverType
   timestep: jax.Array
+  solmix: SolMix
   _impl: Union[OptionJAX, mjxw_types.OptionWarp]
 
 
@@ -537,6 +594,14 @@ class ModelJAX(PyTreeNode):
   geom_rbound_hfield: np.ndarray
   mesh_convex: Tuple[ConvexMesh, ...]
   tendon_hasfrictionloss: np.ndarray
+  tendon_iscable: np.ndarray
+  ncap: int
+  tendon_tensionref: np.ndarray
+  tendon_capadr: np.ndarray
+  tendon_capnum: np.ndarray
+  cap_tendonid: np.ndarray
+  cap_wrapid: np.ndarray
+  wrap_capstan: jax.Array
   wrap_inside_maxiter: int
   wrap_inside_tolerance: float
   wrap_inside_z_init: float
@@ -592,6 +657,7 @@ class Model(PyTreeNode):
     nsensordata: number of elements in sensor data vector
     npluginstate: number of plugin state values
     nhistory: number of history buffer elements
+    nplastic: number of plastic reference elements
     opt: physics options
     stat: model statistics
     qpos0: qpos values at default pose
@@ -642,10 +708,12 @@ class Model(PyTreeNode):
   ngravcomp: int
   flg_gravcomp: bool
   flg_surfacevel: bool
+  flg_efficiency: bool
   nuserdata: int
   nsensordata: int
   npluginstate: int
   nhistory: int
+  nplastic: int
   opt: Option
   stat: Statistic
   qpos0: jax.Array
@@ -718,7 +786,6 @@ class Model(PyTreeNode):
   geom_group: np.ndarray
   geom_matid: jax.Array
   geom_priority: np.ndarray
-  geom_solmix: jax.Array
   geom_solref: jax.Array
   geom_solimp: jax.Array
   geom_size: jax.Array
@@ -729,12 +796,12 @@ class Model(PyTreeNode):
   geom_friction: jax.Array
   geom_margin: jax.Array
   geom_gap: jax.Array
-  geom_fluid: np.ndarray
+  geom_fluid: jax.Array
   geom_rgba: jax.Array
   site_type: np.ndarray
   site_bodyid: np.ndarray
   site_sameframe: np.ndarray
-  site_size: np.ndarray
+  site_size: jax.Array
   site_pos: jax.Array
   site_quat: jax.Array
   cam_mode: np.ndarray
@@ -747,7 +814,7 @@ class Model(PyTreeNode):
   cam_mat0: jax.Array
   cam_fovy: jax.Array
   cam_resolution: np.ndarray
-  cam_sensorsize: np.ndarray
+  cam_sensorsize: jax.Array
   cam_intrinsic: jax.Array
   light_mode: np.ndarray
   light_type: jax.Array
@@ -767,6 +834,7 @@ class Model(PyTreeNode):
   mesh_vertadr: np.ndarray
   mesh_vertnum: np.ndarray
   mesh_faceadr: np.ndarray
+  mesh_facenum: np.ndarray
   mesh_bvhadr: np.ndarray
   mesh_bvhnum: np.ndarray
   mesh_octadr: np.ndarray
@@ -826,6 +894,7 @@ class Model(PyTreeNode):
   eq_solref: jax.Array
   eq_solimp: jax.Array
   eq_data: jax.Array
+  tendon_type: np.ndarray
   tendon_adr: np.ndarray
   tendon_num: np.ndarray
   tendon_limited: np.ndarray
@@ -848,7 +917,7 @@ class Model(PyTreeNode):
   tendon_invweight0: jax.Array
   wrap_type: np.ndarray
   wrap_objid: np.ndarray
-  wrap_prm: np.ndarray
+  wrap_prm: jax.Array
   actuator_trntype: np.ndarray
   actuator_dyntype: np.ndarray
   actuator_gaintype: np.ndarray
@@ -864,6 +933,7 @@ class Model(PyTreeNode):
   actuator_gainprm: jax.Array
   actuator_biasprm: jax.Array
   actuator_actearly: np.ndarray
+  actuator_gravcomp: np.ndarray
   actuator_ctrlrange: jax.Array
   actuator_forcerange: jax.Array
   actuator_actrange: jax.Array
@@ -871,6 +941,7 @@ class Model(PyTreeNode):
   actuator_cranklength: jax.Array
   actuator_acc0: jax.Array
   actuator_lengthrange: jax.Array
+  actuator_efficiency: jax.Array
   sensor_type: np.ndarray
   sensor_datatype: np.ndarray
   sensor_needstage: np.ndarray
@@ -881,7 +952,7 @@ class Model(PyTreeNode):
   sensor_intprm: np.ndarray
   sensor_dim: np.ndarray
   sensor_adr: np.ndarray
-  sensor_cutoff: np.ndarray
+  sensor_cutoff: jax.Array
   numeric_adr: np.ndarray
   numeric_data: np.ndarray
   tuple_adr: np.ndarray
@@ -896,6 +967,7 @@ class Model(PyTreeNode):
   key_mpos: np.ndarray
   key_mquat: np.ndarray
   key_ctrl: np.ndarray
+  key_plastic: np.ndarray
   name_bodyadr: np.ndarray
   name_jntadr: np.ndarray
   name_geomadr: np.ndarray
@@ -996,8 +1068,12 @@ class DataJAX(PyTreeNode):
   ten_wrapadr: jax.Array
   ten_wrapnum: jax.Array
   ten_J: jax.Array  # pylint:disable=invalid-name
+  ten_Jslip: jax.Array  # pylint:disable=invalid-name
   wrap_obj: jax.Array
   wrap_xpos: jax.Array
+  cap_beta: jax.Array
+  cap_weight: jax.Array
+  ten_tref: jax.Array
   actuator_moment: jax.Array
   crb: jax.Array
   M: jax.Array  # pylint:disable=invalid-name
@@ -1034,6 +1110,7 @@ class Data(PyTreeNode):
     history: actuator history buffer
     qacc_warmstart: warm start for solver
     plugin_state: plugin state values
+    plastic: plastic spring reference values
     ctrl: control input
     qfrc_applied: applied generalized force
     xfrc_applied: applied Cartesian force/torque
@@ -1084,6 +1161,7 @@ class Data(PyTreeNode):
   history: jax.Array
   qacc_warmstart: jax.Array
   plugin_state: jax.Array
+  plastic: jax.Array
   # control:
   ctrl: jax.Array
   qfrc_applied: jax.Array

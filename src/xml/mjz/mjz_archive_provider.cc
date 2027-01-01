@@ -79,7 +79,7 @@ struct MemberContext {
   std::vector<char> buffer;
 };
 
-static int ZipMount(mjResource* resource) {
+int ZipMount(mjResource* resource) {
   if (!resource || !resource->name) { return 0; }
 
   auto handle  = std::make_unique<ZipArchiveHandle>();
@@ -114,6 +114,8 @@ static int ZipMount(mjResource* resource) {
     }
   }
 
+  handle->is_valid = true;
+
   const int num_files = mz_zip_reader_get_num_files(&handle->archive);
   for (int i = 0; i < num_files; ++i) {
     mz_zip_archive_file_stat stat;
@@ -126,13 +128,12 @@ static int ZipMount(mjResource* resource) {
     }
   }
 
-  handle->is_valid = true;
-  resource->data   = handle.release();
+  resource->data = handle.release();
   return 1;
 }
 
-static std::optional<std::string> GetMemberPath(const mjResource* resource,
-                                                std::string_view  archive_name) {
+std::optional<std::string> GetMemberPath(const mjResource* resource,
+                                         std::string_view  archive_name) {
   if (!resource || !resource->name) { return std::nullopt; }
 
   std::string fullpath = mujoco::user::FilePath(resource->name).Str();
@@ -148,7 +149,7 @@ static std::optional<std::string> GetMemberPath(const mjResource* resource,
   return std::nullopt;
 }
 
-static int ZipOpen(mjResource* resource) {
+int ZipOpen(mjResource* resource) {
   if (!resource || !resource->name || !resource->data) { return 0; }
 
   auto* handle = static_cast<ZipArchiveHandle*>(resource->data);
@@ -168,7 +169,7 @@ static int ZipOpen(mjResource* resource) {
   return 1;
 }
 
-static int ZipRead(mjResource* resource, const void** buffer) {
+int ZipRead(mjResource* resource, const void** buffer) {
   if (!resource || !resource->data || !buffer) { return -1; }
 
   auto* ctx    = static_cast<MemberContext*>(resource->data);
@@ -196,14 +197,14 @@ static int ZipRead(mjResource* resource, const void** buffer) {
 }
 // NOLINTEND(misc-include-cleaner) - End clang-tidy disable for miniz.
 
-static void ZipClose(mjResource* resource) {
+void ZipClose(mjResource* resource) {
   if (!resource || !resource->data) { return; }
   auto* ctx = static_cast<MemberContext*>(resource->data);
   delete ctx;
   resource->data = nullptr;
 }
 
-static int ZipUnmount(mjResource* resource) {
+int ZipUnmount(mjResource* resource) {
   if (!resource || !resource->data) { return 1; }
   auto* handle = static_cast<ZipArchiveHandle*>(resource->data);
   delete handle;

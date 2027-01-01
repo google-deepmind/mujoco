@@ -16,15 +16,18 @@
 #define MUJOCO_SRC_RENDER_FILAMENT_SUPPORT_MODEL_RENDERABLES_H_
 
 #include <array>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <math/vec4.h>
 #include <mujoco/mjdata.h>
+#include <mujoco/mjexport.h>
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mjvisualize.h>
 #include <mujoco/mujoco.h>
+#include "render/filament/support/mesh_util.h"
 #include "render/filament/support/mjrf_ptr.h"
 #include "render/filament/support/model_resources.h"
 
@@ -34,11 +37,11 @@ namespace mujoco {
 class ModelRenderables {
  public:
   // Populates the mjrScene with the renderables from the model.
-  ModelRenderables(mjrfScene* scene, ModelResources* model_resources);
-  ~ModelRenderables();
+  MJRFAPI ModelRenderables(mjrfScene* scene, ModelResources* model_resources);
+  MJRFAPI ~ModelRenderables();
 
   // Updates the state of the renderables in the scene.
-  void Update(const mjData* data);
+  MJRFAPI void Update(const mjData* data);
 
   // Returns the renderable corresponding to the given model object.
   // For most objects, the sub_index is ignored. For slider-crank actuators,
@@ -46,24 +49,25 @@ class ModelRenderables {
   // sub_index is the tendon segment index. The number of segments can vary
   // between frames so is undefined. If obj_type == mjOBJ_BODY, returns the
   // geom or site associated with the body.
-  mjrfRenderable* GetRenderable(mjtObj obj_type, int obj_index,
-                                int sub_index = -1);
+  MJRFAPI mjrfRenderable* GetRenderable(mjtObj obj_type, int obj_index,
+                                        int sub_index = -1);
 
   // Returns the object type and index corresponding to the given
   // segmentation ID.
-  std::pair<mjtObj, int> GetObjectFromSegmentationId(int segmentation_id) const;
+  MJRFAPI std::pair<mjtObj, int> GetObjectFromSegmentationId(
+      int segmentation_id) const;
 
   // Marks the given object as "selected", unmarking any previously selected
   // object.
-  void MarkAsSelected(mjtObj obj_type, int obj_index);
+  MJRFAPI void MarkAsSelected(mjtObj obj_type, int obj_index);
 
   // Sets the visualization options on the renderables. The following options
   // are supported:
   // - shows/hides renderables based on the group visibility
-  // - shows/hides renderables based on mjVIS_SKIN, mjVIS_FLEXSKIN,
-  //   mjVIS_TENDON, and mjVIS_ACTUATOR flags
+  // - shows/hides renderables based on mjVIS_STATIC, mjVIS_SKIN,
+  //   mjVIS_FLEXSKIN, mjVIS_TENDON, and mjVIS_ACTUATOR flags
   // - switches meshes to convex hull mode if mjVIS_CONVEXHULL is enabled
-  void SetOptions(const mjvOption& opt);
+  MJRFAPI void SetOptions(const mjvOption& opt);
 
   ModelRenderables(const ModelRenderables&) = delete;
   ModelRenderables& operator=(const ModelRenderables&) = delete;
@@ -86,7 +90,8 @@ class ModelRenderables {
   void SetVisibility(mjtObj obj_type, int idx, bool visible);
 
   mjrfMaterial GetMaterial(mjtObj obj_type, int obj_index,
-                           const mjData* data = nullptr);
+                           const mjData* data = nullptr,
+                           std::optional<int> matid_override = std::nullopt);
 
   mjrfScene* scene_;
   ModelResources* model_resources_;
@@ -102,6 +107,9 @@ class ModelRenderables {
   std::vector<UniquePtr<mjrfRenderable>> sites_;
   std::vector<UniquePtr<mjrfRenderable>> skins_;
   std::vector<std::vector<UniquePtr<mjrfRenderable>>> flexes_;
+  std::vector<std::vector<FlexMeshSlice>> flex_slices_;
+  // 1D flexes whose edge renderables currently hold box meshes (box-section rods)
+  std::vector<bool> flex_box_mesh_;
   std::vector<std::vector<UniquePtr<mjrfRenderable>>> tendons_;
   std::unordered_map<int, std::array<UniquePtr<mjrfRenderable>, 2>>
       slider_cranks_;
@@ -109,6 +117,7 @@ class ModelRenderables {
   std::vector<UniquePtr<mjrfMesh>> flex_meshes_;
   std::vector<UniquePtr<mjrfMesh>> skin_meshes_;
   std::vector<filament::math::float4> point_cache_;
+  std::vector<mjtNum> tension_cache_;
 };
 }  // namespace mujoco
 

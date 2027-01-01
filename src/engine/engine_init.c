@@ -81,11 +81,11 @@ void mj_defaultOption(mjOption* opt) {
   // solver overrides
   opt->o_margin           = 0;
   mj_defaultSolRefImp(opt->o_solref, opt->o_solimp);
-  opt->o_friction[0] = 1;
-  opt->o_friction[1] = 1;
-  opt->o_friction[2] = 0.005;
-  opt->o_friction[3] = 0.0001;
-  opt->o_friction[4] = 0.0001;
+  opt->o_friction[0]      = 1;
+  opt->o_friction[1]      = 1;
+  opt->o_friction[2]      = 0.005;
+  opt->o_friction[3]      = 0.0001;
+  opt->o_friction[4]      = 0.0001;
 
   // discrete options
   opt->integrator         = mjINT_EULER;
@@ -103,6 +103,10 @@ void mj_defaultOption(mjOption* opt) {
   // sdf collisions
   opt->sdf_initpoints     = 40;
   opt->sdf_iterations     = 10;
+
+  // contact mixing
+  opt->fricmix            = mjFRICMIX_MAX;
+  opt->solmix             = mjSOLMIX_AVERAGE;
 }
 
 
@@ -110,11 +114,13 @@ void mj_defaultOption(mjOption* opt) {
 
 // set statistics to default values; compute later in compiler
 void mj_defaultStatistic(mjStatistic* stat) {
+  memset(stat, 0, sizeof(mjStatistic));
+
   mju_zero3(stat->center);
-  stat->extent = 2;
+  stat->extent      = 2;
   stat->meaninertia = 1;
-  stat->meanmass = 1;
-  stat->meansize = 0.2;
+  stat->meanmass    = 1;
+  stat->meansize    = 0.2;
 }
 
 
@@ -131,6 +137,8 @@ static void setf4(float* rgba, float r, float g, float b, float a) {
 
 // set visual options to default values
 void mj_defaultVisual(mjVisual* vis) {
+  memset(vis, 0, sizeof(mjVisual));
+
   // global
   vis->global.cameraid            = -1;
   vis->global.orthographic        = 0;
@@ -163,7 +171,7 @@ void mj_defaultVisual(mjVisual* vis) {
   vis->headlight.specular[0]      = 0.5;
   vis->headlight.specular[1]      = 0.5;
   vis->headlight.specular[2]      = 0.5;
-  vis->headlight.active           = 1;
+  vis->headlight.active           = 2;
 
   // map parameters
   vis->map.stiffness              = 100;
@@ -232,6 +240,7 @@ void mj_defaultVisual(mjVisual* vis) {
 
 // set default options for length range computation
 void mj_defaultLROpt(mjLROpt* opt) {
+  memset(opt, 0, sizeof(mjLROpt));
   opt->mode           = mjLRMODE_MUSCLE;
   opt->useexisting    = 1;
   opt->uselimit       = 0;
