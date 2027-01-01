@@ -31,14 +31,28 @@ from mujoco.mjx._src.types import Model
 from mujoco.mjx._src.types import ModelJAX
 from mujoco.mjx._src.types import OptionJAX
 # pylint: enable=g-importing-member
+import numpy as np
 
 
 def _actuator_vel_deriv(m: Model, d: Data) -> jax.Array:
-  """Returns per-actuator d(force)/d(velocity) for affine actuators."""
+  """Returns per-actuator d(force)/d(velocity) for affine and muscle types."""
   affine_bias = m.actuator_biastype == BiasType.AFFINE
   bias_vel = m.actuator_biasprm[:, 2] * affine_bias
   affine_gain = m.actuator_gaintype == GainType.AFFINE
   gain_vel = m.actuator_gainprm[:, 2] * affine_gain
+
+  # muscle gain: derivative of the force-velocity curve
+  (muscle_id,) = np.nonzero(m.actuator_gaintype == GainType.MUSCLE)
+  if muscle_id.size:
+    muscle_gain_vel = jax.vmap(jax.grad(support.muscle_gain, argnums=1))(
+        d.actuator_length[muscle_id],
+        d._impl.actuator_velocity[muscle_id],  # pyrefly: ignore[missing-attribute]
+        jp.array(m.actuator_lengthrange)[muscle_id],
+        jp.array(m.actuator_acc0)[muscle_id],
+        m.actuator_gainprm[muscle_id],
+    )
+    gain_vel = gain_vel.at[muscle_id].set(muscle_gain_vel)
+
   ctrl = d.ctrl.at[m.actuator_dyntype != DynType.NONE].set(d.act)
   return bias_vel + gain_vel * ctrl
 
