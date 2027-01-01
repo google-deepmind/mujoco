@@ -14,6 +14,8 @@
 # ==============================================================================
 """Tests for forward functions."""
 
+import copy
+
 from absl.testing import absltest
 from absl.testing import parameterized
 import jax
@@ -629,6 +631,55 @@ class ForwardTest(parameterized.TestCase):
       np.testing.assert_allclose(
           dx_out.sensordata, d_d.sensordata, atol=1e-3, rtol=1e-3
       )
+
+  def test_implicitfast_muscle(self):
+    """Tests implicitfast includes the velocity derivative of muscle gains."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option integrator="implicitfast" gravity="0 0 0"/>
+        <worldbody>
+          <body>
+            <joint name="0" type="slide"/>
+            <geom size=".1" mass="1"/>
+          </body>
+          <body pos="1 0 0">
+            <joint name="1" type="slide"/>
+            <geom size=".1" mass="1"/>
+          </body>
+          <body pos="2 0 0">
+            <joint name="2" type="slide"/>
+            <geom size=".1" mass="1"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <muscle joint="0" lengthrange="-1 1" force="1000"/>
+          <velocity joint="1" kv="10"/>
+          <muscle joint="1" lengthrange="-1 1" force="1000"/>
+          <muscle joint="2" lengthrange="-1 1" force="1000"/>
+        </actuator>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    # shortening, lengthening, faster than the maximum shortening velocity
+    d.qvel[:] = [-0.5, 0.5, -10.0]
+    d.ctrl[:] = [0.5, 1.0, 0.5, 0.5]
+    d.act[:] = 0.5
+    mx, dx = mjx.put_model(m), mjx.put_data(m, d)
+
+    # the muscle derivatives are large enough to change the step
+    m_explicit = copy.copy(m)
+    m_explicit.opt.integrator = mujoco.mjtIntegrator.mjINT_EULER
+    d_explicit = copy.copy(d)
+    mujoco.mj_step(m_explicit, d_explicit)
+    mujoco.mj_step(m, d)
+    diff = np.abs(d_explicit.qvel - d.qvel)
+    self.assertGreater(diff[0], 1e-2)
+    self.assertGreater(diff[1], 1e-2)
+
+    dx = jax.jit(mjx.step)(mx, dx)
+    _assert_attr_eq(d, dx, 'actuator_force')
+    _assert_attr_eq(d, dx, 'qvel')
+    _assert_attr_eq(d, dx, 'qpos')
 
   def test_implicitfast_cross_branch_tendon_dense_vs_c(self):
     """Documents intentional MJX-vs-C diff on cross-branch damping."""
