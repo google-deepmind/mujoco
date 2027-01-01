@@ -312,6 +312,50 @@ class SensorTest(parameterized.TestCase):
     dx = jax.jit(mjx.forward)(mx, dx)
     _assert_eq(dx.sensordata, d.sensordata, 'sensordata')
 
+  def test_tendonactuatorfrc_shared_tendon(self):
+    """Tests sensors on the same tendon do not add up each other's forces."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body>
+            <joint name="joint0" type="hinge" axis="0 1 0"/>
+            <geom size="0.1" pos="0.1 0 0"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <fixed name="tendon0">
+            <joint joint="joint0" coef="1"/>
+          </fixed>
+          <fixed name="tendon1">
+            <joint joint="joint0" coef="2"/>
+          </fixed>
+          <fixed name="tendon2">
+            <joint joint="joint0" coef="3"/>
+          </fixed>
+        </tendon>
+        <actuator>
+          <motor tendon="tendon0"/>
+          <motor joint="joint0"/>
+          <motor tendon="tendon1"/>
+          <motor tendon="tendon0"/>
+        </actuator>
+        <sensor>
+          <tendonactuatorfrc tendon="tendon0"/>
+          <tendonactuatorfrc tendon="tendon1"/>
+          <tendonactuatorfrc tendon="tendon0"/>
+          <tendonactuatorfrc tendon="tendon2"/>
+        </sensor>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.ctrl = [1.0, 10.0, 100.0, 2.0]
+    mx, dx = mjx.put_model(m), mjx.put_data(m, d)
+    mujoco.mj_forward(m, d)
+    _assert_eq(d.sensordata, [3.0, 100.0, 3.0, 0.0], 'sensordata')
+
+    dx = jax.jit(mjx.forward)(mx, dx)
+    _assert_eq(dx.sensordata, d.sensordata, 'sensordata')
+
 
 if __name__ == '__main__':
   absltest.main()
