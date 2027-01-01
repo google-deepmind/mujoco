@@ -68,7 +68,7 @@ class OptimizationTrace(ReportSection):
   def anchor(self) -> str:
     return self._anchor
 
-  def header_sections(self) -> set[str]:
+  def header_includes(self) -> set[str]:
     return {plotly_script_tag()}
 
   def get_context(self) -> dict[str, Any]:

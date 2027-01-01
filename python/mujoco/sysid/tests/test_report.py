@@ -17,6 +17,9 @@
 import mujoco
 from mujoco.sysid._src import parameter
 from mujoco.sysid._src import timeseries
+from mujoco.sysid.report import builder
+from mujoco.sysid.report import utils
+from mujoco.sysid.report.sections import optimization_trace
 from mujoco.sysid.report.sections import parameter_distribution
 from mujoco.sysid.report.sections import signals
 import numpy as np
@@ -55,3 +58,19 @@ def test_parameter_distribution_none_confidence():
   context = dist.get_context()
   assert "plot_div" in context
   assert "±" not in dist._build_figure().data[3].hovertemplate
+
+
+def test_optimization_trace_loads_plotly():
+  """A report whose only plots are the optimization trace loads Plotly."""
+  trace = optimization_trace.OptimizationTrace(
+      title="Optimization Trace",
+      objective=[3.0, 1.0, 0.5],
+      candidate=[np.array([1.0]), np.array([1.2]), np.array([1.3])],
+  )
+  assert utils.plotly_script_tag() in trace.header_includes()
+
+  report = builder.ReportBuilder("Report")
+  report.add_section(trace)
+  html = report.build()
+  assert "Plotly.newPlot" in html
+  assert utils.plotly_script_tag() in html
