@@ -312,6 +312,45 @@ class SensorTest(parameterized.TestCase):
     dx = jax.jit(mjx.forward)(mx, dx)
     _assert_eq(dx.sensordata, d.sensordata, 'sensordata')
 
+  def test_sensor_contact_mindist_margin(self):
+    """Tests reduce="mindist" sorts by distance, regardless of the margin."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <geom name="plane" type="plane" size="5 5 .1"/>
+          <body pos="0 0 .15">
+            <freejoint/>
+            <geom name="margin" type="sphere" size=".1" margin=".1"/>
+          </body>
+          <body pos="1 0 .09">
+            <freejoint/>
+            <geom name="touching" type="sphere" size=".1"/>
+          </body>
+          <body pos="2 0 .5">
+            <freejoint/>
+            <geom name="inactive" type="sphere" size=".1"/>
+          </body>
+        </worldbody>
+        <sensor>
+          <contact reduce="mindist" data="found dist pos"/>
+          <contact geom1="plane" reduce="mindist" data="found dist pos"/>
+          <contact geom1="plane" num="3" reduce="mindist" data="found dist"/>
+          <contact geom1="margin" reduce="mindist" data="found dist"/>
+          <contact geom1="inactive" reduce="mindist" data="found dist"/>
+        </sensor>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    mx, dx = mjx.put_model(m), mjx.put_data(m, d)
+    mujoco.mj_forward(m, d)
+
+    # the touching sphere is closer, but the other one is deeper in the margin
+    self.assertEqual(d.ncon, 2)
+    _assert_eq(d.sensor(1).data[:2], [2, -0.01], 'found dist')
+
+    dx = jax.jit(mjx.forward)(mx, dx)
+    _assert_eq(dx.sensordata, d.sensordata, 'sensordata')
+
 
 if __name__ == '__main__':
   absltest.main()

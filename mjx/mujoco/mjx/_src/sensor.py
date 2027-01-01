@@ -91,7 +91,7 @@ def _sensor_contact(
 
   def _reduce(reduction, mask):
     if reduction == 1:  # mindist
-      return jp.argsort(pos * mask, descending=False)
+      return jp.argsort(jp.where(mask & is_contact, dist, jp.inf))
     if reduction == 2:  # maxforce
       return jp.argsort(force_mag * mask, descending=True)  # pyrefly: ignore[unbound-name]
     return jp.arange(mask.size)
