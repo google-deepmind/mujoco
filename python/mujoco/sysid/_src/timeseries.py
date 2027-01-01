@@ -174,8 +174,12 @@ def _joint_or_body_width(
 ) -> int:
   """Get state width for a joint or free body."""
   # Joint widths by type
-  QPOS_WIDTHS = {mujoco.mjtJoint.mjJNT_FREE: 7, mujoco.mjtJoint.mjJNT_BALL: 4}
-  QVEL_WIDTHS = {mujoco.mjtJoint.mjJNT_FREE: 6, mujoco.mjtJoint.mjJNT_BALL: 3}
+  QPOS_WIDTHS = {
+      mujoco.mjtJoint.mjJNT_FREE.value: 7, mujoco.mjtJoint.mjJNT_BALL.value: 4
+  }
+  QVEL_WIDTHS = {
+      mujoco.mjtJoint.mjJNT_FREE.value: 6, mujoco.mjtJoint.mjJNT_BALL.value: 3
+  }
 
   jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT.value, name)
   if jid >= 0:
