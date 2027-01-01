@@ -67,13 +67,13 @@ static void BM_solveLD(benchmark::State& state, bool coil) {
   state.SetItemsProcessed(state.iterations());
 }
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_solveLD_COIL_CSR(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_solveLD_COIL_CSR(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_solveLD(state, /*coil=*/true);
 }
 BENCHMARK(BM_solveLD_COIL_CSR);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_solveLD_H100_CSR(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_solveLD_H100_CSR(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_solveLD(state, /*coil=*/false);
 }

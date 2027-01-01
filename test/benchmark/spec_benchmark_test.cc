@@ -97,23 +97,23 @@ static void add_named_geoms(benchmark::State& state) {
 // separately in CPU profiles (and don't get replaced with raw calls to
 // run_*_benchmark).
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_SpecAddGeoms(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_SpecAddGeoms(benchmark::State& state) {
   add_geoms(state);
 }
 BENCHMARK(BM_SpecAddGeoms)->Arg(1000)->Arg(8000);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_SpecAddBodies(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_SpecAddBodies(benchmark::State& state) {
   add_bodies(state);
 }
 BENCHMARK(BM_SpecAddBodies)->Arg(1000)->Arg(8000);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_SpecAddNestedBodies(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_SpecAddNestedBodies(
+    benchmark::State& state) {
   add_nested_bodies(state);
 }
 BENCHMARK(BM_SpecAddNestedBodies)->Arg(1000);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_SpecAddNamedGeoms(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_SpecAddNamedGeoms(benchmark::State& state) {
   add_named_geoms(state);
 }
 BENCHMARK(BM_SpecAddNamedGeoms)->Arg(1000)->Arg(8000);

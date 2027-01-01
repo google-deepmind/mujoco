@@ -982,13 +982,16 @@ mjtNum mjc_advance(const mjModel* m, const mjData* d, const mjtNum* x, const mjt
     }
     int is_sdf = (con->type == mjcFLEX_VERT_GEOM && m->geom_type[con->g] == mjGEOM_SDF);
     if (is_sdf) {
-      // trilinear octree + boxProjection exterior satisfies |grad phi| <= sqrt(3) < 2
-      l *= (mjtNum)2.0;
+      // trilinear octree + boxProjection exterior satisfies |grad phi| <= sqrt(3) < 2;
+      // keep mjcADVANCE_SDF_LIPSCHITZ, mjcADVANCE_GAP_FRAC, and mjcADVANCE_SELF_BOUND in sync
+      // with ipc_canReuseCand0 in engine_ipc.c whenever these bounds change
+      l *= mjcADVANCE_SDF_LIPSCHITZ;
     }
     if (l < (mjtNum)1e-12) continue;
-    if (l <= (mjtNum)0.8 * g0) {
+    if (l <= mjcADVANCE_GAP_FRAC * g0) {
       if (!is_sdf || m->geom_plugin[con->g] < 0 ||
-          conGapAdv(con, m, d, x, dxw, 1.0, gv, ge, radii, NULL, NULL, NULL) >= (mjtNum)0.2 * g0) {
+          conGapAdv(con, m, d, x, dxw, 1.0, gv, ge, radii, NULL, NULL, NULL) >=
+              ((mjtNum)1.0 - mjcADVANCE_GAP_FRAC) * g0) {
         continue;  // full alpha=1 step shrinks gap by <= l, stays above the 20% floor
       }
     }
@@ -998,7 +1001,7 @@ mjtNum mjc_advance(const mjModel* m, const mjData* d, const mjtNum* x, const mjt
     int use_dir = (con->type != mjcFLEX_VERT_GEOM) ||
                   (m->geom_type[con->g] == mjGEOM_PLANE || m->geom_type[con->g] == mjGEOM_SPHERE ||
                    m->geom_type[con->g] == mjGEOM_CAPSULE || m->geom_type[con->g] == mjGEOM_BOX);
-    mjtNum gtarget = (mjtNum)0.2 * g0;
+    mjtNum gtarget = ((mjtNum)1.0 - mjcADVANCE_GAP_FRAC) * g0;
     mjtNum gn0 = -mjCONT_INF, l_dir0 = l, slack0 = 0;
     int dir_ok0 = 0;
     if (use_dir) {
@@ -1593,7 +1596,7 @@ static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mj
   }
   mjtNum bound = bound2 > 0 ? mju_sqrt(bound2) : 0;
   if (con.type == mjcFLEX_VERT_GEOM && m->geom_type[con.g] == mjGEOM_SDF) {
-    bound *= (mjtNum)2.0;  // match mjc_advance's octree SDF Lipschitz bound
+    bound *= mjcADVANCE_SDF_LIPSCHITZ;  // match mjc_advance's octree SDF Lipschitz bound
   }
   if (g < m0 + bound) {
     sinkPush(sink, &con);

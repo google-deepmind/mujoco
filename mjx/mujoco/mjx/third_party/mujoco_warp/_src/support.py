@@ -74,6 +74,95 @@ def next_act(
 
 
 @wp.func
+def flex_gather_vert(
+  # Model:
+  body_rootid: wp.array[int],
+  body_weldid: wp.array[int],
+  body_dofnum: wp.array[int],
+  body_dofadr: wp.array[int],
+  body_simple: wp.array[int],
+  dof_parentid: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  # Data in:
+  subtree_com_in: wp.array2d[wp.vec3],
+  cdof_in: wp.array2d[wp.spatial_vector],
+  flexvert_xpos_in: wp.array2d[wp.vec3],
+  # In:
+  vec_in: wp.array2d[float],
+  worldid: int,
+  gvert: int,
+) -> wp.vec3:
+  res = wp.vec3(0.0, 0.0, 0.0)
+  bodyid = flex_vertbodyid[gvert]
+  if bodyid < 0:
+    return res
+  body = body_weldid[bodyid]
+  dofnum = body_dofnum[body]
+  if dofnum == 0:
+    return res
+  da = body_dofadr[body]
+  if body_simple[body] == 2:
+    for j in range(dofnum):
+      axis = wp.spatial_bottom(cdof_in[worldid, da + j])
+      res += axis * vec_in[worldid, da + j]
+    return res
+  offset = flexvert_xpos_in[worldid, gvert] - subtree_com_in[worldid, body_rootid[body]]
+  i = da + dofnum - 1
+  while i >= 0:
+    cdof = cdof_in[worldid, i]
+    column = wp.spatial_bottom(cdof) + wp.cross(wp.spatial_top(cdof), offset)
+    res += column * vec_in[worldid, i]
+    i = dof_parentid[i]
+  return res
+
+
+@wp.func
+def flex_scatter_vert(
+  # Model:
+  body_rootid: wp.array[int],
+  body_weldid: wp.array[int],
+  body_dofnum: wp.array[int],
+  body_dofadr: wp.array[int],
+  body_simple: wp.array[int],
+  dof_parentid: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  # Data in:
+  subtree_com_in: wp.array2d[wp.vec3],
+  cdof_in: wp.array2d[wp.spatial_vector],
+  flexvert_xpos_in: wp.array2d[wp.vec3],
+  # In:
+  worldid: int,
+  gvert: int,
+  f_world: wp.vec3,
+  scale: float,
+  # Out:
+  res_out: wp.array2d[float],
+):
+  if f_world[0] == 0.0 and f_world[1] == 0.0 and f_world[2] == 0.0:
+    return
+  bodyid = flex_vertbodyid[gvert]
+  if bodyid < 0:
+    return
+  body = body_weldid[bodyid]
+  dofnum = body_dofnum[body]
+  if dofnum == 0:
+    return
+  da = body_dofadr[body]
+  if body_simple[body] == 2:
+    for j in range(dofnum):
+      axis = wp.spatial_bottom(cdof_in[worldid, da + j])
+      wp.atomic_add(res_out, worldid, da + j, scale * wp.dot(axis, f_world))
+    return
+  offset = flexvert_xpos_in[worldid, gvert] - subtree_com_in[worldid, body_rootid[body]]
+  i = da + dofnum - 1
+  while i >= 0:
+    cdof = cdof_in[worldid, i]
+    column = wp.spatial_bottom(cdof) + wp.cross(wp.spatial_top(cdof), offset)
+    wp.atomic_add(res_out, worldid, i, scale * wp.dot(column, f_world))
+    i = dof_parentid[i]
+
+
+@wp.func
 def mat33_to_quat_polar(F: wp.mat33) -> wp.quat:
   cell_quat = wp.quat(0.0, 0.0, 0.0, 1.0)
   for _iter in range(50):

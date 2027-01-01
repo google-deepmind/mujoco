@@ -46,21 +46,21 @@ static void BM_solve(benchmark::State& state) {
   mju_copy(M, d->M, m->nC);
 
   // arbitrary input vector
-  mjtNum *res = mj_stackAllocNum(d, m->nv);
-  mjtNum *vec = mj_stackAllocNum(d, m->nv);
-  for (int i=0; i < m->nv; i++) {
-    vec[i] = 0.2 + 0.3*i;
+  mjtNum* res = mj_stackAllocNum(d, m->nv);
+  mjtNum* vec = mj_stackAllocNum(d, m->nv);
+  for (int i = 0; i < m->nv; i++) {
+    vec[i] = 0.2 + 0.3 * i;
   }
 
   // benchmark
   while (state.KeepRunningBatch(kNumBenchmarkSteps)) {
-    for (int i=0; i < kNumBenchmarkSteps; i++) {
+    for (int i = 0; i < kNumBenchmarkSteps; i++) {
       mju_copy(res, vec, m->nv);
       mju_copy(d->qLD, M, m->nC);
-      mj_factorI(d->qLD, d->qLDiagInv, m->nv,
-                 m->M_rownnz, m->M_rowadr, m->M_colind, nullptr);
-      mj_solveLD(res, d->qLD, d->qLDiagInv, m->nv, 1,
-                 m->M_rownnz, m->M_rowadr, m->M_colind, nullptr);
+      mj_factorI(d->qLD, d->qLDiagInv, m->nv, m->M_rownnz, m->M_rowadr,
+                 m->M_colind, nullptr);
+      mj_solveLD(res, d->qLD, d->qLDiagInv, m->nv, 1, m->M_rownnz, m->M_rowadr,
+                 m->M_colind, nullptr);
     }
   }
 
@@ -71,7 +71,7 @@ static void BM_solve(benchmark::State& state) {
   state.SetItemsProcessed(state.iterations());
 }
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_solve_CSR(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_solve_CSR(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_solve(state);
 }

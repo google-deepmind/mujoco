@@ -79,6 +79,13 @@ static inline int isDefaultCollisionFunc(void) {
 }
 
 
+// invoke a collision callback from mjCOLLISIONFUNC (bypasses CFI/KCFI for foreign pointers)
+mjNO_SANITIZE_CFI int mj_callCollision(mjfCollision fn, const mjModel* m, mjData* d,
+                                       mjPreContact* con, int g1, int g2, mjtNum margin) {
+  return fn(m, d, con, g1, g2, margin);
+}
+
+
 
 //------------------------------------ utility functions ------------------------------------------
 
@@ -3342,13 +3349,21 @@ typedef struct {
 
 
 // return the maximum number of contacts for a collision pair
-static inline int pairMaxContact(const mjModel* m, const mjcPair* pair) {
+static inline int pairMaxContact(const mjModel* m, const mjcPair* pair, int user_collider) {
   switch (pair->type) {
     case mjCPAIR_GEOM_GEOM: {
       int g1 = pair->geom_geom.g1;
       int g2 = pair->geom_geom.g2;
+      int type1 = m->geom_type[g1];
+      int type2 = m->geom_type[g2];
       if (pair->geom_geom.sub_g1 >= 0 || pair->geom_geom.sub_g2 >= 0) {
-        return mjc_maxContacts(m, m->geom_type[g1], m->geom_type[g2]);
+        return mjc_maxContacts(m, type1, type2);
+      }
+
+      // custom collision callbacks may return up to mjMAXCONPAIR contacts
+      if (user_collider &&
+          mjCOLLISIONFUNC[type1][type2] != mjDEFAULTCOLLISIONFUNC[type1][type2]) {
+        return mjMAXCONPAIR;
       }
       return mj_maxContact(m, g1, g2, /*has_margin=*/0);
     }
@@ -3521,7 +3536,7 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
           ncon[i] = mjc_SubConvex(m, d, con, g1, sub_g1, g2, sub_g2, margin + gap);
         } else if (user_collider) {
           mjfCollision fn = mjCOLLISIONFUNC[type1][type2];
-          ncon[i] = fn ? fn(m, d, con, g1, g2, margin + gap) : 0;
+          ncon[i] = fn ? mj_callCollision(fn, m, d, con, g1, g2, margin + gap) : 0;
         } else {
           switch ((type1 << 4) | type2) {
 #define MJ_CELL(t1, t2, fn) \
@@ -4753,7 +4768,7 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
   for (int i = 0; i < npair; i++) {
     pairbuffer[i] = buffer[i];
     pairbuffer[i].conpos = maxcon;
-    maxcon += pairMaxContact(m, buffer + i);
+    maxcon += pairMaxContact(m, buffer + i, user_collider);
     if (buffer[i].type == mjCPAIR_GEOM_FLEX) {
       has_flex = 1;
       if (m->geom_type[buffer[i].geom_flex.g] == mjGEOM_SDF) {

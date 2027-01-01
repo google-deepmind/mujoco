@@ -2458,7 +2458,7 @@ void mjCBody::CopyList(std::vector<T*>&          dst,
     T*        new_obj      = model->deepcopy_ ? new T(*src[i]) : src[i];
 
     // an attached element does not take the values of the keyframes which stay in place
-    if (pframe) { new_obj->ForgetKeyframes(src[i]->model->inplacekeys_); }
+    if (pframe && source_model) { new_obj->ForgetKeyframes(source_model->inplacekeys_); }
     dst.push_back(new_obj);
     dst.back()->body     = this;
     dst.back()->model    = model;
@@ -2475,7 +2475,7 @@ void mjCBody::CopyList(std::vector<T*>&          dst,
     }
 
     // set namespace; an element moved by reference was given this model above
-    dst.back()->NameSpace(source_model);
+    if (source_model) { dst.back()->NameSpace(source_model); }
   }
 
   // assign dst frame to src frame

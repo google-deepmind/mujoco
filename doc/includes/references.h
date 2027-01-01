@@ -997,6 +997,7 @@ typedef struct mjModel_ {
   int*      efmC_perm;            // sparse factor order: vertex dof or -1    (nefmCvert x 1)
   mjtNum*   flex_damping;         // Rayleigh's damping coefficient           (nflex x 1)
   mjtNum*   flex_viscosity;       // SPH dynamic viscosity (dim=0 only)       (nflex x 1)
+  mjtNum*   flex_restdensity;     // SPH rest density (dim=0; CG or Newton+islands) (nflex x 1)
   mjtNum*   flex_yield;           // yield strain (stretch, bend); 0: elastic (nflex x 2)
   mjtNum*   flex_edgestiffness;   // edge stiffness                           (nflex x 1)
   mjtNum*   flex_edgedamping;     // edge damping                             (nflex x 1)
@@ -2348,6 +2349,7 @@ typedef struct mjsFlex_ {          // flex specification
   double shear;                    // shear modulus (1D torsion, 2D in-plane); 0: isotropic
   double damping;                  // Rayleigh's damping
   double viscosity;                // SPH dynamic viscosity (dim=0 only)
+  double restdensity;              // SPH rest density (dim=0; 0: off; CG or Newton+islands)
   double thickness;                // thickness (2D only)
   double stressyield[2];           // yield strain thresholds (stretch, bend); 0: elastic
   int elastic2d;                   // 2D passive forces; 0: none, 1: bending, 2: stretching, 3: both

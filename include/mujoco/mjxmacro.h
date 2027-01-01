@@ -549,6 +549,7 @@
     X   ( int,     efmC_perm,             nefmCvert,     1                    ) \
     X   ( mjtNum,  flex_damping,          nflex,         1                    ) \
     X   ( mjtNum,  flex_viscosity,        nflex,         1                    ) \
+    X   ( mjtNum,  flex_restdensity,      nflex,         1                    ) \
     X   ( mjtNum,  flex_yield,            nflex,         2                    ) \
     X   ( mjtNum,  flex_edgestiffness,    nflex,         1                    ) \
     X   ( mjtNum,  flex_edgedamping,      nflex,         1                    ) \

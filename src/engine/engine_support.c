@@ -32,11 +32,9 @@
 #include "engine/engine_util_misc.h"
 #include "engine/engine_util_sparse.h"
 #include "engine/engine_util_spatial.h"
+#include "engine/engine_version.h"
 
 //-------------------------- Constants -------------------------------------------------------------
-
- #define mjVERSION 4002001
-#define mjVERSIONSTRING "4.2.1"
 
 // names of disable flags
 const char* mjDISABLESTRING[mjNDISABLE] = {
@@ -548,7 +546,7 @@ mjtNum mj_geomDistance(const mjModel* m, mjData* d, int geom1, int geom2, mjtNum
   }
 
   // call collision function with distmax as margin
-  int num = func(m, d, con, g1, g2, distmax);
+  int num = mj_callCollision(func, m, d, con, g1, g2, distmax);
 
   // find smallest distance
   int smallest = -1;

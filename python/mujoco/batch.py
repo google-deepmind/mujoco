@@ -84,9 +84,8 @@ _STATE_FIELDS = {
     'plastic': mujoco.mjtState.mjSTATE_PLASTIC,
 }
 
-# MjData named-view attributes computed from several fields, not slices of one:
-# never probed, since the template MjData is not forwarded (uninitialized)
-_COMPUTED_VIEWS = frozenset({('actuator', 'moment')})
+_MODEL_INDEXER_FIELDS = mujoco.MjModel._indexer_fields  # pylint: disable=protected-access
+_DATA_INDEXER_FIELDS = mujoco.MjData._indexer_fields  # pylint: disable=protected-access
 
 Ids = Optional[npt.ArrayLike]
 RecordItem = Union[str, int, mujoco.mjtState]
@@ -654,10 +653,6 @@ class _Named:
   materials, numerics and keyframes have only MjModel attributes.
   """
 
-  # (kind, attribute, model or data) -> the field that holds it; shared by all
-  # batches, since which field holds an attribute doesn't depend on the model
-  _fields: Dict[Tuple[str, str, bool], str] = {}
-
   _batch: 'Batch'
   _kind: str
   _data_view: Any  # None for a kind which MjData doesn't have
@@ -691,29 +686,41 @@ class _Named:
   def _slice(self, attr: str, write: bool) -> np.ndarray:
     """The (nsim, ...) slice of attribute attr, writable if write."""
     batch = self._batch
-    computed = (self._kind, attr) in _COMPUTED_VIEWS
-    data_view = None if computed else self._data_view
     sources = (
-        (False, data_view, batch._data, DATA_FIELDS),  # pylint: disable=protected-access
-        (True, self._model_view, batch.model, MODEL_FIELDS),
+        (
+            False,
+            self._data_view,
+            batch._data,  # pylint: disable=protected-access
+            DATA_FIELDS,
+            _DATA_INDEXER_FIELDS,
+        ),
+        (
+            True,
+            self._model_view,
+            batch.model,
+            MODEL_FIELDS,
+            _MODEL_INDEXER_FIELDS,
+        ),
     )
-    unheld = computed  # an attribute of a view, but in no field of the batch
-    for is_model, view, obj, names in sources:
-      part = getattr(view, attr, None) if view is not None else None
-      if not isinstance(part, np.ndarray):
+    unheld = False  # an attribute of a view, but in no field of the batch
+    for is_model, view, obj, names, indexer_fields in sources:
+      if view is None:
         continue
+      field = indexer_fields.get((self._kind, attr))
+      if field is None:
+        # Inspect type(view) so computed getters (e.g. moment) are not invoked
+        # on the unforwarded template MjData.
+        if isinstance(getattr(type(view), attr, None), property):
+          unheld = True
+        continue
+      part = getattr(view, attr)
       if not part.size:  # MjData and MjModel views are empty here too
         out = np.empty((batch.nsim, *part.shape), part.dtype)
         out.flags.writeable = False
         return out
-      key = (self._kind, attr, is_model)
-      if key not in self._fields:
-        field = _containing(obj, names, part)
-        if field is None:
-          unheld = True
-          continue
-        self._fields[key] = field
-      field = self._fields[key]
+      if field not in names:
+        unheld = True
+        continue
       if not is_model:
         if write and field not in _STATE_FIELDS:
           raise _output_error(f'{self._kind} {attr}')
@@ -791,20 +798,6 @@ def _structural(field: str, part: np.ndarray) -> bool:
       and field.endswith(('adr', 'num', 'id', 'type'))
       and not field.endswith('contype')
   )
-
-
-def _containing(
-    obj: Any, names: FrozenSet[str], part: np.ndarray
-) -> Optional[str]:
-  """The field of obj among names whose memory holds the array part."""
-  for name in names:
-    full = getattr(obj, name, None)
-    if not isinstance(full, np.ndarray) or full.dtype != part.dtype:
-      continue
-    offset = part.ctypes.data - full.ctypes.data
-    if 0 <= offset and offset + part.nbytes <= full.nbytes and part.size:
-      return name
-  return None
 
 
 def _ids(ids: Ids, nsim: int) -> Optional[np.ndarray]:

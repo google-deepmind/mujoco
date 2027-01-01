@@ -3035,6 +3035,12 @@ static const char* validateFlexes(const mjModel* m) {
     if (m->flex_viscosity[f] > 0 && (dim != 0 || m->flex_rigid[f])) {
       return "Invalid model: flex_viscosity requires non-rigid dim=0 flex.";
     }
+    if (!isfinite(m->flex_restdensity[f]) || m->flex_restdensity[f] < 0) {
+      return "Invalid model: flex_restdensity must be finite and non-negative.";
+    }
+    if (m->flex_restdensity[f] > 0 && (dim != 0 || m->flex_rigid[f])) {
+      return "Invalid model: flex_restdensity requires non-rigid dim=0 flex.";
+    }
 
     // vertices of the elements, and their texture coordinates
     mjtSize elemdataadr = m->flex_elemdataadr[f];

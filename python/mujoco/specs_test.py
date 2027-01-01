@@ -3724,6 +3724,45 @@ class SpecsTest(absltest.TestCase):
         with self.assertRaises(ValueError):
           getattr(frame, method)()
 
+  def test_expired_attached_element_raises_value_error(self):
+    child = mujoco.MjSpec()
+    frame = child.worldbody.add_frame()
+    body = child.worldbody.add_body()
+    nested_frame = body.add_frame()
+    parent = mujoco.MjSpec()
+    parent_frame = parent.worldbody.add_frame()
+    parent.worldbody.attach_frame(frame)
+    parent_frame.attach_body(body)
+    model = parent.compile()
+    data = mujoco.MjData(model)
+    del parent_frame
+    del parent
+
+    with self.assertRaises(ValueError):
+      frame.name = 'x'
+    with self.assertRaises(ValueError):
+      body.to_frame()
+    with self.assertRaises(ValueError):
+      body.add_geom()
+    with self.assertRaises(ValueError):
+      body.add_frame()
+    with self.assertRaises(ValueError):
+      body.add_freejoint()
+    with self.assertRaises(ValueError):
+      nested_frame.add_geom()
+    with self.assertRaises(ValueError):
+      model.bind(body)
+    with self.assertRaises(ValueError):
+      data.bind(body)
+    with self.assertRaises(ValueError):
+      model.bind(child.default.geom)
+    with self.assertRaises(ValueError):
+      data.bind(child.default.geom)
+    other = mujoco.MjSpec()
+    with self.assertRaises(ValueError):
+      other.worldbody.attach_frame(frame)
+    del child
+
   def test_unattached_and_embedded_element_guards(self):
     spec = mujoco.MjSpec()
     frame = spec.worldbody.add_frame()

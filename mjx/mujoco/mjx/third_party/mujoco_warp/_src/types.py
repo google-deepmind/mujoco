@@ -1658,6 +1658,7 @@ class Model:
     flex_bending: bending stiffness                          (nflexbending,)
     flex_damping: Rayleigh's damping coefficient             (nflex,)
     flex_viscosity: SPH dynamic viscosity (dim=0 only)       (nflex,)
+    flex_restdensity: SPH rest density (dim=0 only)          (nflex,)
     flex_yield: plastic yield strain (stretch, bend; 0: elastic) (nflex, 2)
     flex_edgestiffness: edge stiffness                       (nflex,)
     flex_edgedamping: edge damping                           (nflex,)
@@ -1889,11 +1890,23 @@ class Model:
     flg_surfacevel: whether model has non-zero surfacevel
     has_sdf_geom: whether the model contains SDF geoms
     has_flex_selfcollide: whether any flex has self-collision enabled
+    has_flex_selfcollide_native: whether any non-per-flex-IPC flex has self-collision enabled
+    has_flex_selfcollide_ipc: whether any non-IPC flex has self-collision enabled under global IPC
     has_flex_flex_collide: whether at least two flexes have dynamic BVHs
-    has_flex_geom_contact: whether any geom-flex pair can collide at put_model
-    has_flex_elem_geom_contact: whether any element-colliding geom-flex pair can collide at
+    has_flex_geom_contact: whether any non-per-flex-IPC geom-flex pair can collide at put_model
+    has_flex_geom_contact_ipc: whether any non-IPC geom-flex pair can collide under global IPC
+    has_flex_elem_geom_contact: whether any non-per-flex-IPC element-colliding geom-flex pair can
+      collide at put_model
+    has_flex_elem_geom_contact_ipc: whether any non-IPC element-colliding geom-flex pair can
+      collide under global IPC
+    has_flex_elem_geom_3d: whether any non-per-flex-IPC element-colliding geom-flex pair involves
+      a 3D flex
+    has_flex_elem_geom_3d_ipc: whether any non-IPC element-colliding geom-flex pair involves a 3D
+      flex under global IPC
+    has_flex_flex_contact: whether any distinct non-per-flex-IPC flex-flex pair can collide at
       put_model
-    has_flex_flex_contact: whether any distinct flex-flex pair can collide at put_model
+    has_flex_flex_contact_ipc: whether any distinct non-IPC flex-flex pair can collide under global
+      IPC
     has_flex_rod_box: whether any 1D flex rod uses a box cross-section
     has_flex_snh: whether any flex uses 3D SNH elasticity
     has_non_simple_flex: whether any flex has non-simple vertex bodies
@@ -1901,6 +1914,7 @@ class Model:
     has_flex_elasticity: whether any non-interpolated flex has element stiffness at put_model
     has_flex_2d_bending: whether any non-interpolated 2D flex has bending data at put_model
     has_flex_viscosity: whether any non-rigid dim=0 flex has positive SPH viscosity
+    has_flex_pressure: whether any non-rigid dim=0 flex has positive SPH rest density
     has_flex_stiff: whether any flex contributes elastic stiffness
     has_tendon_stiffness: whether any tendon has positive stiffness
     has_tendon_damping: whether any tendon has positive damping
@@ -2390,6 +2404,7 @@ class Model:
   flex_bending: array("nflexbending", float)
   flex_damping: array("nflex", float)
   flex_viscosity: array("nflex", float)
+  flex_restdensity: array("nflex", float)
   flex_yield: array("nflex", wp.vec2)
   flex_edgestiffness: array("nflex", float)
   flex_edgedamping: array("nflex", float)
@@ -2617,10 +2632,17 @@ class Model:
   flg_surfacevel: bool
   has_sdf_geom: bool
   has_flex_selfcollide: bool
+  has_flex_selfcollide_native: bool
+  has_flex_selfcollide_ipc: bool
   has_flex_flex_collide: bool
   has_flex_geom_contact: bool
+  has_flex_geom_contact_ipc: bool
   has_flex_elem_geom_contact: bool
+  has_flex_elem_geom_contact_ipc: bool
+  has_flex_elem_geom_3d: bool
+  has_flex_elem_geom_3d_ipc: bool
   has_flex_flex_contact: bool
+  has_flex_flex_contact_ipc: bool
   has_flex_rod_box: bool
   has_flex_snh: bool
   has_non_simple_flex: bool
@@ -2628,6 +2650,7 @@ class Model:
   has_flex_elasticity: bool
   has_flex_2d_bending: bool
   has_flex_viscosity: bool
+  has_flex_pressure: bool
   has_flex_stiff: bool
   has_tendon_stiffness: bool
   has_tendon_damping: bool
@@ -3435,7 +3458,7 @@ class InverseContext:
   # discrete integrator effective-metric scratch (see SolverContext)
   efm_con: Optional[tuple] = None
   flex_scratch: Optional[tuple] = None
-  visc_state: Optional[Any] = None
+  sph_state: Optional[Any] = None
   tw_diag: Optional[wp.array] = None
 
 
@@ -3473,7 +3496,8 @@ class SolverContext:
   # inside wp.capture_while where memory cannot be allocated (None otherwise)
   efm_con: Optional[tuple] = None
   flex_scratch: Optional[tuple] = None
-  visc_state: Optional[Any] = None
+  sph_state: Optional[Any] = None
+  pressure: Optional[Any] = None
   solve_ld_scratch: Optional[wp.array] = None
   tw_diag: Optional[wp.array] = None
   tree_blk_val: Optional[wp.array] = None

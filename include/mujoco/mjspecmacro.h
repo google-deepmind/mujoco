@@ -308,6 +308,7 @@
     X   ( double,         shear,         1      ) \
     X   ( double,         damping,       1      ) \
     X   ( double,         viscosity,     1      ) \
+    X   ( double,         restdensity,   1      ) \
     X   ( double,         thickness,     1      ) \
     XVEC( double,         stressyield,   2      ) \
     X   ( int,            elastic2d,     1      ) \

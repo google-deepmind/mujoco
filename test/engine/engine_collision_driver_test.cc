@@ -3451,6 +3451,17 @@ TEST_F(MjCollisionTest, ExcludeMergeAndPairOverride) {
   }
 }
 
+struct ScopedCollisionFunc {
+  mjtGeom type1;
+  mjtGeom type2;
+  mjfCollision prev;
+  ScopedCollisionFunc(mjtGeom t1, mjtGeom t2, mjfCollision fn)
+      : type1(t1), type2(t2), prev(mjCOLLISIONFUNC[t1][t2]) {
+    mjCOLLISIONFUNC[t1][t2] = fn;
+  }
+  ~ScopedCollisionFunc() { mjCOLLISIONFUNC[type1][type2] = prev; }
+};
+
 // Narrowphase skips CCD stack buffers unless convex or custom colliders run.
 TEST_F(MjCollisionTest, NarrowphaseCCDBuffer) {
   static constexpr char sphere_xml[] = R"(
@@ -3500,14 +3511,164 @@ TEST_F(MjCollisionTest, NarrowphaseCCDBuffer) {
   EXPECT_GE(convex - prim, 4 * ccd_buf);
 
   static mjfCollision ccd = mjCOLLISIONFUNC[mjGEOM_ELLIPSOID][mjGEOM_ELLIPSOID];
-  mjfCollision orig = mjCOLLISIONFUNC[mjGEOM_SPHERE][mjGEOM_SPHERE];
-  mjCOLLISIONFUNC[mjGEOM_SPHERE][mjGEOM_SPHERE] =
-      [](const mjModel* m, mjData* d, mjPreContact* c, int g1, int g2,
-         mjtNum margin) { return ccd(m, d, c, g1, g2, margin); };
-  ptrdiff_t custom = max_stack(sphere_xml, 4);
-  mjCOLLISIONFUNC[mjGEOM_SPHERE][mjGEOM_SPHERE] = orig;
-  EXPECT_NEAR(custom, convex, ccd_buf / 4);
-  EXPECT_LT(custom - prim, 10 * ccd_buf);
+  ptrdiff_t custom = 0;
+  ptrdiff_t unmodified = 0;
+  {
+    ScopedCollisionFunc guard(
+        mjGEOM_SPHERE, mjGEOM_SPHERE,
+        [](const mjModel* m, mjData* d, mjPreContact* c, int g1, int g2,
+           mjtNum margin) { return ccd(m, d, c, g1, g2, margin); });
+    custom = max_stack(sphere_xml, 4);
+    unmodified = max_stack(ellipsoid_xml, 4);
+  }
+  // Overridden pairs reserve mjMAXCONPAIR slots instead of 1; unmodified slots
+  // keep their built-in reservation.
+  constexpr ptrdiff_t kExtraCon =
+      190 * (mjMAXCONPAIR - 1) * sizeof(mjPreContact);
+  EXPECT_NEAR(custom - kExtraCon, convex, ccd_buf / 4);
+  EXPECT_LT(custom - kExtraCon - prim, 10 * ccd_buf);
+  EXPECT_EQ(unmodified, convex);
+}
+
+// Custom mjCOLLISIONFUNC callbacks may return up to mjMAXCONPAIR contacts
+// without corrupting adjacent pairs in the narrowphase contact buffer.
+TEST_F(MjCollisionTest, CustomCollisionFuncMaxContacts) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom name="e1" type="ellipsoid" size="0.2 0.15 0.1"/>
+      </body>
+      <body pos="0.1 0 0">
+        <freejoint/>
+        <geom name="e2" type="ellipsoid" size="0.18 0.12 0.1"/>
+      </body>
+      <body pos="2 0 0">
+        <freejoint/>
+        <geom name="e3" type="ellipsoid" size="0.2 0.15 0.1"/>
+      </body>
+      <body pos="2.1 0 0">
+        <freejoint/>
+        <geom name="e4" type="ellipsoid" size="0.18 0.12 0.1"/>
+      </body>
+      <body pos="4 0 0">
+        <freejoint/>
+        <geom name="s1" size="0.125"/>
+      </body>
+      <body pos="4.125 0 0">
+        <freejoint/>
+        <geom name="s2" size="0.125"/>
+      </body>
+      <body pos="6 0 0">
+        <freejoint/>
+        <geom name="e5" type="ellipsoid" size="0.2 0.15 0.1"/>
+      </body>
+      <body pos="6.1 0 0">
+        <freejoint/>
+        <geom name="s3" size="0.125"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  int e1 = mj_name2id(m.get(), mjOBJ_GEOM, "e1");
+  int e2 = mj_name2id(m.get(), mjOBJ_GEOM, "e2");
+  int e3 = mj_name2id(m.get(), mjOBJ_GEOM, "e3");
+  int e4 = mj_name2id(m.get(), mjOBJ_GEOM, "e4");
+  int s1 = mj_name2id(m.get(), mjOBJ_GEOM, "s1");
+  int s2 = mj_name2id(m.get(), mjOBJ_GEOM, "s2");
+  int e5 = mj_name2id(m.get(), mjOBJ_GEOM, "e5");
+  int s3 = mj_name2id(m.get(), mjOBJ_GEOM, "s3");
+  ASSERT_EQ(mj_maxContact(m.get(), e1, e2, 0), 1);
+  ASSERT_EQ(mj_maxContact(m.get(), e5, s3, 0), 1);
+
+  static constexpr int kSphereEllipsoidCount = 4;
+  static constexpr mjtNum kDistStep = 1.0f / 1024.0f;
+  auto fill_ee = [](const mjModel*, mjData*, mjPreContact* c, int g1, int g2,
+                    mjtNum) {
+    for (int k = 0; k < mjMAXCONPAIR; ++k) {
+      c[k] = {};
+      c[k].dist = -static_cast<mjtNum>(k + 1) * kDistStep;
+      c[k].pos[0] = static_cast<mjtNum>(g1 * 100 + g2);
+      c[k].pos[1] = static_cast<mjtNum>(k);
+      c[k].pos[2] = static_cast<mjtNum>(-k);
+      c[k].normal[2] = 1;
+    }
+    return mjMAXCONPAIR;
+  };
+  auto fill_se = [](const mjModel*, mjData*, mjPreContact* c, int g1, int g2,
+                    mjtNum) {
+    for (int k = 0; k < kSphereEllipsoidCount; ++k) {
+      c[k] = {};
+      c[k].dist = -static_cast<mjtNum>(k + 1) * kDistStep;
+      c[k].pos[0] = static_cast<mjtNum>(g1 * 100 + g2);
+      c[k].pos[1] = static_cast<mjtNum>(k);
+      c[k].pos[2] = static_cast<mjtNum>(-k);
+      c[k].normal[1] = 1;
+    }
+    return kSphereEllipsoidCount;
+  };
+
+  mjfCollision orig_ee = mjCOLLISIONFUNC[mjGEOM_ELLIPSOID][mjGEOM_ELLIPSOID];
+  mjfCollision orig_se = mjCOLLISIONFUNC[mjGEOM_SPHERE][mjGEOM_ELLIPSOID];
+  {
+    ScopedCollisionFunc guard_ee(mjGEOM_ELLIPSOID, mjGEOM_ELLIPSOID, fill_ee);
+    ScopedCollisionFunc guard_se(mjGEOM_SPHERE, mjGEOM_ELLIPSOID, fill_se);
+    mj_fwdPosition(m.get(), d.get());
+  }
+  EXPECT_EQ(mjCOLLISIONFUNC[mjGEOM_ELLIPSOID][mjGEOM_ELLIPSOID], orig_ee);
+  EXPECT_EQ(mjCOLLISIONFUNC[mjGEOM_SPHERE][mjGEOM_ELLIPSOID], orig_se);
+
+  EXPECT_EQ(d->warning[mjWARN_CONTACTFULL].number, 0);
+  ASSERT_EQ(d->ncon, 2 * mjMAXCONPAIR + kSphereEllipsoidCount + 1);
+
+  int count_e12 = 0;
+  int count_e34 = 0;
+  int count_se = 0;
+  int count_ss = 0;
+  auto check_custom = [&](const mjContact& con, int g1, int g2, int k,
+                          int axis) {
+    EXPECT_MJTNUM_EQ(con.dist, -static_cast<mjtNum>(k + 1) * kDistStep);
+    EXPECT_MJTNUM_EQ(con.pos[0], static_cast<mjtNum>(g1 * 100 + g2));
+    EXPECT_MJTNUM_EQ(con.pos[1], static_cast<mjtNum>(k));
+    EXPECT_MJTNUM_EQ(con.pos[2], static_cast<mjtNum>(-k));
+    for (int a = 0; a < 3; ++a) {
+      EXPECT_MJTNUM_EQ(con.frame[a], a == axis ? 1 : 0);
+    }
+  };
+  for (int i = 0; i < d->ncon; ++i) {
+    const mjContact& con = d->contact[i];
+    int g1 = con.geom[0];
+    int g2 = con.geom[1];
+    if (g1 == e1 && g2 == e2) {
+      check_custom(con, e1, e2, count_e12++, 2);
+    } else if (g1 == e3 && g2 == e4) {
+      check_custom(con, e3, e4, count_e34++, 2);
+    } else if (g1 == s3 && g2 == e5) {
+      check_custom(con, s3, e5, count_se++, 1);
+    } else if (g1 == s1 && g2 == s2) {
+      ++count_ss;
+      EXPECT_MJTNUM_EQ(con.dist, -0.125f);
+      EXPECT_MJTNUM_EQ(con.pos[0], 4.0625f);
+      EXPECT_MJTNUM_EQ(con.pos[1], 0);
+      EXPECT_MJTNUM_EQ(con.pos[2], 0);
+      EXPECT_MJTNUM_EQ(con.frame[0], 1);
+      EXPECT_MJTNUM_EQ(con.frame[1], 0);
+      EXPECT_MJTNUM_EQ(con.frame[2], 0);
+    } else {
+      ADD_FAILURE() << "unexpected contact pair (" << g1 << ", " << g2 << ")";
+    }
+  }
+  EXPECT_EQ(count_e12, mjMAXCONPAIR);
+  EXPECT_EQ(count_e34, mjMAXCONPAIR);
+  EXPECT_EQ(count_se, kSphereEllipsoidCount);
+  EXPECT_EQ(count_ss, 1);
 }
 
 TEST_F(MjCollisionTest, ArenaExhaustionPrefixContactsAndUnclampedDemand) {

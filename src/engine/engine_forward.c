@@ -39,6 +39,7 @@
 #include "engine/engine_sensor.h"
 #include "engine/engine_sleep.h"
 #include "engine/engine_solver.h"
+#include "engine/engine_sph.h"
 #include "engine/engine_support.h"
 #include "engine/engine_thread.h"
 #include "engine/engine_util_blas.h"
@@ -1211,7 +1212,8 @@ static void warmstartConstraintUpdate(const mjModel* m, mjData* d, int island, c
 
 
 // warmstart/init solver; flg_island selects per-island cost comparison when islands are active
-static void warmstart(const mjModel* m, mjData* d, int flg_island) {
+static void warmstart(const mjModel* m, mjData* d, int flg_island, mjtSolver solver,
+                      const mjSphSet* sph) {
   int nv = m->nv, nefc = d->nefc, nisland = d->nisland;
 
   // warmstart with best of (qacc_warmstart, qacc_smooth)
@@ -1221,20 +1223,22 @@ static void warmstart(const mjModel* m, mjData* d, int flg_island) {
     int per_island = flg_island && (nisland > 1 || d->nidof < nv);
 
     mj_markStack(d);
-    mjtNum* jar = mjSTACKALLOC(d, nefc, mjtNum);
+    mjtNum* jar = nefc ? mjSTACKALLOC(d, nefc, mjtNum) : NULL;
 
     // start with qacc = qacc_warmstart
     mju_copy(d->qacc, d->qacc_warmstart, nv);
 
     // compute jar(qacc_warmstart)
-    mj_mulJacVec(m, d, jar, d->qacc_warmstart);
-    mju_subFrom(jar, d->efc_aref, nefc);
+    if (nefc) {
+      mj_mulJacVec(m, d, jar, d->qacc_warmstart);
+      mju_subFrom(jar, d->efc_aref, nefc);
+    }
 
     // update constraints and (for non-PGS) cost(qacc_warmstart);
     // qfrc_constraint is set by solver/dualFinish
 
     // PGS
-    if (m->opt.solver == mjSOL_PGS) {
+    if (solver == mjSOL_PGS) {
       warmstartConstraintUpdate(m, d, /*island=*/-1, jar, NULL);
 
       // cost(force_warmstart)
@@ -1291,23 +1295,31 @@ static void warmstart(const mjModel* m, mjData* d, int flg_island) {
 
       if (per_island) {
         // allocate after mj_effMulAdd so ijar does not stack on matrix-free metric scratch
-        mjtNum* ijar = nisland > 1 ? mjSTACKALLOC(d, nefc, mjtNum) : NULL;
+        mjtNum* ijar = (nisland > 1 && nefc) ? mjSTACKALLOC(d, nefc, mjtNum) : NULL;
         for (int isl=0; isl < nisland; isl++) {
           int inefc = d->island_nefc[isl];
           int inv = d->island_nv[isl];
           const int* idof = d->map_idof2dof + d->island_idofadr[isl];
+          int ingrid = (sph && sph->island_adr) ? sph->island_num[isl] : 0;
           int use_smooth = 1;
-          if (inefc > 0) {
-            mjtNum cost_warmstart, cost_smooth;
-            if (nisland > 1) {
-              const int* iefc = d->map_iefc2efc + d->island_iefcadr[isl];
-              mju_gather(ijar, jar, iefc, inefc);
-              warmstartConstraintUpdate(m, d, isl, ijar, &cost_warmstart);
-              mju_gather(ijar, d->efc_b, iefc, inefc);
-              warmstartConstraintUpdate(m, d, isl, ijar, &cost_smooth);
-            } else {
-              warmstartConstraintUpdate(m, d, /*island=*/-1, jar, &cost_warmstart);
-              warmstartConstraintUpdate(m, d, /*island=*/-1, d->efc_b, &cost_smooth);
+          if (inefc > 0 || ingrid) {
+            mjtNum cost_warmstart = 0, cost_smooth = 0;
+            if (inefc > 0) {
+              if (nisland > 1) {
+                const int* iefc = d->map_iefc2efc + d->island_iefcadr[isl];
+                mju_gather(ijar, jar, iefc, inefc);
+                warmstartConstraintUpdate(m, d, isl, ijar, &cost_warmstart);
+                mju_gather(ijar, d->efc_b, iefc, inefc);
+                warmstartConstraintUpdate(m, d, isl, ijar, &cost_smooth);
+              } else {
+                warmstartConstraintUpdate(m, d, /*island=*/-1, jar, &cost_warmstart);
+                warmstartConstraintUpdate(m, d, /*island=*/-1, d->efc_b, &cost_smooth);
+              }
+            }
+            if (ingrid) {
+              const mjSphGrid* igrids = sph->grids + sph->island_adr[isl];
+              cost_warmstart += mj_solPressureCost(m, d, igrids, ingrid, d->qacc_warmstart);
+              cost_smooth += mj_solPressureCost(m, d, igrids, ingrid, d->qacc_smooth);
             }
             mjtNum gauss = 0;
             for (int k=0; k < inv; k++) {
@@ -1318,24 +1330,27 @@ static void warmstart(const mjModel* m, mjData* d, int flg_island) {
             use_smooth = (cost_warmstart > cost_smooth);
           }
 
-          // use qacc_smooth if better (or for unconstrained metric islands)
+          // use qacc_smooth if better (or for unconstrained non-fluid islands)
           if (use_smooth) {
             mju_copyInd(d->qacc, d->qacc_smooth, idof, inv);
           }
         }
 
         // keep efc_state populated; fwdConstraint only gathers it back under skip_smooth
-        if (nisland > 1 && d->efc_state != d->iefc_state) {
+        if (nefc && nisland > 1 && d->efc_state != d->iefc_state) {
           mju_gatherInt(d->efc_state, d->iefc_state, d->map_efc2iefc, nefc);
         }
       } else {
-        mjtNum cost_warmstart;
-        warmstartConstraintUpdate(m, d, /*island=*/-1, jar, &cost_warmstart);
+        mjtNum cost_warmstart = 0, cost_smooth = 0;
+        if (nefc) {
+          warmstartConstraintUpdate(m, d, /*island=*/-1, jar, &cost_warmstart);
+          warmstartConstraintUpdate(m, d, /*island=*/-1, d->efc_b, &cost_smooth);
+        }
         cost_warmstart += mju_dot(da, Mda, nv)/2;
-
-        // cost(qacc_smooth)
-        mjtNum cost_smooth;
-        warmstartConstraintUpdate(m, d, /*island=*/-1, d->efc_b, &cost_smooth);
+        if (sph && sph->ngrid) {
+          cost_warmstart += mj_solPressureCost(m, d, sph->grids, sph->ngrid, d->qacc_warmstart);
+          cost_smooth += mj_solPressureCost(m, d, sph->grids, sph->ngrid, d->qacc_smooth);
+        }
 
         // use qacc_smooth if better
         if (cost_warmstart > cost_smooth) {
@@ -1359,19 +1374,33 @@ static void warmstart(const mjModel* m, mjData* d, int flg_island) {
   // coldstart with qacc = qacc_smooth, efc_force = 0
   else {
     mju_copy(d->qacc, d->qacc_smooth, nv);
-    mju_zero(d->efc_force, nefc);
+    if (nefc) {
+      mju_zero(d->efc_force, nefc);
+    }
   }
 }
 
 
+// per-island solver dispatch arguments
+typedef struct {
+  int skip_smooth;
+  mjtSolver solver;
+  const mjSphSet* sph;
+} solveIslandArg;
+
+
 // mju_dispatch callback: solve one island
 static void solveIslandTask(const mjModel* m, mjData* d, void* arg, int thread_id, int island) {
-  int skip_smooth = arg ? *(const int*)arg : 0;
-  int flg_skip = skip_smooth && d->island_nefc[island] > 0;
-  if (m->opt.solver == mjSOL_NEWTON) {
+  const solveIslandArg* a = (const solveIslandArg*)arg;
+  int flg_skip = a->skip_smooth && d->island_nefc[island] > 0;
+  int ingrid = (a->sph && a->sph->island_adr) ? a->sph->island_num[island] : 0;
+  if (ingrid) {
+    mj_solCG_island(m, d, island, m->opt.iterations, flg_skip,
+                    a->sph->grids + a->sph->island_adr[island], ingrid);
+  } else if (a->solver == mjSOL_NEWTON) {
     mj_solNewton_island(m, d, island, m->opt.iterations, flg_skip);
-  } else if (m->opt.solver == mjSOL_CG) {
-    mj_solCG_island(m, d, island, m->opt.iterations, flg_skip);
+  } else if (a->solver == mjSOL_CG) {
+    mj_solCG_island(m, d, island, m->opt.iterations, flg_skip, NULL, 0);
   } else {
     mj_solPGS_island(m, d, island, m->opt.iterations);
   }
@@ -1442,12 +1471,13 @@ static int shouldParallelSolve(const mjData* d, int nisland, int nefc) {
 
 
 // dispatch island constraint solves across threads or run serially on the main thread
-static void dispatchIslands(const mjModel* m, mjData* d, int nisland, int nefc, int skip_smooth) {
+static void dispatchIslands(const mjModel* m, mjData* d, int nisland, int nefc,
+                            solveIslandArg* arg) {
   if (shouldParallelSolve(d, nisland, nefc)) {
-    mju_dispatch(m, d, solveIslandTask, &skip_smooth, nisland);
+    mju_dispatch(m, d, solveIslandTask, arg, nisland);
   } else {
     for (int island=0; island < nisland; island++) {
-      solveIslandTask(m, d, &skip_smooth, 0, island);
+      solveIslandTask(m, d, arg, 0, island);
     }
   }
 }
@@ -1514,9 +1544,20 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
   mju_zero(d->qfrc_constraint, nv);
   mj_capstanRefreshTref(m, d);
 
-  // no constraints: copy unconstrained acc, clear forces, return
+  // prepare read-only matrix-free SPH pressure grids on stack when active
+  int pressure_active = 0;
+  mjSphSet sph = {0, NULL, NULL, NULL};
+  if (mj_hasFlexPressure(m) && !mjDISABLED(mjDSBL_CONSTRAINT) && m->opt.timestep > mjMINVAL) {
+    mj_markStack(d);
+    pressure_active = mj_sphPrepare(m, d, &sph);
+    if (!pressure_active) {
+      mj_freeStack(d);
+    }
+  }
+
+  // no constraints (and no active pressure pairs): copy unconstrained acc, clear forces, return
   // (with the effective metric active, qacc_smooth is already the implicit answer)
-  if (!nefc) {
+  if (!nefc && !pressure_active) {
     mju_copy(d->qacc, d->qacc_smooth, nv);
     mju_zeroInt(d->solver_niter, mjNISLAND);
     discreteGyro(m, d);
@@ -1524,10 +1565,41 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
     return;
   }
 
+  // check for invalid solver type
+  if (solver != mjSOL_PGS && solver != mjSOL_CG && solver != mjSOL_NEWTON) {
+    if (pressure_active) {
+      mj_freeStack(d);
+    }
+    mju_error("mj_fwdConstraint: unknown solver type %d", (int)solver);
+  }
+
+  // reject unsupported solver options at runtime if opt was mutated after compile
+  if (pressure_active) {
+    if (solver == mjSOL_PGS) {
+      mj_freeStack(d);
+      mjERROR("fluid restdensity is not supported with PGS solver (use CG or Newton)");
+    }
+    if (m->opt.noslip_iterations > 0 && !mjENABLED(mjENBL_PRIMALNOSLIP)) {
+      mj_freeStack(d);
+      mjERROR("fluid restdensity is not supported with dual noslip (enable primalnoslip)");
+    }
+    if (mj_isIPC(m)) {
+      mj_freeStack(d);
+      mjERROR("fluid restdensity is not supported with IPC");
+    }
+  }
+
   // check if islands are supported: IPC solves its subproblem monolithically, and so does CG
   // when the step holds the sparse flex factor (mj_effCGMonolithic)
   int islands_supported = flg_island && nisland > 0 && !mj_isIPC(m) &&
                           !mj_effCGMonolithic(m, d, solver);
+  if (pressure_active && islands_supported && !sph.island_adr) {
+    islands_supported = 0;
+  }
+  if (pressure_active && !islands_supported && solver == mjSOL_NEWTON) {
+    mj_freeStack(d);
+    mjERROR("fluid restdensity requires islands when using Newton solver (use CG or enable islands)");
+  }
 
   // refresh load-dependent actuator-efficiency friction bounds and apply translated-box shift
   int ne = d->ne, nf = d->nf;
@@ -1577,7 +1649,9 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
   // constrained DOFs from qacc_warmstart; under mode 2, copy solved qacc_smooth onto awake
   // unconstrained tail DOFs (sleeping DOFs stay at zero)
   if (skip_smooth) {
-    mju_zero(d->efc_b, nefc);
+    if (nefc) {
+      mju_zero(d->efc_b, nefc);
+    }
     mju_copy(d->qacc, d->qacc_warmstart, nv);
     if (d->nisland > 0 && d->nidof < nv) {
       if (skip_smooth == 2) {
@@ -1595,19 +1669,22 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
     }
   } else {
     // compute efc_b = J*qacc_smooth - aref
-    mj_mulJacVec(m, d, d->efc_b, d->qacc_smooth);
-    mju_subFrom(d->efc_b, d->efc_aref, nefc);
+    if (nefc) {
+      mj_mulJacVec(m, d, d->efc_b, d->qacc_smooth);
+      mju_subFrom(d->efc_b, d->efc_aref, nefc);
+    }
 
     // warmstart solver
-    warmstart(m, d, islands_supported);
+    warmstart(m, d, islands_supported, solver, pressure_active ? &sph : NULL);
   }
   mju_zeroInt(d->solver_niter, mjNISLAND);
 
   // run solver over constraint islands
   if (islands_supported) {
+    solveIslandArg iarg = {skip_smooth, solver, pressure_active ? &sph : NULL};
     switch ((mjtSolver) solver) {
     case mjSOL_PGS:
-      dispatchIslands(m, d, nisland, nefc, skip_smooth);
+      dispatchIslands(m, d, nisland, nefc, &iarg);
       break;
 
     case mjSOL_CG:
@@ -1633,11 +1710,11 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
       }
 
       // gather efc_aref unless single-island aliasing shares the buffer
-      if (d->iefc_aref != d->efc_aref) {
+      if (nefc && d->iefc_aref != d->efc_aref) {
         mju_gather(d->iefc_aref,       d->efc_aref,        d->map_iefc2efc, nefc);
       }
 
-      dispatchIslands(m, d, nisland, nefc, skip_smooth);
+      dispatchIslands(m, d, nisland, nefc, &iarg);
 
       // copy back solver outputs (scatter dofs since ni <= nv)
       if (nisland == 1 && nidof == nv) {
@@ -1649,10 +1726,10 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
       }
 
       // gather efc_force unless single-island aliasing shares the buffer
-      if (d->efc_force != d->iefc_force) {
+      if (nefc && d->efc_force != d->iefc_force) {
         mju_gather(d->efc_force, d->iefc_force, d->map_efc2iefc, nefc);
       }
-      if (skip_smooth && d->efc_state != d->iefc_state) {
+      if (nefc && skip_smooth && d->efc_state != d->iefc_state) {
         mju_gatherInt(d->efc_state, d->iefc_state, d->map_efc2iefc, nefc);
       }
       break;
@@ -1675,18 +1752,22 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
 
   // run solver over all constraints (monolithic)
   else {
-    switch ((mjtSolver) solver) {
-    case mjSOL_PGS:                     // PGS
-      mj_solPGS(m, d, m->opt.iterations);
-      break;
+    if (pressure_active) {
+      mj_solCG(m, d, m->opt.iterations, skip_smooth, sph.grids, sph.ngrid);
+    } else {
+      switch ((mjtSolver) solver) {
+      case mjSOL_PGS:                     // PGS
+        mj_solPGS(m, d, m->opt.iterations);
+        break;
 
-    case mjSOL_CG:                      // CG
-      mj_solCG(m, d, m->opt.iterations, skip_smooth);
-      break;
+      case mjSOL_CG:                      // CG
+        mj_solCG(m, d, m->opt.iterations, skip_smooth, NULL, 0);
+        break;
 
-    case mjSOL_NEWTON:                  // Newton
-      mj_solNewton(m, d, m->opt.iterations, skip_smooth);
-      break;
+      case mjSOL_NEWTON:                  // Newton
+        mj_solNewton(m, d, m->opt.iterations, skip_smooth);
+        break;
+      }
     }
 
     // run dual noslip solver if enabled (with mjENBL_PRIMALNOSLIP, Newton/CG handle noslip inside
@@ -1721,8 +1802,12 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
   }
 
   // dual solvers: map efc_force to joint space (always monolithic)
-  if (mj_isDual(m)) {
+  if (!pressure_active && mj_isDual(m)) {
     mj_dualFinish(m, d);
+  }
+
+  if (pressure_active) {
+    mj_freeStack(d);
   }
 
   discreteGyro(m, d);
@@ -1732,11 +1817,6 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
 
 // forward constraint solve, using the model's own solver and island policy
 static void fwdConstraintChecked(const mjModel* m, mjData* d, int skip_smooth) {
-  // check for invalid solver type; the condition mirrors fwdConstraint's early-out
-  if (d->nefc && m->opt.solver != mjSOL_PGS &&
-      m->opt.solver != mjSOL_CG && m->opt.solver != mjSOL_NEWTON) {
-    mju_error("mj_fwdConstraint: unknown solver type %d", m->opt.solver);
-  }
   fwdConstraint(m, d, (mjtSolver)m->opt.solver, !mjDISABLED(mjDSBL_ISLAND), skip_smooth);
 }
 

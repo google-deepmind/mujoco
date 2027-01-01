@@ -1907,7 +1907,7 @@ MJAPI int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, in
 
 //---------------------------------- Find and get utilities ----------------------------------------
 
-// Get spec from element.
+// Get spec from element; return NULL if unattached or its spec has been deleted.
 MJAPI mjSpec* mjs_getSpec(const mjsElement* element);
 
 // Get spec that originally defined an element.
@@ -2071,11 +2071,13 @@ MJAPI int mjs_adoptInertial(mjsBody* body, const mjVFS* vfs);
 MJAPI mjsFrame* mjs_bodyToFrame(mjsBody** body);
 
 // Set user payload, overriding the existing value for the specified key if present.
+// Does nothing on NULL, model, or default elements.
 MJAPI void mjs_setUserValue(mjsElement* element, const char* key, const void* data);
 
 // Set user payload, overriding the existing value for the specified key if
 // present. This version differs from mjs_setUserValue in that it takes a
 // cleanup function that will be called when the user payload is deleted.
+// Does nothing on NULL, model, or default elements; cleanup is not called.
 MJAPI void mjs_setUserValueWithCleanup(mjsElement* element, const char* key,
                                        const void* data,
                                        void (*cleanup)(const void*));

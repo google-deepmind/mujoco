@@ -735,10 +735,10 @@ static void setFixed(mjModel* m, mjData* d) {
     }
   }
 
-  // flexes: constraint-free trees are not allowed to sleep unless metric-coupled
+  // flexes: constraint-free trees are not allowed to sleep unless metric-coupled or fluid
   for (int i = 0; i < m->nflex; ++i) {
-    // constrained or metric-coupled flexes are allowed to sleep
-    if (m->flex_edgeequality[i] || mj_effFlexPossible(m, i)) {
+    // constrained, metric-coupled, or fluid flexes are allowed to sleep
+    if (m->flex_edgeequality[i] || mj_effFlexPossible(m, i) || mj_flexHasPressure(m, i)) {
       continue;
     }
 

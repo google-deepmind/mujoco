@@ -137,7 +137,7 @@ SparseTestData& GetData() {
 // ========================== Baseline Implementations =========================
 
 // Baseline sqrMatTD (uncompressed layout, from old implementation)
-void ABSL_ATTRIBUTE_NOINLINE mju_sqrMatTDSparse_baseline(
+ABSL_ATTRIBUTE_NOINLINE void mju_sqrMatTDSparse_baseline(
     mjtNum* res, const mjtNum* mat, const mjtNum* matT, const mjtNum* diag,
     int nr, int nc, int* res_rownnz, int* res_rowadr, int* res_colind,
     const int* rownnz, const int* rowadr, const int* colind,

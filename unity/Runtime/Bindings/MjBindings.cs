@@ -1462,6 +1462,7 @@ public unsafe struct mjModel_ {
   public int* efmC_perm;
   public double* flex_damping;
   public double* flex_viscosity;
+  public double* flex_restdensity;
   public double* flex_yield;
   public double* flex_edgestiffness;
   public double* flex_edgedamping;

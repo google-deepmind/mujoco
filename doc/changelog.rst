@@ -60,6 +60,17 @@ Engine
     SIMD dense-chain update, and DFS-contiguous upper-slice updates (bit-exact; ~2.4--11x faster on x86-64,
     ~2.2--8.9x on ARM64, speeding up standalone :ref:`mj_implicit` by ~1.1--1.5x on x86-64).
 
+.. admonition:: Breaking API changes
+   :class: attention
+
+   - Fixed :ref:`mjd_quatIntegrate` to return :math:`\partial q / \partial v` in ``Dvel`` as documented (and ``0``
+     when ``scale`` is ``0``). Previously, ``Dvel`` returned the derivative with respect to the scaled velocity
+     :math:`s = h v` (omitting the ``scale`` factor), inconsistent with the API reference and ``Dscale``.
+
+     **Migration:** Remove any manual multiplication of ``Dvel`` by ``scale``. To recover the derivative with respect
+     to :math:`s`, pass ``scale * vel`` with ``scale = 1`` (note that this also scales ``Dscale`` by ``scale``, so pass
+     ``NULL`` for ``Dscale`` and compute it separately if needed).
+
 Compiler
 ^^^^^^^^
 - Added twelve procedural :ref:`texture builtins<asset-texture-builtin>` (``perlin``, ``waves``, ``pyramid``, ``ramp``,
@@ -337,9 +348,15 @@ Bug fixes
   trajectories with box-section rods can change.
 - Fixed contact subsampling for heightfield and flex pairs exceeding 50 contacts (``mjMAXCONPAIR``). Previously,
   floating-point rounding noise on flat contact patches could flip selected contacts under sub-nanometer perturbations.
+
 - MJX-JAX ``put_model`` now raises ``NotImplementedError`` for actuators with a :ref:`delay<actuator-general-delay>`,
   and for sensors with a :ref:`delay<sensor-delay>` or :ref:`interval<sensor-interval>`. Previously these were silently
   ignored, so controls acted and sensors updated immediately.
+
+- Fixed ellipsoid fluid velocity derivatives to scale by ``mjModel.geom_fluid[12*i]`` (also in MuJoCo Warp).
+  Previously, non-unit interaction coefficients set programmatically (MJCF writes only ``0`` or ``1``) scaled
+  ellipsoid fluid forces without scaling their derivatives.
+
 
 .. mujoco-recent-releases::
 

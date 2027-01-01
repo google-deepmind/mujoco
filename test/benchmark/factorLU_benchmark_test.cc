@@ -194,123 +194,123 @@ void RunFactorI(benchmark::State& state, FactorLUData& f) {
   state.SetItemsProcessed(state.iterations());
 }
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_factorLU_humanoid(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorLU_humanoid(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadByPath("humanoid/humanoid.xml"));
   RunFactorLU(state, f, /*use_half_index=*/false);
 }
 BENCHMARK(BM_factorLU_humanoid);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_factorLU_serial10(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorLU_serial10(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadModelFromString(BuildSerialXml(10)));
   RunFactorLU(state, f, /*use_half_index=*/false);
 }
 BENCHMARK(BM_factorLU_serial10);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_factorLU_serial30(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorLU_serial30(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadModelFromString(BuildSerialXml(30)));
   RunFactorLU(state, f, /*use_half_index=*/false);
 }
 BENCHMARK(BM_factorLU_serial30);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_factorLU_serial50(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorLU_serial50(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadModelFromString(BuildSerialXml(50)));
   RunFactorLU(state, f, /*use_half_index=*/false);
 }
 BENCHMARK(BM_factorLU_serial50);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_factorLU_serial100(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorLU_serial100(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadModelFromString(BuildSerialXml(100)));
   RunFactorLU(state, f, /*use_half_index=*/false);
 }
 BENCHMARK(BM_factorLU_serial100);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_factorLU_bf2_31(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorLU_bf2_31(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadModelFromString(BuildBinaryTreeXml(31)));
   RunFactorLU(state, f, /*use_half_index=*/false);
 }
 BENCHMARK(BM_factorLU_bf2_31);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_factorLU_bf2_127(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorLU_bf2_127(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadModelFromString(BuildBinaryTreeXml(127)));
   RunFactorLU(state, f, /*use_half_index=*/false);
 }
 BENCHMARK(BM_factorLU_bf2_127);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_factorLU_boxpile(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorLU_boxpile(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadByPath("../test/benchmark/testdata/boxpile.xml"));
   RunFactorLU(state, f, /*use_half_index=*/false);
 }
 BENCHMARK(BM_factorLU_boxpile);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_factorLU_boxpile_half(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorLU_boxpile_half(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadByPath("../test/benchmark/testdata/boxpile.xml"));
   RunFactorLU(state, f, /*use_half_index=*/true);
 }
 BENCHMARK(BM_factorLU_boxpile_half);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_factorLU_inertia(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorLU_inertia(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadByPath("../test/benchmark/testdata/inertia.xml"));
   RunFactorLU(state, f, /*use_half_index=*/false);
 }
 BENCHMARK(BM_factorLU_inertia);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_solveLU_humanoid(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_solveLU_humanoid(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadByPath("humanoid/humanoid.xml"));
   RunSolveLU(state, f);
 }
 BENCHMARK(BM_solveLU_humanoid);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_solveLU_serial100(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_solveLU_serial100(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadModelFromString(BuildSerialXml(100)));
   RunSolveLU(state, f);
 }
 BENCHMARK(BM_solveLU_serial100);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_solveLU_bf2_127(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_solveLU_bf2_127(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadModelFromString(BuildBinaryTreeXml(127)));
   RunSolveLU(state, f);
 }
 BENCHMARK(BM_solveLU_bf2_127);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_solveLU_boxpile(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_solveLU_boxpile(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadByPath("../test/benchmark/testdata/boxpile.xml"));
   RunSolveLU(state, f);
 }
 BENCHMARK(BM_solveLU_boxpile);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_solveLU_inertia(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_solveLU_inertia(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadByPath("../test/benchmark/testdata/inertia.xml"));
   RunSolveLU(state, f);
 }
 BENCHMARK(BM_solveLU_inertia);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_factorI_humanoid_ctrl(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorI_humanoid_ctrl(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadByPath("humanoid/humanoid.xml"));
   RunFactorI(state, f);
 }
 BENCHMARK(BM_factorI_humanoid_ctrl);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_factorI_serial100_ctrl(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_factorI_serial100_ctrl(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   FactorLUData f(LoadModelFromString(BuildSerialXml(100)));
   RunFactorI(state, f);

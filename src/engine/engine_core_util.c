@@ -1947,9 +1947,11 @@ int mj_flexSimple(const mjModel* m, int f) {
 
 
 // map a single world point attached to body
-// (gather: res += J_p * vec; scatter: res += scale * J_p^T * vec)
+// (gather: res += J_p * vec; scatter: res += scale * J_p^T * vec;
+//  if dof2idof is non-NULL, maps global DOF i to island-local index dof2idof[i] - idofadr)
 static void flexPointMap(const mjModel* m, const mjData* d, int body, const mjtNum point[3],
-                         mjtNum* res, const mjtNum* vec, mjtNum scale, int transpose) {
+                         mjtNum* res, const mjtNum* vec, mjtNum scale, int transpose,
+                         const int* dof2idof, int idofadr) {
   body = m->body_weldid[body];
   if (!m->body_dofnum[body]) {
     return;
@@ -1958,11 +1960,12 @@ static void flexPointMap(const mjModel* m, const mjData* d, int body, const mjtN
   if (m->body_simple[body] == 2) {
     // The world-space slide axes are already in cdof, including axis order and signs.
     for (int j=0; j < m->body_dofnum[body]; j++) {
+      int idx = dof2idof ? dof2idof[da+j] - idofadr : da+j;
       const mjtNum* axis = d->cdof + 6*(da+j)+3;
       if (transpose) {
-        res[da+j] += scale*mju_dot3(axis, vec);
+        res[idx] += scale*mju_dot3(axis, vec);
       } else {
-        mji_addToScl3(res, axis, vec[da+j]);
+        mji_addToScl3(res, axis, vec[idx]);
       }
     }
     return;
@@ -1970,13 +1973,14 @@ static void flexPointMap(const mjModel* m, const mjData* d, int body, const mjtN
   mjtNum offset[3];
   mju_sub3(offset, point, d->subtree_com + 3*m->body_rootid[body]);
   for (int i=da + m->body_dofnum[body]-1; i >= 0; i=m->dof_parentid[i]) {
+    int idx = dof2idof ? dof2idof[i] - idofadr : i;
     mjtNum column[3];
     mji_cross(column, d->cdof + 6*i, offset);
     mju_addTo3(column, d->cdof + 6*i+3);
     if (transpose) {
-      res[i] += scale*mju_dot3(column, vec);
+      res[idx] += scale*mju_dot3(column, vec);
     } else {
-      mji_addToScl3(res, column, vec[i]);
+      mji_addToScl3(res, column, vec[idx]);
     }
   }
 }
@@ -1996,7 +2000,8 @@ static void flexMap(const mjModel* m, mjData* d, int f, mjtNum* res,
     for (int v=0; v < vertnum; v++) {
       if (!transpose) mju_zero3(res + 3*v);
       flexPointMap(m, d, m->flex_vertbodyid[vadr+v], d->flexvert_xpos + 3*(vadr+v),
-                   transpose ? res : res + 3*v, transpose ? vec + 3*v : vec, scale, transpose);
+                   transpose ? res : res + 3*v, transpose ? vec + 3*v : vec, scale, transpose,
+                   NULL, 0);
     }
     return;
   }
@@ -2036,6 +2041,40 @@ void mj_flexScatter(const mjModel* m, mjData* d, int f, mjtNum* res,
 }
 
 
+// island-local gather for non-interpolated flexes (island < 0 uses global DOF indexing)
+void mj_flexGatherIsland(const mjModel* m, const mjData* d, int f, int island,
+                         mjtNum* res, const mjtNum* vec) {
+  int vadr = m->flex_vertadr[f];
+  int vertnum = m->flex_vertnum[f];
+  int use_map = island >= 0 && !(d->nisland == 1 && d->nidof == m->nv);
+  const int* dof2idof = use_map ? d->map_dof2idof : NULL;
+  int idofadr = use_map ? d->island_idofadr[island] : 0;
+  for (int v = 0; v < vertnum; v++) {
+    mju_zero3(res + 3*v);
+    flexPointMap(m, d, m->flex_vertbodyid[vadr + v], d->flexvert_xpos + 3*(vadr + v),
+                 res + 3*v, vec, 1, 0, dof2idof, idofadr);
+  }
+}
+
+
+// island-local scatter for non-interpolated flexes (island < 0 uses global DOF indexing)
+void mj_flexScatterIsland(const mjModel* m, const mjData* d, int f, int island,
+                          mjtNum* res, const mjtNum* vec, mjtNum scale) {
+  int vadr = m->flex_vertadr[f];
+  int vertnum = m->flex_vertnum[f];
+  int use_map = island >= 0 && !(d->nisland == 1 && d->nidof == m->nv);
+  const int* dof2idof = use_map ? d->map_dof2idof : NULL;
+  int idofadr = use_map ? d->island_idofadr[island] : 0;
+  for (int v = 0; v < vertnum; v++) {
+    if (!vec[3*v + 0] && !vec[3*v + 1] && !vec[3*v + 2]) {
+      continue;
+    }
+    flexPointMap(m, d, m->flex_vertbodyid[vadr + v], d->flexvert_xpos + 3*(vadr + v),
+                 res, vec + 3*v, scale, 1, dof2idof, idofadr);
+  }
+}
+
+
 // gather generalized vector directly in world coordinates of flex_node bodies
 void mj_flexNodeGather(const mjModel* m, const mjData* d, int f, mjtNum* res, const mjtNum* vec) {
   int nadr = m->flex_nodeadr[f];
@@ -2044,7 +2083,7 @@ void mj_flexNodeGather(const mjModel* m, const mjData* d, int f, mjtNum* res, co
     mjtNum point[3];
     mj_flexNodePos(m, d, f, nadr + i, point);
     mju_zero3(res + 3*i);
-    flexPointMap(m, d, m->flex_nodebodyid[nadr+i], point, res + 3*i, vec, 1, 0);
+    flexPointMap(m, d, m->flex_nodebodyid[nadr+i], point, res + 3*i, vec, 1, 0, NULL, 0);
   }
 }
 
@@ -2060,7 +2099,7 @@ void mj_flexNodeScatter(const mjModel* m, const mjData* d, int f, mjtNum* res,
     }
     mjtNum point[3];
     mj_flexNodePos(m, d, f, nadr + i, point);
-    flexPointMap(m, d, m->flex_nodebodyid[nadr+i], point, res, vec + 3*i, scale, 1);
+    flexPointMap(m, d, m->flex_nodebodyid[nadr+i], point, res, vec + 3*i, scale, 1, NULL, 0);
   }
 }
 
@@ -2694,6 +2733,23 @@ int mj_effFlexStiffPossible(const mjModel* m, int f) {
 // does flex f contribute 0D SPH viscosity to the metric
 int mj_effFlexViscPossible(const mjModel* m, int f) {
   return !m->flex_rigid[f] && m->flex_dim[f] == 0 && m->flex_viscosity[f] > 0;
+}
+
+
+// does flex f have 0D SPH pressure enabled
+int mj_flexHasPressure(const mjModel* m, int f) {
+  return !m->flex_rigid[f] && m->flex_dim[f] == 0 && m->flex_restdensity[f] > 0;
+}
+
+
+// does any flex have 0D SPH pressure enabled
+int mj_hasFlexPressure(const mjModel* m) {
+  for (int f = 0; f < m->nflex; f++) {
+    if (mj_flexHasPressure(m, f)) {
+      return 1;
+    }
+  }
+  return 0;
 }
 
 

@@ -7254,5 +7254,134 @@ TEST_F(UserFlexTest, NoCollidableElements) {
   }
 }
 
+TEST_F(UserFlexTest, Dim0FluidRestDensityCompileAndValidate) {
+  using SpecPtr = std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)>;
+  static constexpr char kValidXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="f0" type="grid" dim="0" count="2 2 2"
+                spacing="0.02 0.02 0.02" radius="0.01" mass="0.064">
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="f1" type="grid" dim="0" count="2 2 1"
+                spacing="0.02 0.02 0.02" pos="0.2 0 0" radius="0.01"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  SpecPtr spec(
+      mj_parseXMLString(kValidXml, nullptr, error.data(), error.size()),
+      mj_deleteSpec);
+  ASSERT_THAT(spec.get(), NotNull()) << error.data();
+  mjsFlex* f0 = mjs_asFlex(mjs_findElement(spec.get(), mjOBJ_FLEX, "f0"));
+  ASSERT_THAT(f0, NotNull());
+  EXPECT_EQ(f0->restdensity, 0.0);
+  f0->restdensity = 1000.0;
+
+  MjModelPtr m(mj_compile(spec.get(), nullptr));
+  ASSERT_THAT(m.get(), NotNull()) << mjs_getError(spec.get());
+  ASSERT_EQ(m->nflex, 2);
+  EXPECT_MJTNUM_EQ(m->flex_restdensity[0], 1000.0);
+  EXPECT_MJTNUM_EQ(m->flex_restdensity[1], 0.0);
+
+  // Invalid cases: negative, non-finite, dim != 0, rigid.
+  struct Case {
+    const char* xml;
+    double restdensity;
+    const char* substr;
+  };
+  const std::vector<Case> cases = {
+      {kValidXml, -1.0, "non-negative"},
+      {kValidXml, std::numeric_limits<double>::quiet_NaN(), "finite"},
+      {kValidXml, std::numeric_limits<double>::infinity(), "finite"},
+      {R"(
+        <mujoco>
+          <worldbody>
+            <flexcomp name="f0" type="grid" dim="2" count="3 3 1"
+                      spacing="0.02 0.02 0.02" radius="0.005"/>
+          </worldbody>
+        </mujoco>)",
+       1000.0, "dim=0"},
+      {R"(
+        <mujoco>
+          <worldbody/>
+          <deformable>
+            <flex name="f0" dim="0" radius="0.01" body="world"
+                  vertex="0 0 0  0.02 0 0" element="0 1"/>
+          </deformable>
+        </mujoco>)",
+       1000.0, "rigid"},
+      {R"(
+        <mujoco>
+          <option solver="PGS"/>
+          <worldbody>
+            <flexcomp name="f0" type="grid" dim="0" count="2 2 2"
+                      spacing="0.02 0.02 0.02" radius="0.01" mass="0.064"/>
+          </worldbody>
+        </mujoco>)",
+       1000.0, "PGS"},
+      {R"(
+        <mujoco>
+          <option noslip_iterations="5"/>
+          <worldbody>
+            <flexcomp name="f0" type="grid" dim="0" count="2 2 2"
+                      spacing="0.02 0.02 0.02" radius="0.01" mass="0.064"/>
+          </worldbody>
+        </mujoco>)",
+       1000.0, "dual noslip"},
+      {R"(
+        <mujoco>
+          <option solver="Newton">
+            <flag island="disable"/>
+          </option>
+          <worldbody>
+            <flexcomp name="f0" type="grid" dim="0" count="2 2 2"
+                      spacing="0.02 0.02 0.02" radius="0.01" mass="0.064"/>
+          </worldbody>
+        </mujoco>)",
+       1000.0, "islands disabled"},
+      {R"(
+        <mujoco>
+          <option integrator="discrete" solver="Newton"/>
+          <worldbody>
+            <flexcomp name="f0" type="grid" dim="0" count="2 2 2"
+                      spacing="0.1 0.1 0.1" radius="0.01" mass="0.064"/>
+            <flexcomp name="cloth" type="grid" dim="2" count="2 2 1"
+                      spacing="0.05 0.05 0.05" pos="1 0 0.2" radius="0.005" mass="0.1">
+              <contact ipc="true"/>
+              <elasticity young="1e4"/>
+            </flexcomp>
+          </worldbody>
+        </mujoco>)",
+       1000.0, "IPC"},
+      {R"(
+        <mujoco>
+          <option integrator="discrete" solver="CG"/>
+          <worldbody>
+            <flexcomp name="f0" type="grid" dim="0" count="2 2 2"
+                      spacing="0.1 0.1 0.1" radius="0.01" mass="0.064"/>
+            <flexcomp name="cloth" type="grid" dim="2" count="2 2 1"
+                      spacing="0.05 0.05 0.05" pos="1 0 0.2" radius="0.005" mass="0.1">
+              <contact ipc="true"/>
+              <elasticity young="1e4"/>
+            </flexcomp>
+          </worldbody>
+        </mujoco>)",
+       1000.0, "IPC"},
+  };
+  for (const auto& c : cases) {
+    SpecPtr bad_spec(
+        mj_parseXMLString(c.xml, nullptr, error.data(), error.size()),
+        mj_deleteSpec);
+    ASSERT_THAT(bad_spec.get(), NotNull()) << error.data();
+    mjsFlex* flex =
+        mjs_asFlex(mjs_findElement(bad_spec.get(), mjOBJ_FLEX, "f0"));
+    ASSERT_THAT(flex, NotNull());
+    flex->restdensity = c.restdensity;
+    MjModelPtr bad_m(mj_compile(bad_spec.get(), nullptr));
+    EXPECT_THAT(bad_m.get(), IsNull());
+    EXPECT_THAT(mjs_getError(bad_spec.get()), HasSubstr(c.substr));
+  }
+}
 }  // namespace
 }  // namespace mujoco

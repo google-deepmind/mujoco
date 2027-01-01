@@ -3657,6 +3657,9 @@ def _flex_narrowphase_elem_detect(
     if wp.static(has_3d_flex):
       if f_dim == 3 and flex_elemlayer[elemid] >= flex_activelayers[flexid]:
         return
+    else:
+      if f_dim == 3:
+        return
 
     local_elemid = elemid - flex_elemadr[flexid]
     vert_adr = flex_vertadr[flexid]
@@ -5601,13 +5604,52 @@ def _has_non_ipc_flex(m: Model) -> bool:
   return bool(m.has_non_ipc_flex)
 
 
+def _has_flex_geom_contact(m: Model) -> bool:
+  """Returns True if any non-IPC-owned geom-flex pair can collide."""
+  if m.opt.enableflags & EnableBit.IPC:
+    return bool(m.has_flex_geom_contact_ipc)
+  return bool(m.has_flex_geom_contact)
+
+
+def _has_flex_elem_geom_contact(m: Model) -> bool:
+  """Returns True if any non-IPC-owned element-colliding geom-flex pair can collide."""
+  if m.opt.enableflags & EnableBit.IPC:
+    return bool(m.has_flex_elem_geom_contact_ipc)
+  return bool(m.has_flex_elem_geom_contact)
+
+
+def _has_flex_selfcollide(m: Model) -> bool:
+  """Returns True if any non-IPC flex has self-collision enabled."""
+  if m.opt.enableflags & EnableBit.IPC:
+    return bool(m.has_flex_selfcollide_ipc)
+  return bool(m.has_flex_selfcollide_native)
+
+
+def _has_flex_flex_contact(m: Model) -> bool:
+  """Returns True if any non-IPC-owned distinct flex-flex pair can collide."""
+  if m.opt.enableflags & EnableBit.IPC:
+    return bool(m.has_flex_flex_contact_ipc)
+  return bool(m.has_flex_flex_contact)
+
+
+def _has_flex_elem_geom_3d(m: Model) -> bool:
+  """Returns True if native element-geom narrowphase can touch a 3D flex."""
+  if m.opt.enableflags & EnableBit.IPC:
+    return bool(m.has_flex_elem_geom_3d_ipc)
+  if m.has_flex_ipc:
+    return bool(m.has_flex_elem_geom_3d)
+  return bool(m.has_3d_flex)
+
+
 def _allocate_flex_workspace(m: Model, d: Data) -> FlexWorkspace:
   epa_iterations = m.opt.ccd_iterations
-  has_elem_geom = m.flex_geom_id.size > 0 and m.has_flex_elem_geom_contact
-  has_bvh_collide = m.has_flex_selfcollide or (m.has_flex_flex_collide and m.has_flex_flex_contact)
+  has_elem_geom = m.flex_geom_id.size > 0 and _has_flex_elem_geom_contact(m)
+  has_bvh_collide = _has_flex_selfcollide(m) or (m.has_flex_flex_collide and _has_flex_flex_contact(m))
   # cylinder : triangle uses the general convex collider (MuJoCo C mjc_ConvexElem)
   cylinder_elem = m.has_cylinder_geom and m.has_2d_flex
-  needs_nccd = has_elem_geom and (m.nmesh > 0 or m.has_ellipsoid_geom or cylinder_elem or m.has_1d_flex or m.has_3d_flex)
+  needs_nccd = has_elem_geom and (
+    m.nmesh > 0 or m.has_ellipsoid_geom or cylinder_elem or m.has_1d_flex or _has_flex_elem_geom_3d(m)
+  )
   has_epa = needs_nccd or has_bvh_collide
   # a row per thread of the kernels running EPA, if they have fewer threads than candidates
   nthread = _flex_threads(d) if has_epa and _flex_threads(d) < d.naccdmax else 0
@@ -5617,7 +5659,7 @@ def _allocate_flex_workspace(m: Model, d: Data) -> FlexWorkspace:
   # only 1D box rods need per-element rod box buffers
   rod_shape = (d.nworld, m.nflexelem) if ((has_elem_geom or has_bvh_collide) and m.has_flex_rod_box) else (1, 1)
 
-  has_geom_fps = m.has_reducible_flex and m.has_flex_geom_contact
+  has_geom_fps = m.has_reducible_flex and _has_flex_geom_contact(m)
   has_sap_fps = m.has_reducible_flex_pair
   has_fps = has_geom_fps or has_sap_fps
   if has_fps:
@@ -5706,7 +5748,7 @@ def prepare_flex_context(m: Model, d: Data, ctx: CollisionContext):
   """Allocates flex collision scratch buffers on ctx for reuse across sleeping passes."""
   if m.nflex == 0 or m.nflexelem == 0:
     return
-  if not (m.has_flex_geom_contact or m.has_flex_selfcollide or m.has_flex_flex_contact):
+  if not (_has_flex_geom_contact(m) or _has_flex_selfcollide(m) or _has_flex_flex_contact(m)):
     return
   ctx.flex_ws = _allocate_flex_workspace(m, d)
 
@@ -6067,7 +6109,7 @@ def _detect_elem_geom_candidates(
       bool(m.has_0d_flex),
       bool(m.has_1d_flex),
       bool(m.has_2d_flex),
-      bool(m.has_3d_flex),
+      _has_flex_elem_geom_3d(m),
       bool(m.has_flex_rod_box),
       enable_ipc,
       ws.nthread > 0,
@@ -6313,7 +6355,7 @@ def _flex_geom_collision(
   # Plane collisions (flex vertices vs infinite planes)
   _detect_plane_flex_candidates(m, d, ws)
 
-  if m.has_flex_elem_geom_contact and m.flex_geom_id.size > 0:
+  if _has_flex_elem_geom_contact(m) and m.flex_geom_id.size > 0:
     if ws.claim_mask > 0:
       ws.vert_claim_key.fill_(0xFFFFFFFFFFFFFFFF)
       ws.vert_claim_win.fill_(0xFFFFFFFFFFFFFFFF)
@@ -6342,9 +6384,9 @@ def _flex_bvh_collision(
   enable_sat: bool,
 ):
   """Detect and write flex self or flex-flex collision contacts (broadphase and narrowphase)."""
-  if is_self and not m.has_flex_selfcollide:
+  if is_self and not _has_flex_selfcollide(m):
     return
-  if not is_self and not (m.has_flex_flex_collide and m.has_flex_flex_contact):
+  if not is_self and not (m.has_flex_flex_collide and _has_flex_flex_contact(m)):
     return
   if not _has_non_ipc_flex(m):
     return
@@ -6447,7 +6489,11 @@ def flex_collision(
   # Update dynamic flex object bounding boxes
   flex_broadphase_aabb(m, d)
 
-  if not (m.has_flex_geom_contact or m.has_flex_selfcollide or m.has_flex_flex_contact):
+  has_geom = _has_flex_geom_contact(m)
+  has_elem_geom = _has_flex_elem_geom_contact(m)
+  has_self = _has_flex_selfcollide(m)
+  has_ff = _has_flex_flex_contact(m)
+  if not (has_geom or has_self or has_ff):
     return
 
   ws = ctx.flex_ws if ctx.flex_ws is not None else _allocate_flex_workspace(m, d)
@@ -6481,9 +6527,7 @@ def flex_collision(
     )
 
   if m.has_flex_rod_box and (
-    (m.flex_geom_id.size > 0 and m.has_flex_elem_geom_contact)
-    or m.has_flex_selfcollide
-    or (m.has_flex_flex_collide and m.has_flex_flex_contact)
+    (m.flex_geom_id.size > 0 and has_elem_geom) or has_self or (m.has_flex_flex_collide and has_ff)
   ):
     wp.launch(
       _flex_rod_box,
@@ -6521,15 +6565,11 @@ def flex_collision(
     )
 
   # Flex-geom collision (primitive and CCD)
-  if m.has_flex_geom_contact:
+  if has_geom:
     _flex_geom_collision(m, d, ws)
 
   # Refit the flex BVHs once for self and flex-flex collision
-  if (
-    m.nbvhdynamic == 0
-    or not (m.has_flex_selfcollide or (m.has_flex_flex_collide and m.has_flex_flex_contact))
-    or not _has_non_ipc_flex(m)
-  ):
+  if m.nbvhdynamic == 0 or not (has_self or (m.has_flex_flex_collide and has_ff)) or not _has_non_ipc_flex(m):
     return
   bvh_bounds = _flex_bvh_update(m, d, (ws.bvh_lower, ws.bvh_upper))
 

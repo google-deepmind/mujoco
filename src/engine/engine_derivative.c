@@ -263,7 +263,7 @@ void mjd_subQuat(const mjtNum qa[4], const mjtNum qb[4], mjtNum Da[9], mjtNum Db
 }
 
 
-// derivative of mju_quatIntegrate w.r.t scaled velocity
+// derivatives of mju_quatIntegrate w.r.t inputs
 //  reference: https://arxiv.org/abs/1711.02508, Eq. 183
 void mjd_quatIntegrate(const mjtNum vel[3], mjtNum scale,
                        mjtNum Dquat[9], mjtNum Dvel[9], mjtNum Dscale[3]) {
@@ -315,7 +315,7 @@ void mjd_quatIntegrate(const mjtNum vel[3], mjtNum scale,
     if (Dquat)          Dquat[i] = a*eye[i] + b*cross[i] + c*outer[i];
     if (Dvel || Dscale) Dvel_[i] = b*eye[i] + c*cross[i] + d*outer[i];
   }
-  if (Dvel) mju_copy9(Dvel, Dvel_);
+  if (Dvel) mju_scl(Dvel, Dvel_, scale, 9);
   if (Dscale) mji_mulMatVec3(Dscale, Dvel_, vel);
 }
 
@@ -907,7 +907,7 @@ int mjd_freeGyroJoints(const mjModel* m, mjData* d, int* jnts) {
 
   // matrix-free flex attachments can couple a free body without any CSR or constraint row
   for (int f=0; f < m->nflex && nrem; f++) {
-    if (!mj_effFlexPossible(m, f)) {
+    if (!mj_effFlexPossible(m, f) && !mj_flexHasPressure(m, f)) {
       continue;
     }
     const int* bodies = m->flex_interp[f] ? m->flex_nodebodyid : m->flex_vertbodyid;
@@ -5521,8 +5521,9 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
       &kutta_lift_coef, &magnus_lift_coef,
       virtual_mass, virtual_inertia);
 
-    // scales all forces, read from MJCF as boolean (0.0 or 1.0)
-    if (geom_interaction_coef == 0) {
+    // scales all forces, read from MJCF as boolean (0.0 or 1.0);
+    // under flg_dragonly, also skip negative values so B stays negative semidefinite
+    if (geom_interaction_coef == 0 || (flg_dragonly && geom_interaction_coef < 0)) {
       continue;
     }
 
@@ -5588,6 +5589,11 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
     if (!flg_dragonly &&
         m->opt.integrator == mjINT_IMPLICITFAST && !mj_isFreeBody(m, m->body_rootid[bodyid])) {
       mju_symmetrize(B, B, 6);
+    }
+
+    // scale by geom_interaction_coef (1.0 by default)
+    if (geom_interaction_coef != 1) {
+      mju_scl(B, B, geom_interaction_coef, 36);
     }
 
     if (is_sparse) {

@@ -143,8 +143,8 @@ void RunImplicit(benchmark::State& state, const std::string& xml_or_path,
 }
 
 // Control benchmark (unaffected by mjd_rne_vel changes).
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_Control_Rne_humanoid(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_Control_Rne_humanoid(
+    benchmark::State& state) {
   BenchModel fx("../model/humanoid/humanoid.xml", /*is_path=*/true,
                 /*rne_only=*/true);
   std::vector<mjtNum> res(fx.m->nv);
@@ -156,7 +156,7 @@ BM_Control_Rne_humanoid(benchmark::State& state) {
 BENCHMARK(BM_Control_Rne_humanoid);
 
 #define REG_RNE_VEL(tag, xml, is_path)                                        \
-  void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_RneVel_##tag(benchmark::State& state) { \
+  ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_RneVel_##tag(benchmark::State& state) { \
     RunRneVel(state, xml, is_path);                                           \
   }                                                                           \
   BENCHMARK(BM_RneVel_##tag)
@@ -172,22 +172,22 @@ REG_RNE_VEL(boxpile, "../test/benchmark/testdata/boxpile.xml", true);
 REG_RNE_VEL(inertia, "../test/benchmark/testdata/inertia.xml", true);
 
 #define REG_IMPLICIT(tag, xml, is_path)                      \
-  void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_Implicit_##tag##_full( \
+  ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_Implicit_##tag##_full( \
       benchmark::State& state) {                             \
     RunImplicit(state, xml, is_path, /*full=*/true, false);  \
   }                                                          \
   BENCHMARK(BM_Implicit_##tag##_full);                       \
-  void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_Implicit_##tag##_fast( \
+  ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_Implicit_##tag##_fast( \
       benchmark::State& state) {                             \
     RunImplicit(state, xml, is_path, /*full=*/false, false); \
   }                                                          \
   BENCHMARK(BM_Implicit_##tag##_fast);                       \
-  void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_Step_##tag##_imp(      \
+  ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_Step_##tag##_imp(      \
       benchmark::State& state) {                             \
     RunImplicit(state, xml, is_path, /*full=*/true, true);   \
   }                                                          \
   BENCHMARK(BM_Step_##tag##_imp);                            \
-  void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_Step_##tag##_impfast(  \
+  ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_Step_##tag##_impfast(  \
       benchmark::State& state) {                             \
     RunImplicit(state, xml, is_path, /*full=*/false, true);  \
   }                                                          \

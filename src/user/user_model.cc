@@ -268,7 +268,7 @@ void mjCModel::CopyList(std::vector<T*>&       dest,
     element->model = this;
     if (copying_ && compiled && resolves(element, this)) { return; }
     if (copying_) { baseline_ = false; }
-    element->NameSpace(source_model);
+    if (source_model) { element->NameSpace(source_model); }
     element->CopyFromSpec();
     element->ResolveReferences(this);
   };
@@ -477,7 +477,7 @@ void mjCModel::CopyPlugin(const std::vector<mjCPlugin*>& source, const std::vect
     if (plugin->name.empty() && plugin->model == this) { continue; }
     mjCPlugin* candidate = new mjCPlugin(*plugin);
     candidate->model     = this;
-    candidate->NameSpace(plugin->model);
+    if (plugin->model) { candidate->NameSpace(plugin->model); }
     bool referenced = instances.find(candidate->name) != instances.end();
     auto same_name  = [candidate](const mjCPlugin* dest) { return dest->name == candidate->name; };
     bool instance_exists =
@@ -1341,6 +1341,9 @@ mjCModel::~mjCModel() {
   // do not rebuild lists if we are in the process of deleting the model
   compiled = false;
 
+  // invalidate all weak handles referencing this model
+  *self_ = nullptr;
+
   // delete kinematic tree and all objects allocated in it
   bodies_[0]->Release();
 
@@ -1803,14 +1806,15 @@ mjCDef* mjCModel::FindDefault(const string& name) const {
 
 // add default class to array
 mjCDef* mjCModel::AddDefault(string name, mjCDef* parent) {
-  // check for repeated name
+  // reject empty or repeated name
+  if (name.empty()) { return nullptr; }
   int thisid = (int)defaults_.size();
   for (int i = 0; i < thisid; i++) {
     if (defaults_[i]->name == name) { return 0; }
   }
 
   // create new object
-  mjCDef* def = new mjCDef(parent ? parent->model : this);
+  mjCDef* def = new mjCDef(parent ? parent->model.get() : this);
   defaults_.push_back(def);
   def->id = thisid;
 
@@ -3613,8 +3617,9 @@ void mjCModel::CopyObjects(mjModel* m) {
                    pfl->bending.data(),
                    pfl->bending.size());
     }
-    m->flex_damping[i]   = (mjtNum)pfl->damping;
-    m->flex_viscosity[i] = (mjtNum)pfl->viscosity;
+    m->flex_damping[i]     = (mjtNum)pfl->damping;
+    m->flex_viscosity[i]   = (mjtNum)pfl->viscosity;
+    m->flex_restdensity[i] = (mjtNum)pfl->restdensity;
     mjuu_copyvec(m->flex_yield + 2 * i, pfl->stressyield, 2);
     int flex_pnum           = pfl->PlasticNum();
     m->flex_plasticadr[i]   = flex_pnum > 0 ? flex_padr : -1;
@@ -7396,6 +7401,33 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
       throw mjCError(flexes_[f],
                      "flex '%s': ipc=\"true\" is only supported for dim=\"2\", interpolated "
                      "dim=\"3\", and positive-radius circular dim=\"1\" flexes",
+                     flexes_[f]->name.c_str());
+    }
+  }
+
+  // reject unsupported solver options when dim=0 fluid incompressibility is enabled
+  for (int f = 0; f < m->nflex; f++) {
+    if (m->flex_restdensity[f] <= 0) continue;
+    if (m->opt.solver == mjSOL_PGS) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': fluid restdensity is not supported with PGS solver "
+                     "(use CG or Newton)",
+                     flexes_[f]->name.c_str());
+    }
+    if (m->opt.noslip_iterations > 0 && !(enableflags & mjENBL_PRIMALNOSLIP)) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': fluid restdensity is not supported with dual noslip "
+                     "(enable primalnoslip flag or set noslip_iterations=0)",
+                     flexes_[f]->name.c_str());
+    }
+    if (mj_isIPC(m)) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': fluid restdensity is not supported with IPC",
+                     flexes_[f]->name.c_str());
+    }
+    if (m->opt.solver == mjSOL_NEWTON && (disableflags & mjDSBL_ISLAND)) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': fluid restdensity with islands disabled requires CG solver",
                      flexes_[f]->name.c_str());
     }
   }

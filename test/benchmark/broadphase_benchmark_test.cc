@@ -130,8 +130,8 @@ void DeformFlexCage(const mjModel* m, mjData* d, double amp) {
   }
 }
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_BroadphaseCloud500(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_BroadphaseCloud500(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static const std::string* xml =
       new std::string(BuildSphereCloudXml(8, 8, 8, false, false));
@@ -150,8 +150,8 @@ BM_BroadphaseCloud500(benchmark::State& state) {
 }
 BENCHMARK(BM_BroadphaseCloud500);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_BroadphaseCloud2000(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_BroadphaseCloud2000(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static const std::string* xml =
       new std::string(BuildSphereCloudXml(10, 10, 20, false, false));
@@ -170,8 +170,8 @@ BM_BroadphaseCloud2000(benchmark::State& state) {
 }
 BENCHMARK(BM_BroadphaseCloud2000);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_BroadphaseArena1500(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_BroadphaseArena1500(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static const std::string* xml = new std::string(BuildArenaXml());
   char error[1024] = "";
@@ -189,8 +189,8 @@ BM_BroadphaseArena1500(benchmark::State& state) {
 }
 BENCHMARK(BM_BroadphaseArena1500);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_BroadphaseSleepMix1000(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_BroadphaseSleepMix1000(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static const std::string* xml =
       new std::string(BuildSphereCloudXml(10, 10, 10, true, false));
@@ -208,7 +208,7 @@ BM_BroadphaseSleepMix1000(benchmark::State& state) {
 }
 BENCHMARK(BM_BroadphaseSleepMix1000);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_BroadphaseStep500(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_BroadphaseStep500(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static const std::string* xml =
       new std::string(BuildSphereCloudXml(8, 8, 8, false, true));
@@ -235,8 +235,8 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_BroadphaseStep500(benchmark::State& state) {
 }
 BENCHMARK(BM_BroadphaseStep500);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_DynamicBVHRefitCloth(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_DynamicBVHRefitCloth(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static constexpr char kXml[] = R"(
   <mujoco model="bvh_refit_cloth">
@@ -266,8 +266,8 @@ BM_DynamicBVHRefitCloth(benchmark::State& state) {
 }
 BENCHMARK(BM_DynamicBVHRefitCloth);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_DynamicBVHRefitTet(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_DynamicBVHRefitTet(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static constexpr char kXml[] = R"(
   <mujoco model="bvh_refit_tet">
@@ -297,8 +297,8 @@ BM_DynamicBVHRefitTet(benchmark::State& state) {
 }
 BENCHMARK(BM_DynamicBVHRefitTet);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_FlexSAPSelfCollide(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_FlexSAPSelfCollide(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static constexpr char kXml[] = R"(
   <mujoco model="flex_sap_self">
@@ -330,7 +330,7 @@ BM_FlexSAPSelfCollide(benchmark::State& state) {
 }
 BENCHMARK(BM_FlexSAPSelfCollide);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_FlexBVHCollide(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_FlexBVHCollide(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static constexpr char kXml[] = R"(
   <mujoco model="flex_bvh_collide">
