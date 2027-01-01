@@ -250,6 +250,10 @@ class Renderable : public mjrfRenderable {
   void EnsureWireframeDepthEntities();
   void DestroyAuxiliaryEntity(utils::Entity& entity);
   void DestroyWireframeEntities(Part& part);
+  void RebindPartMesh(Part& part, const Mesh* mesh, int elem_offset,
+                      int elem_count);
+  const Mesh* GetConeMesh() const;
+  void UpdateConeMesh();
 
   std::uint8_t GetPartLayerMask(int index) const;
   std::uint8_t GetWireframePartLayerMask(int index) const;
@@ -261,6 +265,9 @@ class Renderable : public mjrfRenderable {
   MaterialManager* material_mgr_;
   mjrfRenderableParams params_;
   mjtGeom geom_type_ = mjGEOM_NONE;
+  // The tessellation of a cone, whose lateral mesh depends on its size.
+  int cone_nstack_ = 0;
+  int cone_nslice_ = 0;
   mjrfMaterial material_;
   std::deque<DrawState> draw_queue_;
   DrawState curr_state_;

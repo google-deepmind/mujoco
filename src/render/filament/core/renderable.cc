@@ -104,6 +104,7 @@ bool SupportsWireframeOverlay(mjtGeom geom_type, bool infinite_plane,
     case mjGEOM_CAPSULE:
     case mjGEOM_ELLIPSOID:
     case mjGEOM_CYLINDER:
+    case mjGEOM_CONE:
     case mjGEOM_BOX:
     case mjGEOM_MESH:
     case mjGEOM_SDF:
@@ -222,6 +223,49 @@ void Renderable::ClearParts() {
   curr_state_.receive_shadow = params_.receive_shadow;
 }
 
+void Renderable::RebindPartMesh(Part& part, const Mesh* mesh, int elem_offset,
+                                int elem_count) {
+  filament::VertexBuffer* vertex_buffer = mesh->GetFilamentVertexBuffer();
+  filament::IndexBuffer* index_buffer = mesh->GetFilamentIndexBuffer();
+  part.mesh = mesh;
+  part.elem_offset = elem_offset;
+  part.elem_count = elem_count;
+
+  filament::RenderableManager& rm = GetEngine()->getRenderableManager();
+  auto ri = rm.getInstance(part.entity);
+  rm.setGeometryAt(ri, 0, part.mesh->GetPrimitiveType(), vertex_buffer,
+                   index_buffer, part.elem_offset, part.elem_count);
+  ApplyBounds(rm, ri, *part.mesh);
+  filament::IndexBuffer* wireframe_ib =
+      (!part.wireframe_entity.isNull() ||
+       !part.wireframe_depth_entity.isNull())
+          ? part.mesh->GetWireframeIndexBuffer()
+          : nullptr;
+  if (!part.wireframe_entity.isNull()) {
+    if (wireframe_ib) {
+      auto [offset, count] = ResolveWireframeRange(
+          *part.mesh, part.elem_offset, part.elem_count);
+      auto wri = rm.getInstance(part.wireframe_entity);
+      rm.setGeometryAt(wri, 0,
+                       filament::RenderableManager::PrimitiveType::LINES,
+                       vertex_buffer, wireframe_ib, offset, count);
+      ApplyBounds(rm, wri, *part.mesh);
+    } else {
+      DestroyAuxiliaryEntity(part.wireframe_entity);
+    }
+  }
+  if (!part.wireframe_depth_entity.isNull()) {
+    if (wireframe_ib) {
+      auto dri = rm.getInstance(part.wireframe_depth_entity);
+      rm.setGeometryAt(dri, 0, part.mesh->GetPrimitiveType(), vertex_buffer,
+                       index_buffer, part.elem_offset, part.elem_count);
+      ApplyBounds(rm, dri, *part.mesh);
+    } else {
+      DestroyAuxiliaryEntity(part.wireframe_depth_entity);
+    }
+  }
+}
+
 void Renderable::SetMesh(const Mesh* mesh, int elem_offset, int elem_count) {
   if (mesh == nullptr) {
     mju_error("Cannot set mesh to nullptr.");
@@ -251,44 +295,7 @@ void Renderable::SetMesh(const Mesh* mesh, int elem_offset, int elem_count) {
     part.elem_count = elem_count;
     InitPartEntity(part);
   } else if (parts_.size() == 1) {
-    Part& part = parts_[0];
-    part.mesh = mesh;
-    part.elem_offset = elem_offset;
-    part.elem_count = elem_count;
-
-    filament::RenderableManager& rm = GetEngine()->getRenderableManager();
-    auto ri = rm.getInstance(part.entity);
-    rm.setGeometryAt(ri, 0, part.mesh->GetPrimitiveType(), vertex_buffer,
-                     index_buffer, part.elem_offset, part.elem_count);
-    ApplyBounds(rm, ri, *part.mesh);
-    filament::IndexBuffer* wireframe_ib =
-        (!part.wireframe_entity.isNull() ||
-         !part.wireframe_depth_entity.isNull())
-            ? part.mesh->GetWireframeIndexBuffer()
-            : nullptr;
-    if (!part.wireframe_entity.isNull()) {
-      if (wireframe_ib) {
-        auto [offset, count] = ResolveWireframeRange(
-            *part.mesh, part.elem_offset, part.elem_count);
-        auto wri = rm.getInstance(part.wireframe_entity);
-        rm.setGeometryAt(wri, 0,
-                         filament::RenderableManager::PrimitiveType::LINES,
-                         vertex_buffer, wireframe_ib, offset, count);
-        ApplyBounds(rm, wri, *part.mesh);
-      } else {
-        DestroyAuxiliaryEntity(part.wireframe_entity);
-      }
-    }
-    if (!part.wireframe_depth_entity.isNull()) {
-      if (wireframe_ib) {
-        auto dri = rm.getInstance(part.wireframe_depth_entity);
-        rm.setGeometryAt(dri, 0, part.mesh->GetPrimitiveType(), vertex_buffer,
-                         index_buffer, part.elem_offset, part.elem_count);
-        ApplyBounds(rm, dri, *part.mesh);
-      } else {
-        DestroyAuxiliaryEntity(part.wireframe_depth_entity);
-      }
-    }
+    RebindPartMesh(parts_[0], mesh, elem_offset, elem_count);
   } else {
     mju_error("Cannot set mesh for renderable with multiple parts.");
   }
@@ -339,6 +346,9 @@ void Renderable::SetTransform(const float3& position, const mat3f& rotation) {
 
 void Renderable::SetSize(const float3& size) {
   trs_.size = size;
+  if (geom_type_ == mjGEOM_CONE && !parts_.empty()) {
+    UpdateConeMesh();
+  }
   UpdateTransform();
 }
 
@@ -634,6 +644,12 @@ void Renderable::Prepare(std::span<const mjrfRenderRequest*> requests,
           material.uv_offset[1] = static_cast<float>(offset_y);
         }
       }
+    }
+
+    if (geom_type_ == mjGEOM_CONE) {
+      // Hide the end disk at the apex of a cone.
+      draw_state.hidden_parts = (trs_.size.y <= 0 ? 0x02 : 0) |
+                                (trs_.size.x <= 0 ? 0x04 : 0);
     }
 
     const Mesh* mesh = !parts_.empty() ? parts_[0].mesh : nullptr;
@@ -1052,6 +1068,30 @@ void Renderable::DestroyWireframeEntities(Part& part) {
   DestroyAuxiliaryEntity(part.wireframe_depth_entity);
 }
 
+const Mesh* Renderable::GetConeMesh() const {
+  Builtins* builtins = material_mgr_->GetObjectManager()->GetBuiltins();
+  return builtins->Frustum(Builtins::Stacks{cone_nstack_},
+                           Builtins::Slices{cone_nslice_}, trs_.size.x,
+                           trs_.size.y);
+}
+
+void Renderable::UpdateConeMesh() {
+  // The lateral surface of a cone depends on the ratio of its radii, so swap
+  // in the matching mesh when the size changes it.
+  const Mesh* mesh = GetConeMesh();
+  Part& part = parts_[0];
+  if (mesh != part.mesh) {
+    RebindPartMesh(part, mesh, 0,
+                   mesh->GetFilamentIndexBuffer()->getIndexCount());
+    // The main entity now draws triangles: let the next SetWireframe rebind
+    // the line geometry of an exclusive wireframe.
+    if (curr_state_.wireframe == WireframeMode::kExclusive ||
+        curr_state_.wireframe == WireframeMode::kPending) {
+      curr_state_.wireframe = WireframeMode::kDisabled;
+    }
+  }
+}
+
 void Renderable::SetGeomMesh(mjtGeom type, int nstack, int nslice, int nquad) {
   ClearParts();
 
@@ -1136,6 +1176,39 @@ void Renderable::SetGeomMesh(mjtGeom type, int nstack, int nslice, int nquad) {
         } else {
           mju_error("Invalid index for cylinder geom: %d (expected [0,2])",
                     index);
+          return trs.ToTransform();
+        }
+      };
+      break;
+    case mjGEOM_CONE:
+      // Cones are a frustum-shaped tube with two disks at the ends. The size is
+      // (bottom radius, top radius, half-height).
+      cone_nstack_ = nstack;
+      cone_nslice_ = nslice;
+      AppendMesh(GetConeMesh());
+      AppendMesh(builtins->Disk(num_slices, num_quads));
+      AppendMesh(builtins->Disk(num_slices, num_quads));
+
+      get_transform_fn_ = [](int index, const Trs& trs) {
+        const float bottom = trs.size.x;
+        const float top = trs.size.y;
+        const float height = trs.size.z;
+        mat4f base = mat4f(trs.rotation, trs.translation);
+        if (index == 0) {
+          const float radius = std::max(top, bottom);
+          return base * mat4f::scaling(float3{radius, radius, height});
+        } else if (index == 1) {
+          // Move the first disk to the top of the cone.
+          base *= mat4f::translation(float3{0, 0, height});
+          return base * mat4f::scaling(float3{top, top, height});
+        } else if (index == 2) {
+          // Move the second disk to the bottom of the cone. Rotate the disk 180
+          // degrees so that the normals point outwards.
+          base *= mat4f::translation(float3{0, 0, -height});
+          base *= mat4f::rotation(std::numbers::pi, float3{1, 0, 0});
+          return base * mat4f::scaling(float3{bottom, bottom, height});
+        } else {
+          mju_error("Invalid index for cone geom: %d (expected [0,2])", index);
           return trs.ToTransform();
         }
       };
