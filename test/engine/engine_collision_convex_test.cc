@@ -1142,6 +1142,133 @@ TEST_F(MjcConvexTest, HFieldConvexRidgeNormalConeBound) {
   EXPECT_GT(data->contact[0].frame[2], 0.95);
 }
 
+// box barely touching the top of a step whose steep face is perpendicular to the contact normal
+TEST_F(MjcConvexTest, HFieldSteepRidgeKeepsShallowContact) {
+  static constexpr char xml_cols[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="3" size="0.01 0.005 0.08170526325702666 0.05"
+              elevation="0 1 0.9672054046914733  0 1 0.9672054046914733"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <body pos="-0.03178721362964487 -0.05639624196666729 0.10875525933560659"
+            quat="0.9974496160442857 -0.002908575389932469 0.06032518054219775 -0.03803519731587859">
+        <freejoint/>
+        <geom type="box" size="0.0913 0.0656 0.023"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  static constexpr char xml_rows[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="2" size="0.005 0.01 0.07770526260137557 0.05667949169874192"
+              elevation="0 0.034482763084188794  1 1  0.9655172512981973 0.9655172512981973"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <body pos="0.00801783032067549 0.0021761581295583476 0.13823997542468486"
+            quat="0.3977589210463837 -0.5961415712732975 0.30731081993172404 0.6260695869316044">
+        <freejoint/>
+        <geom type="box" size="0.05942 0.0235 0.015"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  for (const char* xml : {xml_cols, xml_rows}) {
+    MjModelPtr model = LoadModelFromString(xml);
+    ASSERT_THAT(model, NotNull());
+    MjDataPtr data = MakeData(model);
+    mj_forward(model.get(), data.get());
+
+    // contacts stay on the plateau, not projected onto the steep face
+    ASSERT_GT(data->ncon, 0);
+    for (int i = 0; i < data->ncon; i++) {
+      EXPECT_GT(data->contact[i].dist, -1e-3);
+      EXPECT_GT(data->contact[i].frame[2], 0.95);
+    }
+  }
+}
+
+// capsule barely touching a height field vertex: contact must not move to a face on the far side
+TEST_F(MjcConvexTest, HFieldVertexKeepsShallowCapsuleContact) {
+  static constexpr char xml_rim[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="5" ncol="5" size="0.02 0.02 0.08 0.05"
+              elevation="0.076798 0.086561 0.072277 0.091331 0.075679
+                         0.091316 0.090692 0.083094 0.083936 0.087884
+                         0.525630 0.525924 0.548041 0.537228 0.534698
+                         0.525984 0.541427 0.525680 0.526658 0.528687
+                         0.999323 0.996241 0.980104 0.985409 0.982660"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <body pos="0.0024841485789437569 -0.048914833692328463 0.055171376446693843"
+            quat="0.3517501073650523 -0.095962780730122182
+                  0.13616769037716456 0.92115219523190917">
+        <freejoint/>
+        <geom type="capsule" size="0.02 0.06"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  static constexpr char xml_rough1[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="5" ncol="5" size="0.02 0.02 0.08 0.05"
+              elevation="0.313427 0.300695 0.305598 0.301195 0.307272
+                         0.304045 0.306186 0.321297 0.301363 0.324300
+                         0.320042 0.305729 0.313278 0.319839 0.320076
+                         0.306653 0.300501 0.313587 0.323887 0.310663
+                         0.319444 0.309534 0.306402 0.314348 0.307837"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <body pos="-0.046355531502680639 0.0025820344465701029 0.023389262395560328"
+            quat="0.11686805418472596 0.083156082515708094
+                  -0.060105302749168303 0.98783312175344062">
+        <freejoint/>
+        <geom type="capsule" size="0.02 0.06"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  static constexpr char xml_rough2[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="5" ncol="5" size="0.02 0.02 0.08 0.05"
+              elevation="0.311262 0.318778 0.323712 0.315948 0.322976
+                         0.320817 0.312723 0.323734 0.320427 0.321431
+                         0.303811 0.326211 0.302330 0.312351 0.315553
+                         0.303839 0.300236 0.313922 0.318861 0.316873
+                         0.325349 0.302784 0.322205 0.323497 0.319533"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <body pos="-0.0025494523591126587 -0.0486457996064079 0.034726887778989357"
+            quat="-0.30602928345898278 0.15398463988604963
+                  0.062192105088090394 0.93742570394109481">
+        <freejoint/>
+        <geom type="capsule" size="0.02 0.06"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  for (const char* xml : {xml_rim, xml_rough1, xml_rough2}) {
+    MjModelPtr model = LoadModelFromString(xml);
+    ASSERT_THAT(model, NotNull());
+    MjDataPtr data = MakeData(model);
+    mj_forward(model.get(), data.get());
+
+    ASSERT_GT(data->ncon, 0);
+    for (int i = 0; i < data->ncon; i++) {
+      EXPECT_GT(data->contact[i].dist, -1e-3);
+    }
+  }
+}
+
 TEST_F(MjcConvexTest, HFieldNoOppositeFaceProjection) {
   static constexpr char xml[] = R"(
   <mujoco model="hfield_box">
