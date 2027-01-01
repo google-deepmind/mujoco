@@ -367,6 +367,32 @@ def test_from_model_state_resolution():
   assert "j2_qpos" in ts.signal_mapping
 
 
+@pytest.mark.parametrize(
+    "name, sig_type, width",
+    [
+        ("ball", SignalType.MjStateQPos, 4),
+        ("ball", SignalType.MjStateQVel, 3),
+        ("free", SignalType.MjStateQPos, 7),
+        ("free", SignalType.MjStateQVel, 6),
+    ],
+)
+def test_from_names_multidof_joint(name, sig_type, width):
+  model = mujoco.MjModel.from_xml_string("""
+  <mujoco><worldbody>
+    <body><freejoint name="free"/><geom size=".1" mass="1"/></body>
+    <body><joint name="ball" type="ball"/><geom size=".1" mass="1"/></body>
+  </worldbody></mujoco>
+  """)
+  times = np.array([0.0])
+  ts = TimeSeries.from_names(
+      times, np.zeros((1, width)), model, [(name, sig_type)]
+  )
+  suffix = "qpos" if sig_type == SignalType.MjStateQPos else "qvel"
+  actual_type, indices = ts.get_indices(f"{name}_{suffix}")
+  assert actual_type == sig_type
+  np.testing.assert_array_equal(indices, np.arange(width))
+
+
 def test_duplicate_custom_signal_names():
   """Duplicated names must not silently discard a data column."""
   with pytest.raises(ValueError, match="Duplicate signal name"):
