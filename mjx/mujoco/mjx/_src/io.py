@@ -366,6 +366,10 @@ def _put_model_jax(
   """Puts mujoco.MjModel onto a device, resulting in mjx.Model."""
   if m.nflex:
     raise NotImplementedError('Flex not implemented for JAX backend.')
+  if (m.opt.density or m.opt.viscosity) and (m.geom_fluid[:, 0] > 0).any():
+    raise NotImplementedError(
+        'fluidshape="ellipsoid" not implemented for JAX backend.'
+    )
   if m.nplastic:
     raise NotImplementedError('Plasticity not implemented for JAX backend.')
   if m.ncap:

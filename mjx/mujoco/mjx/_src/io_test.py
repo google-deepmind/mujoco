@@ -276,6 +276,25 @@ class ModelIOTest(parameterized.TestCase):
     )
     self.assertTrue(m.opt._impl.has_fluid_params)
 
+  def test_ellipsoid_fluid_not_implemented(self):
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body>
+            <freejoint/>
+            <geom size=".1" fluidshape="ellipsoid"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    """)
+    m.opt.density = 1
+    with self.assertRaisesRegex(NotImplementedError, 'fluidshape="ellipsoid"'):
+      mjx.put_model(m, impl='jax')
+
+    # The fluid model is unused when both density and viscosity are zero.
+    m.opt.density = 0
+    mjx.put_model(m, impl='jax')
+
   def test_implicit_not_implemented(self):
     """Test that MJX guards against models with unimplemented features."""
 
