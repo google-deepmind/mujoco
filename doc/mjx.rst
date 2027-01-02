@@ -469,7 +469,7 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
      - ``FREE``, ``BALL``, ``SLIDE``, ``HINGE``
    * - :ref:`Transmission <mjtTrn>`
      - All
-     - ``JOINT``, ``JOINTINPARENT``, ``SITE``, ``TENDON``
+     - ``JOINT``, ``JOINTINPARENT``, ``SITE``, ``TENDON`` [5]_
    * - :ref:`Actuator Dynamics <mjtDyn>`
      - All
      - ``NONE``, ``INTEGRATOR``, ``FILTER``, ``FILTEREXACT``, ``MUSCLE``
@@ -551,12 +551,14 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
 .. [4] **Capstan friction**: MJX-JAX supports :ref:`capstan friction <CCapstan>` at sites, wrapped spheres and
        cylinders, and wrapping-chain idlers. Bend exponents are clamped at 16 in single precision and at 36 in double
        precision, and ``rne_postconstraint`` does not include tendon forces. MJX-JAX raises on frictional tendons with
-       polynomial stiffness or damping or with actuator damping. MJX does not support
+       polynomial stiffness or damping. MJX does not support
        :ref:`primalnoslip <option-flag-primalnoslip>` with either implementation, so holding bends creep; use MuJoCo or
        MuJoCo Warp directly to remove the creep. Reverse-mode ``jax.grad`` through ``mjx.step`` requires
        ``opt.iterations == 1``, as elsewhere in MJX-JAX, and gives a one-sided derivative where a bend switches between
        holding and sliding. ``put_model`` fixes which bends of each tendon are frictional: later changes to
        ``wrap_capstan`` change their coefficients, but unlike in MuJoCo do not add or move frictional bends.
+.. [5] **Actuator damping and armature**: MJX-JAX raises on actuators with nonzero
+       :ref:`damping<actuator-general-damping>` or :ref:`armature<actuator-general-armature>`.
 
 .. _MjxPerformance:
 

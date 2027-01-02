@@ -409,6 +409,37 @@ class ModelIOTest(parameterized.TestCase):
     np.testing.assert_allclose(d_out.ten_Jslip, d.ten_Jslip, atol=1e-6)
 
   @parameterized.named_parameters(
+      ('joint_armature', 'motor joint="j" armature="1"'),
+      ('joint_damping', 'motor joint="j" damping="5"'),
+      ('joint_dampingpoly', 'motor joint="j" damping="0 1 0"'),
+      ('jointinparent_armature', 'motor jointinparent="j" armature="1"'),
+      ('tendon_armature', 'motor tendon="t" armature="1"'),
+      ('tendon_damping', 'motor tendon="t" damping="5"'),
+  )
+  def test_actuator_damping_armature_not_implemented(self, actuator):
+    m = mujoco.MjModel.from_xml_string(f"""
+      <mujoco>
+        <worldbody>
+          <body>
+            <joint name="j"/>
+            <geom size=".05"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <fixed name="t">
+            <joint joint="j" coef="1"/>
+          </fixed>
+        </tendon>
+        <actuator>
+          <{actuator}/>
+        </actuator>
+      </mujoco>""")
+    with self.assertRaisesRegex(
+        NotImplementedError, 'Actuator damping and armature'
+    ):
+      mjx.put_model(m)
+
+  @parameterized.named_parameters(
       ('poly_stiffness', 'stiffness="10 1 0"', '',
        'Polynomial tendon stiffness or damping'),
       ('poly_damping', 'stiffness="10" damping="10 1 0"', '',
