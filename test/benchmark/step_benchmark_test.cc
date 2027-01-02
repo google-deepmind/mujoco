@@ -36,12 +36,12 @@ static void run_step_benchmark(const mjModel* model, benchmark::State& state) {
   mjData* data = mj_makeData(model);
 
   // compute noise
-  int nsteps = kNumWarmupSteps+kNumBenchmarkSteps;
+  int nsteps = kNumWarmupSteps + kNumBenchmarkSteps;
   std::vector<mjtNum> ctrl = GetCtrlNoise(model, nsteps);
 
   // warm-up rollout to get a typical state
-  for (int i=0; i < kNumWarmupSteps; i++) {
-    mju_copy(data->ctrl, ctrl.data()+model->nu*i, model->nu);
+  for (int i = 0; i < kNumWarmupSteps; i++) {
+    mju_copy(data->ctrl, ctrl.data() + model->nu * i, model->nu);
     mj_step(model, data);
   }
 
@@ -55,8 +55,8 @@ static void run_step_benchmark(const mjModel* model, benchmark::State& state) {
   while (state.KeepRunningBatch(kNumBenchmarkSteps)) {
     mj_setState(model, data, initial_state.data(), spec);
 
-    for (int i=0; i < kNumBenchmarkSteps; i++) {
-      mjtNum* ctrl_data = ctrl.data()+model->nu*(i+kNumWarmupSteps);
+    for (int i = 0; i < kNumBenchmarkSteps; i++) {
+      mjtNum* ctrl_data = ctrl.data() + model->nu * (i + kNumWarmupSteps);
       mju_copy(data->ctrl, ctrl_data, model->nu);
       mj_step(model, data);
     }
@@ -71,21 +71,21 @@ static void run_step_benchmark(const mjModel* model, benchmark::State& state) {
 // separately in CPU profiles (and don't get replaced with raw calls to
 // run_step_benchmark).
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepFlagPlugin(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_StepFlagPlugin(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static mjModel* model = LoadModelFromPath("flex/flag.xml");
   run_step_benchmark(model, state);
 }
 BENCHMARK(BM_StepFlagPlugin);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepParticle(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_StepParticle(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static mjModel* model = LoadModelFromPath("replicate/particle.xml");
   run_step_benchmark(model, state);
 }
 BENCHMARK(BM_StepParticle);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepFlag(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_StepFlag(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static mjModel* model =
       LoadModelFromPath("../test/benchmark/testdata/flag.xml");
@@ -93,14 +93,14 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepFlag(benchmark::State& state) {
 }
 BENCHMARK(BM_StepFlag);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepHumanoid(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_StepHumanoid(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static mjModel* model = LoadModelFromPath("humanoid/humanoid.xml");
   run_step_benchmark(model, state);
 }
 BENCHMARK(BM_StepHumanoid);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepHumanoid100(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_StepHumanoid100(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   static mjModel* model = LoadModelFromPath("humanoid/humanoid100.xml");
   run_step_benchmark(model, state);

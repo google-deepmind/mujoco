@@ -484,8 +484,9 @@ def _put_model_jax(
   fields['stat'] = _put_statistic(m.stat)
 
   fields_jax = {}
-  fields_jax['dof_hasfrictionloss'] = fields['dof_frictionloss'] > 0
-  fields_jax['tendon_hasfrictionloss'] = fields['tendon_frictionloss'] > 0
+  dof_fl, ten_fl = constraint.has_frictionloss(m)
+  fields_jax['dof_hasfrictionloss'] = dof_fl
+  fields_jax['tendon_hasfrictionloss'] = ten_fl
   fields_jax['tendon_iscable'] = (
       (fields['tendon_type'] == types.TendonType.SPATIAL)
       & (fields['tendon_lengthspring'][:, 0] == 0)
@@ -1218,16 +1219,13 @@ def _put_data_jax(
         (-1 if m.nv else 0, m.nv)
     )
 
-  # map friction rows by (type, id) when capstan bends are present
+  # map friction rows by (type, id) when capstan bends are present or C dropped
+  # a friction row (e.g. ten_J == 0) on an efficiency model
   fri_dst = None
-  if m.ncap and d.nf:
-    dof_rank = {
-        int(i): k for k, i in enumerate(np.nonzero(m.dof_frictionloss > 0)[0])
-    }
-    ten_rank = {
-        int(i): k
-        for k, i in enumerate(np.nonzero(m.tendon_frictionloss > 0)[0])
-    }
+  if (m.ncap or (m.flg_efficiency and d.nf < nf)) and d.nf:
+    dof_fl, ten_fl = constraint.has_frictionloss(m)
+    dof_rank = {int(i): k for k, i in enumerate(np.nonzero(dof_fl)[0])}
+    ten_rank = {int(i): k for k, i in enumerate(np.nonzero(ten_fl)[0])}
     nf_dof, nf_ten = len(dof_rank), len(ten_rank)
     fri_dst = np.empty(d.nf, dtype=np.int32)
     for k in range(d.nf):
@@ -1617,10 +1615,11 @@ def _get_data_into(
             | mujoco.mjtDisableBit.mjDSBL_FRICTIONLOSS
         )
     ):
+      dof_fl, ten_fl = constraint.has_frictionloss(m)
       cap_adr = (
           int(d_i._impl.ne)  # pyrefly: ignore[missing-attribute]
-          + int((m.dof_frictionloss > 0).sum())
-          + int((m.tendon_frictionloss > 0).sum())
+          + int(dof_fl.sum())
+          + int(ten_fl.sum())
       )
       if cap_adr + m.ncap <= efc_active.size:
         cap_beta = d_i._impl.cap_beta  # pyrefly: ignore[missing-attribute]

@@ -363,8 +363,10 @@ void mjs_defaultActuator(mjsActuator* actuator) {
   actuator->ffrange[0] = actuator->ffrange[1] = 0;
 
   // transmission
-  actuator->trntype = mjTRN_UNDEFINED;
-  actuator->gear[0] = 1;
+  actuator->trntype       = mjTRN_UNDEFINED;
+  actuator->gear[0]       = 1;
+  actuator->efficiency[0] = 1;
+  actuator->efficiency[1] = 1;
 
   // input/output clamping
   actuator->ctrllimited  = mjLIMITED_AUTO;

@@ -187,6 +187,12 @@ MJAPI void mj_flexGather(const mjModel* m, mjData* d, int f, mjtNum* res, const 
 MJAPI void mj_flexScatter(const mjModel* m, mjData* d, int f, mjtNum* res,
                           const mjtNum* vec, mjtNum scale);
 
+// island-local variants for non-interpolated flexes (island < 0 uses global DOF indexing)
+void mj_flexGatherIsland(const mjModel* m, const mjData* d, int f, int island,
+                         mjtNum* res, const mjtNum* vec);
+void mj_flexScatterIsland(const mjModel* m, const mjData* d, int f, int island,
+                          mjtNum* res, const mjtNum* vec, mjtNum scale);
+
 // gather/scatter world vectors directly on the flex_node bodies of an interpolated flex
 void mj_flexNodeGather(const mjModel* m, const mjData* d, int f, mjtNum* res, const mjtNum* vec);
 void mj_flexNodeScatter(const mjModel* m, const mjData* d, int f, mjtNum* res,
@@ -248,6 +254,21 @@ MJAPI mjtNum mj_actuatorDamping(const mjModel* m, mjtObj type, int id, mjtNum po
 // return actuator armature contribution to joint or tendon
 MJAPI mjtNum mj_actuatorArmature(const mjModel* m, mjtObj type, int id);
 
+// return 1 if an actuator attached to joint id applies its gravity compensation
+int mj_jointHasActuatorGravcomp(const mjModel* m, int id);
+
+// return gravity compensation force in actuator space for actuator i, 0 if inactive
+mjtNum mj_actuatorGravcomp(const mjModel* m, const mjData* d, int i);
+
+// return 1 if any actuator attached to joint or tendon has nonzero damping
+int mj_actuatorHasDamping(const mjModel* m, mjtObj type, int id);
+
+// return 1 if any actuator attached to joint or tendon has efficiency < 1
+int mj_actuatorHasEfficiency(const mjModel* m, mjtObj type, int id);
+
+// compute symmetric and asymmetric loss coefficients from (eta_f, eta_b) in (0, 1]
+void mj_actuatorEfficiencyMu(const mjtNum eta[2], mjtNum* mu_avg, mjtNum* mu_dif);
+
 // return DC motor winding resistance at the current temperature
 mjtNum mj_dcmotorResistance(const mjModel* m, const mjData* d, int id);
 
@@ -284,7 +305,7 @@ int mj_effCouplings(const mjModel* m);
 // tendon i has a spring: nonzero stiffness or stiffness polynomial
 int mj_tendonHasStiffness(const mjModel* m, int i);
 
-// tendon i has a damper: nonzero damping, damping polynomial, or an attached actuator
+// tendon i has a damper: nonzero damping, damping polynomial, or a damped attached actuator
 int mj_tendonHasDamping(const mjModel* m, int i);
 
 // flex f has a nonzero stretch stiffness record; for volume-mode interpolated flexes,
@@ -296,6 +317,12 @@ int mj_effFlexStiffPossible(const mjModel* m, int f);
 
 // does flex f contribute 0D SPH viscosity to the metric
 int mj_effFlexViscPossible(const mjModel* m, int f);
+
+// does flex f have 0D SPH pressure enabled
+int mj_flexHasPressure(const mjModel* m, int f);
+
+// does any flex have 0D SPH pressure enabled
+int mj_hasFlexPressure(const mjModel* m);
 
 // does flex f need the implicit metric treatment: elastic stiffness or 0D SPH viscosity
 MJAPI int mj_effFlexPossible(const mjModel* m, int f);

@@ -38,7 +38,6 @@
 #include <mujoco/mjtype.h>
 #include "cc/array_safety.h"
 #include "engine/engine_core_util.h"
-#include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
 #include "user/user_api.h"
 #include "user/user_cache.h"
@@ -3789,6 +3788,7 @@ void mjCFlex::ApplyGauge() {
   young           *= g.Force(-1, 1);
   shear           *= g.Force(-1, 1);
   viscosity       *= g.Force(-1, 1);
+  restdensity     *= g.Shape(-3, 1);
   edgestiffness   *= g.Force(0, 1);
   edgedamping     *= g.Force(0, 1);
 }
@@ -4465,6 +4465,17 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   if (viscosity > 0) {
     if (dim != 0) { throw mjCError(this, "fluid viscosity is only supported for dim=0 flex"); }
     if (rigid) { throw mjCError(this, "fluid viscosity is not supported for rigid flex"); }
+  }
+
+  // fluid rest density checks
+  if (!std::isfinite(restdensity) ||
+      restdensity < 0 ||
+      !std::isfinite(static_cast<mjtNum>(restdensity))) {
+    throw mjCError(this, "fluid restdensity must be finite and non-negative");
+  }
+  if (restdensity > 0) {
+    if (dim != 0) { throw mjCError(this, "fluid restdensity is only supported for dim=0 flex"); }
+    if (rigid) { throw mjCError(this, "fluid restdensity is not supported for rigid flex"); }
   }
 
   // determine centered if not already set
@@ -6890,6 +6901,12 @@ void mjCFlex::CreateBVH() {
     nbvh++;
   }
 
+  if (!nbvh) {
+    throw mjCError(this,
+                   "flex has no collidable elements: activelayers must be positive, and a 3D flex "
+                   "must have a face which belongs to only one element");
+  }
+
   // create hierarchy
   tree.RemoveInactiveVolumes(nbvh);
   tree.CreateBVH(model, this);
@@ -7032,6 +7049,14 @@ void mjCFlex::CreateShell() {
           elemlayer[e2] = elemlayer[e1] + 1;  // better value found for e2: update
           change        = true;
         }
+      }
+    }
+
+    for (int e = 0; e < nelem; e++) {
+      if (elemlayer[e] > nelem) {
+        throw mjCError(this,
+                       "3D flex element has no path to a boundary face; every 3D component must "
+                       "have a face which belongs to only one element");
       }
     }
   }

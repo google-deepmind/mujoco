@@ -44,6 +44,8 @@ _KINEMATICS_LANES_GROUP = 32
 # the lookup scans sys.path, so do it once
 # TODO(team): remove once mujoco >= 4.1.1 is required.
 _MUJOCO_4_1_1 = util_pkg.check_version("mujoco>=4.1.1")
+# TODO(team): remove once mujoco >= 4.2.1 is required.
+_MUJOCO_4_2_1 = util_pkg.check_version("mujoco>=4.2.1")
 
 
 def _create_array(data: Any, spec, sizes: dict[str, int], batch_size: int = 1) -> wp.array | None:
@@ -1166,6 +1168,11 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   # TODO(team): remove once mujoco >= 4.2.1 is required.
   if not m.flg_adhesion and mjm.nflex > 0 and np.any((mjm.flex_dim == 0) & (np.asarray(m.flex_adhesion) != 0)):
     m.flg_adhesion = True
+  # TODO(team): remove once mujoco >= 4.2.1 is required.
+  if m.actuator_efficiency is None:
+    m.actuator_efficiency = np.ones((mjm.nactuator, 2), dtype=np.float32)
+  if m.flg_efficiency is None:
+    m.flg_efficiency = False
   # TODO(team): remove once mujoco >= 4.1.1 is required.
   if m.tendon_capadr is None:
     m.ncap = 0
@@ -1184,6 +1191,11 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   # TODO(team): remove once mujoco >= 4.2.1 is required.
   if m.flex_viscosity is None:
     m.flex_viscosity = np.zeros(mjm.nflex, dtype=np.float32)
+  if m.flex_restdensity is None:
+    m.flex_restdensity = np.zeros(mjm.nflex, dtype=np.float32)
+  # TODO(team): remove once mujoco >= 4.2.1 is required.
+  if m.actuator_gravcomp is None:
+    m.actuator_gravcomp = np.zeros(mjm.nactuator, dtype=bool)
 
   m.opt = opt
   m.callback = types.Callback()
@@ -1417,16 +1429,20 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.has_ellipsoid_geom = (mjm.geom_type == mujoco.mjtGeom.mjGEOM_ELLIPSOID).any()
   m.has_cylinder_geom = bool((mjm.geom_type == mujoco.mjtGeom.mjGEOM_CYLINDER).any())
   m.has_plane_geom = bool(mjm.ngeom > 0 and (mjm.geom_type == mujoco.mjtGeom.mjGEOM_PLANE).any())
-  m.has_flex_selfcollide = bool(
-    mjm.nflex > 0 and np.any((mjm.flex_selfcollide != 0) & ((mjm.flex_contype & mjm.flex_conaffinity) != 0))
+  ipc_per_flex = flex_ipc_mask & ipc_supported_mask
+  ipc_global = ipc_supported_mask
+  flex_self_compat = (
+    (mjm.flex_selfcollide != 0) & ((mjm.flex_contype & mjm.flex_conaffinity) != 0) if mjm.nflex > 0 else np.zeros(0, dtype=bool)
   )
+  m.has_flex_selfcollide = bool(mjm.nflex > 0 and np.any(flex_self_compat))
+  m.has_flex_selfcollide_native = bool(mjm.nflex > 0 and np.any(flex_self_compat & ~ipc_per_flex))
+  m.has_flex_selfcollide_ipc = bool(mjm.nflex > 0 and np.any(flex_self_compat & ~ipc_global))
   m.has_flex_flex_collide = sum(1 for f in range(mjm.nflex) if mjm.flex_bvhadr[f] >= 0) >= 2
-  # Precompute flex contact compatibility to skip heavy JIT kernels when no pair can collide.
+  # Precompute native (non-IPC) flex contact compatibility to skip heavy JIT kernels when no pair can collide.
   if mjm.nflex > 0 and mjm.ngeom > 0:
     flex_geom_compat = (
       (mjm.geom_contype[:, None] & mjm.flex_conaffinity[None, :]) | (mjm.geom_conaffinity[:, None] & mjm.flex_contype[None, :])
     ) != 0
-    m.has_flex_geom_contact = bool(np.any(flex_geom_compat))
     is_plane = mjm.geom_type == mujoco.mjtGeom.mjGEOM_PLANE
     # Keep in sync with _flex_narrowphase_elem_detect and MJ_FLEX_COLLISION_TABLE (non-plane).
     is_elem_geom = np.isin(
@@ -1440,21 +1456,42 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
         mujoco.mjtGeom.mjGEOM_MESH,
       ),
     )
-    m.has_flex_elem_geom_contact = bool(np.any(flex_geom_compat[is_elem_geom]))
+    # Keep in sync with collision_continuous.ipc_owns_flex_geom and _geom_supported.
+    is_static_geom = (mjm.geom_bodyid < 0) | (mjm.body_weldid[np.maximum(mjm.geom_bodyid, 0)] == 0)
+    is_ipc_geom = is_static_geom & (
+      is_plane | (is_elem_geom & ((mjm.geom_type != mujoco.mjtGeom.mjGEOM_MESH) | (mjm.geom_dataid >= 0)))
+    )
+    native_fg = flex_geom_compat & ~(is_ipc_geom[:, None] & ipc_per_flex[None, :])
+    native_fg_ipc = flex_geom_compat & ~(is_ipc_geom[:, None] & ipc_global[None, :])
+    is_3d_flex = mjm.flex_dim == 3
+    m.has_flex_geom_contact = bool(np.any(native_fg))
+    m.has_flex_geom_contact_ipc = bool(np.any(native_fg_ipc))
+    m.has_flex_elem_geom_contact = bool(np.any(native_fg[is_elem_geom]))
+    m.has_flex_elem_geom_contact_ipc = bool(np.any(native_fg_ipc[is_elem_geom]))
+    m.has_flex_elem_geom_3d = bool(np.any(native_fg[np.ix_(is_elem_geom, is_3d_flex)]))
+    m.has_flex_elem_geom_3d_ipc = bool(np.any(native_fg_ipc[np.ix_(is_elem_geom, is_3d_flex)]))
     m.flex_plane_id = np.nonzero(is_plane)[0].astype(np.int32)
     m.flex_geom_id = np.nonzero(is_elem_geom)[0].astype(np.int32)
   else:
     m.has_flex_geom_contact = False
+    m.has_flex_geom_contact_ipc = False
     m.has_flex_elem_geom_contact = False
+    m.has_flex_elem_geom_contact_ipc = False
+    m.has_flex_elem_geom_3d = False
+    m.has_flex_elem_geom_3d_ipc = False
     m.flex_plane_id = np.zeros(0, dtype=np.int32)
     m.flex_geom_id = np.zeros(0, dtype=np.int32)
   if mjm.nflex > 1:
     flex_flex_compat = (
       (mjm.flex_contype[:, None] & mjm.flex_conaffinity[None, :]) | (mjm.flex_conaffinity[:, None] & mjm.flex_contype[None, :])
     ) != 0
-    m.has_flex_flex_contact = bool(np.any(np.triu(flex_flex_compat, k=1)))
+    native_ff = flex_flex_compat & ~(ipc_per_flex[:, None] & ipc_per_flex[None, :])
+    native_ff_ipc = flex_flex_compat & ~(ipc_global[:, None] & ipc_global[None, :])
+    m.has_flex_flex_contact = bool(np.any(np.triu(native_ff, k=1)))
+    m.has_flex_flex_contact_ipc = bool(np.any(np.triu(native_ff_ipc, k=1)))
   else:
     m.has_flex_flex_contact = False
+    m.has_flex_flex_contact_ipc = False
   m.has_flex_elasticity = any(
     mjm.flex_interp[f] == 0 and mjm.flex_stiffnessadr[f] >= 0 and mjm.flex_elemnum[f] > 0 for f in range(mjm.nflex)
   )
@@ -1500,6 +1537,20 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
       & (4.0 * mjm.flex_radius > types.MJ_MINVAL)
     )
   )
+  m.has_flex_pressure = bool(
+    mjm.nflex > 0
+    and mjm.nflexvert >= 2
+    and np.any(
+      (mjm.flex_dim == 0)
+      & (mjm.flex_rigid == 0)
+      & (mjm.flex_vertnum >= 2)
+      & np.isfinite(m.flex_restdensity)
+      & (m.flex_restdensity > 0)
+      & (4.0 * mjm.flex_radius > types.MJ_MINVAL)
+    )
+  )
+  if m.has_flex_pressure and is_ipc:
+    raise NotImplementedError("IPC is not supported with fluid restdensity.")
   if m.has_flex_viscosity:
     dof_verts: list[list[int]] = [[] for _ in range(mjm.nv)]
     for fi in range(mjm.nflex):
@@ -2861,7 +2912,7 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   flex_eff_possible = np.array(
     [
       _eff_flex_stiff_possible(mjm, fi)
-      or (not mjm.flex_rigid[fi] and mjm.flex_dim[fi] == 0 and m.flex_viscosity[fi] > 0)
+      or (not mjm.flex_rigid[fi] and mjm.flex_dim[fi] == 0 and (m.flex_viscosity[fi] > 0 or m.flex_restdensity[fi] > 0))
       for fi in range(nflex)
     ],
     dtype=bool,
@@ -4033,9 +4084,22 @@ def _efc_rownnz(mjm: mujoco.MjModel) -> list[tuple[int, int]]:
           rows.append((neig, mjm.nv))
 
   # friction constraints
-  rows.append(((mjm.dof_frictionloss > 0).sum(), 1))
+  dof_fric = mjm.dof_frictionloss > 0
+  ten_fric = mjm.tendon_frictionloss > 0
+  # TODO(team): remove once mujoco >= 4.2.1 is required.
+  if _MUJOCO_4_2_1 and mjm.flg_efficiency:
+    dof_fric = dof_fric.copy()
+    ten_fric = ten_fric.copy()
+    for a in np.flatnonzero(np.any(mjm.actuator_efficiency < 1.0, axis=1)):
+      trn = int(mjm.actuator_trntype[a])
+      tid = int(mjm.actuator_trnid[a, 0])
+      if trn in (int(mujoco.mjtTrn.mjTRN_JOINT), int(mujoco.mjtTrn.mjTRN_JOINTINPARENT)):
+        dof_fric[mjm.jnt_dofadr[tid]] = True
+      elif trn == int(mujoco.mjtTrn.mjTRN_TENDON):
+        ten_fric[tid] = True
+  rows.append((int(dof_fric.sum()), 1))
   for i in range(mjm.ntendon):
-    if mjm.tendon_frictionloss[i] > 0:
+    if ten_fric[i]:
       rows.append((1, mjm.ten_J_rownnz[i]))
   if _capstan_sizes(mjm)["ncap"]:
     for i in range(mjm.ntendon):
@@ -5490,7 +5554,7 @@ def reset_data(m: types.Model, d: types.Data, reset: Optional[wp.array] = None):
         plastic_out[worldid, padr + 1] = lengthspring[1]
 
   @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
-  def reset_capstan(
+  def reset_inverse_inputs(
     # Model:
     nactuator: int,
     ntendon: int,
@@ -5511,6 +5575,9 @@ def reset_data(m: types.Model, d: types.Data, reset: Optional[wp.array] = None):
 
     for i in range(nactuator):
       actuator_force_out[worldid, i] = 0.0
+    if ncapblock == 0:
+      return
+
     for i in range(ntendon):
       ten_tref_out[worldid, i] = 0.0
     for i in range(ncapblock):
@@ -5667,9 +5734,9 @@ def reset_data(m: types.Model, d: types.Data, reset: Optional[wp.array] = None):
   if d.island_groups.ngroup.shape[0] == d.nworld:
     wp.launch(reset_ngroup, dim=d.nworld, inputs=[reset_input], outputs=[d.island_groups.ngroup])
 
-  if m.ncap > 0:
+  if m.ncap > 0 or m.flg_efficiency:
     wp.launch(
-      reset_capstan,
+      reset_inverse_inputs,
       dim=d.nworld,
       inputs=[m.nactuator, m.ntendon, m.ncapblock, reset_input],
       outputs=[d.actuator_force, d.ten_tref, d.capblock_efcadr, d.capblock_num],

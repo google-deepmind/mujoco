@@ -735,6 +735,7 @@ typedef struct mjModel_ {
   mjtBool flg_gravcomp;           // whether any body has nonzero gravcomp
   mjtBool flg_surfacevel;         // whether any geom has nonzero surfacevel
   mjtBool flg_adhesion;           // whether any geom, pair, or 0D flex has nonzero adhesion
+  mjtBool flg_efficiency;         // whether any actuator has efficiency < 1
 
   // ------------------------------- options and statistics
 
@@ -799,7 +800,7 @@ typedef struct mjModel_ {
   int*      jnt_qposadr;          // start addr in 'qpos' for joint's data    (njnt x 1)
   int*      jnt_dofadr;           // start addr in 'qvel' for joint's data    (njnt x 1)
   int*      jnt_bodyid;           // id of joint's body                       (njnt x 1)
-  int*      jnt_actuatorid;       // actuator contributing damping / armature (njnt x 1)
+  int*      jnt_actuatorid;       // damping/armature/gravcomp/efficiency     (njnt x 1)
   int*      jnt_group;            // group for visibility                     (njnt x 1)
   int*      jnt_plasticadr;       // start addr in plastic state (-1: none)   (njnt x 1)
   mjtBool*  jnt_limited;          // does joint have limits                   (njnt x 1)
@@ -996,6 +997,7 @@ typedef struct mjModel_ {
   int*      efmC_perm;            // sparse factor order: vertex dof or -1    (nefmCvert x 1)
   mjtNum*   flex_damping;         // Rayleigh's damping coefficient           (nflex x 1)
   mjtNum*   flex_viscosity;       // SPH dynamic viscosity (dim=0 only)       (nflex x 1)
+  mjtNum*   flex_restdensity;     // SPH rest density (dim=0; CG or Newton+islands) (nflex x 1)
   mjtNum*   flex_yield;           // yield strain (stretch, bend); 0: elastic (nflex x 2)
   mjtNum*   flex_edgestiffness;   // edge stiffness                           (nflex x 1)
   mjtNum*   flex_edgedamping;     // edge damping                             (nflex x 1)
@@ -1143,7 +1145,7 @@ typedef struct mjModel_ {
   int*      tendon_capnum;        // number of frictional bends               (ntendon x 1)
   int*      tendon_slipadr;       // start addr in ten_Jslip (-1: none)       (ntendon x 1)
   int*      tendon_matid;         // material id for rendering                (ntendon x 1)
-  int*      tendon_actuatorid;    // actuator contributing damping / armature (ntendon x 1)
+  int*      tendon_actuatorid;    // actuator w/ damping/armature/efficiency  (ntendon x 1)
   int*      tendon_group;         // group for visibility                     (ntendon x 1)
   int*      tendon_plasticadr;    // start addr in plastic state (-1: none)   (ntendon x 1)
   int*      tendon_treenum;       // number of trees along tendon's path      (ntendon x 1)
@@ -1207,6 +1209,8 @@ typedef struct mjModel_ {
   mjtNum*   actuator_damping;     // linear damping coefficient               (nactuator x 1)
   mjtNum*   actuator_dampingpoly; // high-order damping coefficients          (nactuator x mjNPOLY)
   mjtNum*   actuator_armature;    // armature added to target (joint, tendon) (nactuator x 1)
+  mjtBool*  actuator_gravcomp;    // apply joint gravcomp via this actuator   (nactuator x 1)
+  mjtNum*   actuator_efficiency;  // forward and backdrive efficiency         (nactuator x 2)
   int*      actuator_group;       // group for visibility                     (nactuator x 1)
   mjtNum*   actuator_user;        // user data                                (nactuator x nuser_actuator)
   int*      actuator_plugin;      // plugin instance id; -1: not a plugin     (nactuator x 1)
@@ -2345,6 +2349,7 @@ typedef struct mjsFlex_ {          // flex specification
   double shear;                    // shear modulus (1D torsion, 2D in-plane); 0: isotropic
   double damping;                  // Rayleigh's damping
   double viscosity;                // SPH dynamic viscosity (dim=0 only)
+  double restdensity;              // SPH rest density (dim=0; 0: off; CG or Newton+islands)
   double thickness;                // thickness (2D only)
   double stressyield[2];           // yield strain thresholds (stretch, bend); 0: elastic
   int elastic2d;                   // 2D passive forces; 0: none, 1: bending, 2: stretching, 3: both
@@ -2593,6 +2598,8 @@ typedef struct mjsActuator_ {      // actuator specification
   double inheritrange;             // automatic range setting for position and intvelocity
   double damping[mjNPOLY+1];       // damping coefficients
   double armature;                 // armature inertia
+  mjtBool gravcomp;                // apply joint gravcomp via this actuator
+  double efficiency[2];            // forward and backdrive efficiency
 
   // input/output clamping
   mjtLimited ctrllimited;          // are control limits defined
@@ -4600,7 +4607,7 @@ const char* mjs_setToAdhesion(mjsActuator* actuator, double gain);
 const char* mjs_setToDCMotor(mjsActuator* actuator, double motorconst[2], double resistance,
                              double nominal[3], double saturation[3], double inductance[2],
                              double cogging[3], double controller[6], double thermal[6],
-                             double lugre[5], int ctrlspec);
+                             double lugre[5], int ctrlspec, double ironsat);
 mjsMesh* mjs_addMesh(mjSpec* s, const mjsDefault* def);
 mjsHField* mjs_addHField(mjSpec* s);
 mjsSkin* mjs_addSkin(mjSpec* s);

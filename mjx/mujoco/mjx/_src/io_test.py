@@ -207,6 +207,8 @@ class ModelIOTest(parameterized.TestCase):
     np.testing.assert_allclose(mx.actuator_gaintype, m.actuator_gaintype)
     np.testing.assert_allclose(mx.actuator_biastype, m.actuator_biastype)
     np.testing.assert_allclose(mx.actuator_trnid, m.actuator_trnid)
+    np.testing.assert_allclose(mx.actuator_efficiency, m.actuator_efficiency)
+    self.assertEqual(mx.flg_efficiency, m.flg_efficiency)
 
     np.testing.assert_equal(mx.mesh_faceadr, m.mesh_faceadr)
     np.testing.assert_equal(mx.mesh_facenum, m.mesh_facenum)
@@ -229,6 +231,39 @@ class ModelIOTest(parameterized.TestCase):
     np.testing.assert_array_equal(
         np.asarray(mx.light_active),
         m.light_active.astype(np.asarray(mx.light_active).dtype),
+    )
+
+  @parameterized.parameters('jax', 'warp', 'cpp')
+  def test_put_model_actuator_gravcomp(self, impl):
+    """Tests that actuator_gravcomp is copied to the public Model field."""
+    if impl == 'warp' and not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp not installed.')
+
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body gravcomp="1">
+            <joint name="j0" axis="0 1 0"/>
+            <geom size=".05" pos="0.5 0 0"/>
+          </body>
+          <body pos="0 1 0" gravcomp="1">
+            <joint name="j1" axis="0 1 0"/>
+            <geom size=".05" pos="0.5 0 0"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor joint="j0"/>
+          <motor joint="j1" gravcomp="true"/>
+        </actuator>
+      </mujoco>
+    """)
+    mx = mjx.put_model(m, impl=impl)
+
+    self.assertIn('actuator_gravcomp', [f.name for f in mx.fields()])
+    self.assertNotIn('actuator_gravcomp', [f.name for f in mx._impl.fields()])
+    np.testing.assert_array_equal(
+        np.asarray(mx.actuator_gravcomp),
+        m.actuator_gravcomp.astype(np.asarray(mx.actuator_gravcomp).dtype),
     )
 
   def test_fluid_params(self):
@@ -547,6 +582,91 @@ class ModelIOTest(parameterized.TestCase):
         self.assertEqual(
             (out_b.ne, out_b.nf, out_b.nl, out_b.nefc), (1, 2, 1, 4)
         )
+
+  @parameterized.parameters('jax', 'warp', 'cpp')
+  def test_put_model_actuator_efficiency(self, impl):
+    """Tests actuator_efficiency and flg_efficiency on public mjx.Model."""
+    if impl == 'warp' and not mjxw.WARP_INSTALLED:
+      self.skipTest('Warp not installed.')
+
+    spec = mujoco.MjSpec.from_string("""
+      <mujoco>
+        <worldbody>
+          <body>
+            <joint name="j" type="hinge"/>
+            <geom size="0.1"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor name="a" joint="j" efficiency="0.7 0.4"/>
+        </actuator>
+      </mujoco>
+    """)
+    m = spec.compile()
+    mx = mjx.put_model(m, impl=impl)
+    self.assertTrue(mx.flg_efficiency)
+    np.testing.assert_allclose(mx.actuator_efficiency, [[0.7, 0.4]], atol=1e-6)
+    np.testing.assert_allclose(
+        mx.bind(spec.actuator('a')).efficiency, [0.7, 0.4], atol=1e-6
+    )
+
+  def test_actuator_efficiency_io(self):
+    """Tests make_data and put_data/get_data round-trip with capstan rows."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 0"><flag contact="disable"/></option>
+        <worldbody>
+          <site name="s0" pos="0 1 0"/>
+          <site name="pm" pos="0 0.5 0"/>
+          <site name="p0" pos="0 0 0"/>
+          <site name="s1" pos="1 0 0"/>
+          <body pos="0.5 -0.4 0">
+            <joint name="j0" type="slide" axis="1 0 0"/>
+            <geom size="0.05" mass="1"/>
+            <site name="p1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="ten" stiffness="100" springlength="1.0"
+                   tensionref="first">
+            <site site="s0"/>
+            <site site="pm" capstan="0.1"/>
+            <site site="p0" capstan="0.5"/>
+            <site site="p1" capstan="0.5"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+        <actuator>
+          <motor joint="j0" efficiency="0.7 0.5"/>
+          <motor tendon="ten" efficiency="0.8 0.4"/>
+        </actuator>
+      </mujoco>
+    """)
+    mx = mjx.put_model(m, impl='jax')
+    self.assertEqual(mjx.make_data(m, impl='jax')._impl.nf, 5)
+    self.assertEqual(mjx.make_data(mx, impl='jax')._impl.nf, 5)
+
+    # At qpos=0.1: 1 dof + 1 tendon + 2 active capstan (p0 zero-slip, pm flat).
+    # At qpos=0.0: tendon is symmetric (ten_J == 0), so C omits its row.
+    for qpos, ctrl, expected_nf in (
+        (0.1, [5.0, -4.0], 4),
+        (0.1, [0.0, 0.0], 4),
+        (0.0, [5.0, -4.0], 3),
+    ):
+      d = mujoco.MjData(m)
+      d.qpos[:] = [qpos]
+      d.qvel[:] = [0.5]
+      d.ctrl[:] = ctrl
+      mujoco.mj_forward(m, d)
+      self.assertEqual(d.nf, expected_nf)
+      dx = mjx.put_data(m, d, impl='jax')
+      d_out = mjx.get_data(m, dx)
+      self.assertEqual(d_out.nf, expected_nf)
+      np.testing.assert_array_equal(d_out.efc_type, d.efc_type)
+      np.testing.assert_allclose(
+          d_out.efc_frictionloss, d.efc_frictionloss, atol=1e-5
+      )
+      np.testing.assert_allclose(d_out.efc_force, d.efc_force, atol=1e-5)
 
   def test_margin_gap_mesh_not_implemented(self):
     with self.assertRaises(NotImplementedError):

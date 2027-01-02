@@ -506,3 +506,202 @@ def test_robust_widths_widen_after_real_fit_with_autocorrelated_noise():
   assert ci.n_clusters == 6
   assert ci.is_reliable
   assert np.all(ci.half_widths > 2.0 * iid)
+
+
+def test_paired_error_test_fixed_b_and_sequence_modes():
+  """Paired test switches between fixed-b DM and whole-sequence Student-t."""
+  rng = np.random.default_rng(1)
+  a_few = [_ar1(rng, 3000, 0.95)[:, None] for _ in range(3)]
+  same_few = [_ar1(rng, 3000, 0.95)[:, None] for _ in range(3)]
+  better_few = [0.5 * _ar1(rng, 3000, 0.95)[:, None] for _ in range(3)]
+
+  res_same = sysid.paired_error_test(a_few, same_few)
+  assert isinstance(res_same, sysid.PairedErrorTest)
+  assert res_same.method == "fixed_b_dm"
+  assert "few_sequences" in res_same.warnings
+  assert "strongly_correlated" not in res_same.warnings
+  assert not res_same.is_reliable
+  assert not res_same.b_better and not res_same.a_better
+
+  res_better = sysid.paired_error_test(a_few, better_few)
+  assert res_better.b_better and not res_better.a_better
+  res_worse = sysid.paired_error_test(better_few, a_few)
+  assert res_worse.a_better and not res_worse.b_better
+
+  # With >= min_clusters sequences, uses whole-sequence paired Student-t.
+  a_many = [_ar1(rng, 500, 0.9)[:, None] for _ in range(6)]
+  better_many = [0.5 * _ar1(rng, 500, 0.9)[:, None] for _ in range(6)]
+  res_seq = sysid.paired_error_test(a_many, better_many)
+  assert res_seq.method == "sequence_t"
+  assert res_seq.is_reliable
+  assert res_seq.b_better and not res_seq.a_better
+
+
+def test_paired_error_test_strongly_correlated_warning():
+  """Slow monotonic drift saturating the Bartlett window triggers a warning."""
+  ramp = np.linspace(0.0, 1.0, 200)[:, None]
+  zeros = np.zeros_like(ramp)
+  res = sysid.paired_error_test([ramp], [zeros])
+  assert res.method == "fixed_b_dm"
+  assert "strongly_correlated" in res.warnings
+  assert not res.is_reliable
+
+  # Uncorrelated white noise with a small Bartlett lag must not trigger it.
+  rng = np.random.default_rng(99)
+  white_a = [rng.normal(size=(200, 1))]
+  white_b = [rng.normal(size=(200, 1))]
+  res_white = sysid.paired_error_test(white_a, white_b, bandwidth=0.01)
+  assert res_white.method == "fixed_b_dm"
+  assert "strongly_correlated" not in res_white.warnings
+
+
+def test_paired_error_test_calibration_fixed_b():
+  """Equal autocorrelated models false-alarm near 5% in fixed-b DM mode."""
+  rng = np.random.default_rng(123)
+  trials = 300
+  false_positives = 0
+  for _ in range(trials):
+    a = [_ar1(rng, 600, 0.9)[:, None]]
+    b = [_ar1(rng, 600, 0.9)[:, None]]
+    res = sysid.paired_error_test(a, b)
+    if res.b_better or res.a_better:
+      false_positives += 1
+  fp_rate = false_positives / trials
+  assert 0.01 < fp_rate < 0.12
+
+
+def test_paired_error_test_calibration_heterogeneous_trajectories():
+  """Whole-sequence clustering stays calibrated when trajectory quality varies."""
+  rng = np.random.default_rng(456)
+  trials = 200
+  false_positives = 0
+  for _ in range(trials):
+    scales = rng.choice([0.85, 1.15], size=10)
+    a = [_ar1(rng, 200, 0.9)[:, None] for _ in range(10)]
+    b = [s * _ar1(rng, 200, 0.9)[:, None] for s in scales]
+    res = sysid.paired_error_test(a, b)
+    assert res.method == "sequence_t" and res.is_reliable
+    if res.b_better or res.a_better:
+      false_positives += 1
+  fp_rate = false_positives / trials
+  assert 0.01 < fp_rate < 0.12
+
+
+def test_paired_error_test_imbalanced_sequences_cr3():
+  """Imbalanced sequence lengths use CR3 jackknife variance and warn."""
+  # One dominant sequence + four tiny ones: effective clusters < 2.0.
+  lengths = [1000, 50, 50, 50, 50]
+  a = [np.full((m, 1), 2.0 if i == 0 else 1.0) for i, m in enumerate(lengths)]
+  b = [np.zeros((m, 1)) for m in lengths]
+  res = sysid.paired_error_test(a, b)
+  assert res.method == "sequence_t"
+  assert "concentrated_samples" in res.warnings and not res.is_reliable
+  # CR3 jackknife SE avoids the leverage collapse of the unadjusted formula.
+  d_seqs = [np.mean(x**2, axis=1) for x in a]
+  n = sum(lengths)
+  d_bar = sum(d.sum() for d in d_seqs) / n
+  se_cr3 = np.sqrt(
+      (4.0 / 5.0) * sum((np.sum(d - d_bar) / (n - d.size)) ** 2 for d in d_seqs)
+  )
+  assert res.stat == pytest.approx(d_bar / se_cr3)
+
+  # Moderately imbalanced sequences stay calibrated without warning.
+  mod_lengths = [400, 300, 200, 150, 100, 100]
+  rng = np.random.default_rng(789)
+  trials = 200
+  false_positives = 0
+  for _ in range(trials):
+    scales = rng.choice([0.85, 1.15], size=len(mod_lengths))
+    a_m = [_ar1(rng, m, 0.9)[:, None] for m in mod_lengths]
+    b_m = [s * _ar1(rng, m, 0.9)[:, None] for m, s in zip(mod_lengths, scales)]
+    res_m = sysid.paired_error_test(a_m, b_m)
+    assert res_m.method == "sequence_t" and res_m.is_reliable
+    if res_m.b_better or res_m.a_better:
+      false_positives += 1
+  assert 0.01 < false_positives / trials < 0.12
+
+
+def test_paired_error_test_input_checks():
+  """Empty errors give no verdict; invalid inputs raise; edge cases work."""
+  result = confidence.paired_error_test([np.zeros((0, 2))], [np.zeros((0, 2))])
+  assert result.crit is None
+  assert result.mean_diff == 0.0
+  assert not result.b_better and not result.a_better
+  assert "insufficient_data" in result.warnings and not result.is_reliable
+  # Single sample reports actual mean_diff even though variance is undefined.
+  single = confidence.paired_error_test([np.array([2.0])], [np.array([0.0])])
+  assert single.crit is None
+  assert single.mean_diff == pytest.approx(4.0)
+  assert "insufficient_data" in single.warnings and not single.is_reliable
+  with pytest.raises(ValueError, match="bare ndarrays"):
+    confidence.paired_error_test(np.zeros((5, 2)), [np.zeros((5, 2))])
+  with pytest.raises(ValueError, match="bare ndarrays"):
+    confidence.paired_error_test([np.zeros((5, 2))], np.zeros((5, 2)))
+  with pytest.raises(ValueError, match="Shape mismatch"):
+    confidence.paired_error_test([np.zeros((5, 2))], [np.zeros((5, 3))])
+  with pytest.raises(ValueError, match="same length"):
+    confidence.paired_error_test([np.zeros((5, 2))], [])
+  with pytest.raises(ValueError, match="1D or 2D"):
+    confidence.paired_error_test([np.zeros((2, 2, 2))], [np.zeros((2, 2, 2))])
+  with pytest.raises(ValueError, match="channel"):
+    confidence.paired_error_test([np.zeros((5, 0))], [np.zeros((5, 0))])
+  with pytest.raises(ValueError, match="finite"):
+    confidence.paired_error_test(
+        [np.array([[np.nan, 0.0], [0.0, 0.0]])], [np.zeros((2, 2))]
+    )
+  with pytest.raises(ValueError, match="bandwidth must be finite"):
+    confidence.paired_error_test(
+        [np.ones((5, 1))], [np.zeros((5, 1))], bandwidth=0.0
+    )
+  with pytest.raises(ValueError, match="bandwidth must be finite"):
+    confidence.paired_error_test(
+        [np.ones((5, 1))], [np.zeros((5, 1))], bandwidth=0.6
+    )
+  with pytest.raises(ValueError, match="min_clusters must be >= 2"):
+    confidence.paired_error_test(
+        [np.ones((5, 1))], [np.zeros((5, 1))], min_clusters=1
+    )
+  # Constant nonzero difference (zero variance) yields infinite stat.
+  const_res = confidence.paired_error_test(
+      [np.ones((10, 1))], [np.zeros((10, 1))]
+  )
+  assert const_res.stat == np.inf and const_res.b_better
+  same_res = confidence.paired_error_test(
+      [np.ones((10, 1))], [np.ones((10, 1))]
+  )
+  assert (
+      same_res.stat == 0.0
+      and not same_res.b_better
+      and not same_res.a_better
+  )
+  # bandwidth=0.5 on length-3 sequence keeps b_eff <= 0.5.
+  short_res = confidence.paired_error_test(
+      [np.ones((3, 1))], [np.zeros((3, 1))], bandwidth=0.5
+  )
+  assert short_res.crit == pytest.approx(confidence._fixedb_crit_95(1.0 / 3))
+  assert confidence._fixedb_crit_95(0.2) == pytest.approx(2.526)
+  assert confidence._fixedb_crit_95(0.5) == pytest.approx(3.449)
+  # Three one-sample sequences use small-sample Student-t (df=2, crit ~4.303).
+  one_sample_res = confidence.paired_error_test(
+      [np.array([1.0]), np.array([2.0]), np.array([3.0])],
+      [np.array([0.0]), np.array([0.0]), np.array([0.0])],
+  )
+  assert one_sample_res.crit == pytest.approx(4.30265, rel=1e-4)
+  # A one-sample sequence mixed with a longer sequence does not break the test.
+  rng = np.random.default_rng(7)
+  a = [rng.normal(size=(200, 2)), rng.normal(size=(1, 2))]
+  result = confidence.paired_error_test(a, [0.5 * e for e in a])
+  assert result.crit is not None and np.isfinite(result.stat)
+
+
+def test_bartlett_variance_matches_direct_sum():
+  """The FFT long-run variance equals the direct weighted autocovariance sum."""
+  assert confidence._bartlett_variance(np.zeros(0), 3) == 0.0
+  assert confidence._bartlett_variance(np.array([2.0]), 3) == 4.0
+  x = np.random.default_rng(6).normal(size=50)
+  lag = 7
+  direct = x @ x + 2.0 * sum(
+      (1.0 - ell / (lag + 1.0)) * (x[ell:] @ x[:-ell])
+      for ell in range(1, lag + 1)
+  )
+  assert confidence._bartlett_variance(x, lag) == pytest.approx(direct)

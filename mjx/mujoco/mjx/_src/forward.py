@@ -42,6 +42,7 @@ from mujoco.mjx._src.types import IntegratorType
 from mujoco.mjx._src.types import JointType
 from mujoco.mjx._src.types import Model
 from mujoco.mjx._src.types import ModelJAX
+from mujoco.mjx._src.types import OptionJAX
 from mujoco.mjx._src.types import TrnType
 # pylint: enable=g-importing-member
 import mujoco.mjx.warp as mjxw
@@ -162,6 +163,7 @@ def fwd_actuation(m: Model, d: Data) -> Data:
     return d.replace(
         act_dot=jp.zeros((m.na,)),
         qfrc_actuator=jp.zeros((m.nv,)),
+        actuator_force=jp.zeros((m.nu,)),
     )
 
   ctrl = d.ctrl
@@ -247,6 +249,32 @@ def fwd_actuation(m: Model, d: Data) -> Data:
       jp.array(m.actuator_acc0),
       group_by='u',
   )
+
+  # actuator-level gravity compensation (before forcerange clamping)
+  if (
+      m.flg_gravcomp
+      and not (m.opt.disableflags & DisableBit.GRAVITY)
+      and np.any(m.actuator_gravcomp)
+  ):
+    gc_mask = m.actuator_gravcomp.astype(bool)
+    if isinstance(m.opt._impl, OptionJAX) and m.opt._impl.disableactuator:
+      group = m.actuator_group
+      in_range = (group >= 0) & (group <= 30)
+      disabled = in_range & (
+          (m.opt._impl.disableactuator & (1 << np.clip(group, 0, 30))) != 0
+      )
+      gc_mask = gc_mask & ~disabled
+    (gc_ids,) = np.nonzero(gc_mask)
+    if gc_ids.size:
+      gc_dofs = m.jnt_dofadr[m.actuator_trnid[gc_ids, 0]]
+      gear = m.actuator_gear[gc_ids, 0]
+      active = jp.any(m.opt.gravity != 0) & (gear != 0)
+      tau_gc = jp.where(
+          active,
+          d.qfrc_gravcomp[gc_dofs] / jp.where(active, gear, 1.0),
+          0.0,
+      )
+      force = force.at[gc_ids].add(tau_gc)
 
   # tendon total force clamping
   if np.any(m.tendon_actfrclimited):
@@ -537,6 +565,10 @@ def implicit(m: Model, d: Data) -> Data:
     raise ValueError('implicit requires JAX backend implementation.')
 
   qderiv = derivative.deriv_smooth_vel(m, d)
+  if m.flg_efficiency:
+    eff_deriv = derivative.deriv_actuator_efficiency_vel(m, d)
+    if eff_deriv is not None:
+      qderiv = eff_deriv if qderiv is None else qderiv + eff_deriv
 
   qacc = d.qacc
   if qderiv is not None:
@@ -566,6 +598,8 @@ def _forward(m: Model, d: Data, skip_sensor: bool = False) -> Data:
 
   if d._impl.efc_J.size == 0:  # pyrefly: ignore[missing-attribute]
     d = constraint.capstan_refresh_tref(m, d)
+    if m.flg_efficiency:
+      d, _ = constraint.efficiency_refresh(m, d)
     d = d.replace(qacc=d.qacc_smooth)
   else:
     d = named_scope(solver.solve)(m, d)

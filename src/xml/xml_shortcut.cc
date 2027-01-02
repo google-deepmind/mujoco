@@ -165,6 +165,7 @@ void mjXShortcutFromActuator(mjXShortcut* s, const mjsActuator* a, mjtActuator t
       bool symmetric   = a->forcerange[1] > 0 && a->forcerange[0] == -a->forcerange[1];
       if (a->forcelimited == mjLIMITED_TRUE && symmetric) { s->saturation[0] = a->forcerange[1]; }
       s->saturation[2] = d[1];
+      s->ironsat       = g[8];
       s->inductance[1] = d[0];
       std::copy(b, b + 3, s->cogging);
       double controller[6] = {g[4], g[5], g[6], d[7], d[8], g[7]};
@@ -241,7 +242,8 @@ const char* mjXSetToShortcut(mjsActuator* a, mjtActuator type, const mjXShortcut
                               c.controller,
                               c.thermal,
                               c.lugre,
-                              s.ctrlspec);
+                              s.ctrlspec,
+                              s.ironsat);
     default:
       return "not an actuator shortcut";
   }

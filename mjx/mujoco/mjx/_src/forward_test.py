@@ -162,6 +162,132 @@ class ForwardTest(parameterized.TestCase):
     dx = jax.jit(mjx.step)(mx, dx)
     _assert_attr_eq(d, dx, 'act')
 
+  def test_actuator_gravcomp(self):
+    xml = """
+    <mujoco>
+      <option gravity="0 0 -10">
+        <flag contact="disable"/>
+      </option>
+      <worldbody>
+        <body gravcomp="1">
+          <joint name="j0" axis="0 1 0"/>
+          <geom pos="0.5 0 0" size=".05" mass="1"/>
+        </body>
+        <body pos="0 1 0" gravcomp="1">
+          <joint name="j1" axis="0 1 0"/>
+          <geom pos="0.5 0 0" size=".05" mass="2"/>
+        </body>
+        <body pos="0 2 0" gravcomp="1">
+          <joint name="j2" axis="0 1 0"/>
+          <geom pos="0.5 0 0" size=".05" mass="2"/>
+        </body>
+        <body pos="0 3 0" gravcomp="1">
+          <joint name="j3" type="slide" axis="0 0 1" actuatorfrcrange="-6 6"/>
+          <geom size=".05" mass="1"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <motor name="a0" joint="j0"/>
+        <motor name="a1" joint="j1" gear="2" group="1" gravcomp="true"/>
+        <position name="a2" jointinparent="j2" gear="-2.5" kp="4" kv="0.5"
+                  forcerange="-2 2" group="1" gravcomp="true"/>
+        <motor name="a3" joint="j3" gear="2" forcerange="-4 4" gravcomp="true"/>
+        <motor name="a3_aux" joint="j3"/>
+      </actuator>
+      <sensor>
+        <actuatorfrc actuator="a1"/>
+        <actuatorfrc actuator="a2"/>
+        <jointactuatorfrc joint="j3"/>
+      </sensor>
+    </mujoco>
+    """
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    d.qpos[:] = [0.1, 0.2, 0.0, 0.0]
+    d.qvel[:] = [0.0, 0.0, 0.1, 0.0]
+    d.ctrl[:] = [0.5, 0.0, 0.0, 0.0, 0.0]
+    mujoco.mj_forward(m, d)
+
+    mx = mjx.put_model(m)
+    dx = jax.jit(mjx.forward)(mx, mjx.put_data(m, d))
+    for attr in (
+        'qfrc_gravcomp',
+        'qfrc_passive',
+        'actuator_force',
+        'qfrc_actuator',
+        'sensordata',
+        'qacc',
+    ):
+      _assert_attr_eq(d, dx, attr)
+    self.assertEqual(float(dx.actuator_force[2]), 2.0)
+    self.assertEqual(float(dx.actuator_force[3]), 4.0)
+    self.assertEqual(float(dx.qfrc_actuator[3]), 6.0)
+
+    # Inverse dynamics agrees with forward actuation.
+    mujoco.mj_inverse(m, d)
+    dx_inv = jax.jit(mjx.inverse)(mx, dx)
+    _assert_attr_eq(d, dx_inv, 'qfrc_inverse')
+    _assert_eq(dx_inv.qfrc_inverse, dx.qfrc_actuator, 'fwd_inv')
+
+    # Zero gear at runtime drops compensation and keeps its gradient finite.
+    def force_at_gear(gear):
+      mx_g = mx.replace(actuator_gear=mx.actuator_gear.at[1, 0].set(gear))
+      return mjx.fwd_actuation(mx_g, dx).actuator_force[1]
+
+    force, grad = jax.value_and_grad(force_at_gear)(0.0)
+    self.assertEqual(float(force), 0.0)
+    self.assertTrue(jp.isfinite(grad))
+
+    # DISABLE_ACTUATION drops gravcomp and clears stale actuator_force.
+    mx_noact = mx.tree_replace(
+        {'opt.disableflags': mjx.DisableBit.CONTACT | mjx.DisableBit.ACTUATION}
+    )
+    dx_noact = jax.jit(mjx.forward)(mx_noact, dx)
+    np.testing.assert_array_equal(dx_noact.actuator_force, 0.0)
+    np.testing.assert_array_equal(dx_noact.qfrc_actuator, 0.0)
+    self.assertEqual(float(dx_noact.qfrc_passive[1]), 0.0)
+
+    # disableactuator skips gravcomp on disabled group (at zero ctrl/vel on a2).
+    d_grp = mujoco.MjData(m)
+    d_grp.qpos[:] = [0.1, 0.2, 0.0, 0.0]
+    m.opt.disableactuator = 1 << 1
+    mujoco.mj_forward(m, d_grp)
+    mx_grp = mjx.put_model(m)
+    dx_grp = jax.jit(mjx.forward)(mx_grp, mjx.put_data(m, d_grp))
+    _assert_attr_eq(d_grp, dx_grp, 'qfrc_passive')
+    _assert_attr_eq(d_grp, dx_grp, 'actuator_force')
+    _assert_attr_eq(d_grp, dx_grp, 'qfrc_actuator')
+    m.opt.disableactuator = 0
+
+    # DISABLE_GRAVITY, zero gravity, and flg_gravcomp=False ignore stale data.
+    dx_stale = dx.replace(qfrc_gravcomp=jp.full((m.nv,), 99.0))
+    m.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_GRAVITY)
+    d_nog = mujoco.MjData(m)
+    d_nog.qpos[:] = d.qpos
+    d_nog.qvel[:] = d.qvel
+    d_nog.ctrl[:] = d.ctrl
+    mujoco.mj_forward(m, d_nog)
+    d_nog.qfrc_gravcomp[:] = 99.0
+    mujoco.mj_fwdActuation(m, d_nog)
+    for mx_off in (
+        mx.tree_replace({
+            'opt.disableflags': mjx.DisableBit.CONTACT | mjx.DisableBit.GRAVITY
+        }),
+        mx.tree_replace({'opt.gravity': jp.zeros(3)}),
+        mx.replace(flg_gravcomp=False),
+    ):
+      dx_off = jax.jit(mjx.fwd_actuation)(mx_off, dx_stale)
+      _assert_attr_eq(d_nog, dx_off, 'actuator_force')
+      _assert_attr_eq(d_nog, dx_off, 'qfrc_actuator')
+
+    # Gradient w.r.t. gravity stays finite at zero gravity.
+    def loss(g):
+      mx_g = mx.tree_replace({'opt.gravity': g})
+      return jp.sum(mjx.fwd_actuation(mx_g, dx).actuator_force)
+
+    grad_g = jax.grad(loss)(jp.zeros(3))
+    self.assertTrue(bool(jp.all(jp.isfinite(grad_g))))
+
   def test_step(self):
     m = test_util.load_test_file('constraints.xml')
     d = mujoco.MjData(m)
@@ -718,6 +844,512 @@ class ActuatorTest(parameterized.TestCase):
         dx.sensordata,
         jp.array([3.0, -1.0, -10.0, 0.0]),
         'sensordata',
+    )
+
+
+class ActuatorEfficiencyTest(parameterized.TestCase):
+
+  _REGIMES_XML = """
+    <mujoco>
+      <option timestep="0.002" gravity="0 0 0" iterations="200"
+              tolerance="1e-10">
+        <flag contact="disable"/>
+      </option>
+      <worldbody>
+        <body><joint name="j0" type="slide" axis="1 0 0"/>
+              <geom size="0.1" mass="1.5"/></body>
+        <body><joint name="j1" type="slide" axis="1 0 0"/>
+              <geom size="0.1" mass="1.5"/></body>
+        <body><joint name="j2" type="slide" axis="1 0 0"/>
+              <geom size="0.1" mass="1.5"/></body>
+        <body><joint name="j3" type="slide" axis="1 0 0" frictionloss="0.5"/>
+              <geom size="0.1" mass="1.5"/></body>
+        <body><joint name="j4" type="hinge" axis="0 0 1"/>
+              <geom size="0.1" mass="2.0" pos="0.5 0 0"/></body>
+        <body><joint name="j5" type="slide" axis="1 0 0"/>
+              <geom size="0.1" mass="1.5"/></body>
+      </worldbody>
+      <actuator>
+        <motor joint="j0" efficiency="0.8"/>
+        <motor joint="j1" efficiency="0.75 0.8"/>
+        <motor joint="j2" efficiency="0.7 0.5"/>
+        <motor joint="j3" efficiency="0.6 0.333"/>
+        <motor joint="j4" efficiency="0.7 1.0"/>
+        <motor joint="j5" efficiency="1.0 0.5"/>
+      </actuator>
+    </mujoco>
+  """
+
+  @parameterized.product(
+      solver=(mujoco.mjtSolver.mjSOL_NEWTON, mujoco.mjtSolver.mjSOL_CG),
+      jacobian=(
+          mujoco.mjtJacobian.mjJAC_DENSE,
+          mujoco.mjtJacobian.mjJAC_SPARSE,
+      ),
+  )
+  def test_regimes_and_warmstart(self, solver, jacobian):
+    """Tests forward, backdrive, stiction, zero-bound, and warmstart parity."""
+    m = mujoco.MjModel.from_xml_string(self._REGIMES_XML)
+    m.opt.solver = solver
+    m.opt.jacobian = jacobian
+    mx = mjx.put_model(m)
+    fwd_fn = jax.jit(mjx.forward)
+    cases = (
+        # (qvel, ctrl, qfrc_applied)
+        (2.0, 10.0, 0.0),  # forward driving
+        (-2.0, 10.0, 0.0),  # backdriving
+        (2.0, -10.0, 0.0),  # backdriving with negative ctrl
+        (0.0, 10.0, -10.0),  # deadband at zero net load (zero force)
+        (0.0, 10.0, -11.5),  # deadband stiction / soft zone
+        (2.0, 0.0, 3.0),  # floss == 0 on base == 0 rows
+    )
+    # Float32 CG stops once cost improvement hits the ULP floor of the shifted
+    # quadratic cost (~40 here, giving ~4e-3 force residual on j0..j3).
+    sol_tol = 1e-3 if solver == mujoco.mjtSolver.mjSOL_CG else 1e-4
+    d = mujoco.MjData(m)
+    for qvel, ctrl, qfrc in cases:
+      d.qvel[:] = qvel
+      d.ctrl[:] = ctrl
+      d.qfrc_applied[:] = qfrc
+      d.qacc_warmstart[:] = 5.0
+      dx_in = mjx.put_data(m, d)
+      mujoco.mj_forward(m, d)
+      dx = fwd_fn(mx, dx_in)
+      for attr in (
+          'actuator_force',
+          'qfrc_actuator',
+          'qfrc_smooth',
+          'qacc_smooth',
+      ):
+        _assert_attr_eq(d, dx, attr, tol=1e-4)
+      for attr in ('qfrc_constraint', 'qacc'):
+        _assert_attr_eq(d, dx, attr, tol=sol_tol)
+      for attr in ('efc_aref', 'efc_frictionloss'):
+        _assert_eq(getattr(d, attr), getattr(dx._impl, attr), attr, tol=1e-4)
+      _assert_eq(d.efc_force, dx._impl.efc_force, 'efc_force', tol=sol_tol)
+      if ctrl == 0.0:
+        efc_f = np.asarray(dx._impl.efc_force)
+        np.testing.assert_allclose(efc_f[[0, 1, 2, 4, 5]], 0.0)
+        np.testing.assert_allclose(efc_f[3], -0.5, atol=1e-5)
+
+    # Repeated solve without warmstart and with changing ctrl is idempotent.
+    mx_nw = mx.tree_replace(
+        {'opt.disableflags': mx.opt.disableflags | mjx.DisableBit.WARMSTART}
+    )
+    d.qvel[:] = -2.0
+    d.ctrl[:] = 10.0
+    d.qfrc_applied[:] = 0.0
+    mujoco.mj_forward(m, d)
+    dx_s = mjx.put_data(m, d)
+    solve_fn = jax.jit(mjx.solve)
+    dx_s1 = solve_fn(mx_nw, dx_s)
+    dx_s2 = solve_fn(mx, dx_s1.replace(qacc_warmstart=dx_s1.qacc))
+    _assert_eq(d.qacc, dx_s1.qacc, 'qacc_nw', tol=sol_tol)
+    _assert_eq(d.qacc, dx_s2.qacc, 'qacc_idem', tol=sol_tol)
+    _assert_eq(
+        d.efc_force, dx_s2._impl.efc_force, 'efc_force_idem', tol=sol_tol
+    )
+
+  def test_transmissions_gears_and_stacked(self):
+    """Tests joint, jointinparent, tendons, gears, stacked, and ne > 0."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 0" iterations="100" tolerance="1e-10">
+          <flag contact="disable"/>
+        </option>
+        <worldbody>
+          <body><joint name="jeq" type="slide" axis="1 0 0"/>
+                <geom size="0.1" mass="1"/></body>
+          <body><joint name="j_pos" type="slide" axis="1 0 0"/>
+                <geom size="0.1" mass="1"/></body>
+          <body><joint name="j_neg" type="hinge" axis="0 0 1"/>
+                <geom size="0.1" mass="1" pos="0.5 0 0"/></body>
+          <body><joint name="j_zero" type="slide" axis="1 0 0"/>
+                <geom size="0.1" mass="1"/></body>
+          <body euler="0 0 30">
+            <joint name="jip_h" type="hinge" axis="0 0 1"/>
+            <geom size="0.1" mass="1" pos="0.5 0 0"/>
+          </body>
+          <body euler="0 0 30">
+            <joint name="jip_s" type="slide" axis="1 0 0"/>
+            <geom size="0.1" mass="1"/>
+          </body>
+          <body><joint name="j_stk" type="slide" axis="1 0 0"/>
+                <geom size="0.1" mass="1"/></body>
+          <body><joint name="jt0" type="slide" axis="1 0 0"/>
+                <geom size="0.1" mass="1"/></body>
+          <body><joint name="jt1" type="slide" axis="1 0 0"/>
+                <geom size="0.1" mass="1"/></body>
+          <site name="sa" pos="0 0 0"/>
+          <body pos="1 0 0">
+            <joint name="jsp" type="slide" axis="1 0 0"/>
+            <geom size="0.1" mass="1"/>
+            <site name="sb"/>
+          </body>
+          <body>
+            <joint name="jball" type="ball" frictionloss="0.2"/>
+            <geom size="0.1" mass="1"/>
+            <site name="sball" pos="0.1 0 0"/>
+          </body>
+        </worldbody>
+        <equality>
+          <joint joint1="jeq" polycoef="0.1 0 0 0 0"/>
+        </equality>
+        <tendon>
+          <fixed name="tf">
+            <joint joint="jt0" coef="1.5"/>
+            <joint joint="jt1" coef="-0.5"/>
+          </fixed>
+          <spatial name="ts">
+            <site site="sa"/>
+            <site site="sb"/>
+          </spatial>
+        </tendon>
+        <actuator>
+          <motor joint="j_pos" gear="2.5" efficiency="0.7 0.5"/>
+          <motor joint="j_neg" gear="-2.0" efficiency="0.7 0.5"/>
+          <motor joint="j_zero" gear="0.0" efficiency="0.7 0.5"/>
+          <motor jointinparent="jip_h" gear="1.5" efficiency="0.6 0.4"/>
+          <motor jointinparent="jip_s" gear="-1.0" efficiency="0.6 0.4"/>
+          <motor joint="j_stk" efficiency="0.8 0.5"/>
+          <motor joint="j_stk" efficiency="0.6 0.5"/>
+          <motor joint="j_stk" efficiency="1.0 1.0"/>
+          <motor tendon="tf" gear="2.0" efficiency="0.7 0.5"/>
+          <motor tendon="tf" gear="-1.5" efficiency="0.8 0.4"/>
+          <motor tendon="ts" gear="3.0" efficiency="0.7 0.4"/>
+          <motor joint="jball" gear="1 0 0"/>
+          <motor site="sball" gear="0 1 0 0 0 0"/>
+        </actuator>
+      </mujoco>
+    """)
+    mx = mjx.put_model(m)
+    fwd_fn = jax.jit(mjx.forward)
+    d = mujoco.MjData(m)
+    d.qvel[:] = [0.1, 2, -2, 2, 2, -2, -2, 2, -2, -1.5, 0.5, -0.3, 0.2]
+    d.ctrl[:] = [4, 5, 10, 3, 4, 10, -4, 2, 5, 2, 3, 1, 0.5]
+    dx_in = mjx.put_data(m, d)
+    mujoco.mj_forward(m, d)
+    dx = fwd_fn(mx, dx_in)
+    self.assertEqual(d.ne, 1)
+    for attr in ('qfrc_smooth', 'qacc_smooth', 'qfrc_constraint', 'qacc'):
+      _assert_attr_eq(d, dx, attr, tol=1e-4)
+    for attr in ('efc_aref', 'efc_frictionloss', 'efc_force'):
+      _assert_eq(getattr(d, attr), getattr(dx._impl, attr), attr, tol=1e-4)
+
+  def test_with_capstan(self):
+    """Tests efficiency rows (including floss == 0) alongside capstan bends."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 -10" iterations="100" tolerance="1e-10">
+          <flag contact="disable"/>
+        </option>
+        <worldbody>
+          <body pos="-1 0 0">
+            <joint name="j0" type="slide" axis="0 0 -1"/>
+            <geom size="0.05" mass="1"/>
+            <site name="s0"/>
+          </body>
+          <site name="peg" pos="0 0 1"/>
+          <body pos="1 0 0">
+            <joint name="j1" type="slide" axis="0 0 -1"/>
+            <geom size="0.05" mass="2"/>
+            <site name="s1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="t" stiffness="200" springlength="2.0">
+            <site site="s0"/>
+            <site site="peg" capstan="0.4"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+        <actuator>
+          <motor joint="j0" efficiency="0.7 0.4"/>
+          <motor tendon="t" gear="1.5" efficiency="0.8 0.5"/>
+        </actuator>
+      </mujoco>
+    """)
+    mx = mjx.put_model(m)
+    fwd_fn = jax.jit(mjx.forward)
+    for ctrl in ([0.0, 0.0], [4.0, -6.0]):
+      d = mujoco.MjData(m)
+      d.qvel[:] = [0.5, -0.3]
+      d.ctrl[:] = ctrl
+      dx_in = mjx.put_data(m, d)
+      mujoco.mj_forward(m, d)
+      dx = fwd_fn(mx, dx_in)
+      _assert_attr_eq(d, dx, 'qacc', tol=1e-3)
+      _assert_eq(d.efc_frictionloss, dx._impl.efc_frictionloss, 'floss')
+      _assert_eq(d.efc_force, dx._impl.efc_force, 'efc_force', tol=1e-3)
+
+  def test_disable_flags(self):
+    """Tests DISABLE_ACTUATION, DISABLE_FRICTIONLOSS, and disableactuator."""
+    xml = """
+      <mujoco>
+        <option gravity="0 0 0" iterations="100" tolerance="1e-10">
+          <flag contact="disable"/>
+        </option>
+        <worldbody>
+          <body><joint name="j0" type="slide" axis="1 0 0"/>
+                <geom size="0.1" mass="1"/></body>
+          <body><joint name="j1" type="slide" axis="1 0 0" frictionloss="0.5"/>
+                <geom size="0.1" mass="1"/></body>
+        </worldbody>
+        <actuator>
+          <motor joint="j0" group="0" efficiency="0.7 0.4"/>
+          <motor joint="j1" group="1" efficiency="0.6 0.35"/>
+        </actuator>
+      </mujoco>
+    """
+    for flag in (
+        mjx.DisableBit.ACTUATION,
+        mjx.DisableBit.FRICTIONLOSS,
+        mjx.DisableBit.CONSTRAINT,
+    ):
+      m = mujoco.MjModel.from_xml_string(xml)
+      m.opt.disableflags |= flag
+      d = mujoco.MjData(m)
+      d.qvel[:] = [2.0, -2.0]
+      d.ctrl[:] = [10.0, 8.0]
+      d.qfrc_applied[:] = [1.0, -1.0]
+      d.actuator_force[:] = [10.0, 8.0]  # stale force
+      mx = mjx.put_model(m)
+      dx_in = mjx.put_data(m, d)
+      mujoco.mj_forward(m, d)
+      dx = jax.jit(mjx.forward)(mx, dx_in)
+      _assert_attr_eq(d, dx, 'qacc', tol=1e-4)
+      _assert_eq(d.efc_frictionloss, dx._impl.efc_frictionloss, 'floss')
+      _assert_eq(d.efc_force, dx._impl.efc_force, 'efc_force', tol=1e-4)
+
+    # disableactuator: test solve directly with stale actuator_force since
+    # MJX-JAX fwd_actuation does not yet honor opt.disableactuator.
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    d.qvel[:] = [-2.0, -2.0]
+    d.ctrl[:] = [10.0, 8.0]
+    mujoco.mj_forward(m, d)
+    m.opt.disableactuator = 1 << 1
+    mujoco.mj_forwardSkip(m, d, mujoco.mjtStage.mjSTAGE_VEL, 0)
+    d.actuator_force[1] = 8.0
+    mujoco.mj_fwdConstraint(m, d)
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d).tree_replace(
+        {'_impl.efc_frictionloss': jp.array([99.0, 99.0])}
+    )
+    dx = jax.jit(mjx.solve)(mx, dx)
+    _assert_eq(d.efc_frictionloss, dx._impl.efc_frictionloss, 'floss_grp')
+    _assert_eq(d.efc_force, dx._impl.efc_force, 'force_grp', tol=1e-4)
+    _assert_attr_eq(d, dx, 'qacc', tol=1e-4)
+
+  @parameterized.parameters(
+      mujoco.mjtIntegrator.mjINT_EULER,
+      mujoco.mjtIntegrator.mjINT_RK4,
+      mujoco.mjtIntegrator.mjINT_IMPLICITFAST,
+  )
+  def test_integrators(self, integrator):
+    """Tests multi-step rollout parity across supported integrators."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option timestep="0.002" gravity="0 0 0" iterations="100"
+                tolerance="1e-10">
+          <flag contact="disable"/>
+        </option>
+        <worldbody>
+          <body>
+            <joint name="j0" type="slide" axis="1 0 0" damping="1.5"/>
+            <geom size="0.1" mass="2"/>
+            <body>
+              <joint name="j1" type="slide" axis="1 0 0"/>
+              <geom size="0.1" mass="1"/>
+            </body>
+          </body>
+        </worldbody>
+        <tendon>
+          <fixed name="t">
+            <joint joint="j0" coef="1.0"/>
+            <joint joint="j1" coef="0.5"/>
+          </fixed>
+        </tendon>
+        <actuator>
+          <position joint="j0" kp="20" kv="6" efficiency="0.6 0.333"/>
+          <velocity tendon="t" kv="4" efficiency="0.7 0.4"/>
+        </actuator>
+      </mujoco>
+    """)
+    m.opt.integrator = integrator
+    d = mujoco.MjData(m)
+    d.qvel[:] = [-2.0, 1.0]
+    d.ctrl[:] = [1.5, -0.5]
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+    step_fn = jax.jit(mjx.step)
+    for _ in range(10):
+      mujoco.mj_step(m, d)
+      dx = step_fn(mx, dx)
+    _assert_attr_eq(d, dx, 'qpos', tol=1e-4)
+    _assert_attr_eq(d, dx, 'qvel', tol=1e-4)
+
+  def test_implicitfast_stability_and_discrete_unsupported(self):
+    """Tests stiff eta_b < 0.5 implicitfast damping, flags, and DISCRETE."""
+    xml = """
+      <mujoco>
+        <option timestep="0.01" gravity="0 0 0" integrator="implicitfast"
+                iterations="100" tolerance="1e-10">
+          <flag contact="disable" refsafe="disable"/>
+        </option>
+        <worldbody>
+          <body>
+            <joint name="j" type="slide" axis="1 0 0"
+                   solreffriction="-10000000 -5000"
+                   solimpfriction="0.99 0.99 0.001"/>
+            <geom size="0.1" mass="1"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <velocity joint="j" kv="500" efficiency="0.6 0.333"/>
+        </actuator>
+      </mujoco>
+    """
+    for flag in (
+        0,
+        mjx.DisableBit.FRICTIONLOSS,
+        mjx.DisableBit.CONSTRAINT,
+        mjx.DisableBit.ACTUATION,
+    ):
+      m = mujoco.MjModel.from_xml_string(xml)
+      m.opt.disableflags |= flag
+      d = mujoco.MjData(m)
+      d.qvel[:] = [1.0]
+      mx = mjx.put_model(m)
+      dx = mjx.put_data(m, d)
+      mujoco.mj_step(m, d)
+      dx = jax.jit(mjx.step)(mx, dx) if flag == 0 else mjx.step(mx, dx)
+      _assert_attr_eq(d, dx, 'qvel', tol=1e-4)
+      if flag == 0:
+        self.assertLess(abs(float(dx.qvel[0])), 0.6)
+
+    # Cross-branch tendon stays dense with (1 - mu_dif) damping in MJX.
+    m_cb = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option timestep="0.002" gravity="0 0 0" integrator="implicitfast"
+                iterations="100" tolerance="1e-10">
+          <flag contact="disable"/>
+        </option>
+        <worldbody>
+          <body><joint name="j0" type="slide" axis="1 0 0"/>
+                <geom size="0.05" mass="1"/></body>
+          <body><joint name="j1" type="slide" axis="1 0 0"/>
+                <geom size="0.05" mass="1"/></body>
+        </worldbody>
+        <tendon>
+          <fixed name="t">
+            <joint joint="j0" coef="-1"/>
+            <joint joint="j1" coef="1"/>
+          </fixed>
+        </tendon>
+        <actuator>
+          <velocity tendon="t" kv="100" efficiency="0.6 0.4"/>
+        </actuator>
+      </mujoco>
+    """)
+    d_cb = mujoco.MjData(m_cb)
+    d_cb.qvel[:] = [-1.0, 1.0]
+    d_cb.qfrc_applied[:] = [-600.0, 600.0]
+    mx_cb = mjx.put_model(m_cb)
+    dx_cb = jax.jit(mjx.step)(mx_cb, mjx.put_data(m_cb, d_cb))
+    # Backdriving v_rel = 2 (kept sliding by applied load): tau_m = -200,
+    # net actuator+friction = -200 / 0.4 = -500, total = +100 on each end,
+    # 1 - mu_dif = 0.5 * (0.6 + 2.5) = 1.55, d_eff = 155.
+    h, v0 = 0.002, 2.0
+    expected_dv = h * (2.0 * 100.0) / (1.0 + 2.0 * h * 155.0)
+    np.testing.assert_allclose(
+        float(dx_cb.qvel[1] - dx_cb.qvel[0]), v0 + expected_dv, atol=1e-4
+    )
+
+    m_disc = mujoco.MjModel.from_xml_string(xml)
+    m_disc.opt.integrator = mujoco.mjtIntegrator.mjINT_DISCRETE
+    m_disc.opt.disableflags |= mjx.DisableBit.CONSTRAINT
+    with self.assertRaises(NotImplementedError):
+      mjx.step(mjx.put_model(m_disc), mjx.make_data(m_disc))
+
+  def test_vmap_grad_and_zero_overhead(self):
+    """Tests vmap over actuator_efficiency, grad, and inactive fast path."""
+    xml = """
+      <mujoco>
+        <option timestep="0.002" gravity="0 0 0" iterations="{iters}"
+                tolerance="1e-10">
+          <flag contact="disable" warmstart="disable"/>
+        </option>
+        <worldbody>
+          <body>
+            <joint name="j" type="slide" axis="1 0 0"/>
+            <geom size="0.1" mass="2"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor joint="j" efficiency="{eta}"/>
+        </actuator>
+      </mujoco>
+    """
+    m = mujoco.MjModel.from_xml_string(xml.format(iters=50, eta='0.7 0.5'))
+    mx = mjx.put_model(m)
+    etas = np.array([[[0.8, 0.5]], [[0.6, 0.333]], [[0.75, 0.8]], [[1.0, 1.0]]])
+    qvels = np.array([[2.0], [-2.0], [-2.0], [2.0]])
+    ctrls = np.array([[10.0], [10.0], [10.0], [10.0]])
+    d0 = mjx.make_data(mx)
+    d_batch = jax.vmap(lambda v, u: d0.replace(qvel=v, ctrl=u))(
+        jp.array(qvels), jp.array(ctrls)
+    )
+    out = jax.jit(
+        jax.vmap(
+            lambda eta, d: mjx.forward(mx.replace(actuator_efficiency=eta), d)
+        )
+    )(jp.array(etas), d_batch)
+    for i in range(len(etas)):
+      mi = mujoco.MjModel.from_xml_string(
+          xml.format(iters=50, eta=f'{etas[i, 0, 0]} {etas[i, 0, 1]}')
+      )
+      di = mujoco.MjData(mi)
+      di.qvel[:] = qvels[i]
+      di.ctrl[:] = ctrls[i]
+      mujoco.mj_forward(mi, di)
+      _assert_eq(di.qacc, out.qacc[i], f'vmap_qacc_{i}', tol=1e-4)
+
+    # Reverse-mode grad through 1-iteration Newton step.
+    m1 = mujoco.MjModel.from_xml_string(xml.format(iters=1, eta='0.7 0.5'))
+    mx1 = mjx.put_model(m1)
+    dx1 = mjx.make_data(mx1)
+
+    def qacc_fn(ctrl, eta, qvel):
+      dn = mjx.step(
+          mx1.replace(actuator_efficiency=eta),
+          dx1.replace(ctrl=ctrl, qvel=qvel),
+      )
+      return dn.qacc[0]
+
+    grad_fn = jax.jit(jax.grad(qacc_fn, argnums=(0, 1)))
+    eta0 = jp.array([[0.7, 0.5]])
+    gu_f, ge_f = grad_fn(jp.array([10.0]), eta0, jp.array([2.0]))
+    np.testing.assert_allclose(gu_f, [0.35], atol=1e-4)
+    np.testing.assert_allclose(ge_f, [[5.0, 0.0]], atol=1e-4)
+    gu_b, ge_b = grad_fn(jp.array([10.0]), eta0, jp.array([-2.0]))
+    np.testing.assert_allclose(gu_b, [1.0], atol=1e-4)
+    np.testing.assert_allclose(ge_b, [[0.0, -20.0]], atol=1e-4)
+    gu_0, ge_0 = grad_fn(jp.array([0.0]), eta0, jp.array([2.0]))
+    self.assertTrue(np.all(np.isfinite(gu_0)) and np.all(np.isfinite(ge_0)))
+
+    # Default efficiency (flg_efficiency == 0) never reads actuator_efficiency.
+    m_off = mujoco.MjModel.from_xml_string(xml.format(iters=1, eta='1 1'))
+    m_off.dof_frictionloss[0] = 0.5
+    m_off.opt.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    mx_off = mjx.put_model(m_off)
+    self.assertFalse(mx_off.flg_efficiency)
+    dx_off = mjx.make_data(mx_off)
+    jaxpr = jax.make_jaxpr(
+        lambda eta: mjx.step(mx_off.replace(actuator_efficiency=eta), dx_off)
+    )(mx_off.actuator_efficiency).jaxpr
+    self.assertFalse(
+        any(v is jaxpr.invars[0] for eqn in jaxpr.eqns for v in eqn.invars)
     )
 
 

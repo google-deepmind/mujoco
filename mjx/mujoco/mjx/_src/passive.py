@@ -30,6 +30,7 @@ from mujoco.mjx._src.types import JointType
 from mujoco.mjx._src.types import Model
 from mujoco.mjx._src.types import ModelJAX
 from mujoco.mjx._src.types import OptionJAX
+from mujoco.mjx._src.types import TrnType
 # pylint: enable=g-importing-member
 
 
@@ -245,7 +246,15 @@ def passive(m: Model, d: Data) -> Data:
   if m.flg_gravcomp and not m.opt.disableflags & DisableBit.GRAVITY:
     qfrc_gravcomp = _gravcomp(m, d)
     # add gravcomp unless added via actuators
-    qfrc_passive += qfrc_gravcomp * (1 - m.jnt_actgravcomp[m.dof_jntid])
+    act_gravcomp = m.jnt_actgravcomp.astype(bool)
+    if np.any(m.actuator_gravcomp):
+      is_joint = np.isin(
+          m.actuator_trntype, (TrnType.JOINT, TrnType.JOINTINPARENT)
+      )
+      gc_jnts = m.actuator_trnid[m.actuator_gravcomp.astype(bool) & is_joint, 0]
+      act_gravcomp = act_gravcomp.copy()
+      act_gravcomp[gc_jnts] = True
+    qfrc_passive += qfrc_gravcomp * (~act_gravcomp[m.dof_jntid])
 
   if m.opt._impl.has_fluid_params:
     qfrc_passive += _fluid(m, d)

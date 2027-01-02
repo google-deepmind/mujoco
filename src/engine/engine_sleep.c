@@ -327,7 +327,7 @@ static int wakeNonMetricFlex(const mjModel* m, mjData* d, int flg_wake) {
     return 0;
   }
   for (int f = 0; f < m->nflex; f++) {
-    if (m->flex_edgeequality[f] || !mj_effFlexPossible(m, f)) {
+    if (m->flex_edgeequality[f] || (!mj_effFlexPossible(m, f) && !mj_flexHasPressure(m, f))) {
       continue;
     }
     const int* bodyid;
@@ -417,7 +417,7 @@ static int wakeMetricFlex(const mjModel* m, mjData* d, int flg_eq) {
     pass = 0;
     any_asleep = 0;
     for (int f=0; f < m->nflex; f++) {
-      if (mj_effFlexPossible(m, f)) {
+      if (mj_effFlexPossible(m, f) || mj_flexHasPressure(m, f)) {
         pass += wakeFlexTrees(m, d, f, "flex metric", /*use_asleep=*/1, &any_asleep);
       }
     }
@@ -584,8 +584,10 @@ int mj_wakeTendon(const mjModel* m, mjData* d) {
         treenum == 2) {
       has_capstan = tendonHasActiveCapstan(m, d, i);
     }
+    int has_eff = m->flg_efficiency && mj_actuatorHasEfficiency(m, mjOBJ_TENDON, i);
     int has_friction = !mjDISABLED(mjDSBL_CONSTRAINT) && !mjDISABLED(mjDSBL_FRICTIONLOSS) &&
-                       (treenum == 2) && (m->tendon_frictionloss[i] > 0 || has_capstan);
+                       (treenum == 2) &&
+                       (m->tendon_frictionloss[i] > 0 || has_capstan || has_eff);
     int is_constraint = has_limit || has_friction;
     int is_metric = mj_isMetric(m) && mj_effTendonPossible(m, i);
     if (!is_constraint && !is_metric) {

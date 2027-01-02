@@ -36,6 +36,9 @@ void mj_ipc(const mjModel* m, mjData* d);
 MJAPI int mj_ipcCountDistinct(mjData* d, const struct mjcFlexPair_* cand, int ncand,
                               const struct mjcFlexPair_* old, int nold);
 
+// return and reset the calling thread's outer == 0 candidate reuse counter (for testing only)
+MJAPI int _mjPRIVATE_ipcResetCand0ReuseCount(void);
+
 
 #ifdef __cplusplus
 }
