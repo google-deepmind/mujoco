@@ -70,7 +70,11 @@ def _resolve_impl(
       logging.debug('Picking default implementation: Warp.')
       return types.Impl.WARP
 
-  if device.platform in ('gpu', 'tpu'):
+  # JAX's Apple Silicon plugins use platform names that differ from the
+  # built-in accelerator backends (e.g. ``mps`` for jax-mps and ``METAL`` for
+  # jax-metal). They use the JAX implementation just like other non-CPU
+  # devices; Warp's CUDA selection above remains limited to CUDA devices.
+  if device.platform.lower() in ('gpu', 'tpu', 'mps', 'metal'):
     logging.debug('Picking default implementation: JAX.')
     return types.Impl.JAX
 
