@@ -329,7 +329,7 @@ MJAPI mjtNum mju_clip(mjtNum x, mjtNum min, mjtNum max);
 // sign function
 MJAPI mjtNum mju_sign(mjtNum x);
 
-// round to nearest integer
+// round to nearest integer; return 0 if x is NaN
 MJAPI int mju_round(mjtNum x);
 
 // convert type id (mjtObj) to type name

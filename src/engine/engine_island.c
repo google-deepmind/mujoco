@@ -586,6 +586,27 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
     }
   }
 
+  // dim="0" fluid flexes carry matrix-free unilateral incompressibility constraints: activate
+  // and union all awake dynamic trees of each fluid flex (including single-tree articulated
+  // chains and nefc == 0 fluid islands) so per-island primal CG solves them directly
+  if (!mjDISABLED(mjDSBL_CONSTRAINT) && mj_hasFlexPressure(m)) {
+    for (int f = 0; f < m->nflex; f++) {
+      if (!mj_flexHasPressure(m, f) || m->flex_vertnum[f] < 2) {
+        continue;
+      }
+      int adr;
+      const int* bodyid;
+      int num = flexBodies(m, f, &adr, &bodyid);
+      int tree1 = -1;
+      for (int j = 0; j < num; j++) {
+        mergeAwakeTree(d, parent, &tree1, m->body_treeid[bodyid[adr + j]]);
+      }
+      if (tree1 >= 0 && parent[tree1] == -1) {
+        parent[tree1] = tree1;
+      }
+    }
+  }
+
   // multi-tree metric couplings only merge distinct awake dynamic trees; none activate singletons
   if (m->ntree < 2 || (mjENABLED(mjENBL_SLEEP) && d->ntree_awake < 2)) {
     return NULL;
@@ -684,10 +705,12 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
 void mj_island(const mjModel* m, mjData* d) {
   int nv = m->nv, nefc = d->nefc, ntree = m->ntree;
 
-  // no constraints (and no >= 2 awake trees for metric-coupled flexes) or islands disabled
+  // no constraints (and no awake fluid flexes or >= 2 awake trees for metric-coupled flexes)
   int sleep_flex = mjENABLED(mjENBL_SLEEP) && d->ntree_awake > 1 &&
                    mj_isMetric(m) && mj_effFlexAny(m);
-  if (mjDISABLED(mjDSBL_ISLAND) || (!nefc && !sleep_flex)) {
+  int pressure_active = !mjDISABLED(mjDSBL_CONSTRAINT) && mj_hasFlexPressure(m) &&
+                        (!mjENABLED(mjENBL_SLEEP) || d->ntree_awake > 0);
+  if (mjDISABLED(mjDSBL_ISLAND) || (!nefc && !sleep_flex && !pressure_active)) {
     d->nisland = d->nidof = 0;
     return;
   }

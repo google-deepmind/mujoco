@@ -774,6 +774,12 @@ Force clamping at joint input with :ref:`joint/actuatorfrcrange<body-joint-actua
   This keeps the limit on the actuator that produces the force, and the :ref:`actuatorfrc<sensor-actuatorfrc>` sensor
   reports the force actually applied.
 
+  A direct joint actuator with :ref:`efficiency<actuator-general-efficiency>` below 1 cannot use a joint-level limit.
+  The limit clamps the sum, but friction depends on each motor's torque, even when the torques cancel. Use
+  :at:`forcerange` instead, in actuator units. For example, with ``gear="2"``, use ``forcerange="-12.5 12.5"`` to
+  limit the torque before losses to ±25 N·m. To include gravity compensation in both the force limit and friction, set
+  :ref:`actuator/gravcomp<actuator-general-gravcomp>` to "true" (see :ref:`Gravity compensation <CGravcomp>`).
+
   Joint clamping remains useful when the transmission combines actuator forces across joints, yet each joint is
   driven by a single torque-limited motor:
 
@@ -786,8 +792,10 @@ Force clamping at joint input with :ref:`joint/actuatorfrcrange<body-joint-actua
     clamped at the joints.
 
   Note that in this case, where forces/torques are combined by the transmission, one should use the
-  :ref:`jointactuatorfrc<sensor-jointactuatorfrc>` sensor to report the total actuator force acting on a joint.
-  The standard :ref:`actuatorfrc<sensor-actuatorfrc>` sensor will continue to report the pre-clamped actuator force.
+  :ref:`jointactuatorfrc<sensor-jointactuatorfrc>` sensor to report the total actuator force acting on a joint, and
+  :ref:`joint/actuatorgravcomp<body-joint-actuatorgravcomp>` to include active gravity compensation within the
+  joint-level limit. The standard :ref:`actuatorfrc<sensor-actuatorfrc>` sensor will continue to report the pre-clamped
+  actuator force.
 
 Force clamping at tendon input with :ref:`tendon/actuatorfrcrange<tendon-spatial-actuatorfrcrange>`:
   This tendon attribute clamps input forces from all actuators acting on the tendon. The same considerations as for
@@ -795,6 +803,63 @@ Force clamping at tendon input with :ref:`tendon/actuatorfrcrange<tendon-spatial
 
 The clamping options above are non-exclusive and can be combined as required. A saturated :at:`forcerange` or tendon
 :at:`actuatorfrcrange` contributes no implicit damping, since the clamped force does not depend on velocity.
+
+.. _CGravcomp:
+
+Gravity compensation
+^^^^^^^^^^^^^^^^^^^^
+
+Setting :ref:`body/gravcomp<body-gravcomp>` on one or more bodies selects which links are compensated and by what
+fraction of their weight. MuJoCo computes the resulting joint-space holding force in ``mjData.qfrc_gravcomp``, and the
+three modes below choose where that force is added.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Mode
+     - Models
+     - Clamped by
+     - Sensed by
+     - When actuation is off
+     - ``mjData`` field
+   * - :ref:`body/gravcomp<body-gravcomp>` alone
+     - Passive buoyancy
+     - Nothing
+     - Neither
+     - Stays active
+     - ``qfrc_passive``
+   * - With :ref:`actuator/gravcomp<actuator-general-gravcomp>`
+     - Motor's onboard controller
+     - :ref:`forcerange<actuator-general-forcerange>`, then :ref:`actuatorfrcrange<body-joint-actuatorfrcrange>`
+     - :ref:`actuatorfrc<sensor-actuatorfrc>`, :ref:`jointactuatorfrc<sensor-jointactuatorfrc>`
+     - Drops (flag or group)
+     - ``actuator_force``, ``qfrc_actuator``
+   * - With :ref:`joint/actuatorgravcomp<body-joint-actuatorgravcomp>`
+     - Joint-level controller (cross-joint drives)
+     - :at:`actuatorfrcrange` (hinge/slide)
+     - :el:`jointactuatorfrc` (hinge/slide)
+     - Drops (flag only)
+     - ``qfrc_actuator``
+
+In the last column, ``mjData.actuator_force`` is one actuator's own scalar output before
+:ref:`gear<actuator-general-gear>` scaling and summing across actuators, while ``mjData.qfrc_actuator`` is the combined
+force at each joint after all transmissions (see :ref:`Actuation <geActuation>`). "Flag" refers to the
+:ref:`actuation<option-flag-actuation>` disable flag, and "group" refers to
+:ref:`actuatorgroupdisable<option-actuatorgroupdisable>`.
+
+All three modes turn off when :ref:`gravity<option-flag-gravity>` is disabled or zero. Both active modes exclude the
+force from ``mjData.qfrc_passive``, so ``mjData.qfrc_inverse`` includes it. Only
+:ref:`actuator/gravcomp<actuator-general-gravcomp>` feeds :ref:`dcmotor<actuator-dcmotor>` voltage, current dynamics,
+and winding heat. It is also the only mode in which the holding force contributes to load-dependent friction from
+:ref:`efficiency<actuator-general-efficiency>`. On ball and free joints,
+:ref:`joint/actuatorgravcomp<body-joint-actuatorgravcomp>` is neither clamped nor sensed by :el:`jointactuatorfrc`.
+
+**Floating bases.** Each compensated link contributes to all joints between it and the world, including the free
+joint of a floating base. Setting :at:`gravcomp` on a limb actuator routes only its own joint's share through the
+actuator. The base still receives passive compensation by default. For example, setting :at:`gravcomp` to 1 on
+both arms of a standing humanoid reduces the weight on the floor by the weight of the arms. To model an onboard
+controller without changing that load, leave :ref:`body/gravcomp<body-gravcomp>` at zero and add the holding torques
+for the actuated joints to the control inputs yourself.
 
 .. _CLengthRange:
 

@@ -203,7 +203,7 @@ TransposeData& GetTransposeData() {
 // ================================ old functions ==============================
 
 // transpose sparse matrix (uncompressed)
-void ABSL_ATTRIBUTE_NOINLINE transposeSparse_baseline(
+ABSL_ATTRIBUTE_NOINLINE void transposeSparse_baseline(
     mjtNum* res, const mjtNum* mat, int nr, int nc, int* res_rownnz,
     int* res_rowadr, int* res_colind, int* res_rowsuper, const int* rownnz,
     const int* rowadr, const int* colind, const int* rowsuper) {
@@ -249,7 +249,7 @@ int compare_memcmp(const int* vec1, const int* vec2, int n) {
   return !memcmp(vec1, vec2, n * sizeof(int));
 }
 
-int ABSL_ATTRIBUTE_NOINLINE combineSparse_baseline(mjtNum* dst,
+ABSL_ATTRIBUTE_NOINLINE int combineSparse_baseline(mjtNum* dst,
                                                    const mjtNum* src, mjtNum a,
                                                    mjtNum b, int dst_nnz,
                                                    int src_nnz, int* dst_ind,
@@ -264,7 +264,7 @@ int ABSL_ATTRIBUTE_NOINLINE combineSparse_baseline(mjtNum* dst,
   }
 }
 
-int ABSL_ATTRIBUTE_NOINLINE combineSparse_new(mjtNum* dst, const mjtNum* src,
+ABSL_ATTRIBUTE_NOINLINE int combineSparse_new(mjtNum* dst, const mjtNum* src,
                                               mjtNum a, mjtNum b, int dst_nnz,
                                               int src_nnz, int* dst_ind,
                                               const int* src_ind) {
@@ -278,7 +278,7 @@ int ABSL_ATTRIBUTE_NOINLINE combineSparse_new(mjtNum* dst, const mjtNum* src,
   }
 }
 
-mjtNum ABSL_ATTRIBUTE_NOINLINE dotSparse_1(const mjtNum* vec1,
+ABSL_ATTRIBUTE_NOINLINE mjtNum dotSparse_1(const mjtNum* vec1,
                                            const mjtNum* vec2, const int nnz1,
                                            const int* ind1) {
   int i = 0;
@@ -292,7 +292,7 @@ mjtNum ABSL_ATTRIBUTE_NOINLINE dotSparse_1(const mjtNum* vec1,
   return res;
 }
 
-mjtNum ABSL_ATTRIBUTE_NOINLINE dotSparse_8(const mjtNum* vec1,
+ABSL_ATTRIBUTE_NOINLINE mjtNum dotSparse_8(const mjtNum* vec1,
                                            const mjtNum* vec2, const int nnz1,
                                            const int* ind1) {
   int i = 0;
@@ -351,7 +351,7 @@ mjtNum ABSL_ATTRIBUTE_NOINLINE dotSparse_8(const mjtNum* vec1,
   return res;
 }
 
-void ABSL_ATTRIBUTE_NOINLINE mulMatVecSparse_1(mjtNum* res, const mjtNum* mat,
+ABSL_ATTRIBUTE_NOINLINE void mulMatVecSparse_1(mjtNum* res, const mjtNum* mat,
                                                const mjtNum* vec, int nr,
                                                const int* rownnz,
                                                const int* rowadr,
@@ -362,7 +362,7 @@ void ABSL_ATTRIBUTE_NOINLINE mulMatVecSparse_1(mjtNum* res, const mjtNum* mat,
   }
 }
 
-void ABSL_ATTRIBUTE_NOINLINE mulMatVecSparse_8(mjtNum* res, const mjtNum* mat,
+ABSL_ATTRIBUTE_NOINLINE void mulMatVecSparse_8(mjtNum* res, const mjtNum* mat,
                                                const mjtNum* vec, int nr,
                                                const int* rownnz,
                                                const int* rowadr,
@@ -401,19 +401,19 @@ static void BM_MatVecSparse(benchmark::State& state, int unroll) {
   state.SetItemsProcessed(state.iterations());
 }
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_MatVecSparse_8(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_MatVecSparse_8(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_MatVecSparse(state, 8);
 }
 BENCHMARK(BM_MatVecSparse_8);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_MatVecSparse_4(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_MatVecSparse_4(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_MatVecSparse(state, 4);
 }
 BENCHMARK(BM_MatVecSparse_4);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_MatVecSparse_1(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_MatVecSparse_1(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_MatVecSparse(state, 1);
 }
@@ -447,13 +447,13 @@ static void BM_combineSparse(benchmark::State& state, CombineFuncPtr func) {
   state.SetItemsProcessed(state.iterations());
 }
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_combineSparse_new(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_combineSparse_new(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_combineSparse(state, &combineSparse_new);
 }
 BENCHMARK(BM_combineSparse_new);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_combineSparse_old(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_combineSparse_old(benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_combineSparse(state, &combineSparse_baseline);
 }
@@ -491,95 +491,95 @@ static void BM_transposeSparse(benchmark::State& state, TransposeFuncPtr func,
   state.SetItemsProcessed(state.iterations());
 }
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_transposeSparse_2H100_old(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_transposeSparse_2H100_old(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_transposeSparse<Size::H2_100>(state, &transposeSparse_baseline,
                                    Supernode::None);
 }
 BENCHMARK(BM_transposeSparse_2H100_old);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_transposeSparse_2H100_new(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_transposeSparse_2H100_new(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_transposeSparse<Size::H2_100>(state, &mju_transposeSparse,
                                    Supernode::None);
 }
 BENCHMARK(BM_transposeSparse_2H100_new);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_transposeSparse_2H100_superpost(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_transposeSparse_2H100_superpost(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_transposeSparse<Size::H2_100>(state, &mju_transposeSparse,
                                    Supernode::PostProcess);
 }
 BENCHMARK(BM_transposeSparse_2H100_superpost);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_transposeSparse_2H100_superinline(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_transposeSparse_2H100_superinline(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_transposeSparse<Size::H2_100>(state, &mju_transposeSparse,
                                    Supernode::Inline);
 }
 BENCHMARK(BM_transposeSparse_2H100_superinline);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_transposeSparse_2H100_rowsuper(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_transposeSparse_2H100_rowsuper(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_transposeSparse<Size::H2_100>(state, &mju_transposeSparse, Supernode::None,
                                    /*in_super=*/true);
 }
 BENCHMARK(BM_transposeSparse_2H100_rowsuper);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_transposeSparse_2H100_superboth(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_transposeSparse_2H100_superboth(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_transposeSparse<Size::H2_100>(state, &mju_transposeSparse,
                                    Supernode::Inline, /*in_super=*/true);
 }
 BENCHMARK(BM_transposeSparse_2H100_superboth);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_transposeSparse_100H_old(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_transposeSparse_100H_old(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_transposeSparse<Size::H100>(state, &transposeSparse_baseline,
                                  Supernode::None);
 }
 BENCHMARK(BM_transposeSparse_100H_old);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_transposeSparse_100H_new(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_transposeSparse_100H_new(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_transposeSparse<Size::H100>(state, &mju_transposeSparse, Supernode::None);
 }
 BENCHMARK(BM_transposeSparse_100H_new);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_transposeSparse_100H_superpost(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_transposeSparse_100H_superpost(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_transposeSparse<Size::H100>(state, &mju_transposeSparse,
                                  Supernode::PostProcess);
 }
 BENCHMARK(BM_transposeSparse_100H_superpost);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_transposeSparse_100H_superinline(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_transposeSparse_100H_superinline(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_transposeSparse<Size::H100>(state, &mju_transposeSparse,
                                  Supernode::Inline);
 }
 BENCHMARK(BM_transposeSparse_100H_superinline);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_transposeSparse_100H_rowsuper(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_transposeSparse_100H_rowsuper(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_transposeSparse<Size::H100>(state, &mju_transposeSparse, Supernode::None,
                                  /*in_super=*/true);
 }
 BENCHMARK(BM_transposeSparse_100H_rowsuper);
 
-void ABSL_ATTRIBUTE_NO_TAIL_CALL
-BM_transposeSparse_100H_superboth(benchmark::State& state) {
+ABSL_ATTRIBUTE_NO_TAIL_CALL void BM_transposeSparse_100H_superboth(
+    benchmark::State& state) {
   MujocoErrorTestGuard guard;
   BM_transposeSparse<Size::H100>(state, &mju_transposeSparse, Supernode::Inline,
                                  /*in_super=*/true);

@@ -38,6 +38,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.block_cholesky import solve_search_
 from mujoco.mjx.third_party.mujoco_warp._src.solver import JTDAJ_THREADS_PER_GROUP
 from mujoco.mjx.third_party.mujoco_warp._src.solver import MEGAKERNEL_STAGE_ROWS
 from mujoco.mjx.third_party.mujoco_warp._src.solver import MEGAKERNEL_THREADS_PER_SM
+from mujoco.mjx.third_party.mujoco_warp._src.solver import PressureLinesearch
 from mujoco.mjx.third_party.mujoco_warp._src.solver import IslandProblems
 from mujoco.mjx.third_party.mujoco_warp._src.solver import JTDACJ_sparse
 from mujoco.mjx.third_party.mujoco_warp._src.solver import constraint_row
@@ -1689,6 +1690,7 @@ def _megakernel(
             row_cone_out,
             done_out,
             problems,
+            PressureLinesearch(),
             iqacc_out,
             efc_force_out,
             efc_state_out,
@@ -1700,6 +1702,7 @@ def _megakernel(
             improvement_out,
             alpha_out,
             search_unchanged_out,
+            row_jaref_out,
           )
           tile_sync()
 

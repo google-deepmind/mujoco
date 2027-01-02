@@ -1007,9 +1007,13 @@ def set_const(
   body_gravcomp                       Recomputes flg_gravcomp.
   dof_armature, tendon_armature
   actuator_armature, actuator_gear    Actuator armature is added to joint and tendon
-                                      armature. Not if changing from/to zero, since
+                                      armature. Not if changing from/to zero (or
+                                      enabling actuator_gravcomp), since
                                       jnt_actuatorid and tendon_actuatorid are set
                                       by put_model.
+  actuator_efficiency                 Before put_model, set at least one efficiency
+                                      below 1 on each actuator to randomize. Both
+                                      values can then vary up to and including 1.
   eq_data                             Connect anchors, marked weld poses.
   geom_size, hfield_size              Bounds of primitive and height field geoms.
   cam_pos, cam_quat                   Camera pose in body frame.
@@ -1059,6 +1063,7 @@ def set_const(
     - flexedge_length0, flexedge_invweight0, flexvert_weight0, flexelem_weight0: unbatched in mjwarp
     - tendon_lengthspring (from qpos_spring): SPRING group unsupported in mjwarp
     - geom_fluid activation flags (has_fluid, body_fluid_*): precomputed at put_model time
+    - jnt_actuatorid, tendon_actuatorid: set by put_model (not updated for actuator_gravcomp)
 
   Args:
     m: The model containing kinematic and dynamic information (device).

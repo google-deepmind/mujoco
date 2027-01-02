@@ -3556,6 +3556,36 @@ TEST_F(MjCTextureTest, ProceduralBuiltinsErrors) {
   expect_mod_err(0.0, 0.0, 1.0, 1.0, 0, nan, "softness");
 }
 
+TEST_F(MjCTextureTest, BuiltinColorsAreClamped) {
+  mjSpec* spec = mj_makeSpec();
+  mjsTexture* texture = mjs_addTexture(spec, nullptr);
+  mjs_setName(texture->element, "texture");
+  texture->type = mjTEXTURE_2D;
+  texture->builtin = mjBUILTIN_FLAT;
+  texture->width = texture->height = 1;
+  texture->rgb1[0] = -1;
+  texture->rgb1[1] = 3;
+  texture->rgb1[2] = std::numeric_limits<double>::quiet_NaN();
+  MjModelPtr m(mj_compile(spec, nullptr));
+  ASSERT_THAT(m.get(), NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(m->tex_data[0], 0);
+  EXPECT_EQ(m->tex_data[1], 255);
+  EXPECT_EQ(m->tex_data[2], 0);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MjCTextureTest, BuiltinCubeTooLarge) {
+  mjSpec* spec = mj_makeSpec();
+  mjsTexture* texture = mjs_addTexture(spec, nullptr);
+  mjs_setName(texture->element, "texture");
+  texture->type = mjTEXTURE_CUBE;
+  texture->builtin = mjBUILTIN_FLAT;
+  texture->width = 50000;  // width^2 overflows int
+  EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+  EXPECT_THAT(mjs_getError(spec), HasSubstr("width is too large"));
+  mj_deleteSpec(spec);
+}
+
 TEST_F(MjCTextureTest, BuiltinMustHaveThreeChannels) {
   for (int nchannel : {1, 4}) {
     mjSpec* spec = mj_makeSpec();
@@ -7144,6 +7174,310 @@ TEST_F(ActuatorTransmissionTest, ArmatureRejectsSiteTransmission) {
   EXPECT_THAT(error.data(), HasSubstr("armature requires joint or tendon"));
 }
 
+TEST_F(ActuatorTransmissionTest, GravcompValidation) {
+  struct Case {
+    const char* name;
+    const char* body_extra;
+    const char* actuators;
+    const char* expected_error;
+  };
+  const Case cases[] = {
+      {"duplicate_same_joint", "",
+       R"(<motor name="a1" joint="h" gravcomp="true"/>
+          <motor name="a2" jointinparent="h" gravcomp="true"/>)",
+       "multiple actuators enable gravcomp"},
+      {"conflict_joint_actuatorgravcomp",
+       R"(<body>
+            <joint name="hc" actuatorgravcomp="true"/>
+            <geom size=".1"/>
+          </body>)",
+       R"(<motor joint="hc" gravcomp="true"/>)",
+       "cannot be combined with actuatorgravcomp"},
+      {"ball_joint", "", R"(<motor joint="b" gravcomp="true"/>)",
+       "hinge or slide joint"},
+      {"free_joint", "", R"(<motor joint="f" gravcomp="true"/>)",
+       "hinge or slide joint"},
+      {"tendon", "", R"(<motor tendon="t" gravcomp="true"/>)",
+       "joint or jointinparent transmission"},
+      {"site", "", R"(<motor site="s1" gravcomp="true"/>)",
+       "joint or jointinparent transmission"},
+      {"slidercrank", "",
+       R"(<motor cranksite="s1" slidersite="s2" cranklength="1"
+            gravcomp="true"/>)",
+       "joint or jointinparent transmission"},
+      {"body", "", R"(<general body="bh" gravcomp="true"/>)",
+       "joint or jointinparent transmission"},
+      {"zero_gear", "", R"(<motor joint="h" gear="0" gravcomp="true"/>)",
+       "nonzero gear[0]"},
+      {"passive_dcmotor", "",
+       R"(<dcmotor joint="h" motorconst="1" resistance="1" input="none"
+            gravcomp="true"/>)",
+       "passive dcmotor"},
+      {"zero_k_dcmotor", "",
+       R"(<general joint="h" gaintype="dcmotor" biastype="dcmotor"
+            gainprm="1 0" gravcomp="true"/>)",
+       "positive motor constant"},
+  };
+
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    std::string xml = std::string(R"(
+    <mujoco>
+      <worldbody>
+        <site name="s2" pos="1 0 0"/>
+        <body name="bh">
+          <joint name="h"/>
+          <geom size=".1"/>
+          <site name="s1"/>
+        </body>
+        <body>
+          <joint name="b" type="ball"/>
+          <geom size=".1"/>
+        </body>
+        <body>
+          <joint name="f" type="free"/>
+          <geom size=".1"/>
+        </body>
+    )") + c.body_extra +
+                      R"(
+      </worldbody>
+      <tendon>
+        <fixed name="t">
+          <joint joint="h" coef="1"/>
+        </fixed>
+      </tendon>
+      <actuator>
+    )" + c.actuators +
+                      R"(
+      </actuator>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(m.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr(c.expected_error));
+  }
+}
+
+TEST_F(ActuatorTransmissionTest, JointActuatorGravcompWarning) {
+  using SpecPtr = std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)>;
+  static constexpr char kWarning[] =
+      "joint sets actuatorgravcomp=\"true\" and has a direct joint actuator";
+
+  struct Case {
+    const char* name;
+    const char* xml;
+  };
+  const Case warned[] = {
+      {"hinge_joint", R"(
+        <mujoco>
+          <worldbody>
+            <body>
+              <joint name="hinge_joint" actuatorgravcomp="true"/>
+              <geom size=".1"/>
+            </body>
+          </worldbody>
+          <actuator>
+            <motor joint="hinge_joint"/>
+          </actuator>
+        </mujoco>
+      )"},
+      {"slide_jointinparent", R"(
+        <mujoco>
+          <worldbody>
+            <body>
+              <joint name="slide_jointinparent" type="slide"
+                     actuatorgravcomp="true"/>
+              <geom size=".1"/>
+            </body>
+          </worldbody>
+          <actuator>
+            <motor jointinparent="slide_jointinparent" gear="-2"/>
+          </actuator>
+        </mujoco>
+      )"},
+      {"stacked_hinge", R"(
+        <mujoco>
+          <worldbody>
+            <body>
+              <joint name="stacked_hinge" actuatorgravcomp="true"/>
+              <geom size=".1"/>
+            </body>
+          </worldbody>
+          <actuator>
+            <position joint="stacked_hinge" kp="10"/>
+            <velocity jointinparent="stacked_hinge" kv="1"/>
+          </actuator>
+        </mujoco>
+      )"},
+  };
+  for (const Case& c : warned) {
+    SCOPED_TRACE(c.name);
+    mock_warning_handler.ExpectWarnings(kWarning);
+    std::array<char, 1024> error;
+    SpecPtr spec(mj_parseXMLString(c.xml, nullptr, error.data(), error.size()),
+                 mj_deleteSpec);
+    ASSERT_THAT(spec.get(), NotNull()) << error.data();
+    MjModelPtr m(mj_compile(spec.get(), nullptr));
+    ASSERT_THAT(m.get(), NotNull()) << mjs_getError(spec.get());
+    ASSERT_EQ(mjs_numWarnings(spec.get()), 1);
+    EXPECT_THAT(mjs_getWarning(spec.get(), 0), HasSubstr(c.name));
+    EXPECT_THAT(mjs_getWarning(spec.get(), 0), HasSubstr(kWarning));
+
+    MjModelPtr m2 = LoadModelFromString(c.xml, error.data(), error.size());
+    ASSERT_THAT(m2.get(), NotNull()) << error.data();
+    EXPECT_THAT(error.data(), HasSubstr(c.name));
+    EXPECT_THAT(error.data(), HasSubstr(kWarning));
+    testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+  }
+
+  // ineligible or non-direct actuators compile without warning
+  const Case silent[] = {
+      {"unactuated_hinge", R"(
+        <mujoco>
+          <worldbody>
+            <body>
+              <joint name="h" actuatorgravcomp="true"/>
+              <geom size=".1"/>
+            </body>
+          </worldbody>
+        </mujoco>
+      )"},
+      {"site_only", R"(
+        <mujoco>
+          <worldbody>
+            <body>
+              <joint name="h" actuatorgravcomp="true"/>
+              <geom size=".1"/>
+              <site name="s"/>
+            </body>
+          </worldbody>
+          <actuator>
+            <motor site="s"/>
+          </actuator>
+        </mujoco>
+      )"},
+      {"tendon_only", R"(
+        <mujoco>
+          <worldbody>
+            <body>
+              <joint name="h" actuatorgravcomp="true"/>
+              <geom size=".1"/>
+            </body>
+          </worldbody>
+          <tendon>
+            <fixed name="t"><joint joint="h" coef="1"/></fixed>
+          </tendon>
+          <actuator>
+            <motor tendon="t"/>
+          </actuator>
+        </mujoco>
+      )"},
+      {"ball_joint", R"(
+        <mujoco>
+          <worldbody>
+            <body>
+              <joint name="b" type="ball" actuatorgravcomp="true"/>
+              <geom size=".1"/>
+            </body>
+          </worldbody>
+          <actuator>
+            <motor joint="b"/>
+          </actuator>
+        </mujoco>
+      )"},
+      {"free_jointinparent", R"(
+        <mujoco>
+          <worldbody>
+            <body>
+              <joint name="f" type="free" actuatorgravcomp="true"/>
+              <geom size=".1"/>
+            </body>
+          </worldbody>
+          <actuator>
+            <motor jointinparent="f"/>
+          </actuator>
+        </mujoco>
+      )"},
+      {"zero_gear", R"(
+        <mujoco>
+          <worldbody>
+            <body>
+              <joint name="h" actuatorgravcomp="true"/>
+              <geom size=".1"/>
+            </body>
+          </worldbody>
+          <actuator>
+            <motor joint="h" gear="0"/>
+          </actuator>
+        </mujoco>
+      )"},
+      {"passive_dcmotor", R"(
+        <mujoco>
+          <worldbody>
+            <body>
+              <joint name="h" actuatorgravcomp="true"/>
+              <geom size=".1"/>
+            </body>
+          </worldbody>
+          <actuator>
+            <dcmotor joint="h" motorconst="1" resistance="1" input="none"/>
+          </actuator>
+        </mujoco>
+      )"},
+      {"zero_k_dcmotor", R"(
+        <mujoco>
+          <worldbody>
+            <body>
+              <joint name="h" actuatorgravcomp="true"/>
+              <geom size=".1"/>
+            </body>
+          </worldbody>
+          <actuator>
+            <general joint="h" gaintype="dcmotor" biastype="dcmotor"
+                     gainprm="1 0" dynprm="0"/>
+          </actuator>
+        </mujoco>
+      )"},
+  };
+  for (const Case& c : silent) {
+    SCOPED_TRACE(c.name);
+    std::array<char, 1024> error;
+    SpecPtr spec(mj_parseXMLString(c.xml, nullptr, error.data(), error.size()),
+                 mj_deleteSpec);
+    ASSERT_THAT(spec.get(), NotNull()) << error.data();
+    MjModelPtr m(mj_compile(spec.get(), nullptr));
+    ASSERT_THAT(m.get(), NotNull()) << mjs_getError(spec.get());
+    EXPECT_EQ(mjs_numWarnings(spec.get()), 0);
+  }
+
+  // conflict with actuator/gravcomp still fails to compile without warning
+  {
+    static constexpr char xml[] = R"(
+      <mujoco>
+        <worldbody>
+          <body>
+            <joint name="hc" actuatorgravcomp="true"/>
+            <geom size=".1"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor joint="hc" gravcomp="true"/>
+        </actuator>
+      </mujoco>
+    )";
+    std::array<char, 1024> error;
+    SpecPtr spec(mj_parseXMLString(xml, nullptr, error.data(), error.size()),
+                 mj_deleteSpec);
+    ASSERT_THAT(spec.get(), NotNull()) << error.data();
+    MjModelPtr m(mj_compile(spec.get(), nullptr));
+    EXPECT_THAT(m.get(), IsNull());
+    EXPECT_THAT(mjs_getError(spec.get()),
+                HasSubstr("cannot be combined with actuatorgravcomp"));
+    EXPECT_EQ(mjs_numWarnings(spec.get()), 0);
+  }
+}
+
 TEST_F(MujocoTest, CamprojectionAndRangefinderCameraValidation) {
   std::array<char, 1024> error;
 
@@ -7932,6 +8266,22 @@ TEST_F(MujocoTest, CapstanXmlAndSpecRoundTrip) {
 
   mj_deleteSpec(copy);
   mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, SiteEqualityRequiresSecondSite) {
+  for (mjtEq type : {mjEQ_CONNECT, mjEQ_WELD}) {
+    mjSpec* spec = mj_makeSpec();
+    mjsBody* body = mjs_addBody(mjs_findBody(spec, "world"), nullptr);
+    mjsSite* site = mjs_addSite(body, nullptr);
+    mjs_setName(site->element, "s1");
+    mjsEquality* eq = mjs_addEquality(spec, nullptr);
+    eq->type = type;
+    eq->objtype = mjOBJ_SITE;
+    mjs_setString(eq->name1, "s1");
+    EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+    EXPECT_THAT(mjs_getError(spec), HasSubstr("second site is required"));
+    mj_deleteSpec(spec);
+  }
 }
 
 }  // namespace

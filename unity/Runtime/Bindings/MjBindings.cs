@@ -1233,6 +1233,7 @@ public unsafe struct mjModel_ {
   public byte flg_gravcomp;
   public byte flg_surfacevel;
   public byte flg_adhesion;
+  public byte flg_efficiency;
   public mjOption_ opt;
   public mjVisual_ vis;
   public mjStatistic_ stat;
@@ -1461,6 +1462,7 @@ public unsafe struct mjModel_ {
   public int* efmC_perm;
   public double* flex_damping;
   public double* flex_viscosity;
+  public double* flex_restdensity;
   public double* flex_yield;
   public double* flex_edgestiffness;
   public double* flex_edgedamping;
@@ -1650,6 +1652,8 @@ public unsafe struct mjModel_ {
   public double* actuator_damping;
   public double* actuator_dampingpoly;
   public double* actuator_armature;
+  public byte* actuator_gravcomp;
+  public double* actuator_efficiency;
   public int* actuator_group;
   public double* actuator_user;
   public int* actuator_plugin;

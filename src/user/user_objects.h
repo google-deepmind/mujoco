@@ -24,6 +24,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -73,6 +74,26 @@ class mjXURDF;    // defined in xml_urdf.h
 
 // number of positive size parameters for each geom type
 const int mjGEOMINFO[mjNGEOMTYPES] = {3, 0, 1, 2, 3, 2, 3, 0};
+
+// non-owning handle to an mjCModel that becomes null once the model is destroyed
+class mjCModelRef {
+ public:
+  mjCModelRef() = default;
+  explicit mjCModelRef(mjCModel* model);
+  mjCModelRef& operator=(mjCModel* model);
+
+  mjCModel* get() const { return slot_ ? *slot_ : nullptr; }
+
+  // true if this handle was ever bound to a model (even after destruction), distinguishing
+  // refcounted elements from embedded by-value members of mjCDef
+  bool managed() const { return slot_ != nullptr; }
+
+  mjCModel* operator->() const { return get(); }
+            operator mjCModel*() const { return get(); }
+
+ private:
+  std::shared_ptr<mjCModel*> slot_;
+};
 
 // error information
 class [[nodiscard]] mjCError {
@@ -480,7 +501,7 @@ class mjCBase : public mjCBase_ {
   mjCBase& operator=(const mjCBase& other);
 
   mjCFrame*    frame;     // pointer to frame transformation
-  mjCModel*    model;     // pointer to model that owns object
+  mjCModelRef  model;     // handle to model that owns object (null if destroyed)
   mjsCompiler* compiler;  // pointer to the compiler options
 
   virtual ~mjCBase() = default;  // destructor
@@ -2569,8 +2590,8 @@ class mjCDef : public mjsElement {
   mjCDef*              parent;  // pointer to parent class
   std::vector<mjCDef*> child;   // child classes
 
-  mjsDefault spec;
-  mjCModel*  model;  // pointer to model that owns object
+  mjsDefault  spec;
+  mjCModelRef model;  // handle to model that owns object (null if destroyed)
 
   void AddRef() { refcount.fetch_add(1, std::memory_order_relaxed); }
   int  GetRef() const { return refcount.load(std::memory_order_acquire); }

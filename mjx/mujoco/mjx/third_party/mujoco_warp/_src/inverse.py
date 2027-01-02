@@ -18,10 +18,10 @@ import warp as wp
 from mujoco.mjx.third_party.mujoco_warp._src import constraint
 from mujoco.mjx.third_party.mujoco_warp._src import derivative
 from mujoco.mjx.third_party.mujoco_warp._src import forward
-from mujoco.mjx.third_party.mujoco_warp._src import passive
 from mujoco.mjx.third_party.mujoco_warp._src import sensor
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
 from mujoco.mjx.third_party.mujoco_warp._src import solver
+from mujoco.mjx.third_party.mujoco_warp._src import sph
 from mujoco.mjx.third_party.mujoco_warp._src import support
 from mujoco.mjx.third_party.mujoco_warp._src import util_misc
 from mujoco.mjx.third_party.mujoco_warp._src.support import mul_m
@@ -183,7 +183,7 @@ def discrete_acc(m: Model, d: Data, qacc: wp.array2d[float]):
   elif m.opt.integrator == IntegratorType.IMPLICITFAST:
     qDeriv = wp.empty((d.nworld, m.nC), dtype=float)
     free_block = wp.empty((d.nworld, m.body_freeadr.size), dtype=mat66)
-    derivative.deriv_smooth_vel(m, d, qDeriv, free_block)
+    derivative.deriv_implicit_vel(m, d, qDeriv, free_block)
     mul_m(m, d, qfrc, d.qacc, M=qDeriv)
 
     # standalone free bodies: overwrite block rows with the unsymmetric local product,
@@ -232,25 +232,30 @@ def _zero_qfrc_constraint_nefc(nefc_in: wp.array[int], qfrc_constraint_out: wp.a
     qfrc_constraint_out[worldid, dofid] = 0.0
 
 
-def inv_constraint(m: Model, d: Data):
+def inv_constraint(m: Model, d: Data, sph_state: sph.SphState | None = None):
   """Inverse constraint solver."""
   constraint.capstan_tref_refresh(m, d)
 
-  # no constraints
+  # no efc constraints
   if d.njmax == 0:
     d.qfrc_constraint.zero_()
-    return
+  else:
+    if m.is_sparse:
+      wp.launch(
+        _zero_qfrc_constraint_nefc,
+        dim=(d.nworld, m.nv),
+        inputs=[d.nefc],
+        outputs=[d.qfrc_constraint],
+      )
 
-  if m.is_sparse:
-    wp.launch(
-      _zero_qfrc_constraint_nefc,
-      dim=(d.nworld, m.nv),
-      inputs=[d.nefc],
-      outputs=[d.qfrc_constraint],
-    )
+    eff_state = constraint.efficiency_shift(m, d, shift_qfrc=False)
+    ctx = solver.create_inverse_context(m, d)
+    solver.init_context(m, d, ctx, grad=False)
+    if eff_state is not None:
+      constraint.efficiency_restore(m, d, eff_state)
 
-  ctx = solver.create_inverse_context(m, d)
-  solver.init_context(m, d, ctx, grad=False)
+  if m.has_flex_pressure and not (m.opt.disableflags & DisableBit.CONSTRAINT):
+    solver.inv_constraint_pressure(m, d, sph_state=sph_state)
 
 
 def inverse(m: Model, d: Data):
@@ -268,16 +273,19 @@ def inverse(m: Model, d: Data):
   sensor.sensor_pos(m, d, skip_energy_pos=energy, skip_energy_vel=e_kinetic_in_pos)
 
   is_discrete = m.opt.integrator == IntegratorType.DISCRETE
-  visc_state = (
-    passive.flex_visc_build_state(m, d)
-    if m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER)
+  sph_state = (
+    sph.sph_build_state(m, d)
+    if (
+      (m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER))
+      or (m.has_flex_pressure and not (m.opt.disableflags & DisableBit.CONSTRAINT))
+    )
     else None
   )
   forward.fwd_velocity(
     m,
     d,
     skip_com_vel=forward.needs_eq_com_vel(m) and not bool(m.opt.enableflags & EnableBit.SLEEP),
-    visc_state=visc_state,
+    sph_state=sph_state,
   )
   sensor.sensor_vel(m, d)
   if energy and not e_kinetic_in_pos:
@@ -290,16 +298,16 @@ def inverse(m: Model, d: Data):
     discrete_acc(m, d, d.qacc)
 
   if is_discrete:
-    derivative.eff_actuation(m, d, visc_state=visc_state)
+    derivative.eff_actuation(m, d, sph_state=sph_state)
     constraint.regularize_constraint(m, d)
 
-  inv_constraint(m, d)
+  inv_constraint(m, d, sph_state=sph_state)
   smooth.rne(m, d)
   smooth.tendon_bias(m, d, d.qfrc_bias)
   sensor.sensor_acc(m, d)
 
   if is_discrete:
-    derivative.eff_mul_m(m, d, d.qfrc_inverse, d.qacc, visc_state=visc_state)
+    derivative.eff_mul_m(m, d, d.qfrc_inverse, d.qacc, sph_state=sph_state)
     forward.launch_discrete_free_gyro(m, d, d.qfrc_inverse, d.qacc, True)
     wp.launch(
       _qfrc_inverse_discrete,

@@ -342,6 +342,7 @@ def _flex_island_dsu(enable_sleep: bool = False):
     flex_vertbodyid: wp.array[int],
     flex_rod_has_twist: wp.array[bool],
     flex_eff_possible: wp.array[bool],
+    flex_restdensity: wp.array[float],
     flex_rod_edgeadr: wp.array[int],
     flex_rod_edgenum: wp.array[int],
     flex_rodedge_jnt: wp.array[int],
@@ -362,7 +363,7 @@ def _flex_island_dsu(enable_sleep: bool = False):
     if wp.static(enable_sleep):
       if world_can_sleep_in[worldid] == 0:
         return
-    if not flex_eff_possible[f] or (flex_dim[f] == 0 and not is_metric):
+    if not flex_eff_possible[f] or (flex_dim[f] == 0 and not is_metric and flex_restdensity[f] <= 0.0):
       return
     if nefc_in[worldid] == 0 and not sleep_metric_flex:
       return
@@ -421,6 +422,8 @@ def _island_dsu_metric_couplings(enable_sleep: bool = False):
     actuator_gaintype: wp.array[int],
     actuator_biastype: wp.array[int],
     actuator_trnid: wp.array[wp.vec2i],
+    actuator_damping: wp.array2d[float],
+    actuator_dampingpoly: wp.array2d[wp.vec2],
     # Data in:
     nefc_in: wp.array[int],
     tree_awake_in: wp.array2d[int],
@@ -446,6 +449,10 @@ def _island_dsu_metric_couplings(enable_sleep: bool = False):
         tendon_stiffnesspoly,
         tendon_damping,
         tendon_dampingpoly,
+        actuator_trntype,
+        actuator_trnid,
+        actuator_damping,
+        actuator_dampingpoly,
         worldid,
         idx,
       ):
@@ -805,7 +812,8 @@ def direct_dsu(m: types.Model, d: types.Data, island_parent: wp.array2d[int], sk
     if m.nflex > 0:
       is_metric = m.opt.integrator == types.IntegratorType.DISCRETE
       has_passive = not ((m.opt.disableflags & types.DisableBit.SPRING) and (m.opt.disableflags & types.DisableBit.DAMPER))
-      sleep_metric_flex = bool(m.opt.enableflags & types.EnableBit.SLEEP) and is_metric and has_passive
+      use_pressure = m.has_flex_pressure and not (m.opt.disableflags & types.DisableBit.CONSTRAINT)
+      sleep_metric_flex = bool(m.opt.enableflags & types.EnableBit.SLEEP) and ((is_metric and has_passive) or use_pressure)
       wp.launch(
         _flex_island_dsu(skip_worlds),
         dim=(d.nworld, m.nflex),
@@ -823,6 +831,7 @@ def direct_dsu(m: types.Model, d: types.Data, island_parent: wp.array2d[int], sk
           m.flex_vertbodyid,
           m.flex_rod_has_twist,
           m.flex_eff_possible,
+          m.flex_restdensity,
           m.flex_rod_edgeadr,
           m.flex_rod_edgenum,
           m.flex_rodedge_jnt,
@@ -925,6 +934,8 @@ def direct_dsu(m: types.Model, d: types.Data, island_parent: wp.array2d[int], sk
           m.actuator_gaintype,
           m.actuator_biastype,
           m.actuator_trnid,
+          m.actuator_damping,
+          m.actuator_dampingpoly,
           d.nefc,
           d.tree_awake,
           world_can_sleep,
@@ -2342,7 +2353,13 @@ def island_rows(m: types.Model) -> bool:
   Sleep solves the awake islands of models of up to MAX_NV DOFs with trees of up to MAX_TREE_NV
   DOFs; otherwise the world solver holds the sleeping DOFs.
   """
-  if m.opt.disableflags & types.DisableBit.ISLAND or m.ntree == 0 or m.nv > MAX_NV or m.Minv_block_dofmax > MAX_TREE_NV:
+  if (
+    m.opt.disableflags & types.DisableBit.ISLAND
+    or m.ntree == 0
+    or m.nv > MAX_NV
+    or m.Minv_block_dofmax > MAX_TREE_NV
+    or m.has_flex_pressure
+  ):
     return False
   sleep = bool(m.opt.enableflags & types.EnableBit.SLEEP)
   if not sleep and (m.nv <= MIN_NV or m.ntree <= 1):

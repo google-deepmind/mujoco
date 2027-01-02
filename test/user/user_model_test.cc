@@ -6073,7 +6073,7 @@ TEST_F(FrameScaleTest, AnisotropicActuatorSensorAndDCMotorGeometry) {
     </worldbody>
     <actuator>
       <dcmotor name="dc_pos" joint="slide" input="pos" motorconst="0.05"
-               resistance="2.0" controller="10 5 1 3 4 12"
+               resistance="2.0" ironsat="2.5" controller="10 5 1 3 4 12"
                lugre="100 0.5 0.5 0.8 6" cogging="0.2 54 0.1" ctrlrange="-12 12"/>
       <dcmotor name="dc_ff" joint="slide" input="ff" motorconst="0.05"
                resistance="2.0" controller="0 0 0 3 0 12" ctrlrange="-5 5"/>
@@ -6105,6 +6105,7 @@ TEST_F(FrameScaleTest, AnisotropicActuatorSensorAndDCMotorGeometry) {
   // geometry), so dynprm[7] and ctrlrange remain unscaled.
   EXPECT_NEAR(m->actuator_ctrlrange[3], 5, tol);
   EXPECT_NEAR(m->actuator_dynprm[mjNDYN + 7], 3, tol);
+  EXPECT_NEAR(m->actuator_gainprm[8], 2.5, tol);
 
   // Actuator position/velocity sensors on a slide joint scale by axis stretch
   // fq = 27 rather than geometric-mean shape factor 6.

@@ -32,6 +32,7 @@
 #include "engine/engine_memory.h"
 #include "engine/engine_metric.h"
 #include "engine/engine_simd.h"
+#include "engine/engine_sph.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
@@ -563,6 +564,9 @@ static inline int dualStateImpl(const mjModel* m, const mjData* d,
         result = mjCNSTRSTATE_SATISFIED;
         nactive--;
       }
+    } else if (floss[i] == 0) {
+      result = mjCNSTRSTATE_SATISFIED;
+      nactive--;
     } else {
       mjtNum fi = force[i];
       if (fi <= -floss[i]) {
@@ -1719,7 +1723,13 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
     if (iter == 0) {
       for (int c=0; c < nefc; c++) {
         int i = efclist ? efclist[c] : c;
-        improvement += force[i]*force[i]*d->efc_R[i]/2;
+        mjtNum fi = force[i];
+        if (m->flg_efficiency && c >= ne && c < ne+nf) {
+          mjtNum s;
+          mj_efficiencyRow(m, d, d->efc_type[i], d->efc_id[i], NULL, &s);
+          fi -= s;
+        }
+        improvement += fi*fi*d->efc_R[i]/2;
       }
     }
 
@@ -2094,7 +2104,19 @@ typedef struct {
   const mjtNum* cap_beta;
   const mjtNum* cap_weight;
   const mjtNum* ten_tref;
+
+  // matrix-free 0D SPH pressure rows (stateless unilateral soft penalty, CG only)
+  int npressure;
+  const mjSphGrid* pressure_grids;
+  mjtNum** pressure_Jaref;
+  mjtNum** pressure_Jp;
+  mjtNum* pressure_force;
+  mjtNum* pressure_x3;
 } mjPrimalContext;
+
+// forward declarations for matrix-free SPH pressure hooks in mj_solPrimal
+static void primalMulPressureJ(mjPrimalContext* ctx, const mjtNum* qvec, int to_Jp);
+static void primalUpdatePressure(mjPrimalContext* ctx);
 
 
 // return dim (3, 4, or 6) if 4 contiguous elliptic contacts of that dim start at pos, else 0
@@ -2518,6 +2540,17 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
   int nJ = is_sparse ? d->nJ : 0;
   int copy_island = (ctx->island >= 0 && !ctx->M);
 
+  // pressure workspace sizes (CG only)
+  size_t pressure_nvert_total = 0;
+  int pressure_nvert_max = 0;
+  for (int g = 0; g < ctx->npressure; g++) {
+    int nvg = ctx->pressure_grids[g].nvert;
+    pressure_nvert_total += (size_t)nvg;
+    if (nvg > pressure_nvert_max) {
+      pressure_nvert_max = nvg;
+    }
+  }
+
   // compute island matrix sizes if needed
   int nC = 0;
   if (copy_island) {
@@ -2556,6 +2589,8 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
   mjtNum* numblock = NULL;
   int* intblock = NULL;
   mjtNum* qfrc_eff = NULL;
+  mjtNum* pressure_Jaref_block = NULL;
+  mjtNum* pressure_Jp_block = NULL;
 
 #define CARVE_NUM(lval, count) \
   do {                         \
@@ -2705,10 +2740,32 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
         ctx->nep = nep;
       }
     }
+
+    // matrix-free pressure workspace (CG only)
+    if (ctx->npressure) {
+      CARVE_NUM(pressure_Jaref_block, pressure_nvert_total);
+      CARVE_NUM(pressure_Jp_block, pressure_nvert_total);
+      CARVE_NUM(ctx->pressure_force, pressure_nvert_max);
+      CARVE_NUM(ctx->pressure_x3, (size_t)3 * pressure_nvert_max);
+    }
   }
 
 #undef CARVE_NUM
 #undef CARVE_INT
+
+  // wire per-grid pressure pointers
+  if (ctx->npressure) {
+    ctx->fm = m;
+    ctx->fd = d;
+    ctx->pressure_Jaref = mjSTACKALLOC(d, ctx->npressure, mjtNum*);
+    ctx->pressure_Jp = mjSTACKALLOC(d, ctx->npressure, mjtNum*);
+    size_t off = 0;
+    for (int g = 0; g < ctx->npressure; g++) {
+      ctx->pressure_Jaref[g] = pressure_Jaref_block + off;
+      ctx->pressure_Jp[g] = pressure_Jp_block + off;
+      off += (size_t)ctx->pressure_grids[g].nvert;
+    }
+  }
 
   // populate island matrices if needed
   if (copy_island) {
@@ -2794,23 +2851,26 @@ static mjNOINLINE void primalUpdateConstraintCapstan(mjPrimalContext* ctx) {
 static void PrimalUpdateConstraint(mjPrimalContext* ctx) {
   int nefc = ctx->nefc, nv = ctx->nv;
 
-  // update constraints
-  if (ctx->has_capstan) {
-    primalUpdateConstraintCapstan(ctx);
+  // update efc constraints and compute qfrc_constraint (dense or sparse)
+  if (nefc) {
+    if (ctx->has_capstan) {
+      primalUpdateConstraintCapstan(ctx);
+    } else {
+      mj_constraintUpdate_impl(ctx->ne, ctx->nf, ctx->nefc, ctx->efc_D, ctx->efc_R,
+                               ctx->efc_frictionloss, ctx->Jaref, ctx->efc_type, ctx->efc_id,
+                               ctx->is_elliptic ? ctx->contact : NULL,
+                               ctx->efc_state, ctx->efc_force,
+                               &(ctx->cost));
+    }
+    if (!ctx->is_sparse) {
+      mju_mulMatTVec(ctx->qfrc_constraint, ctx->J, ctx->efc_force, nefc, nv);
+    } else {
+      mju_mulMatVecSparse(ctx->qfrc_constraint, ctx->JT, ctx->efc_force, nv,
+                          ctx->JT_rownnz, ctx->JT_rowadr, ctx->JT_colind, ctx->JT_rowsuper);
+    }
   } else {
-    mj_constraintUpdate_impl(ctx->ne, ctx->nf, ctx->nefc, ctx->efc_D, ctx->efc_R,
-                             ctx->efc_frictionloss, ctx->Jaref, ctx->efc_type, ctx->efc_id,
-                             ctx->is_elliptic ? ctx->contact : NULL,
-                             ctx->efc_state, ctx->efc_force,
-                             &(ctx->cost));
-  }
-
-  // compute qfrc_constraint (dense or sparse)
-  if (!ctx->is_sparse) {
-    mju_mulMatTVec(ctx->qfrc_constraint, ctx->J, ctx->efc_force, nefc, nv);
-  } else {
-    mju_mulMatVecSparse(ctx->qfrc_constraint, ctx->JT, ctx->efc_force, nv,
-                        ctx->JT_rownnz, ctx->JT_rowadr, ctx->JT_colind, ctx->JT_rowsuper);
+    ctx->cost = 0;
+    mju_zero(ctx->qfrc_constraint, nv);
   }
 
   // count active and cone
@@ -2825,6 +2885,11 @@ static void PrimalUpdateConstraint(mjPrimalContext* ctx) {
       ctx->nactive += (ctx->efc_state[i] != mjCNSTRSTATE_SATISFIED);
       ctx->ncone += (ctx->efc_state[i] == mjCNSTRSTATE_CONE);
     }
+  }
+
+  // matrix-free pressure cost and constraint force (J_p^T f_p)
+  if (ctx->npressure) {
+    primalUpdatePressure(ctx);
   }
 
   // add Gauss cost, set in quadratic[0]
@@ -3491,19 +3556,15 @@ static mjNOINLINE void PrimalEvalFriction(const mjPrimalContext* ctx, int lo, in
 }
 
 
-// branchless 4-wide evaluation for unilateral prefix [ne+nf, efc_cone_start)
+// branchless 4-wide evaluation for a contiguous span of unilateral rows 0.5*D*min(0, Jaref+a*Jv)^2
 //  uses factored difference-of-squares cost to avoid cancellation on active-set crossings
-static void PrimalEvalUnilateral(const mjPrimalContext* ctx, mjtNum alpha,
-                                 mjtNum* qg1, mjtNum* qg2, mjtNum* cost, mjtNum deriv[2]) {
-  int u0 = ctx->ne + ctx->nf;
-  int nuni = ctx->efc_cone_start - u0;
+static void PrimalEvalUnilateralSpan(int nuni, const mjtNum* Jaref_u, const mjtNum* Jv_u,
+                                     const mjtNum* D_u, mjtNum alpha,
+                                     mjtNum* qg1, mjtNum* qg2, mjtNum* cost, mjtNum deriv[2]) {
   if (nuni <= 0) {
     return;
   }
 
-  const mjtNum* Jaref_u = ctx->Jaref + u0;
-  const mjtNum* Jv_u = ctx->Jv + u0;
-  const mjtNum* D_u = ctx->efc_D + u0;
   int k = 0;
 
   if (nuni >= 4) {
@@ -3557,6 +3618,15 @@ static void PrimalEvalUnilateral(const mjPrimalContext* ctx, mjtNum alpha,
       *cost -= d*start*start/2;
     }
   }
+}
+
+
+// branchless 4-wide evaluation for unilateral prefix [ne+nf, efc_cone_start)
+static void PrimalEvalUnilateral(const mjPrimalContext* ctx, mjtNum alpha,
+                                 mjtNum* qg1, mjtNum* qg2, mjtNum* cost, mjtNum deriv[2]) {
+  int u0 = ctx->ne + ctx->nf;
+  PrimalEvalUnilateralSpan(ctx->efc_cone_start - u0, ctx->Jaref + u0, ctx->Jv + u0,
+                           ctx->efc_D + u0, alpha, qg1, qg2, cost, deriv);
 }
 
 
@@ -4043,6 +4113,13 @@ static void PrimalEval(mjPrimalContext* ctx, mjPrimalPnt* p) {
     }
   }
 
+  // matrix-free pressure rows: reuse the same SIMD unilateral span evaluator
+  for (int g = 0; g < ctx->npressure; g++) {
+    const mjSphGrid* gr = ctx->pressure_grids + g;
+    PrimalEvalUnilateralSpan(gr->nvert, ctx->pressure_Jaref[g], ctx->pressure_Jp[g], gr->D,
+                             alpha, &qg1, &qg2, &cost, deriv);
+  }
+
   // add remaining Gauss + equality quadratic
   cost += alpha*alpha*qg2 + alpha*qg1;
   deriv[0] += 2*alpha*qg2 + qg1;
@@ -4325,6 +4402,9 @@ static void primalMulMtilde(const mjPrimalContext* ctx, mjtNum* res, const mjtNu
 
 // compute res = J * vec (dense or sparse)
 static void primalMulJ(const mjPrimalContext* ctx, mjtNum* res, const mjtNum* vec) {
+  if (!ctx->nefc) {
+    return;
+  }
   if (!ctx->is_sparse) {
     mju_mulMatVec(res, ctx->J, vec, ctx->nefc, ctx->nv);
   } else {
@@ -4358,9 +4438,12 @@ static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_ite
   mjtNum gtol = tolerance * snorm / ctx->scale;
   mjtNum slopescl = ctx->scale / snorm;
 
-  // compute Mv = Mtilde * v and Jv = J * search
+  // compute Mv = Mtilde * v, Jv = J * search, and pressure Jp = J_p * search
   primalMulMtilde(ctx, ctx->Mv, ctx->search);
   primalMulJ(ctx, ctx->Jv, ctx->search);
+  if (ctx->npressure) {
+    primalMulPressureJ(ctx, ctx->search, /*to_Jp=*/1);
+  }
 
   // prepare quadratics and cones
   PrimalPrepare(ctx);
@@ -6252,7 +6335,15 @@ static int primalSolvePass(const mjModel* m, mjData* d, mjPrimalContext* ctx,
     // move to new solution
     mju_addToScl(ctx->qacc, ctx->search, alpha, nv);
     mju_addToScl(ctx->Ma, ctx->Mv, alpha, nv);
-    mju_addToScl(ctx->Jaref, ctx->Jv, alpha, nefc);
+    if (nefc) {
+      mju_addToScl(ctx->Jaref, ctx->Jv, alpha, nefc);
+    }
+    if (ctx->npressure) {
+      for (int g = 0; g < ctx->npressure; g++) {
+        mju_addToScl(ctx->pressure_Jaref[g], ctx->pressure_Jp[g], alpha,
+                     ctx->pressure_grids[g].nvert);
+      }
+    }
 
     // save old (pointer-swap in CG since PrimalUpdateGradient overwrites grad and Mgrad;
     // when used_pred is set, oldstate already holds the pre-shift state matching L)
@@ -6349,7 +6440,7 @@ static int primalSolvePass(const mjModel* m, mjData* d, mjPrimalContext* ctx,
 
 // driver
 static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, int flg_Newton,
-                         int flg_skip_smooth) {
+                         int flg_skip_smooth, const mjSphGrid* pressure_grids, int npressure) {
   int total_iter = 0;
   int flg_hessian_ready = 0;
   mjPrimalContext ctx;
@@ -6357,12 +6448,13 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
 
   // make context
   PrimalPointers(m, d, &ctx, island, flg_skip_smooth);
+  ctx.pressure_grids = pressure_grids;
+  ctx.npressure = pressure_grids ? npressure : 0;
 
   // unconstrained metric island: mj_fwdAcceleration already solved
   // (M + S)*qacc_smooth = qfrc_smooth - qfrc_bias via mj_effSolve (which includes all metric
-  // terms S), so with nefc == 0 the primal cost 1/2*(a - qacc_smooth)^T*Mtilde*(a - qacc_smooth)
-  // is minimized directly at qacc = qacc_smooth
-  if (island >= 0 && ctx.nefc == 0) {
+  // terms S), so with nefc == 0 and no pressure the primal cost is minimized at qacc_smooth
+  if (island >= 0 && ctx.nefc == 0 && !ctx.npressure) {
     mju_copy(ctx.qacc, ctx.qacc_smooth, ctx.nv);
     mju_zero(ctx.qfrc_constraint, ctx.nv);
     if (island < mjNISLAND) {
@@ -6382,6 +6474,18 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
     prox_shift = mjSTACKALLOC(d, 2*ctx.nefc, mjtNum);
     prox_new = prox_shift + ctx.nefc;
     mju_zero(prox_shift, ctx.nefc);
+
+    // ctx.efc_aref already includes +R*shift from actuator efficiency; seed prox_shift with it
+    // so the proximal fixed point cancels that offset and enforces J*qacc = aref_0
+    if (m->flg_efficiency && ctx.nf > 0) {
+      for (int i=ctx.ne; i < ctx.ne + ctx.nf; i++) {
+        mjtNum s;
+        mj_efficiencyRow(m, d, ctx.efc_type[i], ctx.efc_id[i], NULL, &s);
+        if (s) {
+          prox_shift[i] = ctx.efc_R[i] * s;
+        }
+      }
+    }
   }
 
   PrimalAllocate(m, d, &ctx, flg_Newton);
@@ -6391,10 +6495,15 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
   int nefc = ctx.nefc;
   int* oldstate = ctx.oldstate;
 
-  // compute Ma = Mtilde * qacc and Jaref = J * qacc - aref
+  // compute Ma = Mtilde * qacc, Jaref = J * qacc - aref, and pressure Jaref = J_p * qacc - aref
   primalMulMtilde(&ctx, ctx.Ma, ctx.qacc);
-  primalMulJ(&ctx, ctx.Jaref, ctx.qacc);
-  mju_subFrom(ctx.Jaref, ctx.efc_aref, nefc);
+  if (nefc) {
+    primalMulJ(&ctx, ctx.Jaref, ctx.qacc);
+    mju_subFrom(ctx.Jaref, ctx.efc_aref, nefc);
+  }
+  if (ctx.npressure) {
+    primalMulPressureJ(&ctx, ctx.qacc, /*to_Jp=*/0);
+  }
 
   // first update
   PrimalUpdateConstraint(&ctx);
@@ -6619,26 +6728,142 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
 }
 
 
-// CG entry point
-void mj_solCG(const mjModel* m, mjData* d, int maxiter, int flg_skip_smooth) {
-  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/0, flg_skip_smooth);
+// CG entry point (optional matrix-free pressure grids[0..npressure-1])
+void mj_solCG(const mjModel* m, mjData* d, int maxiter, int flg_skip_smooth,
+              const mjSphGrid* pressure_grids, int npressure) {
+  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/0, flg_skip_smooth,
+               pressure_grids, npressure);
 }
 
 
-// CG entry point (one island)
-void mj_solCG_island(const mjModel* m, mjData* d, int island, int maxiter, int flg_skip_smooth) {
-  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/0, flg_skip_smooth);
+// CG entry point (one island; optional pressure grids[0..npressure-1] belonging to this island)
+void mj_solCG_island(const mjModel* m, mjData* d, int island, int maxiter, int flg_skip_smooth,
+                     const mjSphGrid* pressure_grids, int npressure) {
+  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/0, flg_skip_smooth,
+               pressure_grids, npressure);
 }
 
 
 // Newton entry point
 void mj_solNewton(const mjModel* m, mjData* d, int maxiter, int flg_skip_smooth) {
-  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/1, flg_skip_smooth);
+  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/1, flg_skip_smooth, NULL, 0);
 }
 
 
 // Newton entry point (one island)
 void mj_solNewton_island(const mjModel* m, mjData* d, int island, int maxiter,
                          int flg_skip_smooth) {
-  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/1, flg_skip_smooth);
+  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/1, flg_skip_smooth, NULL, 0);
+}
+
+
+//------------------------- matrix-free 0D SPH pressure solver helpers -----------------------------
+
+// evaluate unilateral pressure rows 0.5*D*min(0, Jaref)^2 and optional force (-D*Jaref) / nactive
+static mjtNum pressureEvalUnilateral(int n, const mjtNum* Jaref, const mjtNum* D,
+                                     mjtNum* force, int* nactive) {
+  mjtNum cost = 0;
+  int active = 0;
+  for (int i = 0; i < n; i++) {
+    mjtNum x = Jaref[i];
+    mjtNum d = D[i];
+    if (d > 0 && x < 0) {
+      if (force) {
+        force[i] = -d * x;
+      }
+      cost += (mjtNum)0.5 * d * x * x;
+      active++;
+    } else if (force) {
+      force[i] = 0;
+    }
+  }
+  if (nactive) {
+    *nactive = active;
+  }
+  return cost;
+}
+
+
+// evaluate stateless unilateral pressure cost at global qacc over grids[0..ngrid-1]
+mjtNum mj_solPressureCost(const mjModel* m, mjData* d, const mjSphGrid* grids, int ngrid,
+                          const mjtNum* qacc) {
+  if (!grids || ngrid <= 0) {
+    return 0;
+  }
+  mjtNum cost = 0;
+
+  mj_markStack(d);
+  for (int g = 0; g < ngrid; g++) {
+    const mjSphGrid* gr = grids + g;
+    mjtNum* x3 = mjSTACKALLOC(d, (size_t)3 * gr->nvert, mjtNum);
+    mjtNum* Jaref = mjSTACKALLOC(d, gr->nvert, mjtNum);
+    mj_sphMulJ(m, d, gr, /*island=*/-1, Jaref, qacc, x3);
+    mju_subFrom(Jaref, gr->aref, gr->nvert);
+    cost += pressureEvalUnilateral(gr->nvert, Jaref, gr->D, /*force=*/NULL, /*nactive=*/NULL);
+  }
+  mj_freeStack(d);
+  return cost;
+}
+
+
+// compute Jaref = J_p * qvec - aref (to_Jp == 0) or Jp = J_p * qvec (to_Jp == 1) for all grids
+static void primalMulPressureJ(mjPrimalContext* ctx, const mjtNum* qvec, int to_Jp) {
+  for (int g = 0; g < ctx->npressure; g++) {
+    const mjSphGrid* gr = ctx->pressure_grids + g;
+    mjtNum* out = to_Jp ? ctx->pressure_Jp[g] : ctx->pressure_Jaref[g];
+    mj_sphMulJ(ctx->fm, ctx->fd, gr, ctx->island, out, qvec, ctx->pressure_x3);
+    if (!to_Jp) {
+      mju_subFrom(out, gr->aref, gr->nvert);
+    }
+  }
+}
+
+
+// update stateless unilateral pressure cost, active count, and constraint force (J_p^T f_p)
+static void primalUpdatePressure(mjPrimalContext* ctx) {
+  mjtNum pressure_cost = 0;
+  for (int g = 0; g < ctx->npressure; g++) {
+    const mjSphGrid* gr = ctx->pressure_grids + g;
+    mjtNum* force = ctx->pressure_force;
+    int active = 0;
+    pressure_cost += pressureEvalUnilateral(gr->nvert, ctx->pressure_Jaref[g], gr->D,
+                                            force, &active);
+    ctx->nactive += active;
+    if (active) {
+      mj_sphMulJTAdd(ctx->fm, ctx->fd, gr, ctx->island,
+                     ctx->qfrc_constraint, force, ctx->pressure_x3);
+    }
+  }
+  ctx->cost += pressure_cost;
+}
+
+
+// accumulate stateless SPH pressure constraint forces (J_p^T f_p(d->qacc)) into d->qfrc_constraint
+void mj_pressureInvConstraint(const mjModel* m, mjData* d) {
+  if (!mj_hasFlexPressure(m) || mjDISABLED(mjDSBL_CONSTRAINT) || m->opt.timestep <= mjMINVAL ||
+      !m->nv) {
+    return;
+  }
+
+  mj_markStack(d);
+  mjSphSet sph;
+  if (!mj_sphPrepare(m, d, &sph)) {
+    mj_freeStack(d);
+    return;
+  }
+
+  for (int g = 0; g < sph.ngrid; g++) {
+    const mjSphGrid* gr = sph.grids + g;
+    mjtNum* x3 = mjSTACKALLOC(d, (size_t)3 * gr->nvert, mjtNum);
+    mjtNum* Jaref = mjSTACKALLOC(d, gr->nvert, mjtNum);
+    mjtNum* force = mjSTACKALLOC(d, gr->nvert, mjtNum);
+    mj_sphMulJ(m, d, gr, /*island=*/-1, Jaref, d->qacc, x3);
+    mju_subFrom(Jaref, gr->aref, gr->nvert);
+    int active = 0;
+    pressureEvalUnilateral(gr->nvert, Jaref, gr->D, force, &active);
+    if (active) {
+      mj_sphMulJTAdd(m, d, gr, /*island=*/-1, d->qfrc_constraint, force, x3);
+    }
+  }
+  mj_freeStack(d);
 }

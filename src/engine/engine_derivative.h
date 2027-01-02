@@ -35,6 +35,7 @@ MJAPI void mjd_quatIntegrate(const mjtNum vel[3], mjtNum scale,
 
 // analytical derivative of smooth forces w.r.t velocities:
 //   d->qDeriv = d (qfrc_actuator + qfrc_passive - [qfrc_bias]) / d qvel
+//   requires valid d->crb (computed by mj_crb) when flg_bias is nonzero
 MJAPI void mjd_smooth_vel(const mjModel* m, mjData* d, int flg_bias);
 
 // add (d qfrc_actuator / d qvel) to qDeriv
@@ -160,6 +161,10 @@ mjtNum mjd_actuatorLenDeriv(const mjModel* m, const mjData* d, int i);
 
 // d(force)/d(velocity) of actuator i: all gain and bias types
 mjtNum mjd_actuatorVelDeriv(const mjModel* m, const mjData* d, int i);
+
+// add asymmetric actuator-efficiency midpoint damping (-mu_dif * d qfrc_actuator / d qvel)
+// to d->qDeriv for implicit integration (kept out of mjd_smooth_vel)
+void mjd_actuatorEfficiency_vel(const mjModel* m, mjData* d);
 
 // does this standard flex contribute implicit stiffness under the given term flags?
 mjtBool mjd_flexStiff_active(const mjModel* m, int f, int flg_bend, int flg_stretch);

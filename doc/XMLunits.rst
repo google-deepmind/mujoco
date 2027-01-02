@@ -710,6 +710,8 @@
      - :math:`F\,T\,Q^{-1},\ F\,T^{2}\,Q^{-2},\ F\,T^{3}\,Q^{-3}`
    * - :ref:`actuator/general/armature<actuator-general-armature>`
      - :math:`F\,T^{2}\,Q^{-1}`
+   * - :ref:`actuator/general/efficiency<actuator-general-efficiency>`
+     - :math:`1,\ 1`
    * - :ref:`actuator/general/cranklength<actuator-general-cranklength>`
      - :math:`L`
    * - :ref:`actuator/general/velrange<actuator-general-velrange>`
@@ -740,6 +742,8 @@
      - :math:`F\,T\,Q^{-1},\ F\,T^{2}\,Q^{-2},\ F\,T^{3}\,Q^{-3}`
    * - :ref:`actuator/motor/armature<actuator-motor-armature>`
      - :math:`F\,T^{2}\,Q^{-1}`
+   * - :ref:`actuator/motor/efficiency<actuator-motor-efficiency>`
+     - :math:`1,\ 1`
    * - :ref:`actuator/motor/cranklength<actuator-motor-cranklength>`
      - :math:`L`
    * - :ref:`actuator/position/delay<actuator-position-delay>`
@@ -760,6 +764,8 @@
      - :math:`F\,T\,Q^{-1},\ F\,T^{2}\,Q^{-2},\ F\,T^{3}\,Q^{-3}`
    * - :ref:`actuator/position/armature<actuator-position-armature>`
      - :math:`F\,T^{2}\,Q^{-1}`
+   * - :ref:`actuator/position/efficiency<actuator-position-efficiency>`
+     - :math:`1,\ 1`
    * - :ref:`actuator/position/cranklength<actuator-position-cranklength>`
      - :math:`L`
    * - :ref:`actuator/position/kp<actuator-position-kp>`
@@ -786,6 +792,8 @@
      - :math:`F\,T\,Q^{-1},\ F\,T^{2}\,Q^{-2},\ F\,T^{3}\,Q^{-3}`
    * - :ref:`actuator/velocity/armature<actuator-velocity-armature>`
      - :math:`F\,T^{2}\,Q^{-1}`
+   * - :ref:`actuator/velocity/efficiency<actuator-velocity-efficiency>`
+     - :math:`1,\ 1`
    * - :ref:`actuator/velocity/cranklength<actuator-velocity-cranklength>`
      - :math:`L`
    * - :ref:`actuator/velocity/kv<actuator-velocity-kv>`
@@ -810,6 +818,8 @@
      - :math:`F\,T\,Q^{-1},\ F\,T^{2}\,Q^{-2},\ F\,T^{3}\,Q^{-3}`
    * - :ref:`actuator/intvelocity/armature<actuator-intvelocity-armature>`
      - :math:`F\,T^{2}\,Q^{-1}`
+   * - :ref:`actuator/intvelocity/efficiency<actuator-intvelocity-efficiency>`
+     - :math:`1,\ 1`
    * - :ref:`actuator/intvelocity/cranklength<actuator-intvelocity-cranklength>`
      - :math:`L`
    * - :ref:`actuator/intvelocity/kp<actuator-intvelocity-kp>`
@@ -856,6 +866,8 @@
      - :math:`F\,T\,Q^{-1},\ F\,T^{2}\,Q^{-2},\ F\,T^{3}\,Q^{-3}`
    * - :ref:`actuator/pid/armature<actuator-pid-armature>`
      - :math:`F\,T^{2}\,Q^{-1}`
+   * - :ref:`actuator/pid/efficiency<actuator-pid-efficiency>`
+     - :math:`1,\ 1`
    * - :ref:`actuator/pid/cranklength<actuator-pid-cranklength>`
      - :math:`L`
    * - :ref:`actuator/pid/kp<actuator-pid-kp>`
@@ -886,6 +898,8 @@
      - :math:`F\,T\,Q^{-1},\ F\,T^{2}\,Q^{-2},\ F\,T^{3}\,Q^{-3}`
    * - :ref:`actuator/damper/armature<actuator-damper-armature>`
      - :math:`F\,T^{2}\,Q^{-1}`
+   * - :ref:`actuator/damper/efficiency<actuator-damper-efficiency>`
+     - :math:`1,\ 1`
    * - :ref:`actuator/damper/cranklength<actuator-damper-cranklength>`
      - :math:`L`
    * - :ref:`actuator/damper/kv<actuator-damper-kv>`
@@ -906,6 +920,8 @@
      - :math:`F\,T\,Q^{-1},\ F\,T^{2}\,Q^{-2},\ F\,T^{3}\,Q^{-3}`
    * - :ref:`actuator/cylinder/armature<actuator-cylinder-armature>`
      - :math:`F\,T^{2}\,Q^{-1}`
+   * - :ref:`actuator/cylinder/efficiency<actuator-cylinder-efficiency>`
+     - :math:`1,\ 1`
    * - :ref:`actuator/cylinder/cranklength<actuator-cylinder-cranklength>`
      - :math:`L`
    * - :ref:`actuator/cylinder/timeconst<actuator-cylinder-timeconst>`
@@ -932,6 +948,8 @@
      - :math:`F\,T\,Q^{-1},\ F\,T^{2}\,Q^{-2},\ F\,T^{3}\,Q^{-3}`
    * - :ref:`actuator/muscle/armature<actuator-muscle-armature>`
      - :math:`F\,T^{2}\,Q^{-1}`
+   * - :ref:`actuator/muscle/efficiency<actuator-muscle-efficiency>`
+     - :math:`1,\ 1`
    * - :ref:`actuator/muscle/cranklength<actuator-muscle-cranklength>`
      - :math:`L`
    * - :ref:`actuator/muscle/timeconst<actuator-muscle-timeconst>`
@@ -978,6 +996,8 @@
      - :math:`F\,T\,Q^{-1},\ F\,T^{2}\,Q^{-2},\ F\,T^{3}\,Q^{-3}`
    * - :ref:`actuator/dcmotor/armature<actuator-dcmotor-armature>`
      - :math:`F\,T^{2}\,Q^{-1}`
+   * - :ref:`actuator/dcmotor/efficiency<actuator-dcmotor-efficiency>`
+     - :math:`1,\ 1`
    * - :ref:`actuator/dcmotor/cranklength<actuator-dcmotor-cranklength>`
      - :math:`L`
    * - :ref:`actuator/dcmotor/motorconst<actuator-dcmotor-motorconst>`
@@ -988,6 +1008,8 @@
      - *other*
    * - :ref:`actuator/dcmotor/saturation<actuator-dcmotor-saturation>`
      - *other*
+   * - :ref:`actuator/dcmotor/ironsat<actuator-dcmotor-ironsat>`
+     - :math:`F`
    * - :ref:`actuator/dcmotor/inductance<actuator-dcmotor-inductance>`
      - *other*
    * - :ref:`actuator/dcmotor/cogging<actuator-dcmotor-cogging>`
@@ -1016,6 +1038,8 @@
      - :math:`F\,T\,Q^{-1},\ F\,T^{2}\,Q^{-2},\ F\,T^{3}\,Q^{-3}`
    * - :ref:`actuator/plugin/armature<actuator-plugin-armature>`
      - :math:`F\,T^{2}\,Q^{-1}`
+   * - :ref:`actuator/plugin/efficiency<actuator-plugin-efficiency>`
+     - :math:`1,\ 1`
    * - :ref:`actuator/plugin/cranklength<actuator-plugin-cranklength>`
      - :math:`L`
    * - :ref:`actuator/plugin/dynprm<actuator-plugin-dynprm>`

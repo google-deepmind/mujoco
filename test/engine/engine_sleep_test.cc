@@ -485,6 +485,77 @@ TEST_F(SleepTest, SleepingUnaffectedByWaking) {
   }
 }
 
+// Waking a sleeping island with a large warmstart cost saving must not flip
+// warmstart selection on an independent awake island.
+TEST_F(SleepTest, WarmstartUnaffectedByWaking) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1"/>
+      <body pos="-0.5 0 0.095" sleep="init">
+        <freejoint/>
+        <geom type="box" size="0.1 0.1 0.1" mass="100"/>
+      </body>
+      <body pos="0.5 0 0.045">
+        <freejoint/>
+        <geom type="box" size="0.06 0.08 0.05" mass="0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+
+  for (mjtIntegrator integrator :
+       {mjINT_EULER, mjINT_IMPLICITFAST, mjINT_IMPLICIT, mjINT_DISCRETE}) {
+    for (mjtSolver solver : {mjSOL_NEWTON, mjSOL_CG, mjSOL_PGS}) {
+      SCOPED_TRACE(testing::Message()
+                   << "integrator=" << integrator << " solver=" << solver);
+      m->opt.integrator = integrator;
+      m->opt.solver = solver;
+      m->opt.iterations = 100;
+
+      // compute reference warmstart with both boxes awake
+      m->opt.enableflags &= ~mjENBL_SLEEP;
+      MjDataPtr d_nosleep = MakeData(m);
+      mj_forward(m.get(), d_nosleep.get());
+      vector<mjtNum> opt = AsVector(d_nosleep->qacc, m->nv);
+      vector<mjtNum> sm = AsVector(d_nosleep->qacc_smooth, m->nv);
+
+      // give the sleeping heavy box its optimal warmstart and the awake light
+      // box a mildly worse warmstart that loses alone but wins globally
+      m->opt.iterations = 0;
+      m->opt.enableflags |= mjENBL_SLEEP;
+      MjDataPtr d_sleep = MakeData(m);
+      mju_copy(d_sleep->qacc_warmstart, opt.data(), 6);
+      mju_copy(d_sleep->qacc_warmstart + 6, sm.data() + 6, 6);
+      d_sleep->qacc_warmstart[8] =
+          (solver == mjSOL_PGS) ? opt[8] - 1 : sm[8] - 5;
+
+      mj_forward(m.get(), d_sleep.get());
+      ASSERT_EQ(d_sleep->nisland, 1);
+      ASSERT_EQ(d_sleep->nidof, 6);
+      ASSERT_EQ(d_sleep->nv_awake, 6);
+
+      mj_copyData(d_nosleep.get(), m.get(), d_sleep.get());
+      m->opt.enableflags &= ~mjENBL_SLEEP;
+      mj_forward(m.get(), d_nosleep.get());
+      ASSERT_EQ(d_nosleep->nisland, 2);
+      ASSERT_EQ(d_nosleep->nidof, 12);
+
+      EXPECT_NE(d_nosleep->qacc[2], d_nosleep->qacc_smooth[2]);
+      EXPECT_EQ(d_sleep->qacc[8], d_sleep->qacc_smooth[8]);
+      EXPECT_EQ(AsVector(d_sleep->qacc + 6, 6),
+                AsVector(d_nosleep->qacc + 6, 6));
+    }
+  }
+}
+
 static const char* const kEqualityModel = "engine/testdata/sleep/equality.xml";
 
 // Activate equality between sleeping and awake trees, useful under ASAN/MSAN.
@@ -3667,6 +3738,102 @@ TEST_F(SleepTest, WakeIslandCountdownStepSplitAndErrors) {
               HasSubstr("invalid body id 6"));
   EXPECT_THAT(wake_err(m.get(), d.get(), mjOBJ_ACTUATOR, 0),
               HasSubstr("invalid actuator id 0"));
+}
+
+TEST_F(SleepTest, ActuatorEfficiencyJointAndTwoTreeTendon) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body name="solo" sleep="init">
+        <joint name="js" type="slide" axis="1 0 0"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body name="t0" pos="0 1 0" sleep="init">
+        <joint name="j0" type="slide" axis="1 0 0"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body name="t1" pos="0 2 0" sleep="init">
+        <joint name="j1" type="slide" axis="1 0 0"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body name="a0" pos="0 3 0" sleep="allowed">
+        <joint name="ja0" type="slide" axis="1 0 0"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+      <body name="a1" pos="0 4 0" sleep="allowed">
+        <joint name="ja1" type="slide" axis="1 0 0"/>
+        <geom size="0.05" mass="1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="ten_init" frictionloss="0">
+        <joint joint="j0" coef="1"/>
+        <joint joint="j1" coef="-1"/>
+      </fixed>
+      <fixed name="ten_mixed" frictionloss="0">
+        <joint joint="ja0" coef="1"/>
+        <joint joint="ja1" coef="-1"/>
+      </fixed>
+    </tendon>
+    <actuator>
+      <motor name="ms" joint="js" efficiency="0.7 0.5"/>
+      <motor name="mt" tendon="ten_init" efficiency="0.7 0.5"/>
+      <motor name="ma" tendon="ten_mixed" efficiency="0.7 0.5"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  char error[1024] = "";
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  EXPECT_EQ(m->flg_efficiency, 1);
+  MjDataPtr d = MakeData(m);
+
+  int ts = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "solo")];
+  int bt0 = mj_name2id(m.get(), mjOBJ_BODY, "t0");
+  int tt0 = m->body_treeid[bt0];
+  int tt1 = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "t1")];
+  int ta0 = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "a0")];
+  int ta1 = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "a1")];
+
+  // solo, t0, and t1 start asleep; only awake ten_mixed gets a friction row.
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->tree_awake[ts], 0);
+  EXPECT_EQ(d->tree_awake[tt0], 0);
+  EXPECT_EQ(d->tree_awake[tt1], 0);
+  EXPECT_EQ(d->tree_awake[ta0], 1);
+  EXPECT_EQ(d->tree_awake[ta1], 1);
+  EXPECT_EQ(d->nf, 1);
+
+  // Put a1 asleep independently while a0 stays awake: mj_wakeTendon wakes a1
+  // across the zero-base-frictionloss efficiency tendon.
+  d->tree_asleep[ta1] = ta1;
+  mj_updateSleep(m.get(), d.get());
+  ASSERT_EQ(d->tree_awake[ta1], 0);
+  mj_fwdKinematics(m.get(), d.get());
+  EXPECT_EQ(d->tree_awake[ta1], 1);
+  EXPECT_EQ(d->tree_awake[ts], 0);
+  EXPECT_EQ(d->tree_awake[tt0], 0);
+  EXPECT_EQ(d->tree_awake[tt1], 0);
+
+  // t0 and t1 share a sleeping island via ten_init; waking t0 wakes both.
+  EXPECT_EQ(mj_wake(m.get(), d.get(), mjOBJ_BODY, bt0), 2);
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->tree_awake[ts], 0);
+  EXPECT_EQ(d->tree_awake[tt0], 1);
+  EXPECT_EQ(d->tree_awake[tt1], 1);
+  EXPECT_EQ(d->nf, 2);
+
+  // Waking the sleeping joint actuator instantiates its row and applies loss.
+  d->ctrl[0] = 10;
+  EXPECT_EQ(mj_wake(m.get(), d.get(), mjOBJ_ACTUATOR, 0), 1);
+  mj_step(m.get(), d.get());
+  EXPECT_EQ(d->tree_awake[ts], 1);
+  EXPECT_EQ(d->nf, 3);
+  EXPECT_NEAR(d->qacc[m->tree_dofadr[ts]], 7.0, MjTol(1e-6, 1e-3));
 }
 
 }  // namespace

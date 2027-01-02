@@ -30,6 +30,7 @@
 #include "engine/engine_memory.h"
 #include "engine/engine_metric.h"
 #include "engine/engine_sensor.h"
+#include "engine/engine_solver.h"
 #include "engine/engine_support.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
@@ -180,27 +181,33 @@ void mj_invConstraint(const mjModel* m, mjData* d) {
   TM_START;
   int nefc = d->nefc;
 
-  // refresh capstan reference tension from start-of-step smooth tendon forces
+  // refresh capstan reference tension and actuator-efficiency friction bounds
   mj_capstanRefreshTref(m, d);
-
-  // no constraints: clear, return
-  if (!nefc) {
-    mju_zero(d->qfrc_constraint, m->nv);
-    TM_END(mjTIMER_CONSTRAINT);
-    return;
+  if (m->flg_efficiency) {
+    mj_efficiencyRefresh(m, d, NULL);
   }
 
-  mj_markStack(d);
-  mjtNum* jar = mjSTACKALLOC(d, nefc, mjtNum);
+  if (nefc) {
+    mj_markStack(d);
+    mjtNum* jar = mjSTACKALLOC(d, nefc, mjtNum);
 
-  // compute jar = Jac*qacc - aref
-  mj_mulJacVec(m, d, jar, d->qacc);
-  mju_subFrom(jar, d->efc_aref, nefc);
+    // compute jar = Jac*qacc - aref
+    mj_mulJacVec(m, d, jar, d->qacc);
+    mju_subFrom(jar, d->efc_aref, nefc);
 
-  // call update function
-  mj_constraintUpdate(m, d, jar, NULL);
+    // call update function
+    mj_constraintUpdate(m, d, jar, NULL);
 
-  mj_freeStack(d);
+    mj_freeStack(d);
+  } else {
+    mju_zero(d->qfrc_constraint, m->nv);
+  }
+
+  // add stateless matrix-free SPH pressure constraint forces (+J_p^T f_p(d->qacc))
+  if (mj_hasFlexPressure(m) && !mjDISABLED(mjDSBL_CONSTRAINT)) {
+    mj_pressureInvConstraint(m, d);
+  }
+
   TM_END(mjTIMER_CONSTRAINT);
 }
 
@@ -328,7 +335,7 @@ void mj_compareFwdInv(const mjModel* m, mjData* d) {
 
   // clear result, return if no constraints
   d->solver_fwdinv[0] = d->solver_fwdinv[1] = 0;
-  if (!nefc) {
+  if (!nefc && (!mj_hasFlexPressure(m) || mjDISABLED(mjDSBL_CONSTRAINT))) {
     return;
   }
 
@@ -337,7 +344,7 @@ void mj_compareFwdInv(const mjModel* m, mjData* d) {
   mjtNum* qforce = mjSTACKALLOC(d, nv, mjtNum);
   mjtNum* dif = mjSTACKALLOC(d, nv, mjtNum);
   mjtNum* save_qfrc_constraint = mjSTACKALLOC(d, nv, mjtNum);
-  mjtNum* save_efc_force = mjSTACKALLOC(d, nefc, mjtNum);
+  mjtNum* save_efc_force = nefc ? mjSTACKALLOC(d, nefc, mjtNum) : NULL;
 
   // qforce = qfrc_applied + J'*xfrc_applied + qfrc_actuator
   //  should equal result of inverse dynamics
@@ -346,7 +353,9 @@ void mj_compareFwdInv(const mjModel* m, mjData* d) {
 
   // save forward dynamics results that are about to be modified
   mju_copy(save_qfrc_constraint, d->qfrc_constraint, nv);
-  mju_copy(save_efc_force, d->efc_force, nefc);
+  if (nefc) {
+    mju_copy(save_efc_force, d->efc_force, nefc);
+  }
 
   // run inverse dynamics, do not update position and velocity
   mj_inverseSkip(m, d, mjSTAGE_VEL, 1);  // 1: do not recompute sensors and energy
@@ -359,7 +368,9 @@ void mj_compareFwdInv(const mjModel* m, mjData* d) {
 
   // restore forward dynamics results
   mju_copy(d->qfrc_constraint, save_qfrc_constraint, nv);
-  mju_copy(d->efc_force, save_efc_force, nefc);
+  if (nefc) {
+    mju_copy(d->efc_force, save_efc_force, nefc);
+  }
 
   mj_freeStack(d);
 }

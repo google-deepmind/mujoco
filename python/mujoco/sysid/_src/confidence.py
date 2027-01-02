@@ -30,6 +30,16 @@ cluster-jackknife (CR3) intervals with Student-t critical values on
   fallback that only holds when residual memory is much shorter than one slice,
   so this mode always records ``"subwindow_fallback"`` in ``warnings`` and
   checks whether neighboring slices remain positively correlated.
+
+:func:`paired_error_test` tests whether one model's squared error is lower than
+another's on the same held-out samples. With at least ``min_clusters``
+trajectories it runs a paired Student-t test across whole sequences
+(``method="sequence_t"``), capturing both within-sequence autocorrelation and
+trajectory-to-trajectory variation. With fewer trajectories it falls back to a
+fixed-b Bartlett Diebold-Mariano test (Kiefer and Vogelsang, 2005;
+``method="fixed_b_dm"``) comparing the models on those specific trajectories,
+which requires clips much longer (roughly 10x) than the error's correlation
+time to stay calibrated.
 """
 
 from collections.abc import Sequence
@@ -43,8 +53,29 @@ import scipy.special
 _GRADIENT_COS_TOL = 1e-2
 _SUBWIN_LAG1_TOL = 0.3
 _LEVERAGE_SINGULAR_TOL = 1e-6
+_BARTLETT_SATURATION_TOL = 1.0 / 3.0
+
+# Two-sided 95% Kiefer-Vogelsang fixed-b Bartlett critical values.
+_KV_B = np.array(
+    [0.0, 0.01, 0.02, 0.05, 0.08, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50]
+)
+_KV_CRIT_95 = np.array([
+    1.960,
+    1.971,
+    2.002,
+    2.081,
+    2.162,
+    2.217,
+    2.369,
+    2.526,
+    2.677,
+    2.829,
+    3.138,
+    3.449,
+])
 
 IntervalMethod = Literal["sequence_cr3", "subwindow_cr3"]
+PairedTestMethod = Literal["sequence_t", "fixed_b_dm"]
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -406,5 +437,205 @@ def calculate_robust_intervals(
       n_clusters=n_clusters,
       cov=cov,
       effective_clusters=effective_clusters,
+      warnings=tuple(warnings_list),
+  )
+
+
+@dataclasses.dataclass(frozen=True)
+class PairedErrorTest:
+  """Result of a paired squared-error comparison between two models.
+
+  Attributes:
+    stat: Test statistic (positive when model B has lower squared error).
+    crit: Two-sided 5% critical value, or ``None`` when data are insufficient.
+    b_better: True when model B is significantly better at the 5% level.
+    a_better: True when model A is significantly better at the 5% level.
+    mean_diff: Sample-weighted mean squared-error difference
+      ``mean(e_a^2) - mean(e_b^2)`` (positive when B has lower error; ``0.0``
+      when there are no samples).
+    method: ``"sequence_t"`` (paired Student-t test across whole sequences) or
+      ``"fixed_b_dm"`` (fixed-b Bartlett Diebold-Mariano fallback for fewer
+      than ``min_clusters`` sequences).
+    warnings: Machine-readable diagnostic codes flagging degraded assumptions
+      (e.g. ``"insufficient_data"``, ``"few_sequences"``,
+      ``"concentrated_samples"``, ``"strongly_correlated"``). Note that the
+      absence of ``"strongly_correlated"`` does not guarantee a clip is long
+      enough relative to its correlation time (it can miss very short
+      autocorrelated clips and never fires on constant loss differences);
+      ``"few_sequences"`` still marks ``is_reliable`` false in those cases.
+  """
+
+  stat: float
+  crit: float | None
+  b_better: bool
+  a_better: bool
+  mean_diff: float
+  method: PairedTestMethod
+  warnings: tuple[str, ...] = ()
+
+  @property
+  def is_reliable(self) -> bool:
+    """True when no reliability warnings were triggered."""
+    return not self.warnings
+
+
+def _fixedb_crit_95(b: float) -> float:
+  """Two-sided 95% fixed-b Bartlett critical value for bandwidth ratio ``b``."""
+  return float(np.interp(np.clip(b, 0.0, _KV_B[-1]), _KV_B, _KV_CRIT_95))
+
+
+def _bartlett_variance(x: np.ndarray, lag: int) -> float:
+  """Bartlett-weighted sum of autocovariances of a 1-D series (unscaled)."""
+  n = x.size
+  lag = min(lag, n - 1)
+  if lag <= 0:
+    return float(x @ x)
+  nfft = 1 << (n + lag).bit_length()
+  spectrum = np.fft.rfft(x, nfft)
+  acov = np.fft.irfft(spectrum * np.conj(spectrum), nfft)[: lag + 1]
+  weights = 1.0 - np.arange(1, lag + 1) / (lag + 1.0)
+  return float(acov[0] + 2.0 * weights @ acov[1:])
+
+
+def _loss_diff(
+    errors_a: Sequence[np.ndarray], errors_b: Sequence[np.ndarray]
+) -> list[np.ndarray]:
+  """Per-sample ``mean_j(e_a^2) - mean_j(e_b^2)`` for ``(N, J)`` errors."""
+  if isinstance(errors_a, np.ndarray) or isinstance(errors_b, np.ndarray):
+    raise ValueError(
+        "errors_a and errors_b must be sequences of per-sequence arrays, not "
+        "bare ndarrays (pass [e] for a single sequence)."
+    )
+  if len(errors_a) != len(errors_b):
+    raise ValueError("errors_a and errors_b must have the same length.")
+  out = []
+  for a_raw, b_raw in zip(errors_a, errors_b):
+    a = np.asarray(a_raw, dtype=np.float64)
+    b = np.asarray(b_raw, dtype=np.float64)
+    if a.ndim not in (1, 2) or b.ndim not in (1, 2):
+      raise ValueError(
+          f"Error arrays must be 1D or 2D, got shapes {a.shape} and {b.shape}."
+      )
+    a = a[:, None] if a.ndim == 1 else a
+    b = b[:, None] if b.ndim == 1 else b
+    if a.shape != b.shape:
+      raise ValueError(f"Shape mismatch: {a.shape} vs {b.shape}.")
+    if a.shape[1] == 0:
+      raise ValueError("Error arrays must have at least one channel.")
+    if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
+      raise ValueError("errors_a and errors_b must contain only finite values.")
+    if a.shape[0] > 0:
+      out.append(np.mean(a**2, axis=1) - np.mean(b**2, axis=1))
+  return out
+
+
+def paired_error_test(
+    errors_a: Sequence[np.ndarray],
+    errors_b: Sequence[np.ndarray],
+    *,
+    bandwidth: float = 0.2,
+    min_clusters: int = 5,
+) -> PairedErrorTest:
+  """Paired test of whether one model's squared error is lower than another's.
+
+  When at least ``min_clusters`` non-empty sequences are provided, treats each
+  whole trajectory as an independent cluster (``method="sequence_t"``) and runs
+  a cluster-robust paired Student-t test on per-sequence loss differences. With
+  fewer sequences, falls back to a fixed-b Bartlett Diebold-Mariano test
+  (``method="fixed_b_dm"``), which compares the models on those specific
+  trajectories and requires clips roughly 10x longer than the error's
+  correlation time to stay calibrated.
+
+  Args:
+    errors_a: Model A errors per sequence, each ``(N, J)`` (or 1-D ``(N,)`` for
+      a single channel). Pass 2-D ``(N, J)`` arrays rather than flat ``(N * J,)``
+      residuals from :func:`build_residual_fn` (e.g. reshape to ``(-1, J)`` or
+      compute ``pred.data - measured.data``) so channels are not interleaved
+      along the time axis. Because squared errors are averaged across channels,
+      normalize channels first when mixing units (e.g. positions and velocities)
+      so one channel does not dominate.
+    errors_b: Model B errors on the same samples, matching ``errors_a``.
+    bandwidth: Bartlett bandwidth as a fraction of each sequence's length in
+      ``"fixed_b_dm"`` mode (must be in ``(0, 0.5]``).
+    min_clusters: Fewest non-empty sequences to use as whole-sequence clusters
+      in ``"sequence_t"`` mode (must be >= 2).
+
+  Returns:
+    A :class:`PairedErrorTest` with test statistic, 5% two-sided critical value,
+    significance flags, mean squared-error difference, method, and warnings.
+
+  Raises:
+    ValueError: If ``errors_a`` or ``errors_b`` is a bare ``ndarray``, or if
+      shapes, finiteness, ``bandwidth``, or ``min_clusters`` are invalid.
+  """
+  if not (math.isfinite(bandwidth) and 0.0 < bandwidth <= _KV_B[-1]):
+    raise ValueError(
+        f"bandwidth must be finite and in (0, {_KV_B[-1]}], got {bandwidth}."
+    )
+  if min_clusters < 2:
+    raise ValueError(f"min_clusters must be >= 2, got {min_clusters}.")
+  d_seqs = _loss_diff(errors_a, errors_b)
+  n_seq = len(d_seqs)
+  n = sum(d.size for d in d_seqs)
+  method: PairedTestMethod = (
+      "sequence_t" if n_seq >= min_clusters else "fixed_b_dm"
+  )
+  d_bar = float(sum(d.sum() for d in d_seqs) / n) if n > 0 else 0.0
+  if n < 2:
+    return PairedErrorTest(
+        stat=0.0,
+        crit=None,
+        b_better=False,
+        a_better=False,
+        mean_diff=d_bar,
+        method=method,
+        warnings=("insufficient_data",),
+    )
+
+  warnings_list: list[str] = []
+
+  if method == "sequence_t":
+    # CR3 leave-one-cluster-out jackknife variance (exact paired-t for equal
+    # lengths, and avoids leverage collapse when one sequence dominates).
+    cluster_scores = [float(np.sum(d - d_bar)) for d in d_seqs]
+    var = ((n_seq - 1.0) / n_seq) * sum(
+        (u / (n - d.size)) ** 2 for u, d in zip(cluster_scores, d_seqs)
+    )
+    se = math.sqrt(max(var, 0.0))
+    crit = -float(scipy.special.stdtrit(float(n_seq - 1), 0.025))
+    eff_clusters = 1.0 / sum((d.size / n) ** 2 for d in d_seqs)
+    if eff_clusters < 2.0:
+      warnings_list.append("concentrated_samples")
+  else:
+    warnings_list.append("few_sequences")
+    # Floor ensures lag <= 0.5 * d.size for every sequence, so b_eff <= 0.5.
+    lags = [min(d.size - 1, max(1, int(bandwidth * d.size))) for d in d_seqs]
+    if all(lag == 0 for lag in lags):
+      # All sequences have length 1: use exact small-sample paired Student-t.
+      ss = sum((float(d[0]) - d_bar) ** 2 for d in d_seqs)
+      se = math.sqrt(max(ss / (n * (n - 1.0)), 0.0))
+      crit = -float(scipy.special.stdtrit(float(n - 1), 0.025))
+    else:
+      centered = [d - d_bar for d in d_seqs]
+      meat = sum(_bartlett_variance(c, lag) for c, lag in zip(centered, lags))
+      se = math.sqrt(max(meat, 0.0)) / n
+      # Length-weighted bandwidth ratio, exact for unequal sequence lengths.
+      b_eff = sum(d.size * lag for d, lag in zip(d_seqs, lags)) / n**2
+      crit = _fixedb_crit_95(b_eff)
+      ss = sum(float(np.dot(c, c)) for c in centered)
+      if ss > 0.0 and meat / ss > 1.0 + _BARTLETT_SATURATION_TOL * b_eff * n:
+        warnings_list.append("strongly_correlated")
+
+  if se <= 1e-300:
+    stat = 0.0 if d_bar == 0.0 else math.copysign(math.inf, d_bar)
+  else:
+    stat = d_bar / se
+  return PairedErrorTest(
+      stat=stat,
+      crit=crit,
+      b_better=bool(stat > crit),
+      a_better=bool(stat < -crit),
+      mean_diff=d_bar,
+      method=method,
       warnings=tuple(warnings_list),
   )

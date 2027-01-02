@@ -2341,9 +2341,10 @@ mjtNum mju_sign(mjtNum x) {
 }
 
 
-// round to nearest integer
+// round to nearest integer; return 0 if x is NaN
 int mju_round(mjtNum x) {
   double d = (double)x;
+  if (d != d) return 0;
   if (d > INT_MAX) return INT_MAX;
   if (d < INT_MIN) return INT_MIN;
   return (int)round(d);

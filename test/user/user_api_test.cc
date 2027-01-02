@@ -216,6 +216,124 @@ TEST_F(MujocoTest, AttachAndChildDeletion) {
   mj_deleteSpec(parent_spec);
 }
 
+TEST_F(MujocoTest, DeleteParentBeforeChildInvalidatesAttachedFrame) {
+  mjSpec* child = mj_makeSpec();
+  mjsBody* child_world = mjs_findBody(child, "world");
+  mjsFrame* frame = mjs_addFrame(child_world, nullptr);
+  mjsGeom* geom = mjs_addGeom(child_world, nullptr);
+
+  mjSpec* parent = mj_makeSpec();
+  mjsBody* parent_world = mjs_findBody(parent, "world");
+  mjsFrame* parent_frame = mjs_addFrame(parent_world, nullptr);
+  ASSERT_THAT(mjs_attach(parent_frame->element, frame->element, "p_", ""),
+              NotNull())
+      << mjs_getError(parent);
+
+  // Deleting parent leaves frame alive in child's list with a null model
+  // handle.
+  mj_deleteSpec(parent);
+
+  mjsElement* found = mjs_firstElement(child, mjOBJ_FRAME);
+  ASSERT_EQ(found, frame->element);
+  EXPECT_EQ(mjs_getSpec(found), nullptr);
+  EXPECT_EQ(mjs_getOriginSpec(found), nullptr);
+  EXPECT_EQ(mjs_getCompiler(found), nullptr);
+  EXPECT_EQ(mjs_getDefault(found), nullptr);
+  EXPECT_EQ(mjs_setName(found, "renamed"), -1);
+  EXPECT_EQ(mjs_setFrame(geom->element, frame), -1);
+  EXPECT_EQ(mjs_delete(child, found), -1);
+
+  mjSpec* other = mj_makeSpec();
+  mjsBody* other_world = mjs_findBody(other, "world");
+  EXPECT_EQ(mjs_attach(other_world->element, found, "", ""), nullptr);
+  EXPECT_STREQ(mjs_getError(other),
+               "Error: Child element is not attached to a live spec.");
+
+  mjSpec* copy = mj_copySpec(child);
+  EXPECT_THAT(copy, NotNull());
+  mj_deleteSpec(copy);
+  mj_deleteSpec(other);
+  mj_deleteSpec(child);
+}
+
+TEST_F(MujocoTest, DeleteParentInvalidatesBodyRemovedBeforeTeardown) {
+  mjSpec* child = mj_makeSpec();
+  mjsBody* outer = mjs_addBody(mjs_findBody(child, "world"), nullptr);
+  mjsBody* body = mjs_addBody(outer, nullptr);
+
+  mjSpec* parent = mj_makeSpec();
+  mjsFrame* parent_frame = mjs_addFrame(mjs_findBody(parent, "world"), nullptr);
+  mjsElement* attached =
+      mjs_attach(parent_frame->element, body->element, "p_", "");
+  ASSERT_THAT(attached, NotNull()) << mjs_getError(parent);
+
+  // Remove body from parent before deleting parent; child still holds a ref.
+  ASSERT_EQ(mjs_delete(parent, attached), 0) << mjs_getError(parent);
+  mj_deleteSpec(parent);
+
+  EXPECT_EQ(mjs_getSpec(body->element), nullptr);
+  EXPECT_EQ(mjs_addGeom(body, nullptr), nullptr);
+  EXPECT_EQ(mjs_adoptInertial(body, nullptr), -1);
+  mjsBody* body_ptr = body;
+  EXPECT_EQ(mjs_bodyToFrame(&body_ptr), nullptr);
+  EXPECT_EQ(body_ptr, body);
+
+  // Attaching the unattached outer body by reference still rejects the moved
+  // (now orphaned) descendant.
+  mjSpec* other = mj_makeSpec();
+  mjsFrame* other_frame = mjs_addFrame(mjs_findBody(other, "world"), nullptr);
+  EXPECT_EQ(mjs_attach(other_frame->element, outer->element, "o_", ""),
+            nullptr);
+
+  mj_deleteSpec(other);
+  mj_deleteSpec(child);
+}
+
+TEST_F(MujocoTest, ModelAndDefaultElementsHandledSafelyInElementApis) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsFrame* frame = mjs_addFrame(world, nullptr);
+  mjsDefault* def = mjs_addDefault(spec, "sub", nullptr);
+  mjsElement* model_el = spec->element;
+  mjsElement* def_el = def->element;
+  int payload = 42;
+
+  for (mjsElement* el : {model_el, def_el}) {
+    EXPECT_EQ(mjs_getSpec(el), spec);
+    EXPECT_EQ(mjs_getOriginSpec(el), nullptr);
+    EXPECT_EQ(mjs_getCompiler(el), nullptr);
+    EXPECT_EQ(mjs_getDefault(el), nullptr);
+    EXPECT_EQ(mjs_getParent(el), nullptr);
+    EXPECT_EQ(mjs_getFrame(el), nullptr);
+    EXPECT_EQ(mjs_setFrame(el, frame), -1);
+    EXPECT_EQ(mjs_getId(el), -1);
+    mjs_setDefault(el, def);
+    mjs_setUserValue(el, "k", &payload);
+    EXPECT_EQ(mjs_getUserValue(el, "k"), nullptr);
+    mjs_deleteUserValue(el, "k");
+    EXPECT_EQ(mjs_nextElement(spec, el), nullptr);
+    EXPECT_EQ(mjs_nextChild(world, el, /*recurse=*/0), nullptr);
+    EXPECT_EQ(mjs_attach(el, frame->element, "p_", ""), nullptr);
+  }
+
+  EXPECT_EQ(mjs_attach(world->element, def_el, "p_", ""), nullptr);
+  EXPECT_EQ(mjs_getName(model_el), nullptr);
+  EXPECT_EQ(mjs_setName(model_el, "renamed"), -1);
+  EXPECT_STREQ(mjs_getString(spec->modelname), "MuJoCo Model");
+
+  // Defaults keep supporting mjs_getName / mjs_setName.
+  ASSERT_THAT(mjs_getName(def_el), NotNull());
+  EXPECT_EQ(*mjs_getName(def_el), "sub");
+  EXPECT_EQ(mjs_setName(def_el, "sub2"), 0);
+  EXPECT_EQ(*mjs_getName(def_el), "sub2");
+
+  // Refcount helpers dispatch mjOBJ_MODEL to mjCModel::AddRef / Release.
+  _mjPRIVATE_addRefElement(model_el);
+  mj_deleteSpec(spec);
+  EXPECT_STREQ(mjs_getString(spec->modelname), "MuJoCo Model");
+  _mjPRIVATE_releaseElement(model_el);
+}
+
 TEST_F(MujocoTest, OriginSpecInvariantToAttachment) {
   mjSpec* child_spec = mj_makeSpec();
   mjsBody* child_world = mjs_findBody(child_spec, "world");
@@ -433,7 +551,7 @@ TEST_F(MujocoTest, SetToDCMotorNullable) {
 
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, resistance, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, nullptr, 0);
+                       nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->gainprm[0], 2.0);
   EXPECT_EQ(actuator->gainprm[1], 0.05);
@@ -455,7 +573,7 @@ TEST_F(MujocoTest, SetToDCMotorDeriveKe) {
 
   const char* err =
       mjs_setToDCMotor(actuator, nullptr, resistance, nominal, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, 0);
+                       nullptr, nullptr, nullptr, nullptr, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->gainprm[0], 2.0);
   EXPECT_NEAR(actuator->gainprm[1], 0.12, 1e-5);
@@ -474,7 +592,7 @@ TEST_F(MujocoTest, SetToDCMotorFull) {
 
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, resistance, nullptr, saturation,
-                       nullptr, nullptr, controller, nullptr, nullptr, 0);
+                       nullptr, nullptr, controller, nullptr, nullptr, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->gainprm[0], 2.0);   // resistance
   EXPECT_EQ(actuator->gainprm[1], 0.05);  // K
@@ -499,7 +617,7 @@ TEST_F(MujocoTest, SetToDCMotorLuGre) {
 
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, resistance, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, lugre, 0);
+                       nullptr, nullptr, nullptr, nullptr, lugre, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->dynprm[5], 100.0);  // stiffness
   EXPECT_EQ(actuator->dynprm[6], 1.0);    // damping
@@ -518,26 +636,26 @@ TEST_F(MujocoTest, SetToDCMotorPassiveZeroMotorconst) {
   double motorconst[2] = {0, 0};
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, 2.0, nullptr, nullptr, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE);
+                       nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->gainprm[1], 0);
 
   // a driven motor needs a positive motor constant
   err = mjs_setToDCMotor(actuator, motorconst, 2.0, nullptr, nullptr, nullptr,
-                         nullptr, nullptr, nullptr, nullptr, 0);
+                         nullptr, nullptr, nullptr, nullptr, 0, 0);
   EXPECT_THAT(err, HasSubstr("motor constant K must be positive"));
 
   // negative motor constants are rejected
   double negative[2] = {0.05, -0.05};
   err = mjs_setToDCMotor(actuator, negative, 2.0, nullptr, nullptr, nullptr,
-                         nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE);
+                         nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE, 0);
   EXPECT_THAT(err, HasSubstr("motor constants must be non-negative"));
 
   // a current limit on a passive motor with zero motor constant is rejected
   double saturation[3] = {0, 2.0, 0};
   err =
       mjs_setToDCMotor(actuator, motorconst, 2.0, nullptr, saturation, nullptr,
-                       nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE);
+                       nullptr, nullptr, nullptr, nullptr, mjINPUT_NONE, 0);
   EXPECT_THAT(err,
               HasSubstr("current limit requires a positive motor constant"));
 
@@ -553,12 +671,46 @@ TEST_F(MujocoTest, SetToDCMotorThermalTimeconst) {
   double thermal[6] = {2.0, 5.0, 4.0, 0, 0, 25.0};
   const char* err =
       mjs_setToDCMotor(actuator, motorconst, 2.0, nullptr, nullptr, nullptr,
-                       nullptr, nullptr, thermal, nullptr, 0);
+                       nullptr, nullptr, thermal, nullptr, 0, 0);
   EXPECT_STREQ(err, "");
   EXPECT_EQ(actuator->dynprm[2], 2.0);   // resistance
   EXPECT_EQ(actuator->dynprm[3], 2.0);   // capacitance
   EXPECT_EQ(actuator->dynprm[4], 25.0);  // ambient
   EXPECT_EQ(actuator->actdim, 1);
+
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, SetToDCMotorIronSat) {
+  mjSpec* spec = mj_makeSpec();
+  mjsActuator* actuator = mjs_addActuator(spec, 0);
+
+  double motorconst[2] = {0.105, 0.105};
+  double sat_current[3] = {0, 20.4, 0};
+  const double tau_sat = 2.44;
+  const char* err =
+      mjs_setToDCMotor(actuator, motorconst, 1.0, nullptr, sat_current, nullptr,
+                       nullptr, nullptr, nullptr, nullptr, 0, tau_sat);
+  EXPECT_STREQ(err, "");
+  EXPECT_EQ(actuator->gainprm[8], tau_sat);
+  EXPECT_EQ(actuator->gainprm[9], 0);
+  EXPECT_EQ(actuator->actdim, 0);
+  const double expected_tau = tau_sat * std::tanh(0.105 * 20.4 / tau_sat);
+  EXPECT_NEAR(actuator->forcerange[0], -expected_tau, 1e-12);
+  EXPECT_NEAR(actuator->forcerange[1], expected_tau, 1e-12);
+
+  // Explicit torque limit takes precedence over current limit.
+  double sat_both[3] = {1.5, 20.4, 0};
+  err = mjs_setToDCMotor(actuator, motorconst, 1.0, nullptr, sat_both, nullptr,
+                         nullptr, nullptr, nullptr, nullptr, 0, tau_sat);
+  EXPECT_STREQ(err, "");
+  EXPECT_EQ(actuator->forcerange[0], -1.5);
+  EXPECT_EQ(actuator->forcerange[1], 1.5);
+
+  // Negative ironsat is rejected.
+  err = mjs_setToDCMotor(actuator, motorconst, 1.0, nullptr, nullptr, nullptr,
+                         nullptr, nullptr, nullptr, nullptr, 0, -0.5);
+  EXPECT_THAT(err, HasSubstr("ironsat"));
 
   mj_deleteSpec(spec);
 }
@@ -1402,6 +1554,45 @@ TEST_F(MujocoTest, SetNameDetectsRepeatedNamesFromXML) {
   EXPECT_EQ(mjs_setName(body->element, "box2"), 0);
 
   mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, DeleteWorldBodyAndSpecRejected) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  ASSERT_THAT(world, NotNull());
+
+  EXPECT_EQ(mjs_delete(spec, world->element), -1);
+  EXPECT_STREQ(mjs_getError(spec), "Error: the world body cannot be deleted");
+
+  EXPECT_EQ(mjs_delete(spec, spec->element), -1);
+  EXPECT_STREQ(mjs_getError(spec), "Error: model spec cannot be deleted");
+
+  EXPECT_EQ(mjs_findBody(spec, "world"), world);
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, RenameWorldBodyRejected) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  ASSERT_THAT(world, NotNull());
+
+  EXPECT_EQ(mjs_setName(world->element, "other"), -1);
+  EXPECT_STREQ(mjs_getError(spec), "Error: the world body cannot be renamed");
+  EXPECT_STREQ(mjs_getString(mjs_getName(world->element)), "world");
+
+  EXPECT_EQ(mjs_setName(world->element, ""), -1);
+  EXPECT_STREQ(mjs_getString(mjs_getName(world->element)), "world");
+
+  EXPECT_EQ(mjs_setName(world->element, "world"), 0);
+
+  mjsBody* child = mjs_addBody(world, nullptr);
+  EXPECT_EQ(mjs_setName(child->element, "world"), -1);
+  EXPECT_STREQ(mjs_getError(spec), "Error: repeated name 'world' in body");
+
   mj_deleteSpec(spec);
 }
 
@@ -4370,6 +4561,63 @@ TEST_F(MujocoTest, BodyToFrameWorld) {
   EXPECT_THAT(mjs_bodyToFrame(&world), IsNull());
   EXPECT_THAT(world, NotNull());
   EXPECT_THAT(mjs_getError(spec), HasSubstr("world body"));
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, BodyToFrameInvalidKeyframe) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsBody* child = mjs_addBody(world, nullptr);
+  mjs_setName(child->element, "child");
+  mjsKey* key = mjs_addKey(spec);
+  double qvel = 1.0;
+  mjs_setDouble(key->qvel, &qvel, 1);
+
+  EXPECT_THAT(mjs_bodyToFrame(&child), IsNull());
+  EXPECT_THAT(child, NotNull());
+  EXPECT_EQ(mjs_findBody(spec, "child"), child);
+  EXPECT_THAT(mjs_firstElement(spec, mjOBJ_FRAME), IsNull());
+  EXPECT_THAT(mjs_getError(spec), HasSubstr("invalid qvel size"));
+
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, BodyToFramePreservesSiblingKeyframeOrder) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsBody* parent = mjs_addBody(world, nullptr);
+
+  mjsBody* sib = mjs_addBody(parent, nullptr);
+  mjsJoint* js = mjs_addJoint(sib, nullptr);
+  js->type = mjJNT_HINGE;
+  mjs_setName(js->element, "js");
+  mjsGeom* gs = mjs_addGeom(sib, nullptr);
+  gs->size[0] = 0.1;
+
+  mjsBody* child = mjs_addBody(parent, nullptr);
+  mjsJoint* jc = mjs_addJoint(child, nullptr);
+  jc->type = mjJNT_HINGE;
+  mjs_setName(jc->element, "jc");
+  mjsGeom* gc = mjs_addGeom(child, nullptr);
+  gc->size[0] = 0.1;
+
+  mjsKey* key = mjs_addKey(spec);
+  double qpos[2] = {1.0, 2.0};
+  mjs_setDouble(key->qpos, qpos, 2);
+
+  ASSERT_THAT(mjs_bodyToFrame(&child), NotNull()) << mjs_getError(spec);
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+
+  int js_id = mj_name2id(model, mjOBJ_JOINT, "js");
+  int jc_id = mj_name2id(model, mjOBJ_JOINT, "jc");
+  ASSERT_GE(js_id, 0);
+  ASSERT_GE(jc_id, 0);
+  EXPECT_LT(model->jnt_qposadr[jc_id], model->jnt_qposadr[js_id]);
+  EXPECT_MJTNUM_EQ(model->key_qpos[model->jnt_qposadr[js_id]], 1.0);
+  EXPECT_MJTNUM_EQ(model->key_qpos[model->jnt_qposadr[jc_id]], 2.0);
+
+  mj_deleteModel(model);
   mj_deleteSpec(spec);
 }
 
@@ -8633,6 +8881,29 @@ TEST_F(MujocoTest, DetachDefault) {
   EXPECT_THAT(main, NotNull());
 
   mj_deleteVFS(vfs.get());
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, AddDefaultRejectsEmptyName) {
+  mjSpec* spec = mj_makeSpec();
+  mjsDefault* main = mjs_getSpecDefault(spec);
+  EXPECT_THAT(mjs_addDefault(spec, "", nullptr), IsNull());
+  EXPECT_THAT(mjs_addDefault(spec, "", main), IsNull());
+  EXPECT_THAT(mjs_findDefault(spec, ""), IsNull());
+
+  mjsDefault* valid = mjs_addDefault(spec, "valid", main);
+  ASSERT_THAT(valid, NotNull());
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  std::string xml = SaveAndReadXml(spec);
+  EXPECT_THAT(xml, HasSubstr("class=\"valid\""));
+  std::array<char, 256> error = {};
+  mjSpec* parsed = mj_parseXMLString(xml.c_str(), nullptr, error.data(),
+                                     static_cast<int>(error.size()));
+  EXPECT_THAT(parsed, NotNull()) << error.data();
+
+  mj_deleteSpec(parsed);
+  mj_deleteModel(model);
   mj_deleteSpec(spec);
 }
 

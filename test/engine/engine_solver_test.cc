@@ -15,6 +15,7 @@
 // Tests for engine/engine_solver.c
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -638,6 +639,139 @@ TEST_F(SolverTest, WarmstartZeroIterationsIslands) {
   ASSERT_NE(island1, island2);
   EXPECT_EQ(data->solver_niter[island1], 0);
   EXPECT_GT(data->solver_niter[island2], 0);
+}
+
+// warmstart compares costs independently per island and excludes unconstrained
+// dofs from the Gauss term
+TEST_F(SolverTest, WarmstartSelectedPerIsland) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1"/>
+      <body pos="-0.5 0 0.095">
+        <freejoint/>
+        <geom type="box" size="0.1 0.1 0.1" mass="100"/>
+      </body>
+      <body pos="0.5 0 0.045">
+        <freejoint/>
+        <geom type="box" size="0.06 0.08 0.05" mass="0.1"/>
+      </body>
+      <body pos="0 0 2">
+        <freejoint/>
+        <geom size="0.05" mass="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  int nv = model->nv;
+  ASSERT_EQ(nv, 18);
+
+  for (mjtIntegrator integrator : {mjINT_EULER, mjINT_DISCRETE}) {
+    for (mjtSolver solver : {mjSOL_NEWTON, mjSOL_CG, mjSOL_PGS}) {
+      for (mjtJacobian jacobian : {mjJAC_DENSE, mjJAC_SPARSE}) {
+        SCOPED_TRACE(testing::Message()
+                     << "integrator=" << integrator << " solver=" << solver
+                     << " jacobian=" << jacobian);
+        model->opt.integrator = integrator;
+        model->opt.solver = solver;
+        model->opt.jacobian = jacobian;
+        model->opt.iterations = 100;
+        model->opt.disableflags &= ~mjDSBL_ISLAND;
+        mj_resetData(model.get(), data.get());
+        mj_forward(model.get(), data.get());
+        ASSERT_EQ(data->nisland, 2);
+        ASSERT_EQ(data->nidof, 12);
+
+        std::vector<mjtNum> opt = AsVector(data->qacc, nv);
+        std::vector<mjtNum> sm = AsVector(data->qacc_smooth, nv);
+        std::vector<mjtNum> opt0(opt.begin(), opt.begin() + 6);
+        std::vector<mjtNum> sm1(sm.begin() + 6, sm.begin() + 12);
+        std::vector<mjtNum> sm_free(sm.begin() + 12, sm.end());
+
+        model->opt.iterations = 0;
+        auto set_warmstart = [&](mjtNum box1_az) {
+          mju_copy(data->qacc_warmstart, opt.data(), 6);
+          mju_copy(data->qacc_warmstart + 6, sm.data() + 6, 12);
+          data->qacc_warmstart[8] = box1_az;
+        };
+
+        // Mildly bad island 1: monolithic keeps both, per-island keeps only 0.
+        mjtNum mild_az = (solver == mjSOL_PGS) ? opt[8] - 1 : sm[8] - 5;
+        set_warmstart(mild_az);
+        model->opt.disableflags |= mjDSBL_ISLAND;
+        mj_forward(model.get(), data.get());
+        ASSERT_NE(data->qacc[2], sm[2]);
+        ASSERT_NE(data->qacc[8], sm[8]);
+        std::vector<mjtNum> kept0 =
+            (solver == mjSOL_PGS) ? AsVector(data->qacc, 6) : opt0;
+
+        auto check_split = [&](const std::vector<int>* expected_state) {
+          model->opt.disableflags &= ~mjDSBL_ISLAND;
+          mj_forward(model.get(), data.get());
+          ASSERT_EQ(data->nisland, 2);
+          ASSERT_EQ(data->nidof, 12);
+          int isl0 = data->dof_island[0];
+          int isl1 = data->dof_island[6];
+          ASSERT_GE(isl0, 0);
+          ASSERT_GE(isl1, 0);
+          ASSERT_NE(isl0, isl1);
+          EXPECT_EQ(data->dof_island[12], -1);
+          EXPECT_EQ(AsVector(data->qacc, 6), kept0);
+          EXPECT_EQ(AsVector(data->qacc + 6, 6), sm1);
+          EXPECT_EQ(AsVector(data->qacc + 12, 6), sm_free);
+          if (solver == mjSOL_PGS) {
+            bool any_nonzero0 = false;
+            for (int e = 0; e < data->nefc; ++e) {
+              if (data->efc_island[e] == isl0) {
+                any_nonzero0 = any_nonzero0 || (data->efc_force[e] != 0);
+              } else if (data->efc_island[e] == isl1) {
+                EXPECT_EQ(data->efc_force[e], 0) << "efc " << e;
+              }
+            }
+            EXPECT_TRUE(any_nonzero0);
+          } else if (expected_state) {
+            EXPECT_EQ(AsVector(data->efc_state, data->nefc), *expected_state);
+          }
+        };
+        check_split(nullptr);
+
+        // Hugely bad island 1: monolithic drops both, per-island keeps 0.
+        set_warmstart(sm[8] - 10000);
+        model->opt.disableflags |= mjDSBL_ISLAND;
+        mj_forward(model.get(), data.get());
+        ASSERT_EQ(data->qacc[2], sm[2]);
+        ASSERT_EQ(data->qacc[8], sm[8]);
+        std::vector<int> smooth_state = AsVector(data->efc_state, data->nefc);
+        check_split(&smooth_state);
+
+        // Single island with unconstrained dofs (nidof < nv): a huge warmstart
+        // on the free body must not reject island 0's primal warmstart.
+        if (solver != mjSOL_PGS) {
+          data->qpos[9] = 2;
+          mju_copy(data->qacc_warmstart, opt.data(), 6);
+          mju_copy(data->qacc_warmstart + 6, sm.data() + 6, 12);
+          data->qacc_warmstart[14] = sm[14] + 100000;
+
+          model->opt.disableflags |= mjDSBL_ISLAND;
+          mj_forward(model.get(), data.get());
+          ASSERT_EQ(data->qacc[2], sm[2]);
+
+          model->opt.disableflags &= ~mjDSBL_ISLAND;
+          mj_forward(model.get(), data.get());
+          ASSERT_EQ(data->nisland, 1);
+          ASSERT_EQ(data->nidof, 6);
+          EXPECT_EQ(AsVector(data->qacc, 6), opt0);
+          EXPECT_EQ(AsVector(data->qacc + 6, 12),
+                    AsVector(data->qacc_smooth + 6, 12));
+        }
+      }
+    }
+  }
 }
 
 // tolerance == 0 disables early termination, including the Newton decrement
@@ -3765,6 +3899,646 @@ TEST_F(SolverTest, CapstanCostDifSameFace) {
     EXPECT_TRUE(std::isfinite(d->qacc[1])) << solver;
     EXPECT_LT(std::abs(d->qacc[1]), 120.0) << solver;
   }
+}
+
+TEST_F(SolverTest, FluidPrimalMomentumForceBalanceInverseAndUnilateral) {
+  // 3x3x3 dim=0 fluid cloud in zero gravity compressed via qpos to 0.8x
+  // spacing: verify linear/angular momentum conservation, exact force balance
+  // M*qacc = qfrc_smooth + qfrc_constraint, exact mj_inverse / solver_fwdinv,
+  // solver diagnostics, opt.iterations == 0, and unilateral zero-tension
+  // behavior when expanded.
+  static constexpr char kCompressedXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0" integrator="discrete"
+            iterations="100" tolerance="1e-10"/>
+    <worldbody>
+      <flexcomp name="water" type="grid" dim="0" count="3 3 3"
+                spacing="0.02 0.02 0.02" radius="0.01" mass="0.216">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec =
+      mj_parseXMLString(kCompressedXml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjsFlex* flex = mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "water"));
+  ASSERT_THAT(flex, NotNull());
+  flex->restdensity = 1000.0;
+  MjModelPtr m(mj_compile(spec, nullptr));
+  mj_deleteSpec(spec);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+
+  // Compress the cloud to 0.8x nominal spacing (rho > rho0).
+  for (int i = 0; i < m->flex_vertnum[0]; i++) {
+    int b = m->flex_vertbodyid[i];
+    int qa = m->jnt_qposadr[m->body_jntadr[b]];
+    for (int c = 0; c < 3; c++) {
+      d->qpos[qa + c] = -0.2 * m->body_pos[3 * b + c];
+    }
+  }
+  mj_forward(m.get(), d.get());
+
+  // Non-trivial repulsive pressure must act on the compressed cloud with zero
+  // efc rows allocated.
+  EXPECT_EQ(d->nefc, 0);
+  mjtNum fnorm = mju_norm(d->qfrc_constraint, m->nv);
+  EXPECT_GT(fnorm, 1.0);
+
+  // Convergence within opt.iterations and populated d->solver statistics.
+  EXPECT_GT(d->solver_niter[0], 0);
+  EXPECT_LT(d->solver_niter[0], m->opt.iterations);
+  EXPECT_GT(d->solver[0].nactive, 0);
+
+  // Exact linear and angular momentum conservation of internal fluid forces.
+  mjtNum sum_f[3] = {0, 0, 0}, sum_tau[3] = {0, 0, 0};
+  for (int i = 0; i < m->flex_vertnum[0]; i++) {
+    int b = m->flex_vertbodyid[i];
+    int da = m->body_dofadr[b];
+    const mjtNum* fi = d->qfrc_constraint + da;
+    const mjtNum* xi = d->flexvert_xpos + 3 * i;
+    mju_addTo3(sum_f, fi);
+    mjtNum tau[3];
+    mju_cross(tau, xi, fi);
+    mju_addTo3(sum_tau, tau);
+  }
+  EXPECT_NEAR(mju_norm3(sum_f), 0.0, MjTol(1e-10, 1e-4));
+  EXPECT_NEAR(mju_norm3(sum_tau), 0.0, MjTol(1e-10, 1e-4));
+
+  // Exact primal force balance: M * qacc == qfrc_smooth + qfrc_constraint.
+  std::vector<mjtNum> Ma(m->nv);
+  mj_mulM(m.get(), d.get(), Ma.data(), d->qacc);
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_NEAR(Ma[i], d->qfrc_smooth[i] + d->qfrc_constraint[i],
+                MjTol(1e-5, 1e-2));
+  }
+
+  // Exact inverse dynamics consistency (stateless fluid force reconstruction).
+  mj_compareFwdInv(m.get(), d.get());
+  EXPECT_LT(d->solver_fwdinv[0], MjTol(1e-10, 1e-3));
+  EXPECT_LT(d->solver_fwdinv[1], MjTol(1e-5, 1e-2));
+
+  // opt.iterations == 0 leaves qacc at qacc_smooth (with warmstart disabled),
+  // reports 0 iterations, and keeps qfrc_constraint consistent with mj_inverse.
+  m->opt.iterations = 0;
+  m->opt.disableflags |= mjDSBL_WARMSTART;
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->solver_niter[0], 0);
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_EQ(d->qacc[i], d->qacc_smooth[i]);
+  }
+  mj_compareFwdInv(m.get(), d.get());
+  EXPECT_LT(d->solver_fwdinv[0], MjTol(1e-10, 1e-4));
+  m->opt.iterations = 100;
+  m->opt.disableflags &= ~mjDSBL_WARMSTART;
+
+  // Unilateral check: sparse cloud (1.6x spacing) must receive zero tensile
+  // fluid force.
+  for (int i = 0; i < m->flex_vertnum[0]; i++) {
+    int b = m->flex_vertbodyid[i];
+    int qa = m->jnt_qposadr[m->body_jntadr[b]];
+    for (int c = 0; c < 3; c++) {
+      d->qpos[qa + c] = 0.6 * m->body_pos[3 * b + c];
+    }
+  }
+  mju_zero(d->qvel, m->nv);
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(mju_norm(d->qfrc_constraint, m->nv), 0.0);
+
+  // Discrete + SPH viscosity + islands enabled + nefc == 0: exercises
+  // effIslandBuild with zero efc rows and per-island metric matvec.
+  m->flex_viscosity[0] = 0.05;
+  for (int i = 0; i < m->flex_vertnum[0]; i++) {
+    int b = m->flex_vertbodyid[i];
+    int qa = m->jnt_qposadr[m->body_jntadr[b]];
+    int da = m->body_dofadr[b];
+    for (int c = 0; c < 3; c++) {
+      d->qpos[qa + c] = -0.2 * m->body_pos[3 * b + c];
+      d->qvel[da + c] = (c == 0 ? 0.5 : -0.25) * (i % 3 - 1);
+    }
+  }
+  mj_step(m.get(), d.get());
+  EXPECT_EQ(d->nefc, 0);
+  EXPECT_GT(d->nisland, 0);
+  EXPECT_GT(d->solver_niter[0], 0);
+  EXPECT_LT(d->solver_niter[0], m->opt.iterations);
+  EXPECT_GT(mju_norm(d->qfrc_constraint, m->nv), 1.0);
+  mj_forward(m.get(), d.get());
+  mj_compareFwdInv(m.get(), d.get());
+  EXPECT_LT(d->solver_fwdinv[0], MjTol(1e-10, 1e-4));
+  EXPECT_LT(d->solver_fwdinv[1], MjTol(1e-5, 1e-2));
+}
+
+TEST_F(SolverTest, FluidPrimalSealedPistonAndDensityBound) {
+  // 4x4x4 water column inside a sealed box compressed by a 2 kg rigid piston
+  // with 25 N at dt = 5 ms under both implicitfast and discrete (+ SPH
+  // viscosity). Verify tight volume preservation, SPH density bound,
+  // convergence within opt.iterations, and exact contact+fluid mj_inverse.
+  static constexpr char kPistonXml[] = R"(
+  <mujoco>
+    <size memory="50M"/>
+    <option timestep="0.005" integrator="discrete" solver="Newton"
+            iterations="100" gravity="0 0 -9.81"/>
+    <worldbody>
+      <geom name="floor" type="box" pos="0 0 -0.01" size="0.06 0.06 0.01" condim="1"/>
+      <geom name="px" type="box" pos="0.051 0 0.1" size="0.01 0.06 0.1" condim="1"/>
+      <geom name="nx" type="box" pos="-0.051 0 0.1" size="0.01 0.06 0.1" condim="1"/>
+      <geom name="py" type="box" pos="0 0.051 0.1" size="0.06 0.01 0.1" condim="1"/>
+      <geom name="ny" type="box" pos="0 -0.051 0.1" size="0.06 0.01 0.1" condim="1"/>
+      <flexcomp name="water" type="grid" dim="0" count="4 4 4"
+                spacing="0.02 0.02 0.02" pos="0 0 0.041" radius="0.01" mass="0.512">
+        <contact selfcollide="none" condim="1" priority="1"/>
+      </flexcomp>
+      <body name="piston" pos="0 0 0.097">
+        <joint name="pz" type="slide" axis="0 0 1"/>
+        <geom type="box" size="0.0405 0.0405 0.015" mass="2.0" condim="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor name="press" joint="pz" gear="1"/>
+    </actuator>
+  </mujoco>
+  )";
+  // Baseline without incompressibility collapses to a single sphere diameter
+  // (~0.02 m).
+  mjtNum collapsed_bottom = 0;
+  {
+    std::array<char, 1024> error;
+    mjSpec* spec =
+        mj_parseXMLString(kPistonXml, nullptr, error.data(), error.size());
+    ASSERT_THAT(spec, NotNull()) << error.data();
+    MjModelPtr m(mj_compile(spec, nullptr));
+    mj_deleteSpec(spec);
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+    int piston_bid = mj_name2id(m.get(), mjOBJ_BODY, "piston");
+    for (int st = 0; st < 60; st++) {
+      d->ctrl[0] = -25.0;
+      mj_step(m.get(), d.get());
+    }
+    collapsed_bottom = d->xpos[3 * piston_bid + 2] - 0.015;
+    EXPECT_LT(collapsed_bottom, 0.025);
+  }
+
+  for (int integ : {mjINT_IMPLICITFAST, mjINT_DISCRETE}) {
+    std::array<char, 1024> error;
+    mjSpec* spec =
+        mj_parseXMLString(kPistonXml, nullptr, error.data(), error.size());
+    ASSERT_THAT(spec, NotNull()) << error.data();
+    spec->option.integrator = integ;
+    mjsFlex* flex = mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "water"));
+    ASSERT_THAT(flex, NotNull());
+    flex->restdensity = 1000.0;
+    if (integ == mjINT_DISCRETE) {
+      flex->viscosity = 0.01;
+    }
+    MjModelPtr m(mj_compile(spec, nullptr));
+    mj_deleteSpec(spec);
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+
+    int piston_bid = mj_name2id(m.get(), mjOBJ_BODY, "piston");
+    ASSERT_GE(piston_bid, 0);
+
+    for (int st = 0; st < 60; st++) {
+      d->ctrl[0] = -25.0;
+      mj_step(m.get(), d.get());
+    }
+    // Trapped incompressible fluid must support the 25 N + 2 kg piston well
+    // above the collapsed monolayer baseline (~0.02 m); for a 4x4x4 box where
+    // all particles touch walls without boundary volume compensation, the
+    // equilibrium height is ~0.037 m.
+    mjtNum piston_bottom = d->xpos[3 * piston_bid + 2] - 0.015;
+    EXPECT_GT(piston_bottom, 0.033) << "integrator=" << integ;
+    EXPECT_LT(piston_bottom, 0.045) << "integrator=" << integ;
+    for (int i = 0; i < m->nv; i++) {
+      EXPECT_TRUE(std::isfinite(d->qvel[i]));
+    }
+
+    // Check SPH rollout density bound: peak particle density stays within 10%
+    // of restdensity even under 25 N + 2 kg squeeze.
+    const int nvert = m->flex_vertnum[0];
+    const mjtNum h = 4.0 * m->flex_radius[0];
+    const mjtNum w_norm = 8.0 / (mjPI * h * h * h);
+    mjtNum max_rho = 0;
+    for (int i = 0; i < nvert; i++) {
+      int bi = m->flex_vertbodyid[i];
+      mjtNum rho_i = m->body_mass[bi] * w_norm;
+      for (int j = 0; j < nvert; j++) {
+        if (i == j) continue;
+        mjtNum dif[3];
+        mju_sub3(dif, d->flexvert_xpos + 3 * i, d->flexvert_xpos + 3 * j);
+        mjtNum r = mju_norm3(dif);
+        if (r < h) {
+          mjtNum q = r / h;
+          mjtNum w = q <= 0.5 ? (6 * (q * q * q - q * q) + 1)
+                              : (2 * (1 - q) * (1 - q) * (1 - q));
+          rho_i += m->body_mass[m->flex_vertbodyid[j]] * w_norm * w;
+        }
+      }
+      if (rho_i > max_rho) max_rho = rho_i;
+    }
+    EXPECT_LT(max_rho, 1120.0) << "integrator=" << integ;
+
+    // Verify contact + fluid force balance and inverse dynamics consistency.
+    mj_forward(m.get(), d.get());
+    EXPECT_GT(d->nefc, 0) << "integrator=" << integ;
+    EXPECT_LE(d->solver_niter[0], m->opt.iterations) << "integrator=" << integ;
+    mj_compareFwdInv(m.get(), d.get());
+    EXPECT_LT(d->solver_fwdinv[0], MjTol(1e-9, 1e-3)) << "integrator=" << integ;
+    EXPECT_LT(d->solver_fwdinv[1], MjTol(5e-2, 5e-1)) << "integrator=" << integ;
+  }
+}
+
+TEST_F(SolverTest, FluidPrimalMultiFlexIslandsAndSleep) {
+  // Two fluid flexes with different restdensities, one non-fluid dim=0 flex,
+  // an independent rigid box on the floor (own island, solved by Newton), and
+  // a sleeping fluid flex that stays asleep until woken.
+  static constexpr char kMultiXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" solver="Newton" gravity="0 0 -9.81">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <geom name="floor" type="box" pos="0 0 -0.01" size="1 1 0.01" condim="1"/>
+      <body name="box" pos="-0.5 0 0.019">
+        <freejoint/>
+        <geom type="box" size="0.02 0.02 0.02" mass="0.5" condim="1"/>
+      </body>
+      <flexcomp name="dry" type="grid" dim="0" count="2 2 1"
+                spacing="0.02 0.02 0.02" pos="-0.25 0 0.03" radius="0.01" mass="0.032">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+      </flexcomp>
+      <flexcomp name="light_fluid" type="grid" dim="0" count="2 2 2"
+                spacing="0.02 0.02 0.02" pos="0 0 0.08" radius="0.01" mass="0.064">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+      </flexcomp>
+      <flexcomp name="heavy_fluid" type="grid" dim="0" count="2 2 2"
+                spacing="0.02 0.02 0.02" pos="0.3 0 0.08" radius="0.01" mass="0.128">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+      </flexcomp>
+      <body name="s0" pos="0.6 0 0.05" gravcomp="1">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.002" diaginertia="1e-6 1e-6 1e-6"/>
+      </body>
+      <body name="s1" pos="0.61 0 0.05" gravcomp="1">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.002" diaginertia="1e-6 1e-6 1e-6"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="sleep_fluid" dim="0" radius="0.01"
+            body="s0 s1" vertex="0 0 0  0 0 0" element="0 1">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec =
+      mj_parseXMLString(kMultiXml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjsFlex* light_fl =
+      mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "light_fluid"));
+  mjsFlex* heavy_fl =
+      mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "heavy_fluid"));
+  mjsFlex* sleep_fl =
+      mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "sleep_fluid"));
+  ASSERT_THAT(light_fl, NotNull());
+  ASSERT_THAT(heavy_fl, NotNull());
+  ASSERT_THAT(sleep_fl, NotNull());
+  light_fl->restdensity = 500.0;
+  heavy_fl->restdensity = 1000.0;
+  sleep_fl->restdensity = 1000.0;
+
+  MjModelPtr m(mj_compile(spec, nullptr));
+  mj_deleteSpec(spec);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+
+  int box_bid = mj_name2id(m.get(), mjOBJ_BODY, "box");
+  int dry_id = mj_name2id(m.get(), mjOBJ_FLEX, "dry");
+  int light_id = mj_name2id(m.get(), mjOBJ_FLEX, "light_fluid");
+  int heavy_id = mj_name2id(m.get(), mjOBJ_FLEX, "heavy_fluid");
+  int sleep_id = mj_name2id(m.get(), mjOBJ_FLEX, "sleep_fluid");
+
+  // Compress light_fluid and heavy_fluid by 20% around their centers so both
+  // exceed their respective restdensities (500 and 1000).
+  const mjtNum light_c[3] = {0.0, 0.0, 0.08};
+  const mjtNum heavy_c[3] = {0.3, 0.0, 0.08};
+  for (int k = 0; k < m->flex_vertnum[light_id]; k++) {
+    int b = m->flex_vertbodyid[m->flex_vertadr[light_id] + k];
+    int qa = m->jnt_qposadr[m->body_jntadr[b]];
+    for (int c = 0; c < 3; c++) {
+      d->qpos[qa + c] = -0.2 * (m->body_pos[3 * b + c] - light_c[c]);
+    }
+  }
+  for (int k = 0; k < m->flex_vertnum[heavy_id]; k++) {
+    int b = m->flex_vertbodyid[m->flex_vertadr[heavy_id] + k];
+    int qa = m->jnt_qposadr[m->body_jntadr[b]];
+    for (int c = 0; c < 3; c++) {
+      d->qpos[qa + c] = -0.2 * (m->body_pos[3 * b + c] - heavy_c[c]);
+    }
+  }
+
+  // Run one forward step: box, light_fluid, heavy_fluid, and sleep_fluid live
+  // in separate islands; box island must run Newton (dense/Cholesky nnz > nJ)
+  // while fluid islands run CG and dry non-fluid flex gets zero fluid force.
+  mj_forward(m.get(), d.get());
+  ASSERT_GE(d->nisland, 3);
+  int box_isl = d->tree_island[m->body_treeid[box_bid]];
+  int light_isl =
+      d->tree_island
+          [m->body_treeid[m->flex_vertbodyid[m->flex_vertadr[light_id]]]];
+  int heavy_isl =
+      d->tree_island
+          [m->body_treeid[m->flex_vertbodyid[m->flex_vertadr[heavy_id]]]];
+  ASSERT_GE(box_isl, 0);
+  ASSERT_GE(light_isl, 0);
+  ASSERT_GE(heavy_isl, 0);
+  EXPECT_NE(box_isl, light_isl);
+  EXPECT_NE(box_isl, heavy_isl);
+  EXPECT_NE(light_isl, heavy_isl);
+  // Box island solved by Newton reports Cholesky factor nnz > 0.
+  EXPECT_GT(d->solver_nnz[box_isl], 0);
+  // Fluid-only islands solved by CG report 0 Jacobian nnz (no efc rows) and
+  // non-zero constraint force; heavier fluid has ~2x force norm.
+  EXPECT_EQ(d->solver_nnz[light_isl], 0);
+  EXPECT_EQ(d->solver_nnz[heavy_isl], 0);
+  mjtNum dry_f = 0, light_f = 0, heavy_f = 0;
+  for (int k = 0; k < m->flex_vertnum[dry_id]; k++) {
+    int da = m->body_dofadr[m->flex_vertbodyid[m->flex_vertadr[dry_id] + k]];
+    dry_f += mju_norm3(d->qfrc_constraint + da);
+  }
+  for (int k = 0; k < m->flex_vertnum[light_id]; k++) {
+    int da = m->body_dofadr[m->flex_vertbodyid[m->flex_vertadr[light_id] + k]];
+    light_f += mju_norm3(d->qfrc_constraint + da);
+  }
+  for (int k = 0; k < m->flex_vertnum[heavy_id]; k++) {
+    int da = m->body_dofadr[m->flex_vertbodyid[m->flex_vertadr[heavy_id] + k]];
+    heavy_f += mju_norm3(d->qfrc_constraint + da);
+  }
+  EXPECT_EQ(dry_f, 0.0);
+  EXPECT_GT(light_f, 0.1);
+  EXPECT_GT(heavy_f, 1.5 * light_f);
+
+  // Let sleep_fluid settle to sleep, lower its restdensity below current rho,
+  // verify it stays asleep with zero force, then wake via applied force.
+  int s0_tree = m->body_treeid[m->flex_vertbodyid[m->flex_vertadr[sleep_id]]];
+  int s1_tree =
+      m->body_treeid[m->flex_vertbodyid[m->flex_vertadr[sleep_id] + 1]];
+  for (int st = 0; st < 30; st++) {
+    mj_step(m.get(), d.get());
+    if (d->tree_asleep[s0_tree] >= 0 && d->tree_asleep[s1_tree] >= 0) break;
+  }
+  ASSERT_GE(d->tree_asleep[s0_tree], 0);
+  ASSERT_GE(d->tree_asleep[s1_tree], 0);
+
+  m->flex_restdensity[sleep_id] = 100.0;
+  mj_forward(m.get(), d.get());
+  int s0_da = m->body_dofadr[m->flex_vertbodyid[m->flex_vertadr[sleep_id]]];
+  EXPECT_EQ(mju_norm3(d->qfrc_constraint + s0_da), 0.0);
+
+  // Perturb s0 with an applied force: wakes both particles of sleep_fluid and
+  // activates fluid repulsion.
+  d->qfrc_applied[s0_da] = 1.0;
+  mj_step(m.get(), d.get());
+  EXPECT_LT(d->tree_asleep[s0_tree], 0);
+  EXPECT_LT(d->tree_asleep[s1_tree], 0);
+  EXPECT_GT(mju_norm3(d->qfrc_constraint + s0_da), 0.0);
+}
+
+TEST_F(SolverTest, FluidPrimalAssembledJParity) {
+  // Verify exact algebraic equivalence between the matrix-free SPH pressure
+  // rows and an explicitly assembled unilateral constraint (J, aref, D) solved
+  // by dense active-set Newton, on a 3D cloud where the solve both activates an
+  // initially inactive row and deactivates an initially active row.
+  static constexpr char kCloudXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0" integrator="discrete"
+            solver="CG" iterations="300" tolerance="1e-15" ls_tolerance="1e-12">
+      <flag warmstart="disable"/>
+    </option>
+    <worldbody>
+      <flexcomp name="water" type="grid" dim="0" count="4 1 1"
+                spacing="0.02 0.02 0.02" radius="0.01" mass="0.032">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec =
+      mj_parseXMLString(kCloudXml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjsFlex* flex = mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "water"));
+  ASSERT_THAT(flex, NotNull());
+  flex->restdensity = 466.0;
+  MjModelPtr m(mj_compile(spec, nullptr));
+  mj_deleteSpec(spec);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+
+  // Place 4 particles in 3D with p0-p1 compressed (r01=0.012), p1-p2 at 0.021,
+  // and p2-p3 at 0.020: at qacc_smooth=0, p0 (rho~518) and p1 (rho~581) are
+  // active while p2 (rho~465.98) is inactive. Strong repulsion at p1 pushes p0
+  // outward (deactivating p0) and drives p1 into p2 (activating p2).
+  const int nvert = m->flex_vertnum[0];
+  const int nv = m->nv;
+  const mjtNum pos[4][3] = {
+      {0.000, 0.000, 0.000},
+      {0.012, 0.001, -0.001},
+      {0.033, -0.001, 0.001},
+      {0.053, 0.001, 0.000},
+  };
+  for (int i = 0; i < nvert; i++) {
+    int b = m->flex_vertbodyid[i];
+    int qa = m->jnt_qposadr[m->body_jntadr[b]];
+    for (int c = 0; c < 3; c++) {
+      d->qpos[qa + c] = pos[i][c] - m->body_pos[3 * b + c];
+    }
+  }
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->nefc, 0);
+  ASSERT_GT(d->solver_niter[0], 0);
+  ASSERT_LT(d->solver_niter[0], m->opt.iterations);
+
+  // Explicitly assemble J = -G (nvert x nv), aref (nvert), and D (nvert)
+  // directly from the 3D cubic-spline SPH kernel.
+  const mjtNum dt = m->opt.timestep;
+  const mjtNum h = 4.0 * m->flex_radius[0];
+  const mjtNum w_norm = 8.0 / (mjPI * h * h * h);
+  const mjtNum dw_norm = 48.0 / (mjPI * h * h * h * h);
+  const mjtNum h8 = (h * h * h * h) * (h * h * h * h);
+  const mjtNum rho0 = m->flex_restdensity[0];
+  const mjtNum gamma = 10.0;
+
+  std::vector<mjtNum> mass(nvert), inv_m(nvert);
+  mjtNum mref = 0;
+  for (int i = 0; i < nvert; i++) {
+    int b = m->flex_vertbodyid[i];
+    mass[i] = m->body_mass[b];
+    inv_m[i] = 1.0 / mass[i];
+    if (mass[i] > mref) mref = mass[i];
+  }
+  const mjtNum A_floor = 1e-5 * mref / h8;
+
+  std::vector<mjtNum> J(nvert * nv, 0.0);
+  std::vector<mjtNum> D(nvert, 0.0);
+  std::vector<mjtNum> aref(nvert, 0.0);
+  for (int i = 0; i < nvert; i++) {
+    const mjtNum* xi = d->flexvert_xpos + 3 * i;
+    int dai = m->body_dofadr[m->flex_vertbodyid[i]];
+    mjtNum rho_i = mass[i] * w_norm;
+    for (int j = 0; j < nvert; j++) {
+      if (i == j) continue;
+      mjtNum dif[3];
+      mju_sub3(dif, xi, d->flexvert_xpos + 3 * j);
+      mjtNum r = mju_norm3(dif);
+      if (r >= h) continue;
+      mjtNum q = r / h;
+      mjtNum w = q <= 0.5 ? (6 * (q * q * q - q * q) + 1)
+                          : (2 * (1 - q) * (1 - q) * (1 - q));
+      rho_i += mass[j] * w_norm * w;
+      if (r > mjMINVAL) {
+        mjtNum g_tilde = q <= 0.5 ? q * (2 - 3 * q) : (1 - q) * (1 - q);
+        mjtNum dw = dw_norm * g_tilde / r;
+        int daj = m->body_dofadr[m->flex_vertbodyid[j]];
+        for (int c = 0; c < 3; c++) {
+          mjtNum gwc = mass[j] * dw * dif[c];
+          J[i * nv + dai + c] += gwc;
+          J[i * nv + daj + c] -= gwc;
+        }
+      }
+    }
+    mjtNum Ai = 0;
+    for (int k = 0; k < nvert; k++) {
+      int dak = m->body_dofadr[m->flex_vertbodyid[k]];
+      for (int c = 0; c < 3; c++) {
+        mjtNum v = J[i * nv + dak + c];
+        Ai += inv_m[k] * v * v;
+      }
+    }
+    if (Ai > A_floor) {
+      D[i] = gamma / Ai;
+      mjtNum Jv = 0;
+      for (int k = 0; k < nv; k++) Jv += J[i * nv + k] * d->qvel[k];
+      aref[i] = (rho_i - rho0) / (dt * dt) - Jv / dt;
+    }
+  }
+
+  // Verify the solve both activated an initially inactive row and deactivated
+  // an initially active row between qacc_smooth and the solution qacc.
+  auto eval_jar = [&](const mjtNum* a, std::vector<mjtNum>* out) {
+    out->assign(nvert, 0.0);
+    for (int i = 0; i < nvert; i++) {
+      if (D[i] <= 0) continue;
+      mjtNum s = -aref[i];
+      for (int k = 0; k < nv; k++) s += J[i * nv + k] * a[k];
+      (*out)[i] = s;
+    }
+  };
+  std::vector<mjtNum> jar0, jar_sol;
+  eval_jar(d->qacc_smooth, &jar0);
+  eval_jar(d->qacc, &jar_sol);
+  int n_activated = 0, n_deactivated = 0;
+  for (int i = 0; i < nvert; i++) {
+    if (D[i] <= 0) continue;
+    if (jar0[i] >= 0 && jar_sol[i] < 0) n_activated++;
+    if (jar0[i] < 0 && jar_sol[i] >= 0) n_deactivated++;
+  }
+  EXPECT_GT(n_activated, 0);
+  EXPECT_GT(n_deactivated, 0);
+
+  // Evaluate qfrc_at_qacc = J^T f from the independently assembled (J, aref, D)
+  // and verify both exact operator identity and KKT first-order optimality
+  // M * (qacc - qacc_smooth) == qfrc_at_qacc (which uniquely determines qacc
+  // since the objective is strictly convex).
+  std::vector<mjtNum> qfrc_at_qacc(nv, 0.0);
+  for (int i = 0; i < nvert; i++) {
+    if (D[i] <= 0) continue;
+    mjtNum x_sol = -aref[i];
+    for (int k = 0; k < nv; k++) {
+      x_sol += J[i * nv + k] * d->qacc[k];
+    }
+    if (x_sol < 0) {
+      mjtNum fi = -D[i] * x_sol;
+      for (int k = 0; k < nv; k++) qfrc_at_qacc[k] += J[i * nv + k] * fi;
+    }
+  }
+  const mjtNum kkt_rtol = MjTol(1e-9, 1e-3);
+  for (int i = 0; i < nvert; i++) {
+    int da = m->body_dofadr[m->flex_vertbodyid[i]];
+    for (int c = 0; c < 3; c++) {
+      int k = da + c;
+      EXPECT_NEAR(d->qfrc_constraint[k], qfrc_at_qacc[k], MjTol(1e-11, 1e-4))
+          << "operator dof=" << k;
+      mjtNum m_dqacc = mass[i] * (d->qacc[k] - d->qacc_smooth[k]);
+      EXPECT_NEAR(m_dqacc, qfrc_at_qacc[k],
+                  kkt_rtol * (1.0 + std::abs(qfrc_at_qacc[k])))
+          << "kkt dof=" << k;
+    }
+  }
+}
+
+TEST_F(SolverTest, FluidPrimalDiluteTwoParticlesNoBraking) {
+  // Two dilute particles approaching at 1 m/s in vacuum (d = 36 mm, r = 10 mm,
+  // h = 40 mm, rho ~ 319 kg/m^3 < 1000 kg/m^3): clamping only the predicted
+  // density error lets them close unimpeded instead of braking to u / (1+2*g).
+  static constexpr char kPairXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0" integrator="discrete"
+            solver="CG" iterations="100" tolerance="1e-12">
+      <flag warmstart="disable"/>
+    </option>
+    <worldbody>
+      <flexcomp name="pair" type="grid" dim="0" count="2 1 1"
+                spacing="0.036 0.036 0.036" radius="0.01" mass="0.016">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec =
+      mj_parseXMLString(kPairXml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjsFlex* flex = mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "pair"));
+  ASSERT_THAT(flex, NotNull());
+  flex->restdensity = 1000.0;
+  MjModelPtr m(mj_compile(spec, nullptr));
+  mj_deleteSpec(spec);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+
+  int b0 = m->flex_vertbodyid[0];
+  int b1 = m->flex_vertbodyid[1];
+  int da0 = m->body_dofadr[b0];
+  int da1 = m->body_dofadr[b1];
+  d->qvel[da0] = 0.5;
+  d->qvel[da1] = -0.5;
+
+  // Step 1: predicted density (~320 kg/m^3 at 36 mm) stays below restdensity
+  // (1000), so pressure force is zero and closing speed remains 1.0 m/s.
+  mj_step(m.get(), d.get());
+  EXPECT_EQ(mju_norm(d->qfrc_constraint, m->nv), 0.0);
+  EXPECT_NEAR(d->qvel[da0] - d->qvel[da1], 1.0, MjTol(1e-12, 1e-6));
+
+  // After 8 steps total (16 ms), refresh flexvert_xpos via mj_forward and
+  // verify the particles close the full 16 mm surface gap (center distance
+  // 20 mm) rather than stalling at 0.1 mm.
+  for (int st = 1; st < 8; st++) {
+    mj_step(m.get(), d.get());
+  }
+  mj_forward(m.get(), d.get());
+  mjtNum dist = mju_abs(d->flexvert_xpos[3 * 1 + 0] - d->flexvert_xpos[0]);
+  EXPECT_NEAR(dist, 0.020, MjTol(1e-12, 1e-6));
 }
 
 }  // namespace

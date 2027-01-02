@@ -541,6 +541,11 @@ defined state variables, the inputs to inverse dynamics are the following fields
 
      (mjData.qpos, mjData.qvel, mjData.qacc, mjData.mocap_pos, mjData.mocap_quat)
 
+Models with actuator-driven :ref:`capstan friction<CCapstan>` or actuator
+:ref:`efficiency<actuator-general-efficiency>` below 1 also read ``mjData.actuator_force`` as an input; call
+:ref:`mj_fwdActuation` (or :ref:`mj_forward`) first, otherwise zero ``mjData.actuator_force`` leaves only static
+friction loss for actuator efficiency.
+
 The main output is ``mjData.qfrc_inverse``. This is the force that must have acted on the system in order to achieve the
 observed acceleration ``mjData.qacc``. If forward dynamics were to be computed exactly, by running the iterative solver
 to full convergence, we would have
@@ -809,6 +814,10 @@ Exceptions to the general rule that **integer** types are **not safe to change**
    * - ``tex_data``
      - Safe
      - Must call :ref:`mjr_uploadTexture` to update the values in GPU memory.
+   * - ``actuator_gravcomp``
+     - Safe with :ref:`mj_setConst`.
+     - Enabling it requires :ref:`mj_setConst` to update ``jnt_actuatorid`` so the joint stops receiving passive
+       compensation. Keep the :ref:`actuator/gravcomp<actuator-general-gravcomp>` requirements satisfied.
 
 When considering exceptions to the rule that real-valued parameters are safe to change, we need to note the function
 :ref:`mj_setConst`, which constitutes the last step of the compilation process. This function propagates changes from
@@ -883,7 +892,14 @@ Exceptions to the general rule that **real-valued** types **are safe to change**
    * - ``actuator_gainprm`` |br| ``actuator_biasprm``
      - Safe.
      - The damping of position-like actuators given a :ref:`dampratio<actuator-position-dampratio>` is computed by the
-       compiler and keeps its value.
+       compiler and keeps its value. For :ref:`dcmotor<actuator-dcmotor>`, changing
+       :ref:`ironsat<actuator-dcmotor-ironsat>` (``gainprm[8]``) does not recompute ``actuator_forcerange``.
+   * - ``actuator_efficiency``
+     - Mostly safe.
+     - Both values must be finite and lie between ``mjMINVAL`` and 1 inclusive. Values below 1 require a
+       :ref:`supported transmission<actuator-general-efficiency>` without a direct joint force clamp. When switching
+       to or from ``1 1``, call :ref:`mj_setConst` to update ``jnt_actuatorid``, ``tendon_actuatorid`` and
+       ``flg_efficiency``.
    * - ``eq_data``
      - Safe with :ref:`mj_setConst`.
      - For connect constraints between bodies, :ref:`mj_setConst` computes the anchor in the second body. For weld

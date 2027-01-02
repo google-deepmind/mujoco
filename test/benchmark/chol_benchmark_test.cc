@@ -457,7 +457,7 @@ static void combineSparseInc_local(mjtNum* dst, const mjtNum* src, int n,
 }
 
 // old implementation using sparse merge
-int ABSL_ATTRIBUTE_NOINLINE mju_cholUpdateSparse_old(
+ABSL_ATTRIBUTE_NOINLINE int mju_cholUpdateSparse_old(
     mjtNum* mat, mjtNum* x, int n, int flg_plus, const int* rownnz,
     const int* rowadr, const int* colind, int x_nnz, int* x_ind, mjData* d) {
   int rank = n, i = x_nnz - 1;

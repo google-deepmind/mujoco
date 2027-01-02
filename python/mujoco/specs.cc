@@ -81,10 +81,12 @@ raw::MjsFlex* AddFlexWithDefault(raw::MjSpec* spec,
 }
 
 void RequireAttachedElement(const raw::MjsElement* el) {
-  // Embedded plugins have el == nullptr, while spec.copy() copies mjCPlugin
-  // via CopyPlugin/CopyExplicitPlugin which sets model without setting
-  // compiler, so attached copied plugins have mjs_getCompiler(el) == nullptr.
-  if (!el || (el->elemtype != mjOBJ_PLUGIN && !mjs_getCompiler(el))) {
+  // Embedded plugins have el == nullptr; elements whose owning spec was
+  // destroyed have mjs_getSpec(el) == nullptr. spec.copy() copies mjCPlugin via
+  // CopyPlugin/CopyExplicitPlugin without setting compiler, so attached copied
+  // plugins have mjs_getCompiler(el) == nullptr.
+  if (!el || !mjs_getSpec(el) ||
+      (el->elemtype != mjOBJ_PLUGIN && !mjs_getCompiler(el))) {
     throw pybind11::value_error("Element is not attached to a spec.");
   }
 }
@@ -1913,6 +1915,21 @@ PYBIND11_NOINLINE py::object RunAddMethod(const AddMethodDesc* desc,
     staged.push_back(StageAddField(*field_desc, val));
   }
 
+  switch (desc->parent_kind) {
+    case AddParentKind::kBodyWithDefault:
+    case AddParentKind::kBodyFrame:
+      RequireAttachedElement(
+          static_cast<const raw::MjsBody*>(parent_ptr)->element);
+      break;
+    case AddParentKind::kFrameWithDefault:
+    case AddParentKind::kFrameFrame:
+      RequireAttachedElement(
+          static_cast<const raw::MjsFrame*>(parent_ptr)->element);
+      break;
+    case AddParentKind::kSpecWithDefault:
+    case AddParentKind::kSpecNoDefault:
+      break;
+  }
   auto [out_ptr, el] = desc->create(parent_ptr, arg0);
   try {
     char* base = static_cast<char*>(out_ptr);
@@ -3181,6 +3198,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsBody.def(
       "add_freejoint",
       [](raw::MjsBody& self, py::kwargs kwargs) -> raw::MjsJoint* {
+        RequireAttachedElement(self.element);
         auto out = mjs_addFreeJoint(&self);
         py::dict kwarg_dict = kwargs;
         for (auto item : kwarg_dict) {
@@ -3267,6 +3285,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
          std::optional<std::vector<double>> origin,
          std::optional<std::string> file, std::optional<std::string> mesh,
          MjVfs* vfs, raw::MjsDefault* default_) -> raw::MjsFlex* {
+        RequireAttachedElement(self.element);
         if (default_ &&
             !DefaultBelongsToSpec(mjs_getSpec(self.element), default_)) {
           throw pybind11::value_error("default does not belong to this spec");
@@ -3401,6 +3420,8 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       [](raw::MjsBody& self, raw::MjsFrame& frame,
          std::optional<std::string>& prefix,
          std::optional<std::string>& suffix) -> raw::MjsFrame* {
+        RequireAttachedElement(self.element);
+        RequireAttachedElement(frame.element);
         const char* p = prefix.has_value() ? prefix.value().c_str() : "";
         const char* s = suffix.has_value() ? suffix.value().c_str() : "";
         auto new_frame = mjs_attach(self.element, frame.element, p, s);
@@ -3415,6 +3436,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
   mjsBody.def(
       "to_frame",
       [](raw::MjsBody* self) -> raw::MjsFrame* {
+        RequireAttachedElement(self ? self->element : nullptr);
         raw::MjsFrame* frame = mjs_bodyToFrame(&self);
         if (!frame) {
           throw pybind11::value_error(mjs_getError(mjs_getSpec(self->element)));
@@ -3690,11 +3712,11 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
          std::array<double, 3> saturation, std::array<double, 2> inductance,
          std::array<double, 3> cogging, std::array<double, 6> controller,
          std::array<double, 6> thermal, std::array<double, 5> lugre,
-         int ctrlspec) {
+         int ctrlspec, double ironsat) {
         std::string err = mjs_setToDCMotor(
             self, motorconst.data(), resistance, nominal.data(),
             saturation.data(), inductance.data(), cogging.data(),
-            controller.data(), thermal.data(), lugre.data(), ctrlspec);
+            controller.data(), thermal.data(), lugre.data(), ctrlspec, ironsat);
         if (!err.empty()) {
           throw pybind11::value_error(err);
         }
@@ -3707,7 +3729,7 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       py::arg("controller") = std::array<double, 6>{0, 0, 0, 0, 0, 0},
       py::arg("thermal") = std::array<double, 6>{0, 0, 0, 0, 0, 0},
       py::arg("lugre") = std::array<double, 5>{0, 0, 0, 0, 0},
-      py::arg("ctrlspec") = 0);
+      py::arg("ctrlspec") = 0, py::arg("ironsat") = 0.0);
 
   // ============================= MJSTENDONPATH ===============================
   // helper struct for tendon path indexing

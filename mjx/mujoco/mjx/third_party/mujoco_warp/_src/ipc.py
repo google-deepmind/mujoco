@@ -24,15 +24,17 @@ import warp as wp
 from mujoco.mjx.third_party.mujoco_warp._src import derivative
 from mujoco.mjx.third_party.mujoco_warp._src import forward
 from mujoco.mjx.third_party.mujoco_warp._src import math
-from mujoco.mjx.third_party.mujoco_warp._src import passive
 from mujoco.mjx.third_party.mujoco_warp._src import sensor
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
 from mujoco.mjx.third_party.mujoco_warp._src import solver
+from mujoco.mjx.third_party.mujoco_warp._src import sph
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import FlexPairType
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import eval_pair_gap
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_advance
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_discover_candidates
+from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_discover_or_reuse_cand0
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_flex_active
+from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_init_cand0_meta_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_init_geom_features_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import ipc_update_geom_features
 from mujoco.mjx.third_party.mujoco_warp._src.collision_continuous import pair_vert_range
@@ -230,6 +232,14 @@ class IpcWorkspace:
   ls_iter: wp.array  # (1,) int
   ws_entry: wp.array2d  # (nworld, nv) float
   init_ncand: wp.array  # (nworld,) int
+  frmin: wp.array  # (nflex,) float
+  flex_has_geom: wp.array  # (nflex,) int
+  cand0_valid: wp.array  # (nworld,) int
+  cand0_bad: wp.array  # (nworld,) int
+  reuse_cand0: wp.array  # (nworld,) int
+  discover_skip: wp.array  # (nworld,) int
+  need_discover: wp.array  # (1,) int
+  any_reuse: wp.array  # (1,) int
   dl: wp.array2d  # (nworld, nfv) float
   fsweep: wp.array2d  # (nworld, nflex) float
   bvh_lower: wp.array2d  # (nworld, max(nbvhdynamic, 1)) vec3
@@ -1673,6 +1683,32 @@ def _ipc_init_topology(m: Model, d: Data, ws: IpcWorkspace):
     inputs=[d.nworld],
     outputs=[ws.fric_worldid, ws.fric_nworld],
   )
+  wp.launch(
+    ipc_init_cand0_meta_kernel,
+    dim=m.nflex,
+    inputs=[
+      m.ngeom,
+      m.opt.enableflags,
+      m.body_weldid,
+      m.geom_type,
+      m.geom_contype,
+      m.geom_conaffinity,
+      m.geom_bodyid,
+      m.geom_dataid,
+      m.flex_contype,
+      m.flex_conaffinity,
+      m.flex_ipc,
+      m.flex_dim,
+      m.flex_interp,
+      m.flex_vertadr,
+      m.flex_vertnum,
+      m.flex_shellnum,
+      m.flex_bvhadr,
+      m.ipc_vert_is_surf,
+      ws.rad,
+    ],
+    outputs=[ws.frmin, ws.flex_has_geom],
+  )
 
 
 def _get_ipc_workspace(m: Model, d: Data) -> IpcWorkspace:
@@ -1865,6 +1901,14 @@ def _get_ipc_workspace(m: Model, d: Data) -> IpcWorkspace:
     ls_iter=cond(),
     ws_entry=vec_nv(),
     init_ncand=int_nworld(),
+    frmin=wp.zeros(nflex, dtype=float, device=d.qacc.device),
+    flex_has_geom=wp.zeros(nflex, dtype=int, device=d.qacc.device),
+    cand0_valid=int_nworld(),
+    cand0_bad=int_nworld(),
+    reuse_cand0=int_nworld(),
+    discover_skip=int_nworld(),
+    need_discover=cond(),
+    any_reuse=cond(),
     dl=dl,
     fsweep=wp.empty((d.nworld, nflex), dtype=float, device=d.qacc.device),
     bvh_lower=wp.zeros((d.nworld, nbvh_dyn), dtype=wp.vec3, device=d.qacc.device),
@@ -2084,6 +2128,7 @@ def _ipc_seed_active_set_kernel(warn_overflow: int):
   def kernel(
     # Data in:
     flexvert_conage_in: wp.array2d[int],
+    overflow_in: wp.array[int],
     # In:
     ncand: wp.array[int],
     cand_type: wp.array2d[int],
@@ -2094,6 +2139,8 @@ def _ipc_seed_active_set_kernel(warn_overflow: int):
     overflow_out: wp.array[int],
     # Out:
     init_ncand_out: wp.array[int],
+    cand0_valid_out: wp.array[int],
+    cand0_bad_out: wp.array[int],
     nret_out: wp.array[int],
     ret_type_out: wp.array2d[int],
     ret_idx_out: wp.array2d[wp.vec4i],
@@ -2111,6 +2158,16 @@ def _ipc_seed_active_set_kernel(warn_overflow: int):
     n_seed = wp.min(n, max_aset)
     if c == 0:
       init_ncand_out[worldid] = 1 if n > 0 else 0
+      cand0_bad_out[worldid] = 0
+      cand0_valid_out[worldid] = (
+        1
+        if (
+          n_raw <= cand_type.shape[1]
+          and n_raw <= max_aset
+          and (overflow_in[worldid] & wp.static(int(OverflowType.BROADPHASE.value))) == 0
+        )
+        else 0
+      )
       nret_out[worldid] = n_seed
       if n > max_aset:
         if wp.static(bool(warn_overflow & OverflowType.NARROWPHASE)):
@@ -2145,6 +2202,7 @@ def _ipc_seed_active_set(m: Model, d: Data, ws: IpcWorkspace):
     dim=(d.nworld, ws.max_aset),
     inputs=[
       d.flexvert_conage,
+      d.overflow,
       ws.ncand,
       ws.cand_type,
       ws.cand_idx,
@@ -2154,6 +2212,8 @@ def _ipc_seed_active_set(m: Model, d: Data, ws: IpcWorkspace):
     outputs=[
       d.overflow,
       ws.init_ncand,
+      ws.cand0_valid,
+      ws.cand0_bad,
       ws.nret,
       ws.ret_type,
       ws.ret_idx,
@@ -3438,6 +3498,7 @@ def _ipc_init_step_kernel(
   outer_cond_out: wp.array[int],
   outer_iter_out: wp.array[int],
   init_ncand_out: wp.array[int],
+  cand0_valid_out: wp.array[int],
   naset_out: wp.array[int],
 ):
   worldid, dofid = wp.tid()
@@ -3458,6 +3519,7 @@ def _ipc_init_step_kernel(
     newton_converged_out[worldid] = 0
     last_ls_alpha_out[worldid] = 1.0
     init_ncand_out[worldid] = 0
+    cand0_valid_out[worldid] = 0
     naset_out[worldid] = 0
     if worldid == 0:
       outer_cond_out[0] = 1
@@ -5567,7 +5629,7 @@ def _eval_merit_energy(
       ws.merit_qacc0,
       efm_con=ws.solver_ctx.efm_con,
       flex_scratch=ws.solver_ctx.flex_scratch,
-      visc_state=ws.solver_ctx.visc_state,
+      sph_state=ws.solver_ctx.sph_state,
     )
   else:
     qacc_eval = ws.wtil
@@ -5592,7 +5654,7 @@ def _eval_merit_energy(
       ws.da,
       efm_con=ws.solver_ctx.efm_con,
       flex_scratch=ws.solver_ctx.flex_scratch,
-      visc_state=ws.solver_ctx.visc_state,
+      sph_state=ws.solver_ctx.sph_state,
     )
     if gauss_mode == "diff":
       wp.launch_tiled(
@@ -5673,11 +5735,13 @@ def ipc(
   m: Model,
   d: Data,
   ws: Optional[IpcWorkspace] = None,
-  visc_state: Optional[passive.FlexViscState] = None,
+  sph_state: Optional[sph.SphState] = None,
 ):
   """Executes the barrier-free augmented-Lagrangian IPC contact step across all worlds (mj_ipc)."""
   if m.ncap > 0:
     raise NotImplementedError("IPC is not supported with capstan friction.")
+  if m.has_flex_pressure and not (m.opt.disableflags & DisableBit.CONSTRAINT):
+    raise NotImplementedError("IPC is not supported with fluid restdensity.")
   if bool(m.opt.enableflags & EnableBit.IPC) and m.ipc_flex_error != 0:
     exc = NotImplementedError if m.ipc_flex_error >= 3 else ValueError
     raise exc(IPC_FLEX_ERRORS[m.ipc_flex_error])
@@ -5694,10 +5758,10 @@ def ipc(
   ipc_update_geom_features(m, d, ws)
 
   ctx = ws.solver_ctx
-  if visc_state is not None:
-    ctx.visc_state = visc_state
+  if sph_state is not None:
+    ctx.sph_state = sph_state
   elif m.has_flex_viscosity and not (m.opt.disableflags & DisableBit.DAMPER):
-    ctx.visc_state = passive.flex_visc_refresh_state(m, d, ctx.visc_state)
+    ctx.sph_state = sph.sph_refresh_state(m, d, ctx.sph_state)
 
   # Initialize step
   wp.launch(
@@ -5723,6 +5787,7 @@ def ipc(
       ws.outer_cond,
       ws.outer_iter,
       ws.init_ncand,
+      ws.cand0_valid,
       ws.naset,
     ],
   )
@@ -5834,6 +5899,7 @@ def ipc(
   # Step-start candidate query at xold over xold -> xtil and seed active set
   ipc_discover_candidates(m, d, ws, ws.xold, ws.xold, ws.xtil, 3.0 * IPC_GHAT, IPC_GHAT, IPC_GHAT)
   _ipc_seed_active_set(m, d, ws)
+  ws.fsweep.zero_()
 
   # When a world has zero initial candidates, initialize flex DOFs to wtil (free flight)
   wp.launch(
@@ -6006,7 +6072,7 @@ def ipc(
         solver.eff_solve_newton(m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, ctx=ctx)
       else:
         derivative.eff_solve(
-          m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, tol_floor=1e-6, visc_state=ctx.visc_state
+          m, d, d.qacc_smooth, efm_con=fric_efm_con, skip=ws.fric_world_skip, tol_floor=1e-6, sph_state=ctx.sph_state
         )
       wp.launch(
         _ipc_update_wtil_friction_kernel,
@@ -6044,6 +6110,16 @@ def ipc(
     ctx.efm_con = fric_efm_con
   else:
     ctx.efm_con = None
+  # Shift asymmetric actuator-efficiency rows once outside wp.capture_while so inner solves and
+  # merit evaluations share the translated box with no allocations inside the loop.
+  eff_state = solver.efficiency_begin(
+    m,
+    d,
+    ctx=ctx,
+    efm_con=ctx.efm_con,
+    recompute_qacc_smooth=not smooth.skip_qacc_smooth(m, d),
+    sph_state=ctx.sph_state,
+  )
   solver.update_qfrc_smooth_eff(m, d, ctx)
 
   # Outer loop
@@ -6087,7 +6163,8 @@ def ipc(
         ctx=ctx,
         skip=ws.ws_done,
         qfrc_smooth_eff_ready=True,
-        qacc_smooth_valid=ws.fric_world_skip if skip_fric_smooth else None,
+        qacc_smooth_valid=ws.fric_world_skip if (skip_fric_smooth and eff_state is None) else None,
+        eff_state=eff_state,
       )
       forward.launch_discrete_free_gyro(m, d, d.qacc, d.qacc, False, skip=ws.ws_done)
       _efc_row_force(m, d, ws)
@@ -6224,8 +6301,8 @@ def ipc(
     # Update persistent pair multipliers across active set and sink into flexvert_lambda
     _flex_lam_update(m, d, ws, max_aset)
 
-    # Post-solve candidate re-query over xfree -> x
-    ipc_discover_candidates(m, d, ws, ws.xfree, ws.xfree, ws.x, 3.0 * IPC_GHAT, 3.0 * IPC_GHAT, IPC_GHAT)
+    # Post-solve candidate re-query over xfree -> x (reuse Call 1 candidates on outer == 0 when safe)
+    ipc_discover_or_reuse_cand0(m, d, ws, 3.0 * IPC_GHAT, 3.0 * IPC_GHAT, IPC_GHAT)
 
     # Evaluate CCD time of impact and reduce alpha_min per world (mjc_advance)
     ipc_advance(m, d, ws)
@@ -6286,6 +6363,9 @@ def ipc(
     for _ in range(outer_cap):
       _ipc_outer_iteration()
 
+  if eff_state is not None and eff_state.save_qacc_smooth is not None:
+    wp.copy(d.qacc_smooth, eff_state.save_qacc_smooth)
+
   # Prepare committed accelerations and velocities
   wp.launch(
     _ipc_prepare_commit_kernel(warn_overflow),
@@ -6310,7 +6390,9 @@ def ipc(
   )
 
   # Evaluate native constraint forces at committed qacc and add pairs' normal and friction forces
-  solver.update_constraint(m, d, ctx)
+  solver.update_constraint(m, d, ctx, eff_shifted=eff_state is not None)
+  if eff_state is not None:
+    solver.efficiency_end(m, d, eff_state, restore_qacc_smooth=False)
   wp.launch(
     _ipc_add_qfrc_rows_kernel,
     dim=(d.nworld, m.nv),

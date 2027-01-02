@@ -8552,5 +8552,756 @@ TEST_F(IpcTest, DeferredFrictionSmoothKeepsEagerFor1DBendingRodCG) {
   }
 }
 
+void ExpectPoseMatches(const mjModel* m, const mjData* a, const mjData* b) {
+  for (int i = 0; i < 3 * m->nbody; i++) {
+    EXPECT_MJTNUM_EQ(a->xpos[i], b->xpos[i]) << "xpos[" << i << "]";
+    EXPECT_MJTNUM_EQ(a->subtree_com[i], b->subtree_com[i])
+        << "subtree_com[" << i << "]";
+  }
+  for (int i = 0; i < 9 * m->nbody; i++) {
+    EXPECT_MJTNUM_EQ(a->xmat[i], b->xmat[i]) << "xmat[" << i << "]";
+  }
+  for (int i = 0; i < 3 * m->ngeom; i++) {
+    EXPECT_MJTNUM_EQ(a->geom_xpos[i], b->geom_xpos[i])
+        << "geom_xpos[" << i << "]";
+  }
+  for (int i = 0; i < 3 * m->nflexvert; i++) {
+    EXPECT_MJTNUM_EQ(a->flexvert_xpos[i], b->flexvert_xpos[i])
+        << "flexvert_xpos[" << i << "]";
+  }
+}
+
+void Solve3x3Cols(const mjtNum c0[3], const mjtNum c1[3], const mjtNum c2[3],
+                  const mjtNum rhs[3], mjtNum out[3]) {
+  mjtNum r0[3], r1[3], r2[3];
+  mju_cross(r0, c1, c2);
+  mju_cross(r1, c2, c0);
+  mju_cross(r2, c0, c1);
+  const mjtNum det = mju_dot3(c0, r0);
+  ASSERT_GT(mju_abs(det), static_cast<mjtNum>(0.2));
+  out[0] = mju_dot3(r0, rhs) / det;
+  out[1] = mju_dot3(r1, rhs) / det;
+  out[2] = mju_dot3(r2, rhs) / det;
+}
+
+// Pinned direct flex vertices on a nested rotated 3-slide chain (with
+// non-orthogonal axes and a second free flex): linear slide-chain Jacobian
+// updates match plain discrete motion during free flight, prevent penetration
+// under fast impact forcing multi-outer-iter CCD cuts, match mj_kinematics at
+// q_{n+1}, and leave d->xpos/xmat/geom_xpos/subtree_com at q_n after mj_step.
+TEST_F(IpcTest, RotatedMultiSlideChainLinearPointsAndPoseAtQn) {
+  auto make_xml = [](const char* ipc_attr) {
+    std::ostringstream oss;
+    oss << R"(
+    <mujoco>
+      <option integrator="discrete" iterations="400" tolerance="1e-12"/>
+      <worldbody>
+        <geom name="floor" type="plane" size="5 5 0.1" friction="0.6"/>
+        <body name="mount" pos="0.1 -0.2 0.5" euler="25 -35 40">
+          <body name="stage1" pos="0.03 -0.02 0.01" euler="15 -10 20">
+            <inertial pos="0 0 0" mass="0.05" diaginertia="1e-4 1e-4 1e-4"/>
+            <joint name="s1" type="slide" axis="1 0.3 0" damping="0.1"/>
+            <joint name="s2" type="slide" axis="0 1 -0.25" damping="0.1"/>
+            <body name="carrier" pos="-0.01 0.02 -0.015" euler="-20 12 -30">
+              <inertial pos="0 0 0" mass="0.2" diaginertia="2e-4 2e-4 2e-4"/>
+              <joint name="s3" type="slide" axis="-0.2 0.15 1" damping="0.1"/>
+              <geom name="carrier_geom" type="sphere" size="0.005"
+                    pos="0 0 0.02" contype="0" conaffinity="0"/>
+              <flexcomp name="paddle" type="grid" dim="2" count="2 2 1"
+                        spacing="0.04 0.04 1" radius="0.003" mass="0.05"
+                        pos="0.02 -0.01 0">
+                <contact )"
+        << ipc_attr << R"( selfcollide="none" friction="0.6"/>
+                <pin id="0 1 2 3"/>
+              </flexcomp>
+            </body>
+          </body>
+        </body>
+        <flexcomp name="free_patch" type="grid" dim="2" count="2 2 1"
+                  spacing="0.04 0.04 1" radius="0.003" mass="0.04"
+                  pos="2 0 1.0">
+          <edge equality="true"/>
+          <contact )"
+        << ipc_attr << R"( selfcollide="none"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    return oss.str();
+  };
+
+  const std::string xml_ipc = make_xml("ipc=\"true\"");
+  const std::string xml_plain = make_xml("");
+  MjModelPtr m(Load(xml_ipc.c_str()));
+  MjModelPtr mp(Load(xml_plain.c_str()));
+  ASSERT_THAT(m.get(), NotNull());
+  ASSERT_THAT(mp.get(), NotNull());
+  ASSERT_EQ(m->nq, mp->nq);
+  ASSERT_EQ(m->nv, mp->nv);
+  if (sizeof(mjtNum) == 4) {
+    m->opt.tolerance = static_cast<mjtNum>(1e-5);
+    mp->opt.tolerance = static_cast<mjtNum>(1e-5);
+  }
+  const int b_mount = mj_name2id(m.get(), mjOBJ_BODY, "mount");
+  const int b_car = mj_name2id(m.get(), mjOBJ_BODY, "carrier");
+  const int f_pad = mj_name2id(m.get(), mjOBJ_FLEX, "paddle");
+  const int jid[3] = {
+      mj_name2id(m.get(), mjOBJ_JOINT, "s1"),
+      mj_name2id(m.get(), mjOBJ_JOINT, "s2"),
+      mj_name2id(m.get(), mjOBJ_JOINT, "s3"),
+  };
+  ASSERT_GE(b_mount, 0);
+  ASSERT_GE(b_car, 0);
+  ASSERT_GE(f_pad, 0);
+  int qadr[3], vadr[3];
+  for (int j = 0; j < 3; j++) {
+    ASSERT_GE(jid[j], 0);
+    qadr[j] = m->jnt_qposadr[jid[j]];
+    vadr[j] = m->jnt_dofadr[jid[j]];
+  }
+  const int nv_pad = m->flex_vertnum[f_pad];
+  const int v0_pad = m->flex_vertadr[f_pad];
+  ASSERT_EQ(nv_pad, 4);
+
+  MjDataPtr d(mj_makeData(m.get()));
+  MjDataPtr d_ref(mj_makeData(m.get()));
+  MjDataPtr d_next(mj_makeData(m.get()));
+  MjDataPtr dp(mj_makeData(mp.get()));
+
+  auto check_pinned_and_pose =
+      [&](const std::vector<std::array<mjtNum, 3>>& local_off,
+          const std::vector<std::array<mjtNum, 3>>& x0, const mjtNum q0[3],
+          const mjtNum axis_w[3][3], mjtNum* out_zmin) {
+        ExpectPoseMatches(m.get(), d.get(), d_ref.get());
+        mju_copy(d_next->qpos, d->qpos, m->nq);
+        mj_kinematics(m.get(), d_next.get());
+        mj_flex(m.get(), d_next.get());
+        const mjtNum pos_tol = MjTol(1e-12, 1e-5);
+        mjtNum zmin = static_cast<mjtNum>(1e30);
+        for (int k = 0; k < nv_pad; k++) {
+          const mjtNum* xv = d_next->flexvert_xpos + 3 * (v0_pad + k);
+          mjtNum x_par[3];
+          mju_mulMatVec3(x_par, d_next->xmat + 9 * b_car, local_off[k].data());
+          mju_addTo3(x_par, d_next->xpos + 3 * b_car);
+          mjtNum x_lin[3] = {x0[k][0], x0[k][1], x0[k][2]};
+          for (int j = 0; j < 3; j++) {
+            mju_addToScl3(x_lin, axis_w[j], d->qpos[qadr[j]] - q0[j]);
+          }
+          for (int c = 0; c < 3; c++) {
+            EXPECT_NEAR(xv[c], x_par[c], pos_tol) << "v=" << k << " c=" << c;
+            EXPECT_NEAR(xv[c], x_lin[c], pos_tol) << "v=" << k << " c=" << c;
+          }
+          zmin = std::min(zmin, xv[2]);
+        }
+        if (out_zmin) *out_zmin = zmin;
+      };
+
+  auto capture_basis = [&](std::vector<std::array<mjtNum, 3>>& local_off,
+                           std::vector<std::array<mjtNum, 3>>& x0, mjtNum q0[3],
+                           mjtNum axis_w[3][3]) {
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    for (int j = 0; j < 3; j++) {
+      q0[j] = d->qpos[qadr[j]];
+      mju_copy3(axis_w[j], d->xaxis + 3 * jid[j]);
+    }
+    local_off.resize(nv_pad);
+    x0.resize(nv_pad);
+    for (int k = 0; k < nv_pad; k++) {
+      const mjtNum* xv = d->flexvert_xpos + 3 * (v0_pad + k);
+      mju_copy3(x0[k].data(), xv);
+      mjtNum rel[3];
+      mju_sub3(rel, xv, d->xpos + 3 * b_car);
+      mju_mulMatTVec3(local_off[k].data(), d->xmat + 9 * b_car, rel);
+    }
+  };
+
+  // Phase 1: non-contact motion (ncand == 0) with both pinned slide-chain DOFs
+  // and free flex DOFs moving.
+  std::vector<std::array<mjtNum, 3>> local_off, x0;
+  mjtNum q0[3], axis_w[3][3];
+  capture_basis(local_off, x0, q0, axis_w);
+  const mjtNum v_init[3] = {static_cast<mjtNum>(1.2), static_cast<mjtNum>(-0.8),
+                            static_cast<mjtNum>(0.5)};
+  for (int j = 0; j < 3; j++) {
+    d->qvel[vadr[j]] = v_init[j];
+    dp->qvel[mp->jnt_dofadr[mj_name2id(
+        mp.get(), mjOBJ_JOINT, mj_id2name(m.get(), mjOBJ_JOINT, jid[j]))]] =
+        v_init[j];
+  }
+  for (int step = 0; step < 5; step++) {
+    mj_copyData(d_ref.get(), m.get(), d.get());
+    mj_forward(m.get(), d_ref.get());
+    mj_step(m.get(), d.get());
+    mj_step(mp.get(), dp.get());
+    ASSERT_EQ(d->pstack, 0);
+    ASSERT_EQ(d->warning[mjWARN_BADQACC].number, 0);
+    mjtNum zmin = 0;
+    check_pinned_and_pose(local_off, x0, q0, axis_w, &zmin);
+    EXPECT_GT(zmin, static_cast<mjtNum>(0.2));
+  }
+  for (int i = 0; i < m->nq; i++) {
+    EXPECT_NEAR(d->qpos[i], dp->qpos[i], MjTol(1e-10, 1e-4)) << "q=" << i;
+  }
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_NEAR(d->qvel[i], dp->qvel[i], MjTol(1e-9, 1e-3)) << "v=" << i;
+  }
+
+  // Phase 2: lower mount so lowest pinned corner starts 8 mm above the floor
+  // and dive at -8 m/s (-16 mm free flight per step) to force multi-outer-iter
+  // CCD cuts and tight IPC contact, including an eager-friction step.
+  mj_resetData(m.get(), d.get());
+  mj_kinematics(m.get(), d.get());
+  mj_flex(m.get(), d.get());
+  mjtNum zmin0 = static_cast<mjtNum>(1e30);
+  for (int k = 0; k < nv_pad; k++) {
+    zmin0 = std::min(zmin0, d->flexvert_xpos[3 * (v0_pad + k) + 2]);
+  }
+  m->body_pos[3 * b_mount + 2] -= (zmin0 - static_cast<mjtNum>(0.008));
+  mj_setConst(m.get(), d.get());
+  mj_resetData(m.get(), d.get());
+  capture_basis(local_off, x0, q0, axis_w);
+  mjtNum zcheck = static_cast<mjtNum>(1e30);
+  for (int k = 0; k < nv_pad; k++) zcheck = std::min(zcheck, x0[k][2]);
+  ASSERT_NEAR(zcheck, static_cast<mjtNum>(0.008), MjTol(1e-12, 1e-6));
+
+  const mjtNum v_world[3] = {static_cast<mjtNum>(0.4),
+                             static_cast<mjtNum>(-0.3),
+                             static_cast<mjtNum>(-8.0)};
+  mjtNum qv[3];
+  Solve3x3Cols(axis_w[0], axis_w[1], axis_w[2], v_world, qv);
+  for (int j = 0; j < 3; j++) d->qvel[vadr[j]] = qv[j];
+
+  mjtNum max_lam = 0;
+  for (int step = 0; step < 15; step++) {
+    if (step == 3) {
+      // Force eager ipc_solveSmooth with lagged friction and npa > 0.
+      m->opt.disableflags |= mjDSBL_WARMSTART;
+    } else if (step == 4) {
+      m->opt.disableflags &= ~mjDSBL_WARMSTART;
+    }
+    mj_copyData(d_ref.get(), m.get(), d.get());
+    mj_forward(m.get(), d_ref.get());
+    mj_step(m.get(), d.get());
+    ASSERT_EQ(d->pstack, 0) << "step=" << step;
+    ASSERT_EQ(d->warning[mjWARN_BADQACC].number, 0) << "step=" << step;
+    mjtNum zmin = 0;
+    check_pinned_and_pose(local_off, x0, q0, axis_w, &zmin);
+    EXPECT_GT(zmin, 0) << "step=" << step;
+    if (step == 0) {
+      // Free flight would reach -8 mm; CCD must hold it above the floor.
+      EXPECT_LT(zmin, static_cast<mjtNum>(0.008));
+    }
+    for (int k = 0; k < nv_pad; k++) {
+      max_lam = std::max(max_lam, d->flexvert_lambda[v0_pad + k]);
+    }
+  }
+  EXPECT_GT(max_lam, 0);
+}
+
+// Both init_bad (predictor overflow) and inner-solve bad_dof aborts preserve
+// pre-step qpos/qvel and kinematic poses at q_n without exit FK restores.
+TEST_F(IpcTest, BadAbortPreservesPreStepPose) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" iterations="200" tolerance="1e-12"/>
+    <worldbody>
+      <geom name="floor" type="plane" size="5 5 0.1" friction="0.5"
+            solref="0.002 1" solimp="0.99 0.999 0.0001"/>
+      <body name="box" pos="0 0 0.049">
+        <freejoint name="bj"/>
+        <geom name="box_g" type="box" size="0.05 0.05 0.05" mass="1.0"
+              friction="0.5" solref="0.002 1" solimp="0.99 0.999 0.0001"/>
+      </body>
+      <body name="mount" pos="0 0 2.0" euler="25 -20 15">
+        <body name="car">
+          <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+          <joint name="s1" type="slide" axis="1 0 0"/>
+          <joint name="s2" type="slide" axis="0 1 0"/>
+          <flexcomp name="pad" type="grid" dim="2" count="2 2 1"
+                    spacing="0.03 0.03 1" radius="0.002" mass="0.02">
+            <contact ipc="true" selfcollide="none"/>
+            <pin id="0 1 2 3"/>
+          </flexcomp>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  if (sizeof(mjtNum) == 4) {
+    m->opt.tolerance = static_cast<mjtNum>(1e-5);
+  }
+  const int j_box = mj_name2id(m.get(), mjOBJ_JOINT, "bj");
+  const int j_s1 = mj_name2id(m.get(), mjOBJ_JOINT, "s1");
+  ASSERT_GE(j_box, 0);
+  ASSERT_GE(j_s1, 0);
+  const int vz = m->jnt_dofadr[j_box] + 2;
+  const int vs1 = m->jnt_dofadr[j_s1];
+  MjDataPtr d(mj_makeData(m.get()));
+  MjDataPtr d_ref(mj_makeData(m.get()));
+
+  m->opt.disableflags |= mjDSBL_AUTORESET;
+  for (bool trigger_bad_dof : {false, true}) {
+    mj_resetData(m.get(), d.get());
+    const mjtNum t0 = static_cast<mjtNum>(0.25);
+    d->time = t0;
+    d->qvel[vs1] = static_cast<mjtNum>(0.5);
+    if (trigger_bad_dof) {
+      m->opt.timestep = static_cast<mjtNum>(0.002);
+      m->opt.gravity[2] = 0;
+      d->qvel[vz] = static_cast<mjtNum>(-5.0e9);
+    } else {
+      m->opt.timestep = static_cast<mjtNum>(0.01);
+      m->opt.gravity[2] = static_cast<mjtNum>(7.0e9);
+      d->qvel[vz] = static_cast<mjtNum>(9.95e9);
+    }
+    std::vector<mjtNum> qpos0(d->qpos, d->qpos + m->nq);
+    std::vector<mjtNum> qvel0(d->qvel, d->qvel + m->nv);
+    mj_copyData(d_ref.get(), m.get(), d.get());
+    mj_forward(m.get(), d_ref.get());
+    ASSERT_GT(d_ref->nefc, 0) << "bad_dof=" << trigger_bad_dof;
+    ASSERT_FALSE(mju_isBad(d_ref->qvel[vz]));
+    ASSERT_FALSE(mju_isBad(d_ref->qacc_smooth[vz]));
+    if (trigger_bad_dof) {
+      for (int i = 0; i < m->nv; i++) {
+        ASSERT_FALSE(mju_isBad(d_ref->qvel[i]));
+        ASSERT_FALSE(mju_isBad(d_ref->qacc_smooth[i]));
+        ASSERT_FALSE(
+            mju_isBad(d_ref->qvel[i] + m->opt.timestep * d_ref->qacc_smooth[i]))
+            << "i=" << i;
+      }
+    } else {
+      ASSERT_TRUE(mju_isBad(d_ref->qvel[vz] +
+                            m->opt.timestep * d_ref->qacc_smooth[vz]));
+    }
+
+    MockWarningHandler warning_handler;
+    warning_handler.ExpectWarnings("Nan, Inf or huge value in QACC");
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->pstack, 0) << "bad_dof=" << trigger_bad_dof;
+    EXPECT_EQ(d->time, t0) << "bad_dof=" << trigger_bad_dof;
+    EXPECT_EQ(d->warning[mjWARN_BADQVEL].number, 0);
+    EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 1);
+    EXPECT_EQ(std::vector<mjtNum>(d->qpos, d->qpos + m->nq), qpos0);
+    EXPECT_EQ(std::vector<mjtNum>(d->qvel, d->qvel + m->nv), qvel0);
+    if (trigger_bad_dof) {
+      EXPECT_GT(d->solver_niter[0], 0);
+    }
+    ExpectPoseMatches(m.get(), d.get(), d_ref.get());
+  }
+}
+
+// A multi-outer-iter IPC impact step (fast rotated slide-chain paddle hitting a
+// floor) alongside a decoupled spinning standalone free body keeps
+// d->xpos/xmat/geom_xpos/subtree_com at q_n (consistent with mjd_freeBias_vel /
+// mjd_freeMhat), stays finite, and matches a standalone discrete rollout.
+TEST_F(IpcTest, MultiOuterIterWithSpinningFreeBodyStaysConsistent) {
+  static constexpr char kWithIpc[] = R"(
+  <mujoco>
+    <option timestep="0.005" integrator="discrete" iterations="400"
+            tolerance="1e-12"/>
+    <worldbody>
+      <geom name="floor" type="plane" size="5 5 0.1" friction="0.5"/>
+      <body name="mount" pos="0 0 0.5" euler="20 -15 25">
+        <body name="carrier">
+          <inertial pos="0 0 0" mass="0.2" diaginertia="2e-4 2e-4 2e-4"/>
+          <joint name="s1" type="slide" axis="1 0 0"/>
+          <joint name="s2" type="slide" axis="0 1 0"/>
+          <joint name="s3" type="slide" axis="0 0 1"/>
+          <flexcomp name="paddle" type="grid" dim="2" count="2 2 1"
+                    spacing="0.05 0.05 1" radius="0.002" mass="0.05">
+            <contact ipc="true" selfcollide="none" friction="0.5"/>
+            <pin id="0 1 2 3"/>
+          </flexcomp>
+        </body>
+      </body>
+      <body name="spinner" pos="2 0 1">
+        <freejoint name="spin"/>
+        <inertial pos="0.05 -0.03 0.02" mass="1.0"
+                  diaginertia="2e-3 3e-3 4e-3"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  static constexpr char kFreeOnly[] = R"(
+  <mujoco>
+    <option timestep="0.005" integrator="discrete"/>
+    <worldbody>
+      <body name="spinner" pos="2 0 1">
+        <freejoint name="spin"/>
+        <inertial pos="0.05 -0.03 0.02" mass="1.0"
+                  diaginertia="2e-3 3e-3 4e-3"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr mf(Load(kWithIpc));
+  MjModelPtr mr(Load(kFreeOnly));
+  ASSERT_THAT(mf.get(), NotNull());
+  ASSERT_THAT(mr.get(), NotNull());
+  if (sizeof(mjtNum) == 4) {
+    mf->opt.tolerance = static_cast<mjtNum>(1e-5);
+    mr->opt.tolerance = static_cast<mjtNum>(1e-5);
+  }
+  MjDataPtr df(mj_makeData(mf.get()));
+  MjDataPtr df_ref(mj_makeData(mf.get()));
+  MjDataPtr df_next(mj_makeData(mf.get()));
+  MjDataPtr dr(mj_makeData(mr.get()));
+
+  const int b_mount = mj_name2id(mf.get(), mjOBJ_BODY, "mount");
+  const int f_pad = mj_name2id(mf.get(), mjOBJ_FLEX, "paddle");
+  const int v0_pad = mf->flex_vertadr[f_pad];
+  const int nv_pad = mf->flex_vertnum[f_pad];
+  const int jid[3] = {
+      mj_name2id(mf.get(), mjOBJ_JOINT, "s1"),
+      mj_name2id(mf.get(), mjOBJ_JOINT, "s2"),
+      mj_name2id(mf.get(), mjOBJ_JOINT, "s3"),
+  };
+  mj_kinematics(mf.get(), df.get());
+  mj_flex(mf.get(), df.get());
+  mjtNum zmin0 = static_cast<mjtNum>(1e30);
+  for (int k = 0; k < nv_pad; k++) {
+    zmin0 = std::min(zmin0, df->flexvert_xpos[3 * (v0_pad + k) + 2]);
+  }
+  mf->body_pos[3 * b_mount + 2] -= (zmin0 - static_cast<mjtNum>(0.006));
+  mj_setConst(mf.get(), df.get());
+  mj_resetData(mf.get(), df.get());
+  mj_kinematics(mf.get(), df.get());
+
+  mjtNum axis_w[3][3], qv[3];
+  for (int j = 0; j < 3; j++) mju_copy3(axis_w[j], df->xaxis + 3 * jid[j]);
+  const mjtNum v_world[3] = {static_cast<mjtNum>(0.5),
+                             static_cast<mjtNum>(-0.2),
+                             static_cast<mjtNum>(-6.0)};
+  Solve3x3Cols(axis_w[0], axis_w[1], axis_w[2], v_world, qv);
+  for (int j = 0; j < 3; j++) df->qvel[mf->jnt_dofadr[jid[j]]] = qv[j];
+
+  const int jf = mj_name2id(mf.get(), mjOBJ_JOINT, "spin");
+  const int jr = mj_name2id(mr.get(), mjOBJ_JOINT, "spin");
+  const int qf = mf->jnt_qposadr[jf], vf = mf->jnt_dofadr[jf];
+  const int qr = mr->jnt_qposadr[jr], vr = mr->jnt_dofadr[jr];
+  const mjtNum spin_v0[6] = {
+      static_cast<mjtNum>(1.0),   static_cast<mjtNum>(-2.0),
+      static_cast<mjtNum>(3.0),   static_cast<mjtNum>(20.0),
+      static_cast<mjtNum>(-15.0), static_cast<mjtNum>(10.0),
+  };
+  for (int i = 0; i < 6; i++) {
+    df->qvel[vf + i] = spin_v0[i];
+    dr->qvel[vr + i] = spin_v0[i];
+  }
+
+  mjtNum max_lam = 0;
+  for (int step = 0; step < 20; step++) {
+    mj_copyData(df_ref.get(), mf.get(), df.get());
+    mj_forward(mf.get(), df_ref.get());
+    mj_step(mf.get(), df.get());
+    mj_step(mr.get(), dr.get());
+    ASSERT_EQ(df->pstack, 0) << "step=" << step;
+    ASSERT_EQ(df->warning[mjWARN_BADQACC].number, 0) << "step=" << step;
+    ExpectPoseMatches(mf.get(), df.get(), df_ref.get());
+    for (int i = 0; i < mf->nq; i++) {
+      EXPECT_TRUE(std::isfinite(df->qpos[i])) << "step=" << step << " q=" << i;
+    }
+    for (int i = 0; i < mf->nv; i++) {
+      EXPECT_TRUE(std::isfinite(df->qvel[i])) << "step=" << step << " v=" << i;
+      EXPECT_TRUE(std::isfinite(df->qacc[i])) << "step=" << step << " a=" << i;
+    }
+    mju_copy(df_next->qpos, df->qpos, mf->nq);
+    mj_kinematics(mf.get(), df_next.get());
+    mj_flex(mf.get(), df_next.get());
+    for (int k = 0; k < nv_pad; k++) {
+      EXPECT_GT(df_next->flexvert_xpos[3 * (v0_pad + k) + 2], 0)
+          << "step=" << step << " v=" << k;
+      max_lam = std::max(max_lam, df->flexvert_lambda[v0_pad + k]);
+    }
+  }
+  EXPECT_GT(max_lam, 0);
+  for (int i = 0; i < 7; i++) {
+    EXPECT_NEAR(df->qpos[qf + i], dr->qpos[qr + i], MjTol(1e-10, 1e-4))
+        << "qpos[" << i << "]";
+  }
+  for (int i = 0; i < 6; i++) {
+    EXPECT_NEAR(df->qvel[vf + i], dr->qvel[vr + i], MjTol(1e-9, 1e-3))
+        << "qvel[" << i << "]";
+  }
+}
+
+// Reusing Call 1's candidate set and gaps on outer == 0 must stay bit-identical
+// to an independent non-reused Call 2 reference (and between serial and
+// threaded execution) on settled/slow-contact 2D flexes, and must still run
+// Call 2 to catch fast impacts exceeding 0.79*m0.
+TEST_F(IpcTest, Outer0BroadphaseReuseSettledAndFastImpact) {
+  static constexpr char kXml[] = R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <geom name="floor" type="plane" size="1 1 0.1"/>
+        <flexcomp name="bottom" type="grid" count="3 3 1"
+                  spacing="0.04 0.04 0.01" pos="0 0 0.004" radius="0.002"
+                  mass="0.02">
+          <elasticity young="1e5" poisson="0.2" damping="0.01"/>
+          <contact ipc="true"/>
+        </flexcomp>
+        <flexcomp name="top" type="grid" count="3 3 1"
+                  spacing="0.04 0.04 0.01" pos="0 0 0.010" radius="0.002"
+                  mass="0.02">
+          <elasticity young="1e5" poisson="0.2" damping="0.01"/>
+          <contact ipc="true"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  // Reference model sets flex_adhesion > 0 with gap = mjMINVAL so adh != NULL
+  // forces cand0_valid == 0 (Call 2 runs every step) while ipc_adhValidRange
+  // returns 0 (zero adhesion force or reach).
+  MjModelPtr m_ref(mj_copyModel(nullptr, m.get()));
+  m_ref->flex_adhesion[0] = 1;
+  m_ref->flex_gap[0] = mjMINVAL;
+
+  MjDataPtr ds(mj_makeData(m.get()));
+  MjDataPtr dt(mj_makeData(m.get()));
+  MjDataPtr dr(mj_makeData(m_ref.get()));
+  mju_threadpool(dt.get(), 2);
+
+  // Settle under gravity (exercises outer == 0 Call-1 reuse on slow steps).
+  int reused_s = 0, reused_t = 0, reused_r = 0;
+  _mjPRIVATE_ipcResetCand0ReuseCount();
+  for (int s = 0; s < 40; s++) {
+    mj_step(m.get(), ds.get());
+    reused_s += _mjPRIVATE_ipcResetCand0ReuseCount();
+    mj_step(m.get(), dt.get());
+    reused_t += _mjPRIVATE_ipcResetCand0ReuseCount();
+    mj_step(m_ref.get(), dr.get());
+    reused_r += _mjPRIVATE_ipcResetCand0ReuseCount();
+    ASSERT_EQ(ds->pstack, 0);
+    ASSERT_EQ(dt->pstack, 0);
+  }
+  EXPECT_GT(reused_s, 0);
+  EXPECT_EQ(reused_t, reused_s);
+  EXPECT_EQ(reused_r, 0);
+  for (int i = 0; i < m->nq; i++) {
+    EXPECT_EQ(ds->qpos[i], dr->qpos[i])
+        << "settled reuse vs ref qpos[" << i << "]";
+    EXPECT_EQ(ds->qpos[i], dt->qpos[i])
+        << "settled serial vs thr qpos[" << i << "]";
+  }
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_EQ(ds->qvel[i], dr->qvel[i])
+        << "settled reuse vs ref qvel[" << i << "]";
+    EXPECT_EQ(ds->qvel[i], dt->qvel[i])
+        << "settled serial vs thr qvel[" << i << "]";
+  }
+
+  // Lift top sheet clear of m0 = 3*r = 0.006 m and slam downward fast so
+  // dx > 0.79*m0 forces a fresh Call 2 query and prevents tunneling through
+  // the bottom sheet and floor.
+  int f_top = mj_name2id(m.get(), mjOBJ_FLEX, "top");
+  int f_bot = mj_name2id(m.get(), mjOBJ_FLEX, "bottom");
+  int va_top = m->flex_vertadr[f_top], nv_top = m->flex_vertnum[f_top];
+  int va_bot = m->flex_vertadr[f_bot], nv_bot = m->flex_vertnum[f_bot];
+  for (int lv = 0; lv < nv_top; lv++) {
+    int b = m->flex_vertbodyid[va_top + lv];
+    int qa = m->jnt_qposadr[m->body_jntadr[b]];
+    int da = m->body_dofadr[b];
+    ds->qpos[qa + 2] += 0.02;
+    ds->qvel[da + 2] = -6.0;
+    dt->qpos[qa + 2] += 0.02;
+    dt->qvel[da + 2] = -6.0;
+    dr->qpos[qa + 2] += 0.02;
+    dr->qvel[da + 2] = -6.0;
+  }
+  _mjPRIVATE_ipcResetCand0ReuseCount();
+  for (int s = 0; s < 20; s++) {
+    mj_step(m.get(), ds.get());
+    int reused_impact = _mjPRIVATE_ipcResetCand0ReuseCount();
+    if (s == 0) {
+      EXPECT_EQ(reused_impact, 0) << "fast impact must run Call 2";
+    }
+    mj_step(m.get(), dt.get());
+    _mjPRIVATE_ipcResetCand0ReuseCount();
+    mj_step(m_ref.get(), dr.get());
+    EXPECT_EQ(_mjPRIVATE_ipcResetCand0ReuseCount(), 0);
+    ASSERT_EQ(ds->pstack, 0);
+    mjtNum top_zmin = 1e30, bot_zmax = -1e30;
+    for (int lv = 0; lv < nv_top; lv++) {
+      top_zmin = std::min(top_zmin, ds->flexvert_xpos[3 * (va_top + lv) + 2]);
+    }
+    for (int lv = 0; lv < nv_bot; lv++) {
+      bot_zmax = std::max(bot_zmax, ds->flexvert_xpos[3 * (va_bot + lv) + 2]);
+    }
+    EXPECT_GT(top_zmin, bot_zmax - static_cast<mjtNum>(1e-4))
+        << "top tunneled past bottom at step " << s;
+    EXPECT_GT(top_zmin, 0) << "top tunneled through floor at step " << s;
+  }
+  for (int i = 0; i < m->nq; i++) {
+    EXPECT_EQ(ds->qpos[i], dr->qpos[i])
+        << "impact reuse vs ref qpos[" << i << "]";
+    EXPECT_EQ(ds->qpos[i], dt->qpos[i])
+        << "impact serial vs thr qpos[" << i << "]";
+  }
+}
+
+// Verify outer == 0 reuse respects 1D cable standoff margins (both fast drop
+// onto a static obstacle and slow rest) and matches non-reused Call 2.
+TEST_F(IpcTest, Outer0BroadphaseReuse1dCableStandoff) {
+  static constexpr char kXml[] = R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <geom name="bar" type="box" size="0.15 0.01 0.01"/>
+        <flexcomp name="cable" type="grid" dim="1" count="7 1 1"
+                  spacing="0.03 0.01 0.01" pos="0 0 0.025" radius="0.003"
+                  mass="0.02">
+          <elasticity young="1e6" poisson="0.3" damping="0.01"/>
+          <contact ipc="true" selfcollide="none"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  MjModelPtr m_ref(mj_copyModel(nullptr, m.get()));
+  m_ref->flex_adhesion[0] = 1;
+  m_ref->flex_gap[0] = mjMINVAL;
+
+  MjDataPtr d(mj_makeData(m.get()));
+  MjDataPtr dr(mj_makeData(m_ref.get()));
+
+  // Give a downward velocity exceeding 0.98*pb so Call 2 runs during impact,
+  // then let it settle so outer == 0 reuses Call 1 at rest.
+  for (int i = 0; i < m->nv; i += 3) {
+    d->qvel[i + 2] = -3.0;
+    dr->qvel[i + 2] = -3.0;
+  }
+  int nv = m->flex_vertnum[0];
+  int reused_1d = 0;
+  _mjPRIVATE_ipcResetCand0ReuseCount();
+  for (int s = 0; s < 50; s++) {
+    mj_step(m.get(), d.get());
+    int r = _mjPRIVATE_ipcResetCand0ReuseCount();
+    if (s == 0) {
+      EXPECT_EQ(r, 0) << "fast 1D drop must run Call 2";
+    }
+    reused_1d += r;
+    mj_step(m_ref.get(), dr.get());
+    EXPECT_EQ(_mjPRIVATE_ipcResetCand0ReuseCount(), 0);
+    ASSERT_EQ(d->pstack, 0);
+    ASSERT_EQ(d->warning[mjWARN_BADQACC].number, 0);
+    for (int lv = 0; lv < nv; lv++) {
+      EXPECT_GT(d->flexvert_xpos[3 * lv + 2], static_cast<mjtNum>(0.011))
+          << "cable vertex penetrated bar at step " << s << " lv=" << lv;
+    }
+  }
+  EXPECT_GT(reused_1d, 0);
+  for (int i = 0; i < m->nq; i++) {
+    EXPECT_EQ(d->qpos[i], dr->qpos[i]) << "1d reuse vs ref qpos[" << i << "]";
+  }
+}
+
+// Verify zero-radius IPC flexes (m0 = 0 in Call 1) never skip Call 2 when
+// moving by less than 0.79*ghat into a static geom that Call 1 missed.
+TEST_F(IpcTest, Outer0BroadphaseReuseZeroRadiusNoTunnel) {
+  static constexpr char kXml[] = R"(
+    <mujoco>
+      <option integrator="discrete" gravity="0 0 0"/>
+      <worldbody>
+        <geom name="floor" type="plane" size="1 1 0.1"/>
+        <body name="puller" pos="0 0 -0.001">
+          <joint type="slide" axis="0 0 1"/>
+          <geom type="sphere" size="0.001" mass="10" contype="0"
+                conaffinity="0"/>
+        </body>
+        <flexcomp name="patch" type="grid" count="2 2 1"
+                  spacing="0.04 0.04 0.01" pos="0 0 0.0005" radius="0"
+                  mass="0.01">
+          <elasticity young="1e5" poisson="0.2" damping="0.01"/>
+          <contact ipc="true" selfcollide="none"/>
+        </flexcomp>
+      </worldbody>
+      <equality>
+        <connect body1="puller" body2="patch_0" anchor="0 0 0"
+                 solref="0.002 1"/>
+      </equality>
+    </mujoco>
+  )";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  MjModelPtr m_ref(mj_copyModel(nullptr, m.get()));
+  m_ref->flex_adhesion[0] = 1;
+  m_ref->flex_gap[0] = mjMINVAL;
+
+  MjDataPtr d(mj_makeData(m.get()));
+  MjDataPtr dr(mj_makeData(m_ref.get()));
+  // Initial upward velocity pushes free-flight xtil away from floor (so Call 1
+  // with m0 = 0 finds zero floor pairs), while the equality pulls vertex 0
+  // downward by ~0.0015 m (< 0.79 * IPC_GHAT) into the floor on outer == 0.
+  for (int i = 1; i < m->nv; i += 3) {
+    d->qvel[i + 2] = 0.5;
+    dr->qvel[i + 2] = 0.5;
+  }
+  _mjPRIVATE_ipcResetCand0ReuseCount();
+  for (int s = 0; s < 5; s++) {
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(_mjPRIVATE_ipcResetCand0ReuseCount(), 0);
+    mj_step(m_ref.get(), dr.get());
+    EXPECT_EQ(_mjPRIVATE_ipcResetCand0ReuseCount(), 0);
+    ASSERT_EQ(d->pstack, 0);
+    for (int lv = 0; lv < m->flex_vertnum[0]; lv++) {
+      EXPECT_GE(d->flexvert_xpos[3 * lv + 2], static_cast<mjtNum>(-1e-6))
+          << "zero-radius vertex tunneled through floor at step " << s
+          << " lv=" << lv;
+    }
+  }
+  for (int i = 0; i < m->nq; i++) {
+    EXPECT_EQ(d->qpos[i], dr->qpos[i]) << "zero-radius qpos[" << i << "]";
+  }
+}
+
+// Verify outer == 0 reuse stays safe under adhesion (where reuse must be
+// disabled because adh_reach updates from post-solve lambda).
+TEST_F(IpcTest, Outer0BroadphaseReuseDisabledWithAdhesion) {
+  static constexpr char kXml[] = R"(
+    <mujoco>
+      <option integrator="discrete" gravity="0 0 -9.81"/>
+      <worldbody>
+        <geom name="floor" type="plane" size="1 1 0.1"/>
+        <flexcomp name="patch" type="grid" count="3 3 1"
+                  spacing="0.04 0.04 0.01" pos="0 0 0.0025" radius="0.001"
+                  mass="0.001">
+          <elasticity young="1e5" poisson="0.2" damping="0.01"/>
+          <contact ipc="true" selfcollide="none" adhesion="5e4" gap="0.004"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d(mj_makeData(m.get()));
+  // Drop from outside m0 = 2*radius = 0.002 m so contact builds lambda and
+  // expands adh_reach, then reverse gravity upward.
+  _mjPRIVATE_ipcResetCand0ReuseCount();
+  for (int s = 0; s < 15; s++) {
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(_mjPRIVATE_ipcResetCand0ReuseCount(), 0);
+    ASSERT_EQ(d->pstack, 0);
+  }
+  m->opt.gravity[2] = 2.0;
+  for (int s = 0; s < 25; s++) {
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(_mjPRIVATE_ipcResetCand0ReuseCount(), 0);
+    ASSERT_EQ(d->pstack, 0);
+    for (int i = 0; i < m->nq; i++) {
+      EXPECT_TRUE(std::isfinite(d->qpos[i])) << "step=" << s;
+    }
+  }
+  // Adhesion should keep the patch stuck to the floor against upward gravity.
+  mjtNum zmax = -1e30;
+  for (int lv = 0; lv < m->flex_vertnum[0]; lv++) {
+    zmax = std::max(zmax, d->flexvert_xpos[3 * lv + 2]);
+  }
+  EXPECT_LT(zmax, static_cast<mjtNum>(0.002));
+}
+
 }  // namespace
 }  // namespace mujoco

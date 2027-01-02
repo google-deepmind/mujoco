@@ -483,7 +483,7 @@ static void setFluid(mjModel* m) {
 }
 
 
-// record damping/armature actuator index on a joint or tendon, using -2 when multiple attach
+// record damping/armature/gravcomp/efficiency actuator on a joint or tendon, -2 for multiple
 static void recordActuatorId(int* dst, int actid) {
   *dst = (*dst == -1) ? actid : -2;
 }
@@ -550,14 +550,21 @@ static void setFixed(mjModel* m, mjData* d) {
   }
   m->flg_adhesion = flg_adhesion;
 
-  // set jnt_actuatorid and tendon_actuatorid
+  // compute flg_efficiency and set jnt_actuatorid and tendon_actuatorid
+  mjtBool flg_efficiency = 0;
   mju_fillInt(m->jnt_actuatorid, -1, m->njnt);
   mju_fillInt(m->tendon_actuatorid, -1, m->ntendon);
   for (int i=0; i < m->nactuator; i++) {
-    // skip actuator with no damping and no armature
+    int has_eff = m->actuator_efficiency[2*i] < 1 || m->actuator_efficiency[2*i+1] < 1;
+    if (has_eff) {
+      flg_efficiency = 1;
+    }
+
+    // skip actuator with no damping, armature, gravcomp, or efficiency loss
     if (m->actuator_damping[i] == 0 &&
         mju_isZero(m->actuator_dampingpoly+mjNPOLY*i, mjNPOLY) &&
-        m->actuator_armature[i] == 0) {
+        m->actuator_armature[i] == 0 &&
+        !m->actuator_gravcomp[i] && !has_eff) {
       continue;
     }
 
@@ -572,6 +579,7 @@ static void setFixed(mjModel* m, mjData* d) {
       recordActuatorId(m->tendon_actuatorid + m->actuator_trnid[2*i], i);
     }
   }
+  m->flg_efficiency = flg_efficiency;
 
   // ----- tree related (dof_treeid already computed)
 
@@ -727,10 +735,10 @@ static void setFixed(mjModel* m, mjData* d) {
     }
   }
 
-  // flexes: constraint-free trees are not allowed to sleep unless metric-coupled
+  // flexes: constraint-free trees are not allowed to sleep unless metric-coupled or fluid
   for (int i = 0; i < m->nflex; ++i) {
-    // constrained or metric-coupled flexes are allowed to sleep
-    if (m->flex_edgeequality[i] || mj_effFlexPossible(m, i)) {
+    // constrained, metric-coupled, or fluid flexes are allowed to sleep
+    if (m->flex_edgeequality[i] || mj_effFlexPossible(m, i) || mj_flexHasPressure(m, i)) {
       continue;
     }
 
