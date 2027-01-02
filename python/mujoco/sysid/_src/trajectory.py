@@ -60,7 +60,8 @@ class SystemTrajectory:
       sensor: One of ``"joint_pos"``, ``"joint_vel"``, or ``"joint_torque"``.
 
     Returns:
-      2-D array of shape ``(n_steps, total_sensor_dim)``.
+      2-D array of shape ``(n_steps, total_sensor_dim)``. If sensordata has
+      a signal mapping, only available sensors are returned, in model order.
     """
     if sensor == "joint_pos":
       sensor_type = mujoco.mjtSensor.mjSENS_JOINTPOS
@@ -71,10 +72,24 @@ class SystemTrajectory:
     else:
       raise ValueError(f"Unsupported sensor type: {sensor}")
     columns = []
+    mapping = self.sensordata.signal_mapping
     for i in range(self.model.nsensor):
-      if self.model.sensor_type[i] == sensor_type:
+      if self.model.sensor_type[i] != sensor_type:
+        continue
+      name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_SENSOR.value, i)
+      # Unmapped data and full model layouts with unnamed sensors use the
+      # model addresses. Unnamed sensors cannot be resolved individually.
+      if mapping is None or (
+          name is None
+          and None in mapping
+          and self.sensordata.data.shape[1] == self.model.nsensordata
+      ):
         start = self.model.sensor_adr[i]
         columns.extend(range(start, start + self.model.sensor_dim[i]))
+      elif name in mapping:
+        signal_type, indices = mapping[name]
+        if signal_type == timeseries.SignalType.MjSensor:
+          columns.extend(indices)
     return self.sensordata.data[:, columns]
 
   @property
