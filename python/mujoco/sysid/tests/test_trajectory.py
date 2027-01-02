@@ -168,6 +168,68 @@ def test_get_sensordata_slice_interleaved(sample_trajectory):
   assert traj.get_sensordata_slice("joint_torque").shape == (3, 0)
 
 
+@pytest.mark.parametrize(
+    "names, expected_positions, expected_velocities",
+    [
+        (["second", "vel", "first"], [2, 0], [1]),
+        (["vel", "second"], [1], [0]),
+        (["second"], [0], []),
+    ],
+)
+def test_get_sensordata_slice_named_layout(
+    sample_trajectory, names, expected_positions, expected_velocities
+):
+  """Mapped observations may be reordered or omit model sensors."""
+  model = mujoco.MjModel.from_xml_string("""
+    <mujoco>
+      <worldbody><body><joint name="j"/><geom size=".1"/></body></worldbody>
+      <sensor>
+        <jointpos name="first" joint="j"/>
+        <jointvel name="vel" joint="j"/>
+        <jointpos name="second" joint="j"/>
+      </sensor>
+    </mujoco>
+  """)
+  traj, *_ = sample_trajectory
+  values = np.arange(3 * len(names)).reshape(3, len(names))
+  traj = traj.replace(
+      model=model,
+      sensordata=timeseries.TimeSeries.from_names(
+          traj.sensordata.times, values, model, names=names
+      ),
+  )
+  np.testing.assert_array_equal(
+      traj.get_sensordata_slice("joint_pos"), values[:, expected_positions]
+  )
+  np.testing.assert_array_equal(
+      traj.get_sensordata_slice("joint_vel"), values[:, expected_velocities]
+  )
+
+
+def test_get_sensordata_slice_all_unnamed_sensors(sample_trajectory):
+  """Default full model layout also supports unnamed sensor columns."""
+  model = mujoco.MjModel.from_xml_string("""
+    <mujoco>
+      <worldbody><body><joint name="j"/><geom size=".1"/></body></worldbody>
+      <sensor><jointpos joint="j"/><jointvel joint="j"/></sensor>
+    </mujoco>
+  """)
+  traj, *_ = sample_trajectory
+  values = np.arange(6).reshape(3, 2)
+  traj = traj.replace(
+      model=model,
+      sensordata=timeseries.TimeSeries.from_names(
+          traj.sensordata.times, values, model
+      ),
+  )
+  np.testing.assert_array_equal(
+      traj.get_sensordata_slice("joint_pos"), values[:, [0]]
+  )
+  np.testing.assert_array_equal(
+      traj.get_sensordata_slice("joint_vel"), values[:, [1]]
+  )
+
+
 def test_create_initial_state(box_model):
   """The initial MuJoCo state (qpos, qvel, act) is packed into a flat vector for rollout."""
   qpos = np.zeros(box_model.nq)
