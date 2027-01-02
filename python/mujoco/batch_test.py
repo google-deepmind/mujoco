@@ -848,6 +848,33 @@ class BatchTest(parameterized.TestCase):
     with self.assertRaises(ValueError):
       b.rollout(3, record=('nope',))
 
+  def test_post_constraint_fields(self):
+    # no sensor here needs cfrc_ext or cfrc_int, so mj_step leaves them at zero
+    m = self.model
+    fields = ('cacc', 'cfrc_int', 'cfrc_ext')
+    nstep = 3
+    pole = m.body('pole').id
+    force = np.linspace(1, 2, NSIM)
+    b = batch.Batch(m, NSIM)
+    bound = {name: b.bind(name) for name in fields}
+    b.xfrc_applied[:, pole, 0] = force
+    records = b.rollout(nstep, record=fields)
+
+    for i in range(NSIM):
+      d = mujoco.MjData(m)
+      d.xfrc_applied[pole, 0] = force[i]
+      for t in range(nstep):
+        mujoco.mj_step(m, d)
+        mujoco.mj_rnePostConstraint(m, d)
+        for name in fields:
+          expected = getattr(d, name)
+          self.assertTrue(np.any(expected), name)
+          np.testing.assert_array_equal(
+              records[name][i, t].ravel(), expected.ravel(), name
+          )
+      for name in fields:
+        np.testing.assert_array_equal(bound[name][i], getattr(d, name), name)
+
   def test_rollout_out(self):
     b = batch.Batch(self.model, NSIM)
     qvel = mujoco.mjtState.mjSTATE_QVEL

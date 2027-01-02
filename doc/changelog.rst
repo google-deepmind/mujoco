@@ -42,6 +42,9 @@ Engine
   scaled by :math:`\pi r^2` per particle), sphere rendering in classic OpenGL and Filament, MJWarp parity, and the
   `pour.xml <https://github.com/google-deepmind/mujoco/blob/main/model/flex/pour.xml>`__ and
   `sand_castle.xml <https://github.com/google-deepmind/mujoco/blob/main/model/flex/sand_castle.xml>`__ example models.
+- The :ref:`batch API<siBatch>` now calls :ref:`mj_rnePostConstraint` when ``cacc``, ``cfrc_int`` or ``cfrc_ext`` is a
+  registered output or a rollout record, including through ``mujoco.batch.Batch.bind``. Previously, for models without a
+  sensor that needs them, these fields stayed zero or held another simulation's values.
 - Added :ref:`mj_wake` to wake sleeping trees associated with an object (or ``mjOBJ_MODEL``) on the next timestep, or
   reset their sleep countdown if already awake.
 - Updated the :ref:`PGS solver<soPGS>` to take one plain sweep (:math:`\beta = 0`) after an adaptive Nesterov restart

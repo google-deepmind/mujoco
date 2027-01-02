@@ -29,7 +29,10 @@ bind() returns a live (nsim, ...) array. State fields (qpos, qvel, ctrl,
 mocap_pos, ...) are views of the state rows: a write is the simulation's state
 at its next call. Derived fields (xpos, sensordata, ...) are refreshed after
 every call on a simulation, one substep behind the state after step(), as with
-mj_step; a derived field bound between calls is zero until the next call.
+mj_step; a derived field bound between calls is zero until the next call. While
+cacc, cfrc_int or cfrc_ext is bound, the batch also runs mj_rnePostConstraint,
+which computes them, after the last substep or after a forward at mjSTAGE_ACC;
+forward() at a lower stage zeroes them.
 joint(name), body(name), sensor(name) and the other named views slice the bound
 and expanded fields per object, with the attributes of MjData's and MjModel's:
 batch.joint('hinge').qpos is (nsim, 1), and batch.body('pole').mass = masses

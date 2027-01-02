@@ -559,6 +559,21 @@ static void Forward(const mjModel* m, mjData* d, int stage) {
 
 //------------------------------------------ batch ------------------------------------------------
 
+// whether only mj_rnePostConstraint computes an mjData field; mj_step and mj_forward call it only
+// for the sensors that need it
+static bool IsPostConstraint(std::string_view name) {
+  return name == "cacc" || name == "cfrc_int" || name == "cfrc_ext";
+}
+
+// zero the fields of IsPostConstraint, as mj_resetData does
+static void ClearPostConstraint(const mjModel* m, mjData* d) {
+  mju_zero(d->cacc, 6 * m->nbody);
+  mju_zero(d->cfrc_int, 6 * m->nbody);
+  mju_zero(d->cfrc_ext, 6 * m->nbody);
+  d->flg_rnepost = 0;
+}
+
+
 // batch of simulations of one model
 struct mjBatch_ {
   // operation of a call; Name() lists their API functions in this order
@@ -580,6 +595,7 @@ struct mjBatch_ {
   std::vector<std::unique_ptr<Slot>> outputs;          // registered mjData fields
   std::vector<std::unique_ptr<Slot>> expanded;         // per-simulation mjModel fields
   std::set<const Field*>             expanded_set;     // fields of expanded
+  bool                               rne_out = false;  // an output needs mj_rnePostConstraint
   std::vector<mjData*>               data;           // per thread, or per simulation if persistent
   std::vector<mjData*>               scratch;        // per thread, for set_const if persistent
   std::vector<uint8_t>               current;        // persistent: mjData has the stages of the row
@@ -610,6 +626,7 @@ struct mjBatch_ {
   int                 control_spec;  // rollout: state components of the controls
   int                 ncontrol;      // rollout: size of a control
   std::vector<Record> records;       // rollout: records
+  bool                rne_record;    // rollout: a record needs mj_rnePostConstraint
 
   // state row of simulation i
   mjtNum* State(int i) { return state.data() + static_cast<size_t>(i) * nstate; }
@@ -806,12 +823,20 @@ struct mjBatch_ {
           k = 1;
         }
         for (; k < arg; ++k) mj_step(m, d);
+
+        // of the last substep, before the stages overwrite the positions and velocities it used
+        if (rne_out && stage != mjSTAGE_ACC) mj_rnePostConstraint(m, d);
         Forward(m, d, stage);
+        if (rne_out && stage == mjSTAGE_ACC) mj_rnePostConstraint(m, d);
         break;
       }
       case Op::Forward:
+        // below mjSTAGE_ACC they are not computed: d holds those of an earlier call, or simulation
+        if (rne_out && stage != mjSTAGE_ACC) ClearPostConstraint(m, d);
+        [[fallthrough]];
       case Op::Reset:
         Forward(m, d, stage);
+        if (rne_out && stage == mjSTAGE_ACC) mj_rnePostConstraint(m, d);
         break;
       case Op::Rollout: {
         int  warnings = WarningCount(d);
@@ -823,10 +848,12 @@ struct mjBatch_ {
               mj_setState(m, d, control + row * ncontrol, control_spec);
             }
             mj_step(m, d);
+            if (rne_record) mj_rnePostConstraint(m, d);
           }
           for (const Record& r : records) CopyRecord(r, m, d, j, k, stopped);
           stopped = stopped || WarningCount(d) > warnings;
         }
+        if (rne_out && !rne_record) mj_rnePostConstraint(m, d);  // of the last substep run
         break;
       }
       case Op::Apply:
@@ -1257,6 +1284,7 @@ void* mjb_output(mjBatch* b, const char* name, int* size, int* elemsize) {
     for (int i = 0; i < b->nsim; ++i) std::memcpy(s->Row(i), f.get(b->data[i]), f.bytes);
   }
   b->outputs.push_back(std::move(s));
+  if (IsPostConstraint(name)) b->rne_out = true;
   return b->outputs.back()->buf.get();
 }
 
@@ -1452,12 +1480,14 @@ int mjb_rollout(mjBatch*             b,
   b->control_spec = control_spec;
   b->ncontrol     = control ? mj_stateSize(b->model, control_spec) : 0;
   b->records.clear();
+  b->rne_record = false;
   for (int r = 0; r < nrecord; ++r) {
     const mjBatchRecord& rec = record[r];
     auto*                buf = static_cast<uint8_t*>(rec.buf);
     if (rec.field) {
       const Field& f = b->data_fields.at(rec.field);
       b->records.push_back({&f, 0, f.bytes, buf});
+      if (IsPostConstraint(rec.field)) b->rne_record = true;
     } else {
       size_t bytes = sizeof(mjtNum) * mj_stateSize(b->model, rec.spec);
       b->records.push_back({nullptr, rec.spec, bytes, buf});
