@@ -70,7 +70,7 @@ def _resolve_impl(
       logging.debug('Picking default implementation: Warp.')
       return types.Impl.WARP
 
-  if device.platform in ('gpu', 'tpu'):
+  if device.platform.lower() in ('gpu', 'tpu', 'mps', 'metal'):
     logging.debug('Picking default implementation: JAX.')
     return types.Impl.JAX
 

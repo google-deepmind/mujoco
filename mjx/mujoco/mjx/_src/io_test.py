@@ -1546,6 +1546,20 @@ class ResolveImplAndDeviceTest(parameterized.TestCase):
         mock.patch('jax.default_backend')
     )
 
+  @parameterized.parameters('mps', 'METAL')
+  def test_resolve_apple_gpu_platform_to_jax(self, platform):
+    """Apple Silicon JAX plugins should default to the JAX implementation."""
+    device = mock.Mock(spec=jax.Device)
+    device.platform = platform
+    self.mock_jax_backends.return_value = [platform.lower(), 'cpu']
+
+    impl, resolved_device = mjx_io._resolve_impl_and_device(
+        impl=None, device=device
+    )
+
+    self.assertEqual(impl, Impl.JAX)
+    self.assertIs(resolved_device, device)
+
   @parameterized.named_parameters(
       (f'{str(args[0])}_{str(args[1])}', *args) for args in _DEVICE_TEST_CASES
   )
